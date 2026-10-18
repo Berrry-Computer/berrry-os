@@ -1,0 +1,56 @@
+diff --git a/src/core/workspace/pathing.zig b/src/core/workspace/pathing.zig
+index 05b711a..a4e8723 100644
+--- a/src/core/workspace/pathing.zig
++++ b/src/core/workspace/pathing.zig
+@@ -479,8 +479,12 @@ fn traverseBoundedAbsoluteFileTarget(
+         null;
+ 
+     const zio = io_mod.getIo();
+-    var current_dir = std.Io.Dir.openDirAbsolute(zio, "/", .{ .follow_symlinks = false }) catch |err| {
+-        return mapDirOpenError(err);
++    var current_dir = std.Io.Dir.openDirAbsolute(zio, "/", .{ .follow_symlinks = false }) catch |err| root: {
++        const mapped = mapDirOpenError(err);
++        if (deniedOpen(mapped)) {
++            if (openDirSearchOnly(std.posix.AT.FDCWD, "/")) |dir| break :root dir;
++        }
++        return mapped;
+     };
+     defer current_dir.close(zio);
+ 
+@@ -773,10 +777,36 @@ fn appendBoundedRelativeComponent(
+     component_count.* += 1;
+ }
+ 
++fn deniedOpen(err: FileTargetResolveError) bool {
++    return err == error.AccessDenied or err == error.PermissionDenied;
++}
++
++// The iOS app sandbox refuses O_RDONLY opens of the container's ancestors
++// (/private/var/mobile/Containers/...) while still allowing lookups through
++// them, so the walk from "/" fails before it reaches the app's own files.
++// Retry a denied open search-only: O_SEARCH (O_EXEC | O_DIRECTORY) is enough
++// for the openat/fstatat steps below and keeps O_NOFOLLOW. Zig's Darwin O
++// struct has no EXEC field (bit 30), hence the raw flag word.
++fn openDirSearchOnly(parent: std.posix.fd_t, component: []const u8) ?std.Io.Dir {
++    if (comptime !builtin_mod.os.tag.isDarwin()) return null;
++    var name: [std.fs.max_name_bytes + 1]u8 = undefined;
++    if (component.len == 0 or component.len >= name.len) return null;
++    @memcpy(name[0..component.len], component);
++    name[component.len] = 0;
++    const o_exec: u32 = 0x40000000;
++    const base: u32 = @bitCast(std.c.O{ .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true });
++    const rc = std.c.openat(parent, name[0..component.len :0], @as(std.c.O, @bitCast(base | o_exec)));
++    if (rc < 0) return null;
++    return .{ .handle = rc };
++}
++
+ fn openBoundedChildDirNoFollow(parent: std.Io.Dir, component: []const u8) FileTargetResolveError!?std.Io.Dir {
+     const zio = io_mod.getIo();
+     return parent.openDir(zio, component, .{ .follow_symlinks = false }) catch |err| {
+         const mapped = mapDirOpenError(err);
++        if (deniedOpen(mapped)) {
++            if (openDirSearchOnly(parent.handle, component)) |dir| return dir;
++        }
+         if (mapped == error.NotDir) {
+             const stat = parent.statFile(zio, component, .{ .follow_symlinks = false }) catch |stat_err| {
+                 return mapStatFileError(stat_err);

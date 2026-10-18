@@ -1188,6 +1188,20 @@ hidden without JNI, and Open uses `env.openUrl`.
 `BERRRY_CAMERA_QR_FIXTURE=1`) passes on the iPad simulator
 (`build/ios-qrscan.xcresult`). A live scan on hardware still needs a device.
 
+### Fx file tools on hardware (2026-10-17)
+
+The first physical-iPad Fx run (iPad Air 5, iOS 16.5.1) failed all three
+file-mutation tests with `file mutation target resolution failed:
+access_denied`, although they pass on the simulator. Fx proves a write target
+by opening every directory from `/` down with O_RDONLY. The app sandbox refuses
+that open on the container's ancestors (`/private/var/mobile/Containers/...`),
+though lookups through them are allowed. On the simulator those ancestors are
+ordinary Mac folders. `tools/ios/patches/fx-ios-sandbox-search-open.patch`
+retries a denied open search-only (O_SEARCH = O_EXEC | O_DIRECTORY, still
+O_NOFOLLOW). The search-only fd is enough for the openat/fstatat walk. With it
+the iPad Fx suite passes 17/0/1 (`build/ios-ipad-fx3.xcresult`), and the
+simulator stays 17/0/1.
+
 A bare `xcodebuild ... test` does not restage widget JS: the bundle copies
 `build/ios-resources/widgets`, which only `scripts/build-ios.sh` refreshes. After
 pulling widget changes, run its rsync line (or the whole script) first, or the

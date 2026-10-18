@@ -24,11 +24,12 @@ git apply "$ROOT/tools/ios/patches/fx-ios-direct-executor.patch"
 git apply "$ROOT/tools/ios/patches/fx-ios-headless-cancellation.patch"
 git apply "$ROOT/tools/ios/patches/fx-ios-terminal-permissions.patch"
 git apply "$ROOT/tools/ios/patches/fx-ios-interactive-terminal.patch"
+git apply "$ROOT/tools/ios/patches/fx-ios-sandbox-search-open.patch"
 cp "$ROOT/tools/ios/fx/embedded_process.zig" src/core/shared/embedded_process.zig
 "$FX_ZIG" fmt --check src/core/upgrade/auto_upgrade.zig src/core/upgrade/upgrade_runtime.zig
 "$FX_ZIG" fmt --check build.zig src/main.zig src/core/shared/io.zig src/core/shared/embedded_process.zig src/core/permissions/direct_command.zig src/core/shell_command/command_effect.zig src/core/cli/cli_ask.zig \
   src/ui/shell_runtime.zig src/ui/resize_runtime.zig src/core/app/app_lifecycle.zig \
-  src/core/auth/login_flow.zig src/core/cli/cli_surface.zig
+  src/core/auth/login_flow.zig src/core/cli/cli_surface.zig src/core/workspace/pathing.zig
 if [[ "${1:-}" == embedded-host ]]; then
   "$FX_ZIG" build fx-embedded -Doptimize=ReleaseSmall
   clang -Wall -Wextra -Werror "$ROOT/tools/ios/probe-fx-embedded.c" \
