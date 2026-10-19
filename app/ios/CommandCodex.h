@@ -1,0 +1,23 @@
+#import <Foundation/Foundation.h>
+#import "CommandJob.h"
+
+// Experimental embedded OpenAI Codex CLI (codex-rs built as
+// CodexEmbedded.framework, see tools/ios/build-codex-framework.sh). Full argv
+// begins with "codex". The framework is optional: when it is not embedded,
+// starting fails with ENOENT, so a build excludes Codex by dropping the
+// framework dependency from app/ios/project.yml.
+//
+// Codex runs on the serialized embedded-agent queue. While it runs, the
+// process-wide fds 0/1/2, cwd and the job's environment variables are swapped
+// in (Rust std writes to fd 1 directly) and restored afterwards. Its shell and
+// exec tools spawn through berrry_process_start, i.e. ios_system/JS/WASM jobs.
+// CODEX_HOME defaults to $HOME/.codex when the job environment lacks it.
+BerrryCommandJob *BerrryStartCodexCommandWithSize(NSArray<NSString *> *arguments, NSString *directory,
+    NSDictionary<NSString *, NSString *> *environment, NSBundle *bundle, int columns, int rows, NSError **error);
+BOOL BerrryParseCodexCommand(NSString *command, NSArray<NSString *> **arguments, NSError **error);
+
+// Test hook: runs argv through Codex's own process layer
+// (codex_utils_pty::spawn_pipe_process_no_stdin) and returns combined output.
+// Status is the command's exit status, or a negative errno.
+NSString *BerrryCodexExecProbe(NSArray<NSString *> *arguments, NSString *directory,
+    NSDictionary<NSString *, NSString *> *environment, NSBundle *bundle, int *status, NSError **error);

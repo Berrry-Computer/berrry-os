@@ -1179,6 +1179,76 @@ Pipelines without an fx/js stage, and all other compound shell commands,
 still use the existing ios_system path. The direct parser preserves quoted
 arguments without pretending to provide shell expansion.
 
+### Codex CLI as an in-process command (2026-10-19, spike)
+
+`codex` runs in the iOS terminal. It is built from OpenAI's codex-rs, pinned
+to `rust-v0.163.0` (`83086188`). There is no child process: the `codex` bin
+is linked as a Mach-O dylib, packaged as `CodexEmbedded.framework`, and
+dlopened the same way as Fx.
+
+- Build: `tools/ios/fetch-codex.sh` clones into `build/codex-src` and applies
+  `tools/ios/patches/codex-ios-embedded.patch`. `tools/ios/build-codex-framework.sh
+  iphonesimulator|iphoneos` runs `cargo +1.95.0 rustc --bin codex -- -C
+  link-arg=-dynamiclib` and writes
+  `build/ios-codex-products/Debug-<sdk>/CodexEmbedded.framework`.
+  `scripts/build-ios.sh` calls it after Fx.
+- Opt-out: remove the framework dependency in `app/ios/project.yml`. With
+  the framework absent, `codex` prints "Codex is not bundled with this build"
+  and CodexCommandTests skip.
+- App side (`app/ios/CommandCodex.m`): `berrry_codex_run(argc, argv, envp,
+  cwd, in, out, err)` runs in an embedded job. `CODEX_HOME` defaults to
+  `$HOME/.codex`, and `TERM` defaults to `dumb`.
+- Commands Codex runs: unified exec reaches `codex_utils_pty`, which on iOS
+  calls back into the app's `BerrryProcessAPI`.
+  - `bash`/`zsh`/`sh -lc SCRIPT` becomes `sh -c SCRIPT`.
+  - The app runs that script like a typed line. `;`/`&&`/`||` lists and
+    redirections go through `BerrryParseShellCommandList`, and pipelines,
+    `fx` and `js` work too.
+  - Any other argv goes to `berrry_process_start_with_size`.
+  - The seatbelt/landlock wrappers are never reached; the iOS backend
+    bypasses them.
+- What the patch changes:
+  - `process::exit` becomes an unwind that the entry point catches, so the
+    app survives `codex`'s exit.
+  - The argv override goes through `codex_arg0::args_os`, and arg0 makes no
+    PATH aliases on iOS.
+  - Process stdio, env and cwd are swapped per run under a lock.
+  - arboard (the clipboard crate, which pulls in wayland) is not built.
+  - The rustls platform verifier is used when no custom CA is configured.
+    Without it, the websocket transport fails with UnknownIssuer.
+- Tests (`app/ios/NativeTests/CodexCommandTests.m`):
+  - `--version` and `--help` both run, typed and via a structured launch.
+  - The exec layer runs `bash -lc 'echo; pwd'`, a `zsh -lc` pipe, and a
+    failing `ls`.
+  - `codex exec` with no key reaches `api.openai.com` over wss and HTTPS,
+    gets "401 Missing bearer", and exits 1 with the terminal still alive.
+  - Run:
+
+    ```
+    xcodebuild test -project app/ios/Berrry.xcodeproj -scheme BerrryNative \
+      -destination 'id=<sim>' -derivedDataPath build/ios-codex ARCHS=arm64 \
+      CODE_SIGN_IDENTITY=- -only-testing:BerrryNativeTests/CodexCommandTests
+    ```
+
+  - Results: `build/ios-codex-tests-5.log` (4/4). Full suite on a private
+    iPhone 16 Pro simulator: 131 tests, 5 skipped, 0 failures
+    (`build/ios-codex-native-isolated.log`).
+  - Two agents sharing one simulator kill each other's test host: the
+    CommandJob watchdog tests then "fail", which is not a regression.
+- Limits:
+  - The debug dylib is 836 MB.
+  - Swapping fds 0/1/2 process-wide also captures the app's own stderr lines
+    (`frame_timing ...`) in Codex output, and only one Codex runs at a time.
+  - Ctrl-C does not stop Codex (there is no cancel hook).
+  - The legacy `shell` tool (`core/exec.rs`, tokio::process) is not adapted.
+  - The code-mode host cannot spawn; Codex warns and continues.
+  - There is no PTY, so the interactive TUI is untested; use `codex exec`.
+  - Not run on hardware.
+  - The `iphoneos` build compiled every crate up to `codex-tui` and then ran
+    out of disk (`build/codex-fw-ios-1.log`). A debug target dir takes
+    roughly 25 GB per SDK.
+  - Crate licenses are not yet collected.
+
 ### Links, sharing and other apps (2026-10-18)
 
 - `berrry://app.foo@full` opens that app from Shortcuts, Safari, Messages or

@@ -380,7 +380,14 @@ static NSArray *tokenizeList(NSString *command, BOOL *sawOperator, NSString **fa
     return tokens;
 }
 
+static BOOL parseCommandList(NSString *command, NSArray<NSDictionary *> **items, NSError **error, BOOL anyCommand);
 BOOL BerrryParseCommandList(NSString *command, NSArray<NSDictionary *> **items, NSError **error) {
+    return parseCommandList(command, items, error, NO);
+}
+BOOL BerrryParseShellCommandList(NSString *command, NSArray<NSDictionary *> **items, NSError **error) {
+    return parseCommandList(command, items, error, YES);
+}
+static BOOL parseCommandList(NSString *command, NSArray<NSDictionary *> **items, NSError **error, BOOL anyCommand) {
     if (items) *items = nil;
     NSString *failure = nil;
     BOOL compound;
@@ -391,7 +398,7 @@ BOOL BerrryParseCommandList(NSString *command, NSArray<NSDictionary *> **items, 
     NSMutableArray<NSString *> *words = [NSMutableArray array];
     NSMutableArray<NSArray *> *redirects = [NSMutableArray array];
     NSString *connector = @";";
-    __block BOOL ours = NO;
+    __block BOOL ours = anyCommand;
     // Close the current stage, then (for a list operator) the current item.
     BOOL (^endStage)(void) = ^BOOL{
         if (!words.count) return NO;

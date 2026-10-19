@@ -66,6 +66,7 @@ Notes:
 | Alpine Linux minirootfs (armv7, Kindle terminal userland) | `tools/kindle/prepare-alpine-rootfs.sh` | MIT (Alpine base); individual packages vary | https://alpinelinux.org/ |
 | Codex CLI 0.163.0 (Android aarch64-musl artifact) | `scripts/install-codex.sh` | Apache-2.0 | https://github.com/openai/codex |
 | Codex CLI (ARMv7 cross build) | `tools/kindle/build-codex-armv7.sh` | Apache-2.0 | https://github.com/openai/codex |
+| Codex CLI 0.163.0 (codex-rs source, iOS embedded framework, experimental) | `tools/ios/fetch-codex.sh`, `tools/ios/build-codex-framework.sh`, `tools/ios/patches/codex-ios-embedded.patch` | Apache-2.0 (Codex) plus its crates.io dependencies (mostly MIT/Apache-2.0) | https://github.com/openai/codex |
 | Fx v0.4.5 (ARMv7 cross build) | `tools/kindle/build-fx-armv7.sh` | Apache-2.0 | https://github.com/vercel-labs/fx |
 | Fx v0.4.5 (Android aarch64-musl cross build, Zig std proxy patch) | `tools/kindle/build-fx-armv7.sh build-android`, `scripts/install-fx.sh` | Apache-2.0 (Fx), MIT (Zig std) | https://github.com/vercel-labs/fx |
 | Claude Code 2.1.302 (linux-arm64 release, re-hosted on-device) | `scripts/unpack-claude.js`, `tools/kindle/install-claude-code-usbnet.sh` | Anthropic commercial terms — **not** open source, not redistributable | https://claude.com/claude-code |
@@ -156,6 +157,18 @@ cwd to an absolute path snapshot for the host command API.
 Its optional pipeline callback submits all stages as one Berrry job and reuses
 the process adapter's wait/cancel ownership contract; the original three-entry
 process callback structure is unchanged.
+The experimental iOS Codex build fetches OpenAI Codex tag `rust-v0.163.0`
+(commit `83086188ae0614bd882818ff1aa23f3194962012`, Apache-2.0) into the ignored
+`build/codex-src` and applies `tools/ios/patches/codex-ios-embedded.patch`:
+an iOS process backend in `codex-utils-pty` that hands every child command to
+the host's `berrry_process_*` API, an exported C entry point in the `cli`
+crate, argv/exit handling for in-process use, no `arboard` clipboard on
+iOS, and `rustls-platform-verifier` (MIT/Apache-2.0, already in Codex's
+lockfile) for TLS roots on iOS. `tools/ios/build-codex-framework.sh` packages the result as
+`CodexEmbedded.framework` with Codex's LICENSE and NOTICE. Cargo fetches the
+workspace's locked crates.io dependencies at build time; their licenses are
+those recorded in upstream `codex-rs/deny.toml`/`Cargo.lock` and are not yet
+collected into the app bundle (needed before any distribution).
 The shell framework also builds the pinned dependency's
 `shell_cmds/printf/printf.c` (BSD-3-Clause; copyright Garrett D'Amore, Nexenta
 Systems, and the Regents of the University of California). The local

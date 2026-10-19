@@ -1,6 +1,7 @@
 #import "TerminalSession.h"
 #import "CommandJob.h"
 #import "CommandFx.h"
+#import "CommandCodex.h"
 #import "CommandMixed.h"
 #import "CommandJS.h"
 #include <sys/socket.h>
@@ -67,6 +68,7 @@ static NSUInteger lineWidth(NSString *text);
     NSString *name = arguments.firstObject;
     if ([name isEqual:@"fx"]) _job = BerrryStartFxTerminalCommandWithSize(arguments, _directory, _environment, _columns, _rows, &error);
     else if ([name isEqual:@"js"]) _job = BerrryStartJSCommandWithSize(arguments, _directory, _environment, _columns, _rows, &error);
+    else if ([name isEqual:@"codex"]) _job = BerrryStartCodexCommandWithSize(arguments, _directory, _environment, nil, _columns, _rows, &error);
     else _job = [BerrryCommandJob startArguments:arguments directory:_directory environment:_environment columns:_columns rows:_rows error:&error];
     if (!_job) { [self text:[NSString stringWithFormat:@"%@\n$ ", error.localizedDescription ?: @"Unable to start command"]]; return NO; }
     // Display JSON argv so prompt control bytes cannot alter the terminal.
@@ -239,6 +241,8 @@ static NSUInteger lineWidth(NSString *text);
             if (fxArguments) _job = BerrryStartFxTerminalCommandWithSize(fxArguments, _directory, _environment, _columns, _rows, &error);
         } else if (BerrryParseDirectCommand(command, @"js", &fxArguments, NULL) && fxArguments) {
             _job = BerrryStartJSCommandWithSize(fxArguments, _directory, _environment, _columns, _rows, &error);
+        } else if (BerrryParseCodexCommand(command, &fxArguments, &error)) {
+            if (fxArguments) _job = BerrryStartCodexCommandWithSize(fxArguments, _directory, _environment, nil, _columns, _rows, &error);
         } else {
             _job = [BerrryCommandJob startCommand:command directory:_directory environment:_environment columns:_columns rows:_rows error:&error];
         }

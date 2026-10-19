@@ -28,6 +28,9 @@ BerrryCommandJob *BerrryStartMixedPipeline(NSArray<NSArray<NSString *> *> *stage
 // as subshells, `&`, here-documents or expansion; error explains. 2> and 2>&1
 // apply to a single command, not a stage inside a pipeline.
 BOOL BerrryParseCommandList(NSString *command, NSArray<NSDictionary *> **items, NSError **error);
+// Same grammar, but claims any compound list (`;`, `&&`, `||`, redirections),
+// fx/js or not. For non-terminal callers such as Codex's `sh -c` adapter.
+BOOL BerrryParseShellCommandList(NSString *command, NSArray<NSDictionary *> **items, NSError **error);
 // Runs the items in order, each like BerrryStartMixedPipeline. Relative
 // redirection paths resolve against the list's current directory; `cd` and
 // `export` in a single-command item carry into later items and the job's final

@@ -62,6 +62,9 @@ int berrry_process_wait(uint64_t id, int *status);
 // Attach a live parent size source to an existing child handle. No ownership
 // of descriptors changes; the parent is retained until the child is reaped.
 int BerrryProcessInheritTerminalSize(uint64_t id, BerrryCommandJob *parent);
+// Register an already-started job as a process handle (descriptors handed off
+// as for berrry_process_start). On failure the job is cancelled and reaped.
+int BerrryProcessAdoptJob(BerrryCommandJob *job, BerrryProcess *result);
 #endif
 
 #endif

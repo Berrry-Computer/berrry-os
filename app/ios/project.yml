@@ -45,6 +45,8 @@ targets:
       - CommandJS.m
       - CommandFx.h
       - CommandFx.m
+      - CommandCodex.h
+      - CommandCodex.m
       - CommandMixed.h
       - CommandMixed.m
       - CommandJob.h
@@ -123,6 +125,11 @@ targets:
           NSAllowsArbitraryLoads: true
     dependencies:
       - framework: ../../build/ios-fx-products/Debug-$(PLATFORM_NAME)/FxEmbedded.framework
+        embed: true
+        link: false
+      # Optional embedded OpenAI Codex CLI (tools/ios/build-codex-framework.sh).
+      # Delete this entry to ship without Codex; `codex` then reports it is not bundled.
+      - framework: ../../build/ios-codex-products/Debug-$(PLATFORM_NAME)/CodexEmbedded.framework
         embed: true
         link: false
       - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/ios_system.framework

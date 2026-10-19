@@ -1,0 +1,188 @@
+#import "CommandCodex.h"
+#import "CommandFx.h"
+#import "CommandJS.h"
+#import "CommandMixed.h"
+#import "CommandProcess.h"
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+typedef int (*CodexRun)(int, const char *const *, const char *const *, const char *, int, int, int);
+typedef void (*CodexConfigure)(const BerrryProcessAPI *);
+typedef int (*CodexProbe)(int, const char *const *, const char *const *, const char *, int);
+
+@interface BerrryCodexLibrary : NSObject
+@property(nonatomic) CodexRun run;
+@property(nonatomic) CodexConfigure configure;
+@property(nonatomic) CodexProbe probe;
+@property(nonatomic, copy) NSString *failure;
+@end
+@implementation BerrryCodexLibrary
+@end
+
+static BerrryCommandJob *activeCodexJob;
+
+// `sh -c SCRIPT` (Codex's shell tool; the Rust side maps bash/zsh -lc to it)
+// runs SCRIPT like the Berrry terminal runs a typed line, except that `;`,
+// `&&`, `||` lists and redirections are accepted for native commands too (the
+// terminal only claims those for fx/js lines). Single commands and plain
+// pipelines go through ios_system's command parser.
+static BerrryCommandJob *startShellScript(NSString *script, NSString *directory,
+    NSDictionary<NSString *, NSString *> *environment, int columns, int rows, NSError **error) {
+    NSArray<NSDictionary *> *items; NSArray<NSArray<NSString *> *> *stages; NSArray<NSString *> *arguments;
+    if (BerrryParseShellCommandList(script, &items, error))
+        return items ? BerrryStartCommandList(items, directory, environment, columns, rows, error) : nil;
+    if (BerrryParseMixedPipeline(script, &stages, error))
+        return stages ? BerrryStartMixedPipeline(stages, directory, environment, columns, rows, error) : nil;
+    if (BerrryParseFxCommand(script, &arguments, error))
+        return arguments ? BerrryStartFxCommandWithSize(arguments, directory, environment, nil, columns, rows, error) : nil;
+    if (BerrryParseDirectCommand(script, @"js", &arguments, NULL) && arguments)
+        return BerrryStartJSCommandWithSize(arguments, directory, environment, columns, rows, error);
+    return [BerrryCommandJob startCommand:script directory:directory environment:environment
+                                  columns:columns rows:rows error:error];
+}
+
+static int codexStartChild(int argc, const char *const *argv, const char *const *envp,
+                           const char *cwd, BerrryProcess *result) {
+    int columns = 80, rows = 24;
+    BerrryCommandJob *parent;
+    @synchronized (BerrryCodexLibrary.class) { parent = activeCodexJob; }
+    [parent getColumns:&columns rows:&rows];
+    int error;
+    if (argc == 3 && !strcmp(argv[0], "sh") && !strcmp(argv[1], "-c")) {
+        @autoreleasepool {
+            NSString *script = [NSString stringWithUTF8String:argv[2]];
+            NSString *directory = cwd ? [NSString stringWithUTF8String:cwd] : nil;
+            NSMutableDictionary *environment = [NSMutableDictionary dictionary];
+            for (size_t i = 0; envp && envp[i]; i++) {
+                NSString *entry = [NSString stringWithUTF8String:envp[i]];
+                NSRange equals = [entry rangeOfString:@"="];
+                if (entry && equals.location != NSNotFound && equals.location)
+                    environment[[entry substringToIndex:equals.location]] = [entry substringFromIndex:equals.location + 1];
+            }
+            if (!script || !directory) return EINVAL;
+            NSError *startError;
+            BerrryCommandJob *job = startShellScript(script, directory, environment, columns, rows, &startError);
+            error = job ? BerrryProcessAdoptJob(job, result) : (int)(startError.code ?: EIO);
+        }
+    } else error = berrry_process_start_with_size(argc, argv, envp, cwd, columns, rows, result);
+    if (!error && parent) BerrryProcessInheritTerminalSize(result->id, parent);
+    return error;
+}
+
+static NSString *frameworkPath(NSBundle *bundle) {
+    return [(bundle ?: NSBundle.mainBundle).privateFrameworksPath
+            stringByAppendingPathComponent:@"CodexEmbedded.framework/CodexEmbedded"];
+}
+
+// The Rust runtime is never unloaded. Configure/run are serialized by the
+// embedded-agent queue (and a lock inside the framework).
+static BerrryCodexLibrary *loadLibrary(NSString *path) {
+    static NSMutableDictionary<NSString *, BerrryCodexLibrary *> *libraries;
+    @synchronized (BerrryCodexLibrary.class) {
+        if (!libraries) libraries = [NSMutableDictionary dictionary];
+        if (libraries[path]) return libraries[path];
+        BerrryCodexLibrary *library = [BerrryCodexLibrary new];
+        void *handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+        if (!handle) {
+            const char *detail = dlerror();
+            library.failure = detail ? [NSString stringWithUTF8String:detail] : @"Cannot load Codex framework";
+        } else {
+            library.run = (CodexRun)dlsym(handle, "berrry_codex_run");
+            library.configure = (CodexConfigure)dlsym(handle, "berrry_codex_set_process_api");
+            library.probe = (CodexProbe)dlsym(handle, "berrry_codex_exec_probe");
+            if (!library.run || !library.configure || !library.probe)
+                library.failure = @"Codex framework does not provide the embedded ABI";
+            else {
+                BerrryProcessAPI api = {codexStartChild, berrry_process_cancel, berrry_process_wait};
+                library.configure(&api); // copied by the framework
+            }
+        }
+        libraries[path] = library;
+        return library;
+    }
+}
+
+static BerrryCommandJob *fail(NSError **error, int code, NSString *message) {
+    if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:code
+                                      userInfo:@{NSLocalizedDescriptionKey:message}];
+    return nil;
+}
+
+static NSDictionary<NSString *, NSString *> *codexEnvironment(NSDictionary<NSString *, NSString *> *environment) {
+    NSMutableDictionary<NSString *, NSString *> *result = [(environment ?: NSProcessInfo.processInfo.environment) mutableCopy];
+    if (!result[@"CODEX_HOME"].length) {
+        NSString *home = result[@"HOME"].length ? result[@"HOME"] : NSHomeDirectory();
+        result[@"CODEX_HOME"] = [home stringByAppendingPathComponent:@".codex"];
+    }
+    [NSFileManager.defaultManager createDirectoryAtPath:result[@"CODEX_HOME"]
+                            withIntermediateDirectories:YES attributes:nil error:nil];
+    // No PTY: keep Codex's non-interactive renderers off ANSI color probing.
+    if (!result[@"TERM"].length) result[@"TERM"] = @"dumb";
+    return result;
+}
+
+typedef struct { char **argv, **envp; } CStrings;
+static CStrings cStrings(NSArray<NSString *> *arguments, NSDictionary<NSString *, NSString *> *environment) {
+    CStrings out = {calloc(arguments.count + 1, sizeof(char *)), calloc(environment.count + 1, sizeof(char *))};
+    for (NSUInteger i = 0; i < arguments.count; i++) out.argv[i] = strdup(arguments[i].UTF8String);
+    NSUInteger i = 0;
+    for (NSString *key in environment)
+        out.envp[i++] = strdup([NSString stringWithFormat:@"%@=%@", key, environment[key]].UTF8String);
+    return out;
+}
+static void freeCStrings(CStrings strings) {
+    for (char **p = strings.argv; p && *p; p++) free(*p);
+    for (char **p = strings.envp; p && *p; p++) free(*p);
+    free(strings.argv); free(strings.envp);
+}
+
+BOOL BerrryParseCodexCommand(NSString *command, NSArray<NSString *> **arguments, NSError **error) {
+    return BerrryParseDirectCommand(command, @"codex", arguments, error);
+}
+
+BerrryCommandJob *BerrryStartCodexCommandWithSize(NSArray<NSString *> *arguments, NSString *directory,
+    NSDictionary<NSString *, NSString *> *environment, NSBundle *bundle, int columns, int rows, NSError **error) {
+    if (!arguments.count || ![arguments.firstObject isEqual:@"codex"])
+        return fail(error, EINVAL, @"Expected codex arguments");
+    if (arguments.count > 1024) return fail(error, E2BIG, @"Too many Codex arguments");
+    NSString *path = frameworkPath(bundle);
+    if (!path || ![NSFileManager.defaultManager fileExistsAtPath:path])
+        return fail(error, ENOENT, @"Codex is not bundled with this build");
+    return [BerrryCommandJob startEmbeddedArguments:arguments directory:directory environment:environment columns:columns rows:rows runner:^int(BerrryCommandJob *job, NSArray<NSString *> *argvStrings, int input, int output, int errors) {
+        if (job.cancelled) return 130;
+        BerrryCodexLibrary *library = loadLibrary(path);
+        if (library.failure) { dprintf(errors, "codex: %s\n", library.failure.UTF8String); return 126; }
+        CStrings strings = cStrings(argvStrings, codexEnvironment(job.environment));
+        @synchronized (BerrryCodexLibrary.class) { activeCodexJob = job; }
+        int status = library.run((int)argvStrings.count, (const char *const *)strings.argv,
+                                 (const char *const *)strings.envp, job.workingDirectory.fileSystemRepresentation,
+                                 input, output, errors);
+        @synchronized (BerrryCodexLibrary.class) { activeCodexJob = nil; }
+        freeCStrings(strings);
+        return status;
+    } cancel:^{
+        // TODO: Codex has no cooperative cancel hook yet; Ctrl-C only closes its stdin.
+    } error:error];
+}
+
+NSString *BerrryCodexExecProbe(NSArray<NSString *> *arguments, NSString *directory,
+    NSDictionary<NSString *, NSString *> *environment, NSBundle *bundle, int *status, NSError **error) {
+    NSString *path = frameworkPath(bundle);
+    if (![NSFileManager.defaultManager fileExistsAtPath:path]) { fail(error, ENOENT, @"Codex is not bundled with this build"); return nil; }
+    BerrryCodexLibrary *library = loadLibrary(path);
+    if (library.failure) { fail(error, ENOEXEC, library.failure); return nil; }
+    NSString *file = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    int fd = open(file.fileSystemRepresentation, O_CREAT | O_RDWR | O_TRUNC, 0600);
+    if (fd < 0) { fail(error, errno, @"Cannot create probe output"); return nil; }
+    CStrings strings = cStrings(arguments, environment ?: @{});
+    int result = library.probe((int)arguments.count, (const char *const *)strings.argv,
+                               (const char *const *)strings.envp, directory.fileSystemRepresentation, fd);
+    freeCStrings(strings);
+    close(fd);
+    if (status) *status = result;
+    NSString *text = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
+    [NSFileManager.defaultManager removeItemAtPath:file error:nil];
+    return text ?: @"";
+}

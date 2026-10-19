@@ -6,6 +6,7 @@ sdk="${1:-iphonesimulator}"
 shift || true
 bash tools/ios/build-command-frameworks.sh "$sdk"
 bash tools/ios/build-fx-framework.sh "$sdk"
+bash tools/ios/build-codex-framework.sh "$sdk"
 python3 tools/ios/prepare-command-resources.py
 # Download/build the existing, pinned engine dependency if absent.
 if [[ ! -f tools/kindle/artifacts/quickjs-2026-06-04/quickjs.c ]]; then
