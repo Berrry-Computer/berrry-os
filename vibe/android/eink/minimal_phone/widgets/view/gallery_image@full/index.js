@@ -3,6 +3,19 @@
 // in-place delete with a confirm overlay. Falls back to a single-photo view
 // from {path,name} params if opened without a roll.
 
+// The roll published by the gallery, or a one-item roll from legacy params on
+// a cold open. onInput and render must agree on it, or a cold-opened image
+// draws but ignores every tap.
+function galleryRoll(env) {
+  var roll = env.cacheShared('galleryRoll') || [];
+  var p = env.params || {};
+  if (roll.length === 0 && p.path) {
+    roll = [{ path: p.path, name: p.name || '' }];
+    env.state.index = 0;
+  }
+  return roll;
+}
+
 module.exports = {
   name: 'view.gallery.image',
 
@@ -28,8 +41,9 @@ module.exports = {
     var s = env.state;
     var input = env.input || {};
     var hit = input.hit;
-    var roll = env.cacheShared('galleryRoll') || [];
-    if (roll.length === 0) return false;
+    var roll = galleryRoll(env);
+    // render() pops an empty roll; claim Back so the runtime does not pop too.
+    if (roll.length === 0) return backPressed(env) ? claimed() : false;
     if (s.index < 0) s.index = 0;
     if (s.index >= roll.length) s.index = roll.length - 1;
 
@@ -66,11 +80,7 @@ module.exports = {
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
-    var p = env.params || {};
-
-    var roll = env.cacheShared('galleryRoll') || [];
-    // Cold-open fallback: synthesize a one-item roll from legacy params.
-    if (roll.length === 0 && p.path) { roll = [{ path: p.path, name: p.name || '' }]; s.index = 0; }
+    var roll = galleryRoll(env);
     if (roll.length === 0) { env.back(); return; }
 
     if (s.index < 0) s.index = 0;
