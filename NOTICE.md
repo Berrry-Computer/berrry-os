@@ -21,6 +21,7 @@ Components are grouped by how they reach you:
 | stb_image v2.30 | `app/jni/stb_image.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
 | stb_image_write v1.16 | `app/jni/stb_image_write.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
 | ws (Node WebSocket) | `vibe/claude-node/vendor/ws/`, `tools/bun-shim-experiment/vendor/ws/` | MIT | https://github.com/websockets/ws |
+| Node core polyfills for the iOS Claude host: buffer 6.0.3, base64-js 1.5.1, ieee754 1.2.1, events 3.3.0, readable-stream 4.7.0, string_decoder 1.3.0, safe-buffer 5.2.1, web-streams-polyfill 4.1.0 | `app/ios/ClaudeHost/vendor/node_modules/` (bundled into the iOS app with `ws` and the `vibe/claude-node` Bun shim by `tools/ios/stage-claude-host.sh`) | MIT; ieee754 is BSD-3-Clause | https://www.npmjs.com/ (fetched by `tools/ios/vendor-claude-host-deps.sh`) |
 | jsQR 1.4.0 (patched: accepts luma input) | `vibe/android/eink/minimal_phone/lib/_jsqr.js` | Apache-2.0 | https://github.com/cozmo/jsQR |
 | Android NDK sysroot headers | `app/sysroot/usr/include/android/` | Apache-2.0 | https://android.googlesource.com/platform/bionic |
 
@@ -79,6 +80,9 @@ to satisfy the LGPL — but if you ship binaries, confirm this yourself.
 is our own MIT-licensed shim code; it unpacks a copy of Claude Code that *you*
 download under Anthropic's terms. No Anthropic-owned bytes are committed here
 (`vibe/claude-node/cli.js*` and `vibe/claude-unpacked/` are gitignored).
+The iOS host (`app/ios/ClaudeHost/`, build flag `BERRRY_CLAUDE_HOST`) follows the
+same rule: it loads the user's `cli.js` from the app's Documents at run time and
+never bundles it.
 
 ## Host deployment tools
 

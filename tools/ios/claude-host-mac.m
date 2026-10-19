@@ -1,0 +1,76 @@
+// macOS harness for the iOS Claude host (app/ios/ClaudeHost): same host code,
+// system JavaScriptCore, real child processes via posix_spawn instead of the
+// app's command registry. Fast loop for engine/API work before the simulator.
+//
+//   bash tools/ios/build-claude-host-mac.sh
+//   build/claude-host-mac/claude-host --cli /path/to/cli.js -- --version
+//   JSC_useJIT=false build/claude-host-mac/claude-host ...   (iOS-like: no JIT)
+#import <Foundation/Foundation.h>
+#import "ClaudeHost.h"
+#include <spawn.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <fcntl.h>
+
+extern char **environ;
+
+static int macStart(int argc, const char *const *argv, const char *const *envp, const char *cwd, BerrryProcess *result) {
+    int in[2], out[2], err[2];
+    if (pipe(in) || pipe(out) || pipe(err)) return errno;
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, in[0], 0);
+    posix_spawn_file_actions_adddup2(&fa, out[1], 1);
+    posix_spawn_file_actions_adddup2(&fa, err[1], 2);
+    int fds[] = {in[0], in[1], out[0], out[1], err[0], err[1]};
+    for (int i = 0; i < 6; i++) posix_spawn_file_actions_addclose(&fa, fds[i]);
+    if (cwd) posix_spawn_file_actions_addchdir_np(&fa, cwd);
+    pid_t pid;
+    int r = posix_spawnp(&pid, argv[0], &fa, NULL, (char *const *)argv, (char *const *)envp);
+    posix_spawn_file_actions_destroy(&fa);
+    close(in[0]); close(out[1]); close(err[1]);
+    if (r) { close(in[1]); close(out[0]); close(err[0]); return r; }
+    fcntl(in[1], F_SETFD, FD_CLOEXEC); fcntl(out[0], F_SETFD, FD_CLOEXEC); fcntl(err[0], F_SETFD, FD_CLOEXEC);
+    result->id = (uint64_t)pid; result->input_fd = in[1]; result->output_fd = out[0]; result->error_fd = err[0];
+    return 0;
+}
+static int macCancel(uint64_t id) { return kill((pid_t)id, SIGTERM) ? errno : 0; }
+static int macWait(uint64_t id, int *status) {
+    int st;
+    while (waitpid((pid_t)id, &st, 0) < 0) if (errno != EINTR) return errno;
+    *status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        signal(SIGPIPE, SIG_IGN);
+        NSString *cli = NSProcessInfo.processInfo.environment[@"CLAUDE_CLI_JS"];
+        NSString *hostDir = nil;
+        NSMutableArray *args = [NSMutableArray arrayWithObject:@"claude"];
+        BOOL timing = NO, rest = NO;
+        for (int i = 1; i < argc; i++) {
+            NSString *a = @(argv[i]);
+            if (rest) { [args addObject:a]; continue; }
+            if ([a isEqual:@"--cli"] && i + 1 < argc) cli = @(argv[++i]);
+            else if ([a isEqual:@"--host-dir"] && i + 1 < argc) hostDir = @(argv[++i]);
+            else if ([a isEqual:@"--timing"]) timing = YES;
+            else if ([a isEqual:@"--"]) rest = YES;
+            else { rest = YES; [args addObject:a]; }
+        }
+        if (!cli || !hostDir) { fprintf(stderr, "usage: claude-host --host-dir DIR --cli cli.js [--timing] -- args\n"); return 2; }
+        char cwd[PATH_MAX]; getcwd(cwd, sizeof cwd);
+        BerrryProcessAPI api = {macStart, macCancel, macWait};
+        BerrryClaudeHost *host = [[BerrryClaudeHost alloc] initWithHostDirectory:hostDir script:cli arguments:args
+            environment:NSProcessInfo.processInfo.environment directory:@(cwd) input:0 output:1 errors:2 processAPI:api];
+        host.interactive = isatty(1) && isatty(0);
+        host.reportTiming = timing;
+        __block int status = 0;
+        // The app runs the host on an 8 MiB embedded-command thread; match it.
+        NSThread *t = [[NSThread alloc] initWithBlock:^{ status = [host run]; exit(status); }];
+        t.stackSize = 8 << 20;
+        [t start];
+        for (;;) [NSRunLoop.mainRunLoop run];
+    }
+}

@@ -1243,6 +1243,57 @@ iPhone 16 Pro simulator: 125 tests, 5 skipped, the one failure being an ordering
 assertion since relaxed; `TerminalSessionTests` then passes 18/0/1
 (`build/ios-command-list-terminal.log`). Not yet run on the iPad.
 
+### Claude Code on embedded JavaScriptCore (spike, 2026-10-19)
+
+`claude` is a terminal command that runs the user's own Claude Code JS bundle
+(`cli.js`, the same file Android unpacks) on the system JavaScriptCore with a
+hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
+
+- Engine: system JSC. QuickJS was rejected: it took 86.6s and 241MB just to
+  parse the 27MB bundle. JSC parses it in 1.9s, or 2.7s with
+  `JSC_useJIT=false`.
+- Load path: `ClaudeHost` loads the bundle and lowers its 33 `using` /
+  `await using` sites. It caches the result as
+  `$TMPDIR/claude-host-cli-t1-<size>-<mtime>.js`. A cached start compiles in
+  about 0.7s and reaches the end of `cli.js` top level in about 0.9s.
+- Installing `cli.js`: it is not redistributable and is never bundled.
+  - Copy it to `Documents/claude/cli.js`, or set `BERRRY_CLAUDE_CLI`.
+  - If the file is missing, `claude` exits 127 and says where to put it.
+- Host layer: `app/ios/ClaudeHost/`.
+  - The Node builtins live in `js/node.js`; MIT polyfills are under
+    `vendor/`.
+  - `tools/ios/stage-claude-host.sh` stages them with the `vibe/claude-node`
+    Bun shim into the app's `claude-host` resource folder.
+  - The command is `CommandClaude.m`.
+  - Everything is behind `BERRRY_CLAUDE_HOST=1` (set in `project.yml`), so a
+    limited build can drop it by turning that flag off.
+  - The Mac harness is `tools/ios/build-claude-host-mac.sh`.
+- Platform choices:
+  - HTTP goes through `fetch` (NSURLSession), and axios is routed onto it too.
+  - Children use `berrry_process_*`, so `git` and `sh` go through ios_system.
+  - `process.platform` is `linux`, so the keychain is never used.
+- Simulator status (iPhone 16 Pro, iOS 18.2): `NativeTests/ClaudeCommandTests`
+  4/4 pass.
+  - `claude --version` and `claude --help` pass both as typed commands and
+    through `executeArguments`.
+  - `claude -p hi` with a dummy `ANTHROPIC_API_KEY` POSTs to
+    `api.anthropic.com/v1/messages`, gets a 401, and prints "Invalid API key"
+    (about 5s).
+  - Test-host RSS is about 450MB.
+- Not done yet:
+  - The interactive Ink TUI: it needs a raw-mode stdin and a screen job.
+    `interactive=NO` for now, so use `-p`.
+  - `rg` for the Grep/Glob tools.
+  - OAuth login, which needs `net.createServer`. Only API-key auth works.
+  - Not implemented: `worker_threads`, WebAssembly, `fs.watch` (it does
+    nothing), crypto ciphers/sign and `X509Certificate`.
+  - Unhandled rejections are reported through the private
+    `JSGlobalContextSetUnhandledRejectionCallback`, looked up with `dlsym`.
+- Tests: `-only-testing:BerrryNativeTests/ClaudeCommandTests`.
+  - It copies `cli.js` from `$BERRRY_CLAUDE_TEST_CLI` (default: the dev
+    checkout's `vibe/claude-node/cli.js`) into the simulator app's Documents.
+  - It is skipped when no bundle is found.
+
 ### Apps merged from main, QR Scan on iOS (2026-10-17)
 
 After merging main (inkas, qrscan, einktune, refreshlab, appdrawer, view

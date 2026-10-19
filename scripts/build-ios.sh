@@ -16,6 +16,8 @@ mkdir -p build/ios-resources/widgets build/ios-resources/fonts
 rsync -a --delete --include='*/' --include='*.js' --exclude='*' \
   vibe/android/eink/minimal_phone/ build/ios-resources/widgets/
 python3 tools/ios/prepare-font-resources.py
+# Claude host JS runtime (BERRRY_CLAUDE_HOST); never includes Claude Code itself.
+bash tools/ios/stage-claude-host.sh build/ios-resources/claude-host > /dev/null
 xcodegen generate --spec app/ios/project.yml
 # The command frameworks are built arm64-only for the simulator; without this a
 # generic simulator build also links x86_64 and fails on missing ios_system symbols.

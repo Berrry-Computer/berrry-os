@@ -16,6 +16,9 @@ settings:
       - $(inherited)
       - _GNU_SOURCE
       - CONFIG_VERSION=\"2026-06-04\"
+      # Claude Code host (app/ios/ClaudeHost, CommandClaude). Set to 0 for a
+      # build without it; its sources then compile to nothing.
+      - BERRRY_CLAUDE_HOST=1
     OTHER_CFLAGS: ['-fwrapv']
     # Bind the app's libc calls to libSystem before ios_system's replacements.
     # Command frameworks themselves link ios_system first for job-local stdio.
@@ -27,6 +30,7 @@ settings:
         - _GNU_SOURCE
         - DEBUG=1
         - CONFIG_VERSION=\"2026-06-04\"
+        - BERRRY_CLAUDE_HOST=1
 targets:
   Berrry:
     type: application
@@ -84,6 +88,13 @@ targets:
       - ThreadDirectory.h
       - TerminalSession.h
       - TerminalSession.m
+      - CommandClaude.h
+      - CommandClaude.m
+      - ClaudeHost/ClaudeHost.h
+      - ClaudeHost/ClaudeHost.m
+      - path: ../../build/ios-resources/claude-host
+        type: folder
+        buildPhase: resources
       - path: ../../build/ios-resources/commands
         buildPhase: resources
       - path: ../../tools/kindle/artifacts/quickjs-2026-06-04
@@ -156,6 +167,9 @@ targets:
       - sdk: Network.framework
       - sdk: MessageUI.framework
       - sdk: GameController.framework
+      - sdk: JavaScriptCore.framework
+      - sdk: libz.tbd
+      - sdk: libcompression.tbd
   BerrryNativeTests:
     type: bundle.unit-test
     platform: iOS
