@@ -57,6 +57,25 @@
 @property(nonatomic) BOOL frameRequestedLight;
 @end
 
+// {label, launch URL}. Order is the drawer order. Max 50 schemes (iOS limit
+// on LSApplicationQueriesSchemes); keep project.yml in sync.
+static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
+    return @[
+        @[@"App Store", @"itms-apps://"], @[@"Books", @"ibooks://"], @[@"Calendar", @"calshow://"],
+        @[@"FaceTime", @"facetime://"], @[@"Files", @"shareddocuments://"], @[@"Mail", @"message://"],
+        @[@"Maps", @"maps://"], @[@"Music", @"music://"], @[@"Notes", @"mobilenotes://"],
+        @[@"Photos", @"photos-redirect://"], @[@"Podcasts", @"podcasts://"], @[@"Reminders", @"x-apple-reminderkit://"],
+        @[@"Shortcuts", @"shortcuts://"], @[@"Wallet", @"shoebox://"],
+        @[@"Chrome", @"googlechrome://"], @[@"Discord", @"discord://"], @[@"Firefox", @"firefox://"],
+        @[@"Gmail", @"googlegmail://"], @[@"Google Maps", @"comgooglemaps://"], @[@"Instagram", @"instagram://"],
+        @[@"Kindle", @"kindle://"], @[@"Messenger", @"fb-messenger://"], @[@"Netflix", @"nflx://"],
+        @[@"Notion", @"notion://"], @[@"Obsidian", @"obsidian://"], @[@"Signal", @"sgnl://"],
+        @[@"Slack", @"slack://"], @[@"Spotify", @"spotify://"], @[@"Telegram", @"tg://"],
+        @[@"Uber", @"uber://"], @[@"Waze", @"waze://"], @[@"WhatsApp", @"whatsapp://"],
+        @[@"X", @"twitter://"], @[@"YouTube", @"youtube://"], @[@"Zoom", @"zoomus://"],
+    ];
+}
+
 @implementation BerrryNativeServices
 - (instancetype)initWithCanvas:(UIView *)canvas {
     if ((self = [super init])) {
@@ -530,6 +549,35 @@
         NSURL *url = [NSURL URLWithString:text];
         if (![@[@"https", @"http", @"mailto", @"tel", @"sms"] containsObject:url.scheme.lowercaseString]) return @NO;
         [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil]; return @YES;
+    }
+    // iOS has no API to list or launch apps by id. The drawer offers a fixed
+    // catalog of URL schemes and shows the ones canOpenURL reports installed;
+    // every scheme here must also be in LSApplicationQueriesSchemes (project.yml).
+    if ([operation isEqualToString:@"apps.list"]) {
+        NSMutableArray *installed = [NSMutableArray array];
+        for (NSArray *app in BerrryAppCatalog()) {
+            NSURL *url = [NSURL URLWithString:app[1]];
+            if ([UIApplication.sharedApplication canOpenURL:url]) [installed addObject:@{@"label":app[0], @"url":app[1]}];
+        }
+        return installed;
+    }
+    if ([operation isEqualToString:@"apps.open"]) {
+        BOOL known = NO;
+        for (NSArray *app in BerrryAppCatalog()) if ([app[1] isEqualToString:text]) known = YES;
+        NSURL *url = known ? [NSURL URLWithString:text] : nil;
+        if (!url) return @NO;
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil]; return @YES;
+    }
+    if ([operation isEqualToString:@"share"]) {
+        UIViewController *presenter = [self presenter];
+        if (!presenter || !text.length) return @NO;
+        UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[text] applicationActivities:nil];
+        // iPad presents the sheet as a popover, which needs an anchor.
+        sheet.popoverPresentationController.sourceView = presenter.view;
+        sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMidY(presenter.view.bounds), 1, 1);
+        sheet.popoverPresentationController.permittedArrowDirections = 0;
+        [presenter presentViewController:sheet animated:YES completion:nil];
+        return @YES;
     }
     if ([operation isEqualToString:@"web.tabs.create"]) return @([self createTab:text]);
     if ([operation isEqualToString:@"web.tabs.active"]) return @(self.activeTab);

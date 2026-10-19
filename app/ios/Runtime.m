@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#include "../jni/deeplink.h"
 #include "Runtime.h"
 #define BERRRY_EMBEDDED 1
 #define BERRRY_IOS 1
@@ -71,8 +72,14 @@ static int down_x, down_y, dragging, touching;
 static long long down_time;
 static long long drag_repeat_at;
 static int drag_x, drag_y;
-static BOOL open_clock_pending;
-void berrry_open_clock(void) { open_clock_pending = YES; berrry_native_changed(); }
+static char pending_link[128];
+void berrry_open_clock(void) { snprintf(pending_link, sizeof(pending_link), "app.clock@full()"); berrry_native_changed(); }
+int berrry_open_link(const char *url) {
+    char link[sizeof(pending_link)];
+    if (!berrry_deeplink_spec(url, link, sizeof(link))) return 0;
+    memcpy(pending_link, link, sizeof(link)); berrry_native_changed();
+    return 1;
+}
 
 void berrry_native_changed(void) { engine.pending_render = 1; }
 
@@ -175,11 +182,17 @@ int berrry_tick(void) {
     if (native_handler) native_handler(@"terminal.poll", @[]);
     if (drain_terminal_output(&engine)) engine.pending_render = 1;
     drain_jobs(context);
-    if (open_clock_pending) {
-        open_clock_pending = NO;
+    // Links come from any app or page: an app this build lacks is ignored,
+    // not routed to the unsupported screen. Checked here, once the engine
+    // has its module root (a cold-launch link arrives before berrry_start).
+    char *link_target = pending_link[0] ? find_widget_file_for_spec(&engine, pending_link, "index.js") : NULL;
+    if (pending_link[0] && !link_target) pending_link[0] = 0;
+    free(link_target);
+    if (pending_link[0]) {
         JS_SetPropertyStr(context, environment, "lastBack", JS_NewInt32(context, 0));
         JS_SetPropertyStr(context, environment, "lastNavigationParams", JS_NewObject(context));
-        JS_SetPropertyStr(context, environment, "lastNavigation", spec && !strcmp(spec, "app.clock@full()") ? JS_UNDEFINED : JS_NewString(context, "app.clock@full()"));
+        JS_SetPropertyStr(context, environment, "lastNavigation", spec && !strcmp(spec, pending_link) ? JS_UNDEFINED : JS_NewString(context, pending_link));
+        pending_link[0] = 0;
         touching = 0; dragging = 0; engine.pending_render = 1;
     }
     int navigated = handle_pending_navigation(context, &engine, &module, drawing,
@@ -514,6 +527,11 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
     native_method(ctx, clipboard, "set", @"clipboard.set");
     JS_SetPropertyStr(ctx, env, "clipboard", clipboard);
     native_method(ctx, env, "openUrl", @"openUrl");
+    native_method(ctx, env, "share", @"share");
+    JSValue apps = JS_NewObject(ctx);
+    native_method(ctx, apps, "list", @"apps.list");
+    native_method(ctx, apps, "open", @"apps.open");
+    JS_SetPropertyStr(ctx, env, "apps", apps);
     JSValue documents = JS_NewObject(ctx);
     for (NSString *name in @[@"directory", @"status", @"import", @"export"])
         native_method(ctx, documents, name.UTF8String, [@"documents." stringByAppendingString:name]);
@@ -593,6 +611,11 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
     JS_SetPropertyStr(ctx, caps, "networkStatus", JS_NewBool(ctx, native_handler != nil));
     JS_SetPropertyStr(ctx, caps, "volumeStatus", JS_NewBool(ctx, native_handler != nil));
     JS_SetPropertyStr(ctx, caps, "haptics", JS_NewBool(ctx, native_handler && [native_handler(@"haptics.supported", @[]) boolValue]));
+    JS_SetPropertyStr(ctx, caps, "share", JS_TRUE);
+    JS_SetPropertyStr(ctx, caps, "openUrl", JS_TRUE);
+    JS_SetPropertyStr(ctx, caps, "appLaunch", JS_TRUE);
+    JS_SetPropertyStr(ctx, caps, "appList", JS_FALSE); // catalog only: iOS cannot enumerate apps
+    JS_SetPropertyStr(ctx, caps, "deepLink", JS_TRUE);
     JS_SetPropertyStr(ctx, caps, "webview", JS_TRUE);
     JS_SetPropertyStr(ctx, caps, "browser", JS_TRUE);
     JS_SetPropertyStr(ctx, caps, "terminal", JS_TRUE);

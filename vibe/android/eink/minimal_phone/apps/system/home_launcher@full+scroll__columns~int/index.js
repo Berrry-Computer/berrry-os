@@ -410,7 +410,7 @@ module.exports = {
       // System
       { spec: 'app.sound@full()', label: 'Sound', requires: ['volumeStatus'] },
       { spec: 'app.wifi@full()', label: 'WiFi/BT', requires: ['networkStatus'] },
-      { spec: 'app.appdrawer@full()', label: 'Apps', requires: ['androidJni'] },
+      { spec: 'app.appdrawer@full()', label: 'Apps', requires: ['appLaunch'] },
       { spec: 'app.refreshlab@full()', label: 'Refresh', requires: ['androidJni'] },
       { spec: 'app.einktune@full()', label: 'E-ink', requires: ['androidJni'] },
       { spec: 'app.settings@full()', label: 'Settings' },

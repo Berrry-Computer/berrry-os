@@ -242,6 +242,9 @@
     [self.window makeKeyAndVisible];
     return YES;
 }
+- (BOOL)application:(UIApplication *)application openURL:(NSURL *)url options:(NSDictionary *)options {
+    return berrry_open_link(url.absoluteString.UTF8String) != 0;
+}
 - (void)applicationDidEnterBackground:(UIApplication *)application { berrry_save(); }
 - (void)applicationWillTerminate:(UIApplication *)application { berrry_save(); }
 @end

@@ -1179,6 +1179,29 @@ Pipelines without an fx/js stage, and all other compound shell commands,
 still use the existing ios_system path. The direct parser preserves quoted
 arguments without pretending to provide shell expansion.
 
+### Links, sharing and other apps (2026-10-18)
+
+- `berrry://app.foo@full` opens that app from Shortcuts, Safari, Messages or
+  a QR code (`CFBundleURLTypes` in project.yml; `application:openURL:` in
+  Main.m; `berrry_open_link` in Runtime.m). Android gets the same through a
+  `VIEW`/`BROWSABLE` intent filter read in `main.c:apply_launch_intent`. Both
+  parse with `app/jni/deeplink.h`: `app.*` specs only, no params (any page can
+  fire a link), and an app the build lacks is ignored.
+- `env.share(text)` presents the share sheet (anchored for the iPad popover).
+  `_android.shareText` forwards to it, so QR Scan's Share works on iOS.
+- The app drawer works on iOS as a catalog: `env.apps.list()` returns the
+  entries of `BerrryAppCatalog` (NativeServices.m, 35 apps) that `canOpenURL`
+  reports installed, and `env.apps.open(url)` opens one. The schemes must also
+  be in `LSApplicationQueriesSchemes` (max 50). Tiles are monograms: iOS gives
+  no access to other apps' icons. The launcher gates the tile on `appLaunch`.
+- iOS asks "Open in Berrry OS?" before following a link. The simulator's UI
+  automation cannot see that prompt, so `DeepLinkTests` call the app
+  delegate in-process instead; `SmokeTests.testAppDrawerCatalog` opens the
+  drawer from the launcher.
+- Simulator run: `DeepLinkTests` 2/2, `testAppDrawerCatalog` and
+  `testClockNativeAlarms` pass, `TerminalSessionTests` 18/0/1
+  (`build/ios-links.log`). Android: `make ndk` builds; not run on a phone.
+
 ### Fx and JS in command lists (2026-10-18)
 
 `cd notes && fx ask -- 'summarize todo.md' > summary.txt; cat summary.txt`,
@@ -1201,6 +1224,13 @@ goes to ios_system, which handles its own lists and redirections.
 - With `2>&1`, stdout and stderr are relayed separately, so both reach the
   target but their relative order is not preserved.
 - Ctrl-C cancels the running item and skips the rest of the list (status 130).
+- Descriptors: `1>` is `>`, `0<` is `<`, and `2>`, `2>>`, `2>&1` are
+  supported; any other number (`3>`, `1>&2`, `2>&10`) is an error rather than
+  an argument. Only regular files and devices can be redirected: a FIFO or
+  socket is refused, since opening one could block where Ctrl-C cannot reach.
+- Typeahead is not kept between items. Each item's stdin relay reads the
+  terminal eagerly, so text typed while `sleep 2` runs in `sleep 2; js ...`
+  goes to `sleep` and is lost, where sh would leave it for `js`.
 - Still rejected with an explicit error: expansion (`$`, globs, `~`), subshells,
   background `&`, `&>`, here-documents and other descriptor duplications.
 

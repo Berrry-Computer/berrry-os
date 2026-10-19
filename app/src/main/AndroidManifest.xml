@@ -117,6 +117,15 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
 
+            <!-- berrry://app.foo@full opens that app (app.* specs only, no
+                 params; parsing in app/jni/deeplink.h). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="berrry" />
+            </intent-filter>
+
             <!-- SENDTO: the compose target for sms:/mms: links. Required for
                  default-SMS eligibility. P1 only declares the filter (eligibility);
                  deep-linking the URI into compose is P2. -->

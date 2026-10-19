@@ -613,7 +613,7 @@ function renderResult(ctx, env, y0) {
   var acts = [];
   if (c.open) acts.push({ label: 'Open', id: 'open' });
   acts.push({ label: c.copyLabel || 'Copy', id: 'copy' });
-  if (hasJni(env)) acts.push({ label: 'Share', id: 'share' });
+  if (hasJni(env) || env.share) acts.push({ label: 'Share', id: 'share' });
   var cols = layoutX(PAD, W - PAD * 2).cols(acts.length, GAP);
   for (var a = 0; a < acts.length; a++)
     drawButton(ctx, env, acts[a].label, cols[a].x, actY, cols[a].w, btnH, acts[a].id,
@@ -733,7 +733,7 @@ function onInput(events, env) {
         s.toast = 'Copied';
         return true;
       }
-      if (hit === 'share' && hasJni(env)) { Android.shareText(env, text, 'Share scan'); return true; }
+      if (hit === 'share' && (hasJni(env) || env.share)) { Android.shareText(env, text, 'Share scan'); return true; }
       if (key === 'Enter' && c.open) { Android.openUrl(env, c.open); return true; }
       return false;
     }

@@ -11,6 +11,7 @@
 #include <signal.h>
 #include <sys/system_properties.h>
 
+#include "deeplink.h"
 #include "vibe_api.h"
 #include "renderer.h"
 #include "font.h"
@@ -292,6 +293,23 @@ static void apply_launch_intent(VibeApp* v, struct android_app* app) {
         (*env)->DeleteLocalRef(env, navVal);
     }
     (*env)->DeleteLocalRef(env, navKey);
+
+    /* berrry://app.foo@full from another app, a browser or a QR code. */
+    jmethodID getData = (*env)->GetMethodID(env, intentCls, "getDataString", "()Ljava/lang/String;");
+    jstring dataVal = (jstring)(*env)->CallObjectMethod(env, intent_obj, getData);
+    if (dataVal) {
+        const char* url = (*env)->GetStringUTFChars(env, dataVal, NULL);
+        char link[128];
+        /* Any app can fire a link: ignore apps this build does not have
+         * rather than leave an unrenderable screen on the stack. */
+        if (url && berrry_deeplink_spec(url, link, sizeof(link)) && widget_find_js_path(link)) {
+            LOGI("Intent deep link: %s", link);
+            jsc_nav_reset(v->jsc);
+            jsc_nav_push(v->jsc, link);
+        }
+        if (url) (*env)->ReleaseStringUTFChars(env, dataVal, url);
+        (*env)->DeleteLocalRef(env, dataVal);
+    }
 
     jstring almKey = (*env)->NewStringUTF(env, "alarm");
     jstring almVal = (jstring)(*env)->CallObjectMethod(env, intent_obj, getExtra, almKey);

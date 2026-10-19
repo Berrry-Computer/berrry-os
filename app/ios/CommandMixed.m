@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static const size_t streamCap = 1024 * 1024;
 // A deferred native group has no reader yet, so everything upstream writes is
@@ -316,12 +317,23 @@ static NSArray *tokenizeList(NSString *command, BOOL *sawOperator, NSString **fa
         if (!c && i < command.length) { problem = @"NUL byte in command"; break; }
         if (!quote && (!c || c == ' ' || c == '\t' || [@"|&;<>()\n\r" rangeOfString:[NSString stringWithCharacters:&c length:1]].location != NSNotFound)) {
             NSString *op = nil;
-            if (c == '>' && started && !quoted && [word isEqualToString:@"2"]) {
-                // `2>` binds to the word "2" only when it touches the operator.
+            // A run of digits touching > or < is a descriptor, as in sh.
+            BOOL digits = started && !quoted && word.length && (c == '>' || c == '<');
+            for (NSUInteger d = 0; digits && d < word.length; d++)
+                if (!isdigit([word characterAtIndex:d])) digits = NO;
+            if (digits) {
+                NSString *fd = [word copy];
                 started = NO; [word setString:@""];
-                if (next == '&' && i + 2 < command.length && [command characterAtIndex:i + 2] == '1') { op = @"2>&1"; i += 2; }
-                else if (next == '>') { op = @"2>>"; i++; }
-                else op = @"2>";
+                unichar after = i + 3 < command.length ? [command characterAtIndex:i + 3] : 0;
+                if (c == '<' && ![fd isEqual:@"0"]) problem = problem ?: @"Only stdin (0<) can be redirected for reading with fx/js";
+                else if (c == '>' && [fd isEqual:@"2"] && next == '&') {
+                    BOOL one = i + 2 < command.length && [command characterAtIndex:i + 2] == '1';
+                    if (one && (!after || [@" \t;|&<>()" rangeOfString:[NSString stringWithCharacters:&after length:1]].location != NSNotFound)) { op = @"2>&1"; i += 2; }
+                    else problem = problem ?: @"Only 2>&1 descriptor duplication is supported with fx/js";
+                } else if (c == '>' && [fd isEqual:@"2"]) {
+                    if (next == '>') { op = @"2>>"; i++; } else op = @"2>";
+                } else if (c == '>' && ![fd isEqual:@"1"]) problem = problem ?: @"Only 1>, 2> and 2>&1 descriptors are supported with fx/js";
+                // 1> and 0< fall through to plain > and <.
             }
             if (started) { [tokens addObject:[word copy]]; [word setString:@""]; started = quoted = NO; }
             // A plain `|` is a pipeline, which BerrryParseMixedPipeline owns.
@@ -451,9 +463,16 @@ static int runList(BerrryCommandJob *job, NSArray<NSDictionary *> *items, int in
             if ([kind isEqual:@"2>&1"]) { err = out; continue; }
             NSString *path = name.isAbsolutePath ? name : [job.workingDirectory stringByAppendingPathComponent:name];
             int flags = [kind isEqual:@"<"] ? O_RDONLY : O_WRONLY | O_CREAT | ([kind hasSuffix:@">>"] ? O_APPEND : O_TRUNC);
-            int fd = open(path.fileSystemRepresentation, flags | O_CLOEXEC, 0666);
+            // O_NONBLOCK: a FIFO without a peer must not block this thread
+            // where Ctrl-C cannot reach it. Only files and devices are allowed.
+            int fd = open(path.fileSystemRepresentation, flags | O_CLOEXEC | O_NONBLOCK, 0666);
             if (fd < 0) { dprintf(errors, "%s: %s\n", name.UTF8String, strerror(errno)); failed = YES; break; }
             [opened addObject:@(fd)];
+            struct stat info;
+            if (fstat(fd, &info) || !(S_ISREG(info.st_mode) || S_ISCHR(info.st_mode))) {
+                dprintf(errors, "%s: only files and devices can be redirected with fx/js\n", name.UTF8String);
+                failed = YES; break;
+            }
             if ([kind isEqual:@"<"]) in = fd;
             else if ([kind hasPrefix:@"2"]) err = fd;
             else out = fd;

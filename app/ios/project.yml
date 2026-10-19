@@ -111,7 +111,12 @@ targets:
         NSContactsUsageDescription: Berrry reads your contacts and saves changes you make in the Contacts app.
         NSCalendarsUsageDescription: Berrry reads your calendars and saves event changes you make in the Calendar app.
         NSCalendarsFullAccessUsageDescription: Berrry reads your calendars and saves event changes you make in the Calendar app.
-        LSApplicationQueriesSchemes: [tel, sms]
+        # Probed by canOpenURL: tel/sms handoff plus the app drawer catalog
+        # (BerrryAppCatalog in NativeServices.m). iOS allows at most 50.
+        LSApplicationQueriesSchemes: [tel, sms, itms-apps, ibooks, calshow, facetime, shareddocuments, message, maps, music, mobilenotes, photos-redirect, podcasts, x-apple-reminderkit, shortcuts, shoebox, googlechrome, discord, firefox, googlegmail, comgooglemaps, instagram, kindle, fb-messenger, nflx, notion, obsidian, sgnl, slack, spotify, tg, uber, waze, whatsapp, twitter, youtube, zoomus]
+        CFBundleURLTypes:
+          - CFBundleURLName: com.berrry.os.app-link
+            CFBundleURLSchemes: [berrry]
         UIBackgroundModes: [audio]
         LSSupportsOpeningDocumentsInPlace: true
         NSAppTransportSecurity:

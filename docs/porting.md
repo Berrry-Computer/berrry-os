@@ -129,7 +129,18 @@ Canonical keys, as set by the Kindle host
   shell         pty  terminal
   ios-reduced   callHandoff  messageHandoff  networkStatus  volumeStatus
                 localCommands  ios
+  handoff       share  openUrl  appLaunch  appList  deepLink
 ```
+
+The `handoff` keys cover moving between Berrry and other apps. `share` is the
+system share target (Android ACTION_SEND via `_android.shareText`, iOS
+`env.share` share sheet). `openUrl` opens a URL in another app. `appLaunch`
+means the app drawer can open other apps; `appList` means it can enumerate
+them (Android only: iOS offers a fixed URL-scheme catalog, filtered by
+`canOpenURL`). `deepLink` means `berrry://app.foo@full` opens that app from
+outside (Android intent filter, iOS URL scheme, both parsed by
+`app/jni/deeplink.h`: `app.*` specs only, no params, unknown apps ignored).
+The Kindle sets all five false; iOS sets all but `appList`.
 
 The `ios-reduced` keys describe a smaller version of an Android feature that
 iOS permits: `callHandoff` / `messageHandoff` hand a dialled number or a

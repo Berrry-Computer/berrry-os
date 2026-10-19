@@ -1119,6 +1119,23 @@ final class SmokeTests: XCTestCase {
         XCTAssertFalse(app.webViews.firstMatch.exists)
     }
 
+    func testAppDrawerCatalog() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Apps"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Apps"].tap()
+        // The drawer lists the catalog apps canOpenURL reports installed.
+        XCTAssertTrue(app.buttons["app:0"].waitForExistence(timeout: 10))
+        let drawer = XCTAttachment(screenshot: app.screenshot())
+        drawer.name = "App drawer catalog"; drawer.lifetime = .keepAlways; add(drawer)
+        app.buttons["back_btn"].tap()
+        XCTAssertTrue(app.buttons["Apps"].waitForExistence(timeout: 5))
+    }
+
     func testLauncherNotesAndPersistence() {
         let app = XCUIApplication()
         app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString

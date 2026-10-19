@@ -8,7 +8,11 @@
 // e-ink fb (android.appIconLuma + ctx.blitLuma); a monogram shows while the
 // icon loads or if rasterization fails.
 //
-// requires:['androidJni'] - no LauncherApps on the Kindle host.
+// iOS cannot enumerate apps: env.apps.list() returns the installed entries of
+// a fixed URL-scheme catalog (NativeServices.m), and env.apps.open launches
+// one. Those tiles have no icon (iOS gives no access), so they use monograms.
+//
+// requires:['appLaunch'] - no app launching on the Kindle host.
 
 var android = require('./_android.js');
 
@@ -41,7 +45,11 @@ function iconFor(env, pkg) {
   return null;
 }
 
+function iosCatalog(env) { return !!(env.apps && env.apps.list); }
+function canLaunch(env) { return hasJni(env) || iosCatalog(env); }
+
 function startScan(env) {
+  if (iosCatalog(env)) { _apps = env.apps.list() || []; return; }
   if (_loading || !hasJni(env)) return;
   _loading = true;
   _error = null;
@@ -66,13 +74,14 @@ module.exports = {
   },
 
   onInput: function (events, env) {
-    if (!hasJni(env)) return false;
+    if (!canLaunch(env)) return false;
     return eachInputEvent(env, events, function (env) {
       if (handleBack(env)) return true;
       var hit = env.input.hit;
       if (hit && hit.indexOf('app:') === 0 && _apps) {
         var a = _apps[parseInt(hit.slice(4), 10)];
         if (a && a.pkg) android.launchApp(env, a.pkg);
+        else if (a && a.url) env.apps.open(a.url);
         return true;
       }
       // Paging: managed pageList, so turn the page here. totalPages comes from
@@ -84,8 +93,8 @@ module.exports = {
 
   render: function (ctx, env) {
     ctx.clear('#FFFFFF');
-    if (!hasJni(env)) {
-      drawUnavailable(ctx, env, 'App Drawer', 'Launching other apps needs Android.');
+    if (!canLaunch(env)) {
+      drawUnavailable(ctx, env, 'App Drawer', 'Launching other apps needs Android or iOS.');
       return;
     }
 

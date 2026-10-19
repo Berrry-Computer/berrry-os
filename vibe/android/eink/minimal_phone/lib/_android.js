@@ -167,10 +167,12 @@ function settingsPutFloat(env, ns, key, val, cb) {
 
 // android.shareText(env, text, [title]) — fire an ACTION_SEND chooser so the
 // user can push `text` to any app (messages, mail, notes, ...). Pure JNI, the
-// same shape as openUrl but SEND + EXTRA_TEXT + createChooser. Gate callers on
-// hasJni(env); the Kindle host has no env.jni.
+// same shape as openUrl but SEND + EXTRA_TEXT + createChooser. On iOS env.share
+// opens the system share sheet instead. Gate callers on hostSupports(env,
+// 'share') or hasJni(env) || env.share; the Kindle host has neither.
 function shareText(env, text, title) {
   if (!text) return;
+  if (env.share) return env.share(text, title);   // iOS share sheet
   var activity = env.jni.getActivity();
 
   env.jni.findClass('android/content/Intent', function(err, intentCls) {

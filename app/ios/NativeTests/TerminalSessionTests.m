@@ -1,3 +1,4 @@
+#include <sys/stat.h>
 #import <XCTest/XCTest.h>
 #import "../TerminalSession.h"
 #import "../CommandFx.h"
@@ -236,10 +237,16 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     XCTAssertTrue(BerrryParseCommandList(@"js -e 1 2 > out", &items, &error));
     XCTAssertEqualObjects(items[0][@"stages"], (@[@[@"js", @"-e", @"1", @"2"]]));
     XCTAssertEqualObjects(items[0][@"redirects"][0][0], @">");
+    // 1> is plain >; 0< is plain <.
+    XCTAssertTrue(BerrryParseCommandList(@"js -e 1 1>out 0<in", &items, &error));
+    XCTAssertEqualObjects(items[0][@"stages"], (@[@[@"js", @"-e", @"1"]]));
+    XCTAssertEqualObjects(items[0][@"redirects"][0][0], @">");
+    XCTAssertEqualObjects(items[0][@"redirects"][1][0], @"<");
     for (NSString *command in @[@"fx --version &", @"(fx --version)", @"fx --version && ", @"&& fx --version",
                                 @"fx --version >", @"fx --version | cat <in", @"fx --version > out | cat",
                                 @"fx --version 2>&1 | cat", @"js -e 1 << EOF", @"js -e 1 > $HOME/x", @"js -e 1 ;; echo",
-                                @"fx --version | ; echo", @"js -e 1 &> out"]) {
+                                @"fx --version | ; echo", @"js -e 1 &> out",
+                                @"js -e 1 2>&10", @"js -e 1 3>out", @"js -e 1 1>&2", @"js -e 1 5<in"]) {
         error = nil; items = @[];
         XCTAssertTrue(BerrryParseCommandList(command, &items, &error), @"%@", command);
         XCTAssertNil(items, @"%@", command); XCTAssertNotNil(error, @"%@", command);
@@ -295,6 +302,12 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     // Both streams land in the file; their relative order is not preserved.
     XCTAssertTrue([file(@"both.txt") containsString:@"out\n"], @"%@", file(@"both.txt"));
     XCTAssertTrue([file(@"both.txt") containsString:@"both"], @"%@", file(@"both.txt"));
+    // A FIFO with no writer would block open(); it is refused instead.
+    XCTAssertEqual(mkfifo([directory stringByAppendingPathComponent:@"pipe"].fileSystemRepresentation, 0600), 0);
+    [self send:@"js -e 1 < pipe; echo after-fifo\r" terminal:terminal];
+    output = [self read:terminal until:@"\r\n$ "];
+    XCTAssertTrue([output containsString:@"only files and devices"], @"%@", output);
+    XCTAssertTrue([output containsString:@"\r\nafter-fifo\r\n"], @"%@", output);
     [self send:@"js -e 1 < missing.txt && echo no\r" terminal:terminal];
     output = [self read:terminal until:@"\r\n$ "];
     XCTAssertTrue([output containsString:@"missing.txt: No such file"], @"%@", output);

@@ -7789,6 +7789,12 @@ static JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, caps, "terminal", JS_NewBool(ctx, BERRRY_HAVE_PTY ? 1 : 0));
     JS_SetPropertyStr(ctx, caps, "opengl", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, caps, "haptics", JS_NewBool(ctx, 0));
+    /* Handing off to other apps: a host sets these true when it can. */
+    JS_SetPropertyStr(ctx, caps, "share", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "openUrl", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "appLaunch", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "appList", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "deepLink", JS_NewBool(ctx, 0));
 #ifdef BERRRY_IOS
     JS_SetPropertyStr(ctx, system, "platform", JS_NewString(ctx, "ios"));
     JS_SetPropertyStr(ctx, caps, "ios", JS_NewBool(ctx, 1));

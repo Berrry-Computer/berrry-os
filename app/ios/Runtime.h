@@ -23,6 +23,8 @@ void berrry_set_native_request_handler(BerrryNativeRequestHandler handler);
 #endif
 void berrry_native_changed(void);
 void berrry_open_clock(void);
+/* berrry://app.foo@full; 0 when the link is not an app link (app/jni/deeplink.h). */
+int berrry_open_link(const char *url);
 
 void berrry_enable_native_keyboard(void);
 int berrry_native_keyboard_visible(void);
