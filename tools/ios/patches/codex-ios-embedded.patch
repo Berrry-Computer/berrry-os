@@ -1,0 +1,981 @@
+diff --git a/codex-rs/arg0/src/lib.rs b/codex-rs/arg0/src/lib.rs
+index 31ed3723c2..e35adea78a 100644
+--- a/codex-rs/arg0/src/lib.rs
++++ b/codex-rs/arg0/src/lib.rs
+@@ -18,6 +18,26 @@ use codex_windows_sandbox::CODEX_WINDOWS_SANDBOX_ARG1;
+ use std::os::unix::fs::symlink;
+ use tempfile::TempDir;
+ 
++/// Argument vector for embedded hosts (Berrry OS on iOS), where Codex runs
++/// in-process and `std::env::args_os()` is the host app's argv.
++static EMBEDDED_ARGS: std::sync::Mutex<Option<Vec<OsString>>> = std::sync::Mutex::new(None);
++
++pub fn set_embedded_args(args: Option<Vec<OsString>>) {
++    if let Ok(mut slot) = EMBEDDED_ARGS.lock() {
++        *slot = args;
++    }
++}
++
++/// The invocation's argv: the embedded override when set, else the process argv.
++pub fn args_os() -> Vec<OsString> {
++    if let Ok(slot) = EMBEDDED_ARGS.lock()
++        && let Some(args) = slot.as_ref()
++    {
++        return args.clone();
++    }
++    std::env::args_os().collect()
++}
++
+ const APPLY_PATCH_ARG0: &str = "apply_patch";
+ const MISSPELLED_APPLY_PATCH_ARG0: &str = "applypatch";
+ const LOCK_FILENAME: &str = ".lock";
+@@ -60,7 +80,7 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+     #[cfg(target_os = "linux")]
+     codex_utils_pty::init_spawn_helper(std::env::args_os());
+     // Determine if we were invoked via the special alias.
+-    let mut args = std::env::args_os();
++    let mut args = args_os().into_iter();
+     let argv0 = args.next().unwrap_or_default();
+     let exe_name = Path::new(&argv0)
+         .file_name()
+@@ -97,14 +117,14 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+                 let mut stderr = std::io::stderr();
+                 let cwd = match codex_utils_absolute_path::AbsolutePathBuf::current_dir() {
+                     Ok(cwd) => cwd,
+-                    Err(_) => std::process::exit(1),
++                    Err(_) => (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1),
+                 };
+                 let runtime = match tokio::runtime::Builder::new_current_thread()
+                     .enable_all()
+                     .build()
+                 {
+                     Ok(runtime) => runtime,
+-                    Err(_) => std::process::exit(1),
++                    Err(_) => (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1),
+                 };
+                 let cwd = cwd.into();
+                 match runtime.block_on(codex_apply_patch::apply_patch(
+@@ -124,13 +144,17 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+                 1
+             }
+         };
+-        std::process::exit(exit_code);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(exit_code);
+     }
+ 
+     // This modifies the environment, which is not thread-safe, so do this
+     // before creating any threads/the Tokio runtime.
+     load_dotenv();
+ 
++    // iOS: no executables to alias; helpers are dispatched in-process.
++    #[cfg(target_os = "ios")]
++    return None;
++    #[allow(unreachable_code)]
+     let (path_entry_guard, updated_path_env_var) = prepare_path_env_var_with_aliases(
+         InstallContext::current(),
+         std::env::var_os("PATH"),
+diff --git a/codex-rs/cli/Cargo.toml b/codex-rs/cli/Cargo.toml
+index 608921c370..a5322364e8 100644
+--- a/codex-rs/cli/Cargo.toml
++++ b/codex-rs/cli/Cargo.toml
+@@ -119,6 +119,9 @@ windows-sys = { workspace = true, features = [
+     "Win32_System_Threading",
+ ] }
+ 
++[target.'cfg(target_os = "ios")'.dependencies]
++codex-utils-pty = { workspace = true }
++
+ [dev-dependencies]
+ app_test_support = { workspace = true }
+ assert_cmd = { workspace = true }
+diff --git a/codex-rs/cli/src/ios_embedded.rs b/codex-rs/cli/src/ios_embedded.rs
+new file mode 100644
+index 0000000000..9408ececb8
+--- /dev/null
++++ b/codex-rs/cli/src/ios_embedded.rs
+@@ -0,0 +1,229 @@
++//! In-process entry point for Berrry OS on iOS. iOS has no child processes,
++//! so the host app loads this crate as a framework and calls
++//! [`berrry_codex_run`] on a dedicated thread with exact argv/envp/cwd and
++//! three borrowed descriptors. Runs are serialized: process-wide stdio, env
++//! and cwd are swapped in for the duration of one invocation and restored.
++//! `std::process::exit` is patched to unwind with the exit code on iOS.
++
++use std::ffi::CStr;
++use std::ffi::OsString;
++use std::io::Write;
++use std::os::raw::c_char;
++use std::os::raw::c_int;
++use std::os::unix::ffi::OsStrExt;
++use std::os::unix::ffi::OsStringExt;
++use std::sync::Mutex;
++
++static RUN_LOCK: Mutex<()> = Mutex::new(());
++
++unsafe fn c_strings(list: *const *const c_char, count: Option<usize>) -> Vec<Vec<u8>> {
++    let mut out = Vec::new();
++    if list.is_null() {
++        return out;
++    }
++    let mut index = 0;
++    loop {
++        if count.is_some_and(|count| index >= count) {
++            break;
++        }
++        let item = unsafe { *list.add(index) };
++        if item.is_null() {
++            break;
++        }
++        out.push(unsafe { CStr::from_ptr(item) }.to_bytes().to_vec());
++        index += 1;
++    }
++    out
++}
++
++/// Install the host's process API (see app/ios/CommandProcess.h). NULL removes it.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn berrry_codex_set_process_api(
++    api: *const codex_utils_pty::ios::BerrryProcessAPI,
++) {
++    let api = if api.is_null() {
++        None
++    } else {
++        Some(unsafe { *api })
++    };
++    codex_utils_pty::ios::set_process_api(api);
++}
++
++fn process_cwd() -> Option<std::path::PathBuf> {
++    // A fresh thread has no per-thread directory, so this is the process cwd.
++    std::thread::spawn(|| std::env::current_dir().ok())
++        .join()
++        .ok()
++        .flatten()
++}
++
++/// Run one Codex CLI invocation. Returns its exit status.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn berrry_codex_run(
++    argc: c_int,
++    argv: *const *const c_char,
++    envp: *const *const c_char,
++    cwd: *const c_char,
++    input: c_int,
++    output: c_int,
++    errors: c_int,
++) -> c_int {
++    let _guard = RUN_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
++    let args: Vec<OsString> = unsafe { c_strings(argv, Some(argc.max(0) as usize)) }
++        .into_iter()
++        .map(OsString::from_vec)
++        .collect();
++    let env = unsafe { c_strings(envp, None) };
++
++    // Job environment over the app environment; remember what to restore.
++    let mut restore_env: Vec<(OsString, Option<OsString>)> = Vec::new();
++    for entry in env {
++        let Some(split) = entry.iter().position(|byte| *byte == b'=') else {
++            continue;
++        };
++        if split == 0 {
++            continue;
++        }
++        let key = OsString::from_vec(entry[..split].to_vec());
++        let value = OsString::from_vec(entry[split + 1..].to_vec());
++        restore_env.push((key.clone(), std::env::var_os(&key)));
++        unsafe { std::env::set_var(&key, &value) };
++    }
++
++    let saved_cwd = process_cwd();
++    if !cwd.is_null() {
++        let dir = std::ffi::OsStr::from_bytes(unsafe { CStr::from_ptr(cwd) }.to_bytes());
++        let _ = std::env::set_current_dir(dir);
++    }
++
++    let _ = std::io::stdout().flush();
++    let _ = std::io::stderr().flush();
++    let saved = unsafe { [libc::dup(0), libc::dup(1), libc::dup(2)] };
++    unsafe {
++        libc::dup2(input, 0);
++        libc::dup2(output, 1);
++        libc::dup2(errors, 2);
++    }
++
++    codex_arg0::set_embedded_args(Some(args));
++    let result = std::panic::catch_unwind(super::main);
++    codex_arg0::set_embedded_args(None);
++
++    let status = match result {
++        Ok(Ok(())) => 0,
++        Ok(Err(err)) => {
++            eprintln!("Error: {err:?}");
++            1
++        }
++        Err(payload) => match payload.downcast::<i32>() {
++            Ok(code) => *code,
++            Err(_) => 101, // a real panic; the hook already printed it
++        },
++    };
++
++    let _ = std::io::stdout().flush();
++    let _ = std::io::stderr().flush();
++    for (fd, copy) in saved.into_iter().enumerate() {
++        if copy >= 0 {
++            unsafe {
++                libc::dup2(copy, fd as c_int);
++                libc::close(copy);
++            }
++        }
++    }
++    if let Some(dir) = saved_cwd {
++        let _ = std::env::set_current_dir(dir);
++    }
++    for (key, value) in restore_env.into_iter().rev() {
++        match value {
++            Some(value) => unsafe { std::env::set_var(&key, value) },
++            None => unsafe { std::env::remove_var(&key) },
++        }
++    }
++    status
++}
++
++/// Unit-level proof of Codex's exec path on iOS: spawn `argv` through
++/// `codex_utils_pty::spawn_pipe_process_no_stdin` (what unified exec uses via
++/// codex-sandboxing), copy combined output to `output`, return the exit code
++/// (or -errno on spawn failure).
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn berrry_codex_exec_probe(
++    argc: c_int,
++    argv: *const *const c_char,
++    envp: *const *const c_char,
++    cwd: *const c_char,
++    output: c_int,
++) -> c_int {
++    let args: Vec<String> = unsafe { c_strings(argv, Some(argc.max(0) as usize)) }
++        .into_iter()
++        .map(|arg| String::from_utf8_lossy(&arg).into_owned())
++        .collect();
++    let env: std::collections::HashMap<String, String> = unsafe { c_strings(envp, None) }
++        .into_iter()
++        .filter_map(|entry| {
++            let entry = String::from_utf8_lossy(&entry).into_owned();
++            let (key, value) = entry.split_once('=')?;
++            Some((key.to_string(), value.to_string()))
++        })
++        .collect();
++    let cwd = if cwd.is_null() {
++        std::path::PathBuf::from("/")
++    } else {
++        std::path::PathBuf::from(std::ffi::OsStr::from_bytes(
++            unsafe { CStr::from_ptr(cwd) }.to_bytes(),
++        ))
++    };
++    let Some((program, rest)) = args.split_first() else {
++        return -libc::EINVAL;
++    };
++    let runtime = match tokio::runtime::Builder::new_multi_thread()
++        .worker_threads(2)
++        .enable_all()
++        .build()
++    {
++        Ok(runtime) => runtime,
++        Err(_) => return -libc::EIO,
++    };
++    runtime.block_on(async move {
++        let spawned = match codex_utils_pty::spawn_pipe_process_no_stdin(
++            program,
++            rest,
++            &cwd,
++            &env,
++            &None,
++            &[],
++        )
++        .await
++        {
++            Ok(spawned) => spawned,
++            Err(err) => {
++                let message = format!("codex exec probe: {err}\n");
++                unsafe { libc::write(output, message.as_ptr().cast(), message.len()) };
++                return -libc::ENOEXEC;
++            }
++        };
++        let codex_utils_pty::SpawnedProcess {
++            session: _session,
++            stdout_rx,
++            stderr_rx,
++            exit_rx,
++        } = spawned;
++        let mut combined = codex_utils_pty::combine_output_receivers(stdout_rx, stderr_rx);
++        let drain = tokio::spawn(async move {
++            let mut bytes = Vec::new();
++            while let Ok(chunk) = combined.recv().await {
++                bytes.extend_from_slice(&chunk);
++            }
++            bytes
++        });
++        let code = exit_rx.await.unwrap_or(-1);
++        let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), drain)
++            .await
++            .ok()
++            .and_then(Result::ok)
++            .unwrap_or_default();
++        unsafe { libc::write(output, bytes.as_ptr().cast(), bytes.len()) };
++        code
++    })
++}
+diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
+index 9d540c3124..8bef3392d5 100644
+--- a/codex-rs/cli/src/main.rs
++++ b/codex-rs/cli/src/main.rs
+@@ -52,6 +52,8 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+ 
+ #[cfg(any(target_os = "macos", target_os = "windows"))]
+ mod app_cmd;
++#[cfg(target_os = "ios")]
++mod ios_embedded;
+ mod cloud_config;
+ mod daemon_install;
+ mod daemon_telemetry;
+@@ -778,7 +780,7 @@ fn handle_app_exit(
+     }
+     if is_fatal {
+         std::io::stdout().flush()?;
+-        std::process::exit(1);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+     }
+     if let Some(action) = update_action {
+         run_update_action(action, cli_executable)?;
+@@ -1048,7 +1050,13 @@ async fn cli_main(
+         remote,
+         mut interactive,
+         subcommand,
+-    } = MultitoolCli::parse();
++    } = match MultitoolCli::try_parse_from(codex_arg0::args_os()) {
++        Ok(cli) => cli,
++        Err(err) => {
++            let _ = err.print();
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(err.exit_code());
++        }
++    };
+     // Retain the launch target through TUI exit, even if a launcher changes selection.
+     let daemon_cli_executable = arg0_paths
+         .codex_self_exe
+@@ -1292,7 +1300,7 @@ async fn cli_main(
+                     .await?;
+                     if exit == codex_app_server::AppServerExit::Forced {
+                         // Runtime teardown can wait forever for blocked rollout I/O.
+-                        std::process::exit(0);
++                        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+                     }
+                 }
+                 Some(AppServerSubcommand::Daemon(daemon_cli)) => match daemon_cli.subcommand {
+@@ -1588,7 +1596,7 @@ async fn cli_main(
+                         eprintln!(
+                             "Choose one login credential source: --with-api-key or --with-access-token."
+                         );
+-                        std::process::exit(1);
++                        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+                     } else if login_cli.use_device_code {
+                         run_login_with_device_code(
+                             login_cli.config_overrides,
+@@ -1600,7 +1608,7 @@ async fn cli_main(
+                         eprintln!(
+                             "The --api-key flag is no longer supported. Pipe the key instead, e.g. `printenv OPENAI_API_KEY | codex login --with-api-key`."
+                         );
+-                        std::process::exit(1);
++                        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+                     } else if login_cli.with_api_key {
+                         let api_key = read_api_key_from_stdin();
+                         run_login_with_api_key(login_cli.config_overrides, api_key).await;
+diff --git a/codex-rs/exec/src/lib.rs b/codex-rs/exec/src/lib.rs
+index f97ce42737..fc80469da1 100644
+--- a/codex-rs/exec/src/lib.rs
++++ b/codex-rs/exec/src/lib.rs
+@@ -352,7 +352,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
+         #[allow(clippy::print_stderr)]
+         Err(e) => {
+             eprintln!("Error parsing -c overrides: {e}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     };
+ 
+@@ -370,7 +370,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
+         Ok(codex_home) => codex_home,
+         Err(err) => {
+             eprintln!("Error finding codex home: {err}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     };
+     let user_config_path = config_profile_v2
+@@ -647,7 +647,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
+                 "Error loading rules:\n{}",
+                 format_exec_policy_error_with_source(&err)
+             );
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     }
+ 
+@@ -657,7 +657,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
+         && let Err(err) = enforce_login_restrictions(&config.auth_config()).await
+     {
+         eprintln!("{err}");
+-        std::process::exit(1);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+     }
+ 
+     let otel = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+@@ -846,7 +846,7 @@ async fn load_bootstrap_config_or_exit(
+             } else {
+                 eprintln!("Error loading config.toml: {err}");
+             }
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     }
+ }
+@@ -1015,7 +1015,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
+         && get_git_repo_root(&default_cwd).is_none()
+     {
+         eprintln!("Not inside a trusted directory and --skip-git-repo-check was not specified.");
+-        std::process::exit(1);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+     }
+ 
+     let mut request_ids = RequestIdSequencer::new();
+@@ -1401,7 +1401,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
+     }
+     event_processor.print_final_output();
+     if error_seen {
+-        std::process::exit(1);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+     }
+ 
+     Ok(())
+@@ -2223,7 +2223,7 @@ fn load_output_schema(path: Option<PathBuf>) -> Option<Value> {
+                 "Failed to read output schema file {}: {err}",
+                 path.display()
+             );
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     };
+ 
+@@ -2234,7 +2234,7 @@ fn load_output_schema(path: Option<PathBuf>) -> Option<Value> {
+                 "Output schema file {} is not valid JSON: {err}",
+                 path.display()
+             );
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     }
+ }
+@@ -2320,7 +2320,7 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
+             eprintln!(
+                 "No prompt provided. Either specify one as an argument or pipe the prompt into stdin."
+             );
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+         StdinPromptBehavior::RequiredIfPiped => {
+             eprintln!("Reading prompt from stdin...");
+@@ -2335,14 +2335,14 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
+     let mut bytes = Vec::new();
+     if let Err(e) = std::io::stdin().read_to_end(&mut bytes) {
+         eprintln!("Failed to read prompt from stdin: {e}");
+-        std::process::exit(1);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+     }
+ 
+     let buffer = match decode_prompt_bytes(&bytes) {
+         Ok(s) => s,
+         Err(e) => {
+             eprintln!("Failed to read prompt from stdin: {e}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     };
+ 
+@@ -2351,7 +2351,7 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
+             StdinPromptBehavior::OptionalAppend => None,
+             StdinPromptBehavior::RequiredIfPiped | StdinPromptBehavior::Forced => {
+                 eprintln!("No prompt provided via stdin.");
+-                std::process::exit(1);
++                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+             }
+         }
+     } else {
+diff --git a/codex-rs/http-client/Cargo.toml b/codex-rs/http-client/Cargo.toml
+index 8583220338..1386583da8 100644
+--- a/codex-rs/http-client/Cargo.toml
++++ b/codex-rs/http-client/Cargo.toml
+@@ -30,6 +30,9 @@ zstd = { workspace = true }
+ [target.'cfg(target_os = "macos")'.dependencies]
+ system-configuration = { workspace = true }
+ 
++[target.'cfg(target_os = "ios")'.dependencies]
++rustls-platform-verifier = "0.7.0"
++
+ [target.'cfg(target_os = "windows")'.dependencies]
+ rustls-platform-verifier = "0.7.0"
+ windows-sys = { workspace = true, features = [
+diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/custom_ca.rs
+index 6ca705d0ab..cb3d012e3d 100644
+--- a/codex-rs/http-client/src/custom_ca.rs
++++ b/codex-rs/http-client/src/custom_ca.rs
+@@ -244,6 +244,17 @@ fn build_rustls_client_config(
+ ) -> Result<Arc<ClientConfig>, BuildCustomCaTransportError> {
+     ensure_rustls_crypto_provider();
+ 
++    // iOS: rustls-native-certs finds no roots (no trust-settings API, no CA
++    // files), so verify through Security.framework unless a bundle is set.
++    #[cfg(target_os = "ios")]
++    if bundle.is_none() {
++        use rustls_platform_verifier::ConfigVerifierExt;
++        match ClientConfig::with_platform_verifier() {
++            Ok(config) => return Ok(Arc::new(config)),
++            Err(err) => warn!(error = %err, "platform TLS verifier unavailable"),
++        }
++    }
++
+     // Start from the platform roots so websocket callers keep the same baseline trust behavior
+     // they would get from tungstenite's default rustls connector, then layer in the Codex custom
+     // CA bundle on top when configured.
+diff --git a/codex-rs/process-hardening/src/lib.rs b/codex-rs/process-hardening/src/lib.rs
+index f500e15d41..589f89d6c2 100644
+--- a/codex-rs/process-hardening/src/lib.rs
++++ b/codex-rs/process-hardening/src/lib.rs
+@@ -36,7 +36,8 @@ const PTRACE_DENY_ATTACH_FAILED_EXIT_CODE: i32 = 6;
+     target_os = "macos",
+     target_os = "freebsd",
+     target_os = "netbsd",
+-    target_os = "openbsd"
++    target_os = "openbsd",
++    target_os = "ios"
+ ))]
+ const SET_RLIMIT_CORE_FAILED_EXIT_CODE: i32 = 7;
+ 
+diff --git a/codex-rs/tui/Cargo.toml b/codex-rs/tui/Cargo.toml
+index ea0894b3e1..1539731193 100644
+--- a/codex-rs/tui/Cargo.toml
++++ b/codex-rs/tui/Cargo.toml
+@@ -167,7 +167,7 @@ winsplit = "0.1"
+ 
+ # Clipboard support via `arboard` is not available on Android/Termux.
+ # Only include it for non-Android targets so the crate builds on Android.
+-[target.'cfg(not(target_os = "android"))'.dependencies]
++[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+ arboard = { workspace = true }
+ 
+ 
+diff --git a/codex-rs/tui/src/clipboard_copy.rs b/codex-rs/tui/src/clipboard_copy.rs
+index 4d229364bc..cdc104f5f0 100644
+--- a/codex-rs/tui/src/clipboard_copy.rs
++++ b/codex-rs/tui/src/clipboard_copy.rs
+@@ -106,7 +106,7 @@ fn copy_to_clipboard(
+         wsl_session: is_wsl_session(),
+         tmux_session: is_tmux_session(),
+     };
+-    #[cfg(not(target_os = "android"))]
++    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+     let native_copy = {
+         // Never contact WSLg before trying Windows: even native setup can block forever.
+         let clipboard = (!environment.wsl_session).then(arboard::Clipboard::new);
+@@ -118,7 +118,7 @@ fn copy_to_clipboard(
+             arboard_copy(clipboard, text, html)
+         }
+     };
+-    #[cfg(target_os = "android")]
++    #[cfg(any(target_os = "android", target_os = "ios"))]
+     let native_copy = |_text: &str, _html: Option<&str>| {
+         Err("native clipboard unavailable on Android".to_string())
+     };
+@@ -266,7 +266,7 @@ pub(crate) fn is_wsl_session() -> bool {
+ }
+ 
+ /// Write to the native clipboard. The TUI owns any process-wide stderr redirection.
+-#[cfg(not(target_os = "android"))]
++#[cfg(not(any(target_os = "android", target_os = "ios")))]
+ fn arboard_copy(
+     mut clipboard: arboard::Clipboard,
+     text: &str,
+diff --git a/codex-rs/tui/src/clipboard_copy/wsl.rs b/codex-rs/tui/src/clipboard_copy/wsl.rs
+index d1c89cc9e3..2e57adc3b4 100644
+--- a/codex-rs/tui/src/clipboard_copy/wsl.rs
++++ b/codex-rs/tui/src/clipboard_copy/wsl.rs
+@@ -102,7 +102,7 @@ fn read_only_setup<T: Send + 'static>(
+     result.map_err(|error| format!("clipboard setup: {error}"))?
+ }
+ 
+-#[cfg(not(any(target_os = "linux", target_os = "android")))]
++#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
+ pub(super) fn native_clipboard() -> Result<arboard::Clipboard, String> {
+     Err("WSL native clipboard unavailable on this platform".into())
+ }
+diff --git a/codex-rs/tui/src/clipboard_paste.rs b/codex-rs/tui/src/clipboard_paste.rs
+index ff291801ea..3e8d5bb612 100644
+--- a/codex-rs/tui/src/clipboard_paste.rs
++++ b/codex-rs/tui/src/clipboard_paste.rs
+@@ -51,7 +51,7 @@ pub struct PastedImageInfo {
+ }
+ 
+ /// Capture image from system clipboard, encode to PNG, and return bytes + info.
+-#[cfg(not(target_os = "android"))]
++#[cfg(not(any(target_os = "android", target_os = "ios")))]
+ pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
+     let _span = tracing::debug_span!("paste_image_as_png").entered();
+     tracing::debug!("attempting clipboard image read");
+@@ -117,7 +117,7 @@ pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageErro
+ }
+ 
+ /// Android/Termux does not support arboard; return a clear error.
+-#[cfg(target_os = "android")]
++#[cfg(any(target_os = "android", target_os = "ios"))]
+ pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
+     Err(PasteImageError::ClipboardUnavailable(
+         "clipboard image paste is unsupported on Android".into(),
+@@ -125,7 +125,7 @@ pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageErro
+ }
+ 
+ /// Convenience: write to a temp file and return its path + info.
+-#[cfg(not(target_os = "android"))]
++#[cfg(not(any(target_os = "android", target_os = "ios")))]
+ pub fn paste_image_to_temp_png() -> Result<(PathBuf, PastedImageInfo), PasteImageError> {
+     // First attempt: read image from system clipboard via arboard (native paths or image data).
+     match paste_image_as_png() {
+@@ -236,7 +236,7 @@ fn try_dump_windows_clipboard_image() -> Option<String> {
+     None
+ }
+ 
+-#[cfg(target_os = "android")]
++#[cfg(any(target_os = "android", target_os = "ios"))]
+ pub fn paste_image_to_temp_png() -> Result<(PathBuf, PastedImageInfo), PasteImageError> {
+     // Keep error consistent with paste_image_as_png.
+     Err(PasteImageError::ClipboardUnavailable(
+diff --git a/codex-rs/tui/src/clipboard_paste/text.rs b/codex-rs/tui/src/clipboard_paste/text.rs
+index 17eee61566..f751c7bd14 100644
+--- a/codex-rs/tui/src/clipboard_paste/text.rs
++++ b/codex-rs/tui/src/clipboard_paste/text.rs
+@@ -69,21 +69,21 @@ pub(crate) fn reader() -> impl FnMut(Instant) -> Result<String, String> {
+                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                 .map_err(|_| "clipboard read timed out")?;
+         }
+-        #[cfg(not(target_os = "android"))]
++        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+         {
+             native_result(
+                 arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()),
+                 deadline,
+             )
+         }
+-        #[cfg(target_os = "android")]
++        #[cfg(any(target_os = "android", target_os = "ios"))]
+         {
+             validate(String::new(), deadline)
+         }
+     }
+ }
+ 
+-#[cfg(not(target_os = "android"))]
++#[cfg(not(any(target_os = "android", target_os = "ios")))]
+ pub(crate) fn native_result(
+     result: Result<String, arboard::Error>,
+     deadline: Instant,
+diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
+index a3fb5447b0..f877946472 100644
+--- a/codex-rs/tui/src/lib.rs
++++ b/codex-rs/tui/src/lib.rs
+@@ -2259,7 +2259,7 @@ async fn load_config_or_exit_with_fallback_cwd(
+             if let Some(worktree) = worktree {
+                 worktree.report_startup_failure();
+             }
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     }
+ }
+@@ -2334,7 +2334,7 @@ async fn load_bootstrap_config_or_exit(
+             } else {
+                 eprintln!("Error loading config.toml: {err}");
+             }
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     }
+ }
+diff --git a/codex-rs/utils/pty/src/ios.rs b/codex-rs/utils/pty/src/ios.rs
+new file mode 100644
+index 0000000000..b87dcfc8fe
+--- /dev/null
++++ b/codex-rs/utils/pty/src/ios.rs
+@@ -0,0 +1,214 @@
++//! iOS process backend (Berrry OS). iOS forbids fork/posix_spawn, so every
++//! child command is handed to the host app, which runs it in-process through
++//! ios_system (or its own JS/WASM backends) and returns three blocking pipes.
++//! The host installs its process API with [`set_process_api`] before running
++//! Codex; without it every spawn fails with a clear error.
++
++use std::collections::HashMap;
++use std::ffi::CString;
++use std::ffi::OsStr;
++use std::fs::File;
++use std::io::Read;
++use std::io::Write;
++use std::os::fd::FromRawFd;
++use std::os::raw::c_char;
++use std::os::raw::c_int;
++use std::path::Path;
++use std::sync::RwLock;
++
++use anyhow::Result;
++use tokio::sync::broadcast;
++use tokio::sync::mpsc;
++use tokio::sync::oneshot;
++
++use crate::process::ProcessDriver;
++use crate::process::SpawnedProcess;
++use crate::process::spawn_from_driver;
++
++/// Mirrors `BerrryProcess` in app/ios/CommandProcess.h.
++#[repr(C)]
++#[derive(Default)]
++pub struct BerrryProcess {
++    pub id: u64,
++    pub input_fd: c_int,
++    pub output_fd: c_int,
++    pub error_fd: c_int,
++}
++
++pub type StartFn = unsafe extern "C" fn(
++    c_int,
++    *const *const c_char,
++    *const *const c_char,
++    *const c_char,
++    *mut BerrryProcess,
++) -> c_int;
++pub type CancelFn = unsafe extern "C" fn(u64) -> c_int;
++pub type WaitFn = unsafe extern "C" fn(u64, *mut c_int) -> c_int;
++
++/// Mirrors `BerrryProcessAPI` in app/ios/CommandProcess.h.
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct BerrryProcessAPI {
++    pub start: Option<StartFn>,
++    pub cancel: Option<CancelFn>,
++    pub wait: Option<WaitFn>,
++}
++
++static API: RwLock<Option<BerrryProcessAPI>> = RwLock::new(None);
++
++pub fn set_process_api(api: Option<BerrryProcessAPI>) {
++    if let Ok(mut slot) = API.write() {
++        *slot = api;
++    }
++}
++
++fn process_api() -> Result<(StartFn, CancelFn, WaitFn)> {
++    let api = API
++        .read()
++        .ok()
++        .and_then(|slot| *slot)
++        .ok_or_else(|| anyhow::anyhow!("no host process API installed (iOS has no child processes)"))?;
++    match (api.start, api.cancel, api.wait) {
++        (Some(start), Some(cancel), Some(wait)) => Ok((start, cancel, wait)),
++        _ => anyhow::bail!("incomplete host process API"),
++    }
++}
++
++/// Map desktop shells onto the host's registered `sh` and drop login flags:
++/// `bash -lc 'cmd'` becomes `sh -c 'cmd'`.
++pub fn host_argv(program: &OsStr, args: &[String]) -> Vec<String> {
++    let program = program.to_string_lossy();
++    let name = Path::new(program.as_ref())
++        .file_name()
++        .map(|name| name.to_string_lossy().into_owned())
++        .unwrap_or_else(|| program.to_string());
++    let shell = matches!(name.as_str(), "bash" | "zsh" | "sh" | "dash" | "ksh");
++    let mut argv = vec![if shell { "sh".to_string() } else { name }];
++    for arg in args {
++        if shell && arg == "-l" {
++            continue;
++        }
++        if shell && arg == "-lc" {
++            argv.push("-c".to_string());
++            continue;
++        }
++        argv.push(arg.clone());
++    }
++    argv
++}
++
++fn spawn_reader(fd: c_int, tx: broadcast::Sender<Vec<u8>>) {
++    let mut file = unsafe { File::from_raw_fd(fd) };
++    let _ = std::thread::Builder::new()
++        .name("codex-ios-reader".to_string())
++        .spawn(move || {
++            let mut buffer = [0u8; 8192];
++            loop {
++                match file.read(&mut buffer) {
++                    Ok(0) => break,
++                    Ok(count) => {
++                        // A send error only means nobody is listening any more;
++                        // keep draining so the host command never blocks.
++                        let _ = tx.send(buffer[..count].to_vec());
++                    }
++                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
++                    Err(_) => break,
++                }
++            }
++            drop(tx);
++        });
++}
++
++/// Spawn `program args` through the host. `stdin_open == false` closes stdin
++/// immediately. There is no PTY: a TTY request gets the same pipes.
++pub async fn spawn_process(
++    program: &OsStr,
++    args: &[String],
++    cwd: &Path,
++    env: &HashMap<String, String>,
++    stdin_open: bool,
++) -> Result<SpawnedProcess> {
++    let (start, cancel, wait) = process_api()?;
++    let argv = host_argv(program, args);
++    let argv_c: Vec<CString> = argv
++        .iter()
++        .map(|arg| CString::new(arg.as_bytes()))
++        .collect::<std::result::Result<_, _>>()?;
++    let mut argv_p: Vec<*const c_char> = argv_c.iter().map(|arg| arg.as_ptr()).collect();
++    argv_p.push(std::ptr::null());
++    let env_c: Vec<CString> = env
++        .iter()
++        .filter_map(|(key, value)| CString::new(format!("{key}={value}")).ok())
++        .collect();
++    let mut env_p: Vec<*const c_char> = env_c.iter().map(|entry| entry.as_ptr()).collect();
++    env_p.push(std::ptr::null());
++    let cwd_c = CString::new(cwd.to_string_lossy().as_bytes())?;
++    let mut process = BerrryProcess {
++        id: 0,
++        input_fd: -1,
++        output_fd: -1,
++        error_fd: -1,
++    };
++    let status = unsafe {
++        start(
++            argv_c.len() as c_int,
++            argv_p.as_ptr(),
++            env_p.as_ptr(),
++            cwd_c.as_ptr(),
++            &mut process,
++        )
++    };
++    if status != 0 {
++        return Err(std::io::Error::from_raw_os_error(status).into());
++    }
++    let id = process.id;
++
++    let (stdout_tx, stdout_rx) = broadcast::channel::<Vec<u8>>(4096);
++    let (stderr_tx, stderr_rx) = broadcast::channel::<Vec<u8>>(4096);
++    spawn_reader(process.output_fd, stdout_tx);
++    spawn_reader(process.error_fd, stderr_tx);
++
++    let (writer_tx, mut writer_rx) = mpsc::channel::<Vec<u8>>(128);
++    let mut input = Some(unsafe { File::from_raw_fd(process.input_fd) });
++    if !stdin_open {
++        input = None; // dropping closes stdin: the command sees EOF
++    }
++    let writer_handle = tokio::spawn(async move {
++        let Some(mut file) = input else {
++            while writer_rx.recv().await.is_some() {}
++            return;
++        };
++        while let Some(chunk) = writer_rx.recv().await {
++            let result = tokio::task::spawn_blocking(move || {
++                let ok = file.write_all(&chunk).is_ok();
++                (file, ok)
++            })
++            .await;
++            match result {
++                Ok((returned, true)) => file = returned,
++                _ => return,
++            }
++        }
++    });
++
++    let (exit_tx, exit_rx) = oneshot::channel::<i32>();
++    let _ = std::thread::Builder::new()
++        .name("codex-ios-wait".to_string())
++        .spawn(move || {
++            let mut status: c_int = -1;
++            let error = unsafe { wait(id, &mut status) };
++            let _ = exit_tx.send(if error == 0 { status } else { -1 });
++        });
++
++    Ok(spawn_from_driver(ProcessDriver {
++        writer_tx,
++        stdout_rx,
++        stderr_rx: Some(stderr_rx),
++        exit_rx,
++        terminator: Some(Box::new(move || unsafe {
++            cancel(id);
++        })),
++        writer_handle: Some(writer_handle),
++        resizer: None,
++    }))
++}
+diff --git a/codex-rs/utils/pty/src/lib.rs b/codex-rs/utils/pty/src/lib.rs
+index c2a0629156..4a55ebd42e 100644
+--- a/codex-rs/utils/pty/src/lib.rs
++++ b/codex-rs/utils/pty/src/lib.rs
+@@ -8,6 +8,8 @@ pub use child_command::ProcessMode;
+ pub use child_command::SpawnFallback;
+ #[cfg(target_os = "linux")]
+ mod linux_fds;
++#[cfg(target_os = "ios")]
++pub mod ios;
+ pub mod pipe;
+ mod process;
+ pub mod process_group;
+diff --git a/codex-rs/utils/pty/src/pipe.rs b/codex-rs/utils/pty/src/pipe.rs
+index 802dfa5280..c8040f15f4 100644
+--- a/codex-rs/utils/pty/src/pipe.rs
++++ b/codex-rs/utils/pty/src/pipe.rs
+@@ -143,6 +143,19 @@ async fn spawn_process_with_stdin_mode(
+         anyhow::bail!("missing program for pipe spawn");
+     }
+ 
++    #[cfg(target_os = "ios")]
++    {
++        let _ = (arg0, inherited_fds);
++        return crate::ios::spawn_process(
++            program,
++            args,
++            cwd,
++            env,
++            matches!(stdin_mode, PipeStdinMode::Piped),
++        )
++        .await;
++    }
++
+     #[cfg(not(unix))]
+     let _ = inherited_fds;
+ 
+diff --git a/codex-rs/utils/pty/src/pty.rs b/codex-rs/utils/pty/src/pty.rs
+index 035fad8841..81bcbcd6b3 100644
+--- a/codex-rs/utils/pty/src/pty.rs
++++ b/codex-rs/utils/pty/src/pty.rs
+@@ -157,6 +157,12 @@ pub async fn spawn_process(
+         anyhow::bail!("missing program for PTY spawn");
+     }
+ 
++    #[cfg(target_os = "ios")]
++    {
++        let _ = (arg0, size, &inherited_fds);
++        return crate::ios::spawn_process(std::ffi::OsStr::new(program), args, cwd, env, true).await;
++    }
++
+     #[cfg(not(unix))]
+     let _ = inherited_fds;
+ 

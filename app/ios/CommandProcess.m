@@ -44,6 +44,14 @@ static int startJob(int count, const int *argc, const char *const *const *argv,
             ? [BerrryCommandJob startPipeline:stages directory:directory environment:environment columns:columns rows:rows charge:charge context:context error:&error]
             : [BerrryCommandJob startArguments:stages.firstObject directory:directory environment:environment columns:columns rows:rows error:&error];
         if (!job) return (int)(error.code ?: EIO);
+        return BerrryProcessAdoptJob(job, result);
+    }
+}
+int BerrryProcessAdoptJob(BerrryCommandJob *job, BerrryProcess *result) {
+    @autoreleasepool {
+        if (!job || !result) return EINVAL;
+        *result = (BerrryProcess){.id = 0, .input_fd = -1, .output_fd = -1, .error_fd = -1};
+        NSError *error;
         int descriptors[3];
         if (![job takeBlockingStandardDescriptors:descriptors error:&error]) {
             [job cancel];

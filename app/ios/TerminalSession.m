@@ -1,6 +1,7 @@
 #import "TerminalSession.h"
 #import "CommandJob.h"
 #import "CommandFx.h"
+#import "CommandCodex.h"
 #import "CommandMixed.h"
 #import "CommandJS.h"
 #import "CommandClaude.h"
@@ -68,6 +69,7 @@ static NSUInteger lineWidth(NSString *text);
     NSString *name = arguments.firstObject;
     if ([name isEqual:@"fx"]) _job = BerrryStartFxTerminalCommandWithSize(arguments, _directory, _environment, _columns, _rows, &error);
     else if ([name isEqual:@"js"]) _job = BerrryStartJSCommandWithSize(arguments, _directory, _environment, _columns, _rows, &error);
+    else if ([name isEqual:@"codex"]) _job = BerrryStartCodexCommandWithSize(arguments, _directory, _environment, nil, _columns, _rows, &error);
 #if BERRRY_CLAUDE_HOST
     else if ([name isEqual:@"claude"]) _job = BerrryStartClaudeCommandWithSize(arguments, _directory, _environment, _columns, _rows, &error);
 #endif
@@ -243,6 +245,8 @@ static NSUInteger lineWidth(NSString *text);
             if (fxArguments) _job = BerrryStartFxTerminalCommandWithSize(fxArguments, _directory, _environment, _columns, _rows, &error);
         } else if (BerrryParseDirectCommand(command, @"js", &fxArguments, NULL) && fxArguments) {
             _job = BerrryStartJSCommandWithSize(fxArguments, _directory, _environment, _columns, _rows, &error);
+        } else if (BerrryParseCodexCommand(command, &fxArguments, &error)) {
+            if (fxArguments) _job = BerrryStartCodexCommandWithSize(fxArguments, _directory, _environment, nil, _columns, _rows, &error);
 #if BERRRY_CLAUDE_HOST
         } else if (BerrryParseDirectCommand(command, @"claude", &fxArguments, NULL) && fxArguments) {
             _job = BerrryStartClaudeCommandWithSize(fxArguments, _directory, _environment, _columns, _rows, &error);
