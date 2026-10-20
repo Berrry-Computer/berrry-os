@@ -135,6 +135,9 @@ int berrry_start(const char *resources, const char *documents, int width, int he
     // Match UIKit points to physical pixels; do not infer Kindle DPI.
     options.scale_override = scale;
     options.refresh_mode = REFRESH_NONE;
+    // A live session: state saves are debounced like Android's
+    // (lib/_runtime.js saveDebounceMs), not written after every frame.
+    options.interactive = 1;
     options.module_root_path = join_path(resources, "widgets");
     options.stdlib_path = join_path(options.module_root_path, "lib/_stdlib.js");
     options.widget_path = join_path(options.module_root_path,
@@ -199,9 +202,15 @@ int berrry_tick(void) {
     if (pending_link[0] && !link_target) pending_link[0] = 0;
     free(link_target);
     if (pending_link[0]) {
-        JS_SetPropertyStr(context, environment, "lastBack", JS_NewInt32(context, 0));
-        JS_SetPropertyStr(context, environment, "lastNavigationParams", JS_NewObject(context));
-        JS_SetPropertyStr(context, environment, "lastNavigation", spec && !strcmp(spec, pending_link) ? JS_UNDEFINED : JS_NewString(context, pending_link));
+        // An arrival from outside starts from the root, as on Android
+        // (jsc_nav_reset): repeated links would otherwise pile up until the
+        // kernel's depth cap refuses them. Then it is one push request.
+        if (!spec || strcmp(spec, pending_link) != 0) {
+            if (unwind_route_to_root(context, &engine, &module, environment, &state_path,
+                                     &spec, &widget_path, &routes) < 0) return 0;
+            if (!spec || strcmp(spec, pending_link) != 0)
+                kernel_nav_request(context, "push", pending_link, "{}");
+        }
         pending_link[0] = 0;
         touching = 0; dragging = 0; engine.pending_render = 1;
     }
@@ -224,6 +233,9 @@ int berrry_tick(void) {
         set_env_input(context, environment, NULL, 0, 0, 0);
         return repaint() == 0;
     }
+    // An idle tick writes state once the kernel's save debounce has run out
+    // (lib/_runtime.js (f)); background/terminate still saves via berrry_save.
+    (void)persist_state_if_due(context, environment, &options, state_path, spec, &routes);
     return 0;
 }
 int berrry_touch(int phase, int x, int y) {

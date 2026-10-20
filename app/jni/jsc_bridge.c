@@ -29,6 +29,9 @@
 
 #define MAX_WIDGETS 32
 #define MAX_ICONS   64
+/* Storage for the nav stack (screens above the boot widget). How deep it may
+ * go is the kernel's navMax (lib/_runtime.js (d)); this is only the array. */
+#define NAV_SLOTS   8
 
 /* ---- per-widget data ---- */
 typedef struct {
@@ -36,7 +39,7 @@ typedef struct {
     char spec[256];            /* just the spec (for JS loading, hot reload) */
     char params_hash[12];      /* "" for singleton, "a1b2c3d4" for instances */
     int alive;                 /* 1=active, 0=evicted/dead slot */
-    int64_t last_render_time;  /* for LRU eviction */
+    int64_t last_render_time;  /* LRU stamp; the kernel's victim() decides, this is the fallback */
     JSObjectRef widget_obj;    /* the {init, render, destroy} object */
     int rect_x, rect_y, rect_w, rect_h;
     int64_t timer_interval_ms;
@@ -52,8 +55,8 @@ typedef struct {
     int has_child_render;
     JSValueRef override_params;  /* params passed by parent via env.render() */
     JSValueRef state;            /* in-memory state (GC-protected) */
-    int state_dirty;             /* needs flush to disk */
-    int64_t state_dirty_time;    /* when state became dirty (ms) */
+    int state_dirty;             /* unsaved changes in memory; WHEN they are written is
+                                  * lib/_runtime.js (f) (stateDirty/stateDue/stateFlush) */
     int inited;                  /* init() has been called */
     JSObjectRef scratch;         /* transient in-memory state (not persisted) */
     int embedded;                /* 1 = parent rendered us via env.render({embedded:true}) */
@@ -98,6 +101,7 @@ struct JSCBridge {
     int call_depth;
     int processing_pending_closes;
     int pending_close[MAX_WIDGETS];
+    int pending_destroy[MAX_WIDGETS]; /* popped while executing: destroy when the call returns */
     int destroying_slot[MAX_WIDGETS];
 
     /* navigation stack */
@@ -105,8 +109,9 @@ struct JSCBridge {
         char spec[256];
         char params_hash[12];     /* "" for singleton */
         char params_json[1024];   /* serialized JSON for persistence */
-    } nav_stack[8];
+    } nav_stack[NAV_SLOTS];
     int nav_depth;
+    int nav_draining;  /* inside nav_drain(): a nested request only queues */
     int nav_dirty;  /* flag: navigation changed, needs re-render */
 
     /* icon cache — separate from widgets[], LRU eviction */
@@ -121,7 +126,7 @@ struct JSCBridge {
     Terminal* terminals[MAX_TERMINALS];
 
     /* CommonJS module cache */
-    #define MAX_MODULES 64
+    #define MAX_MODULES 128  /* step 3 added ~8 platform libs (lib/_camera.js ...) */
     struct {
         char id[512];
         JSValueRef exports;  /* GC-protected */
@@ -613,15 +618,53 @@ static int kernel_gesture_cb(void* context, int phase, int x, int y, int64_t t_m
     return kernel_int(b, "touch", 5, args);
 }
 
+/* ---- lib/_runtime.js (d)-(f): navigation, instances, state saves ----------
+ * Step 2b: the nav stack, the widget table and the state files stay here
+ * (mechanism); how deep the stack goes, what a pop destroys, who the pool
+ * evicts and when state is written are the kernel's (policy). */
+static JSValueRef kernel_now(JSCBridge* b) { return JSValueMakeNumber(b->ctx, (double)now_ms()); }
+
+/* 1 = new to the kernel (create it / run init), 0 = alive. Also the LRU stamp. */
+static int kernel_instance(JSCBridge* b, const char* id, int service) {
+    JSValueRef args[3] = { kernel_str_value(b, id, 0), JSValueMakeBoolean(b->ctx, service),
+                           kernel_now(b) };
+    return kernel_int(b, "instance", 3, args);
+}
+static void kernel_id_call(JSCBridge* b, const char* name, const char* id) {
+    JSValueRef arg = kernel_str_value(b, id, 0);
+    (void)kernel_call(b, name, 1, &arg);
+}
+static int is_service_id(const char* id) { return id && strncmp(id, "service.", 8) == 0; }
+static void kernel_state_dirty(JSCBridge* b, const char* id) {
+    JSValueRef args[2] = { kernel_str_value(b, id, 0), kernel_now(b) };
+    (void)kernel_call(b, "stateDirty", 2, args);
+}
+/* env.state may have changed: remember it, and start the kernel's save clock
+ * on the first change since the last write. */
+static void mark_state_dirty(JSCBridge* b, WidgetData* wd) {
+    if (wd->state_dirty) return;
+    wd->state_dirty = 1;
+    kernel_state_dirty(b, wd->id);
+}
+/* A destroy (rule 2): the kernel forgets the pending save, the slot writes
+ * what it has. */
+static void flush_before_destroy(JSCBridge* b, WidgetData* wd) {
+    kernel_id_call(b, "stateFlush", wd->id);
+    if (wd->state_dirty) state_save(b, wd, wd->state);
+    wd->state_dirty = 0;
+}
+
 /* ---- slot management ---- */
 
 static void destroy_widget_slot(JSCBridge* bridge, int idx) {
     WidgetData* wd = &bridge->widgets[idx];
     if (!wd->alive) return;
     bridge->pending_close[idx] = 0;
+    bridge->pending_destroy[idx] = 0;
     bridge->destroying_slot[idx] = 1;
     if (wd->inited) call_widget_func(bridge, idx, "destroy");
-    if (wd->state_dirty) state_save(bridge, wd, wd->state);
+    flush_before_destroy(bridge, wd);
+    kernel_id_call(bridge, "instGone", wd->id);
     if (wd->state) JSValueUnprotect(bridge->ctx, wd->state);
     if (wd->widget_obj) JSValueUnprotect(bridge->ctx, wd->widget_obj);
     if (wd->scratch) JSValueUnprotect(bridge->ctx, wd->scratch);
@@ -629,7 +672,34 @@ static void destroy_widget_slot(JSCBridge* bridge, int idx) {
     memset(wd, 0, sizeof(WidgetData));
     bridge->destroying_slot[idx] = 0;
     bridge->pending_close[idx] = 0;
+    bridge->pending_destroy[idx] = 0;
     /* alive is now 0 from memset */
+}
+
+/* Never evicted: everything on the nav stack and the widget running now. The
+ * kernel adds services and pinned ids (the boot widgets) itself. */
+static int kernel_victim(JSCBridge* b) {
+    char protect[NAV_SLOTS * 260 + 260];
+    size_t n = 0;
+    protect[0] = '\0';
+    if (b->active_widget >= 0 && b->active_widget < b->widget_count &&
+        b->widgets[b->active_widget].alive) {
+        n += (size_t)snprintf(protect + n, sizeof(protect) - n, "%s\n",
+                              b->widgets[b->active_widget].id);
+    }
+    for (int i = 0; i < b->nav_depth && n < sizeof(protect); i++) {
+        char wid[256];
+        make_widget_id(wid, b->nav_stack[i].spec, b->nav_stack[i].params_hash);
+        n += (size_t)snprintf(protect + n, sizeof(protect) - n, "%s\n", wid);
+    }
+    JSValueRef arg = kernel_str_value(b, protect, 0);
+    JSValueRef v = kernel_call(b, "victim", 1, &arg);
+    if (!v) return -2;  /* no kernel: caller falls back */
+    if (!JSValueIsString(b->ctx, v)) return -1;
+    char* id = jsvalue_to_cstring(b->ctx, v);
+    int idx = (id && *id) ? find_widget(b, id) : -1;
+    free(id);
+    return idx;
 }
 
 static int alloc_widget_slot(JSCBridge* bridge) {
@@ -641,8 +711,17 @@ static int alloc_widget_slot(JSCBridge* bridge) {
     if (bridge->widget_count < MAX_WIDGETS) {
         return bridge->widget_count++;
     }
-    /* LRU eviction: find oldest last_render_time, skip active_widget */
-    int victim = -1;
+    /* The pool is full: who goes is the kernel's call (lib/_runtime.js
+     * victim(): least recently used, never a service, a pinned boot widget,
+     * a nav-stack entry or the widget running now). */
+    int victim = kernel_victim(bridge);
+    if (victim >= 0) {
+        LOGI("Pool full: evicting %s", bridge->widgets[victim].id);
+        destroy_widget_slot(bridge, victim);
+        return victim;
+    }
+    if (victim == -1) return -1;
+    /* No kernel loaded: the old C rule, oldest stamp, skip the active one. */
     int64_t oldest = INT64_MAX;
     for (int i = 0; i < bridge->widget_count; i++) {
         if (i == bridge->active_widget) continue;
@@ -705,6 +784,10 @@ static int create_widget_instance(JSCBridge* bridge, const char* spec,
     wd->widget_obj = widget_obj;
     wd->alive = 1;
     wd->last_render_time = now_ms();
+    /* A fresh slot is a new instance to the kernel even if an old record
+     * lingered (e.g. a slot cleared by hot reload). */
+    kernel_id_call(bridge, "instGone", wid);
+    (void)kernel_instance(bridge, wid, is_service_id(wid));
     /* Protect override_params: like state/widget_obj, once this ref lives in a
      * heap WidgetData field rather than a C-stack slot, the concurrent JSC
      * HeapHelper can collect it, leaving a dangling ref that crashes the next
@@ -1129,45 +1212,124 @@ static JSValueRef js_env_cancelTimers(JSContextRef ctx, JSObjectRef function, JS
     return JSValueMakeUndefined(ctx);
 }
 
+/* The nav stack itself (mechanism). Every push lands here: a request the
+ * kernel allowed, or a stack restored after a reload. */
+static int nav_store_push(JSCBridge* b, const char* spec, const char* params_hash,
+                          const char* params_json) {
+    if (!b || !spec || b->nav_depth >= NAV_SLOTS) return 0;
+    jni_bridge_hide_keyboard();
+    /* The hide belongs to the screen being covered. The destination may own
+     * an editor and request its keyboard in the first frame (for example
+     * Home's quick-add Notes flow). */
+    jni_bridge_rearm_keyboard();
+    webview_hide();
+    strncpy(b->nav_stack[b->nav_depth].spec, spec, 255);
+    b->nav_stack[b->nav_depth].spec[255] = '\0';
+    if (params_hash) {
+        strncpy(b->nav_stack[b->nav_depth].params_hash, params_hash, 11);
+        b->nav_stack[b->nav_depth].params_hash[11] = '\0';
+    } else {
+        b->nav_stack[b->nav_depth].params_hash[0] = '\0';
+    }
+    if (params_json) {
+        strncpy(b->nav_stack[b->nav_depth].params_json, params_json, 1023);
+        b->nav_stack[b->nav_depth].params_json[1023] = '\0';
+    } else {
+        b->nav_stack[b->nav_depth].params_json[0] = '\0';
+    }
+    b->nav_depth++;
+    b->nav_dirty = 1;
+    kernel_navigated(b);
+    LOGI("Navigate push: %s (hash=%s, depth=%d)", spec,
+         b->nav_stack[b->nav_depth - 1].params_hash, b->nav_depth);
+    return 1;
+}
+
+/* A push the kernel allowed: params arrive as the JSON the request carried. */
+static int nav_apply_push(JSCBridge* b, const char* spec, const char* params_json) {
+    char ph[12] = "";
+    if (params_json && *params_json) {
+        JSStringRef js = JSStringCreateWithUTF8CString(params_json);
+        JSValueRef v = JSValueMakeFromJSONString(b->ctx, js);
+        JSStringRelease(js);
+        if (v) hash_params(b->ctx, v, ph);
+    }
+    return nav_store_push(b, spec, ph, ph[0] ? params_json : NULL);
+}
+
+static int nav_pop(JSCBridge* b);
+
+static char* nav_str(JSContextRef ctx, JSObjectRef obj, const char* name) {
+    JSValueRef v = get_prop(ctx, obj, name);
+    if (!v || !JSValueIsString(ctx, v)) return NULL;
+    return jsvalue_to_cstring(ctx, v);
+}
+
+/* Apply what the kernel allows of its queue, in request order, each checked
+ * against the depth at that moment (lib/_runtime.js navNext). Android drains
+ * right after every request, so env.navigate/env.back take effect when they
+ * return, as they always did. Returns how many requests were applied. */
+static int nav_drain(JSCBridge* b) {
+    if (!b || b->nav_draining) return 0;
+    b->nav_draining = 1;
+    int applied = 0;
+    for (;;) {
+        JSValueRef arg = JSValueMakeNumber(b->ctx, (double)(b->nav_depth + 1));
+        JSValueRef r = kernel_call(b, "navNext", 1, &arg);
+        if (!r || !JSValueIsObject(b->ctx, r)) break;
+        JSObjectRef ro = JSValueToObject(b->ctx, r, NULL);
+        char* op = nav_str(b->ctx, ro, "op");
+        char* spec = nav_str(b->ctx, ro, "spec");
+        char* params = nav_str(b->ctx, ro, "params");
+        char* why = nav_str(b->ctx, ro, "why");
+        JSValueRef okv = get_prop(b->ctx, ro, "ok");
+        int ok = okv && JSValueToBoolean(b->ctx, okv);
+        if (op && strcmp(op, "pop") == 0) {
+            if (ok) applied += nav_pop(b);
+            else LOGI("Navigate back refused: %s (depth=%d)", why ? why : "?", b->nav_depth);
+        } else if (ok) {
+            applied += nav_apply_push(b, spec ? spec : "", params);
+        } else {
+            LOGI("Navigate push refused: %s why=%s (depth=%d)", spec ? spec : "",
+                 why ? why : "?", b->nav_depth);
+        }
+        free(op); free(spec); free(params); free(why);
+    }
+    b->nav_draining = 0;
+    return applied;
+}
+
+/* env.navigate / env.back / a deep link / an unclaimed Back: a request to the
+ * kernel, then drained. Without a kernel the stack still works: apply it. */
+static int nav_request(JSCBridge* b, const char* op, const char* spec, const char* params_json) {
+    if (!b) return 0;
+    JSValueRef args[3] = { kernel_str_value(b, op, 0), kernel_str_value(b, spec, 1),
+                           kernel_str_value(b, params_json, 1) };
+    if (!kernel_call(b, "navRequest", 3, args)) {
+        if (strcmp(op, "pop") == 0) return nav_pop(b);
+        return spec ? nav_apply_push(b, spec, params_json) : 0;
+    }
+    return nav_drain(b);
+}
+
 static JSValueRef js_env_navigate(JSContextRef ctx, JSObjectRef function, JSObjectRef thisObject,
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
     if (!b || argc < 1) return JSValueMakeUndefined(ctx);
     char* spec = jsvalue_to_cstring(ctx, args[0]);
-    if (b->nav_depth < 7) {
-        jni_bridge_hide_keyboard();
-        /* The destination may own an editor and request its keyboard in the
-         * first frame (for example Home's quick-add Notes flow). */
-        jni_bridge_rearm_keyboard();
-        webview_hide();
-        strncpy(b->nav_stack[b->nav_depth].spec, spec, 255);
-        b->nav_stack[b->nav_depth].spec[255] = '\0';
-        b->nav_stack[b->nav_depth].params_hash[0] = '\0';
-        b->nav_stack[b->nav_depth].params_json[0] = '\0';
-
-        /* Optional second arg: params object */
-        if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
-            hash_params(ctx, args[1], b->nav_stack[b->nav_depth].params_hash);
-            if (b->nav_stack[b->nav_depth].params_hash[0]) {
-                JSStringRef json = JSValueCreateJSONString(ctx, args[1], 0, NULL);
-                if (json) {
-                    size_t len = JSStringGetMaximumUTF8CStringSize(json);
-                    char* s = (char*)malloc(len);
-                    JSStringGetUTF8CString(json, s, len);
-                    JSStringRelease(json);
-                    strncpy(b->nav_stack[b->nav_depth].params_json, s, 1023);
-                    b->nav_stack[b->nav_depth].params_json[1023] = '\0';
-                    free(s);
-                }
-            }
+    char* params = NULL;
+    /* Optional second arg: params object */
+    if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
+        JSStringRef json = JSValueCreateJSONString(ctx, args[1], 0, NULL);
+        if (json) {
+            size_t len = JSStringGetMaximumUTF8CStringSize(json);
+            params = (char*)malloc(len);
+            if (params) JSStringGetUTF8CString(json, params, len);
+            JSStringRelease(json);
         }
-
-        b->nav_depth++;
-        b->nav_dirty = 1;
-        kernel_navigated(b);
-        LOGI("Navigate push: %s (hash=%s, depth=%d)", spec,
-             b->nav_stack[b->nav_depth - 1].params_hash, b->nav_depth);
     }
+    (void)nav_request(b, "push", spec, params);
+    free(params);
     free(spec);
     return JSValueMakeUndefined(ctx);
 }
@@ -1181,17 +1343,30 @@ static JSValueRef js_env_log(JSContextRef ctx, JSObjectRef function, JSObjectRef
     return JSValueMakeUndefined(ctx);
 }
 
+/* One pop off the stack (mechanism). Whether the popped instance dies with
+ * its entry is lib/_runtime.js screenLeave(): a parameterized (document)
+ * screen does, an app singleton stays in the pool. */
 static int nav_pop(JSCBridge* b) {
     if (!b || b->nav_depth <= 0) return 0;
     jni_bridge_hide_keyboard();
     webview_hide();
-    /* Destroy parameterized instance being popped */
     int top = b->nav_depth - 1;
-    if (b->nav_stack[top].params_hash[0]) {
-        char wid[256];
-        make_widget_id(wid, b->nav_stack[top].spec, b->nav_stack[top].params_hash);
-        int idx = find_widget(b, wid);
-        if (idx >= 0) {
+    char wid[256];
+    make_widget_id(wid, b->nav_stack[top].spec, b->nav_stack[top].params_hash);
+    JSValueRef largs[3] = { kernel_str_value(b, wid, 0), kernel_str_value(b, "pop", 0),
+                            JSValueMakeBoolean(b->ctx, b->nav_stack[top].params_hash[0] != 0) };
+    JSValueRef lv = kernel_call(b, "screenLeave", 3, largs);
+    int destroy = lv ? JSValueToBoolean(b->ctx, lv)
+                     : (b->nav_stack[top].params_hash[0] != 0);  /* no kernel: the old rule */
+    int idx = destroy ? find_widget(b, wid) : -1;
+    if (idx >= 0) {
+        if (b->call_depth > 0) {
+            /* It may be the widget calling env.back() right now: destroying
+             * its slot under it left the rest of that call writing into a
+             * zeroed slot. Destroy it when the call returns. */
+            b->pending_destroy[idx] = 1;
+            LOGI("Navigate back: destroy deferred for %s", wid);
+        } else {
             destroy_widget_slot(b, idx);
             LOGI("Navigate back: destroyed instance %s", wid);
         }
@@ -1203,7 +1378,7 @@ static int nav_pop(JSCBridge* b) {
     return 1;
 }
 
-int jsc_nav_back(JSCBridge* bridge) { return nav_pop(bridge); }
+int jsc_nav_back(JSCBridge* bridge) { return nav_request(bridge, "pop", NULL, NULL); }
 
 /* Unwind to the home screen. An `--es navigate` intent is an arrival from
  * outside, not a step in the user's current journey, so it starts from home:
@@ -1211,6 +1386,8 @@ int jsc_nav_back(JSCBridge* bridge) { return nav_pop(bridge); }
  * swallows every push past the seventh (an app sweep would then screenshot
  * the same screen 46 times). */
 void jsc_nav_reset(JSCBridge* bridge) {
+    if (!bridge) return;
+    (void)kernel_call(bridge, "navClear", 0, NULL);
     while (nav_pop(bridge)) {}
 }
 
@@ -1218,7 +1395,7 @@ static JSValueRef js_env_back(JSContextRef ctx, JSObjectRef function, JSObjectRe
         size_t argc, const JSValueRef args[], JSValueRef* exc) {
     JSCBridge* b = get_bridge(ctx);
     if (!b) return JSValueMakeUndefined(ctx);
-    nav_pop(b);
+    (void)nav_request(b, "pop", NULL, NULL);
     return JSValueMakeUndefined(ctx);
 }
 
@@ -2330,6 +2507,7 @@ static int prepare_child_widget(JSCBridge* b, JSValueRef spec_arg, JSValueRef op
                     b->active_widget = parent;
                 }
                 child->inited = 1;
+                kernel_id_call(b, "instInited", child->id);
             }
             free(js);
         }
@@ -2353,6 +2531,7 @@ static int prepare_child_widget(JSCBridge* b, JSValueRef spec_arg, JSValueRef op
             child->override_params = child_params;
         }
         child->last_render_time = now_ms();
+        (void)kernel_instance(b, child->id, is_service_id(child->id));
     }
 
     free(spec);
@@ -3908,10 +4087,13 @@ static JSValueRef js_env_close(JSContextRef ctx, JSObjectRef function, JSObjectR
     int idx = find_widget(b, wid);
     if (idx >= 0) {
         WidgetData* wd = &b->widgets[idx];
-        /* Delete state file */
         char path[512];
         state_path(path, wd->spec, wd->params_hash);
-        unlink(path);
+        /* lib/_runtime.js close(): the pending save is dropped first. The
+         * destroy used to write the dirty state AFTER the unlink and bring the
+         * file straight back. */
+        kernel_id_call(b, "close", wid);
+        wd->state_dirty = 0;
         if (b->call_depth > 0) {
             b->pending_close[idx] = 1;
             LOGI("Deferred close for widget instance: %s", wid);
@@ -3920,6 +4102,7 @@ static JSValueRef js_env_close(JSContextRef ctx, JSObjectRef function, JSObjectR
             process_pending_closes(b);
             LOGI("Closed widget instance: %s", wid);
         }
+        unlink(path);
     }
     free(spec);
     return JSValueMakeUndefined(ctx);
@@ -4807,6 +4990,7 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
             free(svc_js);
             if (rc < 0) { LOGE("Service %s: load failed", service_specs[i]); continue; }
             jsc_call_init(bridge, service_specs[i]);
+            jsc_pin_widget(bridge, service_specs[i]);
             LOGI("Service started: %s", service_specs[i]);
         }
     }
@@ -4949,11 +5133,8 @@ static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name) 
             if (wd->state) JSValueUnprotect(bridge->ctx, wd->state);
             wd->state = new_state;
             JSValueProtect(bridge->ctx, wd->state);
-            /* Mark dirty for debounced flush */
-            if (!wd->state_dirty) {
-                wd->state_dirty = 1;
-                wd->state_dirty_time = now_ms();
-            }
+            /* Changed: the kernel schedules the write (lib/_runtime.js (f)). */
+            mark_state_dirty(bridge, wd);
         }
     }
 
@@ -4973,15 +5154,17 @@ static void ensure_widget_inited(JSCBridge* bridge, int idx) {
         call_widget_func(bridge, idx, "init");
     }
     wd->inited = 1;
+    kernel_id_call(bridge, "instInited", wd->id);
 }
 
 static void process_pending_closes(JSCBridge* bridge) {
     if (!bridge || bridge->call_depth > 0 || bridge->processing_pending_closes) return;
     bridge->processing_pending_closes = 1;
     for (int i = 0; i < bridge->widget_count; i++) {
-        if (!bridge->pending_close[i]) continue;
+        if (!bridge->pending_close[i] && !bridge->pending_destroy[i]) continue;
         if (bridge->destroying_slot[i]) continue;
         bridge->pending_close[i] = 0;
+        bridge->pending_destroy[i] = 0;
         if (bridge->widgets[i].alive) {
             LOGI("Closed deferred widget instance: %s", bridge->widgets[i].id);
             destroy_widget_slot(bridge, i);
@@ -4995,6 +5178,13 @@ void jsc_call_init(JSCBridge* bridge, const char* widget_id) {
     if (idx < 0) return;
     call_widget_func(bridge, idx, "init");
     bridge->widgets[idx].inited = 1;
+    kernel_id_call(bridge, "instInited", bridge->widgets[idx].id);
+}
+
+/* Never the pool's LRU victim (lib/_runtime.js pin): the boot widgets, which
+ * main.c draws at nav depth 0, and services. */
+void jsc_pin_widget(JSCBridge* bridge, const char* widget_id) {
+    if (bridge && widget_id) kernel_id_call(bridge, "pin", widget_id);
 }
 
 void jsc_call_render(JSCBridge* bridge, const char* widget_id) {
@@ -5004,6 +5194,8 @@ void jsc_call_render(JSCBridge* bridge, const char* widget_id) {
        lingering embedded flag set by a previous parent render(). */
     bridge->widgets[idx].embedded = 0;
     ensure_widget_inited(bridge, idx);
+    bridge->widgets[idx].last_render_time = now_ms();
+    (void)kernel_instance(bridge, bridge->widgets[idx].id, is_service_id(bridge->widgets[idx].id));
     call_widget_func(bridge, idx, "layout");
     call_widget_func(bridge, idx, "render");
 }
@@ -5072,10 +5264,7 @@ static int call_widget_on_input(JSCBridge* bridge, int idx, int role) {
             if (wd->state) JSValueUnprotect(bridge->ctx, wd->state);
             wd->state = new_state;
             JSValueProtect(bridge->ctx, wd->state);
-            if (!wd->state_dirty) {
-                wd->state_dirty = 1;
-                wd->state_dirty_time = now_ms();
-            }
+            mark_state_dirty(bridge, wd);
         }
     }
 
@@ -5278,21 +5467,10 @@ void jsc_nav_clear(JSCBridge* bridge) {
     if (bridge) bridge->nav_dirty = 0;
 }
 
+/* An arrival from outside (intent, deep link): a push request like any other. */
 void jsc_nav_push(JSCBridge* bridge, const char* spec) {
-    if (!bridge || !spec || bridge->nav_depth >= 7) return;
-    jni_bridge_hide_keyboard();
-    /* The hide belongs to the screen being covered. Leave the destination
-     * free to request its own IME during the same navigation frame. */
-    jni_bridge_rearm_keyboard();
-    webview_hide();
-    strncpy(bridge->nav_stack[bridge->nav_depth].spec, spec, 255);
-    bridge->nav_stack[bridge->nav_depth].spec[255] = '\0';
-    bridge->nav_stack[bridge->nav_depth].params_hash[0] = '\0';
-    bridge->nav_stack[bridge->nav_depth].params_json[0] = '\0';
-    bridge->nav_depth++;
-    bridge->nav_dirty = 1;
-    kernel_navigated(bridge);
-    LOGI("Navigate push (C): %s (depth=%d)", spec, bridge->nav_depth);
+    if (!bridge || !spec) return;
+    (void)nav_request(bridge, "push", spec, NULL);
 }
 
 int jsc_nav_top_entry(JSCBridge* bridge, NavEntry* out) {
@@ -5307,31 +5485,10 @@ int jsc_nav_top_entry(JSCBridge* bridge, NavEntry* out) {
     return 1;
 }
 
+/* Restoring a stack the user already had (reload): mechanism, not a request. */
 void jsc_nav_push_with_params(JSCBridge* bridge, const char* spec,
                               const char* params_hash, const char* params_json) {
-    if (!bridge || !spec || bridge->nav_depth >= 7) return;
-    jni_bridge_hide_keyboard();
-    jni_bridge_rearm_keyboard();
-    webview_hide();
-    strncpy(bridge->nav_stack[bridge->nav_depth].spec, spec, 255);
-    bridge->nav_stack[bridge->nav_depth].spec[255] = '\0';
-    if (params_hash) {
-        strncpy(bridge->nav_stack[bridge->nav_depth].params_hash, params_hash, 11);
-        bridge->nav_stack[bridge->nav_depth].params_hash[11] = '\0';
-    } else {
-        bridge->nav_stack[bridge->nav_depth].params_hash[0] = '\0';
-    }
-    if (params_json) {
-        strncpy(bridge->nav_stack[bridge->nav_depth].params_json, params_json, 1023);
-        bridge->nav_stack[bridge->nav_depth].params_json[1023] = '\0';
-    } else {
-        bridge->nav_stack[bridge->nav_depth].params_json[0] = '\0';
-    }
-    bridge->nav_depth++;
-    bridge->nav_dirty = 1;
-    kernel_navigated(bridge);
-    LOGI("Navigate push (C): %s (hash=%s, depth=%d)", spec,
-         bridge->nav_stack[bridge->nav_depth - 1].params_hash, bridge->nav_depth);
+    (void)nav_store_push(bridge, spec, params_hash, params_json);
 }
 
 int jsc_nav_depth(JSCBridge* bridge) {
@@ -5487,18 +5644,39 @@ int jsc_terminal_read(JSCBridge* bridge) {
     return total;
 }
 
+/* Main-loop tick: write what the kernel says is due (lib/_runtime.js
+ * stateDue: saveDebounceMs after the first change). No kernel: write every
+ * dirty slot -- losing state is worse than writing it twice. */
 int jsc_flush_state(JSCBridge* bridge) {
     if (!bridge) return 0;
-    int64_t t = now_ms();
     int flushed = 0;
-    for (int i = 0; i < bridge->widget_count; i++) {
-        WidgetData* wd = &bridge->widgets[i];
-        if (!wd->alive) continue;
-        if (wd->state_dirty && (t - wd->state_dirty_time >= 2000)) {
+    JSValueRef now = kernel_now(bridge);
+    JSValueRef due = kernel_call(bridge, "stateDue", 1, &now);
+    if (!due) {
+        for (int i = 0; i < bridge->widget_count; i++) {
+            WidgetData* wd = &bridge->widgets[i];
+            if (!wd->alive || !wd->state_dirty) continue;
             state_save(bridge, wd, wd->state);
             wd->state_dirty = 0;
             flushed++;
         }
+        return flushed;
+    }
+    if (!JSValueIsObject(bridge->ctx, due)) return 0;
+    JSObjectRef arr = JSValueToObject(bridge->ctx, due, NULL);
+    JSValueRef lenv = get_prop(bridge->ctx, arr, "length");
+    int len = lenv ? (int)JSValueToNumber(bridge->ctx, lenv, NULL) : 0;
+    for (int k = 0; k < len; k++) {
+        JSValueRef item = JSObjectGetPropertyAtIndex(bridge->ctx, arr, (unsigned)k, NULL);
+        char* id = item ? jsvalue_to_cstring(bridge->ctx, item) : NULL;
+        int i = id ? find_widget(bridge, id) : -1;
+        free(id);
+        if (i < 0) continue;
+        WidgetData* wd = &bridge->widgets[i];
+        if (!wd->state_dirty) continue;
+        state_save(bridge, wd, wd->state);
+        wd->state_dirty = 0;
+        flushed++;
     }
     return flushed;
 }
@@ -5544,10 +5722,8 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
             active_singleton_idx = i;
         }
         /* Flush state and destroy */
-        if (wd->state_dirty) {
-            state_save(bridge, wd, wd->state);
-            wd->state_dirty = 0;
-        }
+        flush_before_destroy(bridge, wd);
+        kernel_id_call(bridge, "instGone", wd->id);
         if (wd->inited) call_widget_func(bridge, i, "destroy");
         if (wd->state) JSValueUnprotect(bridge->ctx, wd->state);
         if (wd->widget_obj) JSValueUnprotect(bridge->ctx, wd->widget_obj);
@@ -5632,6 +5808,7 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
             wd->rect_w = rw; wd->rect_h = rh;
             call_widget_func(bridge, idx, "init");
             wd->inited = 1;
+            kernel_id_call(bridge, "instInited", wd->id);
             LOGI("Surgically reloaded widget: %s (index %d)", spec, idx);
         }
     } else {

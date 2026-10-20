@@ -5,7 +5,6 @@
 // / process restart, which is fine — the next render kicks off a fresh
 // sync via ensureSync().
 
-var android = require('./_android.js');
 var contactsProvider = require('./contacts');
 
 var _contacts = [];
@@ -45,14 +44,13 @@ function syncFromProvider(env) {
 }
 
 function ensureSync(env) {
-  if (env.contacts) { _permState = 'granted'; syncFromProvider(env); return; }
+  if (contactsProvider.storeManaged(env)) { _permState = 'granted'; syncFromProvider(env); return; }
   if (_permState === 'granted') {
     if (!_syncing && _contacts.length === 0) syncFromProvider(env);
     return;
   }
-  var act = env.jni.getActivity();
   var generation = _generation;
-  android.hasContactsPermission(env, act, function(granted) {
+  contactsProvider.checkAccess(env, function(granted) {
     if (generation !== _generation) return;
     if (granted) {
       _permState = 'granted';
@@ -64,7 +62,7 @@ function ensureSync(env) {
       return;
     }
     _permState = 'asked';
-    android.requestContactsPermission(env, act, function() {
+    contactsProvider.requestAccess(env, function() {
       if (generation !== _generation) return;
       scheduleRerender(env);
     });
@@ -76,7 +74,7 @@ module.exports = {
   params: {},
 
   init(env) {
-    if (!env.contacts && !hasJni(env, 'contactsProvider')) return;
+    if (!contactsProvider.available(env)) return;
     _generation++;
     _contacts = []; _syncing = false; _syncError = null; _permState = 'unknown';
     initState(env, {
@@ -89,7 +87,7 @@ module.exports = {
   },
 
   onInput(events, env) {
-    if (!env.contacts && !hasJni(env, 'contactsProvider')) return false;
+    if (!contactsProvider.available(env)) return false;
     return eachInputEvent(env, events, function (env) {
       var s = env.state, inp = env.input || {};
       if (backPressed(env)) {
@@ -125,7 +123,7 @@ module.exports = {
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
-    if (!env.contacts && !hasJni(env, 'contactsProvider')) {
+    if (!contactsProvider.available(env)) {
       drawUnavailable(ctx, env, 'Contacts',
                       'Contacts are unavailable on this device.');
       return;

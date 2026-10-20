@@ -1,4 +1,5 @@
-var _audioManager = 0;
+var volume = require('./_volume.js');
+
 var _volumes = null;
 var _maxVolumes = null;
 var _ringerMode = -1;
@@ -17,20 +18,20 @@ var STREAMS = [
   { name: 'Notification', stream: 5 }
 ];
 
-// Volume/ringer control is entirely android.media.AudioManager over JNI.
+// Volume/ringer control (lib/_volume.js): Android AudioManager.
 function audioAvailable(env) {
-  return hasJni(env, 'audio');
+  return volume.control(env);
 }
 
 // iOS: the media volume and output route can be read, not set; the ringer
 // is the hardware switch. Show what the system reports and say where to go.
 function volumeOnly(env) {
-  return !audioAvailable(env) && !!env.sound && !!(env.capabilities || {}).volumeStatus;
+  return volume.statusOnly(env);
 }
 
 function renderVolumeStatus(ctx, env) {
   var W = env.w;
-  var st = env.sound.status() || {};
+  var st = volume.status(env);
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
   var y = drawHeader(ctx, env, 'Sound') + GAP * 2;
@@ -57,46 +58,26 @@ function renderVolumeStatus(ctx, env) {
 
 function loadAudioState(env) {
   if (!audioAvailable(env)) return;
-  var activity = env.jni.getActivity();
-  env.jni.call(activity, 'getSystemService', '(Ljava/lang/String;)Ljava/lang/Object;', ['audio'], function(err, mgr) {
-    if (err || !mgr) return;
-    _audioManager = mgr;
-    _volumes = {};
-    _maxVolumes = {};
-
-    var pending = STREAMS.length + 1;
-
-    for (var i = 0; i < STREAMS.length; i++) {
-      (function(s) {
-        env.jni.call(mgr, 'getStreamVolume', '(I)I', [s.stream], function(err2, vol) {
-          _volumes[s.stream] = vol || 0;
-          env.jni.call(mgr, 'getStreamMaxVolume', '(I)I', [s.stream], function(err3, max) {
-            _maxVolumes[s.stream] = max || 15;
-            if (--pending === 0) _loaded = true;
-          });
-        });
-      })(STREAMS[i]);
-    }
-
-    env.jni.call(mgr, 'getRingerMode', '()I', [], function(err2, mode) {
-      _ringerMode = mode || 0;
-      if (--pending === 0) _loaded = true;
-    });
+  volume.load(env, STREAMS.map(function(st) { return st.stream; }), function(res) {
+    _volumes = res.volumes;
+    _maxVolumes = res.max;
+    _ringerMode = res.ringer;
+    _loaded = true;
   });
 }
 
 function setVolume(env, stream, vol) {
   if (!audioAvailable(env)) return;
-  if (!_audioManager) return;
+  if (!_volumes) return;
   _volumes[stream] = vol;
-  env.jni.call(_audioManager, 'setStreamVolume', '(III)V', [stream, vol, 0], function() {});
+  volume.setVolume(env, stream, vol);
 }
 
 function setRingerMode(env, mode) {
   if (!audioAvailable(env)) return;
-  if (!_audioManager) return;
+  if (!_volumes) return;
   _ringerMode = mode;
-  env.jni.call(_audioManager, 'setRingerMode', '(I)V', [mode], function() {});
+  volume.setRingerMode(env, mode);
 }
 
 module.exports = {

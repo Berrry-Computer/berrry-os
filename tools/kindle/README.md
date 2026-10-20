@@ -845,10 +845,18 @@ piece of the dispatch contract in `docs/input-event-system.md`:
   unclaimed event already pops). Counts `back=1` + `back_empty=1` against a
   baseline run with an inert hit, so a widget that pops for unrelated reasons
   (`gallery_image` on an empty roll) does not read as a false positive. It
-  needs the runner's *counting* `lastBack`: as a boolean the widget's pop and
-  the runtime's pop collapsed into one and nothing was countable. Blind spot:
+  needs every pop request to count: the kernel's nav queue
+  (`lib/_runtime.js` navRequest/navNext) keeps each one, where the old boolean
+  `lastBack` collapsed the widget's pop and the runtime's pop into one. Blind spot:
   a widget whose Back handler never runs on the host (the terminal's does not
   — no PTY) reports its baseline, so a device check is still the proof.
+- `nav-policy-test.sh` — the kernel's navigation and instance-lifetime policy
+  as the QuickJS engine applies it, against the `dev/navtest@full` fixture:
+  8 screens max (a 9th push is refused), Back at the root is a counted no-op,
+  a covered screen is neither destroyed nor re-inited and gets its timer back,
+  a popped parameterized screen is destroyed, a singleton survives its pop.
+  `node tools/test-kernel-policy.js` checks the same policy in the kernel alone,
+  plus the LRU victim, `env.close` and the state-save debounce.
 
 Both audits pass `--fakes app/testbed/fixtures/contacts.json`. Without it,
 every widget that touches an Android content provider or a WebView (browser,

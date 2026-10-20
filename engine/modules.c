@@ -685,6 +685,8 @@ int call_on_input(JSContext *ctx, JSValueConst target, JSValueConst events,
      * the kernel's call: lib/_runtime.js result(). */
     int code = kernel_result(ctx, ret, role);
     if (render_neededp) *render_neededp = code & 1;
+    /* onInput may change env.state without asking for a repaint. */
+    kernel_state_dirty(ctx, ROUTE_STATE_ID);
     JS_FreeValue(ctx, ret);
     return 1;
 }

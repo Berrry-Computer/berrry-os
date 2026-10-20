@@ -6,13 +6,10 @@ static int js_object_int_prop(JSContext *ctx, JSValueConst obj, const char *name
 static void spec_abbrev(const char *spec, char *out, size_t out_len);
 static void draw_placeholder_icon(Runner *r, int x, int y, int w, int h, const char *spec);
 static int env_input_is_live(JSContext *ctx, JSValueConst env_obj);
-static void push_pending_back(JSContext *ctx, JSValueConst env_obj);
 static void route_frame_clear(RouteFrame *frame);
 static void route_stack_push(RouteStack *stack, const char *spec, const char *widget_path, const char *state_path,
                              const char *params_json);
 static int route_stack_pop(RouteStack *stack, RouteFrame *out);
-static char *take_pending_navigation(JSContext *ctx, JSValueConst env_obj, char **params_json_out);
-static int take_pending_back(JSContext *ctx, JSValueConst env_obj);
 static void replace_env_state(JSContext *ctx, JSValueConst env_obj, const char *state_path,
                               const char *params_json, const char *spec);
 static JSValue route_frame_to_js(JSContext *ctx, const char *spec, const char *params_json);
@@ -22,7 +19,7 @@ static void restore_route_stack_from_js(JSContext *ctx, Runner *r, const Options
 static int switch_route(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst env_obj,
                         const char *label, const char *next_spec, const char *next_widget_path,
                         const char *next_state_path, const char *next_params_json, char **active_specp,
-                        char **active_widget_pathp, char **state_pathp);
+                        char **active_widget_pathp, char **state_pathp, const char *leave_how);
 static int switch_to_fallback(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst env_obj,
                               const Options *opts, char **state_pathp,
                               char **active_specp, char **active_widget_pathp,
@@ -151,6 +148,99 @@ static int env_input_is_live(JSContext *ctx, JSValueConst env_obj) {
     }
     JS_FreeValue(ctx, input);
     return live;
+}
+
+/* ---- instance identity ----------------------------------------------------
+ * The kernel (lib/_runtime.js (e)) decides when an instance lives and dies;
+ * these are the ids the engine hands it. A route is "spec|params". A child's
+ * state lives in its screen's child-state file, so a child is scoped under
+ * the screen that drew it ("route>spec|params"); a runtime-only child (the
+ * keyboard, persistent:false) has no saved state and is global ("rt>..."). */
+static char *route_id_for(const char *spec, const char *params_json) {
+    const char *p = params_json && *params_json ? params_json : "{}";
+    const char *sp = spec ? spec : "";
+    size_t n = strlen(sp) + strlen(p) + 2;
+    char *out = (char *)malloc(n);
+    if (out) snprintf(out, n, "%s|%s", sp, p);
+    return out;
+}
+
+void set_route_id(JSContext *ctx, JSValueConst env_obj, const char *spec,
+                  const char *params_json) {
+    char *id = route_id_for(spec, params_json);
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "_routeId", JS_NewString(ctx, id ? id : ""));
+    free(id);
+}
+
+static char *child_instance_id(JSContext *ctx, JSValueConst env_obj, const char *state_key,
+                               int persistent) {
+    char *route = persistent ? js_object_string_prop(ctx, env_obj, "_routeId") : NULL;
+    const char *scope = persistent ? (route ? route : "") : "rt";
+    size_t n = strlen(scope) + strlen(state_key) + 2;
+    char *out = (char *)malloc(n);
+    if (out) snprintf(out, n, "%s>%s", scope, state_key);
+    free(route);
+    return out;
+}
+
+static int params_json_has_params(const char *params_json) {
+    return params_json && *params_json && strcmp(params_json, "{}") != 0 &&
+           strcmp(params_json, "null") != 0;
+}
+
+/* The engine has ONE env.timer slot: the visible screen's. A screen the kernel
+ * keeps alive while it is covered (or popped) parks its interval here and
+ * gets it back when it is shown again without a fresh init -- what Android's
+ * per-widget timers do. Keyed by route id. */
+#define MAX_PARKED_TIMERS 32
+static struct { char *id; int ms; } parked_timers[MAX_PARKED_TIMERS];
+static int parked_timer_next;
+
+static void parked_timer_drop(const char *id) {
+    for (int i = 0; i < MAX_PARKED_TIMERS; i++) {
+        if (parked_timers[i].id && id && strcmp(parked_timers[i].id, id) == 0) {
+            free(parked_timers[i].id);
+            parked_timers[i].id = NULL;
+            parked_timers[i].ms = 0;
+        }
+    }
+}
+
+static void parked_timer_put(const char *id, int ms) {
+    if (!id) return;
+    parked_timer_drop(id);
+    if (ms <= 0) return;
+    int slot = -1;
+    for (int i = 0; i < MAX_PARKED_TIMERS && slot < 0; i++) if (!parked_timers[i].id) slot = i;
+    if (slot < 0) {
+        slot = parked_timer_next;
+        parked_timer_next = (parked_timer_next + 1) % MAX_PARKED_TIMERS;
+        free(parked_timers[slot].id);
+    }
+    parked_timers[slot].id = xstrdup(id);
+    parked_timers[slot].ms = ms;
+}
+
+static int parked_timer_take(const char *id) {
+    for (int i = 0; i < MAX_PARKED_TIMERS; i++) {
+        if (parked_timers[i].id && id && strcmp(parked_timers[i].id, id) == 0) {
+            int ms = parked_timers[i].ms;
+            free(parked_timers[i].id);
+            parked_timers[i].id = NULL;
+            parked_timers[i].ms = 0;
+            return ms;
+        }
+    }
+    return 0;
+}
+
+void parked_timers_clear(void) {
+    for (int i = 0; i < MAX_PARKED_TIMERS; i++) {
+        free(parked_timers[i].id);
+        parked_timers[i].id = NULL;
+        parked_timers[i].ms = 0;
+    }
+    parked_timer_next = 0;
 }
 
 JSValue js_env_render_icon(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -330,19 +420,16 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     JS_FreeValue(ctx, params_json);
 
     const char *state_store_name = persistent ? "_embeddedState" : "_embeddedRuntimeState";
-    const char *inited_store_name = persistent ? "_embeddedInited" : "_embeddedRuntimeInited";
     JSValue state_store = JS_GetPropertyStr(ctx, this_val, state_store_name);
     if (!JS_IsObject(state_store)) {
         JS_FreeValue(ctx, state_store);
         state_store = JS_NewObject(ctx);
         JS_SetPropertyStr(ctx, (JSValue)this_val, state_store_name, JS_DupValue(ctx, state_store));
     }
-    JSValue inited_store = JS_GetPropertyStr(ctx, this_val, inited_store_name);
-    if (!JS_IsObject(inited_store)) {
-        JS_FreeValue(ctx, inited_store);
-        inited_store = JS_NewObject(ctx);
-        JS_SetPropertyStr(ctx, (JSValue)this_val, inited_store_name, JS_DupValue(ctx, inited_store));
-    }
+    /* Whether this child is new (init first) is the kernel's registry, not a
+     * per-screen "inited" object: it also keeps the child alive across a
+     * cover and a return (lib/_runtime.js instance()). */
+    char *inst_id = child_instance_id(ctx, this_val, state_key, persistent);
 
     JSValue child_state = JS_GetPropertyStr(ctx, state_store, state_key);
     if (!JS_IsObject(child_state)) {
@@ -458,15 +545,14 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     }
 
     int rc = 0;
-    JSValue did_init = JS_GetPropertyStr(ctx, inited_store, state_key);
-    if (!JS_ToBool(ctx, did_init)) {
+    if (kernel_instance(ctx, inst_id ? inst_id : state_key, 0)) {
         if (call_optional(ctx, child, "init", this_val) != 0) {
             rc = -1;
         } else {
-            JS_SetPropertyStr(ctx, inited_store, state_key, JS_NewBool(ctx, 1));
+            kernel_inst_inited(ctx, inst_id ? inst_id : state_key);
         }
     }
-    JS_FreeValue(ctx, did_init);
+    free(inst_id);
 
     /* Dispatch the child's own onInput before drawing it. The top-level
      * onInput hook only ever fires for the nav-stack widget, so a child that
@@ -578,7 +664,6 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
 
     JS_FreeValue(ctx, child_state);
     JS_FreeValue(ctx, state_store);
-    JS_FreeValue(ctx, inited_store);
     JS_FreeValue(ctx, params);
     JS_FreeValue(ctx, ctx_obj);
     JS_FreeValue(ctx, child);
@@ -589,43 +674,74 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     return JS_UNDEFINED;
 }
 
+/* env.navigate / env.back are requests to the kernel (lib/_runtime.js
+ * navRequest); handle_pending_navigation() applies what navNext() allows, in
+ * the order they were made. Every request counts: a widget that recognises
+ * Back AND calls env.back() asks for two pops, and the double-pop audit
+ * (back-double-pop-audit.sh) can only fail if that stays visible. */
 JSValue js_env_navigate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    if (argc > 0) {
-        const char *spec = JS_ToCString(ctx, argv[0]);
-        if (spec) {
-            printf("navigate=%s\n", spec);
-            JS_SetPropertyStr(ctx, (JSValue)this_val, "lastNavigation", JS_NewString(ctx, spec));
-            JS_FreeCString(ctx, spec);
-        }
+    (void)this_val;
+    if (argc < 1) {
+        return JS_UNDEFINED;
     }
-    if (argc > 1) {
-        JS_SetPropertyStr(ctx, (JSValue)this_val, "lastNavigationParams", JS_DupValue(ctx, argv[1]));
+    const char *spec = JS_ToCString(ctx, argv[0]);
+    if (!spec) {
+        return JS_UNDEFINED;
     }
+    printf("navigate=%s\n", spec);
+    char *params = NULL;
+    if (argc > 1 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
+        params = json_stringify_or_empty(ctx, argv[1]);
+    }
+    kernel_nav_request(ctx, "push", spec, params ? params : "{}");
+    free(params);
+    JS_FreeCString(ctx, spec);
     return JS_UNDEFINED;
-}
-
-/* lastBack COUNTS pops, it is not a flag. A widget that both recognises Back
- * and calls env.back() itself pops twice on Android (its own nav_pop, plus the
- * runtime's pop of the unclaimed event) -- as a bool the two collapsed into
- * one here, so the host runner reported a clean single pop for every
- * detect-and-pop widget and back-double-pop-audit.sh could never fail. */
-static void push_pending_back(JSContext *ctx, JSValueConst env_obj) {
-    JSValue cur = JS_GetPropertyStr(ctx, env_obj, "lastBack");
-    int32_t n = 0;
-    JS_ToInt32(ctx, &n, cur);
-    JS_FreeValue(ctx, cur);
-    if (n < 0) n = 0;
-    JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastBack", JS_NewInt32(ctx, n + 1));
 }
 
 JSValue js_env_back(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
     (void)argc;
     (void)argv;
     printf("back=1\n");
-    push_pending_back(ctx, this_val);
+    kernel_nav_request(ctx, "pop", NULL, NULL);
     return JS_UNDEFINED;
 }
 
+/* A child's destroy(), run with the env it was rendered with (its params and
+ * state), the way env.render() runs its init and render. */
+static void call_child_destroy(JSContext *ctx, JSValueConst env_obj, const char *spec,
+                               JSValueConst params, JSValueConst child_state) {
+    Runner *r = runner(ctx);
+    char *path = find_index_path_for_spec(r, spec);
+    if (!path) {
+        return;
+    }
+    JSValue child = load_commonjs(ctx, path);
+    free(path);
+    if (JS_IsException(child)) {
+        dump_exception(ctx);
+        return;
+    }
+    JSValue old_params = JS_GetPropertyStr(ctx, env_obj, "params");
+    JSValue old_state = JS_GetPropertyStr(ctx, env_obj, "state");
+    JSValue old_embedded = JS_GetPropertyStr(ctx, env_obj, "embedded");
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "params", JS_DupValue(ctx, params));
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "state",
+                      JS_IsObject(child_state) ? JS_DupValue(ctx, child_state) : JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "embedded", JS_NewBool(ctx, 1));
+    if (call_optional(ctx, child, "destroy", env_obj) != 0) {
+        printf("close_destroy_failed=%s\n", spec);
+    }
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "params", old_params);
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "state", old_state);
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "embedded", old_embedded);
+    JS_FreeValue(ctx, child);
+}
+
+/* env.close(spec, params): the instance ends -- destroy() if the kernel says
+ * it is alive (lib/_runtime.js close()), then its saved state goes. Both the
+ * persistent and the runtime-only store are cleared; a spec lives in one. */
 JSValue js_env_close(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     if (argc < 1) {
         return JS_UNDEFINED;
@@ -654,29 +770,25 @@ JSValue js_env_close(JSContext *ctx, JSValueConst this_val, int argc, JSValueCon
     snprintf(state_key, sizeof(state_key), "%s|%s", spec, params_s ? params_s : "{}");
     JSAtom atom = JS_NewAtom(ctx, state_key);
 
-    JSValue state_store = JS_GetPropertyStr(ctx, this_val, "_embeddedState");
-    if (JS_IsObject(state_store)) {
-        JS_DeleteProperty(ctx, state_store, atom, 0);
+    static const char *stores[2] = { "_embeddedState", "_embeddedRuntimeState" };
+    for (int persistent = 1; persistent >= 0; persistent--) {
+        const char *store_name = stores[persistent ? 0 : 1];
+        char *inst_id = child_instance_id(ctx, this_val, state_key, persistent);
+        JSValue store = JS_GetPropertyStr(ctx, this_val, store_name);
+        if (inst_id && kernel_close(ctx, inst_id)) {
+            JSValue child_state = JS_IsObject(store) ? JS_GetProperty(ctx, store, atom) : JS_UNDEFINED;
+            call_child_destroy(ctx, this_val, spec, params, child_state);
+            JS_FreeValue(ctx, child_state);
+        }
+        if (inst_id) kernel_inst_gone(ctx, inst_id, 0);
+        if (JS_IsObject(store)) {
+            JS_DeleteProperty(ctx, store, atom, 0);
+        }
+        JS_FreeValue(ctx, store);
+        free(inst_id);
     }
-    JS_FreeValue(ctx, state_store);
-
-    JSValue runtime_state_store = JS_GetPropertyStr(ctx, this_val, "_embeddedRuntimeState");
-    if (JS_IsObject(runtime_state_store)) {
-        JS_DeleteProperty(ctx, runtime_state_store, atom, 0);
-    }
-    JS_FreeValue(ctx, runtime_state_store);
-
-    JSValue inited_store = JS_GetPropertyStr(ctx, this_val, "_embeddedInited");
-    if (JS_IsObject(inited_store)) {
-        JS_DeleteProperty(ctx, inited_store, atom, 0);
-    }
-    JS_FreeValue(ctx, inited_store);
-
-    JSValue runtime_inited_store = JS_GetPropertyStr(ctx, this_val, "_embeddedRuntimeInited");
-    if (JS_IsObject(runtime_inited_store)) {
-        JS_DeleteProperty(ctx, runtime_inited_store, atom, 0);
-    }
-    JS_FreeValue(ctx, runtime_inited_store);
+    /* The screen's child-state file lost an entry: it must be written. */
+    kernel_state_dirty(ctx, ROUTE_STATE_ID);
 
     JS_FreeAtom(ctx, atom);
     if (params_s) JS_FreeCString(ctx, params_s);
@@ -735,56 +847,13 @@ static int route_stack_pop(RouteStack *stack, RouteFrame *out) {
     return 1;
 }
 
-static char *take_pending_navigation(JSContext *ctx, JSValueConst env_obj, char **params_json_out) {
-    if (params_json_out) {
-        *params_json_out = xstrdup("{}");
-    }
-    JSValue nav = JS_GetPropertyStr(ctx, env_obj, "lastNavigation");
-    if (JS_IsUndefined(nav) || JS_IsNull(nav)) {
-        JS_FreeValue(ctx, nav);
-        return NULL;
-    }
-    const char *s = JS_ToCString(ctx, nav);
-    char *out = s && *s ? xstrdup(s) : NULL;
-    if (s) {
-        JS_FreeCString(ctx, s);
-    }
-    JS_FreeValue(ctx, nav);
-    if (params_json_out) {
-        JSValue params = JS_GetPropertyStr(ctx, env_obj, "lastNavigationParams");
-        if (!JS_IsUndefined(params) && !JS_IsNull(params)) {
-            free(*params_json_out);
-            *params_json_out = json_stringify_or_empty(ctx, params);
-        }
-        JS_FreeValue(ctx, params);
-    }
-    JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastNavigation", JS_UNDEFINED);
-    JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastNavigationParams", JS_UNDEFINED);
-    return out;
-}
-
-/* Returns HOW MANY pops are pending, not whether any is. See
- * push_pending_back: two pops in one frame is the double-pop bug, and the
- * count is the only place it is visible. */
-static int take_pending_back(JSContext *ctx, JSValueConst env_obj) {
-    JSValue back = JS_GetPropertyStr(ctx, env_obj, "lastBack");
-    int32_t pending = 0;
-    JS_ToInt32(ctx, &pending, back);
-    JS_FreeValue(ctx, back);
-    if (pending < 0) pending = 0;
-    if (pending) {
-        JS_SetPropertyStr(ctx, (JSValue)env_obj, "lastBack", JS_NewInt32(ctx, 0));
-    }
-    return pending;
-}
-
 static void replace_env_state(JSContext *ctx, JSValueConst env_obj, const char *state_path,
                               const char *params_json, const char *spec) {
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "spec", JS_NewString(ctx, spec && *spec ? spec : ""));
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "state", load_state(ctx, state_path));
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "_embeddedState", load_child_state(ctx, state_path));
-    JS_SetPropertyStr(ctx, (JSValue)env_obj, "_embeddedInited", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "params", parse_json_object_or_empty(ctx, params_json));
+    set_route_id(ctx, env_obj, spec, params_json);
 }
 
 static JSValue route_frame_to_js(JSContext *ctx, const char *spec, const char *params_json) {
@@ -976,10 +1045,17 @@ int restore_route_session(JSContext *ctx, Runner *r, const Options *opts, JSValu
     return 1;
 }
 
+/* Show another screen. What happens to the one leaving -- destroyed, or kept
+ * alive in the kernel's registry so a return does not run init again -- and
+ * whether the one arriving needs init are lib/_runtime.js decisions
+ * (screenLeave, instance); loading, saving and calling are ours.
+ *   leave_how  "cover"    the next screen is pushed over the current one
+ *              "pop"      the current screen was popped
+ *              "replace"  the current screen is swapped for a fallback */
 static int switch_route(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst env_obj,
                         const char *label, const char *next_spec, const char *next_widget_path,
                         const char *next_state_path, const char *next_params_json, char **active_specp,
-                        char **active_widget_pathp, char **state_pathp) {
+                        char **active_widget_pathp, char **state_pathp, const char *leave_how) {
     printf("%s_path=%s state=%s\n", label, next_widget_path, next_state_path);
     /* A screen change blurs (lib/_runtime.js navigated()). The liveness check
      * would catch it a frame later, but that is long enough for a key to be
@@ -995,34 +1071,66 @@ static int switch_route(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst e
         return -1;
     }
 
-    if (save_state(ctx, env_obj, *state_pathp) != 0) {
+    /* (f) a switched-away screen is written first if it changed. */
+    if (kernel_state_flush(ctx, ROUTE_STATE_ID) && save_state(ctx, env_obj, *state_pathp) != 0) {
         JS_FreeValue(ctx, next_mod);
         return -1;
     }
-    if (call_optional(ctx, *modp, "destroy", env_obj) != 0) {
-        printf("%s_destroy_failed=%s\n", label, *active_specp ? *active_specp : "");
+    char *cur_id = js_object_string_prop(ctx, env_obj, "_routeId");
+    char *cur_params = env_params_json(ctx, env_obj);
+    char *next_id = route_id_for(next_spec, next_params_json);
+    int old_timer = r->timer_ms;
+    if (kernel_screen_leave(ctx, cur_id ? cur_id : "", leave_how,
+                            params_json_has_params(cur_params))) {
+        if (call_optional(ctx, *modp, "destroy", env_obj) != 0) {
+            printf("%s_destroy_failed=%s\n", label, *active_specp ? *active_specp : "");
+        }
+        if (cur_id) {
+            kernel_inst_gone(ctx, cur_id, 1);
+            parked_timer_drop(cur_id);
+        }
+    } else if (cur_id) {
+        parked_timer_put(cur_id, r->timer_ms);
     }
+    free(cur_params);
 
     JSValue old_state = JS_GetPropertyStr(ctx, env_obj, "state");
     JSValue old_params = JS_GetPropertyStr(ctx, env_obj, "params");
     JSValue old_embedded_state = JS_GetPropertyStr(ctx, env_obj, "_embeddedState");
-    JSValue old_embedded_inited = JS_GetPropertyStr(ctx, env_obj, "_embeddedInited");
+    JSValue old_route_id = JS_GetPropertyStr(ctx, env_obj, "_routeId");
     replace_env_state(ctx, env_obj, next_state_path, next_params_json, next_spec);
     set_env_input(ctx, env_obj, NULL, 0, 0, 0);
-    if (call_optional(ctx, next_mod, "init", env_obj) != 0) {
-        JS_SetPropertyStr(ctx, (JSValue)env_obj, "state", old_state);
-        JS_SetPropertyStr(ctx, (JSValue)env_obj, "params", old_params);
-        JS_SetPropertyStr(ctx, (JSValue)env_obj, "_embeddedState", old_embedded_state);
-        JS_SetPropertyStr(ctx, (JSValue)env_obj, "_embeddedInited", old_embedded_inited);
-        JS_FreeValue(ctx, next_mod);
-        return -1;
+    /* The visible screen owns the one timer; an alive screen gets its parked
+     * interval back, a new one sets its own in init. */
+    r->timer_ms = 0;
+    if (kernel_instance(ctx, next_id ? next_id : "", 0)) {
+        if (call_optional(ctx, next_mod, "init", env_obj) != 0) {
+            if (next_id) kernel_inst_gone(ctx, next_id, 1);
+            if (cur_id) parked_timer_drop(cur_id);
+            r->timer_ms = old_timer;
+            JS_SetPropertyStr(ctx, (JSValue)env_obj, "state", old_state);
+            JS_SetPropertyStr(ctx, (JSValue)env_obj, "params", old_params);
+            JS_SetPropertyStr(ctx, (JSValue)env_obj, "_embeddedState", old_embedded_state);
+            JS_SetPropertyStr(ctx, (JSValue)env_obj, "_routeId", old_route_id);
+            JS_FreeValue(ctx, next_mod);
+            free(cur_id);
+            free(next_id);
+            return -1;
+        }
+        if (next_id) kernel_inst_inited(ctx, next_id);
+    } else {
+        r->timer_ms = parked_timer_take(next_id);
+        printf("%s_resume=%s timer_ms=%d\n", label, next_spec, r->timer_ms);
     }
+    kernel_state_dirty(ctx, ROUTE_STATE_ID);
     JS_FreeValue(ctx, old_state);
     JS_FreeValue(ctx, old_params);
     JS_FreeValue(ctx, old_embedded_state);
-    JS_FreeValue(ctx, old_embedded_inited);
+    JS_FreeValue(ctx, old_route_id);
     JS_FreeValue(ctx, *modp);
     *modp = next_mod;
+    free(cur_id);
+    free(next_id);
 
     free(*active_specp);
     free(*active_widget_pathp);
@@ -1057,9 +1165,12 @@ static int switch_to_fallback(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
     char *prev_state_path = xstrdup(*state_pathp);
     char *prev_params = env_params_json(ctx, env_obj);
 
+    /* push_current: the fallback covers the screen we are on (it stays on the
+     * stack); otherwise it replaces a screen that failed to render. */
     int rc = switch_route(ctx, r, modp, env_obj, "fallback", fallback_spec_name,
                           fallback_path, fallback_state, fallback_params,
-                          active_specp, active_widget_pathp, state_pathp);
+                          active_specp, active_widget_pathp, state_pathp,
+                          push_current ? "cover" : "replace");
     if (rc > 0 && push_current) {
         route_stack_push(route_stack, prev_spec, prev_widget_path, prev_state_path, prev_params);
     }
@@ -1074,57 +1185,66 @@ static int switch_to_fallback(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
     return rc;
 }
 
-int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
-                                     JSValueConst env_obj, const Options *opts, char **state_pathp,
-                                     char **active_specp, char **active_widget_pathp,
-                                     RouteStack *route_stack) {
-    int pending_back = take_pending_back(ctx, env_obj);
-    if (pending_back > 0) {
-        int rc = 0;
-        /* One switch_route per pending pop. A detect-and-pop widget queues two,
-         * and each is reported -- at the nav root that reads as back_empty=1
-         * twice, which is what the double-pop audit counts. */
-        for (int i = 0; i < pending_back; i++) {
-            RouteFrame prev;
-            memset(&prev, 0, sizeof(prev));
-            if (!route_stack_pop(route_stack, &prev)) {
-                printf("back_empty=1\n");
-                continue;
-            }
-            rc = switch_route(ctx, r, modp, env_obj, "back", prev.spec, prev.widget_path,
-                              prev.state_path, prev.params_json,
-                              active_specp, active_widget_pathp, state_pathp);
-            route_frame_clear(&prev);
-        }
-        if (rc > 0 && save_route_session(ctx, env_obj, opts,
-                                         active_specp ? *active_specp : NULL,
-                                         route_stack) != 0) {
-            return -1;
-        }
-        return rc;
-    }
-
-    char *params_json = NULL;
-    char *spec = take_pending_navigation(ctx, env_obj, &params_json);
-    if (!spec) {
-        free(params_json);
+/* One pop the kernel allowed. */
+static int apply_route_pop(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst env_obj,
+                           char **state_pathp, char **active_specp, char **active_widget_pathp,
+                           RouteStack *route_stack) {
+    RouteFrame prev;
+    memset(&prev, 0, sizeof(prev));
+    if (!route_stack_pop(route_stack, &prev)) {
+        /* The kernel was told the depth; this only happens if the stack and
+         * the depth disagree. Report it the way a root pop always was. */
+        printf("back_empty=1\n");
         return 0;
     }
+    int rc = switch_route(ctx, r, modp, env_obj, "back", prev.spec, prev.widget_path,
+                          prev.state_path, prev.params_json,
+                          active_specp, active_widget_pathp, state_pathp, "pop");
+    route_frame_clear(&prev);
+    return rc;
+}
 
+int unwind_route_to_root(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst env_obj,
+                         char **state_pathp, char **active_specp, char **active_widget_pathp,
+                         RouteStack *route_stack) {
+    JSValue cleared = kernel_call(ctx, "navClear", 0, NULL);
+    JS_FreeValue(ctx, cleared);
+    if (!route_stack || route_stack->count <= 0) {
+        return 0;
+    }
+    /* The screens between the root and the top are dropped without being
+     * shown again. Popped, a parameterized one would be destroyed; its module
+     * is not loaded, so it is only forgotten (no destroy() call). */
+    while (route_stack->count > 1) {
+        RouteFrame mid;
+        memset(&mid, 0, sizeof(mid));
+        if (!route_stack_pop(route_stack, &mid)) break;
+        char *id = route_id_for(mid.spec, mid.params_json);
+        if (id && kernel_screen_leave(ctx, id, "pop", params_json_has_params(mid.params_json))) {
+            kernel_inst_gone(ctx, id, 1);
+            parked_timer_drop(id);
+        }
+        free(id);
+        route_frame_clear(&mid);
+    }
+    int rc = apply_route_pop(ctx, r, modp, env_obj, state_pathp, active_specp,
+                             active_widget_pathp, route_stack);
+    printf("route_unwind=%s\n", active_specp && *active_specp ? *active_specp : "");
+    fflush(stdout);
+    return rc;
+}
+
+/* One push the kernel allowed. */
+static int apply_route_push(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                            JSValueConst env_obj, const Options *opts, char **state_pathp,
+                            char **active_specp, char **active_widget_pathp,
+                            RouteStack *route_stack, const char *spec, const char *params_json) {
     char *widget_path = find_index_path_for_spec(r, spec);
     if (!widget_path) {
         printf("navigate_missing=%s\n", spec);
-        int rc = switch_to_fallback(ctx, r, modp, env_obj, opts, state_pathp,
-                                    active_specp, active_widget_pathp, route_stack,
-                                    spec, "route is not staged on this device", 1);
-        if (rc > 0 && save_route_session(ctx, env_obj, opts,
-                                         active_specp ? *active_specp : NULL,
-                                         route_stack) != 0) {
-            rc = -1;
-        }
-        free(spec);
-        free(params_json);
-        return rc;
+        return switch_to_fallback(ctx, r, modp, env_obj, opts, state_pathp,
+                                  active_specp, active_widget_pathp, route_stack,
+                                  spec, "route is not staged on this device", 1);
     }
 
     char *next_state_path = state_path_for_spec(opts->state_path, spec);
@@ -1134,8 +1254,8 @@ int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
     char *prev_params = env_params_json(ctx, env_obj);
 
     int rc = switch_route(ctx, r, modp, env_obj, "navigate", spec, widget_path,
-                          next_state_path, params_json,
-                          active_specp, active_widget_pathp, state_pathp);
+                          next_state_path, params_json && *params_json ? params_json : "{}",
+                          active_specp, active_widget_pathp, state_pathp, "cover");
     if (rc > 0) {
         route_stack_push(route_stack, prev_spec, prev_widget_path, prev_state_path, prev_params);
         if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
@@ -1157,11 +1277,71 @@ int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
     free(prev_params);
     free(widget_path);
     free(next_state_path);
-    free(spec);
-    free(params_json);
-    if (rc > 0 && save_route_session(ctx, env_obj, opts,
-                                     active_specp ? *active_specp : NULL,
-                                     route_stack) != 0) {
+    return rc;
+}
+
+/* Drain the kernel's navigation queue (lib/_runtime.js navNext): each request
+ * in the order it was made, each one checked against the depth the stack has
+ * at that moment. Returns >0 if the screen changed, 0 if not, -1 on error. */
+int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                     JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                     char **active_specp, char **active_widget_pathp,
+                                     RouteStack *route_stack) {
+    int rc = 0;
+    int changed = 0;
+    for (;;) {
+        int depth = (route_stack ? route_stack->count : 0) + 1;
+        JSValue arg = JS_NewInt32(ctx, depth);
+        JSValue req = kernel_call(ctx, "navNext", 1, &arg);
+        JS_FreeValue(ctx, arg);
+        if (!JS_IsObject(req)) {
+            JS_FreeValue(ctx, req);
+            break;
+        }
+        char *op = js_object_string_prop(ctx, req, "op");
+        char *spec = js_object_string_prop(ctx, req, "spec");
+        char *params = js_object_string_prop(ctx, req, "params");
+        char *why = js_object_string_prop(ctx, req, "why");
+        JSValue okv = JS_GetPropertyStr(ctx, req, "ok");
+        int ok = JS_ToBool(ctx, okv);
+        JS_FreeValue(ctx, okv);
+        JS_FreeValue(ctx, req);
+
+        int step = 0;
+        if (op && strcmp(op, "pop") == 0) {
+            if (!ok) {
+                /* Back at the root: a no-op, reported per request, which is
+                 * what the double-pop audit counts. */
+                printf("back_empty=1\n");
+            } else {
+                step = apply_route_pop(ctx, r, modp, env_obj, state_pathp, active_specp,
+                                       active_widget_pathp, route_stack);
+            }
+        } else if (!ok) {
+            printf("navigate_refused=%s why=%s depth=%d\n", spec ? spec : "",
+                   why ? why : "", depth);
+        } else {
+            step = apply_route_push(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                    active_specp, active_widget_pathp, route_stack,
+                                    spec, params);
+        }
+        free(op);
+        free(spec);
+        free(params);
+        free(why);
+        if (step < 0) {
+            rc = -1;
+            break;
+        }
+        if (step > 0) {
+            changed = 1;
+            rc = step;
+        }
+    }
+    fflush(stdout);
+    if (changed && rc > 0 && save_route_session(ctx, env_obj, opts,
+                                                active_specp ? *active_specp : NULL,
+                                                route_stack) != 0) {
         return -1;
     }
     return rc;
@@ -1169,15 +1349,16 @@ int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
 
 /* Back/Escape by default. Whether this dispatch holds an unclaimed Back, and
  * whether user focus absorbs it instead, is the kernel's decision
- * (lib/_runtime.js back()); the engine only queues the pop it asked for.
+ * (lib/_runtime.js back()); the pop it asks for is one more nav request.
  * Returns the kernel's answer: 0 nothing, 1 pop queued, 2 focus blurred. */
 int apply_back_decision(JSContext *ctx, JSValueConst env_obj) {
+    (void)env_obj;
     int decision = kernel_back(ctx);
     if (decision == 2) {
         printf("focus_blur=1\n");
         fflush(stdout);
     } else if (decision == 1) {
-        push_pending_back(ctx, env_obj);
+        kernel_nav_request(ctx, "pop", NULL, NULL);
     }
     return decision;
 }

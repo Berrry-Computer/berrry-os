@@ -1306,6 +1306,13 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                 continue;
             }
         }
+        /* State saved after the kernel's debounce (lib/_runtime.js (f)), off
+         * the input path: the loop wakes at least every 250ms. */
+        if (!touch_started && input_batch.count == 0 &&
+            persist_state_if_due(ctx, env_obj, opts, *state_pathp,
+                                 active_specp ? *active_specp : NULL, route_stack) < 0) {
+            fprintf(stderr, "interactive: failed to save state to %s\n", *state_pathp);
+        }
         long long now = monotonic_ms();
         if (deadline > 0 && now >= deadline) {
             break;

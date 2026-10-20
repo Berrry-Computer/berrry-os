@@ -1,3 +1,5 @@
+var intents = require('./_intents.js');
+
 module.exports = {
   name: 'view.contact',
 
@@ -17,25 +19,14 @@ module.exports = {
 
       var hit = (env.input || {}).hit;
       if (hit === 'call_btn') {
-        if (s.phone && env.openUrl) { env.openUrl('tel:' + s.phone.replace(/[^0-9+]/g, '')); return true; }
-        // Dialing is JNI-only; on a host without it the button is inert.
-        if (s.phone && hasJni(env)) {
-          var uri = 'tel:' + s.phone.replace(/[^0-9+]/g, '');
-          env.jni.callStatic('android/net/Uri', 'parse', '(Ljava/lang/String;)Landroid/net/Uri;', [uri], function(err, uriHandle) {
-            if (err || !uriHandle) return;
-            env.jni.newObject('android/content/Intent', '(Ljava/lang/String;Landroid/net/Uri;)V', ['android.intent.action.CALL', uriHandle], function(err2, intent) {
-              if (err2 || !intent) return;
-              var activity = env.jni.getActivity();
-              env.jni.call(activity, 'startActivity', '(Landroid/content/Intent;)V', [intent], function() {});
-            });
-          });
-        }
+        // Dialing is a host handoff (lib/_intents.js); without one the button is inert.
+        if (s.phone) intents.dial(env, s.phone);
         return true;
       }
 
       if (hit === 'sms_btn') {
-        if (s.phone && env.openUrl) env.openUrl('sms:' + s.phone.replace(/[^0-9+]/g, ''));
-        else if (hasJni(env)) env.navigate('app.sms@full()');
+        // A host with a system composer (iOS) takes it there; Android has app.sms.
+        if (!(s.phone && intents.composeSms(env, s.phone)) && hasJni(env)) env.navigate('app.sms@full()');
         return true;
       }
       return false;

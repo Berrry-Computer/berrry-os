@@ -564,6 +564,25 @@ int kernel_touch(JSContext *ctx, int phase, int x, int y, long long t_ms, const 
 int kernel_gesture_id(JSContext *ctx);
 const char *kernel_swipe_dir(int code);
 void kernel_configure_gestures(JSContext *ctx, const Runner *r, const Options *opts);
+/* Step 2b: navigation, instance lifetime and state-save scheduling are kernel
+ * policy too (lib/_runtime.js (d)-(f)). The route stack, the instance stores
+ * and the file writes stay here. */
+void kernel_nav_request(JSContext *ctx, const char *op, const char *spec,
+                        const char *params_json);
+int kernel_instance(JSContext *ctx, const char *id, int service);
+void kernel_inst_inited(JSContext *ctx, const char *id);
+void kernel_inst_gone(JSContext *ctx, const char *id, int scoped);
+int kernel_screen_leave(JSContext *ctx, const char *id, const char *how, int has_params);
+int kernel_close(JSContext *ctx, const char *id);
+void kernel_state_dirty(JSContext *ctx, const char *id);
+int kernel_state_due(JSContext *ctx, const char *id);
+int kernel_state_flush(JSContext *ctx, const char *id);
+/* The QuickJS engine saves one unit: the visible route's env.state, its
+ * children's state and the shared cache, all written by save_state(). */
+#define ROUTE_STATE_ID "route"
+int persist_state_if_due(JSContext *ctx, JSValueConst env_obj, const Options *opts,
+                         const char *state_path, const char *active_spec,
+                         const RouteStack *route_stack);
 
 /* util.c */
 void die(const char *fmt, ...);
@@ -787,6 +806,14 @@ int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
                                      JSValueConst env_obj, const Options *opts, char **state_pathp,
                                      char **active_specp, char **active_widget_pathp,
                                      RouteStack *route_stack);
+void parked_timers_clear(void);
+/* An arrival from outside (a deep link) starts from the root, as Android's
+ * jsc_nav_reset does: drop the stack and show its root. >0 if switched. */
+int unwind_route_to_root(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst env_obj,
+                         char **state_pathp, char **active_specp, char **active_widget_pathp,
+                         RouteStack *route_stack);
+void set_route_id(JSContext *ctx, JSValueConst env_obj, const char *spec,
+                  const char *params_json);
 int apply_default_back(JSContext *ctx, Runner *r, JSValue *modp,
                               JSValueConst ctx_obj, JSValueConst env_obj,
                               const Options *opts, char **state_pathp,

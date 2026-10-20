@@ -179,6 +179,8 @@ static void load_and_init_widgets(VibeApp* vibe) {
 
         jsc_set_rect(vibe->jsc, spec, 0, 0, rw, rh);
         jsc_call_init(vibe->jsc, spec);
+        /* The boot widget is the screen at nav depth 0: never evicted. */
+        jsc_pin_widget(vibe->jsc, spec);
     }
 }
 

@@ -26,8 +26,7 @@ int main(int argc, char **argv) {
         });
         berrry_enable_native_keyboard();
         if (berrry_start(argv[1], argv[2], w, h, scale) != 0) { fprintf(stderr, "SWEEP start failed\n"); return 1; }
-        JS_SetPropertyStr(context, environment, "lastNavigationParams", JS_NewObject(context));
-        JS_SetPropertyStr(context, environment, "lastNavigation", JS_NewString(context, argv[3]));
+        kernel_nav_request(context, "push", argv[3], "{}");
         for (int i = 0; i < 20; i++) {
             berrry_tick();
             [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];

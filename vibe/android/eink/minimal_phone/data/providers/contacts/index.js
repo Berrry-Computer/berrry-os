@@ -14,8 +14,38 @@
 //     -> Promise<rawId>
 //   contacts.remove(env, rawId)
 //     -> Promise<rowsAffected>
+//
+// Access (widget-facing; the store differs per host):
+//   contacts.available(env)       -> bool   a contacts store exists
+//                                           (Android ContactsContract via
+//                                           env.jni, iOS env.contacts; Kindle no)
+//   contacts.storeManaged(env)    -> bool   the host store asks for access by
+//                                           itself (iOS): skip checkAccess
+//   contacts.checkAccess(env, cb) -> cb(granted)   READ+WRITE_CONTACTS
+//   contacts.requestAccess(env, cb) -> cb(err)     raise the system dialog
 
 var content = require('./_content.js');
+var android = require('./_android.js');
+
+function storeManaged(env) {
+  return !!env.contacts;
+}
+
+function available(env) {
+  return storeManaged(env) || hasJni(env, 'contactsProvider');
+}
+
+function checkAccess(env, cb) {
+  if (storeManaged(env)) { cb(true); return; }
+  if (!hasJni(env, 'contactsProvider')) { cb(false); return; }
+  android.hasContactsPermission(env, env.jni.getActivity(), cb);
+}
+
+function requestAccess(env, cb) {
+  if (storeManaged(env)) { cb(null); return; }
+  if (!hasJni(env, 'contactsProvider')) { cb('unavailable'); return; }
+  android.requestContactsPermission(env, env.jni.getActivity(), cb);
+}
 
 var PHONE_URI = {
   cls: 'android/provider/ContactsContract$CommonDataKinds$Phone',
@@ -208,6 +238,10 @@ function remove(env, arg) {
 }
 
 module.exports = {
+  available: available,
+  storeManaged: storeManaged,
+  checkAccess: checkAccess,
+  requestAccess: requestAccess,
   list: list,
   getByPhone: getByPhone,
   add: add,

@@ -5,8 +5,9 @@
 //   QuickJS   engine/*.c             (Kindle host, iOS host, Mac host runner)
 //
 // The rule (docs/architecture.md): native = mechanism, JS = policy. C still
-// captures raw events, keeps the hit-zone table and the nav stack, calls widget
-// functions and runs the frame loop. Everything that DECIDES lives here:
+// captures raw events, keeps the hit-zone table, the nav stack storage and the
+// instance table, writes the state files, calls widget functions and runs the
+// frame loop. Everything that DECIDES lives here:
 //
 //   (a) gestures     what a raw finger stream means: press / drag / dragend /
 //                    swipe / tap / hold / cancel, and gestureId
@@ -15,6 +16,13 @@
 //   (c) dispatch     who sees an event (addressed child, nav top, bubbling),
 //                    what an onInput return value means, and whether an
 //                    unclaimed Back pops the nav stack
+//   (d) navigation   the order env.navigate/env.back requests apply in, the
+//                    depth cap, what Back does at the root (step 2b)
+//   (e) instances    when one is created, which one the pool gives up when it
+//                    is full, which ones die with the screen that showed them,
+//                    what env.close does (step 2b)
+//   (f) state saves  when a changed env.state is written: debounced, and at
+//                    every lifecycle boundary (step 2b)
 //
 // Widgets never call this. It is not part of the widget contract; widgets see
 // exactly the env.input / onInput(events, env) / claimed() surface they always
@@ -44,7 +52,11 @@ var __runtime = (function () {
     holdMs: 500,     // a press held this long is a hold
     holdSlop: 20,    // px a hold may wander
     holdOnMove: true,// report a hold while the finger is still down
-    broadcast: false // --broadcast-input: every child sees every event
+    broadcast: false,// --broadcast-input: every child sees every event
+    navMax: 8,       // screens on the nav stack, the root included
+    saveDebounceMs: 2000 // a dirty env.state is written this long after it
+                     // first changed (0 = at the next save point: one-shot
+                     // renders, whose state file IS the result)
   };
 
   function configure(o) {
@@ -372,6 +384,193 @@ var __runtime = (function () {
     return 3;
   }
 
+  // ------------------------------------------------------------- navigation
+  // env.navigate(spec, params) and env.back() are REQUESTS. They queue here in
+  // the order they were made and the host drains them at its own safe point
+  // (Android: as soon as the call returns; QuickJS: after the dispatch or frame
+  // that made them), asking navNext() once per request. The stack itself --
+  // entries, params, what is drawn -- stays in C.
+  //
+  //   navRequest('push', spec, paramsJson)   env.navigate, a deep link
+  //   navRequest('pop')                      env.back, an unclaimed Back
+  //   navNext(depth) -> null when nothing is pending, else
+  //                     {op, spec, params, ok, why}
+  //       depth   screens on the stack now, the root included (1 = only it)
+  //       ok      apply it; false = refused, `why` says so:
+  //               'full'  a push with navMax screens already up
+  //               'root'  a pop with only the root left: Back at home is a
+  //                       no-op, never an exit
+  //               'empty' a push with no spec
+  //   navClear()       drop what is pending (a deep link replaces the journey)
+  //   navPending()     how many requests wait
+  //
+  // Every request counts. A widget that both recognises Back and calls
+  // env.back() itself asks for two pops, and gets two: that is the double-pop
+  // bug, and back-double-pop-audit.sh can only see it if it stays visible.
+  // Pushing the spec that is already on top pushes it again (both engines
+  // always did; an instance is still found by spec + params, not by depth).
+  var navQ = [];
+
+  function navRequest(op, spec, params) {
+    if (op !== 'push' && op !== 'pop') return false;
+    navQ.push({ op: op, spec: spec ? String(spec) : '',
+                params: params ? String(params) : '' });
+    return true;
+  }
+
+  function navNext(depth) {
+    if (!navQ.length) return null;
+    var r = navQ.shift();
+    r.ok = true;
+    r.why = '';
+    if (r.op === 'push') {
+      if (!r.spec) { r.ok = false; r.why = 'empty'; }
+      else if (depth >= cfg.navMax) { r.ok = false; r.why = 'full'; }
+    } else if (depth <= 1) {
+      r.ok = false;
+      r.why = 'root';
+    }
+    return r;
+  }
+
+  // -------------------------------------------------------------- instances
+  // An instance is one (spec, params) the host has loaded: a nav screen, an
+  // env.render child, a service. Its id is the host's own key (Android:
+  // "spec" / "spec/hash"; QuickJS: "spec|params", children scoped under the
+  // screen that drew them). The host keeps the table and calls the widget; the
+  // kernel keeps the registry that decides lifetime:
+  //
+  //   instance(id, service, t) -> 1 new (create it, run init) / 0 alive.
+  //                               Called on every render or call: it is
+  //                               also the LRU stamp. `service`: never the
+  //                               LRU victim.
+  //   pin(id)                     never the LRU victim, across destroy and
+  //                               re-create too (Android: the boot widgets
+  //                               and services/*; a reload re-pins)
+  //   instInited(id)              init ran (once per lifetime)
+  //   instGone(id, scoped)        the host destroyed or dropped it; with
+  //                               `scoped`, ids under it ("id>...") go too
+  //   instAlive(id)
+  //   victim(protect) -> id       the host's table is full: who goes. The
+  //                               least recently used instance that is not a
+  //                               service, not pinned and not in `protect` (newline-
+  //                               separated: the one running now, every nav
+  //                               stack entry). '' = nobody may go.
+  //   screenLeave(id, how, hasParams) -> true: destroy it now
+  //        how 'cover'    something was pushed over it    -> keep
+  //            'pop'      popped: a parameterized (document) screen dies with
+  //                       its entry; an app singleton stays in the pool, so
+  //                       going back to it later does not run init again
+  //            'replace'  the host swapped it for a fallback screen -> destroy
+  //   close(id) -> true: env.close -- the instance is alive, destroy it. Its
+  //                pending save is dropped first, because the host deletes
+  //                the state file and a late write would bring it back.
+  //
+  // Nothing expires by idleness yet (docs/instance-keys.md has the proposal);
+  // an instance lives until close, a pop that ends it, the pool needing its
+  // slot, or a reload.
+  var inst = {};
+  var instSeq = 0;
+  var pinned = {};
+
+  function instance(id, service, t) {
+    id = String(id);
+    var e = inst[id];
+    instSeq++;
+    if (!e) {
+      inst[id] = { service: !!service, t: +t || 0, seq: instSeq, inited: false };
+      return 1;
+    }
+    e.seq = instSeq;
+    if (service) e.service = true;
+    if (t) e.t = +t;
+    return e.inited ? 0 : 1;
+  }
+
+  function instInited(id) {
+    var e = inst[String(id)];
+    if (e) e.inited = true;
+  }
+
+  function instGone(id, scoped) {
+    id = String(id);
+    delete inst[id];
+    if (!scoped) return;
+    var pre = id + '>';
+    for (var k in inst) {
+      if (k.lastIndexOf(pre, 0) === 0) delete inst[k];
+    }
+  }
+
+  function victim(protect) {
+    var keep = {};
+    var list = protect ? String(protect).split('\n') : [];
+    for (var i = 0; i < list.length; i++) if (list[i]) keep[list[i]] = true;
+    var best = '';
+    var bestSeq = Infinity;
+    for (var id in inst) {
+      var e = inst[id];
+      if (e.service || keep[id] || pinned[id]) continue;
+      if (e.seq < bestSeq) { bestSeq = e.seq; best = id; }
+    }
+    return best;
+  }
+
+  function screenLeave(id, how, hasParams) {
+    if (how === 'cover') return false;
+    if (how === 'replace') return true;
+    return !!hasParams;
+  }
+
+  function close(id) {
+    id = String(id);
+    stateForget(id);
+    return !!inst[id];
+  }
+
+  // ------------------------------------------------------------ state saves
+  // The host captures env.state after init / render / onInput and tells the
+  // kernel it may have changed; the kernel says when to write. The writing --
+  // JSON, paths, atomic rename -- is the host's.
+  //
+  //   stateDirty(id, t)    it may have changed (the first call starts the clock)
+  //   stateDue(t) -> [id]  dirty for saveDebounceMs: write these now
+  //   stateFlush(id) -> true: dirty, write it now (a lifecycle boundary: the
+  //                    instance is being destroyed or its screen switched)
+  //   stateForget(id)      never write it (env.close deleted its file)
+  //
+  // Rules, every host: (1) a change is written saveDebounceMs after it began,
+  // even if nothing else happens; (2) a destroyed or switched-away instance is
+  // written first if dirty; (3) a host tearing down the JS context or exiting
+  // writes everything without asking -- the kernel goes with the context.
+  var dirtyAt = {};
+
+  function stateDirty(id, t) {
+    id = String(id);
+    if (!Object.prototype.hasOwnProperty.call(dirtyAt, id)) dirtyAt[id] = +t || 0;
+  }
+
+  function stateDue(t) {
+    var out = [];
+    t = +t || 0;
+    for (var id in dirtyAt) {
+      if (t - dirtyAt[id] >= cfg.saveDebounceMs) {
+        out.push(id);
+        delete dirtyAt[id];
+      }
+    }
+    return out;
+  }
+
+  function stateFlush(id) {
+    id = String(id);
+    if (!Object.prototype.hasOwnProperty.call(dirtyAt, id)) return false;
+    delete dirtyAt[id];
+    return true;
+  }
+
+  function stateForget(id) { delete dirtyAt[String(id)]; }
+
   return {
     touch: touch,
     gestureId: function () { return G.id; },
@@ -395,6 +594,22 @@ var __runtime = (function () {
     hasFocus: hasFocus,
     focusOwner: function () { return focus; },
     focusSource: function () { return focus ? (focusFromTap ? 'tap' : 'seed') : ''; },
-    isBack: isBack
+    isBack: isBack,
+    navRequest: navRequest,
+    navNext: navNext,
+    navClear: function () { navQ = []; },
+    navPending: function () { return navQ.length; },
+    instance: instance,
+    instInited: instInited,
+    instGone: instGone,
+    instAlive: function (id) { return !!inst[String(id)]; },
+    pin: function (id) { pinned[String(id)] = true; },
+    victim: victim,
+    screenLeave: screenLeave,
+    close: close,
+    stateDirty: stateDirty,
+    stateDue: stateDue,
+    stateFlush: stateFlush,
+    stateForget: stateForget
   };
 })();

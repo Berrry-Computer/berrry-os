@@ -10,7 +10,6 @@
 // that, the OS auto-denies and the widget shows a "grant access" state — a
 // desktop `make install` is required to pick up the new permission.
 
-var android = require('./_android.js');
 var calProvider = require('./calendar');
 
 var _events = {};          // dateKey "YYYY-MM-DD" -> [ev]
@@ -159,7 +158,8 @@ function loadRange(env, start, end) {
   _syncing = true;
   _syncError = null;
   var generation = _generation;
-  var revision = env.calendar ? env.calendar.revision() : null;
+  var managed = calProvider.storeManaged(env);
+  var revision = calProvider.revision(env);
   // Pad the fetched window by a week each side so day/week navigation within
   // (and just across) the focus period reuses the cache instead of refetching.
   var PAD7 = 7 * 86400000;
@@ -174,15 +174,16 @@ function loadRange(env, start, end) {
         if (cals[i].writable) { _writeCal = { id: cals[i].id, tz: cals[i].tz }; break; }
       }
     }
-    if (env.calendar) _deviceTz = env.calendar.timezone();
-    else if (!_deviceTz) android.deviceTimezone(env, function(tz) { _deviceTz = tz; });
+    // The store's zone is re-read every load where it is cheap (iOS); the
+    // Android lookup is async JNI and runs once.
+    if (managed || !_deviceTz) calProvider.deviceTimezone(env, function(tz) { _deviceTz = tz; });
     return calProvider.listEvents(env, { start: qStart, end: qEnd });
   }).then(function(list) {
     if (generation !== _generation) return;
-    if (env.calendar && revision !== env.calendar.revision()) {
+    if (managed && revision !== calProvider.revision(env)) {
       _syncing = false; reloadCurrent(env); return;
     }
-    if (env.calendar) _permState = 'granted';
+    if (managed) _permState = 'granted';
     // Drop events from hidden/un-synced calendars.
     var visible = {};
     for (var c = 0; c < _cals.length; c++) if (_cals[c].visible) visible[_cals[c].id] = true;
@@ -201,7 +202,7 @@ function loadRange(env, start, end) {
     scheduleRerender(env);
   })['catch'](function(err) {
     if (generation !== _generation) return;
-    if (env.calendar) { _permState = 'asked'; _events = {}; _cals = []; _writeCal = null; }
+    if (managed) { _permState = 'asked'; _events = {}; _cals = []; _writeCal = null; }
     _syncError = String(err);
     _syncing = false;
     env.log('calendar: load failed: ' + err);
@@ -221,7 +222,7 @@ function ensureObserver(env) {
 // Permission gate + load. Re-checks permission every render until granted
 // (Android's grant result isn't observed, so we poll via re-render).
 function ensureSync(env, start, end) {
-  if (env.calendar) {
+  if (calProvider.storeManaged(env)) {
     if (_permState !== 'asked' && !_syncing && !rangeCovers(start, end)) loadRange(env, start, end);
     return;
   }
@@ -230,8 +231,7 @@ function ensureSync(env, start, end) {
     if (!_syncing && !rangeCovers(start, end)) loadRange(env, start, end);
     return;
   }
-  var act = env.jni.getActivity();
-  android.hasCalendarPermission(env, act, function(granted) {
+  calProvider.checkAccess(env, function(granted) {
     if (granted) {
       _permState = 'granted';
       loadRange(env, start, end);
@@ -239,7 +239,7 @@ function ensureSync(env, start, end) {
     }
     if (_permState === 'unknown') {
       _permState = 'asked';
-      android.requestCalendarPermission(env, act, function() {
+      calProvider.requestAccess(env, function() {
         scheduleRerender(env);
       });
     }
@@ -300,7 +300,7 @@ module.exports = {
   params: {},
 
   init(env) {
-    if (!env.calendar && !hasJni(env, 'calendarProvider')) return;   // no CalendarProvider off Android
+    if (!calProvider.available(env)) return;   // no CalendarProvider off Android
     _generation++; _syncing = false; _permState = 'unknown';
     _cals = []; _writeCal = null; _events = {}; _rangeStart = null; _rangeEnd = null;
     var now = env.system.time;
@@ -311,13 +311,13 @@ module.exports = {
   },
 
   render(ctx, env) {
-    if (!env.calendar && !hasJni(env, 'calendarProvider')) {
+    if (!calProvider.available(env)) {
       drawUnavailable(ctx, env, 'Calendar',
                       'Calendar is unavailable on this device.');
       return;
     }
-    if (env.calendar) {
-      var revision = env.calendar.revision();
+    if (calProvider.storeManaged(env)) {
+      var revision = calProvider.revision(env);
       if (revision !== _storeRevision) {
         _storeRevision = revision; _cals = []; _writeCal = null; reloadCurrent(env);
       }
@@ -364,7 +364,7 @@ module.exports = {
   },
 
   _handleInput: function(env) {
-    if (!env.calendar && !hasJni(env, 'calendarProvider')) return false;
+    if (!calProvider.available(env)) return false;
     if (isEmbedded(env)) return false;
 
     var st = env.state;
@@ -982,7 +982,7 @@ module.exports = {
   // Drive re-renders while async work is pending; idle otherwise (e-ink).
   _tickTimers: function(env) {
     if (_syncing) env.timer(50);
-    else if (_permState !== 'granted' && !env.calendar) env.timer(500);
+    else if (_permState !== 'granted' && !calProvider.storeManaged(env)) env.timer(500);
     else env.cancelTimers();
   },
 

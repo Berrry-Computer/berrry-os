@@ -1,4 +1,6 @@
-// Camera controls shared with native hosts; capture and preview stay in the host.
+// Camera UI for hosts whose camera provider is 'native' (lib/_camera.js):
+// capture and preview stay in the host.
+var Cam = require('_camera').native;
 var deadline = 0;
 var qrActionText = '';
 function webQR(text) { return /^https?:\/\/[^\s]+$/i.test(text || ''); }
@@ -6,32 +8,32 @@ module.exports = {
   init: function(env) {
     initState(env, {timerSec:0, bw:false, ev:0, flash:false});
     deadline = 0; qrActionText = '';
-    env.camera.start(); env.camera.flash(env.state.flash); env.camera.exposure(env.state.ev);
+    Cam.start(env); Cam.flash(env, env.state.flash); Cam.exposure(env, env.state.ev);
   },
-  destroy: function(env) { deadline = 0; env.cancelTimers(); env.camera.stop(); },
+  destroy: function(env) { deadline = 0; env.cancelTimers(); Cam.stop(env); },
   onInput: function(events, env) {
     return eachInputEvent(env, events, function(env) {
       var s = env.state, input = env.input || {}, hit = input.hit;
-      if (backPressed(env)) { deadline = 0; env.camera.stop(); return true; }
-      if (hit === 'open_gallery') { deadline = 0; env.camera.stop(); env.navigate('app.gallery@full()'); return true; }
+      if (backPressed(env)) { deadline = 0; Cam.stop(env); return true; }
+      if (hit === 'open_gallery') { deadline = 0; Cam.stop(env); env.navigate('app.gallery@full()'); return true; }
       if (hit === 'qr_copy' && qrActionText && env.clipboard) { env.clipboard.set(qrActionText); return true; }
-      if (hit === 'qr_open' && webQR(qrActionText) && env.openUrl) { deadline = 0; env.camera.stop(); env.openUrl(qrActionText); return true; }
-      if (hit === 'camera_retry') { env.camera.start(); return true; }
-      if (hit === 'flip') { deadline = 0; env.camera.flip(); env.camera.exposure(s.ev); return true; }
-      if (hit === 'torch') { s.flash = !s.flash; env.camera.flash(s.flash); return true; }
+      if (hit === 'qr_open' && webQR(qrActionText) && env.openUrl) { deadline = 0; Cam.stop(env); env.openUrl(qrActionText); return true; }
+      if (hit === 'camera_retry') { Cam.start(env); return true; }
+      if (hit === 'flip') { deadline = 0; Cam.flip(env); Cam.exposure(env, s.ev); return true; }
+      if (hit === 'torch') { s.flash = !s.flash; Cam.flash(env, s.flash); return true; }
       if (hit === 'timer') { deadline = 0; s.timerSec = s.timerSec === 0 ? 3 : s.timerSec === 3 ? 10 : 0; return true; }
       if (hit === 'bw') { s.bw = !s.bw; return true; }
       if (hit === 'evup' || hit === 'evdn') {
         s.ev = clamp((s.ev || 0) + (hit === 'evup' ? 0.5 : -0.5), -3, 3);
-        env.camera.exposure(s.ev); return true;
+        Cam.exposure(env, s.ev); return true;
       }
-      if (hit === 'focus_preview' && input.touch) { env.camera.focus(input.touch.x, input.touch.y); return true; }
+      if (hit === 'focus_preview' && input.touch) { Cam.focus(env, input.touch.x, input.touch.y); return true; }
       if (hit === 'shutter' || input.key === 'VolumeUp' || input.key === 'VolumeDown') {
-        var status = env.camera.status() || {};
+        var status = Cam.status(env);
         if (deadline) { deadline = 0; return true; }
         if (status.state === 'ready' && !status.capturing) {
           if (s.timerSec) { deadline = Date.now() + s.timerSec * 1000; env.timer(100); }
-          else env.camera.capture(!!s.bw);
+          else Cam.capture(env, !!s.bw);
         }
         return true;
       }
@@ -39,8 +41,8 @@ module.exports = {
     });
   },
   render: function(ctx, env) {
-    var s = env.state, status = env.camera.status() || {}, W = env.w, H = env.h;
-    if (status.state === 'idle') env.camera.start();
+    var s = env.state, status = Cam.status(env), W = env.w, H = env.h;
+    if (status.state === 'idle') Cam.start(env);
     ctx.clear('#FFFFFF'); ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'Camera');
     var buttonH = uiTouchSize(env, 64, {min:64,max:90});
@@ -50,7 +52,7 @@ module.exports = {
     var qrY = actionsY - buttonH - GAP;
     var previewBottom = qrActionText ? qrY : actionsY;
     var previewH = Math.max(1, previewBottom - y - FONT.small - GAP * 3);
-    env.camera.setRect(PAD, y, W - PAD * 2, previewH);
+    Cam.setRect(env, PAD, y, W - PAD * 2, previewH);
     if (status.state === 'ready') env.hitZone(PAD, y, W - PAD * 2, previewH, 'focus_preview');
     else {
       ctx.setFont(FONT.body);
@@ -59,7 +61,7 @@ module.exports = {
         drawButton(ctx, env, 'Retry', PAD, y + FONT.body + GAP * 4, W - PAD * 2, buttonH, 'camera_retry');
     }
     if (deadline && status.state !== 'ready') deadline = 0;
-    if (deadline && Date.now() >= deadline) { deadline = 0; env.camera.capture(!!s.bw); }
+    if (deadline && Date.now() >= deadline) { deadline = 0; Cam.capture(env, !!s.bw); }
     ctx.setFont(FONT.small);
     var text = deadline ? 'Photo in ' + Math.ceil((deadline - Date.now()) / 1000) + 's' :
       status.error || (status.path ? 'Photo saved' : 'Tap preview to focus');

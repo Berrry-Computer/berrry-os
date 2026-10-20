@@ -1,106 +1,11 @@
-var Android = require('_android');
+// Torch + screen brightness come from the layer-4 provider (lib/_light.js):
+// CameraManager torch + Activity brightness on Android, env.light on iOS,
+// nothing on the Kindle (the tile is gated by requires: ['flashlight']).
+var Light = require('_light');
+var _torch = Light.torch();
 
-var _torchInitStarted = false;
-var _torchReady = false;
-var _torchStatus = 'Starting';
-var _cameraManager = 0;
-var _cameraId = null;
-var _appliedBrightness = null;
-
-function initTorch(env) {
-  if (env.light) {
-    var status = env.light.status() || {};
-    _torchReady = !!status.available;
-    _torchStatus = _torchReady ? 'Ready' : 'No torch on this device';
-    return;
-  }
-  if (_torchInitStarted || !env.jni) return;
-  _torchInitStarted = true;
-  _torchStatus = 'Starting';
-
-  var activity = env.jni.getActivity();
-  Android.hasCameraPermission(env, activity, function(ok) {
-    if (!ok) {
-      _torchStatus = 'Needs camera permission';
-      Android.requestCameraPermission(env, activity, false, function() {
-        _torchInitStarted = false;
-        env.timer(500);
-      });
-      return;
-    }
-
-    env.jni.getService('camera', function(err, handle) {
-      if (err || !handle) {
-        _torchStatus = 'Camera unavailable';
-        env.log('flashlight: CameraManager error ' + err);
-        return;
-      }
-      _cameraManager = handle;
-      selectFlashCamera(env);
-    });
-  });
-}
-
-function selectFlashCamera(env) {
-  env.jni.call(_cameraManager, 'getCameraIdList', '()[Ljava/lang/String;', [], function(err, arrHandle) {
-    if (err || !arrHandle) {
-      _torchStatus = 'No camera list';
-      env.log('flashlight: getCameraIdList error ' + err);
-      env.timer(10);
-      return;
-    }
-    var n = env.jni.getArrayLength(arrHandle) || 0;
-    if (!n) {
-      env.jni.release(arrHandle);
-      _torchStatus = 'No cameras found';
-      env.timer(10);
-      return;
-    }
-
-    env.jni.getArrayElement(arrHandle, 0, function(e2, id) {
-      env.jni.release(arrHandle);
-      if (e2 || !id) {
-        _torchStatus = 'No camera id';
-        env.log('flashlight: getArrayElement error ' + e2);
-        env.timer(10);
-        return;
-      }
-      _cameraId = id;
-      _torchReady = true;
-      _torchStatus = 'Ready';
-      env.log('flashlight: selected camera ' + id);
-      env.timer(10);
-    });
-  });
-}
-
-function setTorch(env, on, cb) {
-  cb = cb || function() {};
-  if (env.light) {
-    var status = env.light.torch(on);
-    cb(status.error || null);
-    env.timer(500);
-    return;
-  }
-  if (!_cameraManager || !_cameraId) {
-    _torchStatus = _torchInitStarted ? 'Starting' : 'Not ready';
-    initTorch(env);
-    cb('not ready');
-    return;
-  }
-  env.jni.call(_cameraManager, 'setTorchMode', '(Ljava/lang/String;Z)V', [_cameraId, on], function(err) {
-    if (err) {
-      _torchStatus = 'Torch failed';
-      env.log('flashlight: setTorchMode(' + _cameraId + ', ' + on + ') error ' + err);
-      cb(err);
-      env.timer(10);
-      return;
-    }
-    _torchStatus = on ? 'On' : 'Ready';
-    cb(null);
-    env.timer(10);
-  });
-}
+function initTorch(env) { _torch.init(env); }
+function setTorch(env, on, cb) { _torch.set(env, on, cb); }
 
 function drawTorchIcon(ctx, cx, cy, scale, on) {
   var topW = Math.round(120 * scale);
@@ -176,15 +81,7 @@ function ensureKeyboardHidden(env) {
   if (env.hideKeyboard) env.hideKeyboard();
 }
 
-function applyScreenBrightness(env, level) {
-  if (env.light) { env.light.brightness(level); return; }
-  if (!env.jni || _appliedBrightness === level) return;
-  _appliedBrightness = level;
-  var activity = env.jni.getActivity();
-  env.jni.call(activity, 'setScreenBrightnessLevel', '(F)V', [level], function(err) {
-    if (err) env.log('flashlight: brightness error ' + err);
-  });
-}
+function applyScreenBrightness(env, level) { Light.brightness(env, level); }
 
 function enterScreenLight(env, s) {
   if (s.screenBrightness == null) s.screenBrightness = 1;
@@ -207,8 +104,9 @@ function adjustScreenBrightness(env, s, delta) {
 function toggleTorch(env, s) {
   var next = !s.torchOn;
   s.torchError = '';
-  if (!_torchReady) {
-    s.torchError = env.light ? _torchStatus : 'Torch is still starting';
+  var st = _torch.peek(env);
+  if (!st.ready) {
+    s.torchError = st.native ? st.text : 'Torch is still starting';
     initTorch(env);
     env.timer(500);
     return;
@@ -224,10 +122,11 @@ function toggleTorch(env, s) {
   });
 }
 
-function torchStatusText(s) {
+function torchStatusText(env, s) {
   if (s.torchError) return s.torchError;
   if (s.torchOn) return 'Torch on';
-  return _torchReady ? 'Ready' : _torchStatus;
+  var st = _torch.peek(env);
+  return st.ready ? 'Ready' : st.text;
 }
 
 function drawScreenLightRow(ctx, env, x, y, w, h) {
@@ -304,7 +203,7 @@ function renderMain(ctx, env) {
   ctx.setFont(FONT.title);
   centerText(ctx, s.torchOn ? 'TORCH ON' : 'TORCH OFF', statusY, w);
   ctx.setFont(FONT.small);
-  centerText(ctx, torchStatusText(s), statusY + FONT.title + GAP, w);
+  centerText(ctx, torchStatusText(env, s), statusY + FONT.title + GAP, w);
 
   ctx.setFont(FONT.body);
   drawButton(ctx, env, s.torchOn ? 'TURN OFF' : 'TURN ON', btnX, primaryY, btnW, btnH, 'toggle', { filled: s.torchOn });
@@ -366,12 +265,10 @@ module.exports = {
     ensureKeyboardHidden(env);
 
     var s = env.state;
-    if (env.light) {
-      var status = env.light.status() || {};
-      _torchReady = !!status.available;
-      s.torchOn = !!status.on;
-      s.torchError = status.error || '';
-      _torchStatus = status.pending ? 'Waiting for permission' : (_torchReady ? 'Ready' : 'No torch on this device');
+    var st = _torch.status(env);
+    if (st.native) {
+      s.torchOn = st.on;
+      s.torchError = st.error;
     }
 
     if (s.screenOn) {

@@ -44,6 +44,7 @@ int jsc_layers_gpu_animate_and_present(JSCBridge* bridge, int64_t timestamp_ms);
 int jsc_layers_gpu_present_base(JSCBridge* bridge);
 /* Pop the nav stack, same as env.back(). Returns 1 if something was popped. */
 int jsc_nav_back(JSCBridge* bridge);
+void jsc_pin_widget(JSCBridge* bridge, const char* widget_id); /* never LRU-evicted */
 /* Pop all the way to the home screen (used by external navigate intents). */
 void jsc_nav_reset(JSCBridge* bridge);
 
@@ -89,7 +90,7 @@ int jsc_load_widget_with_params_id(JSCBridge* bridge, const char* spec,
 int jsc_params_hash_json(JSCBridge* bridge, const char* params_json,
                          char out_hash[12]);
 int jsc_seed_cache(JSCBridge* bridge, const char* ns, const char* json_obj);
-int jsc_flush_state(JSCBridge* bridge);   /* flush dirty state older than 2s, returns count */
+int jsc_flush_state(JSCBridge* bridge);   /* write the state lib/_runtime.js says is due (saveDebounceMs), returns count */
 #define MAX_TERMINALS 16
 
 Terminal* jsc_terminal_get(JSCBridge* bridge); /* returns first active terminal or NULL */

@@ -403,9 +403,7 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
                       load_seed_object(ctx, opts->cache_shared_json, "--cache-shared"));
     JS_SetPropertyStr(ctx, env, "_scratch", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "_embeddedState", load_child_state(ctx, opts->state_path));
-    JS_SetPropertyStr(ctx, env, "_embeddedInited", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "_embeddedRuntimeState", JS_NewObject(ctx));
-    JS_SetPropertyStr(ctx, env, "_embeddedRuntimeInited", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "keyboardVisible", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, env, "keyboardMode", JS_NewString(ctx, "text"));
     JS_SetPropertyStr(ctx, env, "_keyboardSuppressed", JS_NewBool(ctx, 0));

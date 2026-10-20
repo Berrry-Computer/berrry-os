@@ -6,17 +6,15 @@
 // whatever the Radio app is playing — you hear them while listening to radio.
 // E-ink: black-on-white, big readable rows.
 
-// ── Audio: pure-JS PCM tick synth -> Android AudioTrack via the JNI bridge ──
-// Same approach as apps/media/chords: build 16-bit mono PCM in JS, copy into a
-// Java byte[] (env.jni.writeBuffer), feed one reused MODE_STREAM track. Using
-// STREAM_MUSIC means the tick mixes with the FM radio audio instead of ducking
-// or replacing it, so it's audible "over the radio".
+// ── Audio: pure-JS PCM tick synth -> lib/_tone.js ─────────────────────────
+// Same approach as apps/media/chords: build 16-bit mono PCM in JS and feed one
+// reused stream. `mix: true` keeps the tick on a backend that mixes over the
+// FM radio instead of ducking or replacing it (Android's STREAM_MUSIC
+// AudioTrack), so it's audible "over the radio"; a host stream that would
+// pause other audio is not used, and there the metronome stays visual.
 var SR = 44100;
-var STREAM_MUSIC = 3, CH_MONO = 4, PCM16 = 2, MODE_STREAM = 1;
-
-// Module-level handles (NOT env.cache — the active widget is null inside async
-// JNI callbacks, so a cache write there silently no-ops). Cleaned in destroy().
-var _atClass = null, _tickTrack = null;
+var Tone = require('_tone');
+var _out = Tone.stream({ sampleRate: SR, minBufferBytes: 8192, tag: 'grill', mix: true });
 
 function floatToPcm16(buf) {
   var u8 = new Uint8Array(buf.length * 2);
@@ -62,65 +60,14 @@ function renderTicks(count) {
   return floatToPcm16(buf);
 }
 
-function withAudioTrackClass(env, cb) {
-  if (_atClass != null) { cb(_atClass); return; }
-  if (!env.jni) return;
-  env.jni.findClass('android/media/AudioTrack', function(e, clsH) {
-    if (e || clsH == null) { env.log('grill audio findClass: ' + e); return; }
-    _atClass = clsH;
-    cb(clsH);
-  });
-}
-
-function withTickTrack(env, cb) {
-  if (_tickTrack != null) { cb(_tickTrack); return; }
-  withAudioTrackClass(env, function(clsH) {
-    env.jni.callStatic('android/media/AudioTrack', 'getMinBufferSize', '(III)I',
-      [SR, CH_MONO, PCM16], function(eM, minBuf) {
-        var buf = Math.max((minBuf | 0) || 8192, 8192);
-        env.jni.newObject(clsH, '(IIIIII)V',
-          [STREAM_MUSIC, SR, CH_MONO, PCM16, buf, MODE_STREAM], function(e, tr) {
-            if (e || tr == null) { env.log('grill tick track: ' + e); return; }
-            _tickTrack = tr;
-            cb(tr);
-          });
-      });
-  });
-}
-
-// Play a one-shot PCM buffer through the reused streaming track.
-function playPcm(env, u8) {
-  var n = u8.length;
-  withTickTrack(env, function(tr) {
-    env.jni.call(tr, 'pause', '()V', [], function() {
-      env.jni.call(tr, 'flush', '()V', [], function() {
-        env.jni.call(tr, 'play', '()V', [], function() {
-          env.jni.newArray('byte', n, function(e, ba) {
-            if (e || ba == null) { env.log('grill newArray: ' + e); return; }
-            env.jni.writeBuffer(ba, u8);
-            env.jni.call(tr, 'write', '([BII)I', [ba, 0, n], function(e3) {
-              if (e3) env.log('grill write: ' + e3);
-              env.jni.release(ba);
-            });
-          });
-        });
-      });
-    });
-  });
-}
-
 function playTicks(env, count) {
-  // No JNI/AudioTrack (Kindle) — the metronome stays visual.
-  if (!env.jni || (env.capabilities && env.capabilities.audio === false)) return;
-  playPcm(env, renderTicks(count));
+  // No mixing PCM output (Kindle, iOS) — the metronome stays visual.
+  if (!_out.available(env)) return;
+  _out.playOnce(env, renderTicks(count));
 }
 
 function audioStop(env) {
-  if (_tickTrack == null) return;
-  var h = _tickTrack;
-  _tickTrack = null;
-  env.jni.call(h, 'pause', '()V', [], function() {});
-  env.jni.call(h, 'release', '()V', [], function() { env.jni.release(h); });
+  _out.release(env);
 }
 
 // ── Doneness data. °F is authoritative; °C is rounded. ──────────────────────
@@ -244,9 +191,9 @@ module.exports = {
     // ---------------- draw ----------------
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    // Ticks go through AudioTrack over JNI. Where there is no audio (Kindle)
-    // the toggle only ever promised a sound that could not play, so drop it and
-    // say so — the timer itself still works as a visual metronome.
+    // Where there is no tick output (Kindle) the toggle only ever promised a
+    // sound that could not play, so drop it and say so — the timer itself
+    // still works as a visual metronome.
     var caps = env.capabilities || {};
     var hasAudio = caps.audio !== false;
     var y = drawHeader(ctx, env, 'Grill', hasAudio
