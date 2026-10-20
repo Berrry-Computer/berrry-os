@@ -1,3 +1,5 @@
+var android = require('./_android.js');
+
 module.exports = {
   name: 'app.keydebug',
   params: {},
@@ -30,16 +32,10 @@ module.exports = {
       env.fs.write('keydebug-events.log', '');
     }
     if (env.input.hit === 'bridge_on' || env.input.hit === 'bridge_off') {
-      if (env.jni && env.jni.getActivity) {
-        env.jni.call(env.jni.getActivity(), 'setHardwareBridgeEnabled', '(Z)V',
-          [env.input.hit === 'bridge_on'], function() {});
-      }
+      android.setHardwareBridgeEnabled(env, env.input.hit === 'bridge_on');
     }
     if (env.input.hit === 'consume_on' || env.input.hit === 'consume_off') {
-      if (env.jni && env.jni.getActivity) {
-        env.jni.call(env.jni.getActivity(), 'setConsumeHardwareKeys', '(Z)V',
-          [env.input.hit === 'consume_on'], function() {});
-      }
+      android.setConsumeHardwareKeys(env, env.input.hit === 'consume_on');
     }
 
     var i = env.input;
@@ -193,12 +189,11 @@ module.exports = {
     row('latch', 'A=' + (i.altLatched ? 1 : 0) + ' S=' + (i.symLatched ? 1 : 0)
       + ' C=' + (i.ctrlLatched ? 1 : 0) + ' M=' + (i.commandLatched ? 1 : 0));
     var inputDebug = '(no jni)';
-    if (env.jni && env.jni.getActivity && env.jni.callSync) {
-      try {
-        inputDebug = env.jni.callSync(env.jni.getActivity(), 'inputDebugState', '()Ljava/lang/String;', []);
-      } catch (e) {
-        inputDebug = 'jni err';
-      }
+    try {
+      var ids = android.inputDebugState(env);
+      if (ids !== null) inputDebug = ids;
+    } catch (e) {
+      inputDebug = 'jni err';
     }
     row('activity', inputDebug);
     row('size', W + 'x' + H + '  scale=' + uiScale(env) + '  minTouch=' + uiMinTouchPx(env));

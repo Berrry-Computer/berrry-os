@@ -1110,3 +1110,63 @@ module.exports = {
   settingsPutInt: settingsPutInt,
   settingsPutFloat: settingsPutFloat,
 };
+
+// ---- Berrry activity hooks (step 3: env.jni out of widgets) -----------------
+// Methods of com.vibe.os.VibeNativeActivity (and helpers it ships) that only the
+// Android host has. Callers check activityHooks(env) first; every hook is a
+// no-op (or null) where it is false -- iOS and Kindle have no such activity.
+
+function activityHooks(env) {
+  return _canJni(env) && !!env.jni.getActivity;
+}
+
+// Foreground-service keepalive for background jobs (service.jobs).
+function keepaliveSync(env, wake, status) {
+  if (!activityHooks(env)) return;
+  env.jni.call(env.jni.getActivity(), 'agentRunnerSync', '(ZLjava/lang/String;)V',
+    [!!wake, status], function() {});
+}
+
+function keepaliveStop(env) {
+  if (!activityHooks(env)) return;
+  env.jni.call(env.jni.getActivity(), 'agentRunnerStop', '()V', [], function() {});
+}
+
+// Hardware-key bridge switches and state (dev/keydebug).
+function setHardwareBridgeEnabled(env, on) {
+  if (!activityHooks(env)) return;
+  env.jni.call(env.jni.getActivity(), 'setHardwareBridgeEnabled', '(Z)V', [!!on], function() {});
+}
+
+function setConsumeHardwareKeys(env, on) {
+  if (!activityHooks(env)) return;
+  env.jni.call(env.jni.getActivity(), 'setConsumeHardwareKeys', '(Z)V', [!!on], function() {});
+}
+
+// Sync string from the activity, or null with no activity / no callSync.
+// Throws what callSync throws; the caller decides how to show a failure.
+function inputDebugState(env) {
+  if (!activityHooks(env) || !env.jni.callSync) return null;
+  return env.jni.callSync(env.jni.getActivity(), 'inputDebugState', '()Ljava/lang/String;', []);
+}
+
+// dev/egl_service: start com.vibe.os.EGLTestLauncher. cb(err).
+function eglTestLaunch(env, cb) {
+  if (!activityHooks(env)) { if (cb) cb('no activity'); return; }
+  env.jni.callStatic('com/vibe/os/EGLTestLauncher', 'run', '(Landroid/app/Activity;)V',
+    [env.jni.getActivity()], function(err) { if (cb) cb(err); });
+}
+
+// DownloadManager (downloadStart/Query/Cancel above) exists only with JNI.
+function canDownload(env) {
+  return _canJni(env);
+}
+
+module.exports.canDownload = canDownload;
+module.exports.activityHooks = activityHooks;
+module.exports.keepaliveSync = keepaliveSync;
+module.exports.keepaliveStop = keepaliveStop;
+module.exports.setHardwareBridgeEnabled = setHardwareBridgeEnabled;
+module.exports.setConsumeHardwareKeys = setConsumeHardwareKeys;
+module.exports.inputDebugState = inputDebugState;
+module.exports.eglTestLaunch = eglTestLaunch;

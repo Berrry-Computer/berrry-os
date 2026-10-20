@@ -3,7 +3,8 @@
 // cacheShared('_eventDetail') (sfevents; the sender stashes it before navigate); copies it to state on init so the view
 // survives hot-reload and can be seeded by the testbed.
 //
-// Actions (all via android.openUrl -> ACTION_VIEW, no extra permissions):
+// Actions (all via lib/_intents.js openUrl: Android ACTION_VIEW, no extra
+// permissions; iOS openURL):
 //   Directions        -> Google Maps directions to the venue lat/lon
 //   Add to calendar   -> Google Calendar TEMPLATE prefilled with the show
 //   Tickets           -> the event's source/ticket URL (only if present)
@@ -11,7 +12,7 @@
 // Detail shape: { act, venue, genre, loc, date:"YYYY-MM-DD", start, end (24h
 //                 decimal), lat, lon, url, doors, priceAge, desc }
 
-var android = require('./_android.js');
+var intents = require('./_intents.js');
 
 var _d = null;
 
@@ -183,9 +184,8 @@ module.exports = {
       var urls = env.cache('evActions') || {};
       var url = urls[hit];
       if (!url) return false;
-      // openUrl goes through JNI; there is no browser to hand off to on Kindle.
-      if (!env.jni) { env.log && env.log('no browser for ' + url); return false; }
-      android.openUrl(env, url);
+      // There is no browser to hand off to on Kindle.
+      if (!intents.openUrl(env, url)) { env.log && env.log('no browser for ' + url); return false; }
       return true;
     });
   }

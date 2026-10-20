@@ -122,7 +122,7 @@ function pollTimer(env, job, now) {
 // ---- keepalive ---------------------------------------------------------------
 
 function syncKeepalive(env, now) {
-  if (!hasJni(env) || !env.jni.getActivity) return;
+  if (!android.activityHooks(env)) return;
   var act = jobs.active(env);
   var foreground = false, wake = false;
   for (var i = 0; i < act.length; i++) {
@@ -137,12 +137,10 @@ function syncKeepalive(env, now) {
   var changed = key !== lastKey || (foreground && status !== env.cache('_kaStatus'));
   if (!changed && (key === 'off' || now - lastAt < KEEPALIVE_HEARTBEAT_MS)) return;
 
-  var activity = env.jni.getActivity();
   if (foreground) {
-    env.jni.call(activity, 'agentRunnerSync', '(ZLjava/lang/String;)V',
-      [!!wake, status || 'Berrry OS'], function() {});
+    android.keepaliveSync(env, wake, status || 'Berrry OS');
   } else if (lastKey && lastKey !== 'off') {
-    env.jni.call(activity, 'agentRunnerStop', '()V', [], function() {});
+    android.keepaliveStop(env);
   }
   env.cache('_kaKey', key);
   env.cache('_kaAt', now);

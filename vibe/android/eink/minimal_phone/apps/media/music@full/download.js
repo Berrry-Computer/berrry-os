@@ -77,7 +77,7 @@ function startAlbumDownload(env, album, cb) {
   var id = jobId(album);
   var existing = jobs.get(env, id);
   if (existing && jobs.isActive(existing)) { if (cb) cb(existing); return; }
-  if (typeof hasJni === 'function' ? !hasJni(env) : !env.jni) { if (cb) cb(null, 'nojni'); return; }
+  if (!android.canDownload(env)) { if (cb) cb(null, 'nojni'); return; }
 
   var todo = [];
   for (var i = 0; i < album.tracks.length; i++) {

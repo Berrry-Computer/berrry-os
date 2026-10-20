@@ -1,7 +1,7 @@
 // Terminal emulator app with swipeable tab pager
 // SYM key = modifier for terminal shortcuts
 
-var android = require('./_android.js');
+var intents = require('./_intents.js');
 var inlineW = require('./_inline_widgets.js');
 var jobs = require('./_jobs.js');
 
@@ -126,37 +126,11 @@ function drawInlineWidgets(ctx, env, x, y, w, h, tab, screen) {
     inlineW.renderModalChips(ctx, env, screen.lines, geom);
 }
 
+// A URL the terminal spots on its own (xdg-open passthrough, an OAuth link in
+// the output) is opened without a tap. lib/_intents.js decides where that is
+// allowed (Android; not iOS, where a handoff leaves the app).
 function openUrl(env, url) {
-    if (!url || !env.jni) return;
-
-    var activity = env.jni.getActivity();
-    env.jni.callStatic('android/net/Uri', 'parse',
-        '(Ljava/lang/String;)Landroid/net/Uri;', [url], function(err, uri) {
-            if (err || !uri) return;
-
-            env.jni.findClass('android/content/Intent', function(err, intentCls) {
-                if (err || !intentCls) {
-                    env.jni.release(uri);
-                    return;
-                }
-
-                env.jni.newObject(intentCls, '(Ljava/lang/String;Landroid/net/Uri;)V',
-                    ['android.intent.action.VIEW', uri], function(err, intent) {
-                        env.jni.release(intentCls);
-                        env.jni.release(uri);
-                        if (err || !intent) return;
-
-                        env.jni.call(intent, 'addFlags', '(I)Landroid/content/Intent;',
-                            [0x10000000], function() {
-                                env.jni.call(activity, 'startActivity',
-                                    '(Landroid/content/Intent;)V', [intent], function(err) {
-                                        env.jni.release(intent);
-                                        if (err) env.log('openUrl error: ' + err);
-                                    });
-                            });
-                    });
-            });
-        });
+    intents.autoOpenUrl(env, url);
 }
 
 var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';

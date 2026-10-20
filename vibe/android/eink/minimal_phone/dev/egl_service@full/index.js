@@ -1,4 +1,5 @@
 // EGL Service Test — tests if Android Service process can create EGL context
+var android = require('./_android.js');
 var _launched = false;
 
 module.exports = {
@@ -20,14 +21,9 @@ module.exports = {
       _launched = true;
       ctx.fillText('Launching EGL test service...', PAD, y + 20);
       ctx.fillText('Check logcat for VibeEGLTest', PAD, y + 50);
-      env.jni.callStatic(
-        'com/vibe/os/EGLTestLauncher', 'run',
-        '(Landroid/app/Activity;)V',
-        [env.jni.getActivity()],
-        function(err) {
-          env.log('EGL test launch: ' + (err || 'sent'));
-        }
-      );
+      android.eglTestLaunch(env, function(err) {
+        env.log('EGL test launch: ' + (err || 'sent'));
+      });
     } else {
       ctx.fillText('EGL test launched.', PAD, y + 20);
       ctx.fillText('Check logcat:', PAD, y + 50);
