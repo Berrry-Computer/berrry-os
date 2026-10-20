@@ -542,7 +542,7 @@ Note: a brand-new widget directory won't appear until something forces a reload 
 - `fb_clear()` respects the active clip rect (delegates to `fb_fill_rect` when clipping)
 - `ALooper_pollOnce` not `pollAll` (removed in NDK 28)
 - `APP_STL=c++_shared` required by JSC; `libc++_shared.so` must be bundled in APK
-- Font rendering is ASCII-only (chars 32–126)
+- Text is UTF-8 with a glyph fallback chain (`vibe/fonts/fallback.conf`: Noto Symbols, Emoji, CJK) on all three hosts; glyphs the primary face lacks come from the chain, so use real symbols (× ÷ → ✓) instead of ASCII stand-ins
 
 ## Input Handling
 

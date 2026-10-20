@@ -180,9 +180,9 @@ Hypothetical JS version: bridge exposes `ctx.glyphAdvance(cp, fontSize)` and
   battery drain and noticeably laggier scrolling.
 
 There is no architectural payoff: the layout logic is dead-simple (no complex
-shaping, no BiDi, ASCII only) and rewriting it in JS doesn't enable any feature
-the C version blocks. The only thing it would unlock is widget-side font
-fallback chains, which we don't have any user demand for. **Stay native** —
+shaping, no BiDi; UTF-8 with a native fallback chain) and rewriting it in JS doesn't enable any feature
+the C version blocks. (The fallback chain this paragraph once called missing
+landed natively, in font.c and the Kindle runner.) **Stay native** —
 revisit only if we add a compositor that batches glyphs into a single draw call.
 
 #### `renderer.c` — shape primitives (~230 lines)
