@@ -550,7 +550,101 @@ function adopt(env) {
   return st;
 }
 
+// ---- host facts + local library (step 3: env.jni out of widgets) ----------
+// available(env)        a player exists: iOS env.audio (AVPlayer) or Android
+//                       MediaPlayer over env.jni; Kindle no
+// nativeTransport(env)  the host player runs on its own (iOS): its position is
+//                       reconciled every render; the JNI player is polled
+//                       only while playing
+// scanLibrary(env, cb)  cb([{name, path}]) of audio files on this device: the
+//                       iOS Documents tree, or the Android music folders
+//                       (/sdcard/Music, /sdcard/Download, data/music) listed
+//                       through java.io.File; [] anywhere else
+
+function available(env) {
+  return !!env.audio || hasJni(env, 'audio');
+}
+
+function nativeTransport(env) {
+  return !!env.audio;
+}
+
+function scanLibrary(env, callback) {
+  if (nativeTransport(env) && env.documents) {
+    var found = [], pending = [{path:env.documents.directory(), depth:0}];
+    while (pending.length) {
+      var folder = pending.pop();
+      var entries = env.fs.readDirStat(folder.path) || [];
+      for (var e = 0; e < entries.length; e++) {
+        var entry = entries[e], path = folder.path + '/' + entry.name;
+        if (entry.name[0] === '.') continue;
+        if (entry.isDir && folder.depth < 8) pending.push({path:path, depth:folder.depth + 1});
+        else if (!entry.isDir && /\.(mp3|m4a|aac|wav|aiff|aif|caf|flac)$/i.test(entry.name))
+          found.push({name:entry.name, path:path});
+      }
+    }
+    callback(found);
+    return;
+  }
+  if (!hasJni(env)) { callback([]); return; }
+  var dirs = ['/sdcard/Music', '/sdcard/Download', VIBE_DATA + '/music'];
+  var files = [];
+  var pending = dirs.length;
+
+  for (var i = 0; i < dirs.length; i++) {
+    (function(dir) {
+      env.jni.newObject('java/io/File', '(Ljava/lang/String;)V', [dir], function(err, dirHandle) {
+        if (err || !dirHandle) { if (--pending === 0) callback(files); return; }
+        env.jni.call(dirHandle, 'listFiles', '()[Ljava/io/File;', [], function(err2, arr) {
+          if (!err2 && arr) {
+            env.jni.getArrayLength(arr, function(err3, len) {
+              if (err3 || !len) { env.jni.release(arr); env.jni.release(dirHandle); if (--pending === 0) callback(files); return; }
+              var filePending = len;
+              for (var j = 0; j < len; j++) {
+                (function(idx) {
+                  env.jni.getArrayElement(arr, idx, function(err4, fileHandle) {
+                    if (!err4 && fileHandle) {
+                      env.jni.call(fileHandle, 'getName', '()Ljava/lang/String;', [], function(err5, name) {
+                        if (!err5 && name && isAudioFile(name)) {
+                          env.jni.call(fileHandle, 'getAbsolutePath', '()Ljava/lang/String;', [], function(err6, path) {
+                            if (!err6 && path) files.push({ name: name, path: path });
+                            env.jni.release(fileHandle);
+                            if (--filePending === 0) { env.jni.release(arr); env.jni.release(dirHandle); if (--pending === 0) callback(files); }
+                          });
+                          return;
+                        }
+                        if (fileHandle) env.jni.release(fileHandle);
+                        if (--filePending === 0) { env.jni.release(arr); env.jni.release(dirHandle); if (--pending === 0) callback(files); }
+                      });
+                    } else {
+                      if (--filePending === 0) { env.jni.release(arr); env.jni.release(dirHandle); if (--pending === 0) callback(files); }
+                    }
+                  });
+                })(j);
+              }
+              // len === 0 already handled above
+            });
+          } else {
+            env.jni.release(dirHandle);
+            if (--pending === 0) callback(files);
+          }
+        });
+      });
+    })(dirs[i]);
+  }
+}
+
+function isAudioFile(name) {
+  var n = name.toLowerCase();
+  return n.indexOf('.mp3') >= 0 || n.indexOf('.ogg') >= 0 || n.indexOf('.wav') >= 0 ||
+         n.indexOf('.m4a') >= 0 || n.indexOf('.flac') >= 0 || n.indexOf('.aac') >= 0;
+}
+
+
 module.exports = {
+  available: available,
+  nativeTransport: nativeTransport,
+  scanLibrary: scanLibrary,
   KEY: KEY,
   JOB_ID: JOB_ID,
   status: status,

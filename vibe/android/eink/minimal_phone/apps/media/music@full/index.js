@@ -24,81 +24,11 @@ function startScan(env) {
   env.cache('_scanStart', Date.now());
   s.scanDone = false;
   s.error = null;
-  listMusicFiles(env, function(files) {
+  player.scanLibrary(env, function(files) {
     if (env.cache('_scanGen') !== gen) return;
     s.files = files;
     s.scanDone = true;
   });
-}
-
-function listMusicFiles(env, callback) {
-  if (env.audio && env.documents) {
-    var found = [], pending = [{path:env.documents.directory(), depth:0}];
-    while (pending.length) {
-      var folder = pending.pop();
-      var entries = env.fs.readDirStat(folder.path) || [];
-      for (var e = 0; e < entries.length; e++) {
-        var entry = entries[e], path = folder.path + '/' + entry.name;
-        if (entry.name[0] === '.') continue;
-        if (entry.isDir && folder.depth < 8) pending.push({path:path, depth:folder.depth + 1});
-        else if (!entry.isDir && /\.(mp3|m4a|aac|wav|aiff|aif|caf|flac)$/i.test(entry.name))
-          found.push({name:entry.name, path:path});
-      }
-    }
-    callback(found);
-    return;
-  }
-  var dirs = ['/sdcard/Music', '/sdcard/Download', VIBE_DATA + '/music'];
-  var files = [];
-  var pending = dirs.length;
-
-  for (var i = 0; i < dirs.length; i++) {
-    (function(dir) {
-      env.jni.newObject('java/io/File', '(Ljava/lang/String;)V', [dir], function(err, dirHandle) {
-        if (err || !dirHandle) { if (--pending === 0) callback(files); return; }
-        env.jni.call(dirHandle, 'listFiles', '()[Ljava/io/File;', [], function(err2, arr) {
-          if (!err2 && arr) {
-            env.jni.getArrayLength(arr, function(err3, len) {
-              if (err3 || !len) { env.jni.release(arr); env.jni.release(dirHandle); if (--pending === 0) callback(files); return; }
-              var filePending = len;
-              for (var j = 0; j < len; j++) {
-                (function(idx) {
-                  env.jni.getArrayElement(arr, idx, function(err4, fileHandle) {
-                    if (!err4 && fileHandle) {
-                      env.jni.call(fileHandle, 'getName', '()Ljava/lang/String;', [], function(err5, name) {
-                        if (!err5 && name && isAudioFile(name)) {
-                          env.jni.call(fileHandle, 'getAbsolutePath', '()Ljava/lang/String;', [], function(err6, path) {
-                            if (!err6 && path) files.push({ name: name, path: path });
-                            env.jni.release(fileHandle);
-                            if (--filePending === 0) { env.jni.release(arr); env.jni.release(dirHandle); if (--pending === 0) callback(files); }
-                          });
-                          return;
-                        }
-                        if (fileHandle) env.jni.release(fileHandle);
-                        if (--filePending === 0) { env.jni.release(arr); env.jni.release(dirHandle); if (--pending === 0) callback(files); }
-                      });
-                    } else {
-                      if (--filePending === 0) { env.jni.release(arr); env.jni.release(dirHandle); if (--pending === 0) callback(files); }
-                    }
-                  });
-                })(j);
-              }
-              // len === 0 already handled above
-            });
-          } else {
-            env.jni.release(dirHandle);
-            if (--pending === 0) callback(files);
-          }
-        });
-      });
-    })(dirs[i]);
-  }
-}
-
-function isAudioFile(name) {
-  var n = name.toLowerCase();
-  return n.indexOf('.mp3') >= 0 || n.indexOf('.ogg') >= 0 || n.indexOf('.wav') >= 0 ||
-         n.indexOf('.m4a') >= 0 || n.indexOf('.flac') >= 0 || n.indexOf('.aac') >= 0;
 }
 
 // --- queue / view model -----------------------------------------------------
@@ -172,7 +102,7 @@ module.exports = {
   params: {},
 
   init(env) {
-    if (!env.audio && !hasJni(env, 'audio')) return;   // no MediaPlayer off Android
+    if (!player.available(env)) return;   // no MediaPlayer off Android
     initState(env, {
       scrollY: 0,
       pdScroll: 0,
@@ -191,7 +121,7 @@ module.exports = {
   // Input lives here; render() is draw-only apart from the position poll, so
   // the 1s progress timer can never re-fire play/pause or a track change.
   onInput(events, env) {
-    if (!env.audio && !hasJni(env, 'audio')) return false;
+    if (!player.available(env)) return false;
     return eachInputEvent(env, events, function(env) {
       var s = env.state;
       var hit = env.input.hit;
@@ -275,7 +205,7 @@ module.exports = {
   },
 
   render(ctx, env) {
-    if (!env.audio && !hasJni(env, 'audio')) {
+    if (!player.available(env)) {
       drawUnavailable(ctx, env, 'Music', 'This device has no audio playback.');
       return;
     }
@@ -301,7 +231,7 @@ module.exports = {
 
     // System interruptions can resume the native transport while our cached
     // state still says paused. Reconcile before deciding whether to poll again.
-    if (env.audio) player.poll(env);
+    if (player.nativeTransport(env)) player.poll(env);
     var st = musicStatus(env);
     var cur = st ? player.current(env) : null;
     var playing = !!(st && st.playing);
@@ -310,7 +240,7 @@ module.exports = {
     // Poll position while playing and on screen; service.jobs does the same
     // in the background, and poll() itself advances at the end of a track.
     if (playing) {
-      if (!env.audio) player.poll(env);
+      if (!player.nativeTransport(env)) player.poll(env);
       env.timer(1000);
     }
     if (buffering) env.timer(500);
