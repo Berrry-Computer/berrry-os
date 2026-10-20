@@ -95,3 +95,7 @@ vibe/android/eink/minimal_phone/data/.agent-handoff.json
 app/ios/Berrry.xcodeproj/
 app/ios/JSBench/JSBench.xcodeproj/
 app/ios/Info.plist
+
+# Local scratch: agent coordination notes and logs
+messageboard.txt
+log.txt
