@@ -106,6 +106,13 @@ mkdir -p "$CMAKE_BUILD"
 # (its entry points are lg2_main and ssh_keygen_main, the only exports, so the
 # static libcrypto/libssh2 can be dead-stripped). Header padding leaves room
 # for re-signing.
+# The exports go on the lg2 target alone (a deferred target_link_options from
+# a project include): in CMAKE_EXE_LINKER_FLAGS they break every configure
+# check (no lg2_main in the probe), so a fresh cache picks no HTTPS backend.
+cat > "$CMAKE_BUILD/lg2-exports.cmake" <<'CMAKE'
+cmake_language(DEFER DIRECTORY ${CMAKE_SOURCE_DIR} CALL target_link_options lg2 PRIVATE
+  -Wl,-exported_symbol,_lg2_main -Wl,-exported_symbol,_ssh_keygen_main)
+CMAKE
 # pkg-config is pointed at an empty directory so a host libssh2 (Homebrew)
 # can't be picked up; FindLibSSH2 then gets the static build's exact paths.
 mkdir -p "$DEPS/no-pkgconfig"
@@ -118,7 +125,8 @@ cmake -S "$SOURCE" -B "$CMAKE_BUILD" -G Ninja \
   -DUSE_HTTPS=SecureTransport -DUSE_NTLMCLIENT=OFF -DUSE_GSSAPI=OFF \
   -DREGEX_BACKEND=builtin -DUSE_BUNDLED_ZLIB=OFF \
   -DCMAKE_C_FLAGS="-I$IOS_SYSTEM" \
-  -DCMAKE_EXE_LINKER_FLAGS="-dynamiclib -F$PRODUCTS -framework ios_system $PREFIX/lib/libcrypto.a -install_name @rpath/lg2.framework/lg2 -Wl,-headerpad,0x4000 -Wl,-dead_strip -Wl,-exported_symbol,_lg2_main -Wl,-exported_symbol,_ssh_keygen_main" \
+  -DCMAKE_EXE_LINKER_FLAGS="-dynamiclib -F$PRODUCTS -framework ios_system $PREFIX/lib/libcrypto.a -install_name @rpath/lg2.framework/lg2 -Wl,-headerpad,0x4000 -Wl,-dead_strip" \
+  -DCMAKE_PROJECT_INCLUDE="$CMAKE_BUILD/lg2-exports.cmake" \
   > "$ROOT/build/ios-lg2-cmake/$SDK-configure.log"
 cmake --build "$CMAKE_BUILD" --target lg2
 # CMake wraps iOS executables in an .app bundle; only the Mach-O is used.
