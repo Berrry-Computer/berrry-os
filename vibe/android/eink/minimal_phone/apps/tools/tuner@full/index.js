@@ -1,17 +1,10 @@
-// Guitar tuner. Captures mic via android.media.AudioRecord through env.jni,
+// Guitar tuner. Captures mic through lib/_mic.js (AudioRecord / env.microphone),
 // runs YIN pitch detection on a sliding window, snaps to the nearest standard
 // guitar string and shows cents-off on a needle meter.
 
 var SR     = 22050;     // sample rate
 var WIN    = 2048;      // analysis window in samples (~93 ms)
-var BYTES  = WIN * 2;   // PCM_16BIT → 2 bytes/sample
-var BUFSZ  = BYTES * 4; // OS-side ring buffer
-
-// android.media constants
-var AS_MIC        = 1;   // MediaRecorder.AudioSource.MIC
-var CH_IN_MONO    = 16;  // AudioFormat.CHANNEL_IN_MONO
-var ENC_PCM_16BIT = 2;   // AudioFormat.ENCODING_PCM_16BIT
-var ST_INIT       = 1;   // AudioRecord.STATE_INITIALIZED
+var BUFSZ  = WIN * 2 * 4; // OS-side ring buffer (PCM_16BIT, 4 windows)
 
 // Standard guitar tuning, low → high
 var STRINGS = [
@@ -24,15 +17,10 @@ var STRINGS = [
 ];
 var NOTE = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 
-// Module-level audio state (persists across renders; freed in destroy)
-var _rec     = 0;        // AudioRecord global handle
-var _arr     = 0;        // Java byte[] global handle
-var _bytes   = null;     // JS Uint8Array(BYTES)
-var _samples = null;     // JS Float32Array(WIN)
-var _err     = null;     // init error string
-var _initing = false;    // async init in flight
-var _permState = 'unknown'; // 'unknown' | 'checking' | 'granted' | 'denied' | 'requesting'
-var _activity = 0;       // cached activity handle
+// Microphone session (lib/_mic.js): AudioRecord on Android, env.microphone
+// on iOS. Kept in a module var so a widget reload starts a fresh one.
+var Mic = require('_mic');
+var _mic = Mic.listener({ sampleRate: SR, window: WIN, bufferBytes: BUFSZ, tag: 'tuner' });
 
 // Latest detection
 var _freq    = 0;        // Hz, 0 = no detection
@@ -40,163 +28,19 @@ var _clarity = 0;        // 0..1, YIN confidence
 var _rms     = 0;        // window RMS
 var _lastHit = 0;        // last ms with a valid detection
 
-// The whole app is JNI (android.media.AudioRecord) + RECORD_AUDIO.
-function micAvailable(env) {
-  return !!env.microphone || hasJni(env, 'audioCapture');
-}
+function micAvailable(env) { return Mic.available(env); }
 
-function ensurePermission(env, after) {
-  if (_permState === 'granted') { after(); return; }
-  if (_permState === 'checking' || _permState === 'requesting') return;
-  if (!_activity) _activity = env.jni.getActivity();
-  _permState = 'checking';
-  env.jni.call(_activity, 'checkSelfPermission', '(Ljava/lang/String;)I',
-    ['android.permission.RECORD_AUDIO'],
-    function(err, r) {
-      env.log('tuner: checkSelfPermission RECORD_AUDIO err=' + err + ' r=' + r);
-      if (!err && r === 0) {
-        _permState = 'granted';
-        after();
-        return;
-      }
-      // Not granted — request via system dialog
-      _permState = 'requesting';
-      env.jni.newArray('java/lang/String', 1, function(e2, perms) {
-        if (e2 || !perms) {
-          _err = 'perm array failed';
-          _permState = 'denied';
-          return;
-        }
-        env.jni.setElement(perms, 0, 'android.permission.RECORD_AUDIO', function() {
-          env.jni.call(_activity, 'requestPermissions', '([Ljava/lang/String;I)V',
-            [perms, 7], function(e3) {
-              env.jni.release(perms);
-              env.log('tuner: requestPermissions returned err=' + e3);
-              // Result delivered via onRequestPermissionsResult (no JS hook);
-              // re-check on next render tick.
-              _permState = 'unknown';
-            });
-        });
-      });
-    });
-}
-
-function startRecorder(env) {
-  if (env.microphone) return;
-  if (_rec || _initing || _err) return;
-  if (_permState !== 'granted') { ensurePermission(env, function(){ startRecorder(env); }); return; }
-  _initing = true;
-  env.log('tuner: findClass AudioRecord');
-  env.jni.findClass('android/media/AudioRecord', function(eC, cls) {
-    if (eC || !cls) {
-      _err = 'findClass AudioRecord failed: ' + (eC && eC.message ? eC.message : eC);
-      env.log('tuner: ' + _err);
-      _initing = false;
-      return;
-    }
-    env.log('tuner: ctor AudioRecord sr=' + SR + ' buf=' + BUFSZ);
-    env.jni.newObject(cls, '(IIIII)V',
-      [AS_MIC, SR, CH_IN_MONO, ENC_PCM_16BIT, BUFSZ],
-      function(err, h) {
-        env.jni.release(cls);
-        if (err || !h) {
-          _err = 'AudioRecord ctor failed: ' + (err && err.message ? err.message : err);
-          env.log('tuner: ' + _err);
-          _initing = false;
-          return;
-        }
-        _rec = h;
-        var state = 0;
-        try { state = env.jni.callSync(_rec, 'getState', '()I', []); }
-        catch (e) { env.log('tuner: getState threw: ' + e.message); }
-        env.log('tuner: getState=' + state);
-        if (state !== ST_INIT) {
-          _err = 'mic uninit (state=' + state + ') — grant RECORD_AUDIO';
-          _initing = false;
-          return;
-        }
-        env.jni.newArray('byte', BYTES, function(err2, ah) {
-          if (err2 || !ah) {
-            _err = 'byte[] alloc failed';
-            env.log('tuner: ' + _err);
-            _initing = false;
-            return;
-          }
-          _arr = ah;
-          env.log('tuner: byte[] alloc h=' + ah);
-          env.jni.call(_rec, 'startRecording', '()V', [], function(err3) {
-            _initing = false;
-            if (err3) {
-              _err = 'startRecording failed: ' + (err3 && err3.message ? err3.message : err3);
-              env.log('tuner: ' + _err);
-              return;
-            }
-            env.log('tuner: recording started');
-          });
-        });
-      });
-  });
-}
-
-function stopRecorder(env) {
-  if (_rec) {
-    env.jni.call(_rec, 'stop', '()V', [], function() {
-      env.jni.call(_rec, 'release', '()V', [], function() {
-        env.jni.release(_rec);
-        _rec = 0;
-      });
-    });
-  }
-  if (_arr) { env.jni.release(_arr); _arr = 0; }
-}
-
-var _pumpCalls = 0;
-var _pumpLogged = 0;
+// One window per frame. A window with no pitch keeps the last reading; it
+// goes stale (and the display blanks) 1.2s after the last real hit.
 function pumpAudio(env) {
-  if (env.microphone) {
-    var packet = env.microphone.samples() || {};
-    _err = packet.error || null;
-    _permState = packet.state === 'requesting' ? 'requesting' : 'granted';
-    _rec = packet.state === 'listening' ? 1 : 0;
-    var samples = packet.samples || [];
-    if (samples.length < 2048 || !(packet.sampleRate > 0)) return;
-    var sum = 0;
-    for (var i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
-    _rms = Math.sqrt(sum / samples.length);
-    if (_rms < 0.008) { _freq = 0; _clarity = 0; return; }
-    var pitch = yin(samples, samples.length, packet.sampleRate);
-    _freq = pitch.freq; _clarity = pitch.clarity;
-    if (_freq > 0) _lastHit = Date.now();
-    return;
-  }
-  if (!_rec || !_arr || _err) return;
-  var n;
-  try {
-    n = env.jni.callSync(_rec, 'read', '([BII)I', [_arr, 0, BYTES]);
-  } catch (e) {
-    env.log('tuner: read threw: ' + e.message);
-    _err = 'read threw: ' + e.message;
-    return;
-  }
-  _pumpCalls++;
-  if (_pumpCalls < 5 || (_pumpCalls % 20) === 0) {
-    env.log('tuner: read#' + _pumpCalls + ' returned ' + n + ' (need ' + BYTES + ')');
-  }
-  if (typeof n !== 'number' || n < BYTES) return;
-  env.jni.readBuffer(_arr, _bytes);
-  // PCM_16BIT little-endian → Float32 in -1..1
-  var b = _bytes, s = _samples;
+  var w = _mic.read(env);
+  if (!w) return;
+  var s = w.samples, n = w.length;
   var sum = 0;
-  for (var i = 0; i < WIN; i++) {
-    var v = (b[i*2+1] << 8) | b[i*2];
-    if (v >= 0x8000) v -= 0x10000;
-    var f = v / 32768.0;
-    s[i] = f;
-    sum += f * f;
-  }
-  _rms = Math.sqrt(sum / WIN);
+  for (var i = 0; i < n; i++) sum += s[i] * s[i];
+  _rms = Math.sqrt(sum / n);
   if (_rms < 0.008) { _freq = 0; _clarity = 0; return; }
-  var p = yin(s, WIN, SR);
+  var p = yin(s, n, w.sampleRate);
   if (p.freq > 0) {
     _freq = p.freq;
     _clarity = p.clarity;
@@ -279,10 +123,8 @@ module.exports = {
   init: function(env) {
     initState(env, { selectedStringMode: 'auto' }); // 'auto' or string index 0..5
     if (!micAvailable(env)) return;
-    _err = null; _rec = 0; _freq = 0; _lastHit = 0;
-    if (env.microphone) env.microphone.start('listen');
-    _bytes = new Uint8Array(BYTES);
-    _samples = new Float32Array(WIN);
+    _freq = 0; _lastHit = 0;
+    _mic.open(env);
   },
 
   // Input lives here; render() is draw-only so the 150ms audio timer never
@@ -293,7 +135,7 @@ module.exports = {
       if (handleBack(env)) return true;
       if (!micAvailable(env)) return false;
 
-      if (env.microphone && env.input.hit === 'mic_retry') { _err = null; env.microphone.start('listen'); return true; }
+      if (_mic.canRetry(env) && env.input.hit === 'mic_retry') { _mic.retry(env); return true; }
       var k = env.input.key;
       var hit = env.input.hit;
       var before = s.selectedStringMode;
@@ -307,13 +149,13 @@ module.exports = {
   },
 
   render: function(ctx, env) {
-    // No JNI (Kindle) means no AudioRecord and no mic at all. Bail before any
-    // env.jni.* call and before starting the 150ms timer.
+    // No capture backend (Kindle) means no mic at all. Bail before starting
+    // the 150ms timer.
     if (!micAvailable(env)) {
       drawUnavailable(ctx, env, 'Tuner', 'The tuner needs microphone audio capture, which this device does not provide.');
       return;
     }
-    startRecorder(env);
+    _mic.tick(env);
     pumpAudio(env);
 
     var w = env.w, h = env.h, s = env.state;
@@ -424,11 +266,12 @@ module.exports = {
     // Status line under the meter
     ctx.setFont(FONT.body);
     var status;
-    if (_err) status = _err;
-    else if (_permState === 'requesting' || _permState === 'unknown') status = 'tap Allow on mic prompt';
-    else if (_permState === 'checking') status = 'checking permission...';
-    else if (_permState === 'denied') status = 'mic permission denied';
-    else if (!_rec) status = 'starting mic...';
+    var err = _mic.error(), perm = _mic.permState();
+    if (err) status = err;
+    else if (perm === 'requesting' || perm === 'unknown') status = 'tap Allow on mic prompt';
+    else if (perm === 'checking') status = 'checking permission...';
+    else if (perm === 'denied') status = 'mic permission denied';
+    else if (!_mic.running()) status = 'starting mic...';
     else if (stale) status = 'play a string';
     else if (haveCents && Math.abs(displayCents) <= 5) status = 'IN TUNE';
     else if (haveCents && displayCents < 0) status = 'flat — tighten';
@@ -437,7 +280,7 @@ module.exports = {
     centerText(ctx, status,
                meterY + meterH + Math.round(GAP / 2) + FONT.small + GAP, w);
 
-    if (env.microphone && _err) {
+    if (_mic.canRetry(env) && err) {
       var retryY = meterY + meterH + FONT.small + FONT.body + GAP * 3;
       drawButton(ctx, env, 'Retry microphone', PAD, retryY, w - PAD * 2, FONT.body + PAD, 'mic_retry');
     }
@@ -481,15 +324,10 @@ module.exports = {
   },
 
   destroy: function(env) {
-    if (env.microphone) { env.microphone.stop(); _rec = 0; }
-    else if (hasJni(env)) stopRecorder(env);
+    _mic.close(env);
     env.cancelTimers();
-    _bytes = null;
-    _samples = null;
-    _err = null;
     _freq = 0;
     _clarity = 0;
     _rms = 0;
-    _initing = false;
   }
 };
