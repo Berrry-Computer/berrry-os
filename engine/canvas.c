@@ -1,0 +1,351 @@
+/* engine/canvas.c -- The `ctx` drawing object: JS bindings over raster.c, clip/unclip, make_ctx().
+ * Part of the Berrry widget engine; see docs/architecture.md. */
+#include "engine.h"
+
+static JSValue js_ctx_clear(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_set_color(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_set_alpha(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_fill_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_fill_round_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_stroke_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_set_line_width(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_draw_line(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_fill_circle(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_draw_circle(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_fill_polygon(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_set_font(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_measure_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_fill_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_fill_text_rotated(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_clip(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_unclip(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+
+Runner *runner(JSContext *ctx) {
+    return (Runner *)JS_GetContextOpaque(ctx);
+}
+
+JSValue js_print(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    for (int i = 0; i < argc; i++) {
+        const char *s = JS_ToCString(ctx, argv[i]);
+        if (s) {
+            fputs(s, stdout);
+            JS_FreeCString(ctx, s);
+        }
+        if (i + 1 < argc) {
+            fputc(' ', stdout);
+        }
+    }
+    fputc('\n', stdout);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_clear(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    int gray = 0xff;
+    if (argc > 0) {
+        const char *s = JS_ToCString(ctx, argv[0]);
+        gray = color_to_gray(s);
+        JS_FreeCString(ctx, s);
+    }
+    fill_rect(r, 0, 0, r->width, r->height, gray);
+    render_profile_finish(r, RENDER_OP_CLEAR, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_set_color(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    if (argc > 0) {
+        const char *s = JS_ToCString(ctx, argv[0]);
+        r->gray = color_to_gray(s);
+        JS_FreeCString(ctx, s);
+    }
+    render_profile_finish(r, RENDER_OP_SET_COLOR, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_set_alpha(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    if (argc > 0) {
+        double alpha = 1.0;
+        JS_ToFloat64(ctx, &alpha, argv[0]);
+        r->alpha = clamp_double(alpha, 0.0, 1.0);
+    }
+    render_profile_finish(r, RENDER_OP_SET_ALPHA, profile_started);
+    return JS_UNDEFINED;
+}
+
+int js_int_arg(JSContext *ctx, JSValueConst *argv, int idx, int def) {
+    int32_t v = def;
+    JS_ToInt32(ctx, &v, argv[idx]);
+    return (int)v;
+}
+
+static JSValue js_ctx_fill_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 4) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    fill_rect(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
+              r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
+              js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0), r->gray);
+    render_profile_finish(r, RENDER_OP_FILL_RECT, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_fill_round_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 5) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    fill_round_rect(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
+                    r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
+                    js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0),
+                    js_int_arg(ctx, argv, 4, 0), r->gray);
+    render_profile_finish(r, RENDER_OP_FILL_ROUND_RECT, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_stroke_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 4) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    stroke_rect(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
+                r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
+                js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0), r->gray);
+    render_profile_finish(r, RENDER_OP_STROKE_RECT, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_set_line_width(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    if (argc > 0) {
+        r->line_width = js_int_arg(ctx, argv, 0, 1);
+        if (r->line_width < 1) {
+            r->line_width = 1;
+        }
+    }
+    render_profile_finish(r, RENDER_OP_SET_LINE_WIDTH, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_draw_line(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 4) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    draw_line(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
+              r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
+              r->draw_offset_x + js_int_arg(ctx, argv, 2, 0),
+              r->draw_offset_y + js_int_arg(ctx, argv, 3, 0), r->gray);
+    render_profile_finish(r, RENDER_OP_DRAW_LINE, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_fill_circle(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 3) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    fill_circle(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
+                r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
+                js_int_arg(ctx, argv, 2, 0), r->gray);
+    render_profile_finish(r, RENDER_OP_FILL_CIRCLE, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_draw_circle(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 3) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    draw_circle(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
+                r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
+                js_int_arg(ctx, argv, 2, 0), r->gray);
+    render_profile_finish(r, RENDER_OP_DRAW_CIRCLE, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_fill_polygon(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1 || !JS_IsArray(ctx, argv[0])) {
+        return JS_UNDEFINED;
+    }
+    uint32_t len = 0;
+    JSValue len_val = JS_GetPropertyStr(ctx, argv[0], "length");
+    int32_t signed_len = 0;
+    JS_ToInt32(ctx, &signed_len, len_val);
+    JS_FreeValue(ctx, len_val);
+    if (signed_len > 0) {
+        len = (uint32_t)signed_len;
+    }
+    if (len < 6) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    int n = (int)(len / 2);
+    int *pts = (int *)malloc((size_t)n * 2 * sizeof(int));
+    if (!pts) {
+        render_profile_finish(r, RENDER_OP_FILL_POLYGON, profile_started);
+        return JS_EXCEPTION;
+    }
+    for (uint32_t i = 0; i < (uint32_t)n * 2; i++) {
+        JSValue v = JS_GetPropertyUint32(ctx, argv[0], i);
+        JS_ToInt32(ctx, &pts[i], v);
+        pts[i] += (i % 2 == 0) ? r->draw_offset_x : r->draw_offset_y;
+        JS_FreeValue(ctx, v);
+    }
+    fill_polygon(r, pts, n, r->gray);
+    free(pts);
+    render_profile_finish(r, RENDER_OP_FILL_POLYGON, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_set_font(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    if (argc > 0) {
+        r->font_size = js_int_arg(ctx, argv, 0, 18);
+        if (r->font_size < 7) {
+            r->font_size = 7;
+        }
+    }
+    r->active_font = r->font.loaded ? &r->font : NULL;
+    if (argc > 1 && JS_IsString(argv[1])) {
+        const char *name = JS_ToCString(ctx, argv[1]);
+        if (name) {
+            if ((strcmp(name, "mono") == 0 || strcmp(name, "monospace") == 0) &&
+                r->mono_font.loaded) {
+                r->active_font = &r->mono_font;
+            }
+            JS_FreeCString(ctx, name);
+        }
+    }
+    render_profile_finish(r, RENDER_OP_SET_FONT, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_measure_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    const char *s = "";
+    if (argc > 0) {
+        s = JS_ToCString(ctx, argv[0]);
+    }
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "width", JS_NewInt32(ctx, text_width(r, s ? s : "")));
+    JS_SetPropertyStr(ctx, obj, "height", JS_NewInt32(ctx, text_height(r)));
+    if (argc > 0 && s) {
+        JS_FreeCString(ctx, s);
+    }
+    render_profile_finish(r, RENDER_OP_MEASURE_TEXT, profile_started);
+    return obj;
+}
+
+static JSValue js_ctx_fill_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 3) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    const char *s = JS_ToCString(ctx, argv[0]);
+    if (s) {
+        draw_text(r, r->draw_offset_x + js_int_arg(ctx, argv, 1, 0),
+                  r->draw_offset_y + js_int_arg(ctx, argv, 2, 0), s, r->gray);
+        JS_FreeCString(ctx, s);
+    }
+    render_profile_finish(r, RENDER_OP_FILL_TEXT, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_fill_text_rotated(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 4) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    const char *s = JS_ToCString(ctx, argv[0]);
+    if (s) {
+        draw_text(r, r->draw_offset_x + js_int_arg(ctx, argv, 1, 0),
+                  r->draw_offset_y + js_int_arg(ctx, argv, 2, 0), s, r->gray);
+        JS_FreeCString(ctx, s);
+    }
+    render_profile_finish(r, RENDER_OP_FILL_TEXT_ROTATED, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_clip(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 4) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    r->clip_enabled = 1;
+    r->clip_x = r->draw_offset_x + js_int_arg(ctx, argv, 0, 0);
+    r->clip_y = r->draw_offset_y + js_int_arg(ctx, argv, 1, 0);
+    r->clip_w = js_int_arg(ctx, argv, 2, 0);
+    r->clip_h = js_int_arg(ctx, argv, 3, 0);
+    render_profile_finish(r, RENDER_OP_CLIP, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_unclip(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    r->clip_enabled = 0;
+    render_profile_finish(r, RENDER_OP_UNCLIP, profile_started);
+    return JS_UNDEFINED;
+}
+
+JSValue make_ctx(JSContext *ctx) {
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "clear", JS_NewCFunction(ctx, js_ctx_clear, "clear", 1));
+    JS_SetPropertyStr(ctx, obj, "setColor", JS_NewCFunction(ctx, js_ctx_set_color, "setColor", 1));
+    JS_SetPropertyStr(ctx, obj, "setAlpha", JS_NewCFunction(ctx, js_ctx_set_alpha, "setAlpha", 1));
+    JS_SetPropertyStr(ctx, obj, "fillRect", JS_NewCFunction(ctx, js_ctx_fill_rect, "fillRect", 4));
+    JS_SetPropertyStr(ctx, obj, "fillRoundRect", JS_NewCFunction(ctx, js_ctx_fill_round_rect, "fillRoundRect", 5));
+    JS_SetPropertyStr(ctx, obj, "strokeRect", JS_NewCFunction(ctx, js_ctx_stroke_rect, "strokeRect", 4));
+    JS_SetPropertyStr(ctx, obj, "setLineWidth", JS_NewCFunction(ctx, js_ctx_set_line_width, "setLineWidth", 1));
+    JS_SetPropertyStr(ctx, obj, "drawLine", JS_NewCFunction(ctx, js_ctx_draw_line, "drawLine", 4));
+    JS_SetPropertyStr(ctx, obj, "fillCircle", JS_NewCFunction(ctx, js_ctx_fill_circle, "fillCircle", 3));
+    JS_SetPropertyStr(ctx, obj, "drawCircle", JS_NewCFunction(ctx, js_ctx_draw_circle, "drawCircle", 3));
+    JS_SetPropertyStr(ctx, obj, "fillPolygon", JS_NewCFunction(ctx, js_ctx_fill_polygon, "fillPolygon", 1));
+    JS_SetPropertyStr(ctx, obj, "setFont", JS_NewCFunction(ctx, js_ctx_set_font, "setFont", 1));
+    JS_SetPropertyStr(ctx, obj, "measureText", JS_NewCFunction(ctx, js_ctx_measure_text, "measureText", 1));
+    JS_SetPropertyStr(ctx, obj, "fillText", JS_NewCFunction(ctx, js_ctx_fill_text, "fillText", 3));
+    JS_SetPropertyStr(ctx, obj, "fillTextRotated", JS_NewCFunction(ctx, js_ctx_fill_text_rotated, "fillTextRotated", 4));
+    JS_SetPropertyStr(ctx, obj, "blitLuma", JS_NewCFunction(ctx, js_ctx_blit_luma, "blitLuma", 8));
+    JS_SetPropertyStr(ctx, obj, "clip", JS_NewCFunction(ctx, js_ctx_clip, "clip", 4));
+    JS_SetPropertyStr(ctx, obj, "unclip", JS_NewCFunction(ctx, js_ctx_unclip, "unclip", 0));
+    return obj;
+}

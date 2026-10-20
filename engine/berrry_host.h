@@ -1,0 +1,118 @@
+/* engine/berrry_host.h -- the host contract of the Berrry widget engine.
+ *
+ * The engine (the engine/ sources) is mechanism that every host shares: QuickJS
+ * bindings for ctx/env, the gray raster, fonts, images, the VT parser, module
+ * loading, JSON state and input dispatch. A host is what is specific to one
+ * device: how pixels reach the panel, where input comes from, how a shell is
+ * spawned, how http is fetched, and what the device can do. It fills one
+ * BerrryHost table and hands it to berrry_engine_set_host() before
+ * initialize_runner(). Every hook is optional; NULL means "this host has no
+ * such thing" and the engine's documented default applies.
+ *
+ * Hosts today:
+ *   engine/hosts/kindle.c   Kindle (fb0 + eips/EPDC, evdev, forkpty, curl,
+ *                           inotify) and the macOS host-smoke build of it
+ *   app/ios/Runtime.m       iOS (UIKit view, UIKeyInput, ios_system shells,
+ *                           NSURLSession, ObjC services)
+ *
+ * Contract details and the layer picture: docs/architecture.md. */
+#ifndef BERRRY_HOST_H
+#define BERRRY_HOST_H
+
+#include <stddef.h>
+#include "quickjs.h"
+
+struct Runner;
+struct BerrryTerminal;
+
+typedef struct BerrryHost {
+    /* Identity: env.system.platform ("kindle", "ios"). NULL -> "unknown". */
+    const char *name;
+
+    /* ---- display ---------------------------------------------------- */
+    /* Attach a real display. Called by the engine after it has zeroed the
+     * Runner. Return >0 when the host set r->base/width/height/stride/
+     * map_len itself (Kindle: fb0 mmap + RAM backbuffer), 0 to let the engine
+     * allocate a white fallback_w x fallback_h buffer, <0 on failure. */
+    int (*display_open)(struct Runner *r, int fallback_w, int fallback_h);
+    /* Release what display_open attached. The engine then frees its own
+     * buffers (owned, shadow) and fonts. */
+    void (*display_close)(struct Runner *r);
+    /* A frame has been rendered into r->base and persisted: push it to the
+     * panel. The engine's dirty tracking (dirty tiles + shadow diff:
+     * diff_shadow, dirty_regions, sync_shadow, clear_dirty, mark_dirty_all)
+     * yields the damaged rects. NULL: the host reads r->base itself (iOS
+     * copies the buffer into a CGImage on its own schedule). */
+    void (*present)(struct Runner *r);
+    /* Bracket every render_frame(). iOS clears its pending-render flag,
+     * refreshes battery/keyboard info and schedules the next tick here. */
+    void (*frame_begin)(struct Runner *r);
+    void (*frame_end)(struct Runner *r);
+
+    /* ---- system info + capabilities --------------------------------- */
+    /* env.system.battery at env creation: 0-100, or <0 for unknown (null).
+     * NULL hook -> unknown. */
+    int (*battery_percent)(void);
+    /* Called once per env build after the engine has filled env.system and
+     * env.capabilities with host-neutral defaults (every device capability
+     * false, overlayKeyboard true). The host flips what it actually has:
+     * kindle/ios identity, framebuffer, eink, network, pty, terminal. */
+    void (*describe)(JSContext *ctx, struct Runner *r, JSValue system, JSValue caps);
+    /* Last step of make_env(): attach host services to env (iOS: env.native
+     * and friends). */
+    void (*install_env)(JSContext *ctx, JSValue env);
+    /* env.layers (the retained-layer API stub). 0 leaves env.layers undefined
+     * so widgets draw their static fallback. */
+    int env_layers;
+    /* env.fs writes into the module root's data/ dir go to r->data_root
+     * instead (iOS: the app bundle is read-only). */
+    int data_root_for_writes;
+
+    /* ---- keyboard ----------------------------------------------------- */
+    /* Height in px of a native on-screen keyboard, or <0 when the host has
+     * none and the engine should draw its overlay keyboard. NULL -> -1. */
+    int (*keyboard_inset)(void);
+    /* Native keyboard show/hide request, made once per frame instead of
+     * drawing the overlay when keyboard_inset() >= 0. */
+    void (*keyboard_request)(int visible, const char *mode);
+
+    /* ---- network ------------------------------------------------------ */
+    /* env.http(url, [opts], cb). The host owns the request and calls cb with
+     * {status, body, json, error} later. NULL -> env.http is a no-op. */
+    JSValue (*http)(JSContext *ctx, int argc, JSValueConst *argv);
+
+    /* ---- terminals ---------------------------------------------------- */
+    /* The engine owns the VT state (struct BerrryTerminal) and reads output
+     * from t->master_fd itself (non-blocking read()). The host owns the
+     * process behind that fd. */
+    /* Start a shell; set t->master_fd (and t->child_pid if any), t->alive.
+     * Return 0 on success. The engine has already torn down the old one. */
+    int (*term_start)(struct BerrryTerminal *t, const char *shell);
+    /* Is the shell behind t still running? May reap it and close the fd. */
+    int (*term_alive)(struct BerrryTerminal *t);
+    /* Stop the shell (signal + reap). The engine closes master_fd after. */
+    void (*term_stop)(struct BerrryTerminal *t);
+    /* User input bytes. Return 1 when all of it was accepted. */
+    int (*term_write)(struct BerrryTerminal *t, const char *data, size_t len);
+    /* A bracketed paste, already framed. NULL -> term_write. */
+    int (*term_paste)(struct BerrryTerminal *t, const char *data, size_t len);
+    /* A control byte (Ctrl-A..Ctrl-Z). NULL -> term_write of that byte. */
+    void (*term_control)(struct BerrryTerminal *t, unsigned char byte);
+    /* Emulator replies (DSR, DA). NULL -> term_write. */
+    void (*term_reply)(struct BerrryTerminal *t, const char *data, size_t len);
+    /* Window size changed (TIOCSWINSZ on a pty). */
+    void (*term_resize)(struct BerrryTerminal *t, int cols, int rows);
+    /* Optional: run argv (a JSON array of strings) in the terminal's job
+     * context. Non-NULL registers env.termExecute. */
+    int (*term_execute)(struct BerrryTerminal *t, const char *argv_json);
+    /* env.termWrite returns whether the bytes were accepted (iOS) instead of
+     * undefined (Kindle). */
+    int term_write_returns_status;
+} BerrryHost;
+
+/* Install the host table. The pointer must stay valid for the engine's
+ * lifetime. Passing NULL restores the empty default (every hook absent). */
+void berrry_engine_set_host(const BerrryHost *host);
+const BerrryHost *berrry_engine_host(void);
+
+#endif /* BERRRY_HOST_H */

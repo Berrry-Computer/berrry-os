@@ -1,0 +1,704 @@
+/* engine/fs.c -- env.fs: sandboxed path resolution, atomic writes, state sidecar paths, env.cache/cacheShared/scratch stores.
+ * Part of the Berrry widget engine; see docs/architecture.md. */
+#include "engine.h"
+
+static int path_has_parent_ref(const char *path);
+static char *resolve_env_fs_write_path(Runner *r, const char *arg);
+static void ensure_parent_dir(const char *path);
+static int fsync_parent_dir(const char *path);
+static size_t utf8_trim_end(const unsigned char *buf, size_t len);
+
+int str_starts_with(const char *s, const char *prefix) {
+    size_t n = strlen(prefix);
+    return s && strncmp(s, prefix, n) == 0;
+}
+
+char *resolve_env_fs_path(Runner *r, const char *arg, int prefer_existing) {
+    if (!arg || !*arg) {
+        return NULL;
+    }
+
+    const char *root = (r && r->module_root && *r->module_root) ? r->module_root : ".";
+    const char *android_vibe_root = "/sdcard/berry-os/vibe";
+    const char *android_vibe_data = "/sdcard/berry-os/vibe/data";
+
+    /* --data-root points VIBE_DATA somewhere else so a widget can be reviewed
+     * against fixture data. Most data-driven apps ship no data in the repo, so
+     * a plain render only ever exercises their empty state. */
+    if (r && r->data_root && *r->data_root) {
+        if (strcmp(arg, android_vibe_data) == 0) {
+            return xstrdup(r->data_root);
+        }
+        if (str_starts_with(arg, "/sdcard/berry-os/vibe/data/")) {
+            return join_path(r->data_root, arg + strlen("/sdcard/berry-os/vibe/data/"));
+        }
+    }
+
+    if (strcmp(arg, android_vibe_data) == 0) {
+        return join_path(root, "data");
+    }
+    if (str_starts_with(arg, "/sdcard/berry-os/vibe/data/")) {
+        char *data_root = join_path(root, "data");
+        char *out = join_path(data_root, arg + strlen("/sdcard/berry-os/vibe/data/"));
+        free(data_root);
+        return out;
+    }
+    if (strcmp(arg, android_vibe_root) == 0) {
+        return xstrdup(root);
+    }
+    if (str_starts_with(arg, "/sdcard/berry-os/vibe/")) {
+        return join_path(root, arg + strlen("/sdcard/berry-os/vibe/"));
+    }
+    if (str_starts_with(arg, "/sdcard/berry-os/")) {
+        return join_path("/mnt/us", arg + strlen("/sdcard/berry-os/"));
+    }
+    if (arg[0] == '/') {
+        return xstrdup(arg);
+    }
+
+    /* Relative paths are the common case for data-driven widgets
+     * (env.fs.read('summary/...')), so --data-root has to cover them too. */
+    if (r && r->data_root && *r->data_root) {
+        char *fixture = join_path(r->data_root, arg);
+        if (!prefer_existing || path_exists(fixture)) {
+            return fixture;
+        }
+        free(fixture);
+    }
+
+    char *data_root = join_path(root, "data");
+    char *candidate = join_path(data_root, arg);
+    free(data_root);
+    if (!prefer_existing || path_exists(candidate)) {
+        return candidate;
+    }
+    free(candidate);
+
+    candidate = join_path(root, arg);
+    if (path_exists(candidate)) {
+        return candidate;
+    }
+    free(candidate);
+
+    data_root = join_path(root, "data");
+    candidate = join_path(data_root, arg);
+    free(data_root);
+    return candidate;
+}
+
+static int path_has_parent_ref(const char *path) {
+    if (!path) {
+        return 1;
+    }
+    const char *p = path;
+    while (*p) {
+        while (*p == '/') {
+            p++;
+        }
+        const char *start = p;
+        while (*p && *p != '/') {
+            p++;
+        }
+        if ((size_t)(p - start) == 2 && start[0] == '.' && start[1] == '.') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static char *resolve_env_fs_write_path(Runner *r, const char *arg) {
+    if (!arg || !*arg || path_has_parent_ref(arg)) {
+        return NULL;
+    }
+
+    const char *root = (r && r->module_root && *r->module_root) ? r->module_root : ".";
+    const char *android_vibe_data = "/sdcard/berry-os/vibe/data";
+    char *data_root = join_path(root, "data");
+    /* A read-only module root (the iOS app bundle): the host owns writable storage. */
+    if (berrry_engine_host()->data_root_for_writes && r && r->data_root) {
+        free(data_root);
+        data_root = xstrdup(r->data_root);
+    }
+    char *out = NULL;
+
+    if (strcmp(arg, android_vibe_data) == 0) {
+        out = xstrdup(data_root);
+    } else if (str_starts_with(arg, "/sdcard/berry-os/vibe/data/")) {
+        out = join_path(data_root, arg + strlen("/sdcard/berry-os/vibe/data/"));
+    } else if (str_starts_with(arg, "/mnt/us/extensions/berrry-os/data/")) {
+        out = join_path(data_root, arg + strlen("/mnt/us/extensions/berrry-os/data/"));
+    } else if (arg[0] != '/') {
+        out = join_path(data_root, arg);
+    }
+
+    free(data_root);
+    return out;
+}
+
+static void ensure_parent_dir(const char *path) {
+    if (!path || !*path) {
+        return;
+    }
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    char *slash = strrchr(tmp, '/');
+    if (!slash || slash == tmp) {
+        return;
+    }
+    *slash = '\0';
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            (void)mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    (void)mkdir(tmp, 0755);
+}
+
+static int fsync_parent_dir(const char *path) {
+    char *dir = dirname_dup(path);
+    int fd = open(dir, O_RDONLY);
+    free(dir);
+    if (fd < 0) {
+        return 0;
+    }
+    (void)fsync(fd);
+    close(fd);
+    return 0;
+}
+
+int write_file_atomic(const char *path, const char *data, size_t len, int trailing_newline) {
+    if (!path || !*path || !data) {
+        return -1;
+    }
+    ensure_parent_dir(path);
+
+    char tmp[1200];
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid()) >= (int)sizeof(tmp)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        return -1;
+    }
+
+    int ok = 1;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            ok = 0;
+            break;
+        }
+        if (n == 0) {
+            ok = 0;
+            break;
+        }
+        off += (size_t)n;
+    }
+    if (ok && trailing_newline) {
+        const char nl = '\n';
+        int wrote_newline = 0;
+        while (!wrote_newline) {
+            ssize_t n = write(fd, &nl, 1);
+            if (n == 1) {
+                wrote_newline = 1;
+                break;
+            }
+            if (n == 0) {
+                ok = 0;
+                break;
+            }
+            if (errno == EINTR) {
+                continue;
+            }
+            ok = 0;
+            break;
+        }
+    }
+    if (ok && fsync(fd) != 0) {
+        ok = 0;
+    }
+    if (close(fd) != 0) {
+        ok = 0;
+    }
+    if (!ok) {
+        unlink(tmp);
+        return -1;
+    }
+    if (rename(tmp, path) != 0) {
+        int saved = errno;
+        unlink(tmp);
+        errno = saved;
+        return -1;
+    }
+    (void)fsync_parent_dir(path);
+    return 0;
+}
+
+char *state_sidecar_path(const char *state_path, const char *suffix) {
+    if (!state_path || !*state_path || !suffix || !*suffix) {
+        return NULL;
+    }
+    size_t path_len = strlen(state_path);
+    size_t suffix_len = strlen(suffix);
+    size_t base_len = path_len;
+    if (path_len > 5 && strcmp(state_path + path_len - 5, ".json") == 0) {
+        base_len = path_len - 5;
+    }
+    char *out = (char *)malloc(base_len + suffix_len + 1);
+    if (!out) {
+        die("out of memory");
+    }
+    memcpy(out, state_path, base_len);
+    memcpy(out + base_len, suffix, suffix_len + 1);
+    return out;
+}
+
+char *child_state_path_for_state(const char *state_path) {
+    return state_sidecar_path(state_path, ".children.json");
+}
+
+char *route_session_path_for_state(const char *state_path) {
+    return state_sidecar_path(state_path, ".routes.json");
+}
+
+static size_t utf8_trim_end(const unsigned char *buf, size_t len) {
+    if (len == 0) {
+        return 0;
+    }
+
+    size_t i = len - 1;
+    while (i > 0 && (buf[i] & 0xc0) == 0x80) {
+        i--;
+    }
+
+    unsigned char lead = buf[i];
+    size_t need = 1;
+    if (lead < 0x80) {
+        need = 1;
+    } else if ((lead & 0xe0) == 0xc0) {
+        need = 2;
+    } else if ((lead & 0xf0) == 0xe0) {
+        need = 3;
+    } else if ((lead & 0xf8) == 0xf0) {
+        need = 4;
+    } else {
+        return i;
+    }
+    return len - i >= need ? len : i;
+}
+
+JSValue js_env_fs_read(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) {
+        return JS_NULL;
+    }
+    Runner *r = runner(ctx);
+    const char *arg = JS_ToCString(ctx, argv[0]);
+    if (!arg) {
+        return JS_NULL;
+    }
+    char *path = resolve_env_fs_path(r, arg, 1);
+    JS_FreeCString(ctx, arg);
+    if (!path || !file_exists(path)) {
+        free(path);
+        return JS_NULL;
+    }
+
+    size_t len = 0;
+    char *src = read_file(path, &len);
+    free(path);
+    if (!src) {
+        return JS_NULL;
+    }
+    JSValue out = JS_NewStringLen(ctx, src, len);
+    free(src);
+    return out;
+}
+
+JSValue js_env_fs_read_head(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 2) {
+        return JS_NULL;
+    }
+    Runner *r = runner(ctx);
+    const char *arg = JS_ToCString(ctx, argv[0]);
+    if (!arg) {
+        return JS_NULL;
+    }
+    int max_bytes = js_int_arg(ctx, argv, 1, 0);
+    if (max_bytes <= 0) {
+        JS_FreeCString(ctx, arg);
+        return JS_NULL;
+    }
+    if (max_bytes > 1024 * 1024) {
+        max_bytes = 1024 * 1024;
+    }
+
+    char *path = resolve_env_fs_path(r, arg, 1);
+    JS_FreeCString(ctx, arg);
+    if (!path || !file_exists(path)) {
+        free(path);
+        return JS_NULL;
+    }
+
+    FILE *f = fopen(path, "rb");
+    free(path);
+    if (!f) {
+        return JS_NULL;
+    }
+    char *buf = (char *)malloc((size_t)max_bytes + 1);
+    if (!buf) {
+        fclose(f);
+        return JS_NULL;
+    }
+    size_t got = fread(buf, 1, (size_t)max_bytes, f);
+    fclose(f);
+    got = utf8_trim_end((const unsigned char *)buf, got);
+    buf[got] = '\0';
+    JSValue out = JS_NewStringLen(ctx, buf, got);
+    free(buf);
+    return out;
+}
+
+JSValue js_env_fs_read_tail(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 2) {
+        return JS_NULL;
+    }
+    Runner *r = runner(ctx);
+    const char *arg = JS_ToCString(ctx, argv[0]);
+    if (!arg) {
+        return JS_NULL;
+    }
+    int max_bytes = js_int_arg(ctx, argv, 1, 0);
+    if (max_bytes <= 0) {
+        JS_FreeCString(ctx, arg);
+        return JS_NULL;
+    }
+    if (max_bytes > 1024 * 1024) {
+        max_bytes = 1024 * 1024;
+    }
+
+    char *path = resolve_env_fs_path(r, arg, 1);
+    JS_FreeCString(ctx, arg);
+    if (!path || !file_exists(path)) {
+        free(path);
+        return JS_NULL;
+    }
+
+    FILE *f = fopen(path, "rb");
+    free(path);
+    if (!f) {
+        return JS_NULL;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return JS_NULL;
+    }
+    long size = ftell(f);
+    if (size < 0) {
+        fclose(f);
+        return JS_NULL;
+    }
+    long read_n = size < max_bytes ? size : max_bytes;
+    if (fseek(f, size - read_n, SEEK_SET) != 0) {
+        fclose(f);
+        return JS_NULL;
+    }
+
+    char *buf = (char *)malloc((size_t)read_n + 1);
+    if (!buf) {
+        fclose(f);
+        return JS_NULL;
+    }
+    size_t got = fread(buf, 1, (size_t)read_n, f);
+    fclose(f);
+    buf[got] = '\0';
+
+    char *startp = buf;
+    if (read_n < size) {
+        while (got > 0 && (((unsigned char)*startp) & 0xc0) == 0x80) {
+            startp++;
+            got--;
+        }
+    }
+    JSValue out = JS_NewStringLen(ctx, startp, got);
+    free(buf);
+    return out;
+}
+
+JSValue js_env_fs_stat(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) {
+        return JS_NULL;
+    }
+    Runner *r = runner(ctx);
+    const char *arg = JS_ToCString(ctx, argv[0]);
+    if (!arg) {
+        return JS_NULL;
+    }
+    char *path = resolve_env_fs_path(r, arg, 1);
+    JS_FreeCString(ctx, arg);
+    if (!path) {
+        return JS_NULL;
+    }
+
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        free(path);
+        return JS_NULL;
+    }
+    free(path);
+
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "size", JS_NewFloat64(ctx, (double)st.st_size));
+    JS_SetPropertyStr(ctx, obj, "mtime", JS_NewFloat64(ctx, (double)st.st_mtime * 1000.0));
+    JS_SetPropertyStr(ctx, obj, "isDir", JS_NewBool(ctx, S_ISDIR(st.st_mode)));
+    JS_SetPropertyStr(ctx, obj, "isFile", JS_NewBool(ctx, S_ISREG(st.st_mode)));
+    return obj;
+}
+
+JSValue js_env_fs_read_dir(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) {
+        return JS_NULL;
+    }
+    Runner *r = runner(ctx);
+    const char *arg = JS_ToCString(ctx, argv[0]);
+    if (!arg) {
+        return JS_NULL;
+    }
+    char *path = resolve_env_fs_path(r, arg, 1);
+    JS_FreeCString(ctx, arg);
+    if (!path) {
+        return JS_NULL;
+    }
+
+    DIR *d = opendir(path);
+    free(path);
+    if (!d) {
+        return JS_NULL;
+    }
+
+    JSValue arr = JS_NewArray(ctx);
+    uint32_t count = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+            continue;
+        }
+        JS_SetPropertyUint32(ctx, arr, count++, JS_NewString(ctx, ent->d_name));
+    }
+    closedir(d);
+    return arr;
+}
+
+JSValue js_env_fs_read_dir_stat(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) {
+        return JS_NULL;
+    }
+    Runner *r = runner(ctx);
+    const char *arg = JS_ToCString(ctx, argv[0]);
+    if (!arg) {
+        return JS_NULL;
+    }
+    char *dirpath = resolve_env_fs_path(r, arg, 1);
+    JS_FreeCString(ctx, arg);
+    if (!dirpath) {
+        return JS_NULL;
+    }
+
+    DIR *d = opendir(dirpath);
+    if (!d) {
+        free(dirpath);
+        return JS_NULL;
+    }
+
+    JSValue arr = JS_NewArray(ctx);
+    uint32_t count = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+            continue;
+        }
+
+        char *full = join_path(dirpath, ent->d_name);
+        struct stat st;
+        memset(&st, 0, sizeof(st));
+        int ok = stat(full, &st) == 0;
+        free(full);
+
+        JSValue obj = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, obj, "name", JS_NewString(ctx, ent->d_name));
+        JS_SetPropertyStr(ctx, obj, "size", JS_NewFloat64(ctx, ok ? (double)st.st_size : 0.0));
+        JS_SetPropertyStr(ctx, obj, "mtime", JS_NewFloat64(ctx, ok ? (double)st.st_mtime * 1000.0 : 0.0));
+        JS_SetPropertyStr(ctx, obj, "isDir", JS_NewBool(ctx, ok && S_ISDIR(st.st_mode)));
+        JS_SetPropertyStr(ctx, obj, "isFile", JS_NewBool(ctx, ok && S_ISREG(st.st_mode)));
+        JS_SetPropertyUint32(ctx, arr, count++, obj);
+    }
+    closedir(d);
+    free(dirpath);
+    return arr;
+}
+
+JSValue js_env_fs_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 2) {
+        return JS_NewBool(ctx, 0);
+    }
+    Runner *r = runner(ctx);
+    const char *arg = JS_ToCString(ctx, argv[0]);
+    if (!arg) {
+        return JS_NewBool(ctx, 0);
+    }
+    char *path = resolve_env_fs_write_path(r, arg);
+    JS_FreeCString(ctx, arg);
+    if (!path) {
+        return JS_NewBool(ctx, 0);
+    }
+
+    size_t len = 0;
+    const char *data = JS_ToCStringLen(ctx, &len, argv[1]);
+    if (!data) {
+        free(path);
+        return JS_NewBool(ctx, 0);
+    }
+    ensure_parent_dir(path);
+    FILE *f = fopen(path, "wb");
+    int ok = 0;
+    if (f) {
+        ok = fwrite(data, 1, len, f) == len;
+        ok = fclose(f) == 0 && ok;
+    }
+    JS_FreeCString(ctx, data);
+    free(path);
+    return JS_NewBool(ctx, ok);
+}
+
+JSValue js_env_fs_write_bytes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 2) {
+        return JS_NewInt32(ctx, -1);
+    }
+    Runner *r = runner(ctx);
+    const char *arg = JS_ToCString(ctx, argv[0]);
+    if (!arg) {
+        return JS_NewInt32(ctx, -1);
+    }
+    char *path = resolve_env_fs_write_path(r, arg);
+    JS_FreeCString(ctx, arg);
+    if (!path) {
+        return JS_NewInt32(ctx, -1);
+    }
+
+    size_t offset = 0;
+    size_t len = 0;
+    size_t bpe = 0;
+    size_t buffer_size = 0;
+    JSValue array_buffer = JS_GetTypedArrayBuffer(ctx, argv[1], &offset, &len, &bpe);
+    if (JS_IsException(array_buffer)) {
+        JSValue ex = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex);
+        free(path);
+        return JS_NewInt32(ctx, -1);
+    }
+    uint8_t *base = JS_GetArrayBuffer(ctx, &buffer_size, array_buffer);
+    if (!base || offset > buffer_size || len > buffer_size - offset) {
+        JSValue ex = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex);
+        JS_FreeValue(ctx, array_buffer);
+        free(path);
+        return JS_NewInt32(ctx, -1);
+    }
+
+    ensure_parent_dir(path);
+    FILE *f = fopen(path, "wb");
+    int wrote = -1;
+    if (f) {
+        size_t n = fwrite(base + offset, 1, len, f);
+        if (fclose(f) == 0 && n == len && n <= (size_t)INT32_MAX) {
+            wrote = (int)n;
+        }
+    }
+    JS_FreeValue(ctx, array_buffer);
+    free(path);
+    return JS_NewInt32(ctx, wrote);
+}
+
+JSValue js_env_fs_unlink(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) {
+        return JS_NewBool(ctx, 0);
+    }
+    Runner *r = runner(ctx);
+    const char *arg = JS_ToCString(ctx, argv[0]);
+    if (!arg) {
+        return JS_NewBool(ctx, 0);
+    }
+    char *path = resolve_env_fs_write_path(r, arg);
+    JS_FreeCString(ctx, arg);
+    if (!path) {
+        return JS_NewBool(ctx, 0);
+    }
+    int ok = unlink(path) == 0;
+    free(path);
+    return JS_NewBool(ctx, ok);
+}
+
+JSValue js_env_file_exists(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) {
+        return JS_NewBool(ctx, 0);
+    }
+    Runner *r = runner(ctx);
+    const char *arg = JS_ToCString(ctx, argv[0]);
+    if (!arg) {
+        return JS_NewBool(ctx, 0);
+    }
+    char *path = resolve_env_fs_path(r, arg, 1);
+    JS_FreeCString(ctx, arg);
+    int ok = path_exists(path);
+    free(path);
+    return JS_NewBool(ctx, ok);
+}
+
+JSValue js_env_store(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
+    const char *props[] = { "_cache", "_cacheShared", "_scratch" };
+    const char *prop = props[magic >= 0 && magic < 3 ? magic : 0];
+    if (argc < 1) {
+        return JS_UNDEFINED;
+    }
+    const char *key = JS_ToCString(ctx, argv[0]);
+    if (!key || !*key) {
+        if (key) JS_FreeCString(ctx, key);
+        return JS_UNDEFINED;
+    }
+
+    JSValue store = JS_GetPropertyStr(ctx, this_val, prop);
+    if (!JS_IsObject(store)) {
+        JS_FreeValue(ctx, store);
+        store = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, (JSValue)this_val, prop, JS_DupValue(ctx, store));
+    }
+
+    JSValue out;
+    if (argc >= 2) {
+        JS_SetPropertyStr(ctx, store, key, JS_DupValue(ctx, argv[1]));
+        out = JS_DupValue(ctx, argv[1]);
+    } else {
+        out = JS_GetPropertyStr(ctx, store, key);
+    }
+
+    JS_FreeValue(ctx, store);
+    JS_FreeCString(ctx, key);
+    return out;
+}

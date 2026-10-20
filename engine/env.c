@@ -1,0 +1,495 @@
+/* engine/env.c -- The `env` object: timers, keyboard, layers stub, clipboard, http (host), fake providers, make_env().
+ * Part of the Berrry widget engine; see docs/architecture.md. */
+#include "engine.h"
+
+static JSValue js_env_timer(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_env_cancel_timers(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static int keyboard_overlay_inset(Runner *r);
+static JSValue js_env_show_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_env_hide_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_env_layers_true(JSContext *ctx, JSValueConst this_val,
+                                  int argc, JSValueConst *argv);
+static JSValue js_env_layers_clear(JSContext *ctx, JSValueConst this_val,
+                                   int argc, JSValueConst *argv);
+static JSValue js_env_layers_present(JSContext *ctx, JSValueConst this_val,
+                                     int argc, JSValueConst *argv);
+static JSValue js_env_layers_stats(JSContext *ctx, JSValueConst this_val,
+                                   int argc, JSValueConst *argv);
+static JSValue js_env_false(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_env_clipboard_set(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_env_clipboard_get(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static void install_fake_env_prop(JSContext *ctx, JSValue env,
+                                  const char *factory, const char *prop);
+
+static JSValue js_env_timer(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    if (argc > 0) {
+        r->timer_ms = js_int_arg(ctx, argv, 0, 0);
+        if (r->timer_ms < 0) {
+            r->timer_ms = 0;
+        }
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue js_env_cancel_timers(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    runner(ctx)->timer_ms = 0;
+    return JS_UNDEFINED;
+}
+/* Height of the host's native keyboard, or -1 when there is none and the
+ * engine draws its own overlay keyboard. */
+int host_keyboard_inset(void) {
+    const BerrryHost *host = berrry_engine_host();
+    return host->keyboard_inset ? host->keyboard_inset() : -1;
+}
+
+static int keyboard_overlay_inset(Runner *r) {
+    int native_inset = host_keyboard_inset();
+    if (native_inset >= 0) return native_inset;
+    double scale = r->ui_scale > 0.0 ? r->ui_scale : 1.0;
+    int pad = clamp_int(round_double(14.0 * scale), 10, 48);
+    int keyboard_h = round_double((double)r->height * 0.32);
+    int min_h = round_double(132.0 * scale);
+    int max_h = round_double((double)r->height * 0.42);
+    keyboard_h = clamp_int(keyboard_h, min_h, max_h);
+    if (keyboard_h > r->height - pad * 2) {
+        keyboard_h = r->height - pad * 2;
+    }
+    return keyboard_h > 0 ? keyboard_h + pad : 0;
+}
+
+void set_system_keyboard_inset(JSContext *ctx, JSValueConst env_obj, int inset) {
+    JSValue system = JS_GetPropertyStr(ctx, env_obj, "system");
+    if (!JS_IsObject(system)) {
+        JS_FreeValue(ctx, system);
+        return;
+    }
+    JS_SetPropertyStr(ctx, system, "keyboardInset", JS_NewInt32(ctx, inset > 0 ? inset : 0));
+    JS_FreeValue(ctx, system);
+}
+
+static JSValue js_env_show_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    JSValue suppressed = JS_GetPropertyStr(ctx, this_val, "_keyboardSuppressed");
+    int is_suppressed = JS_ToBool(ctx, suppressed);
+    JS_FreeValue(ctx, suppressed);
+    if (is_suppressed) {
+        render_profile_finish(r, RENDER_OP_SHOW_KEYBOARD, profile_started);
+        return JS_UNDEFINED;
+    }
+    const char *mode = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "keyboardVisible", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "keyboardMode", JS_NewString(ctx, mode && *mode ? mode : "text"));
+    set_system_keyboard_inset(ctx, this_val, keyboard_overlay_inset(r));
+    if (mode) {
+        JS_FreeCString(ctx, mode);
+    }
+    render_profile_finish(r, RENDER_OP_SHOW_KEYBOARD, profile_started);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_env_hide_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)argc;
+    (void)argv;
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "keyboardVisible", JS_NewBool(ctx, 0));
+    set_system_keyboard_inset(ctx, this_val, 0);
+    render_profile_finish(r, RENDER_OP_HIDE_KEYBOARD, profile_started);
+    return JS_UNDEFINED;
+}
+
+/* Retained layers are an Android-native rendering feature for now. Keep the
+ * host runner API-compatible so broad widget sweeps can execute layer-aware
+ * apps; device/testbed passes remain the visual and motion proof. */
+static JSValue js_env_layers_true(JSContext *ctx, JSValueConst this_val,
+                                  int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    return JS_NewBool(ctx, 1);
+}
+
+static JSValue js_env_layers_clear(JSContext *ctx, JSValueConst this_val,
+                                   int argc, JSValueConst *argv) {
+    (void)ctx; (void)this_val; (void)argc; (void)argv;
+    return JS_UNDEFINED;
+}
+
+static JSValue js_env_layers_present(JSContext *ctx, JSValueConst this_val,
+                                     int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    return JS_NULL;
+}
+
+static JSValue js_env_layers_stats(JSContext *ctx, JSValueConst this_val,
+                                   int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    JSValue out = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, out, "count", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "capacity", JS_NewInt32(ctx, 16384));
+    JS_SetPropertyStr(ctx, out, "animating", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "fps", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "p95Ms", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "worstMs", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "gpu", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "drawCalls", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "instanceBatches", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, out, "instances", JS_NewInt32(ctx, 0));
+    return out;
+}
+
+static JSValue js_env_false(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    return JS_NewBool(ctx, 0);
+}
+
+/* ---- clipboard (file-backed; no system clipboard on Kindle) ---- */
+
+static JSValue js_env_clipboard_set(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    if (!r || !r->clipboard_path || argc < 1) {
+        return JS_NewBool(ctx, 0);
+    }
+    const char *text = JS_ToCString(ctx, argv[0]);
+    if (!text) {
+        return JS_NewBool(ctx, 0);
+    }
+    int ok = write_file_atomic(r->clipboard_path, text, strlen(text), 0) == 0;
+    JS_FreeCString(ctx, text);
+    return JS_NewBool(ctx, ok);
+}
+
+static JSValue js_env_clipboard_get(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    Runner *r = runner(ctx);
+    if (!r || !r->clipboard_path) {
+        return JS_NULL;
+    }
+    size_t len = 0;
+    char *data = read_file(r->clipboard_path, &len);
+    if (!data) {
+        return JS_NULL;
+    }
+    JSValue out = JS_NewStringLen(ctx, data, len);
+    free(data);
+    return out;
+}
+
+/* Call globalThis.<factory>(env) and hang the result off env.<prop>, if the
+ * factory is there at all. Mirrors what the testbed's jni_bridge_register()
+ * does per env build, and does nothing when --fakes was not passed. */
+static void install_fake_env_prop(JSContext *ctx, JSValue env,
+                                  const char *factory, const char *prop) {
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue mk = JS_GetPropertyStr(ctx, global, factory);
+    if (JS_IsFunction(ctx, mk)) {
+        JSValue arg = JS_DupValue(ctx, env);
+        JSValue made = JS_Call(ctx, mk, JS_UNDEFINED, 1, &arg);
+        JS_FreeValue(ctx, arg);
+        if (JS_IsException(made)) {
+            dump_exception(ctx);
+            JS_FreeValue(ctx, made);
+        } else if (JS_IsObject(made)) {
+            JS_SetPropertyStr(ctx, env, prop, made);
+        } else {
+            JS_FreeValue(ctx, made);
+        }
+    }
+    JS_FreeValue(ctx, mk);
+    JS_FreeValue(ctx, global);
+}
+
+void update_env_geometry(JSContext *ctx, Runner *r, JSValue env) {
+    JS_SetPropertyStr(ctx, env, "w", JS_NewInt32(ctx, r->width));
+    JS_SetPropertyStr(ctx, env, "h", JS_NewInt32(ctx, r->height));
+    JS_SetPropertyStr(ctx, env, "scale", JS_NewFloat64(ctx, r->ui_scale));
+
+    JSValue screen = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, screen, "w", JS_NewInt32(ctx, r->width));
+    JS_SetPropertyStr(ctx, screen, "h", JS_NewInt32(ctx, r->height));
+    JS_SetPropertyStr(ctx, screen, "dpi", JS_NewInt32(ctx, r->screen_dpi));
+    JS_SetPropertyStr(ctx, screen, "scale", JS_NewFloat64(ctx, r->ui_scale));
+    JS_SetPropertyStr(ctx, screen, "physicalWidthMm", JS_NewInt32(ctx, r->screen_w_mm));
+    JS_SetPropertyStr(ctx, screen, "physicalHeightMm", JS_NewInt32(ctx, r->screen_h_mm));
+    JS_SetPropertyStr(ctx, screen, "dpiSource", JS_NewString(ctx, r->dpi_source));
+    JS_SetPropertyStr(ctx, screen, "safeInsetLeft", JS_NewInt32(ctx, r->screen_safe_left));
+    JS_SetPropertyStr(ctx, screen, "safeInsetTop", JS_NewInt32(ctx, r->screen_safe_top));
+    JS_SetPropertyStr(ctx, screen, "safeInsetRight", JS_NewInt32(ctx, r->screen_safe_right));
+    JS_SetPropertyStr(ctx, screen, "safeInsetBottom", JS_NewInt32(ctx, r->screen_safe_bottom));
+    JS_SetPropertyStr(ctx, screen, "cutoutLeft", JS_NewInt32(ctx, r->screen_cutout_left));
+    JS_SetPropertyStr(ctx, screen, "cutoutTop", JS_NewInt32(ctx, r->screen_cutout_top));
+    JS_SetPropertyStr(ctx, screen, "cutoutRight", JS_NewInt32(ctx, r->screen_cutout_right));
+    JS_SetPropertyStr(ctx, screen, "cutoutBottom", JS_NewInt32(ctx, r->screen_cutout_bottom));
+    JS_SetPropertyStr(ctx, screen, "cornerRadius", JS_NewInt32(ctx, r->screen_corner_radius));
+    JS_SetPropertyStr(ctx, screen, "cornerRadiusTopLeft", JS_NewInt32(ctx, r->screen_corner_radius));
+    JS_SetPropertyStr(ctx, screen, "cornerRadiusTopRight", JS_NewInt32(ctx, r->screen_corner_radius));
+    JS_SetPropertyStr(ctx, screen, "cornerRadiusBottomRight", JS_NewInt32(ctx, r->screen_corner_radius));
+    JS_SetPropertyStr(ctx, screen, "cornerRadiusBottomLeft", JS_NewInt32(ctx, r->screen_corner_radius));
+    JS_SetPropertyStr(ctx, screen, "roundedCorners", JS_NewBool(ctx, r->screen_corner_radius > 0));
+    JS_SetPropertyStr(ctx, env, "screen", screen);
+
+    JSValue metrics = JS_NewObject(ctx);
+    double px_per_mm_x = r->screen_w_mm > 0 ? (double)r->width / (double)r->screen_w_mm : (double)r->screen_dpi / 25.4;
+    double px_per_mm_y = r->screen_h_mm > 0 ? (double)r->height / (double)r->screen_h_mm : (double)r->screen_dpi / 25.4;
+    double px_per_mm = (px_per_mm_x + px_per_mm_y) * 0.5;
+    JS_SetPropertyStr(ctx, metrics, "pxPerMm", JS_NewFloat64(ctx, px_per_mm));
+    JS_SetPropertyStr(ctx, metrics, "pxPerMmX", JS_NewFloat64(ctx, px_per_mm_x));
+    JS_SetPropertyStr(ctx, metrics, "pxPerMmY", JS_NewFloat64(ctx, px_per_mm_y));
+    JS_SetPropertyStr(ctx, metrics, "minTouchPx", JS_NewInt32(ctx, round_double(px_per_mm * 7.0)));
+    JS_SetPropertyStr(ctx, metrics, "comfortableTouchPx", JS_NewInt32(ctx, round_double(px_per_mm * 9.0)));
+    JS_SetPropertyStr(ctx, metrics, "hairlinePx", JS_NewInt32(ctx, r->screen_dpi >= 250 ? 2 : 1));
+    JS_SetPropertyStr(ctx, metrics, "densityScale", JS_NewFloat64(ctx, r->ui_scale));
+    JS_SetPropertyStr(ctx, metrics, "fontScale", JS_NewFloat64(ctx, r->ui_scale));
+    JS_SetPropertyStr(ctx, env, "metrics", metrics);
+
+}
+
+/* env.http(url, [opts], cb): the request is the host's (a curl child on
+ * Kindle, NSURLSession on iOS). Without one, env.http does nothing. */
+static JSValue js_env_http(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    const BerrryHost *host = berrry_engine_host();
+    return host->http ? host->http(ctx, argc, argv) : JS_UNDEFINED;
+}
+
+JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
+    const BerrryHost *host = berrry_engine_host();
+    JSValue env = JS_NewObject(ctx);
+    update_env_geometry(ctx, r, env);
+
+    JSValue params = JS_NewObject(ctx);
+    if (opts->param_format) {
+        JS_SetPropertyStr(ctx, params, "format", JS_NewString(ctx, opts->param_format));
+    }
+    /* --params '{"k":"v"}': params-driven widgets (ask, pick, venue detail) are
+     * otherwise unreachable off-device -- they render only their empty default
+     * because nothing supplies the params a caller would pass. */
+    if (opts->params_json && *opts->params_json) {
+        JSValue parsed = JS_ParseJSON(ctx, opts->params_json, strlen(opts->params_json), "<params>");
+        if (JS_IsException(parsed)) {
+            JSValue ex = JS_GetException(ctx);
+            const char *msg = JS_ToCString(ctx, ex);
+            fprintf(stderr, "bad --params JSON: %s\n", msg ? msg : "?");
+            if (msg) JS_FreeCString(ctx, msg);
+            JS_FreeValue(ctx, ex);
+            JS_FreeValue(ctx, parsed);
+        } else if (JS_IsObject(parsed)) {
+            JSPropertyEnum *tab = NULL;
+            uint32_t n = 0;
+            if (JS_GetOwnPropertyNames(ctx, &tab, &n, parsed, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
+                for (uint32_t i = 0; i < n; i++) {
+                    JSValue v = JS_GetProperty(ctx, parsed, tab[i].atom);
+                    const char *k = JS_AtomToCString(ctx, tab[i].atom);
+                    if (k) {
+                        JS_SetPropertyStr(ctx, params, k, JS_DupValue(ctx, v));
+                        JS_FreeCString(ctx, k);
+                    }
+                    JS_FreeValue(ctx, v);
+                    JS_FreeAtom(ctx, tab[i].atom);
+                }
+                js_free(ctx, tab);
+            }
+            JS_FreeValue(ctx, parsed);
+        } else {
+            JS_FreeValue(ctx, parsed);
+        }
+    }
+    JS_SetPropertyStr(ctx, env, "params", params);
+    JS_SetPropertyStr(ctx, env, "state", load_state(ctx, opts->state_path));
+
+    JSValue touch = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, touch, "active", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, touch, "down", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, touch, "x", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, touch, "downX", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, touch, "downY", JS_NewInt32(ctx, 0));
+    JSValue input = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, input, "touch", touch);
+    JS_SetPropertyStr(ctx, input, "hit", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "pressed", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "key", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "text", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "rawText", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "keyCode", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "rawKeyCode", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "sym", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, input, "alt", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, input, "ctrl", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, input, "command", JS_NewBool(ctx, 0));
+    JSValue swipe = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, swipe, "active", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, swipe, "dir", JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "swipe", swipe);
+    JSValue drag = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, drag, "startX", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "startY", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "x", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "y", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "active", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, drag, "ended", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, input, "drag", drag);
+    JS_SetPropertyStr(ctx, env, "input", input);
+
+    JSValue system = JS_NewObject(ctx);
+    JSValue now = JS_Eval(ctx, "new Date()", strlen("new Date()"), "<date>", JS_EVAL_TYPE_GLOBAL);
+    JS_SetPropertyStr(ctx, system, "time", now);
+    JS_SetPropertyStr(ctx, system, "battery", JS_NewInt32(ctx, host->battery_percent ? host->battery_percent() : -1));
+    JS_SetPropertyStr(ctx, system, "platform", JS_NewString(ctx, host->name ? host->name : "unknown"));
+    const char *terminal_profile = getenv("BERRRY_TERMINAL_PROFILE");
+    if (terminal_profile && *terminal_profile) {
+        JS_SetPropertyStr(ctx, system, "terminalProfile", JS_NewString(ctx, terminal_profile));
+    }
+    JS_SetPropertyStr(ctx, env, "system", system);
+
+    JSValue caps = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, caps, "kindle", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "android", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "androidJni", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "contentProvider", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "contactsProvider", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "calendarProvider", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "localContentDb", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "fsRead", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "fsWrite", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "timers", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "childRender", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "routeStack", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "touch", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "hardwareKeyboard", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "overlayKeyboard", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "framebuffer", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "eink", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "audio", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "audioCapture", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "bluetoothAudio", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "camera", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "flashlight", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "gps", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "telephony", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "sms", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "emailAccount", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "network", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "webview", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "browser", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "maps", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "wifiControl", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "bluetoothControl", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "pty", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "terminal", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "opengl", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "haptics", JS_NewBool(ctx, 0));
+    /* Handing off to other apps: a host sets these true when it can. */
+    JS_SetPropertyStr(ctx, caps, "share", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "openUrl", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "appLaunch", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "appList", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "deepLink", JS_NewBool(ctx, 0));
+    /* The host flips what it actually has (identity, display, network, pty). */
+    if (host->describe) host->describe(ctx, r, system, caps);
+    JS_SetPropertyStr(ctx, env, "capabilities", caps);
+
+    JS_SetPropertyStr(ctx, env, "_cache", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "_cacheShared",
+                      load_seed_object(ctx, opts->cache_shared_json, "--cache-shared"));
+    JS_SetPropertyStr(ctx, env, "_scratch", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "_embeddedState", load_child_state(ctx, opts->state_path));
+    JS_SetPropertyStr(ctx, env, "_embeddedInited", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "_embeddedRuntimeState", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "_embeddedRuntimeInited", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "keyboardVisible", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, env, "keyboardMode", JS_NewString(ctx, "text"));
+    JS_SetPropertyStr(ctx, env, "_keyboardSuppressed", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, env, "_keyboardRendered", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, env, "cache",
+                      JS_NewCFunctionMagic(ctx, js_env_store, "cache", 2, JS_CFUNC_generic_magic, 0));
+    JS_SetPropertyStr(ctx, env, "cacheShared",
+                      JS_NewCFunctionMagic(ctx, js_env_store, "cacheShared", 2, JS_CFUNC_generic_magic, 1));
+    JS_SetPropertyStr(ctx, env, "scratch",
+                      JS_NewCFunctionMagic(ctx, js_env_store, "scratch", 2, JS_CFUNC_generic_magic, 2));
+
+    JSValue fs = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, fs, "read", JS_NewCFunction(ctx, js_env_fs_read, "read", 1));
+    JS_SetPropertyStr(ctx, fs, "readAbs", JS_NewCFunction(ctx, js_env_fs_read, "readAbs", 1));
+    JS_SetPropertyStr(ctx, fs, "readHead", JS_NewCFunction(ctx, js_env_fs_read_head, "readHead", 2));
+    JS_SetPropertyStr(ctx, fs, "readTail", JS_NewCFunction(ctx, js_env_fs_read_tail, "readTail", 2));
+    JS_SetPropertyStr(ctx, fs, "stat", JS_NewCFunction(ctx, js_env_fs_stat, "stat", 1));
+    JS_SetPropertyStr(ctx, fs, "readDir", JS_NewCFunction(ctx, js_env_fs_read_dir, "readDir", 1));
+    JS_SetPropertyStr(ctx, fs, "readDirStat", JS_NewCFunction(ctx, js_env_fs_read_dir_stat, "readDirStat", 1));
+    JS_SetPropertyStr(ctx, fs, "write", JS_NewCFunction(ctx, js_env_fs_write, "write", 2));
+    JS_SetPropertyStr(ctx, fs, "writeBytes", JS_NewCFunction(ctx, js_env_fs_write_bytes, "writeBytes", 2));
+    JS_SetPropertyStr(ctx, fs, "unlink", JS_NewCFunction(ctx, js_env_fs_unlink, "unlink", 1));
+    JS_SetPropertyStr(ctx, env, "fs", fs);
+
+    JSValue clipboard = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, clipboard, "set", JS_NewCFunction(ctx, js_env_clipboard_set, "set", 1));
+    JS_SetPropertyStr(ctx, clipboard, "get", JS_NewCFunction(ctx, js_env_clipboard_get, "get", 0));
+    JS_SetPropertyStr(ctx, env, "clipboard", clipboard);
+
+    JS_SetPropertyStr(ctx, env, "http", JS_NewCFunction(ctx, js_env_http, "http", 3));
+    JS_SetPropertyStr(ctx, env, "image", JS_NewCFunction(ctx, js_env_image, "image", 6));
+    JS_SetPropertyStr(ctx, env, "imageInfo", JS_NewCFunction(ctx, js_env_image_info, "imageInfo", 1));
+    JS_SetPropertyStr(ctx, env, "imageLuma", JS_NewCFunction(ctx, js_env_image_luma, "imageLuma", 1));
+    JS_SetPropertyStr(ctx, env, "imagePixels", JS_NewCFunction(ctx, js_env_image_pixels, "imagePixels", 2));
+
+    JS_SetPropertyStr(ctx, env, "timer", JS_NewCFunction(ctx, js_env_timer, "timer", 1));
+    JS_SetPropertyStr(ctx, env, "timeout", JS_NewCFunction(ctx, js_env_timer, "timeout", 1));
+    JS_SetPropertyStr(ctx, env, "cancelTimers", JS_NewCFunction(ctx, js_env_cancel_timers, "cancelTimers", 0));
+    JS_SetPropertyStr(ctx, env, "showKeyboard", JS_NewCFunction(ctx, js_env_show_keyboard, "showKeyboard", 1));
+    JS_SetPropertyStr(ctx, env, "hideKeyboard", JS_NewCFunction(ctx, js_env_hide_keyboard, "hideKeyboard", 0));
+    JS_SetPropertyStr(ctx, env, "fileExists", JS_NewCFunction(ctx, js_env_file_exists, "fileExists", 1));
+    JS_SetPropertyStr(ctx, env, "hitZone", JS_NewCFunction(ctx, js_env_hit_zone, "hitZone", 5));
+    JS_SetPropertyStr(ctx, env, "hasFocus", JS_NewCFunction(ctx, js_env_has_focus, "hasFocus", 0));
+    JS_SetPropertyStr(ctx, env, "back", JS_NewCFunction(ctx, js_env_back, "back", 0));
+    JS_SetPropertyStr(ctx, env, "navigate", JS_NewCFunction(ctx, js_env_navigate, "navigate", 2));
+    JS_SetPropertyStr(ctx, env, "close", JS_NewCFunction(ctx, js_env_close, "close", 2));
+    JS_SetPropertyStr(ctx, env, "render", JS_NewCFunction(ctx, js_env_render, "render", 2));
+    JS_SetPropertyStr(ctx, env, "renderIcon", JS_NewCFunction(ctx, js_env_render_icon, "renderIcon", 2));
+    JS_SetPropertyStr(ctx, env, "termStart", JS_NewCFunction(ctx, js_env_term_start, "termStart", 2));
+    if (host->term_execute) {
+        JS_SetPropertyStr(ctx, env, "termExecute", JS_NewCFunction(ctx, js_env_term_execute, "termExecute", 2));
+    }
+    JS_SetPropertyStr(ctx, env, "termWrite", JS_NewCFunction(ctx, js_env_term_write, "termWrite", 2));
+    JS_SetPropertyStr(ctx, env, "termPaste", JS_NewCFunction(ctx, js_env_term_paste, "termPaste", 2));
+    JS_SetPropertyStr(ctx, env, "termKey", JS_NewCFunction(ctx, js_env_term_key, "termKey", 2));
+    JS_SetPropertyStr(ctx, env, "termCtrl", JS_NewCFunction(ctx, js_env_term_ctrl, "termCtrl", 2));
+    JS_SetPropertyStr(ctx, env, "termGetLines", JS_NewCFunction(ctx, js_env_term_get_lines, "termGetLines", 1));
+    JS_SetPropertyStr(ctx, env, "termConsumeOpenUrl", JS_NewCFunction(ctx, js_env_term_consume_open_url, "termConsumeOpenUrl", 1));
+    JS_SetPropertyStr(ctx, env, "termConsumeBell", JS_NewCFunction(ctx, js_env_term_consume_bell, "termConsumeBell", 1));
+    JS_SetPropertyStr(ctx, env, "termResize", JS_NewCFunction(ctx, js_env_term_resize, "termResize", 3));
+    JS_SetPropertyStr(ctx, env, "termAlive", JS_NewCFunction(ctx, js_env_term_alive, "termAlive", 1));
+    JS_SetPropertyStr(ctx, env, "termKill", JS_NewCFunction(ctx, js_env_term_kill, "termKill", 1));
+    JS_SetPropertyStr(ctx, env, "termScroll", JS_NewCFunction(ctx, js_env_term_scroll, "termScroll", 2));
+    JS_SetPropertyStr(ctx, env, "log", JS_NewCFunction(ctx, js_print, "log", 1));
+
+    // A host without a retained compositor (iOS) leaves layers absent so
+    // widgets draw their static fallback (including the selected pager dot).
+    if (host->env_layers) {
+    JSValue layers = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, layers, "card", JS_NewCFunction(ctx, js_env_layers_true, "card", 2));
+    JS_SetPropertyStr(ctx, layers, "to", JS_NewCFunction(ctx, js_env_layers_true, "to", 2));
+    JS_SetPropertyStr(ctx, layers, "present", JS_NewCFunction(ctx, js_env_layers_present, "present", 1));
+    JS_SetPropertyStr(ctx, layers, "discard", JS_NewCFunction(ctx, js_env_layers_clear, "discard", 1));
+    JS_SetPropertyStr(ctx, layers, "clear", JS_NewCFunction(ctx, js_env_layers_clear, "clear", 0));
+    JS_SetPropertyStr(ctx, layers, "stats", JS_NewCFunction(ctx, js_env_layers_stats, "stats", 0));
+    JS_SetPropertyStr(ctx, env, "layers", layers);
+    }
+
+    /* env.jni / env.web exist only under --fakes. Left undefined otherwise, on
+     * purpose: a widget that reaches for a content provider on a host that has
+     * none should fail loudly rather than read an empty table and render an
+     * "everything is fine, you have no contacts" screen. */
+    install_fake_env_prop(ctx, env, "__tbMakeJni", "jni");
+    install_fake_env_prop(ctx, env, "__tbMakeWeb", "web");
+    if (host->install_env) host->install_env(ctx, env);
+    return env;
+}
