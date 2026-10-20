@@ -1255,6 +1255,322 @@ dlopened the same way as Fx.
   must stay unlocked or Xcode waits forever at "Unlock ... to Continue".
   - Crate licenses are not yet collected.
 
+### git (lg2) as an in-process command (2026-10-19)
+
+`git` and `lg2` run in the terminal, and in children spawned by the Claude host
+and Codex. Both names map to `lg2.framework`, an ios_system command like
+`ls`. lg2 is libgit2's command-line example, taken from Nicolas Holzschuch's
+iOS fork (the same lg2 a-Shell ships). It is not git: subcommands and flags are
+a subset, and output formats differ in places.
+
+- Build: `tools/ios/build-lg2-framework.sh iphonesimulator|iphoneos` clones
+  holzschu/libgit2 at `9287439f` (libgit2 1.9.0) into `build/libgit2-src`,
+  applies `tools/ios/patches/lg2-berrry.patch`, and runs CMake (Ninja). The
+  framework lands in `build/ios-lg2-products/Debug-<sdk>/lg2.framework`.
+  `scripts/build-ios.sh` calls the script after Codex, in about 30 s.
+  `prepare-command-resources.py` registers `lg2` and `git` only when the
+  framework exists.
+- Opt-out: build with `BERRRY_LG2=0` and delete the `lg2.framework` entry from
+  `app/ios/project.yml`. `Lg2CommandTests` then skip.
+- Why source and not the release binary: the only published asset (`ios_1.0`,
+  `lg2.xcframework.zip`, 2021, sha256 `7d205a77...`) has no arm64-simulator
+  slice. It also needs holzschu's `libssh2.framework` and `openssl.framework`.
+  This build uses SecureTransport for HTTPS. For SSH it builds libssh2 1.11.1
+  on OpenSSL 3.5.9's libcrypto, both static and linked into `lg2.framework`
+  (see "SSH remotes" below).
+- What the patch changes:
+  - It removes a stale merge block from `src/CMakeLists.txt`. Without that,
+    the fork's HEAD does not configure.
+  - `git__getenv` reads the ios_system job environment (`ios_getenv`). Without
+    it, `HOME`, `GIT_DIR` and `GIT_AUTHOR_*` would come from the app process.
+  - The entry point is `lg2_main`.
+  - New global options:
+    - `-C dir` uses a per-thread chdir, so the terminal's cwd does not move.
+    - `-c k=v` adds an in-memory config backend at app level.
+    - `--no-pager`, `--no-optional-locks`, `--literal-pathspecs` and
+      `--no-replace-objects` are accepted and ignored.
+    - Unknown global flags exit 129. They are no longer taken as the
+      command name.
+  - New in subcommands:
+    - `rev-parse --show-toplevel`, `--git-dir`, `--absolute-git-dir`,
+      `--git-common-dir`, `--is-inside-work-tree`, `--is-bare-repository`,
+      `--show-prefix` and `--abbrev-ref`.
+    - `branch --show-current`. A bare `branch` lists branches; before, a
+      flag like `--show-current` would have created a branch with that name.
+    - `remote` and `remote -v` list remotes, and `remote get-url` is new.
+    - `config --get`.
+    - `init` with no path uses `.`.
+    - `log --oneline` prints 7-digit ids.
+- Claude Code's probes (all pass through the exact-argv process API that
+  `ClaudeHost` uses):
+
+  ```
+  git status --porcelain / --short    same format as git
+  git rev-parse --show-toplevel       same (absolute path, found from subdirs)
+  git rev-parse --git-dir             absolute path with no slash; git prints ".git"
+  git rev-parse --abbrev-ref HEAD     same
+  git branch --show-current           same
+  git log --oneline -n 5 / -5         same shape (7-digit id + subject)
+  git diff / diff HEAD / --cached     unified diff; --stat/--name-only work
+  git remote -v / get-url origin      same
+  git config --get k / git config k   same; exits 1 when unset
+  git --version                       "libgit2 version 1.9.0", not "git version"
+  outside a repo                      exits 1 ("could not find repository"), git exits 128
+                                      (ls-remote <url> works outside a repo)
+  ```
+
+- Not supported (prints "Command not found" or "Unsupported argument"):
+  - `show`, `check-ignore`, `grep`, `mv`, `restore`/`switch` and `cherry-pick`
+    are missing.
+  - `log --format`/`--pretty` and `log --graph` are not accepted.
+  - `status` without `--porcelain`/`--short` prints lg2's own `#`-prefixed
+    long format.
+  - There is no credential helper and no pager.
+  - `push`/`pull` over HTTPS are untested (both are tested over SSH).
+  - A failing command exits through `ios_exit`, so libgit2's init refcount is
+    never released. That costs a little memory per failure and is otherwise
+    harmless.
+- Config files: the global config is `$HOME/Documents/.gitconfig`. That is a
+  fork default; on the app it is the user-visible Documents folder. Repo
+  config is `.git/config` as usual.
+- Tests (`app/ios/NativeTests/Lg2CommandTests.m`):
+  - A typed terminal workflow: init, add, commit with `-c` identity and then
+    with `git config` identity, status, log, diff, diff HEAD, diff --cached,
+    the `lg2` alias, and an error that leaves the terminal alive.
+  - `-C` does not move the terminal.
+  - The Claude Code probes and remotes via `berrry_process_start`, with 8
+    probes running concurrently.
+  - An HTTPS clone of `octocat/Hello-World`, which skips when offline.
+  - Run:
+
+    ```
+    xcodebuild test -project app/ios/Berrry.xcodeproj -scheme BerrryNative \
+      -destination 'id=<sim>' -derivedDataPath build/ios-lg2 ARCHS=arm64 \
+      CODE_SIGN_IDENTITY=- -only-testing:BerrryNativeTests/Lg2CommandTests
+    ```
+
+  - Results on a private iPhone 16 Pro simulator: `Lg2CommandTests` and
+    `TerminalSessionTests` ran 22 tests: 21 passed, 1 skipped (the existing
+    live Fx login test), 0 failed (`build/ios-lg2-tests.log`). Command,
+    CommandJob, Codex and Claude regression runs passed 53/53
+    (`build/ios-lg2-regression.log`).
+  - The `iphoneos` framework builds, but has not been run on hardware.
+
+#### SSH remotes (2026-10-19)
+
+`clone`, `fetch`, `pull`, `push` and `ls-remote` work over
+`ssh://user@host[:port]/path` and over scp-style `[user@]host:path`, including
+a `host` that is a `Host` alias in `~/.ssh/config` (all tested).
+`git ls-remote <url>` also works outside a repository, as in git.
+
+- Build: `build-lg2-framework.sh` also downloads OpenSSL 3.5.9 and libssh2
+  1.11.1 release tarballs and checks them against the SHA-256 sums pinned in
+  the script. It builds them static into `build/ios-lg2-deps/<sdk>`: libcrypto
+  only, no apps, modules or engines. It then configures libgit2 with
+  `USE_SSH=libssh2`. pkg-config is pointed at an empty directory so a Homebrew
+  libssh2 cannot be picked up.
+  - `lg2` exports only `lg2_main` and `ssh_keygen_main`, and is linked with
+    `-dead_strip`.
+  - mbedTLS was not an option because libssh2 cannot do Ed25519 keys on it.
+  - A first build adds about a minute per SDK for OpenSSL, plus the downloads
+    (libssh2.org can be slow). Later builds reuse the installed libraries.
+    Tarballs and build objects are deleted once used. What stays in
+    `build/ios-lg2-deps` is about 145 MB of shared source plus 13 MB per SDK.
+- Size: `lg2` grew from 1.35 MB to 4.9 MB (simulator 4,905,264 bytes, device
+  4,883,296). The `~/.ssh/config` reader, the known_hosts filter and the merge
+  fixes below added about 17 KB of that. Stripping local symbols (`strip -x`)
+  would save about 0.5 MB.
+- Keys: lg2 never prompts. `~` is the job's `$HOME` (or `$SSH_HOME`), read
+  per command through `ios_getenv`. libgit2's own cached home directory
+  belongs to the app process, so the patch does not use it here.
+  - Keys are tried in OpenSSH's order: git's `user.identityFile` first, then
+    the `IdentityFile` lines of every `~/.ssh/config` block that matches the
+    host, in file order. Files that do not exist are skipped.
+  - Only when neither names a key are the defaults tried: `~/.ssh/id_ed25519`,
+    `id_ecdsa` and `id_rsa`, in that order. That is OpenSSH's behaviour too
+    (configured identities replace the defaults; they are not tried "before"
+    them).
+  - When the server rejects a key, the next one is tried. When none is left,
+    the command fails with "Permission denied (publickey)". With no key at
+    all, it says to run `ssh-keygen -t ed25519`. When only missing
+    `IdentityFile`s are configured, it says so.
+  - Keys must not have a passphrase. `user.password` is still honored for a
+    `user.identityFile` key. There is no ssh-agent.
+  - The login user is the URL's `user@`, else the config's `User`, else
+    `$USER`, else `git`.
+- `~/.ssh/config` (`src/libgit2/transports/ssh_config.c`). The transport
+  reads it on every connection, and lg2's credential callback reads it again
+  for `IdentityFile`; the declarations are in `git2/sys/ssh_config.h`.
+  - Supported: `Host` lines with several patterns, `*` and `?` globs
+    (case-insensitive) and `!` negation; options before the first `Host`
+    apply to every host. `Keyword value`, `Keyword=value` and
+    `"quoted values"` are accepted, and `#` starts a comment.
+  - `HostName` (with `%h`), `Port`, `User`, `IdentityFile` (several, with `~`
+    and `%d %h %n %p %r %u %%`), `StrictHostKeyChecking` and
+    `UserKnownHostsFile` (several files, or `none`).
+  - The first value seen for an option wins, as in OpenSSH; `IdentityFile`
+    accumulates across matching blocks.
+  - A port or user written in the URL beats `Port` and `User`.
+  - Known hosts are recorded under the resolved `HostName` and port, as
+    OpenSSH does.
+  - Every other keyword is ignored silently.
+  - Unlike OpenSSH: a `Match` block never matches, `Include` is skipped, and
+    `HostKeyAlias`, `ProxyJump`, `ProxyCommand` and `CheckHostIP` are
+    ignored. A relative `IdentityFile` is taken relative to `~/.ssh`, not
+    the working directory, because an in-process command's working directory
+    is arbitrary.
+- Host keys. `StrictHostKeyChecking` defaults to `accept-new` (`ask` means the
+  same, since lg2 cannot prompt).
+  - Keys are checked against every `UserKnownHostsFile`, by default
+    `~/.ssh/known_hosts`. Hashed entries work.
+  - `accept-new` (and `no`): for a host no file lists, lg2 prints
+    `Warning: Permanently added 'host' (ED25519) to the list of known hosts.`
+    and `Host key fingerprint is SHA256:...` to stderr. It then appends the
+    host to the first file, as `[host]:port` when the port is not 22, and
+    creates its directory (mode 0700) if needed. The append opens the file
+    with `O_APPEND` and never rewrites it.
+  - A key that differs from a listed one is refused before authentication,
+    with "host key for 'h' does not match the one in <file>". The file is left
+    unchanged; delete the line to accept the new key.
+  - `yes`: an unlisted host is refused ("Host key verification failed") and
+    nothing is written.
+  - `no`: a changed key only prints a warning
+    ("... does not match known_hosts; connecting anyway") and the file is
+    left alone.
+  - This logic lives in the libgit2 transport (`ssh_libssh2.c`), because the
+    certificate callback is not told the port. lg2's callback only prints the
+    warning, and returns `GIT_PASSTHROUGH` for TLS certificates, which keeps
+    libgit2's own verdict.
+- known_hosts lines libssh2 cannot use are skipped instead of breaking every
+  connection. libssh2's `readfile` gives up on the first such line, so the
+  patch feeds each line to `libssh2_knownhost_readline` itself.
+  - It drops lines with key types libssh2 does not store (`sk-*`,
+    `ssh-ed448`, certificates and the like), malformed lines, and keys whose
+    base64 does not decode to a blob of the named type. Otherwise libssh2
+    compares a corrupt key as text, and the host would look changed.
+  - `@cert-authority` lines are ignored, since libssh2 has no host
+    certificates.
+  - `@revoked` keys are honored conservatively: a server presenting a revoked
+    key is refused, whatever host pattern the line has.
+  - Skipped lines stay in the file byte for byte, because new hosts are only
+    ever appended.
+  - Gap: if the server's key type is not among the types known_hosts lists
+    for that host, libgit2 asks libssh2 for the listed types only and the
+    handshake fails. For example, a host listed only with `ssh-rsa` whose
+    server has only Ed25519 (read from the code, not tested). This is
+    upstream libgit2 behaviour. When the
+    server's type is listed alongside others, it works (tested).
+- `ssh-keygen` is a separate command (`ssh_keygen_main`, in the same dylib,
+  source `examples/ssh-keygen.c`). It handles:
+  - `ssh-keygen [-q] [-t ed25519] [-f file] [-N ""] [-C comment]` writes an
+    unencrypted OpenSSH-format private key (mode 0600) and a `.pub` file, then
+    prints the SHA256 fingerprint. The default file is `$HOME/.ssh/id_ed25519`
+    and the default comment is `$USER@hostname`.
+  - It never prompts, never overwrites an existing key, and refuses `-t rsa`
+    and non-empty passphrases.
+  - `ssh-keygen -l -f key` prints the fingerprint; `-y -f key` prints the
+    public key.
+  - Keys come from OpenSSL's Ed25519. The private key file is only proven
+    readable by libssh2, which used it to log in to OpenSSH's sshd. It has not
+    been read back with the Mac's `ssh-keygen -y`.
+- `pull` is `fetch` followed by a merge of `FETCH_HEAD`.
+  - Fast-forward: the branch and working tree move to the fetched commit.
+  - Diverged without conflicts: a merge commit is made with both parents,
+    git's message (`Merge branch 'main' of <url>`, where libgit2 records the
+    URL without `user@`), and the configured identity.
+  - Conflicts: conflict markers are written, `MERGE_HEAD` is set, it prints
+    "Automatic merge failed; fix conflicts and then commit the result." and
+    exits 1. Then `git add` and `git commit -m ...` conclude the merge with
+    both parents.
+  - Before the fix, the fork's lg2 handled a diverged pull badly. It merged
+    into the index, wrote `MERGE_HEAD`, then died with "failed to get branch
+    name of merged ref ... 'FETCH_HEAD' is neither a local nor a remote
+    branch" (exit 1), leaving a half-done merge. Its merge commits were signed
+    "Me <me@example.com>", and `commit` ignored `MERGE_HEAD`, so a hand
+    resolution lost the second parent. All three are fixed in the patch.
+  - `pull` takes no `--rebase` or `--ff-only`, and reads no `pull.*` config.
+  - A bare `pull` with no remote named `origin` now fails cleanly instead of
+    passing a NULL URL.
+- `fetch` fixes: an uninitialized `git_buf` in lg2's update callback crashed
+  the process (`realloc` of a garbage pointer) whenever a fetch updated a
+  ref. That bug was in the fork and was not specific to SSH. A bare
+  `git fetch` now means `origin`.
+- GitHub: `git ls-remote git@github.com:octocat/Hello-World.git` with a fresh
+  throwaway key records github.com's Ed25519 host key (accept-new), then fails
+  with "Permission denied (publickey): the server accepted none of the keys
+  tried" and exit 1. It does not crash or prompt.
+- Not covered: `ssh-agent`, passphrase-protected keys, `GIT_SSH_COMMAND`,
+  `ProxyJump`/`ProxyCommand`, `Match`/`Include` in `~/.ssh/config`, host
+  certificates, and SSH on hardware.
+- Tests (in `Lg2CommandTests`):
+  - `testSSHCloneFetchPushWithGeneratedKey`: keygen (file modes, `-l`, `-y`,
+    refusing to overwrite), clone with accept-new, a known_hosts entry in
+    `[127.0.0.1]:port` form, push of a new branch and of `main` (checked in
+    the bare repo on disk), a second clone, `fetch` plus `rev-parse
+    origin/...`, and `ls-remote`.
+  - `testSSHOpenSSHKeysAndFallback`: OpenSSH-generated Ed25519 and RSA keys,
+    falling back from a rejected `id_ed25519` to `id_rsa`, and the no-key and
+    all-rejected errors.
+  - `testSSHChangedHostKeyIsRefused`.
+  - `testSSHConfigHostAliasScpStyle`:
+    - an scp-style `testalias:/path/remote.git` clone and fetch whose alias
+      supplies HostName, Port, User and a non-default key;
+    - `IdentityFile` gathered across blocks, with a missing one skipped;
+    - `vg@quoted-alias:path`, a `?` glob, and a `!` negation;
+    - `ssh://alias/path` without a port;
+    - a URL port and a URL user beating the config;
+    - unknown keywords plus `Match` and `Include` lines ignored;
+    - the "configured IdentityFile does not exist" error.
+  - `testSSHConfigStrictHostKeyChecking`: `yes` refusing an unknown host; `no`
+    recording one; `no` warning past a changed key while `yes` refuses it; a
+    custom `UserKnownHostsFile` with two files, both read, only the first
+    written.
+  - `testSSHKnownHostsWithUnsupportedLines`: a known_hosts file holding a
+    comment, a blank line, `@cert-authority`, `@revoked`, `sk-ssh-ed25519`,
+    `ssh-ed448`, malformed lines, a bad-base64 and a wrong-type key for the
+    test host itself, and no final newline. Connecting still works, and the
+    append keeps the original bytes as an exact prefix. The test also covers
+    the same host under RSA and Ed25519, and `@revoked * <server key>`
+    refusing the server.
+  - `testSSHPull`: a fast-forward, a diverged merge, and a conflict resolved
+    by hand, each followed by a push.
+  - `testSSHGitHubRejectsUnknownKey`: the GitHub case above. It skips when
+    offline.
+  - The tests need a throwaway sshd on the Mac. The simulator shares the
+    Mac's loopback and file system. Run it as yourself on a high port, with a
+    scratch config: `HostKey <scratch>/host_ed25519`,
+    `AuthorizedKeysFile <scratch>/authorized_keys`, `StrictModes no`,
+    `UsePAM no`, `PasswordAuthentication no`, `ListenAddress 127.0.0.1`.
+    Start it with `/usr/sbin/sshd -D -e -f <scratch>/sshd_config`. No system
+    sshd config is touched.
+  - Point the tests at it with `TEST_RUNNER_`-prefixed variables (xcodebuild
+    passes them to the test process without the prefix). They skip when these
+    are unset:
+
+    ```
+    TEST_RUNNER_BERRRY_SSH_TEST_URL=ssh://$USER@127.0.0.1:22722/<scratch>/remote.git
+    TEST_RUNNER_BERRRY_SSH_TEST_REPO=<scratch>/remote.git        # bare, branch main
+    TEST_RUNNER_BERRRY_SSH_TEST_AUTHORIZED_KEYS=<scratch>/authorized_keys
+    TEST_RUNNER_BERRRY_SSH_TEST_ED25519_KEY=<scratch>/client_ed25519   # authorized
+    TEST_RUNNER_BERRRY_SSH_TEST_RSA_KEY=<scratch>/client_rsa           # authorized
+    ```
+
+    The revoked-key case reads the server's public key from
+    `host_ed25519.pub` next to `authorized_keys`. The keygen test appends its
+    new public key to `authorized_keys` and restores the file in teardown.
+    `testSSHPull` pushes uniquely named files, so the bare repository can be
+    reused across runs.
+  - Results on a private iPhone 16 Pro simulator:
+    - All 12 `Lg2CommandTests` passed, including GitHub and the HTTPS clone.
+    - The wider run also covered `TerminalSessionTests`, `CommandTests`,
+      `CommandJobTests`, `CodexCommandTests` and `ClaudeCommandTests`: 83
+      tests, 81 passed, 1 skipped (the live Fx login test), 1 failed.
+    - The failure was
+      `CommandJobTests/testIsolatedJSRetainsChildCommandContract` ("Command
+      deadline exceeded"). It ran straight after a 67-second stress test and
+      passed when re-run alone. It does not touch git.
+    - The device (`iphoneos`) framework also builds.
+
 ### Links, sharing and other apps (2026-10-18)
 
 - `berrry://app.foo@full` opens that app from Shortcuts, Safari, Messages or

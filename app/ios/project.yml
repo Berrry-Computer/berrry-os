@@ -143,6 +143,11 @@ targets:
       - framework: ../../build/ios-codex-products/Debug-$(PLATFORM_NAME)/CodexEmbedded.framework
         embed: true
         link: false
+      # Optional lg2 / `git` (tools/ios/build-lg2-framework.sh). Delete this
+      # entry and build with BERRRY_LG2=0 to ship without it.
+      - framework: ../../build/ios-lg2-products/Debug-$(PLATFORM_NAME)/lg2.framework
+        embed: true
+        link: false
       - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/ios_system.framework
         embed: true
       - framework: ../../build/ios-system-products/Debug-$(PLATFORM_NAME)/files.framework

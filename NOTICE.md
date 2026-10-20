@@ -68,6 +68,9 @@ Notes:
 | Codex CLI 0.163.0 (Android aarch64-musl artifact) | `scripts/install-codex.sh` | Apache-2.0 | https://github.com/openai/codex |
 | Codex CLI (ARMv7 cross build) | `tools/kindle/build-codex-armv7.sh` | Apache-2.0 | https://github.com/openai/codex |
 | Codex CLI 0.163.0 (codex-rs source, iOS embedded framework, experimental) | `tools/ios/fetch-codex.sh`, `tools/ios/build-codex-framework.sh`, `tools/ios/patches/codex-ios-embedded.patch` | Apache-2.0 (Codex) plus its crates.io dependencies (mostly MIT/Apache-2.0) | https://github.com/openai/codex |
+| libgit2 1.9.0 + lg2 (holzschu/libgit2 iOS fork, source; iOS `git`/`lg2` command framework) | `tools/ios/build-lg2-framework.sh`, `tools/ios/patches/lg2-berrry.patch` | GPL-2.0 with linking exception (libgit2); CC0 (lg2 `examples/`); bundled sha1dc (MIT), llhttp (MIT), PCRE (BSD-3-Clause), xdiff (LGPL-2.1+); all in libgit2's `COPYING` | https://github.com/holzschu/libgit2 |
+| OpenSSL 3.5.9 (libcrypto only, static, linked into the iOS `lg2.framework` for libssh2) | `tools/ios/build-lg2-framework.sh` (release tarball, SHA-256 pinned) | Apache-2.0 | https://github.com/openssl/openssl |
+| libssh2 1.11.1 (static, linked into the iOS `lg2.framework` for `ssh://` remotes) | `tools/ios/build-lg2-framework.sh` (release tarball, SHA-256 pinned) | BSD-3-Clause | https://libssh2.org/ |
 | Fx v0.4.5 (ARMv7 cross build) | `tools/kindle/build-fx-armv7.sh` | Apache-2.0 | https://github.com/vercel-labs/fx |
 | Fx v0.4.5 (Android aarch64-musl cross build, Zig std proxy patch) | `tools/kindle/build-fx-armv7.sh build-android`, `scripts/install-fx.sh` | Apache-2.0 (Fx), MIT (Zig std) | https://github.com/vercel-labs/fx |
 | Claude Code 2.1.302 (linux-arm64 release, re-hosted on-device) | `scripts/unpack-claude.js`, `tools/kindle/install-claude-code-usbnet.sh` | Anthropic commercial terms — **not** open source, not redistributable | https://claude.com/claude-code |
@@ -173,6 +176,42 @@ lockfile) for TLS roots on iOS. `tools/ios/build-codex-framework.sh` packages th
 workspace's locked crates.io dependencies at build time; their licenses are
 those recorded in upstream `codex-rs/deny.toml`/`Cargo.lock` and are not yet
 collected into the app bundle (needed before any distribution).
+The optional iOS `git`/`lg2` command builds Nicolas Holzschuch's libgit2 fork
+(the lg2 a-Shell ships) at commit `9287439f4cfea698f17f1b2dee7f86639b33e0d0`
+(libgit2 1.9.0) into the ignored `build/libgit2-src` and applies
+`tools/ios/patches/lg2-berrry.patch`: removal of a stale merge block in
+`src/CMakeLists.txt`, `git__getenv` reading the ios_system job environment,
+an `lg2_main` entry point, `-C`/`-c`/no-op global flags, known_hosts
+handling in the libssh2 transport (accept-new, line-by-line loading that
+skips entries libssh2 cannot parse, `@revoked`), a `~/.ssh/config` reader
+(new `src/libgit2/transports/ssh_config.c` and `include/git2/sys/ssh_config.h`,
+GPL-2.0 with the linking exception like the rest of libgit2), prompt-free SSH
+key lookup, an Ed25519 `ssh-keygen` (`examples/ssh-keygen.c`, CC0 like the
+other examples), a fix for an uninitialized buffer in `fetch`, `pull`/`merge`/
+`commit` fixes for merge commits (FETCH_HEAD message, configured identity,
+`MERGE_HEAD` parents), `ls-remote` outside a repository, and small lg2
+subcommand additions (`rev-parse --show-toplevel` and friends,
+`branch --show-current`, `remote -v`/`get-url`, `config --get`, `init` without
+a path, 7-digit `log --oneline`). `tools/ios/build-lg2-framework.sh` links it as
+`lg2.framework` (a dynamic framework, statically containing libgit2) and copies
+libgit2's `COPYING` (GPL-2.0 with the linking exception, plus the bundled
+sha1dc, llhttp, PCRE and LGPL-2.1+ xdiff notices) into it as `LICENSE.txt`.
+Modified libgit2 files are GPL-2.0: the pinned source plus the patch in this
+repo is their corresponding source, and must stay available wherever the
+framework is distributed. HTTPS uses Apple's SecureTransport. SSH uses
+libssh2 1.11.1 (BSD-3-Clause, sha256
+`d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7`) on
+OpenSSL 3.5.9's libcrypto (Apache-2.0, sha256
+`603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a`), both
+built static from their release tarballs into the ignored
+`build/ios-lg2-deps/` and linked into `lg2.framework`; their license files are
+copied into it as `LICENSE-libssh2.txt` and `LICENSE-OpenSSL.txt`. The only
+published binary
+(`holzschu/libgit2` release `ios_1.0`, `lg2.xcframework.zip`, sha256
+`7d205a771be8d120a80d2f7281135dfffd21a3713c86eb4f1957638f6b4b365e`, the one
+a-Shell pins) is not used: it has only an x86_64 simulator slice and links
+holzschu's `libssh2.framework` (libssh2 1.11.0, BSD-3-Clause) and
+`openssl.framework` (OpenSSL 1.1.1w, OpenSSL/SSLeay license).
 The shell framework also builds the pinned dependency's
 `shell_cmds/printf/printf.c` (BSD-3-Clause; copyright Garrett D'Amore, Nexenta
 Systems, and the Regents of the University of California). The local
