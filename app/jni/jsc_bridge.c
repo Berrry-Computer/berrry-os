@@ -462,7 +462,7 @@ static JSObjectRef widget_func_object(JSCBridge* bridge, WidgetData* wd, const c
  * The runtime renders more than once per event, so without this a pulse that
  * survives the render pass re-dispatches a child on every render. A full table
  * degrades to always-dispatch (today's behaviour) rather than dropping input.
- * Mirrors child_should_consume() in tools/kindle/berrry-js-runner.c. */
+ * Mirrors child_should_consume() in engine/input.c. */
 static unsigned g_input_seq = 0;
 /* OWNER_ID_LEN, not 128: a truncated owner makes two distinct instances
  * share one consume slot, so the second silently drops its event. */
@@ -471,7 +471,7 @@ static int g_consumed_count = 0;
 
 /* Set when an addressed child declined the event (handled === false), cleared
  * by the first ancestor that claims it. Mirrors Runner.pending_bubble in
- * tools/kindle/berrry-js-runner.c; the chain is the C call stack, since
+ * engine/engine.h (QuickJS engine); the chain is the C call stack, since
  * ancestors are live in enclosing js_env_render frames while a leaf
  * dispatches. */
 static int g_pending_bubble = 0;
@@ -482,7 +482,7 @@ static int g_last_handled = -1;
  * dispatched during its render? g_last_handled only reports the most recent
  * call, so a later child returning handled=0 would erase an earlier claim.
  * Back/Escape needs the accumulated answer. Mirrors g_frame_claimed in
- * tools/kindle/berrry-js-runner.c. */
+ * engine/widgets.c. */
 static int g_frame_claimed = 0;
 
 /* KEYBOARD FOCUS (step 6), owned by the runtime. A key has no zone to address
@@ -494,7 +494,7 @@ static int g_frame_claimed = 0;
  * Lifetime is a FRAME, not a lifetime: g_focus_seen is cleared before each
  * render pass and set when the focused owner renders, so focus held by a widget
  * that stopped rendering evaporates on its own. Nothing has to remember to blur
- * it. Mirrors Runner.focus_owner in tools/kindle/berrry-js-runner.c. */
+ * it. Mirrors Runner.focus_owner in engine/engine.h. */
 static char g_focus_owner[OWNER_ID_LEN] = "";
 static int g_focus_seen = 0;
 /* Did the USER put focus here (a tap), or did a host seed it? Only user focus
@@ -4997,7 +4997,7 @@ static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level) {
          * questions: .repaint drives rendering, .handled will stop bubbling
          * once dispatch walks a chain. They cannot collapse into one value
          * because a repaint costs a real e-ink refresh -- see the matching
-         * comment in tools/kindle/berrry-js-runner.c call_on_input(). */
+         * comment in engine/modules.c call_on_input(). */
         if (JSValueIsObject(bridge->ctx, ret)) {
             JSObjectRef robj = JSValueToObject(bridge->ctx, ret, NULL);
             JSValueRef rp = robj ? get_prop(bridge->ctx, robj, "repaint") : NULL;

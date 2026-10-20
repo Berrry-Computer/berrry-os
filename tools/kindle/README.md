@@ -110,7 +110,9 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
   evdev events and draws touch marks on `/dev/fb0`.
 - `berrry-input-run.sh`: scriptlet/runme wrapper that copies the input binary
   from `/mnt/us` to `/tmp` before execution.
-- `berrry-js-runner.c`: first Kindle-native Berrry JS runtime shim. It embeds
+- `build-berrry-js-runner.sh` builds the Kindle-native Berrry JS runtime from
+  `../../engine/*.c` (the shared QuickJS engine) plus `../../engine/hosts/kindle.c`
+  (the Kindle host); it used to be the single file `berrry-js-runner.c`. It embeds
   QuickJS, evaluates `_stdlib.js`, loads a CommonJS Berrry widget/app, and
   draws through a minimal grayscale framebuffer ctx implementation. It has a
   small CommonJS resolver/cache for relative files, module-root/lib files, and

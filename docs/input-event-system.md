@@ -11,7 +11,7 @@ full-tree `render()` on every frame.
 
 ## Today
 
-Three pieces, in both runtimes (`tools/kindle/berrry-js-runner.c`,
+Three pieces, in both runtimes (the QuickJS engine in `engine/`,
 `app/jni/jsc_bridge.c`).
 
 **Hit zones.** A widget calls `env.hitZone(x, y, w, h, id)` while drawing.
@@ -1275,7 +1275,7 @@ eventedit were "uncovered on the host, read on the device instead". That was
 the whole problem: the code those widgets shipped with was written blind, and
 one device pass over Back is not the same as running them.
 
-`tools/kindle/berrry-js-runner.c` now takes `--fakes fx.json` -- the same
+The Kindle/host runner (`engine/`) now takes `--fakes fx.json` -- the same
 fixture format and the same prelude as the Android offscreen testbed
 (`app/testbed/fake_jni_prelude.h`, shared by both so the two engines cannot
 drift), plus a headless `env.web` with a real tab model, because the tab

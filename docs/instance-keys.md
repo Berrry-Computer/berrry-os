@@ -99,6 +99,6 @@ Independent of keying, worth doing:
 
 ## Both hosts
 
-The Kindle runner (`tools/kindle/berrry-js-runner.c`) shares no C with
+The QuickJS engine (`engine/`, Kindle + iOS hosts) shares no C with
 `jsc_bridge.c`. The key rule, `keyParams`, and `onParams` must land in both,
 or be gated behind a capability (`docs/porting.md`).

@@ -235,9 +235,11 @@ JavaScript you can edit while it runs.
 Nothing re-renders unless something marks the screen dirty — required on a
 panel with a ~200ms refresh, and the reason a static widget costs nothing.
 
-The two hosts share no C code. What actually transfers between devices is the
-widget contract, which is why the Kindle port inherited the whole app catalog
-by reimplementing ~11k lines of host rather than porting the Android one.
+Android shares no C code with the other hosts. What actually transfers between
+devices is the widget contract, which is why the Kindle port inherited the whole
+app catalog by reimplementing ~11k lines of host rather than porting the Android
+one; that QuickJS engine now lives in `engine/` and is shared by the Kindle and
+iOS hosts ([`docs/architecture.md`](docs/architecture.md)).
 Widgets ask `env.capabilities` what exists and degrade when something is
 missing. [`docs/porting.md`](docs/porting.md) is the architecture and
 capability reference; [`docs/native-vs-js-split.md`](docs/native-vs-js-split.md)

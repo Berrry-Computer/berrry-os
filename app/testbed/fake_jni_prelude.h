@@ -2,7 +2,7 @@
 #define FAKE_JNI_PRELUDE_H
 
 /* Shared by BOTH runtimes: the Android offscreen testbed (app/testbed, JSC) and
- * the Kindle/host runner (tools/kindle/berrry-js-runner.c, QuickJS). It lives
+ * the QuickJS engine (engine/runtime.c; Kindle, host smoke and iOS). It lives
  * in a header rather than in either .c because the two runtimes have to fake
  * env.jni identically -- the moment they drift, a gate that passes under one
  * engine stops saying anything about the same widget under the other, which is

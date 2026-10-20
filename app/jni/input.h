@@ -81,7 +81,7 @@ typedef struct {
 } InputState;
 
 /* Deepest env.render() nesting a zone's owner path records. Matches
- * MAX_WIDGET_DEPTH in tools/kindle/berrry-js-runner.c -- the two runtimes must
+ * MAX_WIDGET_DEPTH in engine/engine.h -- the two runtimes must
  * agree or hosts behave differently per platform. */
 #define MAX_WIDGET_DEPTH 8
 typedef struct {

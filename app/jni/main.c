@@ -871,7 +871,7 @@ static void vibe_render(struct android_app* app) {
 
 /* Back / Escape, as the input layer sees it: the hardware/gesture Back key, the
  * keyboard Escape, or a tap on the header back zone. Must agree with
- * is_back_event() in tools/kindle/berrry-js-runner.c -- the two runtimes have to
+ * is_back_event() in engine/widgets.c -- the two runtimes have to
  * pop on the same events or Back behaves differently per platform. */
 static int input_is_back_event(const InputState* in) {
     if (!in) return 0;

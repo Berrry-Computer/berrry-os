@@ -29,8 +29,8 @@ cost function.
 
 ## The panel constraint
 
-The Kindle PW5 panel is driven through the EPDC. `berrry-js-runner.c`
-talks to it two ways: shelling out to `eips` (default, ~10ms of
+The Kindle PW5 panel is driven through the EPDC. The Kindle host
+(`engine/hosts/kindle.c`) talks to it two ways: shelling out to `eips` (default, ~10ms of
 fork+exec per frame) or the raw `_IOW('F', 0x2E, ...)` MTK ioctl
 (opt-in behind `--refresh ioctl`, because a wrong field is a live call
 into the display controller — it took a device off the network once).

@@ -30,14 +30,15 @@ Consequences when writing or changing a widget:
 - **Feature-detect via `env.capabilities`.** The Kindle runner sets it; Android does not, so `env.capabilities` being absent means "assume the Android reference runtime". Check the capability, don't sniff the platform.
 - A widget that only uses `ctx`, `env.state`, `env.hitZone`, and timers is portable for free. Reach for Android-only APIs deliberately, and degrade rather than crash when they're missing.
 
-The Kindle port has its own toolchain under `tools/kindle/` (host-side smoke renders, USBNet installers, the QuickJS runner in `berrry-js-runner.c`). Full status, capability matrix, and milestone log: `docs/kindle-berrry-os.md`. Design gaps still open: `docs/kindle-design-needed.md`.
+The Kindle port has its own toolchain under `tools/kindle/` (host-side smoke renders, USBNet installers, `build-berrry-js-runner.sh`, which builds the QuickJS runner from `engine/`). Full status, capability matrix, and milestone log: `docs/kindle-berrry-os.md`. Design gaps still open: `docs/kindle-design-needed.md`.
 
-**The two hosts share no C.** `app/jni/*.c` (~13k lines, JavaScriptCore) and `tools/kindle/berrry-js-runner.c` (11.2k lines, QuickJS) have zero shared code beyond the `stb_*.h` headers; the `renderer_core` split that was planned never happened. The portable layer is the JS widget contract, not the C. Practical consequence: **adding a `ctx` or `env` method to `jsc_bridge.c` does not add it to Kindle, and nothing warns you.** If you extend the API, either implement it in both hosts or gate it behind a capability. Architecture, the host contract, the capability vocabulary, and the porting ladder: `docs/porting.md`.
+**Android shares no C with Kindle/iOS.** `app/jni/*.c` (~13k lines, JavaScriptCore) is one stack; `engine/*.c` (~9k lines, QuickJS) is the shared engine core that Kindle (`engine/hosts/kindle.c`) and iOS (`app/ios/Runtime.m`) each host through the `BerrryHost` table in `engine/berrry_host.h`. Between Android and `engine/` there is zero shared code beyond the `stb_*.h` headers. The portable layer is the JS widget contract. Practical consequence: **adding a `ctx` or `env` method to `jsc_bridge.c` does not add it to Kindle/iOS (and adding it to `engine/` does not add it to Android), and nothing warns you.** If you extend the API, either implement it in both or gate it behind a capability. Never add `#ifdef <host>` to `engine/*.c`: add a `BerrryHost` hook with a NULL default instead. Layers, the native-vs-JS rule, the host contract and the file map: `docs/architecture.md`. Capability vocabulary and the porting ladder: `docs/porting.md`.
 
 ## iOS port
 
-`app/ios/` embeds the Kindle engine with `BERRRY_EMBEDDED` and `BERRRY_IOS`;
-it does not implement another widget contract. Build with
+`app/ios/` is a host of the shared engine (`engine/`, listed in
+`app/ios/project.yml` at -O2): `Runtime.m` fills the `BerrryHost` table; it
+does not implement another widget contract. Build with
 `scripts/build-ios.sh iphonesimulator CODE_SIGN_IDENTITY=-`. UIKit supplies
 display/input and NSURLSession supplies HTTP. The generated Xcode project comes
 from `app/ios/project.yml`. iOS has no PTY/Android providers; gate apps using
