@@ -1,0 +1,301 @@
+// _runtime.js -- the JS input kernel (architecture layer 3, step 2).
+//
+// One file, loaded by BOTH native engines right after _stdlib.js:
+//   Android   app/jni/jsc_bridge.c   (JavaScriptCore)
+//   QuickJS   engine/*.c             (Kindle host, iOS host, Mac host runner)
+//
+// The rule (docs/architecture.md): native = mechanism, JS = policy. C still
+// captures raw events, keeps the hit-zone table and the nav stack, calls widget
+// functions and runs the frame loop. Everything that DECIDES lives here:
+//
+//   (a) gestures     what a raw finger stream means: press / drag / dragend /
+//                    swipe / tap / hold / cancel, and gestureId
+//   (b) focus        who a key is for, what a tap does to focus, when focus
+//                    expires, what Escape does to it
+//   (c) dispatch     who sees an event (addressed child, nav top, bubbling),
+//                    what an onInput return value means, and whether an
+//                    unclaimed Back pops the nav stack
+//
+// Widgets never call this. It is not part of the widget contract; widgets see
+// exactly the env.input / onInput(events, env) / claimed() surface they always
+// did. Hosts call it through a handful of entry points, a few calls per input
+// event and one pair per frame -- never per pixel, never per draw call.
+//
+// State lives here, in the JS context. A full JS reload (an edit to
+// _stdlib.js or this file) therefore drops keyboard focus and any finger in
+// flight; a reload of one widget does not touch it.
+//
+// Keep it ES5: JavaScriptCore on Android and QuickJS both run it, and it is
+// evaluated before any widget, so it may use nothing from _stdlib.js.
+var __runtime = (function () {
+  'use strict';
+
+  // ---------------------------------------------------------------- config
+  // Per-host calibration. The RULES below are shared; the NUMBERS are the
+  // host's (pixels and milliseconds of its own panel). Hosts call configure()
+  // once at startup; any key left out keeps the default below.
+  var cfg = {
+    dragStart: 24,   // px a finger must travel before it is a drag
+    dragStep: 24,    // px between reported drag moves (0 = report every move)
+    tapSlop: 25,     // px an up may be from the down and still be a tap
+    keySlop: 80,     // tapSlop for the on-screen keyboard's "kbd:" keys
+    swipeMin: 70,    // px a fast stroke must cover to be a swipe
+    flingMs: 300,    // a stroke shorter than this (down->up) may be a swipe
+    holdMs: 650,     // a press held this long is a hold
+    holdSlop: 20,    // px a hold may wander
+    holdOnMove: true,// report a hold while the finger is still down
+    broadcast: false // --broadcast-input: every child sees every event
+  };
+
+  function configure(o) {
+    if (!o) return cfg;
+    for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) cfg[k] = o[k];
+    return cfg;
+  }
+
+  // ------------------------------------------------------------ dispatch
+  // One "dispatch" is one user-visible input event (or one batch of them,
+  // drained together). Everything below is reset at begin().
+  var target = null;      // owner the event is addressed to; '' = nav top only,
+                          // null = unaddressed (every child may see it)
+  var skipTop = false;    // the nav top must not see it first (focused child)
+  var sawBack = false;    // a Back/Escape is in this dispatch
+  var claimed = false;    // some onInput claimed the dispatch
+  var pendingBubble = false; // an addressed child declined (handled:false)
+  var topBubbled = false; // the nav top already got its bubbled turn
+  var consumed = {};      // owner -> true: exactly-once delivery per dispatch
+  var lastHandled = -1;   // last onInput's `handled`: -1 unsaid, 0, 1
+  var overlayOn = false;  // the host is rendering its own input device (the
+                          // on-screen keyboard): it sees its own key taps
+
+  // ---------------------------------------------------------------- focus
+  // One owner string, the same identity hit zones are tagged with.
+  var focus = '';         // '' = nothing focused (keys go to the nav top)
+  var focusFromTap = false; // the USER put it there (vs a {focus:true} seed)
+  var focusSeen = false;  // the owner rendered this frame
+
+  function isKeyboardHit(hit) {
+    return typeof hit === 'string' && hit.lastIndexOf('kbd:', 0) === 0;
+  }
+
+  // A key carries no position: no hit id at all (a hardware key) or a "kbd:x"
+  // id belonging to the on-screen keyboard, which is the mechanism and not the
+  // reader. `touch` is what tells a hardware key from a finger that landed on
+  // bare space -- both arrive with no hit id, and only the second blurs.
+  function isKeyOnly(hit, touch) {
+    if (isKeyboardHit(hit)) return true;
+    if (hit) return false;
+    return !touch;
+  }
+
+  // Escape, the Android/hardware Back key, the soft keyboard's Escape/Back,
+  // and a tap on the header's back zone are one gesture to the nav stack.
+  function isBack(hit, key) {
+    if (key === 'Escape' || key === 'Back') return true;
+    return hit === 'back_btn' || hit === '_nav_back' ||
+           hit === 'kbd:escape' || hit === 'kbd:back';
+  }
+
+  function begin() {
+    target = null;
+    skipTop = false;
+    sawBack = false;
+    claimed = false;
+    pendingBubble = false;
+    topBubbled = false;
+    consumed = {};
+    lastHandled = -1;
+  }
+
+  // Account for one event of the current dispatch. Later events override
+  // earlier ones: the pulse widgets read during render is the LAST event.
+  //   kind   'tap' 'hold' 'press' 'cancel' 'drag' 'dragend' 'swipe' 'key'
+  //   hit    zone id under the finger ('' or null for none)
+  //   key    key name for a key event (null otherwise)
+  //   touch  a finger is involved (touch.active)
+  //   owner  owner of the zone under the finger, '' = the nav top or bare
+  //          space, null = not resolvable (an injected id with no zone)
+  function event(kind, hit, key, touch, owner) {
+    if (isBack(hit, key)) sawBack = true;
+    // A cancel and a press are addressed to the zone the finger is on, even a
+    // keyboard key: they are press feedback, not a character. A drag, its end
+    // and a swipe are finger motion whatever the host reports for touch (the
+    // finger is already up on a dragend), so they never follow focus.
+    var motion = kind === 'drag' || kind === 'dragend' || kind === 'swipe';
+    var positional = motion || kind === 'cancel' || kind === 'press' || !isKeyOnly(hit, touch);
+    if (positional) {
+      if (owner !== null && owner !== undefined) target = String(owner);
+      skipTop = false;
+      // A tap moves focus to whoever owns the zone under it -- including
+      // nobody, which blurs. A cancel is not a new choice; nor are presses,
+      // drags and swipes.
+      if (kind === 'tap' || kind === 'hold') {
+        focus = owner ? String(owner) : '';
+        focusFromTap = focus !== '';
+      }
+      return;
+    }
+    // A key follows focus. With nothing focused it goes to the nav top and,
+    // unaddressed, to every child -- exactly as before focus existed.
+    if (focus) {
+      target = focus;
+      skipTop = true;
+    } else {
+      target = null;
+      skipTop = false;
+    }
+  }
+
+  // Should child `owner` be handed the event now, before it draws? Called for
+  // every env.render(child). Also where focus is seeded and kept alive.
+  //   wantFocus    the parent passed {focus:true}
+  //   canDispatch  the child exports onInput and the input pulse is live
+  // Returns bit 0 = dispatch now, bit 1 = the event is addressed to it.
+  function enter(owner, wantFocus, canDispatch) {
+    if (wantFocus && !focus) {
+      focus = owner;
+      focusFromTap = false;
+    }
+    if (focus && focus === owner) focusSeen = true;
+    var addressed = overlayOn || cfg.broadcast || target === null || target === owner;
+    var go = false;
+    if (canDispatch && addressed && !consumed[owner]) {
+      consumed[owner] = true;
+      go = true;
+    }
+    return (go ? 1 : 0) | (addressed ? 2 : 0);
+  }
+
+  // After child `owner` (and everything below it) rendered: should it be
+  // offered the event as an ANCESTOR of a declining child? Only children the
+  // addressed gate skipped qualify; the addressed one already had its turn.
+  function leave(owner, canDispatch) {
+    if (!pendingBubble || !canDispatch) return false;
+    var addressed = overlayOn || cfg.broadcast || target === null || target === owner;
+    if (addressed || consumed[owner]) return false;
+    consumed[owner] = true;
+    return true;
+  }
+
+  // The onInput return-value contract, in one place for every engine:
+  //   true / false        repaint or not; says NOTHING about handling
+  //   {repaint, handled}  both answers; `changed` is an alias of `repaint`
+  //   claimed()           = {handled:true, repaint:true}
+  // role: 0 nav top, 1 addressed child, 2 bubbled ancestor, 3 nav top bubble.
+  // Returns (repaint ? 1 : 0) | ((handled + 1) << 1).
+  function result(ret, role) {
+    var repaint = false;
+    var handled = -1;
+    if (ret !== null && typeof ret === 'object') {
+      var rp = ret.repaint;
+      if (rp === undefined) rp = ret.changed;
+      repaint = !!rp;
+      if (ret.handled !== undefined) handled = ret.handled ? 1 : 0;
+    } else {
+      repaint = !!ret;
+    }
+    lastHandled = handled;
+    if (handled > 0) claimed = true;
+    // Only an explicit `handled: false` starts a bubble; a bare boolean never
+    // does. The first ancestor that claims ends it.
+    if (role === 1) {
+      if (handled === 0) pendingBubble = true;
+      else if (handled > 0) pendingBubble = false;
+    } else if (handled > 0) {
+      pendingBubble = false;
+    }
+    return (repaint ? 1 : 0) | ((handled + 1) << 1);
+  }
+
+  // A child that the nav top stepped aside for (a focused child holding a
+  // key) declined it: the nav top gets it now. True at most once a dispatch.
+  function topBubble() {
+    if (!skipTop || !pendingBubble || topBubbled) return false;
+    topBubbled = true;
+    pendingBubble = false;
+    return true;
+  }
+
+  // Does this event need a render pass even if the nav top asked for none?
+  // Children are dispatched from inside the render pass, so an event
+  // addressed to a child that the nav top did not repaint for would otherwise
+  // never reach it.
+  function needFrame() {
+    return skipTop || (target !== null && target !== '');
+  }
+
+  // Back/Escape by default. Unclaimed, it belongs to the nav stack; with focus
+  // the USER set, it leaves the field first. A {focus:true} seed absorbs
+  // nothing, so Escape still closes a modal the user never focused by hand.
+  // Returns 0 nothing to do, 1 pop the nav stack, 2 focus blurred instead.
+  // Decides at most once a dispatch.
+  function back() {
+    if (!sawBack || claimed) return 0;
+    sawBack = false;
+    if (focus && focusFromTap) {
+      focus = '';
+      focusFromTap = false;
+      return 2;
+    }
+    return 1;
+  }
+
+  // Focus lives for a frame at a time: a holder that stopped rendering (a row
+  // scrolled off, a tab switched, an instance a reload dropped) loses it.
+  function frameBegin() { focusSeen = false; }
+  function frameEnd() {
+    if (focus && !focusSeen) {
+      focus = '';
+      focusFromTap = false;
+      return true;
+    }
+    return false;
+  }
+
+  // A screen change blurs. Liveness would catch it a frame later, but that is
+  // long enough for a key to be addressed to a widget no longer on screen.
+  function navigated() {
+    focus = '';
+    focusFromTap = false;
+  }
+
+  // env.hasFocus(): is the keyboard pointing at ME? With nothing focused the
+  // nav top is the implicit answer, so a full-screen widget that never heard
+  // of focus keeps behaving as it always did.
+  function hasFocus(me, isChild) {
+    if (!focus) return !isChild;
+    return focus === me;
+  }
+
+  // The on-screen keyboard is the input DEVICE, not a reader of input: it needs
+  // its own "kbd:x" tap (to latch shift, switch layer, draw feedback) while the
+  // character goes to the focused widget. The host brackets its render with
+  // overlay(true)/overlay(false) and addressing is lifted for it.
+  function overlay(on) { overlayOn = !!on; }
+
+  // --------------------------------------------------------------- gestures
+  // (a) is added in a later commit.
+
+  return {
+    configure: configure,
+    begin: begin,
+    event: event,
+    target: function () { return target; },
+    skipTop: function () { return skipTop; },
+    needFrame: needFrame,
+    enter: enter,
+    leave: leave,
+    result: result,
+    lastHandled: function () { return lastHandled; },
+    topBubble: topBubble,
+    back: back,
+    frameBegin: frameBegin,
+    frameEnd: frameEnd,
+    navigated: navigated,
+    overlay: overlay,
+    hasFocus: hasFocus,
+    focusOwner: function () { return focus; },
+    focusSource: function () { return focus ? (focusFromTap ? 'tap' : 'seed') : ''; },
+    isBack: isBack
+  };
+})();

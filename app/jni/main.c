@@ -237,6 +237,18 @@ static void render_all_widgets(VibeApp* vibe) {
     NavEntry nav_entry;
     if (jsc_nav_top_entry(vibe->jsc, &nav_entry)) {
         render_nav_widget_entry(vibe, &nav_entry);
+        /* A key the nav top stepped aside for (a focused child held it) and
+         * the child declined: the nav top gets it now, after the whole tree
+         * had its say (lib/_runtime.js topBubble(), once per dispatch).
+         * Repaint again only if it asks. */
+        char wid[256];
+        if (ensure_nav_widget_entry_loaded(vibe, &nav_entry, wid) &&
+            jsc_kernel_top_bubble(vibe->jsc, wid)) {
+            jsc_end_render_pass(vibe->jsc);
+            input_clear_hit_zones(&vibe->input_mgr);
+            jsc_begin_render_pass(vibe->jsc);
+            render_nav_widget_entry(vibe, &nav_entry);
+        }
     } else {
         int rw = vibe->fb.w ? vibe->fb.w : DEFAULT_SCREEN_W;
         int rh = vibe->fb.h ? vibe->fb.h : DEFAULT_SCREEN_H;
@@ -731,7 +743,7 @@ static int vibe_tick(struct android_app* app) {
             const char* ch = v->hotreload.changed_files[c];
             const char* bn = strrchr(ch, '/');
             bn = bn ? bn + 1 : ch;
-            if (strcmp(bn, "_stdlib.js") == 0) { stdlib_changed = 1; break; }
+            if (strcmp(bn, "_stdlib.js") == 0 || strcmp(bn, "_runtime.js") == 0) { stdlib_changed = 1; break; }
         }
 
         if (!stdlib_changed) {
@@ -869,37 +881,23 @@ static void vibe_render(struct android_app* app) {
     jni_bridge_unlock_input();
 }
 
-/* Back / Escape, as the input layer sees it: the hardware/gesture Back key, the
- * keyboard Escape, or a tap on the header back zone. Must agree with
- * is_back_event() in engine/widgets.c -- the two runtimes have to
- * pop on the same events or Back behaves differently per platform. */
-static int input_is_back_event(const InputState* in) {
-    if (!in) return 0;
-    if (in->key && (strcmp(in->key, "Escape") == 0 || strcmp(in->key, "Back") == 0)) return 1;
-    if (in->hit && (strcmp(in->hit, "back_btn") == 0 || strcmp(in->hit, "_nav_back") == 0)) return 1;
-    return 0;
-}
-
 /* BACK/ESCAPE BY DEFAULT. A widget claims this event only to KEEP the screen --
  * close its own menu, leave a sub-view, blur a field. Unclaimed, it belongs to
- * the nav stack. Opt-out, so a widget that says nothing still gets a working
- * Back; the old opt-in meant a screen that forgot handleBack() had none at all.
+ * the nav stack. Whether this dispatch was a Back, whether anything claimed it
+ * and whether user focus absorbs it is the kernel's decision
+ * (lib/_runtime.js back(), shared with the QuickJS engine); popping is ours.
  * At the root the pop is a no-op, which is the intended "go home".
  * See docs/input-event-system.md, "Back / Escape: opt-out". */
 static int apply_default_back(VibeApp* vibe) {
     if (!vibe || !vibe->jsc) return 0;
     if (vibe->input.back_consumed) return 0;
-    if (!input_is_back_event(&vibe->input)) return 0;
-    LOGI("default_back: candidate hit=%s key=%s claimed=%d",
+    int d = jsc_kernel_back(vibe->jsc);
+    if (d == 0) return 0;
+    LOGI("default_back: hit=%s key=%s decision=%s",
          vibe->input.hit ? vibe->input.hit : "-",
          vibe->input.key ? vibe->input.key : "-",
-         jsc_frame_claimed(vibe->jsc));
-    if (jsc_frame_claimed(vibe->jsc)) return 0;
-    /* Escape leaves the field before it leaves the screen: with focus the user
-     * set by tapping, an unclaimed Back blurs and stops here. Press it twice to
-     * leave. A host's {focus:true} seed does not absorb anything, so Escape
-     * still closes a modal the user never focused by hand. */
-    if (jsc_focus_absorbs_back()) { vibe->input.back_consumed = 1; return 1; }
+         d == 2 ? "blur" : "pop");
+    if (d == 2) { vibe->input.back_consumed = 1; return 1; }
     if (!jsc_nav_back(vibe->jsc)) return 0;
     vibe->input.back_consumed = 1;
     return 1;
@@ -924,11 +922,16 @@ static int dispatch_input_to_on_input_widgets(VibeApp* vibe, int default_needs_r
          * leaving it in the path lets the terminal swallow every character
          * meant for the inline widget the user is typing into. It still gets
          * the event by bubbling if the child declines. */
-        if (jsc_widget_has_on_input(vibe->jsc, wid) && !jsc_focus_suppresses_nav_top()) {
+        int skip_top = jsc_kernel_skip_top(vibe->jsc);
+        if (jsc_widget_has_on_input(vibe->jsc, wid) && !skip_top) {
             handled = 1;
             if (jsc_call_on_input(vibe->jsc, wid) > 0) needs_render = 1;
-        } else if (jsc_focus_suppresses_nav_top()) {
-            /* The focused child is dispatched during the render below. */
+        }
+        /* An event addressed to a child is only reachable from the render pass
+         * (children are dispatched by env.render), so it needs a frame even
+         * when the nav top asked for none. Otherwise a child owning the
+         * finger silently missed the event whenever its parent declined. */
+        if (jsc_kernel_need_frame(vibe->jsc)) {
             needs_render = 1;
             handled = 1;
         }

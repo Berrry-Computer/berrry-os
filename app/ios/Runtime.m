@@ -174,7 +174,13 @@ int berrry_resize(int width, int height, double scale) {
 }
 const unsigned char *berrry_pixels(void) { return engine.base; }
 const char *berrry_route(void) { return spec ? spec : ""; }
-const char *berrry_keyboard_owner(void) { return engine.focus_owner; }
+const char *berrry_keyboard_owner(void) {
+    /* Focus is the input kernel's (lib/_runtime.js); copy it out for UIKit. */
+    static char owner[OWNER_ID_LEN];
+    owner[0] = '\0';
+    if (context) kernel_str(context, "focusOwner", owner, sizeof(owner));
+    return owner;
+}
 void berrry_save(void) {
     if (!context) return;
     save_state(context, environment, state_path);

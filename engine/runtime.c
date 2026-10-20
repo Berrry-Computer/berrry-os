@@ -205,14 +205,13 @@ int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj) {
      * render_fn is env.render, so the keyboard goes through the SAME child
      * dispatch as every other embedded widget (js_env_render): with the owner
      * gate lifted and env.input live, its onInput(events, env) is called once
-     * per event batch (child_should_consume) before its render, and the render
+     * per event batch (the kernel's consume guard) before its render, and the render
      * is draw-only. The keyboard emits no key of its own -- set_env_input_kind
      * already turned the kbd:x hit into key/text for the focused widget -- so
      * a bare boolean from its onInput neither claims nor bubbles anything. */
-    int saved_owner_valid = r->current_hit_owner_valid;
-    r->current_hit_owner_valid = 0;
+    kernel_overlay(ctx, 1);
     JSValue ret = JS_Call(ctx, render_fn, env_obj, 2, args);
-    r->current_hit_owner_valid = saved_owner_valid;
+    kernel_overlay(ctx, 0);
     if (had_pending_keyboard) {
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         runner_clear_pending_keyboard_input(r);
@@ -294,7 +293,10 @@ static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JS
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "keyboardVisible", JS_NewBool(ctx, 0));
     set_system_keyboard_inset(ctx, env_obj, host_keyboard_inset());
     reset_hit_zones(r);
-    r->focus_seen = 0;
+    {
+        JSValue v = kernel_call(ctx, "frameBegin", 0, NULL);
+        JS_FreeValue(ctx, v);
+    }
     if (r->profile_render) {
         setup_us = monotonic_us() - phase_started_us;
         r->profile_phase = RENDER_PHASE_APP;
@@ -302,6 +304,30 @@ static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JS
     }
     if (call_render(ctx, mod, ctx_obj, env_obj) != 0) {
         return -1;
+    }
+    /* A key the nav top stepped aside for (a focused child held it) and the
+     * child declined: the nav top gets it now, after the whole tree had its
+     * say (lib/_runtime.js topBubble()). Repaint again only if it asks. */
+    if (kernel_int(ctx, "topBubble", 0, NULL) && module_has_on_input(ctx, mod)) {
+        JSValue events = js_input_events_array_from_env(ctx, env_obj, "key");
+        int again = 0;
+        int brc = call_on_input(ctx, mod, events, env_obj, &again, KERNEL_ROLE_TOP_BUBBLE);
+        JS_FreeValue(ctx, events);
+        if (r->trace_input) {
+            int handled = kernel_last_handled(ctx);
+            printf("input_trace target=nav_top_bubble repaint=%d handled=%s\n", again ? 1 : 0,
+                   handled < 0 ? "?" : (handled ? "1" : "0"));
+            fflush(stdout);
+        }
+        if (brc < 0) return -1;
+        if (again) {
+            reset_hit_zones(r);
+            JSValue v = kernel_call(ctx, "frameBegin", 0, NULL);
+            JS_FreeValue(ctx, v);
+            if (call_render(ctx, mod, ctx_obj, env_obj) != 0) {
+                return -1;
+            }
+        }
     }
     if (r->profile_render) {
         app_us = monotonic_us() - phase_started_us;
@@ -311,9 +337,9 @@ static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JS
      * widget whose row scrolled off, a tab that was switched away from, or an
      * instance a hot reload dropped -- so the runtime does it, by noticing that
      * the owner did not render this frame. */
-    if (r->focus_owner[0] && !r->focus_seen) {
-        r->focus_owner[0] = '\0';
-        if (r->trace_input) { printf("focus_expired=1\n"); fflush(stdout); }
+    if (kernel_int(ctx, "frameEnd", 0, NULL) && r->trace_input) {
+        printf("focus_expired=1\n");
+        fflush(stdout);
     }
     if (r->profile_render) {
         r->profile_phase = RENDER_PHASE_KEYBOARD;
@@ -332,9 +358,13 @@ static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JS
         /* Focus rides along with the zone dump because it is the same question
          * from the other side -- who gets addressed -- and it is otherwise
          * invisible from outside the process now that no JS state holds it. */
-        printf("zones=%d dropped=%d focus=%s%s\n", r->hit_zone_count, r->hit_zone_dropped,
-               r->focus_owner[0] ? r->focus_owner : "(none)",
-               r->focus_owner[0] ? (r->focus_from_tap ? " src=tap" : " src=seed") : "");
+        char focus_owner[OWNER_ID_LEN];
+        char focus_src[16];
+        kernel_str(ctx, "focusOwner", focus_owner, sizeof(focus_owner));
+        kernel_str(ctx, "focusSource", focus_src, sizeof(focus_src));
+        printf("zones=%d dropped=%d focus=%s%s%s\n", r->hit_zone_count, r->hit_zone_dropped,
+               focus_owner[0] ? focus_owner : "(none)",
+               focus_owner[0] ? " src=" : "", focus_owner[0] ? focus_src : "");
         for (int i = 0; i < r->hit_zone_count; i++) {
             HitZone *z = &r->hit_zones[i];
             printf("zone id=%s rect=%d,%d,%d,%d owner=%s\n",
@@ -624,6 +654,18 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
     if (apply_stdlib_scale(ctx, r) != 0) {
         goto fail;
     }
+    /* The input kernel (lib/_runtime.js) loads right after the stdlib; input
+     * cannot be dispatched without it. */
+    if (kernel_load(ctx, opts) != 0) {
+        goto fail;
+    }
+    if (opts->broadcast_input) {
+        JSValue cfg = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, cfg, "broadcast", JS_NewBool(ctx, 1));
+        JSValue v = kernel_call(ctx, "configure", 1, &cfg);
+        JS_FreeValue(ctx, v);
+        JS_FreeValue(ctx, cfg);
+    }
 
     mod = load_commonjs(ctx, opts->widget_path);
     if (JS_IsException(mod)) {
@@ -724,7 +766,6 @@ int initialize_runner(Runner *r, const Options *opts) {
     r->refresh_mode = opts->refresh_mode;
     r->trace_input = opts->trace_input;
     r->dump_zones = opts->dump_zones;
-    r->broadcast_input = opts->broadcast_input;
     r->full_refresh_every = opts->full_refresh_every;
     r->full_refresh_first = opts->full_refresh_first;
     r->epdc_kind = 0;     /* BERRRY_EPDC_UNKNOWN: the Kindle host probes it lazily */

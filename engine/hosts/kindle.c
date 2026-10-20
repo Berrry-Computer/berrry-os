@@ -1563,9 +1563,9 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                         r->key_trace_active_start_ms = 0;
                         r->key_trace_active_hit[0] = '\0';
                     }
-                    begin_input_dispatch(r,
+                    begin_input_dispatch(ctx, r,
                                          touch_pressed_hit[0] ? touch_pressed_hit : NULL,
-                                         &touch_target, "press");
+                                         1, sx, sy, &touch_target, "press");
                     set_env_press_feedback_input(ctx, env_obj, sx, sy,
                                                  touch_pressed_hit[0] ? touch_pressed_hit : NULL);
                     long long feedback_render_ms = 0;

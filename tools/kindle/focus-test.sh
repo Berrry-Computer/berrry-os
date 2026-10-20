@@ -127,5 +127,29 @@ mout=$("$R" "$JS/apps/system/modal_host@full/index.js" \
 check "host-seeded focus is tagged src=seed" 1 \
   "$(printf '%s' "$(focus_of "$mout")" | grep -c '^app\.ask.* src=seed$' || true)"
 
+# -- a key the focused child declines climbs to the nav top --------------------
+# The nav top steps aside for a focused child, so it would never see a key the
+# child does not want -- unless the kernel offers it back after the render
+# (lib/_runtime.js topBubble()). dev/bubble_* is a three-level chain whose leaf
+# declines (handles=0) or claims (handles=1) everything, keys included.
+bubble_keys() {  # bubble_keys <handles> -> "host,mid,leaf" key counts
+  rm -f "$T"/b.json "$T"/b.children.json "$T"/b.routes.json
+  "$R" "$JS/dev/bubble_host@full/index.js" \
+    --stdlib "$JS/lib/_stdlib.js" --module-root "$JS" \
+    --font testbed/fonts/default.ttf --w 600 --h 800 \
+    --state "$T/b.json" --params "{\"handles\":\"$1\"}" \
+    --hit-seq '300,150;kbd:z' >/dev/null 2>&1
+  python3 - "$T/b.json" "$T/b.children.json" <<'PY'
+import json, sys
+host = json.load(open(sys.argv[1]))
+kids = json.load(open(sys.argv[2]))
+def k(name):
+    return next((v.get("keys", 0) for key, v in kids.items() if key.startswith(name)), "?")
+print("%s,%s,%s" % (host.get("keys", 0), k("app.bubble_mid"), k("app.bubble_leaf")))
+PY
+}
+check "declined key climbs to the nav top"  "1,1,1" "$(bubble_keys 0)"
+check "claimed key stops at the leaf"       "0,0,1" "$(bubble_keys 1)"
+
 [ "$rc" = 0 ] && echo "focus contract holds"
 exit $rc

@@ -108,17 +108,6 @@ static void draw_placeholder_icon(Runner *r, int x, int y, int w, int h, const c
     r->font_size = old_font_size;
     r->alpha = old_alpha;
 }
-/* Last onInput return's `handled`, or -1 when it returned a bare boolean and
- * said nothing about handling. Read straight after call_on_input; only
- * --trace-input consumes it today, and step 5's bubbling will. */
-int g_last_on_input_handled = -1;
-/* Did ANY onInput this frame claim the event -- the nav-stack widget's own, or
- * any child dispatched during its render? g_last_on_input_handled only reports
- * the most recent call, so a later child returning handled=0 would erase an
- * earlier claim. Back/Escape needs the accumulated answer, because an
- * unconverted host renders its children before anyone can veto the pop. */
-int g_frame_claimed = 0;
-
 /* Is there an input pulse worth handing to an embedded child? Mirrors what a
  * widget would look at: a resolved hitZone, a key/text, or a live touch or
  * swipe. Returns 0 during ordinary repaints so children aren't re-fed a stale
@@ -461,17 +450,6 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
      * corrupting the stack. */
     char owner_key[OWNER_ID_LEN];
     owner_token(owner_key, sizeof(owner_key), state_key);
-    /* FOCUS SEED + LIVENESS (step 6). {focus:true} means "this child owns the
-     * keyboard while it is up" -- modal_host's single child, which the user
-     * never taps first because it appears already open. It only seeds: a later
-     * tap is free to move focus elsewhere and does not get stomped on the next
-     * frame. focus_seen is the liveness half; a focus whose owner stops
-     * rendering is dropped after the frame. */
-    if (want_focus && !r->focus_owner[0]) {
-        snprintf(r->focus_owner, sizeof(r->focus_owner), "%s", owner_key);
-        r->focus_from_tap = 0;
-    }
-    if (r->focus_owner[0] && strcmp(r->focus_owner, owner_key) == 0) r->focus_seen = 1;
     int pushed_owner = 0;
     if (r->widget_depth < MAX_WIDGET_DEPTH) {
         snprintf(r->widget_stack[r->widget_depth], OWNER_ID_LEN, "%s", owner_key);
@@ -497,21 +475,16 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
      * receive anything: taps registered a hitZone and nothing consumed them.
      * Touch/drag coordinates were translated into the child's space above, so
      * this runs in the same frame of reference as its render. */
-    /* ADDRESSED DELIVERY (step 3). A tap belongs to exactly one widget: the one
-     * that registered the zone under the finger. Feeding it to every embedded
-     * child and letting them filter by id string is why two children using the
-     * same stdlib control both respond -- drawPageIndicator registers
-     * "_page_next" in each, and a tap on one arrow pages both.
-     *
-     * Only location-addressed events are narrowed. Keys and swipes have no zone
-     * to own them; those keep reaching every child until focus (step 6) and the
-     * swipe rule give them a target of their own.
-     *
-     * --broadcast-input restores the old behaviour for a bisect. */
-    int addressed_ok = 1;
-    if (!r->broadcast_input && r->current_hit_owner_valid) {
-        addressed_ok = strcmp(r->current_hit_owner, owner_key) == 0;
-    }
+    /* ADDRESSED DELIVERY, FOCUS, BUBBLING -- decided by the kernel
+     * (lib/_runtime.js enter/leave/result). enter() also seeds focus for
+     * {focus:true} and records that the focus holder is alive this frame, so it
+     * runs for every child, whether or not there is input. Touch/drag
+     * coordinates were translated into the child's space above, so the child's
+     * onInput runs in the same frame of reference as its render. */
+    int can_dispatch = rc == 0 && module_has_on_input(ctx, child) &&
+                       env_input_is_live(ctx, this_val);
+    int gate = kernel_enter(ctx, owner_key, want_focus, can_dispatch);
+    int addressed_ok = (gate & 2) != 0;
 
     if (r->trace_input) {
         printf("input_gate owner=%s reached=1 rc=%d addressed=%d has_oninput=%d live=%d\n",
@@ -520,24 +493,20 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
                env_input_is_live(ctx, this_val) ? 1 : 0);
         fflush(stdout);
     }
-    if (rc == 0 && addressed_ok && module_has_on_input(ctx, child) &&
-        env_input_is_live(ctx, this_val) && child_should_consume(r, owner_key)) {
+    if (gate & 1) {
         JSValue events = js_input_events_array_from_env(ctx, this_val, "tap");
         int child_render_needed = 0;
-        if (call_on_input(ctx, child, events, this_val, &child_render_needed) < 0) {
+        if (call_on_input(ctx, child, events, this_val, &child_render_needed,
+                          KERNEL_ROLE_CHILD) < 0) {
             rc = -1;
         }
         if (r->trace_input) {
+            int handled = kernel_last_handled(ctx);
             printf("input_trace target=child owner=%s repaint=%d handled=%s\n",
                    state_key, child_render_needed ? 1 : 0,
-                   g_last_on_input_handled < 0 ? "?" : (g_last_on_input_handled ? "1" : "0"));
+                   handled < 0 ? "?" : (handled ? "1" : "0"));
             fflush(stdout);
         }
-        /* Only an explicit `handled: false` bubbles. A bare boolean says
-         * nothing about handling (it means "repaint me"), so an unconverted
-         * widget never starts a bubble it did not ask for. */
-        if (g_last_on_input_handled == 0) r->pending_bubble = 1;
-        else if (g_last_on_input_handled > 0) r->pending_bubble = 0;
         JS_FreeValue(ctx, events);
     }
 
@@ -545,23 +514,21 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
         rc = -1;
     }
 
-    /* BUBBLING (step 5). This frame's child is an ancestor of whoever declined
-     * below it, and the addressed gate deliberately skipped it -- it owns no
-     * zone under the finger. Offer it the event now. Runs after call_render so
-     * the whole subtree below has already had its say. */
-    if (rc == 0 && r->pending_bubble && !addressed_ok &&
-        module_has_on_input(ctx, child) && env_input_is_live(ctx, this_val) &&
-        child_should_consume(r, owner_key)) {
+    /* BUBBLING. This child is an ancestor of whoever declined below it; the
+     * kernel offers it the event now that the whole subtree has had its say.
+     * The chain is the C call stack: each enclosing env.render frame asks. */
+    if (kernel_leave(ctx, owner_key, rc == 0 && can_dispatch)) {
         JSValue events = js_input_events_array_from_env(ctx, this_val, "tap");
         int bubbled_render = 0;
-        if (call_on_input(ctx, child, events, this_val, &bubbled_render) < 0) rc = -1;
+        if (call_on_input(ctx, child, events, this_val, &bubbled_render,
+                          KERNEL_ROLE_BUBBLE) < 0) rc = -1;
         if (r->trace_input) {
+            int handled = kernel_last_handled(ctx);
             printf("input_trace target=bubble owner=%s repaint=%d handled=%s\n",
                    state_key, bubbled_render ? 1 : 0,
-                   g_last_on_input_handled < 0 ? "?" : (g_last_on_input_handled ? "1" : "0"));
+                   handled < 0 ? "?" : (handled ? "1" : "0"));
             fflush(stdout);
         }
-        if (g_last_on_input_handled > 0) r->pending_bubble = 0;
         JS_FreeValue(ctx, events);
     }
 
@@ -657,33 +624,6 @@ JSValue js_env_back(JSContext *ctx, JSValueConst this_val, int argc, JSValueCons
     printf("back=1\n");
     push_pending_back(ctx, this_val);
     return JS_UNDEFINED;
-}
-
-/* Was this event a request to go back? Escape, the Android/hardware Back key,
- * or a tap on the header's back zone. The three are one gesture as far as the
- * nav stack is concerned. */
-int is_back_event(JSContext *ctx, JSValueConst env_obj) {
-    JSValue input = JS_GetPropertyStr(ctx, env_obj, "input");
-    if (!JS_IsObject(input)) { JS_FreeValue(ctx, input); return 0; }
-    int back = 0;
-    JSValue k = JS_GetPropertyStr(ctx, input, "key");
-    if (JS_IsString(k)) {
-        const char *ks = JS_ToCString(ctx, k);
-        if (ks && (strcmp(ks, "Escape") == 0 || strcmp(ks, "Back") == 0)) back = 1;
-        if (ks) JS_FreeCString(ctx, ks);
-    }
-    JS_FreeValue(ctx, k);
-    if (!back) {
-        JSValue h = JS_GetPropertyStr(ctx, input, "hit");
-        if (JS_IsString(h)) {
-            const char *hs = JS_ToCString(ctx, h);
-            if (hs && (strcmp(hs, "back_btn") == 0 || strcmp(hs, "_nav_back") == 0)) back = 1;
-            if (hs) JS_FreeCString(ctx, hs);
-        }
-        JS_FreeValue(ctx, h);
-    }
-    JS_FreeValue(ctx, input);
-    return back;
 }
 
 JSValue js_env_close(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -1041,10 +981,13 @@ static int switch_route(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst e
                         const char *next_state_path, const char *next_params_json, char **active_specp,
                         char **active_widget_pathp, char **state_pathp) {
     printf("%s_path=%s state=%s\n", label, next_widget_path, next_state_path);
-    /* A screen change blurs. The liveness check would catch this a frame later
-     * anyway, but "a frame later" is long enough for a key to be addressed to a
-     * widget that is no longer on screen, and dropped. */
-    r->focus_owner[0] = '\0';
+    /* A screen change blurs (lib/_runtime.js navigated()). The liveness check
+     * would catch it a frame later, but that is long enough for a key to be
+     * addressed to a widget that is no longer on screen, and dropped. */
+    {
+        JSValue v = kernel_call(ctx, "navigated", 0, NULL);
+        JS_FreeValue(ctx, v);
+    }
 
     JSValue next_mod = load_commonjs(ctx, next_widget_path);
     if (JS_IsException(next_mod)) {
@@ -1224,20 +1167,27 @@ int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
     return rc;
 }
 
-/* Keep the Back default in one place. A widget may claim Escape to stay on its
- * screen; otherwise user focus consumes the first press, then the nav stack
- * consumes it. `saw_back` is needed by the real-finger batch path because
- * env.input contains only that batch's final event. */
+/* Back/Escape by default. Whether this dispatch holds an unclaimed Back, and
+ * whether user focus absorbs it instead, is the kernel's decision
+ * (lib/_runtime.js back()); the engine only queues the pop it asked for.
+ * Returns the kernel's answer: 0 nothing, 1 pop queued, 2 focus blurred. */
+int apply_back_decision(JSContext *ctx, JSValueConst env_obj) {
+    int decision = kernel_back(ctx);
+    if (decision == 2) {
+        printf("focus_blur=1\n");
+        fflush(stdout);
+    } else if (decision == 1) {
+        push_pending_back(ctx, env_obj);
+    }
+    return decision;
+}
+
 int apply_default_back(JSContext *ctx, Runner *r, JSValue *modp,
                               JSValueConst ctx_obj, JSValueConst env_obj,
                               const Options *opts, char **state_pathp,
                               char **active_specp, char **active_widget_pathp,
-                              RouteStack *route_stack, int saw_back) {
-    if ((saw_back || is_back_event(ctx, env_obj)) && !g_frame_claimed) {
-        if (!back_blurs_focus(r)) {
-            push_pending_back(ctx, env_obj);
-        }
-    }
+                              RouteStack *route_stack) {
+    apply_back_decision(ctx, env_obj);
     return handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                      active_specp, active_widget_pathp, route_stack);
 }
