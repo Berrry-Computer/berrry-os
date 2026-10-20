@@ -1,0 +1,3132 @@
+diff --git a/examples/branch.c b/examples/branch.c
+index d24ac428b..a4abec806 100644
+--- a/examples/branch.c
++++ b/examples/branch.c
+@@ -206,6 +206,26 @@ int lg2_branch(git_repository *repo, int argc, char **argv)
+ 	int set_upstream = (has_opt && strcmp(argv[1], "-u") == 0);
+ 	int list_branches = (argc == 2 && strcmp(argv[1], "--list") == 0);
+ 	int unset_upstream = (argc == 2 && strcmp(argv[1], "--unset-upstream") == 0);
++	int show_current = (argc == 2 && strcmp(argv[1], "--show-current") == 0);
++
++	if (argc == 1)
++		return lg2_list_branches(repo);
++	if (show_current) {
++		/* Like git: the branch name (even an unborn one), nothing when detached. */
++		git_reference *head = NULL;
++		int error = git_reference_lookup(&head, repo, "HEAD");
++		if (error < 0)
++			return error;
++		if (git_reference_type(head) == GIT_REFERENCE_SYMBOLIC &&
++		    !strncmp(git_reference_symbolic_target(head), "refs/heads/", 11))
++			printf("%s\n", git_reference_symbolic_target(head) + 11);
++		git_reference_free(head);
++		return 0;
++	}
++	if (argc == 2 && argv[1][0] == '-' && !list_branches && !unset_upstream) {
++		fprintf(stderr, "error: unsupported option '%s'\n", argv[1]);
++		return -1;
++	}
+ 
+ 	if (argc < 2 || argc > 3 || (argc == 3 && !delete_branch && !set_upstream)
+ 				|| strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
+diff --git a/examples/clone.c b/examples/clone.c
+index d97be3960..21d51a462 100644
+--- a/examples/clone.c
++++ b/examples/clone.c
+@@ -33,7 +33,7 @@ static void print_progress(const progress_data *pd)
+ 		   index_percent, pd->fetch_progress.indexed_objects, pd->fetch_progress.total_objects,
+ 		   checkout_percent,
+ 		   pd->completed_steps, pd->total_steps,
+-		   pd->path);
++		   pd->path ? pd->path : "");
+ 	}
+ }
+ 
+@@ -125,6 +125,7 @@ int lg2_clone(git_repository *repo, int argc, char **argv)
+ 
+ 	// We're cloning, so shouldn't rely on repo-specific configurations.
+ 	clone_opts.fetch_opts.callbacks.credentials = repoless_cred_acquire_cb;
++	clone_opts.fetch_opts.callbacks.certificate_check = certificate_confirm_cb;
+ 
+ 	/* Do the clone */
+ 	error = git_clone(&cloned_repo, url, path, &clone_opts);
+diff --git a/examples/commit.c b/examples/commit.c
+index a850022fe..464f3cb13 100644
+--- a/examples/commit.c
++++ b/examples/commit.c
+@@ -43,6 +43,25 @@ static int are_staged_changes(int *error, git_repository *repo);
+  * - Example of amending a commit
+  *
+  */
++/* Berrry: concluding a merge (MERGE_HEAD) records its other parents. */
++struct merge_parents {
++	git_repository *repo;
++	git_commit *commits[15];
++	size_t count;
++};
++
++static int collect_merge_parent(const git_oid *oid, void *payload)
++{
++	struct merge_parents *mp = payload;
++
++	if (mp->count == sizeof(mp->commits) / sizeof(mp->commits[0]))
++		return -1;
++	if (git_commit_lookup(&mp->commits[mp->count], mp->repo, oid) < 0)
++		return -1;
++	mp->count++;
++	return 0;
++}
++
+ int lg2_commit(git_repository *repo, int argc, char **argv)
+ {
+ 	commit_options opts;
+@@ -147,7 +166,19 @@ int lg2_commit(git_repository *repo, int argc, char **argv)
+ 				tree); // Do update the tree.
+ 		printf("Updated HEAD.\n");
+ 	} else {
+-		check_lg2(git_commit_create_v(
++		struct merge_parents merge = { repo, { NULL }, 0 };
++		const git_commit *parents[16];
++		size_t parent_count = 0, k;
++
++		if (parent)
++			parents[parent_count++] = (const git_commit *)parent;
++		if (git_repository_state(repo) == GIT_REPOSITORY_STATE_MERGE)
++			check_lg2(git_repository_mergehead_foreach(repo, collect_merge_parent, &merge),
++				"Could not read MERGE_HEAD", NULL);
++		for (k = 0; k < merge.count; k++)
++			parents[parent_count++] = merge.commits[k];
++
++		error = git_commit_create(
+ 			&commit_oid,
+ 			repo,
+ 			"HEAD",
+@@ -156,7 +187,12 @@ int lg2_commit(git_repository *repo, int argc, char **argv)
+ 			MESSAGE_ENCODING,
+ 			opts.message,
+ 			tree,
+-			parent ? 1 : 0, parent), "Error creating commit", NULL);
++			parent_count, parents);
++		for (k = 0; k < merge.count; k++)
++			git_commit_free(merge.commits[k]);
++		check_lg2(error, "Error creating commit", NULL);
++		if (merge.count > 0)
++			git_repository_state_cleanup(repo);
+ 	}
+ 
+ cleanup:
+diff --git a/examples/common.c b/examples/common.c
+index e2c74aa91..5d26dff19 100644
+--- a/examples/common.c
++++ b/examples/common.c
+@@ -24,6 +24,8 @@
+ #include <limits.h>
+ 
+ #include <git2_features.h>
++#include <git2/sys/errors.h>
++#include <git2/sys/ssh_config.h>
+ #ifdef GIT_SSH
+ #include <libssh2.h>
+ #endif
+@@ -440,6 +442,67 @@ static int ask_for_ssh_key(char **privkey, const char *suggested_keys_directory)
+ 	return result;
+ }
+ 
++/*
++ * Berrry: SSH keys are taken from the job's $HOME (or $SSH_HOME) without
++ * prompting: user.identityFile and the host's ~/.ssh/config IdentityFile
++ * lines if any (see nth_ssh_key), otherwise ~/.ssh/id_ed25519,
++ * id_ecdsa and id_rsa in turn, like OpenSSH's defaults. Keys must not have a
++ * passphrase (user.password is used if set). libgit2 calls back after each
++ * rejected key; the certificate callback, which runs once per connection,
++ * rewinds the list.
++ */
++static __thread int ssh_key_attempt;
++
++static char *ssh_home_path(const char *home, const char *name)
++{
++	size_t n = strlen(home) + strlen(name) + 7;
++	char *out = malloc(n);
++	if (out != NULL)
++		snprintf(out, n, "%s/.ssh/%s", home, name);
++	return out;
++}
++
++/*
++ * The `attempt`-th readable key, in OpenSSH's order: git's user.identityFile
++ * first (lg2's own setting), then the IdentityFile lines that apply to this
++ * host in ~/.ssh/config, in file order. The defaults (id_ed25519, id_ecdsa,
++ * id_rsa) are tried only when neither names a key, as OpenSSH does.
++ * *from_git_config says whether the key came from user.identityFile.
++ */
++static char *nth_ssh_key(const char *home, const char *git_identity,
++	const git_ssh_host_config *hc, int attempt, int *from_git_config)
++{
++	static const char *names[] = { "id_ed25519", "id_ecdsa", "id_rsa" };
++	size_t i;
++	int seen = 0;
++
++	*from_git_config = 0;
++	if (git_identity != NULL) {
++		char *path = (git_identity[0] != '~' && git_identity[0] != '/')
++			? ssh_home_path(home, git_identity) : strdup(git_identity);
++		if (path != NULL)
++			expand_path(&path);
++		if (path != NULL && access(path, R_OK) == 0 && seen++ == attempt) {
++			*from_git_config = 1;
++			return path;
++		}
++		free(path);
++	}
++	for (i = 0; hc != NULL && i < hc->identity_files_count; i++) {
++		if (access(hc->identity_files[i], R_OK) == 0 && seen++ == attempt)
++			return strdup(hc->identity_files[i]);
++	}
++	if (git_identity != NULL || (hc != NULL && hc->identity_files_count > 0))
++		return NULL;
++	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
++		char *path = ssh_home_path(home, names[i]);
++		if (path != NULL && access(path, R_OK) == 0 && seen++ == attempt)
++			return path;
++		free(path);
++	}
++	return NULL;
++}
++
+ int cred_acquire_cb(git_credential **out,
+ 		const char *url,
+ 		const char *username_from_url,
+@@ -452,105 +515,86 @@ int cred_acquire_cb(git_credential **out,
+ 	git_config* cfg = NULL;
+ 	git_config_entry *entry = NULL;
+ 
+-	UNUSED(url);
+ 	/* Get username, password, identityFile from config */
+ 	if (repo != NULL)
+ 		error = git_repository_config(&cfg, repo);
+ 	else
+ 		error = git_config_open_default(&cfg);
++	if (error < 0)
++		cfg = NULL;
++	error = -1;
+ 
+ 	if (username_from_url) {
+ 		if ((username = strdup(username_from_url)) == NULL)
+ 			goto out;
++	} else if (allowed_types & (GIT_CREDENTIAL_SSH_KEY | GIT_CREDENTIAL_USERNAME)) {
++		/* ssh://host/path with no user@: $USER, else "git" (what forges expect). */
++		const char *user = getenv("USER");
++		if ((username = strdup(user != NULL && *user ? user : "git")) == NULL)
++			goto out;
+ 	} else {
+-		if (cfg != NULL) {
+-			error = git_config_get_entry(&entry, cfg, "user.name");
+-			if (error >= 0) {
+-				username = strdup(entry->value);
+-			}
+-		}
+-		if (username == NULL) {
+-			if ((error = ask(&username, "Username:", 0)) < 0) {
+-				goto out;
+-			}
+-		}
++		if ((error = ask(&username, "Username:", 0)) < 0)
++			goto out;
+ 	}
+ 
+ 	if (allowed_types & GIT_CREDENTIAL_SSH_KEY) {
+-		int n;
+-		char* home = getenv("SSH_HOME");
++		const char *home = getenv("SSH_HOME");
++		int attempt = ssh_key_attempt++, from_git_config = 0, have_hc = 0;
++		git_ssh_host_config hc;
++		char *git_identity = NULL;
++
+ 		if (home == NULL)
+ 			home = getenv("HOME");
++		if (home == NULL) {
++			git_error_set_str(GIT_ERROR_SSH, "HOME is not set; cannot find ~/.ssh keys");
++			goto out;
++		}
+ 
+-		if (cfg != NULL) {
+-			error = git_config_get_entry(&entry, cfg, "user.identityFile");
+-			if (error >= 0) {
+-				if (home != NULL
+-						// Use the value if it's an absolute path.
+-						&& strncmp(entry->value, "~", 1) != 0
+-						&& strncmp(entry->value, "/", 1) != 0) {
+-					n = snprintf(NULL, 0, "%s/.ssh/%s", home, entry->value);
+-					privkey = malloc(n + 1);
+-					if (privkey != NULL) {
+-						snprintf(privkey, n + 1, "%s/.ssh/%s", home, entry->value);
+-					}
+-				} else {
+-					privkey = strdup(entry->value);
+-				}
+-
+-				printf("SSH authentication: Using private key: %s\n", privkey);
+-				error = git_config_get_entry(&entry, cfg, "user.password");
+-				if (error >= 0)
+-					password = strdup(entry->value);
+-				else
+-#if TARGET_OS_IPHONE
+-					error = ask_password(&password, "Password:", 1);
+-#else
+-					error = ask(&password, "Password:", 1);
+-#endif
+-			} else {
+-				const git_error* err = git_error_last();
+-				printf("No user.identityFile found in git config: %s.\n", err->message);
+-			}
++		if (cfg != NULL && git_config_get_entry(&entry, cfg, "user.identityFile") >= 0) {
++			git_identity = strdup(entry->value);
++			git_config_entry_free(entry);
++			entry = NULL;
+ 		}
++		/* ~/.ssh/config IdentityFile lines for this remote's host */
++		have_hc = url != NULL && git_ssh_host_config_lookup_url(&hc, url) == 0;
++		if (!have_hc)
++			git_error_clear();
+ 
++		privkey = nth_ssh_key(home, git_identity, have_hc ? &hc : NULL, attempt, &from_git_config);
+ 		if (privkey == NULL) {
+-			char *suggested_ssh_path = NULL;
+-			n = snprintf(NULL, 0, "%s/.ssh/", home);
+-
+-			suggested_ssh_path = (char *) malloc(n + 1);
+-			snprintf(suggested_ssh_path, n + 1, "%s/.ssh/", home);
+-
+-			if ((error = ask_for_ssh_key(&privkey, suggested_ssh_path)) < 0 ||
+-#if TARGET_OS_IPHONE
+-					(error = ask_password(&password, "Password:", 1)) < 0) {
+-#else
+-					(error = ask(&password, "Password:", 1)) < 0) {
+-#endif
+-				free(suggested_ssh_path);
+-				goto out;
+-			}
+-			printf("Consider running,\n");
+-			printf("    lg2 config user.identityFile '%s'\n", privkey);
+-			if (strcmp(password, "") != 0) {
+-				printf("    lg2 config user.password 'your_password_here'\n");
+-			} else {
+-				printf("    lg2 config user.password \"\"\n");
+-			}
+-			printf("to save this username/password pair.\n\n");
+-
+-			free(suggested_ssh_path);
++			if (attempt > 0)
++				git_error_set_str(GIT_ERROR_SSH,
++					"Permission denied (publickey): the server accepted none of the keys tried");
++			else if (git_identity != NULL || (have_hc && hc.identity_files_count > 0))
++				git_error_set_str(GIT_ERROR_SSH,
++					"no SSH key: the configured IdentityFile (~/.ssh/config or "
++					"user.identityFile) does not exist");
++			else
++				git_error_set_str(GIT_ERROR_SSH,
++					"no SSH key in ~/.ssh (looked for id_ed25519, id_ecdsa, id_rsa); "
++					"create one with: ssh-keygen -t ed25519");
+ 		}
++		if (have_hc)
++			git_ssh_host_config_dispose(&hc);
++		free(git_identity);
++		if (privkey == NULL)
++			goto out;
+ 
+-		// For compatability with iOS, we only expand ~/
+-		expand_path(&privkey);
++		if (from_git_config && cfg != NULL &&
++		    git_config_get_entry(&entry, cfg, "user.password") >= 0)
++			password = strdup(entry->value);
+ 
+-		if ((n = snprintf(NULL, 0, "%s.pub", privkey)) < 0 ||
+-		    (pubkey = malloc(n + 1)) == NULL ||
+-		    (n = snprintf(pubkey, n + 1, "%s.pub", privkey)) < 0)
++		if ((pubkey = malloc(strlen(privkey) + 5)) == NULL)
+ 			goto out;
++		snprintf(pubkey, strlen(privkey) + 5, "%s.pub", privkey);
++		if (access(pubkey, R_OK) != 0) {
++			/* libssh2 derives the public key from the private one. */
++			free(pubkey);
++			pubkey = NULL;
++		}
+ 
+-		error = git_credential_ssh_key_new(out, username, pubkey, privkey, password);
++		error = git_credential_ssh_key_new(out, username, pubkey, privkey,
++			password != NULL ? password : "");
+ 	} else if (allowed_types & GIT_CREDENTIAL_USERPASS_PLAINTEXT) {
+ 		if (cfg != NULL) {
+ 			error = git_config_get_entry(&entry, cfg, "user.password");
+@@ -574,6 +618,7 @@ int cred_acquire_cb(git_credential **out,
+ 	}
+ 
+ out:
++	git_config_entry_free(entry);
+ 	free(username);
+ 	free(password);
+ 	free(privkey);
+@@ -592,355 +637,82 @@ int repoless_cred_acquire_cb(git_credential **out,
+ 	return cred_acquire_cb(out, url, username_from_url, allowed_types, NULL);
+ }
+ 
+-/**
+- * Print the base-64 encoded version of data to stdout.
+- * size is in bytes.
+- *
+- * See https://en.wikipedia.org/wiki/Base64
+- */
+-static void print_b64(const unsigned char *data, size_t size)
+-{
+-	const unsigned char *end = data + size;
+-	const unsigned char *ptr = data;
+-	size_t bit_idx = 0;
+-
+-	if (size >= UINT_MAX / 8 - 1) {
+-		printf("< Too many bytes to encode >");
+-		return;
+-	}
+-
+-	while (ptr < end) {
+-		unsigned char current = 0;
+-		unsigned char next = 0;
+-
+-		size_t end_idx = bit_idx + 6;
+-		size_t shift_current = end_idx < 8 ? 8 - end_idx : 0;
+-		size_t bits_in_next = end_idx < 8 ? 0 : end_idx - 8;
+-
+-		// The six bits we want are part of the next byte!
+-		// Fetch it, if possible.
+-		if (bit_idx > 0 && ptr < end - 1) {
+-			next = *(ptr + 1);
+-		}
+-
+-		current = *ptr >> shift_current;
+-
+-		current <<= bits_in_next;
+-		current += (next >> (8 - bits_in_next));
+-
+-		current &= 0x3F;
+-
+-		// Here: current is zero except for its last six bits.
+-
+-		if (current < 26) {
+-			putchar('A' + (char) current);
+-		} else if (current >= 26 && current < 26 * 2) {
+-			current -= 26;
+-			putchar('a' + (char) current);
+-		} else if (current >= 26 * 2 && current < 26 * 2 + 10) {
+-			current -= 26 * 2;
+-			putchar('0' + (char) current);
+-		} else if (current == 62) {
+-			putchar('+');
+-		} else if (current == 63) {
+-			putchar('/');
+-		} else {
+-			printf("?\n[!!BUG!!] print_b64 logic error.\n");
+-			exit(1);
+-		}
+-
+-		// We handle 6 bits at a time (because 2^6 = 64).
+-		bit_idx += 6;
+-
+-		// If bit_idx > 8, we've advanced a byte.
+-		// Preserves invariant: bit_idx \in [0, 8)
+-		if (bit_idx >= 8) {
+-			bit_idx = bit_idx % 8;
+-			ptr++;
+-		}
+-	}
+-
+-	// Padding.
+-	for (; bit_idx % 8 != 0; bit_idx += 6) {
+-		putchar('=');
+-	}
+-}
+-
+-#ifdef GIT_SSH
+-static void print_hostkey_hash(const git_cert_hostkey *ssh_cert)
+-{
+-	if (ssh_cert->type & GIT_CERT_SSH_MD5) {
+-		printf("MD5: ");
+-		print_b64(ssh_cert->hash_md5, sizeof(ssh_cert->hash_md5));
+-		printf("\n");
+-	}
+-
+-	if (ssh_cert->type & GIT_CERT_SSH_SHA1) {
+-		printf("SHA-1: ");
+-		print_b64(ssh_cert->hash_sha1, sizeof(ssh_cert->hash_sha1));
+-		printf("\n");
+-	}
+-
+-	if (ssh_cert->type & GIT_CERT_SSH_SHA256) {
+-		printf("SHA-256: ");
+-		print_b64(ssh_cert->hash_sha256, sizeof(ssh_cert->hash_sha256));
+-		printf("\n");
+-	}
+-}
+-
+-static char * get_knownhosts_filepath(void)
+-{
+-	char *result = NULL;
+-	const char *home = getenv("SSH_HOME");
+-
+-	if (home == NULL)
+-		home = getenv("HOME");
+-
+-	if (home == NULL)
+-		return NULL;
+-
+-	join_paths(&result, home, ".ssh/known_hosts");
+-	return result;
+-}
+-
+-/**
+- * Returns the LIBSSH2_KNOWNHOST_KEYENC type corresponding to the given ssh cert.
+- * Returns zero or LIBSSH2_KNOWNHOST_KEY_UNKNOWN on failure.
+- */
+-static int get_libssh2_cert_type(git_cert_hostkey *cert)
++static const char *hostkey_type_name(const git_cert_hostkey *cert)
+ {
+-	if ((cert->type & GIT_CERT_SSH_RAW) == 0) {
+-		fprintf(stderr, "WARNING: No raw information associated with the certificate.\n");
+-		return 0;
+-	}
+-
++	if ((cert->type & GIT_CERT_SSH_RAW) == 0)
++		return "unknown";
+ 	switch (cert->raw_type) {
+-		case GIT_CERT_SSH_RAW_TYPE_RSA:
+-			return LIBSSH2_KNOWNHOST_KEY_SSHRSA;
+-		case GIT_CERT_SSH_RAW_TYPE_DSS:
+-			return LIBSSH2_KNOWNHOST_KEY_SSHDSS;
+-		case GIT_CERT_SSH_RAW_TYPE_KEY_ECDSA_256:
+-			return LIBSSH2_KNOWNHOST_KEY_ECDSA_256;
+-		case GIT_CERT_SSH_RAW_TYPE_KEY_ECDSA_384:
+-			return LIBSSH2_KNOWNHOST_KEY_ECDSA_384;
+-		case GIT_CERT_SSH_RAW_TYPE_KEY_ECDSA_521:
+-			return LIBSSH2_KNOWNHOST_KEY_ECDSA_521;
+-		case GIT_CERT_SSH_RAW_TYPE_KEY_ED25519:
+-			return LIBSSH2_KNOWNHOST_KEY_ED25519;
+-		default:
+-			break;
++	case GIT_CERT_SSH_RAW_TYPE_RSA: return "RSA";
++	case GIT_CERT_SSH_RAW_TYPE_DSS: return "DSA";
++	case GIT_CERT_SSH_RAW_TYPE_KEY_ECDSA_256:
++	case GIT_CERT_SSH_RAW_TYPE_KEY_ECDSA_384:
++	case GIT_CERT_SSH_RAW_TYPE_KEY_ECDSA_521: return "ECDSA";
++	case GIT_CERT_SSH_RAW_TYPE_KEY_ED25519: return "ED25519";
++	default: return "unknown";
+ 	}
+-
+-	fprintf(stderr, "WARNING: Unknown remote certificate raw_type!\n");
+-	return LIBSSH2_KNOWNHOST_KEY_UNKNOWN;
+ }
+ 
+-static int ask_add_knownhost_key(LIBSSH2_SESSION *session, LIBSSH2_KNOWNHOSTS *hosts,
+-		const char *hostname, const char *key, size_t key_len, int libssh2_cert_rawtype)
++/* Unpadded base64, as OpenSSH prints SHA256 fingerprints. */
++static void b64_nopad(char *out, const unsigned char *in, size_t len)
+ {
+-	char *buf = NULL;
+-	int typemask = LIBSSH2_KNOWNHOST_TYPE_PLAIN | LIBSSH2_KNOWNHOST_KEYENC_RAW | libssh2_cert_rawtype;
+-	int result = 0;
+-
+-	// We need mutable copies of the hostname and key
+-	char *hostname_copy = malloc(strlen(hostname) + 1);
+-	char *key_copy = malloc(key_len + 1);
+-	memcpy(key_copy, key, key_len + 1);
+-	strcpy(hostname_copy, hostname);
+-
+-	printf(
+-		"Would you like to add the following host/key pair to your known_hosts"
+-		" file?\n");
+-	printf("Hostname: %s\n", hostname);
+-	printf("Key: ");
+-	print_b64((unsigned char *) key, key_len);
+-	printf("\n");
+-
+-	ask(&buf, "Add the host/key pair? y/[n]", 1);
+-	if (buf == NULL || buf[0] != 'y' || buf[1] != '\0') {
+-		printf("Not adding hostname/key pair (expected y or n).\n");
+-		result = -1;
+-		goto cleanup;
+-	}
+-
+-	result = libssh2_knownhost_addc(hosts, hostname_copy, NULL,
+-				key_copy, key_len, NULL, 0, typemask, NULL);
+-	if (result != 0) {
+-		free(buf);
+-		libssh2_session_last_error(session, &buf, NULL, 1);
+-
+-		fprintf(stderr, "Error adding key: %s\n", buf);
+-		goto cleanup;
+-	}
+-
+-cleanup:
+-	free(hostname_copy);
+-	free(key_copy);
+-	free(buf);
+-
+-	return result;
++	static const char tab[] =
++		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++	size_t i;
++	for (i = 0; i + 2 < len; i += 3) {
++		*out++ = tab[in[i] >> 2];
++		*out++ = tab[((in[i] & 3) << 4) | (in[i + 1] >> 4)];
++		*out++ = tab[((in[i + 1] & 15) << 2) | (in[i + 2] >> 6)];
++		*out++ = tab[in[i + 2] & 63];
++	}
++	if (len - i == 1) {
++		*out++ = tab[in[i] >> 2];
++		*out++ = tab[(in[i] & 3) << 4];
++	} else if (len - i == 2) {
++		*out++ = tab[in[i] >> 2];
++		*out++ = tab[((in[i] & 3) << 4) | (in[i + 1] >> 4)];
++		*out++ = tab[(in[i + 1] & 15) << 2];
++	}
++	*out = '\0';
+ }
+ 
+-static int is_host_unknown(git_cert_hostkey *cert, const char *hostname)
++/* Only lg2's interactive self-test uses this now (short inputs, no padding). */
++static void print_b64(const unsigned char *data, size_t size)
+ {
+-	int error = -1; // Assume failure unless set otherwise.
+-	int num_knownhosts = 0;
+-	int updated_knownhosts = 0;
+-
+-	LIBSSH2_SESSION *session = NULL;
+-	LIBSSH2_KNOWNHOSTS *hosts = NULL;
+-	const char *key = NULL;
+-	int typemask = LIBSSH2_KNOWNHOST_TYPE_PLAIN | LIBSSH2_KNOWNHOST_KEYENC_RAW;
+-	size_t key_len = 0;
+-
+-	char *knownhosts_filepath = get_knownhosts_filepath();
+-	if (knownhosts_filepath == NULL) {
+-		fprintf(stderr, "Unable to determine location of SSH_CONFIG_DIR/known_hosts file\n");
+-		return -1;
+-	}
+-
+-	session = libssh2_session_init();
+-
+-	if (session == NULL) {
+-		fprintf(stderr, "Unable to open a libssh2 session!\n");
+-
+-		goto cleanup;
+-	}
+-
+-	hosts = libssh2_knownhost_init(session);
+-	num_knownhosts = libssh2_knownhost_readfile(hosts, knownhosts_filepath, LIBSSH2_KNOWNHOST_FILE_OPENSSH);
+-	if (num_knownhosts < 0) {
+-		char *errmsg = NULL;
+-		libssh2_session_last_error(session, &errmsg, NULL, 1);
+-
+-		fprintf(stderr, "Unable to read known_hosts file: %s. Error: %s.\n",
+-				knownhosts_filepath, errmsg);
+-		num_knownhosts = 0;
+-
+-		free(errmsg);
+-
+-		// Continue with an empty known_hosts file.
+-	}
+-
+-	printf("There are %d known hosts...\n", num_knownhosts);
+-
+-	if ((cert->type & GIT_CERT_SSH_RAW) == 0) {
+-		fprintf(stderr, "Raw certificate data is unavailable. Unable to check host.\n");
+-		error = -1;
+-		goto cleanup;
+-	}
+-
+-	key = cert->hostkey;
+-	key_len = cert->hostkey_len;
+-
+-	error = libssh2_knownhost_check(hosts, hostname, key, key_len, typemask, NULL);
+-	switch (error) {
+-		case LIBSSH2_KNOWNHOST_CHECK_MATCH:
+-			printf("Host %s is in known_hosts!\n", hostname);
+-			error = 0;
+-			break;
+-		case LIBSSH2_KNOWNHOST_CHECK_FAILURE:
+-			fprintf(stderr,
+-					"Error encountered while checking the"
+-					"known hosts file (%s) for %s!\n",
+-					knownhosts_filepath, hostname);
+-			error = 1;
+-			break;
+-		case LIBSSH2_KNOWNHOST_CHECK_NOTFOUND:
+-			fprintf(stderr, "No key was found for %s in %s.\n",
+-					hostname, knownhosts_filepath);
+-
+-			error = ask_add_knownhost_key(session, hosts, hostname, key, key_len,
+-					get_libssh2_cert_type(cert));
+-			updated_knownhosts = !error;
+-			break;
+-		case LIBSSH2_KNOWNHOST_CHECK_MISMATCH:
+-			fprintf(stderr,
+-					"Warning: Key for %s does not match that in known_hosts! \n"
+-					"    \n"
+-					"    Please ensure that you really are connecting to the correct \n"
+-					"    host.\n\n",
+-					hostname);
+-			error = ask_add_knownhost_key(session, hosts, hostname, key, key_len,
+-					get_libssh2_cert_type(cert));
+-			updated_knownhosts = !error;
+-			break;
+-	}
+-
+-
+-	if (updated_knownhosts) {
+-		error = libssh2_knownhost_writefile(hosts, knownhosts_filepath,
+-				LIBSSH2_KNOWNHOST_FILE_OPENSSH);
+-
+-		if (error) {
+-			fprintf(stderr, "Error while writing to %s.\n", knownhosts_filepath);
+-		}
+-	}
+-
+-
+-cleanup:
+-	libssh2_knownhost_free(hosts);
+-	libssh2_session_free(session);
+-	free(knownhosts_filepath);
+-
+-	return error;
++	char out[64];
++	if (size > 45)
++		size = 45;
++	b64_nopad(out, data, size);
++	printf("%s", out);
+ }
+ 
+-#endif
+-
++/*
++ * Berrry: no prompts. TLS certificates keep libgit2's own verdict. For SSH,
++ * libgit2 has already compared the host key with ~/.ssh/known_hosts and
++ * refused a changed key; a host that is not listed yet is accepted and
++ * libgit2 appends it (OpenSSH's StrictHostKeyChecking=accept-new, the
++ * default; ~/.ssh/config can choose yes or no, which libgit2 applies).
++ */
+ int certificate_confirm_cb(struct git_cert *cert,
+ 		int valid,
+ 		const char *hostname,
+ 		void *payload)
+ {
+-	char* do_connect = NULL;
+-
+ 	UNUSED(payload);
+-	if (valid) {
+-		// If certificate is valid, proceed with the connection.
+-		printf("Connecting to %s...\n", hostname);
+-		return 0;
+-	}
+-
+-#ifdef GIT_SSH
+-	/**
+-	 * At the time of this writing, libgit2 states that "we don't currently
+-	 * trust any hostkeys".
+-	 *
+-	 * As such, we need to check known_hosts ourselves.
+-	 */
+-	if (cert->cert_type == GIT_CERT_HOSTKEY_LIBSSH2) {
+-		git_cert_hostkey *ssh_cert = (git_cert_hostkey *) cert;
+-
+-		printf("\nHost: %s\n", hostname);
+-		printf("Public key hashes:\n");
+-		print_hostkey_hash(ssh_cert);
+-		printf("\n");
+-
+-		if (!is_host_unknown(ssh_cert, hostname)) {
+-			// If it's known, its certificate is valid.
+-			return 0;
++	if (cert->cert_type != GIT_CERT_HOSTKEY_LIBSSH2)
++		return GIT_PASSTHROUGH;
++
++	ssh_key_attempt = 0; /* a new SSH connection: start from the first key */
++	if (!valid) {
++		const git_cert_hostkey *ssh_cert = (const git_cert_hostkey *) cert;
++		fprintf(stderr, "Warning: Permanently added '%s' (%s) to the list of known hosts.\n",
++			hostname, hostkey_type_name(ssh_cert));
++		if (ssh_cert->type & GIT_CERT_SSH_SHA256) {
++			char fp[48];
++			b64_nopad(fp, ssh_cert->hash_sha256, sizeof(ssh_cert->hash_sha256));
++			fprintf(stderr, "Host key fingerprint is SHA256:%s\n", fp);
+ 		}
+ 	}
+-#else
+-	// No SSH? Don't connect to an SSH server.
+-	if (cert->cert_type == GIT_CERT_HOSTKEY_LIBSSH2) {
+-		fprintf(stderr,
+-			"WARNING: libgit2 was not compiled with SSH support,"
+-			" which is **required** to connect to this host.\n");
+-		return -1;
+-	}
+-#endif
+-
+-	printf("Certificate for host '%s' may not be valid.\n", hostname);
+-	ask(&do_connect, "Connect anyway? yes/[n] ", 0);
+-
+-	if (do_connect != NULL && strcmp(do_connect, "yes") == 0) {
+-		printf("Connecting anyway...\n");
+-		return 0;
+-	} else {
+-		return -1; // Don't connect.
+-	}
++	return 0;
+ }
+ 
+ void handle_signature_create_error(int source_err)
+diff --git a/examples/common.h b/examples/common.h
+index 3c946d36e..df87dea5c 100644
+--- a/examples/common.h
++++ b/examples/common.h
+@@ -21,6 +21,7 @@
+ #include <string.h>
+ #include <stdlib.h>
+ #include <git2.h>
++#include <git2/sys/errors.h> /* git_error_clear */
+ #include <fcntl.h>
+ 
+ #ifdef _WIN32
+diff --git a/examples/config.c b/examples/config.c
+index c1fbbc084..7b668ebe8 100644
+--- a/examples/config.c
++++ b/examples/config.c
+@@ -54,11 +54,13 @@ int lg2_config(git_repository *repo, int argc, char **argv)
+ 
+ 	if (argc == 2) {
+ 		error = config_get(cfg, argv[1]);
++	} else if (argc == 3 && !strcmp(argv[1], "--get")) {
++		error = config_get(cfg, argv[2]);
+ 	} else if (argc == 3) {
+ 		// if config begins with $HOME, replace $HOME with "~".
+ 		char *home = getenv("HOME");
+-		char homeLength = strlen(home);
+-		if (strncmp(argv[2], home, homeLength) == 0) {
++		size_t homeLength = home ? strlen(home) : 0;
++		if (homeLength && strncmp(argv[2], home, homeLength) == 0) {
+ 			argv[2][homeLength - 1] = '~';
+ 			error = config_set(cfg, argv[1], argv[2]  + homeLength - 1);
+ 		} else {
+diff --git a/examples/fetch.c b/examples/fetch.c
+index 0afc0f3b5..d5ff78761 100644
+--- a/examples/fetch.c
++++ b/examples/fetch.c
+@@ -16,7 +16,7 @@ static int progress_cb(const char *str, int len, void *data)
+ static int update_cb(const char *refname, const git_oid *a, const git_oid *b, git_refspec *spec, void *data)
+ {
+ 	char a_str[GIT_OID_SHA1_HEXSIZE+1], b_str[GIT_OID_SHA1_HEXSIZE+1];
+-	git_buf remote_name;
++	git_buf remote_name = GIT_BUF_INIT;
+ 	(void)data;
+ 
+ 	if (git_refspec_rtransform(&remote_name, spec, refname) < 0)
+@@ -32,6 +32,7 @@ static int update_cb(const char *refname, const git_oid *a, const git_oid *b, gi
+ 		a_str[GIT_OID_SHA1_HEXSIZE] = '\0';
+ 		printf("[updated] %.10s..%.10s %s -> %s\n", a_str, b_str, remote_name.ptr, refname);
+ 	}
++	git_buf_dispose(&remote_name);
+ 
+ 	return 0;
+ }
+@@ -64,15 +65,13 @@ int lg2_fetch(git_repository *repo, int argc, char **argv)
+ 	const git_indexer_progress *stats;
+ 	git_fetch_options fetch_opts = GIT_FETCH_OPTIONS_INIT;
+ 
+-	if (argc < 2) {
+-		fprintf(stderr, "usage: %s fetch <repo>\n", argv[-1]);
+-		return EXIT_FAILURE;
+-	}
++	/* Berrry: a bare `fetch` means origin, as in git. */
++	const char *name = argc < 2 ? "origin" : argv[1];
+ 
+ 	/* Figure out whether it's a named remote or a URL */
+-	printf("Fetching %s for repo %p\n", argv[1], repo);
+-	if (git_remote_lookup(&remote, repo, argv[1]) < 0)
+-		if (git_remote_create_anonymous(&remote, repo, argv[1]) < 0)
++	printf("Fetching %s\n", name);
++	if (git_remote_lookup(&remote, repo, name) < 0)
++		if (git_remote_create_anonymous(&remote, repo, name) < 0)
+ 			goto on_error;
+ 
+ 	/* Set up the callbacks (only update_refs for now) */
+diff --git a/examples/init.c b/examples/init.c
+index 036c156ab..dc92033c3 100644
+--- a/examples/init.c
++++ b/examples/init.c
+@@ -244,6 +244,7 @@ static void parse_opts(struct init_opts *o, int argc, char *argv[])
+ 			usage("unknown option", a);
+ 	}
+ 
++	/* Like git: the current directory by default. */
+ 	if (!o->dir)
+-		usage("must specify directory to init", "");
++		o->dir = ".";
+ }
+diff --git a/examples/lg2.c b/examples/lg2.c
+index 42e23ca43..3610d5f6d 100644
+--- a/examples/lg2.c
++++ b/examples/lg2.c
+@@ -1,4 +1,5 @@
+ #include "common.h"
++#include <git2/sys/config.h>
+ 
+ /* This part is not strictly libgit2-dependent, but you can use this
+  * as a starting point for a git-like tool */
+@@ -32,7 +33,7 @@ struct {
+ 	{ "init",         lg2_init,         0 },
+ 	{ "log",          lg2_log,          1 },
+ 	{ "ls-files",     lg2_ls_files,     1 },
+-	{ "ls-remote",    lg2_ls_remote,    1 },
++	{ "ls-remote",    lg2_ls_remote,    2 }, /* repository optional */
+ 	{ "merge",        lg2_merge,        1 },
+ 	{ "push",         lg2_push,         1 },
+ 	{ "pull",         lg2_pull,         1 },
+@@ -91,12 +92,50 @@ int lg2_help(git_repository *repo, int argc, char **argv) {
+ 	return 1;
+ }
+ 
++#if TARGET_OS_IPHONE
++/* Darwin SPI: per-thread working directory, so `-C` never moves the app. */
++extern int pthread_chdir_np(const char *path);
++extern int pthread_fchdir_np(int fd);
++#endif
++
++#define LG2_MAX_CONFIG 32
++
++/*
++ * `-c name=value`: an in-memory backend at the highest (app) level of the
++ * repository's configuration, like git's command-line configuration.
++ */
++static int add_command_line_config(git_repository *repo, const char **values, size_t count)
++{
++	git_config *cfg = NULL;
++	git_config_backend *backend = NULL;
++	git_config_backend_memory_options opts = GIT_CONFIG_BACKEND_MEMORY_OPTIONS_INIT;
++	int error;
++
++	if (!count)
++		return 0;
++	opts.backend_type = "command line";
++	if ((error = git_repository_config(&cfg, repo)) < 0)
++		return error;
++	if ((error = git_config_backend_from_values(&backend, values, count, &opts)) == 0)
++		error = git_config_add_backend(cfg, backend, GIT_CONFIG_LEVEL_APP, repo, 1);
++	git_config_free(cfg);
++	return error;
++}
++
++#if TARGET_OS_IPHONE
++int lg2_main(int argc, char **argv)
++#else
+ int main(int argc, char **argv)
++#endif
+ {
+ 	struct args_info args = ARGS_INFO_INIT;
+ 	git_repository *repo = NULL;
+ 	const char *git_dir = NULL;
++	const char *work_dir = NULL;
++	const char *config_values[LG2_MAX_CONFIG];
++	size_t config_count = 0;
+ 	int return_code = 1;
++	int saved_dir = -1;
+ 	size_t i;
+ 
+ 	if (test_path_lib())
+@@ -105,8 +144,6 @@ int main(int argc, char **argv)
+ 	if (argc < 2)
+ 		usage(argv[0], 1);
+ 
+-	git_libgit2_init();
+-
+ 	for (args.pos = 1; args.pos < args.argc; ++args.pos) {
+ 		char *a = args.argv[args.pos];
+ 
+@@ -115,14 +152,54 @@ int main(int argc, char **argv)
+ 			break;
+ 		} else if (optional_str_arg(&git_dir, &args, "--git-dir", ".git")) {
+ 			continue;
++		} else if (!strcmp(a, "-C") && args.pos + 1 < args.argc) {
++			work_dir = args.argv[++args.pos];
++		} else if (!strcmp(a, "-c") && args.pos + 1 < args.argc) {
++			const char *value = args.argv[++args.pos];
++			if (!strchr(value, '=')) {
++				fprintf(stderr, "error: -c expects name=value: %s\n", value);
++				return 129;
++			}
++			if (config_count == LG2_MAX_CONFIG) {
++				fprintf(stderr, "error: too many -c options\n");
++				return 129;
++			}
++			config_values[config_count++] = value;
++		} else if (!strcmp(a, "--no-pager") || !strcmp(a, "-P") ||
++		           !strcmp(a, "--no-optional-locks") ||
++		           !strcmp(a, "--literal-pathspecs") || !strcmp(a, "--no-replace-objects")) {
++			/* No pager and no optional locks exist here; accepted for git compatibility. */
++			continue;
++		} else if (!strcmp(a, "--version")) {
++			args.argv[args.pos] = "version";
++			break;
+ 		} else if (match_arg_separator(&args)) {
+ 			break;
++		} else {
++			fprintf(stderr, "unknown option: %s\n", a);
++			return 129;
+ 		}
+ 	}
+ 
+ 	if (args.pos == args.argc)
+ 		usage(argv[0], 1);
+ 
++	if (work_dir) {
++#if TARGET_OS_IPHONE
++		saved_dir = open(".", O_RDONLY | O_DIRECTORY);
++		if (pthread_chdir_np(work_dir) != 0) {
++#else
++		if (chdir(work_dir) != 0) {
++#endif
++			fprintf(stderr, "fatal: cannot change to '%s'\n", work_dir);
++			if (saved_dir >= 0)
++				close(saved_dir);
++			return 128;
++		}
++	}
++
++	git_libgit2_init();
++
+ 	if (!git_dir)
+ 		git_dir = ".";
+ 
+@@ -134,20 +211,37 @@ int main(int argc, char **argv)
+ 		 * Before running the actual command, create an instance
+ 		 * of the local repository and pass it to the function.
+ 		 * */
+-		if (commands[i].requires_repo) {
++		if (commands[i].requires_repo == 2) {
++			/* Berrry: like git, ls-remote <url> also works outside a repository */
++			if (git_repository_open_ext(&repo, git_dir, 0, NULL) < 0) {
++				git_error_clear();
++				repo = NULL;
++			} else {
++				check_lg2(add_command_line_config(repo, config_values, config_count),
++					  "Invalid -c configuration", NULL);
++			}
++		} else if (commands[i].requires_repo) {
+ 			check_lg2(git_repository_open_ext(&repo, git_dir, 0, NULL),
+-				  "Unable to open repository '%s'", git_dir);
++				  "Unable to open repository", git_dir);
++			check_lg2(add_command_line_config(repo, config_values, config_count),
++				  "Invalid -c configuration", NULL);
+ 		}
+ 
+ 		return_code = run_command(commands[i].fn, repo, args);
+ 		goto shutdown;
+ 	}
+ 
+-	fprintf(stderr, "Command not found: %s\n", argv[1]);
++	fprintf(stderr, "Command not found: %s\n", args.argv[args.pos]);
+ 
+ shutdown:
+ 	git_repository_free(repo);
+ 	git_libgit2_shutdown();
++#if TARGET_OS_IPHONE
++	if (saved_dir >= 0) {
++		pthread_fchdir_np(saved_dir);
++		close(saved_dir);
++	}
++#endif
+ 
+ 	return return_code;
+ }
+diff --git a/examples/log.c b/examples/log.c
+index 5c128953e..a4b38bd4f 100644
+--- a/examples/log.c
++++ b/examples/log.c
+@@ -337,7 +337,8 @@ static void print_commit(git_commit *commit, struct log_options *opts)
+ 	const git_signature *sig;
+ 	const char *scan, *eol;
+ 
+-	git_oid_tostr(buf, sizeof(buf), git_commit_id(commit));
++	/* --oneline abbreviates to 7 digits, git's default core.abbrev. */
++	git_oid_tostr(buf, opts->show_oneline ? 8 : sizeof(buf), git_commit_id(commit));
+ 
+ 	if (opts->show_oneline) {
+ 		printf("%s ", buf);
+diff --git a/examples/ls-remote.c b/examples/ls-remote.c
+index 24caae712..2a463204e 100644
+--- a/examples/ls-remote.c
++++ b/examples/ls-remote.c
+@@ -8,10 +8,11 @@ static int use_remote(git_repository *repo, char *name)
+ 	size_t refs_len, i;
+ 	git_remote_callbacks callbacks = GIT_REMOTE_CALLBACKS_INIT;
+ 
+-	/* Find the remote by name */
+-	error = git_remote_lookup(&remote, repo, name);
++	/* Find the remote by name; outside a repository it must be a URL */
++	error = repo != NULL ? git_remote_lookup(&remote, repo, name) : GIT_ENOTFOUND;
+ 	if (error < 0) {
+-		error = git_remote_create_anonymous(&remote, repo, name);
++		error = repo != NULL ? git_remote_create_anonymous(&remote, repo, name)
++		                     : git_remote_create_detached(&remote, name);
+ 		if (error < 0)
+ 			goto cleanup;
+ 	}
+@@ -21,6 +22,7 @@ static int use_remote(git_repository *repo, char *name)
+ 	 * each of the remote references.
+ 	 */
+ 	callbacks.credentials = cred_acquire_cb;
++	callbacks.certificate_check = certificate_confirm_cb;
+ 
+ 	error = git_remote_connect(remote, GIT_DIRECTION_FETCH, &callbacks, NULL, NULL);
+ 	if (error < 0)
+diff --git a/examples/merge.c b/examples/merge.c
+index 452e6b42d..49b26fc22 100644
+--- a/examples/merge.c
++++ b/examples/merge.c
+@@ -207,6 +207,29 @@ static void output_conflicts(git_index *index)
+ 	git_index_conflict_iterator_free(conflicts);
+ }
+ 
++/*
++ * Berrry: `pull` merges FETCH_HEAD, which is not a branch; describe it the
++ * way git does ("branch 'main' of <url>") from its merge line.
++ */
++struct fetchhead_desc {
++	const git_oid *oid;
++	char desc[1024];
++};
++
++static int describe_fetchhead(const char *ref_name, const char *remote_url,
++	const git_oid *oid, unsigned int is_merge, void *payload)
++{
++	struct fetchhead_desc *d = payload;
++
++	if (!is_merge || !git_oid_equal(oid, d->oid))
++		return 0;
++	if (!strncmp(ref_name, "refs/heads/", 11))
++		snprintf(d->desc, sizeof(d->desc), "branch '%s' of %s", ref_name + 11, remote_url);
++	else
++		snprintf(d->desc, sizeof(d->desc), "'%s' of %s", ref_name, remote_url);
++	return 1;
++}
++
+ static int create_merge_commit(git_repository *repo, git_index *index, struct merge_options *opts)
+ {
+ 	git_oid tree_oid, commit_oid;
+@@ -217,8 +240,8 @@ static int create_merge_commit(git_repository *repo, git_index *index, struct me
+ 	git_reference *head_ref;
+ 	git_commit **parents = calloc(opts->annotated_count + 1, sizeof(git_commit *));
+ 	const char *msg_target = NULL;
+-	size_t msglen = 0;
+-	char *msg;
++	struct fetchhead_desc fetchhead = { NULL, "" };
++	char msg[1100];
+ 	size_t i;
+ 	int err;
+ 
+@@ -235,25 +258,30 @@ static int create_merge_commit(git_repository *repo, git_index *index, struct me
+ 	if (err != 0) // iOS addition, this was causing a crash
+ 		check_lg2(err, "failed to DWIM reference", git_error_last()->message);
+ 
+-	/* Grab a signature */
+-	check_lg2(git_signature_now(&sign, "Me", "me@example.com"), "failed to create signature", NULL);
++	/* Berrry: the configured identity (user.name/user.email, -c), not "Me" */
++	if ((err = git_signature_default(&sign, repo)) < 0) {
++		handle_signature_create_error(err);
++		free(parents);
++		return err;
++	}
+ 
+-#define MERGE_COMMIT_MSG "Merge %s '%s'"
+ 	/* Prepare a standard merge commit message */
+-	if (merge_ref != NULL) {
++	fetchhead.oid = git_annotated_commit_id(merge_commit);
++	if (merge_ref != NULL &&
++	    (git_reference_is_branch(merge_ref) || git_reference_is_remote(merge_ref))) {
+ 		check_lg2(git_branch_name(&msg_target, merge_ref), "failed to get branch name of merged ref", NULL);
++		snprintf(msg, sizeof(msg), "Merge %s '%s'",
++			git_reference_is_remote(merge_ref) ? "remote-tracking branch" : "branch", msg_target);
++	} else if (!strcmp(opts->heads[0], "FETCH_HEAD") &&
++	           git_repository_fetchhead_foreach(repo, describe_fetchhead, &fetchhead) != 0 &&
++	           fetchhead.desc[0]) {
++		git_error_clear();
++		snprintf(msg, sizeof(msg), "Merge %s", fetchhead.desc);
+ 	} else {
+-		msg_target = git_oid_tostr_s(git_annotated_commit_id(merge_commit));
++		git_error_clear();
++		snprintf(msg, sizeof(msg), "Merge commit '%s'", git_oid_tostr_s(fetchhead.oid));
+ 	}
+ 
+-	msglen = snprintf(NULL, 0, MERGE_COMMIT_MSG, (merge_ref ? "branch" : "commit"), msg_target);
+-	if (msglen > 0) msglen++;
+-	msg = malloc(msglen);
+-	err = snprintf(msg, msglen, MERGE_COMMIT_MSG, (merge_ref ? "branch" : "commit"), msg_target);
+-
+-	/* This is only to silence the compiler */
+-	if (err < 0) goto cleanup;
+-
+ 	/* Setup our parent commits */
+ 	err = git_reference_peel((git_object **)&parents[0], head_ref, GIT_OBJECT_COMMIT);
+ 	check_lg2(err, "failed to peel head reference", NULL);
+@@ -277,7 +305,6 @@ static int create_merge_commit(git_repository *repo, git_index *index, struct me
+ 	/* We're done merging, cleanup the repository state */
+ 	git_repository_state_cleanup(repo);
+ 
+-cleanup:
+ 	free(parents);
+ 	return err;
+ }
+@@ -378,9 +405,11 @@ int lg2_merge(git_repository *repo, int argc, char **argv)
+ 	if (git_index_has_conflicts(index)) {
+ 		/* Handle conflicts */
+ 		output_conflicts(index);
++		fprintf(stderr, "Automatic merge failed; fix conflicts and then commit the result.\n");
++		err = 1;
+ 	} else if (!opts.no_commit) {
+-		create_merge_commit(repo, index, &opts);
+-		printf("Merge made\n");
++		if ((err = create_merge_commit(repo, index, &opts)) == 0)
++			printf("Merge made\n");
+ 	}
+ 
+ cleanup:
+diff --git a/examples/pull.c b/examples/pull.c
+index b813bcbe1..8c904358c 100644
+--- a/examples/pull.c
++++ b/examples/pull.c
+@@ -71,9 +71,9 @@ int lg2_pull(git_repository *repo, int argc, char **argv)
+ 	}
+ 
+ 	/* Figure out whether it's a named remote or a URL */
+-	printf("Fetching %s for repo %p\n", origin, repo);
++	printf("Fetching %s\n", origin);
+ 	if (git_remote_lookup(&remote, repo, origin) < 0)
+-		if (git_remote_create_anonymous(&remote, repo, argv[1]) < 0)
++		if (git_remote_create_anonymous(&remote, repo, origin) < 0)
+ 			goto on_error;
+ 
+ 	/* Set up the callbacks (only update_refs for now) */
+@@ -103,7 +103,7 @@ int lg2_pull(git_repository *repo, int argc, char **argv)
+ 		printf("\rReceived %u/%u objects in %" PRIuZ " bytes (used %u local objects)\n",
+ 		       stats->indexed_objects, stats->total_objects, stats->received_bytes, stats->local_objects);
+ 	} else{
+-		printf("\rReceived %u/%u objects in %" PRIuZ "bytes\n",
++		printf("\rReceived %u/%u objects in %" PRIuZ " bytes\n",
+ 			stats->indexed_objects, stats->total_objects, stats->received_bytes);
+ 	}
+ 
+diff --git a/examples/remote.c b/examples/remote.c
+index 14fac030c..dca3f577e 100644
+--- a/examples/remote.c
++++ b/examples/remote.c
+@@ -27,7 +27,8 @@ enum subcmd {
+ 	subcmd_remove,
+ 	subcmd_rename,
+ 	subcmd_seturl,
+-	subcmd_show
++	subcmd_show,
++	subcmd_geturl
+ };
+ 
+ struct remote_opts {
+@@ -43,6 +44,7 @@ static int cmd_remove(git_repository *repo, struct remote_opts *o);
+ static int cmd_rename(git_repository *repo, struct remote_opts *o);
+ static int cmd_seturl(git_repository *repo, struct remote_opts *o);
+ static int cmd_show(git_repository *repo, struct remote_opts *o);
++static int cmd_geturl(git_repository *repo, struct remote_opts *o);
+ 
+ static void parse_subcmd(
+ 	struct remote_opts *opt, int argc, char **argv);
+@@ -72,6 +74,9 @@ int lg2_remote(git_repository *repo, int argc, char *argv[])
+ 	case subcmd_show:
+ 		retval = cmd_show(repo, &opt);
+ 		break;
++	case subcmd_geturl:
++		retval = cmd_geturl(repo, &opt);
++		break;
+ 	}
+ 
+ 	return retval;
+@@ -212,14 +217,37 @@ static int cmd_show(git_repository *repo, struct remote_opts *o)
+ 	return 0;
+ }
+ 
++static int cmd_geturl(git_repository *repo, struct remote_opts *o)
++{
++	git_remote *remote = NULL;
++	const char *url;
++
++	if (o->argc != 1)
++		usage("you need to specify a remote name", NULL);
++	if (git_remote_lookup(&remote, repo, o->argv[0]) < 0) {
++		fprintf(stderr, "error: No such remote '%s'\n", o->argv[0]);
++		return 2;
++	}
++	url = git_remote_url(remote);
++	if (url)
++		printf("%s\n", url);
++	git_remote_free(remote);
++	return 0;
++}
++
+ static void parse_subcmd(
+ 	struct remote_opts *opt, int argc, char **argv)
+ {
+ 	char *arg = argv[1];
+ 	enum subcmd cmd = 0;
+ 
+-	if (argc < 2)
+-		usage("no command specified", NULL);
++	/* Like git: bare `remote` lists names, `remote -v` lists URLs. */
++	if (argc < 2 || !strcmp(arg, "-v") || !strcmp(arg, "--verbose")) {
++		opt->cmd = subcmd_show;
++		opt->argc = argc - 1;
++		opt->argv = argv + 1;
++		return;
++	}
+ 
+ 	if (!strcmp(arg, "add")) {
+ 		cmd = subcmd_add;
+@@ -231,6 +259,8 @@ static void parse_subcmd(
+ 		cmd = subcmd_seturl;
+ 	} else if (!strcmp(arg, "show")) {
+ 		cmd = subcmd_show;
++	} else if (!strcmp(arg, "get-url")) {
++		cmd = subcmd_geturl;
+ 	} else {
+ 		usage("command is not valid", arg);
+ 	}
+diff --git a/examples/rev-parse.c b/examples/rev-parse.c
+index 3f68d79b7..aa68e2d8a 100644
+--- a/examples/rev-parse.c
++++ b/examples/rev-parse.c
+@@ -19,15 +19,53 @@ struct parse_state {
+ 	const char *repodir;
+ 	const char *spec;
+ 	int not;
++	int abbrev_ref;
++	int queries;
+ };
+ static void parse_opts(struct parse_state *ps, int argc, char *argv[]);
++static void print_without_trailing_slash(const char *path);
++static void print_prefix(git_repository *repo);
++static void usage(const char *message, const char *arg);
+ static int parse_revision(git_repository *repo, struct parse_state *ps);
+ 
+ int lg2_rev_parse(git_repository *repo, int argc, char *argv[])
+ {
+ 	struct parse_state ps = {0};
++	int i;
++
++	/* Repository queries, printed in argument order like git. */
++	for (i = 1; i < argc; i++) {
++		const char *a = argv[i];
++		if (!strcmp(a, "--show-toplevel")) {
++			const char *workdir = git_repository_workdir(repo);
++			if (!workdir) {
++				fprintf(stderr, "fatal: this operation must be run in a work tree\n");
++				return -1;
++			}
++			print_without_trailing_slash(workdir);
++		} else if (!strcmp(a, "--git-dir") || !strcmp(a, "--absolute-git-dir")) {
++			print_without_trailing_slash(git_repository_path(repo));
++		} else if (!strcmp(a, "--git-common-dir")) {
++			print_without_trailing_slash(git_repository_commondir(repo));
++		} else if (!strcmp(a, "--is-inside-work-tree")) {
++			printf("%s\n", git_repository_is_bare(repo) ? "false" : "true");
++		} else if (!strcmp(a, "--is-inside-git-dir")) {
++			printf("false\n");
++		} else if (!strcmp(a, "--is-bare-repository")) {
++			printf("%s\n", git_repository_is_bare(repo) ? "true" : "false");
++		} else if (!strcmp(a, "--show-prefix")) {
++			print_prefix(repo);
++		} else
++			continue;
++		ps.queries++;
++	}
+ 
+ 	parse_opts(&ps, argc, argv);
++	if (!ps.spec) {
++		if (ps.queries)
++			return 0;
++		usage("Missing revision", NULL);
++	}
+ 
+ 	check_lg2(parse_revision(repo, &ps), "Parsing", NULL);
+ 
+@@ -57,6 +95,15 @@ static void parse_opts(struct parse_state *ps, int argc, char *argv[])
+ 			ps->spec = a;
+ 		} else if (!strcmp(a, "--not"))
+ 			ps->not = !ps->not;
++		else if (!strcmp(a, "--abbrev-ref"))
++			ps->abbrev_ref = 1;
++		else if (!strcmp(a, "--verify") || !strcmp(a, "-q") || !strcmp(a, "--quiet"))
++			;
++		else if (!strcmp(a, "--show-toplevel") || !strcmp(a, "--git-dir") ||
++		         !strcmp(a, "--absolute-git-dir") || !strcmp(a, "--git-common-dir") ||
++		         !strcmp(a, "--is-inside-work-tree") || !strcmp(a, "--is-inside-git-dir") ||
++		         !strcmp(a, "--is-bare-repository") || !strcmp(a, "--show-prefix"))
++			;
+ 		else if (!match_str_arg(&ps->repodir, &args, "--git-dir"))
+ 			usage("Cannot handle argument", a);
+ 	}
+@@ -67,6 +114,17 @@ static int parse_revision(git_repository *repo, struct parse_state *ps)
+ 	git_revspec rs;
+ 	char str[GIT_OID_SHA1_HEXSIZE + 1];
+ 
++	if (ps->abbrev_ref) {
++		git_object *object = NULL;
++		git_reference *ref = NULL;
++		check_lg2(git_revparse_ext(&object, &ref, repo, ps->spec), "Could not parse", ps->spec);
++		/* Like git: the short ref name, or the spec itself for a detached HEAD. */
++		printf("%s\n", ref ? git_reference_shorthand(ref) : ps->spec);
++		git_reference_free(ref);
++		git_object_free(object);
++		return 0;
++	}
++
+ 	check_lg2(git_revparse(&rs, repo, ps->spec), "Could not parse", ps->spec);
+ 
+ 	if ((rs.flags & GIT_REVSPEC_SINGLE) != 0) {
+@@ -100,3 +158,29 @@ static int parse_revision(git_repository *repo, struct parse_state *ps)
+ 	return 0;
+ }
+ 
++
++static void print_without_trailing_slash(const char *path)
++{
++	size_t length = strlen(path);
++	if (length > 1 && path[length - 1] == '/')
++		length--;
++	printf("%.*s\n", (int)length, path);
++}
++
++static void print_prefix(git_repository *repo)
++{
++	const char *workdir = git_repository_workdir(repo);
++	char cwd[4096];
++	size_t length;
++
++	if (!workdir || !getcwd(cwd, sizeof(cwd))) {
++		printf("\n");
++		return;
++	}
++	length = strlen(workdir);
++	/* workdir ends in '/'; at the top level cwd is workdir without it. */
++	if (!strncmp(cwd, workdir, length) && cwd[length])
++		printf("%s/\n", cwd + length);
++	else
++		printf("\n");
++}
+diff --git a/examples/ssh-keygen.c b/examples/ssh-keygen.c
+new file mode 100644
+index 000000000..7272e2b49
+--- /dev/null
++++ b/examples/ssh-keygen.c
+@@ -0,0 +1,491 @@
++/*
++ * Berrry: a small ssh-keygen for the iOS app, built into lg2 so git over SSH
++ * has a key to use. It writes the same files OpenSSH does:
++ *
++ *   ssh-keygen [-q] [-t ed25519] [-f keyfile] [-N ""] [-C comment]
++ *   ssh-keygen -l -f keyfile      (print the fingerprint)
++ *   ssh-keygen -y -f keyfile      (print the public key)
++ *
++ * Only Ed25519 keys without a passphrase are generated, never interactively:
++ * the default file is $HOME/.ssh/id_ed25519 and an existing key is never
++ * overwritten. The private key is in OpenSSH's own format
++ * ("openssh-key-v1", cipher none), which libssh2 and OpenSSH both read.
++ *
++ * Written to CC0 like the rest of the examples.
++ */
++
++#include "common.h"
++
++#include <errno.h>
++#include <openssl/evp.h>
++#include <openssl/rand.h>
++
++#define KEYGEN_MAX_BLOB 16384
++
++struct buf {
++	unsigned char *data;
++	size_t len, cap;
++};
++
++static int buf_put(struct buf *b, const void *data, size_t len)
++{
++	if (b->len + len > b->cap) {
++		size_t cap = b->cap ? b->cap * 2 : 256;
++		unsigned char *p;
++		while (cap < b->len + len)
++			cap *= 2;
++		if ((p = realloc(b->data, cap)) == NULL)
++			return -1;
++		b->data = p;
++		b->cap = cap;
++	}
++	memcpy(b->data + b->len, data, len);
++	b->len += len;
++	return 0;
++}
++
++static int buf_u32(struct buf *b, uint32_t v)
++{
++	unsigned char be[4] = { v >> 24, v >> 16, v >> 8, v };
++	return buf_put(b, be, 4);
++}
++
++static int buf_string(struct buf *b, const void *data, size_t len)
++{
++	return buf_u32(b, (uint32_t)len) || buf_put(b, data, len);
++}
++
++static void buf_wipe(struct buf *b)
++{
++	if (b->data != NULL)
++		OPENSSL_cleanse(b->data, b->cap);
++	free(b->data);
++	b->data = NULL;
++	b->len = b->cap = 0;
++}
++
++static char *base64(const unsigned char *in, size_t len, int pad)
++{
++	static const char tab[] =
++		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++	char *out = malloc(len / 3 * 4 + 5), *o = out;
++	size_t i;
++
++	if (out == NULL)
++		return NULL;
++	for (i = 0; i + 2 < len; i += 3) {
++		*o++ = tab[in[i] >> 2];
++		*o++ = tab[((in[i] & 3) << 4) | (in[i + 1] >> 4)];
++		*o++ = tab[((in[i + 1] & 15) << 2) | (in[i + 2] >> 6)];
++		*o++ = tab[in[i + 2] & 63];
++	}
++	if (len - i == 1) {
++		*o++ = tab[in[i] >> 2];
++		*o++ = tab[(in[i] & 3) << 4];
++		if (pad) { *o++ = '='; *o++ = '='; }
++	} else if (len - i == 2) {
++		*o++ = tab[in[i] >> 2];
++		*o++ = tab[((in[i] & 3) << 4) | (in[i + 1] >> 4)];
++		*o++ = tab[(in[i + 1] & 15) << 2];
++		if (pad) *o++ = '=';
++	}
++	*o = '\0';
++	return out;
++}
++
++static int unbase64(struct buf *out, const char *in)
++{
++	unsigned int acc = 0;
++	int bits = 0;
++
++	for (; *in; in++) {
++		int v;
++		char c = *in;
++		if (c >= 'A' && c <= 'Z') v = c - 'A';
++		else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
++		else if (c >= '0' && c <= '9') v = c - '0' + 52;
++		else if (c == '+') v = 62;
++		else if (c == '/') v = 63;
++		else if (c == '=' || c == '\n' || c == '\r' || c == ' ') continue;
++		else return -1;
++		acc = (acc << 6) | (unsigned int)v;
++		bits += 6;
++		if (bits >= 8) {
++			unsigned char byte = (unsigned char)(acc >> (bits - 8));
++			bits -= 8;
++			if (buf_put(out, &byte, 1) < 0)
++				return -1;
++		}
++	}
++	return 0;
++}
++
++static int fingerprint(char **out, const unsigned char *blob, size_t len)
++{
++	unsigned char md[32];
++	unsigned int md_len = 0;
++	char *b64;
++
++	if (!EVP_Digest(blob, len, md, &md_len, EVP_sha256(), NULL) || md_len != 32)
++		return -1;
++	if ((b64 = base64(md, 32, 0)) == NULL)
++		return -1;
++	*out = malloc(strlen(b64) + 8);
++	if (*out != NULL)
++		sprintf(*out, "SHA256:%s", b64);
++	free(b64);
++	return *out ? 0 : -1;
++}
++
++static const char *key_type_label(const unsigned char *blob, size_t len)
++{
++	uint32_t n;
++	if (len < 4)
++		return "?";
++	n = ((uint32_t)blob[0] << 24) | (blob[1] << 16) | (blob[2] << 8) | blob[3];
++	if (n > len - 4)
++		return "?";
++	if (n == 11 && !memcmp(blob + 4, "ssh-ed25519", 11)) return "ED25519";
++	if (n == 7 && !memcmp(blob + 4, "ssh-rsa", 7)) return "RSA";
++	if (n >= 10 && !memcmp(blob + 4, "ecdsa-sha2", 10)) return "ECDSA";
++	return "?";
++}
++
++/* Read the public key blob out of an id_x.pub line ("type base64 comment"). */
++static int read_pub_file(struct buf *blob, char **type, char **comment, const char *path)
++{
++	char *text = read_file(path), *p, *b64, *end;
++	int error = -1;
++
++	if (text == NULL)
++		return -1;
++	p = text;
++	while (*p == ' ' || *p == '\t') p++;
++	end = strpbrk(p, " \t");
++	if (end == NULL)
++		goto done;
++	*end = '\0';
++	*type = strdup(p);
++	b64 = end + 1;
++	while (*b64 == ' ' || *b64 == '\t') b64++;
++	end = strpbrk(b64, " \t\r\n");
++	if (end != NULL) {
++		char *c = end + 1;
++		*end = '\0';
++		while (*c == ' ' || *c == '\t') c++;
++		c[strcspn(c, "\r\n")] = '\0';
++		*comment = strdup(c);
++	} else {
++		*comment = strdup("");
++	}
++	error = unbase64(blob, b64);
++done:
++	free(text);
++	return error;
++}
++
++/* Read the public key blob out of an unencrypted or encrypted openssh-key-v1 file. */
++static int read_private_pub(struct buf *blob, const char *path)
++{
++	static const char begin[] = "-----BEGIN OPENSSH PRIVATE KEY-----";
++	static const char finish[] = "-----END OPENSSH PRIVATE KEY-----";
++	char *text = read_file(path), *start, *stop;
++	struct buf raw = { 0 };
++	size_t off;
++	int i, error = -1;
++
++	if (text == NULL)
++		return -1;
++	if ((start = strstr(text, begin)) == NULL || (stop = strstr(start, finish)) == NULL)
++		goto done;
++	*stop = '\0';
++	if (unbase64(&raw, start + sizeof(begin) - 1) < 0)
++		goto done;
++	if (raw.len < 15 || memcmp(raw.data, "openssh-key-v1", 15))
++		goto done;
++	off = 15;
++	/* ciphername, kdfname, kdfoptions, then the key count */
++	for (i = 0; i < 3; i++) {
++		uint32_t n;
++		if (off + 4 > raw.len) goto done;
++		n = ((uint32_t)raw.data[off] << 24) | (raw.data[off + 1] << 16) |
++		    (raw.data[off + 2] << 8) | raw.data[off + 3];
++		off += 4;
++		if (n > raw.len - off) goto done;
++		off += n;
++	}
++	off += 4;
++	if (off + 4 > raw.len) goto done;
++	{
++		uint32_t n = ((uint32_t)raw.data[off] << 24) | (raw.data[off + 1] << 16) |
++		             (raw.data[off + 2] << 8) | raw.data[off + 3];
++		off += 4;
++		if (n > raw.len - off) goto done;
++		error = buf_put(blob, raw.data + off, n);
++	}
++done:
++	buf_wipe(&raw);
++	free(text);
++	return error;
++}
++
++static int write_file_mode(const char *path, const void *data, size_t len, mode_t mode)
++{
++	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, mode);
++	ssize_t n;
++	if (fd < 0)
++		return -1;
++	n = write(fd, data, len);
++	close(fd);
++	if (n != (ssize_t)len) {
++		unlink(path);
++		return -1;
++	}
++	return 0;
++}
++
++static int usage_error(void)
++{
++	fprintf(stderr,
++		"usage: ssh-keygen [-q] [-t ed25519] [-f keyfile] [-N \"\"] [-C comment]\n"
++		"       ssh-keygen -l -f keyfile\n"
++		"       ssh-keygen -y -f keyfile\n"
++		"Only Ed25519 keys without a passphrase can be generated here.\n");
++	return 1;
++}
++
++static char *default_key_path(void)
++{
++	const char *home = getenv("HOME");
++	char *path;
++	if (home == NULL)
++		return NULL;
++	path = malloc(strlen(home) + 20);
++	if (path != NULL)
++		sprintf(path, "%s/.ssh/id_ed25519", home);
++	return path;
++}
++
++static int show_key(const char *path, int want_fingerprint)
++{
++	struct buf blob = { 0 };
++	char *type = NULL, *comment = NULL, *pub_path = NULL, *fp = NULL, *b64 = NULL;
++	int error = 1;
++	size_t n = strlen(path);
++
++	if (n > 4 && !strcmp(path + n - 4, ".pub")) {
++		if (read_pub_file(&blob, &type, &comment, path) < 0)
++			goto fail;
++	} else if (want_fingerprint && (pub_path = malloc(n + 5)) != NULL &&
++	           (sprintf(pub_path, "%s.pub", path), access(pub_path, R_OK) == 0)) {
++		if (read_pub_file(&blob, &type, &comment, pub_path) < 0)
++			goto fail;
++	} else if (read_private_pub(&blob, path) < 0) {
++		goto fail;
++	}
++
++	if (want_fingerprint) {
++		if (fingerprint(&fp, blob.data, blob.len) < 0)
++			goto fail;
++		printf("%d %s %s (%s)\n", strcmp(key_type_label(blob.data, blob.len), "ED25519") ? 0 : 256,
++			fp, comment && *comment ? comment : "no comment", key_type_label(blob.data, blob.len));
++	} else {
++		uint32_t tn = blob.len >= 4 ? ((uint32_t)blob.data[0] << 24) | (blob.data[1] << 16) |
++		                              (blob.data[2] << 8) | blob.data[3] : 0;
++		if (tn == 0 || tn > blob.len - 4 || (b64 = base64(blob.data, blob.len, 1)) == NULL)
++			goto fail;
++		printf("%.*s %s\n", (int)tn, blob.data + 4, b64);
++	}
++	error = 0;
++	goto done;
++fail:
++	fprintf(stderr, "%s is not a public key file or an OpenSSH private key.\n", path);
++done:
++	buf_wipe(&blob);
++	free(type);
++	free(comment);
++	free(pub_path);
++	free(fp);
++	free(b64);
++	return error;
++}
++
++int ssh_keygen_main(int argc, char **argv)
++{
++	const char *type = "ed25519", *passphrase = "", *comment = NULL;
++	char *path = NULL, *pub_path = NULL, *dir = NULL, *slash, *default_comment = NULL;
++	char *fp = NULL, *b64 = NULL, *pem = NULL, *publine = NULL;
++	int quiet = 0, list = 0, print_pub = 0, error = 1, i;
++	EVP_PKEY *pkey = NULL;
++	EVP_PKEY_CTX *pctx = NULL;
++	unsigned char pub[32], priv[32];
++	size_t pub_len = sizeof(pub), priv_len = sizeof(priv), k, pos;
++	struct buf blob = { 0 }, secret = { 0 }, file = { 0 };
++	uint32_t check;
++
++	for (i = 1; i < argc; i++) {
++		const char *a = argv[i];
++		if (!strcmp(a, "-q")) quiet = 1;
++		else if (!strcmp(a, "-l")) list = 1;
++		else if (!strcmp(a, "-y")) print_pub = 1;
++		else if ((!strcmp(a, "-t") || !strcmp(a, "-f") || !strcmp(a, "-N") ||
++		          !strcmp(a, "-C") || !strcmp(a, "-b")) && i + 1 < argc) {
++			const char *v = argv[++i];
++			if (a[1] == 't') type = v;
++			else if (a[1] == 'f') { free(path); path = strdup(v); }
++			else if (a[1] == 'N') passphrase = v;
++			else if (a[1] == 'C') comment = v;
++			/* -b (bits) has no meaning for Ed25519 */
++		} else if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
++			usage_error();
++			free(path);
++			return 0;
++		} else {
++			free(path);
++			return usage_error();
++		}
++	}
++
++	if (path == NULL && (path = default_key_path()) == NULL) {
++		fprintf(stderr, "ssh-keygen: HOME is not set; pass -f keyfile\n");
++		return 1;
++	}
++	if (list || print_pub) {
++		error = show_key(path, list);
++		free(path);
++		return error;
++	}
++	if (strcmp(type, "ed25519") != 0) {
++		fprintf(stderr, "ssh-keygen: only -t ed25519 is supported here\n");
++		goto out;
++	}
++	if (*passphrase) {
++		fprintf(stderr, "ssh-keygen: passphrases are not supported here; use -N \"\"\n");
++		goto out;
++	}
++	if ((pub_path = malloc(strlen(path) + 5)) == NULL)
++		goto out;
++	sprintf(pub_path, "%s.pub", path);
++	if (access(path, F_OK) == 0 || access(pub_path, F_OK) == 0) {
++		fprintf(stderr, "%s already exists; not overwriting it.\n",
++			access(path, F_OK) == 0 ? path : pub_path);
++		goto out;
++	}
++	if ((dir = strdup(path)) != NULL && (slash = strrchr(dir, '/')) != NULL && slash != dir) {
++		*slash = '\0';
++		if (mkdir(dir, 0700) < 0 && errno != EEXIST) {
++			fprintf(stderr, "ssh-keygen: cannot create %s: %s\n", dir, strerror(errno));
++			goto out;
++		}
++	}
++	if (comment == NULL) {
++		const char *user = getenv("USER");
++		char host[256] = "berrry";
++		gethostname(host, sizeof(host) - 1);
++		host[sizeof(host) - 1] = '\0';
++		if ((default_comment = malloc(strlen(user ? user : "mobile") + strlen(host) + 2)) == NULL)
++			goto out;
++		sprintf(default_comment, "%s@%s", user ? user : "mobile", host);
++		comment = default_comment;
++	}
++
++	if (!quiet)
++		printf("Generating public/private ed25519 key pair.\n");
++	if ((pctx = EVP_PKEY_CTX_new_id(EVP_PKEY_ED25519, NULL)) == NULL ||
++	    EVP_PKEY_keygen_init(pctx) <= 0 || EVP_PKEY_keygen(pctx, &pkey) <= 0 ||
++	    EVP_PKEY_get_raw_public_key(pkey, pub, &pub_len) <= 0 ||
++	    EVP_PKEY_get_raw_private_key(pkey, priv, &priv_len) <= 0 ||
++	    pub_len != 32 || priv_len != 32 ||
++	    RAND_bytes((unsigned char *)&check, sizeof(check)) <= 0) {
++		fprintf(stderr, "ssh-keygen: key generation failed\n");
++		goto out;
++	}
++
++	/* public key blob: string "ssh-ed25519", string pub */
++	if (buf_string(&blob, "ssh-ed25519", 11) || buf_string(&blob, pub, 32))
++		goto out;
++
++	/* private section: check ints, key, comment, then 1,2,3... padding to 8 */
++	{
++		unsigned char seed_pub[64];
++		memcpy(seed_pub, priv, 32);
++		memcpy(seed_pub + 32, pub, 32);
++		if (buf_u32(&secret, check) || buf_u32(&secret, check) ||
++		    buf_string(&secret, "ssh-ed25519", 11) || buf_string(&secret, pub, 32) ||
++		    buf_string(&secret, seed_pub, 64) || buf_string(&secret, comment, strlen(comment))) {
++			OPENSSL_cleanse(seed_pub, sizeof(seed_pub));
++			goto out;
++		}
++		OPENSSL_cleanse(seed_pub, sizeof(seed_pub));
++		for (k = 1; secret.len % 8; k++) {
++			unsigned char padb = (unsigned char)k;
++			if (buf_put(&secret, &padb, 1))
++				goto out;
++		}
++	}
++
++	if (buf_put(&file, "openssh-key-v1", 15) || buf_string(&file, "none", 4) ||
++	    buf_string(&file, "none", 4) || buf_string(&file, "", 0) || buf_u32(&file, 1) ||
++	    buf_string(&file, blob.data, blob.len) || buf_string(&file, secret.data, secret.len))
++		goto out;
++
++	if ((b64 = base64(file.data, file.len, 1)) == NULL)
++		goto out;
++	{
++		size_t b64_len = strlen(b64);
++		struct buf text = { 0 };
++		const char *begin = "-----BEGIN OPENSSH PRIVATE KEY-----\n";
++		const char *finish = "-----END OPENSSH PRIVATE KEY-----\n";
++		int bad = buf_put(&text, begin, strlen(begin));
++		for (pos = 0; !bad && pos < b64_len; pos += 70) {
++			size_t n = b64_len - pos < 70 ? b64_len - pos : 70;
++			bad = buf_put(&text, b64 + pos, n) || buf_put(&text, "\n", 1);
++		}
++		bad = bad || buf_put(&text, finish, strlen(finish));
++		if (bad || write_file_mode(path, text.data, text.len, 0600) < 0) {
++			fprintf(stderr, "ssh-keygen: cannot write %s: %s\n", path, strerror(errno));
++			buf_wipe(&text);
++			goto out;
++		}
++		buf_wipe(&text);
++		OPENSSL_cleanse(b64, b64_len);
++	}
++
++	free(b64);
++	if ((b64 = base64(blob.data, blob.len, 1)) == NULL)
++		goto out;
++	if ((publine = malloc(strlen(b64) + strlen(comment) + 16)) == NULL)
++		goto out;
++	sprintf(publine, "ssh-ed25519 %s %s\n", b64, comment);
++	if (write_file_mode(pub_path, publine, strlen(publine), 0644) < 0) {
++		fprintf(stderr, "ssh-keygen: cannot write %s: %s\n", pub_path, strerror(errno));
++		unlink(path);
++		goto out;
++	}
++
++	if (!quiet) {
++		if (fingerprint(&fp, blob.data, blob.len) < 0)
++			goto out;
++		printf("Your identification has been saved in %s\n", path);
++		printf("Your public key has been saved in %s\n", pub_path);
++		printf("The key fingerprint is:\n%s %s\n", fp, comment);
++	}
++	error = 0;
++
++out:
++	OPENSSL_cleanse(priv, sizeof(priv));
++	EVP_PKEY_free(pkey);
++	EVP_PKEY_CTX_free(pctx);
++	buf_wipe(&secret);
++	buf_wipe(&file);
++	buf_wipe(&blob);
++	free(path);
++	free(pub_path);
++	free(dir);
++	free(default_comment);
++	free(fp);
++	free(b64);
++	free(publine);
++	free(pem);
++	return error;
++}
+diff --git a/include/git2/sys/ssh_config.h b/include/git2/sys/ssh_config.h
+new file mode 100644
+index 000000000..d2adb5ff5
+--- /dev/null
++++ b/include/git2/sys/ssh_config.h
+@@ -0,0 +1,58 @@
++/*
++ * Copyright (C) the libgit2 contributors. All rights reserved.
++ *
++ * This file is part of libgit2, distributed under the GNU GPL v2 with
++ * a Linking Exception. For full terms see the included COPYING file.
++ */
++#ifndef INCLUDE_sys_git_ssh_config_h__
++#define INCLUDE_sys_git_ssh_config_h__
++
++#include "git2/common.h"
++
++/**
++ * @file git2/sys/ssh_config.h
++ * @brief Berrry: the subset of ~/.ssh/config the libssh2 transport honours
++ *
++ * Host blocks (several patterns, `*` and `?` globs, `!` negation), HostName,
++ * Port, User, IdentityFile (several, in order), StrictHostKeyChecking and
++ * UserKnownHostsFile. The first value seen for an option wins, as in
++ * OpenSSH; IdentityFile accumulates. Match blocks never match, Include is
++ * skipped, and every other option is ignored.
++ */
++GIT_BEGIN_DECL
++
++typedef enum {
++	GIT_SSH_STRICT_ACCEPT_NEW = 0, /* default, and "ask" */
++	GIT_SSH_STRICT_YES = 1,
++	GIT_SSH_STRICT_NO = 2
++} git_ssh_strict_t;
++
++typedef struct {
++	char *alias;             /* the host as written in the URL */
++	char *hostname;          /* HostName, or the alias */
++	char *port;              /* the URL's port, else Port, else NULL */
++	char *user;              /* User, or NULL */
++	char **identity_files;   /* expanded IdentityFile values, in order */
++	size_t identity_files_count;
++	char **known_hosts_files; /* expanded UserKnownHostsFile, or ~/.ssh/known_hosts */
++	size_t known_hosts_files_count;
++	git_ssh_strict_t strict;
++} git_ssh_host_config;
++
++/** Look up `alias` in ~/.ssh/config ($SSH_HOME or $HOME read per call). */
++GIT_EXTERN(int) git_ssh_host_config_lookup(
++	git_ssh_host_config *out,
++	const char *alias,
++	const char *url_user,
++	const char *url_port);
++
++/** The same, for an ssh:// or scp-style ([user@]host:path) remote URL. */
++GIT_EXTERN(int) git_ssh_host_config_lookup_url(
++	git_ssh_host_config *out,
++	const char *url);
++
++GIT_EXTERN(void) git_ssh_host_config_dispose(git_ssh_host_config *cfg);
++
++GIT_END_DECL
++
++#endif
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 3f8e84239..f76bbecc1 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -92,128 +92,8 @@ check_symbol_exists(getloadavg stdlib.h GIT_RAND_GETLOADAVG)
+ 
+ # poll
+ 
+-# Optional external dependency: zlib
+-SanitizeBool(USE_BUNDLED_ZLIB)
+-IF(USE_BUNDLED_ZLIB STREQUAL ON)
+-	SET(USE_BUNDLED_ZLIB "Bundled")
+-ENDIF()
+-
+-IF(USE_BUNDLED_ZLIB STREQUAL "OFF")
+-	FIND_PACKAGE(ZLIB)
+-	IF(ZLIB_FOUND)
+-		LIST(APPEND LIBGIT2_SYSTEM_INCLUDES ${ZLIB_INCLUDE_DIRS})
+-		LIST(APPEND LIBGIT2_LIBS ${ZLIB_LIBRARIES})
+-		IF(APPLE OR CMAKE_SYSTEM_NAME MATCHES "FreeBSD")
+-			LIST(APPEND LIBGIT2_PC_LIBS "-lz")
+-		ELSE()
+-			LIST(APPEND LIBGIT2_PC_REQUIRES "zlib")
+-		ENDIF()
+-		ADD_FEATURE_INFO(zlib ON "using system zlib")
+-	ELSE()
+-		MESSAGE(STATUS "zlib was not found; using bundled 3rd-party sources." )
+-	ENDIF()
+-ENDIF()
+-IF(USE_BUNDLED_ZLIB STREQUAL "Chromium")
+-	ADD_SUBDIRECTORY("${libgit2_SOURCE_DIR}/deps/chromium-zlib" "${libgit2_BINARY_DIR}/deps/chromium-zlib")
+-	LIST(APPEND LIBGIT2_INCLUDES "${libgit2_SOURCE_DIR}/deps/chromium-zlib")
+-	LIST(APPEND LIBGIT2_OBJECTS $<TARGET_OBJECTS:chromium_zlib>)
+-	ADD_FEATURE_INFO(zlib ON "using (Chromium) bundled zlib")
+-ELSEIF(USE_BUNDLED_ZLIB OR NOT ZLIB_FOUND)
+-	ADD_SUBDIRECTORY("${libgit2_SOURCE_DIR}/deps/zlib" "${libgit2_BINARY_DIR}/deps/zlib")
+-	LIST(APPEND LIBGIT2_INCLUDES "${libgit2_SOURCE_DIR}/deps/zlib")
+-	LIST(APPEND LIBGIT2_OBJECTS $<TARGET_OBJECTS:zlib>)
+-	ADD_FEATURE_INFO(zlib ON "using bundled zlib")
+-ENDIF()
+-
+-# Optional external dependency: libssh2
+-IF (USE_SSH)
+-	FIND_PKGLIBRARIES(LIBSSH2 libssh2)
+-	# MacOSX / iOS / simulator:
+-	if (NOT LIBSSH2_FOUND)
+-	    SET(LIBSSH2_FOUND 1)
+-	    SET(LIBSSH2_LIBRARIES "-framework libssh2 -framework openssl")
+-	ENDIF()
+-ENDIF()
+-IF (LIBSSH2_FOUND)
+-	SET(GIT_SSH 1)
+-	LIST(APPEND LIBGIT2_SYSTEM_INCLUDES ${LIBSSH2_INCLUDE_DIRS})
+-	LIST(APPEND LIBGIT2_LIBS ${LIBSSH2_LIBRARIES})
+-	LIST(APPEND LIBGIT2_PC_LIBS ${LIBSSH2_LDFLAGS})
+-
+-	CHECK_LIBRARY_EXISTS("${LIBSSH2_LIBRARIES}" libssh2_userauth_publickey_frommemory "${LIBSSH2_LIBRARY_DIRS}" HAVE_LIBSSH2_MEMORY_CREDENTIALS)
+-	IF (HAVE_LIBSSH2_MEMORY_CREDENTIALS)
+-		SET(GIT_SSH_MEMORY_CREDENTIALS 1)
+-	ENDIF()
+-ELSE()
+-	MESSAGE(STATUS "LIBSSH2 not found. Set CMAKE_PREFIX_PATH if it is installed outside of the default search path.")
+-ENDIF()
+-ADD_FEATURE_INFO(SSH GIT_SSH "SSH transport support")
+-
+-# Optional external dependency: ntlmclient
+-IF (USE_NTLMCLIENT)
+-	SET(GIT_NTLM 1)
+-	ADD_SUBDIRECTORY("${libgit2_SOURCE_DIR}/deps/ntlmclient" "${libgit2_BINARY_DIR}/deps/ntlmclient")
+-	LIST(APPEND LIBGIT2_INCLUDES "${libgit2_SOURCE_DIR}/deps/ntlmclient")
+-	LIST(APPEND LIBGIT2_OBJECTS "$<TARGET_OBJECTS:ntlmclient>")
+-ENDIF()
+-ADD_FEATURE_INFO(ntlmclient GIT_NTLM "NTLM authentication support for Unix")
+-
+-# Optional external dependency: GSSAPI
+-
+-INCLUDE(SelectGSSAPI)
+-
+-# Optional external dependency: iconv
+-IF (USE_ICONV)
+-	FIND_PACKAGE(Iconv)
+-ENDIF()
+-IF (ICONV_FOUND)
+-	SET(GIT_USE_ICONV 1)
+-	LIST(APPEND LIBGIT2_SYSTEM_INCLUDES ${ICONV_INCLUDE_DIR})
+-	LIST(APPEND LIBGIT2_LIBS ${ICONV_LIBRARIES})
+-	LIST(APPEND LIBGIT2_PC_LIBS ${ICONV_LIBRARIES})
+-ENDIF()
+-ADD_FEATURE_INFO(iconv GIT_USE_ICONV "iconv encoding conversion support")
+-
+-
+-IF (THREADSAFE)
+-	IF (NOT WIN32)
+-		FIND_PACKAGE(Threads REQUIRED)
+-	ENDIF()
+-
+-	SET(GIT_THREADS 1)
+-ENDIF()
+-
+-IF (USE_NSEC)
+-	SET(GIT_USE_NSEC 1)
+-ENDIF()
+-
+-IF (HAVE_STRUCT_STAT_ST_MTIM)
+-	SET(GIT_USE_STAT_MTIM 1)
+-ELSEIF (HAVE_STRUCT_STAT_ST_MTIMESPEC)
+-	SET(GIT_USE_STAT_MTIMESPEC 1)
+-ELSEIF (HAVE_STRUCT_STAT_ST_MTIME_NSEC)
+-	SET(GIT_USE_STAT_MTIME_NSEC 1)
+-ENDIF()
+-
+-target_compile_definitions(git2internal PRIVATE _FILE_OFFSET_BITS=64)
+-
+-# Collect sourcefiles
+-file(GLOB SRC_H
+-	"${libgit2_SOURCE_DIR}/include/git2.h"
+-	"${libgit2_SOURCE_DIR}/include/git2/*.h"
+-	"${libgit2_SOURCE_DIR}/include/git2/sys/*.h")
+-list(SORT SRC_H)
+-target_sources(git2internal PRIVATE ${SRC_H})
+-
+-# On Windows use specific platform sources
+-if(WIN32 AND NOT CYGWIN)
+-	SET(WIN_RC "win32/git2.rc")
+-
+-	file(GLOB SRC_OS win32/*.c win32/*.h)
+-	list(SORT SRC_OS)
+-	target_sources(git2internal PRIVATE ${SRC_OS})
+-elseif(AMIGA)
+-	target_compile_definitions(git2internal PRIVATE NO_ADDRINFO NO_READDIR_R NO_MMAP)
++if(WIN32)
++	set(GIT_IO_WSAPOLL 1)
+ else()
+ 	check_symbol_exists(poll poll.h GIT_IO_POLL)
+ 	check_symbol_exists(select sys/select.h GIT_IO_SELECT)
+diff --git a/src/libgit2/transports/ssh_config.c b/src/libgit2/transports/ssh_config.c
+new file mode 100644
+index 000000000..54bdef251
+--- /dev/null
++++ b/src/libgit2/transports/ssh_config.c
+@@ -0,0 +1,456 @@
++/*
++ * Copyright (C) the libgit2 contributors. All rights reserved.
++ *
++ * This file is part of libgit2, distributed under the GNU GPL v2 with
++ * a Linking Exception. For full terms see the included COPYING file.
++ */
++
++/*
++ * Berrry: a small ~/.ssh/config reader for the libssh2 transport and lg2's
++ * credential callback. See git2/sys/ssh_config.h for what is supported.
++ */
++
++#include "ssh_config.h"
++
++#include "futils.h"
++#include "net.h"
++#include "sysdir.h"
++
++#include <ctype.h>
++
++#if defined(__APPLE__)
++# include <TargetConditionals.h>
++#endif
++#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
++extern __thread FILE *thread_stderr;
++#endif
++
++FILE *git_ssh__stderr(void)
++{
++#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
++	if (thread_stderr != NULL)
++		return thread_stderr;
++#endif
++	return stderr;
++}
++
++int git_ssh__home(git_str *out)
++{
++	if (git__getenv(out, "SSH_HOME") == 0 || git__getenv(out, "HOME") == 0)
++		return 0;
++	git_error_clear();
++	git_str_clear(out);
++	return git_sysdir_expand_homedir_file(out, "");
++}
++
++int git_ssh__dir_path(git_str *out)
++{
++	git_str home = GIT_STR_INIT;
++	int error;
++
++	if ((error = git_ssh__home(&home)) == 0)
++		error = git_str_joinpath(out, git_str_cstr(&home), ".ssh");
++	git_str_dispose(&home);
++	return error;
++}
++
++/* OpenSSH's match_pattern(): '*' and '?' only, hostnames case-insensitively. */
++static int glob_match(const char *p, const char *s)
++{
++	for (; *p; p++, s++) {
++		if (*p == '*') {
++			while (p[1] == '*')
++				p++;
++			for (;; s++) {
++				if (glob_match(p + 1, s))
++					return 1;
++				if (!*s)
++					return 0;
++			}
++		}
++		if (!*s)
++			return 0;
++		if (*p != '?' && tolower((unsigned char)*p) != tolower((unsigned char)*s))
++			return 0;
++	}
++	return *s == '\0';
++}
++
++/* Split the rest of a line into arguments: whitespace, "quotes", # comments. */
++static int next_arg(const char **pp, git_str *arg)
++{
++	const char *p = *pp;
++
++	git_str_clear(arg);
++	while (*p == ' ' || *p == '\t')
++		p++;
++	if (!*p || *p == '#')
++		return 0;
++	if (*p == '"') {
++		const char *end = strchr(++p, '"');
++		if (end == NULL)
++			end = p + strlen(p);
++		git_str_put(arg, p, end - p);
++		p = *end ? end + 1 : end;
++	} else {
++		const char *start = p;
++		while (*p && *p != ' ' && *p != '\t')
++			p++;
++		git_str_put(arg, start, p - start);
++	}
++	*pp = p;
++	return git_str_oom(arg) ? -1 : 1;
++}
++
++typedef struct {
++	git_str hostname, port, user, strict;
++	git_vector identity, known_hosts; /* raw, unexpanded strings */
++	int known_hosts_set;
++} config_values;
++
++static int set_first(git_str *dst, const git_str *val)
++{
++	if (git_str_len(dst) > 0 || git_str_len(val) == 0)
++		return 0;
++	return git_str_set(dst, val->ptr, val->size);
++}
++
++static int push_str(git_vector *v, const git_str *val)
++{
++	char *s = git__strdup(git_str_cstr(val));
++	GIT_ERROR_CHECK_ALLOC(s);
++	return git_vector_insert(v, s);
++}
++
++static int host_line_matches(const char *args, const char *alias)
++{
++	git_str pat = GIT_STR_INIT;
++	int matched = 0, rc;
++
++	while ((rc = next_arg(&args, &pat)) > 0) {
++		if (pat.ptr[0] == '!') {
++			if (glob_match(pat.ptr + 1, alias)) {
++				matched = 0;
++				break;
++			}
++		} else if (glob_match(pat.ptr, alias)) {
++			matched = 1;
++		}
++	}
++	git_str_dispose(&pat);
++	return rc < 0 ? -1 : matched;
++}
++
++static int parse_config(config_values *v, const char *buf, const char *alias)
++{
++	git_str line = GIT_STR_INIT, key = GIT_STR_INIT, arg = GIT_STR_INIT;
++	const char *p = buf, *nl;
++	int active = 1, error = 0;
++
++	while (*p) {
++		const char *s, *k;
++
++		nl = strchr(p, '\n');
++		git_str_clear(&line);
++		git_str_put(&line, p, nl ? (size_t)(nl - p) : strlen(p));
++		p = nl ? nl + 1 : p + strlen(p);
++		if (line.size > 0 && line.ptr[line.size - 1] == '\r')
++			git_str_shorten(&line, 1);
++		if (git_str_oom(&line)) {
++			error = -1;
++			break;
++		}
++
++		s = line.ptr;
++		while (*s == ' ' || *s == '\t')
++			s++;
++		if (!*s || *s == '#')
++			continue;
++
++		/* "Keyword value", "Keyword=value" or "Keyword = value" */
++		k = s;
++		while (*s && *s != ' ' && *s != '\t' && *s != '=')
++			s++;
++		git_str_clear(&key);
++		git_str_put(&key, k, s - k);
++		while (*s == ' ' || *s == '\t')
++			s++;
++		if (*s == '=')
++			s++;
++
++		if (!strcasecmp(key.ptr, "Host")) {
++			if ((active = host_line_matches(s, alias)) < 0) {
++				error = -1;
++				break;
++			}
++			continue;
++		}
++		if (!strcasecmp(key.ptr, "Match")) {
++			active = 0; /* unsupported: never matches */
++			continue;
++		}
++		if (!active)
++			continue;
++
++		if (!strcasecmp(key.ptr, "UserKnownHostsFile")) {
++			if (v->known_hosts_set)
++				continue;
++			v->known_hosts_set = 1;
++			while ((error = next_arg(&s, &arg)) > 0) {
++				if (!strcasecmp(arg.ptr, "none"))
++					continue;
++				if ((error = push_str(&v->known_hosts, &arg)) < 0)
++					break;
++			}
++			if (error < 0)
++				break;
++			error = 0;
++			continue;
++		}
++
++		if ((error = next_arg(&s, &arg)) < 0)
++			break;
++		if (error == 0)
++			continue;
++		error = 0;
++
++		if (!strcasecmp(key.ptr, "HostName"))
++			error = set_first(&v->hostname, &arg);
++		else if (!strcasecmp(key.ptr, "Port"))
++			error = set_first(&v->port, &arg);
++		else if (!strcasecmp(key.ptr, "User"))
++			error = set_first(&v->user, &arg);
++		else if (!strcasecmp(key.ptr, "StrictHostKeyChecking"))
++			error = set_first(&v->strict, &arg);
++		else if (!strcasecmp(key.ptr, "IdentityFile"))
++			error = push_str(&v->identity, &arg);
++		/* anything else, Include among them, is ignored */
++		if (error < 0)
++			break;
++	}
++
++	git_str_dispose(&line);
++	git_str_dispose(&key);
++	git_str_dispose(&arg);
++	return error;
++}
++
++typedef struct {
++	const char *home, *ssh_dir, *alias, *hostname, *port, *ruser, *luser;
++} expand_ctx;
++
++/*
++ * ~ and the %-tokens OpenSSH documents for IdentityFile and
++ * UserKnownHostsFile (%d %h %n %p %r %u %%). Unlike OpenSSH, a relative
++ * path is taken relative to ~/.ssh: an in-process command's working
++ * directory is arbitrary.
++ */
++static char *expand_path(const char *in, const expand_ctx *c)
++{
++	git_str out = GIT_STR_INIT;
++	const char *p = in;
++
++	if (p[0] == '~' && (p[1] == '/' || p[1] == '\0')) {
++		git_str_puts(&out, c->home);
++		p++;
++	} else if (p[0] != '/' && p[0] != '%') {
++		git_str_puts(&out, c->ssh_dir);
++		git_str_putc(&out, '/');
++	}
++	for (; *p; p++) {
++		if (*p != '%' || !p[1]) {
++			git_str_putc(&out, *p);
++			continue;
++		}
++		switch (*++p) {
++		case 'd': git_str_puts(&out, c->home); break;
++		case 'h': git_str_puts(&out, c->hostname); break;
++		case 'n': git_str_puts(&out, c->alias); break;
++		case 'p': git_str_puts(&out, c->port); break;
++		case 'r': git_str_puts(&out, c->ruser); break;
++		case 'u': git_str_puts(&out, c->luser); break;
++		case '%': git_str_putc(&out, '%'); break;
++		default: git_str_putc(&out, '%'); git_str_putc(&out, *p); break;
++		}
++	}
++	if (git_str_oom(&out))
++		return NULL;
++	return git_str_detach(&out);
++}
++
++static int expand_list(char ***out, size_t *count, git_vector *in, const expand_ctx *c)
++{
++	size_t i;
++	char *s;
++
++	*count = 0;
++	if (in->length == 0) {
++		*out = NULL;
++		return 0;
++	}
++	*out = git__calloc(in->length, sizeof(char *));
++	GIT_ERROR_CHECK_ALLOC(*out);
++	git_vector_foreach(in, i, s) {
++		if (((*out)[i] = expand_path(s, c)) == NULL)
++			return -1;
++		(*count)++;
++	}
++	return 0;
++}
++
++static char *dup_or_null(const git_str *s)
++{
++	return git_str_len(s) ? git__strdup(s->ptr) : NULL;
++}
++
++int git_ssh_host_config_lookup(
++	git_ssh_host_config *out,
++	const char *alias,
++	const char *url_user,
++	const char *url_port)
++{
++	config_values v = { GIT_STR_INIT, GIT_STR_INIT, GIT_STR_INIT, GIT_STR_INIT, GIT_VECTOR_INIT, GIT_VECTOR_INIT, 0 };
++	git_str home = GIT_STR_INIT, dir = GIT_STR_INIT, path = GIT_STR_INIT,
++		buf = GIT_STR_INIT, luser = GIT_STR_INIT, hostname = GIT_STR_INIT;
++	expand_ctx c;
++	const char *hp;
++	char *s;
++	size_t i;
++	int error;
++
++	GIT_ASSERT_ARG(out);
++	GIT_ASSERT_ARG(alias);
++	memset(out, 0, sizeof(*out));
++
++	if ((error = git_ssh__home(&home)) < 0 ||
++	    (error = git_str_joinpath(&dir, home.ptr, ".ssh")) < 0 ||
++	    (error = git_str_joinpath(&path, dir.ptr, "config")) < 0)
++		goto done;
++
++	error = git_futils_readbuffer(&buf, path.ptr);
++	if (error == GIT_ENOTFOUND) {
++		git_error_clear();
++		error = 0;
++	} else if (error < 0) {
++		goto done;
++	} else if ((error = parse_config(&v, buf.ptr, alias)) < 0) {
++		goto done;
++	}
++
++	/* HostName takes %h (the alias) and %% */
++	for (hp = git_str_len(&v.hostname) ? v.hostname.ptr : alias; *hp; hp++) {
++		if (hp[0] == '%' && hp[1] == 'h') {
++			git_str_puts(&hostname, alias);
++			hp++;
++		} else if (hp[0] == '%' && hp[1] == '%') {
++			git_str_putc(&hostname, '%');
++			hp++;
++		} else {
++			git_str_putc(&hostname, *hp);
++		}
++	}
++
++	if (git__getenv(&luser, "USER") < 0) {
++		git_error_clear();
++		git_str_sets(&luser, "git");
++	}
++
++	out->alias = git__strdup(alias);
++	out->hostname = git_str_detach(&hostname);
++	out->user = dup_or_null(&v.user);
++	out->port = url_port ? git__strdup(url_port) : dup_or_null(&v.port);
++	if (!out->alias || !out->hostname || git_str_oom(&luser)) {
++		error = -1;
++		goto done;
++	}
++
++	if (!git_str_len(&v.strict) || !strcasecmp(v.strict.ptr, "accept-new") || !strcasecmp(v.strict.ptr, "ask"))
++		out->strict = GIT_SSH_STRICT_ACCEPT_NEW;
++	else if (!strcasecmp(v.strict.ptr, "no") || !strcasecmp(v.strict.ptr, "off"))
++		out->strict = GIT_SSH_STRICT_NO;
++	else
++		out->strict = GIT_SSH_STRICT_YES; /* yes, or anything unrecognised */
++
++	c.home = home.ptr;
++	c.ssh_dir = dir.ptr;
++	c.alias = alias;
++	c.hostname = out->hostname;
++	c.port = out->port ? out->port : "22";
++	c.ruser = url_user ? url_user : out->user ? out->user : luser.ptr;
++	c.luser = luser.ptr;
++
++	if (!v.known_hosts_set) {
++		git_str def = GIT_STR_INIT;
++		git_str_sets(&def, "~/.ssh/known_hosts");
++		error = push_str(&v.known_hosts, &def);
++		git_str_dispose(&def);
++		if (error < 0)
++			goto done;
++	}
++
++	if ((error = expand_list(&out->identity_files, &out->identity_files_count, &v.identity, &c)) < 0 ||
++	    (error = expand_list(&out->known_hosts_files, &out->known_hosts_files_count, &v.known_hosts, &c)) < 0)
++		goto done;
++
++done:
++	if (error < 0)
++		git_ssh_host_config_dispose(out);
++	git_vector_foreach(&v.identity, i, s)
++		git__free(s);
++	git_vector_foreach(&v.known_hosts, i, s)
++		git__free(s);
++	git_vector_dispose(&v.identity);
++	git_vector_dispose(&v.known_hosts);
++	git_str_dispose(&v.hostname);
++	git_str_dispose(&v.port);
++	git_str_dispose(&v.user);
++	git_str_dispose(&v.strict);
++	git_str_dispose(&home);
++	git_str_dispose(&dir);
++	git_str_dispose(&path);
++	git_str_dispose(&buf);
++	git_str_dispose(&luser);
++	git_str_dispose(&hostname);
++	return error;
++}
++
++int git_ssh_host_config_lookup_url(git_ssh_host_config *out, const char *url)
++{
++	git_net_url u = GIT_NET_URL_INIT;
++	int error;
++
++	GIT_ASSERT_ARG(out);
++	GIT_ASSERT_ARG(url);
++	memset(out, 0, sizeof(*out));
++
++	if (git_net_str_is_url(url))
++		error = git_net_url_parse(&u, url);
++	else
++		error = git_net_url_parse_scp(&u, url);
++	if (error == 0)
++		error = git_ssh_host_config_lookup(out, u.host, u.username,
++			u.port_specified ? u.port : NULL);
++	git_net_url_dispose(&u);
++	return error;
++}
++
++static void free_list(char **list, size_t count)
++{
++	size_t i;
++	for (i = 0; i < count; i++)
++		git__free(list[i]);
++	git__free(list);
++}
++
++void git_ssh_host_config_dispose(git_ssh_host_config *cfg)
++{
++	if (cfg == NULL)
++		return;
++	git__free(cfg->alias);
++	git__free(cfg->hostname);
++	git__free(cfg->port);
++	git__free(cfg->user);
++	free_list(cfg->identity_files, cfg->identity_files_count);
++	free_list(cfg->known_hosts_files, cfg->known_hosts_files_count);
++	memset(cfg, 0, sizeof(*cfg));
++}
+diff --git a/src/libgit2/transports/ssh_config.h b/src/libgit2/transports/ssh_config.h
+new file mode 100644
+index 000000000..889557b06
+--- /dev/null
++++ b/src/libgit2/transports/ssh_config.h
+@@ -0,0 +1,25 @@
++/*
++ * Copyright (C) the libgit2 contributors. All rights reserved.
++ *
++ * This file is part of libgit2, distributed under the GNU GPL v2 with
++ * a Linking Exception. For full terms see the included COPYING file.
++ */
++#ifndef INCLUDE_transports_ssh_config_h__
++#define INCLUDE_transports_ssh_config_h__
++
++#include "common.h"
++#include "str.h"
++#include "git2/sys/ssh_config.h"
++
++#include <stdio.h>
++
++/* $SSH_HOME, else $HOME, else libgit2's home directory. */
++extern int git_ssh__home(git_str *out);
++
++/* git_ssh__home()/.ssh */
++extern int git_ssh__dir_path(git_str *out);
++
++/* The running command's stderr (thread_stderr inside ios_system). */
++extern FILE *git_ssh__stderr(void);
++
++#endif
+diff --git a/src/libgit2/transports/ssh_libssh2.c b/src/libgit2/transports/ssh_libssh2.c
+index 6469c8d64..f5ad1c296 100644
+--- a/src/libgit2/transports/ssh_libssh2.c
++++ b/src/libgit2/transports/ssh_libssh2.c
+@@ -17,10 +17,17 @@
+ #include "process.h"
+ #include "streams/socket.h"
+ #include "sysdir.h"
++#include "ssh_config.h"
++#include "futils.h"
++#include "fs_path.h"
+ 
+ #include "git2/credential.h"
+ #include "git2/sys/credential.h"
+ 
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
+ #define OWNING_SUBTRANSPORT(s) ((ssh_subtransport *)(s)->parent.subtransport)
+ 
+ extern int git_socket_stream__timeout;
+@@ -423,47 +430,156 @@ static int request_creds(git_credential **out, ssh_subtransport *t, const char *
+ 	return 0;
+ }
+ 
+-#define SSH_DIR          ".ssh"
+-#define KNOWN_HOSTS_FILE "known_hosts"
++/* The key types libssh2 can store; other lines are skipped, not fatal. */
++static int known_hosts_key_type_supported(const char *type, size_t len)
++{
++	static const char *types[] = {
++		"ssh-ed25519", "ssh-rsa", "ssh-dss",
++		"ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"
++	};
++	size_t i;
++
++	for (i = 0; i < ARRAY_SIZE(types); i++)
++		if (strlen(types[i]) == len && !memcmp(types[i], type, len))
++			return 1;
++	return 0;
++}
++
++/* Field `n` (0-based) of a whitespace-separated line. */
++static const char *known_hosts_field(const char *line, int n, size_t *len)
++{
++	const char *p = line;
++
++	for (;;) {
++		const char *start;
++		while (*p == ' ' || *p == '\t')
++			p++;
++		if (!*p)
++			return NULL;
++		start = p;
++		while (*p && *p != ' ' && *p != '\t')
++			p++;
++		if (n-- == 0) {
++			*len = p - start;
++			return start;
++		}
++	}
++}
+ 
+ /*
+- * Load the known_hosts file.
++ * The key field (the third) is base64 of an SSH wire blob that starts with
++ * its own type name; libssh2 compares the text as-is, so a corrupt key
++ * would otherwise read as a changed host key instead of being skipped.
++ */
++static int known_hosts_key_valid(const char *line, const char *type, size_t type_len, git_str *blob)
++{
++	const unsigned char *b;
++	const char *key;
++	size_t key_len;
++
++	if ((key = known_hosts_field(line, 2, &key_len)) == NULL)
++		return 0;
++	git_str_clear(blob);
++	if (git_str_decode_base64(blob, key, key_len) < 0) {
++		git_error_clear();
++		return 0;
++	}
++	b = (const unsigned char *)blob->ptr;
++	return blob->size >= 4 + type_len &&
++		((size_t)b[0] << 24 | (size_t)b[1] << 16 | (size_t)b[2] << 8 | b[3]) == type_len &&
++		!memcmp(b + 4, type, type_len);
++}
++
++/*
++ * Load every known_hosts file into `hosts`, one line at a time. libssh2's
++ * own readfile stops at the first line it cannot parse, and OpenSSH files
++ * routinely hold such lines (@cert-authority, @revoked, sk-* and other key
++ * types, hand-edited junk); those are skipped here instead. The files are
++ * never rewritten, so skipped lines survive an append.
+  *
+- * Returns success but leaves the output NULL if we couldn't find the file.
++ * @revoked keys are collected into `revoked` (base64 blobs, one per line)
++ * and refused for any host. @cert-authority lines are ignored: libssh2 does
++ * not do host certificates.
+  */
+-static int load_known_hosts(LIBSSH2_KNOWNHOSTS **hosts, LIBSSH2_SESSION *session)
++static int load_known_hosts(
++	LIBSSH2_KNOWNHOSTS **hosts,
++	LIBSSH2_SESSION *session,
++	const git_ssh_host_config *hc,
++	git_str *revoked)
+ {
+-	git_str path = GIT_STR_INIT, sshdir = GIT_STR_INIT;
++	git_str buf = GIT_STR_INIT, line = GIT_STR_INIT, blob = GIT_STR_INIT;
+ 	LIBSSH2_KNOWNHOSTS *known_hosts = NULL;
+-	int error;
++	size_t i;
++	int error = 0;
+ 
+ 	GIT_ASSERT_ARG(hosts);
+ 
+-	if ((error = git_sysdir_expand_homedir_file(&sshdir, SSH_DIR)) < 0 ||
+-	    (error = git_str_joinpath(&path, git_str_cstr(&sshdir), KNOWN_HOSTS_FILE)) < 0)
+-		goto out;
+-
+ 	if ((known_hosts = libssh2_knownhost_init(session)) == NULL) {
+ 		ssh_error(session, "error initializing known hosts");
+ 		error = -1;
+ 		goto out;
+ 	}
+ 
+-	/*
+-	 * Try to read the file and consider not finding it as not trusting the
+-	 * host rather than an error.
+-	 */
+-	error = libssh2_knownhost_readfile(known_hosts, git_str_cstr(&path), LIBSSH2_KNOWNHOST_FILE_OPENSSH);
+-	if (error == LIBSSH2_ERROR_FILE)
+-		error = 0;
+-	if (error < 0)
+-		ssh_error(session, "error reading known_hosts");
++	git_str_clear(revoked);
++	for (i = 0; i < hc->known_hosts_files_count; i++) {
++		const char *p, *nl;
++
++		git_str_clear(&buf);
++		if (git_futils_readbuffer(&buf, hc->known_hosts_files[i]) < 0) {
++			/* a missing file just means no host is trusted yet */
++			git_error_clear();
++			continue;
++		}
++
++		for (p = buf.ptr; *p; p = nl ? nl + 1 : p + strlen(p)) {
++			const char *field, *start;
++			size_t len;
++
++			nl = strchr(p, '\n');
++			git_str_clear(&line);
++			git_str_put(&line, p, nl ? (size_t)(nl - p) : strlen(p));
++			if (line.size > 0 && line.ptr[line.size - 1] == '\r')
++				git_str_shorten(&line, 1);
++			if (git_str_oom(&line)) {
++				error = -1;
++				goto out;
++			}
++
++			start = line.ptr;
++			while (*start == ' ' || *start == '\t')
++				start++;
++			if (!*start || *start == '#')
++				continue;
++
++			if (*start == '@') {
++				if ((field = known_hosts_field(start, 0, &len)) != NULL &&
++				    len == 8 && !memcmp(field, "@revoked", 8) &&
++				    (field = known_hosts_field(start, 3, &len)) != NULL) {
++					git_str_put(revoked, field, len);
++					git_str_putc(revoked, '\n');
++				}
++				continue;
++			}
++
++			if ((field = known_hosts_field(start, 1, &len)) == NULL ||
++			    !known_hosts_key_type_supported(field, len) ||
++			    !known_hosts_key_valid(start, field, len, &blob))
++				continue;
++
++			/* failures are lines libssh2 cannot use: skip them */
++			libssh2_knownhost_readline(known_hosts, start, strlen(start),
++				LIBSSH2_KNOWNHOST_FILE_OPENSSH);
++		}
++	}
++	if (git_str_oom(revoked))
++		error = -1;
+ 
+ out:
+ 	*hosts = known_hosts;
+ 
+-	git_str_dispose(&sshdir);
+-	git_str_dispose(&path);
++	git_str_dispose(&buf);
++	git_str_dispose(&line);
++	git_str_dispose(&blob);
+ 
+ 	return error;
+ }
+@@ -525,6 +641,8 @@ static int _git_ssh_session_create(
+ 	LIBSSH2_KNOWNHOSTS **hosts,
+ 	const char *hostname,
+ 	int port,
++	const git_ssh_host_config *hc,
++	git_str *revoked,
+ 	git_stream *io)
+ {
+ 	git_socket_stream *socket = GIT_CONTAINER_OF(io, git_socket_stream, parent);
+@@ -546,7 +664,7 @@ static int _git_ssh_session_create(
+ 		libssh2_session_set_timeout(s, git_socket_stream__timeout);
+ 	}
+ 
+-	if ((rc = load_known_hosts(&known_hosts, s)) < 0) {
++	if ((rc = load_known_hosts(&known_hosts, s, hc, revoked)) < 0) {
+ 		ssh_error(s, "error loading known_hosts");
+ 		libssh2_session_free(s);
+ 		return -1;
+@@ -627,7 +745,8 @@ static int fingerprint_type_mask(int keytype)
+ /*
+  * Check the host against the user's known_hosts file.
+  *
+- * Returns 1/0 for valid/''not-valid or <0 for an error
++ * Returns 1/0 for valid/not-valid or <0 for an error. *mismatch is set when
++ * known_hosts has an entry for this host with a different key.
+  */
+ static int check_against_known_hosts(
+ 	LIBSSH2_SESSION *session,
+@@ -636,11 +755,13 @@ static int check_against_known_hosts(
+ 	int port,
+ 	const char *key,
+ 	size_t key_len,
+-	int key_type)
++	int key_type,
++	int *mismatch)
+ {
+ 	int check, typemask, ret = 0;
+ 	struct libssh2_knownhost *host = NULL;
+ 
++	*mismatch = 0;
+ 	if (known_hosts == NULL)
+ 		return 0;
+ 
+@@ -652,37 +773,168 @@ static int check_against_known_hosts(
+ 	}
+ 
+ 	ret = check == LIBSSH2_KNOWNHOST_CHECK_MATCH ? 1 : 0;
++	*mismatch = check == LIBSSH2_KNOWNHOST_CHECK_MISMATCH;
+ 
+ 	return ret;
+ }
+ 
++static int known_host_key_mask(int key_type)
++{
++	switch (key_type) {
++	case LIBSSH2_HOSTKEY_TYPE_RSA:
++		return LIBSSH2_KNOWNHOST_KEY_SSHRSA;
++	case LIBSSH2_HOSTKEY_TYPE_DSS:
++		return LIBSSH2_KNOWNHOST_KEY_SSHDSS;
++#ifdef LIBSSH2_HOSTKEY_TYPE_ECDSA_256
++	case LIBSSH2_HOSTKEY_TYPE_ECDSA_256:
++		return LIBSSH2_KNOWNHOST_KEY_ECDSA_256;
++	case LIBSSH2_HOSTKEY_TYPE_ECDSA_384:
++		return LIBSSH2_KNOWNHOST_KEY_ECDSA_384;
++	case LIBSSH2_HOSTKEY_TYPE_ECDSA_521:
++		return LIBSSH2_KNOWNHOST_KEY_ECDSA_521;
++#endif
++#ifdef LIBSSH2_HOSTKEY_TYPE_ED25519
++	case LIBSSH2_HOSTKEY_TYPE_ED25519:
++		return LIBSSH2_KNOWNHOST_KEY_ED25519;
++#endif
++	}
++	return 0;
++}
++
++/*
++ * The certificate callback accepted a host that known_hosts did not list
++ * (OpenSSH's StrictHostKeyChecking=accept-new): append it to
++ * ~/.ssh/known_hosts, as "[host]:port" when the port is not 22. Failing to
++ * record it is not fatal for this connection.
++ */
++static void record_known_host(
++	LIBSSH2_KNOWNHOSTS *known_hosts,
++	const git_ssh_host_config *hc,
++	const char *hostname,
++	int port,
++	const char *key,
++	size_t key_len,
++	int key_type)
++{
++	git_str dir = GIT_STR_INIT, name = GIT_STR_INIT;
++	struct libssh2_knownhost *entry = NULL;
++	const char *path;
++	char line[16384];
++	size_t line_len = 0;
++	int mask = known_host_key_mask(key_type), fd = -1;
++	struct stat st;
++
++	if (known_hosts == NULL || mask == 0 || hc->known_hosts_files_count == 0)
++		return; /* UserKnownHostsFile none: accept without recording */
++	path = hc->known_hosts_files[0];
++	if (port > 0 && port != 22)
++		git_str_printf(&name, "[%s]:%d", hostname, port);
++	else
++		git_str_puts(&name, hostname);
++	if (git_str_oom(&name) || git_fs_path_dirname_r(&dir, path) < 0)
++		goto done;
++	if (libssh2_knownhost_addc(known_hosts, git_str_cstr(&name), NULL, key, key_len,
++	        NULL, 0, LIBSSH2_KNOWNHOST_TYPE_PLAIN | LIBSSH2_KNOWNHOST_KEYENC_RAW | mask, &entry) != 0 ||
++	    libssh2_knownhost_writeline(known_hosts, entry, line, sizeof(line), &line_len,
++	        LIBSSH2_KNOWNHOST_FILE_OPENSSH) != 0)
++		goto done;
++	mkdir(git_str_cstr(&dir), 0700); /* ~/.ssh, if that is where it goes */
++	if ((fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644)) < 0)
++		goto done;
++	if (fstat(fd, &st) == 0 && st.st_size > 0) {
++		char last = '\n';
++		int rfd = open(path, O_RDONLY);
++		if (rfd >= 0) {
++			if (pread(rfd, &last, 1, st.st_size - 1) != 1)
++				last = '\n';
++			close(rfd);
++		}
++		if (last != '\n' && write(fd, "\n", 1) != 1)
++			goto done;
++	}
++	if (write(fd, line, line_len) != (ssize_t)line_len)
++		goto done;
++
++done:
++	if (fd >= 0)
++		close(fd);
++	git_str_dispose(&dir);
++	git_str_dispose(&name);
++}
++
+ /*
+  * Perform the check for the session's certificate against known hosts if
+  * possible and then ask the user if they have a callback.
+  *
++ * A key that differs from the one known_hosts lists is refused before the
++ * callback runs. A host known_hosts does not list goes to the callback with
++ * valid=0; if the callback accepts it, it is appended to known_hosts.
++ *
+  * Returns 1/0 for valid/not-valid or <0 for an error
+  */
+ static int check_certificate(
+ 	LIBSSH2_SESSION *session,
+ 	LIBSSH2_KNOWNHOSTS *known_hosts,
++	const git_ssh_host_config *hc,
++	const git_str *revoked,
+ 	git_transport_certificate_check_cb check_cb,
+ 	void *check_cb_payload,
+ 	const char *host,
+ 	int port)
+ {
+ 	git_cert_hostkey cert = {{ 0 }};
+-	const char *key;
++	const char *key, *raw_key;
+ 	size_t cert_len;
+-	int cert_type, cert_valid = 0, error = GIT_ECERTIFICATE;
++	int cert_type, cert_valid = 0, mismatch = 0, error = GIT_ECERTIFICATE;
+ 
+-	if ((key = libssh2_session_hostkey(session, &cert_len, &cert_type)) == NULL) {
++	if ((raw_key = key = libssh2_session_hostkey(session, &cert_len, &cert_type)) == NULL) {
+ 		ssh_error(session, "failed to retrieve hostkey");
+ 		return -1;
+ 	}
+ 
+-	if ((cert_valid = check_against_known_hosts(session, known_hosts, host, port, key, cert_len, cert_type)) < 0)
++	if ((cert_valid = check_against_known_hosts(session, known_hosts, host, port, key, cert_len, cert_type, &mismatch)) < 0)
+ 		return -1;
+ 
++	if (git_str_len(revoked) > 0) {
++		git_str b64 = GIT_STR_INIT;
++		const char *r = revoked->ptr, *nl;
++		int is_revoked = 0;
++
++		if (git_str_encode_base64(&b64, raw_key, cert_len) < 0)
++			return -1;
++		for (; *r && !is_revoked; r = nl + 1) {
++			nl = strchr(r, '\n');
++			is_revoked = (size_t)(nl - r) == b64.size && !memcmp(r, b64.ptr, b64.size);
++		}
++		git_str_dispose(&b64);
++		if (is_revoked) {
++			git_error_set(GIT_ERROR_SSH,
++				"host key for '%s' is marked as revoked in known_hosts", host);
++			return GIT_ECERTIFICATE;
++		}
++	}
++
++	if (mismatch && hc->strict != GIT_SSH_STRICT_NO) {
++		git_error_set(GIT_ERROR_SSH,
++			"host key for '%s' does not match the one in %s; "
++			"if the host key really changed, remove its line from that file",
++			host, hc->known_hosts_files_count ? hc->known_hosts_files[0] : "known_hosts");
++		return GIT_ECERTIFICATE;
++	}
++	if (mismatch) {
++		/* StrictHostKeyChecking no: warn, connect, leave the file alone */
++		fprintf(git_ssh__stderr(),
++			"Warning: the host key for '%s' does not match known_hosts; "
++			"connecting anyway (StrictHostKeyChecking no).\n", host);
++		cert_valid = 1;
++	} else if (!cert_valid && hc->strict == GIT_SSH_STRICT_YES) {
++		git_error_set(GIT_ERROR_SSH,
++			"Host key verification failed: no host key for '%s' in %s "
++			"and StrictHostKeyChecking is yes",
++			host, hc->known_hosts_files_count ? hc->known_hosts_files[0] : "known_hosts");
++		return GIT_ECERTIFICATE;
++	}
++
+ 	cert.parent.cert_type = GIT_CERT_HOSTKEY_LIBSSH2;
+ 	if (key != NULL) {
+ 		cert.type |= GIT_CERT_SSH_RAW;
+@@ -749,9 +1001,11 @@ static int check_certificate(
+ 		error = check_cb((git_cert *)cert_ptr, cert_valid, host,
+ 			         check_cb_payload);
+ 
+-		if (error == 0)
++		if (error == 0) {
++			if (!cert_valid)
++				record_known_host(known_hosts, hc, host, port, raw_key, cert_len, cert_type);
+ 			cert_valid = 1;
+-		else if (error != GIT_PASSTHROUGH)
++		} else if (error != GIT_PASSTHROUGH)
+ 			cert_valid = 0;
+ 	}
+ 
+@@ -777,6 +1031,8 @@ static int _git_ssh_setup_conn(
+ 	LIBSSH2_SESSION *session=NULL;
+ 	LIBSSH2_CHANNEL *channel=NULL;
+ 	LIBSSH2_KNOWNHOSTS *known_hosts = NULL;
++	git_ssh_host_config hc = { 0 };
++	git_str revoked = GIT_STR_INIT;
+ 
+ 	t->current_stream = NULL;
+ 
+@@ -804,6 +1060,32 @@ static int _git_ssh_setup_conn(
+ 		goto done;
+ 	}
+ 
++	/*
++	 * ~/.ssh/config: the URL's host may be a Host alias. HostName replaces
++	 * it; Port and User apply only when the URL does not give them.
++	 */
++	if ((error = git_ssh_host_config_lookup(&hc, s->url.host, s->url.username,
++	        s->url.port_specified ? s->url.port : NULL)) < 0)
++		goto done;
++	if (strcmp(hc.hostname, s->url.host) != 0) {
++		git__free(s->url.host);
++		if ((s->url.host = git__strdup(hc.hostname)) == NULL) {
++			error = -1;
++			goto done;
++		}
++	}
++	if (!s->url.port_specified && hc.port != NULL) {
++		git__free(s->url.port);
++		if ((s->url.port = git__strdup(hc.port)) == NULL) {
++			error = -1;
++			goto done;
++		}
++	}
++	if (s->url.username == NULL && hc.user != NULL &&
++	    (s->url.username = git__strdup(hc.user)) == NULL) {
++		error = -1;
++		goto done;
++	}
+ 
+ 	if ((error = git_socket_stream_new(&s->io, s->url.host, s->url.port)) < 0 ||
+ 	    (error = git_stream_connect(s->io)) < 0)
+@@ -818,10 +1100,10 @@ static int _git_ssh_setup_conn(
+ 	if (git__strntol32(&port, s->url.port, strlen(s->url.port), NULL, 10) < 0)
+ 		port = -1;
+ 
+-	if ((error = _git_ssh_session_create(&session, &known_hosts, s->url.host, port, s->io)) < 0)
++	if ((error = _git_ssh_session_create(&session, &known_hosts, s->url.host, port, &hc, &revoked, s->io)) < 0)
+ 		goto done;
+ 
+-	if ((error = check_certificate(session, known_hosts, t->owner->connect_opts.callbacks.certificate_check, t->owner->connect_opts.callbacks.payload, s->url.host, port)) < 0)
++	if ((error = check_certificate(session, known_hosts, &hc, &revoked, t->owner->connect_opts.callbacks.certificate_check, t->owner->connect_opts.callbacks.payload, s->url.host, port)) < 0)
+ 		goto done;
+ 
+ 	/* we need the username to ask for auth methods */
+@@ -893,6 +1175,8 @@ static int _git_ssh_setup_conn(
+ done:
+ 	if (known_hosts)
+ 		libssh2_knownhost_free(known_hosts);
++	git_ssh_host_config_dispose(&hc);
++	git_str_dispose(&revoked);
+ 
+ 	if (error < 0) {
+ 		ssh_stream_free(*stream);
+diff --git a/src/util/util.c b/src/util/util.c
+index 3e4d93443..7443bbf03 100644
+--- a/src/util/util.c
++++ b/src/util/util.c
+@@ -783,9 +783,19 @@ int git__getenv(git_str *out, const char *name)
+ 	return error;
+ }
+ #else
++# if defined(__APPLE__)
++#  include <TargetConditionals.h>
++# endif
++# if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
++/* In-process commands (ios_system) keep a per-command environment. */
++extern char *ios_getenv(const char *name);
++#  define git__os_getenv ios_getenv
++# else
++#  define git__os_getenv getenv
++# endif
+ int git__getenv(git_str *out, const char *name)
+ {
+-	const char *val = getenv(name);
++	const char *val = git__os_getenv(name);
+ 
+ 	git_str_clear(out);
+ 
