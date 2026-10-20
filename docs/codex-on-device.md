@@ -1,5 +1,14 @@
 # Running OpenAI Codex CLI On-Device
 
+Release check (2026-10-16): npm `@openai/codex/latest` reports **0.163.0**.
+The official Android-compatible aarch64-musl platform archive is staged at
+`tools/kindle/artifacts/codex-0.163.0-android/package.tgz`; its SHA-512 matches
+npm's integrity metadata. `scripts/install-codex.sh` already resolves latest
+by default, and accepts `0.163.0` explicitly. No Android device was connected,
+so installation and execution remain unverified. This does not update the
+separate Kindle ARMv7 source build or provide an embedded iOS Codex port.
+
+
 `codex` runs in the terminal on the Minimal Phone. Unlike Claude Code (a Bun
 JS bundle we run under bionic Node), Codex ships **only a static
 `aarch64-unknown-linux-musl` binary** — there is no JS to re-host. The binary

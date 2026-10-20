@@ -1,5 +1,13 @@
 # Running Claude Code On-Device
 
+Release check (2026-10-16): the official `claude-code-releases/latest` endpoint
+reports **2.1.302**. The ignored local `vibe/claude-node/bundle/` has been
+refreshed from that release; `node -r ./vibe/claude-node/bun-shim.js
+./vibe/claude-node/launch.cjs --version` reports 2.1.302, and `--help` succeeds.
+This is a host launch check, not device or model-call validation. No Android
+device was connected for deployment.
+
+
 Claude Code ships native binaries only for `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `linux-x64-musl`, `linux-arm64-musl`, `win32-x64`, `win32-arm64`. Node on Android (bionic libc) reports `process.platform === 'android'` and the npm postinstall refuses; the npm tarball no longer ships `cli.js` anyway (just an `install.cjs` that downloads the native binary).
 
 The current approach is **node + JS bun-shim**: unpack the JS bundle (`cli.js`) out of the official `linux-arm64` ELF, run it under the device's bionic **Node** (`$PREFIX/bin/node`), and load a small pure-JS polyfill for the `Bun.*` API surface `cli.js` touches. This is what `claude` resolves to on-device.
