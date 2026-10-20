@@ -354,7 +354,7 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Keyboard focus:** runtime-owned — no widget routes keys. A tap moves focus to whoever owns the zone under it (a tap on empty space or a nav-top zone blurs); a key goes to the focused widget instead of the nav top, and the nav top only sees it if the child declines; focus expires by itself at the end of any frame in which its owner did not render. Escape blurs user-set focus before it pops the screen (a `focus: true` seed absorbs nothing, so Escape still closes a modal). `env.hasFocus()` — is the keyboard pointing at me? — is for *drawing* a caret or highlight; a widget handed a key may assume the key was meant for it. Stdlib helper: `hasFocus(env)`. See `docs/input-event-system.md`, "Keyboard focus: runtime-owned".
 
-**Capabilities:** `env.capabilities` — what this host actually supports. **Absent means "assume the Android reference runtime"**: Android deliberately doesn't set it, the Kindle host does. Feature-detect against it; never branch on `env.system.platform`. Canonical keys (authoritative list is in `tools/kindle/berrry-js-runner.c` where the `caps` object is built):
+**Capabilities:** `env.capabilities` — what this host actually supports. **Absent means "assume the Android reference runtime"**: Android deliberately doesn't set it, the Kindle host does. Feature-detect against it; never branch on `env.system.platform`. Canonical keys (authoritative list is in `engine/env.c` where the `caps` object is built; each host adds its own through `describe` in `engine/berrry_host.h`):
 
 ```
 identity      android kindle
