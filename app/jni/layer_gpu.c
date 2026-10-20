@@ -8,6 +8,17 @@
 #include <sys/system_properties.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
+#include <android/log.h>
+#include <stdarg.h>
+
+/* layer_surface.h: the shared layer engine logs here. */
+void layer_log(char level, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    __android_log_vprint(level == 'E' ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO,
+                         "VibeLayers", fmt, ap);
+    va_end(ap);
+}
 
 #ifndef EGL_OPENGL_ES3_BIT_KHR
 #define EGL_OPENGL_ES3_BIT_KHR 0x0040

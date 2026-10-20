@@ -1,7 +1,7 @@
 /* engine/berrry_host.h -- the host contract of the Berrry widget engine.
  *
  * The engine (the engine/ sources) is mechanism that every host shares: QuickJS
- * bindings for ctx/env, the gray raster, fonts, images, the VT parser, module
+ * bindings for ctx/env, the RGBA32 raster, fonts, images, the VT parser, module
  * loading, JSON state and input dispatch. A host is what is specific to one
  * device: how pixels reach the panel, where input comes from, how a shell is
  * spawned, how http is fetched, and what the device can do. It fills one
@@ -21,6 +21,7 @@
 
 #include <stddef.h>
 #include "quickjs.h"
+#include "layers/layer_engine.h"   /* LayerSceneItem, LAYER_CADENCE_* */
 
 struct Runner;
 struct BerrryTerminal;
@@ -31,19 +32,28 @@ typedef struct BerrryHost {
 
     /* ---- display ---------------------------------------------------- */
     /* Attach a real display. Called by the engine after it has zeroed the
-     * Runner. Return >0 when the host set r->base/width/height/stride/
-     * map_len itself (Kindle: fb0 mmap + RAM backbuffer), 0 to let the engine
-     * allocate a white fallback_w x fallback_h buffer, <0 on failure. */
+     * Runner. Return >0 when the host set r->width/height to the panel's size
+     * (Kindle also maps fb0 into r->fb_map and fills map_len/stride/bpp/
+     * xoffset/yoffset), 0 to use fallback_w x fallback_h, <0 on failure.
+     * Either way the engine then allocates the RGBA32 raster r->base
+     * (width x height x 4, white) and its shadow; the host never owns it. */
     int (*display_open)(struct Runner *r, int fallback_w, int fallback_h);
     /* Release what display_open attached. The engine then frees its own
-     * buffers (owned, shadow) and fonts. */
+     * buffers (raster, shadow) and fonts. */
     void (*display_close)(struct Runner *r);
     /* A frame has been rendered into r->base and persisted: push it to the
      * panel. The engine's dirty tracking (dirty tiles + shadow diff:
      * diff_shadow, dirty_regions, sync_shadow, clear_dirty, mark_dirty_all)
-     * yields the damaged rects. NULL: the host reads r->base itself (iOS
-     * copies the buffer into a CGImage on its own schedule). */
+     * yields the damaged rects; sync_shadow converts them to 8-bit gray into
+     * r->fb_map when the host mapped one. NULL: the host reads r->base
+     * itself (iOS wraps the buffer in an RGBX CGImage on its own schedule). */
     void (*present)(struct Runner *r);
+    /* The panel shows color. 0 (default): ctx colors are reduced to gray when
+     * set and images draw as luma, so every raster pixel has r==g==b and a
+     * gray panel gets exactly what the 8-bit raster produced (Kindle). 1:
+     * setColor/clear keep their RGB and undithered env.image draws in color
+     * (iOS). Either way the raster is RGBA32. */
+    int raster_color;
     /* Bracket every render_frame(). iOS clears its pending-render flag,
      * refreshes battery/keyboard info and schedules the next tick here. */
     void (*frame_begin)(struct Runner *r);
@@ -61,9 +71,25 @@ typedef struct BerrryHost {
     /* Last step of make_env(): attach host services to env (iOS: env.native
      * and friends). */
     void (*install_env)(JSContext *ctx, JSValue env);
-    /* env.layers (the retained-layer API stub). 0 leaves env.layers undefined
-     * so widgets draw their static fallback. */
+    /* env.layers: the retained-layer API Android has (engine/layers/, the
+     * same C). 0 leaves env.layers undefined so widgets draw their static
+     * fallback. Sets env.capabilities.layers. */
     int env_layers;
+    /* LAYER_CADENCE_INK (e-ink: every to()/settle lands in one frame, a drag
+     * leaves the page in place until release, C-made frames are throttled),
+     * LAYER_CADENCE_VSYNC (animations interpolate at the display rate), or 0
+     * = AUTO (INK only on a 600x800 panel). BERRRY_LAYER_CADENCE=ink|vsync
+     * overrides it for A/B runs. */
+    int layer_cadence;
+    /* Draw the layer scene with the host's own compositor (iOS: one CALayer
+     * per layer, contents from the layer's pixels, uploaded only when
+     * (texture_serial, texture_version) changes). items are back to front;
+     * base (r->base) is then layer-free and the host shows it underneath.
+     * Return 1 when shown, 0 to have the engine blend in software this frame.
+     * Called with (NULL, 0) to take every layer down (the scene emptied, or
+     * the engine went back to software for a frame it cannot express). NULL:
+     * the software compositor blends into base (Kindle). */
+    int (*layers_present)(struct Runner *r, const LayerSceneItem *items, int count);
     /* env.fs writes into the module root's data/ dir go to r->data_root
      * instead (iOS: the app bundle is read-only). */
     int data_root_for_writes;

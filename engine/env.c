@@ -1,4 +1,4 @@
-/* engine/env.c -- The `env` object: timers, keyboard, layers stub, clipboard, http (host), fake providers, make_env().
+/* engine/env.c -- The `env` object: timers, keyboard, clipboard, http (host), fake providers, make_env().
  * Part of the Berrry widget engine; see docs/architecture.md. */
 #include "engine.h"
 
@@ -7,14 +7,6 @@ static JSValue js_env_cancel_timers(JSContext *ctx, JSValueConst this_val, int a
 static int keyboard_overlay_inset(Runner *r);
 static JSValue js_env_show_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_env_hide_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
-static JSValue js_env_layers_true(JSContext *ctx, JSValueConst this_val,
-                                  int argc, JSValueConst *argv);
-static JSValue js_env_layers_clear(JSContext *ctx, JSValueConst this_val,
-                                   int argc, JSValueConst *argv);
-static JSValue js_env_layers_present(JSContext *ctx, JSValueConst this_val,
-                                     int argc, JSValueConst *argv);
-static JSValue js_env_layers_stats(JSContext *ctx, JSValueConst this_val,
-                                   int argc, JSValueConst *argv);
 static JSValue js_env_false(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_env_clipboard_set(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_env_clipboard_get(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
@@ -102,44 +94,6 @@ static JSValue js_env_hide_keyboard(JSContext *ctx, JSValueConst this_val, int a
     set_system_keyboard_inset(ctx, this_val, 0);
     render_profile_finish(r, RENDER_OP_HIDE_KEYBOARD, profile_started);
     return JS_UNDEFINED;
-}
-
-/* Retained layers are an Android-native rendering feature for now. Keep the
- * host runner API-compatible so broad widget sweeps can execute layer-aware
- * apps; device/testbed passes remain the visual and motion proof. */
-static JSValue js_env_layers_true(JSContext *ctx, JSValueConst this_val,
-                                  int argc, JSValueConst *argv) {
-    (void)this_val; (void)argc; (void)argv;
-    return JS_NewBool(ctx, 1);
-}
-
-static JSValue js_env_layers_clear(JSContext *ctx, JSValueConst this_val,
-                                   int argc, JSValueConst *argv) {
-    (void)ctx; (void)this_val; (void)argc; (void)argv;
-    return JS_UNDEFINED;
-}
-
-static JSValue js_env_layers_present(JSContext *ctx, JSValueConst this_val,
-                                     int argc, JSValueConst *argv) {
-    (void)this_val; (void)argc; (void)argv;
-    return JS_NULL;
-}
-
-static JSValue js_env_layers_stats(JSContext *ctx, JSValueConst this_val,
-                                   int argc, JSValueConst *argv) {
-    (void)this_val; (void)argc; (void)argv;
-    JSValue out = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, out, "count", JS_NewInt32(ctx, 0));
-    JS_SetPropertyStr(ctx, out, "capacity", JS_NewInt32(ctx, 16384));
-    JS_SetPropertyStr(ctx, out, "animating", JS_NewBool(ctx, 0));
-    JS_SetPropertyStr(ctx, out, "fps", JS_NewInt32(ctx, 0));
-    JS_SetPropertyStr(ctx, out, "p95Ms", JS_NewInt32(ctx, 0));
-    JS_SetPropertyStr(ctx, out, "worstMs", JS_NewInt32(ctx, 0));
-    JS_SetPropertyStr(ctx, out, "gpu", JS_NewBool(ctx, 0));
-    JS_SetPropertyStr(ctx, out, "drawCalls", JS_NewInt32(ctx, 0));
-    JS_SetPropertyStr(ctx, out, "instanceBatches", JS_NewInt32(ctx, 0));
-    JS_SetPropertyStr(ctx, out, "instances", JS_NewInt32(ctx, 0));
-    return out;
 }
 
 static JSValue js_env_false(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -387,6 +341,9 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, caps, "pty", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, caps, "terminal", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, caps, "opengl", JS_NewBool(ctx, 0));
+    /* env.layers exists (BerrryHost.env_layers). Derived from the host table,
+     * not guessed: Android leaves capabilities unset and always has them. */
+    JS_SetPropertyStr(ctx, caps, "layers", JS_NewBool(ctx, berrry_engine_host()->env_layers ? 1 : 0));
     JS_SetPropertyStr(ctx, caps, "haptics", JS_NewBool(ctx, 0));
     /* Handing off to other apps: a host sets these true when it can. */
     JS_SetPropertyStr(ctx, caps, "share", JS_NewBool(ctx, 0));
@@ -469,18 +426,9 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "termScroll", JS_NewCFunction(ctx, js_env_term_scroll, "termScroll", 2));
     JS_SetPropertyStr(ctx, env, "log", JS_NewCFunction(ctx, js_print, "log", 1));
 
-    // A host without a retained compositor (iOS) leaves layers absent so
-    // widgets draw their static fallback (including the selected pager dot).
-    if (host->env_layers) {
-    JSValue layers = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, layers, "card", JS_NewCFunction(ctx, js_env_layers_true, "card", 2));
-    JS_SetPropertyStr(ctx, layers, "to", JS_NewCFunction(ctx, js_env_layers_true, "to", 2));
-    JS_SetPropertyStr(ctx, layers, "present", JS_NewCFunction(ctx, js_env_layers_present, "present", 1));
-    JS_SetPropertyStr(ctx, layers, "discard", JS_NewCFunction(ctx, js_env_layers_clear, "discard", 1));
-    JS_SetPropertyStr(ctx, layers, "clear", JS_NewCFunction(ctx, js_env_layers_clear, "clear", 0));
-    JS_SetPropertyStr(ctx, layers, "stats", JS_NewCFunction(ctx, js_env_layers_stats, "stats", 0));
-    JS_SetPropertyStr(ctx, env, "layers", layers);
-    }
+    // Retained layers (layers_env.c). A host without them leaves env.layers
+    // absent so widgets draw their static fallback.
+    if (host->env_layers) install_env_layers(ctx, r, env);
 
     /* env.jni / env.web exist only under --fakes. Left undefined otherwise, on
      * purpose: a widget that reaches for a content provider on a host that has

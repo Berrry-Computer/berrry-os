@@ -37,6 +37,8 @@
 
 #include "quickjs.h"
 #include "stb_truetype.h"
+/* The retained-layer engine (engine/layers/, shared with Android). */
+#include "layers/layer_engine.h"
 
 typedef struct ModuleEntry {
     char *path;
@@ -288,8 +290,14 @@ enum RenderProfileOp {
 };
 
 typedef struct Runner {
-    unsigned char *base;
-    unsigned char *owned;
+    /* The raster: width x height RGBA32 pixels, row stride == width, in the
+     * Android FrameBuffer word layout (0xAABBGGRR: bytes R,G,B,A in memory on
+     * a little-endian CPU) so the layer compositor writes straight into it
+     * and iOS wraps it as an RGBX CGImage. A gray host (Kindle) converts to
+     * 8-bit at present time; see raster_gray(). owned == base unless a host
+     * swaps buffers itself. */
+    uint32_t *base;
+    uint32_t *owned;
     ModuleEntry *modules;
     PathCacheEntry *path_cache;
     TtfFont font;
@@ -297,6 +305,9 @@ typedef struct Runner {
     TtfFont *active_font;
     char *module_root;
     char *data_root;   /* --data-root: fixture data for VIBE_DATA */
+    /* The panel's framebuffer, when a host maps one (Kindle fb0): fb_map is
+     * the mapping, map_len/stride/bpp/xoffset/yoffset describe it. They do
+     * not describe base, which is always width x height x 4. */
     size_t map_len;
     int width;
     int height;
@@ -306,7 +317,7 @@ typedef struct Runner {
     int yoffset;
     int fd;
     int has_fb;
-    int gray;
+    uint32_t color;   /* current ctx color, RGBA32 (see base) */
     int line_width;
     int font_size;
     double alpha;
@@ -335,7 +346,7 @@ typedef struct Runner {
      * and redraws it, and both transitions look like changes even when the
      * frame ends up identical. Diffing against what the panel is actually
      * showing is the only way to get a truthful region. */
-    unsigned char *shadow;
+    uint32_t *shadow;        /* width x height, same layout as base */
     unsigned char *fb_map;   /* the mmap; r->base is a RAM backbuffer */
     int drew_anything;
     int profile_render;
@@ -409,6 +420,24 @@ typedef struct Runner {
     int pending_keyboard_touch_x;
     int pending_keyboard_touch_y;
     char pending_keyboard_touch_type[16];
+    /* Retained layers (engine/layers_env.c), created on the first env.layers
+     * call so an app that never uses them pays nothing. layer_fb is the layer
+     * engine's view of base (re-pointed every frame: iOS resizes the raster).
+     * layers_external: the last frame's layers were drawn by the host's own
+     * compositor (BerrryHost.layers_present), so base holds no layer pixels. */
+    struct LayerEngine *layers;
+    FrameBuffer layer_fb;
+    struct FontRenderer *layer_font;
+    LayerSceneItem *layer_items;
+    int layer_items_cap;
+    int layers_external;
+    int layers_ink_ms;
+    long long layers_last_frame_ms;
+    /* Set by a layer-only frame: the screen rect (x0, y0, x1, y1) it changed.
+     * The next diff_shadow() scans only that rect, so an e-ink settle refreshes
+     * just the region the layers touched. Consumed (cleared) by the diff. */
+    int damage_hint_valid;
+    int damage_hint[4];
 } Runner;
 
 typedef struct {
@@ -418,6 +447,7 @@ typedef struct {
     const char *data_root_path;
     const char *params_json;
     const char *out_pgm_path;
+    const char *out_ppm_path;   /* --out-ppm: the RGBA raster as color P6 */
     const char *font_path;
     const char *fonts_dir; // Optional explicit directory for bundled fallback/mono faces.
     const char *state_path;
@@ -632,7 +662,40 @@ void init_ttf_fonts(Runner *r, const Options *opts);
 int write_pgm(Runner *r, const char *path);
 int open_framebuffer(Runner *r, int fallback_w, int fallback_h);
 void close_framebuffer(Runner *r);
+/* Parse "#rgb"/"#rrggbb"/"white"/"black" into an RGBA32 pixel. On a gray
+ * host (BerrryHost.raster_color == 0) the color is reduced to its luma first
+ * (r*299+g*587+b*114)/1000, so every pixel stays r==g==b and the gray panel
+ * gets exactly the bytes the 8-bit raster used to produce. */
+uint32_t color_parse(const char *s);
 int color_to_gray(const char *s);
+/* (Re)allocate base + shadow at w x h, white, shadow inverted (so the first
+ * diff reports everything). Returns 0 on success; on failure the old buffers
+ * are kept. */
+int raster_alloc(Runner *r, int w, int h);
+static inline uint32_t raster_pack_gray(int v) {
+    uint32_t g = (uint32_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+    return 0xff000000u | (g << 16) | (g << 8) | g;
+}
+static inline uint32_t raster_pack_rgb(int r, int g, int b) {
+    return 0xff000000u | ((uint32_t)b << 16) | ((uint32_t)g << 8) | (uint32_t)r;
+}
+/* RGBA32 -> 8-bit gray with the same weights color_to_gray uses; exact
+ * (returns v) for a gray pixel. */
+static inline unsigned char raster_gray(uint32_t px) {
+    unsigned r = px & 0xff, g = (px >> 8) & 0xff, b = (px >> 16) & 0xff;
+    if (r == g && g == b) return (unsigned char)r;
+    return (unsigned char)((r * 299 + g * 587 + b * 114) / 1000);
+}
+/* Write rows [y0,y1) x [x0,x1) of base as 8-bit gray into dst (dst_stride
+ * bytes per row, dst already offset to the raster's (0,0)). */
+void raster_to_gray(const Runner *r, unsigned char *dst, int dst_stride,
+                    int x0, int y0, int x1, int y1);
+int write_ppm(Runner *r, const char *path);
+/* Draw into a straight-alpha texture instead of the opaque screen: blends
+ * keep the destination's alpha (out = a + dst_a * (1 - a)), so text painted
+ * onto a transparent env.layers.paint() texture gets clean edges. Returns the
+ * previous setting. Only layers_env.c turns it on, around texture drawing. */
+int raster_straight_alpha(int on);
 long dirty_area(const DirtyRect *d);
 void dirty_init(Runner *r);
 void clear_dirty(Runner *r);
@@ -640,16 +703,16 @@ void mark_dirty_all(Runner *r);
 void diff_shadow(Runner *r);
 void sync_shadow(Runner *r, const DirtyRect *regions, int count);
 int dirty_regions(Runner *r, DirtyRect *out, int max);
-void fill_rect(Runner *r, int x, int y, int w, int h, int gray);
-void fill_round_rect(Runner *r, int x, int y, int w, int h, int radius, int gray);
-void stroke_rect(Runner *r, int x, int y, int w, int h, int gray);
-void draw_line(Runner *r, int x0, int y0, int x1, int y1, int gray);
-void fill_circle(Runner *r, int cx, int cy, int radius, int gray);
-void draw_circle(Runner *r, int cx, int cy, int radius, int gray);
-void fill_polygon(Runner *r, int *pts, int n, int gray);
+void fill_rect(Runner *r, int x, int y, int w, int h, uint32_t color);
+void fill_round_rect(Runner *r, int x, int y, int w, int h, int radius, uint32_t color);
+void stroke_rect(Runner *r, int x, int y, int w, int h, uint32_t color);
+void draw_line(Runner *r, int x0, int y0, int x1, int y1, uint32_t color);
+void fill_circle(Runner *r, int cx, int cy, int radius, uint32_t color);
+void draw_circle(Runner *r, int cx, int cy, int radius, uint32_t color);
+void fill_polygon(Runner *r, int *pts, int n, uint32_t color);
 int text_width(Runner *r, const char *s);
 int text_height(Runner *r);
-void draw_text(Runner *r, int x, int y, const char *s, int gray);
+void draw_text(Runner *r, int x, int y, const char *s, uint32_t color);
 JSValue js_ctx_blit_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_image_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_image_pixels(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
@@ -865,6 +928,29 @@ int initialize_runner(Runner *r, const Options *opts);
 
 /* host seam helpers (runtime.c, env.c) */
 void berrry_present(Runner *r);
+
+/* ---- retained layers (layers_env.c) ---------------------------------- */
+/* env.layers on `env` (the Android API: card, grid, to, present, paint,
+ * swipe*, buffer/commit, configure, stats...). */
+void install_env_layers(JSContext *ctx, Runner *r, JSValue env);
+/* Give env.layers.paint() the drawing ctx it hands its callback. */
+void layers_bind_ctx(JSContext *ctx, JSValueConst env_obj, JSValueConst ctx_obj);
+/* Bracket a JS frame (render_frame calls these). */
+void layers_frame_begin(Runner *r);
+void layers_frame_end(Runner *r);
+/* Is a top-of-stack layer under (x, y)? Its hit id and route owner. */
+int layers_hit(Runner *r, int x, int y, const char **hit, const char **owner);
+/* Drop every layer (JS context reload) / free the engine (shutdown). */
+void layers_reset(Runner *r);
+void layers_shutdown(Runner *r);
+/* For a host's frame loop. wait_ms: -1 no layer frame wanted, 0 one is due
+ * now, >0 due in that many ms (INK throttles C-made frames to ink_frame_ms).
+ * Also turns a layer repaint request (swipe cancel, whenIdle) into
+ * r->pending_render. frame: compose one frame without JS; returns 1 when
+ * base changed and the host should present it (0 when nothing moved, or the
+ * host's own compositor showed the change). */
+int berrry_layers_wait_ms(Runner *r);
+int berrry_layers_frame(Runner *r);
 /* Also used by the iOS host tests (tools/ios/http-smoke.m). */
 int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj);
 TtfFont *ttf_face_for(TtfFont *font, int cp);

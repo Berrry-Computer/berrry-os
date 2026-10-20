@@ -13,6 +13,16 @@ instancing. App-authored GLES command streams, render-to-texture surfaces, and
 the change-only declarative component tier are also live. Vulkan remains
 deliberately deferred.
 
+Where the code lives (October 2026): the portable core (`layer_model.c`,
+`layer_cpu.c`, `layer_gpu_none.c`, headers, `layer_scene.c`) is in
+`engine/layers/`, compiled by both Android (`app/jni/Android.mk`) and the
+QuickJS engine (Kindle, iOS). `app/jni/layer_gpu.c` (EGL/GLES worker) stays
+Android-only. On QuickJS, `engine/layers_env.c` binds the same `env.layers`
+API: the Kindle host composites in software at INK cadence, iOS hands the scene
+to a Core Animation presenter (`app/ios/LayerPresenter.m`) at VSYNC. `gl.*`
+command streams need the GLES worker: there they are accepted but draw
+nothing (a `gl.createSurface` texture stays blank). See docs/architecture.md, "Layers on the QuickJS engine".
+
 What exists now:
 
 ```

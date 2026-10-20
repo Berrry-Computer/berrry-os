@@ -39,7 +39,7 @@ static void composite_layer(LayerEngine* e, Layer* l, const int rect[4]) {
     }
 }
 
-static void advance_model(LayerEngine* e, int64_t now_ms) {
+void layer_advance_model(LayerEngine* e, int64_t now_ms) {
     sample_fps(e, now_ms);
     drain_field_patches(e, now_ms);
     advance_field_anims(e, now_ms);
@@ -165,7 +165,7 @@ void layer_engine_capture_and_composite(LayerEngine* e, int64_t now_ms) {
         e->swipe_transition_active = 1;
     }
     advance_swipe(e, now_ms);
-    advance_model(e, now_ms);
+    layer_advance_model(e, now_ms);
     layer_damage_full(e);
     compose_damage(e, 1);
 }
@@ -173,6 +173,6 @@ void layer_engine_capture_and_composite(LayerEngine* e, int64_t now_ms) {
 int layer_engine_animate_and_composite(LayerEngine* e, int64_t now_ms) {
     if (!e || !e->base_valid) return 0;
     advance_swipe(e, now_ms);
-    advance_model(e, now_ms);
+    layer_advance_model(e, now_ms);
     return compose_damage(e, 0);
 }

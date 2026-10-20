@@ -133,6 +133,7 @@ static int maybe_hot_reload_js(JSRuntime **rtp, JSContext **ctxp, Runner *r,
 static void usage(const char *argv0);
 static int parse_drag_arg(const char *s, int *start_x, int *start_y, int *end_x, int *end_y);
 static Options parse_options(int argc, char **argv);
+static BerrryHost kindle_host;   /* defined with its hooks at the bottom */
 
 /* Service stop is SIGTERM. Keep the handler async-signal-safe and let the
  * interactive loop unwind through its normal persistence/cleanup path. */
@@ -822,7 +823,7 @@ static void refresh_display(Runner *r) {
         return;   /* host build: measurement only, no panel to push to */
     }
 
-    msync(r->fb_map ? r->fb_map : r->base, r->map_len, MS_ASYNC);
+    if (r->fb_map) msync(r->fb_map, r->map_len, MS_ASYNC);
     if (r->report_dirty) {
         printf("  refresh_phase diff_ms=%lld sync_ms=%lld msync_ms=%lld\n",
                t_diff - t_diff0, t_sync - t_sync0, monotonic_ms() - t_sync);
@@ -1281,6 +1282,27 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
             fflush(stdout);
             break;
         }
+        /* Retained layers: a frame C composes without JS (a settle, a
+         * throttled INK step), before the display worker picks it up. */
+        int layer_wait = berrry_layers_wait_ms(r);
+        if (layer_wait == 0) {
+            berrry_layers_frame(r);
+            layer_wait = berrry_layers_wait_ms(r);
+        }
+        /* A layer settle asked for a JS repaint (whenIdle). */
+        if (r->pending_render && !touch_started && input_batch.count == 0) {
+            r->pending_render = 0;
+            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+            if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj,
+                                                     opts, *state_pathp,
+                                                     opts->report_each_frame,
+                                                     active_specp ? *active_specp : NULL,
+                                                     route_stack) != 0) {
+                close_input_fd(fd, grabbed);
+                return -1;
+            }
+            layer_wait = berrry_layers_wait_ms(r);
+        }
         /* Reap/advance the display worker at an idle-loop boundary. This may
          * copy and submit the latest coalesced dirty regions, but never renders
          * JS and never waits for the child. */
@@ -1339,6 +1361,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
         if (r->refresh_async && r->refresh_pid > 0 && timeout > REFRESH_CHILD_POLL_MS) {
             timeout = REFRESH_CHILD_POLL_MS;
         }
+        if (layer_wait >= 0 && layer_wait < timeout) timeout = layer_wait;
 
         struct pollfd pfds[2 + MAX_TERMINALS + MAX_HTTP_REQS];
         int pty_ids[MAX_TERMINALS];
@@ -1843,7 +1866,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--batch-hit id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--out-ppm path] [--color] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--batch-hit id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -1912,6 +1935,10 @@ static Options parse_options(int argc, char **argv) {
             opts.params_json = argv[++i];
         } else if (strcmp(argv[i], "--out-pgm") == 0 && i + 1 < argc) {
             opts.out_pgm_path = argv[++i];
+        } else if (strcmp(argv[i], "--out-ppm") == 0 && i + 1 < argc) {
+            opts.out_ppm_path = argv[++i];
+        } else if (strcmp(argv[i], "--color") == 0) {
+            kindle_host.raster_color = 1;
         } else if (strcmp(argv[i], "--font") == 0 && i + 1 < argc) {
             opts.font_path = argv[++i];
         } else if (strcmp(argv[i], "--state") == 0 && i + 1 < argc) {
@@ -2072,17 +2099,9 @@ static int kindle_display_open(Runner *r, int fallback_w, int fallback_h) {
     /* Draw into ordinary RAM, not straight into the mapped framebuffer. The
      * mapping is uncached device memory: reading it back for the dirty diff
      * measured ~8MB/s on device (519ms for one 2MB frame), and every pixel
-     * write was paying the same penalty. We render to a backbuffer and copy
-     * only the changed regions across at refresh time. */
-    unsigned char *back = (unsigned char *)malloc(map_len);
-    if (!back) {
-        munmap(base, map_len);
-        close(fd);
-        return -1;
-    }
-    memset(back, 0xff, map_len);
-
-    r->base = back;
+     * write was paying the same penalty. The engine renders into its RGBA32
+     * raster (r->base, allocated after we return) and sync_shadow converts
+     * only the changed regions to gray into the mapping at refresh time. */
     r->fb_map = base;
     r->map_len = map_len;
     r->width = (int)var.xres;
@@ -2106,8 +2125,7 @@ static void kindle_display_close(Runner *r) {
         fsync(r->fd);
         munmap(r->fb_map, r->map_len);
         close(r->fd);
-        free(r->base);
-        r->base = NULL;
+        r->fb_map = NULL;
     }
 }
 
@@ -2274,7 +2292,9 @@ static void kindle_term_resize(BerrryTerminal *t, int cols, int rows) {
 #endif
 }
 
-static const BerrryHost kindle_host = {
+/* Not const: --color (a host-smoke switch) flips raster_color so a Mac run
+ * can render the way an RGB host would. */
+static BerrryHost kindle_host = {
     .name = "kindle",
     .display_open = kindle_display_open,
     .display_close = kindle_display_close,
@@ -2282,6 +2302,11 @@ static const BerrryHost kindle_host = {
     .battery_percent = read_battery_percent,
     .describe = kindle_describe,
     .env_layers = 1,
+    /* E-ink: to()/settles land in one frame, a drag leaves the page in place
+     * until release, C frames are throttled (BERRRY_INK_FRAME_MS). The damage
+     * rect of each C frame narrows the dirty diff, so the eips partial
+     * refresh covers only what the layers changed. */
+    .layer_cadence = LAYER_CADENCE_INK,
     .http = kindle_http,
     .term_start = kindle_term_start,
     .term_alive = kindle_term_alive,
@@ -2397,6 +2422,8 @@ int main(int argc, char **argv) {
              * nothing to report. Drain here too or the settle window passes
              * with the data still one microtask hop away. */
             drain_jobs(ctx);
+            /* Layer frames C composes alone reach the panel like any other. */
+            if (berrry_layers_wait_ms(&r) == 0 && berrry_layers_frame(&r)) refresh_display(&r);
         }
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {

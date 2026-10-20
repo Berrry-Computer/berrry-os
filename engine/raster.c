@@ -1,4 +1,4 @@
-/* engine/raster.c -- The 8-bit gray raster: pixel buffer, dirty tiles + shadow diff, shapes, TTF fonts and text, images and blits.
+/* engine/raster.c -- The RGBA32 raster: pixel buffer, dirty tiles + shadow diff, shapes, TTF fonts and text, images and blits.
  * Part of the Berrry widget engine; see docs/architecture.md. */
 #include "engine.h"
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -19,15 +19,15 @@ static TtfFont *build_fallback_chain(const char *fonts_dir);
 static int load_joined_ttf_face(TtfFont *font, const char *dir, const char *name);
 static int in_clip(Runner *r, int x, int y);
 static int current_alpha_byte(Runner *r, int alpha);
-static unsigned char alpha_blend_gray(int dst, int gray, int alpha);
-static void put_pixel(Runner *r, int x, int y, int gray);
+static uint32_t blend_px(uint32_t dst, uint32_t color, int alpha);
+static void put_pixel(Runner *r, int x, int y, uint32_t color);
 static int utf8_decode(const char **pp);
-static void blend_pixel(Runner *r, int x, int y, int gray, int alpha);
+static void blend_pixel(Runner *r, int x, int y, uint32_t color, int alpha);
 static TtfFont *current_ttf_font(Runner *r);
 static float ttf_scale(Runner *r, TtfFont *font);
 static int ttf_text_width(Runner *r, const char *s);
 static int ttf_text_height(Runner *r);
-static void ttf_draw_text(Runner *r, int x, int y, const char *s, int gray);
+static void ttf_draw_text(Runner *r, int x, int y, const char *s, uint32_t color);
 static const char *glyph_for(char ch);
 static int glyph_scale(Runner *r);
 static int normalize_bayer_levels(int levels);
@@ -273,11 +273,81 @@ int write_pgm(Runner *r, const char *path) {
         return -1;
     }
     fprintf(f, "P5\n%d %d\n255\n", r->width, r->height);
-    for (int y = 0; y < r->height; y++) {
-        const unsigned char *row = r->base + (size_t)(y + r->yoffset) * (size_t)r->stride + r->xoffset;
+    unsigned char *row = (unsigned char *)malloc((size_t)r->width);
+    for (int y = 0; row && y < r->height; y++) {
+        raster_to_gray(r, row, 0, 0, y, r->width, y + 1);
         fwrite(row, 1, (size_t)r->width, f);
     }
+    free(row);
     fclose(f);
+    return 0;
+}
+
+/* The raster in color (P6), for checking what an RGB host (iOS) shows. */
+int write_ppm(Runner *r, const char *path) {
+    if (!path || !*path) {
+        return 0;
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        fprintf(stderr, "write %s failed: %s\n", path, strerror(errno));
+        return -1;
+    }
+    fprintf(f, "P6\n%d %d\n255\n", r->width, r->height);
+    unsigned char *row = (unsigned char *)malloc((size_t)r->width * 3);
+    for (int y = 0; row && y < r->height; y++) {
+        const uint32_t *src = r->base + (size_t)y * (size_t)r->width;
+        for (int x = 0; x < r->width; x++) {
+            row[x * 3 + 0] = (unsigned char)(src[x] & 0xff);
+            row[x * 3 + 1] = (unsigned char)((src[x] >> 8) & 0xff);
+            row[x * 3 + 2] = (unsigned char)((src[x] >> 16) & 0xff);
+        }
+        fwrite(row, 1, (size_t)r->width * 3, f);
+    }
+    free(row);
+    fclose(f);
+    return 0;
+}
+
+void raster_to_gray(const Runner *r, unsigned char *dst, int dst_stride,
+                    int x0, int y0, int x1, int y1) {
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > r->width) x1 = r->width;
+    if (y1 > r->height) y1 = r->height;
+    for (int y = y0; y < y1; y++) {
+        const uint32_t *src = r->base + (size_t)y * (size_t)r->width;
+        unsigned char *out = dst + (size_t)(y - y0) * (size_t)dst_stride;
+        for (int x = x0; x < x1; x++) {
+            out[x - x0] = raster_gray(src[x]);
+        }
+    }
+}
+
+int raster_alloc(Runner *r, int w, int h) {
+    if (w <= 0 || h <= 0) {
+        return -1;
+    }
+    size_t n = (size_t)w * (size_t)h;
+    uint32_t *pixels = (uint32_t *)malloc(n * sizeof(uint32_t));
+    uint32_t *shadow = (uint32_t *)malloc(n * sizeof(uint32_t));
+    if (!pixels || !shadow) {
+        free(pixels);
+        free(shadow);
+        return -1;
+    }
+    for (size_t i = 0; i < n; i++) {
+        pixels[i] = 0xffffffffu;
+        /* The inverse of the current buffer, so the first diff reports
+         * everything: the panel shows whatever was there before us. */
+        shadow[i] = 0;
+    }
+    free(r->owned);
+    free(r->shadow);
+    r->base = r->owned = pixels;
+    r->shadow = shadow;
+    r->width = w;
+    r->height = h;
     return 0;
 }
 
@@ -287,7 +357,7 @@ int write_pgm(Runner *r, const char *path) {
 int open_framebuffer(Runner *r, int fallback_w, int fallback_h) {
     memset(r, 0, sizeof(*r));
     r->fd = -1;
-    r->gray = 0x00;
+    r->color = 0xff000000u;
     r->line_width = 1;
     r->font_size = 18;
     r->alpha = 1.0;
@@ -301,43 +371,80 @@ int open_framebuffer(Runner *r, int fallback_w, int fallback_h) {
     }
 
     const BerrryHost *host = berrry_engine_host();
+    int w = fallback_w, h = fallback_h;
     if (host->display_open) {
         int attached = host->display_open(r, fallback_w, fallback_h);
-        if (attached > 0) {
-            return 0;
-        }
         if (attached < 0) {
             free(r->terminals);
             r->terminals = NULL;
             return -1;
         }
+        if (attached > 0) {
+            w = r->width;
+            h = r->height;
+        }
     }
-
-    r->width = fallback_w;
-    r->height = fallback_h;
-    r->stride = fallback_w;
-    r->bpp = 8;
-    r->map_len = (size_t)fallback_w * (size_t)fallback_h;
-    r->owned = (unsigned char *)malloc(r->map_len);
-    if (!r->owned) {
+    if (raster_alloc(r, w, h) != 0) {
+        if (host->display_close) {
+            host->display_close(r);
+        }
         free(r->terminals);
         r->terminals = NULL;
         return -1;
     }
-    r->base = r->owned;
-    memset(r->base, 0xff, r->map_len);
     return 0;
 }
 
 void close_framebuffer(Runner *r) {
     const BerrryHost *host = berrry_engine_host();
+    layers_shutdown(r);
     if (host->display_close) {
         host->display_close(r);
     }
     free(r->owned);
     free(r->shadow);
+    r->base = r->owned = NULL;
     r->shadow = NULL;
     close_ttf_fonts(r);
+}
+
+static int parse_rgb(const char *s, unsigned int *pr, unsigned int *pg, unsigned int *pb) {
+    *pr = *pg = *pb = 0;
+    if (!s) {
+        return 0;
+    }
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    if (s[0] == '#') {
+        unsigned int r = 0, g = 0, b = 0;
+        if (strlen(s) >= 7 && sscanf(s + 1, "%02x%02x%02x", &r, &g, &b) == 3) {
+            *pr = r; *pg = g; *pb = b;
+            return 1;
+        }
+        if (strlen(s) >= 4) {
+            int rr = s[1], gg = s[2], bb = s[3];
+            r = (unsigned int)((rr >= '0' && rr <= '9') ? rr - '0' : 10 + (rr | 32) - 'a');
+            g = (unsigned int)((gg >= '0' && gg <= '9') ? gg - '0' : 10 + (gg | 32) - 'a');
+            b = (unsigned int)((bb >= '0' && bb <= '9') ? bb - '0' : 10 + (bb | 32) - 'a');
+            *pr = (r * 17) & 0xff; *pg = (g * 17) & 0xff; *pb = (b * 17) & 0xff;
+            return 1;
+        }
+    }
+    if (strcasecmp(s, "white") == 0) {
+        *pr = *pg = *pb = 0xff;
+        return 1;
+    }
+    return 0;
+}
+
+uint32_t color_parse(const char *s) {
+    if (!berrry_engine_host()->raster_color) {
+        return raster_pack_gray(color_to_gray(s));
+    }
+    unsigned int r, g, b;
+    parse_rgb(s, &r, &g, &b);
+    return raster_pack_rgb((int)r, (int)g, (int)b);
 }
 
 int color_to_gray(const char *s) {
@@ -397,8 +504,38 @@ static int current_alpha_byte(Runner *r, int alpha) {
     return out > 255 ? 255 : out;
 }
 
-static unsigned char alpha_blend_gray(int dst, int gray, int alpha) {
-    return (unsigned char)((gray * alpha + dst * (255 - alpha) + 127) / 255);
+static int g_straight_alpha;
+
+int raster_straight_alpha(int on) {
+    int prev = g_straight_alpha;
+    g_straight_alpha = on ? 1 : 0;
+    return prev;
+}
+
+/* Over a translucent texture pixel (layers_env.c paint targets): Porter-Duff
+ * source-over in straight alpha, so the texture composites later with the
+ * edges the text had. */
+static uint32_t blend_px_straight(uint32_t dst, uint32_t color, uint32_t a) {
+    uint32_t da = dst >> 24;
+    uint32_t dw = da * (255u - a) / 255u;   /* destination's surviving weight */
+    uint32_t oa = a + dw;
+    if (oa == 0) return 0;
+    uint32_t r = ((color & 0xff) * a + (dst & 0xff) * dw + oa / 2) / oa;
+    uint32_t g = (((color >> 8) & 0xff) * a + ((dst >> 8) & 0xff) * dw + oa / 2) / oa;
+    uint32_t b = (((color >> 16) & 0xff) * a + ((dst >> 16) & 0xff) * dw + oa / 2) / oa;
+    return (oa << 24) | (b << 16) | (g << 8) | r;
+}
+
+/* Per channel, the formula the 8-bit raster used for gray (so a gray color
+ * over a gray pixel gives the same byte it always did). */
+static uint32_t blend_px(uint32_t dst, uint32_t color, int alpha) {
+    if (g_straight_alpha && (dst >> 24) != 0xffu)
+        return blend_px_straight(dst, color, (uint32_t)alpha);
+    uint32_t a = (uint32_t)alpha, ia = 255u - a;
+    uint32_t r = ((color & 0xff) * a + (dst & 0xff) * ia + 127) / 255;
+    uint32_t g = (((color >> 8) & 0xff) * a + ((dst >> 8) & 0xff) * ia + 127) / 255;
+    uint32_t b = (((color >> 16) & 0xff) * a + ((dst >> 16) & 0xff) * ia + 127) / 255;
+    return 0xff000000u | (b << 16) | (g << 8) | r;
 }
 
 long dirty_area(const DirtyRect *d) {
@@ -438,24 +575,39 @@ void diff_shadow(Runner *r) {
      * refresh it was supposed to avoid. Unchanged rows are the common case and
      * now cost a single wide compare that the libc routine vectorises. */
     size_t width = (size_t)r->width;
-    for (int yy = 0; yy < r->height; yy++) {
-        size_t off = (size_t)(yy + r->yoffset) * (size_t)r->stride + (size_t)r->xoffset;
-        if (off + width > r->map_len) break;
-        const unsigned char *b = r->base + off;
-        const unsigned char *s = r->shadow + off;
-        if (memcmp(b, s, width) == 0) {
+    /* A layer-only frame knows the rect it changed: scan just that. */
+    int y_lo = 0, y_hi = r->height;
+    size_t x_lo = 0, x_hi = width;
+    if (r->damage_hint_valid) {
+        r->damage_hint_valid = 0;
+        int hx0 = r->damage_hint[0] < 0 ? 0 : r->damage_hint[0];
+        int hy0 = r->damage_hint[1] < 0 ? 0 : r->damage_hint[1];
+        int hx1 = r->damage_hint[2] > r->width ? r->width : r->damage_hint[2];
+        int hy1 = r->damage_hint[3] > r->height ? r->height : r->damage_hint[3];
+        if (hx1 <= hx0 || hy1 <= hy0) return;
+        y_lo = hy0; y_hi = hy1;
+        x_lo = (size_t)hx0; x_hi = (size_t)hx1;
+    }
+    int tx_lo = (int)(x_lo / DIRTY_TILE);
+    int tx_hi = (int)((x_hi + DIRTY_TILE - 1) / DIRTY_TILE);
+    if (tx_hi > r->dirty_tiles_x) tx_hi = r->dirty_tiles_x;
+    for (int yy = y_lo; yy < y_hi; yy++) {
+        size_t off = (size_t)yy * width;
+        const uint32_t *b = r->base + off;
+        const uint32_t *s = r->shadow + off;
+        if (memcmp(b + x_lo, s + x_lo, (x_hi - x_lo) * sizeof(uint32_t)) == 0) {
             continue;
         }
         /* Only rows that actually differ pay for column granularity. */
         int ty = yy / DIRTY_TILE;
         if (ty >= r->dirty_tiles_y) break;
-        for (int tx = 0; tx < r->dirty_tiles_x; tx++) {
+        for (int tx = tx_lo; tx < tx_hi; tx++) {
             if (r->dirty_tiles[ty][tx]) {
                 continue;
             }
             size_t x0 = (size_t)tx * DIRTY_TILE;
             size_t span = width - x0 < DIRTY_TILE ? width - x0 : DIRTY_TILE;
-            if (memcmp(b + x0, s + x0, span) != 0) {
+            if (memcmp(b + x0, s + x0, span * sizeof(uint32_t)) != 0) {
                 r->dirty_tiles[ty][tx] = 1;
                 r->dirty_any = 1;
             }
@@ -463,19 +615,26 @@ void diff_shadow(Runner *r) {
     }
 }
 
-/* Copy the changed regions from the backbuffer into the mapped framebuffer and
+/* Copy the changed regions from the raster into the mapped framebuffer
+ * (converted to the panel's 8-bit gray, at its stride and virtual offsets) and
  * into the shadow, so the next diff compares against what the panel shows. */
 void sync_shadow(Runner *r, const DirtyRect *regions, int count) {
     for (int i = 0; i < count; i++) {
-        size_t span = (size_t)(regions[i].x1 - regions[i].x0);
-        for (int yy = regions[i].y0; yy < regions[i].y1; yy++) {
-            size_t off = (size_t)(yy + r->yoffset) * (size_t)r->stride + (size_t)(regions[i].x0 + r->xoffset);
-            if (off + span > r->map_len) break;
-            if (r->fb_map) {
-                memcpy(r->fb_map + off, r->base + off, span);
+        int x0 = regions[i].x0 < 0 ? 0 : regions[i].x0;
+        int x1 = regions[i].x1 > r->width ? r->width : regions[i].x1;
+        if (x1 <= x0) continue;
+        size_t span = (size_t)(x1 - x0);
+        for (int yy = regions[i].y0; yy < regions[i].y1 && yy < r->height; yy++) {
+            if (yy < 0) continue;
+            size_t off = (size_t)yy * (size_t)r->width + (size_t)x0;
+            if (r->fb_map && r->bpp == 8) {
+                size_t fo = (size_t)(yy + r->yoffset) * (size_t)r->stride + (size_t)(x0 + r->xoffset);
+                if (fo + span <= r->map_len) {
+                    raster_to_gray(r, r->fb_map + fo, r->stride, x0, yy, x1, yy + 1);
+                }
             }
             if (r->shadow) {
-                memcpy(r->shadow + off, r->base + off, span);
+                memcpy(r->shadow + off, r->base + off, span * sizeof(uint32_t));
             }
         }
     }
@@ -530,7 +689,7 @@ int dirty_regions(Runner *r, DirtyRect *out, int max) {
     return count;
 }
 
-static void put_pixel(Runner *r, int x, int y, int gray) {
+static void put_pixel(Runner *r, int x, int y, uint32_t color) {
     if (x < 0 || y < 0 || x >= r->width || y >= r->height || !in_clip(r, x, y)) {
         return;
     }
@@ -538,18 +697,15 @@ static void put_pixel(Runner *r, int x, int y, int gray) {
     if (alpha <= 0) {
         return;
     }
-    size_t off = (size_t)(y + r->yoffset) * (size_t)r->stride + (size_t)(x + r->xoffset);
-    if (off < r->map_len) {
-        /* Compare, don't just write: nearly every widget opens with a
-         * full-screen ctx.clear(), so tracking writes would mark the whole
-         * panel dirty every frame and the region update would buy nothing. */
-        r->base[off] = alpha >= 255 ? (unsigned char)gray
-                                    : alpha_blend_gray(r->base[off], gray, alpha);
-        r->drew_anything = 1;
-    }
+    /* No per-write dirty tracking: nearly every widget opens with a
+     * full-screen ctx.clear(), so tracking writes would mark the whole panel
+     * dirty every frame; diff_shadow compares against the shadow instead. */
+    uint32_t *px = r->base + (size_t)y * (size_t)r->width + (size_t)x;
+    *px = alpha >= 255 ? color : blend_px(*px, color, alpha);
+    r->drew_anything = 1;
 }
 
-void fill_rect(Runner *r, int x, int y, int w, int h, int gray) {
+void fill_rect(Runner *r, int x, int y, int w, int h, uint32_t color) {
     if (w <= 0 || h <= 0) {
         return;
     }
@@ -568,23 +724,22 @@ void fill_rect(Runner *r, int x, int y, int w, int h, int gray) {
         return;
     }
     for (int yy = y0; yy < y1; yy++) {
-        unsigned char *row = r->base + (size_t)(yy + r->yoffset) * (size_t)r->stride;
-        for (int xx = x0; xx < x1; xx++) {
-            size_t off = (size_t)(xx + r->xoffset);
-            if (off < (size_t)r->stride) {
-                row[off] = alpha >= 255 ? (unsigned char)gray : alpha_blend_gray(row[off], gray, alpha);
-            }
+        uint32_t *row = r->base + (size_t)yy * (size_t)r->width;
+        if (alpha >= 255) {
+            for (int xx = x0; xx < x1; xx++) row[xx] = color;
+        } else {
+            for (int xx = x0; xx < x1; xx++) row[xx] = blend_px(row[xx], color, alpha);
         }
     }
     r->drew_anything = 1;
 }
 
-void fill_round_rect(Runner *r, int x, int y, int w, int h, int radius, int gray) {
+void fill_round_rect(Runner *r, int x, int y, int w, int h, int radius, uint32_t color) {
     if (w <= 0 || h <= 0) {
         return;
     }
     if (radius <= 0) {
-        fill_rect(r, x, y, w, h, gray);
+        fill_rect(r, x, y, w, h, color);
         return;
     }
     int max_radius = w < h ? w / 2 : h / 2;
@@ -592,7 +747,7 @@ void fill_round_rect(Runner *r, int x, int y, int w, int h, int radius, int gray
         radius = max_radius;
     }
     if (radius <= 0) {
-        fill_rect(r, x, y, w, h, gray);
+        fill_rect(r, x, y, w, h, color);
         return;
     }
 
@@ -609,19 +764,19 @@ void fill_round_rect(Runner *r, int x, int y, int w, int h, int radius, int gray
         if (inset < 0) {
             inset = 0;
         }
-        fill_rect(r, x + inset, y + yy, w - inset * 2, 1, gray);
+        fill_rect(r, x + inset, y + yy, w - inset * 2, 1, color);
     }
 }
 
-void stroke_rect(Runner *r, int x, int y, int w, int h, int gray) {
+void stroke_rect(Runner *r, int x, int y, int w, int h, uint32_t color) {
     int t = r->line_width > 0 ? r->line_width : 1;
-    fill_rect(r, x, y, w, t, gray);
-    fill_rect(r, x, y + h - t, w, t, gray);
-    fill_rect(r, x, y, t, h, gray);
-    fill_rect(r, x + w - t, y, t, h, gray);
+    fill_rect(r, x, y, w, t, color);
+    fill_rect(r, x, y + h - t, w, t, color);
+    fill_rect(r, x, y, t, h, color);
+    fill_rect(r, x + w - t, y, t, h, color);
 }
 
-void draw_line(Runner *r, int x0, int y0, int x1, int y1, int gray) {
+void draw_line(Runner *r, int x0, int y0, int x1, int y1, uint32_t color) {
     int dx = abs(x1 - x0);
     int sx = x0 < x1 ? 1 : -1;
     int dy = -abs(y1 - y0);
@@ -630,7 +785,7 @@ void draw_line(Runner *r, int x0, int y0, int x1, int y1, int gray) {
     int t = r->line_width > 0 ? r->line_width : 1;
     int half = t / 2;
     for (;;) {
-        fill_rect(r, x0 - half, y0 - half, t, t, gray);
+        fill_rect(r, x0 - half, y0 - half, t, t, color);
         if (x0 == x1 && y0 == y1) {
             break;
         }
@@ -646,7 +801,7 @@ void draw_line(Runner *r, int x0, int y0, int x1, int y1, int gray) {
     }
 }
 
-void fill_circle(Runner *r, int cx, int cy, int radius, int gray) {
+void fill_circle(Runner *r, int cx, int cy, int radius, uint32_t color) {
     if (radius <= 0) {
         return;
     }
@@ -654,13 +809,13 @@ void fill_circle(Runner *r, int cx, int cy, int radius, int gray) {
     for (int y = -radius; y <= radius; y++) {
         for (int x = -radius; x <= radius; x++) {
             if (x * x + y * y <= rr) {
-                put_pixel(r, cx + x, cy + y, gray);
+                put_pixel(r, cx + x, cy + y, color);
             }
         }
     }
 }
 
-void draw_circle(Runner *r, int cx, int cy, int radius, int gray) {
+void draw_circle(Runner *r, int cx, int cy, int radius, uint32_t color) {
     if (radius <= 0) {
         return;
     }
@@ -672,13 +827,13 @@ void draw_circle(Runner *r, int cx, int cy, int radius, int gray) {
         for (int x = -radius; x <= radius; x++) {
             int d = x * x + y * y;
             if (d <= outer && d >= inner) {
-                put_pixel(r, cx + x, cy + y, gray);
+                put_pixel(r, cx + x, cy + y, color);
             }
         }
     }
 }
 
-void fill_polygon(Runner *r, int *pts, int n, int gray) {
+void fill_polygon(Runner *r, int *pts, int n, uint32_t color) {
     if (n < 3) {
         return;
     }
@@ -717,7 +872,7 @@ void fill_polygon(Runner *r, int *pts, int n, int gray) {
             nodes[k + 1] = v;
         }
         for (int i = 0; i + 1 < count; i += 2) {
-            fill_rect(r, nodes[i], y, nodes[i + 1] - nodes[i] + 1, 1, gray);
+            fill_rect(r, nodes[i], y, nodes[i + 1] - nodes[i] + 1, 1, color);
         }
     }
     free(nodes);
@@ -751,17 +906,14 @@ static int utf8_decode(const char **pp) {
     return cp;
 }
 
-static void blend_pixel(Runner *r, int x, int y, int gray, int alpha) {
+static void blend_pixel(Runner *r, int x, int y, uint32_t color, int alpha) {
     alpha = current_alpha_byte(r, alpha);
     if (alpha <= 0 || x < 0 || y < 0 || x >= r->width || y >= r->height || !in_clip(r, x, y)) {
         return;
     }
-    size_t off = (size_t)(y + r->yoffset) * (size_t)r->stride + (size_t)(x + r->xoffset);
-    if (off < r->map_len) {
-        r->base[off] = alpha >= 255 ? (unsigned char)gray
-                                    : alpha_blend_gray(r->base[off], gray, alpha);
-        r->drew_anything = 1;
-    }
+    uint32_t *px = r->base + (size_t)y * (size_t)r->width + (size_t)x;
+    *px = alpha >= 255 ? color : blend_px(*px, color, alpha);
+    r->drew_anything = 1;
 }
 
 static TtfFont *current_ttf_font(Runner *r) {
@@ -852,7 +1004,7 @@ static int ttf_text_height(Runner *r) {
     return h > 0 ? h : r->font_size;
 }
 
-static void ttf_draw_text(Runner *r, int x, int y, const char *s, int gray) {
+static void ttf_draw_text(Runner *r, int x, int y, const char *s, uint32_t color) {
     TtfFont *font = current_ttf_font(r);
     float scale = ttf_scale(r, font);
     if (!scale || !s) {
@@ -883,7 +1035,7 @@ static void ttf_draw_text(Runner *r, int x, int y, const char *s, int gray) {
             int gy = baseline + yoff;
             for (int yy = 0; yy < h; yy++) {
                 for (int xx = 0; xx < w; xx++) {
-                    blend_pixel(r, gx + xx, gy + yy, gray, bitmap[yy * w + xx]);
+                    blend_pixel(r, gx + xx, gy + yy, color, bitmap[yy * w + xx]);
                 }
             }
             stbtt_FreeBitmap(bitmap, NULL);
@@ -983,9 +1135,9 @@ int text_height(Runner *r) {
     return 7 * glyph_scale(r);
 }
 
-void draw_text(Runner *r, int x, int y, const char *s, int gray) {
+void draw_text(Runner *r, int x, int y, const char *s, uint32_t color) {
     if (current_ttf_font(r)) {
-        ttf_draw_text(r, x, y, s, gray);
+        ttf_draw_text(r, x, y, s, color);
         return;
     }
     int scale = glyph_scale(r);
@@ -1000,7 +1152,7 @@ void draw_text(Runner *r, int x, int y, const char *s, int gray) {
             for (int row = 0; row < 7; row++) {
                 for (int col = 0; col < 5; col++) {
                     if (g[row * 5 + col] == '1') {
-                        fill_rect(r, cx + col * scale, y + row * scale, scale, scale, gray);
+                        fill_rect(r, cx + col * scale, y + row * scale, scale, scale, color);
                     }
                 }
             }
@@ -1056,7 +1208,7 @@ static void blit_luma_scaled(Runner *r, const uint8_t *src, int sw, int sh,
                 int rem = scaled - q * 255;
                 int t = BAYER8[((dy + y) & 7) * 8 + ((dx + x) & 7)] * 4 + 2;
                 if (q < max_q && rem > t) q++;
-                put_pixel(r, dx + x, dy + y, (q * 255 + max_q / 2) / max_q);
+                put_pixel(r, dx + x, dy + y, raster_pack_gray((q * 255 + max_q / 2) / max_q));
             }
         }
         return;
@@ -1070,7 +1222,7 @@ static void blit_luma_scaled(Runner *r, const uint8_t *src, int sw, int sh,
             for (int x = 0; x < dw; x++) {
                 int sx = (int)((long long)x * sw / dw);
                 if (sx >= sw) sx = sw - 1;
-                put_pixel(r, dx + x, dy + y, srow[sx]);
+                put_pixel(r, dx + x, dy + y, raster_pack_gray(srow[sx]));
             }
         }
         return;
@@ -1113,10 +1265,30 @@ static void blit_luma_scaled(Runner *r, const uint8_t *src, int sw, int sh,
     }
     for (int y = 0; y < dh; y++) {
         for (int x = 0; x < dw; x++) {
-            put_pixel(r, dx + x, dy + y, buf[(size_t)y * dw + x]);
+            put_pixel(r, dx + x, dy + y, raster_pack_gray(buf[(size_t)y * dw + x]));
         }
     }
     free(buf);
+}
+
+/* Nearest-neighbour scale of straight-alpha RGBA bytes into the raster,
+ * blended over what is there (and by ctx.setAlpha). Color hosts only. */
+static void blit_rgba_scaled(Runner *r, const uint8_t *src, int sw, int sh,
+                             int dx, int dy, int dw, int dh) {
+    if (!r || !src || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) {
+        return;
+    }
+    for (int y = 0; y < dh; y++) {
+        int sy = (int)((long long)y * sh / dh);
+        if (sy >= sh) sy = sh - 1;
+        const uint8_t *srow = src + (size_t)sy * (size_t)sw * 4;
+        for (int x = 0; x < dw; x++) {
+            int sx = (int)((long long)x * sw / dw);
+            if (sx >= sw) sx = sw - 1;
+            const uint8_t *p = srow + (size_t)sx * 4;
+            blend_pixel(r, dx + x, dy + y, raster_pack_rgb(p[0], p[1], p[2]), p[3]);
+        }
+    }
 }
 
 /* opts.dither: 'none' | 'atkinson' | 'bayer'/'ordered'; levels via
@@ -1370,11 +1542,14 @@ JSValue js_env_image(JSContext *ctx, JSValueConst this_val, int argc, JSValueCon
     }
 
     int sw = 0, sh = 0;
-    uint8_t *luma = image_load_luma(path, &sw, &sh);
+    /* A color host draws an undithered image in color; a gray one (and any
+     * dithered draw, which is a gray-levels technique) draws its luma. */
+    int color = berrry_engine_host()->raster_color && dither == DITHER_NONE;
+    uint8_t *luma = color ? image_load_rgba(path, &sw, &sh) : image_load_luma(path, &sw, &sh);
     free(path);
     if (!luma) return JS_NewBool(ctx, 0);
     if (dw <= 0 || dh <= 0) {
-        free(luma);
+        if (color) stbi_image_free(luma); else free(luma);
         return JS_NewBool(ctx, 0);
     }
 
@@ -1391,6 +1566,13 @@ JSValue js_env_image(JSContext *ctx, JSValueConst this_val, int argc, JSValueCon
     int off_y = dy + (dh - draw_h) / 2;
 
     Runner *r = runner(ctx);
+    if (color) {
+        blit_rgba_scaled(r, luma, sw, sh,
+                         r->draw_offset_x + off_x, r->draw_offset_y + off_y,
+                         draw_w, draw_h);
+        stbi_image_free(luma);
+        return JS_NewBool(ctx, 1);
+    }
     blit_luma_scaled(r, luma, sw, sh,
                      r->draw_offset_x + off_x, r->draw_offset_y + off_y,
                      draw_w, draw_h, dither, dither_levels);

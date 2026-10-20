@@ -143,7 +143,7 @@ flipped by each host's `describe` hook (`engine/hosts/kindle.c`,
 ```
   identity      android  kindle
   core          fsRead  fsWrite  timers  childRender  routeStack
-  display       framebuffer  eink  opengl
+  display       framebuffer  eink  opengl  layers
   input         touch  hardwareKeyboard  overlayKeyboard  haptics
   android-only  androidJni  contentProvider  contactsProvider
                 calendarProvider  localContentDb
@@ -156,6 +156,14 @@ flipped by each host's `describe` hook (`engine/hosts/kindle.c`,
                 localCommands  ios
   handoff       share  openUrl  appLaunch  appList  deepLink
 ```
+
+`layers` means `env.layers` exists (the retained-layer engine, the same API on
+Android and on the QuickJS engine; Android leaves the key unset like every
+other). A widget checks `env.layers` itself and draws an immediate-mode
+fallback without it; `env.layers.stats().cadence` says whether moves animate
+(`vsync`) or land in one frame (`ink`). Color is not a capability: the raster
+is RGBA32 everywhere, and an e-ink host reduces colors to gray (BerrryHost
+`raster_color = 0`), so widgets keep black-on-white for information either way.
 
 The `handoff` keys cover moving between Berrry and other apps. `share` is the
 system share target (Android ACTION_SEND via `_android.shareText`, iOS

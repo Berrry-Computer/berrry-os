@@ -63,6 +63,12 @@ void sync_legacy_fields(LayerEngine* e, int slot) {
 
 
 
+uint32_t layer_texture_serial(void) {
+    static uint32_t next;
+    if (++next == 0) next = 1;
+    return next;
+}
+
 static void release_texture(LayerEngine* e, LayerTexture* texture) {
     if (!e || !texture || --texture->refs > 0) return;
     LayerTexture** link = &e->textures;
@@ -283,6 +289,7 @@ static void rebuild_texture(LayerEngine* e, Layer* l) {
         return;
     }
     content->signature = signature;
+    content->serial = layer_texture_serial();
     content->w = l->w;
     content->h = l->h;
     content->radius = l->radius;
@@ -313,7 +320,7 @@ static void rebuild_texture(LayerEngine* e, Layer* l) {
                                r > 3 ? r - 3 : 0, l->fill);
     }
     if (!l->icon && e->font && l->label[0]) {
-        float old_size = e->font->current_size;
+        float old_size = font_get_size(e->font);
         font_set_size(e->font, (float)l->font_size);
         TextMetrics m = font_measure_text(e->font, l->label);
         font_render_text(e->font, &tex, l->label,
@@ -825,6 +832,7 @@ int layer_engine_texture_rgba(LayerEngine* e, int w, int h,
     if (!t->pixels) { free(t); return 0; }
     memcpy(t->pixels, pixels, (size_t)w * h * 4);
     t->w = w; t->h = h; t->gpu_dirty = 1; t->refs = 1;
+    t->serial = layer_texture_serial();
     t->handle = ++e->texture_handle_count;
     t->signature = 0x80000000u | (uint32_t)t->handle;
     t->next = e->textures; e->textures = t;
@@ -919,6 +927,7 @@ int layer_engine_gl_create_surface(LayerEngine* e, const char* owner,
     LayerTexture* t = (LayerTexture*)calloc(1, sizeof(*t));
     if (!t) return 0;
     t->w = w; t->h = h; t->refs = 1;
+    t->serial = layer_texture_serial();
     t->handle = ++e->texture_handle_count;
     t->signature = 0xc0000000u | (uint32_t)t->handle;
     t->next = e->textures; e->textures = t;

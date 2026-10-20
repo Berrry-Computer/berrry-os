@@ -22,6 +22,11 @@ $ENGINE_DIR/fs.c
 $ENGINE_DIR/widgets.c
 $ENGINE_DIR/state.c
 $ENGINE_DIR/runtime.c
+$ENGINE_DIR/layers_env.c
+$ENGINE_DIR/layers/layer_model.c
+$ENGINE_DIR/layers/layer_cpu.c
+$ENGINE_DIR/layers/layer_gpu_none.c
+$ENGINE_DIR/layers/layer_scene.c
 "
 RUNNER_SRC="$ROOT/tools/kindle/berrry-js-run.sh"
 USB_RUNNER_OUT="$ARTIFACT_DIR/berrry-js-run.sh"
@@ -58,6 +63,7 @@ COMMON_CFLAGS="
 -D_GNU_SOURCE
 -I$QJS_DIR
 -I$ENGINE_DIR
+-I$ENGINE_DIR/layers
 -I$ROOT/app/jni
 -Os
 -fwrapv

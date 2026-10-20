@@ -15,13 +15,9 @@ typedef struct ANativeWindow ANativeWindow;
 #define DEFAULT_SCREEN_W 600
 #define DEFAULT_SCREEN_H 800
 
-typedef struct {
-    uint32_t* pixels;        /* heap, w*h ABGR */
-    int w, h;
-    int dirty;
-    int clip_active;
-    int clip_x, clip_y, clip_w, clip_h;
-} FrameBuffer;
+/* FrameBuffer (heap w*h ABGR pixels + clip) is shared with the layer engine
+ * and the QuickJS engine: engine/layers/layer_surface.h. */
+#include "layer_surface.h"
 
 int  fb_init(FrameBuffer* fb, int w, int h);
 void fb_free(FrameBuffer* fb);

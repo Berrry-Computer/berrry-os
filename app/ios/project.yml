@@ -42,11 +42,16 @@ targets:
       - MapTestFixture.m
       # The widget engine (engine/*.c), its iOS host (Runtime.m) and QuickJS
       # build at -O2 even in Debug: at -O0 QuickJS is 2.4-5.4x slower on the
-      # iPad (tools/ios/js-bench-ios.sh). engine/hosts/ is other hosts' code.
+      # iPad (tools/ios/js-bench-ios.sh). engine/hosts/ is other hosts' code;
+      # engine/layers/ is the layer engine Android shares (its tests are a
+      # host-side harness, scripts/test-layer-model.sh).
       - path: Runtime.m
         compilerFlags: -O2
+      - path: LayerPresenter.m
+        compilerFlags: -O2
+      - LayerPresenter.h
       - path: ../../engine
-        excludes: ["hosts/**"]
+        excludes: ["hosts/**", "layers/tests/**"]
         compilerFlags: -O2
       - Runtime.h
       - AgentSettings.h

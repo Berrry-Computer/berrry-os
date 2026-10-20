@@ -78,6 +78,11 @@ typedef struct LayerTexture {
     /* Bumped when the pixels change in place, so damage can tell a repaint of
      * the same texture from no change at all. */
     uint32_t version;
+    /* Process-unique identity, never reused: an external presenter (iOS Core
+     * Animation) keys its uploaded contents on (serial, version), so a texture
+     * freed and reallocated at the same address is never mistaken for the
+     * old one. */
+    uint32_t serial;
     struct LayerTexture* next;
 } LayerTexture;
 
@@ -369,8 +374,13 @@ void sample_rates(LayerEngine* e, int64_t now_ms);
 int sample_fps(LayerEngine* e, int64_t now_ms);
 void advance_swipe(LayerEngine* e, int64_t now_ms);
 
+/* layer_model.c: the next LayerTexture.serial. */
+uint32_t layer_texture_serial(void);
+
 /* layer_cpu.c */
 int cpu_capture_swipe_snapshot(LayerEngine* e);
+/* Drain patches, step animations and copy MODEL -> PRESENT for one frame. */
+void layer_advance_model(LayerEngine* e, int64_t now_ms);
 
 /* layer_gpu.c */
 int request_gpu_swipe_capture(LayerEngine* e);

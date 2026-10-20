@@ -401,7 +401,11 @@ int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_o
                         JSValueConst env_obj) {
     const BerrryHost *host = berrry_engine_host();
     if (host->frame_begin) host->frame_begin(r);
+    /* Retained layers: put the layer-free base back, open a liveness
+     * generation; after JS, sweep undeclared layers and composite. */
+    layers_frame_begin(r);
     int result = render_frame_contents(ctx, r, mod, ctx_obj, env_obj);
+    layers_frame_end(r);
     if (host->frame_end) host->frame_end(r);
     /* A render may have changed env.state (Android marks dirty after every
      * init/render/onInput the same way); when it is written is the kernel's
@@ -434,6 +438,9 @@ int persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst env_ob
                                          const RouteStack *route_stack, long long t0,
                                          long long t_render) {
     if (write_report && write_pgm(r, opts->out_pgm_path) != 0) {
+        return -1;
+    }
+    if (write_report && write_ppm(r, opts->out_ppm_path) != 0) {
         return -1;
     }
     long long t_pgm = monotonic_ms();
@@ -703,6 +710,7 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
     ctx_obj = make_ctx(ctx);
     env_obj = make_env(ctx, r, opts);
     JS_SetPropertyStr(ctx, env_obj, "_ctx", JS_DupValue(ctx, ctx_obj));
+    layers_bind_ctx(ctx, env_obj, ctx_obj);
     active_state_path = xstrdup(opts->state_path ? opts->state_path : "");
     active_widget_path = realpath_or_dup(opts->widget_path);
     active_spec = spec_for_widget_path(r, opts->widget_path);
@@ -774,6 +782,9 @@ int reload_js_app(JSRuntime **rtp, JSContext **ctxp, Runner *r,
     }
 
     free_js_context(r, rtp, ctxp, modp, ctx_objp, env_objp);
+    /* The layers belonged to the old context's widgets (and its typed-array
+     * views pointed into the engine): start the new one empty. */
+    layers_reset(r);
     r->timer_ms = 0;
     r->pending_render = 0;
     runner_clear_pending_keyboard_input(r);
@@ -818,13 +829,6 @@ int initialize_runner(Runner *r, const Options *opts) {
     { const char *rp = getenv("BERRRY_KINDLE_PROFILE_RENDER"); r->profile_render = rp ? atoi(rp) : 0; }
     r->profile_phase = -1;
     dirty_init(r);
-    r->shadow = (unsigned char *)malloc(r->map_len);
-    if (r->shadow) {
-        /* Seed with the inverse of the current buffer so the first diff reports
-         * everything: the panel is showing whatever was there before us. */
-        memcpy(r->shadow, r->base, r->map_len);
-        for (size_t i = 0; i < r->map_len; i++) r->shadow[i] = (unsigned char)~r->shadow[i];
-    }
     mark_dirty_all(r);
     r->hot_reload_enabled = opts->hot_reload;
     r->hot_reload_interval_ms = opts->hot_reload_interval_ms;

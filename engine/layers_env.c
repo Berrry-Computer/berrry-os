@@ -1,0 +1,1062 @@
+/* engine/layers_env.c -- env.layers for the QuickJS engine: the retained-layer
+ * engine Android runs (engine/layers/, the same C files), bound to QuickJS,
+ * drawn with the engine's own raster and fonts, and driven by its frame loop.
+ *
+ *   surface   layer_surface.h over raster.c: card textures (round rects,
+ *             chevrons, labels) and env.layers.paint() textures, by
+ *             retargeting the Runner's raster at the texture for the call
+ *   bindings  the Android env.layers API (app/jni/jsc_bridge.c js_layers_*),
+ *             same names, arguments, defaults and coordinate rules
+ *   frames    render_frame() brackets every JS frame (layers_frame_begin/
+ *             end); hosts call berrry_layers_wait_ms/berrry_layers_frame for
+ *             frames C composes without JS (an animation tick, an INK settle)
+ *   present   software compositor into base (Kindle), or the host's own
+ *             compositor through BerrryHost.layers_present (iOS Core
+ *             Animation), with the software path as the per-frame fallback
+ *
+ * Mechanism only: what to declare, when to animate and what a hit means are
+ * the widgets' (lib/_stdlib.js). See docs/architecture.md, step 5. */
+#include "engine.h"
+
+/* The layer engine rasterizes labels through an opaque FontRenderer. */
+struct FontRenderer {
+    Runner *r;
+    float size;
+};
+
+/* One engine per process, like the Runner it draws for. */
+static Runner *g_layers_runner;
+/* Inside render_frame(): an engine created mid-frame joins this generation. */
+static int g_layers_in_frame;
+
+static void layers_sync_fb(Runner *r) {
+    r->layer_fb.pixels = r->base;
+    r->layer_fb.w = r->width;
+    r->layer_fb.h = r->height;
+}
+
+static LayerEngine *layers_get(Runner *r) {
+    if (!r) return NULL;
+    if (r->layers) {
+        layers_sync_fb(r);
+        return r->layers;
+    }
+    if (!r->base || r->width <= 0 || r->height <= 0) return NULL;
+    if (!r->layer_font) {
+        r->layer_font = (struct FontRenderer *)calloc(1, sizeof(*r->layer_font));
+        if (!r->layer_font) return NULL;
+        r->layer_font->r = r;
+        r->layer_font->size = 18.0f;
+    }
+    g_layers_runner = r;
+    layers_sync_fb(r);
+    r->layers = layer_engine_create(&r->layer_fb, r->layer_font);
+    if (!r->layers) return NULL;
+    /* The host knows its panel; the env vars mirror Android's debug.vibe.*
+     * properties for A/B runs. */
+    int cadence = berrry_engine_host()->layer_cadence;
+    const char *ev = getenv("BERRRY_LAYER_CADENCE");
+    if (ev && !strcmp(ev, "ink")) cadence = LAYER_CADENCE_INK;
+    else if (ev && !strcmp(ev, "vsync")) cadence = LAYER_CADENCE_VSYNC;
+    layer_engine_set_cadence(r->layers, cadence);
+    ev = getenv("BERRRY_LAYER_DAMAGE");
+    if (ev && !strcmp(ev, "0")) layer_engine_set_damage_tracking(r->layers, 0);
+    r->layers_ink_ms = 100;
+    ev = getenv("BERRRY_INK_FRAME_MS");
+    if (ev && *ev) r->layers_ink_ms = atoi(ev) < 0 ? 0 : atoi(ev);
+    layer_engine_set_ink_frame_ms(r->layers, r->layers_ink_ms);
+    if (g_layers_in_frame) layer_engine_begin_render(r->layers);
+    return r->layers;
+}
+
+/* Who declares: the widget whose render is on the C stack (the nav top is
+ * ""), the same token its hit zones carry, so a layer's hit routes to it. */
+static const char *layer_owner(Runner *r) {
+    return r->widget_depth > 0 ? r->widget_stack[r->widget_depth - 1] : "";
+}
+
+/* ---- surface (layer_surface.h) ---------------------------------------- */
+
+typedef struct {
+    uint32_t *base;
+    int width, height;
+    int clip_enabled, clip_x, clip_y, clip_w, clip_h;
+    double alpha;
+    int straight;
+} RasterTarget;
+
+static void target_push(Runner *r, FrameBuffer *fb, RasterTarget *t) {
+    t->base = r->base; t->width = r->width; t->height = r->height;
+    t->clip_enabled = r->clip_enabled;
+    t->clip_x = r->clip_x; t->clip_y = r->clip_y;
+    t->clip_w = r->clip_w; t->clip_h = r->clip_h;
+    t->alpha = r->alpha;
+    r->base = fb->pixels; r->width = fb->w; r->height = fb->h;
+    r->clip_enabled = fb->clip_active;
+    r->clip_x = fb->clip_x; r->clip_y = fb->clip_y;
+    r->clip_w = fb->clip_w; r->clip_h = fb->clip_h;
+    r->alpha = 1.0;
+    /* Textures are straight alpha; the screen is opaque. */
+    t->straight = raster_straight_alpha(fb->pixels != r->layer_fb.pixels || !fb->pixels);
+}
+
+static void target_pop(Runner *r, const RasterTarget *t) {
+    r->base = t->base; r->width = t->width; r->height = t->height;
+    r->clip_enabled = t->clip_enabled;
+    r->clip_x = t->clip_x; r->clip_y = t->clip_y;
+    r->clip_w = t->clip_w; r->clip_h = t->clip_h;
+    r->alpha = t->alpha;
+    raster_straight_alpha(t->straight);
+}
+
+void fb_fill_round_rect(FrameBuffer *fb, int x, int y, int w, int h, int radius, uint32_t color) {
+    Runner *r = g_layers_runner;
+    if (!r || !fb || !fb->pixels) return;
+    RasterTarget t;
+    target_push(r, fb, &t);
+    fill_round_rect(r, x, y, w, h, radius, color);
+    target_pop(r, &t);
+}
+
+void fb_fill_polygon(FrameBuffer *fb, const int *pts, int npts, uint32_t color) {
+    Runner *r = g_layers_runner;
+    if (!r || !fb || !fb->pixels || npts < 3) return;
+    int *copy = (int *)malloc((size_t)npts * 2 * sizeof(int));
+    if (!copy) return;
+    memcpy(copy, pts, (size_t)npts * 2 * sizeof(int));
+    RasterTarget t;
+    target_push(r, fb, &t);
+    fill_polygon(r, copy, npts, color);
+    target_pop(r, &t);
+    free(copy);
+}
+
+void fb_fill_circle(FrameBuffer *fb, int cx, int cy, int radius, uint32_t color) {
+    Runner *r = g_layers_runner;
+    if (!r || !fb || !fb->pixels) return;
+    RasterTarget t;
+    target_push(r, fb, &t);
+    fill_circle(r, cx, cy, radius, color);
+    target_pop(r, &t);
+}
+
+void font_set_size(FontRenderer *fr, float size) {
+    if (fr && size > 0) fr->size = size;
+}
+
+float font_get_size(FontRenderer *fr) {
+    return fr ? fr->size : 0.0f;
+}
+
+TextMetrics font_measure_text(FontRenderer *fr, const char *text) {
+    TextMetrics m = {0, 0};
+    if (!fr || !fr->r || !text) return m;
+    Runner *r = fr->r;
+    int saved_size = r->font_size;
+    TtfFont *saved_font = r->active_font;
+    r->font_size = (int)(fr->size + 0.5f);
+    r->active_font = r->font.loaded ? &r->font : NULL;
+    m.w = text_width(r, text);
+    m.h = text_height(r);
+    r->font_size = saved_size;
+    r->active_font = saved_font;
+    return m;
+}
+
+void font_render_text(FontRenderer *fr, FrameBuffer *fb, const char *text,
+                      int x, int y, uint32_t color, float alpha) {
+    if (!fr || !fr->r || !fb || !fb->pixels || !text) return;
+    Runner *r = fr->r;
+    int saved_size = r->font_size;
+    TtfFont *saved_font = r->active_font;
+    RasterTarget t;
+    target_push(r, fb, &t);
+    r->font_size = (int)(fr->size + 0.5f);
+    r->active_font = r->font.loaded ? &r->font : NULL;
+    r->alpha = alpha;
+    draw_text(r, x, y, text, color);
+    target_pop(r, &t);
+    r->font_size = saved_size;
+    r->active_font = saved_font;
+}
+
+/* ---- argument helpers ----------------------------------------------------- */
+
+static double obj_num(JSContext *ctx, JSValueConst o, const char *name,
+                      double fallback, int *present) {
+    JSValue v = JS_GetPropertyStr(ctx, o, name);
+    int has = JS_IsNumber(v);
+    double d = fallback;
+    if (has && JS_ToFloat64(ctx, &d, v) != 0) d = fallback;
+    JS_FreeValue(ctx, v);
+    if (present) *present = has;
+    return d;
+}
+
+static char *dup_cstring(JSContext *ctx, JSValueConst v) {
+    if (JS_IsUndefined(v) || JS_IsNull(v)) return NULL;
+    const char *s = JS_ToCString(ctx, v);
+    if (!s) {
+        JSValue ex = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex);
+        return NULL;
+    }
+    char *out = strdup(s);
+    JS_FreeCString(ctx, s);
+    return out;
+}
+
+static char *obj_str(JSContext *ctx, JSValueConst o, const char *name) {
+    JSValue v = JS_GetPropertyStr(ctx, o, name);
+    char *s = dup_cstring(ctx, v);
+    JS_FreeValue(ctx, v);
+    return s;
+}
+
+/* Android's object_color: a number is a packed 0xAABBGGRR, a string is a CSS
+ * color (reduced to gray on a gray host, like ctx.setColor). */
+static uint32_t obj_color(JSContext *ctx, JSValueConst o, const char *name, const char *fallback) {
+    JSValue v = JS_GetPropertyStr(ctx, o, name);
+    uint32_t c;
+    if (JS_IsNumber(v)) {
+        double d = 0;
+        JS_ToFloat64(ctx, &d, v);
+        c = (uint32_t)(int64_t)d;
+    } else if (JS_IsString(v)) {
+        const char *s = JS_ToCString(ctx, v);
+        c = color_parse(s ? s : fallback);
+        if (s) JS_FreeCString(ctx, s);
+    } else {
+        c = color_parse(fallback);
+    }
+    JS_FreeValue(ctx, v);
+    return c;
+}
+
+static double arg_num(JSContext *ctx, int argc, JSValueConst *argv, int i, double fallback) {
+    if (i >= argc || !JS_IsNumber(argv[i])) return fallback;
+    double d = fallback;
+    if (JS_ToFloat64(ctx, &d, argv[i]) != 0) return fallback;
+    return d;
+}
+
+static char *arg_str(JSContext *ctx, int argc, JSValueConst *argv, int i) {
+    if (i >= argc) return NULL;
+    return dup_cstring(ctx, argv[i]);
+}
+
+static JSValue shared_array(JSContext *ctx, void *bytes, size_t len, JSTypedArrayEnum type) {
+    /* No free hook: the memory is the layer engine's, and every view dies with
+     * the JS context before the engine is reset (reload_js_app). */
+    JSValue ab = JS_NewArrayBuffer(ctx, (uint8_t *)bytes, len, NULL, NULL, 0);
+    if (JS_IsException(ab)) return ab;
+    JSValue ta = JS_NewTypedArray(ctx, 1, (JSValueConst *)&ab, type);
+    JS_FreeValue(ctx, ab);
+    return ta;
+}
+
+static int typed_bytes(JSContext *ctx, JSValueConst v, uint8_t **bytes, size_t *len) {
+    size_t offset = 0, byte_len = 0, bpe = 0, size = 0;
+    JSValue buf = JS_GetTypedArrayBuffer(ctx, v, &offset, &byte_len, &bpe);
+    if (JS_IsException(buf)) {
+        JSValue ex = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex);
+        return 0;
+    }
+    uint8_t *base = JS_GetArrayBuffer(ctx, &size, buf);
+    JS_FreeValue(ctx, buf);
+    if (!base || offset > size || byte_len > size - offset) return 0;
+    *bytes = base + offset;
+    *len = byte_len;
+    return 1;
+}
+
+static void set_num(JSContext *ctx, JSValue o, const char *name, double v) {
+    JS_SetPropertyStr(ctx, o, name, JS_NewFloat64(ctx, v));
+}
+
+static void set_int(JSContext *ctx, JSValue o, const char *name, int v) {
+    JS_SetPropertyStr(ctx, o, name, JS_NewInt32(ctx, v));
+}
+
+static int clamp_dir(double d) {
+    int v = (int)d;
+    return v < -1 ? -1 : v > 1 ? 1 : v;
+}
+
+#define LAYERS_FN(name) static JSValue name(JSContext *ctx, JSValueConst this_val, \
+                                            int argc, JSValueConst *argv)
+#define LAYERS_ENGINE() Runner *r = runner(ctx); LayerEngine *e = layers_get(r); \
+                        (void)this_val
+
+/* ---- bindings: the Android env.layers API ------------------------------- */
+
+/* buffer(): views over C-owned memory. JS writes PATCH as u32/f32, bumps
+ * control[0], then commit(). */
+LAYERS_FN(js_layers_buffer) {
+    (void)argc; (void)argv;
+    LAYERS_ENGINE();
+    if (!e) return JS_NULL;
+    size_t patch_words = 0, present_floats = 0, control_words = 0;
+    uint32_t *patch = layer_engine_patch_words(e, &patch_words);
+    float *present = layer_engine_present_fields(e, &present_floats);
+    uint32_t *control = layer_engine_shared_control(e, &control_words);
+    JSValue out = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, out, "patches",
+        shared_array(ctx, patch, patch_words * sizeof(uint32_t), JS_TYPED_ARRAY_UINT32));
+    JS_SetPropertyStr(ctx, out, "present",
+        shared_array(ctx, present, present_floats * sizeof(float), JS_TYPED_ARRAY_FLOAT32));
+    JS_SetPropertyStr(ctx, out, "control",
+        shared_array(ctx, control, control_words * sizeof(uint32_t), JS_TYPED_ARRAY_UINT32));
+    set_int(ctx, out, "capacity", (int)LAYER_MAX_LAYERS);
+    set_int(ctx, out, "fieldCount", (int)LAYER_FIELD_COUNT);
+    set_int(ctx, out, "patchCapacity", (int)LAYER_PATCH_CAPACITY);
+    static const char *names[LAYER_FIELD_COUNT] = {
+        "posX","posY","boundsW","boundsH","anchorX","anchorY",
+        "mat0","mat1","mat2","mat3","mat4","mat5","mat6","mat7",
+        "mat8","mat9","mat10","mat11","mat12","mat13","mat14","mat15",
+        "opacity","texId"
+    };
+    JSValue fields = JS_NewObject(ctx);
+    for (int i = 0; i < (int)LAYER_FIELD_COUNT; i++) set_int(ctx, fields, names[i], i);
+    JS_SetPropertyStr(ctx, out, "fields", fields);
+    return out;
+}
+
+LAYERS_FN(js_layers_slot) {
+    LAYERS_ENGINE();
+    if (!e || argc < 1) return JS_NewInt32(ctx, -1);
+    char *key = arg_str(ctx, argc, argv, 0);
+    int slot = key ? layer_engine_slot(e, layer_owner(r), key) : -1;
+    free(key);
+    return JS_NewInt32(ctx, slot);
+}
+
+LAYERS_FN(js_layers_commit) {
+    LAYERS_ENGINE();
+    if (!e) return JS_NewInt32(ctx, 0);
+    size_t n = 0;
+    uint32_t *control = layer_engine_shared_control(e, &n);
+    uint32_t head = argc > 0 && JS_IsNumber(argv[0])
+                  ? (uint32_t)arg_num(ctx, argc, argv, 0, 0) : control[0];
+    control[0] = head;
+    return JS_NewInt32(ctx, layer_engine_commit(e, head, monotonic_ms()));
+}
+
+LAYERS_FN(js_layers_configure) {
+    LAYERS_ENGINE();
+    if (!e || argc < 2 || !JS_IsObject(argv[1])) return JS_NewBool(ctx, 0);
+    char *key = arg_str(ctx, argc, argv, 0);
+    JSValueConst o = argv[1];
+    char *parent = obj_str(ctx, o, "parent");
+    LayerNodeConfig c;
+    memset(&c, 0, sizeof(c));
+    c.parent_key = parent;
+    c.anchor_x = (float)obj_num(ctx, o, "anchorX", .5, NULL);
+    c.anchor_y = (float)obj_num(ctx, o, "anchorY", .5, NULL);
+    JSValue mv = JS_GetPropertyStr(ctx, o, "matrix");
+    if (JS_IsObject(mv)) {
+        c.has_matrix = 1;
+        for (uint32_t i = 0; i < 16; i++) {
+            JSValue x = JS_GetPropertyUint32(ctx, mv, i);
+            double d = 0;
+            JS_ToFloat64(ctx, &d, x);
+            c.matrix[i] = (float)d;
+            JS_FreeValue(ctx, x);
+        }
+    }
+    JS_FreeValue(ctx, mv);
+    JSValue cv = JS_GetPropertyStr(ctx, o, "clip");
+    if (JS_IsObject(cv)) {
+        c.clip_enabled = 1;
+        c.clip_x = (float)obj_num(ctx, cv, "x", 0, NULL);
+        c.clip_y = (float)obj_num(ctx, cv, "y", 0, NULL);
+        c.clip_w = (float)obj_num(ctx, cv, "w", 0, NULL);
+        c.clip_h = (float)obj_num(ctx, cv, "h", 0, NULL);
+    }
+    JS_FreeValue(ctx, cv);
+    int ok = key ? layer_engine_configure_node(e, layer_owner(r), key, &c) : 0;
+    free(parent);
+    free(key);
+    return JS_NewBool(ctx, ok);
+}
+
+LAYERS_FN(js_layers_texture) {
+    LAYERS_ENGINE();
+    if (!e || argc < 3) return JS_NewInt32(ctx, 0);
+    int w = (int)arg_num(ctx, argc, argv, 0, 0), h = (int)arg_num(ctx, argc, argv, 1, 0);
+    uint8_t *bytes = NULL;
+    size_t len = 0;
+    if (!typed_bytes(ctx, argv[2], &bytes, &len)) return JS_NewInt32(ctx, 0);
+    return JS_NewInt32(ctx, layer_engine_texture_rgba(e, w, h, bytes, len));
+}
+
+LAYERS_FN(js_layers_use_texture) {
+    LAYERS_ENGINE();
+    if (!e || argc < 2) return JS_NewBool(ctx, 0);
+    char *key = arg_str(ctx, argc, argv, 0);
+    int id = (int)arg_num(ctx, argc, argv, 1, 0);
+    int ok = key ? layer_engine_set_texture(e, layer_owner(r), key, id) : 0;
+    free(key);
+    return JS_NewBool(ctx, ok);
+}
+
+/* upload(id): GPU prewarm on Android. The software and Core Animation paths
+ * upload on use, so this only validates the id. */
+LAYERS_FN(js_layers_upload) {
+    LAYERS_ENGINE();
+    if (!e || argc < 1) return JS_NewBool(ctx, 0);
+    return JS_NewBool(ctx, layer_engine_texture_upload(e, (int)arg_num(ctx, argc, argv, 0, 0)));
+}
+
+/* paint(w, h, fn(ctx), priorId): draw a content texture with the ordinary
+ * ctx, retargeted at a transparent w x h buffer for the call. */
+LAYERS_FN(js_layers_paint) {
+    LAYERS_ENGINE();
+    if (!e || argc < 3 || !JS_IsFunction(ctx, argv[2])) return JS_NewInt32(ctx, 0);
+    int w = (int)arg_num(ctx, argc, argv, 0, 0), h = (int)arg_num(ctx, argc, argv, 1, 0);
+    int prior_id = (int)arg_num(ctx, argc, argv, 3, 0);
+    if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return JS_NewInt32(ctx, 0);
+    FrameBuffer temp;
+    memset(&temp, 0, sizeof(temp));
+    temp.pixels = (uint32_t *)calloc((size_t)w * h, sizeof(uint32_t));   /* transparent */
+    if (!temp.pixels) return JS_NewInt32(ctx, 0);
+    temp.w = w; temp.h = h;
+    JSValue draw = JS_GetPropertyStr(ctx, this_val, "_ctx");
+    uint32_t saved_color = r->color;
+    int saved_line = r->line_width, saved_size = r->font_size;
+    TtfFont *saved_font = r->active_font;
+    int saved_ox = r->draw_offset_x, saved_oy = r->draw_offset_y;
+    RasterTarget t;
+    target_push(r, &temp, &t);
+    r->draw_offset_x = r->draw_offset_y = 0;
+    r->line_width = 1;
+    JSValue ret = JS_Call(ctx, argv[2], JS_UNDEFINED, 1, (JSValueConst *)&draw);
+    target_pop(r, &t);
+    r->draw_offset_x = saved_ox; r->draw_offset_y = saved_oy;
+    r->color = saved_color; r->line_width = saved_line;
+    r->font_size = saved_size; r->active_font = saved_font;
+    JS_FreeValue(ctx, draw);
+    int id = prior_id
+           ? layer_engine_texture_update_rgba(e, prior_id, w, h, temp.pixels, (size_t)w * h * 4)
+           : layer_engine_texture_rgba(e, w, h, temp.pixels, (size_t)w * h * 4);
+    free(temp.pixels);
+    if (JS_IsException(ret)) return ret;   /* the callback's throw, like Android */
+    JS_FreeValue(ctx, ret);
+    return JS_NewInt32(ctx, id);
+}
+
+LAYERS_FN(js_gl_create_buffer) {
+    LAYERS_ENGINE();
+    if (!e || argc < 1) return JS_NewInt32(ctx, 0);
+    uint8_t *bytes = NULL;
+    size_t len = 0;
+    if (!typed_bytes(ctx, argv[0], &bytes, &len) || len < sizeof(float) || len % sizeof(float))
+        return JS_NewInt32(ctx, 0);
+    return JS_NewInt32(ctx, layer_engine_gl_create_buffer(e, layer_owner(r),
+                                                          (const float *)bytes, len / sizeof(float)));
+}
+
+LAYERS_FN(js_gl_create_program) {
+    LAYERS_ENGINE();
+    if (!e || argc < 2) return JS_NewInt32(ctx, 0);
+    char *vs = arg_str(ctx, argc, argv, 0), *fs = arg_str(ctx, argc, argv, 1);
+    int id = vs && fs ? layer_engine_gl_create_program(e, layer_owner(r), vs, fs) : 0;
+    free(vs); free(fs);
+    return JS_NewInt32(ctx, id);
+}
+
+LAYERS_FN(js_gl_create_surface) {
+    LAYERS_ENGINE();
+    if (!e || argc < 2) return JS_NULL;
+    int w = (int)arg_num(ctx, argc, argv, 0, 0), h = (int)arg_num(ctx, argc, argv, 1, 0), tex = 0;
+    int id = layer_engine_gl_create_surface(e, layer_owner(r), w, h, &tex);
+    if (!id) return JS_NULL;
+    JSValue out = JS_NewObject(ctx);
+    set_int(ctx, out, "surface", id);
+    set_int(ctx, out, "texture", tex);
+    set_int(ctx, out, "w", w);
+    set_int(ctx, out, "h", h);
+    return out;
+}
+
+LAYERS_FN(js_gl_uniform) {
+    LAYERS_ENGINE();
+    if (!e || argc < 2) return JS_NewInt32(ctx, 0);
+    int program = (int)arg_num(ctx, argc, argv, 0, 0);
+    char *name = arg_str(ctx, argc, argv, 1);
+    int id = name ? layer_engine_gl_uniform(e, layer_owner(r), program, name) : 0;
+    free(name);
+    return JS_NewInt32(ctx, id);
+}
+
+LAYERS_FN(js_gl_buffer) {
+    (void)argc; (void)argv;
+    LAYERS_ENGINE();
+    if (!e) return JS_NULL;
+    size_t cw = 0, uf = 0, ctl = 0;
+    uint32_t *commands = layer_engine_gl_command_words(e, &cw);
+    float *uniforms = layer_engine_gl_uniform_values(e, &uf);
+    uint32_t *control = layer_engine_gl_control(e, &ctl);
+    JSValue out = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, out, "commands",
+        shared_array(ctx, commands, cw * sizeof(uint32_t), JS_TYPED_ARRAY_UINT32));
+    JS_SetPropertyStr(ctx, out, "uniforms",
+        shared_array(ctx, uniforms, uf * sizeof(float), JS_TYPED_ARRAY_FLOAT32));
+    JS_SetPropertyStr(ctx, out, "control",
+        shared_array(ctx, control, ctl * sizeof(uint32_t), JS_TYPED_ARRAY_UINT32));
+    set_int(ctx, out, "commandCapacity", (int)(cw / 4));
+    set_int(ctx, out, "uniformCapacity", (int)uf);
+    set_int(ctx, out, "timeSlot", (int)(uf - 4));
+    JSValue ops = JS_NewObject(ctx);
+    set_int(ctx, ops, "CLEAR", LAYER_GL_CLEAR);
+    set_int(ctx, ops, "USE_PROGRAM", LAYER_GL_USE_PROGRAM);
+    set_int(ctx, ops, "BIND_BUFFER", LAYER_GL_BIND_BUFFER);
+    set_int(ctx, ops, "UNIFORM1", LAYER_GL_UNIFORM1);
+    set_int(ctx, ops, "UNIFORM2", LAYER_GL_UNIFORM2);
+    set_int(ctx, ops, "UNIFORM4", LAYER_GL_UNIFORM4);
+    set_int(ctx, ops, "DRAW", LAYER_GL_DRAW);
+    JS_SetPropertyStr(ctx, out, "ops", ops);
+    JSValue modes = JS_NewObject(ctx);
+    set_int(ctx, modes, "TRIANGLES", LAYER_GL_TRIANGLES);
+    set_int(ctx, modes, "TRIANGLE_STRIP", LAYER_GL_TRIANGLE_STRIP);
+    set_int(ctx, modes, "LINES", LAYER_GL_LINES);
+    JS_SetPropertyStr(ctx, out, "modes", modes);
+    return out;
+}
+
+LAYERS_FN(js_gl_repeat) {
+    LAYERS_ENGINE();
+    if (!e) return JS_NewBool(ctx, 0);
+    int on = argc ? JS_ToBool(ctx, argv[0]) : 1;
+    return JS_NewBool(ctx, layer_engine_gl_repeat(e, on));
+}
+
+LAYERS_FN(js_gl_commit) {
+    LAYERS_ENGINE();
+    if (!e) return JS_NewInt32(ctx, 0);
+    size_t n = 0;
+    uint32_t *control = layer_engine_gl_control(e, &n);
+    uint32_t head = argc && JS_IsNumber(argv[0])
+                  ? (uint32_t)arg_num(ctx, argc, argv, 0, 0) : control[0];
+    control[0] = head;
+    return JS_NewInt32(ctx, layer_engine_gl_commit(e, head));
+}
+
+static int metric_of(const char *s) {
+    return s && !strcmp(s, "fps") ? LAYER_METRIC_FPS
+         : s && !strcmp(s, "perf") ? LAYER_METRIC_PERF : LAYER_METRIC_NONE;
+}
+
+static int icon_of(const char *s) {
+    return s && !strcmp(s, "chevron_left") ? LAYER_ICON_CHEVRON_LEFT
+         : s && !strcmp(s, "chevron_right") ? LAYER_ICON_CHEVRON_RIGHT : LAYER_ICON_NONE;
+}
+
+static int filter_of(const char *s) {
+    return s && !strcmp(s, "blur") ? LAYER_FILTER_BLUR : LAYER_FILTER_NONE;
+}
+
+/* card(key, opts): a retained card; cx/cy are widget-local centers. */
+LAYERS_FN(js_layers_card) {
+    LAYERS_ENGINE();
+    if (!e || argc < 2 || !JS_IsObject(argv[1])) return JS_NewBool(ctx, 0);
+    char *key = arg_str(ctx, argc, argv, 0);
+    JSValueConst o = argv[1];
+    char *label = obj_str(ctx, o, "label"), *hit = obj_str(ctx, o, "hit");
+    char *metric = obj_str(ctx, o, "metric"), *icon = obj_str(ctx, o, "icon");
+    char *filter = obj_str(ctx, o, "filter");
+    LayerCardSpec card;
+    memset(&card, 0, sizeof(card));
+    card.w = (int)obj_num(ctx, o, "w", 120, NULL);
+    card.h = (int)obj_num(ctx, o, "h", 72, NULL);
+    card.radius = (int)obj_num(ctx, o, "radius", 16, NULL);
+    card.font_size = (int)obj_num(ctx, o, "fontSize", 24, NULL);
+    card.z = (int)obj_num(ctx, o, "z", 0, NULL);
+    card.metric = metric_of(metric);
+    card.icon = icon_of(icon);
+    card.filter = filter_of(filter);
+    card.fill = obj_color(ctx, o, "fill", "#ffffff");
+    card.border = obj_color(ctx, o, "border", "#111111");
+    card.label_color = obj_color(ctx, o, "labelColor", "#111111");
+    card.label = label;
+    card.hit = hit;
+    card.route_owner = layer_owner(r);
+    LayerTarget initial;
+    memset(&initial, 0, sizeof(initial));
+    int has_cx = 0, has_cy = 0, has_scale = 0, has_rot = 0, has_op = 0;
+    initial.cx = (float)obj_num(ctx, o, "cx", card.w * .5, &has_cx) + r->draw_offset_x;
+    initial.cy = (float)obj_num(ctx, o, "cy", card.h * .5, &has_cy) + r->draw_offset_y;
+    initial.scale = (float)obj_num(ctx, o, "scale", 1, &has_scale);
+    initial.rotation = (float)obj_num(ctx, o, "rotation", 0, &has_rot);
+    initial.opacity = (float)obj_num(ctx, o, "opacity", 1, &has_op);
+    initial.mask = LAYER_CX | LAYER_CY | LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
+    initial.seed_mask = (has_cx ? LAYER_CX : 0) | (has_cy ? LAYER_CY : 0)
+                      | (has_scale ? LAYER_SCALE : 0) | (has_rot ? LAYER_ROTATION : 0)
+                      | (has_op ? LAYER_OPACITY : 0);
+    int ok = key ? layer_engine_card(e, layer_owner(r), key, &card, &initial) : 0;
+    free(key); free(label); free(hit); free(metric); free(icon); free(filter);
+    return JS_NewBool(ctx, ok);
+}
+
+/* grid(prefix, count, opts): a dense run of identical cards in one call. */
+LAYERS_FN(js_layers_grid) {
+    LAYERS_ENGINE();
+    if (!e || argc < 3 || !JS_IsObject(argv[2])) return JS_NewInt32(ctx, 0);
+    char *prefix = arg_str(ctx, argc, argv, 0);
+    int count = (int)arg_num(ctx, argc, argv, 1, 0);
+    JSValueConst o = argv[2];
+    char *hit = obj_str(ctx, o, "hitPrefix"), *label = obj_str(ctx, o, "label");
+    char *filter = obj_str(ctx, o, "filter");
+    LayerCardSpec card;
+    memset(&card, 0, sizeof(card));
+    card.w = (int)obj_num(ctx, o, "w", 8, NULL);
+    card.h = (int)obj_num(ctx, o, "h", 8, NULL);
+    card.radius = (int)obj_num(ctx, o, "radius", 0, NULL);
+    card.font_size = (int)obj_num(ctx, o, "fontSize", 24, NULL);
+    card.z = (int)obj_num(ctx, o, "z", 0, NULL);
+    card.filter = filter_of(filter);
+    card.fill = obj_color(ctx, o, "fill", "#ffffff");
+    card.border = obj_color(ctx, o, "border", "#111111");
+    card.label_color = obj_color(ctx, o, "labelColor", "#111111");
+    card.label = label;
+    card.route_owner = layer_owner(r);
+    LayerTarget initial;
+    memset(&initial, 0, sizeof(initial));
+    initial.scale = (float)obj_num(ctx, o, "scale", 1, NULL);
+    initial.rotation = (float)obj_num(ctx, o, "rotation", 0, NULL);
+    initial.opacity = (float)obj_num(ctx, o, "opacity", 1, NULL);
+    initial.mask = LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
+    int columns = (int)obj_num(ctx, o, "columns", 1, NULL);
+    float x = (float)obj_num(ctx, o, "x", 0, NULL) + r->draw_offset_x;
+    float y = (float)obj_num(ctx, o, "y", 0, NULL) + r->draw_offset_y;
+    float cw = (float)obj_num(ctx, o, "cellW", card.w, NULL);
+    float ch = (float)obj_num(ctx, o, "cellH", card.h, NULL);
+    int made = prefix ? layer_engine_card_grid(e, layer_owner(r), prefix, hit, count,
+                                               columns, x, y, cw, ch, &card, &initial) : 0;
+    free(prefix); free(hit); free(label); free(filter);
+    return JS_NewInt32(ctx, made);
+}
+
+LAYERS_FN(js_layers_to) {
+    LAYERS_ENGINE();
+    if (!e || argc < 2 || !JS_IsObject(argv[1])) return JS_NewBool(ctx, 0);
+    char *key = arg_str(ctx, argc, argv, 0);
+    JSValueConst o = argv[1];
+    LayerTarget target;
+    memset(&target, 0, sizeof(target));
+    int has = 0;
+    target.cx = (float)obj_num(ctx, o, "cx", 0, &has) + r->draw_offset_x;
+    if (has) target.mask |= LAYER_CX;
+    target.cy = (float)obj_num(ctx, o, "cy", 0, &has) + r->draw_offset_y;
+    if (has) target.mask |= LAYER_CY;
+    target.scale = (float)obj_num(ctx, o, "scale", 1, &has);
+    if (has) target.mask |= LAYER_SCALE;
+    target.rotation = (float)obj_num(ctx, o, "rotation", 0, &has);
+    if (has) target.mask |= LAYER_ROTATION;
+    target.opacity = (float)obj_num(ctx, o, "opacity", 1, &has);
+    if (has) target.mask |= LAYER_OPACITY;
+    target.duration_ms = (int)obj_num(ctx, o, "duration", 300, NULL);
+    char *ease = obj_str(ctx, o, "ease");
+    target.ease = ease && !strcmp(ease, "spring") ? LAYER_EASE_SPRING
+                : ease && !strcmp(ease, "linear") ? LAYER_EASE_LINEAR
+                : LAYER_EASE_IN_OUT;
+    int ok = key ? layer_engine_to(e, layer_owner(r), key, &target, monotonic_ms()) : 0;
+    free(ease);
+    free(key);
+    return JS_NewBool(ctx, ok);
+}
+
+LAYERS_FN(js_layers_present) {
+    LAYERS_ENGINE();
+    if (!e || argc < 1) return JS_NULL;
+    char *key = arg_str(ctx, argc, argv, 0);
+    LayerTarget p;
+    memset(&p, 0, sizeof(p));
+    int ok = key ? layer_engine_present(e, layer_owner(r), key, &p) : 0;
+    free(key);
+    if (!ok) return JS_NULL;
+    JSValue out = JS_NewObject(ctx);
+    set_num(ctx, out, "cx", p.cx - r->draw_offset_x);
+    set_num(ctx, out, "cy", p.cy - r->draw_offset_y);
+    set_num(ctx, out, "scale", p.scale);
+    set_num(ctx, out, "rotation", p.rotation);
+    set_num(ctx, out, "opacity", p.opacity);
+    return out;
+}
+
+/* swipe(dx, y, h, timeMs, prevDx, prevTimeMs) / swipeReveal(dir) /
+ * swipeEnd(dir): page a clipped viewport under the finger without JS. */
+LAYERS_FN(js_layers_swipe) {
+    LAYERS_ENGINE();
+    if (!e || argc < 1) return JS_NewBool(ctx, 0);
+    float dx = (float)arg_num(ctx, argc, argv, 0, 0);
+    int y = argc >= 2 ? (int)arg_num(ctx, argc, argv, 1, 0) + r->draw_offset_y : 0;
+    int h = argc >= 3 ? (int)arg_num(ctx, argc, argv, 2, r->height) : r->height;
+    long long frame_now = monotonic_ms();
+    long long sample_ms = (long long)arg_num(ctx, argc, argv, 3, (double)frame_now);
+    float prev_dx = (float)arg_num(ctx, argc, argv, 4, dx);
+    long long prev_ms = (long long)arg_num(ctx, argc, argv, 5, (double)sample_ms);
+    /* Touch times are monotonic_ms() (the kernel's clock); reject a foreign
+     * one instead of projecting from a meaningless age. */
+    if (sample_ms <= 0 || llabs(frame_now - sample_ms) > 10000) {
+        sample_ms = frame_now;
+        prev_ms = frame_now;
+        prev_dx = dx;
+    }
+    return JS_NewBool(ctx, layer_engine_swipe(e, dx, y, h, sample_ms, prev_dx, prev_ms));
+}
+
+LAYERS_FN(js_layers_swipe_reveal) {
+    LAYERS_ENGINE();
+    if (!e || argc < 1) return JS_NewBool(ctx, 0);
+    return JS_NewBool(ctx, layer_engine_swipe_reveal(e, clamp_dir(arg_num(ctx, argc, argv, 0, 0))));
+}
+
+LAYERS_FN(js_layers_swipe_end) {
+    LAYERS_ENGINE();
+    if (!e || argc < 1) return JS_NewBool(ctx, 0);
+    return JS_NewBool(ctx, layer_engine_swipe_end(e, clamp_dir(arg_num(ctx, argc, argv, 0, 0)),
+                                                  monotonic_ms()));
+}
+
+LAYERS_FN(js_layers_swipe_header) {
+    LAYERS_ENGINE();
+    if (!e || argc < 4) return JS_NewBool(ctx, 0);
+    char *from_key = arg_str(ctx, argc, argv, 0), *to_key = arg_str(ctx, argc, argv, 1);
+    int direction = (int)arg_num(ctx, argc, argv, 2, 0);
+    float lift = (float)arg_num(ctx, argc, argv, 3, 0);
+    int ok = from_key && to_key
+           ? layer_engine_swipe_header(e, layer_owner(r), from_key, to_key, direction, lift) : 0;
+    free(from_key);
+    free(to_key);
+    return JS_NewBool(ctx, ok);
+}
+
+LAYERS_FN(js_layers_swipe_move) {
+    LAYERS_ENGINE();
+    if (!e || argc < 5) return JS_NewBool(ctx, 0);
+    char *key = arg_str(ctx, argc, argv, 0);
+    float from_cx = (float)arg_num(ctx, argc, argv, 1, 0) + r->draw_offset_x;
+    float from_cy = (float)arg_num(ctx, argc, argv, 2, 0) + r->draw_offset_y;
+    float to_cx = (float)arg_num(ctx, argc, argv, 3, 0) + r->draw_offset_x;
+    float to_cy = (float)arg_num(ctx, argc, argv, 4, 0) + r->draw_offset_y;
+    float from_op = (float)arg_num(ctx, argc, argv, 5, 1);
+    float to_op = (float)arg_num(ctx, argc, argv, 6, 1);
+    float from_scale = (float)arg_num(ctx, argc, argv, 7, 1);
+    float to_scale = (float)arg_num(ctx, argc, argv, 8, 1);
+    int ok = key ? layer_engine_swipe_move(e, layer_owner(r), key, from_cx, from_cy,
+                                           to_cx, to_cy, from_op, to_op,
+                                           from_scale, to_scale) : 0;
+    free(key);
+    return JS_NewBool(ctx, ok);
+}
+
+LAYERS_FN(js_layers_clear) {
+    (void)argc; (void)argv;
+    LAYERS_ENGINE();
+    if (e) layer_engine_clear_owner(e, layer_owner(r));
+    return JS_UNDEFINED;
+}
+
+LAYERS_FN(js_layers_keep) {
+    LAYERS_ENGINE();
+    if (!e || argc < 1) return JS_NewInt32(ctx, 0);
+    char *prefix = arg_str(ctx, argc, argv, 0);
+    int kept = prefix ? layer_engine_keep_prefix(e, layer_owner(r), prefix) : 0;
+    free(prefix);
+    return JS_NewInt32(ctx, kept);
+}
+
+LAYERS_FN(js_layers_discard) {
+    LAYERS_ENGINE();
+    if (!e || argc < 1) return JS_NewInt32(ctx, 0);
+    char *prefix = arg_str(ctx, argc, argv, 0);
+    int removed = prefix ? layer_engine_discard_prefix(e, layer_owner(r), prefix) : 0;
+    free(prefix);
+    return JS_NewInt32(ctx, removed);
+}
+
+LAYERS_FN(js_layers_settling) {
+    (void)argc; (void)argv; (void)this_val;
+    Runner *r = runner(ctx);
+    return JS_NewBool(ctx, r->layers ? layer_engine_settling(r->layers) : 0);
+}
+
+LAYERS_FN(js_layers_when_idle) {
+    (void)argc; (void)argv;
+    LAYERS_ENGINE();
+    if (e) layer_engine_render_when_idle(e);
+    return JS_UNDEFINED;
+}
+
+/* stats(): the Android fields, cadence and damage included. Reading it does
+ * not create the engine. */
+LAYERS_FN(js_layers_stats) {
+    (void)argc; (void)argv; (void)this_val;
+    Runner *r = runner(ctx);
+    LayerEngine *e = r->layers;
+    const BerrryHost *host = berrry_engine_host();
+    JSValue out = JS_NewObject(ctx);
+    set_int(ctx, out, "count", e ? layer_engine_count(e) : 0);
+    set_int(ctx, out, "capacity", layer_engine_capacity());
+    JS_SetPropertyStr(ctx, out, "animating", JS_NewBool(ctx, e ? layer_engine_needs_frame(e) : 0));
+    set_num(ctx, out, "fps", e ? layer_engine_fps(e) : 0);
+    set_num(ctx, out, "p95Ms", e ? layer_engine_p95_ms(e) : 0);
+    set_num(ctx, out, "worstMs", e ? layer_engine_worst_ms(e) : 0);
+    JS_SetPropertyStr(ctx, out, "gpu", JS_NewBool(ctx, e ? layer_engine_gpu_ready(e) : 0));
+    set_int(ctx, out, "activeAnimations", e ? layer_engine_active_anims(e) : 0);
+    set_int(ctx, out, "drawCalls", e ? layer_engine_draw_calls(e) : 0);
+    set_int(ctx, out, "instanceBatches", e ? layer_engine_instance_batches(e) : 0);
+    set_int(ctx, out, "instances", e ? layer_engine_instances(e) : 0);
+    set_int(ctx, out, "presentFps", e ? layer_engine_present_fps(e) : 0);
+    set_int(ctx, out, "animateFps", e ? layer_engine_animate_fps(e) : 0);
+    set_int(ctx, out, "updateHz", e ? layer_engine_update_hz(e) : 0);
+    int cadence;
+    if (e) {
+        cadence = layer_engine_cadence(e);
+    } else {
+        cadence = host->layer_cadence;
+        const char *ev = getenv("BERRRY_LAYER_CADENCE");
+        if (ev && !strcmp(ev, "ink")) cadence = LAYER_CADENCE_INK;
+        else if (ev && !strcmp(ev, "vsync")) cadence = LAYER_CADENCE_VSYNC;
+        if (cadence != LAYER_CADENCE_INK && cadence != LAYER_CADENCE_VSYNC)
+            cadence = r->width == 600 && r->height == 800 ? LAYER_CADENCE_INK : LAYER_CADENCE_VSYNC;
+    }
+    JS_SetPropertyStr(ctx, out, "cadence",
+                      JS_NewString(ctx, cadence == LAYER_CADENCE_INK ? "ink" : "vsync"));
+    /* Which compositor drew the last frame: "cpu" (software, into base) or
+     * "host" (BerrryHost.layers_present, e.g. Core Animation). Android has no
+     * such field; its "gpu" flag answers the same question there. */
+    JS_SetPropertyStr(ctx, out, "compositor",
+                      JS_NewString(ctx, r->layers_external ? "host" : "cpu"));
+    int damage[4];
+    if (e && layer_engine_damage(e, damage)) {
+        JSValue rect = JS_NewObject(ctx);
+        set_int(ctx, rect, "x", damage[0]);
+        set_int(ctx, rect, "y", damage[1]);
+        set_int(ctx, rect, "w", damage[2]);
+        set_int(ctx, rect, "h", damage[3]);
+        JS_SetPropertyStr(ctx, out, "damage", rect);
+    } else {
+        JS_SetPropertyStr(ctx, out, "damage", JS_NULL);
+    }
+    return out;
+}
+
+static void put_fn(JSContext *ctx, JSValue obj, const char *name, JSCFunction *fn, int len) {
+    JS_SetPropertyStr(ctx, obj, name, JS_NewCFunction(ctx, fn, name, len));
+}
+
+void install_env_layers(JSContext *ctx, Runner *r, JSValue env) {
+    (void)r;
+    JSValue layers = JS_NewObject(ctx);
+    put_fn(ctx, layers, "buffer", js_layers_buffer, 0);
+    put_fn(ctx, layers, "slot", js_layers_slot, 1);
+    put_fn(ctx, layers, "commit", js_layers_commit, 1);
+    put_fn(ctx, layers, "configure", js_layers_configure, 2);
+    put_fn(ctx, layers, "texture", js_layers_texture, 3);
+    put_fn(ctx, layers, "useTexture", js_layers_use_texture, 2);
+    put_fn(ctx, layers, "paint", js_layers_paint, 4);
+    put_fn(ctx, layers, "upload", js_layers_upload, 1);
+    put_fn(ctx, layers, "card", js_layers_card, 2);
+    put_fn(ctx, layers, "grid", js_layers_grid, 3);
+    put_fn(ctx, layers, "to", js_layers_to, 2);
+    put_fn(ctx, layers, "present", js_layers_present, 1);
+    put_fn(ctx, layers, "swipe", js_layers_swipe, 6);
+    put_fn(ctx, layers, "swipeReveal", js_layers_swipe_reveal, 1);
+    put_fn(ctx, layers, "swipeEnd", js_layers_swipe_end, 1);
+    put_fn(ctx, layers, "swipeHeader", js_layers_swipe_header, 4);
+    put_fn(ctx, layers, "swipeMove", js_layers_swipe_move, 9);
+    put_fn(ctx, layers, "discard", js_layers_discard, 1);
+    put_fn(ctx, layers, "keep", js_layers_keep, 1);
+    put_fn(ctx, layers, "clear", js_layers_clear, 0);
+    put_fn(ctx, layers, "stats", js_layers_stats, 0);
+    put_fn(ctx, layers, "settling", js_layers_settling, 0);
+    put_fn(ctx, layers, "whenIdle", js_layers_when_idle, 0);
+    JSValue gl = JS_NewObject(ctx);
+    put_fn(ctx, gl, "createBuffer", js_gl_create_buffer, 1);
+    put_fn(ctx, gl, "createProgram", js_gl_create_program, 2);
+    put_fn(ctx, gl, "createSurface", js_gl_create_surface, 2);
+    put_fn(ctx, gl, "uniform", js_gl_uniform, 2);
+    put_fn(ctx, gl, "buffer", js_gl_buffer, 0);
+    put_fn(ctx, gl, "commit", js_gl_commit, 1);
+    put_fn(ctx, gl, "repeat", js_gl_repeat, 1);
+    JS_SetPropertyStr(ctx, layers, "gl", gl);
+    JS_SetPropertyStr(ctx, env, "layers", layers);
+}
+
+void layers_bind_ctx(JSContext *ctx, JSValueConst env_obj, JSValueConst ctx_obj) {
+    JSValue layers = JS_GetPropertyStr(ctx, env_obj, "layers");
+    if (JS_IsObject(layers)) JS_SetPropertyStr(ctx, layers, "_ctx", JS_DupValue(ctx, ctx_obj));
+    JS_FreeValue(ctx, layers);
+}
+
+/* ---- frames --------------------------------------------------------------- */
+
+static int ensure_items(Runner *r, int want) {
+    if (want <= r->layer_items_cap) return 1;
+    int cap = r->layer_items_cap ? r->layer_items_cap : 64;
+    while (cap < want) cap *= 2;
+    LayerSceneItem *items = (LayerSceneItem *)realloc(r->layer_items, (size_t)cap * sizeof(*items));
+    if (!items) return 0;
+    r->layer_items = items;
+    r->layer_items_cap = cap;
+    return 1;
+}
+
+/* Take the host compositor's layers down; the next software composite must
+ * repaint everything, since base held no layer pixels meanwhile. */
+static void external_off(Runner *r) {
+    if (!r->layers_external) return;
+    const BerrryHost *host = berrry_engine_host();
+    if (host->layers_present) host->layers_present(r, NULL, 0);
+    r->layers_external = 0;
+    if (r->layers) layer_engine_damage_all(r->layers);
+}
+
+/* Hand the scene to the host. 1 = shown there, base holds no layers. */
+static int present_external(Runner *r) {
+    const BerrryHost *host = berrry_engine_host();
+    LayerEngine *e = r->layers;
+    int n = layer_engine_scene(e, NULL, 0);
+    if (n < 0 || !ensure_items(r, n > 0 ? n : 1)) return 0;
+    n = layer_engine_scene(e, r->layer_items, r->layer_items_cap);
+    if (n < 0) return 0;
+    if (!host->layers_present(r, r->layer_items, n)) return 0;
+    r->layers_external = 1;
+    return 1;
+}
+
+void layers_frame_begin(Runner *r) {
+    g_layers_in_frame = 1;
+    /* A JS frame can change any pixel: the diff must scan everything, which
+     * also covers a layer frame whose hint was not consumed yet. */
+    if (r) r->damage_hint_valid = 0;
+    LayerEngine *e = r ? r->layers : NULL;
+    if (!e) return;
+    layers_sync_fb(r);
+    /* Software frames baked the layers into base: start JS from the
+     * layer-free copy, so a widget that does not repaint everything never
+     * leaves an old layer's pixels behind (Android: restore_base). */
+    if (!r->layers_external) layer_engine_restore_base(e);
+    layer_engine_begin_render(e);
+}
+
+void layers_frame_end(Runner *r) {
+    g_layers_in_frame = 0;
+    LayerEngine *e = r ? r->layers : NULL;
+    if (!e) return;
+    layer_engine_end_render(e);
+    layers_sync_fb(r);
+    long long now = monotonic_ms();
+    r->layers_last_frame_ms = now;
+    const BerrryHost *host = berrry_engine_host();
+    if (host->layers_present) {
+        int count = layer_engine_capture(e, now);
+        if (count == 0) {
+            /* Nothing retained: base is the whole frame. */
+            if (r->layers_external) {
+                host->layers_present(r, NULL, 0);
+                r->layers_external = 0;
+            }
+            return;
+        }
+        if (present_external(r)) return;
+        external_off(r);
+    }
+    layer_engine_capture_and_composite(e, now);
+}
+
+int berrry_layers_wait_ms(Runner *r) {
+    LayerEngine *e = r ? r->layers : NULL;
+    if (!e) return -1;
+    if (layer_engine_take_repaint(e)) r->pending_render = 1;
+    if (!layer_engine_needs_frame(e)) return -1;
+    if (layer_engine_cadence(e) == LAYER_CADENCE_INK && r->layers_ink_ms > 0) {
+        long long due = r->layers_last_frame_ms + r->layers_ink_ms - monotonic_ms();
+        return due > 0 ? (int)due : 0;
+    }
+    return 0;
+}
+
+int berrry_layers_frame(Runner *r) {
+    LayerEngine *e = r ? r->layers : NULL;
+    if (!e) return 0;
+    layers_sync_fb(r);
+    long long now = monotonic_ms();
+    r->layers_last_frame_ms = now;
+    const BerrryHost *host = berrry_engine_host();
+    if (host->layers_present) {
+        int was_external = r->layers_external;
+        if (!layer_engine_advance(e, now) && was_external) return 0;
+        if (present_external(r)) {
+            /* Coming from software frames, base still shows baked layers. */
+            if (!was_external) {
+                layer_engine_restore_base(e);
+                r->drew_anything = 1;
+                return 1;
+            }
+            return 0;
+        }
+        external_off(r);
+    }
+    if (!layer_engine_animate_and_composite(e, now)) return 0;
+    int d[4];
+    if (layer_engine_damage(e, d)) {
+        int x1 = d[0] + d[2], y1 = d[1] + d[3];
+        if (r->damage_hint_valid) {
+            /* Not yet diffed (the panel worker was busy): keep the union. */
+            if (r->damage_hint[0] < d[0]) d[0] = r->damage_hint[0];
+            if (r->damage_hint[1] < d[1]) d[1] = r->damage_hint[1];
+            if (r->damage_hint[2] > x1) x1 = r->damage_hint[2];
+            if (r->damage_hint[3] > y1) y1 = r->damage_hint[3];
+        }
+        r->damage_hint[0] = d[0];
+        r->damage_hint[1] = d[1];
+        r->damage_hint[2] = x1;
+        r->damage_hint[3] = y1;
+        r->damage_hint_valid = 1;
+    } else {
+        /* Changed pixels but no rect: diff everything. */
+        r->damage_hint_valid = 0;
+    }
+    r->drew_anything = 1;
+    return 1;
+}
+
+int layers_hit(Runner *r, int x, int y, const char **hit, const char **owner) {
+    static char hit_buf[HIT_ID_LEN];
+    static char owner_buf[OWNER_ID_LEN];
+    if (!r || !r->layers) return 0;
+    if (!layer_engine_hit_test(r->layers, x, y, hit_buf, sizeof(hit_buf),
+                               owner_buf, sizeof(owner_buf)) || !hit_buf[0])
+        return 0;
+    if (hit) *hit = hit_buf;
+    if (owner) *owner = owner_buf;
+    return 1;
+}
+
+void layers_reset(Runner *r) {
+    if (!r) return;
+    if (r->layers_external) {
+        const BerrryHost *host = berrry_engine_host();
+        if (host->layers_present) host->layers_present(r, NULL, 0);
+        r->layers_external = 0;
+    }
+    if (r->layers) {
+        layer_engine_destroy(r->layers);
+        r->layers = NULL;
+    }
+}
+
+void layers_shutdown(Runner *r) {
+    if (!r) return;
+    layers_reset(r);
+    free(r->layer_font);
+    r->layer_font = NULL;
+    free(r->layer_items);
+    r->layer_items = NULL;
+    r->layer_items_cap = 0;
+    if (g_layers_runner == r) g_layers_runner = NULL;
+}

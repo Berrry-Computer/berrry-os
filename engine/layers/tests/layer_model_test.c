@@ -1,5 +1,5 @@
 /* Host harness for the layer engine's portable half: layer_model.c +
- * layer_cpu.c + layer_gpu_none.c, with no Android, EGL or GLES. It checks the
+ * layer_cpu.c + layer_gpu_none.c + layer_scene.c, with no Android, EGL or GLES. It checks the
  * behaviour the software compositor shares with the GPU path -- declare,
  * animate at the engine's clock, hit-test, liveness, page swipe -- so a change
  * to the model can be checked on a Mac before it goes near a phone. Not part
@@ -26,6 +26,7 @@ void fb_fill_round_rect(FrameBuffer* fb, int x, int y, int w, int h, int r, uint
 void fb_fill_polygon(FrameBuffer* fb, const int* p, int n, uint32_t c) { (void)fb; (void)p; (void)n; (void)c; }
 void fb_fill_circle(FrameBuffer* fb, int x, int y, int r, uint32_t c) { (void)fb; (void)x; (void)y; (void)r; (void)c; }
 void font_set_size(FontRenderer* f, float s) { (void)f; (void)s; }
+float font_get_size(FontRenderer* f) { (void)f; return 0.0f; }
 TextMetrics font_measure_text(FontRenderer* f, const char* t) {
     (void)f; (void)t;
     TextMetrics m;
@@ -242,6 +243,121 @@ static void ink_cadence(void) {
     free(fb.pixels);
 }
 
+/* ---- external presenter scene (layer_scene.c) ----
+ * A host compositor (iOS Core Animation) draws layer_engine_scene() items
+ * over the layer-free base. Blend those items here the way such a host would
+ * (inverse affine, nearest texel, clip rect, opacity) and compare against the
+ * software compositor fed the same frames: the scene must describe the same
+ * picture. Edge texels may round differently between a 4x4 unproject and the
+ * 2x3 affine, so a handful of boundary pixels is allowed. */
+
+static void scene_blend(FrameBuffer* fb, const LayerSceneItem* it, int n) {
+    for (int i = 0; i < n; i++) {
+        const LayerSceneItem* s = &it[i];
+        float det = s->a * s->d - s->b * s->c;
+        if (fabsf(det) < 1e-9f) continue;
+        for (int y = 0; y < fb->h; y++) for (int x = 0; x < fb->w; x++) {
+            float X = x + .5f, Y = y + .5f;
+            if (s->clipped && (X < s->clip[0] || Y < s->clip[1] ||
+                               X >= s->clip[2] || Y >= s->clip[3])) continue;
+            float dx = X - s->tx, dy = Y - s->ty;
+            float lx = ( s->d * dx - s->c * dy) / det;
+            float ly = (-s->b * dx + s->a * dy) / det;
+            if (lx < 0 || ly < 0) continue;
+            int sx = (int)lx, sy = (int)ly;
+            if (sx >= s->tex_w || sy >= s->tex_h) continue;
+            uint32_t src = s->pixels[sy * s->tex_w + sx];
+            float a = ((src >> 24) & 0xff) / 255.0f * s->opacity;
+            if (a <= 0) continue;
+            if (a > 1) a = 1;
+            uint32_t d = fb->pixels[y * fb->w + x];
+            int r = (int)((src & 0xff) * a + (d & 0xff) * (1 - a) + .5f);
+            int g = (int)(((src >> 8) & 0xff) * a + ((d >> 8) & 0xff) * (1 - a) + .5f);
+            int b = (int)(((src >> 16) & 0xff) * a + ((d >> 16) & 0xff) * (1 - a) + .5f);
+            fb->pixels[y * fb->w + x] = 0xff000000u | ((uint32_t)b << 16) | ((uint32_t)g << 8) | (uint32_t)r;
+        }
+    }
+}
+
+static int scene_edges;
+
+static int scene_frame_diff(Rig* cpu, Rig* ext) {
+    LayerSceneItem items[16];
+    int n = layer_engine_scene(ext->e, items, 16);
+    if (n < 0) return -1;
+    FrameBuffer out = ext->fb;
+    out.pixels = (uint32_t*)malloc(W * H * sizeof(uint32_t));
+    memcpy(out.pixels, ext->fb.pixels, W * H * sizeof(uint32_t));
+    scene_blend(&out, items, n);
+    /* Count a mismatch only where it is not a lone boundary texel: a pixel
+     * whose four neighbours all mismatch too means a wrong region (a layer
+     * misplaced, a wrong opacity or clip), not edge rounding. */
+    static unsigned char bad[W * H];
+    int edges = 0, interior = 0;
+    for (int i = 0; i < W * H; i++) bad[i] = out.pixels[i] != cpu->fb.pixels[i];
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        if (!bad[y * W + x]) continue;
+        edges++;
+        if (x > 0 && y > 0 && x < W - 1 && y < H - 1 &&
+            bad[y * W + x - 1] && bad[y * W + x + 1] &&
+            bad[(y - 1) * W + x] && bad[(y + 1) * W + x]) interior++;
+    }
+    free(out.pixels);
+    scene_edges = edges > scene_edges ? edges : scene_edges;
+    return interior;
+}
+
+static void scene_declare(Rig* r, uint32_t seed) {
+    rig_base(r, seed);
+    layer_engine_begin_render(r->e);
+    rig_declare(r, 0, 12, 0, 1, 30, 30);
+    rig_declare(r, 1, 16, 1, 2, 40, 36);   /* half-transparent fill */
+    rig_declare(r, 2, 10, 2, 3, 70, 70);
+    LayerNodeConfig c;
+    memset(&c, 0, sizeof(c));
+    c.anchor_x = c.anchor_y = .5f;
+    c.clip_enabled = 1; c.clip_x = 0; c.clip_y = 0; c.clip_w = 6; c.clip_h = 13;
+    layer_engine_configure_node(r->e, "r", KEYS[2], &c);   /* left half only */
+    layer_engine_end_render(r->e);
+}
+
+static void scene_equivalence(void) {
+    Rig cpu, ext;
+    rig_init(&cpu, 1, LAYER_CADENCE_VSYNC);
+    rig_init(&ext, 1, LAYER_CADENCE_VSYNC);
+    scene_declare(&cpu, 7);
+    scene_declare(&ext, 7);
+    layer_engine_capture_and_composite(cpu.e, 1000);
+    check("scene: capture reports the layers", layer_engine_capture(ext.e, 1000) == 3);
+    int worst = scene_frame_diff(&cpu, &ext);
+    check("scene: still frame == software composite", worst == 0 && scene_edges <= 4);
+    LayerTarget to;
+    memset(&to, 0, sizeof(to));
+    to.cx = 62; to.cy = 20; to.scale = 1.5f; to.rotation = 30; to.opacity = .6f;
+    to.mask = LAYER_CX | LAYER_CY | LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
+    to.duration_ms = 200; to.ease = LAYER_EASE_LINEAR;
+    layer_engine_to(cpu.e, "r", KEYS[0], &to, 1000);
+    layer_engine_to(ext.e, "r", KEYS[0], &to, 1000);
+    int frames = 0, changed = 0, bad = 0;
+    worst = 0;
+    for (int64_t t = 1016; t <= 1240; t += 16, frames++) {
+        layer_engine_animate_and_composite(cpu.e, t);
+        changed += layer_engine_advance(ext.e, t);
+        int d = scene_frame_diff(&cpu, &ext);
+        if (d < 0) bad++;
+        if (d > worst) worst = d;
+    }
+    check("scene: animation advances the external scene", changed >= frames - 2);
+    check("scene: every animated frame is expressible", bad == 0);
+    printf("      scene: at most %d boundary texels differ per frame\n", scene_edges);
+    check("scene: rotated/scaled frames == software composite (edges only)", worst == 0);
+    LayerTarget p;
+    layer_engine_present(ext.e, "r", KEYS[0], &p);
+    check("scene: model settles on the target", fabsf(p.cx - 62) < .01f && fabsf(p.opacity - .6f) < .01f);
+    layer_engine_destroy(cpu.e); free(cpu.fb.pixels);
+    layer_engine_destroy(ext.e); free(ext.fb.pixels);
+}
+
 int main(void) {
     FrameBuffer fb;
     memset(&fb, 0, sizeof(fb));
@@ -317,6 +433,7 @@ int main(void) {
     free(fb.pixels);
 
     ink_cadence();
+    scene_equivalence();
     for (uint32_t seed = 1; seed <= 4; seed++) {
         damage_equivalence(LAYER_CADENCE_VSYNC, seed * 7919u);
         damage_equivalence(LAYER_CADENCE_INK, seed * 104729u);
