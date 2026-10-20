@@ -664,7 +664,7 @@ int module_has_on_input(JSContext *ctx, JSValueConst target) {
 }
 
 int call_on_input(JSContext *ctx, JSValueConst target, JSValueConst events,
-                         JSValueConst env_obj, int *render_neededp) {
+                         JSValueConst env_obj, int *render_neededp, int role) {
     if (render_neededp) {
         *render_neededp = 0;
     }
@@ -681,34 +681,10 @@ int call_on_input(JSContext *ctx, JSValueConst target, JSValueConst events,
         JS_FreeValue(ctx, ret);
         return -1;
     }
-    if (render_neededp) {
-        /* Two questions, historically one value. A boolean still answers only
-         * "repaint me", which is what every existing widget means. An object
-         * answers both: .repaint drives rendering, .handled will stop bubbling
-         * once dispatch walks a chain (step 5).
-         *
-         * They must stay separable because on e-ink a repaint is not free -- a
-         * full-screen GC16 is ~200ms and flashes. Collapsing them ("handled
-         * implies repaint") would make an end-of-list swipe, which is handled
-         * but changes nothing, pay for a refresh it does not need.
-         * See docs/input-event-system.md, "Return-value semantics". */
-        if (JS_IsObject(ret)) {
-            JSValue rp = JS_GetPropertyStr(ctx, ret, "repaint");
-            if (JS_IsUndefined(rp)) {
-                JS_FreeValue(ctx, rp);
-                rp = JS_GetPropertyStr(ctx, ret, "changed");
-            }
-            *render_neededp = JS_ToBool(ctx, rp) ? 1 : 0;
-            JS_FreeValue(ctx, rp);
-            JSValue hv = JS_GetPropertyStr(ctx, ret, "handled");
-            g_last_on_input_handled = JS_IsUndefined(hv) ? -1 : (JS_ToBool(ctx, hv) ? 1 : 0);
-            if (g_last_on_input_handled > 0) g_frame_claimed = 1;
-            JS_FreeValue(ctx, hv);
-        } else {
-            *render_neededp = JS_ToBool(ctx, ret) ? 1 : 0;
-            g_last_on_input_handled = -1;
-        }
-    }
+    /* What the return value MEANS (repaint vs handled, claims, bubbling) is
+     * the kernel's call: lib/_runtime.js result(). */
+    int code = kernel_result(ctx, ret, role);
+    if (render_neededp) *render_neededp = code & 1;
     JS_FreeValue(ctx, ret);
     return 1;
 }

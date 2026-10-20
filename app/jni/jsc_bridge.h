@@ -29,7 +29,6 @@ int jsc_call_on_input(JSCBridge* bridge, const char* widget_id);
 void jsc_begin_input_frame(JSCBridge* bridge);
 /* Did any onInput this frame return handled? Accumulated across the nav-stack
  * widget and every child dispatched during its render. */
-int jsc_frame_claimed(JSCBridge* bridge);
 /* Retained layer frames advance entirely in C; JS is not called between the
  * render that declares a layer and its animation completion. */
 int jsc_layers_needs_frame(JSCBridge* bridge);
@@ -48,17 +47,18 @@ int jsc_nav_back(JSCBridge* bridge);
 /* Pop all the way to the home screen (used by external navigate intents). */
 void jsc_nav_reset(JSCBridge* bridge);
 
-/* KEYBOARD FOCUS (step 6). jsc_begin_input_frame decides, per event, whether it
- * is a key (routed to the focused widget) or a touch (which moves focus). */
-/* Does a focused CHILD own this event? Then the nav-top widget must not be
- * offered it first -- it runs before the children it renders, so it would
- * swallow every character meant for them. It still gets the event by bubbling
- * if the child declines. */
-int jsc_focus_suppresses_nav_top(void);
-/* Escape leaves the field before it leaves the screen: with user-set focus (a
- * tap, not a host's {focus:true} seed) an unclaimed Back blurs and is consumed.
- * Returns 1 if focus absorbed it, and blurs as a side effect. */
-int jsc_focus_absorbs_back(void);
+/* The input kernel (lib/_runtime.js) decides; main.c only acts on it.
+ * jsc_begin_input_frame starts a dispatch for the event in InputState. */
+/* A focused CHILD owns this key: the nav top must not be offered it first (it
+ * runs before the children it renders). It gets it by bubbling if the child
+ * declines -- jsc_kernel_top_bubble after the render pass. */
+int jsc_kernel_skip_top(JSCBridge* bridge);
+/* The event is addressed to a child, which only the render pass can reach. */
+int jsc_kernel_need_frame(JSCBridge* bridge);
+/* Back by default: 0 nothing, 1 pop the nav stack, 2 user focus blurred. */
+int jsc_kernel_back(JSCBridge* bridge);
+/* Offer a declined focused-child key to the nav top; 1 if it wants a repaint. */
+int jsc_kernel_top_bubble(JSCBridge* bridge, const char* widget_id);
 /* Bracket the render pass so focus can expire with the widget that held it. */
 void jsc_begin_render_pass(JSCBridge* bridge);
 void jsc_end_render_pass(JSCBridge* bridge);

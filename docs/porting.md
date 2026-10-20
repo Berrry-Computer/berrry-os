@@ -40,7 +40,9 @@ This is worth stating plainly because it is both the good news and the debt:
   http, capabilities) and inherits the whole engine and every app.
 - **Debt:** Android and the QuickJS engine still drift independently. A `ctx`
   or `env` method added to `jsc_bridge.c` is silently missing from `engine/`
-  (and vice versa), and nothing catches it.
+  (and vice versa), and nothing catches it. Input *policy* is the exception:
+  gestures, focus, bubbling, claims and default Back live in one JS file,
+  `lib/_runtime.js`, that both engines load (architecture.md, step 2).
 
 So: porting is not "make the C compile elsewhere". It is "write a host that
 satisfies the contract below, then run the existing apps against it."
@@ -62,7 +64,7 @@ is JS.
    |                                                   |
    |  1. framebuffer      pixels + draw primitives     |
    |  2. presentation     get pixels onto the panel    |
-   |  3. input            touch/keys -> event objects  |
+   |  3. input            raw touch/keys -> kernel     |
    |  4. JS engine        eval widgets, build ctx/env  |
    |  5. main loop        dirty-render, timers, reload |
    +---------------------------------------------------+
@@ -86,6 +88,16 @@ is JS.
 
 Text rasterization is `stb_truetype` on both. That is the one piece worth
 copying rather than rewriting.
+
+**Input is raw capture plus the kernel.** A host does not classify gestures or
+route keys. It evaluates `lib/_runtime.js` right after `_stdlib.js` (the
+QuickJS engine does this for you in `load_js_app`), reports each finger as
+`__runtime.touch(phase, x, y, ms, zoneAtDown)` -- DOWN / MOVE / UP / CANCEL --
+and delivers what the answer says (tap, hold, drag, dragend, swipe). Its only
+input decisions are numbers: the thresholds in its own units, set through
+`configure` (QuickJS hosts: `BerrryHost.gestures`, defaults are e-ink panel
+pixels). Keys go through the same kernel for focus and Back. Kernel API and
+threshold table: [input-event-system.md](input-event-system.md#the-input-kernel-lib_runtimejs-architecture-step-2-done).
 
 ## Minimum viable host
 

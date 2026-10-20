@@ -10,11 +10,6 @@
 #define TAG "VibeInput"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 
-#define SWIPE_THRESHOLD 50
-/* Final-displacement threshold below which a gesture is reclassified as a tap
- * at UP time, even if it briefly exceeded the in-flight drag threshold (10px).
- * Fat-finger drift on e-ink frequently lands in 10–25px range. */
-#define TAP_DISPLACEMENT 25
 
 /* One app/input manager exists per process. Keep the PRESENT source outside
  * InputManager so adding it does not shift the hot-reload-stable VibeApp ABI. */
@@ -29,6 +24,27 @@ static int64_t now_ms(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+
+/* Gesture thresholds and rules are not here: lib/_runtime.js touch() decides
+ * (jsc_bridge configures this host's numbers). See input_set_gesture_kernel. */
+static InputGestureKernel g_gesture_kernel = NULL;
+static void* g_gesture_kernel_ctx = NULL;
+
+void input_set_gesture_kernel(InputGestureKernel fn, void* context) {
+    g_gesture_kernel = fn;
+    g_gesture_kernel_ctx = context;
+}
+
+static int gesture_kernel(int phase, int x, int y, const char* hit) {
+    if (!g_gesture_kernel) {
+        static int warned = 0;
+        if (!warned) { LOGI("touch: no gesture kernel (lib/_runtime.js) -- touch ignored"); warned = 1; }
+        return 0;
+    }
+    return g_gesture_kernel(g_gesture_kernel_ctx, phase, x, y, now_ms(), hit);
+}
+
+static const char* const k_swipe_dirs[4] = { "left", "right", "up", "down" };
 
 void input_reset_event(InputState* state) {
     state->key = NULL;
@@ -473,78 +489,42 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
             state->touch.down = 1;
             state->touch.down_x = ix;
             state->touch.down_y = iy;
-            state->touch.gesture_id++;
             input_lock_gesture_target(mgr, ix, iy);
             input_set_locked_pressed(state, mgr);
             input_address_locked_gesture(state, mgr, 0);
-            LOGI("touch DOWN: x=%d y=%d zone=%s owner=%s", ix, iy,
+            state->touch.gesture_id = gesture_kernel(0, ix, iy, mgr->gesture_hit);
+            LOGI("touch DOWN: x=%d y=%d zone=%s owner=%s gesture=%d", ix, iy,
                  mgr->gesture_hit[0] ? mgr->gesture_hit : "(none)",
-                 mgr->gesture_owner[0] ? mgr->gesture_owner : "(top)");
+                 mgr->gesture_owner[0] ? mgr->gesture_owner : "(top)",
+                 state->touch.gesture_id);
             break;
         }
 
         case AMOTION_EVENT_ACTION_UP: {
             state->touch.down = 0;
-            int dx = ix - mgr->touch_start_x;
-            int dy = iy - mgr->touch_start_y;
-            int adx = abs(dx);
-            int ady = abs(dy);
-            int64_t duration = now_ms() - mgr->touch_start_time;
-
-            int was_drag_active = state->drag.active;
-
-            /* Final classification at UP. drag.active may have been set during
-             * MOVE when the finger drifted >10px, but if it returned within
-             * TAP_DISPLACEMENT by release, treat it as a tap (not a drag). */
-            int small_displacement = (adx < TAP_DISPLACEMENT && ady < TAP_DISPLACEMENT);
+            int r = gesture_kernel(2, ix, iy, NULL);
+            int code = r & 15;
             const char* start_hit = mgr->gesture_hit[0] ? mgr->gesture_hit : NULL;
-            int joystick_drag = start_hit && strcmp(start_hit, "kbd:joy") == 0 && !small_displacement;
 
-            /* Fast fling = swipe (short duration, big movement).
-             * Slow deliberate movement = drag.ended (so drag-to-build widgets work).
-             * Both can fire together when a fast move was also a drag — the widget picks
-             * which one to consume. */
-            int is_fling = !joystick_drag && (adx > SWIPE_THRESHOLD || ady > SWIPE_THRESHOLD) && duration < 300;
-            if (is_fling) {
+            if (code == INPUT_GESTURE_SWIPE) {
                 state->swipe.active = 1;
-                if (adx > ady) {
-                    state->swipe.dir = dx > 0 ? "right" : "left";
-                } else {
-                    state->swipe.dir = dy > 0 ? "down" : "up";
-                }
-            }
-            if (is_fling) {
+                state->swipe.dir = k_swipe_dirs[(r >> 4) & 3];
                 input_address_locked_gesture(state, mgr, 0);
                 input_set_locked_pressed(state, mgr);
-                /* swipe — already set above; consume any in-flight drag silently */
-                if (state->drag.active) state->drag.active = 0;
-            } else if (small_displacement) {
+                /* consume any in-flight drag silently */
+                state->drag.active = 0;
+            } else if (code == INPUT_GESTURE_TAP || code == INPUT_GESTURE_HOLD) {
                 state->touch.x = ix;
                 state->touch.y = iy;
-                if (input_gesture_target_changed(mgr)) {
+                if ((r & INPUT_GESTURE_CHECK_TARGET) && input_gesture_target_changed(mgr)) {
                     state->touch.active = 0;
                     state->touch.type = "cancel";
                     state->hit = NULL;
                     state->pressed = NULL;
                     input_address_locked_gesture(state, mgr, 0);
-                } else if (mgr->gesture_hold_emitted) {
-                    /* The semantic hold was already delivered on MOVE. UP is
-                     * only the physical release. If MOVE and UP were batched
-                     * before a render, however, touch.active is still the
-                     * undelivered hold pulse: preserve it for that render. */
-                    int hold_pending = state->touch.active && state->touch.type &&
-                                       strcmp(state->touch.type, "hold") == 0;
-                    if (!hold_pending) {
-                        state->touch.active = 0;
-                        state->touch.type = NULL;
-                        state->hit = NULL;
-                        state->pressed = NULL;
-                        input_address_locked_gesture(state, mgr, 0);
-                    }
                 } else {
                     state->touch.active = 1;
-                    state->touch.type = (duration > 500) ? "hold" : "tap";
-                    if (duration > 500) mgr->gesture_hold_emitted = 1;
+                    state->touch.type = code == INPUT_GESTURE_HOLD ? "hold" : "tap";
                     state->hit = start_hit;
                     input_set_locked_pressed(state, mgr);
                     /* A soft-key tap is a keystroke addressed by focus, not by
@@ -552,9 +532,25 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                      * routed to the keyboard through the locked owner. */
                     input_address_locked_gesture(state, mgr, 1);
                 }
-                /* Drift briefly crossed the drag threshold but settled — not a real drag */
-                if (state->drag.active) state->drag.active = 0;
-            } else if (state->drag.active || joystick_drag) {
+                state->drag.active = 0;
+            } else if (code == INPUT_GESTURE_RELEASE) {
+                /* The semantic hold was already delivered on MOVE. UP is only
+                 * the physical release. If MOVE and UP were batched before a
+                 * render, however, touch.active is still the undelivered hold
+                 * pulse: preserve it for that render. */
+                state->touch.x = ix;
+                state->touch.y = iy;
+                int hold_pending = state->touch.active && state->touch.type &&
+                                   strcmp(state->touch.type, "hold") == 0;
+                if (!hold_pending) {
+                    state->touch.active = 0;
+                    state->touch.type = NULL;
+                    state->hit = NULL;
+                    state->pressed = NULL;
+                    input_address_locked_gesture(state, mgr, 0);
+                }
+                state->drag.active = 0;
+            } else if (code == INPUT_GESTURE_DRAGEND) {
                 state->drag.start_x = mgr->touch_start_x;
                 state->drag.start_y = mgr->touch_start_y;
                 state->drag.x = ix;
@@ -563,51 +559,45 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
                 state->drag.ended = 1;
                 input_set_locked_pressed(state, mgr);
                 input_address_locked_gesture(state, mgr, 0);
+            } else {
+                state->drag.active = 0;
             }
-            const char* touch_result = state->touch.type ? state->touch.type : "release";
-            LOGI("touch UP: dx=%d dy=%d dur=%lldms drag_in_flight=%d -> %s%s%s hit=%s",
-                 dx, dy, (long long)duration, was_drag_active,
-                 is_fling ? "swipe" : (small_displacement ? touch_result : (state->drag.ended ? "drag_end" : "none")),
-                 is_fling && state->swipe.dir ? " " : "",
-                 is_fling && state->swipe.dir ? state->swipe.dir : "",
+            LOGI("touch UP: dx=%d dy=%d dur=%lldms -> %s%s%s hit=%s",
+                 ix - mgr->touch_start_x, iy - mgr->touch_start_y,
+                 (long long)(now_ms() - mgr->touch_start_time),
+                 code == INPUT_GESTURE_SWIPE ? "swipe" :
+                 code == INPUT_GESTURE_DRAGEND ? "drag_end" :
+                 code == INPUT_GESTURE_RELEASE ? "release" :
+                 state->touch.type ? state->touch.type : "none",
+                 code == INPUT_GESTURE_SWIPE ? " " : "",
+                 code == INPUT_GESTURE_SWIPE ? state->swipe.dir : "",
                  state->hit ? state->hit : "(none)");
             break;
         }
 
         case AMOTION_EVENT_ACTION_MOVE: {
-            int dx = ix - mgr->touch_start_x;
-            int dy = iy - mgr->touch_start_y;
-            int adx = abs(dx);
-            int ady = abs(dy);
-            int64_t duration = now_ms() - mgr->touch_start_time;
             input_set_locked_pressed(state, mgr);
             input_address_locked_gesture(state, mgr, 0);
+            int bits = gesture_kernel(1, ix, iy, NULL);
 
-            /* Emit hold once after 500ms with minimal movement. The latch is
+            /* A hold is reported while the finger is still down. The latch is
              * gesture state, not frame state: input_reset_event() deliberately
-             * clears touch.active after each render. Soft keys stay release-
-             * committed so their kbd:* hit can be translated into one key. */
-            int soft_key = mgr->gesture_hit[0] &&
-                           strncmp(mgr->gesture_hit, "kbd:", 4) == 0;
-            if (!mgr->gesture_hold_emitted && !soft_key && duration > 500 &&
-                adx < 20 && ady < 20) {
+             * clears touch.active after each render. */
+            if (bits & 4) {
                 state->touch.x = mgr->touch_start_x;
                 state->touch.y = mgr->touch_start_y;
                 state->touch.active = 1;
                 state->touch.type = "hold";
                 mgr->gesture_hold_emitted = 1;
             }
-
-            /* Start dragging as soon as movement exceeds 10px.
-             * The hold-first requirement was hostile to drag-to-build widgets;
-             * fast flings are still distinguished as swipes on UP via duration. */
-            if (!state->drag.active && (adx > 10 || ady > 10)) {
+            if (bits & 2) {
                 state->drag.active = 1;
                 state->drag.start_x = mgr->touch_start_x;
                 state->drag.start_y = mgr->touch_start_y;
-                LOGI("touch MOVE: drag started dx=%d dy=%d", dx, dy);
+                LOGI("touch MOVE: drag started dx=%d dy=%d",
+                     ix - mgr->touch_start_x, iy - mgr->touch_start_y);
             }
-            if (state->drag.active) {
+            if (state->drag.active && (bits & 1)) {
                 state->drag.x = ix;
                 state->drag.y = iy;
             }
@@ -615,6 +605,7 @@ void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, fl
         }
 
         case AMOTION_EVENT_ACTION_CANCEL: {
+            (void)gesture_kernel(3, ix, iy, NULL);
             state->touch.down = 0;
             state->touch.x = ix;
             state->touch.y = iy;

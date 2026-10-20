@@ -1356,12 +1356,14 @@ skipped; the child is dispatched during the render, and the nav top still gets
 the event by bubbling if the child declines. This is the whole of the
 terminal's deleted `inlineFocusRow` gate, applied once for every host.
 
-**Lifetime is a frame.** `focus_seen` is cleared before each render pass and set
+**Lifetime is a frame.** `focusSeen` is cleared before each render pass and set
 when the focused owner renders. A row that scrolled off, a tab that was
 switched away from, an instance a hot reload dropped -- all blur by themselves,
-so no widget has to remember to. That also answers the hot-reload question:
-focus is C state, not JS state, and it survives a JS-only reload exactly as
-long as the widget holding it keeps rendering.
+so no widget has to remember to. Focus lives in the input kernel
+(`lib/_runtime.js`, see "The input kernel" below), so a reload of one widget
+keeps it as long as the holder keeps rendering, and a full JS reload (an edit
+to `_stdlib.js` or `_runtime.js`) drops it. Until step 2 it was C state and
+survived the full reload too; nothing relied on that.
 
 **Escape blurs before it pops**, but only focus the *user* set. One press leaves
 the field, a second leaves the screen; without that, finishing with an inline
@@ -1447,7 +1449,8 @@ interceptor:
   Fix + regression rows: `--batch-hit id,id` injects through the batch path,
   and `back-claim-test.sh` now asserts all three shapes there. Android was
   always correct here — it applies the rule once, centrally, in
-  `main.c:apply_default_back`, rather than per dispatch path.
+  `main.c:apply_default_back`, rather than per dispatch path. Since step 2
+  both engines ask the same `__runtime.back()` for that decision.
 
 - **`modal_host` was not the only offender, and the audit could not have said
   so.** `back-double-pop-audit.sh` counted `back_empty=1` lines, but the runner
@@ -1510,12 +1513,124 @@ Migration needs no flag day:
 
 Step 2 is what makes it safe: nothing has to land atomically.
 
+## The input kernel: lib/_runtime.js (architecture step 2, done)
+
+Everything above that *decides* -- what a finger stream means, who a key is
+for, whether a return value claims, whether an unclaimed Back pops -- used to
+be written twice in C (`engine/input.c` + `engine/widgets.c` for QuickJS,
+`app/jni/jsc_bridge.c` + `input.c` + `main.c` for Android) and three times for
+gestures (Android `input.c`, the Kindle evdev loop, iOS `berrry_touch`). It is
+one ES5 file now, `vibe/android/eink/minimal_phone/lib/_runtime.js`, evaluated
+by both engines right after `_stdlib.js`. C keeps mechanism: raw capture, the
+hit-zone table and its lookup, the nav stack, calling widget functions, the
+frame loop.
+
+Widgets never call it and see no change: same `env.input` fields, same
+`onInput(events, env)` batches, same `true` / `claimed()` / `{handled:false}`
+meanings. It is the hosts' API:
+
+```
+  __runtime.configure(cfg)            per-host numbers, once at load
+                                      (QuickJS: kernel_configure_gestures +
+                                      BerrryHost.gestures; Android: kernel_load)
+
+  gestures (a)
+  touch(0, x, y, t, hit)   DOWN    -> gestureId (bumped every DOWN)
+  touch(1, x, y, t)        MOVE    -> bits 1 report drag | 2 drag started
+                                           | 4 hold (holdOnMove hosts)
+  touch(2, x, y, t)        UP      -> code | dir << 4 | 256 re-check target
+                                      code 1 tap 2 hold 3 dragend 4 swipe
+                                           5 release (hold already sent)
+                                      dir  0 left 1 right 2 up 3 down
+  touch(3)                 CANCEL
+  gestureId()  swipeDirName(i)
+
+  dispatch + focus (b, c)
+  begin()                             a new dispatch (event or batch)
+  event(kind, hit, key, touch, owner) account one event; moves focus on tap
+  skipTop()  needFrame()  target()    should the nav top go first / is a
+                                      frame needed for an addressed child
+  enter(owner, wantFocus, canDispatch) -> bit0 dispatch now, bit1 addressed
+  leave(owner, canDispatch)           -> offer it as a bubbling ancestor?
+  result(ret, role)                   -> repaint | (handled+1) << 1
+  topBubble()                         nav top gets a declined focused key
+  back()                              -> 0 nothing, 1 pop, 2 blurred instead
+  frameBegin()  frameEnd()            focus liveness, one pair per frame
+  navigated()                         a screen change blurs
+  hasFocus(me, isChild)  focusOwner()  focusSource()  overlay(on)  isBack()
+```
+
+Per event a host makes a handful of these calls (touch + begin + event, then
+enter/leave per rendered child); per frame one frameBegin/frameEnd pair.
+Nothing runs per pixel or per draw call.
+
+**Thresholds are calibration, rules are shared.** Each host passes its own
+numbers; the state machine is the same everywhere:
+
+```
+                 Android       Kindle/mac       iOS (x ui_scale)
+  dragStart      10            24               24
+  dragStep       0 (every)     24               0 (every)
+  tapSlop        25            25               24 (<=)
+  keySlop        25            80               80
+  swipeMin       50            max(70, short/8) 60 (>)
+  flingMs        300           300              500
+  holdMs         500           500 (--hold-ms)  500
+  holdOnMove     yes           no               no
+```
+
+`holdOnMove` is a capture fact, not taste: Android delivers MOVEs for a still
+finger, so it can report a hold while the finger is down; evdev and UIKit do
+not, so those hosts decide hold at release.
+
+**Where the engines disagreed, and what won.** Documented behavior where the
+docs said something, otherwise the stricter host:
+
+```
+  (b)+(c) focus, bubbling, Back
+  key declined by a focused child   Android: lost.  QuickJS: climbed to the
+                                    nav top.        -> climbs (documented)
+  claim / repaint / bubble values   one result() in both; bare true/false
+                                    never claims and never bubbles
+  event addressed to a child, nav
+  top asked for no repaint          Android: no frame, child never saw it
+                                    -> a frame always runs (needFrame)
+  synthetic swipe on a child's zone iOS/host skipped the nav top -> nav top
+                                    first, as Android and Kindle batch
+  Back inside a batch               recognised anywhere, kbd:escape included
+  nav push/pop with focus held      Android blurred a frame later -> blurs now
+  --batch-hit (host runner)         now addressed like the single-hit path
+  focus state                       C in both -> JS; lost on a full JS reload
+  (a) gestures
+  touch.gestureId                   Android only -> every host
+  hold threshold                    Android 500, Kindle/iOS 650 -> 500 (docs)
+  "kbd:" key moved past dragStart   Android/iOS: became a drag -> never a drag
+  keyboard tap slop                 Kindle only -> every host (keySlop)
+  drift past dragStart, back within
+  tapSlop at UP                     Kindle/iOS: dragend -> tap (Android rule)
+  target re-check on a key tap      Android checked -> skipped (Kindle rule)
+  swipe with |dx| == |dy|           iOS vertical -> horizontal
+  kbd:joy moved 25-80px             Kindle: a no-op key tap -> dragend, which
+                                    is what the terminal joystick reads
+```
+
+Left as they were (noted, not unified): the Android nav top still sees a
+`press` on DOWN where the Kindle nav top sees none; a Kindle child's event kind
+is always `tap`; iOS renders a press frame before the tap.
+
+Gates: everything under "Keyboard focus" and "Back / Escape" above
+(`focus-test.sh`, `back-claim-test.sh`, `back-double-pop-audit.sh`,
+`inline-widget-test.sh`, `modal-host-test.sh`) plus `scripts/test-gestures.sh`
+on Android. `focus-test.sh` has two rows for the declined-key climb
+(`dev/bubble_{host,mid,leaf}@full`).
+
 ## Open questions
 
-- ~~Focus lifetime across hot reload~~ — settled in step 6: focus is C state
-  keyed by owner, and it expires at the end of any frame in which its owner did
-  not render. Nothing clears it explicitly; a JS-only reload keeps it exactly as
-  long as the holder keeps rendering, and a bridge teardown drops it.
+- ~~Focus lifetime across hot reload~~ — settled in step 6: focus is keyed by
+  owner and expires at the end of any frame in which its owner did not render.
+  Nothing clears it explicitly. Since step 2 it is kernel (JS) state: a
+  one-widget reload keeps it as long as the holder keeps rendering, a full JS
+  reload drops it.
 - Swipes have a location *and* a direction. Proposal: started inside a zone ->
   that zone's owner then bubble; started on bare space -> focus then bubble.
   Unvalidated against the terminal's gesture handling.

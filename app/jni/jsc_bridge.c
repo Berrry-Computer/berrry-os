@@ -455,78 +455,162 @@ static JSValueRef state_load(JSCBridge* bridge, const char* spec, const char* pa
 /* forward declarations */
 static void call_widget_func(JSCBridge* bridge, int idx, const char* func_name);
 static void process_pending_closes(JSCBridge* bridge);
-static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level);
+static int call_widget_on_input(JSCBridge* bridge, int idx, int role);
 static JSObjectRef widget_func_object(JSCBridge* bridge, WidgetData* wd, const char* func_name);
 
-/* One id per user-visible input event, plus the last id each child consumed.
- * The runtime renders more than once per event, so without this a pulse that
- * survives the render pass re-dispatches a child on every render. A full table
- * degrades to always-dispatch (today's behaviour) rather than dropping input.
- * Mirrors child_should_consume() in engine/input.c. */
-static unsigned g_input_seq = 0;
-/* OWNER_ID_LEN, not 128: a truncated owner makes two distinct instances
- * share one consume slot, so the second silently drops its event. */
-static struct { char owner[OWNER_ID_LEN]; unsigned seq; } g_consumed[32];
-static int g_consumed_count = 0;
-
-/* Set when an addressed child declined the event (handled === false), cleared
- * by the first ancestor that claims it. Mirrors Runner.pending_bubble in
- * engine/engine.h (QuickJS engine); the chain is the C call stack, since
- * ancestors are live in enclosing js_env_render frames while a leaf
- * dispatches. */
-static int g_pending_bubble = 0;
-/* Last onInput return's `handled`, or -1 for a bare boolean (which says
- * nothing about handling, so it never starts a bubble). */
-static int g_last_handled = -1;
-/* Did ANY onInput this frame claim -- the nav-stack widget's own, or a child
- * dispatched during its render? g_last_handled only reports the most recent
- * call, so a later child returning handled=0 would erase an earlier claim.
- * Back/Escape needs the accumulated answer. Mirrors g_frame_claimed in
- * engine/widgets.c. */
-static int g_frame_claimed = 0;
-
-/* KEYBOARD FOCUS (step 6), owned by the runtime. A key has no zone to address
- * it, so it goes to the focused owner if there is one and to the nav top
- * otherwise. Focus moves on a tap -- you type into what you touched -- and
- * env.render({focus:true}) seeds it for a host whose child owns the keyboard
- * from the moment it appears (modal_host).
+/* ---- lib/_runtime.js: the input kernel ------------------------------------
+ * Who an event is for, keyboard focus, bubbling, claims, the exactly-once
+ * guard and the Back default used to be C state here (g_focus_owner,
+ * g_pending_bubble, g_frame_claimed, g_consumed...), mirrored by hand in the
+ * QuickJS engine. They are policy, so both engines now ask the same JS file,
+ * loaded right after _stdlib.js. See docs/architecture.md, layer 3.
  *
- * Lifetime is a FRAME, not a lifetime: g_focus_seen is cleared before each
- * render pass and set when the focused owner renders, so focus held by a widget
- * that stopped rendering evaporates on its own. Nothing has to remember to blur
- * it. Mirrors Runner.focus_owner in engine/engine.h. */
-static char g_focus_owner[OWNER_ID_LEN] = "";
-static int g_focus_seen = 0;
-/* Did the USER put focus here (a tap), or did a host seed it? Only user focus
- * makes an unclaimed Escape blur instead of pop. */
-static int g_focus_from_tap = 0;
-/* Set for the current event when a key belongs to a focused child, so the
- * nav-top widget -- which runs BEFORE the children it renders -- does not get
- * to swallow it first. */
-static int g_focus_suppress_nav_top = 0;
-
-int jsc_focus_suppresses_nav_top(void) { return g_focus_suppress_nav_top; }
-
-int jsc_focus_absorbs_back(void) {
-    if (!g_focus_owner[0] || !g_focus_from_tap) return 0;
-    g_focus_owner[0] = '\0';
-    LOGI("focus_blur: Escape left the field, not the screen");
-    return 1;
+ * Looked up by name on every call (the global __runtime), so a full JS reload
+ * that re-evaluates the kernel needs no re-binding. A few calls per input
+ * event and one pair per render pass -- never per draw call. */
+static JSValueRef kernel_call(JSCBridge* b, const char* name, size_t argc, const JSValueRef* argv) {
+    if (!b || !b->ctx) return NULL;
+    JSContextRef ctx = b->ctx;
+    JSObjectRef global = JSContextGetGlobalObject(ctx);
+    JSValueRef k = get_prop(ctx, global, "__runtime");
+    if (!k || !JSValueIsObject(ctx, k)) {
+        static int warned = 0;
+        if (!warned) { LOGE("kernel: __runtime missing (lib/_runtime.js not loaded)"); warned = 1; }
+        return NULL;
+    }
+    JSObjectRef kobj = JSValueToObject(ctx, k, NULL);
+    JSValueRef fv = get_prop(ctx, kobj, name);
+    if (!fv || !JSValueIsObject(ctx, fv)) {
+        LOGE("kernel: __runtime.%s missing", name);
+        return NULL;
+    }
+    JSObjectRef fn = JSValueToObject(ctx, fv, NULL);
+    JSValueRef exc = NULL;
+    JSValueRef ret = JSObjectCallAsFunction(ctx, fn, kobj, argc, argv, &exc);
+    if (exc) {
+        char* err = jsvalue_to_cstring(ctx, exc);
+        LOGE("kernel: __runtime.%s threw: %s", name, err ? err : "?");
+        free(err);
+        return NULL;
+    }
+    return ret;
 }
 
-static int child_should_consume(const char* owner) {
-    for (int i = 0; i < g_consumed_count; i++) {
-        if (strcmp(g_consumed[i].owner, owner) == 0) {
-            if (g_consumed[i].seq == g_input_seq) return 0;
-            g_consumed[i].seq = g_input_seq;
-            return 1;
-        }
+static int kernel_int(JSCBridge* b, const char* name, size_t argc, const JSValueRef* argv) {
+    JSValueRef v = kernel_call(b, name, argc, argv);
+    if (!v) return 0;
+    if (JSValueIsBoolean(b->ctx, v)) return JSValueToBoolean(b->ctx, v) ? 1 : 0;
+    if (JSValueIsNumber(b->ctx, v)) return (int)JSValueToNumber(b->ctx, v, NULL);
+    return 0;
+}
+
+static JSValueRef kernel_str_value(JSCBridge* b, const char* s, int empty_is_null) {
+    if (!s || (empty_is_null && !*s)) return JSValueMakeNull(b->ctx);
+    JSStringRef js = JSStringCreateWithUTF8CString(s);
+    JSValueRef v = JSValueMakeString(b->ctx, js);
+    JSStringRelease(js);
+    return v;
+}
+
+/* env.render / onInput roles, as lib/_runtime.js result() numbers them. */
+enum { KROLE_TOP = 0, KROLE_CHILD = 1, KROLE_BUBBLE = 2, KROLE_TOP_BUBBLE = 3 };
+
+/* The widget of the current dispatch the kernel last decided about. */
+static int kernel_last_handled(JSCBridge* b) { return kernel_int(b, "lastHandled", 0, NULL); }
+
+int jsc_kernel_skip_top(JSCBridge* b) { return kernel_int(b, "skipTop", 0, NULL); }
+int jsc_kernel_need_frame(JSCBridge* b) { return kernel_int(b, "needFrame", 0, NULL); }
+int jsc_kernel_back(JSCBridge* b) { return kernel_int(b, "back", 0, NULL); }
+
+static void kernel_navigated(JSCBridge* b) { (void)kernel_call(b, "navigated", 0, NULL); }
+
+/* Account for the event currently in InputState: classify it (mechanism: what
+ * the C input layer produced) and hand it to the kernel, which decides
+ * addressing, focus and key routing. */
+static void kernel_input_event(JSCBridge* b, const InputState* in) {
+    const char* kind = "tap";
+    if (in->touch.type && strcmp(in->touch.type, "cancel") == 0) kind = "cancel";
+    else if (in->touch.down && !in->touch.active) kind = "press";
+    else if (in->swipe.active) kind = "swipe";
+    else if (in->drag.active) kind = "drag";
+    else if (in->drag.ended) kind = "dragend";
+    else if (in->touch.type && strcmp(in->touch.type, "hold") == 0) kind = "hold";
+    JSValueRef args[5] = {
+        kernel_str_value(b, kind, 0),
+        kernel_str_value(b, in->hit, 1),
+        kernel_str_value(b, in->key, 1),
+        JSValueMakeBoolean(b->ctx, in->touch.active ? 1 : 0),
+        in->hit_owner_valid ? kernel_str_value(b, in->hit_owner, 0) : JSValueMakeNull(b->ctx),
+    };
+    (void)kernel_call(b, "event", 5, args);
+}
+
+/* Interpret an onInput return value (the kernel owns the contract). Returns
+ * the repaint bit. */
+static int kernel_result(JSCBridge* b, JSValueRef ret, int role) {
+    JSValueRef args[2] = { ret ? ret : JSValueMakeUndefined(b->ctx),
+                           JSValueMakeNumber(b->ctx, role) };
+    return kernel_int(b, "result", 2, args) & 1;
+}
+
+static int kernel_enter(JSCBridge* b, const char* owner, int want_focus, int can_dispatch) {
+    JSValueRef args[3] = { kernel_str_value(b, owner, 0),
+                           JSValueMakeBoolean(b->ctx, want_focus ? 1 : 0),
+                           JSValueMakeBoolean(b->ctx, can_dispatch ? 1 : 0) };
+    return kernel_int(b, "enter", 3, args);
+}
+
+static int kernel_leave(JSCBridge* b, const char* owner, int can_dispatch) {
+    JSValueRef args[2] = { kernel_str_value(b, owner, 0),
+                           JSValueMakeBoolean(b->ctx, can_dispatch ? 1 : 0) };
+    return kernel_int(b, "leave", 2, args);
+}
+
+static int kernel_load(JSCBridge* b) {
+    char* js = widget_load_js("_runtime");
+    if (!js) {
+        LOGE("kernel: lib/_runtime.js not found -- input cannot be dispatched");
+        return -1;
     }
-    if (g_consumed_count >= (int)(sizeof(g_consumed) / sizeof(g_consumed[0]))) return 1;
-    snprintf(g_consumed[g_consumed_count].owner, sizeof(g_consumed[0].owner), "%s", owner);
-    g_consumed[g_consumed_count].seq = g_input_seq;
-    g_consumed_count++;
-    return 1;
+    JSStringRef script = JSStringCreateWithUTF8CString(js);
+    JSStringRef url = JSStringCreateWithUTF8CString("_runtime.js");
+    JSValueRef exc = NULL;
+    JSEvaluateScript(b->ctx, script, NULL, url, 1, &exc);
+    JSStringRelease(script);
+    JSStringRelease(url);
+    free(js);
+    if (exc) {
+        char* err = jsvalue_to_cstring(b->ctx, exc);
+        LOGE("kernel load error: %s", err ? err : "?");
+        free(err);
+        return -1;
+    }
+    LOGI("Loaded _runtime.js");
+    /* This host's gesture calibration (phone pixels, the documented 500ms
+     * hold and 50px swipe). The rules are the kernel's; only numbers here. */
+    static const char* k_android_gestures =
+        "__runtime.configure({dragStart: 10, dragStep: 0, tapSlop: 25, keySlop: 25,"
+        " swipeMin: 50, flingMs: 300, holdMs: 500, holdSlop: 20, holdOnMove: true});";
+    JSStringRef cs = JSStringCreateWithUTF8CString(k_android_gestures);
+    JSEvaluateScript(b->ctx, cs, NULL, NULL, 1, NULL);
+    JSStringRelease(cs);
+    return 0;
+}
+
+/* lib/_runtime.js touch(): the gesture classifier the input layer reports raw
+ * finger phases to (input_set_gesture_kernel). */
+static int kernel_gesture_cb(void* context, int phase, int x, int y, int64_t t_ms,
+                             const char* hit) {
+    JSCBridge* b = (JSCBridge*)context;
+    if (!b || !b->ctx) return 0;
+    JSValueRef args[5] = {
+        JSValueMakeNumber(b->ctx, phase),
+        JSValueMakeNumber(b->ctx, x),
+        JSValueMakeNumber(b->ctx, y),
+        JSValueMakeNumber(b->ctx, (double)t_ms),
+        kernel_str_value(b, hit, 1),
+    };
+    return kernel_int(b, "touch", 5, args);
 }
 
 /* ---- slot management ---- */
@@ -1080,6 +1164,7 @@ static JSValueRef js_env_navigate(JSContextRef ctx, JSObjectRef function, JSObje
 
         b->nav_depth++;
         b->nav_dirty = 1;
+        kernel_navigated(b);
         LOGI("Navigate push: %s (hash=%s, depth=%d)", spec,
              b->nav_stack[b->nav_depth - 1].params_hash, b->nav_depth);
     }
@@ -1113,6 +1198,7 @@ static int nav_pop(JSCBridge* b) {
     }
     b->nav_depth--;
     b->nav_dirty = 1;
+    kernel_navigated(b);
     LOGI("Navigate back (depth=%d)", b->nav_depth);
     return 1;
 }
@@ -1831,8 +1917,8 @@ static JSValueRef js_env_hasFocus(JSContextRef ctx, JSObjectRef function, JSObje
      * which is exactly who is asking. */
     const char* me = (b->active_widget >= 0) ? b->widgets[b->active_widget].id : "";
     int is_child = b->input_mgr && b->input_mgr->widget_depth > 0;
-    if (!g_focus_owner[0]) return JSValueMakeBoolean(ctx, !is_child);
-    return JSValueMakeBoolean(ctx, strcmp(g_focus_owner, me) == 0);
+    JSValueRef kargs[2] = { kernel_str_value(b, me, 0), JSValueMakeBoolean(ctx, is_child) };
+    return JSValueMakeBoolean(ctx, kernel_int(b, "hasFocus", 2, kargs));
 }
 
 /* Resolve an fs path: absolute (leading /) is used as-is, relative is
@@ -2312,47 +2398,24 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
          * distinct owners. Mirrors the runner's widget_stack (bdcf20d). */
         input_push_widget(b->input_mgr, child->id);
 
-        /* FOCUS SEED + LIVENESS (step 6). {focus:true} means "this child owns
-         * the keyboard while it is up" -- modal_host's single child, which the
-         * user never taps first because it appears already open. It only seeds:
-         * a later tap moves focus and is not stomped on the next frame.
-         * g_focus_seen is the liveness half, checked in jsc_end_render_pass. */
+        /* ADDRESSED DELIVERY, FOCUS, BUBBLING -- decided by the kernel
+         * (lib/_runtime.js enter/leave/result), the same file the QuickJS
+         * engine asks. enter() also seeds focus for {focus:true} and records
+         * that the focus holder rendered this pass, so it runs for every
+         * child, input or not. A child is dispatched before it draws:
+         * jsc_call_on_input only ever fires for the nav-stack widget, so a
+         * child that moved its input handling into onInput -- app.ask@full,
+         * app.pick@full -- has no other path to receive anything. */
+        int want_focus = 0;
         if (argc >= 2 && JSValueIsObject(ctx, args[1])) {
             JSObjectRef opts = JSValueToObject(ctx, args[1], NULL);
             JSValueRef vf = get_prop(ctx, opts, "focus");
-            if (vf && JSValueToBoolean(ctx, vf) && !g_focus_owner[0]) {
-                snprintf(g_focus_owner, sizeof(g_focus_owner), "%s", child->id);
-                g_focus_from_tap = 0;
-            }
+            want_focus = vf && JSValueToBoolean(ctx, vf);
         }
-        if (g_focus_owner[0] && strcmp(g_focus_owner, child->id) == 0) g_focus_seen = 1;
-
-        /* ADDRESSED DELIVERY (step 3). A tap belongs to exactly one widget:
-         * the one that registered the zone under the finger. Feeding it to
-         * every embedded child and letting them filter by id string is why two
-         * children using the same stdlib control both respond -- each
-         * registers "_page_next", and one tap pages both.
-         *
-         * Only location-addressed events narrow. Keys and swipes own no zone;
-         * they keep reaching every child until focus (step 6) gives them a
-         * target. Matches the runner's gate in js_env_render. */
-        int addressed_ok = 1;
-        if (b->input && b->input->hit_owner_valid) {
-            addressed_ok = strcmp(b->input->hit_owner, child->id) == 0;
-        }
-
-        /* Dispatch the child's own onInput before drawing it. jsc_call_on_input
-         * only ever fires for the nav-stack widget, so a child that moved all
-         * its input handling into onInput -- app.ask@full and app.pick@full,
-         * the canonical modal/inline children -- had no path to receive
-         * anything: taps registered a hitZone and nothing consumed them. The
-         * Kindle runner got this in Aug 2026; this closes the divergence. */
-        if (addressed_ok && input_pulse_is_live(b) && widget_func_object(b, child, "onInput") &&
-            child_should_consume(child->id)) {
-            call_widget_on_input(b, idx, 0);
+        int can_dispatch = input_pulse_is_live(b) && widget_func_object(b, child, "onInput") != NULL;
+        if (kernel_enter(b, child->id, want_focus, can_dispatch) & 1) {
+            call_widget_on_input(b, idx, KROLE_CHILD);
             b->active_widget = parent;
-            if (g_last_handled == 0) g_pending_bubble = 1;
-            else if (g_last_handled > 0) g_pending_bubble = 0;
         }
 
         /* Retained widgets declare geometry/targets on logical invalidation;
@@ -2361,15 +2424,12 @@ static JSValueRef js_env_render(JSContextRef ctx, JSObjectRef function, JSObject
         call_widget_func(b, idx, "render");
         b->active_widget = parent;
 
-        /* BUBBLING. This frame's child is an ancestor of whoever declined
-         * below it, and the addressed gate skipped it because it owns no zone
-         * under the finger. Offer it the event now that the subtree below has
-         * had its say. */
-        if (g_pending_bubble && !addressed_ok && input_pulse_is_live(b) &&
-            widget_func_object(b, child, "onInput") && child_should_consume(child->id)) {
-            call_widget_on_input(b, idx, 0);
+        /* BUBBLING. This child is an ancestor of whoever declined below it;
+         * the kernel offers it the event now that the subtree has had its
+         * say. The chain is the C call stack of nested env.render frames. */
+        if (kernel_leave(b, child->id, can_dispatch && input_pulse_is_live(b))) {
+            call_widget_on_input(b, idx, KROLE_BUBBLE);
             b->active_widget = parent;
-            if (g_last_handled > 0) g_pending_bubble = 0;
         }
 
         input_pop_widget(b->input_mgr);
@@ -4088,6 +4148,9 @@ static JSValueRef js_env_tb_input(JSContextRef ctx, JSObjectRef function, JSObje
         else if (!strcmp(d, "down")) b->input->swipe.dir = "down";
         free(d);
     }
+    /* Each injected event is its own dispatch, exactly like a real one: the
+     * kernel classifies it now that everything above has been set. */
+    jsc_begin_input_frame(b);
     return JSValueMakeUndefined(ctx);
 }
 
@@ -4726,6 +4789,9 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
             LOGI("Loaded _stdlib.js");
         }
     }
+    /* The input kernel loads right after the stdlib, before any widget. */
+    kernel_load(bridge);
+    input_set_gesture_kernel(kernel_gesture_cb, bridge);
 
     /* Auto-load services discovered under services/<name>/index.js.
      * Each one is loaded as a singleton widget and its init() is called
@@ -4948,13 +5014,14 @@ int jsc_widget_has_on_input(JSCBridge* bridge, const char* widget_id) {
     return widget_func_object(bridge, &bridge->widgets[idx], "onInput") != NULL;
 }
 
-static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level) {
+static int call_widget_on_input(JSCBridge* bridge, int idx, int role) {
     if (!bridge || idx < 0 || idx >= bridge->widget_count) return -1;
     WidgetData* wd = &bridge->widgets[idx];
     if (!wd->alive) return -1;
     JSObjectRef func = widget_func_object(bridge, wd, "onInput");
     if (!func) return -1;
 
+    int top_level = role == KROLE_TOP || role == KROLE_TOP_BUBBLE;
     if (top_level) bridge->widgets[idx].embedded = 0;
     ensure_widget_inited(bridge, idx);
     func = widget_func_object(bridge, wd, "onInput");
@@ -4993,26 +5060,9 @@ static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level) {
         free(err);
         needs_render = 1;
     } else if (ret) {
-        /* A boolean still means only "repaint me". An object separates the two
-         * questions: .repaint drives rendering, .handled will stop bubbling
-         * once dispatch walks a chain. They cannot collapse into one value
-         * because a repaint costs a real e-ink refresh -- see the matching
-         * comment in engine/modules.c call_on_input(). */
-        if (JSValueIsObject(bridge->ctx, ret)) {
-            JSObjectRef robj = JSValueToObject(bridge->ctx, ret, NULL);
-            JSValueRef rp = robj ? get_prop(bridge->ctx, robj, "repaint") : NULL;
-            if (robj && (!rp || JSValueIsUndefined(bridge->ctx, rp))) {
-                rp = get_prop(bridge->ctx, robj, "changed");
-            }
-            needs_render = (rp && JSValueToBoolean(bridge->ctx, rp)) ? 1 : 0;
-            JSValueRef hv = robj ? get_prop(bridge->ctx, robj, "handled") : NULL;
-            g_last_handled = (!hv || JSValueIsUndefined(bridge->ctx, hv))
-                ? -1 : (JSValueToBoolean(bridge->ctx, hv) ? 1 : 0);
-            if (g_last_handled > 0) g_frame_claimed = 1;
-        } else {
-            needs_render = JSValueToBoolean(bridge->ctx, ret) ? 1 : 0;
-            g_last_handled = -1;
-        }
+        /* What the value MEANS -- repaint vs handled, claims, bubbling -- is
+         * the kernel's call (lib/_runtime.js result()). */
+        needs_render = kernel_result(bridge, ret, role);
     }
 
     if (!bridge->pending_close[idx]) {
@@ -5041,80 +5091,45 @@ static int call_widget_on_input(JSCBridge* bridge, int idx, int top_level) {
  * once per event by main.c. */
 int jsc_call_on_input(JSCBridge* bridge, const char* widget_id) {
     int idx = find_widget(bridge, widget_id);
-    return call_widget_on_input(bridge, idx, 1);
+    return call_widget_on_input(bridge, idx, KROLE_TOP);
+}
+
+/* The nav top stepped aside for a focused child that then declined the key:
+ * offer it now (lib/_runtime.js topBubble()). Returns 1 if it asked for a
+ * repaint. Called by main.c after the render pass. */
+int jsc_kernel_top_bubble(JSCBridge* bridge, const char* widget_id) {
+    if (!kernel_int(bridge, "topBubble", 0, NULL)) return 0;
+    int idx = find_widget(bridge, widget_id);
+    if (idx < 0 || !widget_func_object(bridge, &bridge->widgets[idx], "onInput")) return 0;
+    return call_widget_on_input(bridge, idx, KROLE_TOP_BUBBLE) > 0;
 }
 
 void jsc_begin_input_frame(JSCBridge* bridge) {
-    g_input_seq++;
-    g_pending_bubble = 0;
-    g_frame_claimed = 0;
-    g_focus_suppress_nav_top = 0;
-
     InputState* in = bridge ? bridge->input : NULL;
+    (void)kernel_call(bridge, "begin", 0, NULL);
     if (!in) return;
 
     in->event_text_start = in->event_text_next_start;
     in->event_raw_text_start = in->event_raw_text_next_start;
 
-    /* CANCEL belongs to the owner captured at DOWN, but it is not a new user
-     * choice and therefore must not move keyboard focus. */
-    if (in->touch.type && strcmp(in->touch.type, "cancel") == 0) return;
-
-    /* DOWN/MOVE press feedback is already addressed to the locked gesture
-     * owner by input.c. It is not a committed tap yet, so it neither moves
-     * focus nor follows the previously focused widget. */
-    if (in->touch.down && !in->touch.active) return;
-
-    /* Swipes and drags keep the owner captured at DOWN, but they are not a new
-     * focus choice, so they leave focus exactly as it was. */
-    if (in->swipe.active || in->drag.active || in->drag.ended) return;
-
-    /* A key carries no position: no hit id at all (hardware key), or a "kbd:x"
-     * id belonging to the soft keyboard, which is the mechanism and not the
-     * intended reader. touch.active is what tells a hardware key apart from a
-     * finger that landed on empty space -- both arrive with no hit id, and only
-     * the second should blur. Mirrors event_is_key_only() in the runner. */
-    const char* hit = in->hit;
-    int soft_key = hit && strncmp(hit, "kbd:", 4) == 0;
-    int key_only = soft_key || ((!hit || !*hit) && !in->touch.active);
-
-    if (!key_only) {
-        /* A tap moves focus to whoever owns the zone under it. No owner (empty
-         * space, or a zone the nav top registered itself) means blur: the nav
-         * top is the implicit focus. */
-        snprintf(g_focus_owner, sizeof(g_focus_owner), "%s",
-                 in->hit_owner_valid ? in->hit_owner : "");
-        g_focus_from_tap = g_focus_owner[0] ? 1 : 0;
-        return;
-    }
-    if (!g_focus_owner[0]) return;
-
-    /* Address the key to the focused owner. This reuses the addressed-delivery
-     * machinery wholesale -- hit_owner is the one thing js_env_render narrows
-     * on -- so focus is nothing more than a hit owner that outlives the touch
-     * that set it. */
-    snprintf(in->hit_owner, sizeof(in->hit_owner), "%s", g_focus_owner);
-    in->hit_owner_valid = 1;
-    g_focus_suppress_nav_top = 1;
+    /* Addressing, focus and key routing are the kernel's. A key -- including
+     * a "kbd:x" soft-key tap -- follows focus; a committed tap moves it; a
+     * press, drag, swipe or cancel keeps the owner locked at DOWN and leaves
+     * focus alone. See lib/_runtime.js event(). */
+    kernel_input_event(bridge, in);
 }
 
-/* Called at the top of the render pass: focus expires with the widget that held
- * it. Nothing blurs an inline widget whose row scrolled off, a tab that was
- * switched away from, or an instance a hot reload dropped -- so the runtime
- * does, by noticing the owner did not render. */
+/* Bracket the render pass: focus expires with the widget that held it. A row
+ * that scrolled off, a tab switched away from, an instance a hot reload
+ * dropped -- the kernel notices the owner did not render. */
 void jsc_begin_render_pass(JSCBridge* bridge) {
-    g_focus_seen = 0;
+    (void)kernel_call(bridge, "frameBegin", 0, NULL);
     if (bridge && bridge->layers) layer_engine_begin_render(bridge->layers);
 }
 
 void jsc_end_render_pass(JSCBridge* bridge) {
-    if (g_focus_owner[0] && !g_focus_seen) g_focus_owner[0] = '\0';
+    (void)kernel_call(bridge, "frameEnd", 0, NULL);
     if (bridge && bridge->layers) layer_engine_end_render(bridge->layers);
-}
-
-int jsc_frame_claimed(JSCBridge* bridge) {
-    (void)bridge;
-    return g_frame_claimed;
 }
 
 int jsc_layers_needs_frame(JSCBridge* bridge) {
@@ -5276,6 +5291,7 @@ void jsc_nav_push(JSCBridge* bridge, const char* spec) {
     bridge->nav_stack[bridge->nav_depth].params_json[0] = '\0';
     bridge->nav_depth++;
     bridge->nav_dirty = 1;
+    kernel_navigated(bridge);
     LOGI("Navigate push (C): %s (depth=%d)", spec, bridge->nav_depth);
 }
 
@@ -5313,6 +5329,7 @@ void jsc_nav_push_with_params(JSCBridge* bridge, const char* spec,
     }
     bridge->nav_depth++;
     bridge->nav_dirty = 1;
+    kernel_navigated(bridge);
     LOGI("Navigate push (C): %s (hash=%s, depth=%d)", spec,
          bridge->nav_stack[bridge->nav_depth - 1].params_hash, bridge->nav_depth);
 }
@@ -5501,7 +5518,7 @@ int jsc_reload_widget(JSCBridge* bridge, const char* filename) {
     if (!bridge || !filename) return -1;
 
     /* If _stdlib.js changed, we need a full reload — caller handles that */
-    if (strcmp(filename, "_stdlib.js") == 0) return -2;
+    if (strcmp(filename, "_stdlib.js") == 0 || strcmp(filename, "_runtime.js") == 0) return -2;
 
     /* Strip .js extension — widget IDs are stored without it */
     char spec[256];
@@ -5642,6 +5659,7 @@ void jsc_destroy(JSCBridge* bridge) {
     if (!bridge) return;
     g_bridge = NULL;
     if (bridge->input_mgr) input_set_present_hit_test(bridge->input_mgr, NULL, NULL);
+    input_set_gesture_kernel(NULL, NULL);
 
     /* Flush all dirty state to disk before destroying */
     flush_all_state(bridge);

@@ -52,9 +52,14 @@ Roughly **30% policy in JS, 70% mechanics in C**.
 - Shift→uppercase resolution
 - Per-frame text accumulation buffer
 - Hit-zone registry (max 128 zones, reverse-order test for z-order)
-- Touch state machine: DOWN/MOVE/UP → tap vs hold (>500ms) vs swipe (>50px) vs drag
-- Swipe direction classification (up/down/left/right)
-- Drag lifecycle (start after hold+move, end on UP)
+- Raw touch capture: DOWN/MOVE/UP/CANCEL with coordinates and a ms clock
+
+Since architecture step 2 the touch state machine (tap vs hold >=500ms vs
+swipe >=50px in <300ms vs drag, swipe direction, drag lifecycle) is the
+shared JS kernel `lib/_runtime.js` (`__runtime.touch`), as are keyboard focus,
+bubbling and default Back. `input.c` reports raw phases through
+`input_set_gesture_kernel` and applies the answer. Widgets still see only the
+cooked fields below; the kernel is host API, not widget API.
 
 **JS gets** (per frame in `env.input`):
 - `key` — name string

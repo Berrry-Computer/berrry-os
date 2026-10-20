@@ -388,52 +388,11 @@ typedef struct Runner {
     /* Mirror of Options.trace_input: js_env_render sees the Runner, not the
      * Options, and the child dispatch has to be traceable from there. */
     int trace_input;
-    /* Mirrors Options.broadcast_input; js_env_render sees only the Runner. */
-    int broadcast_input;
     /* Mirrors Options.dump_zones. */
     int dump_zones;
-    /* One id per user-visible input event. The runtime renders more than once
-     * per event, so with the pulse surviving the render pass a
-     * child would be re-dispatched on every render. Pairing this counter with
-     * the last id each child consumed makes delivery exactly-once. */
-    unsigned input_seq;
-    /* Set when an addressed child declined the event (handled === false), and
-     * cleared by the first ancestor that claims it. Each enclosing
-     * js_env_render frame checks it after its child's render returns -- by
-     * then any deeper dispatch has already happened, so the flag reflects the
-     * verdict from below. The chain is the C call stack: host.render ->
-     * env.render -> mid.render -> env.render -> leaf. */
-    int pending_bubble;
-    struct { char owner[OWNER_ID_LEN]; unsigned seq; } consumed[32];
-    int consumed_count;
-    /* Owner of the zone the current event resolved to, captured at dispatch
-     * from ABSOLUTE coordinates. js_env_render cannot recompute it: by the time
-     * a child runs, env.input's touch coords have been translated into that
-     * child's space. Ids cannot answer it either -- two children sharing a
-     * stdlib control register the same id, which is the collision itself. */
-    char current_hit_owner[OWNER_ID_LEN];
-    int current_hit_owner_valid;
-    /* KEYBOARD FOCUS (step 6), owned by the runtime, not by widgets. A key has
-     * no zone to address it, so it goes to the focused owner if there is one
-     * and to the nav top otherwise. Focus moves on a tap -- you type into what
-     * you touched -- and is seeded by env.render({focus:true}) for a host whose
-     * child owns the keyboard from the moment it appears (modal_host).
-     *
-     * Lifetime is a FRAME, not a lifetime: focus_seen is cleared before each
-     * render and set when the focused owner renders, so focus that belongs to
-     * a widget which stopped rendering (row scrolled off, tab switched, hot
-     * reload dropped the instance) evaporates on its own. Nothing has to
-     * remember to blur it -- which is precisely what the JS conventions this
-     * replaces kept getting wrong. */
-    char focus_owner[OWNER_ID_LEN];
-    int focus_seen;
-    /* Did the USER put focus here (a tap), or did a host seed it
-     * ({focus:true})? Only user focus absorbs an Escape -- see
-     * back_blurs_focus. */
-    int focus_from_tap;
-    /* Set for the current event when the key belongs to a focused child, so
-     * the nav-top widget does not also get to consume it. */
-    int focus_suppress_nav_top;
+    /* Who an event is for, keyboard focus, bubbling, claims and the
+     * exactly-once guard used to live here as C state. They are policy, so they
+     * live in the input kernel now (lib/_runtime.js); see kernel_* in input.c. */
     int widget_index_built;
     BerrryTerminal *terminals;
     int key_trace_next_id;
@@ -566,8 +525,45 @@ typedef struct {
 
 #include "berrry_host.h"
 
-extern int g_last_on_input_handled;
-extern int g_frame_claimed;
+/* lib/_runtime.js -- the input kernel (docs/architecture.md, layer 3). The
+ * engine keeps the mechanism (raw events, hit zones, the nav stack, calling
+ * widgets); every decision about where an event goes and what a widget's
+ * answer means is a call into the kernel. Implemented in input.c. */
+enum {
+    KERNEL_ROLE_TOP = 0,      /* the nav-stack widget, first */
+    KERNEL_ROLE_CHILD = 1,    /* an addressed embedded child */
+    KERNEL_ROLE_BUBBLE = 2,   /* an ancestor offered a declined event */
+    KERNEL_ROLE_TOP_BUBBLE = 3 /* the nav top, after a focused child declined */
+};
+int kernel_load(JSContext *ctx, const Options *opts);
+JSValue kernel_call(JSContext *ctx, const char *name, int argc, JSValueConst *argv);
+int kernel_int(JSContext *ctx, const char *name, int argc, JSValueConst *argv);
+int kernel_str(JSContext *ctx, const char *name, char *buf, size_t n);
+void kernel_begin(JSContext *ctx, const char *kind, const char *hit, const char *key,
+                  int touch_active, const char *owner);
+void kernel_event(JSContext *ctx, const char *kind, const char *hit, const char *key,
+                  int touch_active, const char *owner);
+int kernel_result(JSContext *ctx, JSValueConst ret, int role);
+int kernel_last_handled(JSContext *ctx);
+int kernel_enter(JSContext *ctx, const char *owner, int want_focus, int can_dispatch);
+int kernel_leave(JSContext *ctx, const char *owner, int can_dispatch);
+int kernel_back(JSContext *ctx);
+void kernel_overlay(JSContext *ctx, int on);
+/* Gestures: lib/_runtime.js touch(). phase 0 DOWN (hit = zone at DOWN) ->
+ * gestureId; 1 MOVE -> KERNEL_MOVE_* bits; 2 UP -> KERNEL_GESTURE_* code |
+ * dir << 4 | KERNEL_GESTURE_CHECK_TARGET; 3 CANCEL. */
+enum {
+    KERNEL_MOVE_DRAG = 1, KERNEL_MOVE_DRAG_START = 2, KERNEL_MOVE_HOLD = 4
+};
+enum {
+    KERNEL_GESTURE_NONE = 0, KERNEL_GESTURE_TAP = 1, KERNEL_GESTURE_HOLD = 2,
+    KERNEL_GESTURE_DRAGEND = 3, KERNEL_GESTURE_SWIPE = 4, KERNEL_GESTURE_RELEASE = 5,
+    KERNEL_GESTURE_CHECK_TARGET = 256
+};
+int kernel_touch(JSContext *ctx, int phase, int x, int y, long long t_ms, const char *hit);
+int kernel_gesture_id(JSContext *ctx);
+const char *kernel_swipe_dir(int code);
+void kernel_configure_gestures(JSContext *ctx, const Runner *r, const Options *opts);
 
 /* util.c */
 void die(const char *fmt, ...);
@@ -607,8 +603,9 @@ int eval_file(JSContext *ctx, const char *path, int required);
 JSValue load_commonjs(JSContext *ctx, const char *path);
 int call_optional(JSContext *ctx, JSValueConst target, const char *name, JSValueConst arg);
 int module_has_on_input(JSContext *ctx, JSValueConst target);
+/* role: KERNEL_ROLE_* -- who is being asked, for lib/_runtime.js result(). */
 int call_on_input(JSContext *ctx, JSValueConst target, JSValueConst events,
-                         JSValueConst env_obj, int *render_neededp);
+                         JSValueConst env_obj, int *render_neededp, int role);
 int call_render(JSContext *ctx, JSValueConst target, JSValueConst ctx_obj, JSValueConst env_obj);
 
 /* raster.c */
@@ -667,14 +664,12 @@ JSValue js_env_term_consume_bell(JSContext *ctx, JSValueConst this_val, int argc
 
 /* input.c */
 void reset_hit_zones(Runner *r);
-int child_should_consume(Runner *r, const char *owner);
 void owner_token(char *dst, size_t n, const char *full);
 void gesture_target_at(Runner *r, int x, int y, GestureTarget *target);
 int touch_target_changed(const GestureTarget *pressed_at_down,
                                 const GestureTarget *now);
 JSValue js_env_has_focus(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
-int back_blurs_focus(Runner *r);
 void runner_clear_pending_keyboard_input(Runner *r);
 void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char *hit,
                                int touch_active, int touch_x, int touch_y,
@@ -704,8 +699,8 @@ int render_feedback_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueCo
 int dispatch_synthetic_press(JSContext *ctx, Runner *r, JSValueConst mod,
                                     JSValueConst ctx_obj, JSValueConst env_obj,
                                     int x, int y);
-void begin_input_dispatch(Runner *r, const char *hit,
-                                 const GestureTarget *target, const char *kind);
+void begin_input_dispatch(JSContext *ctx, Runner *r, const char *hit, int touch_active,
+                          int x, int y, const GestureTarget *target, const char *kind);
 int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
                                    JSValueConst env_obj, const Options *opts, char **state_pathp,
                                    char **active_specp, char **active_widget_pathp,
@@ -778,7 +773,7 @@ JSValue js_env_render_icon(JSContext *ctx, JSValueConst this_val, int argc, JSVa
 JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_navigate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_back(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
-int is_back_event(JSContext *ctx, JSValueConst env_obj);
+int apply_back_decision(JSContext *ctx, JSValueConst env_obj);
 JSValue js_env_close(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 void route_stack_free(RouteStack *stack);
 char *js_object_string_prop(JSContext *ctx, JSValueConst obj, const char *name);
@@ -796,7 +791,7 @@ int apply_default_back(JSContext *ctx, Runner *r, JSValue *modp,
                               JSValueConst ctx_obj, JSValueConst env_obj,
                               const Options *opts, char **state_pathp,
                               char **active_specp, char **active_widget_pathp,
-                              RouteStack *route_stack, int saw_back);
+                              RouteStack *route_stack);
 
 /* state.c */
 JSValue load_state(JSContext *ctx, const char *path);

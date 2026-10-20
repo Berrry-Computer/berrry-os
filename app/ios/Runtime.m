@@ -165,6 +165,7 @@ int berrry_resize(int width, int height, double scale) {
     engine.width = engine.stride = width; engine.height = height; engine.map_len = size;
     options.fallback_w = width; options.fallback_h = height; options.scale_override = scale;
     init_screen_metrics(&engine, &options);
+    kernel_configure_gestures(context, &engine, &options); // thresholds scale with ui_scale
     engine.clip_enabled = 0; engine.draw_offset_x = engine.draw_offset_y = 0;
     dirty_init(&engine); mark_dirty_all(&engine);
     update_env_geometry(context, &engine, environment);
@@ -174,7 +175,13 @@ int berrry_resize(int width, int height, double scale) {
 }
 const unsigned char *berrry_pixels(void) { return engine.base; }
 const char *berrry_route(void) { return spec ? spec : ""; }
-const char *berrry_keyboard_owner(void) { return engine.focus_owner; }
+const char *berrry_keyboard_owner(void) {
+    /* Focus is the input kernel's (lib/_runtime.js); copy it out for UIKit. */
+    static char owner[OWNER_ID_LEN];
+    owner[0] = '\0';
+    if (context) kernel_str(context, "focusOwner", owner, sizeof(owner));
+    return owner;
+}
 void berrry_save(void) {
     if (!context) return;
     save_state(context, environment, state_path);
@@ -221,47 +228,53 @@ int berrry_tick(void) {
 }
 int berrry_touch(int phase, int x, int y) {
     if (!context) return 0;
+    // UIKit reports the finger; lib/_runtime.js touch() says what it meant.
     if (phase == 0) {
         drag_repeat_at = 0;
         touching = 1; dragging = 0; down_x = x; down_y = y; down_time = monotonic_ms();
         gesture_target_at(&engine, x, y, &touch_target);
+        (void)kernel_touch(context, 0, x, y, down_time, touch_target.hit);
         dispatch_synthetic_press(context, &engine, module, drawing, environment,
             x, y);
     } else if (touching) {
-        int dx = x - down_x, dy = y - down_y;
         if (phase == 3) {
+            (void)kernel_touch(context, 3, x, y, monotonic_ms(), NULL);
             dispatch_hit_input_kind(context, &engine, &module, drawing, environment,
                 &options, &state_path, &spec, &widget_path, &routes,
                 touch_target.hit, 0, x, y, &touch_target, "cancel", 1);
             touching = 0; drag_repeat_at = 0;
-        } else if (phase == 1 && (dragging || abs(dx) > 24 * engine.ui_scale || abs(dy) > 24 * engine.ui_scale)) {
-            dragging = 1; drag_x = x; drag_y = y; drag_repeat_at = 0;
-            dispatch_touch_drag(context, &engine, &module, drawing, environment,
-                &options, &state_path, &spec, &widget_path, &routes,
-                down_x, down_y, x, y, 0, NULL, &touch_target);
+        } else if (phase == 1) {
+            int bits = kernel_touch(context, 1, x, y, monotonic_ms(), NULL);
+            if (bits & KERNEL_MOVE_DRAG) {
+                dragging = 1; drag_x = x; drag_y = y; drag_repeat_at = 0;
+                dispatch_touch_drag(context, &engine, &module, drawing, environment,
+                    &options, &state_path, &spec, &widget_path, &routes,
+                    down_x, down_y, x, y, 0, NULL, &touch_target);
+            }
         } else if (phase == 2) {
             touching = 0; drag_repeat_at = 0;
-            if (dragging || abs(dx) > 24 * engine.ui_scale || abs(dy) > 24 * engine.ui_scale) {
-                int count = 0;
-                if (monotonic_ms() - down_time < 500 && (abs(dx) > 60 * engine.ui_scale || abs(dy) > 60 * engine.ui_scale)) {
-                    const char *dir = abs(dx) > abs(dy) ? (dx < 0 ? "left" : "right") : (dy < 0 ? "up" : "down");
-                    dispatch_touch_swipe(context, &engine, &module, drawing, environment,
-                        &options, &state_path, &spec, &widget_path, &routes, dir,
-                        down_x, down_y, x, y, &count, &touch_target);
+            int gesture = kernel_touch(context, 2, x, y, monotonic_ms(), NULL);
+            int code = gesture & 15;
+            int count = 0;
+            if (code == KERNEL_GESTURE_SWIPE) {
+                dispatch_touch_swipe(context, &engine, &module, drawing, environment,
+                    &options, &state_path, &spec, &widget_path, &routes, kernel_swipe_dir(gesture),
+                    down_x, down_y, x, y, &count, &touch_target);
+            } else if (code == KERNEL_GESTURE_DRAGEND) {
+                dispatch_touch_drag(context, &engine, &module, drawing, environment,
+                    &options, &state_path, &spec, &widget_path, &routes,
+                    down_x, down_y, x, y, 1, &count, &touch_target);
+            } else if (code == KERNEL_GESTURE_TAP || code == KERNEL_GESTURE_HOLD) {
+                int cancelled = 0;
+                if (gesture & KERNEL_GESTURE_CHECK_TARGET) {
+                    GestureTarget current;
+                    gesture_target_at(&engine, down_x, down_y, &current);
+                    cancelled = touch_target_changed(&touch_target, &current);
                 }
-                else {
-                    dispatch_touch_drag(context, &engine, &module, drawing, environment,
-                        &options, &state_path, &spec, &widget_path, &routes,
-                        down_x, down_y, x, y, 1, &count, &touch_target);
-                }
-            } else {
-                GestureTarget current;
-                gesture_target_at(&engine, down_x, down_y, &current);
-                int cancelled = touch_target_changed(&touch_target, &current);
                 dispatch_hit_input_kind(context, &engine, &module, drawing, environment,
                     &options, &state_path, &spec, &widget_path, &routes,
                     touch_target.hit, !cancelled, x, y, &touch_target,
-                    cancelled ? "cancel" : monotonic_ms() - down_time >= 650 ? "hold" : "tap", 1);
+                    cancelled ? "cancel" : code == KERNEL_GESTURE_HOLD ? "hold" : "tap", 1);
             }
         }
     }
@@ -646,6 +659,19 @@ static void ios_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps
     JS_SetPropertyStr(ctx, caps, "framebuffer", JS_NewBool(ctx, 1));
     JS_SetPropertyStr(ctx, caps, "network", JS_NewBool(ctx, 1));
 }
+// UIKit points times ui_scale, and a finger on glass: a wider fling window
+// than the e-ink hosts, every move reported while dragging. UIKit sends no
+// moves for a still finger either, so holds are decided at release.
+static void ios_gestures(Runner *r, JSContext *ctx, JSValue cfg) {
+    double s = r->ui_scale > 0 ? r->ui_scale : 1;
+    JS_SetPropertyStr(ctx, cfg, "dragStart", JS_NewInt32(ctx, (int)(24 * s)));
+    JS_SetPropertyStr(ctx, cfg, "dragStep", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, cfg, "tapSlop", JS_NewInt32(ctx, (int)(24 * s) + 1));
+    JS_SetPropertyStr(ctx, cfg, "keySlop", JS_NewInt32(ctx, (int)(KEYBOARD_TAP_DISPLACEMENT_PX * s)));
+    JS_SetPropertyStr(ctx, cfg, "swipeMin", JS_NewInt32(ctx, (int)(60 * s) + 1));
+    JS_SetPropertyStr(ctx, cfg, "flingMs", JS_NewInt32(ctx, 500));
+    JS_SetPropertyStr(ctx, cfg, "holdMs", JS_NewInt32(ctx, 500));
+}
 // Terminals are ios_system jobs behind a pipe fd; the engine reads master_fd.
 static int ios_term_start(BerrryTerminal *t, const char *shell) {
     (void)shell;
@@ -688,6 +714,7 @@ static const BerrryHost *ios_host(void) {
         .env_layers = 0, // no retained compositor: widgets draw their static fallback
         .data_root_for_writes = 1, // the app bundle is read-only
         .keyboard_inset = berrry_ios_keyboard_inset,
+        .gestures = ios_gestures,
         .keyboard_request = berrry_ios_keyboard_request,
         .http = berrry_ios_http,
         .term_start = ios_term_start,

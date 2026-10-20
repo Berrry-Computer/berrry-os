@@ -1,5 +1,9 @@
-/* engine/input.c -- Hit zones, gesture targets, keyboard focus, input event batches and dispatch (tap/hold/swipe/drag/key, bubbling, default Back).
- * Part of the Berrry widget engine; see docs/architecture.md. */
+/* engine/input.c -- Hit zones, gesture targets, input event batches and the
+ * dispatch MECHANISM (tap/hold/swipe/drag/key delivery, bubbling calls,
+ * default Back). The POLICY -- who an event is for, focus, what an onInput
+ * return means, whether Back pops -- is lib/_runtime.js, reached through the
+ * kernel_* calls below. Part of the Berrry widget engine; see
+ * docs/architecture.md. */
 #include "engine.h"
 
 static const char *widget_stack_top(Runner *r);
@@ -7,10 +11,6 @@ static const char *hit_zone_owner_at(Runner *r, int x, int y);
 static const char *hit_zone_owner_for_id(Runner *r, const char *id);
 static const char *hit_zone_at(Runner *r, int x, int y);
 static int is_keyboard_hit_id(const char *hit);
-static int event_is_key_only(const char *hit, int touch_active);
-static void focus_update_from_touch(Runner *r, const char *hit, int touch_active, int x, int y,
-                                    const GestureTarget *target);
-static void focus_route_key(Runner *r, const char *hit, int touch_active);
 static void runner_capture_pending_keyboard_input(Runner *r, const char *hit,
                                                   int touch_active, int touch_x, int touch_y,
                                                   const char *touch_type);
@@ -48,24 +48,188 @@ void reset_hit_zones(Runner *r) {
     r->widget_depth = 0;
 }
 
-/* Current composition-stack top: the widget any zone registered right now
- * belongs to. "" is the nav-stack widget drawing directly. */
-/* Has this child already been handed the current event? Records it if not.
- * Returns 1 when the caller should dispatch. A full table degrades to "always
- * dispatch", i.e. today's behaviour, rather than silently dropping input. */
-int child_should_consume(Runner *r, const char *owner) {
-    for (int i = 0; i < r->consumed_count; i++) {
-        if (strcmp(r->consumed[i].owner, owner) == 0) {
-            if (r->consumed[i].seq == r->input_seq) return 0;
-            r->consumed[i].seq = r->input_seq;
-            return 1;
+/* ---- lib/_runtime.js: the input kernel -------------------------------------
+ * Looked up by name on every call (the global __runtime), so a JS reload that
+ * re-evaluates the kernel needs no re-binding here. A few calls per input event
+ * and one pair per frame: cheap next to the widget calls they decide about. */
+int kernel_load(JSContext *ctx, const Options *opts) {
+    char *path = NULL;
+    if (opts && opts->stdlib_path && *opts->stdlib_path) {
+        char *dir = dirname_dup(opts->stdlib_path);
+        path = join_path(dir, "_runtime.js");
+        free(dir);
+        if (!file_exists(path)) { free(path); path = NULL; }
+    }
+    if (!path && opts && opts->module_root_path && *opts->module_root_path) {
+        path = join_path(opts->module_root_path, "lib/_runtime.js");
+        if (!file_exists(path)) { free(path); path = NULL; }
+    }
+    if (!path) {
+        fprintf(stderr, "kernel: lib/_runtime.js not found next to --stdlib or under "
+                        "--module-root; input cannot be dispatched without it\n");
+        return -1;
+    }
+    int rc = eval_file(ctx, path, 1);
+    if (rc == 0) printf("kernel=%s\n", path);
+    free(path);
+    return rc;
+}
+
+JSValue kernel_call(JSContext *ctx, const char *name, int argc, JSValueConst *argv) {
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue k = JS_GetPropertyStr(ctx, global, "__runtime");
+    JS_FreeValue(ctx, global);
+    JSValue fn = JS_IsObject(k) ? JS_GetPropertyStr(ctx, k, name) : JS_UNDEFINED;
+    JSValue ret = JS_UNDEFINED;
+    if (JS_IsFunction(ctx, fn)) {
+        ret = JS_Call(ctx, fn, k, argc, argv);
+        if (JS_IsException(ret)) {
+            dump_exception(ctx);
+            ret = JS_UNDEFINED;
+        }
+    } else {
+        static int warned = 0;
+        if (!warned) {
+            fprintf(stderr, "kernel: __runtime.%s is missing (lib/_runtime.js not loaded?)\n", name);
+            warned = 1;
         }
     }
-    if (r->consumed_count >= (int)(sizeof(r->consumed) / sizeof(r->consumed[0]))) return 1;
-    snprintf(r->consumed[r->consumed_count].owner, OWNER_ID_LEN, "%s", owner);
-    r->consumed[r->consumed_count].seq = r->input_seq;
-    r->consumed_count++;
-    return 1;
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, k);
+    return ret;
+}
+
+int kernel_int(JSContext *ctx, const char *name, int argc, JSValueConst *argv) {
+    JSValue v = kernel_call(ctx, name, argc, argv);
+    int out = 0;
+    if (JS_IsBool(v)) out = JS_ToBool(ctx, v);
+    else if (JS_IsNumber(v)) JS_ToInt32(ctx, &out, v);
+    JS_FreeValue(ctx, v);
+    return out;
+}
+
+/* A string-valued kernel answer into buf. Returns 1 for a string (possibly
+ * empty), 0 for null/undefined (buf set to ""). */
+int kernel_str(JSContext *ctx, const char *name, char *buf, size_t n) {
+    JSValue v = kernel_call(ctx, name, 0, NULL);
+    int is_str = JS_IsString(v);
+    if (n) buf[0] = '\0';
+    if (is_str) {
+        const char *s = JS_ToCString(ctx, v);
+        if (s) { snprintf(buf, n, "%s", s); JS_FreeCString(ctx, s); }
+    }
+    JS_FreeValue(ctx, v);
+    return is_str;
+}
+
+static JSValue str_or_null(JSContext *ctx, const char *s, int empty_is_null) {
+    if (!s || (empty_is_null && !*s)) return JS_NULL;
+    return JS_NewString(ctx, s);
+}
+
+/* The gesture classifier (lib/_runtime.js touch()). The host reports raw
+ * finger phases with the zone it found under the finger at DOWN; what they
+ * mean -- tap, hold, drag, swipe -- is the kernel's answer. */
+int kernel_touch(JSContext *ctx, int phase, int x, int y, long long t_ms, const char *hit) {
+    JSValue args[5] = {
+        JS_NewInt32(ctx, phase), JS_NewInt32(ctx, x), JS_NewInt32(ctx, y),
+        JS_NewFloat64(ctx, (double)t_ms), str_or_null(ctx, hit, 1)
+    };
+    int out = kernel_int(ctx, "touch", 5, args);
+    JS_FreeValue(ctx, args[4]);
+    return out;
+}
+
+int kernel_gesture_id(JSContext *ctx) {
+    return kernel_int(ctx, "gestureId", 0, NULL);
+}
+
+const char *kernel_swipe_dir(int code) {
+    static const char *dirs[4] = { "left", "right", "up", "down" };
+    return dirs[(code >> 4) & 3];
+}
+
+/* This host's numbers for the shared rules: e-ink panel pixels, a swipe of
+ * an eighth of the short side (never under 70px), the documented 500ms hold
+ * (--hold-ms overrides). Holds are decided at release: evdev reports nothing
+ * for a finger that is perfectly still, so there is no MOVE to report one on.
+ * A host with other units overrides them through BerrryHost.gestures (iOS). */
+void kernel_configure_gestures(JSContext *ctx, const Runner *r, const Options *opts) {
+    JSValue cfg = JS_NewObject(ctx);
+    int short_side = r->width < r->height ? r->width : r->height;
+    int swipe_min = short_side / 8;
+    if (swipe_min < 70) swipe_min = 70;
+    JS_SetPropertyStr(ctx, cfg, "dragStart", JS_NewInt32(ctx, DRAG_THRESHOLD_PX));
+    JS_SetPropertyStr(ctx, cfg, "dragStep", JS_NewInt32(ctx, DRAG_THRESHOLD_PX));
+    JS_SetPropertyStr(ctx, cfg, "tapSlop", JS_NewInt32(ctx, TAP_DISPLACEMENT_PX));
+    JS_SetPropertyStr(ctx, cfg, "keySlop", JS_NewInt32(ctx, KEYBOARD_TAP_DISPLACEMENT_PX));
+    JS_SetPropertyStr(ctx, cfg, "swipeMin", JS_NewInt32(ctx, swipe_min));
+    JS_SetPropertyStr(ctx, cfg, "flingMs", JS_NewInt32(ctx, FLING_MS));
+    JS_SetPropertyStr(ctx, cfg, "holdMs", JS_NewInt32(ctx, opts && opts->hold_ms > 0 ? opts->hold_ms : 500));
+    JS_SetPropertyStr(ctx, cfg, "holdOnMove", JS_NewBool(ctx, 0));
+    const BerrryHost *host = berrry_engine_host();
+    if (host && host->gestures) host->gestures((Runner *)r, ctx, cfg);
+    JSValue v = kernel_call(ctx, "configure", 1, &cfg);
+    JS_FreeValue(ctx, v);
+    JS_FreeValue(ctx, cfg);
+}
+
+void kernel_event(JSContext *ctx, const char *kind, const char *hit, const char *key,
+                  int touch_active, const char *owner) {
+    JSValue args[5] = {
+        JS_NewString(ctx, kind && *kind ? kind : "tap"),
+        str_or_null(ctx, hit, 1),
+        str_or_null(ctx, key, 1),
+        JS_NewBool(ctx, touch_active ? 1 : 0),
+        str_or_null(ctx, owner, 0),
+    };
+    JSValue v = kernel_call(ctx, "event", 5, args);
+    JS_FreeValue(ctx, v);
+    for (int i = 0; i < 5; i++) JS_FreeValue(ctx, args[i]);
+}
+
+/* One user-visible event: reset the per-dispatch state, then account for it. */
+void kernel_begin(JSContext *ctx, const char *kind, const char *hit, const char *key,
+                  int touch_active, const char *owner) {
+    JSValue v = kernel_call(ctx, "begin", 0, NULL);
+    JS_FreeValue(ctx, v);
+    if (kind) kernel_event(ctx, kind, hit, key, touch_active, owner);
+}
+
+int kernel_result(JSContext *ctx, JSValueConst ret, int role) {
+    JSValue args[2] = { (JSValue)ret, JS_NewInt32(ctx, role) };
+    return kernel_int(ctx, "result", 2, args);
+}
+
+int kernel_last_handled(JSContext *ctx) {
+    return kernel_int(ctx, "lastHandled", 0, NULL);
+}
+
+int kernel_enter(JSContext *ctx, const char *owner, int want_focus, int can_dispatch) {
+    JSValue args[3] = { JS_NewString(ctx, owner ? owner : ""),
+                        JS_NewBool(ctx, want_focus ? 1 : 0),
+                        JS_NewBool(ctx, can_dispatch ? 1 : 0) };
+    int out = kernel_int(ctx, "enter", 3, args);
+    JS_FreeValue(ctx, args[0]);
+    return out;
+}
+
+int kernel_leave(JSContext *ctx, const char *owner, int can_dispatch) {
+    JSValue args[2] = { JS_NewString(ctx, owner ? owner : ""),
+                        JS_NewBool(ctx, can_dispatch ? 1 : 0) };
+    int out = kernel_int(ctx, "leave", 2, args);
+    JS_FreeValue(ctx, args[0]);
+    return out;
+}
+
+int kernel_back(JSContext *ctx) {
+    return kernel_int(ctx, "back", 0, NULL);
+}
+
+void kernel_overlay(JSContext *ctx, int on) {
+    JSValue arg = JS_NewBool(ctx, on ? 1 : 0);
+    JSValue v = kernel_call(ctx, "overlay", 1, &arg);
+    JS_FreeValue(ctx, v);
 }
 
 /* An instance identity that fits in OWNER_ID_LEN no matter how long the real
@@ -177,18 +341,16 @@ int touch_target_changed(const GestureTarget *pressed_at_down,
     return 0;
 }
 
-/* env.hasFocus() -- does the keyboard point at ME right now? The nav top is the
- * implicit answer when nothing is focused, so a full-screen widget that never
- * heard of focus keeps behaving exactly as it always did. Widgets only ever ask
- * this to DRAW (a caret, a highlight); routing is the runtime's job, and a
- * widget that gets a key event may assume it was meant for it. */
+/* env.hasFocus() -- does the keyboard point at ME right now? Asked to DRAW (a
+ * caret, a highlight); the answer is the kernel's (lib/_runtime.js). */
 JSValue js_env_has_focus(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)argc; (void)argv;
+    (void)argc; (void)argv; (void)this_val;
     Runner *r = runner(ctx);
     const char *me = widget_stack_top(r);
-    if (!r->focus_owner[0]) return JS_NewBool(ctx, me[0] == '\0');
-    (void)this_val;
-    return JS_NewBool(ctx, strcmp(r->focus_owner, me) == 0);
+    JSValue args[2] = { JS_NewString(ctx, me), JS_NewBool(ctx, me[0] != '\0') };
+    int focused = kernel_int(ctx, "hasFocus", 2, args);
+    JS_FreeValue(ctx, args[0]);
+    return JS_NewBool(ctx, focused);
 }
 
 JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -225,68 +387,6 @@ JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, JSValue
 
 static int is_keyboard_hit_id(const char *hit) {
     return hit && strncmp(hit, "kbd:", 4) == 0;
-}
-
-/* A key carries no position: either no hit id at all (hardware key) or a
- * "kbd:x" id belonging to the soft keyboard widget, which is not who the
- * character is for. Both are routed by focus, never by zone.
- *
- * touch_active is what separates a hardware key from a finger that landed on
- * empty space -- both arrive with no hit id, and only the second one should
- * blur. Reading the id alone made a tap on the terminal body look like a
- * keystroke, so focus survived a tap that was plainly meant to leave. */
-static int event_is_key_only(const char *hit, int touch_active) {
-    if (is_keyboard_hit_id(hit)) return 1;
-    if (hit && *hit) return 0;
-    return !touch_active;
-}
-
-/* A tap moves focus to whoever owns the zone under it -- including "nobody",
- * which blurs. Empty owner means a nav-top zone, and the nav top is the
- * implicit focus, so that blurs too. The soft keyboard never moves focus: its
- * zones are taps in the mechanism only, characters in intent. */
-static void focus_update_from_touch(Runner *r, const char *hit, int touch_active, int x, int y,
-                                    const GestureTarget *target) {
-    if (event_is_key_only(hit, touch_active)) return;
-    const char *owner = NULL;
-    if (target && target->owner_valid) {
-        owner = target->owner;
-    } else {
-        if (x || y) owner = hit_zone_owner_at(r, x, y);
-        if (!owner) owner = hit_zone_owner_for_id(r, hit);
-    }
-    snprintf(r->focus_owner, sizeof(r->focus_owner), "%s", owner ? owner : "");
-    r->focus_from_tap = r->focus_owner[0] ? 1 : 0;
-}
-
-/* Address a key to the focused owner. Reuses the addressed-delivery machinery
- * wholesale: current_hit_owner is the one thing js_env_render narrows on, so
- * focus is nothing more than a hit owner that outlives the touch that set it. */
-static void focus_route_key(Runner *r, const char *hit, int touch_active) {
-    r->focus_suppress_nav_top = 0;
-    if (!event_is_key_only(hit, touch_active)) return;
-    if (!r->focus_owner[0]) return;
-    snprintf(r->current_hit_owner, sizeof(r->current_hit_owner), "%s", r->focus_owner);
-    r->current_hit_owner_valid = 1;
-    r->focus_suppress_nav_top = 1;
-}
-
-/* ESCAPE LEAVES THE FIELD BEFORE IT LEAVES THE SCREEN. When the USER put focus
- * somewhere -- tapped into an inline widget -- an unclaimed Back blurs instead
- * of popping: press it twice to leave. Without this, Escape in an inline text
- * field exits the terminal, which is the behaviour the terminal's own
- * inlineFocusRow/Escape special case existed to avoid.
- *
- * Focus a HOST seeded ({focus:true}) does not absorb anything. modal_host hands
- * its only child the keyboard the moment the modal opens; making Escape blur
- * that would cost the user a second press to close a modal they never focused
- * by hand. Returns 1 if focus absorbed the Back. */
-int back_blurs_focus(Runner *r) {
-    if (!r->focus_owner[0] || !r->focus_from_tap) return 0;
-    r->focus_owner[0] = '\0';
-    printf("focus_blur=1\n");
-    fflush(stdout);
-    return 1;
 }
 
 void runner_clear_pending_keyboard_input(Runner *r) {
@@ -370,6 +470,7 @@ void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char *hit,
     JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, touch_y));
     JS_SetPropertyStr(ctx, touch, "downX", JS_NewInt32(ctx, touch_x));
     JS_SetPropertyStr(ctx, touch, "downY", JS_NewInt32(ctx, touch_y));
+    JS_SetPropertyStr(ctx, touch, "gestureId", JS_NewInt32(ctx, kernel_gesture_id(ctx)));
     JS_SetPropertyStr(ctx, swipe, "active", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, swipe, "dir", JS_UNDEFINED);
     JS_SetPropertyStr(ctx, drag, "startX", JS_NewInt32(ctx, 0));
@@ -595,6 +696,7 @@ static void set_env_drag_input(JSContext *ctx, JSValueConst env_obj,
     JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, y));
     JS_SetPropertyStr(ctx, touch, "downX", JS_NewInt32(ctx, start_x));
     JS_SetPropertyStr(ctx, touch, "downY", JS_NewInt32(ctx, start_y));
+    JS_SetPropertyStr(ctx, touch, "gestureId", JS_NewInt32(ctx, kernel_gesture_id(ctx)));
     JS_SetPropertyStr(ctx, swipe, "active", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, swipe, "dir", JS_UNDEFINED);
     JS_SetPropertyStr(ctx, drag, "startX", JS_NewInt32(ctx, start_x));
@@ -661,6 +763,7 @@ void set_env_press_feedback_input(JSContext *ctx, JSValueConst env_obj,
     JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, y));
     JS_SetPropertyStr(ctx, touch, "downX", JS_NewInt32(ctx, x));
     JS_SetPropertyStr(ctx, touch, "downY", JS_NewInt32(ctx, y));
+    JS_SetPropertyStr(ctx, touch, "gestureId", JS_NewInt32(ctx, kernel_gesture_id(ctx)));
     JS_SetPropertyStr(ctx, swipe, "active", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, swipe, "dir", JS_UNDEFINED);
     JS_SetPropertyStr(ctx, drag, "startX", JS_NewInt32(ctx, x));
@@ -715,7 +818,8 @@ static JSValue js_input_event_from_env(JSContext *ctx, JSValueConst env_obj,
         "altLatched", "symLatched", "ctrlLatched", "commandLatched", NULL
     };
     static const char *touch_props[] = {
-        "active", "down", "type", "x", "y", "downX", "downY", "startX", "startY", NULL
+        "active", "down", "type", "x", "y", "downX", "downY", "startX", "startY",
+        "gestureId", NULL
     };
     static const char *swipe_props[] = {
         "active", "dir", "startX", "startY", "x", "y", "dx", "dy", NULL
@@ -934,7 +1038,7 @@ int dispatch_synthetic_press(JSContext *ctx, Runner *r, JSValueConst mod,
         return -1;
     }
     gesture_target_at(r, x, y, &target);
-    begin_input_dispatch(r, target.hit[0] ? target.hit : NULL, &target, "press");
+    begin_input_dispatch(ctx, r, target.hit[0] ? target.hit : NULL, 1, x, y, &target, "press");
     set_env_press_feedback_input(ctx, env_obj, x, y,
                                  target.hit[0] ? target.hit : NULL);
     printf("input_press=%d,%d hit=%s\n", x, y,
@@ -942,20 +1046,27 @@ int dispatch_synthetic_press(JSContext *ctx, Runner *r, JSValueConst mod,
     return 0;
 }
 
-void begin_input_dispatch(Runner *r, const char *hit,
-                                 const GestureTarget *target, const char *kind) {
-    r->input_seq++;
-    r->pending_bubble = 0;
-    g_frame_claimed = 0;
-    r->current_hit_owner_valid = 0;
-    r->current_hit_owner[0] = '\0';
-    r->focus_suppress_nav_top = 0;
-    if ((!is_keyboard_hit_id(hit) ||
-         (kind && (strcmp(kind, "cancel") == 0 || strcmp(kind, "press") == 0))) &&
-        target && target->owner_valid) {
-        snprintf(r->current_hit_owner, sizeof(r->current_hit_owner), "%s", target->owner);
-        r->current_hit_owner_valid = 1;
-    }
+/* The owner of the zone an event is aimed at -- MECHANISM only: the zone the
+ * finger was locked to at down if there is one, otherwise the zone under the
+ * point, otherwise (an injected --hit with no coordinates) the zone with that
+ * id. NULL when nothing resolves. Whether the owner is actually addressed is
+ * the kernel's decision (a "kbd:" key is not addressed by position). */
+static const char *event_owner(Runner *r, const char *hit, int x, int y,
+                               const GestureTarget *target) {
+    if (target && target->owner_valid) return target->owner;
+    if (!hit || !*hit) return NULL;
+    const char *owner = NULL;
+    if (x || y) owner = hit_zone_owner_at(r, x, y);
+    if (!owner) owner = hit_zone_owner_for_id(r, hit);
+    return owner;
+}
+
+/* Start one user-visible event: the kernel resets its per-dispatch state and
+ * decides addressing, focus and key routing from it. */
+void begin_input_dispatch(JSContext *ctx, Runner *r, const char *hit, int touch_active,
+                          int x, int y, const GestureTarget *target, const char *kind) {
+    kernel_begin(ctx, kind && *kind ? kind : "tap", hit, NULL, touch_active,
+                 event_owner(r, hit, x, y, target));
 }
 
 int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
@@ -983,36 +1094,12 @@ int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
         fflush(stdout);
     }
 
-    /* Resolve the owner from where the finger actually is. Falls back to an id
-     * lookup for injected --hit, which carries no coordinates. */
-    begin_input_dispatch(r, hit, target, touch_type);
-    /* A KEYSTROKE IS NEVER ADDRESSED BY POSITION, however it was produced.
-     * Only location-addressed events get narrowed to one owner; keys have no
-     * zone that owns them, which is the whole reason focus (step 6) has to
-     * exist. On this panel the on-screen keyboard is itself a widget, so a
-     * typed character arrives as a tap on a "kbd:x" zone owned by
-     * input.keyboard -- and narrowing on that zone addresses the letter to the
-     * KEYBOARD, not to whatever the user is typing into. It cut every embedded
-     * child off from the keyboard: with an inline ask@full focused, its text
-     * field could not receive a single character (verified in the host runner:
-     * addressed=0, draft stayed empty). A hardware key has no hit id at all and
-     * was never affected, which is why this hid. */
-    if (!r->current_hit_owner_valid && hit && *hit && !is_keyboard_hit_id(hit)) {
-        const char *owner = NULL;
-        if (touch_x || touch_y) owner = hit_zone_owner_at(r, touch_x, touch_y);
-        if (!owner) owner = hit_zone_owner_for_id(r, hit);
-        if (owner) {
-            snprintf(r->current_hit_owner, sizeof(r->current_hit_owner), "%s", owner);
-            r->current_hit_owner_valid = 1;
-        }
-    }
-    /* FOCUS (step 6). A touch decides where the keyboard points from now on; a
-     * key follows wherever it points. Both in that order, so a tap that lands
-     * on a text field also delivers to it. */
-    if (!touch_type || strcmp(touch_type, "cancel") != 0) {
-        focus_update_from_touch(r, hit, touch_active, touch_x, touch_y, target);
-    }
-    focus_route_key(r, hit, touch_active);
+    /* Addressing, focus and key routing are the kernel's: a tap addresses
+     * the owner of the zone it landed on and moves focus there; a key -- a
+     * "kbd:x" tap included, which is a character in intent -- follows focus.
+     * See lib/_runtime.js event(). */
+    begin_input_dispatch(ctx, r, hit, touch_active, touch_x, touch_y, target, touch_type);
+    int skip_top = kernel_int(ctx, "skipTop", 0, NULL);
 
     runner_capture_pending_keyboard_input(r, hit && *hit ? hit : NULL,
                                           touch_active, touch_x, touch_y, touch_type);
@@ -1024,12 +1111,13 @@ int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
      * meant for the inline widget the user is typing into -- which is exactly
      * what its inlineFocusRow bookkeeping existed to prevent, one widget at a
      * time. It still gets the event by bubbling if the child declines. */
-    if (module_has_on_input(ctx, *modp) && !r->focus_suppress_nav_top) {
+    if (module_has_on_input(ctx, *modp) && !skip_top) {
         JSValue events = js_input_events_array_from_env(ctx, env_obj,
                                                         touch_type && *touch_type ? touch_type : "tap");
         int render_needed = 0;
         long long input_start = monotonic_ms();
-        int input_rc = call_on_input(ctx, *modp, events, env_obj, &render_needed);
+        int input_rc = call_on_input(ctx, *modp, events, env_obj, &render_needed,
+                                     KERNEL_ROLE_TOP);
         JS_FreeValue(ctx, events);
         if (input_rc < 0) {
             return -1;
@@ -1050,15 +1138,16 @@ int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
              * embedded child, because delivery is nav-top-only -- which is the
              * whole of step 3 visible in one line. */
             const char *owner = hit_zone_owner_for_id(r, hit);
+            int handled = kernel_last_handled(ctx);
             printf("input_trace target=nav_top kind=%s hit=%s zone_owner=%s repaint=%d handled=%s\n",
                    touch_type && *touch_type ? touch_type : "tap",
                    hit && *hit ? hit : "(none)",
                    owner && *owner ? owner : "(self)", render_needed ? 1 : 0,
-                   g_last_on_input_handled < 0 ? "?" : (g_last_on_input_handled ? "1" : "0"));
+                   handled < 0 ? "?" : (handled ? "1" : "0"));
             fflush(stdout);
         }
         int nav_rc = apply_default_back(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
-                                        active_specp, active_widget_pathp, route_stack, 0);
+                                        active_specp, active_widget_pathp, route_stack);
         if (nav_rc < 0) {
             return -1;
         }
@@ -1071,6 +1160,11 @@ int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
          * capture -- so without a frame here a Shift/Ctrl/123 tap on an app
          * that ignores the key never latches. */
         if (!render_needed && r->pending_keyboard_input) {
+            render_needed = 1;
+        }
+        /* Children are dispatched from inside the render pass: an event the
+         * kernel addressed to one needs a frame whatever the nav top said. */
+        if (!render_needed && kernel_int(ctx, "needFrame", 0, NULL)) {
             render_needed = 1;
         }
         if (key_trace) {
@@ -1103,9 +1197,9 @@ int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
     }
     /* Resolve default Back before the frame so the screen being left is never
      * painted for one extra e-ink refresh. */
-    if (is_back_event(ctx, env_obj) &&
-        apply_default_back(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
-                           active_specp, active_widget_pathp, route_stack, 0) < 0) {
+    if (apply_back_decision(ctx, env_obj) == 1 &&
+        handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                  active_specp, active_widget_pathp, route_stack) < 0) {
         return -1;
     }
     /* Legacy widgets (no onInput) consume env.input inside render(), so this is
@@ -1249,26 +1343,11 @@ int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst 
         return 0;
     }
 
-    /* Per-frame claim/consume state, reset here for the same reason the single-event
-     * path resets it: a claim left over from an earlier frame would silently
-     * veto this frame's Back. */
-    r->input_seq++;
-    r->pending_bubble = 0;
-    g_frame_claimed = 0;
-
-    /* Was any event in this batch a Back? Read from the batch, not from
-     * env.input afterwards: env.input holds only the LAST event the handler
-     * applied, so a Back followed by anything else in the same batch would
-     * read as "not a Back". Key-produced Backs (soft keyboard Escape) are
-     * caught by is_back_event on env_obj below. */
-    int saw_back = 0;
-    for (int i = 0; i < batch->count; i++) {
-        const char *h = batch->items[i].hit;
-        if (h && (strcmp(h, "back_btn") == 0 || strcmp(h, "_nav_back") == 0)) {
-            saw_back = 1;
-            break;
-        }
-    }
+    /* One dispatch for the whole batch: the kernel's per-dispatch state (claims,
+     * consumption, bubbling, whether a Back is in it) is reset once, then each
+     * event is accounted for in order. A Back anywhere in the batch counts,
+     * not just a final one -- env.input only ever holds the LAST event. */
+    kernel_begin(ctx, NULL, NULL, NULL, 0, NULL);
 
     int trace_id = 0;
     long long trace_start_ms = 0;
@@ -1287,48 +1366,35 @@ int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst 
     }
 
     /* Address the real-finger batch to the owner captured at DOWN. The final
-     * event controls the render-time pulse, so the final positional event's
-     * locked owner is the one embedded delivery narrows on. A keyboard tap is
-     * a keystroke in intent and follows focus instead of its keyboard zone. */
-    r->current_hit_owner_valid = 0;
-    r->current_hit_owner[0] = '\0';
-    r->focus_suppress_nav_top = 0;
-    int batch_positional = 0;
+     * event controls the render-time pulse, so the kernel lets later events
+     * override earlier ones. A keyboard tap is a keystroke in intent and
+     * follows focus instead of its keyboard zone. */
     for (int i = 0; i < batch->count; i++) {
         const QueuedInputEvent *ev = &batch->items[i];
-        if (is_keyboard_hit_id(ev->hit)) {
-            focus_route_key(r, ev->hit, ev->touch_active);
-            continue;
-        }
-        if (!ev->owner_valid && event_is_key_only(ev->hit, ev->touch_active)) continue;
-        batch_positional = 1;
         GestureTarget target;
         memset(&target, 0, sizeof(target));
         snprintf(target.hit, sizeof(target.hit), "%s", ev->hit);
         snprintf(target.owner, sizeof(target.owner), "%s", ev->owner);
         target.owner_valid = ev->owner_valid;
-        if (target.owner_valid) {
-            snprintf(r->current_hit_owner, sizeof(r->current_hit_owner), "%s", target.owner);
-            r->current_hit_owner_valid = 1;
-        }
-        if (strcmp(ev->kind, "tap") == 0 || strcmp(ev->kind, "hold") == 0) {
-            focus_update_from_touch(r, ev->hit, ev->touch_active,
-                                    ev->touch_x, ev->touch_y, &target);
-        }
+        int touch = ev->touch_active || strcmp(ev->kind, "swipe") == 0 ||
+                    strcmp(ev->kind, "drag") == 0 || strcmp(ev->kind, "dragend") == 0;
+        kernel_event(ctx, ev->kind, ev->hit[0] ? ev->hit : NULL, NULL, touch,
+                     event_owner(r, ev->hit, ev->touch_x, ev->touch_y, &target));
     }
-    if (!batch_positional) focus_route_key(r, NULL, 0);
+    int skip_top = kernel_int(ctx, "skipTop", 0, NULL);
 
     runner_capture_pending_keyboard_from_batch(r, batch);
     JSValue events = js_input_events_array_from_batch(ctx, env_obj, batch);
     int render_needed = 0;
     long long input_start = monotonic_ms();
     int input_rc = 0;
-    if (r->focus_suppress_nav_top) {
+    if (skip_top) {
         /* Focused child owns these keys; the nav top only sees them if the
          * child declines. The child is dispatched during the render below. */
         render_needed = 1;
     } else {
-        input_rc = call_on_input(ctx, *modp, events, env_obj, &render_needed);
+        input_rc = call_on_input(ctx, *modp, events, env_obj, &render_needed,
+                                 KERNEL_ROLE_TOP);
     }
     JS_FreeValue(ctx, events);
     if (input_rc < 0) {
@@ -1348,7 +1414,7 @@ int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst 
     fflush(stdout);
 
     int nav_rc = apply_default_back(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
-                                    active_specp, active_widget_pathp, route_stack, saw_back);
+                                    active_specp, active_widget_pathp, route_stack);
     if (nav_rc < 0) {
         input_batch_reset(batch);
         return -1;
@@ -1359,6 +1425,9 @@ int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst 
     /* Same as dispatch_hit_input_kind: a batch carrying a kbd: tap needs a
      * frame for the keyboard overlay to latch it, whatever the app said. */
     if (!render_needed && r->pending_keyboard_input) {
+        render_needed = 1;
+    }
+    if (!render_needed && kernel_int(ctx, "needFrame", 0, NULL)) {
         render_needed = 1;
     }
 
@@ -1404,23 +1473,20 @@ static int deliver_env_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueCo
                              JSValueConst env_obj, const Options *opts, char **state_pathp,
                              char **active_specp, char **active_widget_pathp,
                              RouteStack *route_stack, const char *kind) {
-    /* Embedded gesture owners receive input during render, even when the nav
-     * top would not repaint. Do not let parent page gestures consume it first. */
-    int child_addressed = r->current_hit_owner_valid && r->current_hit_owner[0];
-    if (module_has_on_input(ctx, *modp) && !child_addressed) {
+    /* Positional events reach the nav top first and then, during the render
+     * pass, the child that owns the zone they started on -- the same order a
+     * tap takes. A child the kernel addressed needs that render even when the
+     * nav top asked for none. */
+    if (module_has_on_input(ctx, *modp)) {
         JSValue events = js_input_events_array_from_env(ctx, env_obj, kind);
         int render_needed = 0;
-        int rc = call_on_input(ctx, *modp, events, env_obj, &render_needed);
+        int rc = call_on_input(ctx, *modp, events, env_obj, &render_needed, KERNEL_ROLE_TOP);
         JS_FreeValue(ctx, events);
         if (rc < 0) {
             return -1;
         }
         printf("on_input render=%d\n", render_needed ? 1 : 0);
         if (opts && opts->trace_input) {
-            /* zone_owner is who REGISTERED the zone; target is who was
-             * DELIVERED to. Today they disagree whenever the zone belongs to an
-             * embedded child, because delivery is nav-top-only -- which is the
-             * whole of step 3 in one line of output. */
             JSValue input = JS_GetPropertyStr(ctx, env_obj, "input");
             const char *hit_s = NULL;
             JSValue hit_v = JS_UNDEFINED;
@@ -1429,10 +1495,11 @@ static int deliver_env_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueCo
                 if (JS_IsString(hit_v)) hit_s = JS_ToCString(ctx, hit_v);
             }
             const char *owner = hit_zone_owner_for_id(r, hit_s);
+            int handled = kernel_last_handled(ctx);
             printf("input_trace target=nav_top kind=%s hit=%s zone_owner=%s repaint=%d handled=%s\n",
                    kind ? kind : "?", hit_s && *hit_s ? hit_s : "(none)",
                    owner && *owner ? owner : "(self)", render_needed ? 1 : 0,
-                   g_last_on_input_handled < 0 ? "?" : (g_last_on_input_handled ? "1" : "0"));
+                   handled < 0 ? "?" : (handled ? "1" : "0"));
             if (hit_s) JS_FreeCString(ctx, hit_s);
             JS_FreeValue(ctx, hit_v);
             JS_FreeValue(ctx, input);
@@ -1444,6 +1511,9 @@ static int deliver_env_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueCo
             return -1;
         }
         if (nav_rc > 0) {
+            render_needed = 1;
+        }
+        if (!render_needed && kernel_int(ctx, "needFrame", 0, NULL)) {
             render_needed = 1;
         }
         if (!render_needed) {
@@ -1458,14 +1528,6 @@ static int deliver_env_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueCo
     if (render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0) {
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         return -1;
-    }
-    if (child_addressed && r->pending_bubble && module_has_on_input(ctx, *modp)) {
-        r->pending_bubble = 0;
-        JSValue events = js_input_events_array_from_env(ctx, env_obj, kind);
-        int render_needed = 0;
-        int rc = call_on_input(ctx, *modp, events, env_obj, &render_needed);
-        JS_FreeValue(ctx, events);
-        if (rc < 0 || (render_needed && render_frame(ctx, r, *modp, ctx_obj, env_obj) != 0)) return -1;
     }
     int nav_rc = handle_pending_navigation(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                            active_specp, active_widget_pathp, route_stack);
@@ -1489,7 +1551,7 @@ int dispatch_touch_drag(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst c
            pressed ? pressed : "(none)");
     fflush(stdout);
 
-    begin_input_dispatch(r, NULL, target, ended ? "dragend" : "drag");
+    begin_input_dispatch(ctx, r, NULL, 1, x, y, target, ended ? "dragend" : "drag");
     set_env_drag_input(ctx, env_obj, start_x, start_y, x, y, !ended, ended, pressed);
     return deliver_env_input(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                              active_specp, active_widget_pathp, route_stack, "drag");
@@ -1534,7 +1596,7 @@ int dispatch_touch_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst 
            dir, start_x, start_y, end_x, end_y, end_x - start_x, end_y - start_y);
     fflush(stdout);
 
-    begin_input_dispatch(r, NULL, target, "swipe");
+    begin_input_dispatch(ctx, r, NULL, 1, start_x, start_y, target, "swipe");
     set_env_swipe_input(ctx, env_obj, dir, start_x, start_y, end_x, end_y);
     if (deliver_env_input(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                           active_specp, active_widget_pathp, route_stack, "swipe") != 0) {
