@@ -25,4 +25,4 @@ xcodegen generate --spec app/ios/project.yml
 arch_args=()
 [[ "$sdk" == iphonesimulator ]] && arch_args=(ARCHS=arm64)
 xcodebuild -project app/ios/Berrry.xcodeproj -scheme Berrry -configuration Debug \
-  -sdk "$sdk" -derivedDataPath build/ios "${arch_args[@]}" "$@" build
+  -sdk "$sdk" -derivedDataPath build/ios ${arch_args[@]+"${arch_args[@]}"} "$@" build

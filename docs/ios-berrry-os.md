@@ -1243,10 +1243,16 @@ dlopened the same way as Fx.
   - The legacy `shell` tool (`core/exec.rs`, tokio::process) is not adapted.
   - The code-mode host cannot spawn; Codex warns and continues.
   - There is no PTY, so the interactive TUI is untested; use `codex exec`.
-  - Not run on hardware.
-  - The `iphoneos` build compiled every crate up to `codex-tui` and then ran
-    out of disk (`build/codex-fw-ios-1.log`). A debug target dir takes
-    roughly 25 GB per SDK.
+  - A debug target dir takes roughly 25 GB per SDK; the first `iphoneos`
+    attempt ran out of disk (`build/codex-fw-ios-1.log`).
+- Hardware (2026-10-19, iPad Air 5, iOS 16.5.1): the `iphoneos` framework
+  builds in about 10 minutes from a clean target (`build/codex-fw-iphoneos.log`),
+  the signed app is 831 MB, and `CodexCommandTests` passes 4/4 on the iPad,
+  including `codex exec` reaching OpenAI and exiting 1 on the 401
+  (`build/ios-agents-ipad-tests.log`). Run it with
+  `xcodebuild test-without-building -scheme BerrryNative -destination
+  'id=00008103-0009313214D0801E' -derivedDataPath build/ios-device`; the iPad
+  must stay unlocked or Xcode waits forever at "Unlock ... to Continue".
   - Crate licenses are not yet collected.
 
 ### Links, sharing and other apps (2026-10-18)
@@ -1362,7 +1368,12 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
 - Tests: `-only-testing:BerrryNativeTests/ClaudeCommandTests`.
   - It copies `cli.js` from `$BERRRY_CLAUDE_TEST_CLI` (default: the dev
     checkout's `vibe/claude-node/cli.js`) into the simulator app's Documents.
-  - It is skipped when no bundle is found.
+  - It is skipped when no bundle is found. On hardware the Mac path does not
+    exist, so upload the bundle first:
+    `ios-deploy --id <udid> --no-wifi --bundle_id com.berrry.os --upload
+    vibe/claude-node/cli.js --to Documents/claude/cli.js`. With that, 4/4 pass
+    on the iPad Air 5 (iOS 16.5.1) in about 9s
+    (`build/ios-claude-ipad-tests.log`).
 
 ### Apps merged from main, QR Scan on iOS (2026-10-17)
 
