@@ -19,9 +19,10 @@ C on Android and why: [native-vs-js-split.md](native-vs-js-split.md).
   |    one JS API per service; Android = JS over env.jni,              |
   |    iOS = env.native op -> ObjC, Kindle = absent via capabilities   |
   +--------------------------------------------------------------------+
-  | 3  JS KERNEL                 JS, common            (step 2, not yet)|
-  |    lib/_runtime.js: nav, instances, focus, onInput batching,       |
-  |    gestures, hit lookup, state-save scheduling                     |
+  | 3  JS KERNEL                 JS, common     (step 2: input policy) |
+  |    lib/_runtime.js, loaded by BOTH engines after _stdlib.js:       |
+  |    gestures, focus, addressing + bubbling, claims, default Back.   |
+  |    later: nav policy, instances, state-save scheduling             |
   +--------------------------------------------------------------------+
   | 2  NATIVE ENGINE CORE        C, common to QuickJS hosts            |
   |    engine/*.c: QuickJS bindings for ctx/env primitives, raster +   |
@@ -36,7 +37,8 @@ C on Android and why: [native-vs-js-split.md](native-vs-js-split.md).
 
   Android stays on its own stack for now: app/jni/*.c (JavaScriptCore,
   ANativeWindow, ALooper) implements layers 1-2 by itself and runs the same
-  layers 4-5 JS. It shares no C with engine/.
+  layers 3-5 JS. It shares no C with engine/; layer 3 is the first thing
+  both stacks run from one source.
 ```
 
 ## The rule
@@ -133,6 +135,8 @@ optional; NULL means the documented default.
                                                                 overlay keyboard
   keyboard_request(v,mode)  -                 show/hide UIKit   nothing
                                               keyboard
+  gestures(r,ctx,cfg)       -                 points x ui_scale e-ink px defaults
+                                              thresholds        (kernel configure)
   http(ctx,argc,argv)       curl child        NSURLSession      env.http is a no-op
   term_start(t,shell)       forkpty           ios_system job    terminal never starts
                                               behind a pipe fd
@@ -157,6 +161,31 @@ The capability defaults the engine sets before `describe` runs: core keys
 every device key false. A host flips only what it verified, which is how
 `network` stays a computed fact on Kindle (a usable curl) rather than a
 constant. The vocabulary itself: [porting.md](porting.md#the-capability-contract).
+
+## The JS kernel (layer 3)
+
+`vibe/android/eink/minimal_phone/lib/_runtime.js` defines one global,
+`__runtime`, evaluated right after `_stdlib.js` by `engine/input.c`
+(`kernel_load`, from next to the stdlib) and by `app/jni/jsc_bridge.c`
+(`kernel_load`). It is not widget API: widgets keep calling `env.*` and
+returning `true` / `claimed()`, and the engines call the kernel underneath.
+An edit to it is a full JS reload, like `_stdlib.js`.
+
+```
+  C (mechanism)                         __runtime (policy)
+  ------------------------------------  ---------------------------------------
+  raw finger phases + ms clock    --->  touch(phase,x,y,t,hit) -> what it means
+  zone under the finger (lookup)  --->  event(kind,hit,key,touch,owner)
+  each env.render(child)          --->  enter/leave: dispatch it? bubble to it?
+  each onInput return value       --->  result(ret, role): repaint / handled
+  end of dispatch                 --->  back(): pop, blur, or nothing
+  render pass                     --->  frameBegin/frameEnd: focus liveness
+  nav push/pop                    --->  navigated()
+  env.hasFocus()                  --->  hasFocus(me, isChild)
+```
+
+The full entry-point list, the per-host threshold table and every place the
+two engines used to disagree: [input-event-system.md](input-event-system.md#the-input-kernel-lib_runtimejs-architecture-step-2-done).
 
 ## Adding a host
 
@@ -183,10 +212,15 @@ host decision.
      #include-ing the runner. No behavior change: Kindle renders are
      byte-identical at 1236x1648 and 600x800, the iOS host sweep is
      byte-identical across ~80 apps.
-  2  JS kernel                                                   todo
-     lib/_runtime.js takes nav, instances, focus, onInput batching,
-     gestures, hit lookup and state-save scheduling out of input.c /
-     widgets.c / runtime.c; C keeps the primitives.
+  2  JS kernel                                       input: DONE
+     lib/_runtime.js, one file in both engines (QuickJS and Android
+     JSC), owns gesture recognition, keyboard focus, event addressing
+     + bubbling, the onInput return contract and default Back. Gone
+     from C: the classifiers in app/jni/input.c, engine/hosts/kindle.c
+     and app/ios/Runtime.m; focus/bubble/claim/consume state in
+     jsc_bridge.c, main.c, engine/input.c and widgets.c. C keeps raw
+     capture, the zone table + lookup, the nav stack, widget calls.
+     Still todo: nav policy, instance lifetime, state-save scheduling.
   3  env.jni out of widgets                                      todo
      every JNI call moves into a layer-4 provider; widgets call the
      provider API, which iOS backs with env.native and Kindle omits.
