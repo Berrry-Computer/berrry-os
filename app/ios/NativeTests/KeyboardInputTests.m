@@ -19,7 +19,10 @@
     NSMutableArray *events = [NSMutableArray new];
     input.keyHandler = ^(NSString *key, NSString *text) { [events addObject:@[key,text]]; };
     UIStackView *bar = (UIStackView *)input.inputAccessoryView.subviews.lastObject;
-    UIButton *control = bar.arrangedSubviews[2];
+    UIButton *control = nil;
+    for (UIView *view in bar.arrangedSubviews)
+        if ([view.accessibilityIdentifier isEqual:@"native_key_Control"]) control = (UIButton *)view;
+    XCTAssertNotNil(control);
     [control sendActionsForControlEvents:UIControlEventTouchUpInside];
     [input insertText:@"ca"];
     XCTAssertEqualObjects(events[0], (@[@"ctrl-c",@""]));
