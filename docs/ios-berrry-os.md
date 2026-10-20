@@ -1712,6 +1712,20 @@ a `host` that is a `Host` alias in `~/.ssh/config` (all tested).
     TEST_RUNNER_BERRRY_SSH_TEST_RSA_KEY=<scratch>/client_rsa           # authorized
     ```
 
+    `testSSHGitHubRealRepository` runs against a real repository instead
+    (clone, fetch, push a throwaway `ios-lg2-test-<ts>` branch, delete it).
+    It works on a device too. Give it a temporary write deploy key and remove
+    the key afterwards:
+
+    ```
+    TEST_RUNNER_BERRRY_GITHUB_TEST_URL=git@github.com:Berrry-Computer/berrry-os.git
+    TEST_RUNNER_BERRRY_GITHUB_TEST_HEAD=$(git rev-parse origin/main)
+    TEST_RUNNER_BERRRY_GITHUB_TEST_KEY_B64=$(base64 -i <key> | tr -d '\n')
+    ```
+
+    On the iPad Air (iOS 16.5.1) the 12MB clone took 5.1s and the whole
+    test 13.9s.
+
     The revoked-key case reads the server's public key from
     `host_ed25519.pub` next to `authorized_keys`. The keygen test appends its
     new public key to `authorized_keys` and restores the file in teardown.

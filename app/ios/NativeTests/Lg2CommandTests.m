@@ -625,6 +625,43 @@
     XCTAssertEqual(([self status:@[@"git", @"push", @"origin", @"refs/heads/main:refs/heads/main"] cwd:two output:&output]), 0, @"%@", output);
 }
 
+// A real private GitHub repository over ssh: clone, fetch, push a throwaway
+// branch and delete it again. The key (base64, so it survives the environment)
+// is a temporary deploy key; skipped unless BERRRY_GITHUB_TEST_URL is set.
+- (void)testSSHGitHubRealRepository {
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    for (NSString *key in @[@"BERRRY_GITHUB_TEST_URL", @"BERRRY_GITHUB_TEST_KEY_B64", @"BERRRY_GITHUB_TEST_HEAD"])
+        if (![env[key] length]) { XCTSkip(@"%@ is not set", key); return; }
+    NSData *key = [[NSData alloc] initWithBase64EncodedString:env[@"BERRRY_GITHUB_TEST_KEY_B64"] options:0];
+    XCTAssertNotNil(key);
+    [NSFileManager.defaultManager createDirectoryAtPath:self.sshDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *keyPath = [self.sshDir stringByAppendingPathComponent:@"id_ed25519"];
+    XCTAssertTrue([key writeToFile:keyPath atomically:YES]);
+    [NSFileManager.defaultManager setAttributes:@{NSFilePosixPermissions: @0600} ofItemAtPath:keyPath error:nil];
+
+    NSString *output, *repo = [self.directory stringByAppendingPathComponent:@"repo"];
+    NSDate *start = NSDate.date;
+    XCTAssertEqual(([self status:@[@"git", @"clone", env[@"BERRRY_GITHUB_TEST_URL"], @"repo"] cwd:self.directory output:&output]), 0, @"%@", output);
+    NSLog(@"github clone took %.1fs", -start.timeIntervalSinceNow);
+    XCTAssertEqualObjects([self headOf:repo at:@"origin/main"], env[@"BERRRY_GITHUB_TEST_HEAD"]);
+    XCTAssertTrue([NSFileManager.defaultManager fileExistsAtPath:[repo stringByAppendingPathComponent:@"CLAUDE.md"]]);
+    XCTAssertEqual(([self status:@[@"git", @"fetch", @"origin"] cwd:repo output:&output]), 0, @"%@", output);
+
+    NSString *branch = [NSString stringWithFormat:@"ios-lg2-test-%lld", (long long)NSDate.date.timeIntervalSince1970];
+    [@"lg2 push test\n" writeToFile:[repo stringByAppendingPathComponent:@"ios-lg2-test.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    XCTAssertEqual(([self status:@[@"git", @"add", @"ios-lg2-test.txt"] cwd:repo output:&output]), 0, @"%@", output);
+    XCTAssertEqual(([self status:@[@"git", @"-c", @"user.name=Berrry iPad", @"-c", @"user.email=ipad@berrry.invalid",
+                                   @"commit", @"-m", @"lg2 push test"] cwd:repo output:&output]), 0, @"%@", output);
+    NSString *pushed = [self headOf:repo];
+    NSString *refspec = [@"refs/heads/main:refs/heads/" stringByAppendingString:branch];
+    XCTAssertEqual(([self status:@[@"git", @"push", @"origin", refspec] cwd:repo output:&output]), 0, @"%@", output);
+    XCTAssertEqual(([self status:@[@"git", @"ls-remote", @"origin", branch] cwd:repo output:&output]), 0, @"%@", output);
+    XCTAssertTrue([output containsString:pushed], @"%@", output);
+    XCTAssertEqual(([self status:@[@"git", @"push", @"origin", [@":refs/heads/" stringByAppendingString:branch]] cwd:repo output:&output]), 0, @"%@", output);
+    XCTAssertEqual(([self status:@[@"git", @"ls-remote", @"origin", branch] cwd:repo output:&output]), 0, @"%@", output);
+    XCTAssertFalse([output containsString:pushed], @"%@", output);
+}
+
 // GitHub with a key it has never seen: a clean "Permission denied", not a
 // crash or a prompt. Skipped offline.
 - (void)testSSHGitHubRejectsUnknownKey {
@@ -675,7 +712,7 @@
         berrry_process_wait(process.id, &status);
         dispatch_semaphore_signal(done);
     });
-    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC))) {
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_SEC))) {
         XCTFail(@"%@ timed out", arguments);
         return -1;
     }
