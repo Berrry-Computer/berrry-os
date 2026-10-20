@@ -1,0 +1,855 @@
+/* engine/engine.h -- internal header of the Berrry widget engine.
+ *
+ * The engine is the host-neutral native core (QuickJS bindings for ctx/env,
+ * raster + fonts + images, VT terminal, module loader, JSON state, input
+ * dispatch, frame loop). Hosts (engine/hosts/kindle.c, app/ios/Runtime.m)
+ * include this header, fill a BerrryHost table (berrry_host.h) and drive the
+ * engine through the functions declared below. Layering and the rule for what
+ * belongs here vs in a host: docs/architecture.md.
+ *
+ * Nothing in the engine/ sources may test a platform macro for behavior; the host
+ * table is the seam. */
+#ifndef BERRRY_ENGINE_H
+#define BERRRY_ENGINE_H
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <math.h>
+#include <poll.h>
+#include <dirent.h>
+#include <ctype.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "quickjs.h"
+#include "stb_truetype.h"
+
+typedef struct ModuleEntry {
+    char *path;
+    JSValue exports;
+    struct ModuleEntry *next;
+} ModuleEntry;
+
+typedef struct PathCacheEntry {
+    char *spec;
+    char *filename;
+    char *path;
+    struct PathCacheEntry *next;
+} PathCacheEntry;
+
+#define MAX_HIT_ZONES 512
+#define HIT_ID_LEN 128
+#define DRAG_THRESHOLD_PX 24
+#define TAP_DISPLACEMENT_PX 25
+#define KEYBOARD_TAP_DISPLACEMENT_PX 80
+#define FLING_MS 300
+#define MAX_TERMINALS 16
+#define INPUT_EVENT_BATCH_MAX 64
+#define TERM_MAX_COLS 160
+#define TERM_MAX_ROWS 80
+#define TERM_HISTORY_ROWS 500
+#define TERM_DEFAULT_COLS 80
+#define TERM_DEFAULT_ROWS 36
+
+#define ATTR_BOLD    (1 << 0)
+#define ATTR_INVERSE (1 << 1)
+#define ATTR_DIM     (1 << 2)
+
+#define CELL_CONTINUATION (1 << 0)
+
+#define TERM_PS_NORMAL 0
+#define TERM_PS_ESC 1
+#define TERM_PS_CSI 2
+#define TERM_PS_OSC 3
+#define TERM_PS_OSC_ESC 4
+#define TERM_PS_DCS 5
+#define TERM_PS_DCS_ESC 6
+#define TERM_PS_CHARSET 7
+
+#define REFRESH_NONE 0
+#define REFRESH_BARE 1
+#define REFRESH_PARTIAL 2
+#define REFRESH_FULL 3
+#define REFRESH_IOCTL 4
+
+#define MAX_DIRTY_RECTS 8
+/* Dirty tracking granularity. Growing one bounding box incrementally just
+ * swallows the screen (drawing walks top to bottom, so every step looks like a
+ * cheap extension), so mark coarse tiles instead and coalesce them into a few
+ * rects at refresh time. 32px keeps the bitmap ~2K tiles on a 1236x1648 panel. */
+#define DIRTY_TILE 32
+#define MAX_DIRTY_TILES_X 64
+#define MAX_DIRTY_TILES_Y 96
+/* poll() has no portable child-process fd on the Kindle's old kernel. While an
+ * asynchronous eips update is in flight, wake often enough to reap it and
+ * submit any coalesced pixels without adding a visible quarter-second pause. */
+#define REFRESH_CHILD_POLL_MS 20
+
+typedef struct {
+    int x0;
+    int y0;
+    int x1;
+    int y1;
+} DirtyRect;
+
+/* Deepest env.render() nesting a zone's owner path records. The nav stack caps
+ * at 8 and composition is much shallower in practice (modal_host -> child ->
+ * control); anything past this keeps rendering, its zones just inherit the
+ * deepest recorded owner. */
+#define MAX_WIDGET_DEPTH 8
+#define OWNER_ID_LEN 128
+
+typedef struct {
+    int x;
+    int y;
+    int w;
+    int h;
+    char id[HIT_ID_LEN];
+    /* Which widget instance registered this zone -- the composition-stack top
+     * at the time env.hitZone() was called, or "" for the nav-stack widget
+     * itself. Recorded but not yet dispatched on: ids alone cannot distinguish
+     * two embedded children that both use a stdlib id like "_page_next", and
+     * addressed delivery needs a target it can name. See
+     * docs/input-event-system.md, "Target-addressed dispatch". */
+    char owner[OWNER_ID_LEN];
+} HitZone;
+
+typedef struct {
+    int valid;
+    int minimum;
+    int maximum;
+} AbsRange;
+
+typedef struct {
+    char kind[16];
+    char hit[HIT_ID_LEN];
+    char pressed[HIT_ID_LEN];
+    char owner[OWNER_ID_LEN];
+    int owner_valid;
+    char touch_type[16];
+    char swipe_dir[16];
+    int touch_active;
+    int touch_x;
+    int touch_y;
+    int start_x;
+    int start_y;
+    int end_x;
+    int end_y;
+    int drag_active;
+    int drag_ended;
+    int trace_id;
+    long long trace_start_ms;
+    char trace_hit[HIT_ID_LEN];
+} QueuedInputEvent;
+
+typedef struct {
+    char hit[HIT_ID_LEN];
+    char owner[OWNER_ID_LEN];
+    int owner_valid;
+} GestureTarget;
+
+typedef struct {
+    QueuedInputEvent items[INPUT_EVENT_BATCH_MAX];
+    int count;
+    int dropped;
+} InputEventBatch;
+
+typedef struct {
+    long long newest_mtime_ns;
+    unsigned long long size_sum;
+    unsigned int file_count;
+} JsTreeStamp;
+
+/* One in-flight env.http request: a curl child whose stdout we poll. */
+#define MAX_HTTP_REQS 8
+#define HTTP_MAX_HEADERS 16
+
+typedef struct {
+    int active;
+    int fd;
+    pid_t pid;
+    char *buf;
+    size_t len;
+    size_t cap;
+    char *url;
+    JSValue callback;
+} HttpReq;
+
+typedef struct {
+    uint32_t ch;
+    uint8_t attr;
+    uint8_t flags;
+} TermCell;
+
+typedef struct BerrryTerminal {
+    int master_fd;
+    pid_t child_pid;
+    int alive;
+    int cols;
+    int rows;
+    int cursor_row;
+    int cursor_col;
+    int cursor_visible;
+    int scroll_offset;
+    int history_count;
+    int parse_state;
+    int csi_len;
+    int osc_len;
+    int scroll_top;
+    int scroll_bottom;
+    int auto_wrap;
+    int origin_mode;
+    int insert_mode;
+    int wrap_pending;
+    int using_alt_screen;
+    int sync_output_mode;
+    int bracketed_paste_mode;
+    int dec_saved_row;
+    int dec_saved_col;
+    int dec_saved_wrap_pending;
+    int csi_saved_row;
+    int csi_saved_col;
+    int csi_saved_wrap_pending;
+    int utf8_remain;
+    uint32_t utf8_codepoint;
+    uint32_t last_printed_ch;
+    uint8_t current_attr;
+    uint8_t last_printed_attr;
+    TermCell cells[TERM_MAX_ROWS][TERM_MAX_COLS];
+    TermCell history[TERM_HISTORY_ROWS][TERM_MAX_COLS];
+    TermCell alt_cells[TERM_MAX_ROWS][TERM_MAX_COLS];
+    uint8_t history_wrapped[TERM_HISTORY_ROWS];
+    uint8_t history_cols[TERM_HISTORY_ROWS];
+    uint8_t row_wrapped[TERM_MAX_ROWS]; // Nonzero = columns continued onto the next row.
+    uint8_t alt_row_wrapped[TERM_MAX_ROWS];
+    char csi_buf[96];
+    char osc_buf[1024];
+    char pending_open_url[1024];
+    int bell_pending;
+} BerrryTerminal;
+
+typedef struct TtfFont {
+    stbtt_fontinfo info;
+    unsigned char *data;
+    size_t len;
+    int loaded;
+    char path[512];
+    /* Symbol fallback chain, mirroring app/jni/font.c on the Android side: if
+     * the primary face has no glyph for a codepoint, walk the chain before
+     * giving up. Without it every arrow, check, star and suit drew as a blank
+     * or a box on Kindle, which is why widgets had started degrading their
+     * glyphs to ASCII and making the phone worse in the process. */
+    struct TtfFont *fallback;
+} TtfFont;
+
+enum RenderProfilePhase {
+    RENDER_PHASE_APP = 0,
+    RENDER_PHASE_KEYBOARD,
+    RENDER_PHASE_COUNT
+};
+
+enum RenderProfileOp {
+    RENDER_OP_CLEAR = 0,
+    RENDER_OP_SET_COLOR,
+    RENDER_OP_SET_ALPHA,
+    RENDER_OP_FILL_RECT,
+    RENDER_OP_FILL_ROUND_RECT,
+    RENDER_OP_STROKE_RECT,
+    RENDER_OP_SET_LINE_WIDTH,
+    RENDER_OP_DRAW_LINE,
+    RENDER_OP_FILL_CIRCLE,
+    RENDER_OP_DRAW_CIRCLE,
+    RENDER_OP_FILL_POLYGON,
+    RENDER_OP_SET_FONT,
+    RENDER_OP_MEASURE_TEXT,
+    RENDER_OP_FILL_TEXT,
+    RENDER_OP_FILL_TEXT_ROTATED,
+    RENDER_OP_BLIT_LUMA,
+    RENDER_OP_CLIP,
+    RENDER_OP_UNCLIP,
+    RENDER_OP_HIT_ZONE,
+    RENDER_OP_SHOW_KEYBOARD,
+    RENDER_OP_HIDE_KEYBOARD,
+    RENDER_OP_COUNT
+};
+
+typedef struct Runner {
+    unsigned char *base;
+    unsigned char *owned;
+    ModuleEntry *modules;
+    PathCacheEntry *path_cache;
+    TtfFont font;
+    TtfFont mono_font;
+    TtfFont *active_font;
+    char *module_root;
+    char *data_root;   /* --data-root: fixture data for VIBE_DATA */
+    size_t map_len;
+    int width;
+    int height;
+    int stride;
+    int bpp;
+    int xoffset;
+    int yoffset;
+    int fd;
+    int has_fb;
+    int gray;
+    int line_width;
+    int font_size;
+    double alpha;
+    int clip_enabled;
+    int clip_x;
+    int clip_y;
+    int clip_w;
+    int clip_h;
+    int draw_offset_x;
+    int draw_offset_y;
+    int timer_ms;
+    int refresh_mode;
+    int full_refresh_every;
+    int full_refresh_first;
+    int refresh_count;
+    /* Dirty regions in screen coords, [x0,x1) x [y0,y1). A single bounding box
+     * is too coarse: typing changes the text line and inverts the pressed key,
+     * and one box around both covers ~90% of the panel. Keeping a handful of
+     * disjoint rects turns that into two small updates. */
+    unsigned char dirty_tiles[MAX_DIRTY_TILES_Y][MAX_DIRTY_TILES_X];
+    int dirty_any;
+    int dirty_tiles_x;
+    int dirty_tiles_y;
+    /* Last-pushed pixels. Per-write change detection cannot work: every widget
+     * opens with ctx.clear(), so each frame wipes the previous content white
+     * and redraws it, and both transitions look like changes even when the
+     * frame ends up identical. Diffing against what the panel is actually
+     * showing is the only way to get a truthful region. */
+    unsigned char *shadow;
+    unsigned char *fb_map;   /* the mmap; r->base is a RAM backbuffer */
+    int drew_anything;
+    int profile_render;
+    int profile_phase;
+    long long profile_us[RENDER_PHASE_COUNT][RENDER_OP_COUNT];
+    unsigned int profile_calls[RENDER_PHASE_COUNT][RENDER_OP_COUNT];
+    int epdc_kind;        /* BERRRY_EPDC_*; probed lazily on first update */
+    uint32_t epdc_marker;
+    /* eips is a display worker, not part of the input/render critical path.
+     * Interactive mode keeps at most one child in flight; renders that finish
+     * meanwhile leave their changed tiles in dirty_tiles for the next submit. */
+    int refresh_async;
+    pid_t refresh_pid;
+    long long refresh_started_ms;
+    int report_dirty;     /* print the region we would push, for measurement */
+    int hot_reload_enabled;
+    int hot_reload_interval_ms;
+    JsTreeStamp hot_reload_stamp;
+    int hot_reload_stamp_ready;
+    long long hot_reload_next_check_ms;
+    int hot_reload_inotify_fd;
+    int hot_reload_watch_count;
+    int hot_reload_dirty;
+    int hot_reload_rearm;
+    long long hot_reload_dirty_at_ms;
+    HttpReq http_reqs[MAX_HTTP_REQS];
+    int http_active;
+    char *clipboard_path;
+    double ui_scale;
+    int screen_dpi;
+    int screen_w_mm;
+    int screen_h_mm;
+    int screen_corner_radius;
+    int screen_safe_left;
+    int screen_safe_top;
+    int screen_safe_right;
+    int screen_safe_bottom;
+    int screen_cutout_left;
+    int screen_cutout_top;
+    int screen_cutout_right;
+    int screen_cutout_bottom;
+    char dpi_source[32];
+    HitZone hit_zones[MAX_HIT_ZONES];
+    int hit_zone_count;
+    int hit_zone_dropped;
+    /* Live composition chain, pushed/popped around each env.render() child.
+     * Empty means the nav-stack widget is drawing directly. */
+    char widget_stack[MAX_WIDGET_DEPTH][OWNER_ID_LEN];
+    int widget_depth;
+    /* Mirror of Options.trace_input: js_env_render sees the Runner, not the
+     * Options, and the child dispatch has to be traceable from there. */
+    int trace_input;
+    /* Mirrors Options.broadcast_input; js_env_render sees only the Runner. */
+    int broadcast_input;
+    /* Mirrors Options.dump_zones. */
+    int dump_zones;
+    /* One id per user-visible input event. The runtime renders more than once
+     * per event, so with the pulse surviving the render pass a
+     * child would be re-dispatched on every render. Pairing this counter with
+     * the last id each child consumed makes delivery exactly-once. */
+    unsigned input_seq;
+    /* Set when an addressed child declined the event (handled === false), and
+     * cleared by the first ancestor that claims it. Each enclosing
+     * js_env_render frame checks it after its child's render returns -- by
+     * then any deeper dispatch has already happened, so the flag reflects the
+     * verdict from below. The chain is the C call stack: host.render ->
+     * env.render -> mid.render -> env.render -> leaf. */
+    int pending_bubble;
+    struct { char owner[OWNER_ID_LEN]; unsigned seq; } consumed[32];
+    int consumed_count;
+    /* Owner of the zone the current event resolved to, captured at dispatch
+     * from ABSOLUTE coordinates. js_env_render cannot recompute it: by the time
+     * a child runs, env.input's touch coords have been translated into that
+     * child's space. Ids cannot answer it either -- two children sharing a
+     * stdlib control register the same id, which is the collision itself. */
+    char current_hit_owner[OWNER_ID_LEN];
+    int current_hit_owner_valid;
+    /* KEYBOARD FOCUS (step 6), owned by the runtime, not by widgets. A key has
+     * no zone to address it, so it goes to the focused owner if there is one
+     * and to the nav top otherwise. Focus moves on a tap -- you type into what
+     * you touched -- and is seeded by env.render({focus:true}) for a host whose
+     * child owns the keyboard from the moment it appears (modal_host).
+     *
+     * Lifetime is a FRAME, not a lifetime: focus_seen is cleared before each
+     * render and set when the focused owner renders, so focus that belongs to
+     * a widget which stopped rendering (row scrolled off, tab switched, hot
+     * reload dropped the instance) evaporates on its own. Nothing has to
+     * remember to blur it -- which is precisely what the JS conventions this
+     * replaces kept getting wrong. */
+    char focus_owner[OWNER_ID_LEN];
+    int focus_seen;
+    /* Did the USER put focus here (a tap), or did a host seed it
+     * ({focus:true})? Only user focus absorbs an Escape -- see
+     * back_blurs_focus. */
+    int focus_from_tap;
+    /* Set for the current event when the key belongs to a focused child, so
+     * the nav-top widget does not also get to consume it. */
+    int focus_suppress_nav_top;
+    int widget_index_built;
+    BerrryTerminal *terminals;
+    int key_trace_next_id;
+    int key_trace_active_id;
+    long long key_trace_active_start_ms;
+    char key_trace_active_hit[HIT_ID_LEN];
+    int key_trace_write_id;
+    long long key_trace_write_start_ms;
+    char key_trace_write_hit[HIT_ID_LEN];
+    int pending_render;
+    int pending_keyboard_input;
+    char pending_keyboard_hit[HIT_ID_LEN];
+    int pending_keyboard_touch_active;
+    int pending_keyboard_touch_x;
+    int pending_keyboard_touch_y;
+    char pending_keyboard_touch_type[16];
+} Runner;
+
+typedef struct {
+    const char *widget_path;
+    const char *stdlib_path;
+    const char *module_root_path;
+    const char *data_root_path;
+    const char *params_json;
+    const char *out_pgm_path;
+    const char *font_path;
+    const char *fonts_dir; // Optional explicit directory for bundled fallback/mono faces.
+    const char *state_path;
+    int no_restore;
+    const char *param_format;
+    const char *input_hit;
+    const char *input_hit_seq;
+    /* --batch-hit: deliver ids through the batch dispatch path (see main). */
+    const char *input_batch_hit;
+    const char *input_swipe;
+    const char *input_drag;
+    const char *input_press;
+    const char *input_path;
+    double scale_override;
+    int dpi_override;
+    int press_enabled;
+    int press_x;
+    int press_y;
+    int tap_enabled;
+    int tap_x;
+    int tap_y;
+    /* --tap-repaint: render an extra frame between resolving the zone under
+     * the finger (down) and committing the tap (up). Reproduces the case the
+     * device hits constantly and the host otherwise cannot -- a timer tick or
+     * arriving data repainting under a held finger -- so the cancel logic is
+     * testable off-device. See docs/input-event-system.md. */
+    int tap_repaint;
+    /* --trace-input: print one line per delivered input event naming the
+     * widget that received it and what it returned. Routing is otherwise
+     * invisible -- state diffs show side effects, not decisions -- which makes
+     * addressed delivery and bubbling impossible to assert off-device. */
+    int trace_input;
+    /* --broadcast-input: restore pre-step-3 delivery, where every embedded
+     * child with onInput sees every event and filters by id itself. Kept for
+     * bisecting a widget that stops responding under addressed delivery. */
+    int broadcast_input;
+    /* --dump-zones: print the resolved hit-zone list (id, rect, owner) after
+     * every render. Owner tagging is invisible otherwise, so a test cannot aim
+     * a tap at a specific widget's zone or prove which widget owns it. */
+    int dump_zones;
+    int hold_enabled;
+    int hold_x;
+    int hold_y;
+    int hold_ms;
+    int drag_enabled;
+    int drag_start_x;
+    int drag_start_y;
+    int drag_end_x;
+    int drag_end_y;
+    int interactive;
+    /* --settle-ms: render, wait, and let the widget's async sources land before
+     * the input path resolves anything. A PTY-backed widget publishes nothing
+     * useful on its first frame -- terminal@full only starts the shell during
+     * that render, so the screen is still empty and any inline widget the shell
+     * prints does not exist yet when hit_zone_at() runs. Without this, a tap
+     * aimed at an inline widget resolves against a screen that has not been
+     * written to. http already has its own settle loop after the fact; this is
+     * the equivalent before it, and it is the only way to drive terminal inline
+     * widgets in the host runner. */
+    int settle_ms;
+    /* --cache-shared '{"k":v}' or a path to a .json file: seed the shared
+     * cache before the first render. Some widgets are only reachable through
+     * it -- modal_host reads its child spec from cacheShared('_modalData')
+     * rather than from params, because a nav push carries only a key -- so
+     * without seeding, the entire modal path (modal_host, pick@full, any
+     * fullscreen inline widget) renders its "nothing to show" branch and
+     * cannot be tested off-device. It is also how a test puts a widget into a
+     * state the runtime would normally establish over several interactions,
+     * e.g. an inline widget already holding focus. */
+    const char *cache_shared_json;
+    /* --fakes fx.json: a fixture-backed fake of env.jni, so widgets that read
+     * Android content providers or ask for a permission (contacts, email, map,
+     * eventedit, calendar, the browser's chrome) can be driven off-device at
+     * all. Without it they throw on the first `env.jni.getActivity()` and every
+     * Back/claim gate that names them silently SKIPs -- the gate reads green
+     * while covering nothing. Same fixture format and the same prelude as the
+     * Android offscreen testbed (app/testbed/testbed_main.c), deliberately: one
+     * fixture file drives both runtimes. */
+    const char *fakes_path;
+    int duration_ms;
+    int report_each_frame;
+    int refresh_mode;
+    int full_refresh_every;
+    int full_refresh_first;
+    int hot_reload;
+    int hot_reload_interval_ms;
+    int hot_reload_force_poll;
+    int fallback_w;
+    int fallback_h;
+} Options;
+
+#define MAX_ROUTE_STACK 16
+
+typedef struct {
+    char *spec;
+    char *widget_path;
+    char *state_path;
+    char *params_json;
+} RouteFrame;
+
+typedef struct {
+    RouteFrame frames[MAX_ROUTE_STACK];
+    int count;
+} RouteStack;
+
+#include "berrry_host.h"
+
+extern int g_last_on_input_handled;
+extern int g_frame_claimed;
+
+/* util.c */
+void die(const char *fmt, ...);
+char *read_file(const char *path, size_t *len_out);
+void hex_preview(const char *data, size_t len, char *out, size_t out_len);
+int file_exists(const char *path);
+int path_exists(const char *path);
+int ends_with(const char *s, const char *suffix);
+long long stat_mtime_ns(const struct stat *st);
+char *xstrdup(const char *s);
+char *dirname_dup(const char *path);
+char *join_path(const char *a, const char *b);
+char *realpath_or_dup(const char *path);
+double clamp_double(double v, double lo, double hi);
+int clamp_int(int v, int lo, int hi);
+int round_double(double v);
+long long monotonic_ms(void);
+long long monotonic_us(void);
+long long render_profile_start(Runner *r);
+void render_profile_finish(Runner *r, enum RenderProfileOp op, long long started_us);
+int parse_positive_int(const char *s);
+int parse_refresh_mode(const char *s, int fallback);
+const char *refresh_mode_name(int mode);
+int parse_tap_arg(const char *s, int *x, int *y);
+
+/* modules.c */
+char *find_widget_file_for_spec(Runner *r, const char *spec, const char *filename);
+char *find_icon_path_for_spec(Runner *r, const char *spec);
+char *find_index_path_for_spec(Runner *r, const char *spec);
+char *spec_for_widget_path(Runner *r, const char *widget_path);
+char *infer_module_root(const Options *opts);
+void free_modules(JSContext *ctx, Runner *r);
+void free_path_cache(Runner *r);
+void dump_exception(JSContext *ctx);
+int apply_stdlib_scale(JSContext *ctx, Runner *r);
+int eval_file(JSContext *ctx, const char *path, int required);
+JSValue load_commonjs(JSContext *ctx, const char *path);
+int call_optional(JSContext *ctx, JSValueConst target, const char *name, JSValueConst arg);
+int module_has_on_input(JSContext *ctx, JSValueConst target);
+int call_on_input(JSContext *ctx, JSValueConst target, JSValueConst events,
+                         JSValueConst env_obj, int *render_neededp);
+int call_render(JSContext *ctx, JSValueConst target, JSValueConst ctx_obj, JSValueConst env_obj);
+
+/* raster.c */
+void init_ttf_fonts(Runner *r, const Options *opts);
+int write_pgm(Runner *r, const char *path);
+int open_framebuffer(Runner *r, int fallback_w, int fallback_h);
+void close_framebuffer(Runner *r);
+int color_to_gray(const char *s);
+long dirty_area(const DirtyRect *d);
+void dirty_init(Runner *r);
+void clear_dirty(Runner *r);
+void mark_dirty_all(Runner *r);
+void diff_shadow(Runner *r);
+void sync_shadow(Runner *r, const DirtyRect *regions, int count);
+int dirty_regions(Runner *r, DirtyRect *out, int max);
+void fill_rect(Runner *r, int x, int y, int w, int h, int gray);
+void fill_round_rect(Runner *r, int x, int y, int w, int h, int radius, int gray);
+void stroke_rect(Runner *r, int x, int y, int w, int h, int gray);
+void draw_line(Runner *r, int x0, int y0, int x1, int y1, int gray);
+void fill_circle(Runner *r, int cx, int cy, int radius, int gray);
+void draw_circle(Runner *r, int cx, int cy, int radius, int gray);
+void fill_polygon(Runner *r, int *pts, int n, int gray);
+int text_width(Runner *r, const char *s);
+int text_height(Runner *r);
+void draw_text(Runner *r, int x, int y, const char *s, int gray);
+JSValue js_ctx_blit_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_image_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_image_pixels(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_image_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_image(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+
+/* canvas.c */
+Runner *runner(JSContext *ctx);
+JSValue js_print(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+int js_int_arg(JSContext *ctx, JSValueConst *argv, int idx, int def);
+JSValue make_ctx(JSContext *ctx);
+
+/* terminal.c */
+void term_init(BerrryTerminal *t);
+void term_destroy(BerrryTerminal *t);
+int term_read_pending(BerrryTerminal *t);
+int drain_terminal_output(Runner *r);
+JSValue js_env_term_start(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_term_execute(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv);
+JSValue js_env_term_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_term_paste(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_term_key(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_term_ctrl(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_term_alive(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_term_kill(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_term_scroll(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_term_resize(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_term_get_lines(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_term_consume_open_url(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_term_consume_bell(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+
+/* input.c */
+void reset_hit_zones(Runner *r);
+int child_should_consume(Runner *r, const char *owner);
+void owner_token(char *dst, size_t n, const char *full);
+void gesture_target_at(Runner *r, int x, int y, GestureTarget *target);
+int touch_target_changed(const GestureTarget *pressed_at_down,
+                                const GestureTarget *now);
+JSValue js_env_has_focus(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+int back_blurs_focus(Runner *r);
+void runner_clear_pending_keyboard_input(Runner *r);
+void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char *hit,
+                               int touch_active, int touch_x, int touch_y,
+                               const char *touch_type);
+void set_env_input(JSContext *ctx, JSValueConst env_obj, const char *hit,
+                          int touch_active, int touch_x, int touch_y);
+void set_env_press_feedback_input(JSContext *ctx, JSValueConst env_obj,
+                                         int x, int y, const char *pressed);
+JSValue js_input_events_array_from_env(JSContext *ctx, JSValueConst env_obj,
+                                              const char *kind);
+void input_batch_reset(InputEventBatch *batch);
+void input_batch_push_hit(InputEventBatch *batch, const char *hit,
+                                 int touch_active, int x, int y, const char *touch_type,
+                                 int trace_id, long long trace_start_ms, const char *trace_hit,
+                                 const GestureTarget *target);
+void input_batch_push_cancel(InputEventBatch *batch, int x, int y,
+                                    const GestureTarget *target);
+void input_batch_push_swipe(InputEventBatch *batch, const char *dir,
+                                   int start_x, int start_y, int end_x, int end_y,
+                                   const GestureTarget *target);
+void input_batch_push_drag(InputEventBatch *batch, int start_x, int start_y,
+                                  int x, int y, int active, int ended,
+                                  const char *pressed, const GestureTarget *target);
+int render_feedback_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+                                 JSValueConst env_obj, int report_timing,
+                                 long long *render_ms_out, long long *refresh_ms_out);
+int dispatch_synthetic_press(JSContext *ctx, Runner *r, JSValueConst mod,
+                                    JSValueConst ctx_obj, JSValueConst env_obj,
+                                    int x, int y);
+void begin_input_dispatch(Runner *r, const char *hit,
+                                 const GestureTarget *target, const char *kind);
+int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                   JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                   char **active_specp, char **active_widget_pathp,
+                              RouteStack *route_stack, const char *hit, int touch_active,
+                              int touch_x, int touch_y, const GestureTarget *target,
+                              const char *touch_type,
+                              int render_cleanup);
+int dispatch_hit_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                              JSValueConst env_obj, const Options *opts, char **state_pathp,
+                              char **active_specp, char **active_widget_pathp,
+                              RouteStack *route_stack, const char *hit, int touch_active,
+                              int touch_x, int touch_y);
+int dispatch_hit_sequence(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                 JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                 char **active_specp, char **active_widget_pathp,
+                                 RouteStack *route_stack, const char *seq);
+int dispatch_input_batch(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                char **active_specp, char **active_widget_pathp,
+                                RouteStack *route_stack, InputEventBatch *batch,
+                                int render_cleanup);
+int dispatch_touch_drag(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                               JSValueConst env_obj, const Options *opts, char **state_pathp,
+                               char **active_specp, char **active_widget_pathp,
+                               RouteStack *route_stack, int start_x, int start_y,
+                               int x, int y, int ended, int *drag_count,
+                               const GestureTarget *target);
+int dispatch_synthetic_drag(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                   JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                   char **active_specp, char **active_widget_pathp,
+                                   RouteStack *route_stack, int start_x, int start_y,
+                                   int end_x, int end_y);
+int dispatch_touch_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                char **active_specp, char **active_widget_pathp,
+                                RouteStack *route_stack, const char *dir,
+                                int start_x, int start_y, int end_x, int end_y,
+                                int *swipe_count, const GestureTarget *target);
+int dispatch_synthetic_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                    JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                    char **active_specp, char **active_widget_pathp,
+                                    RouteStack *route_stack, const char *dir);
+
+/* env.c */
+void set_system_keyboard_inset(JSContext *ctx, JSValueConst env_obj, int inset);
+void update_env_geometry(JSContext *ctx, Runner *r, JSValue env);
+JSValue make_env(JSContext *ctx, Runner *r, const Options *opts);
+
+/* fs.c */
+int str_starts_with(const char *s, const char *prefix);
+char *resolve_env_fs_path(Runner *r, const char *arg, int prefer_existing);
+int write_file_atomic(const char *path, const char *data, size_t len, int trailing_newline);
+char *state_sidecar_path(const char *state_path, const char *suffix);
+char *child_state_path_for_state(const char *state_path);
+char *route_session_path_for_state(const char *state_path);
+JSValue js_env_fs_read(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_fs_read_head(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_fs_read_tail(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_fs_stat(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_fs_read_dir(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_fs_read_dir_stat(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_fs_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_fs_write_bytes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_fs_unlink(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_file_exists(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_store(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic);
+
+/* widgets.c */
+JSValue js_env_render_icon(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_navigate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_back(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+int is_back_event(JSContext *ctx, JSValueConst env_obj);
+JSValue js_env_close(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+void route_stack_free(RouteStack *stack);
+char *js_object_string_prop(JSContext *ctx, JSValueConst obj, const char *name);
+int save_route_session(JSContext *ctx, JSValueConst env_obj, const Options *opts,
+                              const char *active_spec, const RouteStack *route_stack);
+int restore_route_session(JSContext *ctx, Runner *r, const Options *opts, JSValue *modp,
+                                 JSValueConst env_obj, char **active_specp,
+                                 char **active_widget_pathp, char **state_pathp,
+                                 RouteStack *route_stack);
+int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                                     JSValueConst env_obj, const Options *opts, char **state_pathp,
+                                     char **active_specp, char **active_widget_pathp,
+                                     RouteStack *route_stack);
+int apply_default_back(JSContext *ctx, Runner *r, JSValue *modp,
+                              JSValueConst ctx_obj, JSValueConst env_obj,
+                              const Options *opts, char **state_pathp,
+                              char **active_specp, char **active_widget_pathp,
+                              RouteStack *route_stack, int saw_back);
+
+/* state.c */
+JSValue load_state(JSContext *ctx, const char *path);
+JSValue load_seed_object(JSContext *ctx, const char *arg, const char *label);
+JSValue load_child_state(JSContext *ctx, const char *state_path);
+int save_json_value(JSContext *ctx, JSValueConst value, const char *path, const char *label);
+int save_state(JSContext *ctx, JSValueConst env_obj, const char *path);
+char *state_path_for_spec(const char *base_state_path, const char *spec);
+char *json_stringify_or_empty(JSContext *ctx, JSValueConst value);
+JSValue parse_json_object_or_empty(JSContext *ctx, const char *json);
+char *env_params_json(JSContext *ctx, JSValueConst env_obj);
+char *fallback_params_json(JSContext *ctx, const char *spec, const char *reason);
+
+/* runtime.c */
+void init_screen_metrics(Runner *r, const Options *opts);
+void drain_jobs(JSContext *ctx);
+int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+                        JSValueConst env_obj);
+int persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst env_obj,
+                                         const Options *opts, const char *state_path,
+                                         int write_report, const char *active_spec,
+                                         const RouteStack *route_stack, long long t0,
+                                         long long t_render);
+int render_persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+                                                JSValueConst env_obj, const Options *opts, const char *state_path,
+                                                int write_report, const char *active_spec,
+                                                const RouteStack *route_stack);
+int render_persist_frame_to_state(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_obj,
+                                         JSValueConst env_obj, const Options *opts, const char *state_path,
+                                         const char *active_spec, const RouteStack *route_stack);
+int create_js_context(Runner *r, JSRuntime **rtp, JSContext **ctxp);
+void free_js_context(Runner *r, JSRuntime **rtp, JSContext **ctxp,
+                            JSValue *modp, JSValue *ctx_objp, JSValue *env_objp);
+int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
+                       JSValue *modp, JSValue *ctx_objp, JSValue *env_objp,
+                       char **active_state_pathp, char **active_specp,
+                       char **active_widget_pathp, RouteStack *route_stack);
+int reload_js_app(JSRuntime **rtp, JSContext **ctxp, Runner *r,
+                         JSValue *modp, JSValue *ctx_objp, JSValue *env_objp,
+                         const Options *opts, char **active_state_pathp,
+                         char **active_specp, char **active_widget_pathp,
+                         RouteStack *route_stack);
+int initialize_runner(Runner *r, const Options *opts);
+
+/* host seam helpers (runtime.c, env.c) */
+void berrry_present(Runner *r);
+/* Also used by the iOS host tests (tools/ios/http-smoke.m). */
+int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj);
+TtfFont *ttf_face_for(TtfFont *font, int cp);
+TtfFont *ttf_resolve(TtfFont *font, int cp, int *out_cp);
+void term_init_grid(BerrryTerminal *t, int cols, int rows);
+void term_feed_byte(BerrryTerminal *t, unsigned char ch);
+void term_resize(BerrryTerminal *t, int cols, int rows);
+int host_keyboard_inset(void);
+
+#endif /* BERRRY_ENGINE_H */

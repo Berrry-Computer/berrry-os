@@ -849,7 +849,7 @@ function _touchRect(env, x, y, w, h, opts) {
 
 // Coordinates are widget-local, exactly like every drawing call. env.hitZone
 // applies the widget's draw offset itself, on both platforms
-// (jsc_bridge.c js_env_hitZone, berrry-js-runner.c js_env_hit_zone), so there
+// (jsc_bridge.c js_env_hitZone, engine/input.c js_env_hit_zone), so there
 // is nothing to add here.
 //
 // This used to add an env.params._hitOffsetX/Y that embedders (modal_host,

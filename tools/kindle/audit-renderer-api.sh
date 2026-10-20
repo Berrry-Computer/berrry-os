@@ -3,7 +3,7 @@ set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 JS_ROOT="$ROOT/vibe/android/eink/minimal_phone"
-RUNNER="$ROOT/tools/kindle/berrry-js-runner.c"
+RUNNER="$ROOT/engine/canvas.c"
 
 if ! command -v rg >/dev/null 2>&1; then
   echo "rg is required" >&2
@@ -19,7 +19,7 @@ used="$(
 )"
 
 implemented="$(
-  sed -n '/static JSValue make_ctx/,/^}/p' "$RUNNER" |
+  sed -n '/^JSValue make_ctx/,/^}/p' "$RUNNER" |
   sed -n 's/.*JS_SetPropertyStr(ctx, obj, "\([^"]*\)".*/\1/p' |
   sort -u
 )"

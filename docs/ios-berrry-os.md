@@ -621,9 +621,12 @@ license texts in both built apps match staged resources byte-for-byte.
 
 ## Architecture
 
-`app/ios/Runtime.m` embeds `tools/kindle/berrry-js-runner.c` with
-`BERRRY_EMBEDDED` (no command-line main) and `BERRRY_IOS` (no PTY or subprocess
-HTTP). Initialization is shared with the CLI host. The renderer, module loader,
+`app/ios/Runtime.m` is a host of the shared engine (`engine/*.c`, see
+[architecture.md](architecture.md)): it fills the `BerrryHost` table
+(`ios_host()`: frame hooks, capabilities, `env.native` services, soft keyboard,
+NSURLSession http, ios_system terminals) and calls the same
+`initialize_runner()` as the Kindle CLI host. Xcode compiles `engine/` (minus
+`engine/hosts/`) at -O2. The renderer, module loader,
 widget contract, input dispatch, route stack, persistence, fonts, and Berrry
 keyboard are compiled from the existing engine, not duplicated in a third host.
 `Main.m` owns UIKit presentation, safe-area layout, physical keyboard events,

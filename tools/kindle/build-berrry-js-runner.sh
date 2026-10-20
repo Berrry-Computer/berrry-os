@@ -7,7 +7,22 @@ QJS_VERSION="2026-06-04"
 QJS_TARBALL="$ARTIFACT_DIR/quickjs-$QJS_VERSION.tar.xz"
 QJS_DIR="$ARTIFACT_DIR/quickjs-$QJS_VERSION"
 QJS_URL="https://bellard.org/quickjs/quickjs-$QJS_VERSION.tar.xz"
-SRC="$ROOT/tools/kindle/berrry-js-runner.c"
+# The widget engine (engine/*.c) plus the Kindle host; see docs/architecture.md.
+ENGINE_DIR="$ROOT/engine"
+SRC="
+$ENGINE_DIR/hosts/kindle.c
+$ENGINE_DIR/util.c
+$ENGINE_DIR/modules.c
+$ENGINE_DIR/raster.c
+$ENGINE_DIR/canvas.c
+$ENGINE_DIR/terminal.c
+$ENGINE_DIR/input.c
+$ENGINE_DIR/env.c
+$ENGINE_DIR/fs.c
+$ENGINE_DIR/widgets.c
+$ENGINE_DIR/state.c
+$ENGINE_DIR/runtime.c
+"
 RUNNER_SRC="$ROOT/tools/kindle/berrry-js-run.sh"
 USB_RUNNER_OUT="$ARTIFACT_DIR/berrry-js-run.sh"
 OUT="$ARTIFACT_DIR/berrry-js-runner"
@@ -40,6 +55,7 @@ $QJS_DIR/dtoa.c
 COMMON_CFLAGS="
 -D_GNU_SOURCE
 -I$QJS_DIR
+-I$ENGINE_DIR
 -I$ROOT/app/jni
 -Os
 -fwrapv
@@ -55,7 +71,7 @@ case "$(uname -s 2>/dev/null || echo unknown)" in
 esac
 
 if [ "$build_kind" = "host" ] || [ "$build_kind" = "all" ]; then
-  cc $COMMON_CFLAGS "$CONFIG_VERSION_FLAG" "$SRC" $QJS_SRCS $HOST_LIBS -o "$HOST_OUT"
+  cc $COMMON_CFLAGS "$CONFIG_VERSION_FLAG" $SRC $QJS_SRCS $HOST_LIBS -o "$HOST_OUT"
   chmod +x "$HOST_OUT"
 fi
 
@@ -68,7 +84,7 @@ if [ "$build_kind" = "kindle" ] || [ "$build_kind" = "all" ]; then
     -s \
     $COMMON_CFLAGS \
     "$CONFIG_VERSION_FLAG" \
-    "$SRC" \
+    $SRC \
     $QJS_SRCS \
     -lm \
     -o "$OUT"

@@ -310,7 +310,7 @@ static JSValue qjs_hitZone(JSContext *ctx, JSValueConst self, int argc, JSValueC
 static int qjs_create(Eng *e) {
     JSRuntime *rt = JS_NewRuntime();
     if (!rt) return -1;
-    /* Same limits as the widget runner (tools/kindle/berrry-js-runner.c create_js_context). */
+    /* Same limits as the widget runner (engine/runtime.c create_js_context). */
     JS_SetMemoryLimit(rt, 16 * 1024 * 1024);
     JS_SetMaxStackSize(rt, 1024 * 1024);
     JSContext *ctx = JS_NewContext(rt);

@@ -4,9 +4,10 @@ How a second device came to run the same ~150 apps, and what it would take for
 a third. Written from the Kindle port, which is finished enough to generalize
 from — see `kindle-berrry-os.md` for that port's blow-by-blow log.
 
-The iOS port now embeds the Kindle engine through a thin UIKit adapter; see
-[iOS port](ios-berrry-os.md). The two-engine discussion below describes Android
-versus Kindle; iOS shares the latter rather than adding a third implementation.
+Kindle and iOS are two hosts of one shared QuickJS engine (`engine/`); Android
+is still its own JavaScriptCore stack. The layer picture, the native-vs-JS rule
+and the engine/host contract: [architecture.md](architecture.md). iOS details:
+[iOS port](ios-berrry-os.md).
 
 ## The one fact that determines everything
 
@@ -14,9 +15,11 @@ versus Kindle; iOS shares the latter rather than adding a third implementation.
 
 ```
   app/jni/*.c                    ~13,000 lines   Android, JavaScriptCore
-  tools/kindle/berrry-js-runner.c  11,247 lines   Kindle,  QuickJS
+  engine/*.c                      ~9,000 lines   QuickJS engine core
+    engine/hosts/kindle.c          ~2,650 lines    Kindle host (+ macOS smoke)
+    app/ios/Runtime.m                ~700 lines    iOS host (UIKit, ObjC)
 
-  shared C between them: ZERO
+  shared C between Android and engine/: ZERO
     (both #include stb_truetype.h and stb_image.h; nothing else)
 
   shared JS: vibe/android/eink/minimal_phone/**   ~150 apps, verbatim
@@ -24,25 +27,34 @@ versus Kindle; iOS shares the latter rather than adding a third implementation.
 
 The original plan (`kindle-berrry-os.md`, "Port Design") was to split
 `renderer.c` into `renderer_core` + `platform_android` + `platform_kindle` and
-share the C. That is not what happened. The Kindle runner was written from
-scratch as a single standalone file, and the C was never factored.
+share the C. That is not what happened on Android. The Kindle runner was written
+from scratch as a single standalone file (`tools/kindle/berrry-js-runner.c`);
+when iOS arrived it first `#include`d that file, and then the file was split into
+`engine/` plus per-device hosts behind `engine/berrry_host.h` (architecture.md,
+step 1). Kindle and iOS now share the engine C; Android does not.
 
 This is worth stating plainly because it is both the good news and the debt:
 
 - **Good news:** a port does not need to understand, build, or refactor the
-  Android host. It reimplements a documented contract and inherits every app.
-  The Kindle host is one file with no dependency on this repo's C at all.
-- **Debt:** two hosts now drift independently. A `ctx` or `env` method added to
-  one is silently missing from the other, and nothing catches it. If a third
-  host appears, factor the contract into a shared core first — three divergent
-  implementations is where this stops being viable.
+  Android host. It fills the `BerrryHost` table (display, input, terminals,
+  http, capabilities) and inherits the whole engine and every app.
+- **Debt:** Android and the QuickJS engine still drift independently. A `ctx`
+  or `env` method added to `jsc_bridge.c` is silently missing from `engine/`
+  (and vice versa), and nothing catches it.
 
 So: porting is not "make the C compile elsewhere". It is "write a host that
 satisfies the contract below, then run the existing apps against it."
 
 ## What a host has to do
 
-A host owns five things. Everything else is JS.
+On the QuickJS engine, a host fills the `BerrryHost` table in
+`engine/berrry_host.h`; [architecture.md](architecture.md#the-host-contract)
+lists every hook and what Kindle and iOS do with it. The engine already
+provides the framebuffer, the JS engine and the dispatch; a host supplies
+presentation, raw input, the loop, terminals, http and capabilities.
+
+Viewed independently of any shared C, a host owns five things. Everything else
+is JS.
 
 ```
    +---------------------------------------------------+
@@ -65,10 +77,10 @@ A host owns five things. Everything else is JS.
 
 | # | Android host | Kindle host |
 | --- | --- | --- |
-| framebuffer | `renderer.c`, RGBA 8888 | in-file, 8-bit grayscale |
+| framebuffer | `renderer.c`, RGBA 8888 | `engine/raster.c`, 8-bit grayscale |
 | presentation | `ANativeWindow` | `/dev/fb0` + `eips` refresh |
 | input | `input.c`, Android keycodes | evdev `/dev/input/event*` |
-| JS engine | JavaScriptCore (`jsc_bridge.c`) | QuickJS |
+| JS engine | JavaScriptCore (`jsc_bridge.c`) | QuickJS (`engine/`) |
 | main loop | `ALooper` (`main.c`) | POSIX `poll()` |
 | hot reload | inotify (`hotreload.c`) | inotify, same model |
 
@@ -112,8 +124,9 @@ against it instead of sniffing the platform.
 **The rule: `env.capabilities` absent means "assume the Android reference
 runtime".** Android deliberately does not set it. Any new host must set it.
 
-Canonical keys, as set by the Kindle host
-(`tools/kindle/berrry-js-runner.c`, near the `env` construction):
+Canonical keys, as defaulted by the engine (`engine/env.c`, `make_env`) and
+flipped by each host's `describe` hook (`engine/hosts/kindle.c`,
+`app/ios/Runtime.m`):
 
 ```
   identity      android  kindle

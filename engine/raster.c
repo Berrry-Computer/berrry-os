@@ -1,0 +1,1399 @@
+/* engine/raster.c -- The 8-bit gray raster: pixel buffer, dirty tiles + shadow diff, shapes, TTF fonts and text, images and blits.
+ * Part of the Berrry widget engine; see docs/architecture.md. */
+#include "engine.h"
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "stb_truetype.h"
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_NO_SIMD
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_BMP
+#define STBI_ONLY_GIF
+#include "stb_image.h"
+
+static void close_ttf_face(TtfFont *font);
+static void close_ttf_fonts(Runner *r);
+static int load_ttf_face(TtfFont *font, const char *path);
+static TtfFont *append_fallback_face(TtfFont ***tailp, const char *path);
+static TtfFont *build_fallback_chain(const char *fonts_dir);
+static int load_joined_ttf_face(TtfFont *font, const char *dir, const char *name);
+static int in_clip(Runner *r, int x, int y);
+static int current_alpha_byte(Runner *r, int alpha);
+static unsigned char alpha_blend_gray(int dst, int gray, int alpha);
+static void put_pixel(Runner *r, int x, int y, int gray);
+static int utf8_decode(const char **pp);
+static void blend_pixel(Runner *r, int x, int y, int gray, int alpha);
+static TtfFont *current_ttf_font(Runner *r);
+static float ttf_scale(Runner *r, TtfFont *font);
+static int ttf_text_width(Runner *r, const char *s);
+static int ttf_text_height(Runner *r);
+static void ttf_draw_text(Runner *r, int x, int y, const char *s, int gray);
+static const char *glyph_for(char ch);
+static int glyph_scale(Runner *r);
+static int normalize_bayer_levels(int levels);
+static void blit_luma_scaled(Runner *r, const uint8_t *src, int sw, int sh,
+                             int dx, int dy, int dw, int dh,
+                             int dither, int dither_levels);
+static void parse_dither_options(JSContext *ctx, JSValueConst opts, int *dither, int *levels);
+static uint8_t *image_load_rgba(const char *path, int *out_w, int *out_h);
+static uint8_t *image_load_luma(const char *path, int *out_w, int *out_h);
+static char *js_image_path(JSContext *ctx, JSValueConst v);
+static JSValue make_image_pixels(JSContext *ctx, const char *path, const char *format);
+
+static void close_ttf_face(TtfFont *font) {
+    if (!font) {
+        return;
+    }
+    free(font->data);
+    memset(font, 0, sizeof(*font));
+}
+
+static void close_ttf_fonts(Runner *r) {
+    close_ttf_face(&r->font);
+    close_ttf_face(&r->mono_font);
+    r->active_font = NULL;
+}
+
+static int load_ttf_face(TtfFont *font, const char *path) {
+    if (!path || !*path || !file_exists(path)) {
+        return 0;
+    }
+    size_t len = 0;
+    unsigned char *data = (unsigned char *)read_file(path, &len);
+    if (!data) {
+        return 0;
+    }
+    TtfFont next;
+    memset(&next, 0, sizeof(next));
+    int offset = stbtt_GetFontOffsetForIndex(data, 0);
+    if (offset < 0 || !stbtt_InitFont(&next.info, data, offset)) {
+        fprintf(stderr, "font init failed: %s\n", path);
+        free(data);
+        return 0;
+    }
+    close_ttf_face(font);
+    next.data = data;
+    next.len = len;
+    next.loaded = 1;
+    snprintf(next.path, sizeof(next.path), "%s", path);
+    *font = next;
+    return 1;
+}
+
+/* Symbol-fallback chain, mirroring build_fallback_chain() in app/jni/font.c.
+ * Reads one font path per line from <fonts>/fallback.conf ('#' comments, blank
+ * lines ignored; relative names resolve against the fonts dir), else uses the
+ * bundled defaults. Built once and shared by every loaded face. */
+static TtfFont *g_fallback_chain = NULL;
+static int g_fallback_built = 0;
+
+static TtfFont *append_fallback_face(TtfFont ***tailp, const char *path) {
+    TtfFont *fb = (TtfFont *)calloc(1, sizeof(TtfFont));
+    if (!fb) return NULL;
+    if (!load_ttf_face(fb, path)) {
+        free(fb);
+        return NULL;
+    }
+    **tailp = fb;
+    *tailp = &fb->fallback;
+    return fb;
+}
+
+static TtfFont *build_fallback_chain(const char *fonts_dir) {
+    if (g_fallback_built) return g_fallback_chain;
+    g_fallback_built = 1;
+    TtfFont *head = NULL;
+    TtfFont **tail = &head;
+    int n = 0;
+    char conf_path[600];
+    snprintf(conf_path, sizeof(conf_path), "%s/fallback.conf", fonts_dir);
+
+    /* The config is optional; check first so read_file does not log a failure
+     * for the ordinary case of "no fallback.conf, use the defaults". */
+    size_t sz = 0;
+    char *conf = file_exists(conf_path) ? read_file(conf_path, &sz) : NULL;
+    if (conf && sz > 0) {
+        char *p = conf, *end = conf + sz;
+        while (p < end) {
+            char *nl = (char *)memchr(p, '\n', (size_t)(end - p));
+            char *line_end = nl ? nl : end;
+            while (p < line_end && (*p == ' ' || *p == '\t' || *p == '\r')) p++;
+            char *e = line_end;
+            while (e > p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) e--;
+            if (e > p && *p != '#') {
+                char path[512];
+                int len = (int)(e - p);
+                if (*p == '/') {
+                    if (len < (int)sizeof(path)) { memcpy(path, p, (size_t)len); path[len] = 0; }
+                    else path[0] = 0;
+                } else {
+                    snprintf(path, sizeof(path), "%s/%.*s", fonts_dir, len, p);
+                }
+                if (path[0] && append_fallback_face(&tail, path)) n++;
+            }
+            p = nl ? nl + 1 : end;
+        }
+        free(conf);
+        if (n > 0) {
+            g_fallback_chain = head;
+            return head;
+        }
+    }
+
+    const char *defaults[] = {
+        /* Plain NotoSansSymbols.ttf first: it is the name used in vibe/fonts
+         * and testbed/fonts, and it is the only face here that covers U+2691
+         * (the flag minesweeper draws). Leaving it out meant a fonts dir with
+         * no fallback.conf silently lost glyphs the device renders fine. The
+         * -Subsetted names are Android's. */
+        "NotoSansSymbols.ttf",
+        "NotoSansSymbols2-Regular.ttf",
+        "NotoEmoji.ttf",
+        "NotoSansSymbols-Regular-Subsetted.ttf",
+        "NotoSansSymbols-Regular-Subsetted2.ttf",
+        NULL,
+    };
+    for (int i = 0; defaults[i]; i++) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/%s", fonts_dir, defaults[i]);
+        append_fallback_face(&tail, path);
+    }
+    g_fallback_chain = head;
+    return head;
+}
+
+static int load_joined_ttf_face(TtfFont *font, const char *dir, const char *name) {
+    if (!dir || !name) {
+        return 0;
+    }
+    char *path = join_path(dir, name);
+    int ok = load_ttf_face(font, path);
+    free(path);
+    return ok;
+}
+
+void init_ttf_fonts(Runner *r, const Options *opts) {
+    const char *env_font = getenv("BERRRY_KINDLE_FONT");
+    if (!(load_ttf_face(&r->font, opts->font_path) || load_ttf_face(&r->font, env_font))) {
+        if (r->module_root) {
+            if (!(load_joined_ttf_face(&r->font, r->module_root, "fonts/default.ttf") ||
+                  load_joined_ttf_face(&r->font, r->module_root, "fonts/Amazon-Ember-Regular.ttf") ||
+                  load_joined_ttf_face(&r->font, r->module_root, "default.ttf"))) {
+                /* Keep searching the built-in defaults below. */
+            }
+        }
+    }
+
+    if (!r->font.loaded) {
+        const char *defaults[] = {
+            "/mnt/us/extensions/berrry-os/fonts/default.ttf",
+            "/mnt/us/extensions/berrry-os/fonts/Amazon-Ember-Regular.ttf",
+            "/usr/java/lib/fonts/Amazon-Ember-Regular.ttf",
+            "/usr/java/lib/fonts/Bookerly-Regular.ttf",
+            "/usr/java/lib/fonts/KindleBlackboxRegular.ttf",
+            "testbed/fonts/default.ttf",
+            NULL,
+        };
+        for (int i = 0; defaults[i]; i++) {
+            if (load_ttf_face(&r->font, defaults[i])) {
+                break;
+            }
+        }
+    }
+    r->active_font = r->font.loaded ? &r->font : NULL;
+
+    /* Attach the shared symbol chain to the primary face so arrows, checks,
+     * stars and suits render instead of falling back to '?'. */
+    {
+        char fonts_dir[600];
+        const char *env_dir = getenv("BERRRY_KINDLE_FONTS_DIR");
+        if (opts->fonts_dir && *opts->fonts_dir) {
+            snprintf(fonts_dir, sizeof(fonts_dir), "%s", opts->fonts_dir);
+        } else if (env_dir && *env_dir) {
+            snprintf(fonts_dir, sizeof(fonts_dir), "%s", env_dir);
+        } else if (r->module_root) {
+            snprintf(fonts_dir, sizeof(fonts_dir), "%s/fonts", r->module_root);
+        } else {
+            snprintf(fonts_dir, sizeof(fonts_dir), "fonts");
+        }
+        TtfFont *chain = build_fallback_chain(fonts_dir);
+        if (r->font.loaded) r->font.fallback = chain;
+    }
+
+    const char *env_mono_font = getenv("BERRRY_KINDLE_MONO_FONT");
+    if (load_ttf_face(&r->mono_font, env_mono_font)) {
+        r->mono_font.fallback = g_fallback_chain;
+        return;
+    }
+
+    if (opts->fonts_dir &&
+        (load_joined_ttf_face(&r->mono_font, opts->fonts_dir, "mono.ttf") ||
+         load_joined_ttf_face(&r->mono_font, opts->fonts_dir, "DroidSansMono.ttf"))) {
+        r->mono_font.fallback = g_fallback_chain;
+        return;
+    }
+
+    if (r->module_root) {
+        if (load_joined_ttf_face(&r->mono_font, r->module_root, "fonts/mono.ttf") ||
+            load_joined_ttf_face(&r->mono_font, r->module_root, "fonts/DroidSansMono.ttf") ||
+            load_joined_ttf_face(&r->mono_font, r->module_root, "fonts/Cadia-Mono.ttf")) {
+            r->mono_font.fallback = g_fallback_chain;
+            return;
+        }
+    }
+
+    const char *mono_defaults[] = {
+        "/mnt/us/extensions/berrry-os/fonts/mono.ttf",
+        "/mnt/us/extensions/berrry-os/fonts/DroidSansMono.ttf",
+        "/mnt/us/extensions/berrry-os/fonts/Cadia-Mono.ttf",
+        "/usr/java/lib/fonts/Cadia-Mono.ttf",
+        "/usr/java/lib/fonts/Florio-Mono.ttf",
+        "/usr/java/lib/fonts/Sunroom-Mono.ttf",
+        "/usr/java/lib/fonts/Notewright-Mono.ttf",
+        "/usr/java/lib/fonts/Kindle_MonospacedSymbol.ttf",
+        "testbed/fonts/DroidSansMono.ttf",
+        "testbed/fonts/CutiveMono.ttf",
+        NULL,
+    };
+    for (int i = 0; mono_defaults[i]; i++) {
+        if (load_ttf_face(&r->mono_font, mono_defaults[i])) {
+            r->mono_font.fallback = g_fallback_chain;
+            return;
+        }
+    }
+}
+
+int write_pgm(Runner *r, const char *path) {
+    if (!path || !*path) {
+        return 0;
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        fprintf(stderr, "write %s failed: %s\n", path, strerror(errno));
+        return -1;
+    }
+    fprintf(f, "P5\n%d %d\n255\n", r->width, r->height);
+    for (int y = 0; y < r->height; y++) {
+        const unsigned char *row = r->base + (size_t)(y + r->yoffset) * (size_t)r->stride + r->xoffset;
+        fwrite(row, 1, (size_t)r->width, f);
+    }
+    fclose(f);
+    return 0;
+}
+
+/* Reset the Runner and get a pixel buffer. A host with a real display attaches
+ * it in display_open (Kindle: the fb0 mapping plus a RAM backbuffer); anything
+ * else gets a white 8-bit fallback_w x fallback_h buffer owned by the engine. */
+int open_framebuffer(Runner *r, int fallback_w, int fallback_h) {
+    memset(r, 0, sizeof(*r));
+    r->fd = -1;
+    r->gray = 0x00;
+    r->line_width = 1;
+    r->font_size = 18;
+    r->alpha = 1.0;
+    r->timer_ms = 0;
+    r->terminals = (BerrryTerminal *)calloc(MAX_TERMINALS, sizeof(*r->terminals));
+    if (!r->terminals) {
+        return -1;
+    }
+    for (int i = 0; i < MAX_TERMINALS; i++) {
+        term_init(&r->terminals[i]);
+    }
+
+    const BerrryHost *host = berrry_engine_host();
+    if (host->display_open) {
+        int attached = host->display_open(r, fallback_w, fallback_h);
+        if (attached > 0) {
+            return 0;
+        }
+        if (attached < 0) {
+            free(r->terminals);
+            r->terminals = NULL;
+            return -1;
+        }
+    }
+
+    r->width = fallback_w;
+    r->height = fallback_h;
+    r->stride = fallback_w;
+    r->bpp = 8;
+    r->map_len = (size_t)fallback_w * (size_t)fallback_h;
+    r->owned = (unsigned char *)malloc(r->map_len);
+    if (!r->owned) {
+        free(r->terminals);
+        r->terminals = NULL;
+        return -1;
+    }
+    r->base = r->owned;
+    memset(r->base, 0xff, r->map_len);
+    return 0;
+}
+
+void close_framebuffer(Runner *r) {
+    const BerrryHost *host = berrry_engine_host();
+    if (host->display_close) {
+        host->display_close(r);
+    }
+    free(r->owned);
+    free(r->shadow);
+    r->shadow = NULL;
+    close_ttf_fonts(r);
+}
+
+int color_to_gray(const char *s) {
+    if (!s) {
+        return 0x00;
+    }
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    if (s[0] == '#') {
+        unsigned int r = 0, g = 0, b = 0;
+        if (strlen(s) >= 7 && sscanf(s + 1, "%02x%02x%02x", &r, &g, &b) == 3) {
+            return (int)((r * 299 + g * 587 + b * 114) / 1000);
+        }
+        if (strlen(s) >= 4) {
+            int rr = s[1], gg = s[2], bb = s[3];
+            r = (unsigned int)((rr >= '0' && rr <= '9') ? rr - '0' : 10 + (rr | 32) - 'a');
+            g = (unsigned int)((gg >= '0' && gg <= '9') ? gg - '0' : 10 + (gg | 32) - 'a');
+            b = (unsigned int)((bb >= '0' && bb <= '9') ? bb - '0' : 10 + (bb | 32) - 'a');
+            r = r * 17;
+            g = g * 17;
+            b = b * 17;
+            return (int)((r * 299 + g * 587 + b * 114) / 1000);
+        }
+    }
+    if (strcasecmp(s, "white") == 0) {
+        return 0xff;
+    }
+    if (strcasecmp(s, "black") == 0) {
+        return 0x00;
+    }
+    return 0x00;
+}
+
+static int in_clip(Runner *r, int x, int y) {
+    if (!r->clip_enabled) {
+        return 1;
+    }
+    return x >= r->clip_x && y >= r->clip_y &&
+           x < r->clip_x + r->clip_w && y < r->clip_y + r->clip_h;
+}
+
+static int current_alpha_byte(Runner *r, int alpha) {
+    if (alpha <= 0 || r->alpha <= 0.0) {
+        return 0;
+    }
+    if (alpha > 255) {
+        alpha = 255;
+    }
+    if (r->alpha >= 1.0) {
+        return alpha;
+    }
+    int out = (int)((double)alpha * r->alpha + 0.5);
+    if (out < 0) {
+        return 0;
+    }
+    return out > 255 ? 255 : out;
+}
+
+static unsigned char alpha_blend_gray(int dst, int gray, int alpha) {
+    return (unsigned char)((gray * alpha + dst * (255 - alpha) + 127) / 255);
+}
+
+long dirty_area(const DirtyRect *d) {
+    return (long)(d->x1 - d->x0) * (long)(d->y1 - d->y0);
+}
+
+void dirty_init(Runner *r) {
+    r->dirty_tiles_x = (r->width + DIRTY_TILE - 1) / DIRTY_TILE;
+    r->dirty_tiles_y = (r->height + DIRTY_TILE - 1) / DIRTY_TILE;
+    if (r->dirty_tiles_x > MAX_DIRTY_TILES_X) r->dirty_tiles_x = MAX_DIRTY_TILES_X;
+    if (r->dirty_tiles_y > MAX_DIRTY_TILES_Y) r->dirty_tiles_y = MAX_DIRTY_TILES_Y;
+}
+
+void clear_dirty(Runner *r) {
+    if (r->dirty_any) {
+        memset(r->dirty_tiles, 0, sizeof(r->dirty_tiles));
+        r->dirty_any = 0;
+    }
+}
+
+void mark_dirty_all(Runner *r) {
+    memset(r->dirty_tiles, 1, sizeof(r->dirty_tiles));
+    r->dirty_any = 1;
+}
+
+/* Compare the framebuffer against the last-pushed copy, one tile at a time,
+ * and record which tiles differ. memcmp per tile row bails on the first
+ * mismatch, so a clean tile costs a scan and a dirty one stops early. */
+void diff_shadow(Runner *r) {
+    if (!r->shadow) {
+        mark_dirty_all(r);
+        return;
+    }
+    /* One memcmp per row over the full width first. Comparing 32-byte tile
+     * spans instead meant ~64k tiny memcmp calls per frame, which measured at
+     * 675ms on the device -- an order of magnitude worse than the whole-panel
+     * refresh it was supposed to avoid. Unchanged rows are the common case and
+     * now cost a single wide compare that the libc routine vectorises. */
+    size_t width = (size_t)r->width;
+    for (int yy = 0; yy < r->height; yy++) {
+        size_t off = (size_t)(yy + r->yoffset) * (size_t)r->stride + (size_t)r->xoffset;
+        if (off + width > r->map_len) break;
+        const unsigned char *b = r->base + off;
+        const unsigned char *s = r->shadow + off;
+        if (memcmp(b, s, width) == 0) {
+            continue;
+        }
+        /* Only rows that actually differ pay for column granularity. */
+        int ty = yy / DIRTY_TILE;
+        if (ty >= r->dirty_tiles_y) break;
+        for (int tx = 0; tx < r->dirty_tiles_x; tx++) {
+            if (r->dirty_tiles[ty][tx]) {
+                continue;
+            }
+            size_t x0 = (size_t)tx * DIRTY_TILE;
+            size_t span = width - x0 < DIRTY_TILE ? width - x0 : DIRTY_TILE;
+            if (memcmp(b + x0, s + x0, span) != 0) {
+                r->dirty_tiles[ty][tx] = 1;
+                r->dirty_any = 1;
+            }
+        }
+    }
+}
+
+/* Copy the changed regions from the backbuffer into the mapped framebuffer and
+ * into the shadow, so the next diff compares against what the panel shows. */
+void sync_shadow(Runner *r, const DirtyRect *regions, int count) {
+    for (int i = 0; i < count; i++) {
+        size_t span = (size_t)(regions[i].x1 - regions[i].x0);
+        for (int yy = regions[i].y0; yy < regions[i].y1; yy++) {
+            size_t off = (size_t)(yy + r->yoffset) * (size_t)r->stride + (size_t)(regions[i].x0 + r->xoffset);
+            if (off + span > r->map_len) break;
+            if (r->fb_map) {
+                memcpy(r->fb_map + off, r->base + off, span);
+            }
+            if (r->shadow) {
+                memcpy(r->shadow + off, r->base + off, span);
+            }
+        }
+    }
+}
+
+/* Coalesce dirty tiles into at most MAX_DIRTY_RECTS rects: take each band of
+ * tile rows, span it left to right, then merge bands whose spans overlap. When
+ * that still overflows, fold the closest pair until it fits. */
+int dirty_regions(Runner *r, DirtyRect *out, int max) {
+    int count = 0;
+    for (int ty = 0; ty < r->dirty_tiles_y; ty++) {
+        int lo = -1, hi = -1;
+        for (int tx = 0; tx < r->dirty_tiles_x; tx++) {
+            if (!r->dirty_tiles[ty][tx]) continue;
+            if (lo < 0) lo = tx;
+            hi = tx;
+        }
+        if (lo < 0) continue;
+
+        int y0 = ty * DIRTY_TILE;
+        int y1 = y0 + DIRTY_TILE;
+        int x0 = lo * DIRTY_TILE;
+        int x1 = (hi + 1) * DIRTY_TILE;
+        if (x1 > r->width) x1 = r->width;
+        if (y1 > r->height) y1 = r->height;
+
+        /* Extend the previous rect when this row continues it vertically and
+         * their horizontal spans overlap -- a paragraph of text stays one rect
+         * instead of one rect per line. */
+        if (count > 0) {
+            DirtyRect *prev = &out[count - 1];
+            if (prev->y1 == y0 && x0 < prev->x1 && x1 > prev->x0) {
+                if (x0 < prev->x0) prev->x0 = x0;
+                if (x1 > prev->x1) prev->x1 = x1;
+                prev->y1 = y1;
+                continue;
+            }
+        }
+        if (count < max) {
+            out[count].x0 = x0;
+            out[count].y0 = y0;
+            out[count].x1 = x1;
+            out[count].y1 = y1;
+            count++;
+        } else {
+            DirtyRect *prev = &out[count - 1];
+            if (x0 < prev->x0) prev->x0 = x0;
+            if (x1 > prev->x1) prev->x1 = x1;
+            prev->y1 = y1;
+        }
+    }
+    return count;
+}
+
+static void put_pixel(Runner *r, int x, int y, int gray) {
+    if (x < 0 || y < 0 || x >= r->width || y >= r->height || !in_clip(r, x, y)) {
+        return;
+    }
+    int alpha = current_alpha_byte(r, 255);
+    if (alpha <= 0) {
+        return;
+    }
+    size_t off = (size_t)(y + r->yoffset) * (size_t)r->stride + (size_t)(x + r->xoffset);
+    if (off < r->map_len) {
+        /* Compare, don't just write: nearly every widget opens with a
+         * full-screen ctx.clear(), so tracking writes would mark the whole
+         * panel dirty every frame and the region update would buy nothing. */
+        r->base[off] = alpha >= 255 ? (unsigned char)gray
+                                    : alpha_blend_gray(r->base[off], gray, alpha);
+        r->drew_anything = 1;
+    }
+}
+
+void fill_rect(Runner *r, int x, int y, int w, int h, int gray) {
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + w > r->width ? r->width : x + w;
+    int y1 = y + h > r->height ? r->height : y + h;
+    if (r->clip_enabled) {
+        if (x0 < r->clip_x) x0 = r->clip_x;
+        if (y0 < r->clip_y) y0 = r->clip_y;
+        if (x1 > r->clip_x + r->clip_w) x1 = r->clip_x + r->clip_w;
+        if (y1 > r->clip_y + r->clip_h) y1 = r->clip_y + r->clip_h;
+    }
+    int alpha = current_alpha_byte(r, 255);
+    if (alpha <= 0) {
+        return;
+    }
+    for (int yy = y0; yy < y1; yy++) {
+        unsigned char *row = r->base + (size_t)(yy + r->yoffset) * (size_t)r->stride;
+        for (int xx = x0; xx < x1; xx++) {
+            size_t off = (size_t)(xx + r->xoffset);
+            if (off < (size_t)r->stride) {
+                row[off] = alpha >= 255 ? (unsigned char)gray : alpha_blend_gray(row[off], gray, alpha);
+            }
+        }
+    }
+    r->drew_anything = 1;
+}
+
+void fill_round_rect(Runner *r, int x, int y, int w, int h, int radius, int gray) {
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    if (radius <= 0) {
+        fill_rect(r, x, y, w, h, gray);
+        return;
+    }
+    int max_radius = w < h ? w / 2 : h / 2;
+    if (radius > max_radius) {
+        radius = max_radius;
+    }
+    if (radius <= 0) {
+        fill_rect(r, x, y, w, h, gray);
+        return;
+    }
+
+    int rr = radius * radius;
+    for (int yy = 0; yy < h; yy++) {
+        int inset = 0;
+        if (yy < radius) {
+            int dy = radius - yy - 1;
+            inset = radius - (int)(sqrt((double)(rr - dy * dy)) + 0.5);
+        } else if (yy >= h - radius) {
+            int dy = yy - (h - radius);
+            inset = radius - (int)(sqrt((double)(rr - dy * dy)) + 0.5);
+        }
+        if (inset < 0) {
+            inset = 0;
+        }
+        fill_rect(r, x + inset, y + yy, w - inset * 2, 1, gray);
+    }
+}
+
+void stroke_rect(Runner *r, int x, int y, int w, int h, int gray) {
+    int t = r->line_width > 0 ? r->line_width : 1;
+    fill_rect(r, x, y, w, t, gray);
+    fill_rect(r, x, y + h - t, w, t, gray);
+    fill_rect(r, x, y, t, h, gray);
+    fill_rect(r, x + w - t, y, t, h, gray);
+}
+
+void draw_line(Runner *r, int x0, int y0, int x1, int y1, int gray) {
+    int dx = abs(x1 - x0);
+    int sx = x0 < x1 ? 1 : -1;
+    int dy = -abs(y1 - y0);
+    int sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    int t = r->line_width > 0 ? r->line_width : 1;
+    int half = t / 2;
+    for (;;) {
+        fill_rect(r, x0 - half, y0 - half, t, t, gray);
+        if (x0 == x1 && y0 == y1) {
+            break;
+        }
+        int e2 = 2 * err;
+        if (e2 >= dy) {
+            err += dy;
+            x0 += sx;
+        }
+        if (e2 <= dx) {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+
+void fill_circle(Runner *r, int cx, int cy, int radius, int gray) {
+    if (radius <= 0) {
+        return;
+    }
+    int rr = radius * radius;
+    for (int y = -radius; y <= radius; y++) {
+        for (int x = -radius; x <= radius; x++) {
+            if (x * x + y * y <= rr) {
+                put_pixel(r, cx + x, cy + y, gray);
+            }
+        }
+    }
+}
+
+void draw_circle(Runner *r, int cx, int cy, int radius, int gray) {
+    if (radius <= 0) {
+        return;
+    }
+    int t = r->line_width > 0 ? r->line_width : 1;
+    int outer = radius * radius;
+    int inner_r = radius - t;
+    int inner = inner_r > 0 ? inner_r * inner_r : 0;
+    for (int y = -radius; y <= radius; y++) {
+        for (int x = -radius; x <= radius; x++) {
+            int d = x * x + y * y;
+            if (d <= outer && d >= inner) {
+                put_pixel(r, cx + x, cy + y, gray);
+            }
+        }
+    }
+}
+
+void fill_polygon(Runner *r, int *pts, int n, int gray) {
+    if (n < 3) {
+        return;
+    }
+    int min_y = pts[1], max_y = pts[1];
+    for (int i = 1; i < n; i++) {
+        int y = pts[i * 2 + 1];
+        if (y < min_y) min_y = y;
+        if (y > max_y) max_y = y;
+    }
+    if (min_y < 0) min_y = 0;
+    if (max_y >= r->height) max_y = r->height - 1;
+    int *nodes = (int *)malloc((size_t)n * sizeof(int));
+    if (!nodes) {
+        return;
+    }
+    for (int y = min_y; y <= max_y; y++) {
+        int count = 0;
+        int j = n - 1;
+        for (int i = 0; i < n; i++) {
+            int yi = pts[i * 2 + 1];
+            int yj = pts[j * 2 + 1];
+            int xi = pts[i * 2];
+            int xj = pts[j * 2];
+            if ((yi < y && yj >= y) || (yj < y && yi >= y)) {
+                nodes[count++] = xi + (y - yi) * (xj - xi) / ((yj - yi) ? (yj - yi) : 1);
+            }
+            j = i;
+        }
+        for (int i = 1; i < count; i++) {
+            int v = nodes[i];
+            int k = i - 1;
+            while (k >= 0 && nodes[k] > v) {
+                nodes[k + 1] = nodes[k];
+                k--;
+            }
+            nodes[k + 1] = v;
+        }
+        for (int i = 0; i + 1 < count; i += 2) {
+            fill_rect(r, nodes[i], y, nodes[i + 1] - nodes[i] + 1, 1, gray);
+        }
+    }
+    free(nodes);
+}
+
+static int utf8_decode(const char **pp) {
+    const unsigned char *p = (const unsigned char *)*pp;
+    int cp = 0xfffd;
+    int len = 1;
+    if (p[0] < 0x80) {
+        cp = p[0];
+    } else if (p[0] >= 0xc2 && p[0] < 0xe0) {
+        cp = p[0] & 0x1f;
+        len = 2;
+    } else if (p[0] >= 0xe0 && p[0] < 0xf0) {
+        cp = p[0] & 0x0f;
+        len = 3;
+    } else if (p[0] >= 0xf0 && p[0] < 0xf5) {
+        cp = p[0] & 0x07;
+        len = 4;
+    }
+    for (int i = 1; i < len; i++) {
+        if ((p[i] & 0xc0) != 0x80) {
+            cp = 0xfffd;
+            len = i;
+            break;
+        }
+        cp = (cp << 6) | (p[i] & 0x3f);
+    }
+    *pp += len;
+    return cp;
+}
+
+static void blend_pixel(Runner *r, int x, int y, int gray, int alpha) {
+    alpha = current_alpha_byte(r, alpha);
+    if (alpha <= 0 || x < 0 || y < 0 || x >= r->width || y >= r->height || !in_clip(r, x, y)) {
+        return;
+    }
+    size_t off = (size_t)(y + r->yoffset) * (size_t)r->stride + (size_t)(x + r->xoffset);
+    if (off < r->map_len) {
+        r->base[off] = alpha >= 255 ? (unsigned char)gray
+                                    : alpha_blend_gray(r->base[off], gray, alpha);
+        r->drew_anything = 1;
+    }
+}
+
+static TtfFont *current_ttf_font(Runner *r) {
+    if (r->active_font && r->active_font->loaded) {
+        return r->active_font;
+    }
+    if (r->font.loaded) {
+        return &r->font;
+    }
+    return NULL;
+}
+
+static float ttf_scale(Runner *r, TtfFont *font) {
+    if (!font || !font->loaded) {
+        return 0.0f;
+    }
+    return stbtt_ScaleForPixelHeight(&font->info, (float)r->font_size);
+}
+
+/* Which face in the chain can draw cp: the primary if it has the glyph, else
+ * the first fallback that does. NULL when nothing in the chain covers it. */
+TtfFont *ttf_face_for(TtfFont *font, int cp) {
+    for (TtfFont *f = font; f; f = f->fallback) {
+        if (f->loaded && stbtt_FindGlyphIndex(&f->info, cp) != 0) {
+            return f;
+        }
+    }
+    return NULL;
+}
+
+/* Resolve a codepoint to (face, codepoint). Falls back to '?' in the primary
+ * face only when no face in the chain has the glyph. */
+TtfFont *ttf_resolve(TtfFont *font, int cp, int *out_cp) {
+    *out_cp = 0;
+    if (cp < 32) {
+        return NULL;
+    }
+    TtfFont *face = ttf_face_for(font, cp);
+    if (face) {
+        *out_cp = cp;
+        return face;
+    }
+    if (stbtt_FindGlyphIndex(&font->info, '?') != 0) {
+        *out_cp = '?';
+        return font;
+    }
+    *out_cp = cp;
+    return font;
+}
+
+static int ttf_text_width(Runner *r, const char *s) {
+    TtfFont *font = current_ttf_font(r);
+    float scale = ttf_scale(r, font);
+    if (!scale || !s) {
+        return 0;
+    }
+    float cx = 0.0f;
+    const char *p = s;
+    int prev_cp = 0;
+    while (*p) {
+        int cp = 0;
+        TtfFont *face = ttf_resolve(font, utf8_decode(&p), &cp);
+        if (!cp || !face) {
+            continue;
+        }
+        /* Each face has its own unitsPerEm, so the scale is per-face. */
+        float fscale = stbtt_ScaleForPixelHeight(&face->info, (float)r->font_size);
+        if (prev_cp && face == font) {
+            cx += (float)stbtt_GetCodepointKernAdvance(&face->info, prev_cp, cp) * fscale;
+        }
+        int advance = 0, lsb = 0;
+        stbtt_GetCodepointHMetrics(&face->info, cp, &advance, &lsb);
+        cx += (float)advance * fscale;
+        prev_cp = (face == font) ? cp : 0;
+    }
+    return (int)(cx + 0.5f);
+}
+
+static int ttf_text_height(Runner *r) {
+    TtfFont *font = current_ttf_font(r);
+    float scale = ttf_scale(r, font);
+    if (!scale) {
+        return 0;
+    }
+    int ascent = 0, descent = 0, line_gap = 0;
+    stbtt_GetFontVMetrics(&font->info, &ascent, &descent, &line_gap);
+    int h = (int)(((float)(ascent - descent) * scale) + 0.5f);
+    return h > 0 ? h : r->font_size;
+}
+
+static void ttf_draw_text(Runner *r, int x, int y, const char *s, int gray) {
+    TtfFont *font = current_ttf_font(r);
+    float scale = ttf_scale(r, font);
+    if (!scale || !s) {
+        return;
+    }
+    int ascent = 0, descent = 0, line_gap = 0;
+    stbtt_GetFontVMetrics(&font->info, &ascent, &descent, &line_gap);
+    int baseline = y + (int)((float)ascent * scale);
+
+    float cx = (float)x;
+    const char *p = s;
+    int prev_cp = 0;
+    while (*p) {
+        int cp = 0;
+        TtfFont *face = ttf_resolve(font, utf8_decode(&p), &cp);
+        if (!cp || !face) {
+            continue;
+        }
+        float fscale = stbtt_ScaleForPixelHeight(&face->info, (float)r->font_size);
+        if (prev_cp && face == font) {
+            cx += (float)stbtt_GetCodepointKernAdvance(&face->info, prev_cp, cp) * fscale;
+        }
+
+        int w = 0, h = 0, xoff = 0, yoff = 0;
+        unsigned char *bitmap = stbtt_GetCodepointBitmap(&face->info, fscale, fscale, cp, &w, &h, &xoff, &yoff);
+        if (bitmap) {
+            int gx = (int)cx + xoff;
+            int gy = baseline + yoff;
+            for (int yy = 0; yy < h; yy++) {
+                for (int xx = 0; xx < w; xx++) {
+                    blend_pixel(r, gx + xx, gy + yy, gray, bitmap[yy * w + xx]);
+                }
+            }
+            stbtt_FreeBitmap(bitmap, NULL);
+        }
+
+        int advance = 0, lsb = 0;
+        stbtt_GetCodepointHMetrics(&face->info, cp, &advance, &lsb);
+        cx += (float)advance * fscale;
+        prev_cp = (face == font) ? cp : 0;
+    }
+}
+
+static const char *glyph_for(char ch) {
+    if (ch >= 'a' && ch <= 'z') {
+        ch = (char)(ch - 32);
+    }
+    switch (ch) {
+    case '0': return "01110100011001110101110011000101110";
+    case '1': return "00100011000010000100001000010001110";
+    case '2': return "01110100010000100010001000100011111";
+    case '3': return "11110000010000101110000010000111110";
+    case '4': return "00010001100101010010111110001000010";
+    case '5': return "11111100001111000001000011000101110";
+    case '6': return "00110010001000011110100011000101110";
+    case '7': return "11111000010001000100010001000010000";
+    case '8': return "01110100011000101110100011000101110";
+    case '9': return "01110100011000101111000010001001100";
+    case 'A': return "01110100011000111111100011000110001";
+    case 'B': return "11110100011000111110100011000111110";
+    case 'C': return "01110100011000010000100001000101110";
+    case 'D': return "11110100011000110001100011000111110";
+    case 'E': return "11111100001000011110100001000011111";
+    case 'F': return "11111100001000011110100001000010000";
+    case 'G': return "01110100011000010111100011000101111";
+    case 'H': return "10001100011000111111100011000110001";
+    case 'I': return "01110001000010000100001000010001110";
+    case 'J': return "00111000010000100001000011000101110";
+    case 'K': return "10001100101010011000101001001010001";
+    case 'L': return "10000100001000010000100001000011111";
+    case 'M': return "10001110111010110101100011000110001";
+    case 'N': return "10001110011010110011100011000110001";
+    case 'O': return "01110100011000110001100011000101110";
+    case 'P': return "11110100011000111110100001000010000";
+    case 'Q': return "01110100011000110001101011001001101";
+    case 'R': return "11110100011000111110101001001010001";
+    case 'S': return "01111100001000001110000010000111110";
+    case 'T': return "11111001000010000100001000010000100";
+    case 'U': return "10001100011000110001100011000101110";
+    case 'V': return "10001100011000110001100010101000100";
+    case 'W': return "10001100011000110101101011010101010";
+    case 'X': return "10001100010101000100010101000110001";
+    case 'Y': return "10001100010101000100001000010000100";
+    case 'Z': return "11111000010001000100010001000011111";
+    case ':': return "00000001000010000000001000010000000";
+    case ',': return "00000000000000000000001100001000100";
+    case '.': return "00000000000000000000000000011000110";
+    case '-': return "00000000000000011111000000000000000";
+    case '_': return "00000000000000000000000000000011111";
+    case '/': return "00001000010001000100010001000010000";
+    case '+': return "00000001000010011111001000010000000";
+    case '[': return "01110010000100001000010000100001110";
+    case ']': return "01110000100001000010000100001001110";
+    case '(': return "00010001000100001000010000010000010";
+    case ')': return "01000001000001000010000100010001000";
+    case '%': return "11001010010001000100010001001010011";
+    case '!': return "00100001000010000100001000000000100";
+    case '?': return "01110100010000100010001000000000100";
+    default: return NULL;
+    }
+}
+
+static int glyph_scale(Runner *r) {
+    int scale = r->font_size / 7;
+    return scale > 0 ? scale : 1;
+}
+
+int text_width(Runner *r, const char *s) {
+    if (current_ttf_font(r)) {
+        return ttf_text_width(r, s);
+    }
+    int scale = glyph_scale(r);
+    int w = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p == ' ') {
+            w += 3 * scale;
+        } else {
+            w += 6 * scale;
+        }
+    }
+    return w > 0 ? w - scale : 0;
+}
+
+int text_height(Runner *r) {
+    if (current_ttf_font(r)) {
+        return ttf_text_height(r);
+    }
+    return 7 * glyph_scale(r);
+}
+
+void draw_text(Runner *r, int x, int y, const char *s, int gray) {
+    if (current_ttf_font(r)) {
+        ttf_draw_text(r, x, y, s, gray);
+        return;
+    }
+    int scale = glyph_scale(r);
+    int cx = x;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p == ' ') {
+            cx += 3 * scale;
+            continue;
+        }
+        const char *g = glyph_for((char)*p);
+        if (g) {
+            for (int row = 0; row < 7; row++) {
+                for (int col = 0; col < 5; col++) {
+                    if (g[row * 5 + col] == '1') {
+                        fill_rect(r, cx + col * scale, y + row * scale, scale, scale, gray);
+                    }
+                }
+            }
+        }
+        cx += 6 * scale;
+    }
+}
+
+/* Dither modes match the Android renderer: 0 none, 1 atkinson, 2 bayer. */
+#define DITHER_NONE 0
+#define DITHER_ATKINSON 1
+#define DITHER_BAYER 2
+
+static int normalize_bayer_levels(int levels) {
+    if (levels < 2) return 2;
+    if (levels > 256) return 256;
+    int p = 1;
+    while ((p << 1) <= levels) p <<= 1;
+    return p < 2 ? 2 : p;
+}
+
+/* Scale an 8-bit luma buffer into the framebuffer at absolute coords, with the
+ * same dithering the Android renderer uses (fb_blit_luma). */
+static void blit_luma_scaled(Runner *r, const uint8_t *src, int sw, int sh,
+                             int dx, int dy, int dw, int dh,
+                             int dither, int dither_levels) {
+    if (!r || !src || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) {
+        return;
+    }
+
+    if (dither == DITHER_BAYER) {
+        static const uint8_t BAYER8[64] = {
+             0, 32,  8, 40,  2, 34, 10, 42,
+            48, 16, 56, 24, 50, 18, 58, 26,
+            12, 44,  4, 36, 14, 46,  6, 38,
+            60, 28, 52, 20, 62, 30, 54, 22,
+             3, 35, 11, 43,  1, 33,  9, 41,
+            51, 19, 59, 27, 49, 17, 57, 25,
+            15, 47,  7, 39, 13, 45,  5, 37,
+            63, 31, 55, 23, 61, 29, 53, 21
+        };
+        int levels = normalize_bayer_levels(dither_levels);
+        int max_q = levels - 1;
+        for (int y = 0; y < dh; y++) {
+            int sy = (int)((long long)y * sh / dh);
+            if (sy >= sh) sy = sh - 1;
+            const uint8_t *srow = src + (size_t)sy * (size_t)sw;
+            for (int x = 0; x < dw; x++) {
+                int sx = (int)((long long)x * sw / dw);
+                if (sx >= sw) sx = sw - 1;
+                int scaled = (int)srow[sx] * max_q;
+                int q = scaled / 255;
+                int rem = scaled - q * 255;
+                int t = BAYER8[((dy + y) & 7) * 8 + ((dx + x) & 7)] * 4 + 2;
+                if (q < max_q && rem > t) q++;
+                put_pixel(r, dx + x, dy + y, (q * 255 + max_q / 2) / max_q);
+            }
+        }
+        return;
+    }
+
+    if (dither != DITHER_ATKINSON) {
+        for (int y = 0; y < dh; y++) {
+            int sy = (int)((long long)y * sh / dh);
+            if (sy >= sh) sy = sh - 1;
+            const uint8_t *srow = src + (size_t)sy * (size_t)sw;
+            for (int x = 0; x < dw; x++) {
+                int sx = (int)((long long)x * sw / dw);
+                if (sx >= sw) sx = sw - 1;
+                put_pixel(r, dx + x, dy + y, srow[sx]);
+            }
+        }
+        return;
+    }
+
+    /* Atkinson: 1/8 of the error to each of 6 forward pixels, 1/4 dropped. */
+    size_t n = (size_t)dw * (size_t)dh;
+    int *buf = (int *)malloc(n * sizeof(int));
+    if (!buf) {
+        blit_luma_scaled(r, src, sw, sh, dx, dy, dw, dh, DITHER_NONE, dither_levels);
+        return;
+    }
+    for (int y = 0; y < dh; y++) {
+        int sy = (int)((long long)y * sh / dh);
+        if (sy >= sh) sy = sh - 1;
+        const uint8_t *srow = src + (size_t)sy * (size_t)sw;
+        for (int x = 0; x < dw; x++) {
+            int sx = (int)((long long)x * sw / dw);
+            if (sx >= sw) sx = sw - 1;
+            buf[(size_t)y * dw + x] = srow[sx];
+        }
+    }
+    for (int y = 0; y < dh; y++) {
+        for (int x = 0; x < dw; x++) {
+            size_t i = (size_t)y * dw + x;
+            int old = buf[i];
+            if (old < 0) old = 0; else if (old > 255) old = 255;
+            int nv = old < 128 ? 0 : 255;
+            int err = (old - nv) >> 3;
+            buf[i] = nv;
+            for (int k = 0; k < 6; k++) {
+                static const int OX[6] = { 1, 2, -1, 0, 1, 0 };
+                static const int OY[6] = { 0, 0,  1, 1, 1, 2 };
+                int X = x + OX[k], Y = y + OY[k];
+                if (X >= 0 && X < dw && Y >= 0 && Y < dh) {
+                    buf[(size_t)Y * dw + X] += err;
+                }
+            }
+        }
+    }
+    for (int y = 0; y < dh; y++) {
+        for (int x = 0; x < dw; x++) {
+            put_pixel(r, dx + x, dy + y, buf[(size_t)y * dw + x]);
+        }
+    }
+    free(buf);
+}
+
+/* opts.dither: 'none' | 'atkinson' | 'bayer'/'ordered'; levels via
+ * opts.levels / opts.ditherLevels / opts.grayLevels (same keys as Android). */
+static void parse_dither_options(JSContext *ctx, JSValueConst opts, int *dither, int *levels) {
+    if (!JS_IsObject(opts)) {
+        return;
+    }
+    JSValue dv = JS_GetPropertyStr(ctx, opts, "dither");
+    if (JS_IsString(dv)) {
+        const char *s = JS_ToCString(ctx, dv);
+        if (s) {
+            if (strcmp(s, "atkinson") == 0) *dither = DITHER_ATKINSON;
+            else if (strcmp(s, "bayer") == 0 || strcmp(s, "ordered") == 0) *dither = DITHER_BAYER;
+            else if (strcmp(s, "none") == 0) *dither = DITHER_NONE;
+            JS_FreeCString(ctx, s);
+        }
+    }
+    JS_FreeValue(ctx, dv);
+    static const char *level_keys[3] = { "levels", "ditherLevels", "grayLevels" };
+    for (int i = 0; i < 3; i++) {
+        JSValue lv = JS_GetPropertyStr(ctx, opts, level_keys[i]);
+        if (JS_IsNumber(lv)) {
+            int32_t v = 0;
+            if (JS_ToInt32(ctx, &v, lv) == 0 && v > 0) {
+                *levels = (int)v;
+            }
+        }
+        JS_FreeValue(ctx, lv);
+    }
+}
+
+JSValue js_ctx_blit_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 7) {
+        return JS_UNDEFINED;
+    }
+
+    size_t offset = 0;
+    size_t len = 0;
+    size_t bpe = 0;
+    size_t buffer_size = 0;
+    JSValue array_buffer = JS_GetTypedArrayBuffer(ctx, argv[0], &offset, &len, &bpe);
+    if (JS_IsException(array_buffer)) {
+        JSValue ex = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex);
+        return JS_UNDEFINED;
+    }
+    uint8_t *base = JS_GetArrayBuffer(ctx, &buffer_size, array_buffer);
+    if (!base || offset > buffer_size || len > buffer_size - offset) {
+        JSValue ex = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex);
+        JS_FreeValue(ctx, array_buffer);
+        return JS_UNDEFINED;
+    }
+
+    int sw = js_int_arg(ctx, argv, 1, 0);
+    int sh = js_int_arg(ctx, argv, 2, 0);
+    int dx = js_int_arg(ctx, argv, 3, 0);
+    int dy = js_int_arg(ctx, argv, 4, 0);
+    int dw = js_int_arg(ctx, argv, 5, 0);
+    int dh = js_int_arg(ctx, argv, 6, 0);
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || (size_t)sw * (size_t)sh > len) {
+        JS_FreeValue(ctx, array_buffer);
+        return JS_UNDEFINED;
+    }
+
+    int dither = DITHER_NONE;
+    int dither_levels = 2;
+    if (argc >= 8) {
+        parse_dither_options(ctx, argv[7], &dither, &dither_levels);
+    }
+
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    blit_luma_scaled(r, base + offset, sw, sh,
+                     r->draw_offset_x + dx, r->draw_offset_y + dy, dw, dh,
+                     dither, dither_levels);
+    JS_FreeValue(ctx, array_buffer);
+    render_profile_finish(r, RENDER_OP_BLIT_LUMA, profile_started);
+    return JS_UNDEFINED;
+}
+
+/* ---- images (stb_image, same JS surface as Android) ---- */
+
+#define IMAGE_MAX_PIXELS (24 * 1024 * 1024)
+
+static uint8_t *image_load_rgba(const char *path, int *out_w, int *out_h) {
+    if (!path || !*path) return NULL;
+    int w = 0, h = 0, channels = 0;
+    uint8_t *rgba = stbi_load(path, &w, &h, &channels, 4);
+    if (!rgba) return NULL;
+    if ((long long)w * h > IMAGE_MAX_PIXELS) {
+        stbi_image_free(rgba);
+        return NULL;
+    }
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+    return rgba;
+}
+
+static uint8_t *image_load_luma(const char *path, int *out_w, int *out_h) {
+    int w = 0, h = 0;
+    uint8_t *rgba = image_load_rgba(path, &w, &h);
+    if (!rgba) return NULL;
+    uint8_t *luma = (uint8_t *)malloc((size_t)w * (size_t)h);
+    if (!luma) {
+        stbi_image_free(rgba);
+        return NULL;
+    }
+    for (size_t i = 0, n = (size_t)w * (size_t)h; i < n; i++) {
+        const uint8_t *p = rgba + i * 4;
+        /* Rec.601 luma, then flatten alpha onto white like the Android path. */
+        int v = (p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8;
+        int a = p[3];
+        luma[i] = (uint8_t)((v * a + 255 * (255 - a)) / 255);
+    }
+    stbi_image_free(rgba);
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+    return luma;
+}
+
+/* Image paths need the same remapping env.fs does. Widgets address files with
+ * Android-style paths (VIBE_DATA is the literal /sdcard/berry-os/vibe/data), so
+ * without this every VIBE_DATA-derived image silently drew nothing on Kindle. */
+static char *js_image_path(JSContext *ctx, JSValueConst v) {
+    const char *arg = JS_ToCString(ctx, v);
+    if (!arg) return NULL;
+    char *path = resolve_env_fs_path(runner(ctx), arg, 1);
+    JS_FreeCString(ctx, arg);
+    return path;
+}
+
+JSValue js_env_image_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) return JS_NULL;
+    char *path = js_image_path(ctx, argv[0]);
+    if (!path) return JS_NULL;
+    int w = 0, h = 0, channels = 0;
+    int ok = stbi_info(path, &w, &h, &channels);
+    free(path);
+    if (!ok) return JS_NULL;
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "width", JS_NewInt32(ctx, w));
+    JS_SetPropertyStr(ctx, obj, "height", JS_NewInt32(ctx, h));
+    return obj;
+}
+
+static JSValue make_image_pixels(JSContext *ctx, const char *path, const char *format) {
+    int w = 0, h = 0;
+    uint8_t *data = NULL;
+    size_t len = 0;
+    int bpp = 1;
+    if (strcmp(format, "rgba") == 0) bpp = 4;
+    else if (strcmp(format, "rgb") == 0) bpp = 3;
+
+    if (bpp == 1) {
+        data = image_load_luma(path, &w, &h);
+        if (!data) return JS_NULL;
+        len = (size_t)w * (size_t)h;
+    } else {
+        uint8_t *rgba = image_load_rgba(path, &w, &h);
+        if (!rgba) return JS_NULL;
+        len = (size_t)w * (size_t)h * (size_t)bpp;
+        data = (uint8_t *)malloc(len);
+        if (!data) {
+            stbi_image_free(rgba);
+            return JS_NULL;
+        }
+        if (bpp == 4) {
+            memcpy(data, rgba, len);
+        } else {
+            for (size_t i = 0, n = (size_t)w * (size_t)h; i < n; i++) {
+                data[i * 3 + 0] = rgba[i * 4 + 0];
+                data[i * 3 + 1] = rgba[i * 4 + 1];
+                data[i * 3 + 2] = rgba[i * 4 + 2];
+            }
+        }
+        stbi_image_free(rgba);
+    }
+
+    JSValue buf = JS_NewArrayBufferCopy(ctx, data, len);
+    free(data);
+    if (JS_IsException(buf)) {
+        return JS_NULL;
+    }
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue ctor = JS_GetPropertyStr(ctx, global, "Uint8Array");
+    JS_FreeValue(ctx, global);
+    JSValue arr = JS_CallConstructor(ctx, ctor, 1, (JSValueConst *)&buf);
+    JS_FreeValue(ctx, ctor);
+    JS_FreeValue(ctx, buf);
+    if (JS_IsException(arr)) {
+        JS_FreeValue(ctx, arr);
+        return JS_NULL;
+    }
+
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "width", JS_NewInt32(ctx, w));
+    JS_SetPropertyStr(ctx, obj, "height", JS_NewInt32(ctx, h));
+    JS_SetPropertyStr(ctx, obj, "format", JS_NewString(ctx, format));
+    JS_SetPropertyStr(ctx, obj, "data", arr);
+    return obj;
+}
+
+JSValue js_env_image_pixels(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) return JS_NULL;
+    char *path = js_image_path(ctx, argv[0]);
+    if (!path) return JS_NULL;
+    char format[8] = "luma";
+    if (argc >= 2 && JS_IsObject(argv[1])) {
+        char *fmt = js_object_string_prop(ctx, argv[1], "format");
+        if (fmt) {
+            if (strcmp(fmt, "rgb") == 0 || strcmp(fmt, "rgba") == 0 || strcmp(fmt, "luma") == 0) {
+                snprintf(format, sizeof(format), "%s", fmt);
+            }
+            free(fmt);
+        }
+    }
+    JSValue out = make_image_pixels(ctx, path, format);
+    free(path);
+    return out;
+}
+
+JSValue js_env_image_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) return JS_NULL;
+    char *path = js_image_path(ctx, argv[0]);
+    if (!path) return JS_NULL;
+    JSValue out = make_image_pixels(ctx, path, "luma");
+    free(path);
+    return out;
+}
+
+/* env.image(path, x, y, w, h, opts) — draw scaled to fit, aspect preserved. */
+JSValue js_env_image(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 5) return JS_NewBool(ctx, 0);
+    char *path = js_image_path(ctx, argv[0]);
+    if (!path) return JS_NewBool(ctx, 0);
+    int dx = js_int_arg(ctx, argv, 1, 0);
+    int dy = js_int_arg(ctx, argv, 2, 0);
+    int dw = js_int_arg(ctx, argv, 3, 0);
+    int dh = js_int_arg(ctx, argv, 4, 0);
+    int dither = DITHER_NONE;
+    int dither_levels = 2;
+    if (argc >= 6) {
+        parse_dither_options(ctx, argv[5], &dither, &dither_levels);
+    }
+
+    int sw = 0, sh = 0;
+    uint8_t *luma = image_load_luma(path, &sw, &sh);
+    free(path);
+    if (!luma) return JS_NewBool(ctx, 0);
+    if (dw <= 0 || dh <= 0) {
+        free(luma);
+        return JS_NewBool(ctx, 0);
+    }
+
+    /* Fit inside the box, preserving aspect, centered — matches image_draw. */
+    int draw_w = dw;
+    int draw_h = (int)((long long)sh * dw / sw);
+    if (draw_h > dh) {
+        draw_h = dh;
+        draw_w = (int)((long long)sw * dh / sh);
+    }
+    if (draw_w <= 0) draw_w = 1;
+    if (draw_h <= 0) draw_h = 1;
+    int off_x = dx + (dw - draw_w) / 2;
+    int off_y = dy + (dh - draw_h) / 2;
+
+    Runner *r = runner(ctx);
+    blit_luma_scaled(r, luma, sw, sh,
+                     r->draw_offset_x + off_x, r->draw_offset_y + off_y,
+                     draw_w, draw_h, dither, dither_levels);
+    free(luma);
+    return JS_NewBool(ctx, 1);
+}

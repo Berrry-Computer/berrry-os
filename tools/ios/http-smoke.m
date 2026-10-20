@@ -305,7 +305,7 @@ int main(int argc, char **argv) {
         JSValue deletionOK = evaluate(context, "(()=>{var s={value:'a👩🏽‍💻'};fieldInput(testEnvironment,s,'value',{focused:true});return s.value==='a' && _fieldFilterValue('a','👩🏽‍💻','text',{maxLen:2},testEnvironment)==='a'})()");
         assert(JS_ToBool(context, deletionOK)); JS_FreeValue(context, deletionOK);
         puts("PASS: Foundation grapheme boundaries and shared field deletion through the real QuickJS bridge");
-        KindleTerminal *pasteTerminal = &engine.terminals[0];
+        BerrryTerminal *pasteTerminal = &engine.terminals[0];
         pasteTerminal->master_fd = 12345;
         __block NSData *pasteBytes = nil;
         __block int pasteWrites = 0;

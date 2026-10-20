@@ -163,7 +163,7 @@ tools/kindle/berrry-fb-hello.c
 tools/kindle/berrry-fb-run.sh
 tools/kindle/berrry-input-hello.c
 tools/kindle/berrry-input-run.sh
-tools/kindle/berrry-js-runner.c
+engine/*.c + engine/hosts/kindle.c   (was tools/kindle/berrry-js-runner.c)
 tools/kindle/berrry-js-run.sh
 tools/kindle/artifacts/springbreak.zip
 tools/kindle/artifacts/springbreak/springbreak-darwin

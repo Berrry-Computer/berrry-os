@@ -11,6 +11,7 @@ settings:
     CLANG_ENABLE_OBJC_ARC: YES
     HEADER_SEARCH_PATHS:
       - $(SRCROOT)/../../tools/kindle/artifacts/quickjs-2026-06-04
+      - $(SRCROOT)/../../engine
       - $(SRCROOT)/../jni
     GCC_PREPROCESSOR_DEFINITIONS:
       - $(inherited)
@@ -39,10 +40,13 @@ targets:
       - Main.m
       - MapTestFixture.h
       - MapTestFixture.m
-      # The widget engine (Runtime.m includes berrry-js-runner.c) and QuickJS
+      # The widget engine (engine/*.c), its iOS host (Runtime.m) and QuickJS
       # build at -O2 even in Debug: at -O0 QuickJS is 2.4-5.4x slower on the
-      # iPad (tools/ios/js-bench-ios.sh).
+      # iPad (tools/ios/js-bench-ios.sh). engine/hosts/ is other hosts' code.
       - path: Runtime.m
+        compilerFlags: -O2
+      - path: ../../engine
+        excludes: ["hosts/**"]
         compilerFlags: -O2
       - Runtime.h
       - AgentSettings.h
