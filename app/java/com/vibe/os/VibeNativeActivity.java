@@ -696,11 +696,13 @@ public class VibeNativeActivity extends NativeActivity {
         row.setFocusable(false);
         row.setBackgroundColor(Color.rgb(214, 218, 226));
 
-        addAccessoryText(row, "\u21e5", "\t");
+        /* Same keys, order and labels as the iOS bar (app/ios/KeyboardInput.m). */
+        addAccessoryText(row, "Esc", "\u001b");
+        addAccessoryText(row, "Tab", "\t");
         /* Shift-Tab as its own key: the IME has no way to send it, and agent
          * TUIs (Claude Code's mode cycle, reverse completion) need it. */
         addAccessoryText(row, "\u21e4", "\u001b[Z");
-        ctrlAccessoryButton = addAccessoryButton(row, "^", new Runnable() {
+        ctrlAccessoryButton = addAccessoryButton(row, "Ctrl", new Runnable() {
             @Override public void run() {
                 if (imeView != null) {
                     imeView.toggleCtrlLatch();
@@ -708,17 +710,41 @@ public class VibeNativeActivity extends NativeActivity {
                 }
             }
         });
-        addAccessoryText(row, "\u238b", "\u001b");
         joystickAccessoryButton = addAccessoryButton(row, "\u2725", new Runnable() {
             @Override public void run() { }
         });
         configureJoystickButton(joystickAccessoryButton);
-        addAccessoryWeightSpacer(row);
-        addAccessoryButton(row, "\u2398", new Runnable() {
+        /* Symbols that sit behind Gboard's ?123 pages, in priority order: as
+         * many as fit go on the bar (fitSymbolAccessoryButtons). Edit commands
+         * live in the \u22ef menu. */
+        symbolAccessoryButtons.clear();
+        for (String symbol : new String[] {"/", "|", "~", "-", "$", "`", ">", "*", "&", ";", "\\", "\"", "'"}) {
+            TextView b = addAccessoryText(row, symbol, symbol);
+            b.setMinWidth(dp(36));
+            symbolAccessoryButtons.add(b);
+        }
+        editAccessoryLabels.clear();
+        editAccessoryActions.clear();
+        addEditCommand("Undo", accessoryKey(KEY_UNDO));
+        addEditCommand("Redo", accessoryKey(KEY_REDO));
+        addEditCommand("Select All", accessoryKey(KEY_SELECT_ALL));
+        addEditCommand("Copy", accessoryKey(KeyEvent.KEYCODE_COPY));
+        addEditCommand("Cut", accessoryKey(KeyEvent.KEYCODE_CUT));
+        addEditCommand("Paste", new Runnable() {
             @Override public void run() { pasteFromClipboard(); }
+        });
+        addAccessoryWeightSpacer(row);
+        overflowAccessoryButton = addAccessoryButton(row, "\u22ef", new Runnable() {
+            @Override public void run() { showEditOverflow(); }
         });
         addAccessoryButton(row, "\u2328\u2304", new Runnable() {
             @Override public void run() { hideSoftInput(); }
+        });
+        row.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b,
+                    int ol, int ot, int or, int ob) {
+                if (r - l != or - ol) fitSymbolAccessoryButtons((LinearLayout) v);
+            }
         });
         if (imeView != null) {
             imeView.setCtrlLatchListener(new Runnable() {
@@ -728,8 +754,73 @@ public class VibeNativeActivity extends NativeActivity {
         return row;
     }
 
-    private void addAccessoryText(LinearLayout row, String label, final String text) {
-        addAccessoryButton(row, label, new Runnable() {
+    /* Private keycodes for edit keys Android has no code for; app/jni/input.h
+     * (VIBE_KEYCODE_*) maps them to key names. */
+    private static final int KEY_UNDO = 0x10001;
+    private static final int KEY_REDO = 0x10002;
+    private static final int KEY_SELECT_ALL = 0x10003;
+
+    private final java.util.List<TextView> symbolAccessoryButtons = new java.util.ArrayList<TextView>();
+    private final java.util.List<String> editAccessoryLabels = new java.util.ArrayList<String>();
+    private final java.util.List<Runnable> editAccessoryActions = new java.util.ArrayList<Runnable>();
+    private TextView overflowAccessoryButton;
+
+    private Runnable accessoryKey(final int keycode) {
+        return new Runnable() {
+            @Override public void run() {
+                nativeOnImeKey(keycode);
+                if (imeView != null) imeView.requestFocus();
+            }
+        };
+    }
+
+    private void addEditCommand(String label, Runnable action) {
+        editAccessoryLabels.add(label);
+        editAccessoryActions.add(action);
+    }
+
+    /* Show symbol keys in priority order while they fit beside the fixed keys. */
+    private void fitSymbolAccessoryButtons(final LinearLayout row) {
+        int left = row.getWidth() - row.getPaddingLeft() - row.getPaddingRight();
+        int spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        for (int i = 0; i < row.getChildCount(); i++) {
+            View child = row.getChildAt(i);
+            if (!(child instanceof TextView) || symbolAccessoryButtons.contains(child)) continue;
+            left -= accessoryWidth(child, spec);
+        }
+        boolean room = true, changed = false;
+        for (TextView b : symbolAccessoryButtons) {
+            int w = accessoryWidth(b, spec);
+            room = room && w <= left;  // keep priority order: no gaps
+            if (room) left -= w;
+            int vis = room ? View.VISIBLE : View.GONE;
+            if (b.getVisibility() != vis) { b.setVisibility(vis); changed = true; }
+        }
+        if (changed) row.requestLayout();
+    }
+
+    private static int accessoryWidth(View child, int spec) {
+        child.measure(spec, spec);
+        ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) child.getLayoutParams();
+        return child.getMeasuredWidth() + lp.leftMargin + lp.rightMargin;
+    }
+
+    private void showEditOverflow() {
+        android.widget.PopupMenu menu = new android.widget.PopupMenu(this, overflowAccessoryButton);
+        for (int i = 0; i < editAccessoryLabels.size(); i++) {
+            menu.getMenu().add(0, i, i, editAccessoryLabels.get(i));
+        }
+        menu.setOnMenuItemClickListener(new android.widget.PopupMenu.OnMenuItemClickListener() {
+            @Override public boolean onMenuItemClick(android.view.MenuItem item) {
+                editAccessoryActions.get(item.getItemId()).run();
+                return true;
+            }
+        });
+        menu.show();
+    }
+
+    private TextView addAccessoryText(LinearLayout row, String label, final String text) {
+        return addAccessoryButton(row, label, new Runnable() {
             @Override public void run() {
                 commitAccessoryText(text);
                 if (imeView != null) imeView.requestFocus();
@@ -859,7 +950,7 @@ public class VibeNativeActivity extends NativeActivity {
     private void updateCtrlAccessoryButton() {
         if (ctrlAccessoryButton == null || imeView == null) return;
         boolean latched = imeView.isCtrlLatched();
-        ctrlAccessoryButton.setText(latched ? "^*" : "^");
+        ctrlAccessoryButton.setText(latched ? "Ctrl\u2022" : "Ctrl");
         styleAccessoryButton(ctrlAccessoryButton, latched);
     }
 

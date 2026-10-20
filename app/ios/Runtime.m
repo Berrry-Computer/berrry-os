@@ -278,6 +278,7 @@ int berrry_key(const char *key, const char *text) {
     else if (!strcmp(key, "ArrowUp")) name = "up";
     else if (!strcmp(key, "ArrowDown")) name = "down";
     else if (!strcmp(key, "Tab") || !strcmp(name, "\t")) name = "tab";
+    else if (!strcmp(key, "BackTab")) name = "backtab";
     char hit[HIT_ID_LEN];
     snprintf(hit, sizeof(hit), "kbd:%s", name);
     int result = dispatch_hit_input(context, &engine, &module, drawing, environment, &options,

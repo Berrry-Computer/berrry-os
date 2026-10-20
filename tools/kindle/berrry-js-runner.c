@@ -4672,6 +4672,8 @@ static void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char 
         } else if (strcmp(k, "tab") == 0) {
             key = "Tab";
             key_code = 61;
+        } else if (strcmp(k, "backtab") == 0) {
+            key = "BackTab";
         } else if (strcmp(k, "pageup") == 0 || strcmp(k, "pgup") == 0) {
             key = "PageUp";
             key_code = 92;

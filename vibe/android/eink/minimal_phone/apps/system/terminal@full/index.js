@@ -1347,6 +1347,8 @@ function handleTerminalKeyInput(env, s, tab, frame) {
             frameTermKey(frame, env, 'down', tab);
         } else if (key === 'Tab') {
             frameTermKey(frame, env, 'tab', tab);
+        } else if (key === 'BackTab') {
+            frameTermWrite(frame, env, '\x1b[Z', tab);
         } else if (key === 'PageUp') {
             frameTermKey(frame, env, 'pgup', tab);
         } else if (key === 'PageDown') {

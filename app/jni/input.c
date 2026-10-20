@@ -209,6 +209,15 @@ const char* keycode_to_string(int32_t keycode) {
         case AKEYCODE_ENTER: return "Enter";
         case AKEYCODE_DEL: return "Backspace";
         case AKEYCODE_TAB: return "Tab";
+        case AKEYCODE_CUT: return "Cut";
+        case AKEYCODE_COPY: return "Copy";
+        case AKEYCODE_PASTE: return "Paste";
+        /* No Android keycode exists for these; the keyboard accessory bar
+         * (VibeNativeActivity.KEY_*) sends them through nativeOnImeKey. */
+        case VIBE_KEYCODE_UNDO: return "Undo";
+        case VIBE_KEYCODE_REDO: return "Redo";
+        case VIBE_KEYCODE_SELECT_ALL: return "SelectAll";
+        case VIBE_KEYCODE_BACK_TAB: return "BackTab";
         case AKEYCODE_ESCAPE: return "Escape";
         case AKEYCODE_DPAD_UP: return "ArrowUp";
         case AKEYCODE_DPAD_DOWN: return "ArrowDown";

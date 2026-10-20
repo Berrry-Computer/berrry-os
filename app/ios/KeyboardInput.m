@@ -5,6 +5,17 @@
 @property(nonatomic) BOOL controlLatched;
 @property(nonatomic,strong) UILabel *compositionLabel;
 @property(nonatomic) NSUInteger compositionMutationDepth;
+@property(nonatomic,copy) NSArray<UIButton *> *symbolButtons;
+@property(nonatomic,copy) NSArray<UIView *> *fixedButtons;
+@property(nonatomic,copy) NSString *joystickDirection;
+@property(nonatomic,strong) NSTimer *joystickTimer;
+@end
+// The accessory bar reports its layout so edit keys can be fitted to width.
+@interface BerrryKeyBar : UIView
+@property(nonatomic,copy) void (^onLayout)(void);
+@end
+@implementation BerrryKeyBar
+- (void)layoutSubviews { [super layoutSubviews]; if (self.onLayout) self.onLayout(); }
 @end
 @implementation BerrryKeyboardInput
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -20,44 +31,86 @@
         self.autocorrectionType = UITextAutocorrectionTypeNo;
         self.autocapitalizationType = UITextAutocapitalizationTypeNone;
         self.accessibilityIdentifier = @"native_keyboard_input";
+        __weak typeof(self) weakSelf = self;
+        // Same keys, order and labels as the Android bar
+        // (VibeNativeActivity.createKeyboardAccessory).
         UIStackView *bar = [[UIStackView alloc] initWithFrame:CGRectMake(0,0,320,44)];
-        bar.axis = UILayoutConstraintAxisHorizontal; bar.distribution = UIStackViewDistributionFillEqually;
+        bar.axis = UILayoutConstraintAxisHorizontal; bar.spacing = 4;
         bar.backgroundColor = UIColor.systemBackgroundColor;
-        NSArray *titles = @[@"Esc",@"Tab",@"Ctrl",@"←",@"→",@"↑",@"↓"];
-        NSArray *keys = @[@"Escape",@"Tab",@"Control",@"ArrowLeft",@"ArrowRight",@"ArrowUp",@"ArrowDown"];
+        NSArray *titles = @[@"Esc",@"Tab",@"\u21e4",@"Ctrl"];
+        NSArray *keys = @[@"Escape",@"Tab",@"BackTab",@"Control"];
         for (NSUInteger i=0;i<titles.count;i++) {
-            UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-            [button setTitle:titles[i] forState:UIControlStateNormal];
-            button.accessibilityIdentifier = [@"native_key_" stringByAppendingString:keys[i]];
+            UIButton *button = [self barButton:titles[i] identifier:keys[i]];
             button.tag = i;
             [button addTarget:self action:@selector(shortcut:) forControlEvents:UIControlEventTouchUpInside];
             [bar addArrangedSubview:button];
-            if (i == 2) self.controlButton = button;
+            if (i == 3) self.controlButton = button;
         }
-        UIButton *edit = [UIButton buttonWithType:UIButtonTypeSystem];
-        [edit setTitle:@"Edit" forState:UIControlStateNormal];
-        edit.accessibilityIdentifier = @"native_key_Edit";
-        __weak typeof(self) weak = self;
-        NSMutableArray *actions = [NSMutableArray new];
+        // One drag key for arrows: direction = drag direction, held = repeat.
+        UIButton *joystick = [self barButton:@"\u2725" identifier:@"Joystick"];
+        UILongPressGestureRecognizer *drag = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(joystick:)];
+        drag.minimumPressDuration = 0; drag.allowableMovement = CGFLOAT_MAX;
+        [joystick addGestureRecognizer:drag];
+        NSMutableArray *arrowActions = [NSMutableArray new];
+        for (NSString *arrow in @[@"ArrowLeft",@"ArrowRight",@"ArrowUp",@"ArrowDown"]) {
+            [arrowActions addObject:[[UIAccessibilityCustomAction alloc] initWithName:arrow actionHandler:^BOOL(UIAccessibilityCustomAction *action) {
+                if (weakSelf.keyHandler) weakSelf.keyHandler(arrow, @"");
+                return YES;
+            }]];
+        }
+        joystick.accessibilityCustomActions = arrowActions;
+        [bar addArrangedSubview:joystick];
+        // Symbols that sit behind the 123/#+= pages, in priority order: as many
+        // as fit go on the bar (fitSymbolButtons). Edit commands live in ⋯.
+        NSMutableArray *symbolButtons = [NSMutableArray new];
+        for (NSString *symbol in @[@"/",@"|",@"~",@"-",@"$",@"`",@">",@"*",@"&",@";",@"\\",@"\"",@"'"]) {
+            UIButton *button = [self barButton:symbol identifier:[@"sym_" stringByAppendingString:symbol]];
+            [button addAction:[UIAction actionWithHandler:^(UIAction *action) {
+                [weakSelf unmarkText];
+                [weakSelf emitCommittedText:symbol];
+            }] forControlEvents:UIControlEventTouchUpInside];
+            [bar addArrangedSubview:button];
+            [symbolButtons addObject:button];
+        }
+        self.symbolButtons = symbolButtons;
         NSArray *labels = @[@"Undo", @"Redo", @"Select All", @"Copy", @"Cut", @"Paste"];
         NSArray *commands = @[@"undo", @"redo", @"selectall", @"copy", @"cut", @"paste"];
+        NSMutableArray *actions = [NSMutableArray new];
         for (NSUInteger i=0;i<labels.count;i++) {
             NSString *command = commands[i];
             [actions addObject:[UIAction actionWithTitle:labels[i] image:nil identifier:nil handler:^(UIAction *action) {
-                [weak sendEditingCommand:command];
+                [weakSelf sendEditingCommand:command];
             }]];
         }
+        UIView *spacer = [UIView new];
+        [spacer setContentHuggingPriority:UILayoutPriorityDefaultLow - 1 forAxis:UILayoutConstraintAxisHorizontal];
+        [spacer setContentCompressionResistancePriority:UILayoutPriorityDefaultLow - 1 forAxis:UILayoutConstraintAxisHorizontal];
+        [bar addArrangedSubview:spacer];
+        UIButton *edit = [self barButton:@"\u22ef" identifier:@"Edit"];
         edit.menu = [UIMenu menuWithTitle:@"" children:actions];
         edit.showsMenuAsPrimaryAction = YES;
         [bar addArrangedSubview:edit];
-        UIView *accessory = [[UIView alloc] initWithFrame:CGRectMake(0,0,320,68)];
+        NSMutableArray *fixed = [@[bar.arrangedSubviews[0], bar.arrangedSubviews[1], bar.arrangedSubviews[2], bar.arrangedSubviews[3], joystick, edit] mutableCopy];
+        // The iPad keyboard has its own hide key; the iPhone's does not.
+        if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad) {
+            UIButton *hide = [self barButton:@"\u2328\u2304" identifier:@"Hide"];
+            [hide addAction:[UIAction actionWithHandler:^(UIAction *action) {
+                if (weakSelf.keyHandler) weakSelf.keyHandler(@"hide", @"");
+                [weakSelf resignFirstResponder];
+            }] forControlEvents:UIControlEventTouchUpInside];
+            [bar addArrangedSubview:hide];
+            [fixed addObject:hide];
+        }
+        self.fixedButtons = fixed;
+        BerrryKeyBar *accessory = [[BerrryKeyBar alloc] initWithFrame:CGRectMake(0,0,320,68)];
         accessory.backgroundColor = UIColor.systemBackgroundColor;
+        accessory.onLayout = ^{ [weakSelf fitSymbolButtons]; };
         self.compositionLabel = [[UILabel alloc] initWithFrame:CGRectMake(8,0,304,24)];
         self.compositionLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         self.compositionLabel.font = [UIFont systemFontOfSize:17];
         self.compositionLabel.accessibilityIdentifier = @"native_composition";
         [accessory addSubview:self.compositionLabel];
-        bar.frame = CGRectMake(0,24,320,44);
+        bar.frame = CGRectMake(4,24,312,44);
         bar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [accessory addSubview:bar];
         self.shortcutBar = accessory;
@@ -65,15 +118,70 @@
     return self;
 }
 - (UIView *)inputAccessoryView { return self.shortcutBar; }
+- (UIButton *)barButton:(NSString *)title identifier:(NSString *)identifier {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont systemFontOfSize:17];
+    button.contentEdgeInsets = UIEdgeInsetsMake(0, 8, 0, 8);
+    button.accessibilityIdentifier = [@"native_key_" stringByAppendingString:identifier];
+    // Single-character keys may be as narrow as a keyboard key.
+    [button.widthAnchor constraintGreaterThanOrEqualToConstant:title.length == 1 ? 36 : 44].active = YES;
+    [button setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    return button;
+}
+// Show symbol keys in priority order while they fit beside the fixed keys.
+- (void)fitSymbolButtons {
+    UIView *bar = self.fixedButtons.firstObject.superview;
+    if (!bar) return;
+    CGFloat spacing = ((UIStackView *)bar).spacing, left = bar.bounds.size.width;
+    for (UIView *view in self.fixedButtons) left -= [view systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].width + spacing;
+    BOOL room = YES;
+    for (UIButton *button in self.symbolButtons) {
+        CGFloat w = [button systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].width + spacing;
+        room = room && w <= left;
+        if (room) left -= w;
+        if (button.hidden == room) button.hidden = !room;
+    }
+}
+- (void)joystick:(UILongPressGestureRecognizer *)gesture {
+    UIView *view = gesture.view;
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        self.joystickDirection = nil; view.alpha = 0.4;
+        return;
+    }
+    if (gesture.state != UIGestureRecognizerStateChanged) {
+        [self.joystickTimer invalidate]; self.joystickTimer = nil;
+        self.joystickDirection = nil; view.alpha = 1;
+        return;
+    }
+    CGPoint p = [gesture locationInView:view];
+    CGFloat dx = p.x - view.bounds.size.width / 2, dy = p.y - view.bounds.size.height / 2;
+    NSString *direction = nil;
+    if (MAX(fabs(dx), fabs(dy)) > 8)
+        direction = fabs(dx) > fabs(dy) ? (dx < 0 ? @"ArrowLeft" : @"ArrowRight") : (dy < 0 ? @"ArrowUp" : @"ArrowDown");
+    if ([direction isEqual:self.joystickDirection] || (!direction && !self.joystickDirection)) return;
+    self.joystickDirection = direction;
+    [self.joystickTimer invalidate]; self.joystickTimer = nil;
+    if (!direction) return;
+    [self unmarkText];
+    if (self.keyHandler) self.keyHandler(direction, @"");
+    // Same cadence as Android: 300ms before repeating, then every 120ms.
+    __weak typeof(self) weak = self;
+    self.joystickTimer = [NSTimer scheduledTimerWithTimeInterval:0.3 repeats:NO block:^(NSTimer *t) {
+        weak.joystickTimer = [NSTimer scheduledTimerWithTimeInterval:0.12 repeats:YES block:^(NSTimer *r) {
+            if (weak.joystickDirection && weak.keyHandler) weak.keyHandler(weak.joystickDirection, @"");
+        }];
+    }];
+}
 - (void)shortcut:(UIButton *)button {
     if (button.tag == 0 && self.markedTextRange) { [self cancelComposition]; return; }
     [self unmarkText];
-    if (button.tag == 2) {
+    if (button.tag == 3) {
         self.controlLatched = !self.controlLatched;
-        [self.controlButton setTitle:self.controlLatched ? @"Ctrl •" : @"Ctrl" forState:UIControlStateNormal];
+        [self.controlButton setTitle:self.controlLatched ? @"Ctrl\u2022" : @"Ctrl" forState:UIControlStateNormal];
         return;
     }
-    NSArray *keys = @[@"Escape",@"Tab",@"Control",@"ArrowLeft",@"ArrowRight",@"ArrowUp",@"ArrowDown"];
+    NSArray *keys = @[@"Escape",@"Tab",@"BackTab"];
     if (self.keyHandler) self.keyHandler(keys[button.tag], @"");
 }
 - (BOOL)resignFirstResponder {
@@ -95,6 +203,7 @@
     }
     if (modifiers & UIKeyModifierShift) {
         switch (code) {
+            case UIKeyboardHIDUsageKeyboardTab: return @"BackTab";
             case UIKeyboardHIDUsageKeyboardUpArrow: return @"selectup";
             case UIKeyboardHIDUsageKeyboardDownArrow: return @"selectdown";
             case UIKeyboardHIDUsageKeyboardLeftArrow: return @"selectleft";

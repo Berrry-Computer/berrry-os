@@ -133,6 +133,12 @@ void input_push_widget(InputManager* mgr, const char* owner);
 void input_pop_widget(InputManager* mgr);
 void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int32_t action, int32_t meta);
 void input_handle_touch(InputState* state, InputManager* mgr, int32_t action, float x, float y);
+/* Private keycodes above Android's range for keys Android has no code for. */
+#define VIBE_KEYCODE_UNDO       0x10001
+#define VIBE_KEYCODE_REDO       0x10002
+#define VIBE_KEYCODE_SELECT_ALL 0x10003
+#define VIBE_KEYCODE_BACK_TAB   0x10004
+
 const char* keycode_to_string(int32_t keycode);
 
 #endif

@@ -707,7 +707,7 @@ final class SmokeTests: XCTestCase {
                 shot.name = "Converter field " + action; shot.lifetime = .keepAlways; add(shot)
             }
         }
-        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Select All"].tap()
         app.typeText("7")
         app.buttons["Back"].tap()
     }
@@ -803,8 +803,8 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:10))
         // Let the terminal's deferred handoff dispatch and finish local help.
         sleep(3)
-        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
-        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Select All"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Copy"].tap()
         let shot = XCTAttachment(screenshot:app.screenshot())
         shot.name = "Agent opens bundled Fx help"; shot.lifetime = .keepAlways; add(shot)
     }
@@ -835,8 +835,8 @@ final class SmokeTests: XCTestCase {
         app.keyboards.keys["n"].tap(); app.keyboards.keys["i"].tap()
         XCTAssertEqual(app.staticTexts["native_composition"].label,"ni")
         app.buttons["search"].tap()
-        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
-        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Select All"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Copy"].tap()
         let committed = XCTAttachment(screenshot:app.screenshot())
         committed.name = "Pinyin committed candidate"; committed.lifetime = .keepAlways; add(committed)
     }
@@ -853,7 +853,7 @@ final class SmokeTests: XCTestCase {
         app.buttons["search"].coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.5)).press(forDuration:0.9)
         let selected = XCTAttachment(screenshot:app.screenshot())
         selected.name = "Long press selects hello"; selected.lifetime = .keepAlways; add(selected)
-        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Copy"].tap()
     }
 
     func testAgentDragSelection() {
@@ -871,7 +871,7 @@ final class SmokeTests: XCTestCase {
             thenDragTo:field.coordinate(withNormalizedOffset:CGVector(dx:0.45,dy:0.5)))
         let selected = XCTAttachment(screenshot:app.screenshot())
         selected.name = "Drag extends selected prompt"; selected.lifetime = .keepAlways; add(selected)
-        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Copy"].tap()
     }
 
     func testAgentStationaryEdgeSelection() {
@@ -885,15 +885,15 @@ final class SmokeTests: XCTestCase {
         let field = app.buttons["search"]
         field.tap()
         app.typeText(String(repeating:"alpha ", count:200))
-        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
-        app.buttons["native_key_ArrowLeft"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Select All"].tap()
+        flickJoystick(app, dx:-30)
         field.coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.05)).press(forDuration:0.9)
         field.coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.05)).press(forDuration:0.7,
             thenDragTo:field.coordinate(withNormalizedOffset:CGVector(dx:0.95,dy:1.3)),
             withVelocity:.slow, thenHoldForDuration:3)
         let shot = XCTAttachment(screenshot:app.screenshot())
         shot.name = "Stationary edge drag extends through prompt"; shot.lifetime = .keepAlways; add(shot)
-        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Copy"].tap()
     }
 
     func testAgentPromptVerticalEditing() {
@@ -910,13 +910,13 @@ final class SmokeTests: XCTestCase {
         app.buttons["search"].tap()
         let prompt = String(repeating:"abcdefghij ", count:12)
         app.typeText(prompt)
-        XCTAssertTrue(app.buttons["native_key_ArrowUp"].waitForExistence(timeout:5))
-        app.buttons["native_key_ArrowUp"].tap()
+        XCTAssertTrue(app.buttons["native_key_Joystick"].waitForExistence(timeout:5))
+        flickJoystick(app, dy:-30)
         app.typeText("X")
         let shot = XCTAttachment(screenshot:app.screenshot())
         shot.name = "Agent prompt insertion after Up"; shot.lifetime = .keepAlways; add(shot)
-        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
-        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Select All"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Copy"].tap()
         app.buttons["native_key_Escape"].tap()
     }
 
@@ -931,13 +931,13 @@ final class SmokeTests: XCTestCase {
             app.buttons["_page_next"].tap()
         }
         app.buttons["Convert"].tap(); app.buttons["value_input"].tap()
-        XCTAssertTrue(app.buttons["native_key_ArrowLeft"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons["native_key_Joystick"].waitForExistence(timeout:5))
         app.typeText("12.5")
-        app.buttons["native_key_ArrowLeft"].tap(); app.buttons["native_key_ArrowLeft"].tap()
+        flickJoystick(app, dx:-30); flickJoystick(app, dx:-30)
         app.typeText("3")
         let inserted = XCTAttachment(screenshot:app.screenshot())
         inserted.name = "Converter middle insertion 123.5"; inserted.lifetime = .keepAlways; add(inserted)
-        app.buttons["native_key_ArrowLeft"].tap(); app.keyboards.keys["delete"].tap()
+        flickJoystick(app, dx:-30); app.keyboards.keys["delete"].tap()
         for action in ["Undo", "Redo"] {
             app.buttons["native_key_Edit"].tap(); app.cells.buttons[action].tap()
             let shot = XCTAttachment(screenshot:app.screenshot())
@@ -956,10 +956,10 @@ final class SmokeTests: XCTestCase {
         }
         app.buttons["Notes"].tap(); app.buttons["note:1"].tap()
         XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:5))
-        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Select All"].tap()
         app.typeText("echo clipboard-ok")
-        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
-        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Select All"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Copy"].tap()
         app.buttons["Back"].tap(); app.buttons["Back"].tap()
         for _ in 0..<8 {
             if app.buttons["Terminal"].exists { break }
@@ -990,12 +990,12 @@ final class SmokeTests: XCTestCase {
         }
         app.buttons["Notes"].tap(); app.buttons["note:1"].tap()
         XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:5))
-        app.buttons["native_key_Edit"].tap(); app.buttons["Select All"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Select All"].tap()
         app.typeText("café monde")
         app.buttons["notes_editor_body"].coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.03)).press(forDuration:0.9)
         let selected = XCTAttachment(screenshot:app.screenshot())
         selected.name = "Notes Unicode word selection"; selected.lifetime = .keepAlways; add(selected)
-        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Copy"].tap()
         let menuClosed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"), object:app.buttons["Copy"])
         XCTAssertEqual(XCTWaiter.wait(for:[menuClosed],timeout:5),.completed)
         let body = app.buttons["notes_editor_body"]
@@ -1003,7 +1003,7 @@ final class SmokeTests: XCTestCase {
             thenDragTo:body.coordinate(withNormalizedOffset:CGVector(dx:0.11,dy:0.03)))
         let extended = XCTAttachment(screenshot:app.screenshot())
         extended.name = "Notes drag extends Unicode selection"; extended.lifetime = .keepAlways; add(extended)
-        app.buttons["native_key_Edit"].tap(); app.buttons["Copy"].tap()
+        app.buttons["native_key_Edit"].tap(); app.cells.buttons["Copy"].tap()
     }
 
     func testNotesNativeClipboardMenu() {
@@ -1020,8 +1020,8 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:5))
         for action in ["Select All", "Copy", "Cut", "Undo", "Redo", "Paste"] {
             app.buttons["native_key_Edit"].tap()
-            XCTAssertTrue(app.buttons[action].waitForExistence(timeout:5))
-            app.buttons[action].tap()
+            XCTAssertTrue(app.cells.buttons[action].waitForExistence(timeout:5))
+            app.cells.buttons[action].tap()
             if action == "Cut" || action == "Paste" || action == "Undo" || action == "Redo" {
                 let result = XCTAttachment(screenshot: app.screenshot())
                 result.name = "Notes after " + action; result.lifetime = .keepAlways; add(result)
@@ -1199,4 +1199,12 @@ private extension XCUIElement {
     var denyButton: XCUIElement {
         buttons.matching(NSPredicate(format: "label BEGINSWITH 'Don' OR label BEGINSWITH 'Заборон' OR label BEGINSWITH 'Не дозвол'")).firstMatch
     }
+}
+
+/// One arrow key from the accessory joystick: a quick drag in that direction
+/// (held longer than 300ms it would start repeating).
+fileprivate func flickJoystick(_ app: XCUIApplication, dx: CGFloat = 0, dy: CGFloat = 0) {
+    let center = app.buttons["native_key_Joystick"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    center.press(forDuration: 0.01, thenDragTo: center.withOffset(CGVector(dx: dx, dy: dy)),
+                 withVelocity: .fast, thenHoldForDuration: 0)
 }
