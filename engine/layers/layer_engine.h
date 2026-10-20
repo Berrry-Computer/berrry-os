@@ -233,6 +233,40 @@ int layer_engine_update_hz(const LayerEngine* engine);
  * the shared time slot. Turns a committed scene into a live one. */
 int layer_engine_gl_repeat(LayerEngine* engine, int enable);
 
+/* ---- External presenter (layer_scene.c) -------------------------------
+ * For a host whose own compositor draws the layers (iOS: one CALayer per
+ * layer). The framebuffer then keeps only the layer-free base; the host shows
+ * it under the scene. Same model, clock and damage as the software path, so
+ * stats(), hit tests and present() agree with what is on screen. */
+typedef struct {
+    int slot;                    /* stable while the layer lives */
+    uint32_t texture_serial;     /* contents identity; 0 = no pixels */
+    uint32_t texture_version;    /* bumped when those pixels change */
+    const uint32_t* pixels;      /* tex_w x tex_h, 0xAABBGGRR straight alpha */
+    int tex_w, tex_h;
+    /* Layer pixel (lx, ly) lands on screen at
+     *   x = a*lx + c*ly + tx,  y = b*lx + d*ly + ty */
+    float a, b, c, d, tx, ty;
+    float opacity;
+    int clipped;                 /* clip: screen rect x0, y0, x1, y1 */
+    int clip[4];
+} LayerSceneItem;
+
+/* After a JS render: keep the layer-free framebuffer as the base, advance
+ * the model, collect damage. No pixels are blended. Returns the layer count. */
+int layer_engine_capture(LayerEngine* engine, int64_t now_ms);
+/* A frame without JS: advance the model, collect damage. Returns 1 when the
+ * scene changed. */
+int layer_engine_advance(LayerEngine* engine, int64_t now_ms);
+/* The scene back to front. Returns the item count (<= max), or -1 when it
+ * cannot be expressed as affine 2D layers (a page swipe is on screen, which
+ * moves pixels of the base, or a perspective matrix): composite it in
+ * software that frame instead. */
+int layer_engine_scene(LayerEngine* engine, LayerSceneItem* items, int max);
+/* Make the next software composite repaint everything: the framebuffer holds
+ * only the base after frames an external presenter drew. */
+void layer_engine_damage_all(LayerEngine* engine);
+
 int layer_engine_gpu_attach(LayerEngine* engine, struct ANativeWindow* window);
 void layer_engine_gpu_detach(LayerEngine* engine);
 int layer_engine_gpu_ready(const LayerEngine* engine);

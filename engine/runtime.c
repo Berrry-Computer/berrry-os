@@ -401,7 +401,11 @@ int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_o
                         JSValueConst env_obj) {
     const BerrryHost *host = berrry_engine_host();
     if (host->frame_begin) host->frame_begin(r);
+    /* Retained layers: put the layer-free base back, open a liveness
+     * generation; after JS, sweep undeclared layers and composite. */
+    layers_frame_begin(r);
     int result = render_frame_contents(ctx, r, mod, ctx_obj, env_obj);
+    layers_frame_end(r);
     if (host->frame_end) host->frame_end(r);
     return result;
 }
@@ -679,6 +683,7 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
     ctx_obj = make_ctx(ctx);
     env_obj = make_env(ctx, r, opts);
     JS_SetPropertyStr(ctx, env_obj, "_ctx", JS_DupValue(ctx, ctx_obj));
+    layers_bind_ctx(ctx, env_obj, ctx_obj);
     active_state_path = xstrdup(opts->state_path ? opts->state_path : "");
     active_widget_path = realpath_or_dup(opts->widget_path);
     active_spec = spec_for_widget_path(r, opts->widget_path);
@@ -737,6 +742,9 @@ int reload_js_app(JSRuntime **rtp, JSContext **ctxp, Runner *r,
     }
 
     free_js_context(r, rtp, ctxp, modp, ctx_objp, env_objp);
+    /* The layers belonged to the old context's widgets (and its typed-array
+     * views pointed into the engine): start the new one empty. */
+    layers_reset(r);
     r->timer_ms = 0;
     r->pending_render = 0;
     runner_clear_pending_keyboard_input(r);

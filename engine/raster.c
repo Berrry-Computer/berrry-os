@@ -397,6 +397,7 @@ int open_framebuffer(Runner *r, int fallback_w, int fallback_h) {
 
 void close_framebuffer(Runner *r) {
     const BerrryHost *host = berrry_engine_host();
+    layers_shutdown(r);
     if (host->display_close) {
         host->display_close(r);
     }
@@ -503,9 +504,33 @@ static int current_alpha_byte(Runner *r, int alpha) {
     return out > 255 ? 255 : out;
 }
 
+static int g_straight_alpha;
+
+int raster_straight_alpha(int on) {
+    int prev = g_straight_alpha;
+    g_straight_alpha = on ? 1 : 0;
+    return prev;
+}
+
+/* Over a translucent texture pixel (layers_env.c paint targets): Porter-Duff
+ * source-over in straight alpha, so the texture composites later with the
+ * edges the text had. */
+static uint32_t blend_px_straight(uint32_t dst, uint32_t color, uint32_t a) {
+    uint32_t da = dst >> 24;
+    uint32_t dw = da * (255u - a) / 255u;   /* destination's surviving weight */
+    uint32_t oa = a + dw;
+    if (oa == 0) return 0;
+    uint32_t r = ((color & 0xff) * a + (dst & 0xff) * dw + oa / 2) / oa;
+    uint32_t g = (((color >> 8) & 0xff) * a + ((dst >> 8) & 0xff) * dw + oa / 2) / oa;
+    uint32_t b = (((color >> 16) & 0xff) * a + ((dst >> 16) & 0xff) * dw + oa / 2) / oa;
+    return (oa << 24) | (b << 16) | (g << 8) | r;
+}
+
 /* Per channel, the formula the 8-bit raster used for gray (so a gray color
  * over a gray pixel gives the same byte it always did). */
 static uint32_t blend_px(uint32_t dst, uint32_t color, int alpha) {
+    if (g_straight_alpha && (dst >> 24) != 0xffu)
+        return blend_px_straight(dst, color, (uint32_t)alpha);
     uint32_t a = (uint32_t)alpha, ia = 255u - a;
     uint32_t r = ((color & 0xff) * a + (dst & 0xff) * ia + 127) / 255;
     uint32_t g = (((color >> 8) & 0xff) * a + ((dst >> 8) & 0xff) * ia + 127) / 255;
@@ -550,17 +575,33 @@ void diff_shadow(Runner *r) {
      * refresh it was supposed to avoid. Unchanged rows are the common case and
      * now cost a single wide compare that the libc routine vectorises. */
     size_t width = (size_t)r->width;
-    for (int yy = 0; yy < r->height; yy++) {
+    /* A layer-only frame knows the rect it changed: scan just that. */
+    int y_lo = 0, y_hi = r->height;
+    size_t x_lo = 0, x_hi = width;
+    if (r->damage_hint_valid) {
+        r->damage_hint_valid = 0;
+        int hx0 = r->damage_hint[0] < 0 ? 0 : r->damage_hint[0];
+        int hy0 = r->damage_hint[1] < 0 ? 0 : r->damage_hint[1];
+        int hx1 = r->damage_hint[2] > r->width ? r->width : r->damage_hint[2];
+        int hy1 = r->damage_hint[3] > r->height ? r->height : r->damage_hint[3];
+        if (hx1 <= hx0 || hy1 <= hy0) return;
+        y_lo = hy0; y_hi = hy1;
+        x_lo = (size_t)hx0; x_hi = (size_t)hx1;
+    }
+    int tx_lo = (int)(x_lo / DIRTY_TILE);
+    int tx_hi = (int)((x_hi + DIRTY_TILE - 1) / DIRTY_TILE);
+    if (tx_hi > r->dirty_tiles_x) tx_hi = r->dirty_tiles_x;
+    for (int yy = y_lo; yy < y_hi; yy++) {
         size_t off = (size_t)yy * width;
         const uint32_t *b = r->base + off;
         const uint32_t *s = r->shadow + off;
-        if (memcmp(b, s, width * sizeof(uint32_t)) == 0) {
+        if (memcmp(b + x_lo, s + x_lo, (x_hi - x_lo) * sizeof(uint32_t)) == 0) {
             continue;
         }
         /* Only rows that actually differ pay for column granularity. */
         int ty = yy / DIRTY_TILE;
         if (ty >= r->dirty_tiles_y) break;
-        for (int tx = 0; tx < r->dirty_tiles_x; tx++) {
+        for (int tx = tx_lo; tx < tx_hi; tx++) {
             if (r->dirty_tiles[ty][tx]) {
                 continue;
             }

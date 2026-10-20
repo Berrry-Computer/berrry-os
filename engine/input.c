@@ -258,6 +258,10 @@ static const char *widget_stack_top(Runner *r) {
 /* Owner of the zone at a point, or NULL if none. Same backward scan as
  * hit_zone_at, so the two always agree on which zone wins. */
 static const char *hit_zone_owner_at(Runner *r, int x, int y) {
+    /* A retained layer with a hit id draws above every zone (Android:
+     * input_set_present_hit_test). */
+    const char *layer_hit = NULL, *layer_owner = NULL;
+    if (layers_hit(r, x, y, &layer_hit, &layer_owner)) return layer_owner;
     for (int i = r->hit_zone_count - 1; i >= 0; i--) {
         HitZone *z = &r->hit_zones[i];
         if (z->w <= 0 || z->h <= 0 || !z->id[0]) {
@@ -295,6 +299,8 @@ static const char *hit_zone_at(Runner *r, int x, int y) {
         }
         fprintf(stderr, "\n");
     }
+    const char *layer_hit = NULL, *layer_owner = NULL;
+    if (layers_hit(r, x, y, &layer_hit, &layer_owner)) return layer_hit;
     for (int i = r->hit_zone_count - 1; i >= 0; i--) {
         HitZone *z = &r->hit_zones[i];
         if (z->w <= 0 || z->h <= 0 || !z->id[0]) {

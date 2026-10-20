@@ -37,6 +37,8 @@
 
 #include "quickjs.h"
 #include "stb_truetype.h"
+/* The retained-layer engine (engine/layers/, shared with Android). */
+#include "layers/layer_engine.h"
 
 typedef struct ModuleEntry {
     char *path;
@@ -418,6 +420,24 @@ typedef struct Runner {
     int pending_keyboard_touch_x;
     int pending_keyboard_touch_y;
     char pending_keyboard_touch_type[16];
+    /* Retained layers (engine/layers_env.c), created on the first env.layers
+     * call so an app that never uses them pays nothing. layer_fb is the layer
+     * engine's view of base (re-pointed every frame: iOS resizes the raster).
+     * layers_external: the last frame's layers were drawn by the host's own
+     * compositor (BerrryHost.layers_present), so base holds no layer pixels. */
+    struct LayerEngine *layers;
+    FrameBuffer layer_fb;
+    struct FontRenderer *layer_font;
+    LayerSceneItem *layer_items;
+    int layer_items_cap;
+    int layers_external;
+    int layers_ink_ms;
+    long long layers_last_frame_ms;
+    /* Set by a layer-only frame: the screen rect (x0, y0, x1, y1) it changed.
+     * The next diff_shadow() scans only that rect, so an e-ink settle refreshes
+     * just the region the layers touched. Consumed (cleared) by the diff. */
+    int damage_hint_valid;
+    int damage_hint[4];
 } Runner;
 
 typedef struct {
@@ -652,6 +672,11 @@ static inline unsigned char raster_gray(uint32_t px) {
 void raster_to_gray(const Runner *r, unsigned char *dst, int dst_stride,
                     int x0, int y0, int x1, int y1);
 int write_ppm(Runner *r, const char *path);
+/* Draw into a straight-alpha texture instead of the opaque screen: blends
+ * keep the destination's alpha (out = a + dst_a * (1 - a)), so text painted
+ * onto a transparent env.layers.paint() texture gets clean edges. Returns the
+ * previous setting. Only layers_env.c turns it on, around texture drawing. */
+int raster_straight_alpha(int on);
 long dirty_area(const DirtyRect *d);
 void dirty_init(Runner *r);
 void clear_dirty(Runner *r);
@@ -876,6 +901,29 @@ int initialize_runner(Runner *r, const Options *opts);
 
 /* host seam helpers (runtime.c, env.c) */
 void berrry_present(Runner *r);
+
+/* ---- retained layers (layers_env.c) ---------------------------------- */
+/* env.layers on `env` (the Android API: card, grid, to, present, paint,
+ * swipe*, buffer/commit, configure, stats...). */
+void install_env_layers(JSContext *ctx, Runner *r, JSValue env);
+/* Give env.layers.paint() the drawing ctx it hands its callback. */
+void layers_bind_ctx(JSContext *ctx, JSValueConst env_obj, JSValueConst ctx_obj);
+/* Bracket a JS frame (render_frame calls these). */
+void layers_frame_begin(Runner *r);
+void layers_frame_end(Runner *r);
+/* Is a top-of-stack layer under (x, y)? Its hit id and route owner. */
+int layers_hit(Runner *r, int x, int y, const char **hit, const char **owner);
+/* Drop every layer (JS context reload) / free the engine (shutdown). */
+void layers_reset(Runner *r);
+void layers_shutdown(Runner *r);
+/* For a host's frame loop. wait_ms: -1 no layer frame wanted, 0 one is due
+ * now, >0 due in that many ms (INK throttles C-made frames to ink_frame_ms).
+ * Also turns a layer repaint request (swipe cancel, whenIdle) into
+ * r->pending_render. frame: compose one frame without JS; returns 1 when
+ * base changed and the host should present it (0 when nothing moved, or the
+ * host's own compositor showed the change). */
+int berrry_layers_wait_ms(Runner *r);
+int berrry_layers_frame(Runner *r);
 /* Also used by the iOS host tests (tools/ios/http-smoke.m). */
 int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj);
 TtfFont *ttf_face_for(TtfFont *font, int cp);

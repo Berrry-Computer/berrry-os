@@ -1282,6 +1282,27 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
             fflush(stdout);
             break;
         }
+        /* Retained layers: a frame C composes without JS (a settle, a
+         * throttled INK step), before the display worker picks it up. */
+        int layer_wait = berrry_layers_wait_ms(r);
+        if (layer_wait == 0) {
+            berrry_layers_frame(r);
+            layer_wait = berrry_layers_wait_ms(r);
+        }
+        /* A layer settle asked for a JS repaint (whenIdle). */
+        if (r->pending_render && !touch_started && input_batch.count == 0) {
+            r->pending_render = 0;
+            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+            if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj,
+                                                     opts, *state_pathp,
+                                                     opts->report_each_frame,
+                                                     active_specp ? *active_specp : NULL,
+                                                     route_stack) != 0) {
+                close_input_fd(fd, grabbed);
+                return -1;
+            }
+            layer_wait = berrry_layers_wait_ms(r);
+        }
         /* Reap/advance the display worker at an idle-loop boundary. This may
          * copy and submit the latest coalesced dirty regions, but never renders
          * JS and never waits for the child. */
@@ -1333,6 +1354,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
         if (r->refresh_async && r->refresh_pid > 0 && timeout > REFRESH_CHILD_POLL_MS) {
             timeout = REFRESH_CHILD_POLL_MS;
         }
+        if (layer_wait >= 0 && layer_wait < timeout) timeout = layer_wait;
 
         struct pollfd pfds[2 + MAX_TERMINALS + MAX_HTTP_REQS];
         int pty_ids[MAX_TERMINALS];
@@ -2273,6 +2295,11 @@ static BerrryHost kindle_host = {
     .battery_percent = read_battery_percent,
     .describe = kindle_describe,
     .env_layers = 1,
+    /* E-ink: to()/settles land in one frame, a drag leaves the page in place
+     * until release, C frames are throttled (BERRRY_INK_FRAME_MS). The damage
+     * rect of each C frame narrows the dirty diff, so the eips partial
+     * refresh covers only what the layers changed. */
+    .layer_cadence = LAYER_CADENCE_INK,
     .http = kindle_http,
     .term_start = kindle_term_start,
     .term_alive = kindle_term_alive,
@@ -2388,6 +2415,8 @@ int main(int argc, char **argv) {
              * nothing to report. Drain here too or the settle window passes
              * with the data still one microtask hop away. */
             drain_jobs(ctx);
+            /* Layer frames C composes alone reach the panel like any other. */
+            if (berrry_layers_wait_ms(&r) == 0 && berrry_layers_frame(&r)) refresh_display(&r);
         }
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {

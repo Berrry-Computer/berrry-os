@@ -21,6 +21,7 @@
 
 #include <stddef.h>
 #include "quickjs.h"
+#include "layers/layer_engine.h"   /* LayerSceneItem, LAYER_CADENCE_* */
 
 struct Runner;
 struct BerrryTerminal;
@@ -70,9 +71,25 @@ typedef struct BerrryHost {
     /* Last step of make_env(): attach host services to env (iOS: env.native
      * and friends). */
     void (*install_env)(JSContext *ctx, JSValue env);
-    /* env.layers (the retained-layer API stub). 0 leaves env.layers undefined
-     * so widgets draw their static fallback. */
+    /* env.layers: the retained-layer API Android has (engine/layers/, the
+     * same C). 0 leaves env.layers undefined so widgets draw their static
+     * fallback. Sets env.capabilities.layers. */
     int env_layers;
+    /* LAYER_CADENCE_INK (e-ink: every to()/settle lands in one frame, a drag
+     * leaves the page in place until release, C-made frames are throttled),
+     * LAYER_CADENCE_VSYNC (animations interpolate at the display rate), or 0
+     * = AUTO (INK only on a 600x800 panel). BERRRY_LAYER_CADENCE=ink|vsync
+     * overrides it for A/B runs. */
+    int layer_cadence;
+    /* Draw the layer scene with the host's own compositor (iOS: one CALayer
+     * per layer, contents from the layer's pixels, uploaded only when
+     * (texture_serial, texture_version) changes). items are back to front;
+     * base (r->base) is then layer-free and the host shows it underneath.
+     * Return 1 when shown, 0 to have the engine blend in software this frame.
+     * Called with (NULL, 0) to take every layer down (the scene emptied, or
+     * the engine went back to software for a frame it cannot express). NULL:
+     * the software compositor blends into base (Kindle). */
+    int (*layers_present)(struct Runner *r, const LayerSceneItem *items, int count);
     /* env.fs writes into the module root's data/ dir go to r->data_root
      * instead (iOS: the app bundle is read-only). */
     int data_root_for_writes;
