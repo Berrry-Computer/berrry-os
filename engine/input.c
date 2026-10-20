@@ -174,6 +174,114 @@ void kernel_configure_gestures(JSContext *ctx, const Runner *r, const Options *o
     JS_FreeValue(ctx, cfg);
 }
 
+/* ---- lib/_runtime.js (d)-(f): navigation, instances, state saves --------- */
+
+/* env.navigate / env.back / an unclaimed Back / a deep link: a request the
+ * kernel queues; handle_pending_navigation() drains it (navNext). */
+void kernel_nav_request(JSContext *ctx, const char *op, const char *spec,
+                        const char *params_json) {
+    JSValue args[3] = {
+        JS_NewString(ctx, op ? op : ""),
+        str_or_null(ctx, spec, 1),
+        str_or_null(ctx, params_json, 1),
+    };
+    JSValue v = kernel_call(ctx, "navRequest", 3, args);
+    JS_FreeValue(ctx, v);
+    for (int i = 0; i < 3; i++) JS_FreeValue(ctx, args[i]);
+}
+
+static int kernel_id_call_int(JSContext *ctx, const char *name, const char *id) {
+    JSValue arg = JS_NewString(ctx, id ? id : "");
+    int out = kernel_int(ctx, name, 1, &arg);
+    JS_FreeValue(ctx, arg);
+    return out;
+}
+
+/* 1 when the instance is new to the kernel (run init), 0 when alive. Also the
+ * LRU stamp, so it is called on every render of the instance. */
+int kernel_instance(JSContext *ctx, const char *id, int service) {
+    JSValue args[3] = {
+        JS_NewString(ctx, id ? id : ""),
+        JS_NewBool(ctx, service ? 1 : 0),
+        JS_NewFloat64(ctx, (double)monotonic_ms()),
+    };
+    int out = kernel_int(ctx, "instance", 3, args);
+    for (int i = 0; i < 3; i++) JS_FreeValue(ctx, args[i]);
+    return out;
+}
+
+void kernel_inst_inited(JSContext *ctx, const char *id) {
+    (void)kernel_id_call_int(ctx, "instInited", id);
+}
+
+void kernel_inst_gone(JSContext *ctx, const char *id, int scoped) {
+    JSValue args[2] = { JS_NewString(ctx, id ? id : ""), JS_NewBool(ctx, scoped ? 1 : 0) };
+    JSValue v = kernel_call(ctx, "instGone", 2, args);
+    JS_FreeValue(ctx, v);
+    for (int i = 0; i < 2; i++) JS_FreeValue(ctx, args[i]);
+}
+
+/* how: "cover" | "pop" | "replace". 1 = destroy the leaving screen now. */
+int kernel_screen_leave(JSContext *ctx, const char *id, const char *how, int has_params) {
+    JSValue args[3] = {
+        JS_NewString(ctx, id ? id : ""),
+        JS_NewString(ctx, how ? how : "pop"),
+        JS_NewBool(ctx, has_params ? 1 : 0),
+    };
+    int out = kernel_int(ctx, "screenLeave", 3, args);
+    for (int i = 0; i < 3; i++) JS_FreeValue(ctx, args[i]);
+    return out;
+}
+
+/* env.close: 1 = the instance is alive, destroy it (its pending save was
+ * dropped). */
+int kernel_close(JSContext *ctx, const char *id) {
+    return kernel_id_call_int(ctx, "close", id);
+}
+
+void kernel_state_dirty(JSContext *ctx, const char *id) {
+    JSValue args[2] = { JS_NewString(ctx, id ? id : ""),
+                        JS_NewFloat64(ctx, (double)monotonic_ms()) };
+    JSValue v = kernel_call(ctx, "stateDirty", 2, args);
+    JS_FreeValue(ctx, v);
+    for (int i = 0; i < 2; i++) JS_FreeValue(ctx, args[i]);
+}
+
+/* Is `id` among the units whose debounce elapsed? stateDue() returns (and
+ * clears) every due id; the QuickJS engine only ever has one unit. */
+int kernel_state_due(JSContext *ctx, const char *id) {
+    JSValue now = JS_NewFloat64(ctx, (double)monotonic_ms());
+    JSValue v = kernel_call(ctx, "stateDue", 1, &now);
+    JS_FreeValue(ctx, now);
+    int due = 0;
+    if (JS_IsArray(ctx, v)) {
+        JSValue len_v = JS_GetPropertyStr(ctx, v, "length");
+        int32_t len = 0;
+        JS_ToInt32(ctx, &len, len_v);
+        JS_FreeValue(ctx, len_v);
+        for (int32_t i = 0; i < len && !due; i++) {
+            JSValue item = JS_GetPropertyUint32(ctx, v, (uint32_t)i);
+            const char *s = JS_ToCString(ctx, item);
+            if (s && id && strcmp(s, id) == 0) due = 1;
+            if (s) JS_FreeCString(ctx, s);
+            JS_FreeValue(ctx, item);
+        }
+    }
+    JS_FreeValue(ctx, v);
+    return due;
+}
+
+/* A lifecycle boundary: 1 = dirty, write it now. A missing kernel answers
+ * "write": losing state is worse than writing it twice. */
+int kernel_state_flush(JSContext *ctx, const char *id) {
+    JSValue arg = JS_NewString(ctx, id ? id : "");
+    JSValue v = kernel_call(ctx, "stateFlush", 1, &arg);
+    JS_FreeValue(ctx, arg);
+    int out = JS_IsBool(v) ? JS_ToBool(ctx, v) : 1;
+    JS_FreeValue(ctx, v);
+    return out;
+}
+
 void kernel_event(JSContext *ctx, const char *kind, const char *hit, const char *key,
                   int touch_active, const char *owner) {
     JSValue args[5] = {

@@ -403,7 +403,29 @@ int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_o
     if (host->frame_begin) host->frame_begin(r);
     int result = render_frame_contents(ctx, r, mod, ctx_obj, env_obj);
     if (host->frame_end) host->frame_end(r);
+    /* A render may have changed env.state (Android marks dirty after every
+     * init/render/onInput the same way); when it is written is the kernel's
+     * call (lib/_runtime.js (f)). */
+    kernel_state_dirty(ctx, ROUTE_STATE_ID);
     return result;
+}
+
+/* Write the route's state if the kernel's save debounce says so: at once for
+ * a one-shot run (saveDebounceMs 0, the state file is the result), after
+ * saveDebounceMs of quiet for an interactive session. */
+int persist_state_if_due(JSContext *ctx, JSValueConst env_obj, const Options *opts,
+                         const char *state_path, const char *active_spec,
+                         const RouteStack *route_stack) {
+    if (!kernel_state_due(ctx, ROUTE_STATE_ID)) {
+        return 0;
+    }
+    if (save_state(ctx, env_obj, state_path) != 0) {
+        return -1;
+    }
+    if (save_route_session(ctx, env_obj, opts, active_spec, route_stack) != 0) {
+        return -1;
+    }
+    return 1;
 }
 
 int persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst env_obj,
@@ -415,16 +437,11 @@ int persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst env_ob
         return -1;
     }
     long long t_pgm = monotonic_ms();
-    /* Interactive state is persisted at lifecycle boundaries, never in the
-     * input/render hot path. One-shot host probes retain immediate persistence
-     * because their state files are the observable test result. */
-    if (!opts || !opts->interactive) {
-        if (save_state(ctx, env_obj, state_path) != 0) {
-            return -1;
-        }
-        if (save_route_session(ctx, env_obj, opts, active_spec, route_stack) != 0) {
-            return -1;
-        }
+    /* One-shot probes write every frame (their state file is the result);
+     * an interactive session writes after the kernel's debounce, plus at
+     * every lifecycle boundary (switch_route, reload, exit). */
+    if (persist_state_if_due(ctx, env_obj, opts, state_path, active_spec, route_stack) < 0) {
+        return -1;
     }
     long long t_state = monotonic_ms();
     berrry_present(r);
@@ -660,6 +677,16 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
         goto fail;
     }
     kernel_configure_gestures(ctx, r, opts);
+    /* A one-shot run's state file is its result: write at every save point.
+     * An interactive session (Kindle --interactive, iOS) debounces like
+     * Android, the kernel's default (lib/_runtime.js saveDebounceMs). */
+    if (!opts->interactive) {
+        JSValue sc = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, sc, "saveDebounceMs", JS_NewInt32(ctx, 0));
+        JSValue sv = kernel_call(ctx, "configure", 1, &sc);
+        JS_FreeValue(ctx, sv);
+        JS_FreeValue(ctx, sc);
+    }
     if (opts->broadcast_input) {
         JSValue cfg = JS_NewObject(ctx);
         JS_SetPropertyStr(ctx, cfg, "broadcast", JS_NewBool(ctx, 1));
@@ -681,12 +708,25 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
     active_spec = spec_for_widget_path(r, opts->widget_path);
     printf("route=%s\n", active_spec);
 
+    parked_timers_clear();
     restore_route_session(ctx, r, opts, &mod, env_obj, &active_spec,
                           &active_widget_path, &active_state_path, route_stack);
     JS_SetPropertyStr(ctx, env_obj, "spec", JS_NewString(ctx, active_spec ? active_spec : ""));
-
-    if (call_optional(ctx, mod, "init", env_obj) != 0) {
-        goto fail;
+    {
+        /* The first screen is new to this (fresh) kernel: register it so a
+         * later cover/return does not init it again. */
+        char *params = env_params_json(ctx, env_obj);
+        set_route_id(ctx, env_obj, active_spec, params);
+        free(params);
+        char *id = js_object_string_prop(ctx, env_obj, "_routeId");
+        (void)kernel_instance(ctx, id ? id : "", 0);
+        if (call_optional(ctx, mod, "init", env_obj) != 0) {
+            free(id);
+            goto fail;
+        }
+        kernel_inst_inited(ctx, id ? id : "");
+        free(id);
+        kernel_state_dirty(ctx, ROUTE_STATE_ID);
     }
 
     *modp = mod;
