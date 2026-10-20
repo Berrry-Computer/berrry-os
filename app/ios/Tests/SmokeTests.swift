@@ -151,7 +151,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["copy"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["open"].exists)
         XCTAssertTrue(app.buttons["again"].exists)
-        XCTAssertFalse(app.buttons["share"].exists)
+        XCTAssertTrue(app.buttons["share"].exists)  // iOS has env.share since a86916e9
         app.buttons["copy"].tap()
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "QR Scan - native detector fixture"
