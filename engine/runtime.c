@@ -414,6 +414,9 @@ int persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst env_ob
     if (write_report && write_pgm(r, opts->out_pgm_path) != 0) {
         return -1;
     }
+    if (write_report && write_ppm(r, opts->out_ppm_path) != 0) {
+        return -1;
+    }
     long long t_pgm = monotonic_ms();
     /* Interactive state is persisted at lifecycle boundaries, never in the
      * input/render hot path. One-shot host probes retain immediate persistence
@@ -778,13 +781,6 @@ int initialize_runner(Runner *r, const Options *opts) {
     { const char *rp = getenv("BERRRY_KINDLE_PROFILE_RENDER"); r->profile_render = rp ? atoi(rp) : 0; }
     r->profile_phase = -1;
     dirty_init(r);
-    r->shadow = (unsigned char *)malloc(r->map_len);
-    if (r->shadow) {
-        /* Seed with the inverse of the current buffer so the first diff reports
-         * everything: the panel is showing whatever was there before us. */
-        memcpy(r->shadow, r->base, r->map_len);
-        for (size_t i = 0; i < r->map_len; i++) r->shadow[i] = (unsigned char)~r->shadow[i];
-    }
     mark_dirty_all(r);
     r->hot_reload_enabled = opts->hot_reload;
     r->hot_reload_interval_ms = opts->hot_reload_interval_ms;

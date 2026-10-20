@@ -1,7 +1,7 @@
 /* engine/berrry_host.h -- the host contract of the Berrry widget engine.
  *
  * The engine (the engine/ sources) is mechanism that every host shares: QuickJS
- * bindings for ctx/env, the gray raster, fonts, images, the VT parser, module
+ * bindings for ctx/env, the RGBA32 raster, fonts, images, the VT parser, module
  * loading, JSON state and input dispatch. A host is what is specific to one
  * device: how pixels reach the panel, where input comes from, how a shell is
  * spawned, how http is fetched, and what the device can do. It fills one
@@ -31,19 +31,28 @@ typedef struct BerrryHost {
 
     /* ---- display ---------------------------------------------------- */
     /* Attach a real display. Called by the engine after it has zeroed the
-     * Runner. Return >0 when the host set r->base/width/height/stride/
-     * map_len itself (Kindle: fb0 mmap + RAM backbuffer), 0 to let the engine
-     * allocate a white fallback_w x fallback_h buffer, <0 on failure. */
+     * Runner. Return >0 when the host set r->width/height to the panel's size
+     * (Kindle also maps fb0 into r->fb_map and fills map_len/stride/bpp/
+     * xoffset/yoffset), 0 to use fallback_w x fallback_h, <0 on failure.
+     * Either way the engine then allocates the RGBA32 raster r->base
+     * (width x height x 4, white) and its shadow; the host never owns it. */
     int (*display_open)(struct Runner *r, int fallback_w, int fallback_h);
     /* Release what display_open attached. The engine then frees its own
-     * buffers (owned, shadow) and fonts. */
+     * buffers (raster, shadow) and fonts. */
     void (*display_close)(struct Runner *r);
     /* A frame has been rendered into r->base and persisted: push it to the
      * panel. The engine's dirty tracking (dirty tiles + shadow diff:
      * diff_shadow, dirty_regions, sync_shadow, clear_dirty, mark_dirty_all)
-     * yields the damaged rects. NULL: the host reads r->base itself (iOS
-     * copies the buffer into a CGImage on its own schedule). */
+     * yields the damaged rects; sync_shadow converts them to 8-bit gray into
+     * r->fb_map when the host mapped one. NULL: the host reads r->base
+     * itself (iOS wraps the buffer in an RGBX CGImage on its own schedule). */
     void (*present)(struct Runner *r);
+    /* The panel shows color. 0 (default): ctx colors are reduced to gray when
+     * set and images draw as luma, so every raster pixel has r==g==b and a
+     * gray panel gets exactly what the 8-bit raster produced (Kindle). 1:
+     * setColor/clear keep their RGB and undithered env.image draws in color
+     * (iOS). Either way the raster is RGBA32. */
+    int raster_color;
     /* Bracket every render_frame(). iOS clears its pending-render flag,
      * refreshes battery/keyboard info and schedules the next tick here. */
     void (*frame_begin)(struct Runner *r);

@@ -154,15 +154,10 @@ int berrry_resize(int width, int height, double scale) {
     if (!context || width < 1 || height < 1 || width > 8192 || height > 8192 ||
         !isfinite(scale) || scale < 0.5 || scale > 4) return -1;
     if (width == engine.width && height == engine.height && scale == engine.ui_scale) return 0;
-    size_t size = (size_t)width * height;
-    unsigned char *pixels = malloc(size), *shadow = malloc(size);
-    if (!pixels || !shadow) { free(pixels); free(shadow); return -1; }
     // A gesture started in old coordinates must not activate a newly moved zone.
     if (touching) berrry_touch(3, down_x, down_y);
-    memset(pixels, 255, size); memset(shadow, 0, size);
-    free(engine.owned); free(engine.shadow);
-    engine.base = engine.owned = pixels; engine.shadow = shadow;
-    engine.width = engine.stride = width; engine.height = height; engine.map_len = size;
+    // The engine owns the RGBA32 raster (width x height x 4) and its shadow.
+    if (raster_alloc(&engine, width, height) != 0) return -1;
     options.fallback_w = width; options.fallback_h = height; options.scale_override = scale;
     init_screen_metrics(&engine, &options);
     kernel_configure_gestures(context, &engine, &options); // thresholds scale with ui_scale
@@ -173,7 +168,11 @@ int berrry_resize(int width, int height, double scale) {
     repaint();
     return 0;
 }
-const unsigned char *berrry_pixels(void) { return engine.base; }
+const uint32_t *berrry_pixels(void) { return engine.base; }
+int berrry_pixel_gray(int x, int y) {
+    if (!engine.base || x < 0 || y < 0 || x >= engine.width || y >= engine.height) return -1;
+    return raster_gray(engine.base[(size_t)y * engine.width + x]);
+}
 const char *berrry_route(void) { return spec ? spec : ""; }
 const char *berrry_keyboard_owner(void) {
     /* Focus is the input kernel's (lib/_runtime.js); copy it out for UIKit. */
@@ -712,6 +711,7 @@ static const BerrryHost *ios_host(void) {
         .describe = ios_describe,
         .install_env = berrry_ios_install_services,
         .env_layers = 0, // no retained compositor: widgets draw their static fallback
+        .raster_color = 1, // the screen shows color: keep setColor RGB, draw images in color
         .data_root_for_writes = 1, // the app bundle is read-only
         .keyboard_inset = berrry_ios_keyboard_inset,
         .gestures = ios_gestures,

@@ -133,6 +133,7 @@ static int maybe_hot_reload_js(JSRuntime **rtp, JSContext **ctxp, Runner *r,
 static void usage(const char *argv0);
 static int parse_drag_arg(const char *s, int *start_x, int *start_y, int *end_x, int *end_y);
 static Options parse_options(int argc, char **argv);
+static BerrryHost kindle_host;   /* defined with its hooks at the bottom */
 
 /* Service stop is SIGTERM. Keep the handler async-signal-safe and let the
  * interactive loop unwind through its normal persistence/cleanup path. */
@@ -822,7 +823,7 @@ static void refresh_display(Runner *r) {
         return;   /* host build: measurement only, no panel to push to */
     }
 
-    msync(r->fb_map ? r->fb_map : r->base, r->map_len, MS_ASYNC);
+    if (r->fb_map) msync(r->fb_map, r->map_len, MS_ASYNC);
     if (r->report_dirty) {
         printf("  refresh_phase diff_ms=%lld sync_ms=%lld msync_ms=%lld\n",
                t_diff - t_diff0, t_sync - t_sync0, monotonic_ms() - t_sync);
@@ -1836,7 +1837,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--batch-hit id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--out-ppm path] [--color] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--batch-hit id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -1905,6 +1906,10 @@ static Options parse_options(int argc, char **argv) {
             opts.params_json = argv[++i];
         } else if (strcmp(argv[i], "--out-pgm") == 0 && i + 1 < argc) {
             opts.out_pgm_path = argv[++i];
+        } else if (strcmp(argv[i], "--out-ppm") == 0 && i + 1 < argc) {
+            opts.out_ppm_path = argv[++i];
+        } else if (strcmp(argv[i], "--color") == 0) {
+            kindle_host.raster_color = 1;
         } else if (strcmp(argv[i], "--font") == 0 && i + 1 < argc) {
             opts.font_path = argv[++i];
         } else if (strcmp(argv[i], "--state") == 0 && i + 1 < argc) {
@@ -2065,17 +2070,9 @@ static int kindle_display_open(Runner *r, int fallback_w, int fallback_h) {
     /* Draw into ordinary RAM, not straight into the mapped framebuffer. The
      * mapping is uncached device memory: reading it back for the dirty diff
      * measured ~8MB/s on device (519ms for one 2MB frame), and every pixel
-     * write was paying the same penalty. We render to a backbuffer and copy
-     * only the changed regions across at refresh time. */
-    unsigned char *back = (unsigned char *)malloc(map_len);
-    if (!back) {
-        munmap(base, map_len);
-        close(fd);
-        return -1;
-    }
-    memset(back, 0xff, map_len);
-
-    r->base = back;
+     * write was paying the same penalty. The engine renders into its RGBA32
+     * raster (r->base, allocated after we return) and sync_shadow converts
+     * only the changed regions to gray into the mapping at refresh time. */
     r->fb_map = base;
     r->map_len = map_len;
     r->width = (int)var.xres;
@@ -2099,8 +2096,7 @@ static void kindle_display_close(Runner *r) {
         fsync(r->fd);
         munmap(r->fb_map, r->map_len);
         close(r->fd);
-        free(r->base);
-        r->base = NULL;
+        r->fb_map = NULL;
     }
 }
 
@@ -2267,7 +2263,9 @@ static void kindle_term_resize(BerrryTerminal *t, int cols, int rows) {
 #endif
 }
 
-static const BerrryHost kindle_host = {
+/* Not const: --color (a host-smoke switch) flips raster_color so a Mac run
+ * can render the way an RGB host would. */
+static BerrryHost kindle_host = {
     .name = "kindle",
     .display_open = kindle_display_open,
     .display_close = kindle_display_close,

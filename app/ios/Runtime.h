@@ -2,7 +2,12 @@
 /* Main-thread-only adapter. The engine lives for the application lifetime. */
 int berrry_start(const char *resources, const char *documents, int width, int height, double scale);
 int berrry_resize(int width, int height, double scale);
-const unsigned char *berrry_pixels(void);
+#include <stdint.h>
+/* The engine's RGBA32 raster, engine.width x engine.height, rows packed:
+ * bytes R,G,B,A per pixel (alpha is always 0xff). */
+const uint32_t *berrry_pixels(void);
+/* One pixel as 8-bit gray (the weights the gray hosts use); -1 off-raster. */
+int berrry_pixel_gray(int x, int y);
 int berrry_tick(void);
 int berrry_touch(int phase, int x, int y); /* 0 down, 1 move, 2 up, 3 cancel */
 int berrry_key(const char *key, const char *text);

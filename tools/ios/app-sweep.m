@@ -37,7 +37,8 @@ int main(int argc, char **argv) {
         FILE *out = fopen(argv[4], "wb");
         if (!out) return 1;
         fprintf(out, "P5\n%d %d\n255\n", engine.width, engine.height);
-        fwrite(berrry_pixels(), 1, (size_t)engine.width * engine.height, out);
+        for (int y = 0; y < engine.height; y++)
+            for (int x = 0; x < engine.width; x++) fputc(berrry_pixel_gray(x, y), out);
         fclose(out);
         berrry_save();
     }

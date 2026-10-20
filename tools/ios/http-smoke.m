@@ -66,12 +66,12 @@ int main(int argc, char **argv) {
         ttf_resolve(&engine.mono_font,0x1f600,&resolved); assert(resolved == 0x1f600);
         JS_FreeValue(context,evaluate(context,"testDrawing.setFont(40,'mono');testDrawing.setColor('#FFFFFF');testDrawing.fillRect(0,0,200,200);testDrawing.setColor('#000000');testDrawing.fillText('😀',0,0)"));
         unsigned char emojiRaster[200*200];
-        for(int row=0;row<200;row++) memcpy(emojiRaster+row*200,berrry_pixels()+row*1640,200);
+        for(int row=0;row<200;row++) for(int col=0;col<200;col++) emojiRaster[row*200+col]=(unsigned char)berrry_pixel_gray(col,row);
         JS_FreeValue(context,evaluate(context,"testDrawing.setColor('#FFFFFF');testDrawing.fillRect(0,0,200,200);testDrawing.setColor('#000000');testDrawing.fillText('?',0,0)"));
         BOOL differentGlyph=NO,hasInk=NO;
         for(int row=0;row<200;row++) for(int col=0;col<200;col++) {
             if(emojiRaster[row*200+col] < 255) hasInk=YES;
-            if(emojiRaster[row*200+col] != berrry_pixels()[row*1640+col]) differentGlyph=YES;
+            if(emojiRaster[row*200+col] != berrry_pixel_gray(col,row)) differentGlyph=YES;
         }
         assert(hasInk && differentGlyph);
         puts("PASS: explicit iOS bundled font directory loads mono/symbol/emoji fallbacks and renders emoji pixels distinct from question-mark substitution");
@@ -85,8 +85,8 @@ int main(int argc, char **argv) {
             // At 2x these dots have radius 10 and spacing 14; centers 566,600,634.
             for (int dot = 0; dot < 3; dot++) {
                 int cx = 566 + dot * 34;
-                assert(berrry_pixels()[150 * 1640 + cx] == (dot == page ? 0 : 255));
-                assert(berrry_pixels()[150 * 1640 + cx + 10] == 0);
+                assert(berrry_pixel_gray(cx, 150) == (dot == page ? 0 : 255));
+                assert(berrry_pixel_gray(cx + 10, 150) == 0);
             }
         }
         repaint();
@@ -124,8 +124,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 6; i++) {
             int width = i % 2 ? 800 : 2280, height = i % 2 ? 1600 : 1640;
             assert(berrry_resize(width, height, 2) == 0);
-            assert(engine.width == width && engine.height == height && engine.stride == width);
-            assert(engine.map_len == (size_t)width * height);
+            assert(engine.width == width && engine.height == height && engine.base && engine.shadow);
             JSValue size = JS_GetPropertyStr(context, environment, "w");
             int value; JS_ToInt32(context, &value, size); JS_FreeValue(context, size);
             assert(value == width);
@@ -506,7 +505,6 @@ int main(int argc, char **argv) {
         });
         originalModule = module;
         module = evaluate(context,"({render(){globalThis.keyFrameCount=(globalThis.keyFrameCount||0)+1},onInput(){return true}})");
-        engine.focus_owner[0] = 0;
         berrry_key("x","x");
         assert(frameBegins == 1 && frameEnds == 1);
         JSValue renderedOnce = evaluate(context,"keyFrameCount===1");

@@ -175,10 +175,13 @@
 }
 - (void)drawRect:(CGRect)rect {
     if (!self.ready) return;
-    CGColorSpaceRef colors = CGColorSpaceCreateDeviceGray();
-    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, berrry_pixels(), self.pixelWidth*self.pixelHeight, NULL);
-    CGImageRef image = CGImageCreate(self.pixelWidth, self.pixelHeight, 8, 8, self.pixelWidth,
-        colors, (CGBitmapInfo)kCGImageAlphaNone, provider, NULL, false, kCGRenderingIntentDefault);
+    // The raster is RGBA32 with bytes R,G,B,A (alpha unused), rows packed.
+    CGColorSpaceRef colors = CGColorSpaceCreateDeviceRGB();
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, berrry_pixels(),
+        (size_t)self.pixelWidth*self.pixelHeight*4, NULL);
+    CGImageRef image = CGImageCreate(self.pixelWidth, self.pixelHeight, 8, 32, (size_t)self.pixelWidth*4,
+        colors, (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrderDefault,
+        provider, NULL, false, kCGRenderingIntentDefault);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     CGContextSaveGState(ctx);
     CGContextTranslateCTM(ctx, 0, self.bounds.size.height);

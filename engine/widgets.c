@@ -80,7 +80,7 @@ static void draw_placeholder_icon(Runner *r, int x, int y, int w, int h, const c
     if (w <= 0 || h <= 0) {
         return;
     }
-    int old_gray = r->gray;
+    uint32_t old_color = r->color;
     int old_line_width = r->line_width;
     int old_font_size = r->font_size;
     double old_alpha = r->alpha;
@@ -91,8 +91,8 @@ static void draw_placeholder_icon(Runner *r, int x, int y, int w, int h, const c
     }
     r->alpha = 1.0;
     r->line_width = 2;
-    fill_round_rect(r, x, y, w, h, radius, 0xff);
-    stroke_rect(r, x, y, w, h, 0x00);
+    fill_round_rect(r, x, y, w, h, radius, 0xffffffffu);
+    stroke_rect(r, x, y, w, h, 0xff000000u);
 
     char label[8];
     spec_abbrev(spec, label, sizeof(label));
@@ -101,9 +101,9 @@ static void draw_placeholder_icon(Runner *r, int x, int y, int w, int h, const c
     if (r->font_size > 30) r->font_size = 30;
     int tw = text_width(r, label);
     int th = text_height(r);
-    draw_text(r, x + (w - tw) / 2, y + (h - th) / 2, label, 0x00);
+    draw_text(r, x + (w - tw) / 2, y + (h - th) / 2, label, 0xff000000u);
 
-    r->gray = old_gray;
+    r->color = old_color;
     r->line_width = old_line_width;
     r->font_size = old_font_size;
     r->alpha = old_alpha;

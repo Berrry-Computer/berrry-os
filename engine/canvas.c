@@ -44,13 +44,13 @@ static JSValue js_ctx_clear(JSContext *ctx, JSValueConst this_val, int argc, JSV
     (void)this_val;
     Runner *r = runner(ctx);
     long long profile_started = render_profile_start(r);
-    int gray = 0xff;
+    uint32_t color = 0xffffffffu;
     if (argc > 0) {
         const char *s = JS_ToCString(ctx, argv[0]);
-        gray = color_to_gray(s);
+        color = color_parse(s);
         JS_FreeCString(ctx, s);
     }
-    fill_rect(r, 0, 0, r->width, r->height, gray);
+    fill_rect(r, 0, 0, r->width, r->height, color);
     render_profile_finish(r, RENDER_OP_CLEAR, profile_started);
     return JS_UNDEFINED;
 }
@@ -61,7 +61,7 @@ static JSValue js_ctx_set_color(JSContext *ctx, JSValueConst this_val, int argc,
     long long profile_started = render_profile_start(r);
     if (argc > 0) {
         const char *s = JS_ToCString(ctx, argv[0]);
-        r->gray = color_to_gray(s);
+        r->color = color_parse(s);
         JS_FreeCString(ctx, s);
     }
     render_profile_finish(r, RENDER_OP_SET_COLOR, profile_started);
@@ -96,7 +96,7 @@ static JSValue js_ctx_fill_rect(JSContext *ctx, JSValueConst this_val, int argc,
     long long profile_started = render_profile_start(r);
     fill_rect(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
               r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
-              js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0), r->gray);
+              js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0), r->color);
     render_profile_finish(r, RENDER_OP_FILL_RECT, profile_started);
     return JS_UNDEFINED;
 }
@@ -111,7 +111,7 @@ static JSValue js_ctx_fill_round_rect(JSContext *ctx, JSValueConst this_val, int
     fill_round_rect(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
                     r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
                     js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0),
-                    js_int_arg(ctx, argv, 4, 0), r->gray);
+                    js_int_arg(ctx, argv, 4, 0), r->color);
     render_profile_finish(r, RENDER_OP_FILL_ROUND_RECT, profile_started);
     return JS_UNDEFINED;
 }
@@ -125,7 +125,7 @@ static JSValue js_ctx_stroke_rect(JSContext *ctx, JSValueConst this_val, int arg
     long long profile_started = render_profile_start(r);
     stroke_rect(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
                 r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
-                js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0), r->gray);
+                js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0), r->color);
     render_profile_finish(r, RENDER_OP_STROKE_RECT, profile_started);
     return JS_UNDEFINED;
 }
@@ -154,7 +154,7 @@ static JSValue js_ctx_draw_line(JSContext *ctx, JSValueConst this_val, int argc,
     draw_line(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
               r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
               r->draw_offset_x + js_int_arg(ctx, argv, 2, 0),
-              r->draw_offset_y + js_int_arg(ctx, argv, 3, 0), r->gray);
+              r->draw_offset_y + js_int_arg(ctx, argv, 3, 0), r->color);
     render_profile_finish(r, RENDER_OP_DRAW_LINE, profile_started);
     return JS_UNDEFINED;
 }
@@ -168,7 +168,7 @@ static JSValue js_ctx_fill_circle(JSContext *ctx, JSValueConst this_val, int arg
     long long profile_started = render_profile_start(r);
     fill_circle(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
                 r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
-                js_int_arg(ctx, argv, 2, 0), r->gray);
+                js_int_arg(ctx, argv, 2, 0), r->color);
     render_profile_finish(r, RENDER_OP_FILL_CIRCLE, profile_started);
     return JS_UNDEFINED;
 }
@@ -182,7 +182,7 @@ static JSValue js_ctx_draw_circle(JSContext *ctx, JSValueConst this_val, int arg
     long long profile_started = render_profile_start(r);
     draw_circle(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
                 r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
-                js_int_arg(ctx, argv, 2, 0), r->gray);
+                js_int_arg(ctx, argv, 2, 0), r->color);
     render_profile_finish(r, RENDER_OP_DRAW_CIRCLE, profile_started);
     return JS_UNDEFINED;
 }
@@ -217,7 +217,7 @@ static JSValue js_ctx_fill_polygon(JSContext *ctx, JSValueConst this_val, int ar
         pts[i] += (i % 2 == 0) ? r->draw_offset_x : r->draw_offset_y;
         JS_FreeValue(ctx, v);
     }
-    fill_polygon(r, pts, n, r->gray);
+    fill_polygon(r, pts, n, r->color);
     free(pts);
     render_profile_finish(r, RENDER_OP_FILL_POLYGON, profile_started);
     return JS_UNDEFINED;
@@ -276,7 +276,7 @@ static JSValue js_ctx_fill_text(JSContext *ctx, JSValueConst this_val, int argc,
     const char *s = JS_ToCString(ctx, argv[0]);
     if (s) {
         draw_text(r, r->draw_offset_x + js_int_arg(ctx, argv, 1, 0),
-                  r->draw_offset_y + js_int_arg(ctx, argv, 2, 0), s, r->gray);
+                  r->draw_offset_y + js_int_arg(ctx, argv, 2, 0), s, r->color);
         JS_FreeCString(ctx, s);
     }
     render_profile_finish(r, RENDER_OP_FILL_TEXT, profile_started);
@@ -293,7 +293,7 @@ static JSValue js_ctx_fill_text_rotated(JSContext *ctx, JSValueConst this_val, i
     const char *s = JS_ToCString(ctx, argv[0]);
     if (s) {
         draw_text(r, r->draw_offset_x + js_int_arg(ctx, argv, 1, 0),
-                  r->draw_offset_y + js_int_arg(ctx, argv, 2, 0), s, r->gray);
+                  r->draw_offset_y + js_int_arg(ctx, argv, 2, 0), s, r->color);
         JS_FreeCString(ctx, s);
     }
     render_profile_finish(r, RENDER_OP_FILL_TEXT_ROTATED, profile_started);
