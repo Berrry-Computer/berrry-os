@@ -3964,3 +3964,31 @@ JSON and 2.7x on cold boot (it compiles function bodies lazily). QuickJS is
 about 4x cheaper per host call and uses about half the memory (6 vs 13-14MB
 peak). QuickJS at -O0 was 2.4-5.4x slower than at -O2, so `project.yml`
 builds `Runtime.m` and the QuickJS sources at -O2 even in Debug.
+
+iPad reference (median ms; peak = footprint high-water over process start):
+
+```text
+workload              JSC (interp)  QJS -O2  QJS -Os
+cold_boot                     4.55    12.16    12.69
+render_2000_calls             0.46     0.12     0.13
+json_200kb_roundtrip          1.78     3.49     3.72
+compute_mix                  18.08    17.17    18.59
+jit_probe_loop2M             70.12    53.97    57.52
+peak over start MB            13.0      6.0      5.9
+```
+
+### Android (architecture step 6)
+
+`bash tools/android/js-bench-android.sh [serial] [runs]` builds the same
+`jsbench.c` + `mac_main.c` for aarch64 (NDK 28, API 28), linking the
+`third_party/jsc` `libjsc.so` the APK ships and QuickJS at -O2 and -Os. It
+pushes the CLI, `libjsc.so`, `libc++_shared.so` and the fixtures to
+`/data/local/tmp/jsbench` (no APK, nothing under `com.vibe.os` or `/sdcard`)
+and runs each config `runs` times (default 5), one process each: `jsc-jit`
+(as the app gets it), `jsc-nodfg` (`JSC_useDFGJIT=false`), `jsc-nojit`
+(`JSC_useJIT=false`), `qjs-O2`, `qjs-Os`. On Linux `jsbench.c` reads memory
+from `/proc/self/status` (VmRSS, VmHWM as the peak) and counts anonymous
+executable mappings from `/proc/self/maps` as the JIT pool.
+`tools/android/js-bench-summary.py` prints the median over runs of each run's
+median. Raw lines: `build/jsbench-android/<serial>.log`. Android results are
+still pending: no phone was attached when the harness landed (2026-10-20).
