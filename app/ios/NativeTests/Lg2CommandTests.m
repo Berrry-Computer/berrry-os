@@ -126,6 +126,9 @@
     XCTAssertEqual(([self status:@[@"git", @"--no-optional-locks", @"status", @"--porcelain"] cwd:repo output:&output]), 0, @"%@", output);
     XCTAssertTrue([output containsString:@" M f.txt"], @"%@", output);
     XCTAssertEqual(([self status:@[@"git", @"rev-parse", @"--show-toplevel"] cwd:[repo stringByAppendingPathComponent:@"sub"] output:&output]), 0, @"%@", output);
+    // On a device the temp dir is /var/... and git reports the real path,
+    // /private/var/...; compare with that prefix dropped.
+    if ([output hasPrefix:@"/private/"] && ![repo hasPrefix:@"/private/"]) output = [output substringFromIndex:8];
     XCTAssertEqualObjects(output, [repo stringByAppendingString:@"\n"]);
     XCTAssertEqual(([self status:@[@"git", @"rev-parse", @"--is-inside-work-tree"] cwd:repo output:&output]), 0, @"%@", output);
     XCTAssertEqualObjects(output, @"true\n");
