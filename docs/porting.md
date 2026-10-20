@@ -202,6 +202,22 @@ Most of this is free if you stay inside the core API. The rules:
   contacts should ask a provider for contacts, not build an Android
   ContentResolver URI + projection + selection. Provider internals are
   per-platform; the domain call is portable.
+- **Never call `env.jni` (or an iOS native object) from a widget.** Since
+  architecture step 3 every app, widget, control and service goes through a
+  layer-4 lib: `lib/_camera.js`, `_light.js`, `_mic.js`, `_tone.js`,
+  `_player.js`, `_volume.js`, `_connectivity.js`, `_intents.js`, the activity
+  hooks in `_android.js`, and `data/providers/{contacts,calendar,sms}`. Each
+  has an `available(env)` (or `control`/`statusOnly`) check: Android backs it
+  with `env.jni`, iOS with the `env.*` object its host installs, and on a host
+  with neither it answers false so the app shows `drawUnavailable` or a
+  notice. A new port gets every app's degrade path by making those checks
+  honest; a new platform service is a new lib, not a new `env.jni` call site.
+  The table of providers and backings: [architecture.md](architecture.md#migration-steps).
+- **Navigation and lifetime are the same on every host.** 8 screens deep
+  including the root (a 9th push is refused), Back at the root does nothing,
+  `init` runs once per instance, a covered screen is not destroyed, a popped
+  parameterized screen is. A host does not re-implement this: it asks
+  `lib/_runtime.js` ([architecture.md](architecture.md#navigation-instances-and-state-saves-step-2b)).
 
 ## The ladder
 

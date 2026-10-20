@@ -1458,7 +1458,12 @@ interceptor:
   `env.back()` and the runtime's default-back wrote the same flag, and two pops
   collapsed into one before anything could count them. `lastBack` is now a
   **count** (`push_pending_back` / `take_pending_back`), and
-  `handle_pending_navigation` runs one `switch_route` per pending pop. The
+  `handle_pending_navigation` runs one `switch_route` per pending pop. (Since
+  step 2b the count is the kernel's nav queue: `env.back()` and default-back
+  each call `__runtime.navRequest('pop')`, and the engine drains
+  `navNext(depth)` one request at a time on both engines, so two pops are
+  still two entries and a refused pop at the root still prints
+  `back_empty=1`.) The
   audit also takes a **baseline** run with a hit nothing listens for and looks
   at the delta, because some widgets pop for reasons unrelated to Back
   (`gallery_image` bails out on an empty camera roll, which is every host run).
