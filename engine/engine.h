@@ -549,6 +549,21 @@ int kernel_enter(JSContext *ctx, const char *owner, int want_focus, int can_disp
 int kernel_leave(JSContext *ctx, const char *owner, int can_dispatch);
 int kernel_back(JSContext *ctx);
 void kernel_overlay(JSContext *ctx, int on);
+/* Gestures: lib/_runtime.js touch(). phase 0 DOWN (hit = zone at DOWN) ->
+ * gestureId; 1 MOVE -> KERNEL_MOVE_* bits; 2 UP -> KERNEL_GESTURE_* code |
+ * dir << 4 | KERNEL_GESTURE_CHECK_TARGET; 3 CANCEL. */
+enum {
+    KERNEL_MOVE_DRAG = 1, KERNEL_MOVE_DRAG_START = 2, KERNEL_MOVE_HOLD = 4
+};
+enum {
+    KERNEL_GESTURE_NONE = 0, KERNEL_GESTURE_TAP = 1, KERNEL_GESTURE_HOLD = 2,
+    KERNEL_GESTURE_DRAGEND = 3, KERNEL_GESTURE_SWIPE = 4, KERNEL_GESTURE_RELEASE = 5,
+    KERNEL_GESTURE_CHECK_TARGET = 256
+};
+int kernel_touch(JSContext *ctx, int phase, int x, int y, long long t_ms, const char *hit);
+int kernel_gesture_id(JSContext *ctx);
+const char *kernel_swipe_dir(int code);
+void kernel_configure_gestures(JSContext *ctx, const Runner *r, const Options *opts);
 
 /* util.c */
 void die(const char *fmt, ...);

@@ -41,7 +41,7 @@ var __runtime = (function () {
     keySlop: 80,     // tapSlop for the on-screen keyboard's "kbd:" keys
     swipeMin: 70,    // px a fast stroke must cover to be a swipe
     flingMs: 300,    // a stroke shorter than this (down->up) may be a swipe
-    holdMs: 650,     // a press held this long is a hold
+    holdMs: 500,     // a press held this long is a hold
     holdSlop: 20,    // px a hold may wander
     holdOnMove: true,// report a hold while the finger is still down
     broadcast: false // --broadcast-input: every child sees every event
@@ -274,9 +274,108 @@ var __runtime = (function () {
   function overlay(on) { overlayOn = !!on; }
 
   // --------------------------------------------------------------- gestures
-  // (a) is added in a later commit.
+  // What a raw finger stream MEANS. The host reports the physical phases of
+  // one finger -- down, move, up, cancel -- with its own coordinates and a
+  // millisecond clock, plus the zone id it found under the finger at DOWN (a
+  // hit-zone lookup is mechanism and stays in C). The kernel answers with what
+  // the host should deliver. One state machine, every host; only the numbers
+  // in cfg differ per panel.
+  //
+  //   touch(0, x, y, t, hit)  DOWN    -> gestureId (bumped on every DOWN)
+  //   touch(1, x, y, t)       MOVE    -> bits: 1 report a drag now
+  //                                            2 the drag started now
+  //                                            4 report a hold now
+  //   touch(2, x, y, t)       UP      -> code | dir << 4 | 256 if the host must
+  //                                      check the target did not change
+  //                                      code: 0 nothing, 1 tap, 2 hold,
+  //                                      3 dragend, 4 swipe, 5 release (the
+  //                                      hold was already reported on MOVE)
+  //                                      dir:  0 left 1 right 2 up 3 down
+  //   touch(3)                CANCEL  -> 0, the gesture is over
+  //
+  // The rules, in the order UP applies them:
+  //   swipe     a stroke of at least swipeMin px on one axis that took less
+  //             than flingMs. Never from the keyboard's joystick key.
+  //   key tap   a "kbd:" key (not kbd:joy) is a keystroke: released within keySlop
+  //             is a tap (or hold), never a drag, and its target is not
+  //             re-checked (the keyboard repaints its own keys).
+  //   tap/hold  released within tapSlop of the down: tap, or hold after
+  //             holdMs. Drift that briefly crossed dragStart and settled back
+  //             is still a tap -- fat fingers on e-ink do that constantly.
+  //   dragend   anything else that moved: the end of a drag.
+  var G = { down: false, x0: 0, y0: 0, t0: 0, hit: '', drag: false,
+            held: false, rx: 0, ry: 0, id: 0 };
+  var DIRS = ['left', 'right', 'up', 'down'];
+
+  function swipeDir(dx, dy) {
+    var adx = Math.abs(dx), ady = Math.abs(dy);
+    if (adx < cfg.swipeMin && ady < cfg.swipeMin) return -1;
+    if (adx >= ady) return dx < 0 ? 0 : 1;
+    return dy < 0 ? 2 : 3;
+  }
+
+  function touch(phase, x, y, t, hit) {
+    if (phase === 0) {
+      G.down = true;
+      G.x0 = x; G.y0 = y; G.t0 = t;
+      G.hit = hit ? String(hit) : '';
+      G.drag = false; G.held = false;
+      G.rx = x; G.ry = y;
+      G.id++;
+      return G.id;
+    }
+    if (phase === 3) {
+      G.down = false; G.drag = false;
+      return 0;
+    }
+    if (!G.down) return 0;
+    var dx = x - G.x0, dy = y - G.y0;
+    var adx = Math.abs(dx), ady = Math.abs(dy);
+    var dt = t - G.t0;
+    var kbd = isKeyboardHit(G.hit);
+    var joy = G.hit === 'kbd:joy';
+    if (phase === 1) {
+      var bits = 0;
+      // A hold is reported while the finger is still down, once. Keyboard keys
+      // commit on release, so their hold waits for UP.
+      if (cfg.holdOnMove && !G.held && !kbd && dt >= cfg.holdMs &&
+          adx < cfg.holdSlop && ady < cfg.holdSlop) {
+        G.held = true;
+        bits |= 4;
+      }
+      if (!G.drag && (!kbd || joy) && (adx > cfg.dragStart || ady > cfg.dragStart)) {
+        G.drag = true;
+        G.rx = G.x0; G.ry = G.y0;
+        bits |= 2;
+      }
+      if (G.drag && (cfg.dragStep <= 0 ||
+                     Math.abs(x - G.rx) > cfg.dragStep || Math.abs(y - G.ry) > cfg.dragStep)) {
+        G.rx = x; G.ry = y;
+        bits |= 1;
+      }
+      return bits;
+    }
+    // phase 2: UP
+    G.down = false;
+    G.drag = false;
+    var dir = swipeDir(dx, dy);
+    if (dir >= 0 && dt < cfg.flingMs && !joy) return 4 | (dir << 4);
+    var kind = dt >= cfg.holdMs ? 2 : 1;
+    if (kbd && !joy && adx < cfg.keySlop && ady < cfg.keySlop) return kind;
+    if (adx < cfg.tapSlop && ady < cfg.tapSlop) {
+      if (G.held) return 5;
+      return kind | 256;
+    }
+    // Moved past tapSlop: the end of a drag, whether or not the host saw it
+    // start. The joystick key never gets keySlop's leeway: moving it is the
+    // point, so past tapSlop it is a drag (terminal reads drag.ended).
+    return 3;
+  }
 
   return {
+    touch: touch,
+    gestureId: function () { return G.id; },
+    swipeDirName: function (i) { return DIRS[i] || ''; },
     configure: configure,
     begin: begin,
     event: event,

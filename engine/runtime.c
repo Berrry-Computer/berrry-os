@@ -659,6 +659,7 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
     if (kernel_load(ctx, opts) != 0) {
         goto fail;
     }
+    kernel_configure_gestures(ctx, r, opts);
     if (opts->broadcast_input) {
         JSValue cfg = JS_NewObject(ctx);
         JS_SetPropertyStr(ctx, cfg, "broadcast", JS_NewBool(ctx, 1));

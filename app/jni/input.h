@@ -129,6 +129,22 @@ const char* input_test_hit(InputManager* mgr, int x, int y);
 const char* input_test_hit_owner(InputManager* mgr, int x, int y);
 void input_set_present_hit_test(InputManager* mgr, InputPresentHitTest callback,
                                 void* context);
+
+/* The gesture classifier is policy and lives in lib/_runtime.js (touch()).
+ * The input layer reports raw phases through this hook and applies the
+ * answer; jsc_bridge installs it when the JS context comes up.
+ *   phase 0 DOWN (hit = zone at DOWN) -> gestureId
+ *   phase 1 MOVE -> bits: 1 drag report, 2 drag started, 4 hold
+ *   phase 2 UP   -> INPUT_GESTURE_* | dir << 4 | INPUT_GESTURE_CHECK_TARGET
+ *   phase 3 CANCEL */
+typedef int (*InputGestureKernel)(void* context, int phase, int x, int y,
+                                  int64_t t_ms, const char* hit);
+void input_set_gesture_kernel(InputGestureKernel fn, void* context);
+enum {
+    INPUT_GESTURE_NONE = 0, INPUT_GESTURE_TAP = 1, INPUT_GESTURE_HOLD = 2,
+    INPUT_GESTURE_DRAGEND = 3, INPUT_GESTURE_SWIPE = 4, INPUT_GESTURE_RELEASE = 5,
+    INPUT_GESTURE_CHECK_TARGET = 256
+};
 void input_push_widget(InputManager* mgr, const char* owner);
 void input_pop_widget(InputManager* mgr);
 void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int32_t action, int32_t meta);

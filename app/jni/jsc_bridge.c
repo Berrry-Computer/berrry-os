@@ -586,7 +586,31 @@ static int kernel_load(JSCBridge* b) {
         return -1;
     }
     LOGI("Loaded _runtime.js");
+    /* This host's gesture calibration (phone pixels, the documented 500ms
+     * hold and 50px swipe). The rules are the kernel's; only numbers here. */
+    static const char* k_android_gestures =
+        "__runtime.configure({dragStart: 10, dragStep: 0, tapSlop: 25, keySlop: 25,"
+        " swipeMin: 50, flingMs: 300, holdMs: 500, holdSlop: 20, holdOnMove: true});";
+    JSStringRef cs = JSStringCreateWithUTF8CString(k_android_gestures);
+    JSEvaluateScript(b->ctx, cs, NULL, NULL, 1, NULL);
+    JSStringRelease(cs);
     return 0;
+}
+
+/* lib/_runtime.js touch(): the gesture classifier the input layer reports raw
+ * finger phases to (input_set_gesture_kernel). */
+static int kernel_gesture_cb(void* context, int phase, int x, int y, int64_t t_ms,
+                             const char* hit) {
+    JSCBridge* b = (JSCBridge*)context;
+    if (!b || !b->ctx) return 0;
+    JSValueRef args[5] = {
+        JSValueMakeNumber(b->ctx, phase),
+        JSValueMakeNumber(b->ctx, x),
+        JSValueMakeNumber(b->ctx, y),
+        JSValueMakeNumber(b->ctx, (double)t_ms),
+        kernel_str_value(b, hit, 1),
+    };
+    return kernel_int(b, "touch", 5, args);
 }
 
 /* ---- slot management ---- */
@@ -4767,6 +4791,7 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
     }
     /* The input kernel loads right after the stdlib, before any widget. */
     kernel_load(bridge);
+    input_set_gesture_kernel(kernel_gesture_cb, bridge);
 
     /* Auto-load services discovered under services/<name>/index.js.
      * Each one is loaded as a singleton widget and its init() is called
@@ -5634,6 +5659,7 @@ void jsc_destroy(JSCBridge* bridge) {
     if (!bridge) return;
     g_bridge = NULL;
     if (bridge->input_mgr) input_set_present_hit_test(bridge->input_mgr, NULL, NULL);
+    input_set_gesture_kernel(NULL, NULL);
 
     /* Flush all dirty state to disk before destroying */
     flush_all_state(bridge);

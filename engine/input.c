@@ -127,6 +127,53 @@ static JSValue str_or_null(JSContext *ctx, const char *s, int empty_is_null) {
     return JS_NewString(ctx, s);
 }
 
+/* The gesture classifier (lib/_runtime.js touch()). The host reports raw
+ * finger phases with the zone it found under the finger at DOWN; what they
+ * mean -- tap, hold, drag, swipe -- is the kernel's answer. */
+int kernel_touch(JSContext *ctx, int phase, int x, int y, long long t_ms, const char *hit) {
+    JSValue args[5] = {
+        JS_NewInt32(ctx, phase), JS_NewInt32(ctx, x), JS_NewInt32(ctx, y),
+        JS_NewFloat64(ctx, (double)t_ms), str_or_null(ctx, hit, 1)
+    };
+    int out = kernel_int(ctx, "touch", 5, args);
+    JS_FreeValue(ctx, args[4]);
+    return out;
+}
+
+int kernel_gesture_id(JSContext *ctx) {
+    return kernel_int(ctx, "gestureId", 0, NULL);
+}
+
+const char *kernel_swipe_dir(int code) {
+    static const char *dirs[4] = { "left", "right", "up", "down" };
+    return dirs[(code >> 4) & 3];
+}
+
+/* This host's numbers for the shared rules: e-ink panel pixels, a swipe of
+ * an eighth of the short side (never under 70px), the documented 500ms hold
+ * (--hold-ms overrides). Holds are decided at release: evdev reports nothing
+ * for a finger that is perfectly still, so there is no MOVE to report one on.
+ * A host with other units overrides them through BerrryHost.gestures (iOS). */
+void kernel_configure_gestures(JSContext *ctx, const Runner *r, const Options *opts) {
+    JSValue cfg = JS_NewObject(ctx);
+    int short_side = r->width < r->height ? r->width : r->height;
+    int swipe_min = short_side / 8;
+    if (swipe_min < 70) swipe_min = 70;
+    JS_SetPropertyStr(ctx, cfg, "dragStart", JS_NewInt32(ctx, DRAG_THRESHOLD_PX));
+    JS_SetPropertyStr(ctx, cfg, "dragStep", JS_NewInt32(ctx, DRAG_THRESHOLD_PX));
+    JS_SetPropertyStr(ctx, cfg, "tapSlop", JS_NewInt32(ctx, TAP_DISPLACEMENT_PX));
+    JS_SetPropertyStr(ctx, cfg, "keySlop", JS_NewInt32(ctx, KEYBOARD_TAP_DISPLACEMENT_PX));
+    JS_SetPropertyStr(ctx, cfg, "swipeMin", JS_NewInt32(ctx, swipe_min));
+    JS_SetPropertyStr(ctx, cfg, "flingMs", JS_NewInt32(ctx, FLING_MS));
+    JS_SetPropertyStr(ctx, cfg, "holdMs", JS_NewInt32(ctx, opts && opts->hold_ms > 0 ? opts->hold_ms : 500));
+    JS_SetPropertyStr(ctx, cfg, "holdOnMove", JS_NewBool(ctx, 0));
+    const BerrryHost *host = berrry_engine_host();
+    if (host && host->gestures) host->gestures((Runner *)r, ctx, cfg);
+    JSValue v = kernel_call(ctx, "configure", 1, &cfg);
+    JS_FreeValue(ctx, v);
+    JS_FreeValue(ctx, cfg);
+}
+
 void kernel_event(JSContext *ctx, const char *kind, const char *hit, const char *key,
                   int touch_active, const char *owner) {
     JSValue args[5] = {
@@ -423,6 +470,7 @@ void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char *hit,
     JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, touch_y));
     JS_SetPropertyStr(ctx, touch, "downX", JS_NewInt32(ctx, touch_x));
     JS_SetPropertyStr(ctx, touch, "downY", JS_NewInt32(ctx, touch_y));
+    JS_SetPropertyStr(ctx, touch, "gestureId", JS_NewInt32(ctx, kernel_gesture_id(ctx)));
     JS_SetPropertyStr(ctx, swipe, "active", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, swipe, "dir", JS_UNDEFINED);
     JS_SetPropertyStr(ctx, drag, "startX", JS_NewInt32(ctx, 0));
@@ -648,6 +696,7 @@ static void set_env_drag_input(JSContext *ctx, JSValueConst env_obj,
     JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, y));
     JS_SetPropertyStr(ctx, touch, "downX", JS_NewInt32(ctx, start_x));
     JS_SetPropertyStr(ctx, touch, "downY", JS_NewInt32(ctx, start_y));
+    JS_SetPropertyStr(ctx, touch, "gestureId", JS_NewInt32(ctx, kernel_gesture_id(ctx)));
     JS_SetPropertyStr(ctx, swipe, "active", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, swipe, "dir", JS_UNDEFINED);
     JS_SetPropertyStr(ctx, drag, "startX", JS_NewInt32(ctx, start_x));
@@ -714,6 +763,7 @@ void set_env_press_feedback_input(JSContext *ctx, JSValueConst env_obj,
     JS_SetPropertyStr(ctx, touch, "y", JS_NewInt32(ctx, y));
     JS_SetPropertyStr(ctx, touch, "downX", JS_NewInt32(ctx, x));
     JS_SetPropertyStr(ctx, touch, "downY", JS_NewInt32(ctx, y));
+    JS_SetPropertyStr(ctx, touch, "gestureId", JS_NewInt32(ctx, kernel_gesture_id(ctx)));
     JS_SetPropertyStr(ctx, swipe, "active", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, swipe, "dir", JS_UNDEFINED);
     JS_SetPropertyStr(ctx, drag, "startX", JS_NewInt32(ctx, x));
@@ -768,7 +818,8 @@ static JSValue js_input_event_from_env(JSContext *ctx, JSValueConst env_obj,
         "altLatched", "symLatched", "ctrlLatched", "commandLatched", NULL
     };
     static const char *touch_props[] = {
-        "active", "down", "type", "x", "y", "downX", "downY", "startX", "startY", NULL
+        "active", "down", "type", "x", "y", "downX", "downY", "startX", "startY",
+        "gestureId", NULL
     };
     static const char *swipe_props[] = {
         "active", "dir", "startX", "startY", "x", "y", "dx", "dy", NULL

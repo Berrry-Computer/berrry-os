@@ -1212,21 +1212,6 @@ static int dispatch_touch_hit(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
                                    touch_type && *touch_type ? touch_type : "tap", 0);
 }
 
-static const char *swipe_dir_for_delta(int dx, int dy, int threshold) {
-    int adx = abs(dx);
-    int ady = abs(dy);
-    if (adx < threshold && ady < threshold) {
-        return NULL;
-    }
-    if (adx >= ady && adx >= threshold) {
-        return dx < 0 ? "left" : "right";
-    }
-    if (ady >= threshold) {
-        return dy < 0 ? "up" : "down";
-    }
-    return NULL;
-}
-
 static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValue *modp,
                             JSValue *ctx_objp, JSValue *env_objp,
                             const Options *opts, char **state_pathp,
@@ -1279,9 +1264,6 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
     int touch_last_x = 0;
     int touch_last_y = 0;
     int touch_started = 0;
-    int drag_started = 0;
-    int drag_report_x = 0;
-    int drag_report_y = 0;
     char touch_pressed_hit[HIT_ID_LEN];
     touch_pressed_hit[0] = '\0';
     GestureTarget touch_target;
@@ -1318,7 +1300,6 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                 touch_was_down = 0;
                 touching = 0;
                 tracking = -1;
-                drag_started = 0;
                 touch_pressed_hit[0] = '\0';
                 memset(&touch_target, 0, sizeof(touch_target));
                 next_timer = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0;
@@ -1527,9 +1508,6 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                     touch_last_x = sx;
                     touch_last_y = sy;
                     touch_started = 1;
-                    drag_started = 0;
-                    drag_report_x = sx;
-                    drag_report_y = sy;
                     touch_pressed_hit[0] = '\0';
                     /* A fast typist can release A and press B before the evdev
                      * drain reaches its boundary. Deliver A before rendering
@@ -1546,6 +1524,9 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                     gesture_target_at(r, sx, sy, &touch_target);
                     snprintf(touch_pressed_hit, sizeof(touch_pressed_hit), "%s",
                              touch_target.hit);
+                    /* lib/_runtime.js classifies the gesture; DOWN only
+                     * records where and on what it started. */
+                    (void)kernel_touch(ctx, 0, sx, sy, touch_start_ms, touch_pressed_hit);
                     if (str_starts_with(touch_pressed_hit, "kbd:")) {
                         r->key_trace_active_id = ++r->key_trace_next_id;
                         r->key_trace_active_start_ms = touch_start_ms;
@@ -1590,21 +1571,8 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                 } else if (touching && touch_was_down && touch_started) {
                     touch_last_x = sx;
                     touch_last_y = sy;
-                    int dx = sx - touch_start_x;
-                    int dy = sy - touch_start_y;
-                    int adx = abs(dx);
-                    int ady = abs(dy);
-                    int keyboard_touch = str_starts_with(touch_pressed_hit, "kbd:");
-                    int keyboard_joy = strcmp(touch_pressed_hit, "kbd:joy") == 0;
-                    if ((!keyboard_touch || keyboard_joy) &&
-                        !drag_started && (adx > DRAG_THRESHOLD_PX || ady > DRAG_THRESHOLD_PX)) {
-                        drag_started = 1;
-                        drag_report_x = touch_start_x;
-                        drag_report_y = touch_start_y;
-                    }
-                    if (drag_started &&
-                        (abs(sx - drag_report_x) > DRAG_THRESHOLD_PX ||
-                         abs(sy - drag_report_y) > DRAG_THRESHOLD_PX)) {
+                    int move_bits = kernel_touch(ctx, 1, sx, sy, monotonic_ms(), NULL);
+                    if (move_bits & KERNEL_MOVE_DRAG) {
                         if (module_has_on_input(ctx, *modp)) {
                             const char *pressed = touch_target.hit[0] ? touch_target.hit : NULL;
                             printf("interactive_drag_active start=%d,%d end=%d,%d dx=%d dy=%d pressed=%s\n",
@@ -1630,33 +1598,29 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                                 return -1;
                             }
                         }
-                        drag_report_x = sx;
-                        drag_report_y = sy;
                     }
                 } else if (!touching && touch_was_down && touch_started) {
                     touch_last_x = sx;
                     touch_last_y = sy;
                     int dx = touch_last_x - touch_start_x;
                     int dy = touch_last_y - touch_start_y;
-                    int threshold = r->width < r->height ? r->width / 8 : r->height / 8;
-                    if (threshold < 70) threshold = 70;
                     long long touch_ms = touch_start_ms > 0 ? monotonic_ms() - touch_start_ms : 0;
-                    const char *dir = swipe_dir_for_delta(dx, dy, threshold);
-                    int keyboard_joy = strcmp(touch_pressed_hit, "kbd:joy") == 0;
-                    int is_fling = dir && touch_ms < FLING_MS && !keyboard_joy;
-                    int small_displacement = abs(dx) < TAP_DISPLACEMENT_PX && abs(dy) < TAP_DISPLACEMENT_PX;
+                    int gesture = kernel_touch(ctx, 2, touch_last_x, touch_last_y, monotonic_ms(), NULL);
+                    int gesture_code = gesture & 15;
+                    const char *dir = kernel_swipe_dir(gesture);
+                    /* HOLD vs TAP is the kernel's call (holdMs); RELEASE does
+                     * not occur here (holds are decided at release). */
+                    const char *gesture_kind = gesture_code == KERNEL_GESTURE_HOLD ? "hold" : "tap";
                     int keyboard_touch = str_starts_with(touch_pressed_hit, "kbd:");
-                    int keyboard_displacement = abs(dx) < KEYBOARD_TAP_DISPLACEMENT_PX &&
-                                                abs(dy) < KEYBOARD_TAP_DISPLACEMENT_PX;
                     if (r->key_trace_active_id > 0) {
-                        printf("key_trace id=%d phase=up x=%d y=%d dx=%d dy=%d touch_ms=%lld keyboard=%d drag_started=%d dt=%lld\n",
+                        printf("key_trace id=%d phase=up x=%d y=%d dx=%d dy=%d touch_ms=%lld keyboard=%d gesture=%d dt=%lld\n",
                                r->key_trace_active_id, touch_last_x, touch_last_y, dx, dy,
-                               touch_ms, keyboard_touch ? 1 : 0, drag_started,
+                               touch_ms, keyboard_touch ? 1 : 0, gesture,
                                monotonic_ms() - r->key_trace_active_start_ms);
                         fflush(stdout);
                     }
                     int batch_input = module_has_on_input(ctx, *modp);
-                    if (is_fling) {
+                    if (gesture_code == KERNEL_GESTURE_SWIPE) {
                         if (batch_input) {
                             swipes++;
                             printf("interactive_swipe=%s start=%d,%d end=%d,%d dx=%d dy=%d\n",
@@ -1672,8 +1636,12 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                             close_input_fd(fd, grabbed);
                             return -1;
                         }
-                    } else if (keyboard_touch && keyboard_displacement) {
-                        const char *kind = touch_ms >= opts->hold_ms ? "hold" : "tap";
+                    } else if ((gesture_code == KERNEL_GESTURE_TAP ||
+                                gesture_code == KERNEL_GESTURE_HOLD) &&
+                               !(gesture & KERNEL_GESTURE_CHECK_TARGET)) {
+                        /* A keyboard key: addressed by the key it went down
+                         * on, no target re-check. */
+                        const char *kind = gesture_kind;
                         int *countp = strcmp(kind, "hold") == 0 ? &holds : &taps;
                         if (batch_input) {
                             (*countp)++;
@@ -1694,7 +1662,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                             close_input_fd(fd, grabbed);
                             return -1;
                         }
-                    } else if (drag_started || !small_displacement) {
+                    } else if (gesture_code == KERNEL_GESTURE_DRAGEND) {
                         if (batch_input) {
                             drags++;
                             const char *pressed = touch_target.hit[0] ? touch_target.hit : NULL;
@@ -1724,8 +1692,9 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                                 return -1;
                             }
                         }
-                    } else {
-                        const char *kind = touch_ms >= opts->hold_ms ? "hold" : "tap";
+                    } else if (gesture_code == KERNEL_GESTURE_TAP ||
+                               gesture_code == KERNEL_GESTURE_HOLD) {
+                        const char *kind = gesture_kind;
                         int *countp = strcmp(kind, "hold") == 0 ? &holds : &taps;
                         if (batch_input) {
                             GestureTarget now_target;
@@ -1768,16 +1737,17 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                         return -1;
                     }
                     touch_started = 0;
-                    drag_started = 0;
                     touch_pressed_hit[0] = '\0';
                     memset(&touch_target, 0, sizeof(touch_target));
                     next_timer = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0;
                 }
                 touch_was_down = touching;
                 if (!touching && tracking < 0) {
+                    if (touch_started) {
+                        (void)kernel_touch(ctx, 3, sx, sy, monotonic_ms(), NULL);
+                    }
                     touch_was_down = 0;
                     touch_started = 0;
-                    drag_started = 0;
                     touch_pressed_hit[0] = '\0';
                     memset(&touch_target, 0, sizeof(touch_target));
                 }
@@ -1901,7 +1871,7 @@ static Options parse_options(int argc, char **argv) {
     opts.param_format = NULL;
     opts.input_path = "/dev/input/event1";
     opts.report_each_frame = 1;
-    opts.hold_ms = 650;
+    opts.hold_ms = 500;
     opts.refresh_mode = parse_refresh_mode(getenv("BERRRY_KINDLE_REFRESH"), REFRESH_BARE);
     if (opts.refresh_mode < 0) {
         opts.refresh_mode = REFRESH_BARE;
