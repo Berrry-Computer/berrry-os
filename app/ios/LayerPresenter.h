@@ -1,0 +1,37 @@
+#pragma once
+/* Core Animation presenter for the engine's retained layers (env.layers).
+ *
+ * The shared layer engine (engine/layers/) keeps the model, the clock, hit
+ * testing and damage; every frame it hands this presenter the scene as data
+ * (LayerSceneItem, engine/layers/layer_engine.h) through
+ * BerrryHost.layers_present. Each layer becomes one CALayer above the
+ * engine's base raster: contents uploaded only when the layer's pixels change
+ * (texture serial + version), transform / opacity / clip set per frame inside
+ * a CATransaction with implicit animations off, so the engine's own clock
+ * decides every in-between frame. A frame the scene cannot express (a page
+ * swipe, a perspective matrix) the engine composites in software instead and
+ * this presenter takes its layers down for that frame. */
+#import <QuartzCore/QuartzCore.h>
+#import <UIKit/UIKit.h>
+#include "../../engine/layers/layer_engine.h"
+
+@interface BerrryLayerPresenter : NSObject
+/* Layers go into a container at the bottom of `view`'s layer, under any
+ * native subviews. `view` must be the canvas showing the engine's raster. */
+- (instancetype)initWithView:(UIView *)view;
+/* How many raster pixels one point holds (the screen scale). */
+@property(nonatomic) CGFloat pixelsPerPoint;
+/* Counters for tests: contents uploads and frames presented so far. */
+@property(nonatomic, readonly) NSUInteger uploads;
+@property(nonatomic, readonly) NSUInteger frames;
+@property(nonatomic, readonly) NSUInteger liveLayers;
+@end
+
+/* Make `presenter` the target of BerrryHost.layers_present (nil = none: the
+ * engine composites layers in software into the raster). Main thread. */
+void berrry_set_layer_presenter(BerrryLayerPresenter *presenter);
+/* The BerrryHost.layers_present body (Runtime.m forwards to it): 1 = shown,
+ * 0 = no presenter, composite in software. (NULL, 0) takes every layer down. */
+int berrry_layer_presenter_present(const LayerSceneItem *items, int count);
+/* Live CALayers of the installed presenter (0 without one), for tests. */
+int berrry_layer_presenter_live(void);

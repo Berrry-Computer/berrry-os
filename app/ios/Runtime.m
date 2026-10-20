@@ -5,6 +5,7 @@
  * The engine sources are compiled separately; this file fills the engine's
  * BerrryHost table (ios_host() at the bottom) and drives it from UIKit. */
 #include "../../engine/engine.h"
+#import "LayerPresenter.h"
 
 static const BerrryHost *ios_host(void);
 
@@ -219,11 +220,19 @@ int berrry_tick(void) {
             down_x, down_y, drag_x, drag_y, 0, NULL, &touch_target);
         return 1;
     }
+    // Retained layers: a frame the engine composes without JS (an animation
+    // step). With the Core Animation presenter it only moves CALayers; the
+    // raster changes (1) when it falls back to the software compositor.
+    int layers_changed = 0;
+    if (berrry_layers_wait_ms(&engine) == 0) layers_changed = berrry_layers_frame(&engine);
     if (engine.pending_render || (next_tick && monotonic_ms() >= next_tick)) {
         set_env_input(context, environment, NULL, 0, 0, 0);
-        return repaint() == 0;
+        return repaint() == 0 || layers_changed;
     }
-    return 0;
+    return layers_changed;
+}
+int berrry_layers_animating(void) {
+    return context && berrry_layers_wait_ms(&engine) >= 0;
 }
 int berrry_touch(int phase, int x, int y) {
     if (!context) return 0;
@@ -650,6 +659,11 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
 /* ---- BerrryHost (engine/berrry_host.h) ---- */
 
 static void ios_frame_begin(Runner *r) { (void)r; berrry_ios_frame_boundary(1); }
+// env.layers on Core Animation (LayerPresenter.m); 0 = composite in software.
+static int ios_layers_present(Runner *r, const LayerSceneItem *items, int count) {
+    (void)r;
+    return berrry_layer_presenter_present(items, count);
+}
 static void ios_frame_end(Runner *r) { (void)r; berrry_ios_frame_boundary(0); }
 static void ios_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps) {
     (void)r; (void)system;
@@ -710,7 +724,9 @@ static const BerrryHost *ios_host(void) {
         .frame_end = ios_frame_end,
         .describe = ios_describe,
         .install_env = berrry_ios_install_services,
-        .env_layers = 0, // no retained compositor: widgets draw their static fallback
+        .env_layers = 1, // retained layers: Core Animation, software fallback
+        .layer_cadence = LAYER_CADENCE_VSYNC, // an LCD: animate at the display link
+        .layers_present = ios_layers_present,
         .raster_color = 1, // the screen shows color: keep setColor RGB, draw images in color
         .data_root_for_writes = 1, // the app bundle is read-only
         .keyboard_inset = berrry_ios_keyboard_inset,

@@ -1136,6 +1136,32 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["Apps"].waitForExistence(timeout: 5))
     }
 
+    func testLayersOnCoreAnimation() {
+        // dev/layertest@full: retained cards + a painted texture over raster swatches.
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launchEnvironment["BERRRY_TEST_OPEN"] = "berrry://app.layertest@full"
+        app.launch()
+        XCTAssertTrue(app.buttons["lt_step"].waitForExistence(timeout: 10))
+        let first = XCTAttachment(screenshot: app.screenshot())
+        first.name = "Layer test"; first.lifetime = .keepAlways; add(first)
+        app.buttons["lt_step"].tap()
+        // From the second frame on, the layers are CALayers (LayerPresenter.m).
+        XCTAssertTrue(app.buttons["lt_comp_host"].waitForExistence(timeout: 5))
+        sleep(1)
+        let stepped = XCTAttachment(screenshot: app.screenshot())
+        stepped.name = "Layer test after a step"; stepped.lifetime = .keepAlways; add(stepped)
+        app.terminate()
+        let lab = XCUIApplication()
+        lab.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        lab.launchEnvironment["BERRRY_TEST_OPEN"] = "berrry://app.present_lab@full"
+        lab.launch()
+        XCTAssertTrue(lab.buttons["back_btn"].waitForExistence(timeout: 10))
+        sleep(2)
+        let shot = XCTAttachment(screenshot: lab.screenshot())
+        shot.name = "PRESENT Lab"; shot.lifetime = .keepAlways; add(shot)
+    }
+
     func testLauncherNotesAndPersistence() {
         let app = XCUIApplication()
         app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString

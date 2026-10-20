@@ -50,8 +50,9 @@ module.exports = {
     ctx.setColor('#000000');
     ctx.setFont(FONT.title);
     ctx.fillText('Layer test', PAD, PAD);
+    var titleH = ctx.measureText('Layer test').height;
     ctx.setFont(FONT.small);
-    ctx.fillText(env.layers ? 'env.layers present' : 'no env.layers on this host', PAD, PAD + 32);
+    ctx.fillText(env.layers ? 'env.layers present' : 'no env.layers on this host', PAD, PAD + titleH + GAP);
     drawButton(ctx, env, 'Step', w - PAD - 140, PAD, 140, 72, 'lt_step', { filled: true });
 
     // Immediate-mode color swatches: the raster's own color path (gray on
@@ -114,5 +115,8 @@ module.exports = {
     s.stats = { count: st.count, cadence: st.cadence, damage: st.damage,
                 compositor: st.compositor || '', animating: st.animating,
                 caps: env.capabilities ? !!env.capabilities.layers : null };
+    // Which compositor drew the last frame, as a zone UI tests can find
+    // (lt_comp_host = Core Animation on iOS). Invisible, never tapped.
+    env.hitZone(PAD, PAD, 4, 4, 'lt_comp_' + (st.compositor || 'cpu'));
   }
 };

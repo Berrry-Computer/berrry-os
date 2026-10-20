@@ -5,6 +5,7 @@
 #import "CommandWasi.h"
 #import "MapTestFixture.h"
 #import "KeyboardInput.h"
+#import "LayerPresenter.h"
 
 @interface BerrryView : UIView
 @property(nonatomic,strong) BerrryNativeServices *nativeServices;
@@ -16,6 +17,7 @@
 @property(nonatomic) int pixelHeight;
 @property(nonatomic) BOOL ready;
 @property(nonatomic,strong) CADisplayLink *displayLink;
+@property(nonatomic,strong) BerrryLayerPresenter *layerPresenter;
 @property(nonatomic,strong) NSArray *zoneElements;
 @property(nonatomic,copy) NSString *zoneSignature;
 @end
@@ -101,6 +103,7 @@
         self.pixelWidth = width; self.pixelHeight = height;
         self.contentScaleFactor = scale;
         self.zoneSignature = nil;
+        self.layerPresenter.pixelsPerPoint = scale;
         [self setNeedsDisplay];
         return;
     }
@@ -164,6 +167,17 @@
         return;
     }
     [self becomeFirstResponder];
+    // env.layers draws through Core Animation: one CALayer per layer above the raster.
+    self.layerPresenter = [[BerrryLayerPresenter alloc] initWithView:self];
+    self.layerPresenter.pixelsPerPoint = scale;
+    berrry_set_layer_presenter(self.layerPresenter);
+#if DEBUG
+    // UI tests open a screen without the simulator's deep-link prompt, which
+    // does not always hand the link over. Same parser and limits as a link.
+    NSString *testOpen = NSProcessInfo.processInfo.environment[@"BERRRY_TEST_OPEN"];
+    if (testOpen.length && NSProcessInfo.processInfo.environment[@"BERRRY_TEST_RUN"])
+        berrry_open_link(testOpen.UTF8String);
+#endif
     self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
     self.displayLink.preferredFramesPerSecond = 30;
     [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
@@ -171,6 +185,9 @@
 }
 - (void)tick:(CADisplayLink *)link {
     if (berrry_tick()) [self setNeedsDisplay];
+    // Layer animations step on this link: full rate while they run, 30 at rest.
+    NSInteger fps = berrry_layers_animating() ? 60 : 30;
+    if (link.preferredFramesPerSecond != fps) link.preferredFramesPerSecond = fps;
     [self syncKeyboard];
 }
 - (void)drawRect:(CGRect)rect {

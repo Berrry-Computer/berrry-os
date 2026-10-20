@@ -9,6 +9,8 @@ const uint32_t *berrry_pixels(void);
 /* One pixel as 8-bit gray (the weights the gray hosts use); -1 off-raster. */
 int berrry_pixel_gray(int x, int y);
 int berrry_tick(void);
+/* Retained layers want frames (an animation or a settle is running). */
+int berrry_layers_animating(void);
 int berrry_touch(int phase, int x, int y); /* 0 down, 1 move, 2 up, 3 cancel */
 int berrry_key(const char *key, const char *text);
 void berrry_save(void);
