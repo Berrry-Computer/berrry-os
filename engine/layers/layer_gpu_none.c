@@ -25,3 +25,14 @@ int layer_engine_gpu_animate_and_present(LayerEngine* e, int64_t now_ms) {
 int layer_engine_gpu_present_base(LayerEngine* e) { (void)e; return 0; }
 
 int request_gpu_swipe_capture(LayerEngine* e) { (void)e; return 0; }
+
+/* Without Android there is no logcat: diagnostics go to stderr. */
+#include <stdarg.h>
+void layer_log(char level, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(stderr, "%c/VibeLayers: ", level);
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    va_end(ap);
+}

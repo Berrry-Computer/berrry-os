@@ -42,8 +42,8 @@ $JNI/input.c
 $JNI/widget.c
 $JNI/hotreload.c
 $JNI/jsc_bridge.c
-$JNI/layer_model.c
-$JNI/layer_cpu.c
+$PROJECT_DIR/engine/layers/layer_model.c
+$PROJECT_DIR/engine/layers/layer_cpu.c
 $JNI/layer_gpu.c
 $JNI/jni_bridge.c
 $JNI/haptics.c
@@ -117,7 +117,7 @@ SKIPPED=0
 LINK_NEEDED=0
 
 # Common compiler flags
-CFLAGS="-fPIC -O2 -fvisibility=default -I$JNI -I$GLUE -I$SYSROOT/usr/include -Wno-unused-command-line-argument"
+CFLAGS="-fPIC -O2 -fvisibility=default -I$JNI -I$PROJECT_DIR/engine/layers -I$GLUE -I$SYSROOT/usr/include -Wno-unused-command-line-argument"
 
 for src in $SRC_FILES; do
     [ -f "$src" ] || continue

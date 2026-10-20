@@ -3,8 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include "renderer.h"
-#include "font.h"
+#include "layer_surface.h"
 #include "layer_schema.h"
 
 typedef struct LayerEngine LayerEngine;

@@ -313,7 +313,7 @@ static void rebuild_texture(LayerEngine* e, Layer* l) {
                                r > 3 ? r - 3 : 0, l->fill);
     }
     if (!l->icon && e->font && l->label[0]) {
-        float old_size = e->font->current_size;
+        float old_size = font_get_size(e->font);
         font_set_size(e->font, (float)l->font_size);
         TextMetrics m = font_measure_text(e->font, l->label);
         font_render_text(e->font, &tex, l->label,

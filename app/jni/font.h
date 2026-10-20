@@ -12,10 +12,8 @@ struct FontRenderer {
     FontRenderer* fallback; /* optional fallback for missing glyphs */
 };
 
-typedef struct {
-    int w;
-    int h;
-} TextMetrics;
+/* TextMetrics and the FontRenderer typedef come from layer_surface.h (via
+ * renderer.h): the layer engine renders card labels through this API. */
 
 int font_init(FontRenderer* fr, const char* font_path);
 void font_set_size(FontRenderer* fr, float size);

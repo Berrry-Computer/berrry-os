@@ -26,6 +26,7 @@ void fb_fill_round_rect(FrameBuffer* fb, int x, int y, int w, int h, int r, uint
 void fb_fill_polygon(FrameBuffer* fb, const int* p, int n, uint32_t c) { (void)fb; (void)p; (void)n; (void)c; }
 void fb_fill_circle(FrameBuffer* fb, int x, int y, int r, uint32_t c) { (void)fb; (void)x; (void)y; (void)r; (void)c; }
 void font_set_size(FontRenderer* f, float s) { (void)f; (void)s; }
+float font_get_size(FontRenderer* f) { (void)f; return 0.0f; }
 TextMetrics font_measure_text(FontRenderer* f, const char* t) {
     (void)f; (void)t;
     TextMetrics m;

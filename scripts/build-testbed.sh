@@ -51,9 +51,9 @@ mkdir -p "$OBJ_DIR" "$(dirname "$BIN")"
 # Reused app sources (self-contained; platform-bound ones are stubbed below).
 JNI_SRC="
 $JNI/jsc_bridge.c
-$JNI/layer_model.c
-$JNI/layer_cpu.c
-$JNI/layer_gpu_none.c
+$PROJECT_DIR/engine/layers/layer_model.c
+$PROJECT_DIR/engine/layers/layer_cpu.c
+$PROJECT_DIR/engine/layers/layer_gpu_none.c
 $JNI/renderer.c
 $JNI/font.c
 $JNI/input.c
@@ -100,7 +100,7 @@ for h in "$JNI"/*.h "$GLUE"/*.h "$SYSROOT"/usr/include/JavaScriptCore/*.h; do
 done
 
 # Pass STATE_DIR as a C string literal (quotes must survive into the compiler).
-CFLAGS="-fPIC -O2 -I$JNI -I$GLUE -I$SYSROOT/usr/include -Wno-unused-command-line-argument"
+CFLAGS="-fPIC -O2 -I$JNI -I$PROJECT_DIR/engine/layers -I$GLUE -I$SYSROOT/usr/include -Wno-unused-command-line-argument"
 
 echo "Compiling testbed (sandbox state: $SANDBOX_STATE)..."
 LINK_NEEDED=0

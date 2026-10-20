@@ -238,6 +238,10 @@ void font_set_size(FontRenderer* fr, float size) {
     fr->current_scale = stbtt_ScaleForPixelHeight(INFO(fr), size);
 }
 
+float font_get_size(FontRenderer* fr) {
+    return fr ? fr->current_size : 0.0f;
+}
+
 void font_render_text(FontRenderer* fr, FrameBuffer* fb, const char* text, int x, int y, uint32_t color, float alpha) {
     if (!fr->info || !fr->font_data || !text) return;
 
