@@ -3945,3 +3945,19 @@ while an escape sequence is incomplete. The exported screenshot in
 and the subsequent prompt/cursor render correctly without leftover redraw text.
 The signed iPad build passed in `build/ios-terminal-edit-device.log`; physical
 iPad execution remains pending the live, older Xcode test preflight.
+
+## JS engine benchmark (JSC vs QuickJS, no JIT)
+
+`app/ios/JSBench/` runs the same workloads (cold boot of `_stdlib.js` plus 8
+real modules, a 2000-host-call render, 218KB JSON, a compute mix) in system
+JavaScriptCore and in the QuickJS the app embeds. Run it with
+`bash tools/ios/js-bench-ios.sh device <udid>`, `... sim <udid>`, or
+`bash tools/ios/js-bench-mac.sh`; grep the logs under `build/jsbench-ios/`
+for `JSBENCH`.
+
+iPad Air 5 (iOS 16.5.1), median ms: JSC runs interpreter-only there (no JIT
+region). JSC and QuickJS -O2 are even on plain JS. JSC is about 2x faster on
+JSON and 2.7x on cold boot (it compiles function bodies lazily). QuickJS is
+about 4x cheaper per host call and uses about half the memory (6 vs 13-14MB
+peak). QuickJS at -O0 was 2.4-5.4x slower than at -O2, so `project.yml`
+builds `Runtime.m` and the QuickJS sources at -O2 even in Debug.

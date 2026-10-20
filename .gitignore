@@ -93,4 +93,5 @@ vibe/android/eink/minimal_phone/data/.agent-handoff.json
 
 # Generated iOS project (source is app/ios/project.yml)
 app/ios/Berrry.xcodeproj/
+app/ios/JSBench/JSBench.xcodeproj/
 app/ios/Info.plist

@@ -1,0 +1,36 @@
+#!/bin/bash
+# Run the JS engine benchmark (app/ios/JSBench) on an iOS device or simulator.
+#   tools/ios/js-bench-ios.sh device 00008103-0009313214D0801E
+#   tools/ios/js-bench-ios.sh sim    25A97D79-BA0F-4E36-874C-A1500B2733F7
+# Runs three QuickJS optimization levels: Debug (-O0, what scripts/build-ios.sh ships),
+# Release (-Os), Release with GCC_OPTIMIZATION_LEVEL=2. Each engine runs in its own
+# test process (one -only-testing per xcodebuild) so footprint numbers are isolated.
+# Results: build/jsbench-ios/<kind>-<cfg>-<engine>.log (grep JSBENCH).
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+kind="${1:?device|sim}"
+id="${2:?destination id}"
+cd "$ROOT"
+bash tools/ios/stage-js-bench.sh >/dev/null
+xcodegen generate --spec app/ios/JSBench/project.yml >/dev/null
+if [[ "$kind" == device ]]; then sdk=iphoneos; else sdk=iphonesimulator; fi
+OUT="$ROOT/build/jsbench-ios"
+mkdir -p "$OUT"
+for variant in "Debug:" "Release:" "Release:GCC_OPTIMIZATION_LEVEL=2"; do
+  cfg="${variant%%:*}"
+  extra="${variant#*:}"
+  tag="$cfg${extra:+-O2}"
+  dd="$ROOT/build/jsbench-dd-$kind-$tag"
+  xcodebuild build-for-testing -project app/ios/JSBench/JSBench.xcodeproj -scheme JSBench \
+    -configuration "$cfg" -sdk "$sdk" -destination "id=$id" -derivedDataPath "$dd" \
+    -allowProvisioningUpdates ${extra:+"$extra"} > "$OUT/$kind-$tag-build.log" 2>&1 \
+    || { echo "build failed: $OUT/$kind-$tag-build.log"; exit 1; }
+  for t in testJSC testQuickJS; do
+    rm -rf "$OUT/$kind-$tag-$t.xcresult"
+    xcodebuild test-without-building -project app/ios/JSBench/JSBench.xcodeproj -scheme JSBench \
+      -configuration "$cfg" -sdk "$sdk" -destination "id=$id" -derivedDataPath "$dd" \
+      -only-testing:JSEngineBenchTests/JSEngineBenchTests/$t \
+      -resultBundlePath "$OUT/$kind-$tag-$t.xcresult" > "$OUT/$kind-$tag-$t.log" 2>&1 || true
+    grep -h "^JSBENCH" "$OUT/$kind-$tag-$t.log" | sort -u || echo "no JSBENCH lines in $OUT/$kind-$tag-$t.log"
+  done
+done
