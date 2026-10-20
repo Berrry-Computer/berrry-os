@@ -2,7 +2,32 @@
 // Usage: var sms = require('./sms');
 //        sms.threads(env).then(function(threads) { ... })
 
+//
+// Availability (widget-facing):
+//   sms.available(env)          -> bool  the Android SMS store (content://sms
+//                                        via env.jni) can be read
+//   sms.composeAvailable(env)   -> bool  no store, but a system composer (iOS
+//                                        env.messages): write here, send there
+//   sms.compose(env, to, body)  -> bool  open the system composer
+//   sms.composeResult(env)      -> 'sent' | 'failed' | other | null
+
 var content = require('./_content.js');
+
+function available(env) {
+  return hasJni(env, 'sms') && hostSupports(env, 'contentProvider');
+}
+
+function composeAvailable(env) {
+  return !available(env) && !!env.messages && !!(env.capabilities || {}).messageHandoff;
+}
+
+function compose(env, to, body) {
+  return composeAvailable(env) ? !!env.messages.compose(to, body) : false;
+}
+
+function composeResult(env) {
+  return composeAvailable(env) ? env.messages.result() : null;
+}
 
 var INBOX_COLUMNS = ['address', 'body', 'date', 'read', 'thread_id', 'type'];
 
@@ -208,6 +233,10 @@ function markRead(env, threadId) {
 }
 
 module.exports = {
+  available: available,
+  composeAvailable: composeAvailable,
+  compose: compose,
+  composeResult: composeResult,
   threads: threads,
   messages: messages,
   send: send,

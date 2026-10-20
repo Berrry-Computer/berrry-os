@@ -20,17 +20,17 @@ var _useObserver = false;
 var _isDefault = null;
 var _lastDefChk = 0;
 
-// Everything here reads the Android SMS content provider through env.jni.
-// Without it there is nothing to load, and the "Loading messages..." screen
-// would sit there forever.
+// Everything here reads the host SMS store through data/providers/sms (Android:
+// the SMS content provider). Without it there is nothing to load, and the
+// "Loading messages..." screen would sit there forever.
 function smsAvailable(env) {
-  return hasJni(env, 'sms') && hostSupports(env, 'contentProvider');
+  return smsProvider.available(env);
 }
 
 // iOS gives apps no message store, only the system compose sheet: the user
 // writes here, reviews in Messages and sends from there.
 function composeOnly(env) {
-  return !smsAvailable(env) && !!env.messages && !!(env.capabilities || {}).messageHandoff;
+  return smsProvider.composeAvailable(env);
 }
 
 var COMPOSE_FIELDS = {
@@ -44,7 +44,7 @@ function composeInput(env) {
   if (hit === 'compose_send') {
     var to = String(s.composeTo || '').trim();
     if (!to && !String(s.composeBody || '').trim()) { s.composeNote = 'Add a recipient or a message.'; return true; }
-    s.composeNote = env.messages.compose(to, String(s.composeBody || ''))
+    s.composeNote = smsProvider.compose(env, to, String(s.composeBody || ''))
       ? '' : 'Messages could not open.';
     return true;
   }
@@ -91,7 +91,7 @@ function renderCompose(ctx, env) {
   y += btnH + GAP * 2;
 
   ctx.setFont(FONT.small);
-  var result = env.messages.result();
+  var result = smsProvider.composeResult(env);
   var note = s.composeNote ||
     (result === 'sent' ? 'Sent.' : result === 'failed' ? 'Messages could not send it.' : '') ||
     'You review and send it in Messages. Conversations stay in Messages.';

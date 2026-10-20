@@ -22,8 +22,51 @@
 //
 // `id` on a listEvents row is the instance event_id (same as the Events._ID);
 // pass it straight to removeEvent.
+//
+// Access and store facts (widget-facing; the store differs per host):
+//   cal.available(env)          -> bool   a calendar store exists (Android
+//                                         CalendarProvider via env.jni, iOS
+//                                         EventKit via env.calendar; Kindle no)
+//   cal.storeManaged(env)       -> bool   the host store asks for access by
+//                                         itself and publishes a revision (iOS)
+//   cal.revision(env)           -> any    store revision; null when the store
+//                                         publishes none (Android: observe)
+//   cal.deviceTimezone(env, cb) -> cb(ianaId | null)   synchronous on iOS
+//   cal.checkAccess(env, cb)    -> cb(granted)  READ+WRITE_CALENDAR
+//   cal.requestAccess(env, cb)  -> cb(err)      raise the system dialog
 
 var content = require('./_content.js');
+var android = require('./_android.js');
+
+function storeManaged(env) {
+  return !!env.calendar;
+}
+
+function available(env) {
+  return storeManaged(env) || hasJni(env, 'calendarProvider');
+}
+
+function revision(env) {
+  return storeManaged(env) ? env.calendar.revision() : null;
+}
+
+function deviceTimezone(env, cb) {
+  if (storeManaged(env)) { cb(env.calendar.timezone()); return; }
+  if (!hasJni(env)) { cb(null); return; }
+  android.deviceTimezone(env, cb);
+}
+
+function checkAccess(env, cb) {
+  if (storeManaged(env)) { cb(true); return; }
+  if (!hasJni(env, 'calendarProvider')) { cb(false); return; }
+  android.hasCalendarPermission(env, env.jni.getActivity(), cb);
+}
+
+function requestAccess(env, cb) {
+  if (storeManaged(env)) { cb(null); return; }
+  if (!hasJni(env, 'calendarProvider')) { cb('unavailable'); return; }
+  android.requestCalendarPermission(env, env.jni.getActivity(), cb);
+}
 
 var CALENDARS_URI = 'content://com.android.calendar/calendars';
 var EVENTS_URI    = 'content://com.android.calendar/events';
@@ -185,6 +228,12 @@ function unobserve(env, handle) {
 }
 
 module.exports = {
+  available: available,
+  storeManaged: storeManaged,
+  revision: revision,
+  deviceTimezone: deviceTimezone,
+  checkAccess: checkAccess,
+  requestAccess: requestAccess,
   listCalendars: listCalendars,
   observeEvents: observeEvents,
   unobserve: unobserve,

@@ -8,7 +8,6 @@
 // calendar reloads when it sees that flag. Writes go through the shared
 // data/providers/calendar provider.
 
-var android = require('./_android.js');
 var calProvider = require('./calendar');
 
 var _cals = [];           // module cache (process-lifetime)
@@ -75,8 +74,7 @@ function loadCals(env) {
     if (generation !== _generation) return;
     _err = String(e); _loading = false; if (env.timer) env.timer(50);
   });
-  if (env.calendar) _deviceTz = env.calendar.timezone();
-  else if (!_deviceTz) android.deviceTimezone(env, function(tz) { _deviceTz = tz; });
+  if (calProvider.storeManaged(env) || !_deviceTz) calProvider.deviceTimezone(env, function(tz) { _deviceTz = tz; });
 }
 
 // label on the left, icon buttons + stable value box on the right.

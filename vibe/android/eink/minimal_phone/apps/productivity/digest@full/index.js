@@ -10,7 +10,6 @@
 // write from this widget would be silently reverted the next time Todo drew.
 // Tapping a section opens the app that owns the data instead.
 
-var android = require('./_android.js');
 var calProvider = require('./calendar');
 
 var TODO_STATE = VIBE_ROOT + '/state/app.todo@full().json';
@@ -118,7 +117,7 @@ function ensureSync(env, start, end) {
   // section on the grant prompt until the next hot reload.
   if (_permChecking) return;
   _permChecking = true;
-  android.hasCalendarPermission(env, env.jni.getActivity(), function(granted) {
+  calProvider.checkAccess(env, function(granted) {
     _permChecking = false;
     var was = _permState;
     _permState = granted ? 'granted' : 'denied';
