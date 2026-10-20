@@ -10,7 +10,8 @@ qjs=$root/tools/kindle/artifacts/quickjs-2026-06-04
 bin=$root/build/ios-app-sweep-bin
 mkdir -p "$out"
 xcrun clang -fobjc-arc -fblocks -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION='"2026-06-04"' \
-  -I"$qjs" -I"$root/app/jni" "$root/tools/ios/app-sweep.m" \
+  -I"$qjs" -I"$root/engine" -I"$root/app/jni" "$root/tools/ios/app-sweep.m" \
+  "$root"/engine/{util,modules,raster,canvas,terminal,input,env,fs,widgets,state,runtime}.c \
   "$qjs"/{quickjs.c,libregexp.c,libunicode.c,cutils.c,dtoa.c} \
   -framework Foundation -o "$bin"
 

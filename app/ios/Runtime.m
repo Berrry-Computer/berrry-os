@@ -1,16 +1,18 @@
 #import <Foundation/Foundation.h>
 #include "../jni/deeplink.h"
 #include "Runtime.h"
-#define BERRRY_EMBEDDED 1
-#define BERRRY_IOS 1
-/* Compile the existing engine, not a copied widget-contract implementation. */
-#include "../../tools/kindle/berrry-js-runner.c"
+/* The iOS host of the shared widget engine (engine/, docs/architecture.md).
+ * The engine sources are compiled separately; this file fills the engine's
+ * BerrryHost table (ios_host() at the bottom) and drives it from UIKit. */
+#include "../../engine/engine.h"
+
+static const BerrryHost *ios_host(void);
 
 static int native_keyboard_enabled, native_keyboard_visible, native_keyboard_inset;
 static char native_keyboard_mode[32] = "text";
 void berrry_enable_native_keyboard(void) { native_keyboard_enabled = 1; }
-int berrry_ios_keyboard_inset(void) { return native_keyboard_enabled ? native_keyboard_inset : -1; }
-void berrry_ios_keyboard_request(int visible, const char *mode) {
+static int berrry_ios_keyboard_inset(void) { return native_keyboard_enabled ? native_keyboard_inset : -1; }
+static void berrry_ios_keyboard_request(int visible, const char *mode) {
     native_keyboard_visible = visible;
     snprintf(native_keyboard_mode, sizeof(native_keyboard_mode), "%s", mode ? mode : "text");
 }
@@ -27,35 +29,35 @@ static BerrryNativeRequestHandler native_request_handler;
 static NSString *terminal_directory;
 void berrry_set_native_handler(BerrryNativeHandler handler) { native_handler = [handler copy]; }
 void berrry_set_native_request_handler(BerrryNativeRequestHandler handler) { native_request_handler = [handler copy]; }
-int berrry_ios_term_start(void) {
+static int berrry_ios_term_start(void) {
     return native_handler ? [native_handler(@"terminal.start", @[terminal_directory]) intValue] : -1;
 }
-int berrry_ios_term_alive(int fd) {
+static int berrry_ios_term_alive(int fd) {
     return native_handler ? [native_handler(@"terminal.alive", @[@(fd)]) boolValue] : 0;
 }
-void berrry_ios_term_stop(int fd) {
+static void berrry_ios_term_stop(int fd) {
     if (native_handler) native_handler(@"terminal.stop", @[@(fd)]);
 }
-int berrry_ios_term_write(int fd, const char *bytes, size_t length) {
+static int berrry_ios_term_write(int fd, const char *bytes, size_t length) {
     return native_handler ? [native_handler(@"terminal.write", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
 }
-int berrry_ios_term_execute(int fd, const char *json) {
+static int berrry_ios_term_execute(int fd, const char *json) {
     NSData *data = [[NSString stringWithUTF8String:json] dataUsingEncoding:NSUTF8StringEncoding];
     id arguments = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     if (![arguments isKindOfClass:NSArray.class] || ![arguments count] || [arguments count] > 1024) return 0;
     for (id value in arguments) if (![value isKindOfClass:NSString.class]) return 0;
     return native_handler ? [native_handler(@"terminal.execute", @[@(fd), arguments]) boolValue] : 0;
 }
-int berrry_ios_term_reply(int fd, const char *bytes, size_t length) {
+static int berrry_ios_term_reply(int fd, const char *bytes, size_t length) {
     return native_handler ? [native_handler(@"terminal.reply", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
 }
-int berrry_ios_term_paste(int fd, const char *bytes, size_t length) {
+static int berrry_ios_term_paste(int fd, const char *bytes, size_t length) {
     return native_handler ? [native_handler(@"terminal.paste", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
 }
-void berrry_ios_term_control(int fd, unsigned char byte) {
+static void berrry_ios_term_control(int fd, unsigned char byte) {
     if (native_handler) native_handler(@"terminal.control", @[@(fd), @(byte)]);
 }
-void berrry_ios_term_resize(int fd, int columns, int rows) {
+static void berrry_ios_term_resize(int fd, int columns, int rows) {
     if (native_handler) native_handler(@"terminal.resize", @[@(fd), @(columns), @(rows)]);
 }
 
@@ -112,7 +114,7 @@ static void refresh_system_info(void) {
     }
     JS_FreeValue(context, system);
 }
-void berrry_ios_frame_boundary(int beginning) {
+static void berrry_ios_frame_boundary(int beginning) {
     if (beginning) engine.pending_render = 0;
     if (beginning && context) refresh_system_info();
     if (native_handler) native_handler(beginning ? @"frame.begin" : @"frame.end", @[]);
@@ -141,6 +143,7 @@ int berrry_start(const char *resources, const char *documents, int width, int he
     options.state_path = join_path(documents, "state/home.json");
     options.font_path = join_path(resources, "fonts/default.ttf");
     options.fonts_dir = join_path(resources, "fonts");
+    berrry_engine_set_host(ios_host());
     if (initialize_runner(&engine, &options) != 0) return -1;
     if (create_js_context(&engine, &runtime, &context) != 0) return -1;
     if (load_js_app(context, &engine, &options, &module, &drawing, &environment,
@@ -630,4 +633,73 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
     JS_SetPropertyStr(ctx, caps, "contactsProvider", JS_NewBool(ctx, native_request_handler != nil));
     JS_SetPropertyStr(ctx, caps, "calendarProvider", JS_NewBool(ctx, native_request_handler != nil));
     JS_FreeValue(ctx, caps);
+}
+
+/* ---- BerrryHost (engine/berrry_host.h) ---- */
+
+static void ios_frame_begin(Runner *r) { (void)r; berrry_ios_frame_boundary(1); }
+static void ios_frame_end(Runner *r) { (void)r; berrry_ios_frame_boundary(0); }
+static void ios_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps) {
+    (void)r; (void)system;
+    JS_SetPropertyStr(ctx, caps, "ios", JS_NewBool(ctx, 1));
+    // UIKit shows the engine's buffer as an image; there is no e-ink panel.
+    JS_SetPropertyStr(ctx, caps, "framebuffer", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "network", JS_NewBool(ctx, 1));
+}
+// Terminals are ios_system jobs behind a pipe fd; the engine reads master_fd.
+static int ios_term_start(BerrryTerminal *t, const char *shell) {
+    (void)shell;
+    t->master_fd = berrry_ios_term_start();
+    t->alive = t->master_fd >= 0;
+    if (t->alive) berrry_ios_term_resize(t->master_fd, t->cols, t->rows);
+    return t->alive ? 0 : -1;
+}
+static int ios_term_alive(BerrryTerminal *t) {
+    return t->alive && t->master_fd >= 0 && berrry_ios_term_alive(t->master_fd);
+}
+static void ios_term_stop(BerrryTerminal *t) {
+    if (t->master_fd >= 0) berrry_ios_term_stop(t->master_fd);
+}
+static int ios_term_write(BerrryTerminal *t, const char *data, size_t len) {
+    return berrry_ios_term_write(t->master_fd, data, len);
+}
+static int ios_term_paste(BerrryTerminal *t, const char *data, size_t len) {
+    return berrry_ios_term_paste(t->master_fd, data, len);
+}
+static void ios_term_control(BerrryTerminal *t, unsigned char byte) {
+    berrry_ios_term_control(t->master_fd, byte);
+}
+static void ios_term_reply(BerrryTerminal *t, const char *data, size_t len) {
+    (void)berrry_ios_term_reply(t->master_fd, data, len);
+}
+static void ios_term_resize(BerrryTerminal *t, int cols, int rows) {
+    berrry_ios_term_resize(t->master_fd, cols, rows);
+}
+static int ios_term_execute(BerrryTerminal *t, const char *argv_json) {
+    return berrry_ios_term_execute(t->master_fd, argv_json);
+}
+static const BerrryHost *ios_host(void) {
+    static const BerrryHost host = {
+        .name = "ios",
+        .frame_begin = ios_frame_begin,
+        .frame_end = ios_frame_end,
+        .describe = ios_describe,
+        .install_env = berrry_ios_install_services,
+        .env_layers = 0, // no retained compositor: widgets draw their static fallback
+        .data_root_for_writes = 1, // the app bundle is read-only
+        .keyboard_inset = berrry_ios_keyboard_inset,
+        .keyboard_request = berrry_ios_keyboard_request,
+        .http = berrry_ios_http,
+        .term_start = ios_term_start,
+        .term_alive = ios_term_alive,
+        .term_stop = ios_term_stop,
+        .term_write = ios_term_write,
+        .term_paste = ios_term_paste,
+        .term_control = ios_term_control,
+        .term_reply = ios_term_reply,
+        .term_resize = ios_term_resize,
+        .term_execute = ios_term_execute,
+        .term_write_returns_status = 1,
+    };
+    return &host;
 }

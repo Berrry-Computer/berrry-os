@@ -11,8 +11,10 @@ root = Path(__file__).resolve().parents[2]
 qjs = root / 'tools/kindle/artifacts/quickjs-2026-06-04'
 out = root / 'build/ios-http-smoke'
 subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-fblocks', '-fwrapv', '-D_GNU_SOURCE',
-                '-DCONFIG_VERSION="2026-06-04"', '-I'+str(qjs), '-I'+str(root/'app/jni'),
-                str(root/'tools/ios/http-smoke.m'),
+                '-DCONFIG_VERSION="2026-06-04"', '-I'+str(qjs), '-I'+str(root/'engine'),
+                '-I'+str(root/'app/jni'), str(root/'tools/ios/http-smoke.m'),
+                *[str(root/'engine'/(f + '.c')) for f in ['util', 'modules', 'raster', 'canvas', 'terminal',
+                                                          'input', 'env', 'fs', 'widgets', 'state', 'runtime']],
                 *[str(qjs / f) for f in ['quickjs.c', 'libregexp.c', 'libunicode.c', 'cutils.c', 'dtoa.c']],
                 '-framework', 'Foundation', '-o', str(out)], check=True)
 
