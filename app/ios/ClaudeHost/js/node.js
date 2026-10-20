@@ -1016,7 +1016,8 @@ define('child_process', function () {
     opts = Object.assign({}, opts);
     var argv;
     if (opts.shell) {
-      var sh = typeof opts.shell === 'string' ? opts.shell : '/bin/sh';
+      // There is no /bin on iOS: run the registered `sh` command by name.
+      var sh = (typeof opts.shell === 'string' ? opts.shell : 'sh').replace(/^\/(usr\/)?bin\//, '');
       argv = [sh, '-c', [file].concat(args).join(' ')];
     } else argv = [file].concat(args.map(String));
     var e = opts.env || env;

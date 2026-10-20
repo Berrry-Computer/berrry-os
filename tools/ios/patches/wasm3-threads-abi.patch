@@ -1,0 +1,106 @@
+diff --git a/source/m3_compile.c b/source/m3_compile.c
+index 08642f2..e6ce3aa 100644
+--- a/source/m3_compile.c
++++ b/source/m3_compile.c
+@@ -2304,6 +2304,9 @@ M3Result  CompileRawFunction  (IM3Module io_module,  IM3Function io_function, co
+ #define d_commutativeBinOpList(TYPE, NAME)  { op_##TYPE##_##NAME##_rs,  NULL,                       op_##TYPE##_##NAME##_ss,    NULL }
+ #define d_convertOpList(OP)                 { op_##OP##_r_r,            op_##OP##_r_s,              op_##OP##_s_r,              op_##OP##_s_s }
+ 
++// Berrry: 0xFE atomics with single-threaded semantics (WASIX binaries).
++#include "berrry_wasm_atomics.h"
++
+ 
+ const M3OpInfo c_operations [] =
+ {
+@@ -2572,6 +2575,7 @@ const M3OpInfo c_operations [] =
+ 
+ # if d_m3CascadedOpcodes
+     [c_waOp_extended] = M3OP( "0xFC", 0, c_m3Type_unknown,   d_emptyOpList,  Compile_ExtendedOpcode ),
++    [0xfe]            = M3OP( "0xFE", 0, c_m3Type_unknown,   d_emptyOpList,  Compile_BerrryAtomic ),
+ # endif
+ 
+ # ifdef DEBUG
+@@ -2590,9 +2594,10 @@ const M3OpInfo c_operationsFC [] =
+     M3OP_F( "i64.trunc_s:sat/f64",0,  i_64,   d_convertOpList (i64_TruncSat_f64),        Compile_Convert ),  // 0x06
+     M3OP_F( "i64.trunc_u:sat/f64",0,  i_64,   d_convertOpList (u64_TruncSat_f64),        Compile_Convert ),  // 0x07
+ 
+-    M3OP_RESERVED, M3OP_RESERVED,
++    M3OP( "memory.init",            0,  none,   d_emptyOpList,                           Compile_BerrryDataSegmentOp ), // 0x08
++    M3OP( "data.drop",              0,  none,   d_emptyOpList,                           Compile_BerrryDataSegmentOp ), // 0x09
+ 
+-    M3OP( "memory.copy",            0,  none,   d_emptyOpList,                           Compile_Memory_CopyFill ), // 0x0a
++    M3OP( "memory.copy",           0,  none,   d_emptyOpList,                           Compile_Memory_CopyFill ), // 0x0a
+     M3OP( "memory.fill",            0,  none,   d_emptyOpList,                           Compile_Memory_CopyFill ), // 0x0b
+ 
+ 
+diff --git a/source/m3_env.c b/source/m3_env.c
+index 83f4976..23052d4 100644
+--- a/source/m3_env.c
++++ b/source/m3_env.c
+@@ -336,7 +336,8 @@ M3Result  InitMemory  (IM3Runtime io_runtime, IM3Module i_module)
+ {
+     M3Result result = m3Err_none;                                     //d_m3Assert (not io_runtime->memory.wasmPages);
+ 
+-    if (not i_module->memoryImported)
++    // Berrry: an imported memory (a -pthread WASIX binary's shared
++    // "env"."memory") is allocated here too; the host never supplies one.
+     {
+         u32 maxPages = i_module->memoryInfo.maxPages;
+         u32 pageSize = i_module->memoryInfo.pageSize;
+@@ -462,6 +463,7 @@ M3Result  InitDataSegments  (M3Memory * io_memory, IM3Module io_module)
+     for (u32 i = 0; i < io_module->numDataSegments; ++i)
+     {
+         M3DataSegment * segment = & io_module->dataSegments [i];
++        if (segment->passive) continue;     // Berrry: copied in by memory.init
+ 
+         i32 segmentOffset;
+         bytes_t start = segment->initExpr;
+diff --git a/source/m3_env.h b/source/m3_env.h
+index 60499ee..304e8e9 100644
+--- a/source/m3_env.h
++++ b/source/m3_env.h
+@@ -49,6 +49,8 @@ typedef struct M3DataSegment
+     u32                     initExprSize;
+     u32                     memoryRegion;
+     u32                     size;
++    bool                    passive;            // Berrry: bulk-memory passive segment (memory.init)
++    bool                    dropped;            // Berrry: data.drop ran
+ }
+ M3DataSegment;
+ 
+diff --git a/source/m3_parse.c b/source/m3_parse.c
+index bc7b5a9..441ce94 100644
+--- a/source/m3_parse.c
++++ b/source/m3_parse.c
+@@ -426,13 +426,25 @@ _   (ReadLEB_u32 (& numDataSegments, & i_bytes, i_end));
+     {
+         M3DataSegment * segment = & io_module->dataSegments [i];
+ 
+-_       (ReadLEB_u32 (& segment->memoryRegion, & i_bytes, i_end));
+-
+-        segment->initExpr = i_bytes;
+-_       (Parse_InitExpr (io_module, & i_bytes, i_end));
+-        segment->initExprSize = (u32) (i_bytes - segment->initExpr);
++        // Berrry: bulk-memory segment flags. 0 = active in memory 0,
++        // 1 = passive (no offset; copied in by memory.init), 2 = active with
++        // an explicit memory index.
++        u32 flags;
++_       (ReadLEB_u32 (& flags, & i_bytes, i_end));
++        _throwif ("unsupported data segment flags", flags > 2);
++        segment->memoryRegion = 0;
++        if (flags == 2)
++_           (ReadLEB_u32 (& segment->memoryRegion, & i_bytes, i_end));
++        segment->passive = (flags == 1);
++
++        if (not segment->passive)
++        {
++            segment->initExpr = i_bytes;
++_           (Parse_InitExpr (io_module, & i_bytes, i_end));
++            segment->initExprSize = (u32) (i_bytes - segment->initExpr);
+ 
+-        _throwif (m3Err_wasmMissingInitExpr, segment->initExprSize <= 1);
++            _throwif (m3Err_wasmMissingInitExpr, segment->initExprSize <= 1);
++        }
+ 
+ _       (ReadLEB_u32 (& segment->size, & i_bytes, i_end));
+         segment->data = i_bytes;                                                    m3log (parse, "    segment [%u]  memory: %u;  expr-size: %d;  size: %d",

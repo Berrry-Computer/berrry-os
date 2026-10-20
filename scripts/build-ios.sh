@@ -17,6 +17,13 @@ mkdir -p build/ios-resources/widgets build/ios-resources/fonts
 rsync -a --delete --include='*/' --include='*.js' --exclude='*' \
   vibe/android/eink/minimal_phone/ build/ios-resources/widgets/
 python3 tools/ios/prepare-font-resources.py
+# WASI tools run by wasm3 as ordinary commands; built once, then reused.
+if [[ ! -d build/wasi-tools/bin ]]; then
+  bash tools/ios/build-wasi-tools.sh || echo "warning: some WASI tools failed to build" >&2
+fi
+rm -rf build/ios-resources/wasi-bin && mkdir -p build/ios-resources/wasi-bin
+cp tools/ios/wasi-packages.json build/ios-resources/wasi-bin/packages.json
+cp build/wasi-tools/bin/*.wasm build/ios-resources/wasi-bin/ 2>/dev/null || true
 # Claude host JS runtime (BERRRY_CLAUDE_HOST); never includes Claude Code itself.
 bash tools/ios/stage-claude-host.sh build/ios-resources/claude-host > /dev/null
 xcodegen generate --spec app/ios/project.yml

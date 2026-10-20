@@ -59,11 +59,38 @@ if ! git -C "$SOURCE" apply --reverse --check "$PWD_PATCH" 2>/dev/null; then
   git -C "$SOURCE" apply --check "$PWD_PATCH"
   git -C "$SOURCE" apply "$PWD_PATCH"
 fi
+# WASI tools: <name>.wasm resolves through the app's berrry_wasi_resolve hook.
+WASI_PATCH="$ROOT/tools/ios/patches/ios-system-wasi-tools.patch"
+if ! git -C "$SOURCE" apply --reverse --check "$WASI_PATCH" 2>/dev/null; then
+  git -C "$SOURCE" apply --check "$WASI_PATCH"
+  git -C "$SOURCE" apply "$WASI_PATCH"
+fi
+# WASI descriptors on iOS: no leaked preopens, readdir on its own dup, and
+# the WASIX socket imports (berrry_wasix.c is #included by m3_api_wasi.c).
+PREOPEN_PATCH="$ROOT/tools/ios/patches/wasm3-ios-fds.patch"
+if ! git -C "$SOURCE/wasm3" apply --reverse --check "$PREOPEN_PATCH" 2>/dev/null; then
+  git -C "$SOURCE/wasm3" apply --check "$PREOPEN_PATCH"
+  git -C "$SOURCE/wasm3" apply "$PREOPEN_PATCH"
+fi
+cp "$ROOT/tools/ios/runtime/berrry_wasix.c" "$SOURCE/wasm3/source/"
+# WASIX binaries are built for the threads ABI: 0xFE atomics (run
+# single-threaded), and -pthread builds add an imported shared memory filled
+# from passive data segments (memory.init / data.drop).
+ATOMICS_PATCH="$ROOT/tools/ios/patches/wasm3-threads-abi.patch"
+if ! git -C "$SOURCE/wasm3" apply --reverse --check "$ATOMICS_PATCH" 2>/dev/null; then
+  git -C "$SOURCE/wasm3" apply --check "$ATOMICS_PATCH"
+  git -C "$SOURCE/wasm3" apply "$ATOMICS_PATCH"
+fi
+cp "$ROOT/tools/ios/runtime/berrry_wasm_atomics.h" "$SOURCE/wasm3/source/"
 # less/screen.c uses TARGET_OS_IPHONE without including TargetConditionals.h.
 # Force the SDK header instead of disabling compiler diagnostics or changing
 # the dependency checkout. Frameworks are signed when embedded in the app.
+# Debug configuration (symbols, asserts) but optimized: at -O0 the wasm3
+# interpreter runs WASI tools 3-4x slower (docs/ios-berrry-os.md has the
+# table). BERRRY_COMMANDS_OPT=0 builds unoptimized for stepping through.
 xcodebuild -project "$SOURCE/ios_system.xcodeproj" \
   -target ios_system -target files -target shell -target text -target awk \
   -configuration Debug -sdk "$SDK" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
   'OTHER_CFLAGS=$(inherited) -include TargetConditionals.h' \
+  GCC_OPTIMIZATION_LEVEL="${BERRRY_COMMANDS_OPT:-2}" \
   SYMROOT="$ROOT/build/ios-system-products"

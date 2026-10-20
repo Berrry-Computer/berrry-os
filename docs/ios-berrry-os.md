@@ -1050,6 +1050,163 @@ After the fixes: iPad 123 tests, 117 pass, 0 fail, 6 skipped
 
 ## Parity work in progress
 
+### WASI tools and WASIX sockets (2026-10-19)
+
+Any `wasm32-wasip1` command-line program runs as an ordinary command: typed
+in the terminal, in pipelines and redirections, and as a child of the Claude
+host or Codex (`berrry_process_*`). A WASIX program also gets TCP/UDP sockets
+and DNS.
+
+```text
+rg -c env.state widgets/        bundled: rg, jaq, sd, hexyl (Resources/wasi-bin)
+pkg list                        bundled / installed / available
+pkg install qjs                 pinned in tools/ios/wasi-packages.json, sha256-checked
+pkg install curl                WASIX: sockets, TLS inside the wasm
+pkg install foo URL [SHA256]    any module; unverified without a hash
+pkg remove qjs
+which rg cat                    a .wasm path, or the name for a native command
+```
+
+**Lookup.** A name that is not a registered native command resolves to
+`<name>.wasm` through `berrry_wasi_resolve` (`app/ios/CommandWasi.m`, called
+from ios_system's launcher via `ios-system-wasi-tools.patch`). It searches
+`$PATH`, then always `Documents/bin` (user installs) and the bundled
+`wasi-bin`. Native commands win; an unknown name exits 127 with
+`command not found`. The program gets argv, the command's environment and cwd,
+the job's stdin/stdout/stderr (WASI fd 0-2 map to the thread's streams, every
+other WASI fd is the host fd), its exit code, and Ctrl-C: loop backedges and
+every blocking host call poll the job's cancel hook and exit 130.
+
+**Packages.** `tools/ios/build-wasi-tools.sh` builds the bundled tools from
+pinned crates.io releases (`cargo install --locked --target wasm32-wasip1`).
+ripgrep needs `grep-cli-wasi-stdin.patch`, because upstream treats a
+wasm32 stdin as never readable. `scripts/build-ios.sh` copies
+`build/wasi-tools/bin/*.wasm` and the manifest into `wasi-bin`. A manifest entry
+is one of three kinds:
+- `build`: a bundled tool.
+- `url` + `sha256`: a raw module.
+- `archive`: a `.tar.gz` whose own hash and the extracted module's hash are
+  both checked, plus extra files placed under Documents. curl uses this form.
+
+**WASIX sockets: why WASIX.** wasip1 has `sock_recv`/`sock_send`/`sock_shutdown`
+but no way to create or connect a socket. WASI preview 2 (`wasi:sockets`) only
+works through the component model, which wasm3 cannot run. WASIX is a
+preview1 superset of plain imports (`wasix_32v1`), so wasm3 links it like any
+other host function. It also comes with a real toolchain (wasix-libc for C,
+the `wasm32-wasmer-wasi` Rust target) and real prebuilt programs (the Wasmer
+registry), and the curl below is one of them.
+
+`tools/ios/runtime/berrry_wasix.c`, compiled into wasm3's `m3_api_wasi.c`,
+implements:
+- `sock_open`, `sock_bind`, `sock_listen`, `sock_accept_v2`, `sock_connect`;
+- `sock_send`/`sock_recv` and their `_to`/`_from` forms;
+- `sock_addr_local`/`peer`, `sock_status`, `sock_shutdown`;
+- `sock_set`/`get_opt_flag|size|time` (reuseaddr, nodelay, keepalive,
+  linger, buffer sizes, send/receive/connect/accept timeouts, `SO_ERROR`,
+  type);
+- `resolve`, which uses the host's `getaddrinfo`;
+- `poll_oneoff` over sockets, pipes and clocks;
+- `fd_fdflags_get`/`set`, `fd_dup`, `fd_pipe`, `fd_renumber`, `getcwd`,
+  `path_open2`;
+- `tty_get`/`set`, `proc_id`, `proc_exit2`, `thread_exit`, the signal calls,
+  and single-threaded futexes.
+
+The rules behind them:
+- **Descriptors.** A socket is a host descriptor, the same per-command fd
+  model as files.
+- **Blocking and Ctrl-C.** A blocking `connect`/`accept`/`recv`/`send`/`poll`
+  becomes a non-blocking call plus a `poll` in 100 ms slices, so Ctrl-C
+  interrupts it.
+- **Cleanup.** Sockets a program leaves open are closed when it returns, so
+  a cancelled client does not hold a connection.
+- **TLS.** TLS stays inside the wasm program (curl's OpenSSL); the host only
+  moves bytes.
+
+**Threads ABI.** wasix-libc and Wasmer's packages are built with `+atomics`.
+`wasm3-threads-abi.patch` and `berrry_wasm_atomics.h` therefore add:
+- the 0xFE atomic opcodes, run single-threaded: wait returns not-equal or
+  timed-out, and notify wakes nobody;
+- passive data segments with `memory.init`/`data.drop`;
+- host allocation of an imported (shared) memory. This is what a `-pthread`
+  binary such as curl needs to start.
+
+`thread_spawn` is not implemented, so a program that really starts a thread
+fails at that call. Build C programs with `-matomics -mbulk-memory` and
+without `-pthread`. Without those flags, clang places the program's `errno`
+at address 0 while libc writes the real one, so every failure reads errno 0.
+
+**curl.** `pkg install curl` downloads the Wasmer registry's `curl/curl`
+8.4.0+build.05 (curl, OpenSSL 3.2, zlib) and unpacks `curl.wasm` plus
+`Documents/share/curl/ca-certificates.crt`. Its default CA path
+(`/openssl/ssl/cert.pem`) does not exist on iOS, so every command job gets
+`CURL_CA_BUNDLE=Documents/share/curl/ca-certificates.crt` unless the
+environment already sets it (`CommandJob.m`).
+
+**Tests.** `NativeTests/WasiCommandTests.m` (11) covers:
+- resolution, and native commands winning;
+- `which`, command-not-found and exit codes;
+- argv, env, cwd and stdin;
+- pipelines and redirections;
+- children of the process bridge, Claude host and Codex;
+- Ctrl-C, `pkg` and timing.
+
+`NativeTests/WasixSocketTests.m` (8) uses `Fixtures/netprobe.wasm`
+(`tools/ios/wasix/netprobe.c`, rebuilt by `tools/ios/build-wasix-netprobe.sh`).
+It covers:
+- host DNS;
+- loopback listen, accept, poll and echo;
+- `ECONNREFUSED`;
+- an HTTP GET, both as a process and typed in a session piped into `rg`;
+- Ctrl-C of a blocked `recv`, after which the server sees EOF;
+- the prebuilt curl against a local server and over HTTPS;
+- `pkg install curl` end to end.
+
+The network cases are opt-in through test-runner environment variables:
+- `TEST_RUNNER_BERRRY_WASI_NETWORK_TEST=1`;
+- `TEST_RUNNER_BERRRY_WASIX_CURL=<curl.wasm>` and
+  `TEST_RUNNER_BERRRY_WASIX_CURL_CACERT=<bundle>`;
+- `TEST_RUNNER_BERRRY_WASIX_MAC_PORT=8123`, with
+  `python3 -m http.server 8123` running on the Mac.
+
+Simulator run on 2026-10-19 (all of these set): 154 tests, 0 failures. The
+skipped tests are the live provider cases and the Mac-server case.
+
+**Speed.** Best of 3 on the simulator (Apple silicon Mac, which shares the
+CPU) vs the same tool versions built natively for the Mac. Each simulator
+time includes loading and lazily compiling the module, every run.
+
+| Workload | Native Mac | wasm3 -O0 | wasm3 -O2 | Slowdown (-O2) |
+| --- | --- | --- | --- | --- |
+| `rg -c env.state widgets/` (244 files) | 0.015 s | 0.84 s | 0.24 s | 16x |
+| `rg -i 'hitzone\(' widgets/ \| wc -l` | 0.012 s | 1.10 s | 0.33 s | 27x |
+| `rg --files widgets/` | 0.010 s | 0.40 s | 0.16 s | 15x |
+| `jaq` filter over 20,000 objects | 0.050 s | 3.04 s | 1.16 s | 23x |
+| `sd` over the same 1 MB JSON | 0.0055 s | 0.38 s | 0.09 s | 16x |
+| `hexyl` 200 KB | 0.0098 s | 0.60 s | 0.17 s | 17x |
+| curl HTTPS `HEAD` example.com (TLS in wasm) | 0.08 s | 3.9 s | 0.95 s | 12x |
+
+The frameworks used to build at `-O0` (Debug), which made the interpreter 3-4x
+slower. `build-command-frameworks.sh` now builds the Debug configuration with
+`GCC_OPTIMIZATION_LEVEL=2`; set `BERRRY_COMMANDS_OPT=0` to step through it.
+Interactive use is fine. Data-heavy jobs pay about 20x.
+
+**Gaps.**
+- No WASIX threads: `thread_spawn` and real futex waits are missing.
+- DNS (`getaddrinfo`) is not cancellable mid-lookup.
+- `fd_renumber` onto fd 0-2 returns `ENOTSUP`, because those descriptors
+  are the session's.
+- `tty_set` is accepted but ignored.
+- wasm3 builds that do not cascade opcodes lack the 0xFE table.
+- `sd` in-place editing (file arguments) fails, because it memory-maps files
+  and WASI has no mmap; use it as a filter
+  (`sd a b < in > out`).
+- A bare `ios_system()` call runs one pipeline: `&&` and `;` belong to the
+  terminal's shell.
+- In the Claude host, `{shell: true}` (and a `/bin/sh` or `/usr/bin/...`
+  shell path) runs the registered `sh` command by name; there is no `/bin`.
+- ios_system crashes in `initSessionParameters` when a session switches on
+  a thread whose cwd was deleted, so the tests `cd` out first.
+
 ### App sweep and reduced system apps (2026-10-17)
 
 `tools/ios/app-sweep.sh` opens every app in the real iOS runtime on the Mac

@@ -21,6 +21,7 @@ Components are grouped by how they reach you:
 | stb_image v2.30 | `app/jni/stb_image.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
 | stb_image_write v1.16 | `app/jni/stb_image_write.h` | Public domain / MIT (dual) | https://github.com/nothings/stb |
 | ws (Node WebSocket) | `vibe/claude-node/vendor/ws/`, `tools/bun-shim-experiment/vendor/ws/` | MIT | https://github.com/websockets/ws |
+| netprobe.wasm test fixture (our `tools/ios/wasix/netprobe.c` statically linked with wasix-libc v2026-07-30.1) | `app/ios/NativeTests/Fixtures/netprobe.wasm` (test bundle only, not in the app), rebuilt by `tools/ios/build-wasix-netprobe.sh` | Our code MIT; wasix-libc (a wasi-libc fork) Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, with musl (MIT), cloudlibc (BSD-2-Clause), dlmalloc (CC0) portions | https://github.com/wasix-org/wasix-libc |
 | Node core polyfills for the iOS Claude host: buffer 6.0.3, base64-js 1.5.1, ieee754 1.2.1, events 3.3.0, readable-stream 4.7.0, string_decoder 1.3.0, safe-buffer 5.2.1, web-streams-polyfill 4.1.0 | `app/ios/ClaudeHost/vendor/node_modules/` (bundled into the iOS app with `ws` and the `vibe/claude-node` Bun shim by `tools/ios/stage-claude-host.sh`) | MIT; ieee754 is BSD-3-Clause | https://www.npmjs.com/ (fetched by `tools/ios/vendor-claude-host-deps.sh`) |
 | jsQR 1.4.0 (patched: accepts luma input) | `vibe/android/eink/minimal_phone/lib/_jsqr.js` | Apache-2.0 | https://github.com/cozmo/jsQR |
 | Android NDK sysroot headers | `app/sysroot/usr/include/android/` | Apache-2.0 | https://android.googlesource.com/platform/bionic |
@@ -70,6 +71,13 @@ Notes:
 | Codex CLI 0.163.0 (codex-rs source, iOS embedded framework, experimental) | `tools/ios/fetch-codex.sh`, `tools/ios/build-codex-framework.sh`, `tools/ios/patches/codex-ios-embedded.patch` | Apache-2.0 (Codex) plus its crates.io dependencies (mostly MIT/Apache-2.0) | https://github.com/openai/codex |
 | Fx v0.4.5 (ARMv7 cross build) | `tools/kindle/build-fx-armv7.sh` | Apache-2.0 | https://github.com/vercel-labs/fx |
 | Fx v0.4.5 (Android aarch64-musl cross build, Zig std proxy patch) | `tools/kindle/build-fx-armv7.sh build-android`, `scripts/install-fx.sh` | Apache-2.0 (Fx), MIT (Zig std) | https://github.com/vercel-labs/fx |
+| ripgrep 15.2.0 (wasm32-wasip1, bundled in the iOS app as `wasi-bin/rg.wasm`; its `grep-cli` 0.1.12 dependency carries `tools/ios/patches/grep-cli-wasi-stdin.patch`) | `tools/ios/build-wasi-tools.sh` (crates.io, `cargo install --locked`) | MIT OR Unlicense, plus crates.io dependencies (MIT/Apache-2.0/Unlicense) | https://github.com/BurntSushi/ripgrep |
+| jaq 1.6.0 (wasm32-wasip1, bundled as `wasi-bin/jaq.wasm`) | `tools/ios/build-wasi-tools.sh` | MIT, plus crates.io dependencies (MIT/Apache-2.0) | https://github.com/01mf02/jaq |
+| sd 1.0.0 (wasm32-wasip1, bundled as `wasi-bin/sd.wasm`) | `tools/ios/build-wasi-tools.sh` | MIT, plus crates.io dependencies (MIT/Apache-2.0) | https://github.com/chmln/sd |
+| hexyl 0.17.0 (wasm32-wasip1, bundled as `wasi-bin/hexyl.wasm`) | `tools/ios/build-wasi-tools.sh` | MIT OR Apache-2.0, plus crates.io dependencies (MIT/Apache-2.0) | https://github.com/sharkdp/hexyl |
+| QuickJS-ng v0.17.0 `qjs-wasi.wasm` (upstream release, not bundled) | the iOS app's `pkg install qjs` at run time, pinned by sha256 in `tools/ios/wasi-packages.json` | MIT | https://github.com/quickjs-ng/quickjs |
+| curl 8.4.0 WASIX build with OpenSSL 3.2.0, zlib 1.2.13 and a Mozilla CA bundle (Wasmer registry package `curl/curl` 8.4.0+build.05, not bundled) | the iOS app's `pkg install curl` at run time; archive and extracted module both pinned by sha256 in `tools/ios/wasi-packages.json` | curl license (MIT-style); OpenSSL Apache-2.0; zlib Zlib; CA certificates MPL-2.0 | https://wasmer.io/curl/curl, https://curl.se |
+| wasi-sdk 34 (clang + wasm-ld, host build tool only) and the wasix-libc v2026-07-30.1 sysroot | `tools/ios/build-wasix-netprobe.sh` → `build/wasix/` (sha256-checked) | Apache-2.0 WITH LLVM-exception (wasi-sdk); wasix-libc as in the Vendored table | https://github.com/WebAssembly/wasi-sdk, https://github.com/wasix-org/wasix-libc |
 | Claude Code 2.1.302 (linux-arm64 release, re-hosted on-device) | `scripts/unpack-claude.js`, `tools/kindle/install-claude-code-usbnet.sh` | Anthropic commercial terms — **not** open source, not redistributable | https://claude.com/claude-code |
 
 **JavaScriptCore is the license to read before you redistribute.** WebKit's
@@ -124,6 +132,18 @@ The same patch disables command-installed process signal handlers and signal
 delivery from cancellation, resize, and pager cleanup. Adapted `signal` and
 mutating `sigaction` calls report `ENOTSUP`; read-only handler queries remain
 available. Cancellation and terminal size use the host job hooks instead.
+
+WASI tools on iOS add more local patches to these pinned sources, all specific
+to the sideloaded runtime: `ios-system-wasi-tools.patch` (resolve `<name>.wasm`
+through the app's `berrry_wasi_resolve` hook, close a program's leftover WASIX
+sockets after it returns), `wasm3-ios-fds.patch` (no leaked preopen
+descriptors, readdir on its own descriptor, socket-aware `fd_fdstat_get`, and
+the hook into our WASIX socket imports), and `wasm3-threads-abi.patch` (the
+threads proposal's 0xFE atomics run single-threaded, passive data segments,
+`memory.init`/`data.drop`, and an imported memory allocated by the host). The
+code those patches pull in is ours and MIT: `tools/ios/runtime/berrry_wasix.c`
+and `tools/ios/runtime/berrry_wasm_atomics.h`, both compiled into the shell
+and `ios_system` frameworks.
 
 The local iOS execution prototype evaluates Wasm3 at commit
 `28ecb9af6d2040e474a70f7cb7f43666740141fb` (MIT), fetched into the ignored build

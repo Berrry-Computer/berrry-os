@@ -1,5 +1,6 @@
 #import "CommandJob.h"
 #import "CommandJS.h"
+#import "CommandWasi.h"
 #import "ThreadDirectory.h"
 #import <ios_system/ios_system.h>
 #include <sys/socket.h>
@@ -193,6 +194,11 @@ static BOOL validCString(id value) {
         if (!validCString(key) || ![key length] || [key containsString:@"="] || !validCString(value)) { valid = NO; break; }
         copiedEnvironment[[key copy]] = [value copy];
     }
+    // `pkg install curl` puts its CA bundle here; curl's built-in path doesn't exist on iOS.
+    if (!copiedEnvironment[@"CURL_CA_BUNDLE"]) {
+        NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        copiedEnvironment[@"CURL_CA_BUNDLE"] = [documents stringByAppendingPathComponent:@"share/curl/ca-certificates.crt"];
+    }
     if (!valid || !validCString(directory) || !directory.isAbsolutePath || strlen(directory.UTF8String) >= MAXPATHLEN ||
         ![[NSFileManager defaultManager] fileExistsAtPath:directory isDirectory:&isDirectory] || !isDirectory) {
         if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:EINVAL userInfo:nil];
@@ -286,6 +292,7 @@ static BOOL validCString(id value) {
     }
     setvbuf(output, NULL, _IONBF, 0); setvbuf(errors, NULL, _IONBF, 0);
     BerrryRegisterJSCommand();
+    BerrryRegisterWasiCommands();
     ios_switchSession(workerSession);
     ios_setContext(_session);
     BOOL enteredDirectory = pthread_chdir_np(directory.fileSystemRepresentation) == 0;

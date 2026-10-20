@@ -1,0 +1,130 @@
+--- a/source/m3_api_wasi.c
++++ b/source/m3_api_wasi.c
+@@ -212,6 +212,11 @@
+     m3ApiSuccess();
+ }
+ 
++#endif
++
++#if TARGET_OS_IPHONE
++// Berrry: WASIX sockets on host BSD sockets (tools/ios/runtime/berrry_wasix.c).
++#include "berrry_wasix.c"
+ #endif
+ 
+ /*
+@@ -409,6 +414,13 @@
+                           (S_ISREG(mode)   ? __WASI_FILETYPE_REGULAR_FILE     : 0) |
+                           //(S_ISSOCK(mode)  ? __WASI_FILETYPE_SOCKET_STREAM    : 0) |
+                           (S_ISLNK(mode)   ? __WASI_FILETYPE_SYMBOLIC_LINK    : 0);
++#if TARGET_OS_IPHONE
++    if (S_ISSOCK(mode)) {   // Berrry: WASIX sockets report their kind
++        int type = 0; socklen_t type_len = sizeof(type);
++        getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_len);
++        fdstat->fs_filetype = type == SOCK_DGRAM ? __WASI_FILETYPE_SOCKET_DGRAM : __WASI_FILETYPE_SOCKET_STREAM;
++    }
++#endif
+ #if !defined(APE)
+     m3ApiWriteMem16(&fdstat->fs_flags,
+                        ((fl & O_APPEND)    ? __WASI_FDFLAGS_APPEND    : 0) |
+@@ -715,6 +727,9 @@
+         return mem_check;
+     }
+ 
++#if TARGET_OS_IPHONE
++    { const char* trap = berrry_wasix_before_io(fd, POLLIN); if (trap) m3ApiTrap(trap); }
++#endif
+     ssize_t ret = readv(fd, iovs, iovs_len);
+     if (ret < 0) { m3ApiReturn(errno_to_wasi(errno)); }
+     m3ApiWriteMem32(nread, ret);
+@@ -795,6 +810,7 @@
+         fd = fileno(thread_stdout);
+     else if (fd == STDERR_FILENO)
+         fd = fileno(thread_stderr);
++    { const char* trap = berrry_wasix_before_io(fd, POLLOUT); if (trap) m3ApiTrap(trap); }
+ #endif
+     ssize_t ret = writev(fd, iovs, iovs_len);
+     
+@@ -852,6 +868,10 @@
+     m3ApiReturn(__WASI_ERRNO_SUCCESS);
+ }
+ 
++// rust programs (ripgrep) keep a readdir() stream per descriptor (see fd_readdir).
++static DIR* dir_entry[1280];
++static struct dirent* file_entry[1280];
++
+ m3ApiRawFunction(m3_wasi_generic_fd_close)
+ {
+     m3ApiReturnType  (uint32_t)
+@@ -869,8 +889,17 @@
+ 
+     if (fd_orig < 3)
+         m3ApiReturn(__WASI_ERRNO_SUCCESS);
++    // Berrry: drop a directory stream still open on this descriptor.
++    if (fd < (sizeof(dir_entry) / sizeof(dir_entry[0])) && dir_entry[fd] != NULL) {
++        closedir(dir_entry[fd]);
++        dir_entry[fd] = NULL;
++        file_entry[fd] = NULL;
++    }
++#if TARGET_OS_IPHONE
++    berrry_wasix_forget(fd);
++#endif
+     int ret = close(fd);
+-    m3ApiReturn(ret == 0 ? __WASI_ERRNO_SUCCESS : ret);
++    m3ApiReturn(ret == 0 ? __WASI_ERRNO_SUCCESS : errno_to_wasi(errno));
+ }
+ 
+ m3ApiRawFunction(m3_wasi_generic_fd_datasync)
+@@ -902,8 +931,6 @@
+ 
+ // rust programs (ripgrep) can call readdir() on sub-directories while scanning a directory.
+ // So we store dir_entry and file_entry for each file descriptor. There are only 1280 of them.
+-DIR* dir_entry[1280];
+-struct dirent* file_entry[1280];
+ 
+ m3ApiRawFunction(m3_wasi_generic_fd_readdir)
+ {
+@@ -926,8 +953,15 @@
+ 
+     m3ApiCheckMem(buf,        sizeof(buf_len));
+ 
++    if (fd >= (sizeof(dir_entry) / sizeof(dir_entry[0]))) m3ApiReturn(__WASI_ERRNO_BADF);
+     if (cookie == __WASI_DIRCOOKIE_START)  {
+-        dir_entry[fd] = fdopendir(fd);
++        // Berrry: read a duplicate. fdopendir owns its descriptor and
++        // closedir closes it, which closed the program's fd under it (the
++        // program's own close then hit EBADF or a reused descriptor).
++        if (dir_entry[fd] != NULL) closedir(dir_entry[fd]);
++        int copy = dup(fd);
++        dir_entry[fd] = copy < 0 ? NULL : fdopendir(copy);
++        if (dir_entry[fd] == NULL && copy >= 0) close(copy);
+         file_entry[fd] = NULL;
+         if (dir_entry[fd] == NULL)
+             m3ApiReturn(__WASI_ERRNO_PERM);
+@@ -1704,12 +1738,14 @@
+     setmode(fileno(stdout), O_BINARY);
+     setmode(fileno(stderr), O_BINARY);
+ 
+-#else
++#elif !TARGET_OS_IPHONE
+     // Preopen dirs
+     for (int i = 3; i < PREOPEN_CNT; i++) {
+         preopen[i].fd = open(preopen[i].real_path, O_RDONLY);
+     }
+ #endif
++    // iOS path_open resolves against the thread's cwd and never uses these
++    // descriptors; opening them on every run leaked two fds per command.
+ 
+     if (!wasi_context) {
+         wasi_context = (m3_wasi_context_t*)malloc(sizeof(m3_wasi_context_t));
+@@ -1780,6 +1816,11 @@
+ //_     (SuppressLookupFailure (m3_LinkRawFunction (module, wasi, "sock_shutdown",        "i(ii)",            )));
+         // a-Shell specific additions
+ _       (SuppressLookupFailure (m3_LinkRawFunction (module, wasi, "ashell_getcwd",        "i(*ii)",     &m3_wasi_generic_ashell_getcwd)));
++#if TARGET_OS_IPHONE
++        if (i == 0) {
++_           (berrry_wasix_link(module));
++        }
++#endif
+ _       (SuppressLookupFailure (m3_LinkRawFunction (module, wasi, "ashell_chdir",         "i(*i)",      &m3_wasi_generic_ashell_chdir)));
+ _       (SuppressLookupFailure (m3_LinkRawFunction (module, wasi, "ashell_fchdir",        "i(i)",       &m3_wasi_generic_ashell_fchdir)));
+ _       (SuppressLookupFailure (m3_LinkRawFunction (module, wasi, "ashell_system",        "i(*i)",      &m3_wasi_generic_ashell_system)));

@@ -1,0 +1,31 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -240,7 +240,27 @@
+         is_readable
+     }
+ 
+-    #[cfg(not(any(unix, windows)))]
++    // Berrry (iOS wasm3 host): ask WASI for stdin's file type. Pipes and
++    // sockets report "unknown" (0) or a socket type; files report regular.
++    #[cfg(target_os = "wasi")]
++    fn imp() -> bool {
++        #[link(wasm_import_module = "wasi_snapshot_preview1")]
++        unsafe extern "C" {
++            fn fd_fdstat_get(fd: i32, fdstat: *mut u8) -> i32;
++        }
++        let mut fdstat = [0u8; 24];
++        let errno = unsafe { fd_fdstat_get(0, fdstat.as_mut_ptr()) };
++        let filetype = fdstat[0];
++        // 0 unknown, 4 regular file, 5/6 sockets.
++        let is_readable = errno == 0 && matches!(filetype, 0 | 4 | 5 | 6);
++        log::debug!(
++            "for heuristic stdin detection on WASI, found errno={errno} \
++             filetype={filetype}, thus is_stdin_readable={is_readable}",
++        );
++        is_readable
++    }
++
++    #[cfg(not(any(unix, windows, target_os = "wasi")))]
+     fn imp() -> bool {
+         log::debug!("on non-{{Unix,Windows}}, assuming stdin is not readable");
+         false

@@ -2,6 +2,7 @@
 #import "Runtime.h"
 #import "NativeServices.h"
 #import "CommandJS.h"
+#import "CommandWasi.h"
 #import "MapTestFixture.h"
 #import "KeyboardInput.h"
 
@@ -141,6 +142,7 @@
             withIntermediateDirectories:YES attributes:nil error:nil];
     }
     BerrryRegisterJSCommand();
+    BerrryRegisterWasiCommands();
     BerrryInstallMapTestFixture();
     self.nativeServices = [[BerrryNativeServices alloc] initWithCanvas:self];
     __weak BerrryNativeServices *services = self.nativeServices;

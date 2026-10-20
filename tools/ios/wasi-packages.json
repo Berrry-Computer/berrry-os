@@ -1,0 +1,50 @@
+{
+  "comment": "WASI (wasm32-wasip1) tools for the iOS shell. 'build' entries are compiled by tools/ios/build-wasi-tools.sh and bundled as wasi-bin/<name>.wasm; 'url' entries are downloaded by `pkg install <name>` into Documents/bin and must match sha256. Add every package to NOTICE.md.",
+  "packages": {
+    "rg": {
+      "description": "ripgrep: recursive regex search",
+      "license": "MIT OR Unlicense",
+      "homepage": "https://github.com/BurntSushi/ripgrep",
+      "build": {"crate": "ripgrep", "version": "15.2.0", "bin": "rg",
+                "patch_crates": [{"crate": "grep-cli", "version": "0.1.12",
+                  "sha256": "cf32d263c5d5cc2a23ce587097f5ddafdb188492ba2e6fb638eaccdc22453631",
+                  "patch": "grep-cli-wasi-stdin.patch"}]}
+    },
+    "jaq": {
+      "description": "jaq: jq clone for JSON",
+      "license": "MIT",
+      "homepage": "https://github.com/01mf02/jaq",
+      "build": {"crate": "jaq", "version": "1.6.0", "bin": "jaq", "no_default_features": true}
+    },
+    "sd": {
+      "description": "sd: find and replace",
+      "license": "MIT",
+      "homepage": "https://github.com/chmln/sd",
+      "build": {"crate": "sd", "version": "1.0.0", "bin": "sd"}
+    },
+    "hexyl": {
+      "description": "hexyl: hex viewer",
+      "license": "MIT OR Apache-2.0",
+      "homepage": "https://github.com/sharkdp/hexyl",
+      "build": {"crate": "hexyl", "version": "0.17.0", "bin": "hexyl"}
+    },
+    "qjs": {
+      "description": "QuickJS-ng JavaScript interpreter (upstream WASI release)",
+      "license": "MIT",
+      "homepage": "https://github.com/quickjs-ng/quickjs",
+      "url": "https://github.com/quickjs-ng/quickjs/releases/download/v0.17.0/qjs-wasi.wasm",
+      "sha256": "42a732a676ec2d93488c19411e0fad283bf72658fdad746f089914b523c783b1"
+    },
+    "curl": {
+      "description": "curl 8.4.0 + OpenSSL 3.2 (WASIX build from the Wasmer registry; uses the WASIX socket imports)",
+      "license": "curl AND Apache-2.0 (OpenSSL) AND Zlib; CA bundle MPL-2.0",
+      "homepage": "https://wasmer.io/curl/curl",
+      "url": "https://cdn.wasmer.io/packages/curl/curl/curl-8.4.0build.05-f6f41130-2151-44ae-8278-6bb9139846cb.tar.gz",
+      "sha256": "fdf0f2916f48a65d6e2bcf2bcdaa72e819d4027a6628b85185803f26fcdd8765",
+      "archive": {"format": "tar.gz", "wasm": "curl.wasm",
+                  "wasm_sha256": "c077491fb436aa9824a2a698ab746e3c2f91a08913906bfbec803f07cbdc4d45",
+                  "files": {"share/curl/ca-certificates.crt": "openssl/ssl/certs/ca-certificates.crt"}},
+      "note": "HTTPS needs the CA bundle: export CURL_CA_BUNDLE=$DOCUMENTS/share/curl/ca-certificates.crt (or pass --cacert)."
+    }
+  }
+}

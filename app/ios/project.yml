@@ -47,6 +47,8 @@ targets:
       - NativeServices.m
       - CommandJS.h
       - CommandJS.m
+      - CommandWasi.h
+      - CommandWasi.m
       - CommandFx.h
       - CommandFx.m
       - CommandCodex.h
@@ -98,6 +100,10 @@ targets:
         type: folder
         buildPhase: resources
       - path: ../../build/ios-resources/commands
+        buildPhase: resources
+      # WASI tools (tools/ios/build-wasi-tools.sh) + packages.json for `pkg`.
+      - path: ../../build/ios-resources/wasi-bin
+        type: folder
         buildPhase: resources
       - path: ../../tools/kindle/artifacts/quickjs-2026-06-04
         includes: [quickjs.c, libregexp.c, libunicode.c, cutils.c, dtoa.c]

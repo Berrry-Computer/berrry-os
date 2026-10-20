@@ -1,0 +1,95 @@
+--- a/ios_system.m
++++ b/ios_system.m
+@@ -1435,7 +1435,23 @@
+     if (commandStructure != nil) return commandStructure[3];
+     else return @"";
+ }
++
+ 
++// Berrry WASI tools: a name that is not a registered command may resolve to
++// <dir>/<name>.wasm through the app's berrry_wasi_resolve hook. Registered
++// (native) commands always win, so the hook is consulted only on a miss.
++static int (*berrry_wasi_hook)(const char *, char *, size_t);
++static void berrry_find_wasi_hook(void) {
++    berrry_wasi_hook = dlsym(RTLD_DEFAULT, "berrry_wasi_resolve");
++}
++static bool berrry_wasi_lookup(const char *name, char *path, size_t size) {
++    static pthread_once_t once = PTHREAD_ONCE_INIT;
++    if (!name || !*name || strchr(name, '/')) return false;
++    if (commandList == nil) initializeCommandList();
++    if ([commandList objectForKey:@(name)] != nil) return false;
++    pthread_once(&once, berrry_find_wasi_hook);
++    return berrry_wasi_hook && berrry_wasi_hook(name, path, size);
++}
+ 
+ int ios_executable(const char* inputCmd) {
+     // returns 1 if this is one of the commands we define in ios_system, 0 otherwise
+@@ -1443,7 +1459,10 @@
+     // Take basename in case someone put a path before:
+     NSArray* valuesFromDict = [commandList objectForKey: [NSString stringWithCString:basename(inputCmd) encoding:NSUTF8StringEncoding]];
+     // we could dlopen() here, but that would defeat the purpose
+-    if (valuesFromDict == nil) return 0;
++    if (valuesFromDict == nil) {
++        char wasiPath[MAXPATHLEN];
++        return berrry_wasi_lookup(inputCmd, wasiPath, sizeof(wasiPath)) ? 1 : 0;
++    }
+     else return 1;
+ }
+ 
+@@ -3465,6 +3484,20 @@
+             }
+         }
+         free(dontExpand);
++        {
++            // Unregistered name with a WASI tool: run "wasm3 <path> args...".
++            // Covers typed commands, structured argv/pipelines and nested exec.
++            char wasiPath[MAXPATHLEN];
++            const char *name = argv[0][0] == '\\' ? argv[0] + 1 : argv[0];
++            if (berrry_wasi_lookup(name, wasiPath, sizeof(wasiPath))) {
++                argc += 1;
++                argv = (char **)realloc(argv, sizeof(char*) * (argc + 1));
++                memmove(&argv[1], &argv[0], sizeof(char*) * argc); // includes NULL
++                argv[1] = realloc(argv[1], strlen(wasiPath) + 1);
++                strcpy(argv[1], wasiPath);
++                argv[0] = strdup("wasm3");
++            }
++        }
+         //
+         // NH, TODO: this is probably the place where we separate between parsing the command (above) and execv (below)
+         // ios_execv(argv[0], argv);
+@@ -3553,12 +3586,13 @@
+                                 fileFound = fileFound && !isDir;
+                             }
+                         }
+-                        if (!fileFound) {
++                        // Berrry: WASI tools resolve above, and never shadow a registered command.
++                        if (!fileFound && 0) {
+                             locationName = [locationNameBasis stringByAppendingString:@".wasm3"];
+                             fileFound = [NSFileManager.defaultManager fileExistsAtPath:locationName isDirectory:&isDir];
+                             fileFound = fileFound && !isDir;
+                         }
+-                        if (!fileFound) {
++                        if (!fileFound && 0) {
+                             locationName = [locationNameBasis stringByAppendingString:@".wasm"];
+                             fileFound = [NSFileManager.defaultManager fileExistsAtPath:locationName isDirectory:&isDir];
+                             fileFound = fileFound && !isDir;
+--- a/shell_cmds_ios/wasm3.c
++++ b/shell_cmds_ios/wasm3.c
+@@ -127,11 +127,17 @@
+     // Strip wasm file path
+     if (argc > 0) {
+         argv[0] = modname_from_fn(argv[0]);
++        // Berrry: a tool resolved from rg.wasm reports itself as "rg".
++        size_t nameLength = strlen(argv[0]);
++        if (nameLength > 5 && !strcmp(argv[0] + nameLength - 5, ".wasm")) argv[0][nameLength - 5] = 0;
+     }
+     m3_wasi_context_t* wasi_ctx = m3_GetWasiContext();
+     wasi_ctx->argc = argc;
+     wasi_ctx->argv = argv;
+     result = m3_CallArgv(func, 0, NULL);
++    // Berrry: close WASIX sockets the program left open (exit, trap, Ctrl-C).
++    extern void berrry_wasix_close_sockets(void);
++    berrry_wasix_close_sockets();
+ 
+     if (result == m3Err_trapExit) {
+         if (wasm) free(wasm);
