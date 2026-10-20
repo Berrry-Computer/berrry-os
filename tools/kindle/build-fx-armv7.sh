@@ -167,26 +167,34 @@ print_status() {
 build_fx() {
   ensure_zig
   ensure_source
+  patched_zig_lib
   mkdir -p "$OUT_DIR"
-  (cd "$SRC_DIR" && "$ZIG" build -Dtarget="$TARGET" -Doptimize=ReleaseSafe)
+  (cd "$SRC_DIR" && "$ZIG" build --zig-lib-dir "$android_lib" \
+    -Dtarget="$TARGET" -Doptimize=ReleaseSafe)
   cp "$SRC_DIR/zig-out/bin/fx" "$OUT_DIR/fx.tmp"
   chmod 0755 "$OUT_DIR/fx.tmp"
   mv "$OUT_DIR/fx.tmp" "$OUT_DIR/fx"
   print_status
 }
 
-build_fx_android() {
-  ensure_zig
-  ensure_source
+# Both targets build against a copy of the Zig std patched to tunnel through
+# HTTPS_PROXY. Fx never calls http.Client.initDefaultProxies. Android has no
+# resolv.conf or fwmark, and a Kindle without wifi can reach the network over
+# USBNet through the dev machine (tools/kindle/usbnet-proxy.sh). Without the
+# env var the patch does nothing.
+patched_zig_lib() {
   need_tool patch
-  # Android has no /etc/resolv.conf and musl sockets are not fwmark-tagged,
-  # so fx must tunnel through the bionic-node CONNECT proxy. Fx never calls
-  # http.Client.initDefaultProxies; patch std to read the proxy env itself.
   zig_lib="$(dirname "$ZIG")/lib"
   android_lib="$ARTIFACT_DIR/zig-lib-android"
   rm -rf "$android_lib"
   cp -R "$zig_lib" "$android_lib"
   patch -s -p2 -d "$android_lib" < "$ANDROID_STD_PATCH"
+}
+
+build_fx_android() {
+  ensure_zig
+  ensure_source
+  patched_zig_lib
   mkdir -p "$ANDROID_OUT_DIR"
   (cd "$SRC_DIR" && "$ZIG" build --zig-lib-dir "$android_lib" \
     -Dtarget="$ANDROID_TARGET" -Doptimize=ReleaseSafe)

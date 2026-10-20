@@ -117,6 +117,9 @@ case "$ACTION" in
 # Claude Code: JS bundle unpacked from the official linux-arm64 binary, run
 # under Alpine's armv7 node with a pure-JS Bun.* shim.
 CLAUDE_NODE_DIR=\${CLAUDE_NODE_DIR:-$DST}
+# Online via tools/kindle/usbnet-proxy.sh: node fetch honors HTTPS_PROXY only
+# with NODE_USE_ENV_PROXY=1 (node >= 24), which must be set before startup.
+[ -n "\$HTTPS_PROXY\$https_proxy" ] && export NODE_USE_ENV_PROXY=1
 exec node -r "\$CLAUDE_NODE_DIR/bun-shim.js" "\$CLAUDE_NODE_DIR/launch.cjs" "\$@"
 EOF
     chmod 0755 "$MNT/usr/local/bin/claude"

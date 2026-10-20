@@ -133,6 +133,9 @@ virtualModule('undici', () => {
   u.FormData = globalThis.FormData;
   u.Agent = class Agent { constructor(opts) { this.opts = opts; } };
   u.ProxyAgent = class ProxyAgent { constructor(opts) { this.opts = opts; } };
+  // Built when HTTPS_PROXY is set; the real proxying comes from node's own
+  // fetch under NODE_USE_ENV_PROXY=1 (set by the launcher), so a stub is enough.
+  u.EnvHttpProxyAgent = class EnvHttpProxyAgent { constructor(opts) { this.opts = opts; } };
   u.setGlobalDispatcher = () => {};
   u.getGlobalDispatcher = () => null;
   u.errors = { UndiciError: class UndiciError extends Error {} };

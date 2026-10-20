@@ -5,6 +5,9 @@ const net = require('net');
 const http = require('http');
 
 const PORT = parseInt(process.env.CODEX_PROXY_PORT || '8891', 10);
+// Loopback by default. A dev machine can serve a USB-tethered Kindle by
+// binding its USBNet address instead (tools/kindle/usbnet-proxy.sh).
+const HOST = process.env.CODEX_PROXY_HOST || '127.0.0.1';
 
 function log(...a) { if (process.env.CODEX_PROXY_DEBUG) console.error('[proxy]', ...a); }
 
@@ -35,4 +38,4 @@ server.on('connect', (req, client, head) => {
 });
 
 server.on('clientError', (e, sock) => { try { sock.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch {} });
-server.listen(PORT, '127.0.0.1', () => console.error(`codex-proxy listening on 127.0.0.1:${PORT}`));
+server.listen(PORT, HOST, () => console.error(`codex-proxy listening on ${HOST}:${PORT}`));
