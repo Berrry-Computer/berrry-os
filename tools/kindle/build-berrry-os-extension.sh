@@ -39,6 +39,10 @@ cp "$ROOT/tools/kindle/berrry-os-control.sh" "$EXT/bin/berrry-os-control.sh"
 cp "$BOOKLET_JAR" "$EXT/bin/BerrryBooklet.jar"
 cp "$ARTIFACT_DIR/berrry-js-runner" "$EXT/bin/berrry-js-runner"
 cp "$ROOT/testbed/fonts/DroidSansMono.ttf" "$EXT/fonts/mono.ttf"
+# Inter is the UI face; the runner finds <module-root>/fonts/Inter-Regular.ttf
+# before the Kindle system fonts, and the -Bold sibling backs setFont(n, 'bold').
+cp "$ROOT/testbed/fonts/Inter-Regular.ttf" "$EXT/fonts/Inter-Regular.ttf"
+cp "$ROOT/testbed/fonts/Inter-Bold.ttf" "$EXT/fonts/Inter-Bold.ttf"
 if [ -s "$ARTIFACT_DIR/fx-armv7/fx" ]; then
   cp "$ARTIFACT_DIR/fx-armv7/fx" "$EXT/cache/fx-armv7"
   chmod 0755 "$EXT/cache/fx-armv7"

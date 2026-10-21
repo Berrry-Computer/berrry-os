@@ -5,6 +5,12 @@ Digitized data copyright (c) 2007, Google Corporation.
 Licensed under the Apache License, Version 2.0; see Apache-2.0.txt.
 Source: testbed/fonts/ (default.ttf is the same face).
 
+Inter-Regular.ttf and Inter-Bold.ttf: Inter 4.0 (the UI face)
+Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter).
+Licensed under SIL Open Font License 1.1; see OFL-1.1.txt.
+Source: testbed/fonts/ (unchanged static TTFs from the Inter 4.0 release,
+extras/ttf/ in https://github.com/rsms/inter/releases/download/v4.0/Inter-4.0.zip).
+
 NotoEmoji.ttf: Noto Emoji, monochrome outlines
 Copyright 2013 Google LLC.
 Licensed under SIL Open Font License 1.1; see OFL-1.1.txt.

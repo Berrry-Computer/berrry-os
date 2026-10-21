@@ -318,6 +318,10 @@ typedef struct Runner {
     PathCacheEntry *path_cache;
     TtfFont font;
     TtfFont mono_font;
+    /* The bold weight of the UI face, for ctx.setFont(size, 'bold'). Loaded
+     * from BERRRY_BOLD_FONT or the "-Bold" sibling of a "-Regular" primary
+     * (Inter-Regular.ttf -> Inter-Bold.ttf); absent = bold draws regular. */
+    TtfFont bold_font;
     TtfFont *active_font;
     char *module_root;
     char *data_root;   /* --data-root: fixture data for VIBE_DATA */

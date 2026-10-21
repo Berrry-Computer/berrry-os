@@ -991,7 +991,11 @@ static FontRenderer* resolve_font(JSCBridge* b, const char* name) {
     char buf1[128], buf2[128];
     int n = 0;
 
-    if (name[0] == '/') {
+    if (strcmp(name, "bold") == 0) {
+        /* ctx.setFont(size, 'bold'): the bold weight of the UI face. Missing
+         * = not cached as loaded, so setFont falls back to the regular face. */
+        try_paths[n++] = FONTS_DIR "Inter-Bold.ttf";
+    } else if (name[0] == '/') {
         try_paths[n++] = name;
     } else {
         snprintf(buf1, sizeof(buf1), FONTS_DIR "%s.ttf", name);
@@ -4912,9 +4916,13 @@ JSCBridge* jsc_init(FrameBuffer* fb, FontRenderer* font, InputState* input, Inpu
         FONTS_DIR "mono.ttf",
         "/system/fonts/DroidSansMono.ttf",
         "/system/fonts/CutiveMono.ttf",
+        FONTS_DIR "default.ttf",   /* Droid Sans Mono, the pre-Inter UI face */
         NULL
     };
     for (int i = 0; mono_paths[i]; i++) {
+        /* font_init falls back to the UI face for a missing path, which would
+         * make "mono" proportional; only try files that exist. */
+        if (access(mono_paths[i], R_OK) != 0) continue;
         if (font_init(&bridge->term_font, mono_paths[i]) == 0) {
             bridge->term_font_loaded = 1;
             LOGI("Terminal font: %s", mono_paths[i]);

@@ -2345,6 +2345,7 @@ int main(int argc, char **argv) {
     printf("render_profile=%d\n", r.profile_render ? 1 : 0);
     printf("font=%s\n", r.font.loaded ? r.font.path : "bitmap fallback");
     printf("mono_font=%s\n", r.mono_font.loaded ? r.mono_font.path : "default fallback");
+    printf("bold_font=%s\n", r.bold_font.loaded ? r.bold_font.path : "regular");
     printf("state=%s\n", opts.state_path ? opts.state_path : "(memory)");
     if (opts.fakes_path) printf("fakes=%s\n", opts.fakes_path);
 

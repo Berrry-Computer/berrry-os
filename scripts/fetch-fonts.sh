@@ -5,8 +5,10 @@
 # tracked source-of-truth for WHERE each font came from and how to reproduce the
 # deployed set. Run it on a fresh device/checkout to populate vibe/fonts/.
 #
-# Fonts are loaded by app/jni/font.c:
-#   - default.ttf        primary UI/text font
+# Fonts are loaded by app/jni/font.c (and engine/raster.c on Kindle/iOS):
+#   - Inter-Regular.ttf  primary UI/text font (tracked in testbed/fonts/)
+#   - Inter-Bold.ttf     ctx.setFont(size, 'bold')
+#   - default.ttf        fallback UI font when Inter is absent
 #   - Hack-*.ttf         monospace (terminal / mono contexts)
 #   - NotoSansSymbols    symbol fallback (arrows, stars, math, dingbats, …)
 #   - NotoEmoji.ttf      monochrome (glyf-outline) emoji fallback — U+1F300+
@@ -83,6 +85,20 @@ if [ ! -f "$FONTS_DIR/default.ttf" ]; then
     echo "   ERROR: $SRC missing; cannot provision default.ttf"; exit 1
   fi
 fi
+
+# Inter 4.0 — the UI face, regular + bold (SIL OFL 1.1). Tracked in
+# testbed/fonts/ (unchanged static TTFs from extras/ttf/ in
+# https://github.com/rsms/inter/releases/download/v4.0/Inter-4.0.zip), so copy
+# rather than fetch. Always refreshed: the tracked copy is the source of truth.
+for f in Inter-Regular.ttf Inter-Bold.ttf; do
+  SRC="$(dirname "$SCRIPT_DIR")/testbed/fonts/$f"
+  if [ -f "$SRC" ]; then
+    echo "-> $f (copying tracked testbed/fonts/$f)"
+    cp "$SRC" "$FONTS_DIR/$f"
+  else
+    echo "   ERROR: $SRC missing; cannot provision $f"; exit 1
+  fi
+done
 
 echo "Done. Fonts in $FONTS_DIR"
 

@@ -174,7 +174,10 @@ int font_init(FontRenderer* fr, const char* font_path) {
     fr->info = calloc(1, sizeof(stbtt_fontinfo));
     if (!fr->info) return -1;
 
+    /* Inter is the UI face (design round 4); default.ttf (Droid Sans Mono)
+     * stays as the fallback for a fonts dir that has not been refreshed. */
     const char* paths[] = {
+        FONTS_DIR "Inter-Regular.ttf",
         FONTS_DIR "default.ttf",
         "/system/fonts/DroidSansMono.ttf",
         "/system/fonts/DroidSans.ttf",

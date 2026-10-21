@@ -91,7 +91,7 @@ rm -f "$OUT_DIR/state/$NAME.routes.json"
 "$RUNNER" \
   --stdlib "$JS_ROOT/lib/_stdlib.js" \
   --module-root "$JS_ROOT" \
-  --font "$ROOT/testbed/fonts/default.ttf" \
+  --font "$ROOT/testbed/fonts/Inter-Regular.ttf" \
   --w "$W" --h "$H" \
   --out-pgm "$PGM" \
   --state "$OUT_DIR/state/$NAME.json" \
