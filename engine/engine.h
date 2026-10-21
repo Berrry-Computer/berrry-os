@@ -289,6 +289,22 @@ enum RenderProfileOp {
     RENDER_OP_COUNT
 };
 
+/* A key as a host with real key events knows it (Android: keycode, scancode,
+ * meta state, the Alt layer). The engine's own key path is a "kbd:<name>"
+ * hit, which derives key/text/keyCode from the name alone and has no
+ * modifiers; a host that has them sets this before dispatching the hit
+ * (runner_set_key_event) and the fields below replace the derived ones in
+ * env.input and in the onInput event. Absent fields stay derived. */
+typedef struct {
+    char key[48];        /* env.input.key ("Enter", "a", "VolumeUp"); "" = none */
+    char text[1024];     /* env.input.text, the resolved character(s); an IME commit can be a paste */
+    char raw_text[1024]; /* env.input.rawText; "" = same as text */
+    int key_code;        /* env.input.keyCode; 0 = undefined */
+    int raw_key_code;    /* env.input.rawKeyCode; 0 = undefined */
+    int alt, sym, ctrl, command;
+    int alt_latched, sym_latched, ctrl_latched, command_latched;
+} BerrryKeyEvent;
+
 typedef struct Runner {
     /* The raster: width x height RGBA32 pixels, row stride == width, in the
      * Android FrameBuffer word layout (0xAABBGGRR: bytes R,G,B,A in memory on
@@ -438,6 +454,10 @@ typedef struct Runner {
      * just the region the layers touched. Consumed (cleared) by the diff. */
     int damage_hint_valid;
     int damage_hint[4];
+    /* runner_set_key_event(): the host's description of the "kbd:" hit being
+     * dispatched. Applied only to keyboard hits, cleared by the host. */
+    int key_event_active;
+    BerrryKeyEvent key_event;
 } Runner;
 
 typedef struct {
@@ -753,6 +773,9 @@ int touch_target_changed(const GestureTarget *pressed_at_down,
 JSValue js_env_has_focus(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 void runner_clear_pending_keyboard_input(Runner *r);
+/* Describe the key behind the next "kbd:" dispatch (NULL: back to the fields
+ * derived from the hit name). See BerrryKeyEvent. */
+void runner_set_key_event(Runner *r, const BerrryKeyEvent *ev);
 void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char *hit,
                                int touch_active, int touch_x, int touch_y,
                                const char *touch_type);
@@ -890,6 +913,15 @@ JSValue load_child_state(JSContext *ctx, const char *state_path);
 int save_json_value(JSContext *ctx, JSValueConst value, const char *path, const char *label);
 int save_state(JSContext *ctx, JSValueConst env_obj, const char *path);
 char *state_path_for_spec(const char *base_state_path, const char *spec);
+/* The state file of one instance: BerrryHost.state_file when the host has a
+ * layout of its own, else state_path_for_spec(). Malloc'd. */
+char *state_path_for_route(const char *base_state_path, const char *spec, const char *params_json);
+/* A persistent child's state ("spec|params" key) from its own file, when the
+ * host lays state out per instance (BerrryHost.state_file). Otherwise, or when
+ * there is no such file, an empty object. */
+JSValue load_instance_state(JSContext *ctx, const char *state_key);
+/* env.close(): forget the closed child's own file (BerrryHost.state_file). */
+void forget_instance_state(const char *state_key);
 char *json_stringify_or_empty(JSContext *ctx, JSValueConst value);
 JSValue parse_json_object_or_empty(JSContext *ctx, const char *json);
 char *env_params_json(JSContext *ctx, JSValueConst env_obj);

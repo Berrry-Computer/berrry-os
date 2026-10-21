@@ -61,7 +61,35 @@ JSValue load_seed_object(JSContext *ctx, const char *arg, const char *label) {
     return parsed;
 }
 
+/* "spec|{params}" -> the host's per-instance file. 0 when the host keeps the
+ * engine layout (no BerrryHost.state_file) or the key is malformed. */
+static int instance_state_file(const char *state_key, char *out, size_t out_len) {
+    const BerrryHost *host = berrry_engine_host();
+    if (!host->state_file || !state_key) return 0;
+    const char *bar = strchr(state_key, '|');
+    if (!bar || bar == state_key) return 0;
+    char spec[256];
+    size_t n = (size_t)(bar - state_key);
+    if (n >= sizeof(spec)) return 0;
+    memcpy(spec, state_key, n);
+    spec[n] = '\0';
+    return host->state_file(spec, bar + 1, out, out_len);
+}
+
+JSValue load_instance_state(JSContext *ctx, const char *state_key) {
+    char path[1024];
+    if (!instance_state_file(state_key, path, sizeof(path))) return JS_NewObject(ctx);
+    return load_state(ctx, path);
+}
+
+void forget_instance_state(const char *state_key) {
+    char path[1024];
+    if (instance_state_file(state_key, path, sizeof(path))) (void)unlink(path);
+}
+
 JSValue load_child_state(JSContext *ctx, const char *state_path) {
+    /* Per-instance files: children load lazily, one file each. */
+    if (berrry_engine_host()->state_file) return JS_NewObject(ctx);
     char *path = child_state_path_for_state(state_path);
     JSValue out = load_state(ctx, path);
     free(path);
@@ -118,7 +146,71 @@ int save_json_value(JSContext *ctx, JSValueConst value, const char *path, const 
     return 0;
 }
 
+/* BerrryHost.state_file: every persistent child to its own file. A file is
+ * rewritten only when its JSON changed since this process last wrote it, so a
+ * debounced save of a screen with many children is not a write per child. */
+#define SAVED_INSTANCE_SLOTS 256
+static struct { uint32_t path_hash, json_hash; } g_saved_instances[SAVED_INSTANCE_SLOTS];
+
+static uint32_t fnv1a_str(const char *s, size_t len) {
+    uint32_t h = 0x811c9dc5u;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint8_t)s[i];
+        h *= 0x01000193u;
+    }
+    return h;
+}
+
+static int save_instance_states(JSContext *ctx, JSValueConst env_obj) {
+    JSValue store = JS_GetPropertyStr(ctx, env_obj, "_embeddedState");
+    JSPropertyEnum *props = NULL;
+    uint32_t count = 0;
+    int rc = 0;
+    if (JS_IsObject(store) &&
+        JS_GetOwnPropertyNames(ctx, &props, &count, store,
+                               JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
+        for (uint32_t i = 0; i < count; i++) {
+            const char *key = JS_AtomToCString(ctx, props[i].atom);
+            char path[1024];
+            if (key && instance_state_file(key, path, sizeof(path))) {
+                JSValue v = JS_GetProperty(ctx, store, props[i].atom);
+                JSValue json = JS_IsObject(v) ? JS_JSONStringify(ctx, v, JS_UNDEFINED, JS_UNDEFINED)
+                                              : JS_UNDEFINED;
+                size_t len = 0;
+                const char *js = JS_IsString(json) ? JS_ToCStringLen(ctx, &len, json) : NULL;
+                if (js) {
+                    uint32_t ph = fnv1a_str(path, strlen(path));
+                    uint32_t jh = fnv1a_str(js, len);
+                    unsigned slot = ph % SAVED_INSTANCE_SLOTS;
+                    if (g_saved_instances[slot].path_hash != ph ||
+                        g_saved_instances[slot].json_hash != jh) {
+                        if (write_file_atomic(path, js, len, 1) == 0) {
+                            g_saved_instances[slot].path_hash = ph;
+                            g_saved_instances[slot].json_hash = jh;
+                        } else {
+                            fprintf(stderr, "child state write failed: %s: %s\n", path, strerror(errno));
+                            rc = -1;
+                        }
+                    }
+                    JS_FreeCString(ctx, js);
+                } else if (JS_IsException(json)) {
+                    JSValue ex = JS_GetException(ctx);
+                    JS_FreeValue(ctx, ex);
+                }
+                JS_FreeValue(ctx, json);
+                JS_FreeValue(ctx, v);
+            }
+            if (key) JS_FreeCString(ctx, key);
+            JS_FreeAtom(ctx, props[i].atom);
+        }
+        js_free(ctx, props);
+    }
+    JS_FreeValue(ctx, store);
+    return rc;
+}
+
 static int save_child_state(JSContext *ctx, JSValueConst env_obj, const char *state_path) {
+    if (berrry_engine_host()->state_file) return save_instance_states(ctx, env_obj);
     char *path = child_state_path_for_state(state_path);
     if (!path) {
         return 0;
@@ -136,6 +228,8 @@ static int save_child_state(JSContext *ctx, JSValueConst env_obj, const char *st
  * those runs have no observable outcome at all: the state file shows the
  * widget's own bookkeeping, never what it published for someone else. */
 static int save_shared_cache(JSContext *ctx, JSValueConst env_obj, const char *state_path) {
+    /* A host with its own state layout has its own cacheShared too. */
+    if (berrry_engine_host()->state_file) return 0;
     char *path = state_sidecar_path(state_path, ".shared.json");
     if (!path) {
         return 0;
@@ -218,6 +312,15 @@ char *state_path_for_spec(const char *base_state_path, const char *spec) {
     char *out = join_path(dir, file);
     free(dir);
     return out;
+}
+
+char *state_path_for_route(const char *base_state_path, const char *spec, const char *params_json) {
+    const BerrryHost *host = berrry_engine_host();
+    char path[1024];
+    if (host->state_file && spec && host->state_file(spec, params_json, path, sizeof(path))) {
+        return xstrdup(path);
+    }
+    return state_path_for_spec(base_state_path, spec);
 }
 
 char *json_stringify_or_empty(JSContext *ctx, JSValueConst value) {

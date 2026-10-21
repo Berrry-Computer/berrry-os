@@ -503,6 +503,13 @@ static int is_keyboard_hit_id(const char *hit) {
     return hit && strncmp(hit, "kbd:", 4) == 0;
 }
 
+void runner_set_key_event(Runner *r, const BerrryKeyEvent *ev) {
+    if (!r) return;
+    r->key_event_active = ev ? 1 : 0;
+    if (ev) r->key_event = *ev;
+    else memset(&r->key_event, 0, sizeof(r->key_event));
+}
+
 void runner_clear_pending_keyboard_input(Runner *r) {
     if (!r) return;
     r->pending_keyboard_input = 0;
@@ -701,19 +708,32 @@ void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char *hit,
             }
         }
     }
+    /* A host with real key events (runner_set_key_event) describes the key
+     * itself: modifiers, the Alt layer, keys the hit name cannot spell. */
+    Runner *kr = keyboard_hit ? runner(ctx) : NULL;
+    const BerrryKeyEvent *kev = kr && kr->key_event_active ? &kr->key_event : NULL;
+    int raw_key_code = key_code;
+    const char *raw_text = text;
+    if (kev) {
+        key = kev->key[0] ? kev->key : NULL;
+        text = kev->text[0] ? kev->text : NULL;
+        raw_text = kev->raw_text[0] ? kev->raw_text : text;
+        key_code = kev->key_code;
+        raw_key_code = kev->raw_key_code;
+    }
     JS_SetPropertyStr(ctx, input, "key", key ? JS_NewString(ctx, key) : JS_UNDEFINED);
     JS_SetPropertyStr(ctx, input, "text", text ? JS_NewString(ctx, text) : JS_UNDEFINED);
-    JS_SetPropertyStr(ctx, input, "rawText", text ? JS_NewString(ctx, text) : JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "rawText", raw_text ? JS_NewString(ctx, raw_text) : JS_UNDEFINED);
     JS_SetPropertyStr(ctx, input, "keyCode", key_code ? JS_NewInt32(ctx, key_code) : JS_UNDEFINED);
-    JS_SetPropertyStr(ctx, input, "rawKeyCode", key_code ? JS_NewInt32(ctx, key_code) : JS_UNDEFINED);
-    JS_SetPropertyStr(ctx, input, "sym", JS_NewBool(ctx, 0));
-    JS_SetPropertyStr(ctx, input, "alt", JS_NewBool(ctx, 0));
-    JS_SetPropertyStr(ctx, input, "ctrl", JS_NewBool(ctx, 0));
-    JS_SetPropertyStr(ctx, input, "command", JS_NewBool(ctx, 0));
-    JS_SetPropertyStr(ctx, input, "altLatched", JS_NewBool(ctx, 0));
-    JS_SetPropertyStr(ctx, input, "symLatched", JS_NewBool(ctx, 0));
-    JS_SetPropertyStr(ctx, input, "ctrlLatched", JS_NewBool(ctx, 0));
-    JS_SetPropertyStr(ctx, input, "commandLatched", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, input, "rawKeyCode", raw_key_code ? JS_NewInt32(ctx, raw_key_code) : JS_UNDEFINED);
+    JS_SetPropertyStr(ctx, input, "sym", JS_NewBool(ctx, kev ? kev->sym : 0));
+    JS_SetPropertyStr(ctx, input, "alt", JS_NewBool(ctx, kev ? kev->alt : 0));
+    JS_SetPropertyStr(ctx, input, "ctrl", JS_NewBool(ctx, kev ? kev->ctrl : 0));
+    JS_SetPropertyStr(ctx, input, "command", JS_NewBool(ctx, kev ? kev->command : 0));
+    JS_SetPropertyStr(ctx, input, "altLatched", JS_NewBool(ctx, kev ? kev->alt_latched : 0));
+    JS_SetPropertyStr(ctx, input, "symLatched", JS_NewBool(ctx, kev ? kev->sym_latched : 0));
+    JS_SetPropertyStr(ctx, input, "ctrlLatched", JS_NewBool(ctx, kev ? kev->ctrl_latched : 0));
+    JS_SetPropertyStr(ctx, input, "commandLatched", JS_NewBool(ctx, kev ? kev->command_latched : 0));
 
     /* A software key is a key event for its recipient, not a tap in the
      * editor at the keyboard's screen coordinates. Keep hit/pressed so the

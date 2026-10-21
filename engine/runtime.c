@@ -491,7 +491,8 @@ int create_js_context(Runner *r, JSRuntime **rtp, JSContext **ctxp) {
         fprintf(stderr, "JS_NewRuntime failed\n");
         return -1;
     }
-    JS_SetMemoryLimit(rt, 16 * 1024 * 1024);
+    size_t mem_limit = g_host->js_memory_limit;
+    JS_SetMemoryLimit(rt, mem_limit ? mem_limit : (size_t)16 * 1024 * 1024);
     JS_SetMaxStackSize(rt, 1024 * 1024);
     JSContext *ctx = JS_NewContext(rt);
     if (!ctx) {

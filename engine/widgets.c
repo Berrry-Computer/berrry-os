@@ -434,7 +434,8 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     JSValue child_state = JS_GetPropertyStr(ctx, state_store, state_key);
     if (!JS_IsObject(child_state)) {
         JS_FreeValue(ctx, child_state);
-        child_state = JS_NewObject(ctx);
+        /* Its own file when the host keeps one per instance; {} otherwise. */
+        child_state = persistent ? load_instance_state(ctx, state_key) : JS_NewObject(ctx);
         JS_SetPropertyStr(ctx, state_store, state_key, JS_DupValue(ctx, child_state));
     }
 
@@ -787,6 +788,9 @@ JSValue js_env_close(JSContext *ctx, JSValueConst this_val, int argc, JSValueCon
         JS_FreeValue(ctx, store);
         free(inst_id);
     }
+    /* env.close() deletes the instance's persisted state, not just its
+     * in-memory copy (a per-instance file under BerrryHost.state_file). */
+    forget_instance_state(state_key);
     /* The screen's child-state file lost an entry: it must be written. */
     kernel_state_dirty(ctx, ROUTE_STATE_ID);
 
@@ -944,7 +948,7 @@ static void restore_route_stack_from_js(JSContext *ctx, Runner *r, const Options
         char *spec = js_object_string_prop(ctx, item, "spec");
         char *params = js_object_params_json(ctx, item);
         char *widget_path = spec ? find_index_path_for_spec(r, spec) : NULL;
-        char *state_path = spec ? state_path_for_spec(opts->state_path, spec) : NULL;
+        char *state_path = spec ? state_path_for_route(opts->state_path, spec, params) : NULL;
         if (spec && widget_path && state_path) {
             route_stack_push(route_stack, spec, widget_path, state_path, params);
         } else if (spec) {
@@ -991,7 +995,7 @@ int restore_route_session(JSContext *ctx, Runner *r, const Options *opts, JSValu
     char *spec = js_object_string_prop(ctx, active, "spec");
     char *params = js_object_params_json(ctx, active);
     char *widget_path = spec ? find_index_path_for_spec(r, spec) : NULL;
-    char *state_path = spec ? state_path_for_spec(opts->state_path, spec) : NULL;
+    char *state_path = spec ? state_path_for_route(opts->state_path, spec, params) : NULL;
     if (!spec || !widget_path || !state_path) {
         if (spec) {
             printf("route_restore_missing=%s\n", spec);
@@ -1247,7 +1251,7 @@ static int apply_route_push(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                                   spec, "route is not staged on this device", 1);
     }
 
-    char *next_state_path = state_path_for_spec(opts->state_path, spec);
+    char *next_state_path = state_path_for_route(opts->state_path, spec, params_json);
     char *prev_spec = xstrdup(*active_specp);
     char *prev_widget_path = xstrdup(*active_widget_pathp);
     char *prev_state_path = xstrdup(*state_pathp);

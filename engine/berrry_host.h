@@ -14,6 +14,10 @@
  *                           inotify) and the macOS host-smoke build of it
  *   app/ios/Runtime.m       iOS (UIKit view, UIKeyInput, ios_system shells,
  *                           NSURLSession, ObjC services)
+ *   app/jni/host_android.c  Android (ANativeWindow + GLES layer worker,
+ *                           NativeActivity input + IME, env.jni, WebView,
+ *                           forkpty, the Java HTTP bridge, inotify, loader
+ *                           .so swap); built with make ndk ENGINE=quickjs
  *
  * Contract details and the layer picture: docs/architecture.md. */
 #ifndef BERRRY_HOST_H
@@ -142,6 +146,25 @@ typedef struct BerrryHost {
     /* env.termWrite returns whether the bytes were accepted (iOS) instead of
      * undefined (Kindle). */
     int term_write_returns_status;
+
+    /* ---- state layout + runtime limits ---------------------------------- */
+    /* Where the env.state of one widget instance lives: write the file path
+     * for (spec, params_json) into out and return 1, or return 0 for the
+     * engine's own layout. params_json is the JSON of env.params ("{}" or
+     * NULL when there are none). With this hook every instance -- a route
+     * and every persistent env.render child -- owns one file, the engine
+     * keeps no .children.json / .shared.json sidecars, and env.close()
+     * deletes the closed child's file. Android: STATE_DIR/{spec}.json, or
+     * STATE_DIR/{spec}/{fnv1a(params)}.json for a parameterized instance,
+     * which is where its JSC runtime always kept them. NULL: one slugged file
+     * per route plus sidecars (Kindle, iOS). */
+    int (*state_file)(const char *spec, const char *params_json, char *out, size_t out_len);
+    /* QuickJS heap limit in bytes. 0 -> 16 MB (a Kindle-sized default). */
+    size_t js_memory_limit;
+    /* Leave env.capabilities undefined. Absent means "the Android reference
+     * runtime" (docs/porting.md), which is what the Android host is; describe
+     * still runs (env.system is filled) but its caps object is dropped. */
+    int omit_capabilities;
 } BerrryHost;
 
 /* Install the host table. The pointer must stay valid for the engine's
