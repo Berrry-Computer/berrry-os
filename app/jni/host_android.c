@@ -2142,7 +2142,9 @@ static void setup_options(void) {
     memset(&options, 0, sizeof(options));
     options.module_root_path = PLATFORM_DIR;
     options.stdlib_path = PLATFORM_DIR "/lib/_stdlib.js";
-    options.font_path = FONTS_DIR "default.ttf";
+    /* Inter is the UI face; without it the engine falls back to
+     * fonts_dir/default.ttf. Its -Bold sibling backs setFont(n, "bold"). */
+    options.font_path = FONTS_DIR "Inter-Regular.ttf";
     options.fonts_dir = VIBE_ROOT "/fonts";
     options.data_root_path = VIBE_ROOT "/data";
     options.interactive = 1;

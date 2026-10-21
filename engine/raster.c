@@ -51,6 +51,7 @@ static void close_ttf_face(TtfFont *font) {
 static void close_ttf_fonts(Runner *r) {
     close_ttf_face(&r->font);
     close_ttf_face(&r->mono_font);
+    close_ttf_face(&r->bold_font);
     r->active_font = NULL;
 }
 
@@ -172,40 +173,29 @@ static int load_joined_ttf_face(TtfFont *font, const char *dir, const char *name
     return ok;
 }
 
+/* The bold face that goes with the primary: BERRRY_BOLD_FONT when set, else
+ * the "-Bold" sibling of a "-Regular" primary (Inter-Regular.ttf ->
+ * Inter-Bold.ttf in the same directory). A primary with no such sibling
+ * (default.ttf, a Kindle system face) gets no bold, and setFont(n, 'bold')
+ * quietly draws the regular face: never a weight from another family. */
+static void load_bold_face(Runner *r) {
+    const char *env_bold = getenv("BERRRY_BOLD_FONT");
+    if (load_ttf_face(&r->bold_font, env_bold)) return;
+    if (!r->font.loaded) return;
+    const char *suffix = "-Regular.ttf";
+    size_t n = strlen(r->font.path), sn = strlen(suffix);
+    if (n <= sn || strcmp(r->font.path + n - sn, suffix) != 0) return;
+    char path[600];
+    snprintf(path, sizeof(path), "%.*s-Bold.ttf", (int)(n - sn), r->font.path);
+    load_ttf_face(&r->bold_font, path);
+}
+
 void init_ttf_fonts(Runner *r, const Options *opts) {
     const char *env_font = getenv("BERRRY_KINDLE_FONT");
-    if (!(load_ttf_face(&r->font, opts->font_path) || load_ttf_face(&r->font, env_font))) {
-        if (r->module_root) {
-            if (!(load_joined_ttf_face(&r->font, r->module_root, "fonts/default.ttf") ||
-                  load_joined_ttf_face(&r->font, r->module_root, "fonts/Amazon-Ember-Regular.ttf") ||
-                  load_joined_ttf_face(&r->font, r->module_root, "default.ttf"))) {
-                /* Keep searching the built-in defaults below. */
-            }
-        }
-    }
-
-    if (!r->font.loaded) {
-        const char *defaults[] = {
-            "/mnt/us/extensions/berrry-os/fonts/default.ttf",
-            "/mnt/us/extensions/berrry-os/fonts/Amazon-Ember-Regular.ttf",
-            "/usr/java/lib/fonts/Amazon-Ember-Regular.ttf",
-            "/usr/java/lib/fonts/Bookerly-Regular.ttf",
-            "/usr/java/lib/fonts/KindleBlackboxRegular.ttf",
-            "testbed/fonts/default.ttf",
-            NULL,
-        };
-        for (int i = 0; defaults[i]; i++) {
-            if (load_ttf_face(&r->font, defaults[i])) {
-                break;
-            }
-        }
-    }
-    r->active_font = r->font.loaded ? &r->font : NULL;
-
-    /* Attach the shared symbol chain to the primary face so arrows, checks,
-     * stars and suits render instead of falling back to '?'. */
+    /* The fonts dir: the host's bundle (opts), the env override, else
+     * <module-root>/fonts. Inter, the UI face, is looked for here first. */
+    char fonts_dir[600];
     {
-        char fonts_dir[600];
         const char *env_dir = getenv("BERRRY_KINDLE_FONTS_DIR");
         if (opts->fonts_dir && *opts->fonts_dir) {
             snprintf(fonts_dir, sizeof(fonts_dir), "%s", opts->fonts_dir);
@@ -216,8 +206,47 @@ void init_ttf_fonts(Runner *r, const Options *opts) {
         } else {
             snprintf(fonts_dir, sizeof(fonts_dir), "fonts");
         }
+    }
+    if (!(load_ttf_face(&r->font, opts->font_path) || load_ttf_face(&r->font, env_font) ||
+          load_joined_ttf_face(&r->font, fonts_dir, "Inter-Regular.ttf") ||
+          load_joined_ttf_face(&r->font, fonts_dir, "default.ttf"))) {
+        if (r->module_root) {
+            if (!(load_joined_ttf_face(&r->font, r->module_root, "fonts/Inter-Regular.ttf") ||
+                  load_joined_ttf_face(&r->font, r->module_root, "fonts/default.ttf") ||
+                  load_joined_ttf_face(&r->font, r->module_root, "fonts/Amazon-Ember-Regular.ttf") ||
+                  load_joined_ttf_face(&r->font, r->module_root, "default.ttf"))) {
+                /* Keep searching the built-in defaults below. */
+            }
+        }
+    }
+
+    if (!r->font.loaded) {
+        const char *defaults[] = {
+            "/mnt/us/extensions/berrry-os/fonts/Inter-Regular.ttf",
+            "/mnt/us/extensions/berrry-os/fonts/default.ttf",
+            "/mnt/us/extensions/berrry-os/fonts/Amazon-Ember-Regular.ttf",
+            "/usr/java/lib/fonts/Amazon-Ember-Regular.ttf",
+            "/usr/java/lib/fonts/Bookerly-Regular.ttf",
+            "/usr/java/lib/fonts/KindleBlackboxRegular.ttf",
+            "testbed/fonts/Inter-Regular.ttf",
+            "testbed/fonts/default.ttf",
+            NULL,
+        };
+        for (int i = 0; defaults[i]; i++) {
+            if (load_ttf_face(&r->font, defaults[i])) {
+                break;
+            }
+        }
+    }
+    r->active_font = r->font.loaded ? &r->font : NULL;
+    load_bold_face(r);
+
+    /* Attach the shared symbol chain to the primary face so arrows, checks,
+     * stars and suits render instead of falling back to '?'. */
+    {
         TtfFont *chain = build_fallback_chain(fonts_dir);
         if (r->font.loaded) r->font.fallback = chain;
+        if (r->bold_font.loaded) r->bold_font.fallback = chain;
     }
 
     const char *env_mono_font = getenv("BERRRY_KINDLE_MONO_FONT");

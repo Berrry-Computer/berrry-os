@@ -83,6 +83,8 @@ doctor:
 	else echo "  MISSING third_party/jsc — run: bash scripts/setup-jsc.sh"; miss=1; fi; \
 	if [ -f vibe/fonts/default.ttf ]; then echo "  ok      vibe/fonts/default.ttf"; \
 	else echo "  MISSING vibe/fonts/default.ttf — run: bash scripts/fetch-fonts.sh"; miss=1; fi; \
+	if [ -f vibe/fonts/Inter-Regular.ttf ]; then echo "  ok      vibe/fonts/Inter-Regular.ttf"; \
+	else echo "  MISSING vibe/fonts/Inter-Regular.ttf (UI font) — run: bash scripts/fetch-fonts.sh"; miss=1; fi; \
 	echo; \
 	if [ $$miss -eq 0 ]; then echo "all good — 'make run' should work"; \
 	else echo "set SDK=/path/to/android-sdk (or \$$ANDROID_HOME), or install the missing pieces"; exit 1; fi

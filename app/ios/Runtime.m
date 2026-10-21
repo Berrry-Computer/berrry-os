@@ -145,7 +145,9 @@ int berrry_start(const char *resources, const char *documents, int width, int he
         "apps/system/home_launcher@full+scroll__columns~int/index.js");
     options.data_root_path = join_path(documents, "data");
     options.state_path = join_path(documents, "state/home.json");
-    options.font_path = join_path(resources, "fonts/default.ttf");
+    // Inter (UI face, + Inter-Bold.ttf for setFont(n, "bold")); the engine
+    // falls back to fonts/default.ttf when it is missing.
+    options.font_path = join_path(resources, "fonts/Inter-Regular.ttf");
     options.fonts_dir = join_path(resources, "fonts");
     berrry_engine_set_host(ios_host());
     if (initialize_runner(&engine, &options) != 0) return -1;

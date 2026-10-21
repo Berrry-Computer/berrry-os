@@ -9,6 +9,10 @@ destination = root / 'build/ios-resources/fonts'
 sources = {
     'default.ttf': root / 'testbed/fonts/default.ttf',
     'DroidSansMono.ttf': root / 'testbed/fonts/DroidSansMono.ttf',
+    # Inter is the UI face (regular + real bold for ctx.setFont(size, 'bold'));
+    # default.ttf stays as the fallback the engine uses when Inter is absent.
+    'Inter-Regular.ttf': root / 'testbed/fonts/Inter-Regular.ttf',
+    'Inter-Bold.ttf': root / 'testbed/fonts/Inter-Bold.ttf',
     'fallback.conf': root / 'testbed/fonts/fallback.conf',
 }
 for name in ('NotoSansSymbols.ttf', 'NotoSansSymbols2-Regular.ttf', 'NotoEmoji.ttf', 'NotoSansCJKsc-Regular.otf'):
@@ -26,4 +30,4 @@ for name, source in sources.items():
     shutil.copy2(source, destination / name)
 with (destination / 'fallback.conf').open('a') as config:
     config.write('\n# CJK outline fallback (SC regional glyph shapes).\nNotoSansCJKsc-Regular.otf\n')
-print('Staged default, mono, symbol, monochrome emoji and CJK faces for iOS')
+print('Staged Inter, default, mono, symbol, monochrome emoji and CJK faces for iOS')

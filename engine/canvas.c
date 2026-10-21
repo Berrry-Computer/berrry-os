@@ -240,6 +240,9 @@ static JSValue js_ctx_set_font(JSContext *ctx, JSValueConst this_val, int argc, 
             if ((strcmp(name, "mono") == 0 || strcmp(name, "monospace") == 0) &&
                 r->mono_font.loaded) {
                 r->active_font = &r->mono_font;
+            } else if (strcmp(name, "bold") == 0 && r->bold_font.loaded) {
+                /* No bold face loaded: stay on the regular one, silently. */
+                r->active_font = &r->bold_font;
             }
             JS_FreeCString(ctx, name);
         }

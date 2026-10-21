@@ -39,12 +39,17 @@ Copyright notices are preserved in the vendored files; `ws` ships its own
 | `NotoEmoji.ttf` | Noto Emoji (monochrome) | SIL OFL 1.1 | https://github.com/google/fonts |
 | `NotoSansSymbols.ttf` | Noto Sans Symbols | SIL OFL 1.1 | https://github.com/google/fonts |
 | `NotoSansSymbols2-Regular.ttf` | Noto Sans Symbols 2 | SIL OFL 1.1 | https://github.com/google/fonts |
+| `Inter-Regular.ttf`, `Inter-Bold.ttf` | Inter 4.0 (UI face; static TTFs from `extras/ttf/` of the release zip, unmodified; license text in `Inter-LICENSE.txt`) | SIL OFL 1.1 | https://github.com/rsms/inter (release v4.0) |
 
 Notes:
 
 - `default.ttf` and `DroidSansMono.ttf` are the same file (identical SHA-256);
   the name-table records Apache-2.0. `scripts/fetch-fonts.sh` previously marked
   this file's provenance as unknown.
+- Inter is the UI font on every host since design round 4. `scripts/fetch-fonts.sh`
+  copies it into `vibe/fonts/`, the Kindle extension builder into
+  `<ext>/fonts/`, and `tools/ios/prepare-font-resources.py` into the iOS bundle.
+  Its copyright line declares no Reserved Font Name.
 - `DroidSans.ttf` reports internal family name **Roboto**, not Droid Sans. The
   filename is legacy; the license (Apache-2.0) is the same either way.
 - The iOS bundle includes Droid Sans Mono plus the existing Noto Emoji, Noto

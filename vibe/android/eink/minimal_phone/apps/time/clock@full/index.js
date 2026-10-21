@@ -282,63 +282,31 @@ function cityTime(now, offset) {
   return { h: Math.floor(min / 60), m: min % 60, dayDelta: dayDelta };
 }
 
+// Round 4 header: Back, then Clock/Alarm/Timer as joined plain keys in the
+// header row (the current tab on), one rule. A running timer marks its tab.
 function drawTabBar(ctx, env, tab, running) {
-  var W = env.w;
-  var chrome = standardHeaderMetrics(env);
-
-  // Standard navbar frame: back chevron inline at the left, tabs filling the rest.
-  ctx.setColor('#000000');
-  var cols = layoutX(0, W).split([chrome.backW, -1]);
-  var backSz = chrome.iconSz;
-  drawIcon(ctx, 'back', PAD, chrome.rowY + Math.floor((chrome.rowH - backSz) / 2), backSz, backSz);
-  env.hitZone(cols[0].x, 0, cols[0].w, chrome.contentY, 'back_btn');
-
-  // Tabs distributed across the space right of the chevron; active underlined.
-  var tabCols = layoutX(cols[1].x, cols[1].w).cols(TABS.length);
-  for (var i = 0; i < TABS.length; i++) {
-    var col = tabCols[i];
-    var label = TABS[i];
-    var isRun = (i === 2 && running);
-    fitFont(ctx, label, FONT.title, FONT.body, col.w - GAP * 2);
-    var tm = ctx.measureText(label);
-    var lx = col.x + Math.floor((col.w - tm.width) / 2);
-    var ly = chrome.rowY + Math.floor((chrome.rowH - tm.height) / 2);
-    ctx.fillText(label, lx, ly);
-    if (isRun) ctx.fillCircle(lx + tm.width + GAP, ly + Math.floor(tm.height / 2), 5);
-    if (i === tab) ctx.fillRect(lx, chrome.ruleY - RULE * 2, tm.width, RULE);
-    env.hitZone(col.x, 0, col.w, chrome.contentY, 'tab_' + i);
-  }
-
-  ctx.fillRect(0, chrome.ruleY, W, RULE);
-  return chrome.contentY;
+  var items = TABS.slice();
+  if (running) items[2] = TABS[2] + ' \u2022';
+  return drawHeader(ctx, env, null, { tabs: { items: items, selected: tab, idPrefix: 'tab_' } });
 }
 
-// A section header row drawn at y: bold title at the left, compact add icon at
-// the right, rule under it. Returns height consumed.
+// A section row drawn at y: a caps section label at the left, a plain 2px
+// "+" key at the right, the rule under it. Returns height consumed.
 function drawSectionHeader(ctx, env, title, hitId, y) {
   var W = env.w;
-  // The add button is the only tap target in this row, so the row is at least
-  // one physical touch target tall/wide (uiTouchSize honours the screen's
-  // 7mm minimum; the font-derived 64px base clamps out at 76px, which is well
-  // under that on a dense phone). The 600x800 e-ink case is unchanged: there
-  // uiTouchSize(48) is 48, so the old 60px floor still wins.
-  var touch = uiTouchSize(env, 48);
-  var hdrH = Math.max(uiTouchSize(env, 64, { min: 60, max: 76 }), touch);
-  var addSlotW = Math.max(uiTouchSize(env, 64, { min: 60, max: 76 }), touch);
-  var addSize = Math.min(uiIconSize(env, 42, { min: 36, max: 64 }), hdrH - GAP * 2);
-  var cols = layoutX(PAD, W - PAD * 2).split([-1, addSlotW], GAP);
+  var pk = uiPx(env, 44);
   ctx.setColor('#000000');
-  fitFont(ctx, title, FONT.title, FONT.section, cols[0].w);
-  var tm = ctx.measureText(title);
-  ctx.fillText(title, PAD, y + Math.floor((hdrH - tm.height) / 2));
-
-  var bx = cols[1].x + cols[1].w - addSize;
-  var by = y + Math.floor((hdrH - addSize) / 2);
-  drawIconButton(ctx, env, 'plus', bx, by, addSize, addSize, null, {});
-  env.hitZone(cols[1].x, y, cols[1].w, hdrH, hitId);
-
-  ctx.fillRect(PAD, y + hdrH, W - PAD * 2, RULE);
-  return hdrH + RULE + GAP * 2;
+  drawCaps(ctx, env, title, PAD, y + Math.floor((pk - FONT.label) / 2));
+  var kx = W - PAD - pk;
+  drawKey(ctx, env, null, kx, y, pk, pk, null, { draw: function(x0, y0, w0, h0) {
+    var m = uiPx(env, 10);
+    drawIcon(ctx, 'plus', x0 + m, y0 + m, w0 - m * 2, h0 - m * 2);
+  } });
+  // The key draws at its natural size; the tap target is a full touch slot.
+  var touch = Math.max(pk, uiMinTouchPx(env));
+  env.hitZone(W - PAD - touch, Math.max(0, y - Math.floor((touch - pk) / 2)), touch + PAD, touch, hitId);
+  drawRule(ctx, env, y + pk + GAP);
+  return pk + GAP + RULE;
 }
 
 // Cities not yet added, in preset order.
@@ -410,8 +378,8 @@ function renderClock(ctx, env, y) {
   var display = fmtHM(hours, minutes, s.hour24);
 
   // Current time — the hero
-  y += uiSize(32, env, { min: 24, max: 48 });
-  fitFont(ctx, display, FONT.jumbo, FONT.heading, W - PAD * 2);
+  y += GAP * 3;
+  ctx.setFont(fitFont(ctx, display, FONT.jumbo, FONT.heading, W - PAD * 2), 'bold');
   var tm = ctx.measureText(display);
   ctx.fillText(display, Math.floor((W - tm.width) / 2), y);
   y += tm.height + GAP * 2;
@@ -420,23 +388,19 @@ function renderClock(ctx, env, y) {
   var days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var dateStr = days[now.getDay()] + ', ' + months[now.getMonth()] + ' ' + now.getDate();
+  // Round 4: the 12/24h toggle is a small plain key beside the date.
   var fmtLabel = s.hour24 ? '24h' : '12h';
-  var dateGap = GAP * 3;
-  ctx.setFont(FONT.small);
-  var flm = ctx.measureText(fmtLabel);
-  var dateFont = fitFont(ctx, dateStr, FONT.body, FONT.small, W - PAD * 2 - flm.width - dateGap);
+  var kw = uiPx(env, 64), kh = uiPx(env, 36);
+  var dateFont = fitFont(ctx, dateStr, FONT.body, FONT.small, W - PAD * 2 - kw - GAP * 2);
   var dm = ctx.measureText(dateStr);
-  ctx.setFont(FONT.small);
-  flm = ctx.measureText(fmtLabel);
-  var metaW = dm.width + dateGap + flm.width;
-  var metaX = Math.floor((W - metaW) / 2);
-  var metaH = Math.max(dm.height, flm.height);
+  var metaX = Math.floor((W - dm.width - GAP * 2 - kw) / 2);
   ctx.setFont(dateFont);
-  ctx.fillText(dateStr, metaX, y + Math.floor((metaH - dm.height) / 2));
-  ctx.setFont(FONT.small);
-  ctx.fillText(fmtLabel, metaX + dm.width + dateGap, y + Math.floor((metaH - flm.height) / 2));
-  env.hitZone(metaX + dm.width + dateGap - GAP, y - GAP, flm.width + GAP * 2, metaH + GAP * 2, 'fmt_toggle');
-  y += metaH + GAP * 3;
+  ctx.fillText(dateStr, metaX, midTextY(ctx, y, kh));
+  var kx = metaX + dm.width + GAP * 2;
+  drawKey(ctx, env, fmtLabel, kx, y, kw, kh, null, { size: FONT.small });
+  var ktouch = Math.max(kh, uiMinTouchPx(env));
+  env.hitZone(kx - GAP, y - Math.floor((ktouch - kh) / 2), kw + GAP * 2, ktouch, 'fmt_toggle');
+  y += kh + GAP * 4;
 
   // "Cities" section header (its own rule is the only separator — no second rule
   // boxing the label in) with the add-key at the right.
@@ -450,7 +414,7 @@ function renderClock(ctx, env, y) {
   }
 
   // Zone list
-  var zoneRowH = Math.max(uiTouchSize(env, 68, { min: 64, max: 92 }),
+  var zoneRowH = Math.max(uiPx(env, 64), uiMinTouchPx(env),
                           fontHeight(ctx, FONT.body, 'Denver') + GAP * 3);
   pageList(ctx, env, {
     items: s.zones, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: zoneRowH, stateKey: 'zoneListScroll',
@@ -464,32 +428,21 @@ function renderClock(ctx, env, y) {
       var textY = iy + Math.floor((zoneRowH - cityM.height) / 2);
       ctx.fillText(z.city, ix, textY);
 
-      // Delete gets a visible icon-button and a full touch slot.
-      var chrome = standardHeaderMetrics(env);
-      var delSlotW = Math.max(chrome.rowH, uiTouchSize(env, 52, { min: 48, max: 68 }));
-      var delBtn = Math.min(delSlotW, zoneRowH - GAP * 2);
-      var delSlotX = W - PAD - delSlotW;
-      var delX = delSlotX + Math.floor((delSlotW - delBtn) / 2);
-      var delY = iy + Math.floor((zoneRowH - delBtn) / 2);
-      drawIconButton(ctx, env, 'delete', delX, delY, delBtn, delBtn, null, { ghost: true });
-      env.hitZone(delSlotX, iy, delSlotW, zoneRowH, 'delzone_' + idx);
-
-      // Day difference (what actually matters for a call) instead of raw offset
-      var rightEdge = delSlotX - GAP * 2;
+      // Round 4: X on the right margin, the time bold beside it, and the day
+      // difference ("Tomorrow", a plain caption) left of the time.
+      drawRowClose(ctx, env, iy, zoneRowH, 'delzone_' + idx);
+      var rightEdge = W - PAD - uiPx(env, 28) - GAP * 3;
+      var zoneTime = fmtHM(zoneHours, zoneMins, s.hour24);
+      ctx.setFont(FONT.body, 'bold');
+      var ztm = ctx.measureText(zoneTime);
+      var slotW = Math.max(ztm.width, ctx.measureText(s.hour24 ? '00:00' : '00:00 PM').width);
+      ctx.fillText(zoneTime, rightEdge - ztm.width, textY);
       var dayStr = dayDelta > 0 ? 'Tomorrow' : (dayDelta < 0 ? 'Yesterday' : '');
-      var dayW = 0;
       if (dayStr) {
         ctx.setFont(FONT.small);
-        dayW = ctx.measureText(dayStr).width;
-        var dayM = ctx.measureText(dayStr);
-        ctx.fillText(dayStr, rightEdge - dayW, iy + Math.floor((zoneRowH - dayM.height) / 2));
+        var dayW = ctx.measureText(dayStr).width;
+        ctx.fillText(dayStr, rightEdge - slotW - GAP * 2 - dayW, textY + uiPx(env, 2));
       }
-
-      var zoneTime = fmtHM(zoneHours, zoneMins, s.hour24);
-      ctx.setFont(FONT.body);
-      var ztm = ctx.measureText(zoneTime);
-      var ztRight = dayStr ? rightEdge - dayW - GAP * 2 : rightEdge;
-      ctx.fillText(zoneTime, ztRight - ztm.width, iy + Math.floor((zoneRowH - ztm.height) / 2));
 
       ctx.fillRect(ix, iy + zoneRowH - RULE, W - PAD * 2, RULE);
     }

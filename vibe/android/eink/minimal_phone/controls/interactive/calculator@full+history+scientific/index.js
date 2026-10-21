@@ -26,10 +26,6 @@ module.exports = {
 
     var changed = false;
 
-    // Pager for the history list (managed: true on the render side).
-    var pager = pageListInput(env, {});
-    if (pager.handled) return pager;
-
     // Handle button hits. Pager zones are consumed above; keyboard-overlay
     // zones arrive as text below.
     var hit = input.hit;
@@ -52,7 +48,7 @@ module.exports = {
     }
     if (input.key === 'Enter') ch = '=';
     if (input.key === 'Backspace') ch = 'BS';
-    // pageList handles ArrowUp/Down for history; suppress here
+    // Arrows mean nothing to the calculator.
     if (input.key === 'ArrowUp' || input.key === 'ArrowDown') ch = null;
 
     if (ch) { calcInput(s, ch); changed = true; }
@@ -60,6 +56,10 @@ module.exports = {
     return changed;
   },
 
+  // Round 4: one display box (history grows up from the result, no caption),
+  // then a 4x5 pad of plain 2px keys with "=" on. Keys keep their natural
+  // size (uiKeyHeight: ~square, capped at 100dp); a tall screen spends the
+  // extra height on more history lines.
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
@@ -68,105 +68,63 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'CALCULATOR');
-
-    // Layout budget: keypad gets the smaller of (3.2× row touch height) or
-    // (remaining height after a reasonable history/display block). Without a
-    // cap, on tall screens the keypad row-height balloons to ~360px.
-    var rows = 5;
-    var btnHMax = Math.max(80, Math.floor(FONT.body * 4));
-    var keypadH = btnHMax * rows;
-
-    // History area — fills whatever the keypad + display + rules don't claim.
+    var y = drawHeader(ctx, env, 'Calculator');
+    var total = H - PAD - y;
+    var gw = Math.floor((W - PAD * 2 - GAP * 3) / 4);
+    var kh = uiKeyHeight(env, gw);
+    ctx.setFont(FONT.jumbo, 'bold');
+    var bigH = textHeight(ctx);
     ctx.setFont(FONT.body);
-    var histLineM = ctx.measureText('Mg');
-    var histRowH = histLineM.height + GAP;
-    var dispH = Math.max(80, FONT.body * 4 + PAD);
-    var rulesH = (2 + GAP) * 2;
-    var histH = Math.max(histRowH * 3 + GAP, H - y - dispH - rulesH - keypadH);
-
-    if (s.history.length === 0) {
-      ctx.setFont(FONT.small);
-      var emptyM = ctx.measureText('History empty');
-      ctx.fillText('History empty', PAD, y + Math.floor((histRowH - emptyM.height) / 2));
-      ctx.setFont(FONT.body);
-    } else {
-      pageList(ctx, env, {
-        items: s.history, y: y, h: histH, rowH: histRowH, managed: true,
-        renderItem: function(i, ix, iy, iw) {
-          ctx.setFont(FONT.body);
-          var ty = iy + Math.floor((histRowH - histLineM.height) / 2);
-          ctx.fillText(s.history[i].expr + ' =', ix, ty);
-          var rm = ctx.measureText(s.history[i].result);
-          ctx.fillText(s.history[i].result, ix + iw - rm.width, ty);
-        }
-      });
+    var lineH = textHeight(ctx) + GAP;
+    // The display always fits the result plus two history lines; on a short
+    // screen the keys give up height for that, never below the touch floor.
+    var dispMin = GAP * 5 + lineH * 2 + bigH;
+    if (total - (kh * 5 + GAP * 4) - GAP * 2 < dispMin) {
+      kh = Math.max(uiMinTouchPx(env), Math.floor((total - dispMin - GAP * 2 - GAP * 4) / 5));
     }
-    y += histH;
+    var padH = kh * 5 + GAP * 4;
+    var dispH = Math.max(dispMin, total - padH - GAP * 2);
 
-    ctx.fillRect(PAD, y, W - PAD * 2, 2);
-    y += 2 + GAP;
+    ctx.setLineWidth(uiLine(env, 2));
+    ctx.strokeRect(PAD, y, W - PAD * 2, dispH);
+    ctx.setLineWidth(1);
+    var xr = W - PAD - GAP * 2;
+    var maxW = W - PAD * 2 - GAP * 4;
 
-    // Display area
-    if (s.pendingOp) {
-      ctx.setFont(FONT.body);
-      ctx.fillText(s.pendingVal + ' ' + s.pendingOp, PAD, y + GAP);
+    ctx.setFont(fitFont(ctx, s.display, maxW, FONT.jumbo), 'bold');
+    var resY = y + dispH - GAP * 2 - bigH;
+    ctx.fillText(s.display, xr - ctx.measureText(s.display).width, resY + bigH - textHeight(ctx));
+
+    // History, newest at the bottom right above the result. A pending
+    // operation is the newest line.
+    var lines = [];
+    for (var hi = 0; hi < s.history.length; hi++) {
+      lines.push(prettyOps(s.history[hi].expr) + ' = ' + s.history[hi].result);
     }
+    if (s.pendingOp) lines.push(s.pendingVal + ' ' + prettyOps(s.pendingOp));
+    ctx.setFont(FONT.body);
+    var n = Math.min(lines.length, Math.max(0, Math.floor((resY - GAP - (y + GAP * 2)) / lineH)));
+    for (var i = 0; i < n; i++) {
+      var t = truncateText(ctx, lines[lines.length - 1 - i], maxW);
+      ctx.fillText(t, xr - ctx.measureText(t).width, resY - GAP - (i + 1) * lineH + GAP);
+    }
+    y += dispH + GAP * 2;
 
-    ctx.setFont(Math.max(48, FONT.body * 2)); // calculator result - scales with DPI
-    var dm = ctx.measureText(s.display);
-    ctx.fillText(s.display, W - dm.width - PAD, y + dispH - dm.height - GAP);
-    y += dispH + GAP;
-
-    ctx.fillRect(PAD, y, W - PAD * 2, 2);
-    y += 2;
-
-    // Button grid
-    var buttons = [
-      ['C',  'CE', 'sqrt', '/'],
-      ['7',  '8',  '9',  '*'],
-      ['4',  '5',  '6',  '-'],
-      ['1',  '2',  '3',  '+'],
-      ['+/-','0',  '.', '='],
+    // [id, label]: ids stay ASCII (they are what calcInput and the keyboard
+    // map speak); labels are the real glyphs.
+    var keys = [
+      [['C', 'C'], ['CE', 'CE'], ['sqrt', '\u221A'], ['/', '\u00F7']],
+      [['7', '7'], ['8', '8'], ['9', '9'], ['*', '\u00D7']],
+      [['4', '4'], ['5', '5'], ['6', '6'], ['-', '\u2212']],
+      [['1', '1'], ['2', '2'], ['3', '3'], ['+', '+']],
+      [['+/-', '\u00B1'], ['0', '0'], ['.', '.'], ['=', '=']]
     ];
-
-    var cols = 4;
-    // rows already declared above for the layout budget
-    var btnW = Math.floor((W - PAD * 2) / cols);
-    var btnH = Math.min(btnHMax, Math.floor((H - y - GAP) / rows));
-
-    ctx.setFont(FONT.body); // standardized button font size
-    for (var r = 0; r < rows; r++) {
-      for (var c = 0; c < cols; c++) {
-        var label = buttons[r][c];
-        if (!label) continue;
-        var bx = PAD + c * btnW;
-        var by = y + r * btnH;
-        var isOp = ['+', '-', '*', '/', '='].indexOf(label) >= 0;
-        if (isOp) {
-          // Thick-bordered white button to reduce e-ink ghosting
-          var bbx = bx + 2, bby = by + 2, bbw = btnW - 4, bbh = btnH - 4;
-          var pressed = env.input.pressed === label;
-          if (pressed) {
-            ctx.setColor('#000000');
-            ctx.fillRect(bbx, bby, bbw, bbh);
-            ctx.setColor('#FFFFFF');
-            var lm = ctx.measureText(label);
-            ctx.fillText(label, bbx + Math.floor((bbw - lm.width) / 2), bby + Math.floor((bbh - lm.height) / 2));
-            ctx.setColor('#000000');
-          } else {
-            ctx.setColor('#000000');
-            ctx.fillRect(bbx, bby, bbw, 3);
-            ctx.fillRect(bbx, bby + bbh - 3, bbw, 3);
-            ctx.fillRect(bbx, bby, 3, bbh);
-            ctx.fillRect(bbx + bbw - 3, bby, 3, bbh);
-            var lm = ctx.measureText(label);
-            ctx.fillText(label, bbx + Math.floor((bbw - lm.width) / 2), bby + Math.floor((bbh - lm.height) / 2));
-          }
-          env.hitZone(bbx, bby, bbw, bbh, label);
-        } else {
-          drawButton(ctx, env, label, bx + 2, by + 2, btnW - 4, btnH - 4, label);
-        }
+    for (var r = 0; r < 5; r++) {
+      for (var c = 0; c < 4; c++) {
+        var k = keys[r][c];
+        var glyph = !/^[0-9.CE]+$/.test(k[1]);
+        drawKey(ctx, env, k[1], PAD + c * (gw + GAP), y + r * (kh + GAP), gw, kh, k[0],
+          { on: k[0] === '=', bold: true, size: glyph ? FONT.hero : FONT.key });
       }
     }
   },
@@ -232,4 +190,20 @@ function evaluate(a, b, op) {
     case '/': return b !== 0 ? a / b : 'ERR';
     default: return b;
   }
+}
+
+// Display spelling of the ASCII operators kept in state.
+function prettyOps(t) {
+  return String(t).replace(/\*/g, '\u00D7').replace(/\//g, '\u00F7')
+    .replace(/ - /g, ' \u2212 ').replace(/^-$/, '\u2212');
+}
+
+// The largest size <= max at which text fits maxW (long results shrink
+// instead of running off the display).
+function fitFont(ctx, text, maxW, max) {
+  for (var sz = max; sz > FONT.body; sz -= 4) {
+    ctx.setFont(sz, 'bold');
+    if (ctx.measureText(text).width <= maxW) return sz;
+  }
+  return FONT.body;
 }

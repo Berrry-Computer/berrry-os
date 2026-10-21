@@ -16,7 +16,7 @@ run() {
   "$R" "$JS/dev/owner_lock@full/index.js" \
     --stdlib "$JS/lib/_stdlib.js" --module-root "$JS" \
     --font testbed/fonts/default.ttf --w 600 --h 800 \
-    --state "$T/state.json" --tap 300,110 "$@" 2>&1
+    --state "$T/state.json" --tap 300,150 "$@" 2>&1
 }
 
 value() {
