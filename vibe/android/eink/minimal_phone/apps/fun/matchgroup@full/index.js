@@ -23,7 +23,7 @@ module.exports = {
     var rows = (gd && gd.ok) ? gd.rows : null;
 
     // column right-edges (numeric cols), team flexes on the left
-    var rPad = W - PAD, colW = 44;
+    var rPad = W - PAD, colW = uiPx(env, 44);
     var cols = [
       { k: 'pts', x: rPad,            h: 'Pts' },
       { k: 'gd',  x: rPad - colW,     h: 'GD' },
@@ -32,52 +32,60 @@ module.exports = {
       { k: 'w',   x: rPad - colW * 4, h: 'W' },
       { k: 'gp',  x: rPad - colW * 5, h: 'P' },
     ];
-    var xRank = PAD, xTeam = PAD + 30;
+    var xRank = PAD + uiPx(env, 8), xTeam = PAD + uiPx(env, 36);
 
-    // ── column header ──
+    // ── column header (round 4: plain small captions, no caps) ──
+    // drawHeader's rule is the only rule above the table; the column caption
+    // row is followed by a light row rule like every other row.
     ctx.setFont(FONT.small);
-    ctx.fillText('TEAM', xTeam, y + 2);
-    for (var c = 0; c < cols.length; c++) rightAt(ctx, cols[c].h, cols[c].x, y + 2);
-    y += FONT.small + 8;
-    ctx.setLineWidth(RULE); ctx.drawLine(PAD, y, W - PAD, y); ctx.setLineWidth(1);
-    y += 8;
+    ctx.fillText('Team', xTeam, y);
+    for (var c = 0; c < cols.length; c++) rightAt(ctx, cols[c].h, cols[c].x, y);
+    y += textHeight(ctx) + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, uiLine(env, 2));
+    y += uiLine(env, 2);
 
     if (!rows) {
       ctx.setFont(FONT.body);
-      centerW(ctx, gd ? 'no data' : 'loading group…', y + 40, W);
+      centerW(ctx, gd ? 'No data' : 'Loading group…', y + GAP * 5, W);
       return;
     }
 
     // ── rows ──
+    // Rows keep a natural height (a touch-target-plus); a tall screen leaves
+    // the air below the legend instead of stretching four rows.
     var n = rows.length;
-    var rowH = Math.max(64, Math.floor((H - y - 56) / n));
+    var rowH = Math.max(uiPx(env, 64), Math.min(uiPx(env, 88), Math.floor((H - y - uiPx(env, 56)) / n)));
     for (var i = 0; i < n; i++) {
       var r = rows[i], ry = y + i * rowH, mid = ry + rowH / 2;
-      // qualify-zone marker: solid left bar on the top 2
-      if (i < 2) ctx.fillRect(PAD - 4, ry + 6, 6, rowH - 12);
+      // qualify-zone marker: solid square-cornered bar on the top 2
+      if (i < 2) ctx.fillRect(PAD, ry + GAP, uiPx(env, 4), rowH - GAP * 2);
       ctx.setFont(FONT.body);
       textMid(ctx, String(i + 1), xRank, mid);
-      var nm = AB[r.name] ? (AB[r.name] + '  ' + r.name) : r.name;
-      textMid(ctx, truncateText(ctx, nm, cols[5].x - colW - xTeam), xTeam, mid);
+      // Code + name when it fits, else the name alone, else the code (a
+      // dense phone's scaled columns leave less room than 600px did).
+      var teamW = cols[5].x - Math.floor(colW * 0.75) - xTeam;
+      var cands = AB[r.name] ? [AB[r.name] + '  ' + r.name, r.name, AB[r.name]] : [r.name];
+      var nm = cands[cands.length - 1];
+      for (var ci = 0; ci < cands.length; ci++) if (ctx.measureText(cands[ci]).width <= teamW) { nm = cands[ci]; break; }
+      textMid(ctx, truncateText(ctx, nm, teamW), xTeam, mid);
       for (var c2 = 0; c2 < cols.length; c2++) {
-        if (cols[c2].k === 'pts') ctx.setFont(FONT.body); else ctx.setFont(FONT.small);
+        // Points are the row's key number: bold.
+        if (cols[c2].k === 'pts') ctx.setFont(FONT.body, 'bold'); else ctx.setFont(FONT.small);
         rightMid(ctx, String(r[cols[c2].k]), cols[c2].x, mid);
       }
       // separator: heavy after row 2 (qualify line), thin elsewhere
       if (i < n - 1) {
         var ly = ry + rowH;
-        ctx.setLineWidth(i === 1 ? RULE + 1 : 1);
-        ctx.drawLine(PAD, ly, W - PAD, ly);
-        ctx.setLineWidth(1);
+        ctx.fillRect(PAD, ly - (i === 1 ? RULE - 1 : 0), W - PAD * 2, i === 1 ? RULE : 1);
       }
     }
 
     // ── legend ──
     ctx.setFont(FONT.small);
-    var ly2 = y + n * rowH + 18;
-    ctx.fillRect(PAD, ly2 - 10, 14, 14);
-    ctx.fillText('Top 2 advance to Round of 32', PAD + 22, ly2 - 10);
-    if (gd.md) rightText(ctx, 'after MD' + gd.md, ly2 - 10, W - PAD * 2 + PAD);
+    var ly2 = y + n * rowH + GAP * 2, lh = textHeight(ctx), sw = uiPx(env, 4);
+    ctx.fillRect(PAD, ly2, sw, lh);
+    ctx.fillText('Top 2 advance to Round of 32', PAD + sw + GAP, ly2);
+    if (gd.md) rightText(ctx, 'After MD' + gd.md, ly2, W - PAD * 2 + PAD);
   },
 
   // Input lives here; render() is draw-only.
@@ -118,5 +126,5 @@ function fetchGroup(env) {
 
 function centerW(ctx, txt, y, w) { var m = ctx.measureText(txt); ctx.fillText(txt, Math.floor((w - m.width) / 2), Math.floor(y)); }
 function rightAt(ctx, txt, xRight, y) { var m = ctx.measureText(txt); ctx.fillText(txt, Math.floor(xRight - m.width), Math.floor(y)); }
-function textMid(ctx, txt, x, midY) { ctx.fillText(txt, x, Math.floor(midY - 9)); }
-function rightMid(ctx, txt, xRight, midY) { var m = ctx.measureText(txt); ctx.fillText(txt, Math.floor(xRight - m.width), Math.floor(midY - 9)); }
+function textMid(ctx, txt, x, midY) { ctx.fillText(txt, x, Math.floor(midY - textHeight(ctx) / 2)); }
+function rightMid(ctx, txt, xRight, midY) { var m = ctx.measureText(txt); ctx.fillText(txt, Math.floor(xRight - m.width), Math.floor(midY - textHeight(ctx) / 2)); }

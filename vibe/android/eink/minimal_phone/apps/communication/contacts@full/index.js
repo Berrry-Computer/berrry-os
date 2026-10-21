@@ -139,7 +139,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'Contacts');
+    var y = drawHeader(ctx, env, s.mode === 'add' ? 'New contact' : 'Contacts');
 
     if (s.mode === 'add') {
       renderAdd(ctx, env, s, W, H, y);
@@ -156,8 +156,9 @@ module.exports = {
 };
 
 function renderList(ctx, env, s, W, H, y) {
+  // Round 4: the search field and a plain 2px "+" key share one row.
   ctx.setFont(FONT.body);
-  var searchBoxH = FONT.body + PAD;
+  var searchBoxH = Math.max(uiPx(env, 44), uiMinTouchPx(env) - GAP);
   var addBtnW = searchBoxH;
   var fieldW = W - PAD * 2 - addBtnW - GAP;
   inputField(ctx, env, s, 'searchBuf', {
@@ -171,9 +172,13 @@ function renderList(ctx, env, s, W, H, y) {
     h: searchBoxH,
     placeholder: 'Search...'
   });
-  drawIconButton(ctx, env, 'plus', PAD + fieldW + GAP, y, addBtnW, searchBoxH,
-    'add_new');
-  y += searchBoxH + GAP;
+  drawKey(ctx, env, null, PAD + fieldW + GAP, y, addBtnW, searchBoxH, 'add_new', {
+    draw: function(x0, y0, w0, h0) {
+      var m = Math.floor(w0 * 0.25);
+      drawIcon(ctx, 'plus', x0 + m, y0 + m, w0 - m * 2, h0 - m * 2);
+    }
+  });
+  y += searchBoxH + GAP * 2;
 
   if (_permState !== 'granted') {
     ctx.setFont(FONT.body);
@@ -197,18 +202,19 @@ function renderList(ctx, env, s, W, H, y) {
     ctx.setFont(FONT.small);
     ctx.fillText('Sync error: ' + _syncError, PAD, y);
     y += FONT.small + GAP;
-    drawButton(ctx, env, 'Retry', PAD, y, 140, FONT.body + PAD, 'retry');
-    y += FONT.body + PAD + GAP;
+    var retryH = uiPx(env, 44);
+    drawButton(ctx, env, 'Retry', PAD, y, uiPx(env, 140), retryH, 'retry', { size: FONT.body });
+    y += Math.max(48, retryH) + GAP;
   }
 
   var filtered = filteredContacts(s);
 
   ctx.setFont(FONT.body);
   var nameMetrics = ctx.measureText('Mg');
-  ctx.setFont(FONT.label);
+  ctx.setFont(FONT.small);
   var phoneMetrics = ctx.measureText('Mg');
   var avSize = nameMetrics.height + phoneMetrics.height + GAP;
-  var rowH = avSize + GAP * 2;
+  var rowH = Math.max(avSize + GAP * 3, uiPx(env, 56), uiMinTouchPx(env));
 
   if (filtered.length === 0) {
     ctx.setFont(FONT.small);
@@ -232,20 +238,21 @@ function renderList(ctx, env, s, W, H, y) {
         ctx.setColor('#FFFFFF');
       }
 
-      ctx.setFont(FONT.heading);
+      ctx.setFont(FONT.title, 'bold');
       var nameStr = typeof c.name === 'string' ? c.name : String(c.name);
       var initial = nameStr.charAt(0);
       var im = ctx.measureText(initial);
       ctx.fillText(initial,
         ix + Math.floor(avSize / 2) - Math.floor(im.width / 2),
-        iy + GAP + Math.floor((avSize - im.height) / 2));
+        iy + Math.floor((rowH - im.height) / 2));
 
+      // Name over a plain caption (the number), centred as a pair in the row.
       var textX = ix + avSize + GAP * 2;
+      var pairTop = iy + Math.floor((rowH - avSize) / 2);
       ctx.setFont(FONT.body);
-      var nameM = ctx.measureText(c.name);
-      ctx.fillText(c.name, textX, iy + Math.floor(rowH / 2) - nameM.height);
-      ctx.setFont(FONT.label);
-      ctx.fillText(c.phone || '(no phone)', textX, iy + Math.floor(rowH / 2) + GAP);
+      ctx.fillText(truncateText(ctx, nameStr, W - PAD - textX), textX, pairTop);
+      ctx.setFont(FONT.small);
+      ctx.fillText(c.phone || 'No phone', textX, pairTop + nameMetrics.height + GAP);
 
       if (rowPressed) ctx.setColor('#000000');
       ctx.fillRect(PAD, iy + rowH - RULE, W - PAD * 2, RULE);
@@ -305,24 +312,13 @@ function renderAdd(ctx, env, s, W, H, y) {
   var fields = ['Name', 'Phone', 'Email'];
   var keys = ['name', 'phone', 'email'];
   var buf = s.addBuf;
-
-
-  y += GAP;
-  ctx.setFont(FONT.title);
-  centerText(ctx, 'NEW CONTACT', y, W);
-  y += FONT.title + GAP * 2;
-
-  ctx.setFont(FONT.label);
-  var fieldLabelM = ctx.measureText('Mg');
-  ctx.setFont(FONT.body);
-  var fieldInputM = ctx.measureText('Mg');
-  var boxH = fieldInputM.height + PAD;
-  var fieldH = fieldLabelM.height + GAP + boxH + GAP;
+  // Round 4: the header says "New contact"; each field gets a caps section
+  // label (the only capitals) one GAP above its box.
+  var boxH = Math.max(uiPx(env, 44), uiMinTouchPx(env) - GAP);
+  var fieldH = FONT.label + GAP + boxH + GAP * 3;
   for (var i = 0; i < fields.length; i++) {
     var fy = y + i * fieldH;
-    ctx.setFont(FONT.label);
-    ctx.fillText(fields[i].toUpperCase(), PAD, fy);
-    var boxY = fy + fieldLabelM.height + GAP;
+    var boxY = sectionLabel(ctx, env, fields[i], fy);
     ctx.setFont(FONT.body);
     var field = inputField(ctx, env, buf, keys[i], {
       managed: true,
@@ -336,13 +332,12 @@ function renderAdd(ctx, env, s, W, H, y) {
     });
   }
 
-  var saveY = y + fields.length * fieldH + GAP * 2;
-  ctx.setFont(FONT.body);
-  var saveW = Math.max(140, ctx.measureText('SAVE').width + PAD * 4);
-  var saveH = FONT.body + PAD;
-  drawButton(ctx, env, _syncing ? 'SAVING...' : 'SAVE',
-    Math.floor((W - saveW) / 2), saveY, saveW, saveH, 'save',
-    { filled: !!buf.name.trim() });
+  var saveY = y + fields.length * fieldH;
+  var saveW = W - PAD * 2;
+  var saveH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
+  drawButton(ctx, env, _syncing ? 'Saving...' : 'Save',
+    PAD, saveY, saveW, saveH, 'save',
+    { filled: !!buf.name.trim(), size: FONT.body });
 
 
   if (_syncError) {

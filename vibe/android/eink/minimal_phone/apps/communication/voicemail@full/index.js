@@ -146,7 +146,7 @@ module.exports = {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'Voicemail Plan');
+    var y = drawHeader(ctx, env, 'Voicemail plan');
     var pagerH = uiCompactPagerHeight(env);
     var contentH = env.h - y - GAP - pagerH;
     var page = PAGES[s.page];

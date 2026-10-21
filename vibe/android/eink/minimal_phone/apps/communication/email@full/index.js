@@ -298,8 +298,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var ly = layoutY(drawHeader(ctx, env, 'Email Setup'));
-    ly.gap(GAP);
+    var ly = layoutY(drawHeader(ctx, env, 'Email setup'));
 
     var fields = [
       { key: 'serverUrl', label: 'Server URL', placeholder: 'https://your-email-proxy.com' },
@@ -311,9 +310,7 @@ module.exports = {
       var f = fields[i];
       var focused = s.setupField === i;
 
-      ctx.setFont(FONT.label);
-      ctx.fillText(f.label.toUpperCase(), PAD, ly.y);
-      ly.advance(FONT.label + GAP);
+      ly.y = sectionLabel(ctx, env, f.label, ly.y);
       ctx.setFont(FONT.body);
       inputField(ctx, env, s, f.key, {
         id: 'setup_' + i,
@@ -330,8 +327,8 @@ module.exports = {
       ly.advance(fieldH + GAP * 2);
     }
 
-    ly.gap();
     ctx.setFont(FONT.small);
+    var infoLH = textHeight(ctx) + uiPx(env, 4);
     var info = [
       'The email proxy bridges IMAP/SMTP over HTTP.',
       'Deploy your own proxy or use a compatible service.',
@@ -342,13 +339,14 @@ module.exports = {
     ];
     for (var i = 0; i < info.length; i++) {
       ctx.fillText(info[i], PAD, ly.y);
-      ly.advance(FONT.small + 4);
+      ly.advance(infoLH);
     }
 
     ly.gap(GAP * 2);
-    drawButton(ctx, env, 'Test Connection', PAD, ly.y, W - PAD * 2, 48, 'test_btn');
-    ly.advance(48 + GAP);
-    drawButton(ctx, env, 'Save', PAD, ly.y, W - PAD * 2, 48, 'save_btn', { filled: true });
+    var setupBtnH = Math.max(uiPx(env, 48), uiMinTouchPx(env) - GAP);
+    drawButton(ctx, env, 'Test connection', PAD, ly.y, W - PAD * 2, setupBtnH, 'test_btn', { size: FONT.body });
+    ly.advance(Math.max(48, setupBtnH) + GAP);
+    drawButton(ctx, env, 'Save', PAD, ly.y, W - PAD * 2, setupBtnH, 'save_btn', { filled: true, size: FONT.body });
   },
 
   _renderInbox: function(ctx, env) {
@@ -381,17 +379,16 @@ module.exports = {
       y += FONT.small + GAP;
     }
 
-    // Folder tabs
-    var tabH = 48;
-    var lxTabs = layoutX(PAD, W - PAD * 2);
-    var tabCols = lxTabs.cols(2, GAP);
+    // Folder tabs: joined plain keys, the open folder on (round 4).
+    y += GAP;
+    var tabH = uiPx(env, 44);
     var inboxCount = 0;
     for (var i = 0; i < s.emails.length; i++) {
       if (s.emails[i].folder === 'inbox' && !s.emails[i].read) inboxCount++;
     }
     var inboxLabel = 'Inbox' + (inboxCount > 0 ? ' (' + inboxCount + ')' : '');
-    drawButton(ctx, env, inboxLabel, tabCols[0].x, y, tabCols[0].w, tabH, 'tab_inbox', { filled: s.folder === 'inbox' });
-    drawButton(ctx, env, 'Sent', tabCols[1].x, y, tabCols[1].w, tabH, 'tab_sent', { filled: s.folder === 'sent' });
+    drawSegmented(ctx, env, [inboxLabel, 'Sent'], PAD, y, W - PAD * 2, tabH,
+                  s.folder === 'sent' ? 1 : 0, ['tab_inbox', 'tab_sent']);
     y += tabH + GAP * 2;
 
     var emails = [];
@@ -401,12 +398,19 @@ module.exports = {
     emails.sort(function(a, b) { return b.date - a.date; });
 
     // Compose button
-    var btnH = 48;
+    var btnH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
     var btnY = H - btnH - PAD;
-    drawButton(ctx, env, 'Compose (N)', PAD, btnY, W - PAD * 2, btnH, 'compose_btn', { filled: true });
+    var composeLabel = env.system && env.system.hardwareKeyboard === false ? 'Compose' : 'Compose (N)';
+    drawButton(ctx, env, composeLabel, PAD, btnY, W - PAD * 2, btnH, 'compose_btn', { filled: true, size: FONT.body });
 
     var listH = btnY - y - GAP - uiPagerHeight(env);
-    var rowH = 72;
+    // Round 4: sender (bold when unread) + date caption, subject, a plain
+    // first-line caption; line heights measured so the row scales.
+    ctx.setFont(FONT.body);
+    var lineB = textHeight(ctx);
+    ctx.setFont(FONT.small);
+    var lineS = textHeight(ctx);
+    var rowH = Math.max(lineB * 2 + lineS + GAP * 4, uiMinTouchPx(env));
 
     if (emails.length === 0) {
       ctx.setFont(FONT.body);
@@ -420,19 +424,21 @@ module.exports = {
           var pressed = env.input.pressed === hitId;
           if (pressed) { ctx.fillRect(x - PAD, iy, w + PAD * 2, rowH); ctx.setColor('#FFFFFF'); }
 
-          if (!email.read) ctx.fillCircle(x + 6, iy + 20, 4);
-          ctx.setFont(email.read ? FONT.body : FONT.title);
+          var top = iy + GAP + Math.floor(GAP / 2);
+          if (!email.read) ctx.fillCircle(x - Math.floor(PAD / 2), top + Math.floor(lineB / 2), Math.max(3, Math.round(FONT.small * 0.28)));
+          var dateStr = _formatDate(email.date);
+          ctx.setFont(FONT.small);
+          var dm = ctx.measureText(dateStr);
+          ctx.fillText(dateStr, x + w - dm.width, top + Math.floor((lineB - lineS) / 2));
+          ctx.setFont(FONT.body, email.read ? undefined : 'bold');
           var sender = s.folder === 'sent' ? 'To: ' + email.to : email.from;
-          ctx.fillText(truncateText(ctx, sender, w - 100), x + PAD, iy + 6);
-          ctx.setFont(FONT.small);
-          var dm = ctx.measureText(_formatDate(email.date));
-          ctx.fillText(_formatDate(email.date), x + w - dm.width, iy + 10);
+          ctx.fillText(truncateText(ctx, sender, w - dm.width - GAP * 2), x, top);
           ctx.setFont(FONT.body);
-          ctx.fillText(truncateText(ctx, email.subject, w - PAD), x + PAD, iy + 30);
+          ctx.fillText(truncateText(ctx, email.subject, w), x, top + lineB + Math.floor(GAP / 2));
           ctx.setFont(FONT.small);
-          ctx.fillText(truncateText(ctx, (email.body || '').split('\n')[0], w - PAD), x + PAD, iy + 50);
+          ctx.fillText(truncateText(ctx, (email.body || '').split('\n')[0], w), x, top + lineB * 2 + GAP);
           if (pressed) ctx.setColor('#000000');
-          ctx.fillRect(x + PAD, iy + rowH - RULE, w - PAD, RULE);
+          ctx.fillRect(x, iy + rowH - RULE, w, RULE);
           env.hitZone(x - PAD, iy, w + PAD * 2, rowH, hitId);
         }
       });
@@ -455,29 +461,25 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var ly = layoutY(drawHeader(ctx, env, 'Read'));
+    // Round 4: Reply and Delete are header actions (they used to be 48px keys
+    // hand-drawn over the header band, truncating to "Re...").
+    var ly = layoutY(drawHeader(ctx, env, 'Email', {
+      actions: [{ label: 'Delete', id: 'del_btn' }, { label: 'Reply', id: 'reply_btn' }]
+    }));
 
-    // Reply + Del buttons in header area
-    var headerBtnY = PAD - 4;
-    var lx = layoutX(W - PAD - 130, 130);
-    var hcols = lx.cols(2, GAP);
-    drawButton(ctx, env, 'Reply', hcols[0].x, headerBtnY, hcols[0].w, 48, 'reply_btn');
-    drawButton(ctx, env, 'Del', hcols[1].x, headerBtnY, hcols[1].w, 48, 'del_btn');
-
-    ly.gap();
-
-    ctx.setFont(FONT.title);
+    ctx.setFont(FONT.title, 'bold');
     var subjLines = this._wrapText(ctx, email.subject, W - PAD * 2);
     for (var i = 0; i < subjLines.length; i++) {
       ctx.fillText(subjLines[i], PAD, ly.y);
-      ly.advance(ctx.measureText(subjLines[i]).height + 4);
+      ly.advance(textHeight(ctx) + uiPx(env, 4));
     }
     ly.gap();
 
     ctx.setFont(FONT.small);
-    ctx.fillText('From: ' + email.from, PAD, ly.y); ly.advance(FONT.small + GAP);
-    ctx.fillText('To: ' + email.to, PAD, ly.y); ly.advance(FONT.small + GAP);
-    ctx.fillText(_formatDate(email.date), PAD, ly.y); ly.advance(FONT.small + GAP);
+    var metaLH = textHeight(ctx) + GAP;
+    ctx.fillText('From: ' + email.from, PAD, ly.y); ly.advance(metaLH);
+    ctx.fillText('To: ' + email.to, PAD, ly.y); ly.advance(metaLH);
+    ctx.fillText(_formatDate(email.date), PAD, ly.y); ly.advance(metaLH);
     ly.rule(ctx, W - PAD * 2, PAD);
     ly.gap();
 
@@ -526,7 +528,7 @@ module.exports = {
 
     if (_sending) {
       ctx.setFont(FONT.small);
-      ctx.fillText('Sending...', W - PAD - 80, ly.y - GAP);
+      rightText(ctx, 'Sending...', ly.y - GAP * 2 - textHeight(ctx), W - PAD);
     }
 
     // Touch-sized fields: a flat 48 stayed 48 raw pixels while PAD/GAP/FONT
@@ -549,7 +551,6 @@ module.exports = {
       y: ly.y,
       w: fieldW,
       h: fieldH,
-      lineWidth: RULE,
       managed: true,
       placeholder: 'recipient'
     });
@@ -565,19 +566,16 @@ module.exports = {
       y: ly.y,
       w: fieldW,
       h: fieldH,
-      lineWidth: RULE,
       managed: true,
       placeholder: 'subject'
     });
-    ly.advance(fieldH + GAP);
+    ly.advance(fieldH + GAP * 2);
 
-    ly.rule(ctx, W - PAD * 2, PAD);
-
-    var sendBtnH = uiTouchSize(env, 48);
+    var sendBtnH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
     var bodyTop = ly.y;
     var bodyH = H - ly.y - sendBtnH - PAD * 2;
 
-    ctx.setLineWidth(RULE);
+    ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(PAD, bodyTop, W - PAD * 2, bodyH);
     ctx.setLineWidth(1);
     env.hitZone(PAD, bodyTop, W - PAD * 2, bodyH, 'field_body');
@@ -608,8 +606,8 @@ module.exports = {
 
     var sendY = H - sendBtnH - PAD;
     var canSend = s.composeTo.length > 0 && s.composeSubject.length > 0;
-    var sendLabel = s.serverUrl ? 'Send' : 'Save Draft';
-    drawButton(ctx, env, sendLabel, PAD, sendY, W - PAD * 2, sendBtnH, 'send_btn', { filled: canSend });
+    var sendLabel = s.serverUrl ? 'Send' : 'Save draft';
+    drawButton(ctx, env, sendLabel, PAD, sendY, W - PAD * 2, sendBtnH, 'send_btn', { filled: canSend, size: FONT.body });
 
     env.timer(500 - (Date.now() % 500) + 10);
   },

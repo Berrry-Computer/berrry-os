@@ -292,12 +292,18 @@ function drawTabBar(ctx, env, tab, running) {
 
 // A section row drawn at y: a caps section label at the left, a plain 2px
 // "+" key at the right, the rule under it. Returns height consumed.
-function drawSectionHeader(ctx, env, title, hitId, y) {
+function drawSectionHeader(ctx, env, title, hitId, y, caption) {
   var W = env.w;
   var pk = uiPx(env, 44);
   ctx.setColor('#000000');
-  drawCaps(ctx, env, title, PAD, y + Math.floor((pk - FONT.label) / 2));
+  var lx = drawCaps(ctx, env, title, PAD, y + Math.floor((pk - FONT.label) / 2));
   var kx = W - PAD - pk;
+  // Optional plain caption (e.g. "Next in 7h 59m") right-aligned before the key.
+  if (caption) {
+    ctx.setFont(FONT.small);
+    var cap = truncateText(ctx, caption, kx - GAP * 4 - lx);
+    ctx.fillText(cap, kx - GAP * 2 - ctx.measureText(cap).width, midTextY(ctx, y, pk));
+  }
   drawKey(ctx, env, null, kx, y, pk, pk, null, { draw: function(x0, y0, w0, h0) {
     var m = uiPx(env, 10);
     drawIcon(ctx, 'plus', x0 + m, y0 + m, w0 - m * 2, h0 - m * 2);
@@ -451,81 +457,59 @@ function renderClock(ctx, env, y) {
 }
 
 // ── Alarm tab ──
+// Round 4 sizes for the Alarm/Timer bodies: keys keep a natural height (the
+// touch floor, a little more), so a tall screen gives its extra height to
+// air and content rather than to bigger keys.
+function clockKeyH(env, base) {
+  return Math.max(uiPx(env, base || 56), uiMinTouchPx(env));
+}
+
 function renderAlarm(ctx, env, y) {
   var W = env.w, H = env.h, s = env.state;
 
   if (s.alarmAdding) {
-    // Edit alarm sub-screen
+    // Edit alarm sub-screen: a caps section label, two digit keys (the
+    // focused one on), -/+ steppers, the label field, the repeat choice as
+    // joined keys, then Cancel / Save (Save is primary, black).
+    y = sectionLabel(ctx, env, 'New alarm', y);
     y += GAP;
-    ctx.setFont(FONT.section);
-    centerText(ctx, 'New alarm', y, W);
-    var lm = ctx.measureText('New alarm');
-    y += lm.height + GAP * 2;
 
-    var digitH = uiTouchSize(env, 120, { min: 104, max: 148 });
-    var colonW = uiSize(46, env, { min: 40, max: 64 });
+    var colonW = uiPx(env, 46);
     var digitW = Math.floor((W - PAD * 2 - colonW) / 2);
-    var totalW = digitW * 2 + colonW;
-    var startX = Math.floor((W - totalW) / 2);
+    var startX = PAD;
+    var minX = startX + digitW + colonW;
     var digitFont = fitFont(ctx, '00', FONT.jumbo, FONT.heading, digitW - GAP * 3);
+    ctx.setFont(digitFont, 'bold');
+    var digitH = Math.max(uiPx(env, 104), textHeight(ctx) + PAD * 2);
 
-    // Hour box
-    ctx.setFont(digitFont);
-    var hourFoc = s.alarmEditField === 'hour';
-    if (hourFoc) {
-      ctx.fillRect(startX, y, digitW, digitH);
-      ctx.setColor('#FFFFFF');
-    } else {
-      ctx.setLineWidth(clockControlStroke(env));
-      ctx.strokeRect(startX, y, digitW, digitH);
-      ctx.setLineWidth(1);
-    }
-    var hm = ctx.measureText(s.alarmEditH);
-    ctx.fillText(s.alarmEditH, startX + Math.floor((digitW - hm.width) / 2), y + Math.floor((digitH - hm.height) / 2));
-    if (hourFoc) ctx.setColor('#000000');
+    drawKey(ctx, env, s.alarmEditH, startX, y, digitW, digitH, null,
+            { on: s.alarmEditField === 'hour', size: digitFont, bold: true });
     env.hitZone(startX, y, digitW, digitH, 'afield_hour');
-
-    // Colon
-    ctx.setFont(digitFont);
+    ctx.setFont(digitFont, 'bold');
     var cm = ctx.measureText(':');
-    ctx.fillText(':', startX + digitW + Math.floor((colonW - cm.width) / 2), y + Math.floor((digitH - cm.height) / 2));
-
-    // Minute box
-    var minFoc = s.alarmEditField === 'min';
-    if (minFoc) {
-      ctx.fillRect(startX + digitW + colonW, y, digitW, digitH);
-      ctx.setColor('#FFFFFF');
-    } else {
-      ctx.setLineWidth(clockControlStroke(env));
-      ctx.strokeRect(startX + digitW + colonW, y, digitW, digitH);
-      ctx.setLineWidth(1);
-    }
-    var mm = ctx.measureText(s.alarmEditM);
-    ctx.fillText(s.alarmEditM, startX + digitW + colonW + Math.floor((digitW - mm.width) / 2), y + Math.floor((digitH - mm.height) / 2));
-    if (minFoc) ctx.setColor('#000000');
-    env.hitZone(startX + digitW + colonW, y, digitW, digitH, 'afield_min');
-
+    ctx.fillText(':', startX + digitW + Math.floor((colonW - cm.width) / 2), midTextY(ctx, y, digitH));
+    drawKey(ctx, env, s.alarmEditM, minX, y, digitW, digitH, null,
+            { on: s.alarmEditField === 'min', size: digitFont, bold: true });
+    env.hitZone(minX, y, digitW, digitH, 'afield_min');
     y += digitH + GAP;
+
     // In 12h mode, show the resulting time so AM/PM is unambiguous.
     if (!s.hour24) {
       ctx.setFont(FONT.small);
       centerText(ctx, fmtHM(parseInt(s.alarmEditH, 10), parseInt(s.alarmEditM, 10), false), y, W);
-      y += FONT.small + GAP;
+      y += textHeight(ctx) + GAP;
     }
-    y += GAP;
 
-    var stepH = uiTouchSize(env, 44, {min:44,max:64});
-    var stepW = (digitW - GAP) / 2;
-    ctx.setFont(FONT.body);
-    drawClockButton(ctx, env, '-', startX, y, stepW, stepH, 'ahour_down');
-    drawClockButton(ctx, env, '+', startX+stepW+GAP, y, stepW, stepH, 'ahour_up');
-    var minX = startX+digitW+colonW;
-    drawClockButton(ctx, env, '-', minX, y, stepW, stepH, 'amin_down');
-    drawClockButton(ctx, env, '+', minX+stepW+GAP, y, stepW, stepH, 'amin_up');
-    y += stepH + GAP;
+    var stepH = clockKeyH(env, 52);
+    var stepW = Math.floor((digitW - GAP) / 2);
+    drawKey(ctx, env, '−', startX, y, stepW, stepH, 'ahour_down', { size: FONT.key });
+    drawKey(ctx, env, '+', startX + digitW - stepW, y, stepW, stepH, 'ahour_up', { size: FONT.key });
+    drawKey(ctx, env, '−', minX, y, stepW, stepH, 'amin_down', { size: FONT.key });
+    drawKey(ctx, env, '+', minX + digitW - stepW, y, stepW, stepH, 'amin_up', { size: FONT.key });
+    y += stepH + GAP * 3;
 
-    // Label field (reset font — the digit boxes left it at jumbo)
-    var lblH = uiTouchSize(env, 64, { min: 60, max: 86 });
+    // Label field (reset font: the digit keys left it at jumbo)
+    var lblH = clockKeyH(env, 52);
     ctx.setFont(FONT.body);
     inputField(ctx, env, s, 'alarmLabel', {
       id: 'afield_label',
@@ -539,32 +523,31 @@ function renderAlarm(ctx, env, y) {
       maxLen: 24,
       placeholder: 'Label (optional)'
     });
-    y += lblH + GAP * 2;
+    y += lblH + GAP * 3;
 
-    // Repeat chips
-    ctx.setFont(FONT.small);
-    ctx.fillText('Repeat', PAD, y);
-    y += FONT.small + GAP;
-    var chipH = uiTouchSize(env, 64, { min: 60, max: 86 });
-    var chipW = Math.floor((W - PAD * 2 - GAP * (REPEAT_OPTS.length - 1)) / REPEAT_OPTS.length);
-    ctx.setFont(FONT.body);
+    // Repeat: joined keys, the current choice on.
+    y = sectionLabel(ctx, env, 'Repeat', y);
+    var chipH = clockKeyH(env, 52);
+    var repSel = 0, repIds = [], repLabels = [];
     for (var c = 0; c < REPEAT_OPTS.length; c++) {
-      var cx = PAD + c * (chipW + GAP);
-      var sel = (s.alarmRepeat || 'daily') === REPEAT_OPTS[c].key;
-      drawClockButton(ctx, env, REPEAT_OPTS[c].label, cx, y, chipW, chipH, 'arep_' + REPEAT_OPTS[c].key, { filled: sel });
+      repLabels.push(REPEAT_OPTS[c].label);
+      repIds.push('arep_' + REPEAT_OPTS[c].key);
+      if ((s.alarmRepeat || 'daily') === REPEAT_OPTS[c].key) repSel = c;
     }
+    drawSegmented(ctx, env, repLabels, PAD, y, W - PAD * 2, chipH, repSel, repIds);
+    y += chipH + GAP * 4;
 
-    var btnW = Math.floor((W - PAD * 3) / 2);
-    var btnH = uiTouchSize(env, 76, { min: 68, max: 98 });
-    var btnY = H - btnH - clockBottomInset(env);
-    ctx.setFont(FONT.section);
-    drawClockButton(ctx, env, 'Cancel', PAD, btnY, btnW, btnH, 'alarm_cancel', { ghost: true });
-    drawClockButton(ctx, env, 'Save', PAD * 2 + btnW, btnY, btnW, btnH, 'alarm_save', { filled: true });
+    var btnW = Math.floor((W - PAD * 2 - GAP * 2) / 2);
+    var btnH = clockKeyH(env, 56);
+    // Sit right under the form; on a short screen keep clear of the bottom.
+    var btnY = Math.min(y, H - btnH - PAD);
+    drawKey(ctx, env, 'Cancel', PAD, btnY, btnW, btnH, 'alarm_cancel', { size: FONT.body });
+    drawKey(ctx, env, 'Save', W - PAD - btnW, btnY, btnW, btnH, 'alarm_save', { on: true, size: FONT.body });
     return;
   }
 
-  // List mode
-  // Header: next-ring headline on the left, + on the right.
+  // List mode: an Alarms section label with the next ring as a caption, a
+  // plus key at the right.
   var nextMs = null;
   for (var ni = 0; ni < s.alarms.length; ni++) {
     var na = s.alarms[ni];
@@ -572,10 +555,9 @@ function renderAlarm(ctx, env, y) {
     var nf = nextFire(na.hour, na.minute, alarmDays(na));
     if (nextMs === null || nf < nextMs) nextMs = nf;
   }
-  var headline = nextMs !== null ? 'Next ' + fmtUntil(nextMs)
-    : (s.alarms.length ? 'All alarms off' : 'Alarms');
-  y += GAP;
-  y += drawSectionHeader(ctx, env, headline, 'add_alarm', y);
+  var caption = nextMs !== null ? 'Next ' + fmtUntil(nextMs)
+    : (s.alarms.length ? 'All off' : null);
+  y += drawSectionHeader(ctx, env, 'Alarms', 'add_alarm', y, caption);
 
   if (s.alarms.length === 0) {
     var cy0 = y + Math.floor((H - y) / 2) - FONT.body;
@@ -586,61 +568,39 @@ function renderAlarm(ctx, env, y) {
     return;
   }
 
-  var rowH = Math.max(uiTouchSize(env, 92, { min: 84, max: 120 }),
-                      fontHeight(ctx, FONT.heading, '8:00 PM') + fontHeight(ctx, FONT.small, 'Every day') + GAP * 4);
+  ctx.setFont(FONT.heading, 'bold');
+  var timeLineH = textHeight(ctx);
+  ctx.setFont(FONT.small);
+  var subLineH = textHeight(ctx);
+  var rowH = Math.max(uiPx(env, 84), uiMinTouchPx(env), timeLineH + subLineH + GAP * 4);
+  var togW = uiPx(env, 72), togH = uiPx(env, 40);
+  var closeLane = Math.max(uiPx(env, 28) + PAD, uiMinTouchPx(env));
   pageList(ctx, env, {
     items: s.alarms, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'alarmScroll',
     renderItem: function(j, ix, iy, iw) {
       var alarm = s.alarms[j];
       ctx.setColor('#000000');
 
-      // Time, then a quiet subline: label · repeat. The subline sits well above
-      // the row rule so its descenders (e.g. "Every day") don't cross it.
+      // Bold time, then a plain caption: label . repeat.
       var sub = [];
       if (alarm.label) sub.push(alarm.label);
       sub.push(repeatLabel(alarm.repeat));
       var subStr = sub.join('  ' + String.fromCharCode(183) + '  ');
-      var hasSub = subStr.length > 0;
-      ctx.setFont(FONT.heading);
-      var ts = fmtHM(alarm.hour, alarm.minute, s.hour24);
-      var timeM = ctx.measureText(ts);
-      var tTop = hasSub ? iy + GAP * 2 : iy + Math.floor((rowH - timeM.height) / 2);
-      ctx.fillText(ts, ix, tTop);
-      if (hasSub) {
-        ctx.setFont(FONT.small);
-        var subM = ctx.measureText(subStr);
-        ctx.fillText(truncateText(ctx, subStr, W - PAD * 2 - 170), ix, iy + rowH - subM.height - GAP * 2);
-      }
+      var blockH = timeLineH + GAP + subLineH;
+      var tTop = iy + Math.floor((rowH - blockH) / 2);
+      ctx.setFont(FONT.heading, 'bold');
+      ctx.fillText(fmtHM(alarm.hour, alarm.minute, s.hour24), ix, tTop);
 
-      // Trash at far right — same delete language as the world-clock rows
-      var delSlotW = uiTouchSize(env, 58, { min: 52, max: 72 });
-      var delSz = Math.min(uiIconSize(env, 42, { min: 36, max: 54 }), rowH - GAP * 2);
-      var delSlotX = W - PAD - delSlotW;
-      var delX = delSlotX + Math.floor((delSlotW - delSz) / 2);
-      drawIcon(ctx, 'delete', delX, iy + Math.floor((rowH - delSz) / 2), delSz, delSz);
-      env.hitZone(delSlotX, iy, delSlotW, rowH, 'adel_' + j);
+      // On/Off key (on = black), clear of the X lane on the right margin.
+      var twX = W - closeLane - GAP - togW;
+      var twY = iy + Math.floor((rowH - togH) / 2);
+      ctx.setFont(FONT.small);
+      ctx.fillText(truncateText(ctx, subStr, twX - GAP * 2 - ix), ix, tTop + timeLineH + GAP);
+      drawKey(ctx, env, alarm.enabled ? 'On' : 'Off', twX, twY, togW, togH, null,
+              { on: !!alarm.enabled, size: FONT.small });
+      env.hitZone(twX - GAP, iy, togW + GAP * 2, rowH, 'atoggle_' + j);
 
-      // Real pill toggle: solid track + knob right = on; outline + knob left = off.
-      // Spaced well clear of the delete so the two don't mis-tap.
-      var twW = uiTouchSize(env, 64, { min: 58, max: 82 });
-      var twH = uiTouchSize(env, 36, { min: 32, max: 48 });
-      var knobR = Math.floor(twH * 0.36);
-      var twX = delSlotX - GAP * 3 - twW;
-      var twY = iy + Math.floor((rowH - twH) / 2);
-      var cy = twY + Math.floor(twH / 2);
-      if (alarm.enabled) {
-        ctx.fillRoundRect(twX, twY, twW, twH, Math.floor(twH / 2));
-        ctx.setColor('#FFFFFF');
-        ctx.fillCircle(twX + twW - Math.floor(twH / 2), cy, knobR);
-        ctx.setColor('#000000');
-      } else {
-        ctx.fillRoundRect(twX, twY, twW, twH, Math.floor(twH / 2));
-        ctx.setColor('#FFFFFF');
-        ctx.fillRoundRect(twX + 2, twY + 2, twW - 4, twH - 4, Math.floor((twH - 4) / 2));
-        ctx.setColor('#000000');
-        ctx.fillCircle(twX + Math.floor(twH / 2), cy, knobR);
-      }
-      env.hitZone(twX - GAP, iy, twW + GAP * 2, rowH, 'atoggle_' + j);
+      drawRowClose(ctx, env, iy, rowH, 'adel_' + j);
 
       ctx.fillRect(ix, iy + rowH - RULE, W - PAD * 2, RULE);
     }
@@ -651,11 +611,11 @@ function renderAlarm(ctx, env, y) {
 function renderTimer(ctx, env, y) {
   var W = env.w, H = env.h, s = env.state;
 
-  var btnH = uiTouchSize(env, 78, { min: 70, max: 100 });
-  var btnY = H - btnH - clockBottomInset(env);
+  var btnH = clockKeyH(env, 64);
+  var btnY = H - btnH - Math.max(PAD * 2, uiFooterBottomPad(env) + PAD);
 
   if (s.timerRunning || s.timerRemaining > 0) {
-    // Running/paused display
+    // Running/paused display: the bold hero, a square progress bar.
     var displaySecs = s.timerRemaining;
     var timeStr;
     if (displaySecs >= 3600) {
@@ -664,98 +624,103 @@ function renderTimer(ctx, env, y) {
       timeStr = pad2(Math.floor(displaySecs / 60)) + ':' + pad2(displaySecs % 60);
     }
 
-    var timeAreaH = btnY - GAP - 8 - y;
-    fitFont(ctx, timeStr, FONT.jumbo, FONT.heading, W - PAD * 2);
+    var barH = uiPx(env, 12);
+    var barY = btnY - GAP * 4 - barH;
+    var timeAreaH = barY - GAP - y;
+    ctx.setFont(fitFont(ctx, timeStr, FONT.jumbo, FONT.heading, W - PAD * 2), 'bold');
     var runM = ctx.measureText(timeStr);
     ctx.fillText(timeStr, Math.floor((W - runM.width) / 2), y + Math.floor((timeAreaH - runM.height) / 2));
+    ctx.setFont(FONT.small);
+    centerText(ctx, s.timerRunning ? 'Running' : 'Paused', barY - GAP * 2 - textHeight(ctx), W);
 
-    // Progress bar — bold enough to read on e-ink
-    var barH = 12;
-    var barY = btnY - GAP - barH;
     var progress = s.timerTotal > 0 ? 1 - s.timerRemaining / s.timerTotal : 0;
     var barW = W - PAD * 2;
-    ctx.fillRoundRect(PAD, barY, barW, barH, Math.floor(barH / 2));
-    ctx.setColor('#FFFFFF');
-    ctx.fillRoundRect(PAD + 2, barY + 2, barW - 4, barH - 4, Math.floor((barH - 4) / 2));
-    ctx.setColor('#000000');
-    if (progress > 0) ctx.fillRoundRect(PAD, barY, Math.max(Math.floor(barW * progress), barH), barH, Math.floor(barH / 2));
+    ctx.setLineWidth(uiLine(env, 2));
+    ctx.strokeRect(PAD, barY, barW, barH);
+    ctx.setLineWidth(1);
+    if (progress > 0) ctx.fillRect(PAD, barY, Math.max(Math.floor(barW * progress), uiLine(env, 2)), barH);
   } else {
-    // Edit mode — one microwave display. Type digits; they load from the right.
+    // Edit mode: one microwave display. Type digits; they load from the right.
     var hasDigits = (s.timerDigits || '').length > 0;
     var disp = timerDigitsToDisplay(s.timerDigits);
-
-    // Vertically center the whole cluster (display + hint + presets [+ pips]) in
-    // the area between the tab bar and the buttons — no more top-heavy void.
     var hasPips = s.sessionsDone > 0;
-    fitFont(ctx, disp, FONT.jumbo, FONT.heading, W - PAD * 2 - uiTouchSize(env, 64, { min: 56, max: 82 }));
-    var dispM0 = ctx.measureText(disp);
-    var presetH = uiTouchSize(env, 64, { min: 60, max: 84 });
-    var blockH = dispM0.height + GAP * 2 + FONT.small + GAP * 4 + presetH
-      + (hasPips ? (GAP * 3 + 10 + GAP + FONT.small) : 0);
-    var availH = (btnY - GAP) - y;
-    var keyH = Math.min(uiTouchSize(env, 60, {min:48,max:80}), Math.max(36, (availH - blockH - GAP*6) / 4));
-    blockH += keyH*4 + GAP*5;
+
+    var presetH = clockKeyH(env, 52);
+    var keyW = Math.floor((W - PAD * 2 - GAP * 2) / 3);
+    var dispMaxW = W - PAD * 2 - uiPx(env, 64) * 2;
+    var dispFont = fitFont(ctx, disp, FONT.jumbo, FONT.heading, dispMaxW);
+    // The typed value is bold; the empty 00:00 placeholder stays regular.
+    ctx.setFont(dispFont, hasDigits ? 'bold' : undefined);
+    var dispH = textHeight(ctx);
+    ctx.setFont(FONT.small);
+    var hintH = textHeight(ctx);
+    var pipsH = hasPips ? (GAP * 2 + uiPx(env, 10) + GAP + hintH) : 0;
+    var fixedH = dispH + GAP + hintH + GAP * 3 + presetH + GAP * 2 + GAP * 3 + pipsH;
+    var availH = (btnY - GAP * 2) - y;
+    // Keypad keys: natural height (uiKeyHeight), squeezed only if the screen
+    // is too short to fit the whole cluster.
+    var keyH = Math.min(uiKeyHeight(env, keyW, { min: 44, max: 72 }),
+                        Math.max(uiPx(env, 40), Math.floor((availH - fixedH) / 4)));
+    var blockH = fixedH + keyH * 4;
     var dy = y + Math.max(GAP, Math.floor((availH - blockH) * 0.45));
 
-    fitFont(ctx, disp, FONT.jumbo, FONT.heading, W - PAD * 2 - uiTouchSize(env, 64, { min: 56, max: 82 }));
-    if (!hasDigits) ctx.setAlpha(0.35);   // dim the 00:00 placeholder
+    ctx.setFont(dispFont, hasDigits ? 'bold' : undefined);
     var dm = ctx.measureText(disp);
     var dispX = Math.floor((W - dm.width) / 2);
     ctx.fillText(disp, dispX, dy);
-    ctx.setAlpha(1.0);
 
     // Backspace key to the right of the number (touch parity with the keyboard)
     if (hasDigits) {
-      var bsSz = uiIconSize(env, 48, { min: 42, max: 62 });
+      var bsSz = uiIconSize(env, 44, { min: 36, max: 56 });
       var bsX = dispX + dm.width + GAP * 2;
-      var bsY = dy + Math.floor((dm.height - bsSz) / 2);
+      var bsY = dy + Math.floor((dispH - bsSz) / 2);
       if (bsX + bsSz <= W - PAD) {
         drawIcon(ctx, 'delete', bsX, bsY, bsSz, bsSz);
-        env.hitZone(bsX - GAP * 2, dy - GAP, bsSz + GAP * 4, dm.height + GAP * 2, 'timer_bs');
+        env.hitZone(bsX - GAP * 2, dy - GAP, bsSz + GAP * 4, dispH + GAP * 2, 'timer_bs');
       }
     }
 
-    // Hint
+    // Hint caption
     ctx.setFont(FONT.small);
-    centerText(ctx, hasDigits ? 'h  m  s' : 'type minutes, then seconds', dy + dm.height + GAP, W);
+    centerText(ctx, hasDigits ? 'h  m  s' : 'Type minutes, then seconds', dy + dispH + GAP, W);
 
-    // Presets
-    var presetY = dy + dm.height + GAP + FONT.small + GAP * 3;
+    // Presets: plain keys
+    var presetY = dy + dispH + GAP + hintH + GAP * 3;
     var presetW = Math.floor((W - PAD * 2 - GAP * (TIMER_PRESETS.length - 1)) / TIMER_PRESETS.length);
-    ctx.setFont(FONT.body);
     for (var pr = 0; pr < TIMER_PRESETS.length; pr++) {
       var px = PAD + pr * (presetW + GAP);
-      drawClockButton(ctx, env, TIMER_PRESETS[pr].label, px, presetY, presetW, presetH, 'tpreset_' + pr, {});
+      drawKey(ctx, env, TIMER_PRESETS[pr].label, px, presetY, presetW, presetH, 'tpreset_' + pr, { size: FONT.body });
     }
 
-    var keyY = presetY + presetH + GAP * 2;
-    var keyW = (W - PAD*2 - GAP*2) / 3;
+    // Keypad: calculator-style plain keys, digits at the key size.
+    var keyY = presetY + presetH + GAP * 3;
     var keys = ['1','2','3','4','5','6','7','8','9','Clear','0','Del'];
-    for (var ki=0;ki<keys.length;ki++) {
-      drawClockButton(ctx, env, keys[ki], PAD+(ki%3)*(keyW+GAP), keyY+Math.floor(ki/3)*(keyH+GAP), keyW, keyH, 'timer_key_'+keys[ki]);
+    for (var ki = 0; ki < keys.length; ki++) {
+      var isDigit = keys[ki].length === 1;
+      drawKey(ctx, env, keys[ki], PAD + (ki % 3) * (keyW + GAP), keyY + Math.floor(ki / 3) * (keyH + GAP), keyW, keyH,
+              'timer_key_' + keys[ki], { size: isDigit ? FONT.key : FONT.body });
     }
 
-    // Focus tally — completed timers today, as filled pips (Pomodoro, folded in)
-    if (s.sessionsDone > 0) {
-      var pipsY = keyY + 4*(keyH+GAP) + GAP;
+    // Focus tally: completed timers today, as small square pips.
+    if (hasPips) {
+      var pipsY = keyY + 4 * (keyH + GAP) + GAP;
       var n = Math.min(s.sessionsDone, 12);
-      var pipGap = 18, pipR = 5;
-      var rowW = (n - 1) * pipGap;
+      var pipS = uiPx(env, 10), pipGap = uiPx(env, 18);
+      var rowW = (n - 1) * pipGap + pipS;
       var px0 = Math.floor((W - rowW) / 2);
-      for (var k = 0; k < n; k++) ctx.fillCircle(px0 + k * pipGap, pipsY, pipR);
+      for (var k = 0; k < n; k++) ctx.fillRect(px0 + k * pipGap, pipsY, pipS, pipS);
       ctx.setFont(FONT.small);
-      centerText(ctx, s.sessionsDone + ' done today', pipsY + pipR + GAP, W);
+      centerText(ctx, s.sessionsDone + ' done today', pipsY + pipS + GAP, W);
     }
   }
 
-  // Buttons. Start is filled only when there's a time to start; otherwise it
-  // recedes to an outline so the screen doesn't promise an action that no-ops.
-  var btnW = Math.floor((W - PAD * 3) / 2);
-  ctx.setFont(FONT.section);
+  // Start is primary (black) only when there's a time to start; otherwise a
+  // plain key, so the screen doesn't promise an action that no-ops.
+  var btnW = Math.floor((W - PAD * 2 - GAP * 2) / 2);
   var startLabel = s.timerRunning ? 'Pause' : 'Start';
   var canStart = s.timerRunning || s.timerRemaining > 0 || timerDigitsToSecs(s.timerDigits) > 0;
-  drawClockButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'timer_start', canStart ? { filled: true } : {});
-  drawClockButton(ctx, env, 'Reset', PAD * 2 + btnW, btnY, btnW, btnH, 'timer_reset', { ghost: true });
+  drawKey(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'timer_start', { on: !!canStart, size: FONT.body });
+  drawKey(ctx, env, 'Reset', W - PAD - btnW, btnY, btnW, btnH, 'timer_reset', { size: FONT.body });
 }
 
 // ── Alarm firing (foreground only — the OS has no background scheduler) ──
@@ -801,31 +766,36 @@ function renderAlarmRing(ctx, env) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
 
+  // Round 4: a caps label over the bold jumbo time, the alarm's label as
+  // plain body text, then Snooze (plain) / Dismiss (primary, black).
   var a = s.alarmRinging;
-  ctx.setFont(FONT.section);
-  centerText(ctx, a.timer ? 'Timer' : 'Alarm', Math.floor(H * 0.22), W);
+  var label = a.timer ? 'Timer' : 'Alarm';
+  var ly = Math.floor(H * 0.22);
+  drawCaps(ctx, env, label, Math.floor((W - capsWidth(ctx, env, label)) / 2), ly);
 
   var timeStr = a.timer ? formatSec(a.total || 0) : fmtHM(a.hour, a.minute, s.hour24);
-  ctx.setFont(FONT.jumbo);
+  ctx.setFont(fitFont(ctx, timeStr, FONT.jumbo, FONT.heading, W - PAD * 2), 'bold');
   var tm = ctx.measureText(timeStr);
-  ctx.fillText(timeStr, Math.floor((W - tm.width) / 2), Math.floor(H * 0.30));
+  var ty = ly + FONT.label + GAP * 3;
+  ctx.fillText(timeStr, Math.floor((W - tm.width) / 2), ty);
+  var by = ty + tm.height + GAP * 4;
 
   // Label (if any) tells you which alarm this is
   if (a.label) {
     ctx.setFont(FONT.body);
-    centerText(ctx, a.label, Math.floor(H * 0.30) + FONT.jumbo + GAP, W);
+    centerText(ctx, truncateText(ctx, a.label, W - PAD * 2), ty + tm.height + GAP * 2, W);
+    by += textHeight(ctx) + GAP * 2;
   }
 
-  var btnH = 60;
-  var btnW = Math.floor((W - PAD * 3) / 2);
-  var by = Math.floor(H * 0.64);
-  ctx.setFont(FONT.section);
+  var btnH = clockKeyH(env, 64);
+  var btnW = Math.floor((W - PAD * 2 - GAP * 2) / 2);
+  by = Math.max(by + GAP * 4, Math.floor(H * 0.5));
   if (a.timer) {
     // A finished countdown has nothing to snooze: one wide Dismiss.
-    drawClockButton(ctx, env, 'Dismiss', PAD, by, W - PAD * 2, btnH, 'alarm_dismiss', { filled: true });
+    drawKey(ctx, env, 'Dismiss', PAD, by, W - PAD * 2, btnH, 'alarm_dismiss', { on: true, size: FONT.body });
   } else {
-    drawClockButton(ctx, env, 'Snooze 5 min', PAD, by, btnW, btnH, 'alarm_snooze', { ghost: true });
-    drawClockButton(ctx, env, 'Dismiss', PAD * 2 + btnW, by, btnW, btnH, 'alarm_dismiss', { filled: true });
+    drawKey(ctx, env, 'Snooze 5 min', PAD, by, btnW, btnH, 'alarm_snooze', { size: FONT.body });
+    drawKey(ctx, env, 'Dismiss', W - PAD - btnW, by, btnW, btnH, 'alarm_dismiss', { on: true, size: FONT.body });
   }
 
   // Re-buzz every ~2.5s. Done LAST so a vibrator/JNI hiccup can never abort the

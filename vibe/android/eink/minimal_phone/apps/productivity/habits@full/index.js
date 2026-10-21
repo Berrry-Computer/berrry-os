@@ -104,26 +104,29 @@ module.exports = {
     // can be real tap targets instead of the ~20px squares that a name column
     // left room for. Everything is sized from the touch scale, so the grid
     // grows with the panel instead of shrinking into a corner.
-    var ruleH = uiControlStroke(env);
-    var cellGap = uiSize(6, env, { min: 4, max: 16 });
-    var delW = uiTouchSize(env, 48, { min: 44, max: 96 });
+    // Round 4: day cells are plain 2px checkboxes at a natural size (44dp,
+    // never stretched on a tall screen), the X sits on the right margin
+    // (drawRowClose), the streak is the row's bold key number.
+    var ruleH = RULE;
+    var cellGap = uiPx(env, 6);
+    var delW = Math.max(uiPx(env, 28) + PAD, uiMinTouchPx(env));
 
-    ctx.setFont(FONT.small);
+    ctx.setFont(FONT.body, 'bold');
     var streakColW = ctx.measureText('999d').width;
+    ctx.setFont(FONT.small);
     var smallH = ctx.measureText('Mg').height;
     ctx.setFont(FONT.body);
     var nameH = ctx.measureText('Mg').height;
 
-    var gridAvail = W - PAD * 2 - streakColW - GAP - delW - GAP;
-    var cell = uiTouchSize(env, 56, { min: 44 });
+    var gridAvail = W - PAD - streakColW - GAP * 2 - delW;
+    var cell = Math.max(uiPx(env, 44), uiMinTouchPx(env) - GAP);
     cell = Math.max(20, Math.min(cell, Math.floor((gridAvail - 6 * cellGap) / 7)));
     var gridW = 7 * cell + 6 * cellGap;
     var colStart = PAD;
-    var streakX = colStart + gridW + GAP;
-    var delIconSize = uiIconSize(env, 26, { min: 22 });
-    var delX = W - PAD - delW;
+    var streakX = colStart + gridW + GAP * 2;
+    var delX = W - delW;
 
-    var rowH = nameH + GAP + cell + GAP * 2;
+    var rowH = nameH + GAP + cell + GAP * 3;
 
     // Column headers, aligned to the cell centers below them.
     ctx.setFont(FONT.small);
@@ -132,10 +135,9 @@ module.exports = {
       var lm = ctx.measureText(days[c].label);
       ctx.fillText(days[c].label, cx + Math.floor((cell - lm.width) / 2), y);
     }
-    ctx.fillText('Str', streakX, y);
-    y += smallH + GAP;
-    ctx.fillRect(PAD, y, W - PAD * 2, ruleH);
-    y += ruleH + GAP;
+    ctx.fillText('Streak', streakX, y);
+    // No second rule under the day letters: the header's rule is the one.
+    y += smallH + GAP * 2;
 
     // Footer: the input row must stay reachable when a soft keyboard eats the
     // bottom of the screen on touch-only devices (same rule as notes@full).
@@ -147,9 +149,9 @@ module.exports = {
     keyboardInset = Math.max(0, Math.min(Math.floor(H * 0.6), keyboardInset));
     var viewH = H - keyboardInset;
 
-    var fieldH = uiTouchSize(env, 48, { min: 44, max: 88 });
-    ctx.setFont(FONT.body);
-    var addW = Math.max(uiTouchSize(env, 88, { min: 80, max: 160 }), buttonWidth(ctx, 'Add'));
+    var fieldH = Math.max(uiPx(env, 44), uiMinTouchPx(env) - GAP);
+    ctx.setFont(FONT.body, 'bold');
+    var addW = Math.max(uiPx(env, 88), buttonWidth(ctx, 'Add') + GAP * 2);
     var inputY = viewH - fieldH - uiFooterBottomPad(env);
     var listBottom = inputY - GAP * 2;
 
@@ -162,45 +164,27 @@ module.exports = {
       var cellY = ry + nameH + GAP;
 
       ctx.setFont(FONT.body);
-      ctx.fillText(truncateText(ctx, habit.name, delX - PAD - GAP), PAD, ry);
+      ctx.fillText(truncateText(ctx, habit.name, W - PAD * 2), PAD, ry);
 
       for (var c2 = 0; c2 < 7; c2++) {
         var bx = colStart + c2 * (cell + cellGap);
         var checked = habit.days[days[c2].key] === true;
         var id = 'chk_' + h + '_' + c2;
 
-        if (checked) {
-          // Solid fill reads instantly on e-ink; the notch is drawn in white
-          // so a checked cell still parses as a checkbox, not a black block.
-          ctx.fillRect(bx, cellY, cell, cell);
-          ctx.setColor('#FFFFFF');
-          ctx.setLineWidth(Math.max(3, Math.round(cell * 0.10)));
-          ctx.drawLine(bx + Math.floor(cell * 0.26), cellY + Math.floor(cell * 0.52),
-                       bx + Math.floor(cell * 0.44), cellY + Math.floor(cell * 0.72));
-          ctx.drawLine(bx + Math.floor(cell * 0.44), cellY + Math.floor(cell * 0.72),
-                       bx + Math.floor(cell * 0.76), cellY + Math.floor(cell * 0.28));
-          ctx.setLineWidth(1);
-          ctx.setColor('#000000');
-        } else {
-          ctx.setLineWidth(Math.max(2, ruleH));
-          ctx.strokeRect(bx, cellY, cell, cell);
-          ctx.setLineWidth(1);
-        }
+        drawCheckbox(ctx, env, bx, cellY, cell, checked);
 
         env.hitZone(bx, cellY - Math.floor(GAP / 2), cell + cellGap, cell + GAP, id);
       }
 
-      ctx.setFont(FONT.small);
-      ctx.fillText(streakFor(habit, now) + 'd', streakX, cellY + Math.floor((cell - smallH) / 2));
+      ctx.setFont(FONT.body, 'bold');
+      ctx.fillText(streakFor(habit, now) + 'd', streakX, midTextY(ctx, cellY, cell));
 
-      // The glyph stays modest; the tap target is the whole delete column.
-      drawIcon(ctx, 'close', delX + Math.floor((delW - delIconSize) / 2),
-               cellY + Math.floor((cell - delIconSize) / 2), delIconSize, delIconSize);
-      env.hitZone(delX, cellY - GAP, delW, cell + GAP * 2, 'del_' + h);
+      // X on the right margin, its touch lane the full height of the cells.
+      drawRowClose(ctx, env, cellY - GAP, cell + GAP * 2, 'del_' + h);
     }
 
     // Add habit input at bottom
-    ctx.fillRect(PAD, inputY - GAP, W - PAD * 2, ruleH);
+    ctx.fillRect(PAD, inputY - GAP * 2, W - PAD * 2, ruleH);
     ctx.setFont(FONT.body);
     var fieldW = W - PAD * 2 - addW - GAP;
     inputField(ctx, env, s, 'inputText', {
@@ -212,7 +196,7 @@ module.exports = {
     });
 
     ctx.setColor('#000000');
-    drawButton(ctx, env, 'Add', PAD + fieldW + GAP, inputY, addW, fieldH, 'add_btn', { filled: true });
+    drawButton(ctx, env, 'Add', PAD + fieldW + GAP, inputY, addW, fieldH, 'add_btn', { filled: true, size: FONT.body });
   },
 
   destroy(env) {

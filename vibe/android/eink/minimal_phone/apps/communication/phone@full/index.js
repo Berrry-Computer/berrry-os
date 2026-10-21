@@ -63,18 +63,16 @@ module.exports = {
     ctx.setColor('#000000');
 
     var y = drawHeader(ctx, env, 'Phone');
-    y += GAP;
 
     if (!hasCallLog(env)) {
-      renderDialer(ctx, env, s, W, H, y + GAP);
+      renderDialer(ctx, env, s, W, H, y);
       return;
     }
 
-    // Tab bar
-    var tabW = Math.floor((W - PAD * 2) / 2);
-    var tabH = 48;
-    drawButton(ctx, env, 'Dialer', PAD, y, tabW - GAP / 2, tabH, 'tab_dialer', { filled: s.mode === 'dialer' });
-    drawButton(ctx, env, 'Recent', PAD + tabW + GAP / 2, y, tabW - GAP / 2, tabH, 'tab_recent', { filled: s.mode === 'recent' });
+    // Round 4: Dialer/Recent as joined plain keys, the current one on.
+    var tabH = uiPx(env, 44);
+    drawSegmented(ctx, env, ['Dialer', 'Recent'], PAD, y, W - PAD * 2, tabH,
+                  s.mode === 'dialer' ? 0 : 1, ['tab_dialer', 'tab_recent']);
     y += tabH + GAP * 2;
 
     if (s.mode === 'dialer') {
@@ -140,94 +138,74 @@ function renderDialer(ctx, env, s, W, H, y) {
     ['','+','']
   ];
 
-  // Size the whole pad from the space actually left below the tabs instead of
-  // from fixed pixel constants: on a 1084x2412 panel the old 56px floor left
-  // the keypad hugging the top with more than half the screen blank.
+  // Round 4 (the calculator's keypad): plain 2px keys at their natural size
+  // (uiKeyHeight), anchored to the bottom with Call as the one black key under
+  // them. A tall screen gives its extra height to the number, never the keys.
   var inner = W - PAD * 2;
   var cellW = Math.floor((inner - GAP * 2) / 3);
-  var subFont = Math.max(FONT.small, 14);   // sub-labels stay legible on e-ink
-  var hintH = subFont + GAP;
-  var gapsV = GAP * 4;                      // number->pad and pad->CALL
-  var minNumH = Math.round(FONT.heading * 1.6);
-  var minCell = Math.max(uiTouchSize(env, 56), subFont * 3);
-  var maxCell = Math.round(cellW * 1.2);
-  var avail = (H - PAD - hintH) - y;
+  var keyH = uiKeyHeight(env, cellW, { max: 88 });
+  var hasHint = env.system && env.system.hardwareKeyboard !== false;
+  ctx.setFont(FONT.small);
+  var hintH = hasHint ? textHeight(ctx) + GAP : 0;
+  var bottom = H - PAD - hintH;
+  var callY = bottom - keyH;
+  var padY = callY - GAP - (keyH * 4 + GAP * 3);
+  var numTop = y, numH = padY - GAP * 2 - numTop;
 
-  var cellH = Math.floor((avail - gapsV - minNumH) / 5);
-  if (cellH < minCell) cellH = minCell;
-  if (cellH > maxCell) cellH = maxCell;
-  var callH = Math.min(cellH, Math.round(cellW * 0.8));
-  if (callH < minCell) callH = Math.min(cellH, minCell);
-  var numH = avail - gapsV - cellH * 4 - callH;
-  if (numH < minNumH) numH = minNumH;
-  if (numH > cellH) numH = cellH;
-  // Whatever is still left over (both the keys and the number row are capped)
-  // is split above and below so the pad sits centred rather than top-heavy.
-  var slack = avail - gapsV - numH - cellH * 4 - callH;
-  if (slack > 0) y += Math.floor(slack / 2);
-
-  // Number display: its own tall row between the tabs and the keypad.
+  // Number display: bold, centred in whatever room the pad leaves, with the
+  // display's rule on its baseline so an empty number is not just a void.
   var numDisplay = s.number || '';
-  var numFont = FONT.jumbo;
-  if (numFont > numH) numFont = FONT.hero;
-  if (numFont > numH) numFont = FONT.heading;
-  ctx.setFont(numFont);
-  while (numDisplay && numFont > FONT.body && ctx.measureText(numDisplay).width > inner) {
-    numFont -= 2;
-    ctx.setFont(numFont);
-  }
   if (numDisplay) {
+    var numFont = FONT.jumbo;
+    ctx.setFont(numFont, 'bold');
+    while (numFont > FONT.body && (ctx.measureText(numDisplay).width > inner ||
+                                   textHeight(ctx) > numH - GAP * 2)) {
+      numFont -= 2;
+      ctx.setFont(numFont, 'bold');
+    }
     var nm = ctx.measureText(numDisplay);
-    ctx.fillText(numDisplay, Math.floor((W - nm.width) / 2),
-                 y + Math.floor((numH - nm.height) / 2));
+    ctx.fillText(numDisplay, Math.floor((W - nm.width) / 2), midTextY(ctx, numTop, numH - RULE));
   }
-  // Underline anchors the display row so an empty number is not just a void.
-  ctx.fillRect(PAD, y + numH - RULE, inner, RULE);
-  y += numH + GAP * 2;
+  drawRule(ctx, env, numTop + numH - RULE);
 
-  var digitFont = Math.max(FONT.heading, Math.min(Math.round(cellH * 0.45), FONT.hero));
+  ctx.setFont(FONT.small);
+  var subH = textHeight(ctx);
+  ctx.setFont(FONT.key);
+  var digitH = textHeight(ctx);
 
   for (var row = 0; row < padKeys.length; row++) {
     for (var col = 0; col < 3; col++) {
       var cx = PAD + col * (cellW + GAP);
-      var cy = y + row * cellH;
+      var cy = padY + row * (keyH + GAP);
       var digit = padKeys[row][col];
       var sub = padSub[row][col];
-      var hitId = 'key_' + digit;
-
-      var pressed = env.input.pressed === hitId;
-      if (pressed) { ctx.fillRect(cx, cy, cellW, cellH); ctx.setColor('#FFFFFF'); }
-
-      ctx.setFont(digitFont);
-      var dm = ctx.measureText(digit);
-      ctx.setFont(subFont);
-      var sm = sub ? ctx.measureText(sub) : { width: 0, height: 0 };
-      var stackH = dm.height + (sub ? sm.height + Math.floor(GAP / 2) : 0);
-      var top = cy + Math.floor((cellH - stackH) / 2);
-
-      ctx.setFont(digitFont);
-      ctx.fillText(digit, cx + Math.floor((cellW - dm.width) / 2), top);
-      if (sub) {
-        ctx.setFont(subFont);
-        ctx.fillText(sub, cx + Math.floor((cellW - sm.width) / 2),
-                     top + dm.height + Math.floor(GAP / 2));
-      }
-
-      if (pressed) ctx.setColor('#000000');
-      env.hitZone(cx, cy, cellW, cellH, hitId);
+      (function(digit, sub) {
+        drawKey(ctx, env, null, cx, cy, cellW, keyH, 'key_' + digit, {
+          draw: function(x0, y0, w0, h0) {
+            var gap = sub ? Math.floor(GAP / 2) : 0;
+            var stackH = digitH + (sub ? subH + gap : 0);
+            var top = y0 + Math.floor((h0 - stackH) / 2);
+            ctx.setFont(FONT.key);
+            var dm = ctx.measureText(digit);
+            ctx.fillText(digit, x0 + Math.floor((w0 - dm.width) / 2), top);
+            if (sub) {
+              ctx.setFont(FONT.small);
+              var sm = ctx.measureText(sub);
+              ctx.fillText(sub, x0 + Math.floor((w0 - sm.width) / 2), top + digitH + gap);
+            }
+          }
+        });
+      })(digit, sub);
     }
   }
-  y += padKeys.length * cellH + GAP * 2;
 
-  // Call button
-  var callW = Math.min(cellW * 2 + GAP, inner);
-  var callX = Math.floor((W - callW) / 2);
-  drawButton(ctx, env, 'CALL', callX, y, callW, callH, 'call_btn', { filled: s.number.length > 0 });
+  // Call: the primary action, the one key that is on.
+  drawKey(ctx, env, 'Call', PAD, callY, inner, keyH, 'call_btn', { on: true, size: FONT.title });
 
-  // Backspace hint
-  y += callH + Math.floor(GAP / 2);
-  ctx.setFont(subFont);
-  centerText(ctx, 'Backspace to delete, Enter to call', y, W);
+  if (hasHint) {
+    ctx.setFont(FONT.small);
+    centerText(ctx, 'Backspace to delete, Enter to call', callY + keyH + GAP, W);
+  }
 }
 
 function renderRecent(ctx, env, s, W, H, y) {
@@ -244,7 +222,12 @@ function renderRecent(ctx, env, s, W, H, y) {
     return;
   }
 
-  var rowH = 56;
+  // Round 4: name (bold when missed) over a plain caption; time on the right.
+  ctx.setFont(FONT.body);
+  var nameLH = textHeight(ctx);
+  ctx.setFont(FONT.small);
+  var capLH = textHeight(ctx);
+  var rowH = Math.max(nameLH + capLH + GAP * 4, uiPx(env, 64), uiMinTouchPx(env));
   pageList(ctx, env, {
     items: _callLog.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scrollY',
     managed: true,
@@ -254,26 +237,24 @@ function renderRecent(ctx, env, s, W, H, y) {
       var pressed = env.input.pressed === hitId;
       if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
 
-      // Type icon
-      var typeStr = entry.type === calllog.TYPE_INCOMING ? 'IN' : entry.type === calllog.TYPE_OUTGOING ? 'OUT' : entry.type === calllog.TYPE_MISSED ? 'MISS' : '?';
-      ctx.setFont(FONT.small);
-      ctx.fillText(typeStr, ix + GAP, iy + GAP);
+      var missed = entry.type === calllog.TYPE_MISSED;
+      var typeStr = entry.type === calllog.TYPE_INCOMING ? 'Incoming'
+        : entry.type === calllog.TYPE_OUTGOING ? 'Outgoing' : missed ? 'Missed' : 'Call';
+      if (entry.duration > 0) typeStr += '  ' + String.fromCharCode(183) + '  ' + formatSec(entry.duration);
+      var top = iy + Math.floor((rowH - nameLH - capLH - GAP) / 2);
 
-      // Name / number
-      ctx.setFont(FONT.body);
-      var display = entry.name || entry.number;
-      ctx.fillText(truncateText(ctx, display, iw - 140), ix + 50, iy + GAP);
-
-      // Date
-      ctx.setFont(FONT.small);
       var d = new Date(entry.date);
       var dateStr = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
-      rightText(ctx, dateStr, iy + GAP, ix + iw);
+      ctx.setFont(FONT.small);
+      var dw = ctx.measureText(dateStr).width;
+      rightText(ctx, dateStr, top + Math.floor((nameLH - capLH) / 2), ix + iw);
 
-      // Duration
-      if (entry.duration > 0) {
-        ctx.fillText(formatSec(entry.duration), ix + 50, iy + GAP + FONT.body + 4);
-      }
+      ctx.setFont(FONT.body, missed ? 'bold' : undefined);
+      var display = entry.name || entry.number;
+      ctx.fillText(truncateText(ctx, display, iw - dw - GAP * 2), ix, top);
+
+      ctx.setFont(FONT.small);
+      ctx.fillText(typeStr, ix, top + nameLH + GAP);
 
       if (pressed) ctx.setColor('#000000');
       ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);

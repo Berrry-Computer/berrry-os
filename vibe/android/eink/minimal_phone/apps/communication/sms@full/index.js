@@ -64,11 +64,9 @@ function renderCompose(ctx, env) {
   var W = env.w, s = env.state;
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
-  var y = drawHeader(ctx, env, 'Messages') + GAP;
+  var y = drawHeader(ctx, env, 'Messages');
 
-  ctx.setFont(FONT.small);
-  ctx.fillText('TO', PAD, y);
-  y += FONT.small + GAP;
+  y = sectionLabel(ctx, env, 'To', y);
   var fieldH = uiTouchSize(env, 56, { min: 48, max: 82 });
   inputField(ctx, env, s, 'composeTo', {
     id: 'compose_to', focusKey: 'composeFocus', focusValue: 'to', managed: true,
@@ -76,9 +74,7 @@ function renderCompose(ctx, env) {
   });
   y += fieldH + GAP * 2;
 
-  ctx.setFont(FONT.small);
-  ctx.fillText('MESSAGE', PAD, y);
-  y += FONT.small + GAP;
+  y = sectionLabel(ctx, env, 'Message', y);
   var bodyH = Math.max(fieldH * 3, Math.floor((env.h - y) / 3));
   inputField(ctx, env, s, 'composeBody', {
     id: 'compose_body', focusKey: 'composeFocus', focusValue: 'body', managed: true,
@@ -87,7 +83,7 @@ function renderCompose(ctx, env) {
   y += bodyH + GAP * 2;
 
   var btnH = uiTouchSize(env, 56, { min: 48, max: 84 });
-  drawButton(ctx, env, 'Open in Messages', PAD, y, W - PAD * 2, btnH, 'compose_send', { filled: true });
+  drawButton(ctx, env, 'Open in Messages', PAD, y, W - PAD * 2, btnH, 'compose_send', { filled: true, size: FONT.body });
   y += btnH + GAP * 2;
 
   ctx.setFont(FONT.small);
@@ -256,7 +252,6 @@ module.exports = {
     ctx.setColor('#000000');
 
     var y = drawHeader(ctx, env, 'Messages');
-    y += GAP;
 
     // Re-check default-app status while unknown/not-default (cheap JNI call,
     // throttled). Once we're default, sent rows persist + mark-read works.
@@ -267,13 +262,16 @@ module.exports = {
     }
     if (_isDefault === false) {
       var bnH = uiTouchSize(env, 48, { min: 48, max: 84 });
-      drawButton(ctx, env, 'Set Vibe as default SMS app', PAD, y, W - PAD * 2, bnH, 'set_default', {});
-      y += bnH + GAP;
+      drawButton(ctx, env, 'Set Vibe as default SMS app', PAD, y, W - PAD * 2, bnH, 'set_default', { size: FONT.body });
+      y += bnH + GAP * 2;
     }
 
     // Empty and loading states sit in the optical centre of the list area
     // instead of hanging off the bottom of the default-app button.
-    var emptyMid = y + Math.floor((H - y - uiTouchSize(env, 72, { min: 72, max: 110 })) / 2);
+    // Round 4: the New message key keeps its natural height at the bottom.
+    var newH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
+    var newY = H - newH - PAD;
+    var emptyMid = y + Math.floor((newY - y) / 2);
 
     if (_loading && !_threads) {
       ctx.setFont(FONT.body);
@@ -290,8 +288,12 @@ module.exports = {
         ? 'Vibe can only read the inbox once it is the default SMS app.'
         : 'New conversations show up here.', emptyY + GAP, W, { maxW: W - PAD * 4 });
     } else {
-      var rowH = uiTouchSize(env, 72, { min: 72, max: 108 });
-      var listH = H - y - 72 - GAP - uiPagerHeight(env);
+      ctx.setFont(FONT.body);
+      var nameLH = textHeight(ctx);
+      ctx.setFont(FONT.small);
+      var capLH = textHeight(ctx);
+      var rowH = Math.max(nameLH + capLH + GAP * 4, uiPx(env, 64), uiMinTouchPx(env));
+      var listH = newY - GAP - y - uiPagerHeight(env);
       pageList(ctx, env, {
         items: _threads.length, y: y, h: listH, rowH: rowH, stateKey: 'scrollY',
         managed: true,
@@ -301,25 +303,23 @@ module.exports = {
           var pressed = env.input.pressed === hitId;
           if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
 
-          // Unread dot sits in the left gutter (edge..PAD), so row text stays
-          // aligned with the header/buttons instead of being pushed inward.
+          // Round 4: name over a plain caption (the last message), time on the
+          // right. Unread = bold name plus a dot in the left gutter.
+          var top = iy + Math.floor((rowH - nameLH - capLH - GAP) / 2);
           var dotR = Math.max(3, Math.round(FONT.small * 0.28));
-          if (t.unread > 0) ctx.fillCircle(ix - dotR * 2.5, iy + GAP + FONT.body / 2, dotR);
+          if (t.unread > 0) ctx.fillCircle(ix - Math.floor(PAD / 2), top + Math.floor(nameLH / 2), dotR);
 
-          var nameFont = t.unread > 0 ? FONT.title : FONT.body;
+          var stamp = formatTime(t.lastDate);
+          ctx.setFont(FONT.small);
+          var stampW = ctx.measureText(stamp).width + GAP * 2;
+          rightText(ctx, stamp, top + Math.floor((nameLH - capLH) / 2), ix + iw);
+
           var name = resolveName(t.address) || t.address;
-          ctx.setFont(nameFont);
-          ctx.setFont(FONT.small);
-          var stampW = ctx.measureText(formatTime(t.lastDate)).width + GAP * 2;
-          ctx.setFont(nameFont);
-          ctx.fillText(truncateText(ctx, name, iw - stampW), ix, iy + GAP);
-
-          // Baseline-align the timestamp with the name line.
-          ctx.setFont(FONT.small);
-          rightText(ctx, formatTime(t.lastDate), iy + GAP + (nameFont - FONT.small) / 2, ix + iw);
+          ctx.setFont(FONT.body, t.unread > 0 ? 'bold' : undefined);
+          ctx.fillText(truncateText(ctx, name, iw - stampW), ix, top);
 
           ctx.setFont(FONT.small);
-          ctx.fillText(truncateText(ctx, t.lastBody, iw), ix, iy + GAP + nameFont + 6);
+          ctx.fillText(truncateText(ctx, t.lastBody, iw), ix, top + nameLH + GAP);
 
           if (pressed) {
             ctx.setColor('#000000');
@@ -331,8 +331,8 @@ module.exports = {
       });
     }
 
-    var btnY = H - 52 - PAD;
-    drawButton(ctx, env, 'New Message (N)', PAD, btnY, W - PAD * 2, 52, 'new_btn', { filled: true });
+    var newLabel = env.system && env.system.hardwareKeyboard === false ? 'New message' : 'New message (N)';
+    drawButton(ctx, env, newLabel, PAD, newY, W - PAD * 2, newH, 'new_btn', { filled: true, size: FONT.body });
 
     // Observer wakes us on change; keep only a slow safety timer when it's live.
     env.timer(_useObserver ? IDLE_TIMER_MS : LIST_POLL_MS);

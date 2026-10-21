@@ -40,17 +40,17 @@ function renderEmbedded(ctx, env, recipes) {
   }
   var y = PAD;
   ctx.setColor('#000000');
-  ctx.setFont(FONT.title);
+  ctx.setFont(FONT.title, 'bold');
   var tl = wrapText(ctx, r.title || 'Recipe', W - PAD * 2);
   for (var i = 0; i < tl.length; i++) { ctx.fillText(tl[i], PAD, y); y += FONT.title + 2; }
-  y += 2;
+  y += GAP;
   ctx.setFont(FONT.small);
   var meta = [];
   if (r.servings) meta.push(r.servings);
   if (r.oven) meta.push(r.oven);
   if (meta.length) { ctx.fillText(meta.join('  •  '), PAD, y); y += FONT.small + GAP; }
 
-  ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP;
+  y = drawRule(ctx, env, y) + GAP * 2;
 
   ctx.setFont(FONT.body);
   var ings = r.ingredients || [];
@@ -99,8 +99,8 @@ function renderList(ctx, env, recipes) {
   }
 
   var rowH = uiTouchSize(env, 56, { min: 56, max: 96 });
-  var ruleH = uiControlStroke(env);
-  var listY = y + GAP;
+  var ruleH = uiLine(env, 2);
+  var listY = y;
   var listH = H - listY - hintH - uiPagerHeight(env);
 
   // drawHeader already rules the top edge; rows only carry their own.
@@ -118,6 +118,8 @@ function renderList(ctx, env, recipes) {
       if (pressed) { ctx.fillRect(x, ry, w, rowH - ruleH); ctx.setColor('#FFFFFF'); }
 
       // Title left, meta right, both on the one line the row height allows.
+      // Round 4: the title is the row's key text; meta is a plain caption on
+      // the right margin.
       ctx.setFont(FONT.small);
       var meta = [];
       if (r.servings) meta.push(r.servings);
@@ -126,12 +128,12 @@ function renderList(ctx, env, recipes) {
       var metaTW = metaTxt ? ctx.measureText(metaTxt).width : 0;
       var metaW = metaTxt ? metaTW + GAP * 2 : 0;
       if (metaTxt) {
-        ctx.fillText(metaTxt, x + w - metaTW, ry + Math.floor((rowH - ruleH - FONT.small) / 2));
+        ctx.fillText(metaTxt, x + w - metaTW, midTextY(ctx, ry, rowH - ruleH));
       }
 
       ctx.setFont(FONT.body);
       ctx.fillText(truncateText(ctx, r.title || 'Recipe', w - metaW),
-                   x, ry + Math.floor((rowH - ruleH - FONT.body) / 2));
+                   x, midTextY(ctx, ry, rowH - ruleH));
 
       if (pressed) ctx.setColor('#000000');
       ctx.fillRect(x, ry + rowH - ruleH, w, ruleH);
@@ -264,7 +266,7 @@ function metaBlock(ctx, r, innerW) {
   if (r.oven) meta.push('Oven ' + r.oven);
   if (!meta.length) return null;
   var txt = meta.join('  •  ');
-  return { h: FONT.body + GAP, draw: function (x, y) {
+  return { h: FONT.body + GAP * 2, draw: function (x, y) {
     ctx.setColor('#000000'); ctx.setFont(FONT.body);
     ctx.fillText(truncateText(ctx, txt, innerW), x, y);
   }};
@@ -298,10 +300,9 @@ function matrixPageBlocks(ctx, env, r, innerW) {
 
 function methodBlocks(ctx, env, r, innerW) {
   var blocks = [];
-  blocks.push({ h: FONT.title + GAP, draw: function (x, y) {
-    ctx.setColor('#000000'); ctx.setFont(FONT.title);
-    ctx.fillText('Method', x, y);
-    ctx.setLineWidth(RULE); ctx.fillRect(x, y + FONT.title + 4, innerW, RULE);
+  // Round 4: a caps section label, no rule of its own under it.
+  blocks.push({ h: FONT.label + GAP * 2, draw: function (x, y) {
+    sectionLabel(ctx, env, 'Method', y, { x: x, w: innerW });
   }});
   var steps = r.steps || [];
   for (var s = 0; s < steps.length; s++) {
@@ -310,8 +311,9 @@ function methodBlocks(ctx, env, r, innerW) {
       ctx.setFont(MM.f);
       var lines = wrapText(ctx, txt, innerW - MM.gut);
       blocks.push({ h: lines.length * MM.lh + GAP + 4, draw: function (x, y) {
-        ctx.setColor('#000000'); ctx.setFont(MM.f);
+        ctx.setColor('#000000'); ctx.setFont(MM.f, 'bold');
         ctx.fillText(n + '.', x, y);
+        ctx.setFont(MM.f);
         for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + MM.gut, y + i * MM.lh);
       }});
     })(s + 1, steps[s]);
