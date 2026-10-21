@@ -5,7 +5,7 @@
 # Stand-ins and the checks: tools/android-host-harness/harness.c.
 #
 #   bash scripts/test-android-host.sh            # 600x800
-#   HARNESS_W=1084 HARNESS_H=2412 bash scripts/test-android-host.sh
+#   HARNESS_W=1084 HARNESS_H=2412 HARNESS_DPI=420 bash scripts/test-android-host.sh   # A142
 #
 # The widget tree is linked read-only into a scratch VIBE_ROOT; state, data,
 # the claude-query files and screenshots stay there (printed at the end).
