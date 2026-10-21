@@ -10,8 +10,10 @@
  * shutdown(0) -- and checks what a device check would: the window gets
  * pixels, a tap navigates and Back pops, a hardware key and an IME commit
  * reach JS, the claude-query.json bridge answers through a service,
- * testbed.json writes a PNG, a hot reload and a .so swap keep the route
- * stack, and the loader block survives the swap and is freed at exit.
+ * testbed.json writes a PNG, dev/testbed_runner (env._tb*) plays the
+ * test-gestures.sh timeline to the expected pages, a hot reload and a .so
+ * swap keep the route stack, and the loader block survives the swap and is
+ * freed at exit.
  * What it cannot check: JNI, GL, the WebView, real IME/insets, e-ink. */
 #include <dirent.h>
 #include <errno.h>
@@ -455,6 +457,44 @@ int main(void) {
     struct stat st;
     CHECK(stat(tbout, &st) == 0 && st.st_size > 1000, "testbed.json: wrote %s (%lld bytes)", tbout,
           stat(tbout, &st) == 0 ? (long long)st.st_size : -1LL);
+
+    /* dev/testbed_runner@full with the env._tb* primitives: the drag+fling
+     * timeline of scripts/test-gestures.sh against app.gesturetest@full, and
+     * the same expected pages (one finger, one navigation). */
+    const char *result = VIBE_ROOT "/data/testbed-run-result.json";
+    unlink(result);
+    char run[2048];
+    snprintf(run, sizeof(run),
+        "{\"spec\":\"app.gesturetest@full()\",\"clock\":{\"start\":1780000000000,\"dt\":50},"
+        "\"events\":["
+        "{\"t\":0,\"gesture\":1,\"drag\":[900,1200,700,1200]},"
+        "{\"t\":50,\"gesture\":1,\"drag\":[900,1200,200,1200],\"dragEnd\":true},"
+        "{\"t\":60,\"gesture\":1,\"swipe\":\"left\"},"
+        "{\"t\":200,\"gesture\":2,\"swipe\":\"left\"},"
+        "{\"t\":300,\"gesture\":3,\"swipe\":\"left\"},"
+        "{\"t\":400,\"gesture\":4,\"tap\":\"_page_next\"}],"
+        "\"resultKeys\":[\"_gesturetest\"],\"output\":\"%s/testbed-gesture-{n}.png\"}", VIBE_ROOT);
+    spit(VIBE_ROOT "/testbed-run.json", run);
+    spit(VIBE_ROOT "/testbed.json", "{\"spec\":\"app.testbed_runner@full()\"}");
+    char *res = NULL;
+    for (int i = 0; i < 100 && !res; i++) {
+        run_for(30);
+        res = slurp(result);
+    }
+    /* "steps": [ "start:0", ... ] -> start:0,drag:1,... */
+    char steps[256] = "";
+    const char *sp = res ? strstr(res, "\"steps\"") : NULL;
+    sp = sp ? strchr(sp, '[') : NULL;
+    for (size_t n = 0; sp && *++sp && *sp != ']' && n + 1 < sizeof(steps); ) {
+        if (*sp == '"' || *sp == ' ' || *sp == '\n') continue;
+        steps[n++] = *sp;
+        steps[n] = '\0';
+    }
+    CHECK(!strcmp(steps, "start:0,drag:1,helper:1,helper:2,helper:3,helper:0"),
+          "testbed runner: gesture steps %s", res ? (steps[0] ? steps : res) : "(no result)");
+    snprintf(tbout, sizeof(tbout), "%s/testbed-gesture-6.png", VIBE_ROOT);
+    CHECK(stat(tbout, &st) == 0 && st.st_size > 1000, "testbed runner: _tbSavePng wrote 7 frames");
+    free(res);
 
     /* go one deep again, then hot reload (any .js) and a .so swap keep it */
     if (opened) tap(open_x, open_y);
