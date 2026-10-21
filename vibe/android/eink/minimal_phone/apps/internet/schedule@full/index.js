@@ -209,10 +209,10 @@ function drawTrackHeader(ctx, trk, tx, y, w, h) {
   ctx.fillRect(tx, y, w, h);
   ctx.setColor('#ffffff');
 
-  ctx.setFont(FONT.small);
-  var nm = truncateText(ctx, trk.name, w - 8);
+  ctx.setFont(FONT.small, 'bold');
+  var nm = truncateText(ctx, trk.name, w - GAP);
   var m = ctx.measureText(nm);
-  ctx.fillText(nm, tx + (w - m.width) / 2, y + (h - FONT.small) / 2);
+  ctx.fillText(nm, tx + (w - m.width) / 2, midTextY(ctx, y, h));
 }
 
 function drawHourlyWeather(ctx, plan, tracks, gutterX, gutterW, topY, start, end, pxH) {
@@ -249,7 +249,7 @@ function drawEventLabel(ctx, ev, x, y0, y1, w) {
   ctx.setColor('#000000');
   if (primary) {
     var actFont = bh > 82 ? FONT.body : FONT.small;
-    ctx.setFont(actFont);
+    ctx.setFont(actFont, 'bold');
     ctx.fillText(truncateText(ctx, primary, w), x, ty);
     ty += actFont + 3;
   }
@@ -493,7 +493,8 @@ module.exports = {
     // Packed plans lane-pack multiple venues per column, so a header can't name
     // one venue — the venue leads each block's label instead. Hide the bar then.
     var hdrY = y;
-    var hdrH = packed ? 0 : 26;
+    ctx.setFont(FONT.small, 'bold');
+    var hdrH = packed ? 0 : textHeight(ctx) + GAP;
     if (!packed) {
       for (var t = 0; t < n; t++) {
         var tx = areaX + t * (trackW + trackGap);
@@ -504,10 +505,10 @@ module.exports = {
     // Footer: standard bottom page indicator + optional Open map button above it.
     var fpad = uiFooterBottomPad(env);
     var pagerH = pageCount > 1 ? uiCompactPagerHeight(env) : 0;
-    var mapH = (embedded || plan.hideMapButton) ? 0 : 38;
+    var mapH = (embedded || plan.hideMapButton) ? 0 : uiPx(env, 48);
     var pagerTop = H - fpad - pagerH;
     var mapY = mapH ? (pagerH ? pagerTop - GAP - mapH : H - fpad - mapH) : 0;
-    var topY = hdrY + hdrH + 8;
+    var topY = hdrY + hdrH + GAP;
     var bottomY = (mapH ? mapY : pagerTop) - GAP;
     var span = end - start;
     var pxH = (bottomY - topY) / span;
@@ -575,14 +576,16 @@ module.exports = {
         ctx.setColor('#ffffff');
         ctx.fillRect(bx + 2, y0 + 1, trackW - 4, bh - 2);
         ctx.setColor('#000000');
-        ctx.setLineWidth(RULE);
+        ctx.setLineWidth(uiLine(env, 2));
         ctx.strokeRect(bx + 2, y0 + 1, trackW - 4, bh - 2);
+        ctx.setLineWidth(1);
 
         // star = solid black left bar
-        var inset = 8;
+        var inset = GAP;
         if (ev.star) {
-          ctx.fillRect(bx + 2, y0 + 1, 6, bh - 2);
-          inset = 13;
+          var starW = uiPx(env, 6);
+          ctx.fillRect(bx + 2, y0 + 1, starW, bh - 2);
+          inset = starW + GAP;
         }
 
         var innerX = bx + inset;
@@ -601,7 +604,7 @@ module.exports = {
         ctx.setLineWidth(RULE);
         ctx.drawLine(areaX, ny, areaX + areaW, ny);
         ctx.setFont(FONT.small);
-        var tag = 'NOW ' + fmtHour(nowH);
+        var tag = 'Now ' + fmtHour(nowH);
         var tw = ctx.measureText(tag).width;
         ctx.fillRect(areaX + areaW - tw - 10, ny - FONT.small - 5, tw + 10, FONT.small + 5);
         ctx.setColor('#ffffff');
@@ -614,8 +617,9 @@ module.exports = {
     // drawButton/drawPageIndicator fill with the ambient color.
     ctx.setColor('#000000');
     if (mapH) {
-      var bw = 160, bx2 = (W - bw) / 2;
-      drawButton(ctx, env, 'Open map', bx2, mapY, bw, mapH, 'open_map', { filled: true });
+      ctx.setFont(FONT.body, 'bold');
+      var bw = Math.max(uiPx(env, 160), buttonWidth(ctx, 'Open map') + GAP * 2), bx2 = Math.floor((W - bw) / 2);
+      drawButton(ctx, env, 'Open map', bx2, mapY, bw, mapH, 'open_map', { filled: true, size: FONT.body });
     }
     _evTargets = evTargets;
     drawSchedulePageIndicator(ctx, env, _page, pageCount, PAD, pagerTop, W - 2 * PAD, pagerH);

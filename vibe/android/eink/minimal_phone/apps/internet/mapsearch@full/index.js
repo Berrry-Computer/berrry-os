@@ -59,7 +59,6 @@ module.exports = {
 
     var y = drawHeader(ctx, env, 'Search');
 
-    y += GAP;
     var fieldH = uiTouchSize(env, 44, { min: 44, max: 78 });
     ctx.setFont(FONT.body);
     var goW = Math.max(uiTouchSize(env, 80, { min: 80, max: 140 }), buttonWidth(ctx, 'Go'));
@@ -74,14 +73,14 @@ module.exports = {
       focused: true,
       placeholder: 'Place or address'
     });
-    drawButton(ctx, env, 'Go', W - PAD - goW, y, goW, fieldH, 'go', { filled: true });
-    y += fieldH + GAP;
+    drawButton(ctx, env, 'Go', W - PAD - goW, y, goW, fieldH, 'go', { filled: true, size: FONT.body });
+    y += fieldH + GAP * 2;
 
-    if (_searching) { ctx.setFont(FONT.body); centerText(ctx, 'Searching...', y + 30, W); return; }
-    if (_error) { ctx.setFont(FONT.body); centerText(ctx, _error, y + 30, W); return; }
+    if (_searching) { ctx.setFont(FONT.body); centerText(ctx, 'Searching...', y + GAP * 2, W); return; }
+    if (_error) { ctx.setFont(FONT.body); centerText(ctx, _error, y + GAP * 2, W); return; }
     if (!_results) {
       ctx.setFont(FONT.small);
-      centerText(ctx, 'Type a place, press Enter', y + 30, W);
+      centerText(ctx, 'Type a place, press Enter', y + GAP * 2, W);
       return;
     }
 
@@ -92,14 +91,15 @@ module.exports = {
       renderItem: function (i, x, ry, w) {
         var r = _results[i];
         env.hitZone(x, ry, w, rowH - GAP, 'r:' + i);
-        ctx.setColor('#000000'); ctx.setLineWidth(uiControlStroke(env));
+        ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2));
         ctx.strokeRect(x, ry, w, rowH - GAP);
+        ctx.setLineWidth(1);
         ctx.setFont(FONT.body);
         var nameH = ctx.measureText('Mg').height;
-        ctx.fillText(truncateText(ctx, r.display_name || '', w - 16), x + 8, ry + GAP);
+        ctx.fillText(truncateText(ctx, r.display_name || '', w - GAP * 3), x + GAP * 1.5, ry + GAP);
         ctx.setFont(FONT.small);
         ctx.fillText(parseFloat(r.lat).toFixed(4) + ', ' + parseFloat(r.lon).toFixed(4),
-          x + 8, ry + GAP + nameH + 4);
+          x + GAP * 1.5, ry + GAP + nameH + GAP / 2);
       }
     });
   },

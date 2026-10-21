@@ -95,16 +95,17 @@ function destroy(env) {
 // used here — it's transparent-interior and min-48px tall. Pass id=null for a
 // non-interactive label chip (e.g. the EV value readout).
 function chip(ctx, env, label, x, y, w, h, id, active) {
+  // Round 4: square key with a plain 2px edge on a white plate; on = black.
   var inv = active || (id && env.input.pressed === id);
-  var radius = uiSize(10, env, { min: 10, max: 16 });
+  var edgeW = uiLine(env, 2);
   ctx.setColor('#000000');
-  ctx.fillRoundRect(x, y, w, h, radius);            // border + active fill
+  ctx.fillRect(x, y, w, h);                          // edge + active fill
   if (!inv) {
     ctx.setColor('#ffffff');
-    ctx.fillRoundRect(x + RULE, y + RULE, w - 2 * RULE, h - 2 * RULE, Math.max(0, radius - RULE));
+    ctx.fillRect(x + edgeW, y + edgeW, w - 2 * edgeW, h - 2 * edgeW);
   }
   ctx.setColor(inv ? '#ffffff' : '#000000');
-  ctx.setFont(FONT.small);
+  ctx.setFont(FONT.body, active ? 'bold' : undefined);
   var pad = uiSize(12, env, { min: 12, max: 20 });
   var text = truncateText(ctx, label, w - pad * 2);
   var m = ctx.measureText(text);
@@ -117,14 +118,14 @@ function chip(ctx, env, label, x, y, w, h, id, active) {
 }
 
 function chipWidth(ctx, env, label, minW) {
-  ctx.setFont(FONT.small);
+  ctx.setFont(FONT.body);
   var pad = uiSize(16, env, { min: 16, max: 26 });
   var m = ctx.measureText(label);
   return Math.max(uiTouchSize(env, minW || 64, { min: minW || 64, max: 180 }), m.width + pad * 2);
 }
 
 function fittedChipWidths(ctx, env, labels, preferred, available, gap) {
-  ctx.setFont(FONT.small);
+  ctx.setFont(FONT.body);
   var textPad = uiSize(12, env, { min: 12, max: 20 }) * 2;
   var minTouch = uiSize(48, env, { min: 44, max: 56 });
   var minWidths = [];
@@ -274,7 +275,7 @@ function render(ctx, env) {
   var th = uiTouchSize(env, 76, { min: 76, max: 112 });
   var tx = edge, ty = Math.floor(scy - th / 2);
   ctx.setColor('#ffffff'); ctx.fillRect(tx - 3, ty - 3, th + 6, th + 6);
-  ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(tx, ty, th, th);
+  ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(tx, ty, th, th); ctx.setLineWidth(1);
   if (_lastShot) {
     ctx.clip(tx + 2, ty + 2, th - 4, th - 4);
     env.image(_lastShot, tx + 2, ty + 2, th - 4, th - 4);
@@ -314,12 +315,12 @@ function render(ctx, env) {
   // to miss on a full-bleed preview).
   if (_savedToastUntil) {
     if (now < _savedToastUntil) {
-      ctx.setFont(FONT.small);
+      ctx.setFont(FONT.body, 'bold');
       var savedM = ctx.measureText('Saved');
       var pw = savedM.width + uiSize(28, env, { min: 28, max: 44 });
       var ph = uiTouchSize(env, 36, { min: 36, max: 52 });
       var px = (LW - pw) / 2, py = topY + chipH + 14;
-      ctx.setColor('#000000'); ctx.fillRoundRect(px, py, pw, ph, 8);
+      ctx.setColor('#000000'); ctx.fillRect(px, py, pw, ph);
       ctx.setColor('#ffffff'); ctx.fillText('Saved', px + Math.floor((pw - savedM.width) / 2), py + Math.floor((ph - savedM.height) / 2));
       ctx.setColor('#000000');
       env.timeout(150);

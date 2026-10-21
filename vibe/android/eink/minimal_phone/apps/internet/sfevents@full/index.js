@@ -147,7 +147,7 @@ function drawEventRow(ctx, env, ev, x, y, w, h, idx) {
 
   var mainX = x + whenW + GAP;
   var mainW = w - whenW - costW - GAP * 3;
-  ctx.setFont(FONT.body);
+  ctx.setFont(FONT.body, 'bold');
   var bodyH = ctx.measureText('Mg').height;
   ctx.fillText(fit(ctx, ev.name, mainW), mainX, y + Math.floor((h - bodyH - smallH - GAP) / 2));
   ctx.setFont(FONT.small);
@@ -177,7 +177,7 @@ function drawVenueRow(ctx, env, v, x, y, w, h, idx) {
   ctx.setFont(FONT.small);
   var vSmallH = ctx.measureText('Mg').height;
   var vTop = y + Math.floor((h - vBodyH - vSmallH - GAP) / 2);
-  ctx.setFont(FONT.body);
+  ctx.setFont(FONT.body, 'bold');
   ctx.fillText(fit(ctx, v.name, w), x, vTop);
   ctx.setFont(FONT.small);
   ctx.fillText(fit(ctx, metaLine(v.area, v.watch), w), x, vTop + vBodyH + GAP);
@@ -248,8 +248,8 @@ module.exports = {
     var y = drawHeader(ctx, env, title, {
       subtitle: data && data.subtitle,
       actions: [
-        { label: s.mode === 'venues' ? 'events' : 'venues', id: 'toggle_mode' },
-        { label: 'map', id: 'open_map' }
+        { label: s.mode === 'venues' ? 'Events' : 'Venues', id: 'toggle_mode' },
+        { label: 'Map', id: 'open_map' }
       ]
     });
 
@@ -266,7 +266,7 @@ module.exports = {
     var H = env.h;
     var pagerH = uiCompactPagerHeight(env);
     var bottomPad = uiFooterBottomPad(env);
-    var listY = y + GAP;
+    var listY = y;
     var listH = H - listY - pagerH - bottomPad - GAP;
     var rowH = uiTouchSize(env, 62, { min: 62, max: 112 });
     var rowsPerPage = Math.max(1, Math.floor(listH / rowH));

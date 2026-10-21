@@ -81,23 +81,25 @@ module.exports = {
 
     if (_rec.recording()) {
       var elapsed = Date.now() - _rec.startTime();
-      ctx.setFont(FONT.jumbo);
+      ctx.setFont(FONT.jumbo, 'bold');
       centerText(ctx, formatMs(elapsed), y, W);
       y += FONT.jumbo + GAP * 2;
 
       // REC indicator
-      ctx.fillCircle(cx - 30, y, 8);
-      ctx.setFont(FONT.title);
-      ctx.fillText('REC', cx - 14, y - 10);
-      y += GAP * 3;
+      ctx.setFont(FONT.title, 'bold');
+      var recW = ctx.measureText('Rec').width, dotR = Math.round(GAP);
+      var recX = Math.floor(cx - (dotR * 2 + GAP + recW) / 2);
+      ctx.fillCircle(recX + dotR, y + Math.floor(FONT.title / 2), dotR);
+      ctx.fillText('Rec', recX + dotR * 2 + GAP, y);
+      y += FONT.title + GAP * 3;
 
       var bigBtnW = Math.max(200, FONT.body * 8);
       var bigBtnH = Math.max(56, FONT.body + PAD);
-      drawButton(ctx, env, 'STOP', Math.floor(cx - bigBtnW / 2), y, bigBtnW, bigBtnH, 'stop_btn', { filled: true });
+      drawButton(ctx, env, 'Stop', Math.floor(cx - bigBtnW / 2), y, bigBtnW, bigBtnH, 'stop_btn', { filled: true, size: FONT.body, bold: true });
       y += bigBtnH + GAP * 2;
       env.timer(200);
     } else {
-      ctx.setFont(FONT.jumbo);
+      ctx.setFont(FONT.jumbo, 'bold');
       centerText(ctx, '00:00', y, W);
       y += FONT.jumbo + GAP * 2;
 
@@ -107,7 +109,7 @@ module.exports = {
 
       var bigBtnW = Math.max(200, FONT.body * 8);
       var bigBtnH = Math.max(56, FONT.body + PAD);
-      drawButton(ctx, env, 'RECORD', Math.floor(cx - bigBtnW / 2), y, bigBtnW, bigBtnH, 'rec_btn', { filled: true });
+      drawButton(ctx, env, 'Record', Math.floor(cx - bigBtnW / 2), y, bigBtnW, bigBtnH, 'rec_btn', { filled: true, size: FONT.body, bold: true });
       y += bigBtnH + GAP * 2;
     }
 
@@ -118,25 +120,21 @@ module.exports = {
     }
 
     // Recordings list
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + GAP;
+    y = drawRule(ctx, env, y) + GAP * 2;
 
-    ctx.setFont(FONT.label);
     var fileCount = _files ? _files.length : 0;
-    var listLabel = _scanning ? 'RECORDINGS' : 'RECORDINGS (' + fileCount + ')';
-    ctx.fillText(listLabel, PAD, y);
-    y += FONT.label + GAP;
+    y = sectionLabel(ctx, env, 'Recordings', y, _scanning ? {} : { right: String(fileCount) });
 
     if (_scanning) {
       ctx.setFont(FONT.small);
-      centerText(ctx, 'Scanning…', y + 20, W);
+      centerText(ctx, 'Scanning…', y + GAP * 2, W);
       env.timer(300);
       return;
     }
 
     if (!_files || _files.length === 0) {
       ctx.setFont(FONT.small);
-      centerText(ctx, 'No recordings yet', y + 20, W);
+      centerText(ctx, 'No recordings yet', y + GAP * 2, W);
       return;
     }
 

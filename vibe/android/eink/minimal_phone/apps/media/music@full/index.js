@@ -249,22 +249,17 @@ module.exports = {
     ctx.setColor('#000000');
 
     var y = drawHeader(ctx, env, 'Music');
-    y += GAP;
 
-    // Source tabs
-    ctx.setFont(FONT.body);
+    // Source tabs: one joined segmented row (round 4).
     var tabH = uiTouchSize(env, 44);
-    var tabW = Math.floor((W - PAD * 2 - GAP) / 2);
-    drawButton(ctx, env, 'Library', PAD, y, tabW, tabH, 'tab_local', { filled: s.tab === 'local' });
-    drawButton(ctx, env, 'Public domain', PAD + tabW + GAP, y, tabW, tabH, 'tab_pd', { filled: s.tab === 'pd' });
-    y += tabH + GAP * 2;
+    drawSegmented(ctx, env, ['Library', 'Public domain'], PAD, y, W - PAD * 2, tabH,
+                  s.tab === 'pd' ? 1 : (s.tab === 'local' ? 0 : -1), ['tab_local', 'tab_pd']);
+    y += tabH + GAP * 3;
 
     // Now playing
-    ctx.setFont(FONT.small);
-    ctx.fillText('NOW PLAYING', PAD, y);
-    y += FONT.small + GAP;
+    y = sectionLabel(ctx, env, 'Now playing', y);
 
-    ctx.setFont(FONT.title);
+    ctx.setFont(FONT.title, 'bold');
     var nameStr = cur ? truncateText(ctx, cur.name.replace(/\.[^.]+$/, ''), W - PAD * 2)
                       : 'Nothing playing';
     ctx.fillText(nameStr, PAD, y);
@@ -275,8 +270,10 @@ module.exports = {
     var totalMs = (st && st.duration > 0) ? st.duration : (cur && cur.secs ? cur.secs * 1000 : 1);
     var barX = PAD;
     var barW = W - PAD * 2;
-    var barH = 8;
+    var barH = uiPx(env, 8);
+    ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(barX, y, barW, barH);
+    ctx.setLineWidth(1);
     var fill = Math.floor(barW * position / totalMs);
     if (fill > 0) ctx.fillRect(barX, y, Math.min(fill, barW), barH);
     y += barH + GAP;
@@ -342,13 +339,11 @@ function renderLibrary(ctx, env, s, y) {
     }
     ey += GAP * 2;
     var btnW = Math.min(200, W - PAD * 2), btnH = uiTouchSize(env, 48);
-    drawButton(ctx, env, 'Rescan', Math.floor((W - btnW) / 2), ey, btnW, btnH, 'rescan_btn', { filled: true });
+    drawButton(ctx, env, 'Rescan', Math.floor((W - btnW) / 2), ey, btnW, btnH, 'rescan_btn', { filled: true, size: FONT.body });
     return;
   }
 
-  ctx.setFont(FONT.label);
-  ctx.fillText('LIBRARY (' + files.length + ' files)', PAD, y);
-  y += FONT.label + GAP;
+  y = sectionLabel(ctx, env, 'Library', y, { right: files.length + (files.length === 1 ? ' file' : ' files') });
   renderTrackList(ctx, env, s, y, files, 'scrollY', 'local');
 }
 
@@ -357,9 +352,7 @@ function renderPublicDomain(ctx, env, s, y) {
   var album = s.album ? albumById(s.album) : null;
 
   if (!album) {
-    ctx.setFont(FONT.label);
-    ctx.fillText('FREE ALBUMS (' + CATALOG.length + ') - streamed from archive.org', PAD, y);
-    y += FONT.label + GAP;
+    y = sectionLabel(ctx, env, 'Free albums', y, { right: CATALOG.length + ' from archive.org' });
     if (netUnavailable(env)) {
       ctx.setFont(FONT.body);
       centerText(ctx, NET_OFFLINE_MSG, y + GAP * 2, W);
@@ -411,9 +404,9 @@ function renderPublicDomain(ctx, env, s, y) {
     drawButton(ctx, env, dlLabel, dlX, y, dlW, hdrH, 'dl_album', { filled: running });
   }
   if (running) env.timer(2000);   // repaint as service.jobs advances the count
-  ctx.setFont(FONT.label);
+  ctx.setFont(FONT.body, 'bold');
   var tx = PAD + backW + GAP;
-  ctx.fillText(truncateText(ctx, album.composer + ': ' + album.title, dlX - GAP - tx), tx, y + Math.floor((hdrH - FONT.label) / 2));
+  ctx.fillText(truncateText(ctx, album.composer + ': ' + album.title, dlX - GAP - tx), tx, midTextY(ctx, y, hdrH));
   y += hdrH + GAP;
   if (s.dlNote) {
     ctx.setFont(FONT.small);
@@ -453,7 +446,7 @@ function renderTrackList(ctx, env, s, y, items, stateKey, key) {
         ctx.fillCircle(ix + iw - GAP - durW - 6, iy + Math.floor(rowH / 2), 4);
         durW += 16;
       }
-      ctx.setFont(active ? FONT.title : FONT.body);
+      ctx.setFont(FONT.body, active ? 'bold' : undefined);
       var label = (active ? '> ' : '  ') + f.name.replace(/\.[^.]+$/, '');
       var trunc = truncateText(ctx, label, iw - GAP * 2 - durW);
       ctx.fillText(trunc, ix + GAP, iy + Math.floor((rowH - FONT.body) / 2));

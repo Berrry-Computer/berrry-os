@@ -283,10 +283,9 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'Storyteller');
-    y += GAP;
 
     ctx.setFont(FONT.small);
-    centerText(ctx, 'Pick a mood. A new tale every time.', y + 4, W);
+    centerText(ctx, 'Pick a mood. A new tale every time.', y, W);
     y += FONT.small + GAP * 2;
 
     // Genre grid, selected one inverts.
@@ -301,15 +300,15 @@ module.exports = {
       var by = y + r * (cellH + GAP);
       var sel = GENRES[i].key === s.genre;
       drawButton(ctx, env, GENRES[i].label, bx, by, cellW, cellH, 'g:' + GENRES[i].key,
-                 { filled: sel });
+                 { filled: sel, size: FONT.body });
     }
     y += rows * (cellH + GAP) + GAP;
 
     // Actions.
     var btnH = uiTouchSize(env, 64, { min: 56, max: 92 });
     var halfW = Math.floor((W - PAD * 2 - GAP) / 2);
-    drawButton(ctx, env, 'Weave a tale', PAD, y, halfW, btnH, 'weave', { filled: true });
-    drawButton(ctx, env, 'Surprise me', PAD + halfW + GAP, y, halfW, btnH, 'surprise');
+    drawButton(ctx, env, 'Weave a tale', PAD, y, halfW, btnH, 'weave', { filled: true, size: FONT.body });
+    drawButton(ctx, env, 'Surprise me', PAD + halfW + GAP, y, halfW, btnH, 'surprise', { size: FONT.body });
     y += btnH + GAP;
 
     // Re-open the last story if there is one.
@@ -318,7 +317,7 @@ module.exports = {
       ctx.setColor('#000000');
       ctx.fillRect(PAD, ry - GAP, W - PAD * 2, uiControlStroke(env));
       drawButton(ctx, env, 'Last tale: ' + truncateTitle(ctx, s.story.title, W - PAD * 2 - 120),
-                 PAD, ry, W - PAD * 2, btnH, 'reopen');
+                 PAD, ry, W - PAD * 2, btnH, 'reopen', { size: FONT.body });
     }
   },
 
@@ -337,7 +336,7 @@ module.exports = {
     // Genre + subtitle line on the left.
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
-    ctx.fillText(story.genre + ' -- a short tale', PAD, y + GAP + Math.floor(newH / 2) - Math.floor(FONT.small / 2));
+    ctx.fillText(cap(story.genre) + ' · a short tale', PAD, y + GAP + Math.floor(newH / 2) - Math.floor(FONT.small / 2));
     y += newH + GAP * 2;
 
     var marginX = PAD;

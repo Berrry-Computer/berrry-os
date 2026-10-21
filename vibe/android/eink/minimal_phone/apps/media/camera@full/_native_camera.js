@@ -85,7 +85,7 @@ module.exports = {
     drawButton(ctx, env, s.bw ? 'B&W photo' : 'Color photo', PAD + 2*(small+GAP), settingsY, small, buttonH, 'bw');
     drawButton(ctx, env, 'EV +', PAD + 3*(small+GAP), settingsY, small, buttonH, 'evup');
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, deadline ? 'Cancel timer' : status.capturing ? 'Saving...' : 'Take photo', PAD, shutterY, W-PAD*2, buttonH, 'shutter', {filled:status.state==='ready'});
+    drawButton(ctx, env, deadline ? 'Cancel timer' : status.capturing ? 'Saving...' : 'Take photo', PAD, shutterY, W-PAD*2, buttonH, 'shutter', {filled:status.state==='ready', size: FONT.body});
     if (deadline) env.timer(100); else env.cancelTimers();
   }
 };
