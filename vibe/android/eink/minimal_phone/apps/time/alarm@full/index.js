@@ -111,6 +111,29 @@ module.exports = {
     return pageListInput(env, { stateKey: 'scrollY' });
   },
 
+  // Round 4: a caps section label with a plain 2px "+" key at the right and
+  // one rule under it (same row as Clock's Cities). Returns height consumed.
+  _sectionRow: function(ctx, env, title, caption, hitId, y) {
+    var W = env.w;
+    var pk = uiPx(env, 44);
+    ctx.setColor('#000000');
+    var lx = drawCaps(ctx, env, title, PAD, y + Math.floor((pk - FONT.label) / 2));
+    var kx = W - PAD - pk;
+    if (caption) {
+      ctx.setFont(FONT.small);
+      var cap = truncateText(ctx, caption, kx - GAP * 2 - lx - GAP * 2);
+      ctx.fillText(cap, kx - GAP * 2 - ctx.measureText(cap).width, midTextY(ctx, y, pk));
+    }
+    drawKey(ctx, env, null, kx, y, pk, pk, null, { draw: function(x0, y0, w0, h0) {
+      var m = uiPx(env, 10);
+      drawIcon(ctx, 'plus', x0 + m, y0 + m, w0 - m * 2, h0 - m * 2);
+    } });
+    var touch = Math.max(pk, uiMinTouchPx(env));
+    env.hitZone(W - PAD - touch, Math.max(0, y - Math.floor((touch - pk) / 2)), touch + PAD, touch, hitId);
+    drawRule(ctx, env, y + pk + GAP);
+    return pk + GAP + RULE;
+  },
+
   render(ctx, env) {
     var W = env.w;
     var H = env.h;
@@ -122,139 +145,79 @@ module.exports = {
     var y = drawHeader(ctx, env, 'Alarms');
 
     if (s.adding) {
-      // Draw add alarm UI
+      // New alarm: two digit keys (the focused one on), a plain caption hint,
+      // Cancel / Save keys (Save is the primary, black).
+      y = sectionLabel(ctx, env, 'New alarm', y);
       y += GAP * 2;
-      ctx.setFont(FONT.section);
-      centerText(ctx, 'NEW ALARM', y, W);
-      var tm = ctx.measureText('NEW ALARM');
-      y += tm.height + GAP * 3;
 
-      // Hour : Minute display. These were fixed pixel boxes sized for 600x800,
-      // so at Kindle scale FONT.jumbo overflowed them; measure instead.
-      ctx.setFont(FONT.jumbo);
+      ctx.setFont(FONT.jumbo, 'bold');
       var digitM = ctx.measureText('88');
       var digitW = digitM.width + PAD * 2;
-      var digitH = digitM.height + PAD;
+      var digitH = digitM.height + PAD * 2;
       var colonW = ctx.measureText(':').width + GAP * 2;
       var totalW = digitW * 2 + colonW;
       var startX = Math.floor((W - totalW) / 2);
+      var minX = startX + digitW + colonW;
 
-      // Hour box
-      ctx.setFont(FONT.jumbo);
-      var hourFocused = s.editField === 'hour';
-      if (hourFocused) {
-        ctx.fillRect(startX, y, digitW, digitH);
-        ctx.setColor('#FFFFFF');
-      } else {
-        ctx.setLineWidth(uiControlStroke(env));
-        ctx.strokeRect(startX, y, digitW, digitH);
-        ctx.setLineWidth(1);
-      }
-      var hm = ctx.measureText(s.editHour);
-      ctx.fillText(s.editHour, startX + Math.floor((digitW - hm.width) / 2), y + Math.floor((digitH - hm.height) / 2));
-      if (hourFocused) ctx.setColor('#000000');
+      drawKey(ctx, env, s.editHour, startX, y, digitW, digitH, null,
+              { on: s.editField === 'hour', size: FONT.jumbo, bold: true });
       env.hitZone(startX, y, digitW, digitH, 'field_hour');
-
-      // Colon
-      ctx.setFont(FONT.jumbo);
+      ctx.setFont(FONT.jumbo, 'bold');
       var cm = ctx.measureText(':');
-      ctx.fillText(':', startX + digitW + Math.floor((colonW - cm.width) / 2), y + Math.floor((digitH - cm.height) / 2));
+      ctx.fillText(':', startX + digitW + Math.floor((colonW - cm.width) / 2), midTextY(ctx, y, digitH));
+      drawKey(ctx, env, s.editMinute, minX, y, digitW, digitH, null,
+              { on: s.editField === 'minute', size: FONT.jumbo, bold: true });
+      env.hitZone(minX, y, digitW, digitH, 'field_minute');
+      y += digitH + GAP * 2;
 
-      // Minute box
-      var minFocused = s.editField === 'minute';
-      if (minFocused) {
-        ctx.fillRect(startX + digitW + colonW, y, digitW, digitH);
-        ctx.setColor('#FFFFFF');
-      } else {
-        ctx.setLineWidth(uiControlStroke(env));
-        ctx.strokeRect(startX + digitW + colonW, y, digitW, digitH);
-        ctx.setLineWidth(1);
-      }
-      var mm = ctx.measureText(s.editMinute);
-      ctx.fillText(s.editMinute, startX + digitW + colonW + Math.floor((digitW - mm.width) / 2), y + Math.floor((digitH - mm.height) / 2));
-      if (minFocused) ctx.setColor('#000000');
-      env.hitZone(startX + digitW + colonW, y, digitW, digitH, 'field_minute');
-
-      y += digitH + GAP;
-
-      // Arrow hints
       ctx.setFont(FONT.small);
-      centerText(ctx, 'Up/Down to adjust, Tab to switch, digits to type', y, W);
-      var hintM = ctx.measureText('Up/Down');
-      y += hintM.height + GAP * 3;
+      var hint = truncateText(ctx, 'Up/Down to adjust, Tab to switch, digits to type', W - PAD * 2);
+      centerText(ctx, hint, y, W);
+      y += textHeight(ctx) + GAP * 4;
 
-      // Save / Cancel buttons
-      var btnW = Math.floor((W - PAD * 3) / 2);
-      var btnH = uiTouchSize(env, 50, { min: 48, max: 88 });
-      ctx.setFont(FONT.section);
-      drawButton(ctx, env, 'CANCEL', PAD, y, btnW, btnH, 'cancel_add', {});
-      drawButton(ctx, env, 'SAVE', PAD * 2 + btnW, y, btnW, btnH, 'save_add', { filled: true });
-
+      var btnW = Math.floor((W - PAD * 2 - GAP * 2) / 2);
+      var btnH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
+      drawButton(ctx, env, 'Cancel', PAD, y, btnW, btnH, 'cancel_add', { size: FONT.body });
+      drawButton(ctx, env, 'Save', W - PAD - btnW, y, btnW, btnH, 'save_add', { filled: true, size: FONT.body });
       return;
     }
 
+    var onCount = 0;
+    for (var oi = 0; oi < s.alarms.length; oi++) if (s.alarms[oi].enabled) onCount++;
+    y += this._sectionRow(ctx, env, 'Alarms', s.alarms.length ? onCount + ' on' : null, 'add_alarm', y);
     y += GAP;
 
-    // Add button
-    var addBtnW = W - PAD * 2;
-    var addBtnH = uiTouchSize(env, 48, { min: 48, max: 84 });
-    ctx.setFont(FONT.section);
-    drawButton(ctx, env, '+ NEW ALARM', PAD, y, addBtnW, addBtnH, 'add_alarm', {});
-    y += addBtnH + GAP * 2;
-
-    // Separator
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + GAP;
-
     if (s.alarms.length === 0) {
-      ctx.setFont(FONT.small);
+      ctx.setFont(FONT.body);
       centerText(ctx, 'No alarms set', y + GAP * 3, W);
+      ctx.setFont(FONT.small);
+      centerText(ctx, 'Tap + to add one', y + GAP * 4 + FONT.body + GAP, W);
       return;
     }
 
-    // Alarm list
-    var rowH = uiTouchSize(env, 70, { min: 68, max: 120 });
-    var togW = Math.max(uiTouchSize(env, 60, { min: 60, max: 104 }), buttonWidth(ctx, 'OFF'));
-    var togH = uiTouchSize(env, 48, { min: 48, max: 84 });
-    var delW = Math.max(uiTouchSize(env, 50, { min: 50, max: 96 }), buttonWidth(ctx, 'DEL'));
-    var delH = togH;
+    // Rows: bold time on the left, an On/Off key (on = black), X on the right
+    // margin. Rows keep a natural height; extra screen goes to more rows.
+    var rowH = Math.max(uiPx(env, 72), uiMinTouchPx(env));
+    var togW = uiPx(env, 72);
+    var togH = uiPx(env, 40);
+    var closeLane = Math.max(uiPx(env, 28) + PAD, uiMinTouchPx(env));
     pageList(ctx, env, {
       items: s.alarms, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scrollY', managed: true,
       renderItem: function(j, ix, iy, iw) {
         var alarm = s.alarms[j];
 
-        // Time
-        ctx.setFont(FONT.heading);
+        ctx.setFont(FONT.heading, 'bold');
         var timeStr = pad2(alarm.hour) + ':' + pad2(alarm.minute);
-        var atm = ctx.measureText(timeStr);
-        ctx.fillText(timeStr, ix, iy + Math.floor((rowH - atm.height) / 2));
+        ctx.fillText(timeStr, ix, midTextY(ctx, iy, rowH));
 
-        // Toggle button (ON/OFF)
-        var togX = W - PAD - togW - delW - GAP;
+        var togX = W - closeLane - GAP - togW;
         var togY = iy + Math.floor((rowH - togH) / 2);
-        ctx.setFont(FONT.small);
-        if (alarm.enabled) {
-          ctx.fillRect(togX, togY, togW, togH);
-          ctx.setColor('#FFFFFF');
-          var onm = ctx.measureText('ON');
-          ctx.fillText('ON', togX + Math.floor((togW - onm.width) / 2), togY + Math.floor((togH - onm.height) / 2));
-          ctx.setColor('#000000');
-        } else {
-          ctx.setLineWidth(uiControlStroke(env));
-          ctx.strokeRect(togX, togY, togW, togH);
-          ctx.setLineWidth(1);
-          var offm = ctx.measureText('OFF');
-          ctx.fillText('OFF', togX + Math.floor((togW - offm.width) / 2), togY + Math.floor((togH - offm.height) / 2));
-        }
-        env.hitZone(togX, togY, togW, togH, 'toggle_' + j);
+        drawKey(ctx, env, alarm.enabled ? 'On' : 'Off', togX, togY, togW, togH, null,
+                { on: !!alarm.enabled, size: FONT.small });
+        env.hitZone(togX - GAP, iy, togW + GAP * 2, rowH, 'toggle_' + j);
 
-        // Delete button
-        var delX = W - PAD - delW;
-        var delY = iy + Math.floor((rowH - delH) / 2);
-        ctx.setFont(FONT.small);
-        drawButton(ctx, env, 'DEL', delX, delY, delW, delH, 'delete_' + j, {});
+        drawRowClose(ctx, env, iy, rowH, 'delete_' + j);
 
-        // Row separator
         ctx.fillRect(ix, iy + rowH - RULE, W - PAD * 2, RULE);
       }
     });

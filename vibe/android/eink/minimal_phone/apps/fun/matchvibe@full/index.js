@@ -5,8 +5,8 @@
 // auto-celebrate real goals. Tug-of-war + GOOOAL stay manual for fun.
 // E-ink: solid fills, fat touch targets, no gradients/anim.
 
-var PAR = { key: 'par', name: 'PARAGUAY', ab: 'PAR' };
-var TUR = { key: 'tur', name: 'TURKIYE', ab: 'TUR' };
+var PAR = { key: 'par', name: 'Paraguay', ab: 'PAR' };
+var TUR = { key: 'tur', name: 'Türkiye', ab: 'TUR' };
 var FEED = 'https://site.api.espn.com/apis/site/v2/sports/soccer/fifa.world/summary?event=760443';
 var POLL_MS = 30000;
 
@@ -59,9 +59,9 @@ module.exports = {
     if (now < celebUntil) {
       var team = env.scratch('celebTeam') === 'tur' ? TUR : PAR;
       ctx.clear('#000000'); ctx.setColor('#FFFFFF');
-      ctx.setFont(64); centerW(ctx, 'GOOOAL!', H / 2 - 80, W);
-      ctx.setFont(40); centerW(ctx, team.name, H / 2, W);
-      ctx.setFont(28); centerW(ctx, PAR.ab + ' ' + parScore + ' - ' + turScore + ' ' + TUR.ab, H / 2 + 70, W);
+      ctx.setFont(FONT.jumbo, 'bold'); centerW(ctx, 'Goooal!', H / 2 - uiPx(env, 80), W);
+      ctx.setFont(FONT.hero, 'bold'); centerW(ctx, team.name, H / 2, W);
+      ctx.setFont(FONT.key); centerW(ctx, PAR.ab + ' ' + parScore + ' - ' + turScore + ' ' + TUR.ab, H / 2 + uiPx(env, 70), W);
       env.timeout(celebUntil - now + 30);
       return;
     }
@@ -70,76 +70,75 @@ module.exports = {
     var y = drawHeader(ctx, env, 'Match Vibe');
 
     // ── scoreboard (team labels vertically centered against the big score) ──
-    var scoreTop = y + 6;
-    ctx.setFont(48);
+    // Round 4: the score is the hero value, bold jumbo.
+    var scoreTop = y;
+    ctx.setFont(FONT.jumbo, 'bold');
     var score = parScore + ' - ' + turScore;
     var scm = ctx.measureText(score);
     ctx.fillText(score, Math.floor((W - scm.width) / 2), scoreTop);
-    ctx.setFont(FONT.body);
-    var labelY = scoreTop + Math.floor((scm.height - FONT.body) / 2);
+    ctx.setFont(FONT.body, 'bold');
+    var labelY = midTextY(ctx, scoreTop, scm.height);
     ctx.fillText(PAR.ab, PAD, labelY);
     var trm = ctx.measureText(TUR.ab);
     ctx.fillText(TUR.ab, W - PAD - trm.width, labelY);
-    y = scoreTop + scm.height + 6;
+    y = scoreTop + scm.height + GAP;
 
     // ── goal ticker (latest scoring play) — only reserves space when present ──
     if (liveOk && ld.lastGoal && ld.lastGoal.name) {
       var g = ld.lastGoal;
       ctx.setFont(FONT.small);
-      centerW(ctx, 'GOAL  ' + g.clk + '  ' + g.name + (g.ab ? '  (' + g.ab + ')' : ''), y + 4, W);
-      y += FONT.small + 12;
+      centerW(ctx, 'Goal  ' + g.clk + '  ' + g.name + (g.ab ? '  (' + g.ab + ')' : ''), y + 4, W);
+      y += FONT.small + GAP * 2;
     } else {
-      y += 6;
+      y += GAP;
     }
 
     // ── control row: clock readout | LIVE toggle ──
     var rowW = W - PAD * 2, half = Math.floor((rowW - GAP) / 2);
-    var ctlH = uiTouchSize(env, 56);
+    var ctlH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
     ctx.setFont(FONT.body);
     if (liveOk) {
-      // ESPN-driven readout, framed but not tappable
-      ctx.setLineWidth(RULE); ctx.strokeRect(PAD, y, half, ctlH); ctx.setLineWidth(1);
-      centerInBox(ctx, ld.label, PAD, y, half, ctlH);
+      // ESPN-driven readout, a plain 2px frame but not tappable
+      drawKey(ctx, env, ld.label, PAD, y, half, ctlH, null, { bold: true });
     } else if (s.live) {
-      ctx.setLineWidth(RULE); ctx.strokeRect(PAD, y, half, ctlH); ctx.setLineWidth(1);
-      centerInBox(ctx, ld ? '...' : 'connecting', PAD, y, half, ctlH);
+      drawKey(ctx, env, ld ? '...' : 'Connecting', PAD, y, half, ctlH, null);
     } else {
       var clk = pad2(Math.floor(s.clockMs / 60000)) + ':' + pad2(Math.floor(s.clockMs / 1000) % 60);
-      drawButton(ctx, env, (s.running ? '|| ' : '> ') + clk, PAD, y, half, ctlH, 'clock');
+      drawButton(ctx, env, (s.running ? '|| ' : '> ') + clk, PAD, y, half, ctlH, 'clock', { size: FONT.body });
     }
-    drawButton(ctx, env, s.live ? 'LIVE: ON' : 'LIVE: OFF', PAD + half + GAP, y, half, ctlH, 'live', { filled: s.live });
-    y += ctlH + 14;
+    // Live is a toggle key: black = on.
+    drawButton(ctx, env, 'Live', PAD + half + GAP, y, half, ctlH, 'live', { filled: s.live, size: FONT.body });
+    y += ctlH + GAP * 2;
 
     // ── tug-of-war bar ──
-    var barX = PAD, barW = rowW, barH = 48;
-    ctx.setLineWidth(RULE); ctx.strokeRect(barX, y, barW, barH);
+    var barX = PAD, barW = rowW, barH = uiPx(env, 48);
+    ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(barX, y, barW, barH);
     var cx = barX + barW / 2, knotX = barX + barW * (s.rope / 100), midY = y + barH / 2;
     ctx.fillRect(Math.floor(Math.min(cx, knotX)), y, Math.floor(Math.abs(knotX - cx)), barH);
-    ctx.setLineWidth(RULE); ctx.drawLine(Math.floor(cx), y - 6, Math.floor(cx), y + barH + 6);
+    ctx.setLineWidth(RULE); ctx.drawLine(Math.floor(cx), y - GAP, Math.floor(cx), y + barH + GAP);
     // hollow knot: white disc + black ring, reads on top of the fill blob
-    ctx.setColor('#FFFFFF'); ctx.fillCircle(Math.floor(knotX), Math.floor(midY), 11);
-    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.drawCircle(Math.floor(knotX), Math.floor(midY), 11);
+    var knotR = uiPx(env, 11);
+    ctx.setColor('#FFFFFF'); ctx.fillCircle(Math.floor(knotX), Math.floor(midY), knotR);
+    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.drawCircle(Math.floor(knotX), Math.floor(midY), knotR);
     ctx.setLineWidth(1);
-    y += barH + 8;
+    y += barH + GAP * 2;
     ctx.setFont(FONT.small);
-    centerW(ctx, s.rope < 45 ? PAR.name + ' pulling!' : s.rope > 55 ? TUR.name + ' pulling!' : 'dead even — PULL!', y, W);
-    y += FONT.small + 12;
+    centerW(ctx, s.rope < 45 ? PAR.name + ' pulling!' : s.rope > 55 ? TUR.name + ' pulling!' : 'Dead even, pull!', y, W);
+    y += textHeight(ctx) + GAP * 2;
 
     // ── tug buttons (main play area) ──
-    // The GOOOAL row keeps a fixed footprint above the bottom padding; the tug
-    // pads take what is left, capped so a tall phone gets bigger buttons, not
-    // two empty towers.
-    var goalH = uiTouchSize(env, 72);
-    var tugH = Math.min(Math.round(H * 0.42), Math.max(90, H - y - goalH - GAP - PAD));
-    ctx.setFont(uiSize(28, env, { max: 40 }));
-    drawButton(ctx, env, 'PULL ' + PAR.ab, barX, y, half, tugH, 'pull_par');
-    drawButton(ctx, env, 'PULL ' + TUR.ab, barX + half + GAP, y, half, tugH, 'pull_tur');
+    // The Goal row keeps a natural key height; the tug pads take what is left
+    // but stop at a natural size too (round 4: a tall phone gets air under the
+    // controls, not two towers).
+    var goalH = Math.max(uiPx(env, 72), uiMinTouchPx(env));
+    var tugH = Math.min(uiPx(env, 260), Math.max(90, H - y - goalH - GAP - PAD));
+    drawButton(ctx, env, 'Pull ' + PAR.ab, barX, y, half, tugH, 'pull_par', { size: FONT.key });
+    drawButton(ctx, env, 'Pull ' + TUR.ab, barX + half + GAP, y, half, tugH, 'pull_tur', { size: FONT.key });
     y += tugH + GAP;
 
-    // ── GOOOAL buttons (live: celebrate only; manual: also score) ──
-    ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'GOOOAL ' + PAR.ab, barX, y, half, goalH, 'goal_par', { filled: true });
-    drawButton(ctx, env, 'GOOOAL ' + TUR.ab, barX + half + GAP, y, half, goalH, 'goal_tur', { filled: true });
+    // ── Goal buttons (live: celebrate only; manual: also score) ──
+    drawButton(ctx, env, 'Goal ' + PAR.ab, barX, y, half, goalH, 'goal_par', { filled: true, size: FONT.body });
+    drawButton(ctx, env, 'Goal ' + TUR.ab, barX + half + GAP, y, half, goalH, 'goal_tur', { filled: true, size: FONT.body });
     // liveOk is a draw-time fact the handler needs: publish it.
     env.cache('mvLiveOk', !!liveOk);
   },
@@ -180,10 +179,6 @@ function fireCeleb(env, teamKey) {
 function centerW(ctx, t, y, w) {
   var m = ctx.measureText(t);
   ctx.fillText(t, Math.floor((w - m.width) / 2), Math.floor(y));
-}
-function centerInBox(ctx, t, x, y, w, h) {
-  var m = ctx.measureText(t);
-  ctx.fillText(t, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
 }
 
 function fetchLive(env) {

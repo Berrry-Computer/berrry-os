@@ -14,7 +14,7 @@ var STARTER_BODY = [
   '',
   'Open Terminal from the home screen to edit files, run git, or start Claude Code / Codex.',
   '',
-  'This is a starter note. Tap DEL above to remove it once you have read it.',
+  'This is a starter note. Tap Delete above to remove it once you have read it.',
   ''
 ].join('\n')
 
@@ -162,10 +162,9 @@ module.exports = {
     ctx.setColor('#000000')
 
     var ly = layoutY(drawHeader(ctx, env, 'Notes'))
-    ly.gap()
 
-    // Search/create field
-    var fieldH = FONT.body + PAD
+    // Search/create field (round 4: the todo field's natural height)
+    var fieldH = Math.max(uiPx(env, 44), uiMinTouchPx(env) - GAP)
     var fy = ly.reserve(fieldH)
     inputField(ctx, env, s, 'query', {
       id: 'search',
@@ -197,8 +196,9 @@ module.exports = {
     var filtered = this._filter(s.notes, s.query)
     filtered.sort(function(a, b) { return b.modified - a.modified })
 
-    // Draw note list
-    var itemH = FONT.body + GAP * 3
+    // Draw note list. Round 4: 56dp rows (a natural size, never stretched),
+    // the title truncated clear of a plain date caption on the right margin.
+    var itemH = Math.max(uiPx(env, 56), uiMinTouchPx(env))
     var maxVisible = Math.floor((H - ly.y) / itemH)
     var scroll = Math.min(s.listScroll, Math.max(0, filtered.length - maxVisible))
     s.listScroll = scroll
@@ -226,12 +226,15 @@ module.exports = {
         ctx.setColor('#FFFFFF')
       }
 
-      ctx.setFont(FONT.body)
-      ctx.fillText(note.title || 'Untitled', PAD, iy + GAP)
-
-      ctx.setFont(FONT.label)
       var d = new Date(note.modified)
-      rightText(ctx, months[d.getMonth()] + ' ' + d.getDate(), iy + GAP, W)
+      var dateStr = months[d.getMonth()] + ' ' + d.getDate()
+      ctx.setFont(FONT.small)
+      var dateW = ctx.measureText(dateStr).width
+      ctx.fillText(dateStr, W - PAD - dateW, midTextY(ctx, iy, itemH - RULE))
+
+      ctx.setFont(FONT.body)
+      ctx.fillText(truncateText(ctx, note.title || 'Untitled', W - PAD * 2 - dateW - GAP * 3), PAD,
+                   midTextY(ctx, iy, itemH - RULE))
 
       if (isPressed) ctx.setColor('#000000')
 
@@ -260,15 +263,11 @@ module.exports = {
 
     var dispTitle = note.title || 'Untitled'
     if (dispTitle.length > 20) dispTitle = dispTitle.slice(0, 20) + '...'
-    var ly = layoutY(drawHeader(ctx, env, dispTitle))
-
-    // Keyboard and delete buttons in top-right.
-    ctx.setFont(FONT.small)
-    var delW = Math.max(60, ctx.measureText('DEL').width + PAD * 2)
-    var kbW = Math.max(52, ctx.measureText('KB').width + PAD * 2)
-    var delH = FONT.body + PAD
-    drawButton(ctx, env, 'KB', W - PAD - delW - GAP - kbW, PAD - GAP, kbW, delH, 'show_keyboard')
-    drawButton(ctx, env, 'DEL', W - PAD - delW, PAD - GAP, delW, delH, 'del_note')
+    // Round 4: Keys and Delete are header actions (right of the bold title,
+    // which drawHeader truncates to fit), not keys pasted over the header.
+    var ly = layoutY(drawHeader(ctx, env, dispTitle, {
+      actions: [{ label: 'Delete', id: 'del_note' }, { label: 'Keys', id: 'show_keyboard' }]
+    }))
 
     env.render('view.notes.editor@full()', {
       params: { noteId: s.activeId },

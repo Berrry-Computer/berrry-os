@@ -59,17 +59,15 @@ module.exports = {
 
     env.state.page = page;
 
-    // Caption
-    var y = GAP;
-    ctx.setFont(FONT.section || FONT.title);
-    centerText(ctx, OPTS[page].label + '  (' + (page + 1) + '/' + n + ')', y, W);
-    y += (FONT.section || FONT.title) + GAP;
+    // Caption (round 4): the option name as a caps section label, a plain
+    // "N of M" caption on the right margin.
+    var y = sectionLabel(ctx, env, OPTS[page].label, GAP, { right: (page + 1) + ' of ' + n });
 
-    // Pager pinned to the bottom, rule above it — drawn BEFORE the child render
-    // (env.render zeroes the draw offset on return).
-    var pagerH = 48, pagerY = H - pagerH, bandTop = pagerY - GAP - RULE;
+    // Pager pinned to the bottom, one rule above it — drawn BEFORE the child
+    // render (env.render zeroes the draw offset on return).
+    var pagerH = uiPagerHeight(env), pagerY = H - pagerH, bandTop = pagerY - GAP - RULE;
     ctx.setColor('#000000');
-    ctx.fillRect(PAD, bandTop, W - PAD * 2, RULE);
+    drawRule(ctx, env, bandTop);
     drawPageIndicator(ctx, env, page, n, PAD, pagerY, W - PAD * 2, pagerH);
 
     // Preview fills the space above the rule.

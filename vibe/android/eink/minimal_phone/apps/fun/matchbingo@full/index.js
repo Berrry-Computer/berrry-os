@@ -42,27 +42,30 @@ module.exports = {
     var s = env.state;
     var W = env.w, H = env.h;
     ctx.clear('#FFFFFF'); ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'WC Bingo', { action: { label: 'reset', id: 'reset' } });
+    var y = drawHeader(ctx, env, 'WC Bingo', { action: { label: 'Reset', id: 'reset' } });
 
     var won = LINES.some(function (l) { return l.every(function (i) { return s.marks[i]; }); });
 
-    // status line
-    ctx.setFont(FONT.body);
+    // Status line (round 4): a bold "Bingo!" when a line is complete,
+    // otherwise a plain sentence-case caption with the count.
     var count = s.marks.filter(Boolean).length;
-    centerW(ctx, won ? 'B I N G O !' : 'tap squares as they happen (' + count + '/9)', y + 4, W);
-    y += 34;
+    if (won) ctx.setFont(FONT.title, 'bold'); else ctx.setFont(FONT.small);
+    var lineH = textHeight(ctx);
+    centerW(ctx, won ? 'Bingo!' : 'Tap squares as they happen (' + count + '/9)', y, W);
+    y += lineH + GAP * 2;
 
-    // 3x3 grid fills the rest
+    // 3x3 grid of plain keys (black = marked). The squares keep a natural
+    // size (about square, a little taller at most): a tall screen leaves air
+    // under the grid instead of stretching nine towers.
     var gx = PAD, gw = W - PAD * 2;
     var gh = H - y - PAD;
     var cell = Math.floor((gw - GAP * 2) / 3);
-    var cellH = Math.floor((gh - GAP * 2) / 3);
-    ctx.setFont(FONT.small);
+    var cellH = Math.min(Math.floor((gh - GAP * 2) / 3), Math.round(cell * 1.15));
     for (var i = 0; i < 9; i++) {
       var col = i % 3, row = Math.floor(i / 3);
       var x = gx + col * (cell + GAP), cy = y + row * (cellH + GAP);
       var marked = s.marks[i];
-      drawButton(ctx, env, SQUARES[i], x, cy, cell, cellH, 'sq' + i, { filled: marked });
+      drawButton(ctx, env, SQUARES[i], x, cy, cell, cellH, 'sq' + i, { filled: marked, size: FONT.body });
     }
   },
 };

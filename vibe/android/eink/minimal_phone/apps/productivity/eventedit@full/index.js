@@ -78,8 +78,10 @@ function loadCals(env) {
 }
 
 // label on the left, icon buttons + stable value box on the right.
+// Round 4: plain 2px keys at a natural size (h, never stretched), the value
+// box the same 2px edge with the value in bold.
 function drawStepper(ctx, env, label, valueText, x, y, w, h, idMinus, idPlus) {
-  var btn = uiTouchSize(env, h, { min: 72, max: 96 });
+  var btn = h;
   var gap = GAP;
   var valueW = uiSize(168, env, { min: 140, max: 210 });
   ctx.setFont(FONT.body);
@@ -98,15 +100,21 @@ function drawStepper(ctx, env, label, valueText, x, y, w, h, idMinus, idPlus) {
   var minusX = controlX;
   var valueX = minusX + btn + gap;
   var plusX = valueX + valueW + gap;
-  drawIconButton(ctx, env, 'minus', minusX, y, btn, btn, idMinus);
-  ctx.setLineWidth(uiControlStroke(env));
+  var icon = function(name) {
+    return function(x0, y0, w0, h0) {
+      var m = Math.floor(w0 * 0.28);
+      drawIcon(ctx, name, x0 + m, y0 + m, w0 - m * 2, h0 - m * 2);
+    };
+  };
+  drawKey(ctx, env, null, minusX, y, btn, btn, idMinus, { draw: icon('minus') });
+  ctx.setLineWidth(uiLine(env, 2));
   ctx.strokeRect(valueX, y, valueW, btn);
   ctx.setLineWidth(1);
-  ctx.setFont(FONT.body);
+  ctx.setFont(FONT.body, 'bold');
   ctx.setColor('#000000');
   var vm = ctx.measureText(valueText);
-  ctx.fillText(valueText, valueX + Math.floor((valueW - vm.width) / 2), y + Math.floor((btn - vm.height) / 2));
-  drawIconButton(ctx, env, 'plus', plusX, y, btn, btn, idPlus);
+  ctx.fillText(valueText, valueX + Math.floor((valueW - vm.width) / 2), midTextY(ctx, y, btn));
+  drawKey(ctx, env, null, plusX, y, btn, btn, idPlus, { draw: icon('plus') });
   return btn;
 }
 
@@ -232,11 +240,12 @@ module.exports = {
     // Input is handled in onInput -- a claim returned from render is ignored.
 
     var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    ctx.setFont(FONT.body); ctx.setColor('#000000');
-    ctx.fillText(months[st.m] + ' ' + st.d + ', ' + st.y, PAD, y);
-    y += FONT.body + GAP * 2;
+    // Round 4: the date as a section label, fields and keys at their natural
+    // height (tall screens keep them, the rest of the page stays white).
+    y = sectionLabel(ctx, env, months[st.m] + ' ' + st.d + ', ' + st.y, y);
 
-    var fieldH = uiTouchSize(env, 78, { min: 72, max: 104 });
+    var fieldH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
+    ctx.setFont(FONT.body);
     inputField(ctx, env, st, 'title', {
       id: 'title_input',
       focusKey: 'titleFocus',
@@ -250,39 +259,37 @@ module.exports = {
     });
     y += fieldH + GAP * 2;
 
-    var halfW = (W - PAD * 2 - GAP) / 2;
-    drawButton(ctx, env, 'All day', PAD, y, halfW, fieldH, 'mode_allday', { filled: st.composeMode === 'allday' });
-    drawButton(ctx, env, 'Timed', PAD + halfW + GAP, y, halfW, fieldH, 'mode_timed', { filled: st.composeMode === 'timed' });
-    y += fieldH + GAP * 2;
+    var halfW = Math.floor((W - PAD * 2 - GAP) / 2);
+    drawSegmented(ctx, env, ['All day', 'Timed'], PAD, y, W - PAD * 2, fieldH,
+                  st.composeMode === 'allday' ? 0 : 1, ['mode_allday', 'mode_timed']);
+    y += fieldH + GAP * 3;
 
     if (st.composeMode === 'timed') {
-      var rowH = uiTouchSize(env, 78, { min: 72, max: 96 });
+      var rowH = fieldH;
       var usedH = drawStepper(ctx, env, 'Start', pad2(st.hour) + ':' + pad2(st.min), PAD, y, W - PAD * 2, rowH, 'hr_minus', 'hr_plus');
-      y += usedH + GAP;
-      usedH = drawStepper(ctx, env, 'Minute', pad2(st.min), PAD, y, W - PAD * 2, rowH, 'min_minus', 'min_plus');
-      y += usedH + GAP;
-      usedH = drawStepper(ctx, env, 'Duration', durLabel(st.durMin), PAD, y, W - PAD * 2, rowH, 'dur_minus', 'dur_plus');
       y += usedH + GAP * 2;
+      usedH = drawStepper(ctx, env, 'Minute', pad2(st.min), PAD, y, W - PAD * 2, rowH, 'min_minus', 'min_plus');
+      y += usedH + GAP * 2;
+      usedH = drawStepper(ctx, env, 'Duration', durLabel(st.durMin), PAD, y, W - PAD * 2, rowH, 'dur_minus', 'dur_plus');
+      y += usedH + GAP * 3;
     }
 
-    ctx.setFont(FONT.small); ctx.setColor('#000000');
-    ctx.fillText('CALENDAR', PAD, y);
-    y += FONT.small + GAP;
+    y = sectionLabel(ctx, env, 'Calendar', y);
     var calLabel = cal ? (cal.name + (cal.account ? '  (' + cal.account + ')' : ''))
                        : (_loading ? 'Loading…' : 'No writable calendar');
     ctx.setFont(FONT.body);
     if (editing) {
       // Read-only: calendar moves aren't supported on edit.
-      ctx.fillText(truncateText(ctx, calLabel, W - PAD * 2), PAD, y + (fieldH - FONT.body) / 2);
+      ctx.fillText(truncateText(ctx, calLabel, W - PAD * 2), PAD, midTextY(ctx, y, fieldH));
     } else {
       calLabel = truncateText(ctx, calLabel + (wc.length > 1 ? '   ⟳' : ''), W - PAD * 2 - GAP * 2);
       drawButton(ctx, env, calLabel, PAD, y, W - PAD * 2, fieldH, 'cal_cycle');
     }
-    y += fieldH + GAP * 2;
+    y += fieldH + GAP * 3;
 
     var canSave = !!st.title && !!cal && !_saving;
-    drawButton(ctx, env, 'Cancel', PAD, y, halfW, fieldH, 'cancel');
-    drawButton(ctx, env, _saving ? 'Saving...' : 'Save', PAD + halfW + GAP, y, halfW, fieldH, 'save', { filled: canSave });
+    drawButton(ctx, env, 'Cancel', PAD, y, halfW, fieldH, 'cancel', { size: FONT.body });
+    drawButton(ctx, env, _saving ? 'Saving...' : 'Save', W - PAD - halfW, y, halfW, fieldH, 'save', { filled: canSave, size: FONT.body });
     // Mode, steppers, calendar cycle, Cancel and Save are handled in onInput.
 
     if (_err) {
