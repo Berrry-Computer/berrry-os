@@ -1,0 +1,484 @@
+/* harness.c -- runs app/jni/host_android.c (the QuickJS Android host) on a
+ * Mac, against the real engine, QuickJS, input.c, kvcache.c and
+ * pty_android.c. The Android-only modules (env.jni's JNI bridge, the WebView
+ * overlay, net.c's curl/JNI transport, inotify) are stood in for below; the
+ * NDK headers by ./stubs. Built and run by scripts/test-android-host.sh,
+ * under ASan + UBSan.
+ *
+ * It drives the VibeAPI the way app/jni/loader.c does -- startup, events,
+ * tick, render, the .so-swap shutdown(1)/startup(1) and the final
+ * shutdown(0) -- and checks what a device check would: the window gets
+ * pixels, a tap navigates and Back pops, a hardware key and an IME commit
+ * reach JS, the claude-query.json bridge answers through a service,
+ * testbed.json writes a PNG, a hot reload and a .so swap keep the route
+ * stack, and the loader block survives the swap and is freed at exit.
+ * What it cannot check: JNI, GL, the WebView, real IME/insets, e-ink. */
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <android_native_app_glue.h>
+#include <android/log.h>
+#include <sys/system_properties.h>
+#include "hotreload.h"
+#include "net.h"
+#include "paths.h"
+#include "vibe_api.h"
+#include "webview.h"
+#include "quickjs.h"
+
+VibeAPI *vibe_get_api(void);
+int stbi_write_png(char const *filename, int w, int h, int comp, const void *data, int stride_in_bytes);
+int harness_ime_attached(void);
+void harness_ime_commit(const char *text);
+
+/* ---- results go to the real stdout (the host redirects fd 1/2 to logcat) */
+static FILE *g_out;
+static int g_fail, g_pass;
+#define CHECK(cond, ...) do { \
+    if (cond) { g_pass++; fprintf(g_out, "ok    "); } \
+    else { g_fail++; fprintf(g_out, "FAIL  "); } \
+    fprintf(g_out, __VA_ARGS__); fputc('\n', g_out); fflush(g_out); } while (0)
+
+/* ---- android/log.h ---- */
+static FILE *g_log;
+int __android_log_print(int prio, const char *tag, const char *fmt, ...) {
+    if (!g_log) {
+        const char *p = getenv("HARNESS_LOG");
+        g_log = fopen(p && *p ? p : "/dev/null", "a");
+        if (!g_log) return 0;
+    }
+    static const char lv[] = "??VDIWEFS";
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(g_log, "%c/%s: ", prio >= 0 && prio < 9 ? lv[prio] : '?', tag ? tag : "");
+    vfprintf(g_log, fmt, ap);
+    fputc('\n', g_log);
+    fflush(g_log);
+    va_end(ap);
+    return 0;
+}
+/* bionic has pipe2; macOS does not (the host's stdout->logcat pipe). */
+int pipe2(int fds[2], int flags) {
+    if (pipe(fds) != 0) return -1;
+    if (flags & O_CLOEXEC) { fcntl(fds[0], F_SETFD, FD_CLOEXEC); fcntl(fds[1], F_SETFD, FD_CLOEXEC); }
+    return 0;
+}
+int __system_property_get(const char *name, char *value) { (void)name; value[0] = '\0'; return 0; }
+int32_t AConfiguration_getDensity(AConfiguration *c) { (void)c; return 160; }
+int ALooper_pollOnce(int t, int *fd, int *ev, void **data) { (void)t; (void)fd; (void)ev; (void)data; return -3; }
+
+/* ---- the window ---- */
+struct ANativeWindow { int w, h; uint32_t *px; int presents; };
+int32_t ANativeWindow_getWidth(ANativeWindow *w) { return w->w; }
+int32_t ANativeWindow_getHeight(ANativeWindow *w) { return w->h; }
+int32_t ANativeWindow_setBuffersGeometry(ANativeWindow *w, int32_t a, int32_t b, int32_t f) {
+    (void)w; (void)a; (void)b; (void)f; return 0;
+}
+int32_t ANativeWindow_lock(ANativeWindow *w, ANativeWindow_Buffer *b, ARect *r) {
+    (void)r;
+    b->width = w->w; b->height = w->h; b->stride = w->w; b->format = WINDOW_FORMAT_RGBA_8888;
+    b->bits = w->px;
+    return 0;
+}
+int32_t ANativeWindow_unlockAndPost(ANativeWindow *w) { w->presents++; return 0; }
+
+/* ---- input events ---- */
+struct AInputEvent { int type, action, code, meta; float x, y; };
+int32_t AInputEvent_getType(const AInputEvent *e) { return e->type; }
+int32_t AKeyEvent_getAction(const AInputEvent *e) { return e->action; }
+int32_t AKeyEvent_getKeyCode(const AInputEvent *e) { return e->code; }
+int32_t AKeyEvent_getScanCode(const AInputEvent *e) { (void)e; return 0; }
+int32_t AKeyEvent_getMetaState(const AInputEvent *e) { return e->meta; }
+int32_t AKeyEvent_getRepeatCount(const AInputEvent *e) { (void)e; return 0; }
+int32_t AMotionEvent_getAction(const AInputEvent *e) { return e->action; }
+float AMotionEvent_getX(const AInputEvent *e, size_t i) { (void)i; return e->x; }
+float AMotionEvent_getY(const AInputEvent *e, size_t i) { (void)i; return e->y; }
+
+/* ---- jni_bridge_qjs.c (the rest is in harness_ime.c) ---- */
+void jni_bridge_init(struct android_app *app) { (void)app; }
+void jni_bridge_destroy(void) {}
+static int g_kbd_shown;
+void jni_bridge_show_keyboard(const char *mode) { (void)mode; g_kbd_shown++; }
+void jni_bridge_hide_keyboard(void) {}
+void jni_bridge_rearm_keyboard(void) {}
+int jni_bridge_keyboard_inset(void) { return 0; }
+int jni_bridge_has_hardware_keyboard(void) { return 1; }
+void jni_bridge_screen_geometry(void *out) { memset(out, 0, sizeof(int) * 12); }
+int jni_bridge_pump(void) { return 0; }
+void jni_bridge_register(JSContext *ctx, JSValueConst env) { (void)ctx; (void)env; }
+void jni_bridge_forget_js(void) {}
+JNIEnv *jni_bridge_get_env(int *was_attached) { if (was_attached) *was_attached = 0; return NULL; }
+void jni_bridge_release_env(int was_attached) { (void)was_attached; }
+jobject jni_bridge_get_activity(void) { return NULL; }
+
+/* ---- webview.c ---- */
+void webview_init(struct android_app *a) { (void)a; }
+void webview_destroy(void) {}
+void webview_set_app(struct android_app *a) { (void)a; }
+void webview_ensure_started(void) {}
+void webview_set_view_height(int h) { (void)h; }
+void webview_set_rect(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
+void webview_show(void) {}
+void webview_hide(void) {}
+void webview_load(const char *u) { (void)u; }
+int webview_is_ready(void) { return 0; }
+int webview_is_loading(void) { return 0; }
+void webview_scroll_to_page(int p) { (void)p; }
+void webview_scroll_by(int d) { (void)d; }
+int webview_capture(void) { return 0; }
+int webview_get_page(void) { return 0; }
+int webview_get_total_pages(void) { return 0; }
+const char *webview_get_title(void) { return ""; }
+const char *webview_get_url(void) { return ""; }
+void webview_go_back(void) {}
+void webview_go_forward(void) {}
+void webview_inject_js(const char *j) { (void)j; }
+void webview_tap(int x, int y) { (void)x; (void)y; }
+void webview_send_key(uint32_t k, int p, uint32_t m) { (void)k; (void)p; (void)m; }
+void webview_commit_text(const char *t) { (void)t; }
+void webview_delete_surrounding(int o, uint32_t n) { (void)o; (void)n; }
+int webview_tab_create(const char *u) { (void)u; return 0; }
+void webview_tab_switch(int id) { (void)id; }
+void webview_tab_close(int id) { (void)id; }
+int webview_tab_active(void) { return 0; }
+int webview_tab_count(void) { return 0; }
+int webview_tab_id_at(int i) { (void)i; return 0; }
+const char *webview_tab_title_at(int i) { (void)i; return ""; }
+const char *webview_tab_url_at(int i) { (void)i; return ""; }
+int webview_tab_loading_at(int i) { (void)i; return 0; }
+void webview_set_chrome_rects(int a, int b, int c, int d, int e, int f, int g, int h, int i, int j,
+                              int k, int l) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; (void)i; (void)j;
+    (void)k; (void)l;
+}
+int webview_consume_chrome_action(void) { return 0; }
+int webview_pump(void) { return 0; }
+int webview_pixels_dirty(void) { return 0; }
+
+/* ---- net.c: every request fails offline on the next pump, the way a
+ * phone without signal answers (status 0 + error). ---- */
+typedef struct { net_callback_t cb; void *ud; } Pending;
+static Pending g_net[64];
+static int g_net_n, g_net_requests;
+void net_init(struct android_app *a) { (void)a; }
+void net_request(const char *url, const char *method, const char *headers, const char *body,
+                 net_callback_t cb, void *ud) {
+    (void)url; (void)method; (void)headers; (void)body;
+    g_net_requests++;
+    if (g_net_n < 64) { g_net[g_net_n].cb = cb; g_net[g_net_n].ud = ud; g_net_n++; }
+}
+int net_pump(void) {
+    int n = g_net_n;
+    Pending local[64];
+    memcpy(local, g_net, sizeof(Pending) * (size_t)n);
+    g_net_n = 0;
+    for (int i = 0; i < n; i++) {
+        NetResponse r;
+        memset(&r, 0, sizeof(r));
+        r.error = strdup("harness: offline");
+        local[i].cb(&r, local[i].ud);
+        free(r.body);
+        free(r.error);
+    }
+    return n;
+}
+void net_destroy(void) { g_net_n = 0; }
+
+/* ---- hotreload.c: no inotify on macOS; the harness fires a change. ---- */
+static char g_fake_change[512];
+int hotreload_init(HotReloader *hr, const char *dir) { (void)dir; memset(hr, 0, sizeof(*hr)); return 0; }
+int hotreload_check(HotReloader *hr) {
+    hr->changed_count = 0;
+    if (!g_fake_change[0]) return 0;
+    snprintf(hr->changed_files[0], sizeof(hr->changed_files[0]), "%s", g_fake_change);
+    hr->changed_count = 1;
+    g_fake_change[0] = '\0';
+    return 1;
+}
+void hotreload_destroy(HotReloader *hr) { (void)hr; }
+
+/* ---- driver ---- */
+static struct android_app g_app;
+static ANativeWindow g_win;
+static VibeAPI *api;
+
+static long long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* One loader iteration, as loader.c runs it. */
+static void step(void) {
+    int want = api->tick(&g_app);
+    typedef struct { uint32_t magic, struct_size, version; void *app_ptr; int running; int window_ready; } Hdr;
+    Hdr *h = (Hdr *)g_app.userData;
+    if (want && h && h->window_ready && g_app.window) api->render(&g_app);
+}
+
+static void run_for(int ms) {
+    long long end = now_ms() + ms;
+    while (now_ms() < end) { step(); usleep(4000); }
+}
+
+static void motion(int action, int x, int y) {
+    AInputEvent e = { AINPUT_EVENT_TYPE_MOTION, action, 0, 0, (float)x, (float)y };
+    api->handle_input(&g_app, &e);
+    step();
+}
+
+static void tap(int x, int y) {
+    motion(AMOTION_EVENT_ACTION_DOWN, x, y);
+    usleep(30000);
+    motion(AMOTION_EVENT_ACTION_UP, x, y);
+    run_for(300);
+}
+
+static void key(int code) {
+    AInputEvent e = { AINPUT_EVENT_TYPE_KEY, AKEY_EVENT_ACTION_DOWN, code, 0, 0, 0 };
+    api->handle_input(&g_app, &e);
+    e.action = AKEY_EVENT_ACTION_UP;
+    api->handle_input(&g_app, &e);
+    run_for(200);
+}
+
+static char *slurp(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *b = malloc((size_t)n + 1);
+    size_t got = fread(b, 1, (size_t)n, f);
+    b[got] = '\0';
+    fclose(f);
+    return b;
+}
+
+static void spit(const char *path, const char *text) {
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    fputs(text, f);
+    fclose(f);
+}
+
+/* Distinct pixel values in the window (1 = blank). */
+static int window_colors(void) {
+    uint32_t seen[8];
+    int n = 0;
+    for (int i = 0; i < g_win.w * g_win.h && n < 8; i += 7) {
+        int dup = 0;
+        for (int j = 0; j < n; j++) if (seen[j] == g_win.px[i]) { dup = 1; break; }
+        if (!dup) seen[n++] = g_win.px[i];
+    }
+    return n;
+}
+
+static uint32_t window_hash(void) {
+    uint32_t h = 0x811c9dc5u;
+    for (int i = 0; i < g_win.w * g_win.h; i++) { h ^= g_win.px[i]; h *= 0x01000193u; }
+    return h;
+}
+
+/* Route depth from the route-session sidecar written on APP_CMD_PAUSE. */
+static int route_depth(char *top, size_t n) {
+    api->handle_cmd(&g_app, APP_CMD_PAUSE);
+    DIR *d = opendir(STATE_DIR);
+    if (!d) return -1;
+    struct dirent *de;
+    char path[1024] = "";
+    while ((de = readdir(d))) {
+        size_t l = strlen(de->d_name);
+        if (l > 12 && !strcmp(de->d_name + l - 12, ".routes.json")) {
+            snprintf(path, sizeof(path), "%s%s", STATE_DIR, de->d_name);
+            break;
+        }
+    }
+    closedir(d);
+    if (!path[0]) return -1;
+    char *s = slurp(path);
+    if (!s) return -1;
+    /* {"active":{"spec":top,...},"stack":[{"spec":...},...]} */
+    int depth = 0;
+    const char *last = NULL;
+    for (const char *p = s; (p = strstr(p, "\"spec\"")); p += 6) { if (!last) last = p; depth++; }
+    if (top && n) {
+        top[0] = '\0';
+        if (last) {
+            const char *q = strchr(last + 6, '"');
+            const char *e = q ? strchr(q + 1, '"') : NULL;
+            if (q && e && (size_t)(e - q - 1) < n) { memcpy(top, q + 1, (size_t)(e - q - 1)); top[e - q - 1] = '\0'; }
+        }
+    }
+    free(s);
+    return depth;
+}
+
+static void save_window(const char *name) {
+    const char *dir = getenv("HARNESS_OUT");
+    if (!dir) return;
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    stbi_write_png(path, g_win.w, g_win.h, 4, g_win.px, g_win.w * 4);
+}
+
+int main(void) {
+    g_out = fdopen(dup(1), "w");
+    setvbuf(g_out, NULL, _IOLBF, 0);
+    fprintf(g_out, "android host harness: VIBE_ROOT=%s\n", VIBE_ROOT);
+
+    g_win.w = getenv("HARNESS_W") ? atoi(getenv("HARNESS_W")) : 600;
+    g_win.h = getenv("HARNESS_H") ? atoi(getenv("HARNESS_H")) : 800;
+    g_win.px = calloc((size_t)g_win.w * g_win.h, 4);
+    api = vibe_get_api();
+
+    /* cold start, as the loader does it: startup, then INIT_WINDOW */
+    api->startup(&g_app, 0);
+    typedef struct { uint32_t magic, struct_size, version; void *app_ptr; int running; int window_ready; } Hdr;
+    Hdr *h = (Hdr *)g_app.userData;
+    CHECK(h && h->magic == 0x42514A53u && h->running == 1, "cold start: loader block (magic BQJS, running)");
+    void *block = g_app.userData;
+    g_app.window = &g_win;
+    api->handle_cmd(&g_app, APP_CMD_INIT_WINDOW);
+    api->handle_cmd(&g_app, APP_CMD_GAINED_FOCUS);
+    run_for(800);
+    CHECK(g_win.presents > 0 && window_colors() > 1, "boot: home presented (%d presents, %d+ colors)",
+          g_win.presents, window_colors());
+    save_window("01-boot.png");
+    CHECK(harness_ime_attached(), "keys: InputState handed to the IME bridge");
+
+    char top[256];
+    int d0 = route_depth(top, sizeof(top));
+    CHECK(d0 == 1, "route session: depth %d at boot (%s)", d0, top);
+
+    /* The launcher pages with the bottom-right arrow; a tile on an app page
+     * opens an app. Spots are fractions of the window so any size works. */
+    int opened = 0, paged = 0;
+    static const int spots[][2] = { {17, 20}, {50, 20}, {83, 20}, {17, 40}, {50, 40}, {83, 40} };
+    int open_x = 0, open_y = 0;
+    for (int page = 0; page < 5 && !opened; page++) {
+        for (size_t i = 0; i < sizeof(spots) / sizeof(spots[0]) && !opened; i++) {
+            int x = g_win.w * spots[i][0] / 100, y = g_win.h * spots[i][1] / 100;
+            tap(x, y);
+            int d = route_depth(top, sizeof(top));
+            if (d > d0) {
+                opened = 1;
+                open_x = x;
+                open_y = y;
+                CHECK(1, "tap (%d,%d) on launcher page %d: pushed %s (depth %d)", x, y, page, top, d);
+            }
+        }
+        if (!opened) {
+            uint32_t was = window_hash();
+            tap(g_win.w - 40, g_win.h - 32);
+            if (window_hash() != was) paged++;
+        }
+    }
+    if (!opened) CHECK(0, "tap: no launcher tap pushed a route");
+    CHECK(paged > 0 || opened, "tap on the page arrow repainted the launcher (%d pages)", paged);
+    save_window("02-app.png");
+
+    /* In Todo: focus the field, type "a" on the hardware keyboard and "hi"
+     * through the IME, Enter adds it. Exactly "ahi" proves one dispatch per
+     * key and per commit, in order. */
+    if (opened && strstr(top, "todo")) {
+        tap(g_win.w / 2, g_win.h * 12 / 100);
+        int before = g_win.presents;
+        key(AKEYCODE_A);
+        CHECK(g_win.presents > before, "hardware key: dispatched and repainted");
+        before = g_win.presents;
+        harness_ime_commit("hi");
+        run_for(200);
+        CHECK(g_win.presents > before, "IME commit: pulse dispatched and repainted");
+        key(AKEYCODE_ENTER);
+        save_window("02b-typed.png");
+        api->handle_cmd(&g_app, APP_CMD_PAUSE);
+        char *todo = slurp(STATE_DIR "app.todo@full().json");
+        CHECK(todo && strstr(todo, "\"ahi\""), "typing: todo saved \"ahi\" (key + IME, once each)");
+        if (todo && !strstr(todo, "\"ahi\"")) fprintf(g_out, "      todo state: %.300s\n", todo);
+        free(todo);
+    } else {
+        CHECK(0, "typing: Todo did not open; key and IME paths unchecked");
+    }
+
+    /* hardware Back pops it (AKEYCODE_BACK through input.c -> kbd:back);
+     * a focused field may take the first Back */
+    key(AKEYCODE_BACK);
+    int d1 = route_depth(top, sizeof(top));
+    if (d1 != d0) { key(AKEYCODE_BACK); d1 = route_depth(top, sizeof(top)); }
+    CHECK(d1 == d0, "Back key: popped to depth %d (%s)", d1, top);
+
+    /* the vibe-data bridge: claude-query.json -> service -> claude-reply.json */
+    unlink(VIBE_ROOT "/claude-reply.json");
+    spit(VIBE_ROOT "/claude-query.json", "{\"reqId\":\"h1\",\"provider\":\"system\",\"method\":\"time\"}");
+    char *reply = NULL;
+    for (int i = 0; i < 100 && !reply; i++) {
+        run_for(30);
+        reply = slurp(VIBE_ROOT "/claude-reply.json");
+    }
+    CHECK(reply && strstr(reply, "\"h1\"") && strstr(reply, "\"ok\":true"),
+          "claude-query bridge: %s", reply ? reply : "(no reply)");
+    free(reply);
+
+    /* testbed.json -> PNG */
+    char tbout[600];
+    snprintf(tbout, sizeof(tbout), "%s/testbed-harness.png", VIBE_ROOT);
+    unlink(tbout);
+    char req[1024];
+    snprintf(req, sizeof(req), "{\"spec\":\"app.clock@full()\",\"output\":\"%s\"}", tbout);
+    spit(VIBE_ROOT "/testbed.json", req);
+    run_for(1200);
+    struct stat st;
+    CHECK(stat(tbout, &st) == 0 && st.st_size > 1000, "testbed.json: wrote %s (%lld bytes)", tbout,
+          stat(tbout, &st) == 0 ? (long long)st.st_size : -1LL);
+
+    /* go one deep again, then hot reload (any .js) and a .so swap keep it */
+    if (opened) tap(open_x, open_y);
+    int deep = route_depth(top, sizeof(top));
+    char deep_top[256];
+    snprintf(deep_top, sizeof(deep_top), "%s", top);
+    snprintf(g_fake_change, sizeof(g_fake_change), "%s/lib/_stdlib.js", PLATFORM_DIR);
+    int p0 = g_win.presents;
+    run_for(800);
+    int dr = route_depth(top, sizeof(top));
+    CHECK(dr == deep && !strcmp(top, deep_top) && g_win.presents > p0,
+          "hot reload: route kept (%d %s) and repainted", dr, top);
+
+    api->shutdown(&g_app, 1);
+    CHECK(g_app.userData == block, ".so swap: block kept across shutdown(preserve)");
+    api->startup(&g_app, 1);
+    p0 = g_win.presents;
+    run_for(800);
+    int ds = route_depth(top, sizeof(top));
+    CHECK(g_app.userData == block && ds == deep && !strcmp(top, deep_top) && g_win.presents > p0,
+          ".so swap: same block, route kept (%d %s), repainted", ds, top);
+    save_window("03-after-swap.png");
+
+    /* window loss and return */
+    api->handle_cmd(&g_app, APP_CMD_TERM_WINDOW);
+    p0 = g_win.presents;
+    run_for(200);
+    CHECK(g_win.presents == p0, "TERM_WINDOW: no presents without a window");
+    api->handle_cmd(&g_app, APP_CMD_INIT_WINDOW);
+    run_for(300);
+    CHECK(g_win.presents > p0, "INIT_WINDOW again: repainted");
+
+    fprintf(g_out, "info  http requests made (answered offline): %d; keyboard show calls: %d\n",
+            g_net_requests, g_kbd_shown);
+
+    api->handle_cmd(&g_app, APP_CMD_DESTROY);
+    api->shutdown(&g_app, 0);
+    CHECK(g_app.userData == NULL, "exit: block freed");
+
+    fprintf(g_out, "%d passed, %d failed\n", g_pass, g_fail);
+    free(g_win.px);
+    return g_fail ? 1 : 0;
+}

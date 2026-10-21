@@ -105,6 +105,13 @@ typedef struct BerrryHost {
     /* env.fs writes into the module root's data/ dir go to r->data_root
      * instead (iOS: the app bundle is read-only). */
     int data_root_for_writes;
+    /* Resolve an env.fs / fileExists / image path (for_write: env.fs.write,
+     * writeBytes, unlink) to a malloc'd host path, or NULL to refuse it. When
+     * set, its answer is final: the engine's mapping of Android-style
+     * /sdcard/berry-os/vibe paths onto the module root is skipped. Android:
+     * an absolute path as-is, a relative one under VIBE_ROOT/data/, which is
+     * the JSC runtime's rule. NULL -> that engine mapping (Kindle, iOS). */
+    char *(*fs_resolve)(const char *arg, int for_write);
 
     /* ---- keyboard ----------------------------------------------------- */
     /* Height in px of a native on-screen keyboard, or <0 when the host has

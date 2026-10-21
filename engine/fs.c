@@ -17,6 +17,9 @@ char *resolve_env_fs_path(Runner *r, const char *arg, int prefer_existing) {
     if (!arg || !*arg) {
         return NULL;
     }
+    if (berrry_engine_host()->fs_resolve) {
+        return berrry_engine_host()->fs_resolve(arg, 0);
+    }
 
     const char *root = (r && r->module_root && *r->module_root) ? r->module_root : ".";
     const char *android_vibe_root = "/sdcard/berry-os/vibe";
@@ -107,7 +110,13 @@ static int path_has_parent_ref(const char *path) {
 }
 
 static char *resolve_env_fs_write_path(Runner *r, const char *arg) {
-    if (!arg || !*arg || path_has_parent_ref(arg)) {
+    if (!arg || !*arg) {
+        return NULL;
+    }
+    if (berrry_engine_host()->fs_resolve) {
+        return berrry_engine_host()->fs_resolve(arg, 1);
+    }
+    if (path_has_parent_ref(arg)) {
         return NULL;
     }
 

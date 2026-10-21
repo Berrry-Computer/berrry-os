@@ -1156,6 +1156,25 @@ static int android_state_file(const char *spec, const char *params_json, char *o
     return 1;
 }
 
+/* env.fs paths, the JSC runtime's rule: absolute as-is, relative under
+ * VIBE_ROOT/data/. Widgets spell absolute paths with the stdlib's literal
+ * VIBE_ROOT; a build with another VIBE_ROOT (the Mac harness) maps it. */
+static char *android_fs_resolve(const char *arg, int for_write) {
+    (void)for_write;
+    static const char lit[] = "/sdcard/berry-os/vibe";
+    size_t n = sizeof(lit) - 1;
+    char buf[2048];
+    if (arg[0] == '/') {
+        if (strcmp(lit, VIBE_ROOT) != 0 && strncmp(arg, lit, n) == 0 && (arg[n] == '/' || !arg[n])) {
+            snprintf(buf, sizeof(buf), "%s%s", VIBE_ROOT, arg + n);
+            return strdup(buf);
+        }
+        return strdup(arg);
+    }
+    snprintf(buf, sizeof(buf), "%s%s", DATA_DIR, arg);
+    return strdup(buf);
+}
+
 /* ---- display --------------------------------------------------------------- */
 static int android_layers_native(Runner *r) {
     return r->layers && layer_engine_gpu_ready(r->layers);
@@ -1298,6 +1317,7 @@ static const BerrryHost *android_host(void) {
         .term_reply = android_term_reply,
         .term_resize = android_term_resize,
         .state_file = android_state_file,
+        .fs_resolve = android_fs_resolve,
         .js_memory_limit = (size_t)256 * 1024 * 1024,
         .omit_capabilities = 1,
     };
