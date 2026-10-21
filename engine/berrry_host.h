@@ -14,6 +14,10 @@
  *                           inotify) and the macOS host-smoke build of it
  *   app/ios/Runtime.m       iOS (UIKit view, UIKeyInput, ios_system shells,
  *                           NSURLSession, ObjC services)
+ *   app/jni/host_android.c  Android (ANativeWindow + GLES layer worker,
+ *                           NativeActivity input + IME, env.jni, WebView,
+ *                           forkpty, the Java HTTP bridge, inotify, loader
+ *                           .so swap); built with make ndk ENGINE=quickjs
  *
  * Contract details and the layer picture: docs/architecture.md. */
 #ifndef BERRRY_HOST_H
@@ -90,9 +94,24 @@ typedef struct BerrryHost {
      * the engine went back to software for a frame it cannot express). NULL:
      * the software compositor blends into base (Kindle). */
     int (*layers_present)(struct Runner *r, const LayerSceneItem *items, int count);
+    /* 1 while the host composites straight from the LayerEngine on its own
+     * thread (Android: the GLES worker in layer_gpu.c animates, hit-tests and
+     * presents the retained layers itself). The engine then only brackets the
+     * JS frame: no restore_base, no capture/composite, no scene extraction,
+     * and berrry_layers_frame() is a no-op; the host's present() hands base
+     * to its compositor. Re-read every frame, so the host can drop back to
+     * software (return 0) at any time. NULL -> 0. */
+    int (*layers_native)(struct Runner *r);
     /* env.fs writes into the module root's data/ dir go to r->data_root
      * instead (iOS: the app bundle is read-only). */
     int data_root_for_writes;
+    /* Resolve an env.fs / fileExists / image path (for_write: env.fs.write,
+     * writeBytes, unlink) to a malloc'd host path, or NULL to refuse it. When
+     * set, its answer is final: the engine's mapping of Android-style
+     * /sdcard/berry-os/vibe paths onto the module root is skipped. Android:
+     * an absolute path as-is, a relative one under VIBE_ROOT/data/, which is
+     * the JSC runtime's rule. NULL -> that engine mapping (Kindle, iOS). */
+    char *(*fs_resolve)(const char *arg, int for_write);
 
     /* ---- keyboard ----------------------------------------------------- */
     /* Height in px of a native on-screen keyboard, or <0 when the host has
@@ -142,6 +161,25 @@ typedef struct BerrryHost {
     /* env.termWrite returns whether the bytes were accepted (iOS) instead of
      * undefined (Kindle). */
     int term_write_returns_status;
+
+    /* ---- state layout + runtime limits ---------------------------------- */
+    /* Where the env.state of one widget instance lives: write the file path
+     * for (spec, params_json) into out and return 1, or return 0 for the
+     * engine's own layout. params_json is the JSON of env.params ("{}" or
+     * NULL when there are none). With this hook every instance -- a route
+     * and every persistent env.render child -- owns one file, the engine
+     * keeps no .children.json / .shared.json sidecars, and env.close()
+     * deletes the closed child's file. Android: STATE_DIR/{spec}.json, or
+     * STATE_DIR/{spec}/{fnv1a(params)}.json for a parameterized instance,
+     * which is where its JSC runtime always kept them. NULL: one slugged file
+     * per route plus sidecars (Kindle, iOS). */
+    int (*state_file)(const char *spec, const char *params_json, char *out, size_t out_len);
+    /* QuickJS heap limit in bytes. 0 -> 16 MB (a Kindle-sized default). */
+    size_t js_memory_limit;
+    /* Leave env.capabilities undefined. Absent means "the Android reference
+     * runtime" (docs/porting.md), which is what the Android host is; describe
+     * still runs (env.system is filled) but its caps object is dropped. */
+    int omit_capabilities;
 } BerrryHost;
 
 /* Install the host table. The pointer must stay valid for the engine's

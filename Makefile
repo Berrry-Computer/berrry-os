@@ -48,6 +48,15 @@ MANIFEST_URL_BASE ?= https://example.invalid
 
 LOADER_APK := vibe-os-loader.apk
 
+# Widget runtime inside libvibe.so: jsc (default; main.c + jsc_bridge.c) or
+# quickjs (the shared engine/ core, hosted by app/jni/host_android.c). Both
+# build the same libvibe.so, so every target below works with either:
+#   make ndk ENGINE=quickjs      make loader-push-so ENGINE=quickjs
+ENGINE ?= jsc
+QJS_VERSION := 2026-06-04
+QJS_ARTIFACTS := tools/kindle/artifacts
+QJS_DIR := $(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION)
+
 .PHONY: all doctor ndk apk apk-release install push clean loader-manifest loader-apk loader-install loader-push-so loader-run loader-template
 
 all: apk
@@ -78,11 +87,31 @@ doctor:
 	if [ $$miss -eq 0 ]; then echo "all good — 'make run' should work"; \
 	else echo "set SDK=/path/to/android-sdk (or \$$ANDROID_HOME), or install the missing pieces"; exit 1; fi
 
+# QuickJS sources (same tarball the Kindle runner builds from), fetched once.
+$(QJS_DIR)/quickjs.c:
+	@mkdir -p $(QJS_ARTIFACTS)
+	@if [ ! -f $(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION).tar.xz ]; then \
+		curl -L https://bellard.org/quickjs/quickjs-$(QJS_VERSION).tar.xz \
+			-o $(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION).tar.xz; \
+	fi
+	tar -xf $(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION).tar.xz -C $(QJS_ARTIFACTS)
+
+# Each engine links libvibe.so from its own object dir; the copy in
+# $(OUT)/libs is removed first so a switch always installs the engine asked
+# for (otherwise the older link of the other engine can look up to date).
+NDK_OBJ := $(OUT)/obj
+ifeq ($(ENGINE),quickjs)
+NDK_DEPS := $(QJS_DIR)/quickjs.c
+NDK_OBJ := $(OUT)/obj-quickjs
+endif
+
 # Step 1: Build native .so files
-ndk:
+ndk: $(NDK_DEPS)
+	rm -f $(OUT)/libs/arm64-v8a/libvibe.so
 	$(NDK_BUILD) \
+		ENGINE=$(ENGINE) \
 		NDK_PROJECT_PATH=$(CURDIR)/app \
-		NDK_OUT=$(CURDIR)/$(OUT)/obj \
+		NDK_OUT=$(CURDIR)/$(NDK_OBJ) \
 		NDK_LIBS_OUT=$(CURDIR)/$(OUT)/libs \
 		APP_BUILD_SCRIPT=$(CURDIR)/app/jni/Android.mk \
 		NDK_APPLICATION_MK=$(CURDIR)/app/jni/Application.mk \

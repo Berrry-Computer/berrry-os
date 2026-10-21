@@ -353,7 +353,12 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, caps, "deepLink", JS_NewBool(ctx, 0));
     /* The host flips what it actually has (identity, display, network, pty). */
     if (host->describe) host->describe(ctx, r, system, caps);
-    JS_SetPropertyStr(ctx, env, "capabilities", caps);
+    if (host->omit_capabilities) {
+        /* Absent = the Android reference runtime (docs/porting.md). */
+        JS_FreeValue(ctx, caps);
+    } else {
+        JS_SetPropertyStr(ctx, env, "capabilities", caps);
+    }
 
     JS_SetPropertyStr(ctx, env, "_cache", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, env, "_cacheShared",

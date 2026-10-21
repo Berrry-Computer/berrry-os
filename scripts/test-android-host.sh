@@ -1,0 +1,66 @@
+#!/bin/bash
+# test-android-host.sh -- run the QuickJS Android host (app/jni/host_android.c)
+# on this Mac under ASan + UBSan, against the real engine and widget tree.
+# No device, no NDK toolchain: only the NDK's keycodes header is borrowed.
+# Stand-ins and the checks: tools/android-host-harness/harness.c.
+#
+#   bash scripts/test-android-host.sh            # 600x800
+#   HARNESS_W=1084 HARNESS_H=2412 HARNESS_DPI=420 bash scripts/test-android-host.sh   # A142
+#
+# The widget tree is linked read-only into a scratch VIBE_ROOT; state, data,
+# the claude-query files and screenshots stay there (printed at the end).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+H="$ROOT/tools/android-host-harness"
+QJS_VERSION=2026-06-04
+QJS="$ROOT/tools/kindle/artifacts/quickjs-$QJS_VERSION"
+SDK="${SDK:-${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}}"
+NDK="${NDK:-$SDK/ndk/${NDK_VERSION:-28.0.13004108}}"
+KEYCODES=$(ls "$NDK"/toolchains/llvm/prebuilt/*/sysroot/usr/include/android/keycodes.h 2>/dev/null | head -1)
+JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home 2>/dev/null || true)}"
+
+[ -f "$QJS/quickjs.c" ] || make -C "$ROOT" "tools/kindle/artifacts/quickjs-$QJS_VERSION/quickjs.c" >/dev/null
+[ -n "$KEYCODES" ] || { echo "need the NDK (android/keycodes.h); set NDK=..." >&2; exit 2; }
+[ -f "$JAVA_HOME/include/jni.h" ] || { echo "need a JDK for jni.h; set JAVA_HOME=..." >&2; exit 2; }
+JNI_MD=$(dirname "$(ls "$JAVA_HOME"/include/*/jni_md.h | head -1)")
+
+WORK="${HARNESS_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/android-host.XXXXXX")}"
+VROOT="$WORK/vibe"
+mkdir -p "$VROOT/state" "$VROOT/data" "$WORK/out"
+ln -sfn "$ROOT/vibe/android" "$VROOT/android"
+[ -d "$ROOT/vibe/fonts" ] && ln -sfn "$ROOT/vibe/fonts" "$VROOT/fonts"
+[ -f "$ROOT/vibe/boot" ] && cp "$ROOT/vibe/boot" "$VROOT/boot"
+
+E="$ROOT/engine"
+SRC="$E/util.c $E/modules.c $E/raster.c $E/canvas.c $E/terminal.c $E/input.c $E/env.c $E/fs.c
+     $E/widgets.c $E/state.c $E/runtime.c $E/layers_env.c $E/layers/layer_model.c
+     $E/layers/layer_cpu.c $E/layers/layer_scene.c $E/layers/layer_gpu_none.c
+     $QJS/quickjs.c $QJS/libregexp.c $QJS/libunicode.c $QJS/cutils.c $QJS/dtoa.c
+     $ROOT/app/jni/host_android.c $ROOT/app/jni/host_android_keys.c $ROOT/app/jni/input.c
+     $ROOT/app/jni/kvcache.c $ROOT/app/jni/pty_android.c
+     $H/harness.c $H/harness_ime.c"
+BIN="$WORK/android-host-harness"
+# -include stdio.h: input.c leans on bionic pulling it in transitively.
+cc -std=gnu11 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined \
+   -fno-sanitize=function -Wno-everything -fwrapv -D_GNU_SOURCE \
+   -DCONFIG_VERSION="\"$QJS_VERSION\"" -DVIBE_ROOT="\"$VROOT\"" \
+   -DNDK_KEYCODES_H="\"$KEYCODES\"" \
+   -I"$H/stubs" -I"$E" -I"$E/layers" -I"$QJS" -I"$ROOT/app/jni" \
+   -I"$JAVA_HOME/include" -I"$JNI_MD" \
+   $SRC -lm -o "$BIN"
+
+cd "$WORK"
+set +e
+HARNESS_LOG="$WORK/logcat.txt" HARNESS_OUT="$WORK/out" \
+  ASAN_OPTIONS="detect_leaks=0:abort_on_error=0" UBSAN_OPTIONS="print_stacktrace=1" \
+  "$BIN" 2>"$WORK/stderr.txt"
+rc=$?
+set -e
+if grep -qE "ERROR: AddressSanitizer|runtime error:" "$WORK/stderr.txt" "$WORK/logcat.txt" 2>/dev/null; then
+  echo "FAIL  sanitizer report:"
+  grep -hE -A12 "ERROR: AddressSanitizer|runtime error:" "$WORK/stderr.txt" "$WORK/logcat.txt" | head -40
+  rc=1
+fi
+echo "work dir: $WORK (logcat.txt, out/*.png)"
+exit $rc
