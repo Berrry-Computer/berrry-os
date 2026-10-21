@@ -30,6 +30,11 @@ var jobs = require('./_jobs.js');
 var KEY = 'player';
 var JOB_ID = 'media';
 var POLL_STALE_MS = 3000;   // an unanswered poll is retried after this long
+// MediaPlayer.prepare() can block forever: some raw AAC (ADTS) streams never
+// finish sniffing on Android 14 (seen on the A142 with Deutschlandfunk AAC),
+// and there is no way to interrupt it. Past this long the chain is declared
+// failed and made stale, so its player is released if prepare() ever returns.
+var PREPARE_TIMEOUT_MS = 20000;
 
 var _live = {};   // slot number -> JNI wrapper of the live player (no-pin fallback)
 
@@ -61,7 +66,8 @@ function defaults() {
     seq: 0,
     pinned: false,     // handle is an env.jni.pin() number (survives JSC teardown)
     queueKey: null,    // what the owner considers the queue identity
-    owner: null
+    owner: null,
+    startedAt: 0       // when the current play() began preparing
   };
 }
 
@@ -78,6 +84,19 @@ function status(env) {
     for (var k in st) d[k] = st[k];
   }
   if (!d.queue || !d.queue.length) d.queue = [];
+  if (d.buffering && !(d.handle > 0) && !(d.startedAt > 0)) {
+    d.startedAt = Date.now();   // a chain from before startedAt existed
+    save(env, d);
+  } else if (d.buffering && !(d.handle > 0) &&
+      Date.now() - d.startedAt > PREPARE_TIMEOUT_MS) {
+    d.seq = (d.seq || 0) + 1;   // the hung chain is stale from now on
+    d.buffering = false;
+    d.playing = false;
+    d.error = 'Stream did not start';
+    save(env, d);
+    syncJob(env, d, 'failed');
+    if (env.log) env.log('player: prepare timed out after ' + PREPARE_TIMEOUT_MS + 'ms');
+  }
   return d;
 }
 
@@ -234,6 +253,7 @@ function play(env, opts) {
   st.error = null;
   st.playing = false;
   st.buffering = true;
+  st.startedAt = Date.now();
   save(env, st);
   syncJob(env, st, 'running');
   if (env.log) env.log('player: play seq=' + seq + ' ' + st.source + ' ' + String(item.path || '').slice(0, 96));
