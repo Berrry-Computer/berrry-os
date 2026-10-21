@@ -41,46 +41,42 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'CONTACT');
+    var y = drawHeader(ctx, env, 'Contact');
 
     y += GAP * 2;
 
     var avSize = 80;
     var detailName = typeof s.name === 'string' ? s.name : String(s.name || '');
-    ctx.setFont(FONT.hero);
+    ctx.setFont(FONT.hero, 'bold');
     var im = ctx.measureText(detailName.charAt(0) || '?');
     ctx.fillText(detailName.charAt(0) || '?', Math.floor(W / 2) - Math.floor(im.width / 2), y + Math.floor((avSize - im.height) / 2));
     y += avSize + GAP * 2;
 
-    ctx.setFont(FONT.heading);
+    ctx.setFont(FONT.heading, 'bold');
     centerText(ctx, s.name, y, W);
     y += FONT.heading + GAP;
 
     y += GAP * 2;
 
     if (s.phone) {
-      ctx.setFont(FONT.label);
-      ctx.fillText('PHONE', PAD, y);
-      y += FONT.label + GAP;
-      ctx.setFont(FONT.section);
+      y = sectionLabel(ctx, env, 'Phone', y);
+      ctx.setFont(FONT.title);
       ctx.fillText(s.phone, PAD, y);
-      y += FONT.section + GAP * 2;
+      y += FONT.title + GAP * 3;
     }
 
     if (s.email) {
-      ctx.setFont(FONT.label);
-      ctx.fillText('EMAIL', PAD, y);
-      y += FONT.label + GAP;
-      ctx.setFont(FONT.section);
+      y = sectionLabel(ctx, env, 'Email', y);
+      ctx.setFont(FONT.title);
       ctx.fillText(s.email, PAD, y);
-      y += FONT.section + GAP * 2;
+      y += FONT.title + GAP * 3;
     }
 
     y += GAP;
     var btnW = Math.floor((W - PAD * 2 - GAP) / 2);
     if (s.phone) {
-      drawButton(ctx, env, 'Call', PAD, y, btnW, 52, 'call_btn', { filled: true });
-      drawButton(ctx, env, 'SMS', PAD + btnW + GAP, y, btnW, 52, 'sms_btn');
+      drawButton(ctx, env, 'Call', PAD, y, btnW, 52, 'call_btn', { filled: true, size: FONT.body });
+      drawButton(ctx, env, 'SMS', PAD + btnW + GAP, y, btnW, 52, 'sms_btn', { size: FONT.body });
     }
   },
 

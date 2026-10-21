@@ -696,7 +696,7 @@ module.exports = {
     ctx.setColor('#000000');
 
     // Header — New Game lives as a header action (top-right)
-    var y = drawHeader(ctx, env, 'Chess', { action: { label: 'New Game', id: 'newgame' } });
+    var y = drawHeader(ctx, env, 'Chess', { action: { label: 'New game', id: 'newgame' } });
 
     // drawHeader lays its action out in a band FONT.back+14 tall -- 32px on the
     // phone, ~61px on a 2.6x display, both under the 48dp touch minimum. Keep
@@ -704,7 +704,7 @@ module.exports = {
     // (a later zone wins the hit test, and the board zones below win back the
     // squares this may overhang).
     ctx.setFont(FONT.back);
-    var actW = Math.ceil(ctx.measureText('New Game').width) + 24;
+    var actW = Math.ceil(ctx.measureText('New game').width) + 24;
     var bandH = FONT.back + 14;
     var actH = Math.max(bandH, uiTouchSize(env, 48));
     var actY = Math.max(0, uiHeaderTopInset(env) + PAD - 4 - Math.floor((actH - bandH) / 2));
@@ -863,11 +863,11 @@ module.exports = {
     } else if (s.thinking) {
       statusText = 'AI thinking...';
     } else if (s.status === 'check') {
-      statusText = (s.whiteTurn ? 'White' : 'Black') + ' is in CHECK!';
+      statusText = (s.whiteTurn ? 'White' : 'Black') + ' is in check!';
     } else {
       statusText = (s.whiteTurn ? 'White' : 'Black') + ' to move';
     }
-    ctx.setFont(FONT.body);
+    ctx.setFont(FONT.body, 'bold');
     centerText(ctx, statusText, infoY, W);
     infoY += statusH;
 
@@ -891,7 +891,9 @@ module.exports = {
       // Grows with the screen: a fixed 9-char box was a stub on the 1084px
       // phone. Never wider than the content column.
       var fieldW = Math.min(W - PAD * 2, Math.max(Math.round(FONT.body * 9), uiSize(260, env)));
+      ctx.setLineWidth(uiLine(env, 2));
       ctx.strokeRect(PAD, fieldY, fieldW, fieldH);
+      ctx.setLineWidth(1);
       ctx.setFont(FONT.body);
       var shown = (s.keyboardMode || s.inputBuf) ? s.inputBuf + '_' : 'e2e4 + Enter';
       ctx.fillText(truncateText(ctx, shown, fieldW - GAP),

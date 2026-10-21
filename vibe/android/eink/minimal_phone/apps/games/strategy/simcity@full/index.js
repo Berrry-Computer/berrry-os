@@ -68,7 +68,7 @@ var TOOL_BULLDOZE = 0, TOOL_ROAD = 1, TOOL_RES = 2,
 var N_TOOLS = 7;
 
 var TOOL_TILE  = [-1, T_ROAD, T_RES, T_COM, T_IND, T_PARK, -1];
-var TOOL_LABEL = ['BULL', 'ROAD', 'RES', 'COM', 'IND', 'PARK', 'INFO'];
+var TOOL_LABEL = ['Bulldoze', 'Road', 'Res', 'Com', 'Ind', 'Park', 'Info'];
 var TOOL_COST_BASE = [10, 10, 200, 400, 320, 120, 0];
 
 function idx(r, c) { return r * COLS + c; }
@@ -887,7 +887,7 @@ function drawCompactHeader(ctx, env, stats) {
   else if (s.tool === TOOL_BULLDOZE) toolTxt += ' — drag/tap to clear';
   else if (s.tool === TOOL_INSPECT) toolTxt += ' — tap tile, drag to pan';
   var rciTxt = 'R' + signSym(stats.dR) + ' C' + signSym(stats.dC) + ' I' + signSym(stats.dI);
-  if (s.autoTick) rciTxt = 'AUTO ' + rciTxt;
+  if (s.autoTick) rciTxt = 'Auto ' + rciTxt;
   var rm = ctx.measureText(rciTxt);
   // The hint is the part that gives way when the two don't both fit.
   ctx.fillText(truncateText(ctx, toolTxt, env.w - PAD - rm.width - infoX - GAP * 2),
@@ -904,17 +904,17 @@ function drawToolbar(ctx, env, s) {
   // BUILD — opens tool popup, shows current build tool
   drawBuildButton(ctx, env, s, 0, TOOLBAR_Y, btnW, TOOLBAR_H, s.menu === 'build');
   // INFO — direct-select INSPECT tool (no popup); also the pan/inspect mode
-  drawBigButton(ctx, env, 'INFO',
+  drawBigButton(ctx, env, 'Info',
     btnW, TOOLBAR_Y, btnW, TOOLBAR_H, 'info',
     { emphasized: s.tool === TOOL_INSPECT });
   // GAME — opens AUTO/NEW popup
   drawBigButton(ctx, env,
-    s.autoTick ? 'GAME • AUTO' : 'GAME',
+    s.autoTick ? 'Game \u2022 auto' : 'Game',
     2 * btnW, TOOLBAR_Y, btnW, TOOLBAR_H, 'game',
     { emphasized: s.menu === 'game' });
   // TURN — one-tap NEXT YR / RESTART
   drawBigButton(ctx, env,
-    s.gameOver ? 'RESTART' : 'NEXT YR ▶',
+    s.gameOver ? 'Restart' : 'Next year ▶',
     3 * btnW, TOOLBAR_Y, env.w - 3 * btnW, TOOLBAR_H, 'nextyear',
     { emphasized: !s.gameOver });
 }
@@ -926,7 +926,7 @@ function drawBuildButton(ctx, env, s, x, y, w, h, open) {
     ctx.setColor('#000000'); ctx.fillRect(x, y, w, h);
   } else {
     ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
-    ctx.setColor('#000000'); ctx.strokeRect(x, y, w, h);
+    ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
   }
   // Show the active build tool (or last-used when INFO is current)
   var btool = (s.tool !== TOOL_INSPECT) ? s.tool : (s.buildTool || TOOL_ROAD);
@@ -976,7 +976,7 @@ function drawBuildPopup(ctx, env, s) {
     var by = pY + row * rowH;
 
     if (i === 6) {
-      drawBigButton(ctx, env, 'CLOSE', bx, by, btnW, rowH, 'popup_close');
+      drawBigButton(ctx, env, 'Close', bx, by, btnW, rowH, 'popup_close');
       continue;
     }
 
@@ -987,7 +987,7 @@ function drawBuildPopup(ctx, env, s) {
       ctx.setColor('#000000'); ctx.fillRect(bx, by, btnW, rowH);
     } else {
       ctx.setColor('#FFFFFF'); ctx.fillRect(bx, by, btnW, rowH);
-      ctx.setColor('#000000'); ctx.strokeRect(bx, by, btnW, rowH);
+      ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(bx, by, btnW, rowH); ctx.setLineWidth(1);
     }
     var glyphSz = 38;
     drawToolGlyph(ctx, i, bx + Math.floor((btnW - glyphSz) / 2), by + 4, glyphSz, inv);
@@ -1020,17 +1020,17 @@ function drawGamePopup(ctx, env, s) {
   var btnW = Math.floor((pW - (cols - 1) * gap) / cols);
 
   drawBigButton(ctx, env,
-    'AUTO ' + (s.autoTick ? 'ON' : 'OFF'),
+    'Auto ' + (s.autoTick ? 'on' : 'off'),
     pX, pY, btnW, rowH, 'popup_auto',
     { emphasized: !!s.autoTick });
 
   var armed = s.confirmNew && (env.system.time - s.confirmNew < 3000);
   drawBigButton(ctx, env,
-    armed ? 'CONFIRM NEW' : 'NEW CITY',
+    armed ? 'Confirm new' : 'New city',
     pX + (btnW + gap), pY, btnW, rowH, 'popup_new',
     { emphasized: !!armed });
 
-  drawBigButton(ctx, env, 'CLOSE',
+  drawBigButton(ctx, env, 'Close',
     pX + 2 * (btnW + gap), pY, btnW, rowH, 'popup_close');
 }
 
@@ -1044,9 +1044,9 @@ function drawBigButton(ctx, env, label, x, y, w, h, id, opts) {
     ctx.setColor('#FFFFFF');
   } else {
     ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
-    ctx.setColor('#000000'); ctx.strokeRect(x, y, w, h);
+    ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
   }
-  ctx.setFont(FONT.body);
+  ctx.setFont(FONT.body, emphasized ? 'bold' : undefined);
   var lm = ctx.measureText(label);
   ctx.fillText(label,
     x + Math.floor((w - lm.width) / 2),
@@ -1095,7 +1095,7 @@ function inspectInfo(s, r, c) {
     var hasJobs = nearTypeBlock(s, o.r, o.c, sz, T_COM, 3) || nearTypeBlock(s, o.r, o.c, sz, T_IND, 3);
     var hasPark = nearTypeBlock(s, o.r, o.c, sz, T_PARK, 2);
     var hasWater = nearWaterBlock(s, o.r, o.c, sz);
-    var lines = ['Active: ' + (hasRoad ? 'YES' : 'NO')];
+    var lines = ['Active: ' + (hasRoad ? 'yes' : 'no')];
     if (!hasRoad) lines.push('Needs adjacent road.');
     else {
       var pop = Math.round((hasJobs ? (240 + (hasPark ? 30 : 0) + (hasWater ? 20 : 0)) : 60) * mult);
@@ -1110,7 +1110,7 @@ function inspectInfo(s, r, c) {
     var hasRoad2 = adjRoadBlock(s, o.r, o.c, sz);
     var hasRes = nearTypeBlock(s, o.r, o.c, sz, T_RES, 3);
     var active2 = hasRoad2 && hasRes;
-    var lines2 = ['Active: ' + (active2 ? 'YES' : 'NO')];
+    var lines2 = ['Active: ' + (active2 ? 'yes' : 'no')];
     if (!hasRoad2) lines2.push('Needs adjacent road.');
     if (!hasRes)   lines2.push('Needs RES within 3.');
     if (active2) {
@@ -1121,7 +1121,7 @@ function inspectInfo(s, r, c) {
   }
   if (ov === T_IND) {
     var hasRoad3 = adjRoadBlock(s, o.r, o.c, sz);
-    var lines3 = ['Active: ' + (hasRoad3 ? 'YES' : 'NO')];
+    var lines3 = ['Active: ' + (hasRoad3 ? 'yes' : 'no')];
     if (!hasRoad3) lines3.push('Needs adjacent road.');
     if (hasRoad3) {
       lines3.push('Income: $' + Math.round(20 * mult) + '/yr');
@@ -1164,7 +1164,7 @@ function drawInspectorPopover(ctx, env, s) {
   ctx.setColor('#000000');
   env.hitZone(px + pw - xz, py, xz, xz, 'inspect_close');
 
-  ctx.setFont(FONT.title);
+  ctx.setFont(FONT.title, 'bold');
   ctx.fillText(info.title, px + 16, py + 16);
 
   ctx.setFont(FONT.body);
@@ -1319,7 +1319,7 @@ module.exports = {
       } else if (hit === 'info') {
         s.tool = TOOL_INSPECT;
         s.menu = null;
-        s.message = 'INFO — tap tile, drag to pan.';
+        s.message = 'Info — tap tile, drag to pan.';
       } else if (hit === 'game') {
         s.menu = s.menu === 'game' ? null : 'game';
       } else if (hit === 'nextyear') {
@@ -1358,13 +1358,13 @@ module.exports = {
     // Arrows and Enter set key and were the only ones that worked.
     var k = env.input.key;
     var txt = env.input.text || '';
-    if      (txt === '1') { s.tool = TOOL_BULLDOZE; s.buildTool = TOOL_BULLDOZE; s.message = 'BULL — drag to clear.'; }
-    else if (txt === '2') { s.tool = TOOL_ROAD;     s.buildTool = TOOL_ROAD;     s.message = 'ROAD — drag to lay path.'; }
-    else if (txt === '3') { s.tool = TOOL_RES;      s.buildTool = TOOL_RES;      s.message = 'RES — drag to size 2-4.'; }
-    else if (txt === '4') { s.tool = TOOL_COM;      s.buildTool = TOOL_COM;      s.message = 'COM — drag to size 2-4.'; }
-    else if (txt === '5') { s.tool = TOOL_IND;      s.buildTool = TOOL_IND;      s.message = 'IND — drag to size 2-4.'; }
-    else if (txt === '6') { s.tool = TOOL_PARK;     s.buildTool = TOOL_PARK;     s.message = 'PARK — drag to size 2-4.'; }
-    else if (txt === '7') { s.tool = TOOL_INSPECT;  s.message = 'INFO — tap tile, drag to pan.'; }
+    if      (txt === '1') { s.tool = TOOL_BULLDOZE; s.buildTool = TOOL_BULLDOZE; s.message = 'Bulldoze — drag to clear.'; }
+    else if (txt === '2') { s.tool = TOOL_ROAD;     s.buildTool = TOOL_ROAD;     s.message = 'Road — drag to lay path.'; }
+    else if (txt === '3') { s.tool = TOOL_RES;      s.buildTool = TOOL_RES;      s.message = 'Res — drag to size 2-4.'; }
+    else if (txt === '4') { s.tool = TOOL_COM;      s.buildTool = TOOL_COM;      s.message = 'Com — drag to size 2-4.'; }
+    else if (txt === '5') { s.tool = TOOL_IND;      s.buildTool = TOOL_IND;      s.message = 'Ind — drag to size 2-4.'; }
+    else if (txt === '6') { s.tool = TOOL_PARK;     s.buildTool = TOOL_PARK;     s.message = 'Park — drag to size 2-4.'; }
+    else if (txt === '7') { s.tool = TOOL_INSPECT;  s.message = 'Info — tap tile, drag to pan.'; }
     else if (k === 'ArrowUp')    s.viewY = clamp(s.viewY - 2, 0, ROWS - VR);
     else if (k === 'ArrowDown')  s.viewY = clamp(s.viewY + 2, 0, ROWS - VR);
     else if (k === 'ArrowLeft')  s.viewX = clamp(s.viewX - 2, 0, COLS - VC);
@@ -1527,7 +1527,7 @@ module.exports = {
     if (s.money < 0) {
       s.gameOver = true;
       s.autoTick = false;
-      s.message = 'BANKRUPT in ' + s.year + '! Tap RESTART or NEW.';
+      s.message = 'Bankrupt in ' + s.year + '! Tap Restart or New city.';
       env.vibrate && env.vibrate(200);
       return;
     }

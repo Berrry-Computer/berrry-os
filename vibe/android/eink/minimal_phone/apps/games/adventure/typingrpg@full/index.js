@@ -262,7 +262,7 @@ function tryLevelUp(env) {
     env.state.hp = Math.min(env.state.maxHp, env.state.hp + 15);
     env.state.atk += 2;
     needed = xpForLevel(env.state.level);
-    showResult('LEVEL UP! ' + env.state.level, 2000);
+    showResult('Level up! ' + env.state.level, 2000);
   }
 }
 
@@ -366,8 +366,8 @@ function renderTitle(ctx, env) {
   ctx.setColor('#000000');
 
   var cx = env.w / 2;
-  ctx.setFont(FONT.hero);
-  var m = ctx.measureText('TYPING RPG');
+  ctx.setFont(FONT.hero, 'bold');
+  var m = ctx.measureText('Typing RPG');
   // The whole block (title, sword, subtitle, stats, two buttons) sits at
   // 150px on a 600x800 screen; on the tall phones and the Kindle a fixed
   // top left two thirds of the page blank, so centre it with the same
@@ -375,7 +375,7 @@ function renderTitle(ctx, env) {
   var blockH = m.height + 6 + Math.round(FONT.body * 2.4) + Math.round(FONT.small * 2.2) +
                uiTouchSize(env, 50, { min: 50, max: 88 }) * 2 + GAP * 2;
   var titleY = Math.max(Math.round(env.h * 0.12), Math.round((env.h - blockH) * 0.38));
-  ctx.fillText('TYPING RPG', cx - m.width / 2, titleY);
+  ctx.fillText('Typing RPG', cx - m.width / 2, titleY);
 
   // Sword underline — anchored below the title text (was a fixed y that
   // sliced through the 42px hero glyphs).
@@ -395,7 +395,7 @@ function renderTitle(ctx, env) {
   if (env.state.maxWave > 0) {
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
-    var hs = 'Best Wave: ' + env.state.maxWave + '   High Score: ' + env.state.highScore;
+    var hs = 'Best wave ' + env.state.maxWave + '   High score ' + env.state.highScore;
     var hm = ctx.measureText(hs);
     ctx.fillText(hs, cx - hm.width / 2, statsY);
   }
@@ -404,11 +404,11 @@ function renderTitle(ctx, env) {
   // labels clipped ('START ...') and the 70px pitch was less than the button
   // height, so they touched.
   ctx.setFont(FONT.body);
-  var tbW = Math.max(200, buttonWidth(ctx, 'Continue Run') + GAP * 2);
+  var tbW = Math.max(200, buttonWidth(ctx, 'Continue run') + GAP * 2);
   var tbH = uiTouchSize(env, 50, { min: 50, max: 88 });
   var tbY = statsY + Math.round(FONT.small * 2.2);
-  drawButton(ctx, env, 'START GAME', cx - tbW / 2, tbY, tbW, tbH, 'start', {filled: true});
-  drawButton(ctx, env, 'Continue Run', cx - tbW / 2, tbY + tbH + GAP * 2, tbW, tbH, 'continue', {});
+  drawButton(ctx, env, 'Start game', cx - tbW / 2, tbY, tbW, tbH, 'start', {filled: true, size: FONT.body});
+  drawButton(ctx, env, 'Continue run', cx - tbW / 2, tbY + tbH + GAP * 2, tbW, tbH, 'continue', {size: FONT.body});
 
   if (env.state.wave === 0 || env.state.screen === 'title') {
     // dim continue button visually if no run in progress
@@ -490,7 +490,7 @@ function renderCombat(ctx, env) {
   ly.gap();
 
   // ── Enemy name ──
-  ctx.setFont(FONT.body);
+  ctx.setFont(FONT.body, 'bold');
   ly.text(ctx, _enemy.name, {center: W});
   ly.gap();
 
@@ -563,10 +563,10 @@ function renderCombat(ctx, env) {
 
 function renderShop(ctx, env) {
   ctx.clear('#FFFFFF');
-  var y = drawHeader(ctx, env, 'Shop - Wave ' + env.state.wave + ' Clear!');
+  var y = drawHeader(ctx, env, 'Shop: wave ' + env.state.wave + ' clear');
   var cx = env.w / 2;
 
-  ctx.setFont(FONT.body);
+  ctx.setFont(FONT.body, 'bold');
   ctx.setColor('#000000');
   var goldStr = 'Gold: ' + env.state.gold;
   var gm = ctx.measureText(goldStr);
@@ -596,6 +596,7 @@ function renderShop(ctx, env) {
     // the label is long, printed straight through it.
     if (!opt.available) label += ' — need ' + opt.cost + 'g';
     var opts = opt.available ? {filled: opt.id === 'skip'} : {};
+    opts.size = FONT.body;
     drawButton(ctx, env, label, PAD, btnY, env.w - PAD * 2, btnH, 'shop_' + opt.id, opts);
     btnY += btnH + GAP + RULE;
   }
@@ -615,32 +616,43 @@ function renderDead(ctx, env) {
   ctx.clear('#FFFFFF');
   var cx = env.w / 2;
 
-  ctx.setFont(FONT.hero);
-  ctx.setColor('#000000');
-  var dm = ctx.measureText('YOU DIED');
-  ctx.fillText('YOU DIED', cx - dm.width / 2, 140);
-
-  ctx.fillRect(cx - 100, 150, 200, RULE);
-
-  ctx.setFont(FONT.body);
+  // Measured stack (round 4): the title, one rule, the recap, two keys. It
+  // used fixed y's tuned for 600x800, and the rule cut through the title.
   var lines = [
-    'Wave Reached: ' + env.state.wave,
+    'Wave reached: ' + env.state.wave,
     'Level: ' + env.state.level,
     'ATK: ' + env.state.atk,
-    'Gold Earned: ' + env.state.gold,
+    'Gold earned: ' + env.state.gold,
     '',
     'WPM: ' + calcWpm() + '  Accuracy: ' + calcAccuracy() + '%',
     '',
-    'Best Wave: ' + env.state.maxWave,
-    'High Score: ' + env.state.highScore
+    'Best wave: ' + env.state.maxWave,
+    'High score: ' + env.state.highScore
   ];
+  ctx.setFont(FONT.body);
+  var lineH = textHeight(ctx) + GAP;
+  var btnH = uiTouchSize(env, 50, { min: 50, max: 88 });
+  ctx.setFont(FONT.hero, 'bold');
+  var dm = ctx.measureText('You died');
+  var blockH = dm.height + GAP * 2 + RULE + GAP * 3 + lines.length * lineH + GAP * 3 + btnH * 2 + GAP * 2;
+  var y = Math.max(PAD * 2, Math.round((env.h - blockH) * 0.38));
+
+  ctx.setColor('#000000');
+  ctx.fillText('You died', cx - dm.width / 2, y);
+  y += dm.height + GAP * 2;
+  ctx.fillRect(cx - 100, y, 200, RULE);
+  y += RULE + GAP * 3;
+
+  ctx.setFont(FONT.body);
   for (var i = 0; i < lines.length; i++) {
     var lm = ctx.measureText(lines[i]);
-    ctx.fillText(lines[i], cx - lm.width / 2, 190 + i * 28);
+    ctx.fillText(lines[i], cx - lm.width / 2, y + i * lineH);
   }
+  y += lines.length * lineH + GAP * 3;
 
-  drawButton(ctx, env, 'Play Again', cx - 90, 520, 180, 50, 'restart', {filled: true});
-  drawButton(ctx, env, 'Title Screen', cx - 90, 585, 180, 44, 'title', {});
+  var bw = Math.max(200, buttonWidth(ctx, 'Title screen') + GAP * 2);
+  drawButton(ctx, env, 'Play again', cx - bw / 2, y, bw, btnH, 'restart', {filled: true, size: FONT.body});
+  drawButton(ctx, env, 'Title screen', cx - bw / 2, y + btnH + GAP * 2, bw, btnH, 'title', {size: FONT.body});
 }
 
 // ── Main export ─────────────────────────────────────────────────────

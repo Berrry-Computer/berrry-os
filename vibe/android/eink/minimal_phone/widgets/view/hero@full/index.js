@@ -5,7 +5,7 @@
 function fitFont(ctx, text, maxSize, maxW) {
   var s = maxSize;
   while (s > 16) {
-    ctx.setFont(s);
+    ctx.setFont(s, 'bold');
     if (ctx.measureText(text).width <= maxW) break;
     s -= 2;
   }
@@ -34,7 +34,7 @@ module.exports = {
     var cy = Math.floor(H * 0.40);
     var ty = cy - Math.floor(blockH / 2);
 
-    ctx.setFont(titleSize);
+    ctx.setFont(titleSize, 'bold');
     for (var j = 0; j < lines.length; j++) {
       centerText(ctx, lines[j], ty + j * lineH, W);
     }

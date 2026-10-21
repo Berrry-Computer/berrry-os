@@ -693,9 +693,9 @@ function drawMapScreen(ctx, env, s, W, H) {
   var nBtns = onHome ? 3 : 2;
   var bw = Math.floor((W - PAD * 2 - GAP * (nBtns - 1)) / nBtns);
   var bx = PAD;
-  drawButton(ctx, env, 'End Day', bx, barY, bw, 48, 'endday', { filled: true }); bx += bw + GAP;
-  if (onHome) { drawButton(ctx, env, 'Keep', bx, barY, bw, 48, 'entertown'); bx += bw + GAP; }
-  drawButton(ctx, env, 'New', bx, barY, bw, 48, 'newgame');
+  drawButton(ctx, env, 'End day', bx, barY, bw, 48, 'endday', { filled: true, size: FONT.body }); bx += bw + GAP;
+  if (onHome) { drawButton(ctx, env, 'Keep', bx, barY, bw, 48, 'entertown', { size: FONT.body }); bx += bw + GAP; }
+  drawButton(ctx, env, 'New', bx, barY, bw, 48, 'newgame', { size: FONT.body });
 }
 
 function drawKeep(ctx, x, y, cell, enemy) {
@@ -723,10 +723,10 @@ function drawHeroToken(ctx, cx, cy, rad) {
 
 // ── Town / recruit screen ─────────────────────────────────────────────
 function drawTownScreen(ctx, env, s, W, H) {
-  var title = s.recruitAt === 'den' ? 'Wolf Den' : 'Your Keep';
+  var title = s.recruitAt === 'den' ? 'Wolf den' : 'Your keep';
   var y = drawHeader(ctx, env, title);
   ctx.setColor('#000000');
-  ctx.setFont(FONT.body);
+  ctx.setFont(FONT.body, 'bold');
   ctx.fillText('Gold: ' + s.gold, PAD, y + 4);
   var ry = y + FONT.body + GAP + 4;
 
@@ -735,12 +735,12 @@ function drawTownScreen(ctx, env, s, W, H) {
   for (var i = 0; i < list.length; i++) {
     var it = list[i], cid = it.cid, avail = availOf(s, it.availKey);
     var ty = ry + i * (rowH + GAP);
-    ctx.setColor('#000000'); ctx.setLineWidth(2);
+    ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(PAD, ty, W - PAD * 2, rowH); ctx.setLineWidth(1);
     // glyph
     drawGlyphToken(ctx, PAD + 34, ty + rowH / 2, 24, CR[cid].ch, null, false);
     ctx.setColor('#000000');
-    ctx.setFont(FONT.body);
+    ctx.setFont(FONT.body, 'bold');
     ctx.fillText(CR[cid].name, PAD + 70, ty + 10);
     ctx.setFont(FONT.small);
     ctx.fillText('Cost ' + CR[cid].cost + 'g   Avail ' + avail, PAD + 70, ty + 12 + FONT.body);
@@ -760,7 +760,7 @@ function drawTownScreen(ctx, env, s, W, H) {
   ctx.fillText(truncateText(ctx, parts.join(', ') || '(empty)', W - PAD * 2), PAD, ay + FONT.small + 4);
 
   var barY = H - uiFooterBottomPad(env) - 48;
-  drawButton(ctx, env, 'Leave', PAD, barY, W - PAD * 2, 48, 'townback', { filled: true });
+  drawButton(ctx, env, 'Leave', PAD, barY, W - PAD * 2, 48, 'townback', { filled: true, size: FONT.body });
   ctx.setFont(FONT.small); ctx.setColor('#000000');
   ctx.fillText(truncateText(ctx, s.msg || '', W - PAD * 2), PAD, barY - FONT.small - 6);
 }
@@ -841,23 +841,23 @@ function drawBattleScreen(ctx, env, s, W, H) {
   // buttons
   var canCast = !b.castUsed && b.mana >= 6 && cur && cur.side === 0;
   var bw = Math.floor((W - PAD * 2 - GAP * 2) / 3);
-  drawButton(ctx, env, 'Wait', PAD, L.barY, bw, 48, 'b_wait', { pressed: false });
-  drawButton(ctx, env, 'Defend', PAD + bw + GAP, L.barY, bw, 48, 'b_defend');
+  drawButton(ctx, env, 'Wait', PAD, L.barY, bw, 48, 'b_wait', { pressed: false, size: FONT.body });
+  drawButton(ctx, env, 'Defend', PAD + bw + GAP, L.barY, bw, 48, 'b_defend', { size: FONT.body });
   var castLabel = b.casting ? 'Cancel' : 'Bolt(6)';
-  drawButton(ctx, env, castLabel, PAD + (bw + GAP) * 2, L.barY, bw, 48, 'b_cast', { filled: b.casting || canCast, ghost: !canCast && !b.casting });
+  drawButton(ctx, env, castLabel, PAD + (bw + GAP) * 2, L.barY, bw, 48, 'b_cast', { filled: b.casting || canCast, ghost: !canCast && !b.casting, size: FONT.body });
 }
 
 // ── Game over ─────────────────────────────────────────────────────────
 function drawOverScreen(ctx, env, s, W, H) {
   ctx.clear('#FFFFFF'); ctx.setColor('#000000');
-  ctx.setFont(FONT.title);
-  var msg = s.result === 'win' ? 'VICTORY!' : 'DEFEAT';
+  ctx.setFont(FONT.heading, 'bold');
+  var msg = s.result === 'win' ? 'Victory!' : 'Defeat';
   centerText(ctx, msg, H / 2 - 60, W);
   ctx.setFont(FONT.body);
   var sub = s.result === 'win' ? 'The enemy keep is yours.' : 'Your hero has fallen.';
   centerText(ctx, sub, H / 2 - 20, W);
   var bw = 220, bx = (W - bw) / 2;
-  drawButton(ctx, env, 'New Game', bx, H / 2 + 30, bw, 52, 'newgame', { filled: true });
+  drawButton(ctx, env, 'New game', bx, H / 2 + 30, bw, 52, 'newgame', { filled: true, size: FONT.body });
 }
 
 // ═══════════════════════ INPUT ═════════════════════════════════════════

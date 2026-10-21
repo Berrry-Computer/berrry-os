@@ -57,7 +57,7 @@ module.exports = {
 
       // tag (bold-ish via a filled pill)
       ctx.setColor('#000000');
-      ctx.setFont(FONT.small);
+      ctx.setFont(FONT.small, 'bold');
       var tag = String(t.tag || ('T' + i));
       var tw = ctx.measureText(tag).width;
       ctx.fillRect(tx, by + GAP, tw + GAP * 2, FONT.small + 8);
@@ -66,7 +66,7 @@ module.exports = {
 
       // label
       ctx.setColor('#000000');
-      ctx.setFont(FONT.body);
+      ctx.setFont(FONT.body, 'bold');
       ctx.fillText(truncateText(ctx, String(t.label || ''), innerW), tx, by + GAP + FONT.small + 12);
 
       // detail (wrapped, up to 2 lines)

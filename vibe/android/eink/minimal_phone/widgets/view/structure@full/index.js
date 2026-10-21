@@ -3,9 +3,9 @@
 var TOP = 34;
 var CAP_H = 96;
 
-function text(ctx, s, x, y, size) {
+function text(ctx, s, x, y, size, bold) {
   ctx.setColor('#000000');
-  ctx.setFont(size || FONT.small);
+  ctx.setFont(size || FONT.small, bold ? 'bold' : undefined);
   ctx.fillText(s, x, y);
 }
 
@@ -151,12 +151,10 @@ function drawRuntime(ctx, W) {
 }
 
 function drawLaneHeader(ctx, x, y, w, label) {
-  ctx.setColor('#EEEEEE');
-  ctx.fillRect(x, y, w, 30);
   ctx.setColor('#000000');
   ctx.setLineWidth(RULE);
   ctx.strokeRect(x, y, w, 30);
-  text(ctx, label, x + GAP, y + 7, FONT.small);
+  text(ctx, label, x + GAP, y + 7, FONT.small, true);
 }
 
 function laneBox(ctx, label, x, y, w) {
@@ -197,11 +195,9 @@ function drawState(ctx, W) {
   ];
   ctx.setFont(FONT.small);
   for (var h = 0; h < heads.length; h++) {
-    ctx.setColor('#EEEEEE');
-    ctx.fillRect(col[h], y, widths[h], 34);
     ctx.setColor('#000000');
     ctx.strokeRect(col[h], y, widths[h], 34);
-    text(ctx, heads[h], col[h] + 5, y + 8, FONT.small);
+    text(ctx, heads[h], col[h] + 5, y + 8, FONT.small, true);
   }
   y += 34;
   for (var r = 0; r < rows.length; r++) {

@@ -211,12 +211,7 @@ module.exports = {
 
   renderSelect: function (ctx, env) {
     var W = env.w, H = env.h, pad = PAD;
-    var head = layoutY(drawHeader(ctx, env, 'SF-mon'));
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.small);
-    head.gap(4);
-    head.text(ctx, 'Choose your fighter', { center: W, gap: GAP });
-    var top = head.y;
+    var top = sectionLabel(ctx, env, 'Choose your fighter', drawHeader(ctx, env, 'SF-mon'));
 
     // 2-column grid via layoutX; rows sized to fill remaining height.
     var COLS = 2, rows = Math.ceil(ROSTER.length / COLS);
@@ -233,7 +228,7 @@ module.exports = {
 
       // card frame (invert on press for tap feedback)
       ctx.setColor('#000000');
-      ctx.setLineWidth(2);
+      ctx.setLineWidth(uiLine(env, 2));
       if (pressed) ctx.fillRect(x, cy, cw, ch); else ctx.strokeRect(x, cy, cw, ch);
       ctx.setLineWidth(1);
       if (pressed) ctx.setColor('#FFFFFF');
@@ -245,7 +240,7 @@ module.exports = {
 
       // name + "Type (HP nn)" centered under the sprite via a layoutY cursor
       var body = layoutY(sy + sprite + GAP);
-      ctx.setFont(FONT.body);
+      ctx.setFont(FONT.body, 'bold');
       body.text(ctx, mon.name, { center: cw, x: x, gap: 4 });
       ctx.setFont(FONT.small);
       body.text(ctx, mon.type + ' (HP ' + mon.hp + ')', { center: cw, x: x });
@@ -267,7 +262,7 @@ module.exports = {
 
     // Enemy panel (top): name + hp left, sprite right
     var panelH = Math.floor((H - y - pad) * 0.30);
-    ctx.setFont(FONT.body);
+    ctx.setFont(FONT.body, 'bold');
     ctx.fillText(foe.name, pad, y + 6);
     ctx.setFont(FONT.small);
     ctx.fillText(foe.type, pad, y + 6 + FONT.body + 2);
@@ -278,7 +273,7 @@ module.exports = {
     var py = y + panelH + GAP;
     drawMon(ctx, me, pad, py, panelH, panelH);
     var infoX = pad + panelH + GAP;
-    ctx.setFont(FONT.body);
+    ctx.setFont(FONT.body, 'bold');
     ctx.fillText(me.name, infoX, py + 6);
     ctx.setFont(FONT.small);
     ctx.fillText(me.type, infoX, py + 6 + FONT.body + 2);
@@ -287,7 +282,7 @@ module.exports = {
     // Log box
     var logY = py + panelH + GAP;
     var logH = FONT.small * 2 + GAP;
-    ctx.setLineWidth(2);
+    ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(pad, logY, W - pad * 2, logH);
     ctx.setLineWidth(1);
     ctx.setFont(FONT.small);
@@ -308,7 +303,7 @@ module.exports = {
       if (!mv) continue;
       var mc = m % mCols, mr = Math.floor(m / mCols);
       var mx = pad + mc * (mbw + GAP), myy = menuTop + mr * (mbh + GAP);
-      drawButton(ctx, env, mv[0], mx, myy, mbw, mbh, 'mv:' + m);
+      drawButton(ctx, env, mv[0], mx, myy, mbw, mbh, 'mv:' + m, { size: FONT.body });
     }
   },
 
@@ -356,13 +351,13 @@ module.exports = {
     var W = env.w, H = env.h, pad = PAD;
     var y = drawHeader(ctx, env, won ? 'Victory' : 'Defeat');
     ctx.setColor('#000000');
-    ctx.setFont(FONT.title);
+    ctx.setFont(FONT.title, 'bold');
     centerText(ctx, won ? 'You dominated the round.' : 'You got acqui-hired.', H * 0.33, W);
     ctx.setFont(FONT.small);
     var lines = wrapText(ctx, env.state.log || '', W - pad * 2);
     for (var i = 0; i < lines.length; i++) centerText(ctx, lines[i], H * 0.33 + FONT.title + GAP + i * (FONT.small + 4), W);
 
     var bw = Math.min(240, W - pad * 2), bx = (W - bw) / 2, by = H * 0.62;
-    drawButton(ctx, env, 'Play again', bx, by, bw, 56, 'again', { filled: true });
+    drawButton(ctx, env, 'Play again', bx, by, bw, 56, 'again', { filled: true, size: FONT.body });
   }
 };

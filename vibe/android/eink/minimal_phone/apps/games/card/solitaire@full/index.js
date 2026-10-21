@@ -370,8 +370,8 @@ module.exports = {
     ctx.setFont(FONT.small);
 
     if (s.won) {
-      ctx.setFont(FONT.heading);
-      centerText(ctx, 'YOU WIN!', bottomY - 40, W);
+      ctx.setFont(FONT.heading, 'bold');
+      centerText(ctx, 'You win!', bottomY - 40, W);
       ctx.setFont(FONT.body);
       centerText(ctx, 'Moves: ' + s.moves, bottomY - 10, W);
     } else {
@@ -384,12 +384,12 @@ module.exports = {
       ctx.fillText(s.message, Math.floor((W - mm.width) / 2), bottomY - 12);
     }
 
-    // Was a fixed 120px, which clipped 'New Game' to 'Ne...' at Kindle font size.
+    // Was a fixed 120px, which clipped 'New game' to 'Ne...' at Kindle font size.
     ctx.setFont(FONT.body);
     var btnH = uiTouchSize(env, 48, { min: 44, max: 72 });
     var btnW = Math.max(uiTouchSize(env, 120, { min: 110, max: 260 }),
-                        ctx.measureText('New Game').width + PAD * 2);
-    drawButton(ctx, env, 'New Game', W - PAD - btnW, bottomY + 4, btnW, btnH, 'newgame', {});
+                        ctx.measureText('New game').width + PAD * 2);
+    drawButton(ctx, env, 'New game', W - PAD - btnW, bottomY + 4, btnW, btnH, 'newgame', {});
 
     // Handle input
   },

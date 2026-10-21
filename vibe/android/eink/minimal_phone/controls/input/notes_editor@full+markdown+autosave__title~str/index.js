@@ -346,7 +346,7 @@ module.exports = {
   // _renderEdit, which is where the touch->(line,col) mapping is anchored.
   _contentY: function(ctx, env, note) {
     var y = PAD;
-    ctx.setFont(FONT.title);
+    ctx.setFont(FONT.title, 'bold');
     var dispTitle = note.title || 'Untitled';
     if (dispTitle.length > 20) dispTitle = dispTitle.slice(0, 20) + '...';
     var ttm = ctx.measureText(dispTitle);
@@ -362,8 +362,7 @@ module.exports = {
     ctx.setColor('#000000');
 
     // Header
-    var y = drawHeader(ctx, env, 'NOTES');
-    y += GAP;
+    var y = drawHeader(ctx, env, 'Notes');
 
     // Search/create field
     var fieldH = 36;
@@ -396,7 +395,6 @@ module.exports = {
 
     if (filtered.length === 0 && s.query.length > 0) {
       ctx.setFont(FONT.body);
-      ctx.setColor('#888888');
       centerText(ctx, 'Enter to create "' + s.query + '"', y + 20, W);
       ctx.setColor('#000000');
     }
@@ -418,15 +416,14 @@ module.exports = {
       ctx.fillText(title, PAD, iy + 6);
 
       // Date (right-aligned)
-      ctx.setFont(FONT.label);
+      ctx.setFont(FONT.small);
       var d = new Date(note.modified);
       var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
       var dateStr = months[d.getMonth()] + ' ' + d.getDate();
       rightText(ctx, dateStr, iy + 8, W);
 
       // Preview (first line of body)
-      ctx.setColor(pressed ? '#CCCCCC' : '#888888');
-      ctx.setFont(FONT.label);
+      ctx.setFont(FONT.small);
       var bodyLines = (note.body || '').split('\n');
       var preview = '';
       for (var pi = 1; pi < bodyLines.length; pi++) {
@@ -435,11 +432,7 @@ module.exports = {
       if (preview.length > 50) preview = preview.slice(0, 50) + '...';
       if (preview) ctx.fillText(preview, PAD, iy + 28);
 
-      if (pressed) ctx.setColor('#000000');
-      else ctx.setColor('#000000');
-
-      // Separator
-      ctx.fillRect(PAD, iy + itemH - 1, W - PAD * 2, 1);
+      ctx.setColor('#000000');
       env.hitZone(0, iy, W, itemH, hitId);
 
     }
@@ -473,15 +466,16 @@ module.exports = {
     env.hitZone(0, 0, PAD + 100, PAD * 2 + GAP, 'back_btn');
 
     // Title centered
-    ctx.setFont(FONT.title);
+    ctx.setFont(FONT.title, 'bold');
     var dispTitle = note.title || 'Untitled';
     if (dispTitle.length > 20) dispTitle = dispTitle.slice(0, 20) + '...';
     var ttm = ctx.measureText(dispTitle);
     ctx.fillText(dispTitle, Math.floor((W - ttm.width) / 2), y);
 
     // DEL button
-    ctx.setFont(FONT.label);
-    drawButton(ctx, env, 'DEL', W - PAD - 50, y - 4, 50, 28, 'del_btn');
+    ctx.setFont(FONT.small);
+    var delW = ctx.measureText('Delete').width + GAP * 2;
+    drawButton(ctx, env, 'Delete', W - PAD - delW, y - 4, delW, 28, 'del_btn', { compact: true });
 
     y += ttm.height + GAP;
     ctx.fillRect(PAD, y, W - PAD * 2, RULE);

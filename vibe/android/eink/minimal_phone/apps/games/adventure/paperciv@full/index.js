@@ -2086,7 +2086,7 @@ function drawCityScreen(ctx, env, s, W, H) {
     ctx.drawCircle(bx, by, R);
     ctx.setLineWidth(1);
     var topY = by - Math.floor((bigF + gp + smallF) / 2);
-    ctx.setFont(bigF, 'mono');
+    ctx.setFont(bigF, 'bold');
     var bm = ctx.measureText(big);
     ctx.fillText(big, bx - bm.width / 2, topY);
     ctx.setFont(smallF);
@@ -2094,8 +2094,8 @@ function drawCityScreen(ctx, env, s, W, H) {
     ctx.fillText(small, bx - sm.width / 2, topY + bigF + gp);
   }
   var badgeCy = y + Math.floor(bannerH / 2);
-  badge(innerX + badgeR + 4, badgeCy, '' + city.pop, 'POP');
-  badge(innerX + innerW - badgeR - 4, badgeCy, '' + defBonus, 'DEF');
+  badge(innerX + badgeR + 4, badgeCy, '' + city.pop, 'Pop');
+  badge(innerX + innerW - badgeR - 4, badgeCy, '' + defBonus, 'Def');
 
   y += bannerH;
 
@@ -2154,7 +2154,7 @@ function drawCityScreen(ctx, env, s, W, H) {
     ctx.strokeRect(cxp, y, cardW, cardH);
     drawYieldGlyph(ctx, cards[c2].kind, cxp + 8, y + (cardH - glyphSz) / 2, glyphSz);
     ctx.setColor('#000000');
-    ctx.setFont(FONT.title, 'mono');
+    ctx.setFont(FONT.title, 'bold');
     var vs = '+' + cards[c2].val;
     var vm = ctx.measureText(vs);
     ctx.fillText(vs, cxp + cardW - vm.width - 10, y + (cardH - vm.height) / 2);
@@ -2179,9 +2179,8 @@ function drawCityScreen(ctx, env, s, W, H) {
 
   // ── Buildable list (scrollable) ──
   ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
-  ctx.fillText('CHOOSE PRODUCTION', innerX, y);
-  y += pcLineH(FONT.small) + 4;
+  drawCaps(ctx, env, 'Choose production', innerX, y);
+  y += FONT.label + GAP;
 
   var coastal = cityIsCoastal(s, city);
   var builds = [];
@@ -2223,7 +2222,7 @@ function drawCityScreen(ctx, env, s, W, H) {
       var cost = isUnit ? UNITS[b.idx].cost * 3 : IMPR[b.idx].cost;
       var sub = isUnit
         ? ('STR ' + UNITS[b.idx].str + '  HP ' + UNITS[b.idx].hp + '  MOV ' + UNITS[b.idx].mov)
-        : (IMPR[b.idx].effect.toUpperCase() + ' +' + IMPR[b.idx].val);
+        : (IMPR[b.idx].effect.charAt(0).toUpperCase() + IMPR[b.idx].effect.slice(1) + ' +' + IMPR[b.idx].val);
 
       // selected row: filled black card, white content
       if (sel) { ctx.setColor('#000000'); ctx.fillRect(x, iy + 2, w, rowH - 4); }
@@ -2280,7 +2279,7 @@ function drawCityScreen(ctx, env, s, W, H) {
 
 // ── Help screen ──
 var HELP_PAGES = [
-  { title: 'CONTROLS', lines: [
+  { title: 'Controls', lines: [
     'Tap your unit to select it.',
     'Tap an adjacent highlighted tile to move.',
     'Tap an enemy tile to attack.',
@@ -2291,7 +2290,7 @@ var HELP_PAGES = [
     'Swipe the map to scroll.',
     'Keyboard shortcuts still work.',
   ]},
-  { title: 'GAMEPLAY', lines: [
+  { title: 'Gameplay', lines: [
     'Found cities with Settlers using Build.',
     'Cities produce units and buildings.',
     'Research techs to unlock new units.',
@@ -2301,7 +2300,7 @@ var HELP_PAGES = [
     'Move a loaded ship onto shore to unload.',
     'Capture all enemy cities to win!',
   ]},
-  { title: 'UNITS', lines: [
+  { title: 'Units', lines: [
     'Warrior — basic melee fighter',
     'Settler — founds new cities',
     'Archer — ranged attack (2 tiles)',
@@ -2316,7 +2315,7 @@ var HELP_PAGES = [
     'Galley — early ship (needs Sailing)',
     'Frigate — warship (needs Navigation)',
   ]},
-  { title: 'TERRAIN', lines: [
+  { title: 'Terrain', lines: [
     'Plains/Grass — easy to cross',
     'Forest — slow, +1 defense',
     'Hills — slow, +2 defense',
@@ -2346,8 +2345,7 @@ function helpInput(env, s) {
 function drawHelpScreen(ctx, env, s, W, H) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
-  var y = drawHeader(ctx, env, 'How to Play');
-  y += GAP;
+  var y = drawHeader(ctx, env, 'How to play');
 
 
   if (s.helpPage == null) s.helpPage = 0;
@@ -2355,12 +2353,8 @@ function drawHelpScreen(ctx, env, s, W, H) {
   var pages = HELP_PAGES;
   var pg = pages[s.helpPage];
 
-  // Page title
-  ctx.setFont(FONT.body);
-  ctx.fillText(pg.title, PAD, y);
-  y += pcLineH(FONT.body) + GAP;
-  ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-  y += GAP;
+  // Page title: a section label (round 4: no second rule under the header)
+  y = sectionLabel(ctx, env, pg.title, y);
 
   // Page content
   ctx.setFont(FONT.small);
@@ -2796,12 +2790,12 @@ module.exports = {
       ctx.setLineWidth(RULE);
       ctx.strokeRect(vbX, vbY, vbW, vbH);
       ctx.setLineWidth(1);
-      ctx.setFont(FONT.heading);
-      centerText(ctx, s.phase==='won'?'VICTORY!':'DEFEAT', vbY+34, W);
+      ctx.setFont(FONT.heading, 'bold');
+      centerText(ctx, s.phase==='won'?'Victory!':'Defeat', vbY+34, W);
       ctx.setFont(FONT.body);
       centerText(ctx, 'Turn '+s.turn, vbY+82, W);
-      var ngW = buttonWidth(ctx, 'New Game');
-      drawButton(ctx, env, 'New Game', Math.floor((W - ngW) / 2), vbY+112, ngW, 52, 'newgame');
+      var ngW = buttonWidth(ctx, 'New game');
+      drawButton(ctx, env, 'New game', Math.floor((W - ngW) / 2), vbY+112, ngW, 52, 'newgame', { filled: true });
       return;
     }
 

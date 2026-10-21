@@ -778,7 +778,10 @@ function layout(env, top) {
   // further out on each side
   var R = Math.floor(Math.min((W - 8 - 60 * k) / 10.3, (boardH - 4 - 36 * k) / 9.6));
   return {
-    k: k, R: R, W: W, H: H, top: boardTop, boardH: boardH,
+    // fk: font multiplier. setFont() sizes are points the host already scales
+    // by env.scale, so multiplying them by the pixel factor k scaled text
+    // twice (A142: You/Bot line on top of the resource keys).
+    k: k, fk: k / uiScale(env), R: R, W: W, H: H, top: boardTop, boardH: boardH,
     cx: Math.round(W / 2), cy: Math.round(boardTop + boardH / 2),
     panelY: H - panelH, panelH: panelH
   };
@@ -855,7 +858,7 @@ function drawPorts(ctx, s, L) {
     ctx.drawLine(Math.round(cx), Math.round(cy), Math.round(px(L, B.x)), Math.round(py(L, B.y)));
     ctx.setLineWidth(1);
     var l1 = pt.r < 0 ? '3:1' : '2:1', l2 = pt.r < 0 ? 'any' : RES[pt.r];
-    ctx.setFont(Math.round(14 * k));
+    ctx.setFont(Math.round(14 * L.fk));
     var bw = Math.max(ctx.measureText(l2).width, ctx.measureText(l1).width) + 8, bh = Math.round(34 * k);
     var bx = Math.round(cx - bw / 2), by = Math.round(cy - bh / 2);
     ctx.setColor('#ffffff'); ctx.fillRect(bx, by, Math.round(bw), bh);
@@ -907,7 +910,7 @@ function drawBoard(ctx, env, s, L) {
   for (h = 0; h < 19; h++) {
     var t = s.hexes[h], cx = px(L, HEXES[h].x), cy = py(L, HEXES[h].y);
     ctx.setColor('#000000');
-    ctx.setFont(Math.round(14 * k));
+    ctx.setFont(Math.round(14 * L.fk));
     textC(ctx, RES_HEX[t.t], cx, cy - R * 0.72);
     if (t.n) {
       var tr = Math.round(R * 0.37), hot = t.n === s.lastRoll && s.phase !== 'setup';
@@ -916,7 +919,7 @@ function drawBoard(ctx, env, s, L) {
       ctx.fillCircle(cx, cy, tr - 2);
       ctx.setColor(hot ? '#ffffff' : '#000000');
       var fs = Math.round((t.n === 6 || t.n === 8 ? 19 : 16) * k);
-      ctx.setFont(fs);
+      ctx.setFont(Math.round((t.n === 6 || t.n === 8 ? 19 : 16) * L.fk));
       textC(ctx, String(t.n), cx, cy - fs * 0.62);
       var np = pips(t.n), pr = Math.max(2, Math.round(1.6 * k)), gap = pr * 3;
       for (i = 0; i < np; i++) ctx.fillCircle(Math.round(cx - (np - 1) * gap / 2 + i * gap), Math.round(cy + tr * 0.58), pr);
@@ -987,16 +990,16 @@ function drawCards(ctx, env, s, L) {
   var k = L.k, x0 = PAD, w = L.W - 2 * PAD, y = L.top + Math.round(10 * k);
   var hand = s.dev[YOU];
   ctx.setColor('#000000');
-  ctx.setFont(Math.round(FONT.title * k));
+  ctx.setFont(Math.round(FONT.title * L.fk));
   ctx.fillText('Development cards', x0, y);
-  ctx.setFont(Math.round(FONT.small * k));
+  ctx.setFont(Math.round(FONT.small * L.fk));
   rightText(ctx, s.deck.length + ' left in deck', y + 6, L.W - PAD);
   y += Math.round(36 * k);
 
   var bw = Math.round(120 * k), bh = Math.round(50 * k);
-  ctx.setFont(Math.round(FONT.body * k));
+  ctx.setFont(Math.round(FONT.body * L.fk));
   ctx.fillText('Buy a card', x0, y + 2);
-  ctx.setFont(Math.round(FONT.small * k));
+  ctx.setFont(Math.round(FONT.small * L.fk));
   ctx.fillText(costText(COST.dev), x0, y + Math.round(26 * k));
   var canBuy = s.phase === 'main' && canPay(s.hand[YOU], COST.dev) && s.deck.length > 0;
   actionButton(ctx, env, 'Buy', L.W - PAD - bw, y, bw, bh, 'buy', false, canBuy);
@@ -1008,9 +1011,9 @@ function drawCards(ctx, env, s, L) {
   for (var t = 0; t < 5; t++) {
     var n = hand[t], fresh = s.devNew[YOU][t];
     ctx.setColor('#000000');
-    ctx.setFont(Math.round(FONT.body * k));
+    ctx.setFont(Math.round(FONT.body * L.fk), 'bold');
     ctx.fillText(DEV_NAME[t] + '  x' + n + (fresh ? ' (' + fresh + ' new)' : ''), x0, y + 2);
-    ctx.setFont(Math.round(FONT.small * k));
+    ctx.setFont(Math.round(FONT.small * L.fk));
     ctx.fillText(truncateText(ctx, DEV_DESC[t], w - bw - GAP), x0, y + Math.round(26 * k));
     if (t !== VPCARD && n > 0) {
       var ok = playable(s, YOU, t) && (t === KNIGHT || s.phase === 'main');
@@ -1028,9 +1031,9 @@ function drawPanel(ctx, env, s, L) {
 
   // score strip + dice
   var dsz = Math.round(34 * k);
-  ctx.setFont(Math.round(FONT.body * k));
+  ctx.setFont(Math.round(FONT.body * L.fk), 'bold');
   ctx.fillText('You ' + vp(s, YOU) + '  Bot ' + publicVp(s, BOT) + (sum(s.dev[BOT]) ? '+?' : '') + '  / ' + GOAL_VP, x0, y + 1);
-  ctx.setFont(Math.round(FONT.small * k));
+  ctx.setFont(Math.round(FONT.small * L.fk));
   var tag = function (p, h) { return h === p ? '*' : ''; };
   ctx.fillText('Road ' + longestRoad(s, YOU) + tag(YOU, s.lrHolder) + ':' + longestRoad(s, BOT) + tag(BOT, s.lrHolder) +
     '  Army ' + s.knights[YOU] + tag(YOU, s.laHolder) + ':' + s.knights[BOT] + tag(BOT, s.laHolder) +
@@ -1043,18 +1046,18 @@ function drawPanel(ctx, env, s, L) {
 
   // resources: tap targets while trading, discarding or playing a card
   var pickRes = s.phase === 'discard' || s.mode === 'trade' || s.mode === 'mono' || s.mode === 'plenty';
-  var rw = Math.floor((w - 4 * 6) / 5), rh = Math.round(44 * k);
+  var rw = Math.floor((w - 4 * 6) / 5), rh = Math.round(52 * k);
   for (var r = 0; r < 5; r++) {
     var rx = x0 + r * (rw + 6), sel = s.mode === 'trade' && s.tradeGive === r;
     ctx.setColor('#000000');
     if (sel) ctx.fillRect(rx, y, rw, rh);
     else box(ctx, rx, y, rw, rh, pickRes ? 3 : 2);
     ctx.setColor(sel ? '#ffffff' : '#000000');
-    ctx.setFont(Math.round(FONT.small * k));
+    ctx.setFont(Math.round(FONT.small * L.fk));
     var lbl = RES[r];
     if (s.mode === 'trade' && s.tradeGive < 0) lbl += ' ' + rate(s, YOU, r) + ':1';
     textC(ctx, lbl, rx + rw / 2, y + 3);
-    ctx.setFont(Math.round(FONT.body * k));
+    ctx.setFont(Math.round(FONT.body * L.fk), 'bold');
     textC(ctx, String(s.hand[YOU][r]), rx + rw / 2, y + rh - FONT.body * k - 3);
     if (pickRes) env.hitZone(rx, y, rw, rh, 'res' + r);
   }
@@ -1062,7 +1065,7 @@ function drawPanel(ctx, env, s, L) {
   y += rh + Math.round(5 * k);
 
   // log
-  ctx.setFont(Math.round(FONT.small * k));
+  ctx.setFont(Math.round(FONT.small * L.fk));
   for (var li = 0; li < 2 && li < s.log.length; li++) {
     ctx.fillText(truncateText(ctx, s.log[li], w), x0, y);
     y += Math.round(18 * k);
@@ -1078,7 +1081,7 @@ function drawPanel(ctx, env, s, L) {
   }
   if (s.phase === 'over') { drawButton(ctx, env, 'New game', x0, y, w, bh, 'new_yes', { filled: true }); return; }
   if (s.phase === 'setup' || s.phase === 'robber' || s.phase === 'discard') {
-    ctx.setFont(Math.round(FONT.body * k));
+    ctx.setFont(Math.round(FONT.body * L.fk));
     var hint = s.phase === 'robber' ? 'Tap a circled tile' :
                s.phase === 'discard' ? 'Discard ' + s.discardLeft + ' more' :
                s.setupSub === 'town' ? 'Tap a dot to place a town' : 'Tap a dot to place a road';
@@ -1105,7 +1108,7 @@ function drawPanel(ctx, env, s, L) {
 // decoration only on e-ink -- and a disabled button still takes taps so it can
 // say what is missing.
 function actionButton(ctx, env, label, x, y, w, h, id, on, enabled) {
-  ctx.setFont(Math.round(FONT.body * Math.max(1, Math.min(env.w / 600, env.h / 800))));
+  ctx.setFont(Math.round(FONT.body * Math.max(1, Math.min(env.w / 600, env.h / 800)) / uiScale(env)));
   if (enabled || on) { drawButton(ctx, env, label, x, y, w, h, id, { filled: on }); return; }
   var pressed = pressing(env, x, y, w, h);
   ctx.setColor(pressed ? '#bdbdbd' : '#e4e4e4');

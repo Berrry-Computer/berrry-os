@@ -8,14 +8,14 @@ function readBody(env, p) {
 
 function markdownLine(ctx, line, w, scale) {
   var font = Math.max(9, Math.round(FONT.body * scale));
-  var text = line;
+  var text = line, bold = /^#{1,3}\s+/.test(line);
   if (/^###\s+/.test(line)) { font = Math.max(10, Math.round(FONT.section * scale)); text = line.replace(/^###\s+/, ''); }
   else if (/^##\s+/.test(line)) { font = Math.max(12, Math.round(FONT.heading * scale)); text = line.replace(/^##\s+/, ''); }
   else if (/^#\s+/.test(line)) { font = Math.max(14, Math.round(FONT.title * scale)); text = line.replace(/^#\s+/, ''); }
   else if (/^[-*]\s+/.test(line)) { text = '- ' + line.replace(/^[-*]\s+/, ''); }
-  ctx.setFont(font);
+  ctx.setFont(font, bold ? 'bold' : undefined);
   var lines = wrapText(ctx, text, w);
-  return { font: font, lines: lines };
+  return { font: font, lines: lines, bold: bold };
 }
 
 function measureMarkdown(ctx, src, w, scale) {
@@ -31,6 +31,7 @@ function measureMarkdown(ctx, src, w, scale) {
 function drawMarkdownLine(ctx, line, x, y, w, scale) {
   var item = markdownLine(ctx, line, w, scale);
   var font = item.font, lines = item.lines;
+  ctx.setFont(font, item.bold ? 'bold' : undefined);
   for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x, y + i * (font + 5));
   return Math.max(1, lines.length) * (font + 5);
 }

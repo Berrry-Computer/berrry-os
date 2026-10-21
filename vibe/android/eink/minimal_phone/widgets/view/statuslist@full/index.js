@@ -4,7 +4,7 @@
 // Better than a flowchart for "what's integrated / what's missing": the shape
 // is state, not sequence. e-ink: status is a drawn glyph + word, never colour.
 
-var LABELS = { done: 'DONE', 'new': 'NEW', gap: 'GAP', blocked: 'BLOCKED', partial: 'PARTIAL' };
+var LABELS = { done: 'Done', 'new': 'New', gap: 'Gap', blocked: 'Blocked', partial: 'Partial' };
 
 function glyph(ctx, status, x, y, s) {
   ctx.setColor('#000000');

@@ -318,7 +318,9 @@ module.exports = {
           ctx.setColor('#FFFFFF');
         } else {
           ctx.setColor('#000000');
+          ctx.setLineWidth(uiLine(env, 2));
           ctx.strokeRect(bx, bubTop, bw, bh);
+          ctx.setLineWidth(1);
         }
 
         ctx.setFont(FONT.body);
@@ -352,7 +354,7 @@ module.exports = {
       managed: true,
       placeholder: 'Type message...'
     });
-    drawButton(ctx, env, 'Send', W - PAD - sendBtnW, inputY, sendBtnW, inputH, 'send_btn', { filled: s.msgBuf.length > 0 });
+    drawButton(ctx, env, 'Send', W - PAD - sendBtnW, inputY, sendBtnW, inputH, 'send_btn', { filled: s.msgBuf.length > 0, size: FONT.body });
 
     // Mid-send we poll fast for the sent row; otherwise the observer wakes us
     // on change, so we only keep a slow safety timer (or the poll interval).
