@@ -19,7 +19,8 @@
  *               env.clipboard (ClipboardManager), env.http (net.c), env.cache
  *               / cacheShared (KVCache on the loader-preserved block, so they
  *               survive hot reload and .so swaps), env.timeout (one-shot),
- *               env.invalidate, env.consumeAlarmFire, env.ui, env.log
+ *               env.invalidate, env.consumeAlarmFire, env.ui, env.log,
+ *               env._tb* (testbed_runner harness primitives)
  *   services    services/<name>/index.js, headless, own env + state + timer
  *   files       claude-query.json bridge, testbed.json, term_dump_req
  *   reload      inotify on the widget tree -> full context reload (state,
@@ -1106,6 +1107,305 @@ static void android_gestures(Runner *r, JSContext *ctx, JSValue cfg) {
     JS_SetPropertyStr(ctx, cfg, "holdOnMove", JS_NewBool(ctx, 1));
 }
 
+/* ---- testbed harness primitives -------------------------------------------
+ * env._tbTime / _tbInput / _tbClearZones / _tbSavePng / _tbOnInput: what
+ * dev/testbed_runner@full (scripts/test-gestures.sh) can't reach from JS. Same
+ * semantics as the JSC ones in jsc_bridge.c. Only Android runs that runner, so
+ * they are bound here, not in engine/. The runner and its target share one env
+ * object (env.render swaps w/h/params/state on it), so an event injected into
+ * this_val.input is what the target sees. */
+
+/* env._tbTime(ms): pin the virtual clock (0 restores the wall clock). Sets
+ * env.system.time now (the engine refreshes it only per frame, and a run is
+ * one frame) and redefines Date.now; the original is kept as Date.__realNow. */
+static JSValue js_tb_time(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    double ms = 0;
+    if (argc >= 1) (void)JS_ToFloat64(ctx, &ms, argv[0]);
+    long long vms = ms > 0 ? (long long)ms : 0;
+    char js[256];
+    if (vms > 0) {
+        snprintf(js, sizeof(js),
+            "if(!Date.__realNow)Date.__realNow=Date.now;Date.now=function(){return %lld;};"
+            "new Date(%lld)", vms, vms);
+    } else {
+        snprintf(js, sizeof(js), "if(Date.__realNow)Date.now=Date.__realNow;new Date()");
+    }
+    JSValue now = JS_Eval(ctx, js, strlen(js), "<tbTime>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(now)) { dump_exception(ctx); return JS_UNDEFINED; }
+    JSValue sys = JS_GetPropertyStr(ctx, this_val, "system");
+    if (JS_IsObject(sys)) JS_SetPropertyStr(ctx, sys, "time", now);
+    else JS_FreeValue(ctx, now);
+    JS_FreeValue(ctx, sys);
+    return JS_UNDEFINED;
+}
+
+/* touch.gestureId of injected events. Sticky, like the JSC InputState's: a
+ * fling scripted after a drag keeps the drag's finger unless told otherwise.
+ * 0 = never set, keep the kernel's. */
+static int g_tb_gesture;
+
+static int tb_index_int(JSContext *ctx, JSValueConst arr, uint32_t i) {
+    JSValue v = JS_GetPropertyUint32(ctx, arr, i);
+    double d = 0;
+    if (JS_ToFloat64(ctx, &d, v) != 0 || d != d) d = 0;
+    JS_FreeValue(ctx, v);
+    return (int)d;
+}
+
+static int tb_int_prop(JSContext *ctx, JSValueConst o, const char *name, int def) {
+    JSValue v = JS_GetPropertyStr(ctx, o, name);
+    double d = def;
+    if (!JS_IsUndefined(v) && !JS_IsNull(v) && (JS_ToFloat64(ctx, &d, v) != 0 || d != d)) d = def;
+    JS_FreeValue(ctx, v);
+    return (int)(d < 0 ? d - 0.5 : d + 0.5);
+}
+
+static char *tb_str_prop(JSContext *ctx, JSValueConst o, const char *name) {
+    JSValue v = JS_GetPropertyStr(ctx, o, name);
+    char *s = JS_IsString(v) ? js_cstr_dup(ctx, v) : NULL;
+    JS_FreeValue(ctx, v);
+    return s;
+}
+
+/* env._tbInput({tap:"id"} | {tapAt:[x,y]} | {key:"Name", text:"t"} |
+ * {swipe:"left"} | {drag:[sx,sy,x,y], dragEnd:true} | {gesture:n}): replace
+ * env.input with that one event, resolved against the hit zones of the
+ * previous render, and open a kernel dispatch for it. {} = no input. */
+static JSValue js_tb_input(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    char hit[HIT_ID_LEN] = "";
+    char *key = NULL, *text = NULL, *swipe = NULL;
+    int touch_active = 0, touch_down = 0, x = 0, y = 0, down_x = 0, down_y = 0;
+    const char *type = "tap";
+    int drag = 0, sx = 0, sy = 0, drag_end = 0;
+    JSValueConst o = argc >= 1 && JS_IsObject(argv[0]) ? argv[0] : JS_UNDEFINED;
+
+    if (JS_IsObject(o)) {
+        char *tap = tb_str_prop(ctx, o, "tap");
+        if (tap) {
+            /* Land on the matching zone so touch.x/y point at it. */
+            for (int i = engine.hit_zone_count - 1; i >= 0; i--) {
+                HitZone *z = &engine.hit_zones[i];
+                if (strcmp(z->id, tap) == 0) { x = z->x + z->w / 2; y = z->y + z->h / 2; break; }
+            }
+            snprintf(hit, sizeof(hit), "%s", tap);
+            touch_active = 1;
+            free(tap);
+        }
+        JSValue at = JS_GetPropertyStr(ctx, o, "tapAt");
+        if (JS_IsObject(at)) {
+            x = tb_index_int(ctx, at, 0);
+            y = tb_index_int(ctx, at, 1);
+            touch_active = 1;
+            GestureTarget t;
+            gesture_target_at(&engine, x, y, &t);
+            snprintf(hit, sizeof(hit), "%s", t.hit);
+        }
+        JS_FreeValue(ctx, at);
+        key = tb_str_prop(ctx, o, "key");
+        text = tb_str_prop(ctx, o, "text");
+        JSValue g = JS_GetPropertyStr(ctx, o, "gesture");
+        if (JS_IsNumber(g)) {
+            double d = 0;
+            if (JS_ToFloat64(ctx, &d, g) == 0) g_tb_gesture = (int)d;
+        }
+        JS_FreeValue(ctx, g);
+        JSValue dv = JS_GetPropertyStr(ctx, o, "drag");
+        if (JS_IsObject(dv)) {
+            JSValue ev = JS_GetPropertyStr(ctx, o, "dragEnd");
+            drag = 1;
+            drag_end = JS_ToBool(ctx, ev);
+            JS_FreeValue(ctx, ev);
+            sx = tb_index_int(ctx, dv, 0);
+            sy = tb_index_int(ctx, dv, 1);
+            x = tb_index_int(ctx, dv, 2);
+            y = tb_index_int(ctx, dv, 3);
+            down_x = sx;
+            down_y = sy;
+            touch_down = !drag_end;
+            touch_active = 1;
+            type = drag_end ? "up" : "move";
+        }
+        JS_FreeValue(ctx, dv);
+        swipe = tb_str_prop(ctx, o, "swipe");
+    }
+
+    set_env_input_kind(ctx, this_val, hit[0] ? hit : NULL, touch_active, x, y, type);
+    JSValue input = JS_GetPropertyStr(ctx, this_val, "input");
+    if (JS_IsObject(input)) {
+        JSValue touch = JS_GetPropertyStr(ctx, input, "touch");
+        if (JS_IsObject(touch)) {
+            JS_SetPropertyStr(ctx, touch, "down", JS_NewBool(ctx, touch_down));
+            if (drag) {
+                set_int(ctx, touch, "downX", down_x);
+                set_int(ctx, touch, "downY", down_y);
+            }
+            if (g_tb_gesture) set_int(ctx, touch, "gestureId", g_tb_gesture);
+        }
+        JS_FreeValue(ctx, touch);
+        if (key) JS_SetPropertyStr(ctx, input, "key", JS_NewString(ctx, key));
+        if (text) JS_SetPropertyStr(ctx, input, "text", JS_NewString(ctx, text));
+        if (drag) {
+            JSValue d = JS_GetPropertyStr(ctx, input, "drag");
+            if (JS_IsObject(d)) {
+                set_int(ctx, d, "startX", sx);
+                set_int(ctx, d, "startY", sy);
+                set_int(ctx, d, "x", x);
+                set_int(ctx, d, "y", y);
+                JS_SetPropertyStr(ctx, d, "active", JS_NewBool(ctx, !drag_end));
+                JS_SetPropertyStr(ctx, d, "ended", JS_NewBool(ctx, drag_end));
+            }
+            JS_FreeValue(ctx, d);
+        }
+        if (swipe) {
+            static const char *dirs[] = { "left", "right", "up", "down" };
+            JSValue s = JS_GetPropertyStr(ctx, input, "swipe");
+            if (JS_IsObject(s)) {
+                JS_SetPropertyStr(ctx, s, "active", JS_NewBool(ctx, 1));
+                for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
+                    if (!strcmp(swipe, dirs[i])) JS_SetPropertyStr(ctx, s, "dir", JS_NewString(ctx, dirs[i]));
+            }
+            JS_FreeValue(ctx, s);
+        }
+    }
+    JS_FreeValue(ctx, input);
+
+    /* Each injected event is its own dispatch, exactly like a real one. Kind
+     * as the JSC runtime classifies it; no owner, so it is unaddressed (the
+     * JSC InputState of an injected event has none either). */
+    const char *kind = "tap";
+    if (touch_down && !touch_active) kind = "press";
+    else if (swipe) kind = "swipe";
+    else if (drag && !drag_end) kind = "drag";
+    else if (drag) kind = "dragend";
+    kernel_begin(ctx, kind, hit, key, touch_active, NULL);
+    free(key);
+    free(text);
+    free(swipe);
+    return JS_UNDEFINED;
+}
+
+/* env._tbClearZones(): drop the hit zones so the next render starts clean.
+ * Only the zones: the owner stack (widget_depth) belongs to the render that is
+ * running -- the runner's own -- and reset_hit_zones() would clear it too. */
+static JSValue js_tb_clear_zones(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)ctx; (void)this_val; (void)argc; (void)argv;
+    engine.hit_zone_count = 0;
+    engine.hit_zone_dropped = 0;
+    return JS_UNDEFINED;
+}
+
+/* env._tbSavePng(path): the raster as drawn so far, as a PNG. */
+static JSValue js_tb_save_png(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1 || !engine.base) return JS_NewBool(ctx, 0);
+    const char *path = JS_ToCString(ctx, argv[0]);
+    if (!path) return JS_NewBool(ctx, 0);
+    int ok = stbi_write_png(path, engine.width, engine.height, 4, engine.base, engine.width * 4) != 0;
+    JS_FreeCString(ctx, path);
+    return JS_NewBool(ctx, ok);
+}
+
+/* env._tbOnInput(spec, opts): hand the injected event to the target's onInput
+ * as env.render(spec, opts) would set the target up (its w/h/params/state, its
+ * owner on the stack, touch in its coordinates), without drawing it. null when
+ * it has no onInput, or is not live yet (no earlier render); the runner then
+ * leaves the event for env.render to deliver. Otherwise the repaint answer. */
+static JSValue js_tb_on_input(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_NULL;
+    const char *spec = JS_ToCString(ctx, argv[0]);
+    if (!spec) return JS_NULL;
+    JSValueConst opts = argc >= 2 && JS_IsObject(argv[1]) ? argv[1] : JS_UNDEFINED;
+    JSValue out = JS_NULL;
+    JSValue mod = JS_UNDEFINED, params = JS_UNDEFINED, store = JS_UNDEFINED, state = JS_UNDEFINED;
+    char *path = find_index_path_for_spec(&engine, spec);
+    if (!path) goto done;
+    mod = load_commonjs(ctx, path);
+    free(path);
+    if (JS_IsException(mod)) { dump_exception(ctx); goto done; }
+    if (!module_has_on_input(ctx, mod)) goto done;
+
+    int x = 0, y = 0, w = engine.width, h = engine.height, embedded = 0;
+    if (JS_IsObject(opts)) {
+        x = tb_int_prop(ctx, opts, "x", x);
+        y = tb_int_prop(ctx, opts, "y", y);
+        w = tb_int_prop(ctx, opts, "w", w);
+        h = tb_int_prop(ctx, opts, "h", h);
+        JSValue e = JS_GetPropertyStr(ctx, opts, "embedded");
+        embedded = JS_ToBool(ctx, e);
+        JS_FreeValue(ctx, e);
+        params = JS_GetPropertyStr(ctx, opts, "params");
+    }
+    if (!JS_IsObject(params)) { JS_FreeValue(ctx, params); params = JS_NewObject(ctx); }
+    /* The instance key env.render() uses: spec|JSON(params). */
+    char *pj = json_stringify_or_empty(ctx, params);
+    char state_key[512];
+    snprintf(state_key, sizeof(state_key), "%s|%s", spec, pj && *pj ? pj : "{}");
+    free(pj);
+    store = JS_GetPropertyStr(ctx, this_val, "_embeddedState");
+    if (JS_IsObject(store)) state = JS_GetPropertyStr(ctx, store, state_key);
+    if (!JS_IsObject(state)) goto done;
+
+    static const char *swapped[] = { "w", "h", "params", "state", "embedded" };
+    JSValue old[5];
+    for (int i = 0; i < 5; i++) old[i] = JS_GetPropertyStr(ctx, this_val, swapped[i]);
+    JS_SetPropertyStr(ctx, this_val, "w", JS_NewInt32(ctx, w));
+    JS_SetPropertyStr(ctx, this_val, "h", JS_NewInt32(ctx, h));
+    JS_SetPropertyStr(ctx, this_val, "params", JS_DupValue(ctx, params));
+    JS_SetPropertyStr(ctx, this_val, "state", JS_DupValue(ctx, state));
+    JS_SetPropertyStr(ctx, this_val, "embedded", JS_NewBool(ctx, embedded));
+    int ox = engine.draw_offset_x, oy = engine.draw_offset_y;
+    engine.draw_offset_x = ox + x;
+    engine.draw_offset_y = oy + y;
+    int pushed = 0;
+    if (engine.widget_depth < MAX_WIDGET_DEPTH) {
+        owner_token(engine.widget_stack[engine.widget_depth], OWNER_ID_LEN, state_key);
+        engine.widget_depth++;
+        pushed = 1;
+    }
+    /* Touch/drag into the target's frame, as env.render() does. */
+    static const char *pts[][3] = { { "touch", "x", "y" }, { "touch", "downX", "downY" },
+                                    { "drag", "startX", "startY" }, { "drag", "x", "y" } };
+    JSValue input = JS_GetPropertyStr(ctx, this_val, "input");
+    int saved[4][2] = { { 0 } };
+    for (int i = 0; i < 4 && JS_IsObject(input); i++) {
+        JSValue o = JS_GetPropertyStr(ctx, input, pts[i][0]);
+        if (JS_IsObject(o)) {
+            saved[i][0] = tb_int_prop(ctx, o, pts[i][1], 0);
+            saved[i][1] = tb_int_prop(ctx, o, pts[i][2], 0);
+            set_int(ctx, o, pts[i][1], saved[i][0] - engine.draw_offset_x);
+            set_int(ctx, o, pts[i][2], saved[i][1] - engine.draw_offset_y);
+        }
+        JS_FreeValue(ctx, o);
+    }
+
+    JSValue events = js_input_events_array_from_env(ctx, this_val, "tap");
+    int repaint = 0;
+    int rc = call_on_input(ctx, mod, events, this_val, &repaint, KERNEL_ROLE_TOP);
+    JS_FreeValue(ctx, events);
+
+    for (int i = 0; i < 4 && JS_IsObject(input); i++) {
+        JSValue o = JS_GetPropertyStr(ctx, input, pts[i][0]);
+        if (JS_IsObject(o)) {
+            set_int(ctx, o, pts[i][1], saved[i][0]);
+            set_int(ctx, o, pts[i][2], saved[i][1]);
+        }
+        JS_FreeValue(ctx, o);
+    }
+    JS_FreeValue(ctx, input);
+    if (pushed && engine.widget_depth > 0) engine.widget_depth--;
+    engine.draw_offset_x = ox;
+    engine.draw_offset_y = oy;
+    for (int i = 0; i < 5; i++) JS_SetPropertyStr(ctx, this_val, swapped[i], old[i]);
+    if (rc >= 0) out = JS_NewBool(ctx, repaint);
+done:
+    JS_FreeValue(ctx, state);
+    JS_FreeValue(ctx, store);
+    JS_FreeValue(ctx, params);
+    JS_FreeValue(ctx, mod);
+    JS_FreeCString(ctx, spec);
+    return out;
+}
+
 static void android_install_env(JSContext *ctx, JSValue env) {
     jni_bridge_register(ctx, env);
     install_web(ctx, env);
@@ -1122,6 +1422,12 @@ static void android_install_env(JSContext *ctx, JSValue env) {
     set_fn(ctx, env, "showKeyboard", js_host_show_keyboard, 1);
     set_fn(ctx, env, "hideKeyboard", js_host_hide_keyboard, 0);
     set_fn(ctx, env, "log", js_host_log, 1);
+    /* testbed harness primitives (see js_tb_* above) */
+    set_fn(ctx, env, "_tbTime", js_tb_time, 1);
+    set_fn(ctx, env, "_tbInput", js_tb_input, 1);
+    set_fn(ctx, env, "_tbClearZones", js_tb_clear_zones, 0);
+    set_fn(ctx, env, "_tbSavePng", js_tb_save_png, 1);
+    set_fn(ctx, env, "_tbOnInput", js_tb_on_input, 2);
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue ui = JS_GetPropertyStr(ctx, global, "ui");
     if (JS_IsObject(ui)) JS_SetPropertyStr(ctx, env, "ui", ui);

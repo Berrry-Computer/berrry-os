@@ -440,7 +440,8 @@ Parity with the JSC runtime, feature by feature:
                                         between engines cold-starts)
   launch intents, berrry:// links       done
   testbed.json (in-app render to PNG)   done
-  _tb* primitives (testbed_runner)      missing (dev only)
+  _tb* primitives (testbed_runner)      done (bound in host_android.c, not
+                                        engine/; test-gestures.sh passes)
   env.capabilities                      unset, as on JSC
 ```
 
@@ -463,7 +464,9 @@ QuickJS, input.c, kvcache.c and pty_android.c, and stand-ins for JNI, the
 WebView, net and inotify (`tools/android-host-harness/`). It drives the
 VibeAPI like the loader and checks: boot paints, a tap opens Todo, a
 hardware key plus an IME commit save exactly "ahi", Back pops, the
-claude-query bridge answers, testbed.json writes a PNG, a hot reload and a
+claude-query bridge answers, testbed.json writes a PNG, dev/testbed_runner
+plays the test-gestures.sh timeline through the `_tb*` primitives and gets
+the same pages, a hot reload and a
 .so swap keep the routes, window loss stops presents, and exit frees the
 block. `HARNESS_W=1084 HARNESS_H=2412 HARNESS_DPI=420` runs the A142
 geometry. Device checks (GL, IME, WebView, e-ink): the checklist in the
