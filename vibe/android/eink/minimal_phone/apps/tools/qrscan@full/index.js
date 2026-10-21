@@ -203,7 +203,7 @@ function renderScan(ctx, env, y0) {
   env.timer(camState === 'live' ? SCAN_MS : OPEN_POLL_MS);
 
   ctx.setColor('#000000');
-  ctx.setLineWidth(RULE);
+  ctx.setLineWidth(uiLine(env, 2));   // round 4: plain 2px edge
   if (camState === 'live' && nativePreview) {
     ctx.strokeRect(vx, vy, side, side);
     env.hitZone(vx, vy, side, side, 'focus');
@@ -248,12 +248,8 @@ function renderResult(ctx, env, y0) {
   var W = env.w, H = env.h;
   var text = env.state.result || '';
   var c = classify(text);
-  var y = y0 + GAP;
-
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
-  ctx.fillText(c.kind.toUpperCase(), PAD, y);
-  y += FONT.small + GAP;
+  // The payload's kind is a round-4 caps section label.
+  var y = sectionLabel(ctx, env, c.kind, y0);
 
   // Buttons are laid out from the bottom up; the payload fills what's left.
   var btnH = uiTouchSize(env, 72, { min: 72, max: 110 });
@@ -262,7 +258,7 @@ function renderResult(ctx, env, y0) {
   var actY = againY - GAP - btnH;
 
   var bodyBottom = actY - PAD;
-  ctx.setFont(FONT.title);
+  ctx.setFont(FONT.title, 'bold');   // the scanned value is the primary value
   var lh = FONT.title + 8;
   var body = c.body || text;
   var lines = wrapText(ctx, body, W - PAD * 2);
@@ -285,10 +281,10 @@ function renderResult(ctx, env, y0) {
   var cols = layoutX(PAD, W - PAD * 2).cols(acts.length, GAP);
   for (var a = 0; a < acts.length; a++)
     drawButton(ctx, env, acts[a].label, cols[a].x, actY, cols[a].w, btnH, acts[a].id,
-               { filled: a === 0 });
+               { filled: a === 0, size: FONT.body });
   var fromHist = env.state.resultFrom === 'history';
   drawButton(ctx, env, fromHist ? 'Back to history' : 'Scan again',
-             PAD, againY, W - PAD * 2, btnH, fromHist ? 'history' : 'again');
+             PAD, againY, W - PAD * 2, btnH, fromHist ? 'history' : 'again', { size: FONT.body });
 }
 
 function renderHistory(ctx, env, y0) {

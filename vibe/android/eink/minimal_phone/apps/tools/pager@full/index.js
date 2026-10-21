@@ -91,7 +91,7 @@ function drawSlide(ctx, env, slide, x, y, w, h) {
 
   var heading = slide.heading || slide.title || '';
   if (heading) {
-    ctx.setFont(FONT.title);
+    ctx.setFont(FONT.title, 'bold');
     var headingLines = wrapText(ctx, String(heading), cw);
     var headingH = ctx.measureText('Mg').height;
     for (var hi = 0; hi < headingLines.length; hi++) {

@@ -98,7 +98,8 @@ module.exports = {
     ctx.setColor('#000000');
 
     // --- question (wrapped) ---
-    ctx.setFont(FONT.body);
+    // The question is this screen's title: bold body (round 4).
+    ctx.setFont(FONT.body, 'bold');
     var qlines = wrapText(ctx, p.q || 'Choose:', W - pad * 2);
     var lineH = FONT.body + 6, qy = pad;
     for (var i = 0; i < qlines.length; i++) ctx.fillText(qlines[i], pad, qy + i * lineH);
@@ -149,16 +150,31 @@ module.exports = {
       // choices up into giant slabs. Shrink below 48 only when the box is short
       // so the grid can't overflow into the field/Send and overlap it.
       var fit = Math.floor((gridBottom - top - GAP * (rows - 1)) / rows);
-      var bh = Math.max(1, Math.min(fit, 64));
+      var bh = Math.max(1, Math.min(fit, Math.max(64, uiPx(env, 64))));
       for (var n = 0; n < opts.length; n++) {
         var c = n % cols, r = Math.floor(n / cols);
         var x = pad + c * (bw + GAP), y = top + r * (bh + GAP);
         var sel = multi && env.state.sel[n];
-        var label = (multi ? (sel ? '[x] ' : '[ ] ') : '') + opts[n];
         // Clip the label to the button so a shrunk (cramped) button can never
         // bleed its text over the neighbouring row / field.
         ctx.clip(x, y, bw, bh);
-        drawButton(ctx, env, label, x, y, bw, bh, 'opt:' + n, { filled: sel });
+        if (multi) {
+          // Round 4: a real checkbox at the left of the key, label after it.
+          drawButton(ctx, env, '', x, y, bw, bh, 'opt:' + n);
+          var pr = pressing(env, x, y, bw, bh);
+          ctx.setColor(pr ? '#FFFFFF' : '#000000');
+          ctx.setFont(FONT.body);
+          var cs = Math.min(uiPx(env, 24), bh - GAP);
+          var cx = x + GAP * 2;
+          if (pr && !sel) { ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(cx, y + Math.floor((bh - cs) / 2), cs, cs); ctx.setLineWidth(1); }
+          else drawCheckbox(ctx, env, cx, y + Math.floor((bh - cs) / 2), cs, sel);
+          ctx.setColor(pr ? '#FFFFFF' : '#000000');
+          var tx = cx + cs + GAP * 2;
+          ctx.fillText(truncateText(ctx, opts[n], x + bw - GAP - tx), tx, midTextY(ctx, y, bh));
+          ctx.setColor('#000000');
+        } else {
+          drawButton(ctx, env, opts[n], x, y, bw, bh, 'opt:' + n);
+        }
         ctx.unclip();
       }
     }

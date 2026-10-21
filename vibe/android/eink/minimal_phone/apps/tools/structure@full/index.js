@@ -4,7 +4,7 @@
 
 var PAGES = [
   {
-    title: 'Repository Map',
+    title: 'Repository map',
     spec: 'view.structure@full()',
       params: {
         kind: 'repo',
@@ -12,7 +12,7 @@ var PAGES = [
     }
   },
   {
-    title: 'Widget Tree',
+    title: 'Widget tree',
     spec: 'view.structure@full()',
       params: {
         kind: 'widgets',
@@ -20,7 +20,7 @@ var PAGES = [
     }
   },
   {
-    title: 'Runtime Owners',
+    title: 'Runtime owners',
     spec: 'view.mermaid@full()',
     params: {
       mermaid:
@@ -50,7 +50,7 @@ var PAGES = [
     }
   },
   {
-    title: 'State and Data',
+    title: 'State and data',
     spec: 'view.structure@full()',
     params: {
       kind: 'state',
@@ -58,7 +58,7 @@ var PAGES = [
     }
   },
   {
-    title: 'Development Loop',
+    title: 'Development loop',
     spec: 'view.structure@full()',
     params: {
       kind: 'dev',

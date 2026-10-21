@@ -4,28 +4,28 @@
 // modal_host draws the Back + title chrome and renders this embedded below.
 
 var ROWS = [
-  { head: 'HOME APPS — all clean' },
+  { head: 'Home apps', note: 'All clean' },
   { label: 'recipes',   tag: 'icon+back' },
   { label: 'structure', tag: 'icon+back' },
 
-  { head: 'ORPHANED — unreachable' },
+  { head: 'Orphaned', note: 'Unreachable' },
   { label: 'stopwatch', tag: 'has icon' },
   { label: 'sfmon',     tag: 'no icon' },
 
-  { head: 'REDUNDANT' },
+  { head: 'Redundant' },
   { label: 'alarm', tag: 'clock has it' },
 
-  { head: 'EVENT WIDGETS — AI-launched' },
+  { head: 'Event widgets', note: 'AI-launched' },
   { label: 'matchbingo, matchgroup', tag: 'WC26' },
   { label: 'matchvibe',              tag: 'WC26' },
 
-  { head: 'HELPERS — sub-views (ok)' },
+  { head: 'Helpers', note: 'Sub-views (ok)' },
   { label: 'event, matchdetail',        tag: 'detail' },
   { label: 'mapsearch, eventedit',      tag: 'nav' },
   { label: 'venue_detail, recipe_pick', tag: 'modal' },
   { label: 'kindle_unsupported',        tag: 'fallback' },
 
-  { head: 'AI / DATA WIDGETS (ok)' },
+  { head: 'AI / data widgets', note: 'ok' },
   { label: 'ask, pick, citypick', tag: 'loop' },
   { label: 'claude',              tag: 'in launcher' },
   { label: 'modal_host',          tag: 'host' },
@@ -50,7 +50,7 @@ module.exports = {
       top = drawHeader(ctx, env, 'App Audit');
     }
 
-    var rowH = 40;
+    var rowH = Math.max(40, Math.round(FONT.body * 1.6) + GAP * 2);
     pageList(ctx, env, {
       items: ROWS,
       y: top,
@@ -62,11 +62,8 @@ module.exports = {
       renderItem: function (i, x, y, w) {
         var r = ROWS[i];
         if (r.head) {
-          ctx.setColor('#000000');
-          ctx.fillRect(x, y + rowH - 4, w, RULE);
-          ctx.setFont(FONT.small);
-          ctx.fillText(r.head, x, y + (rowH - FONT.small) / 2 - 4);
-          ctx.fillText(r.head, x + 1, y + (rowH - FONT.small) / 2 - 4);
+          // Round 4: bold caps section label, the note as a plain caption.
+          sectionLabel(ctx, env, r.head, y + rowH - FONT.label - GAP, { x: x, w: w, right: r.note });
           return;
         }
         ctx.setColor('#000000');
@@ -75,7 +72,8 @@ module.exports = {
         ctx.fillText(r.label, x, ty);
         if (r.tag) {
           ctx.setFont(FONT.small);
-          rightText(ctx, r.tag, y + (rowH - FONT.small) / 2, w);
+          var tm = ctx.measureText(r.tag);
+          ctx.fillText(r.tag, x + w - tm.width, y + (rowH - FONT.small) / 2);
         }
       }
     });

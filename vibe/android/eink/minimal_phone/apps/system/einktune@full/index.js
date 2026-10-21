@@ -91,34 +91,35 @@ module.exports = {
     // Honest status line.
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
-    y += GAP;
-    y = centerText(ctx, 'Direct apply needs WRITE_SECURE_SETTINGS (adb grant).', y + FONT.small, W).y;
-    y = centerText(ctx, 'Until then, Open Settings flips it by hand.', y + GAP + FONT.small, W).y;
+    var note = wrapText(ctx, 'Direct apply needs WRITE_SECURE_SETTINGS (adb grant). ' +
+      'Until then, Open Settings flips it by hand.', W - PAD * 2);
+    for (var ni = 0; ni < note.length; ni++) { ctx.fillText(note[ni], PAD, y); y += textHeight(ctx) + GAP / 2; }
     y += GAP * 2;
 
-    // Rows.
-    var btnH = Math.max(52, Math.floor(H * 0.07));
+    // Rows. Buttons keep a natural height; a tall screen leaves air below.
+    var btnH = Math.max(52, uiPx(env, 60));
     var rowH = FONT.body + GAP + btnH + GAP * 3;
     for (var i = 0; i < ROWS.length; i++) {
       var r = ROWS[i];
       var ry = y + i * rowH;
       var st = _status[r.key] || 'off';
 
-      // Label + current state.
+      // Label + current state (a plain caption; bold when on).
       ctx.setColor('#000000');
-      ctx.setFont(FONT.body);
+      ctx.setFont(FONT.body, 'bold');
       ctx.fillText(r.label, PAD, ry);
-      var tag = st === 'on' ? 'ON' : st === 'failed' ? 'blocked' : 'off';
-      rightText(ctx, tag, ry, W - PAD);
+      var tag = st === 'on' ? 'On' : st === 'failed' ? 'Blocked' : 'Off';
+      ctx.setFont(FONT.small, st === 'on' ? 'bold' : undefined);
+      rightText(ctx, tag, ry + Math.floor((FONT.body - FONT.small) / 2), W - PAD);
 
       // Two buttons: Apply (attempt the write) + Open Settings (deep-link).
       var by = ry + FONT.body + GAP;
       var gap = GAP;
       var halfW = Math.floor((W - PAD * 2 - gap) / 2);
       drawButton(ctx, env, st === 'on' ? 'Turn off' : 'Apply',
-        PAD, by, halfW, btnH, 'apply:' + r.key, { filled: st !== 'on' });
+        PAD, by, halfW, btnH, 'apply:' + r.key, { filled: st !== 'on', size: FONT.body });
       drawButton(ctx, env, 'Open Settings',
-        PAD + halfW + gap, by, halfW, btnH, 'open:' + r.key, {});
+        PAD + halfW + gap, by, halfW, btnH, 'open:' + r.key, { size: FONT.body });
     }
 
     // Idle: stop the repaint timer once no write is pending.

@@ -9,10 +9,10 @@
 var jobs = require('./_jobs.js');
 
 var SECTIONS = [
-  { kind: 'media', label: 'MEDIA' },
-  { kind: 'download', label: 'DOWNLOADS' },
-  { kind: 'agent', label: 'AGENTS' },
-  { kind: 'timer', label: 'TIMERS' }
+  { kind: 'media', label: 'Media' },
+  { kind: 'download', label: 'Downloads' },
+  { kind: 'agent', label: 'Agents' },
+  { kind: 'timer', label: 'Timers' }
 ];
 
 // Optional peers, loaded lazily: _player.js is written in parallel and the
@@ -87,7 +87,7 @@ function keepaliveLine(env) {
     if (act[i].wake) wake = true;
   }
   if (!foreground) return 'Keepalive: off';
-  return wake ? 'Keepalive: ON (wake lock)' : 'Keepalive: ON';
+  return wake ? 'Keepalive: on (wake lock)' : 'Keepalive: on';
 }
 
 // Block metrics shared by layout and drawing.
@@ -96,13 +96,13 @@ function metrics(ctx, env) {
   var bodyH = ctx.measureText('Mg').height;
   ctx.setFont(FONT.small);
   var smallH = ctx.measureText('Mg').height;
-  ctx.setFont(FONT.section);
-  var sectionH = ctx.measureText('Mg').height;
+  var sectionH = FONT.label;
   return {
     bodyH: bodyH, smallH: smallH, sectionH: sectionH,
     barH: 10,
     btnH: uiTouchSize(env, 48),
-    sectionBlockH: sectionH + GAP * 2 + RULE,
+    // Round 4: a caps section label and one GAP, no rule of its own.
+    sectionBlockH: GAP * 2 + sectionH + GAP,
     // icon+label / detail / [bar] / buttons, with gaps and a bottom rule
     jobBlockH: function(j) {
       var h = GAP + bodyH + GAP + smallH + GAP;
@@ -147,6 +147,7 @@ function drawJobBlock(ctx, env, m, j, y) {
   var icon = jobs.icon(j.kind);
   var iconW = ctx.measureText('(o)').width + GAP;
   ctx.fillText(icon, x, y);
+  ctx.setFont(FONT.body, 'bold');   // the job's name is the row's key line
   ctx.fillText(truncateText(ctx, String(j.label || j.kind), w - iconW), x + iconW, y);
   y += m.bodyH + GAP;
 
@@ -161,10 +162,9 @@ function drawJobBlock(ctx, env, m, j, y) {
 
   if (j.progress != null) {
     var p = Math.max(0, Math.min(1, j.progress));
-    ctx.fillRect(x, y, w, RULE);
-    ctx.fillRect(x, y + m.barH - RULE, w, RULE);
-    ctx.fillRect(x, y, RULE, m.barH);
-    ctx.fillRect(x + w - RULE, y, RULE, m.barH);
+    ctx.setLineWidth(uiLine(env, 2));   // plain 2px edge, like a key
+    ctx.strokeRect(x, y, w, m.barH);
+    ctx.setLineWidth(1);
     if (p > 0) ctx.fillRect(x, y, Math.max(RULE, Math.floor(w * p)), m.barH);
     y += m.barH + GAP;
   }
@@ -183,12 +183,7 @@ function drawJobBlock(ctx, env, m, j, y) {
 }
 
 function drawSectionBlock(ctx, env, m, label, y) {
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.section);
-  ctx.fillText(label, PAD, y + GAP);
-  y += m.sectionH + GAP * 2;
-  ctx.fillRect(PAD, y, env.w - PAD * 2, RULE);
-  return y + RULE;
+  return sectionLabel(ctx, env, label, y + GAP * 2);
 }
 
 module.exports = {

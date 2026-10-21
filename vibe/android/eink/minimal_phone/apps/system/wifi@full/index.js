@@ -18,7 +18,7 @@ function renderPathStatus(ctx, env) {
   var st = conn.pathStatus(env);
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
-  var y = drawHeader(ctx, env, 'Connectivity') + GAP * 2;
+  var y = drawHeader(ctx, env, 'Connectivity');
   var rowH = uiTouchSize(env, 48);
   function row(label, value) {
     ctx.setFont(FONT.body);
@@ -89,8 +89,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var ly = layoutY(drawHeader(ctx, env, 'Connectivity'));
-    ly.gap();
+    var ly = layoutY(drawHeader(ctx, env, 'Connectivity') - GAP);
 
     if (!R.loaded) {
       ctx.setFont(FONT.body);
@@ -99,16 +98,15 @@ module.exports = {
       return;
     }
 
-    ctx.setFont(FONT.body);
-    var toggleW = Math.max(uiSize(60, env), buttonWidth(ctx, 'OFF') + GAP * 2);
+    ctx.setFont(FONT.body, 'bold');
+    var toggleW = Math.max(uiSize(60, env), buttonWidth(ctx, 'Off') + GAP * 4);
     var toggleH = uiTouchSize(env, 48);
     var lx = layoutX(PAD, W - PAD * 2);
 
-    // WiFi section
-    ctx.setFont(FONT.label);
+    // WiFi section: a caps section label, the toggle a plain key (on = black).
     var ry = ly.reserve(toggleH);
-    ctx.fillText('WIFI', PAD, ry + Math.floor((toggleH - FONT.label) / 2));
-    drawButton(ctx, env, R.wifiEnabled ? 'ON' : 'OFF', W - PAD - toggleW, ry, toggleW, toggleH, 'wifi_toggle', { filled: R.wifiEnabled });
+    sectionLabel(ctx, env, 'Wi-Fi', ry + Math.floor((toggleH - FONT.label) / 2));
+    drawButton(ctx, env, R.wifiEnabled ? 'On' : 'Off', W - PAD - toggleW, ry, toggleW, toggleH, 'wifi_toggle', { filled: R.wifiEnabled, size: FONT.body });
 
     ly.rule(ctx, W - PAD * 2, PAD);
 
@@ -147,10 +145,9 @@ module.exports = {
     ly.gap(GAP * 2);
 
     // Bluetooth section
-    ctx.setFont(FONT.label);
     var btRy = ly.reserve(toggleH);
-    ctx.fillText('BLUETOOTH', PAD, btRy + Math.floor((toggleH - FONT.label) / 2));
-    drawButton(ctx, env, R.btEnabled ? 'ON' : 'OFF', W - PAD - toggleW, btRy, toggleW, toggleH, 'bt_toggle', { filled: R.btEnabled });
+    sectionLabel(ctx, env, 'Bluetooth', btRy + Math.floor((toggleH - FONT.label) / 2));
+    drawButton(ctx, env, R.btEnabled ? 'On' : 'Off', W - PAD - toggleW, btRy, toggleW, toggleH, 'bt_toggle', { filled: R.btEnabled, size: FONT.body });
 
     ly.rule(ctx, W - PAD * 2, PAD);
 

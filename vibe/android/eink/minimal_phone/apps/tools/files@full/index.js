@@ -158,7 +158,6 @@ module.exports = {
     // Centered app title, never the path: a long path left-truncated into the
     // header collided with Back and broke the centered-title convention.
     var y = drawHeader(ctx, env, 'Files');
-    y += GAP;
 
     if (env.documents) {
       ctx.setFont(FONT.body);
@@ -199,10 +198,10 @@ module.exports = {
     ctx.setFont(FONT.body);
     var fieldH = uiTouchSize(env, 64, { min: 60, max: 82 });
     var topW = Math.max(uiTouchSize(env, 64, { min: 62, max: 90 }), buttonWidth(ctx, 'Top'));
-    var goW = Math.max(uiTouchSize(env, 56, { min: 56, max: 78 }), buttonWidth(ctx, 'GO'));
+    var goW = Math.max(uiTouchSize(env, 56, { min: 56, max: 78 }), buttonWidth(ctx, 'Go'));
     var inputCols = layoutX(PAD, W - PAD * 2).split([topW, -1, goW], GAP);
 
-    drawButton(ctx, env, 'Top', inputCols[0].x, y, inputCols[0].w, fieldH, 'top_btn', { filled: env.input.pressed === 'top_btn' });
+    drawButton(ctx, env, 'Top', inputCols[0].x, y, inputCols[0].w, fieldH, 'top_btn');
     inputField(ctx, env, s, 'inputPath', {
       id: 'path_input',
       focusKey: 'inputFocus',
@@ -216,13 +215,11 @@ module.exports = {
       focusLineWidth: uiSize(RULE, env, { min: RULE, max: RULE + 2 }),
       hideOnSubmit: true
     });
-    var goPressed = env.input.pressed === 'go_btn';
-    drawButton(ctx, env, 'GO', inputCols[2].x, y, inputCols[2].w, fieldH, 'go_btn', { filled: goPressed });
+    drawButton(ctx, env, 'Go', inputCols[2].x, y, inputCols[2].w, fieldH, 'go_btn', { filled: true, size: FONT.body });
 
+    // Round 4: air between the field row and the list, not another rule;
+    // the rows carry their own separators.
     y += fieldH + GAP * 2;
-    var ruleH = uiControlStroke(env);
-    ctx.fillRect(PAD, y, W - PAD * 2, ruleH);
-    y += ruleH + GAP;
 
     var rawEntries = env.fs.readDirStat(s.path);
     var entries = rawEntries ? sortedEntries(rawEntries) : null;

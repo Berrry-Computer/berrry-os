@@ -23,11 +23,11 @@ module.exports = {
     ctx.setColor('#000000')
 
     var y = drawHeader(ctx, env, isKindle(env) ? 'Kindle port' : 'Unavailable')
-    y += GAP * 2
 
-    ctx.setFont(FONT.section)
+    // Round 4: the heading is bold body, not the legacy section size.
+    ctx.setFont(FONT.body, 'bold')
     ctx.fillText('Not available here yet', PAD, y)
-    y += FONT.section + GAP * 2
+    y += FONT.body + GAP * 2
 
     ctx.setFont(FONT.body)
     var lines = wrapText(ctx, spec, W - PAD * 2)

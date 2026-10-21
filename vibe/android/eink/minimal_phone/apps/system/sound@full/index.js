@@ -34,14 +34,14 @@ function renderVolumeStatus(ctx, env) {
   var st = volume.status(env);
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
-  var y = drawHeader(ctx, env, 'Sound') + GAP * 2;
+  var y = drawHeader(ctx, env, 'Sound');
   var pct = Math.round(Math.max(0, Math.min(1, +st.volume || 0)) * 100);
   ctx.setFont(FONT.body);
   ctx.fillText('Media volume', PAD, y);
   rightText(ctx, pct + '%', y, W);
   y += FONT.body + GAP;
   var barH = uiSize(24, env);
-  ctx.setLineWidth(RULE);
+  ctx.setLineWidth(uiLine(env, 2));
   ctx.strokeRect(PAD, y, W - PAD * 2, barH);
   ctx.setLineWidth(1);
   ctx.fillRect(PAD, y, Math.round((W - PAD * 2) * pct / 100), barH);
@@ -145,7 +145,6 @@ module.exports = {
     ctx.setColor('#000000');
 
     var y = drawHeader(ctx, env, 'Sound');
-    y += GAP * 2;
 
     if (!_loaded) {
       ctx.setFont(FONT.body);
@@ -191,7 +190,9 @@ module.exports = {
       var barW = W - barX - PAD - pctW;
       var barH = Math.max(12, Math.round(lineH / 2));
       var barY = y + Math.floor((lineH - barH) / 2);
+      ctx.setLineWidth(uiLine(env, 2));
       ctx.strokeRect(barX, barY, barW, barH);
+      ctx.setLineWidth(1);
       var fillW = Math.floor(barW * vol / maxVol);
       if (fillW > 0) ctx.fillRect(barX, barY, fillW, barH);
 
@@ -210,19 +211,14 @@ module.exports = {
 
     y += GAP * 3;
 
-    // Ringer mode
-    ctx.setFont(FONT.label);
-    ctx.fillText('RINGER MODE', PAD, y);
-    y += FONT.label + GAP * 2;
-
-    var modes = RINGER_MODES;
-    var modeW = Math.floor((W - PAD * 2 - GAP * 2) / 3);
-    for (var i = 0; i < modes.length; i++) {
-      var mx = PAD + i * (modeW + GAP);
-      var isCurrent = _ringerMode === modes[i].mode;
-      drawButton(ctx, env, modes[i].label, mx, y, modeW, 48, 'mode_' + i, { filled: isCurrent });
-    }
-    y += 48 + GAP * 3;
+    // Ringer mode: a caps section label over joined keys, the current one on.
+    y = sectionLabel(ctx, env, 'Ringer mode', y);
+    var modes = RINGER_MODES, cur = -1;
+    for (var mi = 0; mi < modes.length; mi++) if (_ringerMode === modes[mi].mode) cur = mi;
+    var modeH = Math.max(48, uiPx(env, 56));
+    drawSegmented(ctx, env, modes.map(function (m) { return m.label; }),
+                  PAD, y, W - PAD * 2, modeH, cur, 'mode_');
+    y += modeH + GAP * 3;
 
     // Instructions
     ctx.setFont(FONT.small);

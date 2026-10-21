@@ -1507,7 +1507,7 @@ module.exports = {
     var tr = env.cache('presentLabHeaderTransition');
     if (!env.layers || isEinkSlow(env)) {
       ctx.setColor('#111111');
-      ctx.setFont(FONT.title);
+      ctx.setFont(FONT.title, 'bold');
       ctx.fillText(this._pageTitleLabel(page), PAD, titleY);
       if (tr) env.cache('presentLabHeaderTransition', null);
       return;
@@ -1631,10 +1631,10 @@ module.exports = {
 
     ctx.setFont(FONT.tiny);
     ctx.setColor(inkMuted(env, '#77716A'));
-    ctx.fillText('MODEL = SLOT   PRESENT = CARD', f.x + GAP, f.y + GAP);
+    ctx.fillText('Model = slot   Present = card', f.x + GAP, f.y + GAP);
     ctx.setColor('#111111');
-    ctx.setFont(FONT.section);
-    var score = 'CAUGHT ' + (env.state.catches || 0);
+    ctx.setFont(FONT.body, 'bold');
+    var score = 'Caught ' + (env.state.catches || 0);
     ctx.fillText(score, f.x + GAP, f.y + GAP + FONT.tiny + GAP);
 
     var fresh = !env.layers.present('catch:' + CATCH_CARDS[0].key);
@@ -1901,7 +1901,7 @@ module.exports = {
     if (!stats.gpu || !env.layers.gl) {
       ctx.setColor('#111111'); ctx.fillRect(f.x, f.y, f.w, f.h);
       ctx.setColor('#FFFFFF'); ctx.setFont(FONT.section);
-      centerText(ctx, 'APP GLES REQUIRES GPU', f.y + f.h / 2 - FONT.section, env.w);
+      centerText(ctx, 'App GLES requires a GPU', f.y + f.h / 2 - FONT.section, env.w);
       return;
     }
     var r = this._shaderResources(env);

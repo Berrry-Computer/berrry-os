@@ -163,7 +163,6 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'Tuner');
-    y += PAD;
 
     var stale = (Date.now() - _lastHit) > 1200;
     var note = stale ? null : noteFromFreq(_freq);
@@ -181,9 +180,9 @@ module.exports = {
     // +70/+130/+158, meter at y+290). Under dpi-scaled fonts the meter's scale
     // labels and the status line landed on each other, and the note itself
     // stayed small while everything around it grew. Stack it instead.
-    var bigY = y + GAP * 2;
+    var bigY = y + GAP;
     var bigFS = Math.round(FONT.jumbo * 1.4);
-    ctx.setFont(bigFS);
+    ctx.setFont(bigFS, 'bold');
     var nameStr = note ? note.name : '--';
     var nm = ctx.measureText(nameStr);
     var octaveW = FONT.title;
@@ -206,7 +205,7 @@ module.exports = {
     if (targetIdx >= 0) {
       ctx.setFont(FONT.small);
       var tgt = STRINGS[targetIdx];
-      centerText(ctx, 'target  ' + tgt.name + '  ' + tgt.freq.toFixed(1) + ' Hz', stackY, w);
+      centerText(ctx, 'Target ' + tgt.name + ' · ' + tgt.freq.toFixed(1) + ' Hz', stackY, w);
     }
     stackY += FONT.small + GAP * 2;
 
@@ -217,8 +216,8 @@ module.exports = {
     var meterH = Math.max(70, Math.round(bigFS * 0.55));
     var midX = meterX + meterW / 2;
 
-    // Frame
-    ctx.setLineWidth(RULE);
+    // Frame: a plain 2px edge (round 4)
+    ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(meterX, meterY, meterW, meterH);
     // Tick marks at -50, -25, 0, +25, +50
     var ticks = [-50, -25, 0, 25, 50];
@@ -268,14 +267,14 @@ module.exports = {
     var status;
     var err = _mic.error(), perm = _mic.permState();
     if (err) status = err;
-    else if (perm === 'requesting' || perm === 'unknown') status = 'tap Allow on mic prompt';
-    else if (perm === 'checking') status = 'checking permission...';
-    else if (perm === 'denied') status = 'mic permission denied';
-    else if (!_mic.running()) status = 'starting mic...';
-    else if (stale) status = 'play a string';
-    else if (haveCents && Math.abs(displayCents) <= 5) status = 'IN TUNE';
-    else if (haveCents && displayCents < 0) status = 'flat — tighten';
-    else if (haveCents && displayCents > 0) status = 'sharp — loosen';
+    else if (perm === 'requesting' || perm === 'unknown') status = 'Tap Allow on the mic prompt';
+    else if (perm === 'checking') status = 'Checking permission...';
+    else if (perm === 'denied') status = 'Mic permission denied';
+    else if (!_mic.running()) status = 'Starting mic...';
+    else if (stale) status = 'Play a string';
+    else if (haveCents && Math.abs(displayCents) <= 5) { status = 'In tune'; ctx.setFont(FONT.body, 'bold'); }
+    else if (haveCents && displayCents < 0) status = 'Flat — tighten';
+    else if (haveCents && displayCents > 0) status = 'Sharp — loosen';
     else status = '';
     centerText(ctx, status,
                meterY + meterH + Math.round(GAP / 2) + FONT.small + GAP, w);
@@ -294,29 +293,19 @@ module.exports = {
     ctx.setFont(FONT.body);
     var strH = ctx.measureText('Mg').height;
     var hintY = h - hintH - GAP * 2;
-    var strY = hintY - strH - GAP * 3;
-    var slotW = w / 6;
-    ctx.setFont(FONT.body);
-    for (var si = 0; si < 6; si++) {
-      var sx = si * slotW;
-      var cx = sx + slotW / 2;
-      var sel = (si === targetIdx);
-      // Selection box
-      if (sel) {
-        ctx.setLineWidth(RULE);
-        ctx.strokeRect(sx + 6, strY - GAP, slotW - 12, strH + GAP * 2);
-      }
-      var lab = STRINGS[si].name;
-      var lm2 = ctx.measureText(lab);
-      ctx.fillText(lab, cx - lm2.width / 2, strY);
-      env.hitZone(sx, strY - GAP * 2, slotW, strH + GAP * 4, 'str_' + si);
-    }
+    // Round 4: the six strings are joined plain keys, the target one on.
+    var keyH = Math.max(48, uiPx(env, 56));
+    var strY = hintY - keyH - GAP * 2;
+    var strLabels = [];
+    for (var si = 0; si < 6; si++) strLabels.push(STRINGS[si].name);
+    ctx.setLineWidth(1);
+    drawSegmented(ctx, env, strLabels, PAD, strY, w - PAD * 2, keyH, targetIdx, 'str_');
 
     // Mode hint
     ctx.setFont(FONT.small);
     var modeTxt = (s.selectedStringMode === 'auto')
-      ? 'auto (1-6 to lock, ` for auto)'
-      : 'locked to ' + STRINGS[s.selectedStringMode].name + '  (` for auto)';
+      ? 'Auto (1-6 to lock, ` for auto)'
+      : 'Locked to ' + STRINGS[s.selectedStringMode].name + '  (` for auto)';
     centerText(ctx, modeTxt, hintY, w);
     env.hitZone(0, hintY - GAP, w, hintH + GAP * 2, 'mode_auto');
 

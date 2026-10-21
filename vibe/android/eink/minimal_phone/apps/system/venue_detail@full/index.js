@@ -37,13 +37,12 @@ module.exports = {
 
     var x = PAD, maxW = W - 2 * PAD, y = GAP;
 
-    // Name (title, wrapped, faux-bold)
-    ctx.setFont(FONT.title);
+    // Name (title, wrapped, real bold)
+    ctx.setFont(FONT.title, 'bold');
     var titleH = Math.ceil(FONT.title * 1.16);
     var nameLines = wrapLines(ctx, p.name || 'Venue', maxW);
     for (var i = 0; i < nameLines.length; i++) {
       ctx.fillText(nameLines[i], x, y);
-      ctx.fillText(nameLines[i], x + 1, y);
       y += titleH;
     }
     y += GAP;
@@ -75,7 +74,7 @@ module.exports = {
       var bw = Math.min(maxW, uiTouchSize(env, 260, { min: 260, max: 420 }));
       var bh = uiTouchSize(env, 56, { min: 56, max: 96 });
       var by = y + GAP * 2;
-      drawButton(ctx, env, 'Show on map', x, by, bw, bh, 'vd_center', { filled: true });
+      drawButton(ctx, env, 'Show on map', x, by, bw, bh, 'vd_center', { filled: true, size: FONT.body });
       env.cache('vdGoto', { lat: lat, lon: lon, name: p.name || '' });
     }
   },

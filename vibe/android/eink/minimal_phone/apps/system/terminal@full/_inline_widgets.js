@@ -224,8 +224,9 @@ function renderInlineWidgets(ctx, env, lines, geom) {
 
         // Card border on top, so it survives the child clearing its background.
         ctx.setColor('#000000');
-        ctx.setLineWidth(RULE);
+        ctx.setLineWidth(uiLine(env, 2));   // round 4: plain 2px edge
         ctx.strokeRect(geom.x, wy, geom.w, wh);
+        ctx.setLineWidth(1);
         count++;
     }
     return count;
@@ -258,9 +259,10 @@ function renderModalChips(ctx, env, lines, geom) {
 
         ctx.clip(geom.x, wy, geom.w, wh); ctx.clear('#FFFFFF'); ctx.unclip();
         ctx.setColor('#000000');
-        ctx.setLineWidth(RULE);
+        ctx.setLineWidth(uiLine(env, 2));
         if (down) ctx.fillRect(geom.x, wy, geom.w, wh);
         else ctx.strokeRect(geom.x, wy, geom.w, wh);
+        ctx.setLineWidth(1);
 
         ctx.setColor(down ? '#FFFFFF' : '#000000');
         ctx.setFont(FONT.body);

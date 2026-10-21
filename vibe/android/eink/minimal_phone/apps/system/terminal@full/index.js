@@ -400,7 +400,7 @@ function drawAgentLaunchFailure(ctx, env, s, y) {
     y += FONT.small + GAP * 2;
     var width = (env.w - PAD * 2 - GAP) / 2;
     var height = Math.max(48, uiMinTouchPx(env));
-    drawButton(ctx, env, 'Retry Agent', PAD, y, width, height, 'agent_retry');
+    drawButton(ctx, env, 'Retry agent', PAD, y, width, height, 'agent_retry');
     drawButton(ctx, env, 'Discard', PAD + width + GAP, y, width, height, 'agent_discard');
     return y + height + GAP;
 }
@@ -632,7 +632,7 @@ function agentTrackName(provider, id, tab) {
     var parts = id.split(':');
     if (parts.length > 1) shortId = parts[parts.length - 1];
     if (shortId.length > 10) shortId = shortId.substring(0, 4) + '..' + shortId.substring(shortId.length - 4);
-    return provider.toUpperCase() + (shortId ? ' ' + shortId : ' tab ' + tab);
+    return provider.charAt(0).toUpperCase() + provider.slice(1) + (shortId ? ' ' + shortId : ' tab ' + tab);
 }
 
 // Age since the tab's screen last changed, as the job strip shows it ("4m").
@@ -838,7 +838,7 @@ function syncTabs(env, s, frame) {
 // stdlib drawHeader consumes; ids match the existing env.input.hit dispatch.
 function headerActions(env, s) {
     var acts = [];
-    if (s.tabCount < MAX_TABS) acts.push({ label: 'New Tab', id: 'new_tab' });
+    if (s.tabCount < MAX_TABS) acts.push({ label: 'New tab', id: 'new_tab' });
     acts.push({ label: 'Keyboard', id: 'keyboard_btn' });
     if (!isKindleTerminal(env) && fileExists(env, BOOTSTRAP_SD)) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
     acts.push({ label: 'Info', id: 'info_btn' });
@@ -867,7 +867,7 @@ function headerActionH(env) {
 function headerActionsFit(ctx, env, title, acts) {
     var W = env.w;
     var backW = headerBackRight(ctx, env);
-    ctx.setFont(FONT.title);
+    ctx.setFont(FONT.title, 'bold');
     var titleW = ctx.measureText(title).width;
     ctx.setFont(FONT.back);
     var total = 0;
@@ -917,7 +917,7 @@ function drawTerminalHeader(ctx, env, title, acts) {
     // Title centered in the band left of the strip (drawHeader's rule, redone
     // here because the strip it reserved is not the one that got drawn).
     var bandL = headerBackRight(ctx, env) + GAP;  // sets FONT.back, so re-set below
-    ctx.setFont(FONT.title);
+    ctx.setFont(FONT.title, 'bold');
     var bandW = Math.max(0, ar - bandL);
     var titleText = truncateText(ctx, title, bandW);
     var tm = ctx.measureText(titleText);
@@ -948,7 +948,7 @@ function drawHeaderMenu(ctx, env, acts, headerY) {
     var menuH = acts.length * rowH + pad * 2;
     var mx = W - PAD - menuW, my = headerY;
     ctx.setColor('#FFFFFF'); ctx.fillRect(mx, my, menuW, menuH);
-    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(mx, my, menuW, menuH);
+    ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(mx, my, menuW, menuH); ctx.setLineWidth(1);
     ctx.setFont(FONT.body);
     for (var i = 0; i < acts.length; i++) {
         var ry = my + pad + i * rowH;
@@ -964,7 +964,7 @@ function drawHeaderMenu(ctx, env, acts, headerY) {
 function drawSetupScreen(ctx, env) {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'Terminal Setup');
+    var y = drawHeader(ctx, env, 'Terminal setup');
     var W = env.w;
     var bw = W - PAD * 2;
 
@@ -1131,7 +1131,7 @@ function drawInfoScreen(ctx, env) {
         var sec = page[s];
         for (var o = 0; o < sec.length; o++) {
             var op = sec[o];
-            if (op[0] === 'h') { ctx.setFont(FONT.body); ctx.fillText(op[1], PAD, y); }
+            if (op[0] === 'h') { drawCaps(ctx, env, op[1], PAD, y + infoOpHeight(op) - FONT.label - 4); }
             else if (op[0] === 'r') { ctx.setFont(FONT.small); ctx.fillText(op[1], PAD + GAP, y); }
             y += infoOpHeight(op);
         }
