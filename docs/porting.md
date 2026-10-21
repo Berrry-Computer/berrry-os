@@ -4,8 +4,9 @@ How a second device came to run the same ~150 apps, and what it would take for
 a third. Written from the Kindle port, which is finished enough to generalize
 from — see `kindle-berrry-os.md` for that port's blow-by-blow log.
 
-Kindle and iOS are two hosts of one shared QuickJS engine (`engine/`); Android
-is still its own JavaScriptCore stack. The layer picture, the native-vs-JS rule
+Kindle and iOS are two hosts of one shared QuickJS engine (`engine/`).
+Android builds either way: its default JavaScriptCore stack, or (`make ndk
+ENGINE=quickjs`) a third host of the same engine. The layer picture, the native-vs-JS rule
 and the engine/host contract: [architecture.md](architecture.md). iOS details:
 [iOS port](ios-berrry-os.md).
 
@@ -14,13 +15,17 @@ and the engine/host contract: [architecture.md](architecture.md). iOS details:
 **The portable layer is the JS widget contract, not the C host.**
 
 ```
-  app/jni/*.c                    ~13,000 lines   Android, JavaScriptCore
-  engine/*.c                      ~9,000 lines   QuickJS engine core
+  engine/*.c                     ~10,500 lines   QuickJS engine core
     engine/hosts/kindle.c          ~2,650 lines    Kindle host (+ macOS smoke)
-    app/ios/Runtime.m                ~700 lines    iOS host (UIKit, ObjC)
+    app/ios/Runtime.m                ~750 lines    iOS host (UIKit, ObjC)
+    app/jni/host_android.c         ~2,150 lines    Android host (ENGINE=quickjs)
+      + jni_bridge_qjs.c           ~4,500 lines      env.jni on QuickJS
+  app/jni main.c + jsc_bridge.c   ~7,100 lines   Android, JavaScriptCore
+    + renderer.c, widget.c, jni_bridge.c ...       (ENGINE=jsc, the default)
 
-  shared C between Android and engine/: ZERO
-    (both #include stb_truetype.h and stb_image.h; nothing else)
+  shared C between Android and engine/:
+    ENGINE=quickjs  the whole engine, plus engine/layers/
+    ENGINE=jsc      engine/layers/ and the stb_* headers only
 
   shared JS: vibe/android/eink/minimal_phone/**   ~150 apps, verbatim
 ```
@@ -31,16 +36,19 @@ share the C. That is not what happened on Android. The Kindle runner was written
 from scratch as a single standalone file (`tools/kindle/berrry-js-runner.c`);
 when iOS arrived it first `#include`d that file, and then the file was split into
 `engine/` plus per-device hosts behind `engine/berrry_host.h` (architecture.md,
-step 1). Kindle and iOS now share the engine C; Android does not.
+step 1). Kindle and iOS share the engine C, and Android does too when built
+with `ENGINE=quickjs` (architecture.md, step 6); its JSC build does not.
 
 This is worth stating plainly because it is both the good news and the debt:
 
 - **Good news:** a port does not need to understand, build, or refactor the
   Android host. It fills the `BerrryHost` table (display, input, terminals,
   http, capabilities) and inherits the whole engine and every app.
-- **Debt:** Android and the QuickJS engine still drift independently. A `ctx`
-  or `env` method added to `jsc_bridge.c` is silently missing from `engine/`
-  (and vice versa), and nothing catches it. Input *policy* is the exception:
+- **Debt:** while JSC is Android's default, Android's JSC runtime and the
+  QuickJS engine drift independently. A `ctx` or `env` method added to
+  `jsc_bridge.c` is silently missing from `engine/` (and vice versa), and
+  nothing catches it. The quickjs Android build closes that once it replaces
+  JSC. Input *policy* is the exception:
   gestures, focus, bubbling, claims and default Back live in one JS file,
   `lib/_runtime.js`, that both engines load (architecture.md, step 2).
 

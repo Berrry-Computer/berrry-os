@@ -101,6 +101,13 @@ file. Nothing in `engine/*.c` knows which device it runs on; there is no
       kindle.c        Kindle host + macOS host-smoke build + main()
 
   app/ios/Runtime.m   iOS host: fills BerrryHost from UIKit/ObjC services
+  app/jni/host_android.c
+                      Android host (make ndk ENGINE=quickjs): BerrryHost +
+                      the VibeAPI loop, env.web/clipboard/cache, services,
+                      file triggers, hot reload (see "The Android host")
+  app/jni/host_android_keys.c, jni_bridge_qjs.c, pty_android.c
+                      keys + IME through input.c, env.jni on QuickJS, the
+                      PTY spawn both Android engines share
   app/ios/Main.m      UIKit view, touch + keyboard translation
   app/ios/LayerPresenter.m
                       Core Animation presenter for env.layers
@@ -147,6 +154,16 @@ LayerSceneItem (texture, affine, opacity, clip, z) onto a holder + content
 CALayer pair with implicit actions off, so CA never tweens on its own and the
 engine clock stays the single source of truth (hit tests match what is
 shown). The display link runs at 60 fps while layers animate, 30 otherwise.
+
+Android (ENGINE=quickjs): `layer_cadence` AUTO, so INK on the 600x800 panel
+and VSYNC on the A142. The GLES worker (`app/jni/layer_gpu.c`, the same one
+the JSC runtime uses) composites on its own thread: `BerrryHost.layers_native`
+says so per frame, and the engine then skips its own capture and composite and
+`present` hands the frame to `layer_engine_gpu_capture_and_present`. When GL
+fails to attach, or fails later, the host detaches it and the CPU compositor
+takes over from the next frame. The setprops `debug.vibe.layer_cadence`,
+`layer_damage`, `ink_frame_ms` are copied into the BERRRY_* variables at
+startup, and `debug.vibe.layers_software=1` forces the CPU compositor.
 
 ## The host contract
 
@@ -199,7 +216,26 @@ optional; NULL means the documented default.
   term_resize(t,cols,rows)  TIOCSWINSZ        job winsize       nothing
   term_execute(t,argv_json) -                 run argv in job   no env.termExecute
   term_write_returns_status 0 (undefined)     1 (bool)
+  layers_native(r)          -                 -                 0: engine composites
+  fs_resolve(arg,write)     -                 -                 /sdcard/berry-os/vibe
+                                                                mapped onto the module
+                                                                root
+  state_file(spec,params)   -                 -                 one slugged file per
+                                                                route + sidecars
+  js_memory_limit           -                 -                 16 MB
+  omit_capabilities         0                 0                 env.capabilities set
 ```
+
+Android (`app/jni/host_android.c`) sets: `present` (ANativeWindow blit or the
+GL worker), `frame_begin`/`frame_end`, `battery_percent`, `describe` (only
+`system.hardwareKeyboard`), `install_env`, `raster_color` 1, `env_layers` 1,
+`layer_cadence` AUTO, `layers_native`, `keyboard_inset` (the IME inset, never
+negative, so no overlay keyboard), `gestures` (the JSC runtime's absolute
+thresholds, holds on MOVE), `http`, the `term_*` set over forkpty,
+`state_file` (the JSC paths), `fs_resolve` (absolute as-is, relative under
+VIBE_ROOT/data/), `js_memory_limit` 256 MB and `omit_capabilities` 1. Keys
+reach the engine as one dispatch each with the full description
+(`runner_set_key_event`), not as a synthetic hit id.
 
 The engine owns the VT state and reads terminal output from `t->master_fd`
 itself (non-blocking `read()`), so a host only supplies the process behind that
@@ -338,6 +374,104 @@ is a storage layout, not a policy, and changing it would orphan users' files.
 QuickJS has one env.timer slot (the visible screen's) where Android has one per
 widget, so a covered QuickJS screen's timer is parked, not run.
 
+## The Android host (step 6)
+
+`make ndk ENGINE=quickjs` builds `libvibe.so` from `engine/*.c`, QuickJS and
+the Android host instead of `main.c` + `jsc_bridge.c` on JavaScriptCore.
+`ENGINE=jsc` is the default, and both builds export the same symbols
+(`vibe_get_api`, `android_main`, `ANativeActivity_onCreate`,
+`vibe_handle_new_intent`) and register the same JNI natives. So the loader
+APK, `make loader-push-so`, `make apk` and the Java side are unchanged, and an
+A/B run is one rebuild plus one push. The quickjs build does not link libjsc.
+Each engine gets its own object dir (`build/obj`, `build/obj-quickjs`) and
+`make ndk` always re-installs `libvibe.so`, so switching engines never ships
+a stale link.
+
+What stays host-side, in `app/jni`:
+
+```
+  host_android.c       BerrryHost; the VibeAPI loop (startup/tick/render/
+                       handle_cmd/handle_input/shutdown); ANativeWindow
+                       present; touch -> kernel phases; launch intents and
+                       berrry:// links; env.web (WebView overlay), env.clipboard
+                       (ClipboardManager), env.http (net.c), env.cache and
+                       cacheShared (KVCache), one-shot env.timeout,
+                       env.invalidate, env.consumeAlarmFire, env.ui; services/*;
+                       claude-query.json, testbed.json, term_dump_req;
+                       inotify hot reload; stdout/stderr -> logcat (VibeQJS)
+  host_android_keys.c  hardware keys + IME commits through input.c's resolver
+                       (Alt layer, Sym/Ctrl latches); its own TU because
+                       input.h and engine.h define the same names
+  jni_bridge_qjs.c     env.jni on QuickJS: the same GC-wrapper handles,
+                       pin/release, proxies and async callbacks as jni_bridge.c,
+                       and the same native-method table for the Java side
+  pty_android.c        the shell spawn (bootstrap prefix, rcfile, codex
+                       proxy env), now shared by both Android engines
+  layer_gpu.c, webview.c, net.c, hotreload.c, kvcache.c, input.c
+                       unchanged; linked by both engines
+```
+
+Parity with the JSC runtime, feature by feature:
+
+```
+  feature                               QuickJS host
+  ------------------------------------  ----------------------------------------
+  drawing, text, images, fonts          engine (same widgets, same pixels as
+                                        Kindle/iOS; JSC used renderer.c)
+  touch: tap/hold/swipe/drag/cancel     done (kernel, JSC thresholds)
+  hardware keys, Alt/Sym/Ctrl           done (input.c resolver, per key)
+  IME text, backspace, keyboard inset   done (jni_bridge_qjs.c, latch/rearm)
+  env.jni (pin/release, proxies, async) done (port of jni_bridge.c)
+  env.web (WebView overlay, tabs)       done
+  env.http                              done (net.c)
+  env.clipboard                         done (ClipboardManager)
+  env.cache / cacheShared               done (KVCache; survives hot + .so reload)
+  env.state paths                       done (STATE_DIR/{spec}[/hash].json)
+  env.fs path rule                      done (absolute as-is, relative in data/)
+  env.timer / timeout / cancelTimers    done (timeout is a true one-shot)
+  services/* (init, tick, state)        done
+  claude-query.json bridge              done (vibe-data)
+  terminals, bell, term_dump_req        done; PTYs survive a .so swap
+  env.layers, GL worker, CPU fallback   done; INK auto on 600x800
+  hot reload of JS                      done, but a FULL context reload on any
+                                        .js change (JSC reloads one widget);
+                                        state, routes, PTYs, cache survive
+  loader .so swap                       done (own block magic "BQJS": a swap
+                                        between engines cold-starts)
+  launch intents, berrry:// links       done
+  testbed.json (in-app render to PNG)   done
+  _tb* primitives (testbed_runner)      missing (dev only)
+  env.capabilities                      unset, as on JSC
+```
+
+Known differences: a hot reload re-evaluates the stdlib, kernel and every
+widget (scratch state and focus reset). A cold start opens at the root like
+JSC; a reload restores the route stack from the route-session sidecar.
+Keyboard focus, bubbling and claims come from the same `lib/_runtime.js` both
+engines already run.
+
+`app/testbed` (`vibe-testbed`) stays on JSC. The engine's offscreen
+equivalent already exists: `berrry-js-runner-host`
+(`tools/kindle/render-app-host.sh`, any geometry via `BERRRY_RENDER_W/H`,
+fixture-backed `env.jni` through `--fakes`) renders the same engine code
+the quickjs `libvibe.so` runs. The in-app `testbed.json` trigger works on
+both engines.
+
+Tests without a device: `bash scripts/test-android-host.sh` builds
+`host_android.c` on the Mac under ASan + UBSan, with the real engine,
+QuickJS, input.c, kvcache.c and pty_android.c, and stand-ins for JNI, the
+WebView, net and inotify (`tools/android-host-harness/`). It drives the
+VibeAPI like the loader and checks: boot paints, a tap opens Todo, a
+hardware key plus an IME commit save exactly "ahi", Back pops, the
+claude-query bridge answers, testbed.json writes a PNG, a hot reload and a
+.so swap keep the routes, window loss stops presents, and exit frees the
+block. `HARNESS_W=1084 HARNESS_H=2412 HARNESS_DPI=420` runs the A142
+geometry. Device checks (GL, IME, WebView, e-ink): the checklist in the
+step 6 merge notes.
+
+JSC stays in the tree, and stays the default, until the quickjs build has
+passed those device checks on the MP01 and the A142.
+
 ## Adding a host
 
 1. Write `engine/hosts/<name>.c` (or an ObjC/Swift file in the app, as iOS
@@ -421,6 +555,13 @@ host decision.
      cannot express (page swipe, perspective). Tests:
      scripts/test-layer-model.sh (C), tools/kindle/layer-test.sh
      (QuickJS binding + frame loop, via dev/layertest@full).
-  6  maybe Android on QuickJS                                    open
-     app/jni becomes one more host of engine/.
+  6  Android on QuickJS                                    DONE (switch)
+     app/jni/host_android.c is one more host of engine/, built with
+     make ndk ENGINE=quickjs; ENGINE=jsc (main.c + jsc_bridge.c) stays
+     the default until device parity is shown. env.jni ported to
+     QuickJS (jni_bridge_qjs.c), PTY spawn shared (pty_android.c).
+     Engine hooks added: layers_native, fs_resolve, state_file,
+     js_memory_limit, omit_capabilities, runner_set_key_event. Kindle
+     and iOS unchanged (sweep byte-identical, iOS tests pass). Tests:
+     scripts/test-android-host.sh. See "The Android host (step 6)".
 ```

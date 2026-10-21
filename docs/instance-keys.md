@@ -99,6 +99,6 @@ Independent of keying, worth doing:
 
 ## Both hosts
 
-The QuickJS engine (`engine/`, Kindle + iOS hosts) shares no C with
-`jsc_bridge.c`. The key rule, `keyParams`, and `onParams` must land in both,
+The QuickJS engine (`engine/`: Kindle, iOS and the `ENGINE=quickjs` Android
+build) shares no C with `jsc_bridge.c`, Android's default runtime. The key rule, `keyParams`, and `onParams` must land in both,
 or be gated behind a capability (`docs/porting.md`).
