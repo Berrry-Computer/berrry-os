@@ -552,7 +552,7 @@ module.exports = {
       // Panel sized off the type, not off 600x800 pixel literals.
       var padY = GAP * 2;
       var panelH = padY * 2 + FONT.hero + GAP * 2 + RULE
-                 + FONT.body * 2 + GAP * 2 + FONT.section;
+                 + FONT.body * 2 + GAP * 2 + FONT.title;
       var panelW = Math.min(W - PAD * 2, Math.round(FONT.body * 18));
       var panelX = (W - panelW) / 2;
       var panelY = Math.max(PAD * 2, Math.floor((H - panelH) / 2 - FONT.body * 3));
@@ -563,8 +563,8 @@ module.exports = {
 
       var dy = panelY + padY;
       ctx.setColor('#000000');
-      ctx.setFont(FONT.hero);
-      centerText(ctx, 'YOU DIED', dy, W);
+      ctx.setFont(FONT.hero, 'bold');
+      centerText(ctx, 'You died', dy, W);
       dy += FONT.hero + GAP;
       ctx.fillRect(panelX + PAD, dy, panelW - PAD * 2, RULE); // divider rule
       dy += RULE + GAP;
@@ -573,12 +573,12 @@ module.exports = {
       dy += FONT.body + GAP;
       centerText(ctx, 'Gold ' + s.gold + '   Turns ' + s.turns, dy, W);
       dy += FONT.body + GAP;
-      ctx.setFont(FONT.section);
+      ctx.setFont(FONT.title, 'bold');
       centerText(ctx, 'Score ' + s.score, dy, W);
       dy = panelY + panelH + GAP * 3;
       var nbW = uiTouchSize(env, 160, { min: 160, max: 320 });
       var nbH = uiTouchSize(env, 48, { min: 48, max: 84 });
-      drawButton(ctx, env, 'New Game', (W - nbW) / 2, dy, nbW, nbH, 'newgame_btn', {filled: true});
+      drawButton(ctx, env, 'New game', (W - nbW) / 2, dy, nbW, nbH, 'newgame_btn', {filled: true, size: FONT.body});
       return;
     }
 
@@ -589,7 +589,7 @@ module.exports = {
     var barH = Math.max(16, Math.round(FONT.small * 1.15));
     var statusH = GAP * 3 + barH + FONT.small;
     var msgH = FONT.small + GAP + RULE;
-    var headerH = drawHeader(ctx, env, 'Rogue  Floor ' + s.dungeon);
+    var headerH = drawHeader(ctx, env, 'Rogue \u00b7 Floor ' + s.dungeon);
     var mapAreaH = H - headerH - msgH - statusH;
     var mapAreaW = W;
 
@@ -689,10 +689,12 @@ module.exports = {
     var barX = PAD + ctx.measureText('HP').width + GAP;
     var barW = Math.min(Math.round(W * 0.35), W - barX - PAD - ctx.measureText('00 / 00').width - GAP);
     var hpPct = Math.max(0, s.hp / s.maxHp);
-    ctx.setColor('#DDDDDD');
-    ctx.fillRoundRect(barX, row1Y, barW, barH, barH / 2);
+    // Round 4: square track with a 2px edge, solid fill (no gray, no pills).
     ctx.setColor('#000000');
-    if (hpPct > 0) ctx.fillRoundRect(barX, row1Y, Math.max(barH, Math.round(barW * hpPct)), barH, barH / 2);
+    ctx.setLineWidth(uiLine(env, 2));
+    ctx.strokeRect(barX, row1Y, barW, barH);
+    ctx.setLineWidth(1);
+    if (hpPct > 0) ctx.fillRect(barX, row1Y, Math.max(2, Math.round(barW * hpPct)), barH);
     ctx.fillText(s.hp + ' / ' + s.maxHp, barX + barW + GAP, row1Y + (barH - FONT.small) / 2);
 
     // Row 2: stat chips, evenly spread across the width

@@ -61,8 +61,8 @@ module.exports = {
     var desc = data.text || data.description || '';
     var compact = rows.length >= 5 || cols.length >= 3;
     var x = PAD, y = compact ? Math.max(4, Math.floor(PAD / 2)) : PAD, w = W - PAD * 2;
-    var titleFs = compact ? FONT.body : FONT.section;
-    ctx.setFont(titleFs);
+    var titleFs = compact ? FONT.body : FONT.title;
+    ctx.setFont(titleFs, 'bold');
     ctx.fillText(title, x, y);
     y += titleFs + (compact ? 3 : GAP);
 
@@ -93,7 +93,7 @@ module.exports = {
 
     var headerFs = Math.max(9, compact ? FONT.small - 2 : FONT.small);
     var headerH = headerFs + (compact ? 4 : 10);
-    ctx.setFont(headerFs);
+    ctx.setFont(headerFs, 'bold');
     var cx = x;
     ctx.setColor('#000000');
     ctx.fillRect(x, y, w, RULE);

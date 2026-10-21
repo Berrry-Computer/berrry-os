@@ -71,7 +71,7 @@ module.exports = {
     ctx.setColor('#000000');
 
     var ly = layoutY(PAD);
-    ctx.setFont(FONT.section);
+    ctx.setFont(FONT.title, 'bold');
     ly.text(ctx, (data && data.title) || 'Questions', { x: PAD, gap: GAP * 2 });
 
     if (!qs.length) {

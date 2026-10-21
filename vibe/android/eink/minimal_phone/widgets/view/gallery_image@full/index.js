@@ -129,7 +129,7 @@ module.exports = {
       ctx.setColor('#000000');
       ctx.fillRect(0, stripY, W, uiControlStroke(env));
       var qy = stripY + GAP;
-      ctx.setFont(FONT.body);
+      ctx.setFont(FONT.body, 'bold');
       var qm = centerText(ctx, 'Delete this photo?', qy, W);
       ctx.setFont(FONT.small);
       centerText(ctx, truncateText(ctx, cur.name || '', W - PAD * 2), qy + qm.height + GAP, W);

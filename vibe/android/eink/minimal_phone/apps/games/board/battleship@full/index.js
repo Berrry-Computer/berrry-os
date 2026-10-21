@@ -274,7 +274,7 @@ function fireAt(env, s, col, row) {
     if (env.vibrate) env.vibrate(80);
     var eShips = deserializeShips(s.enemyShipsSer);
     var name = sunkByShot(eShips, s.enemyView, col, row);
-    s.coordMsg = name ? ('SUNK ' + name + '!') : 'HIT!';
+    s.coordMsg = name ? ('Sunk ' + name + '!') : 'Hit!';
     if (allSunk(sunkFlags(eShips, s.enemyView))) { s.phase = 'over'; s.winner = 'player'; }
   } else {
     gridSet(s.enemyView, col, row, 2);
@@ -330,8 +330,8 @@ function fitButton(ctx, env, label, x, y, id, opts, align) {
   return { x: x, w: w, h: BTN_H };
 }
 // A text line at the cursor; returns the y for the next line.
-function textLine(ctx, text, x, y, fontSize) {
-  ctx.setFont(fontSize || FONT.small);
+function textLine(ctx, text, x, y, fontSize, bold) {
+  ctx.setFont(fontSize || FONT.small, bold ? 'bold' : undefined);
   ctx.fillText(text, x, y);
   return y + Math.round(ctx.measureText('M').height) + GAP;
 }
@@ -398,11 +398,23 @@ function drawMissMark(ctx, sx, sy, w, h, c, r) {
   ctx.setLineWidth(1);
 }
 
-// ── Big-board drawing ──────────────────────────────────────────────────────────
-function drawGrid(ctx, gox, goy, viewGrid, shipGrid, ships, showShips, label) {
+// Round-4 board label: 'Your fleet — tap to place' draws the part before
+// the dash as a caps section label and the rest as a plain caption.
+function boardLabel(ctx, env, label, x, y) {
+  var parts = String(label).split(' — ');
   ctx.setColor('#000000');
+  var ex = drawCaps(ctx, env, parts[0], x, y);
+  if (parts[1]) {
+    ctx.setFont(FONT.small);
+    ctx.fillText(parts[1], ex + GAP * 2, y);
+  }
+}
+
+// ── Big-board drawing ──────────────────────────────────────────────────────────
+function drawGrid(ctx, gox, goy, viewGrid, shipGrid, ships, showShips, label, env) {
+  ctx.setColor('#000000');
+  if (label) boardLabel(ctx, env, label, gox, goy - Math.round(FONT.small * 1.35));
   ctx.setFont(FONT.small);
-  if (label) ctx.fillText(label, gox, goy - Math.round(FONT.small * 1.35));
 
   for (var c = 0; c < COLS; c++) {
     var lx = gox + c * CELL_W + Math.floor((CELL_W - ctx.measureText(COL_LETTERS[c]).width) / 2);
@@ -695,11 +707,11 @@ module.exports = {
       drawGrid(ctx, gox, goy, s.enemyView,
                isOver ? s.enemyGrid : null,
                (s.phase === 'battle' || isOver) ? eShips : null,
-               isOver, isOver ? 'ENEMY FLEET (revealed)' : 'ENEMY OCEAN — tap to fire');
+               isOver, isOver ? 'Enemy fleet — revealed' : 'Enemy ocean — tap to fire', env);
     } else {
       var pShips = deserializeShips(s.playerShipsSer);
-      var plabel = s.phase === 'place' ? 'YOUR FLEET — tap to place' : 'YOUR FLEET';
-      drawGrid(ctx, gox, goy, s.playerHits, s.playerGrid, pShips, true, plabel);
+      var plabel = s.phase === 'place' ? 'Your fleet — tap to place' : 'Your fleet';
+      drawGrid(ctx, gox, goy, s.playerHits, s.playerGrid, pShips, true, plabel, env);
       if (s.phase === 'place' && s.placeIdx < SHIPS.length) {
         var nextSz = SHIPS[s.placeIdx].size;
         var valid = canPlace(s.playerGrid, s.placePreviewC, s.placePreviewR, nextSz, s.placeHoriz);
@@ -721,16 +733,17 @@ module.exports = {
         py = textLine(ctx, truncateText(ctx, hint, W - PAD * 2), PAD, py + 14, FONT.body);
       }
       ctx.setFont(FONT.body);
-      fitButton(ctx, env, 'Auto-Place', PAD, py, 'auto_place');
-      fitButton(ctx, env, 'New Game', W - PAD, py, 'new_game', {}, 'right');
+      fitButton(ctx, env, 'Auto-place', PAD, py, 'auto_place');
+      fitButton(ctx, env, 'New game', W - PAD, py, 'new_game', {}, 'right');
       return;
     }
 
     // battle / over footer: minimap on left, controls on right
     var MINI = miniCell(env, footerH);
     var miniW = COLS * MINI;
-    var miniLabel = bigIsTarget ? 'YOUR FLEET' : 'ENEMY OCEAN';
-    var miniY = textLine(ctx, miniLabel, PAD, footerY, FONT.small);
+    var miniLabel = bigIsTarget ? 'Your fleet' : 'Enemy ocean';
+    boardLabel(ctx, env, miniLabel, PAD, footerY);
+    var miniY = footerY + FONT.label + GAP;
     if (bigIsTarget) {
       drawMiniGrid(ctx, PAD, miniY, MINI, s.playerHits, s.playerGrid, 'fleet');
     } else {
@@ -749,21 +762,21 @@ module.exports = {
     ctx.setFont(FONT.body);
     var wT = buttonWidth(ctx, 'Target') + GAP;
     var wF = buttonWidth(ctx, 'Fleet') + GAP;
-    var wN = Math.min(buttonWidth(ctx, 'New Game') + GAP, colW);
+    var wN = Math.min(buttonWidth(ctx, 'New game') + GAP, colW);
     drawButton(ctx, env, 'Target', rx, ry, wT, BTN_H, 'view_target', { filled: bigIsTarget });
     drawButton(ctx, env, 'Fleet', rx + wT + GAP, ry, wF, BTN_H, 'view_fleet', { filled: !bigIsTarget });
     var tabsRight = rx + wT + GAP + wF;
     var newX = rx + colW - wN;
     ry += BTN_H + GAP;
     if (newX >= tabsRight + GAP * 2) {
-      drawButton(ctx, env, 'New Game', newX, footerY, wN, BTN_H, 'new_game', {});
+      drawButton(ctx, env, 'New game', newX, footerY, wN, BTN_H, 'new_game', {});
     } else {
-      drawButton(ctx, env, 'New Game', rx, ry, wN, BTN_H, 'new_game', {});
+      drawButton(ctx, env, 'New game', rx, ry, wN, BTN_H, 'new_game', {});
       ry += BTN_H + GAP;
     }
 
     if (isOver) {
-      ry = textLine(ctx, s.winner === 'player' ? 'YOU WIN!' : 'YOU LOSE', rx, ry, FONT.title);
+      ry = textLine(ctx, s.winner === 'player' ? 'You win!' : 'You lose', rx, ry, FONT.title, true);
       var acc = s.shots > 0 ? '  ' + Math.round(s.hits * 100 / s.shots) + '%' : '';
       textLine(ctx, 'Shots ' + s.shots + '  Hits ' + s.hits + acc, rx, ry, FONT.small);
       return;
@@ -780,7 +793,9 @@ module.exports = {
       ctx.setFont(FONT.body);
       var ibH = Math.round(ctx.measureText('M').height) + GAP;
       var ibW = buttonWidth(ctx, 'A10_') + GAP;
+      ctx.setLineWidth(uiLine(env, 2));
       ctx.strokeRect(rx, ry, ibW, ibH);
+      ctx.setLineWidth(1);
       var disp = s.coordInput.length > 0 ? s.coordInput + '_' : 'A1';
       var dm = ctx.measureText(disp);
       ctx.fillText(disp, rx + Math.floor((ibW - dm.width) / 2), ry + Math.floor((ibH - dm.height) / 2));

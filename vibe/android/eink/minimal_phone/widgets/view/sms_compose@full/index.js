@@ -121,7 +121,7 @@ module.exports = {
     var s = env.state;
 
     if (!hasJni(env, 'contentProvider')) {
-      drawUnavailable(ctx, env, 'New Message',
+      drawUnavailable(ctx, env, 'New message',
         'Messages need the Android SMS content provider, which this device does not provide.');
       return;
     }
@@ -129,12 +129,9 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'New Message');
-    y += GAP * 2;
+    var y = drawHeader(ctx, env, 'New message');
 
-    ctx.setFont(FONT.label);
-    ctx.fillText('TO', PAD, y);
-    y += FONT.label + GAP;
+    y = sectionLabel(ctx, env, 'To', y);
 
     inputField(ctx, env, s, 'composeNumber', {
       id: 'to_field',
@@ -180,9 +177,7 @@ module.exports = {
       y += GAP;
     }
 
-    ctx.setFont(FONT.label);
-    ctx.fillText('MESSAGE', PAD, y);
-    y += FONT.label + GAP;
+    y = sectionLabel(ctx, env, 'Message', y);
 
     inputField(ctx, env, s, 'msgBuf', {
       id: 'msg_field',
@@ -199,7 +194,7 @@ module.exports = {
 
     var canSend = s.composeNumber.trim().length > 0 && s.msgBuf.trim().length > 0;
     var sendLabel = _sending ? 'Sending...' : (_sendErr ? 'Retry' : 'Send');
-    drawButton(ctx, env, sendLabel, PAD, y, W - PAD * 2, 52, 'send_btn', { filled: canSend });
+    drawButton(ctx, env, sendLabel, PAD, y, W - PAD * 2, 52, 'send_btn', { filled: canSend, size: FONT.body });
 
     if (_sendErr) {
       ctx.setColor('#000000');

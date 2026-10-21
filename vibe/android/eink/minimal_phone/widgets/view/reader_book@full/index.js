@@ -115,7 +115,7 @@ module.exports = {
   init(env) {
     var p = env.params || {};
     initState(env, {
-      bookName: p.name || 'READING',
+      bookName: p.name || 'Reading',
       bookPath: p.path || null,
       content: null,
       fontSize: FONT.body

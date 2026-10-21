@@ -83,12 +83,13 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'POMODORO');
+    var y = drawHeader(ctx, env, 'Pomodoro');
 
-    // Session counter
+    // Session counter: a plain caption on the right margin under the rule.
     ctx.setFont(FONT.small);
-    var sessionText = s.completed + ' / ' + s.totalSessions;
-    rightText(ctx, sessionText, PAD, W);
+    var sessionText = 'Session ' + s.completed + ' of ' + (s.totalSessions != null ? s.totalSessions : '-');
+    rightText(ctx, sessionText, y, W - PAD);
+    y += FONT.small + GAP;
 
     // Buttons at bottom
     var btnH = 50;
@@ -102,8 +103,8 @@ module.exports = {
 
     var timeStr = pad2(Math.floor(s.remaining / 60)) + ':' + pad2(s.remaining % 60);
 
-    var fontSize = Math.min(38, Math.floor(timeAreaH * 0.8));
-    ctx.setFont(fontSize);
+    var fontSize = Math.min(FONT.jumbo, Math.floor(timeAreaH * 0.8));
+    ctx.setFont(fontSize, 'bold');
     centerText(ctx, timeStr, timeTop + Math.floor((timeAreaH - fontSize) / 2), W);
 
     // Progress bar
@@ -111,14 +112,16 @@ module.exports = {
     var totalSecs = env.params.duration * 60;
     var progress = 1 - s.remaining / totalSecs;
     var barW = W - PAD * 2;
+    ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(PAD, barY, barW, 6);
+    ctx.setLineWidth(1);
     if (progress > 0) ctx.fillRect(PAD, barY, Math.floor(barW * progress), 6);
 
     // Buttons
     ctx.setFont(FONT.body);
-    var startLabel = s.running ? 'PAUSE' : 'START';
-    drawButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'start', {});
-    drawButton(ctx, env, 'RESET', PAD * 2 + btnW, btnY, btnW, btnH, 'reset', {});
+    var startLabel = s.running ? 'Pause' : 'Start';
+    drawButton(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'start', { filled: true, size: FONT.body });
+    drawButton(ctx, env, 'Reset', PAD * 2 + btnW, btnY, btnW, btnH, 'reset', { size: FONT.body });
   },
 
   destroy(env) {

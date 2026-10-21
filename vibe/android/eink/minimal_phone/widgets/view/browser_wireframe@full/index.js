@@ -37,7 +37,7 @@ function drawWindow(ctx, env, y, label) {
   ctx.fillRect(x + w - edge, y, edge, h);
   ctx.fillRect(x, y + h - edge, w, edge);
   ctx.setColor('#ffffff');
-  wfText(ctx, 'WINDOW FRAME: ' + (label || 'browser window'), x + GAP, y + 8, FONT.small);
+  wfText(ctx, 'Window frame: ' + (label || 'browser window'), x + GAP, y + 8, FONT.small);
   ctx.setColor('#000000');
   return { x: x + edge + GAP, y: y + titleH + GAP, w: w - edge * 2 - GAP * 2, h: h - titleH - edge - GAP * 2 };
 }

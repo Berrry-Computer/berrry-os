@@ -298,7 +298,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
 
     // Header
-    var title = 'Word Chain';
+    var title = 'Word chain';
     var y = drawHeader(ctx, env, title);
 
     // Difficulty tabs, sized to their labels -- a flat 120px clipped
@@ -311,8 +311,9 @@ module.exports = {
     var tab4x = PAD + tabW + GAP;
 
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'Easy (3)', tab3x, tabY, tabW, tabH, 'diff3', {filled: s.difficulty === 3});
-    drawButton(ctx, env, 'Hard (4)', tab4x, tabY, tabW, tabH, 'diff4', {filled: s.difficulty === 4});
+    // Round 4: the two difficulties are joined keys sharing one edge.
+    drawSegmented(ctx, env, ['Easy (3)', 'Hard (4)'], tab3x, tabY, tab4x + tabW - tab3x, tabH,
+                  s.difficulty === 3 ? 0 : (s.difficulty === 4 ? 1 : -1), ['diff3', 'diff4']);
 
     // Puzzle info
     var par = getPuzzle(s.difficulty, s.puzzleIndex)[2];
@@ -358,7 +359,7 @@ module.exports = {
     // doing; fold them away so the chain keeps its rows above the keyboard.
     var compact = s.guessFocus && kbInset > 0;
     ctx.setFont(FONT.body);
-    var btnW = Math.max(130, buttonWidth(ctx, 'New Puzzle') + GAP);
+    var btnW = Math.max(130, buttonWidth(ctx, 'New puzzle') + GAP);
     var btnH = compact ? 0 : uiTouchSize(env, 48, { min: 48, max: 84 });
     var btnY = bottomY - PAD - btnH;
     var arrowH = compact ? 0 : uiTouchSize(env, 48, { min: 48, max: 84 });
@@ -397,8 +398,8 @@ module.exports = {
 
       if (s.won && i === s.chain.length - 1) {
         ctx.setColor('#000000');
-        ctx.setFont(FONT.body);
-        ctx.fillText('WIN!', chainX + wordWidth(env, s.chain[i].length) + GAP * 2,
+        ctx.setFont(FONT.body, 'bold');
+        ctx.fillText('Win!', chainX + wordWidth(env, s.chain[i].length) + GAP * 2,
                      rowY + Math.floor((wm.cellH - FONT.body) / 2));
       }
     }
@@ -444,7 +445,7 @@ module.exports = {
 
     // Status on the right of the same row: win rating or the invalid flash.
     if (s.won) {
-      ctx.setFont(FONT.title);
+      ctx.setFont(FONT.title, 'bold');
       ctx.setColor('#000000');
       rightText(ctx, moves <= par ? 'Perfect!' : (moves <= par + 1 ? 'Great!' : 'Solved!'), movesY, W);
     } else if (s.invalidFlash > 0) {
@@ -479,9 +480,9 @@ module.exports = {
                  hintX, arrowY + Math.floor((arrowH - FONT.small) / 2));
 
     // Buttons row -- sized to the widest label; a flat 130px clipped
-    // 'New Puzzle' to 'Ne...' at Kindle font size.
+    // 'New puzzle' to 'Ne...' at Kindle font size.
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'New Puzzle', PAD, btnY, btnW, btnH, 'new_puzzle', {});
+    drawButton(ctx, env, 'New puzzle', PAD, btnY, btnW, btnH, 'new_puzzle', {});
     drawButton(ctx, env, s.won ? 'Next' : 'Reset', PAD + btnW + GAP, btnY, btnW, btnH, 'next_puzzle', {});
   },
 

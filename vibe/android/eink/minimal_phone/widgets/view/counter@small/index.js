@@ -18,14 +18,14 @@ module.exports = {
     centerText(ctx, label, PAD, W)
 
     // Count
-    ctx.setFont(32)
-    centerText(ctx, '' + s.count, H / 2 - 20, W)
+    ctx.setFont(FONT.hero, 'bold')
+    centerText(ctx, '' + s.count, Math.floor((H - FONT.hero) / 2), W)
 
     // Buttons -- taps are handled in onInput by id
     var btnW = (W - PAD * 2 - GAP) / 2
     var btnY = H - 50 - PAD
-    drawButton(ctx, env, '-', PAD, btnY, btnW, 50, 'dec')
-    drawButton(ctx, env, '+', PAD + btnW + GAP, btnY, btnW, 50, 'inc')
+    drawButton(ctx, env, '\u2212', PAD, btnY, btnW, 50, 'dec', { size: FONT.title })
+    drawButton(ctx, env, '+', PAD + btnW + GAP, btnY, btnW, 50, 'inc', { size: FONT.title })
   },
 
   onInput(events, env) {

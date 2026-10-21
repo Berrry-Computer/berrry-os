@@ -76,16 +76,11 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var headerH = drawHeader(ctx, env, title.toUpperCase());
-
-    // Clear done button in header area
+    // Clear-done is the header's right-hand action (same 'clear_done' id).
     var hasDone = false;
     for (var di = 0; di < items.length; di++) { if (items[di].done) { hasDone = true; break; } }
-    if (hasDone) {
-      ctx.setFont(FONT.label);
-      var clrM = ctx.measureText('Clear');
-      drawButton(ctx, env, 'Clear', W - PAD - clrM.width - GAP * 2, PAD - 2, clrM.width + GAP * 2, 28, 'clear_done');
-    }
+    var headerH = drawHeader(ctx, env, title,
+                             hasDone ? { action: { label: 'Clear', id: 'clear_done' } } : null);
 
     // Input area at bottom
     ctx.setFont(FONT.small);
@@ -104,7 +99,7 @@ module.exports = {
     });
 
     // Items area
-    var startY = headerH + 1 + GAP;
+    var startY = headerH;
     var listH = inputY - startY;
     var maxVisible = Math.floor(listH / LINE_H);
 
@@ -129,13 +124,8 @@ module.exports = {
       }
 
       env.hitZone(0, iy, W - arrowW, LINE_H, String(i));
-      ctx.strokeRect(PAD, iy + Math.floor((LINE_H - CHECK) / 2), CHECK, CHECK);
-      if (item.done) {
-        var cx = PAD;
-        var cy = iy + Math.floor((LINE_H - CHECK) / 2);
-        ctx.drawLine(cx, cy, cx + CHECK, cy + CHECK);
-        ctx.drawLine(cx + CHECK, cy, cx, cy + CHECK);
-      }
+      drawCheckbox(ctx, env, PAD, iy + Math.floor((LINE_H - CHECK) / 2), CHECK, !!item.done);
+      if (rowPressed) ctx.setColor('#FFFFFF');
 
       var textMaxW = (W - arrowW) - (PAD + CHECK + GAP) - PAD;
       var dispText = truncateText(ctx, item.text, textMaxW);

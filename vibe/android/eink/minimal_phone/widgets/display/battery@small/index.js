@@ -18,7 +18,7 @@ module.exports = {
     ctx.setColor('#000000');
 
     // Battery percentage
-    ctx.setFont(FONT.title);
+    ctx.setFont(FONT.title, 'bold');
     var label = known != null ? pct + '%' : '--';
     var tm = ctx.measureText(label);
     ctx.fillText(label, PAD, Math.floor((H - tm.height) / 2));
@@ -29,11 +29,13 @@ module.exports = {
     var barY = Math.floor(H / 2) - Math.floor(barH / 2);
     var barW = Math.min(200, W - barX - PAD - 4);
 
+    ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(barX, barY, barW, barH);
+    ctx.setLineWidth(1);
     ctx.fillRect(barX + barW, barY + 5, 4, 10);
 
     var fillW = Math.floor((barW - 4) * pct / 100);
-    ctx.fillRect(barX + 2, barY + 2, fillW, barH - 4);
+    ctx.fillRect(barX + 3, barY + 3, Math.max(0, fillW - 2), barH - 6);
   },
 
   destroy(env) {

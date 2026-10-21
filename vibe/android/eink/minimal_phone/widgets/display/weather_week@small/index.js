@@ -218,10 +218,10 @@ module.exports = {
     var y = pad;
 
     // Header: title + city, single line if room else stacked
-    ctx.setFont(FONT.label);
-    var title = 'THIS WEEK';
-    var titleM = ctx.measureText(title);
-    ctx.fillText(title, pad, y);
+    // Round 4: the section label is the only caps (drawCaps tracks it).
+    var title = 'This week';
+    var titleM = { width: capsWidth(ctx, env, title), height: textHeight(ctx) };
+    drawCaps(ctx, env, title, pad, y);
 
     if (s.name) {
       ctx.setFont(FONT.small);
@@ -234,9 +234,7 @@ module.exports = {
         titleM.height = nm.height;
       }
     }
-    y += titleM.height + 4;
-    ctx.fillRect(pad, y, W - pad * 2, RULE);
-    y += RULE + 4;
+    y += titleM.height + GAP;
 
     if (!s.daily) {
       ctx.setFont(FONT.body);
@@ -270,7 +268,9 @@ module.exports = {
       if (dw > dayW) dayW = dw;
     }
     var tempStr = '00/00';
+    ctx.setFont(bodyFont, 'bold');
     var tempW = ctx.measureText(tempStr).width;
+    ctx.setFont(bodyFont);
 
     var colDay = pad;
     var colIcon = colDay + dayW + GAP;
@@ -298,6 +298,7 @@ module.exports = {
         ctx.fillRect(lX, trackY - 3, Math.max(hX - lX, 6), 6);
       }
 
+      ctx.setFont(bodyFont, 'bold');
       var tl = f.lo + '/' + f.hi;
       var tlm = ctx.measureText(tl);
       ctx.fillText(tl, W - pad - tlm.width, ry + Math.floor((rowH - tlm.height) / 2));

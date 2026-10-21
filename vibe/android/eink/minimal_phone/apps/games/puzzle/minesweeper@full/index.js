@@ -248,11 +248,11 @@ module.exports = {
 
     // Bottom area
     if (s.gameOver) {
-      ctx.setFont(FONT.title);
-      centerText(ctx, 'GAME OVER', layout.statusY, W);
+      ctx.setFont(FONT.title, 'bold');
+      centerText(ctx, 'Game over', layout.statusY, W);
     } else if (s.won) {
-      ctx.setFont(FONT.title);
-      centerText(ctx, 'YOU WIN!', layout.statusY, W);
+      ctx.setFont(FONT.title, 'bold');
+      centerText(ctx, 'You win!', layout.statusY, W);
     }
 
     ctx.setFont(FONT.body);
@@ -267,13 +267,13 @@ module.exports = {
     }
     var fx = layout.footerInset;
     drawButton(ctx, env, 'Menu', fx, layout.footerY, sideW, btnH, 'menu', {});
-    drawButton(ctx, env, s.flagMode ? 'Flag' : 'Reveal', fx + sideW + colGap, layout.footerY, modeW, btnH, 'flag_toggle', s.flagMode ? {filled: true} : {});
+    drawButton(ctx, env, s.flagMode ? 'Flag' : 'Reveal', fx + sideW + colGap, layout.footerY, modeW, btnH, 'flag_toggle', s.flagMode ? {filled: true, size: FONT.body} : {size: FONT.body});
     drawButton(ctx, env, 'New', fx + sideW + colGap + modeW + colGap, layout.footerY, sideW, btnH, 'newgame', {});
   },
 
   _drawMenu: function(ctx, env, y) {
     var W = env.w;
-    ctx.setFont(FONT.title);
+    ctx.setFont(FONT.title, 'bold');
     var btnW = Math.min(W - PAD * 2, uiTouchSize(env, 560, { min: Math.min(560, W - PAD * 2), max: 760 }));
     var btnH = uiTouchSize(env, 62, { min: 56, max: 84 });
     var gap = uiTouchSize(env, 20, { min: GAP * 2, max: GAP * 4 });
@@ -282,10 +282,11 @@ module.exports = {
     // 800px phone; on the 1648px Kindle it stranded the buttons in the top
     // third with ~760px of blank screen underneath.
     var by = y + Math.max(GAP * 3, Math.floor((env.h - y - blockH) * 0.38));
-    centerText(ctx, 'Choose Difficulty', by, W);
+    centerText(ctx, 'Choose difficulty', by, W);
 
     var bx = Math.floor((W - btnW) / 2);
     by += FONT.title + gap * 2;
+    ctx.setFont(FONT.body);
 
     drawButton(ctx, env, 'Easy (8x10, 10 mines)', bx, by, btnW, btnH, 'diff_easy', {});
     drawButton(ctx, env, 'Medium (10x14, 25)', bx, by + btnH + gap, btnW, btnH, 'diff_medium', {});
