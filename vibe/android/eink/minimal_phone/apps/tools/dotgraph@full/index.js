@@ -347,7 +347,7 @@ module.exports = {
     g.order.forEach(function (id) {
       var nd = lay.pos[id]; if (!nd) return;
       var x = TX(nd.x), y = TY(nd.y), bw = nd.w * scale, bh = nd.h * scale;
-      ctx.setColor('#FFFFFF'); ctx.fillRoundRect(x, y, bw, bh, 6);
+      ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, bw, bh);   // square corners
       ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(x, y, bw, bh);
       ctx.setFont(fs, '');
       var lbl = g.nodes[id].label, m = ctx.measureText(lbl);
@@ -360,24 +360,18 @@ module.exports = {
     // Big touch targets on an OPAQUE panel — drawButton only strokes an outline,
     // so without a solid backing the graph lines bleed through and the glyphs
     // vanish on e-ink.
-    var bh2 = 64, zw = 72, fw = 104, gap = 12, ipad = 14;
-    var clusterW = zw + gap + zw + gap + fw;
+    // Round 4: joined plain keys (one shared 2px edge), natural size on tall
+    // screens, on an opaque backing with no frame of its own.
+    var bh2 = Math.max(48, uiPx(env, 60)), zw = uiPx(env, 72), ipad = GAP;
+    var clusterW = zw * 3;
     var ox = w - PAD - clusterW;
-    var ix = ox + zw + gap;
-    var fx = ix + zw + gap;
     var cy0 = h - PAD - bh2;
 
     ctx.setColor('#FFFFFF');
     ctx.fillRect(ox - ipad, cy0 - ipad, clusterW + ipad * 2, bh2 + ipad * 2);
     ctx.setColor('#000000');
-    ctx.setLineWidth(2);
-    ctx.strokeRect(ox - ipad, cy0 - ipad, clusterW + ipad * 2, bh2 + ipad * 2);
-
-    ctx.setFont(FONT.title, '');
-    drawButton(ctx, env, '-', ox, cy0, zw, bh2, 'zoom_out', {});
-    drawButton(ctx, env, '+', ix, cy0, zw, bh2, 'zoom_in', {});
-    ctx.setFont(FONT.body, '');
-    drawButton(ctx, env, 'Fit', fx, cy0, fw, bh2, 'fit_btn', {});
+    drawSegmented(ctx, env, ['−', '+', 'Fit'], ox, cy0, clusterW, bh2, -1,
+                  ['zoom_out', 'zoom_in', 'fit_btn'], { size: FONT.body });
 
     // zoom % readout on its own opaque chip
     ctx.setFont(FONT.small, '');

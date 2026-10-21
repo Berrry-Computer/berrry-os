@@ -32,21 +32,24 @@ module.exports = {
     ctx.setColor('#000000');
 
     var pad = GAP;
-    ctx.setFont(FONT.small);
-    ctx.fillText('Pick a city:', pad, pad);
+    // The prompt is the title here: bold body (round 4).
+    ctx.setFont(FONT.body, 'bold');
+    ctx.fillText('Pick a city', pad, pad);
 
-    var top = pad + FONT.small + GAP;
+    var top = pad + textHeight(ctx) + GAP * 2;
     var cols = 2;
     var rows = Math.ceil(CITIES.length / cols);
     var bw = Math.floor((W - pad * 2 - GAP * (cols - 1)) / cols);
-    var bh = Math.max(48, Math.floor((H - top - pad - GAP * (rows - 1)) / rows));
+    // Keys keep a natural height (uiKeyHeight); a tall box leaves air below
+    // instead of stretching them into slabs.
+    var fit = Math.floor((H - top - pad - GAP * (rows - 1)) / rows);
+    var bh = Math.max(48, Math.min(fit, uiKeyHeight(env, bw)));
 
-    ctx.setFont(FONT.body);
     for (var i = 0; i < CITIES.length; i++) {
       var c = i % cols, r = Math.floor(i / cols);
       var bx = pad + c * (bw + GAP);
       var by = top + r * (bh + GAP);
-      drawButton(ctx, env, CITIES[i], bx, by, bw, bh, 'city:' + i);
+      drawButton(ctx, env, CITIES[i], bx, by, bw, bh, 'city:' + i, { size: FONT.body });
     }
   }
 };

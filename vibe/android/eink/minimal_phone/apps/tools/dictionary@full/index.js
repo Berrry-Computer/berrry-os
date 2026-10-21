@@ -101,7 +101,6 @@ function renderSearch(ctx, env) {
   var s = env.state;
 
   var y = drawHeader(ctx, env, 'Dictionary');
-  y += GAP;
 
   var fieldH = uiTouchSize(env, 64, { min: 60, max: 82 });
   inputField(ctx, env, s, 'query', {
@@ -120,12 +119,8 @@ function renderSearch(ctx, env) {
   y += fieldH + GAP * 2;
 
   if (s.history && s.history.length > 0) {
-    ctx.setFont(FONT.small);
-    ctx.fillText('RECENT', PAD, y);
-    y += FONT.small + GAP;
+    y = sectionLabel(ctx, env, 'Recent', y);
     var ruleH = uiControlStroke(env);
-    ctx.fillRect(PAD, y, w - PAD * 2, ruleH);
-    y += ruleH + GAP;
 
     var rowH = uiTouchSize(env, 64, { min: 60, max: 84 });
     pageList(ctx, env, {
@@ -157,7 +152,7 @@ function renderResult(ctx, env) {
   var word = s.word;
   var top = drawHeader(ctx, env, word);
   var innerW = w - PAD * 2;
-  var y = top + GAP;
+  var y = top;
 
   // Still out? Show progress, and give up after our own deadline so a request
   // that never calls back cannot leave the screen stuck on "Looking up...".
@@ -245,11 +240,9 @@ function entryBlocks(ctx, env, entry, innerW) {
 
   for (var b = 0; b < blks.length; b++) {
     (function (blk) {
-      ctx.setFont(FONT.section);
-      blocks.push({ h: FONT.section + GAP + RULE + GAP, draw: function (x, y) {
-        ctx.setColor('#000000'); ctx.setFont(FONT.section);
-        ctx.fillText(blk.pos || 'Definition', x, y);
-        ctx.fillRect(x, y + FONT.section + 4, innerW, RULE);
+      // Part of speech: a round-4 caps section label, no rule of its own.
+      blocks.push({ h: GAP + FONT.label + GAP * 2, draw: function (x, y) {
+        sectionLabel(ctx, env, blk.pos || 'Definition', y + GAP, { x: x, w: innerW });
       }});
 
       for (var d = 0; d < blk.defs.length; d++) {
@@ -263,8 +256,9 @@ function entryBlocks(ctx, env, entry, innerW) {
           }
           var hh = lines.length * stepLH + (exLines ? exLines.length * (FONT.small + 4) + 4 : 0) + GAP;
           blocks.push({ h: hh, draw: function (x, y) {
-            ctx.setColor('#000000'); ctx.setFont(stepF);
+            ctx.setColor('#000000'); ctx.setFont(stepF, 'bold');
             ctx.fillText(n + '.', x, y);
+            ctx.setFont(stepF);
             for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + gut, y + i * stepLH);
             if (!exLines) return;
             var ey = y + lines.length * stepLH + 4;

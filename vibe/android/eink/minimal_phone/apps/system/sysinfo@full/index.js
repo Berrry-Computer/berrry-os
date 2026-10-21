@@ -21,8 +21,7 @@ module.exports = {
 
     var W = env.w;
     var contentW = W - PAD * 2;
-    var ly = layoutY(drawHeader(ctx, env, 'System'));
-    ly.gap();
+    var ly = layoutY(drawHeader(ctx, env, 'System') - GAP);
 
     var rowH = uiSize(36, env, { min: 36, max: 50 });
     var sectionH = uiSize(36, env, { min: 36, max: 52 });
@@ -36,12 +35,12 @@ module.exports = {
     // here scrolls, so it has to be fitted to the panel. At the phone's dpi the
     // scaled rows added up to just over 800px and Uptime fell off the bottom.
     var SECTIONS = 5, ROWS = 10, DIVIDERS = 4;
-    var avail = env.h - ly.y - GAP - DIVIDERS * (Math.floor(GAP / 2) + RULE + GAP);
+    var avail = env.h - ly.y - GAP - DIVIDERS * (GAP * 2);
     var needed = SECTIONS * sectionH + ROWS * rowH;
     if (needed > avail && avail > 0) {
       var fit = avail / needed;
       rowH = Math.max(FONT.body + GAP / 2, Math.floor(rowH * fit));
-      sectionH = Math.max(FONT.section + GAP / 2, Math.floor(sectionH * fit));
+      sectionH = Math.max(FONT.label + GAP * 1.5, Math.floor(sectionH * fit));
     }
 
     function drawRow(label, value) {
@@ -57,18 +56,15 @@ module.exports = {
       ctx.fillText(fitted, columns[1].x, rowY + Math.floor((rowH - valueM.height) / 2));
     }
 
+    // Round 4: groups are separated by air, not extra rules (the header's is
+    // the one rule), and each opens with a bold caps section label.
     function drawDivider() {
-      ly.gap(Math.floor(GAP / 2));
-      ctx.setColor('#000000');
-      ly.rule(ctx, contentW, PAD);
+      ly.gap(GAP * 2);
     }
 
     function drawSection(title) {
       var sectionY = ly.reserve(sectionH);
-      ctx.setFont(FONT.section);
-      ctx.setColor('#000000');
-      var titleM = ctx.measureText(title);
-      ctx.fillText(title, PAD, sectionY + Math.floor((sectionH - titleM.height) / 2));
+      sectionLabel(ctx, env, title, sectionY + sectionH - FONT.label - GAP);
     }
 
     // Battery section
@@ -85,9 +81,11 @@ module.exports = {
     var bx = batCols[1].x;
     var by = batY + Math.floor((rowH - barH) / 2);
     var barW = batCols[1].w;
+    ctx.setLineWidth(uiLine(env, 2));   // plain 2px edge, like a key
     ctx.strokeRect(bx, by, barW, barH);
-    var fill = bat == null ? 0 : Math.round((clamp(bat, 0, 100) / 100) * (barW - 4));
-    ctx.fillRect(bx + 2, by + 2, fill, barH - 4);
+    ctx.setLineWidth(1);
+    var fill = bat == null ? 0 : Math.round((clamp(bat, 0, 100) / 100) * barW);
+    ctx.fillRect(bx, by, fill, barH);
 
     drawDivider();
 

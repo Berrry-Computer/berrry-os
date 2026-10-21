@@ -64,7 +64,7 @@ module.exports = {
     var lineX = margin + Math.floor(tri * (span - 4));
     ctx.fillRect(lineX, sweepTop, 4, sweepH);
     ctx.setFont(FONT.small);
-    ctx.fillText('sweep (ghost trail)', margin, sweepTop + sweepH + 2);
+    ctx.fillText('Sweep (ghost trail)', margin, sweepTop + sweepH + 2);
 
     // --- 2. Bouncing filled box (partial-refresh smear) ---
     var boxTop = sweepTop + sweepH + GAP * 3;
@@ -74,14 +74,14 @@ module.exports = {
     var btri = bphase < 0.5 ? bphase * 2 : (1 - bphase) * 2;
     var boxX = margin + Math.floor(btri * (span - boxSize));
     ctx.fillRect(boxX, boxTop, boxSize, boxSize);
-    ctx.fillText('bounce (smear)', margin, boxTop + boxSize + 2);
+    ctx.fillText('Bounce (smear)', margin, boxTop + boxSize + 2);
 
     // --- 3. Frame counter + elapsed ---
     var infoY = boxTop + boxSize + GAP * 4;
     var now = (env.system && env.system.time) ? +env.system.time : 0;
     ctx.setFont(FONT.body);
-    ctx.fillText('frames: ' + _frame, margin, infoY);
-    ctx.fillText('elapsed: ' + fmtSecs(now - _t0), margin + Math.floor(span / 2), infoY);
+    ctx.fillText('Frames: ' + _frame, margin, infoY);
+    ctx.fillText('Elapsed: ' + fmtSecs(now - _t0), margin + Math.floor(span / 2), infoY);
 
     // --- 4. Toggling 2x2 checkerboard strip (gray handling per mode) ---
     var chkY = infoY + FONT.body + GAP * 2;
@@ -94,16 +94,16 @@ module.exports = {
     }
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
-    ctx.fillText('checker toggles each frame', margin, chkY + cell + 2);
+    ctx.fillText('Checker toggles each frame', margin, chkY + cell + 2);
 
     // --- Honest status + action button ---
-    var btnH = Math.max(56, Math.floor(H * 0.09));
+    var btnH = Math.max(56, uiPx(env, 64));   // natural size on tall screens
     var btnY = H - btnH - PAD;
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
-    centerText(ctx, "Set mode in QuickSettings - Berry can't (SELinux-gated)",
+    centerText(ctx, "Set the mode in QuickSettings: Berry can't (SELinux-gated)",
       btnY - FONT.small - GAP, W);
-    drawButton(ctx, env, '[ Open Refresh Settings ]',
-      margin, btnY, span, btnH, 'open_qs', { filled: true });
+    drawButton(ctx, env, 'Open refresh settings',
+      margin, btnY, span, btnH, 'open_qs', { filled: true, size: FONT.body });
   }
 };

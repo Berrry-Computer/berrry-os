@@ -135,29 +135,21 @@ function drawScreenLightRow(ctx, env, x, y, w, h) {
     ctx.fillRect(x, y, w, h);
     ctx.setColor('#FFFFFF');
   } else {
-    ctx.setLineWidth(uiControlStroke(env));
+    ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(x, y, w, h);
     ctx.setLineWidth(1);
   }
 
   ctx.setFont(FONT.body);
   var label = 'Screen light';
-  var lm = ctx.measureText(label);
-  ctx.fillText(label, x + PAD, y + Math.floor((h - lm.height) / 2));
+  ctx.fillText(label, x + PAD, midTextY(ctx, y, h));
 
-  var chipW = Math.max(96, Math.floor(w * 0.2));
-  var chipH = Math.max(42, h - GAP * 2);
-  var chipX = x + w - PAD - chipW;
-  var chipY = y + Math.floor((h - chipH) / 2);
-  if (!pressed) {
-    ctx.setLineWidth(uiControlStroke(env));
-    ctx.strokeRect(chipX, chipY, chipW, chipH);
-    ctx.setLineWidth(1);
-  }
+  // Round 4: no inner frame inside a key; the level is a plain caption on
+  // the key's right edge.
   ctx.setFont(FONT.small);
   var pct = Math.round(((env.state && env.state.screenBrightness) || 1) * 100) + '%';
   var pm = ctx.measureText(pct);
-  ctx.fillText(pct, chipX + Math.floor((chipW - pm.width) / 2), chipY + Math.floor((chipH - pm.height) / 2));
+  ctx.fillText(pct, x + w - PAD - pm.width, midTextY(ctx, y, h));
 
   if (pressed) ctx.setColor('#000000');
   env.hitZone(x, y, w, h, 'screen_toggle');
@@ -200,13 +192,13 @@ function renderMain(ctx, env) {
 
   drawTorchIcon(ctx, Math.floor(w / 2), cy, iconScale, s.torchOn);
 
-  ctx.setFont(FONT.title);
-  centerText(ctx, s.torchOn ? 'TORCH ON' : 'TORCH OFF', statusY, w);
+  ctx.setFont(FONT.title, 'bold');
+  centerText(ctx, s.torchOn ? 'Torch on' : 'Torch off', statusY, w);
   ctx.setFont(FONT.small);
   centerText(ctx, torchStatusText(env, s), statusY + FONT.title + GAP, w);
 
   ctx.setFont(FONT.body);
-  drawButton(ctx, env, s.torchOn ? 'TURN OFF' : 'TURN ON', btnX, primaryY, btnW, btnH, 'toggle', { filled: s.torchOn });
+  drawButton(ctx, env, s.torchOn ? 'Turn off' : 'Turn on', btnX, primaryY, btnW, btnH, 'toggle', { filled: s.torchOn, size: FONT.body, bold: true });
   drawScreenLightRow(ctx, env, btnX, screenRowY, btnW, rowH);
 
   env.hitZone(PAD, top, w - PAD * 2, Math.max(1, primaryY - top - GAP), 'toggle');

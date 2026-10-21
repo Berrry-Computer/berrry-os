@@ -92,10 +92,18 @@ module.exports = {
     env.state.page = page;
 
     // --- option label + page count (small caption) ---
+    // Round 4: the option name in bold body on the left, the count as a plain
+    // caption on the right margin.
     var y = GAP;
-    ctx.setFont(FONT.section);
-    centerText(ctx, opts[page].label + '  (' + (page + 1) + '/' + n + ')', y, W);
-    y += FONT.section + GAP;
+    var cap = (page + 1) + ' of ' + n;
+    ctx.setFont(FONT.small);
+    var capW = ctx.measureText(cap).width;
+    ctx.setFont(FONT.body, 'bold');
+    var lh = textHeight(ctx);
+    ctx.fillText(truncateText(ctx, opts[page].label, W - PAD * 2 - capW - GAP * 2), PAD, y);
+    ctx.setFont(FONT.small);
+    ctx.fillText(cap, W - PAD - capW, y + lh - textHeight(ctx));
+    y += lh + GAP * 2;
 
     // --- pager pinned flush to the bottom; a rule strip sits above it ---
     var pagerH = 48;

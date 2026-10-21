@@ -197,16 +197,13 @@ module.exports = {
     var caps = env.capabilities || {};
     var hasAudio = caps.audio !== false;
     var y = drawHeader(ctx, env, 'Grill', hasAudio
-      ? { action: { label: s.sound ? 'Sound On' : 'Muted', id: 'sound', filled: s.sound } }
+      ? { action: { label: s.sound ? 'Sound on' : 'Muted', id: 'sound', filled: s.sound } }
       : { action: { label: 'Silent', id: null } });
-    y += GAP;
 
-    // meat tabs
+    // meat tabs: joined keys, the current one on (round 4 drawSegmented)
     var tabH = grillButtonH(env);
-    var tabCols = layoutX(PAD, W - PAD * 2).cols(2, GAP);
-    ctx.setFont(FONT.section);
-    drawButton(ctx, env, 'Beef', tabCols[0].x, y, tabCols[0].w, tabH, 'tab:beef', { filled: meat === 'beef' });
-    drawButton(ctx, env, 'Pork', tabCols[1].x, y, tabCols[1].w, tabH, 'tab:pork', { filled: meat === 'pork' });
+    drawSegmented(ctx, env, ['Beef', 'Pork'], PAD, y, W - PAD * 2, tabH,
+                  meat === 'pork' ? 1 : 0, ['tab:beef', 'tab:pork']);
     y += tabH + GAP;
 
     ctx.setColor('#000000');
@@ -235,12 +232,14 @@ module.exports = {
 
     var tempW = uiTouchSize(env, 90, { min: 72, max: 116 });
     var tableCols = layoutX(PAD, W - PAD * 2).split([-1, tempW, tempW], GAP);
+    // Column heads: a caps section label, the units as plain captions; no
+    // extra rule (round 4: the header's is the one rule).
+    y += GAP;
+    sectionLabel(ctx, env, 'Doneness', y);
     ctx.setFont(FONT.small);
     centerInSpan(ctx, '°F', tableCols[1], y);
     centerInSpan(ctx, '°C', tableCols[2], y);
-    y += FONT.small + 4;
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-    y += RULE + GAP;
+    y += FONT.label + GAP;
 
     var rows = MEATS[meat].rows;
     var rowH = Math.max(48, Math.floor((tableBottom - y - GAP) / rows.length));
@@ -250,7 +249,7 @@ module.exports = {
       ctx.setColor('#000000');
       ctx.setFont(FONT.body);
       ctx.fillText(truncateText(ctx, rows[i].name, tableCols[0].w), tableCols[0].x, mid + (FONT.section - FONT.body) / 2);
-      ctx.setFont(FONT.section);
+      ctx.setFont(FONT.section, 'bold');   // the row's key numbers
       centerInSpan(ctx, '' + rows[i].f, tableCols[1], mid);
       centerInSpan(ctx, '' + cFromF(rows[i].f), tableCols[2], mid);
       ctx.setColor('#CCCCCC');
@@ -270,7 +269,7 @@ module.exports = {
     ctx.fillRect(PAD, timerRuleY, W - PAD * 2, RULE);
 
     // elapsed count-up
-    ctx.setFont(FONT.hero);
+    ctx.setFont(FONT.hero, 'bold');
     centerText(ctx, fmtTimer(elapsed), heroTop, W);
 
     // flip status: interval + time until the next flip cue
@@ -284,19 +283,16 @@ module.exports = {
     // flip-interval adjust (30-second steps)
     var sideW = Math.min(uiTouchSize(env, 132, { min: 96, max: 172 }), Math.floor((footerW - GAP * 2) * 0.3));
     var adjustCols = layoutX(footerInset, footerW).split([sideW, -1, sideW], GAP);
-    ctx.setFont(FONT.section);
-    drawButton(ctx, env, '-', adjustCols[0].x, adjTop, adjustCols[0].w, bh, 'flip-', {});
+    drawButton(ctx, env, '−', adjustCols[0].x, adjTop, adjustCols[0].w, bh, 'flip-', { size: FONT.title });
     ctx.setFont(FONT.body);
     var lbl = 'Flip ' + fmtTimer(flipMs);
     ctx.setColor('#000000');
     centerInSpan(ctx, lbl, adjustCols[1], adjTop + Math.floor((bh - FONT.body) / 2));
-    ctx.setFont(FONT.section);
-    drawButton(ctx, env, '+', adjustCols[2].x, adjTop, adjustCols[2].w, bh, 'flip+', {});
+    drawButton(ctx, env, '+', adjustCols[2].x, adjTop, adjustCols[2].w, bh, 'flip+', { size: FONT.title });
 
     var actionCols = layoutX(footerInset, footerW).cols(2, GAP);
-    ctx.setFont(FONT.section);
-    drawButton(ctx, env, s.running ? 'Stop' : 'Start', actionCols[0].x, srTop, actionCols[0].w, bh, 'startstop', { filled: !s.running });
-    drawButton(ctx, env, 'Reset', actionCols[1].x, srTop, actionCols[1].w, bh, 'reset', {});
+    drawButton(ctx, env, s.running ? 'Stop' : 'Start', actionCols[0].x, srTop, actionCols[0].w, bh, 'startstop', { filled: !s.running, size: FONT.body });
+    drawButton(ctx, env, 'Reset', actionCols[1].x, srTop, actionCols[1].w, bh, 'reset', { size: FONT.body });
   },
 
   destroy(env) {

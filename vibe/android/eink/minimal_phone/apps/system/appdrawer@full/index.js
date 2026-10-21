@@ -132,7 +132,6 @@ module.exports = {
     var cols = env.w >= 900 ? 5 : 4;
     var colW = Math.floor((env.w - PAD * 2) / cols);
     var iconSize = Math.max(72, Math.min(104, Math.floor(colW * 0.42)));
-    var r = Math.max(8, Math.floor(iconSize * 0.18));
 
     ctx.setFont(FONT.small);
     var labelH = ctx.measureText('Mg').height;
@@ -163,23 +162,19 @@ module.exports = {
             { dither: 'bayer', levels: 4 });
           if (pressed) {   // frame it (blitLuma overwrote the tile)
             ctx.setColor('#000000');
-            ctx.setLineWidth(RULE);
+            ctx.setLineWidth(uiLine(env, 2));
             ctx.strokeRect(ix, iy, iconSize, iconSize);
             ctx.setLineWidth(1);
           }
         } else {
-          // Monogram fallback (loading or rasterization failed): bordered
-          // rounded square with the app's initial, inverted on press.
-          ctx.setColor('#000000');
-          ctx.fillRoundRect(ix, iy, iconSize, iconSize, r);
-          if (!pressed) {
-            ctx.setColor('#FFFFFF');
-            ctx.fillRoundRect(ix + RULE, iy + RULE, iconSize - RULE * 2, iconSize - RULE * 2, Math.max(4, r - RULE));
-          }
+          // Monogram fallback (loading or rasterization failed): a square
+          // tile with a plain 2px edge and the app's initial in bold (round
+          // 4: square corners on blocks), inverted on press.
+          drawKey(ctx, env, null, ix, iy, iconSize, iconSize, null, { pressed: pressed });
           var ch = (a.label.charAt(0) || '?').toUpperCase();
           var glyph = Math.floor(iconSize * 0.5);
           ctx.setColor(pressed ? '#FFFFFF' : '#000000');
-          ctx.setFont(glyph);
+          ctx.setFont(glyph, 'bold');
           var cm = ctx.measureText(ch);
           ctx.fillText(ch, ix + Math.floor((iconSize - cm.width) / 2),
             iy + Math.floor((iconSize - glyph) / 2));

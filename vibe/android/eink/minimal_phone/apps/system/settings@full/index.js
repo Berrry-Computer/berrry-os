@@ -43,14 +43,13 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'Settings');
-    y += GAP;
+    var y = drawHeader(ctx, env, 'Settings') - GAP;
 
     // Settings items
     var items = [
-      { key: 'clockFormat', label: 'Clock Format', options: ['12h', '24h'] },
-      { key: 'refreshRate', label: 'E-Ink Refresh', options: ['fast', 'normal', 'quality'] },
-      { key: 'fontSize', label: 'Font Size', options: ['small', 'medium', 'large'] },
+      { key: 'clockFormat', label: 'Clock format', options: ['12h', '24h'] },
+      { key: 'refreshRate', label: 'E-ink refresh', options: ['fast', 'normal', 'quality'] },
+      { key: 'fontSize', label: 'Font size', options: ['small', 'medium', 'large'] },
       { key: 'theme', label: 'Theme', options: ['light', 'dark'] },
       { key: 'devTools', label: 'Developer tools', options: ['off', 'on'] },
     ];
@@ -59,88 +58,49 @@ module.exports = {
       items = items.filter(function (item) { return item.key !== 'refreshRate'; });
     }
 
-    // Measure row height from label + value text
-    ctx.setFont(FONT.body);
-    var labelM = ctx.measureText('Mg');
-    ctx.setFont(FONT.label);
-    var valueM = ctx.measureText('Mg');
-    var pillPad = 4;
-    var ph = valueM.height + PAD + pillPad * 2;
-    var rowH = labelM.height + valueM.height + GAP * 3 + GAP;
-    if (rowH < ph + GAP * 2) rowH = ph + GAP * 2;
+    // Round 4 rows: label on the left, the options as joined keys on the
+    // right (drawSegmented), the current one on. Keys keep a natural height.
+    function cap1(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
+    var keyH = Math.max(48, uiPx(env, 52));
+    var rowH = keyH + GAP * 3;
 
     for (var i = 0; i < items.length; i++) {
       var item = items[i];
       var ry = y + i * rowH;
       var val = s.settings[item.key];
 
-      // Label
+      ctx.setColor('#000000');
       ctx.setFont(FONT.body);
-      var labM = ctx.measureText(item.label);
-      ctx.fillText(item.label, PAD, ry + Math.floor(rowH / 2) - labM.height);
+      ctx.fillText(item.label, PAD, midTextY(ctx, ry, rowH - RULE));
 
-      // Current value
-      ctx.setFont(FONT.label);
-      ctx.fillText(val, PAD, ry + Math.floor(rowH / 2) + GAP);
-
-      // Option pills — right aligned, vertically centered in row
-      var pillY = ry + Math.floor((rowH - ph) / 2);
-      var pillX = W - PAD;
-      for (var j = item.options.length - 1; j >= 0; j--) {
-        var opt = item.options[j];
-        ctx.setFont(FONT.label);
-        var om = ctx.measureText(opt);
-        var pw = om.width + PAD + pillPad * 2;
-        pillX -= pw + GAP;
-
-        var pillId = 'set:' + item.key + ':' + opt;
-        var pillPressed = env.input.pressed === pillId;
-        var pillFilled = (opt === val) ? !pillPressed : pillPressed;
-        var bw = 2;
-        if (pillFilled) {
-          ctx.fillRect(pillX, pillY, pw, ph);
-          ctx.setColor('#FFFFFF');
-        } else {
-          // 2px border via four filled rects
-          ctx.fillRect(pillX, pillY, pw, bw);
-          ctx.fillRect(pillX, pillY + ph - bw, pw, bw);
-          ctx.fillRect(pillX, pillY, bw, ph);
-          ctx.fillRect(pillX + pw - bw, pillY, bw, ph);
-        }
-        ctx.fillText(opt, pillX + Math.floor((pw - om.width) / 2), pillY + Math.floor((ph - om.height) / 2));
-        if (pillFilled) ctx.setColor('#000000');
-        var hitH = Math.max(48, ph + GAP * 2);
-        var hitY = pillY - Math.floor((hitH - ph) / 2);
-        env.hitZone(pillX, hitY, Math.max(44, pw), hitH, pillId);
+      var labels = [], ids = [], sel = -1, segW = 0;
+      for (var j = 0; j < item.options.length; j++) {
+        labels.push(cap1(item.options[j]));
+        ids.push('set:' + item.key + ':' + item.options[j]);
+        if (item.options[j] === val) sel = j;
+        ctx.setFont(FONT.body, 'bold');
+        segW = Math.max(segW, ctx.measureText(labels[j]).width + GAP * 4);
       }
+      var totalW = segW * labels.length;
+      drawSegmented(ctx, env, labels, W - PAD - totalW, ry + Math.floor((rowH - RULE - keyH) / 2),
+                    totalW, keyH, sel, ids);
 
-      if (i < items.length - 1) {
-        ctx.fillRect(PAD, ry + rowH - RULE, W - PAD * 2, RULE);
-      }
+      ctx.setColor('#000000');
+      ctx.fillRect(PAD, ry + rowH - RULE, W - PAD * 2, RULE);
     }
 
     // Jobs row: what is running in the background (opens app.jobs).
     var jobsY = y + items.length * rowH;
     var jobsRowH = uiTouchSize(env, 56);
-    ctx.fillRect(PAD, jobsY, W - PAD * 2, RULE);
     ctx.setFont(FONT.body);
-    var jlm = ctx.measureText('Jobs');
-    ctx.fillText('Jobs', PAD, jobsY + Math.floor((jobsRowH - jlm.height) / 2));
-    var chev = ctx.measureText('>');
-    ctx.fillText('>', W - PAD - chev.width, jobsY + Math.floor((jobsRowH - chev.height) / 2));
+    ctx.fillText('Jobs', PAD, midTextY(ctx, jobsY, jobsRowH));
+    var chs = uiPx(env, 24);
+    drawIcon(ctx, 'chevron_right', W - PAD - chs, jobsY + Math.floor((jobsRowH - chs) / 2), chs, chs);
     env.hitZone(0, jobsY, W, jobsRowH, 'open_jobs');
+    drawRule(ctx, env, jobsY + jobsRowH - RULE);
 
-    // About section
-    var infoY = jobsY + jobsRowH + GAP;
-    ctx.fillRect(PAD, infoY, W - PAD * 2, RULE);
-    infoY += RULE + GAP * 2;
-
-    ctx.setFont(FONT.body);
-    var aboutM = ctx.measureText('ABOUT');
-    ctx.fillText('ABOUT', PAD, infoY);
-    infoY += aboutM.height + GAP;
-    ctx.fillRect(PAD, infoY, W - PAD * 2, RULE);
-    infoY += RULE + GAP * 2;
+    // About section: one caps label, no rules around it.
+    var infoY = sectionLabel(ctx, env, 'About', jobsY + jobsRowH + GAP * 3);
 
     ctx.setFont(FONT.body);
     var batLvl = batteryLevel(env);  // null until JNI read lands -> shows N/A
