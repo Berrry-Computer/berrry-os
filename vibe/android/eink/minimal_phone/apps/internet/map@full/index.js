@@ -24,6 +24,8 @@ var _lastBBox = null;
 var _fetching = false;
 var _refetchPending = false;
 var _fetchError = null;
+var _fetchFailedAt = 0;     // when the last fetch failed; drives the retry
+var RETRY_MS = 15000;      // retry a failed fetch this often while nothing is drawn
 var _lastZoomFactor = 0;   // cached Math.pow(2, zoom) * TILE_SIZE
 var _lastZoom = -1;
 
@@ -451,7 +453,7 @@ function fetchMapData(env) {
   // for a different area (blank map at the new center).
   if (_fetching) { _refetchPending = true; return; }
   // No network at all (host says so): don't burn a request to learn it.
-  if (netUnavailable(env)) { _fetchError = NET_OFFLINE_MSG; return; }
+  if (netUnavailable(env)) { _fetchError = NET_OFFLINE_MSG; _fetchFailedAt = Date.now(); return; }
   var s = env.state;
   // Fetch a margin larger than the viewport so short pans stay inside the
   // cached bbox (needsRefetch keys off _lastBBox), and snapshot the cache key
@@ -480,6 +482,7 @@ function fetchMapData(env) {
       // Human line on screen; the raw transport text (e.g. "curl exit 6") only
       // goes to the log.
       _fetchError = isNetError(res) ? netErrorText(res, env) : 'Map service unavailable';
+      _fetchFailedAt = Date.now();
       var raw = netErrorDetail(res);
       if (raw) env.log('map: overpass fetch failed: ' + raw);
     } else {
@@ -764,6 +767,13 @@ module.exports = {
       fetchMapData(env);
     }
 
+    // A failed fetch with nothing on screen (offline at open, network back
+    // later): retry on the 5s refresh timer instead of staying blank until
+    // the next pan.
+    if (_fetchError && !_classified && !_fetching && Date.now() - _fetchFailedAt > RETRY_MS) {
+      fetchMapData(env);
+    }
+
     // === TOP BAR (standard header) ===
     ctx.setColor('#000000');
     var hdrY = drawHeader(ctx, env, 'Map');
@@ -791,7 +801,7 @@ module.exports = {
     var controlY = Math.max(mapTop + GAP, H - bottomPad - btnSz);
     var leftControlX = inset;
     var rightControlX = W - inset - locateW - btnSz - controlGap;
-    var labelBottom = Math.max(mapTop + FONT.small + GAP, controlY - mapLineH(FONT.small) - GAP * 2);
+    var labelBottom = Math.max(mapTop + FONT.small + GAP, controlY - mapLineH(FONT.small) * 2 - GAP * 2);
 
     // === MAP AREA ===
     ctx.clip(0, mapTop, W, mapH);
@@ -860,18 +870,25 @@ module.exports = {
     // Coordinates + loading overlay (above the floating controls)
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
-    var overlayY = Math.max(mapTop + GAP, controlY - mapLineH(FONT.small) - GAP);
+    // Its own line above the credit line, so status, coordinates and credit
+    // never share a row.
+    var lineH = mapLineH(FONT.small);
+    var overlayY = Math.max(mapTop + GAP, controlY - lineH * 2 - GAP - Math.floor(GAP / 2));
     var cLat = y2lat(s.cy, s.zoom).toFixed(4);
     var cLon = x2lon(s.cx, s.zoom).toFixed(4);
-    rightText(ctx, cLat + ', ' + cLon, overlayY, W);
-
-    if (_fetching) {
-      ctx.fillText('Loading...', PAD, overlayY);
-    } else if (_fetchError) {
-      ctx.fillText(_classified ? _fetchError + ' - cached map' : _fetchError, PAD, overlayY);
-    } else if (netUnavailable(env) && !_classified) {
-      ctx.fillText(NET_OFFLINE_MSG, PAD, overlayY);
-    }
+    var coords = cLat + ', ' + cLon;
+    var status = null;
+    if (_fetching) status = 'Loading...';
+    else if (_fetchError) status = _classified ? _fetchError + ' - cached map' : _fetchError;
+    else if (netUnavailable(env) && !_classified) status = NET_OFFLINE_MSG;
+    var coordsW = ctx.measureText(coords).width;
+    if (status) status = truncateText(ctx, status, W - PAD * 2 - coordsW - GAP * 2);
+    ctx.setColor('#FFFFFF');
+    ctx.fillRect(W - PAD - coordsW - 2, overlayY - 2, coordsW + 4, lineH + 4);
+    if (status) ctx.fillRect(PAD - 2, overlayY - 2, ctx.measureText(status).width + 4, lineH + 4);
+    ctx.setColor('#000000');
+    rightText(ctx, coords, overlayY, W);
+    if (status) ctx.fillText(status, PAD, overlayY);
 
     // === FLOATING CONTROLS ===
     ctx.setFont(FONT.small);
