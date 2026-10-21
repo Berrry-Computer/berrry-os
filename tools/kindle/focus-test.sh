@@ -138,7 +138,7 @@ bubble_keys() {  # bubble_keys <handles> -> "host,mid,leaf" key counts
     --stdlib "$JS/lib/_stdlib.js" --module-root "$JS" \
     --font testbed/fonts/default.ttf --w 600 --h 800 \
     --state "$T/b.json" --params "{\"handles\":\"$1\"}" \
-    --hit-seq '300,150;kbd:z' >/dev/null 2>&1
+    --hit-seq '300,180;kbd:z' >/dev/null 2>&1
   python3 - "$T/b.json" "$T/b.children.json" <<'PY'
 import json, sys
 host = json.load(open(sys.argv[1]))
