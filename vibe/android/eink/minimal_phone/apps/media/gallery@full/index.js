@@ -191,7 +191,6 @@ module.exports = {
     var actions = [{ label: 'Rescan', id: 'rescan' }];
     if (caps.camera !== false) actions.push({ label: 'Camera', id: 'gocam' });
     var y = drawHeader(ctx, env, 'Gallery', { actions: actions });
-    y += GAP;
 
     if (_scanning) {
       ctx.setFont(FONT.body);
@@ -219,8 +218,9 @@ module.exports = {
     var gridY = y;
     var pagerH = uiCompactPagerHeight(env);
     var gridH = H - gridY - GAP - pagerH;       // reserve bottom pager strip
-    ctx.setFont(FONT.body);
-    var headerH = ctx.measureText('Mg').height + GAP * 2;
+    // Day headers are round-4 section labels (bold caps, then one GAP).
+    ctx.setFont(FONT.label, 'bold');
+    var headerH = ctx.measureText('MG').height + GAP * 2;
     var cellH = cellW;
     var rowH = cellH + margin;
 
@@ -238,12 +238,7 @@ module.exports = {
     for (var e = 0; e < entries.length; e++) {
       var ent = entries[e];
       if (ent.type === 'h') {
-        ctx.setColor('#000000');
-        ctx.setFont(FONT.body);
-        ctx.fillText(ent.label, PAD, yy);
-        var lblM = ctx.measureText(ent.label);
-        ctx.fillRect(PAD + lblM.width + GAP, yy + Math.floor(lblM.height / 2),
-                     W - PAD * 2 - lblM.width - GAP, uiControlStroke(env));
+        sectionLabel(ctx, env, ent.label, yy + GAP / 2);
         yy += headerH;
         continue;
       }
@@ -256,8 +251,9 @@ module.exports = {
         drawThumb(ctx, env, _images[gi].path, cx, yy, cellW, cellH);
         if (env.input.pressed === hitId) {
           ctx.setColor('#000000');
-          ctx.setLineWidth(RULE);
+          ctx.setLineWidth(uiLine(env, 3));
           ctx.strokeRect(cx + 1, yy + 1, cellW - 2, cellH - 2);
+          ctx.setLineWidth(1);
         }
         env.hitZone(cx, yy, cellW, cellH, hitId);
       }

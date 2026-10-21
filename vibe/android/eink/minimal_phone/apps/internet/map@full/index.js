@@ -85,9 +85,9 @@ function mapButtonSize(env) {
 }
 
 function mapFloatingPlate(ctx, env, x, y, w, h) {
-  var radius = uiSize(8, env, { min: 8, max: 14 });
+  // Square white plate under a floating key (round 4: no rounded corners).
   ctx.setColor('#FFFFFF');
-  ctx.fillRoundRect(x, y, w, h, radius);
+  ctx.fillRect(x, y, w, h);
   ctx.setColor('#000000');
 }
 
@@ -909,11 +909,11 @@ module.exports = {
 
     // Fit-to-pins (only meaningful with a curated overlay)
     if (_pins && _pins.length) {
-      drawMapFloatingButton(ctx, env, 'FIT', leftControlX + 2 * (btnSz + controlGap), controlY, locateW, btnSz, 'fit_btn');
+      drawMapFloatingButton(ctx, env, 'Fit', leftControlX + 2 * (btnSz + controlGap), controlY, locateW, btnSz, 'fit_btn');
     }
 
     // Locate me
-    drawMapFloatingButton(ctx, env, 'LOC', rightControlX, controlY, locateW, btnSz, 'locate_btn');
+    drawMapFloatingButton(ctx, env, 'Locate', rightControlX, controlY, locateW, btnSz, 'locate_btn');
 
     // Search
     drawMapFloatingIconButton(ctx, env, 'search', rightControlX + locateW + controlGap, controlY, btnSz, btnSz, 'search_btn');
@@ -983,9 +983,11 @@ function drawFoodPin(ctx, x, y, pin, W, labelBoxes, labelBottom) {
   var name = pin.name || '';
   var detail = pin.label || '';
   var maxLabelW = Math.min(210, Math.max(96, W - 24));
+  if (pin.star) ctx.setFont(FONT.small, 'bold');
   var nameLine = truncateText(ctx, name, maxLabelW);
-  var detailLine = detail ? truncateText(ctx, detail, maxLabelW) : '';
   var nameM = ctx.measureText(nameLine);
+  ctx.setFont(FONT.small);
+  var detailLine = detail ? truncateText(ctx, detail, maxLabelW) : '';
   var detailM = detailLine ? ctx.measureText(detailLine) : { width: 0 };
   var lineH = mapLineH(FONT.small);
   var tm = {
@@ -1015,8 +1017,9 @@ function drawFoodPin(ctx, x, y, pin, W, labelBoxes, labelBottom) {
   ctx.setColor('#FFFFFF');
   ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
   ctx.setColor('#000000');
+  ctx.setFont(FONT.small, pin.star ? 'bold' : undefined);
   ctx.fillText(nameLine, lx, ly);
-  if (pin.star) ctx.fillText(nameLine, lx + 1, ly); // faux-bold
+  ctx.setFont(FONT.small);
   if (detailLine) ctx.fillText(detailLine, lx, ly + lineH);
   return rect; // label box, for a whole-label tap zone
 }

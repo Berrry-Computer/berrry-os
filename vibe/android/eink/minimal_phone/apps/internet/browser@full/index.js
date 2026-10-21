@@ -170,13 +170,13 @@ function drawHeader(ctx, env, s, chrome) {
 
     drawTabButton(ctx, env, tabX, top, tabW, chrome.headerH, Math.max(1, tabList(env).length || 1));
 
-    ctx.fillRect(0, chrome.contentY - RULE * 2, env.w, RULE * 2);
+    ctx.fillRect(0, chrome.contentY - RULE, env.w, RULE);
 }
 
 function drawStartPage(ctx, env, s, chrome) {
     ctx.clip(0, chrome.contentY, env.w, chrome.contentH);
     ctx.setColor('#000000');
-    ctx.setFont(FONT.section);
+    ctx.setFont(FONT.title, 'bold');
     centerText(ctx, 'Browser', chrome.contentY + Math.max(GAP * 2, Math.floor(chrome.contentH * 0.08)), env.w);
 
     var rowH = Math.max(44, FONT.body + GAP * 3);
@@ -201,10 +201,10 @@ function drawLoadingHint(ctx, env, chrome) {
 
 function drawTabButton(ctx, env, x, y, w, h, count) {
     env.hitZone(x, y, w, h, 'tabs_btn');
-    ctx.setLineWidth(uiControlStroke(env));
+    ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(x + GAP, y + GAP, w - GAP * 2, h - GAP * 2);
     ctx.setLineWidth(1);
-    ctx.setFont(FONT.small);
+    ctx.setFont(FONT.body, 'bold');
     var label = String(count);
     var m = ctx.measureText(label);
     ctx.fillText(label, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
@@ -285,11 +285,11 @@ function drawTabsOverview(ctx, env, s, chrome, tabs) {
     drawIcon(ctx, 'plus', env.w - plusW + Math.floor((plusW - iconSz) / 2),
         top + Math.floor((chrome.headerH - iconSz) / 2), iconSz, iconSz);
 
-    ctx.setFont(FONT.title);
+    ctx.setFont(FONT.title, 'bold');
     var title = 'Tabs';
     var tm = ctx.measureText(title);
     ctx.fillText(title, Math.floor((env.w - tm.width) / 2), top + Math.floor((chrome.headerH - tm.height) / 2));
-    ctx.fillRect(0, chrome.contentY - RULE * 2, env.w, RULE * 2);
+    ctx.fillRect(0, chrome.contentY - RULE, env.w, RULE);
 
     var rowH = Math.max(86, FONT.body + FONT.small + GAP * 5);
     var closeW = uiTouchSize(env, 72, { min: 60, max: 92 });
@@ -310,8 +310,8 @@ function drawTabsOverview(ctx, env, s, chrome, tabs) {
         ctx.setFont(FONT.small);
         var u = tab.url || 'about:blank';
         ctx.fillText(truncateText(ctx, u, env.w - closeW - PAD * 2), PAD, y + GAP * 3 + FONT.body);
-        drawIcon(ctx, 'close', env.w - closeW + Math.floor((closeW - FONT.back) / 2),
-            y + Math.floor((rowH - FONT.back) / 2), FONT.back, FONT.back);
+        var xs = uiPx(env, 28);
+        drawIcon(ctx, 'close', env.w - PAD - xs, y + Math.floor((rowH - xs) / 2), xs, xs);
         ctx.fillRect(PAD, y + rowH - RULE, env.w - PAD * 2, RULE);
         y += rowH;
     }

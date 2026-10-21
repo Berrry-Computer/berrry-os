@@ -107,31 +107,31 @@ module.exports = {
     }
 
     var x = PAD, w = W - 2 * PAD;
-    y += 12;
 
     // Act (large)
     ctx.setColor('#000000');
-    ctx.setFont(FONT.title);
-    y = wrap(ctx, act, x, y, w, FONT.title, 2) + 6;
+    ctx.setFont(FONT.title, 'bold');
+    y = wrap(ctx, act, x, y, w, FONT.title, 2) + GAP;
 
     // Venue · hood
     if (d.venue) {
       ctx.setFont(FONT.body);
-      ctx.fillText(truncateText(ctx, d.venue, w), x, y); y += FONT.body + 4;
+      ctx.fillText(truncateText(ctx, d.venue, w), x, y); y += FONT.body + GAP / 2;
     }
     if (d.loc) {
       ctx.setFont(FONT.small);
-      ctx.fillText(truncateText(ctx, d.loc, w), x, y); y += FONT.small + 8;
+      ctx.fillText(truncateText(ctx, d.loc, w), x, y); y += FONT.small;
     }
 
     // Rule
-    ctx.setLineWidth(RULE); ctx.drawLine(x, y, x + w, y); y += 12;
+    y += GAP;
+    y = drawRule(ctx, env, y) + GAP * 2;
 
     // When (this block's set window) + doors
-    ctx.setFont(FONT.body);
+    ctx.setFont(FONT.body, 'bold');
     var when = dayLabel(d.date) + ' · ' + fmtHour(d.start) +
       (d.end != null ? '–' + fmtHour(d.end) : '');
-    ctx.fillText(when, x, y); y += FONT.body + 6;
+    ctx.fillText(when, x, y); y += FONT.body + GAP;
 
     ctx.setFont(FONT.small);
     if (d.doors) {
@@ -144,7 +144,7 @@ module.exports = {
     if (d.priceAge) { ctx.fillText(truncateText(ctx, d.priceAge, w), x, y); y += FONT.small + 4; }
 
     // --- action buttons, stacked and pinned toward the bottom ---
-    var bh = 56, gap = GAP;
+    var bh = uiPx(env, 56), gap = GAP;
     var hasTix = !!(d.url && d.url.indexOf('http') === 0);
     var nBtn = hasTix ? 3 : 2;
     var fpad = uiFooterBottomPad(env);
@@ -153,19 +153,19 @@ module.exports = {
     // Description blurb — fills the gap between the meta and the buttons,
     // wrapped to width and clipped so it never collides with the buttons.
     if (d.desc) {
-      y += 6;
-      ctx.setColor('#000000'); ctx.setLineWidth(RULE);
-      ctx.drawLine(x, y, x + w, y); y += 12;
+      y += GAP;
+      ctx.setColor('#000000');
+      y = drawRule(ctx, env, y) + GAP * 2;
       ctx.setFont(FONT.small);
       wrapClip(ctx, d.desc, x, y, w, FONT.small + 4, by - GAP);
     }
 
     ctx.setColor('#000000');
-    drawButton(ctx, env, 'Directions', x, by, w, bh, 'ev_dir', { filled: true });
+    drawButton(ctx, env, 'Directions', x, by, w, bh, 'ev_dir', { filled: true, size: FONT.body });
     var cy = by + bh + gap;
-    drawButton(ctx, env, 'Add to calendar', x, cy, w, bh, 'ev_cal', {});
+    drawButton(ctx, env, 'Add to calendar', x, cy, w, bh, 'ev_cal', { size: FONT.body });
     var ty = cy + bh + gap;
-    if (hasTix) drawButton(ctx, env, 'Tickets', x, ty, w, bh, 'ev_tix', {});
+    if (hasTix) drawButton(ctx, env, 'Tickets', x, ty, w, bh, 'ev_tix', { size: FONT.body });
 
     env.cache('evActions', {
       ev_dir: directionsUrl(d),

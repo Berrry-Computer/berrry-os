@@ -260,14 +260,13 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'Reader');
-    y += GAP;
 
     var btnH = uiTouchSize(env, 56, { min: 52, max: 78 });
     var rescanW = Math.max(uiTouchSize(env, 96, { min: 88, max: 140 }), buttonWidth(ctx, 'Rescan'));
     var browseW = W - PAD * 2 - rescanW - GAP;
-    drawButton(ctx, env, '+ Get free books', PAD, y, browseW, btnH, 'browse_btn', { filled: true });
+    drawButton(ctx, env, '+ Get free books', PAD, y, browseW, btnH, 'browse_btn', { filled: true, size: FONT.body });
     drawButton(ctx, env, 'Rescan', W - PAD - rescanW, y, rescanW, btnH, 'refresh_btn',
-               { filled: env.input.pressed === 'refresh_btn' });
+               { filled: env.input.pressed === 'refresh_btn', size: FONT.body });
     y += btnH + GAP;
 
     ctx.setFont(FONT.small);
@@ -312,16 +311,14 @@ module.exports = {
         }
 
         var ty = iy + Math.floor((rowH - titleH - noteH - GAP) / 2);
-        ctx.setFont(FONT.body);
+        ctx.setFont(FONT.body, 'bold');
         ctx.fillText(truncateText(ctx, book.name, textW), ix, ty);
         ctx.setFont(FONT.small);
         ctx.fillText(truncateText(ctx, book.note || '', textW), ix, ty + titleH + GAP);
 
         if (deletable) {
           ctx.setColor(pressed ? '#FFFFFF' : '#000000');
-          ctx.setFont(FONT.title);
-          ctx.fillText('x', ix + iw - delW + Math.floor(delW / 3),
-                       iy + Math.floor((rowH - FONT.title) / 2));
+          drawRowClose(ctx, env, iy, rowH);   // icon only; hit zone below keeps its id/size
           env.hitZone(ix + iw - delW, iy, delW, rowH, 'del:' + i);
         }
 
@@ -344,8 +341,7 @@ module.exports = {
 
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'Free Books');
-    y += GAP;
+    var y = drawHeader(ctx, env, 'Free books');
 
     var fieldH = uiTouchSize(env, 48, { min: 44, max: 68 });
     var goW = Math.max(uiTouchSize(env, 80, { min: 72, max: 120 }), buttonWidth(ctx, 'Go'));
@@ -354,7 +350,7 @@ module.exports = {
       id: 'q', x: PAD, y: y, w: fieldW, h: fieldH, managed: true, focused: true,
       placeholder: 'Search title or author'
     });
-    drawButton(ctx, env, 'Go', W - PAD - goW, y, goW, fieldH, 'go_btn', { filled: true });
+    drawButton(ctx, env, 'Go', W - PAD - goW, y, goW, fieldH, 'go_btn', { filled: true, size: FONT.body });
     y += fieldH + GAP;
 
     // Download in progress: full panel with elapsed time + Cancel.
@@ -362,10 +358,10 @@ module.exports = {
 
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
-    if (_dlError) { centerText(ctx, _dlError, y + 4, W); y += FONT.small + GAP; }
-    if (_searching) { ctx.setFont(FONT.body); centerText(ctx, 'Searching...', y + 30, W); return; }
-    if (_error) { ctx.setFont(FONT.body); centerText(ctx, _error, y + 30, W); return; }
-    if (!_results) { centerText(ctx, 'Loading popular titles...', y + 30, W); return; }
+    if (_dlError) { centerText(ctx, _dlError, y + GAP, W); y += FONT.small + GAP; }
+    if (_searching) { ctx.setFont(FONT.body); centerText(ctx, 'Searching...', y + GAP * 2, W); return; }
+    if (_error) { ctx.setFont(FONT.body); centerText(ctx, _error, y + GAP * 2, W); return; }
+    if (!_results) { centerText(ctx, 'Loading popular titles...', y + GAP * 2, W); return; }
 
     var have = downloadedById(env);   // ids already on the shelf
 
@@ -404,7 +400,7 @@ module.exports = {
         }
 
         var ty = iy + Math.floor((rowH - titleH - authH - GAP) / 2);
-        ctx.setFont(FONT.body);
+        ctx.setFont(FONT.body, 'bold');
         ctx.fillText(truncateText(ctx, b.title || '(untitled)', iw - tagW), ix, ty);
         ctx.setFont(FONT.small);
         ctx.fillText(truncateText(ctx, authorOf(b), iw - tagW), ix, ty + titleH + GAP);
@@ -424,7 +420,7 @@ module.exports = {
     var panelY = y + Math.floor((H - y) / 3);
 
     ctx.setColor('#000000');
-    ctx.setFont(FONT.title);
+    ctx.setFont(FONT.title, 'bold');
     centerText(ctx, 'Downloading', panelY, W);
     panelY += FONT.title + GAP;
 
@@ -448,7 +444,7 @@ module.exports = {
     var btnW = Math.max(uiTouchSize(env, 160, { min: 140, max: 220 }), buttonWidth(ctx, 'Cancel'));
     var btnH = uiTouchSize(env, 52, { min: 48, max: 72 });
     drawButton(ctx, env, 'Cancel', cx - Math.floor(btnW / 2), panelY + GAP, btnW, btnH, 'cancel_dl',
-               { filled: env.input.pressed === 'cancel_dl' });
+               { filled: env.input.pressed === 'cancel_dl', size: FONT.body });
   },
 
   destroy(env) {

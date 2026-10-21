@@ -930,15 +930,17 @@ function openAudioFlowModal(env) {
 // shrinks toward the min only when a label would overflow its box.
 var MARK_FS = FONT.body;     // x / o markers above the nut
 var NAME_FS = FONT.hero;     // chord name under the grid (42)
-var KEYS_FS = FONT.section;  // keys notes line (20)
+var KEYS_FS = FONT.body;     // keys notes line (18)
 var KEY_FS  = FONT.jumbo;    // key badge letter (64)
 
 // Largest font in [minFS, maxFS] whose rendered width fits maxW.
-function fitFont(ctx, text, maxW, maxFS, minFS) {
+// weight: optional 'bold'. Leaves the font set to the returned size.
+function fitFont(ctx, text, maxW, maxFS, minFS, weight) {
   for (var fs = maxFS; fs > minFS; fs -= 2) {
-    ctx.setFont(fs);
+    ctx.setFont(fs, weight);
     if (ctx.measureText(text).width <= maxW) return fs;
   }
+  ctx.setFont(minFS, weight);
   return minFS;
 }
 
@@ -1011,7 +1013,7 @@ function drawChordCell(ctx, name, x, y, dw, gridH, semi, activeStrings) {
 
   // Chord name (centered) + keys notes line below, each scaled to fill dw.
   var ny = gridY + gridH + 4;
-  var nameFS = fitFont(ctx, label, dw, NAME_FS, FONT.title);
+  var nameFS = fitFont(ctx, label, dw, NAME_FS, FONT.title, 'bold');
   var lm = ctx.measureText(label);
   ctx.fillText(label, x + (dw - lm.width) / 2, ny);
 
@@ -1133,15 +1135,16 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
     ctx.fillRect(bx, by, badgeW, badgeH);
     ctx.setColor('#FFFFFF');
   } else {
-    ctx.setLineWidth(RULE);
+    ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(bx, by, badgeW, badgeH);
+    ctx.setLineWidth(1);
   }
   env.hitZone(bx, by, badgeW, badgeH, 'strum');
   var keyDisp = transposeChord(p.key, capo);
-  var keyFS = Math.min(fitFont(ctx, keyDisp, badgeW - 20, KEY_FS, FONT.title),
+  var keyFS = Math.min(fitFont(ctx, keyDisp, badgeW - 20, KEY_FS, FONT.title, 'bold'),
                        badgeH - 18);
-  ctx.setFont(keyFS);
   var keyH = measureFont(ctx, keyFS, keyDisp);
+  ctx.setFont(keyFS, 'bold');
   var km = ctx.measureText(keyDisp);
   ctx.fillText(keyDisp, bx + (badgeW - km.width) / 2, by + (badgeH - keyH) / 2);
   ctx.setColor('#000000');
@@ -1151,8 +1154,9 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
   // The notes wrap to as many lines as needed (no truncation).
   var tx = bx + badgeW + PAD;
   var tw = x + w - tx;
-  var nameFS = FONT.heading;            // 28 — bigger title
-  var nH = measureFont(ctx, nameFS, p.name);
+  var nameFS = FONT.heading;            // 28, bold: the page's title
+  ctx.setFont(nameFS, 'bold');
+  var nH = Math.max(nameFS, ctx.measureText(p.name).height || 0);
   var cH = measureFont(ctx, FONT.body, 'X');
   var noH = measureFont(ctx, FONT.small, 'X');
   var g = Math.max(6, Math.round(GAP * 0.9));
@@ -1162,7 +1166,7 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
   var blockH = nH + g + cH + g + notesH;
   var ty = by + Math.max(0, (badgeH - blockH) / 2);
 
-  ctx.setFont(nameFS);
+  ctx.setFont(nameFS, 'bold');
   ctx.fillText(truncateText(ctx, p.name, tw), tx, ty);
   ty += nH + g;
   // Chord sequence drawn token-by-token so the sounding chord can invert.
@@ -1220,8 +1224,8 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
     // Highlight the sounding chord with a bold frame (drawn behind the cell).
     if (hlChord && uniq[c] === hlChord) {
       ctx.setColor('#000000');
-      ctx.setLineWidth(RULE + 3);
-      ctx.strokeRect(cellX - GAP, cellTop - 6, dw + GAP * 2, cellFullH + 12);
+      ctx.setLineWidth(uiLine(env, 3));
+      ctx.strokeRect(cellX - GAP, cellTop - GAP, dw + GAP * 2, cellFullH + GAP * 2);
       ctx.setLineWidth(1);
     }
     drawChordCell(ctx, uniq[c], cellX, cellTop, dw, gridH, capo,
@@ -1253,7 +1257,7 @@ function drawControls(ctx, env, s, topY) {
   var cx = w - PAD - cw, cy = topY;
 
   ctx.setColor('#FFFFFF'); ctx.fillRect(cx, cy, cw, ch);
-  ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(cx, cy, cw, ch);
+  ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(cx, cy, cw, ch); ctx.setLineWidth(1);
 
   var ix = cx + pad, iw = cw - pad * 2;
   var ry = cy + pad;
@@ -1261,28 +1265,27 @@ function drawControls(ctx, env, s, topY) {
   // Stepper row: label left, [-] value [+] right.
   function stepperRow(label, value, downId, upId) {
     ctx.setColor('#000000'); ctx.setFont(FONT.body);
-    ctx.fillText(label, ix, ry + (rowH - FONT.body) / 2);
+    ctx.fillText(label, ix, midTextY(ctx, ry, rowH));
     var vw = Math.max(1, Math.min(valueW, iw - labelW - GAP * 2 - bw * 2));
     var px = ix + iw - bw, vx = px - vw, mx = vx - bw;
-    ctx.setFont(FONT.heading);
-    drawButton(ctx, env, '-', mx, ry, bw, rowH, downId);
-    drawButton(ctx, env, '+', px, ry, bw, rowH, upId);
+    drawKey(ctx, env, '−', mx, ry, bw, rowH, downId, { size: FONT.heading });
+    drawKey(ctx, env, '+', px, ry, bw, rowH, upId, { size: FONT.heading });
     ctx.setColor('#000000');
-    var vFS = fitFont(ctx, value, vw - 4, FONT.heading, FONT.small);
+    var vFS = fitFont(ctx, value, vw - 4, FONT.heading, FONT.small, 'bold');
     var vm = ctx.measureText(value);
-    ctx.fillText(value, vx + (vw - vm.width) / 2, ry + (rowH - vFS) / 2);
+    ctx.fillText(value, vx + (vw - vm.width) / 2, midTextY(ctx, ry, rowH));
     ry += rowH + GAP;
   }
 
-  stepperRow('Capo', capo ? ('' + capo) : 'off', 'capo_down', 'capo_up');
+  stepperRow('Capo', capo ? ('' + capo) : 'Off', 'capo_down', 'capo_up');
   stepperRow('Tempo', bpm + ' bpm', 'bpm_down', 'bpm_up');
 
   ctx.setFont(FONT.body);
   drawButton(ctx, env, s.metroOn ? 'Stop metronome' : 'Start metronome',
-             ix, ry, iw, rowH, 'metro', { filled: !!s.metroOn });
+             ix, ry, iw, rowH, 'metro', { filled: !!s.metroOn, size: FONT.body });
   ry += rowH + GAP;
   drawButton(ctx, env, s.progOn ? 'Stop progression' : 'Play progression',
-             ix, ry, iw, rowH, 'menu_strum', { filled: !!s.progOn });
+             ix, ry, iw, rowH, 'menu_strum', { filled: !!s.progOn, size: FONT.body });
 }
 
 module.exports = {
@@ -1448,7 +1451,7 @@ module.exports = {
     // All settings live behind the header menu (filled while metronome runs).
     var y = drawHeader(ctx, env, 'Chords',
       { actions: [{ id: 'menu', icon: 'menu', filled: !!s.metroOn }, { id: 'flow', label: 'Flow' }] });
-    y += GAP * 2;
+    var hdrY = y;
     if (s.audioNoticeUntil && nowMs < s.audioNoticeUntil) {
       ctx.setFont(FONT.small);
       centerText(ctx, 'Visual only on Kindle', y, w);
@@ -1499,7 +1502,7 @@ module.exports = {
     }
 
     // Controls dropdown on top of everything, anchored under the header.
-    if (s.menuOpen) drawControls(ctx, env, s, y - GAP);
+    if (s.menuOpen) drawControls(ctx, env, s, hdrY - GAP);
   },
 
   destroy: function(env) {

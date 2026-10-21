@@ -142,9 +142,9 @@ function refreshStatus(env) {
 }
 
 function statusText(it) {
-  if (it.open_now === true) return 'open';
-  if (it.open_now === false) return 'closed?';
-  return it.open_hint ? 'hours?' : 'check';
+  if (it.open_now === true) return 'Open';
+  if (it.open_now === false) return 'Closed?';
+  return it.open_hint ? 'Hours?' : 'Check';
 }
 
 function menuPicks(it) {
@@ -186,20 +186,23 @@ function drawFoodRow(ctx, env, it, idx, x, y, w, h) {
   registerHitZone(env, x, y, w, h, id);
 
   ctx.setColor('#000000');
-  ctx.setLineWidth(it.star ? 3 : 1);
+  // Round 4: a plain 2px edge on every card; a starred pick adds a solid
+  // black bar down its left edge.
+  ctx.setLineWidth(uiLine(env, 2));
   ctx.strokeRect(x, y, w, h);
   ctx.setLineWidth(1);
-  if (it.star) ctx.fillRect(x, y, 6, h);
+  var starW = uiPx(env, 6);
+  if (it.star) ctx.fillRect(x, y, starW, h);
 
   var pad = uiSize(12, env, { min: 12, max: 22 });
-  var tx = x + pad + (it.star ? 8 : 0);
+  var tx = x + pad + (it.star ? starW : 0);
   var rw = w - (tx - x) - pad;
   var badgeW = Math.max(74, ctx.measureText('Closes 00:00').width);
   var nameW = rw - badgeW - 8;
 
-  ctx.setFont(FONT.body);
+  ctx.setFont(FONT.body, 'bold');
   ctx.setColor('#000000');
-  ctx.fillText(truncateText(ctx, it.name || 'Food', nameW), tx, y + 8);
+  ctx.fillText(truncateText(ctx, it.name || 'Food', nameW), tx, y + pad);
 
   // Badge box and the two detail lines were placed at fixed offsets sized for
   // an 84px row; once the row scales they no longer line up and the badge was
@@ -218,7 +221,9 @@ function drawFoodRow(ctx, env, it, idx, x, y, w, h) {
     ctx.fillText(st, bx + Math.floor((bw - ctx.measureText(st).width) / 2), bty);
     ctx.setColor('#000000');
   } else {
+    ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(bx, by, bw, badgeH);
+    ctx.setLineWidth(1);
     ctx.fillText(st, bx + Math.floor((bw - ctx.measureText(st).width) / 2), bty);
   }
 

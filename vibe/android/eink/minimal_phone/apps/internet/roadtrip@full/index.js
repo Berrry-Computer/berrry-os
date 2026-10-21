@@ -53,8 +53,8 @@ function syncMetrics(ctx) {
   NOTE_LINE = ctx.measureText('Mg').height + 4;
   ctx.setFont(FONT.body);
   TITLE_H = ctx.measureText('Mg').height + 8;
-  ctx.setFont(FONT.title);
-  HEADER_H = ctx.measureText('Mg').height + 16;
+  ctx.setFont(FONT.label, 'bold');
+  HEADER_H = ctx.measureText('MG').height + GAP * 3;
   LEG_H = NOTE_LINE * 2 + 8;
 }
 
@@ -302,9 +302,8 @@ module.exports = {
     for (var m = 0; m < pageRows.length; m++) {
       var d = pageRows[m].it, ry = laid[m];
       if (d.header) {
-        ctx.setColor('#000000'); ctx.setFont(FONT.body);
-        ctx.fillText(d.header, PAD, ry + 8);
-        ctx.fillRect(PAD, ry + HEADER_H - 10, W - PAD * 2, RULE);
+        // Round 4 section label: bold caps, no rule under it.
+        sectionLabel(ctx, env, d.header, ry + GAP);
         continue;
       }
 
@@ -337,9 +336,9 @@ module.exports = {
         } else if (d.star) ctx.fillCircle(lineX, cTop + 12, 5);
         else { ctx.setLineWidth(RULE); ctx.drawCircle(lineX, cTop + 12, 5); }
       }
-      ctx.setFont(FONT.body); ctx.setColor('#000000');
+      ctx.setFont(FONT.body, 'bold'); ctx.setColor('#000000');
       var pre = d._here ? '▶ ' : (d._passed ? '✓ ' : (d.star ? '★ ' : ''));
-      ctx.fillText(pre + d.title, cx, cTop + 3);
+      ctx.fillText(truncateText(ctx, pre + d.title, cw), cx, cTop + 3);
       if (d._nl && d._nl.length) {
         ctx.setFont(FONT.small);
         for (var n = 0; n < d._nl.length; n++)
