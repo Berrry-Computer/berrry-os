@@ -894,6 +894,7 @@ function buildAlarmPI(env, id, hm, create, cb) {
 // android.scheduleAlarm(env, id, hour, minute) — arm a one-shot OS alarm for
 // the next occurrence of hour:minute. Re-arm daily on fire / on boot.
 function scheduleAlarm(env, id, hour, minute, days) {
+  if (!env.jni || !env.jni.getActivity) return;  // no JNI (Kindle, iOS): nothing to arm
   var triggerMs = nextAlarmTime(hour, minute, days);
   var hm = _pad2(hour) + ':' + _pad2(minute);
   buildAlarmPI(env, id, hm, true, function(pi) {
@@ -923,6 +924,7 @@ function scheduleAlarm(env, id, hour, minute, days) {
 
 // android.cancelAlarm(env, id) — cancel a previously-armed alarm.
 function cancelAlarm(env, id) {
+  if (!env.jni || !env.jni.getActivity) return;
   buildAlarmPI(env, id, '', false, function(pi) {
     if (pi === null) return;  // nothing armed
     env.jni.getService('alarm', function(err, am) {

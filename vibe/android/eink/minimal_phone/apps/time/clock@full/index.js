@@ -46,34 +46,6 @@ function fontHeight(ctx, size, sample) {
   return Math.max(size, m.height || 0);
 }
 
-function standardHeaderMetrics(env) {
-  var rowY = PAD - 4;
-  var rowH = FONT.back + 14;
-  var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
-  var backW = Math.max(120, PAD * 2 + iconSz * 4);
-  var ruleY = rowY + rowH + GAP;
-  return {
-    rowY: rowY,
-    rowH: rowH,
-    iconSz: Math.min(iconSz, rowH),
-    backW: backW,
-    ruleY: ruleY,
-    contentY: ruleY + RULE + GAP
-  };
-}
-
-function clockBottomInset(env) {
-  return uiSize(104, env, { min: 88, max: 136 });
-}
-
-function clockControlStroke(env) {
-  return uiControlStroke(env);
-}
-
-function drawClockButton(ctx, env, label, x, y, w, h, id, opts) {
-  return drawButton(ctx, env, label, x, y, w, h, id, opts);
-}
-
 // Format hour:minute respecting the 12/24h preference.
 function fmtHM(h, m, hour24) {
   if (hour24) return pad2(h) + ':' + pad2(m);
