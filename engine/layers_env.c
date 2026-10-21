@@ -928,6 +928,11 @@ static int present_external(Runner *r) {
     return 1;
 }
 
+static int layers_native(Runner *r) {
+    const BerrryHost *host = berrry_engine_host();
+    return host->layers_native && host->layers_native(r);
+}
+
 void layers_frame_begin(Runner *r) {
     g_layers_in_frame = 1;
     /* A JS frame can change any pixel: the diff must scan everything, which
@@ -939,7 +944,7 @@ void layers_frame_begin(Runner *r) {
     /* Software frames baked the layers into base: start JS from the
      * layer-free copy, so a widget that does not repaint everything never
      * leaves an old layer's pixels behind (Android: restore_base). */
-    if (!r->layers_external) layer_engine_restore_base(e);
+    if (!r->layers_external && !layers_native(r)) layer_engine_restore_base(e);
     layer_engine_begin_render(e);
 }
 
@@ -951,6 +956,7 @@ void layers_frame_end(Runner *r) {
     layers_sync_fb(r);
     long long now = monotonic_ms();
     r->layers_last_frame_ms = now;
+    if (layers_native(r)) return;
     const BerrryHost *host = berrry_engine_host();
     if (host->layers_present) {
         int count = layer_engine_capture(e, now);
@@ -968,10 +974,13 @@ void layers_frame_end(Runner *r) {
     layer_engine_capture_and_composite(e, now);
 }
 
+struct LayerEngine *berrry_layers_engine(Runner *r) { return layers_get(r); }
+
 int berrry_layers_wait_ms(Runner *r) {
     LayerEngine *e = r ? r->layers : NULL;
     if (!e) return -1;
     if (layer_engine_take_repaint(e)) r->pending_render = 1;
+    if (layers_native(r)) return -1;
     if (!layer_engine_needs_frame(e)) return -1;
     if (layer_engine_cadence(e) == LAYER_CADENCE_INK && r->layers_ink_ms > 0) {
         long long due = r->layers_last_frame_ms + r->layers_ink_ms - monotonic_ms();
@@ -982,7 +991,7 @@ int berrry_layers_wait_ms(Runner *r) {
 
 int berrry_layers_frame(Runner *r) {
     LayerEngine *e = r ? r->layers : NULL;
-    if (!e) return 0;
+    if (!e || layers_native(r)) return 0;
     layers_sync_fb(r);
     long long now = monotonic_ms();
     r->layers_last_frame_ms = now;

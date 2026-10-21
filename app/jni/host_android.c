@@ -1,0 +1,2144 @@
+/* host_android.c -- the Android host of the shared widget engine (engine/).
+ *
+ * Built with `make ndk ENGINE=quickjs`; the default build (ENGINE=jsc) is the
+ * JavaScriptCore runtime in main.c + jsc_bridge.c and does not compile this
+ * file. Like engine/hosts/kindle.c and app/ios/Runtime.m, this fills the
+ * engine's BerrryHost table (android_host() near the bottom) and drives the
+ * engine from the platform's loop. Everything specific to Android stays here
+ * or in the Android modules it calls; the engine sources have no Android code:
+ *
+ *   display     ANativeWindow (RGBA_8888, same word layout as the raster),
+ *               or the GLES layer worker (layer_gpu.c) compositing env.layers
+ *               on its own thread (BerrryHost.layers_native)
+ *   input       AInputQueue motion -> lib/_runtime.js touch() phases (holds
+ *               fire on MOVE, as the JSC runtime configured the kernel);
+ *               hardware keys and the soft keyboard -> input.c's resolver
+ *               (host_android_keys.c) -> one "kbd:" dispatch per key with the
+ *               full key description (runner_set_key_event)
+ *   env         env.jni (jni_bridge_qjs.c), env.web (WebView overlay),
+ *               env.clipboard (ClipboardManager), env.http (net.c), env.cache
+ *               / cacheShared (KVCache on the loader-preserved block, so they
+ *               survive hot reload and .so swaps), env.timeout (one-shot),
+ *               env.invalidate, env.consumeAlarmFire, env.ui, env.log
+ *   services    services/<name>/index.js, headless, own env + state + timer
+ *   files       claude-query.json bridge, testbed.json, term_dump_req
+ *   reload      inotify on the widget tree -> full context reload (state,
+ *               nav stack, terminals and env.cache survive); loader .so swap
+ *
+ * env.capabilities stays unset (BerrryHost.omit_capabilities): absent means
+ * "the Android reference runtime" (docs/porting.md). */
+#include <android_native_app_glue.h>
+#include <android/log.h>
+#include <android/input.h>
+#include <android/native_window.h>
+#include <jni.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/system_properties.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include "engine.h"
+#include "host_android.h"
+#include "deeplink.h"
+#include "hotreload.h"
+#include "kvcache.h"
+#include "net.h"
+#include "paths.h"
+#include "pty_android.h"
+#include "vibe_api.h"
+#include "webview.h"
+
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STBI_WRITE_NO_STDIO_UNUSED
+#include "stb_image_write.h"
+
+#define TAG "VibeOS"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+
+/* ---- the loader-preserved block -----------------------------------------
+ * The loader (loader.c) keeps app->userData across a .so swap and reads the
+ * header below (magic, struct_size, version, app, running, window_ready).
+ * The magic differs from main.c's VIBE_APP_MAGIC on purpose: swapping a JSC
+ * .so for a QuickJS one (or back) must cold-start, not reinterpret the other
+ * runtime's block. */
+#define BQJS_MAGIC   0x42514A53u  /* "BQJS" */
+#define BQJS_VERSION 1
+
+typedef struct {
+    uint32_t magic;
+    uint32_t struct_size;
+    uint32_t version;
+    struct android_app *app;
+    int running;
+    int window_ready;
+    /* ---- ours ---- */
+    KVCache kv;                  /* env.cache / cacheShared: process lifetime */
+    BerrryTerminal *saved_terms; /* PTYs carried across a .so swap */
+    size_t saved_term_size;      /* sizeof(BerrryTerminal) of the saver */
+    int window_w, window_h;
+} HostBlock;
+
+/* ---- engine state (lives in this .so; rebuilt on every startup) ---------- */
+static struct android_app *g_app;
+static HostBlock *g_blk;
+static Runner engine;
+static Options options;
+static JSRuntime *g_rt;
+static JSContext *g_ctx;
+static JSValue g_module = JS_UNDEFINED, g_drawing = JS_UNDEFINED, g_env = JS_UNDEFINED;
+static char *g_state_path, *g_spec, *g_widget_path;
+static RouteStack g_routes;
+static int g_loaded;              /* load_js_app succeeded for g_ctx */
+static long long g_next_tick;     /* env.timer: next interval frame */
+static long long g_timeout_at;    /* env.timeout: one-shot frame */
+static HotReloader g_hr;
+static int g_dpi = 160;
+
+/* touch */
+static GestureTarget g_touch_target;
+static int g_down_x, g_down_y, g_touching;
+
+/* launch intents */
+static char g_pending_link[256];
+static char g_pending_alarm[32];
+
+/* option strings (Options holds const char*) */
+static char g_opt_widget[1024], g_opt_state[1024];
+
+static const BerrryHost *android_host(void);
+static void emit_event(const char *event, const char *data_json);
+
+/* ---- debug properties ----------------------------------------------------- */
+static int prop_get(const char *name, char *out, size_t n) {
+    char value[PROP_VALUE_MAX] = {0};
+    int len = __system_property_get(name, value);
+    if (len <= 0) return 0;
+    snprintf(out, n, "%s", value);
+    return 1;
+}
+
+static int debug_force_software_layers(void) {
+    char v[PROP_VALUE_MAX];
+    if (!prop_get("debug.vibe.layers_software", v, sizeof(v))) return 0;
+    return v[0] && strcmp(v, "0") != 0 && strcmp(v, "false") != 0;
+}
+
+/* debug.vibe.layer_cadence / layer_damage / ink_frame_ms: the engine reads the
+ * same switches as BERRRY_* env vars when it creates the layer engine. */
+static void apply_debug_props(void) {
+    char v[PROP_VALUE_MAX];
+    if (prop_get("debug.vibe.layer_cadence", v, sizeof(v))) setenv("BERRRY_LAYER_CADENCE", v, 1);
+    if (prop_get("debug.vibe.layer_damage", v, sizeof(v))) setenv("BERRRY_LAYER_DAMAGE", v, 1);
+    if (prop_get("debug.vibe.ink_frame_ms", v, sizeof(v))) setenv("BERRRY_INK_FRAME_MS", v, 1);
+}
+
+/* ---- stdout/stderr -> logcat ---------------------------------------------
+ * The engine prints diagnostics (route changes, exceptions) to stdio, which
+ * Android discards. A pipe + reader thread turns them into log lines. Per-frame
+ * noise (frame_timing, pty_read) is dropped. The thread must be gone before a
+ * .so swap unmaps its code, so stop() restores stdio, which EOFs the pipe. */
+static int g_log_pipe[2] = {-1, -1};
+static int g_saved_stdout = -1, g_saved_stderr = -1;
+static pthread_t g_log_thread;
+static int g_log_running;
+
+static void *log_thread_main(void *arg) {
+    (void)arg;
+    char buf[2048];
+    size_t used = 0;
+    for (;;) {
+        ssize_t n = read(g_log_pipe[0], buf + used, sizeof(buf) - 1 - used);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        used += (size_t)n;
+        buf[used] = '\0';
+        char *line = buf;
+        char *nl;
+        while ((nl = strchr(line, '\n')) != NULL) {
+            *nl = '\0';
+            if (*line && strncmp(line, "frame_timing", 12) != 0 &&
+                strncmp(line, "pty_read", 8) != 0) {
+                int prio = strstr(line, "xception") || strstr(line, "rror") ?
+                           ANDROID_LOG_ERROR : ANDROID_LOG_INFO;
+                __android_log_print(prio, "VibeQJS", "%s", line);
+            }
+            line = nl + 1;
+        }
+        used = strlen(line);
+        if (used == sizeof(buf) - 1) {          /* an overlong line: flush it */
+            __android_log_print(ANDROID_LOG_INFO, "VibeQJS", "%s", line);
+            used = 0;
+        } else if (line != buf) {
+            memmove(buf, line, used + 1);
+        }
+    }
+    return NULL;
+}
+
+static void log_redirect_start(void) {
+    if (g_log_running) return;
+    if (pipe2(g_log_pipe, O_CLOEXEC) != 0) return;
+    fflush(stdout);
+    fflush(stderr);
+    g_saved_stdout = dup(1);
+    g_saved_stderr = dup(2);
+    dup2(g_log_pipe[1], 1);
+    dup2(g_log_pipe[1], 2);
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+    if (pthread_create(&g_log_thread, NULL, log_thread_main, NULL) == 0) {
+        g_log_running = 1;
+    }
+}
+
+static void log_redirect_stop(void) {
+    if (!g_log_running) return;
+    fflush(stdout);
+    fflush(stderr);
+    if (g_saved_stdout >= 0) { dup2(g_saved_stdout, 1); close(g_saved_stdout); g_saved_stdout = -1; }
+    if (g_saved_stderr >= 0) { dup2(g_saved_stderr, 2); close(g_saved_stderr); g_saved_stderr = -1; }
+    close(g_log_pipe[1]);
+    g_log_pipe[1] = -1;
+    pthread_join(g_log_thread, NULL);
+    close(g_log_pipe[0]);
+    g_log_pipe[0] = -1;
+    g_log_running = 0;
+}
+
+/* ---- small JS helpers ------------------------------------------------------ */
+static char *js_cstr_dup(JSContext *ctx, JSValueConst v) {
+    const char *s = JS_ToCString(ctx, v);
+    if (!s) return NULL;
+    char *out = strdup(s);
+    JS_FreeCString(ctx, s);
+    return out;
+}
+
+static int js_arg_int(JSContext *ctx, int argc, JSValueConst *argv, int i, int def) {
+    if (i >= argc) return def;
+    double d = 0;
+    if (JS_ToFloat64(ctx, &d, argv[i]) != 0 || d != d) return def;
+    return (int)d;
+}
+
+static void set_int(JSContext *ctx, JSValueConst obj, const char *name, int v) {
+    JS_SetPropertyStr(ctx, obj, name, JS_NewInt32(ctx, v));
+}
+
+static void set_fn(JSContext *ctx, JSValueConst obj, const char *name, JSCFunction *fn, int len) {
+    JS_SetPropertyStr(ctx, obj, name, JS_NewCFunction(ctx, fn, name, len));
+}
+
+/* __bus.dispatch(event, data) -- data is inlined JSON (or null). */
+static void emit_event(const char *event, const char *data_json) {
+    if (!g_ctx || !g_loaded || !event) return;
+    const char *payload = data_json && *data_json ? data_json : "null";
+    size_t cap = strlen(event) + strlen(payload) + 128;
+    char *code = (char *)malloc(cap);
+    if (!code) return;
+    snprintf(code, cap,
+             "(function(){try{if(typeof __bus!=='undefined')__bus.dispatch(\"%s\",%s);}"
+             "catch(e){}})()", event, payload);
+    JSValue v = JS_Eval(g_ctx, code, strlen(code), "<emit>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(v)) dump_exception(g_ctx);
+    JS_FreeValue(g_ctx, v);
+    free(code);
+    drain_jobs(g_ctx);
+}
+
+/* ---- env.cache / env.cacheShared: KVCache --------------------------------
+ * The engine's own env.cache is one plain object on env, gone with the
+ * context. Android's lives in C on the preserved block (JSC: VibeApp.kv) so a
+ * terminal's tab map survives a hot reload, and it is per widget: the widget
+ * being drawn (env.render child), a service (its _cacheNs), else the route. */
+static void cache_ns_fit(const char *in, char *out, size_t n) {
+    size_t len = strlen(in);
+    if (len < n) { memcpy(out, in, len + 1); return; }
+    uint32_t h = 0x811c9dc5u;
+    for (size_t i = 0; i < len; i++) { h ^= (unsigned char)in[i]; h *= 0x01000193u; }
+    snprintf(out, n, "%.*s#%08x", (int)(n - 10), in, h);
+}
+
+static void cache_ns_for(JSContext *ctx, JSValueConst this_val, char *out, size_t n) {
+    char raw[512] = "";
+    JSValue own = JS_UNDEFINED;
+    JSPropertyDescriptor desc;
+    JSAtom atom = JS_NewAtom(ctx, "_cacheNs");
+    int has = JS_IsObject(this_val) ? JS_GetOwnProperty(ctx, &desc, this_val, atom) : 0;
+    JS_FreeAtom(ctx, atom);
+    if (has > 0) {
+        own = desc.value;
+        JS_FreeValue(ctx, desc.getter);
+        JS_FreeValue(ctx, desc.setter);
+    }
+    if (JS_IsString(own)) {
+        const char *s = JS_ToCString(ctx, own);
+        snprintf(raw, sizeof(raw), "%s", s ? s : "");
+        if (s) JS_FreeCString(ctx, s);
+    } else if (engine.widget_depth > 0) {
+        snprintf(raw, sizeof(raw), "%s", engine.widget_stack[engine.widget_depth - 1]);
+    } else {
+        JSValue id = JS_GetPropertyStr(ctx, this_val, "_routeId");
+        const char *s = JS_ToCString(ctx, id);
+        snprintf(raw, sizeof(raw), "%s", s && *s ? s : (g_spec ? g_spec : "route"));
+        if (s) JS_FreeCString(ctx, s);
+        JS_FreeValue(ctx, id);
+    }
+    JS_FreeValue(ctx, own);
+    cache_ns_fit(raw, out, n);
+}
+
+static JSValue parse_json_or_undefined(JSContext *ctx, const char *json) {
+    if (!json) return JS_UNDEFINED;
+    JSValue v = JS_ParseJSON(ctx, json, strlen(json), "<cache>");
+    if (JS_IsException(v)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_UNDEFINED;
+    }
+    return v;
+}
+
+static JSValue cache_impl(JSContext *ctx, const char *ns, int argc, JSValueConst *argv) {
+    if (!g_blk) return JS_UNDEFINED;
+    KVCache *kv = &g_blk->kv;
+    if (argc == 0) {
+        JSValue out = JS_NewObject(ctx);
+        for (int i = 0; i < KVCACHE_MAX_ENTRIES; i++) {
+            KVEntry *e = &kv->entries[i];
+            if (!e->value_json || strcmp(e->ns, ns) != 0) continue;
+            JS_SetPropertyStr(ctx, out, e->key, parse_json_or_undefined(ctx, e->value_json));
+        }
+        return out;
+    }
+    const char *key = JS_ToCString(ctx, argv[0]);
+    if (!key) return JS_UNDEFINED;
+    JSValue result = JS_UNDEFINED;
+    if (argc >= 2) {
+        if (JS_IsNull(argv[1]) || JS_IsUndefined(argv[1])) {
+            kvcache_del(kv, ns, key);
+        } else {
+            JSValue json = JS_JSONStringify(ctx, argv[1], JS_UNDEFINED, JS_UNDEFINED);
+            if (JS_IsException(json)) {
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            } else if (JS_IsString(json)) {
+                const char *s = JS_ToCString(ctx, json);
+                if (s && kvcache_set(kv, ns, key, s) != 0) {
+                    /* Loud, not silent: a dropped key reads back as undefined
+                     * and looks like a widget bug. */
+                    LOGE("env.cache: set failed (table full %d/%d?) ns=%s key=%s",
+                         kv->count, KVCACHE_MAX_ENTRIES, ns, key);
+                }
+                if (s) JS_FreeCString(ctx, s);
+            }
+            JS_FreeValue(ctx, json);
+        }
+        result = JS_DupValue(ctx, argv[1]);
+    } else {
+        result = parse_json_or_undefined(ctx, kvcache_get(kv, ns, key));
+    }
+    JS_FreeCString(ctx, key);
+    return result;
+}
+
+static JSValue js_host_cache(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    char ns[KVCACHE_MAX_NS];
+    cache_ns_for(ctx, this_val, ns, sizeof(ns));
+    return cache_impl(ctx, ns, argc, argv);
+}
+
+static JSValue js_host_cache_shared(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    return cache_impl(ctx, "__shared__", argc, argv);
+}
+
+/* ---- timers, invalidate, alarm, log --------------------------------------- */
+/* env.timeout(ms): one frame after ms (JSC semantics), not the engine's
+ * recurring timer. */
+static JSValue js_host_timeout(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int ms = js_arg_int(ctx, argc, argv, 0, 0);
+    g_timeout_at = monotonic_ms() + (ms > 0 ? ms : 0);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_host_cancel_timers(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)ctx; (void)this_val; (void)argc; (void)argv;
+    engine.timer_ms = 0;
+    g_timeout_at = 0;
+    return JS_UNDEFINED;
+}
+
+static JSValue js_host_invalidate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)ctx; (void)this_val; (void)argc; (void)argv;
+    engine.pending_render = 1;
+    return JS_UNDEFINED;
+}
+
+static JSValue js_host_consume_alarm(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    if (!g_pending_alarm[0]) return JS_UNDEFINED;
+    JSValue v = JS_NewString(ctx, g_pending_alarm);
+    g_pending_alarm[0] = '\0';
+    return v;
+}
+
+static JSValue js_host_log(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) return JS_UNDEFINED;
+    const char *s = JS_ToCString(ctx, argv[0]);
+    LOGI("JS: %s", s ? s : "");
+    if (s) JS_FreeCString(ctx, s);
+    return JS_UNDEFINED;
+}
+
+/* ---- keyboard ------------------------------------------------------------- */
+/* The IME is raised/lowered by the call itself, as on the JSC runtime (the
+ * Java side latches repeated show requests until a touch re-arms them); the
+ * env props mirror what the engine's own showKeyboard sets. */
+static JSValue js_host_show_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    char *mode = NULL;
+    if (argc > 0 && !JS_IsUndefined(argv[0]) && !JS_IsNull(argv[0])) mode = js_cstr_dup(ctx, argv[0]);
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "keyboardVisible", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "keyboardMode",
+                      JS_NewString(ctx, mode && *mode ? mode : "text"));
+    set_system_keyboard_inset(ctx, this_val, jni_bridge_keyboard_inset());
+    jni_bridge_show_keyboard(mode && *mode ? mode : "text");
+    free(mode);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_host_hide_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)argc; (void)argv;
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "keyboardVisible", JS_NewBool(ctx, 0));
+    jni_bridge_hide_keyboard();
+    return JS_UNDEFINED;
+}
+
+/* ---- env.clipboard: ClipboardManager ------------------------------------- */
+static jobject clipboard_manager(JNIEnv *env, jobject activity) {
+    jclass cls = (*env)->GetObjectClass(env, activity);
+    jmethodID gss = cls ? (*env)->GetMethodID(env, cls, "getSystemService",
+                                              "(Ljava/lang/String;)Ljava/lang/Object;") : NULL;
+    jstring name = gss ? (*env)->NewStringUTF(env, "clipboard") : NULL;
+    jobject cm = name ? (*env)->CallObjectMethod(env, activity, gss, name) : NULL;
+    if (name) (*env)->DeleteLocalRef(env, name);
+    if (cls) (*env)->DeleteLocalRef(env, cls);
+    return cm;
+}
+
+static void jni_clear_exception(JNIEnv *env) {
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+    }
+}
+
+static JSValue js_host_clipboard_set(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) return JS_UNDEFINED;
+    int attached = 0;
+    JNIEnv *env = jni_bridge_get_env(&attached);
+    jobject activity = jni_bridge_get_activity();
+    char *text = js_cstr_dup(ctx, argv[0]);
+    if (env && activity && text) {
+        jobject cm = clipboard_manager(env, activity);
+        jclass clip_cls = cm ? (*env)->FindClass(env, "android/content/ClipData") : NULL;
+        jmethodID plain = clip_cls ? (*env)->GetStaticMethodID(env, clip_cls, "newPlainText",
+            "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;") : NULL;
+        jstring label = plain ? (*env)->NewStringUTF(env, "") : NULL;
+        jstring jtext = plain ? (*env)->NewStringUTF(env, text) : NULL;
+        jobject clip = (label && jtext) ?
+            (*env)->CallStaticObjectMethod(env, clip_cls, plain, label, jtext) : NULL;
+        if (clip) {
+            jclass cm_cls = (*env)->GetObjectClass(env, cm);
+            jmethodID set = cm_cls ? (*env)->GetMethodID(env, cm_cls, "setPrimaryClip",
+                                                         "(Landroid/content/ClipData;)V") : NULL;
+            if (set) (*env)->CallVoidMethod(env, cm, set, clip);
+            if (cm_cls) (*env)->DeleteLocalRef(env, cm_cls);
+            (*env)->DeleteLocalRef(env, clip);
+        }
+        if (jtext) (*env)->DeleteLocalRef(env, jtext);
+        if (label) (*env)->DeleteLocalRef(env, label);
+        if (clip_cls) (*env)->DeleteLocalRef(env, clip_cls);
+        if (cm) (*env)->DeleteLocalRef(env, cm);
+        jni_clear_exception(env);
+    }
+    free(text);
+    jni_bridge_release_env(attached);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_host_clipboard_get(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    int attached = 0;
+    JNIEnv *env = jni_bridge_get_env(&attached);
+    jobject activity = jni_bridge_get_activity();
+    JSValue out = JS_NULL;
+    if (env && activity) {
+        jobject cm = clipboard_manager(env, activity);
+        jclass cm_cls = cm ? (*env)->GetObjectClass(env, cm) : NULL;
+        jmethodID get = cm_cls ? (*env)->GetMethodID(env, cm_cls, "getPrimaryClip",
+                                                     "()Landroid/content/ClipData;") : NULL;
+        jobject clip = get ? (*env)->CallObjectMethod(env, cm, get) : NULL;
+        jni_clear_exception(env);
+        if (clip) {
+            jclass clip_cls = (*env)->GetObjectClass(env, clip);
+            jmethodID count = (*env)->GetMethodID(env, clip_cls, "getItemCount", "()I");
+            jmethodID item_at = (*env)->GetMethodID(env, clip_cls, "getItemAt",
+                                                    "(I)Landroid/content/ClipData$Item;");
+            if (count && item_at && (*env)->CallIntMethod(env, clip, count) > 0) {
+                jobject item = (*env)->CallObjectMethod(env, clip, item_at, 0);
+                if (item) {
+                    jclass item_cls = (*env)->GetObjectClass(env, item);
+                    jmethodID coerce = (*env)->GetMethodID(env, item_cls, "coerceToText",
+                        "(Landroid/content/Context;)Ljava/lang/CharSequence;");
+                    jobject cs = coerce ? (*env)->CallObjectMethod(env, item, coerce, activity) : NULL;
+                    jni_clear_exception(env);
+                    if (cs) {
+                        jclass obj_cls = (*env)->FindClass(env, "java/lang/Object");
+                        jmethodID to_string = (*env)->GetMethodID(env, obj_cls, "toString",
+                                                                  "()Ljava/lang/String;");
+                        jstring js = (jstring)(*env)->CallObjectMethod(env, cs, to_string);
+                        if (js) {
+                            const char *utf = (*env)->GetStringUTFChars(env, js, NULL);
+                            if (utf) {
+                                out = JS_NewString(ctx, utf);
+                                (*env)->ReleaseStringUTFChars(env, js, utf);
+                            }
+                            (*env)->DeleteLocalRef(env, js);
+                        }
+                        (*env)->DeleteLocalRef(env, obj_cls);
+                        (*env)->DeleteLocalRef(env, cs);
+                    }
+                    (*env)->DeleteLocalRef(env, item_cls);
+                    (*env)->DeleteLocalRef(env, item);
+                }
+            }
+            (*env)->DeleteLocalRef(env, clip_cls);
+            (*env)->DeleteLocalRef(env, clip);
+        }
+        if (cm_cls) (*env)->DeleteLocalRef(env, cm_cls);
+        if (cm) (*env)->DeleteLocalRef(env, cm);
+        jni_clear_exception(env);
+    }
+    jni_bridge_release_env(attached);
+    return out;
+}
+
+/* ---- env.web: the WebView overlay (webview.c) ----------------------------- */
+#define WEB_ARGS JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv
+#define WEB_UNUSED (void)ctx; (void)this_val; (void)argc; (void)argv
+
+static JSValue js_web_set_view_height(WEB_ARGS) {
+    (void)this_val;
+    if (argc >= 1) webview_set_view_height(js_arg_int(ctx, argc, argv, 0, 0));
+    return JS_UNDEFINED;
+}
+static JSValue js_web_set_rect(WEB_ARGS) {
+    (void)this_val;
+    if (argc >= 4) webview_set_rect(js_arg_int(ctx, argc, argv, 0, 0), js_arg_int(ctx, argc, argv, 1, 0),
+                                     js_arg_int(ctx, argc, argv, 2, 0), js_arg_int(ctx, argc, argv, 3, 0));
+    return JS_UNDEFINED;
+}
+static JSValue js_web_show(WEB_ARGS) { WEB_UNUSED; webview_show(); return JS_UNDEFINED; }
+static JSValue js_web_hide(WEB_ARGS) { WEB_UNUSED; webview_hide(); return JS_UNDEFINED; }
+static JSValue js_web_load(WEB_ARGS) {
+    (void)this_val;
+    if (argc < 1) return JS_UNDEFINED;
+    char *url = js_cstr_dup(ctx, argv[0]);
+    if (url) {
+        webview_ensure_started();
+        webview_load(url);
+        free(url);
+    }
+    return JS_UNDEFINED;
+}
+static JSValue js_web_ready(WEB_ARGS) { WEB_UNUSED; return JS_NewBool(ctx, webview_is_ready()); }
+static JSValue js_web_loading(WEB_ARGS) { WEB_UNUSED; return JS_NewBool(ctx, webview_is_loading()); }
+static JSValue js_web_draw(WEB_ARGS) { WEB_UNUSED; return JS_NewBool(ctx, 0); }
+static JSValue js_web_scroll(WEB_ARGS) {
+    (void)this_val;
+    if (argc >= 1) webview_scroll_to_page(js_arg_int(ctx, argc, argv, 0, 0));
+    return JS_UNDEFINED;
+}
+static JSValue js_web_scroll_by(WEB_ARGS) {
+    (void)this_val;
+    if (argc >= 1) webview_scroll_by(js_arg_int(ctx, argc, argv, 0, 0));
+    return JS_UNDEFINED;
+}
+static JSValue js_web_page(WEB_ARGS) {
+    WEB_UNUSED;
+    JSValue o = JS_NewObject(ctx);
+    set_int(ctx, o, "current", webview_get_page());
+    set_int(ctx, o, "total", webview_get_total_pages());
+    return o;
+}
+static JSValue js_web_title(WEB_ARGS) {
+    WEB_UNUSED;
+    const char *t = webview_get_title();
+    return JS_NewString(ctx, t ? t : "");
+}
+static JSValue js_web_url(WEB_ARGS) {
+    WEB_UNUSED;
+    const char *u = webview_get_url();
+    return JS_NewString(ctx, u ? u : "");
+}
+static JSValue js_web_back(WEB_ARGS) { WEB_UNUSED; webview_go_back(); return JS_UNDEFINED; }
+static JSValue js_web_forward(WEB_ARGS) { WEB_UNUSED; webview_go_forward(); return JS_UNDEFINED; }
+static JSValue js_web_inject(WEB_ARGS) {
+    (void)this_val;
+    if (argc < 1) return JS_UNDEFINED;
+    char *js = js_cstr_dup(ctx, argv[0]);
+    if (js) { webview_inject_js(js); free(js); }
+    return JS_UNDEFINED;
+}
+static JSValue js_web_tap(WEB_ARGS) {
+    (void)this_val;
+    if (argc >= 2) webview_tap(js_arg_int(ctx, argc, argv, 0, 0), js_arg_int(ctx, argc, argv, 1, 0));
+    return JS_UNDEFINED;
+}
+static JSValue js_web_send_key(WEB_ARGS) {
+    (void)this_val;
+    if (argc < 2) return JS_UNDEFINED;
+    webview_send_key((uint32_t)js_arg_int(ctx, argc, argv, 0, 0), js_arg_int(ctx, argc, argv, 1, 0),
+                     (uint32_t)js_arg_int(ctx, argc, argv, 2, 0));
+    return JS_UNDEFINED;
+}
+static JSValue js_web_commit_text(WEB_ARGS) {
+    (void)this_val;
+    if (argc < 1) return JS_UNDEFINED;
+    char *t = js_cstr_dup(ctx, argv[0]);
+    if (t) { webview_commit_text(t); free(t); }
+    return JS_UNDEFINED;
+}
+static JSValue js_web_delete_surrounding(WEB_ARGS) {
+    (void)this_val;
+    if (argc < 1) return JS_UNDEFINED;
+    webview_delete_surrounding(js_arg_int(ctx, argc, argv, 0, 0),
+                               (uint32_t)js_arg_int(ctx, argc, argv, 1, 1));
+    return JS_UNDEFINED;
+}
+static JSValue js_web_dirty(WEB_ARGS) { WEB_UNUSED; return JS_NewBool(ctx, webview_pixels_dirty()); }
+static JSValue js_web_capture(WEB_ARGS) { WEB_UNUSED; webview_capture(); return JS_UNDEFINED; }
+static JSValue js_web_set_chrome_rects(WEB_ARGS) {
+    (void)this_val;
+    if (argc < 12) return JS_UNDEFINED;
+    int v[12];
+    for (int i = 0; i < 12; i++) v[i] = js_arg_int(ctx, argc, argv, i, 0);
+    webview_set_chrome_rects(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7],
+                             v[8], v[9], v[10], v[11]);
+    return JS_UNDEFINED;
+}
+static JSValue js_web_consume_chrome_action(WEB_ARGS) {
+    WEB_UNUSED;
+    return JS_NewInt32(ctx, webview_consume_chrome_action());
+}
+static JSValue js_web_tabs_create(WEB_ARGS) {
+    (void)this_val;
+    char *url = NULL;
+    if (argc >= 1 && !JS_IsUndefined(argv[0]) && !JS_IsNull(argv[0])) url = js_cstr_dup(ctx, argv[0]);
+    int id = webview_tab_create(url ? url : "");
+    free(url);
+    return JS_NewInt32(ctx, id);
+}
+static JSValue js_web_tabs_switch(WEB_ARGS) {
+    (void)this_val;
+    if (argc >= 1) webview_tab_switch(js_arg_int(ctx, argc, argv, 0, 0));
+    return JS_UNDEFINED;
+}
+static JSValue js_web_tabs_close(WEB_ARGS) {
+    (void)this_val;
+    if (argc >= 1) webview_tab_close(js_arg_int(ctx, argc, argv, 0, 0));
+    return JS_UNDEFINED;
+}
+static JSValue js_web_tabs_active(WEB_ARGS) { WEB_UNUSED; return JS_NewInt32(ctx, webview_tab_active()); }
+static JSValue js_web_tabs_list(WEB_ARGS) {
+    WEB_UNUSED;
+    int count = webview_tab_count();
+    if (count < 0) count = 0;
+    if (count > 32) count = 32;
+    int active = webview_tab_active();
+    JSValue arr = JS_NewArray(ctx);
+    for (int i = 0; i < count; i++) {
+        JSValue tab = JS_NewObject(ctx);
+        int id = webview_tab_id_at(i);
+        const char *title = webview_tab_title_at(i);
+        const char *url = webview_tab_url_at(i);
+        set_int(ctx, tab, "id", id);
+        JS_SetPropertyStr(ctx, tab, "title", JS_NewString(ctx, title ? title : ""));
+        JS_SetPropertyStr(ctx, tab, "url", JS_NewString(ctx, url ? url : ""));
+        JS_SetPropertyStr(ctx, tab, "loading", JS_NewBool(ctx, webview_tab_loading_at(i)));
+        JS_SetPropertyStr(ctx, tab, "active", JS_NewBool(ctx, id == active));
+        JS_SetPropertyUint32(ctx, arr, (uint32_t)i, tab);
+    }
+    return arr;
+}
+
+static void install_web(JSContext *ctx, JSValue env) {
+    JSValue web = JS_NewObject(ctx);
+    set_fn(ctx, web, "setViewHeight", js_web_set_view_height, 1);
+    set_fn(ctx, web, "setRect", js_web_set_rect, 4);
+    set_fn(ctx, web, "show", js_web_show, 0);
+    set_fn(ctx, web, "hide", js_web_hide, 0);
+    set_fn(ctx, web, "load", js_web_load, 1);
+    set_fn(ctx, web, "ready", js_web_ready, 0);
+    set_fn(ctx, web, "loading", js_web_loading, 0);
+    set_fn(ctx, web, "draw", js_web_draw, 0);
+    set_fn(ctx, web, "scroll", js_web_scroll, 1);
+    set_fn(ctx, web, "scrollBy", js_web_scroll_by, 1);
+    set_fn(ctx, web, "page", js_web_page, 0);
+    set_fn(ctx, web, "title", js_web_title, 0);
+    set_fn(ctx, web, "url", js_web_url, 0);
+    set_fn(ctx, web, "back", js_web_back, 0);
+    set_fn(ctx, web, "forward", js_web_forward, 0);
+    set_fn(ctx, web, "inject", js_web_inject, 1);
+    set_fn(ctx, web, "tap", js_web_tap, 2);
+    set_fn(ctx, web, "sendKey", js_web_send_key, 3);
+    set_fn(ctx, web, "commitText", js_web_commit_text, 1);
+    set_fn(ctx, web, "deleteSurrounding", js_web_delete_surrounding, 2);
+    set_fn(ctx, web, "dirty", js_web_dirty, 0);
+    set_fn(ctx, web, "capture", js_web_capture, 0);
+    set_fn(ctx, web, "setChromeRects", js_web_set_chrome_rects, 12);
+    set_fn(ctx, web, "consumeChromeAction", js_web_consume_chrome_action, 0);
+    JSValue tabs = JS_NewObject(ctx);
+    set_fn(ctx, tabs, "create", js_web_tabs_create, 1);
+    set_fn(ctx, tabs, "switch", js_web_tabs_switch, 1);
+    set_fn(ctx, tabs, "close", js_web_tabs_close, 1);
+    set_fn(ctx, tabs, "active", js_web_tabs_active, 0);
+    set_fn(ctx, tabs, "list", js_web_tabs_list, 0);
+    JS_SetPropertyStr(ctx, web, "tabs", tabs);
+    JS_SetPropertyStr(ctx, env, "web", web);
+}
+
+/* ---- env.http: net.c ------------------------------------------------------
+ * A request outlives nothing it should not: before a context is freed every
+ * outstanding box is marked dead (its callback released), and the response,
+ * when it lands, is dropped. */
+typedef struct HttpBox {
+    struct HttpBox *next;
+    JSContext *ctx;
+    JSValue cb;
+    int dead;
+} HttpBox;
+static HttpBox *g_http;
+
+static void http_unlink(HttpBox *b) {
+    for (HttpBox **p = &g_http; *p; p = &(*p)->next) {
+        if (*p == b) { *p = b->next; return; }
+    }
+}
+
+static void http_done(NetResponse *resp, void *ud) {
+    HttpBox *b = (HttpBox *)ud;
+    http_unlink(b);
+    if (!b->dead && b->ctx == g_ctx && g_ctx) {
+        JSContext *ctx = b->ctx;
+        JSValue res = JS_NewObject(ctx);
+        set_int(ctx, res, "status", resp ? resp->status : 0);
+        const char *body = resp && resp->body ? resp->body : "";
+        size_t len = resp && resp->body && resp->body_len > 0 ? (size_t)resp->body_len : strlen(body);
+        JS_SetPropertyStr(ctx, res, "body", JS_NewStringLen(ctx, body, len));
+        JSValue json = JS_NULL;
+        if (len > 0) {
+            char *copy = (char *)malloc(len + 1);
+            if (copy) {
+                memcpy(copy, body, len);
+                copy[len] = '\0';
+                json = JS_ParseJSON(ctx, copy, len, "<http>");
+                if (JS_IsException(json)) {
+                    JS_FreeValue(ctx, JS_GetException(ctx));
+                    json = JS_NULL;
+                }
+                free(copy);
+            }
+        }
+        JS_SetPropertyStr(ctx, res, "json", json);
+        JS_SetPropertyStr(ctx, res, "error", resp && resp->error ? JS_NewString(ctx, resp->error) : JS_NULL);
+        JSValue ret = JS_Call(ctx, b->cb, JS_UNDEFINED, 1, (JSValueConst *)&res);
+        if (JS_IsException(ret)) dump_exception(ctx);
+        JS_FreeValue(ctx, ret);
+        JS_FreeValue(ctx, res);
+        JS_FreeValue(ctx, b->cb);
+        engine.pending_render = 1;
+    }
+    free(b);
+}
+
+static void http_forget_all(void) {
+    for (HttpBox *b = g_http; b; b = b->next) {
+        if (!b->dead && b->ctx) JS_FreeValue(b->ctx, b->cb);
+        b->dead = 1;
+        b->cb = JS_UNDEFINED;
+    }
+}
+
+static JSValue android_http(JSContext *ctx, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_UNDEFINED;
+    JSValueConst cb = argc > 2 ? argv[2] : argc > 1 ? argv[1] : JS_UNDEFINED;
+    if (!JS_IsFunction(ctx, cb)) return JS_UNDEFINED;
+    char *url = js_cstr_dup(ctx, argv[0]);
+    if (!url) return JS_UNDEFINED;
+    char *method = NULL, *body = NULL, *headers = NULL;
+    if (argc > 2 && JS_IsObject(argv[1])) {
+        JSValue m = JS_GetPropertyStr(ctx, argv[1], "method");
+        if (JS_IsString(m)) method = js_cstr_dup(ctx, m);
+        JS_FreeValue(ctx, m);
+        JSValue bd = JS_GetPropertyStr(ctx, argv[1], "body");
+        if (!JS_IsUndefined(bd) && !JS_IsNull(bd)) {
+            if (JS_IsString(bd)) {
+                body = js_cstr_dup(ctx, bd);
+            } else {
+                JSValue j = JS_JSONStringify(ctx, bd, JS_UNDEFINED, JS_UNDEFINED);
+                if (JS_IsString(j)) body = js_cstr_dup(ctx, j);
+                else if (JS_IsException(j)) JS_FreeValue(ctx, JS_GetException(ctx));
+                JS_FreeValue(ctx, j);
+            }
+        }
+        JS_FreeValue(ctx, bd);
+        JSValue hs = JS_GetPropertyStr(ctx, argv[1], "headers");
+        if (JS_IsObject(hs)) {
+            JSPropertyEnum *props = NULL;
+            uint32_t count = 0;
+            if (JS_GetOwnPropertyNames(ctx, &props, &count, hs, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
+                size_t cap = 256, used = 0;
+                headers = (char *)malloc(cap);
+                if (headers) headers[0] = '\0';
+                for (uint32_t i = 0; i < count && headers; i++) {
+                    const char *k = JS_AtomToCString(ctx, props[i].atom);
+                    JSValue v = JS_GetProperty(ctx, hs, props[i].atom);
+                    const char *vs = JS_ToCString(ctx, v);
+                    if (k && vs) {
+                        size_t need = used + strlen(k) + strlen(vs) + 4;
+                        if (need > cap) {
+                            while (cap < need) cap *= 2;
+                            char *grown = (char *)realloc(headers, cap);
+                            if (!grown) { free(headers); headers = NULL; }
+                            else headers = grown;
+                        }
+                        if (headers) used += (size_t)sprintf(headers + used, "%s: %s\n", k, vs);
+                    }
+                    if (vs) JS_FreeCString(ctx, vs);
+                    if (k) JS_FreeCString(ctx, k);
+                    JS_FreeValue(ctx, v);
+                }
+                for (uint32_t i = 0; i < count; i++) JS_FreeAtom(ctx, props[i].atom);
+                js_free(ctx, props);
+            }
+        }
+        JS_FreeValue(ctx, hs);
+    }
+    HttpBox *b = (HttpBox *)calloc(1, sizeof(*b));
+    if (b) {
+        b->ctx = ctx;
+        b->cb = JS_DupValue(ctx, cb);
+        b->next = g_http;
+        g_http = b;
+        net_request(url, method ? method : "GET", headers, body, http_done, b);
+    }
+    free(url);
+    free(method);
+    free(body);
+    free(headers);
+    return JS_UNDEFINED;
+}
+
+/* ---- services ------------------------------------------------------------
+ * services/<name>/index.js: headless singletons, started with the context
+ * and kept through navigation. Each has its own env (prototype: the screen
+ * env), env.state in STATE_DIR/service.<name>.json, its own interval/one-shot
+ * and a tick(env) beat that repaints only when it returns true. */
+#define MAX_SERVICES 16
+typedef struct {
+    char spec[96];
+    char state_path[512];
+    JSValue mod, env;
+    int timer_ms;
+    long long next_timer;
+    long long timeout_at;
+    char *saved_json;
+    int live;
+} Service;
+static Service g_svc[MAX_SERVICES];
+static int g_svc_count;
+
+static JSValue js_svc_timer(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
+    (void)this_val;
+    if (magic < 0 || magic >= MAX_SERVICES * 4) return JS_UNDEFINED;
+    Service *s = &g_svc[magic / 4];
+    int kind = magic % 4;
+    int ms = js_arg_int(ctx, argc, argv, 0, 0);
+    long long now = monotonic_ms();
+    if (kind == 0) {            /* timer */
+        s->timer_ms = ms > 0 ? ms : 0;
+        s->next_timer = s->timer_ms ? now + s->timer_ms : 0;
+    } else if (kind == 1) {     /* timeout */
+        s->timeout_at = now + (ms > 0 ? ms : 0);
+    } else {                    /* cancelTimers */
+        s->timer_ms = 0;
+        s->next_timer = 0;
+        s->timeout_at = 0;
+    }
+    return JS_UNDEFINED;
+}
+
+static void service_save(Service *s, int force) {
+    if (!g_ctx || !s->live) return;
+    JSValue st = JS_GetPropertyStr(g_ctx, s->env, "state");
+    char *json = json_stringify_or_empty(g_ctx, st);
+    JS_FreeValue(g_ctx, st);
+    if (force || !s->saved_json || strcmp(json, s->saved_json) != 0) {
+        if (write_file_atomic(s->state_path, json, strlen(json), 0) == 0) {
+            free(s->saved_json);
+            s->saved_json = json;
+            return;
+        }
+    }
+    free(json);
+}
+
+static void services_start(void) {
+    g_svc_count = 0;
+    char dir[600];
+    snprintf(dir, sizeof(dir), "%s/services", PLATFORM_DIR);
+    {
+        DIR *d = opendir(dir);
+        if (!d) return;
+        struct dirent *de;
+        char names[MAX_SERVICES][64];
+        int n = 0;
+        while ((de = readdir(d)) != NULL && n < MAX_SERVICES) {
+            if (de->d_name[0] == '.' || strlen(de->d_name) >= sizeof(names[0])) continue;
+            snprintf(names[n++], sizeof(names[0]), "%s", de->d_name);
+        }
+        closedir(d);
+        for (int i = 0; i < n; i++) {
+            char path[800];
+            snprintf(path, sizeof(path), "%s/%s/index.js", dir, names[i]);
+            if (!file_exists(path)) continue;
+            Service *s = &g_svc[g_svc_count];
+            memset(s, 0, sizeof(*s));
+            s->mod = JS_UNDEFINED;
+            s->env = JS_UNDEFINED;
+            snprintf(s->spec, sizeof(s->spec), "service.%s", names[i]);
+            snprintf(s->state_path, sizeof(s->state_path), "%s%s.json", STATE_DIR, s->spec);
+            JSValue mod = load_commonjs(g_ctx, path);
+            if (JS_IsException(mod)) {
+                dump_exception(g_ctx);
+                LOGE("Service %s: load failed", s->spec);
+                continue;
+            }
+            JSValue env = JS_NewObjectProto(g_ctx, g_env);
+            JS_SetPropertyStr(g_ctx, env, "spec", JS_NewString(g_ctx, s->spec));
+            JS_SetPropertyStr(g_ctx, env, "_cacheNs", JS_NewString(g_ctx, s->spec));
+            JS_SetPropertyStr(g_ctx, env, "_routeId", JS_NewString(g_ctx, s->spec));
+            JS_SetPropertyStr(g_ctx, env, "state", load_state(g_ctx, s->state_path));
+            JS_SetPropertyStr(g_ctx, env, "params", JS_NewObject(g_ctx));
+            JS_SetPropertyStr(g_ctx, env, "input", JS_NewObject(g_ctx));
+            int idx = g_svc_count;
+            JS_SetPropertyStr(g_ctx, env, "timer",
+                JS_NewCFunctionMagic(g_ctx, js_svc_timer, "timer", 1, JS_CFUNC_generic_magic, idx * 4 + 0));
+            JS_SetPropertyStr(g_ctx, env, "timeout",
+                JS_NewCFunctionMagic(g_ctx, js_svc_timer, "timeout", 1, JS_CFUNC_generic_magic, idx * 4 + 1));
+            JS_SetPropertyStr(g_ctx, env, "cancelTimers",
+                JS_NewCFunctionMagic(g_ctx, js_svc_timer, "cancelTimers", 0, JS_CFUNC_generic_magic, idx * 4 + 2));
+            s->mod = mod;
+            s->env = env;
+            s->live = 1;
+            g_svc_count++;
+            (void)kernel_instance(g_ctx, s->spec, 1);
+            if (call_optional(g_ctx, mod, "init", env) != 0) {
+                LOGE("Service %s: init threw", s->spec);
+            }
+            kernel_inst_inited(g_ctx, s->spec);
+            service_save(s, 0);
+            LOGI("Service started: %s", s->spec);
+        }
+    }
+    drain_jobs(g_ctx);
+}
+
+static void services_stop(void) {
+    for (int i = 0; i < g_svc_count; i++) {
+        Service *s = &g_svc[i];
+        if (!s->live) continue;
+        (void)call_optional(g_ctx, s->mod, "destroy", s->env);
+        service_save(s, 0);
+        JS_FreeValue(g_ctx, s->mod);
+        JS_FreeValue(g_ctx, s->env);
+        free(s->saved_json);
+        memset(s, 0, sizeof(*s));
+    }
+    g_svc_count = 0;
+}
+
+/* Fire due service beats. Returns 1 when one asked for a repaint. */
+static int services_tick(void) {
+    int repaint = 0;
+    long long now = monotonic_ms();
+    for (int i = 0; i < g_svc_count; i++) {
+        Service *s = &g_svc[i];
+        if (!s->live) continue;
+        int fired = 0;
+        if (s->timer_ms > 0 && s->next_timer && now >= s->next_timer) {
+            s->next_timer = now + s->timer_ms;
+            fired = 1;
+        }
+        if (s->timeout_at && now >= s->timeout_at) {
+            s->timeout_at = 0;
+            fired = 1;
+        }
+        if (!fired) continue;
+        JSValue tick = JS_GetPropertyStr(g_ctx, s->mod, "tick");
+        if (JS_IsFunction(g_ctx, tick)) {
+            JSValue ret = JS_Call(g_ctx, tick, s->mod, 1, (JSValueConst *)&s->env);
+            if (JS_IsException(ret)) dump_exception(g_ctx);
+            else if (JS_ToBool(g_ctx, ret)) repaint = 1;
+            JS_FreeValue(g_ctx, ret);
+        }
+        JS_FreeValue(g_ctx, tick);
+    }
+    return repaint;
+}
+
+static void services_save_all(void) {
+    for (int i = 0; i < g_svc_count; i++) service_save(&g_svc[i], 0);
+}
+
+/* ---- BerrryHost hooks ------------------------------------------------------ */
+static int g_battery = 100;
+static long long g_battery_checked;
+static int g_geom[12];
+static int g_geom_valid;
+
+static int read_battery(void) {
+    long long now = monotonic_ms();
+    if (g_battery_checked && now - g_battery_checked < 30000) return g_battery;
+    g_battery_checked = now;
+    FILE *f = fopen("/sys/class/power_supply/battery/capacity", "r");
+    int v = 100;
+    if (f) {
+        if (fscanf(f, "%d", &v) != 1) v = 100;
+        fclose(f);
+    }
+    g_battery = v < 0 ? 0 : v > 100 ? 100 : v;
+    return g_battery;
+}
+
+static int android_battery(void) { return read_battery(); }
+
+static void apply_geometry(JSContext *ctx, JSValue env, int force) {
+    int g[12];
+    hak_screen_geometry(g);
+    if (!force && g_geom_valid && memcmp(g, g_geom, sizeof(g)) == 0) return;
+    memcpy(g_geom, g, sizeof(g));
+    g_geom_valid = 1;
+    engine.screen_safe_left = g[0];
+    engine.screen_safe_top = g[1];
+    engine.screen_safe_right = g[2];
+    engine.screen_safe_bottom = g[3];
+    engine.screen_cutout_left = g[4];
+    engine.screen_cutout_top = g[5];
+    engine.screen_cutout_right = g[6];
+    engine.screen_cutout_bottom = g[7];
+    int corner = 0;
+    for (int i = 8; i < 12; i++) if (g[i] > corner) corner = g[i];
+    engine.screen_corner_radius = corner;
+    if (!ctx || JS_IsUndefined(env)) return;
+    update_env_geometry(ctx, &engine, env);
+    JSValue screen = JS_GetPropertyStr(ctx, env, "screen");
+    if (JS_IsObject(screen)) {
+        set_int(ctx, screen, "cornerRadiusTopLeft", g[8]);
+        set_int(ctx, screen, "cornerRadiusTopRight", g[9]);
+        set_int(ctx, screen, "cornerRadiusBottomRight", g[10]);
+        set_int(ctx, screen, "cornerRadiusBottomLeft", g[11]);
+    }
+    JS_FreeValue(ctx, screen);
+}
+
+static void android_frame_begin(Runner *r) {
+    r->pending_render = 0;
+    if (!g_ctx || JS_IsUndefined(g_env)) return;
+    JSValue sys = JS_GetPropertyStr(g_ctx, g_env, "system");
+    if (JS_IsObject(sys)) {
+        int inset = jni_bridge_keyboard_inset();
+        set_int(g_ctx, sys, "battery", read_battery());
+        set_int(g_ctx, sys, "keyboardInset", inset > 0 ? inset : 0);
+        JS_SetPropertyStr(g_ctx, sys, "keyboardVisible", JS_NewBool(g_ctx, inset > 0));
+        JS_SetPropertyStr(g_ctx, sys, "hardwareKeyboard",
+                          JS_NewBool(g_ctx, jni_bridge_has_hardware_keyboard()));
+    }
+    JS_FreeValue(g_ctx, sys);
+    apply_geometry(g_ctx, g_env, 0);
+}
+
+static void android_frame_end(Runner *r) {
+    g_next_tick = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0;
+}
+
+static int android_keyboard_inset(void) {
+    int inset = jni_bridge_keyboard_inset();
+    return inset > 0 ? inset : 0;
+}
+
+/* lib/_runtime.js touch() numbers the JSC runtime configured: holds fire on
+ * MOVE (a long press is visible while the finger is still down). */
+static void android_gestures(Runner *r, JSContext *ctx, JSValue cfg) {
+    (void)r;
+    set_int(ctx, cfg, "dragStart", 10);
+    set_int(ctx, cfg, "dragStep", 0);
+    set_int(ctx, cfg, "tapSlop", 25);
+    set_int(ctx, cfg, "keySlop", 25);
+    set_int(ctx, cfg, "swipeMin", 50);
+    set_int(ctx, cfg, "flingMs", 300);
+    set_int(ctx, cfg, "holdMs", 500);
+    set_int(ctx, cfg, "holdSlop", 20);
+    JS_SetPropertyStr(ctx, cfg, "holdOnMove", JS_NewBool(ctx, 1));
+}
+
+static void android_install_env(JSContext *ctx, JSValue env) {
+    jni_bridge_register(ctx, env);
+    install_web(ctx, env);
+    JSValue clip = JS_NewObject(ctx);
+    set_fn(ctx, clip, "set", js_host_clipboard_set, 1);
+    set_fn(ctx, clip, "get", js_host_clipboard_get, 0);
+    JS_SetPropertyStr(ctx, env, "clipboard", clip);
+    set_fn(ctx, env, "cache", js_host_cache, 2);
+    set_fn(ctx, env, "cacheShared", js_host_cache_shared, 2);
+    set_fn(ctx, env, "timeout", js_host_timeout, 1);
+    set_fn(ctx, env, "cancelTimers", js_host_cancel_timers, 0);
+    set_fn(ctx, env, "invalidate", js_host_invalidate, 0);
+    set_fn(ctx, env, "consumeAlarmFire", js_host_consume_alarm, 0);
+    set_fn(ctx, env, "showKeyboard", js_host_show_keyboard, 1);
+    set_fn(ctx, env, "hideKeyboard", js_host_hide_keyboard, 0);
+    set_fn(ctx, env, "log", js_host_log, 1);
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue ui = JS_GetPropertyStr(ctx, global, "ui");
+    if (JS_IsObject(ui)) JS_SetPropertyStr(ctx, env, "ui", ui);
+    else JS_FreeValue(ctx, ui);
+    JS_FreeValue(ctx, global);
+}
+
+static void android_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps) {
+    (void)r; (void)caps;
+    JS_SetPropertyStr(ctx, system, "hardwareKeyboard", JS_NewBool(ctx, jni_bridge_has_hardware_keyboard()));
+}
+
+/* STATE_DIR/{spec}.json, or STATE_DIR/{spec}/{fnv1a(params)}.json: where the
+ * JSC runtime always kept them, so switching engines keeps every app's data. */
+static int android_state_file(const char *spec, const char *params_json, char *out, size_t n) {
+    if (!spec || !*spec || strchr(spec, '/')) return 0;
+    int has_params = params_json && *params_json && strcmp(params_json, "{}") != 0 &&
+                     strcmp(params_json, "null") != 0;
+    if (!has_params) {
+        snprintf(out, n, "%s%s.json", STATE_DIR, spec);
+        return 1;
+    }
+    uint32_t h = 0x811c9dc5u;
+    for (const unsigned char *p = (const unsigned char *)params_json; *p; p++) {
+        h ^= *p;
+        h *= 0x01000193u;
+    }
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s%s", STATE_DIR, spec);
+    mkdir(dir, 0775);
+    snprintf(out, n, "%s/%08x.json", dir, h);
+    return 1;
+}
+
+/* ---- display --------------------------------------------------------------- */
+static int android_layers_native(Runner *r) {
+    return r->layers && layer_engine_gpu_ready(r->layers);
+}
+
+static void cpu_present(Runner *r) {
+    ANativeWindow *win = g_app ? g_app->window : NULL;
+    if (!win || !r->base) return;
+    ANativeWindow_Buffer buf;
+    if (ANativeWindow_lock(win, &buf, NULL) != 0) return;
+    int w = buf.width < r->width ? buf.width : r->width;
+    int h = buf.height < r->height ? buf.height : r->height;
+    uint32_t *dst = (uint32_t *)buf.bits;
+    for (int y = 0; y < h; y++) {
+        memcpy(dst + (size_t)y * buf.stride, r->base + (size_t)y * r->width, (size_t)w * 4);
+    }
+    ANativeWindow_unlockAndPost(win);
+}
+
+static void android_present(Runner *r) {
+    if (!g_blk || !g_blk->window_ready || !g_app || !g_app->window) return;
+    if (android_layers_native(r)) {
+        struct LayerEngine *e = berrry_layers_engine(r);   /* re-points it at base */
+        if (e && layer_engine_gpu_capture_and_present(e, monotonic_ms())) return;
+        /* The GL worker failed: software from here on. This frame's base
+         * holds no layers, so draw it once more through the CPU compositor. */
+        if (e) layer_engine_gpu_detach(e);
+        LOGE("Layer GPU present failed; software compositor from now on");
+        mark_dirty_all(r);
+        r->pending_render = 1;
+    }
+    cpu_present(r);
+}
+
+static void layers_attach_window(void) {
+    if (!g_blk || !g_blk->window_ready || !g_app || !g_app->window || !g_ctx) return;
+    if (debug_force_software_layers()) {
+        LOGI("Layer backend: forced software compositor");
+        return;
+    }
+    struct LayerEngine *e = berrry_layers_engine(&engine);
+    if (!e) return;
+    if (layer_engine_gpu_ready(e)) layer_engine_gpu_detach(e);
+    if (!layer_engine_gpu_attach(e, g_app->window)) LOGI("Layer backend: software (GL attach failed)");
+}
+
+/* ---- terminals (pty_android.c: the same shell the JSC runtime starts) ---- */
+static int android_term_start(BerrryTerminal *t, const char *shell) {
+    int cell_w = t->cols > 0 && engine.width > 0 ? engine.width / t->cols : 0;
+    int cell_h = t->rows > 0 && engine.height > 0 ? engine.height / t->rows : 0;
+    int master = -1;
+    pid_t pid = pty_android_spawn(shell && *shell ? shell : NULL, t->cols, t->rows, cell_w, cell_h, &master);
+    if (pid <= 0 || master < 0) {
+        t->master_fd = -1;
+        return -1;
+    }
+    t->master_fd = master;
+    t->child_pid = pid;
+    t->alive = 1;
+    return 0;
+}
+
+static int android_term_alive(BerrryTerminal *t) {
+    if (!t->alive || t->child_pid <= 0) return t->alive;
+    int status = 0;
+    pid_t got = waitpid(t->child_pid, &status, WNOHANG);
+    if (got == t->child_pid || (got < 0 && errno == ECHILD)) {
+        t->alive = 0;
+        t->child_pid = -1;
+    }
+    return t->alive;
+}
+
+static void android_term_stop(BerrryTerminal *t) {
+    if (t->child_pid > 0) {
+        kill(-t->child_pid, SIGHUP);
+        kill(t->child_pid, SIGHUP);
+        int status = 0;
+        for (int i = 0; i < 20; i++) {
+            if (waitpid(t->child_pid, &status, WNOHANG) == t->child_pid) { t->child_pid = -1; break; }
+            usleep(5000);
+        }
+        if (t->child_pid > 0) {
+            kill(-t->child_pid, SIGKILL);
+            kill(t->child_pid, SIGKILL);
+            waitpid(t->child_pid, &status, 0);
+            t->child_pid = -1;
+        }
+    }
+    t->alive = 0;
+}
+
+static int android_term_write(BerrryTerminal *t, const char *data, size_t len) {
+    size_t off = 0;
+    int spins = 0;
+    while (off < len) {
+        ssize_t n = write(t->master_fd, data + off, len - off);
+        if (n > 0) { off += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EAGAIN && spins++ < 200) { usleep(1000); continue; }
+        break;
+    }
+    return off == len;
+}
+
+static void android_term_reply(BerrryTerminal *t, const char *data, size_t len) {
+    (void)android_term_write(t, data, len);
+}
+
+static void android_term_resize(BerrryTerminal *t, int cols, int rows) {
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_col = (unsigned short)cols;
+    ws.ws_row = (unsigned short)rows;
+    if (cols > 0) ws.ws_xpixel = (unsigned short)engine.width;
+    if (rows > 0) ws.ws_ypixel = (unsigned short)engine.height;
+    (void)ioctl(t->master_fd, TIOCSWINSZ, &ws);
+}
+
+static const BerrryHost *android_host(void) {
+    static const BerrryHost host = {
+        .name = "android",
+        .present = android_present,
+        .raster_color = 1,        /* the A142 is color; the e-ink panel takes gray itself */
+        .frame_begin = android_frame_begin,
+        .frame_end = android_frame_end,
+        .battery_percent = android_battery,
+        .describe = android_describe,
+        .install_env = android_install_env,
+        .env_layers = 1,
+        .layer_cadence = 0,       /* AUTO: INK on a 600x800 panel, VSYNC elsewhere */
+        .layers_native = android_layers_native,
+        .keyboard_inset = android_keyboard_inset,
+        .gestures = android_gestures,
+        .http = android_http,
+        .term_start = android_term_start,
+        .term_alive = android_term_alive,
+        .term_stop = android_term_stop,
+        .term_write = android_term_write,
+        .term_reply = android_term_reply,
+        .term_resize = android_term_resize,
+        .state_file = android_state_file,
+        .js_memory_limit = (size_t)256 * 1024 * 1024,
+        .omit_capabilities = 1,
+    };
+    return &host;
+}
+
+/* ---- context lifecycle ------------------------------------------------------ */
+static void draw_load_error(const char *why) {
+    if (!engine.base) return;
+    fill_rect(&engine, 0, 0, engine.width, engine.height, 0xffffffffu);
+    engine.font_size = 22;
+    draw_text(&engine, 20, 40, "Berrry: JS failed to load", 0xff000000u);
+    engine.font_size = 16;
+    draw_text(&engine, 20, 80, why ? why : "", 0xff000000u);
+    draw_text(&engine, 20, 110, "Fix the file; hot reload retries.", 0xff000000u);
+    mark_dirty_all(&engine);
+    android_present(&engine);
+}
+
+static int start_context(void) {
+    if (create_js_context(&engine, &g_rt, &g_ctx) != 0) {
+        LOGE("create_js_context failed");
+        return -1;
+    }
+    g_loaded = load_js_app(g_ctx, &engine, &options, &g_module, &g_drawing, &g_env,
+                           &g_state_path, &g_spec, &g_widget_path, &g_routes) == 0;
+    if (!g_loaded) {
+        LOGE("load_js_app failed (see VibeQJS for the exception)");
+        draw_load_error("stdlib, kernel or boot widget threw");
+        return -1;
+    }
+    apply_geometry(g_ctx, g_env, 1);
+    services_start();
+    layers_attach_window();
+    g_next_tick = 0;
+    engine.pending_render = 1;
+    return 0;
+}
+
+static void stop_context(void) {
+    if (g_ctx && g_loaded) {
+        set_env_input(g_ctx, g_env, NULL, 0, 0, 0);
+        save_state(g_ctx, g_env, g_state_path);
+        save_route_session(g_ctx, g_env, &options, g_spec, &g_routes);
+        (void)call_optional(g_ctx, g_module, "destroy", g_env);
+        services_stop();
+    }
+    http_forget_all();
+    /* env.jni holds JSValues (async callbacks, proxies) against this context. */
+    jni_bridge_forget_js();
+    free_js_context(&engine, &g_rt, &g_ctx, &g_module, &g_drawing, &g_env);
+    layers_reset(&engine);
+    engine.timer_ms = 0;
+    engine.pending_render = 0;
+    runner_clear_pending_keyboard_input(&engine);
+    g_timeout_at = 0;
+    g_next_tick = 0;
+    g_loaded = 0;
+    g_touching = 0;
+}
+
+/* Hot reload: any JS under the widget tree. One full context reload: the
+ * stdlib, the kernel and every widget re-evaluate; env.state is on disk, the
+ * nav stack is the route session, terminals live in the Runner and env.cache
+ * in the preserved block, so all of them survive. */
+static void reload_context(const char *why) {
+    LOGI("Hot reload (%s): full QuickJS context reload", why ? why : "?");
+    stop_context();
+    if (start_context() == 0) {
+        LOGI("Hot reload complete: route %s, %d routes", g_spec ? g_spec : "?", g_routes.count);
+    }
+}
+
+/* ---- window --------------------------------------------------------------- */
+static void window_setup(struct android_app *app) {
+    if (!app->window) return;
+    int w = ANativeWindow_getWidth(app->window);
+    int h = ANativeWindow_getHeight(app->window);
+    if (w <= 0 || h <= 0) return;
+    ANativeWindow_setBuffersGeometry(app->window, w, h, WINDOW_FORMAT_RGBA_8888);
+    g_blk->window_w = w;
+    g_blk->window_h = h;
+    g_blk->window_ready = 1;
+    if (w != engine.width || h != engine.height) {
+        /* A finger down in the old geometry must not land in a moved zone. */
+        g_touching = 0;
+        if (raster_alloc(&engine, w, h) != 0) {
+            LOGE("raster_alloc %dx%d failed", w, h);
+            return;
+        }
+        options.fallback_w = w;
+        options.fallback_h = h;
+        init_screen_metrics(&engine, &options);
+        engine.clip_enabled = 0;
+        engine.draw_offset_x = engine.draw_offset_y = 0;
+        dirty_init(&engine);
+        mark_dirty_all(&engine);
+        if (g_ctx && g_loaded) {
+            kernel_configure_gestures(g_ctx, &engine, &options);
+            apply_geometry(g_ctx, g_env, 1);
+            set_env_input(g_ctx, g_env, NULL, 0, 0, 0);
+        }
+    }
+    LOGI("Window %dx%d @ %ddpi (scale %.2f)", w, h, g_dpi, engine.ui_scale);
+    layers_attach_window();
+    engine.pending_render = 1;
+}
+
+/* ---- input ----------------------------------------------------------------- */
+#define DISPATCH_ARGS g_ctx, &engine, &g_module, g_drawing, g_env, &options, \
+                      &g_state_path, &g_spec, &g_widget_path, &g_routes
+
+static void touch_event(int phase, int x, int y) {
+    if (!g_ctx || !g_loaded) return;
+    int dispatched = 0;
+    if (phase == 0) {
+        g_touching = 1;
+        g_down_x = x;
+        g_down_y = y;
+        gesture_target_at(&engine, x, y, &g_touch_target);
+        (void)kernel_touch(g_ctx, 0, x, y, monotonic_ms(), g_touch_target.hit);
+        dispatch_synthetic_press(g_ctx, &engine, g_module, g_drawing, g_env, x, y);
+        dispatched = 1;
+    } else if (!g_touching) {
+        return;
+    } else if (phase == 3) {
+        (void)kernel_touch(g_ctx, 3, x, y, monotonic_ms(), NULL);
+        dispatch_hit_input_kind(DISPATCH_ARGS, g_touch_target.hit, 0, x, y, &g_touch_target, "cancel", 1);
+        g_touching = 0;
+        dispatched = 1;
+    } else if (phase == 1) {
+        int bits = kernel_touch(g_ctx, 1, x, y, monotonic_ms(), NULL);
+        if (bits & KERNEL_MOVE_HOLD) {
+            /* holdOnMove: the long press lands while the finger is down, at
+             * the point it went down; the release then only clears. */
+            dispatch_hit_input_kind(DISPATCH_ARGS, g_touch_target.hit, 1, g_down_x, g_down_y,
+                                    &g_touch_target, "hold", 1);
+            dispatched = 1;
+        }
+        if (bits & KERNEL_MOVE_DRAG) {
+            dispatch_touch_drag(DISPATCH_ARGS, g_down_x, g_down_y, x, y, 0, NULL, &g_touch_target);
+            dispatched = 1;
+        }
+    } else if (phase == 2) {
+        g_touching = 0;
+        int gesture = kernel_touch(g_ctx, 2, x, y, monotonic_ms(), NULL);
+        int code = gesture & 15;
+        int count = 0;
+        if (code == KERNEL_GESTURE_SWIPE) {
+            dispatch_touch_swipe(DISPATCH_ARGS, kernel_swipe_dir(gesture),
+                                 g_down_x, g_down_y, x, y, &count, &g_touch_target);
+        } else if (code == KERNEL_GESTURE_DRAGEND) {
+            dispatch_touch_drag(DISPATCH_ARGS, g_down_x, g_down_y, x, y, 1, &count, &g_touch_target);
+        } else if (code == KERNEL_GESTURE_TAP || code == KERNEL_GESTURE_HOLD) {
+            int cancelled = 0;
+            if (gesture & KERNEL_GESTURE_CHECK_TARGET) {
+                GestureTarget current;
+                gesture_target_at(&engine, g_down_x, g_down_y, &current);
+                cancelled = touch_target_changed(&g_touch_target, &current);
+            }
+            dispatch_hit_input_kind(DISPATCH_ARGS, g_touch_target.hit, !cancelled, x, y, &g_touch_target,
+                                    cancelled ? "cancel" : code == KERNEL_GESTURE_HOLD ? "hold" : "tap", 1);
+        }
+        /* KERNEL_GESTURE_RELEASE: a hold already fired on MOVE. */
+        dispatched = 1;
+    }
+    if (dispatched) {
+        set_env_input(g_ctx, g_env, NULL, 0, 0, 0);
+        drain_jobs(g_ctx);
+        engine.pending_render = 1;
+    }
+}
+
+static void dispatch_key(const HakKey *k) {
+    BerrryKeyEvent kev;
+    memset(&kev, 0, sizeof(kev));
+    snprintf(kev.key, sizeof(kev.key), "%s", k->key);
+    snprintf(kev.text, sizeof(kev.text), "%s", k->text);
+    snprintf(kev.raw_text, sizeof(kev.raw_text), "%s", k->raw_text);
+    kev.key_code = k->key_code;
+    kev.raw_key_code = k->raw_key_code;
+    kev.alt = k->alt;
+    kev.sym = k->sym;
+    kev.ctrl = k->ctrl;
+    kev.command = k->command;
+    kev.alt_latched = k->alt_latched;
+    kev.sym_latched = k->sym_latched;
+    kev.ctrl_latched = k->ctrl_latched;
+    kev.command_latched = k->command_latched;
+    /* The hit name only has to say "a key" (kbd:) and spell Back/Escape for
+     * the kernel's default-Back rule; the event itself comes from kev. */
+    char hit[HIT_ID_LEN];
+    if (!k->key[0]) {
+        snprintf(hit, sizeof(hit), "kbd:text");
+    } else {
+        char lower[48];
+        size_t i = 0;
+        for (; k->key[i] && i < sizeof(lower) - 1; i++) {
+            char c = k->key[i];
+            lower[i] = (char)(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+        }
+        lower[i] = '\0';
+        if (!strcmp(lower, " ")) snprintf(lower, sizeof(lower), "space");
+        snprintf(hit, sizeof(hit), "kbd:%s", lower);
+    }
+    runner_set_key_event(&engine, &kev);
+    dispatch_hit_input(DISPATCH_ARGS, hit, 0, 0, 0);
+    runner_set_key_event(&engine, NULL);
+    set_env_input(g_ctx, g_env, NULL, 0, 0, 0);
+    drain_jobs(g_ctx);
+    engine.pending_render = 1;
+}
+
+static void process_keys(void) {
+    if (!g_ctx || !g_loaded) {
+        HakKey drop;
+        while (hak_take_key(&drop)) {}
+        return;
+    }
+    HakKey k;
+    for (int guard = 0; guard < 32 && hak_take_key(&k); guard++) dispatch_key(&k);
+}
+
+/* ---- launch intents ---------------------------------------------------------- */
+static void apply_launch_intent(struct android_app *app) {
+    if (!app || !app->activity) return;
+    JNIEnv *env = NULL;
+    (*app->activity->vm)->AttachCurrentThread(app->activity->vm, &env, NULL);
+    if (!env) return;
+    jobject act = app->activity->clazz;
+    jclass cls = (*env)->GetObjectClass(env, act);
+    jmethodID get_intent = (*env)->GetMethodID(env, cls, "getIntent", "()Landroid/content/Intent;");
+    jobject intent = get_intent ? (*env)->CallObjectMethod(env, act, get_intent) : NULL;
+    (*env)->DeleteLocalRef(env, cls);
+    if (!intent) { jni_clear_exception(env); return; }
+    jclass icls = (*env)->GetObjectClass(env, intent);
+    jmethodID get_extra = (*env)->GetMethodID(env, icls, "getStringExtra",
+                                              "(Ljava/lang/String;)Ljava/lang/String;");
+    jmethodID get_data = (*env)->GetMethodID(env, icls, "getDataString", "()Ljava/lang/String;");
+
+    jstring k = (*env)->NewStringUTF(env, "navigate");
+    jstring v = (jstring)(*env)->CallObjectMethod(env, intent, get_extra, k);
+    if (v) {
+        const char *s = (*env)->GetStringUTFChars(env, v, NULL);
+        if (s) {
+            LOGI("Intent navigate: %s", s);
+            snprintf(g_pending_link, sizeof(g_pending_link), "%s", s);
+            (*env)->ReleaseStringUTFChars(env, v, s);
+        }
+        (*env)->DeleteLocalRef(env, v);
+    }
+    (*env)->DeleteLocalRef(env, k);
+
+    /* berrry://app.foo@full from another app, a browser or a QR code. */
+    jstring data = get_data ? (jstring)(*env)->CallObjectMethod(env, intent, get_data) : NULL;
+    if (data) {
+        const char *url = (*env)->GetStringUTFChars(env, data, NULL);
+        char link[128];
+        if (url && berrry_deeplink_spec(url, link, sizeof(link))) {
+            LOGI("Intent deep link: %s", link);
+            snprintf(g_pending_link, sizeof(g_pending_link), "%s", link);
+        }
+        if (url) (*env)->ReleaseStringUTFChars(env, data, url);
+        (*env)->DeleteLocalRef(env, data);
+    }
+
+    k = (*env)->NewStringUTF(env, "alarm");
+    v = (jstring)(*env)->CallObjectMethod(env, intent, get_extra, k);
+    if (v) {
+        const char *s = (*env)->GetStringUTFChars(env, v, NULL);
+        if (s) {
+            LOGI("Intent alarm fire: %s", s);
+            snprintf(g_pending_alarm, sizeof(g_pending_alarm), "%s", s);
+            (*env)->ReleaseStringUTFChars(env, v, s);
+        }
+        (*env)->DeleteLocalRef(env, v);
+    }
+    (*env)->DeleteLocalRef(env, k);
+    (*env)->DeleteLocalRef(env, icls);
+    (*env)->DeleteLocalRef(env, intent);
+    jni_clear_exception(env);
+}
+
+/* Java VibeNativeActivity.onNewIntent (singleTask relaunch, alarm handoff). */
+__attribute__((visibility("default")))
+void vibe_handle_new_intent(void) {
+    if (!g_app || !g_blk || g_blk->magic != BQJS_MAGIC) return;
+    apply_launch_intent(g_app);
+    engine.pending_render = 1;
+}
+
+/* An arrival from outside starts from the root (JSC: jsc_nav_reset + push). */
+static void apply_pending_link(void) {
+    if (!g_pending_link[0] || !g_ctx || !g_loaded) return;
+    char *target = find_widget_file_for_spec(&engine, g_pending_link, "index.js");
+    if (!target) {
+        LOGI("Link to %s ignored: no such widget in this build", g_pending_link);
+        g_pending_link[0] = '\0';
+        return;
+    }
+    free(target);
+    if (!g_spec || strcmp(g_spec, g_pending_link) != 0) {
+        if (unwind_route_to_root(g_ctx, &engine, &g_module, g_env, &g_state_path,
+                                 &g_spec, &g_widget_path, &g_routes) >= 0 &&
+            (!g_spec || strcmp(g_spec, g_pending_link) != 0)) {
+            kernel_nav_request(g_ctx, "push", g_pending_link, "{}");
+        }
+    }
+    g_pending_link[0] = '\0';
+    g_touching = 0;
+    engine.pending_render = 1;
+}
+
+/* ---- file triggers ------------------------------------------------------------ */
+static char *read_small_file(const char *path, size_t cap) {
+    FILE *f = fopen(path, "r");
+    if (!f) return NULL;
+    char *buf = (char *)malloc(cap);
+    if (!buf) { fclose(f); return NULL; }
+    size_t n = fread(buf, 1, cap - 1, f);
+    buf[n] = '\0';
+    fclose(f);
+    return buf;
+}
+
+/* claude-query.json -> __bus "claude_query" (services/claude_bridge). */
+static void check_claude_query(void) {
+    static long long last;
+    long long now = monotonic_ms();
+    if (now - last < 100) return;
+    last = now;
+    const char *path = VIBE_ROOT "/claude-query.json";
+    if (access(path, F_OK) != 0) return;
+    char *q = read_small_file(path, 65536);
+    unlink(path);
+    if (q && q[0]) {
+        emit_event("claude_query", q);
+        engine.pending_render = 1;
+    }
+    free(q);
+}
+
+static void dump_terminal(const BerrryTerminal *t, const char *path) {
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    for (int y = 0; y < t->rows && y < TERM_MAX_ROWS; y++) {
+        char line[TERM_MAX_COLS * 4 + 1];
+        size_t used = 0, keep = 0;
+        for (int x = 0; x < t->cols && x < TERM_MAX_COLS; x++) {
+            uint32_t c = t->cells[y][x].ch;
+            if (c == 0) c = ' ';
+            if (c < 0x80) line[used++] = (char)c;
+            else if (c < 0x800) { line[used++] = (char)(0xc0 | (c >> 6)); line[used++] = (char)(0x80 | (c & 0x3f)); }
+            else if (c < 0x10000) {
+                line[used++] = (char)(0xe0 | (c >> 12));
+                line[used++] = (char)(0x80 | ((c >> 6) & 0x3f));
+                line[used++] = (char)(0x80 | (c & 0x3f));
+            } else {
+                line[used++] = (char)(0xf0 | (c >> 18));
+                line[used++] = (char)(0x80 | ((c >> 12) & 0x3f));
+                line[used++] = (char)(0x80 | ((c >> 6) & 0x3f));
+                line[used++] = (char)(0x80 | (c & 0x3f));
+            }
+            if (c != ' ') keep = used;
+        }
+        line[keep] = '\0';
+        fprintf(f, "%s\n", line);
+    }
+    fclose(f);
+}
+
+static void check_term_dump(void) {
+    static long long last;
+    long long now = monotonic_ms();
+    if (now - last < 500) return;
+    last = now;
+    const char *req = VIBE_ROOT "/term_dump_req";
+    if (access(req, F_OK) != 0) return;
+    unlink(req);
+    if (!engine.terminals) return;
+    for (int i = 0; i < MAX_TERMINALS; i++) {
+        BerrryTerminal *t = &engine.terminals[i];
+        if (t->master_fd < 0 && !t->alive) continue;
+        char path[256];
+        snprintf(path, sizeof(path), VIBE_ROOT "/term_dump_%d.txt", i);
+        dump_terminal(t, path);
+        if (i == 0) dump_terminal(t, VIBE_ROOT "/term_dump.txt");
+    }
+}
+
+static void tb_extract(const char *buf, const char *key, char *dst, size_t n) {
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *k = strstr(buf, pat);
+    if (!k) return;
+    const char *v = strchr(k + strlen(pat), ':');
+    if (!v) return;
+    v = strchr(v, '"');
+    if (!v) return;
+    v++;
+    const char *e = strchr(v, '"');
+    if (!e || (size_t)(e - v) >= n) return;
+    memcpy(dst, v, (size_t)(e - v));
+    dst[e - v] = '\0';
+}
+
+/* One full-screen frame of `spec` as an embedded-free child of a throwaway
+ * module, through the real render path (frame hooks, layers bracket). */
+static void testbed_render_frame(const char *spec) {
+    JSValue fn = JS_Eval(g_ctx,
+        "(function(spec){return {render:function(ctx,env){ctx.clear('#ffffff');"
+        "env.render(spec,{x:0,y:0,w:env.w,h:env.h});}};})",
+        strlen("(function(spec){return {render:function(ctx,env){ctx.clear('#ffffff');"
+               "env.render(spec,{x:0,y:0,w:env.w,h:env.h});}};})"),
+        "<testbed>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(fn)) { dump_exception(g_ctx); return; }
+    JSValue arg = JS_NewString(g_ctx, spec);
+    JSValue mod = JS_Call(g_ctx, fn, JS_UNDEFINED, 1, (JSValueConst *)&arg);
+    JS_FreeValue(g_ctx, arg);
+    JS_FreeValue(g_ctx, fn);
+    if (JS_IsException(mod)) { dump_exception(g_ctx); return; }
+    set_env_input(g_ctx, g_env, NULL, 0, 0, 0);
+    (void)render_frame(g_ctx, &engine, mod, g_drawing, g_env);
+    JS_FreeValue(g_ctx, mod);
+}
+
+static void check_testbed(void) {
+    static long long last;
+    long long now = monotonic_ms();
+    if (now - last < 500) return;
+    last = now;
+    const char *req = VIBE_ROOT "/testbed.json";
+    if (access(req, F_OK) != 0) return;
+    char *buf = read_small_file(req, 2048);
+    unlink(req);
+    if (!buf) return;
+    char spec[256] = "", state[512] = "", out[512] = "";
+    tb_extract(buf, "spec", spec, sizeof(spec));
+    tb_extract(buf, "state", state, sizeof(state));
+    tb_extract(buf, "output", out, sizeof(out));
+    free(buf);
+    if (!out[0]) snprintf(out, sizeof(out), VIBE_ROOT "/testbed-output.png");
+    if (!spec[0] || !g_ctx || !g_loaded) return;
+    LOGI("Testbed: rendering %s -> %s", spec, out);
+    if (state[0]) {
+        /* A live instance would ignore the seed: close it, then seed its file. */
+        JSValue closer = JS_Eval(g_ctx, "(function(e,s){try{e.close(s);}catch(x){}})",
+                                 strlen("(function(e,s){try{e.close(s);}catch(x){}})"),
+                                 "<testbed>", JS_EVAL_TYPE_GLOBAL);
+        if (!JS_IsException(closer)) {
+            JSValue args[2] = { JS_DupValue(g_ctx, g_env), JS_NewString(g_ctx, spec) };
+            JSValue r = JS_Call(g_ctx, closer, JS_UNDEFINED, 2, (JSValueConst *)args);
+            JS_FreeValue(g_ctx, r);
+            JS_FreeValue(g_ctx, args[0]);
+            JS_FreeValue(g_ctx, args[1]);
+        }
+        JS_FreeValue(g_ctx, closer);
+        size_t len = 0;
+        char *seed = read_file(state, &len);
+        char dst[1024];
+        if (seed && android_state_file(spec, NULL, dst, sizeof(dst))) {
+            (void)write_file_atomic(dst, seed, len, 0);
+        }
+        free(seed);
+    }
+    testbed_render_frame(spec);
+    /* Settle async-gated widgets (providers, permissions, http): pump what the
+     * main loop pumps and redraw until two quiet passes, ~3s at most. */
+    int quiet = 0;
+    for (int i = 0; i < 60 && quiet < 2; i++) {
+        usleep(50 * 1000);
+        int busy = 0;
+        if (net_pump() > 0) busy = 1;
+        if (jni_bridge_pump() > 0) busy = 1;
+        drain_jobs(g_ctx);
+        testbed_render_frame(spec);
+        quiet = busy ? 0 : quiet + 1;
+    }
+    if (engine.base && stbi_write_png(out, engine.width, engine.height, 4, engine.base, engine.width * 4)) {
+        LOGI("Testbed: saved %s", out);
+    } else {
+        LOGE("Testbed: failed to save %s", out);
+    }
+    engine.pending_render = 1;
+}
+
+static int changed_is_js(void) {
+    for (int i = 0; i < g_hr.changed_count; i++) {
+        const char *f = g_hr.changed_files[i];
+        size_t n = strlen(f);
+        if (n > 3 && strcmp(f + n - 3, ".js") == 0) return 1;
+    }
+    return 0;
+}
+
+/* ---- the VibeAPI ---------------------------------------------------------- */
+static void sigusr1_noop(int sig) { (void)sig; }
+
+static int read_boot_spec(char *out, size_t n) {
+    FILE *f = fopen(BOOT_SPEC_PATH, "r");
+    if (!f) return 0;
+    char line[256];
+    int found = 0;
+    while (!found && fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r' || line[len - 1] == ' ')) line[--len] = '\0';
+        if (!len || line[0] == '#') continue;
+        snprintf(out, n, "%s", line);
+        found = 1;
+    }
+    fclose(f);
+    return found;
+}
+
+static void setup_options(void) {
+    memset(&options, 0, sizeof(options));
+    options.module_root_path = PLATFORM_DIR;
+    options.stdlib_path = PLATFORM_DIR "/lib/_stdlib.js";
+    options.font_path = FONTS_DIR "default.ttf";
+    options.fonts_dir = VIBE_ROOT "/fonts";
+    options.data_root_path = VIBE_ROOT "/data";
+    options.interactive = 1;
+    options.refresh_mode = REFRESH_NONE;
+    options.dpi_override = g_dpi;
+    options.fallback_w = g_blk->window_w > 0 ? g_blk->window_w : 600;
+    options.fallback_h = g_blk->window_h > 0 ? g_blk->window_h : 800;
+    snprintf(g_opt_widget, sizeof(g_opt_widget),
+             PLATFORM_DIR "/apps/system/home_launcher@full+scroll__columns~int/index.js");
+    options.widget_path = g_opt_widget;
+    options.state_path = g_opt_state;
+}
+
+/* After initialize_runner: the boot spec (vibe/boot) names the root screen. */
+static void resolve_boot(void) {
+    char boot[256] = "app.home.launcher@full+scroll(columns~int)";
+    (void)read_boot_spec(boot, sizeof(boot));
+    char *path = find_index_path_for_spec(&engine, boot);
+    if (path) {
+        snprintf(g_opt_widget, sizeof(g_opt_widget), "%s", path);
+        free(path);
+    } else {
+        LOGE("Boot spec %s not found; using the home launcher", boot);
+        snprintf(boot, sizeof(boot), "app.home.launcher@full+scroll(columns~int)");
+    }
+    char *spec = spec_for_widget_path(&engine, g_opt_widget);
+    char *sp = state_path_for_route(NULL, spec ? spec : boot, NULL);
+    snprintf(g_opt_state, sizeof(g_opt_state), "%s", sp ? sp : STATE_DIR "home.json");
+    free(sp);
+    free(spec);
+}
+
+static void a_startup(struct android_app *app, int reload) {
+    g_app = app;
+    HostBlock *b = reload ? (HostBlock *)app->userData : NULL;
+    if (b && (b->magic != BQJS_MAGIC || b->version != BQJS_VERSION ||
+              b->struct_size > VIBE_APP_ALLOC_SIZE)) {
+        /* Another runtime's block (or an older layout): leave it alone and
+         * cold-start. Its PTYs, if any, are orphaned. */
+        LOGI("Hot reload: block %08x v%u is not ours, cold start", b->magic, b->version);
+        b = NULL;
+        reload = 0;
+    }
+    if (!b) {
+        _Static_assert(sizeof(HostBlock) <= VIBE_APP_ALLOC_SIZE, "HostBlock exceeds the loader block");
+        b = (HostBlock *)calloc(1, VIBE_APP_ALLOC_SIZE);
+        if (!b) { LOGE("HostBlock alloc failed"); return; }
+        b->magic = BQJS_MAGIC;
+        b->version = BQJS_VERSION;
+        b->app = app;
+        b->running = 1;
+        app->userData = b;
+    }
+    b->struct_size = (uint32_t)sizeof(HostBlock);
+    b->app = app;
+    g_blk = b;
+
+    signal(SIGUSR1, sigusr1_noop);
+    log_redirect_start();
+    apply_debug_props();
+
+    net_init(app);
+    jni_bridge_init(app);
+    hak_attach();
+    webview_init(app);
+    webview_set_app(app);
+
+    int dpi = app->config ? AConfiguration_getDensity(app->config) : 0;
+    if (dpi == ACONFIGURATION_DENSITY_DEFAULT || dpi == ACONFIGURATION_DENSITY_NONE || dpi <= 0) dpi = 160;
+    g_dpi = dpi;
+
+    setup_options();
+    berrry_engine_set_host(android_host());
+    if (initialize_runner(&engine, &options) != 0) {
+        LOGE("initialize_runner failed");
+        return;
+    }
+    if (reload && b->saved_terms) {
+        if (b->saved_term_size == sizeof(BerrryTerminal)) {
+            free(engine.terminals);
+            engine.terminals = b->saved_terms;
+        } else {
+            LOGE("Terminal layout changed across the swap; shells orphaned");
+        }
+        b->saved_terms = NULL;
+    }
+    resolve_boot();
+    if (!reload) {
+        /* A cold start opens at the root, as the JSC runtime does; a reload
+         * restores the route stack it saved on the way out. */
+        char *routes = route_session_path_for_state(g_opt_state);
+        if (routes) { unlink(routes); free(routes); }
+        apply_launch_intent(app);
+    }
+    hotreload_init(&g_hr, PLATFORM_DIR);
+    (void)start_context();
+    if (app->window) window_setup(app);    /* a .so swap gets no INIT_WINDOW */
+    LOGI("%s complete: QuickJS engine, route %s, %dx%d @ %ddpi",
+         reload ? "Hot reload" : "Startup", g_spec ? g_spec : "?", engine.width, engine.height, g_dpi);
+}
+
+static int a_tick(struct android_app *app) {
+    (void)app;
+    if (!g_blk) return 0;
+    if (hak_take_ime_pulse() || hak_take_needs_render()) {
+        process_keys();
+        engine.pending_render = 1;
+    }
+    if (hotreload_check(&g_hr) && changed_is_js()) {
+        reload_context(g_hr.changed_files[0]);
+    }
+    if (!g_ctx || !g_loaded) return 0;
+
+    if (drain_terminal_output(&engine)) engine.pending_render = 1;
+    if (engine.terminals) {
+        for (int i = 0; i < MAX_TERMINALS; i++) {
+            if (!engine.terminals[i].bell_pending) continue;
+            engine.terminals[i].bell_pending = 0;
+            char payload[32];
+            snprintf(payload, sizeof(payload), "{\"tab\":%d}", i);
+            emit_event("terminal_bell", payload);
+        }
+    }
+    if (net_pump() > 0) engine.pending_render = 1;
+    if (jni_bridge_pump() > 0) engine.pending_render = 1;
+    if (webview_pump() > 0) engine.pending_render = 1;
+    drain_jobs(g_ctx);
+    if (services_tick()) engine.pending_render = 1;
+    drain_jobs(g_ctx);
+    check_claude_query();
+    check_term_dump();
+    check_testbed();
+    apply_pending_link();
+
+    int depth = g_routes.count;
+    int navigated = handle_pending_navigation(g_ctx, &engine, &g_module, g_drawing, g_env, &options,
+                                              &g_state_path, &g_spec, &g_widget_path, &g_routes);
+    if (navigated > 0) {
+        /* The keyboard and the web overlay belong to the screen that left.
+         * A push re-arms the IME: the destination may raise it at once. */
+        jni_bridge_hide_keyboard();
+        if (g_routes.count > depth) jni_bridge_rearm_keyboard();
+        webview_hide();
+        g_touching = 0;
+        engine.pending_render = 1;
+    }
+    long long now = monotonic_ms();
+    if (g_timeout_at && now >= g_timeout_at) {
+        g_timeout_at = 0;
+        engine.pending_render = 1;
+    }
+    if (g_next_tick && now >= g_next_tick) engine.pending_render = 1;
+    {
+        static long long last_svc_save;
+        if (now - last_svc_save > 1000) { last_svc_save = now; services_save_all(); }
+    }
+    int layers_due = berrry_layers_wait_ms(&engine) == 0;
+    if (!engine.pending_render && !layers_due) {
+        (void)persist_state_if_due(g_ctx, g_env, &options, g_state_path, g_spec, &g_routes);
+        return 0;
+    }
+    return g_blk->window_ready && g_app && g_app->window;
+}
+
+static void a_render(struct android_app *app) {
+    (void)app;
+    if (!g_ctx || !g_loaded || !g_blk || !g_blk->window_ready) return;
+    if (engine.pending_render || (g_next_tick && monotonic_ms() >= g_next_tick)) {
+        set_env_input(g_ctx, g_env, NULL, 0, 0, 0);
+        (void)render_persist_frame_to_state_report(g_ctx, &engine, g_module, g_drawing, g_env,
+                                                    &options, g_state_path, 0, g_spec, &g_routes);
+        drain_jobs(g_ctx);
+        return;
+    }
+    /* A layer-only frame (software compositor): no JS. */
+    if (berrry_layers_wait_ms(&engine) == 0 && berrry_layers_frame(&engine)) android_present(&engine);
+}
+
+static void a_handle_cmd(struct android_app *app, int32_t cmd) {
+    if (!g_blk) return;
+    switch (cmd) {
+    case APP_CMD_INIT_WINDOW:
+        window_setup(app);
+        break;
+    case APP_CMD_TERM_WINDOW:
+        LOGI("Window terminated");
+        if (engine.layers && layer_engine_gpu_ready(engine.layers)) layer_engine_gpu_detach(engine.layers);
+        g_blk->window_ready = 0;
+        break;
+    case APP_CMD_GAINED_FOCUS:
+    case APP_CMD_RESUME:
+        if (app->window) {
+            g_blk->window_ready = 1;
+            engine.pending_render = 1;
+        }
+        break;
+    case APP_CMD_PAUSE:
+    case APP_CMD_SAVE_STATE:
+        if (g_ctx && g_loaded) {
+            save_state(g_ctx, g_env, g_state_path);
+            save_route_session(g_ctx, g_env, &options, g_spec, &g_routes);
+            services_save_all();
+        }
+        break;
+    case APP_CMD_DESTROY:
+        LOGI("App destroy");
+        g_blk->running = 0;
+        break;
+    default:
+        break;
+    }
+}
+
+static int32_t a_handle_input(struct android_app *app, AInputEvent *event) {
+    (void)app;
+    if (!g_blk) return 0;
+    int32_t type = AInputEvent_getType(event);
+    if (type == AINPUT_EVENT_TYPE_KEY) {
+        int32_t keycode = AKeyEvent_getKeyCode(event);
+        int32_t action = AKeyEvent_getAction(event);
+        int32_t repeat = AKeyEvent_getRepeatCount(event);
+        int volume = keycode == AKEYCODE_VOLUME_UP || keycode == AKEYCODE_VOLUME_DOWN ||
+                     keycode == AKEYCODE_VOLUME_MUTE;
+        /* DOWN only, first press only: UP would replay the DOWN against state
+         * its first delivery already changed (see main.c). */
+        if (repeat == 0 && action == AKEY_EVENT_ACTION_DOWN) {
+            hak_handle_key(keycode, AKeyEvent_getScanCode(event), action, AKeyEvent_getMetaState(event));
+            process_keys();
+        }
+        /* Volume keys reach JS (camera shutter) and still change the volume. */
+        return volume ? 0 : 1;
+    }
+    if (type == AINPUT_EVENT_TYPE_MOTION) {
+        int32_t action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
+        int x = (int)AMotionEvent_getX(event, 0);
+        int y = (int)AMotionEvent_getY(event, 0);
+        switch (action) {
+        case AMOTION_EVENT_ACTION_DOWN: touch_event(0, x, y); break;
+        case AMOTION_EVENT_ACTION_MOVE: touch_event(1, x, y); break;
+        case AMOTION_EVENT_ACTION_UP:
+            /* Hit zones commit on UP; a hide during the DOWN feedback frame
+             * must not suppress the destination's keyboard. */
+            jni_bridge_rearm_keyboard();
+            touch_event(2, x, y);
+            break;
+        case AMOTION_EVENT_ACTION_CANCEL: touch_event(3, x, y); break;
+        default: break;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static void a_shutdown(struct android_app *app, int preserve) {
+    if (!g_blk) return;
+    LOGI("Shutdown (%s)", preserve ? "preserve for .so swap" : "exit");
+    stop_context();
+    hotreload_destroy(&g_hr);
+    if (preserve) {
+        /* PTYs keep running; the next .so adopts them. */
+        g_blk->saved_terms = engine.terminals;
+        g_blk->saved_term_size = sizeof(BerrryTerminal);
+        engine.terminals = NULL;
+    } else if (engine.terminals) {
+        for (int i = 0; i < MAX_TERMINALS; i++) term_destroy(&engine.terminals[i]);
+        free(engine.terminals);
+        engine.terminals = NULL;
+    }
+    close_framebuffer(&engine);
+    free(engine.module_root);
+    free(engine.data_root);
+    free(engine.clipboard_path);
+    engine.module_root = engine.data_root = engine.clipboard_path = NULL;
+    route_stack_free(&g_routes);
+    free(g_state_path); free(g_spec); free(g_widget_path);
+    g_state_path = g_spec = g_widget_path = NULL;
+    net_destroy();
+    jni_bridge_destroy();
+    webview_destroy();
+    hak_detach();
+    signal(SIGUSR1, SIG_DFL);
+    log_redirect_stop();
+    if (!preserve) {
+        for (int i = 0; i < KVCACHE_MAX_ENTRIES; i++) free(g_blk->kv.entries[i].value_json);
+        free(g_blk);
+        app->userData = NULL;
+    }
+    g_blk = NULL;
+}
+
+static VibeAPI g_api = {
+    .startup = a_startup,
+    .tick = a_tick,
+    .render = a_render,
+    .handle_cmd = a_handle_cmd,
+    .handle_input = a_handle_input,
+    .shutdown = a_shutdown,
+};
+
+__attribute__((visibility("default"), used))
+VibeAPI *vibe_get_api(void) {
+    return &g_api;
+}
+
+/* Direct build (no loader): the same loop the loader runs. */
+void android_main(struct android_app *app) {
+    a_startup(app, 0);
+    HostBlock *b = (HostBlock *)app->userData;
+    if (!b) return;
+    app->onAppCmd = a_handle_cmd;
+    app->onInputEvent = a_handle_input;
+    int want = 0;
+    while (b->running) {
+        int events;
+        struct android_poll_source *source;
+        while (ALooper_pollOnce(want ? 0 : 16, NULL, &events, (void **)&source) >= 0) {
+            if (source) source->process(app, source);
+            if (app->destroyRequested) { b->running = 0; break; }
+        }
+        if (!b->running) break;
+        want = a_tick(app);
+        if (want && b->window_ready && app->window) a_render(app);
+    }
+    a_shutdown(app, 0);
+}

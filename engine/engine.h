@@ -983,6 +983,9 @@ void layers_shutdown(Runner *r);
  * host's own compositor showed the change). */
 int berrry_layers_wait_ms(Runner *r);
 int berrry_layers_frame(Runner *r);
+/* The Runner's LayerEngine, created now if the framebuffer exists (a host
+ * whose own compositor must attach before the first frame: Android GLES). */
+struct LayerEngine *berrry_layers_engine(Runner *r);
 /* Also used by the iOS host tests (tools/ios/http-smoke.m). */
 int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj);
 TtfFont *ttf_face_for(TtfFont *font, int cp);

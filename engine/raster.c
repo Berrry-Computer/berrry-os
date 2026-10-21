@@ -228,7 +228,9 @@ void init_ttf_fonts(Runner *r, const Options *opts) {
 
     if (opts->fonts_dir &&
         (load_joined_ttf_face(&r->mono_font, opts->fonts_dir, "mono.ttf") ||
-         load_joined_ttf_face(&r->mono_font, opts->fonts_dir, "DroidSansMono.ttf"))) {
+         load_joined_ttf_face(&r->mono_font, opts->fonts_dir, "DroidSansMono.ttf") ||
+         /* Android's terminal face (vibe/fonts/). */
+         load_joined_ttf_face(&r->mono_font, opts->fonts_dir, "Hack-Regular.ttf"))) {
         r->mono_font.fallback = g_fallback_chain;
         return;
     }

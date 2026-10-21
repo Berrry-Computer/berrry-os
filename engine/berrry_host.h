@@ -94,6 +94,14 @@ typedef struct BerrryHost {
      * the engine went back to software for a frame it cannot express). NULL:
      * the software compositor blends into base (Kindle). */
     int (*layers_present)(struct Runner *r, const LayerSceneItem *items, int count);
+    /* 1 while the host composites straight from the LayerEngine on its own
+     * thread (Android: the GLES worker in layer_gpu.c animates, hit-tests and
+     * presents the retained layers itself). The engine then only brackets the
+     * JS frame: no restore_base, no capture/composite, no scene extraction,
+     * and berrry_layers_frame() is a no-op; the host's present() hands base
+     * to its compositor. Re-read every frame, so the host can drop back to
+     * software (return 0) at any time. NULL -> 0. */
+    int (*layers_native)(struct Runner *r);
     /* env.fs writes into the module root's data/ dir go to r->data_root
      * instead (iOS: the app bundle is read-only). */
     int data_root_for_writes;
