@@ -1046,7 +1046,14 @@ function drawPanel(ctx, env, s, L) {
 
   // resources: tap targets while trading, discarding or playing a card
   var pickRes = s.phase === 'discard' || s.mode === 'trade' || s.mode === 'mono' || s.mode === 'plenty';
-  var rw = Math.floor((w - 4 * 6) / 5), rh = Math.round(52 * k);
+  // Box height from the measured label + count lines, so the count never
+  // lands on the label whatever the host's font scaling.
+  ctx.setFont(Math.round(FONT.small * L.fk));
+  var lblH = textHeight(ctx, FONT.small);
+  ctx.setFont(Math.round(FONT.body * L.fk), 'bold');
+  var cntH = textHeight(ctx, FONT.body);
+  var rw = Math.floor((w - 4 * 6) / 5);
+  var rh = Math.max(Math.round(52 * k), lblH + cntH + 10);
   for (var r = 0; r < 5; r++) {
     var rx = x0 + r * (rw + 6), sel = s.mode === 'trade' && s.tradeGive === r;
     ctx.setColor('#000000');
@@ -1058,7 +1065,7 @@ function drawPanel(ctx, env, s, L) {
     if (s.mode === 'trade' && s.tradeGive < 0) lbl += ' ' + rate(s, YOU, r) + ':1';
     textC(ctx, lbl, rx + rw / 2, y + 3);
     ctx.setFont(Math.round(FONT.body * L.fk), 'bold');
-    textC(ctx, String(s.hand[YOU][r]), rx + rw / 2, y + rh - FONT.body * k - 3);
+    textC(ctx, String(s.hand[YOU][r]), rx + rw / 2, y + rh - cntH - 4);
     if (pickRes) env.hitZone(rx, y, rw, rh, 'res' + r);
   }
   ctx.setColor('#000000');

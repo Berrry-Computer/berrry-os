@@ -93,7 +93,7 @@ function mapFloatingPlate(ctx, env, x, y, w, h) {
 
 function drawMapFloatingButton(ctx, env, label, x, y, w, h, id) {
   mapFloatingPlate(ctx, env, x, y, w, h);
-  drawButton(ctx, env, label, x, y, w, h, id);
+  drawButton(ctx, env, label, x, y, w, h, id, { size: FONT.body });
 }
 
 function drawMapFloatingIconButton(ctx, env, icon, x, y, w, h, id) {
@@ -794,7 +794,10 @@ module.exports = {
     var mapTop = hdrY;
     var mapH = Math.max(120, H - hdrY);
     var btnSz = mapButtonSize(env);
-    var locateW = Math.ceil(btnSz * 1.35);
+    // Wide enough for the label: "Locate" at body size outgrows 1.35 keys on
+    // a 420dpi panel.
+    ctx.setFont(FONT.body);
+    var locateW = Math.max(Math.ceil(btnSz * 1.35), Math.ceil(ctx.measureText('Locate').width) + GAP * 3);
     var inset = uiFooterHorizontalInset(env);
     var bottomPad = uiFooterBottomPad(env);
     var controlGap = GAP;
