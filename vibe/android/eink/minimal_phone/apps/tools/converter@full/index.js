@@ -32,6 +32,9 @@ function convert(value, from, to) {
   return value * TO_BASE[from] / TO_BASE[to];
 }
 
+// Key label for a category (Temperature does not fit a fifth-width key).
+function catLabel(c) { return c === 'Temperature' ? 'Temp' : c; }
+
 function formatResult(n) {
   if (isNaN(n) || !isFinite(n)) return '—';
   if (Math.abs(n) >= 1e9 || (Math.abs(n) < 0.0001 && n !== 0)) return n.toExponential(4);
@@ -62,12 +65,15 @@ module.exports = {
       var s = env.state;
       var hit = (env.input || {}).hit;
 
-      if (hit === 'cat_prev' || hit === 'cat_next') {
-        var dir = hit === 'cat_prev' ? -1 : 1;
-        s.catIdx = (s.catIdx + dir + CATEGORIES.length) % CATEGORIES.length;
-        s.fromIdx = 0;
-        s.toIdx = Math.min(1, UNITS[CATEGORIES[s.catIdx]].length - 1);
-        s.input = '';
+      // Round 4: categories and units are key grids; a key tap selects.
+      if (typeof hit === 'string' && hit.indexOf('cat_') === 0) {
+        var ci = parseInt(hit.slice(4), 10);
+        if (ci >= 0 && ci < CATEGORIES.length && ci !== s.catIdx) {
+          s.catIdx = ci;
+          s.fromIdx = 0;
+          s.toIdx = Math.min(1, UNITS[CATEGORIES[ci]].length - 1);
+          s.input = '';
+        }
         return true;
       }
 
@@ -75,10 +81,13 @@ module.exports = {
       if (s.fromIdx >= units.length) s.fromIdx = 0;
       if (s.toIdx >= units.length) s.toIdx = Math.min(1, units.length - 1);
 
-      if (hit === 'from_prev') { s.fromIdx = (s.fromIdx - 1 + units.length) % units.length; return true; }
-      if (hit === 'from_next') { s.fromIdx = (s.fromIdx + 1) % units.length; return true; }
-      if (hit === 'to_prev') { s.toIdx = (s.toIdx - 1 + units.length) % units.length; return true; }
-      if (hit === 'to_next') { s.toIdx = (s.toIdx + 1) % units.length; return true; }
+      if (typeof hit === 'string' && /^(from|to)_\d+$/.test(hit)) {
+        var ui = parseInt(hit.slice(hit.indexOf('_') + 1), 10);
+        if (ui < units.length) {
+          if (hit.indexOf('from_') === 0) s.fromIdx = ui; else s.toIdx = ui;
+        }
+        return true;
+      }
 
       var field = fieldInput(env, s, 'input', {
         id: 'value_input', keyboard: 'number', filter: 'decimal'
@@ -87,121 +96,93 @@ module.exports = {
     });
   },
 
+  // Round 4 (design mock "convert"): category keys, a VALUE field with the
+  // unit inside it, FROM and TO unit key grids, one rule, then the result as
+  // "12 mm =" over a big bold "1.2 cm". Keys keep one natural height on every
+  // screen; extra height becomes air between the groups (capped).
   render(ctx, env) {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    var ly = layoutY(drawHeader(ctx, env, 'Converter'));
+    var y = drawHeader(ctx, env, 'Converter');
 
-    var W = env.w;
-    var contentW = W - PAD * 2;
+    var W = env.w, H = env.h;
+    var cw0 = W - PAD * 2;
     var s = env.state;
-
-    var rowH = uiTouchSize(env, 72, { min: 72, max: 96 });
-    var catBtnW = uiTouchSize(env, 72, { min: 72, max: 96 });
-    var unitBtnW = uiTouchSize(env, 72, { min: 72, max: 96 });
-    var chevronSize = uiIconSize(env, 44, { min: 44, max: 56 });
-    var labelW = uiSize(112, env, { min: 104, max: 150 });
-    // Field height comes from the touch-size scale, not a fixed 80px slab; the
-    // value itself is vertically centred by drawTextField.
-    var inputH = uiTouchSize(env, 48);
-
     var cat = CATEGORIES[s.catIdx];
     var units = UNITS[cat];
-
-    // Clamp unit indices for the current category.
     if (s.fromIdx >= units.length) s.fromIdx = 0;
     if (s.toIdx >= units.length) s.toIdx = Math.min(1, units.length - 1);
 
-    function drawCenteredText(text, x, y, w, h, font) {
-      ctx.setFont(font);
-      ctx.setColor('#000000');
-      var fitted = truncateText(ctx, text, w);
-      var m = ctx.measureText(fitted);
-      ctx.fillText(fitted, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
-    }
-
-    function drawChevronButton(icon, x, y, w, h, id) {
-      var pressed = pressing(env, x, y, w, h);
-      if (pressed) {
-        ctx.fillRect(x, y, w, h);
-        ctx.setColor('#FFFFFF');
-      } else {
-        ctx.setColor('#000000');
-      }
-      var ix = x + Math.floor((w - chevronSize) / 2);
-      var iy = y + Math.floor((h - chevronSize) / 2);
-      drawIcon(ctx, icon, ix, iy, chevronSize, chevronSize);
-      if (pressed) ctx.setColor('#000000');
-      env.hitZone(x, y, w, h, id);
-    }
-
-    function drawUnitRow(label, unit, prevId, nextId) {
-      var ry = ly.reserve(rowH);
-      var cols = layoutX(PAD, contentW).split([labelW, unitBtnW, -1, unitBtnW], GAP);
-
-      ctx.setFont(FONT.body);
-      ctx.setColor('#000000');
-      var labelText = truncateText(ctx, label, cols[0].w);
-      var lm = ctx.measureText(labelText);
-      ctx.fillText(labelText, cols[0].x, ry + Math.floor((rowH - lm.height) / 2));
-
-      drawChevronButton('chevron_left', cols[1].x, ry, cols[1].w, rowH, prevId);
-      drawCenteredText(unit, cols[2].x, ry, cols[2].w, rowH, FONT.body);
-      drawChevronButton('chevron_right', cols[3].x, ry, cols[3].w, rowH, nextId);
-    }
-
-    // --- Category selector ---
-    ly.gap();
-    var catY = ly.reserve(rowH);
-    var catCols = layoutX(PAD, contentW).split([catBtnW, -1, catBtnW], GAP);
-    drawChevronButton('chevron_left', catCols[0].x, catY, catCols[0].w, rowH, 'cat_prev');
-    drawCenteredText(cat, catCols[1].x, catY, catCols[1].w, rowH, FONT.section);
-    drawChevronButton('chevron_right', catCols[2].x, catY, catCols[2].w, rowH, 'cat_next');
-    ly.gap(GAP * 2);
-
-    // --- Input field ---
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.small);
-    ly.text(ctx, 'Value:', { x: PAD, gap: GAP });
-    var inputY = ly.reserve(inputH);
+    // Category keys: as many per row as fit, balanced (3+2, not 4+1).
     ctx.setFont(FONT.body);
+    var need = 0;
+    for (var i = 0; i < CATEGORIES.length; i++) {
+      need = Math.max(need, ctx.measureText(catLabel(CATEGORIES[i])).width + uiPx(env, 24));
+    }
+    var per = CATEGORIES.length;
+    while (per > 2 && (cw0 - GAP * (per - 1)) / per < need) per--;
+    per = Math.ceil(CATEGORIES.length / Math.ceil(CATEGORIES.length / per));
+    var catRows = Math.ceil(CATEGORIES.length / per);
+    var kh = Math.max(uiMinTouchPx(env), uiPx(env, 60));
+    var fh = uiPx(env, 64);
+    ctx.setFont(FONT.hero, 'bold');
+    var resH = textHeight(ctx);
+    var cols = units.length <= 4 ? units.length : Math.ceil(units.length / 2);
+    var uRows = Math.ceil(units.length / cols);
+    var labH = FONT.label + GAP;
+    var content = catRows * (kh + GAP) + (labH + fh) + 2 * (labH + uRows * (kh + GAP)) +
+                  RULE + GAP * 2 + FONT.small + GAP + resH;
+    var air = Math.max(GAP * 2, Math.min(uiPx(env, 48), Math.floor((H - PAD - y - content) / 4)));
+
+    var cwk = Math.floor((cw0 - GAP * (per - 1)) / per);
+    for (var c = 0; c < CATEGORIES.length; c++) {
+      drawKey(ctx, env, catLabel(CATEGORIES[c]), PAD + (c % per) * (cwk + GAP),
+              y + Math.floor(c / per) * (kh + GAP), cwk, kh, 'cat_' + c, { on: c === s.catIdx });
+    }
+    y += catRows * (kh + GAP) - GAP + air;
+
+    // Value field; the from-unit sits inside it on the right.
+    y = sectionLabel(ctx, env, 'Value', y);
+    ctx.setFont(FONT.body);
+    var suffix = units[s.fromIdx];
+    var sufW = ctx.measureText(suffix).width;
+    ctx.setFont(FONT.heading);
     inputField(ctx, env, s, 'input', {
       id: 'value_input',
       managed: true,
-      x: PAD,
-      y: inputY,
-      w: contentW,
-      h: inputH,
+      x: PAD, y: y, w: cw0, h: fh,
       keyboard: 'number',
       filter: 'decimal',
       emptyDisplay: '0'
     });
-    ly.gap(GAP * 2);
-
-    // --- From unit selector ---
-    var fromUnit = units[s.fromIdx];
-    drawUnitRow('From:', fromUnit, 'from_prev', 'from_next');
-
-    ly.gap();
-
-    // --- To unit selector ---
-    var toUnit = units[s.toIdx];
-    drawUnitRow('To:', toUnit, 'to_prev', 'to_next');
-
-    ly.gap(GAP * 2);
-
-    // --- Result ---
     ctx.setColor('#000000');
-    ly.rule(ctx, contentW, PAD);
-    ly.gap();
+    ctx.setFont(FONT.body);
+    ctx.fillText(suffix, W - PAD - GAP * 2 - sufW, midTextY(ctx, y, fh));
+    y += fh + air;
+
+    function unitKeys(label, sel, prefix) {
+      y = sectionLabel(ctx, env, label, y);
+      var w = Math.floor((cw0 - GAP * (cols - 1)) / cols);
+      for (var u = 0; u < units.length; u++) {
+        drawKey(ctx, env, units[u], PAD + (u % cols) * (w + GAP), y + Math.floor(u / cols) * (kh + GAP),
+                w, kh, prefix + u, { on: u === sel });
+      }
+      y += uRows * (kh + GAP) - GAP + air;
+    }
+    unitKeys('From', s.fromIdx, 'from_');
+    unitKeys('To', s.toIdx, 'to_');
+
+    ctx.setColor('#000000');
+    y = drawRule(ctx, env, y - air + GAP * 3) + GAP * 2;
 
     var inputVal = parseFloat(s.input || '0');
+    if (isNaN(inputVal)) inputVal = 0;
     var result = convert(inputVal, units[s.fromIdx], units[s.toIdx]);
-    var resultStr = formatResult(result);
-
-    ctx.setFont(FONT.heading);
-    var resultText = truncateText(ctx, resultStr + ' ' + units[s.toIdx], contentW);
-    centerText(ctx, resultText, ly.y, W);
+    ctx.setFont(FONT.small);
+    ctx.fillText(truncateText(ctx, (s.input || '0') + ' ' + units[s.fromIdx] + ' =', cw0), PAD, y);
+    y += FONT.small + GAP;
+    ctx.setFont(FONT.hero, 'bold');
+    ctx.fillText(truncateText(ctx, formatResult(result) + ' ' + units[s.toIdx], cw0), PAD, y);
   },
 
   destroy(env) {

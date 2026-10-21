@@ -664,7 +664,7 @@ module.exports = {
     var gridLabelH = ctx.measureText('Mg').height;
     // Must match _renderGrid's rowH exactly so rows don't overflow the nav strip.
     var gridRowH = iconSize + GAP + gridLabelH + GAP * 2;
-    var gridBodyH = contentH - (FONT.section + GAP * 2);  // minus "APPS / Page N" header
+    var gridBodyH = contentH - (FONT.label + GAP * 3);  // minus "APPS / Page N" section label
     var rowsPerGridPage = Math.max(1, Math.floor(gridBodyH / gridRowH));
     var perGridPage = cols * rowsPerGridPage;
     var gridApps = visibleApps;
@@ -694,8 +694,9 @@ module.exports = {
     var h12 = hours % 12 || 12;
     var ampm = hours < 12 ? 'AM' : 'PM';
     var timeStr = h12 + ':' + pad2(minutes) + ' ' + ampm;
-    ctx.setFont(FONT.body);
+    ctx.setFont(FONT.body, 'bold');   // round 4: the time is the one bold item
     var timeM = ctx.measureText(timeStr);
+    ctx.setFont(FONT.body);
     var batSrc = batteryLevel(env);  // null until the JNI read lands -> render blank
     var batStr = null;
     var batm = null;
@@ -749,7 +750,9 @@ module.exports = {
                 : compactDateStr;
     dateStr = _fitText(ctx, dateStr, dateMaxW);
     if (dateStr) ctx.fillText(dateStr, dateX, y);
+    ctx.setFont(FONT.body, 'bold');
     ctx.fillText(timeStr, timeX, y);
+    ctx.setFont(FONT.body);
     if (batStr) {
       ctx.fillText(batStr, batX, y);
     }
@@ -1160,17 +1163,9 @@ module.exports = {
     if (detailed) {
       ry = y + GAP;
     } else {
-      ctx.setFont(FONT.section);
-      ctx.fillText('AGENT TRACKS', PAD, y + GAP);
-
-      ctx.setFont(FONT.small);
-      var sub = 'local + box';
-      var sm = ctx.measureText(sub);
-      ctx.fillText(sub, W - PAD - sm.width, y + GAP + 2);
-
-      ry = y + FONT.section + GAP * 3;
-      ctx.fillRect(PAD, ry, W - PAD * 2, RULE);
-      ry += RULE + GAP;
+      // Round 4: a section label, no second rule under it.
+      sectionLabel(ctx, env, 'Agent tracks', y + GAP, { right: 'local + box' });
+      ry = y + GAP + FONT.label + GAP * 2;
     }
     ry = this._drawBoxTmux(ctx, env, st, ry, y + h - GAP, nowMs, detailed);
     if (inverted) ctx.setColor('#000000');
@@ -1228,21 +1223,20 @@ module.exports = {
     var W = env.w;
     var s = env.state;
 
-    ctx.setFont(FONT.section);
-    var hdr = 'APPS';
-    ctx.fillText(hdr, PAD, y + 4);
-    ctx.setFont(FONT.small);
+    // Round 4: a bold caps section label with a plain caption on the right.
     // Dashboard passes '' — it is not one of the numbered grid pages.
     var pageLbl = hdrRight == null ? 'Page ' + (pageIndex + 1) : hdrRight;
-    if (pageLbl) {
-      var plm = ctx.measureText(pageLbl);
-      ctx.fillText(pageLbl, W - PAD - plm.width, y + 4);
-    }
-    y += FONT.section + GAP * 2;
+    sectionLabel(ctx, env, 'Apps', y + GAP, { right: pageLbl || null });
+    y += FONT.label + GAP * 3;
+    var bodyH = h - (FONT.label + GAP * 3);
 
     ctx.setFont(FONT.small);
     var labelM = ctx.measureText('Mg');
     var rowH = iconSize + GAP + labelM.height + GAP * 2;
+    // Spread the rows over the page body: the leftover (less than one row)
+    // goes between rows instead of pooling above the pager.
+    var rowsFit = Math.max(1, Math.floor(bodyH / rowH));
+    if (rowsFit > 1 && hdrRight == null) rowH = Math.floor(bodyH / rowsFit);
     // Lay the grid out in equal column slots and center each icon in its slot.
     // Spreading the icons edge-to-edge instead (PAD + col * iconGap) leaves the
     // first icon flush against PAD while its label is centered on the icon, so

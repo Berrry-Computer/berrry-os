@@ -583,12 +583,12 @@ module.exports = {
 
     // Center: big temp with condition beneath it
     var tempCx = Math.floor((PAD + iconSize + GAP + colX - GAP) / 2);
-    ctx.setFont(FONT.jumbo);
+    ctx.setFont(FONT.jumbo, 'bold');
     var tempStr = c.current.temp + '\xB0', tmm = ctx.measureText(tempStr);
     ctx.setFont(FONT.body);
     var cond = weatherDesc(c.current.code), cmh = ctx.measureText(cond).height, cmw = ctx.measureText(cond).width;
     var stackTop = y + Math.floor((heroH - (tmm.height + 2 + cmh)) / 2);
-    ctx.setFont(FONT.jumbo);
+    ctx.setFont(FONT.jumbo, 'bold');
     ctx.fillText(tempStr, tempCx - Math.floor(tmm.width / 2), stackTop);
     ctx.setFont(FONT.body);
     ctx.fillText(cond, tempCx - Math.floor(cmw / 2), stackTop + tmm.height + 2);
@@ -598,9 +598,10 @@ module.exports = {
     var hrs = c.hourly || [];
     if (hrs.length >= 2) {
       ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP + 4;
-      ctx.setFont(FONT.label); ctx.setColor('#000000');
-      ctx.fillText('NEXT 12 HOURS', PAD, y);
+      ctx.setColor('#000000');
+      drawCaps(ctx, env, 'Next 12 hours', PAD, y);   // round-4 section label
       y += ctx.measureText('N').height + GAP;
+      ctx.setFont(FONT.label);
 
       var gx = PAD + 6, gw = W - PAD * 2 - 12;
       var plotTop = y + 18, plotH = 50, baseY = plotTop + plotH;
@@ -707,8 +708,7 @@ module.exports = {
 
     // Forecast header
     ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP + 4;
-    ctx.setFont(FONT.label);
-    ctx.fillText('7-DAY FORECAST', PAD, y);
+    drawCaps(ctx, env, '7-day forecast', PAD, y);   // round-4 section label
     y += ctx.measureText('7').height + GAP;
 
     // Temp range
@@ -733,6 +733,7 @@ module.exports = {
     ctx.setFont(FONT.body);
     var maxDW = 0;
     for (var i = 0; i < c.daily.length; i++) { var dw2 = ctx.measureText(c.daily[i].day).width; if (dw2 > maxDW) maxDW = dw2; }
+    ctx.setFont(FONT.body, 'bold');
     var tcW = ctx.measureText('00 / 00').width + GAP;
     var cD = PAD, cI = cD + maxDW + GAP, bX = cI + siSz + GAP, bE = W - PAD - tcW - GAP, bW = bE - bX;
 
@@ -749,7 +750,7 @@ module.exports = {
       var lF = (f.lo - gLo) / tRange, hF = (f.hi - gLo) / tRange;
       var lX = bX + Math.floor(bW * lF), hX = bX + Math.floor(bW * hF);
       ctx.fillRect(lX, trackY - 3, Math.max(hX - lX, 6), 6);
-      ctx.setFont(FONT.body);
+      ctx.setFont(FONT.body, 'bold');
       var tl = f.lo + ' / ' + f.hi, tlm = ctx.measureText(tl);
       ctx.fillText(tl, W - PAD - tlm.width, ry + Math.floor((rowH - tlm.height) / 2));
     }

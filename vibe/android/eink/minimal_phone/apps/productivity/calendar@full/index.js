@@ -548,24 +548,10 @@ module.exports = {
 
     // Segmented Day|Week|Month between the chevrons.
     var segX = navCols[1].x, segBarW = navCols[1].w;
-    var segCols = layoutX(segX, segBarW).cols(3);
+    // Round 4: joined plain keys sharing one 2px edge; the current view is on.
     var segLabels = ['Day', 'Week', 'Month'], segModes = ['day', 'week', 'month'];
-    ctx.setLineWidth(RULE);
-    for (var s = 0; s < 3; s++) {
-      var sx = segCols[s].x;
-      var sw = segCols[s].w;
-      var active = mode === segModes[s];
-      var pressed = pressing(env, sx, cy, sw, bandH);
-      var show = active ? !pressed : pressed;
-      if (show) { ctx.setColor('#000000'); ctx.fillRect(sx, cy, sw, bandH); }
-      ctx.setColor('#000000');
-      ctx.strokeRect(sx, cy, sw, bandH);
-      ctx.setColor(show ? '#FFFFFF' : '#000000');
-      ctx.setFont(FONT.body);
-      var lm = ctx.measureText(segLabels[s]);
-      ctx.fillText(segLabels[s], sx + Math.floor((sw - lm.width) / 2), cy + Math.floor((bandH - lm.height) / 2));
-      env.hitZone(sx, cy, sw, bandH, 'vm_' + segModes[s]);
-    }
+    drawSegmented(ctx, env, segLabels, segX, cy, segBarW, bandH, segModes.indexOf(mode),
+      ['vm_day', 'vm_week', 'vm_month']);
 
     return y + bandH + GAP * 2;
   },
@@ -777,24 +763,33 @@ module.exports = {
     var isToday = localKey(st.viewYear, st.viewMonth, st.selectedDay) ===
                   localKey(now.getFullYear(), now.getMonth(), now.getDate());
 
-    // Pinned all-day band.
+    ctx.setFont(FONT.small);
+    var gutter = PAD + ctx.measureText('23:00').width + uiSize(18, env, { min: 18, max: 30 });
+    var eventPad = uiSize(10, env, { min: 10, max: 18 });
+    var bx = gutter + uiSize(6, env, { min: 6, max: 10 }), bw = W - PAD - bx;
+
+    // Pinned all-day band (round 4): "All day" sits in the time column, the
+    // title on the event-title line, an X on the right margin.
     var top = y;
     if (allday.length) {
       var bandRowH = uiTouchSize(env, 44, { min: 44, max: 68 });
       for (var a = 0; a < allday.length; a++) {
-        drawAgendaEvent(ctx, env, allday[a], PAD, top, W - PAD * 2, bandRowH);
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.small);
+        ctx.fillText('All day', PAD, midTextY(ctx, top, bandRowH));
+        ctx.setFont(FONT.body);
+        var adX = bx + eventPad, closeW = uiPx(env, 28) + GAP * 2;
+        ctx.fillText(truncateText(ctx, allday[a].title, W - PAD - closeW - adX), adX, midTextY(ctx, top, bandRowH));
+        env.hitZone(PAD, top, W - PAD * 2 - closeW, bandRowH, 'edit_' + allday[a].id);
+        drawRowClose(ctx, env, top, bandRowH, 'del_' + allday[a].id);
         top += bandRowH;
       }
-      ctx.setColor('#000000'); ctx.setLineWidth(RULE);
-      var lineY = top + Math.max(2, Math.floor(GAP / 3));
-      ctx.drawLine(PAD, lineY, W - PAD, lineY);
-      top += GAP;
+      ctx.setColor('#000000');
+      top = drawRule(ctx, env, top + Math.floor(GAP / 2)) + GAP;
     }
 
     var addH = uiTouchSize(env, 56, { min: 56, max: 82 });
     var areaTop = top, areaBottom = H - addH - GAP, viewH = areaBottom - areaTop;
-    ctx.setFont(FONT.small);
-    var gutter = PAD + ctx.measureText('23:00').width + uiSize(18, env, { min: 18, max: 30 });
     var hourH = uiSize(56, env, { min: 56, max: 88 });
     var fullH = 24 * hourH;
     var maxScroll = Math.max(0, fullH - viewH);
@@ -842,9 +837,7 @@ module.exports = {
       }
     }
 
-    // Event blocks.
-    var eventPad = uiSize(10, env, { min: 10, max: 18 });
-    var bx = gutter + uiSize(6, env, { min: 6, max: 10 }), bw = W - PAD - bx;
+    // Event blocks: square black blocks (round 4), bold white titles.
     for (var e = 0; e < timed.length; e++) {
       var ev = timed[e], sd = new Date(ev.start);
       var startMin = sd.getHours() * 60 + sd.getMinutes();
@@ -852,7 +845,7 @@ module.exports = {
       var ey = areaTop + startMin / 60 * hourH - scroll;
       var eh = Math.max(uiSize(26, env, { min: 26, max: 42 }), durMin / 60 * hourH - 3);
       if (ey + eh < areaTop || ey > areaBottom) continue;
-      ctx.setColor('#000000'); ctx.fillRoundRect(bx, ey, bw, eh, uiSize(6, env, { min: 6, max: 10 }));
+      ctx.setColor('#000000'); ctx.fillRect(bx, ey, bw, eh);
       ctx.clip(bx, ey, bw, eh);
       ctx.setColor('#FFFFFF'); ctx.setFont(FONT.body);
       var bodyM = ctx.measureText('Mg');
@@ -861,7 +854,7 @@ module.exports = {
       var textGap = Math.floor(GAP / 2);
       var twoLineH = bodyM.height + smallM.height + textGap;
       var canShowTime = eh >= twoLineH + eventPad;
-      ctx.setFont(canShowTime ? FONT.body : FONT.small);
+      ctx.setFont(canShowTime || eh >= bodyM.height + 4 ? FONT.body : FONT.small, 'bold');
       var titleM = ctx.measureText('Mg');
       var et = truncateText(ctx, ev.title, bw - eventPad * 2);
       var titleY = canShowTime

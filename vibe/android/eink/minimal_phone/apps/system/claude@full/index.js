@@ -442,7 +442,9 @@ module.exports = {
     // Field flexes; new sessions default to Claude. Existing session rows keep
     // their own provider, so Claude resumes still go through Claude.
     var newLabel = s.fxSessionId ? 'Resume' : 'New';
+    ctx.setFont(FONT.body, 'bold');   // the New key's label is bold (filled)
     var row = layoutX(PAD, W - PAD * 2).split([-1, buttonWidth(ctx, newLabel)], GAP);
+    ctx.setFont(FONT.body);
     var fieldX = row[0].x, fieldW = row[0].w;
     var fieldOpts = { focused: true, multiline: true, maxLines: maxLines,
       placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search' };
@@ -463,7 +465,7 @@ module.exports = {
       managed: true,
       placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search'
     });
-    drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 0, 'new_agent', { filled: true });
+    drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 0, 'new_agent', { filled: true, size: FONT.body });
     ly.gap(GAP * 2);
     if (env.agents && env.agents.configure) {
       var setupH = Math.max(48, FONT.body + PAD);
@@ -515,9 +517,9 @@ module.exports = {
       return;
     }
 
-    // RECENT header
+    // RECENT: a round-4 section label (bold caps, the only capitals).
     ctx.setFont(FONT.small);
-    ctx.fillText('RECENT', PAD, ly.y);
+    sectionLabel(ctx, env, 'Recent', ly.y);
     ly.gap(GAP + 4);
 
     // Session rows should meet the physical touch target on high-density LCDs,

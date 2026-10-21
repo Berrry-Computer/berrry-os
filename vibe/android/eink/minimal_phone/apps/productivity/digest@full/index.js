@@ -187,24 +187,15 @@ function nextUp(env, now) {
   return null;
 }
 
-// Section header: "TODAY" on the left, a count on the right, then a rule.
-// Returns the y below the rule.
+// Section header (round 4): a bold caps label on the left, a plain caption
+// count on the right, then a rule. Returns the y below the rule.
 function sectionHead(ctx, env, title, right, y) {
-  var W = env.w;
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.section);
-  ctx.fillText(title, PAD, y);
-  if (right) {
-    ctx.setFont(FONT.small);
-    var m = ctx.measureText(right);
-    ctx.fillText(right, W - PAD - m.width, y + 4);
-  }
-  y += FONT.section + GAP;
-  ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-  return y + RULE + GAP;
+  y = sectionLabel(ctx, env, title, y, { right: right || null });
+  y = drawRule(ctx, env, y);
+  return y + GAP;
 }
 
-function headHeight() { return FONT.section + GAP + RULE + GAP; }
+function headHeight() { return FONT.label + GAP + RULE + GAP; }
 
 function drawNote(ctx, env, text, y) {
   ctx.setColor('#000000');
@@ -290,7 +281,7 @@ module.exports = {
                 : agenda.all.length + (agenda.all.length === 1 ? ' event' : ' events'))
       : '';
     var evTop = y;
-    y = sectionHead(ctx, env, 'TODAY', count, y);
+    y = sectionHead(ctx, env, 'Today', count, y);
     y = this._drawEvents(ctx, env, agenda, now, y, evRows, rowH);
     env.hitZone(0, evTop, W, y - evTop, 'dg_cal');
 
@@ -298,7 +289,7 @@ module.exports = {
 
     // ── Tasks ──
     var taskTop = y;
-    y = sectionHead(ctx, env, 'TASKS', tasks.length ? tasks.length + ' open' : '', y);
+    y = sectionHead(ctx, env, 'Tasks', tasks.length ? tasks.length + ' open' : '', y);
     y = this._drawTasks(ctx, env, tasks, y, taskRows, rowH);
     env.hitZone(0, taskTop, W, Math.max(rowH, y - taskTop), 'dg_todo');
 
@@ -339,6 +330,16 @@ module.exports = {
       var iy = y + i * rowH;
       var ty = iy + Math.floor((rowH - textH) / 2);
       ctx.setColor('#000000');
+      if (ev.allDay) {
+        // Round 4: an all-day event is just its title, with "All day" as a
+        // plain caption on the right margin.
+        ctx.setFont(FONT.small);
+        var cap = 'All day', capW = ctx.measureText(cap).width;
+        ctx.fillText(cap, W - PAD - capW, iy + Math.floor((rowH - textHeight(ctx)) / 2));
+        ctx.setFont(FONT.body);
+        ctx.fillText(truncateText(ctx, ev.title, W - PAD * 2 - capW - GAP * 2), PAD, ty);
+        continue;
+      }
       ctx.setFont(FONT.body);
       ctx.fillText(timeLabel(ev), PAD, ty);
       ctx.fillText(truncateText(ctx, ev.title, W - PAD * 2 - timeW), PAD + timeW, ty);
@@ -362,14 +363,13 @@ module.exports = {
 
     for (var i = 0; i < shown; i++) {
       var iy = y + i * rowH;
-      var mid = iy + Math.floor(rowH / 2);
+      var ty = iy + Math.floor((rowH - textH) / 2);
       ctx.setColor('#000000');
-      ctx.setLineWidth(Math.max(2, uiControlStroke(env)));
-      ctx.strokeRect(PAD, mid - Math.floor(box / 2), box, box);
-      ctx.setLineWidth(1);
+      // Round 4: the box is centred on the text line, not the row.
+      drawCheckbox(ctx, env, PAD, ty + Math.floor((textH - box) / 2), box, false);
       ctx.setFont(FONT.body);
-      var tx = PAD + box + GAP;
-      ctx.fillText(truncateText(ctx, tasks[i].text, W - tx - PAD), tx, mid - Math.floor(textH / 2));
+      var tx = PAD + box + GAP + Math.floor(GAP / 2);
+      ctx.fillText(truncateText(ctx, tasks[i].text, W - tx - PAD), tx, ty);
     }
     y += shown * rowH;
     if (tasks.length > shown) {
