@@ -42,6 +42,9 @@ function drawBezel(ctx, env, x, y, w, h, r, t) {
 // opts.latched draws it held-down (filled) like a mechanical latching key.
 // opts.label draws mono text instead of an icon (e.g. TUNE IN).
 // opts.capH extends the tap target below the key, over the silkscreen caption.
+// opts.busy: half-latched while a station connects -- the cap is stippled
+// grey (neither the white "press to play" nor the black "on air") and
+// carries a boxed label instead of the icon.
 function drawKey(ctx, env, icon, x, y, w, h, id, opts) {
   var bevel = uiPx(env, 5);
   var isPressed = pressing(env, x, y, w, h + ((opts && opts.capH) || 0));
@@ -57,7 +60,28 @@ function drawKey(ctx, env, icon, x, y, w, h, id, opts) {
   ctx.setLineWidth(uiLine(env, 1));
   ctx.strokeRect(x + bevel, y + bevel, w - bevel * 2, h - bevel * 2);
   ctx.setLineWidth(1);
-  if (opts && opts.label) {
+  if (opts && opts.busy && !show) {
+    // 50% checker in screen-scaled cells (1px cells would be ~36k fillRects
+    // on a 2.6x screen).
+    var c = Math.max(1, uiPx(env, 1)), ix = x + bevel + 1, iy = y + bevel + 1;
+    var iw = w - bevel * 2 - 2, ih = h - bevel * 2 - 2;
+    for (var py = 0, row = 0; py < ih; py += c, row++) {
+      for (var qx = (row % 2) * c; qx < iw; qx += c * 2) {
+        ctx.fillRect(ix + qx, iy + py, Math.min(c, iw - qx), Math.min(c, ih - py));
+      }
+    }
+    ctx.setFont(FONT.label, 'mono');
+    var bm = ctx.measureText(opts.busy), bpx = uiPx(env, 8), bpy = uiPx(env, 4);
+    var bw = bm.width + bpx * 2, bh = bm.height + bpy * 2;
+    var bx = x + Math.floor((w - bw) / 2), by = y + Math.floor((h - bh) / 2);
+    ctx.setColor('#FFFFFF');
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.setColor('#000000');
+    ctx.setLineWidth(uiLine(env, 2));
+    ctx.strokeRect(bx, by, bw, bh);
+    ctx.setLineWidth(1);
+    ctx.fillText(opts.busy, bx + bpx, by + bpy);
+  } else if (opts && opts.label) {
     ctx.setFont(FONT.label, 'mono');
     var m = ctx.measureText(opts.label);
     ctx.fillText(opts.label, x + Math.floor((w - m.width) / 2), y + Math.floor((h - m.height) / 2));
@@ -453,6 +477,11 @@ module.exports = {
     var statY = y + dpH - displayPad - line2H;
     ctx.setFont(FONT.small, 'bold');
     var rm = ctx.measureText(rstat);
+    if (line2 && rm.width > dlw * 0.45) {
+      // Short on room: the preset number goes first, the left text matters more.
+      rstat = (s.buffering ? 'Tuning…' : (s.playing ? 'Playing' : 'Stopped')) + ' · Vol ' + s.volume;
+      rm = ctx.measureText(rstat);
+    }
     ctx.fillText(rstat, dlx + dlw - rm.width, statY);
     ctx.setFont(FONT.small);
     ctx.fillText(truncateText(ctx, line2 || stat, dlw - rm.width - GAP * 2), dlx, statY);
@@ -475,9 +504,11 @@ module.exports = {
     drawKey(ctx, env, 'skip_prev', tbx, y, skipW, keyH, 'btn_prev', { capH: capH });
     keyCaption(ctx, 'DOWN', tbx, captY, skipW);
     tbx += skipW + keyGap;
-    drawKey(ctx, env, s.playing ? 'stop' : 'play', tbx, y, playW, keyH, 'btn_play',
-      { latched: s.playing, capH: capH });
-    keyCaption(ctx, 'PLAY/STOP', tbx, captY, playW);
+    // Three states: play (white), connecting (grey, tap cancels), on air
+    // (latched black, stop).
+    drawKey(ctx, env, s.playing && !s.buffering ? 'stop' : 'play', tbx, y, playW, keyH, 'btn_play',
+      { latched: s.playing && !s.buffering, busy: s.buffering ? 'TUNING…' : null, capH: capH });
+    keyCaption(ctx, s.buffering ? 'CANCEL' : 'PLAY/STOP', tbx, captY, playW);
     tbx += playW + keyGap;
     drawKey(ctx, env, 'skip_next', tbx, y, skipW, keyH, 'btn_next', { capH: capH });
     keyCaption(ctx, 'UP', tbx, captY, skipW);

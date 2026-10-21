@@ -30,13 +30,18 @@ var jobs = require('./_jobs.js');
 var KEY = 'player';
 var JOB_ID = 'media';
 var POLL_STALE_MS = 3000;   // an unanswered poll is retried after this long
-// MediaPlayer.prepare() can block forever: some raw AAC (ADTS) streams never
-// finish sniffing on Android 14 (seen on the A142 with Deutschlandfunk AAC),
-// and there is no way to interrupt it. Past this long the chain is declared
-// failed and made stale, so its player is released if prepare() ever returns.
-var PREPARE_TIMEOUT_MS = 20000;
+// Some raw AAC (ADTS) streams never finish preparing on Android 14 (seen on
+// the A142 with Deutschlandfunk AAC; healthy radio streams take 4-7s). Past
+// this long the chain is declared failed and its player released.
+var PREPARE_TIMEOUT_MS = 15000;
 
 var _live = {};   // slot number -> JNI wrapper of the live player (no-pin fallback)
+
+// The player still preparing, if any: {seq, mp, proxies}. It is released the
+// moment a newer play()/stop()/timeout supersedes it, which also cancels the
+// prepareAsync. Module state, so a JSC teardown forgets it (the player is then
+// left to Java GC, as with _live).
+var _pending = null;
 
 function canPin(env) {
   return !!(env && env.jni && typeof env.jni.pin === 'function');
@@ -94,6 +99,7 @@ function status(env) {
     d.playing = false;
     d.error = 'Stream did not start';
     save(env, d);
+    dropPending(env);
     syncJob(env, d, 'failed');
     if (env.log) env.log('player: prepare timed out after ' + PREPARE_TIMEOUT_MS + 'ms');
   }
@@ -173,6 +179,25 @@ function discard(env, mp) {
   env.jni.call(mp, 'release', '()V', [], function() { env.jni.release(mp); });
 }
 
+function releaseProxies(env, pend) {
+  for (var i = 0; i < pend.proxies.length; i++) {
+    if (pend.proxies[i] > 0) env.jni.release(pend.proxies[i]);
+  }
+  pend.proxies = [];
+}
+
+// Release the preparing player and its listeners.
+function dropPending(env) {
+  var pend = _pending;
+  if (!pend) return;
+  _pending = null;
+  pend.dropped = true;
+  if (env && env.jni) {
+    releaseProxies(env, pend);
+    if (pend.mp) discard(env, pend.mp);
+  }
+}
+
 // Forget a handle that turned out to be dead (process restart or JSC
 // teardown: the number in cacheShared outlived the wrapper it named).
 function reset(env, st) {
@@ -236,6 +261,7 @@ function play(env, opts) {
 
   // Retire the previous player (or a prepare still in flight).
   discard(env, liveHandle(st));
+  dropPending(env);
   if (st.handle > 0) delete _live[st.handle];
   var seq = (st.seq || 0) + 1;
   var startAt = opts.position > 0 ? Math.floor(opts.position) : 0;
@@ -306,10 +332,47 @@ function play(env, opts) {
         if (err2) { fail(err2, mp); return; }
         if (stale()) { discard(env, mp); return; }
         env.jni.call(mp, 'setAudioStreamType', '(I)V', [3], function() {
-          // prepare() blocks until a stream has buffered; it runs off the
-          // render thread so the UI keeps drawing "Buffering..." meanwhile.
-          env.jni.call(mp, 'prepare', '()V', [], function(err3) {
-            if (err3) { fail(err3, mp); return; }
+          if (stale()) { discard(env, mp); return; }
+          // prepareAsync, never prepare(): a blocking prepare() holds one of
+          // the four JNI workers until the stream has buffered (4-7s on a
+          // radio stream) or forever (a raw AAC stream whose sniff never
+          // ends), and once all four are held every JNI call in the app
+          // queues behind them -- the next station took 20s+ to even start.
+          var pend = { seq: seq, mp: mp, proxies: [] };
+          _pending = pend;
+          // One of onPrepared / onError / the prepareAsync error settles the
+          // chain; the listeners are freed then (a late invocation of a freed
+          // proxy is dropped by the bridge).
+          var settle = function(args) {
+            if (args && args[0]) env.jni.release(args[0]);   // the MediaPlayer arg
+            if (pend.dropped || pend.settled) return false;
+            pend.settled = true;
+            releaseProxies(env, pend);
+            if (_pending === pend) _pending = null;
+            return true;
+          };
+          var onPrepared = env.jni.createProxy('android/media/MediaPlayer$OnPreparedListener',
+            function(method, args) { if (settle(args)) prepared(); });
+          var onError = env.jni.createProxy('android/media/MediaPlayer$OnErrorListener',
+            function(method, args) {
+              if (settle(args)) fail('stream error ' + args[1] + '/' + args[2], mp);
+            });
+          pend.proxies = [onPrepared, onError];
+          if (!(onPrepared > 0) || !(onError > 0)) {
+            settle(null);
+            fail('no listener slots', mp);
+            return;
+          }
+          env.jni.call(mp, 'setOnPreparedListener', '(Landroid/media/MediaPlayer$OnPreparedListener;)V', [onPrepared], function() {
+            env.jni.call(mp, 'setOnErrorListener', '(Landroid/media/MediaPlayer$OnErrorListener;)V', [onError], function() {
+              if (pend.dropped) return;
+              env.jni.call(mp, 'prepareAsync', '()V', [], function(err3) {
+                if (err3 && settle(null)) fail(err3, mp);
+              });
+            });
+          });
+
+          function prepared() {
             if (stale()) { discard(env, mp); return; }
             var vol = status(env).volume;
             if (typeof vol !== 'number') vol = 1;
@@ -342,7 +405,7 @@ function play(env, opts) {
             };
             if (startAt > 0) env.jni.call(mp, 'seekTo', '(I)V', [startAt], function() { go(); });
             else go();
-          });
+          }
         });
       });
     });
@@ -427,6 +490,7 @@ function stop(env) {
   var st = status(env);
   if (env.audio) env.audio.stop();
   st.seq = (st.seq || 0) + 1;   // cancels an in-flight prepare
+  dropPending(env);
   var mp = liveHandle(st);
   if (mp && !env.audio && hasJni(env, 'audio')) {
     delete _live[st.handle];
