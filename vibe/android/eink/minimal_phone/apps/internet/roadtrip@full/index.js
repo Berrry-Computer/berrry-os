@@ -85,6 +85,7 @@ function ensureFix(env) {
   if (now - (env.cacheShared(LC_TS) || 0) < 8000) return;   // backoff between tries
   var loc;
   try { loc = require('location'); } catch (e) { return; }
+  if (loc.available && !loc.available(env)) return;   // Kindle: no backend, don't retry forever
   env.cacheShared(LC_PEND, 1);
   env.cacheShared(LC_TS, now);
   // get() resolves/rejects quickly (last-known cache), so clear the in-flight

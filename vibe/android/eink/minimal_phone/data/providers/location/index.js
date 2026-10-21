@@ -7,6 +7,7 @@
 //   get(env, {src})        → Promise<{lat, lng, acc, time, age, src, provider}>
 //                            src: 'gps' | 'network' | 'passive' | 'fused' (default: try gps→network)
 //   providers(env)         → Promise<[provider names]>
+//   available(env)         → bool: this host has a location backend
 //
 // Returns null in .data and an error string when no fix is available.
 
@@ -21,8 +22,13 @@ function call(env, handle, method, sig, args) {
   });
 }
 
+function available(env) {
+  return !!(env && ((env.location && env.location.get) || (env.jni && env.jni.getService)));
+}
+
 function getService(env, name) {
   return new Promise(function(resolve, reject) {
+    if (!env.jni || !env.jni.getService) { reject('no location on this host'); return; }
     env.jni.getService(name, function(err, h) {
       if (err) reject('getService(' + name + '): ' + err);
       else if (!h || h < 1) reject('getService(' + name + '): invalid handle ' + h);
@@ -253,6 +259,7 @@ function nativeLocation(env, opts, fresh) {
 }
 
 module.exports = {
+  available: available,
   get: get,
   getFresh: getFresh,
   providers: providers

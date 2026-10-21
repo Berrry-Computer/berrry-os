@@ -1,13 +1,22 @@
+// Declared defaults are not applied by the runtime when the widget is opened
+// without params, so read them through here (else the countdown is NaN:NaN).
+function param(env, key, dflt) {
+  var v = env.params && Number(env.params[key]);
+  return v > 0 ? v : dflt;
+}
+function durationMin(env) { return param(env, 'duration', 25); }
+function sessionCount(env) { return param(env, 'sessions', 4); }
+
 module.exports = {
   name: 'interactive.timer.pomodoro',
   params: { duration: 25, sessions: 4 },
 
   init(env) {
     initState(env, {
-      remaining: env.params.duration * 60,
+      remaining: durationMin(env) * 60,
       running: false,
       completed: 0,
-      totalSessions: env.params.sessions,
+      totalSessions: sessionCount(env),
       lastTick: null
     });
   },
@@ -47,7 +56,7 @@ module.exports = {
     }
     if (input.hit === 'reset') {
       s.running = false;
-      s.remaining = env.params.duration * 60;
+      s.remaining = durationMin(env) * 60;
       s.lastTick = null;
       env.cancelTimers();
       return true;
@@ -71,7 +80,7 @@ module.exports = {
       if (s.remaining <= 0) {
         s.completed++;
         s.running = false;
-        s.remaining = env.params.duration * 60;
+        s.remaining = durationMin(env) * 60;
         s.lastTick = null;
         env.vibrate(500);
         env.cancelTimers();
@@ -109,7 +118,7 @@ module.exports = {
 
     // Progress bar
     var barY = btnY - GAP - 6;
-    var totalSecs = env.params.duration * 60;
+    var totalSecs = durationMin(env) * 60;
     var progress = 1 - s.remaining / totalSecs;
     var barW = W - PAD * 2;
     ctx.setLineWidth(uiLine(env, 2));
