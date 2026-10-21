@@ -3964,3 +3964,52 @@ JSON and 2.7x on cold boot (it compiles function bodies lazily). QuickJS is
 about 4x cheaper per host call and uses about half the memory (6 vs 13-14MB
 peak). QuickJS at -O0 was 2.4-5.4x slower than at -O2, so `project.yml`
 builds `Runtime.m` and the QuickJS sources at -O2 even in Debug.
+
+iPad reference (median ms; peak = footprint high-water over process start):
+
+```text
+workload              JSC (interp)  QJS -O2  QJS -Os
+cold_boot                     4.55    12.16    12.69
+render_2000_calls             0.46     0.12     0.13
+json_200kb_roundtrip          1.78     3.49     3.72
+compute_mix                  18.08    17.17    18.59
+jit_probe_loop2M             70.12    53.97    57.52
+peak over start MB            13.0      6.0      5.9
+```
+
+### Android (architecture step 6)
+
+`bash tools/android/js-bench-android.sh [serial] [runs]` builds the same
+`jsbench.c` + `mac_main.c` for aarch64 (NDK 28, API 28), linking the
+`third_party/jsc` `libjsc.so` the APK ships and QuickJS at -O2 and -Os. It
+pushes the CLI, `libjsc.so`, `libc++_shared.so` and the fixtures to
+`/data/local/tmp/jsbench` (no APK, nothing under `com.vibe.os` or `/sdcard`)
+and runs each config `runs` times (default 5), one process each: `jsc-jit`
+(as the app gets it), `jsc-nodfg` (`JSC_useDFGJIT=false`), `jsc-nojit`
+(`JSC_useJIT=false`), `qjs-O2`, `qjs-Os`. On Linux `jsbench.c` reads memory
+from `/proc/self/status` (VmRSS, VmHWM as the peak) and counts anonymous
+executable mappings from `/proc/self/maps` as the JIT pool.
+`tools/android/js-bench-summary.py` prints the median over runs of each run's
+median. Raw lines: `build/jsbench-android/<serial>.log`.
+
+Nothing A142 (0005214BD000697), 5 runs per config, 2026-10-20:
+
+```
+median ms                 jsc-jit  jsc-nodfg  jsc-nojit     qjs-O2     qjs-Os
+cold_boot                   18.35      18.20      19.00      18.78      19.72
+render_2000_calls            2.35       2.34       2.51       0.20       0.20
+json_200kb_roundtrip         9.55       9.42      12.19       7.02       7.42
+compute_mix                 32.32      32.14     118.27      30.24      31.49
+jit_probe_loop2M           201.06     202.69     272.02      81.25      86.07
+peak VmHWM KB               34644      32908      21476      16092      15848
+peak over start KB          29236      27496      15944      10524      10384
+anon exec map KB               92         92          0          0          0
+```
+
+The JIT barely engages here: 92 KB of executable memory, and turning DFG
+off changes nothing, so jsc-jit is the baseline JIT at best. QuickJS -O2
+ties or beats it on every workload. Host calls, which is the render path,
+are about 12x cheaper, and it uses about a third of the memory (10.5 MB
+over start vs 29 MB). For step 6 that favors moving Android onto
+QuickJS. The cost is porting app/jni to a host of engine/; speed and RAM
+are not reasons to keep JSC.

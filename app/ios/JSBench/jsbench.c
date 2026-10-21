@@ -4,11 +4,17 @@
  * C host stubs, so the numbers compare engine + bridge cost, not harness cost. */
 #include "jsbench.h"
 
+#ifdef __APPLE__
 #include <JavaScriptCore/JavaScriptCore.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#else
+/* Android (tools/android/js-bench-android.sh): the jsc-android libjsc.so the app ships. */
+#include <JavaScriptCore/JavaScript.h>
+#include <time.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +24,7 @@
 
 /* ---------- helpers ---------- */
 
+#ifdef __APPLE__
 static double now_ms(void) {
     static mach_timebase_info_data_t tb;
     if (!tb.denom) mach_timebase_info(&tb);
@@ -59,6 +66,55 @@ void jsbench_jit_regions(unsigned long long *tagged, unsigned long long *exec_by
     if (tagged) *tagged = t;
     if (exec_bytes) *exec_bytes = x;
 }
+
+#else
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+
+/* Linux has no phys_footprint: report resident set (VmRSS) and its high-water
+ * mark (VmHWM) from /proc/self/status. */
+static long long proc_status_kb(const char *key) {
+    FILE *f = fopen("/proc/self/status", "r");
+    if (!f) return -1;
+    char line[256];
+    size_t kl = strlen(key);
+    long long v = -1;
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, key, kl) && line[kl] == ':') { v = atoll(line + kl + 1); break; }
+    }
+    fclose(f);
+    return v;
+}
+static long long footprint_bytes(void) { return proc_status_kb("VmRSS") * 1024; }
+static long long footprint_peak_bytes(void) { return proc_status_kb("VmHWM") * 1024; }
+
+/* No VM tags on Linux: count anonymous executable mappings (where JSC puts its
+ * JIT pool) from /proc/self/maps. tagged = all anon rwx/r-x, exec = same. */
+void jsbench_jit_regions(unsigned long long *tagged, unsigned long long *exec_bytes) {
+    unsigned long long x = 0;
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (f) {
+        char line[512];
+        while (fgets(line, sizeof line, f)) {
+            unsigned long long lo, hi;
+            char perms[8] = {0};
+            int off = 0;
+            if (sscanf(line, "%llx-%llx %7s %*s %*s %*s%n", &lo, &hi, perms, &off) < 3) continue;
+            const char *path = line + off;
+            while (*path == ' ') path++;
+            int anon = (*path == '\n' || *path == 0 || !strncmp(path, "[anon", 5));
+            if (perms[2] == 'x' && anon) x += hi - lo;
+        }
+        fclose(f);
+    }
+    if (tagged) *tagged = x;
+    if (exec_bytes) *exec_bytes = x;
+}
+
+#endif
 
 static char *read_file(const char *dir, const char *name, size_t *len) {
     char path[2048];
@@ -508,7 +564,7 @@ int jsbench_run(const char *dir, const char *engine, const char *label, int scal
     Eng e;
     eng_init(&e, engine);
     int rc = 0;
-    char extra[256];
+    char extra[512];
     double *s = calloc(4096, sizeof(double));
 
     /* 1. cold start: fresh VM/context each rep */
@@ -597,10 +653,10 @@ int jsbench_run(const char *dir, const char *engine, const char *label, int scal
         unsigned long long jt = 0, jx = 0;
         jsbench_jit_regions(&jt, &jx);
         snprintf(extra, sizeof extra,
-                 "heap_before_gc_kb=%lld|heap_after_gc_kb=%lld|footprint_peak_delta_kb=%lld|footprint_end_delta_kb=%lld|process_peak_over_start_kb=%lld|process_peak_raised_kb=%lld|jit_region_kb=%llu|jit_exec_kb=%llu",
+                 "heap_before_gc_kb=%lld|heap_after_gc_kb=%lld|footprint_peak_delta_kb=%lld|footprint_end_delta_kb=%lld|process_peak_over_start_kb=%lld|process_peak_raised_kb=%lld|process_peak_kb=%lld|jit_region_kb=%llu|jit_exec_kb=%llu",
                  h0 / 1024, h1 / 1024, (fp_peak - fp_base) / 1024, (fp_end - fp_base) / 1024,
                  (footprint_peak_bytes() - proc_fp0) / 1024, (footprint_peak_bytes() - proc_peak0) / 1024,
-                 jt / 1024, jx / 1024);
+                 footprint_peak_bytes() / 1024, jt / 1024, jx / 1024);
         report(&o, label, e.name, "gc_full", s, 1, h1 / 1024, extra);
     }
     e.destroy(&e);
