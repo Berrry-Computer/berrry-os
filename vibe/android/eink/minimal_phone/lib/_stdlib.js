@@ -40,7 +40,13 @@ var __bus = {
 var PAD = 20;
 var GAP = 8;
 var RULE = 3;
-var FONT = { title: 22, section: 20, body: 18, small: 16, label: 16, tiny: 13, back: 18, heading: 28, hero: 42, jumbo: 64 };
+// The round-4 type scale (docs/design-system.md). Inter is the UI face;
+// ctx.setFont(size, 'bold') is its bold weight, 'mono' the terminal face.
+//   title 22 bold . body 18 . caption/small 16 . label 16 bold caps (sectionLabel)
+//   key 28 (keypad digits) . result/hero 42 . jumbo 64 (hero numbers)
+// `section` (20) and `tiny` (13) are legacy: new code should not reach for them.
+var FONT = { title: 22, section: 20, body: 18, small: 16, caption: 16, label: 16, tiny: 13, back: 18,
+             heading: 28, key: 28, hero: 42, result: 42, jumbo: 64 };
 
 // Binary retained-layer writer. PATCH is one C-owned ArrayBuffer viewed as
 // u32 for ids/easing and f32 for targets/durations. A batch costs one native
@@ -1223,12 +1229,25 @@ function drawHeader(ctx, env, title, opts) {
     }
   }
 
+  // opts.tabs puts joined keys in the header row instead of a title (round 4:
+  // Clock's Clock/Alarm/Timer). {items, selected, ids|idPrefix}. The keys
+  // span the band from a little right of Back to the right margin (or the
+  // leftmost action), slightly taller than the Back row.
+  if (opts && opts.tabs) {
+    var tb = opts.tabs, tx0 = backRight + GAP * 3;
+    var tyo = uiPx(env, 4);
+    drawSegmented(ctx, env, tb.items, tx0, rowY - tyo, actionsLeft - (actions ? GAP : 0) - tx0, rowH + tyo * 2,
+                  tb.selected, tb.ids || tb.idPrefix || 'tab_', { size: tb.size });
+    title = null;
+  }
+
   // Title. With no chrome on the right, center across the full width (classic
   // look). When actions (and/or a wide title) would collide, center within the
   // free band between Back and the leftmost action, truncating to fit — so the
   // title stays balanced and never overlaps the buttons.
   ctx.setColor('#000000');
-  ctx.setFont(FONT.title);
+  ctx.setFont(FONT.title, 'bold');
+  if (title == null) title = '';
   var ttm = ctx.measureText(title);
   var titleY = rowY + Math.floor((rowH - ttm.height) / 2);
   var fullTx = Math.floor((W - ttm.width) / 2);
@@ -1268,11 +1287,11 @@ function drawHeader(ctx, env, title, opts) {
     ctx.fillText(subt, Math.floor((W - subm.width) / 2), y);
     y += FONT.small + 2;
   }
-  y += GAP;
+  y += GAP + uiPx(env, 2);
 
-  // Rule
+  // One rule (round 4: never two), then two GAPs of air before the body.
   ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-  y += RULE + GAP;
+  y += RULE + GAP * 2;
 
   return y;
 }
@@ -1413,11 +1432,16 @@ function batteryLevel(env) {
   return last != null ? last : null;
 }
 
+// drawButton: the round-4 key. A 2px edge; black fill means on/primary
+// (opts.filled or opts.on); a press inverts. No inner lines, no shadow.
+// opts.size sets the label font (bold when filled, or with opts.bold);
+// without it the label uses whatever font the caller set.
 function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   var minH = opts && opts.compact ? Math.max(30, FONT.small + GAP) : 48;
   h = Math.max(minH, opts && opts.compact ? FONT.small + GAP : FONT.body + PAD, h);
   var isPressed = opts && opts.pressed != null ? !!opts.pressed : pressing(env, x, y, w, h);
-  var filled = opts && opts.filled;
+  var filled = opts && (opts.filled || opts.on);
+  if (opts && opts.size) ctx.setFont(opts.size, (filled || opts.bold) ? 'bold' : undefined);
   // Invert on press: filled becomes stroked, stroked becomes filled
   var show = filled ? !isPressed : isPressed;
 
@@ -1425,7 +1449,7 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
     ctx.fillRect(x, y, w, h);
     ctx.setColor('#FFFFFF');
   } else if (!(opts && opts.ghost)) {
-    ctx.setLineWidth(uiControlStroke(env));
+    ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(x, y, w, h);
     ctx.setLineWidth(1);
   }
@@ -1445,6 +1469,140 @@ function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   if (show) ctx.setColor('#000000');
   registerHitZone(env, x, y, w, h, id);
   return (id && env.input.hit === id) || tapped(env, x, y, w, h);
+}
+
+// ── Round-4 shared pieces (docs/design-system.md, "Round 4") ──────────────
+// The sweep applies these to every app; reach for them before hand-drawing.
+
+// uiPx(env, n): n density-independent px at this screen's scale (the mock's
+// u()). uiLine(env, n): a stroke that never thins below n px (the mock's lw()).
+function uiPx(env, n) { return Math.round(n * uiScale(env)); }
+function uiLine(env, n) { return Math.max(n, Math.round(n * uiScale(env))); }
+
+// Height of a text line in the current font, and the y that centres it in a
+// box: fillText draws downward from y, so y = box + (h - lineH) / 2.
+function textHeight(ctx) { return ctx.measureText('Mg').height; }
+function midTextY(ctx, y, h) { return y + Math.floor((h - textHeight(ctx)) / 2); }
+
+// Section label: the ONLY place capitals are used. Bold FONT.label caps with
+// 1px tracking (scaled). drawCaps returns the x after the last letter.
+function _capsTrack(env) { return Math.max(1, uiPx(env, 1)); }
+function capsWidth(ctx, env, text) {
+  ctx.setFont(FONT.label, 'bold');
+  var s = String(text).toUpperCase(), t = _capsTrack(env), w = 0;
+  for (var i = 0; i < s.length; i++) w += ctx.measureText(s[i]).width + (i < s.length - 1 ? t : 0);
+  return w;
+}
+function drawCaps(ctx, env, text, x, y) {
+  ctx.setFont(FONT.label, 'bold');
+  var s = String(text).toUpperCase(), t = _capsTrack(env);
+  for (var i = 0; i < s.length; i++) { ctx.fillText(s[i], x, y); x += ctx.measureText(s[i]).width + t; }
+  return x;
+}
+// sectionLabel(ctx, env, 'Recent', y, {right: '3 open', x, w}) -> y below.
+// Caps on the left, an optional plain FONT.small caption on the right margin
+// (counts, "Page 1", "All day": captions are never capitals).
+function sectionLabel(ctx, env, text, y, opts) {
+  opts = opts || {};
+  var x = opts.x != null ? opts.x : PAD;
+  var w = opts.w != null ? opts.w : env.w - x - PAD;
+  ctx.setColor('#000000');
+  drawCaps(ctx, env, text, x, y);
+  if (opts.right) {
+    ctx.setFont(FONT.small);
+    ctx.fillText(opts.right, x + w - ctx.measureText(opts.right).width, y);
+  }
+  return y + FONT.label + GAP;
+}
+
+// drawRule(ctx, env, y, {x, w}) -> y + RULE. The one separator: RULE thick,
+// PAD to PAD. Never stack two.
+function drawRule(ctx, env, y, opts) {
+  var x = opts && opts.x != null ? opts.x : PAD;
+  var w = opts && opts.w != null ? opts.w : env.w - x - PAD;
+  ctx.fillRect(x, y, w, RULE);
+  return y + RULE;
+}
+
+// drawKey(ctx, env, label, x, y, w, h, id, opts) -> tapped this frame.
+// The round-4 key: 2px edge; opts.on = solid black with a bold white label.
+// opts.size (default FONT.body), opts.bold, opts.draw(x, y, w, h) for an icon
+// key (drawn in the label colour), opts.pressed to force press state. A press
+// inverts. Unlike drawButton it never enforces a minimum height: size keys
+// with uiKeyHeight() so they keep a natural size on tall screens.
+function drawKey(ctx, env, label, x, y, w, h, id, opts) {
+  opts = opts || {};
+  var isPressed = opts.pressed != null ? !!opts.pressed : (id ? pressing(env, x, y, w, h) : false);
+  var dark = opts.on ? !isPressed : isPressed;
+  if (dark) { ctx.fillRect(x, y, w, h); ctx.setColor('#FFFFFF'); }
+  else {
+    ctx.setLineWidth(uiLine(env, 2));
+    ctx.strokeRect(x, y, w, h);
+    ctx.setLineWidth(1);
+  }
+  if (label != null && label !== '') {
+    ctx.setFont(opts.size || FONT.body, (opts.on || opts.bold) ? 'bold' : undefined);
+    var fitted = truncateText(ctx, String(label), w - GAP * 2);
+    ctx.fillText(fitted, x + Math.floor((w - ctx.measureText(fitted).width) / 2), midTextY(ctx, y, h));
+  }
+  if (opts.draw) opts.draw(x, y, w, h);
+  ctx.setColor('#000000');
+  if (id) registerHitZone(env, x, y, w, h, id, opts.exact ? { exact: true } : null);
+  return !!(id && (env.input.hit === id || tapped(env, x, y, w, h)));
+}
+
+// drawSegmented(ctx, env, ['Day','Week','Month'], x, y, w, h, selected, ids, opts)
+// Joined keys that share one 2px edge (no doubled inner lines); the selected
+// one is on. ids is an array or a prefix ('view_' -> view_0..). Returns the
+// index tapped this frame, or -1.
+function drawSegmented(ctx, env, items, x, y, w, h, selected, ids, opts) {
+  opts = opts || {};
+  var n = items.length, lwd = uiLine(env, 2), tw = Math.floor(w / n), hit = -1;
+  for (var i = 0; i < n; i++) {
+    var id = ids == null ? null : (typeof ids === 'string' ? ids + i : ids[i]);
+    var kx = x + tw * i - (i ? lwd * i : 0);
+    var kw = (i === n - 1) ? (x + w - kx) : tw + lwd;
+    if (drawKey(ctx, env, items[i], kx, y, kw, h, id, { on: i === selected, size: opts.size, exact: true })) hit = i;
+  }
+  return hit;
+}
+
+// uiKeyHeight(env, cellW, {min, max}) -> a keypad key's natural height: about
+// square, at least the touch floor (72dp) and capped at 100dp, so a tall
+// screen puts its extra height into content (history, rows), not bigger keys.
+function uiKeyHeight(env, cellW, opts) {
+  opts = opts || {};
+  var lo = uiPx(env, opts.min != null ? opts.min : 72), hi = uiPx(env, opts.max != null ? opts.max : 100);
+  return Math.max(lo, Math.min(cellW, hi));
+}
+
+// drawCheckbox(ctx, env, x, y, size, on): square box, 2px edge; on = black
+// with a white tick. Centre it on the text line: y = textY + (lineH - s) / 2.
+function drawCheckbox(ctx, env, x, y, s, on) {
+  if (on) {
+    ctx.fillRect(x, y, s, s);
+    ctx.setColor('#FFFFFF');
+    ctx.setLineWidth(uiLine(env, 3));
+    ctx.drawLine(x + s * 0.22, y + s * 0.52, x + s * 0.42, y + s * 0.72);
+    ctx.drawLine(x + s * 0.42, y + s * 0.72, x + s * 0.8, y + s * 0.28);
+    ctx.setLineWidth(1);
+    ctx.setColor('#000000');
+  } else {
+    ctx.setLineWidth(uiLine(env, 2));
+    ctx.strokeRect(x, y, s, s);
+    ctx.setLineWidth(1);
+  }
+}
+
+// drawRowClose(ctx, env, rowY, rowH, id): the list-row X, always on the
+// right margin (28dp glyph, full-height tap target). Returns tapped.
+function drawRowClose(ctx, env, rowY, rowH, id) {
+  var s = uiPx(env, 28), x = env.w - PAD - s;
+  drawIcon(ctx, 'close', x, rowY + Math.floor((rowH - s) / 2), s, s);
+  if (!id) return false;
+  var tw = Math.max(s + PAD, uiMinTouchPx(env));
+  registerHitZone(env, env.w - tw, rowY, tw, rowH, id);
+  return env.input.hit === id;
 }
 
 // Intrinsic width for a drawButton holding `label` at the current font. Matches

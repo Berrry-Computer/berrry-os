@@ -29,28 +29,61 @@ Use these names rather than literal numbers — the numbers may shift, but the r
 
 ## Typography
 
-One font (`fonts/default.ttf`) plus a monospace face accessed via `ctx.setFont(size, 'mono')`. Sizes are points, fixed by role:
+Round 4 (the current reference; renders and the mock live with the design
+round, the rules are below). **Inter** is the UI face on every host (Android
+JSC, Android QuickJS, Kindle, iOS), with a real bold weight:
+`ctx.setFont(size, 'bold')`. A host without `Inter-Bold.ttf` draws regular,
+silently. The terminal/code face stays `ctx.setFont(size, 'mono')` (Hack /
+Droid Sans Mono). Inter ships in `testbed/fonts/` and is copied to
+`vibe/fonts/` by `scripts/fetch-fonts.sh`, to the Kindle extension by its
+builder, and into the iOS bundle by `tools/ios/prepare-font-resources.py`.
+
+One type scale, sizes in points (scaled with the screen like `PAD`/`GAP`):
 
 ```js
 FONT = {
-  jumbo:   64,  // hero numerics (clock face, timer countdown)
-  hero:    42,  // single big number / single primary stat
-  heading: 28,  // section heading inside an app
-  title:   22,  // app title shown by drawHeader()
-  section: 20,  // tab labels, group headings
-  body:    18,  // body copy, list rows, button labels
-  back:    18,  // the "Back" affordance in drawHeader()
-  small:   16,  // captions, metadata, dense lists
-  label:   16,  // pill labels, axis labels
+  jumbo:   64,  // hero time / temperature (bold)
+  hero:    42,  // results: calculator result, converter answer (bold)
+  heading: 28,  // keypad digits (FONT.key is the same 28)
+  title:   22,  // app title in drawHeader() (bold)
+  section: 20,  // legacy group heading; new code uses sectionLabel()
+  body:    18,  // body copy, list rows, key labels
+  back:    18,  // "Back" in drawHeader()
+  small:   16,  // captions: counts, "All day", "Tomorrow", "Page 1"
+  label:   16,  // section labels: bold caps, 1px tracking
 }
 ```
 
 Rules:
 
-- Minimum size in any widget: `FONT.small` (16). Anything smaller becomes illegible after dithering.
-- Pick from `FONT`. Do not pass raw point sizes to `ctx.setFont` unless the size is genuinely outside the scale (a one-off splash, a digit drawn at the size of the hero region).
-- Vertically centering text in a box of height `h`: `y = boxY + Math.floor((h - measuredH) / 2)`. `fillText` draws downward from the top of the cell.
+- **Capitals only in section labels** (`sectionLabel`/`drawCaps`: bold
+  `FONT.label`, 1px tracking). Titles, keys and captions are never capitals:
+  no "LIVE", "TOMORROW", "ALL DAY", "PAGE 1", and no `'CALCULATOR'` titles.
+- Captions are plain `FONT.small`, usually on the right margin.
+- Bold carries emphasis: titles, the one key that is on, results, a row's
+  key number (a city's time, a forecast's temps). Not whole paragraphs.
+- Minimum size in any widget: `FONT.small` (16).
+- Vertically centering text in a box of height `h`: `midTextY(ctx, y, h)`.
+  `fillText` draws downward from the top of the cell.
 
+## Round 4 rules
+
+- **One rule under the header**, 3px (`RULE`), never a double rule. The
+  header is a chevron + "Back", then the bold title (or header tabs).
+- **Keys and buttons are a plain 2px edge.** A black fill means on /
+  primary (bold white label). No inner lines, no thick op-key frames, no
+  rounded corners on keys or calendar blocks.
+- **Spacing in GAP steps.** Labels sit one GAP under an icon; a section
+  label is followed by one GAP.
+- **Tall screens: controls keep their natural size, extra height goes to
+  content.** Keys are about square, at least the touch floor and at most
+  100dp (`uiKeyHeight`); a taller screen shows more history lines, more
+  rows, more air between groups. Never stretch a keypad to fill a phone.
+- **X on the right margin** for row delete (`drawRowClose`), 28dp glyph,
+  full touch lane.
+- Hour lines in a timeline stay a light gray hairline (decoration only).
+
+## Layout
 ## Layout
 
 - Outer margin everywhere: `PAD` (20) on all four sides.
@@ -211,9 +244,18 @@ Reach for these helpers before drawing primitives. They are the "components" of 
 
 | Helper | Role |
 |---|---|
-| `drawHeader(ctx, env, title)` → `y` | Standard top bar: back affordance + centered title + 3px rule. Returns the y where body content should start. |
+| `drawHeader(ctx, env, title, opts)` → `y` | Standard top bar: chevron + "Back", centered bold title, one 3px rule. `opts.action` for a right-hand action, `opts.tabs {items, selected, ids\|idPrefix}` for joined keys in place of the title (Clock). Returns the y where body content should start. |
 | `handleBack(env)` → `bool` | Centralized back handling — Escape key OR `back_btn` hitZone. Call at the top of `render` and bail out if it returns true. |
-| `drawButton(ctx, env, label, x, y, w, h, id, opts)` | Stroked or filled button with inversion. `opts.filled`, `opts.ghost`. |
+| `drawButton(ctx, env, label, x, y, w, h, id, opts)` | Round-4 key with a 48px floor: 2px edge, `opts.filled`/`opts.on` = black. `opts.size` sets the label font (bold when filled or `opts.bold`). `opts.ghost`. |
+| `drawKey(ctx, env, label, x, y, w, h, id, opts)` → tapped | The keypad key, no minimum height: 2px edge, `opts.on` black + bold, `opts.size`, `opts.bold`, `opts.draw(x,y,w,h)` for an icon key. |
+| `drawSegmented(ctx, env, items, x, y, w, h, selected, ids, opts)` → index | Joined keys sharing one 2px edge, the selected one on (Day/Week/Month, Clock/Alarm/Timer). `ids` array or prefix. |
+| `uiKeyHeight(env, cellW, {min, max})` | A key's natural height: ~square, >= 72dp, <= 100dp. |
+| `sectionLabel(ctx, env, text, y, {right, x, w})` → `y` | Bold caps label with 1px tracking, optional plain caption on the right; returns y + label + GAP. `drawCaps`/`capsWidth` are the raw pieces. |
+| `drawRule(ctx, env, y, {x, w})` → `y` | The one separator, `RULE` thick, PAD to PAD. |
+| `drawCheckbox(ctx, env, x, y, size, on)` | 2px box; on = black with a white tick. Centre it on the text line. |
+| `drawRowClose(ctx, env, rowY, rowH, id)` → tapped | 28dp X on the right margin with a full-height touch lane. |
+| `uiPx(env, n)` / `uiLine(env, n)` | n dp at this screen's scale / a stroke never thinner than n. |
+| `textHeight(ctx)` / `midTextY(ctx, y, h)` | Line height of the current font / the y that centres it in a box. |
 | `drawIconButton(ctx, env, icon, x, y, w, h, id, opts)` | Same as `drawButton` but with a vector glyph from `drawIcon`. |
 | `drawTextField(ctx, env, text, x, y, w, h, id, opts)` | Single-line text input with cursor blink. `opts.focused`, `opts.placeholder`. |
 | `drawIcon(ctx, name, x, y, w, h)` | Vector glyph library. Names: `back`, `chevron_left`, `chevron_right`, `close`, `delete`, `plus`, `minus`, `up`, `down`, `play`, `stop`, `pause`, `prev`/`skip_prev`, `next`/`skip_next`, `search`. |
@@ -246,7 +288,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'TITLE');
+    var y = drawHeader(ctx, env, 'Title');
     y += GAP;
 
     // body — use scrollList / pageList / drawButton / drawTextField
@@ -258,20 +300,19 @@ Notes:
 
 - Always `ctx.clear('#FFFFFF')` first. The framebuffer is not cleared between widgets.
 - Reset `ctx.setColor('#000000')` after `clear` and after any helper that may have inverted the color (`drawButton`, `drawHeader`).
-- Titles are uppercase short labels (`'CLOCK'`, `'SETTINGS'`, `'WEATHER'`) — concise enough to fit beside the back button.
+- Titles are short words in sentence case (`'Clock'`, `'Settings'`, `'Weather'`), drawn bold — concise enough to fit beside the back button.
 - State persists automatically — anything you put on `env.state` is auto-saved as JSON after `init` and `render`.
 
 ## Tabs
 
-When an app has 2–4 modes, render them as a tab strip directly under the header (see `app.clock@full().js` for the canonical implementation):
+When an app has 2–4 modes, put them in the header row as joined plain keys:
+`drawHeader(ctx, env, null, { tabs: { items: ['Clock', 'Alarm', 'Timer'], selected: tab, idPrefix: 'tab_' } })`.
+The current tab is on (black, bold); the header's one rule sits under them.
+A view switch inside the body (Calendar's Day/Week/Month) uses
+`drawSegmented` the same way. A small `•` appended to a label marks
+background activity (a running timer).
 
-- Equal-width cells across `env.w - PAD * 2`.
-- Active tab is filled black with white text. Inactive tabs are stroked black on white.
-- Tab height ≈38px. Font: `FONT.small`.
-- A small `•` appended to a tab label indicates background activity (e.g. a running timer).
-- A `RULE`-thick separator below the tab strip.
-
-For >4 modes, switch to a paged grid (`pageList`) or a scrolling menu (`scrollList`).
+For >4 modes, switch to a paged grid (`pageList`).
 
 ## Icons
 
