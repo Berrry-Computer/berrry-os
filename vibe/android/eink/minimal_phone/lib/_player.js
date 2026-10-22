@@ -43,6 +43,24 @@ var _live = {};   // slot number -> JNI wrapper of the live player (no-pin fallb
 // left to Java GC, as with _live).
 var _pending = null;
 
+// Stream pre-resolution (radio). A host with env.audio.prewarm preloads the
+// streams natively (iOS: paused AVPlayers); the env.jni path below is the
+// Android fallback. A station URL often answers with a redirect
+// (Deutschlandfunk: 302 to a CDN host with a session token), and MediaPlayer
+// pays DNS + TLS + that extra hop on every tune. prewarm() walks the
+// redirects of the stations about to be tapped, one probe at a time so it
+// never holds more than one JNI worker, and remembers the final URL for
+// RESOLVE_TTL_MS (the tokens expire; an expired one costs one failed try).
+// Even a station that does not redirect gains: its host is in the resolver
+// cache when MediaPlayer asks. play() tunes the resolved URL and, if that
+// fails, retries once with the original.
+var RESOLVE_TTL_MS = 180000;
+var RESOLVE_TIMEOUT_MS = 4000;
+var RESOLVE_MAX_HOPS = 4;
+var _resolved = {};       // original url -> {url, ts}
+var _resolveQueue = [];
+var _resolving = null;    // url being probed
+
 function canPin(env) {
   return !!(env && env.jni && typeof env.jni.pin === 'function');
 }
@@ -258,6 +276,7 @@ function play(env, opts) {
   var index = typeof opts.index === 'number' ? opts.index : st.index;
   index = ((index % queue.length) + queue.length) % queue.length;
   var item = queue[index];
+  var src = opts.noResolve ? item.path : resolvedUrl(item.path);
 
   // Retire the previous player (or a prepare still in flight).
   discard(env, liveHandle(st));
@@ -282,13 +301,26 @@ function play(env, opts) {
   st.startedAt = Date.now();
   save(env, st);
   syncJob(env, st, 'running');
-  if (env.log) env.log('player: play seq=' + seq + ' ' + st.source + ' ' + String(item.path || '').slice(0, 96));
+  if (env.log) env.log('player: play seq=' + seq + ' ' + st.source + ' ' + String(src || '').slice(0, 96) + (src !== item.path ? ' (resolved)' : ''));
 
   function stale() { return status(env).seq !== seq; }
 
   function fail(err, mp) {
     if (mp) discard(env, mp);
     if (stale()) return;
+    if (src !== item.path) {
+      // The resolved URL went stale (expired token, moved CDN): forget it
+      // and tune the original once.
+      delete _resolved[item.path];
+      if (env.log) env.log('player: resolved url failed seq=' + seq + ', retrying original');
+      var again = {};
+      for (var k in opts) again[k] = opts[k];
+      again.noResolve = true;
+      again.queue = queue;
+      again.index = index;
+      play(env, again);
+      return;
+    }
     var cur = status(env);
     cur.handle = 0;
     cur.playing = false;
@@ -328,7 +360,7 @@ function play(env, opts) {
         if (pinnedId > 0) { mp = pinnedId; isPinned = true; }
       }
       if (stale()) { discard(env, mp); return; }
-      env.jni.call(mp, 'setDataSource', '(Ljava/lang/String;)V', [item.path], function(err2) {
+      env.jni.call(mp, 'setDataSource', '(Ljava/lang/String;)V', [src], function(err2) {
         if (err2) { fail(err2, mp); return; }
         if (stale()) { discard(env, mp); return; }
         env.jni.call(mp, 'setAudioStreamType', '(I)V', [3], function() {
@@ -718,6 +750,97 @@ function scanLibrary(env, callback) {
   }
 }
 
+// ---- stream pre-resolution -------------------------------------------------
+
+function resolvedUrl(url) {
+  var r = _resolved[url];
+  if (r && Date.now() - r.ts < RESOLVE_TTL_MS) return r.url;
+  return url;
+}
+
+// Queue http(s) URLs for pre-resolution; the most recent call wins (the
+// queue is the page the user is looking at now). Fresh entries are skipped.
+function prewarm(env, urls) {
+  if (env && env.audio) {
+    // The host preloads the streams itself (iOS: paused AVPlayers).
+    if (typeof env.audio.prewarm === 'function') env.audio.prewarm(urls || []);
+    return;
+  }
+  if (!env || !env.jni || !hasJni(env, 'network')) return;
+  var now = Date.now();
+  _resolveQueue = [];
+  for (var i = 0; i < (urls || []).length; i++) {
+    var u = urls[i];
+    if (!u || !/^https?:/.test(u) || u === _resolving) continue;
+    var r = _resolved[u];
+    if (r && now - r.ts < RESOLVE_TTL_MS * 0.75) continue;
+    if (_resolveQueue.indexOf(u) < 0) _resolveQueue.push(u);
+  }
+  resolveNext(env);
+}
+
+function resolveNext(env) {
+  if (_resolving || !_resolveQueue.length) return;
+  var orig = _resolveQueue.shift();
+  _resolving = orig;
+  var t0 = Date.now();
+  resolveHop(env, orig, 0, function(finalUrl) {
+    _resolving = null;
+    // A failed probe still caches the original: retrying it on every page
+    // turn would only burn a worker on a host that is not answering.
+    _resolved[orig] = { url: finalUrl || orig, ts: Date.now() };
+    if (env.log && finalUrl && finalUrl !== orig) {
+      env.log('player: resolved ' + orig.slice(0, 60) + ' -> ' + finalUrl.slice(0, 60) + ' in ' + (Date.now() - t0) + 'ms');
+    }
+    resolveNext(env);
+  });
+}
+
+// One request with redirects off: a 3xx hands back Location for the next
+// hop, anything else ends the walk at this URL. Only the status line and
+// headers are read; disconnect() drops the stream body.
+function resolveHop(env, url, hops, done) {
+  env.jni.findClass('java/net/URL', function(err0, cls) {
+    if (err0 || !cls) { done(null); return; }
+    env.jni.newObject(cls, '(Ljava/lang/String;)V', [url], function(err, u) {
+      env.jni.release(cls);
+      if (err || !u) { done(null); return; }
+      env.jni.call(u, 'openConnection', '()Ljava/net/URLConnection;', [], function(err1, c) {
+        env.jni.release(u);
+        if (err1 || !c) { done(null); return; }
+        function finish(next) {
+          env.jni.call(c, 'disconnect', '()V', [], function() { env.jni.release(c); });
+          if (next && hops + 1 < RESOLVE_MAX_HOPS) resolveHop(env, next, hops + 1, done);
+          else done(next || url);
+        }
+        env.jni.call(c, 'setInstanceFollowRedirects', '(Z)V', [false], function() {
+          env.jni.call(c, 'setConnectTimeout', '(I)V', [RESOLVE_TIMEOUT_MS], function() {
+            env.jni.call(c, 'setReadTimeout', '(I)V', [RESOLVE_TIMEOUT_MS], function() {
+              env.jni.call(c, 'getResponseCode', '()I', [], function(err2, code) {
+                // Shoutcast's "ICY 200 OK" is not HTTP: the probe throws, but
+                // DNS and the connection were still warmed. Keep the URL.
+                if (err2 || !(code >= 300 && code < 400)) { finish(null); return; }
+                env.jni.call(c, 'getHeaderField', '(Ljava/lang/String;)Ljava/lang/String;', ['Location'], function(err3, loc) {
+                  finish(err3 || !loc ? null : absoluteUrl(url, String(loc)));
+                });
+              });
+            });
+          });
+        });
+      });
+  });
+  });
+}
+
+function absoluteUrl(base, loc) {
+  if (/^https?:\/\//i.test(loc)) return loc;
+  var m = /^(https?:)(\/\/[^\/]*)/i.exec(base);
+  if (!m) return null;
+  if (loc.indexOf('//') === 0) return m[1] + loc;
+  if (loc.charAt(0) === '/') return m[1] + m[2] + loc;
+  return base.replace(/[^\/]*$/, '') + loc;
+}
+
 function isAudioFile(name) {
   var n = name.toLowerCase();
   return n.indexOf('.mp3') >= 0 || n.indexOf('.ogg') >= 0 || n.indexOf('.wav') >= 0 ||
@@ -734,6 +857,7 @@ module.exports = {
   status: status,
   current: current,
   play: play,
+  prewarm: prewarm,
   pause: pause,
   resume: resume,
   toggle: toggle,

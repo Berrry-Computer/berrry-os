@@ -576,7 +576,7 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
         native_method(ctx, documents, name.UTF8String, [@"documents." stringByAppendingString:name]);
     JS_SetPropertyStr(ctx, env, "documents", documents);
     JSValue audio = JS_NewObject(ctx);
-    for (NSString *name in @[@"play", @"queue", @"pause", @"resume", @"stop", @"seek", @"volume", @"status"])
+    for (NSString *name in @[@"play", @"queue", @"pause", @"resume", @"stop", @"seek", @"volume", @"status", @"prewarm"])
         native_method(ctx, audio, name.UTF8String, [@"audio." stringByAppendingString:name]);
     JS_SetPropertyStr(ctx, env, "audio", audio);
     JSValue microphone = JS_NewObject(ctx);

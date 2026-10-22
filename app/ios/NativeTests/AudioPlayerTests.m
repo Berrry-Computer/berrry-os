@@ -2,6 +2,7 @@
 #import "../AudioPlayer.h"
 #import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
+#import <QuartzCore/QuartzCore.h>
 #include <arpa/inet.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -99,6 +100,10 @@
     self.stopping = YES;
     return dispatch_group_wait(self.worker, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0;
 }
+@end
+
+@interface BerrryAudioPlayer (StartModeTesting)
++ (void)setStartModeForTesting:(NSInteger)mode;
 @end
 
 @interface AudioPlayerTests : XCTestCase
@@ -332,6 +337,118 @@
     } @finally {
         [audio perform:@"stop" arguments:@[]];
         [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+    }
+}
+// Tap-to-first-audio on real radio streams for each start mode, interleaved
+// per station so network drift hits every mode alike. Network only:
+// TEST_RUNNER_BERRRY_AUDIO_NETWORK_TEST=1. Prints one line per run and a
+// summary; asserts only that the default mode started something.
+- (void)testRadioStartLatencyByStartMode {
+    if (!NSProcessInfo.processInfo.environment[@"BERRRY_AUDIO_NETWORK_TEST"]) return;
+    NSArray *stations = @[@"https://funkyradio.streamingmedia.it/play.mp3",
+                          @"https://st01.sslstream.dlf.de/dlf/01/128/mp3/stream.mp3?aggregator=web",
+                          @"https://icecast.multhielemedia.de/listen/kontrafunk/radio.mp3",
+                          @"https://listen.radioking.com/radio/467555/stream/523739",
+                          @"https://st01.sslstream.dlf.de/dlf/01/low/aac/stream.aac?aggregator=web"];
+    // 3 = immediate start of a stream prewarmed 4s earlier (the radio
+    // prewarms the page as soon as it is on screen).
+    NSArray *modes = @[@0, @1, @3];
+    NSArray *names = @[@"play", @"immediate", @"nowait", @"prewarmed"];
+    NSInteger rounds = [NSProcessInfo.processInfo.environment[@"BERRRY_AUDIO_ROUNDS"] integerValue] ?: 3;
+    NSMutableDictionary<NSNumber *, NSMutableArray *> *times = [NSMutableDictionary dictionary];
+    BerrryAudioPlayer *audio = [BerrryAudioPlayer new];
+    @try {
+        for (NSInteger round = 0; round < rounds; round++) {
+            for (NSString *url in stations) {
+                for (NSNumber *mode in modes) {
+                    [BerrryAudioPlayer setStartModeForTesting:mode.integerValue == 3 ? 1 : mode.integerValue];
+                    if (mode.integerValue == 3) {
+                        [audio perform:@"prewarm" arguments:@[@[url]]];
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:4]];
+                    }
+                    CFTimeInterval t0 = CACurrentMediaTime();
+                    [audio perform:@"play" arguments:@[url]];
+                    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:15];
+                    NSDictionary *st = nil;
+                    while (deadline.timeIntervalSinceNow > 0) {
+                        st = [audio perform:@"status" arguments:@[]];
+                        if ([st[@"position"] doubleValue] > 0 || st[@"error"] != NSNull.null) break;
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+                    }
+                    double ms = [st[@"position"] doubleValue] > 0 ? (CACurrentMediaTime() - t0) * 1000 : -1;
+                    if (!times[mode]) times[mode] = [NSMutableArray array];
+                    if (ms > 0) [times[mode] addObject:@(ms)];
+                    printf("RADIOSTART round=%ld mode=%s ms=%.0f err=%s %s\n", (long)round, [names[mode.integerValue] UTF8String], ms,
+                           st[@"error"] == NSNull.null ? "-" : [[st[@"error"] description] UTF8String], url.UTF8String);
+                    [audio perform:@"stop" arguments:@[]];
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1]];
+                }
+            }
+        }
+    } @finally {
+        [audio perform:@"stop" arguments:@[]];
+        [audio perform:@"prewarm" arguments:@[@[]]];
+        [BerrryAudioPlayer setStartModeForTesting:1];
+    }
+    NSMutableString *summary = [NSMutableString string];
+    for (NSNumber *mode in modes) {
+        NSArray *v = [times[mode] sortedArrayUsingSelector:@selector(compare:)];
+        double sum = 0; for (NSNumber *n in v) sum += n.doubleValue;
+        [summary appendFormat:@"RADIOSUMMARY mode=%@ n=%lu median=%.0f mean=%.0f min=%.0f max=%.0f\n", names[mode.integerValue], (unsigned long)v.count,
+            v.count ? [v[v.count / 2] doubleValue] : -1, v.count ? sum / v.count : -1, v.count ? [v.firstObject doubleValue] : -1, v.count ? [v.lastObject doubleValue] : -1];
+    }
+    printf("%s", summary.UTF8String);
+    XCTAttachment *att = [XCTAttachment attachmentWithString:summary];
+    att.lifetime = XCTAttachmentLifetimeKeepAlways;
+    [self addAttachment:att];
+    XCTAssertGreaterThan(times[@0].count, 0u);
+}
+// Does a fast start stutter? Plays each station for 20s after first audio
+// per start mode and reports how far the play position fell behind the wall
+// clock (time spent stalled) and how many times it went back to buffering.
+// Network only, like the latency test.
+- (void)testRadioSustainedPlaybackByStartMode {
+    if (!NSProcessInfo.processInfo.environment[@"BERRRY_AUDIO_NETWORK_TEST"]) return;
+    NSArray *stations = @[@"https://funkyradio.streamingmedia.it/play.mp3",
+                          @"https://st01.sslstream.dlf.de/dlf/01/128/mp3/stream.mp3?aggregator=web",
+                          @"https://icecast.multhielemedia.de/listen/kontrafunk/radio.mp3",
+                          @"https://listen.radioking.com/radio/467555/stream/523739",
+                          @"https://st01.sslstream.dlf.de/dlf/01/low/aac/stream.aac?aggregator=web"];
+    NSArray *names = @[@"play", @"immediate", @"nowait", @"prewarmed"];
+    BerrryAudioPlayer *audio = [BerrryAudioPlayer new];
+    @try {
+        for (NSString *url in stations) {
+            for (NSNumber *mode in @[@0, @1, @3]) {
+                [BerrryAudioPlayer setStartModeForTesting:mode.integerValue == 3 ? 1 : mode.integerValue];
+                if (mode.integerValue == 3) {
+                    [audio perform:@"prewarm" arguments:@[@[url]]];
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:4]];
+                }
+                [audio perform:@"play" arguments:@[url]];
+                NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:15];
+                while (deadline.timeIntervalSinceNow > 0 && [[audio perform:@"status" arguments:@[]][@"position"] doubleValue] <= 0)
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+                double p0 = [[audio perform:@"status" arguments:@[]][@"position"] doubleValue];
+                CFTimeInterval t0 = CACurrentMediaTime();
+                NSUInteger rebuffers = 0; BOOL wasBuffering = NO;
+                while (p0 > 0 && CACurrentMediaTime() - t0 < 20) {
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+                    BOOL buffering = [[audio perform:@"status" arguments:@[]][@"buffering"] boolValue];
+                    if (buffering && !wasBuffering) rebuffers++;
+                    wasBuffering = buffering;
+                }
+                double played = [[audio perform:@"status" arguments:@[]][@"position"] doubleValue] - p0;
+                double wall = (CACurrentMediaTime() - t0) * 1000;
+                printf("RADIOSUSTAIN mode=%s started=%d played=%.0f wall=%.0f behind=%.0f rebuffers=%lu %s\n",
+                       [names[mode.integerValue] UTF8String], p0 > 0, played, wall, wall - played, (unsigned long)rebuffers, url.UTF8String);
+                [audio perform:@"stop" arguments:@[]];
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1]];
+            }
+        }
+    } @finally {
+        [audio perform:@"stop" arguments:@[]];
+        [audio perform:@"prewarm" arguments:@[@[]]];
+        [BerrryAudioPlayer setStartModeForTesting:1];
     }
 }
 @end

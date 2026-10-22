@@ -588,6 +588,7 @@ module.exports = {
     var presetNumW = Math.ceil(ctx.measureText('00').width) + GAP * 2;
     var metaY = rowPadY + bodyH + px(4);
 
+    var shown = [];
     var pl = pageList(ctx, env, {
       items: s.stations,
       y: y,
@@ -599,6 +600,7 @@ module.exports = {
       managed: true,
       renderItem: function(i, x, iy, w) {
         var st = s.stations[i];
+        shown.push(i);
         var id = 'st_' + i;
         var isCurrent = s.current === i;
         var isPlaying = isCurrent && s.playing;
@@ -638,12 +640,14 @@ module.exports = {
     });
     drawPageIndicator(ctx, env, pl.page, pl.totalPages, pagerX, pagerY,
                       W - pagerX * 2, pagerH);
+    prewarmStations(env, s, shown);
   },
 
   // The stream is the player's, not ours: leaving keeps it on air.
   destroy(env) {
     env.cancelTimers();
     if (!player.available(env)) return;
+    player.prewarm(env, []);   // nothing is one tap away any more
     env.hideKeyboard();
   }
 };
@@ -727,6 +731,31 @@ function reconnect(env, s) {
       if (env.log) env.log('radio: reconnect ok station=' + stationName(s));
     }
   });
+}
+
+// Preload the stations one tap away: the current station's neighbours (the
+// skip keys) first, since a host may keep only the first few, then the
+// visible page. Only re-sent when that set changes, i.e. on a page turn,
+// search or tune.
+function prewarmStations(env, s, shown) {
+  var idx = [];
+  var n = s.stations.length;
+  if (s.current != null && n > 1) {
+    idx.push((s.current + 1) % n);
+    if (n > 2) idx.push((s.current - 1 + n) % n);
+  }
+  for (var j = 0; j < shown.length; j++) {
+    if (idx.indexOf(shown[j]) < 0 && shown[j] !== s.current) idx.push(shown[j]);
+  }
+  var urls = [];
+  for (var i = 0; i < idx.length; i++) {
+    var st = s.stations[idx[i]];
+    if (st && st.url) urls.push(st.url);
+  }
+  var key = urls.join('\n');
+  if (env.scratch('prewarmKey') === key) return;
+  env.scratch('prewarmKey', key);
+  player.prewarm(env, urls);
 }
 
 function stationName(s) {

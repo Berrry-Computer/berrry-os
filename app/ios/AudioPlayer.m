@@ -31,9 +31,22 @@
 @property(nonatomic) BOOL resumeAfterInterruption;
 @property(nonatomic) NSInteger interruptedGeneration;
 @property(nonatomic,copy) NSString *failure;
+@property(nonatomic,strong) NSMutableDictionary<NSString *, AVPlayer *> *warm;
 @end
 
 static __weak BerrryAudioPlayer *nowPlayingOwner;
+
+// How a new source starts. AVPlayer's default play() holds off until its
+// likely-to-keep-up heuristic is satisfied, which on a live radio stream is
+// seconds of buffer. 0 = play() (the old behaviour, kept for A/B timing),
+// 1 = playImmediatelyAtRate: (start on the first decodable data; a later
+// stall still waits and resumes on its own), 2 = automaticallyWaits off.
+static NSInteger audioStartMode = 1;
+#if DEBUG
+@implementation BerrryAudioPlayer (StartModeTesting)
++ (void)setStartModeForTesting:(NSInteger)mode { audioStartMode = mode; }
+@end
+#endif
 
 @implementation BerrryAudioPlayer
 - (instancetype)init {
@@ -171,6 +184,44 @@ static __weak BerrryAudioPlayer *nowPlayingOwner;
     [[NSJSONSerialization dataWithJSONObject:probe options:0 error:nil] writeToFile:path atomically:YES];
 }
 #endif
+// Streams the user is one tap away from (the radio's next/prev and page).
+// Each gets a paused AVPlayer: attaching the item makes AVFoundation open the
+// connection, read the format and buffer ahead, so play() on it starts from
+// buffered audio instead of a cold connect. Capped, and replaced wholesale on
+// every call; a used one is moved into self.player.
+static const NSUInteger kWarmMax = 3;
+- (void)prewarm:(NSArray *)urls {
+    if (!self.warm) self.warm = [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *wanted = [NSMutableArray array];
+    for (id u in urls) {
+        if (wanted.count >= kWarmMax) break;
+        if (![u isKindOfClass:NSString.class]) continue;
+        NSURL *url = [NSURL URLWithString:u];
+        if (![@[@"http", @"https"] containsObject:url.scheme.lowercaseString ?: @""]) continue;
+        if (![wanted containsObject:u]) [wanted addObject:u];
+    }
+    for (NSString *key in self.warm.allKeys) {
+        AVPlayer *p = self.warm[key];
+        if ([wanted containsObject:key] && p.currentItem.status != AVPlayerItemStatusFailed) continue;
+        [p.currentItem.asset cancelLoading];
+        [p replaceCurrentItemWithPlayerItem:nil];
+        [self.warm removeObjectForKey:key];
+    }
+    for (NSString *u in wanted) {
+        if (self.warm[u]) continue;
+        AVPlayer *p = [AVPlayer playerWithURL:[NSURL URLWithString:u]];
+        p.currentItem.preferredForwardBufferDuration = 4;
+        self.warm[u] = p;
+    }
+}
+- (AVPlayer *)takeWarm:(NSString *)source {
+    AVPlayer *p = self.warm[source];
+    if (!p) return nil;
+    [self.warm removeObjectForKey:source];
+    if (p.currentItem.status == AVPlayerItemStatusFailed) return nil;
+    p.currentItem.preferredForwardBufferDuration = 0;   // back to automatic
+    return p;
+}
 - (BOOL)startSource:(NSString *)source playing:(BOOL)playing {
     [self clear]; self.failure = nil;
     NSURL *url = source.isAbsolutePath ? [NSURL fileURLWithPath:source] : [NSURL URLWithString:source];
@@ -182,7 +233,7 @@ static __weak BerrryAudioPlayer *nowPlayingOwner;
     if (![session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault options:0 error:&error] || (playing && ![session setActive:YES error:&error])) {
         self.failure = error.localizedDescription ?: @"Audio output unavailable"; return NO;
     }
-    self.player = [AVPlayer playerWithURL:url];
+    self.player = [self takeWarm:source] ?: [AVPlayer playerWithURL:url];
     self.player.volume = self.volume;
     self.wantsPlayback = playing;
     self.sourceTitle = url.lastPathComponent.length ? url.lastPathComponent : @"Audio";
@@ -205,7 +256,11 @@ static __weak BerrryAudioPlayer *nowPlayingOwner;
         [owner updateNowPlaying];
         berrry_native_changed();
     }];
-    if (playing) [self.player play];
+    if (audioStartMode == 2) self.player.automaticallyWaitsToMinimizeStalling = NO;
+    if (playing) {
+        if (audioStartMode == 1) [self.player playImmediatelyAtRate:1.0];
+        else [self.player play];
+    }
     [self updateNowPlaying];
     return YES;
 }
@@ -228,6 +283,10 @@ static __weak BerrryAudioPlayer *nowPlayingOwner;
     if ([@[@"play", @"queue", @"resume"] containsObject:operation])
         [NSNotificationCenter.defaultCenter postNotificationName:@"BerrryAudioPlaybackWillStart" object:self];
     if ([operation isEqual:@"status"]) return self.status;
+    if ([operation isEqual:@"prewarm"]) {
+        [self prewarm:arguments.count && [arguments[0] isKindOfClass:NSArray.class] ? arguments[0] : @[]];
+        return @YES;
+    }
     if ([operation isEqual:@"stop"]) {
         [self releaseSystemControls];
         [self clear]; self.tracks = nil; self.failure = nil;
