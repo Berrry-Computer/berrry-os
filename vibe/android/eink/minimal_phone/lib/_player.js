@@ -43,9 +43,10 @@ var _live = {};   // slot number -> JNI wrapper of the live player (no-pin fallb
 // left to Java GC, as with _live).
 var _pending = null;
 
-// Stream pre-resolution (radio). A host with env.audio.prewarm preloads the
-// streams natively (iOS: paused AVPlayers); the env.jni path below is the
-// Android fallback. A station URL often answers with a redirect
+// Stream pre-resolution (radio). A host with env.audio.prewarm resolves the
+// streams natively (iOS: header-only requests); the env.jni path below is the
+// Android fallback. Nothing is buffered ahead: the connect is covered by
+// tuning static instead (see below). A station URL often answers with a redirect
 // (Deutschlandfunk: 302 to a CDN host with a session token), and MediaPlayer
 // pays DNS + TLS + that extra hop on every tune. prewarm() walks the
 // redirects of the stations about to be tapped, one probe at a time so it
@@ -118,6 +119,7 @@ function status(env) {
     d.error = 'Stream did not start';
     save(env, d);
     dropPending(env);
+    stopStatic(env);
     syncJob(env, d, 'failed');
     if (env.log) env.log('player: prepare timed out after ' + PREPARE_TIMEOUT_MS + 'ms');
   }
@@ -263,6 +265,94 @@ function callOnHandle(env, method, sig, args, cb) {
   });
 }
 
+// Tuning static (radio). A queue item with `tuning` sounds like a dial between
+// stations until its first audio instead of 1-3s of dead air. A host with
+// env.audio plays it natively (iOS: AudioPlayer.m); the Android fallback is
+// a looping MODE_STATIC AudioTrack, built once, played from the tap until
+// MediaPlayer starts. Same synthesis as the iOS one: band-limited hiss with
+// a slow wobble, crackle and a faint wandering whistle.
+var STATIC_RATE = 22050;
+var STATIC_SECS = 2;
+var STATIC_LEVEL = 0.3;
+var _static = null;          // {track, ready, building}
+var _staticOn = false;
+
+function staticPcm() {
+  var n = STATIC_RATE * STATIC_SECS, out = new Uint8Array(n * 2);
+  var aA = 1 - Math.exp(-2 * Math.PI * 3000 / STATIC_RATE);
+  var aB = 1 - Math.exp(-2 * Math.PI * 180 / STATIC_RATE);
+  var lpA = 0, lpB = 0, crackle = 0, phase = 0, rng = 0x9e3779b9;
+  for (var i = 0; i < n; i++) {
+    var t = i / STATIC_RATE;
+    rng = (Math.imul(rng, 1664525) + 1013904223) | 0;
+    var w = rng / 2147483648;
+    lpA += aA * (w - lpA);
+    lpB += aB * (w - lpB);
+    // Whole cycles over the loop, so the seam does not click.
+    var wobble = 0.65 + 0.35 * Math.sin(2 * Math.PI * 0.5 * t) * Math.sin(2 * Math.PI * 1.5 * t);
+    if (((rng >>> 8) % 10000) === 0) crackle = 0.8;
+    crackle *= 0.986;
+    phase += 2 * Math.PI * (1000 + 450 * Math.sin(2 * Math.PI * 0.5 * t)) / STATIC_RATE;
+    var v = ((lpA - lpB) * 2.2 * wobble + crackle * w + 0.05 * Math.sin(phase)) * STATIC_LEVEL;
+    v = Math.max(-1, Math.min(1, v));
+    var x = Math.round(v * 32767) & 0xffff;
+    out[i * 2] = x & 0xff;
+    out[i * 2 + 1] = x >> 8;
+  }
+  return out;
+}
+
+function staticVolume(env, vol) {
+  if (_static && _static.ready) env.jni.call(_static.track, 'setVolume', '(F)I', [vol], function() {});
+}
+
+function startStatic(env, vol) {
+  _staticOn = true;
+  if (!hasJni(env, 'audio')) return;
+  if (_static && _static.ready) {
+    staticVolume(env, vol);
+    env.jni.call(_static.track, 'play', '()V', [], function() {
+      if (!_staticOn) stopStatic(env);   // first audio beat the play call
+    });
+    return;
+  }
+  if (_static) return;   // still building; plays on ready if still wanted
+  _static = { track: null, ready: false };
+  var pcm = staticPcm();
+  var built = _static;
+  function failBuild(err) {
+    if (env.log) env.log('player: static unavailable: ' + err);
+    if (_static === built) _static = null;
+  }
+  env.jni.findClass('android/media/AudioTrack', function(e0, cls) {
+    if (e0 || !cls) { failBuild(e0); return; }
+    // STREAM_MUSIC, mono, PCM16, MODE_STATIC
+    env.jni.newObject(cls, '(IIIIII)V', [3, STATIC_RATE, 4, 2, pcm.length, 0], function(e1, tr) {
+      env.jni.release(cls);
+      if (e1 || !tr) { failBuild(e1); return; }
+      built.track = tr;
+      env.jni.newArray('byte', pcm.length, function(e2, ba) {
+        if (e2 || !ba) { failBuild(e2); return; }
+        env.jni.writeBuffer(ba, pcm);
+        env.jni.call(tr, 'write', '([BII)I', [ba, 0, pcm.length], function(e3) {
+          env.jni.release(ba);
+          if (e3) { failBuild(e3); return; }
+          env.jni.call(tr, 'setLoopPoints', '(III)I', [0, pcm.length / 2, -1], function(e4) {
+            if (e4) { failBuild(e4); return; }
+            built.ready = true;
+            if (_staticOn) startStatic(env, status(env).volume);
+          });
+        });
+      });
+    });
+  });
+}
+
+function stopStatic(env) {
+  _staticOn = false;
+  if (_static && _static.ready && env && env.jni) env.jni.call(_static.track, 'pause', '()V', [], function() {});
+}
+
 // ---- transport ------------------------------------------------------------
 
 // play(env, {queue, index, source, label, owner, queueKey, position, cb})
@@ -321,6 +411,7 @@ function play(env, opts) {
       play(env, again);
       return;
     }
+    stopStatic(env);
     var cur = status(env);
     cur.handle = 0;
     cur.playing = false;
@@ -330,6 +421,11 @@ function play(env, opts) {
     syncJob(env, cur, 'failed');
     if (env.log) env.log('player: play failed seq=' + seq + ' ' + cur.error.slice(0, 120));
     if (opts.cb) opts.cb(cur.error);
+  }
+
+  if (!env.audio) {
+    if (item.tuning) startStatic(env, typeof st.volume === 'number' ? st.volume : 1);
+    else stopStatic(env);
   }
 
   if (env.audio) {
@@ -413,6 +509,7 @@ function play(env, opts) {
               env.jni.call(mp, 'start', '()V', [], function(err4) {
                 if (err4) { fail(err4, mp); return; }
                 if (stale()) { discard(env, mp); return; }
+                stopStatic(env);
                 var cur = status(env);
                 var id = Number(mp);
                 if (!isPinned) _live[id] = mp;
@@ -521,6 +618,7 @@ function stop(env) {
   if (!env || !env.cacheShared) return;
   var st = status(env);
   if (env.audio) env.audio.stop();
+  else stopStatic(env);
   st.seq = (st.seq || 0) + 1;   // cancels an in-flight prepare
   dropPending(env);
   var mp = liveHandle(st);
@@ -556,6 +654,7 @@ function setVolume(env, vol) {
   st.volume = vol;
   save(env, st);
   if (liveHandle(st) && (env.audio || hasJni(env, 'audio'))) callOnHandle(env, 'setVolume', '(FF)V', [vol, vol]);
+  if (_staticOn && !env.audio) staticVolume(env, vol);
 }
 
 // isPlaying(env, cb) -> cb(true|false). MediaPlayer never reports a stream

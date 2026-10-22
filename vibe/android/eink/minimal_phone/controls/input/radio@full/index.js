@@ -687,7 +687,7 @@ function tune(env, s, url, cb) {
   var st = s.current != null ? s.stations[s.current] : null;
   player.setVolume(env, (s.volume == null ? 80 : s.volume) / 100);
   player.play(env, {
-    queue: [{ name: (st && st.name) || 'Radio', path: url, stream: true }],
+    queue: [{ name: (st && st.name) || 'Radio', path: url, stream: true, tuning: true }],
     index: 0,
     source: 'radio',
     label: (st && st.name) || 'Radio',

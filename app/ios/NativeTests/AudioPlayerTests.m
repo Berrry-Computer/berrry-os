@@ -350,10 +350,12 @@
                           @"https://icecast.multhielemedia.de/listen/kontrafunk/radio.mp3",
                           @"https://listen.radioking.com/radio/467555/stream/523739",
                           @"https://st01.sslstream.dlf.de/dlf/01/low/aac/stream.aac?aggregator=web"];
-    // 3 = immediate start of a stream prewarmed 4s earlier (the radio
-    // prewarms the page as soon as it is on screen).
+    // 3 = immediate start of a stream whose final URL was resolved 2s
+    // earlier (the radio prewarms the page as soon as it is on screen).
+    // Every run is a radio queue item with tuning static; static=ms is how
+    // long the play call took to have the static sounding.
     NSArray *modes = @[@0, @1, @3];
-    NSArray *names = @[@"play", @"immediate", @"nowait", @"prewarmed"];
+    NSArray *names = @[@"play", @"immediate", @"nowait", @"resolved"];
     NSInteger rounds = [NSProcessInfo.processInfo.environment[@"BERRRY_AUDIO_ROUNDS"] integerValue] ?: 3;
     NSMutableDictionary<NSNumber *, NSMutableArray *> *times = [NSMutableDictionary dictionary];
     BerrryAudioPlayer *audio = [BerrryAudioPlayer new];
@@ -364,10 +366,12 @@
                     [BerrryAudioPlayer setStartModeForTesting:mode.integerValue == 3 ? 1 : mode.integerValue];
                     if (mode.integerValue == 3) {
                         [audio perform:@"prewarm" arguments:@[@[url]]];
-                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:4]];
+                        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:2]];
                     }
                     CFTimeInterval t0 = CACurrentMediaTime();
-                    [audio perform:@"play" arguments:@[url]];
+                    [audio perform:@"queue" arguments:@[@[@{@"path":url, @"name":@"Radio", @"stream":@YES, @"tuning":@YES}], @0]];
+                    BOOL tuning = [[audio perform:@"status" arguments:@[]][@"tuning"] boolValue];
+                    double staticMs = tuning ? (CACurrentMediaTime() - t0) * 1000 : -1;
                     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:15];
                     NSDictionary *st = nil;
                     while (deadline.timeIntervalSinceNow > 0) {
@@ -378,7 +382,9 @@
                     double ms = [st[@"position"] doubleValue] > 0 ? (CACurrentMediaTime() - t0) * 1000 : -1;
                     if (!times[mode]) times[mode] = [NSMutableArray array];
                     if (ms > 0) [times[mode] addObject:@(ms)];
-                    printf("RADIOSTART round=%ld mode=%s ms=%.0f err=%s %s\n", (long)round, [names[mode.integerValue] UTF8String], ms,
+                    if (ms > 0) [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
+                    BOOL tuningAfter = [[audio perform:@"status" arguments:@[]][@"tuning"] boolValue];
+                    printf("RADIOSTART round=%ld mode=%s ms=%.0f static=%.0f fadedAfterAudio=%d err=%s %s\n", (long)round, [names[mode.integerValue] UTF8String], ms, staticMs, ms > 0 && !tuningAfter,
                            st[@"error"] == NSNull.null ? "-" : [[st[@"error"] description] UTF8String], url.UTF8String);
                     [audio perform:@"stop" arguments:@[]];
                     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1]];
@@ -414,7 +420,7 @@
                           @"https://icecast.multhielemedia.de/listen/kontrafunk/radio.mp3",
                           @"https://listen.radioking.com/radio/467555/stream/523739",
                           @"https://st01.sslstream.dlf.de/dlf/01/low/aac/stream.aac?aggregator=web"];
-    NSArray *names = @[@"play", @"immediate", @"nowait", @"prewarmed"];
+    NSArray *names = @[@"play", @"immediate", @"nowait", @"resolved"];
     BerrryAudioPlayer *audio = [BerrryAudioPlayer new];
     @try {
         for (NSString *url in stations) {
@@ -422,7 +428,7 @@
                 [BerrryAudioPlayer setStartModeForTesting:mode.integerValue == 3 ? 1 : mode.integerValue];
                 if (mode.integerValue == 3) {
                     [audio perform:@"prewarm" arguments:@[@[url]]];
-                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:4]];
+                    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:2]];
                 }
                 [audio perform:@"play" arguments:@[url]];
                 NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:15];

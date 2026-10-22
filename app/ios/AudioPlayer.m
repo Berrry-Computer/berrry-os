@@ -3,9 +3,100 @@
 #import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <math.h>
+#import <stdatomic.h>
 #if DEBUG
 #import <UIKit/UIKit.h>
 #endif
+
+// Final URLs of the streams one tap away (the radio's next/prev and page). A
+// station URL often redirects (Deutschlandfunk: 302 to a CDN host with a
+// session token); following that hop ahead of time also leaves DNS and the
+// TLS session warm. Only the response headers are read: the request is
+// cancelled the moment they arrive, so nothing is buffered and nothing keeps
+// downloading.
+static const NSTimeInterval kResolveTTL = 180;
+@interface BerrryStreamResolver : NSObject <NSURLSessionDataDelegate>
+@property(nonatomic,strong) NSURLSession *session;
+@property(nonatomic,strong) NSMutableDictionary<NSString *, NSArray *> *resolved;   // url -> @[final, date]
+@property(nonatomic,strong) NSMutableSet<NSString *> *inflight;
+@end
+@implementation BerrryStreamResolver
+- (instancetype)init {
+    if ((self = [super init])) {
+        NSURLSessionConfiguration *config = NSURLSessionConfiguration.defaultSessionConfiguration;
+        config.timeoutIntervalForRequest = 4;
+        _session = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:NSOperationQueue.mainQueue];
+        _resolved = [NSMutableDictionary dictionary]; _inflight = [NSMutableSet set];
+    }
+    return self;
+}
+- (void)invalidate { [self.session invalidateAndCancel]; }
+- (BOOL)fresh:(NSString *)source age:(NSTimeInterval)age {
+    NSArray *entry = self.resolved[source];
+    return entry && -[entry[1] timeIntervalSinceNow] < age;
+}
+- (NSURL *)finalURL:(NSString *)source {
+    return [self fresh:source age:kResolveTTL] ? self.resolved[source][0] : nil;
+}
+- (void)forget:(NSString *)source { [self.resolved removeObjectForKey:source]; }
+- (void)resolve:(NSArray *)urls {
+    for (id u in urls) {
+        if (![u isKindOfClass:NSString.class] || [self.inflight containsObject:u] || [self fresh:u age:kResolveTTL * 0.75]) continue;
+        NSURL *url = [NSURL URLWithString:u];
+        if (![@[@"http", @"https"] containsObject:url.scheme.lowercaseString ?: @""]) continue;
+        [self.inflight addObject:u];
+        NSURLSessionDataTask *task = [self.session dataTaskWithURL:url];
+        task.taskDescription = u;
+        [task resume];
+    }
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveResponse:(NSURLResponse *)response completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
+    completionHandler(NSURLSessionResponseCancel);
+    NSInteger code = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+    NSString *source = task.taskDescription;
+    [self.inflight removeObject:source];
+    if (source && code >= 200 && code < 300 && response.URL) self.resolved[source] = @[response.URL, NSDate.date];
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    if (task.taskDescription) [self.inflight removeObject:task.taskDescription];
+}
+@end
+
+// Tuning static: what an analog set plays between stations, generated while a
+// stream connects (a queue item with "tuning") and faded out under its first
+// audio, so a 1-3s connect sounds like turning the dial instead of dead air.
+// Band-limited hiss with a slow fade wobble, crackle and a faint wandering
+// heterodyne whistle. Runs on the render thread; only `target` crosses.
+typedef struct {
+    _Atomic float target;
+    float gain, lpA, lpB, crackle;
+    uint32_t rng;
+    double t, phase;
+} BerrryStatic;
+static const double kStaticRate = 44100;
+static void berrry_static_render(BerrryStatic *n, float *out, AVAudioFrameCount frames) {
+    float target = atomic_load_explicit(&n->target, memory_order_relaxed);
+    const float aA = 1 - expf(-2 * M_PI * 3000 / kStaticRate), aB = 1 - expf(-2 * M_PI * 180 / kStaticRate);
+    for (AVAudioFrameCount i = 0; i < frames; i++) {
+        n->rng = n->rng * 1664525u + 1013904223u;
+        float w = (int32_t)n->rng / 2147483648.0f;
+        n->lpA += aA * (w - n->lpA);
+        n->lpB += aB * (w - n->lpB);
+        float hiss = (n->lpA - n->lpB) * 2.2f;
+        float wobble = 0.65f + 0.35f * sinf(2 * M_PI * 0.7 * n->t) * sinf(2 * M_PI * 0.23 * n->t);
+        if ((n->rng >> 8) % 20000 == 0) n->crackle = 0.8f;
+        n->crackle *= 0.993f;
+        double f = 1000 + 450 * sin(2 * M_PI * 0.31 * n->t);
+        n->phase += 2 * M_PI * f / kStaticRate;
+        if (n->phase > 2 * M_PI) n->phase -= 2 * M_PI;
+        float v = hiss * wobble + n->crackle * w + 0.05f * (float)sin(n->phase);
+        n->gain += (target - n->gain) * 0.0007f;
+        v *= n->gain;
+        out[i] = v > 1 ? 1 : (v < -1 ? -1 : v);
+        n->t += 1 / kStaticRate;
+        if (n->t > 1000) n->t -= 1000;
+    }
+}
 
 @interface BerrryAudioPlayer ()
 @property(nonatomic,strong) AVPlayer *player;
@@ -31,7 +122,12 @@
 @property(nonatomic) BOOL resumeAfterInterruption;
 @property(nonatomic) NSInteger interruptedGeneration;
 @property(nonatomic,copy) NSString *failure;
-@property(nonatomic,strong) NSMutableDictionary<NSString *, AVPlayer *> *warm;
+@property(nonatomic,strong) BerrryStreamResolver *resolver;
+@property(nonatomic,copy) NSString *resolvedFrom;
+@property(nonatomic,strong) AVPlayerItem *observedItem;
+@property(nonatomic,strong) AVAudioEngine *staticEngine;
+@property(nonatomic) NSInteger staticGeneration;
+@property(nonatomic,strong) id firstAudio;
 @end
 
 static __weak BerrryAudioPlayer *nowPlayingOwner;
@@ -48,7 +144,9 @@ static NSInteger audioStartMode = 1;
 @end
 #endif
 
-@implementation BerrryAudioPlayer
+@implementation BerrryAudioPlayer {
+    BerrryStatic *_noise;
+}
 - (instancetype)init {
     if ((self = [super init])) {
         _volume = 1;
@@ -82,6 +180,8 @@ static NSInteger audioStartMode = 1;
     return self;
 }
 - (void)clear {
+    [self unobserve];
+    self.resolvedFrom = nil;
     [self.player pause];
     if (self.clock) [self.player removeTimeObserver:self.clock];
     if (self.endedObserver) [NSNotificationCenter.defaultCenter removeObserver:self.endedObserver];
@@ -97,6 +197,9 @@ static NSInteger audioStartMode = 1;
 - (void)dealloc {
     [self releaseSystemControls];
     [self clear];
+    [_resolver invalidate];
+    [_staticEngine stop];
+    free(_noise);
     if (_interruptionObserver) [NSNotificationCenter.defaultCenter removeObserver:_interruptionObserver];
     if (_routeObserver) [NSNotificationCenter.defaultCenter removeObserver:_routeObserver];
 }
@@ -184,43 +287,66 @@ static NSInteger audioStartMode = 1;
     [[NSJSONSerialization dataWithJSONObject:probe options:0 error:nil] writeToFile:path atomically:YES];
 }
 #endif
-// Streams the user is one tap away from (the radio's next/prev and page).
-// Each gets a paused AVPlayer: attaching the item makes AVFoundation open the
-// connection, read the format and buffer ahead, so play() on it starts from
-// buffered audio instead of a cold connect. Capped, and replaced wholesale on
-// every call; a used one is moved into self.player.
-static const NSUInteger kWarmMax = 3;
 - (void)prewarm:(NSArray *)urls {
-    if (!self.warm) self.warm = [NSMutableDictionary dictionary];
-    NSMutableArray<NSString *> *wanted = [NSMutableArray array];
-    for (id u in urls) {
-        if (wanted.count >= kWarmMax) break;
-        if (![u isKindOfClass:NSString.class]) continue;
-        NSURL *url = [NSURL URLWithString:u];
-        if (![@[@"http", @"https"] containsObject:url.scheme.lowercaseString ?: @""]) continue;
-        if (![wanted containsObject:u]) [wanted addObject:u];
-    }
-    for (NSString *key in self.warm.allKeys) {
-        AVPlayer *p = self.warm[key];
-        if ([wanted containsObject:key] && p.currentItem.status != AVPlayerItemStatusFailed) continue;
-        [p.currentItem.asset cancelLoading];
-        [p replaceCurrentItemWithPlayerItem:nil];
-        [self.warm removeObjectForKey:key];
-    }
-    for (NSString *u in wanted) {
-        if (self.warm[u]) continue;
-        AVPlayer *p = [AVPlayer playerWithURL:[NSURL URLWithString:u]];
-        p.currentItem.preferredForwardBufferDuration = 4;
-        self.warm[u] = p;
-    }
+    if (!self.resolver) self.resolver = [BerrryStreamResolver new];
+    [self.resolver resolve:urls];
 }
-- (AVPlayer *)takeWarm:(NSString *)source {
-    AVPlayer *p = self.warm[source];
-    if (!p) return nil;
-    [self.warm removeObjectForKey:source];
-    if (p.currentItem.status == AVPlayerItemStatusFailed) return nil;
-    p.currentItem.preferredForwardBufferDuration = 0;   // back to automatic
-    return p;
+static void *kPlayerContext = &kPlayerContext;
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if (context != kPlayerContext) { [super observeValueForKeyPath:keyPath ofObject:object change:change context:context]; return; }
+    if (object == self.observedItem && self.observedItem.status == AVPlayerItemStatusFailed && self.resolvedFrom) {
+        // The resolved URL went stale (expired token, moved CDN): forget it
+        // and tune the original once.
+        NSString *source = self.resolvedFrom;
+        BOOL playing = self.wantsPlayback;
+        [self.resolver forget:source];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.resolvedFrom == source && self.observedItem.status == AVPlayerItemStatusFailed) [self startSource:source playing:playing];
+        });
+        return;
+    }
+    if (object == self.observedItem && self.observedItem.status == AVPlayerItemStatusFailed) [self stopStatic];
+}
+- (void)unobserve {
+    if (!self.observedItem) return;
+    [self.observedItem removeObserver:self forKeyPath:@"status" context:kPlayerContext];
+    self.observedItem = nil;
+    if (self.firstAudio) [self.player removeTimeObserver:self.firstAudio];
+    self.firstAudio = nil;
+}
+- (void)startStatic {
+    if (!_noise) { _noise = calloc(1, sizeof(BerrryStatic)); _noise->rng = 0x9e3779b9u; }
+    atomic_store(&_noise->target, 0.3f * self.volume);
+    NSInteger generation = ++self.staticGeneration;
+    if (!self.staticEngine) {
+        AVAudioEngine *engine = [AVAudioEngine new];
+        AVAudioFormat *format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:kStaticRate channels:1];
+        BerrryStatic *noise = _noise;
+        AVAudioSourceNode *source = [[AVAudioSourceNode alloc] initWithFormat:format renderBlock:^OSStatus(BOOL *silence, const AudioTimeStamp *time, AVAudioFrameCount frames, AudioBufferList *buffers) {
+            berrry_static_render(noise, buffers->mBuffers[0].mData, frames);
+            return noErr;
+        }];
+        [engine attachNode:source];
+        [engine connect:source to:engine.mainMixerNode format:format];
+        self.staticEngine = engine;
+    }
+    if (!self.staticEngine.isRunning && ![self.staticEngine startAndReturnError:nil]) return;
+    // A stream that never starts stops sounding like a tuning dial: give up
+    // after the player's own stuck-stream timeout would have.
+    __weak BerrryAudioPlayer *owner = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (owner.staticGeneration == generation) [owner stopStatic];
+    });
+}
+- (void)stopStatic {
+    if (!_noise || !self.staticEngine.isRunning) return;
+    if (atomic_load(&_noise->target) == 0) return;
+    atomic_store(&_noise->target, 0);
+    NSInteger generation = ++self.staticGeneration;
+    __weak BerrryAudioPlayer *owner = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (owner.staticGeneration == generation) [owner.staticEngine pause];
+    });
 }
 - (BOOL)startSource:(NSString *)source playing:(BOOL)playing {
     [self clear]; self.failure = nil;
@@ -233,7 +359,11 @@ static const NSUInteger kWarmMax = 3;
     if (![session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault options:0 error:&error] || (playing && ![session setActive:YES error:&error])) {
         self.failure = error.localizedDescription ?: @"Audio output unavailable"; return NO;
     }
-    self.player = [self takeWarm:source] ?: [AVPlayer playerWithURL:url];
+    NSURL *resolved = [self.resolver finalURL:source];
+    self.resolvedFrom = resolved && ![resolved isEqual:url] ? source : nil;
+    self.player = [AVPlayer playerWithURL:self.resolvedFrom ? resolved : url];
+    self.observedItem = self.player.currentItem;
+    [self.observedItem addObserver:self forKeyPath:@"status" options:0 context:kPlayerContext];
     self.player.volume = self.volume;
     self.wantsPlayback = playing;
     self.sourceTitle = url.lastPathComponent.length ? url.lastPathComponent : @"Audio";
@@ -257,6 +387,22 @@ static const NSUInteger kWarmMax = 3;
         berrry_native_changed();
     }];
     if (audioStartMode == 2) self.player.automaticallyWaitsToMinimizeStalling = NO;
+    NSDictionary *track = self.tracks.count ? self.tracks[self.trackIndex] : nil;
+    if (playing && [track[@"tuning"] boolValue]) {
+        [self startStatic];
+        // First audio = the position moves (timeControlStatus reports
+        // Playing as soon as playImmediatelyAtRate: is called). The static
+        // fades under it.
+        __weak BerrryAudioPlayer *weakOwner = self;
+        AVPlayer *player = self.player;
+        self.firstAudio = [player addPeriodicTimeObserverForInterval:CMTimeMake(1, 20) queue:dispatch_get_main_queue() usingBlock:^(CMTime time) {
+            BerrryAudioPlayer *owner = weakOwner;
+            if (!owner || owner.player != player || CMTimeGetSeconds(time) <= 0 || !owner.firstAudio) return;
+            [owner stopStatic];
+            [player removeTimeObserver:owner.firstAudio];
+            owner.firstAudio = nil;
+        }];
+    }
     if (playing) {
         if (audioStartMode == 1) [self.player playImmediatelyAtRate:1.0];
         else [self.player play];
@@ -277,6 +423,7 @@ static const NSUInteger kWarmMax = 3;
              @"buffering": @(self.wantsPlayback && !failed && !self.ended && self.player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate),
              @"position": @(isfinite(position) && position > 0 ? position : 0),
              @"duration": @(isfinite(duration) && duration > 0 ? duration : 0),
+             @"tuning": @(_noise && self.staticEngine.isRunning && atomic_load(&_noise->target) > 0),
              @"ended": @(self.ended), @"error": error ?: (failed ? @"Playback failed" : (id)NSNull.null)};
 }
 - (id)perform:(NSString *)operation arguments:(NSArray *)arguments {
@@ -288,6 +435,7 @@ static const NSUInteger kWarmMax = 3;
         return @YES;
     }
     if ([operation isEqual:@"stop"]) {
+        [self stopStatic];
         [self releaseSystemControls];
         [self clear]; self.tracks = nil; self.failure = nil;
         [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
@@ -314,7 +462,8 @@ static const NSUInteger kWarmMax = 3;
                     self.failure = @"Invalid audio track"; return @0;
                 }
                 NSString *name = [item[@"name"] isKindOfClass:NSString.class] && [item[@"name"] length] ? item[@"name"] : [item[@"path"] lastPathComponent];
-                [tracks addObject:@{@"path":[item[@"path"] copy], @"name":name ?: @"Audio", @"stream":@([item[@"stream"] respondsToSelector:@selector(boolValue)] && [item[@"stream"] boolValue])}];
+                [tracks addObject:@{@"path":[item[@"path"] copy], @"name":name ?: @"Audio", @"stream":@([item[@"stream"] respondsToSelector:@selector(boolValue)] && [item[@"stream"] boolValue]),
+                                    @"tuning":@([item[@"tuning"] respondsToSelector:@selector(boolValue)] && [item[@"tuning"] boolValue])}];
             }
             self.tracks = tracks; self.trackIndex = index.unsignedIntegerValue;
             source = self.tracks[self.trackIndex][@"path"];
@@ -333,6 +482,7 @@ static const NSUInteger kWarmMax = 3;
     if ([operation isEqual:@"pause"]) {
         self.resumeAfterInterruption = NO;
         self.wantsPlayback = NO; [self.player pause];
+        [self stopStatic];
     }
     else if ([operation isEqual:@"resume"]) {
         if (self.interrupted) {
@@ -353,7 +503,10 @@ static const NSUInteger kWarmMax = 3;
         if (!arguments.count || ![arguments[0] isKindOfClass:NSNumber.class]) return @NO;
         double value = [arguments[0] doubleValue];
         if (!isfinite(value)) return @NO;
-        if ([operation isEqual:@"volume"]) { self.volume = fmax(0, fmin(1, value)); self.player.volume = self.volume; }
+        if ([operation isEqual:@"volume"]) {
+            self.volume = fmax(0, fmin(1, value)); self.player.volume = self.volume;
+            if (_noise && atomic_load(&_noise->target) > 0) atomic_store(&_noise->target, 0.3f * self.volume);
+        }
         else {
             self.ended = NO;
             [self.player seekToTime:CMTimeMakeWithSeconds(fmax(0, value) / 1000, 1000) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
