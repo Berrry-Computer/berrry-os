@@ -134,7 +134,7 @@ module.exports = {
   // that only render can compute -- it publishes them through env.cache.
   onInput(events, env) {
     if (!player.available(env)) return false;   // let Back pop; nothing else to handle
-    return eachInputEvent(env, events, function(env) {
+    return eachInputEvent(env, events, function(env, ev) {
       var s = env.state;
       syncFromPlayer(env, s);
       if (handleBack(env)) return true;
@@ -188,16 +188,25 @@ module.exports = {
         return false;
       }
 
-      if (hit === 'vol_bar') {
-        var vg = env.cache('_volGeom');
-        if (vg) {
-          var vfrac = (env.input.touch.x - vg[0]) / vg[1];
-          s.volume = clamp(Math.round(vfrac * 10) * 10, 0, 100);
-          player.setVolume(env, s.volume / 100);
-          return true;
-        }
-        return false;
+      // A finger that went down on the fader sets the volume where it is: a
+      // tap, a drag (every reported move) or a quick flick. Spend the gesture
+      // so the station list does not page on the same stroke.
+      var vg = env.cache('_volGeom');
+      var vt = (ev && ev.touch) || env.input.touch || {};
+      var vk = ev && ev.kind;
+      var onFader = vg && vt.downX >= vg[2] && vt.downX < vg[2] + vg[4] &&
+                    vt.downY >= vg[3] && vt.downY < vg[3] + vg[5];
+      if (onFader && (hit === 'vol_bar' || vk === 'drag' || vk === 'dragend' || vk === 'swipe')) {
+        var vd = (ev && ev.drag) || {};
+        var vx = (vk === 'drag' || vk === 'dragend') && vd.x != null ? vd.x : vt.x;
+        var vol = clamp(Math.round((vx - vg[0]) / vg[1] * 10) * 10, 0, 100);
+        spendGesture(env);
+        if (vol === s.volume) return { handled: true, repaint: false };
+        s.volume = vol;
+        player.setVolume(env, s.volume / 100);
+        return true;
       }
+      if (hit === 'vol_bar') return false;
 
       if (hit && hit.indexOf('st_') === 0) {
         var i = parseInt(hit.slice(3), 10);
@@ -547,7 +556,7 @@ module.exports = {
 
     // Tap the fader to set volume directly
     env.hitZone(trkX - Math.floor(faderGap / 2), volY, trkW + faderGap, volH, 'vol_bar');
-    env.cache('_volGeom', [trkX, trkW]);
+    env.cache('_volGeom', [trkX, trkW, trkX - Math.floor(faderGap / 2), volY, trkW + faderGap, volH]);
     y += volH + chromeGap;
 
     // ── Preset memory list ──
