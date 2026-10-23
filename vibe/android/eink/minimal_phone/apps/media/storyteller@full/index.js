@@ -100,12 +100,12 @@ function genreByKey(k) {
   return GENRES[0];
 }
 
-function makeTitle(g, hero, ctx) {
+function makeTitle(g, hero, nouns) {
   var t = pick([
-    'The ' + cap(pick(g.mood)) + ' ' + cap(ctx.objectNoun),
-    cap(ctx.objectNoun) + ' of ' + cap(ctx.placeNoun),
-    hero + ' and the ' + cap(ctx.objectNoun),
-    'What ' + hero + ' ' + pick(g.verb) + ' at ' + cap(ctx.placeNoun),
+    'The ' + cap(pick(g.mood)) + ' ' + cap(nouns.objectNoun),
+    cap(nouns.objectNoun) + ' of ' + cap(nouns.placeNoun),
+    hero + ' and the ' + cap(nouns.objectNoun),
+    'What ' + hero + ' ' + pick(g.verb) + ' at ' + cap(nouns.placeNoun),
     'The Last ' + cap(pick(g.role))
   ]);
   return t;
@@ -132,8 +132,8 @@ function generateStory(genreKey) {
   var foe = pick(g.foe);
   var mood = pick(g.mood);
 
-  var ctx = { objectNoun: shortNoun(object), placeNoun: shortNoun(place) };
-  var title = makeTitle(g, hero, ctx);
+  var nouns = { objectNoun: shortNoun(object), placeNoun: shortNoun(place) };
+  var title = makeTitle(g, hero, nouns);
 
   var P = [];
 

@@ -267,7 +267,12 @@ PRESS="$SMOKE_ROOT/apps/smoke/press@full/index.js"
 PLATFORMAPI="$SMOKE_ROOT/apps/smoke/platformapi@full/index.js"
 DRAGPARENT="$SMOKE_ROOT/apps/smoke/dragparent@full/index.js"
 
-log="$(run_runner route-open home "$HOME" --hit-seq app:7)"
+# Tiles are sorted by label, so Clock's hit id moves whenever an app is added:
+# render home once and read Clock's index from the saved list.
+run_runner route-home home "$HOME" > /dev/null
+clock_tile="$(python3 -c 'import json,sys; a=json.load(open(sys.argv[1]))["apps"]; print([x["spec"] for x in a].index("app.clock@full()"))' "$STATE_DIR/home.json")" \
+  || fail "no Clock tile in $STATE_DIR/home.json"
+log="$(run_runner route-open home "$HOME" --hit-seq "app:$clock_tile")"
 expect_log "$log" "navigate=app.clock@full()"
 expect_file "$STATE_DIR/home.routes.json" "\"active\""
 expect_file "$STATE_DIR/home.routes.json" "app.clock@full()"
@@ -379,21 +384,20 @@ log="$(run_runner notes-escape notes "$NOTES" --hit-seq kbd:h,kbd:i,kbd:escape)"
 expect_log "$log" "back_empty=1"
 expect_file "$STATE_DIR/notes.json" "\"activeId\": null"
 
-log="$(run_runner home-add-note home-add-note "$HOME" --hit quick:add_note)"
-expect_log "$log" "navigate=app.notes@full()"
-expect_file "$STATE_DIR/home-add-note.json" "app.notes@full()"
-
+# (The home "Add note" quick action went away with the Digest page in
+# 8818d3f0; notes' own half of the hand-off is still checked below.)
 log="$(run_runner notes-quick-add notes-quick-add "$NOTES" \
   --cache-shared '{"notes.addRequest":{"title":"New note","body":""}}')"
 expect_file "$STATE_DIR/notes-quick-add.json" "\"title\": \"New note\""
-expect_file "$STATE_DIR/notes-quick-add.json" "\"activeId\": 1"
+# id 1 is the starter note Notes seeds on first run.
+expect_file "$STATE_DIR/notes-quick-add.json" "\"activeId\": 2"
 expect_file "$STATE_DIR/notes-quick-add.json" "\"keyboardOpen\": true"
-expect_log "$log" "hit_zones=44"
+expect_log "$log" "hit_zones=45"
 
 log="$(run_runner notes-quick-add-hide notes-quick-add-hide "$NOTES" \
   --cache-shared '{"notes.addRequest":{"title":"New note","body":""}}' --hit kbd:hide)"
 expect_file "$STATE_DIR/notes-quick-add-hide.json" "\"keyboardOpen\": false"
-expect_log "$log" "hit_zones=3"
+expect_log "$log" "hit_zones=4"
 
 log="$(run_runner terminal-start terminal "$TERMINAL")"
 expect_log "$log" "term_start id=0 ok=1"
