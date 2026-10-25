@@ -1,16 +1,16 @@
 module.exports = function(ctx, env) {
     var w = env.w, h = env.h;
     var s = Math.min(w, h);
-    var t = Math.max(2, Math.floor(s / 28));
+    var t = Math.max(2, Math.floor(s / 18));
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
     ctx.setColor('#000000');
     ctx.setLineWidth(t);
     // Radio body
-    var rw = Math.floor(s * 0.64), rh = Math.floor(s * 0.4);
+    var rw = Math.floor(s * 0.74), rh = Math.floor(s * 0.48);
     var rx = cx - Math.floor(rw / 2), ry = cy - Math.floor(rh / 2) + Math.floor(s * 0.05);
     ctx.strokeRect(rx, ry, rw, rh);
     // Speaker circle
-    var sr = Math.floor(s * 0.1);
+    var sr = Math.floor(s * 0.13);
     ctx.drawCircle(cx + Math.floor(rw * 0.18), ry + Math.floor(rh / 2), sr);
     ctx.fillCircle(cx + Math.floor(rw * 0.18), ry + Math.floor(rh / 2), Math.floor(sr * 0.4));
     // Dial lines

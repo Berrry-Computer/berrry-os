@@ -1,32 +1,24 @@
+// A lidded cooking pot with side handles.
 module.exports = function(ctx, env) {
-  var W = env.w, H = env.h;
-  var cx = W / 2, cy = H / 2;
-  var S = Math.min(W, H);
-  var t = Math.max(2, Math.floor(S / 22));
-
+  var w = env.w, h = env.h;
+  var s = Math.min(w, h);
+  var t = Math.max(2, Math.floor(s / 18));
+  var cx = w / 2;
+  var pw = s * 0.6, ph = s * 0.38;
+  var x = cx - pw / 2, y = h / 2 - s * 0.06;
   ctx.setColor('#000000');
-  ctx.setLineWidth(t);
-
-  // Chef's hat: a puffy crown (three overlapping circles) over a banded brim.
-  var crownY = cy - S * 0.14;
-  var r = S * 0.15;
-  ctx.fillCircle(cx, crownY, r);                 // center puff
-  ctx.fillCircle(cx - S * 0.19, crownY + S * 0.04, r * 0.85);  // left puff
-  ctx.fillCircle(cx + S * 0.19, crownY + S * 0.04, r * 0.85);  // right puff
-
-  // Body connecting crown to brim.
-  var bodyY = crownY + S * 0.02;
-  var bodyW = S * 0.44;
-  ctx.fillRect(cx - bodyW / 2, bodyY, bodyW, S * 0.20);
-
-  // Brim: a solid band with two vertical white pleats so it reads as a hat
-  // band rather than a plain block.
-  var brimY = bodyY + S * 0.20;
-  var brimW = S * 0.50;
-  var brimH = S * 0.12;
-  ctx.fillRect(cx - brimW / 2, brimY, brimW, brimH);
-  ctx.setColor('#FFFFFF');
-  var slotW = Math.max(2, Math.floor(t * 0.8));
-  ctx.fillRect(cx - brimW * 0.18 - slotW / 2, brimY + brimH * 0.18, slotW, brimH * 0.64);
-  ctx.fillRect(cx + brimW * 0.18 - slotW / 2, brimY + brimH * 0.18, slotW, brimH * 0.64);
+  // Body with rounded bottom corners, and a white band for the rim.
+  ctx.fillRoundRect(x, y, pw, ph, s * 0.08);
+  ctx.fillRect(x, y, pw, s * 0.08);
+  ctx.setColor('#ffffff');
+  ctx.fillRect(x + t, y + s * 0.08, pw - t * 2, Math.max(1, Math.floor(t / 2)));
+  ctx.setColor('#000000');
+  // Handles.
+  var hy = y + s * 0.1, hw = s * 0.09, hh = s * 0.07;
+  ctx.fillRect(x - hw, hy, hw, hh);
+  ctx.fillRect(x + pw, hy, hw, hh);
+  // Lid: a shallow dome over the rim, then a knob.
+  var ly = y - t;
+  ctx.fillPolygon([x - s * 0.04, ly, x + pw * 0.18, ly - s * 0.1, x + pw * 0.82, ly - s * 0.1, x + pw + s * 0.04, ly]);
+  ctx.fillRoundRect(cx - s * 0.06, ly - s * 0.18, s * 0.12, s * 0.09, s * 0.03);
 };

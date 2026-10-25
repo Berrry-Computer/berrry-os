@@ -8,8 +8,8 @@ module.exports = function(ctx, env) {
 
   var strings = 5;     // vertical lines
   var frets = 4;       // horizontal lines (below the nut)
-  var gw = Math.floor(s * 0.56);
-  var gh = Math.floor(s * 0.56);
+  var gw = Math.floor(s * 0.66);
+  var gh = Math.floor(s * 0.64);
   var x0 = Math.floor((w - gw) / 2);
   var y0 = Math.floor((h - gh) / 2) + Math.floor(s * 0.04);
   var colW = gw / (strings - 1);

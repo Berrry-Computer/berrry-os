@@ -1,31 +1,30 @@
-// Hex tile with a town on its top corner and a road down one side
+// A Catan-style hex tile with a number token in the middle.
 module.exports = function(ctx, env) {
-    var W = env.w, H = env.h;
-    var s = Math.min(W, H);
-    var R = s * 0.40, cx = W / 2, cy = H / 2 + s * 0.04;
-    var t = Math.max(2, Math.round(s / 26));
-    var pts = [], i;
-    for (i = 0; i < 6; i++) {
-        var a = Math.PI / 180 * (60 * i - 90);
-        pts.push(Math.round(cx + Math.cos(a) * R), Math.round(cy + Math.sin(a) * R));
+  var w = env.w, h = env.h;
+  var s = Math.min(w, h);
+  var t = Math.max(2, Math.floor(s / 18));
+  var cx = w / 2, cy = h / 2, R = s * 0.38;
+  ctx.setColor('#000000');
+  // Pointy-top hexagon: outer black, inner white leaves a thick rim.
+  function hex(r) {
+    var pts = [];
+    for (var i = 0; i < 6; i++) {
+      var a = -Math.PI / 2 + i * Math.PI / 3;
+      pts.push(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
     }
-    ctx.setColor('#000000');
-    ctx.setLineWidth(t);
-    for (i = 0; i < 12; i += 2) ctx.drawLine(pts[i], pts[i + 1], pts[(i + 2) % 12], pts[(i + 3) % 12]);
-    // road: thick bar along the lower-left edge
-    ctx.setLineWidth(t * 2);
-    ctx.drawLine(pts[6], pts[7], pts[8], pts[9]);
-    ctx.setLineWidth(1);
-    // number token
-    ctx.fillCircle(Math.round(cx), Math.round(cy), Math.round(R * 0.32));
-    ctx.setColor('#FFFFFF');
-    ctx.fillCircle(Math.round(cx), Math.round(cy), Math.round(R * 0.32) - t);
-    ctx.setColor('#000000');
-    var d = Math.max(2, Math.round(R * 0.07));
-    ctx.fillCircle(Math.round(cx - d * 2), Math.round(cy), d);
-    ctx.fillCircle(Math.round(cx), Math.round(cy), d);
-    ctx.fillCircle(Math.round(cx + d * 2), Math.round(cy), d);
-    // town on the top corner
-    var x = pts[0], y = pts[1], z = R * 0.26;
-    ctx.fillPolygon([x - z, y + z * 0.8, x - z, y - z * 0.1, x, y - z, x + z, y - z * 0.1, x + z, y + z * 0.8]);
+    return pts;
+  }
+  ctx.fillPolygon(hex(R));
+  ctx.setColor('#ffffff');
+  ctx.fillPolygon(hex(R - t * 1.2));
+  ctx.setColor('#000000');
+  // Number token.
+  var tr = Math.floor(s * 0.17);
+  ctx.fillCircle(cx, cy, tr);
+  var fs = Math.floor(tr * 1.3);
+  ctx.setColor('#ffffff');
+  ctx.setFont(fs);
+  var m = ctx.measureText('6');
+  for (var d = 0; d < Math.max(1, Math.floor(t / 3)); d++) ctx.fillText('6', cx - m.width / 2 + d, cy - fs / 2);
+  ctx.setColor('#000000');
 };

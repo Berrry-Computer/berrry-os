@@ -8,18 +8,18 @@ module.exports = function(ctx, env) {
 
   ctx.setColor('#000000');
 
-  var bw = Math.floor(s * 0.48);
-  var bh = Math.floor(s * 0.62);
+  var bw = Math.floor(s * 0.58);
+  var bh = Math.floor(s * 0.76);
   var x = cx - Math.floor(bw / 2);
   var y = cy - Math.floor(bh / 2);
 
   // Cover outline + binding (spine) edge.
   ctx.setLineWidth(t);
   ctx.strokeRect(x, y, bw, bh);
-  ctx.fillRect(x + Math.floor(s * 0.11), y, Math.max(2, Math.floor(t * 0.8)), bh);
+  ctx.fillRect(x + Math.floor(s * 0.13), y, t, bh);
 
   // Bookmark ribbon hanging from the top with a swallowtail notch.
-  var rw = Math.floor(s * 0.11);
+  var rw = Math.floor(s * 0.13);
   var rx = x + Math.floor(bw * 0.60);
   var by = y + Math.floor(bh * 0.44);
   var notch = Math.floor(s * 0.07);
