@@ -16,7 +16,6 @@ module.exports = function(ctx, env) {
   ctx.setFont(fs);
   var m = ctx.measureText('?');
   var qx = x + sp + Math.floor((bw - sp - m.width) / 2), qy = y + Math.floor((bh - fs) / 2) - t;
-  // Fake bold: three passes one pixel apart.
-  for (var d = 0; d < Math.max(2, Math.floor(t / 2)); d++) ctx.fillText('?', qx + d, qy);
+  ctx.fillText('?', qx, qy);
   ctx.setLineWidth(1);
 };

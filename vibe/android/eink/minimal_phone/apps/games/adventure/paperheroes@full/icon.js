@@ -25,7 +25,7 @@ module.exports = function(ctx, env) {
   ctx.fillRect(cx - Math.floor(t / 2), y, t, sh - t);
   ctx.fillRect(x, qy - Math.floor(t / 2), sw, t);
   // Pennant on a short pole above the shield.
-  var py = y - Math.floor(s * 0.04);
+  var py = y;
   ctx.fillRect(cx - Math.floor(t / 2), py - Math.floor(s * 0.2), t, Math.floor(s * 0.2));
   ctx.fillPolygon([cx, py - Math.floor(s * 0.2), cx + Math.floor(s * 0.18), py - Math.floor(s * 0.15), cx, py - Math.floor(s * 0.1)]);
 };

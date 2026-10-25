@@ -6,7 +6,7 @@ module.exports = function(ctx, env) {
   var n = 3, r = Math.floor(s * 0.14), gap = Math.floor(s * 0.31);
   var x0 = w / 2 - gap * (n - 1) / 2, cy = h / 2;
   ctx.setColor('#000000');
-  ctx.setLineWidth(Math.max(2, Math.floor(s / 18)));
+  ctx.setLineWidth(t);
   ctx.fillRect(x0, cy - Math.floor(t / 2), gap * (n - 1), t);
   for (var i = 0; i < n; i++) {
     var cx = x0 + i * gap;

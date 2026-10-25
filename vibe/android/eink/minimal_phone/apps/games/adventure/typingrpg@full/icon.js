@@ -1,26 +1,26 @@
-// A broadsword standing on a keycap: fight by typing.
+// A sword driven into a keyboard key, sword-in-the-stone style: fight by typing.
 module.exports = function(ctx, env) {
     var w = env.w, h = env.h;
     var s = Math.min(w, h);
     var t = Math.max(2, Math.floor(s / 25));
     var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
     ctx.setColor('#000000');
-    // Keycap at the bottom.
-    var kw = Math.floor(s * 0.62), kh = Math.floor(s * 0.2);
-    var ky = cy + Math.floor(s * 0.16);
-    ctx.setLineWidth(t);
-    ctx.strokeRect(cx - Math.floor(kw / 2), ky, kw, kh);
-    ctx.fillRect(cx - Math.floor(kw / 2), ky + kh - t, kw, t * 2);
-    // Blade: wide, with a pointed tip.
-    var bw = Math.max(t * 2, Math.floor(s * 0.12));
-    var top = cy - Math.floor(s * 0.42), base = cy - Math.floor(s * 0.02);
-    ctx.fillPolygon([cx, top, cx + bw / 2, top + bw, cx + bw / 2, base, cx - bw / 2, base, cx - bw / 2, top + bw]);
+    // Keycap: a solid skirt with a lighter, inset top face.
+    var kw = Math.floor(s * 0.66), kh = Math.floor(s * 0.3);
+    var kx = cx - Math.floor(kw / 2), ky = cy + Math.floor(s * 0.1);
+    ctx.fillRect(kx, ky, kw, kh);
     ctx.setColor('#ffffff');
-    ctx.fillRect(cx - Math.floor(t / 4), top + bw, Math.max(1, Math.floor(t / 2)), base - top - bw - t);
+    var fi = Math.floor(kw * 0.12);
+    ctx.fillRect(kx + fi, ky + t, kw - fi * 2, kh - t * 3);
     ctx.setColor('#000000');
-    // Crossguard and grip resting on the key.
-    var gw = Math.floor(s * 0.4);
-    ctx.fillRect(cx - Math.floor(gw / 2), base, gw, t * 2);
-    ctx.fillRect(cx - t, base + t * 2, t * 2, ky - base - t * 2);
-    ctx.setLineWidth(1);
+    // Blade: pointed tip up top, buried in the key face.
+    var bw = Math.max(t, Math.floor(s * 0.055)) * 2;   // even: the tip's sides step 2:1
+    var tip = cy - Math.floor(s * 0.44), guard = cy - Math.floor(s * 0.12);
+    ctx.fillPolygon([cx, tip, cx + bw / 2, tip + bw, cx + bw / 2, guard, cx - bw / 2, guard, cx - bw / 2, tip + bw]);
+    // Crossguard and grip down into the key.
+    var gw = Math.floor(s * 0.38);
+    ctx.fillRect(cx - Math.floor(gw / 2), guard, gw, t * 2);
+    ctx.fillRect(cx - t, guard + t * 2, t * 2, ky + t - guard - t * 2);
+    // Slot in the key face around the grip.
+    ctx.fillRect(cx - t * 2, ky + t, t * 4, Math.max(1, Math.floor(t / 2)));
 }

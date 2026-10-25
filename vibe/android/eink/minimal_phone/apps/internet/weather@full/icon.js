@@ -1,7 +1,7 @@
 module.exports = function(ctx, env) {
   var w = env.w, h = env.h, cx = Math.floor(w / 2), cy = Math.floor(h / 2);
   var S = Math.min(w, h);
-  var t = Math.max(2, Math.floor(S / 16));
+  var t = Math.max(2, Math.floor(S / 25));
   var r = Math.floor(S * 0.18);
   ctx.setColor('#000000');
   ctx.setLineWidth(t);

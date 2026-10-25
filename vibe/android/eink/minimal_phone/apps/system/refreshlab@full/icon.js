@@ -1,31 +1,23 @@
-// Two chasing arrows around a circle: the refresh-mode test rig.
+// Two chasing arrows around a circle: the refresh-mode test rig. Each arc
+// ends at the top or bottom of the circle, where it runs horizontal, so the
+// arrowhead is axis-aligned with 45-degree sides on whole pixels.
 module.exports = function(ctx, env) {
   var w = env.w, h = env.h;
   var s = Math.min(w, h);
-  var t = Math.max(2, Math.floor(s / 18));
-  var cx = w / 2, cy = h / 2, r = s * 0.3;
+  var t = Math.max(2, Math.floor(s / 25));
+  var cx = Math.floor(w / 2), cy = Math.floor(h / 2), r = Math.round(s * 0.3);
   ctx.setColor('#000000');
-  function arc(a0, a1) {
-    var n = 14;
-    for (var i = 0; i <= n; i++) {
-      var a = a0 + (a1 - a0) * i / n;
-      ctx.fillCircle(cx + Math.cos(a) * r, cy + Math.sin(a) * r, t / 2);
-    }
-    for (var j = 0; j < n; j++) {
-      var p = a0 + (a1 - a0) * j / n, q = a0 + (a1 - a0) * (j + 1) / n;
-      ctx.setLineWidth(t);
-      ctx.drawLine(cx + Math.cos(p) * r, cy + Math.sin(p) * r, cx + Math.cos(q) * r, cy + Math.sin(q) * r);
-    }
-    // Arrowhead at a1, pointing along the direction of travel.
-    var ex = cx + Math.cos(a1) * r, ey = cy + Math.sin(a1) * r;
-    var tx = -Math.sin(a1), ty = Math.cos(a1);
-    var nx = Math.cos(a1), ny = Math.sin(a1);
-    var L = s * 0.15, W = s * 0.12;
-    ctx.fillPolygon([ex + tx * L * 0.6, ey + ty * L * 0.6,
-                     ex - tx * L * 0.4 + nx * W, ey - ty * L * 0.4 + ny * W,
-                     ex - tx * L * 0.4 - nx * W, ey - ty * L * 0.4 - ny * W]);
+  function pt(a, rr) { return [cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]; }
+  // A smooth band from a0 to a1 (clockwise); a1 is straight up or down.
+  // dir is +1 for a head pointing right (top), -1 for left (bottom).
+  function arrow(a0, a1, dir) {
+    var n = 16, band = [], i, p;
+    for (i = 0; i <= n; i++) { p = pt(a0 + (a1 - a0) * i / n, r + t / 2); band.push(p[0], p[1]); }
+    for (i = n; i >= 0; i--) { p = pt(a0 + (a1 - a0) * i / n, r - t / 2); band.push(p[0], p[1]); }
+    ctx.fillPolygon(band);
+    var W = Math.max(t * 2, Math.round(s * 0.11)), hy = cy - dir * r;
+    ctx.fillPolygon([cx, hy - W, cx + dir * W, hy, cx, hy + W]);
   }
-  arc(Math.PI * 1.05, Math.PI * 1.8);
-  arc(Math.PI * 0.05, Math.PI * 0.8);
-  ctx.setLineWidth(1);
+  arrow(Math.PI * 0.8, Math.PI * 1.5, 1);
+  arrow(-Math.PI * 0.2, Math.PI * 0.5, -1);
 };

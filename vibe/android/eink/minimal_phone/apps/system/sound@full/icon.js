@@ -2,7 +2,7 @@ module.exports = function(ctx, env) {
   var w = env.w, h = env.h;
   var cx = w / 2, cy = h / 2;
   var S = Math.min(w, h);
-  var t = Math.max(2, Math.floor(S / 18));
+  var t = Math.max(2, Math.floor(S / 25));
   ctx.setColor('#000000');
   ctx.setLineWidth(t);
   // Speaker — outline box + cone, matching the launcher stroke family.

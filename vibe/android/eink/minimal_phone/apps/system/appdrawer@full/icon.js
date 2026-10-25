@@ -5,7 +5,6 @@ module.exports = function(ctx, env) {
   var t = Math.max(2, Math.floor(s / 25));
   var tile = Math.floor(s * 0.3), gap = Math.floor(s * 0.08);
   var x0 = Math.floor((w - tile * 2 - gap) / 2), y0 = Math.floor((h - tile * 2 - gap) / 2);
-  var r = Math.max(2, Math.floor(tile * 0.22));
   ctx.setColor('#000000');
   for (var i = 0; i < 4; i++) {
     var x = x0 + (i % 2) * (tile + gap), y = y0 + Math.floor(i / 2) * (tile + gap);
@@ -15,10 +14,10 @@ module.exports = function(ctx, env) {
       ctx.fillRect(x + c - a, y + c - Math.floor(t / 2), a * 2, t);
       continue;
     }
-    ctx.fillRoundRect(x, y, tile, tile, r);
+    ctx.fillRect(x, y, tile, tile);
     if (i === 0) {
       ctx.setColor('#ffffff');
-      ctx.fillRoundRect(x + t, y + t, tile - t * 2, tile - t * 2, Math.max(1, r - t));
+      ctx.fillRect(x + t, y + t, tile - t * 2, tile - t * 2);
       ctx.setColor('#000000');
     }
   }

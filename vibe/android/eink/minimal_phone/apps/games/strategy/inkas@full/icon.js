@@ -1,30 +1,47 @@
-// A Catan-style hex tile with a number token in the middle.
+// Three Catan-style hex tiles meeting at a corner, with a settlement on the
+// shared vertex: the board game read at a glance. Pixel-art hexes: the
+// slanted edges are exact 1:2 slopes on whole pixels, so they step evenly.
 module.exports = function(ctx, env) {
   var w = env.w, h = env.h;
   var s = Math.min(w, h);
-  var t = Math.max(2, Math.floor(s / 18));
-  var cx = w / 2, cy = h / 2, R = s * 0.38;
-  ctx.setColor('#000000');
-  // Pointy-top hexagon: outer black, inner white leaves a thick rim.
-  function hex(r) {
-    var pts = [];
-    for (var i = 0; i < 6; i++) {
-      var a = -Math.PI / 2 + i * Math.PI / 3;
-      pts.push(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
-    }
-    return pts;
+  var t = Math.max(2, Math.floor(s / 25));
+  var a = Math.floor(s * 0.1) * 2;          // half-width, even
+  var H = Math.round(a * 1.15);             // centre to top vertex
+  var cx = Math.floor(w / 2), top = Math.floor(h / 2 - H * 0.75);
+  function hex(hx, hy, aa, hh) {
+    return [hx, hy - hh, hx + aa, hy - hh + aa / 2, hx + aa, hy + hh - aa / 2,
+            hx, hy + hh, hx - aa, hy + hh - aa / 2, hx - aa, hy - hh + aa / 2];
   }
-  ctx.fillPolygon(hex(R));
+  var tiles = [[cx - a, top, 'solid'], [cx + a, top, 'token'], [cx, top + 2 * H - a / 2, 'plain']];
+  for (var k = 0; k < tiles.length; k++) {
+    var hx = tiles[k][0], hy = tiles[k][1], kind = tiles[k][2];
+    ctx.setColor('#000000');
+    ctx.fillPolygon(hex(hx, hy, a, H));
+    if (kind === 'solid') continue;
+    ctx.setColor('#ffffff');
+    ctx.fillPolygon(hex(hx, hy, a - t, H - Math.round(t * 1.12)));
+    ctx.setColor('#000000');
+    if (kind === 'token') {
+      ctx.fillCircle(hx, hy, Math.round(a * 0.4));
+    } else {
+      // A mountain at 45 degrees, low in the tile so it clears the settlement.
+      var mb = hy + Math.round(H * 0.45), m = Math.round(a * 0.55);
+      var p1 = Math.round(m * 0.9), d = Math.round(m * 0.3), u = Math.round(m * 0.15);
+      var x1 = hx - m + p1, y1 = mb - p1;        // main peak
+      var x2 = x1 + d, y2 = y1 + d;              // saddle
+      var x3 = x2 + u, y3 = y2 - u;              // second peak
+      ctx.fillPolygon([hx - m, mb, x1, y1, x2, y2, x3, y3, x3 + (mb - y3), mb]);
+    }
+  }
+  // Settlement on the vertex all three tiles share, with a white halo. The
+  // roof pitch is 45 degrees.
+  var vx = cx, vy = top + H - a / 2, hs = Math.round(a * 0.3);
+  function house(g) {
+    var l = vx - hs - g, r = vx + hs + g, b = vy + hs + g, e = vy - Math.round(hs * 0.2) - g;
+    return [l, b, l, e, vx, e - (hs + g), r, e, r, b];
+  }
   ctx.setColor('#ffffff');
-  ctx.fillPolygon(hex(R - t * 1.2));
+  ctx.fillPolygon(house(t));
   ctx.setColor('#000000');
-  // Number token.
-  var tr = Math.floor(s * 0.17);
-  ctx.fillCircle(cx, cy, tr);
-  var fs = Math.floor(tr * 1.3);
-  ctx.setColor('#ffffff');
-  ctx.setFont(fs);
-  var m = ctx.measureText('6');
-  for (var d = 0; d < Math.max(1, Math.floor(t / 3)); d++) ctx.fillText('6', cx - m.width / 2 + d, cy - fs / 2);
-  ctx.setColor('#000000');
+  ctx.fillPolygon(house(0));
 };

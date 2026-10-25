@@ -1,11 +1,12 @@
+// Two opposed arrows: convert either way. Whole pixels, 45-degree heads.
 module.exports = function(ctx, env) {
   var W = env.w, H = env.h;
-  var cx = W / 2, cy = H / 2;
+  var cx = Math.floor(W / 2), cy = Math.floor(H / 2);
   var s = Math.min(W, H);
-  var t = Math.max(3, Math.floor(s / 14));
-  var halfW = s * 0.36;
-  var gap = s * 0.13;
-  var head = s * 0.13;
+  var t = Math.max(2, Math.floor(s / 25));
+  var halfW = Math.round(s * 0.36);
+  var gap = Math.round(s * 0.13);
+  var head = Math.round(s * 0.13);
 
   ctx.setColor('#000000');
 
