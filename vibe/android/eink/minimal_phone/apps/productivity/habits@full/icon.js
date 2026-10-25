@@ -1,38 +1,27 @@
+// A streak: linked circles, the first two checked, the next one open.
 module.exports = function(ctx, env) {
-  var W = env.w, H = env.h;
-  var s = Math.min(W, H);
+  var w = env.w, h = env.h;
+  var s = Math.min(w, h);
   var t = Math.max(2, Math.floor(s / 25));
-
-  // 4 cols × 3 rows — bigger cells than 5×3, so the filled/empty contrast
-  // reads at icon size. Pattern shows a habit-tracker streak: most days
-  // completed (filled), a couple of misses (empty).
-  var cols = 4, rows = 3;
-  var cell = Math.floor(s * 0.16);
-  var gap = Math.max(3, Math.floor(s * 0.035));
-  var gridW = cols * cell + (cols - 1) * gap;
-  var gridH = rows * cell + (rows - 1) * gap;
-  var x0 = Math.floor((W - gridW) / 2);
-  var y0 = Math.floor((H - gridH) / 2);
-
-  // 1 = filled (done), 0 = empty (skipped/upcoming)
-  var pat = [
-    [1, 1, 0, 1],
-    [1, 1, 1, 1],
-    [1, 0, 1, 1]
-  ];
-
+  var n = 3, r = Math.floor(s * 0.14), gap = Math.floor(s * 0.31);
+  var x0 = w / 2 - gap * (n - 1) / 2, cy = h / 2;
   ctx.setColor('#000000');
-  ctx.setLineWidth(t);
-  for (var r = 0; r < rows; r++) {
-    for (var c = 0; c < cols; c++) {
-      var x = x0 + c * (cell + gap);
-      var y = y0 + r * (cell + gap);
-      if (pat[r][c]) {
-        ctx.fillRect(x, y, cell, cell);
-      } else {
-        // Outline only.
-        ctx.strokeRect(x, y, cell, cell);
-      }
+  ctx.setLineWidth(Math.max(2, Math.floor(s / 18)));
+  ctx.fillRect(x0, cy - Math.floor(t / 2), gap * (n - 1), t);
+  for (var i = 0; i < n; i++) {
+    var cx = x0 + i * gap;
+    if (i < n - 1) {
+      ctx.fillCircle(cx, cy, r);
+      ctx.setColor('#ffffff');
+      ctx.drawLine(cx - r * 0.5, cy, cx - r * 0.1, cy + r * 0.4);
+      ctx.drawLine(cx - r * 0.1, cy + r * 0.4, cx + r * 0.55, cy - r * 0.4);
+      ctx.setColor('#000000');
+    } else {
+      ctx.setColor('#ffffff');
+      ctx.fillCircle(cx, cy, r);
+      ctx.setColor('#000000');
+      ctx.drawCircle(cx, cy, r);
     }
   }
+  ctx.setLineWidth(1);
 };

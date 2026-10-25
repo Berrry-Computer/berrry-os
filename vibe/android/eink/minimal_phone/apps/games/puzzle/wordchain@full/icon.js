@@ -6,34 +6,30 @@ module.exports = function(ctx, env) {
 
   ctx.setColor('#000000');
 
-  // Three letter tiles in a row — "CAT" — with the last letter changed,
-  // suggesting word-chain (CAT → CAR → BAR ...). The shared-letter middle
-  // tile is filled (the "anchor") to convey linkage.
-  var tile = Math.floor(s * 0.22);
-  var gap = Math.max(2, Math.floor(s * 0.04));
+  // Two rows of letter tiles, CAT over CAR: one letter changes per step of
+  // the chain. The changed tile is filled so the step reads at a glance.
+  var tile = Math.floor(s * 0.25);
+  var gap = Math.max(2, Math.floor(s * 0.03));
   var totalW = tile * 3 + gap * 2;
   var x0 = Math.floor(cx - totalW / 2);
-  var y0 = Math.floor(cy - tile / 2);
+  var y0 = Math.floor(cy - tile - gap);
 
-  var letters = ['C', 'A', 'T'];
+  var rows = [['C', 'A', 'T'], ['C', 'A', 'R']];
   ctx.setLineWidth(t);
-  ctx.setFont(Math.floor(tile * 0.7));
-  for (var i = 0; i < 3; i++) {
-    var x = x0 + i * (tile + gap);
-    if (i === 1) {
-      // Middle tile: filled black, white letter
+  ctx.setFont(Math.floor(tile * 0.62));
+  for (var r = 0; r < 2; r++) {
+    for (var i = 0; i < 3; i++) {
+      var x = x0 + i * (tile + gap), y = y0 + r * (tile + gap * 2);
+      if (r === 1 && i === 2) {
+        ctx.fillRect(x, y, tile, tile);
+        ctx.setColor('#FFFFFF');
+      } else {
+        ctx.strokeRect(x, y, tile, tile);
+      }
+      var m = ctx.measureText(rows[r][i]);
+      ctx.fillText(rows[r][i], x + Math.floor((tile - m.width) / 2), y + Math.floor((tile - Math.floor(tile * 0.62)) / 2));
       ctx.setColor('#000000');
-      ctx.fillRect(x, y0, tile, tile);
-      ctx.setColor('#FFFFFF');
-    } else {
-      // Outer tiles: outline only, black letter
-      ctx.setColor('#000000');
-      ctx.strokeRect(x, y0, tile, tile);
     }
-    var m = ctx.measureText(letters[i]);
-    var lx = x + Math.floor((tile - m.width) / 2);
-    var ly = y0 + Math.floor((tile - Math.floor(tile * 0.7)) / 2);
-    ctx.fillText(letters[i], lx, ly);
-    ctx.setColor('#000000');
   }
+  ctx.setLineWidth(1);
 };
