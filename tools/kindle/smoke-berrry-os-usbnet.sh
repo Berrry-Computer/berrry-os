@@ -54,8 +54,24 @@ run_remote() {
 "$ROOT/tools/kindle/control-berrry-os-usbnet.sh" stop >/dev/null 2>&1 || true
 "$ROOT/tools/kindle/install-berrry-os-usbnet.sh" --install-only
 
+# Tile ids are indexes into Home's label-sorted app list, the same on every
+# host, so read Clock's from a host render instead of hard-coding it (the
+# device runner does not always write the list back). Start from a clean
+# route on grid page 1, or a restored route or the dashboard takes the tap.
+HOST_STATE="$ARTIFACT_DIR/smoke-home-index.json"
+rm -f "$HOST_STATE"
+"$ARTIFACT_DIR/berrry-js-runner-host" \
+  --stdlib "$ROOT/vibe/android/eink/minimal_phone/lib/_stdlib.js" \
+  --module-root "$ROOT/vibe/android/eink/minimal_phone" \
+  --w 600 --h 800 --out-pgm "$ARTIFACT_DIR/smoke-home-index.pgm" \
+  --state "$HOST_STATE" \
+  "$ROOT/vibe/android/eink/minimal_phone/apps/system/home_launcher@full+scroll__columns~int/index.js" >/dev/null 2>&1
+clock_tile="$(python3 -c 'import json,sys; a=json.load(open(sys.argv[1]))["apps"]; print([x["spec"] for x in a].index("app.clock@full()"))' "$HOST_STATE")" \
+  || fail "no Clock tile in $HOST_STATE"
+ssh_kindle "rm -f /mnt/us/extensions/berrry-os/state/home.routes.json; printf '{\"page\":1}\n' > /mnt/us/extensions/berrry-os/state/home.json"
+
 run_remote route-open \
-  "BERRRY_OS_HIT_SEQ=app:7 /mnt/us/extensions/berrry-os/bin/berrry-os.sh home"
+  "BERRRY_OS_HIT_SEQ=app:$clock_tile /mnt/us/extensions/berrry-os/bin/berrry-os.sh home"
 expect_report "navigate=app.clock@full()"
 
 run_remote route-restore \
