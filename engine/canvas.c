@@ -151,10 +151,10 @@ static JSValue js_ctx_draw_line(JSContext *ctx, JSValueConst this_val, int argc,
     }
     Runner *r = runner(ctx);
     long long profile_started = render_profile_start(r);
-    draw_line(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
-              r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
-              r->draw_offset_x + js_int_arg(ctx, argv, 2, 0),
-              r->draw_offset_y + js_int_arg(ctx, argv, 3, 0), r->color);
+    double c[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 4; i++) JS_ToFloat64(ctx, &c[i], argv[i]);
+    draw_line_f(r, r->draw_offset_x + c[0], r->draw_offset_y + c[1],
+                r->draw_offset_x + c[2], r->draw_offset_y + c[3], r->color);
     render_profile_finish(r, RENDER_OP_DRAW_LINE, profile_started);
     return JS_UNDEFINED;
 }
@@ -206,18 +206,20 @@ static JSValue js_ctx_fill_polygon(JSContext *ctx, JSValueConst this_val, int ar
     Runner *r = runner(ctx);
     long long profile_started = render_profile_start(r);
     int n = (int)(len / 2);
-    int *pts = (int *)malloc((size_t)n * 2 * sizeof(int));
+    /* Doubles, so both fills see sub-pixel vertices (see fill_polygon_f). */
+    double *pts = (double *)malloc((size_t)n * 2 * sizeof(double));
     if (!pts) {
         render_profile_finish(r, RENDER_OP_FILL_POLYGON, profile_started);
         return JS_EXCEPTION;
     }
     for (uint32_t i = 0; i < (uint32_t)n * 2; i++) {
         JSValue v = JS_GetPropertyUint32(ctx, argv[0], i);
-        JS_ToInt32(ctx, &pts[i], v);
-        pts[i] += (i % 2 == 0) ? r->draw_offset_x : r->draw_offset_y;
+        double d = 0.0;
+        JS_ToFloat64(ctx, &d, v);
+        pts[i] = d + ((i % 2 == 0) ? r->draw_offset_x : r->draw_offset_y);
         JS_FreeValue(ctx, v);
     }
-    fill_polygon(r, pts, n, r->color);
+    fill_polygon_f(r, pts, n, r->color);
     free(pts);
     render_profile_finish(r, RENDER_OP_FILL_POLYGON, profile_started);
     return JS_UNDEFINED;

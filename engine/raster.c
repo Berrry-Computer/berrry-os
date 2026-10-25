@@ -807,16 +807,51 @@ void stroke_rect(Runner *r, int x, int y, int w, int h, uint32_t color) {
     fill_rect(r, x + w - t, y, t, h, color);
 }
 
+/* Lines wider than 1px are a filled quad around the centre line, the same
+ * shape Android's JSC renderer draws (renderer.c fb_draw_line_thick), so a
+ * diagonal is as thick as a straight line and both engines agree. Stamping a
+ * t x t square per Bresenham step made diagonals t*sqrt(2) wide. Ends are
+ * butt, like JSC. Coordinates are on the fillRect grid (integer = pixel
+ * corner) and may be fractional, so a V drawn to a half-pixel centre stays
+ * symmetric. An odd width is centred on the pixel (x + 0.5), like the 1px
+ * Bresenham line and the old t x t stamp, so straight lines of any width
+ * cover whole pixels instead of straddling a pixel edge. */
+void draw_line_f(Runner *r, double x0, double y0, double x1, double y1, uint32_t color) {
+    int t = r->line_width > 0 ? r->line_width : 1;
+    if (t > 1 || r->antialias) {
+        double o = (t & 1) ? 0.5 : 0.0;
+        x0 += o; y0 += o; x1 += o; y1 += o;
+        double dx = x1 - x0, dy = y1 - y0;
+        double len = sqrt(dx * dx + dy * dy);
+        if (len < 0.001) {
+            fill_circle(r, (int)x0, (int)y0, t / 2, color);
+            return;
+        }
+        double nx = -dy / len * t * 0.5, ny = dx / len * t * 0.5;
+        double quad[8] = {
+            x0 + nx, y0 + ny, x1 + nx, y1 + ny,
+            x1 - nx, y1 - ny, x0 - nx, y0 - ny
+        };
+        fill_polygon_f(r, quad, 4, color);
+        return;
+    }
+    draw_line(r, (int)x0, (int)y0, (int)x1, (int)y1, color);
+}
+
+/* One-pixel Bresenham; wider (or anti-aliased) lines go through draw_line_f. */
 void draw_line(Runner *r, int x0, int y0, int x1, int y1, uint32_t color) {
+    int t = r->line_width > 0 ? r->line_width : 1;
+    if (t > 1 || r->antialias) {
+        draw_line_f(r, x0, y0, x1, y1, color);
+        return;
+    }
     int dx = abs(x1 - x0);
     int sx = x0 < x1 ? 1 : -1;
     int dy = -abs(y1 - y0);
     int sy = y0 < y1 ? 1 : -1;
     int err = dx + dy;
-    int t = r->line_width > 0 ? r->line_width : 1;
-    int half = t / 2;
     for (;;) {
-        fill_rect(r, x0 - half, y0 - half, t, t, color);
+        put_pixel(r, x0, y0, color);
         if (x0 == x1 && y0 == y1) {
             break;
         }
@@ -832,8 +867,30 @@ void draw_line(Runner *r, int x0, int y0, int x1, int y1, uint32_t color) {
     }
 }
 
+/* Edge coverage for one pixel at distance d from a centre: 1 inside, 0
+ * outside, a linear ramp across the one-pixel band at the edge. */
+static double edge_cov(double inside) {
+    return inside <= 0.0 ? 0.0 : inside >= 1.0 ? 1.0 : inside;
+}
+
+static void blend_cov(Runner *r, int x, int y, uint32_t color, double cov) {
+    int a = (int)(cov * 255.0 + 0.5);
+    if (a > 0) {
+        blend_pixel(r, x, y, color, a > 255 ? 255 : a);
+    }
+}
+
 void fill_circle(Runner *r, int cx, int cy, int radius, uint32_t color) {
     if (radius <= 0) {
+        return;
+    }
+    if (r->antialias) {
+        for (int y = -radius - 1; y <= radius + 1; y++) {
+            for (int x = -radius - 1; x <= radius + 1; x++) {
+                double d = sqrt((double)(x * x + y * y));
+                blend_cov(r, cx + x, cy + y, color, edge_cov(radius + 0.5 - d));
+            }
+        }
         return;
     }
     int rr = radius * radius;
@@ -851,6 +908,17 @@ void draw_circle(Runner *r, int cx, int cy, int radius, uint32_t color) {
         return;
     }
     int t = r->line_width > 0 ? r->line_width : 1;
+    if (r->antialias) {
+        double in_r = (double)(radius - t);
+        for (int y = -radius - 1; y <= radius + 1; y++) {
+            for (int x = -radius - 1; x <= radius + 1; x++) {
+                double d = sqrt((double)(x * x + y * y));
+                double cov = edge_cov(radius + 0.5 - d) * edge_cov(d - in_r + 0.5);
+                blend_cov(r, cx + x, cy + y, color, cov);
+            }
+        }
+        return;
+    }
     int outer = radius * radius;
     int inner_r = radius - t;
     int inner = inner_r > 0 ? inner_r * inner_r : 0;
@@ -861,6 +929,140 @@ void draw_circle(Runner *r, int cx, int cy, int radius, uint32_t color) {
                 put_pixel(r, cx + x, cy + y, color);
             }
         }
+    }
+}
+
+/* Anti-aliased even-odd polygon fill: four sub-scanlines per pixel row, each
+ * span adding exact fractional horizontal coverage, then one blend per
+ * pixel. Same grid as fillRect: integer coordinates are pixel corners. */
+#define AA_SUB 4
+static void cov_span(float *cov, int w, double a, double b, float weight) {
+    if (a < 0.0) a = 0.0;
+    if (b > (double)w) b = (double)w;
+    if (b <= a) return;
+    int ia = (int)a, ib = (int)b;
+    if (ia == ib) {
+        cov[ia] += (float)(b - a) * weight;
+        return;
+    }
+    cov[ia] += (float)(ia + 1 - a) * weight;
+    for (int k = ia + 1; k < ib; k++) cov[k] += weight;
+    if (ib < w) cov[ib] += (float)(b - ib) * weight;
+}
+
+static void fill_polygon_aa(Runner *r, const double *pts, int n, uint32_t color) {
+    double minx = pts[0], maxx = pts[0], miny = pts[1], maxy = pts[1];
+    for (int i = 1; i < n; i++) {
+        double x = pts[i * 2], y = pts[i * 2 + 1];
+        if (x < minx) minx = x;
+        if (x > maxx) maxx = x;
+        if (y < miny) miny = y;
+        if (y > maxy) maxy = y;
+    }
+    int ix0 = (int)floor(minx), ix1 = (int)ceil(maxx);
+    int iy0 = (int)floor(miny), iy1 = (int)ceil(maxy);
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > r->width) ix1 = r->width;
+    if (iy1 > r->height) iy1 = r->height;
+    int w = ix1 - ix0;
+    if (w <= 0 || iy1 <= iy0) return;
+    float *cov = (float *)malloc((size_t)w * sizeof(float));
+    double *nodes = (double *)malloc((size_t)n * sizeof(double));
+    if (!cov || !nodes) {
+        free(cov);
+        free(nodes);
+        return;
+    }
+    for (int py = iy0; py < iy1; py++) {
+        memset(cov, 0, (size_t)w * sizeof(float));
+        for (int sub = 0; sub < AA_SUB; sub++) {
+            double sy = py + (sub + 0.5) / AA_SUB;
+            int count = 0;
+            for (int i = 0, j = n - 1; i < n; j = i++) {
+                double yi = pts[i * 2 + 1], yj = pts[j * 2 + 1];
+                if ((yi <= sy && yj > sy) || (yj <= sy && yi > sy)) {
+                    double xi = pts[i * 2], xj = pts[j * 2];
+                    nodes[count++] = xi + (sy - yi) * (xj - xi) / (yj - yi);
+                }
+            }
+            for (int i = 1; i < count; i++) {
+                double v = nodes[i];
+                int k = i - 1;
+                while (k >= 0 && nodes[k] > v) {
+                    nodes[k + 1] = nodes[k];
+                    k--;
+                }
+                nodes[k + 1] = v;
+            }
+            for (int i = 0; i + 1 < count; i += 2) {
+                cov_span(cov, w, nodes[i] - ix0, nodes[i + 1] - ix0, 1.0f / AA_SUB);
+            }
+        }
+        for (int x = 0; x < w; x++) {
+            if (cov[x] > 0.0f) blend_cov(r, ix0 + x, py, color, cov[x]);
+        }
+    }
+    free(cov);
+    free(nodes);
+}
+
+/* Aliased fill with fractional vertices: crossings are computed in double
+ * and rounded to the nearest pixel. Truncating each vertex and crossing toward
+ * zero (what an int polygon gets) left one-pixel spurs where neighbouring
+ * rows, or the quads of a segmented arc, rounded different ways. */
+static void fill_polygon_round(Runner *r, const double *pts, int n, uint32_t color) {
+    double miny = pts[1], maxy = pts[1];
+    for (int i = 1; i < n; i++) {
+        double y = pts[i * 2 + 1];
+        if (y < miny) miny = y;
+        if (y > maxy) maxy = y;
+    }
+    int y0 = (int)ceil(miny - 0.5), y1 = (int)floor(maxy - 0.5);
+    if (y0 < 0) y0 = 0;
+    if (y1 >= r->height) y1 = r->height - 1;
+    double *nodes = (double *)malloc((size_t)n * sizeof(double));
+    if (!nodes) {
+        return;
+    }
+    for (int y = y0; y <= y1; y++) {
+        double sy = y + 0.5;   /* sample at the pixel row's centre */
+        int count = 0;
+        for (int i = 0, j = n - 1; i < n; j = i++) {
+            double yi = pts[i * 2 + 1], yj = pts[j * 2 + 1];
+            if ((yi <= sy && yj > sy) || (yj <= sy && yi > sy)) {
+                double xi = pts[i * 2], xj = pts[j * 2];
+                nodes[count++] = xi + (sy - yi) * (xj - xi) / (yj - yi);
+            }
+        }
+        for (int i = 1; i < count; i++) {
+            double v = nodes[i];
+            int k = i - 1;
+            while (k >= 0 && nodes[k] > v) {
+                nodes[k + 1] = nodes[k];
+                k--;
+            }
+            nodes[k + 1] = v;
+        }
+        /* Pixels whose centres fall inside the span. */
+        for (int i = 0; i + 1 < count; i += 2) {
+            int xa = (int)ceil(nodes[i] - 0.5), xb = (int)ceil(nodes[i + 1] - 0.5);
+            if (xb > xa) fill_rect(r, xa, y, xb - xa, 1, color);
+        }
+    }
+    free(nodes);
+}
+
+/* Polygon with fractional vertices: anti-aliased when the host turned it on,
+ * otherwise sampled at pixel centres with rounding (see above). */
+void fill_polygon_f(Runner *r, const double *pts, int n, uint32_t color) {
+    if (n < 3) {
+        return;
+    }
+    if (r->antialias) {
+        fill_polygon_aa(r, pts, n, color);
+    } else {
+        fill_polygon_round(r, pts, n, color);
     }
 }
 

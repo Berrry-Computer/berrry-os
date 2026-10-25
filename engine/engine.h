@@ -370,6 +370,7 @@ typedef struct Runner {
     unsigned char *fb_map;   /* the mmap; r->base is a RAM backbuffer */
     int drew_anything;
     int profile_render;
+    int antialias;        /* BERRRY_ANTIALIAS=1: AA edges on polygons, lines, circles */
     int profile_phase;
     long long profile_us[RENDER_PHASE_COUNT][RENDER_OP_COUNT];
     unsigned int profile_calls[RENDER_PHASE_COUNT][RENDER_OP_COUNT];
@@ -731,9 +732,11 @@ void fill_rect(Runner *r, int x, int y, int w, int h, uint32_t color);
 void fill_round_rect(Runner *r, int x, int y, int w, int h, int radius, uint32_t color);
 void stroke_rect(Runner *r, int x, int y, int w, int h, uint32_t color);
 void draw_line(Runner *r, int x0, int y0, int x1, int y1, uint32_t color);
+void draw_line_f(Runner *r, double x0, double y0, double x1, double y1, uint32_t color);
 void fill_circle(Runner *r, int cx, int cy, int radius, uint32_t color);
 void draw_circle(Runner *r, int cx, int cy, int radius, uint32_t color);
 void fill_polygon(Runner *r, int *pts, int n, uint32_t color);
+void fill_polygon_f(Runner *r, const double *pts, int n, uint32_t color);
 int text_width(Runner *r, const char *s);
 int text_height(Runner *r);
 void draw_text(Runner *r, int x, int y, const char *s, uint32_t color);

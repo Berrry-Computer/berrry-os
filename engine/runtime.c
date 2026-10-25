@@ -828,6 +828,7 @@ int initialize_runner(Runner *r, const Options *opts) {
     r->refresh_started_ms = 0;
     { const char *rd = getenv("BERRRY_KINDLE_REPORT_DIRTY"); r->report_dirty = rd ? atoi(rd) : 0; }
     { const char *rp = getenv("BERRRY_KINDLE_PROFILE_RENDER"); r->profile_render = rp ? atoi(rp) : 0; }
+    { const char *aa = getenv("BERRRY_ANTIALIAS"); r->antialias = aa ? atoi(aa) : 0; }
     r->profile_phase = -1;
     dirty_init(r);
     mark_dirty_all(r);
