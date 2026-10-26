@@ -908,7 +908,11 @@ void fill_circle(Runner *r, int cx, int cy, int radius, uint32_t color) {
         }
         return;
     }
-    int rr = radius * radius;
+    /* Inside = centre within radius + 0.5, where the AA path puts its 50%
+     * edge: (r + 0.5)^2 = r^2 + r + 0.25, and squares are integers. Testing
+     * against r^2 kept only the single pixel at exactly r on each axis, a
+     * one-pixel nub at 12, 3, 6 and 9 o'clock. */
+    int rr = radius * radius + radius;
     for (int y = -radius; y <= radius; y++) {
         for (int x = -radius; x <= radius; x++) {
             if (x * x + y * y <= rr) {
@@ -934,7 +938,7 @@ void draw_circle(Runner *r, int cx, int cy, int radius, uint32_t color) {
         }
         return;
     }
-    int outer = radius * radius;
+    int outer = radius * radius + radius;  /* same edge as fill_circle */
     int inner_r = radius - t;
     int inner = inner_r > 0 ? inner_r * inner_r : 0;
     for (int y = -radius; y <= radius; y++) {
