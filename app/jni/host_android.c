@@ -764,12 +764,14 @@ static void http_done(NetResponse *resp, void *ud) {
         }
         JS_SetPropertyStr(ctx, res, "json", json);
         JS_SetPropertyStr(ctx, res, "error", resp && resp->error ? JS_NewString(ctx, resp->error) : JS_NULL);
-        JSValue ret = JS_Call(ctx, b->cb, JS_UNDEFINED, 1, (JSValueConst *)&res);
-        if (JS_IsException(ret)) dump_exception(ctx);
-        JS_FreeValue(ctx, ret);
+        if (JS_IsFunction(ctx, b->cb)) {
+            JSValue ret = JS_Call(ctx, b->cb, JS_UNDEFINED, 1, (JSValueConst *)&res);
+            if (JS_IsException(ret)) dump_exception(ctx);
+            JS_FreeValue(ctx, ret);
+            engine.pending_render = 1;
+        }
         JS_FreeValue(ctx, res);
         JS_FreeValue(ctx, b->cb);
-        engine.pending_render = 1;
     }
     free(b);
 }
@@ -784,12 +786,13 @@ static void http_forget_all(void) {
 
 static JSValue android_http(JSContext *ctx, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_UNDEFINED;
+    /* The callback is optional (fire-and-forget, as on Kindle and iOS), and
+     * env.http(url, opts) without one still reads opts. */
     JSValueConst cb = argc > 2 ? argv[2] : argc > 1 ? argv[1] : JS_UNDEFINED;
-    if (!JS_IsFunction(ctx, cb)) return JS_UNDEFINED;
     char *url = js_cstr_dup(ctx, argv[0]);
     if (!url) return JS_UNDEFINED;
     char *method = NULL, *body = NULL, *headers = NULL;
-    if (argc > 2 && JS_IsObject(argv[1])) {
+    if (argc > 1 && JS_IsObject(argv[1]) && !JS_IsFunction(ctx, argv[1])) {
         JSValue m = JS_GetPropertyStr(ctx, argv[1], "method");
         if (JS_IsString(m)) method = js_cstr_dup(ctx, m);
         JS_FreeValue(ctx, m);
@@ -840,7 +843,7 @@ static JSValue android_http(JSContext *ctx, int argc, JSValueConst *argv) {
     HttpBox *b = (HttpBox *)calloc(1, sizeof(*b));
     if (b) {
         b->ctx = ctx;
-        b->cb = JS_DupValue(ctx, cb);
+        b->cb = JS_IsFunction(ctx, cb) ? JS_DupValue(ctx, cb) : JS_UNDEFINED;
         b->next = g_http;
         g_http = b;
         net_request(url, method ? method : "GET", headers, body, http_done, b);
@@ -1912,7 +1915,7 @@ void vibe_handle_new_intent(void) {
     engine.pending_render = 1;
 }
 
-/* An arrival from outside starts from the root (JSC: jsc_nav_reset + push). */
+/* An arrival from outside starts from the root: reset the nav stack, then push. */
 static void apply_pending_link(void) {
     if (!g_pending_link[0] || !g_ctx || !g_loaded) return;
     char *target = find_widget_file_for_spec(&engine, g_pending_link, "index.js");
@@ -2333,6 +2336,9 @@ static void a_handle_cmd(struct android_app *app, int32_t cmd) {
         break;
     case APP_CMD_GAINED_FOCUS:
     case APP_CMD_RESUME:
+        /* Before the repaint: a widget that let go of hardware on pause
+         * (lib/_camera.js) re-acquires it from that render. */
+        if (cmd == APP_CMD_RESUME) emit_event("app_resume", NULL);
         if (app->window) {
             g_blk->window_ready = 1;
             engine.pending_render = 1;
@@ -2340,6 +2346,10 @@ static void a_handle_cmd(struct android_app *app, int32_t cmd) {
         break;
     case APP_CMD_PAUSE:
     case APP_CMD_SAVE_STATE:
+        /* Home / app switch / screen-off: the widget is not destroyed, so
+         * tell JS to release what it holds (the camera, docs/camera-todo.md).
+         * Nothing subscribes unless a camera session is open. */
+        if (cmd == APP_CMD_PAUSE) emit_event("app_pause", NULL);
         if (g_ctx && g_loaded) {
             save_state(g_ctx, g_env, g_state_path);
             save_route_session(g_ctx, g_env, &options, g_spec, &g_routes);
@@ -2366,7 +2376,7 @@ static int32_t a_handle_input(struct android_app *app, AInputEvent *event) {
         int volume = keycode == AKEYCODE_VOLUME_UP || keycode == AKEYCODE_VOLUME_DOWN ||
                      keycode == AKEYCODE_VOLUME_MUTE;
         /* DOWN only, first press only: UP would replay the DOWN against state
-         * its first delivery already changed (see main.c). */
+         * its first delivery already changed. */
         if (repeat == 0 && action == AKEY_EVENT_ACTION_DOWN) {
             hak_handle_key(keycode, AKeyEvent_getScanCode(event), action, AKeyEvent_getMetaState(event));
             process_keys();

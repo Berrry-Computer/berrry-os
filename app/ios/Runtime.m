@@ -205,7 +205,7 @@ int berrry_tick(void) {
     free(link_target);
     if (pending_link[0]) {
         // An arrival from outside starts from the root, as on Android
-        // (jsc_nav_reset): repeated links would otherwise pile up until the
+        // (apply_pending_link): repeated links would otherwise pile up until the
         // kernel's depth cap refuses them. Then it is one push request.
         if (!spec || strcmp(spec, pending_link) != 0) {
             if (unwind_route_to_root(context, &engine, &module, environment, &state_path,
@@ -332,14 +332,15 @@ static NSString *js_string(JSContext *ctx, JSValue value) {
     if (str) JS_FreeCString(ctx, str);
     return result;
 }
-/* NSURLSession replaces the Kindle curl child process. All JS stays on main. */
+/* NSURLSession replaces the Kindle curl child process. All JS stays on main.
+ * The callback is optional: without one the request is still sent
+ * (fire-and-forget), as on Kindle and Android. */
 JSValue berrry_ios_http(JSContext *ctx, int argc, JSValueConst *argv) {
     if (!argc) return JS_UNDEFINED;
     NSString *url = js_string(ctx, argv[0]);
     NSURL *URL = url ? [NSURL URLWithString:url] : nil;
     JSValue callback = argc > 2 ? argv[2] : argc > 1 ? argv[1] : JS_UNDEFINED;
-    if (!JS_IsFunction(ctx, callback)) return JS_UNDEFINED;
-    callback = JS_DupValue(ctx, callback);
+    callback = JS_IsFunction(ctx, callback) ? JS_DupValue(ctx, callback) : JS_UNDEFINED;
     NSMutableURLRequest *request = URL ? [NSMutableURLRequest requestWithURL:URL] : nil;
     request.timeoutInterval = 30;
     if (argc > 1 && JS_IsObject(argv[1]) && !JS_IsFunction(ctx, argv[1])) {
@@ -364,6 +365,7 @@ JSValue berrry_ios_http(JSContext *ctx, int argc, JSValueConst *argv) {
     }
     void (^complete)(NSData *, NSURLResponse *, NSError *) = ^(NSData *data, NSURLResponse *response, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (JS_IsUndefined(callback)) return;
             JSValue result = JS_NewObject(ctx);
             NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
             JS_SetPropertyStr(ctx, result, "status", JS_NewInt32(ctx, (int)status));

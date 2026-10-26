@@ -702,6 +702,10 @@ keyboard are compiled from the existing engine, not duplicated in a third host.
 and touch translation. Widget QuickJS and UI callbacks stay on the main thread;
 CLI JavaScript uses isolated runtimes on command worker threads.
 `NSURLSession` supplies asynchronous HTTP, replacing curl subprocesses.
+`env.http(url, opts)` without a callback is still sent (fire-and-forget), as on
+Kindle and Android (`NativeTests/HttpTests.m`). If `berrry_start` fails, the
+view shows one "could not start" label and later layout passes only resize
+it; they do not retry the start.
 
 Capabilities enable core widgets and network. The UIKit host installs a local
 terminal, WKWebView browser, system clipboard, document pickers, audio playback,

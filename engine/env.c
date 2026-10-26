@@ -206,8 +206,9 @@ void update_env_geometry(JSContext *ctx, Runner *r, JSValue env) {
 
 }
 
-/* env.http(url, [opts], cb): the request is the host's (a curl child on
- * Kindle, NSURLSession on iOS). Without one, env.http does nothing. */
+/* env.http(url, [opts], [cb]): the request is the host's (a curl child on
+ * Kindle, net.c on Android, NSURLSession on iOS); without cb it is still sent
+ * (fire-and-forget). With no host hook, env.http does nothing. */
 static JSValue js_env_http(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     const BerrryHost *host = berrry_engine_host();

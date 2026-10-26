@@ -35,6 +35,27 @@ function backend(env) {
 }
 function available(env) { return backend(env) !== null; }
 
+// ---- app pause / resume -------------------------------------------------------
+// Home, an app switch or screen-off pauses the Android activity without
+// destroying the widget, so a Camera2 session would keep the sensor held
+// (blocking other camera apps, draining the battery). The host emits
+// __bus 'app_pause' / 'app_resume' (APP_CMD_PAUSE / APP_CMD_RESUME in
+// app/jni/host_android.c). On pause every session that holds hardware tears
+// down; ensureOpen is a no-op until resume, and the widget's next render
+// re-opens (the same path a re-navigation after Back takes).
+var _paused = false;
+var _pauseHooks = [];
+function onAppPause(fn) { if (_pauseHooks.indexOf(fn) < 0) _pauseHooks.push(fn); }
+if (typeof __bus !== 'undefined') {
+  __bus.on('app_pause', function() {
+    _paused = true;
+    for (var i = 0; i < _pauseHooks.length; i++) {
+      try { _pauseHooks[i](); } catch (e) {}
+    }
+  });
+  __bus.on('app_resume', function() { _paused = false; });
+}
+
 // ---- native host camera (env.camera) -----------------------------------------
 
 var native = {
@@ -165,9 +186,20 @@ function photoSession() {
   // and from the top of render so a re-navigation (which reuses the still-alive
   // singleton slot and skips init) re-opens after a Back teardown.
   function ensureOpen(env) {
-    if (_started) return;
+    if (_started || _paused) return;
     _started = true;
+    _pauseEnv = env;
+    onAppPause(onPause);
     open(env);
+  }
+
+  // App paused: release the sensor (only if this session holds it; a pending
+  // permission dialog also pauses the activity and must not be torn down).
+  var _pauseEnv = null;
+  function onPause() {
+    if (!_pauseEnv || !_started || !(_device || _session || _bg)) return;
+    _pauseEnv.log('camera: app paused, releasing the camera');
+    close(_pauseEnv);
   }
 
   function open(env) {
@@ -1328,10 +1360,20 @@ function scanSession() {
   // ---- Camera2 open (see photoSession for the long-form commentary) -----------
 
   function ensureOpen(env) {
-    if (_started) return;
+    if (_started || _paused) return;
     _started = true;
-    if (nativeCamera(env)) native.start(env);
-    else open(env);
+    if (nativeCamera(env)) { native.start(env); return; }
+    _pauseEnv = env;
+    onAppPause(onPause);
+    open(env);
+  }
+
+  // App paused: release the sensor (see photoSession's onPause).
+  var _pauseEnv = null;
+  function onPause() {
+    if (!_pauseEnv || !_started || !(_device || _session || _bg)) return;
+    _pauseEnv.log('qrscan: app paused, releasing the camera');
+    teardown(_pauseEnv);
   }
 
   function open(env) {

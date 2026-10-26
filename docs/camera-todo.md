@@ -35,19 +35,21 @@ In-app Camera2 preview rendered to e-ink via the JNI bridge primitives
 
 ## TODO
 
-### 1. Lifecycle teardown on pause / screen-off  (native, app/jni/host_android.c)
+### 1. Lifecycle teardown on pause / screen-off  — DONE (needs on-device check)
 
-Back is covered, but pressing Home, switching apps, or the screen turning off
-does **not** release the camera — the widget isn't destroyed, so the sensor
-stays held (blocks other camera apps, drains battery).
-
-- Hook `APP_CMD_PAUSE` / `APP_CMD_LOST_FOCUS` in the native main loop.
-- On pause, call `destroy` on the active camera widget (or a generic
-  "active widget loses foreground" notification JS can subscribe to).
-- On resume, the existing `ensureOpen()` in render re-opens.
-- Open question: do we want a generic `onPause`/`onResume` widget hook, or a
-  camera-specific path? Generic is more reusable (audio recorder, browser, etc.
-  have the same need).
+Home, an app switch or screen-off used to leave the sensor held (the widget
+isn't destroyed). Now `APP_CMD_PAUSE` in `app/jni/host_android.c` emits
+`__bus 'app_pause'` and `APP_CMD_RESUME` emits `'app_resume'` (before its
+repaint). `lib/_camera.js` subscribes once per context: on pause every
+Camera2 session (photo and qrscan) that holds hardware (`_device`/`_session`/
+`_bg`) runs its Back teardown, and `ensureOpen` is a no-op until resume; the
+widget's next render re-opens, the same path as a re-navigation after Back.
+A session still waiting on the permission dialog (which also pauses the
+activity) is left alone. No other widget subscribes, so apps without a camera
+see no change. The bus events are generic: a recorder or player can subscribe
+the same way. Host harness step: `PAUSE/RESUME` in
+`tools/android-host-harness/harness.c` (no camera there; verify the release
+on MP01 with `dumpsys media.camera` after Home).
 
 ### 2. Full-res still capture  (enhancement — basic capture DONE, see Done)
 
@@ -105,7 +107,7 @@ Camera id is hardcoded `"0"` (back lens). Add a flip control:
 
 ```
 DONE. basic capture (#2)   preview-res grayscale JPEG → DCIM, verified
-1. pause teardown (#1)   correctness/battery, native host_android.c hook
+DONE. pause teardown (#1) __bus app_pause/app_resume, lib/_camera.js
 2. AF/AE push (#3)       the e-ink payoff, JS-only once CaptureCallback wired
 3. full-res still (#2)   enhancement: JPEG ImageReader + AF wait
 4. front lens (#4)       nice-to-have

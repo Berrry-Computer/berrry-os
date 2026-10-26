@@ -16,6 +16,8 @@
 @property(nonatomic) int pixelWidth;
 @property(nonatomic) int pixelHeight;
 @property(nonatomic) BOOL ready;
+// Set once berrry_start fails: later layout passes resize it, never retry.
+@property(nonatomic,strong) UILabel *startErrorLabel;
 @property(nonatomic,strong) CADisplayLink *displayLink;
 @property(nonatomic,strong) BerrryLayerPresenter *layerPresenter;
 @property(nonatomic,strong) NSArray *zoneElements;
@@ -95,6 +97,7 @@
     CGFloat scale = self.window.screen.scale;
     int width = (int)lround(self.bounds.size.width * scale);
     int height = (int)lround(self.bounds.size.height * scale);
+    if (self.startErrorLabel) { self.startErrorLabel.frame = self.bounds; return; }
     if (self.ready) {
         if (width == self.pixelWidth && height == self.pixelHeight && scale == self.contentScaleFactor) return;
         CGFloat oldScale = self.contentScaleFactor;
@@ -163,7 +166,9 @@
         UILabel *label = [[UILabel alloc] initWithFrame:self.bounds];
         label.text = @"Berrry could not start. Check the device log.";
         label.numberOfLines = 0; label.textAlignment = NSTextAlignmentCenter;
+        label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self addSubview:label];
+        self.startErrorLabel = label;
         return;
     }
     [self becomeFirstResponder];

@@ -518,6 +518,17 @@ int main(void) {
           ".so swap: same block, route kept (%d %s), repainted", ds, top);
     save_window("03-after-swap.png");
 
+    /* Home / screen-off and back: PAUSE emits __bus app_pause (camera
+     * sessions release the sensor), RESUME emits app_resume and repaints so
+     * the widget can re-acquire it. */
+    api->handle_cmd(&g_app, APP_CMD_PAUSE);
+    run_for(100);
+    p0 = g_win.presents;
+    api->handle_cmd(&g_app, APP_CMD_RESUME);
+    run_for(300);
+    int dp = route_depth(top, sizeof(top));
+    CHECK(g_win.presents > p0 && dp == deep, "PAUSE/RESUME: route kept (%d %s), repainted on resume", dp, top);
+
     /* window loss and return */
     api->handle_cmd(&g_app, APP_CMD_TERM_WINDOW);
     p0 = g_win.presents;

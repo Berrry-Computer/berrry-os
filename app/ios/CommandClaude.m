@@ -46,6 +46,17 @@ BerrryCommandJob *BerrryStartClaudeCommandWithSize(NSArray<NSString *> *argument
                             "Copy cli.js there (it is not shipped with Berrry) or set BERRRY_CLAUDE_CLI.\n", script.UTF8String);
             return 127;
         }
+        // Bare `claude` means the interactive Ink UI, which needs a raw TTY this
+        // host does not have yet; non-interactive Claude Code would sit 3s
+        // waiting for piped stdin and then fail with a --print error.
+        if (argv.count == 1) {
+            dprintf(errors, "claude: the interactive Claude Code screen is not available on iOS yet.\n"
+                            "  claude -p \"prompt\"     one answer, then exit\n"
+                            "  claude auth login      sign in with your Claude account\n"
+                            "  claude auth status     show who is signed in\n"
+                            "  claude --help          all options\n");
+            return 2;
+        }
         BerrryProcessAPI api = {claudeStartChild, berrry_process_cancel, berrry_process_wait};
         BerrryClaudeHost *host = [[BerrryClaudeHost alloc] initWithHostDirectory:hostDirectory script:script arguments:argv
             environment:job.environment directory:job.workingDirectory input:input output:output errors:errors processAPI:api];
