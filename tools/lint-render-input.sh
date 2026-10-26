@@ -24,7 +24,7 @@ INCLUDE_DEV=0
 [ "${1:-}" = "--all" ] && INCLUDE_DEV=1
 
 cd "$JS"
-dirs="apps widgets controls"
+dirs="apps widgets controls services"
 [ "$INCLUDE_DEV" = 1 ] && dirs="$dirs dev"
 
 python3 - $dirs <<'EOF'

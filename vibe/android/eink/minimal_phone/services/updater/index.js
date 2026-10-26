@@ -8,18 +8,21 @@
 //      env.http(manifestUrl, parse, compare versionCode).
 //   3. If manifest.versionCode > state.lastSeenVersionCode, write
 //      VIBE_ROOT + '/update-pending.json' with { versionCode, versionName,
-//      url, sha256 }. A JNI hook in main.c (TODO) reads this file, uses
+//      url, sha256 }. A native hook in app/jni/host_android.c (TODO, not
+//      built yet: today the updater only detects) reads this file, uses
 //      Android's DownloadManager to fetch the APK to /sdcard/Download/,
 //      verifies SHA-256, then fires Intent ACTION_VIEW with mime
 //      application/vnd.android.package-archive + FLAG_GRANT_READ_URI_PERMISSION.
 //      User taps "Update" once per release on stock Android.
 //
 // Why a marker file and not a direct fetch in JS: env.http body is exposed
-// as a string (see jsc_bridge.c:js_env_http) — fine for the manifest JSON,
-// would corrupt a binary APK. DownloadManager also handles progress, retry,
-// and wifi-only policy. See docs/ascii-box-builds.md.
+// as a string (engine/ http hook, Android side in app/jni/host_android.c) —
+// fine for the manifest JSON, would corrupt a binary APK. DownloadManager
+// also handles progress, retry, and wifi-only policy. See docs/releases.md.
 
-var CONFIG_PATH = '/services/updater.json';   // sandboxed under VIBE_DATA
+// env.fs paths: relative resolves under VIBE_DATA, absolute is used as-is.
+// scripts/release.sh ships this as vibe/data/services/updater.json.
+var CONFIG_PATH = 'services/updater.json';
 var MARKER_PATH = VIBE_ROOT + '/update-pending.json';
 
 function loadConfig(env) {
@@ -31,7 +34,7 @@ function loadConfig(env) {
 function check(env) {
   var cfg = loadConfig(env);
   if (!cfg || !cfg.manifestUrl) {
-    env.state.lastError = 'no manifestUrl configured (write ' + VIBE_DATA + CONFIG_PATH + ')';
+    env.state.lastError = 'no manifestUrl configured (write ' + VIBE_DATA + '/' + CONFIG_PATH + ')';
     return;
   }
   env.log('updater: fetching ' + cfg.manifestUrl);
@@ -121,10 +124,6 @@ module.exports = {
       ctx.fillText('versionCode ' + p.versionCode + (p.versionName ? ' (' + p.versionName + ')' : ''), PAD, y);
       y += FONT.body + GAP;
       drawButton(ctx, env, 'Install now', PAD, y, 220, 56, 'install_btn', { filled: true });
-      if (env.input.hit === 'install_btn') {
-        // Re-write marker so the JNI hook picks it up if it had cleared.
-        env.fs.write(MARKER_PATH, JSON.stringify(p));
-      }
       y += 56 + GAP;
     } else {
       y += GAP;
@@ -133,10 +132,22 @@ module.exports = {
     }
 
     drawButton(ctx, env, 'Check now', PAD, y, 220, 56, 'check_btn');
-    if (env.input.hit === 'check_btn') {
-      check(env);
-    }
+  },
 
-    handleBack(env);
+  // Back is left to the runtime (an unclaimed Back pops the nav stack).
+  onInput: function(events, env) {
+    var repaint = false;
+    for (var i = 0; i < events.length; i++) {
+      var hit = events[i].hit;
+      if (hit === 'install_btn' && env.state.pending) {
+        // Re-write marker so the native hook picks it up if it had cleared.
+        env.fs.write(MARKER_PATH, JSON.stringify(env.state.pending));
+        repaint = true;
+      } else if (hit === 'check_btn') {
+        check(env);
+        repaint = true;
+      }
+    }
+    return repaint;
   }
 };

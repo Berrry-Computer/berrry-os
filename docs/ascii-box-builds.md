@@ -208,7 +208,7 @@ ssh "user@$BOX_HOST" 'bash /tmp/box-bootstrap.sh'
 
 `box-bootstrap.sh` installs JDK 21, Android cmdline-tools, the exact NDK and
 build-tools versions Vibe requires. It tries to `git clone` the repo
-(`REPO_URL` env, defaults to the public Strawberry-Computer/berrry-os HTTPS
+(`REPO_URL` env, defaults to the public Berrry-Computer/berrry-os HTTPS
 URL); if that fails (private repo / wrong URL), it skips the clone — push
 the repo separately:
 
@@ -400,7 +400,12 @@ The phone-side updater requires HTTPS.
 
 ### Build + publish
 
-`scripts/box-build.sh` (see file) does the Mode B variant:
+`scripts/box-build.sh` used to do the Mode B variant below. It is retired (it
+fetched with `--depth 1`, so every APK got versionCode 1, built origin/main
+instead of the release commit, and left the manifest URL at
+`example.invalid`) and now only refuses. Releases go through
+`scripts/release.sh --box` (build on the long-lived box via `box-rebuild.sh`,
+publish to GitHub Releases); see `docs/releases.md`. Historical outline:
 
 1. `POST /boxes/$SNAP_ID/fork` → fresh build box.
 2. Mount keystore + passphrase secrets into the fork.
@@ -527,7 +532,8 @@ enough for hundreds of builds.
 ## Related files
 
 - `scripts/box-bootstrap.sh` — one-time toolchain install on a fresh box.
-- `scripts/box-build.sh` — Mode B per-release fork + build + upload + cleanup.
+- `scripts/box-build.sh` — retired Mode B script; refuses and points at `scripts/release.sh`.
+- `scripts/release.sh` — the release path (`--box` builds on the Ascii Box).
 - `vibe/android/eink/minimal_phone/services/updater/index.js` — Mode B
   phone-side poll-and-prompt-to-update service (dormant until a manifest URL
   is dropped at `data/services/updater.json`).

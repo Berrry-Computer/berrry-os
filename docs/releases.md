@@ -9,13 +9,13 @@ makes "just install the APK" produce an empty launcher.
 ```
    +---------------------------+------------------------------------------+
    | 1. APK                    | native core: QuickJS engine + input       |
-   |    vibe-os-<code>.apk     |  1 MB   every release                     |
+   |    vibe-os-<code>.apk     | ~0.8 MB every release (libvibe.so + dex)  |
    +---------------------------+------------------------------------------+
    | 2. widget payload         | /sdcard/berry-os/vibe — every app, fonts  |
-   |    berrry-payload-*.tar.gz|  3 MB   every release                     |
+   |    berrry-payload-*.tar.gz| ~17 MB  every release (16 MB is CJK font) |
    +---------------------------+------------------------------------------+
    | 3. bootstrap userland     | $PREFIX: bash, git, node, clang, rg...    |
-   |    bootstrap-aarch64.tgz  | 600 MB  optional, own tag, rarely changes |
+   |  bootstrap-aarch64.tar.gz | 600 MB  optional, own tag, rarely changes |
    +---------------------------+------------------------------------------+
 ```
 
@@ -25,16 +25,48 @@ mixing an old APK with new widgets means missing methods. Ship them together.
 3 is only needed for the Terminal and the on-device agents (Claude Code, Codex).
 Without it Terminal falls back to `/system/bin/sh` and everything else works.
 
+The APK carries one native lib, `libvibe.so`. Bootstrap programs find their
+shared libs in `$PREFIX/lib` (Terminal sets `LD_LIBRARY_PATH`), never in the
+APK; the ICU/expat copies older APKs carried (~75 MB) were WPE leftovers.
+
+What the payload contains (all from `git archive HEAD` except the fonts):
+
+```
+vibe/
+  android/            every widget, lib and service
+  claude-node/        launch.cjs, bun-shim.js, bun-ant.js, vendor/ws
+                      (our hosting shims; never cli.js or bundle/)
+  codex/              codex wrapper + codex-proxy.js (no binary)
+  fx/fx               fx wrapper (no fx-aarch64)
+  browser.css
+  LICENSE, NOTICE.md
+  fonts/              from scripts/fetch-fonts.sh (git-ignored working copy,
+                      CJK face checked against its pinned SHA-256)
+  fonts/licenses/     Apache-2.0, OFL-1.1, Noto CJK, Hack, Inter + notice
+  data/services/updater.json   points the updater at this repo's releases
+```
+
+The agent binaries themselves (Claude Code, Codex, Fx) are not ours to ship
+or too large; the on-device installers fetch them (see NOTICE.md).
+
 ## Cutting a release
 
 ```sh
 export KEYSTORE_PATH=... KEYSTORE_PASS=... KEY_ALIAS=vibe-release
-scripts/release.sh --dry-run     # build artifacts, publish nothing
+scripts/release.sh --dry-run     # build artifacts, publish nothing (no gh call)
 scripts/release.sh               # build + publish to GitHub Releases
 scripts/release.sh --bootstrap   # also refresh the bootstrap tag
 scripts/release.sh --box         # build on the Ascii Box, then publish
-scripts/release.sh --skip-build  # publish artifacts already in build/
+scripts/release.sh --skip-build  # publish an APK + manifest already in build/
+scripts/release.sh --dry-run --debug-key   # local smoke test, no release key
 ```
+
+Guards: the repo is `owner/name` from `git remote get-url origin` (override
+with `REPO=...`); a dirty tree (uncommitted tracked changes) is refused unless
+`ALLOW_DIRTY=1` (a `--dry-run` only warns, and its payload still comes from
+HEAD); HEAD must already be on a remote branch, and the release is created with
+`gh release create --target <HEAD sha>`, so the tag GitHub makes is exactly the
+commit that was built.
 
 `--box` is the practical path when the toolchain and the signing key live on
 the build box rather than your laptop. It reuses `scripts/box-rebuild.sh`
@@ -45,33 +77,41 @@ manifest itself, then publishes. Two requirements: the machine you run it from
 must have an ssh key the box accepts, and the box must not be archived — an
 archived box loses its disk, keystore included.
 
-If the release keystore lives on the build box rather than your laptop, build
-with `scripts/box-build.sh` (`UPLOAD_MODE=local`), drop its `out/` artifacts
-into `build/`, and publish with `--skip-build` — the signing then happens where
-the key is, and nothing secret has to travel.
+`scripts/box-build.sh` (per-release snapshot fork + upload to the old nginx
+CDN) is retired and only refuses: its shallow fetch made every versionCode 1,
+it built origin/main instead of HEAD, and its manifest pointed at
+`example.invalid`. `--box` is the replacement.
 
 The version is derived, not typed: `versionCode = git rev-list --count HEAD`,
 `versionName = git describe --tags --always`, tag = `v<versionCode>`. That keeps
 the number monotonic without a version file to forget to bump.
 
-**Back the signing key up off the box.** `box-rebuild.sh` signs with
-`.box-state/release.keystore` when it exists and silently falls back to the
-box's own generated debug keystore when it doesn't. That fallback is what
-currently signs installs (`CN=Debug, O=Debug, C=US`), and it exists only on a
-box that Ascii can archive. Copy it to `.box-state/release.keystore` (gitignored)
-and keep a backup somewhere else before publishing anything people install.
+**Signing (`--box`).** `box-rebuild.sh` picks the key in this order:
+`KEYSTORE` (default `.box-state/release.keystore` locally, gitignored), rsynced
+to the box; else `REMOTE_KEYSTORE` on the box (default
+`~/work/berry-os/release.keystore`), used in place; else, with a logged
+warning, the box's generated debug keystore. Password defaults to `android`,
+alias to `androiddebugkey`. The key that signs today's dev installs
+(`CN=Debug, O=Debug, C=US`) exists only on that box, which Ascii can archive.
 
-**Signing is the one irreversible decision.** Android identifies an app by its
-signing key. A release signed with a different key than what's on a device
-cannot upgrade it — the only path is uninstall, and uninstalling takes
-`/data/data/com.vibe.os/files/` with it: the bootstrap userland, the agents,
-their sessions, and the ssh keys. Use the same keystore for every release, back
-it up, and treat `--debug-key` as a fresh-device testing tool only.
+**The release signing key is an open pre-release decision.** Nothing has been
+published yet, so this is the moment to choose: keep the box key (copy it to
+`.box-state/release.keystore` and back it up somewhere else first), or mint a
+proper release key. Decide before the first public release, then never change
+it. Android identifies an app by its signing key: a release signed with a
+different key than what's on a device cannot upgrade it (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`).
+The only path is uninstall, and uninstalling takes `/data/data/com.vibe.os/files/`
+with it: the bootstrap userland, the agents, their sessions, and the ssh keys.
+So if the key changes after release, every existing device (including the dev
+phones on the box key today) must back up that dir, uninstall, reinstall and
+re-bootstrap, and the self-updater's install path cannot cross the change.
+Use the same keystore for every release, back it up, and treat `--debug-key`
+as a fresh-device testing tool only.
 
 ## Installing
 
 ```sh
-curl -fsSL https://github.com/Strawberry-Computer/berrry-os/releases/latest/download/install-berrry.sh -o install-berrry.sh
+curl -fsSL https://github.com/Berrry-Computer/berrry-os/releases/latest/download/install-berrry.sh -o install-berrry.sh
 sh install-berrry.sh                    # APK + widgets
 sh install-berrry.sh --with-bootstrap   # + the 600 MB userland
 ```
@@ -90,13 +130,14 @@ Requires `adb` with USB debugging on. Nothing else — no SDK, no NDK.
 and uploads it under a stable name, so
 `releases/latest/download/vibe-latest.json` always resolves to the newest one.
 The payload points the on-device updater service at that URL by shipping
-`data/services/updater.json`.
+`data/services/updater.json` (the service reads it data-relative,
+`env.fs.read('services/updater.json')`, i.e. `/sdcard/berry-os/vibe/data/services/updater.json`).
 
 `services/updater/index.js` polls it, compares `versionCode`, and on a newer
-release writes `vibe/update-pending.json`. The JNI half that turns that marker
-into a DownloadManager fetch + install intent is still a TODO — see the header
-comment in that service. Until it lands, self-update detects but does not
-install.
+release writes `vibe/update-pending.json`. The native half (in
+`app/jni/host_android.c`) that turns that marker into a DownloadManager fetch +
+install intent is still a TODO — see the header comment in that service. Until
+it lands, self-update detects but does not install.
 
 Note the updater treats the first manifest it ever sees as the baseline rather
 than immediately prompting, so a fresh device does not open on an update nag.

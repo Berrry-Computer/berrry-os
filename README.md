@@ -79,7 +79,7 @@ the two existing hosts don't share anyway. See
 ## Install on a phone without building
 
 ```sh
-curl -fsSL https://github.com/Strawberry-Computer/berrry-os/releases/latest/download/install-berrry.sh -o install-berrry.sh
+curl -fsSL https://github.com/Berrry-Computer/berrry-os/releases/latest/download/install-berrry.sh -o install-berrry.sh
 sh install-berrry.sh                    # APK + all the apps
 sh install-berrry.sh --with-bootstrap   # + the userland Terminal/agents need
 ```
@@ -98,7 +98,7 @@ plugged in. The Kindle host runner also builds for your laptop and renders any
 widget offscreen to a PGM — real widget JS, real renderer, no device.
 
 ```sh
-git clone git@github.com:Strawberry-Computer/berrry-os.git && cd berrry-os
+git clone git@github.com:Berrry-Computer/berrry-os.git && cd berrry-os
 sh tools/kindle/build-berrry-js-runner.sh host     # needs cc + curl (fetches QuickJS)
 
 P=vibe/android/eink/minimal_phone

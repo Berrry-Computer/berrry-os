@@ -23,7 +23,7 @@ set -euo pipefail
 TERMUX_PACKAGES_URL="${TERMUX_PACKAGES_URL:-https://github.com/termux/termux-packages.git}"
 TERMUX_PACKAGES_BRANCH="${TERMUX_PACKAGES_BRANCH:-master}"
 VIBE_PKG_PREFIX="${VIBE_PKG_PREFIX:-com.vibe.os}"
-REPO_URL="${REPO_URL:-https://github.com/Strawberry-Computer/berrry-os.git}"
+REPO_URL="${REPO_URL:-https://github.com/Berrry-Computer/berrry-os.git}"
 REPO_BRANCH="${REPO_BRANCH:-main}"
 SKIP_SEED_BUILD="${SKIP_SEED_BUILD:-0}"
 

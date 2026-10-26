@@ -2,14 +2,14 @@
 # One-time bootstrap for an Ascii Box (https://box.ascii.dev/) to build the
 # Vibe APK. Run inside a fresh box (4 vCPU / 8 GB / 80 GB / Ubuntu / x86_64).
 #
-# After this script succeeds, fork the box ("box fork --name vibe-base") and
-# use that snapshot id from scripts/box-build.sh for every release.
+# After this script succeeds, keep the box running and point BOX_BUILD_ID at
+# it: scripts/box-rebuild.sh and `scripts/release.sh --box` build there.
 #
 # Versions pinned to match the local desktop build (see Makefile, top).
 
 set -euo pipefail
 
-REPO_URL="${REPO_URL:-https://github.com/Strawberry-Computer/berrry-os.git}"
+REPO_URL="${REPO_URL:-https://github.com/Berrry-Computer/berrry-os.git}"
 REPO_BRANCH="${REPO_BRANCH:-main}"
 # If REPO_URL is unreachable / private, bootstrap skips the clone + smoke
 # build. Push the repo up after bootstrap with:

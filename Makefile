@@ -35,8 +35,8 @@ OUT       := build
 APK_NAME  := vibe-os.apk
 KEYSTORE  := $(OUT)/debug.keystore
 
-# Release signing — box-build.sh sets KEYSTORE_PATH / KEYSTORE_PASS / KEY_ALIAS
-# from Box secrets. Defaults fall back to the debug keystore.
+# Release signing — scripts/release.sh passes KEYSTORE_PATH / KEYSTORE_PASS / KEY_ALIAS
+# (or box-rebuild.sh, from REMOTE_KEYSTORE). Defaults fall back to the debug keystore.
 KEYSTORE_PATH ?= $(KEYSTORE)
 KEYSTORE_PASS ?= android
 KEY_ALIAS     ?= androiddebugkey
@@ -136,13 +136,9 @@ apk: ndk dex
 	rm -rf $(OUT)/apk_contents
 	cd $(OUT) && mkdir -p apk_contents/lib/arm64-v8a
 	cp $(OUT)/libs/arm64-v8a/libvibe.so $(OUT)/apk_contents/lib/arm64-v8a/
-	cp $(OUT)/bootstrap/flat/lib/libicudata.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
-	cp $(OUT)/bootstrap/flat/lib/libicui18n.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
-	cp $(OUT)/bootstrap/flat/lib/libicuuc.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
-	cp $(OUT)/apk_contents/lib/arm64-v8a/libexpat.so $(OUT)/apk_contents/lib/arm64-v8a/libexpat.so.1 2>/dev/null || true
-	cp $(OUT)/apk_contents/lib/arm64-v8a/libicudata.so $(OUT)/apk_contents/lib/arm64-v8a/libicudata.so.70 2>/dev/null || true
-	cp $(OUT)/apk_contents/lib/arm64-v8a/libicui18n.so $(OUT)/apk_contents/lib/arm64-v8a/libicui18n.so.70 2>/dev/null || true
-	cp $(OUT)/apk_contents/lib/arm64-v8a/libicuuc.so $(OUT)/apk_contents/lib/arm64-v8a/libicuuc.so.70 2>/dev/null || true
+	# libvibe.so is the only native lib. Do not copy bootstrap libs (ICU,
+	# expat) in here: they were WPE leftovers, ~75 MB nothing loaded. Bootstrap
+	# programs find their libs in $$PREFIX/lib via LD_LIBRARY_PATH (pty_android.c).
 	cp $(OUT)/classes.dex $(OUT)/apk_contents/
 	cd $(OUT)/apk_contents && zip -r ../apk/base.apk lib/ classes.dex
 	# Align
@@ -168,10 +164,10 @@ apk: ndk dex
 	@echo "\n✓ Built $(OUT)/$(APK_NAME)"
 
 # Release build: produces $(OUT)/$(RELEASE_APK) + $(OUT)/vibe-latest.json.
-# Driven by box-build.sh — overrides VERSION_CODE/NAME, KEYSTORE_*, MANIFEST_URL_BASE.
+# Driven by scripts/release.sh — overrides VERSION_CODE/NAME, KEYSTORE_*, MANIFEST_URL_BASE.
 apk-release: apk
 	cp $(OUT)/$(APK_NAME) $(OUT)/$(RELEASE_APK)
-	@SHA=$$(sha256sum $(OUT)/$(RELEASE_APK) | cut -d' ' -f1); \
+	@SHA=$$( (sha256sum $(OUT)/$(RELEASE_APK) 2>/dev/null || shasum -a 256 $(OUT)/$(RELEASE_APK)) | cut -d" " -f1); \
 	printf '{\n  "versionCode": %s,\n  "versionName": "%s",\n  "url": "%s/%s",\n  "sha256": "%s",\n  "minSupportedVersionCode": 1,\n  "rolloutPercent": 100\n}\n' \
 	  "$(VERSION_CODE)" "$(VERSION_NAME)" "$(MANIFEST_URL_BASE)" "$(RELEASE_APK)" "$$SHA" \
 	  > $(OUT)/vibe-latest.json

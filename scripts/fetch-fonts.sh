@@ -5,7 +5,7 @@
 # tracked source-of-truth for WHERE each font came from and how to reproduce the
 # deployed set. Run it on a fresh device/checkout to populate vibe/fonts/.
 #
-# Fonts are loaded by app/jni/font.c (and engine/raster.c on Kindle/iOS):
+# Fonts are loaded by engine/raster.c (every host: Android, Kindle, iOS):
 #   - Inter-Regular.ttf  primary UI/text font (tracked in testbed/fonts/)
 #   - Inter-Bold.ttf     ctx.setFont(size, 'bold')
 #   - default.ttf        fallback UI font when Inter is absent
@@ -16,11 +16,12 @@
 # Emoji note: we deliberately use the MONOCHROME Noto Emoji (glyf outlines), not
 # the system NotoColorEmoji.ttf. stb_truetype can't read CBDT color bitmaps, and
 # the framebuffer text path is single-color — a black outline mask is what e-ink
-# wants. See app/jni/font.c fallback chain.
+# wants. See build_fallback_chain() in engine/raster.c.
 #
 # Usage: bash scripts/fetch-fonts.sh
 #
-# License: all fonts below are OFL 1.1 / MIT — redistributable. Sources:
+# License: OFL 1.1, MIT + Bitstream Vera (Hack) and Apache-2.0 (default.ttf);
+# all redistributable. License texts: tools/ios/font-licenses/. Sources:
 
 set -e
 
@@ -100,9 +101,20 @@ for f in Inter-Regular.ttf Inter-Bold.ttf; do
   fi
 done
 
-echo "Done. Fonts in $FONTS_DIR"
+# Noto Sans CJK SC 2.004 — unchanged CFF outlines, SIL OFL 1.1 (license text:
+# tools/ios/font-licenses/NotoCJK-LICENSE.txt). Pinned upstream revision and
+# SHA-256 (iOS staging and scripts/release.sh check it too). 16 MB, so an
+# existing copy with the right hash is kept instead of re-downloaded.
+CJK_SHA=2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b
+cjk_sha() { local f="$FONTS_DIR/NotoSansCJKsc-Regular.otf"; [ -f "$f" ] || return 0; { sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; } | cut -d' ' -f1; }
+if [ "$(cjk_sha)" = "$CJK_SHA" ]; then
+  echo "-> NotoSansCJKsc-Regular.otf (present, sha256 ok)"
+else
+  fetch NotoSansCJKsc-Regular.otf \
+    "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf"
+  if [ "$(cjk_sha)" != "$CJK_SHA" ]; then
+    echo "   ERROR: NotoSansCJKsc-Regular.otf sha256 mismatch"; rm -f "$FONTS_DIR/NotoSansCJKsc-Regular.otf"; exit 1
+  fi
+fi
 
-# Noto Sans CJK SC 2.004 — unchanged CFF outlines, SIL OFL 1.1.
-# Pinned upstream revision; iOS staging validates SHA-256.
-fetch NotoSansCJKsc-Regular.otf \
-  "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf"
+echo "Done. Fonts in $FONTS_DIR"

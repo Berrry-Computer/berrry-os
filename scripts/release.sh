@@ -15,11 +15,11 @@
 #   scripts/release.sh --draft               # publish as a draft first
 #   scripts/release.sh --bootstrap           # also refresh the bootstrap tag
 #   scripts/release.sh --dry-run             # build artifacts, publish nothing
+#                                            # (stops before any gh call)
 #   scripts/release.sh --box                 # build on the Ascii Box, then publish
-#   scripts/release.sh --skip-build          # publish artifacts already in build/
-#                                            # (e.g. produced by box-build.sh,
-#                                            #  which signs with the keystore
-#                                            #  kept on the build box)
+#   scripts/release.sh --skip-build          # publish an APK + manifest already
+#                                            # in build/ (e.g. from an earlier
+#                                            # --box --dry-run of the same HEAD)
 #
 # Signing:
 #   KEYSTORE_PATH / KEYSTORE_PASS / KEY_ALIAS must point at the release key.
@@ -28,12 +28,32 @@
 #   replace it (which means uninstall — and uninstalling takes the entire
 #   on-device userland with it). --debug-key exists for testing installs on a
 #   fresh device and must never be used for a published release.
+#
+# Environment:
+#   REPO         owner/name on GitHub. Default: derived from `git remote
+#                get-url origin` (git@github.com:Owner/name.git or https).
+#   ALLOW_DIRTY  set to 1 to publish from a tree with uncommitted tracked
+#                changes. Without it a dirty tree is refused (a --dry-run
+#                only warns), since the APK is built from the working copy
+#                and the release would not match the tagged commit.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-REPO="${REPO:-Strawberry-Computer/berrry-os}"
+# owner/name from origin, so a renamed org/repo can't leave a stale slug here.
+origin_slug() {
+  local url; url="$(git remote get-url origin 2>/dev/null)" || return 1
+  url="${url%.git}"
+  case "$url" in
+    git@github.com:*)       echo "${url#git@github.com:}" ;;
+    ssh://git@github.com/*) echo "${url#ssh://git@github.com/}" ;;
+    https://github.com/*)   echo "${url#https://github.com/}" ;;
+    *) return 1 ;;
+  esac
+}
+REPO="${REPO:-$(origin_slug || true)}"
+[ -n "$REPO" ] || { echo "cannot derive REPO from origin; set REPO=Owner/name" >&2; exit 2; }
 BOOTSTRAP_TAG="${BOOTSTRAP_TAG:-bootstrap}"
 BOOTSTRAP_SRC="${BOOTSTRAP_SRC:-build/bootstrap-aarch64.tar.gz}"
 
@@ -46,7 +66,7 @@ for arg in "$@"; do
     --debug-key)  DEBUG_KEY=1 ;;
     --skip-build) SKIP_BUILD=1 ;;
     --box)        BOX=1 ;;
-    -h|--help)    sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help)    sed -n '2,38p' "$0"; exit 0 ;;
     *) echo "unknown flag: $arg" >&2; exit 2 ;;
   esac
 done
@@ -71,11 +91,26 @@ elif [ -z "${KEYSTORE_PATH:-}" ]; then
   exit 2
 fi
 
+HEAD_SHA="$(git rev-parse HEAD)"
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-  echo "WARNING: tree is dirty; $VERSION_NAME will not describe what shipped." >&2
+  if [ "${ALLOW_DIRTY:-0}" = 1 ]; then
+    echo "WARNING: ALLOW_DIRTY=1 — tree is dirty; $VERSION_NAME will not describe what shipped." >&2
+  elif [ "$DRY" = 1 ]; then
+    echo "WARNING: tree is dirty (allowed for --dry-run only; a real release refuses)." >&2
+  else
+    echo "Refusing to release from a dirty tree: the APK is built from the working" >&2
+    echo "copy, so $TAG would not match $HEAD_SHA. Commit or stash, or set ALLOW_DIRTY=1." >&2
+    git status --short --untracked-files=no >&2
+    exit 2
+  fi
+fi
+# gh creates the tag on GitHub at --target, so the commit has to be there.
+if [ "$DRY" != 1 ] && [ -z "$(git branch -r --contains "$HEAD_SHA" 2>/dev/null)" ]; then
+  echo "HEAD $HEAD_SHA is not on any remote branch; push it first (the tag is created on GitHub)." >&2
+  exit 2
 fi
 
-log "version $VERSION_CODE ($VERSION_NAME) -> tag $TAG"
+log "version $VERSION_CODE ($VERSION_NAME) -> tag $TAG at $HEAD_SHA on $REPO"
 
 # --- 1. APK + updater manifest -------------------------------------------
 if [ "$BOX" = 1 ]; then
@@ -125,45 +160,94 @@ fi
 
 # --- 2. Widget payload ----------------------------------------------------
 # Mirrors `make push`: everything the app reads from /sdcard/berry-os/vibe.
-# Deliberately excludes vibe/data — that is where a device keeps user content,
-# and an upgrade must not overwrite it.
+# Deliberately excludes vibe/data (except the updater config below) — that is
+# where a device keeps user content, and an upgrade must not overwrite it.
 log "assemble widget payload"
-bash scripts/fetch-fonts.sh >/dev/null
+
+# Fonts are the one git-ignored input: vibe/fonts is filled by fetch-fonts.sh.
+# Run it (it fails on a bad download) and then check the exact set we ship.
+bash scripts/fetch-fonts.sh >/dev/null || { echo "scripts/fetch-fonts.sh failed — payload needs the fonts" >&2; exit 1; }
+FONTS=(default.ttf Inter-Regular.ttf Inter-Bold.ttf Hack-Regular.ttf Hack-Bold.ttf
+       NotoEmoji.ttf NotoSansSymbols.ttf NotoSansSymbols2-Regular.ttf NotoSansCJKsc-Regular.otf)
+CJK_SHA=2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b
+for f in "${FONTS[@]}"; do
+  [ -s "vibe/fonts/$f" ] || { echo "missing vibe/fonts/$f after fetch-fonts.sh" >&2; exit 1; }
+done
+got="$( { sha256sum vibe/fonts/NotoSansCJKsc-Regular.otf 2>/dev/null || shasum -a 256 vibe/fonts/NotoSansCJKsc-Regular.otf; } | cut -d' ' -f1)"
+[ "$got" = "$CJK_SHA" ] || { echo "NotoSansCJKsc-Regular.otf sha256 $got != pinned $CJK_SHA" >&2; exit 1; }
 
 STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE/vibe/fonts" "$STAGE/vibe/data/services"
+mkdir -p "$STAGE/vibe/fonts/licenses" "$STAGE/vibe/data/services"
 # Stage the committed tree, not the working copy: the platform dir accumulates
 # runtime data the host runner and the on-device app write (data/cache,
-# data/notes, .agent-handoff.json, ...). Those are gitignored, so a git export
-# leaves them out, and the payload then describes exactly what $VERSION_NAME says.
-git archive --format=tar HEAD vibe/android | tar x -C "$STAGE"
-cp vibe/fonts/* "$STAGE/vibe/fonts/" 2>/dev/null || true
-cp vibe/*.css "$STAGE/vibe/" 2>/dev/null || true
-if [ -d vibe/claude-node ]; then
-  mkdir -p "$STAGE/vibe/claude-node"
-  # Our hosting shims only. cli.js is Claude Code itself and is not ours to
-  # redistribute — see NOTICE.md.
-  for f in launch.cjs bun-shim.js; do
-    [ -f "vibe/claude-node/$f" ] && cp "vibe/claude-node/$f" "$STAGE/vibe/claude-node/"
-  done
-fi
+# data/notes, .agent-handoff.json, ...), and vibe/claude-node holds Claude
+# Code itself (cli.js, bundle/), which is not ours to redistribute. All of
+# that is gitignored, so a git export of HEAD leaves it out and the payload
+# describes exactly what $VERSION_NAME says.
+#   vibe/android      every widget, lib and service
+#   vibe/claude-node  our Bun shim + launcher + vendored ws (no cli.js)
+#   vibe/codex        codex wrapper + loopback proxy (no binary)
+#   vibe/fx           fx wrapper (no fx-aarch64)
+#   vibe/browser.css  WebView stylesheet
+git archive --format=tar HEAD \
+  vibe/android vibe/claude-node vibe/codex vibe/fx vibe/browser.css \
+  | tar x -C "$STAGE"
+# Copy one committed file out of HEAD. A --dry-run of a dirty tree may use a
+# file that is not committed yet (with a warning); a real release may not.
+from_head() {
+  if git cat-file -e "HEAD:$1" 2>/dev/null; then
+    git show "HEAD:$1" > "$2"
+  elif [ "$DRY" = 1 ] && [ -f "$1" ]; then
+    echo "WARNING: $1 is not committed at HEAD; dry run uses the working copy" >&2
+    cp "$1" "$2"
+  else
+    echo "$1 is not committed at HEAD" >&2; exit 1
+  fi
+}
+from_head LICENSE   "$STAGE/vibe/LICENSE"
+from_head NOTICE.md "$STAGE/vibe/NOTICE.md"
+for f in "${FONTS[@]}"; do cp "vibe/fonts/$f" "$STAGE/vibe/fonts/"; done
+# Font licenses: Apache-2.0 (default.ttf = Droid Sans Mono), OFL-1.1 (Inter,
+# Noto Emoji, Noto Sans Symbols 1/2), Noto CJK's OFL, Hack's MIT + Bitstream
+# Vera, plus the per-face copyright notice.
+for f in tools/ios/font-licenses/{Fonts-NOTICE.txt,Apache-2.0.txt,OFL-1.1.txt,NotoCJK-LICENSE.txt,Hack-LICENSE.md} \
+         testbed/fonts/Inter-LICENSE.txt; do
+  from_head "$f" "$STAGE/vibe/fonts/licenses/$(basename "$f")"
+done
 
 # Point the on-device updater service at this repo's releases. The manifest
 # name is stable, so latest/download always resolves to the newest one.
+# services/updater/index.js reads it data-relative: env.fs.read('services/updater.json').
 cat > "$STAGE/vibe/data/services/updater.json" <<JSON
 {
   "manifestUrl": "https://github.com/$REPO/releases/latest/download/vibe-latest.json"
 }
 JSON
 
-tar czf "build/$PAYLOAD" -C "$STAGE" vibe
+# Belt and braces: nothing that is not ours to ship, and no binaries
+# outside fonts/ (codex/fx binaries are fetched on-device, never shipped).
+bad="$(cd "$STAGE" && find vibe \( -name 'cli.js*' -o -path 'vibe/claude-node/bundle' \
+        -o -name 'fx-aarch64' -o -name '*.so' -o -name '*.apk' \) -print)"
+while IFS= read -r f; do
+  case "$(head -c 4 "$STAGE/$f" | od -An -tx1 | tr -d ' ')" in
+    7f454c46) bad="$bad $f" ;;   # ELF
+  esac
+done < <(cd "$STAGE" && find vibe -type f ! -path 'vibe/fonts/*')
+[ -z "$bad" ] || { echo "payload contains files it must not ship: $bad" >&2; exit 1; }
+
+# No macOS xattrs/AppleDouble in the archive (GNU tar warns on every entry).
+TAR_OPTS=()
+tar --no-xattrs --no-mac-metadata -cf /dev/null -C "$STAGE" vibe/LICENSE 2>/dev/null \
+  && TAR_OPTS=(--no-xattrs --no-mac-metadata)
+COPYFILE_DISABLE=1 tar ${TAR_OPTS[@]+"${TAR_OPTS[@]}"} -czf "build/$PAYLOAD" -C "$STAGE" vibe
 echo "payload: build/$PAYLOAD ($(du -h "build/$PAYLOAD" | cut -f1))"
 
 (cd build && shasum -a 256 "$APK" "$PAYLOAD" > "SHA256SUMS-$VERSION_CODE.txt")
 
 if [ "$DRY" = 1 ]; then
   log "dry run — artifacts in build/, nothing published"
-  ls -la "build/$APK" "build/$PAYLOAD" build/vibe-latest.json
+  ls -la "build/$APK" "build/$PAYLOAD" build/vibe-latest.json "build/SHA256SUMS-$VERSION_CODE.txt"
+  echo "would run: gh release create $TAG --repo $REPO --target $HEAD_SHA ..."
   exit 0
 fi
 
@@ -188,7 +272,7 @@ userland, published once under the \`$BOOTSTRAP_TAG\` tag:
 MD
 )"
 
-GH_ARGS=(release create "$TAG" --repo "$REPO" --title "Berrry OS $VERSION_NAME" --notes "$NOTES")
+GH_ARGS=(release create "$TAG" --repo "$REPO" --target "$HEAD_SHA" --title "Berrry OS $VERSION_NAME" --notes "$NOTES")
 [ "$DRAFT" = 1 ] && GH_ARGS+=(--draft)
 gh "${GH_ARGS[@]}" \
   "build/$APK" \

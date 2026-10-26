@@ -15,7 +15,7 @@
 # Requires: adb (with the phone in USB debugging), curl, tar.
 set -eu
 
-REPO="${REPO:-Strawberry-Computer/berrry-os}"
+REPO="${REPO:-Berrry-Computer/berrry-os}"
 BOOTSTRAP_TAG="${BOOTSTRAP_TAG:-bootstrap}"
 TAG=""
 WITH_BOOTSTRAP=0

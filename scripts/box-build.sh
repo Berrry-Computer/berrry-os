@@ -1,112 +1,25 @@
 #!/usr/bin/env bash
-# Per-release Vibe build on an Ascii Box (https://box.ascii.dev/).
+# box-build.sh — RETIRED. Use scripts/release.sh (with --box to build on the
+# Ascii Box).
 #
-# Forks the base snapshot, ssh-runs `make apk-release`, copies the signed
-# APK + manifest into the CDN box's nginx root (or your S3 bucket), and
-# deletes the fork.
+# This used to fork a box snapshot, run `make apk-release` and scp the APK to a
+# self-hosted nginx CDN box. It could not produce a correct release:
+#   - `git fetch --depth 1` made `git rev-list --count HEAD` = 1, so every APK
+#     shipped versionCode 1 (a downgrade that no device would accept);
+#   - it built origin/$REPO_BRANCH, not the commit you were releasing;
+#   - it never passed MANIFEST_URL_BASE, so vibe-latest.json pointed at
+#     https://example.invalid;
+#   - it uploaded to the old CDN box instead of GitHub Releases, which is what
+#     the shipped updater config and install-berrry.sh read.
 #
-# Env vars:
-#   BOX_API_KEY            (required)
-#   BOX_SNAPSHOT_ID        (required, from .box-snapshot-id)
-#   BOX_CDN_HOST           (required for cdn-host upload mode)
-#   BOX_CDN_BOX_ID         (required for cdn-host upload mode; passed to scp)
-#   KEYSTORE_REMOTE_PATH   (required, e.g. /run/secrets/vibe-release.keystore)
-#   KEYSTORE_PASS          (required)
-#   KEY_ALIAS              default: vibe-release
-#   REPO_BRANCH            default: main
-#   UPLOAD_MODE            'cdn-host' (default) or 'local' (just scp back to laptop)
-#   LOCAL_OUT              if UPLOAD_MODE=local, where to drop the APK (default ./out)
-
-set -euo pipefail
-
-: "${BOX_API_KEY:?must set BOX_API_KEY}"
-: "${BOX_SNAPSHOT_ID:?must set BOX_SNAPSHOT_ID (the vibe-base fork id)}"
-: "${KEYSTORE_REMOTE_PATH:?must set KEYSTORE_REMOTE_PATH}"
-: "${KEYSTORE_PASS:?must set KEYSTORE_PASS}"
-
-KEY_ALIAS="${KEY_ALIAS:-vibe-release}"
-REPO_BRANCH="${REPO_BRANCH:-main}"
-UPLOAD_MODE="${UPLOAD_MODE:-cdn-host}"
-LOCAL_OUT="${LOCAL_OUT:-./out}"
-
-API="https://ascii.dev/api/box/v1"
-AUTH=(-H "Authorization: Bearer $BOX_API_KEY")
-
-log() { printf '\n=== %s ===\n' "$*"; }
-
-cleanup() {
-  if [ -n "${FORK_ID:-}" ]; then
-    log "cleanup: delete fork $FORK_ID"
-    curl -sS -X DELETE "$API/boxes/$FORK_ID" "${AUTH[@]}" || true
-  fi
-}
-trap cleanup EXIT
-
-log "fork snapshot $BOX_SNAPSHOT_ID"
-FORK_ID=$(curl -sS -X POST "$API/boxes/$BOX_SNAPSHOT_ID/fork" "${AUTH[@]}" \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"vibe-build-'"$(date +%s)"'","ttlSeconds":1800}' \
-  | jq -r .id)
-echo "fork id: $FORK_ID"
-
-log "wait until fork ssh-ready"
-for i in $(seq 1 60); do
-  state=$(curl -sS "$API/boxes/$FORK_ID" "${AUTH[@]}" | jq -r .state)
-  [ "$state" = "running" ] && break
-  sleep 2
-done
-SSH_HOST=$(curl -sS "$API/boxes/$FORK_ID" "${AUTH[@]}" | jq -r .ip)
-SSH="ssh -o StrictHostKeyChecking=accept-new user@$SSH_HOST"
-
-log "build on fork"
-$SSH bash <<EOF
-set -euo pipefail
-cd \$HOME/work/berry-os
-git fetch --depth 1 origin "$REPO_BRANCH"
-git checkout FETCH_HEAD
-git submodule update --init --recursive --depth 1 || true
-
-VERSION_CODE=\$(git rev-list --count HEAD)
-VERSION_NAME=\$(git describe --tags --always --dirty)
-
-export KEYSTORE_PATH="$KEYSTORE_REMOTE_PATH"
-export KEYSTORE_PASS="$KEYSTORE_PASS"
-export KEY_ALIAS="$KEY_ALIAS"
-
-make apk-release \\
-  SDK="\$ANDROID_HOME" \\
-  NDK="\$ANDROID_HOME/ndk/28.0.13004108" \\
-  VERSION_CODE="\$VERSION_CODE" \\
-  VERSION_NAME="\$VERSION_NAME"
-
-ls -la build/vibe-os-\$VERSION_CODE.apk build/vibe-latest.json
-EOF
-
-log "pull build outputs back"
-mkdir -p "$LOCAL_OUT"
-scp -o StrictHostKeyChecking=accept-new \
-  "user@$SSH_HOST:work/berry-os/build/vibe-latest.json" \
-  "user@$SSH_HOST:work/berry-os/build/vibe-os-*.apk" \
-  "$LOCAL_OUT/"
-
-case "$UPLOAD_MODE" in
-  cdn-host)
-    : "${BOX_CDN_HOST:?must set BOX_CDN_HOST for cdn-host upload mode}"
-    : "${BOX_CDN_BOX_ID:?must set BOX_CDN_BOX_ID for cdn-host upload mode}"
-    CDN_SSH_HOST=$(curl -sS "$API/boxes/$BOX_CDN_BOX_ID" "${AUTH[@]}" | jq -r .ip)
-    log "upload to cdn box $BOX_CDN_BOX_ID ($CDN_SSH_HOST)"
-    scp -o StrictHostKeyChecking=accept-new \
-      "$LOCAL_OUT"/vibe-latest.json "$LOCAL_OUT"/vibe-os-*.apk \
-      "user@$CDN_SSH_HOST:/var/www/box/"
-    echo "release URL: https://$BOX_CDN_HOST/vibe-latest.json"
-    ;;
-  local)
-    log "local mode: artifacts in $LOCAL_OUT"
-    ;;
-  *)
-    echo "unknown UPLOAD_MODE: $UPLOAD_MODE" >&2
-    exit 2
-    ;;
-esac
-
-log "done"
+# scripts/release.sh replaces it end to end: versionCode from the full local
+# history, the APK built from your HEAD (on the long-lived build box via
+# scripts/box-rebuild.sh when you pass --box, signed with the key that lives
+# there), the manifest URL pointing at the GitHub release, and the payload
+# published next to it. See docs/releases.md.
+echo "scripts/box-build.sh is retired: it built versionCode 1 from origin/main" >&2
+echo "with a manifest pointing at example.invalid. Use instead:" >&2
+echo "  scripts/release.sh --box --dry-run   # build on the Ascii Box, publish nothing" >&2
+echo "  scripts/release.sh --box             # build on the Ascii Box + publish" >&2
+echo "See docs/releases.md." >&2
+exit 2

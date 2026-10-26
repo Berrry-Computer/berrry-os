@@ -68,8 +68,9 @@ Notes:
 | --- | --- | --- | --- |
 | JavaScriptCore (`jsc-android` 250231.0.0; benchmarks only, not shipped in any app) | `scripts/setup-jsc.sh` → `third_party/jsc/`, used by `tools/android/js-bench-android.sh` and `app/ios/JSBench` | BSD-2-Clause (package); JavaScriptCore itself is LGPL-2.1 / BSD | https://www.npmjs.com/package/jsc-android |
 | QuickJS 2026-06-04 | `make ndk` (linked into the Android `libvibe.so`), `scripts/build-testbed.sh`, `tools/kindle/build-berrry-js-runner.sh`, `scripts/build-ios.sh` (also linked into the iOS app) | MIT | https://bellard.org/quickjs/ |
-| Hack Regular / Bold | `scripts/fetch-fonts.sh` → `vibe/fonts/` | MIT + Bitstream Vera License | https://github.com/source-foundry/Hack |
+| Hack Regular / Bold | `scripts/fetch-fonts.sh` → `vibe/fonts/` (license text: `tools/ios/font-licenses/Hack-LICENSE.md`) | MIT + Bitstream Vera License | https://github.com/source-foundry/Hack |
 | Noto Emoji, Noto Sans Symbols, Noto Sans Symbols 2 | `scripts/fetch-fonts.sh` → `vibe/fonts/` | SIL OFL 1.1 | https://github.com/google/fonts |
+| Noto Sans CJK SC Regular 2.004 (`NotoSansCJKsc-Regular.otf`, unmodified; Copyright 2014-2021 Adobe), pinned to noto-cjk revision `f8d157532fbfaeda587e826d4cd5b21a49186f7c`, SHA-256 `2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b` | `scripts/fetch-fonts.sh` → `vibe/fonts/` (license text: `tools/ios/font-licenses/NotoCJK-LICENSE.txt`) | SIL OFL 1.1 | https://github.com/notofonts/noto-cjk |
 | Alpine Linux minirootfs (armv7, Kindle terminal userland) | `tools/kindle/prepare-alpine-rootfs.sh` | MIT (Alpine base); individual packages vary | https://alpinelinux.org/ |
 | Codex CLI 0.164.0 (Android aarch64-musl artifact) | `scripts/install-codex.sh` | Apache-2.0 | https://github.com/openai/codex |
 | Codex CLI 0.164.0 (ARMv7 cross build, tag `rust-v0.164.0`) | `tools/kindle/build-codex-armv7.sh` | Apache-2.0 | https://github.com/openai/codex |
@@ -306,12 +307,17 @@ ripgrep, fd, jq, tmux, gh, and others. Each keeps its upstream license
 bootstrap tarball, ship the corresponding source offer required by the GPL
 components. The tarball is not part of this repository.
 
-A built APK also contains, copied from the NDK and bootstrap:
+A built Android APK contains only our `libvibe.so` (the engine, with QuickJS
+linked in; see "Fetched at build time") and `classes.dex`. It no longer bundles
+ICU or expat: those were leftovers of the removed WPE WebKit experiment.
 
-| Component | License | Upstream |
-| --- | --- | --- |
-| `libicu{uc,i18n,data}.so` | Unicode License (ICU) | https://icu.unicode.org/ |
-| `libexpat.so` | MIT | https://libexpat.github.io/ |
+The release widget payload (`berrry-payload-<versionCode>.tar.gz`, built by
+`scripts/release.sh`) contains our committed `vibe/` tree (widgets, the
+`vibe/claude-node` hosting shims with the vendored `ws`, and the `vibe/codex`
+and `vibe/fx` wrappers; never Claude Code's `cli.js`/`bundle/` or any Codex/Fx
+binary), plus `LICENSE`, this file, and the fonts from `scripts/fetch-fonts.sh`
+(Inter, Droid Sans Mono as `default.ttf`, Hack, Noto Emoji, Noto Sans Symbols
+1/2, Noto Sans CJK SC) with their license texts under `vibe/fonts/licenses/`.
 
 ## Referenced, not included
 
