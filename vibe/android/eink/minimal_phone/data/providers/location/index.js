@@ -129,8 +129,8 @@ function get(env, opts) {
 //
 // One shared LocationListener proxy is registered against every source, so first
 // fix wins and a single removeUpdates() tears everything down (no cross-proxy
-// release race). There is no setTimeout in the JSC bridge, so this has NO internal
-// timeout — callers should take get() (last-known) as the immediate value and
+// release race). There is no setTimeout in the engine (only env.timer /
+// env.timeout, bound to the calling widget), so this has NO internal timeout — callers should take get() (last-known) as the immediate value and
 // treat a getFresh result as an upgrade when it lands.
 var FRESH_TRY = ['gps', 'network'];
 

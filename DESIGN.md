@@ -7,7 +7,7 @@ Native canvas-based widget OS for the Minimal Phone (600x800 e-ink, QWERTY keybo
 ```
 NativeActivity (C)
   └── ANativeWindow → direct pixel buffer (600x800)
-  └── libjsc.so (JavaScriptCore, JIT + WASM)
+  └── QuickJS (shared engine/*.c, hosted by app/jni/host_android.c)
   └── AInputQueue → keyboard + touch events
   └── stb_truetype → font rendering
   └── inotify → hot reload on file changes
@@ -130,7 +130,7 @@ export default {
 
 ## Drawing API (ctx)
 
-Mapped from JSC to C functions that write directly to the pixel buffer.
+Mapped from QuickJS to C functions (engine/canvas.c, engine/raster.c) that write directly to the pixel buffer.
 
 ```js
 ctx.clear(color)
@@ -380,7 +380,7 @@ The filename IS the generation spec. Parsing `interactive.timer.pomodoro@medium+
 ## Build
 
 - Pure C + NDK (`NativeActivity`)
-- `libjsc.so` from `jsc-android` npm package (React Native's prebuilt)
+- QuickJS, compiled into `libvibe.so` with the shared `engine/*.c`
 - `stb_truetype.h` for font rendering
 - ~10MB APK total
 - Set as default launcher via manifest intent filter

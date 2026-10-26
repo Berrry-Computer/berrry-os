@@ -128,7 +128,7 @@ function drawGlyph(ctx, kind, cx, cy, s) {
 // ---------- combat ----------
 
 function rand(env) {
-  // small variance; Math.random is fine inside widget JSC
+  // small variance; Math.random is fine inside widget JS
   return 0.85 + Math.random() * 0.15;
 }
 

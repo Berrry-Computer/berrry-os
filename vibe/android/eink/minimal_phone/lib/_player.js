@@ -6,13 +6,13 @@
 // Contract: docs/background-jobs.md ("media").
 //
 // env.jni hands out handles as GC-tracked wrapper objects: when JS drops the
-// wrapper the slot is reclaimed (jni_bridge.c handle_js_finalize) and the
+// wrapper the slot is reclaimed (jni_bridge_qjs.c handle_js_finalize) and the
 // MediaPlayer with it. The live player is therefore pinned right after
 // newObject with env.jni.pin(mp) -> int (native >= APK 1221); that number is
 // what cacheShared holds, what every later call uses, and what release()
 // gets in the end. On an older native without pin, the wrapper itself is
 // kept in _live below, keyed by slot number, for as long as this module
-// lives: a full JSC teardown (editing _stdlib.js, a native reload) empties
+// lives: a full JS context reload (editing _stdlib.js, a native reload) empties
 // _live, the stored number then names a slot this context never saw, and it
 // is treated as a dead player and never called (the slot may already belong
 // to something else); the orphaned MediaPlayer stops once Java GC finalizes
@@ -39,7 +39,7 @@ var _live = {};   // slot number -> JNI wrapper of the live player (no-pin fallb
 
 // The player still preparing, if any: {seq, mp, proxies}. It is released the
 // moment a newer play()/stop()/timeout supersedes it, which also cancels the
-// prepareAsync. Module state, so a JSC teardown forgets it (the player is then
+// prepareAsync. Module state, so a JS context reload forgets it (the player is then
 // left to Java GC, as with _live).
 var _pending = null;
 
@@ -88,7 +88,7 @@ function defaults() {
     error: null,
     volume: 1,
     seq: 0,
-    pinned: false,     // handle is an env.jni.pin() number (survives JSC teardown)
+    pinned: false,     // handle is an env.jni.pin() number (survives a JS context reload)
     queueKey: null,    // what the owner considers the queue identity
     owner: null,
     startedAt: 0       // when the current play() began preparing
@@ -218,7 +218,7 @@ function dropPending(env) {
   }
 }
 
-// Forget a handle that turned out to be dead (process restart or JSC
+// Forget a handle that turned out to be dead (process restart or JS context
 // teardown: the number in cacheShared outlived the wrapper it named).
 function reset(env, st) {
   if (st.handle > 0) delete _live[st.handle];
@@ -566,7 +566,7 @@ function resume(env) {
   if (st.playing || st.buffering) return;
   if (!st.queue.length) return;
   if (!liveHandle(st)) {
-    // No live player (process restart, JSC teardown, failed stream, or a
+    // No live player (process restart, JS context reload, failed stream, or a
     // track skipped while paused): rebuild one at the remembered position.
     play(env, { position: isStream(st) ? 0 : st.position });
     return;
@@ -753,7 +753,7 @@ function poll(env, cb) {
 }
 
 // State lives in cacheShared, so there is nothing to re-attach after a widget
-// hot reload. After a process restart or JSC teardown the stored handle names
+// hot reload. After a process restart or JS context reload the stored handle names
 // a slot this context never saw: clear it now rather than on the first call.
 function adopt(env) {
   var st = status(env);

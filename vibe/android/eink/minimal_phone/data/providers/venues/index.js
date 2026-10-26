@@ -3,7 +3,7 @@
 //
 // READ returns the cached summary immediately (may be empty/partial) plus freshness
 // meta; a widget/CLI never blocks on the network. REFRESH enqueues a background
-// sweep — JSC can't spawn processes, so it drops a request marker that an external
+// sweep — widget JS can't spawn processes, so it drops a request marker that an external
 // `venue-fetch --fill --rebuild` runner services, writing progress the read reports.
 // Everything read here is produced by the standalone scripts; this is just the
 // unified read/refresh/stale surface (see docs/source-registry/README.md).

@@ -17,7 +17,7 @@ function scanDirsFor(env) {
 
 // Cheap mtime probe: a new photo (from the Camera app) bumps the containing
 // directory's mtime, so we can re-scan only when something actually changed.
-// Gallery is a singleton — env.back() doesn't destroy it (see jsc_bridge.c),
+// Gallery is a singleton — env.back() doesn't destroy it (nav policy in lib/_runtime.js),
 // so init()/scanImages() runs once per process. Without this, photos captured
 // after the first open never show up until a process restart.
 function dirsChangedSince(env, t) {

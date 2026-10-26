@@ -650,7 +650,7 @@ function pgTimers(ctx, env, s, y) {
   d.code('env.cancelTimers() — stop both');
   d.sp(8);
 
-  d.code('env.log(msg) — logcat (tag Vibe/JSC)');
+  d.code('env.log(msg) — logcat (tag VibeQJS)');
   ctx.setFont(FONT.body);
   drawButton(ctx, env, 'Log Message', MARGIN, d.y, 360, h, 'do_log');
   if (env.input.hit === 'do_log') env.log('Manual log test at ' + new Date().toISOString());

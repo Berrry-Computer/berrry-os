@@ -250,7 +250,7 @@ typedef struct TtfFont {
     size_t len;
     int loaded;
     char path[512];
-    /* Symbol fallback chain, mirroring app/jni/font.c on the Android side: if
+    /* Symbol fallback chain (build_fallback_chain in raster.c, every host): if
      * the primary face has no glyph for a codepoint, walk the chain before
      * giving up. Without it every arrow, check, star and suit drew as a blank
      * or a box on Kindle, which is why widgets had started degrading their
@@ -901,8 +901,9 @@ int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
                                      char **active_specp, char **active_widget_pathp,
                                      RouteStack *route_stack);
 void parked_timers_clear(void);
-/* An arrival from outside (a deep link) starts from the root, as Android's
- * jsc_nav_reset does: drop the stack and show its root. >0 if switched. */
+/* An arrival from outside (a deep link) starts from the root on every host
+ * (Android: apply_pending_link in host_android.c): drop the stack and show
+ * its root. >0 if switched. */
 int unwind_route_to_root(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst env_obj,
                          char **state_pathp, char **active_specp, char **active_widget_pathp,
                          RouteStack *route_stack);

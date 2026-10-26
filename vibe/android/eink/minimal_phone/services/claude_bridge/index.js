@@ -1,6 +1,7 @@
 // claude_bridge — file-trigger dispatcher for the `vibe-data` CLI.
 //
-// Subscribes to the global 'claude_query' event (emitted from main.c when
+// Subscribes to the global 'claude_query' event (emitted by check_claude_query
+// in app/jni/host_android.c when
 // /sdcard/berry-os/vibe/claude-query.json appears). Routes the request to
 // a provider under data/providers/ and writes the result to claude-reply.json.
 //

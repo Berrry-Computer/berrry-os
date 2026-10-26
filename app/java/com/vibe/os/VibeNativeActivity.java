@@ -80,7 +80,7 @@ public class VibeNativeActivity extends NativeActivity {
     private OrientationEventListener orientationListener;
     private int deviceOrientationDegrees = 0;
 
-    /* Native callbacks implemented in jni_bridge.c via RegisterNatives. */
+    /* Native callbacks implemented in app/jni/jni_bridge_qjs.c (register_ime_natives) via RegisterNatives. */
     public static native void nativeOnImeCommit(String text);
     public static native void nativeOnImeBackspace(int count);
     public static native void nativeOnImeKey(int keycode);

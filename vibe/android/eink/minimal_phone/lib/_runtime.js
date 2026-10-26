@@ -1,8 +1,8 @@
 // _runtime.js -- the JS input kernel (architecture layer 3, step 2).
 //
-// One file, loaded by BOTH native engines right after _stdlib.js:
-//   Android   app/jni/jsc_bridge.c   (JavaScriptCore)
-//   QuickJS   engine/*.c             (Kindle host, iOS host, Mac host runner)
+// One file, loaded by the shared QuickJS engine (engine/*.c) right after
+// _stdlib.js, on every host: Android (app/jni/host_android.c), Kindle
+// (engine/hosts/kindle.c), iOS (app/ios/Runtime.m) and the Mac host runner.
 //
 // The rule (docs/architecture.md): native = mechanism, JS = policy. C still
 // captures raw events, keeps the hit-zone table, the nav stack storage and the
@@ -33,8 +33,9 @@
 // _stdlib.js or this file) therefore drops keyboard focus and any finger in
 // flight; a reload of one widget does not touch it.
 //
-// Keep it ES5: JavaScriptCore on Android and QuickJS both run it, and it is
-// evaluated before any widget, so it may use nothing from _stdlib.js.
+// Keep it ES5 (house style from when Android's now-deleted JavaScriptCore
+// runtime also ran it), and it is evaluated before any widget, so it may use
+// nothing from _stdlib.js.
 var __runtime = (function () {
   'use strict';
 

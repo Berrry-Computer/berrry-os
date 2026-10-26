@@ -273,7 +273,7 @@ function listApps(env, cb) {
                         function withPkg(pkg) {
                           // getLabel() -> CharSequence. The bridge auto-converts
                           // a String-runtime return straight to a JS string
-                          // (jni_bridge.c:624), and app labels ARE Strings, so
+                          // (make_result_from_return in app/jni/jni_bridge_qjs.c), and app labels ARE Strings, so
                           // lbl is usually the text already. Only a rare non-
                           // String CharSequence comes back as a handle to
                           // toString.
@@ -624,7 +624,7 @@ function radioPlay(env, state, url, cb) {
               if (stale()) { discard(mp); return; }
               state._playerHandle = mp;
               // Park the live handle in env.cache: it survives hot reload /
-              // JSC teardown (same lifetime as the JNI handle itself), so a
+              // JS context reload (same lifetime as the JNI handle itself), so a
               // re-init'd widget can re-adopt the playing stream instead of
               // orphaning it. env.state is reset on init and can't carry it.
               if (env.cache) env.cache('radioHandle', mp);

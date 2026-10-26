@@ -132,7 +132,7 @@ module.exports = {
     drawRow('OS', 'Berrry OS v0.1');
     // Kindle and iOS share the QuickJS runner; Android leaves capabilities unset.
     drawRow('Renderer', kindle ? 'Framebuffer / 8bpp gray' : ios ? 'UIKit / 8bpp gray' : 'Canvas / ABGR');
-    drawRow('Scripting', env.capabilities ? 'QuickJS' : 'JavaScriptCore');
+    drawRow('Scripting', 'QuickJS');
 
     drawDivider();
 

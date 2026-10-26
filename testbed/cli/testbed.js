@@ -130,7 +130,7 @@ function argValue(name, fallback) {
 
 const W = parseInt(argValue('--w', process.env.TESTBED_W || '600'), 10);
 const H = parseInt(argValue('--h', process.env.TESTBED_H || '800'), 10);
-// Panel density. The native bridge (jsc_set_screen_dpi) rewrites PAD/GAP/RULE/
+// Panel density. The engine (apply_stdlib_scale, engine/modules.c) rewrites PAD/GAP/RULE/
 // FONT in place by dpi/160, so a testbed that skips it renders a layout no
 // device actually shows -- which is how the e-ink overlap bugs got missed.
 // Real panels: Minimal Phone 600x800 @210, Pacman 1084x2412 @420.
@@ -796,7 +796,7 @@ async function loadStdlib() {
     console.warn('Warning: _stdlib.js not found');
     return;
   }
-  // Eval stdlib into global scope (same as Android JSC bridge and HTML testbed <script> tag)
+  // Eval stdlib into global scope (same as the QuickJS engine and HTML testbed <script> tag)
   const code = readFileSync(stdlibPath, 'utf-8');
   const fn = new Function(code);
   // Run in global scope so var/function declarations become globals

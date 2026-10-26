@@ -281,7 +281,7 @@ static jobject handle_get(int h) {
     return g_handles[h].ref;
 }
 
-/* Unused (also in jni_bridge.c); kept for parity, marked so -Wall is clean. */
+/* Unused (as it was in the removed JSC jni_bridge.c); kept for parity, marked so -Wall is clean. */
 __attribute__((unused))
 static HandleType handle_type_get(int h) {
     if (h < 1 || h >= JNI_BRIDGE_MAX_HANDLES) return HANDLE_NONE;
@@ -3048,7 +3048,7 @@ static void JNICALL on_hardware_key(JNIEnv* env, jclass cls, jint keycode,
     pthread_mutex_unlock(&g_input_mutex);
 }
 
-/* Implemented in main.c — re-reads the (new) launch intent and requests a render. */
+/* Implemented in host_android.c — re-reads the (new) launch intent and requests a render. */
 extern void vibe_handle_new_intent(void);
 
 static void JNICALL on_new_intent(JNIEnv* env, jclass cls) {

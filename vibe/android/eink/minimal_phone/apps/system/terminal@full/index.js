@@ -150,7 +150,7 @@ var KINDLE_FX_SHELL = '/mnt/us/extensions/berrry-os/bin/berrry-fx-shell';
 var KINDLE_SH = '/bin/sh';
 
 // (Claude Code's TUI glyphs — ⏵ auto-accept, ⏸ plan, ⏺ record, ✻ spinner, ⎿ tree
-// corner — all render natively now via the bundled fallback chain in app/jni/font.c:
+// corner — all render natively now via the bundled fallback chain in engine/raster.c:
 // NotoSansSymbols2 for the Misc-Technical media controls, and a 2.6KB Noto CJK
 // subset for the dentistry-block U+23BF. No glyph remapping needed.)
 

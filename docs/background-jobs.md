@@ -103,7 +103,9 @@ holds its own while decoding.
 
 ## Native
 
-`jsc_check_timers` calls `tick(env)` on a `service.*` widget whose timer fired.
+`services_tick` in `app/jni/host_android.c` (originally `jsc_check_timers` in
+the deleted JSC runtime) calls `tick(env)` on a `service.*` widget whose timer
+fired.
 Before this, a service timer only repainted the nav top and the service itself
 never ran. `VibeNativeActivity` gained `downloadStart/downloadQuery/
 downloadCancel` over the system DownloadManager.

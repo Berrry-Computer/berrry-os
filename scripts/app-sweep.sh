@@ -9,7 +9,7 @@
 #   <outdir>/<name>.log    JS/native errors logged while it was foreground
 #   <outdir>/index.tsv     name<TAB>spec<TAB>label<TAB>errcount
 #
-# `--es navigate <spec>` is routed by apply_launch_intent() in main.c and works
+# `--es navigate <spec>` is routed by apply_launch_intent() in app/jni/host_android.c and works
 # on a live app via onNewIntent, so there is no force-stop between apps.
 set -e
 cd "$(dirname "$0")/.."
@@ -41,7 +41,7 @@ while IFS=$'\t' read -r spec label; do
   sleep "$DELAY"
   $A shell screencap -p /sdcard/scratch/sweep.png </dev/null
   $A pull /sdcard/scratch/sweep.png "$DIR/$name.png" </dev/null >/dev/null 2>&1
-  # JS exceptions surface as "JSC"/"Widget"/"exception"; native ones as F/DEBUG.
+  # JS exceptions surface under the VibeQJS tag ("exception"); native ones as F/DEBUG.
   $A logcat -d 2>/dev/null \
     | grep -aiE 'jsc|vibe|widget' \
     | grep -aiE 'error|exception|fail|not found|undefined is not|null is not|F DEBUG|SIGSEGV' \

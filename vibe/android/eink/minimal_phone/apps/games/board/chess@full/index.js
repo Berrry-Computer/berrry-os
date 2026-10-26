@@ -1007,7 +1007,7 @@ module.exports = {
   },
 
   // Incremental AI search. A depth-3 minimax over a full root move list takes
-  // several seconds in JSC on e-ink — running it in one synchronous call blocks
+  // several seconds in the JS engine on e-ink — running it in one synchronous call blocks
   // the render thread and trips the OS ANR watchdog. Instead we evaluate root
   // moves a few at a time, yielding back to the main loop between batches via a
   // timer. Root moves are independent (no alpha-beta sharing at the root, same

@@ -86,7 +86,7 @@ function drawRepo(ctx, W) {
     { depth: 0, name: 'berry-os', note: 'repo root' },
     { depth: 1, name: 'CLAUDE.md', note: 'agent guide' },
     { depth: 1, name: 'app/', note: 'native shell' },
-    { depth: 2, name: 'jni/', note: 'renderer + JSC' },
+    { depth: 2, name: 'jni/', note: 'Android host + JNI bridge' },
     { depth: 2, name: 'testbed/', note: 'offscreen QA' },
     { depth: 1, name: 'vibe/', note: 'runtime files' },
     { depth: 2, name: 'minimal_phone/', note: 'widgets' },
@@ -125,7 +125,7 @@ function drawRuntime(ctx, W) {
   var laneW = Math.floor((W - PAD * 2 - GAP * 3) / 4);
   var x0 = PAD;
   var xs = [x0, x0 + laneW + GAP, x0 + (laneW + GAP) * 2, x0 + (laneW + GAP) * 3];
-  var labels = ['Native C', 'Widget map', 'JSC bridge', 'JS widget'];
+  var labels = ['Native C', 'Widget map', 'QuickJS engine', 'JS widget'];
   for (var i = 0; i < labels.length; i++) drawLaneHeader(ctx, xs[i], TOP, laneW, labels[i]);
 
   var y1 = 92, y2 = 150, y3 = 208, y4 = 266, y5 = 324;

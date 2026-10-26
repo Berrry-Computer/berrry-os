@@ -15,7 +15,7 @@
 #define WHITE 0xffffffffu
 #define RED   0xff0000ffu   /* ABGR */
 
-/* renderer.c and font.c are Android-bound; a card texture only needs a rect
+/* The real surface (engine/layers_env.c over raster.c) is not linked here; a card texture only needs a rect
  * fill here, and no test card carries a label. */
 void fb_fill_round_rect(FrameBuffer* fb, int x, int y, int w, int h, int r, uint32_t c) {
     (void)r;

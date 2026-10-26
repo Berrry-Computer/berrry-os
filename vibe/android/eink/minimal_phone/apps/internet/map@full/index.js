@@ -217,7 +217,7 @@ var CACHE_REVALIDATE_MS = 24 * 3600 * 1000; // paint instantly, refetch if older
 var PREFETCH = 1.4;                          // fetch a margin so short pans hit
 // Cap cache payloads: low zooms (13-15) return tens of thousands of elements
 // (a z13 tile is ~27MB of geometry). Parsing that synchronously in init on
-// device chokes JSC and blanks the map, so only cache tiles small enough that
+// device chokes the JS engine and blanks the map, so only cache tiles small enough that
 // the parse+classify is cheap. Bigger areas just refetch (the common reopen
 // case is street-level, which is well under the cap).
 var CACHE_MAX_BYTES = 1200000;              // ~1.2MB serialized (skip write/read)
@@ -404,7 +404,7 @@ function buildOverpassQuery(bbox, zoom) {
   // The bbox grows ~4x per zoom step out, so the flat "every road class plus
   // every amenity node" query below was fine at street zoom and catastrophic
   // at city zoom: opening the map over New York at z13 pulled a 37MB Overpass
-  // response, which then had to be JSON-parsed inside JSC. On the phone that
+  // response, which then had to be JSON-parsed inside the JS engine. On the phone that
   // is minutes of GC thrash behind a "Loading..." label -- the map never
   // appeared. None of that data was drawable anyway: service roads and
   // unnamed shop nodes are illegible at z13, and on e-ink they are noise.

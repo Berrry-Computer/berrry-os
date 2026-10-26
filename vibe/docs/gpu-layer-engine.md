@@ -307,7 +307,7 @@ independently of the app thread**. We copy that.
 ## Architecture
 
 ```
-APP THREAD (JSC)        RENDER THREAD (C)
+APP THREAD (JS)         RENDER THREAD (C)
 --------------          -----------------
 mutate model            every vsync
 set() targets           (AChoreographer):
@@ -339,9 +339,10 @@ API is identical everywhere.
 
 The naive "rebuild the tree from JS each frame" path dies at
 ~50 layers @60fps because every node pays object allocation +
-JSC bridge marshalling + GC. The fix: JS never builds objects.
+JS bridge marshalling + GC. The fix: JS never builds objects.
 It writes floats into a shared, preallocated TypedArray over
-C-owned memory (`JSObjectMakeTypedArrayWithBytesNoCopy`), zero
+C-owned memory (`JS_NewArrayBuffer` + `JS_NewTypedArray` in
+`engine/layers_env.c`; `JSObjectMakeTypedArrayWithBytesNoCopy` under JSC), zero
 copy, one bridge crossing per frame.
 
 Two rules make it optimal:

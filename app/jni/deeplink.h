@@ -1,6 +1,6 @@
 #pragma once
 /*
- * berrry://<spec> deep links, shared by the Android host (main.c) and the iOS
+ * berrry://<spec> deep links, shared by the Android host (app/jni/host_android.c) and the iOS
  * host (app/ios/Runtime.m). Header-only so the two hosts, which share no other
  * C, parse links identically.
  *

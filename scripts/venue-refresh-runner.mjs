@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The job runner for the venues provider's stale-while-revalidate refresh. The JSC
+// The job runner for the venues provider's stale-while-revalidate refresh. The JS
 // provider/widget can only ENQUEUE (write sources/_refresh/_request.json); it can't
 // spawn a process. This standalone loop watches for that request and runs the actual
 // sweep: venue-fetch --fill --rebuild for the requested date/combo, which republishes

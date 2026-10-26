@@ -268,8 +268,8 @@ module.exports = {
     if (!SESSIONS_DIR) return [];
     // Per-file title cache keyed by (id, mtime). readDirStat is cheap; the
     // 64KB readHead + JSON.parse per file is not — at ~40+ sessions, doing
-    // it every frame during a swipe burns enough alloc to push JSC into a
-    // GC/JIT failure. Cache survives hot reload, dies on process restart.
+    // it every frame during a swipe burned enough alloc to push the old JSC
+    // engine into a GC/JIT failure. Cache survives hot reload, dies on process restart.
     var dir = env.fs.stat(SESSIONS_DIR);
     if (!dir || !dir.isDir) {
       env.scratch('claudeSessionsError', null);

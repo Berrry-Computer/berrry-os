@@ -6,8 +6,9 @@
 // Read-only by design. Calendar events come from the Android CalendarProvider
 // through data/providers/calendar (same source as app.calendar); tasks are
 // read out of app.todo's persisted state file. Neither is written here: the
-// todo widget keeps its items in memory and re-saves after every render, so a
-// write from this widget would be silently reverted the next time Todo drew.
+// todo widget keeps its items in env.state, which the kernel writes back
+// (debounced, lib/_runtime.js stateDirty/stateDue) whenever Todo changes it, so
+// a write from this widget would be silently reverted by Todo's next save.
 // Tapping a section opens the app that owns the data instead.
 
 var calProvider = require('./calendar');

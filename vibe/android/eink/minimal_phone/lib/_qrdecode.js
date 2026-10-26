@@ -45,9 +45,9 @@ var PASSES = [
   function(f) { return tryDecode(f.half.data, f.half.w, f.half.h, true); }
 ];
 
-// Half-scale runs every frame (cheap: ~1/13 the cost of full-res 1280x960 on
-// the phone's JSC). With opts.extra, one more pass runs, rotating through the
-// rest by opts.frame, so a slow device still reaches every variant.
+// Half-scale runs every frame (cheap: ~1/13 the cost of full-res 1280x960,
+// measured on the phone under the old JSC runtime). With opts.extra, one more
+// pass runs, rotating through the rest by opts.frame, so a slow device still reaches every variant.
 function decode(luma, w, h, opts) {
   opts = opts || {};
   // Pass opts.half when half() already ran on THIS frame (the viewfinder

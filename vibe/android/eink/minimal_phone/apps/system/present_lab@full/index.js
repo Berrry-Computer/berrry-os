@@ -53,7 +53,7 @@ var DECK_FACES = (function() {
 // current engine never created -- and, worse, one it did create for someone
 // else, which is how the portal came back showing the queen of diamonds. A
 // module-scope map dies exactly when the handles do: a stdlib reload or a .so
-// swap tears down JSC and re-evaluates this file.
+// swap tears down the JS context and re-evaluates this file.
 var _faceTextures = {};
 var _shaderRes = null;
 
@@ -523,7 +523,7 @@ module.exports = {
 
   // Card faces are painted once into a texture and shared by every layer that
   // shows the same card at the same size; the engine refcounts them. A remembered
-  // handle can outlive the engine (JSC teardown, .so swap), and binding is what
+  // handle can outlive the engine (JS context reload, .so swap), and binding is what
   // reports that -- so a failed bind means repaint, not an empty card.
   _faceTexture(env, layerKey, card, w, h) {
     if (!env.layers || !env.layers.paint || !env.layers.useTexture) return;

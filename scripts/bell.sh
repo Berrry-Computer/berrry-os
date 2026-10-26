@@ -2,7 +2,7 @@
 # bell.sh — emit terminal BEL → triggers phone vibration via Vibe terminal.
 #
 # Run inside a Vibe terminal tab so stdout reaches the PTY parsed by
-# terminal.c. From the Bash tool / pipe / redirected stdout the BEL goes
+# engine/terminal.c. From the Bash tool / pipe / redirected stdout the BEL goes
 # nowhere — must be a real Vibe PTY.
 #
 # Usage:

@@ -300,7 +300,7 @@ function _reconcileLayerTree(root, env) {
       env.layers.useTexture(key,item.opts.image);
     if(item.type==='canvas'&&typeof item.opts.draw==='function'&&env.layers.paint){
       var prior=textures[key], signature=depsNow==null?'__once':depsNow, textureId=prior&&prior.id;
-      // env.cache outlives the layer engine (JSC teardown on a stdlib reload,
+      // env.cache outlives the layer engine (JS context reload on a stdlib edit,
       // .so swap), so a remembered handle can name a texture the engine no
       // longer has. Binding is what reports that, and a stale id cannot be
       // updated in place: drop it so paint() allocates a fresh texture,
@@ -854,8 +854,8 @@ function _touchRect(env, x, y, w, h, opts) {
 }
 
 // Coordinates are widget-local, exactly like every drawing call. env.hitZone
-// applies the widget's draw offset itself, on both platforms
-// (jsc_bridge.c js_env_hitZone, engine/input.c js_env_hit_zone), so there
+// applies the widget's draw offset itself, on every host
+// (engine/input.c js_env_hit_zone), so there
 // is nothing to add here.
 //
 // This used to add an env.params._hitOffsetX/Y that embedders (modal_host,
@@ -922,7 +922,7 @@ function rightText(ctx, text, y, w) {
 
 // Centered block of text, spaced by MEASURED line height.
 //
-// The native layer scales PAD/GAP/FONT by dpi/160 (jsc_set_screen_dpi), so on
+// The native layer scales PAD/GAP/FONT by dpi/160 (apply_stdlib_scale in engine/modules.c), so on
 // the 420dpi phone FONT.body is 47px while a hand-written `y + 32` next line is
 // still 32px -- every two-line empty state written that way collides there and
 // looks fine on the 210dpi e-ink. Pass a string to wrap it to `w` first.

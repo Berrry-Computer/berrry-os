@@ -27,7 +27,7 @@ var PAGES = [
         'sequenceDiagram\n' +
         '  participant N as Native C\n' +
         '  participant M as Widget map\n' +
-        '  participant J as JSC bridge\n' +
+        '  participant J as QuickJS engine\n' +
         '  participant W as JS widget\n' +
         '  N->>M: scan tree\n' +
         '  M-->>N: spec to file\n' +
@@ -38,7 +38,7 @@ var PAGES = [
         '  W-->>J: ctx calls\n' +
         '  J-->>N: pixels\n' +
         '  N->>N: present\n',
-      text: 'Native C owns input and pixels. JSC loads modules and exposes ctx/env. JS owns widget behavior.'
+      text: 'Native C owns input and pixels. The QuickJS engine loads modules and exposes ctx/env. JS owns widget behavior.'
     }
   },
   {

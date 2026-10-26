@@ -57,7 +57,8 @@ lib/_content.js              -> spec "_content"  (impl)
 data/providers/_content.js   -> spec "_content"  (stub)
 ```
 
-Both files start with `_` so the `widget.c:196` lib branch
+Both files start with `_` so the lib branch of the old JSC runtime's
+widget scanner (`widget.c:196`)
 unconditionally appends a map entry. `find_path_for_spec`
 returns first match, scan order is filesystem-defined. On
 this device `data/` is scanned before `lib/`, so the stub
@@ -159,8 +160,9 @@ intermediate strings automatically.
 
 Implementation hook: tag every returned handle with the
 arena id from `asyncContext`. Settle handler walks arena +
-calls `release` on each. JSC's microtask queue is already
-wired (Promise polyfill in `_stdlib.js`), so no new
+calls `release` on each. The engine's microtask queue is already
+wired (native QuickJS Promises, drained by the host after each
+call; under JSC it was a Promise polyfill in `_stdlib.js`), so no new
 queueing infra needed.
 
 ## High-value targeted helpers

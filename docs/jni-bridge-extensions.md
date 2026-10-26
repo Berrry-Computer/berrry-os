@@ -80,9 +80,9 @@ which Android runs now): the bundled `libjsc.so` was
 (`Symbol.dispose`, `asyncDispose`, `SuppressedError`) — `using` won't even parse.
 A second blocker is API shape: `using`'s lexical disposal only fits
 `async`/`await` code, so the callback pyramids would need promisifying first
-(some helpers like `_content.js` already return Promises). Plan: revisit after
-the JS engine is upgraded to a modern JSC — the `JniHandle` wrapper is already
-the hook for `Symbol.dispose`.
+(some helpers like `_content.js` already return Promises). Plan: revisit
+against the QuickJS version Android now bundles — the `JniHandle` wrapper is
+already the hook for `Symbol.dispose`.
 
 ## What the current bridge cannot do
 
@@ -272,7 +272,8 @@ Proxy queue is mpsc, bounded (e.g. 256 entries). If full, oldest is dropped
 with a log line (camera frames arriving faster than JS drains). Lifecycle
 callbacks are rare and never drop.
 
-Hot-reload: when JSC tears down, `jni_bridge` walks the proxy registry and
+Hot-reload: when the JS context is torn down, `jni_bridge_forget_js()` walks
+the proxy registry and
 clears the JS callback ref. Pending proxy invocations after that point
 become no-ops. Java-side handles are not deleted; widgets that re-open after
 reload get fresh proxies.

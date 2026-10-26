@@ -79,7 +79,7 @@ make loader-run             # Full: install + push .so + push widgets + launch
 ```
 The loader APK uses `libvibe_loader.so` which dlopen's `libvibe_real.so` from the app's data dir. See `vibe/docs/on-device-native-build.md` for details.
 
-**A pushed `.so` does nothing unless the LOADER APK is the one installed.** A phone that took a release build (`make apk-release` via `scripts/box-build.sh`) is running a plain APK with `libvibe.so` baked into it: `make loader-push-so` then writes to `/sdcard/berry-os/vibe/lib/libvibe_real.so` where nothing reads it, the app keeps running the old native code, and every symptom looks like "my C change had no effect". Checks and workarounds:
+**A pushed `.so` does nothing unless the LOADER APK is the one installed.** A phone that took a release build (`make apk-release` via `scripts/release.sh --box`) is running a plain APK with `libvibe.so` baked into it: `make loader-push-so` then writes to `/sdcard/berry-os/vibe/lib/libvibe_real.so` where nothing reads it, the app keeps running the old native code, and every symptom looks like "my C change had no effect". Checks and workarounds:
 
 ```bash
 adb shell dumpsys package com.vibe.os | grep versionCode   # release builds: git rev-count (e.g. 1091)
@@ -238,11 +238,11 @@ No test suite. Testing is mostly manual: deploy to device, take screenshots, rea
 
 ## Architecture
 
-**Rendering pipeline:** C code writes pixels into a 600×800 RGBA framebuffer → `fb_present()` copies to `ANativeWindow` buffer. Color format is ABGR (`0xFF000000 | (b<<16) | (g<<8) | r`). Event-driven: only re-renders when `needs_render` flag is set.
+**Rendering pipeline:** the engine (`engine/raster.c`, `engine/canvas.c`) writes pixels into the runner's RGBA framebuffer (`r->base`, sized from the window: 600×800 on the Minimal Phone) → `android_present()` in `app/jni/host_android.c` copies it to the `ANativeWindow` buffer (or the GL layer compositor presents it). Color format is ABGR (`0xFF000000 | (b<<16) | (g<<8) | r`). Event-driven: only re-renders when `pending_render` is set.
 
 **Widget execution:** Each widget is a JS file using CommonJS: `module.exports = { init(env){}, onInput(events, env){}, render(ctx, env){}, destroy(env){} }`. The engine (`engine/modules.c`) wraps each file in `(function(module, exports, require) { ... })` before evaluating — this provides proper module scoping and enables `require()` for code sharing between widgets. The engine builds `ctx` (drawing API) and `env` (state, input, system info) objects, and calls widget functions. `render` receives `(ctx, env)`, while `init`/`destroy` receive only `(env)`. `onInput(events, env)` is optional, but preferred for ported widgets: it receives a batch of input objects, updates state/side effects, and returns `true` only when a render is needed. **`true` means "repaint", never "handled"** — an unclaimed Back/Escape pops the nav stack, so a widget that closes its own sub-view (menu, form, overlay, half-typed input) must return `claimed()` or it loses the screen along with the sub-view. A bare `true`/`false` never claims and never bubbles; return `{handled: false}` to decline explicitly so the event bubbles to the enclosing widget (and, for a key a focused child declines, to the nav top). A claim only counts when `onInput` returns it — returning `claimed()` from `render()` does nothing. When a foreground widget exports `onInput`, the native runner calls it before rendering and clears the input pulse, so `render()` should be treated as draw-only for that event path. Widgets without `onInput` keep the legacy render-time `env.input` behavior, but no shipped widget uses it any more: every app/widget/control consumes input in `onInput` (migrated September 2026 after render-time reads fired twice per tap on the Kindle runner). `tools/lint-render-input.sh` enforces this (exit 1 on any render-time `env.input.hit/key/text/swipe/drag/touch` or `handleBack(env)`; `--all` includes `dev/`, which is exempt; a deliberate draw gate is silenced with a trailing `// lint-render-input: allow`). Run it before committing a widget.
 
-**Coordinate system:** Widgets draw in local coordinates (0,0 = top-left of their slot). The bridge applies `draw_offset_x/y` (set from widget's `rect_x/rect_y`) to all drawing callbacks. Parent widgets call `env.render(spec, {x, y, w, h})` to compose children; coordinates are converted from parent-local to absolute automatically.
+**Coordinate system:** Widgets draw in local coordinates (0,0 = top-left of their slot). The engine applies the runner's `draw_offset_x/y` (set per child in `engine/widgets.c`) to all drawing callbacks. Parent widgets call `env.render(spec, {x, y, w, h})` to compose children; coordinates are converted from parent-local to absolute automatically.
 
 **Widget file layout:** Apps and widgets live under `vibe/android/eink/minimal_phone/` in a hierarchical directory tree:
 
@@ -532,8 +532,8 @@ Note: a brand-new widget directory won't appear until something forces a reload 
 
 ## Key Implementation Details
 
-- `font.h` uses `void* info` instead of including stb_truetype.h to avoid redefinition errors; only `font.c` defines `STB_TRUETYPE_IMPLEMENTATION`
-- `fb_clear()` respects the active clip rect (delegates to `fb_fill_rect` when clipping)
+- Only `engine/raster.c` defines `STB_TRUETYPE_IMPLEMENTATION` / `STB_IMAGE_IMPLEMENTATION`; everything else includes the stb headers declaration-only
+- `ctx.clear()` (`js_ctx_clear` in `engine/canvas.c`) goes through `fill_rect`, so it respects the active clip rect
 - `ALooper_pollOnce` not `pollAll` (removed in NDK 28)
 - `APP_STL := none`: nothing links libc++, so the APK ships no `libc++_shared.so`
 - Text is UTF-8 with a glyph fallback chain (`vibe/fonts/fallback.conf`: Noto Symbols, Emoji, CJK) on all three hosts; glyphs the primary face lacks come from the chain, so use real symbols (× ÷ → ✓) instead of ASCII stand-ins
@@ -544,7 +544,7 @@ Note: a brand-new widget directory won't appear until something forces a reload 
 
 **Key layout summary:** Digits are Alt+letter: W=1 E=2 R=3 S=4 D=5 F=6 Z=7 X=8 C=9. `0` and `.` have dedicated keys. No `/` key — Alt+H produces `:`.
 
-**Per-dispatch key text.** `state->text` in `input.c` accumulates every character typed during a frame, but each `onInput` event object carries only the characters that arrived *since the previous dispatch* (`event_text_start` / `event_text_next_start` in `input.h`, sliced in `build_input_event_object`). A widget must therefore append `ev.text` per event, never re-read a cumulative buffer. On keyboard-less devices the IME path (`on_hardware_key` in `jni_bridge.c`, reached via `onKeyPreIme`) sets `g_ime_pulse` so the key is dispatched on the next tick instead of waiting for the next touch; very fast injected keys can still coalesce into one event because they share a UI-thread frame.
+**Per-dispatch key text.** `state->text` in `app/jni/input.c` accumulates the characters typed since the last take; `hak_take_key` in `app/jni/host_android_keys.c` drains it into one engine key event and resets it, so each `onInput` event object carries only the characters that arrived *since the previous dispatch*. A widget must therefore append `ev.text` per event, never re-read a cumulative buffer. On keyboard-less devices the IME path (`on_hardware_key` in `app/jni/jni_bridge_qjs.c`, reached via `onKeyPreIme`) sets `g_ime_pulse` so the key is dispatched on the next tick instead of waiting for the next touch; very fast injected keys can still coalesce into one event because they share a UI-thread frame.
 
 **In JS widgets:** `env.input.key` has the key name (e.g. `"a"`, `"Enter"`, `"Backspace"`), `env.input.text` has the resolved character (respects Alt). Widgets needing calculator-style input can map bare letters to their Alt-layer equivalents in JS for modifier-free typing.
 
