@@ -1,8 +1,6 @@
 /* host_android.c -- the Android host of the shared widget engine (engine/).
  *
- * Built with `make ndk ENGINE=quickjs`; the default build (ENGINE=jsc) is the
- * JavaScriptCore runtime in main.c + jsc_bridge.c and does not compile this
- * file. Like engine/hosts/kindle.c and app/ios/Runtime.m, this fills the
+ * Built by `make ndk` as libvibe.so. Like engine/hosts/kindle.c and app/ios/Runtime.m, this fills the
  * engine's BerrryHost table (android_host() near the bottom) and drives the
  * engine from the platform's loop. Everything specific to Android stays here
  * or in the Android modules it calls; the engine sources have no Android code:
@@ -11,7 +9,7 @@
  *               or the GLES layer worker (layer_gpu.c) compositing env.layers
  *               on its own thread (BerrryHost.layers_native)
  *   input       AInputQueue motion -> lib/_runtime.js touch() phases (holds
- *               fire on MOVE, as the JSC runtime configured the kernel);
+ *               fire on MOVE);
  *               hardware keys and the soft keyboard -> input.c's resolver
  *               (host_android_keys.c) -> one "kbd:" dispatch per key with the
  *               full key description (runner_set_key_event)
@@ -59,9 +57,7 @@
 #include "vibe_api.h"
 #include "webview.h"
 
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#define STBI_WRITE_NO_STDIO_UNUSED
-#include "stb_image_write.h"
+#include "stb_image_write.h"   /* implementation lives in engine/raster.c */
 
 #define TAG "VibeOS"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -70,9 +66,9 @@
 /* ---- the loader-preserved block -----------------------------------------
  * The loader (loader.c) keeps app->userData across a .so swap and reads the
  * header below (magic, struct_size, version, app, running, window_ready).
- * The magic differs from main.c's VIBE_APP_MAGIC on purpose: swapping a JSC
- * .so for a QuickJS one (or back) must cold-start, not reinterpret the other
- * runtime's block. */
+ * The magic differs from the removed JavaScriptCore runtime's VIBE_APP_MAGIC
+ * on purpose: swapping in this .so over an old JSC one must cold-start, not
+ * reinterpret that runtime's block. */
 #define BQJS_MAGIC   0x42514A53u  /* "BQJS" */
 #define BQJS_VERSION 1
 
@@ -262,7 +258,7 @@ static void emit_event(const char *event, const char *data_json) {
 
 /* ---- env.cache / env.cacheShared: KVCache --------------------------------
  * The engine's own env.cache is one plain object on env, gone with the
- * context. Android's lives in C on the preserved block (JSC: VibeApp.kv) so a
+ * context. Android's lives in C on the preserved block so a
  * terminal's tab map survives a hot reload, and it is per widget: the widget
  * being drawn (env.render child), a service (its _cacheNs), else the route. */
 static void cache_ns_fit(const char *in, char *out, size_t n) {
@@ -366,7 +362,7 @@ static JSValue js_host_cache_shared(JSContext *ctx, JSValueConst this_val, int a
 }
 
 /* ---- timers, invalidate, alarm, log --------------------------------------- */
-/* env.timeout(ms): one frame after ms (JSC semantics), not the engine's
+/* env.timeout(ms): one frame after ms (the Android contract), not the engine's
  * recurring timer. */
 static JSValue js_host_timeout(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
@@ -406,7 +402,7 @@ static JSValue js_host_log(JSContext *ctx, JSValueConst this_val, int argc, JSVa
 }
 
 /* ---- keyboard ------------------------------------------------------------- */
-/* The IME is raised/lowered by the call itself, as on the JSC runtime (the
+/* The IME is raised/lowered by the call itself, as on the old JSC runtime (the
  * Java side latches repeated show requests until a touch re-arms them); the
  * env props mirror what the engine's own showKeyboard sets. */
 static JSValue js_host_show_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -1094,7 +1090,7 @@ static int android_keyboard_inset(void) {
     return inset > 0 ? inset : 0;
 }
 
-/* lib/_runtime.js touch() numbers the JSC runtime configured: holds fire on
+/* lib/_runtime.js touch() numbers the old JSC runtime configured: holds fire on
  * MOVE (a long press is visible while the finger is still down). */
 static void android_gestures(Runner *r, JSContext *ctx, JSValue cfg) {
     (void)r;
@@ -1111,8 +1107,7 @@ static void android_gestures(Runner *r, JSContext *ctx, JSValue cfg) {
 
 /* ---- testbed harness primitives -------------------------------------------
  * env._tbTime / _tbInput / _tbClearZones / _tbSavePng / _tbOnInput: what
- * dev/testbed_runner@full (scripts/test-gestures.sh) can't reach from JS. Same
- * semantics as the JSC ones in jsc_bridge.c. Only Android runs that runner, so
+ * dev/testbed_runner@full (scripts/test-gestures.sh) can't reach from JS. Only Android runs that runner, so
  * they are bound here, not in engine/. The runner and its target share one env
  * object (env.render swaps w/h/params/state on it), so an event injected into
  * this_val.input is what the target sees. */
@@ -1272,7 +1267,7 @@ static JSValue js_tb_input(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     JS_FreeValue(ctx, input);
 
     /* Each injected event is its own dispatch, exactly like a real one. Kind
-     * as the JSC runtime classifies it; no owner, so it is unaddressed (the
+     * as the old JSC runtime classifies it; no owner, so it is unaddressed (the
      * JSC InputState of an injected event has none either). */
     const char *kind = "tap";
     if (touch_down && !touch_active) kind = "press";
@@ -1464,7 +1459,7 @@ static int android_state_file(const char *spec, const char *params_json, char *o
     return 1;
 }
 
-/* env.fs paths, the JSC runtime's rule: absolute as-is, relative under
+/* env.fs paths, the old JSC runtime's rule: absolute as-is, relative under
  * VIBE_ROOT/data/. Widgets spell absolute paths with the stdlib's literal
  * VIBE_ROOT; a build with another VIBE_ROOT (the Mac harness) maps it. */
 static char *android_fs_resolve(const char *arg, int for_write) {
@@ -1529,7 +1524,7 @@ static void layers_attach_window(void) {
     if (!layer_engine_gpu_attach(e, g_app->window)) LOGI("Layer backend: software (GL attach failed)");
 }
 
-/* ---- terminals (pty_android.c: the same shell the JSC runtime starts) ---- */
+/* ---- terminals (pty_android.c: the same shell the old JSC runtime starts) ---- */
 static int android_term_start(BerrryTerminal *t, const char *shell) {
     int cell_w = t->cols > 0 && engine.width > 0 ? engine.width / t->cols : 0;
     int cell_h = t->rows > 0 && engine.height > 0 ? engine.height / t->rows : 0;
@@ -2235,7 +2230,7 @@ static void a_startup(struct android_app *app, int reload) {
     }
     resolve_boot();
     if (!reload) {
-        /* A cold start opens at the root, as the JSC runtime does; a reload
+        /* A cold start opens at the root, as the old JSC runtime does; a reload
          * restores the route stack it saved on the way out. */
         char *routes = route_session_path_for_state(g_opt_state);
         if (routes) { unlink(routes); free(routes); }

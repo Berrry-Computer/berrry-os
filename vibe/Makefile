@@ -42,8 +42,6 @@ apk: ndk
 	# Add native libs to APK
 	cd $(OUT) && mkdir -p apk_contents/lib/arm64-v8a
 	cp $(OUT)/libs/arm64-v8a/libvibe.so $(OUT)/apk_contents/lib/arm64-v8a/
-	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/apk_contents/lib/arm64-v8a/
-	cp $(NDK)/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so $(OUT)/apk_contents/lib/arm64-v8a/
 	cd $(OUT)/apk_contents && zip -r ../apk/base.apk lib/
 	# Align
 	$(ZIPALIGN) -f 4 $(OUT)/apk/base.apk $(OUT)/apk/aligned.apk

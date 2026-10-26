@@ -1777,7 +1777,10 @@ Provider fallback design:
 
 ## Port Design
 
-Current Berrry OS facts:
+Berrry OS facts when the port was planned (historical: Android has since
+become a host of the shared `engine/`, and the JavaScriptCore stack below,
+`main.c`/`renderer.c`/`jsc_bridge.c`/`jni_bridge.c`, was deleted in October
+2026; see `architecture.md`):
 
 - The app is a C Android NativeActivity.
 - `app/jni/main.c` owns the Android `ALooper`, activity lifecycle, JNI setup,

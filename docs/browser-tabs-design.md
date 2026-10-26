@@ -67,7 +67,7 @@ browser@full/index.js
   calls env.web.* and env.web.tabs.*
         |
         v
-jsc_bridge.c
+host_android.c (was jsc_bridge.c)
   exposes env.web:
     load/show/hide/scroll/back/forward
     tabs.create/switch/close/list/active

@@ -1,7 +1,7 @@
 #!/bin/bash
 # build-apk.sh — Build installable APK on-device
 #
-# Takes the template APK (loader + JSC + libc++), replaces libvibe_real.so inside,
+# Takes the template APK (the loader), replaces libvibe_real.so inside,
 # signs with debug keystore, and installs.
 #
 # Prerequisites:
@@ -80,7 +80,7 @@ mkdir -p "$WORK_DIR"
 cp "$TEMPLATE" "$WORK_DIR/app.apk"
 
 # Add libvibe_real.so into the APK's lib/arm64-v8a/
-# The loader APK already has libvibe_loader.so + libjsc.so + libc++_shared.so
+# The loader APK already has libvibe_loader.so
 # We add the real .so which the loader will extract and dlopen at runtime
 mkdir -p "$WORK_DIR/lib/arm64-v8a"
 cp "$LIB_DIR/libvibe_real.so" "$WORK_DIR/lib/arm64-v8a/"

@@ -3,6 +3,14 @@
 A look at what Berrry OS does in C versus what it delegates to JS widgets,
 and what could realistically move between the two layers.
 
+> **Historical.** This analysis was written against Android's original
+> JavaScriptCore runtime (`app/jni/main.c`, `jsc_bridge.c`, `renderer.c`,
+> `font.c`, `terminal.c`, `widget.c`, `jni_bridge.c`), which was deleted in
+> October 2026. Android now runs the shared QuickJS engine (`engine/*.c`,
+> hosted by `app/jni/host_android.c` + `jni_bridge_qjs.c`); the same split
+> holds there (raster, glyphs and the VT parser stay native in `engine/`).
+> The current picture: [architecture.md](architecture.md).
+
 ## Overall architecture
 
 ```

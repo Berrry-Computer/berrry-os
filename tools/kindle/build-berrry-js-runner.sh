@@ -83,6 +83,16 @@ if [ "$build_kind" = "host" ] || [ "$build_kind" = "all" ]; then
   chmod +x "$HOST_OUT"
 fi
 
+# Android aarch64 (bionic): the same headless runner for on-device widget
+# renders (--out-pgm), replacing the old JSC vibe-testbed. Needs the NDK.
+ANDROID_OUT="$ARTIFACT_DIR/berrry-js-runner-android"
+if [ "$build_kind" = "android" ]; then
+  NDK_ROOT="${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/28.0.13004108}"
+  NDK_CC="$(ls "$NDK_ROOT"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android28-clang | head -1)"
+  "$NDK_CC" $COMMON_CFLAGS "$CONFIG_VERSION_FLAG" $SRC $QJS_SRCS -lm -s -o "$ANDROID_OUT"
+  chmod +x "$ANDROID_OUT"
+fi
+
 if [ "$build_kind" = "kindle" ] || [ "$build_kind" = "all" ]; then
   zig cc \
     -target arm-linux-musleabihf \
@@ -121,6 +131,7 @@ if [ "$build_kind" = "host" ] || [ "$build_kind" = "all" ]; then
 fi
 
 if command -v file >/dev/null 2>&1; then
+  [ "$build_kind" = "android" ] && file "$ANDROID_OUT"
   [ -f "$OUT" ] && file "$OUT"
   [ -f "$HOST_OUT" ] && file "$HOST_OUT"
 else

@@ -5,10 +5,11 @@
  * KVCache — process-lifetime key-value store.
  *
  * Holds JSON-string values keyed by (namespace, key). Survives JS hot
- * reload and .so hot reload because the storage lives on VibeApp, not
- * on the JSC bridge or per-widget data. Dies on process restart.
+ * reload and .so hot reload because the storage lives on the
+ * loader-preserved block, not in the JS context or per-widget data. Dies on
+ * process restart.
  *
- * Used by env.cache(...) in the JSC bridge. Each widget's namespace
+ * Used by env.cache(...) in host_android.c. Each widget's namespace
  * is its spec, so the API is per-widget by default (same shape as
  * env.scratch).
  */

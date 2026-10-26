@@ -20,11 +20,11 @@ C on Android and why: [native-vs-js-split.md](native-vs-js-split.md).
   |    iOS = env.native op -> ObjC, Kindle = absent via capabilities   |
   +--------------------------------------------------------------------+
   | 3  JS KERNEL                 JS, common                  (step 2)  |
-  |    lib/_runtime.js, loaded by BOTH engines after _stdlib.js:       |
+  |    lib/_runtime.js, loaded by the engine after _stdlib.js:         |
   |    gestures, focus, addressing + bubbling, claims, default Back,   |
   |    nav policy, instance lifetime, state-save scheduling            |
   +--------------------------------------------------------------------+
-  | 2  NATIVE ENGINE CORE        C, common to QuickJS hosts            |
+  | 2  NATIVE ENGINE CORE        C, common to every host               |
   |    engine/*.c: QuickJS bindings for ctx/env primitives, raster +   |
   |    fonts + images, VT terminal, module loader, JSON state I/O,     |
   |    input dispatch, frame loop                                      |
@@ -33,13 +33,13 @@ C on Android and why: [native-vs-js-split.md](native-vs-js-split.md).
   |    kindle: fb0 + eips/EPDC, evdev, forkpty, curl, inotify, main()  |
   |    ios:    UIKit/CA, UITouch/UIKeyInput, ios_system + WASI + lg2,  |
   |            NSURLSession, WKWebView, ObjC services                  |
+  |    android: ANativeWindow + GLES, ALooper, keys/IME, env.jni,      |
+  |            forkpty, net.c http, WebView overlay, inotify           |
   +--------------------------------------------------------------------+
 
-  Android stays on its own stack for now: app/jni/*.c (JavaScriptCore,
-  ANativeWindow, ALooper) implements layers 1-2 by itself and runs the same
-  layers 3-5 JS. The only C it shares with engine/ is the retained-layer
-  core in engine/layers/ (model, CPU compositor, GPU stub); layer 3 is the
-  first JS both stacks run from one source.
+  Android used to implement layers 1-2 on its own JavaScriptCore stack
+  (app/jni/main.c, jsc_bridge.c, renderer.c); that stack was deleted in
+  October 2026 and Android is now one more host of engine/.
 ```
 
 ## The rule
@@ -59,9 +59,9 @@ a gesture means, is a candidate to move up to layer 3.
 ## Engine and host
 
 The engine lives at `engine/` in the repo root, not under `tools/kindle/` or
-`app/ios/`, because both of those are hosts of it: the Kindle build script and
-the iOS Xcode project each compile the same `engine/*.c` and add their own host
-file. Nothing in `engine/*.c` knows which device it runs on; there is no
+`app/ios/`, because all of those are hosts of it: the Kindle build script, the
+iOS Xcode project and `app/jni/Android.mk` each compile the same `engine/*.c`
+and add their own host file. Nothing in `engine/*.c` knows which device it runs on; there is no
 `BERRRY_IOS` or Kindle ifdef in the engine core.
 
 ```
@@ -91,8 +91,8 @@ file. Nothing in `engine/*.c` knows which device it runs on; there is no
     layers_env.c      env.layers: the Android API over engine/layers/, the
                       layer surface on raster.c, per-frame capture/advance,
                       host or CPU compositing, stats()
-    layers/           retained-layer core, shared with Android (app/jni
-                      compiles the same files): layer_model.c (scene, clock,
+    layers/           retained-layer core (Android adds its GLES
+                      compositor, app/jni/layer_gpu.c): layer_model.c (scene, clock,
                       hit test, damage, cadence), layer_cpu.c (software
                       compositor), layer_gpu_none.c (no-GPU stub),
                       layer_scene.c (scene-as-data for host compositors),
@@ -102,12 +102,12 @@ file. Nothing in `engine/*.c` knows which device it runs on; there is no
 
   app/ios/Runtime.m   iOS host: fills BerrryHost from UIKit/ObjC services
   app/jni/host_android.c
-                      Android host (make ndk ENGINE=quickjs): BerrryHost +
+                      Android host (make ndk): BerrryHost +
                       the VibeAPI loop, env.web/clipboard/cache, services,
                       file triggers, hot reload (see "The Android host")
   app/jni/host_android_keys.c, jni_bridge_qjs.c, pty_android.c
                       keys + IME through input.c, env.jni on QuickJS, the
-                      PTY spawn both Android engines share
+                      Android PTY spawn
   app/ios/Main.m      UIKit view, touch + keyboard translation
   app/ios/LayerPresenter.m
                       Core Animation presenter for env.layers
@@ -155,9 +155,9 @@ CALayer pair with implicit actions off, so CA never tweens on its own and the
 engine clock stays the single source of truth (hit tests match what is
 shown). The display link runs at 60 fps while layers animate, 30 otherwise.
 
-Android (ENGINE=quickjs): `layer_cadence` AUTO, so INK on the 600x800 panel
-and VSYNC on the A142. The GLES worker (`app/jni/layer_gpu.c`, the same one
-the JSC runtime uses) composites on its own thread: `BerrryHost.layers_native`
+Android: `layer_cadence` AUTO, so INK on the 600x800 panel
+and VSYNC on the A142. The GLES worker (`app/jni/layer_gpu.c`, carried over
+from the old JSC runtime) composites on its own thread: `BerrryHost.layers_native`
 says so per frame, and the engine then skips its own capture and composite and
 `present` hands the frame to `layer_engine_gpu_capture_and_present`. When GL
 fails to attach, or fails later, the host detaches it and the CPU compositor
@@ -230,9 +230,9 @@ Android (`app/jni/host_android.c`) sets: `present` (ANativeWindow blit or the
 GL worker), `frame_begin`/`frame_end`, `battery_percent`, `describe` (only
 `system.hardwareKeyboard`), `install_env`, `raster_color` 1, `env_layers` 1,
 `layer_cadence` AUTO, `layers_native`, `keyboard_inset` (the IME inset, never
-negative, so no overlay keyboard), `gestures` (the JSC runtime's absolute
-thresholds, holds on MOVE), `http`, the `term_*` set over forkpty,
-`state_file` (the JSC paths), `fs_resolve` (absolute as-is, relative under
+negative, so no overlay keyboard), `gestures` (the absolute thresholds the
+old JSC runtime used, holds on MOVE), `http`, the `term_*` set over forkpty,
+`state_file` (the pre-QuickJS Android paths), `fs_resolve` (absolute as-is, relative under
 VIBE_ROOT/data/), `js_memory_limit` 256 MB and `omit_capabilities` 1. Keys
 reach the engine as one dispatch each with the full description
 (`runner_set_key_event`), not as a synthetic hit id.
@@ -252,9 +252,9 @@ constant. The vocabulary itself: [porting.md](porting.md#the-capability-contract
 
 `vibe/android/eink/minimal_phone/lib/_runtime.js` defines one global,
 `__runtime`, evaluated right after `_stdlib.js` by `engine/input.c`
-(`kernel_load`, from next to the stdlib) and by `app/jni/jsc_bridge.c`
-(`kernel_load`). It is not widget API: widgets keep calling `env.*` and
-returning `true` / `claimed()`, and the engines call the kernel underneath.
+(`kernel_load`, from next to the stdlib) on every host. It is not widget API:
+widgets keep calling `env.*` and returning `true` / `claimed()`, and the engine
+calls the kernel underneath.
 An edit to it is a full JS reload, like `_stdlib.js`.
 
 ```
@@ -284,43 +284,43 @@ two engines used to disagree about input: [input-event-system.md](input-event-sy
 ### Navigation, instances and state saves (step 2b)
 
 The same file decides three more things C used to decide on its own, and
-decided differently in each engine. C still owns the storage: Android's
-`nav_stack[]` and `widgets[32]` table, the QuickJS `RouteStack` and child
+decided differently in each engine (QuickJS and the since-removed Android
+JSC runtime). C still owns the storage: the engine's `RouteStack` and child
 stores, and every file write.
 
 ```
   policy                       kernel answer                  C applies it in
   ---------------------------  -----------------------------  -------------------------
-  how deep                     navMax 8 screens, root         jsc_bridge.c nav_drain /
-                               included; a push at 8 is       widgets.c handle_pending_
-                               refused ('full')               navigation
-  back at the root             refused ('root'): a no-op,     same; QuickJS still prints
+  how deep                     navMax 8 screens, root         widgets.c handle_pending_
+                               included; a push at 8 is       navigation
+                               refused ('full')
+  back at the root             refused ('root'): a no-op,     same; still prints
                                reported per request           back_empty=1
-  order of requests            FIFO, every request counts     Android drains right after
-                                                              each call; QuickJS after
-                                                              the dispatch or frame
-  push of the spec on top      pushed again (one instance     both
+  order of requests            FIFO, every request counts     drained after the dispatch
+                                                              or frame
+  push of the spec on top      pushed again (one instance     widgets.c
                                per spec+params, as before)
   init                         once per instance lifetime     instance()/instInited()
   covered screen               kept alive (no destroy, no     screenLeave('cover')
                                re-init on return)
   popped screen                destroyed if parameterized,    screenLeave('pop')
                                a singleton stays alive
-  fallback swap (QuickJS)      the failed screen is destroyed screenLeave('replace')
-  pool full (Android, 32)      least recently rendered, never victim(); QuickJS has
-                               a service, a pinned boot       no table limit
+  fallback swap                the failed screen is destroyed screenLeave('replace')
+  pool full                    least recently rendered, never victim(); the engine
+                               a service, a pinned boot       has no table limit (the
+                                                              JSC runtime had 32)
                                widget, a nav-stack entry or
                                the running widget
   env.close                    destroy if alive, drop the     close(); state file
                                pending save, then delete      unlinked after destroy
-  when state is written        saveDebounceMs (2000) after    jsc_flush_state (main
-                               the first change; at destroy   loop), persist_state_if_
-                               or screen switch if dirty;     due (Kindle loop, iOS
-                               everything at teardown/exit    tick, every frame)
+  when state is written        saveDebounceMs (2000) after    persist_state_if_due
+                               the first change; at destroy   (host loop / tick, every
+                               or screen switch if dirty;     frame)
+                               everything at teardown/exit
 ```
 
-Ids the hosts hand the kernel: Android uses its widget id (`spec` or
-`spec/HASH`). QuickJS uses `spec|paramsJSON` for a screen, `screen>spec|params`
+Ids the engine hands the kernel (the JSC runtime used its widget id, `spec`
+or `spec/HASH`): it uses `spec|paramsJSON` for a screen, `screen>spec|params`
 for a child (a child's state lives in its screen's file, so it is scoped under
 it) and `rt>spec|params` for a runtime-only child (the overlay keyboard).
 Nothing expires by idleness: [instance-keys.md](instance-keys.md) is still a
@@ -368,24 +368,27 @@ behavior where there was one, else the stricter one.
                           then push                                         push (as Android)
 ```
 
-Kept as they are, and why: child state is stored per screen on QuickJS
-(`<state>.json` child map) but per spec on Android (`state/<spec>.json`); that
-is a storage layout, not a policy, and changing it would orphan users' files.
-QuickJS has one env.timer slot (the visible screen's) where Android has one per
-widget, so a covered QuickJS screen's timer is parked, not run.
+The "Android before" column is the removed JSC runtime; the Android host now
+follows the QuickJS rules, as an interactive session (2s save debounce).
+
+Kept as they are, and why: child state is stored per screen
+(`<state>.json` child map) where the JSC runtime stored it per spec
+(`state/<spec>.json`); that is a storage layout, not a policy. The engine has
+one env.timer slot (the visible screen's) where JSC had one per widget, so a
+covered screen's timer is parked, not run.
 
 ## The Android host (step 6)
 
-`make ndk` (`ENGINE=quickjs`, the default) builds `libvibe.so` from
-`engine/*.c`, QuickJS and the Android host; `make ndk ENGINE=jsc` builds the
-legacy `main.c` + `jsc_bridge.c` on JavaScriptCore instead. Both builds export the same symbols
-(`vibe_get_api`, `android_main`, `ANativeActivity_onCreate`,
-`vibe_handle_new_intent`) and register the same JNI natives. So the loader
-APK, `make loader-push-so`, `make apk` and the Java side are unchanged, and an
-A/B run is one rebuild plus one push. The quickjs build does not link libjsc.
-Each engine gets its own object dir (`build/obj`, `build/obj-quickjs`) and
-`make ndk` always re-installs `libvibe.so`, so switching engines never ships
-a stale link.
+`make ndk` builds `libvibe.so` from `engine/*.c`, QuickJS (fetched once into
+`tools/kindle/artifacts/`) and the Android host. There is no `ENGINE=`
+switch any more: the JavaScriptCore build (`main.c`, `jsc_bridge.c`,
+`renderer.c`, ...) was deleted, and APKs no longer ship `libjsc.so` or
+`libc++_shared.so` (`APP_STL := none`). The library exports the same symbols
+the JSC one did (`vibe_get_api`, `android_main`, `ANativeActivity_onCreate`,
+`vibe_handle_new_intent`) and registers the same JNI natives, so the loader
+APK, `make loader-push-so`, `make apk` and the Java side did not change.
+Objects go to `build/obj-quickjs`, not `build/obj`, so a tree with leftover
+JSC objects never ships a stale link.
 
 What stays host-side, in `app/jni`:
 
@@ -403,15 +406,17 @@ What stays host-side, in `app/jni`:
                        (Alt layer, Sym/Ctrl latches); its own TU because
                        input.h and engine.h define the same names
   jni_bridge_qjs.c     env.jni on QuickJS: the same GC-wrapper handles,
-                       pin/release, proxies and async callbacks as jni_bridge.c,
-                       and the same native-method table for the Java side
+                       pin/release, proxies and async callbacks as the old
+                       jni_bridge.c, and the same native-method table for the
+                       Java side
   pty_android.c        the shell spawn (bootstrap prefix, rcfile, codex
-                       proxy env), now shared by both Android engines
+                       proxy env)
   layer_gpu.c, webview.c, net.c, hotreload.c, kvcache.c, input.c
-                       unchanged; linked by both engines
+                       carried over from the JSC runtime unchanged
 ```
 
-Parity with the JSC runtime, feature by feature:
+Parity with the removed JSC runtime, feature by feature (the checklist the
+switch was made against):
 
 ```
   feature                               QuickJS host
@@ -448,15 +453,17 @@ Parity with the JSC runtime, feature by feature:
 Known differences: a hot reload re-evaluates the stdlib, kernel and every
 widget (scratch state and focus reset). A cold start opens at the root like
 JSC; a reload restores the route stack from the route-session sidecar.
-Keyboard focus, bubbling and claims come from the same `lib/_runtime.js` both
-engines already run.
+Keyboard focus, bubbling and claims come from the same `lib/_runtime.js`
+the JSC runtime already ran.
 
-`app/testbed` (`vibe-testbed`) stays on JSC. The engine's offscreen
-equivalent already exists: `berrry-js-runner-host`
-(`tools/kindle/render-app-host.sh`, any geometry via `BERRRY_RENDER_W/H`,
-fixture-backed `env.jni` through `--fakes`) renders the same engine code
-the quickjs `libvibe.so` runs. The in-app `testbed.json` trigger works on
-both engines.
+Offscreen renders use the same engine code `libvibe.so` runs:
+`berrry-js-runner-host` on the Mac (`tools/kindle/render-app-host.sh`, any
+geometry via `BERRRY_RENDER_W/H`, fixture-backed `env.jni` through `--fakes`)
+and `vibe-testbed` on the phone (`scripts/build-testbed.sh` compiles the same
+runner with the bootstrap clang, sandboxed state in `vibe/state-testbed`, PNG
+via `--out-png`; or cross-build it with
+`sh tools/kindle/build-berrry-js-runner.sh android`). The in-app
+`testbed.json` trigger and the `_tb*` primitives live in `host_android.c`.
 
 Tests without a device: `bash scripts/test-android-host.sh` builds
 `host_android.c` on the Mac under ASan + UBSan, with the real engine,
@@ -474,9 +481,8 @@ step 6 merge notes.
 
 QuickJS became the default in October 2026 after the A142 device pass (boot,
 gestures, Gboard IME, JNI providers, http, WebView, PTY, layers, JS hot
-reload with route restore, .so swap). JSC stays in the tree as
-`ENGINE=jsc` until the MP01 pass (hardware keys, e-ink refresh), then it is
-deleted.
+reload with route restore, .so swap). After the MP01 pass (hardware keys,
+e-ink refresh) the JSC stack was deleted from the tree.
 
 ## Adding a host
 
@@ -563,8 +569,8 @@ host decision.
      (QuickJS binding + frame loop, via dev/layertest@full).
   6  Android on QuickJS                                    DONE (switch)
      app/jni/host_android.c is one more host of engine/, built with
-     make ndk (ENGINE=quickjs, the default since October 2026);
-     ENGINE=jsc (main.c + jsc_bridge.c) stays until the MP01 pass. env.jni ported to
+     make ndk (the default since October 2026; the JSC stack,
+     main.c + jsc_bridge.c, was deleted after the MP01 pass). env.jni ported to
      QuickJS (jni_bridge_qjs.c), PTY spawn shared (pty_android.c).
      Engine hooks added: layers_native, fs_resolve, state_file,
      js_memory_limit, omit_capabilities, runner_set_key_event. Kindle

@@ -35,7 +35,7 @@ In-app Camera2 preview rendered to e-ink via the JNI bridge primitives
 
 ## TODO
 
-### 1. Lifecycle teardown on pause / screen-off  (native, app/jni/main.c)
+### 1. Lifecycle teardown on pause / screen-off  (native, app/jni/host_android.c)
 
 Back is covered, but pressing Home, switching apps, or the screen turning off
 does **not** release the camera — the widget isn't destroyed, so the sensor
@@ -105,7 +105,7 @@ Camera id is hardcoded `"0"` (back lens). Add a flip control:
 
 ```
 DONE. basic capture (#2)   preview-res grayscale JPEG → DCIM, verified
-1. pause teardown (#1)   correctness/battery, native main.c hook
+1. pause teardown (#1)   correctness/battery, native host_android.c hook
 2. AF/AE push (#3)       the e-ink payoff, JS-only once CaptureCallback wired
 3. full-res still (#2)   enhancement: JPEG ImageReader + AF wait
 4. front lens (#4)       nice-to-have
@@ -116,5 +116,6 @@ DONE. basic capture (#2)   preview-res grayscale JPEG → DCIM, verified
 
 - `docs/jni-bridge-extensions.md` — the primitives this widget rides on,
   plus the binary-write future work that gates capture.
-- `app/jni/jni_bridge.c` — bridge implementation.
-- `app/jni/jsc_bridge.c` — `blitLuma`, `fs.write` (note the absolute-path gap).
+- `app/jni/jni_bridge_qjs.c` — bridge implementation.
+- `engine/canvas.c`, `engine/fs.c` — `blitLuma`, `fs.write` (re-check the
+  absolute-path gap noted against the old `jsc_bridge.c`).

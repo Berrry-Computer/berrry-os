@@ -104,7 +104,7 @@ P1 (SMS-as-default):
 - `app/java/com/vibe/os/SmsDeliverReceiver.java` — **new**, writes inbound.
 - `app/java/com/vibe/os/MmsWapPushReceiver.java` — **new**, P1 stub.
 - `app/java/com/vibe/os/HeadlessSmsSendService.java` — **new**, stub.
-- `app/jni/jni_bridge.c` — `env.jni` helper for `requestDefault` / `isDefault`
+- `app/jni/jni_bridge_qjs.c` — `env.jni` helper for `requestDefault` / `isDefault`
   (RoleManager). Native build.
 - `data/providers/sms/index.js` — `send()` gains `content.insert` of the sent
   row; add `requestDefault()` / `isDefault()`. `markRead()` already present.

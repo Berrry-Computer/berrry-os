@@ -287,7 +287,7 @@ vibe-data food refresh --date 2026-07-10 --city san-francisco --hood union-squar
 
 `refresh` only enqueues `sources/_refresh/_food-request.json`; an external runner
 should call `node scripts/food-nearby.mjs ... --write`, same as the venues refresh
-loop delegates actual network work outside JSC.
+loop delegates actual network work outside the JS engine.
 
 ### Read provider (stale-while-revalidate)
 
@@ -303,7 +303,7 @@ vibe-data venues refresh --date 2026-07-08 --combo <c>     # enqueue -> sources/
 ```
 
 `day` never blocks on the network — it reads the built summary and reports whether a
-sweep is running (so a caller can show "updating N/M"). `refresh` only *enqueues*: JSC
+sweep is running (so a caller can show "updating N/M"). `refresh` only *enqueues*: the JS engine
 can't spawn processes, so it writes `sources/_refresh/_request.json`; an external
 runner (cron/loop, or a shell one-liner) picks it up and runs the actual fill:
 

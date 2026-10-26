@@ -145,7 +145,8 @@ remove most of the workarounds above:
 | `env.fs.unlink(absPath)` | `bool` | Real deletion. Lets us drop "empty string == consumed" sentinels and cleanly remove handoff files, session-id markers (path (3) above), etc. |
 | `env.fs.watch(absPath)` (optional) | hot-reload-style inotify | Refresh the session list automatically when a new jsonl appears. The native side already runs inotify for hot reload; extending it to a JS callback would let us drop polling everywhere. |
 
-All five are small C additions in `jsc_bridge.c` (existing pattern: register
+All five are small C additions in `jsc_bridge.c` (now `engine/fs.c`; this was
+written against the deleted JSC runtime) (existing pattern: register
 function in `register_fs_methods`, implement against POSIX `stat`/`unlink`/
 `pread`/etc). None require changes to the rendering core.
 

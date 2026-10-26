@@ -2,6 +2,11 @@
 
 Berrry OS terminal app: a built-in terminal emulator that can run bash, git, and Claude Code on the Minimal Phone.
 
+> **Historical design.** Written for Android's original JavaScriptCore runtime
+> (`app/jni/terminal.c`, `jsc_bridge.c`), deleted in October 2026. The VT
+> emulator and `env.term*` now live in the shared engine (`engine/terminal.c`),
+> and Android's PTY spawn is `app/jni/pty_android.c`; see `architecture.md`.
+
 ## Goals
 
 1. Full terminal emulator rendered in the 600×800 framebuffer

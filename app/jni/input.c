@@ -26,7 +26,7 @@ static int64_t now_ms(void) {
 }
 
 /* Gesture thresholds and rules are not here: lib/_runtime.js touch() decides
- * (jsc_bridge configures this host's numbers). See input_set_gesture_kernel. */
+ * (host_android.c configures this host's numbers). See input_set_gesture_kernel. */
 static InputGestureKernel g_gesture_kernel = NULL;
 static void* g_gesture_kernel_ctx = NULL;
 

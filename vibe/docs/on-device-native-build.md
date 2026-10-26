@@ -55,16 +55,13 @@ desktop), restart app, done.
 ```
 APK (installed once via `make loader-install`)
   lib/arm64-v8a/
-    libvibe_loader.so    ← tiny dlopen proxy (4.7KB), never changes
-    libjsc.so            ← JavaScriptCore (unchanged)
-    libc++_shared.so     ← C++ stdlib for JSC (unchanged)
+    libvibe_loader.so    ← loop owner + dlopen proxy, never changes
          │
-         │ ANativeActivity_onCreate()
-         │   └─ pre-load libjsc.so (RTLD_GLOBAL)
+         │ android_main()  (loader links native_app_glue)
          │   └─ copy from staging if newer
          │   └─ dlopen("$DATA_DIR/lib/libvibe_real.so")
-         │   └─ dlsym("ANativeActivity_onCreate")  ← from native_app_glue
-         │   └─ call it ──► android_main()
+         │   └─ dlsym("vibe_get_api")() ──► VibeAPI table
+         │   └─ run the loop, calling api->startup/tick/render/...
          ▼
 /data/data/com.vibe.os/files/lib/
     libvibe_real.so      ← compiled on device (or copied from staging)
@@ -72,23 +69,17 @@ APK (installed once via `make loader-install`)
 
 ### How it works with native_app_glue
 
-The current code uses `android_native_app_glue` (statically linked). The glue provides
-`ANativeActivity_onCreate` which spawns a thread and calls `android_main()` in `main.c`.
-
-The loader approach requires **no changes to main.c**:
-
-1. **Loader .so** — does NOT link native_app_glue. Defines its own `ANativeActivity_onCreate`
-   that dlopen's the real .so and proxies to it.
-2. **Real .so** — built exactly as today, with native_app_glue statically linked. Exports
-   `ANativeActivity_onCreate` (from the glue) which calls `android_main` as normal.
-
-The loader dlsym's `ANativeActivity_onCreate` from the real .so — no naming conflict
-because they're separate shared libraries.
+The loader links `android_native_app_glue` and owns the thread and main loop. The
+real .so (the shared QuickJS engine plus `app/jni/host_android.c`) exports
+`vibe_get_api()`, a `VibeAPI` function table (startup/tick/render/handle_cmd/
+handle_input/shutdown); the same library also exports `android_main` for the
+plain (non-loader) APK. On a `.so` change the loader calls
+`api->shutdown(app, preserve=1)`, swaps the library, and calls
+`api->startup(app, reload=1)`.
 
 ### Loader implementation
 
 See `app/jni/loader.c`. Key features:
-- Pre-loads `libjsc.so` with `RTLD_GLOBAL` so the real .so can resolve JSC symbols
 - Copies from staging path (`/sdcard/berry-os/vibe/lib/libvibe_real.so`) if newer
 - Creates `$DATA_DIR/lib/` directory if needed
 - Loads from `$DATA_DIR/lib/libvibe_real.so`
@@ -103,7 +94,7 @@ make loader-install
 make ndk
 adb push build/libs/arm64-v8a/libvibe.so /sdcard/berry-os/vibe/lib/libvibe_real.so
 adb shell am force-stop com.vibe.os
-adb shell am start -n com.vibe.os/android.app.NativeActivity
+adb shell am start -n com.vibe.os/com.vibe.os.VibeNativeActivity
 
 # Or all-in-one:
 make loader-run
@@ -122,7 +113,8 @@ bash scripts/build-native.sh --clean --restart
 ```
 
 **Incremental builds:** Compiles only changed `.c` files to `.o` in `$DATA_DIR/obj/`,
-then links. If any `.h` changes, all files recompile (simple but correct for 14 files).
+then links. The source list (engine core, QuickJS, Android host) mirrors
+`Android.mk`. If any `.h` changes, all files recompile (simple but correct).
 
 No root needed. No APK re-signing. No `pm install`. Just recompile and restart.
 
@@ -132,7 +124,7 @@ No root needed. No APK re-signing. No `pm install`. Just recompile and restart.
 
 | Target | Description |
 |--------|-------------|
-| `make loader-apk` | Build loader APK (libvibe_loader.so + libjsc.so + libc++) |
+| `make loader-apk` | Build loader APK (libvibe_loader.so only; no libjsc/libc++ any more) |
 | `make loader-install` | Build + install loader APK on device |
 | `make loader-push-so` | Build libvibe.so with NDK, push to sdcard staging |
 | `make loader-run` | Full workflow: install + push .so + push widgets + launch |
@@ -206,24 +198,26 @@ the exact device:
 ```
 /system/lib64/libandroid.so    ← NativeActivity, ANativeWindow
 /system/lib64/liblog.so        ← __android_log_print
+/system/lib64/libjnigraphics.so, libEGL.so, libGLESv3.so  ← bitmaps, GL worker
 /system/lib64/libc.so          ← standard C
 /system/lib64/libm.so          ← math
 /system/lib64/libdl.so         ← dlopen
 ```
 
-### 4. JavaScriptCore — DONE
+### 4. QuickJS — DONE
 
-Headers vendored at `app/sysroot/usr/include/JavaScriptCore/` (tracked in git).
-The build script auto-copies `libjsc.so` from the installed APK on first run:
-
-```bash
-find /data/app -path "*/com.vibe.os*/lib/arm64/libjsc.so" → $DATA_DIR/lib/
-```
+The JS engine is QuickJS, compiled from source with the rest of `engine/`. The
+build script fetches the pinned tarball into `tools/kindle/artifacts/quickjs-<ver>/`
+on first run (the same one `make ndk` and the Kindle runner use). Nothing is
+copied out of the installed APK any more; the old JavaScriptCore dependency
+(`libjsc.so` + `libc++_shared.so`) is gone.
 
 ### 5. Build Script — DONE
 
-`scripts/build-native.sh` — incremental compile (per-file `.o` + link) of all .c
-sources + native_app_glue into `libvibe_real.so`. Supports `--restart` and `--clean`.
+`scripts/build-native.sh` — incremental compile (per-file `.o` + link) of the
+`engine/*.c`, QuickJS and `app/jni` host sources + native_app_glue into
+`libvibe_real.so`, linked with `-landroid -llog -ljnigraphics -lEGL -lGLESv3 -lm -ldl`.
+Supports `--restart` (relaunches `com.vibe.os/com.vibe.os.VibeNativeActivity`) and `--clean`.
 
 ## Desktop Build Coexistence
 
@@ -256,7 +250,7 @@ and `build-native.sh`.
 
 - [x] Vendor NDK headers into `app/sysroot/`
 - [x] Vendor `native_app_glue` source
-- [x] Vendor JSC headers into `app/sysroot/usr/include/JavaScriptCore/`
+- [x] Vendor JSC headers into `app/sysroot/usr/include/JavaScriptCore/` (obsolete: Android now runs QuickJS)
 - [x] Write `scripts/build-native.sh` (incremental, per-file .o + link)
 - [x] `scripts/build-clang-packages.sh` — cross-compile clang via vibe-packages
 - [ ] Build clang packages, add debs to `vibe-packages/output/`

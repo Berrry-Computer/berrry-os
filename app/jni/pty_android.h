@@ -1,8 +1,7 @@
 /* pty_android.h -- the Android shell behind a terminal: termios defaults,
  * the child environment (PATH/PREFIX/HOME/TMPDIR, the claude/codex/open
- * wrappers, a first-run ~/.profile and ~/.bashrc) and the exec. Shared by
- * the JSC runtime (terminal.c) and the engine host (host_android.c), so both
- * start exactly the same shell. */
+ * wrappers, a first-run ~/.profile and ~/.bashrc) and the exec, used by the
+ * engine host (host_android.c). */
 #ifndef PTY_ANDROID_H
 #define PTY_ANDROID_H
 

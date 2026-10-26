@@ -1,14 +1,10 @@
 #ifndef FAKE_JNI_PRELUDE_H
 #define FAKE_JNI_PRELUDE_H
 
-/* Shared by BOTH runtimes: the Android offscreen testbed (app/testbed, JSC) and
- * the QuickJS engine (engine/runtime.c; Kindle, host smoke and iOS). It lives
- * in a header rather than in either .c because the two runtimes have to fake
- * env.jni identically -- the moment they drift, a gate that passes under one
- * engine stops saying anything about the same widget under the other, which is
- * the only reason for running it in both. */
+/* Used by the QuickJS engine's --fakes (engine/runtime.c): the host runner,
+ * the Kindle runner, host smoke and the on-device vibe-testbed. */
 /* JS prelude installing globalThis.__tbMakeJni — a fixture-backed fake of
- * env.jni. The testbed_stubs jni_bridge_register() calls it per env build, so
+ * env.jni. The runner calls it per env build, so
  * provider/permission widgets (calendar, contacts, ...) render hermetically
  * against globalThis.__tbFakes. Fixture shape:
  *   { perm: {"<permString>"|"*": "granted"},

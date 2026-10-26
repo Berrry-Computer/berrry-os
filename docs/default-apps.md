@@ -254,7 +254,7 @@ env.voicemail.watch(cb)       -> cb(event)     // Phase 4 VVM events
 - Role prompts and availability vary by OEM (isRoleAvailable). Always provide
   the legacy ACTION_CHANGE_DEFAULT path for API 28.
 - Cross-process cold start: SMS_DELIVER / InCallService may start the process
-  with no JSC/window. Receivers must do their job (write provider, manage call)
+  with no JS engine/window. Receivers must do their job (write provider, manage call)
   in Java regardless of whether JS is up; JS is a view layer over the providers
   + live events, never the source of truth.
 - Becoming default SMS/dialer replaces the stock apps system-wide. On a shared

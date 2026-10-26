@@ -8,8 +8,10 @@ Background model: `docs/apps-and-documents.md` ("Params are identity").
 Today the instance key is `(spec, hash(all param values))`. Any value that
 changes per frame or per keystroke mints a new instance: a JS reload, a cold
 `init`, and a new `state/{spec}/{hash}.json` that is never cleaned up.
-Instances are only reclaimed when all 32 slots fill (`MAX_WIDGETS`, LRU in
-`jsc_bridge.c`), and that LRU can evict the terminal or a service.
+On Android's old JSC runtime instances were only reclaimed when all 32 slots
+filled (`MAX_WIDGETS`, LRU in `jsc_bridge.c`), and that LRU could evict the
+terminal or a service; the shared QuickJS engine every host now runs has no
+table limit, so they are not reclaimed at all.
 
 The incident that surfaced this: the home launcher passed the agent query to
 the embedded `app.claude@full()` as `params.q`. Every key created an instance
@@ -97,9 +99,10 @@ Independent of keying, worth doing:
   instead of waiting for the 32-slot LRU.
 - On boot, prune `state/{spec}/` files older than ~30 days.
 
-## Both hosts
+## Where it lands
 
-The QuickJS engine (`engine/`: Kindle, iOS and the `ENGINE=quickjs` Android
-build, the default) shares no C with `jsc_bridge.c`, Android's legacy
-`ENGINE=jsc` runtime. The key rule, `keyParams`, and `onParams` must land in both,
-or be gated behind a capability (`docs/porting.md`).
+One engine: the QuickJS engine (`engine/`) runs on Kindle, iOS and Android
+(Android's JavaScriptCore runtime was deleted in October 2026). The key rule,
+`keyParams`, and `onParams` land once in `engine/` and the kernel
+(`lib/_runtime.js`); anything a host cannot support is gated behind a
+capability (`docs/porting.md`).

@@ -56,7 +56,7 @@ Both are real and both run the same widget JS from
 | --- | --- | --- |
 | Device | Minimal Phone MP series | Paperwhite 5 / KT5 / KT4 / PW4 |
 | OS | Android 9+ (minSdk 28) | Lab126 Linux, jailbroken |
-| Runtime | C NativeActivity + JavaScriptCore | Static ARM binary + QuickJS |
+| Runtime | C NativeActivity + QuickJS (shared `engine/`) | Static ARM binary + QuickJS (same engine) |
 | Display | `ANativeWindow`, 600x800 | `/dev/fb0` + `eips`, 1236x1648 |
 | Input | Physical QWERTY + touch | evdev touch + on-screen keyboard |
 | Install | APK (can be the launcher) | KUAL extension under `/mnt/us` |
@@ -117,12 +117,11 @@ so a widget leaning on Unicode glyphs will show `?` here and render fine on
 device. It also gets you `--tap`, `--swipe`, `--drag`, and `--dump-zones` for
 driving input headlessly.
 
-For an Android-exact render there is `vibe-testbed`, which runs the real C
-renderer against JavaScriptCore — but JSC is a prebuilt Android `.so`, so that
-one builds on the device (or an ARM Linux box), not on your laptop:
+On the phone itself there is `vibe-testbed`, the same engine runner built
+on-device with the bootstrap clang (or on an ARM Linux box), with a sandboxed
+state dir so it never touches the running app:
 
 ```sh
-bash scripts/setup-jsc.sh          # JavaScriptCore (npm)
 bash scripts/fetch-fonts.sh        # fonts
 bash scripts/build-testbed.sh
 vibe-testbed 'app.clock@full()' --out clock.png
@@ -137,7 +136,6 @@ override anything on the command line, e.g. `make apk SDK=/opt/android-sdk
 NDK_VERSION=28.1.13356709`.
 
 ```sh
-bash scripts/setup-jsc.sh      # third_party/jsc/ (gitignored)
 bash scripts/fetch-fonts.sh    # vibe/fonts/    (gitignored)
 make doctor                    # check every prerequisite before building
 make run                       # build + install + push widgets + launch
@@ -225,7 +223,7 @@ JavaScript you can edit while it runs.
    widgets/apps  (JS)   ~150 files, one index.js each
    _stdlib.js    (JS)   auto-loaded helpers: FONT, drawHeader, pageList
   --------------------  ctx (drawing) + env (state, input, system)
-   JS engine     (C)    JavaScriptCore on Android / QuickJS on Kindle
+   JS engine     (C)    QuickJS (shared engine/) on every host
    framebuffer   (C)    software raster, stb_truetype for text
    presentation  (C)    ANativeWindow    / /dev/fb0 + eips
    input         (C)    Android keycodes / evdev
@@ -238,9 +236,8 @@ panel with a ~200ms refresh, and the reason a static widget costs nothing.
 What transfers between devices is the widget contract, which is why the
 Kindle port inherited the whole app catalog by reimplementing ~11k lines of
 host rather than porting the Android one. That QuickJS engine now lives in
-`engine/` and is shared by the Kindle and iOS hosts, and by Android when it is
-on Android, where it is the default build; the older JavaScriptCore stack is
-still available as `make ndk ENGINE=jsc` ([`docs/architecture.md`](docs/architecture.md)).
+`engine/` and is shared by the Kindle, iOS and Android hosts; Android's old
+JavaScriptCore stack has been removed ([`docs/architecture.md`](docs/architecture.md)).
 Widgets ask `env.capabilities` what exists and degrade when something is
 missing. [`docs/porting.md`](docs/porting.md) is the architecture and
 capability reference; [`docs/native-vs-js-split.md`](docs/native-vs-js-split.md)
@@ -308,7 +305,8 @@ running Berrry OS as a device you have handed the keys to.
 ## Repo layout
 
 ```
-app/jni/            C core: renderer, JSC bridge, input, terminal, JNI
+engine/             shared C engine (QuickJS): raster, env/ctx, layers, hosts
+app/jni/            Android host: host_android.c, JNI bridge, input, PTY
 app/java/           the few Java shims Android forces (WebView, camera, SMS)
 vibe/android/eink/minimal_phone/
   apps/             ~78 apps, by category
@@ -351,5 +349,5 @@ left alone until there's a reason worth a migration for.
 ## License
 
 MIT — see [LICENSE](LICENSE). Third-party components, including
-JavaScriptCore, QuickJS, stb, and the fonts, keep their own licenses; see
+QuickJS, stb, and the fonts, keep their own licenses; see
 [NOTICE.md](NOTICE.md).

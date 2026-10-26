@@ -473,6 +473,7 @@ typedef struct {
     const char *params_json;
     const char *out_pgm_path;
     const char *out_ppm_path;   /* --out-ppm: the RGBA raster as color P6 */
+    const char *out_png_path;   /* --out-png: the RGBA raster as PNG */
     const char *font_path;
     const char *fonts_dir; // Optional explicit directory for bundled fallback/mono faces.
     const char *state_path;
@@ -548,9 +549,8 @@ typedef struct {
      * eventedit, calendar, the browser's chrome) can be driven off-device at
      * all. Without it they throw on the first `env.jni.getActivity()` and every
      * Back/claim gate that names them silently SKIPs -- the gate reads green
-     * while covering nothing. Same fixture format and the same prelude as the
-     * Android offscreen testbed (app/testbed/testbed_main.c), deliberately: one
-     * fixture file drives both runtimes. */
+     * while covering nothing. Fixtures live in app/testbed/fixtures/; the
+     * prelude is app/testbed/fake_jni_prelude.h. */
     const char *fakes_path;
     int duration_ms;
     int report_each_frame;
@@ -685,6 +685,7 @@ int call_render(JSContext *ctx, JSValueConst target, JSValueConst ctx_obj, JSVal
 /* raster.c */
 void init_ttf_fonts(Runner *r, const Options *opts);
 int write_pgm(Runner *r, const char *path);
+int write_png(Runner *r, const char *path);
 int open_framebuffer(Runner *r, int fallback_w, int fallback_h);
 void close_framebuffer(Runner *r);
 /* Parse "#rgb"/"#rrggbb"/"white"/"black" into an RGBA32 pixel. On a gray

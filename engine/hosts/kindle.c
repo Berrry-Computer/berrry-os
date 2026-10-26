@@ -321,6 +321,7 @@ static const char *resolve_curl(void) {
     static const char *candidates[] = {
         "/usr/bin/curl",
         "/mnt/us/extensions/berrry-os/bin/curl",
+        "/data/data/com.vibe.os/files/usr/bin/curl",  /* on-device vibe-testbed */
         "/usr/local/bin/curl",
         NULL
     };
@@ -1866,7 +1867,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--out-ppm path] [--color] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--batch-hit id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--out-ppm path] [--out-png path] [--color] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--batch-hit id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -1937,6 +1938,8 @@ static Options parse_options(int argc, char **argv) {
             opts.out_pgm_path = argv[++i];
         } else if (strcmp(argv[i], "--out-ppm") == 0 && i + 1 < argc) {
             opts.out_ppm_path = argv[++i];
+        } else if (strcmp(argv[i], "--out-png") == 0 && i + 1 < argc) {
+            opts.out_png_path = argv[++i];
         } else if (strcmp(argv[i], "--color") == 0) {
             kindle_host.raster_color = 1;
         } else if (strcmp(argv[i], "--font") == 0 && i + 1 < argc) {

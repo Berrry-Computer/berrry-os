@@ -219,18 +219,10 @@ git archive --format=tar HEAD | ssh "user@$BOX_HOST" \
   'mkdir -p ~/work/berry-os && cd ~/work/berry-os && tar x'
 ```
 
-After source is on the box, fetch JSC (libjsc.so + headers from npm
-`jsc-android`):
-
-```bash
-ssh "user@$BOX_HOST" 'cd ~/work/berry-os && bash scripts/setup-jsc.sh'
-```
-
-The script places headers at `third_party/jsc/include/JavaScriptCore/*.h` —
-sources include `<JavaScriptCore/JavaScript.h>`, and `Android.mk` only
-adds `third_party/jsc/include` to the search path, so the subdirectory
-matters. If you ever see `fatal error: 'JavaScriptCore/JavaScript.h'
-file not found`, the headers are flat and need to be moved one dir down.
+No JS engine prebuilt is needed any more: the APK runs the shared QuickJS
+engine, and `make ndk` fetches the pinned QuickJS tarball into
+`tools/kindle/artifacts/` on first build (the box needs `curl`). The old
+`scripts/setup-jsc.sh` / `libjsc.so` step is gone from APK builds.
 
 ### 5. Persistence — keep the box alive
 
@@ -466,7 +458,7 @@ Update flow inside the service:
      uses Android's DownloadManager to fetch the APK to `/sdcard/Download/`,
      verifies SHA-256, then fires the install intent. DownloadManager handles
      binary downloads + progress + wifi-only policy — `env.http` body is
-     exposed as a JS string only (see `jsc_bridge.c:1463`) so we cannot pull
+     exposed as a JS string only so we cannot pull
      binaries from JS.
    - The JNI hook fires `Intent ACTION_VIEW` with mime
      `application/vnd.android.package-archive` + `FLAG_GRANT_READ_URI_PERMISSION`.
@@ -477,7 +469,7 @@ Update flow inside the service:
 
 Why a marker file instead of calling the install intent directly from the
 service: services run inside the JS bridge thread; firing an intent needs the
-NativeActivity's main thread (see `main.c`). Mirrors the pattern used by
+NativeActivity's main thread (see `app/jni/host_android.c`). Mirrors the pattern used by
 `testbed.json` and `claude-query.json`.
 
 ### Silent install? Probably not
@@ -523,7 +515,7 @@ enough for hundreds of builds.
   inferred from the doc index. Verify against `box-v1.yaml` once we have an
   account.
 - The phone-side install intent path needs a small JNI hook
-  (see `app/jni/main.c`); not landed yet. Tracked separately.
+  (see `app/jni/host_android.c`); not landed yet. Tracked separately.
 - Boxes are x86_64. Vibe's runtime target is arm64-v8a; NDK cross-compiles
   fine, but our build script must not accidentally `apt install` a host
   toolchain that overrides the NDK's clang. The bootstrap script keeps the

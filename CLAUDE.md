@@ -8,7 +8,7 @@ Default to **ASCII TL;DR**: short, plain-text, no headers or emoji unless asked.
 
 ## What This Is
 
-Berrry OS — a native canvas-based widget OS for the Minimal Phone (600×800 e-ink, QWERTY keyboard, touchscreen). Pure C NativeActivity app with JavaScriptCore for JS widget execution, stb_truetype for fonts, direct pixel buffer rendering. No Java, no Gradle.
+Berrry OS — a native canvas-based widget OS for the Minimal Phone (600×800 e-ink, QWERTY keyboard, touchscreen). Pure C NativeActivity app with QuickJS for JS widget execution, stb_truetype for fonts, direct pixel buffer rendering. No Java, no Gradle.
 
 ## Two Hardware Targets
 
@@ -17,7 +17,7 @@ Everything below this section describes the **Android / Minimal Phone** runtime,
 | | Minimal Phone (primary) | Kindle (port) |
 | --- | --- | --- |
 | OS | Android 9+, minSdk/targetSdk 28 | Lab126 Linux, jailbroken (SpringBreak) |
-| Runtime | C NativeActivity + JavaScriptCore | static ARM binary + QuickJS |
+| Runtime | C NativeActivity + QuickJS | static ARM binary + QuickJS |
 | Display | `ANativeWindow`, 600×800 | `/dev/fb0` + `eips`, 1236×1648 |
 | Input | physical QWERTY + touch | evdev touch + Berrry-owned JS keyboard |
 | Install | APK | KUAL extension under `/mnt/us` |
@@ -32,7 +32,7 @@ Consequences when writing or changing a widget:
 
 The Kindle port has its own toolchain under `tools/kindle/` (host-side smoke renders, USBNet installers, `build-berrry-js-runner.sh`, which builds the QuickJS runner from `engine/`). Full status, capability matrix, and milestone log: `docs/kindle-berrry-os.md`. Design gaps still open: `docs/kindle-design-needed.md`.
 
-**Android has two runtimes; only one shares the engine.** `engine/*.c` (~10k lines, QuickJS) is the shared engine core that Kindle (`engine/hosts/kindle.c`), iOS (`app/ios/Runtime.m`) and Android (`app/jni/host_android.c`, with `jni_bridge_qjs.c` for `env.jni`; `ENGINE=quickjs`, the default since October 2026) each host through the `BerrryHost` table in `engine/berrry_host.h`. The legacy Android build, `ENGINE=jsc` (`main.c` + `jsc_bridge.c` + `renderer.c` on JavaScriptCore), is still in the tree as its own stack until it is deleted: it shares only `engine/layers/`, `pty_android.c`, `input.c`/`net.c`/`webview.c`/`layer_gpu.c` (which both Android engines link) and the `stb_*.h` headers. The portable layer is the JS widget contract. Practical consequence while JSC is still in the tree: **adding a `ctx` or `env` method to `jsc_bridge.c` does not add it to the engine (and adding it to `engine/` does not add it to the JSC build), and nothing warns you.** If you extend the API, either implement it in both or gate it behind a capability. Input policy is the one shared exception: it lives in the JS kernel `lib/_runtime.js`, which both stacks run. Never add `#ifdef <host>` to `engine/*.c`: add a `BerrryHost` hook with a NULL default instead. Layers, the native-vs-JS rule, the host contract and the file map: `docs/architecture.md`. Capability vocabulary and the porting ladder: `docs/porting.md`.
+**One engine everywhere.** `engine/*.c` (~10k lines, QuickJS) is the shared engine core that Kindle (`engine/hosts/kindle.c`), iOS (`app/ios/Runtime.m`) and Android (`app/jni/host_android.c`, with `jni_bridge_qjs.c` for `env.jni`) each host through the `BerrryHost` table in `engine/berrry_host.h`. The old Android-only JavaScriptCore stack (`main.c` + `jsc_bridge.c` + `renderer.c`) was deleted in October 2026; `scripts/setup-jsc.sh` survives only for the JS benchmarks (`tools/android/js-bench-android.sh`, `app/ios/JSBench`). Adding a `ctx` or `env` method in `engine/` adds it on every host; a host-only method (in `host_android.c`, `Runtime.m`, `kindle.c`) must be gated behind a capability. Input policy lives in the JS kernel `lib/_runtime.js`. Never add `#ifdef <host>` to `engine/*.c`: add a `BerrryHost` hook with a NULL default instead. Layers, the native-vs-JS rule, the host contract and the file map: `docs/architecture.md`. Capability vocabulary and the porting ladder: `docs/porting.md`.
 
 ## iOS port
 
@@ -46,7 +46,7 @@ from `app/ios/project.yml`. iOS has no PTY/Android providers; gate apps using
 
 ## Project-Level Files
 
-`README.md` is the human-facing entry point (both targets, testbed-first quickstart, security posture). `LICENSE` is MIT. `NOTICE.md` tracks third-party components — **when you add or upgrade a dependency, a vendored file, a fetched binary, or a font, add it to NOTICE.md in the same change.** Two constraints worth remembering: JavaScriptCore is partly LGPL (keep it an unmodified dynamic link), and Claude Code itself is not redistributable (only the hosting shims in `vibe/claude-node/` are ours).
+`README.md` is the human-facing entry point (both targets, testbed-first quickstart, security posture). `LICENSE` is MIT. `NOTICE.md` tracks third-party components — **when you add or upgrade a dependency, a vendored file, a fetched binary, or a font, add it to NOTICE.md in the same change.** One constraint worth remembering: Claude Code itself is not redistributable (only the hosting shims in `vibe/claude-node/` are ours).
 
 ## Development Flows
 
@@ -61,8 +61,7 @@ Widget JS files live under `/sdcard/berry-os/vibe/android/eink/minimal_phone/`. 
 
 **From a dev machine (macOS/Linux with adb):**
 ```bash
-make ndk                    # Build native .so via ndk-build (ENGINE=quickjs, the default: shared engine/ + app/jni/host_android.c)
-make ndk ENGINE=jsc         # Same libvibe.so on the legacy JavaScriptCore stack (main.c + jsc_bridge.c)
+make ndk                    # Build native .so via ndk-build (shared engine/ + app/jni/host_android.c on QuickJS)
 make apk                    # Package APK (includes ndk step)
 make install                # Build + install on device
 make push                   # Push vibe/ widget files to device
@@ -111,11 +110,10 @@ The loader manifest is **derived from the real one** by `make loader-manifest` (
 **Helper scripts** (`scripts/`):
 - `./scripts/run.sh` — build + deploy + screenshot in one step
 - `./scripts/screenshot.sh [output_path]` — pull screenshot from device
-- `bash scripts/logs.sh [count]` — show recent app/crash logs (Vibe/JSC/native crash filters)
+- `bash scripts/logs.sh [count]` — show recent app/crash logs (Vibe/native crash filters)
 - `bash scripts/crash-report.sh` — save a timestamped crash report under `vibe/data/debug/`
 - `./scripts/push-widget.sh [filename]` — push one or all widget JS files
-- `./scripts/setup-jsc.sh` — download JavaScriptCore from npm
-- `./scripts/build-native.sh` — compile C on-device (needs clang in bootstrap)
+- `./scripts/build-native.sh` — compile `libvibe_real.so` on-device (needs clang in bootstrap; fetches the QuickJS tarball on first run)
 
 **Crash/debug workflow:**
 ```bash
@@ -234,7 +232,7 @@ Migration order:
 
 **On-device `grep`/`find` in the Bash tool (fixed in `vibe/claude-node/launch.cjs`, September 2026):** Claude Code's shell snapshot shadows `grep`/`find` with functions that re-exec `$CLAUDE_CODE_EXECPATH` as the embedded `ugrep`/`bfs` applet. Under the re-hosted JS claude that path was `node`, so every bare `grep`/`find` failed with `ugrep: bad option: -G` / `bfs: bad option: -S`. `launch.cjs` now patches the bundle to export `$VIBE_CC_EXECPATH` (unset = empty) instead; the function then finds no executable (there is no `/sdcard/berry-os/.local/bin/claude`) and falls through to `command grep`/`command find`. A session started by an older launcher still has the bug: use `rg`/`fd` or `command grep`/`command find` there (`\grep` does not help; a backslash skips aliases, not functions).
 
-No test suite. Testing is mostly manual: deploy to device, take screenshots, read logcat. Two scripted regression tests exist. `bash scripts/test-hotreload.sh` compiles `hotreload.c` into a harness and runs it on-device against real inotify (needs a Linux kernel, so not macOS; runs from `/data/local/tmp` and does not touch the installed app) — it guards new-widget-directory reload and watch-slot leaks. `bash scripts/test-gestures.sh` — it plays a drag-plus-fling timeline through `dev/testbed_runner@full` against the `app.gesturetest@full` fixture and checks that one finger causes exactly one page change (the bug that shipped twice). It needs the app running and works on-device or over adb. `bash scripts/test-layer-model.sh` builds the layer engine's portable half (`engine/layers/`: `layer_model.c` + `layer_cpu.c` + `layer_gpu_none.c` + `layer_scene.c`, no Android headers) on the Mac and checks declare / animate / hit-test / liveness / page swipe on the software compositor, the INK cadence, and a random-op fuzz asserting that the damage-limited composite is pixel-identical to a full redraw; `app/jni/layer_gpu.c` is the only part that needs Android. `bash tools/kindle/layer-test.sh` checks the QuickJS side through the host runner (`dev/layertest@full`): API + capability, pixels, layer hit routing, stepped frame == fresh frame, damage on == off, VSYNC vs INK, partial refresh regions. `bash scripts/test-android-host.sh` runs the `ENGINE=quickjs` Android host (`app/jni/host_android.c`) on the Mac under ASan + UBSan, with stand-ins for JNI/WebView/net/inotify, and drives it like the loader (boot, tap, hardware key + IME typing, Back, claude-query bridge, testbed.json, hot reload, .so swap, exit); `HARNESS_W=1084 HARNESS_H=2412 HARNESS_DPI=420` for the A142 geometry. A/B the two Android engines with plain `make loader-push-so` (QuickJS) vs `make loader-push-so ENGINE=jsc` (docs/architecture.md, "The Android host").
+No test suite. Testing is mostly manual: deploy to device, take screenshots, read logcat. Two scripted regression tests exist. `bash scripts/test-hotreload.sh` compiles `hotreload.c` into a harness and runs it on-device against real inotify (needs a Linux kernel, so not macOS; runs from `/data/local/tmp` and does not touch the installed app) — it guards new-widget-directory reload and watch-slot leaks. `bash scripts/test-gestures.sh` — it plays a drag-plus-fling timeline through `dev/testbed_runner@full` against the `app.gesturetest@full` fixture and checks that one finger causes exactly one page change (the bug that shipped twice). It needs the app running and works on-device or over adb. `bash scripts/test-layer-model.sh` builds the layer engine's portable half (`engine/layers/`: `layer_model.c` + `layer_cpu.c` + `layer_gpu_none.c` + `layer_scene.c`, no Android headers) on the Mac and checks declare / animate / hit-test / liveness / page swipe on the software compositor, the INK cadence, and a random-op fuzz asserting that the damage-limited composite is pixel-identical to a full redraw; `app/jni/layer_gpu.c` is the only part that needs Android. `bash tools/kindle/layer-test.sh` checks the QuickJS side through the host runner (`dev/layertest@full`): API + capability, pixels, layer hit routing, stepped frame == fresh frame, damage on == off, VSYNC vs INK, partial refresh regions. `bash scripts/test-android-host.sh` runs the Android host (`app/jni/host_android.c`) on the Mac under ASan + UBSan, with stand-ins for JNI/WebView/net/inotify, and drives it like the loader (boot, tap, hardware key + IME typing, Back, claude-query bridge, testbed.json, hot reload, .so swap, exit); `HARNESS_W=1084 HARNESS_H=2412 HARNESS_DPI=420` for the A142 geometry.
 
 **Layer engine cadence and damage.** The engine runs one scene model at two clocks: `VSYNC` (animations interpolate, drags track the finger) and `INK` (every `to()`/patch/swipe settle lands in one frame, a drag leaves the page in place until release, GL repeat is off, C-initiated frames are throttled to `ink_frame_ms`). `AUTO` picks INK on a 600x800 panel. It also tracks damage: the rect the last frame changed, used by the software compositor to redraw only that rect and by INK to skip unchanged frames (and, next, to drive a partial e-ink refresh). `env.layers.stats()` reports `.cadence` and `.damage`. Debug overrides, read when the bridge is created (force-stop to apply): `setprop debug.vibe.layer_cadence ink|vsync`, `debug.vibe.layer_damage 0` (every frame full, for A/B), `debug.vibe.ink_frame_ms N`. The QuickJS engine (Kindle: INK + CPU compositor; iOS: VSYNC + Core Animation presenter) reads `BERRRY_LAYER_CADENCE=ink|vsync`, `BERRRY_LAYER_DAMAGE=0`, `BERRRY_INK_FRAME_MS=N` instead; `stats().compositor` is `"cpu"` or `"host"`.
 
@@ -242,7 +240,7 @@ No test suite. Testing is mostly manual: deploy to device, take screenshots, rea
 
 **Rendering pipeline:** C code writes pixels into a 600×800 RGBA framebuffer → `fb_present()` copies to `ANativeWindow` buffer. Color format is ABGR (`0xFF000000 | (b<<16) | (g<<8) | r`). Event-driven: only re-renders when `needs_render` flag is set.
 
-**Widget execution:** Each widget is a JS file using CommonJS: `module.exports = { init(env){}, onInput(events, env){}, render(ctx, env){}, destroy(env){} }`. The JSC bridge (`jsc_bridge.c`, largest file) wraps each file in `(function(module, exports, require) { ... })` before evaluating — this provides proper module scoping and enables `require()` for code sharing between widgets. The bridge builds `ctx` (drawing API) and `env` (state, input, system info) objects, and calls widget functions. `render` receives `(ctx, env)`, while `init`/`destroy` receive only `(env)`. `onInput(events, env)` is optional, but preferred for ported widgets: it receives a batch of input objects, updates state/side effects, and returns `true` only when a render is needed. **`true` means "repaint", never "handled"** — an unclaimed Back/Escape pops the nav stack, so a widget that closes its own sub-view (menu, form, overlay, half-typed input) must return `claimed()` or it loses the screen along with the sub-view. A bare `true`/`false` never claims and never bubbles; return `{handled: false}` to decline explicitly so the event bubbles to the enclosing widget (and, for a key a focused child declines, to the nav top). A claim only counts when `onInput` returns it — returning `claimed()` from `render()` does nothing. When a foreground widget exports `onInput`, the native runner calls it before rendering and clears the input pulse, so `render()` should be treated as draw-only for that event path. Widgets without `onInput` keep the legacy render-time `env.input` behavior, but no shipped widget uses it any more: every app/widget/control consumes input in `onInput` (migrated September 2026 after render-time reads fired twice per tap on the Kindle runner). `tools/lint-render-input.sh` enforces this (exit 1 on any render-time `env.input.hit/key/text/swipe/drag/touch` or `handleBack(env)`; `--all` includes `dev/`, which is exempt; a deliberate draw gate is silenced with a trailing `// lint-render-input: allow`). Run it before committing a widget.
+**Widget execution:** Each widget is a JS file using CommonJS: `module.exports = { init(env){}, onInput(events, env){}, render(ctx, env){}, destroy(env){} }`. The engine (`engine/modules.c`) wraps each file in `(function(module, exports, require) { ... })` before evaluating — this provides proper module scoping and enables `require()` for code sharing between widgets. The engine builds `ctx` (drawing API) and `env` (state, input, system info) objects, and calls widget functions. `render` receives `(ctx, env)`, while `init`/`destroy` receive only `(env)`. `onInput(events, env)` is optional, but preferred for ported widgets: it receives a batch of input objects, updates state/side effects, and returns `true` only when a render is needed. **`true` means "repaint", never "handled"** — an unclaimed Back/Escape pops the nav stack, so a widget that closes its own sub-view (menu, form, overlay, half-typed input) must return `claimed()` or it loses the screen along with the sub-view. A bare `true`/`false` never claims and never bubbles; return `{handled: false}` to decline explicitly so the event bubbles to the enclosing widget (and, for a key a focused child declines, to the nav top). A claim only counts when `onInput` returns it — returning `claimed()` from `render()` does nothing. When a foreground widget exports `onInput`, the native runner calls it before rendering and clears the input pulse, so `render()` should be treated as draw-only for that event path. Widgets without `onInput` keep the legacy render-time `env.input` behavior, but no shipped widget uses it any more: every app/widget/control consumes input in `onInput` (migrated September 2026 after render-time reads fired twice per tap on the Kindle runner). `tools/lint-render-input.sh` enforces this (exit 1 on any render-time `env.input.hit/key/text/swipe/drag/touch` or `handleBack(env)`; `--all` includes `dev/`, which is exempt; a deliberate draw gate is silenced with a trailing `// lint-render-input: allow`). Run it before committing a widget.
 
 **Coordinate system:** Widgets draw in local coordinates (0,0 = top-left of their slot). The bridge applies `draw_offset_x/y` (set from widget's `rect_x/rect_y`) to all drawing callbacks. Parent widgets call `env.render(spec, {x, y, w, h})` to compose children; coordinates are converted from parent-local to absolute automatically.
 
@@ -256,9 +254,9 @@ lib/_stdlib.js                                                 → loaded at ini
 dev/{name}@{size}/index.js                                     → dev tools
 ```
 
-Directory names use `__` for params (converted to `()` in the spec) and `_` in multi-word names (resolved via a fixup table in `widget.c`). E.g. directory `home_launcher@full+scroll__columns~int` → spec `app.home.launcher@full+scroll(columns~int)`.
+Directory names use `__` for params (converted to `()` in the spec) and `_` in multi-word names (resolved via a fixup table in `engine/modules.c`). E.g. directory `home_launcher@full+scroll__columns~int` → spec `app.home.launcher@full+scroll(columns~int)`.
 
-**Widget spec format:** `{entity}.{name}@{size}+{features}({param~type})` — e.g. `app.weather@full()`, `display.clock@small(format~str)`. The spec is derived from the directory path by `widget.c`, not from the filename. The `apps/` entity always gets the `app.` prefix; `widgets/` and `controls/` use their subcategory as prefix.
+**Widget spec format:** `{entity}.{name}@{size}+{features}({param~type})` — e.g. `app.weather@full()`, `display.clock@small(format~str)`. The spec is derived from the directory path by `engine/modules.c`, not from the filename. The `apps/` entity always gets the `app.` prefix; `widgets/` and `controls/` use their subcategory as prefix.
 
 **Multi-instance widgets:** When `env.render(spec, {params: {...}})` is called with params, different params create separate widget instances, each with independent state. The instance key is `(spec, hash(params))`. No params = singleton (one per spec, the default). See `docs/apps-and-documents.md` for the full composition model. Never pass a fast-changing value (a query, a timestamp) as a param: each value mints an instance + state file (the agent-query leak). Proposal for explicit keys: `docs/instance-keys.md`.
 
@@ -291,9 +289,9 @@ When sending this in a live agent response, omit the code fence and put a blank 
 
 `env.state` auto-saves as JSON to `state/{spec}.json` (singletons) or `state/{spec}/{params_hash}.json` (parameterized instances). When it is written is kernel policy (`lib/_runtime.js`, `stateDirty`/`stateDue`): a change marks the instance dirty and it is saved about 2s after the first unsaved change, and always before the instance is destroyed (and on iOS when the app backgrounds). `env.cache` accepts only JSON-serializable values (stringified into a C-side table); pass `null`/`undefined` as the value to delete. Both have the same call shape as `env.scratch`: `(key)` gets, `(key, val)` sets, `()` returns the whole object for the current widget. `env.cacheShared(...)` takes the same shape but reads/writes a single cross-widget namespace — use it when one widget needs to publish state another widget reads (e.g. terminal publishes `sessionTabs` for the claude session browser to consume).
 
-**Hot reload:** inotify watches the platform directory (`/sdcard/berry-os/vibe/android/eink/minimal_phone/`). Editing a widget file destroys all instances of that one widget and reloads it — other widgets, the JSC bridge, and the JS context all stay up. Editing `_stdlib.js` triggers a full JSC tear-down + recreate (terminals and nav stack are detached/reattached, `env.cache` is preserved because it lives on `VibeApp`). Editing the native `.so` (via the loader) recreates the bridge; `VibeApp` is memcpy'd across the swap so `env.cache` survives that too. Process restart wipes everything except `env.state`.
+**Hot reload:** inotify watches the platform directory (`/sdcard/berry-os/vibe/android/eink/minimal_phone/`). Editing any JS under it (a widget, `_stdlib.js`, `_runtime.js`) does one full QuickJS context reload (`reload_context` in `host_android.c`): stdlib, kernel and every widget re-evaluate; `env.state` (disk), the nav stack (route session), terminals and `env.cache` (loader-preserved block) survive, `env.scratch` and keyboard focus do not. Editing the native `.so` (via the loader) restarts the host on the preserved block, so PTYs and `env.cache` survive that too. Process restart wipes everything except `env.state`.
 
-**New widget directories hot-reload like any other file (fixed; needs a native build).** `hotreload_check` now watches directories created or moved into a watched tree and reports the files already inside them, so `mkdir apps/tools/foo@full/` + writing `index.js` reloads immediately. Previously watches were installed only once at `hotreload_init`, so the new directory was never watched, writing `index.js` inside it fired **no inotify event at all**, and the widget stayed invisible with no error — the old workaround was to touch `lib/_stdlib.js` (any watched file would do; stdlib was convention, not mechanism). **A device running an older `.so` still has the old behavior**, so if a new widget doesn't appear, check the native build before debugging your JS. Regression test: `bash scripts/test-hotreload.sh` (runs on-device against real inotify; does not touch the installed app). `widget_rescan()` was never the problem — it already runs on every hot-reload batch (`main.c:700`). Remaining limit: watches are capped at `HOTRELOAD_MAX_WATCHES` (512, ~185 dirs in use); past the cap, directories get no watch and their edits are invisible. That case logs loudly — check logcat for `watch cap` before digging further.
+**New widget directories hot-reload like any other file (fixed; needs a native build).** `hotreload_check` now watches directories created or moved into a watched tree and reports the files already inside them, so `mkdir apps/tools/foo@full/` + writing `index.js` reloads immediately. Previously watches were installed only once at `hotreload_init`, so the new directory was never watched, writing `index.js` inside it fired **no inotify event at all**, and the widget stayed invisible with no error — the old workaround was to touch `lib/_stdlib.js` (any watched file would do; stdlib was convention, not mechanism). **A device running an older `.so` still has the old behavior**, so if a new widget doesn't appear, check the native build before debugging your JS. Regression test: `bash scripts/test-hotreload.sh` (runs on-device against real inotify; does not touch the installed app). `widget_rescan()` was never the problem — it already runs on every hot-reload batch. Remaining limit: watches are capped at `HOTRELOAD_MAX_WATCHES` (512, ~185 dirs in use); past the cap, directories get no watch and their edits are invisible. That case logs loudly — check logcat for `watch cap` before digging further.
 
 **Icons:** Each app directory can contain an `icon.js` alongside `index.js` (e.g. `apps/internet/weather@full/icon.js`). It exports a single render function: `module.exports = function(ctx, env) { ... }`. Icons are loaded by `env.renderIcon(spec, {x, y, w, h})` and cached after first load. The home launcher calls `renderIcon` for each app tile.
 
@@ -349,13 +347,13 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **JNI handles:** objects returned by `env.jni.newObject`/`call`/`findClass` are GC wrappers: drop the last reference and the slot is freed (leak logged). They are not JSON, so `env.state`/`env.cache`/`env.cacheShared` turn one into `{}` and the Java object is orphaned (a MediaPlayer keeps playing with nothing able to stop it). For anything that must outlive the widget or a hot reload, `env.jni.pin(handle)` -> int detaches the wrapper and returns the bare slot number; store that, call with it, and `env.jni.release(n)` it yourself when done. `lib/_player.js` is the reference.
 
-**Clipboard:** `env.clipboard.set(text)` — copy to Android clipboard. `env.clipboard.get()` → string or null — read from clipboard. Implemented inline in `jsc_bridge.c` via JNI to `ClipboardManager`.
+**Clipboard:** `env.clipboard.set(text)` — copy to Android clipboard. `env.clipboard.get()` → string or null — read from clipboard. Implemented in `host_android.c` via JNI to `ClipboardManager`.
 
 **Terminal:** `env.termStart(shell)` — launch PTY shell. `env.termWrite(data)`, `env.termPaste(data)`, `env.termKey(name)`, `env.termCtrl(char)` — input. `env.termGetLines()` → `{lines, attrs}` — read screen buffer for custom rendering. `env.termResize(cols, rows)`, `env.termAlive()` → bool, `env.termKill()`, `env.termScroll(lines)`. `env.termConsumeOpenUrl()` → URL string or null — drains URLs detected by OSC 8 / xdg-open passthrough.
 
 **Web:** `env.web.load(url)`, `env.web.ready()` → bool, `env.web.loading()` → bool. Browser rendering is handled by the Android `WebView` overlay in `app/java/com/vibe/os/WebViewBridge.java`, with `app/jni/webview.c` as the JNI bridge. Pixel-composited browser rendering was removed.
 
-**Keyboard focus:** runtime-owned — no widget routes keys. A tap moves focus to whoever owns the zone under it (a tap on empty space or a nav-top zone blurs); a key goes to the focused widget instead of the nav top, and the nav top only sees it if the child declines; focus expires by itself at the end of any frame in which its owner did not render. Escape blurs user-set focus before it pops the screen (a `focus: true` seed absorbs nothing, so Escape still closes a modal). `env.hasFocus()` — is the keyboard pointing at me? — is for *drawing* a caret or highlight; a widget handed a key may assume the key was meant for it. Stdlib helper: `hasFocus(env)`. See `docs/input-event-system.md`, "Keyboard focus: runtime-owned". The runtime here is the **input kernel** `lib/_runtime.js`: one JS file both engines (QuickJS everywhere, plus the legacy JSC build on Android) evaluate right after `_stdlib.js`, owning gesture recognition, focus, bubbling, the `onInput` return contract and default Back; C only captures raw events, keeps the zone table and nav stack, and calls widgets. Focus is JS state there, so a full JS reload drops it. Change input *policy* in that file, not in `input.c`/`jsc_bridge.c`/`engine/`; per-host thresholds are set through its `configure()` (kernel API + threshold table: `docs/input-event-system.md`, "The input kernel").
+**Keyboard focus:** runtime-owned — no widget routes keys. A tap moves focus to whoever owns the zone under it (a tap on empty space or a nav-top zone blurs); a key goes to the focused widget instead of the nav top, and the nav top only sees it if the child declines; focus expires by itself at the end of any frame in which its owner did not render. Escape blurs user-set focus before it pops the screen (a `focus: true` seed absorbs nothing, so Escape still closes a modal). `env.hasFocus()` — is the keyboard pointing at me? — is for *drawing* a caret or highlight; a widget handed a key may assume the key was meant for it. Stdlib helper: `hasFocus(env)`. See `docs/input-event-system.md`, "Keyboard focus: runtime-owned". The runtime here is the **input kernel** `lib/_runtime.js`: one JS file every host evaluates right after `_stdlib.js`, owning gesture recognition, focus, bubbling, the `onInput` return contract and default Back; C only captures raw events, keeps the zone table and nav stack, and calls widgets. Focus is JS state there, so a full JS reload drops it. Change input *policy* in that file, not in `input.c`/`host_android.c`/`engine/`; per-host thresholds are set through its `configure()` (kernel API + threshold table: `docs/input-event-system.md`, "The input kernel").
 
 **Capabilities:** `env.capabilities` — what this host actually supports. **Absent means "assume the Android reference runtime"**: Android deliberately doesn't set it, the Kindle host does. Feature-detect against it; never branch on `env.system.platform`. Canonical keys (authoritative list is in `engine/env.c` where the `caps` object is built; each host adds its own through `describe` in `engine/berrry_host.h`):
 
@@ -392,7 +390,7 @@ On Android every key above is effectively true except where the hardware or a ru
 
 ## Standard Library (`_stdlib.js`)
 
-`vibe/android/eink/minimal_phone/lib/_stdlib.js` is auto-loaded by the JSC bridge at init time (before any widgets). It provides shared globals and helpers that all widgets can use directly:
+`vibe/android/eink/minimal_phone/lib/_stdlib.js` is auto-loaded by the engine at init time (before any widgets). It provides shared globals and helpers that all widgets can use directly:
 
 **Constants:** `PAD` (20), `GAP` (8), `RULE` (2), `FONT` (`{ title: 22, body: 18, small: 14, back: 18 }`)
 
@@ -420,12 +418,12 @@ On Android every key above is effectively true except where the hardware or a ru
 - `pageList(ctx, env, opts)` — paginated grid with page indicators. Options: `{items, y, h, rowH, cols, renderItem(i,x,y,w), stateKey}`
 - `drawTextField(ctx, env, text, x, y, w, h, id, opts)` — text input field with cursor. Options: `{focused, placeholder}`
 
-**Note:** `_stdlib.js` is evaluated during `jsc_init`. Saving it does NOT require an app restart — inotify detects the change and triggers a full JSC tear-down + recreate automatically (`main.c` returns `-2` → `jsc_destroy`/`jsc_init`), re-evaluating stdlib and all boot widgets. Nav stack and terminals are preserved across the swap, and `env.cache` survives (it lives on `VibeApp`); `env.scratch` is lost. `lib/_runtime.js` (the input kernel) is evaluated right after it and an edit to it triggers the same full reload. Other `lib/*.js` files are not individually watched — touch `_stdlib.js` to force the full reload that picks them up.
+**Note:** `_stdlib.js` is evaluated when the JS context starts. Saving it does NOT require an app restart — inotify triggers the full context reload described under Hot reload. `lib/_runtime.js` (the input kernel) is evaluated right after it. Any JS edit in the widget tree reloads everything, so other `lib/*.js` files are picked up the same way (a real write; a bare `touch` is not detected).
 
 ## Testbed (On-Device Widget Rendering to PNG)
 
 For widget visual QA on-device, prefer the **standalone offscreen native
-testbed** (`vibe-testbed`) below. It uses the real C renderer/JSC bridge, writes
+testbed** (`vibe-testbed`) below. It is the real engine (QuickJS), writes
 PNG files without Android screenshot permission, and avoids the Node
 `testbed/cli` dependency chain (`canvas`, cairo/pixman), which is often not
 installed on the phone. Use the file-trigger or runner paths only when you
@@ -439,34 +437,28 @@ echo '{"spec":"app.weather@full()","state":"/sdcard/berry-os/vibe/testbed-state.
 
 Fields: `spec` (required widget spec), `state` (optional path to JSON state file to inject), `output` (optional PNG output path, defaults to `testbed-output.png`). Uses `stb_image_write.h` for PNG encoding. The widget is rendered full-screen (600×800), state is loaded from the provided file, and the request file is deleted after processing.
 
-**Scriptable harness (multi-frame, seeded, with input events):** the plain testbed renders one frame and can only inject `state`. To seed `params`/`cacheShared` and drive an input-event timeline against a virtual clock, use the runner widget `dev/testbed_runner@full/index.js` (spec `app.testbed_runner@full`). Trigger it by writing the script to `vibe/testbed-run.json`, then `echo '{"spec":"app.testbed_runner@full()"}' > vibe/testbed.json`. The runner reads the script, seeds everything, steps the events, captures one PNG per frame, and writes a summary to `vibe/data/testbed-run-result.json`. The schema and semantics are documented at the top of that widget file. It relies on native primitives `env._tbTime/_tbInput/_tbClearZones/_tbSavePng` (in `jsc_bridge.c`), so it needs a native build + app restart to activate.
+**Scriptable harness (multi-frame, seeded, with input events):** the plain testbed renders one frame and can only inject `state`. To seed `params`/`cacheShared` and drive an input-event timeline against a virtual clock, use the runner widget `dev/testbed_runner@full/index.js` (spec `app.testbed_runner@full`). Trigger it by writing the script to `vibe/testbed-run.json`, then `echo '{"spec":"app.testbed_runner@full()"}' > vibe/testbed.json`. The runner reads the script, seeds everything, steps the events, captures one PNG per frame, and writes a summary to `vibe/data/testbed-run-result.json`. The schema and semantics are documented at the top of that widget file. It relies on native primitives `env._tbTime/_tbInput/_tbClearZones/_tbSavePng` (in `host_android.c`).
 
-**Standalone offscreen testbed (separate process, no live-app contact):** the two paths above run inside the live app — they render into the on-screen framebuffer (a visible flash) and write to the real `state/` dir. `vibe-testbed` is a separate executable that reuses the real C renderer + a fresh JSC context to render one widget to a PNG with its own framebuffer and a sandboxed `state-testbed/` dir, so it never touches the running app's screen or saved state. Source in `app/testbed/` (`testbed_main.c` + `testbed_stubs.c` + `testbed_net.c`). `env.http` works for real — backed by the `curl` binary (`testbed_net.c`), with a render→`net_pump`→re-render settle loop in `testbed_main.c` so fetched data paints. WebView/JNI/clipboard/terminal stay headless no-ops, so widgets needing those must be seeded with `--state`. Build + run:
+**Standalone offscreen testbed (separate process, no live-app contact):** the two paths above run inside the live app — they render into the on-screen framebuffer (a visible flash) and write to the real `state/` dir. `vibe-testbed` is a separate executable: the engine runner (`engine/*.c` + `engine/hosts/kindle.c` on QuickJS, the same code as the Mac host runner and the Kindle runner) built on-device by `scripts/build-testbed.sh`, plus a wrapper that resolves the spec, sandboxes state under `vibe/state-testbed/` and writes a PNG (`--out-png`). `env.http` works for real (the `curl` binary); WebView/JNI/clipboard stay headless, so widgets needing those must be seeded with `--state` or `--fakes`. Build + run:
 
 ```bash
 bash scripts/build-testbed.sh                       # builds $PREFIX/bin/vibe-testbed
-vibe-testbed 'app.clock@full()' --out out.png        # render to PNG
+vibe-testbed 'app.clock@full()' --out out.png        # render to PNG (default vibe/testbed-output.png)
 vibe-testbed 'view.foo@full()' --params '{"mode":"x"}' # render with env.params
-vibe-testbed 'app.weather@full()' --state s.json     # seed singleton state
-vibe-testbed 'view.foo@full()' --params '{"mode":"x"}' --state s.json # seed matching param instance
+vibe-testbed 'app.weather@full()' --state s.json     # seed state (copied into the sandbox)
 vibe-testbed 'app.calendar@full()' --fakes fx.json   # fixture-backed provider/permission
-# flags: --params json  --state f.json  --fakes fx.json  --out out.png  --w 600  --h 800
+# flags: --params json  --state f.json  --fakes fx.json  --out out.png  --w 600  --h 800  (other runner flags pass through)
 ```
 
-Typical on-device visual loop:
+From the Mac, the same runner cross-builds with `sh tools/kindle/build-berrry-js-runner.sh android` (NDK) and runs from `/data/local/tmp` over adb; `tools/kindle/render-app-host.sh` is the Mac-side equivalent.
 
-```bash
-bash scripts/build-testbed.sh
-vibe-testbed 'app.somewidget@full()' --out /sdcard/berry-os/vibe/testbed-somewidget.png
-```
+`--fakes fx.json` makes provider/permission-gated widgets (calendar, contacts, sms — anything going through `env.jni.content` / `checkSelfPermission`) render hermetically: the runner installs a JS fake of `env.jni` (`app/testbed/fake_jni_prelude.h`, loaded by `engine/runtime.c`) backed by the fixture. Fixture shape: `{ perm:{"*":"granted"}, content:{ <table>:[ {col:val,...}, ... ] } }` — rows are column-keyed objects, and `content.query` reassembles them in whatever column order the provider asked for, so it's provider-agnostic (table picked from the URI: `calendars`/`instances`/`events`/…). Sample: `app/testbed/fixtures/calendar.json`. Caveat: a widget whose `init()` unconditionally overwrites a state field (e.g. calendar forces `selectedDay=today`) will clobber that injected `--state` field on the first render — fixtures fix *data*, not init-forced state.
 
-`--fakes fx.json` makes provider/permission-gated widgets (calendar, contacts, sms — anything going through `env.jni.content` / `checkSelfPermission`) render hermetically: `testbed_stubs.c:jni_bridge_register` installs a JS fake of `env.jni` (the `TB_FAKE_JNI_PRELUDE` in `testbed_main.c`) backed by the fixture. Fixture shape: `{ perm:{"*":"granted"}, content:{ <table>:[ {col:val,...}, ... ] } }` — rows are column-keyed objects, and `content.query` reassembles them in whatever column order the provider asked for, so it's provider-agnostic (table picked from the URI: `calendars`/`instances`/`events`/…). Sample: `app/testbed/fixtures/calendar.json`. Caveat: a widget whose `init()` unconditionally overwrites a state field (e.g. calendar forces `selectedDay=today`) will clobber that injected `--state` field on the first render — fixtures fix *data*, not init-forced state.
-
-Builds on-device (clang in the bootstrap) or on an Ascii Box. Needs `libjsc.so` (from `scripts/build-native.sh`) and `libc++_shared.so` (auto-extracted from the APK) in `$DATA_DIR/lib`. State is sandboxed via a compile-time `-DSTATE_DIR` override (see `app/jni/paths.h`).
+Builds on-device with the bootstrap clang (takes a minute; fetches the QuickJS tarball into `tools/kindle/artifacts/` on first run). No shared libs needed: the binary is self-contained.
 
 ## CLI Bridge (`vibe-data`)
 
-File-trigger RPC into the running app's JSC bridge. Use this to read system data (location, contacts, sms, calllog, fs, system info, updater) from the shell without writing a widget.
+File-trigger RPC into the running app. Use this to read system data (location, contacts, sms, calllog, fs, system info, updater) from the shell without writing a widget.
 
 ```bash
 python3 scripts/vibe-data location get
@@ -474,7 +466,7 @@ python3 scripts/vibe-data contacts list --search alice --limit 20
 python3 scripts/vibe-data --raw '{"provider":"location","method":"get"}'
 ```
 
-Pipeline: the script writes `/sdcard/berry-os/vibe/claude-query.json` with `{reqId, provider, method, args}`. `main.c:544-574` polls for that file (100ms tick) and emits a `claude_query` event. The `claude_bridge` service (`vibe/android/eink/minimal_phone/services/claude_bridge/index.js`) dispatches to a provider under `data/providers/<name>/index.js` and writes `/sdcard/berry-os/vibe/claude-reply.json`. The CLI polls for a matching `reqId`. Flags: `--timeout SEC`, `--watch SEC`, `--json`, `--quiet`.
+Pipeline: the script writes `/sdcard/berry-os/vibe/claude-query.json` with `{reqId, provider, method, args}`. `host_android.c` polls for that file and emits a `claude_query` event. The `claude_bridge` service (`vibe/android/eink/minimal_phone/services/claude_bridge/index.js`) dispatches to a provider under `data/providers/<name>/index.js` and writes `/sdcard/berry-os/vibe/claude-reply.json`. The CLI polls for a matching `reqId`. Flags: `--timeout SEC`, `--watch SEC`, `--json`, `--quiet`.
 
 Add a new provider by dropping `data/providers/<name>/index.js` (exporting methods as `(env, args) -> data | Promise<data>`) and adding an entry to the `providers` map in `services/claude_bridge/index.js`.
 
@@ -540,12 +532,10 @@ Note: a brand-new widget directory won't appear until something forces a reload 
 
 ## Key Implementation Details
 
-- `VibeApp` struct is heap-allocated (calloc) — the ~1.9MB framebuffer would overflow the stack
-- Global `g_bridge` pointer for JSC callbacks — storing C pointers as JS numbers crashes on arm64
 - `font.h` uses `void* info` instead of including stb_truetype.h to avoid redefinition errors; only `font.c` defines `STB_TRUETYPE_IMPLEMENTATION`
 - `fb_clear()` respects the active clip rect (delegates to `fb_fill_rect` when clipping)
 - `ALooper_pollOnce` not `pollAll` (removed in NDK 28)
-- `APP_STL=c++_shared` required by JSC; `libc++_shared.so` must be bundled in APK
+- `APP_STL := none`: nothing links libc++, so the APK ships no `libc++_shared.so`
 - Text is UTF-8 with a glyph fallback chain (`vibe/fonts/fallback.conf`: Noto Symbols, Emoji, CJK) on all three hosts; glyphs the primary face lacks come from the chain, so use real symbols (× ÷ → ✓) instead of ASCII stand-ins
 
 ## Input Handling

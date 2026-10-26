@@ -48,12 +48,8 @@ MANIFEST_URL_BASE ?= https://example.invalid
 
 LOADER_APK := vibe-os-loader.apk
 
-# Widget runtime inside libvibe.so: quickjs (default; the shared engine/ core,
-# hosted by app/jni/host_android.c) or jsc (the legacy main.c + jsc_bridge.c
-# stack, kept until it is deleted). Both build the same libvibe.so, so every
-# target below works with either:
-#   make ndk ENGINE=jsc          make loader-push-so ENGINE=jsc
-ENGINE ?= quickjs
+# libvibe.so is the shared engine (engine/*.c, also the Kindle and iOS core)
+# on QuickJS, hosted by app/jni/host_android.c. See docs/architecture.md.
 QJS_VERSION := 2026-06-04
 QJS_ARTIFACTS := tools/kindle/artifacts
 QJS_DIR := $(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION)
@@ -80,8 +76,6 @@ doctor:
 		if command -v $$c >/dev/null 2>&1; then echo "  ok      $$c ($$(command -v $$c))"; \
 		else echo "  MISSING $$c (not on PATH)"; miss=1; fi; \
 	done; \
-	if [ -d third_party/jsc ]; then echo "  ok      third_party/jsc"; \
-	else echo "  MISSING third_party/jsc — run: bash scripts/setup-jsc.sh"; miss=1; fi; \
 	if [ -f vibe/fonts/default.ttf ]; then echo "  ok      vibe/fonts/default.ttf"; \
 	else echo "  MISSING vibe/fonts/default.ttf — run: bash scripts/fetch-fonts.sh"; miss=1; fi; \
 	if [ -f vibe/fonts/Inter-Regular.ttf ]; then echo "  ok      vibe/fonts/Inter-Regular.ttf"; \
@@ -99,20 +93,15 @@ $(QJS_DIR)/quickjs.c:
 	fi
 	tar -xf $(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION).tar.xz -C $(QJS_ARTIFACTS)
 
-# Each engine links libvibe.so from its own object dir; the copy in
-# $(OUT)/libs is removed first so a switch always installs the engine asked
-# for (otherwise the older link of the other engine can look up to date).
-NDK_OBJ := $(OUT)/obj
-ifeq ($(ENGINE),quickjs)
+# obj-quickjs, not obj: build/obj may still hold objects from the removed
+# JavaScriptCore build.
 NDK_DEPS := $(QJS_DIR)/quickjs.c
 NDK_OBJ := $(OUT)/obj-quickjs
-endif
 
 # Step 1: Build native .so files
 ndk: $(NDK_DEPS)
 	rm -f $(OUT)/libs/arm64-v8a/libvibe.so
 	$(NDK_BUILD) \
-		ENGINE=$(ENGINE) \
 		NDK_PROJECT_PATH=$(CURDIR)/app \
 		NDK_OUT=$(CURDIR)/$(NDK_OBJ) \
 		NDK_LIBS_OUT=$(CURDIR)/$(OUT)/libs \
@@ -145,8 +134,6 @@ apk: ndk dex
 	rm -rf $(OUT)/apk_contents
 	cd $(OUT) && mkdir -p apk_contents/lib/arm64-v8a
 	cp $(OUT)/libs/arm64-v8a/libvibe.so $(OUT)/apk_contents/lib/arm64-v8a/
-	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/apk_contents/lib/arm64-v8a/
-	cp $(NDK_SYSROOT_LIB)/libc++_shared.so $(OUT)/apk_contents/lib/arm64-v8a/
 	cp $(OUT)/bootstrap/flat/lib/libicudata.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	cp $(OUT)/bootstrap/flat/lib/libicui18n.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
 	cp $(OUT)/bootstrap/flat/lib/libicuuc.so $(OUT)/apk_contents/lib/arm64-v8a/ 2>/dev/null || true
@@ -210,7 +197,7 @@ run: install push
 	@echo "\n✓ Launched"
 
 # --- Loader APK (for on-device hot .so reload) ---
-# Builds a minimal APK with libvibe_loader.so + libjsc.so + libc++_shared.so.
+# Builds a minimal APK with just libvibe_loader.so.
 # The loader dlopen()s libvibe_real.so from the app's data dir at startup.
 
 # The loader manifest is DERIVED from the real one, swapping only the native
@@ -237,8 +224,6 @@ loader-apk: ndk dex loader-manifest
 		-v
 	cd $(OUT) && mkdir -p loader_contents/lib/arm64-v8a
 	cp $(OUT)/libs/arm64-v8a/libvibe_loader.so $(OUT)/loader_contents/lib/arm64-v8a/
-	cp third_party/jsc/lib/arm64-v8a/libjsc.so $(OUT)/loader_contents/lib/arm64-v8a/
-	cp $(NDK_SYSROOT_LIB)/libc++_shared.so $(OUT)/loader_contents/lib/arm64-v8a/
 	cp $(OUT)/classes.dex $(OUT)/loader_contents/
 	cd $(OUT)/loader_contents && zip -r ../loader/base.apk lib/ classes.dex
 	$(ZIPALIGN) -f 4 $(OUT)/loader/base.apk $(OUT)/loader/aligned.apk
@@ -276,7 +261,7 @@ loader-run: loader-install loader-push-so push
 	@echo "\n✓ Launched (loader mode)"
 
 # --- Template APK (for on-device APK builds) ---
-# Builds a loader APK without libvibe_real.so — just the loader + JSC + libc++.
+# Builds a loader APK without libvibe_real.so — just the loader.
 # On-device build-apk.sh replaces the .so inside this template.
 loader-template: loader-apk
 	@mkdir -p $(OUT)
@@ -288,7 +273,7 @@ clean:
 	rm -rf $(OUT)
 	$(NDK_BUILD) -C app/jni \
 		NDK_PROJECT_PATH=app \
-		NDK_OUT=$(CURDIR)/$(OUT)/obj \
+		NDK_OUT=$(CURDIR)/$(NDK_OBJ) \
 		NDK_LIBS_OUT=$(CURDIR)/$(OUT)/libs \
 		APP_BUILD_SCRIPT=app/jni/Android.mk \
 		NDK_APPLICATION_MK=app/jni/Application.mk \

@@ -5,7 +5,7 @@
  *   surface   layer_surface.h over raster.c: card textures (round rects,
  *             chevrons, labels) and env.layers.paint() textures, by
  *             retargeting the Runner's raster at the texture for the call
- *   bindings  the Android env.layers API (app/jni/jsc_bridge.c js_layers_*),
+ *   bindings  the env.layers API Android first shipped,
  *             same names, arguments, defaults and coordinate rules
  *   frames    render_frame() brackets every JS frame (layers_frame_begin/
  *             end); hosts call berrry_layers_wait_ms/berrry_layers_frame for

@@ -11,12 +11,12 @@
  * (staging) and copied to /data/data/com.vibe.os/files/lib/ (private).
  *
  * Hot reload sequence:
- *   api->shutdown(app, preserve=1)   — save state, destroy JSC
+ *   api->shutdown(app, preserve=1)   — save state, destroy the JS context
  *   dlclose(old)                     — unmap old code
  *   copy staging .so if newer
  *   dlopen(new)                      — map new code
  *   api = dlsym("vibe_get_api")()    — get new function table
- *   api->startup(app, reload=1)      — restore state, recreate JSC
+ *   api->startup(app, reload=1)      — restore state, recreate the JS context
  */
 
 #include <android_native_app_glue.h>
@@ -252,12 +252,6 @@ static void so_watcher_destroy(SOWatcher* w) {
 
 void android_main(struct android_app* app) {
     LOGI("Loader android_main starting");
-
-    /* Pre-load libjsc.so with RTLD_GLOBAL so the real .so can resolve JSC symbols */
-    void* jsc = dlopen("libjsc.so", RTLD_NOW | RTLD_GLOBAL);
-    if (!jsc) {
-        LOGE("libjsc.so pre-load: %s", dlerror());
-    }
 
     /* Load the real .so */
     LoadedSO so = load_real_so();

@@ -139,8 +139,7 @@ static JSValue js_env_clipboard_get(JSContext *ctx, JSValueConst this_val, int a
 }
 
 /* Call globalThis.<factory>(env) and hang the result off env.<prop>, if the
- * factory is there at all. Mirrors what the testbed's jni_bridge_register()
- * does per env build, and does nothing when --fakes was not passed. */
+ * factory is there at all. Does nothing when --fakes was not passed. */
 static void install_fake_env_prop(JSContext *ctx, JSValue env,
                                   const char *factory, const char *prop) {
     JSValue global = JS_GetGlobalObject(ctx);
@@ -441,6 +440,21 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
      * "everything is fine, you have no contacts" screen. */
     install_fake_env_prop(ctx, env, "__tbMakeJni", "jni");
     install_fake_env_prop(ctx, env, "__tbMakeWeb", "web");
+    /* The fixture stands in for the providers, so advertise them: hasJni()
+     * checks capabilities, and without this every provider app renders its
+     * "Needs Android" screen under --fakes. */
+    JSValue fake_jni = JS_GetPropertyStr(ctx, env, "jni");
+    if (JS_IsObject(fake_jni)) {
+        static const char *const keys[] = {
+            "androidJni", "contentProvider", "contactsProvider", "calendarProvider", NULL
+        };
+        JSValue c = JS_GetPropertyStr(ctx, env, "capabilities");
+        if (JS_IsObject(c)) {
+            for (int i = 0; keys[i]; i++) JS_SetPropertyStr(ctx, c, keys[i], JS_NewBool(ctx, 1));
+        }
+        JS_FreeValue(ctx, c);
+    }
+    JS_FreeValue(ctx, fake_jni);
     if (host->install_env) host->install_env(ctx, env);
     return env;
 }

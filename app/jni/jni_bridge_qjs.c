@@ -1,8 +1,8 @@
 /*
  * jni_bridge_qjs.c — Universal async JS-to-JNI bridge (QuickJS port)
  *
- * Port of jni_bridge.c (JSC) to QuickJS. Everything JS-free is
- * the same code; the JS-visible env.jni.* surface behaves the same. JS
+ * Ported from the removed JavaScriptCore jni_bridge.c with the same
+ * JS-visible env.jni.* surface. JS
  * callbacks are kept as JS_DupValue'd JSValues in malloc'd JsCb boxes;
  * jni_bridge_forget_js() releases them before the host frees a context.
  *
@@ -3509,7 +3509,7 @@ int jni_bridge_pump(void) {
     return count + proxy_dispatched;
 }
 
-/* ---- Sync C helpers for jsc_bridge.c ---- */
+/* ---- Sync C helpers for the host ---- */
 
 JNIEnv* jni_bridge_get_env(int* was_attached) {
     JNIEnv* env = NULL;

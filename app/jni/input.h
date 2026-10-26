@@ -132,7 +132,7 @@ void input_set_present_hit_test(InputManager* mgr, InputPresentHitTest callback,
 
 /* The gesture classifier is policy and lives in lib/_runtime.js (touch()).
  * The input layer reports raw phases through this hook and applies the
- * answer; jsc_bridge installs it when the JS context comes up.
+ * answer; host_android.c installs it when the JS context comes up.
  *   phase 0 DOWN (hit = zone at DOWN) -> gestureId
  *   phase 1 MOVE -> bits: 1 drag report, 2 drag started, 4 hold
  *   phase 2 UP   -> INPUT_GESTURE_* | dir << 4 | INPUT_GESTURE_CHECK_TARGET

@@ -443,6 +443,9 @@ int persist_frame_to_state_report(JSContext *ctx, Runner *r, JSValueConst env_ob
     if (write_report && write_ppm(r, opts->out_ppm_path) != 0) {
         return -1;
     }
+    if (write_report && write_png(r, opts->out_png_path) != 0) {
+        return -1;
+    }
     long long t_pgm = monotonic_ms();
     /* One-shot probes write every frame (their state file is the result);
      * an interactive session writes after the kernel's debounce, plus at
@@ -570,9 +573,8 @@ static int install_fake_clock(JSContext *ctx) {
     return 0;
 }
 
-/* The web half of --fakes. The Android testbed gets an inert env.web from
- * testbed_stubs.c's webview_* no-ops, which the JSC bridge turns into a real
- * env.web object; this runner has no webview.c at all, so browser@full dies on
+/* The web half of --fakes. This runner has no webview.c at all, so without it
+ * browser@full dies on
  * `env.web.consumeChromeAction` before its first frame. The tab model is real
  * (create/switch/close/list) rather than a stub returning [] because the tab
  * OVERVIEW is one of the two sub-views whose Back had to start claiming -- a

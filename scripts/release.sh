@@ -2,7 +2,7 @@
 # release.sh — cut a GitHub release: signed APK + widget payload + manifest.
 #
 # A phone needs three things, and an APK alone is only the first:
-#   1. the APK            native core (C + JSC)
+#   1. the APK            native core (C + QuickJS)
 #   2. the widget payload /sdcard/berry-os/vibe — every app is a JS file there
 #   3. the bootstrap      $PREFIX userland (bash, git, node) for Terminal/agents
 #

@@ -66,8 +66,8 @@ Notes:
 
 | Component | Fetched by | License | Upstream |
 | --- | --- | --- | --- |
-| JavaScriptCore (`jsc-android` 250231.0.0) | `scripts/setup-jsc.sh` → `third_party/jsc/` | BSD-2-Clause (package); JavaScriptCore itself is LGPL-2.1 / BSD | https://www.npmjs.com/package/jsc-android |
-| QuickJS 2026-06-04 | `tools/kindle/build-berrry-js-runner.sh`, `scripts/build-ios.sh` (also linked into the iOS app) | MIT | https://bellard.org/quickjs/ |
+| JavaScriptCore (`jsc-android` 250231.0.0; benchmarks only, not shipped in any app) | `scripts/setup-jsc.sh` → `third_party/jsc/`, used by `tools/android/js-bench-android.sh` and `app/ios/JSBench` | BSD-2-Clause (package); JavaScriptCore itself is LGPL-2.1 / BSD | https://www.npmjs.com/package/jsc-android |
+| QuickJS 2026-06-04 | `make ndk` (linked into the Android `libvibe.so`), `scripts/build-testbed.sh`, `tools/kindle/build-berrry-js-runner.sh`, `scripts/build-ios.sh` (also linked into the iOS app) | MIT | https://bellard.org/quickjs/ |
 | Hack Regular / Bold | `scripts/fetch-fonts.sh` → `vibe/fonts/` | MIT + Bitstream Vera License | https://github.com/source-foundry/Hack |
 | Noto Emoji, Noto Sans Symbols, Noto Sans Symbols 2 | `scripts/fetch-fonts.sh` → `vibe/fonts/` | SIL OFL 1.1 | https://github.com/google/fonts |
 | Alpine Linux minirootfs (armv7, Kindle terminal userland) | `tools/kindle/prepare-alpine-rootfs.sh` | MIT (Alpine base); individual packages vary | https://alpinelinux.org/ |
@@ -88,10 +88,11 @@ Notes:
 | wasi-sdk 34 (clang + wasm-ld, host build tool only) and the wasix-libc v2026-07-30.1 sysroot | `tools/ios/build-wasix-netprobe.sh` → `build/wasix/` (sha256-checked) | Apache-2.0 WITH LLVM-exception (wasi-sdk); wasix-libc as in the Vendored table | https://github.com/WebAssembly/wasi-sdk, https://github.com/wasix-org/wasix-libc |
 | Claude Code 2.1.302 (linux-arm64 release, re-hosted on-device) | `scripts/unpack-claude.js`, `tools/kindle/install-claude-code-usbnet.sh` | Anthropic commercial terms — **not** open source, not redistributable | https://claude.com/claude-code |
 
-**JavaScriptCore is the license to read before you redistribute.** WebKit's
-JavaScriptCore is LGPL-2.1 in part. The prebuilt `libjsc.so` is dynamically
-linked into the APK and is not modified by this project, which is the usual way
-to satisfy the LGPL — but if you ship binaries, confirm this yourself.
+**JavaScriptCore is no longer shipped.** The Android app runs the shared
+QuickJS engine; no APK contains `libjsc.so` (or `libc++_shared.so`) any more.
+`scripts/setup-jsc.sh` still fetches the prebuilt `jsc-android` package for the
+JS engine benchmarks only. JavaScriptCore is LGPL-2.1 in part, so if you
+redistribute a benchmark build, keep it an unmodified dynamic link.
 
 **Claude Code is not redistributable.** The on-device host in `vibe/claude-node/`
 is our own MIT-licensed shim code; it unpacks a copy of Claude Code that *you*
@@ -301,7 +302,6 @@ A built APK also contains, copied from the NDK and bootstrap:
 
 | Component | License | Upstream |
 | --- | --- | --- |
-| `libc++_shared.so` (LLVM libc++) | Apache-2.0 with LLVM exception | https://libcxx.llvm.org/ |
 | `libicu{uc,i18n,data}.so` | Unicode License (ICU) | https://icu.unicode.org/ |
 | `libexpat.so` | MIT | https://libexpat.github.io/ |
 

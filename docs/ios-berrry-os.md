@@ -547,7 +547,7 @@ the selected text. History is bounded by the existing terminal ring; discarded
 rows are not recoverable. Alternate screens copy only their own screen, excluding
 primary-screen history. Partial mouse/touch range selection remains open.
 
-Both the QuickJS iOS/Kindle runner and Android JSC bridge now accept
+The shared QuickJS engine (iOS, Kindle and Android) accepts
 `env.termGetLines(tab, true)`, which adds a `text` property to the same screen
 snapshot. Ordinary calls avoid constructing the complete text. Copy trims row-end
 spaces and trailing blank rows, retains internal blank rows and explicit newlines,
@@ -1750,7 +1750,7 @@ a `host` that is a `Host` alias in `~/.ssh/config` (all tested).
 - `berrry://app.foo@full` opens that app from Shortcuts, Safari, Messages or
   a QR code (`CFBundleURLTypes` in project.yml; `application:openURL:` in
   Main.m; `berrry_open_link` in Runtime.m). Android gets the same through a
-  `VIEW`/`BROWSABLE` intent filter read in `main.c:apply_launch_intent`. Both
+  `VIEW`/`BROWSABLE` intent filter read in `host_android.c:apply_launch_intent`. Both
   parse with `app/jni/deeplink.h`: `app.*` specs only, no params (any page can
   fire a link), and an app the build lacks is ignored.
 - `env.share(text)` presents the share sheet (anchored for the iPad popover).
@@ -3981,7 +3981,8 @@ peak over start MB            13.0      6.0      5.9
 
 `bash tools/android/js-bench-android.sh [serial] [runs]` builds the same
 `jsbench.c` + `mac_main.c` for aarch64 (NDK 28, API 28), linking the
-`third_party/jsc` `libjsc.so` the APK ships and QuickJS at -O2 and -Os. It
+`third_party/jsc` `libjsc.so` the APK shipped at the time (fetched by
+`scripts/setup-jsc.sh`; the app no longer ships JSC) and QuickJS at -O2 and -Os. It
 pushes the CLI, `libjsc.so`, `libc++_shared.so` and the fixtures to
 `/data/local/tmp/jsbench` (no APK, nothing under `com.vibe.os` or `/sdcard`)
 and runs each config `runs` times (default 5), one process each: `jsc-jit`
@@ -4012,4 +4013,5 @@ ties or beats it on every workload. Host calls, which is the render path,
 are about 12x cheaper, and it uses about a third of the memory (10.5 MB
 over start vs 29 MB). For step 6 that favors moving Android onto
 QuickJS. The cost is porting app/jni to a host of engine/; speed and RAM
-are not reasons to keep JSC.
+are not reasons to keep JSC. (Done: Android runs QuickJS and the JSC stack
+was deleted in October 2026.)

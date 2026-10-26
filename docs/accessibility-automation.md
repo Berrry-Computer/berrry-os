@@ -37,10 +37,10 @@ current runtime make live, in-the-loop automation possible anyway:
 
 ```
 1. The native loop never stops on background.
-   main.c android_main() loops `while (v->running)` and calls vibe_tick()
-   every iteration. Only vibe_render() is gated on a window; tick is not.
-   vibe_tick() (main.c:444) calls jni_bridge_pump() unconditionally, so
-   Java→JS callbacks and JSC timers keep firing with no window present.
+   The loop (loader.c / host_android.c android_main) calls the host's
+   tick every iteration. Only render is gated on a window; tick is not.
+   The tick (host_android.c) calls jni_bridge_pump() unconditionally, so
+   Java→JS callbacks and JS timers keep firing with no window present.
 
 2. An enabled AccessibilityService is bound by system_server.
    That binding pins the whole process at a non-cached oom_adj, so the
@@ -50,7 +50,7 @@ current runtime make live, in-the-loop automation possible anyway:
 
 Net effect: JS can launch a target app, subscribe to accessibility events, and
 run a snapshot → decide → act loop in real time while backgrounded. No headless
-mode, no separate scripting VM — the same JSC that draws the home screen drives
+mode, no separate scripting VM — the same JS engine that draws the home screen drives
 the automation.
 
 ## Architecture
@@ -61,12 +61,12 @@ the automation.
         │   JS widget (apps/tools/automate@full)                                    │
         │        │  env.a11y.*  (lib/_a11y.js)                                       │
         │        ▼                                                                   │
-        │   jsc_bridge / jni_bridge  ──callStaticSync──►  VibeAccessibilityService   │
+        │   env / jni_bridge_qjs     ──callStaticSync──►  VibeAccessibilityService   │
         │        ▲                                          (singleton, getInstance) │
         │        │  createProxy cb                              │                    │
         │        │                                              │ AccessibilityNode  │
         │   jni_bridge_pump ◄── nativeOnProxyInvoke ◄───────────┘ Info tree, actions │
-        │   (vibe_tick, every loop)        events                gesture dispatch     │
+        │   (host tick, every loop)        events                gesture dispatch     │
         └───────────────────────────────────────────────────────────────────────────┘
                                                    │ binds
                                                    ▼
@@ -296,7 +296,7 @@ widget.**
 
 Proposal: gate the namespace by widget path. Only widgets under a trusted prefix
 (e.g. `apps/system/`, `apps/tools/`, `dev/`) get `env.a11y`; everything else sees
-it `undefined`. `jsc_bridge.c` already knows each widget's spec/path, so the gate
+it `undefined`. The engine already knows each widget's spec/path, so the gate
 is a prefix check at namespace-injection time. A future per-widget capability
 manifest could replace the hard-coded prefix. Flagged for the review pass (Q1).
 
@@ -341,7 +341,7 @@ Estimated diff:
   app/src/main/res/xml/          +25
   AndroidManifest.xml            +12
   Makefile                        +6
-  app/jni/jni_bridge.c          0–40
+  app/jni/jni_bridge_qjs.c      0–40
   vibe/.../lib/_a11y.js          +200
   vibe/.../dev + apps/tools      +380
                                  ~900 lines
@@ -380,7 +380,7 @@ Q6. Gesture vs node actions as the default for taps? Node ACTION_CLICK is
 - `docs/system-grants.md` — the Tier-2 enablement flow this surface plugs into.
 - `docs/jni-bridge-extensions.md` — createProxy / callSync / pump this rides on.
 - `docs/native-vs-js-split.md` — the layering this extends.
-- `app/jni/main.c` — vibe_tick / jni_bridge_pump loop (the "keeps running
-  backgrounded" property).
+- `app/jni/host_android.c` (+ `loader.c`) — tick / jni_bridge_pump loop (the
+  "keeps running backgrounded" property).
 - `app/java/com/vibe/os/JsProxyHandler.java` — Java→JS callback path used for
   event delivery.

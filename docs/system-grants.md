@@ -58,7 +58,7 @@ There's no JS hook for it yet, so the v1 idiom (per the JNI bridge doc) is to
 
 No dialog. The app can only fire an Intent that drops the user on the relevant
 Settings page; the user flips a toggle; the app **polls** to detect the change
-(there is no result callback). Re-check on `APP_CMD_RESUME` (main.c:692) or each
+(there is no result callback). Re-check on `APP_CMD_RESUME` (`host_android.c`) or each
 render after firing the intent.
 
 ```
@@ -194,4 +194,4 @@ Estimated diff:
 - `docs/notification-access.md` — Tier-2 notification access.
 - `docs/default-apps.md` — Tier-3 SMS/dialer role contracts.
 - `lib/_android.js` — existing runtime-permission idioms.
-- `app/jni/main.c` — APP_CMD_RESUME, the re-check trigger.
+- `app/jni/host_android.c` — APP_CMD_RESUME, the re-check trigger.

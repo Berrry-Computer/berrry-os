@@ -110,7 +110,7 @@ typedef struct BerrryHost {
      * set, its answer is final: the engine's mapping of Android-style
      * /sdcard/berry-os/vibe paths onto the module root is skipped. Android:
      * an absolute path as-is, a relative one under VIBE_ROOT/data/, which is
-     * the JSC runtime's rule. NULL -> that engine mapping (Kindle, iOS). */
+     * Android's historical rule. NULL -> that engine mapping (Kindle, iOS). */
     char *(*fs_resolve)(const char *arg, int for_write);
 
     /* ---- keyboard ----------------------------------------------------- */
@@ -171,7 +171,7 @@ typedef struct BerrryHost {
      * keeps no .children.json / .shared.json sidecars, and env.close()
      * deletes the closed child's file. Android: STATE_DIR/{spec}.json, or
      * STATE_DIR/{spec}/{fnv1a(params)}.json for a parameterized instance,
-     * which is where its JSC runtime always kept them. NULL: one slugged file
+     * where Android has always kept them. NULL: one slugged file
      * per route plus sidecars (Kindle, iOS). */
     int (*state_file)(const char *spec, const char *params_json, char *out, size_t out_len);
     /* QuickJS heap limit in bytes. 0 -> 16 MB (a Kindle-sized default). */

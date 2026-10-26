@@ -1,9 +1,9 @@
 #ifndef JNI_BRIDGE_QJS_H
 #define JNI_BRIDGE_QJS_H
 
-/* QuickJS port of jni_bridge.h (env.jni.*). Same C API and the same
- * JS-visible behavior as the JSC original; only the JS engine
- * types differ, plus jni_bridge_forget_js() for context swaps. */
+/* env.jni.* on QuickJS (ported from the removed JavaScriptCore bridge, with
+ * the same JS-visible behavior), plus jni_bridge_forget_js() for context
+ * swaps. */
 
 #include <jni.h>
 #include "quickjs.h"

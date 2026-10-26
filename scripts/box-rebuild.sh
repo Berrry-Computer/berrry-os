@@ -13,7 +13,6 @@
 #   BOX_SSH_KEY        — defaults to git's id_ed25519 on bionic home
 #   APK_DEST           — defaults to /sdcard/Download/vibe-os.apk
 #   REPO_DIR           — defaults to /sdcard/berry-os
-#   JSC_LIB            — defaults to $REPO_DIR/vibe/lib/libjsc.so fallback
 #   KEYSTORE           — local path to a *.keystore. If set, gets pushed +
 #                        used to sign. Defaults to .box-state/release.keystore
 #                        under REPO_DIR if present.
@@ -116,30 +115,6 @@ if [ "$INCLUDE_WORKTREE_DIFF" = "1" ]; then
   git diff --binary "$SOURCE_REF" | (cd "$SRC_TMP" && git apply --whitespace=nowarn --unsafe-paths -)
 fi
 "${RSYNC_SRC[@]}" --delete "$SRC_TMP"/ "user@$IP:work/berry-os/"
-
-# Ensure JSC prebuilts exist. They are intentionally not tracked in git archive
-# builds, so recover them from the box sysroot or the local runtime copy.
-log "checking JSC prebuilts"
-$SSH "user@$IP" '
-  set -e
-  cd ~/work/berry-os
-  if [ ! -f third_party/jsc/include/JavaScriptCore/JavaScript.h ] &&
-     [ -d app/sysroot/usr/include/JavaScriptCore ]; then
-    mkdir -p third_party/jsc/include
-    cp -a app/sysroot/usr/include/JavaScriptCore third_party/jsc/include/
-  fi
-'
-JSC_LIB="${JSC_LIB:-$REPO_DIR/vibe/lib/libjsc.so}"
-if ! $SSH "user@$IP" 'test -f ~/work/berry-os/third_party/jsc/lib/arm64-v8a/libjsc.so'; then
-  if [ ! -f "$JSC_LIB" ]; then
-    echo "missing JSC lib on box and local fallback not found: $JSC_LIB"
-    echo "run scripts/setup-jsc.sh on the box or set JSC_LIB"
-    exit 2
-  fi
-  log "rsync JSC lib"
-  $SSH "user@$IP" 'mkdir -p ~/work/berry-os/third_party/jsc/lib/arm64-v8a'
-  "${RSYNC[@]}" "$JSC_LIB" "user@$IP:work/berry-os/third_party/jsc/lib/arm64-v8a/libjsc.so"
-fi
 
 # 3. push keystore if we have one (so the APK signature matches the
 #    currently-installed Vibe and updates don't trigger an uninstall)

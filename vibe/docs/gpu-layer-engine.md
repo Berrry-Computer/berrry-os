@@ -5,7 +5,7 @@ CoreAnimation but built on GLES (Vulkan later), behind a backend
 interface so the same scene runs on e-ink, LCD, and OLED.
 
 Status: the usable non-Vulkan engine is implemented (August 2026): 16,384 slots, the
-24-field SoA MODEL/PRESENT schema, a 65,536-entry no-copy JSC patch ring,
+24-field SoA MODEL/PRESENT schema, a 65,536-entry no-copy JS patch ring,
 active-only animation records, an AChoreographer render worker that exclusively
 owns EGL/GLES, shared/static texture handles, parented planar mat4 nodes, clips,
 PRESENT hit testing, software fallback, keyed declarative layout, and GLES3
@@ -863,7 +863,7 @@ Current progress:
 ```
 1 field schema              DONE: shared 24-field C/JS contract
 2 C interpolation/PRESENT   DONE: patch drain + active list + choreographer
-3 JSC API                   DONE: no-copy TypedArrays + batch commit
+3 JS API (JSC, now QuickJS) DONE: no-copy TypedArrays + batch commit
 4 software backend          DONE: retained cards, mat4, parents, clips
 5 GLES backend              DONE: render-worker ownership + instancing
 6 app GLES contents         DONE: shared commands + uniforms + FBO surfaces
@@ -878,7 +878,8 @@ Current progress:
 - Texture/content lifetime uses integer handles with ref-counted layer
   ownership. App-GL resources are process-lifetime retained definitions and
   rebuild their GPU names after context loss.
-- `layer_schema.h` is the single field/ABI source. The JSC bridge exports its
+- `layer_schema.h` is the single field/ABI source. The engine binding
+  (`engine/layers_env.c`; originally the JSC bridge) exports its
   constants into the no-copy JS buffer object, avoiding a duplicate JS table.
 - Native render callbacks, imported external buffers and an e-ink GL
   readback/dither presenter remain optional platform extensions. No current

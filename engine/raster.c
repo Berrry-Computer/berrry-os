@@ -10,6 +10,10 @@
 #define STBI_ONLY_BMP
 #define STBI_ONLY_GIF
 #include "stb_image.h"
+/* The engine owns the PNG writer for every host (--out-png, the Android
+ * host's testbed.json and _tbSavePng). */
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
 
 static void close_ttf_face(TtfFont *font);
 static void close_ttf_fonts(Runner *r);
@@ -311,6 +315,18 @@ int write_pgm(Runner *r, const char *path) {
     }
     free(row);
     fclose(f);
+    return 0;
+}
+
+/* The raster as an RGBA PNG (pixels are 0xAABBGGRR, i.e. R,G,B,A bytes). */
+int write_png(Runner *r, const char *path) {
+    if (!path || !*path) {
+        return 0;
+    }
+    if (!stbi_write_png(path, r->width, r->height, 4, r->base, r->width * 4)) {
+        fprintf(stderr, "write %s failed\n", path);
+        return -1;
+    }
     return 0;
 }
 
@@ -808,10 +824,9 @@ void stroke_rect(Runner *r, int x, int y, int w, int h, uint32_t color) {
 }
 
 /* Lines wider than 1px are a filled quad around the centre line, the same
- * shape Android's JSC renderer draws (renderer.c fb_draw_line_thick), so a
- * diagonal is as thick as a straight line and both engines agree. Stamping a
- * t x t square per Bresenham step made diagonals t*sqrt(2) wide. Ends are
- * butt, like JSC. Coordinates are on the fillRect grid (integer = pixel
+ * shape the old JavaScriptCore renderer drew, so a diagonal is as thick as a
+ * straight line. Stamping a t x t square per Bresenham step made diagonals
+ * t*sqrt(2) wide. Ends are butt. Coordinates are on the fillRect grid (integer = pixel
  * corner) and may be fractional, so a V drawn to a half-pixel centre stays
  * symmetric. An odd width is centred on the pixel (x + 0.5), like the 1px
  * Bresenham line and the old t x t stamp, so straight lines of any width

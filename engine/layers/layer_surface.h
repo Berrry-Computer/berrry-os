@@ -1,8 +1,8 @@
 /* engine/layers/layer_surface.h -- what the layer engine needs from its host.
  *
  * The layer engine (layer_model.c, layer_cpu.c, layer_gpu_none.c here, plus
- * Android's app/jni/layer_gpu.c) is shared C: Android's JavaScriptCore build
- * and the QuickJS engine (Kindle, iOS) both compile it. It draws card textures
+ * Android's app/jni/layer_gpu.c) is shared C that every engine host
+ * compiles. It draws card textures
  * and composites into a plain RGBA32 FrameBuffer, and rasterizes labels with a
  * FontRenderer it never looks inside. Each side supplies the functions below:
  *

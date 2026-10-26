@@ -11,8 +11,9 @@ full-tree `render()` on every frame.
 
 ## Today
 
-Three pieces, in both runtimes (the QuickJS engine in `engine/`,
-`app/jni/jsc_bridge.c`).
+Three pieces, in the runtime (the QuickJS engine in `engine/`; Android's
+since-deleted JavaScriptCore runtime, `app/jni/jsc_bridge.c`, had the same
+shape, and the line references to it below are historical).
 
 **Hit zones.** A widget calls `env.hitZone(x, y, w, h, id)` while drawing.
 The runtime stores `{x, y, w, h, id}` and nothing else —
@@ -1276,9 +1277,9 @@ the whole problem: the code those widgets shipped with was written blind, and
 one device pass over Back is not the same as running them.
 
 The Kindle/host runner (`engine/`) now takes `--fakes fx.json` -- the same
-fixture format and the same prelude as the Android offscreen testbed
-(`app/testbed/fake_jni_prelude.h`, shared by both so the two engines cannot
-drift), plus a headless `env.web` with a real tab model, because the tab
+fixture format and the same prelude the old JSC offscreen testbed used
+(`app/testbed/fake_jni_prelude.h`, now included by the engine itself; the
+on-device `vibe-testbed` is this same runner), plus a headless `env.web` with a real tab model, because the tab
 overview is one of the sub-views under test. Three things had to change before
 any of it ran:
 
@@ -1526,7 +1527,8 @@ be written twice in C (`engine/input.c` + `engine/widgets.c` for QuickJS,
 `app/jni/jsc_bridge.c` + `input.c` + `main.c` for Android) and three times for
 gestures (Android `input.c`, the Kindle evdev loop, iOS `berrry_touch`). It is
 one ES5 file now, `vibe/android/eink/minimal_phone/lib/_runtime.js`, evaluated
-by both engines right after `_stdlib.js`. C keeps mechanism: raw capture, the
+by the engine on every host right after `_stdlib.js` (and by Android's JSC
+runtime too, until that was deleted). C keeps mechanism: raw capture, the
 hit-zone table and its lookup, the nav stack, calling widget functions, the
 frame loop.
 
@@ -1536,8 +1538,8 @@ meanings. It is the hosts' API:
 
 ```
   __runtime.configure(cfg)            per-host numbers, once at load
-                                      (QuickJS: kernel_configure_gestures +
-                                      BerrryHost.gestures; Android: kernel_load)
+                                      (kernel_configure_gestures +
+                                      BerrryHost.gestures, Android included)
 
   gestures (a)
   touch(0, x, y, t, hit)   DOWN    -> gestureId (bumped every DOWN)
@@ -1641,9 +1643,9 @@ on Android. `focus-test.sh` has two rows for the declined-key climb
   Unvalidated against the terminal's gesture handling.
 - Does `hitZone`'s 128-per-frame cap need to become per-widget once zones are
   owned?
-- Android and Kindle must land together or hosts will behave differently per
-  platform; today's `env.render` fix is Kindle-only and that divergence
-  already exists.
+- ~~Android and Kindle must land together or hosts will behave differently per
+  platform~~ — moot since Android became a host of the shared engine and its
+  JSC runtime was deleted.
 - Hit-test rejection structure at 16k layers: per-layer screen AABB is the
   cheap answer, but a coarse grid or BVH may be needed if deep trees put many
   layers under one point. Unmeasured — the engine doesn't exist yet.

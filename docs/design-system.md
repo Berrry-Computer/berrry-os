@@ -30,8 +30,8 @@ Use these names rather than literal numbers — the numbers may shift, but the r
 ## Typography
 
 Round 4 (the current reference; renders and the mock live with the design
-round, the rules are below). **Inter** is the UI face on every host (Android
-JSC, Android QuickJS, Kindle, iOS), with a real bold weight:
+round, the rules are below). **Inter** is the UI face on every host (Android,
+Kindle, iOS, all on the shared QuickJS engine), with a real bold weight:
 `ctx.setFont(size, 'bold')`. A host without `Inter-Bold.ttf` draws regular,
 silently. The terminal/code face stays `ctx.setFont(size, 'mono')` (Hack /
 Droid Sans Mono). Inter ships in `testbed/fonts/` and is copied to

@@ -10,7 +10,9 @@ APIs that today can only be polled or are entirely inaccessible from JS.
 
 ## Current bridge, in one paragraph
 
-`env.jni` (defined in `app/jni/jni_bridge.c`, registered from `jsc_bridge.c`)
+`env.jni` (now `app/jni/jni_bridge_qjs.c` on QuickJS; this doc was written
+against the deleted JavaScriptCore `jni_bridge.c` / `jsc_bridge.c`, and the
+JSC-specific details below are historical)
 exposes `findClass`, `newObject`, `call`, `callStatic`, `getField`,
 `getStaticField`, `getService`, `release`, `getActivity`, `newArray`,
 `setElement`, `getArrayLength`. Every call except `release` / `getActivity` /
@@ -72,7 +74,8 @@ were ever refactored to lean fully on GC, the log flips to noise — so don't.
 TC39 Explicit Resource Management: give `JniHandle` a `[Symbol.dispose]` that
 calls `release`, then `using h = env.jni.call(...)` frees deterministically at
 scope exit — strictly better than GC timing, with the GC net still catching
-anything unwrapped. **Blocked today by the engine:** the bundled `libjsc.so` is
+anything unwrapped. **Was blocked by the engine** (re-check against QuickJS,
+which Android runs now): the bundled `libjsc.so` was
 `jsc-android` (WebKit ~2019, ICU 64) and ships none of the ERM identifiers
 (`Symbol.dispose`, `asyncDispose`, `SuppressedError`) — `using` won't even parse.
 A second blocker is API shape: `using`'s lexical disposal only fits
@@ -473,7 +476,8 @@ Q5. Front camera mirror: native (in blitLuma via negative srcW
 
 ## See also
 
-- `app/jni/jni_bridge.c` — current implementation.
+- `app/jni/jni_bridge_qjs.c` — current implementation (QuickJS port of the
+  old `jni_bridge.c`).
 - `vibe/android/eink/minimal_phone/lib/_android.js` — existing usage
   patterns we'd preserve.
 - `docs/native-vs-js-split.md` — the layering this doc extends.

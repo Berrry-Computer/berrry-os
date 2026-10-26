@@ -1,8 +1,8 @@
 /* host_android_keys.c -- keys for the Android engine host.
  *
  * Hardware keys (AInputQueue) and the soft keyboard (jni_bridge_qjs.c, Java
- * UI thread) both land in one InputState through input.c's resolver, the
- * same one the JSC runtime uses: Alt layer, Sym/Ctrl latches, keycode names.
+ * UI thread) both land in one InputState through input.c's resolver: Alt
+ * layer, Sym/Ctrl latches, keycode names.
  * host_android.c drains it into one engine key dispatch per take. Kept apart
  * from host_android.c because input.h and engine/engine.h define the same
  * names differently (see host_android.h). */

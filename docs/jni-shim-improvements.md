@@ -1,7 +1,8 @@
 # JNI Shim Improvements
 
 Ergonomic + correctness gaps in `env.jni` (registered in
-`app/jni/jni_bridge.c:2475`). Companion to
+`app/jni/jni_bridge_qjs.c` now; line references below are to the old
+JavaScriptCore `jni_bridge.c` this was written against). Companion to
 `docs/jni-bridge-extensions.md`, which already covers proxy /
 sync-call / ByteBuffer primitives. This doc is about DX and
 real callsite bugs.
@@ -246,7 +247,7 @@ helpers (third PR, performance + new-feature unlock).
 
 - `docs/jni-bridge-extensions.md` — listener proxies,
   ByteBuffer, sync calls (Camera2 driver).
-- `app/jni/jni_bridge.c` — current implementations.
+- `app/jni/jni_bridge_qjs.c` — current implementations (QuickJS port of `jni_bridge.c`).
 - `lib/_android.js`, `lib/_content.js` — current pure-JS
   wrappers; these are the shape Promise variants should
   replace.
