@@ -2984,6 +2984,50 @@ void jni_bridge_screen_geometry(JNIScreenGeometry* out) {
     pthread_mutex_unlock(&g_screen_geometry_mutex);
 }
 
+/* The geometry above is static in this .so, so a loader .so swap starts from
+ * zero, and Java only reports insets when they change: without this the new
+ * .so draws under the status bar until something rotates or resizes. Ask the
+ * activity to recompute from the window's current insets (null on a cold
+ * start before the window is attached; the insets listener covers that). */
+static void replay_screen_geometry(JNIEnv* env) {
+    jclass cls = (*env)->GetObjectClass(env, g_activity);
+    jmethodID getWindow = (*env)->GetMethodID(env, cls, "getWindow", "()Landroid/view/Window;");
+    jmethodID update = (*env)->GetMethodID(env, cls, "updateScreenGeometry",
+        "(Landroid/view/WindowInsets;)V");
+    if (!getWindow || !update) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        (*env)->DeleteLocalRef(env, cls);
+        return;
+    }
+    jobject win = (*env)->CallObjectMethod(env, g_activity, getWindow);
+    jobject decor = NULL, insets = NULL;
+    if (win && !(*env)->ExceptionCheck(env)) {
+        jclass wc = (*env)->GetObjectClass(env, win);
+        jmethodID getDecor = (*env)->GetMethodID(env, wc, "peekDecorView", "()Landroid/view/View;");
+        if (getDecor) decor = (*env)->CallObjectMethod(env, win, getDecor);
+        (*env)->DeleteLocalRef(env, wc);
+    }
+    if (decor && !(*env)->ExceptionCheck(env)) {
+        jclass vc = (*env)->GetObjectClass(env, decor);
+        jmethodID getInsets = (*env)->GetMethodID(env, vc, "getRootWindowInsets",
+            "()Landroid/view/WindowInsets;");
+        if (getInsets) insets = (*env)->CallObjectMethod(env, decor, getInsets);
+        (*env)->DeleteLocalRef(env, vc);
+    }
+    if (insets && !(*env)->ExceptionCheck(env)) {
+        (*env)->CallVoidMethod(env, g_activity, update, insets);
+        LOGI("Screen geometry replayed from current window insets");
+    }
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+    }
+    if (insets) (*env)->DeleteLocalRef(env, insets);
+    if (decor) (*env)->DeleteLocalRef(env, decor);
+    if (win) (*env)->DeleteLocalRef(env, win);
+    (*env)->DeleteLocalRef(env, cls);
+}
+
 void jni_bridge_init(struct android_app* app) {
     if (!app || !app->activity) return;
 
@@ -3021,6 +3065,7 @@ void jni_bridge_init(struct android_app* app) {
 
     register_ime_natives(env);
     register_proxy_natives(env);
+    replay_screen_geometry(env);
 
     for (int i = 0; i < JNI_BRIDGE_MAX_HANDLES; i++) g_handles[i].proxy_id = -1;
 
