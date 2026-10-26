@@ -128,9 +128,11 @@ function drawInlineWidgets(ctx, env, x, y, w, h, tab, screen) {
 
 // A URL the terminal spots on its own (xdg-open passthrough, an OAuth link in
 // the output) is opened without a tap. lib/_intents.js decides where that is
-// allowed (Android; not iOS, where a handoff leaves the app).
+// allowed (Android; not iOS, where a handoff leaves the app). Returns false
+// when policy says no; the caller then offers an "Open link" header action so
+// the user can make that handoff with a tap (claude/codex login on iOS).
 function openUrl(env, url) {
-    intents.autoOpenUrl(env, url);
+    return intents.autoOpenUrl(env, url);
 }
 
 var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
@@ -838,6 +840,7 @@ function syncTabs(env, s, frame) {
 // stdlib drawHeader consumes; ids match the existing env.input.hit dispatch.
 function headerActions(env, s) {
     var acts = [];
+    if (s.linkUrl && intents.canOpenUrl(env)) acts.push({ label: 'Open link', id: 'open_link' });
     if (s.tabCount < MAX_TABS) acts.push({ label: 'New tab', id: 'new_tab' });
     acts.push({ label: 'Keyboard', id: 'keyboard_btn' });
     if (!isKindleTerminal(env) && fileExists(env, BOOTSTRAP_SD)) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
@@ -1442,6 +1445,13 @@ function handleTerminalInput(env, frame) {
     if (hit === 'hdr_menu') { s.menuOpen = !s.menuOpen; return true; }
     if (hit === 'menu_scrim') { s.menuOpen = false; return true; }
     if (s.menuOpen && key === 'Escape') { s.menuOpen = false; return claimed(); }
+    if (hit === 'open_link') {
+        s.menuOpen = false;
+        if (s.linkUrl) intents.openUrl(env, s.linkUrl);
+        s.lastOpenedUrl = s.linkUrl;
+        s.linkUrl = null;
+        return true;
+    }
     if (hit === 'info_btn') {
         s.showInfo = true;
         s.menuOpen = false;
@@ -1699,20 +1709,20 @@ module.exports = {
 
         // URL detection — auto-open OAuth
         var pendingOpenUrl = env.termConsumeOpenUrl ? env.termConsumeOpenUrl(tab) : null;
-        if (pendingOpenUrl && pendingOpenUrl !== s.lastOpenedUrl) {
-            openUrl(env, pendingOpenUrl);
-            s.lastOpenedUrl = pendingOpenUrl;
+        if (pendingOpenUrl && pendingOpenUrl !== s.lastOpenedUrl && pendingOpenUrl !== s.linkUrl) {
+            if (openUrl(env, pendingOpenUrl)) s.lastOpenedUrl = pendingOpenUrl;
+            else s.linkUrl = pendingOpenUrl;
             s.lastUrl = pendingOpenUrl;
         }
 
         var urls = findUrls(screen);
         if (urls.length > 0) {
             var lastUrl = urls[urls.length - 1];
-            if (lastUrl !== s.lastOpenedUrl &&
+            if (lastUrl !== s.lastOpenedUrl && lastUrl !== s.linkUrl &&
                 (lastUrl.indexOf('/oauth') >= 0 || lastUrl.indexOf('/login') >= 0 ||
                  lastUrl.indexOf('/authorize') >= 0 || lastUrl.indexOf('/auth') >= 0)) {
-                openUrl(env, lastUrl);
-                s.lastOpenedUrl = lastUrl;
+                if (openUrl(env, lastUrl)) s.lastOpenedUrl = lastUrl;
+                else s.linkUrl = lastUrl;
             }
             s.lastUrl = lastUrl;
         }

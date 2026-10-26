@@ -1,27 +1,31 @@
+diff --git a/src/core/upgrade/auto_upgrade.zig b/src/core/upgrade/auto_upgrade.zig
+index 31087d2..569aa7f 100644
 --- a/src/core/upgrade/auto_upgrade.zig
 +++ b/src/core/upgrade/auto_upgrade.zig
 @@ -1,4 +1,5 @@
  const std = @import("std");
 +const builtin = @import("builtin");
  const io_mod = @import("../shared/io.zig");
+ const debug_trace = @import("../shared/debug_trace.zig");
  const helpers = @import("upgrade_helpers.zig");
- const update_target = @import("update_target.zig");
-@@ -28,6 +29,7 @@
+@@ -43,6 +44,7 @@ pub const RelaunchRequest = struct {
  };
  
  pub fn shouldEnableForCurrentExecutable() bool {
 +    if (comptime builtin.os.tag == .ios) return false;
-     var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+     var exe_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
      const n = std.process.executablePath(io_mod.getIo(), &exe_buf) catch return true;
      return !isDevelopmentBuildPath(exe_buf[0..n]);
-@@ -65,6 +67,7 @@
+@@ -88,6 +90,7 @@ pub const AutoUpgrade = struct {
          alloc: Allocator,
          current: update_target.CurrentBuild,
      ) void {
 +        if (comptime builtin.os.tag == .ios) return;
+         self.setPreviousRevision(current.revision);
          self.thread = std.Thread.spawn(.{}, runLoop, .{ self, alloc, current }) catch return;
      }
- 
+diff --git a/src/core/upgrade/upgrade_runtime.zig b/src/core/upgrade/upgrade_runtime.zig
+index fcc478c..ef06825 100644
 --- a/src/core/upgrade/upgrade_runtime.zig
 +++ b/src/core/upgrade/upgrade_runtime.zig
 @@ -1,4 +1,5 @@
@@ -30,7 +34,7 @@
  const io_mod = @import("../shared/io.zig");
  const output_contracts = @import("../output/output_contracts.zig");
  const helpers = @import("upgrade_helpers.zig");
-@@ -22,6 +23,7 @@
+@@ -22,6 +23,7 @@ pub const RunResult = struct {
  };
  
  const RunError = error{
@@ -38,7 +42,7 @@
      FetchFailed,
      DownloadFailed,
      ChecksumFetchFailed,
-@@ -38,6 +40,7 @@
+@@ -39,6 +41,7 @@ pub fn run(
      channel: update_target.Channel,
      format: output_contracts.OutputFormat,
  ) RunResult {
@@ -46,7 +50,7 @@
      return runInner(alloc, current, channel, format) catch |err| failureResult(current, channel, err);
  }
  
-@@ -130,6 +133,7 @@
+@@ -131,6 +134,7 @@ fn failureResult(
  
  fn failureMessage(err: RunError) []const u8 {
      return switch (err) {

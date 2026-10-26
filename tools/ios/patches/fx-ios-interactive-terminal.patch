@@ -1,8 +1,8 @@
 diff --git a/src/core/app/app_lifecycle.zig b/src/core/app/app_lifecycle.zig
-index b43a254..48b16a6 100644
+index 88c6c66..487e3f9 100644
 --- a/src/core/app/app_lifecycle.zig
 +++ b/src/core/app/app_lifecycle.zig
-@@ -82,6 +82,8 @@ fn tmuxAbnormalExitHandler(sig: std.posix.SIG) callconv(.c) void {
+@@ -86,6 +86,8 @@ fn tmuxAbnormalExitHandler(sig: std.posix.SIG) callconv(.c) void {
  /// because raw mode disables terminal-generated SIGINT.
  pub fn installAbnormalExitHandlers(tmux: ?[]const u8) void {
      if (!shell_runtime.supports_resize_signal) return;
@@ -11,7 +11,7 @@ index b43a254..48b16a6 100644
  
      const handler: std.posix.Sigaction.handler_fn = if (tmux == null)
          abnormalExitHandler
-@@ -615,6 +617,8 @@ pub fn suspendToJobControl(
+@@ -1174,6 +1176,8 @@ pub fn suspendToJobControl(
      footer_rows: u16,
  ) !void {
      if (!shell_runtime.supports_resize_signal) return;
@@ -20,11 +20,33 @@ index b43a254..48b16a6 100644
  
      suspendTerminalForJobControl(terminal, shell, metrics);
      _ = std.c.raise(std.posix.SIG.TSTP);
+diff --git a/src/core/auth/grok_oauth.zig b/src/core/auth/grok_oauth.zig
+index a93663f..35c03ab 100644
+--- a/src/core/auth/grok_oauth.zig
++++ b/src/core/auth/grok_oauth.zig
+@@ -389,7 +389,7 @@ const StdinManualCodeReader = struct {
+     fn poll(self: *StdinManualCodeReader) !?[]const u8 {
+         if (self.closed) return null;
+         var fds = [_]std.posix.pollfd{.{
+-            .fd = std.posix.STDIN_FILENO,
++            .fd = io_mod.standardFile(0).handle,
+             .events = std.posix.POLL.IN,
+             .revents = 0,
+         }};
+@@ -399,7 +399,7 @@ const StdinManualCodeReader = struct {
+ 
+         var chunk: [512]u8 = undefined;
+         defer @memset(&chunk, 0);
+-        const read_len = try std.posix.read(std.posix.STDIN_FILENO, &chunk);
++        const read_len = try std.posix.read(io_mod.standardFile(0).handle, &chunk);
+         if (read_len == 0) {
+             self.closed = true;
+             return if (self.len == 0) null else self.buffer[0..self.len];
 diff --git a/src/core/auth/login_flow.zig b/src/core/auth/login_flow.zig
-index 7fd1f41..307c7e2 100644
+index f3dbff9..f17d6ff 100644
 --- a/src/core/auth/login_flow.zig
 +++ b/src/core/auth/login_flow.zig
-@@ -958,7 +958,7 @@ fn unavailableWaitForEnter(_: ?*anyopaque, _: u64) bool {
+@@ -1147,7 +1147,7 @@ fn unavailableWaitForEnter(_: ?*anyopaque, _: u64) bool {
  
  fn realWaitForEnter(_: ?*anyopaque, timeout_ms: u64) bool {
      var fds = [_]std.posix.pollfd{.{
@@ -33,7 +55,7 @@ index 7fd1f41..307c7e2 100644
          .events = std.posix.POLL.IN,
          .revents = 0,
      }};
-@@ -972,7 +972,7 @@ fn realWaitForEnter(_: ?*anyopaque, timeout_ms: u64) bool {
+@@ -1161,7 +1161,7 @@ fn realWaitForEnter(_: ?*anyopaque, timeout_ms: u64) bool {
  fn discardStdinLine() void {
      var buf: [256]u8 = undefined;
      while (true) {
@@ -42,7 +64,7 @@ index 7fd1f41..307c7e2 100644
          if (n == 0) return;
          if (std.mem.findScalar(u8, buf[0..n], '\n') != null) return;
      }
-@@ -1139,6 +1139,7 @@ fn selectTeamInteractive(alloc: Allocator, teams: []const Team, default_index: u
+@@ -1328,6 +1328,7 @@ fn selectTeamInteractive(alloc: Allocator, teams: []const Team, default_index: u
  }
  
  fn canUseInteractiveTeamPicker() bool {
@@ -50,7 +72,7 @@ index 7fd1f41..307c7e2 100644
      const stdin_tty = io_mod.standardFile(0).isTty(io_mod.getIo()) catch false;
      return stdin_tty and std.c.isatty(std.posix.STDOUT_FILENO) != 0;
  }
-@@ -1175,7 +1176,7 @@ const TeamPickerKey = union(enum) {
+@@ -1364,7 +1365,7 @@ const TeamPickerKey = union(enum) {
  
  fn readTeamPickerKey() !TeamPickerKey {
      var buf: [8]u8 = undefined;
@@ -59,7 +81,7 @@ index 7fd1f41..307c7e2 100644
      if (first_read == 0) return .ignored;
  
      var len = first_read;
-@@ -1183,13 +1184,13 @@ fn readTeamPickerKey() !TeamPickerKey {
+@@ -1372,13 +1373,13 @@ fn readTeamPickerKey() !TeamPickerKey {
          while (len < buf.len) {
              if (escapeSequenceComplete(buf[0..len])) break;
              var fds = [_]std.posix.pollfd{.{
@@ -75,7 +97,7 @@ index 7fd1f41..307c7e2 100644
              if (n == 0) break;
              len += n;
          }
-@@ -1232,12 +1233,14 @@ const TeamPickerRawMode = struct {
+@@ -1421,12 +1422,14 @@ const TeamPickerRawMode = struct {
      active: bool = false,
  
      fn enable() !TeamPickerRawMode {
@@ -87,33 +109,33 @@ index 7fd1f41..307c7e2 100644
          }
  
          var self = TeamPickerRawMode{};
--        self.original = try std.posix.tcgetattr(std.posix.STDIN_FILENO);
-+        self.original = try std.posix.tcgetattr(io_mod.standardFile(0).handle);
+-        self.original = try io_mod.tcgetattr(std.posix.STDIN_FILENO);
++        self.original = try io_mod.tcgetattr(io_mod.standardFile(0).handle);
          var raw = self.original;
  
          raw.iflag.BRKINT = false;
-@@ -1261,14 +1264,14 @@ const TeamPickerRawMode = struct {
+@@ -1450,14 +1453,14 @@ const TeamPickerRawMode = struct {
              raw.cc[vtime_idx] = 0;
          }
  
--        try std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, raw);
-+        try std.posix.tcsetattr(io_mod.standardFile(0).handle, .FLUSH, raw);
+-        try io_mod.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, raw);
++        try io_mod.tcsetattr(io_mod.standardFile(0).handle, .FLUSH, raw);
          self.active = true;
          return self;
      }
  
      fn disable(self: *TeamPickerRawMode) void {
          if (!self.active) return;
--        std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, self.original) catch {};
-+        std.posix.tcsetattr(io_mod.standardFile(0).handle, .FLUSH, self.original) catch {};
+-        io_mod.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, self.original) catch {};
++        io_mod.tcsetattr(io_mod.standardFile(0).handle, .FLUSH, self.original) catch {};
          self.active = false;
      }
  };
 diff --git a/src/core/cli/cli_surface.zig b/src/core/cli/cli_surface.zig
-index c584046..1ab56ac 100644
+index 3ea1eab..b1cf693 100644
 --- a/src/core/cli/cli_surface.zig
 +++ b/src/core/cli/cli_surface.zig
-@@ -1512,6 +1512,7 @@ fn runPasteSetup(
+@@ -2138,6 +2138,7 @@ fn runPasteSetup(
  }
  
  fn setupTerminalAvailableDefault(_: ?*anyopaque) bool {
@@ -121,7 +143,7 @@ index c584046..1ab56ac 100644
      return std.c.isatty(std.posix.STDIN_FILENO) != 0 and
          std.c.isatty(std.posix.STDERR_FILENO) != 0;
  }
-@@ -1532,7 +1533,7 @@ fn readMaskedKeyDefault(
+@@ -2158,7 +2159,7 @@ fn readMaskedKeyDefault(
  
      while (input.items.len < 8 * 1024) {
          var byte: [1]u8 = undefined;
@@ -130,7 +152,7 @@ index c584046..1ab56ac 100644
          switch (byte[0]) {
              '\r', '\n' => {
                  if (input.items.len == 0) continue;
-@@ -1564,6 +1565,8 @@ const MaskedKeyRawMode = struct {
+@@ -2190,6 +2191,8 @@ const MaskedKeyRawMode = struct {
      active: bool = false,
  
      fn enable() !MaskedKeyRawMode {
@@ -140,10 +162,10 @@ index c584046..1ab56ac 100644
              std.c.isatty(std.posix.STDERR_FILENO) == 0)
          {
 diff --git a/src/core/shared/io.zig b/src/core/shared/io.zig
-index 4b29ede..b4db760 100644
+index 0621de9..80467db 100644
 --- a/src/core/shared/io.zig
 +++ b/src/core/shared/io.zig
-@@ -23,6 +23,31 @@ pub fn setStandardFiles(input: std.posix.fd_t, output: std.posix.fd_t, err: std.
+@@ -27,6 +27,31 @@ pub fn setStandardFiles(input: std.posix.fd_t, output: std.posix.fd_t, err: std.
      standard_files = .{ input, output, err };
  }
  
@@ -176,10 +198,10 @@ index 4b29ede..b4db760 100644
      if (comptime builtin.output_mode == .Lib) {
          if (standard_files) |files| return .{ .handle = files[index], .flags = .{ .nonblocking = false } };
 diff --git a/src/main.zig b/src/main.zig
-index 9c4e9ec..7c62056 100644
+index 77885fc..1208e55 100644
 --- a/src/main.zig
 +++ b/src/main.zig
-@@ -852,6 +852,9 @@ const App = struct {
+@@ -1033,6 +1033,9 @@ const App = struct {
      }
  
      pub fn runExternalInteractive(self: *App, argv: []const []const u8) !void {
@@ -190,10 +212,10 @@ index 9c4e9ec..7c62056 100644
  
          self.terminal.disableRawMode();
 diff --git a/src/ui/resize_runtime.zig b/src/ui/resize_runtime.zig
-index 084de3a..9929994 100644
+index e1dce84..4fed925 100644
 --- a/src/ui/resize_runtime.zig
 +++ b/src/ui/resize_runtime.zig
-@@ -191,6 +191,7 @@ pub fn collectResizeFacts(
+@@ -197,6 +197,7 @@ pub fn collectResizeFacts(
      cursor_probe_allowed: bool,
  ) !void {
      const now = io_mod.milliTimestamp();
@@ -201,7 +223,7 @@ index 084de3a..9929994 100644
  
      if (supports_resize_signal) {
          if (cursor_probe_allowed) resumeResizeCursorProbeAfterPaste(probe, now);
-@@ -277,6 +278,22 @@ pub fn collectResizeFacts(
+@@ -283,6 +284,22 @@ pub fn collectResizeFacts(
      try requestRedraw(shell, metrics, .replay_viewport);
  }
  
@@ -225,28 +247,28 @@ index 084de3a..9929994 100644
      shell: *TranscriptRuntime,
      resize_interlock: *ResizeApprovalInterlock,
 diff --git a/src/ui/shell_runtime.zig b/src/ui/shell_runtime.zig
-index 29a41af..e965574 100644
+index 7d524ed..c172a17 100644
 --- a/src/ui/shell_runtime.zig
 +++ b/src/ui/shell_runtime.zig
-@@ -95,6 +95,7 @@ pub const TerminalState = struct {
+@@ -85,6 +85,7 @@ pub const TerminalState = struct {
  
      pub fn ensureInteractive(self: TerminalState) !void {
-         if (comptime builtin.os.tag == .wasi) return;
+         if (comptime builtin.target.os.tag == .wasi) return;
 +        if (io_mod.embeddedTerminal()) return;
          if (std.c.isatty(self.stdin_fd) == 0 or std.c.isatty(std.posix.STDOUT_FILENO) == 0) {
              return error.NotATerminal;
          }
-@@ -102,14 +103,20 @@ pub const TerminalState = struct {
+@@ -92,14 +93,20 @@ pub const TerminalState = struct {
  
      pub fn captureOriginalTermios(self: *TerminalState) !void {
-         if (comptime builtin.os.tag == .wasi) return;
+         if (comptime builtin.target.os.tag == .wasi) return;
 +        if (io_mod.embeddedTerminal()) return;
-         self.original_termios = try std.posix.tcgetattr(self.stdin_fd);
+         self.original_termios = try io_mod.tcgetattr(self.stdin_fd);
      }
  
      pub fn enableRawMode(self: *TerminalState) !void {
 +        // The embedded host's terminal already delivers raw bytes without echo.
-         if (comptime builtin.os.tag == .wasi) {
+         if (comptime builtin.target.os.tag == .wasi) {
              self.raw_enabled = true;
              return;
          }
@@ -257,12 +279,12 @@ index 29a41af..e965574 100644
          var raw = self.original_termios;
  
          raw.iflag.BRKINT = false;
-@@ -140,13 +147,15 @@ pub const TerminalState = struct {
+@@ -132,13 +139,15 @@ pub const TerminalState = struct {
      pub fn disableRawMode(self: *TerminalState) void {
          if (!self.raw_enabled) return;
-         if (comptime builtin.os.tag != .wasi) {
--            std.posix.tcsetattr(self.stdin_fd, .FLUSH, self.original_termios) catch {};
-+            if (!io_mod.embeddedTerminal()) std.posix.tcsetattr(self.stdin_fd, .FLUSH, self.original_termios) catch {};
+         if (comptime builtin.target.os.tag != .wasi) {
+-            io_mod.tcsetattr(self.stdin_fd, .FLUSH, self.original_termios) catch {};
++            if (!io_mod.embeddedTerminal()) io_mod.tcsetattr(self.stdin_fd, .FLUSH, self.original_termios) catch {};
          }
          self.raw_enabled = false;
      }
@@ -274,15 +296,15 @@ index 29a41af..e965574 100644
  
          const act: std.posix.Sigaction = .{
              .handler = .{ .handler = handler },
-@@ -169,10 +178,14 @@ pub const TerminalState = struct {
+@@ -161,10 +170,14 @@ pub const TerminalState = struct {
      }
  
      pub fn queryLayout(self: TerminalState, footer_rows: u16) !Layout {
--        return if (comptime builtin.os.tag == .wasi)
+-        return if (comptime builtin.target.os.tag == .wasi)
 -            wasm_terminal.queryLayout(footer_rows)
 -        else
 -            ui_terminal.queryLayout(self.stdin_fd, footer_rows);
-+        if (comptime builtin.os.tag == .wasi) return wasm_terminal.queryLayout(footer_rows);
++        if (comptime builtin.target.os.tag == .wasi) return wasm_terminal.queryLayout(footer_rows);
 +        if (io_mod.embeddedTerminal()) {
 +            var cols: u16 = 0;
 +            var rows: u16 = 0;

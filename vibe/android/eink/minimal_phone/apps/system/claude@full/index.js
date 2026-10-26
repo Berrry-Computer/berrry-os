@@ -247,9 +247,12 @@ module.exports = {
       try {
         var path = root + '/' + id;
         var manifest = JSON.parse(env.fs.readHead(path + '/session.json', 65537) || 'null');
-        if (!manifest || manifest.schema_version !== 3 || manifest.storage_format !== 'event_log_v1' || manifest.id !== id ||
-            typeof manifest.updated_at_ms !== 'number' || !isFinite(manifest.updated_at_ms)) continue;
+        // Fx 0.4.x wrote schema 3 (event_log_v1) with the title in display.json;
+        // Fx v0.0.14 writes schema 4 with the title in the manifest itself.
+        if (!manifest || manifest.id !== id || typeof manifest.updated_at_ms !== 'number' || !isFinite(manifest.updated_at_ms)) continue;
+        if (!(manifest.schema_version === 3 && manifest.storage_format === 'event_log_v1') && manifest.schema_version !== 4) continue;
         var title = 'Untitled session';
+        if (typeof manifest.title === 'string' && manifest.title.trim()) title = manifest.title.slice(0,240);
         try {
           var display = JSON.parse(env.fs.readHead(path + '/display.json', 16385) || 'null');
           if (display && display.schema_version === 1 && typeof display.title === 'string' && display.title.trim()) title = display.title.slice(0,240);

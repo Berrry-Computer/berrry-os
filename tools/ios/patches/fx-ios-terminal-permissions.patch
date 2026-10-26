@@ -1,7 +1,8 @@
 diff --git a/src/core/cli/cli_ask.zig b/src/core/cli/cli_ask.zig
+index f6c2f14..3bbca17 100644
 --- a/src/core/cli/cli_ask.zig
 +++ b/src/core/cli/cli_ask.zig
-@@ -2162,6 +2162,26 @@
+@@ -2828,6 +2828,26 @@ fn requestCliPermission(
      _: ?[]const PermissionGrant,
  ) anyerror!permission_request.OwnedPermissionResponse {
      const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
@@ -28,7 +29,7 @@ diff --git a/src/core/cli/cli_ask.zig b/src/core/cli/cli_ask.zig
      return switch (try promptCliPermissionApproval(ctx, request.label)) {
          .approve => permission_request.OwnedPermissionResponse.init(alloc, .once, null),
          .deny => permission_request.OwnedPermissionResponse.init(alloc, .deny, null),
-@@ -3506,6 +3526,17 @@
+@@ -4574,6 +4594,17 @@ fn discardPristineSessionDefault(
      return ctx.store.?.discardPristineStartedSession(ctx.alloc, loaded);
  }
  
@@ -46,7 +47,7 @@ diff --git a/src/core/cli/cli_ask.zig b/src/core/cli/cli_ask.zig
  fn promptRealPermissionApproval(
      _: ?*anyopaque,
      stderr_ctx: ?*anyopaque,
-@@ -3516,7 +3547,8 @@
+@@ -4584,7 +4615,8 @@ fn promptRealPermissionApproval(
  ) !PermissionApprovalPromptResult {
      const zio = io_mod.getIo();
      const stdin_tty = io_mod.standardFile(0).isTty(zio) catch false;

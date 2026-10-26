@@ -1372,27 +1372,134 @@ define('zlib', function () {
 define('net', function () {
   function isIPv4(s) { return /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(s); }
   function isIPv6(s) { return /^[0-9a-fA-F:]+(%\w+)?$/.test(s) && s.indexOf(':') >= 0 && s.split('::').length <= 2; }
+  // Native loopback TCP (ClaudeHost.m installNet): servers bind 127.0.0.1 /
+  // ::1 only; accepted connections are real sockets. Outbound client sockets
+  // are still unsupported (HTTP goes through fetch).
+  var handlers = G.__hostHandlers.net || (G.__hostHandlers.net = Object.create(null));
+  var ERRNO = { 9: 'EBADF', 13: 'EACCES', 22: 'EINVAL', 32: 'EPIPE', 48: 'EADDRINUSE', 49: 'EADDRNOTAVAIL', 54: 'ECONNRESET', 98: 'EADDRINUSE', 99: 'EADDRNOTAVAIL' };
+  function sysError(errno, syscall, address, port) {
+    var code = ERRNO[errno] || 'EUNKNOWN';
+    var e = G.__hostErrno(errno, code, code === 'EADDRNOTAVAIL' ? 'address not available (loopback only)' : code.toLowerCase(), syscall, null);
+    if (address !== undefined) { e.address = address; e.port = port; e.message = syscall + ' ' + code + ' ' + address + (port !== undefined ? ':' + port : ''); }
+    return e;
+  }
+  function notSupported(what) { var e = new Error(what + ' ENOTSUP: ' + (what === 'connect' ? 'raw sockets are' : 'this kind of server is') + ' not supported by the Berrry iOS host'); e.code = 'ENOTSUP'; return e; }
   class Socket extends stream().Duplex {
-    constructor() { super(); this.connecting = false; this.remoteAddress = undefined; }
-    connect() { var self = this; G.setImmediate(function () { var e = new Error('connect ENOTSUP: raw sockets are not supported by the Berrry iOS host'); e.code = 'ENOTSUP'; self.destroy(e); }); return this; }
-    _read() {} _write(c, e, cb) { cb(new Error('socket not connected')); }
-    setNoDelay() { return this; } setKeepAlive() { return this; } setTimeout() { return this; } ref() { return this; } unref() { return this; } address() { return {}; }
+    constructor(opts) {
+      super({ allowHalfOpen: !!(opts && opts.allowHalfOpen) });
+      this.connecting = false; this.remoteAddress = undefined; this.remotePort = undefined; this.remoteFamily = undefined;
+      this.localAddress = undefined; this.localPort = undefined; this._id = null; this._refd = false;
+      this.bytesRead = 0; this.bytesWritten = 0;
+    }
+    _attach(id, address, port, localPort) {
+      var self = this;
+      this._id = id; this.remoteAddress = address; this.remotePort = port; this.remoteFamily = isIPv6(address) ? 'IPv6' : 'IPv4';
+      this.localAddress = isIPv6(address) ? '::1' : '127.0.0.1'; this.localPort = localPort;
+      this._refd = true; G.__hostRef(1);
+      handlers[id] = function (sub, ab) {
+        if (sub !== 'data') return;
+        if (ab == null) { self.push(null); return; }
+        var b = Buffer.from(ab); self.bytesRead += b.length; self.push(b);
+      };
+    }
+    connect() { var self = this; G.setImmediate(function () { self.destroy(notSupported('connect')); }); return this; }
+    _read() {}
+    _write(c, e, cb) {
+      if (this._id == null) return cb(new Error('socket not connected'));
+      var b = Buffer.isBuffer(c) ? c : Buffer.from(c, e);
+      var r = H.tcpWrite(this._id, b);
+      if (r) return cb(sysError(r, 'write'));
+      this.bytesWritten += b.length; cb();
+    }
+    _final(cb) { if (this._id != null) H.tcpShutdown(this._id); cb(); }
+    _destroy(err, cb) {
+      if (this._id != null) { H.tcpClose(this._id); delete handlers[this._id]; this._id = null; }
+      if (this._refd) { this._refd = false; G.__hostRef(-1); }
+      cb(err);
+    }
+    setNoDelay() { return this; } setKeepAlive() { return this; } setTimeout(ms, cb) { if (cb) this.once('timeout', cb); return this; }
+    ref() { if (this._id != null && !this._refd) { this._refd = true; G.__hostRef(1); } return this; }
+    unref() { if (this._refd) { this._refd = false; G.__hostRef(-1); } return this; }
+    address() { return this._id != null ? { address: this.localAddress, family: this.remoteFamily, port: this.localPort } : {}; }
   }
   class Server extends EventEmitter {
-    listen() { var self = this; var cb = Array.prototype.slice.call(arguments).find(function (a) { return typeof a === 'function'; }); G.setImmediate(function () { var e = new Error('listen ENOTSUP: servers are not supported by the Berrry iOS host'); e.code = 'ENOTSUP'; self.emit('error', e); }); return this; }
-    close(cb) { if (cb) G.setImmediate(cb); return this; } address() { return null; } ref() { return this; } unref() { return this; }
+    constructor(opts, listener) {
+      super();
+      if (typeof opts === 'function') { listener = opts; opts = {}; }
+      if (listener) this.on('connection', listener);
+      this._id = null; this._address = null; this._wantRef = true; this._refd = false; this.listening = false;
+    }
+    _setRef(on) { if (on && !this._refd) { this._refd = true; G.__hostRef(1); } else if (!on && this._refd) { this._refd = false; G.__hostRef(-1); } }
+    listen() {
+      var self = this, args = Array.prototype.slice.call(arguments);
+      var cb = typeof args[args.length - 1] === 'function' ? args.pop() : null;
+      var port = 0, host = '', backlog = 0, o = args[0];
+      if (o && typeof o === 'object') {
+        if (o.path) { G.setImmediate(function () { self.emit('error', notSupported('listen')); }); return this; }
+        port = o.port; host = o.host || ''; backlog = o.backlog;
+      } else {
+        port = o; if (typeof args[1] === 'string') { host = args[1]; backlog = args[2]; } else backlog = args[1];
+      }
+      if (typeof port === 'string' && !/^\d+$/.test(port)) { G.setImmediate(function () { self.emit('error', notSupported('listen')); }); return this; }
+      port = +port || 0;
+      if (cb) this.once('listening', cb);
+      var r = H.tcpListen(String(host || ''), port, +backlog || 0);
+      if (r[0]) {
+        var err = sysError(r[0], 'listen', host || '127.0.0.1', port);
+        G.setImmediate(function () { self.emit('error', err); });
+        return this;
+      }
+      this._id = r[1];
+      this._address = { address: host === '::1' ? '::1' : '127.0.0.1', family: host === '::1' ? 'IPv6' : 'IPv4', port: r[2] };
+      this.listening = true;
+      this._setRef(this._wantRef);
+      handlers[this._id] = function (sub, connId, address, rport) {
+        if (sub !== 'connection') return;
+        var sock = new self._SocketClass();
+        sock._attach(connId, address, rport, self._address && self._address.port);
+        sock.server = self;
+        self.emit('connection', sock);
+      };
+      G.setImmediate(function () { if (self.listening) self.emit('listening'); });
+      return this;
+    }
+    address() { return this.listening ? Object.assign({}, this._address) : null; }
+    close(cb) {
+      var self = this, was = this.listening;
+      if (this._id != null) { H.tcpClose(this._id); delete handlers[this._id]; this._id = null; }
+      this.listening = false; this._setRef(false);
+      G.setImmediate(function () {
+        if (cb) { if (was) cb(); else { var e = new Error('Server is not running.'); e.code = 'ERR_SERVER_NOT_RUNNING'; cb(e); } }
+        if (was) self.emit('close');
+      });
+      return this;
+    }
+    ref() { this._wantRef = true; if (this.listening) this._setRef(true); return this; }
+    unref() { this._wantRef = false; this._setRef(false); return this; }
+    getConnections(cb) { G.setImmediate(function () { cb(null, 0); }); return this; }
   }
+  Server.prototype._SocketClass = Socket;
+  if (Symbol.asyncDispose) Server.prototype[Symbol.asyncDispose] = function () { var self = this; return new Promise(function (r) { self.close(function () { r(); }); }); };
   class BlockList { constructor() { this.rules = []; } addAddress() {} addRange() {} addSubnet() {} check() { return false; } }
   class SocketAddress { constructor(o) { Object.assign(this, o); } }
   return { isIP: function (s) { return isIPv4(s) ? 4 : isIPv6(s) ? 6 : 0; }, isIPv4: isIPv4, isIPv6: isIPv6, Socket: Socket, Stream: Socket, Server: Server, BlockList: BlockList, SocketAddress: SocketAddress,
-           createServer: function () { return new Server(); }, connect: function () { return new Socket().connect(); }, createConnection: function () { return new Socket().connect(); },
+           createServer: function (o, l) { return new Server(o, l); }, connect: function () { return new Socket().connect(); }, createConnection: function () { return new Socket().connect(); },
            getDefaultAutoSelectFamily: function () { return true; }, setDefaultAutoSelectFamily: function () {}, getDefaultAutoSelectFamilyAttemptTimeout: function () { return 250; }, setDefaultAutoSelectFamilyAttemptTimeout: function () {} };
 });
 define('tls', function () {
   var net = need('net');
-  return { rootCertificates: [], getCACertificates: function () { return []; }, setDefaultCACertificates: function () {}, DEFAULT_ECDH_CURVE: 'auto', DEFAULT_MIN_VERSION: 'TLSv1.2', DEFAULT_MAX_VERSION: 'TLSv1.3', DEFAULT_CIPHERS: '',
+  // Server trust is decided by NSURLSession against the system trust store;
+  // CA lists handed to Node APIs (https.Agent({ca}), ...) are never used. But
+  // Claude Code 2.1.3xx refuses to start when the runtime has no CA at all
+  // ("No certificate authority to trust"), so advertise one placeholder root.
+  // It is not a parseable certificate: the CLI's deny-list filter keeps it
+  // as an opaque entry and nothing ever verifies against it.
+  // Only plain loopback HTTP servers are supported; a TLS server never listens.
+  class TLSServer extends net.Server { listen() { var self = this; G.setImmediate(function () { var e = new Error('listen ENOTSUP: TLS servers are not supported by the Berrry iOS host'); e.code = 'ENOTSUP'; self.emit('error', e); }); return this; } }
+  var ROOTS = Object.freeze(['-----BEGIN CERTIFICATE-----\nQmVycnJ5IGlPUzogVExTIHRydXN0IGlzIHRoZSBzeXN0ZW0gdHJ1c3Qgc3RvcmUgKE5TVVJMU2Vzc2lvbik=\n-----END CERTIFICATE-----\n']);
+  return { rootCertificates: ROOTS, getCACertificates: function (type) { return type === 'bundled' || type === 'default' || type == null ? ROOTS.slice() : []; }, setDefaultCACertificates: function () {}, DEFAULT_ECDH_CURVE: 'auto', DEFAULT_MIN_VERSION: 'TLSv1.2', DEFAULT_MAX_VERSION: 'TLSv1.3', DEFAULT_CIPHERS: '',
            TLSSocket: class TLSSocket extends net.Socket {}, connect: function () { return new net.Socket().connect(); }, createSecureContext: function () { return {}; }, checkServerIdentity: function () { return undefined; },
-           createServer: function () { return new net.Server(); }, Server: net.Server, getCiphers: function () { return []; } };
+           createServer: function () { return new TLSServer(); }, Server: TLSServer, getCiphers: function () { return []; } };
 });
 define('dns', function () {
   function lookup(host, opts, cb) { if (typeof opts === 'function') cb = opts; var all = opts && opts.all; G.setImmediate(function () { if (all) cb(null, [{ address: host, family: 4 }]); else cb(null, host, 4); }); }
@@ -1469,9 +1576,95 @@ function makeHttp(defaultProtocol) {
   function request(url, opts, cb) { return new ClientRequest(url, opts, cb); }
   function get(url, opts, cb) { var r = request(url, opts, cb); r.end(); return r; }
   var globalAgent = new Agent();
-  return { Agent: Agent, ClientRequest: ClientRequest, IncomingMessage: IncomingMessage, OutgoingMessage: Writable, ServerResponse: Writable, request: request, get: get, globalAgent: globalAgent,
+  // ---- loopback HTTP/1.1 server (one request per connection, Connection: close)
+  // Enough for local redirect receivers like Claude Code's OAuth callback.
+  class ServerResponse extends Writable {
+    constructor(req, socket) {
+      super();
+      this.req = req; this.socket = this.connection = socket; this.statusCode = 200; this.statusMessage = '';
+      this._headers = {}; this._chunks = []; this.headersSent = false; this.sendDate = true;
+    }
+    setHeader(k, v) { this._headers[String(k).toLowerCase()] = [k, v]; return this; }
+    getHeader(k) { var e = this._headers[String(k).toLowerCase()]; return e ? e[1] : undefined; }
+    getHeaders() { var o = {}, self = this; Object.keys(this._headers).forEach(function (k) { o[k] = self._headers[k][1]; }); return o; }
+    getHeaderNames() { return Object.keys(this._headers); }
+    hasHeader(k) { return String(k).toLowerCase() in this._headers; }
+    removeHeader(k) { delete this._headers[String(k).toLowerCase()]; }
+    writeHead(code, msg, headers) {
+      var self = this;
+      if (typeof msg !== 'string') { headers = msg; msg = undefined; }
+      this.statusCode = code; if (msg) this.statusMessage = msg;
+      if (Array.isArray(headers)) { for (var i = 0; i + 1 < headers.length; i += 2) this.setHeader(headers[i], headers[i + 1]); }
+      else if (headers) Object.keys(headers).forEach(function (k) { self.setHeader(k, headers[k]); });
+      return this;
+    }
+    flushHeaders() {} writeContinue() {} setTimeout() { return this; } addTrailers() {}
+    _write(chunk, enc, cb) { this._chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, enc)); cb(); }
+    _final(cb) {
+      var self = this, body = Buffer.concat(this._chunks);
+      if (this.req && this.req.method === 'HEAD') body = Buffer.alloc(0);
+      this.removeHeader('transfer-encoding');
+      this.setHeader('Content-Length', String(body.length));
+      this.setHeader('Connection', 'close');
+      if (this.sendDate && !this.hasHeader('date')) this.setHeader('Date', new Date().toUTCString());
+      var head = 'HTTP/1.1 ' + this.statusCode + ' ' + (this.statusMessage || STATUS_CODES[this.statusCode] || '') + '\r\n';
+      Object.keys(this._headers).forEach(function (k) {
+        var e = self._headers[k], v = Array.isArray(e[1]) ? e[1] : [e[1]];
+        v.forEach(function (x) { head += e[0] + ': ' + String(x).replace(/[\r\n]/g, '') + '\r\n'; });
+      });
+      this.headersSent = true;
+      this.socket.end(Buffer.concat([Buffer.from(head + '\r\n', 'latin1'), body]));
+      cb();
+    }
+  }
+  function serveHttp(server, sock) {
+    var buf = Buffer.alloc(0), done = false;
+    sock.on('error', function (e) { server.emit('clientError', e, sock); });
+    sock.on('data', function (chunk) {
+      if (done) return;
+      buf = Buffer.concat([buf, chunk]);
+      var end = buf.indexOf('\r\n\r\n');
+      if (end < 0) { if (buf.length > 65536) { done = true; sock.end('HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n'); } return; }
+      var lines = buf.slice(0, end).toString('latin1').split('\r\n');
+      var m = /^([A-Z]+) (\S+) HTTP\/(\d)\.(\d)$/.exec(lines[0]);
+      if (!m) { done = true; sock.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); return; }
+      var req = new IncomingMessage();
+      req.method = m[1]; req.url = m[2]; req.httpVersion = m[3] + '.' + m[4]; req.httpVersionMajor = +m[3]; req.httpVersionMinor = +m[4];
+      req.socket = req.connection = sock;
+      for (var i = 1; i < lines.length; i++) {
+        var c = lines[i].indexOf(':'); if (c <= 0) continue;
+        var k = lines[i].slice(0, c).trim(), v = lines[i].slice(c + 1).trim(), lk = k.toLowerCase();
+        req.rawHeaders.push(k, v);
+        req.headers[lk] = lk in req.headers ? req.headers[lk] + ', ' + v : v;
+      }
+      var len = parseInt(req.headers['content-length'], 10) || 0;
+      if (buf.length < end + 4 + len) return;
+      done = true;
+      var res = new ServerResponse(req, sock);
+      server.emit('request', req, res);
+      if (len) req.push(buf.slice(end + 4, end + 4 + len));
+      req.complete = true; req.push(null);
+    });
+  }
+  class HttpServer extends need('net').Server {
+    constructor(opts, handler) {
+      super();
+      if (typeof opts === 'function') { handler = opts; opts = {}; }
+      if (handler) this.on('request', handler);
+      var self = this;
+      this.on('connection', function (sock) { serveHttp(self, sock); });
+      this.timeout = 0; this.keepAliveTimeout = 5000; this.headersTimeout = 60000; this.requestTimeout = 300000;
+    }
+    setTimeout() { return this; }
+    closeAllConnections() {} closeIdleConnections() {}
+  }
+  class HttpsServer extends need('net').Server {
+    listen() { var self = this; G.setImmediate(function () { var e = new Error('listen ENOTSUP: HTTPS servers are not supported by the Berrry iOS host'); e.code = 'ENOTSUP'; self.emit('error', e); }); return this; }
+  }
+  var ServerClass = defaultProtocol === 'https:' ? HttpsServer : HttpServer;
+  return { Agent: Agent, ClientRequest: ClientRequest, IncomingMessage: IncomingMessage, OutgoingMessage: Writable, ServerResponse: ServerResponse, request: request, get: get, globalAgent: globalAgent,
            STATUS_CODES: STATUS_CODES, METHODS: ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT', 'CONNECT', 'TRACE'], maxHeaderSize: 16384,
-           createServer: function () { return need('net').createServer(); }, Server: need('net').Server, validateHeaderName: function () {}, validateHeaderValue: function () {}, setMaxIdleHTTPParsers: function () {} };
+           createServer: function (o, h) { return new ServerClass(o, h); }, Server: ServerClass, validateHeaderName: function () {}, validateHeaderValue: function () {}, setMaxIdleHTTPParsers: function () {} };
 }
 define('http', function () { return makeHttp('http:'); });
 define('https', function () { return makeHttp('https:'); });

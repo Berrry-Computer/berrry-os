@@ -2,9 +2,9 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const context=vm.createContext({module:{exports:{}},require:()=>require('../../../vibe/android/eink/minimal_phone/lib/_agents.js'),Date});
 vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/lib/_stdlib.js','utf8'),context);
 vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/apps/system/claude@full/index.js','utf8'),context);
-const widget=context.module.exports,cache=new Map(),launches=[];
+const widget=context.module.exports,cache=new Map(),shared=new Map(),launches=[];
 widget._launchSession=(...args)=>launches.push(args.slice(1));
-const env={state:{query:'abcd\nx\nabcdef',scroll:0},input:{},params:{},showKeyboard(){},cache(k,v){if(arguments.length>1)cache.set(k,v);return cache.get(k)},timer(){},hitZone(){}};
+const env={state:{query:'abcd\nx\nabcdef',scroll:0},input:{},params:{},showKeyboard(){},cache(k,v){if(arguments.length>1)cache.set(k,v);return cache.get(k)},cacheShared(k,v){if(arguments.length>1)shared.set(k,v);return shared.get(k)},timer(){},hitZone(){}};
 const ctx={measureText:t=>({width:t.length*8,height:16}),setLineWidth(){},strokeRect(){},fillRect(){},setColor(){},fillText(){}};
 function draw(){context.drawTextField(ctx,env,env.state.query,0,0,100,80,'search',{focused:true,multiline:true})}
 function key(k){return widget.onInput([{key:k}],env)}
@@ -16,9 +16,10 @@ context.module={exports:{}};
 vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/apps/system/home_launcher@full+scroll__columns~int/index.js','utf8'),context);
 const launcher=context.module.exports;
 let rendered;
-const parent={state:{agentQuery:'stale parent'},w:600,render:(spec,opts)=>rendered=opts};
-launcher._renderClaude(null,parent,0,800);assert.equal(rendered.params.q,'stale parent');
-parent.hasFocus=()=>false;launcher._renderClaude(null,parent,0,800);assert.equal(Object.hasOwn(rendered.params,'q'),false,'focused child must not be overwritten by stale parent query');
+const pshared=shared; // one cacheShared namespace, as on a real host
+const parent={state:{agentQuery:'stale parent'},w:600,render:(spec,opts)=>rendered=opts,cacheShared(k,v){if(arguments.length>1)pshared.set(k,v);return pshared.get(k)}};
+launcher._renderClaude(null,parent,0,800);assert.equal(pshared.get('agentQuery'),'stale parent');assert.equal(rendered.params,undefined,'query must not be a param (instance key)');
+pshared.clear();parent.hasFocus=()=>false;launcher._renderClaude(null,parent,0,800);assert.equal(pshared.has('agentQuery'),false,'focused child must not be overwritten by stale parent query');
 console.log('PASS: embedded agent owns prompt on focus-aware hosts; legacy parent prompt remains supported');
 
 const providers=require('../../../vibe/android/eink/minimal_phone/lib/_agents.js');
@@ -43,14 +44,14 @@ context.module={exports:{}};
 vm.runInContext(fs.readFileSync('vibe/android/eink/minimal_phone/apps/system/claude@full/index.js','utf8'),context);
 const panel=context.module.exports,writes=[],routes=[];
 const child={...env,state:{query:'typed child prompt',scroll:0},w:600,h:800,
- system:{platform:'ios'},params:{},embedded:true,
+ system:{platform:'ios'},params:{},embedded:true,hasFocus:()=>true, // focus-aware host: the panel owns its prompt
  fs:{write:(path,text)=>writes.push(JSON.parse(text))},navigate:s=>routes.push(s)};
 const stop=new Error('drawing reached');
 const drawing={clear(){throw stop}};
 function deliver(hit){
  parent.state.agentPanelAction=hit;
  launcher._renderClaude(null,parent,0,800);
- child.params=rendered.params; child.embedded=true;
+ child.params=rendered.params||{}; child.embedded=true;
  try{panel.render(drawing,child)}catch(e){if(e!==stop)throw e}
  assert.equal(parent.state.agentPanelAction,null);
 }

@@ -33,7 +33,7 @@ for _ in range(ncmds):
 if first - end < 16:
     sys.exit(f'FxEmbedded has {first - end} bytes of header padding; codesign would corrupt __text')
 PY
-git -C "$ROOT/tools/kindle/artifacts/fx-src" show 14f00f6be246789496f987317cc5af28b81aad16:LICENSE > "$FX_FRAMEWORK/LICENSE.txt"
+git -C "$ROOT/tools/kindle/artifacts/fx-src" show 1a070af32cdfaf8cd0da6de3dc7f053302828b17:LICENSE > "$FX_FRAMEWORK/LICENSE.txt"
 for symbol in berrry_fx_run berrry_fx_run_cancellable berrry_fx_cancel_ask berrry_fx_interrupt_probe berrry_fx_network_probe berrry_fx_connect_probe berrry_fx_unix_connect_probe; do
   nm -gU "$FX_FRAMEWORK/FxEmbedded" | grep -E "[[:space:]]_${symbol}$" >/dev/null
 done
@@ -46,7 +46,7 @@ cat > "$FX_FRAMEWORK/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>FxEmbedded</string>
 <key>CFBundlePackageType</key><string>FMWK</string>
 <key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.4.5</string>
+<key>CFBundleShortVersionString</key><string>0.0.14</string>
 <key>MinimumOSVersion</key><string>16.0</string>
 </dict></plist>
 PLIST

@@ -1,5 +1,5 @@
---- linux-sandbox/src/landlock.rs
-+++ linux-sandbox/src/landlock.rs
+--- linux-sandbox/src/seccomp.rs
++++ linux-sandbox/src/seccomp.rs
 @@ -74,6 +74,12 @@ pub(crate) fn apply_permission_profile_to_current_thread(
      }
  

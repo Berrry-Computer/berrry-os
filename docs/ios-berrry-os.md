@@ -378,9 +378,11 @@ This does not establish physical-device behavior.
 ## Saved Fx sessions
 
 The iOS runtime exposes the command process home directory as
-`env.system.homeDirectory`. The browser reads Fx v0.4.5's
-`$HOME/.fx/sessions/<id>/session.json` (schema 3/event_log_v1) and bounded
-`display.json` (schema 1) metadata. It validates session IDs and matching
+`env.system.homeDirectory`. The browser reads Fx's
+`$HOME/.fx/sessions/<id>/session.json` and its title. Fx v0.0.14 writes
+schema 4 with `title` in the manifest; older 0.4.x stores (schema 3/event_log_v1)
+keep the title in a bounded `display.json` (schema 1), which still wins when
+present. Other schema versions are skipped. It validates session IDs and matching
 manifest IDs, sorts by update timestamp, and falls back to an untitled label
 when display metadata is absent or damaged. Invalid/incomplete manifests are
 skipped and retried on later renders. Reading the list never modifies Fx's
@@ -531,10 +533,77 @@ empty input, legacy text, and limits on both JS execution paths.
 `build/ios-js-binary-child-fixed.xcresult` passes; the signed device build
 passes in `build/ios-js-binary-child-device.log`. Device execution is unverified.
 
-Release check (2026-10-16): Fx v0.4.5 remains the newest upstream tag,
-commit `14f00f6be246789496f987317cc5af28b81aad16`, matching the embedded source.
-GitHub's releases/latest endpoint returns older v0.0.14; use tags when checking
-Fx updates. Claude/Codex artifact updates do not establish iOS compatibility.
+Release check (2026-10-26): the embedded source is Fx v0.0.14, commit
+`1a070af32cdfaf8cd0da6de3dc7f053302828b17` (tagged 2026-10-16). Upstream reset
+its version numbers: v0.0.14 is newer than the v0.4.5 (`14f00f6b`) this app
+shipped before, although it sorts lower; compare tag dates, not version
+strings. v0.0.14 needs Zig 0.17.0. Claude/Codex artifact updates do not
+establish iOS compatibility.
+
+### Fx v0.0.14 on iOS (2026-10-26)
+
+What changed for the embedded build:
+
+- Zig 0.17.0. `zig build --zig-lib-dir` is gone, so `probe-fx-native.sh`
+  passes the patched std through `ZIG_LIB_DIR`. Zig 0.17 defaults iOS to
+  minos 18.0; the script targets `aarch64-ios.16.0` (and `-simulator`), and the
+  framework reports minos 16.0.
+- Device link: Zig 0.17's Mach-O linker reports every libSystem symbol as
+  undefined against the iPhoneOS SDK (the simulator links). For `iphoneos` the
+  script builds `fx-embedded` as a static archive (`-Dembedded-static=true`,
+  compiler-rt bundled) and links the dylib with
+  `xcrun clang -dynamiclib -Wl,-all_load ... -Wl,-headerpad_max_install_names`.
+  The result links only libSystem and exports the 14 `berrry_fx_*` symbols; the
+  headerpad check in `build-fx-framework.sh` still runs.
+- `tools/ios/fx/embedded_process.zig` follows the 0.17 `Io` vtable (no
+  `processSpawnPath`/`processReplacePath`; `SpawnOptions` has
+  `exe`/`inherit_dirs`/`inherit_files`; network I/O goes through
+  `io.operate(.net_read/.net_write)`). A socket receive timeout now surfaces as
+  `ConnectionTimedOut`.
+- Fx replaced `run_command` with a managed `shell` tool
+  (`{"request":{"action":"run","command":...}}`) that resolves the user's login
+  shell from passwd. The app has none, so every command failed with
+  `MissingLoginShell`. `fx-ios-direct-executor.patch` makes
+  `shell_resolver.environment` return the plain (legacy) command environment on
+  iOS; admission and the shell tool both resolve through it, so the permission
+  identity stays consistent, and commands still run through the direct executor
+  or Berrry jobs.
+- Default permission mode is `auto`: in-workspace writes and edits apply with no
+  model review. The reviewer contract is now `{"decision":"clear"|"caution"}`.
+  `FX_PERMISSION_MODE=ask` restores prompts (headless: exit 1 with
+  `noninteractive_permission_prompt_unavailable`; Fx terminal: `Approve? [y/N]`).
+- Saved sessions are schema 4 with `title` in `session.json`; titles come from
+  a separate tool-less request to the gateway's title model. The session
+  browser accepts schema 4 and the old schema 3 layout.
+
+`BerrryFx` on a private simulator (`FxProbe-0014`, derived data
+`build/ios-fx-0014-dd`): 18 tests, 17 passed, 1 skipped (the opt-in live HTTPS
+test), 0 failures (`build/ios-fx-0014-probe.xcresult`,
+`build/ios-fx-0014-probe.log`). The gateway fixture was updated for the
+`shell` tool, the reviewer contract, ask mode for the refusal/approval cases,
+title requests, idle preconnects, and schema 4 (resume progress is counted in
+`events.jsonl`). `tools/ios/tests/fx-sessions.cjs` passes against the session
+records the run attached. The `iphoneos` framework builds but has not run on
+hardware.
+
+### Fx login on iOS
+
+Two ways, both inside the app:
+
+1. Terminal: run `fx login`. Fx prints `Open https://vercel.com/oauth/device?...`
+   and `Code: XXXX-XXXX`, then polls. Tap the terminal's Open link action (or
+   open the URL on any other device), sign in to Vercel and approve the code.
+   With several teams, pick one with the arrow keys + Enter. Fx prints
+   `Signed in to Vercel.` and stores the session in its profile file under
+   `$HOME/.fx` in the app container. Three Ctrl-C in a row cancel a login that
+   is still polling.
+2. Agent panel > Fx setup: paste an AI Gateway API key (Vercel dashboard > AI
+   Gateway > API keys) and optionally a model. It is kept in the Keychain and
+   passed to `fx ask`/`fx acp`/bare `fx` as `AI_GATEWAY_API_KEY`. `fx setup` in
+   the terminal does the same into Fx's profile file instead.
+
+`fx doctor` shows which credential is active; `fx logout` clears the login.
+Nothing here was run with real credentials.
 
 ## Terminal output copying
 
@@ -903,7 +972,7 @@ rotation pass.
 Requires Xcode with iOS platform support and `xcodegen` on PATH. The build
 script reuses the pinned QuickJS 2026-06-04 dependency from the Kindle build.
 Fx currently requires an Apple Silicon build host. The build fetches missing
-Fx v0.4.5 and Zig 0.16.0 inputs, verifies their pinned revision/archive checksum,
+Fx v0.0.14 and Zig 0.17.0 inputs, verifies their pinned revision/archive checksum,
 and builds the embedded framework. Existing shared Kindle sources are preserved.
 
 ```sh
@@ -1339,10 +1408,10 @@ Pipelines without an fx/js stage, and all other compound shell commands,
 still use the existing ios_system path. The direct parser preserves quoted
 arguments without pretending to provide shell expansion.
 
-### Codex CLI as an in-process command (2026-10-19, spike)
+### Codex CLI as an in-process command (2026-10-19, spike; 0.164.0 on 2026-10-25)
 
 `codex` runs in the iOS terminal. It is built from OpenAI's codex-rs, pinned
-to `rust-v0.163.0` (`83086188`). There is no child process: the `codex` bin
+to `rust-v0.164.0` (`6aaac694`, tag object `fe3b2945`). There is no child process: the `codex` bin
 is linked as a Mach-O dylib, packaged as `CodexEmbedded.framework`, and
 dlopened the same way as Fx.
 
@@ -1376,12 +1445,45 @@ dlopened the same way as Fx.
   - arboard (the clipboard crate, which pulls in wayland) is not built.
   - The rustls platform verifier is used when no custom CA is configured.
     Without it, the websocket transport fails with UnknownIssuer.
+  - `codex login` exits unwind too, and on iOS it installs no
+    `codex-login.log` tracing subscriber (a global subscriber would outlive
+    the login and capture later runs in the same process).
+  - Ctrl-C: `berrry_codex_cancel(1)` sets a flag in `codex_arg0`; the
+    entry point `select!`s the main future against it (polled every 100 ms),
+    drops it, shuts the runtime down with a 3 s bound, and the run returns
+    130. `CommandCodex.m` sets/clears the flag only under its lock and only
+    for the active job, so a late Ctrl-C cannot cancel the next run.
+- 0.164 adds a git dependency on Microsoft's `mxc-sdk`, which does not
+  compile for iOS (two calls into a module gated to Windows/Linux/macOS).
+  `fetch-codex.sh` clones it at the pinned rev into `build/codex-ios-mxc`,
+  applies `tools/ios/patches/mxc-sdk-ios.patch`, and the Codex patch adds a
+  `[patch."https://github.com/microsoft/mxc"]` entry pointing at that copy.
+- Login (ChatGPT account): `codex login --device-auth` prints the
+  `https://auth.openai.com/codex/device` URL and a one-time code, then polls
+  for up to 15 minutes; finish it in any browser. Credentials go to
+  `$CODEX_HOME/auth.json` (file store is the default; `CODEX_HOME` defaults to
+  `$HOME/.codex`), which `codex exec` and `codex login status` read. Ctrl-C
+  stops the poll. `codex login --with-api-key` reads the key from typed stdin
+  (end with Ctrl-D).
 - Tests (`app/ios/NativeTests/CodexCommandTests.m`):
   - `--version` and `--help` both run, typed and via a structured launch.
   - The exec layer runs `bash -lc 'echo; pwd'`, a `zsh -lc` pipe, and a
     failing `ls`.
   - `codex exec` with no key reaches `api.openai.com` over wss and HTTPS,
     gets "401 Missing bearer", and exits 1 with the terminal still alive.
+  - Offline login: `codex login status` says "Not logged in" (exit 1);
+    `codex login --with-api-key` with the key typed on stdin writes
+    `$CODEX_HOME/auth.json`; status then reports "API key configured";
+    `codex logout` removes the file.
+  - Offline Ctrl-C: `codex login --device-auth --experimental_issuer
+    http://10.255.255.1` hangs on connect; Ctrl-C returns the prompt in
+    about 1 s, and the next `codex --version` runs normally.
+  - Opt-in (`TEST_RUNNER_BERRRY_CODEX_NETWORK_TEST=1`): `--device-auth`
+    reaches auth.openai.com, prints the device URL and a one-time code, polls
+    for 6 s, and Ctrl-C ends it with no `auth.json` written. The API-key test
+    also runs `codex exec` with the stored fake key and checks that OpenAI
+    rejects the key ("Incorrect API key provided", 401) rather than
+    reporting a missing bearer token.
   - Run:
 
     ```
@@ -1390,16 +1492,24 @@ dlopened the same way as Fx.
       CODE_SIGN_IDENTITY=- -only-testing:BerrryNativeTests/CodexCommandTests
     ```
 
-  - Results: `build/ios-codex-tests-5.log` (4/4). Full suite on a private
+  - 0.164.0 results (2026-10-25, private iPhone 16 Pro simulator, iOS 18.2,
+    network opt-in on): 7/7 passed (`build/ios-codex-0164-tests-2.log`).
+  - The 0.164.0 `iphoneos` framework (809 MB) builds incrementally on top of the
+    0.163 target in 15 minutes (`build/codex-fw-iphoneos-0164.log`). It has not
+    been run on the iPad yet.
+  - 0.163.0 results: `build/ios-codex-tests-5.log` (4/4). Full suite on a private
     iPhone 16 Pro simulator: 131 tests, 5 skipped, 0 failures
     (`build/ios-codex-native-isolated.log`).
   - Two agents sharing one simulator kill each other's test host: the
     CommandJob watchdog tests then "fail", which is not a regression.
 - Limits:
-  - The debug dylib is 836 MB.
+  - The debug dylib is 813 MB (0.164.0 simulator; 836 MB for 0.163.0).
   - Swapping fds 0/1/2 process-wide also captures the app's own stderr lines
     (`frame_timing ...`) in Codex output, and only one Codex runs at a time.
-  - Ctrl-C does not stop Codex (there is no cancel hook).
+  - Ctrl-C cancels at the next 100 ms poll, but a synchronous call that
+    blocks a runtime thread is not interrupted by the flag. The stdin read
+    still ends because Ctrl-C also closes stdin.
+  - Device-code output keeps Codex's ANSI colors even with `TERM=dumb`.
   - The legacy `shell` tool (`core/exec.rs`, tokio::process) is not adapted.
   - The code-mode host cannot spawn; Codex warns and continues.
   - There is no PTY, so the interactive TUI is untested; use `codex exec`.
@@ -1818,11 +1928,47 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
 - Engine: system JSC. QuickJS was rejected: it took 86.6s and 241MB just to
   parse the 27MB bundle. JSC parses it in 1.9s, or 2.7s with
   `JSC_useJIT=false`.
-- Load path: `ClaudeHost` loads the bundle and lowers its 33 `using` /
-  `await using` sites. It caches the result as
+- Load path, old single-file `cli.js` (<= 2.1.2xx): `ClaudeHost` lowers its
+  33 `using` / `await using` sites. It caches the result as
   `$TMPDIR/claude-host-cli-t1-<size>-<mtime>.js`. A cached start compiles in
   about 0.7s and reaches the end of `cli.js` top level in about 0.9s.
-- Installing `cli.js`: it is not redistributable and is never bundled.
+- Load path, 2.1.28x+ (2026-10-26, verified with 2.1.310): releases are a Bun
+  standalone ESM bundle split into about 2550 modules that import each other
+  by `/$bunfs/root/...` paths and use `import.meta.require`. System JSC has no
+  public ESM loader, so the Mac flattens it into one script:
+  - `sh tools/ios/prepare-claude-ios.sh [--upload]` downloads the latest
+    linux-arm64 release (`CLAUDE_CODE_VERSION` pins one) and checks the
+    manifest sha256. It unpacks the release with `scripts/unpack-claude.js`
+    and runs `tools/ios/flatten-claude-bundle.mjs`, which uses esbuild 0.25.11
+    from `~/.cache/berrry/esbuild`, installed on first use.
+  - It writes `build/claude-ios/<version>/cli.js` (54MB) and deletes the
+    288MB ELF and the unpacked tree.
+  - The flattener does the following:
+    - It rewrites chunk requires to `require`.
+    - It maps `import.meta.require` used as a value to `__ccRequire` (text
+      assets, `.node` stubs).
+    - It maps `import.meta.dirname`/`url` to `/$bunfs/root`.
+    - It lowers to safari16, which removes `using`, and turns off `import()`.
+    - It embeds the 246 non-JS assets (skills, templates; zstd ones
+      decompressed) as `globalThis.__ccBunfs`.
+    - The output is pure ASCII.
+  - The first line is `// berrry-claude-ios-flat 1 version=<v>`. `bootstrap.js`
+    sees it and does the following:
+    - It skips the `using` lowering and its cache. A new bundle has a new
+      header and nothing derived from it is cached, so no stale cache can
+      survive an upgrade.
+    - It compiles the file with the native `host.compileFile`, which hands the
+      UTF-8 bytes straight to JSC. An ASCII source stays an 8-bit JSC string,
+      so RSS is 316MB instead of 806MB through an NSString.
+    - It serves fs calls under `/$bunfs/root/` (stat, readFile, readdir,
+      realpath, open, read-only) from the embedded table.
+  - Startup: `--version` takes about 1.6s to compile with the JIT off.
+- Upload to the iPad: the script prints this command, and `--upload` runs it:
+  `ios-deploy --id 00008103-0009313214D0801E --no-wifi --bundle_id
+  com.berrry.os --upload build/claude-ios/<version>/cli.js --to
+  Documents/claude/cli.js`.
+- Installing `cli.js`: it is not redistributable and is never committed or
+  bundled.
   - Copy it to `Documents/claude/cli.js`, or set `BERRRY_CLAUDE_CLI`.
   - If the file is missing, `claude` exits 127 and says where to put it.
 - Host layer: `app/ios/ClaudeHost/`.
@@ -1838,8 +1984,51 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
   - HTTP goes through `fetch` (NSURLSession), and axios is routed onto it too.
   - Children use `berrry_process_*`, so `git` and `sh` go through ios_system.
   - `process.platform` is `linux`, so the keychain is never used.
+  - TLS trust is NSURLSession's system store. 2.1.310 refuses to start when
+    `tls.rootCertificates` is empty ("No certificate authority to trust"). In
+    the host that showed up as a silent exit 0. `node.js` therefore exposes
+    one placeholder PEM. It is never parsed, because `X509Certificate` is
+    unsupported, and it says where trust really comes from.
+- Account login (`claude auth login`, Claude subscription OAuth):
+  - `ClaudeHost.m` has a loopback-only TCP listener: `tcpListen`, `tcpWrite`,
+    `tcpShutdown` and `tcpClose`, with an accept/read thread per socket.
+    Binding 0.0.0.0 or any other address fails with `EADDRNOTAVAIL`.
+  - On top of that listener, `node.js` provides `net.Server`/`net.Socket` and
+    a minimal `http.createServer`: one request per connection, `Connection:
+    close`. Outbound `net.connect` is still `ENOTSUP`, and so is
+    `https.createServer`.
+  - Flow: claude starts its localhost callback listener and prints "If the
+    browser didn't open, visit: https://claude.com/cai/oauth/authorize?...",
+    then "Paste code here if prompted >". The terminal's canonical line mode
+    feeds the pasted `code#state` to its readline. The redirect is
+    `platform.claude.com/oauth/code/callback`, which shows the code to copy.
+  - Nothing is opened automatically: there is no `BROWSER` and no `DISPLAY`,
+    and `lib/_intents.js` keeps handoff a user choice on iOS. The terminal
+    widget instead shows an "Open link" header action (or overflow-menu item)
+    for the last auth URL it saw on screen. A tap opens it through
+    `env.openUrl`. On Android the URL is still opened without a tap, as
+    before.
+  - Credentials go to `$HOME/.claude/.credentials.json` (mode 0600), or to
+    `$CLAUDE_CONFIG_DIR`. `claude -p` reads them and refreshes them through
+    `fetch`.
+  - Mac harness regression: `bash tools/ios/test-claude-host-mac.sh`, 9/9 on
+    2.1.310, covers:
+    - `--version` and `auth status`;
+    - the loopback http server, and refusal of a non-loopback listen;
+    - `auth login`: URL printed, the code read from stdin, and a bogus code
+      giving "Login failed: Request failed with status code 400";
+    - `-p` with a dummy key giving "Invalid API key";
+    - a bogus credentials file picked up by `auth status`
+      (`authMethod: claude.ai`), and `-p` reaching the refresh endpoint ("OAuth
+      session expired and could not be refreshed").
+    `NO_NET=1` skips the network checks.
+  - A pasted line must arrive after the prompt. A non-TTY stdin that already
+    holds data at startup is consumed by claude as a piped prompt. That is
+    what typing in the terminal does anyway, and the test sleeps first.
 - Simulator status (iPhone 16 Pro, iOS 18.2): `NativeTests/ClaudeCommandTests`
-  4/4 pass.
+  4/4 pass. On 2026-10-26, with the flattened 2.1.310 bundle and the auth login
+  test, 5/5 passed on a private simulator (`build/ios-claude-auth-tests.log`).
+  `auth login` up to the server's 400 took about 11s.
   - `claude --version` and `claude --help` pass both as typed commands and
     through `executeArguments`.
   - `claude -p hi` with a dummy `ANTHROPIC_API_KEY` POSTs to
@@ -1850,20 +2039,45 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
   - The interactive Ink TUI: it needs a raw-mode stdin and a screen job.
     `interactive=NO` for now, so use `-p`.
   - `rg` for the Grep/Glob tools.
-  - OAuth login, which needs `net.createServer`. Only API-key auth works.
+  - A real `claude auth login` on the iPad with a Claude account. Everything
+    up to the token exchange is verified on the Mac and in the simulator.
   - Not implemented: `worker_threads`, WebAssembly, `fs.watch` (it does
     nothing), crypto ciphers/sign and `X509Certificate`.
   - Unhandled rejections are reported through the private
     `JSGlobalContextSetUnhandledRejectionCallback`, looked up with `dlsym`.
 - Tests: `-only-testing:BerrryNativeTests/ClaudeCommandTests`.
-  - It copies `cli.js` from `$BERRRY_CLAUDE_TEST_CLI` (default: the dev
-    checkout's `vibe/claude-node/cli.js`) into the simulator app's Documents.
+  - It copies `cli.js` from `$BERRRY_CLAUDE_TEST_CLI` (default: the newest
+    `build/claude-ios/<version>/cli.js`, else the dev checkout's
+    `vibe/claude-node/cli.js`) into the simulator app's Documents.
+  - `testClaudeAuthLoginThroughTerminal` (flat bundles only, needs network)
+    types `claude auth status` and then `claude auth login`. It waits for the
+    paste prompt, types a bogus code and expects "Login failed: ... status
+    code 4xx". It then writes a credentials file and expects `auth status` to
+    report `claude.ai`.
+  - `xcodebuild test` does not restage `build/ios-resources/claude-host`, so
+    copy `app/ios/ClaudeHost/js/*` over it first.
   - It is skipped when no bundle is found. On hardware the Mac path does not
     exist, so upload the bundle first:
     `ios-deploy --id <udid> --no-wifi --bundle_id com.berrry.os --upload
     vibe/claude-node/cli.js --to Documents/claude/cli.js`. With that, 4/4 pass
     on the iPad Air 5 (iOS 16.5.1) in about 9s
     (`build/ios-claude-ipad-tests.log`).
+
+**iOS 16 JavaScriptCore (2026-10-26).** The first iPad run of 2.1.310 died at
+startup with `Promise.withResolvers is not a function`: iPadOS 16.5's JSC
+(Safari 16.x) predates it (iOS 17.4), and the simulator runs iOS 18.2, so only
+hardware showed it. `ClaudeHost/js/es-compat.js`, loaded first by
+`bootstrap.js`, adds guarded copies of the ES2023-2025 library built-ins that
+iOS 16 lacks: `Promise.withResolvers`/`try`, `Object.groupBy`/`Map.groupBy`,
+the Set methods, iterator helpers and `Iterator.from`, `ArrayBuffer.transfer`,
+`RegExp.escape`, change-by-copy arrays, `Array.fromAsync`, well-formed
+strings. Newer iOS keeps its native versions. The other newer built-ins the
+bundle names (`Error.captureStackTrace`, `Uint8Array.fromBase64`,
+`Float16Array`, `SuppressedError`) are already feature-tested in the bundle.
+Syntax cannot be polyfilled; a future bundle that needs newer syntax fails at
+compile. After the fix, on the iPad Air 5 (iOS 16.5.1): ClaudeCommandTests
+5/5, CodexCommandTests 7/7 (device auth with the network opt-in), BerrryFx
+17 pass + 1 opt-in skip (`build/ipad-2026-10-26/`).
 
 ### Apps merged from main, QR Scan on iOS (2026-10-17)
 

@@ -54,7 +54,7 @@ int main(int argc, char **argv) {
         if (run_streams(3, invalid, environment, in_fd, out_fd, err_fd) != 1) return 10;
         if (run_streams(2, replay_error, environment, in_fd, out_fd, err_fd) != 1) return 16;
         if (run_streams(3, replay_json, environment, in_fd, out_fd, err_fd) != 1) return 17;
-        if (!contains(output, "Learn more") || !contains(output, "0.4.5")) return 11;
+        if (!contains(output, "Learn more") || !contains(output, "0.0.14")) return 11;
         if (contains(output, "usage: fx --record")) return 12;
         if (!contains(error, "usage: fx --record") || contains(error, "Learn more")) return 13;
         if (!contains(output, "MissingTapePath") || !contains(error, "fx replay: missing tape path")) return 18;

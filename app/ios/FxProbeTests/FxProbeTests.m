@@ -603,7 +603,7 @@ static NSString *capture(FILE *stream) {
     dispatch_semaphore_t jobReady = dispatch_semaphore_create(0);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         int chats = 0, reviews = 0;
-        for (int request = 0; request < 12 && (chats < targetChats || (refusal && reviews == 0)); request++) {
+        for (int request = 0; request < 24 && chats < targetChats; request++) {
             struct pollfd ready = {listener, POLLIN, 0};
             if (poll(&ready, 1, 15000) != 1) break;
             int client = accept(listener, NULL, NULL);
@@ -626,6 +626,9 @@ static NSString *capture(FILE *stream) {
                 }
                 if (header && bytes.length >= bodyStart + bodyLength) break;
             }
+            // Fx opens idle (pre)connections it may close without a request.
+            if (!header) { close(client); continue; }
+            NSLog(@"FXFIXTURE %@", [header componentsSeparatedByString:@"\r\n"].firstObject);
             NSString *body;
             NSString *type = @"application/json";
             if ([header hasPrefix:@"POST "]) {
@@ -633,13 +636,20 @@ static NSString *capture(FILE *stream) {
                 BOOL review = NO;
                 for (NSDictionary *tool in payload[@"tools"]) if ([tool[@"name"] isEqual:@"permission_decision"]) review = YES;
                 NSArray *events;
-                if (review) {
+                // Fx v0.0.14 titles saved sessions with a separate, tool-less
+                // request; answer it without counting it as an agent turn.
+                BOOL title = !review && [payload[@"tools"] count] == 0;
+                if (title) {
+                    events = @[@{@"type":@"text-delta", @"id":@"title_1", @"delta":@"Berrry fixture session"},
+                               @{@"type":@"finish", @"finishReason":@{@"unified":@"stop", @"raw":@"stop"}}];
+                } else if (review) {
                     reviews++;
                     XCTAssertTrue(mutating != 0);
                     // The first write must remain absent until its review completes.
                     if (reviews == 1) XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:written]);
                     events = @[
-                        @{@"type":@"tool-call", @"toolCallId":@"review", @"toolName":@"permission_decision", @"input":@{@"risk":@"low", @"authorization":@"high", @"decision":mutating >= 2 ? @"ask" : @"allow", @"rationale":@"Controlled temporary workspace mutation fixture."}},
+                        // Fx v0.0.14 reviewer contract: decision is clear|caution, no other fields.
+                        @{@"type":@"tool-call", @"toolCallId":@"review", @"toolName":@"permission_decision", @"input":@{@"decision":mutating >= 2 ? @"caution" : @"clear", @"rationale":@"Controlled temporary workspace mutation fixture."}},
                         @{@"type":@"finish", @"finishReason":@{@"unified":@"tool-calls", @"raw":@"tool-calls"}}
                     ];
                 } else {
@@ -681,7 +691,8 @@ static NSString *capture(FILE *stream) {
                         @{@"type":@"tool-call", @"toolCallId":@"local_read", @"toolName":@"read_file", @"input":@{@"path":file}},
                         @{@"type":@"finish", @"finishReason":@{@"unified":@"tool-calls", @"raw":@"tool-calls"}}
                     ] : chats == 2 ? @[
-                        @{@"type":@"tool-call", @"toolCallId":@"local_command", @"toolName":@"run_command", @"input":@{@"command":@"printf 'BERRRY_%s' 'NATIVE_42911'"}},
+                        // Fx v0.0.14 replaced run_command with the managed `shell` tool.
+                        @{@"type":@"tool-call", @"toolCallId":@"local_command", @"toolName":@"shell", @"input":@{@"request":@{@"action":@"run", @"command":@"printf 'BERRRY_%s' 'NATIVE_42911'"}}},
                         @{@"type":@"finish", @"finishReason":@{@"unified":@"tool-calls", @"raw":@"tool-calls"}}
                     ] : @[
                         @{@"type":@"text-delta", @"id":@"answer_1", @"delta":@"BERRRY_AGENT_LOOP_OK"},
@@ -727,7 +738,9 @@ static NSString *capture(FILE *stream) {
             XCTAssertEqual(sent, response.length); close(client);
         }
         close(listener); XCTAssertEqual(chats, cancelStage ? 1 : targetChats);
-        if (mutating) XCTAssertEqual(reviews, refusal ? 1 : 2);
+        // Fx v0.0.14 auto mode applies in-workspace edits without a model
+        // review; the refusal/approval cases run in ask mode instead.
+        if (mutating) XCTAssertEqual(reviews, 0);
         [served fulfill];
     });
     XCTestExpectation *finished = [self expectationWithDescription:@"Production fx ask completes model/tool loop"];
@@ -737,6 +750,11 @@ static NSString *capture(FILE *stream) {
         @"AI_GATEWAY_API_KEY":@"e2e-placeholder", @"FX_MODEL":@"openai/gpt-5", @"FX_SKIP_ONBOARDING":@"1",
         @"FX_AUTO_UPGRADE":@"0", @"FX_DISABLE_KEYCHAIN":@"1", @"TERM":@"dumb", @"NO_COLOR":@"1"
     };
+    if (mutating >= 2) {
+        NSMutableDictionary *askMode = [jobEnvironment mutableCopy];
+        askMode[@"FX_PERMISSION_MODE"] = @"ask";
+        jobEnvironment = askMode;
+    }
     NSString *prompt = mutating ? @"Create agent-output.txt, edit ORIGINAL to EDITED, and read back the result." : @"Read the requested local file and report completion.";
     if (resuming) prompt = @"BERRRY_RESUME_PROMPT: repeat the local checks using the saved context.";
     NSError *startError;
@@ -807,15 +825,19 @@ static NSString *capture(FILE *stream) {
                 NSData *displayData = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"display.json"]];
                 NSDictionary *display = displayData ? [NSJSONSerialization JSONObjectWithData:displayData options:0 error:nil] : nil;
                 XCTAssertEqualObjects(manifest[@"id"],name);
-                XCTAssertEqualObjects(manifest[@"schema_version"],@3);
-                XCTAssertEqualObjects(manifest[@"storage_format"],@"event_log_v1");
-                XCTAssertTrue([display[@"title"] length] > 0);
-                [records addObject:@{@"id":name,@"manifest":manifest ?: @{},@"display":display ?: @{}}];
+                // Fx v0.0.14: schema 4, title in the manifest, display.json optional.
+                XCTAssertEqualObjects(manifest[@"schema_version"],@4);
+                XCTAssertTrue([manifest[@"title"] length] > 0 || [display[@"title"] length] > 0);
+                NSString *events = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:@"events.jsonl"] encoding:NSUTF8StringEncoding error:nil];
+                NSUInteger eventCount = [events componentsSeparatedByString:@"\n"].count;
+                [records addObject:@{@"id":name,@"manifest":manifest ?: @{},@"display":display ?: @{},@"events":@(events ? eventCount : 0)}];
             }
             XCTAssertEqual(records.count,1);
             if (self.retainSavedSession && records.count == 1) {
                 NSDictionary *record = records.firstObject;
-                unsigned long long sequence = [record[@"manifest"][@"last_event_seq"] unsignedLongLongValue];
+                // Schema 4 dropped last_event_seq; a resumed turn appends events.
+                unsigned long long sequence = [record[@"events"] unsignedLongLongValue];
+                XCTAssertGreaterThan(sequence, 0ULL);
                 if (resuming) {
                     XCTAssertEqualObjects(record[@"id"], self.savedSessionID);
                     XCTAssertGreaterThan(sequence, self.savedEventSequence);

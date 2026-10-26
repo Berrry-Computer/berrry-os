@@ -1,7 +1,8 @@
 diff --git a/src/core/cli/cli_ask.zig b/src/core/cli/cli_ask.zig
+index 8420285..f6c2f14 100644
 --- a/src/core/cli/cli_ask.zig
 +++ b/src/core/cli/cli_ask.zig
-@@ -102,6 +102,42 @@
+@@ -121,6 +121,44 @@ const supports_headless_interrupt = switch (std_builtin.target.os.tag) {
      else => true,
  };
  
@@ -12,8 +13,10 @@ diff --git a/src/core/cli/cli_ask.zig b/src/core/cli/cli_ask.zig
 +pub fn beginEmbeddedInvocation() void {
 +    embedded_exit_code = null;
 +    embedded_invocation = true;
-+    if (comptime supports_headless_interrupt)
++    if (comptime supports_headless_interrupt) {
++        headless_interrupt.requested_signal.store(0, .seq_cst);
 +        headless_interrupt.cancel_requested.store(false, .seq_cst);
++    }
 +}
 +
 +pub fn endEmbeddedInvocation() void {
@@ -23,7 +26,7 @@ diff --git a/src/core/cli/cli_ask.zig b/src/core/cli/cli_ask.zig
 +// Embedders cancel an active headless invocation without sending app-wide signals.
 +pub fn cancelEmbeddedAsk() callconv(.c) void {
 +    if (comptime std_builtin.output_mode == .Lib and supports_headless_interrupt)
-+        headless_interrupt.cancel_requested.store(true, .seq_cst);
++        headless_interrupt.handle(std.posix.SIG.INT);
 +}
 +
 +// Exercise the production scope while a host callback observes signal state.
@@ -43,49 +46,60 @@ diff --git a/src/core/cli/cli_ask.zig b/src/core/cli/cli_ask.zig
 +
  const HeadlessInterruptInstallError = error{HeadlessInterruptBusy};
  const headless_interrupt_exit_code: u8 = 130;
- 
-@@ -134,11 +171,14 @@
+ const headless_termination_exit_code: u8 = 143;
+@@ -169,13 +207,19 @@ const headless_interrupt = if (supports_headless_interrupt) struct {
                  .flags = 0,
              };
              var scope = Scope{};
+-            requested_signal.store(0, .seq_cst);
 -            cancel_requested.store(false, .seq_cst);
 +            // The borrowed-stream entry already reset cancellation before startup.
 +            // Never erase a host request arriving between entry and scope install.
-+            if (!embedded_invocation) cancel_requested.store(false, .seq_cst);
++            if (!embedded_invocation) {
++                requested_signal.store(0, .seq_cst);
++                cancel_requested.store(false, .seq_cst);
++            }
              if (std_builtin.is_test) {
                  if (test_after_reset_before_install) |hook| hook();
              }
--            std.posix.sigaction(std.posix.SIG.INT, &action, &scope.old_action);
-+            if (comptime std_builtin.output_mode != .Lib)
-+                std.posix.sigaction(std.posix.SIG.INT, &action, &scope.old_action);
+-            std.posix.sigaction(std.posix.SIG.INT, &action, &scope.old_sigint_action);
+-            std.posix.sigaction(std.posix.SIG.TERM, &action, &scope.old_sigterm_action);
++            if (comptime std_builtin.output_mode != .Lib) {
++                std.posix.sigaction(std.posix.SIG.INT, &action, &scope.old_sigint_action);
++                std.posix.sigaction(std.posix.SIG.TERM, &action, &scope.old_sigterm_action);
++            }
              coordinator_active = true;
              scope.installed = true;
              return scope;
-@@ -149,11 +189,12 @@
+@@ -186,12 +230,14 @@ const headless_interrupt = if (supports_headless_interrupt) struct {
              coordinator_mutex.lockUncancelable(io_mod.getIo());
              defer coordinator_mutex.unlock(io_mod.getIo());
              std.debug.assert(coordinator_active);
--            std.posix.sigaction(std.posix.SIG.INT, &self.old_action, null);
-+            if (comptime std_builtin.output_mode != .Lib)
-+                std.posix.sigaction(std.posix.SIG.INT, &self.old_action, null);
+-            std.posix.sigaction(std.posix.SIG.INT, &self.old_sigint_action, null);
+-            std.posix.sigaction(std.posix.SIG.TERM, &self.old_sigterm_action, null);
++            if (comptime std_builtin.output_mode != .Lib) {
++                std.posix.sigaction(std.posix.SIG.INT, &self.old_sigint_action, null);
++                std.posix.sigaction(std.posix.SIG.TERM, &self.old_sigterm_action, null);
++            }
              if (std_builtin.is_test) {
                  if (test_after_restore) |hook| hook();
              }
 -            if (redeliver and cancel_requested.load(.seq_cst)) {
 +            if (std_builtin.output_mode != .Lib and redeliver and cancel_requested.load(.seq_cst)) {
-                 _ = std.c.raise(std.posix.SIG.INT);
+                 const signal: std.posix.SIG = @fromBackingInt(@intCast(requested_signal.load(.seq_cst)));
+                 _ = std.c.raise(signal);
              }
-             coordinator_active = false;
-@@ -1012,13 +1053,15 @@
+@@ -1344,7 +1390,7 @@ fn freshAskState(
  }
  
  pub fn run(alloc: Allocator, args: []const [:0]const u8, cfg: Config, context_registry: context_contract.Registry, tool_set: tool_set_contract.ToolSet) !u8 {
 -    return runWithDeps(alloc, args, cfg, .{
 +    const code = try runWithDeps(alloc, args, cfg, .{
-         .load_startup_state = app_lifecycle.loadStartupState,
+         .load_startup_state = loadStartupStateDefault,
          .context_registry = context_registry,
          .tool_set = tool_set,
-         .load_mcp_runtime = cfg.load_mcp_runtime,
+@@ -1352,6 +1398,8 @@ pub fn run(alloc: Allocator, args: []const [:0]const u8, cfg: Config, context_re
+         .load_mcp_host = cfg.load_mcp_host,
          .install_headless_interrupt = true,
      });
 +    if (comptime std_builtin.output_mode == .Lib) embedded_exit_code = code;
@@ -94,9 +108,10 @@ diff --git a/src/core/cli/cli_ask.zig b/src/core/cli/cli_ask.zig
  
  fn selectOutputMode(quiet: bool, json: bool, stdout_is_tty: bool, no_color: bool) OutputMode {
 diff --git a/src/main.zig b/src/main.zig
+index e6361e1..77885fc 100644
 --- a/src/main.zig
 +++ b/src/main.zig
-@@ -2651,6 +2651,9 @@
+@@ -3455,6 +3455,9 @@ comptime {
          @export(&main, .{ .name = if (builtin.output_mode == .Lib) "berrry_fx_main" else "main" });
          if (builtin.output_mode == .Lib) {
              @export(&runEmbedded, .{ .name = "berrry_fx_run" });
@@ -106,7 +121,7 @@ diff --git a/src/main.zig b/src/main.zig
              @export(&embedded_process.configure, .{ .name = "berrry_fx_set_process_api" });
              @export(&embedded_process.probe, .{ .name = "berrry_fx_process_probe" });
              @export(&embedded_process.configurePipeline, .{ .name = "berrry_fx_set_pipeline_start" });
-@@ -2709,12 +2712,26 @@
+@@ -3514,12 +3517,26 @@ pub fn main(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char)
  }
  
  fn runEmbedded(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char, input: c_int, output: c_int, err: c_int) callconv(.c) c_int {

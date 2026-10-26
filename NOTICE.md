@@ -71,14 +71,15 @@ Notes:
 | Hack Regular / Bold | `scripts/fetch-fonts.sh` → `vibe/fonts/` | MIT + Bitstream Vera License | https://github.com/source-foundry/Hack |
 | Noto Emoji, Noto Sans Symbols, Noto Sans Symbols 2 | `scripts/fetch-fonts.sh` → `vibe/fonts/` | SIL OFL 1.1 | https://github.com/google/fonts |
 | Alpine Linux minirootfs (armv7, Kindle terminal userland) | `tools/kindle/prepare-alpine-rootfs.sh` | MIT (Alpine base); individual packages vary | https://alpinelinux.org/ |
-| Codex CLI 0.163.0 (Android aarch64-musl artifact) | `scripts/install-codex.sh` | Apache-2.0 | https://github.com/openai/codex |
-| Codex CLI (ARMv7 cross build) | `tools/kindle/build-codex-armv7.sh` | Apache-2.0 | https://github.com/openai/codex |
-| Codex CLI 0.163.0 (codex-rs source, iOS embedded framework, experimental) | `tools/ios/fetch-codex.sh`, `tools/ios/build-codex-framework.sh`, `tools/ios/patches/codex-ios-embedded.patch` | Apache-2.0 (Codex) plus its crates.io dependencies (mostly MIT/Apache-2.0) | https://github.com/openai/codex |
+| Codex CLI 0.164.0 (Android aarch64-musl artifact) | `scripts/install-codex.sh` | Apache-2.0 | https://github.com/openai/codex |
+| Codex CLI 0.164.0 (ARMv7 cross build, tag `rust-v0.164.0`) | `tools/kindle/build-codex-armv7.sh` | Apache-2.0 | https://github.com/openai/codex |
+| Codex CLI 0.164.0 (codex-rs source, iOS embedded framework, experimental) | `tools/ios/fetch-codex.sh`, `tools/ios/build-codex-framework.sh`, `tools/ios/patches/codex-ios-embedded.patch` | Apache-2.0 (Codex) plus its crates.io dependencies (mostly MIT/Apache-2.0) | https://github.com/openai/codex |
+| mxc-sdk (Microsoft MXC, commit `b2112016`, a git dependency of Codex 0.164; patched for iOS) | `tools/ios/fetch-codex.sh`, `tools/ios/patches/mxc-sdk-ios.patch` | MIT | https://github.com/microsoft/mxc |
 | libgit2 1.9.0 + lg2 (holzschu/libgit2 iOS fork, source; iOS `git`/`lg2` command framework) | `tools/ios/build-lg2-framework.sh`, `tools/ios/patches/lg2-berrry.patch` | GPL-2.0 with linking exception (libgit2); CC0 (lg2 `examples/`); bundled sha1dc (MIT), llhttp (MIT), PCRE (BSD-3-Clause), xdiff (LGPL-2.1+); all in libgit2's `COPYING` | https://github.com/holzschu/libgit2 |
 | OpenSSL 3.5.9 (libcrypto only, static, linked into the iOS `lg2.framework` for libssh2) | `tools/ios/build-lg2-framework.sh` (release tarball, SHA-256 pinned) | Apache-2.0 | https://github.com/openssl/openssl |
 | libssh2 1.11.1 (static, linked into the iOS `lg2.framework` for `ssh://` remotes) | `tools/ios/build-lg2-framework.sh` (release tarball, SHA-256 pinned) | BSD-3-Clause | https://libssh2.org/ |
-| Fx v0.4.5 (ARMv7 cross build) | `tools/kindle/build-fx-armv7.sh` | Apache-2.0 | https://github.com/vercel-labs/fx |
-| Fx v0.4.5 (Android aarch64-musl cross build, Zig std proxy patch) | `tools/kindle/build-fx-armv7.sh build-android`, `scripts/install-fx.sh` | Apache-2.0 (Fx), MIT (Zig std) | https://github.com/vercel-labs/fx |
+| Fx v0.0.14 (ARMv7 cross build, Zig 0.17.0) | `tools/kindle/build-fx-armv7.sh` | Apache-2.0 | https://github.com/vercel-labs/fx |
+| Fx v0.0.14 (Android aarch64-musl cross build, Zig 0.17.0 std proxy patch) | `tools/kindle/build-fx-armv7.sh build-android`, `scripts/install-fx.sh` | Apache-2.0 (Fx), MIT (Zig std) | https://github.com/vercel-labs/fx |
 | ripgrep 15.2.0 (wasm32-wasip1, bundled in the iOS app as `wasi-bin/rg.wasm`; its `grep-cli` 0.1.12 dependency carries `tools/ios/patches/grep-cli-wasi-stdin.patch`) | `tools/ios/build-wasi-tools.sh` (crates.io, `cargo install --locked`) | MIT OR Unlicense, plus crates.io dependencies (MIT/Apache-2.0/Unlicense) | https://github.com/BurntSushi/ripgrep |
 | jaq 1.6.0 (wasm32-wasip1, bundled as `wasi-bin/jaq.wasm`) | `tools/ios/build-wasi-tools.sh` | MIT, plus crates.io dependencies (MIT/Apache-2.0) | https://github.com/01mf02/jaq |
 | sd 1.0.0 (wasm32-wasip1, bundled as `wasi-bin/sd.wasm`) | `tools/ios/build-wasi-tools.sh` | MIT, plus crates.io dependencies (MIT/Apache-2.0) | https://github.com/chmln/sd |
@@ -87,6 +88,8 @@ Notes:
 | curl 8.4.0 WASIX build with OpenSSL 3.2.0, zlib 1.2.13 and a Mozilla CA bundle (Wasmer registry package `curl/curl` 8.4.0+build.05, not bundled) | the iOS app's `pkg install curl` at run time; archive and extracted module both pinned by sha256 in `tools/ios/wasi-packages.json` | curl license (MIT-style); OpenSSL Apache-2.0; zlib Zlib; CA certificates MPL-2.0 | https://wasmer.io/curl/curl, https://curl.se |
 | wasi-sdk 34 (clang + wasm-ld, host build tool only) and the wasix-libc v2026-07-30.1 sysroot | `tools/ios/build-wasix-netprobe.sh` → `build/wasix/` (sha256-checked) | Apache-2.0 WITH LLVM-exception (wasi-sdk); wasix-libc as in the Vendored table | https://github.com/WebAssembly/wasi-sdk, https://github.com/wasix-org/wasix-libc |
 | Claude Code 2.1.302 (linux-arm64 release, re-hosted on-device) | `scripts/unpack-claude.js`, `tools/kindle/install-claude-code-usbnet.sh` | Anthropic commercial terms — **not** open source, not redistributable | https://claude.com/claude-code |
+| Claude Code 2.1.310 (linux-arm64 release, flattened for the iOS host into user-local `build/claude-ios/<version>/cli.js`, uploaded to the device's Documents, never bundled) | `tools/ios/prepare-claude-ios.sh`, `tools/ios/flatten-claude-bundle.mjs` | Anthropic commercial terms — **not** open source, not redistributable | https://claude.com/claude-code |
+| esbuild 0.25.11 (Mac build tool only, not shipped) | `tools/ios/prepare-claude-ios.sh` installs it into `~/.cache/berrry/esbuild` | MIT | https://github.com/evanw/esbuild |
 
 **JavaScriptCore is no longer shipped.** The Android app runs the shared
 QuickJS engine; no APK contains `libjsc.so` (or `libc++_shared.so`) any more.
@@ -100,7 +103,8 @@ download under Anthropic's terms. No Anthropic-owned bytes are committed here
 (`vibe/claude-node/cli.js*` and `vibe/claude-unpacked/` are gitignored).
 The iOS host (`app/ios/ClaudeHost/`, build flag `BERRRY_CLAUDE_HOST`) follows the
 same rule: it loads the user's `cli.js` from the app's Documents at run time and
-never bundles it.
+never bundles it. `tools/ios/prepare-claude-ios.sh` builds that file on the Mac
+under the git-ignored `build/claude-ios/`.
 
 ## Host deployment tools
 
@@ -159,15 +163,15 @@ The local iOS execution prototype evaluates Wasm3 at commit
 directory. Upstream: https://github.com/wasm3/wasm3 . It is not yet bundled
 with the app. Fx's existing WASM surface uses the same Apache-2.0-licensed
 source already tracked above for the native Fx builds.
-The native iOS compile probe uses Fx commit
-`14f00f6be246789496f987317cc5af28b81aad16` from that same repository, with
+The native iOS compile probe uses Fx v0.0.14 (commit
+`1a070af32cdfaf8cd0da6de3dc7f053302828b17`) from that same repository, with
 `tools/ios/patches/fx-ios-managed-upgrade.patch` disabling self-updates on iOS
 and directing explicit upgrade requests to update the containing app. The
 source and products stay in the ignored build directory. The patched Fx library
 is now embedded in the iOS app for direct headless terminal commands.
 `tools/ios/fetch-fx-dependencies.sh` fetches missing inputs only, pins the Fx
-revision above, and checks the Apple Silicon Zig 0.16.0 archive SHA-256
-`b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489`.
+revision above, and checks the Apple Silicon Zig 0.17.0 archive SHA-256
+`b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a`.
 `tools/ios/patches/fx-embedded-entry.patch` adds an experimental library build
 and C entry point, returns ordinary command status to the caller, and clears
 borrowed I/O references between serialized calls. The app and native probes
@@ -190,14 +194,18 @@ cwd to an absolute path snapshot for the host command API.
 Its optional pipeline callback submits all stages as one Berrry job and reuses
 the process adapter's wait/cancel ownership contract; the original three-entry
 process callback structure is unchanged.
-The experimental iOS Codex build fetches OpenAI Codex tag `rust-v0.163.0`
-(commit `83086188ae0614bd882818ff1aa23f3194962012`, Apache-2.0) into the ignored
+The experimental iOS Codex build fetches OpenAI Codex tag `rust-v0.164.0`
+(commit `6aaac694803004a63c6f393d153c96d22521a6b9`, Apache-2.0) into the ignored
 `build/codex-src` and applies `tools/ios/patches/codex-ios-embedded.patch`:
 an iOS process backend in `codex-utils-pty` that hands every child command to
 the host's `berrry_process_*` API, an exported C entry point in the `cli`
 crate, argv/exit handling for in-process use, no `arboard` clipboard on
 iOS, and `rustls-platform-verifier` (MIT/Apache-2.0, already in Codex's
-lockfile) for TLS roots on iOS. `tools/ios/build-codex-framework.sh` packages the result as
+lockfile) for TLS roots on iOS, plus a cooperative cancel flag (`berrry_codex_cancel`) for
+Ctrl-C. Codex 0.164 depends on Microsoft's mxc-sdk (MIT) by git; the script
+clones it at the pinned commit into the ignored `build/codex-ios-mxc`, applies
+`tools/ios/patches/mxc-sdk-ios.patch` (two call sites gated off on iOS), and
+Codex's Cargo `[patch]` table points at that copy. `tools/ios/build-codex-framework.sh` packages the result as
 `CodexEmbedded.framework` with Codex's LICENSE and NOTICE. Cargo fetches the
 workspace's locked crates.io dependencies at build time; their licenses are
 those recorded in upstream `codex-rs/deny.toml`/`Cargo.lock` and are not yet
@@ -245,7 +253,7 @@ Systems, and the Regents of the University of California). The local
 thread-local formatting state, and per-invocation locale/scratch cleanup.
 `prepare-command-resources.py` registers `printf` and copies its complete
 copyright/license header into the app as `printf-LICENSE.txt`.
-The local `zig-ios-embedded-io.patch` modifies an isolated copy of Zig 0.16
+The local `zig-ios-embedded-io.patch` modifies an isolated copy of Zig 0.17
 standard-library `Io/Threaded.zig` (MIT) for embedded iOS library builds only.
 It disables app-wide signal installation/delivery and routes stream I/O through
 Berrry host callbacks. `prepare-fx-zig-library.py` verifies the original source
@@ -257,7 +265,7 @@ and cooperative cancellation. Canonical-name output is not provided by this brid
 Unix-domain connections also use the cancellable host connect bridge, retaining
 Unix path/permission error mappings and closing failed connections. This backend
 remains experimental.
-The local `zig-ios-platform-trust.patch` modifies the same isolated Zig 0.16
+The local `zig-ios-platform-trust.patch` modifies the same isolated Zig 0.17
 MIT-licensed TLS client to delegate iOS server-chain trust to Security.framework
 through `CommandTLS`. The original TLS source SHA-256 is checked before patching.
 System trust and hostname policy are required; no custom anchors or network

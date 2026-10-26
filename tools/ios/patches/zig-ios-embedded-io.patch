@@ -1,15 +1,27 @@
 diff --git a/std/Io/Threaded.zig b/std/Io/Threaded.zig
+index 2c7cdbc..7a113a0 100644
 --- a/std/Io/Threaded.zig
 +++ b/std/Io/Threaded.zig
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,7 @@ const native_os = builtin.os.tag;
  const is_windows = native_os == .windows;
  const is_darwin = native_os.isDarwin();
- const is_debug = builtin.mode == .Debug;
+ const is_debug = builtin.mode == .debug;
 +const berrry_embedded_ios = native_os == .ios and builtin.output_mode == .Lib;
  
  const std = @import("../std.zig");
  const Io = std.Io;
-@@ -1263,6 +1264,9 @@
+@@ -354,7 +355,9 @@ pub const NullFile = switch (native_os) {
+             }
+         }
+     },
+-    .wasi, .ios, .tvos, .visionos, .watchos => struct {
++    // Berrry's embedded iOS library compiles the POSIX spawn path (the host
++    // replaces it at runtime), which needs the descriptor-backed variant.
++    .wasi, .tvos, .visionos, .watchos => struct {
+         fn deinit(this: @This()) void {
+             _ = this;
+         }
+@@ -1267,6 +1270,9 @@ const Thread = struct {
      /// `Group.waitForCancelWithSignaling`: they use exponential backoff starting at a 1us delay and
      /// doubling each call. In practice, it is rare to send more than one signal.
      fn signalCanceledSyscall(thread: *Thread, t: *Threaded, awaitable: AwaitableId) bool {
@@ -19,7 +31,7 @@ diff --git a/std/Io/Threaded.zig b/std/Io/Threaded.zig
          const status = thread.status.load(.monotonic);
          if (status.awaitable != awaitable) {
              // The thread has moved on and is working on something totally different.
-@@ -1649,7 +1653,7 @@
+@@ -1653,7 +1659,7 @@ pub fn init(
          .disable_memory_mapping = options.disable_memory_mapping,
      };
  
@@ -28,7 +40,7 @@ diff --git a/std/Io/Threaded.zig b/std/Io/Threaded.zig
          // This causes sending `posix.SIG.IO` to thread to interrupt blocking
          // syscalls, returning `posix.E.INTR`.
          const act: posix.Sigaction = .{
-@@ -9579,7 +9583,103 @@
+@@ -9897,7 +9903,103 @@ fn fileClose(userdata: ?*anyopaque, files: []const File) void {
      }
  }
  
@@ -100,7 +112,7 @@ diff --git a/std/Io/Threaded.zig b/std/Io/Threaded.zig
 +            .CANCELED => error.Canceled,
 +            .CONNRESET => error.ConnectionResetByPeer,
 +            .NOTCONN, .PIPE => error.SocketUnconnected,
-+            .TIMEDOUT => error.Timeout,
++            .TIMEDOUT => error.ConnectionTimedOut,
 +            .NETDOWN => error.NetworkDown,
 +            .NOMEM, .NOBUFS => error.SystemResources,
 +            .ACCES, .PERM => error.AccessDenied,
@@ -132,7 +144,7 @@ diff --git a/std/Io/Threaded.zig b/std/Io/Threaded.zig
      const t: *Threaded = @ptrCast(@alignCast(userdata));
      _ = t;
      if (is_windows) return fileReadStreamingWindows(file, data);
-@@ -10649,6 +10749,7 @@
+@@ -10973,6 +11075,7 @@ fn fileWriteStreaming(
      data: []const []const u8,
      splat: usize,
  ) File.Writer.Error!usize {
@@ -140,20 +152,27 @@ diff --git a/std/Io/Threaded.zig b/std/Io/Threaded.zig
      const t: *Threaded = @ptrCast(@alignCast(userdata));
      _ = t;
  
-@@ -11575,10 +11676,24 @@
+@@ -11906,12 +12009,33 @@ fn nowWasi(clock: Io.Clock) Io.Timestamp {
+ 
  fn sleep(userdata: ?*anyopaque, timeout: Io.Timeout) Io.Cancelable!void {
      const t: *Threaded = @ptrCast(@alignCast(userdata));
-     if (timeout == .none) return;
 +    if (comptime berrry_embedded_ios) return berrrySleep(t, timeout);
      if (use_parking_sleep) return parking_sleep.sleep(timeout);
      if (native_os == .wasi) return sleepWasi(t, timeout);
      if (@TypeOf(posix.system.clock_nanosleep) != void) return sleepPosix(timeout);
      return sleepNanosleep(t, timeout);
-+}
-+
+ }
+ 
 +// Timer tasks must be cancellable without SIGIO: HTTP races cancel their
 +// timeout branch after the network branch finishes.
 +fn berrrySleep(t: *Threaded, timeout: Io.Timeout) Io.Cancelable!void {
++    if (timeout == .none) {
++        while (true) {
++            try Thread.checkCancel();
++            var interval = timestampToPosix(25 * std.time.ns_per_ms);
++            _ = posix.system.nanosleep(&interval, &interval);
++        }
++    }
 +    const deadline = timeout.toTimestamp(t.io()) orelse return;
 +    while (true) {
 +        try Thread.checkCancel();
@@ -162,10 +181,12 @@ diff --git a/std/Io/Threaded.zig b/std/Io/Threaded.zig
 +        var interval = timestampToPosix(@min(remaining, 25 * std.time.ns_per_ms));
 +        _ = posix.system.nanosleep(&interval, &interval);
 +    }
- }
- 
++}
++
  fn sleepPosix(timeout: Io.Timeout) Io.Cancelable!void {
-@@ -12068,21 +12183,50 @@
+     const clock_id: posix.clockid_t = clockToPosix(switch (timeout) {
+         .none => .awake,
+@@ -12401,21 +12525,50 @@ fn socketOptionAfd(socket: net.Socket.Handle, mode: windows.AFD.SOCKOPT_INFO.Mod
      }
  }
  
@@ -219,7 +240,7 @@ diff --git a/std/Io/Threaded.zig b/std/Io/Threaded.zig
      try posixGetSockName(socket_fd, &storage.any, &addr_len);
      return .{ .handle = socket_fd, .address = addressFromPosix(&storage) };
  }
-@@ -12138,7 +12282,31 @@
+@@ -12472,7 +12625,31 @@ fn netConnectUnixPosix(
      errdefer closeFd(socket_fd);
      var storage: UnixAddress = undefined;
      const addr_len = addressUnixToPosix(address, &storage);
@@ -252,28 +273,26 @@ diff --git a/std/Io/Threaded.zig b/std/Io/Threaded.zig
      return socket_fd;
  }
  
-@@ -12550,6 +12718,7 @@
+@@ -12884,6 +13061,7 @@ fn deferAcceptAfd(t: *Threaded, listen_handle: net.Socket.Handle, info: windows.
  }
  
- fn netReadPosix(userdata: ?*anyopaque, fd: net.Socket.Handle, data: [][]u8) net.Stream.Reader.Error!usize {
-+    if (comptime berrry_embedded_ios) return berrryNetRead(fd, data);
+ fn netRead(socket_handle: net.Socket.Handle, data: [][]u8, control: []u8) net.Stream.Reader.Error!net.Stream.ReadResult {
++    if (comptime berrry_embedded_ios) return .{ .data_len = try berrryNetRead(socket_handle, data) };
      if (!have_networking) return error.NetworkDown;
-     const t: *Threaded = @ptrCast(@alignCast(userdata));
-     _ = t;
-@@ -13025,6 +13194,7 @@
-     data: []const []const u8,
+ 
+     if (is_windows) return .{ .data_len = try netReadWindows(socket_handle, data) };
+@@ -13381,6 +13559,7 @@ fn netWritePosix(
      splat: usize,
+     control: []const u8,
  ) net.Stream.Writer.Error!usize {
 +    if (comptime berrry_embedded_ios) return berrryNetWrite(fd, header, data, splat);
      if (!have_networking) return error.NetworkDown;
-     const t: *Threaded = @ptrCast(@alignCast(userdata));
-     _ = t;
-@@ -13699,6 +13869,48 @@
  
-     if (native_os == .freebsd) {
+     var iovecs: [max_iovecs_len]posix.iovec_const = undefined;
+@@ -14063,6 +14242,48 @@ fn netLookupFallible(
          // TODO use dnsres_getaddrinfo
-+    }
-+
+     }
+ 
 +    if (comptime berrry_embedded_ios) {
 +        // CFHost address resolution does not supply a canonical DNS name.
 +        // Leave the optional canonical-name output absent, as libc does when
@@ -314,6 +333,8 @@ diff --git a/std/Io/Threaded.zig b/std/Io/Threaded.zig
 +            .NETDOWN => error.NetworkDown,
 +            else => error.NameServerFailure,
 +        };
-     }
- 
++    }
++
      if (is_darwin) {
+         // TODO use CFHostStartInfoResolution / CFHostCancelInfoResolution
+     }

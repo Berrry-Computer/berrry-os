@@ -1,5 +1,5 @@
---- a/lib/std/http/Client.zig	2026-04-13 11:50:15
-+++ b/lib/std/http/Client.zig	2026-09-25 18:42:33
+--- a/lib/std/http/Client.zig	2026-10-25 23:36:40
++++ b/lib/std/http/Client.zig	2026-10-25 23:36:49
 @@ -1457,7 +1457,10 @@
          .protocol = protocol,
      })) |conn| return conn;
@@ -12,7 +12,7 @@
      errdefer stream.close(io);
  
      switch (protocol) {
-@@ -1478,8 +1481,63 @@
+@@ -1480,8 +1483,63 @@
              return &pc.connection;
          },
      }
@@ -73,6 +73,6 @@
 +    return stream;
 +}
 +
- pub const ConnectUnixError = Allocator.Error || std.posix.SocketError || error{NameTooLong} || std.posix.ConnectError;
+ pub const ConnectUnixError = Allocator.Error || std.posix.SocketError || error{NameTooLong} || std.posix.ConnectError || Io.Cancelable;
  
  /// Connect to `path` as a unix domain socket. This will reuse a connection if one is already open.

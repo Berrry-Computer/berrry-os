@@ -2,15 +2,15 @@
 # Compile feasibility only: this does not produce an embedded, runnable iOS command.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-FX_REV=14f00f6be246789496f987317cc5af28b81aad16
+FX_REV=1a070af32cdfaf8cd0da6de3dc7f053302828b17
 FX_SOURCE="$ROOT/tools/kindle/artifacts/fx-src"
-FX_ZIG="$ROOT/tools/kindle/artifacts/zig-aarch64-macos-0.16.0/zig"
+FX_ZIG="$ROOT/tools/kindle/artifacts/zig-aarch64-macos-0.17.0/zig"
 if [[ ! -x "$FX_ZIG" || ! -d "$FX_SOURCE" ]]; then
   echo 'First fetch the pinned Fx source and Zig with tools/kindle/build-fx-armv7.sh fetch.' >&2
   exit 1
 fi
 [[ "$(git -C "$FX_SOURCE" rev-parse HEAD)" == "$FX_REV" ]]
-[[ "$("$FX_ZIG" version)" == 0.16.0 ]]
+[[ "$("$FX_ZIG" version)" == 0.17.0 ]]
 mkdir -p "$ROOT/build"
 # Preserve the Kindle checkout and its platform patches. Keep probe sources for diagnostics.
 PROBE_SOURCE="$(mktemp -d "$ROOT/build/ios-fx-native.XXXXXX")"
@@ -29,7 +29,8 @@ cp "$ROOT/tools/ios/fx/embedded_process.zig" src/core/shared/embedded_process.zi
 "$FX_ZIG" fmt --check src/core/upgrade/auto_upgrade.zig src/core/upgrade/upgrade_runtime.zig
 "$FX_ZIG" fmt --check build.zig src/main.zig src/core/shared/io.zig src/core/shared/embedded_process.zig src/core/permissions/direct_command.zig src/core/shell_command/command_effect.zig src/core/cli/cli_ask.zig \
   src/ui/shell_runtime.zig src/ui/resize_runtime.zig src/core/app/app_lifecycle.zig \
-  src/core/auth/login_flow.zig src/core/cli/cli_surface.zig src/core/workspace/pathing.zig
+  src/core/auth/login_flow.zig src/core/auth/grok_oauth.zig src/core/cli/cli_surface.zig src/core/workspace/pathing.zig \
+  src/core/execution/process_tree.zig
 if [[ "${1:-}" == embedded-host ]]; then
   "$FX_ZIG" build fx-embedded -Doptimize=ReleaseSmall
   clang -Wall -Wextra -Werror "$ROOT/tools/ios/probe-fx-embedded.c" \
@@ -39,14 +40,19 @@ if [[ "${1:-}" == embedded-host ]]; then
   exit
 fi
 FX_SDK=iphoneos
-FX_TARGET=aarch64-ios
+# Match the app's deployment target; Zig 0.17 otherwise stamps minos 18.0.
+FX_TARGET=aarch64-ios.16.0
 FX_STEPS=(install)
+FX_EXTERNAL_LINK=0
 if [[ "${1:-}" == embedded-ios ]]; then
-  FX_STEPS=(fx-embedded)
+  # Zig 0.17's Mach-O linker leaves every libSystem symbol undefined against
+  # the iPhoneOS SDK (the simulator SDK links), so Apple's linker makes the dylib.
+  FX_STEPS=(fx-embedded -Dembedded-static=true)
+  FX_EXTERNAL_LINK=1
 elif [[ "${1:-}" == embedded-simulator ]]; then
   FX_STEPS=(fx-embedded)
   FX_SDK=iphonesimulator
-  FX_TARGET=aarch64-ios-simulator
+  FX_TARGET=aarch64-ios.16.0-simulator
 elif [[ $# != 0 ]]; then
   echo 'Usage: probe-fx-native.sh [embedded-host|embedded-ios|embedded-simulator]' >&2
   exit 2
@@ -54,6 +60,13 @@ fi
 FX_ZIG_LIB="$PROBE_SOURCE/zig-lib"
 python3 "$ROOT/tools/ios/prepare-fx-zig-library.py" "$(dirname "$FX_ZIG")/lib" "$FX_ZIG_LIB"
 IOS_SDK="$(xcrun --sdk "$FX_SDK" --show-sdk-path)"
-"$FX_ZIG" build "${FX_STEPS[@]}" --zig-lib-dir "$FX_ZIG_LIB" -Dtarget="$FX_TARGET" -Doptimize=ReleaseSmall \
+# Zig 0.17 dropped `zig build --zig-lib-dir`; the environment variable remains.
+ZIG_LIB_DIR="$FX_ZIG_LIB" "$FX_ZIG" build "${FX_STEPS[@]}" -Dtarget="$FX_TARGET" -Doptimize=ReleaseSmall \
   --sysroot "$IOS_SDK" --search-prefix /usr \
   --prefix "$ROOT/build/ios-fx-native-probe"
+if [[ "$FX_EXTERNAL_LINK" == 1 ]]; then
+  FX_LIB="$ROOT/build/ios-fx-native-probe/lib"
+  xcrun --sdk "$FX_SDK" clang -target arm64-apple-ios16.0 -isysroot "$IOS_SDK" -dynamiclib \
+    -Wl,-all_load "$FX_LIB/libfx-embedded.a" -o "$FX_LIB/libfx-embedded.dylib" \
+    -install_name @rpath/FxEmbedded.framework/FxEmbedded -Wl,-headerpad_max_install_names
+fi

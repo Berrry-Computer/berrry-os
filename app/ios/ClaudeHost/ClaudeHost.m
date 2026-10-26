@@ -19,6 +19,11 @@
 #include <sys/time.h>
 #include <sys/utsname.h>
 #include <unistd.h>
+#include <poll.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
 #include <zlib.h>
 #include <compression.h>
 #include <dlfcn.h>
@@ -167,6 +172,10 @@ static NSArray *statArray(const struct stat *st) {
     NSURLSession *_session;
     BerrryClaudeFetchDelegate *_fetchDelegate;
     NSMutableDictionary<NSNumber *, NSURLSessionDataTask *> *_fetches;
+    // Loopback TCP (net.Server for the OAuth callback): id -> fd. Servers and
+    // accepted connections share one id space; guarded by @synchronized(_sockets).
+    NSMutableDictionary<NSNumber *, NSNumber *> *_sockets;
+    int _nextSocketId;
     BOOL _stdinStarted;
 }
 - (void)post:(void (^)(void))block;
@@ -235,6 +244,7 @@ static NSArray *statArray(const struct stat *st) {
         _input = input; _output = output; _errors = errors; _processAPI = processAPI;
         _condition = [NSCondition new]; _queue = [NSMutableArray array];
         _children = [NSMutableDictionary dictionary]; _fetches = [NSMutableDictionary dictionary];
+        _sockets = [NSMutableDictionary dictionary];
     }
     return self;
 }
@@ -745,6 +755,154 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
     [t start];
 }
 
+#pragma mark loopback TCP
+
+// Just enough of net.Server for local callbacks (Claude Code's OAuth login
+// listens on 127.0.0.1:<random> for the browser redirect). Loopback only:
+// a request for any other address is refused with EADDRNOTAVAIL, so the app
+// never opens a port on the network. Client sockets stay unsupported.
+// Events (kind "net"): server id: ("connection", connId, address, port) and
+// ("error", errno); connection id: ("data", ArrayBuffer | null at EOF).
+// The accept/read thread that owns an fd is the only one that closes it,
+// after taking the id out of _sockets under the lock; everyone else uses the
+// fd only under that lock while it is still registered, so a closed fd
+// number is never reused by mistake.
+- (int)registerSocket:(int)fd {
+    @synchronized (_sockets) { int ident = ++_nextSocketId; _sockets[@(ident)] = @(fd); return ident; }
+}
+- (BOOL)socket:(int)ident is:(int)fd {
+    @synchronized (_sockets) { return [_sockets[@(ident)] isEqual:@(fd)]; }
+}
+- (void)forgetSocket:(int)ident fd:(int)fd {
+    @synchronized (_sockets) { if ([_sockets[@(ident)] isEqual:@(fd)]) [_sockets removeObjectForKey:@(ident)]; }
+}
+- (void)closeAllSockets {
+    @synchronized (_sockets) {
+        for (NSNumber *fd in _sockets.allValues) shutdown(fd.intValue, SHUT_RDWR);
+        [_sockets removeAllObjects];
+    }
+}
+
+- (void)installNet:(JSValue *)host {
+    __weak BerrryClaudeHost *weakSelf = self;
+    // -> [errno, id, port]
+    host[@"tcpListen"] = ^NSArray *(NSString *address, int port, int backlog) {
+        BerrryClaudeHost *s = weakSelf;
+        BOOL six = [address isEqual:@"::1"];
+        BOOL loopback = !address.length || six || [address isEqual:@"127.0.0.1"] || [address isEqual:@"localhost"];
+        if (!loopback || port < 0 || port > 65535) return @[@(EADDRNOTAVAIL), @0, @0];
+        int fd = socket(six ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) return @[@(errno), @0, @0];
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+        struct sockaddr_storage ss; memset(&ss, 0, sizeof ss);
+        socklen_t len;
+        if (six) {
+            struct sockaddr_in6 *a = (struct sockaddr_in6 *)&ss;
+            a->sin6_family = AF_INET6; a->sin6_port = htons(port); a->sin6_addr = in6addr_loopback; len = sizeof *a;
+        } else {
+            struct sockaddr_in *a = (struct sockaddr_in *)&ss;
+            a->sin_family = AF_INET; a->sin_port = htons(port); a->sin_addr.s_addr = htonl(INADDR_LOOPBACK); len = sizeof *a;
+        }
+        if (bind(fd, (struct sockaddr *)&ss, len) || listen(fd, backlog > 0 ? backlog : 16)) { int e = errno; close(fd); return @[@(e), @0, @0]; }
+        len = sizeof ss;
+        getsockname(fd, (struct sockaddr *)&ss, &len);
+        int bound = six ? ntohs(((struct sockaddr_in6 *)&ss)->sin6_port) : ntohs(((struct sockaddr_in *)&ss)->sin_port);
+        int ident = [s registerSocket:fd];
+        [s acceptOn:ident fd:fd];
+        return @[@0, @(ident), @(bound)];
+    };
+    host[@"tcpWrite"] = ^int(int ident, JSValue *data) {
+        BerrryClaudeHost *s = weakSelf;
+        Bytes b = bytesOf(data);
+        @synchronized (s->_sockets) {
+            NSNumber *n = s->_sockets[@(ident)];
+            if (!n) return EBADF;
+            int fd = n.intValue;
+            size_t off = 0;
+            while (off < b.length) {
+                ssize_t w = write(fd, b.bytes + off, b.length - off);
+                if (w < 0) {
+                    if (errno == EINTR) continue;
+                    if (errno == EAGAIN) { struct pollfd p = {fd, POLLOUT, 0}; poll(&p, 1, 1000); continue; }
+                    return errno;
+                }
+                off += w;
+            }
+        }
+        return 0;
+    };
+    host[@"tcpShutdown"] = ^(int ident) {
+        BerrryClaudeHost *s = weakSelf;
+        @synchronized (s->_sockets) { NSNumber *n = s->_sockets[@(ident)]; if (n) shutdown(n.intValue, SHUT_WR); }
+    };
+    // Unregister and wake the owning thread (a reader sees EOF; the accept
+    // loop notices on its next poll tick), which then closes the fd.
+    host[@"tcpClose"] = ^(int ident) {
+        BerrryClaudeHost *s = weakSelf;
+        @synchronized (s->_sockets) {
+            NSNumber *n = s->_sockets[@(ident)];
+            if (n) { shutdown(n.intValue, SHUT_RDWR); [s->_sockets removeObjectForKey:@(ident)]; }
+        }
+    };
+}
+
+- (void)acceptOn:(int)ident fd:(int)fd {
+    __weak BerrryClaudeHost *weakSelf = self;
+    NSThread *t = [[NSThread alloc] initWithBlock:^{
+        for (;;) {
+            BerrryClaudeHost *s = weakSelf;
+            if (!s || ![s socket:ident is:fd]) break;
+            s = nil;
+            struct pollfd p = {fd, POLLIN, 0};
+            int r = poll(&p, 1, 200);
+            if (r < 0 && errno != EINTR) break;
+            if (r <= 0) continue;
+            struct sockaddr_storage ss; socklen_t len = sizeof ss;
+            int c = accept(fd, (struct sockaddr *)&ss, &len);
+            if (c < 0) { if (errno == EINTR || errno == EAGAIN || errno == ECONNABORTED) continue; break; }
+            fcntl(c, F_SETFD, FD_CLOEXEC);
+            int one = 1;
+            setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+            char addr[INET6_ADDRSTRLEN] = "127.0.0.1"; int rport = 0;
+            if (ss.ss_family == AF_INET6) { inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&ss)->sin6_addr, addr, sizeof addr); rport = ntohs(((struct sockaddr_in6 *)&ss)->sin6_port); }
+            else { inet_ntop(AF_INET, &((struct sockaddr_in *)&ss)->sin_addr, addr, sizeof addr); rport = ntohs(((struct sockaddr_in *)&ss)->sin_port); }
+            s = weakSelf;
+            if (!s) { close(c); break; }
+            int conn = [s registerSocket:c];
+            NSString *address = @(addr);
+            [s post:^{ [s emit:@"net" id:@(ident) args:@[@"connection", @(conn), address, @(rport)]]; }];
+            [s readSocket:conn fd:c];
+        }
+        [weakSelf forgetSocket:ident fd:fd];
+        close(fd);
+    }];
+    t.name = @"claude-net-accept";
+    [t start];
+}
+
+- (void)readSocket:(int)ident fd:(int)fd {
+    __weak BerrryClaudeHost *weakSelf = self;
+    NSThread *t = [[NSThread alloc] initWithBlock:^{
+        uint8_t buf[65536];
+        for (;;) {
+            ssize_t n = read(fd, buf, sizeof buf);
+            if (n < 0 && errno == EINTR) continue;
+            BerrryClaudeHost *s = weakSelf;
+            if (!s) break;
+            NSData *d = n > 0 ? [NSData dataWithBytes:buf length:n] : nil;
+            [s post:^{ [s emitData:@"net" id:@(ident) kind:@"data" data:d]; }];
+            if (n <= 0) break;
+        }
+        [weakSelf forgetSocket:ident fd:fd];
+        close(fd);
+    }];
+    t.name = @"claude-net-read";
+    [t start];
+}
+
 #pragma mark module loading
 
 - (void)installLoader:(JSValue *)host {
@@ -755,6 +913,40 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
         NSString *wrapped = [NSString stringWithFormat:@"(function (exports, require, module, __filename, __dirname) {%@\n})", source];
         JSValue *fn = [ctx evaluateScript:wrapped withSourceURL:[NSURL fileURLWithPath:filename]];
         return fn;
+    };
+    // Same, straight from a file. For the 50+ MB flattened bundle: the bytes
+    // go to JSC as one UTF-8 C string, so pure-ASCII source stays an 8-bit
+    // JSC string (an NSString round trip makes a UTF-16 copy, ~2x the RSS).
+    host[@"compileFile"] = ^JSValue *(NSString *path) {
+        JSContext *ctx = JSContext.currentContext;
+        static const char prefix[] = "(function (exports, require, module, __filename, __dirname) {";
+        static const char suffix[] = "\n})";
+        int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) { throwErrno(errno, @"open", path); return nil; }
+        struct stat st;
+        if (fstat(fd, &st) || st.st_size <= 0) { close(fd); throwErrno(EINVAL, @"read", path); return nil; }
+        size_t len = (size_t)st.st_size, pre = sizeof prefix - 1, suf = sizeof suffix - 1;
+        char *buf = malloc(pre + len + suf + 1);
+        if (!buf) { close(fd); throwErrno(ENOMEM, @"read", path); return nil; }
+        memcpy(buf, prefix, pre);
+        size_t got = 0;
+        while (got < len) {
+            ssize_t n = read(fd, buf + pre + got, len - got);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            got += n;
+        }
+        close(fd);
+        if (got != len || memchr(buf + pre, 0, len)) { free(buf); throwErrno(EIO, @"read", path); return nil; }
+        memcpy(buf + pre + len, suffix, suf + 1);
+        JSStringRef source = JSStringCreateWithUTF8CString(buf);
+        free(buf);
+        JSStringRef url = JSStringCreateWithCFString((__bridge CFStringRef)[NSURL fileURLWithPath:path].absoluteString);
+        JSValueRef exception = NULL;
+        JSValueRef fn = JSEvaluateScript(ctx.JSGlobalContextRef, source, NULL, url, 1, &exception);
+        JSStringRelease(source); JSStringRelease(url);
+        if (exception) { ctx.exception = [JSValue valueWithJSValueRef:exception inContext:ctx]; return nil; }
+        return [JSValue valueWithJSValueRef:fn inContext:ctx];
     };
     host[@"hostDirectory"] = _hostDirectory;
     host[@"scriptPath"] = _scriptPath;
@@ -791,6 +983,7 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
         [self installZlib:host];
         [self installFetch:host];
         [self installChildren:host];
+        [self installNet:host];
         [self installLoader:host];
         host[@"argv"] = _arguments;
         host[@"env"] = _environment;
@@ -818,6 +1011,7 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
             if (final.isNumber) code = final.toInt32;
         }
         for (BerrryClaudeChild *c in _children.allValues) if (_processAPI.cancel) _processAPI.cancel(c.process.id);
+        [self closeAllSockets];
         [_session invalidateAndCancel];
         _session = nil; _dispatch = nil; _loop = nil;
         _ctx[@"__host"] = nil;

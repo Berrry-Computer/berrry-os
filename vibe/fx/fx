@@ -9,6 +9,7 @@
 #      shell's $HOME) supports neither -> HOME = the real ext4 home.
 #   3. auto-upgrade would swap in an upstream binary that cannot reach the
 #      network -> off; upgrade by rebuilding.
+#   4. no /etc/passwd for musl -> SHELL names the login shell for Fx's shell tool.
 # See docs/fx-on-device.md.
 
 PREFIX=/data/data/com.vibe.os/files/usr
@@ -38,5 +39,8 @@ export HTTP_PROXY="${HTTP_PROXY:-http://127.0.0.1:$PROXY_PORT}"
 export ALL_PROXY="${ALL_PROXY:-http://127.0.0.1:$PROXY_PORT}"
 export NO_PROXY="${NO_PROXY:-127.0.0.1,localhost}"
 export FX_AUTO_UPGRADE=0
+# Fx v0.0.14's shell tool runs commands through the login shell; musl finds no
+# /etc/passwd here, so the patched build falls back to $SHELL.
+export SHELL="$PREFIX/bin/bash"
 
 exec "$FX_BIN" "$@"

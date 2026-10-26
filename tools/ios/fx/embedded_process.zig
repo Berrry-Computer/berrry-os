@@ -55,11 +55,9 @@ pub fn wrap(io: std.Io) std.Io {
         original = io.vtable;
         wrapped = io.vtable.*;
         wrapped.processSpawn = spawn;
-        wrapped.processSpawnPath = spawnPath;
         wrapped.childWait = wait;
         wrapped.childKill = kill;
         wrapped.processReplace = replace;
-        wrapped.processReplacePath = replacePath;
     }
     return .{ .userdata = io.userdata, .vtable = &wrapped };
 }
@@ -71,7 +69,8 @@ fn spawn(userdata: ?*anyopaque, options: std.process.SpawnOptions) std.process.S
     if ((options.stdin != .ignore and options.stdin != .pipe) or
         options.stdout != .pipe or options.stderr != .pipe or
         options.uid != null or options.gid != null or options.pgid != null or
-        options.start_suspended or options.disable_aslr or
+        options.exe != .detect or options.inherit_dirs.len != 0 or options.inherit_files.len != 0 or
+        options.start_suspended or
         options.request_resource_usage_statistics or options.progress_node.index != .none or
         options.expand_arg0 != .no_expand) return error.OperationUnsupported;
     if (options.argv.len == 0 or options.argv.len > 1024) return error.InvalidName;
@@ -81,7 +80,7 @@ fn spawn(userdata: ?*anyopaque, options: std.process.SpawnOptions) std.process.S
     const argv = try alloc.alloc([*:0]const u8, options.argv.len);
     for (options.argv, 0..) |arg, i| {
         if (std.mem.findScalar(u8, arg, 0) != null) return error.InvalidName;
-        argv[i] = try alloc.dupeZ(u8, arg);
+        argv[i] = try alloc.dupeSentinel(u8, arg, 0);
     }
     const raw_io: std.Io = .{ .userdata = userdata, .vtable = original.? };
     const cwd = switch (options.cwd) {
@@ -97,7 +96,7 @@ fn spawn(userdata: ?*anyopaque, options: std.process.SpawnOptions) std.process.S
             // dispatch and execution are not descriptor-stable yet.
             var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
             const size = dir.realPath(raw_io, &buffer) catch |err| return cwdError(err);
-            break :blk try alloc.dupeZ(u8, buffer[0..size]);
+            break :blk try alloc.dupeSentinel(u8, buffer[0..size], 0);
         },
     };
     const envp: [*:null]const ?[*:0]const u8 = if (options.environ_map orelse io_mod.environMap()) |environment| blk: {
@@ -166,7 +165,7 @@ fn spawnPipelineInternal(stages: []const []const []const u8, cwd: []const u8, en
         const vector = try alloc.alloc([*:0]const u8, stage.len);
         for (stage, 0..) |arg, j| {
             if (std.mem.findScalar(u8, arg, 0) != null) return error.InvalidName;
-            vector[j] = try alloc.dupeZ(u8, arg);
+            vector[j] = try alloc.dupeSentinel(u8, arg, 0);
         }
         counts[i] = @intCast(stage.len);
         vectors[i] = vector.ptr;
@@ -239,13 +238,7 @@ fn kill(_: ?*anyopaque, child: *std.process.Child) void {
     }
     child.id = null;
 }
-fn spawnPath(_: ?*anyopaque, _: std.Io.Dir, _: std.process.SpawnOptions) std.process.SpawnError!std.process.Child {
-    return error.OperationUnsupported;
-}
 fn replace(_: ?*anyopaque, _: std.process.ReplaceOptions) std.process.ReplaceError {
-    return error.OperationUnsupported;
-}
-fn replacePath(_: ?*anyopaque, _: std.Io.Dir, _: std.process.ReplaceOptions) std.process.ReplaceError {
     return error.OperationUnsupported;
 }
 
@@ -345,7 +338,7 @@ pub fn foregroundProbe(command: [*:0]const u8, cwd: [*:0]const u8, envp: io_mod.
     var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    var admission = @import("../shell_command/command_effect.zig").plan(alloc, std.mem.span(command), std.mem.span(cwd), false, .none, @import("builtin").os.tag) catch return 1;
+    var admission = @import("../shell_command/command_effect.zig").plan(alloc, std.mem.span(command), std.mem.span(cwd), false, @import("builtin").os.tag) catch return 1;
     defer admission.deinit(alloc);
     if (admission != .direct_read_only) {
         file(errors).writeStreamingAll(io, "ApprovalRequired") catch {};
@@ -360,8 +353,6 @@ pub fn foregroundProbe(command: [*:0]const u8, cwd: [*:0]const u8, envp: io_mod.
     }.run, .{&cancelled}) catch return 1 else null;
     defer if (canceller) |thread| thread.join();
     const result = @import("../permissions/direct_command.zig").executeDirectReadOnly(.{
-        .backend = .none,
-        .workspace_root = std.mem.span(cwd),
         .max_command_output_bytes = 65536,
         .cancel_flag = &cancelled,
         .timeout_ms = if (timeout_ms > 0) @intCast(timeout_ms) else null,
@@ -375,10 +366,16 @@ pub fn foregroundProbe(command: [*:0]const u8, cwd: [*:0]const u8, envp: io_mod.
 
 fn networkTask(io: std.Io, fd: c_int, writing: bool, started: *std.atomic.Value(bool)) anyerror!usize {
     started.store(true, .seq_cst);
-    if (writing) return io.vtable.netWrite(io.userdata, fd, "fx-network", &.{""}, 0);
+    if (writing) return try (try io.operate(.{ .net_write = .{
+        .socket_handle = fd,
+        .header = "fx-network",
+        .data = &.{""},
+        .splat = 0,
+    } })).net_write;
     var buffer: [1024]u8 = undefined;
     var vectors = [_][]u8{&buffer};
-    return io.vtable.netRead(io.userdata, fd, &vectors);
+    const result = try (try io.operate(.{ .net_read = .{ .socket_handle = fd, .data = &vectors } })).net_read;
+    return result.data_len;
 }
 
 // Exercise real Zig network vtable operations, including Future cancellation.
@@ -398,7 +395,8 @@ pub fn networkProbe(fd: c_int, mode: c_int) callconv(.c) c_int {
     }
     const count = (if (mode >= 2) task.cancel(io) else task.await(io)) catch |err| return switch (err) {
         error.Canceled => -130,
-        error.Timeout => -110,
+        // Zig 0.17's net read error set reports SO_RCVTIMEO as ConnectionTimedOut.
+        error.Timeout, error.ConnectionTimedOut => -110,
         error.SocketUnconnected, error.ConnectionResetByPeer => -32,
         else => -1,
     };

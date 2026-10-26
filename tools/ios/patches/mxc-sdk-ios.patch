@@ -1,0 +1,22 @@
+diff --git a/src/mxc-sdk/src/core/mxc_engine/dispatch.rs b/src/mxc-sdk/src/core/mxc_engine/dispatch.rs
+index 914a3aa..9ece4dd 100644
+--- a/src/mxc-sdk/src/core/mxc_engine/dispatch.rs
++++ b/src/mxc-sdk/src/core/mxc_engine/dispatch.rs
+@@ -69,6 +69,8 @@ pub fn spawn_runner(
+     // Anchor the run to its policy identity before any backend is engaged, so
+     // the streaming surface produces the same `mxc.PolicyHash` record as the
+     // run-to-completion one.
++    // `run` is compiled only on Windows/Linux/macOS (Berrry iOS build).
++    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+     crate::mxc_engine::run::log_policy_hash(request, logger);
+     match &request.containment {
+         ContainmentBackend::Seatbelt => spawn_seatbelt(request, logger),
+@@ -97,6 +99,8 @@ pub fn spawn_pty_runner(
+             "dry_run is not supported for PTY spawns",
+         ));
+     }
++    // `run` is compiled only on Windows/Linux/macOS (Berrry iOS build).
++    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+     crate::mxc_engine::run::log_policy_hash(request, logger);
+     match &request.containment {
+         ContainmentBackend::IsolationSession => spawn_isolation_session_pty(request, logger, size),

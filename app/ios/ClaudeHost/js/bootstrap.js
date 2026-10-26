@@ -97,6 +97,7 @@
     return r;
   };
   Module._load = function (request, parent) {
+    if (typeof request === 'string' && request.slice(0, BUNFS.length) === BUNFS) return bunfsRequire(request);
     var bare = request.replace(/^node:/, '');
     if (bare === 'process/' ) bare = 'process';
     if (builtins[bare] && !(bare === 'string_decoder' && request.slice(-1) === '/')) return loadBuiltin(bare);
@@ -188,6 +189,112 @@
     });
   }
   G.__hostUnsupported = unsupported;
+
+  // ---------------------------------------------------------------- embedded /$bunfs/root
+  // A flattened 2.1.28x+ bundle (tools/ios/flatten-claude-bundle.mjs) reads
+  // its skills, templates and READMEs from '/$bunfs/root/...', the paths Bun's
+  // standalone binary serves from its embedded module table. The flattener
+  // embeds those files as globalThis.__ccBunfs = {root, files: {rel: {t}|{b}}};
+  // these wrappers serve the native fs entry points from it (read-only).
+  var BUNFS = '/$bunfs/root/';
+  var bunfsDirs = null;
+  function bunfsFiles() { return G.__ccBunfs && G.__ccBunfs.files; }
+  function bunfsRel(p) {
+    if (typeof p !== 'string') return null;
+    if (p === BUNFS.slice(0, -1)) return '';
+    return p.slice(0, BUNFS.length) === BUNFS ? normalize(p).slice(BUNFS.length) : null;
+  }
+  function bunfsDirSet() {
+    if (bunfsDirs) return bunfsDirs;
+    bunfsDirs = Object.create(null); bunfsDirs[''] = true;
+    var files = bunfsFiles() || {};
+    Object.keys(files).forEach(function (rel) {
+      for (var i = rel.lastIndexOf('/'); i > 0; i = rel.lastIndexOf('/', i - 1)) bunfsDirs[rel.slice(0, i)] = true;
+    });
+    return bunfsDirs;
+  }
+  function bunfsBytes(entry) {
+    if (entry.u8) return entry.u8;
+    if (entry.t != null) {
+      var s = unescape(encodeURIComponent(entry.t)), u = new Uint8Array(s.length);
+      for (var i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+      return (entry.u8 = u);
+    }
+    var bin = atob(entry.b), b = new Uint8Array(bin.length);
+    for (var j = 0; j < bin.length; j++) b[j] = bin.charCodeAt(j);
+    return (entry.u8 = b);
+  }
+  function bunfsText(entry) {
+    if (entry.t != null) return entry.t;
+    var u = bunfsBytes(entry), s = '';
+    for (var i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192));
+    try { return decodeURIComponent(escape(s)); } catch (_) { return s; }
+  }
+  function bunfsEnoent(syscall, p) { return G.__hostErrno(2, 'ENOENT', 'No such file or directory', syscall, p); }
+  function bunfsStat(rel, isDir) {
+    var t = (G.__ccBunfs && G.__ccBunfs.mtime) || 0;
+    var size = isDir ? 0 : bunfsBytes(bunfsFiles()[rel]).length;
+    return [0, 0, isDir ? 0x41ed : 0x8124, 1, 0, 0, 0, size, 4096, Math.ceil(size / 512), t, t, t, t];
+  }
+  function wrapNative(name, fn) {
+    var orig = H[name];
+    H[name] = function (p) {
+      var rel = bunfsRel(p);
+      if (rel === null || !bunfsFiles()) return orig.apply(H, arguments);
+      return fn.apply(null, [rel].concat(Array.prototype.slice.call(arguments)));
+    };
+  }
+  wrapNative('stat', function (rel, p, follow, throwIfMissing) {
+    if (bunfsFiles()[rel]) return bunfsStat(rel, false);
+    if (bunfsDirSet()[rel]) return bunfsStat(rel, true);
+    if (throwIfMissing) throw bunfsEnoent('stat', p);
+    return undefined;
+  });
+  wrapNative('readFile', function (rel, p) {
+    var e = bunfsFiles()[rel]; if (!e) throw bunfsEnoent('open', p);
+    return bunfsBytes(e).slice().buffer;
+  });
+  wrapNative('readFileUtf8', function (rel, p) {
+    var e = bunfsFiles()[rel]; if (!e) throw bunfsEnoent('open', p);
+    return bunfsText(e);
+  });
+  wrapNative('readdir', function (rel, p) {
+    if (!bunfsDirSet()[rel]) throw bunfsEnoent('scandir', p);
+    var pre = rel ? rel + '/' : '', seen = Object.create(null), out = [];
+    var add = function (k, type) { var rest = k.slice(pre.length), name = rest.split('/')[0]; if (!seen[name]) { seen[name] = 1; out.push([name, rest.indexOf('/') >= 0 ? 4 : type]); } };
+    Object.keys(bunfsFiles()).forEach(function (k) { if (k.slice(0, pre.length) === pre) add(k, 8); });
+    return out;
+  });
+  wrapNative('access', function (rel, p, mode) {
+    if (!bunfsFiles()[rel] && !bunfsDirSet()[rel]) throw bunfsEnoent('access', p);
+    if (mode & 2) throw G.__hostErrno(30, 'EROFS', 'Read-only file system', 'access', p);
+  });
+  wrapNative('realpath', function (rel, p) {
+    if (!bunfsFiles()[rel] && !bunfsDirSet()[rel]) throw bunfsEnoent('realpath', p);
+    return BUNFS + rel;
+  });
+  // Streams and fds: materialize the file once under $TMPDIR, open that.
+  wrapNative('open', function (rel, p, flags, mode) {
+    var e = bunfsFiles()[rel]; if (!e) throw bunfsEnoent('open', p);
+    if (flags & 3) throw G.__hostErrno(30, 'EROFS', 'Read-only file system', 'open', p);
+    var tmp = ((H.env.TMPDIR || '/tmp').replace(/\/$/, '')) + '/claude-bunfs-' + ((G.__ccBunfs.version) || 'x') + '-' + rel.replace(/\//g, '__');
+    if (!H.stat(tmp, true, false)) H.writeFile(tmp, bunfsBytes(e), 0x601, 420);
+    return H.open(tmp, flags, mode);
+  });
+  // Bun's require() of an embedded file: text loader for text assets,
+  // a stub for native addons (as launch.cjs does on Android).
+  function bunfsRequire(id) {
+    if (/\.node$/.test(id)) return nativeAddonStub(id);
+    var rel = bunfsRel(id), files = bunfsFiles(), e = files && files[rel];
+    if (!e) throw notFound(id);
+    if (/\.json$/.test(id)) return JSON.parse(bunfsText(e));
+    return bunfsText(e);
+  }
+  G.__ccRequire = function (id) {
+    if (typeof id === 'string' && id.slice(0, BUNFS.length) === BUNFS) return bunfsRequire(id);
+    return (mainModule ? makeRequire(mainModule) : makeRequire(new Module(H.cwd() + '/[eval]', null)))(id);
+  };
+  G.__ccRequire.resolve = function (id) { return bunfsRel(id) !== null ? id : Module._resolveFilename(id, mainModule); };
 
   // ---------------------------------------------------------------- timers + loop
   var timers = [];          // sorted by when, then seq
@@ -302,7 +409,7 @@
   G.__hostRef = function (d) { refCount += d; };
 
   // ---------------------------------------------------------------- native events
-  var handlers = { fetch: Object.create(null), child: Object.create(null), stdin: Object.create(null) };
+  var handlers = { fetch: Object.create(null), child: Object.create(null), stdin: Object.create(null), net: Object.create(null) };
   G.__hostHandlers = handlers;
   G.__hostEvent = function (kind, id, a, b, c, d) {
     var h = handlers[kind] && handlers[kind][id];
@@ -321,6 +428,7 @@
 
   function runMain() {
     report('bootstrap');
+    loadHostFile('js/es-compat.js'); // ES2023-2025 built-ins missing from iOS 16 JSC
     loadHostFile('js/web.js');
     loadHostFile('js/node.js');     // defines builtins, process, Buffer
     report('runtime ready');
@@ -330,23 +438,41 @@
     loadHostFile('js/bun-extra.js');
     report('bun shim ready');
     var script = H.scriptPath;
-    // The `using` lowering costs 1-2 s per start; cache the result next to
-    // other temp files, keyed by the bundle's size and mtime.
-    var st = H.stat(script, true, true);
     var env = G.process.env;
-    var cacheDir = (env.CLAUDE_HOST_CACHE || env.TMPDIR || '/tmp').replace(/\/$/, '');
-    var cachePath = cacheDir + '/claude-host-cli-t1-' + st[7] + '-' + Math.floor(st[11]) + '.js';
-    loadHostFile('js/transform.js'); // lowering + the __ccDispose helpers it calls
     var body;
-    if (H.stat(cachePath, true, false)) {
-      body = H.readFileUtf8(cachePath);
-      report('read cached transform (' + body.length + ' chars)');
+    var head = readHead(script, 200);
+    if (head.indexOf(FLAT_MARKER) === 0) {
+      // 2.1.28x+ bundle flattened on the Mac (tools/ios/prepare-claude-ios.sh):
+      // already one CJS body with `using` lowered by esbuild, so it compiles
+      // as-is; there is no transform and nothing to cache.
+      if (H.compileFile) {
+        runScript(H.compileFile(script), script, env);
+        return;
+      }
+      body = H.readFileUtf8(script);
+      report('read flat bundle (' + body.length + ' chars)');
     } else {
-      body = transformBundle(script);
-      try { H.writeFile(cachePath, body, 0x601, 420); } catch (e) { report('transform cache not written: ' + e.message); }
+      // Legacy Bun single-file CJS cli.js. The `using` lowering costs 1-2 s
+      // per start; cache the result next to other temp files, keyed by the
+      // bundle's size and mtime (a re-upload changes both).
+      var st = H.stat(script, true, true);
+      var cacheDir = (env.CLAUDE_HOST_CACHE || env.TMPDIR || '/tmp').replace(/\/$/, '');
+      var cachePath = cacheDir + '/claude-host-cli-t1-' + st[7] + '-' + Math.floor(st[11]) + '.js';
+      loadHostFile('js/transform.js'); // lowering + the __ccDispose helpers it calls
+      if (H.stat(cachePath, true, false)) {
+        body = H.readFileUtf8(cachePath);
+        report('read cached transform (' + body.length + ' chars)');
+      } else {
+        body = transformBundle(script);
+        try { H.writeFile(cachePath, body, 0x601, 420); } catch (e) { report('transform cache not written: ' + e.message); }
+      }
     }
     var fn = H.compile(body, script);
     body = null;
+    runScript(fn, script, env);
+  }
+
+  function runScript(fn, script, env) {
     report('compiled');
     mainModule = new Module(script, null);
     mainModule.loaded = true;
@@ -358,11 +484,22 @@
     report('cli.js top level done');
   }
 
+  var FLAT_MARKER = '// berrry-claude-ios-flat ';
+  function readHead(path, n) {
+    var fd = H.open(path, 0, 0), buf = new Uint8Array(n);
+    try { n = H.read(fd, buf, 0, n, 0); } finally { H.close(fd); }
+    var s = '';
+    for (var i = 0; i < n; i++) s += String.fromCharCode(buf[i]);
+    return s;
+  }
   function transformBundle(script) {
     var src = H.readFileUtf8(script);
     report('read cli.js (' + src.length + ' chars)');
     var prefix = '// @bun @bytecode @bun-cjs\n(function(exports, require, module, __filename, __dirname) {';
-    if (src.slice(0, prefix.length) !== prefix) throw new Error('claude: ' + script + ' is not a Bun single-file CJS bundle');
+    if (src.slice(0, prefix.length) !== prefix) {
+      throw new Error('claude: ' + script + ' is neither a Bun single-file CJS bundle nor a flattened bundle.\n' +
+        'Claude Code 2.1.28x+ ships an ESM code-split bundle: prepare it on a Mac with tools/ios/prepare-claude-ios.sh.');
+    }
     var body = src.slice(prefix.length).replace(/\s+$/, '');
     if (body.slice(-2) !== '})') throw new Error('claude: unexpected bundle trailer');
     body = body.slice(0, -2);

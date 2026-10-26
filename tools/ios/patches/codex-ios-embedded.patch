@@ -1,8 +1,35 @@
+diff --git a/codex-rs/Cargo.toml b/codex-rs/Cargo.toml
+index 520b9418ee..a036690ab4 100644
+--- a/codex-rs/Cargo.toml
++++ b/codex-rs/Cargo.toml
+@@ -669,5 +669,9 @@ tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev
+ # Uncomment to debug local changes.
+ # rmcp = { path = "../../rust-sdk/crates/rmcp" }
+ 
++# Berrry iOS: mxc-sdk with its iOS build fix (tools/ios/fetch-codex.sh).
++[patch."https://github.com/microsoft/mxc"]
++mxc-sdk = { path = "../../codex-ios-mxc/src/mxc-sdk" }
++
+ [patch."ssh://git@github.com/openai-oss-forks/tungstenite-rs.git"]
+ tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "4fffad30fe373adbdcffab9545e9e9bf4f2fc19f" }
+diff --git a/codex-rs/arg0/Cargo.toml b/codex-rs/arg0/Cargo.toml
+index fad5169ffa..2c819aea9d 100644
+--- a/codex-rs/arg0/Cargo.toml
++++ b/codex-rs/arg0/Cargo.toml
+@@ -25,7 +25,7 @@ codex-utils-home-dir = { workspace = true }
+ codex-utils-pty = { workspace = true }
+ dotenvy = { workspace = true }
+ tempfile = { workspace = true }
+-tokio = { workspace = true, features = ["rt-multi-thread"] }
++tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+ 
+ [target.'cfg(windows)'.dependencies]
+ codex-windows-sandbox = { workspace = true }
 diff --git a/codex-rs/arg0/src/lib.rs b/codex-rs/arg0/src/lib.rs
-index 31ed3723c2..e35adea78a 100644
+index 2af8624b65..7d0ed9ece1 100644
 --- a/codex-rs/arg0/src/lib.rs
 +++ b/codex-rs/arg0/src/lib.rs
-@@ -18,6 +18,26 @@ use codex_windows_sandbox::CODEX_WINDOWS_SANDBOX_ARG1;
+@@ -18,6 +18,46 @@ use codex_windows_sandbox::CODEX_WINDOWS_SANDBOX_ARG1;
  use std::os::unix::fs::symlink;
  use tempfile::TempDir;
  
@@ -26,10 +53,30 @@ index 31ed3723c2..e35adea78a 100644
 +    std::env::args_os().collect()
 +}
 +
++/// Cooperative cancel for embedded hosts (Ctrl-C in the Berrry terminal).
++/// The host sets it while an invocation runs; the entry point then drops the
++/// main future and returns exit status 130.
++static EMBEDDED_CANCELLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++pub fn set_embedded_cancelled(cancelled: bool) {
++    EMBEDDED_CANCELLED.store(cancelled, std::sync::atomic::Ordering::SeqCst);
++}
++
++pub fn embedded_cancelled() -> bool {
++    EMBEDDED_CANCELLED.load(std::sync::atomic::Ordering::SeqCst)
++}
++
++#[cfg(target_os = "ios")]
++async fn wait_for_embedded_cancel() {
++    while !embedded_cancelled() {
++        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
++    }
++}
++
  const APPLY_PATCH_ARG0: &str = "apply_patch";
  const MISSPELLED_APPLY_PATCH_ARG0: &str = "applypatch";
  const LOCK_FILENAME: &str = ".lock";
-@@ -60,7 +80,7 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+@@ -62,7 +102,7 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
      #[cfg(target_os = "linux")]
      codex_utils_pty::init_spawn_helper(std::env::args_os());
      // Determine if we were invoked via the special alias.
@@ -38,7 +85,7 @@ index 31ed3723c2..e35adea78a 100644
      let argv0 = args.next().unwrap_or_default();
      let exe_name = Path::new(&argv0)
          .file_name()
-@@ -97,14 +117,14 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+@@ -99,14 +139,14 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
                  let mut stderr = std::io::stderr();
                  let cwd = match codex_utils_absolute_path::AbsolutePathBuf::current_dir() {
                      Ok(cwd) => cwd,
@@ -55,7 +102,7 @@ index 31ed3723c2..e35adea78a 100644
                  };
                  let cwd = cwd.into();
                  match runtime.block_on(codex_apply_patch::apply_patch(
-@@ -124,13 +144,17 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+@@ -126,13 +166,17 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
                  1
              }
          };
@@ -74,11 +121,83 @@ index 31ed3723c2..e35adea78a 100644
      let (path_entry_guard, updated_path_env_var) = prepare_path_env_var_with_aliases(
          InstallContext::current(),
          std::env::var_os("PATH"),
+@@ -210,11 +254,7 @@ where
+         .stack_size(THREAD_STACK_SIZE_BYTES)
+         .spawn(move || {
+             let runtime = build_runtime()?;
+-            runtime.block_on(run_main_with_arg0_guard(
+-                path_entry_guard,
+-                current_exe,
+-                main_fn,
+-            ))
++            block_on_main(runtime, path_entry_guard, current_exe, main_fn)
+         })?;
+     match handle.join() {
+         Ok(result) => result,
+@@ -222,6 +262,58 @@ where
+     }
+ }
+ 
++#[cfg(not(target_os = "ios"))]
++fn block_on_main<F, Fut>(
++    runtime: tokio::runtime::Runtime,
++    path_entry_guard: Option<Arg0PathEntryGuard>,
++    current_exe: Option<PathBuf>,
++    main_fn: F,
++) -> anyhow::Result<()>
++where
++    F: FnOnce(Arg0DispatchPaths) -> Fut,
++    Fut: Future<Output = anyhow::Result<()>>,
++{
++    runtime.block_on(run_main_with_arg0_guard(
++        path_entry_guard,
++        current_exe,
++        main_fn,
++    ))
++}
++
++/// Embedded (iOS): Ctrl-C drops the main future and unwinds with status 130,
++/// and a leftover blocking task (a stdin read) cannot wedge the host thread.
++#[cfg(target_os = "ios")]
++fn block_on_main<F, Fut>(
++    runtime: tokio::runtime::Runtime,
++    path_entry_guard: Option<Arg0PathEntryGuard>,
++    current_exe: Option<PathBuf>,
++    main_fn: F,
++) -> anyhow::Result<()>
++where
++    F: FnOnce(Arg0DispatchPaths) -> Fut,
++    Fut: Future<Output = anyhow::Result<()>>,
++{
++    // `process::exit` unwinds on iOS; catch it so the runtime still shuts down
++    // with a bound instead of waiting on blocking tasks during the unwind.
++    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++        runtime.block_on(async {
++            tokio::select! {
++                result = run_main_with_arg0_guard(path_entry_guard, current_exe, main_fn) => Some(result),
++                () = wait_for_embedded_cancel() => None,
++            }
++        })
++    }));
++    runtime.shutdown_timeout(std::time::Duration::from_secs(3));
++    let result = match result {
++        Ok(result) => result,
++        Err(payload) => std::panic::resume_unwind(payload),
++    };
++    match result {
++        Some(result) => result,
++        None => std::panic::resume_unwind(Box::new(130_i32)),
++    }
++}
++
+ async fn run_main_with_arg0_guard<F, Fut>(
+     path_entry_guard: Option<Arg0PathEntryGuard>,
+     current_exe: Option<PathBuf>,
 diff --git a/codex-rs/cli/Cargo.toml b/codex-rs/cli/Cargo.toml
-index 608921c370..a5322364e8 100644
+index cad79b2cb2..d9bd352c2b 100644
 --- a/codex-rs/cli/Cargo.toml
 +++ b/codex-rs/cli/Cargo.toml
-@@ -119,6 +119,9 @@ windows-sys = { workspace = true, features = [
+@@ -126,6 +126,9 @@ windows-sys = { workspace = true, features = [
      "Win32_System_Threading",
  ] }
  
@@ -90,10 +209,10 @@ index 608921c370..a5322364e8 100644
  assert_cmd = { workspace = true }
 diff --git a/codex-rs/cli/src/ios_embedded.rs b/codex-rs/cli/src/ios_embedded.rs
 new file mode 100644
-index 0000000000..9408ececb8
+index 0000000000..5d7bb57394
 --- /dev/null
 +++ b/codex-rs/cli/src/ios_embedded.rs
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,237 @@
 +//! In-process entry point for Berrry OS on iOS. iOS has no child processes,
 +//! so the host app loads this crate as a framework and calls
 +//! [`berrry_codex_run`] on a dedicated thread with exact argv/envp/cwd and
@@ -143,6 +262,14 @@ index 0000000000..9408ececb8
 +        Some(unsafe { *api })
 +    };
 +    codex_utils_pty::ios::set_process_api(api);
++}
++
++/// Cooperative cancel (Ctrl-C) for the current [`berrry_codex_run`]. The host
++/// sets it while a run is active and clears it before and after each run; a
++/// set flag drops the run's main future and the run returns 130.
++#[unsafe(no_mangle)]
++pub extern "C" fn berrry_codex_cancel(cancelled: c_int) {
++    codex_arg0::set_embedded_cancelled(cancelled != 0);
 +}
 +
 +fn process_cwd() -> Option<std::path::PathBuf> {
@@ -323,8 +450,305 @@ index 0000000000..9408ececb8
 +        code
 +    })
 +}
+diff --git a/codex-rs/cli/src/login.rs b/codex-rs/cli/src/login.rs
+index b6836c33ef..aff6fc707c 100644
+--- a/codex-rs/cli/src/login.rs
++++ b/codex-rs/cli/src/login.rs
+@@ -58,6 +58,11 @@ const DEFAULT_LOGIN_LOG_FILTER: &str =
+ /// command produce a durable `codex-login.log` artifact without coupling it to the TUI's broader
+ /// telemetry and feedback initialization.
+ fn init_login_file_logging(config: &Config) -> Option<WorkerGuard> {
++    // Embedded on iOS, Codex shares one process across runs: a global
++    // subscriber installed here would outlive this login and capture later runs.
++    if cfg!(target_os = "ios") {
++        return None;
++    }
+     let log_dir = match codex_core::config::log_dir(config) {
+         Ok(log_dir) => log_dir,
+         Err(err) => {
+@@ -182,7 +187,7 @@ pub async fn run_login_with_chatgpt(cli_config_overrides: CliConfigOverrides) ->
+         .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
+     {
+         eprintln!("{CHATGPT_LOGIN_DISABLED_MESSAGE}");
+-        std::process::exit(1);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+     }
+ 
+     let effective_chatgpt_workspaces = config.auth_config().effective_chatgpt_workspaces();
+@@ -197,11 +202,11 @@ pub async fn run_login_with_chatgpt(cli_config_overrides: CliConfigOverrides) ->
+     {
+         Ok(_) => {
+             eprintln!("{LOGIN_SUCCESS_MESSAGE}");
+-            std::process::exit(0);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+         }
+         Err(e) => {
+             eprintln!("Error logging in: {e}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     }
+ }
+@@ -219,7 +224,7 @@ pub async fn run_login_with_api_key(
+         .is_login_method_allowed(ForcedLoginMethod::Api)
+     {
+         eprintln!("{API_KEY_LOGIN_DISABLED_MESSAGE}");
+-        std::process::exit(1);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+     }
+ 
+     match login_with_api_key(
+@@ -230,11 +235,11 @@ pub async fn run_login_with_api_key(
+     ) {
+         Ok(_) => {
+             eprintln!("API key saved. {API_KEY_AUTHENTICATION_NOTICE}");
+-            std::process::exit(0);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+         }
+         Err(e) => {
+             eprintln!("Error logging in: {e}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     }
+ }
+@@ -252,7 +257,7 @@ pub async fn run_login_with_access_token(
+         .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
+     {
+         eprintln!("{ACCESS_TOKEN_LOGIN_DISABLED_MESSAGE}");
+-        std::process::exit(1);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+     }
+ 
+     let auth_route_config = config.auth_route_config();
+@@ -270,11 +275,11 @@ pub async fn run_login_with_access_token(
+     {
+         Ok(_) => {
+             eprintln!("{LOGIN_SUCCESS_MESSAGE}");
+-            std::process::exit(0);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+         }
+         Err(e) => {
+             eprintln!("Error logging in with access token: {e}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     }
+ }
+@@ -300,7 +305,7 @@ fn read_stdin_secret(terminal_message: &str, reading_message: &str, empty_messag
+ 
+     if stdin.is_terminal() {
+         eprintln!("{terminal_message}");
+-        std::process::exit(1);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+     }
+ 
+     eprintln!("{reading_message}");
+@@ -308,13 +313,13 @@ fn read_stdin_secret(terminal_message: &str, reading_message: &str, empty_messag
+     let mut buffer = String::new();
+     if let Err(err) = stdin.read_to_string(&mut buffer) {
+         eprintln!("Failed to read stdin: {err}");
+-        std::process::exit(1);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+     }
+ 
+     let secret = buffer.trim().to_string();
+     if secret.is_empty() {
+         eprintln!("{empty_message}");
+-        std::process::exit(1);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+     }
+ 
+     secret
+@@ -334,7 +339,7 @@ pub async fn run_login_with_device_code(
+         .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
+     {
+         eprintln!("{CHATGPT_LOGIN_DISABLED_MESSAGE}");
+-        std::process::exit(1);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+     }
+     let auth_route_config = config.auth_route_config();
+     clear_existing_auth_before_login(
+@@ -359,11 +364,11 @@ pub async fn run_login_with_device_code(
+     match run_device_code_login(opts).await {
+         Ok(()) => {
+             eprintln!("{LOGIN_SUCCESS_MESSAGE}");
+-            std::process::exit(0);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+         }
+         Err(e) => {
+             eprintln!("Error logging in with device code: {e}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     }
+ }
+@@ -385,7 +390,7 @@ pub async fn run_login_with_device_code_fallback_to_browser(
+         .is_login_method_allowed(ForcedLoginMethod::Chatgpt)
+     {
+         eprintln!("{CHATGPT_LOGIN_DISABLED_MESSAGE}");
+-        std::process::exit(1);
++        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+     }
+     let auth_route_config = config.auth_route_config();
+     clear_existing_auth_before_login(
+@@ -413,7 +418,7 @@ pub async fn run_login_with_device_code_fallback_to_browser(
+     match run_device_code_login(opts.clone()).await {
+         Ok(()) => {
+             eprintln!("{LOGIN_SUCCESS_MESSAGE}");
+-            std::process::exit(0);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+         }
+         Err(e) => {
+             if e.kind() == std::io::ErrorKind::NotFound {
+@@ -424,22 +429,22 @@ pub async fn run_login_with_device_code_fallback_to_browser(
+                         match server.block_until_done().await {
+                             Ok(()) => {
+                                 eprintln!("{LOGIN_SUCCESS_MESSAGE}");
+-                                std::process::exit(0);
++                                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+                             }
+                             Err(e) => {
+                                 eprintln!("Error logging in: {e}");
+-                                std::process::exit(1);
++                                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+                             }
+                         }
+                     }
+                     Err(e) => {
+                         eprintln!("Error logging in: {e}");
+-                        std::process::exit(1);
++                        (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+                     }
+                 }
+             } else {
+                 eprintln!("Error logging in with device code: {e}");
+-                std::process::exit(1);
++                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+             }
+         }
+     }
+@@ -452,11 +457,11 @@ pub async fn run_login_status(cli_config_overrides: CliConfigOverrides) -> ! {
+         match AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false).await {
+             Ok(_) => {
+                 eprintln!("Logged in using workload identity");
+-                std::process::exit(0);
++                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+             }
+             Err(err) => {
+                 eprintln!("Error checking login status: {err}");
+-                std::process::exit(1);
++                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+             }
+         }
+     }
+@@ -471,44 +476,44 @@ pub async fn run_login_status(cli_config_overrides: CliConfigOverrides) -> ! {
+                 Ok(api_key) => {
+                     eprintln!("API key configured - {}", safe_format_key(&api_key));
+                     eprintln!("{API_KEY_AUTHENTICATION_NOTICE}");
+-                    std::process::exit(0);
++                    (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+                 }
+                 Err(e) => {
+                     eprintln!("Unexpected error retrieving API key: {e}");
+-                    std::process::exit(1);
++                    (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+                 }
+             },
+             AuthMode::Chatgpt | AuthMode::ChatgptAuthTokens => {
+                 eprintln!("Logged in using ChatGPT");
+-                std::process::exit(0);
++                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+             }
+             AuthMode::Headers => {
+                 unreachable!("header auth cannot be loaded from auth storage")
+             }
+             AuthMode::AgentIdentity => {
+                 eprintln!("Logged in using access token");
+-                std::process::exit(0);
++                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+             }
+             AuthMode::PersonalAccessToken => {
+                 eprintln!("Logged in using personal access token");
+-                std::process::exit(0);
++                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+             }
+             AuthMode::BedrockApiKey => {
+                 eprintln!("Logged in using Amazon Bedrock API key");
+-                std::process::exit(0);
++                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+             }
+             AuthMode::BedrockAccessKeys => {
+                 eprintln!("Logged in using Amazon Bedrock AWS access keys");
+-                std::process::exit(0);
++                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+             }
+         },
+         Ok(None) => {
+             eprintln!("Not logged in");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+         Err(err) => {
+             eprintln!("Error checking login status: {err}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     }
+ }
+@@ -559,7 +564,7 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
+         Ok(logged_out) => logged_out,
+         Err(err) => {
+             eprintln!("Error logging out: {err}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     };
+     drop(enterprise_guard);
+@@ -575,7 +580,7 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
+                 .await
+             {
+                 eprintln!("Error clearing Amazon Bedrock configuration after logout: {err}");
+-                std::process::exit(1);
++                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+             }
+             true
+         } else {
+@@ -587,7 +592,7 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
+     } else {
+         eprintln!("Not logged in");
+     }
+-    std::process::exit(0);
++    (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(0);
+ }
+ 
+ async fn load_config_or_exit(cli_config_overrides: CliConfigOverrides) -> Config {
+@@ -595,7 +600,7 @@ async fn load_config_or_exit(cli_config_overrides: CliConfigOverrides) -> Config
+         Ok(v) => v,
+         Err(e) => {
+             eprintln!("Error parsing -c overrides: {e}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     };
+ 
+@@ -604,12 +609,12 @@ async fn load_config_or_exit(cli_config_overrides: CliConfigOverrides) -> Config
+             Ok(()) => config,
+             Err(e) => {
+                 eprintln!("Error loading configuration: {e}");
+-                std::process::exit(1);
++                (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+             }
+         },
+         Err(e) => {
+             eprintln!("Error loading configuration: {e}");
+-            std::process::exit(1);
++            (|code: i32| -> ! { if cfg!(target_os = "ios") { std::panic::resume_unwind(Box::new(code)) } else { std::process::exit(code) } })(1);
+         }
+     }
+ }
 diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
-index 9d540c3124..8bef3392d5 100644
+index f87786eafb..c667aa6ef3 100644
 --- a/codex-rs/cli/src/main.rs
 +++ b/codex-rs/cli/src/main.rs
 @@ -52,6 +52,8 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
@@ -334,9 +758,9 @@ index 9d540c3124..8bef3392d5 100644
 +#[cfg(target_os = "ios")]
 +mod ios_embedded;
  mod cloud_config;
+ mod config_override_args;
  mod daemon_install;
- mod daemon_telemetry;
-@@ -778,7 +780,7 @@ fn handle_app_exit(
+@@ -790,7 +792,7 @@ fn handle_app_exit(
      }
      if is_fatal {
          std::io::stdout().flush()?;
@@ -345,12 +769,13 @@ index 9d540c3124..8bef3392d5 100644
      }
      if let Some(action) = update_action {
          run_update_action(action, cli_executable)?;
-@@ -1048,7 +1050,13 @@ async fn cli_main(
+@@ -1060,8 +1062,13 @@ async fn cli_main(
          remote,
          mut interactive,
          subcommand,
--    } = MultitoolCli::parse();
-+    } = match MultitoolCli::try_parse_from(codex_arg0::args_os()) {
+-    } = config_override_args::try_parse_from(std::env::args_os())
+-        .unwrap_or_else(|error| error.exit());
++    } = match config_override_args::try_parse_from(codex_arg0::args_os()) {
 +        Ok(cli) => cli,
 +        Err(err) => {
 +            let _ = err.print();
@@ -360,7 +785,7 @@ index 9d540c3124..8bef3392d5 100644
      // Retain the launch target through TUI exit, even if a launcher changes selection.
      let daemon_cli_executable = arg0_paths
          .codex_self_exe
-@@ -1292,7 +1300,7 @@ async fn cli_main(
+@@ -1331,7 +1338,7 @@ async fn cli_main(
                      .await?;
                      if exit == codex_app_server::AppServerExit::Forced {
                          // Runtime teardown can wait forever for blocked rollout I/O.
@@ -369,7 +794,7 @@ index 9d540c3124..8bef3392d5 100644
                      }
                  }
                  Some(AppServerSubcommand::Daemon(daemon_cli)) => match daemon_cli.subcommand {
-@@ -1588,7 +1596,7 @@ async fn cli_main(
+@@ -1679,7 +1686,7 @@ async fn cli_main(
                          eprintln!(
                              "Choose one login credential source: --with-api-key or --with-access-token."
                          );
@@ -378,7 +803,7 @@ index 9d540c3124..8bef3392d5 100644
                      } else if login_cli.use_device_code {
                          run_login_with_device_code(
                              login_cli.config_overrides,
-@@ -1600,7 +1608,7 @@ async fn cli_main(
+@@ -1691,7 +1698,7 @@ async fn cli_main(
                          eprintln!(
                              "The --api-key flag is no longer supported. Pipe the key instead, e.g. `printenv OPENAI_API_KEY | codex login --with-api-key`."
                          );
@@ -388,10 +813,10 @@ index 9d540c3124..8bef3392d5 100644
                          let api_key = read_api_key_from_stdin();
                          run_login_with_api_key(login_cli.config_overrides, api_key).await;
 diff --git a/codex-rs/exec/src/lib.rs b/codex-rs/exec/src/lib.rs
-index f97ce42737..fc80469da1 100644
+index a5b9eb2e68..914d7b9cfd 100644
 --- a/codex-rs/exec/src/lib.rs
 +++ b/codex-rs/exec/src/lib.rs
-@@ -352,7 +352,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
+@@ -357,7 +357,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
          #[allow(clippy::print_stderr)]
          Err(e) => {
              eprintln!("Error parsing -c overrides: {e}");
@@ -400,7 +825,7 @@ index f97ce42737..fc80469da1 100644
          }
      };
  
-@@ -370,7 +370,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
+@@ -375,7 +375,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
          Ok(codex_home) => codex_home,
          Err(err) => {
              eprintln!("Error finding codex home: {err}");
@@ -445,7 +870,7 @@ index f97ce42737..fc80469da1 100644
      }
  
      let mut request_ids = RequestIdSequencer::new();
-@@ -1401,7 +1401,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
+@@ -1402,7 +1402,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
      }
      event_processor.print_final_output();
      if error_seen {
@@ -454,7 +879,7 @@ index f97ce42737..fc80469da1 100644
      }
  
      Ok(())
-@@ -2223,7 +2223,7 @@ fn load_output_schema(path: Option<PathBuf>) -> Option<Value> {
+@@ -2236,7 +2236,7 @@ fn load_output_schema(path: Option<PathBuf>) -> Option<Value> {
                  "Failed to read output schema file {}: {err}",
                  path.display()
              );
@@ -463,7 +888,7 @@ index f97ce42737..fc80469da1 100644
          }
      };
  
-@@ -2234,7 +2234,7 @@ fn load_output_schema(path: Option<PathBuf>) -> Option<Value> {
+@@ -2247,7 +2247,7 @@ fn load_output_schema(path: Option<PathBuf>) -> Option<Value> {
                  "Output schema file {} is not valid JSON: {err}",
                  path.display()
              );
@@ -472,7 +897,7 @@ index f97ce42737..fc80469da1 100644
          }
      }
  }
-@@ -2320,7 +2320,7 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
+@@ -2335,7 +2335,7 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
              eprintln!(
                  "No prompt provided. Either specify one as an argument or pipe the prompt into stdin."
              );
@@ -481,7 +906,7 @@ index f97ce42737..fc80469da1 100644
          }
          StdinPromptBehavior::RequiredIfPiped => {
              eprintln!("Reading prompt from stdin...");
-@@ -2335,14 +2335,14 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
+@@ -2350,14 +2350,14 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
      let mut bytes = Vec::new();
      if let Err(e) = std::io::stdin().read_to_end(&mut bytes) {
          eprintln!("Failed to read prompt from stdin: {e}");
@@ -498,7 +923,7 @@ index f97ce42737..fc80469da1 100644
          }
      };
  
-@@ -2351,7 +2351,7 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
+@@ -2366,7 +2366,7 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
              StdinPromptBehavior::OptionalAppend => None,
              StdinPromptBehavior::RequiredIfPiped | StdinPromptBehavior::Forced => {
                  eprintln!("No prompt provided via stdin.");
@@ -508,10 +933,10 @@ index f97ce42737..fc80469da1 100644
          }
      } else {
 diff --git a/codex-rs/http-client/Cargo.toml b/codex-rs/http-client/Cargo.toml
-index 8583220338..1386583da8 100644
+index fa144cbb70..eada2c966b 100644
 --- a/codex-rs/http-client/Cargo.toml
 +++ b/codex-rs/http-client/Cargo.toml
-@@ -30,6 +30,9 @@ zstd = { workspace = true }
+@@ -31,6 +31,9 @@ zstd = { workspace = true }
  [target.'cfg(target_os = "macos")'.dependencies]
  system-configuration = { workspace = true }
  
@@ -519,16 +944,17 @@ index 8583220338..1386583da8 100644
 +rustls-platform-verifier = "0.7.0"
 +
  [target.'cfg(target_os = "windows")'.dependencies]
+ curl = { version = "0.4.50", features = ["static-curl", "ntlm"] }
  rustls-platform-verifier = "0.7.0"
- windows-sys = { workspace = true, features = [
 diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/custom_ca.rs
-index 6ca705d0ab..cb3d012e3d 100644
+index 6b706b9478..0e01857c0c 100644
 --- a/codex-rs/http-client/src/custom_ca.rs
 +++ b/codex-rs/http-client/src/custom_ca.rs
-@@ -244,6 +244,17 @@ fn build_rustls_client_config(
+@@ -245,6 +245,18 @@ fn build_rustls_client_config(
+     bundle: Option<&ConfiguredCaBundle>,
  ) -> Result<Arc<ClientConfig>, BuildCustomCaTransportError> {
      ensure_rustls_crypto_provider();
- 
++
 +    // iOS: rustls-native-certs finds no roots (no trust-settings API, no CA
 +    // files), so verify through Security.framework unless a bundle is set.
 +    #[cfg(target_os = "ios")]
@@ -540,9 +966,9 @@ index 6ca705d0ab..cb3d012e3d 100644
 +        }
 +    }
 +
-     // Start from the platform roots so websocket callers keep the same baseline trust behavior
-     // they would get from tungstenite's default rustls connector, then layer in the Codex custom
-     // CA bundle on top when configured.
+     Ok(Arc::new(
+         ClientConfig::builder()
+             .with_root_certificates(build_rustls_root_store(bundle)?)
 diff --git a/codex-rs/process-hardening/src/lib.rs b/codex-rs/process-hardening/src/lib.rs
 index f500e15d41..589f89d6c2 100644
 --- a/codex-rs/process-hardening/src/lib.rs
@@ -558,7 +984,7 @@ index f500e15d41..589f89d6c2 100644
  const SET_RLIMIT_CORE_FAILED_EXIT_CODE: i32 = 7;
  
 diff --git a/codex-rs/tui/Cargo.toml b/codex-rs/tui/Cargo.toml
-index ea0894b3e1..1539731193 100644
+index 47968b8694..139f66b511 100644
 --- a/codex-rs/tui/Cargo.toml
 +++ b/codex-rs/tui/Cargo.toml
 @@ -167,7 +167,7 @@ winsplit = "0.1"
@@ -684,10 +1110,10 @@ index 17eee61566..f751c7bd14 100644
      result: Result<String, arboard::Error>,
      deadline: Instant,
 diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
-index a3fb5447b0..f877946472 100644
+index 147ff230b0..043bcd6cdc 100644
 --- a/codex-rs/tui/src/lib.rs
 +++ b/codex-rs/tui/src/lib.rs
-@@ -2259,7 +2259,7 @@ async fn load_config_or_exit_with_fallback_cwd(
+@@ -2349,7 +2349,7 @@ async fn load_config_or_exit_with_fallback_cwd(
              if let Some(worktree) = worktree {
                  worktree.report_startup_failure();
              }
@@ -696,7 +1122,7 @@ index a3fb5447b0..f877946472 100644
          }
      }
  }
-@@ -2334,7 +2334,7 @@ async fn load_bootstrap_config_or_exit(
+@@ -2424,7 +2424,7 @@ async fn load_bootstrap_config_or_exit(
              } else {
                  eprintln!("Error loading config.toml: {err}");
              }

@@ -1,28 +1,39 @@
+diff --git a/build.zig b/build.zig
+index 6070ed8..463bf93 100644
 --- a/build.zig
 +++ b/build.zig
-@@ -67,6 +67,19 @@
-     exe.root_module.addImport("build_options", build_options.createModule());
+@@ -72,6 +72,26 @@ pub fn build(b: *std.Build) void {
  
      b.installArtifact(exe);
-+
+ 
++    // Zig 0.17's Mach-O linker cannot resolve libSystem's re-exports from the
++    // iPhoneOS SDK, so device builds emit an archive for Apple's linker instead.
++    const embedded_static = b.option(bool, "embedded-static", "Build fx-embedded as a static archive for an external linker") orelse false;
 +    const embedded = b.addLibrary(.{
 +        .name = "fx-embedded",
-+        .linkage = .dynamic,
++        .linkage = if (embedded_static) .static else .dynamic,
 +        .root_module = exe.root_module,
 +    });
-+    embedded.install_name = "@rpath/FxEmbedded.framework/FxEmbedded";
-+    // Leave room after the load commands: Xcode adds LC_CODE_SIGNATURE when
-+    // it signs the embedded framework, which would otherwise overwrite __text.
-+    embedded.headerpad_max_install_names = true;
++    if (embedded_static) {
++        embedded.bundle_compiler_rt = true;
++    } else {
++        embedded.install_name = "@rpath/FxEmbedded.framework/FxEmbedded";
++        // Leave room after the load commands: Xcode adds LC_CODE_SIGNATURE when
++        // it signs the embedded framework, which would otherwise overwrite __text.
++        embedded.headerpad_max_install_names = true;
++    }
 +    const embedded_install = b.addInstallArtifact(embedded, .{});
 +    const embedded_step = b.step("fx-embedded", "Build experimental embedded C entry point");
 +    embedded_step.dependOn(&embedded_install.step);
- 
++
      const run_cmd = b.addRunArtifact(exe);
      run_cmd.step.dependOn(b.getInstallStep());
+     run_cmd.addPassthruArgs();
+diff --git a/src/acp/jsonrpc.zig b/src/acp/jsonrpc.zig
+index 62568fb..30fe026 100644
 --- a/src/acp/jsonrpc.zig
 +++ b/src/acp/jsonrpc.zig
-@@ -195,12 +195,12 @@
+@@ -210,12 +210,12 @@ pub const Writer = struct {
      };
  
      pub fn init() Writer {
@@ -37,7 +48,7 @@
              .callback = .{
                  .context = context,
                  .write_fn = write_fn,
-@@ -304,12 +304,12 @@
+@@ -319,12 +319,12 @@ pub const Reader = struct {
      // backend and let the host's fd_read import suspend through JSPI.
      fn readStdin(_: ?*anyopaque, destination: []u8) usize {
          if (comptime host_target.is_wasm) {
@@ -52,9 +63,11 @@
      }
  
      fn readFromSource(self: *Reader) usize {
+diff --git a/src/core/app/app_entry_runtime.zig b/src/core/app/app_entry_runtime.zig
+index 8bcd49f..740c947 100644
 --- a/src/core/app/app_entry_runtime.zig
 +++ b/src/core/app/app_entry_runtime.zig
-@@ -439,11 +439,11 @@
+@@ -530,11 +530,11 @@ fn getenvDefault(_: ?*anyopaque, key: []const u8) ?[]const u8 {
  }
  
  fn writeRealStderr(_: ?*anyopaque, text: []const u8) !void {
@@ -67,10 +80,38 @@
 +    try io_mod.standardFile(1).writeStreamingAll(io_mod.getIo(), text);
  }
  
- fn formatResumeHandoff(buffer: []u8, session_id: []const u8) ![]const u8 {
+ fn formatResumeHandoff(buffer: []u8, session_id: []const u8, sessions_v2: bool) ![]const u8 {
+diff --git a/src/core/auth/chatgpt_oauth.zig b/src/core/auth/chatgpt_oauth.zig
+index 48fa618..8115038 100644
+--- a/src/core/auth/chatgpt_oauth.zig
++++ b/src/core/auth/chatgpt_oauth.zig
+@@ -742,7 +742,7 @@ fn queryValueAlloc(alloc: Allocator, query: []const u8, key: []const u8) ![]u8 {
+ }
+ 
+ fn writeStdout(text: []const u8) !void {
+-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
++    try io_mod.standardFile(1).writeStreamingAll(io_mod.getIo(), text);
+ }
+ 
+ test "ChatGPT E2E OAuth endpoint overrides accept only loopback HTTP" {
+diff --git a/src/core/auth/grok_oauth.zig b/src/core/auth/grok_oauth.zig
+index 3bc43af..a93663f 100644
+--- a/src/core/auth/grok_oauth.zig
++++ b/src/core/auth/grok_oauth.zig
+@@ -838,7 +838,7 @@ fn queryValueAlloc(alloc: Allocator, query: []const u8, key: []const u8) ![]u8 {
+ }
+ 
+ fn writeStdout(text: []const u8) !void {
+-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
++    try io_mod.standardFile(1).writeStreamingAll(io_mod.getIo(), text);
+ }
+ 
+ test "Grok E2E OAuth endpoint overrides accept only loopback HTTP" {
+diff --git a/src/core/auth/login_flow.zig b/src/core/auth/login_flow.zig
+index 84a3eb0..f3dbff9 100644
 --- a/src/core/auth/login_flow.zig
 +++ b/src/core/auth/login_flow.zig
-@@ -899,7 +899,7 @@
+@@ -1088,7 +1088,7 @@ const BrowserOpenPrompt = struct {
      opened: bool = false,
  
      fn init(url: []const u8) !BrowserOpenPrompt {
@@ -79,7 +120,7 @@
          return .{
              .url = url,
              .enabled = browserOpenEnabled(io_mod.getenv("FX_NO_OPEN_BROWSER") != null, stdin_is_tty, host.current()),
-@@ -1139,7 +1139,7 @@
+@@ -1328,7 +1328,7 @@ fn selectTeamInteractive(alloc: Allocator, teams: []const Team, default_index: u
  }
  
  fn canUseInteractiveTeamPicker() bool {
@@ -88,7 +129,7 @@
      return stdin_tty and std.c.isatty(std.posix.STDOUT_FILENO) != 0;
  }
  
-@@ -1377,13 +1377,13 @@
+@@ -1670,13 +1670,13 @@ test "login session transfer cleans up allocation failures" {
  
  fn readLine(alloc: Allocator) ![]u8 {
      var read_buf: [1024]u8 = undefined;
@@ -104,9 +145,11 @@
  }
  
  fn writeStdoutFmt(comptime fmt: []const u8, args: anytype) !void {
+diff --git a/src/core/cli/cli_ask.zig b/src/core/cli/cli_ask.zig
+index bf4b175..8420285 100644
 --- a/src/core/cli/cli_ask.zig
 +++ b/src/core/cli/cli_ask.zig
-@@ -3013,7 +3013,7 @@
+@@ -3974,7 +3974,7 @@ fn readAskTerminalLine(
  
  fn readOwnedStdinLine(alloc: Allocator) anyerror![]u8 {
      var read_buffer: [64 * 1024]u8 = undefined;
@@ -115,7 +158,7 @@
      const line = try reader.interface.takeDelimiter('\n') orelse return error.EndOfStream;
      return alloc.dupe(u8, line);
  }
-@@ -3256,7 +3256,7 @@
+@@ -4278,7 +4278,7 @@ fn readPromptFromStdinSourceWithLimit(
  ) ![]u8 {
      const input = switch (stdin) {
          .real => blk: {
@@ -124,7 +167,7 @@
              break :blk try readPromptFromStdin(alloc, resource_byte_limit);
          },
          .tty => return error.MissingPrompt,
-@@ -3280,7 +3280,7 @@
+@@ -4302,7 +4302,7 @@ fn readPromptFromStdinSourceWithLimit(
  fn readPromptFromStdin(alloc: Allocator, resource_byte_limit: usize) ![]u8 {
      const zio = io_mod.getIo();
      var read_buf: [8192]u8 = undefined;
@@ -133,7 +176,7 @@
      return readPromptFromReader(alloc, &r.interface, resource_byte_limit);
  }
  
-@@ -3473,7 +3473,7 @@
+@@ -4535,7 +4535,7 @@ fn promptRealPermissionApproval(
      notify_attention: NotifyAttentionFn,
  ) !PermissionApprovalPromptResult {
      const zio = io_mod.getIo();
@@ -142,7 +185,7 @@
      if (!stdin_tty) return .unavailable;
  
      try write_stderr(stderr_ctx, "fx wants to run:\n  ");
-@@ -3482,7 +3482,7 @@
+@@ -4544,7 +4544,7 @@ fn promptRealPermissionApproval(
      notify_attention(attention_ctx);
  
      var read_buf: [256]u8 = undefined;
@@ -151,7 +194,7 @@
      const line = reader.interface.takeDelimiter('\n') catch return .deny;
      const answer = std.mem.trim(u8, line orelse "", " \t\r\n");
      if (answer.len == 1 and (answer[0] == 'y' or answer[0] == 'Y')) return .approve;
-@@ -3490,23 +3490,23 @@
+@@ -4552,23 +4552,23 @@ fn promptRealPermissionApproval(
  }
  
  fn realStderrIsTty(_: ?*anyopaque) bool {
@@ -180,9 +223,11 @@
  }
  
  const TestCapture = struct {
+diff --git a/src/core/cli/cli_replay.zig b/src/core/cli/cli_replay.zig
+index b390b01..cbcde43 100644
 --- a/src/core/cli/cli_replay.zig
 +++ b/src/core/cli/cli_replay.zig
-@@ -452,11 +452,11 @@
+@@ -453,11 +453,11 @@ fn argsContainJson(args: []const [:0]const u8) bool {
  
  const ProcessOutput = struct {
      fn writeStdout(_: *@This(), text: []const u8) !void {
@@ -196,35 +241,46 @@
      }
  };
  
+diff --git a/src/core/cli/cli_surface.zig b/src/core/cli/cli_surface.zig
+index 7892f86..3ea1eab 100644
 --- a/src/core/cli/cli_surface.zig
 +++ b/src/core/cli/cli_surface.zig
-@@ -1733,16 +1733,16 @@
+@@ -2364,16 +2364,16 @@ fn doctorSnapshotFromRuntime(snapshot: doctor_runtime.Snapshot) output_contracts
  
  fn writeRealStdout(_: ?*anyopaque, text: []const u8) !void {
-     if (comptime builtin.os.tag != .windows) {
+     if (comptime builtin.target.os.tag != .windows) {
 -        return writeFdAll(std.posix.STDOUT_FILENO, text);
--    }
--    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
 +        return writeFdAll(io_mod.standardFile(1).handle, text);
-+    }
+     }
+-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
 +    try io_mod.standardFile(1).writeStreamingAll(io_mod.getIo(), text);
  }
  
  fn writeRealStderr(_: ?*anyopaque, text: []const u8) !void {
-     if (comptime builtin.os.tag != .windows) {
+     if (comptime builtin.target.os.tag != .windows) {
 -        return writeFdAll(std.posix.STDERR_FILENO, text);
--    }
--    try std.Io.File.stderr().writeStreamingAll(io_mod.getIo(), text);
 +        return writeFdAll(io_mod.standardFile(2).handle, text);
-+    }
+     }
+-    try std.Io.File.stderr().writeStreamingAll(io_mod.getIo(), text);
 +    try io_mod.standardFile(2).writeStreamingAll(io_mod.getIo(), text);
  }
  
  fn writeFdAll(fd: std.posix.fd_t, text: []const u8) !void {
---- a/src/core/permissions/sandbox.zig
-+++ b/src/core/permissions/sandbox.zig
-@@ -220,13 +220,13 @@
-     if (std.c.setsid() == -1) return error.ForegroundSessionSetupFailed;
+diff --git a/src/core/execution/command_runner.zig b/src/core/execution/command_runner.zig
+index c99e78d..9146267 100644
+--- a/src/core/execution/command_runner.zig
++++ b/src/core/execution/command_runner.zig
+@@ -138,7 +138,7 @@ fn readForegroundSessionInputExact(buffer: []u8) !void {
+     const zio = io_mod.getIo();
+     var offset: usize = 0;
+     while (offset < buffer.len) {
+-        const read_len = std.Io.File.stdin().readStreaming(
++        const read_len = io_mod.standardFile(0).readStreaming(
+             zio,
+             &.{buffer[offset..]},
+         ) catch |err| switch (err) {
+@@ -166,7 +166,7 @@ pub fn runForegroundSessionBootstrap(args: []const [:0]const u8) !void {
+     if (command_session == -1) return error.ForegroundSessionSetupFailed;
  
      const zio = io_mod.getIo();
 -    try std.Io.File.stderr().writeStreamingAll(
@@ -232,14 +288,7 @@
          zio,
          &.{foreground_session_ready_byte},
      );
- 
-     var release: [1]u8 = undefined;
--    const release_len = std.Io.File.stdin().readStreaming(
-+    const release_len = io_mod.standardFile(0).readStreaming(
-         zio,
-         &.{&release},
-     ) catch |err| switch (err) {
-@@ -252,7 +252,7 @@
+@@ -676,7 +676,7 @@ fn writeForegroundSessionReplaceFailure(
          foreground_session_replace_failure_prefix ++ "{s}:{s}\n",
          .{ nonce, @errorName(err) },
      ) catch foreground_session_replace_failure_prefix ++ "unknown\n";
@@ -247,7 +296,9 @@
 +    io_mod.standardFile(2).writeStreamingAll(io_mod.getIo(), message) catch {};
  }
  
- /// Resolves auto backend selection from host OS and locally available tools.
+ fn exitForegroundSessionSupervisor(term: std.process.Child.Term) noreturn {
+diff --git a/src/core/shared/io.zig b/src/core/shared/io.zig
+index a1c97c3..0621de9 100644
 --- a/src/core/shared/io.zig
 +++ b/src/core/shared/io.zig
 @@ -1,5 +1,6 @@
@@ -257,9 +308,9 @@
  const darwin_process_spawn = @import("darwin_process_spawn.zig");
  
  pub const RawEnviron = [*:null]const ?[*:0]const u8;
-@@ -15,12 +16,41 @@
- var global_environ_block: ?std.process.Environ.Block = null;
- var global_raw_environ: ?RawEnviron = null;
+@@ -19,12 +20,42 @@ var global_raw_environ: ?RawEnviron = null;
+ // each use and no pointer to it is kept.
+ var global_libc_environ: bool = false;
  
 +// Descriptors are borrowed from the host for one serialized invocation.
 +var standard_files: ?[3]std.posix.fd_t = null;
@@ -287,10 +338,11 @@
 +    global_environ = null;
 +    global_environ_block = null;
 +    global_raw_environ = null;
++    global_libc_environ = false;
 +}
 +
  pub fn setIo(zio: std.Io) void {
-     real_io = process_io_for(builtin.os.tag, zio);
+     real_io = process_io_for(builtin.target.os.tag, zio);
  }
  
  fn process_io_for(comptime os_tag: std.Target.Os.Tag, zio: std.Io) std.Io {
@@ -300,7 +352,7 @@
  }
  
  pub fn getIo() std.Io {
-@@ -231,7 +261,11 @@
+@@ -435,7 +466,11 @@ pub fn setLibcEnviron() void {
  pub fn getenv(key: []const u8) ?[]const u8 {
      if (global_environ) |m| return m.get(key);
      if (global_environ_block) |block| return getenvFromBlock(block, key);
@@ -310,23 +362,41 @@
 +        if (comptime builtin.output_mode == .Lib) return getenvFromRaw(raw, key);
 +        return getenvFromLibc(key) orelse getenvFromRaw(raw, key);
 +    }
-     return null;
+     if (global_libc_environ) {
+         if (getenvFromLibc(key)) |value| return value;
+         // getenvFromLibc copies the key into a 128-byte buffer.
+@@ -468,6 +503,10 @@ pub fn e2eFailIfDurableMutationAttempted() void {
+     std.process.exit(86);
  }
  
-@@ -239,6 +273,10 @@
-     const enabled = getenv("FX_E2E_FAIL_ON_DURABLE_MUTATION") orelse return;
-     if (!std.mem.eql(u8, enabled, "1")) return;
-     std.process.exit(86);
-+}
-+
 +pub fn rawEnvironment() ?RawEnviron {
 +    return global_raw_environ;
- }
- 
++}
++
  pub fn environMap() ?*const std.process.Environ.Map {
+     return global_environ;
+ }
+diff --git a/src/core/slack/install.zig b/src/core/slack/install.zig
+index 6149c58..20d70d4 100644
+--- a/src/core/slack/install.zig
++++ b/src/core/slack/install.zig
+@@ -89,9 +89,9 @@ pub fn run(alloc: Allocator, action: Action, transport: transport_mod.Provider,
+         var state_buf: [43]u8 = undefined;
+         const state = std.base64.url_safe_no_pad.Encoder.encode(&state_buf, &entropy);
+         const start_url = try alloc.print("{s}/api/slack/install?state={s}&challenge={s}&port={d}", .{ origin, state, challenge, listener.socket.address.getPort() });
+-        try std.Io.File.stderr().writeStreamingAll(io.getIo(), "Authorize the workspace installation in your browser. Keep fx running.\n");
++        try io.standardFile(2).writeStreamingAll(io.getIo(), "Authorize the workspace installation in your browser. Keep fx running.\n");
+         if (io.getenv("FX_NO_OPEN_BROWSER") != null or !try opener.open(alloc, start_url)) {
+-            try std.Io.File.stderr().writeStreamingAll(io.getIo(), try alloc.print("Open on this computer: {s}\n", .{start_url}));
++            try io.standardFile(2).writeStreamingAll(io.getIo(), try alloc.print("Open on this computer: {s}\n", .{start_url}));
+         }
+         var context = oauth.FormCallbackContext{
+             .expected_state = state,
+diff --git a/src/core/upgrade/upgrade_runtime.zig b/src/core/upgrade/upgrade_runtime.zig
+index ef06825..17c3d08 100644
 --- a/src/core/upgrade/upgrade_runtime.zig
 +++ b/src/core/upgrade/upgrade_runtime.zig
-@@ -326,7 +326,7 @@
+@@ -330,7 +330,7 @@ fn progressDownloadUpdate(ctx: *anyopaque, downloaded: u64, total: ?u64) void {
  }
  
  fn progressWait(done: *std.atomic.Value(bool), progress: *ProgressState, worker_result: *const WorkerResult, current: []const u8) void {
@@ -335,6 +405,8 @@
      const zio = io_mod.getIo();
      var buf: [128]u8 = undefined;
      var rendered_row = false;
+diff --git a/src/main.zig b/src/main.zig
+index e65cf30..e6361e1 100644
 --- a/src/main.zig
 +++ b/src/main.zig
 @@ -1,6 +1,7 @@
@@ -344,17 +416,27 @@
 +const embedded_process = @import("core/shared/embedded_process.zig");
  const io_mod = @import("core/shared/io.zig");
  
- pub const version = "0.4.5";
-@@ -551,6 +552,8 @@
-     pub fn init(alloc: Allocator, launch: *cli_surface.InteractiveLaunch) !Self {
+ pub const version = "0.0.14";
+@@ -626,12 +627,17 @@ const App = struct {
+     ) !Self {
          var app = Self{
              .alloc = alloc,
-+            .shell = .{ .stdout_file = io_mod.standardFile(1) },
 +            .terminal = .{ .stdin_fd = io_mod.standardFile(0).handle },
+             .auth = undefined,
+             .usage_dashboard = undefined,
+             .session_persistence = undefined,
+             .input_runtime = undefined,
+             .session = undefined,
+-            .shell = TranscriptRuntime.init(),
++            .shell = blk: {
++                var shell = TranscriptRuntime.init();
++                shell.stdout_file = io_mod.standardFile(1);
++                break :blk shell;
++            },
              .lifecycle_runtime = hooks.Runtime.init(alloc),
-             .background = BackgroundRuntime.init(if (comptime host_target.is_wasm)
-                 background_process_provider.unavailable_provider
-@@ -858,7 +861,7 @@
+             .terminal_client = terminal_client_runtime.Runtime.init(if (comptime host_target.is_wasm)
+                 process_provider.unavailable_provider
+@@ -1036,7 +1042,7 @@ const App = struct {
          };
  
          const io = io_mod.getIo();
@@ -363,7 +445,7 @@
          var child = std.process.spawn(io, .{
              .argv = argv,
              .stdin = .inherit,
-@@ -866,7 +869,7 @@
+@@ -1044,7 +1050,7 @@ const App = struct {
              .stderr = .inherit,
          }) catch return error.ExternalInteractiveFailed;
          const term = child.wait(io) catch return error.ExternalInteractiveFailed;
@@ -372,7 +454,7 @@
  
          try self.terminal.captureOriginalTermios();
          try self.terminal.enableRawMode();
-@@ -2645,7 +2648,19 @@
+@@ -3446,7 +3452,19 @@ const App = struct {
  
  comptime {
      if (!builtin.is_test and !host_target.is_wasm) {
@@ -393,15 +475,12 @@
      }
  }
  
-@@ -2685,11 +2693,25 @@
+@@ -3486,11 +3504,25 @@ pub fn runWasmTerminal(init: std.process.Init) !void {
  }
  
  pub fn main(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) callconv(.c) c_int {
 -    mainC(c_argc, c_argv, c_envp) catch return 1;
 -    return 0;
--}
--
--fn mainC(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) !void {
 +    if (c_argc < 0) return 2;
 +    if (comptime builtin.output_mode == .Lib) {
 +        io_mod.clearBorrowedState();
@@ -409,8 +488,9 @@
 +        return mainC(c_argc, c_argv, c_envp) catch 1;
 +    }
 +    exitFast(mainC(c_argc, c_argv, c_envp) catch 1);
-+}
-+
+ }
+ 
+-fn mainC(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) !void {
 +fn runEmbedded(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char, input: c_int, output: c_int, err: c_int) callconv(.c) c_int {
 +    // Require dedicated descriptors; never redirect or close the app's 0/1/2.
 +    if (c_argc < 0 or input < 3 or output < 3 or err < 3) return 2;
@@ -424,25 +504,7 @@
      const raw_args = rawArgs(c_argc, c_argv);
      const raw_env: RawEnviron = @ptrCast(c_envp);
  
-@@ -2704,7 +2726,7 @@
-             defer threaded.deinit();
-             io_mod.setIo(threaded.io());
-             try terminal_tmux_session.runCapture(raw_args);
--            return;
-+            return 0;
-         }
-         if (terminal_tmux_session.isLauncherModeRaw(raw_args)) {
-             io_mod.setRawEnviron(raw_env);
-@@ -2720,7 +2742,7 @@
-                 background_process.provider,
-                 raw_args,
-             );
--            return;
-+            return 0;
-         }
-         if (terminal_native_session.isControlModeRaw(raw_args)) {
-             io_mod.setRawEnviron(raw_env);
-@@ -2732,7 +2754,7 @@
+@@ -3505,7 +3537,7 @@ fn mainC(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) !v
              defer threaded.deinit();
              io_mod.setIo(threaded.io());
              try terminal_native_session.runControlMarker(raw_args);
@@ -451,19 +513,10 @@
          }
          if (terminal_native_session.isLauncherModeRaw(raw_args)) {
              io_mod.setRawEnviron(raw_env);
-@@ -2744,7 +2766,7 @@
+@@ -3517,14 +3549,14 @@ fn mainC(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) !v
              defer threaded.deinit();
              io_mod.setIo(threaded.io());
              try terminal_native_session.runLauncher(processAllocator());
--            return;
-+            return 0;
-         }
-         if (terminal_host.isInternalModeRaw(raw_args)) {
-             io_mod.setRawEnviron(raw_env);
-@@ -2763,14 +2785,14 @@
-                     background_process.provider,
-                 ),
-             );
 -            return;
 +            return 0;
          }
@@ -478,30 +531,24 @@
          }
      }
  
-@@ -2786,17 +2808,17 @@
+@@ -3540,13 +3572,13 @@ fn mainC(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) !v
          defer threaded.deinit();
          io_mod.setIo(threaded.io());
-         try sandbox.runForegroundSessionBootstrap(cli_args);
+         try command_runner.runForegroundSessionBootstrap(cli_args);
 -        return;
 +        return 0;
      }
-     _ = cli_surface.recordRequested(cli_args) catch {
-         try writeStderrFast(cli_surface.record_modifier_usage);
--        exitFast(1);
-+        return 1;
-     };
      if (cli_args.len > 0 and isTopLevelHelp(cli_args)) {
          try writeTopLevelHelpFast(raw_env);
 -        exitFast(0);
--    }
--    try runNonBenchmark(raw_args, raw_env, cli_args);
 +        return 0;
-+    }
+     }
+-    try runNonBenchmark(raw_args, raw_env, cli_args);
 +    return runNonBenchmark(raw_args, raw_env, cli_args);
  }
  
  fn writeTopLevelHelpFast(raw_env: RawEnviron) !void {
-@@ -2814,7 +2836,7 @@
+@@ -3564,13 +3596,13 @@ fn writeTopLevelHelpFast(raw_env: RawEnviron) !void {
      try writeStdoutFast(text);
  }
  
@@ -510,15 +557,42 @@
      io_mod.setRawEnviron(raw_env);
  
      const alloc = processAllocator();
-@@ -2855,12 +2877,12 @@
- 
-             const outcome = try app_entry_runtime.runInteractive(App, alloc, &owned_launch);
-             switch (outcome) {
--                .returned => return,
--                .exit => |code| std.process.exit(code),
-+                .returned => return 0,
-+                .exit => |code| return code,
-             }
+     const auth_mode = credentials.parseAuthMode(rawEnvValue(raw_env, "FX_AUTH_MODE")) catch {
+         try writeStderrFast("fx: FX_AUTH_MODE must be local or host-managed\n");
+-        exitFast(1);
++        return 1;
+     };
+     const cfg = if (cli_args.len == 0)
+         emptyEntryConfig(auth_mode)
+@@ -3596,6 +3628,25 @@ fn runNonBenchmark(raw_args: []const [*:0]const u8, raw_env: RawEnviron, cli_arg
+         .interactive => |launch| {
+             const env_block = environBlockFromRaw(raw_env);
+             const process_args = argsFromRaw(raw_args);
++            if (comptime builtin.output_mode == .Lib) {
++                // An embedded host cannot end the process to reclaim what
++                // interactive shutdown leaves behind. Threads that can still be
++                // waiting on DNS, the network or a disk scan reference the app
++                // and its Io, so both live on the heap and are not freed.
++                const threaded = try alloc.create(std.Io.Threaded);
++                threaded.* = std.Io.Threaded.init(alloc, .{
++                    .argv0 = .init(process_args),
++                    .environ = .{ .block = env_block },
++                });
++                io_mod.setIo(threaded.io());
++                var owned_launch = launch;
++                const app = try alloc.create(App);
++                const outcome = app_entry_runtime.runInteractive(App, app, alloc, &owned_launch, auth_mode) catch return 1;
++                return switch (outcome) {
++                    .returned => 0,
++                    .exit => |code| code,
++                };
++            }
+             var threaded = std.Io.Threaded.init(alloc, .{
+                 .argv0 = .init(process_args),
+                 .environ = .{ .block = env_block },
+@@ -3615,8 +3666,8 @@ fn runNonBenchmark(raw_args: []const [*:0]const u8, raw_env: RawEnviron, cli_arg
+                 .exit => |code| code,
+             });
          },
 -        .returned => exitFast(0),
 -        .exit => |code| exitFast(code),
@@ -527,8 +601,8 @@
      }
  }
  
-@@ -2983,13 +3005,13 @@
-     if (comptime builtin.os.tag != .windows) {
+@@ -3739,13 +3790,13 @@ fn writeStdoutFast(text: []const u8) !void {
+     if (comptime builtin.target.os.tag != .windows) {
          var remaining = text;
          while (remaining.len > 0) {
 -            const written = std.c.write(std.posix.STDOUT_FILENO, remaining.ptr, remaining.len);
@@ -543,8 +617,8 @@
  }
  
  fn writeStderrFast(text: []const u8) !void {
-@@ -2997,13 +3019,13 @@
-     if (comptime builtin.os.tag != .windows) {
+@@ -3753,13 +3804,13 @@ fn writeStderrFast(text: []const u8) !void {
+     if (comptime builtin.target.os.tag != .windows) {
          var remaining = text;
          while (remaining.len > 0) {
 -            const written = std.c.write(std.posix.STDERR_FILENO, remaining.ptr, remaining.len);
@@ -559,28 +633,11 @@
  }
  
  fn exitFast(code: u8) noreturn {
---- a/src/terminal_client_fixture.zig
-+++ b/src/terminal_client_fixture.zig
-@@ -723,7 +723,7 @@
-         }
-     }
-     try output.writer.writeAll("}\n");
--    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), output.written());
-+    try io_mod.standardFile(1).writeStreamingAll(io_mod.getIo(), output.written());
- }
- 
- fn writeJson(alloc: Allocator, value: anytype) !void {
-@@ -731,5 +731,5 @@
-     defer output.deinit();
-     try std.json.Stringify.value(value, .{}, &output.writer);
-     try output.writer.writeByte('\n');
--    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), output.written());
--}
-+    try io_mod.standardFile(1).writeStreamingAll(io_mod.getIo(), output.written());
-+}
+diff --git a/src/ui/ask_presentation.zig b/src/ui/ask_presentation.zig
+index 7f80405..fab8bd5 100644
 --- a/src/ui/ask_presentation.zig
 +++ b/src/ui/ask_presentation.zig
-@@ -40,7 +40,7 @@
+@@ -40,7 +40,7 @@ pub const Runtime = struct {
              alloc,
              user,
              no_color,
@@ -589,28 +646,11 @@
              layout,
              cursor,
              shell_runtime.detectSyncUpdatesEnabled(alloc),
---- a/src/ui/render.zig
-+++ b/src/ui/render.zig
-@@ -529,14 +529,14 @@
- };
- 
- fn setTerminalTitleModel(_: ?*anyopaque, model: []const u8) void {
--    const stdout = std.Io.File.stdout();
-+    const stdout = io_mod.standardFile(1);
-     stdout.writeStreamingAll(io_mod.getIo(), "\x1b]2;fx · ") catch return;
-     stdout.writeStreamingAll(io_mod.getIo(), model) catch return;
-     stdout.writeStreamingAll(io_mod.getIo(), "\x07") catch return;
- }
- 
- fn clearTerminalTitleProvider(_: ?*anyopaque) void {
--    const stdout = std.Io.File.stdout();
-+    const stdout = io_mod.standardFile(1);
-     stdout.writeStreamingAll(io_mod.getIo(), "\x1b]2;\x07") catch return;
- }
- 
+diff --git a/src/ui/shell_runtime.zig b/src/ui/shell_runtime.zig
+index 8969a72..7d524ed 100644
 --- a/src/ui/shell_runtime.zig
 +++ b/src/ui/shell_runtime.zig
-@@ -181,7 +181,7 @@
+@@ -173,7 +173,7 @@ pub const TerminalState = struct {
              // existing shell viewport, so there are no launch rows to preserve.
              return .{ .row = 1, .col = 1 };
          }
@@ -619,16 +659,16 @@
          try stdout_file.writeStreamingAll(io_mod.getIo(), "\x1b[6n");
  
          var buf: [64]u8 = undefined;
-@@ -210,7 +210,7 @@
+@@ -202,7 +202,7 @@ pub const TerminalState = struct {
          if (io_mod.getenv("TMUX") == null) return;
          const pane = io_mod.getenv("TMUX_PANE") orelse return;
  
 -        var stdout_file = std.Io.File.stdout();
 +        var stdout_file = io_mod.standardFile(1);
-         stdout_file.writeStreamingAll(io_mod.getIo(), "\x1b[0m\x1b[3J\x1b[2J\x1b[H") catch |err| {
+         stdout_file.writeStreamingAll(io_mod.getIo(), "\x1b[0m\x1b[2J\x1b[3J\x1b[H") catch |err| {
              debug_trace.logf("resize", "tmux_clear_screen_failed pane={s} err={s}", .{ pane, @errorName(err) });
              return;
-@@ -223,33 +223,33 @@
+@@ -215,33 +215,33 @@ pub const TerminalState = struct {
          _: TerminalState,
          protocol: cursor_probe.Protocol,
      ) !void {
@@ -662,20 +702,22 @@
      }
  
      pub fn read(self: TerminalState, out: []u8) !usize {
-         if (comptime builtin.os.tag == .wasi) {
+         if (comptime builtin.target.os.tag == .wasi) {
 -            return std.Io.File.stdin().readStreaming(io_mod.getIo(), &.{out});
 +            return io_mod.standardFile(0).readStreaming(io_mod.getIo(), &.{out});
          }
          return std.posix.read(self.stdin_fd, out);
      }
+diff --git a/src/ui/terminal/theme_detection.zig b/src/ui/terminal/theme_detection.zig
+index def46f9..7bd1d90 100644
 --- a/src/ui/terminal/theme_detection.zig
 +++ b/src/ui/terminal/theme_detection.zig
-@@ -37,7 +37,7 @@
- }
- 
+@@ -50,7 +50,7 @@ pub fn detectTheme(_: std.mem.Allocator, terminal_state: *const shell_runtime.Te
+ /// query then costs one round trip instead of the whole timeout, which stays
+ /// only for terminals that answer neither.
  fn queryTerminalBackground(terminal_state: *const shell_runtime.TerminalState) ?TerminalBackground {
 -    var stdout_file = std.Io.File.stdout();
 +    var stdout_file = io_mod.standardFile(1);
-     stdout_file.writeStreamingAll(io_mod.getIo(), terminal_sequences.theme_background_query) catch return null;
+     stdout_file.writeStreamingAll(io_mod.getIo(), terminal_sequences.theme_background_query_with_fence) catch return null;
  
-     var buf: [64]u8 = undefined;
+     // Room for the longest background reply plus a full device attributes list.

@@ -8,22 +8,46 @@
 // cli.js is not redistributable and is never in the repo or app bundle: the
 // test copies it into the app container at run time from
 // $BERRRY_CLAUDE_TEST_CLI (pass as TEST_RUNNER_BERRRY_CLAUDE_TEST_CLI), else
-// the dev checkout's vibe/claude-node/cli.js. Skipped when neither exists.
+// the newest flattened bundle from tools/ios/prepare-claude-ios.sh
+// (build/claude-ios/<version>/cli.js), else the dev checkout's old single-file
+// vibe/claude-node/cli.js. Skipped when none exists.
 @interface ClaudeCommandTests : XCTestCase
 @end
 @implementation ClaudeCommandTests
+static NSString *const kCheckout = @"/Users/vg/Documents/projects/phone/minimal-phone";
+
+// Newest build/claude-ios/<version>/cli.js (versions compared numerically).
+static NSString *FlatBundle(void) {
+    NSString *dir = [kCheckout stringByAppendingPathComponent:@"build/claude-ios"];
+    NSString *best = nil;
+    for (NSString *v in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+        NSString *cli = [[dir stringByAppendingPathComponent:v] stringByAppendingPathComponent:@"cli.js"];
+        if (![NSFileManager.defaultManager fileExistsAtPath:cli]) continue;
+        if (!best || [v compare:best.stringByDeletingLastPathComponent.lastPathComponent options:NSNumericSearch] == NSOrderedDescending) best = cli;
+    }
+    return best;
+}
+
 - (void)setUp {
-    NSString *source = NSProcessInfo.processInfo.environment[@"BERRRY_CLAUDE_TEST_CLI"]
-        ?: @"/Users/vg/Documents/projects/phone/minimal-phone/vibe/claude-node/cli.js";
+    NSString *source = NSProcessInfo.processInfo.environment[@"BERRRY_CLAUDE_TEST_CLI"] ?: FlatBundle()
+        ?: [kCheckout stringByAppendingPathComponent:@"vibe/claude-node/cli.js"];
     NSString *target = BerrryClaudeScriptPath(@{});
     NSFileManager *fm = NSFileManager.defaultManager;
     if (![fm fileExistsAtPath:source]) return;
     NSDictionary *a = [fm attributesOfItemAtPath:source error:nil], *b = [fm attributesOfItemAtPath:target error:nil];
-    if (b && a.fileSize == b.fileSize) return;
+    if (b && a.fileSize == b.fileSize && [a.fileModificationDate isEqual:b.fileModificationDate]) return;
     [fm createDirectoryAtPath:target.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
     [fm removeItemAtPath:target error:nil];
     NSError *error;
     XCTAssertTrue([fm copyItemAtPath:source toPath:target error:&error], @"%@", error);
+    [fm setAttributes:@{NSFileModificationDate: a.fileModificationDate} ofItemAtPath:target error:nil];
+}
+
+- (BOOL)haveFlatBundle {
+    NSFileHandle *h = [NSFileHandle fileHandleForReadingAtPath:BerrryClaudeScriptPath(@{})];
+    NSString *head = [[NSString alloc] initWithData:[h readDataOfLength:64] encoding:NSUTF8StringEncoding];
+    [h closeFile];
+    return [head hasPrefix:@"// berrry-claude-ios-flat "];
 }
 
 - (BOOL)haveBundle {
@@ -141,6 +165,40 @@
     XCTAssertTrue([out containsString:@"fetch start POST https://api.anthropic.com/v1/messages"], @"%@", out);
     XCTAssertTrue([out containsString:@"/v1/messages?beta=true -> 401"], @"%@", out);
     NSLog(@"claude -p transcript:\n%@", out);
+    [terminal stop]; close(terminal.clientFD);
+}
+
+// Account login (Claude subscription OAuth), as typed in the terminal:
+// `auth status` works logged out; `auth login` starts its loopback listener,
+// prints the authorize URL and waits on stdin for the pasted code#state; a
+// bogus code comes back as the token endpoint's error, not a crash. Then a
+// credentials file in the config dir is picked up by `auth status`.
+// Needs the network (claude.com token endpoint). 2.1.28x+ (flat bundle) only.
+- (void)testClaudeAuthLoginThroughTerminal {
+    if (!self.haveBundle || !self.haveFlatBundle) { XCTSkip(@"no flattened Claude Code bundle (tools/ios/prepare-claude-ios.sh)"); }
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    [self read:terminal until:@"\r\n$ " seconds:5];
+    NSString *config = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
+    [self type:[NSString stringWithFormat:@"export CLAUDE_CONFIG_DIR=%@\r", config] terminal:terminal];
+    [self read:terminal until:@"\r\n$ " seconds:5];
+
+    [self type:@"claude auth status\r" terminal:terminal];
+    NSString *out = [self read:terminal finishing:@"\"loggedIn\": false" seconds:120];
+
+    [self type:@"claude auth login\r" terminal:terminal];
+    out = [self read:terminal until:@"Paste code here if prompted >" seconds:120];
+    XCTAssertTrue([out containsString:@"https://claude.com/cai/oauth/authorize?"], @"%@", out);
+    XCTAssertFalse([out containsString:@"Couldn't start the local listener"], @"%@", out);
+    [self type:@"bogus-code#bogus-state\r" terminal:terminal];
+    out = [self read:terminal finishing:@"Login failed:" seconds:120];
+    XCTAssertTrue([out containsString:@"status code 4"], @"%@", out);
+
+    long long expires = (long long)(NSDate.date.timeIntervalSince1970 * 1000) + 3600000;
+    NSString *json = [NSString stringWithFormat:@"{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-oat01-bogus\",\"refreshToken\":\"sk-ant-ort01-bogus\",\"expiresAt\":%lld,\"scopes\":[\"user:inference\",\"user:profile\"],\"subscriptionType\":\"pro\"}}", expires];
+    [NSFileManager.defaultManager createDirectoryAtPath:config withIntermediateDirectories:YES attributes:nil error:nil];
+    XCTAssertTrue([json writeToFile:[config stringByAppendingPathComponent:@".credentials.json"] atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    [self type:@"claude auth status\r" terminal:terminal];
+    out = [self read:terminal finishing:@"\"authMethod\": \"claude.ai\"" seconds:120];
     [terminal stop]; close(terminal.clientFD);
 }
 @end

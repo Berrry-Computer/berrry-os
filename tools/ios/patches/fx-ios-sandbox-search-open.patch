@@ -1,8 +1,8 @@
 diff --git a/src/core/workspace/pathing.zig b/src/core/workspace/pathing.zig
-index 05b711a..a4e8723 100644
+index 7914521..e78f48c 100644
 --- a/src/core/workspace/pathing.zig
 +++ b/src/core/workspace/pathing.zig
-@@ -479,8 +479,12 @@ fn traverseBoundedAbsoluteFileTarget(
+@@ -509,8 +509,12 @@ fn traverseBoundedAbsoluteFileTarget(
          null;
  
      const zio = io_mod.getIo();
@@ -17,7 +17,7 @@ index 05b711a..a4e8723 100644
      };
      defer current_dir.close(zio);
  
-@@ -773,10 +777,36 @@ fn appendBoundedRelativeComponent(
+@@ -803,10 +807,36 @@ fn appendBoundedRelativeComponent(
      component_count.* += 1;
  }
  

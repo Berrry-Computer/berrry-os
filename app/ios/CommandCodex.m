@@ -11,11 +11,13 @@
 typedef int (*CodexRun)(int, const char *const *, const char *const *, const char *, int, int, int);
 typedef void (*CodexConfigure)(const BerrryProcessAPI *);
 typedef int (*CodexProbe)(int, const char *const *, const char *const *, const char *, int);
+typedef void (*CodexCancel)(int);
 
 @interface BerrryCodexLibrary : NSObject
 @property(nonatomic) CodexRun run;
 @property(nonatomic) CodexConfigure configure;
 @property(nonatomic) CodexProbe probe;
+@property(nonatomic) CodexCancel cancel; // optional: older frameworks lack it
 @property(nonatomic, copy) NSString *failure;
 @end
 @implementation BerrryCodexLibrary
@@ -92,6 +94,7 @@ static BerrryCodexLibrary *loadLibrary(NSString *path) {
             library.run = (CodexRun)dlsym(handle, "berrry_codex_run");
             library.configure = (CodexConfigure)dlsym(handle, "berrry_codex_set_process_api");
             library.probe = (CodexProbe)dlsym(handle, "berrry_codex_exec_probe");
+            library.cancel = (CodexCancel)dlsym(handle, "berrry_codex_cancel");
             if (!library.run || !library.configure || !library.probe)
                 library.failure = @"Codex framework does not provide the embedded ABI";
             else {
@@ -155,15 +158,28 @@ BerrryCommandJob *BerrryStartCodexCommandWithSize(NSArray<NSString *> *arguments
         BerrryCodexLibrary *library = loadLibrary(path);
         if (library.failure) { dprintf(errors, "codex: %s\n", library.failure.UTF8String); return 126; }
         CStrings strings = cStrings(argvStrings, codexEnvironment(job.environment));
-        @synchronized (BerrryCodexLibrary.class) { activeCodexJob = job; }
+        // The cancel flag is process-wide; it only changes under this lock and
+        // only for the active job, so a late Ctrl-C cannot leak into the next run.
+        @synchronized (BerrryCodexLibrary.class) {
+            activeCodexJob = job;
+            if (library.cancel) library.cancel(job.cancelled ? 1 : 0);
+        }
         int status = library.run((int)argvStrings.count, (const char *const *)strings.argv,
                                  (const char *const *)strings.envp, job.workingDirectory.fileSystemRepresentation,
                                  input, output, errors);
-        @synchronized (BerrryCodexLibrary.class) { activeCodexJob = nil; }
+        @synchronized (BerrryCodexLibrary.class) {
+            activeCodexJob = nil;
+            if (library.cancel) library.cancel(0);
+        }
         freeCStrings(strings);
         return status;
     } cancel:^{
-        // TODO: Codex has no cooperative cancel hook yet; Ctrl-C only closes its stdin.
+        // Ctrl-C: Codex drops its main future and the run returns 130. Codex
+        // polls the flag every 100 ms (codex_arg0::set_embedded_cancelled).
+        BerrryCodexLibrary *library = loadLibrary(path);
+        @synchronized (BerrryCodexLibrary.class) {
+            if (activeCodexJob && library.cancel) library.cancel(1);
+        }
     } error:error];
 }
 

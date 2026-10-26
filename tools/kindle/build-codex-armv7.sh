@@ -8,7 +8,7 @@ SRC_DIR="${CODEX_SRC_DIR:-$ARTIFACT_DIR/codex-src}"
 OUT_DIR="$ARTIFACT_DIR/codex-armv7"
 SUPPORT_LIB_DIR="$ARTIFACT_DIR/codex-armv7-support/lib"
 SRC_URL="${CODEX_SRC_URL:-https://github.com/openai/codex.git}"
-SRC_REF="${CODEX_SRC_REF:-main}"
+SRC_REF="${CODEX_SRC_REF:-rust-v0.164.0}"
 RUST_TOOLCHAIN="${CODEX_RUST_TOOLCHAIN:-1.95.0}"
 TARGET="${CODEX_RUST_TARGET:-armv7-unknown-linux-musleabihf}"
 LINKER="$ROOT/tools/kindle/zigcc-armv7-musleabihf.sh"
@@ -126,7 +126,7 @@ ensure_linux_sandbox_patch() {
   if [ "$TARGET" != "armv7-unknown-linux-musleabihf" ]; then
     return 0
   fi
-  sandbox_file="$SRC_DIR/codex-rs/linux-sandbox/src/landlock.rs"
+  sandbox_file="$SRC_DIR/codex-rs/linux-sandbox/src/seccomp.rs"
   if grep -F 'fn syscall_nr' "$sandbox_file" >/dev/null 2>&1; then
     return 0
   fi

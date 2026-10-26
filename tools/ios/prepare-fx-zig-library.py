@@ -10,11 +10,11 @@ source = pathlib.Path(sys.argv[1]).resolve()
 target = pathlib.Path(sys.argv[2]).resolve()
 root = pathlib.Path(__file__).resolve().parents[2]
 threaded = source / "std/Io/Threaded.zig"
-expected = "eb7bbb4ddf590ec3d0d2a1ee5c3845ef4984d9e440965a3e7c920cd0c906df94"
+expected = "1a770001e309f24c8c58a9fdb3c095994c454cbfa9dba9d4f1dede2f134eeac7"
 if hashlib.sha256(threaded.read_bytes()).hexdigest() != expected:
     raise SystemExit("Unexpected Zig Threaded source; refusing to patch it")
 tls = source / "std/crypto/tls/Client.zig"
-if hashlib.sha256(tls.read_bytes()).hexdigest() != "1464bd0d53f799e7714fa073a0783cb94c68c10fb1ab4381246e01f9cb130c8a":
+if hashlib.sha256(tls.read_bytes()).hexdigest() != "c6fbf80138bcf5cf5e46090294e94159815e2e175df56256679ddec87cf64d2c":
     raise SystemExit("Unexpected Zig TLS client source; refusing to patch it")
 target.mkdir()  # Never overwrite a prior build's source.
 for entry in source.iterdir():
