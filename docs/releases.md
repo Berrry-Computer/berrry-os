@@ -9,7 +9,7 @@ makes "just install the APK" produce an empty launcher.
 ```
    +---------------------------+------------------------------------------+
    | 1. APK                    | native core: QuickJS engine + input       |
-   |    vibe-os-<code>.apk     | 38 MB   every release                     |
+   |    vibe-os-<code>.apk     |  1 MB   every release                     |
    +---------------------------+------------------------------------------+
    | 2. widget payload         | /sdcard/berry-os/vibe — every app, fonts  |
    |    berrry-payload-*.tar.gz|  3 MB   every release                     |

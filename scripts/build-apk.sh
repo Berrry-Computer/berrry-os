@@ -114,5 +114,5 @@ rm -rf "$WORK_DIR"
 # Launch if requested
 if [ "$LAUNCH" = "1" ]; then
     echo "Launching..."
-    am start -n com.vibe.os/android.app.NativeActivity
+    am start -n com.vibe.os/com.vibe.os.VibeNativeActivity
 fi

@@ -72,16 +72,17 @@ SMS/dialer surfaces land with a code-only rebuild.
 
 ## Manifest editing
 
-Two manifests exist:
+One manifest exists:
 
 ```
 app/src/main/AndroidManifest.xml          the real app
-app/src/main/AndroidManifest-loader.xml   the dlopen loader (on-device hot .so)
 ```
 
-Add services/receivers/permissions to the **real** one. The loader manifest is
-only for the on-device native-reload path and doesn't need the new components
-unless you're hot-reloading a build that exercises them.
+Add services/receivers/permissions there. The loader APK (on-device hot .so)
+has no manifest of its own: `make loader-manifest` derives
+`build/AndroidManifest-loader.xml` from the real one, changing only
+`android:value="vibe"` to `"vibe_loader"`, so new components reach the loader
+build automatically.
 
 ## Checklist for a new system surface
 

@@ -28,6 +28,6 @@ if [ "$CLEAN" = 1 ]; then
 fi
 
 sleep 0.5
-adb shell am start -n com.vibe.os/android.app.NativeActivity
+adb shell am start -n com.vibe.os/com.vibe.os.VibeNativeActivity
 sleep 3
 ./scripts/screenshot.sh

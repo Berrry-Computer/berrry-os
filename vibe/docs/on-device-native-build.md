@@ -132,8 +132,14 @@ No root needed. No APK re-signing. No `pm install`. Just recompile and restart.
 
 ### Manifest
 
-`AndroidManifest-loader.xml` — identical to main manifest but with
-`android.app.lib_name` = `"vibe_loader"` instead of `"vibe"`.
+There is no hand-written loader manifest. `make loader-manifest` derives
+`build/AndroidManifest-loader.xml` from `app/src/main/AndroidManifest.xml`,
+changing only `android.app.lib_name` from `"vibe"` to `"vibe_loader"`, and
+`loader-apk` bundles the same `classes.dex`. The loader APK therefore runs
+`com.vibe.os.VibeNativeActivity` with the same permissions, services and
+`windowSoftInputMode="adjustResize"` as the release build. (An older
+hand-maintained copy with stock `android.app.NativeActivity` and
+`hasCode="false"` drifted and lost the Java side; don't reintroduce it.)
 
 ### Android.mk
 
@@ -241,7 +247,7 @@ and `build-native.sh`.
 ### Phase 1: Loader — DONE
 
 - [x] `app/jni/loader.c` — dlopen proxy with staging copy
-- [x] `app/src/main/AndroidManifest-loader.xml` — loader variant manifest
+- [x] `make loader-manifest` — loader manifest derived from the real one
 - [x] `Android.mk` — loader build module added
 - [x] `Makefile` — `loader-apk`, `loader-install`, `loader-push-so`, `loader-run` targets
 - [x] Verified: loader APK installs, copies .so from staging, app runs normally

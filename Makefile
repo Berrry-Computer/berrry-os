@@ -88,8 +88,10 @@ doctor:
 $(QJS_DIR)/quickjs.c:
 	@mkdir -p $(QJS_ARTIFACTS)
 	@if [ ! -f $(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION).tar.xz ]; then \
-		curl -L https://bellard.org/quickjs/quickjs-$(QJS_VERSION).tar.xz \
-			-o $(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION).tar.xz; \
+		curl -fL https://bellard.org/quickjs/quickjs-$(QJS_VERSION).tar.xz \
+			-o $(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION).tar.xz.part && \
+		mv $(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION).tar.xz.part \
+			$(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION).tar.xz; \
 	fi
 	tar -xf $(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION).tar.xz -C $(QJS_ARTIFACTS)
 

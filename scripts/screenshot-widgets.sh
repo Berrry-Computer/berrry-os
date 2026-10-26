@@ -17,7 +17,7 @@ while IFS= read -r spec || [ -n "$spec" ]; do
   echo ">>> $spec -> $name.png"
   adb shell "am force-stop com.vibe.os" </dev/null 2>/dev/null || true
   sleep 1
-  adb shell "am start -n com.vibe.os/android.app.NativeActivity --es navigate '$spec'" </dev/null >/dev/null 2>&1
+  adb shell "am start -n com.vibe.os/com.vibe.os.VibeNativeActivity --es navigate '$spec'" </dev/null >/dev/null 2>&1
   sleep "$DELAY"
   adb shell screencap -p /sdcard/scratch/screen.png </dev/null
   adb pull /sdcard/scratch/screen.png "$DIR/$name.png" </dev/null 2>/dev/null
