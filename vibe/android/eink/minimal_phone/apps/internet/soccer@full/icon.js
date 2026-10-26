@@ -17,16 +17,20 @@ function flatten(pts) {
 
 module.exports = function(ctx, env) {
   var W = env.w, H = env.h;
-  var cx = W / 2, cy = H / 2;
+  // drawCircle is centred on the pixel (ci, cj), i.e. on the point
+  // (ci + 0.5, cj + 0.5); put every polygon on that same centre so the ball
+  // is exactly mirror-symmetric (it used to sit half a pixel off).
+  var ci = Math.floor(W / 2), cj = Math.floor(H / 2);
+  var cx = ci + 0.5, cy = cj + 0.5;
   var S = Math.min(W, H);
   var t = Math.max(2, Math.floor(S / 28));
-  var R = S * 0.36;      // ball radius
+  var R = Math.round(S * 0.36);      // ball radius
   var rp = R * 0.34;     // central pentagon radius
   var up = -Math.PI / 2;
 
   ctx.setColor('#000000');
   ctx.setLineWidth(t);
-  ctx.drawCircle(cx, cy, R);
+  ctx.drawCircle(ci, cj, R);
 
   // Central pentagon (point up).
   var cen = pentPoints(cx, cy, rp, up);
@@ -36,7 +40,10 @@ module.exports = function(ctx, env) {
   // from its vertices), pushed out near the rim, pointing inward.
   var rimR = R * 0.70;   // distance of rim-pentagon centers
   var rimP = R * 0.26;   // rim pentagon size
-  ctx.setLineWidth(Math.max(2, t - 1));
+  var lw = Math.max(2, t - 1);
+  ctx.setLineWidth(lw);
+  // Odd line widths get +0.5 from the rasterizer; take it back out.
+  var lo = (lw & 1) ? 0.5 : 0;
   for (var k = 0; k < 5; k++) {
     var na = up + Math.PI / 5 + k * 2 * Math.PI / 5; // edge-normal direction
     var rx = cx + Math.cos(na) * rimR;
@@ -46,7 +53,8 @@ module.exports = function(ctx, env) {
     ctx.fillPolygon(flatten(rim));
     // short seam linking the rim pentagon's inner vertex to the center pentagon
     var inner = rim[0]; // vertex pointing toward center (rot = na+PI => first pt inward)
-    ctx.drawLine(inner[0], inner[1], cx + Math.cos(na) * rp * 0.9, cy + Math.sin(na) * rp * 0.9);
+    ctx.drawLine(inner[0] - lo, inner[1] - lo,
+                 cx + Math.cos(na) * rp * 0.9 - lo, cy + Math.sin(na) * rp * 0.9 - lo);
   }
   ctx.setLineWidth(1);
 };
