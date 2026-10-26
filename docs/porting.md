@@ -18,10 +18,10 @@ and the engine/host contract: [architecture.md](architecture.md). iOS details:
   engine/*.c                     ~10,500 lines   QuickJS engine core
     engine/hosts/kindle.c          ~2,650 lines    Kindle host (+ macOS smoke)
     app/ios/Runtime.m                ~750 lines    iOS host (UIKit, ObjC)
-    app/jni/host_android.c         ~2,150 lines    Android host (ENGINE=quickjs)
+    app/jni/host_android.c         ~2,150 lines    Android host (ENGINE=quickjs, default)
       + jni_bridge_qjs.c           ~4,500 lines      env.jni on QuickJS
   app/jni main.c + jsc_bridge.c   ~7,100 lines   Android, JavaScriptCore
-    + renderer.c, widget.c, jni_bridge.c ...       (ENGINE=jsc, the default)
+    + renderer.c, widget.c, jni_bridge.c ...       (ENGINE=jsc, legacy)
 
   shared C between Android and engine/:
     ENGINE=quickjs  the whole engine, plus engine/layers/

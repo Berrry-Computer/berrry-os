@@ -48,11 +48,12 @@ MANIFEST_URL_BASE ?= https://example.invalid
 
 LOADER_APK := vibe-os-loader.apk
 
-# Widget runtime inside libvibe.so: jsc (default; main.c + jsc_bridge.c) or
-# quickjs (the shared engine/ core, hosted by app/jni/host_android.c). Both
-# build the same libvibe.so, so every target below works with either:
-#   make ndk ENGINE=quickjs      make loader-push-so ENGINE=quickjs
-ENGINE ?= jsc
+# Widget runtime inside libvibe.so: quickjs (default; the shared engine/ core,
+# hosted by app/jni/host_android.c) or jsc (the legacy main.c + jsc_bridge.c
+# stack, kept until it is deleted). Both build the same libvibe.so, so every
+# target below works with either:
+#   make ndk ENGINE=jsc          make loader-push-so ENGINE=jsc
+ENGINE ?= quickjs
 QJS_VERSION := 2026-06-04
 QJS_ARTIFACTS := tools/kindle/artifacts
 QJS_DIR := $(QJS_ARTIFACTS)/quickjs-$(QJS_VERSION)

@@ -239,8 +239,8 @@ What transfers between devices is the widget contract, which is why the
 Kindle port inherited the whole app catalog by reimplementing ~11k lines of
 host rather than porting the Android one. That QuickJS engine now lives in
 `engine/` and is shared by the Kindle and iOS hosts, and by Android when it is
-built with `make ndk ENGINE=quickjs`; the default Android build is still its
-own JavaScriptCore stack ([`docs/architecture.md`](docs/architecture.md)).
+on Android, where it is the default build; the older JavaScriptCore stack is
+still available as `make ndk ENGINE=jsc` ([`docs/architecture.md`](docs/architecture.md)).
 Widgets ask `env.capabilities` what exists and degrade when something is
 missing. [`docs/porting.md`](docs/porting.md) is the architecture and
 capability reference; [`docs/native-vs-js-split.md`](docs/native-vs-js-split.md)

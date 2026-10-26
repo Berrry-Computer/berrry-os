@@ -376,9 +376,9 @@ widget, so a covered QuickJS screen's timer is parked, not run.
 
 ## The Android host (step 6)
 
-`make ndk ENGINE=quickjs` builds `libvibe.so` from `engine/*.c`, QuickJS and
-the Android host instead of `main.c` + `jsc_bridge.c` on JavaScriptCore.
-`ENGINE=jsc` is the default, and both builds export the same symbols
+`make ndk` (`ENGINE=quickjs`, the default) builds `libvibe.so` from
+`engine/*.c`, QuickJS and the Android host; `make ndk ENGINE=jsc` builds the
+legacy `main.c` + `jsc_bridge.c` on JavaScriptCore instead. Both builds export the same symbols
 (`vibe_get_api`, `android_main`, `ANativeActivity_onCreate`,
 `vibe_handle_new_intent`) and register the same JNI natives. So the loader
 APK, `make loader-push-so`, `make apk` and the Java side are unchanged, and an
@@ -472,8 +472,11 @@ block. `HARNESS_W=1084 HARNESS_H=2412 HARNESS_DPI=420` runs the A142
 geometry. Device checks (GL, IME, WebView, e-ink): the checklist in the
 step 6 merge notes.
 
-JSC stays in the tree, and stays the default, until the quickjs build has
-passed those device checks on the MP01 and the A142.
+QuickJS became the default in October 2026 after the A142 device pass (boot,
+gestures, Gboard IME, JNI providers, http, WebView, PTY, layers, JS hot
+reload with route restore, .so swap). JSC stays in the tree as
+`ENGINE=jsc` until the MP01 pass (hardware keys, e-ink refresh), then it is
+deleted.
 
 ## Adding a host
 
@@ -560,8 +563,8 @@ host decision.
      (QuickJS binding + frame loop, via dev/layertest@full).
   6  Android on QuickJS                                    DONE (switch)
      app/jni/host_android.c is one more host of engine/, built with
-     make ndk ENGINE=quickjs; ENGINE=jsc (main.c + jsc_bridge.c) stays
-     the default until device parity is shown. env.jni ported to
+     make ndk (ENGINE=quickjs, the default since October 2026);
+     ENGINE=jsc (main.c + jsc_bridge.c) stays until the MP01 pass. env.jni ported to
      QuickJS (jni_bridge_qjs.c), PTY spawn shared (pty_android.c).
      Engine hooks added: layers_native, fs_resolve, state_file,
      js_memory_limit, omit_capabilities, runner_set_key_event. Kindle
