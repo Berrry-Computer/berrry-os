@@ -688,7 +688,11 @@ static int ios_layers_present(Runner *r, const LayerSceneItem *items, int count)
 }
 static void ios_frame_end(Runner *r) { (void)r; berrry_ios_frame_boundary(0); }
 static void ios_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps) {
-    (void)r; (void)system;
+    (void)r;
+    // CFBundleVersion is the commit count build-ios.sh passes in.
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    NSString *name = info[@"CFBundleShortVersionString"];
+    berrry_set_version(ctx, system, name.UTF8String, [info[@"CFBundleVersion"] longLongValue]);
     JS_SetPropertyStr(ctx, caps, "ios", JS_NewBool(ctx, 1));
     // UIKit shows the engine's buffer as an image; there is no e-ink panel.
     JS_SetPropertyStr(ctx, caps, "framebuffer", JS_NewBool(ctx, 1));

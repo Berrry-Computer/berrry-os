@@ -42,7 +42,7 @@ KEYSTORE_PASS ?= android
 KEY_ALIAS     ?= androiddebugkey
 KEY_PASS      ?= $(KEYSTORE_PASS)
 VERSION_CODE  ?= 1
-VERSION_NAME  ?= 1.0
+VERSION_NAME  ?= dev-$(shell git rev-parse --short HEAD 2>/dev/null || echo 0)
 RELEASE_APK   := vibe-os-$(VERSION_CODE).apk
 MANIFEST_URL_BASE ?= https://example.invalid
 

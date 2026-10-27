@@ -3174,6 +3174,56 @@ int jni_bridge_keyboard_inset(void) { return g_keyboard_inset; }
  * QWERTY; an ordinary touch phone reports NOKEYS and needs the IME raised for
  * any text field. Read live from the config so an attached/detached external
  * keyboard is picked up. */
+/* PackageInfo of this APK, read once in jni_bridge_init (release.sh sets
+ * versionName = git describe, versionCode = commit count). */
+static char g_version_name[96];
+static long long g_version_code;
+
+static void read_app_version(JNIEnv* env) {
+    jclass cls = (*env)->GetObjectClass(env, g_activity);
+    jmethodID getPm = (*env)->GetMethodID(env, cls, "getPackageManager",
+        "()Landroid/content/pm/PackageManager;");
+    jmethodID getName = (*env)->GetMethodID(env, cls, "getPackageName", "()Ljava/lang/String;");
+    jobject pm = getPm ? (*env)->CallObjectMethod(env, g_activity, getPm) : NULL;
+    jobject pkg = getName ? (*env)->CallObjectMethod(env, g_activity, getName) : NULL;
+    jobject info = NULL;
+    if (pm && pkg) {
+        jclass pmc = (*env)->GetObjectClass(env, pm);
+        jmethodID getInfo = (*env)->GetMethodID(env, pmc, "getPackageInfo",
+            "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;");
+        if (getInfo) info = (*env)->CallObjectMethod(env, pm, getInfo, pkg, 0);
+        (*env)->DeleteLocalRef(env, pmc);
+    }
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); info = NULL; }
+    if (info) {
+        jclass ic = (*env)->GetObjectClass(env, info);
+        jfieldID nameF = (*env)->GetFieldID(env, ic, "versionName", "Ljava/lang/String;");
+        jmethodID codeM = (*env)->GetMethodID(env, ic, "getLongVersionCode", "()J");
+        jstring name = nameF ? (jstring)(*env)->GetObjectField(env, info, nameF) : NULL;
+        if (name) {
+            const char* c = (*env)->GetStringUTFChars(env, name, NULL);
+            if (c) {
+                snprintf(g_version_name, sizeof(g_version_name), "%s", c);
+                (*env)->ReleaseStringUTFChars(env, name, c);
+            }
+            (*env)->DeleteLocalRef(env, name);
+        }
+        if (codeM) g_version_code = (*env)->CallLongMethod(env, info, codeM);
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        (*env)->DeleteLocalRef(env, ic);
+        (*env)->DeleteLocalRef(env, info);
+    }
+    if (pm) (*env)->DeleteLocalRef(env, pm);
+    if (pkg) (*env)->DeleteLocalRef(env, pkg);
+    (*env)->DeleteLocalRef(env, cls);
+    LOGI("App version %s (%lld)", g_version_name[0] ? g_version_name : "?", g_version_code);
+}
+
+const char* jni_bridge_app_version(long long* code) {
+    if (code) *code = g_version_code;
+    return g_version_name;
+}
+
 int jni_bridge_has_hardware_keyboard(void) {
     if (!g_app || !g_app->config) return 1;   /* unknown: assume the MP */
     return AConfiguration_getKeyboard(g_app->config) == ACONFIGURATION_KEYBOARD_QWERTY;
@@ -3270,6 +3320,7 @@ void jni_bridge_init(struct android_app* app) {
     register_ime_natives(env);
     register_proxy_natives(env);
     replay_screen_geometry(env);
+    read_app_version(env);
 
     for (int i = 0; i < JNI_BRIDGE_MAX_HANDLES; i++) g_handles[i].proxy_id = -1;
 

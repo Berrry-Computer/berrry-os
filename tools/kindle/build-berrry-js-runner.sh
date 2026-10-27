@@ -67,6 +67,8 @@ COMMON_CFLAGS="
 -I$ROOT/app/jni
 -Os
 -fwrapv
+-DBERRRY_VERSION_NAME=\"$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)\"
+-DBERRRY_VERSION_CODE=$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 0)
 "
 CONFIG_VERSION_FLAG="-DCONFIG_VERSION=\"$QJS_VERSION\""
 

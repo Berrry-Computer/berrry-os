@@ -135,6 +135,7 @@ void jni_bridge_hide_keyboard(void) {}
 void jni_bridge_rearm_keyboard(void) {}
 int jni_bridge_keyboard_inset(void) { return 0; }
 int jni_bridge_has_hardware_keyboard(void) { return 1; }
+const char* jni_bridge_app_version(long long* code) { if (code) *code = 42; return "harness"; }
 void jni_bridge_screen_geometry(void *out) { memset(out, 0, sizeof(int) * 12); }
 int jni_bridge_pump(void) { return 0; }
 void jni_bridge_register(JSContext *ctx, JSValueConst env) { (void)ctx; (void)env; }

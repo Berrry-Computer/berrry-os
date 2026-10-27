@@ -54,6 +54,8 @@ int jni_bridge_keyboard_inset(void);
 /* 1 when the device has a physical QWERTY (Minimal Phone), 0 on a touch-only
  * phone where text entry needs the on-screen keyboard. */
 int jni_bridge_has_hardware_keyboard(void);
+/* This APK's versionName ("" until jni_bridge_init) and versionCode. */
+const char* jni_bridge_app_version(long long* code);
 void jni_bridge_screen_geometry(JNIScreenGeometry* out);
 
 /* Dispatch completed async JNI results and proxy invocations on the JS

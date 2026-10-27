@@ -138,7 +138,7 @@ module.exports = {
     var scr = env.screen || {};
     var dpi = scr.dpi ? ' @' + scr.dpi + 'dpi' : '';
     var infoLines = [
-      'Berrry OS v0.1',
+      versionLine(env),
       // Panel type, not an assumption: Vibe also runs on fast colour phones,
       // where "e-ink" here was simply a lie.
       'Display: ' + W + ' x ' + H + dpi + (isEinkSlow(env) ? ' e-ink' : ' LCD'),
@@ -186,3 +186,19 @@ module.exports = {
     env.cancelTimers();
   }
 };
+
+// The build the user is running, from the host (env.system.version: APK
+// versionName/versionCode, the iOS bundle version, the Kindle runner's git
+// describe). Release builds carry the commit count as `code`; dev builds
+// (code 1 or none) show only their name.
+var PLATFORM_NAMES = { android: 'Android', ios: 'iOS', kindle: 'Kindle' };
+function versionLine(env) {
+  var sys = env.system || {};
+  var v = sys.version || {};
+  var where = PLATFORM_NAMES[sys.platform] || sys.platform || '';
+  var text = 'Berrry';
+  if (v.name) text += ' ' + v.name;
+  if (v.code > 1) text += ' · build ' + v.code;
+  else if (!v.name) text += ' (dev build)';
+  return where ? text + ' · ' + where : text;
+}

@@ -49,6 +49,7 @@ void jni_bridge_hide_keyboard(void);
 void jni_bridge_rearm_keyboard(void);
 int jni_bridge_keyboard_inset(void);
 int jni_bridge_has_hardware_keyboard(void);
+const char* jni_bridge_app_version(long long* code);
 int jni_bridge_pump(void);
 void jni_bridge_register(JSContext *ctx, JSValueConst env);
 void jni_bridge_forget_js(void);

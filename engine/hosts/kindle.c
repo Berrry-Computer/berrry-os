@@ -2216,7 +2216,12 @@ static void kindle_display_close(Runner *r) {
 /* ---- BerrryHost: identity + capabilities ------------------------------ */
 
 static void kindle_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps) {
+#ifdef BERRRY_VERSION_NAME
+    /* git describe + commit count, baked in by build-berrry-js-runner.sh. */
+    berrry_set_version(ctx, system, BERRRY_VERSION_NAME, BERRRY_VERSION_CODE);
+#else
     (void)system;
+#endif
     JS_SetPropertyStr(ctx, caps, "kindle", JS_NewBool(ctx, 1));
     JS_SetPropertyStr(ctx, caps, "framebuffer", JS_NewBool(ctx, r->has_fb ? 1 : 0));
     JS_SetPropertyStr(ctx, caps, "eink", JS_NewBool(ctx, 1));

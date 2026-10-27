@@ -1011,6 +1011,9 @@ int berrry_layers_cadence(Runner *r);
 void layers_nav_transition(Runner *r, int direction);
 /* Also used by the iOS host tests (tools/ios/http-smoke.m). */
 int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj);
+/* env.system.version = {name, code} for a host's describe(): the build the
+ * user is running (Settings shows it). Skipped when the host knows neither. */
+void berrry_set_version(JSContext *ctx, JSValue system, const char *name, long long code);
 TtfFont *ttf_face_for(TtfFont *font, int cp);
 TtfFont *ttf_resolve(TtfFont *font, int cp, int *out_cp);
 void term_init_grid(BerrryTerminal *t, int cols, int rows);

@@ -1484,6 +1484,9 @@ static void android_install_env(JSContext *ctx, JSValue env) {
 static void android_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps) {
     (void)r; (void)caps;
     JS_SetPropertyStr(ctx, system, "hardwareKeyboard", JS_NewBool(ctx, jni_bridge_has_hardware_keyboard()));
+    long long code = 0;
+    const char *name = jni_bridge_app_version(&code);
+    berrry_set_version(ctx, system, name, code);
 }
 
 /* STATE_DIR/{spec}.json, or STATE_DIR/{spec}/{fnv1a(params)}.json: where the

@@ -161,6 +161,14 @@ static void install_fake_env_prop(JSContext *ctx, JSValue env,
     JS_FreeValue(ctx, global);
 }
 
+void berrry_set_version(JSContext *ctx, JSValue system, const char *name, long long code) {
+    if ((!name || !*name) && code <= 0) return;
+    JSValue v = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, v, "name", JS_NewString(ctx, name ? name : ""));
+    JS_SetPropertyStr(ctx, v, "code", JS_NewInt64(ctx, code > 0 ? code : 0));
+    JS_SetPropertyStr(ctx, system, "version", v);
+}
+
 void update_env_geometry(JSContext *ctx, Runner *r, JSValue env) {
     JS_SetPropertyStr(ctx, env, "w", JS_NewInt32(ctx, r->width));
     JS_SetPropertyStr(ctx, env, "h", JS_NewInt32(ctx, r->height));
