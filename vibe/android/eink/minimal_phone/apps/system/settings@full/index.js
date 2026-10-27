@@ -23,6 +23,26 @@ function linkRow(ctx, env, label, y, h, id) {
   drawRule(ctx, env, y + h - RULE);
 }
 
+// Software update (Android only): the headless service.updater polls the
+// release manifest; its persisted state says whether a newer APK exists.
+// Installing is manual for now: the row opens the APK URL in the browser.
+var intents = require('./_intents.js');
+var _updateCheckAt = 0;   // a tap on the row asked the service to check
+
+function updaterState(env) {
+  var raw = env.fs.readAbs(VIBE_ROOT + '/state/service.updater.json');
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch (e) { return null; }
+}
+
+function updateLabel(env) {
+  var u = updaterState(env);
+  if (u && u.pending && u.pending.versionCode) return 'Update: build ' + u.pending.versionCode + ' - download';
+  if (Date.now() - _updateCheckAt < 5000) return 'Checking for updates...';
+  if (u && u.lastError) return "Software update: couldn't check";
+  return 'Check for updates';
+}
+
 module.exports = {
   name: 'app.settings',
   params: {},
@@ -49,6 +69,18 @@ module.exports = {
       if (hit === 'open_jobs') { env.navigate('app.jobs@full()'); return true; }
       if (hit === 'open_einktune') { env.navigate('app.einktune@full()'); return true; }
       if (hit === 'open_limits') { env.navigate('app.limits@full()'); return true; }
+      if (hit === 'software_update') {
+        var u = updaterState(env);
+        if (u && u.pending && u.pending.url) {
+          intents.openUrl(env, u.pending.url);
+        } else if (typeof __bus !== 'undefined') {
+          _updateCheckAt = Date.now();
+          __bus.emit('updater_check', {});
+          // The service saves its state ~2s after the reply; repaint then.
+          env.timeout(5000);
+        }
+        return true;
+      }
       if (hit === 'show_welcome') {
         var shared = readSharedSettings(env);
         delete shared.onboarded;
@@ -152,6 +184,8 @@ module.exports = {
       ctx.setFont(FONT.body);
       for (var i = 0; i < infoLines.length; i++) ctx.fillText(infoLines[i], PAD, iy + i * infoLineH);
     } });
+    // Android only: the release manifest + APK are Android builds.
+    if (!env.capabilities) blocks.push(linkBlock(updateLabel(env), 'software_update'));
     blocks.push(linkBlock("What Berrry can't do", 'open_limits'));
     blocks.push(linkBlock('Show welcome again', 'show_welcome'));
 

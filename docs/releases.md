@@ -137,7 +137,10 @@ The payload points the on-device updater service at that URL by shipping
 release writes `vibe/update-pending.json`. The native half (in
 `app/jni/host_android.c`) that turns that marker into a DownloadManager fetch +
 install intent is still a TODO — see the header comment in that service. Until
-it lands, self-update detects but does not install.
+it lands, self-update detects but does not install: Settings > "Update: build N
+- download" (Android only) opens the APK URL in the browser, and the user
+installs the download by hand. The service compares the manifest against the
+installed build (`env.system.version.code`) when the APK reports one > 1.
 
 Note the updater treats the first manifest it ever sees as the baseline rather
 than immediately prompting, so a fresh device does not open on an update nag.

@@ -44,7 +44,14 @@ function limitsFor(env) {
     out.push(['No calls or texts', 'This device has no phone.']);
   }
 
-  out.push(["Email isn't built in", 'The Email app needs a mail proxy server you run. No Gmail or IMAP sign-in.']);
+  // email@full stays hidden behind Developer tools until it can sign in itself.
+  if (onAndroid(env)) {
+    out.push(['No mail app yet', 'Use your mail app from Apps, or webmail in the Browser.']);
+  } else if (cap(env, 'browser')) {
+    out.push(['No mail app yet', 'Read webmail in the Browser.']);
+  } else {
+    out.push(['No mail', 'Berrry has no mail app yet.']);
+  }
 
   if (onAndroid(env) && isEinkSlow(env)) {
     out.push(["Can't change refresh mode", 'Set the e-ink refresh mode from the phone’s quick settings.']);

@@ -14,6 +14,8 @@
 //      verifies SHA-256, then fires Intent ACTION_VIEW with mime
 //      application/vnd.android.package-archive + FLAG_GRANT_READ_URI_PERMISSION.
 //      User taps "Update" once per release on stock Android.
+//      Until that hook exists, Settings > Software update shows the pending
+//      build and opens its APK URL in the browser for a manual install.
 //
 // Why a marker file and not a direct fetch in JS: env.http body is exposed
 // as a string (engine/ http hook, Android side in app/jni/host_android.c) —
@@ -51,7 +53,12 @@ function check(env) {
       env.state.lastError = 'manifest missing versionCode';
       return;
     }
-    var seen = env.state.lastSeenVersionCode || 0;
+    // Compare against the build actually installed when the host reports one
+    // (release APKs carry the commit count; dev builds report 1 or nothing).
+    var ver = env.system && env.system.version;
+    var installed = ver && ver.code > 1 ? ver.code : 0;
+    var seen = installed || env.state.lastSeenVersionCode || 0;
+    if (installed) env.state.lastSeenVersionCode = installed;
     if (seen === 0) {
       // First run on this device: trust manifest as current, don't pop install.
       env.state.lastSeenVersionCode = m.versionCode;
