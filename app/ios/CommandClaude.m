@@ -2,6 +2,7 @@
 #if BERRRY_CLAUDE_HOST
 #import "ClaudeHost/ClaudeHost.h"
 #import "CommandProcess.h"
+#import "CommandRipgrep.h"
 #include <errno.h>
 
 static id fail(NSError **error, int code, NSString *message) {
@@ -49,6 +50,11 @@ BerrryCommandJob *BerrryStartClaudeCommandWithSize(NSArray<NSString *> *argument
         BerrryProcessAPI api = {claudeStartChild, berrry_process_cancel, berrry_process_wait};
         NSMutableDictionary<NSString *, NSString *> *hostEnvironment = [job.environment mutableCopy];
         hostEnvironment[@"TERM"] = @"xterm-256color"; // the terminal's emulation, not the app's inherited TERM
+        // Claude Code finds rg with Bun.which (a $PATH scan for a file), then
+        // spawns that path: the stub directory makes it the native `rg` command.
+        NSString *path = hostEnvironment[@"PATH"];
+        hostEnvironment[@"PATH"] = path.length ? [BerrryCommandStubDirectory() stringByAppendingFormat:@":%@", path]
+                                               : BerrryCommandStubDirectory();
         BerrryClaudeHost *host = [[BerrryClaudeHost alloc] initWithHostDirectory:hostDirectory script:script arguments:argv
             environment:hostEnvironment directory:job.workingDirectory input:input output:output errors:errors processAPI:api];
         __weak BerrryCommandJob *weakJob = job;

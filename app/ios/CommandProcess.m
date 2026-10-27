@@ -1,5 +1,6 @@
 #import "CommandProcess.h"
 #import "CommandJob.h"
+#import "CommandRipgrep.h"
 #include <errno.h>
 #include <string.h>
 
@@ -26,6 +27,12 @@ static int startJob(int count, const int *argc, const char *const *const *argv,
             for (int i = 0; i < argc[stage]; i++) {
                 NSString *argument = argv[stage][i] ? [NSString stringWithUTF8String:argv[stage][i]] : nil;
                 if (!argument) return EINVAL;
+                // A program that found a command through BerrryCommandStubDirectory()
+                // on its PATH runs it by that path; ios_system wants the name.
+                if (!i && [argument hasPrefix:@"/"] &&
+                    [argument.stringByDeletingLastPathComponent.stringByStandardizingPath
+                        isEqual:BerrryCommandStubDirectory().stringByStandardizingPath])
+                    argument = argument.lastPathComponent;
                 [arguments addObject:argument];
             }
             [stages addObject:arguments];

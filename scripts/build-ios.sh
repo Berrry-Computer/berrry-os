@@ -7,6 +7,7 @@ shift || true
 bash tools/ios/build-command-frameworks.sh "$sdk"
 bash tools/ios/build-fx-framework.sh "$sdk"
 bash tools/ios/build-codex-framework.sh "$sdk"
+[[ "${BERRRY_RG:-1}" == 0 ]] || bash tools/ios/build-ripgrep-framework.sh "$sdk"
 [[ "${BERRRY_LG2:-1}" == 0 ]] || bash tools/ios/build-lg2-framework.sh "$sdk"
 python3 tools/ios/prepare-command-resources.py
 # Download/build the existing, pinned engine dependency if absent.

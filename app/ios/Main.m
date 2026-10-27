@@ -3,6 +3,7 @@
 #import "NativeServices.h"
 #import "CommandJS.h"
 #import "CommandWasi.h"
+#import "CommandRipgrep.h"
 #import "MapTestFixture.h"
 #import "KeyboardInput.h"
 #import "LayerPresenter.h"
@@ -168,6 +169,7 @@
 #endif
     BerrryRegisterJSCommand();
     BerrryRegisterWasiCommands();
+    BerrryRegisterRipgrepCommand();
     BerrryInstallMapTestFixture();
     self.nativeServices = [[BerrryNativeServices alloc] initWithCanvas:self];
     __weak BerrryNativeServices *services = self.nativeServices;

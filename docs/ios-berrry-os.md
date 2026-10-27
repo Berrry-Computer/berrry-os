@@ -1286,6 +1286,89 @@ Interactive use is fine. Data-heavy jobs pay about 20x.
 - ios_system crashes in `initSessionParameters` when a session switches on
   a thread whose cwd was deleted, so the tests `cd` out first.
 
+### Native ripgrep (2026-10-26)
+
+`rg` is ripgrep 15.2.0 built for iOS as `RipgrepEmbedded.framework`. It is a
+registered ios_system command (`app/ios/CommandRipgrep.m`), so typed commands,
+pipelines, Codex's shell and Claude Code's Grep/Glob tools all get it. The
+framework is optional: without it, `rg` is `wasi-bin/rg.wasm` again.
+
+```text
+tools/ios/fetch-ripgrep.sh                     release tarball, sha256-pinned, patched
+tools/ios/build-ripgrep-framework.sh [sdk]     iphonesimulator | iphoneos; scripts/build-ios.sh
+                                               runs it unless BERRRY_RG=0
+```
+
+How it fits:
+- **Linking.** ripgrep's `rg` bin is linked as a dylib together with
+  `tools/ios/ripgrep-embedded.c`. The shim defines hidden copies of `write`,
+  `read`, `isatty`, `fstat`, `fcntl`, `close`, `getenv`, `open` and
+  `pthread_create`, so only ripgrep's calls see the job's fds 0-2,
+  environment and cwd; worker threads start in the job's directory. Only
+  `berrry_rg_run` and `berrry_rg_busy` are exported. The framework is about
+  4.1 MB and carries no debug info.
+- **Exit.** `tools/ios/patches/ripgrep-ios-embedded.patch` turns
+  `process::exit` into the end of a run, reads argv from the job, and
+  resets ripgrep's message flags between runs.
+- **Terminals.** A stream counts as a terminal only when it is a terminal
+  job's own unredirected stream. Process-API children (Claude, Codex) never
+  get colors or the `--heading` layout.
+- **Stdin.** A pipe or socket that the parent already closed empty counts as
+  no stdin. Node's `stdio: 'ignore'` in the Claude host closes a socket,
+  where Linux would hand over `/dev/null`, so a bare `rg x` searches the
+  directory.
+- **Serialized runs.** Rust std's stdout buffer and ripgrep's flags are
+  process-wide, so one run happens at a time. A piped `rg` that is waiting
+  spools its stdin to a temporary file, so `rg a | rg b` runs both natively.
+  An rg that nothing feeds for 2 s while another run holds the runtime falls
+  back to rg.wasm.
+- **Claude Code.** Claude resolves `rg` with `Bun.which` over PATH
+  (`USE_BUILTIN_RIPGREP=0`). The Claude command prepends
+  `BerrryCommandStubDirectory()` to PATH: a tmp directory with an empty `rg`
+  file. ios_system runs an empty file as the registered command of that name,
+  and `berrry_process_start` maps an argv[0] in that directory back to `rg`.
+  Before this change, Claude found no `rg` file on PATH and fell into its
+  embedded-ripgrep mode, which cannot work on iOS.
+- **Ctrl-C.** It cancels the run: I/O and open calls fail inside ripgrep, and
+  the command exits 130.
+
+Tests: `NativeTests/RipgrepCommandTests.m` covers search, `--files`, `-l`,
+`--json`, globs, exit codes 1 and 2, config and env, stdin, `-j4`,
+concurrent and back-to-back runs, `rg | rg`, Ctrl-C, terminal colors, and a
+Claude-host probe that resolves `rg` the way Claude 2.1.310 does. On a
+private iPhone simulator on 2026-10-26: 6/6 passed, and
+`WasiCommandTests` passed 9 with 2 skipped, and `ClaudeCommandTests` passed 7/7. The WASI tests that call `rg`
+now exercise the native command.
+
+**Native vs wasm3 rg.wasm.** `NativeTests/RipgrepBenchTests.m` runs this
+with `TEST_RUNNER_BERRRY_RG_BENCH_ROOT=<dir of trees>`. It uses Claude's
+Grep and Glob argv. Median of 5 warm runs, in seconds, on the simulator
+(Apple silicon Mac CPU). wasm3 is an interpreter: no JIT, and no WASI
+threads.
+
+| Workload | widgets (265 files) | repo (1440 files) | vibe/ (3068 files, 117 MB) |
+| --- | --- | --- | --- |
+| Grep `-l` | 0.050 / 0.401 | 0.080 / 1.076 | 0.097 / 0.636 |
+| Grep `-n -i --glob *.js` | 0.028 / 0.663 | 0.034 / 0.996 | 0.064 / 2.363 |
+| `--json` | 0.028 / 0.366 | 0.048 / 1.026 | 0.070 / 0.894 |
+| `-n --type js` | 0.028 / 0.396 | 0.042 / 0.788 | 0.058 / 0.991 |
+| no match | 0.025 / 0.285 | 0.044 / 0.834 | 0.052 / 0.437 |
+| Glob `--files --sort=modified` | 0.017 / fails | 0.045 / fails | 0.030 / fails |
+
+Each cell is native / wasm. A trivial search takes 0.005 s natively and
+0.145 s in wasm (median of 20 runs). Raw numbers: `build/rg-bench.txt`.
+
+rg.wasm also cannot run Claude's tools correctly:
+- It rejects `--sort=modified`, which Glob always passes. The error is
+  "sorting by last modified isn't supported".
+- It treats a process-API child's stdout as a terminal, so Grep's content
+  mode gets the `--heading` layout.
+
+Not done:
+- iphoneos framework build and a hardware run.
+- A real-model Claude session using Grep/Glob. The probe test checks
+  resolution and spawning only.
+
 ### App sweep and reduced system apps (2026-10-17)
 
 `tools/ios/app-sweep.sh` opens every app in the real iOS runtime on the Mac
@@ -1529,8 +1612,12 @@ dlopened the same way as Fx.
     that terminal. `testBareCodexRunsInteractiveSignIn` covers the sign-in
     screen, arrows, Enter/Esc, resize and Ctrl-C (simulator; the `iphoneos`
     framework must be rebuilt to get the shim).
-  - A debug target dir takes roughly 25 GB per SDK; the first `iphoneos`
-    attempt ran out of disk (`build/codex-fw-ios-1.log`).
+  - The script builds codex's `dev-small` profile (no debug info). Its
+    `strip = "symbols"` would also drop the exported `berrry_codex_*` entry
+    points, so the final link passes `-C strip=debuginfo`; the script checks
+    the exports. The old `dev` default kept line tables and took roughly 25 GB
+    of target dir per SDK; the first `iphoneos` attempt ran out of disk
+    (`build/codex-fw-ios-1.log`). `CODEX_PROFILE=dev` still builds that way.
 - Hardware (2026-10-19, iPad Air 5, iOS 16.5.1): the `iphoneos` framework
   builds in about 10 minutes from a clean target (`build/codex-fw-iphoneos.log`),
   the signed app is 831 MB, and `CodexCommandTests` passes 4/4 on the iPad,
@@ -2003,8 +2090,10 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
   - TLS trust is NSURLSession's system store. 2.1.310 refuses to start when
     `tls.rootCertificates` is empty ("No certificate authority to trust"). In
     the host that showed up as a silent exit 0. `node.js` therefore exposes
-    one placeholder PEM. It is never parsed, because `X509Certificate` is
-    unsupported, and it says where trust really comes from.
+    one placeholder PEM that says where trust really comes from. It is not a
+    certificate: `X509Certificate` rejects it, and the debug log says "CA
+    certs: A bundled root does not parse". That line is expected and
+    harmless.
 - Account login (`claude auth login`, Claude subscription OAuth):
   - `ClaudeHost.m` has a loopback-only TCP listener: `tcpListen`, `tcpWrite`,
     `tcpShutdown` and `tcpClose`, with an accept/read thread per socket.
@@ -2027,7 +2116,7 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
   - Credentials go to `$HOME/.claude/.credentials.json` (mode 0600), or to
     `$CLAUDE_CONFIG_DIR`. `claude -p` reads them and refreshes them through
     `fetch`.
-  - Mac harness regression: `bash tools/ios/test-claude-host-mac.sh`, 9/9 on
+  - Mac harness regression: `bash tools/ios/test-claude-host-mac.sh`, 12/12 on
     2.1.310, covers:
     - `--version` and `auth status`;
     - the loopback http server, and refusal of a non-loopback listen;
@@ -2036,7 +2125,10 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
     - `-p` with a dummy key giving "Invalid API key";
     - a bogus credentials file picked up by `auth status`
       (`authMethod: claude.ai`), and `-p` reaching the refresh endpoint ("OAuth
-      session expired and could not be refreshed").
+      session expired and could not be refreshed");
+    - the host-builtins script, a debug log of `-p` showing "Watching for
+      changes in setting files", and no unsupported-crypto errors in that
+      log.
     `NO_NET=1` skips the network checks.
   - A pasted line must arrive after the prompt. A non-TTY stdin that already
     holds data at startup is consumed by claude as a piped prompt. That is
@@ -2059,12 +2151,108 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
     arrows, resize, Esc, Enter to the login method and Claude's own double
     Ctrl-C. On exit Claude leaves the cursor parked in its last frame, as
     the real CLI does on a Mac tty.
+- Node builtins added for Claude Code (2026-10-26):
+  - `fs.watch`, `fs.watchFile`/`unwatchFile` and `fs.promises.watch` now work.
+    Claude uses them for the settings files, the `.claude` directory
+    appearing, git HEAD, `~/.claude.json`, skills (chokidar), task lists and
+    the write observer. Before, they were silent no-ops, so settings edits
+    went unseen.
+    - Natively, `host.watchStart`/`watchClose` in `ClaudeHost.m` open kqueue
+      vnode sources (`O_EVTONLY`).
+    - `node.js` builds Node's semantics on top of them. A file gets
+      'change'/'rename'. A directory gets 'rename' for entries created,
+      removed or replaced, found by a coalesced rescan. It also gets 'change'
+      for in-place child writes, which kqueue does not report on the
+      directory, so every regular child file has its own vnode watch.
+    - Also supported: `recursive`, `persistent: false`, `signal`,
+      `encoding: 'buffer'`, `close`/'close', `ref`/`unref` and ENOENT.
+    - The budget is 256 file and 512 directory watches, with at most 64
+      watched files per directory. `/$bunfs/` paths get an inert watcher.
+    - `watchFile` polls `stat`, like Node.
+    - Unlike Node, no watcher keeps the process alive, persistent or not
+      (`WATCH_KEEPALIVE` in `node.js`). Claude ends some paths by letting the
+      loop run dry. With a double Ctrl-C during onboarding, its persistent
+      chokidar keybindings poll would otherwise keep `claude` running after
+      the user quit.
+  - Crypto in `js/crypto.js` (loaded on first `require('crypto')` or the first
+    `subtle` call beyond digest):
+    - AES-128/192/256 in ECB, CBC, CTR and GCM, through `createCipheriv`.
+      CommonCrypto does the AES. GCM's GHASH is ours, because CommonCrypto
+      has no public GCM.
+    - `KeyObject`, `createSecretKey`, `createPrivateKey` and
+      `createPublicKey`, for RSA and EC P-256/384/521 keys in PEM/DER
+      (pkcs8, spki, pkcs1, sec1, certificate) or JWK.
+    - `createSign`/`createVerify` and `crypto.sign`/`verify` with
+      PKCS#1 v1.5 and PSS. ECDSA signatures can be DER or `ieee-p1363`. These
+      run on Security.framework `SecKey`.
+    - `generateKeyPair(Sync)` for rsa (exponent 65537) and ec, and
+      `generateKey(Sync)`.
+    - `publicEncrypt`/`privateDecrypt` (OAEP, PKCS#1), `pbkdf2` (CommonCrypto)
+      and `hkdf`.
+    - `X509Certificate`: subject, issuer, validity, fingerprints, serial,
+      SAN, `ca`, `checkHost`/`checkIP`/`checkEmail`, `checkIssued`,
+      `checkPrivateKey`, `verify` and `publicKey`.
+    - WebCrypto `subtle`:
+      - import/export (raw, jwk, spki, pkcs8);
+      - generateKey;
+      - HMAC, RSASSA, RSA-PSS and ECDSA signatures;
+      - AES-GCM/CBC/CTR and RSA-OAEP;
+      - ECDH, HKDF and PBKDF2 derivation;
+      - wrapKey/unwrapKey through encrypt/decrypt;
+      - a `CryptoKey` global.
+    - Claude's users of these include:
+      - the MCP discovery cache seal (aes-256-gcm);
+      - JWT/Vertex signing;
+      - the remote device key (EC P-256, p1363);
+      - JWKS and x5c checks;
+      - CA certificate filtering;
+      - mTLS key checks;
+      - remote/bridge sealed channels (ECDH + AES-GCM).
+  - Fixed a pre-existing bug in `bytesOf`/`mutableBytesOf`.
+    `JSObjectGetTypedArrayBytesPtr` returns the start of the backing
+    ArrayBuffer, so a `Buffer.subarray()` view handed to any native call
+    (`fs.writeSync`, hashes, sockets) used the wrong bytes. They now add the
+    view's byte offset.
+  - Regression: `tools/ios/claude-host-builtins-test.js` is a plain script.
+    It also runs under real node, where it gets the same 18/18.
+    - It is run by `test-claude-host-mac.sh` and by
+      `ClaudeCommandTests/testHostBuiltinsScript` through
+      `BERRRY_CLAUDE_CLI`.
+    - It checks the NIST/RFC vectors (GCM, CBC, CTR, PBKDF2, HKDF) and
+      signatures that must match openssl's byte for byte.
+    - It checks fs.watch and watchFile events.
+    - It exits with a `persistent: false` watcher still open.
+    - Results on 2026-10-26:
+      - Mac harness: 12/12.
+      - Private iPhone 16 simulator (iOS 18.2): `ClaudeCommandTests` 7/7,
+        onboarding included (`build/ios-claude-builtins-tests.log`).
 - Not done yet:
-  - `rg` for the Grep/Glob tools.
   - A real `claude auth login` on the iPad with a Claude account. Everything
     up to the token exchange is verified on the Mac and in the simulator.
-  - Not implemented: `worker_threads`, WebAssembly, `fs.watch` (it does
-    nothing), crypto ciphers/sign and `X509Certificate`.
+  - Not implemented, and not needed for normal use (checked against the
+    2.1.310 bundle):
+    - `worker_threads` and a global `Worker`. The only real user is the
+      plugin function-hooks worker, which runs one ESM worker per plugin that
+      ships a hooks module. It needs separate JS threads and the bundle's
+      chunk imports, so plugin function hooks do not run. fflate only probes
+      for it, and its async zip paths are not in the bundle. The checkout-hook
+      TTY writer catches the failure and falls back. node-forge needs
+      `Worker` to stay undefined, so that it uses its pure-JS path.
+    - WebAssembly. JSContext has none, even with the JIT on. `bun-extra.js`
+      installs a stub that throws a clear error. The only use is Long.js,
+      which tries `new WebAssembly.Instance` and falls back to JS. Tree-sitter
+      and yoga are not wasm in this bundle.
+    - Ed25519/X25519, DSA, DH/`createECDH`, `scrypt`, encrypted PEM keys,
+      AES-KW and RSA-OAEP labels. The bundle does not use them.
+  - Other gaps seen in `--debug` logs (not fixed):
+    - axios requests that force `adapter: "http"` fail with "adapter http is
+      not supported by the environment". `process` is tagged so that axios
+      picks fetch, but the policy-limits fetch always forces http, so policy
+      limits never load. Remote/bootstrap settings and some telemetry do the
+      same under some conditions.
+    - `[uds-messaging] listen ENOTSUP`: the host does not listen on Unix
+      sockets.
+    - "Graceful shutdown failed: Error: unreachable" at exit.
   - Unhandled rejections are reported through the private
     `JSGlobalContextSetUnhandledRejectionCallback`, looked up with `dlsym`.
 - Tests: `-only-testing:BerrryNativeTests/ClaudeCommandTests`.

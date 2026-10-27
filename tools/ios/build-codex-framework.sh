@@ -4,7 +4,9 @@
 # module (cli/src/ios_embedded.rs, added by the patch) exports the C ABI used
 # by app/ios/CommandCodex.m. Optional: the app works without the framework.
 # Usage: build-codex-framework.sh [iphonesimulator|iphoneos]
-# Env: CODEX_PROFILE (default dev), CODEX_TOOLCHAIN (default 1.95.0).
+# Env: CODEX_PROFILE (default dev-small: codex's own no-debug-info, stripped
+# profile; plain dev keeps line tables and needs ~25 GB of target dir per SDK),
+# CODEX_TOOLCHAIN (default 1.95.0).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 bash "$ROOT/tools/ios/fetch-codex.sh"
@@ -14,12 +16,18 @@ case "$SDK" in
   iphoneos) TARGET=aarch64-apple-ios ;;
   *) echo 'Expected iphonesimulator or iphoneos' >&2; exit 2 ;;
 esac
-PROFILE="${CODEX_PROFILE:-dev}"
+PROFILE="${CODEX_PROFILE:-dev-small}"
 TOOLCHAIN="${CODEX_TOOLCHAIN:-1.95.0}"
 rustup +"$TOOLCHAIN" target add "$TARGET" >/dev/null
 OUT_PROFILE="$PROFILE"; [[ "$PROFILE" == dev ]] && OUT_PROFILE=debug
 TARGET_DIR="$ROOT/build/codex-target"
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
+# Export only the C ABI CommandCodex.m calls; every Rust symbol becomes local
+# and `strip -x` below removes it (about 230 MB on a dev-small build).
+EXPORTS="$TARGET_DIR/codex-exports.txt"
+mkdir -p "$TARGET_DIR"
+printf '_%s\n' berrry_codex_run berrry_codex_set_process_api berrry_codex_exec_probe \
+  berrry_codex_cancel > "$EXPORTS"
 (
   cd "$ROOT/build/codex-src/codex-rs"
   # rustc refuses `bin` mixed with `cdylib`, and main.rs's `crate::` paths
@@ -27,15 +35,17 @@ export IPHONEOS_DEPLOYMENT_TARGET=16.0
   # Its #[no_mangle] entry points stay exported; `main` is never called.
   CARGO_TARGET_DIR="$TARGET_DIR" cargo +"$TOOLCHAIN" rustc -p codex-cli --bin codex \
     --target "$TARGET" --profile "$PROFILE" -- \
-    -C link-arg=-dynamiclib -C link-arg=-Wl,-headerpad,0x4000
+    -C link-arg=-dynamiclib -C link-arg=-Wl,-headerpad,0x4000 \
+    -C link-arg=-Wl,-exported_symbols_list,"$EXPORTS" \
+    -C strip=debuginfo  # dev-small's strip=symbols would drop the exports too
 )
 DYLIB="$TARGET_DIR/$TARGET/$OUT_PROFILE/codex"
 file "$DYLIB" | grep -q 'shared library' || { echo "$DYLIB is not a dylib" >&2; exit 1; }
 FRAMEWORK="$ROOT/build/ios-codex-products/Debug-$SDK/CodexEmbedded.framework"
 mkdir -p "$FRAMEWORK"
-cp "$DYLIB" "$FRAMEWORK/CodexEmbedded"
+xcrun strip -x "$DYLIB" -o "$FRAMEWORK/CodexEmbedded"
 install_name_tool -id @rpath/CodexEmbedded.framework/CodexEmbedded "$FRAMEWORK/CodexEmbedded"
-for symbol in berrry_codex_run berrry_codex_set_process_api berrry_codex_exec_probe; do
+for symbol in berrry_codex_run berrry_codex_set_process_api berrry_codex_exec_probe berrry_codex_cancel; do
   nm -gU "$FRAMEWORK/CodexEmbedded" | grep -E "[[:space:]]_${symbol}$" >/dev/null \
     || { echo "CodexEmbedded is missing $symbol" >&2; exit 1; }
 done

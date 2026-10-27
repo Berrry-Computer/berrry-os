@@ -1,5 +1,6 @@
 #import "CommandJob.h"
 #import "CommandJS.h"
+#import "CommandRipgrep.h"
 #import "CommandWasi.h"
 #import "ThreadDirectory.h"
 #import <ios_system/ios_system.h>
@@ -293,6 +294,7 @@ static BOOL validCString(id value) {
     setvbuf(output, NULL, _IONBF, 0); setvbuf(errors, NULL, _IONBF, 0);
     BerrryRegisterJSCommand();
     BerrryRegisterWasiCommands();
+    BerrryRegisterRipgrepCommand();
     ios_switchSession(workerSession);
     ios_setContext(_session);
     BOOL enteredDirectory = pthread_chdir_np(directory.fileSystemRepresentation) == 0;
@@ -464,6 +466,20 @@ static NSData *readStream(int fd) {
 BOOL BerrryCommandIsCancelled(void) {
     @synchronized (BerrryCommandJob.class) {
         return activeJob && ios_context() == activeJob->_session && activeJob.cancelled;
+    }
+}
+BerrryCommandJob *BerrryCurrentCommandJob(void) {
+    @synchronized (BerrryCommandJob.class) {
+        return activeJob && ios_context() == activeJob->_session ? activeJob : nil;
+    }
+}
+BOOL BerrryCommandStreamIsTerminal(int stream, int fd) {
+    if (stream < 0 || stream > 2 || fd < 0) return NO;
+    @synchronized (BerrryCommandJob.class) {
+        BerrryCommandJob *job = activeJob;
+        if (!job || ios_context() != job->_session || job.descriptorsTaken) return NO;
+        int own = stream == 0 ? job->_input[1] : stream == 1 ? job->_output[1] : job->_errors[1];
+        return own >= 0 && fd == own;
     }
 }
 __attribute__((visibility("default"), used))

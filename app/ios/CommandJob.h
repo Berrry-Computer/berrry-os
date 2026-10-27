@@ -74,5 +74,13 @@ typedef int (^BerrryEmbeddedCommand)(BerrryCommandJob *job, NSArray<NSString *> 
 @end
 
 BOOL BerrryCommandIsCancelled(void);
+// The ios_system job running the calling command thread, or nil. A native
+// command whose own worker threads must see Ctrl-C keeps it for the run.
+BerrryCommandJob *BerrryCurrentCommandJob(void);
+// YES when fd (fileno of the command's thread stdin/stdout/stderr; stream is
+// 0, 1 or 2) is still the job's own stream and the job is read by a human
+// terminal: not redirected, not piped, not handed to a process-API caller
+// (Claude/Codex children). Command-thread only.
+BOOL BerrryCommandStreamIsTerminal(int stream, int fd);
 int berrry_command_cancelled(void); // Wasm3's dynamically resolved cancel hook.
 int berrry_command_size(int *columns, int *rows); // Live size on command threads.

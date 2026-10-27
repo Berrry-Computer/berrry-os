@@ -71,6 +71,8 @@ targets:
       - CommandFx.m
       - CommandCodex.h
       - CommandCodex.m
+      - CommandRipgrep.h
+      - CommandRipgrep.m
       - CommandMixed.h
       - CommandMixed.m
       - CommandJob.h
@@ -171,6 +173,11 @@ targets:
       # Optional embedded OpenAI Codex CLI (tools/ios/build-codex-framework.sh).
       # Delete this entry to ship without Codex; `codex` then reports it is not bundled.
       - framework: ../../build/ios-codex-products/Debug-$(PLATFORM_NAME)/CodexEmbedded.framework
+        embed: true
+        link: false
+      # Optional native ripgrep (tools/ios/build-ripgrep-framework.sh). Delete
+      # this entry to ship without it; `rg` is then the wasm3 build.
+      - framework: ../../build/ios-rg-products/Debug-$(PLATFORM_NAME)/RipgrepEmbedded.framework
         embed: true
         link: false
       # Optional lg2 / `git` (tools/ios/build-lg2-framework.sh). Delete this

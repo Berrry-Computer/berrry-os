@@ -1,0 +1,242 @@
+diff --git a/crates/core/flags/parse.rs b/crates/core/flags/parse.rs
+index edda40a..c943f98 100644
+--- a/crates/core/flags/parse.rs
++++ b/crates/core/flags/parse.rs
+@@ -69,7 +69,7 @@ fn parse_low() -> ParseResult<LowArgs> {
+ 
+     let parser = Parser::new();
+     let mut low = LowArgs::default();
+-    if let Err(err) = parser.parse(std::env::args_os().skip(1), &mut low) {
++    if let Err(err) = parser.parse(crate::args_os().skip(1), &mut low) {
+         return ParseResult::Err(err);
+     }
+     // Even though we haven't parsed the config file yet (assuming it exists),
+@@ -100,7 +100,7 @@ fn parse_low() -> ParseResult<LowArgs> {
+     // The final arguments are just the arguments from the CLI appending to
+     // the end of the config arguments.
+     let mut final_args = config_args;
+-    final_args.extend(std::env::args_os().skip(1));
++    final_args.extend(crate::args_os().skip(1));
+ 
+     // Now do the CLI parsing dance again.
+     let mut low = LowArgs::default();
+diff --git a/crates/core/ios_embedded.rs b/crates/core/ios_embedded.rs
+new file mode 100644
+index 0000000..cac6d79
+--- /dev/null
++++ b/crates/core/ios_embedded.rs
+@@ -0,0 +1,117 @@
++/*!
++Berrry (iOS): ripgrep linked as a dylib and run in-process, many times, by the
++Berrry app (`app/ios/CommandRipgrep.m`).
++
++The C shim linked next to this crate (`tools/ios/ripgrep-embedded.c` in the
++Berrry tree) owns the per-run context: it maps fds 0-2 to the job's streams,
++answers `isatty` and `getenv` for the job, starts ripgrep's worker threads in
++the job's directory and serializes runs. This module holds what only Rust can
++do: argv for the current run, an exit that ends the run instead of the
++process, and the reset of ripgrep's one-time global state.
++*/
++
++use std::{
++    ffi::{CStr, OsString, c_char, c_int},
++    io::{BufRead, Write},
++    os::unix::ffi::OsStringExt,
++    panic,
++    process::ExitCode,
++    sync::{
++        Mutex, Once,
++        atomic::{AtomicBool, AtomicI32, Ordering},
++    },
++};
++
++static ARGS: Mutex<Vec<OsString>> = Mutex::new(Vec::new());
++static EXITING: AtomicBool = AtomicBool::new(false);
++static EXIT_CODE: AtomicI32 = AtomicI32::new(0);
++static LOGGER: AtomicBool = AtomicBool::new(false);
++
++/// The current run's argv, argv[0] included (like `std::env::args_os`).
++pub(crate) fn args_os() -> std::vec::IntoIter<OsString> {
++    ARGS.lock().unwrap_or_else(|e| e.into_inner()).clone().into_iter()
++}
++
++/// True once ripgrep's logger has been installed by an earlier run.
++pub(crate) fn logger_installed() -> bool {
++    LOGGER.swap(true, Ordering::SeqCst)
++}
++
++struct Exit;
++
++/// `std::process::exit` for an embedded run: unwind to the entry point with
++/// the status. The first caller (on any of ripgrep's threads) sets it.
++pub(crate) fn exit(code: i32) -> ! {
++    if !EXITING.swap(true, Ordering::SeqCst) {
++        EXIT_CODE.store(code, Ordering::SeqCst);
++    }
++    panic::resume_unwind(Box::new(Exit))
++}
++
++fn status(code: ExitCode) -> c_int {
++    (0..=255u8).find(|&n| ExitCode::from(n) == code).map_or(2, c_int::from)
++}
++
++/// Runs ripgrep once with this argv. Called by the C shim with the job's
++/// streams already mapped; returns the exit status.
++#[unsafe(no_mangle)]
++pub extern "C" fn berrry_rg_rust_main(
++    argc: c_int,
++    argv: *const *const c_char,
++) -> c_int {
++    static HOOK: Once = Once::new();
++    HOOK.call_once(|| {
++        let default = panic::take_hook();
++        panic::set_hook(Box::new(move |info| {
++            // An embedded exit unwinds; a worker thread's exit also makes
++            // the walker's thread scope panic. Neither is a crash.
++            if !EXITING.load(Ordering::SeqCst) {
++                default(info)
++            }
++        }));
++    });
++    let mut args = Vec::new();
++    for i in 0..usize::try_from(argc).unwrap_or(0) {
++        // SAFETY: the shim passes argc valid NUL-terminated strings.
++        let arg = unsafe { CStr::from_ptr(*argv.add(i)) };
++        args.push(OsString::from_vec(arg.to_bytes().to_vec()));
++    }
++    *ARGS.lock().unwrap_or_else(|e| e.into_inner()) = args;
++    EXITING.store(false, Ordering::SeqCst);
++    EXIT_CODE.store(0, Ordering::SeqCst);
++    crate::messages::reset();
++    log::set_max_level(log::LevelFilter::Off);
++    let code = match panic::catch_unwind(crate::main_code) {
++        Ok(code) => status(code),
++        Err(_) if EXITING.load(Ordering::SeqCst) => {
++            EXIT_CODE.load(Ordering::SeqCst)
++        }
++        Err(_) => 101,
++    };
++    // std's stdout is a process-wide LineWriter: a trailing partial line
++    // must reach this run's stdout, not the next run's.
++    let _ = std::io::stdout().flush();
++    ARGS.lock().unwrap_or_else(|e| e.into_inner()).clear();
++    code
++}
++
++/// Called by the shim after the run, with fd 0 reading as end-of-file: drops
++/// whatever std's process-wide stdin buffer still holds (`rg -m1` stops
++/// early), so the next run cannot read this run's input.
++#[unsafe(no_mangle)]
++pub extern "C" fn berrry_rg_rust_finish() {
++    let _ = panic::catch_unwind(|| {
++        let stdin = std::io::stdin();
++        let mut lock = stdin.lock();
++        loop {
++            let n = match lock.fill_buf() {
++                Ok(buffer) => buffer.len(),
++                Err(_) => 0,
++            };
++            if n == 0 {
++                break;
++            }
++            lock.consume(n);
++        }
++    });
++}
+diff --git a/crates/core/logger.rs b/crates/core/logger.rs
+index ce4e0e9..e0ac750 100644
+--- a/crates/core/logger.rs
++++ b/crates/core/logger.rs
+@@ -23,6 +23,12 @@ impl Logger {
+     /// global logger. If there was a problem setting the logger, then an
+     /// error is returned.
+     pub(crate) fn init() -> Result<(), log::SetLoggerError> {
++        // Berrry (iOS): the embedded ripgrep's second run finds its own
++        // logger already installed.
++        #[cfg(target_os = "ios")]
++        if crate::ios_embedded::logger_installed() {
++            return Ok(());
++        }
+         log::set_logger(LOGGER)
+     }
+ }
+diff --git a/crates/core/main.rs b/crates/core/main.rs
+index c74e645..13f095a 100644
+--- a/crates/core/main.rs
++++ b/crates/core/main.rs
+@@ -13,6 +13,8 @@ mod messages;
+ 
+ mod flags;
+ mod haystack;
++#[cfg(target_os = "ios")]
++mod ios_embedded;
+ mod logger;
+ mod search;
+ 
+@@ -41,6 +43,28 @@ static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+ 
+ /// Then, as it was, then again it will be.
+ fn main() -> ExitCode {
++    main_code()
++}
++
++/// The command-line arguments: the process's, or on iOS those of the current
++/// embedded run.
++pub(crate) fn args_os() -> impl Iterator<Item = std::ffi::OsString> {
++    #[cfg(target_os = "ios")]
++    return ios_embedded::args_os();
++    #[cfg(not(target_os = "ios"))]
++    return std::env::args_os();
++}
++
++/// Ends ripgrep with the given status: the process, or on iOS only the
++/// current embedded run.
++pub(crate) fn exit(code: i32) -> ! {
++    #[cfg(target_os = "ios")]
++    ios_embedded::exit(code);
++    #[cfg(not(target_os = "ios"))]
++    std::process::exit(code);
++}
++
++fn main_code() -> ExitCode {
+     match run(flags::parse()) {
+         Ok(code) => code,
+         Err(err) => {
+diff --git a/crates/core/messages.rs b/crates/core/messages.rs
+index 333e707..8965779 100644
+--- a/crates/core/messages.rs
++++ b/crates/core/messages.rs
+@@ -49,16 +49,16 @@ macro_rules! eprintln_locked {
+             // See: https://github.com/BurntSushi/ripgrep/issues/1966
+             if let Err(err) = write!(stderr, "rg: ") {
+                 if err.kind() == std::io::ErrorKind::BrokenPipe {
+-                    std::process::exit(0);
++                    $crate::exit(0);
+                 } else {
+-                    std::process::exit(2);
++                    $crate::exit(2);
+                 }
+             }
+             if let Err(err) = writeln!(stderr, $($tt)*) {
+                 if err.kind() == std::io::ErrorKind::BrokenPipe {
+-                    std::process::exit(0);
++                    $crate::exit(0);
+                 } else {
+-                    std::process::exit(2);
++                    $crate::exit(2);
+                 }
+             }
+             drop(stdout);
+@@ -137,3 +137,12 @@ pub(crate) fn errored() -> bool {
+ pub(crate) fn set_errored() {
+     ERRORED.store(true, Ordering::Relaxed);
+ }
++
++/// Berrry (iOS): an embedded ripgrep runs many times in one process, so the
++/// one-time flags above go back to their defaults before every run.
++#[cfg(target_os = "ios")]
++pub(crate) fn reset() {
++    MESSAGES.store(false, Ordering::Relaxed);
++    IGNORE_MESSAGES.store(false, Ordering::Relaxed);
++    ERRORED.store(false, Ordering::Relaxed);
++}

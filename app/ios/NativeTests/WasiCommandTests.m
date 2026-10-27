@@ -106,9 +106,10 @@ static NSString *sha256Hex(NSData *data) {
     [self inSession:^(FILE *output, FILE *errors) {
         XCTAssertEqual(ios_system("echo native-cat | cat"), 0);
         XCTAssertEqualObjects(readStream(output), @"native-cat\n");
-        XCTAssertEqual(ios_system("which rg cat"), 0);
+        // jaq, not rg: a native rg (RipgrepEmbedded.framework) wins over rg.wasm.
+        XCTAssertEqual(ios_system("which jaq cat"), 0);
         NSString *which = readStream(output);
-        XCTAssertTrue([which hasPrefix:@"/"] && [which containsString:@"rg.wasm\ncat\n"], @"%@", which);
+        XCTAssertTrue([which hasPrefix:@"/"] && [which containsString:@"jaq.wasm\ncat\n"], @"%@", which);
         XCTAssertEqual(ios_system("which -s berrry-no-such-tool"), 1);
         XCTAssertEqualObjects(readStream(output), @"");
         XCTAssertEqual(ios_system("berrry-no-such-tool"), 127);
