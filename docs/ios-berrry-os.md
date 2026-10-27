@@ -2168,8 +2168,8 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
   - Credentials go to `$HOME/.claude/.credentials.json` (mode 0600), or to
     `$CLAUDE_CONFIG_DIR`. `claude -p` reads them and refreshes them through
     `fetch`.
-  - Mac harness regression: `bash tools/ios/test-claude-host-mac.sh`, 12/12 on
-    2.1.310, covers:
+  - Mac harness regression: `bash tools/ios/test-claude-host-mac.sh`, 22/22 on
+    2.1.310 (2026-10-26, `build/claude-fix-mac5.log`), covers:
     - `--version` and `auth status`;
     - the loopback http server, and refusal of a non-loopback listen;
     - `auth login`: URL printed, the code read from stdin, and a bogus code
@@ -2180,7 +2180,13 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
       session expired and could not be refreshed");
     - the host-builtins script, a debug log of `-p` showing "Watching for
       changes in setting files", and no unsupported-crypto errors in that
-      log.
+      log;
+    - in the same debug log: the ripgrep first-use test PASSED in system
+      mode, no "adapter http is not supported", the policy-limits request
+      answered "auth 401", the uds-messaging inbox listening with no
+      errors, and no "Graceful shutdown failed";
+    - self-kill with SIGTERM/SIGKILL exiting 143/137 silently, and the
+      forceExit pattern exiting 0 silently.
     `NO_NET=1` skips the network checks.
   - A pasted line must arrive after the prompt. A non-TTY stdin that already
     holds data at startup is consumed by claude as a piped prompt. That is
@@ -2266,7 +2272,8 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
     (`fs.writeSync`, hashes, sockets) used the wrong bytes. They now add the
     view's byte offset.
   - Regression: `tools/ios/claude-host-builtins-test.js` is a plain script.
-    It also runs under real node, where it gets the same 18/18.
+    It also runs under real node: 29/29 there, 33/33 on the host (the
+    extra four are host-only Bun.spawn and argv0 checks).
     - It is run by `test-claude-host-mac.sh` and by
       `ClaudeCommandTests/testHostBuiltinsScript` through
       `BERRRY_CLAUDE_CLI`.
@@ -2278,6 +2285,23 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
       - Mac harness: 12/12.
       - Private iPhone 16 simulator (iOS 18.2): `ClaudeCommandTests` 7/7,
         onboarding included (`build/ios-claude-builtins-tests.log`).
+    - After the ripgrep, http, exit and Unix-socket fixes (2026-10-26):
+      Mac harness 22/22. On a private iPhone 16 Pro simulator (iOS 18.2),
+      `ClaudeCommandTests` 8/8 and `RipgrepCommandTests` 6/6
+      (`build/claude-fix-sim-tests3.log`).
+      - `testClaudePrintDebugLogIsClean` runs `claude -p hi --debug-file`
+        with a dummy key and checks the log: ripgrep first-use PASSED, no
+        axios adapter error, policy limits "auth 401", uds-messaging
+        listening, no ENOTSUP, no EADDRINUSE, no "Graceful shutdown failed".
+      - In-app runs share the test host's pid, so Claude's inbox is the
+        same `<pid>.sock` every run. `ClaudeHost.m` unlinks the Unix
+        sockets a run left bound when it ends, so the next run binds without
+        an EADDRINUSE.
+      - Flake seen: 3 of about 40 suite runs hung `testHostBuiltinsScript`
+        in its first `Bun.spawn(['echo'])` (`stdout.text()` plus `exited`)
+        until the 180s limit (`build/claude-fix-sim-tests2.log`). It did not
+        reproduce in the 26 runs after that, with or without tracing, so the
+        cause (child-stream EOF or exit not delivered) is not found.
 - Not done yet:
   - A real `claude auth login` on the iPad with a Claude account. Everything
     up to the token exchange is verified on the Mac and in the simulator.

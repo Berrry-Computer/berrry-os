@@ -187,6 +187,10 @@ static NSArray *statArray(const struct stat *st) {
     // Loopback TCP (net.Server for the OAuth callback): id -> fd. Servers and
     // accepted connections share one id space; guarded by @synchronized(_sockets).
     NSMutableDictionary<NSNumber *, NSNumber *> *_sockets;
+    // Unix-socket listeners still bound (id -> path), under the same lock.
+    // Runs in one app process share a pid, and Claude Code names its inbox
+    // <pid>.sock, so a run unlinks what it left bound when it ends.
+    NSMutableDictionary<NSNumber *, NSString *> *_unixPaths;
     int _nextSocketId;
     // fs.watch: id -> vnode dispatch source (fd closed by its cancel handler).
     // Created and cancelled on the JS thread only.
@@ -261,6 +265,7 @@ static NSArray *statArray(const struct stat *st) {
         _condition = [NSCondition new]; _queue = [NSMutableArray array];
         _children = [NSMutableDictionary dictionary]; _fetches = [NSMutableDictionary dictionary];
         _sockets = [NSMutableDictionary dictionary];
+        _unixPaths = [NSMutableDictionary dictionary];
     }
     return self;
 }
@@ -1101,6 +1106,8 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
     @synchronized (_sockets) {
         for (NSNumber *fd in _sockets.allValues) shutdown(fd.intValue, SHUT_RDWR);
         [_sockets removeAllObjects];
+        for (NSString *path in _unixPaths.allValues) unlink(path.fileSystemRepresentation);
+        [_unixPaths removeAllObjects];
     }
 }
 
@@ -1159,6 +1166,7 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
         fcntl(fd, F_SETFD, FD_CLOEXEC);
         if (bind(fd, (struct sockaddr *)&a, len) || listen(fd, backlog > 0 ? backlog : 16)) { int e = errno; close(fd); return @[@(e), @0]; }
         int ident = [s registerSocket:fd];
+        @synchronized (s->_sockets) { s->_unixPaths[@(ident)] = path; }
         [s acceptOn:ident fd:fd];
         return @[@0, @(ident)];
     };
@@ -1211,6 +1219,7 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
         @synchronized (s->_sockets) {
             NSNumber *n = s->_sockets[@(ident)];
             if (n) { shutdown(n.intValue, SHUT_RDWR); [s->_sockets removeObjectForKey:@(ident)]; }
+            [s->_unixPaths removeObjectForKey:@(ident)];  // JS unlinks a closed server's path
         }
     };
 }

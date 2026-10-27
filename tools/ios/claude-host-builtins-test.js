@@ -330,7 +330,10 @@ function waitFor(em, ev, pred, ms) {
   // listen on a path, a peer connects and writes a line, close unlinks.
   {
     const net = require('net');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uds-'));
+    // A socket path must fit in 103 bytes: the simulator's tmpdir is too
+    // long, so use /tmp there, as Claude Code's own fallback does.
+    const base = [process.env.XDG_RUNTIME_DIR, os.tmpdir(), '/tmp'].find((d) => d && d.length + 20 <= 103);
+    const dir = fs.mkdtempSync(path.join(base, 'uds-'));
     const sock = path.join(dir, 's.sock');
     await t('net.Server on a Unix socket: listen, connect, echo, close unlinks', async () => {
       const srv = net.createServer({ allowHalfOpen: true }, (c) => {
@@ -374,8 +377,15 @@ function waitFor(em, ev, pred, ms) {
       const p = Bun.spawn([process.execPath, 'as', 'echo'], { argv0: 'echo', stdout: 'pipe', stderr: 'ignore' });
       eq(await p.stdout.text(), 'as echo\n', 'output'); eq(await p.exited, 0, 'exit');
     });
-    await t('Bun.spawn of a missing command throws ENOENT', () => {
-      throws(() => Bun.spawn(['berrry-no-such-command-x'], { stdout: 'pipe' }), /ENOENT/, 'spawn');
+    // posix_spawn (Mac host) fails up front: ENOENT, as in Bun. In the app,
+    // ios_system starts the job and reports "command not found" as exit 127.
+    // Either way `exited` must settle (it used to hang).
+    await t('Bun.spawn of a missing command: ENOENT or a nonzero exit', async () => {
+      let p = null, err = null;
+      try { p = Bun.spawn(['berrry-no-such-command-x'], { stdout: 'pipe', stderr: 'pipe' }); } catch (e) { err = e; }
+      if (err) { eq(/ENOENT/.test(err.message) || err.code === 'ENOENT', true, 'ENOENT: ' + err.message); return; }
+      const code = await Promise.race([p.exited, sleep(10000).then(() => 'hang')]);
+      eq(code !== 'hang' && code !== 0, true, 'exit ' + code);
     });
     await t('child_process.spawn argv0 runs execPath as argv0', async () => {
       const c = require('child_process').spawn(process.execPath, ['cp'], { argv0: 'echo' });

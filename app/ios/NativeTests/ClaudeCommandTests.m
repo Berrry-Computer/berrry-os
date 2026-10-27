@@ -199,6 +199,38 @@ static NSString *Plain(NSString *text) {
     [terminal stop]; close(terminal.clientFD);
 }
 
+// The --debug log of a print-mode turn (dummy key) shows the host gaps
+// closed on 2026-10-26: the ripgrep first-use test passes on the native rg
+// stub, axios's http adapter sends the policy-limits request (401 with a
+// dummy key), the uds-messaging inbox listens on a Unix socket, and the
+// forced exit at shutdown logs no "Graceful shutdown failed". Needs the
+// network. 2.1.28x+ (flat bundle) only.
+- (void)testClaudePrintDebugLogIsClean {
+    if (!self.haveBundle || !self.haveFlatBundle) { XCTSkip(@"no flattened Claude Code bundle (tools/ios/prepare-claude-ios.sh)"); }
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *debug = [dir stringByAppendingPathComponent:@"debug.txt"];
+    int status = -1;
+    NSString *out = [self runJob:@[@"claude", @"-p", @"hi", @"--debug-file", debug]
+                     environment:@{@"ANTHROPIC_API_KEY": @"sk-ant-dummy-not-a-key", @"CLAUDE_CONFIG_DIR": [dir stringByAppendingPathComponent:@"config"]}
+                          status:&status seconds:180];
+    XCTAssertTrue([out containsString:@"Invalid API key"], @"%@", out);
+    NSString *log = [NSString stringWithContentsOfFile:debug encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    NSLog(@"claude -p debug log:\n%@", log);
+    XCTAssertTrue([log containsString:@"Ripgrep first use test: PASSED"], @"%@", log);
+    XCTAssertFalse([log containsString:@"Ripgrep first use test threw"], @"%@", log);
+    XCTAssertFalse([log containsString:@"adapter http is not supported"], @"%@", log);
+    XCTAssertTrue([log containsString:@"Policy limits: fetch failed (auth 401)"], @"%@", log);
+    XCTAssertTrue([log containsString:@"[uds-messaging] Listening: /"], @"%@", log);
+    XCTAssertFalse([log containsString:@"ENOTSUP"], @"%@", log);
+    // Earlier runs in this process had the same pid, so the same <pid>.sock:
+    // each run unlinks its socket when it ends, and this one binds cleanly.
+    XCTAssertFalse([log containsString:@"EADDRINUSE"], @"%@", log);
+    XCTAssertFalse([log containsString:@"Graceful shutdown failed"], @"%@", log);
+    XCTAssertFalse([out containsString:@"Graceful shutdown failed"], @"%@", out);
+    [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
+}
+
 // Account login (Claude subscription OAuth), as typed in the terminal:
 // `auth status` works logged out; `auth login` starts its loopback listener,
 // prints the authorize URL and waits on stdin for the pasted code#state; a
