@@ -1301,6 +1301,10 @@ define('child_process', function () {
       var sh = (typeof opts.shell === 'string' ? opts.shell : 'sh').replace(/^\/(usr\/)?bin\//, '');
       argv = [sh, '-c', [file].concat(args).join(' ')];
     } else argv = [file].concat(args.map(String));
+    // A Bun standalone binary re-runs itself as a bundled tool by spawning
+    // process.execPath with argv0 set (Claude Code's embedded ripgrep:
+    // execPath + argv0 'rg'). Here execPath is cli.js, so run the tool itself.
+    if (opts.argv0 && !opts.shell && file === proc.execPath) argv[0] = String(opts.argv0);
     var e = opts.env || env;
     var envList = Object.keys(e).filter(function (k) { return e[k] !== undefined; }).map(function (k) { return k + '=' + e[k]; });
     var cwd = opts.cwd ? P(opts.cwd) : H.cwd();

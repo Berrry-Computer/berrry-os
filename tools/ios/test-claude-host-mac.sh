@@ -58,9 +58,20 @@ out=$(perl -e 'alarm 120; exec @ARGV' env -i PATH=/usr/bin:/bin HOME="$WORK/home
   "$HOST" --host-dir "$WORK/hostres" --cli "$ROOT/tools/ios/claude-host-builtins-test.js" -- </dev/null 2>&1)
 check "host builtins (fs.watch, crypto, X509, subtle)" "$out" 'builtins: [0-9]+ passed, 0 failed'
 
-out=$(EXTRA_ENV=ANTHROPIC_API_KEY=sk-ant-dummy run "$CLI" -p hi --debug-file "$WORK/debug.txt" </dev/null)
+# rg on PATH like the app's stub directory: Claude takes it as system ripgrep.
+RG=$(command -v rg || true)
+mkdir -p "$WORK/bin"; [ -n "$RG" ] && ln -sf "$RG" "$WORK/bin/rg"
+out=$(EXTRA_ENV="ANTHROPIC_API_KEY=sk-ant-dummy PATH=$WORK/bin:/usr/bin:/bin" run "$CLI" -p hi --debug-file "$WORK/debug.txt" </dev/null)
 dbg=$(cat "$WORK/debug.txt" 2>/dev/null)
 check "settings files are watched" "$dbg" 'Watching for changes in setting files'
+nocheck() {  # nocheck <name> <output> <regex>: the regex must not match
+  if printf '%s' "$2" | grep -Eq -- "$3"; then echo "FAIL $1"; printf '%s\n' "$2" | grep -E -- "$3" | head -3 | sed 's/^/     /'; fail=$((fail + 1))
+  else echo "ok   $1"; pass=$((pass + 1)); fi
+}
+if [ -n "$RG" ]; then
+  check "ripgrep first-use test passes (system rg)" "$dbg" 'Ripgrep first use test: PASSED \(mode=system'
+  nocheck "Claude's ripgrep runner spawns rg" "$dbg" 'Ripgrep first use test threw|countFilesRoundedRg failed'
+fi
 if printf '%s' "$dbg" | grep -Eq 'X509Certificate is not supported|crypto\.[A-Za-z]+ is not supported'; then
   echo "FAIL no unsupported-crypto errors in the debug log"; printf '%s\n' "$dbg" | grep -E 'not supported' | head -3 | sed 's/^/     /'; fail=$((fail + 1))
 else echo "ok   no unsupported-crypto errors in the debug log"; pass=$((pass + 1)); fi

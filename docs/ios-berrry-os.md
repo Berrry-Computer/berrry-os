@@ -1329,6 +1329,19 @@ How it fits:
   and `berrry_process_start` maps an argv[0] in that directory back to `rg`.
   Before this change, Claude found no `rg` file on PATH and fell into its
   embedded-ripgrep mode, which cannot work on iOS.
+- **Claude's first-use test.** On the first search Claude runs `rg
+  --version` once and logs "Ripgrep first use test: PASSED|FAILED" (or
+  "threw"). The result only feeds `/doctor` and a telemetry event: a failed
+  test does not turn Grep/Glob off, which keep spawning rg either way. In
+  embedded mode the test calls `Bun.spawn([execPath, '--version'], {argv0:
+  'rg'})` and reads `stdout.text()`. The shared Bun shim returns Node streams
+  there, so the test threw "h311.stdout.text is not a function".
+  `ClaudeHost/js/bun-extra.js` now wraps `Bun.spawn` on iOS: stdout/stderr get
+  `text()`, `json()`, `bytes()` and `arrayBuffer()`, a child that cannot start
+  throws ENOENT the way Bun does instead of leaving `exited` pending, and
+  `execPath` + `argv0` runs the command named `argv0`. `child_process.spawn`
+  does the same `argv0` mapping, so Claude's embedded-mode Grep/Glob would
+  also reach the native `rg`. `vibe/claude-node/bun-shim.js` is unchanged.
 - **Ctrl-C.** It cancels the run: I/O and open calls fail inside ripgrep, and
   the command exits 130.
 

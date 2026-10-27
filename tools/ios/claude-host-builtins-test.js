@@ -226,6 +226,32 @@ function waitFor(em, ev, pred, ms) {
     ok(got && got.filename === 'tasks.json', 'event ' + JSON.stringify(got));
   });
 
+  // Bun.spawn as Claude Code uses it (host only: the Bun shim). Its ripgrep
+  // first-use test reads `stdout.text()`; embedded-ripgrep mode spawns
+  // process.execPath with argv0 'rg', which must run the tool named argv0.
+  if (typeof Bun !== 'undefined' && process.versions.berrry) {
+    await t('Bun.spawn stdout.text() / bytes() / exited', async () => {
+      const p = Bun.spawn(['echo', 'hello'], { stdout: 'pipe', stderr: 'ignore' });
+      const [text, code] = await Promise.all([p.stdout.text(), p.exited]);
+      eq(text, 'hello\n', 'text'); eq(code, 0, 'exit');
+      const q = Bun.spawn(['echo', 'x'], { stdout: 'pipe' });
+      eq((await q.stdout.bytes()).length, 2, 'bytes');
+    });
+    await t('Bun.spawn argv0 runs execPath as argv0', async () => {
+      const p = Bun.spawn([process.execPath, 'as', 'echo'], { argv0: 'echo', stdout: 'pipe', stderr: 'ignore' });
+      eq(await p.stdout.text(), 'as echo\n', 'output'); eq(await p.exited, 0, 'exit');
+    });
+    await t('Bun.spawn of a missing command throws ENOENT', () => {
+      throws(() => Bun.spawn(['berrry-no-such-command-x'], { stdout: 'pipe' }), /ENOENT/, 'spawn');
+    });
+    await t('child_process.spawn argv0 runs execPath as argv0', async () => {
+      const c = require('child_process').spawn(process.execPath, ['cp'], { argv0: 'echo' });
+      let out = ''; c.stdout.on('data', (d) => { out += d; });
+      const code = await new Promise((r) => c.on('close', r));
+      eq(out, 'cp\n', 'output'); eq(code, 0, 'exit');
+    });
+  }
+
   console.log('WebAssembly: ' + (typeof WebAssembly === 'undefined' ? 'absent' : (() => {
     try { new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])); return 'works'; } catch (e) { return 'stub (' + e.message + ')'; } })()));
   console.log('builtins: ' + pass + ' passed, ' + fail + ' failed');

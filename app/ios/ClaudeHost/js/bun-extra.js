@@ -23,3 +23,53 @@ if (typeof G.WebAssembly === 'undefined') {
     CompileError: Error, LinkError: Error, RuntimeError: Error,
   };
 }
+
+// Bun.spawn: the shared shim returns child_process streams. Bun's Subprocess
+// streams are ReadableStreams with text()/json()/bytes()/arrayBuffer(), which
+// Claude Code calls (its ripgrep first-use test reads `stdout.text()`). The
+// shim also drops `argv0`; Bun's "run myself as <argv0>" (process.execPath +
+// argv0, the embedded-ripgrep mode) means the registered tool here.
+if (G.Bun && typeof G.Bun.spawn === 'function') {
+  var shimSpawn = G.Bun.spawn;
+  var collect = function (r) {
+    if (!r._bunAll) r._bunAll = new Promise(function (resolve, reject) {
+      var chunks = [];
+      r.on('data', function (d) { chunks.push(typeof d === 'string' ? G.Buffer.from(d) : G.Buffer.from(d.buffer, d.byteOffset, d.byteLength)); });
+      r.once('end', function () { resolve(G.Buffer.concat(chunks)); });
+      r.once('error', reject);
+    });
+    return r._bunAll;
+  };
+  var addBodyMethods = function (r) {
+    if (!r || typeof r.on !== 'function' || typeof r.text === 'function') return;
+    r.text = function () { return collect(r).then(function (b) { return b.toString('utf8'); }); };
+    r.json = function () { return r.text().then(JSON.parse); };
+    r.bytes = function () { return collect(r).then(function (b) { return new Uint8Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); }); };
+    r.arrayBuffer = function () { return r.bytes().then(function (u) { return u.buffer; }); };
+  };
+  G.Bun.spawn = function (a, b) {
+    var arr = Array.isArray(a), cmd = arr ? a : a && a.cmd, opts = (arr ? b : a) || {};
+    if (opts.argv0 && Array.isArray(cmd) && cmd[0] === G.process.execPath) {
+      cmd = [String(opts.argv0)].concat(cmd.slice(1));
+      if (arr) a = cmd; else a = Object.assign({}, a, { cmd: cmd });
+    }
+    // Catch the ChildProcess the shim creates (it looks child_process.spawn
+    // up at call time) to see whether it started.
+    var cpm = require('child_process'), cpSpawn = cpm.spawn, child = null;
+    cpm.spawn = function () { return (child = cpSpawn.apply(this, arguments)); };
+    var sub;
+    try { sub = arr ? shimSpawn(a, b) : shimSpawn(a); } finally { cpm.spawn = cpSpawn; }
+    // A child that could not start has no pid. Bun throws then; the shim's
+    // `exited` would wait for an 'exit' that never comes, and nothing listens
+    // for the child's 'error'.
+    if (child && child.pid === undefined) {
+      child.on('error', function () {});
+      var name = String((arr ? a : a.cmd)[0]);
+      var e = new Error('ENOENT: no such file or directory, posix_spawn \'' + name + '\'');
+      e.code = 'ENOENT'; e.errno = -2; e.syscall = 'posix_spawn'; e.path = name;
+      throw e;
+    }
+    addBodyMethods(sub.stdout); addBodyMethods(sub.stderr);
+    return sub;
+  };
+}
