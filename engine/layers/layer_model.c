@@ -511,7 +511,9 @@ void layer_engine_end_render(LayerEngine* e) {
         release_layer_slot(e, slot);
     }
     e->in_render = 0;
-    if (!e->count) {
+    /* A page swipe is a scene of its own: with no layers it still needs base
+     * kept and composed until it settles. */
+    if (!e->count && !layer_swipe_visible(e)) {
         /* This was a full JS render, so the framebuffer already contains the
          * layer-free result. No follow-up native clear frame is required. */
         e->base_valid = 0;
@@ -1091,6 +1093,7 @@ void layer_engine_clear_owner(LayerEngine* e, const char* owner) {
     e->swipe_anim.active = 0;
     e->swipe_dragging = 0;
     e->swipe_commit_pending = 0;
+    e->swipe_base_ready = 0;
     e->swipe_transition_active = 0;
     e->swipe_snapshot_valid = 0;
     e->swipe_y = e->swipe_h = 0;
@@ -1438,9 +1441,14 @@ static void advance_swipe_inner(LayerEngine* e, int64_t now_ms) {
         return;
     }
     if (!e->swipe_anim.active) return;
-    /* An INK settle is instant, so it must not land before the incoming page
-     * has been rendered, or the transition it ends has not started yet. */
-    if (layer_ink(e) && e->swipe_commit_pending) return;
+    /* A settle must not run before the incoming page has been rendered, or
+     * the transition it ends has not started yet: on INK it would land at
+     * once, on VSYNC it would slide toward a blank neighbor and arrive late.
+     * Keep the page where the finger left it and start the clock then. */
+    if (e->swipe_commit_pending) {
+        e->swipe_anim.start_ms = now_ms;
+        return;
+    }
     float t = e->swipe_anim.duration_ms > 0
             ? (float)(now_ms - e->swipe_anim.start_ms) / e->swipe_anim.duration_ms : 1.0f;
     if (t >= 1.0f) {
@@ -1514,6 +1522,7 @@ int layer_engine_swipe_reveal(LayerEngine* e, int direction) {
         return 0;
     e->swipe_direction = direction < 0 ? -1 : 1;
     e->swipe_commit_pending = 1;
+    e->swipe_base_ready = 0;
     e->dirty = 1;
     return 1;
 }
@@ -1608,6 +1617,7 @@ int layer_engine_swipe_end(LayerEngine* e, int direction, int64_t now_ms) {
          * presented, so discard the prepared snapshot and let the already-
          * requested JS render draw the rolled-back state directly. */
         e->swipe_commit_pending = 0;
+        e->swipe_base_ready = 0;
         e->swipe_snapshot_valid = 0;
     }
     if (direction) e->swipe_direction = direction;
@@ -1625,7 +1635,13 @@ int layer_engine_swipe_end(LayerEngine* e, int direction, int64_t now_ms) {
     e->swipe_anim.duration_ms = duration;
     e->swipe_anim.ease = LAYER_EASE_IN_OUT;
     e->swipe_anim.active = fabsf(e->swipe_anim.to - e->swipe_anim.from) > .5f;
-    if (direction && !e->swipe_transition_active) e->swipe_commit_pending = 1;
+    if (direction && !e->swipe_transition_active && !e->swipe_commit_pending) {
+        e->swipe_commit_pending = 1;
+        e->swipe_base_ready = 0;
+    }
+    /* The settle waits for the incoming page (advance_swipe). Make sure one
+     * JS render comes even if the widget's onInput asked for none. */
+    if (direction && e->swipe_commit_pending) e->repaint_requested = 1;
     if (!e->swipe_anim.active && !direction) {
         e->swipe_x = 0;
         if (e->swipe_cancel_repaint) {

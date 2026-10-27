@@ -73,7 +73,26 @@ int pipe2(int fds[2], int flags) {
     if (flags & O_CLOEXEC) { fcntl(fds[0], F_SETFD, FD_CLOEXEC); fcntl(fds[1], F_SETFD, FD_CLOEXEC); }
     return 0;
 }
-int __system_property_get(const char *name, char *value) { (void)name; value[0] = '\0'; return 0; }
+/* HARNESS_PROPS="ro.product.manufacturer=Minimal;debug.vibe.x=1" stands in
+ * for the device's build props (the e-ink panel detection reads them). */
+int __system_property_get(const char *name, char *value) {
+    value[0] = '\0';
+    const char *p = getenv("HARNESS_PROPS");
+    size_t n = strlen(name);
+    while (p && *p) {
+        const char *end = strchr(p, ';');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if (len > n && p[n] == '=' && !strncmp(p, name, n)) {
+            size_t vl = len - n - 1;
+            if (vl > 91) vl = 91;
+            memcpy(value, p + n + 1, vl);
+            value[vl] = '\0';
+            return (int)vl;
+        }
+        p = end ? end + 1 : NULL;
+    }
+    return 0;
+}
 int32_t AConfiguration_getDensity(AConfiguration *c) {
     (void)c;
     return getenv("HARNESS_DPI") ? atoi(getenv("HARNESS_DPI")) : 160;

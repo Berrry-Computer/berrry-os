@@ -55,6 +55,9 @@ var __runtime = (function () {
     holdOnMove: true,// report a hold while the finger is still down
     broadcast: false,// --broadcast-input: every child sees every event
     navMax: 8,       // screens on the nav stack, the root included
+    navSlide: true,  // slide screens on push (from the right) and pop (from
+                     // the left). The host applies it only where frames are
+                     // cheap: layer cadence "vsync"; e-ink panels never slide
     saveDebounceMs: 2000 // a dirty env.state is written this long after it
                      // first changed (0 = at the next save point: one-shot
                      // renders, whose state file IS the result)
@@ -402,6 +405,10 @@ var __runtime = (function () {
   //               'root'  a pop with only the root left: Back at home is a
   //                       no-op, never an exit
   //               'empty' a push with no spec
+  //       slide   1 slide the new screen in from the right (push), -1 from
+  //               the left (pop), 0 cut. Policy only: the host's compositor
+  //               decides whether it can (VSYNC layer cadence, nothing else
+  //               in flight).
   //   navClear()       drop what is pending (a deep link replaces the journey)
   //   navPending()     how many requests wait
   //
@@ -431,6 +438,7 @@ var __runtime = (function () {
       r.ok = false;
       r.why = 'root';
     }
+    r.slide = r.ok && cfg.navSlide ? (r.op === 'push' ? 1 : -1) : 0;
     return r;
   }
 

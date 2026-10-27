@@ -54,12 +54,8 @@ static LayerEngine *layers_get(Runner *r) {
     if (!r->layers) return NULL;
     /* The host knows its panel; the env vars mirror Android's debug.vibe.*
      * properties for A/B runs. */
-    int cadence = berrry_engine_host()->layer_cadence;
-    const char *ev = getenv("BERRRY_LAYER_CADENCE");
-    if (ev && !strcmp(ev, "ink")) cadence = LAYER_CADENCE_INK;
-    else if (ev && !strcmp(ev, "vsync")) cadence = LAYER_CADENCE_VSYNC;
-    layer_engine_set_cadence(r->layers, cadence);
-    ev = getenv("BERRRY_LAYER_DAMAGE");
+    layer_engine_set_cadence(r->layers, berrry_layers_cadence(r));
+    const char *ev = getenv("BERRRY_LAYER_DAMAGE");
     if (ev && !strcmp(ev, "0")) layer_engine_set_damage_tracking(r->layers, 0);
     r->layers_ink_ms = 100;
     ev = getenv("BERRRY_INK_FRAME_MS");
@@ -67,6 +63,20 @@ static LayerEngine *layers_get(Runner *r) {
     layer_engine_set_ink_frame_ms(r->layers, r->layers_ink_ms);
     if (g_layers_in_frame) layer_engine_begin_render(r->layers);
     return r->layers;
+}
+
+/* The cadence a layer engine on this runner runs at, without creating one:
+ * the host's panel (BerrryHost.layer_cadence), overridden by
+ * BERRRY_LAYER_CADENCE=ink|vsync. A host that leaves it AUTO falls back to
+ * the old size guess (INK on 600x800). */
+int berrry_layers_cadence(Runner *r) {
+    int cadence = berrry_engine_host()->layer_cadence;
+    const char *ev = getenv("BERRRY_LAYER_CADENCE");
+    if (ev && !strcmp(ev, "ink")) cadence = LAYER_CADENCE_INK;
+    else if (ev && !strcmp(ev, "vsync")) cadence = LAYER_CADENCE_VSYNC;
+    if (cadence != LAYER_CADENCE_INK && cadence != LAYER_CADENCE_VSYNC)
+        cadence = r && r->width == 600 && r->height == 800 ? LAYER_CADENCE_INK : LAYER_CADENCE_VSYNC;
+    return cadence;
 }
 
 /* Who declares: the widget whose render is on the C stack (the nav top is
@@ -687,6 +697,21 @@ LAYERS_FN(js_layers_present) {
 
 /* swipe(dx, y, h, timeMs, prevDx, prevTimeMs) / swipeReveal(dir) /
  * swipeEnd(dir): page a clipped viewport under the finger without JS. */
+/* Outside a JS render (onInput) the engine is not locked, while Android's GL
+ * worker reads the swipe state every frame and swipeReveal waits on its
+ * condition variable, which needs the mutex held. Inside a render
+ * begin_render already holds it (not recursive). */
+static int lock_outside_frame(LayerEngine *e) {
+    if (!e || g_layers_in_frame) return 0;
+    layer_engine_app_lock(e);
+    return 1;
+}
+
+static JSValue swipe_result(LayerEngine *e, int locked, int ok, JSContext *ctx) {
+    if (locked) layer_engine_app_unlock(e);
+    return JS_NewBool(ctx, ok);
+}
+
 LAYERS_FN(js_layers_swipe) {
     LAYERS_ENGINE();
     if (!e || argc < 1) return JS_NewBool(ctx, 0);
@@ -704,20 +729,24 @@ LAYERS_FN(js_layers_swipe) {
         prev_ms = frame_now;
         prev_dx = dx;
     }
-    return JS_NewBool(ctx, layer_engine_swipe(e, dx, y, h, sample_ms, prev_dx, prev_ms));
+    int locked = lock_outside_frame(e);
+    return swipe_result(e, locked, layer_engine_swipe(e, dx, y, h, sample_ms, prev_dx, prev_ms), ctx);
 }
 
 LAYERS_FN(js_layers_swipe_reveal) {
     LAYERS_ENGINE();
     if (!e || argc < 1) return JS_NewBool(ctx, 0);
-    return JS_NewBool(ctx, layer_engine_swipe_reveal(e, clamp_dir(arg_num(ctx, argc, argv, 0, 0))));
+    int dir = clamp_dir(arg_num(ctx, argc, argv, 0, 0));
+    int locked = lock_outside_frame(e);
+    return swipe_result(e, locked, layer_engine_swipe_reveal(e, dir), ctx);
 }
 
 LAYERS_FN(js_layers_swipe_end) {
     LAYERS_ENGINE();
     if (!e || argc < 1) return JS_NewBool(ctx, 0);
-    return JS_NewBool(ctx, layer_engine_swipe_end(e, clamp_dir(arg_num(ctx, argc, argv, 0, 0)),
-                                                  monotonic_ms()));
+    int dir = clamp_dir(arg_num(ctx, argc, argv, 0, 0));
+    int locked = lock_outside_frame(e);
+    return swipe_result(e, locked, layer_engine_swipe_end(e, dir, monotonic_ms()), ctx);
 }
 
 LAYERS_FN(js_layers_swipe_header) {
@@ -726,8 +755,10 @@ LAYERS_FN(js_layers_swipe_header) {
     char *from_key = arg_str(ctx, argc, argv, 0), *to_key = arg_str(ctx, argc, argv, 1);
     int direction = (int)arg_num(ctx, argc, argv, 2, 0);
     float lift = (float)arg_num(ctx, argc, argv, 3, 0);
+    int locked = lock_outside_frame(e);
     int ok = from_key && to_key
            ? layer_engine_swipe_header(e, layer_owner(r), from_key, to_key, direction, lift) : 0;
+    if (locked) layer_engine_app_unlock(e);
     free(from_key);
     free(to_key);
     return JS_NewBool(ctx, ok);
@@ -745,9 +776,11 @@ LAYERS_FN(js_layers_swipe_move) {
     float to_op = (float)arg_num(ctx, argc, argv, 6, 1);
     float from_scale = (float)arg_num(ctx, argc, argv, 7, 1);
     float to_scale = (float)arg_num(ctx, argc, argv, 8, 1);
+    int locked = lock_outside_frame(e);
     int ok = key ? layer_engine_swipe_move(e, layer_owner(r), key, from_cx, from_cy,
                                            to_cx, to_cy, from_op, to_op,
                                            from_scale, to_scale) : 0;
+    if (locked) layer_engine_app_unlock(e);
     free(key);
     return JS_NewBool(ctx, ok);
 }
@@ -790,6 +823,15 @@ LAYERS_FN(js_layers_when_idle) {
     return JS_UNDEFINED;
 }
 
+/* env.layers.cadence() -> "ink" | "vsync". Widgets ask it before animating:
+ * on INK a drag must not move pixels and a settle lands in one frame. */
+LAYERS_FN(js_layers_cadence) {
+    (void)argc; (void)argv; (void)this_val;
+    Runner *r = runner(ctx);
+    int cadence = r->layers ? layer_engine_cadence(r->layers) : berrry_layers_cadence(r);
+    return JS_NewString(ctx, cadence == LAYER_CADENCE_INK ? "ink" : "vsync");
+}
+
 /* stats(): the Android fields, cadence and damage included. Reading it does
  * not create the engine. */
 LAYERS_FN(js_layers_stats) {
@@ -812,17 +854,7 @@ LAYERS_FN(js_layers_stats) {
     set_int(ctx, out, "presentFps", e ? layer_engine_present_fps(e) : 0);
     set_int(ctx, out, "animateFps", e ? layer_engine_animate_fps(e) : 0);
     set_int(ctx, out, "updateHz", e ? layer_engine_update_hz(e) : 0);
-    int cadence;
-    if (e) {
-        cadence = layer_engine_cadence(e);
-    } else {
-        cadence = host->layer_cadence;
-        const char *ev = getenv("BERRRY_LAYER_CADENCE");
-        if (ev && !strcmp(ev, "ink")) cadence = LAYER_CADENCE_INK;
-        else if (ev && !strcmp(ev, "vsync")) cadence = LAYER_CADENCE_VSYNC;
-        if (cadence != LAYER_CADENCE_INK && cadence != LAYER_CADENCE_VSYNC)
-            cadence = r->width == 600 && r->height == 800 ? LAYER_CADENCE_INK : LAYER_CADENCE_VSYNC;
-    }
+    int cadence = e ? layer_engine_cadence(e) : berrry_layers_cadence(r);
     JS_SetPropertyStr(ctx, out, "cadence",
                       JS_NewString(ctx, cadence == LAYER_CADENCE_INK ? "ink" : "vsync"));
     /* Which compositor drew the last frame: "cpu" (software, into base) or
@@ -872,6 +904,7 @@ void install_env_layers(JSContext *ctx, Runner *r, JSValue env) {
     put_fn(ctx, layers, "keep", js_layers_keep, 1);
     put_fn(ctx, layers, "clear", js_layers_clear, 0);
     put_fn(ctx, layers, "stats", js_layers_stats, 0);
+    put_fn(ctx, layers, "cadence", js_layers_cadence, 0);
     put_fn(ctx, layers, "settling", js_layers_settling, 0);
     put_fn(ctx, layers, "whenIdle", js_layers_when_idle, 0);
     JSValue gl = JS_NewObject(ctx);
@@ -975,6 +1008,36 @@ void layers_frame_end(Runner *r) {
 }
 
 struct LayerEngine *berrry_layers_engine(Runner *r) { return layers_get(r); }
+
+/* A nav push/pop as a page slide: the screen on display is the swipe's
+ * outgoing snapshot, the route change renders the incoming screen, and the
+ * engine settles the pair in C (layer_engine_swipe_end), so a transition
+ * costs one JS render like a cut does. VSYNC only: an e-ink panel would
+ * show every intermediate frame as a smeared refresh. */
+void layers_nav_transition(Runner *r, int direction) {
+    if (!r || !direction || !r->base || r->width <= 0 || r->height <= 0) return;
+    if (berrry_layers_cadence(r) != LAYER_CADENCE_VSYNC) return;
+    const char *ev = getenv("BERRRY_NAV_SLIDE");
+    if (ev && !strcmp(ev, "0")) return;
+    LayerEngine *e = layers_get(r);
+    if (!e || layer_engine_settling(e)) return;
+    long long now = monotonic_ms();
+    int locked = lock_outside_frame(e);
+    /* The snapshot is read from the framebuffer. A host compositor (iOS Core
+     * Animation) holds the layers elsewhere: bake them in first so the
+     * outgoing screen keeps its cards while it slides. */
+    if (r->layers_external) {
+        layers_sync_fb(r);
+        layer_engine_capture_and_composite(e, now);
+    }
+    if (layer_engine_swipe(e, 0, 0, r->height, now, 0, now)) {
+        if (layer_engine_swipe_reveal(e, direction))
+            layer_engine_swipe_end(e, direction, now);
+        else
+            layer_engine_swipe_end(e, 0, now);
+    }
+    if (locked) layer_engine_app_unlock(e);
+}
 
 int berrry_layers_wait_ms(Runner *r) {
     LayerEngine *e = r ? r->layers : NULL;

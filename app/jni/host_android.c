@@ -131,6 +131,52 @@ static int debug_force_software_layers(void) {
     return v[0] && strcmp(v, "0") != 0 && strcmp(v, "false") != 0;
 }
 
+/* The panel decides the layer cadence, not the window size: an e-ink panel
+ * gets INK (one frame per change, no animation intermediates), an LCD gets
+ * VSYNC. The Minimal Phone ships the minimalrefreshservice library and its
+ * MiniEink app; Onyx/Boox readers name themselves in the build props.
+ * debug.vibe.layer_cadence still overrides (apply_debug_props). */
+static int ascii_has(const char *hay, const char *needle) {
+    size_t n = strlen(needle);
+    for (; *hay; hay++) {
+        size_t i = 0;
+        while (i < n && hay[i] && tolower((unsigned char)hay[i]) == needle[i]) i++;
+        if (i == n) return 1;
+    }
+    return 0;
+}
+
+static int android_panel_is_eink(const char **why) {
+    static const char *const files[] = {
+        "/system/etc/permissions/com.minimalcompany.minimalrefreshservice.xml",
+        "/system/app/MiniEink",
+    };
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+        if (access(files[i], F_OK) == 0) { *why = files[i]; return 1; }
+    static const char *const props[] = {
+        "ro.product.manufacturer", "ro.product.brand", "ro.product.model", "ro.product.device",
+    };
+    static const char *const vendors[] = { "minimal", "onyx", "boox", "hisense e-ink" };
+    char v[PROP_VALUE_MAX];
+    for (size_t i = 0; i < sizeof(props) / sizeof(props[0]); i++) {
+        if (!prop_get(props[i], v, sizeof(v))) continue;
+        for (size_t j = 0; j < sizeof(vendors) / sizeof(vendors[0]); j++)
+            if (ascii_has(v, vendors[j])) { *why = props[i]; return 1; }
+    }
+    *why = "no e-ink marker";
+    return 0;
+}
+
+static int android_layer_cadence(void) {
+    static int cadence = -1;
+    if (cadence < 0) {
+        const char *why = "";
+        cadence = android_panel_is_eink(&why) ? LAYER_CADENCE_INK : LAYER_CADENCE_VSYNC;
+        LOGI("Layer cadence: %s (%s)", cadence == LAYER_CADENCE_INK ? "ink" : "vsync", why);
+    }
+    return cadence;
+}
+
 /* debug.vibe.layer_cadence / layer_damage / ink_frame_ms / antialias: the
  * engine reads the same switches as BERRRY_* env vars when it creates the
  * runner and the layer engine. */
@@ -1601,7 +1647,7 @@ static void android_term_resize(BerrryTerminal *t, int cols, int rows) {
 }
 
 static const BerrryHost *android_host(void) {
-    static const BerrryHost host = {
+    static BerrryHost host = {
         .name = "android",
         .present = android_present,
         .raster_color = 1,        /* the A142 is color; the e-ink panel takes gray itself */
@@ -1611,7 +1657,7 @@ static const BerrryHost *android_host(void) {
         .describe = android_describe,
         .install_env = android_install_env,
         .env_layers = 1,
-        .layer_cadence = 0,       /* AUTO: INK on a 600x800 panel, VSYNC elsewhere */
+        .layer_cadence = 0,       /* set below from the panel, not the size */
         .layers_native = android_layers_native,
         .keyboard_inset = android_keyboard_inset,
         .gestures = android_gestures,
@@ -1627,6 +1673,7 @@ static const BerrryHost *android_host(void) {
         .js_memory_limit = (size_t)256 * 1024 * 1024,
         .omit_capabilities = 1,
     };
+    if (!host.layer_cadence) host.layer_cadence = android_layer_cadence();
     return &host;
 }
 

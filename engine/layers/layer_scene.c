@@ -5,7 +5,7 @@
 #include "layer_internal.h"
 
 int layer_engine_capture(LayerEngine* e, int64_t now_ms) {
-    if (!e || !e->count || !ensure_base(e)) return 0;
+    if (!e || (!e->count && !layer_swipe_visible(e)) || !ensure_base(e)) return 0;
     /* The framebuffer holds the layer-free JS frame. Keep it as the base so a
      * frame the presenter cannot express (a page swipe) can still be blended
      * in software without another JS render. */
@@ -21,7 +21,9 @@ int layer_engine_capture(LayerEngine* e, int64_t now_ms) {
     collect_damage(e);
     int rect[4];
     take_damage(e, rect);
-    return e->count;
+    /* A swipe over a layer-free page is still a scene (scene() reports it as
+     * one the presenter cannot draw, so the host composes it in software). */
+    return e->count ? e->count : 1;
 }
 
 int layer_engine_advance(LayerEngine* e, int64_t now_ms) {

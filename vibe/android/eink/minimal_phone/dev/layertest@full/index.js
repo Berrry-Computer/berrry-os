@@ -13,6 +13,11 @@
 // pure function of the step. A seeded state.from (a step) makes the first
 // render create the cards there and animate them to state.step -- a frame
 // sequence C composes alone, which is what the damage checks need.
+//
+// params {mode:"pages"}: a pageList of numbered rows and no layers at all, the
+// shape of most list apps. layer-test.sh drags it in steps and counts panel
+// refreshes: on VSYNC the page follows the finger (many frames), on INK it
+// turns in one frame after the finger lifts.
 
 var KEYS = ['lt:a', 'lt:b', 'lt:p'];
 var SWATCHES = ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#1e88e5', '#8e24aa'];
@@ -33,10 +38,18 @@ module.exports = {
   },
 
   onInput: function(events, env) {
+    if (env.params && env.params.mode === 'pages') {
+      return eachInputEvent(env, events, function() {
+        var nav = pageListInput(env, { stateKey: 'pg' });
+        if (nav.handled && nav.changed) env.state.turns = (env.state.turns || 0) + 1;
+        return { handled: nav.handled, repaint: nav.repaint };
+      });
+    }
     var s = env.state, dirty = false;
     for (var i = 0; i < events.length; i++) {
       var hit = events[i].hit;
       if (hit === 'lt_step') { s.step = (s.step || 0) + 1; dirty = true; }
+      else if (hit === 'lt_push') { env.navigate('app.layertest@full()', { mode: 'pages' }); }
       else if (hit && hit.indexOf('lt_card_') === 0) {
         s.lastHit = hit; s.taps = (s.taps || 0) + 1; dirty = true;
       }
@@ -44,7 +57,33 @@ module.exports = {
     return dirty;
   },
 
+  _renderPages: function(ctx, env) {
+    var s = env.state;
+    ctx.clear('#ffffff');
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.title);
+    ctx.fillText('Pages', PAD, PAD);
+    var top = PAD + FONT.title + GAP * 2;
+    var pagerH = uiPagerHeight(env);
+    var rowH = 64;
+    pageList(ctx, env, {
+      items: 40, y: top, h: env.h - top - pagerH - GAP * 2, rowH: rowH,
+      stateKey: 'pg', managed: true,
+      renderItem: function(i, x, y, w) {
+        ctx.setColor(i % 2 ? '#000000' : '#ffffff');
+        ctx.fillRect(x, y + 4, w, rowH - 8);
+        ctx.setColor(i % 2 ? '#ffffff' : '#000000');
+        ctx.setFont(FONT.body);
+        ctx.fillText('Row ' + i, x + GAP, y + (rowH - FONT.body) / 2);
+        ctx.setColor('#000000');   // the pager below draws in the current color
+      }
+    });
+    s.cadence = env.layers && env.layers.cadence ? env.layers.cadence() : '';
+    s.eink = env.screen ? env.screen.eink : null;
+  },
+
   render: function(ctx, env) {
+    if (env.params && env.params.mode === 'pages') return this._renderPages(ctx, env);
     var s = env.state, w = env.w, h = env.h;
     ctx.clear('#ffffff');
     ctx.setColor('#000000');
@@ -118,5 +157,7 @@ module.exports = {
     // Which compositor drew the last frame, as a zone UI tests can find
     // (lt_comp_host = Core Animation on iOS). Invisible, never tapped.
     env.hitZone(PAD, PAD, 4, 4, 'lt_comp_' + (st.compositor || 'cpu'));
+    // Pushes the pages mode: the nav slide check (layer-test.sh). Invisible.
+    env.hitZone(w - 8, h - 8, 4, 4, 'lt_push');
   }
 };

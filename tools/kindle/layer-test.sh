@@ -12,12 +12,18 @@
 #              off; VSYNC settles where INK lands; frames C composes alone
 #              (an animation) refresh only the damage rect and end on the
 #              full-redraw frame; INK lands a move in one frame
+#   pages      the shared pageList (mode "pages", no layers): a finger drag in
+#              steps follows the finger on VSYNC (a refresh per frame, then a
+#              settle) and turns the page in exactly one refresh after release
+#              on INK; a short drag springs back to the same page
+#   nav        env.navigate slides the new screen in on VSYNC (kernel navSlide),
+#              lands in one refresh on INK
 #
 # The C side of the same contract (random-op fuzz, cadence, swipe) is
 # scripts/test-layer-model.sh; this checks the QuickJS binding and frame loop.
 set -eu
 cd "$(dirname "$0")/../.."
-R=tools/kindle/artifacts/berrry-js-runner-host
+R=${BERRRY_RUNNER:-tools/kindle/artifacts/berrry-js-runner-host}
 JS=vibe/android/eink/minimal_phone
 W=dev/layertest@full/index.js
 T="${BERRRY_LAYER_TEST_DIR:-${TMPDIR:-/tmp}/berrry-layer-test}"
@@ -123,6 +129,52 @@ check "VSYNC: final JS frame finds no diff"   "0" \
 (export BERRRY_KINDLE_REPORT_DIRTY=1; run ianim '{"step":3,"from":2}' --settle-ms 400)
 check "INK: the move lands in the first frame" "100" "$(regions ianim | tr -d ' ')"
 check "INK: landed frame == full redraw"      "same" "$(same ianim fresh3)"
+
+# -- pages: live pageList drag (stdlib pageSwipeInput) ---------------------------
+# 10 move samples 40ms apart, then the release. refresh_regions lines are the
+# panel updates; count them while the finger is down and after it lifts.
+P='{"mode":"pages"}'
+phase() {  # phase <name> <down|up>: refreshes while dragging / after release
+  if [ "$2" = down ]; then sed -n '/^drag_step=2 /,/^drag_release/p' "$T/$1.log"
+  else sed -n '/^drag_release/,$p' "$T/$1.log"; fi | grep -c '^refresh_regions' || true
+}
+(export BERRRY_LAYER_CADENCE=vsync ; run pg0 - --params "$P")
+check "pages: env.layers.cadence() (VSYNC)"   "vsync" "$(field pg0 "s['cadence']")"
+check "pages: env.screen.eink (Kindle host)"  "True"  "$(field pg0 "s['eink']")"
+run pg0i - --params "$P"
+check "pages: env.layers.cadence() (INK)"     "ink"   "$(field pg0i "s['cadence']")"
+(export BERRRY_KINDLE_REPORT_DIRTY=1 BERRRY_LAYER_CADENCE=vsync
+ run pgv - --params "$P" --drag 500,300:150,300 --drag-steps 10 --step-ms 40 --after-ms 600)
+check "VSYNC drag: page turned"               "1"     "$(field pgv "s['pg']")"
+check "VSYNC drag: frames follow the finger"  "True"  "$([ "$(phase pgv down)" -ge 8 ] && echo True || echo False)"
+check "VSYNC drag: release settles in frames" "True"  "$([ "$(phase pgv up)" -ge 3 ] && echo True || echo False)"
+(export BERRRY_KINDLE_REPORT_DIRTY=1 BERRRY_INK_FRAME_MS=0
+ run pgi - --params "$P" --drag 500,300:150,300 --drag-steps 10 --step-ms 40 --after-ms 600)
+check "INK drag: page turned"                 "1"     "$(field pgi "s['pg']")"
+check "INK drag: no frame while dragging"     "0"     "$(phase pgi down)"
+check "INK drag: one refresh on release"      "1"     "$(phase pgi up)"
+run pg1i '{"pg":1}' --params "$P"
+(export BERRRY_LAYER_CADENCE=vsync ; run pg1v '{"pg":1}' --params "$P" --settle-ms 400)
+check "INK drag: landed == fresh page 1"      "same"  "$(same pgi pg1i)"
+check "VSYNC drag: settled == fresh page 1"   "same"  "$(same pgv pg1v)"
+(export BERRRY_LAYER_CADENCE=vsync
+ run pgc - --params "$P" --drag 500,300:460,300 --drag-steps 4 --step-ms 30 --after-ms 600)
+check "VSYNC short drag: springs back"        "0"     "$(field pgc "s['pg']")"
+check "VSYNC short drag: back on page 0"      "same"  "$(same pgc pg0)"
+
+# -- nav slide: a push slides the new screen in on VSYNC, cuts on INK ----------
+navr() { sed -n '/^navigate=/,$p' "$T/$1.log" | grep -c '^refresh_regions' || true; }
+(export BERRRY_KINDLE_REPORT_DIRTY=1 BERRRY_LAYER_CADENCE=vsync
+ run navv - --hit lt_push --after-ms 600)
+check "VSYNC push: slides over frames"        "True"  "$([ "$(navr navv)" -ge 5 ] && echo True || echo False)"
+check "VSYNC push: lands on the new screen"   "same"  "$(same navv pg0)"
+(export BERRRY_KINDLE_REPORT_DIRTY=1 BERRRY_LAYER_CADENCE=vsync BERRRY_NAV_SLIDE=0
+ run navc - --hit lt_push --after-ms 600)
+check "BERRRY_NAV_SLIDE=0: a cut"             "1"     "$(navr navc)"
+(export BERRRY_KINDLE_REPORT_DIRTY=1 BERRRY_INK_FRAME_MS=0
+ run navi - --hit lt_push --after-ms 600)
+check "INK push: one refresh"                 "1"     "$(navr navi)"
+check "INK push: lands on the new screen"     "same"  "$(same navi pg0i)"
 
 # -- geometry: Kindle panel size -------------------------------------------------
 (export LW=1236 LH=1648 ; run big -)

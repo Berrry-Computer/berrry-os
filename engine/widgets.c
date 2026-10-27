@@ -1309,7 +1309,14 @@ int handle_pending_navigation(JSContext *ctx, Runner *r, JSValue *modp, JSValueC
         JSValue okv = JS_GetPropertyStr(ctx, req, "ok");
         int ok = JS_ToBool(ctx, okv);
         JS_FreeValue(ctx, okv);
+        int slide = 0;
+        JSValue slv = JS_GetPropertyStr(ctx, req, "slide");
+        if (JS_IsNumber(slv)) JS_ToInt32(ctx, &slide, slv);
+        JS_FreeValue(ctx, slv);
         JS_FreeValue(ctx, req);
+        /* The screen on display now becomes the outgoing half of a page
+         * slide; the route change below renders the incoming one. */
+        if (ok && slide && !changed) layers_nav_transition(r, slide);
 
         int step = 0;
         if (op && strcmp(op, "pop") == 0) {

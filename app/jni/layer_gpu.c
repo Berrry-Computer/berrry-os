@@ -458,6 +458,7 @@ static void gpu_detach_current(LayerEngine* e) {
     e->swipe_dragging = 0;
     e->swipe_snapshot_valid = 0;
     e->swipe_commit_pending = 0;
+    e->swipe_base_ready = 0;
     e->swipe_transition_active = 0;
     e->swipe_y = e->swipe_h = 0;
     e->swipe_cancel_repaint = 0;
@@ -1064,8 +1065,12 @@ static void render_frame(long frame_time_nanos, void* data) {
                 l->legacy_dirty = 0;
             }
         }
-        if (e->swipe_commit_pending) {
+        /* Only once the incoming page's base is on the GPU: a frame that runs
+         * between the reveal and that JS render would otherwise show the
+         * outgoing page in the neighbor's place. */
+        if (e->swipe_commit_pending && e->swipe_base_ready) {
             e->swipe_commit_pending = 0;
+            e->swipe_base_ready = 0;
             e->swipe_transition_active = 1;
         }
         advance_swipe(e, now_ms);
@@ -1207,6 +1212,7 @@ int layer_engine_gpu_capture_and_present(LayerEngine* e, int64_t now_ms) {
         e->base_valid = 1;
     }
     e->gpu_base_pending = 1;
+    if (e->swipe_commit_pending) e->swipe_base_ready = 1;
     e->dirty = 1;
     layer_damage_full(e);
     e->update_events++;

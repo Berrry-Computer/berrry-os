@@ -157,7 +157,7 @@ static int cpu_compose_swipe(LayerEngine* e) {
 }
 
 void layer_engine_capture_and_composite(LayerEngine* e, int64_t now_ms) {
-    if (!e || !e->count || !ensure_base(e)) return;
+    if (!e || (!e->count && !layer_swipe_visible(e)) || !ensure_base(e)) return;
     memcpy(e->base, e->fb->pixels, (size_t)e->fb->w * e->fb->h * sizeof(uint32_t));
     e->base_valid = 1;
     if (e->swipe_commit_pending) {

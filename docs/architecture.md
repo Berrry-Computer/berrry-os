@@ -155,8 +155,10 @@ CALayer pair with implicit actions off, so CA never tweens on its own and the
 engine clock stays the single source of truth (hit tests match what is
 shown). The display link runs at 60 fps while layers animate, 30 otherwise.
 
-Android: `layer_cadence` AUTO, so INK on the 600x800 panel
-and VSYNC on the A142. The GLES worker (`app/jni/layer_gpu.c`, carried over
+Android: `layer_cadence` comes from `android_layer_cadence()`, which probes
+the panel once (Minimal refresh-service permission file, `/system/app/MiniEink`,
+manufacturer/brand/model/device props naming minimal/onyx/boox): INK on the
+Minimal Phone, VSYNC on the A142, whatever the screen size. The GLES worker (`app/jni/layer_gpu.c`, carried over
 from the old JSC runtime) composites on its own thread: `BerrryHost.layers_native`
 says so per frame, and the engine then skips its own capture and composite and
 `present` hands the frame to `layer_engine_gpu_capture_and_present`. When GL
@@ -193,7 +195,7 @@ optional; NULL means the documented default.
   raster_color              0 (gray at set)   1 (RGB)           0: colors reduced to
                                                                 gray, images as luma
   env_layers                1                 1                 env.layers undefined
-  layer_cadence             INK               VSYNC             AUTO: INK on 600x800
+  layer_cadence             INK               VSYNC             e-ink probe: INK|VSYNC
   layers_present(r,it,n)    - (CPU)           CALayer per layer software compositor
                                                                 blends into r->base
   data_root_for_writes      0                 1 (bundle is RO)  writes under module
@@ -229,7 +231,7 @@ optional; NULL means the documented default.
 Android (`app/jni/host_android.c`) sets: `present` (ANativeWindow blit or the
 GL worker), `frame_begin`/`frame_end`, `battery_percent`, `describe` (only
 `system.hardwareKeyboard`), `install_env`, `raster_color` 1, `env_layers` 1,
-`layer_cadence` AUTO, `layers_native`, `keyboard_inset` (the IME inset, never
+`layer_cadence` (e-ink probe), `layers_native`, `keyboard_inset` (the IME inset, never
 negative, so no overlay keyboard), `gestures` (the absolute thresholds the
 old JSC runtime used, holds on MOVE), `http`, the `term_*` set over forkpty,
 `state_file` (the pre-QuickJS Android paths), `fs_resolve` (absolute as-is, relative under

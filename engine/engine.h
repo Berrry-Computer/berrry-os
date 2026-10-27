@@ -219,6 +219,7 @@ typedef struct BerrryTerminal {
     int wrap_pending;
     int using_alt_screen;
     int sync_output_mode;
+    long long sync_output_since_ms; /* when DEC 2026 began; bounds the hold */
     int bracketed_paste_mode;
     int dec_saved_row;
     int dec_saved_col;
@@ -523,6 +524,12 @@ typedef struct {
     int drag_start_y;
     int drag_end_x;
     int drag_end_y;
+    /* --drag-steps N: deliver the --drag as N move samples, --step-ms apart,
+     * composing layer frames between them; --after-ms keeps composing after
+     * the release. Tests count panel refreshes of a live page drag with it. */
+    int drag_steps;
+    int drag_step_ms;
+    int after_ms;
     int interactive;
     /* --settle-ms: render, wait, and let the widget's async sources land before
      * the input path resolves anything. A PTY-backed widget publishes nothing
@@ -995,6 +1002,13 @@ int berrry_layers_frame(Runner *r);
 /* The Runner's LayerEngine, created now if the framebuffer exists (a host
  * whose own compositor must attach before the first frame: Android GLES). */
 struct LayerEngine *berrry_layers_engine(Runner *r);
+/* LAYER_CADENCE_INK or _VSYNC for this runner's panel (host table, then the
+ * BERRRY_LAYER_CADENCE override); never creates the engine. */
+int berrry_layers_cadence(Runner *r);
+/* Kernel nav policy (navNext().slide): slide the next screen in, 1 from the
+ * right (push) or -1 from the left (pop). A no-op off VSYNC, while another
+ * transition runs, or with BERRRY_NAV_SLIDE=0. */
+void layers_nav_transition(Runner *r, int direction);
 /* Also used by the iOS host tests (tools/ios/http-smoke.m). */
 int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj);
 TtfFont *ttf_face_for(TtfFont *font, int cp);

@@ -1684,6 +1684,25 @@ function textFieldHeight(ctx, text, w, opts) {
   return Math.max(48, n * lineH + 22);
 }
 
+// Placeholder (hint) text for an empty field. It must not read as typed
+// text, and e-ink rules out gray text, so the hint is black at REGULAR weight
+// (callers often leave the bold header face set) with a dotted underline --
+// typed text never has one. Returns the y the text was drawn at.
+function drawFieldPlaceholder(ctx, text, x, y, w, h, opts) {
+  var size = (opts && opts.size) || Math.min(FONT.body, Math.max(FONT.small, Math.floor(h * 0.6)));
+  ctx.setFont(size);
+  ctx.setColor('#000000');
+  var shown = truncateText(ctx, String(text), Math.max(1, w));
+  var m = ctx.measureText(shown);
+  var dot = Math.max(2, Math.round(RULE));
+  // Center text + underline as one block.
+  var ty = (opts && opts.top != null) ? opts.top : y + Math.floor((h - m.height - dot) / 2);
+  ctx.fillText(shown, x, ty);
+  var uy = Math.min(y + h - dot - 1, ty + m.height + Math.max(1, Math.round(dot / 2)));
+  for (var dx = 0; dx + dot <= m.width; dx += dot * 3) ctx.fillRect(x + dx, uy, dot, dot);
+  return ty;
+}
+
 function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   var focused = opts && opts.focused;
   var isPressed = pressing(env, x, y, w, h);
@@ -1778,7 +1797,8 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
     lines = lines.slice(firstLine, firstLine + mMax);
     caretLine -= firstLine;
     if (!display && placeholder && !focused) {
-      ctx.fillText(placeholder, x + GAP, y + Math.floor((h - mH) / 2));
+      if (isPressed) ctx.fillText(placeholder, x + GAP, y + Math.floor((h - mH) / 2));
+      else drawFieldPlaceholder(ctx, placeholder, x + GAP, y, w - GAP * 2, h);
     } else {
       for (var li = 0; li < lines.length; li++) {
         drawSelectedLine(lines[li].start, lines[li].end, x + GAP, y + topPad + li * mLineH, mH);
@@ -1809,7 +1829,8 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   // (and the cursor) in view instead of spilling past the border.
   ctx.clip(x + GAP, y, iw, h);
   if (!display && placeholder && !focused) {
-    ctx.fillText(placeholder, x + GAP, textY);
+    if (isPressed) ctx.fillText(placeholder, x + GAP, textY);
+    else drawFieldPlaceholder(ctx, placeholder, x + GAP, y, iw, h);
   } else {
     var dw = ctx.measureText(display).width;
     var cw = ctx.measureText(display.slice(0, cursor)).width;
@@ -2275,6 +2296,31 @@ function writeSharedSettings(env, settings) {
   catch (e) { return false; }
 }
 
+// Settings "Clock format": true when the user picked 24h. Default 12h, the
+// same default app.settings seeds. Every time display reads this so Home,
+// Clock and Calendar agree; nothing else keeps its own 12/24h toggle.
+var _clock24Memo = { at: 0, val: false };
+function clockUses24h(env) {
+  // A list of timed rows asks once per row; one settings read per second is plenty.
+  var now = Date.now();
+  if (now - _clock24Memo.at > 1000) {
+    _clock24Memo.val = readSharedSettings(env).clockFormat === '24h';
+    _clock24Memo.at = now;
+  }
+  return _clock24Memo.val;
+}
+
+// Time of day in the Settings clock format: "2:05 PM" or "14:05". Takes a
+// Date, epoch ms, or (hours, minutes).
+function formatClockTime(env, d, m) {
+  var h;
+  if (m != null) h = d;
+  else { if (!(d instanceof Date)) d = new Date(d); h = d.getHours(); m = d.getMinutes(); }
+  if (clockUses24h(env)) return pad2(h) + ':' + pad2(m);
+  var h12 = h % 12; if (h12 === 0) h12 = 12;
+  return h12 + ':' + pad2(m) + ' ' + (h < 12 ? 'AM' : 'PM');
+}
+
 // "Developer tools" toggle: hides dev/test tiles on the launcher. Default off.
 function devToolsEnabled(env) {
   var v = readSharedSettings(env).devTools;
@@ -2563,6 +2609,101 @@ function scrollListInput(env, opts) {
   return { scrollY: s[key], changed: changed, repaint: changed, handled: handled };
 }
 
+// ── pageSwipeInput: a page that follows the finger ──
+// On an LCD (layer cadence "vsync") a horizontal drag slides the page with the
+// finger and lets go with a short settle, the way a phone launcher pages. The
+// compositor does the motion (env.layers.swipe / swipeReveal / swipeEnd): it
+// snapshots the outgoing page, the widget renders the incoming one ONCE when
+// the drag passes the start threshold, and every frame after that is C moving
+// two bitmaps. On e-ink (cadence "ink") this returns null and callers keep
+// the one-refresh swipe: no frame of a page in motion ever reaches the panel.
+//
+// Call it with each input event (pageListInput does). Returns null when the
+// event is not part of a live page drag, else
+//   { page, changed, repaint, handled }   (onInput-ready, like pageListInput)
+// opts: { stateKey, total, wrap, y, h, min, max }
+//   y/h  the band that slides, widget-local (chrome above/below stays put)
+//   min/max  page bounds when they are not 0..total-1 (a launcher's -1 page)
+// One finger is one page change: the end of a live drag spends the gesture,
+// so the fling the kernel reports for the same finger does not page again.
+function layersAnimate(env) {
+  var L = env && env.layers;
+  if (!L) return false;
+  if (typeof L.cadence === 'function') return L.cadence() !== 'ink';
+  return !isEinkSlow(env);
+}
+
+function pageSwipeInput(env, opts) {
+  var L = env && env.layers;
+  if (!L || typeof L.swipe !== 'function' || typeof L.swipeReveal !== 'function' ||
+      typeof L.swipeEnd !== 'function' || !env.cache) return null;
+  opts = opts || {};
+  var key = opts.stateKey || 'page';
+  var gkey = '_pageSwipe:' + key;
+  var s = env.state;
+  var input = env.input || {};
+  var drag = input.drag || {};
+  var sw = input.swipe || {};
+  var touch = input.touch || {};
+  var g = env.cache(gkey) || null;
+  var lo = opts.min != null ? opts.min : 0;
+  var hi = opts.max != null ? opts.max : Math.max(1, opts.total || 1) - 1;
+  var span = hi - lo + 1;
+
+  if (g) {
+    var cancel = touch.type === 'cancel';
+    var sameFinger = !touch.gestureId || touch.gestureId === g.gid;
+    if (sameFinger && drag.active && !drag.ended && !sw.active && !cancel) {
+      g.dx = (drag.x || 0) - (drag.startX || 0);
+      env.cache(gkey, g);
+      L.swipe(g.dx, g.y, g.h);
+      return { page: s[key], changed: false, repaint: false, handled: true };
+    }
+    // Release (a dragend or the fling), a cancel, or a new finger whose
+    // predecessor never reported its end: settle the slide one way or back.
+    var same = g.dir > 0 ? g.dx < 0 : g.dx > 0;
+    var fling = sameFinger && sw.active &&
+                (g.dir > 0 ? sw.dir === 'left' : sw.dir === 'right');
+    var far = Math.abs(g.dx) >= Math.max(72, Math.round((env.w || 600) * 0.16));
+    var commit = !cancel && same && (far || fling);
+    L.swipeEnd(commit ? g.dir : 0);
+    if (!commit) s[key] = g.from;
+    env.cache(gkey, null);
+    if (sameFinger) spendGesture(env);
+    // No repaint either way: a commit already shows the new page (rendered at
+    // the reveal), and a cancel must not swap the neighbor mid-slide -- the
+    // engine asks for one render when the page is back in place.
+    if (sameFinger) return { page: s[key], changed: false, repaint: false, handled: true };
+    g = null;  // a new finger: fall through and let it start its own drag
+  }
+
+  if (!layersAnimate(env) || !drag.active || drag.ended || gestureSpent(env)) return null;
+  // The compositor slides full framebuffer rows, so only a full-width page
+  // may use it; a pager in a column would drag its neighbors along.
+  if (env.screen && env.screen.w && env.w < env.screen.w) return null;
+  var y = opts.y || 0;
+  var h = opts.h || env.h;
+  // Only a drag that starts on the page band; one on the header or the pager
+  // row is somebody else's.
+  if (drag.startY != null && (drag.startY < y || drag.startY >= y + h)) return null;
+  var dx = (drag.x || 0) - (drag.startX || 0);
+  var dy = (drag.y || 0) - (drag.startY || 0);
+  if (!(Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15)) return null;
+  var step = dx < 0 ? 1 : -1;
+  var from = s[key] || 0;
+  var to = from + step;
+  if (opts.wrap) to = ((to - lo) % span + span) % span + lo;
+  else if (to < lo || to > hi) return null;   // at an end: the plain swipe says no
+  if (!L.swipe(dx, y, h)) return null;
+  if (!L.swipeReveal(step)) { L.swipeEnd(0); return null; }
+  env.cache(gkey, { gid: touch.gestureId || 0, from: from, to: to, dir: step,
+                    dx: dx, y: y, h: h });
+  // Render the neighbor now, while the finger is down; the compositor kept
+  // the outgoing page before this state change.
+  s[key] = to;
+  return { page: to, changed: true, repaint: true, handled: true };
+}
+
 function pageListInput(env, opts) {
   opts = opts || {};
   var key = opts.stateKey || 'page';
@@ -2586,15 +2727,41 @@ function pageListInput(env, opts) {
   var pressChanged = oldPressed !== pagerPressed;
   if (pressChanged && env.cache) env.cache(pressKey, pagerPressed);
 
+  // Live page drag (LCD only). Needs the band pageList drew, so a widget that
+  // calls this without drawing a pageList keeps the plain swipe.
+  if (meta.y != null && opts.live !== false) {
+    var live = pageSwipeInput(env, { stateKey: key, total: total, wrap: wrap,
+                                     y: meta.y, h: meta.h });
+    if (live) return { page: live.page, totalPages: total, changed: live.changed,
+                       repaint: live.repaint || pressChanged, handled: live.handled };
+  }
+
   // See scrollListInput: `handled` means a page gesture was consumed, which
   // stays true on the first and last page where `changed` goes false.
   var handled = false;
   var sw = input.swipe;
+  var dr = input.drag;
   if (sw && sw.active && gestureSpent(env)) {
     handled = true;  // the widget already paged on this finger
   } else if (sw && sw.active) {
     if (sw.dir === 'left') { page += 1; handled = true; }
     if (sw.dir === 'right') { page -= 1; handled = true; }
+    // One finger, one page: a dragend reported for it after the fling must
+    // not page again.
+    if (handled) spendGesture(env);
+  } else if (dr && dr.ended && meta.y != null && opts.live !== false && !gestureSpent(env) &&
+             (dr.startY == null || (dr.startY >= meta.y && dr.startY < meta.y + meta.h))) {
+    // A slow drag across the page band (no fling) pages on release too. This
+    // is the e-ink path: nothing moved while the finger was down, and the
+    // page turns in the one refresh after it lifts.
+    var ddx = (dr.x || 0) - (dr.startX || 0);
+    var ddy = (dr.y || 0) - (dr.startY || 0);
+    if (Math.abs(ddx) >= Math.max(72, Math.round((env.w || 600) * 0.16)) &&
+        Math.abs(ddx) > Math.abs(ddy) * 1.15) {
+      page += ddx < 0 ? 1 : -1;
+      handled = true;
+      spendGesture(env);
+    }
   }
   var k = input.key;
   if (k === 'ArrowRight' || k === 'ArrowDown') { page += 1; handled = true; }
@@ -2684,7 +2851,8 @@ function pageList(ctx, env, opts) {
   var totalPages = Math.max(1, Math.ceil(count / perPage));
 
   // Publish what pageListInput needs to clamp against.
-  if (env.cache) env.cache('_pageList:' + key, { totalPages: totalPages, perPage: perPage, wrap: wrap });
+  if (env.cache) env.cache('_pageList:' + key, { totalPages: totalPages, perPage: perPage, wrap: wrap,
+                                                 y: areaY, h: areaH });
 
   // Input: swipe left/right, ArrowLeft/Right, Space
   if (!opts.managed) {
@@ -2766,7 +2934,7 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
     ? uiSize(24, env, { min: 20, max: 36, gain: 0.7 }) : 0;
   var hitY = Math.max(0, y - hitLift);
   var hitH = footerDocked ? env.h - hitY : h;
-  var retainedArrows = !!(env && env.layers && !isEinkSlow(env));
+  var retainedArrows = layersAnimate(env);
   // A wrapping pager has no ends. Hiding the arrows at page 0 and the last
   // page then tells the user "you cannot go that way" while a swipe in the
   // same direction wraps happily -- the chrome and the input disagreed.
@@ -2904,7 +3072,7 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
     var dotsW = total * dotR * 2 + (total - 1) * dotGap;
     var dx = centerCx - Math.floor(dotsW / 2);
     var activeCx = dx + page * (dotR * 2 + dotGap) + dotR;
-    var animateMarker = !!(env && env.layers && !isEinkSlow(env));
+    var animateMarker = layersAnimate(env);
     for (var p = 0; p < total; p++) {
       var px = dx + p * (dotR * 2 + dotGap);
       var dotCx = px + dotR;

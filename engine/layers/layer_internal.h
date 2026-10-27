@@ -295,6 +295,9 @@ struct LayerEngine {
     int swipe_dragging;
     int swipe_snapshot_valid;
     int swipe_commit_pending;
+    /* GL: a JS render after the reveal has handed over the incoming page's
+     * base. Until then the neighbor would be the outgoing page again. */
+    int swipe_base_ready;
     int swipe_transition_active;
     int swipe_direction;
     int swipe_y, swipe_h;

@@ -188,6 +188,15 @@ void update_env_geometry(JSContext *ctx, Runner *r, JSValue env) {
     JS_SetPropertyStr(ctx, screen, "cornerRadiusBottomRight", JS_NewInt32(ctx, r->screen_corner_radius));
     JS_SetPropertyStr(ctx, screen, "cornerRadiusBottomLeft", JS_NewInt32(ctx, r->screen_corner_radius));
     JS_SetPropertyStr(ctx, screen, "roundedCorners", JS_NewBool(ctx, r->screen_corner_radius > 0));
+    /* The panel itself (host table), not the BERRRY_LAYER_CADENCE override:
+     * forcing VSYNC on an e-ink phone to A/B animations must not also switch
+     * its layouts to LCD mode. AUTO hosts keep the old 600x800 guess. */
+    {
+        int cad = berrry_engine_host()->layer_cadence;
+        int eink = cad == LAYER_CADENCE_INK ||
+                   (cad != LAYER_CADENCE_VSYNC && r->width == 600 && r->height == 800);
+        JS_SetPropertyStr(ctx, screen, "eink", JS_NewBool(ctx, eink));
+    }
     JS_SetPropertyStr(ctx, env, "screen", screen);
 
     JSValue metrics = JS_NewObject(ctx);

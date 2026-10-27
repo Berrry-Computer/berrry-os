@@ -23,6 +23,21 @@ to a Core Animation presenter (`app/ios/LayerPresenter.m`) at VSYNC. `gl.*`
 command streams need the GLES worker: there they are accepted but draw
 nothing (a `gl.createSurface` texture stays blank). See docs/architecture.md, "Layers on the QuickJS engine".
 
+Cadence and the stock interactions (October 2026): every host reports its
+panel cadence (Kindle INK, iOS VSYNC, Android probes for e-ink) and JS reads
+it with `env.layers.cadence()`. Three interactions use the swipe machinery
+without any app code: `pageList` pages (`pageSwipeInput` in `_stdlib.js`:
+`swipe` + `swipeReveal` on the first horizontal drag in the list band,
+`swipeEnd(dir)` on release past max(72px, 16% width) or a fling, `swipeEnd(0)`
+springs back), nav push/pop (`layers_nav_transition` in `layers_env.c`, a
+reveal of the new screen over the old one) and the launcher page swipe. A
+swipe over a page with no layers is a valid scene (`swipe_base_ready` on the
+GL path: the transition starts only once the new page is captured). On INK
+the drag produces no frame and the release exactly one; on VSYNC the drag
+tracks the finger and the settle animates. `tools/kindle/layer-test.sh`
+checks both cadences through the host runner (`--drag-steps`, `--step-ms`,
+`--after-ms`).
+
 What exists now:
 
 ```

@@ -1867,8 +1867,80 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--out-ppm path] [--out-png path] [--color] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--batch-hit id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--out-ppm path] [--out-png path] [--color] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--batch-hit id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2 [--drag-steps n --step-ms n --after-ms n]|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
+}
+
+/* Compose layer frames for `ms` the way the interactive loop does: frames C
+ * makes on its own, plus the JS render a settle asks for. Every changed frame
+ * goes through refresh_display, so BERRRY_KINDLE_REPORT_DIRTY counts them. */
+static int pump_layer_frames(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                             JSValueConst env_obj, const Options *opts, char **state_pathp,
+                             char **active_specp, RouteStack *route_stack, int ms) {
+    long long deadline = monotonic_ms() + ms;
+    do {
+        int wait = berrry_layers_wait_ms(r);
+        if (r->pending_render) {
+            r->pending_render = 0;
+            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+            if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj, opts,
+                                                     *state_pathp, opts->report_each_frame,
+                                                     active_specp ? *active_specp : NULL,
+                                                     route_stack) != 0)
+                return -1;
+            wait = berrry_layers_wait_ms(r);
+        }
+        if (wait == 0 && berrry_layers_frame(r)) refresh_display(r);
+        usleep(4000);
+    } while (monotonic_ms() < deadline);
+    return 0;
+}
+
+/* --drag with --drag-steps: a finger that moves in N samples, then lifts. */
+static int stepped_drag(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                        JSValueConst env_obj, const Options *opts, char **state_pathp,
+                        char **active_specp, char **active_widget_pathp,
+                        RouteStack *route_stack) {
+    int sx = opts->drag_start_x, sy = opts->drag_start_y;
+    int ex = opts->drag_end_x, ey = opts->drag_end_y;
+    int n = opts->drag_steps;
+    int step_ms = opts->drag_step_ms > 0 ? opts->drag_step_ms : 16;
+    int count = 0;
+    /* A finger lands on a screen that is already drawn. */
+    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+    if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj, opts, *state_pathp,
+                                             0, active_specp ? *active_specp : NULL,
+                                             route_stack) != 0)
+        return -1;
+    GestureTarget target;
+    gesture_target_at(r, sx, sy, &target);
+    for (int i = 1; i <= n; i++) {
+        int x = sx + (ex - sx) * i / n, y = sy + (ey - sy) * i / n;
+        printf("drag_step=%d x=%d y=%d\n", i, x, y);
+        fflush(stdout);
+        if (dispatch_touch_drag(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp, active_specp,
+                                active_widget_pathp, route_stack, sx, sy, x, y, 0, NULL,
+                                &target) != 0)
+            return -1;
+        if (pump_layer_frames(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp, active_specp,
+                              route_stack, step_ms) != 0)
+            return -1;
+    }
+    printf("drag_release\n");
+    fflush(stdout);
+    if (dispatch_touch_drag(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp, active_specp,
+                            active_widget_pathp, route_stack, sx, sy, ex, ey, 1, &count,
+                            &target) != 0)
+        return -1;
+    if (pump_layer_frames(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp, active_specp,
+                          route_stack, opts->after_ms > 0 ? opts->after_ms : 600) != 0)
+        return -1;
+    printf("drag_done\n");
+    fflush(stdout);
+    set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+    return render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj, opts,
+                                                *state_pathp, opts->report_each_frame,
+                                                active_specp ? *active_specp : NULL, route_stack);
 }
 
 static int parse_drag_arg(const char *s, int *start_x, int *start_y, int *end_x, int *end_y) {
@@ -2000,6 +2072,15 @@ static Options parse_options(int argc, char **argv) {
             }
         } else if (strcmp(argv[i], "--input") == 0 && i + 1 < argc) {
             opts.input_path = argv[++i];
+        } else if (strcmp(argv[i], "--drag-steps") == 0 && i + 1 < argc) {
+            opts.drag_steps = atoi(argv[++i]);
+            if (opts.drag_steps < 0) opts.drag_steps = 0;
+        } else if (strcmp(argv[i], "--step-ms") == 0 && i + 1 < argc) {
+            opts.drag_step_ms = atoi(argv[++i]);
+            if (opts.drag_step_ms < 0) opts.drag_step_ms = 0;
+        } else if (strcmp(argv[i], "--after-ms") == 0 && i + 1 < argc) {
+            opts.after_ms = atoi(argv[++i]);
+            if (opts.after_ms < 0) opts.after_ms = 0;
         } else if (strcmp(argv[i], "--settle-ms") == 0 && i + 1 < argc) {
             opts.settle_ms = atoi(argv[++i]);
             if (opts.settle_ms < 0) {
@@ -2490,6 +2571,11 @@ int main(int argc, char **argv) {
                                      opts.press_x, opts.press_y) != 0) {
             goto done;
         }
+    } else if (opts.drag_enabled && opts.drag_steps > 0) {
+        if (stepped_drag(ctx, &r, &mod, ctx_obj, env_obj, &opts, &active_state_path,
+                         &active_spec, &active_widget_path, &route_stack) != 0) {
+            goto done;
+        }
     } else if (opts.drag_enabled) {
         if (dispatch_synthetic_drag(ctx, &r, &mod, ctx_obj, env_obj, &opts, &active_state_path,
                                     &active_spec, &active_widget_path, &route_stack,
@@ -2571,6 +2657,20 @@ int main(int argc, char **argv) {
     if (render_persist_frame_to_state(ctx, &r, mod, ctx_obj, env_obj, &opts, active_state_path,
                                       active_spec, &route_stack) != 0) {
         goto done;
+    }
+
+    /* --after-ms: keep composing for a while after the input, the way the
+     * interactive loop would (a nav slide, a settle), then draw the result. */
+    if (opts.after_ms > 0 && !(opts.drag_enabled && opts.drag_steps > 0)) {
+        if (pump_layer_frames(ctx, &r, &mod, ctx_obj, env_obj, &opts, &active_state_path,
+                              &active_spec, &route_stack, opts.after_ms) != 0)
+            goto done;
+        printf("after_ms=%d\n", opts.after_ms);
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+        if (render_persist_frame_to_state_report(ctx, &r, mod, ctx_obj, env_obj, &opts,
+                                                 active_state_path, opts.report_each_frame,
+                                                 active_spec, &route_stack) != 0)
+            goto done;
     }
 
     /* One-shot mode: let in-flight env.http requests land, then repaint once. */

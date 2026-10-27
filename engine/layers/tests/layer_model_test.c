@@ -243,6 +243,96 @@ static void ink_cadence(void) {
     free(fb.pixels);
 }
 
+/* ---- page swipe over a page with no layers ----
+ * Most pages (a pageList of text rows) declare no layer at all; the swipe is
+ * then the whole scene. VSYNC must follow the finger and settle over several
+ * frames; INK must show exactly one changed frame: the new page on release. */
+#define PAGE_A 0xff00ff00u
+#define PAGE_B 0xffff0000u
+static void fill_page(FrameBuffer* fb, uint32_t c) {
+    for (int i = 0; i < W * H; i++) fb->pixels[i] = c;
+}
+static void render_page(LayerEngine* e, FrameBuffer* fb, uint32_t c, int64_t t) {
+    layer_engine_restore_base(e);
+    layer_engine_begin_render(e);
+    fill_page(fb, c);
+    layer_engine_end_render(e);
+    layer_engine_capture_and_composite(e, t);
+}
+static void zero_layer_swipe(int cadence) {
+    const char* tag = cadence == LAYER_CADENCE_INK ? "INK" : "VSYNC";
+    char name[160];
+    FrameBuffer fb;
+    memset(&fb, 0, sizeof(fb));
+    fb.w = W; fb.h = H;
+    fb.pixels = (uint32_t*)calloc(W * H, sizeof(uint32_t));
+    LayerEngine* e = layer_engine_create(&fb, NULL);
+    layer_engine_set_cadence(e, cadence);
+    layer_engine_set_ink_frame_ms(e, 0);
+    render_page(e, &fb, PAGE_A, 1000);
+
+    /* First drag sample past the threshold: snapshot A, render B. */
+    layer_engine_swipe(e, -30, 0, H, 1010, -20, 1000);
+    snprintf(name, sizeof name, "%s zero-layer: reveal works with no layers", tag);
+    check(name, layer_engine_swipe_reveal(e, 1));
+    render_page(e, &fb, PAGE_B, 1012);
+    snprintf(name, sizeof name, "%s zero-layer: swipe keeps the scene alive", tag);
+    check(name, layer_engine_needs_frame(e));
+    if (cadence == LAYER_CADENCE_INK) {
+        check("INK zero-layer: drag shows the outgoing page only",
+              px(&fb, 5, 5) == PAGE_A && px(&fb, W - 5, 5) == PAGE_A);
+    } else {
+        check("VSYNC zero-layer: drag shows the neighbor sliding in",
+              px(&fb, 5, 5) == PAGE_A && px(&fb, W - 5, 5) == PAGE_B);
+    }
+    int changed = 0;
+    for (int i = 1; i <= 3; i++) {
+        layer_engine_swipe(e, -30 - i * 10, 0, H, 1012 + i * 16, -20 - i * 10, 1004 + i * 16);
+        changed += layer_engine_animate_and_composite(e, 1012 + i * 16) != 0;
+    }
+    if (cadence == LAYER_CADENCE_INK)
+        check("INK zero-layer: drag frames change nothing", changed == 0 && px(&fb, W - 5, 5) == PAGE_A);
+    else
+        check("VSYNC zero-layer: every drag frame moves", changed == 3);
+    layer_engine_swipe_end(e, 1, 1070);
+    changed = 0;
+    int frames = 0;
+    for (int64_t t = 1072; t <= 1600 && layer_engine_needs_frame(e); t += 16, frames++)
+        changed += layer_engine_animate_and_composite(e, t) != 0;
+    if (cadence == LAYER_CADENCE_INK)
+        check("INK zero-layer: release is exactly one changed frame", changed == 1);
+    else
+        check("VSYNC zero-layer: release settles over several frames", changed >= 5);
+    snprintf(name, sizeof name, "%s zero-layer: settles on the new page", tag);
+    check(name, !layer_engine_settling(e) && px(&fb, 5, 5) == PAGE_B && px(&fb, W - 5, 5) == PAGE_B);
+
+    /* Fling: swipe(0) + reveal + end in one event, before the incoming page
+     * is rendered. The settle must wait for that render, not run ahead. */
+    layer_engine_take_repaint(e);
+    layer_engine_swipe(e, 0, 0, H, 2000, 0, 2000);
+    layer_engine_swipe_reveal(e, 1);
+    layer_engine_swipe_end(e, 1, 2000);
+    snprintf(name, sizeof name, "%s fling: commit asks for the incoming render", tag);
+    check(name, layer_engine_take_repaint(e));
+    for (int64_t t = 2016; t <= 2400; t += 16) layer_engine_animate_and_composite(e, t);
+    snprintf(name, sizeof name, "%s fling: settle holds until the page renders", tag);
+    check(name, layer_engine_settling(e) && px(&fb, W - 5, 5) == PAGE_B);
+    render_page(e, &fb, PAGE_A, 2410);
+    changed = 0;
+    for (int64_t t = 2416; t <= 3000 && layer_engine_needs_frame(e); t += 16)
+        changed += layer_engine_animate_and_composite(e, t) != 0;
+    /* INK: the render that brings the page is itself the one frame. */
+    snprintf(name, sizeof name, "%s fling: then settles on the new page", tag);
+    check(name, !layer_engine_settling(e) && px(&fb, 5, 5) == PAGE_A &&
+          (cadence == LAYER_CADENCE_INK ? changed == 0 : changed >= 5));
+    /* The next render with nothing retained drops back to plain frames. */
+    render_page(e, &fb, PAGE_A, 3100);
+    snprintf(name, sizeof name, "%s zero-layer: idle afterwards", tag);
+    check(name, !layer_engine_needs_frame(e));
+    layer_engine_destroy(e);
+    free(fb.pixels);
+}
+
 /* ---- external presenter scene (layer_scene.c) ----
  * A host compositor (iOS Core Animation) draws layer_engine_scene() items
  * over the layer-free base. Blend those items here the way such a host would
@@ -433,6 +523,8 @@ int main(void) {
     free(fb.pixels);
 
     ink_cadence();
+    zero_layer_swipe(LAYER_CADENCE_VSYNC);
+    zero_layer_swipe(LAYER_CADENCE_INK);
     scene_equivalence();
     for (uint32_t seed = 1; seed <= 4; seed++) {
         damage_equivalence(LAYER_CADENCE_VSYNC, seed * 7919u);

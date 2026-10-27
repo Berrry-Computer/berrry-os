@@ -6,6 +6,9 @@
 #
 #   bash scripts/test-android-host.sh            # 600x800
 #   HARNESS_W=1084 HARNESS_H=2412 HARNESS_DPI=420 bash scripts/test-android-host.sh   # A142
+#   HARNESS_PROPS="ro.product.manufacturer=Minimal" bash scripts/test-android-host.sh
+#       build props for the panel detection: an e-ink maker -> INK layer
+#       cadence (logcat "Layer cadence: ink"); none -> VSYNC, like an LCD phone
 #
 # The widget tree is linked read-only into a scratch VIBE_ROOT; state, data,
 # the claude-query files and screenshots stay there (printed at the end).
@@ -28,6 +31,9 @@ JNI_MD=$(dirname "$(ls "$JAVA_HOME"/include/*/jni_md.h | head -1)")
 WORK="${HARNESS_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/android-host.XXXXXX")}"
 VROOT="$WORK/vibe"
 mkdir -p "$VROOT/state" "$VROOT/data" "$WORK/out"
+# Boot as an existing user: a fresh data dir would send the launcher to the
+# first-run welcome screen instead of home.
+[ -f "$VROOT/data/settings.json" ] || echo '{"onboarded":true}' > "$VROOT/data/settings.json"
 ln -sfn "$ROOT/vibe/android" "$VROOT/android"
 [ -d "$ROOT/vibe/fonts" ] && ln -sfn "$ROOT/vibe/fonts" "$VROOT/fonts"
 [ -f "$ROOT/vibe/boot" ] && cp "$ROOT/vibe/boot" "$VROOT/boot"
