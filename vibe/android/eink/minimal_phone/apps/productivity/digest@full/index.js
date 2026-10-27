@@ -58,10 +58,16 @@ function eventDayKeys(ev) {
   return keys;
 }
 
-function timeLabel(ev) {
+// Event times follow Settings > Clock format (data/settings.json), like the
+// home status bar above this list.
+function timeLabel(ev, env) {
   if (ev.allDay) return 'all-day';
   var d = new Date(ev.start);
-  return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  var hh = d.getHours();
+  if (env && readSharedSettings(env).clockFormat !== '24h') {
+    return (hh % 12 || 12) + ':' + pad2(d.getMinutes()) + (hh < 12 ? ' AM' : ' PM');
+  }
+  return pad2(hh) + ':' + pad2(d.getMinutes());
 }
 
 function localKey(d) {
@@ -181,7 +187,7 @@ function nextUp(env, now) {
       var d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
       var delta = Math.round((d - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
       var when = delta === 1 ? 'Tomorrow' : DOW3[d.getDay()];
-      var tl = timeLabel(list[0]);
+      var tl = timeLabel(list[0], env);
       return when + ' ' + (tl === 'all-day' ? '' : tl + ' ') + list[0].title;
     }
   }
@@ -301,7 +307,7 @@ module.exports = {
   },
 
   _drawEvents: function(ctx, env, agenda, now, y, maxRows, rowH) {
-    if (!hasJni(env, 'calendarProvider')) return y + drawNote(ctx, env, 'No calendar on this device.', y);
+    if (!hasJni(env, 'calendarProvider')) return y + drawNote(ctx, env, 'No events today', y);
     if (_permState === 'denied') return y + drawNote(ctx, env, 'Tap to open Calendar and grant access.', y);
     if (_permState === 'unknown' || (_syncing && !agenda.all.length)) {
       return y + drawNote(ctx, env, 'Loading...', y);
@@ -322,7 +328,8 @@ module.exports = {
 
     var W = env.w;
     ctx.setFont(FONT.body);
-    var timeW = ctx.measureText('all-day').width + GAP;
+    var widest = readSharedSettings(env).clockFormat === '24h' ? '00:00' : '12:00 PM';
+    var timeW = Math.max(ctx.measureText('all-day').width, ctx.measureText(widest).width) + GAP;
     var textH = ctx.measureText('Mg').height;
     var shown = Math.min(agenda.left.length, maxRows);
 
@@ -342,7 +349,7 @@ module.exports = {
         continue;
       }
       ctx.setFont(FONT.body);
-      ctx.fillText(timeLabel(ev), PAD, ty);
+      ctx.fillText(timeLabel(ev, env), PAD, ty);
       ctx.fillText(truncateText(ctx, ev.title, W - PAD * 2 - timeW), PAD + timeW, ty);
     }
     y += shown * rowH;
@@ -354,7 +361,7 @@ module.exports = {
   },
 
   _drawTasks: function(ctx, env, tasks, y, maxRows, rowH) {
-    if (!tasks.length) return y + drawNote(ctx, env, 'All clear.', y);
+    if (!tasks.length) return y + drawNote(ctx, env, 'Nothing to do. Add one in Todo.', y);
 
     var W = env.w;
     var box = uiSize(20, env, { min: 18, max: 30 });

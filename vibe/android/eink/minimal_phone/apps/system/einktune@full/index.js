@@ -81,7 +81,7 @@ module.exports = {
   render: function (ctx, env) {
     ctx.clear('#FFFFFF');
     if (!hasJni(env)) {
-      drawUnavailable(ctx, env, 'E-ink Tune', 'Needs Android.');
+      drawUnavailable(ctx, env, 'E-ink Tune', 'It changes Android system display settings.');
       return;
     }
 

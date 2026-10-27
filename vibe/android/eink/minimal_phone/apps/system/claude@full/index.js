@@ -117,6 +117,16 @@ var TITLE_HEAD_BYTES = 65536;
 var SESSIONS_TTL_MS = 5000;
 var _listCache = null;
 
+// The prompt takes keys the moment the page shows only on a hardware keyboard
+// host. A soft (A142, iOS) or overlay (Kindle) keyboard would cover half the
+// screen before the user asked for it, so there the field waits for a tap.
+function _autoFocus(env) {
+  if (env.capabilities && env.capabilities.overlayKeyboard) return false;
+  return !!(env.system && env.system.hardwareKeyboard);
+}
+
+var HINT = 'Type a question and tap New, or resume a session below.';
+
 // Live-session map: which session ids currently have an alive terminal tab.
 // Terminal publishes {"provider:sessionId": tabIdx} into
 // env.cacheShared('sessionTabs').
@@ -144,6 +154,8 @@ module.exports = {
       query: '',
       scroll: 0
     });
+    // Field focus is per visit: never reopen a keyboard from a saved state.
+    env.state.focus = null;
     _listCache = null;
     // Stale-handoff guard: if a previous nav was abandoned, clear before user can re-enter terminal naked.
     env.fs.write(AGENT_HANDOFF, '');
@@ -171,6 +183,13 @@ module.exports = {
     }
     return eachInputEvent(env, events, function(env) {
       if (s.fxSessionId && env.input && env.input.key === 'Escape') { s.fxSessionId = null; s.query = ''; return true; }
+      // Escape / Back with a tapped-in field closes the keyboard first.
+      if (s.focus === 'search' && !_autoFocus(env) && env.input &&
+          (env.input.key === 'Escape' || env.input.key === 'Back')) {
+        s.focus = null;
+        if (env.hideKeyboard) env.hideKeyboard();
+        return claimed();
+      }
       // Back: header tap / Escape / hardware back.
       if (handleBack(env)) return true;
 
@@ -197,7 +216,7 @@ module.exports = {
       // Prompt field keystrokes (input half; render draws it managed).
       var before = s.query;
       var res = fieldInput(env, s, 'query', {
-        id: 'search', focused: true, multiline: true, submitOnEnter: true,
+        id: 'search', focused: _autoFocus(env), multiline: true, submitOnEnter: true,
         placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search'
       });
       if (res.submitted) {
@@ -380,10 +399,12 @@ module.exports = {
     if (provider === 'fx' && sessionId && !(prompt || '').trim()) {
       env.state.fxSessionId = sessionId;
       env.state.query = '';
+      env.state.focus = 'search';
       if (env.showKeyboard) env.showKeyboard('text');
       return;
     }
     env.state.fxSessionId = null;
+    env.state.focus = null;
     var action = sessionId ? 'resume' : 'new';
     var id = sessionId || (provider === 'claude' ? _uuid() : '');
     env.fs.write(AGENT_HANDOFF, JSON.stringify({
@@ -413,6 +434,11 @@ module.exports = {
       var hq = env.cacheShared('agentQuery');
       fs = { query: typeof hq === 'string' ? hq : '' };
     }
+    // The launcher left page -1: drop the tapped-in focus with it.
+    if (compact && env.cacheShared('agentPanelBlur')) {
+      env.cacheShared('agentPanelBlur', null);
+      s.focus = null;
+    }
     var panelAction = compact ? env.cacheShared('agentPanelAction') : null;
     if (panelAction) {
       env.cacheShared('agentPanelAction', null);
@@ -426,15 +452,26 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var headerBaseY = compact ? PAD : drawHeader(ctx, env, 'Agents');
-    var ly = layoutY(headerBaseY);
-
+    // Header: the "Agent" title (embedded: the launcher owns no Back, so a
+    // plain bold title) and one line saying what the page is for.
+    var ly;
     if (compact) {
-      ctx.setFont(FONT.section);
-      ly.gap(2);
+      ly = layoutY(GAP * 2);
+      ctx.setFont(FONT.title, 'bold');
+      ctx.fillText('Agent', PAD, ly.y);
+      ly.gap(textHeight(ctx) + GAP);
     } else {
+      ly = layoutY(drawHeader(ctx, env, 'Agent'));
       ly.gap();
     }
+    ctx.setFont(FONT.small);
+    var hintLines = wrapText(ctx, HINT, W - PAD * 2);
+    var hintLH = textHeight(ctx) + 4;
+    for (var hi = 0; hi < hintLines.length && hi < 2; hi++) {
+      ctx.fillText(hintLines[hi], PAD, ly.y);
+      ly.gap(hintLH);
+    }
+    ly.gap(GAP);
 
     // Prompt field + new-session button share one row. Typing filters the
     // list; Enter (or tapping + New) kicks off a session, using the query as
@@ -449,7 +486,8 @@ module.exports = {
     var row = layoutX(PAD, W - PAD * 2).split([-1, buttonWidth(ctx, newLabel)], GAP);
     ctx.setFont(FONT.body);
     var fieldX = row[0].x, fieldW = row[0].w;
-    var fieldOpts = { focused: true, multiline: true, maxLines: maxLines,
+    var autoFocus = _autoFocus(env);
+    var fieldOpts = { focused: autoFocus, multiline: true, maxLines: maxLines,
       placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search' };
     var fieldH = Math.max(40, textFieldHeight(ctx, fs.query, fieldW, fieldOpts) - 8);
     var rowH = Math.max(48, fieldH);
@@ -462,7 +500,7 @@ module.exports = {
       y: fieldY,
       w: fieldW,
       h: fieldH,
-      focused: true,
+      focused: autoFocus,
       multiline: true,
       maxLines: maxLines,
       managed: true,
@@ -497,7 +535,7 @@ module.exports = {
     if (filtered.length === 0) {
       ctx.setFont(FONT.small);
       var msg = sessions.length === 0
-        ? 'No sessions yet.'
+        ? 'No sessions yet. Your agent conversations will show up here.'
         : 'No matches for "' + fs.query + '".';
       var maxW = W - PAD * 2;
       var words = msg.split(' ');

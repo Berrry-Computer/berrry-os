@@ -42,7 +42,7 @@ module.exports = {
   render: function (ctx, env) {
     ctx.clear('#FFFFFF');
     if (!hasJni(env)) {
-      drawUnavailable(ctx, env, 'Refresh Lab', 'Needs Android.');
+      drawUnavailable(ctx, env, 'Refresh Lab', 'It tests the Android e-ink refresh modes.');
       return;
     }
 

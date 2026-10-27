@@ -1,3 +1,28 @@
+// The "Show welcome again" row clears `onboarded` in data/settings.json (the
+// shared store below); app.welcome sets it, the launcher reads it.
+
+// Mirror the widget's settings into data/settings.json without dropping keys
+// that other widgets own there (app.welcome's `onboarded`).
+function saveShared(env) {
+  var shared = readSharedSettings(env);
+  var mine = env.state.settings || {};
+  for (var k in mine) shared[k] = mine[k];
+  writeSharedSettings(env, shared);
+}
+
+// Settings no longer fits one 600x800 screen at the device's 210dpi, so the
+// rows are packed into pages (never scrolled). Each block is {h, draw(y)};
+// a section label rides with the block below it.
+function linkRow(ctx, env, label, y, h, id) {
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.body);
+  ctx.fillText(label, PAD, midTextY(ctx, y, h - RULE));
+  var chs = uiPx(env, 24);
+  drawIcon(ctx, 'chevron_right', env.w - PAD - chs, y + Math.floor((h - RULE - chs) / 2), chs, chs);
+  env.hitZone(0, y, env.w, h, id);
+  drawRule(ctx, env, y + h - RULE);
+}
+
 module.exports = {
   name: 'app.settings',
   params: {},
@@ -9,12 +34,11 @@ module.exports = {
         clockFormat: '12h',
         refreshRate: 'normal',
         fontSize: 'medium',
-        theme: 'light',
       };
     }
     // Added later than the block above; older saved states lack it. Default off.
     if (s.settings.devTools == null) s.settings.devTools = 'off';
-    initState(env, { selected: -1 });
+    initState(env, { selected: -1, page: 0 });
   },
 
   // Input is handled here; render() is draw-only.
@@ -23,15 +47,24 @@ module.exports = {
       if (handleBack(env)) return true;
       var hit = env.input.hit;
       if (hit === 'open_jobs') { env.navigate('app.jobs@full()'); return true; }
+      if (hit === 'open_einktune') { env.navigate('app.einktune@full()'); return true; }
+      if (hit === 'open_limits') { env.navigate('app.limits@full()'); return true; }
+      if (hit === 'show_welcome') {
+        var shared = readSharedSettings(env);
+        delete shared.onboarded;
+        writeSharedSettings(env, shared);
+        env.navigate('app.welcome@full()');
+        return true;
+      }
       if (hit && hit.indexOf('set:') === 0) {
         var parts = hit.split(':');
         env.state.settings[parts[1]] = parts[2];
         // Mirror to data/settings.json so other widgets (launcher's dev-tile
         // gate) can read it; env.state is private to this widget.
-        writeSharedSettings(env, env.state.settings);
+        saveShared(env);
         return true;
       }
-      return false;
+      return pageListInput(env, { stateKey: 'page' });
     });
   },
 
@@ -50,7 +83,6 @@ module.exports = {
       { key: 'clockFormat', label: 'Clock format', options: ['12h', '24h'] },
       { key: 'refreshRate', label: 'E-ink refresh', options: ['fast', 'normal', 'quality'] },
       { key: 'fontSize', label: 'Font size', options: ['small', 'medium', 'large'] },
-      { key: 'theme', label: 'Theme', options: ['light', 'dark'] },
       { key: 'devTools', label: 'Developer tools', options: ['off', 'on'] },
     ];
     // Refresh modes mean nothing on an LCD host (iOS, colour phones).
@@ -63,45 +95,42 @@ module.exports = {
     function cap1(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
     var keyH = Math.max(48, uiPx(env, 52));
     var rowH = keyH + GAP * 3;
+    var linkH = uiTouchSize(env, 56);
 
-    for (var i = 0; i < items.length; i++) {
-      var item = items[i];
-      var ry = y + i * rowH;
-      var val = s.settings[item.key];
+    function settingBlock(item) {
+      return { h: rowH, draw: function (ry) {
+        var val = s.settings[item.key];
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.body);
+        ctx.fillText(item.label, PAD, midTextY(ctx, ry, rowH - RULE));
 
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.body);
-      ctx.fillText(item.label, PAD, midTextY(ctx, ry, rowH - RULE));
+        var labels = [], ids = [], sel = -1, segW = 0;
+        for (var j = 0; j < item.options.length; j++) {
+          labels.push(cap1(item.options[j]));
+          ids.push('set:' + item.key + ':' + item.options[j]);
+          if (item.options[j] === val) sel = j;
+          ctx.setFont(FONT.body, 'bold');
+          segW = Math.max(segW, ctx.measureText(labels[j]).width + GAP * 4);
+        }
+        var totalW = segW * labels.length;
+        drawSegmented(ctx, env, labels, W - PAD - totalW, ry + Math.floor((rowH - RULE - keyH) / 2),
+                      totalW, keyH, sel, ids);
 
-      var labels = [], ids = [], sel = -1, segW = 0;
-      for (var j = 0; j < item.options.length; j++) {
-        labels.push(cap1(item.options[j]));
-        ids.push('set:' + item.key + ':' + item.options[j]);
-        if (item.options[j] === val) sel = j;
-        ctx.setFont(FONT.body, 'bold');
-        segW = Math.max(segW, ctx.measureText(labels[j]).width + GAP * 4);
-      }
-      var totalW = segW * labels.length;
-      drawSegmented(ctx, env, labels, W - PAD - totalW, ry + Math.floor((rowH - RULE - keyH) / 2),
-                    totalW, keyH, sel, ids);
-
-      ctx.setColor('#000000');
-      ctx.fillRect(PAD, ry + rowH - RULE, W - PAD * 2, RULE);
+        ctx.setColor('#000000');
+        ctx.fillRect(PAD, ry + rowH - RULE, W - PAD * 2, RULE);
+      } };
+    }
+    function linkBlock(label, id) {
+      return { h: linkH, draw: function (ry) { linkRow(ctx, env, label, ry, linkH, id); } };
     }
 
+    var blocks = items.map(settingBlock);
     // Jobs row: what is running in the background (opens app.jobs).
-    var jobsY = y + items.length * rowH;
-    var jobsRowH = uiTouchSize(env, 56);
-    ctx.setFont(FONT.body);
-    ctx.fillText('Jobs', PAD, midTextY(ctx, jobsY, jobsRowH));
-    var chs = uiPx(env, 24);
-    drawIcon(ctx, 'chevron_right', W - PAD - chs, jobsY + Math.floor((jobsRowH - chs) / 2), chs, chs);
-    env.hitZone(0, jobsY, W, jobsRowH, 'open_jobs');
-    drawRule(ctx, env, jobsY + jobsRowH - RULE);
+    blocks.push(linkBlock('Jobs', 'open_jobs'));
+    // E-ink Tune flips Android system settings over JNI; nowhere else.
+    if (hostSupports(env, 'androidJni')) blocks.push(linkBlock('E-ink tune', 'open_einktune'));
 
-    // About section: one caps label, no rules around it.
-    var infoY = sectionLabel(ctx, env, 'About', jobsY + jobsRowH + GAP * 3);
-
+    // About section: one caps label, no rules around it, then the facts.
     ctx.setFont(FONT.body);
     var batLvl = batteryLevel(env);  // null until JNI read lands -> shows N/A
     // Report the real panel, not a hardcoded Minimal Phone one — the Kindle is
@@ -115,9 +144,41 @@ module.exports = {
       'Display: ' + W + ' x ' + H + dpi + (isEinkSlow(env) ? ' e-ink' : ' LCD'),
       'Battery: ' + (batLvl != null ? batLvl + '%' : 'N/A'),
     ];
-    var infoLineM = ctx.measureText(infoLines[0]);
-    for (var i = 0; i < infoLines.length; i++) {
-      ctx.fillText(infoLines[i], PAD, infoY + i * (infoLineM.height + GAP));
+    var infoLineH = textHeight(ctx) + GAP;
+    var aboutTop = GAP * 3;
+    blocks.push({ h: aboutTop + FONT.label + GAP + infoLines.length * infoLineH + GAP, draw: function (ry) {
+      var iy = sectionLabel(ctx, env, 'About', ry + aboutTop);
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.body);
+      for (var i = 0; i < infoLines.length; i++) ctx.fillText(infoLines[i], PAD, iy + i * infoLineH);
+    } });
+    blocks.push(linkBlock("What Berrry can't do", 'open_limits'));
+    blocks.push(linkBlock('Show welcome again', 'show_welcome'));
+
+    // Pack blocks into pages; reserve the pager only when it is needed.
+    function pack(room) {
+      var pages = [[]], used = 0;
+      for (var b = 0; b < blocks.length; b++) {
+        if (used + blocks[b].h > room && pages[pages.length - 1].length) { pages.push([]); used = 0; }
+        pages[pages.length - 1].push(blocks[b]);
+        used += blocks[b].h;
+      }
+      return pages;
+    }
+    var pagerH = uiPagerHeight(env);
+    var pages = pack(H - y);
+    if (pages.length > 1) pages = pack(H - y - pagerH - GAP);
+    if (env.cache) env.cache('_pageList:page', { totalPages: pages.length, wrap: false });
+    var page = Math.max(0, Math.min(s.page || 0, pages.length - 1));
+    s.page = page;
+
+    var by = y;
+    for (var p = 0; p < pages[page].length; p++) {
+      pages[page][p].draw(by);
+      by += pages[page][p].h;
+    }
+    if (pages.length > 1) {
+      drawPageIndicator(ctx, env, page, pages.length, PAD, H - pagerH, W - PAD * 2, pagerH);
     }
   },
 

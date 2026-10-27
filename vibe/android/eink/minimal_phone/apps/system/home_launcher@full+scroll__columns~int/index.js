@@ -139,11 +139,109 @@ function _appsForEnv(env, apps) {
   return visible;
 }
 
+// Grid pages: each section's visible tiles in s.apps order, chunked into
+// pages of perPage. A section with nothing visible (Kindle/iOS drop the
+// Android-only tiles) gets no page at all, so there are no blank pages.
+function _gridPages(apps, perPage) {
+  var pages = [];
+  var bySection = {};
+  var order = [];
+  for (var i = 0; i < apps.length; i++) {
+    var sec = apps[i].section || 'More';
+    if (!bySection[sec]) { bySection[sec] = []; order.push(sec); }
+    bySection[sec].push(apps[i]);
+  }
+  for (var si = 0; si < order.length; si++) {
+    var list = bySection[order[si]];
+    for (var start = 0; start < list.length; start += perPage) {
+      pages.push({ label: order[si], apps: list.slice(start, start + perPage) });
+    }
+  }
+  if (!pages.length) pages.push({ label: 'Apps', apps: [] });
+  return pages;
+}
+
+// Dock on the dashboard: the first four of these that this host can run, so
+// a host without phone/messages/app drawer (the Kindle) still gets a full row.
+var DOCK_SPECS = [
+  'app.phone@full()', 'app.sms@full()', 'app.claude@full()', 'app.appdrawer@full()',
+  'app.notes@full()', 'app.reader@full()', 'app.todo@full()', 'app.clock@full()',
+  'app.settings@full()'
+];
+var DOCK_SIZE = 4;
+
+function _dockApps(visibleApps) {
+  var out = [];
+  for (var i = 0; i < DOCK_SPECS.length && out.length < DOCK_SIZE; i++) {
+    for (var j = 0; j < visibleApps.length; j++) {
+      if (visibleApps[j].spec === DOCK_SPECS[i]) { out.push(visibleApps[j]); break; }
+    }
+  }
+  return out;
+}
+
+// Clock format follows Settings (data/settings.json, clockFormat '12h'|'24h').
+function _timeString(env, now) {
+  var hours = now.getHours();
+  var minutes = now.getMinutes();
+  if (readSharedSettings(env).clockFormat === '24h') return pad2(hours) + ':' + pad2(minutes);
+  return (hours % 12 || 12) + ':' + pad2(minutes) + ' ' + (hours < 12 ? 'AM' : 'PM');
+}
+
+// First run: open the welcome flow once, when Settings has no `onboarded`
+// flag. The welcome widget sets onboarded:true when finished or skipped; the
+// launcher also remembers that it already asked, so a lost flag (or a welcome
+// widget that never writes it) cannot loop. If the widget is not installed
+// (require of a missing module returns undefined), do nothing.
+var WELCOME_SPEC = 'app.welcome@full()';
+
+function _maybeShowWelcome(env) {
+  var s = env.state;
+  if (s.welcomeShown) return;
+  if (readSharedSettings(env).onboarded) return;
+  var welcome = null;
+  try { welcome = require('../welcome@full/index.js'); } catch (e) { welcome = null; }
+  if (!welcome || typeof welcome !== 'object') return;
+  s.welcomeShown = true;
+  env.navigate(WELCOME_SPEC);
+}
+
+// The agent prompt takes keys the moment page -1 shows only on a hardware
+// keyboard host. Soft (A142, iOS) and overlay (Kindle) keyboards would cover
+// half the page before the user asked for them.
+function _agentAutoFocus(env) {
+  if (env.capabilities && env.capabilities.overlayKeyboard) return false;
+  return !!(env.system && env.system.hardwareKeyboard);
+}
+
 function _fitText(ctx, text, maxW) {
   if (maxW <= 0) return '';
   if (ctx.measureText(text).width <= maxW) return text;
   if (ctx.measureText('...').width > maxW) return '';
   return truncateText(ctx, text, maxW);
+}
+
+// Tile label: FONT.small, one step down (FONT.tiny) for a long label that
+// would otherwise truncate ("Connectivity" on the scaled-up A142 grid), and
+// only then "...". Leaves the chosen font set for the caller's fillText.
+// Pressed tile: a light wash behind the icon plus a frame. A black fill
+// would swallow the icon, since every icon draws in black.
+function _drawPressed(ctx, x, y, size) {
+  var pad = Math.max(2, Math.floor(size / 12));
+  ctx.setColor('#d0d0d0');
+  ctx.fillRect(x - pad, y - pad, size + pad * 2, size + pad * 2);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(RULE);
+  ctx.strokeRect(x - pad, y - pad, size + pad * 2, size + pad * 2);
+  ctx.setLineWidth(1);
+}
+
+function _fitLabel(ctx, text, maxW) {
+  ctx.setFont(FONT.small);
+  if (ctx.measureText(text).width <= maxW) return text;
+  ctx.setFont(FONT.tiny);
+  if (ctx.measureText(text).width <= maxW) return text;
+  return _fitText(ctx, text, maxW);
 }
 
 function _launcherIconSize(env, cols) {
@@ -364,82 +462,91 @@ module.exports = {
     var s = env.state;
     if (s.page == null) s.page = 0;
     if (!s.recent) s.recent = [];
+    // Tiles are laid out in this order, one section after another (see
+    // _gridPages): Essentials on grid page 1, More after it, then Games.
+    // `section` names the group; an empty section (everything filtered out
+    // by `requires` on Kindle/iOS) is skipped, never drawn as a blank page.
     s.apps = [
-      // Communication
-      { spec: 'app.phone@full()', label: 'Phone', requires: ['callHandoff'] },
-      { spec: 'app.voicemail@full()', label: 'Voicemail', requires: ['telephony'] },
-      { spec: 'app.sms@full()', label: 'SMS', requires: ['messageHandoff'] },
-      { spec: 'app.contacts@full()', label: 'Contacts', requires: ['contactsProvider'] },
-      { spec: 'app.email@full()', label: 'Email', requires: ['network'] },
-      // Productivity
-      { spec: 'app.digest@full()', label: 'Digest' },
-      { spec: 'app.todo@full()', label: 'Todo' },
-      { spec: 'app.notes@full()', label: 'Notes' },
-      { spec: 'interactive.calculator@full+history+scientific()', label: 'Calc' },
-      { spec: 'app.calendar@full()', label: 'Calendar', requires: ['calendarProvider'] },
-      { spec: 'app.clock@full()', label: 'Clock' },
-      { spec: 'app.habits@full()', label: 'Habits' },
-      // Media
-      { spec: 'app.camera@full()', label: 'Camera', requires: ['camera'] },
-      { spec: 'app.gallery@full()', label: 'Gallery' },
-      { spec: 'app.music@full()', label: 'Music', requires: ['audio'] },
-      { spec: 'input.radio@full()', label: 'Radio', requires: ['audio', 'network'] },
-      { spec: 'app.recorder@full()', label: 'Record', requires: ['audioCapture'] },
-      { spec: 'app.tuner@full()', label: 'Tuner', requires: ['audioCapture'] },
-      { spec: 'app.chords@full()', label: 'Chords' },
-      { spec: 'app.reader@full()', label: 'Reader' },
-      { spec: 'app.storyteller@full()', label: 'Stories' },
-      // Internet
-      { spec: 'app.browser@full()', label: 'Browser', requires: ['browser'] },
-      { spec: 'app.weather@full()', label: 'Weather', requires: ['network'] },
-      { spec: 'app.map@full()', label: 'Map', requires: ['network', 'maps'] },
-      { spec: 'app.food@full()', label: 'Food' },
-      { spec: 'app.recipes@full()', label: 'Recipes' },
-      { spec: 'app.sfevents@full()', label: 'Bay Events' },
-      { spec: 'app.soccer@full()', label: 'Soccer', requires: ['network'] },
-      { spec: 'app.dictionary@full()', label: 'Dict' },
-      // Tools
+      // Essentials
+      { spec: 'app.phone@full()', label: 'Phone', section: 'Essentials', requires: ['callHandoff'] },
+      { spec: 'app.sms@full()', label: 'Messages', section: 'Essentials', requires: ['messageHandoff'] },
+      { spec: 'app.contacts@full()', label: 'Contacts', section: 'Essentials', requires: ['contactsProvider'] },
+      { spec: 'app.calendar@full()', label: 'Calendar', section: 'Essentials', requires: ['calendarProvider'] },
+      { spec: 'app.clock@full()', label: 'Clock', section: 'Essentials' },
+      { spec: 'app.notes@full()', label: 'Notes', section: 'Essentials' },
+      { spec: 'app.todo@full()', label: 'Todo', section: 'Essentials' },
+      { spec: 'app.reader@full()', label: 'Reader', section: 'Essentials' },
+      { spec: 'app.music@full()', label: 'Music', section: 'Essentials', requires: ['audio'] },
+      { spec: 'app.map@full()', label: 'Map', section: 'Essentials', requires: ['network', 'maps'] },
+      { spec: 'app.weather@full()', label: 'Weather', section: 'Essentials', requires: ['network'] },
+      { spec: 'app.camera@full()', label: 'Camera', section: 'Essentials', requires: ['camera'] },
+      // The agent session browser (also launcher page -1). Sessions run in a
+      // terminal tab, so it needs the same PTY the Terminal tile does.
+      { spec: 'app.claude@full()', label: 'Agent', section: 'Essentials', requires: ['terminal'] },
+      { spec: 'app.terminal@full()', label: 'Terminal', section: 'Essentials', requires: ['terminal'] },
+      { spec: 'app.appdrawer@full()', label: 'Apps', section: 'Essentials', requires: ['appLaunch'] },
+      { spec: 'app.settings@full()', label: 'Settings', section: 'Essentials' },
+      // More
+      { spec: 'app.gallery@full()', label: 'Gallery', section: 'More' },
+      { spec: 'interactive.calculator@full+history+scientific()', label: 'Calculator', section: 'More' },
+      { spec: 'app.browser@full()', label: 'Browser', section: 'More', requires: ['browser'] },
+      { spec: 'input.radio@full()', label: 'Radio', section: 'More', requires: ['audio', 'network'] },
+      { spec: 'app.recorder@full()', label: 'Recorder', section: 'More', requires: ['audioCapture'] },
+      { spec: 'app.storyteller@full()', label: 'Stories', section: 'More' },
+      { spec: 'app.chords@full()', label: 'Chords', section: 'More' },
+      { spec: 'app.tuner@full()', label: 'Tuner', section: 'More', requires: ['audioCapture'] },
+      // Looks words up on Wiktionary: nothing works offline.
+      { spec: 'app.dictionary@full()', label: 'Dictionary', section: 'More', requires: ['network'] },
+      { spec: 'app.food@full()', label: 'Food', section: 'More' },
+      { spec: 'app.recipes@full()', label: 'Recipes', section: 'More' },
+      { spec: 'app.schedule@full()', label: 'Schedule', section: 'More' },
       // Torch is a camera setTorchMode call over JNI; the Kindle has neither,
       // so without this gate the tile opened a permanently "Starting" screen.
-      { spec: 'app.flashlight@full()', label: 'Light', requires: ['flashlight'] },
-      { spec: 'app.qrscan@full()', label: 'QR Scan', requires: ['camera'] },
-      { spec: 'app.files@full()', label: 'Files' },
-      { spec: 'app.structure@full()', label: 'Structure' },
-      { spec: 'app.converter@full()', label: 'Convert' },
-      { spec: 'app.grill@full()', label: 'Grill' },
-      // System
-      { spec: 'app.sound@full()', label: 'Sound', requires: ['volumeStatus'] },
-      { spec: 'app.wifi@full()', label: 'WiFi/BT', requires: ['networkStatus'] },
-      { spec: 'app.appdrawer@full()', label: 'Apps', requires: ['appLaunch'] },
-      { spec: 'app.refreshlab@full()', label: 'Refresh', requires: ['androidJni'] },
-      { spec: 'app.einktune@full()', label: 'E-ink', requires: ['androidJni'] },
-      { spec: 'app.settings@full()', label: 'Settings' },
-      { spec: 'app.jobs@full()', label: 'Jobs', dev: false },
-      { spec: 'app.sysinfo@full()', label: 'System' },
-      { spec: 'app.terminal@full()', label: 'Terminal', requires: ['terminal'] },
+      { spec: 'app.flashlight@full()', label: 'Flashlight', section: 'More', requires: ['flashlight'] },
+      { spec: 'app.qrscan@full()', label: 'QR Scan', section: 'More', requires: ['camera'] },
+      { spec: 'app.converter@full()', label: 'Converter', section: 'More' },
+      { spec: 'app.files@full()', label: 'Files', section: 'More' },
+      { spec: 'app.grill@full()', label: 'Grill', section: 'More' },
+      { spec: 'app.habits@full()', label: 'Habits', section: 'More' },
+      { spec: 'app.wifi@full()', label: 'Connectivity', section: 'More', requires: ['networkStatus'] },
+      { spec: 'app.sound@full()', label: 'Sound', section: 'More', requires: ['volumeStatus'] },
+      { spec: 'app.sysinfo@full()', label: 'System', section: 'More' },
+      { spec: 'app.soccer@full()', label: 'Soccer', section: 'More', requires: ['network'] },
+      { spec: 'app.sfevents@full()', label: 'Bay Events', section: 'More' },
       // Games
-      { spec: 'app.roguelike@full()', label: 'Rogue' },
-      { spec: 'app.wordchain@full()', label: 'Words' },
-      { spec: 'app.chess@full()', label: 'Chess' },
-      { spec: 'app.typingrpg@full()', label: 'TypeRPG' },
-      { spec: 'app.battleship@full()', label: 'Sea Battle' },
-      { spec: 'app.solitaire@full()', label: 'Solitaire' },
-      { spec: 'app.minesweeper@full()', label: 'Mines' },
-      { spec: 'app.paperciv@full()', label: 'PaperCiv' },
-      { spec: 'app.paperheroes@full()', label: 'Paper Heroes' },
-      { spec: 'app.simcity@full()', label: 'SimCity' },
-      { spec: 'app.inkas@full()', label: 'Inkas' },
-      // Dev -- hidden unless Settings > Developer tools is on (see _withoutDevApps)
-      { spec: 'app.manual@full()', label: 'Manual', dev: true },
-      { spec: 'app.techdemo@full()', label: 'Demos', dev: true },
-      { spec: 'app.present_lab@full()', label: 'Present Lab', dev: true },
-      { spec: 'app.einkfx@full()', label: 'E-Ink FX', dev: true },
-      { spec: 'app.keydebug@full()', label: 'KeyDbg', dev: true, requires: ['hardwareKeyboard'] },
-      { spec: 'tool.fonttest@full()', label: 'FontTest', dev: true },
-      { spec: 'test.egl-service@full()', label: 'EGL Test', dev: true, requires: ['opengl'] }
+      { spec: 'app.solitaire@full()', label: 'Solitaire', section: 'Games' },
+      { spec: 'app.chess@full()', label: 'Chess', section: 'Games' },
+      { spec: 'app.minesweeper@full()', label: 'Mines', section: 'Games' },
+      { spec: 'app.wordchain@full()', label: 'Words', section: 'Games' },
+      { spec: 'app.battleship@full()', label: 'Sea Battle', section: 'Games' },
+      { spec: 'app.roguelike@full()', label: 'Rogue', section: 'Games' },
+      { spec: 'app.typingrpg@full()', label: 'TypeRPG', section: 'Games' },
+      { spec: 'app.simcity@full()', label: 'SimCity', section: 'Games' },
+      { spec: 'app.paperciv@full()', label: 'PaperCiv', section: 'Games' },
+      { spec: 'app.paperheroes@full()', label: 'Paper Heroes', section: 'Games' },
+      { spec: 'app.inkas@full()', label: 'Inkas', section: 'Games' },
+      // Dev -- hidden unless Settings > Developer tools is on (see _withoutDevApps).
+      // Hidden for release, code kept: Voicemail (a design doc, not an app),
+      // Email (needs a self-hosted proxy), Digest (same content as home page 0),
+      // Structure (a repo map), Refresh (a test rig), E-ink tune (a Settings
+      // row now) and Jobs (already a Settings row).
+      { spec: 'app.voicemail@full()', label: 'Voicemail', section: 'Developer', dev: true, requires: ['telephony'] },
+      { spec: 'app.email@full()', label: 'Email', section: 'Developer', dev: true, requires: ['network'] },
+      { spec: 'app.digest@full()', label: 'Digest', section: 'Developer', dev: true },
+      { spec: 'app.structure@full()', label: 'Structure', section: 'Developer', dev: true },
+      { spec: 'app.refreshlab@full()', label: 'Refresh', section: 'Developer', dev: true, requires: ['androidJni'] },
+      { spec: 'app.einktune@full()', label: 'E-ink', section: 'Developer', dev: true, requires: ['androidJni'] },
+      { spec: 'app.jobs@full()', label: 'Jobs', section: 'Developer', dev: true },
+      { spec: 'app.manual@full()', label: 'Manual', section: 'Developer', dev: true },
+      { spec: 'app.techdemo@full()', label: 'Demos', section: 'Developer', dev: true },
+      { spec: 'app.present_lab@full()', label: 'Present Lab', section: 'Developer', dev: true },
+      { spec: 'app.einkfx@full()', label: 'E-Ink FX', section: 'Developer', dev: true },
+      { spec: 'app.keydebug@full()', label: 'KeyDbg', section: 'Developer', dev: true, requires: ['hardwareKeyboard'] },
+      { spec: 'tool.fonttest@full()', label: 'FontTest', section: 'Developer', dev: true },
+      { spec: 'test.egl-service@full()', label: 'EGL Test', section: 'Developer', dev: true, requires: ['opengl'] }
     ];
-    s.apps.sort(function(a, b) { return a.label.toLowerCase().localeCompare(b.label.toLowerCase()); });
     _pruneRecent(s, s.apps);
+    _maybeShowWelcome(env);
   },
 
   // All input is handled here; render() is draw-only. Page bounds depend on the
@@ -537,8 +644,11 @@ module.exports = {
     // down via cacheShared. Modern hosts deliver keys to the panel directly.
     if ((s.page || 0) === -1 && !env.hasFocus) {
       var beforeQ = s.agentQuery || '';
+      // Only a hardware keyboard gets the prompt focused up front; a soft or
+      // overlay keyboard waits for a tap on the field (see app.claude).
       var res = fieldInput(env, s, 'agentQuery', {
-        id: 'search', focused: true, multiline: true, submitOnEnter: true,
+        id: 'search', focused: _agentAutoFocus(env), focusKey: 'agentFocus',
+        multiline: true, submitOnEnter: true,
         placeholder: 'Type prompt + Enter, or search'
       });
       if (res.submitted) {
@@ -571,7 +681,25 @@ module.exports = {
     if (maxPage == null) maxPage = 1;
     var page = s.page || 0;
 
+    // On an LCD the page follows the finger and settles (stdlib
+    // pageSwipeInput, the compositor moves two bitmaps); on e-ink it returns
+    // null and the one-refresh swipe below pages on release. The band is the
+    // page content: the status strip, jobs strip and nav dots stay put.
+    var band = env.cache('pageBand');
+    if (band && typeof pageSwipeInput === 'function') {
+      var live = pageSwipeInput(env, { stateKey: 'page', min: minPage, max: maxPage,
+                                       y: band.y, h: band.h });
+      if (live) {
+        if (live.changed && page === -1) env.cacheShared('agentPanelBlur', true);
+        return { handled: live.handled, repaint: live.repaint };
+      }
+    }
+    // One finger, one page: a fling or dragend reported for a finger that
+    // already turned the page live must not turn it again.
     var sw = input.swipe;
+    if (((sw && sw.active) || (input.drag && input.drag.ended)) && gestureSpent(env)) {
+      return { handled: true, repaint: false };
+    }
     if (sw && sw.active) {
       if (sw.dir === 'left') page++;
       else if (sw.dir === 'right') page--;
@@ -587,6 +715,9 @@ module.exports = {
     if (page < minPage) page = minPage;
     if (page > maxPage) page = maxPage;
     if (page === s.page) return false;
+    // Leaving the agent page drops its prompt focus, so coming back does not
+    // reopen a soft/overlay keyboard the user never asked for.
+    if (s.page === -1) env.cacheShared('agentPanelBlur', true);
     s.page = page;
     return true;
   },
@@ -659,16 +790,18 @@ module.exports = {
     contentY += jobsStripH;
     var navTop = H - NAV_BOTTOM_PAD - STRIP_H;
     var contentH = Math.max(1, navTop - contentY);
+    // The band a live page drag slides (onInput -> pageSwipeInput).
+    env.cache('pageBand', { y: contentY, h: contentH });
 
     ctx.setFont(FONT.small);
     var gridLabelH = ctx.measureText('Mg').height;
     // Must match _renderGrid's rowH exactly so rows don't overflow the nav strip.
     var gridRowH = iconSize + GAP + gridLabelH + GAP * 2;
-    var gridBodyH = contentH - (FONT.label + GAP * 3);  // minus "APPS / Page N" section label
+    var gridBodyH = contentH - (FONT.label + GAP * 3);  // minus the section label
     var rowsPerGridPage = Math.max(1, Math.floor(gridBodyH / gridRowH));
     var perGridPage = cols * rowsPerGridPage;
-    var gridApps = visibleApps;
-    var gridPages = Math.max(1, Math.ceil(gridApps.length / perGridPage));
+    var pages = _gridPages(visibleApps, perGridPage);
+    var gridPages = pages.length;
 
     // Page range: -1 .. (gridPages)
     var minPage = -1;
@@ -689,11 +822,7 @@ module.exports = {
     var fullDateStr = _days[now.getDay()] + ', ' + _months[now.getMonth()] + ' ' + now.getDate();
     var shortDateStr = _daysShort[now.getDay()] + ', ' + _months[now.getMonth()] + ' ' + now.getDate();
     var compactDateStr = _months[now.getMonth()] + ' ' + now.getDate();  // weekday dropped for tight lanes beside a cutout
-    var hours = now.getHours();
-    var minutes = now.getMinutes();
-    var h12 = hours % 12 || 12;
-    var ampm = hours < 12 ? 'AM' : 'PM';
-    var timeStr = h12 + ':' + pad2(minutes) + ' ' + ampm;
+    var timeStr = _timeString(env, now);
     ctx.setFont(FONT.body, 'bold');   // round 4: the time is the one bold item
     var timeM = ctx.measureText(timeStr);
     ctx.setFont(FONT.body);
@@ -714,21 +843,17 @@ module.exports = {
     var cutout = uiScreenCutout(env);
     var cutoutHitsStatus = cutout && cutout.top < y + statusH && cutout.bottom > y;
 
-    // Time: prefer screen-centered. A cutout only forces a move when the
-    // centered glyphs would actually overlap it (an off-center cutout, like
-    // the Minimal Phone's at x=97..154, leaves the centered time untouched).
-    var timeX = Math.floor((W - timeM.width) / 2);
+    // Time: right-aligned (just left of the battery), date on the left. A
+    // cutout only forces a move when the time would actually overlap it.
+    var timeX = timeRightLimit - timeM.width;
     if (cutoutHitsStatus &&
         timeX < cutout.right + GAP && timeX + timeM.width > cutout.left - GAP) {
-      if (cutout.right + GAP + timeM.width <= timeRightLimit) {
-        timeX = cutout.right + GAP;                       // clear to the right of the cutout
-      } else if (cutout.left - GAP - timeM.width >= statusLeft) {
-        timeX = cutout.left - GAP - timeM.width;          // else to the left
+      if (cutout.left - GAP - timeM.width >= statusLeft) {
+        timeX = cutout.left - GAP - timeM.width;          // clear to the left of the cutout
       } else {
         timeX = cutout.right + GAP;                       // best effort
       }
     }
-    if (timeX + timeM.width > timeRightLimit) timeX = timeRightLimit - timeM.width;
     if (timeX < statusLeft) timeX = statusLeft;
 
     // Date: left-aligned region running up to the time. When a cutout splits
@@ -768,7 +893,7 @@ module.exports = {
     } else if (s.page === 0) {
       this._renderDashboard(ctx, env, contentY, contentH, visibleApps);
     } else {
-      this._renderGrid(ctx, env, gridApps, s.page - 1, perGridPage, cols, iconSize, contentY, contentH);
+      this._renderGrid(ctx, env, pages[s.page - 1], s.page - 1, gridPages, cols, iconSize, contentY, contentH);
     }
 
     // ── Bottom navigation strip (chevrons + dots) ──
@@ -801,62 +926,122 @@ module.exports = {
       focus: !!env.hasFocus });
   },
 
-  // Page 0 is the daily digest: today's remaining events + open tasks, with a
-  // one-line agent-track summary and the recent-apps strip beneath it. The app
-  // grid lives on pages 1..N, one swipe away.
+  // Page 0 is the daily digest: today's remaining events + open tasks, a
+  // one-line agent-track summary (only while a track exists), the recent-apps
+  // strip when the screen has room for it, and a dock of four big tiles. The
+  // app grid lives on pages 1..N, one swipe away.
   _renderDashboard: function(ctx, env, y, h, apps) {
     var W = env.w;
     var s = env.state;
+    var bottom = y + h;
 
-    var recent = this._recentMetrics(ctx, env);
-    var hasRecent = !!(s.recent && s.recent.length);
-    var bottomPad = GAP * 2;
+    // Dock, pinned to the bottom of the page.
+    var dock = _dockApps(apps || []);
+    var dockM = this._dockMetrics(ctx, env, dock.length);
+    // The tiles are framed, so no rule above them: the pager rule below is
+    // the only line between the dock and the page dots.
+    var dockY = bottom - GAP - dockM.h;
+    var dockTop = dock.length ? dockY - GAP : bottom;
 
+    var track = this._agentTrackSummary(env);
     ctx.setFont(FONT.small);
-    var agentH = ctx.measureText('Mg').height + GAP;
-    var stripH = hasRecent ? RULE + GAP + recent.contentH : 0;
-    var digestH = Math.max(0, h - agentH - GAP - stripH - bottomPad);
+    var agentH = track ? ctx.measureText('Mg').height + GAP : 0;
 
+    // Recents only when the digest still keeps most of the page: on the
+    // 600x800 panel the dock wins, taller screens get both.
+    // Recents that are not already in the dock.
+    var recentItems = [];
+    for (var ri = 0; s.recent && ri < s.recent.length; ri++) {
+      var inDock = false;
+      for (var di = 0; di < dock.length; di++) if (dock[di].spec === s.recent[ri]) inDock = true;
+      if (!inDock) recentItems.push({ spec: s.recent[ri], idx: ri });
+    }
+    var recent = this._recentMetrics(ctx, env);
+    var stripH = RULE + GAP + recent.contentH + GAP;
+    var hasRecent = recentItems.length > 0 &&
+      (dockTop - y - agentH - stripH) >= Math.floor(h * 0.5);
+    if (!hasRecent) stripH = 0;
+
+    var digestH = Math.max(0, dockTop - y - GAP - agentH - stripH);
     env.render('app.digest@full()', { x: 0, y: y, w: W, h: digestH, embedded: true });
 
     var ay = y + digestH + GAP;
-    this._drawAgentLine(ctx, env, ay, agentH);
+    if (track) this._drawAgentLine(ctx, env, track, ay, agentH);
+    ay += agentH;
 
     if (hasRecent) {
-      var ry = ay + agentH;
       ctx.setColor('#000000');
-      ctx.fillRect(PAD, ry, W - PAD * 2, RULE);
-      this._drawRecentStrip(ctx, env, ry + RULE + GAP, recent, apps || s.apps);
+      ctx.fillRect(PAD, ay, W - PAD * 2, RULE);
+      this._drawRecentStrip(ctx, env, ay + RULE + GAP, recent, apps || s.apps, recentItems);
     }
+
+    if (dock.length) this._drawDock(ctx, env, dock, dockM, dockY);
+  },
+
+  _dockMetrics: function(ctx, env, n) {
+    var W = env.w;
+    n = Math.max(1, n || DOCK_SIZE);
+    var tileW = Math.floor((W - PAD * 2 - GAP * (n - 1)) / n);
+    var cols = (env.params && env.params.columns) || 4;
+    var iconSize = Math.min(_launcherIconSize(env, cols), tileW - GAP * 2);
+    ctx.setFont(FONT.small);
+    var labelH = ctx.measureText('Mg').height;
+    var h = Math.max(uiMinTouchPx(env), GAP + iconSize + GAP + labelH + GAP);
+    return { tileW: tileW, iconSize: iconSize, labelH: labelH, h: h };
+  },
+
+  // Four big framed tiles. Taps reuse the grid's app:<s.apps index> zones,
+  // so they launch (and record recents) exactly like a grid tile.
+  _drawDock: function(ctx, env, dock, m, y) {
+    var s = env.state;
+    var stroke = Math.max(RULE, uiControlStroke(env));
+    for (var i = 0; i < dock.length; i++) {
+      var x = PAD + i * (m.tileW + GAP);
+      var idx = s.apps.indexOf(dock[i]);
+      var isPressed = pressing(env, x, y, m.tileW, m.h);
+      ctx.setColor('#000000');
+      ctx.setLineWidth(isPressed ? stroke * 2 : stroke);
+      ctx.strokeRect(x, y, m.tileW, m.h);
+      ctx.setLineWidth(1);
+      var contentH = m.iconSize + GAP + m.labelH;
+      var iy = y + Math.floor((m.h - contentH) / 2);
+      env.renderIcon(dock[i].spec, { x: x + Math.floor((m.tileW - m.iconSize) / 2), y: iy, w: m.iconSize, h: m.iconSize });
+      ctx.setColor('#000000');
+      var label = _fitLabel(ctx, dock[i].label, m.tileW - GAP * 2);
+      ctx.fillText(label, x + Math.floor((m.tileW - ctx.measureText(label).width) / 2), iy + m.iconSize + GAP);
+      env.hitZone(x, y, m.tileW, m.h, 'app:' + idx);
+    }
+  },
+
+  // Agent-track summary for the dashboard line, or null when there is no
+  // track to report (no status file, or a probe that lists no windows):
+  // "Agent tracks: none" is internal jargon a new user should never see.
+  _agentTrackSummary: function(env) {
+    var st = _mergeAgentTrackState(this._boxTmux(env), this._terminalRunner(env));
+    if (!st || !st.ok) return null;
+    var wins = st.windows || [];
+    if (!wins.length) return null;
+    var now = env.system && env.system.time ? env.system.time : new Date();
+    var nowMs = now.getTime ? now.getTime() : Date.now();
+    var counts = {};
+    for (var i = 0; i < wins.length; i++) {
+      var state = wins[i].state || 'idle';
+      counts[state] = (counts[state] || 0) + 1;
+    }
+    var parts = [];
+    for (var k in counts) parts.push(counts[k] + ' ' + k);
+    return {
+      label: 'Agent tracks: ' + wins.length + ' open (' + parts.join(', ') + ')',
+      right: (!st.ts || nowMs - st.ts > 120000) ? 'stale' : _boxTmuxAge(st.ts, nowMs)
+    };
   },
 
   // One-line agent-track summary. The full per-window breakdown still opens in
   // the modal host on tap -- it just no longer owns half the home screen.
-  _drawAgentLine: function(ctx, env, y, h) {
+  _drawAgentLine: function(ctx, env, track, y, h) {
     var W = env.w;
-    var now = env.system && env.system.time ? env.system.time : new Date();
-    var nowMs = now.getTime ? now.getTime() : Date.now();
-    var st = _mergeAgentTrackState(this._boxTmux(env), this._terminalRunner(env));
-
-    var label = 'Agent tracks: ';
-    var right = '';
-    if (!st) {
-      label += 'no status yet';
-    } else if (!st.ok) {
-      label += st.error || 'probe error';
-    } else {
-      var wins = st.windows || [];
-      var counts = {};
-      for (var i = 0; i < wins.length; i++) {
-        var state = wins[i].state || 'idle';
-        counts[state] = (counts[state] || 0) + 1;
-      }
-      var parts = [];
-      for (var k in counts) parts.push(counts[k] + ' ' + k);
-      label += wins.length ? wins.length + ' open (' + parts.join(', ') + ')' : 'none';
-      right = (!st.ts || nowMs - st.ts > 120000) ? 'stale' : _boxTmuxAge(st.ts, nowMs);
-    }
-
+    var label = track.label;
+    var right = track.right || '';
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
     var rightW = right ? ctx.measureText(right).width : 0;
@@ -1183,50 +1368,41 @@ module.exports = {
     };
   },
 
-  _drawRecentStrip: function(ctx, env, topY, metrics, apps) {
+  // items: [{spec, idx}] where idx is the s.recent index the tap resolves.
+  _drawRecentStrip: function(ctx, env, topY, metrics, apps, items) {
     var W = env.w;
     var s = env.state;
     var iconSize = metrics.iconSize;
-    var cols = Math.min(5, s.recent ? s.recent.length : 0);
+    var cols = Math.min(5, items.length);
     if (!cols) return;
     var slotW = Math.floor((W - PAD * 2) / cols);
-
-    ctx.setFont(FONT.small);
-
     var y = topY;
     var labelY = y + iconSize + GAP;
 
     for (var ri = 0; ri < cols; ri++) {
       var slotCx = PAD + ri * slotW + Math.floor(slotW / 2);
       var rx = slotCx - Math.floor(iconSize / 2);
-      var rspec = s.recent[ri];
-      if (rspec) {
-        var rPressed = env.input.pressed === 'recent:' + ri;
-        if (rPressed) ctx.fillRect(rx, y, iconSize, iconSize);
-        env.renderIcon(rspec, { x: rx, y: y, w: iconSize, h: iconSize });
-        ctx.setColor('#000000');
-        ctx.setFont(FONT.small);
-        var rlbl = _fitText(ctx, _labelForSpec(apps || s.apps, rspec), slotW - GAP * 2);
-        var rlm = ctx.measureText(rlbl);
-        ctx.fillText(rlbl, slotCx - Math.floor(rlm.width / 2), labelY);
-        env.hitZone(rx - 4, y, iconSize + 8, metrics.contentH, 'recent:' + ri);
-      } else {
-        ctx.setColor('#CCCCCC');
-        ctx.setLineWidth(1);
-        ctx.strokeRect(rx, y, iconSize, iconSize);
-        ctx.setColor('#000000');
-      }
+      var rspec = items[ri].spec;
+      var zone = 'recent:' + items[ri].idx;
+      if (env.input.pressed === zone) _drawPressed(ctx, rx, y, iconSize);
+      env.renderIcon(rspec, { x: rx, y: y, w: iconSize, h: iconSize });
+      ctx.setColor('#000000');
+      var rlbl = _fitLabel(ctx, _labelForSpec(apps || s.apps, rspec), slotW - GAP * 2);
+      var rlm = ctx.measureText(rlbl);
+      ctx.fillText(rlbl, slotCx - Math.floor(rlm.width / 2), labelY);
+      env.hitZone(rx - 4, y, iconSize + 8, metrics.contentH, zone);
     }
   },
 
-  _renderGrid: function(ctx, env, gridApps, pageIndex, perPage, cols, iconSize, y, h, hdrRight) {
+  _renderGrid: function(ctx, env, page, pageIndex, pageCount, cols, iconSize, y, h) {
     var W = env.w;
     var s = env.state;
+    var apps = page ? page.apps : [];
 
-    // Round 4: a bold caps section label with a plain caption on the right.
-    // Dashboard passes '' — it is not one of the numbered grid pages.
-    var pageLbl = hdrRight == null ? 'Page ' + (pageIndex + 1) : hdrRight;
-    sectionLabel(ctx, env, 'Apps', y + GAP, { right: pageLbl || null });
+    // A bold caps section label (Essentials / More / Games) with the grid
+    // page number as a plain caption on the right.
+    sectionLabel(ctx, env, page ? page.label : 'Apps', y + GAP,
+      { right: pageCount > 1 ? (pageIndex + 1) + '/' + pageCount : null });
     y += FONT.label + GAP * 3;
     var bodyH = h - (FONT.label + GAP * 3);
 
@@ -1236,7 +1412,7 @@ module.exports = {
     // Spread the rows over the page body: the leftover (less than one row)
     // goes between rows instead of pooling above the pager.
     var rowsFit = Math.max(1, Math.floor(bodyH / rowH));
-    if (rowsFit > 1 && hdrRight == null) rowH = Math.floor(bodyH / rowsFit);
+    if (rowsFit > 1) rowH = Math.floor(bodyH / rowsFit);
     // Lay the grid out in equal column slots and center each icon in its slot.
     // Spreading the icons edge-to-edge instead (PAD + col * iconGap) leaves the
     // first icon flush against PAD while its label is centered on the icon, so
@@ -1244,30 +1420,21 @@ module.exports = {
     // 1084px phone, where iconSize is capped at 104 but the gaps are huge.
     var cellW = Math.floor((W - PAD * 2) / cols);
 
-    var start = pageIndex * perPage;
-    var end = Math.min(start + perPage, gridApps.length);
-
-    for (var i = start; i < end; i++) {
-      var pi = i - start;
+    for (var pi = 0; pi < apps.length; pi++) {
       var col = pi % cols;
       var row = Math.floor(pi / cols);
       var cellX = PAD + col * cellW;
       var ix = cellX + Math.floor((cellW - iconSize) / 2);
       var iy = y + row * rowH;
 
-      // hitZone id is based on the underlying s.apps index (not gridApps index)
-      // so the launch handler resolves correctly.
-      var origIdx = s.apps.indexOf(gridApps[i]);
+      // hitZone id is the s.apps index so the launch handler resolves it.
+      var origIdx = s.apps.indexOf(apps[pi]);
       var appPressed = env.input.pressed === 'app:' + origIdx;
-      if (appPressed) {
-        ctx.fillRect(ix, iy, iconSize, iconSize);
-      }
+      if (appPressed) _drawPressed(ctx, ix, iy, iconSize);
 
-      env.renderIcon(gridApps[i].spec, { x: ix, y: iy, w: iconSize, h: iconSize });
+      env.renderIcon(apps[pi].spec, { x: ix, y: iy, w: iconSize, h: iconSize });
       ctx.setColor('#000000');
-      ctx.setFont(FONT.small);
-
-      var label = _fitText(ctx, gridApps[i].label, cellW - GAP * 2);
+      var label = _fitLabel(ctx, apps[pi].label, cellW - GAP * 2);
       var lm = ctx.measureText(label);
       var labelCx = cellX + Math.floor(cellW / 2);
       ctx.fillText(label, labelCx - Math.floor(lm.width / 2), iy + iconSize + GAP);
