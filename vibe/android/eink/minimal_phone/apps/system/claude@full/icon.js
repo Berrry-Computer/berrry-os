@@ -1,36 +1,30 @@
+// Agent (the Claude Code / Codex session browser): a speech bubble with a
+// four-point spark. Same bubble build as SMS (stroke-weight outline, solid
+// 45-degree tail) but the tail sits on the right and the content is a spark
+// instead of text lines, so the two read apart at a glance. The spark is one
+// polygon mirrored about the bubble's centre on whole pixels.
 module.exports = function(ctx, env) {
-    var w = env.w, h = env.h;
-    var s = Math.min(w, h);
-    var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
-    var t = Math.max(2, Math.floor(s / 18));
+  var w = env.w, h = env.h;
+  var S = Math.min(w, h);
+  var t = Math.max(2, Math.floor(S / 22));
+  var cx = Math.floor(w / 2), cy = Math.floor(h / 2);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(t);
 
-    // Stylized asterisk: 8 spokes radiating out — Claude's mark
-    var r = Math.floor(s * 0.36);
-    var inner = Math.floor(r * 0.18);
+  var bw = 2 * Math.round(S * 0.37), bh = 2 * Math.round(S * 0.27);
+  var bx = cx - bw / 2, by = cy - bh / 2 - Math.round(S * 0.06);
+  ctx.strokeRect(bx, by, bw, bh);
 
-    // Diagonals slightly shorter for star-like feel
-    var dirs = [
-        { dx: 0,  dy: -1, len: r },
-        { dx: 0,  dy:  1, len: r },
-        { dx: -1, dy:  0, len: r },
-        { dx: 1,  dy:  0, len: r },
-        { dx: -0.7, dy: -0.7, len: r * 0.85 },
-        { dx:  0.7, dy: -0.7, len: r * 0.85 },
-        { dx: -0.7, dy:  0.7, len: r * 0.85 },
-        { dx:  0.7, dy:  0.7, len: r * 0.85 }
-    ];
+  // Tail, bottom right, 45-degree edge.
+  var tailX = bx + bw - Math.round(bw * 0.28), tl = Math.round(S * 0.16);
+  ctx.fillPolygon([tailX, by + bh - t, tailX - tl - t, by + bh - t, tailX, by + bh + tl]);
 
-    ctx.setLineWidth(t);
-    for (var i = 0; i < dirs.length; i++) {
-        var d = dirs[i];
-        var x0 = cx + Math.floor(d.dx * inner);
-        var y0 = cy + Math.floor(d.dy * inner);
-        var x1 = cx + Math.floor(d.dx * d.len);
-        var y1 = cy + Math.floor(d.dy * d.len);
-        ctx.drawLine(x0, y0, x1, y1);
-    }
-
-    // Filled center dot
-    ctx.fillCircle(cx, cy, Math.floor(inner * 1.2));
-    ctx.setLineWidth(1);
-}
+  // Spark centred in the bubble's inner box.
+  var sx = bx + bw / 2, sy = by + bh / 2;
+  var R = Math.round(bh * 0.36), r = Math.max(t, Math.round(R * 0.28));
+  ctx.fillPolygon([
+    sx, sy - R,  sx + r, sy - r,  sx + R, sy,  sx + r, sy + r,
+    sx, sy + R,  sx - r, sy + r,  sx - R, sy,  sx - r, sy - r
+  ]);
+  ctx.setLineWidth(1);
+};

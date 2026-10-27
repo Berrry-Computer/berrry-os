@@ -23,10 +23,10 @@ module.exports = function(ctx, env) {
     // Outline the calendar body instead of filling it.
     ctx.strokeRect(bodyL, bodyTop, bodyW, bodyH);
 
-    // Small divider bar keeps the same visual structure as the filled version.
+    // Divider bar (stroke weight; a 1px rule vanishes on e-ink) keeps the same visual structure as the filled version.
     var headH = Math.floor(bodyH * 0.22);
     var pageTop = bodyTop + headH;
-    ctx.fillRect(bodyL + t, pageTop, bodyW - t * 2, 1);
+    ctx.fillRect(bodyL + t, pageTop, bodyW - t * 2, t);
 
     // Day number, centered in the body.
     ctx.setColor('#000000');

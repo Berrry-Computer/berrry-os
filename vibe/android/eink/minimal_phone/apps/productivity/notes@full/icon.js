@@ -6,6 +6,7 @@ module.exports = function(ctx, env) {
     var pw = Math.floor(w * 0.6), ph = Math.floor(h * 0.72);
     var px = cx - Math.floor(pw / 2), py = cy - Math.floor(ph / 2);
     var fold = Math.floor(pw * 0.28);
+    ctx.setColor('#000000');
     ctx.setLineWidth(t);
     // Page outline
     ctx.strokeRect(px, py, pw, ph);

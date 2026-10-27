@@ -1,22 +1,30 @@
+// Half-black / half-white panel with swapped discs, over a row of stepped
+// dither dots. Dot size and spacing scale with the tile (they were fixed 5px
+// dots 8px below the panel, which touched the bottom edge at 72px).
 module.exports = function(ctx, env) {
   var w = env.w, h = env.h;
-  var x = Math.floor(w * 0.18);
-  var y = Math.floor(h * 0.18);
-  var bw = Math.floor(w * 0.64);
-  var bh = Math.floor(h * 0.64);
-  var t = Math.max(2, Math.floor(Math.min(w, h) / 25));
+  var s = Math.min(w, h);
+  var t = Math.max(2, Math.floor(s / 25));
+  var bw = 2 * Math.round(s * 0.32), bh = Math.round(s * 0.54);
+  var x = Math.floor(w / 2) - bw / 2;
+  var d = Math.max(3, Math.round(s * 0.06));          // dot size
+  var gap = Math.round(s * 0.05);
+  var totalH = bh + gap + d * 2;
+  var y = Math.floor((h - totalH) / 2);
 
   ctx.setColor('#000000');
   ctx.setLineWidth(t);
   ctx.strokeRect(x, y, bw, bh);
-  ctx.fillRect(x, y, Math.floor(bw / 2), bh);
+  ctx.fillRect(x, y, bw / 2, bh);
+  var dr = Math.floor(Math.min(bw, bh) * 0.16);
   ctx.setColor('#FFFFFF');
-  ctx.fillCircle(x + Math.floor(bw * 0.25), y + Math.floor(bh * 0.5), Math.floor(Math.min(bw, bh) * 0.16));
+  ctx.fillCircle(x + Math.floor(bw * 0.25), y + Math.floor(bh / 2), dr);
   ctx.setColor('#000000');
-  ctx.fillCircle(x + Math.floor(bw * 0.75), y + Math.floor(bh * 0.5), Math.floor(Math.min(bw, bh) * 0.16));
+  ctx.fillCircle(x + bw - Math.floor(bw * 0.25), y + Math.floor(bh / 2), dr);
   for (var i = 0; i < 5; i++) {
-    var px = x + Math.floor(bw * (0.15 + i * 0.17));
-    var py = y + bh + 8 + (i % 2) * 5;
-    ctx.fillRect(px, py, 5, 5);
+    var px = x + Math.round((bw - d) * i / 4);
+    var py = y + bh + gap + (i % 2) * d;
+    ctx.fillRect(px, py, d, d);
   }
+  ctx.setLineWidth(1);
 };

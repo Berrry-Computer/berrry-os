@@ -15,7 +15,7 @@ module.exports = function(ctx, env) {
   // Masthead.
   var mh = Math.floor(ph * 0.14);
   ctx.fillRect(x + in_, y + in_, pw - in_ * 2, mh);
-  ctx.fillRect(x + in_, y + in_ + mh + t, pw - in_ * 2, Math.max(1, Math.floor(t / 2)));
+  ctx.fillRect(x + in_, y + in_ + mh + t, pw - in_ * 2, Math.max(2, Math.floor(t / 2)));
   // Photo block (left) and lines (right), then full-width lines.
   var by = y + in_ + mh + t * 3, colW = Math.floor((pw - in_ * 3) / 2);
   var bh = Math.floor(ph * 0.26);

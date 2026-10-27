@@ -6,7 +6,7 @@ module.exports = function(ctx, env) {
   var w = env.w, h = env.h;
   var s = Math.min(w, h);
   var t = Math.max(2, Math.floor(s / 25));      // standard outline weight
-  var thin = Math.max(1, Math.floor(s / 55));   // light interior lines
+  var thin = t;                                 // interior lines: same weight (1px vanishes on e-ink)
   var cx = Math.floor(w / 2);
   var pad = Math.floor(s * 0.13);
 

@@ -8,6 +8,7 @@ module.exports = function(ctx, env) {
     var r = Math.floor(s * 0.30);
     // Circles are centred on pixel (cx, cy); centre the strokes there too.
     var e = (t & 1) ? 0 : 0.5;
+    ctx.setColor('#000000');
     ctx.setLineWidth(t);
     // Clock circle
     ctx.drawCircle(cx, cy, r);
