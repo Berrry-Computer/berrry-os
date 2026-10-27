@@ -135,6 +135,22 @@ static NSString *Plain(NSString *text) {
     XCTAssertEqual(status, 0);
 }
 
+// The Node builtins Claude Code leans on, exercised by a plain host script
+// (tools/ios/claude-host-builtins-test.js, ours, not cli.js): fs.watch /
+// watchFile / fs.promises.watch on kqueue, AES ciphers, RSA/EC keys and
+// signatures, pbkdf2/hkdf, X509Certificate, WebCrypto subtle. The script exits
+// with a persistent:false watcher still open, so it also checks that such a
+// watcher does not hold the job open. Runs without the Claude bundle.
+- (void)testHostBuiltinsScript {
+    NSString *script = [kCheckout stringByAppendingPathComponent:@"tools/ios/claude-host-builtins-test.js"];
+    if (![NSFileManager.defaultManager fileExistsAtPath:script]) { XCTSkip(@"no checkout at %@", kCheckout); }
+    int status = -1;
+    NSString *out = [self runJob:@[@"claude"] environment:@{@"BERRRY_CLAUDE_CLI": script} status:&status seconds:180];
+    XCTAssertTrue([out rangeOfString:@"builtins: [0-9]+ passed, 0 failed" options:NSRegularExpressionSearch].location != NSNotFound, @"%@", out);
+    XCTAssertFalse([out containsString:@"FAIL "], @"%@", out);
+    XCTAssertEqual(status, 0, @"%@", out);
+}
+
 - (void)testClaudeVersionThroughTerminal {
     if (!self.haveBundle) { XCTSkip(@"no Claude Code cli.js available"); }
     BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];

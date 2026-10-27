@@ -4,6 +4,8 @@
 #import <JavaScriptCore/JavaScriptCore.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <CommonCrypto/CommonHMAC.h>
+#import <CommonCrypto/CommonCryptor.h>
+#import <CommonCrypto/CommonKeyDerivation.h>
 #import <Security/Security.h>
 #include <dirent.h>
 #include <errno.h>
@@ -48,6 +50,15 @@ static JSValue *arrayBufferAdopt(JSContext *ctx, void *bytes, size_t length) {
     return [JSValue valueWithJSValueRef:o inContext:ctx];
 }
 
+// JSObjectGetTypedArrayBytesPtr returns the start of the backing ArrayBuffer,
+// not of the view (a Buffer.subarray() would hand over the wrong bytes), so
+// add the view's byte offset ourselves.
+static uint8_t *typedArrayPtr(JSContextRef c, JSObjectRef o) {
+    JSObjectRef buf = JSObjectGetTypedArrayBuffer(c, o, NULL);
+    uint8_t *base = buf ? JSObjectGetArrayBufferBytesPtr(c, buf, NULL) : NULL;
+    return base ? base + JSObjectGetTypedArrayByteOffset(c, o, NULL) : NULL;
+}
+
 // Borrowed view of a string (copied to UTF-8), ArrayBuffer or typed array.
 // Valid only during the native call.
 typedef struct { const uint8_t *bytes; size_t length; NSData *owner; } Bytes;
@@ -72,7 +83,7 @@ static Bytes bytesOf(JSValue *value) {
         b.bytes = JSObjectGetArrayBufferBytesPtr(c, o, NULL);
         b.length = JSObjectGetArrayBufferByteLength(c, o, NULL);
     } else {
-        b.bytes = JSObjectGetTypedArrayBytesPtr(c, o, NULL);
+        b.bytes = typedArrayPtr(c, o);
         b.length = JSObjectGetTypedArrayByteLength(c, o, NULL);
     }
     return b;
@@ -88,7 +99,7 @@ static uint8_t *mutableBytesOf(JSValue *value, size_t *length) {
         return JSObjectGetArrayBufferBytesPtr(c, o, NULL);
     }
     *length = JSObjectGetTypedArrayByteLength(c, o, NULL);
-    return JSObjectGetTypedArrayBytesPtr(c, o, NULL);
+    return typedArrayPtr(c, o);
 }
 
 static const char *errnoName(int e) {
@@ -176,6 +187,10 @@ static NSArray *statArray(const struct stat *st) {
     // accepted connections share one id space; guarded by @synchronized(_sockets).
     NSMutableDictionary<NSNumber *, NSNumber *> *_sockets;
     int _nextSocketId;
+    // fs.watch: id -> vnode dispatch source (fd closed by its cancel handler).
+    // Created and cancelled on the JS thread only.
+    NSMutableDictionary<NSNumber *, dispatch_source_t> *_watches;
+    int _nextWatchId;
     BOOL _stdinStarted;
 }
 - (void)post:(void (^)(void))block;
@@ -544,6 +559,302 @@ static NSArray *statArray(const struct stat *st) {
         uint8_t *p = malloc(n > 0 ? n : 1);
         arc4random_buf(p, n > 0 ? n : 0);
         return arrayBufferAdopt(JSContext.currentContext, p, n > 0 ? n : 0);
+    };
+}
+
+// AES for crypto.createCipheriv/createDecipheriv (aes-{128,192,256}-{ecb,cbc,
+// ctr,gcm}). CommonCrypto has no public GCM, so CTR and GCM run their own
+// counter blocks through AES-ECB and GCM's GHASH is computed here.
+static BOOL aesEcb(const uint8_t *key, size_t keyLen, const uint8_t *in, uint8_t *out, size_t len) {
+    size_t moved = 0;
+    return CCCrypt(kCCEncrypt, kCCAlgorithmAES, kCCOptionECBMode, key, keyLen, NULL, in, len, out, len, &moved) == kCCSuccess && moved == len;
+}
+// Keystream XOR from counter block ctr. inc32: only the low 32 bits count
+// (GCM); otherwise the whole block is one big-endian counter (CTR).
+static BOOL aesCounter(const uint8_t *key, size_t keyLen, const uint8_t ctr0[16], BOOL inc32, const uint8_t *in, uint8_t *out, size_t len) {
+    if (!len) return YES;
+    size_t blocks = (len + 15) / 16;
+    uint8_t *ks = malloc(blocks * 16);
+    if (!ks) return NO;
+    uint8_t ctr[16]; memcpy(ctr, ctr0, 16);
+    for (size_t i = 0; i < blocks; i++) {
+        memcpy(ks + i * 16, ctr, 16);
+        for (int j = 15; j >= (inc32 ? 12 : 0); j--) if (++ctr[j]) break;
+    }
+    BOOL ok = aesEcb(key, keyLen, ks, ks, blocks * 16);
+    if (ok) for (size_t i = 0; i < len; i++) out[i] = in[i] ^ ks[i];
+    free(ks);
+    return ok;
+}
+// GF(2^128) multiply, NIST SP 800-38D algorithm 1 (bit-serial; fine for the
+// small payloads Claude Code seals).
+static void gfMul(uint8_t x[16], const uint8_t h[16]) {
+    uint64_t zh = 0, zl = 0, vh = 0, vl = 0;
+    for (int i = 0; i < 8; i++) { vh = vh << 8 | h[i]; vl = vl << 8 | h[8 + i]; }
+    for (int i = 0; i < 128; i++) {
+        if (x[i >> 3] & (0x80 >> (i & 7))) { zh ^= vh; zl ^= vl; }
+        BOOL lsb = vl & 1;
+        vl = vl >> 1 | vh << 63; vh >>= 1;
+        if (lsb) vh ^= 0xe100000000000000ULL;
+    }
+    for (int i = 0; i < 8; i++) { x[i] = zh >> (56 - 8 * i); x[8 + i] = zl >> (56 - 8 * i); }
+}
+static void ghashUpdate(uint8_t y[16], const uint8_t h[16], const uint8_t *data, size_t len) {
+    for (size_t off = 0; off < len; off += 16) {
+        size_t n = MIN((size_t)16, len - off);
+        for (size_t i = 0; i < n; i++) y[i] ^= data[off + i];
+        gfMul(y, h);
+    }
+}
+static void ghashLengths(uint8_t y[16], const uint8_t h[16], uint64_t aBytes, uint64_t cBytes) {
+    uint8_t b[16];
+    for (int i = 0; i < 8; i++) { b[i] = (aBytes * 8) >> (56 - 8 * i); b[8 + i] = (cBytes * 8) >> (56 - 8 * i); }
+    ghashUpdate(y, h, b, 16);
+}
+static void throwJS(NSString *message, NSString *code) {
+    JSContext *ctx = JSContext.currentContext;
+    JSValue *e = [JSValue valueWithNewErrorFromMessage:message inContext:ctx];
+    if (code) e[@"code"] = code;
+    ctx.exception = e;
+}
+
+- (void)installCipher:(JSValue *)host {
+    // cipher(mode, encrypt, key, iv, data, padding) -> ArrayBuffer; mode ecb|cbc|ctr.
+    host[@"cipher"] = ^JSValue *(NSString *mode, BOOL encrypt, JSValue *keyValue, JSValue *ivValue, JSValue *dataValue, BOOL padding) {
+        Bytes key = bytesOf(keyValue), iv = bytesOf(ivValue), data = bytesOf(dataValue);
+        if (key.length != 16 && key.length != 24 && key.length != 32) { throwJS(@"Invalid key length", @"ERR_CRYPTO_INVALID_KEYLEN"); return nil; }
+        BOOL ecb = [mode isEqual:@"ecb"];
+        if (!ecb && iv.length != 16) { throwJS(@"Invalid initialization vector", @"ERR_CRYPTO_INVALID_IV"); return nil; }
+        if ([mode isEqual:@"ctr"]) {
+            uint8_t *out = malloc(data.length ? data.length : 1);
+            if (!aesCounter(key.bytes, key.length, iv.bytes, NO, data.bytes, out, data.length)) { free(out); throwJS(@"AES-CTR failed", nil); return nil; }
+            return arrayBufferAdopt(JSContext.currentContext, out, data.length);
+        }
+        CCOptions options = (ecb ? kCCOptionECBMode : 0) | (padding ? kCCOptionPKCS7Padding : 0);
+        size_t cap = data.length + 16, moved = 0;
+        uint8_t *out = malloc(cap);
+        CCCryptorStatus st = CCCrypt(encrypt ? kCCEncrypt : kCCDecrypt, kCCAlgorithmAES, options, key.bytes, key.length,
+                                     ecb ? NULL : iv.bytes, data.bytes, data.length, out, cap, &moved);
+        if (st != kCCSuccess) {
+            free(out);
+            if (st == kCCAlignmentError) throwJS(encrypt || !padding ? @"data not multiple of block length" : @"wrong final block length", @"ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH");
+            else throwJS(@"bad decrypt", @"ERR_OSSL_BAD_DECRYPT");
+            return nil;
+        }
+        return arrayBufferAdopt(JSContext.currentContext, out, moved);
+    };
+    // gcm(encrypt, key, iv, aad, data, tag, tagLength) -> [ArrayBuffer out, ArrayBuffer tag]
+    // Decrypt checks tag (constant time) and throws Node's message on mismatch.
+    host[@"gcm"] = ^NSArray *(BOOL encrypt, JSValue *keyValue, JSValue *ivValue, JSValue *aadValue, JSValue *dataValue, JSValue *tagValue, int tagLength) {
+        JSContext *ctx = JSContext.currentContext;
+        Bytes key = bytesOf(keyValue), iv = bytesOf(ivValue), aad = bytesOf(aadValue), data = bytesOf(dataValue), tagIn = bytesOf(tagValue);
+        if (key.length != 16 && key.length != 24 && key.length != 32) { throwJS(@"Invalid key length", @"ERR_CRYPTO_INVALID_KEYLEN"); return nil; }
+        if (!iv.length) { throwJS(@"Invalid initialization vector", @"ERR_CRYPTO_INVALID_IV"); return nil; }
+        if (tagLength < 4 || tagLength > 16) { throwJS(@"Invalid authentication tag length", @"ERR_CRYPTO_INVALID_AUTH_TAG"); return nil; }
+        uint8_t zero[16] = {0}, h[16], j0[16], y[16] = {0}, ek[16];
+        if (!aesEcb(key.bytes, key.length, zero, h, 16)) { throwJS(@"AES-GCM failed", nil); return nil; }
+        if (iv.length == 12) { memcpy(j0, iv.bytes, 12); j0[12] = j0[13] = j0[14] = 0; j0[15] = 1; }
+        else { memset(j0, 0, 16); ghashUpdate(j0, h, iv.bytes, iv.length); ghashLengths(j0, h, 0, iv.length); }
+        uint8_t c1[16]; memcpy(c1, j0, 16);
+        for (int j = 15; j >= 12; j--) if (++c1[j]) break;
+        uint8_t *out = malloc(data.length ? data.length : 1);
+        if (!aesCounter(key.bytes, key.length, c1, YES, data.bytes, out, data.length) || !aesEcb(key.bytes, key.length, j0, ek, 16)) {
+            free(out); throwJS(@"AES-GCM failed", nil); return nil;
+        }
+        ghashUpdate(y, h, aad.bytes, aad.length);
+        ghashUpdate(y, h, encrypt ? out : data.bytes, data.length);
+        ghashLengths(y, h, aad.length, data.length);
+        for (int i = 0; i < 16; i++) y[i] ^= ek[i];
+        if (!encrypt) {
+            uint8_t diff = tagIn.length == (size_t)tagLength ? 0 : 1;
+            for (int i = 0; i < tagLength && i < (int)tagIn.length; i++) diff |= y[i] ^ tagIn.bytes[i];
+            if (diff) { free(out); throwJS(@"Unsupported state or unable to authenticate data", @"ERR_CRYPTO_INVALID_AUTH_TAG"); return nil; }
+        }
+        return @[arrayBufferAdopt(ctx, out, data.length), arrayBuffer(ctx, y, tagLength)];
+    };
+}
+
+// Asymmetric keys for crypto.sign/verify, generateKeyPair, X509Certificate
+// and WebCrypto (js/crypto.js does the ASN.1/PEM/JWK work). Keys cross the
+// bridge in SecKey's external form: RSA as PKCS#1 DER, EC as X9.63
+// (04|X|Y[|D]). kind: "rsa" | "ec".
+static SecKeyRef secKeyFrom(NSString *kind, BOOL priv, Bytes raw, NSString **why) {
+    BOOL ec = [kind isEqual:@"ec"];
+    NSMutableDictionary *attrs = [@{(id)kSecAttrKeyType: ec ? (id)kSecAttrKeyTypeECSECPrimeRandom : (id)kSecAttrKeyTypeRSA,
+                                    (id)kSecAttrKeyClass: priv ? (id)kSecAttrKeyClassPrivate : (id)kSecAttrKeyClassPublic} mutableCopy];
+    if (ec) {
+        size_t n = raw.length; // 1 + 2c (public) or 1 + 3c (private)
+        size_t c = priv ? (n - 1) / 3 : (n - 1) / 2;
+        attrs[(id)kSecAttrKeySizeInBits] = @(c == 66 ? 521 : c * 8);
+    }
+    CFErrorRef err = NULL;
+    SecKeyRef key = SecKeyCreateWithData((__bridge CFDataRef)[NSData dataWithBytes:raw.bytes length:raw.length], (__bridge CFDictionaryRef)attrs, &err);
+    if (!key && why) *why = err ? ((__bridge_transfer NSError *)err).localizedDescription : @"invalid key";
+    else if (err) CFRelease(err);
+    return key;
+}
+static SecKeyAlgorithm secAlgorithm(NSString *name) {
+    static NSDictionary *map;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        map = @{
+            @"rsa-pkcs1-sha1": (__bridge id)kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA1,
+            @"rsa-pkcs1-sha224": (__bridge id)kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA224,
+            @"rsa-pkcs1-sha256": (__bridge id)kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256,
+            @"rsa-pkcs1-sha384": (__bridge id)kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA384,
+            @"rsa-pkcs1-sha512": (__bridge id)kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA512,
+            @"rsa-pss-sha1": (__bridge id)kSecKeyAlgorithmRSASignatureMessagePSSSHA1,
+            @"rsa-pss-sha224": (__bridge id)kSecKeyAlgorithmRSASignatureMessagePSSSHA224,
+            @"rsa-pss-sha256": (__bridge id)kSecKeyAlgorithmRSASignatureMessagePSSSHA256,
+            @"rsa-pss-sha384": (__bridge id)kSecKeyAlgorithmRSASignatureMessagePSSSHA384,
+            @"rsa-pss-sha512": (__bridge id)kSecKeyAlgorithmRSASignatureMessagePSSSHA512,
+            @"ecdsa-sha1": (__bridge id)kSecKeyAlgorithmECDSASignatureMessageX962SHA1,
+            @"ecdsa-sha224": (__bridge id)kSecKeyAlgorithmECDSASignatureMessageX962SHA224,
+            @"ecdsa-sha256": (__bridge id)kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
+            @"ecdsa-sha384": (__bridge id)kSecKeyAlgorithmECDSASignatureMessageX962SHA384,
+            @"ecdsa-sha512": (__bridge id)kSecKeyAlgorithmECDSASignatureMessageX962SHA512,
+            @"rsa-oaep-sha1": (__bridge id)kSecKeyAlgorithmRSAEncryptionOAEPSHA1,
+            @"rsa-oaep-sha256": (__bridge id)kSecKeyAlgorithmRSAEncryptionOAEPSHA256,
+            @"rsa-oaep-sha384": (__bridge id)kSecKeyAlgorithmRSAEncryptionOAEPSHA384,
+            @"rsa-oaep-sha512": (__bridge id)kSecKeyAlgorithmRSAEncryptionOAEPSHA512,
+            @"rsa-pkcs1-encrypt": (__bridge id)kSecKeyAlgorithmRSAEncryptionPKCS1,
+        };
+    });
+    return (__bridge SecKeyAlgorithm)map[name];
+}
+
+- (void)installKeys:(JSValue *)host {
+    // pkSign(kind, privRaw, alg, data) -> ArrayBuffer (ECDSA: DER)
+    host[@"pkSign"] = ^JSValue *(NSString *kind, JSValue *keyValue, NSString *alg, JSValue *dataValue) {
+        Bytes raw = bytesOf(keyValue), data = bytesOf(dataValue);
+        SecKeyAlgorithm a = secAlgorithm(alg);
+        if (!a) { throwJS([@"Unsupported signature algorithm: " stringByAppendingString:alg], @"ERR_CRYPTO_INVALID_DIGEST"); return nil; }
+        NSString *why = nil;
+        SecKeyRef key = secKeyFrom(kind, YES, raw, &why);
+        if (!key) { throwJS([@"Invalid private key: " stringByAppendingString:why], @"ERR_OSSL_UNSUPPORTED"); return nil; }
+        CFErrorRef err = NULL;
+        NSData *sig = (__bridge_transfer NSData *)SecKeyCreateSignature(key, a, (__bridge CFDataRef)[NSData dataWithBytes:data.bytes length:data.length], &err);
+        CFRelease(key);
+        if (!sig) { throwJS(err ? ((__bridge_transfer NSError *)err).localizedDescription : @"sign failed", nil); return nil; }
+        return arrayBuffer(JSContext.currentContext, sig.bytes, sig.length);
+    };
+    // pkVerify(kind, pubRaw, alg, data, sig) -> bool
+    host[@"pkVerify"] = ^BOOL(NSString *kind, JSValue *keyValue, NSString *alg, JSValue *dataValue, JSValue *sigValue) {
+        Bytes raw = bytesOf(keyValue), data = bytesOf(dataValue), sig = bytesOf(sigValue);
+        SecKeyAlgorithm a = secAlgorithm(alg);
+        if (!a) { throwJS([@"Unsupported signature algorithm: " stringByAppendingString:alg], @"ERR_CRYPTO_INVALID_DIGEST"); return NO; }
+        NSString *why = nil;
+        SecKeyRef key = secKeyFrom(kind, NO, raw, &why);
+        if (!key) { throwJS([@"Invalid public key: " stringByAppendingString:why], @"ERR_OSSL_UNSUPPORTED"); return NO; }
+        CFErrorRef err = NULL;
+        BOOL ok = SecKeyVerifySignature(key, a, (__bridge CFDataRef)[NSData dataWithBytes:data.bytes length:data.length],
+                                        (__bridge CFDataRef)[NSData dataWithBytes:sig.bytes length:sig.length], &err);
+        if (err) CFRelease(err);
+        CFRelease(key);
+        return ok;
+    };
+    // pkCrypt(kind, priv, raw, alg, data, encrypt) -> ArrayBuffer (RSA encryption)
+    host[@"pkCrypt"] = ^JSValue *(NSString *kind, BOOL priv, JSValue *keyValue, NSString *alg, JSValue *dataValue, BOOL encrypt) {
+        Bytes raw = bytesOf(keyValue), data = bytesOf(dataValue);
+        SecKeyAlgorithm a = secAlgorithm(alg);
+        if (!a) { throwJS([@"Unsupported encryption algorithm: " stringByAppendingString:alg], nil); return nil; }
+        NSString *why = nil;
+        SecKeyRef key = secKeyFrom(kind, priv, raw, &why);
+        if (!key) { throwJS([@"Invalid key: " stringByAppendingString:why], @"ERR_OSSL_UNSUPPORTED"); return nil; }
+        CFErrorRef err = NULL;
+        NSData *in = [NSData dataWithBytes:data.bytes length:data.length];
+        NSData *out = (__bridge_transfer NSData *)(encrypt ? SecKeyCreateEncryptedData(key, a, (__bridge CFDataRef)in, &err)
+                                                           : SecKeyCreateDecryptedData(key, a, (__bridge CFDataRef)in, &err));
+        CFRelease(key);
+        if (!out) { throwJS(err ? ((__bridge_transfer NSError *)err).localizedDescription : @"RSA operation failed", @"ERR_OSSL_RSA_OAEP_DECODING_ERROR"); return nil; }
+        return arrayBuffer(JSContext.currentContext, out.bytes, out.length);
+    };
+    // pkGenerate(kind, bits) -> [privRaw, pubRaw]
+    host[@"pkGenerate"] = ^NSArray *(NSString *kind, int bits) {
+        JSContext *ctx = JSContext.currentContext;
+        BOOL ec = [kind isEqual:@"ec"];
+        NSDictionary *attrs = @{(id)kSecAttrKeyType: ec ? (id)kSecAttrKeyTypeECSECPrimeRandom : (id)kSecAttrKeyTypeRSA,
+                                (id)kSecAttrKeySizeInBits: @(bits)};
+        CFErrorRef err = NULL;
+        SecKeyRef key = SecKeyCreateRandomKey((__bridge CFDictionaryRef)attrs, &err);
+        if (!key) { throwJS(err ? ((__bridge_transfer NSError *)err).localizedDescription : @"key generation failed", nil); return nil; }
+        SecKeyRef pub = SecKeyCopyPublicKey(key);
+        NSData *a = (__bridge_transfer NSData *)SecKeyCopyExternalRepresentation(key, NULL);
+        NSData *b = pub ? (__bridge_transfer NSData *)SecKeyCopyExternalRepresentation(pub, NULL) : nil;
+        if (pub) CFRelease(pub);
+        CFRelease(key);
+        if (!a || !b) { throwJS(@"key export failed", nil); return nil; }
+        return @[arrayBuffer(ctx, a.bytes, a.length), arrayBuffer(ctx, b.bytes, b.length)];
+    };
+    // ecdh(privRaw, peerPubRaw) -> shared secret (X coordinate)
+    host[@"ecdh"] = ^JSValue *(JSValue *privValue, JSValue *pubValue) {
+        Bytes priv = bytesOf(privValue), pub = bytesOf(pubValue);
+        NSString *why = nil;
+        SecKeyRef k = secKeyFrom(@"ec", YES, priv, &why), p = k ? secKeyFrom(@"ec", NO, pub, &why) : NULL;
+        if (!k || !p) { if (k) CFRelease(k); throwJS([@"Invalid EC key: " stringByAppendingString:why ?: @""], nil); return nil; }
+        CFErrorRef err = NULL;
+        NSData *out = (__bridge_transfer NSData *)SecKeyCopyKeyExchangeResult(k, kSecKeyAlgorithmECDHKeyExchangeStandard, p, (__bridge CFDictionaryRef)@{}, &err);
+        CFRelease(k); CFRelease(p);
+        if (!out) { throwJS(err ? ((__bridge_transfer NSError *)err).localizedDescription : @"ECDH failed", nil); return nil; }
+        return arrayBuffer(JSContext.currentContext, out.bytes, out.length);
+    };
+    // pbkdf2(digest, password, salt, iterations, length) -> ArrayBuffer
+    host[@"pbkdf2"] = ^JSValue *(NSString *digest, JSValue *passValue, JSValue *saltValue, double iterations, int length) {
+        Bytes pass = bytesOf(passValue), salt = bytesOf(saltValue);
+        NSString *d = [digest.lowercaseString stringByReplacingOccurrencesOfString:@"-" withString:@""];
+        CCPseudoRandomAlgorithm prf = [d isEqual:@"sha1"] ? kCCPRFHmacAlgSHA1 : [d isEqual:@"sha224"] ? kCCPRFHmacAlgSHA224 :
+            [d isEqual:@"sha256"] ? kCCPRFHmacAlgSHA256 : [d isEqual:@"sha384"] ? kCCPRFHmacAlgSHA384 : [d isEqual:@"sha512"] ? kCCPRFHmacAlgSHA512 : 0;
+        if (!prf) { throwJS([@"Invalid digest: " stringByAppendingString:digest], @"ERR_CRYPTO_INVALID_DIGEST"); return nil; }
+        if (length < 0 || iterations < 1) { throwJS(@"Invalid pbkdf2 parameters", @"ERR_OUT_OF_RANGE"); return nil; }
+        uint8_t *out = malloc(length ? length : 1);
+        if (CCKeyDerivationPBKDF(kCCPBKDF2, (const char *)pass.bytes, pass.length, salt.bytes, salt.length, prf, (unsigned)iterations, out, length) != kCCSuccess) {
+            free(out); throwJS(@"pbkdf2 failed", nil); return nil;
+        }
+        return arrayBufferAdopt(JSContext.currentContext, out, length);
+    };
+}
+
+#pragma mark watch
+
+// fs.watch backend: a vnode dispatch source per watched path (file or
+// directory). Events post DISPATCH_VNODE_* flags to the JS loop; the JS side
+// (node.js) turns them into Node's 'change'/'rename' events and, for
+// directories, diffs the listing to name the entry. Directories report entry
+// changes only (kqueue semantics), so node.js also watches the regular files
+// inside a watched directory, up to a budget.
+- (void)installWatch:(JSValue *)host {
+    __weak BerrryClaudeHost *weakSelf = self;
+    _watches = [NSMutableDictionary dictionary];
+    // -> [0, id] or [errno, 0, code, message]
+    host[@"watchStart"] = ^NSArray *(NSString *path) {
+        BerrryClaudeHost *s = weakSelf;
+        int fd = open(path.fileSystemRepresentation, O_EVTONLY | O_CLOEXEC);
+        if (fd < 0) { int e = errno; return @[@(e), @0, @(errnoName(e)), @(strerror(e))]; }
+        dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd,
+            DISPATCH_VNODE_DELETE | DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_ATTRIB |
+            DISPATCH_VNODE_LINK | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE,
+            dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        if (!src) { close(fd); return @[@(ENOMEM), @0, @"ENOMEM", @(strerror(ENOMEM))]; }
+        int ident = ++s->_nextWatchId;
+        // The handler holds the source; cancelling (watchClose / host exit)
+        // releases the handler and so breaks the cycle.
+        dispatch_source_t me = src;
+        dispatch_source_set_event_handler(src, ^{
+            unsigned long flags = dispatch_source_get_data(me);
+            BerrryClaudeHost *h = weakSelf;
+            if (flags && h) [h post:^{ [h emit:@"watch" id:@(ident) args:@[@(flags)]]; }];
+        });
+        dispatch_source_set_cancel_handler(src, ^{ close(fd); });
+        s->_watches[@(ident)] = src;
+        dispatch_resume(src);
+        return @[@0, @(ident)];
+    };
+    host[@"watchClose"] = ^(int ident) {
+        BerrryClaudeHost *s = weakSelf;
+        dispatch_source_t src = s->_watches[@(ident)];
+        if (!src) return;
+        [s->_watches removeObjectForKey:@(ident)];
+        dispatch_source_cancel(src);
     };
 }
 
@@ -988,10 +1299,13 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
         [self installFS:host];
         [self installProcess:host];
         [self installCrypto:host];
+        [self installCipher:host];
+        [self installKeys:host];
         [self installZlib:host];
         [self installFetch:host];
         [self installChildren:host];
         [self installNet:host];
+        [self installWatch:host];
         [self installLoader:host];
         host[@"argv"] = _arguments;
         host[@"env"] = _environment;
@@ -1020,6 +1334,8 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
         }
         for (BerrryClaudeChild *c in _children.allValues) if (_processAPI.cancel) _processAPI.cancel(c.process.id);
         [self closeAllSockets];
+        for (dispatch_source_t w in _watches.allValues) dispatch_source_cancel(w);
+        [_watches removeAllObjects];
         [_session invalidateAndCancel];
         _session = nil; _dispatch = nil; _loop = nil;
         _ctx[@"__host"] = nil;

@@ -51,6 +51,20 @@ out=$(run "$WORK/http.js" </dev/null)
 check "loopback http server" "$out" 'curl: HTTP/1.1 302'
 check "non-loopback listen refused" "$out" 'non-loopback: EADDRNOTAVAIL'
 
+# Node builtins Claude Code leans on: fs.watch/watchFile (kqueue), crypto
+# (ciphers, keys, sign/verify, X509Certificate, subtle). The script also runs
+# under real node; it exits with a persistent:false watcher left open.
+out=$(perl -e 'alarm 120; exec @ARGV' env -i PATH=/usr/bin:/bin HOME="$WORK/home" TMPDIR="$WORK/tmp/" JSC_useJIT=false \
+  "$HOST" --host-dir "$WORK/hostres" --cli "$ROOT/tools/ios/claude-host-builtins-test.js" -- </dev/null 2>&1)
+check "host builtins (fs.watch, crypto, X509, subtle)" "$out" 'builtins: [0-9]+ passed, 0 failed'
+
+out=$(EXTRA_ENV=ANTHROPIC_API_KEY=sk-ant-dummy run "$CLI" -p hi --debug-file "$WORK/debug.txt" </dev/null)
+dbg=$(cat "$WORK/debug.txt" 2>/dev/null)
+check "settings files are watched" "$dbg" 'Watching for changes in setting files'
+if printf '%s' "$dbg" | grep -Eq 'X509Certificate is not supported|crypto\.[A-Za-z]+ is not supported'; then
+  echo "FAIL no unsupported-crypto errors in the debug log"; printf '%s\n' "$dbg" | grep -E 'not supported' | head -3 | sed 's/^/     /'; fail=$((fail + 1))
+else echo "ok   no unsupported-crypto errors in the debug log"; pass=$((pass + 1)); fi
+
 if [ "${NO_NET:-0}" != 1 ]; then
   # Type the code after the prompt is up, like a user would: a non-TTY stdin
   # that already holds data at startup is read by claude itself (piped prompt).

@@ -811,11 +811,247 @@ fs.opendirSync = function (p) {
   };
   return dir;
 };
-// Watching is not implemented: return inert watchers.
+// ---- fs.watch / fs.watchFile / fs.promises.watch
+// fs.watch: native vnode sources (ClaudeHost.m installWatch; kqueue
+// semantics). A file watch maps the flags to 'change'/'rename'. A directory
+// watch learns the entry name by diffing the listing, and also watches the
+// regular files in it (inotify reports their writes; kqueue on a directory
+// does not), within a budget: past it, only entry changes are seen and Claude
+// Code's own watchFile safety poll catches in-place edits. recursive: true
+// adds every subdirectory (Linux-style, capped). fs.watchFile polls stat like
+// Node does (libuv's fs_poll).
+var watchHandlers = G.__hostHandlers.watch || (G.__hostHandlers.watch = Object.create(null));
+var VN_DELETE = 1, VN_WRITE = 2, VN_EXTEND = 4, VN_ATTRIB = 8, VN_LINK = 0x10, VN_RENAME = 0x20, VN_REVOKE = 0x40;
+var watchBudget = { files: 256, dirs: 512 }; // child-file and directory watches across all watchers
+var WATCH_FILES_PER_DIR = 64;
+fs.__watchBudget = watchBudget; // test hook
+function joinPath(a, b) { return a ? a + '/' + b : b; }
+function baseName(p) { p = p.replace(/\/+$/, ''); return p.slice(p.lastIndexOf('/') + 1); }
+function nativeWatch(path, cb) {
+  var r = H.watchStart(path);
+  if (r[0]) return { error: G.__hostErrno(r[0], r[2], r[3], 'watch', path) };
+  watchHandlers[r[1]] = cb;
+  return { id: r[1] };
+}
+function nativeUnwatch(id) { if (id == null) return; delete watchHandlers[id]; H.watchClose(id); }
+function listDir(dir) {
+  var out = new Map();
+  var names;
+  try { names = H.readdir(dir); } catch (_) { return null; }
+  for (var i = 0; i < names.length; i++) {
+    var name = names[i][0], st = H.stat(dir + '/' + name, false, false);
+    if (st) out.set(name, { ino: st[1], dir: (st[2] & C.S_IFMT) === C.S_IFDIR, file: (st[2] & C.S_IFMT) === C.S_IFREG, mtime: st[11], size: st[7] });
+  }
+  return out;
+}
+// Unlike Node, a watcher (fs.watch or watchFile, persistent or not) does not
+// keep the process alive. Claude Code ends some paths by letting the loop run
+// dry: Ctrl-C twice during onboarding unmounts Ink and leaves the setup promise
+// pending forever, while its keybindings watcher (chokidar, persistent polling)
+// is still open, so a ref'd watcher kept `claude` running after the user quit.
+// A program that only waits on a watcher is not something the terminal runs.
+var WATCH_KEEPALIVE = false;
+class FSWatcher extends EventEmitter {
+  constructor(path, opts) {
+    super();
+    this._root = path; this._enc = opts.encoding; this._recursive = !!opts.recursive;
+    this._closed = false; this._refd = false; this._dirs = new Map(); this._fileId = null; this._pending = new Set(); this._flush = null;
+    var st = H.stat(path, true, false);
+    if (!st) throw G.__hostErrno(2, 'ENOENT', 'No such file or directory', 'watch', path);
+    this._isDir = (st[2] & C.S_IFMT) === C.S_IFDIR;
+    var self = this;
+    if (this._isDir) {
+      var err = this._addDir('', false);
+      if (err) throw err;
+    } else {
+      var w = nativeWatch(path, function (flags) { self._onFile(flags); });
+      if (w.error) throw w.error;
+      this._fileId = w.id;
+    }
+    this.ref();
+  }
+  _name(rel) { return this._enc === 'buffer' ? Buffer.from(rel) : rel; }
+  _emit(type, rel) { if (!this._closed) this.emit('change', type, this._name(rel)); }
+  _onFile(flags) {
+    if (this._closed) return;
+    if (flags & (VN_DELETE | VN_RENAME | VN_REVOKE)) this._emit('rename', baseName(this._root));
+    else this._emit('change', baseName(this._root));
+  }
+  _addDir(rel, announce) {
+    if (this._dirs.has(rel)) return null;
+    if (this._dirs.size && watchBudget.dirs <= 0) return null;
+    var self = this, abs = rel ? this._root.replace(/\/+$/, '') + '/' + rel : this._root;
+    var w = nativeWatch(abs, function (flags) { self._onDir(rel, flags); });
+    if (w.error) return w.error;
+    watchBudget.dirs--;
+    var d = { id: w.id, abs: abs, entries: listDir(abs) || new Map(), files: new Map() };
+    this._dirs.set(rel, d);
+    var self2 = this;
+    d.entries.forEach(function (e, name) {
+      var child = joinPath(rel, name);
+      if (announce) self2._emit('rename', child);
+      if (e.file) self2._watchFile(d, rel, name);
+      else if (e.dir && self2._recursive) self2._addDir(child, announce);
+    });
+    return null;
+  }
+  _watchFile(d, rel, name) {
+    if (d.files.has(name) || d.files.size >= WATCH_FILES_PER_DIR || watchBudget.files <= 0) return;
+    var self = this;
+    var w = nativeWatch(d.abs + '/' + name, function (flags) {
+      if (self._closed) return;
+      if (flags & (VN_DELETE | VN_RENAME | VN_REVOKE)) { self._dropFile(d, name); self._rescanSoon(rel); return; }
+      var e = d.entries.get(name), st = H.stat(d.abs + '/' + name, false, false);
+      if (e && st) { e.mtime = st[11]; e.size = st[7]; }
+      self._emit('change', joinPath(rel, name));
+    });
+    if (w.error) return;
+    watchBudget.files--;
+    d.files.set(name, w.id);
+  }
+  _dropFile(d, name) {
+    var id = d.files.get(name);
+    if (id == null) return;
+    d.files.delete(name); nativeUnwatch(id); watchBudget.files++;
+  }
+  _dropDir(rel) {
+    var self = this;
+    Array.from(this._dirs.keys()).forEach(function (k) {
+      if (k !== rel && k.slice(0, rel.length + 1) !== rel + '/') return;
+      var d = self._dirs.get(k);
+      d.files.forEach(function (_, name) { self._dropFile(d, name); });
+      nativeUnwatch(d.id); watchBudget.dirs++;
+      self._dirs.delete(k);
+    });
+  }
+  _onDir(rel, flags) {
+    if (this._closed) return;
+    if (flags & (VN_DELETE | VN_RENAME | VN_REVOKE)) {
+      if (rel === '') { this._emit('rename', baseName(this._root)); this._dropDir(''); return; }
+      this._rescanSoon(rel.indexOf('/') < 0 ? '' : rel.slice(0, rel.lastIndexOf('/')));
+      return;
+    }
+    this._rescanSoon(rel);
+  }
+  // Coalesce a burst of vnode events into one listing diff per directory.
+  _rescanSoon(rel) {
+    var self = this;
+    this._pending.add(rel);
+    if (this._flush) return;
+    this._flush = G.setImmediate(function () {
+      self._flush = null;
+      var dirs = Array.from(self._pending); self._pending.clear();
+      dirs.forEach(function (r) { self._rescan(r); });
+    });
+    this._flush.unref();
+  }
+  _rescan(rel) {
+    var d = this._dirs.get(rel);
+    if (!d || this._closed) return;
+    var now = listDir(d.abs);
+    if (!now) { if (rel === '') { this._emit('rename', baseName(this._root)); this._dropDir(''); } return; }
+    var self = this, old = d.entries;
+    d.entries = now;
+    old.forEach(function (e, name) {
+      var n = now.get(name), child = joinPath(rel, name);
+      if (!n || n.ino !== e.ino) {
+        self._dropFile(d, name);
+        if (e.dir) self._dropDir(child);
+        self._emit('rename', child);
+        if (n) self._added(d, rel, name, n);
+      } else if (n.file && (n.mtime !== e.mtime || n.size !== e.size)) {
+        self._emit('change', child);
+      }
+    });
+    now.forEach(function (n, name) {
+      if (old.has(name)) return;
+      self._emit('rename', joinPath(rel, name));
+      self._added(d, rel, name, n);
+    });
+  }
+  _added(d, rel, name, n) {
+    if (n.file) this._watchFile(d, rel, name);
+    else if (n.dir && this._recursive) this._addDir(joinPath(rel, name), true);
+  }
+  close() {
+    if (this._closed) return;
+    this._closed = true;
+    nativeUnwatch(this._fileId); this._fileId = null;
+    this._dropDir('');
+    if (this._flush) { G.clearImmediate(this._flush); this._flush = null; }
+    this.unref();
+    var self = this;
+    G.setImmediate(function () { self.emit('close'); });
+  }
+  // Watchers never hold the job open, even when persistent (see WATCH_KEEPALIVE).
+  ref() { if (!this._closed && !this._refd) { this._refd = true; if (WATCH_KEEPALIVE) G.__hostRef(1); } return this; }
+  unref() { if (this._refd) { this._refd = false; if (WATCH_KEEPALIVE) G.__hostRef(-1); } return this; }
+  [Symbol.dispose]() { this.close(); }
+}
 function inertWatcher() { var w = new EventEmitter(); w.close = function () {}; w.ref = function () { return w; }; w.unref = function () { return w; }; return w; }
-fs.watch = function () { return inertWatcher(); };
-fs.watchFile = function () { return inertWatcher(); };
-fs.unwatchFile = function () {};
+fs.FSWatcher = FSWatcher;
+fs.watch = function (p, o, listener) {
+  if (typeof o === 'function') { listener = o; o = {}; }
+  if (typeof o === 'string') o = { encoding: o };
+  o = o || {};
+  p = P(p);
+  if (p.slice(0, 8) === '/$bunfs/') return inertWatcher(); // embedded, read-only
+  var w = new FSWatcher(p, o);
+  if (o.persistent === false) w.unref();
+  if (listener) w.on('change', listener);
+  var signal = o.signal;
+  if (signal) { if (signal.aborted) G.setImmediate(function () { w.close(); }); else signal.addEventListener('abort', function () { w.close(); }, { once: true }); }
+  return w;
+};
+
+var ZERO_STAT = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+function statKey(a) { return a ? [a[0], a[1], a[2], a[3], a[7], a[11], a[12], a[13]].join(':') : 'none'; }
+class StatWatcher extends EventEmitter {
+  constructor(path, interval, bigint) {
+    super();
+    this._path = path; this._bigint = bigint; this._refd = true;
+    this._last = H.stat(path, true, false); this._key = statKey(this._last);
+    var self = this;
+    this._timer = G.setInterval(function () { self._poll(); }, interval);
+    if (!WATCH_KEEPALIVE) this._timer.unref();
+  }
+  _stats(a) { var s = new Stats(a || ZERO_STAT); return this._bigint ? bigStats(s) : s; }
+  _poll() {
+    var a = null;
+    try { a = H.stat(this._path, true, false); } catch (_) { a = null; }
+    var key = statKey(a);
+    if (key === this._key) return;
+    var prev = this._last;
+    this._last = a; this._key = key;
+    this.emit('change', this._stats(a), this._stats(prev));
+  }
+  stop() { if (this._timer) { G.clearInterval(this._timer); this._timer = null; G.setImmediate(this.emit.bind(this, 'stop')); } }
+  ref() { this._refd = true; if (this._timer && WATCH_KEEPALIVE) this._timer.ref(); return this; }
+  unref() { this._refd = false; if (this._timer) this._timer.unref(); return this; }
+}
+var statWatchers = new Map();
+fs.StatWatcher = StatWatcher;
+fs.watchFile = function (p, o, listener) {
+  if (typeof o === 'function') { listener = o; o = {}; }
+  o = o || {};
+  if (typeof listener !== 'function') { var e = new TypeError('The "listener" argument must be of type function'); e.code = 'ERR_INVALID_ARG_TYPE'; throw e; }
+  p = P(p);
+  var w = statWatchers.get(p);
+  if (!w) {
+    w = new StatWatcher(p, o.interval > 0 ? +o.interval : 5007, !!o.bigint);
+    if (o.persistent === false) w.unref();
+    statWatchers.set(p, w);
+  }
+  w.on('change', listener);
+  return w;
+};
+fs.unwatchFile = function (p, listener) {
+  p = P(p);
+  var w = statWatchers.get(p);
+  if (!w) return;
+  if (typeof listener === 'function') w.removeListener('change', listener); else w.removeAllListeners('change');
+  if (w.listenerCount('change') === 0) { w.stop(); statWatchers.delete(p); }
+};
 fs.statfsSync = function () { return { type: 0, bsize: 4096, blocks: 1e6, bfree: 5e5, bavail: 5e5, files: 1e6, ffree: 5e5 }; };
 
 // Async variants: run the sync op on a later macrotask.
@@ -893,7 +1129,33 @@ promises.writeFile = function (p, d, o) {
   return go(d);
 };
 promises.opendir = function (p) { return Promise.resolve(fs.opendirSync(p)); };
-promises.watch = async function* () {};
+promises.watch = function (p, o) {
+  o = typeof o === 'string' ? { encoding: o } : (o || {});
+  var signal = o.signal, queue = [], waiting = [], failed = null, done = false;
+  function abortErr() { var e = new Error('The operation was aborted'); e.name = 'AbortError'; e.code = 'ABORT_ERR'; e.cause = signal && signal.reason; return e; }
+  if (signal && signal.aborted) failed = abortErr();
+  var w = failed ? null : fs.watch(p, { persistent: o.persistent, recursive: o.recursive, encoding: o.encoding });
+  function settle() {
+    while (waiting.length && (queue.length || failed || done)) {
+      var x = waiting.shift();
+      if (queue.length) x.resolve({ value: queue.shift(), done: false });
+      else if (failed) { x.reject(failed); failed = null; done = true; }
+      else x.resolve({ value: undefined, done: true });
+    }
+  }
+  function stop() { if (w) { w.close(); w = null; } }
+  if (w) {
+    w.on('change', function (eventType, filename) { queue.push({ eventType: eventType, filename: filename }); settle(); });
+    w.on('error', function (e) { failed = e; stop(); settle(); });
+  }
+  if (signal && w) signal.addEventListener('abort', function () { failed = abortErr(); stop(); settle(); }, { once: true });
+  return {
+    next: function () { return new Promise(function (resolve, reject) { waiting.push({ resolve: resolve, reject: reject }); settle(); }); },
+    return: function () { done = true; stop(); settle(); return Promise.resolve({ value: undefined, done: true }); },
+    throw: function (e) { done = true; stop(); return Promise.reject(e); },
+    [Symbol.asyncIterator]: function () { return this; },
+  };
+};
 promises.constants = C;
 promises.FileHandle = FileHandle;
 fs.promises = promises;
@@ -989,7 +1251,7 @@ define('crypto', function () {
   function randomFillSync(buf, off, size) { off = off || 0; size = size == null ? buf.byteLength - off : size; var r = new Uint8Array(H.randomBytes(size)); new Uint8Array(buf.buffer || buf, (buf.byteOffset || 0) + off, size).set(r); return buf; }
   var c = {
     createHash: function (a) { return new Hash(a); },
-    createHmac: function (a, key) { return new Hash(a, toBuf(key)); },
+    createHmac: function (a, key, o) { return new Hash(a, key && key._k && key._k.secret ? key._k.secret : toBuf(key, o && o.encoding)); },
     hash: function (a, d, enc) { return new Hash(a).update(d).digest(enc || 'hex'); },
     randomBytes: randomBytes, pseudoRandomBytes: randomBytes,
     randomFillSync: randomFillSync,
@@ -999,18 +1261,26 @@ define('crypto', function () {
     getRandomValues: function (a) { return G.crypto.getRandomValues(a); },
     timingSafeEqual: function (a, b) { if (a.byteLength !== b.byteLength) { var e = new RangeError('Input buffers must have the same byte length'); e.code = 'ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH'; throw e; } var x = 0; for (var i = 0; i < a.length; i++) x |= a[i] ^ b[i]; return x === 0; },
     getHashes: function () { return ['md5', 'sha1', 'sha256', 'sha384', 'sha512']; },
-    getCiphers: function () { return []; }, getCurves: function () { return []; },
+    getCurves: function () { return ['prime256v1', 'secp384r1', 'secp521r1']; },
     webcrypto: G.crypto, subtle: G.crypto.subtle,
     constants: {},
-    X509Certificate: class X509Certificate { constructor() { throw new Error('X509Certificate is not supported by the Berrry iOS host'); } },
-    KeyObject: class KeyObject {},
   };
-  ['createCipheriv', 'createDecipheriv', 'createSign', 'createVerify', 'generateKeyPair', 'generateKeyPairSync', 'createPublicKey', 'createPrivateKey', 'createSecretKey',
-   'publicEncrypt', 'privateDecrypt', 'pbkdf2', 'pbkdf2Sync', 'scrypt', 'scryptSync', 'createECDH', 'createDiffieHellman', 'sign', 'verify', 'hkdf', 'hkdfSync'].forEach(function (k) {
+  ['scrypt', 'scryptSync', 'createECDH', 'createDiffieHellman', 'createDiffieHellmanGroup', 'getDiffieHellman', 'diffieHellman', 'privateEncrypt', 'publicDecrypt'].forEach(function (k) {
     c[k] = function () { var e = new Error('crypto.' + k + ' is not supported by the Berrry iOS host'); e.code = 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM'; throw e; };
   });
-  return c;
+  // Ciphers, keys, sign/verify, KDFs, X509Certificate and WebCrypto subtle.
+  return G.__hostLoadFile('js/crypto.js')(c);
 });
+// WebCrypto beyond digest lives in js/crypto.js; load it on first use.
+(function () {
+  var subtle = G.crypto.subtle;
+  ['importKey', 'exportKey', 'generateKey', 'sign', 'verify', 'encrypt', 'decrypt', 'deriveBits', 'deriveKey', 'wrapKey', 'unwrapKey'].forEach(function (k) {
+    subtle[k] = function () { need('crypto'); return subtle[k].apply(subtle, arguments); };
+  });
+  Object.defineProperty(G, 'CryptoKey', { configurable: true, enumerable: false,
+    get: function () { need('crypto'); var v = Object.getOwnPropertyDescriptor(G, 'CryptoKey'); return v && 'value' in v ? v.value : undefined; },
+    set: function (v) { Object.defineProperty(G, 'CryptoKey', { configurable: true, writable: true, enumerable: false, value: v }); } });
+})();
 
 // ---------------------------------------------------------------- child_process
 define('child_process', function () {
