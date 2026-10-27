@@ -1295,6 +1295,10 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
         // exception reaching native code is fatal.
         _ctx.exceptionHandler = ^(JSContext *ctx, JSValue *exception) {
             BerrryClaudeHost *s = weakSelf;
+            // process.exit()'s unwind marker: the status is already set, and
+            // it refuses to become a string.
+            JSValue *marker = ctx[@"__hostProcessExit"];
+            if (marker.isObject && [exception isInstanceOf:marker]) return;
             [s reportException:exception];
             [s->_condition lock]; if (!s->_exiting) { s->_exiting = YES; s->_exitCode = 1; } [s->_condition unlock];
         };

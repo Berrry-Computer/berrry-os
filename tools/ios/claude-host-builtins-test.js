@@ -230,6 +230,20 @@ function waitFor(em, ev, pred, ms) {
   // axios's http adapter, which Claude Code forces for policy limits and
   // remote settings, needs from it. Against a loopback http.createServer.
   await t('process tag (axios enables its http adapter)', () => { eq(Object.prototype.toString.call(process), '[object process]', 'tag'); });
+  await t('process.kill on self: probe, ignored and handled signals', async () => {
+    eq(process.kill(process.pid, 0), true, 'signal 0');
+    eq(process.kill(process.pid, 'SIGWINCH'), true, 'SIGWINCH ignored by default');
+    let got = null;
+    const h = (s) => { got = s; };
+    process.on('SIGUSR2', h);
+    process.kill(process.pid, 'SIGUSR2');
+    for (let i = 0; i < 50 && !got; i++) await new Promise((r) => setTimeout(r, 10));
+    process.removeListener('SIGUSR2', h);
+    eq(got, 'SIGUSR2', 'handler ran');
+    let threw = null;
+    try { process.kill(process.pid, 'SIGBOGUS'); } catch (e) { threw = e.code; }
+    eq(threw, 'ERR_UNKNOWN_SIGNAL', 'unknown signal');
+  });
   {
     const http = require('http');
     const big = 'x'.repeat(200000);

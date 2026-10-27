@@ -76,6 +76,25 @@ if [ -n "$RG" ]; then
   check "ripgrep first-use test passes (system rg)" "$dbg" 'Ripgrep first use test: PASSED \(mode=system'
   nocheck "Claude's ripgrep runner spawns rg" "$dbg" 'Ripgrep first use test threw|countFilesRoundedRg failed'
 fi
+# Claude's forceExit ends shutdown with process.exit, then
+# process.kill(pid, 'SIGKILL'), then throw Error('unreachable'); the throw
+# must not survive to "Graceful shutdown failed".
+nocheck "clean shutdown (no 'Graceful shutdown failed')" "$out$dbg" 'Graceful shutdown failed'
+# Signalling ourselves ends the process like Node: 128+n, no 'exit' event.
+printf '%s\n' '// berrry-claude-ios-flat 0 host test' \
+  "process.on('exit', function (c) { console.log('exit event ' + c); });" \
+  "setTimeout(function () { process.kill(process.pid, process.env.SIG); console.log('after kill'); }, 10);" > "$WORK/selfkill.js"
+printf '%s\n' '// berrry-claude-ios-flat 0 host test' \
+  'async function shutdown() { await new Promise(function (r) { setTimeout(r, 5); });' \
+  '  try { process.exit(0); } catch (n) { process.kill(process.pid, "SIGKILL"); } throw Error("unreachable"); }' \
+  'shutdown().catch(function (r) { console.error("Graceful shutdown failed: " + r); }).catch(function () {});' > "$WORK/forceexit.js"
+for sig in SIGTERM:143 SIGKILL:137; do
+  out=$(EXTRA_ENV="SIG=${sig%%:*}" run "$WORK/selfkill.js" </dev/null); rc=$?
+  check "process.kill(self, ${sig%%:*}) exits ${sig#*:} silently" "rc=$rc out=$out" "^rc=${sig#*:} out=$"
+done
+out=$(run "$WORK/forceexit.js" </dev/null); rc=$?
+check "forceExit pattern exits 0 silently" "rc=$rc out=$out" '^rc=0 out=$'
+
 if printf '%s' "$dbg" | grep -Eq 'X509Certificate is not supported|crypto\.[A-Za-z]+ is not supported'; then
   echo "FAIL no unsupported-crypto errors in the debug log"; printf '%s\n' "$dbg" | grep -E 'not supported' | head -3 | sed 's/^/     /'; fail=$((fail + 1))
 else echo "ok   no unsupported-crypto errors in the debug log"; pass=$((pass + 1)); fi

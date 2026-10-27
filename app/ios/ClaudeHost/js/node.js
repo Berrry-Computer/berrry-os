@@ -475,7 +475,27 @@ proc.constrainedMemory = function () { return 0; };
 proc.availableMemory = function () { return H.totalmem(); };
 proc.cpuUsage = function () { return { user: 0, system: 0 }; };
 proc.resourceUsage = function () { return { maxRSS: H.rss() / 1024, userCPUTime: 0, systemCPUTime: 0 }; };
-proc.kill = function (pid, sig) { if (pid === proc.pid) { proc.emit(sig || 'SIGTERM'); return true; } var e = new Error('kill ESRCH'); e.code = 'ESRCH'; throw e; };
+// process.kill on our own pid acts like the signal arriving: a handled
+// signal reaches its listeners (asynchronously, as in Node); SIGKILL, and an
+// unhandled signal whose default action terminates, end the process with
+// status 128+n and no 'exit' event. Other pids are not ours to signal.
+var IGNORED_SIGNALS = { SIGCHLD: 1, SIGCONT: 1, SIGWINCH: 1, SIGURG: 1 };
+proc.kill = function (pid, sig) {
+  if (pid !== proc.pid && pid !== 0) { var e = new Error('kill ESRCH'); e.code = 'ESRCH'; e.errno = -3; e.syscall = 'kill'; throw e; }
+  var nums = need('os').constants.signals, name = sig === undefined ? 'SIGTERM' : sig;
+  if (typeof name === 'number') name = Object.keys(nums).find(function (k) { return nums[k] === sig; }) || (sig === 0 ? 0 : name);
+  if (name === 0) return true;
+  if (!(name in nums)) { var u = new TypeError('Unknown signal: ' + sig); u.code = 'ERR_UNKNOWN_SIGNAL'; throw u; }
+  if (name !== 'SIGKILL' && name !== 'SIGSTOP') {
+    if (proc.listenerCount(name) > 0) { G.setImmediate(function () { proc.emit(name, name, nums[name]); }); return true; }
+    if (IGNORED_SIGNALS[name]) return true;
+  }
+  var code = 128 + nums[name];
+  if (env.CLAUDE_HOST_TRACE) H.write(2, '[claude-host] process.kill(self, ' + name + ')\n', -1);
+  // After process.exit() the first status stands (Node never got here).
+  if (!exitRequested) { exitRequested = true; proc._signalExit = name; flushStdio(); H.exit(code); }
+  throw new ProcessExit(code);
+};
 proc.emitWarning = function (w, type) { if (env.CLAUDE_HOST_WARNINGS) H.write(2, '(warning) ' + (type ? type + ': ' : '') + (w && w.message || w) + '\n', -1); };
 proc.binding = function (n) { throw new Error('process.binding(' + n + ') is not supported'); };
 proc._getActiveHandles = function () { return []; };
@@ -486,19 +506,28 @@ proc.setSourceMapsEnabled = function () {};
 proc.report = { getReport: function () { return { header: { glibcVersionRuntime: '2.39' }, sharedObjects: [] }; } };
 proc.loadEnvFile = function () {};
 proc.ref = function () {}; proc.unref = function () {};
+var exitRequested = false;
 proc.exit = function (code) {
   if (env.CLAUDE_HOST_TRACE) H.write(2, '[claude-host] process.exit(' + code + ')\n' + new Error().stack + '\n', -1);
   if (code !== undefined) proc.exitCode = code | 0;
   var c = proc.exitCode == null ? 0 : proc.exitCode | 0;
   flushStdio();
+  exitRequested = true;
   H.exit(c);
   // Stop the current JS stack; the loop runs nothing after exit.
   throw new ProcessExit(c);
 };
-proc.abort = function () { H.exit(134); throw new ProcessExit(134); };
+proc.abort = function () { exitRequested = true; H.exit(134); throw new ProcessExit(134); };
 function ProcessExit(code) { this.code = code; this.message = 'process.exit(' + code + ')'; }
 ProcessExit.prototype = Object.create(Error.prototype);
 ProcessExit.prototype.name = 'ProcessExit';
+// The marker unwinds code that Node would never have run, catch blocks
+// included: a catch-all that logs it by turning it into a string throws it
+// on instead. (Claude Code's forceExit catches process.exit's throw, then
+// process.kill(pid, 'SIGKILL') throws this too, and its shutdown catch-all
+// would log "Graceful shutdown failed: ..." with it.)
+ProcessExit.prototype[Symbol.toPrimitive] = function () { throw this; };
+ProcessExit.prototype.toString = function () { throw this; };
 G.__hostProcessExit = ProcessExit;
 // nextTick: microtask queue (Node runs ticks before promise jobs; close enough).
 proc.nextTick = function (fn) {

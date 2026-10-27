@@ -2111,7 +2111,7 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
       NSHTTPURLResponse joins repeated Set-Cookie headers, and `web.js`
       splits them again.
     - Redirects are not followed: a 3xx comes back as is, as in Node.
-      follow-redirects (inside axios) does the following.
+      follow-redirects, bundled with axios, follows them.
     - `setTimeout` is an idle timer that only emits 'timeout'.
       `abort()`, `destroy()` and an AbortSignal cancel the transfer, and the
       errors are Node's (ECONNRESET "socket hang up", AbortError,
@@ -2282,7 +2282,25 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
   - Other gaps seen in `--debug` logs (not fixed):
     - `[uds-messaging] listen ENOTSUP`: the host does not listen on Unix
       sockets.
-    - "Graceful shutdown failed: Error: unreachable" at exit.
+  - Exit and self-signals (fixed 2026-10-26). Claude's `forceExit` ends
+    shutdown with `try { process.exit(c) } catch { process.kill(process.pid,
+    'SIGKILL') } throw Error('unreachable')`. `process.exit` unwinds with a
+    `ProcessExit` marker, so the catch ran, the old `process.kill` only
+    emitted 'SIGKILL', and the debug log got "Graceful shutdown failed:
+    Error: unreachable". Now:
+    - `process.kill(process.pid, sig)` acts like the signal arriving. A
+      signal with listeners reaches them asynchronously. SIGKILL, and any
+      unhandled signal whose default action terminates, ends the process
+      with 128+n (SIGTERM 143, SIGKILL 137) and no 'exit' event, as in Node.
+      SIGCHLD, SIGCONT, SIGWINCH and SIGURG are ignored, signal 0 is a probe,
+      and other pids give ESRCH.
+    - After `process.exit` the first status stands. The `ProcessExit`
+      marker refuses to become a string (`toString`/`Symbol.toPrimitive`
+      rethrow it), so a catch-all that logs `${err}` unwinds instead of
+      logging. The native exception handler ignores the marker.
+    - Checks: the Mac harness runs a self-kill script (143/137, no output)
+      and the forceExit pattern (exit 0, no output), and asserts that the
+      `-p` debug log has no "Graceful shutdown failed".
   - Unhandled rejections are reported through the private
     `JSGlobalContextSetUnhandledRejectionCallback`, looked up with `dlsym`.
 - Tests: `-only-testing:BerrryNativeTests/ClaudeCommandTests`.

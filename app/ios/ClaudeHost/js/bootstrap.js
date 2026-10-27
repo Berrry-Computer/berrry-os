@@ -398,7 +398,8 @@
       if (p) {
         if (p.exitCode != null && code === 0) code = p.exitCode | 0;
         p.exitCode = code;
-        guard(function () { p.emit('exit', code); });
+        // A process killed by a signal (process.kill on itself) has no 'exit' event.
+        if (!p._signalExit) guard(function () { p.emit('exit', code); });
         if (p.exitCode != null) code = p.exitCode | 0;
       }
       return code;
