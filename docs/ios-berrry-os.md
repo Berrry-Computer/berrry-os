@@ -2097,7 +2097,29 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
     limited build can drop it by turning that flag off.
   - The Mac harness is `tools/ios/build-claude-host-mac.sh`.
 - Platform choices:
-  - HTTP goes through `fetch` (NSURLSession), and axios is routed onto it too.
+  - HTTP goes through `fetch` (NSURLSession). Node's `http`/`https`
+    `request`/`get` run on top of it (2026-10-26), so axios's http adapter
+    works. Claude forces that adapter for policy limits, and sometimes for
+    remote/bootstrap settings and telemetry. Before, those requests failed
+    with "adapter http is not supported by the environment", because
+    `process` was tagged `Object` to keep axios on fetch. It is tagged
+    `process` now, as in Node, and every axios request takes the http
+    adapter. What the client does:
+    - `ClientRequest` emits 'socket' and then 'response' or 'error'.
+      `IncomingMessage` streams the body with backpressure, has lowercase
+      headers and keeps `set-cookie` as an array.
+      NSHTTPURLResponse joins repeated Set-Cookie headers, and `web.js`
+      splits them again.
+    - Redirects are not followed: a 3xx comes back as is, as in Node.
+      follow-redirects (inside axios) does the following.
+    - `setTimeout` is an idle timer that only emits 'timeout'.
+      `abort()`, `destroy()` and an AbortSignal cancel the transfer, and the
+      errors are Node's (ECONNRESET "socket hang up", AbortError,
+      ECONNREFUSED). 'close' comes last.
+    - The body is sent when the request ends. NSURLSession picks
+      Accept-Encoding and decodes the body, so no Content-Encoding reaches
+      axios. `statusMessage` is the standard phrase, since NSURLSession does
+      not expose the server's. `socketPath` fails with ENOTSUP.
   - Children use `berrry_process_*`, so `git` and `sh` go through ios_system.
   - `process.platform` is `linux`, so the keychain is never used.
   - TLS trust is NSURLSession's system store. 2.1.310 refuses to start when
@@ -2258,11 +2280,6 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
     - Ed25519/X25519, DSA, DH/`createECDH`, `scrypt`, encrypted PEM keys,
       AES-KW and RSA-OAEP labels. The bundle does not use them.
   - Other gaps seen in `--debug` logs (not fixed):
-    - axios requests that force `adapter: "http"` fail with "adapter http is
-      not supported by the environment". `process` is tagged so that axios
-      picks fetch, but the policy-limits fetch always forces http, so policy
-      limits never load. Remote/bootstrap settings and some telemetry do the
-      same under some conditions.
     - `[uds-messaging] listen ENOTSUP`: the host does not listen on Unix
       sockets.
     - "Graceful shutdown failed: Error: unreachable" at exit.

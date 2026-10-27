@@ -589,7 +589,7 @@ class Headers {
   constructor(init) {
     this._map = new Map();
     if (init == null) return;
-    if (init instanceof Headers) init.forEach(function (v, k) { this.append(k, v); }, this);
+    if (init instanceof Headers) { this._map = new Map(init._map); return; } // keeps each Set-Cookie
     else if (Array.isArray(init) || typeof init[Symbol.iterator] === 'function') { for (var p of init) this.append(p[0], p[1]); }
     else for (var k of Object.keys(init)) if (init[k] !== undefined) this.append(k, init[k]);
   }
@@ -736,7 +736,13 @@ G.fetch = function fetch(input, init) {
         if (kind !== 'data' && TRACE()) H.write(2, '[trace] fetch ' + kind + ' ' + req.method + ' ' + req.url + (kind === 'response' ? ' -> ' + a : kind === 'error' ? ' ' + a : '') + '\n', -1);
         if (kind === 'response') {
           var headers = new Headers();
-          for (var i = 0; i + 1 < b.length; i += 2) headers.append(b[i], b[i + 1]);
+          for (var i = 0; i + 1 < b.length; i += 2) {
+            // NSHTTPURLResponse joins repeated Set-Cookie headers with ", ".
+            // Split them again at a comma that starts a new name=value (an
+            // Expires date's comma does not).
+            if (/^set-cookie$/i.test(b[i])) String(b[i + 1]).split(/,\s*(?=[^=;,\s]+=)/).forEach(function (v) { headers.append('set-cookie', v); });
+            else headers.append(b[i], b[i + 1]);
+          }
           // NSURLSession decodes content-encoding itself; drop the stale header.
           headers.delete('content-encoding');
           var stream = new G.ReadableStream({

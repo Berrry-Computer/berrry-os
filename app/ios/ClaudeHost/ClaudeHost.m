@@ -1190,6 +1190,9 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
             else { inet_ntop(AF_INET, &((struct sockaddr_in *)&ss)->sin_addr, addr, sizeof addr); rport = ntohs(((struct sockaddr_in *)&ss)->sin_port); }
             s = weakSelf;
             if (!s) { close(c); break; }
+            // Closed while this connection waited: refuse it rather than hand
+            // it to a server that is gone (the client would hang).
+            if (![s socket:ident is:fd]) { close(c); break; }
             int conn = [s registerSocket:c];
             NSString *address = @(addr);
             [s post:^{ [s emit:@"net" id:@(ident) args:@[@"connection", @(conn), address, @(rport)]]; }];

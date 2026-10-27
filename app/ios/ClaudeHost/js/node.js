@@ -505,7 +505,10 @@ proc.nextTick = function (fn) {
   var args = Array.prototype.slice.call(arguments, 1);
   G.queueMicrotask(function () { fn.apply(undefined, args); });
 };
-proc[Symbol.toStringTag] = 'Object'; // keep axios off its node http adapter; it uses fetch
+// Node's tag. axios reads it to enable its http adapter, which Claude Code
+// forces for policy limits, remote settings and some telemetry; http.request
+// below runs it over fetch.
+proc[Symbol.toStringTag] = 'process';
 G.process = proc;
 
 // Signals are never delivered; listeners just register. The one exception is
@@ -1799,24 +1802,61 @@ function makeHttp(defaultProtocol) {
   var STATUS_CODES = { 100: 'Continue', 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently', 302: 'Found', 303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 408: 'Request Timeout', 409: 'Conflict', 413: 'Payload Too Large', 415: 'Unsupported Media Type', 429: 'Too Many Requests', 500: 'Internal Server Error', 501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout', 529: 'Site is overloaded' };
   class Agent extends EventEmitter { constructor(o) { super(); this.options = o || {}; this.maxSockets = Infinity; this.sockets = {}; this.requests = {}; this.freeSockets = {}; this.keepAlive = !!(o && o.keepAlive); } destroy() {} };
   class IncomingMessage extends Readable {
-    constructor() { super({ read: function () {} }); this.headers = {}; this.rawHeaders = []; this.statusCode = 0; this.statusMessage = ''; this.httpVersion = '1.1'; this.httpVersionMajor = 1; this.httpVersionMinor = 1; this.trailers = {}; this.complete = false; this.socket = { remoteAddress: '', setTimeout: function () {}, destroy: function () {} }; }
-    setTimeout() { return this; }
+    constructor(socket) {
+      super({ read: function () {} });
+      this.headers = {}; this.rawHeaders = []; this.statusCode = 0; this.statusMessage = ''; this.httpVersion = '1.1'; this.httpVersionMajor = 1; this.httpVersionMinor = 1;
+      this.trailers = {}; this.rawTrailers = []; this.complete = false; this.aborted = false; this.url = ''; this.method = null;
+      this.socket = this.connection = socket || { remoteAddress: '', setTimeout: function () {}, destroy: function () {} };
+    }
+    setTimeout(ms, cb) { if (this.req) this.req.setTimeout(ms, cb); else if (cb) this.once('timeout', cb); return this; }
   }
+  // What a client request has instead of a TCP socket (the bytes go through
+  // fetch/NSURLSession): an EventEmitter with the net.Socket calls HTTP
+  // clients make. axios calls setKeepAlive and listens for 'error';
+  // follow-redirects arms setTimeout and adds socket.destroy as its
+  // 'timeout' listener. The idle timeout and destroy act on the request.
+  class FetchSocket extends EventEmitter {
+    constructor(req) {
+      super();
+      this._req = req; this.destroyed = false; this.connecting = false; this.readable = true; this.writable = true;
+      this.remoteAddress = undefined; this.remotePort = undefined; this.encrypted = req.protocol === 'https:' || undefined;
+      this.bytesRead = 0; this.bytesWritten = 0;
+    }
+    setTimeout(ms, cb) { this._req._setIdle(ms); if (cb) this.once('timeout', cb); return this; }
+    setNoDelay() { return this; } setKeepAlive() { return this; } ref() { return this; } unref() { return this; }
+    address() { return {}; } end() { return this; } write() { return true; }
+    destroy(err) { if (!this.destroyed) { this.destroyed = true; this._req.destroy(err); } return this; }
+  }
+  function hangUp(msg) { var e = new Error(msg || 'socket hang up'); e.code = 'ECONNRESET'; return e; }
+  // HTTP client over fetch (NSURLSession). Node semantics where callers can
+  // see them: 'socket' then 'response' (or 'error'), a streaming
+  // IncomingMessage with lowercase headers, no redirect following (a 3xx
+  // comes back as is), setTimeout as an idle timeout that only emits
+  // 'timeout', abort()/destroy() cancelling the transfer, and 'close' last.
+  // The body is sent when the request ends; NSURLSession does the content
+  // decoding (Accept-Encoding is its own), so the response carries no
+  // Content-Encoding.
+  var HOP = { 'accept-encoding': 1, connection: 1, 'keep-alive': 1, 'transfer-encoding': 1, 'content-length': 1, host: 1, upgrade: 1, 'proxy-connection': 1, te: 1 };
   class ClientRequest extends Writable {
     constructor(url, opts, cb) {
-      super();
-      this._chunks = []; this._headers = {}; this.aborted = false; this.reusedSocket = false; this.destroyed = false;
+      super({ autoDestroy: false }); // ending the body is not the end of the request
+      this._chunks = []; this._headers = {}; this.aborted = false; this.reusedSocket = false; this.finished = false; this.headersSent = false;
+      this.res = null; this.maxHeadersCount = null; this._idleMs = 0; this._idleTimer = null; this._done = false;
       var u;
-      if (typeof url === 'string' || url instanceof URL) { u = new URL(String(url)); if (typeof opts === 'function') { cb = opts; opts = {}; } opts = opts || {}; }
-      else { cb = opts; opts = url || {}; var proto = opts.protocol || defaultProtocol; var host = opts.hostname || opts.host || 'localhost'; if (host.indexOf(':') >= 0 && host[0] !== '[') host = '[' + host + ']'; u = new URL(proto + '//' + host + (opts.port ? ':' + opts.port : '') + (opts.path || '/')); }
+      if (typeof url === 'string' || url instanceof URL) {
+        u = new URL(String(url)); if (typeof opts === 'function') { cb = opts; opts = {}; } opts = opts || {};
+        if (opts.path) u = new URL(u.protocol + '//' + u.host + opts.path);
+      } else { cb = opts; opts = url || {}; var proto = opts.protocol || defaultProtocol; var host = opts.hostname || opts.host || 'localhost'; if (host.indexOf(':') >= 0 && host[0] !== '[') host = '[' + host + ']'; u = new URL(proto + '//' + host + (opts.port ? ':' + opts.port : '') + (opts.path || '/')); }
       this._url = u.href; this.method = (opts.method || 'GET').toUpperCase(); this.path = u.pathname + u.search; this.host = u.hostname; this.protocol = u.protocol;
       var self = this; var h = opts.headers || {};
       if (Array.isArray(h)) { for (var i = 0; i + 1 < h.length; i += 2) this.setHeader(h[i], h[i + 1]); } else Object.keys(h).forEach(function (k) { if (h[k] !== undefined) self.setHeader(k, h[k]); });
       if (opts.auth && !this.getHeader('authorization')) this.setHeader('authorization', 'Basic ' + Buffer.from(opts.auth).toString('base64'));
-      this._signal = opts.signal; this._timeout = opts.timeout;
+      if (opts.socketPath) { this._preError = new Error('connect ENOTSUP ' + opts.socketPath + ': HTTP over a Unix socket is not supported by the Berrry iOS host'); this._preError.code = 'ENOTSUP'; }
+      this._signal = opts.signal;
       if (cb) this.once('response', cb);
-      this.socket = this.connection = { setTimeout: function () {}, setNoDelay: function () {}, setKeepAlive: function () {}, destroy: function () {}, on: function () {}, once: function () {}, removeListener: function () {}, remoteAddress: '' };
-      G.setImmediate(function () { self.emit('socket', self.socket); });
+      this.socket = this.connection = new FetchSocket(this);
+      if (opts.timeout) this.setTimeout(opts.timeout);
+      G.setImmediate(function () { if (!self.destroyed) self.emit('socket', self.socket); });
     }
     setHeader(k, v) { this._headers[String(k).toLowerCase()] = [k, v]; return this; }
     getHeader(k) { var e = this._headers[String(k).toLowerCase()]; return e ? e[1] : undefined; }
@@ -1826,35 +1866,90 @@ function makeHttp(defaultProtocol) {
     hasHeader(k) { return String(k).toLowerCase() in this._headers; }
     removeHeader(k) { delete this._headers[String(k).toLowerCase()]; }
     flushHeaders() {} setNoDelay() {} setSocketKeepAlive() {}
-    setTimeout(ms, cb) { if (cb) this.once('timeout', cb); return this; }
-    _write(chunk, enc, cb) { this._chunks.push(Buffer.from(chunk, enc)); cb(); }
-    _final(cb) { this._send(); cb(); }
-    abort() { this.destroy(); }
-    _destroy(err, cb) { this.aborted = true; if (this._ac) this._ac.abort(); cb(err); }
+    setTimeout(ms, cb) { if (cb) this.once('timeout', cb); this._setIdle(ms); return this; }
+    _setIdle(ms) { this._idleMs = +ms > 0 ? +ms : 0; this._touch(); }
+    _touch() {
+      if (this._idleTimer) { G.clearTimeout(this._idleTimer); this._idleTimer = null; }
+      if (!this._idleMs || this._done || this.destroyed) return;
+      var self = this;
+      this._idleTimer = G.setTimeout(function () { self._idleTimer = null; self.socket.emit('timeout'); self.emit('timeout'); }, this._idleMs);
+    }
+    _write(chunk, enc, cb) { this._chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, enc)); cb(); }
+    _final(cb) { this.finished = true; this._send(); cb(); }
+    abort() {
+      if (this.aborted) return;
+      this.aborted = true;
+      var self = this; G.queueMicrotask(function () { self.emit('abort'); });
+      this.destroy();
+    }
+    _finish() { this._done = true; if (this._idleTimer) { G.clearTimeout(this._idleTimer); this._idleTimer = null; } }
+    _destroy(err, cb) {
+      var res = this.res;
+      this._finish();
+      if (this._ac) this._ac.abort();
+      this.socket.destroyed = true;
+      if (res && !res.complete) {
+        res.aborted = true; res.emit('aborted');
+        // Like Node: the response errors only when someone listens for it.
+        res.destroy(res.listenerCount('error') ? err || hangUp('aborted') : undefined);
+      } else if (!res && !err) err = hangUp();
+      cb(err);
+    }
     _send() {
       var self = this, ac = new AbortController(); this._ac = ac;
-      if (this._signal) { if (this._signal.aborted) ac.abort(); else this._signal.addEventListener('abort', function () { ac.abort(); self.destroy(Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' })); }, { once: true }); }
+      this.headersSent = true;
+      if (this._preError) { this.destroy(this._preError); return; }
+      if (this._signal) {
+        var abortErr = function () { return Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' }); };
+        if (this._signal.aborted) { this.destroy(abortErr()); return; }
+        this._signal.addEventListener('abort', function () { self.destroy(abortErr()); }, { once: true });
+      }
       var headers = [];
-      Object.keys(this._headers).forEach(function (k) { var v = self._headers[k][1]; if (Array.isArray(v)) v.forEach(function (x) { headers.push([k, String(x)]); }); else headers.push([k, String(v)]); });
+      Object.keys(this._headers).forEach(function (k) {
+        if (HOP[k]) return;
+        var v = self._headers[k][1];
+        if (Array.isArray(v)) v.forEach(function (x) { headers.push([k, String(x)]); }); else headers.push([k, String(v)]);
+      });
       var body = this._chunks.length ? Buffer.concat(this._chunks) : undefined;
       var hasBody = body && this.method !== 'GET' && this.method !== 'HEAD';
+      this._chunks = [];
+      this._touch();
       G.fetch(this._url, { method: this.method, headers: headers, body: hasBody ? body : undefined, signal: ac.signal, redirect: 'manual' }).then(function (res) {
-        var msg = new IncomingMessage();
-        msg.statusCode = res.status; msg.statusMessage = res.statusText || STATUS_CODES[res.status] || ''; msg.url = self._url; msg.req = self;
-        res.headers.forEach(function (v, k) { msg.headers[k] = k === 'set-cookie' ? res.headers.getSetCookie() : v; msg.rawHeaders.push(k, v); });
+        if (self.destroyed) { if (res.body) res.body.cancel().catch(function () {}); return; }
+        var reader = res.body ? res.body.getReader() : null, waiting = false;
+        var msg = new IncomingMessage(self.socket);
+        msg._read = function () { if (waiting) { waiting = false; pump(); } };
+        msg._destroy = function (e, cb2) { if (!msg.complete && reader) reader.cancel().catch(function () {}); if (!msg.complete && !self.destroyed) { self._finish(); ac.abort(); } cb2(e); };
+        msg.statusCode = res.status; msg.statusMessage = res.statusText || STATUS_CODES[res.status] || ''; msg.req = self;
+        res.headers.forEach(function (v, k) { msg.headers[k] = k === 'set-cookie' ? res.headers.getSetCookie() : v; });
+        if (res.headers.getSetCookie) res.headers.getSetCookie().forEach(function (v) { msg.rawHeaders.push('set-cookie', v); });
+        res.headers.forEach(function (v, k) { if (k !== 'set-cookie') msg.rawHeaders.push(k, v); });
         self.res = msg;
-        self.emit('response', msg);
-        if (!res.body) { msg.complete = true; msg.push(null); return; }
-        var reader = res.body.getReader();
-        (function pump() {
+        self._touch();
+        msg.once('end', function () { G.setImmediate(function () { self._finish(); if (!self.destroyed) self.destroy(); }); });
+        // Node dumps a response nobody listens for, so the request can finish.
+        if (!self.emit('response', msg)) msg.resume();
+        function done() { msg.complete = true; self._finish(); msg.push(null); }
+        function pump() {
+          if (!reader) return done();
           reader.read().then(function (r) {
-            if (r.done) { msg.complete = true; msg.push(null); self.emit('close'); return; }
-            msg.push(Buffer.from(r.value.buffer, r.value.byteOffset, r.value.byteLength)); pump();
-          }, function (e) { msg.destroy(e); });
-        })();
+            if (msg.destroyed) return;
+            if (r.done) return done();
+            self._touch();
+            self.socket.bytesRead += r.value.byteLength;
+            if (msg.push(Buffer.from(r.value.buffer, r.value.byteOffset, r.value.byteLength))) pump(); else waiting = true;
+          }, function (e) {
+            if (msg.destroyed || self.destroyed) return;
+            msg.aborted = true; msg.emit('aborted');
+            var err = hangUp('aborted'); err.cause = e;
+            self._finish(); msg.destroy(msg.listenerCount('error') ? err : undefined);
+          });
+        }
+        pump();
       }, function (e) {
-        var err = e && e.cause ? Object.assign(new Error(e.cause.message), { code: e.cause.code, cause: e }) : e;
-        if (!self.aborted) self.emit('error', err);
+        if (self.destroyed) return;
+        var err = e && e.cause ? Object.assign(new Error(e.cause.message), { code: e.cause.code, errno: e.cause.errno, cause: e }) : e;
+        self.destroy(err);
       });
     }
   }

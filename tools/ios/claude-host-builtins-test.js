@@ -226,6 +226,92 @@ function waitFor(em, ev, pred, ms) {
     ok(got && got.filename === 'tasks.json', 'event ' + JSON.stringify(got));
   });
 
+  // http/https client (the host runs it over fetch/NSURLSession): what
+  // axios's http adapter, which Claude Code forces for policy limits and
+  // remote settings, needs from it. Against a loopback http.createServer.
+  await t('process tag (axios enables its http adapter)', () => { eq(Object.prototype.toString.call(process), '[object process]', 'tag'); });
+  {
+    const http = require('http');
+    const big = 'x'.repeat(200000);
+    const srv = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => { body += d; });
+      req.on('end', () => {
+        if (req.url === '/redirect') { res.writeHead(302, { Location: '/target' }); res.end('moved'); return; }
+        if (req.url === '/slow') { setTimeout(() => { try { res.end('late'); } catch (e) {} }, 1500); return; }
+        res.setHeader('Set-Cookie', ['a=1', 'b=2']);
+        res.writeHead(201, 'Made It', { 'X-Echo-Method': req.method, 'X-Echo-Len': String(body.length), 'X-Got-Header': String(req.headers['x-test'] || '') });
+        res.end(req.url === '/big' ? big : 'body:' + body);
+      });
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const base = 'http://127.0.0.1:' + srv.address().port;
+    const call = (opts, body) => new Promise((resolve, reject) => {
+      const ev = [];
+      const req = http.request(base + (opts.path || '/'), opts, (res) => {
+        ev.push('response'); const chunks = [];
+        res.on('data', (d) => chunks.push(d));
+        res.on('end', () => { ev.push('end'); });
+        req.on('close', () => { ev.push('close'); resolve({ res, body: Buffer.concat(chunks).toString(), ev, req }); });
+      });
+      req.on('socket', (s) => { ev.push('socket'); s.setKeepAlive(true, 60000); s.on('error', () => {}); });
+      req.on('error', reject);
+      if (body) req.write(body);
+      req.end();
+    });
+    await t('http.request: status, headers, body, event order', async () => {
+      const { res, body, ev } = await call({ method: 'POST', headers: { 'X-Test': 'yes', 'Content-Length': 5 } }, 'hello');
+      eq(res.statusCode, 201, 'status'); ok(res.statusMessage, 'statusMessage'); // NSURLSession has no reason phrase: the host uses the standard one
+      eq(res.headers['x-echo-method'], 'POST', 'method'); eq(res.headers['x-echo-len'], '5', 'request body length');
+      eq(res.headers['x-got-header'], 'yes', 'request header'); eq(JSON.stringify(res.headers['set-cookie']), '["a=1","b=2"]', 'set-cookie');
+      ok(res.rawHeaders.length >= 2, 'rawHeaders'); eq(body, 'body:hello', 'body');
+      eq(ev.join(','), 'socket,response,end,close', 'events');
+    });
+    await t('http.get: streamed 200 KB body', async () => {
+      const got = await new Promise((resolve, reject) => http.get(base + '/big', (res) => { let n = 0, c = 0; res.on('data', (d) => { n += d.length; c++; }); res.on('end', () => resolve([n, c])); }).on('error', reject));
+      eq(got[0], 200000, 'bytes');
+    });
+    await t('http.request does not follow redirects', async () => {
+      const { res, body } = await call({ path: '/redirect' });
+      eq(res.statusCode, 302, 'status'); eq(res.headers.location, '/target', 'location'); eq(body, 'moved', 'body');
+    });
+    await t('http.request setTimeout emits timeout; destroy -> ECONNRESET', async () => {
+      const r = await new Promise((resolve) => {
+        const ev = [];
+        const req = http.request(base + '/slow', (res) => ev.push('response'));
+        req.setTimeout(200, () => { ev.push('timeout'); req.destroy(); });
+        req.on('error', (e) => ev.push('error:' + e.code));
+        req.on('close', () => resolve(ev));
+        req.end();
+      });
+      eq(r.join(','), 'timeout,error:ECONNRESET', 'events');
+    });
+    await t('http.request abort via AbortSignal', async () => {
+      const ac = new AbortController();
+      const e = await new Promise((resolve) => {
+        const req = http.request(base + '/slow', { signal: ac.signal }, () => resolve(new Error('got a response')));
+        req.on('error', resolve); req.end();
+        setTimeout(() => ac.abort(), 100);
+      });
+      eq(e.name, 'AbortError', 'name');
+    });
+    await t('http.request req.abort() before the response', async () => {
+      const ev = await new Promise((resolve) => {
+        const ev = [];
+        const req = http.request(base + '/slow', () => ev.push('response'));
+        req.on('abort', () => ev.push('abort')); req.on('error', (e) => ev.push('error:' + e.code));
+        req.on('close', () => setTimeout(() => resolve(ev), 50));
+        req.end(); setTimeout(() => req.abort(), 100);
+      });
+      eq(ev.join(','), 'abort,error:ECONNRESET', 'events');
+    });
+    await new Promise((r) => srv.close(r)); await sleep(400);
+    await t('http.request connection refused -> ECONNREFUSED', async () => {
+      const e = await new Promise((resolve) => { const req = http.request(base + '/', () => resolve(new Error('response'))); req.on('error', resolve); req.end(); });
+      eq(e.code, 'ECONNREFUSED', 'code');
+    });
+  }
+
   // Bun.spawn as Claude Code uses it (host only: the Bun shim). Its ripgrep
   // first-use test reads `stdout.text()`; embedded-ripgrep mode spawns
   // process.execPath with argv0 'rg', which must run the tool named argv0.

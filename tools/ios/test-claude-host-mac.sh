@@ -68,6 +68,10 @@ nocheck() {  # nocheck <name> <output> <regex>: the regex must not match
   if printf '%s' "$2" | grep -Eq -- "$3"; then echo "FAIL $1"; printf '%s\n' "$2" | grep -E -- "$3" | head -3 | sed 's/^/     /'; fail=$((fail + 1))
   else echo "ok   $1"; pass=$((pass + 1)); fi
 }
+# axios's http adapter (forced for policy limits, remote settings and some
+# telemetry) runs on the host's http.request over fetch.
+nocheck "axios http adapter is available" "$dbg" 'adapter http is not supported'
+[ "${NO_NET:-0}" != 1 ] && check "policy limits request reaches the API (axios http adapter)" "$dbg" 'Policy limits: fetch failed \(auth 401\)'
 if [ -n "$RG" ]; then
   check "ripgrep first-use test passes (system rg)" "$dbg" 'Ripgrep first use test: PASSED \(mode=system'
   nocheck "Claude's ripgrep runner spawns rg" "$dbg" 'Ripgrep first use test threw|countFilesRoundedRg failed'
