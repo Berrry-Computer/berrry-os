@@ -25,6 +25,8 @@
 #   VERSION_CODE       — default git rev-list count of HEAD (monotonic, safe
 #                        against INSTALL_FAILED_VERSION_DOWNGRADE)
 #   VERSION_NAME       — default git describe
+#   REQUIRE_RELEASE_KEY — 1 = fail instead of falling back to the box's debug
+#                        keystore (release.sh sets it unless --debug-key)
 #   SOURCE_REF         — git ref to build. default HEAD
 #   INCLUDE_WORKTREE_DIFF — set to 1 to apply local tracked changes on top
 #                        of SOURCE_REF before rsyncing to the box
@@ -148,6 +150,11 @@ elif $SSH "user@$IP" "test -f $REMOTE_KEYSTORE"; then
 KEYSTORE_PASS=$KEYSTORE_PASS \
 KEY_ALIAS=$KEY_ALIAS \
 KEY_PASS=$KEYSTORE_PASS"
+elif [ "${REQUIRE_RELEASE_KEY:-0}" = 1 ]; then
+  # release.sh sets this: a published APK signed with a throwaway key can
+  # never be upgraded by a properly signed one.
+  echo "no release keystore (local $KEYSTORE or box $REMOTE_KEYSTORE); refusing to sign a release with the debug key" >&2
+  exit 2
 else
   log "no keystore — will use debug keystore on box (sig won't match existing install)"
   SIGN_VARS=""

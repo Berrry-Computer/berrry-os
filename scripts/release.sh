@@ -132,6 +132,7 @@ if [ "$BOX" = 1 ]; then
   BOX_SSH_KEY="${BOX_SSH_KEY:-$HOME/.ssh/id_ed25519}" \
   VERSION_CODE="$VERSION_CODE" \
   VERSION_NAME="$VERSION_NAME" \
+  REQUIRE_RELEASE_KEY="$([ "$DEBUG_KEY" = 1 ] && echo 0 || echo 1)" \
     bash scripts/box-rebuild.sh
 
   # box-rebuild runs plain `make apk`, so write the updater manifest here.

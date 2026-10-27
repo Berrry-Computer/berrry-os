@@ -1,4 +1,4 @@
-Fonts bundled with Berrry for iOS
+Fonts bundled with Berrry
 
 DroidSansMono.ttf and default.ttf: Droid Sans Mono
 Digitized data copyright (c) 2007, Google Corporation.
@@ -10,6 +10,12 @@ Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter).
 Licensed under SIL Open Font License 1.1; see OFL-1.1.txt.
 Source: testbed/fonts/ (unchanged static TTFs from the Inter 4.0 release,
 extras/ttf/ in https://github.com/rsms/inter/releases/download/v4.0/Inter-4.0.zip).
+
+Hack-Regular.ttf and Hack-Bold.ttf: Hack (terminal / mono contexts)
+Copyright 2018 Source Foundry Authors; MIT License. Derived from DejaVu
+(public domain) and Bitstream Vera Sans Mono (Bitstream Vera License).
+See Hack-LICENSE.md.
+Source: https://github.com/source-foundry/Hack
 
 NotoEmoji.ttf: Noto Emoji, monochrome outlines
 Copyright 2013 Google LLC.

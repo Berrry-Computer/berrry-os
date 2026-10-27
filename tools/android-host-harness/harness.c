@@ -471,7 +471,11 @@ int main(void) {
     snprintf(tbout, sizeof(tbout), "%s/testbed-harness.png", VIBE_ROOT);
     unlink(tbout);
     char req[1024];
-    snprintf(req, sizeof(req), "{\"spec\":\"app.clock@full()\",\"output\":\"%s\"}", tbout);
+    /* HARNESS_TESTBED_SPEC renders another widget with the Android host's
+     * capabilities (the Kindle-based host renders hide Android-only rows). */
+    const char *tbspec = getenv("HARNESS_TESTBED_SPEC");
+    snprintf(req, sizeof(req), "{\"spec\":\"%s\",\"output\":\"%s\"}",
+             tbspec && *tbspec ? tbspec : "app.clock@full()", tbout);
     spit(VIBE_ROOT "/testbed.json", req);
     run_for(1200);
     struct stat st;
