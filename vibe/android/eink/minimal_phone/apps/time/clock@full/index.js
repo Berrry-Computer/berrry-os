@@ -4,7 +4,7 @@ var jobs = require('./_jobs.js');
 // OS alarm id for the countdown timer (alarms use their own small ids).
 var TIMER_ALARM_ID = 9001;
 
-var TABS = ['Clock', 'Alarm', 'Timer'];
+var TABS = ['Clock', 'Alarm', 'Timer', 'Stopwatch'];
 var nativeAlarmGeneration = 0, nativeAlarmBusy = false, alarmDigits = '';
 function nativeClockAlert(env, method, args) {
   var generation = nativeAlarmGeneration;
@@ -260,9 +260,10 @@ function cityTime(now, offset) {
 
 // Round 4 header: Back, then Clock/Alarm/Timer as joined plain keys in the
 // header row (the current tab on), one rule. A running timer marks its tab.
-function drawTabBar(ctx, env, tab, running) {
+function drawTabBar(ctx, env, tab, running, swRunning) {
   var items = TABS.slice();
   if (running) items[2] = TABS[2] + ' \u2022';
+  if (swRunning) items[3] = TABS[3] + ' \u2022';
   return drawHeader(ctx, env, null, { tabs: { items: items, selected: tab, idPrefix: 'tab_' } });
 }
 
@@ -709,6 +710,65 @@ function renderTimer(ctx, env, y) {
   drawKey(ctx, env, 'Reset', W - PAD - btnW, btnY, btnW, btnH, 'timer_reset', { size: FONT.body });
 }
 
+// Stopwatch: hero time, Lap/Reset + Start/Stop keys, laps paged below.
+// Elapsed is wall-clock (startedAt), so it keeps counting while the app is
+// in the background; the 1s render tick is armed in render().
+function renderStopwatch(ctx, env, y) {
+  var W = env.w, H = env.h, s = env.state;
+  var elapsed = s.swElapsed + (s.swRunning ? Date.now() - s.swStartedAt : 0);
+  var small = H < 360;
+  y += small ? GAP : GAP * 4;
+
+  var timeStr = formatHMS(elapsed);
+  ctx.setFont(fitFont(ctx, timeStr, FONT.jumbo, FONT.heading, W - PAD * 2), 'bold');
+  centerText(ctx, timeStr, y, W);
+  y += textHeight(ctx) + (small ? GAP : GAP * 4);
+
+  var btnH = clockKeyH(env, 64);
+  var btnW = Math.floor((W - PAD * 2 - GAP * 2) / 2);
+  drawKey(ctx, env, s.swRunning ? 'Lap' : 'Reset', PAD, y, btnW, btnH,
+          s.swRunning ? 'sw_lap' : 'sw_reset', { size: FONT.body });
+  drawKey(ctx, env, s.swRunning ? 'Stop' : 'Start', W - PAD - btnW, y, btnW, btnH,
+          'sw_startstop', { on: !s.swRunning, size: FONT.body });
+  y += btnH + GAP;
+  if (!small && env.system && env.system.hardwareKeyboard) {
+    ctx.setFont(FONT.small);
+    centerText(ctx, s.swRunning ? 'L to lap, Enter to stop' : 'Enter to start, R to reset', y, W);
+    y += textHeight(ctx);
+  }
+  y += GAP * 3;
+
+  var laps = s.swLaps || [];
+  if (!laps.length || H - y < 60) return;
+  y = sectionLabel(ctx, env, 'Laps', y, { right: laps.length + (laps.length === 1 ? ' lap' : ' laps') });
+  y = drawRule(ctx, env, y) + GAP;
+  ctx.setFont(FONT.body);
+  var rowH = Math.max(uiPx(env, 56), textHeight(ctx) + GAP * 3);
+  pageList(ctx, env, {
+    items: laps.slice().reverse(), y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH,
+    stateKey: 'swLapScroll', managed: true,
+    renderItem: function(i, ix, iy, iw) {
+      var real = laps.length - 1 - i;
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.body);
+      var ty = midTextY(ctx, iy, rowH);
+      ctx.fillText('Lap ' + (real + 1), ix, ty);
+      ctx.setFont(FONT.body, 'bold');
+      var lapTime = formatMs(laps[real]);
+      var ltw = ctx.measureText(lapTime).width;
+      ctx.fillText(lapTime, ix + iw - ltw, ty);
+      if (real > 0) {
+        var delta = laps[real] - laps[real - 1];
+        var dstr = '+' + formatMs(Math.max(0, delta));
+        ctx.setFont(FONT.small);
+        var dw = ctx.measureText(dstr).width;
+        ctx.fillText(dstr, ix + iw - ltw - GAP * 3 - dw, midTextY(ctx, iy, rowH));
+      }
+      ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
+    }
+  });
+}
+
 // ── Alarm firing (foreground only — the OS has no background scheduler) ──
 function checkAlarms(env) {
   var s = env.state;
@@ -827,7 +887,13 @@ module.exports = {
       timerRunning: false,
       timerLastTick: null,
       timerEndsAt: null,
-      sessionsDone: 0
+      sessionsDone: 0,
+      // Stopwatch (was the standalone app.stopwatch)
+      swElapsed: 0,
+      swRunning: false,
+      swStartedAt: null,
+      swLaps: [],
+      swLapScroll: 0
     });
 
     // Migrate alarms saved before they had ids, then (re)arm enabled ones so
@@ -889,6 +955,7 @@ module.exports = {
     if (s.addingZone) return this._zonePickerInput(env);
     if (s.tab === 0) return this._clockInput(env);
     if (s.tab === 1) return this._alarmInput(env);
+    if (s.tab === 3) return this._stopwatchInput(env);
     return this._timerInput(env);
   },
 
@@ -1020,6 +1087,32 @@ module.exports = {
     return false;
   },
 
+  _stopwatchInput: function(env) {
+    var s = env.state;
+    var input = env.input || {};
+    var hit = input.hit;
+    if (hit === 'sw_startstop' || input.key === 'Enter' || input.key === ' ') {
+      if (s.swRunning) {
+        s.swElapsed += Date.now() - s.swStartedAt;
+        s.swStartedAt = null;
+        s.swRunning = false;
+      } else {
+        s.swStartedAt = Date.now();
+        s.swRunning = true;
+      }
+      return true;
+    }
+    if ((hit === 'sw_lap' || input.text === 'l') && s.swRunning) {
+      s.swLaps.push(s.swElapsed + (Date.now() - s.swStartedAt));
+      return true;
+    }
+    if ((hit === 'sw_reset' || input.text === 'r') && !s.swRunning) {
+      s.swElapsed = 0; s.swStartedAt = null; s.swLaps = []; s.swLapScroll = 0;
+      return true;
+    }
+    return pageListInput(env, { stateKey: 'swLapScroll' });
+  },
+
   _timerInput: function(env) {
     var s = env.state;
     var input = env.input || {};
@@ -1127,7 +1220,7 @@ module.exports = {
     // re-arm a finer interval — last call wins, all consistent with this.
     var now = env.system.time;
     var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
-    env.timer(s.timerRunning ? 1000 : Math.max(1000, msToNextMin));
+    env.timer(s.timerRunning || s.swRunning ? 1000 : Math.max(1000, msToNextMin));
 
     // An OS alarm that launched/foregrounded us hands off via env.consumeAlarmFire()
     // ("HH:MM"). Ring it and re-arm that alarm for tomorrow (setAlarmClock is one-shot).
@@ -1164,8 +1257,8 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawTabBar(ctx, env, s.tab, s.timerRunning);
-    if (env.alarms && (s.tab !== 0 || s.nativeAlarmError)) {
+    var y = drawTabBar(ctx, env, s.tab, s.timerRunning, s.swRunning);
+    if (env.alarms && ((s.tab === 1 || s.tab === 2) || s.nativeAlarmError)) {
       ctx.setFont(FONT.small);
       var imported = s.alarms.some(function(a) { return a.imported; });
       var notice = s.nativeAlarmError || (nativeAlarmBusy ? 'Saving/loading alarms...' : imported ? 'Imported alarms are off; enable to schedule' : 'Alerts follow iOS notification settings');
@@ -1175,6 +1268,7 @@ module.exports = {
 
     if (s.tab === 0) renderClock(ctx, env, y);
     else if (s.tab === 1) renderAlarm(ctx, env, y);
+    else if (s.tab === 3) renderStopwatch(ctx, env, y);
     else renderTimer(ctx, env, y);
   },
 

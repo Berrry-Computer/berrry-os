@@ -477,20 +477,21 @@ module.exports = {
       { spec: 'app.todo@full()', label: 'Todo', section: 'Essentials' },
       { spec: 'app.reader@full()', label: 'Reader', section: 'Essentials' },
       { spec: 'app.music@full()', label: 'Music', section: 'Essentials', requires: ['audio'] },
+      { spec: 'input.radio@full()', label: 'Radio', section: 'Essentials', requires: ['audio', 'network'] },
       { spec: 'app.map@full()', label: 'Map', section: 'Essentials', requires: ['network', 'maps'] },
       { spec: 'app.weather@full()', label: 'Weather', section: 'Essentials', requires: ['network'] },
       { spec: 'app.camera@full()', label: 'Camera', section: 'Essentials', requires: ['camera'] },
+      { spec: 'app.gallery@full()', label: 'Gallery', section: 'Essentials' },
+      { spec: 'interactive.calculator@full+history+scientific()', label: 'Calculator', section: 'Essentials' },
+      { spec: 'app.browser@full()', label: 'Browser', section: 'Essentials', requires: ['browser'] },
       // The agent session browser (also launcher page -1). Sessions run in a
       // terminal tab, so it needs the same PTY the Terminal tile does.
       { spec: 'app.claude@full()', label: 'Agent', section: 'Essentials', requires: ['terminal'] },
       { spec: 'app.terminal@full()', label: 'Terminal', section: 'Essentials', requires: ['terminal'] },
-      { spec: 'app.appdrawer@full()', label: 'Apps', section: 'Essentials', requires: ['appLaunch'] },
       { spec: 'app.settings@full()', label: 'Settings', section: 'Essentials' },
       // More
-      { spec: 'app.gallery@full()', label: 'Gallery', section: 'More' },
-      { spec: 'interactive.calculator@full+history+scientific()', label: 'Calculator', section: 'More' },
-      { spec: 'app.browser@full()', label: 'Browser', section: 'More', requires: ['browser'] },
-      { spec: 'input.radio@full()', label: 'Radio', section: 'More', requires: ['audio', 'network'] },
+      // Also in the dashboard dock, so it gives up its Essentials slot.
+      { spec: 'app.appdrawer@full()', label: 'Apps', section: 'More', requires: ['appLaunch'] },
       { spec: 'app.recorder@full()', label: 'Recorder', section: 'More', requires: ['audioCapture'] },
       { spec: 'app.storyteller@full()', label: 'Stories', section: 'More' },
       { spec: 'app.chords@full()', label: 'Chords', section: 'More' },
