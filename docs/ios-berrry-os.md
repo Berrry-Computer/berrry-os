@@ -2135,8 +2135,25 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
     Binding 0.0.0.0 or any other address fails with `EADDRNOTAVAIL`.
   - On top of that listener, `node.js` provides `net.Server`/`net.Socket` and
     a minimal `http.createServer`: one request per connection, `Connection:
-    close`. Outbound `net.connect` is still `ENOTSUP`, and so is
+    close`. Outbound TCP `net.connect` is still `ENOTSUP`, and so is
     `https.createServer`.
+  - Unix-domain sockets (2026-10-26): `unixListen`/`unixConnect` in
+    `ClaudeHost.m` back `net.Server.listen(path)` / `listen({path})` and
+    `net.connect(path)` / `connect({path})`. `address()` is the path,
+    `close()` unlinks it, and accepted sockets have no address, as in Node.
+    A peer's EOF only ends its half, so an `allowHalfOpen` server can still
+    reply (TCP sockets too: the reader thread keeps the fd until JS closes
+    it). Claude Code's uds-messaging inbox now starts ("[uds-messaging]
+    Listening: $TMPDIR/cc-socks/<pid>.sock" instead of "listen ENOTSUP"),
+    and a line injected with `nc -U` is routed to the session queue (checked
+    by hand on the Mac host). Its path must fit in 103 bytes. An app's
+    `/private/var/mobile/.../tmp` is 108 with the socket name, and Claude's
+    fallback `/tmp/cc-socks-<uid>` is not writable on iOS, so `node.js`
+    sets `XDG_RUNTIME_DIR` to the same directory through the `/var` symlink
+    when that fits and the user set neither it nor `CLAUDE_CODE_TMPDIR`. The
+    simulator's container path is too long either way and uses the
+    fallback, which the Mac's `/tmp` allows. `http.request({socketPath})`
+    is still ENOTSUP.
   - Flow: claude starts its localhost callback listener and prints "If the
     browser didn't open, visit: https://claude.com/cai/oauth/authorize?...",
     then "Paste code here if prompted >". The terminal's canonical line mode
@@ -2279,9 +2296,6 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
       and yoga are not wasm in this bundle.
     - Ed25519/X25519, DSA, DH/`createECDH`, `scrypt`, encrypted PEM keys,
       AES-KW and RSA-OAEP labels. The bundle does not use them.
-  - Other gaps seen in `--debug` logs (not fixed):
-    - `[uds-messaging] listen ENOTSUP`: the host does not listen on Unix
-      sockets.
   - Exit and self-signals (fixed 2026-10-26). Claude's `forceExit` ends
     shutdown with `try { process.exit(c) } catch { process.kill(process.pid,
     'SIGKILL') } throw Error('unreachable')`. `process.exit` unwinds with a

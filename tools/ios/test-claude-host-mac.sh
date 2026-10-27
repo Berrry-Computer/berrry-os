@@ -76,6 +76,9 @@ if [ -n "$RG" ]; then
   check "ripgrep first-use test passes (system rg)" "$dbg" 'Ripgrep first use test: PASSED \(mode=system'
   nocheck "Claude's ripgrep runner spawns rg" "$dbg" 'Ripgrep first use test threw|countFilesRoundedRg failed'
 fi
+# The uds-messaging inbox listens on a Unix socket under $TMPDIR/cc-socks.
+check "uds-messaging inbox listens on a Unix socket" "$dbg" '\[uds-messaging\] Listening: /'
+nocheck "no uds-messaging errors" "$dbg" '\[uds-messaging\].*(ENOTSUP|Failed to start|Server error)'
 # Claude's forceExit ends shutdown with process.exit, then
 # process.kill(pid, 'SIGKILL'), then throw Error('unreachable'); the throw
 # must not survive to "Graceful shutdown failed".

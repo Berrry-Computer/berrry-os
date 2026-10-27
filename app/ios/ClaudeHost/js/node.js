@@ -436,6 +436,17 @@ var env = {};
 var hostEnv = H.env || {};
 Object.keys(hostEnv).forEach(function (k) { env[k] = String(hostEnv[k]); });
 env.DISABLE_AUTOUPDATER = env.DISABLE_AUTOUPDATER || '1';
+// Claude Code's uds-messaging inbox binds $XDG_RUNTIME_DIR (else $TMPDIR)
+// + /cc-socks/<pid>.sock, which must fit in 103 bytes, else it falls back to
+// /tmp/cc-socks-<uid>, which an iOS app cannot write. An app's TMPDIR is
+// /private/var/mobile/Containers/Data/Application/<UUID>/tmp/ (108 bytes with
+// the socket name); the same directory through the /var symlink fits.
+(function () {
+  var t = (env.TMPDIR || '').replace(/\/$/, '');
+  if (env.XDG_RUNTIME_DIR || env.CLAUDE_CODE_TMPDIR || t.indexOf('/private/var/') !== 0) return;
+  var tail = '/cc-socks/99999.sock';
+  if ((t + tail).length > 103 && (t.slice(8) + tail).length <= 103) env.XDG_RUNTIME_DIR = t.slice(8);
+})();
 proc.env = new Proxy(env, {
   set: function (t, k, v) { t[k] = String(v); return true; },
   defineProperty: function (t, k, d) { t[k] = String(d.value); return true; },
@@ -1693,7 +1704,7 @@ define('net', function () {
   // ::1 only; accepted connections are real sockets. Outbound client sockets
   // are still unsupported (HTTP goes through fetch).
   var handlers = G.__hostHandlers.net || (G.__hostHandlers.net = Object.create(null));
-  var ERRNO = { 9: 'EBADF', 13: 'EACCES', 22: 'EINVAL', 32: 'EPIPE', 48: 'EADDRINUSE', 49: 'EADDRNOTAVAIL', 54: 'ECONNRESET', 98: 'EADDRINUSE', 99: 'EADDRNOTAVAIL' };
+  var ERRNO = { 2: 'ENOENT', 9: 'EBADF', 13: 'EACCES', 20: 'ENOTDIR', 38: 'ENOTSOCK', 61: 'ECONNREFUSED', 63: 'ENAMETOOLONG', 22: 'EINVAL', 32: 'EPIPE', 48: 'EADDRINUSE', 49: 'EADDRNOTAVAIL', 54: 'ECONNRESET', 98: 'EADDRINUSE', 99: 'EADDRNOTAVAIL' };
   function sysError(errno, syscall, address, port) {
     var code = ERRNO[errno] || 'EUNKNOWN';
     var e = G.__hostErrno(errno, code, code === 'EADDRNOTAVAIL' ? 'address not available (loopback only)' : code.toLowerCase(), syscall, null);
@@ -1708,10 +1719,14 @@ define('net', function () {
       this.localAddress = undefined; this.localPort = undefined; this._id = null; this._refd = false;
       this.bytesRead = 0; this.bytesWritten = 0;
     }
-    _attach(id, address, port, localPort) {
+    _attach(id, address, port, localPort, pipe) {
       var self = this;
-      this._id = id; this.remoteAddress = address; this.remotePort = port; this.remoteFamily = isIPv6(address) ? 'IPv6' : 'IPv4';
-      this.localAddress = isIPv6(address) ? '::1' : '127.0.0.1'; this.localPort = localPort;
+      this._id = id;
+      if (pipe) this._pipe = true;  // Unix socket: no addresses or ports, as in Node
+      else {
+        this.remoteAddress = address; this.remotePort = port; this.remoteFamily = isIPv6(address) ? 'IPv6' : 'IPv4';
+        this.localAddress = isIPv6(address) ? '::1' : '127.0.0.1'; this.localPort = localPort;
+      }
       this._refd = true; G.__hostRef(1);
       handlers[id] = function (sub, ab) {
         if (sub !== 'data') return;
@@ -1719,7 +1734,21 @@ define('net', function () {
         var b = Buffer.from(ab); self.bytesRead += b.length; self.push(b);
       };
     }
-    connect() { var self = this; G.setImmediate(function () { self.destroy(notSupported('connect')); }); return this; }
+    // Only Unix-domain sockets connect (connect(path[, cb]) or
+    // connect({path}[, cb])); TCP stays ENOTSUP.
+    connect() {
+      var self = this, args = Array.prototype.slice.call(arguments);
+      var cb = typeof args[args.length - 1] === 'function' ? args.pop() : null, o = args[0];
+      var path = typeof o === 'string' && !/^\d+$/.test(o) ? o : (o && typeof o === 'object' ? o.path : undefined);
+      if (cb) this.once('connect', cb);
+      if (path == null) { G.setImmediate(function () { self.destroy(notSupported('connect')); }); return this; }
+      var r = H.unixConnect(String(path));
+      if (r[0]) { var err = sysError(r[0], 'connect', String(path)); G.setImmediate(function () { self.destroy(err); }); return this; }
+      this._attach(r[1], undefined, undefined, undefined, true);
+      this.connecting = true;
+      G.setImmediate(function () { if (self.destroyed) return; self.connecting = false; self.emit('connect'); self.emit('ready'); });
+      return this;
+    }
     _read() {}
     _write(c, e, cb) {
       if (this._id == null) return cb(new Error('socket not connected'));
@@ -1737,53 +1766,62 @@ define('net', function () {
     setNoDelay() { return this; } setKeepAlive() { return this; } setTimeout(ms, cb) { if (cb) this.once('timeout', cb); return this; }
     ref() { if (this._id != null && !this._refd) { this._refd = true; G.__hostRef(1); } return this; }
     unref() { if (this._refd) { this._refd = false; G.__hostRef(-1); } return this; }
-    address() { return this._id != null ? { address: this.localAddress, family: this.remoteFamily, port: this.localPort } : {}; }
+    address() { return this._id != null && !this._pipe ? { address: this.localAddress, family: this.remoteFamily, port: this.localPort } : {}; }
   }
   class Server extends EventEmitter {
     constructor(opts, listener) {
       super();
       if (typeof opts === 'function') { listener = opts; opts = {}; }
       if (listener) this.on('connection', listener);
+      this._allowHalfOpen = !!(opts && opts.allowHalfOpen);
       this._id = null; this._address = null; this._wantRef = true; this._refd = false; this.listening = false;
     }
     _setRef(on) { if (on && !this._refd) { this._refd = true; G.__hostRef(1); } else if (!on && this._refd) { this._refd = false; G.__hostRef(-1); } }
     listen() {
       var self = this, args = Array.prototype.slice.call(arguments);
       var cb = typeof args[args.length - 1] === 'function' ? args.pop() : null;
-      var port = 0, host = '', backlog = 0, o = args[0];
+      var port = 0, host = '', backlog = 0, path = null, o = args[0];
       if (o && typeof o === 'object') {
-        if (o.path) { G.setImmediate(function () { self.emit('error', notSupported('listen')); }); return this; }
+        if (o.path) path = String(o.path);
         port = o.port; host = o.host || ''; backlog = o.backlog;
       } else {
         port = o; if (typeof args[1] === 'string') { host = args[1]; backlog = args[2]; } else backlog = args[1];
+        if (typeof port === 'string' && !/^\d+$/.test(port)) path = port;
       }
-      if (typeof port === 'string' && !/^\d+$/.test(port)) { G.setImmediate(function () { self.emit('error', notSupported('listen')); }); return this; }
-      port = +port || 0;
       if (cb) this.once('listening', cb);
-      var r = H.tcpListen(String(host || ''), port, +backlog || 0);
-      if (r[0]) {
-        var err = sysError(r[0], 'listen', host || '127.0.0.1', port);
-        G.setImmediate(function () { self.emit('error', err); });
-        return this;
+      var r, err;
+      if (path != null) {
+        // A Unix-domain socket (Node's pipe server); close() unlinks it.
+        r = H.unixListen(path, +backlog || 0);
+        if (r[0]) err = sysError(r[0], 'listen', path);
+      } else {
+        port = +port || 0;
+        r = H.tcpListen(String(host || ''), port, +backlog || 0);
+        if (r[0]) err = sysError(r[0], 'listen', host || '127.0.0.1', port);
       }
+      if (err) { G.setImmediate(function () { self.emit('error', err); }); return this; }
       this._id = r[1];
-      this._address = { address: host === '::1' ? '::1' : '127.0.0.1', family: host === '::1' ? 'IPv6' : 'IPv4', port: r[2] };
+      this._path = path;
+      this._address = path != null ? path : { address: host === '::1' ? '::1' : '127.0.0.1', family: host === '::1' ? 'IPv6' : 'IPv4', port: r[2] };
       this.listening = true;
       this._setRef(this._wantRef);
       handlers[this._id] = function (sub, connId, address, rport) {
         if (sub !== 'connection') return;
-        var sock = new self._SocketClass();
-        sock._attach(connId, address, rport, self._address && self._address.port);
+        var sock = new self._SocketClass({ allowHalfOpen: self._allowHalfOpen });
+        sock._attach(connId, address, rport, self._address && self._address.port, self._path != null);
         sock.server = self;
         self.emit('connection', sock);
       };
       G.setImmediate(function () { if (self.listening) self.emit('listening'); });
       return this;
     }
-    address() { return this.listening ? Object.assign({}, this._address) : null; }
+    address() { return this.listening ? (typeof this._address === 'string' ? this._address : Object.assign({}, this._address)) : null; }
     close(cb) {
       var self = this, was = this.listening;
-      if (this._id != null) { H.tcpClose(this._id); delete handlers[this._id]; this._id = null; }
+      if (this._id != null) {
+        H.tcpClose(this._id); delete handlers[this._id]; this._id = null;
+        if (this._path != null) { try { need('fs').unlinkSync(this._path); } catch (e) {} this._path = null; }
+      }
       this.listening = false; this._setRef(false);
       G.setImmediate(function () {
         if (cb) { if (was) cb(); else { var e = new Error('Server is not running.'); e.code = 'ERR_SERVER_NOT_RUNNING'; cb(e); } }
@@ -1796,11 +1834,12 @@ define('net', function () {
     getConnections(cb) { G.setImmediate(function () { cb(null, 0); }); return this; }
   }
   Server.prototype._SocketClass = Socket;
+  function connect(o) { var sock = new Socket(o && typeof o === 'object' ? o : undefined); return sock.connect.apply(sock, arguments); }
   if (Symbol.asyncDispose) Server.prototype[Symbol.asyncDispose] = function () { var self = this; return new Promise(function (r) { self.close(function () { r(); }); }); };
   class BlockList { constructor() { this.rules = []; } addAddress() {} addRange() {} addSubnet() {} check() { return false; } }
   class SocketAddress { constructor(o) { Object.assign(this, o); } }
   return { isIP: function (s) { return isIPv4(s) ? 4 : isIPv6(s) ? 6 : 0; }, isIPv4: isIPv4, isIPv6: isIPv6, Socket: Socket, Stream: Socket, Server: Server, BlockList: BlockList, SocketAddress: SocketAddress,
-           createServer: function (o, l) { return new Server(o, l); }, connect: function () { return new Socket().connect(); }, createConnection: function () { return new Socket().connect(); },
+           createServer: function (o, l) { return new Server(o, l); }, connect: connect, createConnection: connect,
            getDefaultAutoSelectFamily: function () { return true; }, setDefaultAutoSelectFamily: function () {}, getDefaultAutoSelectFamilyAttemptTimeout: function () { return 250; }, setDefaultAutoSelectFamilyAttemptTimeout: function () {} };
 });
 define('tls', function () {

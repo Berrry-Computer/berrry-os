@@ -26,6 +26,7 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <zlib.h>
 #include <compression.h>
 #include <dlfcn.h>
@@ -1079,7 +1080,8 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
 // Just enough of net.Server for local callbacks (Claude Code's OAuth login
 // listens on 127.0.0.1:<random> for the browser redirect). Loopback only:
 // a request for any other address is refused with EADDRNOTAVAIL, so the app
-// never opens a port on the network. Client sockets stay unsupported.
+// never opens a port on the network. Unix-domain sockets listen and connect;
+// TCP client sockets stay unsupported.
 // Events (kind "net"): server id: ("connection", connId, address, port) and
 // ("error", errno); connection id: ("data", ArrayBuffer | null at EOF).
 // The accept/read thread that owns an fd is the only one that closes it,
@@ -1100,6 +1102,18 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
         for (NSNumber *fd in _sockets.allValues) shutdown(fd.intValue, SHUT_RDWR);
         [_sockets removeAllObjects];
     }
+}
+
+static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
+    memset(a, 0, sizeof *a);
+    const char *p = path.fileSystemRepresentation;
+    size_t n = strlen(p);
+    if (!n || n >= sizeof a->sun_path) return NO;
+    a->sun_family = AF_UNIX;
+    memcpy(a->sun_path, p, n);
+    *len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + n + 1);
+    a->sun_len = (uint8_t)*len;
+    return YES;
 }
 
 - (void)installNet:(JSValue *)host {
@@ -1132,6 +1146,39 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
         int ident = [s registerSocket:fd];
         [s acceptOn:ident fd:fd];
         return @[@0, @(ident), @(bound)];
+    };
+    // Unix-domain sockets (Claude Code's uds-messaging inbox, and peers
+    // connecting to it). A path, so nothing reaches the network.
+    // -> [errno, id]
+    host[@"unixListen"] = ^NSArray *(NSString *path, int backlog) {
+        BerrryClaudeHost *s = weakSelf;
+        struct sockaddr_un a; socklen_t len;
+        if (!unixAddress(path, &a, &len)) return @[@(ENAMETOOLONG), @0];
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd < 0) return @[@(errno), @0];
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+        if (bind(fd, (struct sockaddr *)&a, len) || listen(fd, backlog > 0 ? backlog : 16)) { int e = errno; close(fd); return @[@(e), @0]; }
+        int ident = [s registerSocket:fd];
+        [s acceptOn:ident fd:fd];
+        return @[@0, @(ident)];
+    };
+    // Connecting to a local socket does not wait on anything remote: done
+    // synchronously, then read like an accepted connection.
+    host[@"unixConnect"] = ^NSArray *(NSString *path) {
+        BerrryClaudeHost *s = weakSelf;
+        struct sockaddr_un a; socklen_t len;
+        if (!unixAddress(path, &a, &len)) return @[@(ENAMETOOLONG), @0];
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd < 0) return @[@(errno), @0];
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+        int r;
+        do r = connect(fd, (struct sockaddr *)&a, len); while (r && errno == EINTR);
+        if (r) { int e = errno; close(fd); return @[@(e), @0]; }
+        int ident = [s registerSocket:fd];
+        [s readSocket:ident fd:fd];
+        return @[@0, @(ident)];
     };
     host[@"tcpWrite"] = ^int(int ident, JSValue *data) {
         BerrryClaudeHost *s = weakSelf;
@@ -1186,7 +1233,8 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
             int one = 1;
             setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
             char addr[INET6_ADDRSTRLEN] = "127.0.0.1"; int rport = 0;
-            if (ss.ss_family == AF_INET6) { inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&ss)->sin6_addr, addr, sizeof addr); rport = ntohs(((struct sockaddr_in6 *)&ss)->sin6_port); }
+            if (ss.ss_family == AF_UNIX) addr[0] = 0;
+            else if (ss.ss_family == AF_INET6) { inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&ss)->sin6_addr, addr, sizeof addr); rport = ntohs(((struct sockaddr_in6 *)&ss)->sin6_port); }
             else { inet_ntop(AF_INET, &((struct sockaddr_in *)&ss)->sin_addr, addr, sizeof addr); rport = ntohs(((struct sockaddr_in *)&ss)->sin_port); }
             s = weakSelf;
             if (!s) { close(c); break; }
@@ -1217,6 +1265,15 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
             NSData *d = n > 0 ? [NSData dataWithBytes:buf length:n] : nil;
             [s post:^{ [s emitData:@"net" id:@(ident) kind:@"data" data:d]; }];
             if (n <= 0) break;
+        }
+        // EOF from the peer only ends its half (allowHalfOpen: the reply is
+        // still written). Keep the fd until JS closes it; a peer that went
+        // away makes those writes fail with EPIPE.
+        for (BOOL open = YES; open; ) {
+            BerrryClaudeHost *s = weakSelf;
+            open = s && [s socket:ident is:fd];
+            s = nil;
+            if (open) usleep(200000);
         }
         [weakSelf forgetSocket:ident fd:fd];
         close(fd);

@@ -326,6 +326,39 @@ function waitFor(em, ev, pred, ms) {
     });
   }
 
+  // Unix-domain sockets, as Claude Code's uds-messaging inbox uses them:
+  // listen on a path, a peer connects and writes a line, close unlinks.
+  {
+    const net = require('net');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uds-'));
+    const sock = path.join(dir, 's.sock');
+    await t('net.Server on a Unix socket: listen, connect, echo, close unlinks', async () => {
+      const srv = net.createServer({ allowHalfOpen: true }, (c) => {
+        let got = '';
+        c.on('data', (d) => { got += d; });
+        c.on('end', () => { c.end('echo:' + got); });
+      });
+      await new Promise((r, j) => { srv.once('error', j); srv.listen(sock, r); });
+      eq(srv.address(), sock, 'address() is the path');
+      eq(fs.statSync(sock).isSocket(), true, 'socket file');
+      const reply = await new Promise((resolve, reject) => {
+        const c = net.connect({ path: sock }, () => { c.end('hi\n'); });
+        let out = ''; c.on('data', (d) => { out += d; }); c.on('end', () => resolve(out)); c.on('error', reject);
+      });
+      eq(reply, 'echo:hi\n', 'reply');
+      await new Promise((r) => srv.close(r));
+      eq(fs.existsSync(sock), false, 'unlinked on close');
+    });
+    await t('net.connect to a missing / stale Unix socket', async () => {
+      const err = (p) => new Promise((resolve) => { const c = net.createConnection(p); c.on('connect', () => resolve('connected')); c.on('error', (e) => resolve(e.code)); });
+      eq(await err(sock), 'ENOENT', 'missing');
+      fs.writeFileSync(sock, '');
+      const stale = await err(sock);
+      eq(stale === 'ECONNREFUSED' || stale === 'ENOTSOCK', true, 'not a listening socket (' + stale + ')');
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+  }
+
   // Bun.spawn as Claude Code uses it (host only: the Bun shim). Its ripgrep
   // first-use test reads `stdout.text()`; embedded-ripgrep mode spawns
   // process.execPath with argv0 'rg', which must run the tool named argv0.
