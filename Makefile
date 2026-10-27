@@ -122,10 +122,13 @@ dex:
 # Step 3: Package APK
 apk: ndk dex
 	@mkdir -p $(OUT)/apk
-	# Compile resources (minimal - just manifest)
+	# Compile resources (the launcher icon; regenerate with
+	# tools/android/make-launcher-icon.sh)
+	$(AAPT2) compile --dir app/res -o $(OUT)/res.zip
 	$(AAPT2) link \
 		-o $(OUT)/apk/base.apk \
 		--manifest app/src/main/AndroidManifest.xml \
+		$(OUT)/res.zip \
 		-I $(PLATFORM) \
 		--min-sdk-version 28 \
 		--target-sdk-version 28 \
@@ -211,9 +214,11 @@ loader-manifest:
 loader-apk: ndk dex loader-manifest
 	@rm -rf $(OUT)/loader $(OUT)/loader_contents
 	@mkdir -p $(OUT)/loader
+	$(AAPT2) compile --dir app/res -o $(OUT)/res.zip
 	$(AAPT2) link \
 		-o $(OUT)/loader/base.apk \
 		--manifest $(OUT)/AndroidManifest-loader.xml \
+		$(OUT)/res.zip \
 		-I $(PLATFORM) \
 		--min-sdk-version 28 \
 		--target-sdk-version 28 \
