@@ -9,6 +9,7 @@ static JSValue js_ctx_fill_rect(JSContext *ctx, JSValueConst this_val, int argc,
 static JSValue js_ctx_fill_round_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_ctx_stroke_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_ctx_set_line_width(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_ctx_set_antialias(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_ctx_draw_line(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_ctx_fill_circle(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_ctx_draw_circle(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
@@ -81,6 +82,33 @@ static JSValue js_ctx_set_alpha(JSContext *ctx, JSValueConst this_val, int argc,
     return JS_UNDEFINED;
 }
 
+JSValue js_new_uint8array(JSContext *ctx, const void *data, size_t len) {
+    JSValue buf = JS_NewArrayBufferCopy(ctx, (const uint8_t *)(data ? data : ""), len);
+    if (JS_IsException(buf)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_NULL;
+    }
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue ctor = JS_GetPropertyStr(ctx, global, "Uint8Array");
+    JS_FreeValue(ctx, global);
+    JSValue arr = JS_CallConstructor(ctx, ctor, 1, (JSValueConst *)&buf);
+    JS_FreeValue(ctx, ctor);
+    JS_FreeValue(ctx, buf);
+    if (JS_IsException(arr)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_NULL;
+    }
+    return arr;
+}
+
+int js_http_opts_binary(JSContext *ctx, int argc, JSValueConst *argv) {
+    if (argc < 2 || !JS_IsObject(argv[1]) || JS_IsFunction(ctx, argv[1])) return 0;
+    JSValue v = JS_GetPropertyStr(ctx, argv[1], "binary");
+    int on = JS_IsBool(v) && JS_ToBool(ctx, v);
+    JS_FreeValue(ctx, v);
+    return on;
+}
+
 int js_int_arg(JSContext *ctx, JSValueConst *argv, int idx, int def) {
     int32_t v = def;
     JS_ToInt32(ctx, &v, argv[idx]);
@@ -141,6 +169,14 @@ static JSValue js_ctx_set_line_width(JSContext *ctx, JSValueConst this_val, int 
         }
     }
     render_profile_finish(r, RENDER_OP_SET_LINE_WIDTH, profile_started);
+    return JS_UNDEFINED;
+}
+
+/* ctx.setAntialias(on): AA edges for this widget's polygons, lines and
+ * circles until the frame ends (BERRRY_ANTIALIAS sets the default). */
+static JSValue js_ctx_set_antialias(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc > 0) runner(ctx)->antialias = JS_ToBool(ctx, argv[0]);
     return JS_UNDEFINED;
 }
 
@@ -341,6 +377,7 @@ JSValue make_ctx(JSContext *ctx) {
     JS_SetPropertyStr(ctx, obj, "fillRoundRect", JS_NewCFunction(ctx, js_ctx_fill_round_rect, "fillRoundRect", 5));
     JS_SetPropertyStr(ctx, obj, "strokeRect", JS_NewCFunction(ctx, js_ctx_stroke_rect, "strokeRect", 4));
     JS_SetPropertyStr(ctx, obj, "setLineWidth", JS_NewCFunction(ctx, js_ctx_set_line_width, "setLineWidth", 1));
+    JS_SetPropertyStr(ctx, obj, "setAntialias", JS_NewCFunction(ctx, js_ctx_set_antialias, "setAntialias", 1));
     JS_SetPropertyStr(ctx, obj, "drawLine", JS_NewCFunction(ctx, js_ctx_draw_line, "drawLine", 4));
     JS_SetPropertyStr(ctx, obj, "fillCircle", JS_NewCFunction(ctx, js_ctx_fill_circle, "fillCircle", 3));
     JS_SetPropertyStr(ctx, obj, "drawCircle", JS_NewCFunction(ctx, js_ctx_draw_circle, "drawCircle", 3));

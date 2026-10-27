@@ -25,6 +25,7 @@ typedef struct {
     char *method;
     char *headers;
     char *post_body;
+    int binary;
     net_callback_t cb;
     void *userdata;
 } RequestParams;
@@ -197,7 +198,41 @@ static void* worker_thread(void* arg) {
         is = (*env)->CallObjectMethod(env, conn, getES);
     }
 
-    if (is && !(*env)->ExceptionCheck(env)) {
+    if (is && !(*env)->ExceptionCheck(env) && params->binary) {
+        /* Raw bytes: InputStream.read(byte[]) until EOF. HttpURLConnection
+         * already inflated a gzip Content-Encoding it asked for itself. */
+        jclass is_class = (*env)->GetObjectClass(env, is);
+        jmethodID is_read = (*env)->GetMethodID(env, is_class, "read", "([B)I");
+        jmethodID is_close = (*env)->GetMethodID(env, is_class, "close", "()V");
+        jbyteArray chunk = (*env)->NewByteArray(env, 32768);
+        size_t cap = 65536, len = 0;
+        char *buf = (char *)malloc(cap);
+        while (buf) {
+            jint n = (*env)->CallIntMethod(env, is, is_read, chunk);
+            if ((*env)->ExceptionCheck(env)) {
+                (*env)->ExceptionClear(env);
+                resp.error = strdup("Network error");
+                break;
+            }
+            if (n < 0) break;
+            if (len + (size_t)n + 1 > cap) {
+                while (len + (size_t)n + 1 > cap) cap *= 2;
+                char *grown = (char *)realloc(buf, cap);
+                if (!grown) { free(buf); buf = NULL; break; }
+                buf = grown;
+            }
+            (*env)->GetByteArrayRegion(env, chunk, 0, n, (jbyte *)(buf + len));
+            len += (size_t)n;
+        }
+        if (buf) buf[len] = '\0';
+        resp.body = buf;
+        resp.body_len = buf ? (int)len : 0;
+        (*env)->CallVoidMethod(env, is, is_close);
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        (*env)->DeleteLocalRef(env, chunk);
+        (*env)->DeleteLocalRef(env, is_class);
+        (*env)->DeleteLocalRef(env, is);
+    } else if (is && !(*env)->ExceptionCheck(env)) {
         /* InputStreamReader(is) */
         jclass isr_class = (*env)->FindClass(env, "java/io/InputStreamReader");
         jmethodID isr_ctor = (*env)->GetMethodID(env, isr_class, "<init>",
@@ -284,12 +319,14 @@ cleanup:
 
 void net_request(const char *url, const char *method,
                  const char *headers, const char *post_body,
+                 int binary,
                  net_callback_t cb, void *userdata) {
     RequestParams* params = (RequestParams*)calloc(1, sizeof(RequestParams));
     params->url = strdup(url);
     params->method = strdup(method ? method : "GET");
     params->headers = headers ? strdup(headers) : NULL;
     params->post_body = post_body ? strdup(post_body) : NULL;
+    params->binary = binary;
     params->cb = cb;
     params->userdata = userdata;
 

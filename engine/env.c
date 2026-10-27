@@ -404,6 +404,7 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, fs, "readDirStat", JS_NewCFunction(ctx, js_env_fs_read_dir_stat, "readDirStat", 1));
     JS_SetPropertyStr(ctx, fs, "write", JS_NewCFunction(ctx, js_env_fs_write, "write", 2));
     JS_SetPropertyStr(ctx, fs, "writeBytes", JS_NewCFunction(ctx, js_env_fs_write_bytes, "writeBytes", 2));
+    JS_SetPropertyStr(ctx, fs, "readBytes", JS_NewCFunction(ctx, js_env_fs_read_bytes, "readBytes", 1));
     JS_SetPropertyStr(ctx, fs, "unlink", JS_NewCFunction(ctx, js_env_fs_unlink, "unlink", 1));
     JS_SetPropertyStr(ctx, env, "fs", fs);
 

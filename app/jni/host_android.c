@@ -775,6 +775,7 @@ typedef struct HttpBox {
     JSContext *ctx;
     JSValue cb;
     int dead;
+    int binary;     /* opts.binary: res.bytes instead of body/json */
 } HttpBox;
 static HttpBox *g_http;
 
@@ -793,9 +794,10 @@ static void http_done(NetResponse *resp, void *ud) {
         set_int(ctx, res, "status", resp ? resp->status : 0);
         const char *body = resp && resp->body ? resp->body : "";
         size_t len = resp && resp->body && resp->body_len > 0 ? (size_t)resp->body_len : strlen(body);
-        JS_SetPropertyStr(ctx, res, "body", JS_NewStringLen(ctx, body, len));
+        JS_SetPropertyStr(ctx, res, "body", b->binary ? JS_NewString(ctx, "") : JS_NewStringLen(ctx, body, len));
+        if (b->binary) JS_SetPropertyStr(ctx, res, "bytes", js_new_uint8array(ctx, body, len));
         JSValue json = JS_NULL;
-        if (len > 0) {
+        if (len > 0 && !b->binary) {
             char *copy = (char *)malloc(len + 1);
             if (copy) {
                 memcpy(copy, body, len);
@@ -890,9 +892,10 @@ static JSValue android_http(JSContext *ctx, int argc, JSValueConst *argv) {
     if (b) {
         b->ctx = ctx;
         b->cb = JS_IsFunction(ctx, cb) ? JS_DupValue(ctx, cb) : JS_UNDEFINED;
+        b->binary = js_http_opts_binary(ctx, argc, argv);
         b->next = g_http;
         g_http = b;
-        net_request(url, method ? method : "GET", headers, body, http_done, b);
+        net_request(url, method ? method : "GET", headers, body, b->binary, http_done, b);
     }
     free(url);
     free(method);

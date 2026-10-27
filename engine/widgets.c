@@ -458,6 +458,7 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     int old_clip_h = r->clip_h;
     int old_draw_offset_x = r->draw_offset_x;
     int old_draw_offset_y = r->draw_offset_y;
+    int old_antialias = r->antialias;   /* a child's ctx.setAntialias stays its own */
 
     int clip_x = old_draw_offset_x + x;
     int clip_y = old_draw_offset_y + y;
@@ -656,6 +657,7 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     r->clip_h = old_clip_h;
     r->draw_offset_x = old_draw_offset_x;
     r->draw_offset_y = old_draw_offset_y;
+    r->antialias = old_antialias;
 
     JS_SetPropertyStr(ctx, (JSValue)this_val, "w", old_w);
     JS_SetPropertyStr(ctx, (JSValue)this_val, "h", old_h);

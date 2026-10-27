@@ -347,6 +347,7 @@ JSValue berrry_ios_http(JSContext *ctx, int argc, JSValueConst *argv) {
     NSURL *URL = url ? [NSURL URLWithString:url] : nil;
     JSValue callback = argc > 2 ? argv[2] : argc > 1 ? argv[1] : JS_UNDEFINED;
     callback = JS_IsFunction(ctx, callback) ? JS_DupValue(ctx, callback) : JS_UNDEFINED;
+    int binary = js_http_opts_binary(ctx, argc, argv);
     NSMutableURLRequest *request = URL ? [NSMutableURLRequest requestWithURL:URL] : nil;
     request.timeoutInterval = 30;
     if (argc > 1 && JS_IsObject(argv[1]) && !JS_IsFunction(ctx, argv[1])) {
@@ -376,10 +377,11 @@ JSValue berrry_ios_http(JSContext *ctx, int argc, JSValueConst *argv) {
             NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
             JS_SetPropertyStr(ctx, result, "status", JS_NewInt32(ctx, (int)status));
             const char *bytes = data.length ? data.bytes : "";
-            JS_SetPropertyStr(ctx, result, "body", JS_NewStringLen(ctx, bytes, data.length));
+            JS_SetPropertyStr(ctx, result, "body", binary ? JS_NewString(ctx, "") : JS_NewStringLen(ctx, bytes, data.length));
+            if (binary) JS_SetPropertyStr(ctx, result, "bytes", js_new_uint8array(ctx, bytes, data.length));
             NSMutableData *terminated = [NSMutableData dataWithData:data ?: [NSData data]];
             [terminated appendBytes:"" length:1];
-            JSValue json = JS_ParseJSON(ctx, terminated.bytes, data.length, "<http>");
+            JSValue json = binary ? JS_NULL : JS_ParseJSON(ctx, terminated.bytes, data.length, "<http>");
             if (JS_IsException(json)) { JS_FreeValue(ctx, JS_GetException(ctx)); json = JS_NULL; }
             JS_SetPropertyStr(ctx, result, "json", json);
             JS_SetPropertyStr(ctx, result, "error", error ? JS_NewString(ctx, error.localizedDescription.UTF8String) : JS_NULL);
@@ -755,6 +757,7 @@ static const BerrryHost *ios_host(void) {
         .layers_present = ios_layers_present,
         .raster_color = 1, // the screen shows color: keep setColor RGB, draw images in color
         .data_root_for_writes = 1, // the app bundle is read-only
+        .js_memory_limit = (size_t)256 * 1024 * 1024, // Android's heap: map tiles outgrow 16MB
         .keyboard_inset = berrry_ios_keyboard_inset,
         .gestures = ios_gestures,
         .keyboard_request = berrry_ios_keyboard_request,

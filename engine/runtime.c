@@ -293,6 +293,7 @@ static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JS
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "keyboardVisible", JS_NewBool(ctx, 0));
     set_system_keyboard_inset(ctx, env_obj, host_keyboard_inset());
     reset_hit_zones(r);
+    r->antialias = r->antialias_default;
     {
         JSValue v = kernel_call(ctx, "frameBegin", 0, NULL);
         JS_FreeValue(ctx, v);
@@ -495,6 +496,9 @@ int create_js_context(Runner *r, JSRuntime **rtp, JSContext **ctxp) {
         return -1;
     }
     size_t mem_limit = g_host->js_memory_limit;
+    /* Host review of a heavy widget (dev/mapcompare) needs Android's heap. */
+    int env_mem_mb = parse_positive_int(getenv("BERRRY_JS_MEMORY_MB"));
+    if (env_mem_mb > 0) mem_limit = (size_t)env_mem_mb * 1024 * 1024;
     JS_SetMemoryLimit(rt, mem_limit ? mem_limit : (size_t)16 * 1024 * 1024);
     JS_SetMaxStackSize(rt, 1024 * 1024);
     JSContext *ctx = JS_NewContext(rt);
@@ -830,7 +834,7 @@ int initialize_runner(Runner *r, const Options *opts) {
     r->refresh_started_ms = 0;
     { const char *rd = getenv("BERRRY_KINDLE_REPORT_DIRTY"); r->report_dirty = rd ? atoi(rd) : 0; }
     { const char *rp = getenv("BERRRY_KINDLE_PROFILE_RENDER"); r->profile_render = rp ? atoi(rp) : 0; }
-    { const char *aa = getenv("BERRRY_ANTIALIAS"); r->antialias = aa ? atoi(aa) : 0; }
+    { const char *aa = getenv("BERRRY_ANTIALIAS"); r->antialias = r->antialias_default = aa ? atoi(aa) : 0; }
     r->profile_phase = -1;
     dirty_init(r);
     mark_dirty_all(r);

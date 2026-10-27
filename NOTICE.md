@@ -414,6 +414,17 @@ at play time; no audio is redistributed by this repo or its release artifacts.
 | Beethoven, Moonlight Sonata (III) | Paul Pitman / Musopen | Public Domain Mark 1.0 | https://archive.org/details/MoonlightSonata_845 |
 | Beethoven, Symphony No. 5 (I) | Musopen | Public Domain Mark 1.0 | https://archive.org/details/SymphonyNo.5 |
 
+### Map tiles
+
+The Map app (`apps/internet/map@full`, via `lib/_maptiles.js`) fetches vector
+tiles at run time from OpenFreeMap (https://openfreemap.org) and caches them
+under `vibe/data/cache/maptiles/`; no map data is in this repo or its release
+artifacts. The data is © OpenStreetMap contributors, ODbL 1.0
+(https://www.openstreetmap.org/copyright), in the OpenMapTiles schema
+(https://openmaptiles.org, CC-BY 4.0); the app shows
+"© OpenStreetMap · OpenMapTiles" on the map. Search uses the OSM Nominatim API.
+A different tile host is set in `vibe/data/map/tiles.json`.
+
 `third_party/wpe/` holds an unused experiment with the WPE WebKit port
 (BSD/LGPL). It is gitignored and not linked into any current build.
 

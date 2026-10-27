@@ -387,7 +387,10 @@ static void http_dispatch(JSContext *ctx, Runner *r, HttpReq *req, int exit_code
     }
 
     JS_SetPropertyStr(ctx, resp, "status", JS_NewInt32(ctx, status));
-    JS_SetPropertyStr(ctx, resp, "body", JS_NewStringLen(ctx, body, body_len));
+    JS_SetPropertyStr(ctx, resp, "body", req->binary ? JS_NewString(ctx, "") : JS_NewStringLen(ctx, body, body_len));
+    if (req->binary) {
+        JS_SetPropertyStr(ctx, resp, "bytes", js_new_uint8array(ctx, body, body_len));
+    }
     if (exit_code != 0 && status == 0) {
         char err[128];
         snprintf(err, sizeof(err), "curl exit %d", exit_code);
@@ -396,7 +399,7 @@ static void http_dispatch(JSContext *ctx, Runner *r, HttpReq *req, int exit_code
         JS_SetPropertyStr(ctx, resp, "error", JS_NULL);
     }
 
-    JSValue json = JS_ParseJSON(ctx, body, body_len, "<http>");
+    JSValue json = req->binary ? JS_NULL : JS_ParseJSON(ctx, body, body_len, "<http>");
     if (JS_IsException(json)) {
         JS_FreeValue(ctx, JS_GetException(ctx));
         json = JS_NULL;
@@ -539,6 +542,11 @@ static JSValue kindle_http(JSContext *ctx, int argc, JSValueConst *argv) {
     argvv[n++] = "30";
     argvv[n++] = "-w";
     argvv[n++] = HTTP_STATUS_MARKER "%{http_code}";
+    int binary = js_http_opts_binary(ctx, argc, argv);
+    if (binary) {
+        /* Tile servers send gzip; let curl inflate it. */
+        argvv[n++] = "--compressed";
+    }
     if (method && *method) {
         argvv[n++] = "-X";
         argvv[n++] = method;
@@ -587,6 +595,7 @@ static JSValue kindle_http(JSContext *ctx, int argc, JSValueConst *argv) {
     req->len = 0;
     req->cap = 0;
     req->callback = callback;
+    req->binary = binary;
     req->url = xstrdup(url);
     r->http_active++;
     printf("http_start pid=%d url=%s\n", (int)pid, url);
@@ -2678,9 +2687,11 @@ int main(int argc, char **argv) {
             goto done;
     }
 
-    /* One-shot mode: let in-flight env.http requests land, then repaint once. */
-    if (r.http_active > 0) {
-        long long http_deadline = monotonic_ms() + 15000;
+    /* One-shot mode: let in-flight env.http requests land, then repaint. A
+     * repaint may start the next requests (a TileJSON reply, then its tiles),
+     * so follow a few rounds within the same deadline. */
+    long long http_deadline = monotonic_ms() + 15000;
+    for (int round = 0; round < 4 && r.http_active > 0 && monotonic_ms() < http_deadline; round++) {
         int settled = 0;
         while (r.http_active > 0 && monotonic_ms() < http_deadline) {
             struct pollfd hfds[MAX_HTTP_REQS];

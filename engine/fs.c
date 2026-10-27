@@ -643,6 +643,41 @@ JSValue js_env_fs_write_bytes(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewInt32(ctx, wrote);
 }
 
+/* env.fs.readBytes(path) -> Uint8Array | null. Binary-safe read (map tiles,
+ * images); same path rule as stat: absolute as-is, else under the data dir. */
+#define FS_READ_BYTES_MAX (16 * 1024 * 1024)
+JSValue js_env_fs_read_bytes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) {
+        return JS_NULL;
+    }
+    Runner *r = runner(ctx);
+    const char *arg = JS_ToCString(ctx, argv[0]);
+    if (!arg) {
+        return JS_NULL;
+    }
+    char *path = resolve_env_fs_path(r, arg, 1);
+    JS_FreeCString(ctx, arg);
+    FILE *f = path ? fopen(path, "rb") : NULL;
+    free(path);
+    if (!f) {
+        return JS_NULL;
+    }
+    JSValue out = JS_NULL;
+    if (fseek(f, 0, SEEK_END) == 0) {
+        long size = ftell(f);
+        if (size >= 0 && size <= FS_READ_BYTES_MAX && fseek(f, 0, SEEK_SET) == 0) {
+            uint8_t *buf = (uint8_t *)malloc(size ? (size_t)size : 1);
+            if (buf && fread(buf, 1, (size_t)size, f) == (size_t)size) {
+                out = js_new_uint8array(ctx, buf, (size_t)size);
+            }
+            free(buf);
+        }
+    }
+    fclose(f);
+    return out;
+}
+
 JSValue js_env_fs_unlink(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 1) {

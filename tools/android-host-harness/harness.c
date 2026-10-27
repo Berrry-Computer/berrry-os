@@ -195,8 +195,8 @@ static Pending g_net[64];
 static int g_net_n, g_net_requests;
 void net_init(struct android_app *a) { (void)a; }
 void net_request(const char *url, const char *method, const char *headers, const char *body,
-                 net_callback_t cb, void *ud) {
-    (void)url; (void)method; (void)headers; (void)body;
+                 int binary, net_callback_t cb, void *ud) {
+    (void)url; (void)method; (void)headers; (void)body; (void)binary;
     g_net_requests++;
     if (g_net_n < 64) { g_net[g_net_n].cb = cb; g_net[g_net_n].ud = ud; g_net_n++; }
 }

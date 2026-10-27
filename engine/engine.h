@@ -189,6 +189,7 @@ typedef struct {
     size_t cap;
     char *url;
     JSValue callback;
+    int binary;     /* opts.binary: deliver res.bytes, not body/json */
 } HttpReq;
 
 typedef struct {
@@ -371,7 +372,8 @@ typedef struct Runner {
     unsigned char *fb_map;   /* the mmap; r->base is a RAM backbuffer */
     int drew_anything;
     int profile_render;
-    int antialias;        /* BERRRY_ANTIALIAS=1: AA edges on polygons, lines, circles */
+    int antialias;        /* AA edges on polygons, lines, circles (ctx.setAntialias) */
+    int antialias_default; /* BERRRY_ANTIALIAS=1; each frame starts from it */
     int profile_phase;
     long long profile_us[RENDER_PHASE_COUNT][RENDER_OP_COUNT];
     unsigned int profile_calls[RENDER_PHASE_COUNT][RENDER_OP_COUNT];
@@ -758,6 +760,10 @@ JSValue js_env_image(JSContext *ctx, JSValueConst this_val, int argc, JSValueCon
 Runner *runner(JSContext *ctx);
 JSValue js_print(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 int js_int_arg(JSContext *ctx, JSValueConst *argv, int idx, int def);
+/* A Uint8Array holding a copy of data (JS_NULL on failure). */
+JSValue js_new_uint8array(JSContext *ctx, const void *data, size_t len);
+/* env.http(url, opts, cb): opts.binary === true (hosts deliver res.bytes). */
+int js_http_opts_binary(JSContext *ctx, int argc, JSValueConst *argv);
 JSValue make_ctx(JSContext *ctx);
 
 /* terminal.c */
@@ -885,6 +891,7 @@ JSValue js_env_fs_read_dir_stat(JSContext *ctx, JSValueConst this_val, int argc,
 JSValue js_env_fs_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_fs_write_bytes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_fs_unlink(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_fs_read_bytes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_file_exists(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_store(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic);
 
