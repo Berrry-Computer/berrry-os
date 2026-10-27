@@ -1,6 +1,7 @@
 #import <XCTest/XCTest.h>
 #import "../TerminalSession.h"
 #import "../CommandCodex.h"
+#import "TerminalScreen.h"
 #include <unistd.h>
 
 // Embedded OpenAI Codex CLI (CodexEmbedded.framework). Skipped when the
@@ -179,6 +180,66 @@
     [self send:@"echo still-alive\r" terminal:terminal];
     XCTAssertTrue([[self read:terminal until:@"still-alive\r\n" timeout:5] containsString:@"still-alive"]);
     [terminal stop]; close(terminal.clientFD);
+}
+
+// Bare `codex` is the interactive ratatui TUI: isatty/termios/TIOCGWINSZ on
+// fds 0-2 are the terminal session's, keys arrive raw, SIGWINCH redraws, and
+// Ctrl-C on the sign-in step quits back to the shell. No credentials: the
+// first screen is sign-in; the API-key step is entered and left with Esc.
+- (void)testBareCodexRunsInteractiveSignIn {
+    BerrryTerminalSession *terminal = [self terminal];
+    [self send:@"unset OPENAI_API_KEY\r" terminal:terminal];
+    [self read:terminal until:@"\r\n$ " timeout:5];
+    BerrryTestScreen *screen = [[BerrryTestScreen alloc] initWithSession:terminal columns:90 rows:30];
+    [screen type:@"codex\r"];
+    XCTAssertNotNil([screen waitFor:@"Sign in with ChatGPT" seconds:120], @"%@\n%@", screen.text, screen.transcript);
+    XCTAssertFalse([screen.transcript containsString:@"stdin is not a terminal"], @"%@", screen.transcript);
+    [screen pumpFor:2];
+    XCTAssertTrue([[screen lineContaining:@"Sign in with ChatGPT"] hasPrefix:@"> 1."], @"%@", screen.text);
+
+    [screen type:@"\x1b[B"]; // Down
+    XCTAssertNotNil([screen waitForLine:@"> 2." containing:@"Device Code" seconds:20], @"%@", screen.text);
+    [screen type:@"\x1b[B"];
+    XCTAssertNotNil([screen waitForLine:@"> 3." containing:@"API key" seconds:20], @"%@", screen.text);
+    [screen type:@"\x1b[A"]; // Up
+    XCTAssertNotNil([screen waitForLine:@"> 2." containing:@"Device Code" seconds:20], @"%@", screen.text);
+    [screen type:@"\x1b[B"];
+    XCTAssertNotNil([screen waitForLine:@"> 3." containing:@"API key" seconds:20], @"%@", screen.text);
+
+    NSUInteger mark = screen.transcript.length; // resize: SIGWINCH, a redraw at the new size
+    [screen resizeColumns:70 rows:24];
+    XCTAssertNotNil([screen waitForOutput:@"Sign in with ChatGPT" after:mark seconds:20], @"%@", screen.text);
+    XCTAssertNotNil([screen waitForLine:@"> 3." containing:@"API key" seconds:5], @"%@", screen.text);
+
+    [screen type:@"\r"]; // Enter: the API key entry step
+    XCTAssertNotNil([screen waitFor:@"Paste or type your API key" seconds:20], @"%@", screen.text);
+    [screen type:@"\x1b"]; // Esc: back to the sign-in choices
+    XCTAssertNotNil([screen waitFor:@"Sign in with ChatGPT" seconds:20], @"%@", screen.text);
+    [screen pumpFor:0.5];
+    XCTAssertFalse([screen.text containsString:@"Paste or type your API key"], @"%@", screen.text);
+
+    mark = screen.transcript.length;
+    [screen type:@"\x03"]; // Ctrl-C is Codex's quit key here
+    XCTAssertTrue([screen waitForPromptAfter:mark seconds:30], @"%@", screen.text);
+    XCTAssertFalse([[screen.transcript substringFromIndex:mark] containsString:@"[exit "], @"%@", screen.transcript);
+    XCTAssertFalse(screen.alternateScreen);
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:self.authFile]);
+    [self send:@"echo after-codex\r" terminal:terminal];
+    XCTAssertNotNil([screen waitFor:@"after-codex\n$" seconds:5], @"%@", screen.text);
+    // Terminal state does not leak into the next (non-terminal) run.
+    [self send:@"codex --version\r" terminal:terminal];
+    XCTAssertNotNil([screen waitFor:@"codex-cli 0.164.0" seconds:60], @"%@", screen.text);
+    [screen saveTranscript:@"codex-sign-in"];
+    [terminal stop]; close(terminal.clientFD);
+}
+
+- (void)testCodexTerminalArgumentsAreTheInteractiveForms {
+    for (NSArray *arguments in @[@[@"codex"], @[@"codex", @"fix the build"], @[@"codex", @"resume"],
+                                 @[@"codex", @"-m", @"gpt-5", @"hi"], @[@"codex", @"--", @"exec"]])
+        XCTAssertTrue(BerrryCodexArgumentsUseTerminal(arguments), @"%@", arguments);
+    for (NSArray *arguments in @[@[@"codex", @"exec", @"hi"], @[@"codex", @"--version"], @[@"codex", @"-h"],
+                                 @[@"codex", @"login", @"status"], @[@"codex", @"mcp", @"list"], @[@"codex", @"resume", @"--help"]])
+        XCTAssertFalse(BerrryCodexArgumentsUseTerminal(arguments), @"%@", arguments);
 }
 
 - (NSString *)read:(BerrryTerminalSession *)terminal until:(NSString *)needle timeout:(NSTimeInterval)timeout {

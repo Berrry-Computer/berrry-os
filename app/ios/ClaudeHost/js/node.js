@@ -508,7 +508,9 @@ proc.nextTick = function (fn) {
 proc[Symbol.toStringTag] = 'Object'; // keep axios off its node http adapter; it uses fetch
 G.process = proc;
 
-// Signals are never delivered; listeners just register.
+// Signals are never delivered; listeners just register. The one exception is
+// SIGWINCH: the native terminal reports size changes as a 'tty' event, which
+// becomes stdout/stderr 'resize' (what Ink listens to) plus process SIGWINCH.
 // stdout / stderr: Writable streams over native write.
 function makeWritable(fd) {
   var Writable = stream().Writable;
@@ -546,6 +548,12 @@ function makeWritable(fd) {
   return w;
 }
 function flushStdio() {}
+G.__hostHandlers.tty[0] = function (kind) {
+  if (kind !== 'resize') return;
+  if (stdout) stdout.emit('resize');
+  if (stderr) stderr.emit('resize');
+  proc.emit('SIGWINCH');
+};
 var stdout = null, stderr = null, stdin = null;
 Object.defineProperty(proc, 'stdout', { get: function () { return stdout || (stdout = makeWritable(1)); }, configurable: true });
 Object.defineProperty(proc, 'stderr', { get: function () { return stderr || (stderr = makeWritable(2)); }, configurable: true });
@@ -569,7 +577,10 @@ function makeStdin() {
   r.fd = 0;
   r.isTTY = H.isatty(0);
   r.isRaw = false;
-  r.setRawMode = function (mode) { r.isRaw = !!mode; return r; };
+  r.setRawMode = function (mode) {
+    if (r.isRaw !== !!mode) { r.isRaw = !!mode; if (r.isTTY) H.setRawMode(r.isRaw); }
+    return r;
+  };
   r.ref = function () { if (started && !refd && !r.readableEnded) { refd = true; G.__hostRef(1); } return r; };
   r.unref = function () { if (refd) { refd = false; G.__hostRef(-1); } return r; };
   var origPause = r.pause;
@@ -1154,7 +1165,7 @@ define('child_process', function () {
 define('tty', function () {
   return {
     isatty: function (fd) { return H.isatty(fd); },
-    ReadStream: class ReadStream extends stream().Readable { constructor() { super(); this.isTTY = true; } setRawMode() { return this; } },
+    ReadStream: class ReadStream extends stream().Readable { constructor(fd) { super(); if (fd === 0 || fd == null) return proc.stdin; this.isTTY = true; } setRawMode() { return this; } },
     WriteStream: class WriteStream extends stream().Writable { constructor(fd) { super(); return makeWritable(fd); } },
   };
 });

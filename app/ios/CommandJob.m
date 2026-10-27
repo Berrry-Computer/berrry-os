@@ -433,10 +433,14 @@ static NSData *readStream(int fd) {
     }
 }
 - (void)resizeColumns:(int)columns rows:(int)rows {
+    BOOL changed;
     @synchronized (BerrryCommandJob.class) {
-        _columns = MAX(1, MIN(9999, columns));
-        _rows = MAX(1, MIN(9999, rows));
+        columns = MAX(1, MIN(9999, columns)); rows = MAX(1, MIN(9999, rows));
+        changed = columns != _columns || rows != _rows;
+        _columns = columns; _rows = rows;
     }
+    dispatch_block_t handler = changed ? self.resizeHandler : nil;
+    if (handler) handler();
 }
 - (void)cancel {
     @synchronized (self) {

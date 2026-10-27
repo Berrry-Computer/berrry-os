@@ -6,6 +6,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <unistd.h>
 
 typedef int (*CodexRun)(int, const char *const *, const char *const *, const char *, int, int, int);
@@ -24,6 +25,48 @@ typedef void (*CodexCancel)(int);
 @end
 
 static BerrryCommandJob *activeCodexJob;
+static int activeTerminalRun; // nonzero while the active run owns the human terminal
+
+// Looked up by the framework's terminal stand-in (cli/src/ios_terminal.c in
+// the Codex patch): fds 0-2 are this terminal while a nonzero run is returned.
+__attribute__((visibility("default"), used))
+int berrry_codex_terminal(int *columns, int *rows) {
+    @synchronized (BerrryCodexLibrary.class) {
+        if (!activeCodexJob || !activeTerminalRun) return 0;
+        [activeCodexJob getColumns:columns rows:rows];
+        return activeTerminalRun;
+    }
+}
+// tcsetattr on the stand-in: raw (no ICANON) or cooked line discipline.
+__attribute__((visibility("default"), used))
+void berrry_codex_terminal_raw(int raw) {
+    @synchronized (BerrryCodexLibrary.class) {
+        if (activeTerminalRun) activeCodexJob.rawTerminalInput = raw != 0;
+    }
+}
+
+BOOL BerrryCodexArgumentsUseTerminal(NSArray<NSString *> *arguments) {
+    // The interactive TUI: no subcommand (optionally a prompt), resume, fork or
+    // cloud. Everything else (exec, login, ...) keeps plain pipes, so e.g.
+    // `codex login --with-api-key` still reads a typed key from stdin.
+    static NSSet<NSString *> *other;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        other = [NSSet setWithArray:@[@"agents", @"tcp-tunnel", @"exec", @"e", @"review", @"login", @"logout",
+            @"mcp", @"plugin", @"app-server", @"remote-control", @"app", @"completion", @"update", @"doctor",
+            @"sandbox", @"debug", @"execpolicy", @"apply", @"a", @"queue", @"archive", @"delete",
+            @"migrate-rollouts", @"migrate-nfs-db", @"unarchive", @"responses-api-proxy", @"stdio-to-uds",
+            @"exec-server", @"features", @"help"]];
+    });
+    NSString *command = nil;
+    for (NSUInteger i = 1; i < arguments.count; i++) {
+        NSString *argument = arguments[i];
+        if ([argument isEqual:@"--"]) break;
+        if ([@[@"-h", @"--help", @"-V", @"--version"] containsObject:argument]) return NO; // also `resume --help`
+        if (!command && ![argument hasPrefix:@"-"]) command = argument;
+    }
+    return !command || ![other containsObject:command];
+}
 
 // `sh -c SCRIPT` (Codex's shell tool; the Rust side maps bash/zsh -lc to it)
 // runs SCRIPT like the Berrry terminal runs a typed line, except that `;`,
@@ -113,7 +156,7 @@ static BerrryCommandJob *fail(NSError **error, int code, NSString *message) {
     return nil;
 }
 
-static NSDictionary<NSString *, NSString *> *codexEnvironment(NSDictionary<NSString *, NSString *> *environment) {
+static NSDictionary<NSString *, NSString *> *codexEnvironment(NSDictionary<NSString *, NSString *> *environment, BOOL terminal) {
     NSMutableDictionary<NSString *, NSString *> *result = [(environment ?: NSProcessInfo.processInfo.environment) mutableCopy];
     if (!result[@"CODEX_HOME"].length) {
         NSString *home = result[@"HOME"].length ? result[@"HOME"] : NSHomeDirectory();
@@ -121,8 +164,11 @@ static NSDictionary<NSString *, NSString *> *codexEnvironment(NSDictionary<NSStr
     }
     [NSFileManager.defaultManager createDirectoryAtPath:result[@"CODEX_HOME"]
                             withIntermediateDirectories:YES attributes:nil error:nil];
-    // No PTY: keep Codex's non-interactive renderers off ANSI color probing.
-    if (!result[@"TERM"].length) result[@"TERM"] = @"dumb";
+    // The TUI draws for the terminal's xterm emulation (whatever TERM the app
+    // inherited, e.g. "dumb" under Xcode); other runs keep their
+    // non-interactive renderers off ANSI color probing.
+    if (terminal) result[@"TERM"] = @"xterm-256color";
+    else if (!result[@"TERM"].length) result[@"TERM"] = @"dumb";
     return result;
 }
 
@@ -157,20 +203,34 @@ BerrryCommandJob *BerrryStartCodexCommandWithSize(NSArray<NSString *> *arguments
         if (job.cancelled) return 130;
         BerrryCodexLibrary *library = loadLibrary(path);
         if (library.failure) { dprintf(errors, "codex: %s\n", library.failure.UTF8String); return 126; }
-        CStrings strings = cStrings(argvStrings, codexEnvironment(job.environment));
+        BOOL terminal = BerrryCodexArgumentsUseTerminal(argvStrings);
+        CStrings strings = cStrings(argvStrings, codexEnvironment(job.environment, terminal));
+        static int runs;
+        if (terminal) {
+            // crossterm learns about a resize from SIGWINCH (signal-hook); with
+            // no handler installed the signal is ignored.
+            __weak BerrryCommandJob *weakJob = job;
+            job.resizeHandler = ^{
+                BOOL active;
+                @synchronized (BerrryCodexLibrary.class) { active = activeTerminalRun && activeCodexJob == weakJob; }
+                if (active) kill(getpid(), SIGWINCH);
+            };
+        }
         // The cancel flag is process-wide; it only changes under this lock and
         // only for the active job, so a late Ctrl-C cannot leak into the next run.
         @synchronized (BerrryCodexLibrary.class) {
             activeCodexJob = job;
+            activeTerminalRun = terminal ? (runs = runs % 1000000 + 1) : 0;
             if (library.cancel) library.cancel(job.cancelled ? 1 : 0);
         }
         int status = library.run((int)argvStrings.count, (const char *const *)strings.argv,
                                  (const char *const *)strings.envp, job.workingDirectory.fileSystemRepresentation,
                                  input, output, errors);
         @synchronized (BerrryCodexLibrary.class) {
-            activeCodexJob = nil;
+            activeCodexJob = nil; activeTerminalRun = 0;
             if (library.cancel) library.cancel(0);
         }
+        job.resizeHandler = nil; job.rawTerminalInput = NO;
         freeCStrings(strings);
         return status;
     } cancel:^{

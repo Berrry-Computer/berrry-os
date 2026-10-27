@@ -46,27 +46,24 @@ BerrryCommandJob *BerrryStartClaudeCommandWithSize(NSArray<NSString *> *argument
                             "Copy cli.js there (it is not shipped with Berrry) or set BERRRY_CLAUDE_CLI.\n", script.UTF8String);
             return 127;
         }
-        // Bare `claude` means the interactive Ink UI, which needs a raw TTY this
-        // host does not have yet; non-interactive Claude Code would sit 3s
-        // waiting for piped stdin and then fail with a --print error.
-        if (argv.count == 1) {
-            dprintf(errors, "claude: the interactive Claude Code screen is not available on iOS yet.\n"
-                            "  claude -p \"prompt\"     one answer, then exit\n"
-                            "  claude auth login      sign in with your Claude account\n"
-                            "  claude auth status     show who is signed in\n"
-                            "  claude --help          all options\n");
-            return 2;
-        }
         BerrryProcessAPI api = {claudeStartChild, berrry_process_cancel, berrry_process_wait};
+        NSMutableDictionary<NSString *, NSString *> *hostEnvironment = [job.environment mutableCopy];
+        hostEnvironment[@"TERM"] = @"xterm-256color"; // the terminal's emulation, not the app's inherited TERM
         BerrryClaudeHost *host = [[BerrryClaudeHost alloc] initWithHostDirectory:hostDirectory script:script arguments:argv
-            environment:job.environment directory:job.workingDirectory input:input output:output errors:errors processAPI:api];
+            environment:hostEnvironment directory:job.workingDirectory input:input output:output errors:errors processAPI:api];
         __weak BerrryCommandJob *weakJob = job;
         host.terminalSize = ^(int *c, int *r) { [weakJob getColumns:c rows:r]; };
-        host.interactive = NO; // line-mode terminal; raw TTY/Ink UI is not wired yet
+        // The human terminal is the tty: Ink's raw mode switches its line
+        // discipline, and a size change reaches Ink as stdout 'resize'.
+        host.interactive = YES;
+        host.setRawMode = ^(BOOL raw) { weakJob.rawTerminalInput = raw; };
+        __weak BerrryClaudeHost *weakHost = host;
+        job.resizeHandler = ^{ [weakHost terminalResized]; };
         host.reportTiming = job.environment[@"CLAUDE_HOST_TIMING"].length > 0;
         @synchronized (lock) { running = host; }
         @synchronized (BerrryClaudeHost.class) { activeClaudeJob = job; }
         int status = job.cancelled ? 130 : [host run];
+        job.resizeHandler = nil; job.rawTerminalInput = NO;
         @synchronized (BerrryClaudeHost.class) { activeClaudeJob = nil; }
         @synchronized (lock) { running = nil; }
         return status;

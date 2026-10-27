@@ -39,6 +39,14 @@ typedef int (^BerrryEmbeddedCommand)(BerrryCommandJob *job, NSArray<NSString *> 
                                  error:(NSError **)error;
 + (instancetype)startEmbeddedArguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment columns:(int)columns rows:(int)rows runner:(BerrryEmbeddedCommand)runner cancel:(dispatch_block_t)cancel error:(NSError **)error;
 - (void)resizeColumns:(int)columns rows:(int)rows;
+// Terminal line discipline the program asked for (termios stand-in for the
+// human terminal; there is no PTY). NO: the terminal edits a line, echoes it
+// and turns Ctrl-C into cancel. YES (raw, like cfmakeraw minus OPOST): bytes go
+// through unedited and unechoed, and Ctrl-C/Ctrl-D are ordinary input.
+@property(atomic) BOOL rawTerminalInput;
+// Called after resizeColumns:rows: changes this job's size, on the resizing
+// thread and outside any lock (a SIGWINCH stand-in). Must not block.
+@property(atomic, copy) dispatch_block_t resizeHandler;
 // For isolated runners that run children in sequence: publish the cwd/env the
 // next child and, after completion, the caller should continue with.
 - (void)adoptWorkingDirectory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment;

@@ -194,19 +194,43 @@ index 2af8624b65..7d0ed9ece1 100644
      path_entry_guard: Option<Arg0PathEntryGuard>,
      current_exe: Option<PathBuf>,
 diff --git a/codex-rs/cli/Cargo.toml b/codex-rs/cli/Cargo.toml
-index cad79b2cb2..d9bd352c2b 100644
+index cad79b2cb2..1389dcb536 100644
 --- a/codex-rs/cli/Cargo.toml
 +++ b/codex-rs/cli/Cargo.toml
-@@ -126,6 +126,9 @@ windows-sys = { workspace = true, features = [
+@@ -126,6 +126,12 @@ windows-sys = { workspace = true, features = [
      "Win32_System_Threading",
  ] }
  
 +[target.'cfg(target_os = "ios")'.dependencies]
 +codex-utils-pty = { workspace = true }
 +
++[build-dependencies]
++cc = "1"
++
  [dev-dependencies]
  app_test_support = { workspace = true }
  assert_cmd = { workspace = true }
+diff --git a/codex-rs/cli/build.rs b/codex-rs/cli/build.rs
+index abccc48bb6..478c4c9a9d 100644
+--- a/codex-rs/cli/build.rs
++++ b/codex-rs/cli/build.rs
+@@ -2,4 +2,16 @@ fn main() {
+     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+         println!("cargo:rustc-link-arg=-ObjC");
+     }
++    // Berrry OS: the in-process terminal stand-in (see src/ios_terminal.c). It
++    // must be force-loaded so its isatty/termios/ioctl win over libSystem's for
++    // every crate linked into the image.
++    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
++        println!("cargo:rerun-if-changed=src/ios_terminal.c");
++        cc::Build::new()
++            .file("src/ios_terminal.c")
++            .cargo_metadata(false)
++            .compile("berrry_ios_terminal");
++        let out = std::env::var("OUT_DIR").unwrap_or_default();
++        println!("cargo:rustc-link-arg-bins=-Wl,-force_load,{out}/libberrry_ios_terminal.a");
++    }
+ }
 diff --git a/codex-rs/cli/src/ios_embedded.rs b/codex-rs/cli/src/ios_embedded.rs
 new file mode 100644
 index 0000000000..5d7bb57394
@@ -449,6 +473,118 @@ index 0000000000..5d7bb57394
 +        unsafe { libc::write(output, bytes.as_ptr().cast(), bytes.len()) };
 +        code
 +    })
++}
+diff --git a/codex-rs/cli/src/ios_terminal.c b/codex-rs/cli/src/ios_terminal.c
+new file mode 100644
+index 0000000000..ffc37c0085
+--- /dev/null
++++ b/codex-rs/cli/src/ios_terminal.c
+@@ -0,0 +1,106 @@
++// Terminal stand-in for the interactive TUI on iOS (Berrry OS). The app runs
++// Codex in-process with fds 0/1/2 swapped to the terminal job's pipes; there is
++// no PTY. While the host reports that the current run belongs to its human
++// terminal (berrry_codex_terminal), these definitions make fds 0-2 look like
++// that terminal to everything linked into this image (Rust std is_terminal,
++// crossterm via rustix): isatty is true, tcgetattr/tcsetattr keep one termios
++// per run and report raw/cooked to the host, and TIOCGWINSZ is the host's live
++// size. Other fds, and every call while no terminal run is active, go to
++// libSystem. The definitions are hidden: they bind only inside this image, and
++// the app keeps libSystem's. Resize arrives as SIGWINCH raised by the host.
++#include <dlfcn.h>
++#include <stdarg.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <termios.h>
++#include <unistd.h>
++
++#define HIDDEN __attribute__((visibility("hidden")))
++
++typedef int (*TerminalHook)(int *columns, int *rows);
++typedef void (*RawHook)(int raw);
++
++static void *libsystem(const char *name) {
++    static void *handle;
++    if (!handle) handle = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_NOLOAD);
++    return handle ? dlsym(handle, name) : NULL;
++}
++
++static struct termios state;
++static int state_run;
++
++// Nonzero run serial while the current run is attached to the human terminal.
++static int terminal_run(int fd, int *columns, int *rows) {
++    static TerminalHook hook;
++    if (fd < 0 || fd > 2) return 0;
++    if (!hook) hook = (TerminalHook)dlsym(RTLD_DEFAULT, "berrry_codex_terminal");
++    int c = 80, r = 24;
++    int run = hook ? hook(&c, &r) : 0;
++    if (columns) *columns = c;
++    if (rows) *rows = r;
++    if (run && run != state_run) { // a new run starts on a sane cooked line
++        memset(&state, 0, sizeof state);
++        state.c_iflag = BRKINT | ICRNL | IXON | IXANY | IMAXBEL | IUTF8;
++        state.c_oflag = OPOST | ONLCR;
++        state.c_cflag = CREAD | CS8 | HUPCL;
++        state.c_lflag = ECHOKE | ECHOE | ECHOK | ECHO | ECHOCTL | ISIG | ICANON | IEXTEN | PENDIN;
++        const cc_t defaults[] = {[VEOF] = 4, [VEOL] = 0xff, [VEOL2] = 0xff, [VERASE] = 0x7f,
++            [VWERASE] = 23, [VKILL] = 21, [VREPRINT] = 18, [VINTR] = 3, [VQUIT] = 0x1c,
++            [VSUSP] = 26, [VDSUSP] = 25, [VSTART] = 17, [VSTOP] = 19, [VLNEXT] = 22,
++            [VDISCARD] = 15, [VMIN] = 1, [VTIME] = 0, [VSTATUS] = 20};
++        memcpy(state.c_cc, defaults, sizeof defaults);
++        state.c_ispeed = state.c_ospeed = B38400;
++        state_run = run;
++    }
++    return run;
++}
++
++HIDDEN int isatty(int fd) {
++    static int (*real)(int);
++    if (terminal_run(fd, NULL, NULL)) return 1;
++    if (!real) real = (int (*)(int))libsystem("isatty");
++    return real ? real(fd) : 0;
++}
++
++HIDDEN int tcgetattr(int fd, struct termios *termios) {
++    static int (*real)(int, struct termios *);
++    if (terminal_run(fd, NULL, NULL)) { *termios = state; return 0; }
++    if (!real) real = (int (*)(int, struct termios *))libsystem("tcgetattr");
++    return real ? real(fd, termios) : -1;
++}
++
++HIDDEN int tcsetattr(int fd, int action, const struct termios *termios) {
++    static int (*real)(int, int, const struct termios *);
++    static RawHook raw;
++    if (terminal_run(fd, NULL, NULL)) {
++        state = *termios;
++        if (!raw) raw = (RawHook)dlsym(RTLD_DEFAULT, "berrry_codex_terminal_raw");
++        if (raw) raw(!(state.c_lflag & ICANON));
++        return 0;
++    }
++    if (!real) real = (int (*)(int, int, const struct termios *))libsystem("tcsetattr");
++    return real ? real(fd, action, termios) : -1;
++}
++
++HIDDEN int ioctl(int fd, unsigned long request, ...) {
++    static int (*real)(int, unsigned long, ...);
++    va_list list;
++    va_start(list, request);
++    void *argument = va_arg(list, void *); // every request used here takes a pointer
++    va_end(list);
++    int columns, rows;
++    if (terminal_run(fd, &columns, &rows)) {
++        if (request == TIOCGWINSZ) {
++            struct winsize *size = argument;
++            memset(size, 0, sizeof *size);
++            size->ws_col = (unsigned short)columns; size->ws_row = (unsigned short)rows;
++            return 0;
++        }
++        if (request == TIOCGETA) return tcgetattr(fd, argument);
++        if (request == TIOCSETA || request == TIOCSETAW || request == TIOCSETAF)
++            return tcsetattr(fd, TCSANOW, argument);
++        if (request == TIOCSWINSZ) return 0;
++    }
++    if (!real) real = (int (*)(int, unsigned long, ...))libsystem("ioctl");
++    return real ? real(fd, request, argument) : -1;
 +}
 diff --git a/codex-rs/cli/src/login.rs b/codex-rs/cli/src/login.rs
 index b6836c33ef..aff6fc707c 100644

@@ -1337,7 +1337,8 @@ function handleTerminalKeyInput(env, s, tab, frame) {
         } else if (key === 'Delete') {
             frameTermKey(frame, env, 'delete', tab);
         } else if (key === 'Escape') {
-            s.keyboardOpen = false;
+            // The on-screen keyboard's Esc is a key for the program (Claude,
+            // Codex and Fx use it to cancel / go back); keep the keyboard up.
             frameTermWrite(frame, env, '\x1b', tab);
         } else if (alt && keyCode === KEYCODE.SPACE) {
             frameTermWrite(frame, env, '\x1b[Z', tab);
@@ -1540,6 +1541,9 @@ function handleTerminalInput(env, frame) {
 
     if (handleTerminalKeyInput(env, s, tab, frame)) changed = true;
     if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('terminal');
+    // An Escape that got this far (the keyboard's kbd:escape) went to the PTY:
+    // claim it, or the runtime's default Back pops the terminal off the stack.
+    if (key === 'Escape') return claimed(changed);
     return changed;
 }
 
@@ -1659,7 +1663,7 @@ module.exports = {
         // / Info). When they don't fit the band, collapse to a single hamburger
         // that opens an overflow dropdown (drawn last, below).
         var profile = terminalProfile(env);
-        var titleBase = profile === 'codex' ? 'Codex' : (profile === 'claude' ? 'Claude' : (profile === 'fx' ? 'Fx' : 'Term'));
+        var titleBase = profile === 'codex' ? 'Codex' : (profile === 'claude' ? 'Claude' : (profile === 'fx' ? 'Fx' : 'Terminal'));
         var title = s.tabCount > 1 ? titleBase + ' ' + (tab + 1) + '/' + s.tabCount : titleBase;
         var acts = headerActions(env, s);
         var overflow = !headerActionsFit(ctx, env, title, acts);

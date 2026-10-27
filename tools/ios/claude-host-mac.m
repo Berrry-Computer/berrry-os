@@ -7,11 +7,14 @@
 //   JSC_useJIT=false build/claude-host-mac/claude-host ...   (iOS-like: no JIT)
 #import <Foundation/Foundation.h>
 #import "ClaudeHost.h"
+#import <objc/runtime.h>
 #include <spawn.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <termios.h>
+#include <sys/ioctl.h>
 
 extern char **environ;
 
@@ -65,6 +68,32 @@ int main(int argc, char **argv) {
         BerrryClaudeHost *host = [[BerrryClaudeHost alloc] initWithHostDirectory:hostDir script:cli arguments:args
             environment:NSProcessInfo.processInfo.environment directory:@(cwd) input:0 output:1 errors:2 processAPI:api];
         host.interactive = isatty(1) && isatty(0);
+        // The app's terminal session plays the tty; here it is the real one.
+        static struct termios saved;
+        static BOOL raw;
+        if (host.interactive) {
+            tcgetattr(0, &saved);
+            host.terminalSize = ^(int *c, int *r) {
+                struct winsize ws;
+                if (!ioctl(1, TIOCGWINSZ, &ws) && ws.ws_col && ws.ws_row) { *c = ws.ws_col; *r = ws.ws_row; }
+            };
+            host.setRawMode = ^(BOOL on) {
+                struct termios t = saved; // libuv UV_TTY_MODE_RAW
+                if (on) {
+                    t.c_iflag &= ~(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
+                    t.c_oflag |= ONLCR; t.c_cflag |= CS8;
+                    t.c_lflag &= ~(ECHO | ICANON | IEXTEN | ISIG);
+                    t.c_cc[VMIN] = 1; t.c_cc[VTIME] = 0;
+                }
+                tcsetattr(0, TCSADRAIN, &t); raw = on;
+            };
+            atexit_b(^{ if (raw) tcsetattr(0, TCSADRAIN, &saved); });
+            signal(SIGWINCH, SIG_IGN);
+            dispatch_source_t winch = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGWINCH, 0, dispatch_get_main_queue());
+            dispatch_source_set_event_handler(winch, ^{ [host terminalResized]; });
+            dispatch_resume(winch);
+            objc_setAssociatedObject(host, "winch", winch, OBJC_ASSOCIATION_RETAIN);
+        }
         host.reportTiming = timing;
         __block int status = 0;
         // The app runs the host on an 8 MiB embedded-command thread; match it.

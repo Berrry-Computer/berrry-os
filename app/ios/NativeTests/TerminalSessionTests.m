@@ -1,6 +1,7 @@
 #include <sys/stat.h>
 #import <XCTest/XCTest.h>
 #import "../TerminalSession.h"
+#import "TerminalScreen.h"
 #import "../CommandFx.h"
 #import "../CommandMixed.h"
 #include <unistd.h>
@@ -411,6 +412,46 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     XCTAssertFalse([[self read:terminal until:@"\r\n$ "] containsString:@"[exit "]);
     [self send:@"echo after-tui\r" terminal:terminal];
     XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"\r\nafter-tui\r\n"]);
+    [terminal stop]; close(terminal.clientFD);
+}
+// The same bare `fx`, through the terminal widget's VT parser: the TUI draws
+// its screen, keys edit the draft, resize redraws, and Ctrl-C twice quits.
+- (void)testBareFxDrawsItsScreenIntoTheTerminalEmulator {
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    XCTAssertNotNil(terminal); if (!terminal) return;
+    BerrryTestScreen *screen = [[BerrryTestScreen alloc] initWithSession:terminal columns:72 rows:20];
+    XCTAssertNotNil([screen waitFor:@"$" seconds:5]);
+    [screen type:@"export AI_GATEWAY_API_KEY=berrry-terminal-placeholder\r"];
+    [screen pumpFor:0.5];
+    NSUInteger mark = screen.transcript.length;
+    [screen type:@"fx\r"];
+    XCTAssertNotNil([screen waitForOutput:@"\x1b[?2004h" after:mark seconds:60], @"%@", screen.text);
+    [screen pumpFor:2];
+    NSString *first = screen.text;
+    NSLog(@"fx first screen:\n%@", first);
+    NSUInteger drawn = 0;
+    for (NSString *line in [first componentsSeparatedByString:@"\n"]) if (line.length) drawn++;
+    XCTAssertTrue([first containsString:@"Run /help for commands"], @"%@", first);
+    XCTAssertGreaterThanOrEqual(drawn, 3u, @"%@", first);
+
+    [screen type:@"draft"];
+    XCTAssertNotNil([screen waitFor:@"draft" seconds:10], @"%@", screen.text);
+    [screen type:@"\x1b[D\x1b[DX"]; // Left, Left, insert: the cursor moved inside the draft
+    XCTAssertNotNil([screen waitFor:@"draXft" seconds:10], @"%@", screen.text);
+
+    mark = screen.transcript.length;
+    [screen resizeColumns:60 rows:18];
+    XCTAssertNotNil([screen waitForOutput:@"draXft" after:mark seconds:10], @"%@", screen.text);
+
+    [screen type:@"\x03"]; // Ctrl-C clears the draft, Fx keeps running
+    [screen pumpFor:1];
+    XCTAssertFalse([screen.text containsString:@"draXft"], @"%@", screen.text);
+    mark = screen.transcript.length;
+    [screen type:@"\x03"]; // a second Ctrl-C on an empty prompt quits
+    XCTAssertTrue([screen waitForPromptAfter:mark seconds:20], @"%@", screen.text);
+    XCTAssertFalse([[screen.transcript substringFromIndex:mark] containsString:@"[exit "], @"%@", screen.transcript);
+    XCTAssertFalse(screen.alternateScreen);
+    [screen saveTranscript:@"fx-screen"];
     [terminal stop]; close(terminal.clientFD);
 }
 - (void)testFxSetupTakesMaskedKeyAndStuckFxCanBeInterrupted {

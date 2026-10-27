@@ -262,6 +262,10 @@ static NSArray *statArray(const struct stat *st) {
 - (void)cancel {
     [_condition lock]; _cancelled = YES; [_condition signal]; [_condition unlock];
 }
+- (void)terminalResized {
+    __weak BerrryClaudeHost *weakSelf = self;
+    [self post:^{ [weakSelf emit:@"tty" id:@0 args:@[@"resize"]]; }];
+}
 - (void)emit:(NSString *)kind id:(NSNumber *)ident args:(NSArray *)args {
     if (!ident) return;
     NSMutableArray *all = [NSMutableArray arrayWithObjects:kind, ident, nil];
@@ -464,6 +468,10 @@ static NSArray *statArray(const struct stat *st) {
         int c = 80, r = 24;
         if (s.terminalSize) s.terminalSize(&c, &r);
         return @[@(c), @(r)];
+    };
+    host[@"setRawMode"] = ^(BOOL raw) {
+        BerrryClaudeHost *s = weakSelf;
+        if (s.setRawMode) s.setRawMode(raw);
     };
     host[@"uname"] = ^NSArray *{
         struct utsname u; uname(&u);

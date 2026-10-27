@@ -1,6 +1,7 @@
 #import <XCTest/XCTest.h>
 #import "../TerminalSession.h"
 #import "../CommandClaude.h"
+#import "TerminalScreen.h"
 #include <unistd.h>
 
 #if BERRRY_CLAUDE_HOST
@@ -54,6 +55,20 @@ static NSString *FlatBundle(void) {
     return [NSFileManager.defaultManager fileExistsAtPath:BerrryClaudeScriptPath(@{})];
 }
 
+// Terminal output as text. Claude runs on a tty: it colors its output, draws
+// spaces as column jumps and resets its modes after the last newline. So the
+// prompt reset counts as a line break, a column jump as one space, and other
+// CSI/OSC sequences are dropped.
+static NSString *Plain(NSString *text) {
+    static NSRegularExpression *csi, *column;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ column = [NSRegularExpression regularExpressionWithPattern:@"\x1b\\[[0-9]*G" options:0 error:nil];
+                            csi = [NSRegularExpression regularExpressionWithPattern:@"\x1b(\\[[0-?]*[ -/]*[@-~]|\\][^\x07\x1b]*(\x07|\x1b\\\\)|[78()=>][0-9A-B]?)" options:0 error:nil]; });
+    text = [text stringByReplacingOccurrencesOfString:@BERRRY_TERMINAL_PROMPT_RESET withString:@"\r\n" options:NSLiteralSearch range:NSMakeRange(0, text.length)];
+    text = [column stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0, text.length) withTemplate:@" "];
+    return [csi stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0, text.length) withTemplate:@""];
+}
+
 // Waits for needle and then for the shell prompt after it (the job finished).
 - (NSString *)read:(BerrryTerminalSession *)terminal finishing:(NSString *)needle seconds:(double)seconds {
     return [self read:terminal until:needle seconds:seconds prompt:YES];
@@ -70,16 +85,16 @@ static NSString *FlatBundle(void) {
         char bytes[4096]; ssize_t count;
         while ((count = read(terminal.clientFD, bytes, sizeof(bytes))) > 0) [data appendBytes:bytes length:count];
         text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
-        NSString *plain = [text stringByReplacingOccurrencesOfString:@BERRRY_TERMINAL_PROMPT_RESET withString:@"" options:NSLiteralSearch range:NSMakeRange(0, text.length)];
+        NSString *plain = Plain(text);
         NSRange at = [plain rangeOfString:needle];
-        if (at.location != NSNotFound && (!prompt || [[plain substringFromIndex:NSMaxRange(at)] containsString:@"\r\n$ "])) return text;
+        if (at.location != NSNotFound && (!prompt || [[plain substringFromIndex:NSMaxRange(at)] containsString:@"\r\n$ "])) return plain;
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
     } while (deadline.timeIntervalSinceNow > 0);
-    NSString *plain = [text stringByReplacingOccurrencesOfString:@BERRRY_TERMINAL_PROMPT_RESET withString:@"" options:NSLiteralSearch range:NSMakeRange(0, text.length)];
+    NSString *plain = Plain(text);
     NSData *tail = [[plain substringFromIndex:plain.length > 60 ? plain.length - 60 : 0] dataUsingEncoding:NSUTF8StringEncoding];
     XCTFail(@"Missing %@ (prompt=%d, found=%d, tail=%@) in %@", needle, prompt,
             [plain rangeOfString:needle].location != NSNotFound, tail, text);
-    return text;
+    return plain;
 }
 
 - (void)type:(NSString *)line terminal:(BerrryTerminalSession *)terminal {
@@ -200,6 +215,62 @@ static NSString *FlatBundle(void) {
     [self type:@"claude auth status\r" terminal:terminal];
     out = [self read:terminal finishing:@"\"authMethod\": \"claude.ai\"" seconds:120];
     [terminal stop]; close(terminal.clientFD);
+}
+// Bare `claude` is the interactive Ink TUI: raw-mode keys, the terminal size
+// and resize reach it, and its own double Ctrl-C quits back to the shell.
+// First-run onboarding only (no credentials): theme picker, then login method.
+- (void)testBareClaudeRunsInteractiveOnboarding {
+    if (!self.haveBundle || !self.haveFlatBundle) { XCTSkip(@"no flattened Claude Code bundle (tools/ios/prepare-claude-ios.sh)"); }
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
+    BerrryTestScreen *screen = [[BerrryTestScreen alloc] initWithSession:terminal columns:90 rows:28];
+    XCTAssertNotNil([screen waitFor:@"$" seconds:5]);
+    NSString *config = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
+    [screen type:@"unset ANTHROPIC_API_KEY\r"];
+    [screen pumpFor:0.5];
+    [screen type:[NSString stringWithFormat:@"export CLAUDE_CONFIG_DIR=%@\r", config]];
+    [screen pumpFor:0.5];
+    [screen type:@"claude\r"];
+    NSString *text = [screen waitFor:@"Choose the text style" seconds:180];
+    XCTAssertNotNil(text, @"%@", screen.text);
+    XCTAssertFalse([screen.transcript containsString:@"not available on iOS"], @"%@", screen.transcript);
+    XCTAssertTrue([[screen lineContaining:@"❯"] containsString:@"Dark mode"], @"%@", screen.text);
+    [screen pumpFor:3]; // Ink turns raw mode on after its first frame
+
+    [screen type:@"\x1b[B"]; // Down: the selection moves, nothing is echoed
+    XCTAssertNotNil([screen waitFor:@"❯   Light mode" seconds:20], @"%@", screen.text);
+    XCTAssertFalse([screen.text containsString:@"^[[B"], @"%@", screen.text);
+
+    NSUInteger wide = [screen lineContaining:@"╌╌╌"].length;
+    NSUInteger mark = screen.transcript.length; // resize: Ink redraws its rules at the new width
+    [screen resizeColumns:70 rows:24];
+    XCTAssertNotNil([screen waitForOutput:@"╌╌╌" after:mark seconds:20], @"%@", screen.text);
+    [screen pumpFor:1];
+    NSUInteger narrow = [screen lineContaining:@"╌╌╌"].length;
+    XCTAssertTrue(wide > 80 && narrow > 60 && narrow <= 70, @"%lu -> %lu\n%@", (unsigned long)wide, (unsigned long)narrow, screen.text);
+    XCTAssertTrue([screen.text containsString:@"❯   Light mode"], @"%@", screen.text);
+
+    [screen type:@"\x1b"]; // Esc on the theme step is ignored, not a crash or exit
+    [screen pumpFor:1];
+    XCTAssertTrue([screen.text containsString:@"Choose the text style"], @"%@", screen.text);
+
+    [screen type:@"\r"]; // Enter: theme chosen, next step
+    XCTAssertNotNil([screen waitFor:@"Select login method" seconds:30], @"%@", screen.text);
+
+    mark = screen.transcript.length;
+    [screen type:@"\x03"]; [screen pumpFor:0.3]; [screen type:@"\x03"]; // Claude's own double Ctrl-C
+    XCTAssertTrue([screen waitForPromptAfter:mark seconds:30], @"%@", screen.text);
+    NSString *tail = [screen.transcript substringFromIndex:mark];
+    XCTAssertFalse([tail containsString:@"[exit "], @"%@", tail); // status 0
+    XCTAssertTrue([tail containsString:@"\x1b[?2004l"], @"%@", tail); // Ink restored its modes
+    XCTAssertFalse(screen.alternateScreen);
+    // Claude leaves the cursor parked in its last frame (as on a real tty), so
+    // the shell resumes there; the next command still runs normally.
+    mark = screen.transcript.length;
+    [screen type:@"echo after-claude\r"];
+    XCTAssertNotNil([screen waitForOutput:@"\r\nafter-claude\r\n" after:mark seconds:5], @"%@", screen.text);
+    [screen saveTranscript:@"claude-onboarding"];
+    [terminal stop]; close(terminal.clientFD);
+    [NSFileManager.defaultManager removeItemAtPath:config error:nil];
 }
 @end
 #endif

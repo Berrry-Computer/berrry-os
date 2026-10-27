@@ -26,9 +26,16 @@
 // isatty() answer for fds 0-2 (descriptors may be pipes/sockets standing in
 // for a terminal, as in the app's terminal session).
 @property(nonatomic) BOOL interactive;
+// process.stdin.setRawMode(raw), called on the loop thread. The terminal that
+// owns stdin switches between line editing and raw bytes (no echo, Ctrl-C as
+// a byte, as libuv's raw mode: output still maps \n to \r\n).
+@property(nonatomic, copy) void (^setRawMode)(BOOL raw);
 // Optional: launch timing and memory, written to errors when set.
 @property(nonatomic) BOOL reportTiming;
 - (int)run;
 // Thread-safe. Wakes the loop and ends it with status 130.
 - (void)cancel;
+// Thread-safe. The terminal size changed: stdout/stderr emit 'resize' and
+// process emits 'SIGWINCH' on the loop thread (sizes come from terminalSize).
+- (void)terminalResized;
 @end

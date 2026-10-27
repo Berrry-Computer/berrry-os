@@ -375,6 +375,7 @@ static void term_apply_private_csi(BerrryTerminal *t, char final_ch, const int *
                 t->bracketed_paste_mode = set ? 1 : 0;
                 break;
             case 2026:
+                if (set && !t->sync_output_mode) t->sync_output_since_ms = monotonic_ms();
                 t->sync_output_mode = set ? 1 : 0;
                 break;
             default:
@@ -806,7 +807,12 @@ int drain_terminal_output(Runner *r) {
         if (got <= 0) {
             continue;
         }
-        total += got;
+        /* Synchronized output (DEC 2026): a TUI brackets each frame so the
+         * screen never shows half of one. Bytes read inside an open bracket
+         * don't ask for a repaint; the read that closes it does. A bracket
+         * left open (a crashed app) stops holding after a moment. */
+        if (!(term->sync_output_mode && monotonic_ms() - term->sync_output_since_ms < 250))
+            total += got;
         if (r->key_trace_write_id > 0) {
             printf("key_trace id=%d phase=pty_read tab=%d bytes=%d hit=%s dt=%lld\n",
                    r->key_trace_write_id, i, got,

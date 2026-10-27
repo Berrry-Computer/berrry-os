@@ -125,10 +125,13 @@ static NSUInteger lineWidth(NSString *text);
     if (!_job && data.length >= 12) data = [data subdataWithRange:NSMakeRange(6, data.length-12)];
     return [self enqueueData:data literal:_job != nil];
 }
+// Raw line discipline: Fx's full-screen forms always, other jobs while they
+// hold their terminal in raw mode (Claude's Ink UI, via setRawMode).
+- (BOOL)rawScreenJob { return _job && (_screenJob || _job.rawTerminalInput); }
 - (void)control:(unsigned char)byte {
     if (self.closed) return;
     // The full-screen UI owns Ctrl-C (raw mode, no ISIG); it is ordinary input.
-    if (byte != 3 || (_job && _screenJob)) { [self enqueueInput:[NSData dataWithBytes:&byte length:1]]; return; }
+    if (byte != 3 || self.rawScreenJob) { [self enqueueInput:[NSData dataWithBytes:&byte length:1]]; return; }
     if (byte == 3) {
         [_queuedInput removeAllObjects]; _queuedOffset = 0; _queuedBytes = 0;
         // Discard queued typeahead when cancelling, including bytes that did
@@ -139,9 +142,10 @@ static NSUInteger lineWidth(NSString *text);
     [self inputByte:byte];
 }
 - (void)inputByte:(unsigned char)byte {
-    if (_job && _screenJob) {
+    if (self.rawScreenJob) {
         // Raw terminal: no CR mapping, no echo, no local Ctrl-C/Ctrl-D meaning.
-        // Fx quits on its own second Ctrl-C; a third in a row means it is stuck.
+        // Fx and Claude quit on their own second Ctrl-C; a third in a row means
+        // the program is stuck.
         _screenInterrupts = byte == 3 ? _screenInterrupts + 1 : 0;
         if (_screenInterrupts >= 3) {
             _screenInterrupts = 0;
@@ -232,7 +236,7 @@ static NSUInteger lineWidth(NSString *text);
         _historyIndex = _history.count;
         NSError *error;
         NSArray<NSString *> *fxArguments;
-        _rawJobInput = _screenJob = NO; [self clearInputLine];
+        _rawJobInput = _screenJob = NO; _screenInterrupts = 0; [self clearInputLine];
         NSArray<NSArray<NSString *> *> *stages;
         NSArray<NSDictionary *> *items;
         if (BerrryParseCommandList(command, &items, &error)) {

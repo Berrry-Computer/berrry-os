@@ -409,7 +409,7 @@
   G.__hostRef = function (d) { refCount += d; };
 
   // ---------------------------------------------------------------- native events
-  var handlers = { fetch: Object.create(null), child: Object.create(null), stdin: Object.create(null), net: Object.create(null) };
+  var handlers = { fetch: Object.create(null), child: Object.create(null), stdin: Object.create(null), net: Object.create(null), tty: Object.create(null) };
   G.__hostHandlers = handlers;
   G.__hostEvent = function (kind, id, a, b, c, d) {
     var h = handlers[kind] && handlers[kind][id];
