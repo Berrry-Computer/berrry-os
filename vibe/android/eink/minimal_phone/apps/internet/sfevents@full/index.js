@@ -1,11 +1,67 @@
-var DATA_PATH = 'summary/2026-07-09/san-francisco__free-events/events.json';
-var MAP_PATH = 'summary/2026-07-09/san-francisco__free-events/map.json';
+// Data: the newest summary/<YYYY-MM-DD>/<slug>/events.json whose slug is an
+// events query (e.g. san-francisco__free-events), written by the agent. A list
+// older than STALE_DAYS is not shown as "this week"; the screen asks for a
+// refresh instead.
+var STALE_DAYS = 7;
+var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 var _data = null;
 var _mtime = 0;
+var _file = null;   // resolved events.json, relative to the data dir
+var _date = null;   // its summary date folder, "YYYY-MM-DD"
+
+function dirNames(env, rel) {
+  try {
+    if (env.fs && env.fs.readDirStat) {
+      var st = env.fs.readDirStat(rel) || [];
+      return st.filter(function(e) { return e.isDir; }).map(function(e) { return e.name; });
+    }
+    return (env.fs && env.fs.readDir && env.fs.readDir(rel)) || [];
+  } catch (e) { return []; }
+}
+
+function findNewest(env) {
+  var dates = dirNames(env, 'summary').filter(function(n) {
+    return /^\d{4}-\d{2}-\d{2}$/.test(n);
+  }).sort().reverse();
+  for (var d = 0; d < dates.length; d++) {
+    var slugs = dirNames(env, 'summary/' + dates[d]).filter(function(n) {
+      return /(^|__|-)events?($|__|-)/.test(n);
+    }).sort();
+    for (var i = 0; i < slugs.length; i++) {
+      var rel = 'summary/' + dates[d] + '/' + slugs[i] + '/events.json';
+      var st = env.fs && env.fs.stat && env.fs.stat(rel);
+      if (st && !st.isDir) return { file: rel, date: dates[d] };
+    }
+  }
+  return null;
+}
+
+function dateFromKey(key) {
+  var p = String(key || '').split('-');
+  return new Date(+p[0], (+p[1] || 1) - 1, +p[2] || 1);
+}
+
+function prettyDate(key) {
+  var d = dateFromKey(key);
+  return MONTHS[d.getMonth()] + ' ' + d.getDate();
+}
+
+function isStale(env, key) {
+  var now = (env.system && env.system.time) ? new Date(env.system.time) : new Date();
+  var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return (today - dateFromKey(key)) / 86400000 > STALE_DAYS;
+}
+
+function mapPath() {
+  return _file ? _file.replace(/events\.json$/, 'map.json') : null;
+}
 
 function loadData(env) {
-  var raw = env.fs && env.fs.read(DATA_PATH);
+  var found = findNewest(env);
+  _file = found ? found.file : null;
+  _date = found ? found.date : null;
+  var raw = _file && env.fs && env.fs.read(_file);
   if (!raw) {
     _data = null;
     _mtime = 0;
@@ -16,15 +72,18 @@ function loadData(env) {
   } catch (e) {
     _data = null;
   }
-  var st = env.fs && env.fs.stat && env.fs.stat(DATA_PATH);
+  var st = env.fs && env.fs.stat && env.fs.stat(_file);
   _mtime = (st && st.mtime) || 0;
   return _data;
 }
 
+// Re-resolve when the file changes or a newer summary folder appears.
 function freshData(env) {
-  var st = env.fs && env.fs.stat && env.fs.stat(DATA_PATH);
+  var found = findNewest(env);
+  var file = found ? found.file : null;
+  var st = file && env.fs && env.fs.stat && env.fs.stat(file);
   var mt = (st && st.mtime) || 0;
-  if (!_data || mt !== _mtime) return loadData(env);
+  if (!_data || file !== _file || mt !== _mtime) return loadData(env);
   return _data;
 }
 
@@ -47,9 +106,11 @@ function shortCost(cost) {
 var MONTH_NUM = { Jan: '01', Feb: '02', Mar: '03', Apr: '04', May: '05', Jun: '06', Jul: '07', Aug: '08', Sep: '09', Oct: '10', Nov: '11', Dec: '12' };
 
 function eventDate(ev) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(ev.date || '')) return ev.date;
+  var base = _date || '';
   var m = /([A-Z][a-z][a-z])\s+(\d+)/.exec(ev.date || '');
-  if (!m) return '2026-07-09';
-  return '2026-' + (MONTH_NUM[m[1]] || '07') + '-' + ('0' + m[2]).slice(-2);
+  if (!m) return base;
+  return base.slice(0, 4) + '-' + (MONTH_NUM[m[1]] || base.slice(5, 7)) + '-' + ('0' + m[2]).slice(-2);
 }
 
 function timeHour(part, fallback) {
@@ -99,7 +160,7 @@ function venueDetail(v) {
     venue: v.name || '',
     genre: 'venue calendar',
     loc: v.area || '',
-    date: '2026-07-09',
+    date: _date || '',
     start: 12,
     end: 13,
     url: v.url || '',
@@ -219,7 +280,8 @@ module.exports = {
         return true;
       }
       if (hit === 'open_map') {
-        env.navigate('app.map@full()', { path: MAP_PATH });
+        if (!data || !mapPath()) return false;
+        env.navigate('app.map@full()', { path: mapPath() });
         return true;
       }
       if (hit && hit.indexOf('event:') === 0) {
@@ -244,23 +306,32 @@ module.exports = {
     ctx.clear('#ffffff');
     var s = env.state;
     var data = freshData(env);
-    var title = data && data.title ? data.title : 'SF Events';
+    var stale = !!(data && _date && isStale(env, _date));
+    var title = 'Bay Events';
+    if (!data || stale) {
+      var ey = drawHeader(ctx, env, title);
+      var openTerm = hostSupports(env, 'pty') ? { label: 'Open Terminal', id: 'empty_action' } : null;
+      drawEmptyState(ctx, env, ey, stale ? {
+        title: 'No recent events',
+        body: 'The last list is from ' + prettyDate(_date) + '. Ask the agent in the Terminal for "free events in SF this week" to refresh it.',
+        action: openTerm
+      } : {
+        title: 'No events yet',
+        body: 'Bay Events lists free things happening around San Francisco, gathered by the agent on request. Ask in the Terminal, e.g. "free events in SF this week", and they appear here with venues and a map.',
+        action: openTerm
+      });
+      return;
+    }
+
+    // The data's own title ("Free in SF") is the subtitle, dated by its folder.
+    var sub = [data.title, _date ? prettyDate(_date) : null].filter(Boolean).join(' · ');
     var y = drawHeader(ctx, env, title, {
-      subtitle: data && data.subtitle,
+      subtitle: sub,
       actions: [
         { label: s.mode === 'venues' ? 'Events' : 'Venues', id: 'toggle_mode' },
         { label: 'Map', id: 'open_map' }
       ]
     });
-
-    if (!data) {
-      drawEmptyState(ctx, env, y, {
-        title: 'No events yet',
-        body: 'SF Events lists free things happening around San Francisco, gathered by the agent on request. Ask in the Terminal, e.g. "free events in SF this week", and they appear here with venues and a map.',
-        action: hostSupports(env, 'pty') ? { label: 'Open Terminal', id: 'empty_action' } : null
-      });
-      return;
-    }
 
     var items = s.mode === 'venues' ? (data.venues || []) : (data.events || []);
     var H = env.h;

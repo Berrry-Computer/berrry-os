@@ -22,10 +22,12 @@ var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
 
 function z2(n) { return ('0' + n).slice(-2); }
 
-function fmtHour(h) {
+// Decimal hour -> "9p" / "9:30p", or "21:00" / "21:30" when Settings says 24h.
+function fmtHour(env, h) {
   var ih = Math.floor(h);
   var frac = h - ih;
   var hh = (((ih % 24) + 24) % 24);
+  if (clockUses24h(env)) return z2(hh) + ':' + (frac >= 0.5 ? '30' : '00');
   var ap = hh < 12 ? 'a' : 'p';
   var d = hh % 12; if (d === 0) d = 12;
   var mm = frac >= 0.5 ? ':30' : '';
@@ -101,8 +103,10 @@ module.exports = {
     var y = drawHeader(ctx, env, truncateText(ctx, act, W - 2 * PAD - 60));
 
     if (!d) {
-      ctx.setColor('#000000'); ctx.setFont(FONT.body);
-      centerText(ctx, 'No event selected', y + 40, W);
+      drawEmptyState(ctx, env, y, {
+        title: 'No event selected',
+        body: 'Open Schedule or Bay Events and tap an event to see its details here.'
+      });
       return;
     }
 
@@ -129,8 +133,8 @@ module.exports = {
 
     // When (this block's set window) + doors
     ctx.setFont(FONT.body, 'bold');
-    var when = dayLabel(d.date) + ' · ' + fmtHour(d.start) +
-      (d.end != null ? '–' + fmtHour(d.end) : '');
+    var when = dayLabel(d.date) + ' · ' + fmtHour(env, d.start) +
+      (d.end != null ? '–' + fmtHour(env, d.end) : '');
     ctx.fillText(when, x, y); y += FONT.body + GAP;
 
     ctx.setFont(FONT.small);

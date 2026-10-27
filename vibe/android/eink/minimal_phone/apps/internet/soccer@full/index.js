@@ -2,13 +2,25 @@
 // Data: https://site.api.espn.com/apis/site/v2/sports/soccer/<league>/scoreboard
 // Live matches refresh on a 30s timer; scheduled/finished on 5min.
 
+// months: the 1-based months a league plays in, so a first run opens on a
+// league that has matches (World Cup only in a tournament June/July).
 var LEAGUES = [
-  { id: 'fifa.world',   label: 'World Cup' },
-  { id: 'eng.1',        label: 'EPL' },
-  { id: 'uefa.champions', label: 'UCL' },
-  { id: 'esp.1',        label: 'La Liga' },
-  { id: 'usa.1',        label: 'MLS' }
+  { id: 'eng.1',        label: 'EPL',       months: [8, 9, 10, 11, 12, 1, 2, 3, 4, 5] },
+  { id: 'uefa.champions', label: 'UCL',     months: [9, 10, 11, 12, 1, 2, 3, 4, 5] },
+  { id: 'esp.1',        label: 'La Liga',   months: [8, 9, 10, 11, 12, 1, 2, 3, 4, 5] },
+  { id: 'usa.1',        label: 'MLS',       months: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] },
+  { id: 'fifa.world',   label: 'World Cup', months: [6, 7], years: [2026, 2030, 2034] }
 ];
+
+function firstInSeason() {
+  var now = new Date(), mo = now.getMonth() + 1, yr = now.getFullYear();
+  for (var i = 0; i < LEAGUES.length; i++) {
+    var lg = LEAGUES[i];
+    if (lg.years && lg.years.indexOf(yr) < 0) continue;
+    if (lg.months.indexOf(mo) >= 0) return i;
+  }
+  return 0;
+}
 
 var _inflight = {};
 var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -123,15 +135,23 @@ function fetchLeague(env, force) {
   _inflight[lg] = true;
   var url = 'https://site.api.espn.com/apis/site/v2/sports/soccer/' + lg + '/scoreboard';
   var boardUrl = url + '?dates=' + upcomingDates();
-  env.http(boardUrl, {}, function(res) {
+  var triedPlain = false;
+  env.http(boardUrl, {}, function onBoard(res) {
+    // ESPN sometimes answers a dates= range with 400 "Failed to get events
+    // endpoint" while the plain scoreboard (this matchweek) still works.
+    if (!triedPlain && !isNetError(res) && (!res.json || res.status >= 400)) {
+      triedPlain = true;
+      env.http(url, {}, onBoard);
+      return;
+    }
     _inflight[lg] = false;
-    if (res.error || !res.json) {
+    if (res.error || !res.json || res.status >= 400) {
       // Keep whatever we already had: stale scores beat an error screen, and on
       // a tethered Kindle "curl exit 6" is the normal state, not a fault.
       var prev = s.data[lg] || {};
       var raw = netErrorDetail(res);
       if (raw) env.log('soccer: ' + lg + ' fetch failed: ' + raw);
-      prev.error = isNetError(res) ? netErrorText(res, env) : 'Scores unavailable';
+      prev.error = isNetError(res) ? netErrorText(res, env) : 'Score service unavailable';
       prev.errorDetail = raw;
       prev.fetchedAt = now;
       s.data[lg] = prev;
@@ -156,10 +176,11 @@ function fetchLeague(env, force) {
   });
 }
 
-function kickoff(iso) {
+function kickoff(iso, env) {
   if (!iso) return '';
   var dt = new Date(iso);
   var h = dt.getHours(), m = dt.getMinutes();
+  if (clockUses24h(env)) return pad2(h) + ':' + pad2(m);
   var ap = h >= 12 ? 'pm' : 'am';
   var h12 = h % 12; if (h12 === 0) h12 = 12;
   return h12 + ':' + pad2(m) + ap;
@@ -167,7 +188,10 @@ function kickoff(iso) {
 
 module.exports = {
   init: function(env) {
-    initState(env, { tab: 0, data: {} });
+    // First run opens on the first league in season (EPL most of the year);
+    // after that the last tab the user picked is kept.
+    initState(env, { tab: firstInSeason(), data: {} });
+    if (!(env.state.tab >= 0 && env.state.tab < LEAGUES.length)) env.state.tab = 0;
     if (!env.state.data) env.state.data = {};
     fetchLeague(env, true);
     env.timer(15000); // re-check freshness; fetch throttles itself
@@ -247,7 +271,7 @@ module.exports = {
     var matches = fillWithPast(d, visibleRows);
     if (matches.length === 0) {
       ctx.setColor('#000000'); ctx.setFont(FONT.body);
-      ctx.fillText('No matches scheduled.', PAD, listY);
+      ctx.fillText('No matches in the last 3 weeks or next 6.', PAD, listY);
       return;
     }
 
@@ -285,7 +309,7 @@ module.exports = {
         var badgeW = Math.max(ctx.measureText('Mmm 00').width, ctx.measureText('00:00pm').width);
         if (m.state === 'pre') {
           ctx.fillText(shortDate(m.date), x, ry + Math.floor(rowH / 2) - badgeH - 2);
-          ctx.fillText(kickoff(m.date), x, ry + Math.floor(rowH / 2) + 2);
+          ctx.fillText(kickoff(m.date, env), x, ry + Math.floor(rowH / 2) + 2);
         } else {
           var badge = live ? (m.detail || 'Live') : shortDate(m.date);
           var dotR = uiPx(env, 4);

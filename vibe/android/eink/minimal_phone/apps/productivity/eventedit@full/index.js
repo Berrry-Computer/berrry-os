@@ -266,7 +266,7 @@ module.exports = {
 
     if (st.composeMode === 'timed') {
       var rowH = fieldH;
-      var usedH = drawStepper(ctx, env, 'Start', pad2(st.hour) + ':' + pad2(st.min), PAD, y, W - PAD * 2, rowH, 'hr_minus', 'hr_plus');
+      var usedH = drawStepper(ctx, env, 'Start', formatClockTime(env, st.hour, st.min), PAD, y, W - PAD * 2, rowH, 'hr_minus', 'hr_plus');
       y += usedH + GAP * 2;
       usedH = drawStepper(ctx, env, 'Minute', pad2(st.min), PAD, y, W - PAD * 2, rowH, 'min_minus', 'min_plus');
       y += usedH + GAP * 2;

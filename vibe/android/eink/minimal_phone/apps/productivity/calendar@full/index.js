@@ -14,6 +14,7 @@ var calProvider = require('./calendar');
 
 var _events = {};          // dateKey "YYYY-MM-DD" -> [ev]
 var _cals = [];            // calendars from the provider
+var _calsLoaded = false;   // listCalendars answered (even with an empty list)
 var _writeCal = null;      // first writable calendar {id, tz} (month-view gate)
 var _syncing = false;
 var _syncError = null;
@@ -54,10 +55,10 @@ function eventDayKeys(ev) {
   return keys;
 }
 
-function timeLabel(ev) {
+// Start time in the Settings clock format (12h/24h), '' for all-day events.
+function timeLabel(env, ev) {
   if (ev.allDay) return '';
-  var d = new Date(ev.start);
-  return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  return formatClockTime(env, ev.start);
 }
 
 function rangeCovers(start, end) {
@@ -104,6 +105,25 @@ function drawPermGate(ctx, env, y) {
   return true;
 }
 
+// The bottom "+ Add Event" button, shared by all three views. With no writable
+// calendar it is not a button at all: the slot says why instead of offering a
+// tap that does nothing (read-only Google/holiday calendars, or none yet).
+function drawAddEvent(ctx, env, x, y, w, h) {
+  // Day view leaves the color white (event block titles); drawButton strokes
+  // in the current color, so the button used to vanish there.
+  ctx.setColor('#000000');
+  if (_writeCal) { drawButton(ctx, env, '+ Add Event', x, y, w, h, 'add_event'); return; }
+  var msg = !_calsLoaded ? 'Loading calendars...'
+    : (_cals.length ? 'Read-only calendars - can\'t add events here'
+                    : 'No calendar account - add one in your phone settings');
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+  var lines = wrapText(ctx, msg, w);
+  var lh = ctx.measureText('Mg').height;
+  var ty = y + Math.floor((h - lines.length * lh) / 2);
+  for (var i = 0; i < lines.length; i++) centerText(ctx, lines[i], ty + i * lh, env.w);
+}
+
 // One agenda row: bullet + time + title, with a delete button. Row tap edits,
 // X deletes. Ids are keyed by ev.id so they're unique across the screen.
 function drawAgendaEvent(ctx, env, ev, x, y, w, rowH) {
@@ -113,7 +133,7 @@ function drawAgendaEvent(ctx, env, ev, x, y, w, rowH) {
   ctx.fillCircle(x + bulletR + 1, y + Math.floor(rowH / 2), bulletR);
   ctx.setFont(FONT.body);
   var fm = ctx.measureText('Mg');
-  var tl = timeLabel(ev);
+  var tl = timeLabel(env, ev);
   var label = (tl ? tl + '  ' : '') + ev.title;
   var labelX = x + uiSize(16, env, { min: 16, max: 24 });
   var t = truncateText(ctx, label, w - (labelX - x) - del - GAP);
@@ -169,6 +189,7 @@ function loadRange(env, start, end) {
   calsP.then(function(cals) {
     if (generation !== _generation) return [];
     _cals = cals;
+    _calsLoaded = true;
     if (!_writeCal) {
       for (var i = 0; i < cals.length; i++) {
         if (cals[i].writable) { _writeCal = { id: cals[i].id, tz: cals[i].tz }; break; }
@@ -202,7 +223,7 @@ function loadRange(env, start, end) {
     scheduleRerender(env);
   })['catch'](function(err) {
     if (generation !== _generation) return;
-    if (managed) { _permState = 'asked'; _events = {}; _cals = []; _writeCal = null; }
+    if (managed) { _permState = 'asked'; _events = {}; _cals = []; _calsLoaded = false; _writeCal = null; }
     _syncError = String(err);
     _syncing = false;
     env.log('calendar: load failed: ' + err);
@@ -302,7 +323,7 @@ module.exports = {
   init(env) {
     if (!calProvider.available(env)) return;   // no CalendarProvider off Android
     _generation++; _syncing = false; _permState = 'unknown';
-    _cals = []; _writeCal = null; _events = {}; _rangeStart = null; _rangeEnd = null;
+    _cals = []; _calsLoaded = false; _writeCal = null; _events = {}; _rangeStart = null; _rangeEnd = null;
     var now = env.system.time;
     // View state always resets to today on open.
     env.state.viewYear = now.getFullYear();
@@ -319,7 +340,7 @@ module.exports = {
     if (calProvider.storeManaged(env)) {
       var revision = calProvider.revision(env);
       if (revision !== _storeRevision) {
-        _storeRevision = revision; _cals = []; _writeCal = null; reloadCurrent(env);
+        _storeRevision = revision; _cals = []; _calsLoaded = false; _writeCal = null; reloadCurrent(env);
       }
     }
     ctx.clear('#FFFFFF');
@@ -726,7 +747,7 @@ module.exports = {
         ctx.setColor('#000000');
         ctx.fillCircle(PAD + bulletR + 1, by + Math.floor(evRowH / 2), bulletR);
 
-        var tl = timeLabel(ev);
+        var tl = timeLabel(env, ev);
         var label = (tl ? tl + '  ' : '') + ev.title;
         ctx.setFont(FONT.body);
         var lineText = truncateText(ctx, label, W - PAD * 2 - labelInset - delBtnSize - GAP);
@@ -744,8 +765,7 @@ module.exports = {
       }
     }
 
-    var canAdd = !!_writeCal;
-    drawButton(ctx, env, canAdd ? '+ Add Event' : 'No writable calendar', PAD, addY, W - PAD * 2, addH, 'add_event');
+    drawAddEvent(ctx, env, PAD, addY, W - PAD * 2, addH);
   },
 
   // Day view: scrollable agenda of the selected day + add button.
@@ -764,7 +784,7 @@ module.exports = {
                   localKey(now.getFullYear(), now.getMonth(), now.getDate());
 
     ctx.setFont(FONT.small);
-    var gutter = PAD + ctx.measureText('23:00').width + uiSize(18, env, { min: 18, max: 30 });
+    var gutter = PAD + ctx.measureText(clockUses24h(env) ? '23:00' : '12 PM').width + uiSize(18, env, { min: 18, max: 30 });
     var eventPad = uiSize(10, env, { min: 10, max: 18 });
     var bx = gutter + uiSize(6, env, { min: 6, max: 10 }), bw = W - PAD - bx;
 
@@ -822,7 +842,7 @@ module.exports = {
       ctx.drawLine(gutter, ly, W - PAD, ly);
       if (h < 24) {
         ctx.setColor('#000000'); ctx.setFont(FONT.small);
-        var hl = pad2(h) + ':00';
+        var hl = clockUses24h(env) ? pad2(h) + ':00' : ((h % 12) || 12) + (h < 12 ? ' AM' : ' PM');
         ctx.fillText(hl, PAD, ly + uiSize(4, env, { min: 4, max: 8 }));
       }
     }
@@ -864,8 +884,7 @@ module.exports = {
       if (canShowTime) {
         ctx.setFont(FONT.small);
         var ed = new Date(ev.end || ev.start);
-        var rng = pad2(sd.getHours()) + ':' + pad2(sd.getMinutes()) + '-' +
-                  pad2(ed.getHours()) + ':' + pad2(ed.getMinutes());
+        var rng = truncateText(ctx, formatClockTime(env, sd) + '-' + formatClockTime(env, ed), bw - eventPad * 2);
         ctx.fillText(rng, bx + eventPad, titleY + bodyM.height + textGap);
       }
       ctx.clip(0, areaTop, W, viewH);
@@ -873,8 +892,7 @@ module.exports = {
     }
     ctx.unclip();
 
-    var canAdd = !!_writeCal;
-    drawButton(ctx, env, canAdd ? '+ Add Event' : 'No writable calendar', PAD, H - addH, W - PAD * 2, addH, 'add_event');
+    drawAddEvent(ctx, env, PAD, H - addH, W - PAD * 2, addH);
   },
 
   // Week view: 7 stacked day sections (header + events), scrollable. Tapping
@@ -968,8 +986,7 @@ module.exports = {
       pagedAgenda(ctx, env, selEvents, y, listBottom, 'weekAgendaScroll');
     }
 
-    var canAdd = !!_writeCal;
-    drawButton(ctx, env, canAdd ? '+ Add Event' : 'No writable calendar', PAD, H - addH, W - PAD * 2, addH, 'add_event');
+    drawAddEvent(ctx, env, PAD, H - addH, W - PAD * 2, addH);
   },
 
   // Drive re-renders while async work is pending; idle otherwise (e-ink).
@@ -1035,7 +1052,7 @@ module.exports = {
       else if (dayDelta === 1) label = 'Tmrw';
       else label = dayNames[dd.getDay()] + ' ' + dd.getDate();
 
-      var tl = timeLabel(u.ev);
+      var tl = timeLabel(env, u.ev);
       var text = (tl ? tl + ' ' : '') + u.ev.title;
 
       ctx.setFont(FONT.small);

@@ -28,9 +28,11 @@ function smsAvailable(env) {
 }
 
 // iOS gives apps no message store, only the system compose sheet: the user
-// writes here, reviews in Messages and sends from there.
+// writes here, reviews in Messages and sends from there. A host that has the
+// sheet but cannot send right now (no iMessage, the simulator) still gets this
+// screen, with a note in place of a working Send -- never "Needs Android".
 function composeOnly(env) {
-  return smsProvider.composeAvailable(env);
+  return smsProvider.composeHost(env);
 }
 
 var COMPOSE_FIELDS = {
@@ -42,6 +44,7 @@ function composeInput(env) {
   var s = env.state;
   var hit = (env.input || {}).hit;
   if (hit === 'compose_send') {
+    if (!smsProvider.composeAvailable(env)) { s.composeNote = ''; return true; }
     var to = String(s.composeTo || '').trim();
     if (!to && !String(s.composeBody || '').trim()) { s.composeNote = 'Add a recipient or a message.'; return true; }
     s.composeNote = smsProvider.compose(env, to, String(s.composeBody || ''))
@@ -82,13 +85,15 @@ function renderCompose(ctx, env) {
   });
   y += bodyH + GAP * 2;
 
+  var canSend = smsProvider.composeAvailable(env);
   var btnH = uiTouchSize(env, 56, { min: 48, max: 84 });
-  drawButton(ctx, env, 'Open in Messages', PAD, y, W - PAD * 2, btnH, 'compose_send', { filled: true, size: FONT.body });
+  drawButton(ctx, env, 'Open in Messages', PAD, y, W - PAD * 2, btnH, 'compose_send', { filled: canSend, size: FONT.body });
   y += btnH + GAP * 2;
 
   ctx.setFont(FONT.small);
   var result = smsProvider.composeResult(env);
-  var note = s.composeNote ||
+  var note = !canSend ? 'This device cannot send messages yet. Turn on iMessage in Settings > Messages, then come back.' :
+    s.composeNote ||
     (result === 'sent' ? 'Sent.' : result === 'failed' ? 'Messages could not send it.' : '') ||
     'You review and send it in Messages. Conversations stay in Messages.';
   var lines = wrapText(ctx, note, W - PAD * 2);
@@ -167,14 +172,22 @@ function loadThreads(env) {
   });
 }
 
-function formatTime(ts) {
+function formatTime(ts, env) {
   var d = new Date(ts);
   var now = Date.now();
   if (now - ts < 86400000) {
-    return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    return formatClockTime(env, d);
   }
   var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   return months[d.getMonth()] + ' ' + d.getDate();
+}
+
+// Physical keys? env.system.hardwareKeyboard when the host reports it (Android,
+// iOS), else the capability (the Kindle runner: false). Key hints only then.
+function hasKeys(env) {
+  var sys = env.system;
+  if (sys && typeof sys.hardwareKeyboard === 'boolean') return sys.hardwareKeyboard;
+  return !(env.capabilities && env.capabilities.hardwareKeyboard === false);
 }
 
 module.exports = {
@@ -262,7 +275,7 @@ module.exports = {
     }
     if (_isDefault === false) {
       var bnH = uiTouchSize(env, 48, { min: 48, max: 84 });
-      drawButton(ctx, env, 'Set Vibe as default SMS app', PAD, y, W - PAD * 2, bnH, 'set_default', { size: FONT.body });
+      drawButton(ctx, env, 'Set Berrry as default SMS app', PAD, y, W - PAD * 2, bnH, 'set_default', { size: FONT.body });
       y += bnH + GAP * 2;
     }
 
@@ -285,7 +298,7 @@ module.exports = {
       var emptyY = centerLines(ctx, ['No messages'], emptyMid - FONT.body, W);
       ctx.setFont(FONT.small);
       centerLines(ctx, _isDefault === false
-        ? 'Vibe can only read the inbox once it is the default SMS app.'
+        ? 'Berrry can only read the inbox once it is the default SMS app.'
         : 'New conversations show up here.', emptyY + GAP, W, { maxW: W - PAD * 4 });
     } else {
       ctx.setFont(FONT.body);
@@ -309,7 +322,7 @@ module.exports = {
           var dotR = Math.max(3, Math.round(FONT.small * 0.28));
           if (t.unread > 0) ctx.fillCircle(ix - Math.floor(PAD / 2), top + Math.floor(nameLH / 2), dotR);
 
-          var stamp = formatTime(t.lastDate);
+          var stamp = formatTime(t.lastDate, env);
           ctx.setFont(FONT.small);
           var stampW = ctx.measureText(stamp).width + GAP * 2;
           rightText(ctx, stamp, top + Math.floor((nameLH - capLH) / 2), ix + iw);
@@ -331,7 +344,7 @@ module.exports = {
       });
     }
 
-    var newLabel = env.system && env.system.hardwareKeyboard === false ? 'New message' : 'New message (N)';
+    var newLabel = hasKeys(env) ? 'New message (N)' : 'New message';
     drawButton(ctx, env, newLabel, PAD, newY, W - PAD * 2, newH, 'new_btn', { filled: true, size: FONT.body });
 
     // Observer wakes us on change; keep only a slow safety timer when it's live.

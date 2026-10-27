@@ -113,11 +113,11 @@ function drawGlyph(ctx, kind, cx, cy, s) {
   } else if (kind === 'coin') {
     ctx.fillCircle(cx, cy, s * 0.85);
     ctx.setColor('#FFFFFF');
-    ctx.setFont(Math.max(12, Math.floor(s * 1.1)));
+    ctx.setFont(Math.max(14, Math.floor(s * 1.1)));
     var m = ctx.measureText('$');
     ctx.fillText('$', cx - m.width / 2, cy - m.height / 2);
   } else if (kind === 'code') {
-    ctx.setFont(Math.max(12, Math.floor(s * 1.3)));
+    ctx.setFont(Math.max(14, Math.floor(s * 1.3)));
     var t = '</>';
     var mm = ctx.measureText(t);
     ctx.fillText(t, cx - mm.width / 2, cy - mm.height / 2);

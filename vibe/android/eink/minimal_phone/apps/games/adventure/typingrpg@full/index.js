@@ -364,31 +364,42 @@ function keyboardInset(env) {
 function renderTitle(ctx, env) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
+  var headerY = drawHeader(ctx, env, 'TypeRPG');
+  ctx.setColor('#000000');
 
   var cx = env.w / 2;
   ctx.setFont(FONT.hero, 'bold');
-  var m = ctx.measureText('Typing RPG');
+  var m = ctx.measureText('TypeRPG');
   // The whole block (title, sword, subtitle, stats, two buttons) sits at
   // 150px on a 600x800 screen; on the tall phones and the Kindle a fixed
   // top left two thirds of the page blank, so centre it with the same
   // proportional headroom instead.
   var blockH = m.height + 6 + Math.round(FONT.body * 2.4) + Math.round(FONT.small * 2.2) +
                uiTouchSize(env, 50, { min: 50, max: 88 }) * 2 + GAP * 2;
-  var titleY = Math.max(Math.round(env.h * 0.12), Math.round((env.h - blockH) * 0.38));
-  ctx.fillText('Typing RPG', cx - m.width / 2, titleY);
+  var titleY = Math.max(headerY + PAD * 2, Math.round(env.h * 0.12), Math.round((env.h - blockH) * 0.38));
+  ctx.fillText('TypeRPG', cx - m.width / 2, titleY);
 
-  // Sword underline — anchored below the title text (was a fixed y that
-  // sliced through the 42px hero glyphs).
+  // Sword underline, drawn as a whole sword (point, blade, crossguard, grip,
+  // pommel) so the hilt no longer reads as a stray "+" on a plain rule.
+  // Sized from the type so it tracks the title on every screen.
   var swY = titleY + m.height + 6;
+  var su = FONT.body / 18;
+  var half = Math.max(Math.round(m.width / 2) + Math.round(10 * su), Math.round(120 * su));
+  var bladeT = Math.max(RULE, Math.round(3 * su));
+  var guardX = cx + half - Math.round(30 * su);
+  var guardH = Math.round(18 * su), guardW = Math.max(4, Math.round(5 * su));
   ctx.setColor('#000000');
-  ctx.fillRect(cx - 120, swY, 240, RULE);
-  ctx.fillRect(cx + 115, swY - 10, 12, 22);
-  ctx.fillRect(cx + 104, swY - 2, 34, 6);
+  ctx.fillPolygon([cx - half, swY + bladeT / 2, cx - half + Math.round(14 * su), swY - Math.round(2 * su),
+                   cx - half + Math.round(14 * su), swY + bladeT + Math.round(2 * su)]);
+  ctx.fillRect(cx - half + Math.round(14 * su), swY, guardX - (cx - half + Math.round(14 * su)), bladeT);
+  ctx.fillRect(guardX, swY + bladeT / 2 - guardH / 2, guardW, guardH);
+  ctx.fillRect(guardX + guardW, swY + bladeT / 2 - Math.round(3 * su), Math.round(18 * su), Math.round(6 * su));
+  ctx.fillCircle(Math.round(guardX + guardW + Math.round(22 * su)), Math.round(swY + bladeT / 2), Math.max(3, Math.round(5 * su)));
 
   ctx.setFont(FONT.body);
   var sub = 'Type words to battle enemies!';
   var sm = ctx.measureText(sub);
-  ctx.fillText(sub, cx - sm.width / 2, swY + 26);
+  ctx.fillText(sub, cx - sm.width / 2, swY + Math.round(guardH / 2) + GAP);
 
   // Stats
   var statsY = swY + Math.round(FONT.body * 2.4);
@@ -615,6 +626,7 @@ function renderShop(ctx, env) {
 function renderDead(ctx, env) {
   ctx.clear('#FFFFFF');
   var cx = env.w / 2;
+  var headerY = drawHeader(ctx, env, 'TypeRPG');
 
   // Measured stack (round 4): the title, one rule, the recap, two keys. It
   // used fixed y's tuned for 600x800, and the rule cut through the title.
@@ -635,7 +647,7 @@ function renderDead(ctx, env) {
   ctx.setFont(FONT.hero, 'bold');
   var dm = ctx.measureText('You died');
   var blockH = dm.height + GAP * 2 + RULE + GAP * 3 + lines.length * lineH + GAP * 3 + btnH * 2 + GAP * 2;
-  var y = Math.max(PAD * 2, Math.round((env.h - blockH) * 0.38));
+  var y = Math.max(headerY + PAD, Math.round((env.h - blockH) * 0.38));
 
   ctx.setColor('#000000');
   ctx.fillText('You died', cx - dm.width / 2, y);

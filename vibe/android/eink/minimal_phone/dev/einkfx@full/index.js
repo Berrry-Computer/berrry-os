@@ -72,19 +72,22 @@ module.exports = {
       ]
     });
 
-    var bottomH = 58 + GAP + 50 + GAP + FONT.small * 4;
+    // Real heights: drawButton grows a button to at least FONT.body + PAD,
+    // so a hardcoded 50 overlapped the timeline on dense screens (A142).
+    var tabH = modeTabH(), tlH = timelineH();
+    var bottomH = tabH + GAP + tlH + GAP + (FONT.small + 4) * 3;
     var previewY = y;
     var previewH = env.h - y - bottomH - PAD;
-    var previewMax = Math.max(120, env.h - y - 150);
+    var previewMax = Math.max(120, env.h - y - tabH - tlH);
     previewH = clamp(previewH, 120, previewMax);
     drawPreview(ctx, env, fx, s.frame, previewY, previewH, s.running);
     y = previewY + previewH + GAP;
 
-    drawModeTabs(ctx, env, s.mode, y);
-    y += 58 + GAP;
+    drawModeTabs(ctx, env, s.mode, y, tabH);
+    y += tabH + GAP;
 
     drawTimeline(ctx, env, fx, s.frame, y, s.running);
-    y += 50 + GAP;
+    y += tlH + GAP;
 
     ctx.setFont(FONT.small);
     var copy = fxCopy(fx.id);
@@ -222,12 +225,16 @@ function drawTestCard(ctx, x, y, w, h) {
   centerText(ctx, 'ghosting target', y + Math.floor(h / 2) - FONT.body / 2, x + w);
 }
 
-function drawModeTabs(ctx, env, active, y) {
+function modeTabH() { return Math.max(50, FONT.body + PAD); }
+function barH() { return Math.max(18, Math.round(FONT.small * 1.2)); }
+function timelineH() { return FONT.small + GAP + barH(); }
+
+function drawModeTabs(ctx, env, active, y, h) {
   var w = Math.floor((env.w - PAD * 2 - GAP * (FX.length - 1)) / FX.length);
   ctx.setFont(FONT.body);
   for (var i = 0; i < FX.length; i++) {
     var x = PAD + i * (w + GAP);
-    drawButton(ctx, env, (i + 1) + ' ' + FX[i].label, x, y, w, 50, 'mode:' + i, { filled: i === active });
+    drawButton(ctx, env, (i + 1) + ' ' + FX[i].label, x, y, w, h, 'mode:' + i, { filled: i === active });
   }
 }
 
@@ -241,8 +248,8 @@ function drawTimeline(ctx, env, fx, frame, y, running) {
   var bw = Math.floor((w - gap * (fx.frames - 1)) / fx.frames);
   for (var i = 0; i < fx.frames; i++) {
     var bx = x + i * (bw + gap);
-    if (i <= frame && running) ctx.fillRect(bx, y, bw, 18);
-    else ctx.strokeRect(bx, y, bw, 18);
+    if (i <= frame && running) ctx.fillRect(bx, y, bw, barH());
+    else ctx.strokeRect(bx, y, bw, barH());
   }
 }
 

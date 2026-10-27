@@ -298,7 +298,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
 
     // Header
-    var title = 'Word chain';
+    var title = 'Words';
     var y = drawHeader(ctx, env, title);
 
     // Difficulty tabs, sized to their labels -- a flat 120px clipped
@@ -508,9 +508,13 @@ module.exports = {
       } else {
         ctx.setColor('#000000');
         ctx.strokeRect(cx, y, cellW, cellH);
+        // Empty slot: the black outline alone, plus a letter baseline so it
+        // reads as "type here". It used to be a stipple fill, i.e. gray
+        // carrying meaning, which e-ink renders as mud.
         if (ghost) {
-          fillStipple(ctx, cx + 1, y + 1, cellW - 2, cellH - 2);
-          ctx.setColor('#FFFFFF');
+          var ulw = Math.max(2, Math.round(cellW * 0.4));
+          ctx.fillRect(cx + Math.floor((cellW - ulw) / 2), y + Math.round(cellH * 0.75),
+                       ulw, uiControlStroke(env));
         }
       }
       // Letters scale with the cell so the big touch tiles are not a small

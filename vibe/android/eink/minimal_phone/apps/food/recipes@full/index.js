@@ -78,7 +78,13 @@ function renderEmbedded(ctx, env, recipes) {
 // space. Rows are a single fixed-height touch target with a rule under each,
 // and a hint is docked at the bottom of the list area: the gap then reads as
 // "this is the whole list" rather than "the screen failed to draw".
-var LIST_HINT = 'Drop .md/.json recipes into vibe/data/recipes/';
+// Where the user drops files differs per host: iOS exposes Documents through
+// the Files app, the Kindle and Android show the real folder.
+function listHint(env) {
+  if (env.capabilities && env.capabilities.ios) return 'Add .json recipes in Files > Berrry > data/recipes';
+  if (isKindle(env)) return 'Drop .json recipes into ' + DIR;
+  return 'Drop .json recipes into ' + DIR.replace(/^\/storage\/emulated\/0/, '/sdcard');
+}
 
 function renderList(ctx, env, recipes) {
   var y = drawHeader(ctx, env, 'Recipes');
@@ -93,7 +99,7 @@ function renderList(ctx, env, recipes) {
       title: 'No recipes yet',
       body: 'Recipes are cards captured from a photo or a web page. Ask the agent in the Terminal to save one, or drop a .json file into the recipes folder.',
       action: hostSupports(env, 'pty') ? { label: 'Open Terminal', id: 'empty_action' } : null,
-      hint: LIST_HINT
+      hint: listHint(env)
     });
     return;
   }
@@ -142,18 +148,19 @@ function renderList(ctx, env, recipes) {
   });
 
   ctx.setColor('#000000');
-  drawHint(ctx, W, hintY);
+  drawHint(ctx, env, W, hintY);
 }
 
 // The hint is a path, so it cannot be wrapped or elided without becoming
 // useless; step the font down until it fits the width instead.
-function drawHint(ctx, W, y) {
+function drawHint(ctx, env, W, y) {
+  var hint = listHint(env);
   var sizes = [FONT.small, FONT.tiny];
   for (var i = 0; i < sizes.length; i++) {
     ctx.setFont(sizes[i]);
-    if (ctx.measureText(LIST_HINT).width <= W - PAD * 2 || i === sizes.length - 1) break;
+    if (ctx.measureText(hint).width <= W - PAD * 2 || i === sizes.length - 1) break;
   }
-  centerText(ctx, LIST_HINT, y, W);
+  centerText(ctx, hint, y, W);
 }
 
 // ── process matrix (the layout from the source photo) ───────────────────────

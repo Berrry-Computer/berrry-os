@@ -12,6 +12,7 @@ function parentPath(path, root) {
   if (path === root) return root;
   var i = path.lastIndexOf('/');
   if (i <= 0) return root;
+  if (root === '/') return path.substring(0, i);
   var p = path.substring(0, i);
   return p === root || p.indexOf(root + '/') === 0 ? p : root;
 }
@@ -33,6 +34,30 @@ function pathLabel(ctx, path, maxW) {
   var parts = rel.split('/');
   if (parts.length > 2) rel = '.../' + parts.slice(parts.length - 2).join('/');
   return truncateText(ctx, rel, maxW);
+}
+
+function isDirAt(env, path) {
+  try { var st = env.fs.stat(path); return !!(st && st.isDir); } catch (e) { return false; }
+}
+
+// Where Files opens: the user's documents, not the widget source tree. iOS:
+// the app's Documents; Kindle: /mnt/us/documents (the USB-visible shelf);
+// Android: shared Documents, else the storage root. VIBE_DATA is the last resort.
+function homeDir(env) {
+  if (env.documents) return env.documents.directory();
+  var tries = isKindle(env) ? ['/mnt/us/documents'] : ['/sdcard/Documents', '/sdcard'];
+  for (var i = 0; i < tries.length; i++) if (isDirAt(env, tries[i])) return tries[i];
+  return VIBE_DATA;
+}
+
+// The ".." row stops here: the Berrry tree, the iOS sandbox, or the filesystem root.
+function rootFor(env, path) {
+  if (path === VIBE_ROOT || path.indexOf(VIBE_ROOT + '/') === 0) return VIBE_ROOT;
+  if (env.documents) {
+    var d = env.documents.directory();
+    if (path === d || path.indexOf(d + '/') === 0) return d;
+  }
+  return '/';
 }
 
 function setDirectory(s, path) {
@@ -75,12 +100,14 @@ module.exports = {
   init(env) {
     var p = env.params || {};
     initState(env, {
-      path: cleanPath(p.path || (env.documents ? env.documents.directory() : VIBE_ROOT)),
+      path: cleanPath(p.path || homeDir(env)),
       inputPath: '',
       inputFocus: null,
       page: 0,
       expandedDir: -1,
     });
+    // Older builds opened on (and saved) the widget tree root; move them home.
+    if (!p.path && env.state.path === VIBE_ROOT) env.state.path = homeDir(env);
   },
 
   // Input is handled here; render() is draw-only. Row ids are page-relative
@@ -105,7 +132,7 @@ module.exports = {
     });
     if (field.submitted && s.inputPath) { openPath(env, s, s.inputPath); return true; }
 
-    if (hit === 'top_btn') { setDirectory(s, VIBE_ROOT); return true; }
+    if (hit === 'top_btn') { setDirectory(s, homeDir(env)); return true; }
     if (hit === 'documents_home' && env.documents) { setDirectory(s, env.documents.directory()); return true; }
     if (hit === 'documents_import' && env.documents) {
       s.documentError = env.documents.import(s.path) ? '' : 'Cannot import here. Open Documents first.';
@@ -197,11 +224,11 @@ module.exports = {
 
     ctx.setFont(FONT.body);
     var fieldH = uiTouchSize(env, 64, { min: 60, max: 82 });
-    var topW = Math.max(uiTouchSize(env, 64, { min: 62, max: 90 }), buttonWidth(ctx, 'Top'));
+    var topW = Math.max(uiTouchSize(env, 64, { min: 62, max: 90 }), buttonWidth(ctx, 'Home'));
     var goW = Math.max(uiTouchSize(env, 56, { min: 56, max: 78 }), buttonWidth(ctx, 'Go'));
     var inputCols = layoutX(PAD, W - PAD * 2).split([topW, -1, goW], GAP);
 
-    drawButton(ctx, env, 'Top', inputCols[0].x, y, inputCols[0].w, fieldH, 'top_btn');
+    drawButton(ctx, env, 'Home', inputCols[0].x, y, inputCols[0].w, fieldH, 'top_btn');
     inputField(ctx, env, s, 'inputPath', {
       id: 'path_input',
       focusKey: 'inputFocus',
@@ -224,11 +251,7 @@ module.exports = {
     var rawEntries = env.fs.readDirStat(s.path);
     var entries = rawEntries ? sortedEntries(rawEntries) : null;
     var rows = [];
-    var directoryRoot = VIBE_ROOT;
-    if (env.documents) {
-      var documentsRoot = env.documents.directory();
-      if (s.path === documentsRoot || s.path.indexOf(documentsRoot + '/') === 0) directoryRoot = documentsRoot;
-    }
+    var directoryRoot = rootFor(env, s.path);
     if (s.path !== directoryRoot) rows.push({ name: '..', isDir: true, path: parentPath(s.path, directoryRoot), up: true });
     if (entries) {
       for (var i = 0; i < entries.length; i++) {

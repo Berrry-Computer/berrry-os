@@ -18,7 +18,9 @@ module.exports = {
     var minutes = now.getMinutes();
 
     var display;
-    if (env.params.format === '12h') {
+    // An explicit format param wins; otherwise follow Settings > Clock format.
+    var fmt = env.params.format || (clockUses24h(env) ? '24h' : '12h');
+    if (fmt === '12h') {
       var h = hours % 12 || 12;
       var ampm = hours < 12 ? 'AM' : 'PM';
       display = h + ':' + pad2(minutes) + ' ' + ampm;

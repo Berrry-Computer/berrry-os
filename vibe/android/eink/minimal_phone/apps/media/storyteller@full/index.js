@@ -282,21 +282,37 @@ module.exports = {
     var W = env.w, H = env.h, s = env.state;
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'Storyteller');
+    var y = drawHeader(ctx, env, 'Stories');
+
+    // The picker is a fixed-size block (caption, 3x2 moods, actions). On a
+    // tall phone or tablet it used to sit under the header with the bottom
+    // half of the screen empty: grow the cells a little when there is room,
+    // cap the width on a wide landscape screen, and center the block in the
+    // space between the header and the "Last tale" bar.
+    var cols = 2;
+    var rows = Math.ceil(GENRES.length / cols);
+    var btnH = uiTouchSize(env, 64, { min: 56, max: 92 });
+    var bottom = H - uiFooterBottomPad(env) - (s.story ? btnH + GAP * 2 : 0);
+    var avail = bottom - y;
+    var cellH = uiTouchSize(env, 60, { min: 54, max: 88 });
+    var capH = FONT.small + GAP * 2;
+    var blockH = function (ch) { return capH + rows * (ch + GAP) + GAP + btnH; };
+    var grown = Math.round(cellH * 1.5);
+    if (blockH(grown) <= avail * 0.6) cellH = grown;
+    y += Math.max(0, Math.floor((avail - blockH(cellH)) / 2));
+    var bw = Math.min(W - PAD * 2, FONT.body * 36);
+    var x0 = Math.floor((W - bw) / 2);
 
     ctx.setFont(FONT.small);
     centerText(ctx, 'Pick a mood. A new tale every time.', y, W);
-    y += FONT.small + GAP * 2;
+    y += capH;
 
     // Genre grid, selected one inverts.
-    var cols = 2;
-    var rows = Math.ceil(GENRES.length / cols);
-    var cellW = Math.floor((W - PAD * 2 - GAP * (cols - 1)) / cols);
-    var cellH = uiTouchSize(env, 60, { min: 54, max: 88 });
+    var cellW = Math.floor((bw - GAP * (cols - 1)) / cols);
     ctx.setFont(FONT.body);
     for (var i = 0; i < GENRES.length; i++) {
       var c = i % cols, r = Math.floor(i / cols);
-      var bx = PAD + c * (cellW + GAP);
+      var bx = x0 + c * (cellW + GAP);
       var by = y + r * (cellH + GAP);
       var sel = GENRES[i].key === s.genre;
       drawButton(ctx, env, GENRES[i].label, bx, by, cellW, cellH, 'g:' + GENRES[i].key,
@@ -305,15 +321,14 @@ module.exports = {
     y += rows * (cellH + GAP) + GAP;
 
     // Actions.
-    var btnH = uiTouchSize(env, 64, { min: 56, max: 92 });
-    var halfW = Math.floor((W - PAD * 2 - GAP) / 2);
-    drawButton(ctx, env, 'Weave a tale', PAD, y, halfW, btnH, 'weave', { filled: true, size: FONT.body });
-    drawButton(ctx, env, 'Surprise me', PAD + halfW + GAP, y, halfW, btnH, 'surprise', { size: FONT.body });
+    var halfW = Math.floor((bw - GAP) / 2);
+    drawButton(ctx, env, 'Weave a tale', x0, y, halfW, btnH, 'weave', { filled: true, size: FONT.body });
+    drawButton(ctx, env, 'Surprise me', x0 + halfW + GAP, y, halfW, btnH, 'surprise', { size: FONT.body });
     y += btnH + GAP;
 
     // Re-open the last story if there is one.
     if (s.story) {
-      var ry = H - GAP - btnH;
+      var ry = H - uiFooterBottomPad(env) - btnH;
       ctx.setColor('#000000');
       ctx.fillRect(PAD, ry - GAP, W - PAD * 2, uiControlStroke(env));
       drawButton(ctx, env, 'Last tale: ' + truncateTitle(ctx, s.story.title, W - PAD * 2 - 120),

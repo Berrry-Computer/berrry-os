@@ -112,11 +112,17 @@ module.exports = {
     var caps = env.capabilities || {};
     var scr = env.screen || {};
     var dpi = scr.dpi ? ' @' + scr.dpi + 'dpi' : '';
-    var input = caps.hardwareKeyboard === false ? 'Touch' : 'QWERTY + Touch';
-    if (caps.overlayKeyboard && caps.hardwareKeyboard === false) input = 'Touch + on-screen keys';
+    var eink = isEinkSlow(env);
+    // env.system.hardwareKeyboard is the live answer where the host has one
+    // (Android, iOS); Android leaves capabilities unset, so caps alone said
+    // QWERTY on a touch-only phone.
+    var sysKeys = env.system && env.system.hardwareKeyboard;
+    var keys = typeof sysKeys === 'boolean' ? sysKeys : caps.hardwareKeyboard !== false;
+    var input = keys ? 'Keyboard + Touch' : 'Touch';
+    if (eink && keys && !caps.ios && !kindle) input = 'QWERTY + Touch';
+    if (!keys && caps.overlayKeyboard) input = 'Touch + on-screen keys';
     // Same reasoning for the panel: a fast colour phone is not an e-ink one,
     // and Model must not claim "Minimal Phone" on hardware that isn't.
-    var eink = isEinkSlow(env);
     var ios = !!caps.ios;
     var model = kindle ? 'Kindle' : ios ? ((env.system && env.system.model) || 'iOS device')
       : (eink ? 'Minimal Phone' : 'Android phone');
@@ -131,7 +137,11 @@ module.exports = {
 
     drawRow('OS', 'Berrry OS v0.1');
     // Kindle and iOS share the QuickJS runner; Android leaves capabilities unset.
-    drawRow('Renderer', kindle ? 'Framebuffer / 8bpp gray' : ios ? 'UIKit / 8bpp gray' : 'Canvas / ABGR');
+    // What each host actually puts on glass: the Kindle's eips framebuffer is
+    // 8-bit gray; iOS shows the engine's RGBA buffer through UIKit in color;
+    // Android copies it into an ANativeWindow (RGBA) on e-ink or LCD.
+    drawRow('Renderer', kindle ? 'Framebuffer / 8-bit gray' : ios ? 'UIKit / RGBA color'
+      : 'ANativeWindow / RGBA' + (eink ? ', e-ink' : ''));
     drawRow('Scripting', 'QuickJS');
 
     drawDivider();

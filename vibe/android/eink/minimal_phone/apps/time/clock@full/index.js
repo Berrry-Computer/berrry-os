@@ -46,6 +46,10 @@ function fontHeight(ctx, size, sample) {
   return Math.max(size, m.height || 0);
 }
 
+// Settings' "Clock format" (data/settings.json), read once per render so the
+// Clock never disagrees with Home. There is no Clock-local toggle any more.
+var hour24Pref = false;
+
 // Format hour:minute respecting the 12/24h preference.
 function fmtHM(h, m, hour24) {
   if (hour24) return pad2(h) + ':' + pad2(m);
@@ -333,7 +337,7 @@ function renderZonePicker(ctx, env, y) {
       var cityM = ctx.measureText(z.city);
       var textY = iy + Math.floor((pickerRowH - cityM.height) / 2);
       ctx.fillText(z.city, ix, textY);
-      rightText(ctx, fmtHM(t.h, t.m, s.hour24), textY, W);
+      rightText(ctx, fmtHM(t.h, t.m, hour24Pref), textY, W);
       env.hitZone(ix, iy, W - PAD * 2, pickerRowH, 'addzone_' + idx);
       ctx.fillRect(ix, iy + pickerRowH - RULE, W - PAD * 2, RULE);
     }
@@ -353,32 +357,39 @@ function renderClock(ctx, env, y) {
 
   var hours = now.getHours();
   var minutes = now.getMinutes();
-  var display = fmtHM(hours, minutes, s.hour24);
+  var display = fmtHM(hours, minutes, hour24Pref);
 
-  // Current time — the hero
-  y += GAP * 3;
-  ctx.setFont(fitFont(ctx, display, FONT.jumbo, FONT.heading, W - PAD * 2), 'bold');
-  var tm = ctx.measureText(display);
-  ctx.fillText(display, Math.floor((W - tm.width) / 2), y);
-  y += tm.height + GAP * 2;
-
-  // Date, with a quiet tappable 12/24h toggle grouped on the same baseline.
+  // Current time — the hero. FONT is already dpi-scaled, so on a screen that
+  // is taller in density-independent units than the 800-line e-ink panel
+  // (A142, Kindle, iPad portrait) a jumbo-sized face left the bottom half of
+  // the screen empty. There the face gets a band of ~36% of the body height,
+  // with the time sized to fill it (width permitting) and centered in it;
+  // 600x800 and landscape tablets keep the natural layout.
   var days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var dateStr = days[now.getDay()] + ', ' + months[now.getMonth()] + ' ' + now.getDate();
-  // Round 4: the 12/24h toggle is a small plain key beside the date.
-  var fmtLabel = s.hour24 ? '24h' : '12h';
-  var kw = uiPx(env, 64), kh = uiPx(env, 36);
-  var dateFont = fitFont(ctx, dateStr, FONT.body, FONT.small, W - PAD * 2 - kw - GAP * 2);
-  var dm = ctx.measureText(dateStr);
-  var metaX = Math.floor((W - dm.width - GAP * 2 - kw) / 2);
-  ctx.setFont(dateFont);
-  ctx.fillText(dateStr, metaX, midTextY(ctx, y, kh));
-  var kx = metaX + dm.width + GAP * 2;
-  drawKey(ctx, env, fmtLabel, kx, y, kw, kh, null, { size: FONT.small });
-  var ktouch = Math.max(kh, uiMinTouchPx(env));
-  env.hitZone(kx - GAP, y - Math.floor((ktouch - kh) / 2), kw + GAP * 2, ktouch, 'fmt_toggle');
-  y += kh + GAP * 4;
+  var dpH = H * 18 / FONT.body;
+  var tall = dpH > 820;
+  var band = tall ? Math.round((H - y) * 0.36) : 0;
+  var heroMax = tall ? Math.max(FONT.jumbo, Math.min(FONT.jumbo * 2.4, Math.round(band * 0.42))) : FONT.jumbo;
+  var dateMax = tall ? Math.round(FONT.body * 1.4) : FONT.body;
+  var heroSize = fitFont(ctx, display, heroMax, FONT.heading, W - PAD * (tall ? 4 : 2));
+  ctx.setFont(heroSize, 'bold');
+  var tm = ctx.measureText(display);
+  var dateSize = fitFont(ctx, dateStr, dateMax, FONT.small, W - PAD * 2);
+  var dateH = textHeight(ctx);
+  var faceH = tm.height + GAP * 2 + dateH;
+  var bandTop = y;
+  y += tall ? Math.max(GAP * 3, Math.floor((band - faceH) / 2)) : GAP * 3;
+  ctx.setFont(heroSize, 'bold');
+  ctx.fillText(display, Math.floor((W - tm.width) / 2), y);
+  y += tm.height + GAP * 2;
+
+  // Date. The 12/24h choice lives in Settings (Clock format).
+  ctx.setFont(dateSize);
+  centerText(ctx, dateStr, y, W);
+  y += dateH + GAP * 5;
+  if (tall) y = Math.max(y, bandTop + band);
 
   // "Cities" section header (its own rule is the only separator — no second rule
   // boxing the label in) with the add-key at the right.
@@ -386,8 +397,11 @@ function renderClock(ctx, env, y) {
 
 
   if (s.zones.length === 0) {
-    ctx.setFont(FONT.small);
-    centerText(ctx, 'Tap + to add a city', y + GAP * 2, W);
+    drawEmptyState(ctx, env, y - PAD * 2, {
+      title: 'No cities yet',
+      body: 'Add a city to see its time next to yours.',
+      action: { label: 'Add city', id: 'add_zone' }
+    });
     return;
   }
 
@@ -410,10 +424,10 @@ function renderClock(ctx, env, y) {
       // difference ("Tomorrow", a plain caption) left of the time.
       drawRowClose(ctx, env, iy, zoneRowH, 'delzone_' + idx);
       var rightEdge = W - PAD - uiPx(env, 28) - GAP * 3;
-      var zoneTime = fmtHM(zoneHours, zoneMins, s.hour24);
+      var zoneTime = fmtHM(zoneHours, zoneMins, hour24Pref);
       ctx.setFont(FONT.body, 'bold');
       var ztm = ctx.measureText(zoneTime);
-      var slotW = Math.max(ztm.width, ctx.measureText(s.hour24 ? '00:00' : '00:00 PM').width);
+      var slotW = Math.max(ztm.width, ctx.measureText(hour24Pref ? '00:00' : '00:00 PM').width);
       ctx.fillText(zoneTime, rightEdge - ztm.width, textY);
       var dayStr = dayDelta > 0 ? 'Tomorrow' : (dayDelta < 0 ? 'Yesterday' : '');
       if (dayStr) {
@@ -466,7 +480,7 @@ function renderAlarm(ctx, env, y) {
     y += digitH + GAP;
 
     // In 12h mode, show the resulting time so AM/PM is unambiguous.
-    if (!s.hour24) {
+    if (!hour24Pref) {
       ctx.setFont(FONT.small);
       centerText(ctx, fmtHM(parseInt(s.alarmEditH, 10), parseInt(s.alarmEditM, 10), false), y, W);
       y += textHeight(ctx) + GAP;
@@ -561,7 +575,7 @@ function renderAlarm(ctx, env, y) {
       var blockH = timeLineH + GAP + subLineH;
       var tTop = iy + Math.floor((rowH - blockH) / 2);
       ctx.setFont(FONT.heading, 'bold');
-      ctx.fillText(fmtHM(alarm.hour, alarm.minute, s.hour24), ix, tTop);
+      ctx.fillText(fmtHM(alarm.hour, alarm.minute, hour24Pref), ix, tTop);
 
       // On/Off key (on = black), clear of the X lane on the right margin.
       var twX = W - closeLane - GAP - togW;
@@ -745,7 +759,7 @@ function renderAlarmRing(ctx, env) {
   var ly = Math.floor(H * 0.22);
   drawCaps(ctx, env, label, Math.floor((W - capsWidth(ctx, env, label)) / 2), ly);
 
-  var timeStr = a.timer ? formatSec(a.total || 0) : fmtHM(a.hour, a.minute, s.hour24);
+  var timeStr = a.timer ? formatSec(a.total || 0) : fmtHM(a.hour, a.minute, hour24Pref);
   ctx.setFont(fitFont(ctx, timeStr, FONT.jumbo, FONT.heading, W - PAD * 2), 'bold');
   var tm = ctx.measureText(timeStr);
   var ty = ly + FONT.label + GAP * 3;
@@ -786,7 +800,6 @@ module.exports = {
     nativeAlarmGeneration++; nativeAlarmBusy = false; alarmDigits = '';
     initState(env, {
       tab: 0,
-      hour24: true,
       // Clock
       zones: [],
       addingZone: false,
@@ -894,7 +907,6 @@ module.exports = {
   _clockInput: function(env) {
     var s = env.state;
     var hit = env.input.hit;
-    if (hit === 'fmt_toggle') { s.hour24 = !s.hour24; return true; }
     if (hit === 'add_zone') { s.addingZone = true; s.zoneScroll = 0; return true; }
     if (hit && hit.indexOf('delzone_') === 0) {
       var d = parseInt(hit.slice(8), 10);
@@ -1099,6 +1111,7 @@ module.exports = {
 
   render(ctx, env) {
     var s = env.state;
+    hour24Pref = clockUses24h(env);
     var notification = env.alarms && env.alarms.consumeNotification && env.alarms.consumeNotification();
     if (notification) {
       s.alarmAdding = false; s.addingZone = false;

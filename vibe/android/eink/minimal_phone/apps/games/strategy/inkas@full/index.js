@@ -769,19 +769,30 @@ function playCard(s, t) {
 }
 
 // ── Layout ──────────────────────────────────────────────────────────────────
+// Panel unit: the larger of the pixel room factor and the DPI factor the
+// host applied to FONT, so the HUD grows with the type on a dense phone
+// (A142 420dpi) as well as on a big panel. fk turns FONT.* (already DPI
+// scaled) into the panel's text size.
+function panelUnit(env) {
+  var k = Math.max(1, Math.min(env.w / 600, env.h / 800));
+  return Math.max(k, FONT.body / 18);
+}
+function panelFk(env) { return panelUnit(env) / (FONT.body / 18); }
+
 function layout(env, top) {
   var W = env.w, H = env.h;
   var k = Math.max(1, Math.min(W / 600, H / 800));
-  var panelH = Math.round(222 * k);
+  var u = panelUnit(env);
+  var panelH = Math.round(222 * u);
   var boardTop = top + 2, boardH = H - panelH - boardTop;
   // island is ~8.7R wide x 8R tall; harbor labels hang ~0.8R + a label box
   // further out on each side
   var R = Math.floor(Math.min((W - 8 - 60 * k) / 10.3, (boardH - 4 - 36 * k) / 9.6));
   return {
-    // fk: font multiplier. setFont() sizes are points the host already scales
-    // by env.scale, so multiplying them by the pixel factor k scaled text
-    // twice (A142: You/Bot line on top of the resource keys).
-    k: k, fk: k / uiScale(env), R: R, W: W, H: H, top: boardTop, boardH: boardH,
+    // k: board pixel factor. u/fk: panel unit and text multiplier (see
+    // panelUnit). bf: board text scale -- labels live inside the hexes, so
+    // they follow the hex radius (R is ~49 at 600x800), not the DPI.
+    k: k, u: u, fk: panelFk(env), bf: Math.max(1, R / 49), R: R, W: W, H: H, top: boardTop, boardH: boardH,
     cx: Math.round(W / 2), cy: Math.round(boardTop + boardH / 2),
     panelY: H - panelH, panelH: panelH
   };
@@ -858,13 +869,14 @@ function drawPorts(ctx, s, L) {
     ctx.drawLine(Math.round(cx), Math.round(cy), Math.round(px(L, B.x)), Math.round(py(L, B.y)));
     ctx.setLineWidth(1);
     var l1 = pt.r < 0 ? '3:1' : '2:1', l2 = pt.r < 0 ? 'any' : RES[pt.r];
-    ctx.setFont(Math.round(14 * L.fk));
-    var bw = Math.max(ctx.measureText(l2).width, ctx.measureText(l1).width) + 8, bh = Math.round(34 * k);
+    var pf = Math.max(14, Math.round(14 * L.bf));
+    ctx.setFont(pf);
+    var bw = Math.max(ctx.measureText(l2).width, ctx.measureText(l1).width) + 8, bh = Math.max(Math.round(34 * k), pf * 2 + 6);
     var bx = Math.round(cx - bw / 2), by = Math.round(cy - bh / 2);
     ctx.setColor('#ffffff'); ctx.fillRect(bx, by, Math.round(bw), bh);
     ctx.setColor('#000000'); box(ctx, bx, by, Math.round(bw), bh, 2);
     textC(ctx, l1, cx, by + 1);
-    textC(ctx, l2, cx, by + bh - Math.round(16 * k));
+    textC(ctx, l2, cx, by + bh - Math.max(Math.round(16 * k), pf + 3));
   }
 }
 
@@ -910,7 +922,7 @@ function drawBoard(ctx, env, s, L) {
   for (h = 0; h < 19; h++) {
     var t = s.hexes[h], cx = px(L, HEXES[h].x), cy = py(L, HEXES[h].y);
     ctx.setColor('#000000');
-    ctx.setFont(Math.round(14 * L.fk));
+    ctx.setFont(Math.max(14, Math.round(14 * L.bf)));
     textC(ctx, RES_HEX[t.t], cx, cy - R * 0.72);
     if (t.n) {
       var tr = Math.round(R * 0.37), hot = t.n === s.lastRoll && s.phase !== 'setup';
@@ -918,8 +930,8 @@ function drawBoard(ctx, env, s, L) {
       ctx.setColor(hot ? '#000000' : '#ffffff');
       ctx.fillCircle(cx, cy, tr - 2);
       ctx.setColor(hot ? '#ffffff' : '#000000');
-      var fs = Math.round((t.n === 6 || t.n === 8 ? 19 : 16) * k);
-      ctx.setFont(Math.round((t.n === 6 || t.n === 8 ? 19 : 16) * L.fk));
+      var fs = Math.max(14, Math.round((t.n === 6 || t.n === 8 ? 19 : 16) * L.bf));
+      ctx.setFont(Math.max(14, Math.round((t.n === 6 || t.n === 8 ? 19 : 16) * L.bf)));
       textC(ctx, String(t.n), cx, cy - fs * 0.62);
       var np = pips(t.n), pr = Math.max(2, Math.round(1.6 * k)), gap = pr * 3;
       for (i = 0; i < np; i++) ctx.fillCircle(Math.round(cx - (np - 1) * gap / 2 + i * gap), Math.round(cy + tr * 0.58), pr);
@@ -987,7 +999,7 @@ function drawTargets(ctx, env, s, L) {
 
 // Development cards screen, drawn over the board area.
 function drawCards(ctx, env, s, L) {
-  var k = L.k, x0 = PAD, w = L.W - 2 * PAD, y = L.top + Math.round(10 * k);
+  var k = L.u, x0 = PAD, w = L.W - 2 * PAD, y = L.top + Math.round(10 * k);
   var hand = s.dev[YOU];
   ctx.setColor('#000000');
   ctx.setFont(Math.round(FONT.title * L.fk));
@@ -1024,7 +1036,7 @@ function drawCards(ctx, env, s, L) {
 }
 
 function drawPanel(ctx, env, s, L) {
-  var W = L.W, k = L.k, y = L.panelY, x0 = PAD, w = W - 2 * PAD;
+  var W = L.W, k = L.u, y = L.panelY, x0 = PAD, w = W - 2 * PAD;
   ctx.setColor('#000000');
   ctx.fillRect(0, y, W, RULE);
   y += Math.round(6 * k);
@@ -1115,7 +1127,7 @@ function drawPanel(ctx, env, s, L) {
 // decoration only on e-ink -- and a disabled button still takes taps so it can
 // say what is missing.
 function actionButton(ctx, env, label, x, y, w, h, id, on, enabled) {
-  ctx.setFont(Math.round(FONT.body * Math.max(1, Math.min(env.w / 600, env.h / 800)) / uiScale(env)));
+  ctx.setFont(Math.round(FONT.body * panelFk(env)));
   if (enabled || on) { drawButton(ctx, env, label, x, y, w, h, id, { filled: on }); return; }
   var pressed = pressing(env, x, y, w, h);
   ctx.setColor(pressed ? '#bdbdbd' : '#e4e4e4');

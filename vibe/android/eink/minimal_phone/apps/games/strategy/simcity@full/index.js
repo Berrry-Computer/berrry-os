@@ -11,6 +11,7 @@ var MAP_X = 0;
 var MAP_Y = 80;
 
 var HEADER_H = 80;
+var GRID_LW = 2;
 var TOOLBAR_Y = 680, TOOLBAR_H = 80;              // single 80h primary bar
 var STATUS_Y = 760;
 
@@ -20,14 +21,12 @@ var STATUS_Y = 760;
 // from the actual screen; onInput calls this too, because cellAtScreen() and
 // the drag hit-tests resolve against exactly these values.
 function layoutScreen(env) {
-  // Two header lines plus breathing room. Floored at the phone's original
-  // 80px -- computing it purely from the font came out at 44 there, which
-  // pulled the map up over the back chevron and the tool status line.
-  var headerH = Math.max(80, FONT.body * 2 + GAP * 3);
-  // drawCompactHeader draws inside this, so it has to know the same number --
-  // it kept the 600x800 default and printed both of its lines on top of each
-  // other (and through the rule) once the font scaled up on a 420dpi panel.
+  // Standard drawHeader plus two status lines (drawCompactHeader); the map
+  // starts below both. Computed here, not measured, because onInput resolves
+  // map hits against this layout without a ctx.
+  var headerH = headerRuleBottom(env) + statusLineH() * 2 + GAP;
   HEADER_H = headerH;
+  GRID_LW = uiLine(env, 2);
   TOOLBAR_H = uiTouchSize(env, 80, { min: 80, max: 132 });
   var statusH = FONT.small * 2 + GAP * 3;
   var availH = env.h - headerH - TOOLBAR_H - statusH - GAP * 2;
@@ -788,16 +787,16 @@ function drawViewport(ctx, s) {
   }
   ctx.unclip();
 
-  // Grid
+  // Grid: structure, so 2px black (1px lines vanish on e-ink)
   ctx.setColor('#000000');
-  ctx.setLineWidth(1);
+  ctx.setLineWidth(GRID_LW);
   for (var gc = 0; gc <= VC; gc++) {
     ctx.drawLine(MAP_X + gc * TILE, MAP_Y, MAP_X + gc * TILE, MAP_Y + MAP_VH);
   }
   for (var gr = 0; gr <= VR; gr++) {
     ctx.drawLine(MAP_X, MAP_Y + gr * TILE, MAP_X + MAP_VW, MAP_Y + gr * TILE);
   }
-  ctx.setLineWidth(2);
+  ctx.setLineWidth(GRID_LW + 1);
   ctx.strokeRect(MAP_X, MAP_Y, MAP_VW, MAP_VH);
   ctx.setLineWidth(1);
 }
@@ -857,65 +856,65 @@ function signSym(v) {
   return '=';
 }
 
+// Bottom of drawHeader() (Back + title + rule), computed without a ctx so
+// layoutScreen() -- which onInput also calls -- agrees with what render draws.
+function headerRuleBottom(env) {
+  return uiHeaderTopInset(env) + PAD - 4 + FONT.back + 14 + GAP + uiPx(env, 2) + RULE + GAP * 2;
+}
+
+function statusLineH() { return Math.ceil(FONT.small * 1.3); }
+
+// Standard header (Back + "SimCity", matching the launcher tile) with the two
+// city status lines underneath it, instead of a bare chevron with the stats
+// crammed beside it.
 function drawCompactHeader(ctx, env, stats) {
   var s = env.state;
+  var y = drawHeader(ctx, env, 'SimCity');
   ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+  var lineH = statusLineH();
+  var infoX = PAD;
 
-  // Back button — square hit zone, larger chevron centered
-  var backW = Math.max(80, PAD * 2 + FONT.body);
-  env.hitZone(0, 0, backW, HEADER_H, 'back_btn');
-  var chevH = Math.max(32, FONT.body);
-  drawIcon(ctx, 'back', Math.floor((backW - chevH * 0.75) / 2),
-           Math.floor((HEADER_H - chevH) / 2), Math.floor(chevH * 0.75), chevH);
-
-  // Two-line info, right of back button, spaced by the real line height.
-  ctx.setFont(FONT.body);
-  var infoX = backW;
-  var lineH = ctx.measureText('Mg').height;
-  var line1Y = Math.floor((HEADER_H - RULE - lineH * 2 - GAP) / 2);
-  var line2Y = line1Y + lineH + GAP;
-
-  // Line 1: year / money / pop / happiness
+  // Line 1: year / money / pop / happiness, RCI trend right-aligned
   var line1 = 'Y' + s.year + '   $' + s.money +
               '   Pop ' + stats.pop + '   Hap ' + stats.happiness + '%';
-  ctx.fillText(line1, infoX, line1Y);
+  var rciTxt = 'R' + signSym(stats.dR) + ' C' + signSym(stats.dC) + ' I' + signSym(stats.dI);
+  if (s.autoTick) rciTxt = 'Auto ' + rciTxt;
+  var rm = ctx.measureText(rciTxt);
+  ctx.fillText(truncateText(ctx, line1, env.w - PAD * 2 - rm.width - GAP * 2), infoX, y);
+  ctx.fillText(rciTxt, env.w - PAD - rm.width, y);
 
-  // Line 2: tool name + drag hint, RCI trend right-aligned
+  // Line 2: tool name + drag hint
   var toolTxt = TOOL_LABEL[s.tool];
   if (isZoneTool(s.tool))           toolTxt += ' — drag to size 2-4';
   else if (s.tool === TOOL_ROAD)    toolTxt += ' — drag to lay path';
   else if (s.tool === TOOL_BULLDOZE) toolTxt += ' — drag/tap to clear';
   else if (s.tool === TOOL_INSPECT) toolTxt += ' — tap tile, drag to pan';
-  var rciTxt = 'R' + signSym(stats.dR) + ' C' + signSym(stats.dC) + ' I' + signSym(stats.dI);
-  if (s.autoTick) rciTxt = 'Auto ' + rciTxt;
-  var rm = ctx.measureText(rciTxt);
-  // The hint is the part that gives way when the two don't both fit.
-  ctx.fillText(truncateText(ctx, toolTxt, env.w - PAD - rm.width - infoX - GAP * 2),
-               infoX, line2Y);
-  ctx.fillText(rciTxt, env.w - PAD - rm.width, line2Y);
-
-  // Rule separator
-  ctx.fillRect(0, HEADER_H - RULE, env.w, RULE);
+  ctx.fillText(truncateText(ctx, toolTxt, env.w - PAD * 2), infoX, y + lineH);
 }
 
 function drawToolbar(ctx, env, s) {
+  // Inside the page margins like the map and status line (it used to run
+  // edge to edge). Adjacent buttons share an edge: a 4-up bar with gaps
+  // between would cost the labels width they do not have at 600px.
   var btnCount = 4;
-  var btnW = Math.floor(env.w / btnCount);
+  var x0 = PAD, barW = env.w - PAD * 2;
+  var btnW = Math.floor(barW / btnCount);
   // BUILD — opens tool popup, shows current build tool
-  drawBuildButton(ctx, env, s, 0, TOOLBAR_Y, btnW, TOOLBAR_H, s.menu === 'build');
+  drawBuildButton(ctx, env, s, x0, TOOLBAR_Y, btnW, TOOLBAR_H, s.menu === 'build');
   // INFO — direct-select INSPECT tool (no popup); also the pan/inspect mode
   drawBigButton(ctx, env, 'Info',
-    btnW, TOOLBAR_Y, btnW, TOOLBAR_H, 'info',
+    x0 + btnW, TOOLBAR_Y, btnW, TOOLBAR_H, 'info',
     { emphasized: s.tool === TOOL_INSPECT });
   // GAME — opens AUTO/NEW popup
   drawBigButton(ctx, env,
     s.autoTick ? 'Game \u2022 auto' : 'Game',
-    2 * btnW, TOOLBAR_Y, btnW, TOOLBAR_H, 'game',
+    x0 + 2 * btnW, TOOLBAR_Y, btnW, TOOLBAR_H, 'game',
     { emphasized: s.menu === 'game' });
   // TURN — one-tap NEXT YR / RESTART
   drawBigButton(ctx, env,
     s.gameOver ? 'Restart' : 'Next year ▶',
-    3 * btnW, TOOLBAR_Y, env.w - 3 * btnW, TOOLBAR_H, 'nextyear',
+    x0 + 3 * btnW, TOOLBAR_Y, barW - 3 * btnW, TOOLBAR_H, 'nextyear',
     { emphasized: !s.gameOver });
 }
 
@@ -951,7 +950,9 @@ function drawBuildButton(ctx, env, s, x, y, w, h, open) {
 function drawBuildPopup(ctx, env, s) {
   var pX = PAD;
   var pW = env.w - PAD * 2;
-  var rowH = 80;
+  // Rows match the toolbar (a fixed 80px with a 38px glyph and the label at
+  // rowH-18 overflowed every cell once FONT.small scaled up).
+  var rowH = TOOLBAR_H;
   var rows = 2;
   var pH = rowH * rows;
   var pY = TOOLBAR_Y - pH - 4;
@@ -989,13 +990,15 @@ function drawBuildPopup(ctx, env, s) {
       ctx.setColor('#FFFFFF'); ctx.fillRect(bx, by, btnW, rowH);
       ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(bx, by, btnW, rowH); ctx.setLineWidth(1);
     }
-    var glyphSz = 38;
-    drawToolGlyph(ctx, i, bx + Math.floor((btnW - glyphSz) / 2), by + 4, glyphSz, inv);
     ctx.setFont(FONT.small);
+    var lblH = FONT.small + GAP;
+    var glyphSz = clamp(rowH - lblH - GAP, 24, 64);
+    drawToolGlyph(ctx, i, bx + Math.floor((btnW - glyphSz) / 2),
+                  by + Math.floor((rowH - lblH - glyphSz) / 2), glyphSz, inv);
     ctx.setColor(inv ? '#FFFFFF' : '#000000');
     var lbl = TOOL_LABEL[i];
     var lm = ctx.measureText(lbl);
-    ctx.fillText(lbl, bx + Math.floor((btnW - lm.width) / 2), by + rowH - 18);
+    ctx.fillText(lbl, bx + Math.floor((btnW - lm.width) / 2), by + rowH - lblH);
     ctx.setColor('#000000');
     env.hitZone(bx, by, btnW, rowH, 'popup_tool_' + i);
   }
@@ -1005,7 +1008,7 @@ function drawBuildPopup(ctx, env, s) {
 function drawGamePopup(ctx, env, s) {
   var pX = PAD;
   var pW = env.w - PAD * 2;
-  var rowH = 80;
+  var rowH = TOOLBAR_H;
   var pY = TOOLBAR_Y - rowH - 4;
 
   ctx.setColor('#FFFFFF');

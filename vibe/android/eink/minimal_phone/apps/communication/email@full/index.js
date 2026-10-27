@@ -58,6 +58,14 @@ function _formatDate(ts) {
   return months[d.getMonth()] + ' ' + d.getDate();
 }
 
+// Physical keys? env.system.hardwareKeyboard when the host reports it (Android,
+// iOS), else the capability (the Kindle runner: false). Key hints only then.
+function hasKeys(env) {
+  var sys = env.system;
+  if (sys && typeof sys.hardwareKeyboard === 'boolean') return sys.hardwareKeyboard;
+  return !(env.capabilities && env.capabilities.hardwareKeyboard === false);
+}
+
 module.exports = {
   name: 'app.email',
 
@@ -400,7 +408,7 @@ module.exports = {
     // Compose button
     var btnH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
     var btnY = H - btnH - PAD;
-    var composeLabel = env.system && env.system.hardwareKeyboard === false ? 'Compose' : 'Compose (N)';
+    var composeLabel = hasKeys(env) ? 'Compose (N)' : 'Compose';
     drawButton(ctx, env, composeLabel, PAD, btnY, W - PAD * 2, btnH, 'compose_btn', { filled: true, size: FONT.body });
 
     var listH = btnY - y - GAP - uiPagerHeight(env);

@@ -189,7 +189,7 @@ module.exports = {
     if (handleBack(env)) return true;
     var hit = (env.input || {}).hit;
 
-    if (hit === 'browse_btn') { s.view = 'browse'; s.brpage = 0; return true; }
+    if (hit === 'browse_btn' && !netUnavailable(env)) { s.view = 'browse'; s.brpage = 0; return true; }
     if (hit === 'refresh_btn') { s.books = scanBooks(env); s.page = 0; return true; }
 
     if (hit && hit.indexOf('del:') === 0) {
@@ -262,19 +262,25 @@ module.exports = {
     var y = drawHeader(ctx, env, 'Reader');
 
     var btnH = uiTouchSize(env, 56, { min: 52, max: 78 });
-    var rescanW = Math.max(uiTouchSize(env, 96, { min: 88, max: 140 }), buttonWidth(ctx, 'Rescan'));
-    var browseW = W - PAD * 2 - rescanW - GAP;
-    drawButton(ctx, env, '+ Get free books', PAD, y, browseW, btnH, 'browse_btn', { filled: true, size: FONT.body });
+    // The free-book catalog (Gutenberg) needs the network; without it the
+    // library is only what is already on the device, and Rescan gets the row.
+    var online = !netUnavailable(env);
+    var rescanW = online ? Math.max(uiTouchSize(env, 96, { min: 88, max: 140 }), buttonWidth(ctx, 'Rescan'))
+                         : W - PAD * 2;
+    if (online) {
+      var browseW = W - PAD * 2 - rescanW - GAP;
+      drawButton(ctx, env, '+ Get free books', PAD, y, browseW, btnH, 'browse_btn', { filled: true, size: FONT.body });
+    }
     drawButton(ctx, env, 'Rescan', W - PAD - rescanW, y, rescanW, btnH, 'refresh_btn',
                { filled: env.input.pressed === 'refresh_btn', size: FONT.body });
     y += btnH + GAP;
 
+    // Where books come from, in words (the raw folder paths meant nothing).
     ctx.setFont(FONT.small);
-    var shelfNames = [];
-    var dirs = shelves(env);
-    for (var d = 0; d < dirs.length; d++) shelfNames.push(dirs[d].path);
     ctx.setColor('#000000');
-    ctx.fillText(truncateText(ctx, shelfNames.join('  '), W - PAD * 2),
+    var where = isKindle(env) ? 'Your Kindle documents and downloaded books'
+                              : (online ? 'Downloaded books' : 'Books on this device');
+    ctx.fillText(truncateText(ctx, where, W - PAD * 2),
                  PAD, y + Math.floor((FONT.small) / 2));
     y += FONT.small + GAP;
     var ruleH = uiControlStroke(env);

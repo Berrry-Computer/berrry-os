@@ -26,6 +26,18 @@ var _refetchPending = false;
 var _fetchError = null;
 var _fetchFailedAt = 0;     // when the last fetch failed; drives the retry
 var RETRY_MS = 15000;      // retry a failed fetch this often while nothing is drawn
+// The public Overpass server answers "502 ... at capacity" / 429 / 504 under
+// load (seen for whole minutes in October 2026), which left the iPad review on
+// "Loading..." and then a vague error. A failed fetch rotates to the next
+// instance for the retry instead of hammering the same full queue.
+var OVERPASS = ['https://overpass-api.de/api/interpreter',
+                'https://overpass.private.coffee/api/interpreter',
+                'https://overpass.kumi.systems/api/interpreter'];
+var _endpoint = 0;
+function serverBusy(res) {
+  var st = res && res.status;
+  return st === 429 || st === 502 || st === 503 || st === 504;
+}
 var _lastZoomFactor = 0;   // cached Math.pow(2, zoom) * TILE_SIZE
 var _lastZoom = -1;
 
@@ -462,11 +474,15 @@ function fetchMapData(env) {
   // Worth it at street zoom, where a pan is a few blocks; wasteful at city
   // zoom, where the bbox is already tens of kilometres across.
   var prefetch = s.zoom >= 15 ? PREFETCH : 1.1;
+  // The bbox is in screen pixels, so a 1640x2262 iPad asks for ~8x the
+  // ground of the 600x800 phone at the same zoom -- Overpass is then the slow
+  // part. Big canvases already cover their pans; skip the margin there.
+  if (env.w * env.h > 1500000) prefetch = 1.0;
   var bbox = expandBBox(getBBox(s.cx, s.cy, s.zoom, env.w, getMapH(env)), prefetch);
   var zoom = s.zoom;
   var key = cacheKey(s);
   var q = buildOverpassQuery(bbox, zoom);
-  var url = 'https://overpass-api.de/api/interpreter';
+  var url = OVERPASS[_endpoint % OVERPASS.length];
   _fetching = true;
   _fetchError = null;
   env.http(url, {
@@ -481,7 +497,9 @@ function fetchMapData(env) {
     if (res.error || !res.json) {
       // Human line on screen; the raw transport text (e.g. "curl exit 6") only
       // goes to the log.
-      _fetchError = isNetError(res) ? netErrorText(res, env) : 'Map service unavailable';
+      _endpoint++;   // busy or timed out: the retry asks the next instance
+      _fetchError = isNetError(res) ? netErrorText(res, env)
+        : serverBusy(res) ? 'Map server busy - retrying' : 'Map service unavailable';
       _fetchFailedAt = Date.now();
       var raw = netErrorDetail(res);
       if (raw) env.log('map: overpass fetch failed: ' + raw);

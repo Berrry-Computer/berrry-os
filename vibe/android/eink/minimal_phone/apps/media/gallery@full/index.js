@@ -200,7 +200,8 @@ module.exports = {
     }
 
     if (!_images || _images.length === 0) {
-      var where = isKindle(env) ? '/mnt/us/pictures' : '/sdcard/DCIM or /sdcard/Pictures';
+      var where = caps.ios ? 'Files > Berrry > data/photos'
+        : isKindle(env) ? '/mnt/us/pictures' : '/sdcard/DCIM or /sdcard/Pictures';
       drawEmptyState(ctx, env, y, {
         title: 'No photos yet',
         body: 'Gallery shows photos taken with the Camera app and any .jpg or .png files copied to the device, grouped by day.',

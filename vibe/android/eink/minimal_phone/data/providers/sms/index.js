@@ -18,7 +18,17 @@ function available(env) {
 }
 
 function composeAvailable(env) {
-  return !available(env) && !!env.messages && !!(env.capabilities || {}).messageHandoff;
+  if (available(env) || !env.messages) return false;
+  // Ask live when the host can: iMessage may be switched on after launch.
+  if (typeof env.messages.canCompose === 'function') return !!env.messages.canCompose();
+  return !!(env.capabilities || {}).messageHandoff;
+}
+
+// A host with a system composer at all (iOS env.messages), whether or not it
+// can send right now. The app shows its compose screen there, not "Needs
+// Android"; composeAvailable says whether the Send button works.
+function composeHost(env) {
+  return !available(env) && !!env.messages;
 }
 
 function compose(env, to, body) {
@@ -235,6 +245,7 @@ function markRead(env, threadId) {
 module.exports = {
   available: available,
   composeAvailable: composeAvailable,
+  composeHost: composeHost,
   compose: compose,
   composeResult: composeResult,
   threads: threads,

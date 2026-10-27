@@ -164,7 +164,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, 'Minesweeper');
+    var y = drawHeader(ctx, env, 'Mines');
 
     if (!s.board) {
       // Menu screen

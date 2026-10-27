@@ -39,6 +39,14 @@ var LIFE_PRESETS = {
 };
 var LIFE_PRESET_NAMES = ['random', 'glider', 'lwss', 'pulsar', 'rpentomino', 'acorn'];
 
+// Physical keys? env.system.hardwareKeyboard when the host reports it (Android,
+// iOS), else the capability (the Kindle runner: false). Key hints only then.
+function hasKeys(env) {
+  var sys = env.system;
+  if (sys && typeof sys.hardwareKeyboard === 'boolean') return sys.hardwareKeyboard;
+  return !(env.capabilities && env.capabilities.hardwareKeyboard === false);
+}
+
 module.exports = {
   name: 'app.techdemo',
   params: {},
@@ -180,6 +188,15 @@ function renderMaze(ctx, env, s, ox, oy, aw, ah) {
 
   // Player movement with wall collision
   var k = env.input.key;
+  // Touch hosts: a tap on the maze steps the dot toward it (dominant axis).
+  env.hitZone(mx, my, mw, mh, 'maze_tap');
+  if (!k && env.input.hit === 'maze_tap' && env.input.touch) {
+    var tdx = env.input.touch.x - (mx + s.mazePlayerX * cell + cell / 2);
+    var tdy = env.input.touch.y - (my + s.mazePlayerY * cell + cell / 2);
+    if (Math.abs(tdx) > cell / 2 || Math.abs(tdy) > cell / 2) {
+      k = Math.abs(tdx) > Math.abs(tdy) ? (tdx > 0 ? 'd' : 'a') : (tdy > 0 ? 's' : 'w');
+    }
+  }
   var px = s.mazePlayerX;
   var py = s.mazePlayerY;
   var idx = py * cols + px;
@@ -231,7 +248,7 @@ function renderMaze(ctx, env, s, ox, oy, aw, ah) {
     btnY += 28;
   }
   ctx.setFont(FONT.small);
-  ctx.fillText('WASD to move', ox, btnY);
+  ctx.fillText(hasKeys(env) ? 'WASD or tap to move' : 'Tap toward a path to move', ox, btnY);
   btnY += FONT.small + GAP;
 
   ctx.setFont(FONT.body);
@@ -578,7 +595,7 @@ function renderSketch(ctx, env, s, ox, oy, aw, ah) {
 
   ctx.setFont(FONT.small);
   var sketchHintY = gy + gh + GAP;
-  ctx.fillText('WASD draw, drag to paint', ox, sketchHintY);
+  ctx.fillText(hasKeys(env) ? 'WASD draw, drag to paint' : 'Drag to paint', ox, sketchHintY);
 
   ctx.setFont(FONT.body);
   demoAction(ctx, env, 'Clear', ox + Math.floor((aw - 190) / 2), sketchHintY + FONT.small + GAP, 190, 'clear_sketch');

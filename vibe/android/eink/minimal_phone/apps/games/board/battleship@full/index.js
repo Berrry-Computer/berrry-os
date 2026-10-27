@@ -300,8 +300,18 @@ function computeBigCell(W, H, headerY, footerH) {
   var byH = Math.floor(availH / ROWS);
   CELL_W = Math.min(byW, byH);
   CELL_H = CELL_W;
+  // Center the board + footer block in whatever the limiting axis left over:
+  // a tall phone/iPad portrait is width-bound (spare height), iPad landscape is
+  // height-bound (spare width). Both render and onInput read these, so taps
+  // still resolve to the cell drawn under them.
+  var blockW = COL_LABEL + COLS * CELL_W;
+  BOARD_X0 = Math.max(PAD, Math.floor((W - blockW) / 2));
+  BOARD_X1 = BOARD_X0 + blockW;
+  BOARD_YOFF = Math.max(0, Math.floor((availH - ROWS * CELL_H) / 2));
 }
-function gridOriginX() { return PAD + COL_LABEL; }
+var BOARD_X0 = 0, BOARD_X1 = 0, BOARD_YOFF = 0;
+function gridOriginX() { return BOARD_X0 + COL_LABEL; }
+function gridOriginY(headerY) { return headerY + TOP_GAP + BOARD_YOFF; }
 
 // Footer reserve, and the minimap that has to live inside it. Both were fixed
 // pixels; scaling the minimap alone pushed it off the bottom of the Kindle
@@ -434,18 +444,23 @@ function drawGrid(ctx, gox, goy, viewGrid, shipGrid, ships, showShips, label, en
       var view = gridGet(viewGrid, col, row);
       var ship = shipGrid ? gridGet(shipGrid, col, row) : 0;
 
-      // graph-paper cell: light hairline
-      ctx.setColor('#C8C8C8'); ctx.setLineWidth(1);
-      ctx.strokeRect(sx, sy, CELL_W, CELL_H);
       ctx.setColor('#000000');
-
       if (showShips && ship === 1 && view !== 3)
-        hatch(ctx, sx + 1, sy + 1, CELL_W - 1, CELL_H - 1, 4, '#777777');
+        hatch(ctx, sx + 1, sy + 1, CELL_W - 1, CELL_H - 1, 4, '#000000');
 
       if (view === 3)      drawHitMark(ctx, sx, sy, CELL_W, CELL_H, col, row);
       else if (view === 2) drawMissMark(ctx, sx, sy, CELL_W, CELL_H, col, row);
     }
   }
+
+  // Cell grid: structure, so 2px black. A 1px #C8C8C8 hairline vanished on
+  // the e-ink panel and left the board as an empty box.
+  var glw = Math.max(2, Math.round(RULE * 2 / 3));
+  ctx.setColor('#000000');
+  for (var gc = 1; gc < COLS; gc++)
+    ctx.fillRect(gox + gc * CELL_W - (glw >> 1), gy0, glw, ROWS * CELL_H);
+  for (var gr = 1; gr < ROWS; gr++)
+    ctx.fillRect(gox, gy0 + gr * CELL_H - (glw >> 1), COLS * CELL_W, glw);
 
   // bold frame around the play area
   ctx.setColor('#000000'); ctx.setLineWidth(RULE);
@@ -497,13 +512,10 @@ function drawMiniGrid(ctx, x, y, cell, viewGrid, shipGrid, kind) {
       var sx = x + col * cell, sy = y + row * cell;
       var view = gridGet(viewGrid, col, row);
       var ship = shipGrid ? gridGet(shipGrid, col, row) : 0;
-      ctx.setColor('#C8C8C8'); ctx.strokeRect(sx, sy, cell, cell);
-      ctx.setColor('#000000');
-      if (kind === 'fleet' && ship === 1 && view !== 3) {
-        ctx.setColor('#BBBBBB');
-        ctx.fillRect(sx + 1, sy + 1, cell - 1, cell - 1);
-        ctx.setColor('#000000');
-      }
+      ctx.setColor('#000000'); ctx.strokeRect(sx, sy, cell, cell);
+      // Own ship: black stipple (reads as mid-tone, distinct from a solid hit)
+      if (kind === 'fleet' && ship === 1 && view !== 3)
+        fillStipple(ctx, sx + 1, sy + 1, cell - 1, cell - 1);
       if (view === 3) {
         ctx.fillRect(sx + 1, sy + 1, cell - 1, cell - 1);
       } else if (view === 2) {
@@ -591,7 +603,7 @@ module.exports = {
     var footerH = footerHeight(env, s);
     computeBigCell(W, H, headerY, footerH);
     var gox = gridOriginX();
-    var goy = headerY + TOP_GAP;
+    var goy = gridOriginY(headerY);
 
     // ── New game ──────────────────────────────────────────────────────────────
     if (hit === 'new_game') {
@@ -694,7 +706,7 @@ module.exports = {
     computeBigCell(W, H, headerY, footerH);
 
     var gox = gridOriginX();
-    var goy = headerY + TOP_GAP;
+    var goy = gridOriginY(headerY);
     var bigGridH = ROW_LABEL + ROWS * CELL_H;
     var footerY = goy + bigGridH + 8;
 
@@ -730,11 +742,11 @@ module.exports = {
         ctx.setFont(FONT.body);
         var hint = 'Place ' + ps.name + ' (' + ps.size + ')  ·  ' +
                    (s.placeHoriz ? 'Horizontal' : 'Vertical') + '  [R] rotate';
-        py = textLine(ctx, truncateText(ctx, hint, W - PAD * 2), PAD, py + 14, FONT.body);
+        py = textLine(ctx, truncateText(ctx, hint, BOARD_X1 - BOARD_X0), BOARD_X0, py + 14, FONT.body);
       }
       ctx.setFont(FONT.body);
-      fitButton(ctx, env, 'Auto-place', PAD, py, 'auto_place');
-      fitButton(ctx, env, 'New game', W - PAD, py, 'new_game', {}, 'right');
+      fitButton(ctx, env, 'Auto-place', BOARD_X0, py, 'auto_place');
+      fitButton(ctx, env, 'New game', BOARD_X1, py, 'new_game', {}, 'right');
       return;
     }
 
@@ -742,17 +754,17 @@ module.exports = {
     var MINI = miniCell(env, footerH);
     var miniW = COLS * MINI;
     var miniLabel = bigIsTarget ? 'Your fleet' : 'Enemy ocean';
-    boardLabel(ctx, env, miniLabel, PAD, footerY);
+    boardLabel(ctx, env, miniLabel, BOARD_X0, footerY);
     var miniY = footerY + FONT.label + GAP;
     if (bigIsTarget) {
-      drawMiniGrid(ctx, PAD, miniY, MINI, s.playerHits, s.playerGrid, 'fleet');
+      drawMiniGrid(ctx, BOARD_X0, miniY, MINI, s.playerHits, s.playerGrid, 'fleet');
     } else {
-      drawMiniGrid(ctx, PAD, miniY, MINI, s.enemyView, isOver ? s.enemyGrid : null, isOver ? 'fleet' : 'ocean');
+      drawMiniGrid(ctx, BOARD_X0, miniY, MINI, s.enemyView, isOver ? s.enemyGrid : null, isOver ? 'fleet' : 'ocean');
     }
 
-    var rx = PAD + miniW + GAP * 2;     // right column x
+    var rx = BOARD_X0 + miniW + GAP * 2;     // right column x
     var ry = footerY;
-    var colW = Math.max(BTN_H, W - PAD - rx);
+    var colW = Math.max(BTN_H, BOARD_X1 - rx);
 
     // Controls are laid out from measured label widths: the [Target]/[Fleet]
     // view tabs on the left of the column, [New Game] right-anchored beside

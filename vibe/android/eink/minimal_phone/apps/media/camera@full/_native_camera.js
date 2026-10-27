@@ -45,6 +45,28 @@ module.exports = {
     if (status.state === 'idle') Cam.start(env);
     ctx.clear('#FFFFFF'); ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'Camera');
+    // A camera that failed (no device, denied, interrupted) gets one message
+    // and a Retry, not the error twice over a row of controls that do nothing.
+    // A decoded QR (or the QR fixture) keeps the full screen: its actions
+    // still work without a live preview.
+    if ((status.state === 'error' || status.state === 'interrupted') && !status.qr) {
+      deadline = 0; env.cancelTimers();
+      var err = status.error || 'Camera unavailable';
+      var denied = /denied|permission/i.test(err);
+      var ey = drawEmptyState(ctx, env, y, {
+        title: denied ? 'Camera access is off' : 'Camera unavailable',
+        body: denied ? 'Allow camera access for Berrry in Settings, then try again.'
+          : (/unavailable/i.test(err) ? 'The camera could not start.' : err.replace(/\.?$/, '.')) +
+            ' Saved photos are still in the Gallery.',
+        action: { label: 'Retry', id: 'camera_retry' }
+      });
+      // Saved photos stay one tap away.
+      ctx.setFont(FONT.body);
+      var gH = uiTouchSize(env, 56, { min: 56, max: 104 });
+      var gW = Math.min(W - PAD * 2, Math.max(buttonWidth(ctx, 'Gallery') + PAD * 2, uiTouchSize(env, 220, { min: 220, max: 480 })));
+      drawButton(ctx, env, 'Gallery', Math.floor((W - gW) / 2), ey + GAP * 2, gW, gH, 'open_gallery');
+      return;
+    }
     var buttonH = uiTouchSize(env, 64, {min:64,max:90});
     var bottom = H - PAD, shutterY = bottom - buttonH;
     var settingsY = shutterY - buttonH - GAP, actionsY = settingsY - buttonH - GAP;
@@ -56,9 +78,7 @@ module.exports = {
     if (status.state === 'ready') env.hitZone(PAD, y, W - PAD * 2, previewH, 'focus_preview');
     else {
       ctx.setFont(FONT.body);
-      centerText(ctx, status.error || (status.state === 'permission' ? 'Camera permission requested' : 'Starting camera...'), y + GAP * 2, W);
-      if (status.state === 'error' || status.state === 'interrupted')
-        drawButton(ctx, env, 'Retry', PAD, y + FONT.body + GAP * 4, W - PAD * 2, buttonH, 'camera_retry');
+      centerText(ctx, status.state === 'permission' ? 'Camera permission requested' : 'Starting camera...', y + GAP * 2, W);
     }
     if (deadline && status.state !== 'ready') deadline = 0;
     if (deadline && Date.now() >= deadline) { deadline = 0; Cam.capture(env, !!s.bw); }

@@ -137,10 +137,10 @@ function startScan(env) {
   env.timer(OPEN_POLL_MS);
 }
 
-function fmtAgo(t) {
+function fmtAgo(t, env) {
   var d = new Date(t);
   var now = new Date();
-  if (d.toDateString() === now.toDateString()) return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  if (d.toDateString() === now.toDateString()) return formatClockTime(env, d);
   return (d.getMonth() + 1) + '/' + d.getDate();
 }
 
@@ -310,7 +310,7 @@ function renderHistory(ctx, env, y0) {
       var c = classify(e.text);
       ctx.setColor('#000000');
       ctx.setFont(FONT.small);
-      var meta = c.kind + '  ' + fmtAgo(e.t);
+      var meta = c.kind + '  ' + fmtAgo(e.t, env);
       ctx.fillText(meta, x, y + GAP);
       ctx.setFont(FONT.body);
       ctx.fillText(truncateText(ctx, (c.body || e.text).split('\n')[0], w), x, y + GAP + FONT.small + 6);
@@ -343,12 +343,12 @@ function destroy(env) {
 function render(ctx, env) {
   ctx.clear('#ffffff');
   if (!canScan(env)) {
-    drawUnavailable(ctx, env, 'QR Scanner', 'Scanning needs a camera.');
+    drawUnavailable(ctx, env, 'QR Scan', 'Scanning needs a camera.');
     return;
   }
   var s = env.state;
-  var titles = { scan: 'Scan QR', result: 'Scanned', history: 'History' };
-  var y0 = drawHeader(ctx, env, titles[s.mode] || 'Scan QR');
+  var titles = { scan: 'QR Scan', result: 'Scanned', history: 'History' };
+  var y0 = drawHeader(ctx, env, titles[s.mode] || 'QR Scan');
   // Re-navigation reuses the singleton without init(); reopen from here.
   if (s.mode === 'scan') {
     ensureOpen(env);

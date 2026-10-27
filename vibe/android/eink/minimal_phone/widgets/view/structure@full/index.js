@@ -40,13 +40,17 @@ function arrow(ctx, x1, y1, x2, y2) {
   ctx.fillPolygon([x2, y2, bx + px * 4, by + py * 4, bx - px * 4, by - py * 4]);
 }
 
+// Caption band height comes from the measured caption lines (FONT.small is
+// DPI-scaled by the host). A fixed 96px clipped the second line on the A142.
 function caption(ctx, textValue, W, H) {
-  var y = H - CAP_H;
-  rule(ctx, PAD, y, W - PAD * 2);
   ctx.setFont(FONT.small);
-  var lines = wrapText(ctx, textValue || '', W - PAD * 2);
-  for (var i = 0; i < lines.length && i < 4; i++) {
-    text(ctx, lines[i], PAD, y + GAP + i * (FONT.small + 3), FONT.small);
+  var lines = wrapText(ctx, textValue || '', W - PAD * 2).slice(0, 4);
+  var lh = ctx.measureText('Mg').height + 3;
+  var capH = Math.max(CAP_H, RULE + GAP * 2 + lines.length * lh);
+  var y = H - capH;
+  rule(ctx, PAD, y, W - PAD * 2);
+  for (var i = 0; i < lines.length; i++) {
+    text(ctx, lines[i], PAD, y + RULE + GAP + i * lh, FONT.small);
   }
 }
 

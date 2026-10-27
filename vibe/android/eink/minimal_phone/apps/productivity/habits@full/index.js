@@ -128,16 +128,20 @@ module.exports = {
 
     var rowH = nameH + GAP + cell + GAP * 3;
 
-    // Column headers, aligned to the cell centers below them.
-    ctx.setFont(FONT.small);
-    for (var c = 0; c < 7; c++) {
-      var cx = colStart + c * (cell + cellGap);
-      var lm = ctx.measureText(days[c].label);
-      ctx.fillText(days[c].label, cx + Math.floor((cell - lm.width) / 2), y);
+    // Column headers, aligned to the cell centers below them. With no habits
+    // the grid has nothing to label; the empty state stands in for it.
+    var emptyY = y;
+    if (habits.length) {
+      ctx.setFont(FONT.small);
+      for (var c = 0; c < 7; c++) {
+        var cx = colStart + c * (cell + cellGap);
+        var lm = ctx.measureText(days[c].label);
+        ctx.fillText(days[c].label, cx + Math.floor((cell - lm.width) / 2), y);
+      }
+      ctx.fillText('Streak', streakX, y);
+      // No second rule under the day letters: the header's rule is the one.
+      y += smallH + GAP * 2;
     }
-    ctx.fillText('Streak', streakX, y);
-    // No second rule under the day letters: the header's rule is the one.
-    y += smallH + GAP * 2;
 
     // Footer: the input row must stay reachable when a soft keyboard eats the
     // bottom of the screen on touch-only devices (same rule as notes@full).
@@ -181,6 +185,14 @@ module.exports = {
 
       // X on the right margin, its touch lane the full height of the cells.
       drawRowClose(ctx, env, cellY - GAP, cell + GAP * 2, 'del_' + h);
+    }
+
+    if (!habits.length && !keyboardInset) {
+      drawEmptyState(ctx, env, emptyY, {
+        title: 'No habits yet',
+        body: 'Track something you want to do every day. Tick a box each day you do it and the streak grows.',
+        hint: 'Type a habit below and tap Add.'
+      });
     }
 
     // Add habit input at bottom

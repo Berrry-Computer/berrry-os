@@ -6,7 +6,7 @@ var PAGES = [
       body: [
         '# Voicemail plan',
         '',
-        '- Make Berry the default dialer first.',
+        '- Make Berrry the default dialer first.',
         '- Then add a VisualVoicemailService.',
         '- Store the inbox in VoicemailContract.',
         '- Carrier VVM support is the main risk.',
@@ -20,7 +20,7 @@ var PAGES = [
     type: 'mermaid',
     mermaid: [
       'flowchart LR',
-      '  berry["Berry app"] --> role["ROLE_DIALER"]',
+      '  berry["Berrry app"] --> role["ROLE_DIALER"]',
       '  role --> telecom["Android Telecom"]',
       '  telecom --> calls["In-call UI"]',
       '  telecom --> vvm["VVM binding"]'
@@ -34,7 +34,7 @@ var PAGES = [
       'flowchart LR',
       '  carrier["Carrier VVM"] --> svc["VisualVoicemailService"]',
       '  svc --> db["VoicemailContract"]',
-      '  db --> ui["Berry voicemail UI"]',
+      '  db --> ui["Berrry voicemail UI"]',
       '  svc --> audio["Audio download"]',
       '  svc --> text["Transcription if present"]'
     ].join('\n'),
@@ -49,7 +49,7 @@ var PAGES = [
       '  event --> js["JS: product logic"]',
       '  js --> op["platform requests"]',
       '  op --> java',
-      '  js --> ui["Berry UI + policy"]'
+      '  js --> ui["Berrry UI + policy"]'
     ].join('\n'),
     text: 'Keep Java boring: callbacks, provider writes, direct platform calls. Keep behavior in JS.'
   },

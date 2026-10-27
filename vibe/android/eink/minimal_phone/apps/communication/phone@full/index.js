@@ -144,7 +144,7 @@ function renderDialer(ctx, env, s, W, H, y) {
   var inner = W - PAD * 2;
   var cellW = Math.floor((inner - GAP * 2) / 3);
   var keyH = uiKeyHeight(env, cellW, { max: 88 });
-  var hasHint = env.system && env.system.hardwareKeyboard !== false;
+  var hasHint = hasKeys(env);
   ctx.setFont(FONT.small);
   var hintH = hasHint ? textHeight(ctx) + GAP : 0;
   var bottom = H - PAD - hintH;
@@ -208,6 +208,14 @@ function renderDialer(ctx, env, s, W, H, y) {
   }
 }
 
+// Physical keys? env.system.hardwareKeyboard when the host reports it (Android,
+// iOS), else the capability (the Kindle runner: false). Key hints only then.
+function hasKeys(env) {
+  var sys = env.system;
+  if (sys && typeof sys.hardwareKeyboard === 'boolean') return sys.hardwareKeyboard;
+  return !(env.capabilities && env.capabilities.hardwareKeyboard === false);
+}
+
 function renderRecent(ctx, env, s, W, H, y) {
   if (_loadingLog) {
     ctx.setFont(FONT.body);
@@ -244,7 +252,7 @@ function renderRecent(ctx, env, s, W, H, y) {
       var top = iy + Math.floor((rowH - nameLH - capLH - GAP) / 2);
 
       var d = new Date(entry.date);
-      var dateStr = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+      var dateStr = formatClockTime(env, d);
       ctx.setFont(FONT.small);
       var dw = ctx.measureText(dateStr).width;
       rightText(ctx, dateStr, top + Math.floor((nameLH - capLH) / 2), ix + iw);

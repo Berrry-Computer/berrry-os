@@ -20,6 +20,18 @@ function seedStarters(env) {
   s.starterSeeded = true;
 }
 
+// Hosts whose keyboard is drawn over the screen (Kindle overlay, a touch-only
+// phone's IME) open on the list and focus the field only when it is tapped:
+// focusing it on launch put a keyboard over half the list before the user
+// asked for one. With a hardware keyboard (MP01) the field stays focused so
+// typing works immediately.
+function softKeyboardHost(env) {
+  var caps = env.capabilities;
+  if (caps && caps.overlayKeyboard) return true;
+  return !!(env.system && env.system.hardwareKeyboard === false);
+}
+function fieldFocusOpt(env) { return softKeyboardHost(env) ? undefined : true; }
+
 module.exports = {
   name: 'app.todo',
   params: {},
@@ -32,6 +44,8 @@ module.exports = {
       scroll: 0,
       starterSeeded: false
     });
+    // Never reopen with the soft keyboard up from a previous session.
+    if (softKeyboardHost(env)) env.state.focus = null;
     seedStarters(env);
   },
 
@@ -48,15 +62,23 @@ module.exports = {
     var s = env.state;
     if (isEmbedded(env)) return false;
 
+    // An open soft keyboard closes on Back before the screen does.
+    if (s.focus === 'todo_input' && softKeyboardHost(env) &&
+        (env.input.key === 'Escape' || env.input.key === 'Back' || env.input.hit === 'back_btn')) {
+      s.focus = null;
+      if (env.hideKeyboard) env.hideKeyboard();
+      return claimed();
+    }
+
     if (handleBack(env)) return true;
 
-    var field = fieldInput(env, s, 'query', { id: 'todo_input', focused: true });
+    var field = fieldInput(env, s, 'query', { id: 'todo_input', focused: fieldFocusOpt(env) });
     if (field.submitted && s.query.length > 0) {
       s.items.unshift({ id: s.nextId++, text: s.query, done: false, created: Date.now() });
       s.query = '';
       return true;
     }
-    if (field.changed) return true;
+    if (field.changed || field.repaint) return true;
 
     var input = env.input || {};
     var hit = input.hit;
@@ -113,9 +135,9 @@ module.exports = {
         y: fy,
         w: W - PAD * 2,
         h: fieldH,
-        focused: true,
+        focused: fieldFocusOpt(env),
         managed: true,
-        placeholder: 'Type then Enter to add...'
+        placeholder: softKeyboardHost(env) ? 'Tap to add a task...' : 'Type then Enter to add...'
       });
       ly.gap(GAP * 2);
     }

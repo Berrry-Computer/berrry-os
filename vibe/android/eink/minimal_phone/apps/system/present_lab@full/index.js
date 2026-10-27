@@ -294,10 +294,10 @@ module.exports = {
         }
       }
 
-      // Live horizontal paging is intentionally app-specific for now: it is a
-      // visible stress test for the compositor's full-scene gesture primitive,
-      // while the shared page helper remains a cheap one-refresh control for
-      // e-ink and software-only hosts.
+      // Live horizontal paging, app-specific here because the header labels
+      // and pager chrome scrub with the page (swipeHeader/swipeMove). Plain
+      // lists get the same slide from the shared helper (stdlib
+      // pageSwipeInput, used by pageListInput); both stay one-refresh on INK.
       if (drag.active) {
         var dragDx = (drag.x || 0) - (drag.startX || 0);
         var dragDy = (drag.y || 0) - (drag.startY || 0);

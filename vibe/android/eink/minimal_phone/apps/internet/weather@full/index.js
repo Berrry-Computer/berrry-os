@@ -1,5 +1,6 @@
 // --- Weather data helpers ---
-// Cities: My Location + San Francisco + Oakland by default.
+// Cities: just "My Location" on first run (where the host can locate itself),
+// otherwise an empty list with an Add city prompt. No hardcoded home cities.
 var _inflight = {};
 
 // Process-scoped (NOT persisted): re-detect the current location on every app
@@ -11,6 +12,7 @@ function fetchForCity(env, idx) {
   var s = env.state;
   var c = s.cities[idx];
   if (!c || _inflight[idx]) return;
+  if (c.lat == null || c.lon == null) return;  // My Location before its first fix
   var now = Date.now();
   if (c.lastFetch && now - c.lastFetch < 600000 && c.current && c.unit === 'C' && c.current.feels != null && c.hourly && c.sun) return;
   // Host says there is no network: show the offline line instead of firing a
@@ -104,6 +106,8 @@ function fetchForCity(env, idx) {
 function applyLocalFix(env, lat, lon, name) {
   var c = env.state.cities[0];
   if (!c || !c.isLocal) return;
+  c.error = null;
+  c.errorDetail = null;
   c.lat = lat;
   c.lon = lon;
   if (name) c.name = name;
@@ -121,10 +125,21 @@ function detectLocation(env) {
   if (_locDetected) return;
   _locDetected = true;
 
+  // Nothing worked: say so on the My Location page (it offers Add city).
+  function noFix(res) {
+    var c = env.state.cities[0];
+    if (!c || !c.isLocal || c.lat != null) return;
+    c.error = res && isNetError(res) ? netErrorText(res, env) : 'Could not find your location';
+    c.errorDetail = res ? netErrorDetail(res) : null;
+  }
+
   function ipFallback() {
+    if (netUnavailable(env)) { noFix(null); return; }
     env.http('http://ip-api.com/json/?fields=city,lat,lon', {}, function(res) {
       if (res.json && res.json.lat && res.json.lon) {
         applyLocalFix(env, res.json.lat, res.json.lon, res.json.city || 'My Location');
+      } else {
+        noFix(res);
       }
     });
   }
@@ -320,10 +335,20 @@ function weatherDesc(code) {
   return 'Unknown';
 }
 
-function fmtHour(h) {
+// Compact hour/sun labels; Settings' 24h clock format gives "15" / "18:42".
+function fmtHour(env, h) {
+  if (clockUses24h(env)) return pad2(h);
   var ap = h < 12 ? 'a' : 'p';
   var hr = h % 12; if (hr === 0) hr = 12;
   return hr + ap;
+}
+
+function fmtSunH(env, frac) {
+  var h = Math.floor(frac), m = Math.round((frac - h) * 60);
+  if (m === 60) { h++; m = 0; }
+  if (clockUses24h(env)) return pad2(h % 24) + ':' + pad2(m);
+  var ap = h < 12 ? 'a' : 'p', hr = h % 12; if (hr === 0) hr = 12;
+  return hr + ':' + pad2(m) + ap;
 }
 
 function fmtClock(iso) {
@@ -333,19 +358,31 @@ function fmtClock(iso) {
 }
 
 
+// The pre-release seed list. A list still exactly equal to it was never
+// curated, so it is trimmed to My Location on load.
+var OLD_SEED = ['San Francisco, California, United States', 'Oakland, California, United States', 'New York', 'London'];
+
+// My Location needs a location backend (GPS/network) or, failing that, the
+// network for the IP-geolocation fallback.
+function canLocate(env) {
+  var prov;
+  try { prov = require('location'); } catch (e) { prov = null; }
+  if (prov && prov.available && prov.available(env)) return true;
+  return !netUnavailable(env);
+}
+
 function ensureDefaults(env) {
   var s = env.state;
   if (!s.cities) {
-    s.cities = [
-      { name: 'My Location', lat: 37.7749, lon: -122.4194, isLocal: true, current: null, daily: null, lastFetch: 0, error: null },
-      { name: 'San Francisco, California, United States', lat: 37.7749, lon: -122.4194, current: null, daily: null, lastFetch: 0, error: null },
-      { name: 'Oakland, California, United States', lat: 37.8044, lon: -122.2712, current: null, daily: null, lastFetch: 0, error: null },
-      { name: 'New York', lat: 40.7128, lon: -74.0060, current: null, daily: null, lastFetch: 0, error: null },
-      { name: 'London', lat: 51.5074, lon: -0.1278, current: null, daily: null, lastFetch: 0, error: null }
-    ];
+    s.cities = canLocate(env)
+      ? [{ name: 'My Location', lat: null, lon: null, isLocal: true, current: null, daily: null, lastFetch: 0, error: null }]
+      : [];
+  } else if (s.cities.length === OLD_SEED.length + 1 && s.cities[0] && s.cities[0].isLocal &&
+             OLD_SEED.every(function(n, i) { return s.cities[i + 1] && s.cities[i + 1].name === n; })) {
+    s.cities = [s.cities[0]];
   }
   initState(env, { page: 0, view: 'weather', searchBuf: '' });
-  if (s.page >= s.cities.length) s.page = s.cities.length - 1;
+  if (s.page >= s.cities.length) s.page = Math.max(0, s.cities.length - 1);
 }
 
 // --- City list view ---
@@ -490,7 +527,7 @@ module.exports = {
       var di = parseInt(hit.slice(4), 10);
       if (!s.cities[di] || s.cities[di].isLocal) return false;
       s.cities.splice(di, 1);
-      if (s.page >= s.cities.length) s.page = s.cities.length - 1;
+      if (s.page >= s.cities.length) s.page = Math.max(0, s.cities.length - 1);
       return true;
     }
     return pageListInput(env, { stateKey: 'listScroll' });
@@ -499,7 +536,7 @@ module.exports = {
   _searchInput: function(env) {
     var s = env.state;
     var hit = (env.input || {}).hit;
-    if (backPressed(env)) { s.view = 'list'; return claimed(); }
+    if (backPressed(env)) { s.view = s.cities.length ? 'list' : 'weather'; return claimed(); }
     if (hit && hit.indexOf('result_') === 0) {
       var r = (s.searchResults || [])[parseInt(hit.slice(7), 10)];
       if (!r) return false;
@@ -517,6 +554,7 @@ module.exports = {
     var s = env.state;
     var input = env.input || {};
     if (handleBack(env)) return true;
+    if (input.hit === 'add_btn') { s.view = 'search'; s.searchBuf = ''; s.searchResults = []; return true; }
     if (input.key === 'l' || input.hit === 'list_btn') { s.view = 'list'; return true; }
     if (input.key === 'r') {
       var cur = s.cities[s.page];
@@ -541,19 +579,43 @@ module.exports = {
 
     // --- Weather view ---
     var c = s.cities[s.page];
-    if (!c) return;
+    ctx.clear('#FFFFFF'); ctx.setColor('#000000');
+    if (!c) {
+      // No cities: a host that can't locate itself (Kindle), or the user
+      // deleted them all.
+      var ey = drawHeader(ctx, env, 'Weather');
+      drawEmptyState(ctx, env, ey, {
+        title: 'No cities yet',
+        body: canLocate(env)
+          ? 'Add a city to see its forecast.'
+          : 'This device can\'t look up its own location. Add a city to see its forecast.',
+        action: { label: 'Add city', id: 'add_btn' },
+        hint: netUnavailable(env) ? NET_OFFLINE_MSG + '. Forecasts need a connection.' : null
+      });
+      return;
+    }
 
     fetchForCity(env, s.page);
-
-    ctx.clear('#FFFFFF'); ctx.setColor('#000000');
 
     // --- Standard header: Back + city as the title + Cities action button ---
     var title = c.name.split(',')[0].trim();
     var y = drawHeader(ctx, env, title, { action: { label: 'Cities', id: 'list_btn' } });
 
+    if (c.isLocal && c.lat == null && c.error) {
+      // My Location never got a fix (no GPS permission, no network).
+      drawEmptyState(ctx, env, y, {
+        title: 'Can\'t find your location',
+        body: c.error + '. Add a city by name instead.',
+        action: { label: 'Add city', id: 'add_btn' }
+      });
+      drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - GAP - 48, W - PAD * 2, 48);
+      return;
+    }
+
     if (!c.current || !c.daily) {
       ctx.setFont(FONT.body);
-      centerText(ctx, c.error || (netUnavailable(env) ? NET_OFFLINE_MSG : 'Loading...'), y + 40, W);
+      centerText(ctx, c.error || (netUnavailable(env) ? NET_OFFLINE_MSG
+        : (c.lat == null ? 'Finding your location...' : 'Loading...')), y + 40, W);
       if (c.error && c.errorDetail) {
         ctx.setFont(FONT.small);
         centerText(ctx, c.errorDetail, y + 40 + uiSize(30, env, { min: 26, max: 52 }), W);
@@ -641,9 +703,9 @@ module.exports = {
       if (c.sun) {
         var events = [];
         var sv = c.sun.setH; while (sv < ws) sv += 24;
-        if (sv <= ws + span) events.push({ x: gx + Math.floor(gw * (sv - ws) / span), lbl: c.sun.setLabel });
+        if (sv <= ws + span) events.push({ x: gx + Math.floor(gw * (sv - ws) / span), lbl: fmtSunH(env, c.sun.setH) });
         var rv = c.sun.riseH; while (rv < ws) rv += 24;
-        if (rv <= ws + span) events.push({ x: gx + Math.floor(gw * (rv - ws) / span), lbl: c.sun.riseLabel });
+        if (rv <= ws + span) events.push({ x: gx + Math.floor(gw * (rv - ws) / span), lbl: fmtSunH(env, c.sun.riseH) });
         ctx.setFont(FONT.small);
         for (var ev = 0; ev < events.length; ev++) {
           var emx = events[ev].x;
@@ -675,7 +737,7 @@ module.exports = {
       // Hour ticks every 3h
       ctx.setFont(FONT.small);
       for (var ti = 0; ti < n; ti += 3) {
-        var tp = pts[ti], lbl = ti === 0 ? 'Now' : fmtHour(tp.h);
+        var tp = pts[ti], lbl = ti === 0 ? 'Now' : fmtHour(env, tp.h);
         var lm = ctx.measureText(lbl);
         var tx = tp.x - Math.floor(lm.width / 2);
         if (tx < gx) tx = gx; if (tx + lm.width > gx + gw) tx = gx + gw - lm.width;

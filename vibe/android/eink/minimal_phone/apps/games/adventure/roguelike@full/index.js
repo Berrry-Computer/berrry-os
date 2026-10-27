@@ -303,26 +303,67 @@ var _cellH = 0;
 var _mapOffX = 0;
 var _mapOffY = 0;
 
+// Camera: the first visible dungeon column/row. The viewport shows the whole
+// 28x20 floor when cells that size are still legible; otherwise it shows a
+// window that scrolls to keep the player CAM_MARGIN cells from its edge.
+var _camC = 0;
+var _camR = 0;
+var _viewCols = DCOLS;
+var _viewRows = DROWS;
+var CAM_MARGIN = 3;
+
 // Size cells to fill the given map area (leaving GAP for the frame), and pick a
 // glyph font that fits a cell. Returns the fonts used for visible/remembered.
 // Cells are kept square: stretching them to fill a tall panel (1084x2412) made
 // the glyph font -- min(cellW, cellH) -- much smaller than the row pitch, so the
 // dungeon read as sparse floating rows instead of a grid.
-function layoutMap(mapW, mapH, originY) {
-  var cell = Math.min(Math.floor((mapW - GAP * 2) / DCOLS),
-                      Math.floor((mapH - GAP * 2) / DROWS));
+//
+// Cells have a physical floor (~5mm). Fitting all 28 columns to the width gave
+// ~3mm cells on every panel, so early floors -- a few explored tiles -- read as
+// a speck in a big empty frame, worst on the Kindle. Past the floor the map
+// becomes a scrolling window that follows the player.
+function layoutMap(env, mapX, mapW, mapH, originY, pc, pr) {
+  var innerW = mapW - GAP * 2, innerH = mapH - GAP * 2;
+  var fit = Math.min(Math.floor(innerW / DCOLS), Math.floor(innerH / DROWS));
+  // Never fewer than ~14 columns, so a narrow panel still shows a room or two.
+  // On a big panel (Kindle, iPad) the 5mm floor alone gave 20-27 tiny columns
+  // in a huge frame, so the cell also scales with the panel: about 18 columns
+  // across, or 14 rows down when the panel is wide (landscape).
+  var panel = Math.min(Math.floor(innerW / 18), Math.floor(innerH / 14));
+  var cell = Math.max(fit, Math.min(Math.max(uiMm(env, 5), panel), Math.floor(innerW / 14)));
   _cellW = cell;
   _cellH = cell;
-  var visW = DCOLS * _cellW;
-  var visH = DROWS * _cellH;
-  _mapOffX = Math.max(0, Math.floor((mapW - visW) / 2));
+  _viewCols = Math.min(DCOLS, Math.floor(innerW / cell));
+  _viewRows = Math.min(DROWS, Math.floor(innerH / cell));
+  _camC = followCam(pc, _camC, _viewCols, DCOLS);
+  _camR = followCam(pr, _camR, _viewRows, DROWS);
+  var visW = _viewCols * _cellW;
+  var visH = _viewRows * _cellH;
+  _mapOffX = mapX + Math.max(0, Math.floor((mapW - visW) / 2));
   _mapOffY = originY + Math.max(0, Math.floor((mapH - visH) / 2));
   var fov = Math.min(_cellW, _cellH);                       // visible-tile glyph
   return { visW: visW, visH: visH, fov: fov, dim: Math.max(FONT.small, Math.round(fov * 0.75)) };
 }
 
-function cellX(c) { return _mapOffX + c * _cellW; }
-function cellY(r) { return _mapOffY + r * _cellH; }
+// Camera along one axis. When the floor fits, it is fixed at 0. Otherwise it
+// recenters on the player whenever they step into the outer quarter of the
+// window (hysteresis: e-ink redraws the whole map on a scroll, so it should
+// not scroll every step). It is NOT clamped to the floor's edges: clamping
+// pinned the explored rooms to one side of a big empty frame whenever the
+// player started near a wall. Off-floor cells are simply never explored.
+function followCam(p, cam, view, size) {
+  if (view >= size) return 0;
+  var m = Math.max(CAM_MARGIN, Math.floor(view / 4));
+  if (p - cam < m || p - cam > view - 1 - m) cam = p - Math.floor(view / 2);
+  var lo = -Math.floor(view / 2), hi = size - 1 - Math.floor(view / 2);
+  return Math.max(lo, Math.min(hi, cam));
+}
+
+function inView(c, r) {
+  return c >= _camC && c < _camC + _viewCols && r >= _camR && r < _camR + _viewRows;
+}
+function cellX(c) { return _mapOffX + (c - _camC) * _cellW; }
+function cellY(r) { return _mapOffY + (r - _camR) * _cellH; }
 
 // ---- Floor persistence (close the re-enter-app grind exploit) ----
 // The map is deterministic from (seed, level) so it regenerates for free; only
@@ -483,8 +524,8 @@ module.exports = {
 
     // Tap anywhere on the map to step one tile toward the tap (touch UI)
     if (!moved && env.input.hit === 'map_tap' && _cellW > 0) {
-      var tc = Math.floor((env.input.touch.x - _mapOffX) / _cellW);
-      var tr = Math.floor((env.input.touch.y - _mapOffY) / _cellH);
+      var tc = Math.floor((env.input.touch.x - _mapOffX) / _cellW) + _camC;
+      var tr = Math.floor((env.input.touch.y - _mapOffY) / _cellH) + _camR;
       var ddc = tc - s.pc, ddr = tr - s.pr;
       if (ddc !== 0 || ddr !== 0) {
         if (Math.abs(ddc) >= Math.abs(ddr)) dc = ddc > 0 ? 1 : -1;
@@ -591,10 +632,12 @@ module.exports = {
     var msgH = FONT.small + GAP + RULE;
     var headerH = drawHeader(ctx, env, 'Rogue \u00b7 Floor ' + s.dungeon);
     var mapAreaH = H - headerH - msgH - statusH;
-    var mapAreaW = W;
+    // Inside the page margins like every other screen (the frame used to run
+    // to the panel edges).
+    var mapAreaW = W - PAD * 2;
 
     // Size cells to fill the area; mono font keeps the grid aligned.
-    var lay = layoutMap(mapAreaW, mapAreaH, headerH);
+    var lay = layoutMap(env, PAD, mapAreaW, mapAreaH, headerH, s.pc, s.pr);
     ctx.setFont(lay.fov, 'mono'); var fovAdv = ctx.measureText('@').width;
     ctx.setFont(lay.dim, 'mono'); var dimAdv = ctx.measureText('@').width;
 
@@ -619,7 +662,7 @@ module.exports = {
     for (var r = 0; r < DROWS; r++) {
       for (var c = 0; c < DCOLS; c++) {
         var idx = mapIdx(c, r);
-        if (!_explored[idx]) continue;
+        if (!_explored[idx] || !inView(c, r)) continue;
         var inFov = _fov[idx];
         var tile = _map[idx];
         var ch = ' ';
@@ -638,6 +681,7 @@ module.exports = {
       if (it.taken) continue;
       var idx = mapIdx(it.c, it.r);
       if (!_fov[idx] && !_explored[idx]) continue;
+      if (!inView(it.c, it.r)) continue;
       var iv = _fov[idx];
       glyph(it.c, it.r, it.glyph, iv ? lay.fov : lay.dim, iv ? fovAdv : dimAdv);
     }
@@ -647,7 +691,7 @@ module.exports = {
       var mon = _monsters[i];
       if (!mon.alive) continue;
       var idx = mapIdx(mon.c, mon.r);
-      if (!_fov[idx]) continue;
+      if (!_fov[idx] || !inView(mon.c, mon.r)) continue;
       ctx.setColor('#000000');
       glyph(mon.c, mon.r, mon.glyph, lay.fov, fovAdv);
 
@@ -669,15 +713,15 @@ module.exports = {
     // Message bar — current message centered, falls back to a tap hint
     var msgY = headerH + mapAreaH;
     ctx.setColor('#000000');
-    ctx.fillRect(0, msgY, W, RULE);
+    ctx.fillRect(PAD, msgY, W - PAD * 2, RULE);
     ctx.setFont(FONT.small);
-    var msgText = (_msgTimer > 0 && s.msg) ? s.msg : 'Tap a tile or use WASD to move';
+    var msgText = (_msgTimer > 0 && s.msg) ? s.msg : (env.system && env.system.hardwareKeyboard === false ? 'Tap a tile to move' : 'Tap a tile or use WASD to move');
     centerText(ctx, truncateText(ctx, msgText, W - PAD * 2), msgY + (msgH - FONT.small) / 2 + RULE, W);
 
     // Status bar — HP bar row + stat chips row
     var stY = H - statusH;
     ctx.setColor('#000000');
-    ctx.fillRect(0, stY, W, RULE);
+    ctx.fillRect(PAD, stY, W - PAD * 2, RULE);
 
     // Row 1: labelled HP bar with rounded track + fill, value to the right
     var row1Y = stY + GAP;

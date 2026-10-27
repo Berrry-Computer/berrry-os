@@ -94,7 +94,7 @@ module.exports = {
   render: function (ctx, env) {
     ctx.clear('#FFFFFF');
     if (!canLaunch(env)) {
-      drawUnavailable(ctx, env, 'App Drawer', 'Launching other apps needs Android or iOS.');
+      drawUnavailable(ctx, env, 'Apps', 'Launching other apps needs Android or iOS.');
       return;
     }
 

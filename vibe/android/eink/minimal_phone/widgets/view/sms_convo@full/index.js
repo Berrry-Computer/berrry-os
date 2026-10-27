@@ -77,11 +77,11 @@ function resolveName(addr) {
   return null;
 }
 
-function formatTime(ts) {
+function formatTime(ts, env) {
   var d = new Date(ts);
   var now = Date.now();
   if (now - ts < 86400000) {
-    return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    return formatClockTime(env, d);
   }
   var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   return months[d.getMonth()] + ' ' + d.getDate();
@@ -268,7 +268,7 @@ module.exports = {
     var layout = [];
     var contentH = 0;
     for (var i = 0; i < msgs.length; i++) {
-      var b = layoutBubble(ctx, msgs[i].body, formatTime(msgs[i].date), maxBubW);
+      var b = layoutBubble(ctx, msgs[i].body, formatTime(msgs[i].date, env), maxBubW);
       layout.push({ top: contentH, lay: b });
       contentH += b.h + BUB_GAP;
     }
@@ -329,7 +329,7 @@ module.exports = {
         }
 
         ctx.setFont(FONT.small);
-        var tstr = formatTime(m.date);
+        var tstr = formatTime(m.date, env);
         var tw = ctx.measureText(tstr).width;
         ctx.fillText(tstr, bx + bw - tw - BUB_PADX, bubTop + bh - FONT.small - 4);
 

@@ -27,6 +27,18 @@ function seedStarter(env) {
   s.starterSeeded = true
 }
 
+// Hosts whose keyboard is drawn over the screen (Kindle overlay, a touch-only
+// phone's IME) open on the list and focus the field only when it is tapped:
+// focusing it on launch put a keyboard over half the list before the user
+// asked for one. With a hardware keyboard (MP01) the field stays focused so
+// typing works immediately.
+function softKeyboardHost(env) {
+  var caps = env.capabilities
+  if (caps && caps.overlayKeyboard) return true
+  return !!(env.system && env.system.hardwareKeyboard === false)
+}
+function fieldFocusOpt(env) { return softKeyboardHost(env) ? undefined : true }
+
 module.exports = {
   init(env) {
     initState(env, {
@@ -37,6 +49,9 @@ module.exports = {
       activeId: null,  // non-null = editing this note
       starterSeeded: false
     })
+    // Never reopen with the soft keyboard up from a previous session, whether
+    // on the list or inside a note.
+    if (softKeyboardHost(env)) { env.state.focus = null; env.state.keyboardOpen = false }
     seedStarter(env)
   },
 
@@ -53,13 +68,22 @@ module.exports = {
     var s = env.state
     var dirty = false
 
+    // An open soft keyboard closes on Back before the screen does.
+    if (s.focus === 'search' && softKeyboardHost(env) &&
+        (env.input.key === 'Escape' || env.input.key === 'Back' || env.input.hit === 'back_btn')) {
+      s.focus = null
+      env.hideKeyboard && env.hideKeyboard()
+      return claimed()
+    }
+
     if (handleBack(env)) return true
 
     if (env.input.key === 'ArrowDown') { s.listScroll++; dirty = true }
     else if (env.input.key === 'ArrowUp' && s.listScroll > 0) { s.listScroll--; dirty = true }
 
-    var field = fieldInput(env, s, 'query', { id: 'search', focused: true })
+    var field = fieldInput(env, s, 'query', { id: 'search', focused: fieldFocusOpt(env) })
     if (field.changed) { s.listScroll = 0; dirty = true }
+    if (field.repaint) dirty = true
     if (field.submitted) {
       var filtered = this._filter(s.notes, s.query)
       if (filtered.length > 0) {
@@ -79,7 +103,10 @@ module.exports = {
     var hit = env.input.hit
     if (hit && hit.indexOf('note:') === 0) {
       s.activeId = parseInt(hit.slice(5))
-      s.keyboardOpen = true
+      // Soft keyboard: open the note to read; a tap in the body (or Keys)
+      // raises the keyboard. Hardware keyboard: ready to type at once.
+      s.keyboardOpen = !softKeyboardHost(env)
+      s.focus = null
       return true
     }
 
@@ -172,22 +199,18 @@ module.exports = {
       y: fy,
       w: W - PAD * 2,
       h: fieldH,
-      focused: true,
+      focused: fieldFocusOpt(env),
       managed: true,
       placeholder: 'New note or search...'
     })
 
-    // The field is permanently focused, and drawTextField only paints its
-    // placeholder while unfocused -- so an empty field showed as a bare box.
-    // Draw the hint here, clear of the caret.
-    if (!s.query) {
-      var hint = 'New note or search...'
-      ctx.setFont(FONT.body)
-      var hm = ctx.measureText(hint)
-      ctx.setAlpha(0.45)
-      ctx.fillText(hint, PAD + GAP * 2, fy + Math.floor((fieldH - hm.height) / 2))
-      ctx.setAlpha(1)
-      ctx.setColor('#000000')
+    // drawTextField only paints its placeholder while unfocused -- so an empty
+    // focused field showed as a bare box. Draw the hint here, clear of the
+    // caret (an unfocused field already shows the placeholder).
+    if (!s.query && (!softKeyboardHost(env) || s.focus === 'search')) {
+      // Same regular-weight, dotted-underline hint the stdlib field draws
+      // (no gray text on e-ink).
+      drawFieldPlaceholder(ctx, 'New note or search...', PAD + GAP * 2, fy, W - PAD * 2 - GAP * 3, fieldH)
     }
 
     ly.gap(GAP * 2)

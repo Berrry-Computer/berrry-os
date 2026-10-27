@@ -109,8 +109,9 @@ function pcChar(env) {
 // Height of the stdlib header band. render publishes what drawHeader actually
 // returned into s._hdrY; this is the fallback for input arriving before the
 // first frame. Map taps resolve against MAP_Y, so the two must agree.
-function pcHeaderY() {
-  return (PAD - 4) + (FONT.back + 14) + GAP + RULE + GAP;
+function pcHeaderY(env) {
+  return uiHeaderTopInset(env) + (PAD - 4) + (FONT.back + 14) + GAP + uiPx(env, 2) +
+         RULE + GAP * 2 + pcLineH(FONT.small) * 2 + GAP;
 }
 
 function setMapLayout(env, y) {
@@ -1509,11 +1510,11 @@ function drawUnitOnMap(ctx, u, s, selected, sx, sy) {
 
   // Cargo badge — number of carried units, top-left
   if (u.cargo && u.cargo.length > 0) {
-    var cb = Math.max(15, Math.floor(CELL * 0.28));
+    var cb = Math.max(FONT.small + 4, Math.floor(CELL * 0.28));
     ctx.setColor('#000000');
     ctx.fillRect(sx+3, sy+3, cb, cb);
     ctx.setColor('#FFFFFF');
-    ctx.setFont(Math.max(11, Math.floor(cb * 0.7)), 'mono');
+    ctx.setFont(Math.max(FONT.small, Math.floor(cb * 0.7)), 'mono');
     var cs = '' + u.cargo.length;
     var cm = ctx.measureText(cs);
     ctx.fillText(cs, sx+3+Math.floor((cb-cm.width)/2), sy+3+Math.floor((cb-cm.height)/2));
@@ -1573,7 +1574,7 @@ function drawCityOnMap(ctx, city, s, sx, sy) {
 
   // City name stays inside the tile so it cannot spill into the next map row.
   ctx.setColor('#000000');
-  ctx.setFont(Math.max(12, FONT.small - 2));
+  ctx.setFont(FONT.small);
   var label = fitText(ctx, city.name, PC_ART - 4);
   var nm = ctx.measureText(label);
   var labelY = sy + PC_ART - nm.height - 2;
@@ -1635,7 +1636,7 @@ function drawTechScreen(ctx, env, s, W, H) {
     ctx.fillText('Select a tech to research:', PAD, y);
   }
   y += pcLineH(FONT.body) + 2;
-  var sciFont = Math.max(12, FONT.small - 2);
+  var sciFont = FONT.small;
   ctx.setFont(sciFont);
   ctx.fillText('Science/turn: ' + s.science[0], PAD, y);
   y += pcLineH(sciFont) + GAP;
@@ -2065,7 +2066,9 @@ function drawCityScreen(ctx, env, s, W, H) {
   ctx.setLineWidth(1);
   // Backdrop landscape fills the whole frame (corners covered later by badges);
   // the skyline is inset so buildings never run under those badges.
-  var badgeR = clamp(Math.round(bannerH * 0.24), 20, 44);
+  // Floor sized so the FONT.small "Pop"/"Def" caption fits under its number.
+  var badgeR = clamp(Math.round(bannerH * 0.24), Math.round(FONT.small * 1.5),
+                     Math.max(44, Math.round(FONT.small * 2.6)));
   var skyInset = badgeR * 2 + GAP;
   ctx.clip(innerX + 2, y + 2, innerW - 4, bannerH - 4);
   drawCityPanorama(ctx, innerX + 2, y + 2, innerW - 4, bannerH - 4, cityAdjTerrain(s, city), city.r * 131 + city.c * 17);
@@ -2076,8 +2079,8 @@ function drawCityScreen(ctx, env, s, W, H) {
   var defBonus = cityDefBonus(s, ci);
   function badge(bx, by, big, small) {
     var R = badgeR;
-    var bigF = Math.max(12, Math.round(R * 0.8));
-    var smallF = Math.max(9, Math.round(R * 0.5));
+    var bigF = Math.max(FONT.small, Math.round(R * 0.8));
+    var smallF = Math.max(FONT.small, Math.round(R * 0.5));
     var gp = 2;
     ctx.setColor('#FFFFFF');
     ctx.fillCircle(bx, by, R);
@@ -2104,7 +2107,7 @@ function drawCityScreen(ctx, env, s, W, H) {
   // banner), with a short connector tick up to the silhouette.
   var lm = sky.landmarks;
   if (lm.length > 0) {
-    var tagFont = Math.max(11, FONT.small - 2);
+    var tagFont = FONT.small;
     var tagH = pcLineH(tagFont) + 6;
     ctx.setFont(tagFont);
     ctx.setColor('#000000');
@@ -2202,7 +2205,7 @@ function drawCityScreen(ctx, env, s, W, H) {
 
   // Same two-line row as the tech list: the name and its stat line both have
   // to fit, so the row grows with the font rather than staying at 60px.
-  var buildSubFont = Math.max(11, FONT.small - 2);
+  var buildSubFont = FONT.small;
   var buildTop = 8;
   var rowH = Math.max(uiTouchSize(env, 60, { min: 60, max: 96 }),
                       buildTop + pcLineH(FONT.body) + pcLineH(buildSubFont) + buildTop);
@@ -2430,36 +2433,32 @@ function drawPaperCivMenu(ctx, env, s, W, headerY, selectedUnit) {
   }
 }
 
+// Standard header (Back + "PaperCiv" as on the launcher tile + Menu), with
+// the empire stats as FONT.small rows under the rule. They used to be squeezed
+// beside Back in a ~12px font.
 function drawPaperCivHeader(ctx, env, s, cityCount, unitCount) {
-  var y = drawHeader(ctx, env, '', {
+  var y = drawHeader(ctx, env, 'PaperCiv', {
     action: { label: s.menu ? 'Close' : 'Menu', id: 'btn_menu', filled: !!s.menu }
   });
 
   var W = env.w;
-  var rowY = PAD - 4;
-  var rowH = FONT.back + 14;
-  ctx.setFont(FONT.back);
-  var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
-  var backRight = PAD + iconSz + Math.floor(GAP / 2) + ctx.measureText('Back').width;
-  var menuLabel = s.menu ? 'Close' : 'Menu';
-  var menuLeft = W - PAD - (ctx.measureText(menuLabel).width + 24);
-  var statX = backRight + GAP;
-  var statW = Math.max(40, menuLeft - GAP - statX);
-
-  ctx.setFont(Math.max(12, FONT.small - 2));
+  var statW = W - PAD * 2;
+  var lh = pcLineH(FONT.small);
+  ctx.setFont(FONT.small);
   ctx.setColor('#000000');
-  var line1 = 'Turn ' + s.turn + '  Gold ' + s.gold[0];
-  var line2 = 'Cities ' + cityCount + '  Units ' + unitCount;
-  if (s.researching[0] >= 0) line2 += '  Research ' + TECHS[s.researching[0]].name;
-  else line2 += '  Research None';
-  line1 = fitText(ctx, line1, statW);
-  line2 = fitText(ctx, line2, statW);
-  var m1 = ctx.measureText(line1);
-  var totalH = m1.height * 2 + 3;
-  var sy = rowY + Math.floor((rowH - totalH) / 2);
-  ctx.fillText(line1, statX, sy);
-  ctx.fillText(line2, statX, sy + m1.height + 3);
-  return y;
+  var line1 = 'Turn ' + s.turn + '   Gold ' + s.gold[0] +
+              '   Cities ' + cityCount + '   Units ' + unitCount;
+  var line2 = 'Research ' + (s.researching[0] >= 0 ? TECHS[s.researching[0]].name : 'none');
+  // One row when it fits (wide screens), two otherwise. The fallback
+  // pcHeaderY() assumes two, so the map never starts above the stats.
+  var one = line1 + '   ' + line2;
+  if (ctx.measureText(one).width <= statW) {
+    ctx.fillText(one, PAD, y);
+    return y + lh + GAP;
+  }
+  ctx.fillText(fitText(ctx, line1, statW), PAD, y);
+  ctx.fillText(fitText(ctx, line2, statW), PAD, y + lh);
+  return y + lh * 2 + GAP;
 }
 
 // All map-screen input. Runs before render, so it recomputes the map geometry
@@ -2470,7 +2469,7 @@ function mapInput(env, s) {
   if (s.menu && backPressed(env)) { s.menu = null; s.confirmNew = false; return claimed(); }
   if (handleBack(env)) return true;
 
-  setMapLayout(env, s._hdrY || pcHeaderY());
+  setMapLayout(env, s._hdrY || pcHeaderY(env));
   clampView(s);
 
   var selUnit = (s.curUnit>=0 && s.curUnit<s.units.length) ? s.units[s.curUnit] : null;
@@ -2660,7 +2659,6 @@ module.exports = {
     }
 
     ctx.setColor('#000000');
-    ctx.fillRect(0, MAP_Y-2, W, 2);
 
     // ── Map with clipping ──
     ctx.clip(MAP_X, MAP_Y, MAP_PX_W, MAP_PX_H);

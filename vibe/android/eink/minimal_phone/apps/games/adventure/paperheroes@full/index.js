@@ -74,10 +74,13 @@ function strokeHex(ctx, sx, sy, sz, lw) {
 }
 // Battlefield pixel layout, derived purely from env + header y so render and
 // input hit-testing agree (hex boxes overlap, so we use one big zone + inHex).
+// drawButton grows a button to at least FONT.body + PAD (99px on the 420dpi
+// A142), so reserve the height it will actually draw, not a hardcoded 48.
+function barH() { return Math.max(48, FONT.body + PAD); }
 function battleLayout(env, y) {
   var W = env.w, H = env.h;
   var gridTop = y + FONT.small + GAP;
-  var barY = H - uiFooterBottomPad(env) - 56;
+  var barY = H - uiFooterBottomPad(env) - barH() - GAP;
   var logY = barY - FONT.small - 6;
   var availH = logY - gridTop - GAP;
   var cellW = (W - PAD) / (BCOLS + 0.5);
@@ -111,7 +114,7 @@ function hexAtPoint(env, s, tx, ty) {
 function mapLayout(env, y) {
   var W = env.w, H = env.h;
   var gridTop = y + FONT.small + GAP;
-  var barY = H - uiFooterBottomPad(env) - 56;
+  var barY = H - uiFooterBottomPad(env) - barH() - GAP;
   var msgY = barY - FONT.small - 6;
   var availH = msgY - gridTop - GAP;
   // Regular pointy-top hexagons: width = (sqrt3/2)*height. Fit to whichever
@@ -603,7 +606,7 @@ function drawGlyphToken(ctx, cx, cy, rad, ch, count, active) {
 }
 
 function drawMapScreen(ctx, env, s, W, H) {
-  var y = drawHeader(ctx, env, 'Might & Paper');
+  var y = drawHeader(ctx, env, 'Paper Heroes');
   ctx.setColor('#000000');
   // info strip
   ctx.setFont(FONT.small);
@@ -651,11 +654,11 @@ function drawMapScreen(ctx, env, s, W, H) {
     var cxm = otl.x + hexW / 2, cym = otl.y + hexH / 2;
     ctx.setColor('#000000');
     if (o.kind === 'gold' || o.kind === 'chest') {
-      ctx.setFont(Math.floor(sz * 0.5));
+      ctx.setFont(Math.max(FONT.small, Math.floor(sz * 0.5)));
       var gm = ctx.measureText(o.kind === 'gold' ? '$' : 'C');
       ctx.fillText(o.kind === 'gold' ? '$' : 'C', cxm - gm.width / 2, cym - sz * 0.28);
     } else if (o.kind === 'den') {
-      ctx.setFont(Math.floor(sz * 0.42));
+      ctx.setFont(Math.max(FONT.small, Math.floor(sz * 0.42)));
       var dm = ctx.measureText('w');
       ctx.fillText('w', cxm - dm.width / 2, cym - sz * 0.24);
       ctx.setLineWidth(2); strokeHexWH(ctx, otl.x + 3, otl.y + 3, hexW - 6, hexH - 6, 2); ctx.setLineWidth(1);
@@ -693,9 +696,9 @@ function drawMapScreen(ctx, env, s, W, H) {
   var nBtns = onHome ? 3 : 2;
   var bw = Math.floor((W - PAD * 2 - GAP * (nBtns - 1)) / nBtns);
   var bx = PAD;
-  drawButton(ctx, env, 'End day', bx, barY, bw, 48, 'endday', { filled: true, size: FONT.body }); bx += bw + GAP;
-  if (onHome) { drawButton(ctx, env, 'Keep', bx, barY, bw, 48, 'entertown', { size: FONT.body }); bx += bw + GAP; }
-  drawButton(ctx, env, 'New', bx, barY, bw, 48, 'newgame', { size: FONT.body });
+  drawButton(ctx, env, 'End day', bx, barY, bw, barH(), 'endday', { filled: true, size: FONT.body }); bx += bw + GAP;
+  if (onHome) { drawButton(ctx, env, 'Keep', bx, barY, bw, barH(), 'entertown', { size: FONT.body }); bx += bw + GAP; }
+  drawButton(ctx, env, 'New', bx, barY, bw, barH(), 'newgame', { size: FONT.body });
 }
 
 function drawKeep(ctx, x, y, cell, enemy) {
@@ -759,8 +762,8 @@ function drawTownScreen(ctx, env, s, W, H) {
   for (var j = 0; j < s.army.length; j++) parts.push(s.army[j].count + ' ' + CR[s.army[j].cid].name);
   ctx.fillText(truncateText(ctx, parts.join(', ') || '(empty)', W - PAD * 2), PAD, ay + FONT.small + 4);
 
-  var barY = H - uiFooterBottomPad(env) - 48;
-  drawButton(ctx, env, 'Leave', PAD, barY, W - PAD * 2, 48, 'townback', { filled: true, size: FONT.body });
+  var barY = H - uiFooterBottomPad(env) - barH();
+  drawButton(ctx, env, 'Leave', PAD, barY, W - PAD * 2, barH(), 'townback', { filled: true, size: FONT.body });
   ctx.setFont(FONT.small); ctx.setColor('#000000');
   ctx.fillText(truncateText(ctx, s.msg || '', W - PAD * 2), PAD, barY - FONT.small - 6);
 }
@@ -771,7 +774,7 @@ function drawHexStack(ctx, sx, sy, sz, st, isCur) {
   ctx.setColor('#FFFFFF'); ctx.fillPolygon(hexPts(sx, sy, sz));
   ctx.setColor('#000000'); strokeHex(ctx, sx, sy, sz, isCur ? 3 : 2);
   if (st.side === 1) ctx.fillCircle(cx, sy + sz * 0.16, Math.max(2, sz * 0.07)); // enemy pip
-  ctx.setFont(Math.max(13, Math.floor(sz * 0.42)));
+  ctx.setFont(Math.max(FONT.small, Math.floor(sz * 0.42)));
   var m = ctx.measureText(CR[st.cid].ch);
   ctx.fillText(CR[st.cid].ch, cx - m.width / 2, cy - sz * 0.32);
   ctx.setFont(FONT.small);
@@ -841,10 +844,10 @@ function drawBattleScreen(ctx, env, s, W, H) {
   // buttons
   var canCast = !b.castUsed && b.mana >= 6 && cur && cur.side === 0;
   var bw = Math.floor((W - PAD * 2 - GAP * 2) / 3);
-  drawButton(ctx, env, 'Wait', PAD, L.barY, bw, 48, 'b_wait', { pressed: false, size: FONT.body });
-  drawButton(ctx, env, 'Defend', PAD + bw + GAP, L.barY, bw, 48, 'b_defend', { size: FONT.body });
+  drawButton(ctx, env, 'Wait', PAD, L.barY, bw, barH(), 'b_wait', { pressed: false, size: FONT.body });
+  drawButton(ctx, env, 'Defend', PAD + bw + GAP, L.barY, bw, barH(), 'b_defend', { size: FONT.body });
   var castLabel = b.casting ? 'Cancel' : 'Bolt(6)';
-  drawButton(ctx, env, castLabel, PAD + (bw + GAP) * 2, L.barY, bw, 48, 'b_cast', { filled: b.casting || canCast, ghost: !canCast && !b.casting, size: FONT.body });
+  drawButton(ctx, env, castLabel, PAD + (bw + GAP) * 2, L.barY, bw, barH(), 'b_cast', { filled: b.casting || canCast, ghost: !canCast && !b.casting, size: FONT.body });
 }
 
 // ── Game over ─────────────────────────────────────────────────────────
