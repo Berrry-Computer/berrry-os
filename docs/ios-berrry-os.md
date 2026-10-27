@@ -1029,6 +1029,9 @@ unsupported phone functionality is hidden, opens Notes, types through the
 Berrry keyboard, navigates back, and relaunches to check saved navigation.
 Debug UI tests use a UUID directory under Documents/TestRuns to isolate state
 without resetting the app. The same directory survives the relaunch check. Screenshots are attached to the Xcode test result.
+A Debug test run writes `data/settings.json` with `onboarded:true`, so tests
+start on the launcher instead of the first-run welcome screen; set
+`BERRRY_TEST_WELCOME=1` to keep the fresh-run welcome (`testWelcomeOnFreshRun`).
 
 The native smoke test compiles the actual iOS adapter for macOS and checks
 POST, headers, body, JSON and invalid-URL errors against a local fixture. It
@@ -1516,7 +1519,16 @@ dlopened the same way as Fx.
   - Device-code output keeps Codex's ANSI colors even with `TERM=dumb`.
   - The legacy `shell` tool (`core/exec.rs`, tokio::process) is not adapted.
   - The code-mode host cannot spawn; Codex warns and continues.
-  - There is no PTY, so the interactive TUI is untested; use `codex exec`.
+  - Bare `codex` (also `codex PROMPT`, `resume`, `fork`, `cloud`) runs the
+    ratatui TUI. There is no PTY: `cli/src/ios_terminal.c` (in the patch)
+    defines hidden `isatty`/`tcgetattr`/`tcsetattr`/`ioctl` in the dylib.
+    While `berrry_codex_terminal()` reports a terminal run, fds 0-2 are a
+    tty with the job's size, and tcsetattr sets the job's raw mode. Resize
+    raises SIGWINCH. Other subcommands keep plain pipes. While Codex owns
+    fds 0-2, anything else the app prints (including XCTest output) lands in
+    that terminal. `testBareCodexRunsInteractiveSignIn` covers the sign-in
+    screen, arrows, Enter/Esc, resize and Ctrl-C (simulator; the `iphoneos`
+    framework must be rebuilt to get the shim).
   - A debug target dir takes roughly 25 GB per SDK; the first `iphoneos`
     attempt ran out of disk (`build/codex-fw-ios-1.log`).
 - Hardware (2026-10-19, iPad Air 5, iOS 16.5.1): the `iphoneos` framework
@@ -2039,9 +2051,15 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
     `api.anthropic.com/v1/messages`, gets a 401, and prints "Invalid API key"
     (about 5s).
   - Test-host RSS is about 450MB.
+  - Bare `claude` runs the Ink TUI. `stdin.isTTY` is true, and
+    `setRawMode` sets the job's `rawTerminalInput`: TerminalSession then
+    passes keys through unedited, Ctrl-C included. A terminal resize emits
+    'resize' on stdout/stderr and `SIGWINCH`. TERM is xterm-256color.
+    `testBareClaudeRunsInteractiveOnboarding` covers the theme picker,
+    arrows, resize, Esc, Enter to the login method and Claude's own double
+    Ctrl-C. On exit Claude leaves the cursor parked in its last frame, as
+    the real CLI does on a Mac tty.
 - Not done yet:
-  - The interactive Ink TUI: it needs a raw-mode stdin and a screen job.
-    `interactive=NO` for now, so use `-p`.
   - `rg` for the Grep/Glob tools.
   - A real `claude auth login` on the iPad with a Claude account. Everything
     up to the token exchange is verified on the Mac and in the simulator.

@@ -22,6 +22,11 @@
 @property(nonatomic,strong) BerrryLayerPresenter *layerPresenter;
 @property(nonatomic,strong) NSArray *zoneElements;
 @property(nonatomic,copy) NSString *zoneSignature;
+// Called when the canvas's top/bottom edge color changes, so the status bar
+// strip and home-indicator strip outside the safe area match the screen.
+@property(nonatomic,copy) void (^edgeColorsChanged)(UIColor *top, UIColor *bottom);
+@property(nonatomic) uint32_t topEdge;
+@property(nonatomic) uint32_t bottomEdge;
 @end
 @implementation BerrryView
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -139,6 +144,10 @@
         if ([NSProcessInfo.processInfo.environment[@"BERRRY_DOCUMENT_FIXTURE"] isEqual:@"1"]) {
             NSString *fixture = [documents stringByAppendingPathComponent:[NSString stringWithFormat:@"Transfer-%@.txt", testRun]];
             [@"Berrry document transfer fixture\n" writeToFile:fixture atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            // The export half saves into Berrry/data, which a simulator that
+            // only ever ran tests (each under TestRuns/) would not have.
+            [[NSFileManager defaultManager] createDirectoryAtPath:[documents stringByAppendingPathComponent:@"data"]
+                withIntermediateDirectories:YES attributes:nil error:nil];
         }
         documents = [documents stringByAppendingPathComponent:[@"TestRuns" stringByAppendingPathComponent:testRun]];
     }
@@ -147,6 +156,16 @@
         [[NSFileManager defaultManager] createDirectoryAtPath:[documents stringByAppendingPathComponent:dir]
             withIntermediateDirectories:YES attributes:nil error:nil];
     }
+#if DEBUG
+    // A fresh test run would open app.welcome over the launcher. Tests start
+    // onboarded unless they ask for the first-run flow (BERRRY_TEST_WELCOME=1).
+    if (testRun && [[NSUUID alloc] initWithUUIDString:testRun] &&
+        ![NSProcessInfo.processInfo.environment[@"BERRRY_TEST_WELCOME"] isEqual:@"1"]) {
+        NSString *settings = [documents stringByAppendingPathComponent:@"data/settings.json"];
+        if (![[NSFileManager defaultManager] fileExistsAtPath:settings])
+            [@"{\"onboarded\":true}" writeToFile:settings atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+#endif
     BerrryRegisterJSCommand();
     BerrryRegisterWasiCommands();
     BerrryInstallMapTestFixture();
@@ -182,6 +201,9 @@
     NSString *testOpen = NSProcessInfo.processInfo.environment[@"BERRRY_TEST_OPEN"];
     if (testOpen.length && NSProcessInfo.processInfo.environment[@"BERRRY_TEST_RUN"])
         berrry_open_link(testOpen.UTF8String);
+    NSString *testSpec = NSProcessInfo.processInfo.environment[@"BERRRY_TEST_SPEC"];
+    if (testSpec.length && NSProcessInfo.processInfo.environment[@"BERRRY_TEST_RUN"])
+        berrry_open_spec_for_test(testSpec.UTF8String);
 #endif
     self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
     self.displayLink.preferredFramesPerSecond = 30;
@@ -212,6 +234,20 @@
     CGContextDrawImage(ctx, self.bounds, image);
     CGContextRestoreGState(ctx);
     CGImageRelease(image); CGDataProviderRelease(provider); CGColorSpaceRelease(colors);
+    [self reportEdgeColors];
+}
+static UIColor *berrry_rgba_color(uint32_t p) {
+    const unsigned char *b = (const unsigned char *)&p;
+    return [UIColor colorWithRed:b[0]/255.0 green:b[1]/255.0 blue:b[2]/255.0 alpha:1];
+}
+- (void)reportEdgeColors {
+    if (!self.edgeColorsChanged || self.pixelWidth < 1 || self.pixelHeight < 1) return;
+    const uint32_t *pixels = (const uint32_t *)berrry_pixels();
+    // Leftmost column: headers and footers draw inside PAD, the edge is background.
+    uint32_t top = pixels[0] | 0xFF000000u, bottom = pixels[(size_t)(self.pixelHeight-1)*self.pixelWidth] | 0xFF000000u;
+    if (top == self.topEdge && bottom == self.bottomEdge) return;
+    self.topEdge = top; self.bottomEdge = bottom;
+    self.edgeColorsChanged(berrry_rgba_color(top), berrry_rgba_color(bottom));
 }
 - (void)touches:(NSSet<UITouch *> *)touches phase:(int)phase {
     if (!self.ready) return;
@@ -243,20 +279,60 @@
 }
 @end
 @interface BerrryController : UIViewController
+@property(nonatomic,strong) BerrryView *canvas;
+@property(nonatomic,strong) UIView *bottomFill;
+@property(nonatomic) UIStatusBarStyle barStyle;
 @end
 @implementation BerrryController
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.whiteColor;
+    self.barStyle = UIStatusBarStyleDarkContent;
+    // The strip below the safe area (home indicator) follows the canvas's
+    // bottom edge; the view's own background, under the status bar, its top.
+    UIView *bottomFill = [[UIView alloc] initWithFrame:CGRectZero];
+    bottomFill.translatesAutoresizingMaskIntoConstraints = NO;
+    bottomFill.backgroundColor = UIColor.whiteColor;
+    [self.view addSubview:bottomFill];
+    self.bottomFill = bottomFill;
     BerrryView *canvas = [[BerrryView alloc] initWithFrame:CGRectZero];
     canvas.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:canvas];
+    self.canvas = canvas;
+    __weak typeof(self) weak = self;
+    canvas.edgeColorsChanged = ^(UIColor *top, UIColor *bottom) {
+        weak.view.backgroundColor = top;
+        weak.bottomFill.backgroundColor = bottom;
+        CGFloat r = 1, g = 1, b = 1;
+        [top getRed:&r green:&g blue:&b alpha:NULL];
+        // Status bar text must contrast with the canvas, not follow dark mode.
+        UIStatusBarStyle style = (.299*r + .587*g + .114*b) < .5 ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
+        if (style != weak.barStyle) { weak.barStyle = style; [weak setNeedsStatusBarAppearanceUpdate]; }
+    };
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
+        [bottomFill.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [bottomFill.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [bottomFill.topAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [bottomFill.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
         [canvas.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
         [canvas.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
         [canvas.topAnchor constraintEqualToAnchor:safe.topAnchor],
         [canvas.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor]]];
+}
+- (UIStatusBarStyle)preferredStatusBarStyle { return self.barStyle; }
+// iPad keyboards (Magic Keyboard, Smart Keyboard Folio) have no Escape key.
+// Command-[ is the iPadOS Back shortcut; it sends Escape, which blurs a
+// focused field or closes a sub-view before it pops the screen.
+- (NSArray<UIKeyCommand *> *)keyCommands {
+    UIKeyCommand *back = [UIKeyCommand commandWithTitle:@"Back" image:nil action:@selector(berrryBack:)
+        input:@"[" modifierFlags:UIKeyModifierCommand propertyList:nil];
+    return @[back];
+}
+- (void)berrryBack:(UIKeyCommand *)command {
+    if (!self.canvas.ready) return;
+    berrry_key("Escape", "");
+    [self.canvas setNeedsDisplay];
 }
 @end
 @interface BerrryDelegate : UIResponder <UIApplicationDelegate>

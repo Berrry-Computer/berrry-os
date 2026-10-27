@@ -85,6 +85,12 @@ int berrry_open_link(const char *url) {
 }
 
 void berrry_native_changed(void) { engine.pending_render = 1; }
+#if DEBUG
+void berrry_open_spec_for_test(const char *spec) {
+    if (!spec || !spec[0] || strlen(spec) >= sizeof(pending_link)) return;
+    snprintf(pending_link, sizeof(pending_link), "%s", spec); berrry_native_changed();
+}
+#endif
 
 static long long battery_checked_ms;
 /* The runner's sysfs probe reports a constant 100 on iOS; ask UIKit instead.

@@ -21,17 +21,17 @@ final class SmokeTests: XCTestCase {
         tuner.name = "Tuner microphone denial"; tuner.lifetime = .keepAlways; add(tuner)
         app.buttons["Back"].tap()
         for _ in 0..<8 {
-            if app.buttons["Record"].exists { break }
+            if app.buttons["Recorder"].exists { break }
             app.buttons["_page_prev"].tap()
         }
-        app.buttons["Record"].tap()
+        app.buttons["Recorder"].tap()
         XCTAssertTrue(app.buttons["rec_btn"].waitForExistence(timeout: 5))
         app.buttons["rec_btn"].tap()
         XCTAssertFalse(app.buttons["stop_btn"].waitForExistence(timeout: 2))
         let recorder = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         recorder.name = "Recorder microphone denial"; recorder.lifetime = .keepAlways; add(recorder)
         app.buttons["Back"].tap()
-        XCTAssertTrue(app.buttons["Record"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Recorder"].waitForExistence(timeout: 5))
     }
     func testClockTimerBackgroundNotification() {
         let app=XCUIApplication()
@@ -172,8 +172,14 @@ final class SmokeTests: XCTestCase {
         // The simulator has no camera (Retry); hardware opens a live preview.
         let cameraUp = NSPredicate { _, _ in app.buttons["camera_retry"].exists || app.buttons["focus_preview"].exists }
         expectation(for: cameraUp, evaluatedWith: app); waitForExpectations(timeout: 10)
-        app.buttons["timer"].tap()
-        app.buttons["bw"].tap()
+        // A failed camera shows one message with Retry + Gallery and hides the
+        // capture controls; a live preview has the full control row.
+        if app.buttons["focus_preview"].exists {
+            app.buttons["timer"].tap()
+            app.buttons["bw"].tap()
+        } else {
+            XCTAssertFalse(app.buttons["shutter"].exists)
+        }
         app.buttons["open_gallery"].tap()
         XCTAssertTrue(app.buttons["img_0"].waitForExistence(timeout: 5))
         app.buttons["img_0"].tap()
@@ -301,12 +307,20 @@ final class SmokeTests: XCTestCase {
             let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             shot.name = name; shot.lifetime = .keepAlways; add(shot)
         }
-        // Tiles are alphabetical and the pager only moves forward here.
+        // Launcher order (Essentials, then More: Connectivity, Sound, System);
+        // the pager only moves forward here.
         // An LCD host has no e-ink refresh modes.
         openTile("Settings")
         XCTAssertTrue(app.buttons["set:clockFormat:24h"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["set:refreshRate:fast"].exists)
         capture("Settings without e-ink refresh")
+        app.buttons["Back"].tap()
+        // Read-only network path: shown on iOS, no radio toggles.
+        openTile("Connectivity")
+        XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 5))
+        sleep(1)
+        XCTAssertFalse(app.buttons["wifi_toggle"].exists)
+        capture("Connectivity path status")
         app.buttons["Back"].tap()
         // Volume and route are reported, never set: no ringer-mode buttons.
         openTile("Sound")
@@ -317,13 +331,6 @@ final class SmokeTests: XCTestCase {
         openTile("System")
         XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 5))
         capture("System info on iOS")
-        app.buttons["Back"].tap()
-        // Read-only network path: shown on iOS, no radio toggles.
-        openTile("WiFi/BT")
-        XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 5))
-        sleep(1)
-        XCTAssertFalse(app.buttons["wifi_toggle"].exists)
-        capture("Connectivity path status")
         app.buttons["Back"].tap()
     }
     // iPhone hardware only: iPad and the simulator have no tel:/sms: handlers,
@@ -364,7 +371,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["call_btn"].waitForExistence(timeout: 5))
         app.buttons["Back"].tap()
         // SMS: compose here, review in the system sheet, cancel without sending.
-        openTile("SMS")
+        openTile("Messages")
         XCTAssertTrue(app.buttons["compose_body"].waitForExistence(timeout: 5))
         app.buttons["compose_body"].tap()
         XCTAssertTrue(app.keyboards.keys["h"].waitForExistence(timeout: 5))
@@ -384,11 +391,11 @@ final class SmokeTests: XCTestCase {
         app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
         app.launch()
         for _ in 0..<8 {
-            if app.buttons["Light"].exists { break }
+            if app.buttons["Flashlight"].exists { break }
             app.buttons["_page_next"].tap()
         }
-        XCTAssertTrue(app.buttons["Light"].exists)
-        app.buttons["Light"].tap()
+        XCTAssertTrue(app.buttons["Flashlight"].exists)
+        app.buttons["Flashlight"].tap()
         XCTAssertTrue(app.buttons["screen_toggle"].waitForExistence(timeout: 5))
         app.buttons["screen_toggle"].tap()
         XCTAssertTrue(app.buttons["brightness_down"].waitForExistence(timeout: 5))
@@ -399,7 +406,7 @@ final class SmokeTests: XCTestCase {
         app.buttons["screen_exit"].firstMatch.tap()
         XCTAssertTrue(app.buttons["screen_toggle"].waitForExistence(timeout: 5))
         app.buttons["Back"].tap()
-        XCTAssertTrue(app.buttons["Light"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Flashlight"].waitForExistence(timeout: 5))
     }
     func testMapRenderingSearchAndNavigation() {
         let app = XCUIApplication()
@@ -463,13 +470,22 @@ final class SmokeTests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
         app.launch()
+        XCTAssertTrue(app.buttons["_page_next"].waitForExistence(timeout: 5))
         for _ in 0..<8 {
             if app.buttons["Notes"].exists { break }
             app.buttons["_page_next"].tap()
         }
+        // A tap in the first frames after launch can land before the launcher
+        // has settled; retry once rather than fail on startup timing.
         app.buttons["Notes"].tap()
+        if !app.buttons["note:1"].waitForExistence(timeout: 3), app.buttons["Notes"].exists {
+            app.buttons["Notes"].tap()
+        }
         XCTAssertTrue(app.buttons["note:1"].waitForExistence(timeout: 5))
         app.buttons["note:1"].tap()
+        // Touch hosts open a note to read; a tap in the body raises the keyboard.
+        XCTAssertTrue(app.buttons["notes_editor_body"].waitForExistence(timeout: 5))
+        app.buttons["notes_editor_body"].tap()
         XCTAssertTrue(app.keyboards.keys["a"].waitForExistence(timeout: 5))
         app.keyboards.keys["a"].tap()
         let portrait = app.keyboards.keys["a"].frame
@@ -630,7 +646,7 @@ final class SmokeTests: XCTestCase {
         if !local.waitForExistence(timeout: 10) { print("FILES_SIDEBAR_MISSING\n" + app.debugDescription) }
         XCTAssertTrue(local.exists)
         local.tap()
-        let folder = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", "Berrry OS")).firstMatch
+        let folder = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", "Berrry")).firstMatch
         XCTAssertTrue(folder.waitForExistence(timeout: 10))
         folder.tap()
         let fixture = app.cells.matching(NSPredicate(format: "label CONTAINS %@", "Transfer-" + run)).firstMatch
@@ -694,10 +710,10 @@ final class SmokeTests: XCTestCase {
         app.launchEnvironment["BERRRY_TEST_RUN"] = run
         app.launch()
         for _ in 0..<8 {
-            if app.buttons["Convert"].exists { break }
+            if app.buttons["Converter"].exists { break }
             app.buttons["_page_next"].tap()
         }
-        app.buttons["Convert"].tap(); app.buttons["value_input"].tap()
+        app.buttons["Converter"].tap(); app.buttons["value_input"].tap()
         XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:5))
         app.typeText("12.5")
         for action in ["Select All", "Copy", "Cut", "Undo", "Redo", "Paste"] {
@@ -927,10 +943,10 @@ final class SmokeTests: XCTestCase {
         app.launchEnvironment["BERRRY_TEST_RUN"] = run
         app.launch()
         for _ in 0..<8 {
-            if app.buttons["Convert"].exists { break }
+            if app.buttons["Converter"].exists { break }
             app.buttons["_page_next"].tap()
         }
-        app.buttons["Convert"].tap(); app.buttons["value_input"].tap()
+        app.buttons["Converter"].tap(); app.buttons["value_input"].tap()
         XCTAssertTrue(app.buttons["native_key_Joystick"].waitForExistence(timeout:5))
         app.typeText("12.5")
         flickJoystick(app, dx:-30); flickJoystick(app, dx:-30)
@@ -954,7 +970,7 @@ final class SmokeTests: XCTestCase {
             if app.buttons["Notes"].exists { break }
             app.buttons["_page_next"].tap()
         }
-        app.buttons["Notes"].tap(); app.buttons["note:1"].tap()
+        openFirstNote(app)
         XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:5))
         app.buttons["native_key_Edit"].tap(); app.cells.buttons["Select All"].tap()
         app.typeText("echo clipboard-ok")
@@ -988,7 +1004,7 @@ final class SmokeTests: XCTestCase {
             if app.buttons["Notes"].exists { break }
             app.buttons["_page_next"].tap()
         }
-        app.buttons["Notes"].tap(); app.buttons["note:1"].tap()
+        openFirstNote(app)
         XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:5))
         app.buttons["native_key_Edit"].tap(); app.cells.buttons["Select All"].tap()
         app.typeText("café monde")
@@ -1016,7 +1032,7 @@ final class SmokeTests: XCTestCase {
             if app.buttons["Notes"].exists { break }
             app.buttons["_page_next"].tap()
         }
-        app.buttons["Notes"].tap(); app.buttons["note:1"].tap()
+        openFirstNote(app)
         XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:5))
         for action in ["Select All", "Copy", "Cut", "Undo", "Redo", "Paste"] {
             app.buttons["native_key_Edit"].tap()
@@ -1056,7 +1072,7 @@ final class SmokeTests: XCTestCase {
             if app.buttons["Notes"].exists { break }
             app.buttons["_page_prev"].tap()
         }
-        app.buttons["Notes"].tap(); app.buttons["note:1"].tap()
+        openFirstNote(app)
         for action in ["Select All", "Paste"] {
             app.buttons["native_key_Edit"].tap(); app.cells.buttons[action].tap()
         }
@@ -1107,7 +1123,11 @@ final class SmokeTests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
         app.launch()
-        app.buttons["_page_next"].tap()
+        XCTAssertTrue(app.buttons["_page_next"].waitForExistence(timeout: 5))
+        for _ in 0..<8 {
+            if app.buttons["Browser"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
         XCTAssertTrue(app.buttons["Browser"].waitForExistence(timeout: 5))
         app.buttons["Browser"].tap()
         XCTAssertTrue(app.buttons["url_bar"].waitForExistence(timeout: 5))
@@ -1162,6 +1182,25 @@ final class SmokeTests: XCTestCase {
         shot.name = "PRESENT Lab"; shot.lifetime = .keepAlways; add(shot)
     }
 
+    /// Test runs start onboarded (Main.m seeds data/settings.json); with
+    /// BERRRY_TEST_WELCOME=1 a run is truly fresh and the launcher must push
+    /// the welcome flow over itself, once.
+    func testWelcomeOnFreshRun() {
+        let app = XCUIApplication()
+        let run = UUID().uuidString
+        app.launchEnvironment["BERRRY_TEST_RUN"] = run
+        app.launchEnvironment["BERRRY_TEST_WELCOME"] = "1"
+        app.launch()
+        XCTAssertTrue(app.buttons["skip"].waitForExistence(timeout: 5))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Welcome on fresh run"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["skip"].tap()
+        XCTAssertFalse(app.buttons["skip"].waitForExistence(timeout: 2))
+        app.terminate()
+        app.launch()
+        XCTAssertFalse(app.buttons["skip"].waitForExistence(timeout: 3))
+    }
+
     func testLauncherNotesAndPersistence() {
         let app = XCUIApplication()
         app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
@@ -1180,6 +1219,9 @@ final class SmokeTests: XCTestCase {
         app.buttons["Notes"].tap()
         XCTAssertTrue(app.buttons["note:1"].waitForExistence(timeout: 5))
         app.buttons["note:1"].tap()
+        // Touch hosts open a note to read; a tap in the body raises the keyboard.
+        XCTAssertTrue(app.buttons["notes_editor_body"].waitForExistence(timeout: 5))
+        app.buttons["notes_editor_body"].tap()
         XCTAssertTrue(app.keyboards.keys["a"].waitForExistence(timeout: 5))
         app.keyboards.keys["a"].tap()
         app.keyboards.keys["b"].tap()
@@ -1209,7 +1251,21 @@ final class SmokeTests: XCTestCase {
     }
 }
 
+/// Notes opens a note with the keyboard down on touch hosts (by design); a tap
+/// in the body raises it. Retries the launcher tap once for startup timing.
+private func openFirstNote(_ app: XCUIApplication) {
+    app.buttons["Notes"].tap()
+    if !app.buttons["note:1"].waitForExistence(timeout: 3), app.buttons["Notes"].exists {
+        app.buttons["Notes"].tap()
+    }
+    XCTAssertTrue(app.buttons["note:1"].waitForExistence(timeout: 5))
+    app.buttons["note:1"].tap()
+    XCTAssertTrue(app.buttons["notes_editor_body"].waitForExistence(timeout: 5))
+    app.buttons["notes_editor_body"].tap()
+}
+
 private let isSimulator = ProcessInfo.processInfo.environment["SIMULATOR_UDID"] != nil
+
 
 // System UI on hardware follows the device language: match English and the
 // test iPad's Ukrainian labels, never one exact English string.

@@ -36,8 +36,13 @@ targets:
   Berrry:
     type: application
     platform: iOS
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     sources:
       - Main.m
+      # App icon, launch background and launch logo (UILaunchScreen below).
+      - Assets.xcassets
       - MapTestFixture.h
       - MapTestFixture.m
       # The widget engine (engine/*.c), its iOS host (Runtime.m) and QuickJS
@@ -130,10 +135,15 @@ targets:
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: Berrry OS
+        CFBundleDisplayName: Berrry
         CFBundleShortVersionString: '0.1.0'
         CFBundleVersion: '1'
-        UILaunchScreen: {}
+        # Opaque white with the berry, matching the first frame; the system
+        # default follows dark mode and would flash black before a white canvas.
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+          UIImageName: LaunchLogo
+          UIImageRespectsSafeAreaInsets: true
         UIRequiresFullScreen: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]

@@ -32,6 +32,11 @@ void berrry_native_changed(void);
 void berrry_open_clock(void);
 /* berrry://app.foo@full; 0 when the link is not an app link (app/jni/deeplink.h). */
 int berrry_open_link(const char *url);
+#if DEBUG
+// UI tests and screenshot sweeps: push any widget spec (controls, dev tools,
+// specs with params), which a berrry:// link deliberately cannot reach.
+void berrry_open_spec_for_test(const char *spec);
+#endif
 
 void berrry_enable_native_keyboard(void);
 int berrry_native_keyboard_visible(void);
