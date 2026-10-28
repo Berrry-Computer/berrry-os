@@ -194,8 +194,11 @@ function drawTiles(ctx, env, s, W, mapH, mapTop, labelBottom, boxes) {
   // view needs at most 4, a bigger canvas finishes on the next frame.
   var budget = { decodes: 4 };
   var list = [], missing = 0;
-  for (var ty = Math.floor(y0 / size); ty <= Math.floor((y0 + mapH - 1) / size); ty++) {
-    for (var tx = Math.floor(x0 / size); tx <= Math.floor((x0 + W - 1) / size); tx++) {
+  var tx0 = Math.floor(x0 / size), tx1 = Math.floor((x0 + W - 1) / size);
+  var ty0 = Math.floor(y0 / size), ty1 = Math.floor((y0 + mapH - 1) / size);
+  maptiles.reserve((tx1 - tx0 + 1) * (ty1 - ty0 + 1));
+  for (var ty = ty0; ty <= ty1; ty++) {
+    for (var tx = tx0; tx <= tx1; tx++) {
       var t = maptiles.get(env, dz, tx, ty, budget, s.zoom >= 16);
       if (t) list.push({ tile: t, ox: Math.round(tx * size - x0), oy: Math.round(ty * size - y0) + mapTop, size: size });
       else missing++;

@@ -3,6 +3,7 @@
 //   var tiles = require('./_maptiles.js');
 //   var t = tiles.get(env, z, x, y, budget, near);   // decoded tile (lib/_mvt.js shape) or null
 //   tiles.status(env)                  // { loading, error, attribution, maxzoom }
+//   tiles.reserve(n)                   // keep at least n decoded (tiles in the view)
 //
 // get() never blocks on the network: a miss starts a binary env.http fetch and
 // returns null; the reply lands on disk and the repaint that follows decodes
@@ -24,7 +25,7 @@ var TTL_MS = 30 * 24 * 3600 * 1000;         // refetch older tiles (stale ones s
 var SOURCE_TTL_MS = 24 * 3600 * 1000;       // re-resolve TileJSON daily (weekly builds)
 var RETRY_MS = 15000;
 var MAX_INFLIGHT = 4;                       // Kindle runner allows 8 requests in all
-var MAX_DECODED = 8;                        // a 600x800 view needs 1-4 tiles
+var MAX_DECODED = 8;                        // a 600x800 view needs 1-6 tiles; reserve() raises it
 var MAX_DISK_BYTES = 64 * 1024 * 1024;
 var UA = 'Berrry-Map/1.0 (+https://github.com/Berrry-Computer/berrry-os)';
 
@@ -47,6 +48,7 @@ var _inflightN = 0;
 var _failed = {};           // key -> time of last failure
 var _lastError = null;
 var _writes = 0;
+var _capacity = MAX_DECODED;
 
 function now() { return Date.now(); }
 
@@ -113,7 +115,7 @@ function remember(key, tile) {
   var i = _order.indexOf(key);
   if (i >= 0) _order.splice(i, 1);
   _order.push(key);
-  while (_order.length > MAX_DECODED) delete _decoded[_order.shift()];
+  while (_order.length > _capacity) delete _decoded[_order.shift()];
 }
 
 function evictDisk(env) {
@@ -191,6 +193,12 @@ function get(env, z, x, y, budget, near) {
   return null;
 }
 
+// The view needs n tiles at once. Below that the LRU evicts tiles still on
+// screen and every frame decodes again: a 2x iPad canvas needs ~24.
+function reserve(n) {
+  _capacity = Math.max(MAX_DECODED, n + 4);
+}
+
 function status(env) {
   var src = _src;
   return {
@@ -208,4 +216,4 @@ function release() {
   _order = [];
 }
 
-module.exports = { get: get, status: status, source: source, release: release };
+module.exports = { get: get, status: status, source: source, release: release, reserve: reserve };
