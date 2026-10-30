@@ -6,9 +6,12 @@ touches and keys, run the layer clock, present through the platform
 compositor, call UIKit/Android UI. A JS render, a GC pause or a slow `require`
 then cannot stall an animation frame.
 
-Status (2026-10-29): **iOS implemented** (`app/ios/Runtime.m`,
-`engine/layers_env.c`). Android, Kindle and the Mac runner are still
-single-threaded; their plan is at the end.
+Status (2026-10-29): **iOS, Android and Kindle (interactive) implemented.**
+Terminal work counts as scripts too: a PTY flood or a CLI agent never runs on
+main. The engine runner (Kindle, Mac host runner, `vibe-testbed`) runs on a
+runner thread in every mode, so no host runs JS on main; tests stay
+deterministic because that one thread does everything in order. Per-host
+sections follow the iOS one.
 
 ```
             MAIN (UIKit)                         JS THREAD "berrry.js"
@@ -90,8 +93,9 @@ requests) come back with `js_post`. `berrry_native_changed()` is callable from
 any thread: an atomic flag the next tick turns into a render.
 
 **7. Saving.** Backgrounding posts a save inside a background task
-(`berrry_save(done)`). Terminate is the one place main waits on JS:
-`berrry_save_wait(1.0)`, bounded to one second.
+(`berrry_save(done)`); terminate posts one too and returns at once. Main
+never waits for a save: backgrounding always came first, and `env.state`
+writes itself within ~2s of a change anyway.
 
 **8. Startup.** `berrry_start(..., done)` starts the JS thread, posts the
 engine start + first publish, and calls `done(ok)` on main. Main sets up the
@@ -114,20 +118,109 @@ Host hook kinds, for porting:
   the two modes.
 - UI tests read route/zones from the snapshot (`berrry_route()`), so they
   poll as before; a published snapshot is at most one job behind.
-- Engine tests (`scripts/test-layer-model.sh`, `tools/kindle/layer-test.sh`,
-  `scripts/test-android-host.sh`) run single-threaded: the lock is a no-op
-  unless `berrry_layers_set_threaded(1)` was called.
+- Engine tests (`scripts/test-layer-model.sh`, `tools/kindle/layer-test.sh`)
+  run single-threaded: the lock is a no-op unless
+  `berrry_layers_set_locking(1)` (Android: lock only) or
+  `berrry_layers_set_threaded(1)` (iOS: lock + deferred present) was called.
 
-## Other platforms (planned)
+## iOS: terminal and commands
 
-| Host | Main/UI thread | JS thread | Compositor |
+`TerminalSession` work (`terminal.*` native ops, including the per-tick
+`terminal.poll`) runs on the serial `berrry.terminal` queue
+(`call_terminal` in `Runtime.m`), not main: the JS thread `dispatch_sync`s
+to it, so a busy PTY or `ios_system` command never stalls a display-link
+tick. Nothing on that queue touches UIKit. Codex (`CommandCodex.m`) loads its
+dylib under its own lock, separate from the run-state lock, so cancelling a
+job never waits behind a load.
+
+On hardware (2026-10-29, iPad Air 5, iPadOS 16.5.1, signed Debug build,
+JS thread on): terminal Ctrl-C cancellation, paste, unicode rendering and
+layers on Core Animation pass. `testBusyAgentLaunchCanRetry` failed once in
+the batch and passed on rerun, in both modes.
+
+## Android
+
+`app/jni/host_android.c`. The NativeActivity glue thread is the "main" side
+here: Android's UI thread blocks in the glue's lifecycle callbacks until the
+glue thread gets back to `ALooper_pollOnce`, so a JS render on the glue
+thread is an ANR. With the JS thread the glue thread only polls the looper,
+queues input, owns the window, and answers lifecycle commands.
+
+| Thread | Runs |
+| --- | --- |
+| glue (`android_main`) | looper, lifecycle, `ANativeWindow` ownership (`window_drop` on TERM_WINDOW), key decode (`hak_handle_key`), touch queueing |
+| JS (`js_thread_main`, 8MB stack, JVM-attached) | QuickJS context start/reload, touches/keys/ticks/renders, presents, saves |
+| GLES worker | the layer compositor, as before |
+
+- **Queue:** `q_post(Q_WINDOW|Q_RESUME|Q_REPAINT|Q_PAUSE|Q_SAVE)` plus a 256-slot
+  touch ring (`q_touch`, consecutive moves collapse); touches carry their
+  capture time so gesture timing is the finger's, not the JS thread's.
+- **Locks:** engine layers lock, then `g_win_mutex` (present, attach, drop).
+  `g_link_mutex` for the launch-intent/deep-link/alarm hand-off.
+- **Saves:** PAUSE and SAVE_STATE both queue a save and return; the glue
+  thread never waits for one.
+- **Shutdown:** Android's `onDestroy` blocks the UI thread until
+  `android_main` returns, so the exit path runs no JS at all: `g_js_abort`
+  stops whatever script is running (the QuickJS interrupt,
+  `BerrryHost.js_interrupt`), and the JS thread frees the context natively
+  (`stop_context_ex(0)`: no save, no widget/service `destroy()`). The last
+  save already ran at PAUSE, which always precedes destroy. The glue thread
+  then joins a thread that is only freeing memory. A `.so` swap (nothing
+  waiting on it) still saves and calls `destroy()`, with a 500 ms deadline.
+- **A/B:** `BERRRY_JS_THREAD=0` / `setprop debug.vibe.js_thread 0` runs
+  everything on the glue thread as before. `scripts/test-android-host.sh`
+  passes in both modes (it calls `host_android_quiesce()` to wait for the JS
+  thread before asserting).
+
+## Kindle and the engine runner
+
+`engine/hosts/kindle.c` (the Kindle binary, `berrry-js-runner-host` on the
+Mac, `vibe-testbed`). `main()` only starts `runner_main()` on an 8MB thread
+and keeps SIGTERM/SIGINT (blocked, `sigwait`). The runner thread owns
+everything else: in interactive mode (the KUAL service) its one `poll()` loop
+covers evdev, PTYs, curl children, inotify, panel refresh and JS.
+
+- **Stop (interactive):** main sets `g_stop_requested`, kicks `poll()` with
+  SIGUSR2, and arms a 3 s deadline; past it the QuickJS interrupt
+  (`BerrryHost.js_interrupt`) aborts the script, so a widget stuck in
+  `for(;;){}` cannot wedge the service.
+- **Stop (scripted: `--hit-seq`, `--out-pgm`, settle):** the signal kills the
+  process as before (exit 143).
+- **Children:** fork children reset the inherited signal mask
+  (`child_reset_signals`), or a shell would ignore Ctrl-C.
+
+Checked with the ARM Kindle binary under Docker (`linux/arm/v7`, a FIFO as
+`--input`): clean SIGTERM stop, a spinning widget aborted after the grace
+(`InternalError: interrupted`), a terminal child with `SigBlk 0`, and evdev
+taps fed through the FIFO reaching JS.
+
+On the Kindle itself (2026-10-29, KUAL service started with
+`BERRRY_OS_BIN_SRC` pointing at the new binary): `js_thread=1` on the real
+`/dev/input/event1`; two tasks, the runner thread with TERM/INT/USR1 blocked
+(`SigBlk 0x4206`); the terminal's `sh` child `SigBlk 0`; SIGTERM stop in
+300 ms; a `for(;;){}` widget aborted at the 3 s grace. Note for these tests:
+the control script finds the runner with `pgrep -f berrry-js-runner`, so an
+ssh command line containing that string is taken for the runner (and killed
+by `stop`).
+
+## Terminals everywhere
+
+The PTY drain (`term_read_pending`, `engine/terminal.c`) reads at most 256 KB
+per call: a `yes` or `cat bigfile` costs one bounded slice per tick and the
+rest stays in the kernel buffer for the next one, so input and frames keep
+flowing. On every host the drain runs on the JS thread (iOS: the terminal
+queue), never main.
+
+## Platforms
+
+| Host | Main/UI thread | Scripts | Compositor |
 | --- | --- | --- | --- |
-| iOS | UIKit, display link, CA present | `berrry.js` | Core Animation (done) |
-| Android | NativeActivity looper: input capture, ANativeWindow/GL present | new JS thread owning QuickJS | GLES worker already off-thread; the clock moves to it |
-| Kindle / MP01 INK | evdev reader + eips/EPDC refresh | JS thread | CPU compositor on the refresh thread |
-| Mac host runner / testbed | none | SYNC: everything inline | CPU |
+| iOS | UIKit, display link, CA present | `berrry.js` thread; terminal on `berrry.terminal` | Core Animation |
+| Android | glue: looper, lifecycle, window, input queueing | JS thread | GLES worker |
+| Kindle / Mac host runner / testbed | signals, stop watchdog | runner thread: poll loop, JS, refresh | CPU |
 
 The same contracts apply everywhere: input posted to the JS thread,
 snapshots published back, the presenter driven by the host's clock thread,
-UI-only services hopped onto the UI thread. Tests keep a SYNC mode so frames
-stay deterministic.
+UI-only services hopped onto the UI thread. Tests stay deterministic because one
+thread does the work in order (Android/iOS also keep `BERRRY_JS_THREAD=0`). A new host fills `BerrryHost.js_interrupt` so its stop
+path can abort a runaway script.

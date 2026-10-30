@@ -44,8 +44,11 @@ display/input and NSURLSession supplies HTTP. The generated Xcode project comes
 from `app/ios/project.yml`. iOS has no PTY/Android providers; gate apps using
 `env.capabilities`. Widget JS runs on its own thread, never on main (UIKit,
 the display link and the Core Animation present stay there);
-`BERRRY_JS_THREAD=0` puts it back on main for A/B. That rule is the plan for
-every host: `docs/threading.md`. Setup, limits, and test commands: `docs/ios-berrry-os.md`.
+`BERRRY_JS_THREAD=0` puts it back on main for A/B. That rule holds on every
+host (`docs/threading.md`): Android runs JS on a thread off the
+NativeActivity glue thread (`setprop debug.vibe.js_thread 0` for A/B), the
+Kindle service runs its poll loop off main, and terminal work (PTY drain, iOS
+`TerminalSession`) never runs on main either. Setup, limits, and test commands: `docs/ios-berrry-os.md`.
 
 ## Project-Level Files
 

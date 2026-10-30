@@ -489,6 +489,11 @@ static int render_persist_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSV
                                          NULL, NULL);
 }
 
+static int host_js_interrupt(JSRuntime *rt, void *opaque) {
+    (void)rt; (void)opaque;
+    return g_host->js_interrupt ? g_host->js_interrupt() : 0;
+}
+
 int create_js_context(Runner *r, JSRuntime **rtp, JSContext **ctxp) {
     JSRuntime *rt = JS_NewRuntime();
     if (!rt) {
@@ -501,6 +506,7 @@ int create_js_context(Runner *r, JSRuntime **rtp, JSContext **ctxp) {
     if (env_mem_mb > 0) mem_limit = (size_t)env_mem_mb * 1024 * 1024;
     JS_SetMemoryLimit(rt, mem_limit ? mem_limit : (size_t)16 * 1024 * 1024);
     JS_SetMaxStackSize(rt, 1024 * 1024);
+    if (g_host->js_interrupt) JS_SetInterruptHandler(rt, host_js_interrupt, NULL);
     JSContext *ctx = JS_NewContext(rt);
     if (!ctx) {
         JS_FreeRuntime(rt);

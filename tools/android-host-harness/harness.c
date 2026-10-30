@@ -241,12 +241,18 @@ static long long now_ms(void) {
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-/* One loader iteration, as loader.c runs it. */
+/* host_android.c: wait for its JS thread to run what was posted (1 = idle;
+ * always 1 under BERRRY_JS_THREAD=0, where the loop below does the work). */
+int host_android_quiesce(int timeout_ms);
+
+/* One loader iteration, as loader.c runs it, then whatever the JS thread
+ * owes for it, so checks read a settled frame in either thread mode. */
 static void step(void) {
     int want = api->tick(&g_app);
     typedef struct { uint32_t magic, struct_size, version; void *app_ptr; int running; int window_ready; } Hdr;
     Hdr *h = (Hdr *)g_app.userData;
     if (want && h && h->window_ready && g_app.window) api->render(&g_app);
+    (void)host_android_quiesce(500);
 }
 
 static void run_for(int ms) {
@@ -316,6 +322,7 @@ static uint32_t window_hash(void) {
 /* Route depth from the route-session sidecar written on APP_CMD_PAUSE. */
 static int route_depth(char *top, size_t n) {
     api->handle_cmd(&g_app, APP_CMD_PAUSE);
+    (void)host_android_quiesce(2000);   /* the save runs on the JS thread */
     DIR *d = opendir(STATE_DIR);
     if (!d) return -1;
     struct dirent *de;
@@ -437,6 +444,7 @@ int main(void) {
         key(AKEYCODE_ENTER);
         save_window("02b-typed.png");
         api->handle_cmd(&g_app, APP_CMD_PAUSE);
+        (void)host_android_quiesce(2000);   /* the save runs on the JS thread */
         char *todo = slurp(STATE_DIR "app.todo@full().json");
         CHECK(todo && strstr(todo, "\"ahi\""), "typing: todo saved \"ahi\" (key + IME, once each)");
         if (todo && !strstr(todo, "\"ahi\"")) fprintf(g_out, "      todo state: %.300s\n", todo);

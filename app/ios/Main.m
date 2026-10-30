@@ -429,7 +429,9 @@ static UIColor *berrry_rgba_color(uint32_t p) {
     });
 }
 // The one place main waits for JS, bounded (docs/threading.md).
-- (void)applicationWillTerminate:(UIApplication *)application { berrry_save_wait(1.0); }
+// Never wait for JS on main: queue the save. Backgrounding already saved,
+// and env.state writes itself within ~2s of any change.
+- (void)applicationWillTerminate:(UIApplication *)application { berrry_save(^{}); }
 @end
 int main(int argc, char **argv) {
     @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(BerrryDelegate.class)); }

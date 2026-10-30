@@ -158,6 +158,13 @@ CALayer pair with implicit actions off, so CA never tweens on its own and the
 engine clock stays the single source of truth (hit tests match what is
 shown). The display link runs at 60 fps while layers animate, 30 otherwise.
 
+Android: JS runs on its own thread too; the NativeActivity glue thread keeps
+the looper, lifecycle, window and input queueing, so a long render cannot
+hold Android's UI thread in a lifecycle callback (ANR). Presents take the
+engine layers lock, then the window lock. Kindle's interactive service runs
+its poll loop off main, which keeps the signals and stops a runaway script
+with the QuickJS interrupt. Details: [threading.md](threading.md).
+
 Android: `layer_cadence` comes from `android_layer_cadence()`, which probes
 the panel once (Minimal refresh-service permission file, `/system/app/MiniEink`,
 manufacturer/brand/model/device props naming minimal/onyx/boox): INK on the

@@ -37,7 +37,7 @@ static int g_layers_in_frame;
  * the clock never waits for JS to finish drawing. The JS thread never calls
  * the host presenter: it marks the scene and main presents it. Every other
  * host is single-threaded here and the lock is a no-op. */
-static int g_layers_threaded;
+static int g_layers_threaded, g_layers_locked;
 static pthread_mutex_t g_layers_mutex;
 static pthread_once_t g_layers_mutex_once = PTHREAD_ONCE_INIT;
 /* Under g_layers_mutex: the JS thread asks main to present the scene, or to
@@ -54,17 +54,25 @@ static void layers_mutex_init(void) {
 }
 
 static void layers_lock(void) {
-    if (g_layers_threaded) pthread_mutex_lock(&g_layers_mutex);
+    if (g_layers_locked) pthread_mutex_lock(&g_layers_mutex);
 }
 
 static void layers_unlock(void) {
-    if (g_layers_threaded) pthread_mutex_unlock(&g_layers_mutex);
+    if (g_layers_locked) pthread_mutex_unlock(&g_layers_mutex);
+}
+
+void berrry_layers_set_locking(int on) {
+    pthread_once(&g_layers_mutex_once, layers_mutex_init);
+    g_layers_locked = on != 0;
 }
 
 void berrry_layers_set_threaded(int on) {
-    pthread_once(&g_layers_mutex_once, layers_mutex_init);
+    berrry_layers_set_locking(on);
     g_layers_threaded = on != 0;
 }
+
+void berrry_layers_lock(void) { layers_lock(); }
+void berrry_layers_unlock(void) { layers_unlock(); }
 
 /* Every hand-off to BerrryHost.layers_present goes through here. */
 static int host_present(Runner *r, const LayerSceneItem *items, int n) {
@@ -1241,7 +1249,7 @@ static JSValue layers_locked_call(JSContext *ctx, JSValueConst this_val, int arg
 }
 
 static void put_fn(JSContext *ctx, JSValue obj, const char *name, JSCFunction *fn, int len) {
-    if (!g_layers_threaded || fn == js_layers_paint) {
+    if (!g_layers_locked || fn == js_layers_paint) {
         JS_SetPropertyStr(ctx, obj, name, JS_NewCFunction(ctx, fn, name, len));
         return;
     }

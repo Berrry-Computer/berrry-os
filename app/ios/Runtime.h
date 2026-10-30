@@ -12,11 +12,9 @@ int berrry_start(const char *resources, const char *documents, int width, int he
                  double scale, void (^done)(int ok));
 /* On main after a job changed the committed frame (redraw it). */
 void berrry_set_frame_handler(void (^handler)(void));
-/* Background: save, then done() on main. */
+/* Background / terminate: queue a save, then done() on main. Never waits. */
 void berrry_save(void (^done)(void));
 #endif
-/* Terminate: save and wait at most `seconds` for it; 1 = saved. */
-int berrry_save_wait(double seconds);
 void berrry_resize(int width, int height, double scale);
 /* The committed frame, RGBA32 rows packed (bytes R,G,B,A, alpha 0xff). Hold
  * the lock only while drawing it; 0 = nothing committed yet. */

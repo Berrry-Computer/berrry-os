@@ -1017,6 +1017,14 @@ int berrry_layers_frame(Runner *r);
  * thread's next tick), and *animating says whether the clock is running.
  * base_version: what the presenter's base-backed items will be stamped with. */
 void berrry_layers_set_threaded(int on);
+/* Hosts whose JS thread is not the thread that owns the window (Android:
+ * the glue thread detaches the GL worker on TERM_WINDOW): the engine lock
+ * without the deferred presenting above. lock/unlock: hold it around host
+ * code that reads r->layers from another thread (lock order: this lock,
+ * then any host window lock). */
+void berrry_layers_set_locking(int on);
+void berrry_layers_lock(void);
+void berrry_layers_unlock(void);
 int berrry_layers_host_frame(Runner *r, int (*present)(const LayerSceneItem *items, int count),
                              int *animating);
 unsigned berrry_layers_base_version(Runner *r);

@@ -8,6 +8,7 @@
  * draws into a RAM buffer (render-app-host.sh). The widget engine itself is
  * the engine/ sources; the seam between them is engine/berrry_host.h. */
 #include "../engine.h"
+#include <pthread.h>
 
 #ifdef __linux__
 #include <linux/fb.h>
@@ -134,6 +135,16 @@ static void usage(const char *argv0);
 static int parse_drag_arg(const char *s, int *start_x, int *start_y, int *end_x, int *end_y);
 static Options parse_options(int argc, char **argv);
 static BerrryHost kindle_host;   /* defined with its hooks at the bottom */
+static int kindle_js_interrupt(void);
+
+/* A child forked from the JS thread inherits its mask, where interactive mode
+ * blocks SIGTERM/SIGINT (main takes them): a shell would ignore Ctrl-C and a
+ * curl the service stop. Call first thing in every fork child. */
+static void child_reset_signals(void) {
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
+}
 
 /* Service stop is SIGTERM. Keep the handler async-signal-safe and let the
  * interactive loop unwind through its normal persistence/cleanup path. */
@@ -573,6 +584,7 @@ static JSValue kindle_http(JSContext *ctx, int argc, JSValueConst *argv) {
         goto fail;
     }
     if (pid == 0) {
+        child_reset_signals();
         dup2(pipefd[1], STDOUT_FILENO);
         close(pipefd[0]);
         close(pipefd[1]);
@@ -712,6 +724,7 @@ static int eips_refresh(Runner *r, int full) {
         return -1;
     }
     if (pid == 0) {
+        child_reset_signals();
         int devnull = open("/dev/null", O_WRONLY);
         if (devnull >= 0) {
             dup2(devnull, STDOUT_FILENO);
@@ -2327,6 +2340,7 @@ static int kindle_term_start(BerrryTerminal *t, const char *requested_shell) {
         return -1;
     }
     if (pid == 0) {
+        child_reset_signals();
         setenv("TERM", "xterm-256color", 1);
         setenv("COLORTERM", "0", 1);
         setenv("HOME", "/mnt/us", 1);
@@ -2412,10 +2426,98 @@ static BerrryHost kindle_host = {
     .term_write = kindle_term_write,
     .term_reply = kindle_term_reply,
     .term_resize = kindle_term_resize,
+    .js_interrupt = kindle_js_interrupt,
 };
+
+/* ---- the runner thread: no widget JS on main ---------------------------------
+ * The rule on every host (docs/threading.md): interpreted code never runs on
+ * the main thread. main() only starts runner_main() on an 8MB thread and
+ * keeps the signals (sigwait). In interactive mode (the KUAL service) a
+ * SIGTERM/SIGINT raises g_stop_requested, kicks the loop out of poll() with
+ * SIGUSR2, and if JS has not come back within STOP_GRACE_MS (a widget
+ * spinning in a loop, a terminal flood) the QuickJS interrupt aborts the
+ * script, so a service stop always completes. In the scripted modes (--hit,
+ * --hit-seq, --out-pgm, settle: deterministic, one thread as before) a stop
+ * signal kills the process, as it always did. Everything else -- evdev,
+ * PTYs, curl children, inotify and the panel refresh -- is the runner
+ * thread's one poll() loop. */
+#define STOP_GRACE_MS 3000
+static volatile long long g_js_deadline;   /* 0: no deadline */
+static volatile int g_interactive;          /* the runner is in the service loop */
+static pthread_t g_main_thread;
+static int g_runner_threaded;               /* runner_main is on its own thread */
+
+typedef struct { int argc; char **argv; int status; } RunnerJob;
+static int runner_main(int argc, char **argv);
+
+static int kindle_js_interrupt(void) {
+    long long deadline = g_js_deadline;
+    return deadline && monotonic_ms() > deadline;
+}
+
+static void wake_signal(int signo) { (void)signo; }  /* only to EINTR poll() */
+
+static void *runner_thread(void *arg) {
+    RunnerJob *job = arg;
+    job->status = runner_main(job->argc, job->argv);
+    fflush(stdout);
+    pthread_kill(g_main_thread, SIGUSR1);   /* done: main stops waiting */
+    return NULL;
+}
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    /* Blocked here, so blocked on the runner thread too: main takes them. */
+    sigset_t waitset;
+    sigemptyset(&waitset);
+    sigaddset(&waitset, SIGTERM);
+    sigaddset(&waitset, SIGINT);
+    sigaddset(&waitset, SIGUSR1);
+    pthread_sigmask(SIG_BLOCK, &waitset, NULL);
+    struct sigaction wake;
+    memset(&wake, 0, sizeof(wake));
+    wake.sa_handler = wake_signal;     /* no SA_RESTART: poll() returns EINTR */
+    sigemptyset(&wake.sa_mask);
+    sigaction(SIGUSR2, &wake, NULL);
+
+    g_main_thread = pthread_self();
+    RunnerJob job = { argc, argv, 1 };
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 8 * 1024 * 1024);
+    pthread_t runner;
+    g_runner_threaded = 1;
+    int rc = pthread_create(&runner, &attr, runner_thread, &job);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        /* No thread: the old single-threaded runner, signals by handler. */
+        g_runner_threaded = 0;
+        fprintf(stderr, "runner thread: %s; running on main\n", strerror(rc));
+        pthread_sigmask(SIG_UNBLOCK, &waitset, NULL);
+        return runner_main(argc, argv);
+    }
+    for (;;) {
+        int signo = 0;
+        if (sigwait(&waitset, &signo) != 0) continue;
+        if (signo == SIGUSR1) break;
+        if (!g_interactive) {
+            /* Scripted run: die the way it always did. */
+            signal(signo, SIG_DFL);
+            pthread_sigmask(SIG_UNBLOCK, &waitset, NULL);
+            raise(signo);
+            continue;
+        }
+        if (!g_stop_requested) {
+            g_stop_requested = 1;
+            g_js_deadline = monotonic_ms() + STOP_GRACE_MS;
+        }
+        pthread_kill(runner, SIGUSR2);
+    }
+    pthread_join(runner, NULL);
+    return job.status;
+}
+
+static int runner_main(int argc, char **argv) {
     berrry_engine_set_host(&kindle_host);
     Options opts = parse_options(argc, argv);
 
@@ -2474,14 +2576,17 @@ int main(int argc, char **argv) {
     }
 
     if (opts.interactive) {
-        struct sigaction stop_action;
-        memset(&stop_action, 0, sizeof(stop_action));
-        stop_action.sa_handler = request_stop_signal;
-        sigemptyset(&stop_action.sa_mask);
-        sigaction(SIGTERM, &stop_action, NULL);
-        sigaction(SIGINT, &stop_action, NULL);
         g_stop_requested = 0;
         init_hot_reload_watch(&r, &opts);
+        if (!g_runner_threaded) {
+            struct sigaction stop_action;
+            memset(&stop_action, 0, sizeof(stop_action));
+            stop_action.sa_handler = request_stop_signal;
+            sigemptyset(&stop_action.sa_mask);
+            sigaction(SIGTERM, &stop_action, NULL);
+            sigaction(SIGINT, &stop_action, NULL);
+        }
+        g_interactive = 1;
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         if (render_persist_frame_to_state_report(ctx, &r, mod, ctx_obj, env_obj, &opts,
                                                  active_state_path, opts.report_each_frame,
@@ -2490,6 +2595,7 @@ int main(int argc, char **argv) {
         }
         printf("render ok\n");
         printf("interactive=1\n");
+        printf("js_thread=%d\n", g_runner_threaded);
         printf("hit_zones=%d dropped=%d\n", r.hit_zone_count, r.hit_zone_dropped);
         if (interactive_loop(&rt, &ctx, &r, &mod, &ctx_obj, &env_obj, &opts, &active_state_path,
                              &active_spec, &active_widget_path, &route_stack) != 0) {

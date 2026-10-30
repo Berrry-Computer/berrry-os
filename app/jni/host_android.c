@@ -106,9 +106,46 @@ static int g_dpi = 160;
 static GestureTarget g_touch_target;
 static int g_down_x, g_down_y, g_touching;
 
-/* launch intents */
+/* launch intents (written on the UI thread by onNewIntent, read by JS) */
+static pthread_mutex_t g_link_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char g_pending_link[256];
 static char g_pending_alarm[32];
+
+/* ---- threads (docs/threading.md) -------------------------------------------
+ * The glue thread (android_main / loader.c) answers the looper: lifecycle
+ * commands, which the Java UI thread waits on, and input. It never runs JS.
+ * Everything that touches QuickJS -- input dispatch, timers, services, hot
+ * reload, renders, saves, PTY draining -- runs on one JS thread, so a slow
+ * render or a runaway widget cannot hold the UI thread inside onPause,
+ * surfaceDestroyed or onSaveInstanceState (ANR). BERRRY_JS_THREAD=0 runs it
+ * all on the glue thread as before (A/B, and the Mac harness's sync mode).
+ *
+ * g_win_mutex owns the window: the JS thread holds it only while presenting
+ * or (re)attaching the GL worker, never across JS; TERM_WINDOW takes it to
+ * drop the window. Lock order: engine layers lock, then g_win_mutex. */
+static int g_threaded;
+static pthread_t g_js_thread;
+static int g_js_thread_up;
+static pthread_mutex_t g_q_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_q_cond = PTHREAD_COND_INITIALIZER;     /* work for JS */
+static pthread_cond_t g_done_cond = PTHREAD_COND_INITIALIZER;  /* JS -> glue */
+static pthread_mutex_t g_win_mutex = PTHREAD_MUTEX_INITIALIZER;
+enum { Q_WINDOW = 1, Q_RESUME = 2, Q_REPAINT = 4, Q_PAUSE = 8, Q_SAVE = 16 };
+static unsigned g_q_cmds;            /* under g_q_mutex */
+static int g_q_stop;                 /* glue asks the JS thread to exit */
+static int g_js_idle;                /* JS thread is waiting with nothing due */
+typedef struct { int phase, x, y; long long t; } QTouch;
+#define QTOUCH_MAX 256
+static QTouch g_q_touch[QTOUCH_MAX];
+static int g_q_touch_n;
+/* QuickJS interrupt: set to stop a runaway script when the glue thread wants
+ * the JS thread back (shutdown), or past a deadline for the exit-time save. */
+static volatile int g_js_abort;
+static volatile long long g_js_deadline;
+static volatile int g_exit_skip_js;   /* exit: free the context without JS */
+static int js_interrupt(void);
+static int js_thread_start(void);
+static void js_thread_stop(int skip_js);
 
 /* option strings (Options holds const char*) */
 static char g_opt_widget[1024], g_opt_state[1024];
@@ -186,6 +223,7 @@ static void apply_debug_props(void) {
     if (prop_get("debug.vibe.layer_damage", v, sizeof(v))) setenv("BERRRY_LAYER_DAMAGE", v, 1);
     if (prop_get("debug.vibe.ink_frame_ms", v, sizeof(v))) setenv("BERRRY_INK_FRAME_MS", v, 1);
     if (prop_get("debug.vibe.antialias", v, sizeof(v))) setenv("BERRRY_ANTIALIAS", v, 1);
+    if (prop_get("debug.vibe.js_thread", v, sizeof(v))) setenv("BERRRY_JS_THREAD", v, 1);
 }
 
 /* ---- stdout/stderr -> logcat ---------------------------------------------
@@ -432,10 +470,13 @@ static JSValue js_host_invalidate(JSContext *ctx, JSValueConst this_val, int arg
 
 static JSValue js_host_consume_alarm(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val; (void)argc; (void)argv;
-    if (!g_pending_alarm[0]) return JS_UNDEFINED;
-    JSValue v = JS_NewString(ctx, g_pending_alarm);
+    char alarm[sizeof(g_pending_alarm)];
+    pthread_mutex_lock(&g_link_mutex);
+    memcpy(alarm, g_pending_alarm, sizeof(alarm));
     g_pending_alarm[0] = '\0';
-    return v;
+    pthread_mutex_unlock(&g_link_mutex);
+    if (!alarm[0]) return JS_UNDEFINED;
+    return JS_NewString(ctx, alarm);
 }
 
 static JSValue js_host_log(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -1019,12 +1060,15 @@ static void services_start(void) {
     drain_jobs(g_ctx);
 }
 
-static void services_stop(void) {
+/* run_js 0 (activity exit): only drop the C-held values. */
+static void services_stop_ex(int run_js) {
     for (int i = 0; i < g_svc_count; i++) {
         Service *s = &g_svc[i];
         if (!s->live) continue;
-        (void)call_optional(g_ctx, s->mod, "destroy", s->env);
-        service_save(s, 0);
+        if (run_js) {
+            (void)call_optional(g_ctx, s->mod, "destroy", s->env);
+            service_save(s, 0);
+        }
         JS_FreeValue(g_ctx, s->mod);
         JS_FreeValue(g_ctx, s->env);
         free(s->saved_json);
@@ -1032,6 +1076,8 @@ static void services_stop(void) {
     }
     g_svc_count = 0;
 }
+
+static void services_stop(void) { services_stop_ex(1); }
 
 /* Fire due service beats. Returns 1 when one asked for a repaint. */
 static int services_tick(void) {
@@ -1539,7 +1585,7 @@ static int android_layers_native(Runner *r) {
 }
 
 static void cpu_present(Runner *r) {
-    ANativeWindow *win = g_app ? g_app->window : NULL;
+    ANativeWindow *win = g_app && g_blk && g_blk->window_ready ? g_app->window : NULL;
     if (!win || !r->base) return;
     ANativeWindow_Buffer buf;
     if (ANativeWindow_lock(win, &buf, NULL) != 0) return;
@@ -1552,7 +1598,16 @@ static void cpu_present(Runner *r) {
     ANativeWindow_unlockAndPost(win);
 }
 
+static void present_held(Runner *r);
 static void android_present(Runner *r) {
+    berrry_layers_lock();
+    pthread_mutex_lock(&g_win_mutex);
+    present_held(r);
+    pthread_mutex_unlock(&g_win_mutex);
+    berrry_layers_unlock();
+}
+
+static void present_held(Runner *r) {
     if (!g_blk || !g_blk->window_ready || !g_app || !g_app->window) return;
     if (android_layers_native(r)) {
         struct LayerEngine *e = berrry_layers_engine(r);   /* re-points it at base */
@@ -1567,7 +1622,7 @@ static void android_present(Runner *r) {
     cpu_present(r);
 }
 
-static void layers_attach_window(void) {
+static void attach_held(void) {
     if (!g_blk || !g_blk->window_ready || !g_app || !g_app->window || !g_ctx) return;
     if (debug_force_software_layers()) {
         LOGI("Layer backend: forced software compositor");
@@ -1577,6 +1632,26 @@ static void layers_attach_window(void) {
     if (!e) return;
     if (layer_engine_gpu_ready(e)) layer_engine_gpu_detach(e);
     if (!layer_engine_gpu_attach(e, g_app->window)) LOGI("Layer backend: software (GL attach failed)");
+}
+
+static void layers_attach_window(void) {
+    berrry_layers_lock();
+    pthread_mutex_lock(&g_win_mutex);
+    attach_held();
+    pthread_mutex_unlock(&g_win_mutex);
+    berrry_layers_unlock();
+}
+
+/* Glue thread, TERM_WINDOW: after this returns Android destroys the surface,
+ * so nothing may draw into it. Bounded: the JS thread holds these locks only
+ * per env.layers call, per present and per GL attach, never across JS. */
+static void window_drop(void) {
+    berrry_layers_lock();
+    pthread_mutex_lock(&g_win_mutex);
+    if (engine.layers && layer_engine_gpu_ready(engine.layers)) layer_engine_gpu_detach(engine.layers);
+    if (g_blk) g_blk->window_ready = 0;
+    pthread_mutex_unlock(&g_win_mutex);
+    berrry_layers_unlock();
 }
 
 /* ---- terminals (pty_android.c: the same shell the old JSC runtime starts) ---- */
@@ -1696,6 +1771,12 @@ static void draw_load_error(const char *why) {
     android_present(&engine);
 }
 
+static int js_interrupt(void) {
+    if (g_js_abort) return 1;
+    long long deadline = g_js_deadline;
+    return deadline && monotonic_ms() > deadline;
+}
+
 static int start_context(void) {
     if (create_js_context(&engine, &g_rt, &g_ctx) != 0) {
         LOGE("create_js_context failed");
@@ -1716,13 +1797,18 @@ static int start_context(void) {
     return 0;
 }
 
-static void stop_context(void) {
-    if (g_ctx && g_loaded) {
+/* run_js 0: free the context without calling into it (no save, no widget
+ * destroy()): the activity-exit path, where Android's UI thread is waiting
+ * in onDestroy and the last save already ran at PAUSE. */
+static void stop_context_ex(int run_js) {
+    if (g_ctx && g_loaded && run_js) {
         set_env_input(g_ctx, g_env, NULL, 0, 0, 0);
         save_state(g_ctx, g_env, g_state_path);
         save_route_session(g_ctx, g_env, &options, g_spec, &g_routes);
         (void)call_optional(g_ctx, g_module, "destroy", g_env);
         services_stop();
+    } else if (g_ctx && g_loaded) {
+        services_stop_ex(0);
     }
     http_forget_all();
     /* env.jni holds JSValues (async callbacks, proxies) against this context. */
@@ -1738,6 +1824,8 @@ static void stop_context(void) {
     g_touching = 0;
 }
 
+static void stop_context(void) { stop_context_ex(1); }
+
 /* Hot reload: any JS under the widget tree. One full context reload: the
  * stdlib, the kernel and every widget re-evaluate; env.state is on disk, the
  * nav stack is the route session, terminals live in the Runner and env.cache
@@ -1752,14 +1840,22 @@ static void reload_context(const char *why) {
 
 /* ---- window --------------------------------------------------------------- */
 static void window_setup(struct android_app *app) {
-    if (!app->window) return;
-    int w = ANativeWindow_getWidth(app->window);
-    int h = ANativeWindow_getHeight(app->window);
+    /* The window itself only under g_win_mutex: TERM_WINDOW may be dropping
+     * it on the glue thread. The resize below runs JS, so outside the lock. */
+    pthread_mutex_lock(&g_win_mutex);
+    int w = 0, h = 0;
+    if (app->window) {
+        w = ANativeWindow_getWidth(app->window);
+        h = ANativeWindow_getHeight(app->window);
+    }
+    if (w > 0 && h > 0) {
+        ANativeWindow_setBuffersGeometry(app->window, w, h, WINDOW_FORMAT_RGBA_8888);
+        g_blk->window_w = w;
+        g_blk->window_h = h;
+        g_blk->window_ready = 1;
+    }
+    pthread_mutex_unlock(&g_win_mutex);
     if (w <= 0 || h <= 0) return;
-    ANativeWindow_setBuffersGeometry(app->window, w, h, WINDOW_FORMAT_RGBA_8888);
-    g_blk->window_w = w;
-    g_blk->window_h = h;
-    g_blk->window_ready = 1;
     if (w != engine.width || h != engine.height) {
         /* A finger down in the old geometry must not land in a moved zone. */
         g_touching = 0;
@@ -1789,7 +1885,7 @@ static void window_setup(struct android_app *app) {
 #define DISPATCH_ARGS g_ctx, &engine, &g_module, g_drawing, g_env, &options, \
                       &g_state_path, &g_spec, &g_widget_path, &g_routes
 
-static void touch_event(int phase, int x, int y) {
+static void touch_event(int phase, int x, int y, long long t) {
     if (!g_ctx || !g_loaded) return;
     int dispatched = 0;
     if (phase == 0) {
@@ -1797,18 +1893,18 @@ static void touch_event(int phase, int x, int y) {
         g_down_x = x;
         g_down_y = y;
         gesture_target_at(&engine, x, y, &g_touch_target);
-        (void)kernel_touch(g_ctx, 0, x, y, monotonic_ms(), g_touch_target.hit);
+        (void)kernel_touch(g_ctx, 0, x, y, t, g_touch_target.hit);
         dispatch_synthetic_press(g_ctx, &engine, g_module, g_drawing, g_env, x, y);
         dispatched = 1;
     } else if (!g_touching) {
         return;
     } else if (phase == 3) {
-        (void)kernel_touch(g_ctx, 3, x, y, monotonic_ms(), NULL);
+        (void)kernel_touch(g_ctx, 3, x, y, t, NULL);
         dispatch_hit_input_kind(DISPATCH_ARGS, g_touch_target.hit, 0, x, y, &g_touch_target, "cancel", 1);
         g_touching = 0;
         dispatched = 1;
     } else if (phase == 1) {
-        int bits = kernel_touch(g_ctx, 1, x, y, monotonic_ms(), NULL);
+        int bits = kernel_touch(g_ctx, 1, x, y, t, NULL);
         if (bits & KERNEL_MOVE_HOLD) {
             /* holdOnMove: the long press lands while the finger is down, at
              * the point it went down; the release then only clears. */
@@ -1822,7 +1918,7 @@ static void touch_event(int phase, int x, int y) {
         }
     } else if (phase == 2) {
         g_touching = 0;
-        int gesture = kernel_touch(g_ctx, 2, x, y, monotonic_ms(), NULL);
+        int gesture = kernel_touch(g_ctx, 2, x, y, t, NULL);
         int code = gesture & 15;
         int count = 0;
         if (code == KERNEL_GESTURE_SWIPE) {
@@ -1903,6 +1999,34 @@ static void process_keys(void) {
     for (int guard = 0; guard < 32 && hak_take_key(&k); guard++) dispatch_key(&k);
 }
 
+/* ---- glue -> JS thread --------------------------------------------------- */
+static void q_post(unsigned cmds) {
+    if (!g_threaded) {
+        if (cmds & (Q_REPAINT | Q_RESUME)) engine.pending_render = 1;
+        return;
+    }
+    pthread_mutex_lock(&g_q_mutex);
+    g_q_cmds |= cmds;
+    pthread_cond_signal(&g_q_cond);
+    pthread_mutex_unlock(&g_q_mutex);
+}
+
+/* One touch, stamped now (the gesture kernel times holds and flings from
+ * it, not from when a busy JS thread gets to it). Moves still queued behind
+ * a busy render collapse into the newest. */
+static void q_touch(int phase, int x, int y) {
+    pthread_mutex_lock(&g_q_mutex);
+    QTouch t = { phase, x, y, monotonic_ms() };
+    if (phase == 1 && g_q_touch_n && g_q_touch[g_q_touch_n - 1].phase == 1)
+        g_q_touch[g_q_touch_n - 1] = t;
+    else if (g_q_touch_n < QTOUCH_MAX)
+        g_q_touch[g_q_touch_n++] = t;
+    else
+        LOGE("touch queue full: dropped phase %d", phase);
+    pthread_cond_signal(&g_q_cond);
+    pthread_mutex_unlock(&g_q_mutex);
+}
+
 /* ---- launch intents ---------------------------------------------------------- */
 static void apply_launch_intent(struct android_app *app) {
     if (!app || !app->activity) return;
@@ -1926,7 +2050,9 @@ static void apply_launch_intent(struct android_app *app) {
         const char *s = (*env)->GetStringUTFChars(env, v, NULL);
         if (s) {
             LOGI("Intent navigate: %s", s);
+            pthread_mutex_lock(&g_link_mutex);
             snprintf(g_pending_link, sizeof(g_pending_link), "%s", s);
+            pthread_mutex_unlock(&g_link_mutex);
             (*env)->ReleaseStringUTFChars(env, v, s);
         }
         (*env)->DeleteLocalRef(env, v);
@@ -1940,7 +2066,9 @@ static void apply_launch_intent(struct android_app *app) {
         char link[128];
         if (url && berrry_deeplink_spec(url, link, sizeof(link))) {
             LOGI("Intent deep link: %s", link);
+            pthread_mutex_lock(&g_link_mutex);
             snprintf(g_pending_link, sizeof(g_pending_link), "%s", link);
+            pthread_mutex_unlock(&g_link_mutex);
         }
         if (url) (*env)->ReleaseStringUTFChars(env, data, url);
         (*env)->DeleteLocalRef(env, data);
@@ -1952,7 +2080,9 @@ static void apply_launch_intent(struct android_app *app) {
         const char *s = (*env)->GetStringUTFChars(env, v, NULL);
         if (s) {
             LOGI("Intent alarm fire: %s", s);
+            pthread_mutex_lock(&g_link_mutex);
             snprintf(g_pending_alarm, sizeof(g_pending_alarm), "%s", s);
+            pthread_mutex_unlock(&g_link_mutex);
             (*env)->ReleaseStringUTFChars(env, v, s);
         }
         (*env)->DeleteLocalRef(env, v);
@@ -1968,27 +2098,31 @@ __attribute__((visibility("default")))
 void vibe_handle_new_intent(void) {
     if (!g_app || !g_blk || g_blk->magic != BQJS_MAGIC) return;
     apply_launch_intent(g_app);
-    engine.pending_render = 1;
+    q_post(Q_REPAINT);
 }
 
 /* An arrival from outside starts from the root: reset the nav stack, then push. */
 static void apply_pending_link(void) {
-    if (!g_pending_link[0] || !g_ctx || !g_loaded) return;
-    char *target = find_widget_file_for_spec(&engine, g_pending_link, "index.js");
+    if (!g_ctx || !g_loaded) return;
+    char link[sizeof(g_pending_link)];
+    pthread_mutex_lock(&g_link_mutex);
+    memcpy(link, g_pending_link, sizeof(link));
+    g_pending_link[0] = '\0';
+    pthread_mutex_unlock(&g_link_mutex);
+    if (!link[0]) return;
+    char *target = find_widget_file_for_spec(&engine, link, "index.js");
     if (!target) {
-        LOGI("Link to %s ignored: no such widget in this build", g_pending_link);
-        g_pending_link[0] = '\0';
+        LOGI("Link to %s ignored: no such widget in this build", link);
         return;
     }
     free(target);
-    if (!g_spec || strcmp(g_spec, g_pending_link) != 0) {
+    if (!g_spec || strcmp(g_spec, link) != 0) {
         if (unwind_route_to_root(g_ctx, &engine, &g_module, g_env, &g_state_path,
                                  &g_spec, &g_widget_path, &g_routes) >= 0 &&
-            (!g_spec || strcmp(g_spec, g_pending_link) != 0)) {
-            kernel_nav_request(g_ctx, "push", g_pending_link, "{}");
+            (!g_spec || strcmp(g_spec, link) != 0)) {
+            kernel_nav_request(g_ctx, "push", link, "{}");
         }
     }
-    g_pending_link[0] = '\0';
     g_touching = 0;
     engine.pending_render = 1;
 }
@@ -2296,14 +2430,27 @@ static void a_startup(struct android_app *app, int reload) {
         apply_launch_intent(app);
     }
     hotreload_init(&g_hr, PLATFORM_DIR);
-    (void)start_context();
-    if (app->window) window_setup(app);    /* a .so swap gets no INIT_WINDOW */
-    LOGI("%s complete: QuickJS engine, route %s, %dx%d @ %ddpi",
-         reload ? "Hot reload" : "Startup", g_spec ? g_spec : "?", engine.width, engine.height, g_dpi);
+    const char *js_thread = getenv("BERRRY_JS_THREAD");
+    g_threaded = !(js_thread && !strcmp(js_thread, "0"));
+    berrry_layers_set_locking(g_threaded);
+    if (g_threaded) {
+        /* a .so swap gets no INIT_WINDOW */
+        if (app->window) g_q_cmds |= Q_WINDOW;
+        if (!js_thread_start()) {
+            LOGE("JS thread failed to start; running JS on the glue thread");
+            g_threaded = 0;
+            berrry_layers_set_locking(0);
+        }
+    }
+    if (!g_threaded) {
+        (void)start_context();
+        if (app->window) window_setup(app);
+    }
+    LOGI("%s complete: QuickJS engine (%s), %ddpi", reload ? "Hot reload" : "Startup",
+         g_threaded ? "JS thread" : "glue thread", g_dpi);
 }
 
-static int a_tick(struct android_app *app) {
-    (void)app;
+static int js_tick(void) {
     if (!g_blk) return 0;
     if (hak_take_ime_pulse() || hak_take_needs_render()) {
         process_keys();
@@ -2365,8 +2512,7 @@ static int a_tick(struct android_app *app) {
     return g_blk->window_ready && g_app && g_app->window;
 }
 
-static void a_render(struct android_app *app) {
-    (void)app;
+static void js_render(void) {
     if (!g_ctx || !g_loaded || !g_blk || !g_blk->window_ready) return;
     if (engine.pending_render || (g_next_tick && monotonic_ms() >= g_next_tick)) {
         set_env_input(g_ctx, g_env, NULL, 0, 0, 0);
@@ -2379,37 +2525,177 @@ static void a_render(struct android_app *app) {
     if (berrry_layers_wait_ms(&engine) == 0 && berrry_layers_frame(&engine)) android_present(&engine);
 }
 
+static void js_save_all(void) {
+    if (!g_ctx || !g_loaded) return;
+    save_state(g_ctx, g_env, g_state_path);
+    save_route_session(g_ctx, g_env, &options, g_spec, &g_routes);
+    services_save_all();
+}
+
+static void *js_thread_main(void *arg) {
+    (void)arg;
+    /* Attached for the thread's life, so every env.jni call skips the attach. */
+    JavaVM *vm = g_app && g_app->activity ? g_app->activity->vm : NULL;
+    JNIEnv *jenv = NULL;
+    if (vm) (*vm)->AttachCurrentThread(vm, &jenv, NULL);
+    (void)start_context();
+    static QTouch touches[QTOUCH_MAX];
+    int want = 0;
+    for (;;) {
+        pthread_mutex_lock(&g_q_mutex);
+        if (!want && !g_q_stop && !g_q_cmds && !g_q_touch_n) {
+            /* Nothing due: sleep one 60Hz slot (timers, PTYs, the IME pulse
+             * and file triggers are polled), or until the glue posts. */
+            g_js_idle = 1;
+            pthread_cond_broadcast(&g_done_cond);
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_nsec += 16 * 1000000L;
+            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            pthread_cond_timedwait(&g_q_cond, &g_q_mutex, &ts);
+            g_js_idle = 0;
+        }
+        if (g_q_stop) { pthread_mutex_unlock(&g_q_mutex); break; }
+        unsigned cmds = g_q_cmds;
+        g_q_cmds = 0;
+        int n = g_q_touch_n;
+        memcpy(touches, g_q_touch, (size_t)n * sizeof(QTouch));
+        g_q_touch_n = 0;
+        pthread_mutex_unlock(&g_q_mutex);
+
+        if (cmds & Q_WINDOW) window_setup(g_app);
+        if (cmds & Q_RESUME) emit_event("app_resume", NULL);
+        if (cmds & (Q_RESUME | Q_REPAINT)) engine.pending_render = 1;
+        if (cmds & Q_PAUSE) { emit_event("app_pause", NULL); js_save_all(); }
+        if (cmds & Q_SAVE) js_save_all();
+        for (int i = 0; i < n; i++) {
+            /* Hit zones commit on UP; a hide during the DOWN feedback frame
+             * must not suppress the destination's keyboard. */
+            if (touches[i].phase == 2) jni_bridge_rearm_keyboard();
+            touch_event(touches[i].phase, touches[i].x, touches[i].y, touches[i].t);
+        }
+        process_keys();
+        want = js_tick();
+        if (want) js_render();
+    }
+    if (g_exit_skip_js) {
+        /* Activity exit: Android's UI thread waits in onDestroy until
+         * android_main returns, so no JS here at all (abort stays raised).
+         * PAUSE, which always precedes destroy, already saved. */
+        stop_context_ex(0);
+    } else {
+        /* .so swap: nothing waits on us, so the save and destroy() run, with
+         * the runaway abort lifted and half a second's deadline. */
+        g_js_abort = 0;
+        g_js_deadline = monotonic_ms() + 500;
+        stop_context();
+        g_js_deadline = 0;
+    }
+    if (vm) (*vm)->DetachCurrentThread(vm);
+    return NULL;
+}
+
+static int js_thread_start(void) {
+    g_q_stop = 0;
+    g_q_cmds = 0;
+    g_q_touch_n = 0;
+    g_js_abort = 0;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 8 << 20);   /* QuickJS + recursive widgets */
+    int ok = pthread_create(&g_js_thread, &attr, js_thread_main, NULL) == 0;
+    pthread_attr_destroy(&attr);
+    g_js_thread_up = ok;
+    return ok;
+}
+
+/* Glue: take the JS thread back (shutdown, .so swap). A runaway script is
+ * interrupted; the join then waits only for native work in flight. */
+static void js_thread_stop(int skip_js) {
+    if (!g_js_thread_up) return;
+    g_exit_skip_js = skip_js;
+    pthread_mutex_lock(&g_q_mutex);
+    g_q_stop = 1;
+    g_js_abort = 1;
+    pthread_cond_signal(&g_q_cond);
+    pthread_mutex_unlock(&g_q_mutex);
+    pthread_join(g_js_thread, NULL);
+    g_js_thread_up = 0;
+}
+
+/* Mac harness (tools/android-host-harness): wait until the JS thread has
+ * run everything posted so far and is idle; 0 on timeout. */
+__attribute__((visibility("default")))
+int host_android_quiesce(int timeout_ms) {
+    if (!g_threaded || !g_js_thread_up) return 1;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    long long ns = ts.tv_nsec + (long long)timeout_ms * 1000000LL;
+    ts.tv_sec += (time_t)(ns / 1000000000LL);
+    ts.tv_nsec = (long)(ns % 1000000000LL);
+    pthread_mutex_lock(&g_q_mutex);
+    int ok = 1;
+    while (!(g_js_idle && !g_q_cmds && !g_q_touch_n)) {
+        if (pthread_cond_timedwait(&g_done_cond, &g_q_mutex, &ts) != 0) { ok = 0; break; }
+    }
+    pthread_mutex_unlock(&g_q_mutex);
+    return ok;
+}
+
+/* Glue thread: with the JS thread, nothing to tick or render here; the
+ * looper just keeps answering lifecycle commands and input. */
+static int a_tick(struct android_app *app) {
+    (void)app;
+    if (g_threaded) return 0;
+    return js_tick();
+}
+
+static void a_render(struct android_app *app) {
+    (void)app;
+    if (!g_threaded) js_render();
+}
+
 static void a_handle_cmd(struct android_app *app, int32_t cmd) {
     if (!g_blk) return;
     switch (cmd) {
     case APP_CMD_INIT_WINDOW:
-        window_setup(app);
+        if (g_threaded) q_post(Q_WINDOW);
+        else window_setup(app);
         break;
     case APP_CMD_TERM_WINDOW:
         LOGI("Window terminated");
-        if (engine.layers && layer_engine_gpu_ready(engine.layers)) layer_engine_gpu_detach(engine.layers);
-        g_blk->window_ready = 0;
+        pthread_mutex_lock(&g_q_mutex);
+        g_q_cmds &= ~(unsigned)Q_WINDOW;
+        pthread_mutex_unlock(&g_q_mutex);
+        window_drop();
         break;
     case APP_CMD_GAINED_FOCUS:
     case APP_CMD_RESUME:
         /* Before the repaint: a widget that let go of hardware on pause
          * (lib/_camera.js) re-acquires it from that render. */
-        if (cmd == APP_CMD_RESUME) emit_event("app_resume", NULL);
+        if (!g_threaded && cmd == APP_CMD_RESUME) emit_event("app_resume", NULL);
         if (app->window) {
+            pthread_mutex_lock(&g_win_mutex);
             g_blk->window_ready = 1;
-            engine.pending_render = 1;
+            pthread_mutex_unlock(&g_win_mutex);
         }
+        q_post((cmd == APP_CMD_RESUME ? Q_RESUME : 0) | (app->window ? Q_REPAINT : 0));
         break;
     case APP_CMD_PAUSE:
     case APP_CMD_SAVE_STATE:
         /* Home / app switch / screen-off: the widget is not destroyed, so
          * tell JS to release what it holds (the camera, docs/camera-todo.md).
          * Nothing subscribes unless a camera session is open. */
-        if (cmd == APP_CMD_PAUSE) emit_event("app_pause", NULL);
-        if (g_ctx && g_loaded) {
-            save_state(g_ctx, g_env, g_state_path);
-            save_route_session(g_ctx, g_env, &options, g_spec, &g_routes);
-            services_save_all();
+        if (!g_threaded) {
+            if (cmd == APP_CMD_PAUSE) emit_event("app_pause", NULL);
+            js_save_all();
+        } else if (cmd == APP_CMD_PAUSE) {
+            q_post(Q_PAUSE);
+        } else {
+            /* onSaveInstanceState holds the UI thread until we return, so
+             * never wait for JS here: queue the save and go back to the
+             * looper. PAUSE, which always comes first, already queued one. */
+            q_post(Q_SAVE);
         }
         break;
     case APP_CMD_DESTROY:
@@ -2435,7 +2721,8 @@ static int32_t a_handle_input(struct android_app *app, AInputEvent *event) {
          * its first delivery already changed. */
         if (repeat == 0 && action == AKEY_EVENT_ACTION_DOWN) {
             hak_handle_key(keycode, AKeyEvent_getScanCode(event), action, AKeyEvent_getMetaState(event));
-            process_keys();
+            if (g_threaded) q_post(0);
+            else process_keys();
         }
         /* Volume keys reach JS (camera shutter) and still change the volume. */
         return volume ? 0 : 1;
@@ -2444,17 +2731,18 @@ static int32_t a_handle_input(struct android_app *app, AInputEvent *event) {
         int32_t action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
         int x = (int)AMotionEvent_getX(event, 0);
         int y = (int)AMotionEvent_getY(event, 0);
-        switch (action) {
-        case AMOTION_EVENT_ACTION_DOWN: touch_event(0, x, y); break;
-        case AMOTION_EVENT_ACTION_MOVE: touch_event(1, x, y); break;
-        case AMOTION_EVENT_ACTION_UP:
+        int phase = action == AMOTION_EVENT_ACTION_DOWN ? 0 :
+                    action == AMOTION_EVENT_ACTION_MOVE ? 1 :
+                    action == AMOTION_EVENT_ACTION_UP ? 2 :
+                    action == AMOTION_EVENT_ACTION_CANCEL ? 3 : -1;
+        if (phase < 0) return 1;
+        if (g_threaded) {
+            q_touch(phase, x, y);
+        } else {
             /* Hit zones commit on UP; a hide during the DOWN feedback frame
              * must not suppress the destination's keyboard. */
-            jni_bridge_rearm_keyboard();
-            touch_event(2, x, y);
-            break;
-        case AMOTION_EVENT_ACTION_CANCEL: touch_event(3, x, y); break;
-        default: break;
+            if (phase == 2) jni_bridge_rearm_keyboard();
+            touch_event(phase, x, y, monotonic_ms());
         }
         return 1;
     }
@@ -2464,7 +2752,10 @@ static int32_t a_handle_input(struct android_app *app, AInputEvent *event) {
 static void a_shutdown(struct android_app *app, int preserve) {
     if (!g_blk) return;
     LOGI("Shutdown (%s)", preserve ? "preserve for .so swap" : "exit");
-    stop_context();
+    /* Exit: the JS thread frees the context without running JS (the UI thread
+     * is waiting in onDestroy); a .so swap still saves and calls destroy(). */
+    if (g_threaded) js_thread_stop(!preserve);
+    else stop_context();
     hotreload_destroy(&g_hr);
     if (preserve) {
         /* PTYs keep running; the next .so adopts them. */

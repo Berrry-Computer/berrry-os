@@ -83,36 +83,57 @@ static id call_native(NSString *operation, NSArray *arguments) {
     dispatch_sync(dispatch_get_main_queue(), ^{ result = handler(operation, arguments); });
     return result;
 }
+/* Terminal sessions (TerminalSession.m: line discipline, command-line
+ * parsing, job start, output pumping) touch no UIKit, so they run on their
+ * own serial queue, never on main: a flood of output or a long command line
+ * costs that queue, not a frame. Only terminal.* operations go here, and
+ * they are the only code that touches the sessions. */
+static dispatch_queue_t terminal_queue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("berrry.terminal", dispatch_queue_attr_make_with_qos_class(
+            DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+    });
+    return queue;
+}
+static id call_terminal(NSString *operation, NSArray *arguments) {
+    BerrryNativeHandler handler = native_handler;
+    if (!handler) return nil;
+    __block id result = nil;
+    dispatch_sync(terminal_queue(), ^{ result = handler(operation, arguments); });
+    return result;
+}
 static int berrry_ios_term_start(void) {
-    return native_handler ? [call_native(@"terminal.start", @[terminal_directory]) intValue] : -1;
+    return native_handler ? [call_terminal(@"terminal.start", @[terminal_directory]) intValue] : -1;
 }
 static int berrry_ios_term_alive(int fd) {
-    return native_handler ? [call_native(@"terminal.alive", @[@(fd)]) boolValue] : 0;
+    return native_handler ? [call_terminal(@"terminal.alive", @[@(fd)]) boolValue] : 0;
 }
 static void berrry_ios_term_stop(int fd) {
-    if (native_handler) call_native(@"terminal.stop", @[@(fd)]);
+    if (native_handler) call_terminal(@"terminal.stop", @[@(fd)]);
 }
 static int berrry_ios_term_write(int fd, const char *bytes, size_t length) {
-    return native_handler ? [call_native(@"terminal.write", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
+    return native_handler ? [call_terminal(@"terminal.write", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
 }
 static int berrry_ios_term_execute(int fd, const char *json) {
     NSData *data = [[NSString stringWithUTF8String:json] dataUsingEncoding:NSUTF8StringEncoding];
     id arguments = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     if (![arguments isKindOfClass:NSArray.class] || ![arguments count] || [arguments count] > 1024) return 0;
     for (id value in arguments) if (![value isKindOfClass:NSString.class]) return 0;
-    return native_handler ? [call_native(@"terminal.execute", @[@(fd), arguments]) boolValue] : 0;
+    return native_handler ? [call_terminal(@"terminal.execute", @[@(fd), arguments]) boolValue] : 0;
 }
 static int berrry_ios_term_reply(int fd, const char *bytes, size_t length) {
-    return native_handler ? [call_native(@"terminal.reply", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
+    return native_handler ? [call_terminal(@"terminal.reply", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
 }
 static int berrry_ios_term_paste(int fd, const char *bytes, size_t length) {
-    return native_handler ? [call_native(@"terminal.paste", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
+    return native_handler ? [call_terminal(@"terminal.paste", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
 }
 static void berrry_ios_term_control(int fd, unsigned char byte) {
-    if (native_handler) call_native(@"terminal.control", @[@(fd), @(byte)]);
+    if (native_handler) call_terminal(@"terminal.control", @[@(fd), @(byte)]);
 }
 static void berrry_ios_term_resize(int fd, int columns, int rows) {
-    if (native_handler) call_native(@"terminal.resize", @[@(fd), @(columns), @(rows)]);
+    if (native_handler) call_terminal(@"terminal.resize", @[@(fd), @(columns), @(rows)]);
 }
 
 static Runner engine;
@@ -255,7 +276,7 @@ static void save_impl(void) {
 static int tick_impl(void) {
     if (!context) return 0;
     if (atomic_exchange(&native_dirty, 0)) engine.pending_render = 1;
-    if (native_handler) call_native(@"terminal.poll", @[]);
+    if (native_handler) call_terminal(@"terminal.poll", @[]);
     if (drain_terminal_output(&engine)) engine.pending_render = 1;
     drain_jobs(context);
     // Links come from any app or page: an app this build lacks is ignored,
@@ -608,13 +629,6 @@ void berrry_save(void (^done)(void)) {
         else dispatch_async(dispatch_get_main_queue(), finish);
     });
 }
-int berrry_save_wait(double seconds) {
-    if (!js_loop) { save_impl(); return 1; }
-    dispatch_semaphore_t saved = dispatch_semaphore_create(0);
-    js_post(^{ save_impl(); dispatch_semaphore_signal(saved); });
-    return dispatch_semaphore_wait(saved, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC))) == 0;
-}
-
 /* Presenter callback on main: a swipe's incoming page is the base's band,
  * which only the committed copy holds safely. Wait (0) until JS committed
  * the base this scene was built from. */

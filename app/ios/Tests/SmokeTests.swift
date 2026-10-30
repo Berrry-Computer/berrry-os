@@ -982,7 +982,7 @@ final class SmokeTests: XCTestCase {
             app.buttons["_page_next"].tap()
         }
         app.buttons["Terminal"].tap()
-        if !app.keyboards.keys["e"].exists { app.buttons["keyboard_btn"].tap() }
+        if !app.keyboards.keys["e"].waitForExistence(timeout: 3) { app.buttons["keyboard_btn"].tap() }
         XCTAssertTrue(app.buttons["native_key_Edit"].waitForExistence(timeout:5))
         app.buttons["native_key_Edit"].tap()
         // iPad also has a Paste in the keyboard shortcut bar; take the menu's visible one.
@@ -1057,7 +1057,7 @@ final class SmokeTests: XCTestCase {
             app.buttons["_page_next"].tap()
         }
         app.buttons["Terminal"].tap()
-        if !app.keyboards.keys["e"].exists { app.buttons["keyboard_btn"].tap() }
+        if !app.keyboards.keys["e"].waitForExistence(timeout: 3) { app.buttons["keyboard_btn"].tap() }
         let message = "terminal-copy-ok-" + String(repeating:"wrap", count:35)
         app.typeText("echo " + message + "\n")
         for action in ["Select All", "Copy"] {
@@ -1090,7 +1090,7 @@ final class SmokeTests: XCTestCase {
             app.buttons["_page_next"].tap()
         }
         app.buttons["Terminal"].tap()
-        if !app.keyboards.keys["e"].exists { app.buttons["keyboard_btn"].tap() }
+        if !app.keyboards.keys["e"].waitForExistence(timeout: 3) { app.buttons["keyboard_btn"].tap() }
         app.typeText("printf 'A\\360\\237\\230\\200B\\n'\n")
         // Open the edit menu before capturing, allowing the local job to finish.
         app.buttons["native_key_Edit"].tap(); app.cells.buttons["Select All"].tap()
@@ -1108,11 +1108,13 @@ final class SmokeTests: XCTestCase {
             app.buttons["_page_next"].tap()
         }
         app.buttons["Terminal"].tap()
-        if !app.keyboards.keys["e"].exists { app.buttons["keyboard_btn"].tap() }
-        XCTAssertTrue(app.keyboards.keys["e"].waitForExistence(timeout: 5))
+        if !app.keyboards.keys["e"].waitForExistence(timeout: 3) { app.buttons["keyboard_btn"].tap() }
+        // iPad may keep the soft keyboard laid out below the screen (keys in the
+        // tree, not on screen): require the focused input, type through it.
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         app.typeText("cat\n")
         app.buttons["native_key_Control"].tap()
-        app.keyboards.keys["c"].tap()
+        app.typeText("c")
         app.typeText("echo resumed\n")
         let result = XCTAttachment(screenshot: app.screenshot())
         result.name = "Native keyboard terminal Ctrl-C recovery"; result.lifetime = .keepAlways; add(result)

@@ -765,11 +765,15 @@ static int term_start(BerrryTerminal *t, const char *requested_shell) {
     }
     return host->term_start(t, requested_shell);
 }
+#define TERM_READ_CAP (256 * 1024)
+
 int term_read_pending(BerrryTerminal *t) {
     if (!t || t->master_fd < 0) return 0;
     int total = 0;
     unsigned char buf[4096];
-    for (;;) {
+    /* A child writing as fast as we read (yes, cat of a big file) must not
+     * hold the host loop: take at most this much per call, the rest next tick. */
+    while (total < TERM_READ_CAP) {
         ssize_t n = read(t->master_fd, buf, sizeof(buf));
         if (n > 0) {
             total += (int)n;

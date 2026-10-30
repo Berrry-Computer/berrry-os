@@ -180,6 +180,11 @@ typedef struct BerrryHost {
      * runtime" (docs/porting.md), which is what the Android host is; describe
      * still runs (env.system is filled) but its caps object is dropped. */
     int omit_capabilities;
+    /* QuickJS interrupt poll, from any runtime the engine creates (including
+     * the one a hot reload makes): nonzero aborts the running script with an
+     * uncatchable error. A host whose JS runs off its main thread uses it to
+     * stop a runaway widget on exit (docs/threading.md). NULL: never. */
+    int (*js_interrupt)(void);
 } BerrryHost;
 
 /* Install the host table. The pointer must stay valid for the engine's

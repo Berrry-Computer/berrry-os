@@ -25,6 +25,7 @@ typedef void (*CodexCancel)(int);
 @end
 
 static BerrryCommandJob *activeCodexJob;
+static BerrryCodexLibrary *activeCodexLibrary; // the active run's, for Ctrl-C
 static int activeTerminalRun; // nonzero while the active run owns the human terminal
 
 // Looked up by the framework's terminal stand-in (cli/src/ios_terminal.c in
@@ -122,11 +123,15 @@ static NSString *frameworkPath(NSBundle *bundle) {
 }
 
 // The Rust runtime is never unloaded. Configure/run are serialized by the
-// embedded-agent queue (and a lock inside the framework).
+// embedded-agent queue (and a lock inside the framework). The first dlopen
+// takes a while, so it has a lock of its own: Ctrl-C and resize take only
+// the class lock, which is never held across it.
 static BerrryCodexLibrary *loadLibrary(NSString *path) {
     static NSMutableDictionary<NSString *, BerrryCodexLibrary *> *libraries;
-    @synchronized (BerrryCodexLibrary.class) {
-        if (!libraries) libraries = [NSMutableDictionary dictionary];
+    static NSObject *loading;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ loading = [NSObject new]; libraries = [NSMutableDictionary dictionary]; });
+    @synchronized (loading) {
         if (libraries[path]) return libraries[path];
         BerrryCodexLibrary *library = [BerrryCodexLibrary new];
         void *handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
@@ -220,6 +225,7 @@ BerrryCommandJob *BerrryStartCodexCommandWithSize(NSArray<NSString *> *arguments
         // only for the active job, so a late Ctrl-C cannot leak into the next run.
         @synchronized (BerrryCodexLibrary.class) {
             activeCodexJob = job;
+            activeCodexLibrary = library;
             activeTerminalRun = terminal ? (runs = runs % 1000000 + 1) : 0;
             if (library.cancel) library.cancel(job.cancelled ? 1 : 0);
         }
@@ -227,7 +233,7 @@ BerrryCommandJob *BerrryStartCodexCommandWithSize(NSArray<NSString *> *arguments
                                  (const char *const *)strings.envp, job.workingDirectory.fileSystemRepresentation,
                                  input, output, errors);
         @synchronized (BerrryCodexLibrary.class) {
-            activeCodexJob = nil; activeTerminalRun = 0;
+            activeCodexJob = nil; activeCodexLibrary = nil; activeTerminalRun = 0;
             if (library.cancel) library.cancel(0);
         }
         job.resizeHandler = nil; job.rawTerminalInput = NO;
@@ -236,9 +242,10 @@ BerrryCommandJob *BerrryStartCodexCommandWithSize(NSArray<NSString *> *arguments
     } cancel:^{
         // Ctrl-C: Codex drops its main future and the run returns 130. Codex
         // polls the flag every 100 ms (codex_arg0::set_embedded_cancelled).
-        BerrryCodexLibrary *library = loadLibrary(path);
+        // The active run's library: a cancel never waits on a first load (a
+        // job cancelled before its run starts is seen through job.cancelled).
         @synchronized (BerrryCodexLibrary.class) {
-            if (activeCodexJob && library.cancel) library.cancel(1);
+            if (activeCodexJob && activeCodexLibrary.cancel) activeCodexLibrary.cancel(1);
         }
     } error:error];
 }
