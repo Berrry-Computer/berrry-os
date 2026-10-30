@@ -319,10 +319,18 @@ static uint32_t window_hash(void) {
     return h;
 }
 
-/* Route depth from the route-session sidecar written on APP_CMD_PAUSE. */
-static int route_depth(char *top, size_t n) {
+/* PAUSE saves state and the route session; Android always resumes before
+ * the next input, and the host stops GL frames in between, so resume too. */
+static void pause_flush(void) {
     api->handle_cmd(&g_app, APP_CMD_PAUSE);
     (void)host_android_quiesce(2000);   /* the save runs on the JS thread */
+    api->handle_cmd(&g_app, APP_CMD_RESUME);
+    (void)host_android_quiesce(2000);
+}
+
+/* Route depth from the route-session sidecar written on APP_CMD_PAUSE. */
+static int route_depth(char *top, size_t n) {
+    pause_flush();
     DIR *d = opendir(STATE_DIR);
     if (!d) return -1;
     struct dirent *de;
@@ -443,8 +451,7 @@ int main(void) {
         CHECK(g_win.presents > before, "IME commit: pulse dispatched and repainted");
         key(AKEYCODE_ENTER);
         save_window("02b-typed.png");
-        api->handle_cmd(&g_app, APP_CMD_PAUSE);
-        (void)host_android_quiesce(2000);   /* the save runs on the JS thread */
+        pause_flush();
         char *todo = slurp(STATE_DIR "app.todo@full().json");
         CHECK(todo && strstr(todo, "\"ahi\""), "typing: todo saved \"ahi\" (key + IME, once each)");
         if (todo && !strstr(todo, "\"ahi\"")) fprintf(g_out, "      todo state: %.300s\n", todo);

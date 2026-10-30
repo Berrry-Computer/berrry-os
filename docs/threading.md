@@ -167,10 +167,34 @@ queues input, owns the window, and answers lifecycle commands.
   save already ran at PAUSE, which always precedes destroy. The glue thread
   then joins a thread that is only freeing memory. A `.so` swap (nothing
   waiting on it) still saves and calls `destroy()`, with a 500 ms deadline.
+  Nothing the JS thread can be inside at that moment waits on the UI thread:
+  the PTY master is non-blocking and a write gives up after ~200 ms, a
+  terminal stop escalates to SIGKILL after 100 ms, and every Java call that
+  needs the UI thread (`runOnUiThread`, WebView) is posted, never awaited.
+- **GL across pause:** PAUSE stops the GLES worker (`gl_pause`,
+  `layer_engine_gpu_stop`: a trylock and a flag, no join) and presents are
+  skipped until RESUME or a new window re-attaches it. Without that, a JS
+  thread still rendering (a terminal flood) fed frames into a window that was
+  being hidden. The worker then blocked on a buffer while holding the layer
+  engine's mutex, `window_drop` waited on that mutex, and the UI thread waited
+  in `surfaceDestroyed`. The surface is destroyed only after TERM_WINDOW
+  returns, so nothing ever freed it: the app came back with no window. TERM_WINDOW
+  also only stops the worker now. Its swap fails on the destroyed surface and
+  the next attach reaps the thread.
 - **A/B:** `BERRRY_JS_THREAD=0` / `setprop debug.vibe.js_thread 0` runs
   everything on the glue thread as before. `scripts/test-android-host.sh`
   passes in both modes (it calls `host_android_quiesce()` to wait for the JS
-  thread before asserting).
+  thread before asserting, and resumes after each PAUSE it uses to flush
+  saves, as Android does).
+
+On hardware (2026-10-29, Nothing A142, loader APK, 1084x2412 VSYNC):
+`Startup complete: QuickJS engine (JS thread)`. PTY reads are logged from the
+JS thread (`seq 1 400000`, `yes` at ~260KB per read). Back during the flood
+dispatches in the same frame. The pause fix above came out of this run:
+Home + resume during `yes` hung in 3 of 3 runs before it and recovered in
+4 of 4 after it, in both threaded and sync modes. An activity recreate (onDestroy)
+during `yes` left `android_main` in 55 ms, then restarted cleanly. The MP01
+(INK) has not been tested on hardware; the harness covers INK.
 
 ## Kindle and the engine runner
 

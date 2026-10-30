@@ -286,6 +286,8 @@ void layer_engine_damage_all(LayerEngine* engine);
 
 int layer_engine_gpu_attach(LayerEngine* engine, struct ANativeWindow* window);
 void layer_engine_gpu_detach(LayerEngine* engine);
+/* Stop the render thread without waiting for it (window teardown). */
+void layer_engine_gpu_stop(LayerEngine* engine);
 int layer_engine_gpu_ready(const LayerEngine* engine);
 int layer_engine_gpu_capture_and_present(LayerEngine* engine, int64_t now_ms);
 int layer_engine_gpu_animate_and_present(LayerEngine* engine, int64_t now_ms);

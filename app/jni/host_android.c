@@ -130,6 +130,7 @@ static pthread_mutex_t g_q_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_q_cond = PTHREAD_COND_INITIALIZER;     /* work for JS */
 static pthread_cond_t g_done_cond = PTHREAD_COND_INITIALIZER;  /* JS -> glue */
 static pthread_mutex_t g_win_mutex = PTHREAD_MUTEX_INITIALIZER;
+static volatile int g_gl_paused;   /* GL stopped between PAUSE and RESUME */
 enum { Q_WINDOW = 1, Q_RESUME = 2, Q_REPAINT = 4, Q_PAUSE = 8, Q_SAVE = 16 };
 static unsigned g_q_cmds;            /* under g_q_mutex */
 static int g_q_stop;                 /* glue asks the JS thread to exit */
@@ -1609,6 +1610,7 @@ static void android_present(Runner *r) {
 
 static void present_held(Runner *r) {
     if (!g_blk || !g_blk->window_ready || !g_app || !g_app->window) return;
+    if (g_gl_paused) return;   /* repainted on resume */
     if (android_layers_native(r)) {
         struct LayerEngine *e = berrry_layers_engine(r);   /* re-points it at base */
         if (e && layer_engine_gpu_capture_and_present(e, monotonic_ms())) return;
@@ -1648,10 +1650,30 @@ static void layers_attach_window(void) {
 static void window_drop(void) {
     berrry_layers_lock();
     pthread_mutex_lock(&g_win_mutex);
-    if (engine.layers && layer_engine_gpu_ready(engine.layers)) layer_engine_gpu_detach(engine.layers);
+    /* Stop, never join: see layer_engine_gpu_stop. */
+    if (engine.layers && layer_engine_gpu_ready(engine.layers)) layer_engine_gpu_stop(engine.layers);
     if (g_blk) g_blk->window_ready = 0;
     pthread_mutex_unlock(&g_win_mutex);
     berrry_layers_unlock();
+}
+
+/* Glue thread, PAUSE: stop GL frames while the window is still visible.
+ * Rendering on into a window that is about to be hidden can leave the GL
+ * render thread blocked on a buffer, and window_drop would then wait on it
+ * while the UI thread waits in surfaceDestroyed. Presents are skipped until
+ * resume (or a new window) re-attaches. */
+static void gl_pause(void) {
+    g_gl_paused = 1;
+    berrry_layers_lock();
+    if (engine.layers) layer_engine_gpu_stop(engine.layers);
+    berrry_layers_unlock();
+}
+
+/* JS thread (glue when not threaded), RESUME. */
+static void gl_resume(void) {
+    if (!g_gl_paused) return;
+    g_gl_paused = 0;
+    layers_attach_window();
 }
 
 /* ---- terminals (pty_android.c: the same shell the old JSC runtime starts) ---- */
@@ -1877,6 +1899,7 @@ static void window_setup(struct android_app *app) {
         }
     }
     LOGI("Window %dx%d @ %ddpi (scale %.2f)", w, h, g_dpi, engine.ui_scale);
+    g_gl_paused = 0;
     layers_attach_window();
     engine.pending_render = 1;
 }
@@ -2564,7 +2587,7 @@ static void *js_thread_main(void *arg) {
         pthread_mutex_unlock(&g_q_mutex);
 
         if (cmds & Q_WINDOW) window_setup(g_app);
-        if (cmds & Q_RESUME) emit_event("app_resume", NULL);
+        if (cmds & Q_RESUME) { gl_resume(); emit_event("app_resume", NULL); }
         if (cmds & (Q_RESUME | Q_REPAINT)) engine.pending_render = 1;
         if (cmds & Q_PAUSE) { emit_event("app_pause", NULL); js_save_all(); }
         if (cmds & Q_SAVE) js_save_all();
@@ -2673,7 +2696,7 @@ static void a_handle_cmd(struct android_app *app, int32_t cmd) {
     case APP_CMD_RESUME:
         /* Before the repaint: a widget that let go of hardware on pause
          * (lib/_camera.js) re-acquires it from that render. */
-        if (!g_threaded && cmd == APP_CMD_RESUME) emit_event("app_resume", NULL);
+        if (!g_threaded && cmd == APP_CMD_RESUME) { gl_resume(); emit_event("app_resume", NULL); }
         if (app->window) {
             pthread_mutex_lock(&g_win_mutex);
             g_blk->window_ready = 1;
@@ -2683,6 +2706,7 @@ static void a_handle_cmd(struct android_app *app, int32_t cmd) {
         break;
     case APP_CMD_PAUSE:
     case APP_CMD_SAVE_STATE:
+        if (cmd == APP_CMD_PAUSE) gl_pause();
         /* Home / app switch / screen-off: the widget is not destroyed, so
          * tell JS to release what it holds (the camera, docs/camera-todo.md).
          * Nothing subscribes unless a camera session is open. */

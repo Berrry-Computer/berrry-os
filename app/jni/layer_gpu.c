@@ -1187,6 +1187,24 @@ void layer_engine_gpu_detach(LayerEngine* e) {
     if (window) ANativeWindow_release(window);
 }
 
+/* Pause / TERM_WINDOW: ask the render thread to stop, never wait for it. A
+ * thread drawing into a window that has just been hidden can block on a
+ * buffer while holding e->mutex, and only the surface's destruction (after
+ * TERM_WINDOW returns) frees it. So: try the lock; if it is busy the thread is
+ * mid-frame, sees the flag when the frame ends and posts no further frame.
+ * The next attach, or layer_engine_gpu_detach at shutdown, reaps the thread. */
+void layer_engine_gpu_stop(LayerEngine* e) {
+    if (!e) return;
+    if (pthread_mutex_trylock(&e->mutex) != 0) {
+        __atomic_store_n(&e->render_thread_running, 0, __ATOMIC_SEQ_CST);
+        return;
+    }
+    ALooper* looper = e->render_thread_started ? e->render_looper : NULL;
+    if (e->render_thread_started) e->render_thread_running = 0;
+    pthread_mutex_unlock(&e->mutex);
+    if (looper) ALooper_wake(looper);
+}
+
 int request_gpu_swipe_capture(LayerEngine* e) {
     if (!e) return 0;
     if (!e->gpu_ready || !e->render_thread_started) {

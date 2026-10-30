@@ -9,6 +9,7 @@ int layer_engine_gpu_attach(LayerEngine* e, struct ANativeWindow* window) {
 }
 
 void layer_engine_gpu_detach(LayerEngine* e) { (void)e; }
+void layer_engine_gpu_stop(LayerEngine* e) { (void)e; }
 
 int layer_engine_gpu_ready(const LayerEngine* e) { (void)e; return 0; }
 
