@@ -83,7 +83,9 @@ static LayerSceneItem item(int slot, float tx, float ty, const uint32_t *px) {
     layer_engine_begin_render(e);
     layer_engine_end_render(e);
     XCTAssertGreaterThan(layer_engine_capture(e, 1012), 0);
-    XCTAssertLessThan(layer_engine_scene(e, NULL, 0), 0);
+    /* A layer-free swipe is a presenter scene now: backdrop, outgoing and
+     * incoming page (swipe_scene). The software path below still composes it. */
+    XCTAssertEqual(layer_engine_scene(e, NULL, 0), 3);
     layer_engine_capture_and_composite(e, 1012);
     XCTAssertEqual(fb.pixels[5 * 64 + 2], 0xff00ff00u);
     XCTAssertEqual(fb.pixels[5 * 64 + 60], 0xffff0000u);
