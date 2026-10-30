@@ -703,6 +703,43 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["back_btn"].exists)
     }
 
+    // A terminal flooding output must not stall the main thread: UI taps
+    // keep answering while it runs, and Back reaches home.
+    func testTerminalFloodKeepsMainResponsive() { terminalResponsiveness(flood: true) }
+    func testTerminalIdleResponsiveness() { terminalResponsiveness(flood: false) }
+
+    private func terminalResponsiveness(flood: Bool) {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Terminal"].exists { break }
+            if app.buttons["_page_next"].exists { app.buttons["_page_next"].tap() }
+        }
+        app.buttons["Terminal"].tap()
+        if !app.keyboards.keys["e"].waitForExistence(timeout: 3) { app.buttons["keyboard_btn"].tap() }
+        XCTAssertTrue(app.keyboards.keys["e"].waitForExistence(timeout: 5))
+        if flood { app.typeText("js -e 'for(;;)print(\"flood flood flood flood flood flood flood\")'\n") }
+        Thread.sleep(forTimeInterval: 3)
+        var worst = 0.0
+        for _ in 0..<4 {
+            let t0 = Date()
+            app.buttons["keyboard_btn"].tap()
+            worst = max(worst, Date().timeIntervalSince(t0))
+        }
+        let t0 = Date()
+        // The first Back blurs the focused terminal; the next one pops it.
+        for _ in 0..<3 where !app.buttons["Terminal"].exists { app.buttons["back_btn"].tap() }
+        let home = app.buttons["Terminal"].waitForExistence(timeout: 5)
+        let back = Date().timeIntervalSince(t0)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "after back flood=\(flood)"; shot.lifetime = .keepAlways; add(shot)
+        XCTAssertTrue(home)
+        print(String(format: "flood=\(flood): worst tap %.2fs, back to home %.2fs", worst, back))
+        XCTAssertLessThan(worst, 3)
+        XCTAssertLessThan(back, 3)
+    }
+
     func testConverterFieldClipboard() {
         let app = XCUIApplication()
         let run = UUID().uuidString
