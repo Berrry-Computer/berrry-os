@@ -42,7 +42,10 @@ does not implement another widget contract. Build with
 `scripts/build-ios.sh iphonesimulator CODE_SIGN_IDENTITY=-`. UIKit supplies
 display/input and NSURLSession supplies HTTP. The generated Xcode project comes
 from `app/ios/project.yml`. iOS has no PTY/Android providers; gate apps using
-`env.capabilities`. Setup, limits, and test commands: `docs/ios-berrry-os.md`.
+`env.capabilities`. Widget JS runs on its own thread, never on main (UIKit,
+the display link and the Core Animation present stay there);
+`BERRRY_JS_THREAD=0` puts it back on main for A/B. That rule is the plan for
+every host: `docs/threading.md`. Setup, limits, and test commands: `docs/ios-berrry-os.md`.
 
 ## Project-Level Files
 
@@ -338,7 +341,7 @@ All coordinates are widget-local; the bridge applies offsets automatically.
 
 **Touch:** `env.hitZone(x, y, w, h, id)` — register touchable region. Max 128 per frame. On tap, `env.input.hit` equals the zone's `id`.
 
-**Composition:** `env.render(spec, {x, y, w, h, params, embedded, focus})` — render child widget inline. Different `params` = different instance (each with own state); no params = singleton. Pass `embedded: true` to signal the child it should drop full-screen chrome (back button, titles) and use a compact layout; the child sees `env.embedded === true`. Pass `focus: true` to seed keyboard focus onto that child (only if nothing is focused yet) — for a host whose child owns the keyboard the moment it appears, like `modal_host`. `env.renderIcon(spec, {x, y, w, h})` — render cached icon. `env.close(spec, params)` — destroy an instance and delete its persisted state (any pending save is dropped, so the file stays gone).
+**Composition:** `env.render(spec, {x, y, w, h, params, embedded, focus})` — render child widget inline. Different `params` = different instance (each with own state); no params = singleton. Pass `embedded: true` to signal the child it should drop full-screen chrome (back button, titles) and use a compact layout; the child sees `env.embedded === true`. Pass `focus: true` to seed keyboard focus onto that child (only if nothing is focused yet) — for a host whose child owns the keyboard the moment it appears, like `modal_host`. `env.renderIcon(spec, {x, y, w, h})` — render cached icon. `env.layer(key, {x, y, w, h}, version, fn, {prefetch})` — draw `fn()` into that rect once and replay its pixels + hit zones while `version` (any JSON value) is unchanged; `prefetch: true` draws it off screen so `pageSwipeInput({layerKey})` can slide it in without a render (`docs/architecture.md`, "Page layers"). `env.close(spec, params)` — destroy an instance and delete its persisted state (any pending save is dropped, so the file stays gone).
 
 **HTTP:** `env.http(url, [opts], callback)` — async request. Options: `{method, body, headers, binary}`. Callback receives `{status, body, json, error}`. JSON is auto-parsed when possible. `binary: true` returns the response as `res.bytes` (a `Uint8Array`, gzip already decoded) with an empty `body` and null `json` (map tiles use it; `lib/_maptiles.js` is the reference).
 

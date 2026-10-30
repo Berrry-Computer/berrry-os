@@ -6,8 +6,51 @@
  * BerrryHost table (ios_host() at the bottom) and drives it from UIKit. */
 #include "../../engine/engine.h"
 #import "LayerPresenter.h"
+#include <pthread.h>
+#include <stdatomic.h>
 
 static const BerrryHost *ios_host(void);
+
+/* Threads (docs/threading.md). QuickJS, the Runner and every engine call run
+ * on one JS thread with its own run loop. Main captures touches and keys,
+ * posts them there, and never waits for JS; the display link runs the layer
+ * clock and Core Animation on main through berrry_layers_host_frame() while
+ * JS is busy. The JS thread publishes what main reads (the committed frame,
+ * zones, route, focus) and hops to main for UIKit (call_native).
+ * BERRRY_JS_THREAD=0 keeps everything on main, as before, for A/B runs. */
+static int js_threaded;
+static CFRunLoopRef js_loop;
+
+static void js_thread_start(void) {
+    dispatch_semaphore_t up = dispatch_semaphore_create(0);
+    NSThread *thread = [[NSThread alloc] initWithBlock:^{
+        js_loop = (CFRunLoopRef)CFRetain(CFRunLoopGetCurrent());
+        // A port keeps the loop alive while nothing else is scheduled on it.
+        [NSRunLoop.currentRunLoop addPort:[NSMachPort port] forMode:NSDefaultRunLoopMode];
+        dispatch_semaphore_signal(up);
+        for (;;) @autoreleasepool {
+            [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:NSDate.distantFuture];
+        }
+    }];
+    thread.name = @"berrry.js";
+    thread.stackSize = 16 << 20;   // QuickJS checks 1MB of it (runtime.c); widgets recurse
+    thread.qualityOfService = NSQualityOfServiceUserInteractive;
+    [thread start];
+    dispatch_semaphore_wait(up, DISPATCH_TIME_FOREVER);
+}
+
+/* Runs block on the JS thread, in order. Unthreaded: now on main. */
+static void js_post(dispatch_block_t block) {
+    if (!js_loop) {
+        if (NSThread.isMainThread) block();
+        else dispatch_async(dispatch_get_main_queue(), block);
+        return;
+    }
+    CFRunLoopPerformBlock(js_loop, kCFRunLoopDefaultMode, ^{ @autoreleasepool { block(); } });
+    CFRunLoopWakeUp(js_loop);
+}
+
+static Runner engine;
 
 static int native_keyboard_enabled, native_keyboard_visible, native_keyboard_inset;
 static char native_keyboard_mode[32] = "text";
@@ -17,12 +60,12 @@ static void berrry_ios_keyboard_request(int visible, const char *mode) {
     native_keyboard_visible = visible;
     snprintf(native_keyboard_mode, sizeof(native_keyboard_mode), "%s", mode ? mode : "text");
 }
-int berrry_native_keyboard_visible(void) { return native_keyboard_visible; }
-const char *berrry_native_keyboard_mode(void) { return native_keyboard_mode; }
 void berrry_set_keyboard_inset(int pixels) {
-    if (native_keyboard_inset == pixels) return;
-    native_keyboard_inset = pixels;
-    berrry_native_changed();
+    js_post(^{
+        if (native_keyboard_inset == pixels) return;
+        native_keyboard_inset = pixels;
+        engine.pending_render = 1;
+    });
 }
 
 static BerrryNativeHandler native_handler;
@@ -30,36 +73,46 @@ static BerrryNativeRequestHandler native_request_handler;
 static NSString *terminal_directory;
 void berrry_set_native_handler(BerrryNativeHandler handler) { native_handler = [handler copy]; }
 void berrry_set_native_request_handler(BerrryNativeRequestHandler handler) { native_request_handler = [handler copy]; }
+/* Native services touch UIKit: from the JS thread they run on main, and JS
+ * waits for them. Main never waits for JS, so this cannot deadlock. */
+static id call_native(NSString *operation, NSArray *arguments) {
+    BerrryNativeHandler handler = native_handler;
+    if (!handler) return nil;
+    if (NSThread.isMainThread) return handler(operation, arguments);
+    __block id result = nil;
+    dispatch_sync(dispatch_get_main_queue(), ^{ result = handler(operation, arguments); });
+    return result;
+}
 static int berrry_ios_term_start(void) {
-    return native_handler ? [native_handler(@"terminal.start", @[terminal_directory]) intValue] : -1;
+    return native_handler ? [call_native(@"terminal.start", @[terminal_directory]) intValue] : -1;
 }
 static int berrry_ios_term_alive(int fd) {
-    return native_handler ? [native_handler(@"terminal.alive", @[@(fd)]) boolValue] : 0;
+    return native_handler ? [call_native(@"terminal.alive", @[@(fd)]) boolValue] : 0;
 }
 static void berrry_ios_term_stop(int fd) {
-    if (native_handler) native_handler(@"terminal.stop", @[@(fd)]);
+    if (native_handler) call_native(@"terminal.stop", @[@(fd)]);
 }
 static int berrry_ios_term_write(int fd, const char *bytes, size_t length) {
-    return native_handler ? [native_handler(@"terminal.write", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
+    return native_handler ? [call_native(@"terminal.write", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
 }
 static int berrry_ios_term_execute(int fd, const char *json) {
     NSData *data = [[NSString stringWithUTF8String:json] dataUsingEncoding:NSUTF8StringEncoding];
     id arguments = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     if (![arguments isKindOfClass:NSArray.class] || ![arguments count] || [arguments count] > 1024) return 0;
     for (id value in arguments) if (![value isKindOfClass:NSString.class]) return 0;
-    return native_handler ? [native_handler(@"terminal.execute", @[@(fd), arguments]) boolValue] : 0;
+    return native_handler ? [call_native(@"terminal.execute", @[@(fd), arguments]) boolValue] : 0;
 }
 static int berrry_ios_term_reply(int fd, const char *bytes, size_t length) {
-    return native_handler ? [native_handler(@"terminal.reply", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
+    return native_handler ? [call_native(@"terminal.reply", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
 }
 static int berrry_ios_term_paste(int fd, const char *bytes, size_t length) {
-    return native_handler ? [native_handler(@"terminal.paste", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
+    return native_handler ? [call_native(@"terminal.paste", @[@(fd), [NSData dataWithBytes:bytes length:length]]) boolValue] : 0;
 }
 static void berrry_ios_term_control(int fd, unsigned char byte) {
-    if (native_handler) native_handler(@"terminal.control", @[@(fd), @(byte)]);
+    if (native_handler) call_native(@"terminal.control", @[@(fd), @(byte)]);
 }
 static void berrry_ios_term_resize(int fd, int columns, int rows) {
-    if (native_handler) native_handler(@"terminal.resize", @[@(fd), @(columns), @(rows)]);
+    if (native_handler) call_native(@"terminal.resize", @[@(fd), @(columns), @(rows)]);
 }
 
 static Runner engine;
@@ -74,21 +127,34 @@ static GestureTarget touch_target;
 static int down_x, down_y, dragging, touching;
 static long long down_time;
 static long long drag_repeat_at;
+// Press feedback waits this long for the finger to hold still (UIKit's
+// delaysContentTouches): a swipe never pays for the pressed-state renders.
+#define PRESS_DELAY_MS 80
+static long long press_at;
 static int drag_x, drag_y;
 static char pending_link[128];
-void berrry_open_clock(void) { snprintf(pending_link, sizeof(pending_link), "app.clock@full()"); berrry_native_changed(); }
+/* Any thread (audio, camera, location callbacks): the JS thread folds it into
+ * pending_render on its next tick. */
+static atomic_int native_dirty;
+void berrry_native_changed(void) { atomic_store(&native_dirty, 1); }
+static void post_link(const char *target) {
+    NSString *copy = [NSString stringWithUTF8String:target];
+    js_post(^{
+        snprintf(pending_link, sizeof(pending_link), "%s", copy.UTF8String);
+        engine.pending_render = 1;
+    });
+}
+void berrry_open_clock(void) { post_link("app.clock@full()"); }
 int berrry_open_link(const char *url) {
     char link[sizeof(pending_link)];
     if (!berrry_deeplink_spec(url, link, sizeof(link))) return 0;
-    memcpy(pending_link, link, sizeof(link)); berrry_native_changed();
+    post_link(link);
     return 1;
 }
-
-void berrry_native_changed(void) { engine.pending_render = 1; }
 #if DEBUG
 void berrry_open_spec_for_test(const char *spec) {
     if (!spec || !spec[0] || strlen(spec) >= sizeof(pending_link)) return;
-    snprintf(pending_link, sizeof(pending_link), "%s", spec); berrry_native_changed();
+    post_link(spec);
 }
 #endif
 
@@ -97,7 +163,7 @@ static long long battery_checked_ms;
  * Unknown (simulator, Foundation-only hosts) is null, never a guessed level. */
 static void refresh_system_info(void) {
     // Cheap and user-visible: an iPad keyboard can be attached at any moment.
-    id hardware = native_handler ? native_handler(@"keyboard.hardware", @[]) : nil;
+    id hardware = call_native(@"keyboard.hardware", @[]);
     if (hardware) {
         JSValue keyboard = JS_NewBool(context, [hardware boolValue]);
         JSValue system = JS_GetPropertyStr(context, environment, "system");
@@ -109,8 +175,8 @@ static void refresh_system_info(void) {
     long long now = monotonic_ms();
     if (battery_checked_ms && now - battery_checked_ms < 30000) return;
     battery_checked_ms = now;
-    id level = native_handler ? native_handler(@"battery.level", @[]) : nil;
-    id model = native_handler ? native_handler(@"device.model", @[]) : nil;
+    id level = call_native(@"battery.level", @[]);
+    id model = call_native(@"device.model", @[]);
     JSValue system = JS_GetPropertyStr(context, environment, "system");
     if (JS_IsObject(system)) {
         int percent = [level isKindOfClass:NSNumber.class] ? [level intValue] : -1;
@@ -124,7 +190,7 @@ static void refresh_system_info(void) {
 static void berrry_ios_frame_boundary(int beginning) {
     if (beginning) engine.pending_render = 0;
     if (beginning && context) refresh_system_info();
-    if (native_handler) native_handler(beginning ? @"frame.begin" : @"frame.end", @[]);
+    if (native_handler) call_native(beginning ? @"frame.begin" : @"frame.end", @[]);
     if (!beginning) next_tick = engine.timer_ms > 0 ? monotonic_ms() + engine.timer_ms : 0;
 }
 static int repaint(void) {
@@ -133,7 +199,8 @@ static int repaint(void) {
     return result;
 }
 
-int berrry_start(const char *resources, const char *documents, int width, int height, double scale) {
+static int touch_impl(int phase, int x, int y);
+static int start_impl(const char *resources, const char *documents, int width, int height, double scale) {
     if (context) return -1;
     terminal_directory = [NSString stringWithUTF8String:documents];
     memset(&options, 0, sizeof(options));
@@ -162,12 +229,12 @@ int berrry_start(const char *resources, const char *documents, int width, int he
         &state_path, &spec, &widget_path, &routes) != 0) return -1;
     return repaint();
 }
-int berrry_resize(int width, int height, double scale) {
+static int resize_impl(int width, int height, double scale) {
     if (!context || width < 1 || height < 1 || width > 8192 || height > 8192 ||
         !isfinite(scale) || scale < 0.5 || scale > 4) return -1;
     if (width == engine.width && height == engine.height && scale == engine.ui_scale) return 0;
     // A gesture started in old coordinates must not activate a newly moved zone.
-    if (touching) berrry_touch(3, down_x, down_y);
+    if (touching) touch_impl(3, down_x, down_y);
     // The engine owns the RGBA32 raster (width x height x 4) and its shadow.
     if (raster_alloc(&engine, width, height) != 0) return -1;
     options.fallback_w = width; options.fallback_h = height; options.scale_override = scale;
@@ -180,27 +247,15 @@ int berrry_resize(int width, int height, double scale) {
     repaint();
     return 0;
 }
-const uint32_t *berrry_pixels(void) { return engine.base; }
-int berrry_pixel_gray(int x, int y) {
-    if (!engine.base || x < 0 || y < 0 || x >= engine.width || y >= engine.height) return -1;
-    return raster_gray(engine.base[(size_t)y * engine.width + x]);
-}
-const char *berrry_route(void) { return spec ? spec : ""; }
-const char *berrry_keyboard_owner(void) {
-    /* Focus is the input kernel's (lib/_runtime.js); copy it out for UIKit. */
-    static char owner[OWNER_ID_LEN];
-    owner[0] = '\0';
-    if (context) kernel_str(context, "focusOwner", owner, sizeof(owner));
-    return owner;
-}
-void berrry_save(void) {
+static void save_impl(void) {
     if (!context) return;
     save_state(context, environment, state_path);
     save_route_session(context, environment, &options, spec, &routes);
 }
-int berrry_tick(void) {
+static int tick_impl(void) {
     if (!context) return 0;
-    if (native_handler) native_handler(@"terminal.poll", @[]);
+    if (atomic_exchange(&native_dirty, 0)) engine.pending_render = 1;
+    if (native_handler) call_native(@"terminal.poll", @[]);
     if (drain_terminal_output(&engine)) engine.pending_render = 1;
     drain_jobs(context);
     // Links come from any app or page: an app this build lacks is ignored,
@@ -230,6 +285,12 @@ int berrry_tick(void) {
         touching = 0; dragging = 0;
         engine.pending_render = 1;
     }
+    if (touching && !dragging && press_at && monotonic_ms() >= press_at) {
+        press_at = 0;
+        dispatch_synthetic_press(context, &engine, module, drawing, environment,
+            down_x, down_y);
+        engine.pending_render = 1;
+    }
     if (touching && dragging && drag_repeat_at && monotonic_ms() >= drag_repeat_at) {
         drag_repeat_at = 0; // The consumer must opt in again for another repeat.
         dispatch_touch_drag(context, &engine, &module, drawing, environment,
@@ -251,10 +312,7 @@ int berrry_tick(void) {
     (void)persist_state_if_due(context, environment, &options, state_path, spec, &routes);
     return layers_changed;
 }
-int berrry_layers_animating(void) {
-    return context && berrry_layers_wait_ms(&engine) >= 0;
-}
-int berrry_touch(int phase, int x, int y) {
+static int touch_impl(int phase, int x, int y) {
     if (!context) return 0;
     // UIKit reports the finger; lib/_runtime.js touch() says what it meant.
     if (phase == 0) {
@@ -262,25 +320,26 @@ int berrry_touch(int phase, int x, int y) {
         touching = 1; dragging = 0; down_x = x; down_y = y; down_time = monotonic_ms();
         gesture_target_at(&engine, x, y, &touch_target);
         (void)kernel_touch(context, 0, x, y, down_time, touch_target.hit);
-        dispatch_synthetic_press(context, &engine, module, drawing, environment,
-            x, y);
+        press_at = down_time + PRESS_DELAY_MS;
     } else if (touching) {
+        engine.drew_anything = 0;   // phase 1 reports whether its dispatch drew
         if (phase == 3) {
             (void)kernel_touch(context, 3, x, y, monotonic_ms(), NULL);
             dispatch_hit_input_kind(context, &engine, &module, drawing, environment,
                 &options, &state_path, &spec, &widget_path, &routes,
                 touch_target.hit, 0, x, y, &touch_target, "cancel", 1);
-            touching = 0; drag_repeat_at = 0;
+            touching = 0; drag_repeat_at = 0; press_at = 0;
         } else if (phase == 1) {
             int bits = kernel_touch(context, 1, x, y, monotonic_ms(), NULL);
             if (bits & KERNEL_MOVE_DRAG) {
+                press_at = 0;
                 dragging = 1; drag_x = x; drag_y = y; drag_repeat_at = 0;
                 dispatch_touch_drag(context, &engine, &module, drawing, environment,
                     &options, &state_path, &spec, &widget_path, &routes,
                     down_x, down_y, x, y, 0, NULL, &touch_target);
             }
         } else if (phase == 2) {
-            touching = 0; drag_repeat_at = 0;
+            touching = 0; drag_repeat_at = 0; press_at = 0;
             int gesture = kernel_touch(context, 2, x, y, monotonic_ms(), NULL);
             int code = gesture & 15;
             int count = 0;
@@ -307,10 +366,20 @@ int berrry_touch(int phase, int x, int y) {
         }
     }
     set_env_input(context, environment, NULL, 0, 0, 0);
+    // A move renders only what its dispatch asked for: a render it deferred
+    // (pending_render) lands on the next display-link tick, coalesced to the
+    // display rate. Forcing a full render per touchesMoved re-ran the page
+    // under a compositor page slide 60-120 times a second.
+    if (phase == 1) return engine.drew_anything;
+    if (phase == 0) return 0;   // press feedback comes from the tick (press_at)
+    // A release under a layer animation (a page settling) does not render:
+    // the frame would re-upload the page the slide is moving, and the engine
+    // asks for one render when it lands.
+    if (berrry_layers_wait_ms(&engine) >= 0) return engine.drew_anything;
     repaint();
     return 1;
 }
-int berrry_key(const char *key, const char *text) {
+static int key_impl(const char *key, const char *text) {
     if (!context) return 0;
     // Use the engine's existing key delivery, including focus and default Back.
     const char *name = text && *text ? text : key;
@@ -338,7 +407,7 @@ static NSString *js_string(JSContext *ctx, JSValue value) {
     if (str) JS_FreeCString(ctx, str);
     return result;
 }
-/* NSURLSession replaces the Kindle curl child process. All JS stays on main.
+/* NSURLSession replaces the Kindle curl child process. Replies run on the JS thread.
  * The callback is optional: without one the request is still sent
  * (fire-and-forget), as on Kindle and Android. */
 JSValue berrry_ios_http(JSContext *ctx, int argc, JSValueConst *argv) {
@@ -371,7 +440,7 @@ JSValue berrry_ios_http(JSContext *ctx, int argc, JSValueConst *argv) {
         }
     }
     void (^complete)(NSData *, NSURLResponse *, NSError *) = ^(NSData *data, NSURLResponse *response, NSError *error) {
-        dispatch_async(dispatch_get_main_queue(), ^{
+        js_post(^{
             if (JS_IsUndefined(callback)) return;
             JSValue result = JS_NewObject(ctx);
             NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
@@ -399,36 +468,257 @@ JSValue berrry_ios_http(JSContext *ctx, int argc, JSValueConst *argv) {
     return JS_UNDEFINED;
 }
 
-int berrry_zone_count(void) { return engine.hit_zone_count; }
-const char *berrry_zone(int index, int *x, int *y, int *w, int *h) {
-    if (index < 0 || index >= engine.hit_zone_count) return "";
-    HitZone *zone = &engine.hit_zones[index];
-    *x = zone->x; *y = zone->y; *w = zone->w; *h = zone->h;
-    return zone->id;
-}
-const char *berrry_zone_label(int index) {
-    static char label[256];
-    if (index < 0 || index >= engine.hit_zone_count) return "";
-    const char *id = engine.hit_zones[index].id;
+/* What a zone reads as to VoiceOver and UI tests. JS thread (env.state). */
+static void zone_label(const char *id, char *label, size_t size) {
     if (strncmp(id, "app:", 4) == 0) {
         JSValue state = JS_GetPropertyStr(context, environment, "state");
         JSValue apps = JS_GetPropertyStr(context, state, "apps");
         JSValue app = JS_GetPropertyUint32(context, apps, (uint32_t)atoi(id + 4));
         JSValue value = JS_GetPropertyStr(context, app, "label");
         const char *text = JS_ToCString(context, value);
-        snprintf(label, sizeof(label), "%s", text ? text : id);
+        snprintf(label, size, "%s", text ? text : id);
         if (text) JS_FreeCString(context, text);
         JS_FreeValue(context, value); JS_FreeValue(context, app);
         JS_FreeValue(context, apps); JS_FreeValue(context, state);
-        return label;
+        return;
     }
-    if (!strcmp(id, "back_btn")) return "Back";
-    if (!strcmp(id, "_page_next")) return "Next page";
-    if (!strcmp(id, "_page_prev")) return "Previous page";
-    if (!strncmp(id, "kbd:", 4)) return id + 4;
-    return id;
+    const char *name = !strcmp(id, "back_btn") ? "Back"
+                     : !strcmp(id, "_page_next") ? "Next page"
+                     : !strcmp(id, "_page_prev") ? "Previous page"
+                     : !strncmp(id, "kbd:", 4) ? id + 4 : id;
+    snprintf(label, size, "%s", name);
 }
 
+/* ---- what main reads: published by the JS thread after every job ----
+ * The committed frame is a copy of engine.base: main draws it (drawRect) and
+ * the presenter reads a swipe's base band from it, while JS draws the next
+ * frame into engine.base. Lock order: the engine's layer lock, then this. */
+typedef struct { HitZone zone; char label[128]; } ZoneSnapshot;
+static pthread_mutex_t frame_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t *frame_pixels;
+static int frame_w, frame_h;
+static unsigned frame_serial, frame_base_version;
+static char snap_route[256], snap_owner[OWNER_ID_LEN], snap_keyboard_mode[32];
+static int snap_keyboard_visible;
+static ZoneSnapshot snap_zones[MAX_HIT_ZONES];
+static int snap_zone_count;
+static atomic_int js_wants_frames, notify_queued, tick_queued;
+static void (^frame_handler)(void);
+void berrry_set_frame_handler(void (^handler)(void)) { frame_handler = [handler copy]; }
+
+static void notify_main(void) {
+    if (!frame_handler) return;
+    if (NSThread.isMainThread) { frame_handler(); return; }
+    if (atomic_exchange(&notify_queued, 1)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        atomic_store(&notify_queued, 0);
+        if (frame_handler) frame_handler();
+    });
+}
+
+/* JS thread, after each job: copy out what changed. */
+static void publish(int pixels_changed) {
+    if (!engine.base || engine.width <= 0 || engine.height <= 0) return;
+    unsigned base_version = berrry_layers_base_version(&engine);  /* before frame_lock */
+    char owner[OWNER_ID_LEN] = "";
+    if (context) kernel_str(context, "focusOwner", owner, sizeof(owner));
+    /* Labels need JS: recompute them only when the zones changed. Only this
+     * thread writes the snapshot, so it can read it without the lock. */
+    int count = engine.hit_zone_count < MAX_HIT_ZONES ? engine.hit_zone_count : MAX_HIT_ZONES;
+    int zones_changed = count != snap_zone_count;
+    for (int i = 0; i < count && !zones_changed; i++)
+        zones_changed = memcmp(&snap_zones[i].zone, &engine.hit_zones[i], sizeof(HitZone)) != 0;
+    static char labels[MAX_HIT_ZONES][128];
+    if (zones_changed)
+        for (int i = 0; i < count; i++) zone_label(engine.hit_zones[i].id, labels[i], sizeof(labels[i]));
+    int resized = frame_w != engine.width || frame_h != engine.height || !frame_pixels;
+    pixels_changed = pixels_changed || resized || base_version != frame_base_version;
+    pthread_mutex_lock(&frame_lock);
+    if (resized) {
+        free(frame_pixels);
+        frame_pixels = (uint32_t *)malloc((size_t)engine.width * engine.height * 4);
+        frame_w = frame_pixels ? engine.width : 0;
+        frame_h = frame_pixels ? engine.height : 0;
+    }
+    if (pixels_changed && frame_pixels) {
+        memcpy(frame_pixels, engine.base, (size_t)frame_w * frame_h * 4);
+        frame_serial++;
+        frame_base_version = base_version;
+    }
+    snprintf(snap_route, sizeof(snap_route), "%s", spec ? spec : "");
+    snprintf(snap_owner, sizeof(snap_owner), "%s", owner);
+    snprintf(snap_keyboard_mode, sizeof(snap_keyboard_mode), "%s", native_keyboard_mode);
+    snap_keyboard_visible = native_keyboard_visible;
+    if (zones_changed) {
+        for (int i = 0; i < count; i++) {
+            snap_zones[i].zone = engine.hit_zones[i];
+            memcpy(snap_zones[i].label, labels[i], sizeof(labels[i]));
+        }
+        snap_zone_count = count;
+    }
+    pthread_mutex_unlock(&frame_lock);
+    atomic_store(&js_wants_frames, berrry_layers_wait_ms(&engine) >= 0);
+    if (pixels_changed) notify_main();
+}
+
+/* ---- the main-thread API (Runtime.h) ---- */
+
+static int engine_ready;
+int berrry_start(const char *resources, const char *documents, int width, int height,
+                 double scale, void (^done)(int ok)) {
+    const char *flag = getenv("BERRRY_JS_THREAD");
+    js_threaded = !(flag && !strcmp(flag, "0"));
+    berrry_layers_set_threaded(js_threaded);
+    if (js_threaded && !js_loop) js_thread_start();
+    NSString *res = [NSString stringWithUTF8String:resources];
+    NSString *docs = [NSString stringWithUTF8String:documents];
+    void (^finish)(int) = [done copy];
+    js_post(^{
+        int ok = start_impl(res.UTF8String, docs.UTF8String, width, height, scale) == 0;
+        if (ok) publish(1);
+        dispatch_block_t report = ^{ engine_ready = ok; if (finish) finish(ok); };
+        if (NSThread.isMainThread) report();
+        else dispatch_async(dispatch_get_main_queue(), report);
+    });
+    return 0;
+}
+void berrry_resize(int width, int height, double scale) {
+    js_post(^{ if (resize_impl(width, height, scale) == 0) publish(1); });
+}
+void berrry_tick(void) {
+    if (atomic_exchange(&tick_queued, 1)) return;   /* one queued tick is enough */
+    js_post(^{
+        atomic_store(&tick_queued, 0);
+        publish(tick_impl());
+    });
+}
+void berrry_touch(int phase, int x, int y) {
+    js_post(^{ publish(touch_impl(phase, x, y)); });
+}
+void berrry_key(const char *key, const char *text) {
+    NSString *k = [NSString stringWithUTF8String:key ?: ""], *t = [NSString stringWithUTF8String:text ?: ""];
+    js_post(^{ publish(key_impl(k.UTF8String, t.UTF8String) || 1); });
+}
+void berrry_save(void (^done)(void)) {
+    void (^finish)(void) = [done copy];
+    js_post(^{
+        save_impl();
+        if (!finish) return;
+        if (NSThread.isMainThread) finish();
+        else dispatch_async(dispatch_get_main_queue(), finish);
+    });
+}
+int berrry_save_wait(double seconds) {
+    if (!js_loop) { save_impl(); return 1; }
+    dispatch_semaphore_t saved = dispatch_semaphore_create(0);
+    js_post(^{ save_impl(); dispatch_semaphore_signal(saved); });
+    return dispatch_semaphore_wait(saved, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC))) == 0;
+}
+
+/* Presenter callback on main: a swipe's incoming page is the base's band,
+ * which only the committed copy holds safely. Wait (0) until JS committed
+ * the base this scene was built from. */
+static int present_threaded(const LayerSceneItem *items, int count) {
+    if (!items) return berrry_layer_presenter_present(NULL, 0);
+    static LayerSceneItem *copy;
+    static int cap;
+    if (count > cap) {
+        LayerSceneItem *grown = (LayerSceneItem *)realloc(copy, (size_t)count * sizeof(*copy));
+        if (!grown) return 0;
+        copy = grown; cap = count;
+    }
+    pthread_mutex_lock(&frame_lock);
+    int ok = 1;
+    for (int i = 0; i < count && ok; i++) {
+        copy[i] = items[i];
+        if (items[i].slot != LAYER_SCENE_SLOT_BASE) continue;
+        int y = (int)items[i].ty;
+        ok = frame_pixels && items[i].texture_version == frame_base_version &&
+             items[i].tex_w == frame_w && y >= 0 && y + items[i].tex_h <= frame_h;
+        copy[i].pixels = frame_pixels + (size_t)y * frame_w;
+        copy[i].texture_version = frame_serial;
+    }
+    if (ok) ok = berrry_layer_presenter_present(copy, count);
+    pthread_mutex_unlock(&frame_lock);
+    return ok;
+}
+int berrry_host_frame(int *wants_frames) {
+    int animating = 0, shown = 0;
+    if (engine_ready && js_threaded)
+        shown = berrry_layers_host_frame(&engine, present_threaded, &animating);
+    if (shown < 0) berrry_tick();   /* the JS thread composites it in software */
+    if (wants_frames) *wants_frames = animating || atomic_load(&js_wants_frames);
+    return shown;
+}
+
+int berrry_frame_lock(const uint32_t **pixels, int *width, int *height) {
+    pthread_mutex_lock(&frame_lock);
+    *pixels = frame_pixels; *width = frame_w; *height = frame_h;
+    return frame_pixels != NULL;
+}
+void berrry_frame_unlock(void) { pthread_mutex_unlock(&frame_lock); }
+int berrry_pixel_gray(int x, int y) {
+    pthread_mutex_lock(&frame_lock);
+    int gray = frame_pixels && x >= 0 && y >= 0 && x < frame_w && y < frame_h
+             ? raster_gray(frame_pixels[(size_t)y * frame_w + x]) : -1;
+    pthread_mutex_unlock(&frame_lock);
+    return gray;
+}
+/* The strings below are main's copies, valid until its next call. */
+const char *berrry_route(void) {
+    static char route[256];
+    pthread_mutex_lock(&frame_lock);
+    memcpy(route, snap_route, sizeof(route));
+    pthread_mutex_unlock(&frame_lock);
+    return route;
+}
+const char *berrry_keyboard_owner(void) {
+    /* Focus is the input kernel's (lib/_runtime.js), copied out per job. */
+    static char owner[OWNER_ID_LEN];
+    pthread_mutex_lock(&frame_lock);
+    memcpy(owner, snap_owner, sizeof(owner));
+    pthread_mutex_unlock(&frame_lock);
+    return owner;
+}
+int berrry_native_keyboard_visible(void) {
+    pthread_mutex_lock(&frame_lock);
+    int visible = snap_keyboard_visible;
+    pthread_mutex_unlock(&frame_lock);
+    return visible;
+}
+const char *berrry_native_keyboard_mode(void) {
+    static char mode[32];
+    pthread_mutex_lock(&frame_lock);
+    memcpy(mode, snap_keyboard_mode, sizeof(mode));
+    pthread_mutex_unlock(&frame_lock);
+    return mode[0] ? mode : "text";
+}
+int berrry_zone_count(void) {
+    pthread_mutex_lock(&frame_lock);
+    int count = snap_zone_count;
+    pthread_mutex_unlock(&frame_lock);
+    return count;
+}
+const char *berrry_zone(int index, int *x, int *y, int *w, int *h) {
+    static char id[HIT_ID_LEN];
+    pthread_mutex_lock(&frame_lock);
+    id[0] = 0; *x = *y = *w = *h = 0;
+    if (index >= 0 && index < snap_zone_count) {
+        HitZone *zone = &snap_zones[index].zone;
+        *x = zone->x; *y = zone->y; *w = zone->w; *h = zone->h;
+        memcpy(id, zone->id, sizeof(id));
+    }
+    pthread_mutex_unlock(&frame_lock);
+    return id;
+}
+const char *berrry_zone_label(int index) {
+    static char label[128];
+    pthread_mutex_lock(&frame_lock);
+    label[0] = 0;
+    if (index >= 0 && index < snap_zone_count) memcpy(label, snap_zones[index].label, sizeof(label));
+    pthread_mutex_unlock(&frame_lock);
+    return label;
+}
 
 /* Foundation-only bridge keeps native UIKit services out of the shared engine.
  * Values are JSON data or copied PCM bytes, never retained JS pointers. */
@@ -444,7 +734,7 @@ static JSValue native_call(JSContext *ctx, JSValueConst this_val, int argc,
     NSString *serialized = js_string(ctx, json);
     JS_FreeValue(ctx, json);
     NSArray *args = [NSJSONSerialization JSONObjectWithData:[serialized dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-    id result = native_handler(operation, args ?: @[]);
+    id result = call_native(operation, args ?: @[]);
     if (!result) return JS_UNDEFINED;
     NSData *bytes = [NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingFragmentsAllowed error:nil];
     if (!bytes) return JS_UNDEFINED;
@@ -529,8 +819,9 @@ static JSValue native_request(JSContext *ctx, JSValueConst self, int argc, JSVal
     if (JS_IsException(promise)) return promise;
     JSValue resolve = functions[0], reject = functions[1];
     __block BOOL completed = NO;
-    native_request_handler(operation, arguments ?: @[], ^(NSDictionary *result) {
-        dispatch_async(dispatch_get_main_queue(), ^{
+    BerrryNativeRequestHandler request = native_request_handler;
+    void (^completion)(NSDictionary *) = ^(NSDictionary *result) {
+        js_post(^{
             if (completed) return;
             completed = YES;
             NSString *error = result[@"error"];
@@ -549,7 +840,11 @@ static JSValue native_request(JSContext *ctx, JSValueConst self, int argc, JSVal
             JS_FreeValue(ctx, resolve); JS_FreeValue(ctx, reject);
             engine.pending_render = 1;
         });
-    });
+    };
+    NSArray *args = arguments ?: @[];
+    // Services start on main (UIKit, CoreLocation); the reply comes back here.
+    if (NSThread.isMainThread) request(operation, args, completion);
+    else dispatch_async(dispatch_get_main_queue(), ^{ request(operation, args, completion); });
     return promise;
 }
 static void native_async_method(JSContext *ctx, JSValue object, const char *name, NSString *operation) {
@@ -653,13 +948,13 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
     JSValue caps = JS_GetPropertyStr(ctx, env, "capabilities");
     // Handoffs: the system places the call or sends the message the app
     // composed. Neither grants call-log or message-store access.
-    id canCall = native_handler ? native_handler(@"handoff.canCall", @[]) : nil;
-    id canMessage = native_handler ? native_handler(@"messages.canCompose", @[]) : nil;
+    id canCall = call_native(@"handoff.canCall", @[]);
+    id canMessage = call_native(@"messages.canCompose", @[]);
     JS_SetPropertyStr(ctx, caps, "callHandoff", JS_NewBool(ctx, [canCall boolValue]));
     JS_SetPropertyStr(ctx, caps, "messageHandoff", JS_NewBool(ctx, [canMessage boolValue]));
     JS_SetPropertyStr(ctx, caps, "networkStatus", JS_NewBool(ctx, native_handler != nil));
     JS_SetPropertyStr(ctx, caps, "volumeStatus", JS_NewBool(ctx, native_handler != nil));
-    JS_SetPropertyStr(ctx, caps, "haptics", JS_NewBool(ctx, native_handler && [native_handler(@"haptics.supported", @[]) boolValue]));
+    JS_SetPropertyStr(ctx, caps, "haptics", JS_NewBool(ctx, native_handler && [call_native(@"haptics.supported", @[]) boolValue]));
     JS_SetPropertyStr(ctx, caps, "share", JS_TRUE);
     JS_SetPropertyStr(ctx, caps, "openUrl", JS_TRUE);
     JS_SetPropertyStr(ctx, caps, "appLaunch", JS_TRUE);

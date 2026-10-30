@@ -448,6 +448,149 @@ static void scene_equivalence(void) {
     layer_engine_destroy(ext.e); free(ext.fb.pixels);
 }
 
+/* A page swipe over a layer-free page, presented as scene items (a backdrop
+ * plus two moving pages) instead of a software fallback: every frame of the
+ * drag and the settle must match the software swipe, the band must stay the
+ * only part that moves, and the two textures must not change while they
+ * slide (a presenter uploads each once). */
+static void ext_render_page(Rig* r, uint32_t c, int64_t t) {
+    layer_engine_begin_render(r->e);
+    fill_page(&r->fb, c);
+    layer_engine_end_render(r->e);
+    layer_engine_capture(r->e, t);
+}
+static void scene_swipe(void) {
+    Rig cpu, ext;
+    rig_init(&cpu, 1, LAYER_CADENCE_VSYNC);
+    rig_init(&ext, 1, LAYER_CADENCE_VSYNC);
+    render_page(cpu.e, &cpu.fb, PAGE_A, 1000);
+    ext_render_page(&ext, PAGE_A, 1000);
+    Rig* both[2] = { &cpu, &ext };
+    for (int i = 0; i < 2; i++) {
+        layer_engine_swipe(both[i]->e, -30, 20, 60, 1010, -20, 1000);
+        layer_engine_swipe_reveal(both[i]->e, 1);
+    }
+    render_page(cpu.e, &cpu.fb, PAGE_B, 1012);
+    ext_render_page(&ext, PAGE_B, 1012);
+    LayerSceneItem items[16];
+    int n = layer_engine_scene(ext.e, items, 16);
+    check("scene swipe: backdrop + outgoing + incoming", n == 3 &&
+          items[0].slot < 0 && items[1].slot < 0 && items[2].slot < 0 &&
+          items[1].clipped && items[1].clip[1] == 20 && items[1].clip[3] == 80);
+    uint32_t out_serial = n == 3 ? items[1].texture_serial : 0;
+    uint32_t in_version = n == 3 ? items[2].texture_version : 0;
+    int worst = scene_frame_diff(&cpu, &ext), bad = worst < 0, stable = 1, frames = 0;
+    for (int i = 1; i <= 4; i++) {
+        int64_t t = 1012 + i * 16;
+        for (int k = 0; k < 2; k++)
+            layer_engine_swipe(both[k]->e, -30 - i * 10, 20, 60, t, -20 - i * 10, t - 8);
+        layer_engine_animate_and_composite(cpu.e, t);
+        layer_engine_advance(ext.e, t);
+        int d = scene_frame_diff(&cpu, &ext);
+        if (d < 0) bad++; else if (d > worst) worst = d;
+        n = layer_engine_scene(ext.e, items, 16);
+        if (n != 3 || items[1].texture_serial != out_serial || items[2].texture_version != in_version)
+            stable = 0;
+    }
+    for (int k = 0; k < 2; k++) layer_engine_swipe_end(both[k]->e, 1, 1090);
+    for (int64_t t = 1092; t <= 1700 && layer_engine_needs_frame(cpu.e); t += 16, frames++) {
+        layer_engine_animate_and_composite(cpu.e, t);
+        layer_engine_advance(ext.e, t);
+        int d = scene_frame_diff(&cpu, &ext);
+        if (d < 0) bad++; else if (d > worst) worst = d;
+    }
+    check("scene swipe: every frame is expressible", bad == 0);
+    check("scene swipe: drag + settle == software swipe", worst == 0);
+    check("scene swipe: textures stay put while they slide", stable);
+    check("scene swipe: settle runs several frames", frames >= 5);
+    check("scene swipe: settled scene is empty again",
+          !layer_engine_settling(ext.e) && layer_engine_scene(ext.e, items, 16) == 0);
+    layer_engine_destroy(cpu.e); free(cpu.fb.pixels);
+    layer_engine_destroy(ext.e); free(ext.fb.pixels);
+}
+
+/* The same swipe started from a cached neighbor (reveal_band, an env.layer
+ * page) with a chrome card below the band: no JS render until the page has
+ * landed, the card rides on top of the presenter's pages, the settled pair
+ * holds until that render, and a card inside the band falls back to
+ * software. */
+static void page_with_card(Rig* r, uint32_t c, float card_cy, int64_t t, int ext) {
+    if (!ext) layer_engine_restore_base(r->e);
+    layer_engine_begin_render(r->e);
+    fill_page(&r->fb, c);
+    rig_declare(r, 0, 6, 0, 1, 50, card_cy);
+    layer_engine_end_render(r->e);
+    if (ext) layer_engine_capture(r->e, t);
+    else layer_engine_capture_and_composite(r->e, t);
+}
+
+static void scene_swipe_cached(void) {
+    Rig cpu, ext, fresh;
+    rig_init(&cpu, 1, LAYER_CADENCE_VSYNC);
+    rig_init(&ext, 1, LAYER_CADENCE_VSYNC);
+    rig_init(&fresh, 1, LAYER_CADENCE_VSYNC);
+    page_with_card(&cpu, PAGE_A, 90, 1000, 0);
+    page_with_card(&ext, PAGE_A, 90, 1000, 1);
+    uint32_t* band = (uint32_t*)malloc(W * 60 * sizeof(uint32_t));
+    for (int i = 0; i < W * 60; i++) band[i] = PAGE_B;
+    Rig* both[2] = { &cpu, &ext };
+    int ok = 1;
+    for (int i = 0; i < 2; i++) {
+        layer_engine_swipe(both[i]->e, -30, 20, 60, 1010, -20, 1000);
+        ok &= layer_engine_swipe_reveal_band(both[i]->e, 1, band, W, 60);
+    }
+    check("cached swipe: reveal_band takes the neighbor", ok);
+    check("cached swipe: no render asked for at the reveal",
+          !layer_engine_take_repaint(cpu.e) && !layer_engine_take_repaint(ext.e));
+    LayerSceneItem items[16];
+    int n = layer_engine_scene(ext.e, items, 16);
+    check("cached swipe: pages + the chrome card on top", n == 4 &&
+          items[0].slot < 0 && items[1].slot < 0 && items[2].slot < 0 && items[3].slot >= 0);
+    /* No render follows the reveal: the first frame is C's. */
+    layer_engine_animate_and_composite(cpu.e, 1011);
+    layer_engine_advance(ext.e, 1011);
+    int worst = scene_frame_diff(&cpu, &ext), bad = worst < 0;
+    for (int i = 1; i <= 4; i++) {
+        int64_t t = 1012 + i * 16;
+        for (int k = 0; k < 2; k++)
+            layer_engine_swipe(both[k]->e, -30 - i * 10, 20, 60, t, -20 - i * 10, t - 8);
+        layer_engine_animate_and_composite(cpu.e, t);
+        layer_engine_advance(ext.e, t);
+        int d = scene_frame_diff(&cpu, &ext);
+        if (d < 0) bad++; else if (d > worst) worst = d;
+    }
+    for (int k = 0; k < 2; k++) layer_engine_swipe_end(both[k]->e, 1, 1090);
+    int frames = 0;
+    for (int64_t t = 1092; t <= 1700 && frames < 40; t += 16, frames++) {
+        layer_engine_animate_and_composite(cpu.e, t);
+        layer_engine_advance(ext.e, t);
+        int d = scene_frame_diff(&cpu, &ext);
+        if (d < 0) bad++; else if (d > worst) worst = d;
+    }
+    check("cached swipe: every frame is expressible", bad == 0);
+    check("cached swipe: drag + settle == software swipe", worst == 0);
+    check("cached swipe: landed page holds until a render",
+          layer_engine_settling(ext.e) && px(&cpu.fb, 5, 50) == PAGE_B &&
+          layer_engine_take_repaint(cpu.e) && layer_engine_take_repaint(ext.e));
+    page_with_card(&cpu, PAGE_B, 90, 1720, 0);
+    page_with_card(&ext, PAGE_B, 90, 1720, 1);
+    page_with_card(&fresh, PAGE_B, 90, 1720, 0);
+    check("cached swipe: the render ends it", !layer_engine_settling(ext.e) &&
+          layer_engine_scene(ext.e, items, 16) == 1);
+    check("cached swipe: landed == fresh page B", fb_equal(&cpu, &fresh));
+
+    /* A card inside the band moves with nothing: software for that frame. */
+    page_with_card(&ext, PAGE_A, 50, 2000, 1);
+    layer_engine_swipe(ext.e, -30, 20, 60, 2010, -20, 2000);
+    layer_engine_swipe_reveal_band(ext.e, 1, band, W, 60);
+    check("cached swipe: a card in the band is not expressible",
+          layer_engine_scene(ext.e, items, 16) == -1);
+    free(band);
+    layer_engine_destroy(cpu.e); free(cpu.fb.pixels);
+    layer_engine_destroy(ext.e); free(ext.fb.pixels);
+    layer_engine_destroy(fresh.e); free(fresh.fb.pixels);
+}
+
 int main(void) {
     FrameBuffer fb;
     memset(&fb, 0, sizeof(fb));
@@ -526,6 +669,8 @@ int main(void) {
     zero_layer_swipe(LAYER_CADENCE_VSYNC);
     zero_layer_swipe(LAYER_CADENCE_INK);
     scene_equivalence();
+    scene_swipe();
+    scene_swipe_cached();
     for (uint32_t seed = 1; seed <= 4; seed++) {
         damage_equivalence(LAYER_CADENCE_VSYNC, seed * 7919u);
         damage_equivalence(LAYER_CADENCE_INK, seed * 104729u);

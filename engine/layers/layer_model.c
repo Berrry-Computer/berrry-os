@@ -175,6 +175,7 @@ static float eased(float t, int ease) {
     if (t <= 0) return 0;
     if (t >= 1) return 1;
     if (ease == LAYER_EASE_IN_OUT) return t * t * (3.0f - 2.0f * t);
+    if (ease == LAYER_EASE_OUT) { float u = 1.0f - t; return 1.0f - u * u * u; }
     if (ease == LAYER_EASE_SPRING) {
         float v = 1.0f - expf(-6.5f * t) * cosf(10.0f * t);
         return v;
@@ -493,6 +494,7 @@ void layer_engine_begin_render(LayerEngine* e) {
     layer_engine_app_lock(e);
     if (e->swipe_cleanup_on_render) {
         e->swipe_cleanup_on_render = 0;
+        e->swipe_incoming_cached = 0;
         e->swipe_transition_active = 0;
         e->swipe_snapshot_valid = 0;
         e->swipe_x = 0;
@@ -1101,6 +1103,7 @@ void layer_engine_clear_owner(LayerEngine* e, const char* owner) {
     e->repaint_requested = 0;
     e->render_when_idle = 0;
     e->swipe_cleanup_on_render = 0;
+    e->swipe_incoming_cached = 0;
     e->swipe_link_count = 0;
 }
 
@@ -1125,6 +1128,10 @@ int layer_engine_discard_prefix(LayerEngine* e, const char* owner,
 
 int layer_engine_needs_frame(const LayerEngine* e) {
     return e && (e->dirty || any_active(e));
+}
+
+uint32_t layer_engine_base_version(const LayerEngine* e) {
+    return e ? e->base_version : 0;
 }
 
 int ensure_base(LayerEngine* e) {
@@ -1456,6 +1463,14 @@ static void advance_swipe_inner(LayerEngine* e, int64_t now_ms) {
         apply_swipe_header_at_x(e);
         e->swipe_link_count = 0;
         e->swipe_anim.active = 0;
+        if (e->swipe_transition_active && !e->swipe_cancel_repaint &&
+            e->swipe_incoming_cached) {
+            /* Hold the settled pair until a render has drawn the new page. */
+            e->swipe_incoming_cached = 0;
+            e->repaint_requested = 1;
+            e->swipe_cleanup_on_render = 1;
+            return;
+        }
         if (e->swipe_transition_active && !e->swipe_cancel_repaint) {
             e->swipe_transition_active = 0;
             e->swipe_snapshot_valid = 0;
@@ -1523,6 +1538,37 @@ int layer_engine_swipe_reveal(LayerEngine* e, int direction) {
     e->swipe_direction = direction < 0 ? -1 : 1;
     e->swipe_commit_pending = 1;
     e->swipe_base_ready = 0;
+    e->dirty = 1;
+    return 1;
+}
+
+int layer_engine_swipe_reveal_band(LayerEngine* e, int direction,
+                                   const uint32_t* band, int w, int h) {
+    if (!e || !e->fb || !band || !e->swipe_dragging || !direction) return 0;
+    if (e->swipe_transition_active || e->swipe_commit_pending) return 0;
+    /* GL keeps its own copy of the base: it goes through the render path. */
+    if (e->gpu_ready || w != e->fb->w || h != e->swipe_h) return 0;
+    /* With cards the framebuffer may have them baked in, so the layer-free
+     * frame must already be the base (every frame with layers keeps it). */
+    if (e->count && !e->base_valid) return 0;
+    if (!ensure_base(e) || !cpu_capture_swipe_snapshot(e)) return 0;
+    size_t row = (size_t)w * sizeof(uint32_t);
+    /* Without cards the framebuffer is the layer-free frame: make it the
+     * base. Then put the neighbor into the band of both. */
+    if (!e->count) memcpy(e->base, e->fb->pixels, row * e->fb->h);
+    for (int y = 0; y < h; y++) {
+        memcpy(e->fb->pixels + (size_t)(e->swipe_y + y) * w, band + (size_t)y * w, row);
+        memcpy(e->base + (size_t)(e->swipe_y + y) * w, band + (size_t)y * w, row);
+    }
+    e->base_valid = 1;
+    e->base_version++;
+    e->fb->dirty = 1;
+    e->swipe_direction = direction < 0 ? -1 : 1;
+    e->swipe_commit_pending = 0;
+    e->swipe_transition_active = 1;
+    e->swipe_incoming_cached = 1;
+    e->swipe_base_ready = 1;
+    layer_damage_full(e);
     e->dirty = 1;
     return 1;
 }
@@ -1633,7 +1679,9 @@ int layer_engine_swipe_end(LayerEngine* e, int direction, int64_t now_ms) {
     if (duration > 300) duration = 300;
     if (layer_ink(e)) duration = 0;
     e->swipe_anim.duration_ms = duration;
-    e->swipe_anim.ease = LAYER_EASE_IN_OUT;
+    /* The page is already moving at the finger's speed: ease in from rest
+     * reads as a stall on release, so the settle only decelerates. */
+    e->swipe_anim.ease = LAYER_EASE_OUT;
     e->swipe_anim.active = fabsf(e->swipe_anim.to - e->swipe_anim.from) > .5f;
     if (direction && !e->swipe_transition_active && !e->swipe_commit_pending) {
         e->swipe_commit_pending = 1;

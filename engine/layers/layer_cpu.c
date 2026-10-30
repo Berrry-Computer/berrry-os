@@ -112,6 +112,7 @@ int cpu_capture_swipe_snapshot(LayerEngine* e) {
                (size_t)e->fb->w * sizeof(uint32_t));
     }
     e->swipe_snapshot_valid = 1;
+    e->swipe_snapshot_serial = layer_texture_serial();
     return 1;
 }
 

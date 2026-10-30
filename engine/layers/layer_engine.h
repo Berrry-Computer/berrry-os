@@ -21,6 +21,7 @@ enum {
     LAYER_EASE_LINEAR = 0,
     LAYER_EASE_IN_OUT = 1,
     LAYER_EASE_SPRING = 2,
+    LAYER_EASE_OUT = 3,     /* decelerate only: a release that keeps the finger's speed */
 };
 
 typedef struct {
@@ -119,6 +120,12 @@ void layer_engine_clear_owner(LayerEngine* engine, const char* owner);
 int layer_engine_discard_prefix(LayerEngine* engine, const char* owner,
                                 const char* prefix);
 int layer_engine_needs_frame(const LayerEngine* engine);
+/* Bumped whenever the layer-free base copy changes (capture, a cached reveal). */
+uint32_t layer_engine_base_version(const LayerEngine* engine);
+/* A scene item with this slot shows the base's own band (framebuffer rows
+ * ty .. ty + tex_h): a swipe's incoming page. A host presenting on another
+ * thread reads those rows from its own committed copy of the framebuffer. */
+#define LAYER_SCENE_SLOT_BASE (-3)
 /* Is C mid-page-transition (drag, settle, or a retained outgoing snapshot)?
  * Not "is anything animating" -- a card easing to its target is not this. A
  * widget with an expensive scene uses it to stay off the gesture's frames. */
@@ -141,6 +148,13 @@ int layer_engine_present(LayerEngine* engine, const char* owner, const char* key
 int layer_engine_swipe(LayerEngine* engine, float dx, int y, int h,
                        int64_t sample_ms, float prev_dx, int64_t prev_ms);
 int layer_engine_swipe_reveal(LayerEngine* engine, int direction);
+/* reveal() with the incoming page already in hand (a cached page layer):
+ * `band` is the neighbor's pixels for the swipe band, fb width x swipe_h. It
+ * goes straight into the framebuffer and base, so the transition starts with
+ * no JS render; one render follows the settle (nav dots, hit zones). 0 when
+ * this compositor can't take it (GL, or layers of its own): use reveal(). */
+int layer_engine_swipe_reveal_band(LayerEngine* engine, int direction,
+                                   const uint32_t* band, int w, int h);
 int layer_engine_swipe_end(LayerEngine* engine, int direction, int64_t now_ms);
 int layer_engine_swipe_header(LayerEngine* engine, const char* owner,
                               const char* from_key, const char* to_key,
@@ -258,10 +272,13 @@ int layer_engine_capture(LayerEngine* engine, int64_t now_ms);
 /* A frame without JS: advance the model, collect damage. Returns 1 when the
  * scene changed. */
 int layer_engine_advance(LayerEngine* engine, int64_t now_ms);
-/* The scene back to front. Returns the item count (<= max), or -1 when it
- * cannot be expressed as affine 2D layers (a page swipe is on screen, which
- * moves pixels of the base, or a perspective matrix): composite it in
- * software that frame instead. */
+/* The scene back to front. Returns the item count (<= max; with items NULL,
+ * the count to allocate for), or -1 when it
+ * cannot be expressed as affine 2D layers (a perspective matrix, or a page
+ * swipe over a page that has layers of its own): composite it in software
+ * that frame instead. A swipe over a layer-free page comes back as a white
+ * backdrop plus the outgoing and incoming pages (negative slots), clipped to
+ * the band and translated by the swipe. */
 int layer_engine_scene(LayerEngine* engine, LayerSceneItem* items, int max);
 /* Make the next software composite repaint everything: the framebuffer holds
  * only the base after frames an external presenter drew. */

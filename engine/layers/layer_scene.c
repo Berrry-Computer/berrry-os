@@ -11,6 +11,7 @@ int layer_engine_capture(LayerEngine* e, int64_t now_ms) {
      * in software without another JS render. */
     memcpy(e->base, e->fb->pixels, (size_t)e->fb->w * e->fb->h * sizeof(uint32_t));
     e->base_valid = 1;
+    e->base_version++;
     if (e->swipe_commit_pending) {
         e->swipe_commit_pending = 0;
         e->swipe_transition_active = 1;
@@ -21,8 +22,8 @@ int layer_engine_capture(LayerEngine* e, int64_t now_ms) {
     collect_damage(e);
     int rect[4];
     take_damage(e, rect);
-    /* A swipe over a layer-free page is still a scene (scene() reports it as
-     * one the presenter cannot draw, so the host composes it in software). */
+    /* A swipe over a layer-free page is still a scene (scene() hands it to
+     * the presenter as the two moving pages, see swipe_scene). */
     return e->count ? e->count : 1;
 }
 
@@ -89,12 +90,81 @@ static int chain_clip(const LayerEngine* e, int slot, int out[4]) {
     return 1;
 }
 
-int layer_engine_scene(LayerEngine* e, LayerSceneItem* items, int max) {
-    if (!e || !e->fb) return 0;
-    /* A page transition shifts the base's own pixels, which no layer holds. */
-    if (layer_swipe_visible(e)) return -1;
-    int n = layer_order(e);
+static int card_items(LayerEngine* e, LayerSceneItem* items, int max, int out,
+                      const int* band);
+
+/* Swipe slots: below every layer slot (those are >= 0). */
+enum { SWIPE_SLOT_BACKDROP = -1, SWIPE_SLOT_OUTGOING = -2,
+       SWIPE_SLOT_INCOMING = LAYER_SCENE_SLOT_BASE };
+
+static void swipe_item(LayerSceneItem* it, const LayerEngine* e, int slot, uint32_t serial,
+                       uint32_t version, const uint32_t* pixels, int tex_w, int tex_h,
+                       float a, float d, float tx) {
+    memset(it, 0, sizeof(*it));
+    it->slot = slot;
+    it->texture_serial = serial;
+    it->texture_version = version;
+    it->pixels = pixels;
+    it->tex_w = tex_w;
+    it->tex_h = tex_h;
+    it->a = a;
+    it->d = d;
+    it->tx = tx;
+    it->ty = (float)e->swipe_y;
+    it->opacity = 1.0f;
+    it->clipped = 1;
+    it->clip[0] = 0;
+    it->clip[1] = e->swipe_y;
+    it->clip[2] = e->fb->w;
+    it->clip[3] = e->swipe_y + e->swipe_h;
+}
+
+/* A page swipe over a layer-free page, as what a presenter can draw: a white
+ * backdrop over the band (the base under it holds the page at rest), the
+ * outgoing snapshot and the incoming page, both clipped to the band and only
+ * translated by swipe_x. Both textures stay put for the whole swipe (the
+ * incoming one is the base's band, new once per JS render), so a presenter
+ * uploads each once and every frame after that moves two layers. Cards
+ * outside the band (chrome) follow on top; a card inside it, or a
+ * swipe-linked header, keeps the frame on the software path. */
+static int swipe_scene(LayerEngine* e, LayerSceneItem* items, int max) {
+    static const uint32_t white = 0xffffffffu;
+    static uint32_t white_serial, incoming_serial;
+    int w = e->fb->w, h = e->swipe_h;
+    if (e->swipe_link_count || w <= 0 || h <= 0 ||
+        e->swipe_y < 0 || e->swipe_y + h > e->fb->h) return -1;
+    int outgoing = e->swipe_transition_active && e->swipe_snapshot_valid &&
+                   e->swipe_snapshot_cpu && e->swipe_cpu_w == w && e->swipe_cpu_h == h;
+    int band[2] = { e->swipe_y, e->swipe_y + h };
+    /* Chrome cards (a pager's arrows) sit outside the band, over the pages. */
+    int cards = card_items(e, NULL, 0, 0, band);
+    if (cards < 0) return -1;
+    int n = (outgoing ? 3 : 2) + cards;
+    if (!items) return n;
+    if (max < n) return -1;
+    if (!white_serial) white_serial = layer_texture_serial();
+    if (!incoming_serial) incoming_serial = layer_texture_serial();
+    float x = (float)lrintf(e->swipe_x);
     int out = 0;
+    swipe_item(&items[out++], e, SWIPE_SLOT_BACKDROP, white_serial, 0, &white, 1, 1,
+               (float)w, (float)h, 0.0f);
+    if (outgoing)
+        swipe_item(&items[out++], e, SWIPE_SLOT_OUTGOING, e->swipe_snapshot_serial, 0,
+                   e->swipe_snapshot_cpu, w, h, 1.0f, 1.0f, x);
+    /* Before the incoming page exists (no reveal yet, or a cancel) the page
+     * on display slides by itself, as cpu_compose_swipe draws it. */
+    swipe_item(&items[out++], e, SWIPE_SLOT_INCOMING, incoming_serial, e->base_version,
+               e->fb->pixels + (size_t)e->swipe_y * w, w, h, 1.0f, 1.0f,
+               outgoing ? x + (float)(e->swipe_direction * w) : x);
+    return card_items(e, items, max, out, band);
+}
+
+/* The layers back to front, appended after `out` items already written.
+ * band (y0, y1) set: a layer reaching into it can't be drawn by itself over a
+ * moving page (its pixels are not in the page textures), so -1. */
+static int card_items(LayerEngine* e, LayerSceneItem* items, int max, int out,
+                      const int* band) {
+    int n = layer_order(e);
     for (int i = 0; i < n; i++) {
         int slot = e->order[i];
         const Layer* l = &e->layers[slot];
@@ -102,6 +172,11 @@ int layer_engine_scene(LayerEngine* e, LayerSceneItem* items, int max) {
         if (!l->content || !l->content->pixels || l->w <= 0 || l->h <= 0 ||
             opacity <= .001f) continue;
         if (!affine_chain(e, slot)) return -1;
+        if (band) {
+            int box[4];
+            if (layer_screen_box(e, slot, box) && box[3] > band[0] && box[1] < band[1])
+                return -1;
+        }
         if (!items || out >= max) { out++; continue; }
         float x0, y0, x1, y1, x2, y2;
         project_layer_point(e, slot, 0, 0, &x0, &y0);
@@ -124,5 +199,14 @@ int layer_engine_scene(LayerEngine* e, LayerSceneItem* items, int max) {
         it->opacity = opacity > 1.0f ? 1.0f : opacity;
         it->clipped = chain_clip(e, slot, it->clip);
     }
-    return out > max ? max : out;
+    return out;
+}
+
+int layer_engine_scene(LayerEngine* e, LayerSceneItem* items, int max) {
+    if (!e || !e->fb) return 0;
+    /* A page transition shifts the base's own pixels, which no layer holds. */
+    if (layer_swipe_visible(e)) return swipe_scene(e, items, max);
+    int out = card_items(e, items, max, 0, NULL);
+    /* NULL items: the count to size the array for (as swipe_scene does). */
+    return items && out > max ? max : out;
 }

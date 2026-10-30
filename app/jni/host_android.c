@@ -1846,7 +1846,10 @@ static void touch_event(int phase, int x, int y) {
     if (dispatched) {
         set_env_input(g_ctx, g_env, NULL, 0, 0, 0);
         drain_jobs(g_ctx);
-        engine.pending_render = 1;
+        /* A move renders only what its dispatch asked for (onInput -> true);
+         * forcing a frame per MOVE re-ran the whole page under a compositor
+         * page slide on every vsync. */
+        if (phase != 1) engine.pending_render = 1;
     }
 }
 

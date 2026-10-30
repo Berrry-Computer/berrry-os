@@ -452,6 +452,8 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     // Retained layers (layers_env.c). A host without them leaves env.layers
     // absent so widgets draw their static fallback.
     if (host->env_layers) install_env_layers(ctx, r, env);
+    // env.layer: cached page rasters, on every host (plain drawing underneath).
+    install_env_layer(ctx, r, env);
 
     /* env.jni / env.web exist only under --fakes. Left undefined otherwise, on
      * purpose: a widget that reaches for a content provider on a host that has

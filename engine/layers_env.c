@@ -17,6 +17,7 @@
  * Mechanism only: what to declare, when to animate and what a hit means are
  * the widgets' (lib/_stdlib.js). See docs/architecture.md, step 5. */
 #include "engine.h"
+#include <pthread.h>
 
 /* The layer engine rasterizes labels through an opaque FontRenderer. */
 struct FontRenderer {
@@ -28,6 +29,54 @@ struct FontRenderer {
 static Runner *g_layers_runner;
 /* Inside render_frame(): an engine created mid-frame joins this generation. */
 static int g_layers_in_frame;
+
+/* Threaded hosts (iOS: JS on its own thread, the layer clock and Core
+ * Animation on main; docs/threading.md). One recursive lock guards the engine
+ * pointer and the model between the JS thread and berrry_layers_host_frame(),
+ * held per env.layers call and per frame step, never across a JS render, so
+ * the clock never waits for JS to finish drawing. The JS thread never calls
+ * the host presenter: it marks the scene and main presents it. Every other
+ * host is single-threaded here and the lock is a no-op. */
+static int g_layers_threaded;
+static pthread_mutex_t g_layers_mutex;
+static pthread_once_t g_layers_mutex_once = PTHREAD_ONCE_INIT;
+/* Under g_layers_mutex: the JS thread asks main to present the scene, or to
+ * take the host's layers down; main asks the JS thread for a software frame
+ * (a scene the presenter cannot express). */
+static int g_scene_pending, g_takedown_pending, g_software_pending;
+
+static void layers_mutex_init(void) {
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&g_layers_mutex, &attr);
+    pthread_mutexattr_destroy(&attr);
+}
+
+static void layers_lock(void) {
+    if (g_layers_threaded) pthread_mutex_lock(&g_layers_mutex);
+}
+
+static void layers_unlock(void) {
+    if (g_layers_threaded) pthread_mutex_unlock(&g_layers_mutex);
+}
+
+void berrry_layers_set_threaded(int on) {
+    pthread_once(&g_layers_mutex_once, layers_mutex_init);
+    g_layers_threaded = on != 0;
+}
+
+/* Every hand-off to BerrryHost.layers_present goes through here. */
+static int host_present(Runner *r, const LayerSceneItem *items, int n) {
+    if (!g_layers_threaded) return berrry_engine_host()->layers_present(r, items, n);
+    if (items) {
+        g_scene_pending = 1;
+    } else {
+        g_scene_pending = 0;
+        g_takedown_pending = 1;
+    }
+    return 1;
+}
 
 static void layers_sync_fb(Runner *r) {
     r->layer_fb.pixels = r->base;
@@ -299,6 +348,283 @@ static int clamp_dir(double d) {
 #define LAYERS_ENGINE() Runner *r = runner(ctx); LayerEngine *e = layers_get(r); \
                         (void)this_val
 
+/* ---- env.layer: cached page rasters ------------------------------------
+ * env.layer(key, {x, y, w, h}, version, fn, opts) runs fn() to draw its rect
+ * like any other drawing, and keeps the pixels and hit zones it produced.
+ * The next call with the same version and geometry copies them back instead
+ * of calling fn. opts.prefetch draws it off screen (the rect's pixels are put
+ * back, its zones dropped) so a page swipe can show it without a JS render
+ * (swipeReveal(dir, key)). fn that rendered a child widget is never replayed
+ * on screen: the child repaints on a clock the parent can't see. No version
+ * means always drawn; the pixels are still kept for a swipe. */
+
+#define MAX_PAGE_LAYERS 6
+#define PAGE_LAYER_BUDGET ((size_t)96 << 20)
+#define PAGE_OWNER_LEN 256
+
+typedef struct {
+    char owner[PAGE_OWNER_LEN];
+    char key[64];
+    uint32_t version;
+    int has_version;
+    int x, y, w, h;
+    uint32_t *pixels;
+    HitZone *zones;
+    int zone_count;
+    int has_children;
+    int zones_kept;          /* drawn on screen: zones holds its hit zones */
+    unsigned long long used;
+} PageLayer;
+
+static PageLayer g_pages[MAX_PAGE_LAYERS];
+static unsigned long long g_page_clock;
+
+static void page_free(PageLayer *p) {
+    free(p->pixels);
+    free(p->zones);
+    memset(p, 0, sizeof(*p));
+}
+
+static size_t page_bytes(const PageLayer *p) {
+    return p->pixels ? (size_t)p->w * p->h * sizeof(uint32_t) : 0;
+}
+
+/* Who owns a page: the widget instance (spec + params hash) and, for a child,
+ * its place in the composition chain. */
+static void page_owner(JSContext *ctx, Runner *r, JSValueConst env, char *out, size_t n) {
+    char *spec = JS_IsObject(env) ? js_object_string_prop(ctx, env, "spec") : NULL;
+    char *inst = JS_IsObject(env) ? js_object_string_prop(ctx, env, "instanceId") : NULL;
+    snprintf(out, n, "%s#%s#%s", spec ? spec : "", inst ? inst : "", layer_owner(r));
+    free(spec);
+    free(inst);
+}
+
+static PageLayer *page_find(const char *owner, const char *key) {
+    for (int i = 0; i < MAX_PAGE_LAYERS; i++) {
+        PageLayer *p = &g_pages[i];
+        if (p->pixels && !strcmp(p->owner, owner) && !strcmp(p->key, key)) return p;
+    }
+    return NULL;
+}
+
+/* A slot for (owner, key) holding w x h pixels, evicting the least recently
+ * used pages past the slot count or the byte budget. */
+static PageLayer *page_slot(const char *owner, const char *key, int w, int h) {
+    PageLayer *p = page_find(owner, key);
+    size_t want = (size_t)w * h * sizeof(uint32_t);
+    for (;;) {
+        size_t total = 0;
+        PageLayer *free_slot = NULL, *oldest = NULL;
+        for (int i = 0; i < MAX_PAGE_LAYERS; i++) {
+            PageLayer *q = &g_pages[i];
+            if (!q->pixels) { if (!free_slot) free_slot = q; continue; }
+            if (q == p) continue;
+            total += page_bytes(q);
+            if (!oldest || q->used < oldest->used) oldest = q;
+        }
+        if ((p || free_slot) && total + want <= PAGE_LAYER_BUDGET) {
+            if (!p) p = free_slot;
+            break;
+        }
+        if (!oldest) return NULL;
+        page_free(oldest);
+    }
+    if (!p->pixels || p->w != w || p->h != h) {
+        free(p->pixels);
+        p->pixels = (uint32_t *)malloc(want);
+        if (!p->pixels) { page_free(p); return NULL; }
+    }
+    snprintf(p->owner, sizeof(p->owner), "%s", owner);
+    snprintf(p->key, sizeof(p->key), "%s", key);
+    p->w = w;
+    p->h = h;
+    return p;
+}
+
+void page_layers_flush(void) {
+    for (int i = 0; i < MAX_PAGE_LAYERS; i++) page_free(&g_pages[i]);
+}
+
+static void copy_rect_out(const Runner *r, uint32_t *dst, int x, int y, int w, int h) {
+    for (int row = 0; row < h; row++)
+        memcpy(dst + (size_t)row * w, r->base + (size_t)(y + row) * r->width + x,
+               (size_t)w * sizeof(uint32_t));
+}
+
+static void copy_rect_in(Runner *r, const uint32_t *src, int x, int y, int w, int h) {
+    for (int row = 0; row < h; row++)
+        memcpy(r->base + (size_t)(y + row) * r->width + x, src + (size_t)row * w,
+               (size_t)w * sizeof(uint32_t));
+}
+
+static uint32_t version_hash(JSContext *ctx, JSValueConst v, int *has) {
+    *has = !(JS_IsUndefined(v) || JS_IsNull(v));
+    if (!*has) return 0;
+    JSValue json = JS_JSONStringify(ctx, v, JS_UNDEFINED, JS_UNDEFINED);
+    const char *s = JS_IsException(json) ? NULL : JS_ToCString(ctx, json);
+    if (JS_IsException(json)) JS_FreeValue(ctx, JS_GetException(ctx));
+    uint32_t h = 2166136261u;
+    for (const char *c = s ? s : ""; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
+    if (s) JS_FreeCString(ctx, s);
+    JS_FreeValue(ctx, json);
+    return h;
+}
+
+/* fn() with the clip narrowed to the page and the ctx state it may change
+ * put back afterwards, so the caller's drawing continues as before. */
+static JSValue page_draw(JSContext *ctx, Runner *r, JSValueConst fn, int x, int y, int w, int h) {
+    int clip_enabled = r->clip_enabled, cx = r->clip_x, cy = r->clip_y, cw = r->clip_w, ch = r->clip_h;
+    uint32_t color = r->color;
+    double alpha = r->alpha;
+    int line_width = r->line_width, font_size = r->font_size, antialias = r->antialias;
+    TtfFont *font = r->active_font;
+    int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+    if (clip_enabled) {
+        if (cx > x0) x0 = cx;
+        if (cy > y0) y0 = cy;
+        if (cx + cw < x1) x1 = cx + cw;
+        if (cy + ch < y1) y1 = cy + ch;
+    }
+    r->clip_enabled = 1;
+    r->clip_x = x0; r->clip_y = y0;
+    r->clip_w = x1 > x0 ? x1 - x0 : 0; r->clip_h = y1 > y0 ? y1 - y0 : 0;
+    JSValue ret = JS_Call(ctx, fn, JS_UNDEFINED, 0, NULL);
+    r->clip_enabled = clip_enabled;
+    r->clip_x = cx; r->clip_y = cy; r->clip_w = cw; r->clip_h = ch;
+    r->color = color;
+    r->alpha = alpha;
+    r->line_width = line_width;
+    r->font_size = font_size;
+    r->antialias = antialias;
+    r->active_font = font;
+    return ret;
+}
+
+static void page_keep_zones(Runner *r, PageLayer *p, int from) {
+    free(p->zones);
+    p->zones = NULL;
+    p->zone_count = 0;
+    int n = r->hit_zone_count - from;
+    if (n <= 0) return;
+    p->zones = (HitZone *)malloc((size_t)n * sizeof(HitZone));
+    if (!p->zones) return;
+    memcpy(p->zones, &r->hit_zones[from], (size_t)n * sizeof(HitZone));
+    p->zone_count = n;
+}
+
+/* env.layer(key, rect, version, fn, opts) -> true when fn ran. */
+static JSValue js_env_layer(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    Runner *r = runner(ctx);
+    if (argc < 4 || !JS_IsFunction(ctx, argv[3])) return JS_NewBool(ctx, 0);
+    int prefetch = 0;
+    if (argc >= 5 && JS_IsObject(argv[4])) {
+        JSValue pv = JS_GetPropertyStr(ctx, argv[4], "prefetch");
+        prefetch = JS_ToBool(ctx, pv);
+        JS_FreeValue(ctx, pv);
+    }
+    int x = 0, y = 0, w = r->width, h = r->height;
+    if (JS_IsObject(argv[1])) {
+        x = (int)obj_num(ctx, argv[1], "x", 0, NULL);
+        y = (int)obj_num(ctx, argv[1], "y", 0, NULL);
+        w = (int)obj_num(ctx, argv[1], "w", w, NULL);
+        h = (int)obj_num(ctx, argv[1], "h", h, NULL);
+    }
+    x += r->draw_offset_x;
+    y += r->draw_offset_y;
+    /* Off the raster or degenerate: nothing to keep, just draw. */
+    if (!r->base || x < 0 || y < 0 || w <= 0 || h <= 0 ||
+        x + w > r->width || y + h > r->height) {
+        if (prefetch) return JS_NewBool(ctx, 0);
+        JSValue ret = JS_Call(ctx, argv[3], JS_UNDEFINED, 0, NULL);
+        if (JS_IsException(ret)) return ret;
+        JS_FreeValue(ctx, ret);
+        return JS_NewBool(ctx, 1);
+    }
+    const char *key = JS_ToCString(ctx, argv[0]);
+    if (!key) return JS_EXCEPTION;
+    char owner[PAGE_OWNER_LEN];
+    page_owner(ctx, r, this_val, owner, sizeof(owner));
+    int has_version = 0;
+    uint32_t version = version_hash(ctx, argv[2], &has_version);
+    PageLayer *p = page_find(owner, key);
+    int fresh = p && has_version && p->has_version && p->version == version &&
+                p->w == w && p->h == h;
+
+    if (prefetch) {
+        JSValue result = JS_NewBool(ctx, 0);
+        if (fresh) {
+            p->used = ++g_page_clock;
+        } else if (r->layers && layer_engine_settling(r->layers)) {
+            /* Not on a gesture's frames: draw it once the page has landed. */
+            layer_engine_render_when_idle(r->layers);
+        } else {
+            uint32_t *under = (uint32_t *)malloc((size_t)w * h * sizeof(uint32_t));
+            p = under ? page_slot(owner, key, w, h) : NULL;
+            if (p) {
+                copy_rect_out(r, under, x, y, w, h);
+                int zones = r->hit_zone_count;
+                JSValue ret = page_draw(ctx, r, argv[3], x, y, w, h);
+                copy_rect_out(r, p->pixels, x, y, w, h);
+                copy_rect_in(r, under, x, y, w, h);
+                r->hit_zone_count = zones;
+                /* Zones are taken again by the on-screen draw. */
+                free(p->zones);
+                p->zones = NULL;
+                p->zone_count = 0;
+                p->zones_kept = 0;
+                p->x = x; p->y = y;
+                p->version = version;
+                p->has_version = has_version;
+                p->has_children = 0;
+                p->used = ++g_page_clock;
+                if (JS_IsException(ret)) { free(under); JS_FreeCString(ctx, key); return ret; }
+                JS_FreeValue(ctx, ret);
+                result = JS_NewBool(ctx, 1);
+            }
+            free(under);
+        }
+        JS_FreeCString(ctx, key);
+        return result;
+    }
+
+    /* Replayed only if the last draw was on screen (a prefetch keeps no
+     * zones) at the same place, and no child widget drew into it. */
+    if (fresh && p->zones_kept && !p->has_children && p->x == x && p->y == y) {
+        copy_rect_in(r, p->pixels, x, y, w, h);
+        for (int i = 0; i < p->zone_count && r->hit_zone_count < MAX_HIT_ZONES; i++)
+            r->hit_zones[r->hit_zone_count++] = p->zones[i];
+        p->used = ++g_page_clock;
+        JS_FreeCString(ctx, key);
+        return JS_NewBool(ctx, 0);
+    }
+
+    int zones = r->hit_zone_count;
+    unsigned children = r->child_renders;
+    JSValue ret = page_draw(ctx, r, argv[3], x, y, w, h);
+    if (JS_IsException(ret)) { JS_FreeCString(ctx, key); return ret; }
+    JS_FreeValue(ctx, ret);
+    p = page_slot(owner, key, w, h);
+    if (p) {
+        copy_rect_out(r, p->pixels, x, y, w, h);
+        page_keep_zones(r, p, zones);
+        p->zones_kept = 1;
+        p->x = x; p->y = y;
+        p->version = version;
+        p->has_version = has_version;
+        p->has_children = r->child_renders != children;
+        p->used = ++g_page_clock;
+    }
+    JS_FreeCString(ctx, key);
+    return JS_NewBool(ctx, 1);
+}
+
+void install_env_layer(JSContext *ctx, Runner *r, JSValue env) {
+    (void)r;
+    /* A new context is new code: no page drawn by the old one is valid. */
+    page_layers_flush();
+    JS_SetPropertyStr(ctx, env, "layer", JS_NewCFunction(ctx, js_env_layer, "layer", 5));
+}
+
 /* ---- bindings: the Android env.layers API ------------------------------- */
 
 /* buffer(): views over C-owned memory. JS writes PATCH as u32/f32, bumps
@@ -422,7 +748,11 @@ LAYERS_FN(js_layers_upload) {
 /* paint(w, h, fn(ctx), priorId): draw a content texture with the ordinary
  * ctx, retargeted at a transparent w x h buffer for the call. */
 LAYERS_FN(js_layers_paint) {
+    /* Not under the threaded lock as a whole (put_fn): fn draws in JS, which
+     * may take any time; only the engine lookup and the upload take it. */
+    layers_lock();
     LAYERS_ENGINE();
+    layers_unlock();
     if (!e || argc < 3 || !JS_IsFunction(ctx, argv[2])) return JS_NewInt32(ctx, 0);
     int w = (int)arg_num(ctx, argc, argv, 0, 0), h = (int)arg_num(ctx, argc, argv, 1, 0);
     int prior_id = (int)arg_num(ctx, argc, argv, 3, 0);
@@ -447,9 +777,12 @@ LAYERS_FN(js_layers_paint) {
     r->color = saved_color; r->line_width = saved_line;
     r->font_size = saved_size; r->active_font = saved_font;
     JS_FreeValue(ctx, draw);
-    int id = prior_id
+    layers_lock();
+    e = r->layers;   /* a reload inside fn can have replaced the engine */
+    int id = !e ? 0 : prior_id
            ? layer_engine_texture_update_rgba(e, prior_id, w, h, temp.pixels, (size_t)w * h * 4)
            : layer_engine_texture_rgba(e, w, h, temp.pixels, (size_t)w * h * 4);
+    layers_unlock();
     free(temp.pixels);
     if (JS_IsException(ret)) return ret;   /* the callback's throw, like Android */
     JS_FreeValue(ctx, ret);
@@ -733,12 +1066,30 @@ LAYERS_FN(js_layers_swipe) {
     return swipe_result(e, locked, layer_engine_swipe(e, dx, y, h, sample_ms, prev_dx, prev_ms), ctx);
 }
 
+/* swipeReveal(dir[, pageKey]) -> 0 failed, 1 revealed (render the neighbor
+ * now), 2 revealed from the env.layer page pageKey (no render needed). */
 LAYERS_FN(js_layers_swipe_reveal) {
     LAYERS_ENGINE();
-    if (!e || argc < 1) return JS_NewBool(ctx, 0);
+    if (!e || argc < 1) return JS_NewInt32(ctx, 0);
     int dir = clamp_dir(arg_num(ctx, argc, argv, 0, 0));
     int locked = lock_outside_frame(e);
-    return swipe_result(e, locked, layer_engine_swipe_reveal(e, dir), ctx);
+    int ok = 0;
+    char *key = argc >= 2 && JS_IsString(argv[1]) ? arg_str(ctx, argc, argv, 1) : NULL;
+    if (key) {
+        JSValue env = JS_GetPropertyStr(ctx, this_val, "_env");
+        char owner[256];
+        page_owner(ctx, r, env, owner, sizeof(owner));
+        JS_FreeValue(ctx, env);
+        PageLayer *p = page_find(owner, key);
+        layers_sync_fb(r);
+        if (p && p->x == 0 && p->w == r->width &&
+            layer_engine_swipe_reveal_band(e, dir, p->pixels, p->w, p->h))
+            ok = 2;
+        free(key);
+    }
+    if (!ok) ok = layer_engine_swipe_reveal(e, dir);
+    if (locked) layer_engine_app_unlock(e);
+    return JS_NewInt32(ctx, ok);
 }
 
 LAYERS_FN(js_layers_swipe_end) {
@@ -876,8 +1227,27 @@ LAYERS_FN(js_layers_stats) {
     return out;
 }
 
+/* Threaded hosts: each env.layers call runs under the engine lock. */
+static JSValue layers_locked_call(JSContext *ctx, JSValueConst this_val, int argc,
+                                  JSValueConst *argv, int magic, JSValue *data) {
+    (void)magic;
+    int64_t p = 0;
+    JS_ToInt64(ctx, &p, data[0]);
+    JSCFunction *fn = (JSCFunction *)(intptr_t)p;
+    layers_lock();
+    JSValue ret = fn(ctx, this_val, argc, argv);
+    layers_unlock();
+    return ret;
+}
+
 static void put_fn(JSContext *ctx, JSValue obj, const char *name, JSCFunction *fn, int len) {
-    JS_SetPropertyStr(ctx, obj, name, JS_NewCFunction(ctx, fn, name, len));
+    if (!g_layers_threaded || fn == js_layers_paint) {
+        JS_SetPropertyStr(ctx, obj, name, JS_NewCFunction(ctx, fn, name, len));
+        return;
+    }
+    JSValue data = JS_NewInt64(ctx, (int64_t)(intptr_t)fn);
+    JS_SetPropertyStr(ctx, obj, name, JS_NewCFunctionData(ctx, layers_locked_call, len, 0, 1, &data));
+    JS_FreeValue(ctx, data);
 }
 
 void install_env_layers(JSContext *ctx, Runner *r, JSValue env) {
@@ -916,6 +1286,8 @@ void install_env_layers(JSContext *ctx, Runner *r, JSValue env) {
     put_fn(ctx, gl, "commit", js_gl_commit, 1);
     put_fn(ctx, gl, "repeat", js_gl_repeat, 1);
     JS_SetPropertyStr(ctx, layers, "gl", gl);
+    /* swipeReveal(dir, pageKey) names an env.layer page of this widget. */
+    JS_SetPropertyStr(ctx, layers, "_env", JS_DupValue(ctx, env));
     JS_SetPropertyStr(ctx, env, "layers", layers);
 }
 
@@ -943,7 +1315,7 @@ static int ensure_items(Runner *r, int want) {
 static void external_off(Runner *r) {
     if (!r->layers_external) return;
     const BerrryHost *host = berrry_engine_host();
-    if (host->layers_present) host->layers_present(r, NULL, 0);
+    if (host->layers_present) host_present(r, NULL, 0);
     r->layers_external = 0;
     if (r->layers) layer_engine_damage_all(r->layers);
 }
@@ -956,7 +1328,7 @@ static int present_external(Runner *r) {
     if (n < 0 || !ensure_items(r, n > 0 ? n : 1)) return 0;
     n = layer_engine_scene(e, r->layer_items, r->layer_items_cap);
     if (n < 0) return 0;
-    if (!host->layers_present(r, r->layer_items, n)) return 0;
+    if (!host_present(r, r->layer_items, n)) return 0;
     r->layers_external = 1;
     return 1;
 }
@@ -966,7 +1338,7 @@ static int layers_native(Runner *r) {
     return host->layers_native && host->layers_native(r);
 }
 
-void layers_frame_begin(Runner *r) {
+static void frame_begin_held(Runner *r) {
     g_layers_in_frame = 1;
     /* A JS frame can change any pixel: the diff must scan everything, which
      * also covers a layer frame whose hint was not consumed yet. */
@@ -981,7 +1353,7 @@ void layers_frame_begin(Runner *r) {
     layer_engine_begin_render(e);
 }
 
-void layers_frame_end(Runner *r) {
+static void frame_end_held(Runner *r) {
     g_layers_in_frame = 0;
     LayerEngine *e = r ? r->layers : NULL;
     if (!e) return;
@@ -996,7 +1368,7 @@ void layers_frame_end(Runner *r) {
         if (count == 0) {
             /* Nothing retained: base is the whole frame. */
             if (r->layers_external) {
-                host->layers_present(r, NULL, 0);
+                host_present(r, NULL, 0);
                 r->layers_external = 0;
             }
             return;
@@ -1014,7 +1386,7 @@ struct LayerEngine *berrry_layers_engine(Runner *r) { return layers_get(r); }
  * engine settles the pair in C (layer_engine_swipe_end), so a transition
  * costs one JS render like a cut does. VSYNC only: an e-ink panel would
  * show every intermediate frame as a smeared refresh. */
-void layers_nav_transition(Runner *r, int direction) {
+static void nav_transition_held(Runner *r, int direction) {
     if (!r || !direction || !r->base || r->width <= 0 || r->height <= 0) return;
     if (berrry_layers_cadence(r) != LAYER_CADENCE_VSYNC) return;
     const char *ev = getenv("BERRRY_NAV_SLIDE");
@@ -1039,11 +1411,14 @@ void layers_nav_transition(Runner *r, int direction) {
     if (locked) layer_engine_app_unlock(e);
 }
 
-int berrry_layers_wait_ms(Runner *r) {
+static int wait_ms_held(Runner *r) {
     LayerEngine *e = r ? r->layers : NULL;
     if (!e) return -1;
     if (layer_engine_take_repaint(e)) r->pending_render = 1;
     if (layers_native(r)) return -1;
+    /* Threaded: while the host presents, its display thread runs the clock. */
+    if (g_layers_threaded && g_software_pending) return 0;
+    if (g_layers_threaded && r->layers_external) return -1;
     if (!layer_engine_needs_frame(e)) return -1;
     if (layer_engine_cadence(e) == LAYER_CADENCE_INK && r->layers_ink_ms > 0) {
         long long due = r->layers_last_frame_ms + r->layers_ink_ms - monotonic_ms();
@@ -1052,9 +1427,14 @@ int berrry_layers_wait_ms(Runner *r) {
     return 0;
 }
 
-int berrry_layers_frame(Runner *r) {
+static int frame_held(Runner *r) {
     LayerEngine *e = r ? r->layers : NULL;
     if (!e || layers_native(r)) return 0;
+    if (g_layers_threaded && g_software_pending) {
+        /* The host could not express this scene: composite it here. */
+        g_software_pending = 0;
+        external_off(r);
+    }
     layers_sync_fb(r);
     long long now = monotonic_ms();
     r->layers_last_frame_ms = now;
@@ -1097,7 +1477,7 @@ int berrry_layers_frame(Runner *r) {
     return 1;
 }
 
-int layers_hit(Runner *r, int x, int y, const char **hit, const char **owner) {
+static int hit_held(Runner *r, int x, int y, const char **hit, const char **owner) {
     static char hit_buf[HIT_ID_LEN];
     static char owner_buf[OWNER_ID_LEN];
     if (!r || !r->layers) return 0;
@@ -1109,17 +1489,100 @@ int layers_hit(Runner *r, int x, int y, const char **hit, const char **owner) {
     return 1;
 }
 
-void layers_reset(Runner *r) {
+static void reset_held(Runner *r) {
     if (!r) return;
     if (r->layers_external) {
         const BerrryHost *host = berrry_engine_host();
-        if (host->layers_present) host->layers_present(r, NULL, 0);
+        if (host->layers_present) host_present(r, NULL, 0);
         r->layers_external = 0;
     }
     if (r->layers) {
         layer_engine_destroy(r->layers);
         r->layers = NULL;
     }
+}
+
+void layers_frame_begin(Runner *r) { layers_lock(); frame_begin_held(r); layers_unlock(); }
+void layers_frame_end(Runner *r) { layers_lock(); frame_end_held(r); layers_unlock(); }
+void layers_reset(Runner *r) { layers_lock(); reset_held(r); layers_unlock(); }
+
+void layers_nav_transition(Runner *r, int direction) {
+    layers_lock();
+    nav_transition_held(r, direction);
+    layers_unlock();
+}
+
+int berrry_layers_wait_ms(Runner *r) {
+    layers_lock();
+    int ms = wait_ms_held(r);
+    layers_unlock();
+    return ms;
+}
+
+int berrry_layers_frame(Runner *r) {
+    layers_lock();
+    int drew = frame_held(r);
+    layers_unlock();
+    return drew;
+}
+
+int layers_hit(Runner *r, int x, int y, const char **hit, const char **owner) {
+    layers_lock();
+    int found = hit_held(r, x, y, hit, owner);
+    layers_unlock();
+    return found;
+}
+
+/* Threaded hosts, on the display thread: advance the clock and hand the scene
+ * to `present` while the JS thread may be running anything (a render, GC).
+ * 1 = presented, 0 = nothing to show, -1 = the scene needs the software
+ * compositor, which the JS thread runs on its next tick. present returning 0
+ * keeps the scene pending (its pixels are not committed yet). */
+int berrry_layers_host_frame(Runner *r, int (*present)(const LayerSceneItem *items, int count),
+                             int *animating) {
+    static LayerSceneItem *items;
+    static int cap;
+    if (animating) *animating = 0;
+    if (!g_layers_threaded || !r || !present) return 0;
+    pthread_mutex_lock(&g_layers_mutex);
+    int shown = 0;
+    if (g_takedown_pending) {
+        g_takedown_pending = 0;
+        present(NULL, 0);
+        shown = 1;
+    }
+    LayerEngine *e = r->layers;
+    if (e && r->layers_external && !g_software_pending &&
+        (g_scene_pending || layer_engine_needs_frame(e))) {
+        if (animating) *animating = 1;
+        layer_engine_advance(e, monotonic_ms());
+        int n = layer_engine_scene(e, NULL, 0);
+        if (n >= 0 && n > cap) {
+            int want = cap ? cap : 64;
+            while (want < n) want *= 2;
+            LayerSceneItem *grown = (LayerSceneItem *)realloc(items, (size_t)want * sizeof(*items));
+            if (grown) { items = grown; cap = want; }
+            else n = -1;
+        }
+        if (n >= 0) n = layer_engine_scene(e, items, cap);
+        if (n < 0) {
+            g_software_pending = 1;
+            shown = -1;
+        } else if (present(items, n)) {
+            g_scene_pending = 0;
+            shown = 1;
+        }
+    }
+    pthread_mutex_unlock(&g_layers_mutex);
+    return shown;
+}
+
+/* The JS thread's view of the base the presenter reads (see the iOS host). */
+unsigned berrry_layers_base_version(Runner *r) {
+    layers_lock();
+    unsigned v = r && r->layers ? layer_engine_base_version(r->layers) : 0;
+    layers_unlock();
+    return v;
 }
 
 void layers_shutdown(Runner *r) {

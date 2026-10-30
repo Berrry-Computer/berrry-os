@@ -149,7 +149,10 @@ the EPDC ioctl path (BERRRY_KINDLE_REFRESH) updates. Under INK a to() lands in
 one frame, so a step costs one refresh. `BERRRY_KINDLE_REPORT_DIRTY=1` logs the
 regions (`refresh_regions n= pct=`).
 
-iOS: frames are composed in the display-link tick; the presenter maps each
+iOS: JS runs on its own thread and the layer clock on main
+([threading.md](threading.md)): each display-link tick calls
+`berrry_layers_host_frame()`, which advances the clock and presents the scene
+under the engine lock while JS keeps running. The presenter maps each
 LayerSceneItem (texture, affine, opacity, clip, z) onto a holder + content
 CALayer pair with implicit actions off, so CA never tweens on its own and the
 engine clock stays the single source of truth (hit tests match what is
@@ -166,6 +169,39 @@ fails to attach, or fails later, the host detaches it and the CPU compositor
 takes over from the next frame. The setprops `debug.vibe.layer_cadence`,
 `layer_damage`, `ink_frame_ms` are copied into the BERRRY_* variables at
 startup, and `debug.vibe.layers_software=1` forces the CPU compositor.
+
+### Page layers (env.layer)
+
+Widget drawing stays immediate (`render(ctx, env)` redraws its screen), but a
+widget can keep part of its output: `env.layer(key, {x, y, w, h}, version,
+fn, opts)` runs `fn()` into that rect and keeps the pixels and hit zones it
+made (layers_env.c, `PageLayer`). The next call with the same `version` (any
+JSON value; a hash of it is compared) and the same rect copies them back
+instead of calling `fn`. Rules:
+
+```
+version omitted          always drawn; the pixels are still kept for a swipe
+fn rendered a child      never replayed on screen: the child repaints on its
+                         own clock (digest data, an agent panel)
+opts.prefetch            drawn off screen (the rect's pixels put back, zones
+                         dropped); skipped while a page transition is in
+                         flight, then drawn once it lands (render_when_idle)
+new JS context           every page dropped (new code draws differently)
+memory                   6 pages / 96 MiB, least recently used evicted
+```
+
+`env.layers.swipeReveal(dir, pageKey)` names a page of the same widget: when
+it is kept and full-width, `layer_engine_swipe_reveal_band` puts its pixels
+into the swipe band of the framebuffer and base and starts the transition
+with no JS render (returns 2). The settled pair then holds until one render
+draws the new page for real (nav dots, hit zones), so a host compositor never
+shows a stale base for a frame. GL (Android) keeps the old reveal-then-render
+path. `pageSwipeInput` takes it as `opts.layerKey(page)`; the home launcher
+draws each page as `page:<n>` and prefetches both neighbors on VSYNC, so a
+swipe is two cached textures moving and the first page render lands after
+the settle. Chrome cards outside the swipe band (the pager's retained arrows)
+ride on top of the swipe scene for an external presenter; a card inside the
+band keeps that frame on the software path.
 
 ## The host contract
 

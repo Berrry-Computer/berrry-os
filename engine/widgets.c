@@ -372,6 +372,7 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
         return JS_UNDEFINED;
     }
 
+    r->child_renders++;
     char *child_path = find_index_path_for_spec(r, spec ? spec : "");
     if (!child_path) {
         draw_placeholder_icon(r, r->draw_offset_x + x, r->draw_offset_y + y, w, h,

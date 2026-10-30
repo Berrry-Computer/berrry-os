@@ -1,19 +1,38 @@
 #pragma once
-/* Main-thread-only adapter. The engine lives for the application lifetime. */
-int berrry_start(const char *resources, const char *documents, int width, int height, double scale);
-int berrry_resize(int width, int height, double scale);
+/* Main-thread adapter. The engine lives for the application lifetime on its
+ * own JS thread (docs/threading.md): these calls post work there and return
+ * without waiting for it, and main reads only what the JS thread published
+ * (the committed frame, zones, route, focus). BERRRY_JS_THREAD=0 runs the
+ * engine on main instead, as before. */
 #include <stdint.h>
-/* The engine's RGBA32 raster, engine.width x engine.height, rows packed:
- * bytes R,G,B,A per pixel (alpha is always 0xff). */
-const uint32_t *berrry_pixels(void);
-/* One pixel as 8-bit gray (the weights the gray hosts use); -1 off-raster. */
+#ifdef __OBJC__
+#import <Foundation/Foundation.h>
+/* done(ok) runs on main once the engine started (or failed to). */
+int berrry_start(const char *resources, const char *documents, int width, int height,
+                 double scale, void (^done)(int ok));
+/* On main after a job changed the committed frame (redraw it). */
+void berrry_set_frame_handler(void (^handler)(void));
+/* Background: save, then done() on main. */
+void berrry_save(void (^done)(void));
+#endif
+/* Terminate: save and wait at most `seconds` for it; 1 = saved. */
+int berrry_save_wait(double seconds);
+void berrry_resize(int width, int height, double scale);
+/* The committed frame, RGBA32 rows packed (bytes R,G,B,A, alpha 0xff). Hold
+ * the lock only while drawing it; 0 = nothing committed yet. */
+int berrry_frame_lock(const uint32_t **pixels, int *width, int *height);
+void berrry_frame_unlock(void);
+/* One committed pixel as 8-bit gray (the weights the gray hosts use); -1 off-raster. */
 int berrry_pixel_gray(int x, int y);
-int berrry_tick(void);
-/* Retained layers want frames (an animation or a settle is running). */
-int berrry_layers_animating(void);
-int berrry_touch(int phase, int x, int y); /* 0 down, 1 move, 2 up, 3 cancel */
-int berrry_key(const char *key, const char *text);
-void berrry_save(void);
+/* Display link, main: queue one JS tick (timers, press delay, software layer
+ * frames). Coalesced: at most one is queued. */
+void berrry_tick(void);
+/* Display link, main: advance the layer clock and present through Core
+ * Animation, with JS doing anything meanwhile. *wants_frames: the clock or
+ * the JS thread wants the full display rate. */
+int berrry_host_frame(int *wants_frames);
+void berrry_touch(int phase, int x, int y); /* 0 down, 1 move, 2 up, 3 cancel */
+void berrry_key(const char *key, const char *text);
 const char *berrry_route(void);
 const char *berrry_keyboard_owner(void);
 
@@ -22,12 +41,12 @@ const char *berrry_zone(int index, int *x, int *y, int *w, int *h);
 const char *berrry_zone_label(int index);
 
 #ifdef __OBJC__
-#import <Foundation/Foundation.h>
 typedef id (^BerrryNativeHandler)(NSString *operation, NSArray *arguments);
 void berrry_set_native_handler(BerrryNativeHandler handler);
 typedef void (^BerrryNativeRequestHandler)(NSString *operation, NSArray *arguments, void (^completion)(NSDictionary *result));
 void berrry_set_native_request_handler(BerrryNativeRequestHandler handler);
 #endif
+/* Any thread: a native service changed something JS shows (next tick renders). */
 void berrry_native_changed(void);
 void berrry_open_clock(void);
 /* berrry://app.foo@full; 0 when the link is not an app link (app/jni/deeplink.h). */

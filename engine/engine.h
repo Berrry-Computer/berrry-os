@@ -466,6 +466,9 @@ typedef struct Runner {
      * dispatched. Applied only to keyboard hits, cleared by the host. */
     int key_event_active;
     BerrryKeyEvent key_event;
+    /* env.render() calls so far: env.layer() tells a page that holds child
+     * widgets (whose repaints it can't see) from one it may replay. */
+    unsigned child_renders;
 } Runner;
 
 typedef struct {
@@ -988,6 +991,7 @@ void berrry_present(Runner *r);
 /* env.layers on `env` (the Android API: card, grid, to, present, paint,
  * swipe*, buffer/commit, configure, stats...). */
 void install_env_layers(JSContext *ctx, Runner *r, JSValue env);
+void install_env_layer(JSContext *ctx, Runner *r, JSValue env);
 /* Give env.layers.paint() the drawing ctx it hands its callback. */
 void layers_bind_ctx(JSContext *ctx, JSValueConst env_obj, JSValueConst ctx_obj);
 /* Bracket a JS frame (render_frame calls these). */
@@ -1006,6 +1010,16 @@ void layers_shutdown(Runner *r);
  * host's own compositor showed the change). */
 int berrry_layers_wait_ms(Runner *r);
 int berrry_layers_frame(Runner *r);
+/* Threaded hosts (JS on its own thread, docs/threading.md): set before the
+ * first env.layers call. The JS thread then never presents; the host's display
+ * thread calls berrry_layers_host_frame() each vsync to advance the clock and
+ * present (1 shown, 0 nothing, -1 software frame needed, done on the JS
+ * thread's next tick), and *animating says whether the clock is running.
+ * base_version: what the presenter's base-backed items will be stamped with. */
+void berrry_layers_set_threaded(int on);
+int berrry_layers_host_frame(Runner *r, int (*present)(const LayerSceneItem *items, int count),
+                             int *animating);
+unsigned berrry_layers_base_version(Runner *r);
 /* The Runner's LayerEngine, created now if the framebuffer exists (a host
  * whose own compositor must attach before the first frame: Android GLES). */
 struct LayerEngine *berrry_layers_engine(Runner *r);

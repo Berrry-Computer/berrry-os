@@ -306,9 +306,17 @@ struct LayerEngine {
     /* A widget asked to be rendered once the page transition finishes. */
     int render_when_idle;
     int swipe_cleanup_on_render;
+    /* The incoming page came from reveal_band(), not a JS render: the base on
+     * a host compositor still shows the outgoing page, so the settled scene
+     * stays up until the next render replaces it. */
+    int swipe_incoming_cached;
     uint32_t* swipe_snapshot_cpu;
     uint32_t* swipe_incoming_cpu;
     int swipe_cpu_w, swipe_cpu_h;
+    /* External presenters (layer_scene.c): the snapshot's texture identity,
+     * and a version bumped by every JS render (the incoming page is the base). */
+    uint32_t swipe_snapshot_serial;
+    uint32_t base_version;
     SwipeLink swipe_links[MAX_SWIPE_LINKS];
     int swipe_link_count;
     pthread_mutex_t mutex;

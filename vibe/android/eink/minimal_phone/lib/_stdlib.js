@@ -2621,9 +2621,12 @@ function scrollListInput(env, opts) {
 // Call it with each input event (pageListInput does). Returns null when the
 // event is not part of a live page drag, else
 //   { page, changed, repaint, handled }   (onInput-ready, like pageListInput)
-// opts: { stateKey, total, wrap, y, h, min, max }
+// opts: { stateKey, total, wrap, y, h, min, max, layerKey }
 //   y/h  the band that slides, widget-local (chrome above/below stays put)
 //   min/max  page bounds when they are not 0..total-1 (a launcher's -1 page)
+//   layerKey(page)  the env.layer key the widget draws that page under; when
+//        the neighbor is already drawn there (a prefetch), the slide starts
+//        from those pixels and no render lands on the gesture
 // One finger is one page change: the end of a live drag spends the gesture,
 // so the fling the kernel reports for the same finger does not page again.
 function layersAnimate(env) {
@@ -2695,12 +2698,15 @@ function pageSwipeInput(env, opts) {
   if (opts.wrap) to = ((to - lo) % span + span) % span + lo;
   else if (to < lo || to > hi) return null;   // at an end: the plain swipe says no
   if (!L.swipe(dx, y, h)) return null;
-  if (!L.swipeReveal(step)) { L.swipeEnd(0); return null; }
+  var revealed = L.swipeReveal(step, opts.layerKey ? opts.layerKey(to) : undefined);
+  if (!revealed) { L.swipeEnd(0); return null; }
   env.cache(gkey, { gid: touch.gestureId || 0, from: from, to: to, dir: step,
                     dx: dx, y: y, h: h });
-  // Render the neighbor now, while the finger is down; the compositor kept
-  // the outgoing page before this state change.
   s[key] = to;
+  // 2: the neighbor came from its cached page; the engine renders once after
+  // the settle. Otherwise render it now, while the finger is down; the
+  // compositor kept the outgoing page before this state change.
+  if (revealed === 2) return { page: to, changed: true, repaint: false, handled: true };
   return { page: to, changed: true, repaint: true, handled: true };
 }
 

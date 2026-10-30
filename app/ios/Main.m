@@ -17,6 +17,7 @@
 @property(nonatomic) int pixelWidth;
 @property(nonatomic) int pixelHeight;
 @property(nonatomic) BOOL ready;
+@property(nonatomic) BOOL fingerDown;
 // Set once berrry_start fails: later layout passes resize it, never retry.
 @property(nonatomic,strong) UILabel *startErrorLabel;
 @property(nonatomic,strong) CADisplayLink *displayLink;
@@ -29,6 +30,41 @@
 @property(nonatomic) uint32_t topEdge;
 @property(nonatomic) uint32_t bottomEdge;
 @end
+#include <QuartzCore/QuartzCore.h>
+// BERRRY_TRACE_FRAMES=1: one line per slow step (>4ms) plus a once-a-second
+// summary in Documents/trace.log, to find where a janky gesture spends its
+// time (ios-deploy --download=/Documents/trace.log pulls it).
+static int g_trace = -1;
+static FILE *g_trace_file;
+static int g_trace_phase;
+static double g_trace_t0, g_trace_sum[4];
+static int g_trace_n[4], g_trace_slow;
+static int trace_on(void) {
+    if (g_trace < 0) {
+        g_trace = getenv("BERRRY_TRACE_FRAMES") != NULL;
+        NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/trace.log"];
+        if (g_trace) g_trace_file = fopen(path.fileSystemRepresentation, "w");
+        if (g_trace_file) setvbuf(g_trace_file, NULL, _IOLBF, 0);
+        else g_trace_file = stderr;
+    }
+    return g_trace;
+}
+static void trace_step(int kind, double ms) {
+    static const char *names[4] = {"touch", "tick", "draw", "frame"};
+    g_trace_sum[kind] += ms; g_trace_n[kind]++;
+    if (ms > 4) {
+        g_trace_slow++;
+        fprintf(g_trace_file, "berrry-trace slow %s%s %.1fms\n", names[kind],
+                kind ? "" : (const char *[]){"-down", "-move", "-up", "-cancel"}[g_trace_phase & 3], ms);
+    }
+    double now = CACurrentMediaTime();
+    if (now - g_trace_t0 < 1) return;
+    fprintf(g_trace_file, "berrry-trace 1s: touch %d/%.0fms tick %d/%.0fms draw %d/%.0fms link %d slow %d\n",
+            g_trace_n[0], g_trace_sum[0], g_trace_n[1], g_trace_sum[1], g_trace_n[2], g_trace_sum[2],
+            g_trace_n[3], g_trace_slow);
+    memset(g_trace_sum, 0, sizeof g_trace_sum); memset(g_trace_n, 0, sizeof g_trace_n);
+    g_trace_slow = 0; g_trace_t0 = now;
+}
 @implementation BerrryView
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -41,7 +77,6 @@
         self.keyboardInput.keyHandler = ^(NSString *key, NSString *text) {
             if (!weak.ready) return;
             berrry_key(key.UTF8String, text.UTF8String);
-            [weak setNeedsDisplay];
         };
         [self addSubview:self.keyboardInput];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardFrame:) name:UIKeyboardWillChangeFrameNotification object:nil];
@@ -106,9 +141,9 @@
     if (self.startErrorLabel) { self.startErrorLabel.frame = self.bounds; return; }
     if (self.ready) {
         if (width == self.pixelWidth && height == self.pixelHeight && scale == self.contentScaleFactor) return;
-        CGFloat oldScale = self.contentScaleFactor;
-        self.contentScaleFactor = scale;
-        if (berrry_resize(width, height, scale) != 0) { self.contentScaleFactor = oldScale; return; }
+        // The engine resizes on its thread; until it commits, drawRect scales
+        // the previous frame to the new bounds.
+        berrry_resize(width, height, scale);
         self.pixelWidth = width; self.pixelHeight = height;
         self.contentScaleFactor = scale;
         self.zoneSignature = nil;
@@ -167,6 +202,7 @@
             [@"{\"onboarded\":true}" writeToFile:settings atomically:YES encoding:NSUTF8StringEncoding error:nil];
     }
 #endif
+    __weak typeof(self) weak = self;
     BerrryRegisterJSCommand();
     BerrryRegisterWasiCommands();
     BerrryRegisterRipgrepCommand();
@@ -181,10 +217,18 @@
         else completion(@{@"error":@"Native services unavailable"});
     });
     berrry_enable_native_keyboard();
-    self.ready = berrry_start(NSBundle.mainBundle.resourcePath.UTF8String,
-        documents.UTF8String, self.pixelWidth, self.pixelHeight, scale) == 0;
-    if (!self.ready) {
-        UILabel *label = [[UILabel alloc] initWithFrame:self.bounds];
+    berrry_set_frame_handler(^{ [weak setNeedsDisplay]; });
+    // A placeholder until the engine reports back, so a second layout pass
+    // does not start it twice.
+    self.startErrorLabel = [[UILabel alloc] initWithFrame:self.bounds];
+    berrry_start(NSBundle.mainBundle.resourcePath.UTF8String, documents.UTF8String,
+                 self.pixelWidth, self.pixelHeight, scale, ^(int ok) { [weak engineStarted:ok]; });
+}
+- (void)engineStarted:(int)ok {
+    UILabel *label = self.startErrorLabel;
+    self.startErrorLabel = nil;
+    if (!ok) {
+        label.frame = self.bounds;
         label.text = @"Berrry could not start. Check the device log.";
         label.numberOfLines = 0; label.textAlignment = NSTextAlignmentCenter;
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -192,6 +236,8 @@
         self.startErrorLabel = label;
         return;
     }
+    self.ready = YES;
+    CGFloat scale = self.contentScaleFactor;
     [self becomeFirstResponder];
     // env.layers draws through Core Animation: one CALayer per layer above the raster.
     self.layerPresenter = [[BerrryLayerPresenter alloc] initWithView:self];
@@ -211,21 +257,38 @@
     self.displayLink.preferredFramesPerSecond = 30;
     [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     [self setNeedsDisplay];
+    // The engine may have committed a size from before the last layout pass.
+    [self setNeedsLayout];
 }
 - (void)tick:(CADisplayLink *)link {
-    if (berrry_tick()) [self setNeedsDisplay];
-    // Layer animations step on this link: full rate while they run, 30 at rest.
-    NSInteger fps = berrry_layers_animating() ? 60 : 30;
-    if (link.preferredFramesPerSecond != fps) link.preferredFramesPerSecond = fps;
+    double t0 = trace_on() ? CACurrentMediaTime() : 0;
+    // The layer clock and Core Animation run here, whatever JS is doing; JS
+    // gets one tick queued for timers, press delay and software frames.
+    int wants = 0;
+    berrry_host_frame(&wants);
+    berrry_tick();
+    if (t0) { g_trace_n[3]++; trace_step(1, (CACurrentMediaTime() - t0) * 1000); }
+    // Layer animations step on this link: full rate while they run or a finger
+    // is down (a drag that pauses must not drop to 30 and lag on the next move),
+    // 30 at rest.
+    NSInteger top = MIN(UIScreen.mainScreen.maximumFramesPerSecond, 120);
+    float fps = (wants || self.fingerDown) ? top : 30;
+    // A range, not preferredFramesPerSecond: ProMotion stays at 60 for that.
+    if (link.preferredFrameRateRange.preferred != fps)
+        link.preferredFrameRateRange = CAFrameRateRangeMake(fps > 30 ? 60 : 30, fps, fps);
     [self syncKeyboard];
 }
 - (void)drawRect:(CGRect)rect {
     if (!self.ready) return;
-    // The raster is RGBA32 with bytes R,G,B,A (alpha unused), rows packed.
+    double t0 = trace_on() ? CACurrentMediaTime() : 0;
+    // The committed frame: RGBA32 with bytes R,G,B,A (alpha unused), rows
+    // packed. JS draws the next one meanwhile; the lock covers this draw only.
+    const uint32_t *pixels; int width, height;
+    if (!berrry_frame_lock(&pixels, &width, &height)) { berrry_frame_unlock(); return; }
     CGColorSpaceRef colors = CGColorSpaceCreateDeviceRGB();
-    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, berrry_pixels(),
-        (size_t)self.pixelWidth*self.pixelHeight*4, NULL);
-    CGImageRef image = CGImageCreate(self.pixelWidth, self.pixelHeight, 8, 32, (size_t)self.pixelWidth*4,
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels,
+        (size_t)width*height*4, NULL);
+    CGImageRef image = CGImageCreate(width, height, 8, 32, (size_t)width*4,
         colors, (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrderDefault,
         provider, NULL, false, kCGRenderingIntentDefault);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
@@ -236,17 +299,18 @@
     CGContextDrawImage(ctx, self.bounds, image);
     CGContextRestoreGState(ctx);
     CGImageRelease(image); CGDataProviderRelease(provider); CGColorSpaceRelease(colors);
-    [self reportEdgeColors];
+    [self reportEdgeColors:pixels width:width height:height];
+    berrry_frame_unlock();
+    if (t0) trace_step(2, (CACurrentMediaTime() - t0) * 1000);
 }
 static UIColor *berrry_rgba_color(uint32_t p) {
     const unsigned char *b = (const unsigned char *)&p;
     return [UIColor colorWithRed:b[0]/255.0 green:b[1]/255.0 blue:b[2]/255.0 alpha:1];
 }
-- (void)reportEdgeColors {
-    if (!self.edgeColorsChanged || self.pixelWidth < 1 || self.pixelHeight < 1) return;
-    const uint32_t *pixels = (const uint32_t *)berrry_pixels();
+- (void)reportEdgeColors:(const uint32_t *)pixels width:(int)width height:(int)height {
+    if (!self.edgeColorsChanged || width < 1 || height < 1) return;
     // Leftmost column: headers and footers draw inside PAD, the edge is background.
-    uint32_t top = pixels[0] | 0xFF000000u, bottom = pixels[(size_t)(self.pixelHeight-1)*self.pixelWidth] | 0xFF000000u;
+    uint32_t top = pixels[0] | 0xFF000000u, bottom = pixels[(size_t)(height-1)*width] | 0xFF000000u;
     if (top == self.topEdge && bottom == self.bottomEdge) return;
     self.topEdge = top; self.bottomEdge = bottom;
     self.edgeColorsChanged(berrry_rgba_color(top), berrry_rgba_color(bottom));
@@ -257,9 +321,13 @@ static UIColor *berrry_rgba_color(uint32_t p) {
     // switch a field/tab, navigate, or launch a command with the current prompt.
     if (phase == 0) [self.keyboardInput cancelComposition];
     if (phase == 2 && !self.keyboardInput.isFirstResponder) self.keyboardRequested = NO;
+    self.fingerDown = phase == 0 || phase == 1;
     CGPoint point = [touches.anyObject locationInView:self];
+    // A move that only slid layers leaves the raster alone: no full-screen redraw.
+    double t0 = trace_on() ? CACurrentMediaTime() : 0;
+    g_trace_phase = phase;
     berrry_touch(phase, point.x*self.pixelWidth/self.bounds.size.width, point.y*self.pixelHeight/self.bounds.size.height);
-    [self setNeedsDisplay];
+    if (t0) trace_step(0, (CACurrentMediaTime() - t0) * 1000);
 }
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event { [self touches:touches phase:0]; }
 - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event { [self touches:touches phase:1]; }
@@ -274,9 +342,11 @@ static UIColor *berrry_rgba_color(uint32_t p) {
         NSString *name = special ?: key.charactersIgnoringModifiers;
         NSString *text = special ? @"" : key.characters;
         if (!name.length && !text.length) continue;
-        if (berrry_key(name.UTF8String, text.UTF8String)) [unhandled removeObject:press];
+        // Every named key goes to the engine (focus, default Back); it answers
+        // on its own thread, so UIKit never sees a key the engine took.
+        berrry_key(name.UTF8String, text.UTF8String);
+        [unhandled removeObject:press];
     }
-    if (unhandled.count != presses.count) [self setNeedsDisplay];
     if (unhandled.count) [super pressesBegan:unhandled withEvent:event];
 }
 @end
@@ -334,7 +404,6 @@ static UIColor *berrry_rgba_color(uint32_t p) {
 - (void)berrryBack:(UIKeyCommand *)command {
     if (!self.canvas.ready) return;
     berrry_key("Escape", "");
-    [self.canvas setNeedsDisplay];
 }
 @end
 @interface BerrryDelegate : UIResponder <UIApplicationDelegate>
@@ -350,8 +419,17 @@ static UIColor *berrry_rgba_color(uint32_t p) {
 - (BOOL)application:(UIApplication *)application openURL:(NSURL *)url options:(NSDictionary *)options {
     return berrry_open_link(url.absoluteString.UTF8String) != 0;
 }
-- (void)applicationDidEnterBackground:(UIApplication *)application { berrry_save(); }
-- (void)applicationWillTerminate:(UIApplication *)application { berrry_save(); }
+- (void)applicationDidEnterBackground:(UIApplication *)application {
+    // The save runs on the JS thread; keep the process alive until it lands.
+    __block UIBackgroundTaskIdentifier task = [application beginBackgroundTaskWithExpirationHandler:^{
+        [application endBackgroundTask:task]; task = UIBackgroundTaskInvalid;
+    }];
+    berrry_save(^{
+        if (task != UIBackgroundTaskInvalid) { [application endBackgroundTask:task]; task = UIBackgroundTaskInvalid; }
+    });
+}
+// The one place main waits for JS, bounded (docs/threading.md).
+- (void)applicationWillTerminate:(UIApplication *)application { berrry_save_wait(1.0); }
 @end
 int main(int argc, char **argv) {
     @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(BerrryDelegate.class)); }

@@ -699,8 +699,11 @@ NSURLSession http, ios_system terminals) and calls the same
 widget contract, input dispatch, route stack, persistence, fonts, and Berrry
 keyboard are compiled from the existing engine, not duplicated in a third host.
 `Main.m` owns UIKit presentation, safe-area layout, physical keyboard events,
-and touch translation. Widget QuickJS and UI callbacks stay on the main thread;
-CLI JavaScript uses isolated runtimes on command worker threads.
+and touch translation. Widget QuickJS runs on its own `berrry.js` thread: main
+posts input there and never waits for it, presents layers on the display link,
+and draws the frame the JS thread last committed. UIKit services hop back to
+main. Contracts: [threading.md](threading.md); `BERRRY_JS_THREAD=0` runs JS on
+main for A/B. CLI JavaScript uses isolated runtimes on command worker threads.
 `NSURLSession` supplies asynchronous HTTP, replacing curl subprocesses.
 `env.http(url, opts)` without a callback is still sent (fire-and-forget), as on
 Kindle and Android (`NativeTests/HttpTests.m`). If `berrry_start` fails, the

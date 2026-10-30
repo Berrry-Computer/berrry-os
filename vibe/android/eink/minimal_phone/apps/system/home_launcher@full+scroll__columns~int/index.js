@@ -689,7 +689,8 @@ module.exports = {
     var band = env.cache('pageBand');
     if (band && typeof pageSwipeInput === 'function') {
       var live = pageSwipeInput(env, { stateKey: 'page', min: minPage, max: maxPage,
-                                       y: band.y, h: band.h });
+                                       y: band.y, h: band.h,
+                                       layerKey: function(p) { return p >= 0 ? 'page:' + p : null; } });
       if (live) {
         if (live.changed && page === -1) env.cacheShared('agentPanelBlur', true);
         return { handled: live.handled, repaint: live.repaint };
@@ -889,12 +890,45 @@ module.exports = {
     // contentY / contentH were computed above (identical to `y` here).
 
     // ── Page content ──
-    if (s.page === -1) {
-      this._renderClaude(ctx, env, contentY, contentH);
-    } else if (s.page === 0) {
-      this._renderDashboard(ctx, env, contentY, contentH, visibleApps);
+    // Each page is an env.layer: drawn again only when its version (what it
+    // shows) changes, otherwise its pixels and hit zones are replayed. On an
+    // LCD the neighbors are drawn ahead, off screen, so a swipe slides cached
+    // pixels and no page render lands on the gesture. The agent page (-1) is
+    // never drawn ahead: its panel takes keyboard focus.
+    var self = this;
+    var band = { x: 0, y: contentY, w: W, h: contentH };
+    var pressed = (env.input && env.input.pressed) || null;
+    var pageVersion = function(p) {
+      if (p === -1) return null;
+      if (p === 0) {
+        // The digest child repaints itself, so on screen this page always
+        // draws; the version only keeps a drawn-ahead copy current.
+        return [Math.floor(now.getTime() / 300000), s.recent, visibleApps.length,
+                self._agentTrackSummary(env), pressed];
+      }
+      var pg = pages[p - 1];
+      var specs = [];
+      for (var i = 0; pg && i < pg.apps.length; i++) specs.push(pg.apps[i].spec, pg.apps[i].label);
+      return [specs, pg && pg.label, gridPages, cols, iconSize,
+              pressed && pressed.indexOf('app:') === 0 ? pressed : null];
+    };
+    var drawPage = function(p) {
+      return function() {
+        if (p === -1) self._renderClaude(ctx, env, contentY, contentH);
+        else if (p === 0) self._renderDashboard(ctx, env, contentY, contentH, visibleApps);
+        else self._renderGrid(ctx, env, pages[p - 1], p - 1, gridPages, cols, iconSize, contentY, contentH);
+      };
+    };
+    if (env.layer) {
+      env.layer('page:' + s.page, band, pageVersion(s.page), drawPage(s.page));
+      if (layersAnimate(env)) {
+        for (var nb = s.page - 1; nb <= s.page + 1; nb += 2) {
+          if (nb >= 0 && nb <= maxPage)
+            env.layer('page:' + nb, band, pageVersion(nb), drawPage(nb), { prefetch: true });
+        }
+      }
     } else {
-      this._renderGrid(ctx, env, pages[s.page - 1], s.page - 1, gridPages, cols, iconSize, contentY, contentH);
+      drawPage(s.page)();
     }
 
     // ── Bottom navigation strip (chevrons + dots) ──
