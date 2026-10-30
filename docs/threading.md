@@ -193,7 +193,8 @@ JS thread (`seq 1 400000`, `yes` at ~260KB per read). Back during the flood
 dispatches in the same frame. The pause fix above came out of this run:
 Home + resume during `yes` hung in 3 of 3 runs before it and recovered in
 4 of 4 after it, in both threaded and sync modes. An activity recreate (onDestroy)
-during `yes` left `android_main` in 55 ms, then restarted cleanly. The MP01
+during `yes` left `android_main` in 55 ms and 51 ms (two runs). Five more
+recreates without the flood took 48–75 ms. All restarted cleanly with no ANR. The MP01
 (INK) has not been tested on hardware; the harness covers INK.
 
 ## Kindle and the engine runner

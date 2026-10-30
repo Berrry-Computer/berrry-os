@@ -780,7 +780,11 @@ final class SmokeTests: XCTestCase {
         }
         app.buttons["new_agent"].tap()
         XCTAssertTrue(app.buttons["new_tab"].waitForExistence(timeout:10))
-        for _ in 0..<14 { app.buttons["new_tab"].tap() }
+        // Fill every tab slot: "New tab" disappears at MAX_TABS. Counting
+        // taps instead left a free slot whenever one tap was lost.
+        for _ in 0..<20 where app.buttons["new_tab"].exists { app.buttons["new_tab"].tap() }
+        expectation(for:NSPredicate { _,_ in !app.buttons["new_tab"].exists }, evaluatedWith:app)
+        waitForExpectations(timeout:10)
         if !app.buttons["native_key_Edit"].exists { app.buttons["keyboard_btn"].tap() }
         XCTAssertTrue(app.buttons["native_key_Control"].waitForExistence(timeout:5))
         app.typeText("cat\n")
