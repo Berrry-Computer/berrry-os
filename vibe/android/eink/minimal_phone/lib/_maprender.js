@@ -1,14 +1,16 @@
 // E-ink map renderer for OpenMapTiles-schema vector tiles (lib/_maptiles.js).
 //
 //   var maprender = require('./_maprender.js');
-//   maprender.draw(ctx, env, [{tile, ox, oy, size}, ...], {zoom, boxes, top, bottom});
+//   maprender.draw(ctx, env, [{tile, ox, oy, size}, ...], {zoom, boxes, top, bottom, w, h});
 //
 // Road-atlas style: white land, white roads with black casings, gray water,
 // light gray parks and blocks. Black text on white plates, never gray text.
 // ox/oy place each tile's top-left on screen; size is its edge in px. zoom is
 // the map's zoom on the 256px world (app.map's s.zoom), which picks widths
 // and what is shown. boxes collects label rects (callers can seed it so
-// their own labels win); labels stay between top and bottom.
+// their own labels win); labels stay between top and bottom. w/h are the
+// canvas being drawn (default the screen): a texture wider than the screen
+// must pass its own, or everything past env.w is culled.
 
 var BG = '#FFFFFF', WATER = '#B8B8B8', PARK = '#E4E4E4', BLOCK = '#D0D0D0', INK = '#000000';
 
@@ -243,6 +245,7 @@ function drawPois(ctx, env, tiles, z, o) {
 
 function draw(ctx, env, tiles, o) {
   var z = o.zoom;
+  env = { w: o.w || env.w, h: o.h || env.h };   // only the canvas size is read
   o.boxes = o.boxes || [];
   o.top = o.top || 0;
   o.bottom = o.bottom || env.h;
