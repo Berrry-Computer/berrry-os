@@ -18,6 +18,15 @@
 #import <AVFoundation/AVFoundation.h>
 #import <WebKit/WebKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <stdatomic.h>
+
+/* Is an iPad keyboard attached: -1 not known yet, else 0/1. Read by the JS
+ * thread without a hop to main: the first GCKeyboard access starts the
+ * GameController framework, which held main 1.4-1.6s at launch (an IPC to the
+ * HID server), so that access happens once on a background queue and the
+ * connect/disconnect notifications keep the flag current. */
+static atomic_int hardware_keyboard = -1;
+int berrry_ios_hardware_keyboard(void) { return atomic_load(&hardware_keyboard); }
 
 @interface BerrryNativeServices () <WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate, MFMessageComposeViewControllerDelegate>
 @property(nonatomic,weak) UIView *canvas;
@@ -85,8 +94,16 @@ static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
         _nextTab = 1;
         // Attaching or detaching an iPad keyboard changes env.system.hardwareKeyboard.
         for (NSNotificationName name in @[GCKeyboardDidConnectNotification, GCKeyboardDidDisconnectNotification])
-            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(NSNotification *note) { berrry_native_changed(); }];
+            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil
+                usingBlock:^(NSNotification *note) {
+                    atomic_store(&hardware_keyboard, [note.name isEqualToString:GCKeyboardDidConnectNotification]);
+                    berrry_native_changed();
+                }];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            int expected = -1;   // a notification that already landed wins
+            atomic_compare_exchange_strong(&hardware_keyboard, &expected, GCKeyboard.coalescedKeyboard != nil);
+            berrry_native_changed();
+        });
         NSString *alarmNamespace = @"com.berrry.alarms";
 #if DEBUG
         NSString *testRun = NSProcessInfo.processInfo.environment[@"BERRRY_TEST_RUN"];
@@ -541,7 +558,6 @@ static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
         float level = UIDevice.currentDevice.batteryLevel;
         return level < 0 ? nil : @((int)lroundf(level * 100));
     }
-    if ([operation isEqualToString:@"keyboard.hardware"]) return @(GCKeyboard.coalescedKeyboard != nil);
     if ([operation isEqualToString:@"device.model"]) return UIDevice.currentDevice.model;
     if ([operation isEqualToString:@"clipboard.get"]) return UIPasteboard.generalPasteboard.string ?: @"";
     if ([operation isEqualToString:@"clipboard.set"]) { UIPasteboard.generalPasteboard.string = text; return @YES; }

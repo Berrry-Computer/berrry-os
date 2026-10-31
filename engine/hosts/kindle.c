@@ -135,6 +135,7 @@ static void usage(const char *argv0);
 static int parse_drag_arg(const char *s, int *start_x, int *start_y, int *end_x, int *end_y);
 static Options parse_options(int argc, char **argv);
 static BerrryHost kindle_host;   /* defined with its hooks at the bottom */
+static int kindle_on_main_thread(void);
 static int kindle_js_interrupt(void);
 
 /* A child forked from the JS thread inherits its mask, where interactive mode
@@ -2427,6 +2428,7 @@ static BerrryHost kindle_host = {
     .term_reply = kindle_term_reply,
     .term_resize = kindle_term_resize,
     .js_interrupt = kindle_js_interrupt,
+    .on_main_thread = kindle_on_main_thread,
 };
 
 /* ---- the runner thread: no widget JS on main ---------------------------------
@@ -2453,6 +2455,12 @@ static int runner_main(int argc, char **argv);
 static int kindle_js_interrupt(void) {
     long long deadline = g_js_deadline;
     return deadline && monotonic_ms() > deadline;
+}
+
+/* main() only waits for the runner thread; when that thread could not be
+ * started, runner_main runs on main on purpose and there is nothing to check. */
+static int kindle_on_main_thread(void) {
+    return g_runner_threaded && pthread_equal(pthread_self(), g_main_thread);
 }
 
 static void wake_signal(int signo) { (void)signo; }  /* only to EINTR poll() */

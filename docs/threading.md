@@ -123,6 +123,74 @@ Host hook kinds, for porting:
   `berrry_layers_set_locking(1)` (Android: lock only) or
   `berrry_layers_set_threaded(1)` (iOS: lock + deferred present) was called.
 
+### Enforced: no JS on main
+
+`BerrryHost.on_main_thread` says whether the caller is the host's UI thread
+while JS is meant to run elsewhere (Android: the Java UI thread, always;
+iOS: main, unless `BERRRY_JS_THREAD=0`; Kindle: `main()`, unless the runner
+thread failed to start). The engine calls `berrry_check_off_main()` wherever
+JS starts (`eval_file`, `require`, `init`/`render`/`onInput`, kernel calls,
+promise jobs) and from the QuickJS interrupt poll, so a script running on
+main is caught both on entry and while it runs. It logs `berrry: JS on the
+main thread (<where>)` once; `BERRRY_ASSERT_OFF_MAIN=1` aborts instead. iOS
+Debug builds (every UI test run) set it, `scripts/test-android-host.sh` sets
+it and fails on the line, and `BERRRY_JS_THREAD=0` on the harness (JS on its
+main thread) is the negative control that trips it.
+
+### Measuring main
+
+The threads are named (`berrry.js`, `berrry.log`, iOS `berrry.terminal`), so
+`/proc/<pid>/task/*/comm` and `top -H` show which one is busy. Two meters
+measure main directly instead of through tap latency:
+
+- iOS `BERRRY_MAIN_WATCHDOG=1`: a thread pings the main queue every 20ms and
+  logs the worst wait each 5s (`berrry main watchdog`, also
+  `Documents/watchdog.log`). Debug builds also run it under `BERRRY_TEST_RUN`, so every UI test measures main. A wait
+  past 50ms also suspends main and logs its frame-pointer stack
+  (`berrry main stall <ms>: <symbols>`; system frames show as `<redacted>`).
+  Pull the file from a device with `ios-deploy --id <udid> --bundle_id
+  com.berrry.os --download=/Documents/watchdog.log --to <dir>`.
+- Android `setprop debug.vibe.glue_meter 1` (force-stop to apply): each 5s
+  the glue thread logs its event count, its longest handler, and the oldest
+  input event it was handed (kernel timestamp to glue, so a stalled UI
+  thread, which forwards the InputQueue, shows up as age). A handler over
+  100ms is logged without the prop. Stream it from the Mac
+  (`adb logcat VibeOS:I '*:S'`); the on-device `logcat -c` and our
+  `key_trace` lines can push it out of the ring buffer.
+
+Workloads: a terminal flood (`yes flood`, iOS `js -e 'for(;;)print(...)'`)
+and `dev/jsbusy@full` (spins JS 2s of every 2.1s). Measured October 2026:
+
+```
+                         A142 glue meter            iOS sim watchdog
+                         input age / handler max    worst main wait
+  idle                   17 / 0.9 ms                19-42 ms
+  terminal flood         15 / 0.5 ms                30 ms
+  jsbusy                 16 / 0.1 ms                0.3-6 ms
+```
+
+A142 under a `yes` flood in terminal@full with a tap a second (2026-10-30,
+15s `atrace -a com.vibe.os sched input view gfx am`, parsed from the text
+ftrace): the UI thread used 75ms of CPU, ran at most 2.2ms at a stretch,
+waited at most 2.5ms from wakeup to running, and its longest slice
+(Handler / `deliverInputEvent`) was 6.6ms; the glue thread ran at most 0.2ms.
+`berrry.js` used 14.4s of the 15s with runs up to 130ms. So the 258-297ms
+flood taps measured earlier are the JS thread's frame plus the screencap
+polling floor (171-362ms idle), not main.
+
+On the iPad (2026-10-30) the stall stacks named one real stall: 1.4-1.6s
+at every launch, main inside `GCControllerManagerInit` (an IPC to the HID
+server), started by the JS thread's per-frame `keyboard.hardware` native call
+(`GCKeyboard.coalescedKeyboard`, `dispatch_sync` to main). The flag is now an
+atomic in `NativeServices.m`, filled once on a background queue and by the
+connect/disconnect notifications, read by the JS thread without a hop
+(`berrry_ios_hardware_keyboard`). After it the worst wait in the three
+responsiveness tests was 60ms, and every stack over 50ms was XCTest's own
+accessibility snapshot; none had a QuickJS, terminal or WASM frame.
+
+Under jsbusy, taps wait for the JS thread: Back takes one spin plus the pop
+(A142 1.0-3.2s), and each tap already queued gets its own busy frame first.
+
 ## iOS: terminal and commands
 
 `TerminalSession` work (`terminal.*` native ops, including the per-tick

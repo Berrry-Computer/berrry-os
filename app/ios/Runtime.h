@@ -30,6 +30,9 @@ void berrry_tick(void);
  * the JS thread wants the full display rate. */
 int berrry_host_frame(int *wants_frames);
 void berrry_touch(int phase, int x, int y); /* 0 down, 1 move, 2 up, 3 cancel */
+/* Two fingers: phase 0 begin, 1 change, 2 end, 3 cancel; scale relative to
+ * the begin, (x, y) the focal point in pixels. */
+void berrry_pinch(int phase, double scale, int x, int y);
 void berrry_key(const char *key, const char *text);
 const char *berrry_route(void);
 const char *berrry_keyboard_owner(void);
@@ -46,6 +49,7 @@ void berrry_set_native_request_handler(BerrryNativeRequestHandler handler);
 #endif
 /* Any thread: a native service changed something JS shows (next tick renders). */
 void berrry_native_changed(void);
+int berrry_ios_hardware_keyboard(void);   // NativeServices.m: -1 unknown, else 0/1; any thread
 void berrry_open_clock(void);
 /* berrry://app.foo@full; 0 when the link is not an app link (app/jni/deeplink.h). */
 int berrry_open_link(const char *url);

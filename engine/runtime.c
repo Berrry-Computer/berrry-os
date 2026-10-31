@@ -241,6 +241,7 @@ int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj) {
  * state forever, with no error to show for it. Called after every render, so
  * a callback that lands has its state change painted by the next frame. */
 void drain_jobs(JSContext *ctx) {
+    berrry_check_off_main("jobs");
     JSRuntime *rt = JS_GetRuntime(ctx);
     JSContext *jctx = NULL;
     for (int i = 0; i < 4096; i++) {
@@ -489,8 +490,36 @@ static int render_persist_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSV
                                          NULL, NULL);
 }
 
+static __thread int g_host_locks_held;
+void berrry_host_lock(pthread_mutex_t *m) { pthread_mutex_lock(m); g_host_locks_held++; }
+void berrry_host_unlock(pthread_mutex_t *m) { g_host_locks_held--; pthread_mutex_unlock(m); }
+
+static void off_main_report(const char *what, const char *where) {
+    static int warned, strict = -1;
+    if (strict < 0) {
+        const char *v = getenv("BERRRY_ASSERT_OFF_MAIN");
+        strict = v && v[0] == '1';
+    }
+    if (!warned++ || strict) fprintf(stderr, "berrry: %s (%s)\n", what, where);
+    if (strict) abort();
+}
+
+void berrry_check_off_main(const char *where) {
+    const char *what = g_host->on_main_thread && g_host->on_main_thread()
+                     ? "JS on the main thread"
+                     : berrry_layers_held() ? "JS under the layers lock"
+                     : g_host_locks_held ? "JS under a host lock" : NULL;
+    if (what) off_main_report(what, where);
+}
+
+void berrry_check_terminal_off_main(const char *where) {
+    if (g_host->on_main_thread && g_host->on_main_thread())
+        off_main_report("terminal work on the main thread", where);
+}
+
 static int host_js_interrupt(JSRuntime *rt, void *opaque) {
     (void)rt; (void)opaque;
+    berrry_check_off_main("running script");
     return g_host->js_interrupt ? g_host->js_interrupt() : 0;
 }
 
@@ -506,7 +535,7 @@ int create_js_context(Runner *r, JSRuntime **rtp, JSContext **ctxp) {
     if (env_mem_mb > 0) mem_limit = (size_t)env_mem_mb * 1024 * 1024;
     JS_SetMemoryLimit(rt, mem_limit ? mem_limit : (size_t)16 * 1024 * 1024);
     JS_SetMaxStackSize(rt, 1024 * 1024);
-    if (g_host->js_interrupt) JS_SetInterruptHandler(rt, host_js_interrupt, NULL);
+    JS_SetInterruptHandler(rt, host_js_interrupt, NULL);
     JSContext *ctx = JS_NewContext(rt);
     if (!ctx) {
         JS_FreeRuntime(rt);

@@ -37,6 +37,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -135,7 +136,8 @@ enum { Q_WINDOW = 1, Q_RESUME = 2, Q_REPAINT = 4, Q_PAUSE = 8, Q_SAVE = 16 };
 static unsigned g_q_cmds;            /* under g_q_mutex */
 static int g_q_stop;                 /* glue asks the JS thread to exit */
 static int g_js_idle;                /* JS thread is waiting with nothing due */
-typedef struct { int phase, x, y; long long t; } QTouch;
+/* phase 0-3: one finger (down/move/up/cancel); 4-7: a pinch's 0-3, with scale. */
+typedef struct { int phase, x, y; long long t; double scale; } QTouch;
 #define QTOUCH_MAX 256
 static QTouch g_q_touch[QTOUCH_MAX];
 static int g_q_touch_n;
@@ -237,8 +239,19 @@ static int g_saved_stdout = -1, g_saved_stderr = -1;
 static pthread_t g_log_thread;
 static int g_log_running;
 
+/* Named so top -H / /proc show which thread is which (the Mac harness has
+ * the one-argument Darwin call). */
+static void name_this_thread(const char *name) {
+#ifdef __APPLE__
+    pthread_setname_np(name);
+#else
+    pthread_setname_np(pthread_self(), name);
+#endif
+}
+
 static void *log_thread_main(void *arg) {
     (void)arg;
+    name_this_thread("berrry.log");
     char buf[2048];
     size_t used = 0;
     for (;;) {
@@ -472,10 +485,10 @@ static JSValue js_host_invalidate(JSContext *ctx, JSValueConst this_val, int arg
 static JSValue js_host_consume_alarm(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val; (void)argc; (void)argv;
     char alarm[sizeof(g_pending_alarm)];
-    pthread_mutex_lock(&g_link_mutex);
+    berrry_host_lock(&g_link_mutex);
     memcpy(alarm, g_pending_alarm, sizeof(alarm));
     g_pending_alarm[0] = '\0';
-    pthread_mutex_unlock(&g_link_mutex);
+    berrry_host_unlock(&g_link_mutex);
     if (!alarm[0]) return JS_UNDEFINED;
     return JS_NewString(ctx, alarm);
 }
@@ -1602,9 +1615,9 @@ static void cpu_present(Runner *r) {
 static void present_held(Runner *r);
 static void android_present(Runner *r) {
     berrry_layers_lock();
-    pthread_mutex_lock(&g_win_mutex);
+    berrry_host_lock(&g_win_mutex);
     present_held(r);
-    pthread_mutex_unlock(&g_win_mutex);
+    berrry_host_unlock(&g_win_mutex);
     berrry_layers_unlock();
 }
 
@@ -1638,9 +1651,9 @@ static void attach_held(void) {
 
 static void layers_attach_window(void) {
     berrry_layers_lock();
-    pthread_mutex_lock(&g_win_mutex);
+    berrry_host_lock(&g_win_mutex);
     attach_held();
-    pthread_mutex_unlock(&g_win_mutex);
+    berrry_host_unlock(&g_win_mutex);
     berrry_layers_unlock();
 }
 
@@ -1649,11 +1662,11 @@ static void layers_attach_window(void) {
  * per env.layers call, per present and per GL attach, never across JS. */
 static void window_drop(void) {
     berrry_layers_lock();
-    pthread_mutex_lock(&g_win_mutex);
+    berrry_host_lock(&g_win_mutex);
     /* Stop, never join: see layer_engine_gpu_stop. */
     if (engine.layers && layer_engine_gpu_ready(engine.layers)) layer_engine_gpu_stop(engine.layers);
     if (g_blk) g_blk->window_ready = 0;
-    pthread_mutex_unlock(&g_win_mutex);
+    berrry_host_unlock(&g_win_mutex);
     berrry_layers_unlock();
 }
 
@@ -1749,6 +1762,16 @@ static void android_term_resize(BerrryTerminal *t, int cols, int rows) {
     (void)ioctl(t->master_fd, TIOCSWINSZ, &ws);
 }
 
+/* The Java UI thread (NativeActivity's main) never runs JS: threaded, JS is
+ * on berrry.js; unthreaded (debug.vibe.js_thread 0), on the glue thread. */
+static int android_on_main_thread(void) {
+#ifdef __APPLE__
+    return pthread_main_np();   /* Mac harness */
+#else
+    return gettid() == getpid();
+#endif
+}
+
 static const BerrryHost *android_host(void) {
     static BerrryHost host = {
         .name = "android",
@@ -1775,6 +1798,7 @@ static const BerrryHost *android_host(void) {
         .fs_resolve = android_fs_resolve,
         .js_memory_limit = (size_t)256 * 1024 * 1024,
         .omit_capabilities = 1,
+        .on_main_thread = android_on_main_thread,
     };
     if (!host.layer_cadence) host.layer_cadence = android_layer_cadence();
     return &host;
@@ -1864,7 +1888,7 @@ static void reload_context(const char *why) {
 static void window_setup(struct android_app *app) {
     /* The window itself only under g_win_mutex: TERM_WINDOW may be dropping
      * it on the glue thread. The resize below runs JS, so outside the lock. */
-    pthread_mutex_lock(&g_win_mutex);
+    berrry_host_lock(&g_win_mutex);
     int w = 0, h = 0;
     if (app->window) {
         w = ANativeWindow_getWidth(app->window);
@@ -1876,7 +1900,7 @@ static void window_setup(struct android_app *app) {
         g_blk->window_h = h;
         g_blk->window_ready = 1;
     }
-    pthread_mutex_unlock(&g_win_mutex);
+    berrry_host_unlock(&g_win_mutex);
     if (w <= 0 || h <= 0) return;
     if (w != engine.width || h != engine.height) {
         /* A finger down in the old geometry must not land in a moved zone. */
@@ -1972,6 +1996,21 @@ static void touch_event(int phase, int x, int y, long long t) {
     }
 }
 
+/* Two fingers: a pinch, scaled by their spread around their midpoint. The
+ * second finger ends the one-finger gesture, as UIKit's recognizer does. */
+static GestureTarget g_pinch_target;
+static void pinch_event(int phase, double scale, int x, int y) {
+    if (!g_ctx || !g_loaded) return;
+    if (phase == 0) {
+        if (g_touching) touch_event(3, g_down_x, g_down_y, monotonic_ms());
+        gesture_target_at(&engine, x, y, &g_pinch_target);
+    }
+    dispatch_pinch(DISPATCH_ARGS, phase, scale, x, y, &g_pinch_target);
+    set_env_input(g_ctx, g_env, NULL, 0, 0, 0);
+    drain_jobs(g_ctx);
+    if (phase >= 2) engine.pending_render = 1;
+}
+
 static void dispatch_key(const HakKey *k) {
     BerrryKeyEvent kev;
     memset(&kev, 0, sizeof(kev));
@@ -2028,27 +2067,29 @@ static void q_post(unsigned cmds) {
         if (cmds & (Q_REPAINT | Q_RESUME)) engine.pending_render = 1;
         return;
     }
-    pthread_mutex_lock(&g_q_mutex);
+    berrry_host_lock(&g_q_mutex);
     g_q_cmds |= cmds;
     pthread_cond_signal(&g_q_cond);
-    pthread_mutex_unlock(&g_q_mutex);
+    berrry_host_unlock(&g_q_mutex);
 }
 
 /* One touch, stamped now (the gesture kernel times holds and flings from
  * it, not from when a busy JS thread gets to it). Moves still queued behind
  * a busy render collapse into the newest. */
-static void q_touch(int phase, int x, int y) {
-    pthread_mutex_lock(&g_q_mutex);
-    QTouch t = { phase, x, y, monotonic_ms() };
-    if (phase == 1 && g_q_touch_n && g_q_touch[g_q_touch_n - 1].phase == 1)
+static void q_touch_ex(int phase, int x, int y, double scale) {
+    berrry_host_lock(&g_q_mutex);
+    QTouch t = { phase, x, y, monotonic_ms(), scale };
+    if ((phase == 1 || phase == 5) && g_q_touch_n && g_q_touch[g_q_touch_n - 1].phase == phase)
         g_q_touch[g_q_touch_n - 1] = t;
     else if (g_q_touch_n < QTOUCH_MAX)
         g_q_touch[g_q_touch_n++] = t;
     else
         LOGE("touch queue full: dropped phase %d", phase);
     pthread_cond_signal(&g_q_cond);
-    pthread_mutex_unlock(&g_q_mutex);
+    berrry_host_unlock(&g_q_mutex);
 }
+
+static void q_touch(int phase, int x, int y) { q_touch_ex(phase, x, y, 1); }
 
 /* ---- launch intents ---------------------------------------------------------- */
 static void apply_launch_intent(struct android_app *app) {
@@ -2073,9 +2114,9 @@ static void apply_launch_intent(struct android_app *app) {
         const char *s = (*env)->GetStringUTFChars(env, v, NULL);
         if (s) {
             LOGI("Intent navigate: %s", s);
-            pthread_mutex_lock(&g_link_mutex);
+            berrry_host_lock(&g_link_mutex);
             snprintf(g_pending_link, sizeof(g_pending_link), "%s", s);
-            pthread_mutex_unlock(&g_link_mutex);
+            berrry_host_unlock(&g_link_mutex);
             (*env)->ReleaseStringUTFChars(env, v, s);
         }
         (*env)->DeleteLocalRef(env, v);
@@ -2089,9 +2130,9 @@ static void apply_launch_intent(struct android_app *app) {
         char link[128];
         if (url && berrry_deeplink_spec(url, link, sizeof(link))) {
             LOGI("Intent deep link: %s", link);
-            pthread_mutex_lock(&g_link_mutex);
+            berrry_host_lock(&g_link_mutex);
             snprintf(g_pending_link, sizeof(g_pending_link), "%s", link);
-            pthread_mutex_unlock(&g_link_mutex);
+            berrry_host_unlock(&g_link_mutex);
         }
         if (url) (*env)->ReleaseStringUTFChars(env, data, url);
         (*env)->DeleteLocalRef(env, data);
@@ -2103,9 +2144,9 @@ static void apply_launch_intent(struct android_app *app) {
         const char *s = (*env)->GetStringUTFChars(env, v, NULL);
         if (s) {
             LOGI("Intent alarm fire: %s", s);
-            pthread_mutex_lock(&g_link_mutex);
+            berrry_host_lock(&g_link_mutex);
             snprintf(g_pending_alarm, sizeof(g_pending_alarm), "%s", s);
-            pthread_mutex_unlock(&g_link_mutex);
+            berrry_host_unlock(&g_link_mutex);
             (*env)->ReleaseStringUTFChars(env, v, s);
         }
         (*env)->DeleteLocalRef(env, v);
@@ -2128,10 +2169,10 @@ void vibe_handle_new_intent(void) {
 static void apply_pending_link(void) {
     if (!g_ctx || !g_loaded) return;
     char link[sizeof(g_pending_link)];
-    pthread_mutex_lock(&g_link_mutex);
+    berrry_host_lock(&g_link_mutex);
     memcpy(link, g_pending_link, sizeof(link));
     g_pending_link[0] = '\0';
-    pthread_mutex_unlock(&g_link_mutex);
+    berrry_host_unlock(&g_link_mutex);
     if (!link[0]) return;
     char *target = find_widget_file_for_spec(&engine, link, "index.js");
     if (!target) {
@@ -2557,15 +2598,19 @@ static void js_save_all(void) {
 
 static void *js_thread_main(void *arg) {
     (void)arg;
-    /* Attached for the thread's life, so every env.jni call skips the attach. */
+    name_this_thread("berrry.js");
+    /* Attached for the thread's life, so every env.jni call skips the attach.
+     * The name goes in the attach args too: ART renames an unnamed attach
+     * to "Thread-N". */
     JavaVM *vm = g_app && g_app->activity ? g_app->activity->vm : NULL;
     JNIEnv *jenv = NULL;
-    if (vm) (*vm)->AttachCurrentThread(vm, &jenv, NULL);
+    JavaVMAttachArgs attach = { JNI_VERSION_1_6, "berrry.js", NULL };
+    if (vm) (*vm)->AttachCurrentThread(vm, &jenv, &attach);
     (void)start_context();
     static QTouch touches[QTOUCH_MAX];
     int want = 0;
     for (;;) {
-        pthread_mutex_lock(&g_q_mutex);
+        berrry_host_lock(&g_q_mutex);
         if (!want && !g_q_stop && !g_q_cmds && !g_q_touch_n) {
             /* Nothing due: sleep one 60Hz slot (timers, PTYs, the IME pulse
              * and file triggers are polled), or until the glue posts. */
@@ -2578,13 +2623,13 @@ static void *js_thread_main(void *arg) {
             pthread_cond_timedwait(&g_q_cond, &g_q_mutex, &ts);
             g_js_idle = 0;
         }
-        if (g_q_stop) { pthread_mutex_unlock(&g_q_mutex); break; }
+        if (g_q_stop) { berrry_host_unlock(&g_q_mutex); break; }
         unsigned cmds = g_q_cmds;
         g_q_cmds = 0;
         int n = g_q_touch_n;
         memcpy(touches, g_q_touch, (size_t)n * sizeof(QTouch));
         g_q_touch_n = 0;
-        pthread_mutex_unlock(&g_q_mutex);
+        berrry_host_unlock(&g_q_mutex);
 
         if (cmds & Q_WINDOW) window_setup(g_app);
         if (cmds & Q_RESUME) { gl_resume(); emit_event("app_resume", NULL); }
@@ -2594,6 +2639,10 @@ static void *js_thread_main(void *arg) {
         for (int i = 0; i < n; i++) {
             /* Hit zones commit on UP; a hide during the DOWN feedback frame
              * must not suppress the destination's keyboard. */
+            if (touches[i].phase >= 4) {
+                pinch_event(touches[i].phase - 4, touches[i].scale, touches[i].x, touches[i].y);
+                continue;
+            }
             if (touches[i].phase == 2) jni_bridge_rearm_keyboard();
             touch_event(touches[i].phase, touches[i].x, touches[i].y, touches[i].t);
         }
@@ -2637,11 +2686,11 @@ static int js_thread_start(void) {
 static void js_thread_stop(int skip_js) {
     if (!g_js_thread_up) return;
     g_exit_skip_js = skip_js;
-    pthread_mutex_lock(&g_q_mutex);
+    berrry_host_lock(&g_q_mutex);
     g_q_stop = 1;
     g_js_abort = 1;
     pthread_cond_signal(&g_q_cond);
-    pthread_mutex_unlock(&g_q_mutex);
+    berrry_host_unlock(&g_q_mutex);
     pthread_join(g_js_thread, NULL);
     g_js_thread_up = 0;
 }
@@ -2656,12 +2705,12 @@ int host_android_quiesce(int timeout_ms) {
     long long ns = ts.tv_nsec + (long long)timeout_ms * 1000000LL;
     ts.tv_sec += (time_t)(ns / 1000000000LL);
     ts.tv_nsec = (long)(ns % 1000000000LL);
-    pthread_mutex_lock(&g_q_mutex);
+    berrry_host_lock(&g_q_mutex);
     int ok = 1;
     while (!(g_js_idle && !g_q_cmds && !g_q_touch_n)) {
         if (pthread_cond_timedwait(&g_done_cond, &g_q_mutex, &ts) != 0) { ok = 0; break; }
     }
-    pthread_mutex_unlock(&g_q_mutex);
+    berrry_host_unlock(&g_q_mutex);
     return ok;
 }
 
@@ -2678,7 +2727,7 @@ static void a_render(struct android_app *app) {
     if (!g_threaded) js_render();
 }
 
-static void a_handle_cmd(struct android_app *app, int32_t cmd) {
+static void handle_cmd_inner(struct android_app *app, int32_t cmd) {
     if (!g_blk) return;
     switch (cmd) {
     case APP_CMD_INIT_WINDOW:
@@ -2687,9 +2736,9 @@ static void a_handle_cmd(struct android_app *app, int32_t cmd) {
         break;
     case APP_CMD_TERM_WINDOW:
         LOGI("Window terminated");
-        pthread_mutex_lock(&g_q_mutex);
+        berrry_host_lock(&g_q_mutex);
         g_q_cmds &= ~(unsigned)Q_WINDOW;
-        pthread_mutex_unlock(&g_q_mutex);
+        berrry_host_unlock(&g_q_mutex);
         window_drop();
         break;
     case APP_CMD_GAINED_FOCUS:
@@ -2698,9 +2747,9 @@ static void a_handle_cmd(struct android_app *app, int32_t cmd) {
          * (lib/_camera.js) re-acquires it from that render. */
         if (!g_threaded && cmd == APP_CMD_RESUME) { gl_resume(); emit_event("app_resume", NULL); }
         if (app->window) {
-            pthread_mutex_lock(&g_win_mutex);
+            berrry_host_lock(&g_win_mutex);
             g_blk->window_ready = 1;
-            pthread_mutex_unlock(&g_win_mutex);
+            berrry_host_unlock(&g_win_mutex);
         }
         q_post((cmd == APP_CMD_RESUME ? Q_RESUME : 0) | (app->window ? Q_REPAINT : 0));
         break;
@@ -2731,7 +2780,57 @@ static void a_handle_cmd(struct android_app *app, int32_t cmd) {
     }
 }
 
-static int32_t a_handle_input(struct android_app *app, AInputEvent *event) {
+/* Glue thread: a second finger turns the gesture into a pinch until a finger
+ * lifts; what the last finger does after that belongs to no gesture. */
+static int g_pinching, g_pinch_rest;
+static double g_pinch_d0 = 1, g_pinch_scale = 1;
+static int g_pinch_x, g_pinch_y;
+
+static void post_pinch(int phase) {
+    if (g_threaded) {
+        q_touch_ex(4 + phase, g_pinch_x, g_pinch_y, g_pinch_scale);
+    } else {
+        pinch_event(phase, g_pinch_scale, g_pinch_x, g_pinch_y);
+    }
+}
+
+/* 1 when the event belongs to a pinch (or its leftover finger). */
+static int pinch_motion(const AInputEvent *event, int32_t action) {
+    size_t n = AMotionEvent_getPointerCount(event);
+    if (action == AMOTION_EVENT_ACTION_DOWN) g_pinching = g_pinch_rest = 0;
+    if (n >= 2 && (action == AMOTION_EVENT_ACTION_POINTER_DOWN || action == AMOTION_EVENT_ACTION_MOVE)) {
+        float x0 = AMotionEvent_getX(event, 0), y0 = AMotionEvent_getY(event, 0);
+        float x1 = AMotionEvent_getX(event, 1), y1 = AMotionEvent_getY(event, 1);
+        double d = sqrt((double)(x1 - x0) * (x1 - x0) + (double)(y1 - y0) * (y1 - y0));
+        g_pinch_x = (int)((x0 + x1) / 2);
+        g_pinch_y = (int)((y0 + y1) / 2);
+        if (!g_pinching) {
+            if (action != AMOTION_EVENT_ACTION_POINTER_DOWN) return 0;
+            g_pinching = 1;
+            g_pinch_d0 = d > 1 ? d : 1;
+            g_pinch_scale = 1;
+            post_pinch(0);
+        } else {
+            g_pinch_scale = d / g_pinch_d0;
+            post_pinch(1);
+        }
+        return 1;
+    }
+    if (g_pinching && (action == AMOTION_EVENT_ACTION_POINTER_UP || action == AMOTION_EVENT_ACTION_UP ||
+                       action == AMOTION_EVENT_ACTION_CANCEL)) {
+        g_pinching = 0;
+        g_pinch_rest = action == AMOTION_EVENT_ACTION_POINTER_UP;
+        post_pinch(action == AMOTION_EVENT_ACTION_CANCEL ? 3 : 2);
+        return 1;
+    }
+    if (g_pinch_rest) {
+        if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) g_pinch_rest = 0;
+        return 1;
+    }
+    return g_pinching;
+}
+
+static int32_t handle_input_inner(struct android_app *app, AInputEvent *event) {
     (void)app;
     if (!g_blk) return 0;
     int32_t type = AInputEvent_getType(event);
@@ -2755,6 +2854,7 @@ static int32_t a_handle_input(struct android_app *app, AInputEvent *event) {
         int32_t action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
         int x = (int)AMotionEvent_getX(event, 0);
         int y = (int)AMotionEvent_getY(event, 0);
+        if (pinch_motion(event, action)) return 1;
         int phase = action == AMOTION_EVENT_ACTION_DOWN ? 0 :
                     action == AMOTION_EVENT_ACTION_MOVE ? 1 :
                     action == AMOTION_EVENT_ACTION_UP ? 2 :
@@ -2811,6 +2911,58 @@ static void a_shutdown(struct android_app *app, int preserve) {
         app->userData = NULL;
     }
     g_blk = NULL;
+}
+
+/* Glue meter: how long the glue thread spends in each handler, and how old
+ * an input event is when it gets here (kernel timestamp -> glue, so a
+ * stalled UI thread, which forwards the InputQueue, shows up as age). Any
+ * handler over 100ms is logged; debug.vibe.glue_meter=1 also reports the
+ * 5s maxima (force-stop to apply). */
+static int g_glue_meter = -1;
+static long long g_gm_start, g_gm_handler_max, g_gm_age_max;
+static int g_gm_events;
+
+static long long mono_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static void glue_meter(const char *what, long long t0, long long event_ns) {
+    long long t1 = mono_ns(), took = t1 - t0;
+    if (g_glue_meter < 0) {
+        char v[8];
+        g_glue_meter = prop_get("debug.vibe.glue_meter", v, sizeof(v)) && v[0] == '1';
+        g_gm_start = t1;
+    }
+    if (took > 100000000LL) LOGE("glue: %s took %lld ms", what, took / 1000000);
+    if (!g_glue_meter) return;
+    if (took > g_gm_handler_max) g_gm_handler_max = took;
+    if (event_ns > 0 && t0 - event_ns > g_gm_age_max) g_gm_age_max = t0 - event_ns;
+    g_gm_events++;
+    if (t1 - g_gm_start >= 5000000000LL) {
+        LOGI("glue meter: %d events, handler max %.1f ms, input age max %.1f ms",
+             g_gm_events, g_gm_handler_max / 1e6, g_gm_age_max / 1e6);
+        g_gm_start = t1;
+        g_gm_handler_max = g_gm_age_max = 0;
+        g_gm_events = 0;
+    }
+}
+
+static void a_handle_cmd(struct android_app *app, int32_t cmd) {
+    long long t0 = mono_ns();
+    handle_cmd_inner(app, cmd);
+    glue_meter("cmd", t0, 0);
+}
+
+static int32_t a_handle_input(struct android_app *app, AInputEvent *event) {
+    long long t0 = mono_ns();
+    int32_t type = AInputEvent_getType(event);
+    long long ev = type == AINPUT_EVENT_TYPE_MOTION ? AMotionEvent_getEventTime(event)
+                 : type == AINPUT_EVENT_TYPE_KEY ? AKeyEvent_getEventTime(event) : 0;
+    int32_t r = handle_input_inner(app, event);
+    glue_meter("input", t0, ev);
+    return r;
 }
 
 static VibeAPI g_api = {

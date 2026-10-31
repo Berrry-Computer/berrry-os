@@ -125,19 +125,21 @@ var __runtime = (function () {
 
   // Account for one event of the current dispatch. Later events override
   // earlier ones: the pulse widgets read during render is the LAST event.
-  //   kind   'tap' 'hold' 'press' 'cancel' 'drag' 'dragend' 'swipe' 'key'
+  //   kind   'tap' 'hold' 'press' 'cancel' 'drag' 'dragend' 'swipe' 'pinch' 'key'
   //   hit    zone id under the finger ('' or null for none)
   //   key    key name for a key event (null otherwise)
   //   touch  a finger is involved (touch.active)
   //   owner  owner of the zone under the finger, '' = the nav top or bare
   //          space, null = not resolvable (an injected id with no zone)
   function event(kind, hit, key, touch, owner) {
-    if (isBack(hit, key)) sawBack = true;
+    // A cancel names the zone the revoked press started on (press feedback);
+    // it is not a press of that zone, so a cancelled press on Back never pops.
+    if (kind !== 'cancel' && isBack(hit, key)) sawBack = true;
     // A cancel and a press are addressed to the zone the finger is on, even a
     // keyboard key: they are press feedback, not a character. A drag, its end
     // and a swipe are finger motion whatever the host reports for touch (the
     // finger is already up on a dragend), so they never follow focus.
-    var motion = kind === 'drag' || kind === 'dragend' || kind === 'swipe';
+    var motion = kind === 'drag' || kind === 'dragend' || kind === 'swipe' || kind === 'pinch';
     var positional = motion || kind === 'cancel' || kind === 'press' || !isKeyOnly(hit, touch);
     if (positional) {
       if (owner !== null && owner !== undefined) target = String(owner);

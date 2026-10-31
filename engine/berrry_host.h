@@ -185,6 +185,11 @@ typedef struct BerrryHost {
      * uncatchable error. A host whose JS runs off its main thread uses it to
      * stop a runaway widget on exit (docs/threading.md). NULL: never. */
     int (*js_interrupt)(void);
+    /* 1 when the caller is the host's UI/main thread while JS is meant to
+     * run elsewhere (the threaded mode every host defaults to). The engine
+     * checks it wherever JS starts and from the interrupt poll, so script
+     * code on main is caught (berrry_check_off_main). NULL: no check. */
+    int (*on_main_thread)(void);
 } BerrryHost;
 
 /* Install the host table. The pointer must stay valid for the engine's

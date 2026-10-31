@@ -15,6 +15,8 @@ enum {
     AMOTION_EVENT_ACTION_UP = 1,
     AMOTION_EVENT_ACTION_MOVE = 2,
     AMOTION_EVENT_ACTION_CANCEL = 3,
+    AMOTION_EVENT_ACTION_POINTER_DOWN = 5,
+    AMOTION_EVENT_ACTION_POINTER_UP = 6,
 };
 enum {
     AMETA_NONE = 0,
@@ -44,5 +46,8 @@ int32_t AKeyEvent_getScanCode(const AInputEvent *event);
 int32_t AKeyEvent_getMetaState(const AInputEvent *event);
 int32_t AKeyEvent_getRepeatCount(const AInputEvent *event);
 int32_t AMotionEvent_getAction(const AInputEvent *event);
+int64_t AMotionEvent_getEventTime(const AInputEvent *event);
+int64_t AKeyEvent_getEventTime(const AInputEvent *event);
+size_t AMotionEvent_getPointerCount(const AInputEvent *event);
 float AMotionEvent_getX(const AInputEvent *event, size_t pointer_index);
 float AMotionEvent_getY(const AInputEvent *event, size_t pointer_index);

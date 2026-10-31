@@ -115,7 +115,8 @@ int32_t ANativeWindow_lock(ANativeWindow *w, ANativeWindow_Buffer *b, ARect *r) 
 int32_t ANativeWindow_unlockAndPost(ANativeWindow *w) { w->presents++; return 0; }
 
 /* ---- input events ---- */
-struct AInputEvent { int type, action, code, meta; float x, y; };
+/* n pointers (0 = 1); the second one, when there is one, at (x1, y1). */
+struct AInputEvent { int type, action, code, meta; float x, y; int n; float x1, y1; };
 int32_t AInputEvent_getType(const AInputEvent *e) { return e->type; }
 int32_t AKeyEvent_getAction(const AInputEvent *e) { return e->action; }
 int32_t AKeyEvent_getKeyCode(const AInputEvent *e) { return e->code; }
@@ -123,8 +124,11 @@ int32_t AKeyEvent_getScanCode(const AInputEvent *e) { (void)e; return 0; }
 int32_t AKeyEvent_getMetaState(const AInputEvent *e) { return e->meta; }
 int32_t AKeyEvent_getRepeatCount(const AInputEvent *e) { (void)e; return 0; }
 int32_t AMotionEvent_getAction(const AInputEvent *e) { return e->action; }
-float AMotionEvent_getX(const AInputEvent *e, size_t i) { (void)i; return e->x; }
-float AMotionEvent_getY(const AInputEvent *e, size_t i) { (void)i; return e->y; }
+int64_t AMotionEvent_getEventTime(const AInputEvent *e) { (void)e; return 0; }
+int64_t AKeyEvent_getEventTime(const AInputEvent *e) { (void)e; return 0; }
+size_t AMotionEvent_getPointerCount(const AInputEvent *e) { return e->n > 1 ? (size_t)e->n : 1; }
+float AMotionEvent_getX(const AInputEvent *e, size_t i) { return i ? e->x1 : e->x; }
+float AMotionEvent_getY(const AInputEvent *e, size_t i) { return i ? e->y1 : e->y; }
 
 /* ---- jni_bridge_qjs.c (the rest is in harness_ime.c) ---- */
 void jni_bridge_init(struct android_app *app) { (void)app; }
@@ -266,6 +270,13 @@ static void motion(int action, int x, int y) {
     step();
 }
 
+/* Two fingers: pointer 0 at (x, y), pointer 1 at (x1, y1). */
+static void motion2(int action, int x, int y, int x1, int y1) {
+    AInputEvent e = { AINPUT_EVENT_TYPE_MOTION, action, 0, 0, (float)x, (float)y, 2, (float)x1, (float)y1 };
+    api->handle_input(&g_app, &e);
+    step();
+}
+
 static void tap(int x, int y) {
     motion(AMOTION_EVENT_ACTION_DOWN, x, y);
     usleep(30000);
@@ -400,6 +411,22 @@ int main(void) {
     char top[256];
     int d0 = route_depth(top, sizeof(top));
     CHECK(d0 == 1, "route session: depth %d at boot (%s)", d0, top);
+
+    /* A pinch that starts on a launcher tile, its first finger held still:
+     * the second finger cancels the tap, and that finger lifting after the
+     * pinch opens nothing either (without pinch support this is a tap). */
+    {
+        int tx = g_win.w * 17 / 100, ty = g_win.h * 20 / 100, cx = g_win.w / 2, cy = g_win.h / 2;
+        motion(AMOTION_EVENT_ACTION_DOWN, tx, ty);
+        motion2(AMOTION_EVENT_ACTION_POINTER_DOWN, tx, ty, cx, cy);
+        for (int i = 1; i <= 4; i++)
+            motion2(AMOTION_EVENT_ACTION_MOVE, tx, ty, cx + i * 20, cy + i * 20);
+        motion2(AMOTION_EVENT_ACTION_POINTER_UP, tx, ty, cx + 80, cy + 80);
+        motion(AMOTION_EVENT_ACTION_UP, tx, ty);
+        run_for(300);
+        int dp = route_depth(top, sizeof(top));
+        CHECK(dp == d0, "pinch from a launcher tile: no tap, stays at depth %d (%s)", dp, top);
+    }
 
     /* The launcher pages with the bottom-right arrow; a tile on an app page
      * opens an app. Spots are fractions of the window so any size works. */

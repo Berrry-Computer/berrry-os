@@ -53,13 +53,22 @@ static void layers_mutex_init(void) {
     pthread_mutexattr_destroy(&attr);
 }
 
+/* Holds by this thread, locking or not: the main/glue side waits on this
+ * lock (pause, window teardown, present), so JS must never run under it
+ * (berrry_check_off_main reports it). */
+static __thread int g_layers_held;
+
 static void layers_lock(void) {
     if (g_layers_locked) pthread_mutex_lock(&g_layers_mutex);
+    g_layers_held++;
 }
 
 static void layers_unlock(void) {
+    g_layers_held--;
     if (g_layers_locked) pthread_mutex_unlock(&g_layers_mutex);
 }
+
+int berrry_layers_held(void) { return g_layers_held > 0; }
 
 void berrry_layers_set_locking(int on) {
     pthread_once(&g_layers_mutex_once, layers_mutex_init);
@@ -496,6 +505,7 @@ static JSValue page_draw(JSContext *ctx, Runner *r, JSValueConst fn, int x, int 
     r->clip_enabled = 1;
     r->clip_x = x0; r->clip_y = y0;
     r->clip_w = x1 > x0 ? x1 - x0 : 0; r->clip_h = y1 > y0 ? y1 - y0 : 0;
+    berrry_check_off_main("layers callback");
     JSValue ret = JS_Call(ctx, fn, JS_UNDEFINED, 0, NULL);
     r->clip_enabled = clip_enabled;
     r->clip_x = cx; r->clip_y = cy; r->clip_w = cw; r->clip_h = ch;
@@ -543,6 +553,7 @@ static JSValue js_env_layer(JSContext *ctx, JSValueConst this_val, int argc, JSV
     if (!r->base || x < 0 || y < 0 || w <= 0 || h <= 0 ||
         x + w > r->width || y + h > r->height) {
         if (prefetch) return JS_NewBool(ctx, 0);
+        berrry_check_off_main("layers callback");
         JSValue ret = JS_Call(ctx, argv[3], JS_UNDEFINED, 0, NULL);
         if (JS_IsException(ret)) return ret;
         JS_FreeValue(ctx, ret);
@@ -779,6 +790,7 @@ LAYERS_FN(js_layers_paint) {
     target_push(r, &temp, &t);
     r->draw_offset_x = r->draw_offset_y = 0;
     r->line_width = 1;
+    berrry_check_off_main("layers callback");
     JSValue ret = JS_Call(ctx, argv[2], JS_UNDEFINED, 1, (JSValueConst *)&draw);
     target_pop(r, &t);
     r->draw_offset_x = saved_ox; r->draw_offset_y = saved_oy;

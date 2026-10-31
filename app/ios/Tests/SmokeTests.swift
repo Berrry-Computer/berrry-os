@@ -441,6 +441,42 @@ final class SmokeTests: XCTestCase {
         app.buttons["Back"].tap()
         XCTAssertTrue(app.buttons["Map"].waitForExistence(timeout: 5))
     }
+    // Drag and pinch move the map's layer texture with the fingers; tiles are
+    // redrawn when the gesture lands (pinch snaps to a whole zoom).
+    func testMapDragAndPinch() {
+        let app = XCUIApplication()
+        app.resetAuthorizationStatus(for: .location)
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launchEnvironment["BERRRY_MAP_FIXTURE"] = "1"
+        app.launchEnvironment["BERRRY_TRACE_FRAMES"] = "1"
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Map"].exists { break }
+            app.buttons["_page_next"].tap()
+        }
+        app.buttons["Map"].tap()
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        if alert.waitForExistence(timeout: 10) { alert.denyButton.tap() }
+        XCTAssertTrue(app.buttons["zoom_in"].waitForExistence(timeout: 5))
+        func shot(_ name: String) {
+            let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            a.name = name; a.lifetime = .keepAlways; add(a)
+        }
+        shot("map before")
+        let mid = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        mid.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.35)),
+                  withVelocity: 300, thenHoldForDuration: 0.3)
+        shot("map after drag")
+        app.pinch(withScale: 2.2, velocity: 1.5)
+        sleep(1)
+        shot("map after pinch out")
+        app.pinch(withScale: 0.45, velocity: -1.5)
+        sleep(1)
+        shot("map after pinch in")
+        XCTAssertTrue(app.buttons["zoom_in"].exists)
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Map"].waitForExistence(timeout: 5))
+    }
     func testWeatherLocationPermissionDenial() {
         let app = XCUIApplication()
         app.resetAuthorizationStatus(for: .location)
@@ -711,14 +747,17 @@ final class SmokeTests: XCTestCase {
     private func terminalResponsiveness(flood: Bool) {
         let app = XCUIApplication()
         app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launchEnvironment["BERRRY_MAIN_WATCHDOG"] = "1"   // worst main wait, in the app log
         app.launch()
         for _ in 0..<8 {
             if app.buttons["Terminal"].exists { break }
             if app.buttons["_page_next"].exists { app.buttons["_page_next"].tap() }
         }
         app.buttons["Terminal"].tap()
+        // A simulator with its hardware keyboard connected shows no soft keys;
+        // typeText then goes through that keyboard (and fails without focus).
         if !app.keyboards.keys["e"].waitForExistence(timeout: 3) { app.buttons["keyboard_btn"].tap() }
-        XCTAssertTrue(app.keyboards.keys["e"].waitForExistence(timeout: 5))
+        _ = app.keyboards.keys["e"].waitForExistence(timeout: 5)
         if flood { app.typeText("js -e 'for(;;)print(\"flood flood flood flood flood flood flood\")'\n") }
         Thread.sleep(forTimeInterval: 3)
         var worst = 0.0
@@ -738,6 +777,37 @@ final class SmokeTests: XCTestCase {
         print(String(format: "flood=\(flood): worst tap %.2fs, back to home %.2fs", worst, back))
         XCTAssertLessThan(worst, 3)
         XCTAssertLessThan(back, 3)
+    }
+
+    // dev/jsbusy@full spins the JS thread 2s of every 2.1s. Main must not
+    // notice: taps return as fast as idle ones, and Back lands once the
+    // current spin ends (input policy is JS, so it waits for the thread).
+    func testBusyJsKeepsMainResponsive() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launchEnvironment["BERRRY_TEST_OPEN"] = "berrry://app.jsbusy@full"
+        app.launchEnvironment["BERRRY_MAIN_WATCHDOG"] = "1"
+        app.launch()
+        XCTAssertTrue(app.buttons["back_btn"].waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 3)
+        var worst = 0.0
+        let empty = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        for _ in 0..<4 {
+            let t0 = Date()
+            empty.tap()
+            worst = max(worst, Date().timeIntervalSince(t0))
+        }
+        // Each queued tap gets its own busy frame on the JS thread; let them
+        // drain so Back is timed alone (at most one spin plus the pop).
+        Thread.sleep(forTimeInterval: 9)
+        let t0 = Date()
+        app.buttons["back_btn"].tap()
+        let home = app.buttons["_page_next"].waitForExistence(timeout: 8)
+        let back = Date().timeIntervalSince(t0)
+        XCTAssertTrue(home)
+        print(String(format: "jsbusy: worst tap %.2fs, back to home %.2fs", worst, back))
+        XCTAssertLessThan(worst, 3)
+        XCTAssertLessThan(back, 6)
     }
 
     func testConverterFieldClipboard() {

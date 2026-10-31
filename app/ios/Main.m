@@ -7,6 +7,9 @@
 #import "MapTestFixture.h"
 #import "KeyboardInput.h"
 #import "LayerPresenter.h"
+#include <dlfcn.h>
+#include <mach/mach.h>
+#include <pthread.h>
 
 @interface BerrryView : UIView
 @property(nonatomic,strong) BerrryNativeServices *nativeServices;
@@ -18,6 +21,7 @@
 @property(nonatomic) int pixelHeight;
 @property(nonatomic) BOOL ready;
 @property(nonatomic) BOOL fingerDown;
+@property(nonatomic,weak) UITouch *primaryTouch;
 // Set once berrry_start fails: later layout passes resize it, never retry.
 @property(nonatomic,strong) UILabel *startErrorLabel;
 @property(nonatomic,strong) CADisplayLink *displayLink;
@@ -69,7 +73,10 @@ static void trace_step(int kind, double ms) {
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = UIColor.whiteColor;
-        self.multipleTouchEnabled = NO;
+        // A second finger feeds the pinch recognizer; touches: follows only
+        // the first, and the recognizer cancels it once it starts.
+        self.multipleTouchEnabled = YES;
+        [self addGestureRecognizer:[[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(pinched:)]];
         self.contentMode = UIViewContentModeRedraw;
         self.accessibilityLabel = @"Berrry OS";
         self.keyboardInput = [[BerrryKeyboardInput alloc] initWithFrame:CGRectMake(0, 0, 1, 1)];
@@ -315,14 +322,33 @@ static UIColor *berrry_rgba_color(uint32_t p) {
     self.topEdge = top; self.bottomEdge = bottom;
     self.edgeColorsChanged(berrry_rgba_color(top), berrry_rgba_color(bottom));
 }
+- (void)pinched:(UIPinchGestureRecognizer *)g {
+    if (!self.ready) return;
+    UIGestureRecognizerState st = g.state;
+    int phase = st == UIGestureRecognizerStateBegan ? 0 : st == UIGestureRecognizerStateChanged ? 1 :
+                st == UIGestureRecognizerStateEnded ? 2 : st == UIGestureRecognizerStateCancelled ||
+                st == UIGestureRecognizerStateFailed ? 3 : -1;
+    if (phase < 0) return;
+    CGPoint p = [g locationInView:self];
+    berrry_pinch(phase, g.scale, p.x*self.pixelWidth/self.bounds.size.width, p.y*self.pixelHeight/self.bounds.size.height);
+}
 - (void)touches:(NSSet<UITouch *> *)touches phase:(int)phase {
     if (!self.ready) return;
+    // Only the first finger is the touch; a second one belongs to the pinch.
+    if (phase == 0) {
+        if (self.primaryTouch) return;
+        self.primaryTouch = touches.anyObject;
+    } else if (![touches containsObject:self.primaryTouch]) {
+        return;
+    }
+    UITouch *primary = self.primaryTouch;
+    if (phase >= 2) self.primaryTouch = nil;
     // Resolve the native buffer before a tap can move the runtime's caret,
     // switch a field/tab, navigate, or launch a command with the current prompt.
     if (phase == 0) [self.keyboardInput cancelComposition];
     if (phase == 2 && !self.keyboardInput.isFirstResponder) self.keyboardRequested = NO;
     self.fingerDown = phase == 0 || phase == 1;
-    CGPoint point = [touches.anyObject locationInView:self];
+    CGPoint point = [primary locationInView:self];
     // A move that only slid layers leaves the raster alone: no full-screen redraw.
     double t0 = trace_on() ? CACurrentMediaTime() : 0;
     g_trace_phase = phase;
@@ -406,6 +432,87 @@ static UIColor *berrry_rgba_color(uint32_t p) {
     berrry_key("Escape", "");
 }
 @end
+// BERRRY_MAIN_WATCHDOG=1: a background thread pings the main queue every
+// 20ms and logs the worst wait each 5s ("berrry main watchdog", also appended
+// to Documents/watchdog.log), to show that JS, WASM and terminal work never
+// hold main (docs/threading.md). A wait past 50ms also samples main's stack
+// ("berrry main stall"), so a stall names what main was doing.
+#if defined(__arm64__)
+static void main_stall_sample(thread_t main_port, double waited, FILE *out) {
+    uintptr_t pcs[32];
+    int n = 0;
+    if (thread_suspend(main_port) != KERN_SUCCESS) return;
+    arm_thread_state64_t st;
+    mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+    if (thread_get_state(main_port, ARM_THREAD_STATE64, (thread_state_t)&st, &count) == KERN_SUCCESS) {
+        pcs[n++] = (uintptr_t)arm_thread_state64_get_pc(st);
+        pcs[n++] = (uintptr_t)arm_thread_state64_get_lr(st);
+        // Frame records are {fp, lr}; main is suspended, so the chain holds still.
+        uintptr_t *fp = (uintptr_t *)arm_thread_state64_get_fp(st);
+        while (fp && ((uintptr_t)fp & 7) == 0 && n < 32) {
+            vm_size_t got = 0;
+            uintptr_t rec[2];
+            if (vm_read_overwrite(mach_task_self(), (vm_address_t)fp, sizeof(rec), (vm_address_t)rec, &got) != KERN_SUCCESS)
+                break;
+            if (!rec[1]) break;
+            pcs[n++] = rec[1];
+            if (rec[0] <= (uintptr_t)fp) break;
+            fp = (uintptr_t *)rec[0];
+        }
+    }
+    thread_resume(main_port);
+    // Symbolize after resuming: dladdr takes locks main may hold.
+    NSMutableString *line = [NSMutableString stringWithFormat:@"berrry main stall %.0f ms:", waited * 1000];
+    for (int i = 0; i < n; i++) {
+        Dl_info info;
+        uintptr_t pc = pcs[i] & 0x0000000FFFFFFFFFull;   // strip pointer auth
+        if (dladdr((void *)pc, &info) && info.dli_sname) [line appendFormat:@" %s", info.dli_sname];
+        else [line appendFormat:@" 0x%lx", (unsigned long)pc];
+    }
+    NSLog(@"%@", line);
+    if (out) { fprintf(out, "%s\n", line.UTF8String); fflush(out); }
+}
+#endif
+static void main_watchdog_start(void) {
+    int on = getenv("BERRRY_MAIN_WATCHDOG") != NULL;
+#if DEBUG
+    on = on || getenv("BERRRY_TEST_RUN") != NULL;   // every UI test measures main
+#endif
+    if (!on) return;
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/watchdog.log"];
+    FILE *out = fopen(path.fileSystemRepresentation, "a");
+    thread_t main_port = pthread_mach_thread_np(pthread_self());   // called on main
+    (void)main_port;
+    NSThread *thread = [[NSThread alloc] initWithBlock:^{
+        double worst = 0, since = CACurrentMediaTime();
+        int pings = 0;
+        for (;;) @autoreleasepool {
+            dispatch_semaphore_t seen = dispatch_semaphore_create(0);
+            double t0 = CACurrentMediaTime();
+            dispatch_async(dispatch_get_main_queue(), ^{ dispatch_semaphore_signal(seen); });
+            if (dispatch_semaphore_wait(seen, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC)) != 0) {
+#if defined(__arm64__)
+                main_stall_sample(main_port, CACurrentMediaTime() - t0, out);
+#endif
+                dispatch_semaphore_wait(seen, DISPATCH_TIME_FOREVER);
+            }
+            double t1 = CACurrentMediaTime();
+            if (t1 - t0 > worst) worst = t1 - t0;
+            pings++;
+            if (t1 - since >= 5) {
+                NSLog(@"berrry main watchdog: %d pings, worst %.1f ms", pings, worst * 1000);
+                if (out) {
+                    fprintf(out, "%.0f %d pings, worst %.1f ms\n", NSDate.date.timeIntervalSince1970, pings, worst * 1000);
+                    fflush(out);
+                }
+                worst = 0; pings = 0; since = t1;
+            }
+            [NSThread sleepForTimeInterval:0.02];
+        }
+    }];
+    thread.name = @"berrry.watchdog";
+    [thread start];
+}
 @interface BerrryDelegate : UIResponder <UIApplicationDelegate>
 @property(nonatomic,strong) UIWindow *window;
 @end
@@ -414,6 +521,7 @@ static UIColor *berrry_rgba_color(uint32_t p) {
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.rootViewController = [BerrryController new];
     [self.window makeKeyAndVisible];
+    main_watchdog_start();
     return YES;
 }
 - (BOOL)application:(UIApplication *)application openURL:(NSURL *)url options:(NSDictionary *)options {

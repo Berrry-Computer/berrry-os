@@ -58,11 +58,17 @@ cc -std=gnu11 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined \
 
 cd "$WORK"
 set +e
-HARNESS_LOG="$WORK/logcat.txt" HARNESS_OUT="$WORK/out" \
+# BERRRY_ASSERT_OFF_MAIN: any JS on the harness main thread aborts the run.
+HARNESS_LOG="$WORK/logcat.txt" HARNESS_OUT="$WORK/out" BERRRY_ASSERT_OFF_MAIN=1 \
   ASAN_OPTIONS="detect_leaks=0:abort_on_error=0" UBSAN_OPTIONS="print_stacktrace=1" \
   "$BIN" 2>"$WORK/stderr.txt"
 rc=$?
 set -e
+if grep -qE "JS on the main thread|JS under (the layers|a host) lock|terminal work on the main thread" "$WORK/stderr.txt" "$WORK/logcat.txt" 2>/dev/null; then
+  echo "FAIL  JS ran on main or under the layers lock:"
+  grep -hE "JS on the main thread|JS under (the layers|a host) lock|terminal work on the main thread" "$WORK/stderr.txt" "$WORK/logcat.txt" | head -5
+  rc=1
+fi
 if grep -qE "ERROR: AddressSanitizer|runtime error:" "$WORK/stderr.txt" "$WORK/logcat.txt" 2>/dev/null; then
   echo "FAIL  sanitizer report:"
   grep -hE -A12 "ERROR: AddressSanitizer|runtime error:" "$WORK/stderr.txt" "$WORK/logcat.txt" | head -40

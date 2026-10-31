@@ -555,6 +555,7 @@ int apply_stdlib_scale(JSContext *ctx, Runner *r) {
 }
 
 int eval_file(JSContext *ctx, const char *path, int required) {
+    berrry_check_off_main("eval");
     if (!path || !*path) {
         return 0;
     }
@@ -575,6 +576,7 @@ int eval_file(JSContext *ctx, const char *path, int required) {
 }
 
 JSValue load_commonjs(JSContext *ctx, const char *path) {
+    berrry_check_off_main("require");
     Runner *r = runner(ctx);
     char *resolved_path = realpath_or_dup(path);
     ModuleEntry *cached = find_module(r, resolved_path);
@@ -640,6 +642,7 @@ JSValue load_commonjs(JSContext *ctx, const char *path) {
 }
 
 int call_optional(JSContext *ctx, JSValueConst target, const char *name, JSValueConst arg) {
+    berrry_check_off_main(name);
     JSValue fn = JS_GetPropertyStr(ctx, target, name);
     if (JS_IsUndefined(fn) || !JS_IsFunction(ctx, fn)) {
         JS_FreeValue(ctx, fn);
@@ -665,6 +668,7 @@ int module_has_on_input(JSContext *ctx, JSValueConst target) {
 
 int call_on_input(JSContext *ctx, JSValueConst target, JSValueConst events,
                          JSValueConst env_obj, int *render_neededp, int role) {
+    berrry_check_off_main("onInput");
     if (render_neededp) {
         *render_neededp = 0;
     }
@@ -692,6 +696,7 @@ int call_on_input(JSContext *ctx, JSValueConst target, JSValueConst events,
 }
 
 int call_render(JSContext *ctx, JSValueConst target, JSValueConst ctx_obj, JSValueConst env_obj) {
+    berrry_check_off_main("render");
     JSValue fn = JS_GetPropertyStr(ctx, target, "render");
     if (!JS_IsFunction(ctx, fn)) {
         JS_FreeValue(ctx, fn);

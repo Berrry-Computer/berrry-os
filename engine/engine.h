@@ -12,6 +12,7 @@
 #ifndef BERRRY_ENGINE_H
 #define BERRRY_ENGINE_H
 
+#include <pthread.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -837,6 +838,11 @@ int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
                               int touch_x, int touch_y, const GestureTarget *target,
                               const char *touch_type,
                               int render_cleanup);
+int dispatch_pinch(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                   JSValueConst env_obj, const Options *opts, char **state_pathp,
+                   char **active_specp, char **active_widget_pathp,
+                   RouteStack *route_stack, int phase, double scale, int x, int y,
+                   const GestureTarget *target);
 int dispatch_hit_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
                               JSValueConst env_obj, const Options *opts, char **state_pathp,
                               char **active_specp, char **active_widget_pathp,
@@ -1023,6 +1029,17 @@ void berrry_layers_set_threaded(int on);
  * code that reads r->layers from another thread (lock order: this lock,
  * then any host window lock). */
 void berrry_layers_set_locking(int on);
+/* JS must never run on the host's main thread, nor under the layers lock
+ * that main waits on (docs/threading.md): logs the first offence per
+ * process; BERRRY_ASSERT_OFF_MAIN=1 aborts instead. */
+void berrry_check_off_main(const char *where);
+/* The same rule for terminal work: PTY reads, command and WASI threads. */
+void berrry_check_terminal_off_main(const char *where);
+int berrry_layers_held(void);
+/* A host lock main may wait on (window, queue, frame snapshot): hosts take it
+ * with berrry_host_lock/unlock so berrry_check_off_main sees JS run under it. */
+void berrry_host_lock(pthread_mutex_t *m);
+void berrry_host_unlock(pthread_mutex_t *m);
 void berrry_layers_lock(void);
 void berrry_layers_unlock(void);
 int berrry_layers_host_frame(Runner *r, int (*present)(const LayerSceneItem *items, int count),

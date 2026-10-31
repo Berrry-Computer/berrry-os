@@ -76,6 +76,7 @@ int kernel_load(JSContext *ctx, const Options *opts) {
 }
 
 JSValue kernel_call(JSContext *ctx, const char *name, int argc, JSValueConst *argv) {
+    berrry_check_off_main(name);
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue k = JS_GetPropertyStr(ctx, global, "__runtime");
     JS_FreeValue(ctx, global);
@@ -600,6 +601,9 @@ void set_env_input_kind(JSContext *ctx, JSValueConst env_obj, const char *hit,
     JS_SetPropertyStr(ctx, drag, "y", JS_NewInt32(ctx, 0));
     JS_SetPropertyStr(ctx, drag, "active", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, drag, "ended", JS_NewBool(ctx, 0));
+    /* The kernel already routed the cancel to the zone's owner; the widget
+     * sees no hit, or a revoked press on Back/a button/a key would act. */
+    if (cancel_kind) hit = NULL;
     JS_SetPropertyStr(ctx, input, "hit", hit && *hit ? JS_NewString(ctx, hit) : JS_UNDEFINED);
     JS_SetPropertyStr(ctx, input, "pressed", touch_active && hit && *hit ? JS_NewString(ctx, hit) : JS_UNDEFINED);
     JS_SetPropertyStr(ctx, input, "events", JS_UNDEFINED);
@@ -986,6 +990,10 @@ static JSValue js_input_event_from_env(JSContext *ctx, JSValueConst env_obj,
     JSValue drag = JS_GetPropertyStr(ctx, input, "drag");
     JS_SetPropertyStr(ctx, ev, "drag", js_copy_object_props(ctx, drag, drag_props));
     JS_FreeValue(ctx, drag);
+
+    JSValue pinch = JS_GetPropertyStr(ctx, input, "pinch");
+    if (JS_IsObject(pinch)) JS_SetPropertyStr(ctx, ev, "pinch", JS_DupValue(ctx, pinch));
+    JS_FreeValue(ctx, pinch);
 
     JS_FreeValue(ctx, input);
     return ev;
@@ -1388,6 +1396,37 @@ int dispatch_hit_input_kind(JSContext *ctx, Runner *r, JSValue *modp, JSValueCon
         fflush(stdout);
     }
     return 0;
+}
+
+/* A two-finger pinch, from a host that sees both fingers. phase 0 begin,
+ * 1 change, 2 end, 3 cancel; scale is relative to the begin, (x, y) the
+ * focal point. The widget reads env.input.pinch {active, ended, scale, x, y}
+ * on an event of kind "pinch", addressed like a drag to the owner of the
+ * zone under the focal point at begin. */
+int dispatch_pinch(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                   JSValueConst env_obj, const Options *opts, char **state_pathp,
+                   char **active_specp, char **active_widget_pathp,
+                   RouteStack *route_stack, int phase, double scale, int x, int y,
+                   const GestureTarget *target) {
+    JSValue input = JS_GetPropertyStr(ctx, env_obj, "input");
+    if (!JS_IsObject(input)) { JS_FreeValue(ctx, input); return 0; }
+    JSValue pinch = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, pinch, "active", JS_NewBool(ctx, phase < 2));
+    JS_SetPropertyStr(ctx, pinch, "ended", JS_NewBool(ctx, phase >= 2));
+    JS_SetPropertyStr(ctx, pinch, "cancelled", JS_NewBool(ctx, phase == 3));
+    JS_SetPropertyStr(ctx, pinch, "began", JS_NewBool(ctx, phase == 0));
+    JS_SetPropertyStr(ctx, pinch, "scale", JS_NewFloat64(ctx, scale > 0 ? scale : 1));
+    JS_SetPropertyStr(ctx, pinch, "x", JS_NewInt32(ctx, x));
+    JS_SetPropertyStr(ctx, pinch, "y", JS_NewInt32(ctx, y));
+    JS_SetPropertyStr(ctx, input, "pinch", pinch);
+    int rc = dispatch_hit_input_kind(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
+                                     active_specp, active_widget_pathp, route_stack,
+                                     target ? target->hit : NULL, phase < 2, x, y, target,
+                                     "pinch", 1);
+    /* Only pinch events carry it. */
+    JS_SetPropertyStr(ctx, input, "pinch", JS_UNDEFINED);
+    JS_FreeValue(ctx, input);
+    return rc;
 }
 
 int dispatch_hit_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,

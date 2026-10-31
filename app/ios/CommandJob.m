@@ -10,6 +10,8 @@
 #include <errno.h>
 #include <sys/param.h>
 
+void berrry_check_terminal_off_main(const char *where);   // engine/runtime.c
+
 @interface BerrryCommandJob () {
     int _input[2], _output[2], _errors[2];
     char _session[64];
@@ -231,6 +233,7 @@ static BOOL validCString(id value) {
     if (runner) {
         dispatch_block_t launch = ^{
             NSThread *thread = [[NSThread alloc] initWithBlock:^{ @autoreleasepool {
+                berrry_check_terminal_off_main("embedded command");
                 [job runEmbedded];
                 dispatch_group_leave(job->_completion);
             } }];
@@ -246,6 +249,7 @@ static BOOL validCString(id value) {
         return job;
     }
     dispatch_async(commandQueue(), ^{ @autoreleasepool {
+        berrry_check_terminal_off_main("command");   // ios_system: shell, wasm3/WASI tools
         [job run:command directory:directory];
         dispatch_group_leave(job->_completion);
     } });

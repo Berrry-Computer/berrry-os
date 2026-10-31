@@ -101,6 +101,9 @@ static id call_terminal(NSString *operation, NSArray *arguments) {
     BerrryNativeHandler handler = native_handler;
     if (!handler) return nil;
     __block id result = nil;
+    // The caller (the JS thread) waits here, so main never may: the session
+    // pump and line editor run on the terminal queue.
+    berrry_check_terminal_off_main("terminal call");
     dispatch_sync(terminal_queue(), ^{ result = handler(operation, arguments); });
     return result;
 }
@@ -184,9 +187,9 @@ static long long battery_checked_ms;
  * Unknown (simulator, Foundation-only hosts) is null, never a guessed level. */
 static void refresh_system_info(void) {
     // Cheap and user-visible: an iPad keyboard can be attached at any moment.
-    id hardware = call_native(@"keyboard.hardware", @[]);
-    if (hardware) {
-        JSValue keyboard = JS_NewBool(context, [hardware boolValue]);
+    int hardware = berrry_ios_hardware_keyboard();
+    if (hardware >= 0) {
+        JSValue keyboard = JS_NewBool(context, hardware);
         JSValue system = JS_GetPropertyStr(context, environment, "system");
         JSValue caps = JS_GetPropertyStr(context, environment, "capabilities");
         if (JS_IsObject(system)) JS_SetPropertyStr(context, system, "hardwareKeyboard", JS_DupValue(context, keyboard));
@@ -243,6 +246,9 @@ static int start_impl(const char *resources, const char *documents, int width, i
     // falls back to fonts/default.ttf when it is missing.
     options.font_path = join_path(resources, "fonts/Inter-Regular.ttf");
     options.fonts_dir = join_path(resources, "fonts");
+#ifdef DEBUG
+    setenv("BERRRY_ASSERT_OFF_MAIN", "1", 0);   /* JS on main aborts a debug build */
+#endif
     berrry_engine_set_host(ios_host());
     if (initialize_runner(&engine, &options) != 0) return -1;
     if (create_js_context(&engine, &runtime, &context) != 0) return -1;
@@ -400,6 +406,22 @@ static int touch_impl(int phase, int x, int y) {
     repaint();
     return 1;
 }
+static GestureTarget pinch_target;
+static int pinch_impl(int phase, double scale, int x, int y) {
+    if (!context) return 0;
+    // The second finger ends the one-finger gesture (UIKit cancels it too).
+    if (phase == 0) {
+        if (touching) touch_impl(3, down_x, down_y);
+        gesture_target_at(&engine, x, y, &pinch_target);
+    }
+    engine.drew_anything = 0;
+    dispatch_pinch(context, &engine, &module, drawing, environment, &options,
+        &state_path, &spec, &widget_path, &routes, phase, scale, x, y, &pinch_target);
+    set_env_input(context, environment, NULL, 0, 0, 0);
+    if (phase < 2 || berrry_layers_wait_ms(&engine) >= 0) return engine.drew_anything;
+    repaint();
+    return 1;
+}
 static int key_impl(const char *key, const char *text) {
     if (!context) return 0;
     // Use the engine's existing key delivery, including focus and default Back.
@@ -554,7 +576,7 @@ static void publish(int pixels_changed) {
         for (int i = 0; i < count; i++) zone_label(engine.hit_zones[i].id, labels[i], sizeof(labels[i]));
     int resized = frame_w != engine.width || frame_h != engine.height || !frame_pixels;
     pixels_changed = pixels_changed || resized || base_version != frame_base_version;
-    pthread_mutex_lock(&frame_lock);
+    berrry_host_lock(&frame_lock);
     if (resized) {
         free(frame_pixels);
         frame_pixels = (uint32_t *)malloc((size_t)engine.width * engine.height * 4);
@@ -577,7 +599,7 @@ static void publish(int pixels_changed) {
         }
         snap_zone_count = count;
     }
-    pthread_mutex_unlock(&frame_lock);
+    berrry_host_unlock(&frame_lock);
     atomic_store(&js_wants_frames, berrry_layers_wait_ms(&engine) >= 0);
     if (pixels_changed) notify_main();
 }
@@ -616,6 +638,9 @@ void berrry_tick(void) {
 void berrry_touch(int phase, int x, int y) {
     js_post(^{ publish(touch_impl(phase, x, y)); });
 }
+void berrry_pinch(int phase, double scale, int x, int y) {
+    js_post(^{ publish(pinch_impl(phase, scale, x, y)); });
+}
 void berrry_key(const char *key, const char *text) {
     NSString *k = [NSString stringWithUTF8String:key ?: ""], *t = [NSString stringWithUTF8String:text ?: ""];
     js_post(^{ publish(key_impl(k.UTF8String, t.UTF8String) || 1); });
@@ -641,7 +666,7 @@ static int present_threaded(const LayerSceneItem *items, int count) {
         if (!grown) return 0;
         copy = grown; cap = count;
     }
-    pthread_mutex_lock(&frame_lock);
+    berrry_host_lock(&frame_lock);
     int ok = 1;
     for (int i = 0; i < count && ok; i++) {
         copy[i] = items[i];
@@ -653,7 +678,7 @@ static int present_threaded(const LayerSceneItem *items, int count) {
         copy[i].texture_version = frame_serial;
     }
     if (ok) ok = berrry_layer_presenter_present(copy, count);
-    pthread_mutex_unlock(&frame_lock);
+    berrry_host_unlock(&frame_lock);
     return ok;
 }
 int berrry_host_frame(int *wants_frames) {
@@ -666,71 +691,71 @@ int berrry_host_frame(int *wants_frames) {
 }
 
 int berrry_frame_lock(const uint32_t **pixels, int *width, int *height) {
-    pthread_mutex_lock(&frame_lock);
+    berrry_host_lock(&frame_lock);
     *pixels = frame_pixels; *width = frame_w; *height = frame_h;
     return frame_pixels != NULL;
 }
-void berrry_frame_unlock(void) { pthread_mutex_unlock(&frame_lock); }
+void berrry_frame_unlock(void) { berrry_host_unlock(&frame_lock); }
 int berrry_pixel_gray(int x, int y) {
-    pthread_mutex_lock(&frame_lock);
+    berrry_host_lock(&frame_lock);
     int gray = frame_pixels && x >= 0 && y >= 0 && x < frame_w && y < frame_h
              ? raster_gray(frame_pixels[(size_t)y * frame_w + x]) : -1;
-    pthread_mutex_unlock(&frame_lock);
+    berrry_host_unlock(&frame_lock);
     return gray;
 }
 /* The strings below are main's copies, valid until its next call. */
 const char *berrry_route(void) {
     static char route[256];
-    pthread_mutex_lock(&frame_lock);
+    berrry_host_lock(&frame_lock);
     memcpy(route, snap_route, sizeof(route));
-    pthread_mutex_unlock(&frame_lock);
+    berrry_host_unlock(&frame_lock);
     return route;
 }
 const char *berrry_keyboard_owner(void) {
     /* Focus is the input kernel's (lib/_runtime.js), copied out per job. */
     static char owner[OWNER_ID_LEN];
-    pthread_mutex_lock(&frame_lock);
+    berrry_host_lock(&frame_lock);
     memcpy(owner, snap_owner, sizeof(owner));
-    pthread_mutex_unlock(&frame_lock);
+    berrry_host_unlock(&frame_lock);
     return owner;
 }
 int berrry_native_keyboard_visible(void) {
-    pthread_mutex_lock(&frame_lock);
+    berrry_host_lock(&frame_lock);
     int visible = snap_keyboard_visible;
-    pthread_mutex_unlock(&frame_lock);
+    berrry_host_unlock(&frame_lock);
     return visible;
 }
 const char *berrry_native_keyboard_mode(void) {
     static char mode[32];
-    pthread_mutex_lock(&frame_lock);
+    berrry_host_lock(&frame_lock);
     memcpy(mode, snap_keyboard_mode, sizeof(mode));
-    pthread_mutex_unlock(&frame_lock);
+    berrry_host_unlock(&frame_lock);
     return mode[0] ? mode : "text";
 }
 int berrry_zone_count(void) {
-    pthread_mutex_lock(&frame_lock);
+    berrry_host_lock(&frame_lock);
     int count = snap_zone_count;
-    pthread_mutex_unlock(&frame_lock);
+    berrry_host_unlock(&frame_lock);
     return count;
 }
 const char *berrry_zone(int index, int *x, int *y, int *w, int *h) {
     static char id[HIT_ID_LEN];
-    pthread_mutex_lock(&frame_lock);
+    berrry_host_lock(&frame_lock);
     id[0] = 0; *x = *y = *w = *h = 0;
     if (index >= 0 && index < snap_zone_count) {
         HitZone *zone = &snap_zones[index].zone;
         *x = zone->x; *y = zone->y; *w = zone->w; *h = zone->h;
         memcpy(id, zone->id, sizeof(id));
     }
-    pthread_mutex_unlock(&frame_lock);
+    berrry_host_unlock(&frame_lock);
     return id;
 }
 const char *berrry_zone_label(int index) {
     static char label[128];
-    pthread_mutex_lock(&frame_lock);
+    berrry_host_lock(&frame_lock);
     label[0] = 0;
     if (index >= 0 && index < snap_zone_count) memcpy(label, snap_zones[index].label, sizeof(label));
-    pthread_mutex_unlock(&frame_lock);
+    berrry_host_unlock(&frame_lock);
     return label;
 }
 
@@ -1054,6 +1079,10 @@ static void ios_term_resize(BerrryTerminal *t, int cols, int rows) {
 static int ios_term_execute(BerrryTerminal *t, const char *argv_json) {
     return berrry_ios_term_execute(t->master_fd, argv_json);
 }
+/* Threaded (the default), JS belongs on berrry.js; BERRRY_JS_THREAD=0 puts
+ * it on main on purpose, so there is nothing to check. */
+static int ios_on_main_thread(void) { return js_loop && pthread_main_np(); }
+
 static const BerrryHost *ios_host(void) {
     static const BerrryHost host = {
         .name = "ios",
@@ -1081,6 +1110,7 @@ static const BerrryHost *ios_host(void) {
         .term_resize = ios_term_resize,
         .term_execute = ios_term_execute,
         .term_write_returns_status = 1,
+        .on_main_thread = ios_on_main_thread,
     };
     return &host;
 }

@@ -3187,6 +3187,7 @@ function applyInputEvent(env, ev) {
     'startX', 'startY', 'x', 'y', 'prevX', 'prevY',
     'timeMs', 'prevTimeMs', 'active', 'ended'
   ]);
+  input.pinch = ev.pinch || null;
   env.input = input;
   return env.input;
 }

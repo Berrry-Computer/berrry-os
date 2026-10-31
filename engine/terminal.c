@@ -769,6 +769,7 @@ static int term_start(BerrryTerminal *t, const char *requested_shell) {
 
 int term_read_pending(BerrryTerminal *t) {
     if (!t || t->master_fd < 0) return 0;
+    berrry_check_terminal_off_main("pty read");
     int total = 0;
     unsigned char buf[4096];
     /* A child writing as fast as we read (yes, cat of a big file) must not
