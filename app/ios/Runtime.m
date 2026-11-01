@@ -78,7 +78,8 @@ void berrry_set_native_request_handler(BerrryNativeRequestHandler handler) { nat
 static id call_native(NSString *operation, NSArray *arguments) {
     BerrryNativeHandler handler = native_handler;
     if (!handler) return nil;
-    if (NSThread.isMainThread) return handler(operation, arguments);
+    // PCM owns its own queue (PCMPlayer.h): starting the audio engine must not hold main.
+    if (NSThread.isMainThread || [operation hasPrefix:@"pcm."]) return handler(operation, arguments);
     __block id result = nil;
     dispatch_sync(dispatch_get_main_queue(), ^{ result = handler(operation, arguments); });
     return result;
@@ -882,7 +883,7 @@ static JSValue native_request(JSContext *ctx, JSValueConst self, int argc, JSVal
     };
     NSArray *args = arguments ?: @[];
     // Services start on main (UIKit, CoreLocation); the reply comes back here.
-    if (NSThread.isMainThread) request(operation, args, completion);
+    if (NSThread.isMainThread || [operation isEqual:@"pcm.write"]) request(operation, args, completion);
     else dispatch_async(dispatch_get_main_queue(), ^{ request(operation, args, completion); });
     return promise;
 }

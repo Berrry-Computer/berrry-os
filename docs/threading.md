@@ -178,6 +178,14 @@ waited at most 2.5ms from wakeup to running, and its longest slice
 flood taps measured earlier are the JS thread's frame plus the screencap
 polling floor (171-362ms idle), not main.
 
+Rerun on the current build (2026-11-01, layers display-thread trylock in):
+the flood left main at 141ms CPU, longest run 4.5ms, worst wakeup wait
+2.6ms, no wait over 16ms; `berrry.js` 14.3s, runs up to 130ms. An app sweep
+(33 apps opened, tapped and closed in three 40s traces) kept main's runs at
+2.4-10.2ms and its waits under 8.1ms, while `berrry.js` ran up to 197ms. The
+one long main slice was the browser's `WebViewChromium.init` (150ms), which
+Android requires on the UI thread; it is WebView setup, not JS.
+
 On the iPad (2026-10-30) the stall stacks named one real stall: 1.4-1.6s
 at every launch, main inside `GCControllerManagerInit` (an IPC to the HID
 server), started by the JS thread's per-frame `keyboard.hardware` native call
@@ -187,6 +195,18 @@ connect/disconnect notifications, read by the JS thread without a hop
 (`berrry_ios_hardware_keyboard`). After it the worst wait in the three
 responsiveness tests was 60ms, and every stack over 50ms was XCTest's own
 accessibility snapshot; none had a QuickJS, terminal or WASM frame.
+
+The full UI suite with the watchdog on in every test (the sampler also takes
+the `berrry.js` stack) found one more: main's display tick waiting in
+`berrry_layers_host_frame` on the layers lock while the JS thread ran the
+software compositor under it (`compose_damage` from `layers_frame_end` or a
+nav slide's snapshot), 50ms+ each. The display thread now try-locks and
+skips that vsync. Rerun: 47 tests, 0 failures, no main stack in the layers
+lock. Two native stalls remained and are fixed: the camera preview layer's
+`session =` (330-530ms, AVFoundation IPC) is now set while the session is
+still empty, and `pcm.*` no longer hops to main (`BerrryPCMPlayer` owns its
+engine on a private serial queue; `pcm.start` was about 150ms). Rerun of the
+Chords and Camera tests: worst main wait 33ms, no stall sampled.
 
 Under jsbusy, taps wait for the JS thread: Back takes one spin plus the pop
 (A142 1.0-3.2s), and each tap already queued gets its own busy frame first.

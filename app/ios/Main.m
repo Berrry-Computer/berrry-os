@@ -438,18 +438,18 @@ static UIColor *berrry_rgba_color(uint32_t p) {
 // hold main (docs/threading.md). A wait past 50ms also samples main's stack
 // ("berrry main stall"), so a stall names what main was doing.
 #if defined(__arm64__)
-static void main_stall_sample(thread_t main_port, double waited, FILE *out) {
-    uintptr_t pcs[32];
+/* Suspend one thread, walk its frame-pointer chain, resume. */
+static int thread_stack(thread_t port, uintptr_t *pcs, int max) {
     int n = 0;
-    if (thread_suspend(main_port) != KERN_SUCCESS) return;
+    if (thread_suspend(port) != KERN_SUCCESS) return 0;
     arm_thread_state64_t st;
     mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
-    if (thread_get_state(main_port, ARM_THREAD_STATE64, (thread_state_t)&st, &count) == KERN_SUCCESS) {
+    if (thread_get_state(port, ARM_THREAD_STATE64, (thread_state_t)&st, &count) == KERN_SUCCESS) {
         pcs[n++] = (uintptr_t)arm_thread_state64_get_pc(st);
         pcs[n++] = (uintptr_t)arm_thread_state64_get_lr(st);
-        // Frame records are {fp, lr}; main is suspended, so the chain holds still.
+        // Frame records are {fp, lr}; the thread is suspended, so the chain holds still.
         uintptr_t *fp = (uintptr_t *)arm_thread_state64_get_fp(st);
-        while (fp && ((uintptr_t)fp & 7) == 0 && n < 32) {
+        while (fp && ((uintptr_t)fp & 7) == 0 && n < max) {
             vm_size_t got = 0;
             uintptr_t rec[2];
             if (vm_read_overwrite(mach_task_self(), (vm_address_t)fp, sizeof(rec), (vm_address_t)rec, &got) != KERN_SUCCESS)
@@ -460,15 +460,43 @@ static void main_stall_sample(thread_t main_port, double waited, FILE *out) {
             fp = (uintptr_t *)rec[0];
         }
     }
-    thread_resume(main_port);
-    // Symbolize after resuming: dladdr takes locks main may hold.
-    NSMutableString *line = [NSMutableString stringWithFormat:@"berrry main stall %.0f ms:", waited * 1000];
+    thread_resume(port);
+    return n;
+}
+// Symbolize after resuming: dladdr takes locks the thread may hold.
+static void append_stack(NSMutableString *line, const uintptr_t *pcs, int n) {
     for (int i = 0; i < n; i++) {
         Dl_info info;
         uintptr_t pc = pcs[i] & 0x0000000FFFFFFFFFull;   // strip pointer auth
         if (dladdr((void *)pc, &info) && info.dli_sname) [line appendFormat:@" %s", info.dli_sname];
         else [line appendFormat:@" 0x%lx", (unsigned long)pc];
     }
+}
+/* The JS thread's port, found by name: main can wait on it (a lock it holds). */
+static thread_t js_thread_port(void) {
+    static thread_t port;
+    if (port) return port;
+    thread_act_array_t threads;
+    mach_msg_type_number_t count = 0;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) return 0;
+    for (mach_msg_type_number_t i = 0; i < count; i++) {
+        char name[64] = "";
+        pthread_t pt = pthread_from_mach_thread_np(threads[i]);
+        if (!port && pt && pthread_getname_np(pt, name, sizeof(name)) == 0 && !strcmp(name, "berrry.js"))
+            port = threads[i];
+        else mach_port_deallocate(mach_task_self(), threads[i]);
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof(thread_t));
+    return port;
+}
+static void main_stall_sample(thread_t main_port, double waited, FILE *out) {
+    uintptr_t pcs[32], js[32];
+    int n = thread_stack(main_port, pcs, 32);
+    thread_t js_port = js_thread_port();
+    int jn = js_port ? thread_stack(js_port, js, 32) : 0;
+    NSMutableString *line = [NSMutableString stringWithFormat:@"berrry main stall %.0f ms:", waited * 1000];
+    append_stack(line, pcs, n);
+    if (jn) { [line appendString:@" | js:"]; append_stack(line, js, jn); }
     NSLog(@"%@", line);
     if (out) { fprintf(out, "%s\n", line.UTF8String); fflush(out); }
 }

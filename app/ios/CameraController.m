@@ -78,6 +78,11 @@
     AVCaptureDeviceInput *input = device ? [AVCaptureDeviceInput deviceInputWithDevice:device error:&error] : nil;
     if (!input) { [self publish:@"error" error:error.localizedDescription ?: @"Camera unavailable"]; return; }
     AVCaptureSession *session = [AVCaptureSession new];
+    // Attach the preview while the session is still empty: that is cheap on
+    // main. Attached after configuration it held main 330-530ms on an iPad
+    // (the layer's connection forms there); now it forms on this queue.
+    // This queue waits for main, never the reverse (nothing syncs onto it).
+    dispatch_sync(dispatch_get_main_queue(), ^{ ((AVCaptureVideoPreviewLayer *)self.previewView.layer).session = session; });
     AVCapturePhotoOutput *output = [AVCapturePhotoOutput new];
     [session beginConfiguration]; session.sessionPreset = AVCaptureSessionPresetPhoto;
     if (![session canAddInput:input]) { [session commitConfiguration]; [self publish:@"error" error:@"Camera input unavailable"]; return; }
@@ -96,10 +101,7 @@
     [session commitConfiguration];
     self.device = device; self.output = output; self.session = session;
     [self applyExposure];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        ((AVCaptureVideoPreviewLayer *)self.previewView.layer).session = session;
-        [self.previewView setNeedsLayout];
-    });
+    dispatch_async(dispatch_get_main_queue(), ^{ [self.previewView setNeedsLayout]; });
     [session startRunning];
     [self publish:session.isRunning ? @"ready" : @"error" error:session.isRunning ? nil : @"Camera could not start"];
 }

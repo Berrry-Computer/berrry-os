@@ -1019,8 +1019,9 @@ int berrry_layers_frame(Runner *r);
 /* Threaded hosts (JS on its own thread, docs/threading.md): set before the
  * first env.layers call. The JS thread then never presents; the host's display
  * thread calls berrry_layers_host_frame() each vsync to advance the clock and
- * present (1 shown, 0 nothing, -1 software frame needed, done on the JS
- * thread's next tick), and *animating says whether the clock is running.
+ * present (1 shown, 0 nothing or the JS thread holds the lock, -1 software
+ * frame needed, done on the JS thread's next tick), and *animating says
+ * whether to call again next vsync. It never blocks on the JS thread.
  * base_version: what the presenter's base-backed items will be stamped with. */
 void berrry_layers_set_threaded(int on);
 /* Hosts whose JS thread is not the thread that owns the window (Android:

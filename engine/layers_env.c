@@ -33,8 +33,8 @@ static int g_layers_in_frame;
 /* Threaded hosts (iOS: JS on its own thread, the layer clock and Core
  * Animation on main; docs/threading.md). One recursive lock guards the engine
  * pointer and the model between the JS thread and berrry_layers_host_frame(),
- * held per env.layers call and per frame step, never across a JS render, so
- * the clock never waits for JS to finish drawing. The JS thread never calls
+ * held per env.layers call and per frame step, never across a JS render; the
+ * display thread only try-locks it, so main never waits on the JS thread. The JS thread never calls
  * the host presenter: it marks the scene and main presents it. Every other
  * host is single-threaded here and the lock is a no-op. */
 static int g_layers_threaded, g_layers_locked;
@@ -1564,7 +1564,13 @@ int berrry_layers_host_frame(Runner *r, int (*present)(const LayerSceneItem *ite
     static int cap;
     if (animating) *animating = 0;
     if (!g_layers_threaded || !r || !present) return 0;
-    pthread_mutex_lock(&g_layers_mutex);
+    /* Never wait here: the JS thread holds the lock through a software
+     * composite (frame end, a nav slide's snapshot), which took 50ms+ on an
+     * iPad. Skip this vsync instead and ask for the next one. */
+    if (pthread_mutex_trylock(&g_layers_mutex) != 0) {
+        if (animating) *animating = 1;
+        return 0;
+    }
     int shown = 0;
     if (g_takedown_pending) {
         g_takedown_pending = 0;

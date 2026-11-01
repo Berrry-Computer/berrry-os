@@ -42,11 +42,11 @@ int berrry_ios_hardware_keyboard(void) { return atomic_load(&hardware_keyboard);
 @property(nonatomic,strong) NSDictionary *documentStatus;
 @property(nonatomic,strong) BerrryAudioPlayer *audio;
 @property(nonatomic,strong) BerrryAudioCapture *microphone;
-@property(nonatomic,strong) BerrryPCMPlayer *pcm;
+@property(atomic,strong) BerrryPCMPlayer *pcm;   // pcm.* run on the JS thread
 @property(nonatomic,strong) BerrryAlarmProvider *alarms;
 @property(nonatomic,strong) BerrryHapticController *haptics;
 @property(nonatomic,copy) NSDictionary *pendingAlarmNotification;
-@property(nonatomic) BOOL frameRequestedPCM;
+@property(atomic) BOOL frameRequestedPCM;
 @property(nonatomic) BOOL frameRequestedMicrophone;
 @property(nonatomic,strong) BerrryLocationProvider *location;
 @property(nonatomic,strong) BerrryLightController *light;
@@ -418,10 +418,11 @@ static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
     }
     if ([operation isEqual:@"location.providers"]) return @[@"corelocation"];
     if ([operation hasPrefix:@"pcm."]) {
+        // Called on the JS thread (call_native), never main: see PCMPlayer.h.
         self.frameRequestedPCM = YES;
-        if (!self.pcm) self.pcm = [BerrryPCMPlayer new];
+        @synchronized (self) { if (!self.pcm) self.pcm = [BerrryPCMPlayer new]; }
         if ([operation isEqual:@"pcm.start"]) {
-            [self.audio perform:@"pause" arguments:@[]]; [self.microphone stop];
+            dispatch_async(dispatch_get_main_queue(), ^{ [self.audio perform:@"pause" arguments:@[]]; [self.microphone stop]; });
             return [self.pcm start];
         }
         if ([operation isEqual:@"pcm.stop"]) [self.pcm stop];
