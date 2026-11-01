@@ -316,6 +316,11 @@ the control script finds the runner with `pgrep -f berrry-js-runner`, so an
 ssh command line containing that string is taken for the runner (and killed
 by `stop`).
 
+Rerun on the current build (2026-11-01, extension d46f9fff installed over
+USBNet): 10 s of `yes` into the terminal's PTY left the main task at 0
+utime/stime ticks, while the runner thread took 961 (it drains the PTY and
+renders); SIGTERM under the flood still stopped the service in 300 ms.
+
 ## Terminals everywhere
 
 The PTY drain (`term_read_pending`, `engine/terminal.c`) reads at most 256 KB
