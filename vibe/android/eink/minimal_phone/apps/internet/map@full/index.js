@@ -24,6 +24,7 @@ var _mapRect = null;     // {top, h} of the map area, from the last render
 var _gest = null;        // live drag {dx, dy} or pinch {k, f0x, f0y, fx, fy}
 var _holdUntil = 0;      // a pinch is settling onto its whole zoom
 var _lastMissing = 0;
+var _texView = '', _texReady = 0, _texZones = [], _reuseTex = false;  // what _mapTex shows
 
 function mapLayered(env) {
   var L = env.layers;
@@ -260,15 +261,15 @@ function toScreen(lat, lon, cx, cy, zoom, W, H) {
 // Vector tiles covering the view, drawn by lib/_maprender.js. Tile servers
 // cut 512px tiles, so the data zoom is one below the 256px view zoom (and
 // overzoomed past the source's maxzoom). Returns how many tiles are not on
-// screen yet (fetching, or waiting for next frame's decode).
+// screen yet (fetching, or still decoding). ctx null only counts the tiles
+// ready to draw (and advances their decodes) into _frameTiles.ready.
+var _frameTiles = null;  // { until, deferred, ready }: this frame's decode budget
 function drawTiles(ctx, env, s, W, mapH, mapTop, labelBottom, boxes) {
   var st = maptiles.status(env);
   var dz = Math.max(st.minzoom, Math.min(st.maxzoom, s.zoom - 1));
   var size = TILE_SIZE * Math.pow(2, s.zoom - dz);
   var x0 = s.cx - W / 2, y0 = s.cy - mapH / 2;
-  // Decoding is the slow part on device (~0.5s for a downtown tile); a 600x800
-  // view needs at most 4, a bigger canvas finishes on the next frame.
-  var budget = { decodes: 4 };
+  var budget = _frameTiles || { until: Date.now() + 250 };
   var list = [], missing = 0;
   var tx0 = Math.floor(x0 / size), tx1 = Math.floor((x0 + W - 1) / size);
   var ty0 = Math.floor(y0 / size), ty1 = Math.floor((y0 + mapH - 1) / size);
@@ -280,9 +281,9 @@ function drawTiles(ctx, env, s, W, mapH, mapTop, labelBottom, boxes) {
       else missing++;
     }
   }
-  if (list.length) maprender.draw(ctx, env, list, { zoom: s.zoom, top: mapTop, bottom: labelBottom, boxes: boxes,
-                                     w: W, h: mapTop + mapH });
-  if (budget.deferred) env.timeout(50);
+  budget.ready = list.length;
+  if (ctx && list.length) maprender.draw(ctx, env, list, { zoom: s.zoom, top: mapTop, bottom: labelBottom, boxes: boxes,
+                                            w: W, h: mapTop + mapH });
   return missing;
 }
 
@@ -539,6 +540,11 @@ module.exports = {
     finishLocate(s);
 
     var layered = mapLayered(env);
+    // Decoding is the slow part (100ms+ for a downtown tile on a phone). On a
+    // VSYNC host the finger moves the map through onInput, so a frame decodes
+    // for a few ms and the rest continues next frame; e-ink frames are rare
+    // and each one is a full refresh, so they decode more at once.
+    _frameTiles = { until: Date.now() + (layered ? 8 : 250), deferred: false, ready: 0 };
     var hdrY = 0;
     if (layered) {
       // The header gets its own top card, painted first for its height: the
@@ -565,6 +571,7 @@ module.exports = {
       var zones = [];
       _lastMissing = drawMapArea(ctx, env, s, W, L.mapH, L.mapTop, L.labelBottom, zones);
       ctx.unclip();
+      if (_frameTiles.deferred) env.timeout(50);
       for (var zi = 0; zi < zones.length; zi++) env.hitZone(zones[zi][0], zones[zi][1], zones[zi][2], zones[zi][3], zones[zi][4]);
       drawMapOverlays(ctx, env, s, L, _lastMissing, tileStatus);
       return;
@@ -576,9 +583,20 @@ module.exports = {
     if (_holdUntil && Date.now() >= _holdUntil) _holdUntil = 0;
     env.layers.card('map', { w: texW, h: texH, cx: vcx, cy: vcy, radius: 0, z: 0,
                              fill: '#ffffff', border: '#ffffff' });
-    if (_gest || _holdUntil) {
-      // Mid-gesture (a timer frame) or settling: keep the moving texture.
+    var view = s.zoom + ',' + s.cx + ',' + s.cy + ',' + texW + ',' + texH;
+    if (!_gest && !_holdUntil && _mapTex && view === _texView) {
+      // A tile still decoding: unless one finished, the texture already
+      // shows everything there is, and repainting it costs more than a slice.
+      drawTiles(null, env, s, texW, texH, 0, 0, null);
+      if (_frameTiles.deferred && _frameTiles.ready === _texReady) _reuseTex = true;
+    }
+    if (_gest || _holdUntil || _reuseTex) {
+      // Mid-gesture (a timer frame), settling, or decoding: keep the texture.
       if (_mapTex) env.layers.useTexture('map', _mapTex);
+      if (_reuseTex) {
+        env.layers.to('map', { cx: vcx, cy: vcy, scale: 1, duration: 0 });
+        for (var rz = 0; rz < _texZones.length; rz++) env.hitZone.apply(env, _texZones[rz]);
+      }
     } else {
       var mapZones = [];
       var texLabelBottom = L.labelBottom - (L.mapTop - m);
@@ -587,13 +605,19 @@ module.exports = {
         c.fillRect(0, 0, texW, texH);
         _lastMissing = drawMapArea(c, env, s, texW, texH, 0, texLabelBottom, mapZones);
       }, _mapTex);
+      _texView = view; _texReady = _frameTiles.ready;
       if (_mapTex) env.layers.useTexture('map', _mapTex);
       env.layers.to('map', { cx: vcx, cy: vcy, scale: 1, duration: 0 });
+      _texZones = [];
       for (var mz = 0; mz < mapZones.length; mz++) {
         var zz = mapZones[mz];
+        _texZones.push([zz[0] - m, zz[1] + L.mapTop - m, zz[2], zz[3], zz[4]]);
         env.hitZone(zz[0] - m, zz[1] + L.mapTop - m, zz[2], zz[3], zz[4]);
       }
     }
+    _reuseTex = false;
+    // The rest of a deferred decode, soon: input runs in between.
+    if (_frameTiles.deferred) env.timeout(16);
     // Floating controls over the map, transparent elsewhere.
     _uiTex = paintTex(env, W, H, function (c) {
       drawMapOverlays(c, env, s, L, _lastMissing, tileStatus);
@@ -610,6 +634,7 @@ module.exports = {
     env.cancelTimers();
     if (env.layers && env.layers.discard) env.layers.discard('map');
     _mapTex = _uiTex = _hdrTex = 0; _gest = null; _holdUntil = 0; _mapRect = null;
+    _texView = ''; _texZones = [];
     maptiles.release();
     _pins = null;
   }

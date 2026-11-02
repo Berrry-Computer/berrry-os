@@ -2,6 +2,7 @@
 //
 //   var tiles = require('./_maptiles.js');
 //   var t = tiles.get(env, z, x, y, budget, near);   // decoded tile (lib/_mvt.js shape) or null
+//   budget = { until: Date.now() + ms }               // how long this frame may decode
 //   tiles.status(env)                  // { loading, error, attribution, maxzoom }
 //   tiles.reserve(n)                   // keep at least n decoded (tiles in the view)
 //
@@ -46,6 +47,8 @@ var _order = [];            // LRU keys, oldest first
 var _inflight = {};         // key -> true
 var _inflightN = 0;
 var _failed = {};           // key -> time of last failure
+var _jobs = {};             // dkey -> { dec, frame }: decodes still in progress
+var _frame = 0;
 var _lastError = null;
 var _writes = 0;
 var _capacity = MAX_DECODED;
@@ -146,6 +149,7 @@ function fetchTile(env, src, z, x, y, key) {
       env.fs.writeBytes(tilePath(key), res.bytes);
       delete _decoded[key];   // a refetch replaces a stale decode
       delete _decoded[key + '+'];
+      delete _jobs[key]; delete _jobs[key + '+'];
       if (++_writes % 20 === 0) evictDisk(env);
       return;
     }
@@ -159,8 +163,10 @@ function fetchTile(env, src, z, x, y, key) {
 }
 
 // Decoded tile z/x/y (z already clamped to the source's zooms), or null.
-// budget = { decodes: n } caps how many tiles one frame decodes from disk;
-// get() returns null past it and the caller repaints for the rest.
+// budget = { until: epoch ms } is when this frame stops decoding: a tile
+// decodes in slices (lib/_mvt.js decoder) across frames, so the JS thread is
+// back for input within a few ms; get() then sets budget.deferred and the
+// caller repaints later for the rest. No budget decodes in one go.
 // near: also decode buildings and POIs.
 function get(env, z, x, y, budget, near) {
   var n = 1 << z;
@@ -170,33 +176,48 @@ function get(env, z, x, y, budget, near) {
   var dkey = near ? key + '+' : key;
   if (_decoded[dkey]) { remember(dkey, _decoded[dkey]); return _decoded[dkey]; }
   var src = source(env);
-  var st = env.fs.stat(tilePath(key));
-  if (st && !st.isDir && st.size > 0) {
-    if (src && now() - st.mtime > TTL_MS) fetchTile(env, src, z, x, y, key);
-    if (budget && budget.decodes <= 0) { budget.deferred = true; return null; }
-    var bytes = env.fs.readBytes(tilePath(key));
-    if (bytes) {
-      if (budget) budget.decodes--;
-      var tile;
-      try { tile = mvt.decode(bytes, near ? LAYERS_NEAR : LAYERS); } catch (e) {
-        env.log('maptiles: decode ' + key + ' failed: ' + e);
-        // Out of memory is ours, not the file's: drop decoded tiles instead.
-        if (String(e).indexOf('memory') >= 0) release();
-        else env.fs.unlink(tilePath(key));
-        return null;
-      }
-      remember(dkey, tile);
-      return tile;
+  var job = _jobs[dkey];
+  if (!job) {
+    var st = env.fs.stat(tilePath(key));
+    if (!st || st.isDir || !(st.size > 0)) {
+      if (src) fetchTile(env, src, z, x, y, key);
+      return null;
     }
+    if (src && now() - st.mtime > TTL_MS) fetchTile(env, src, z, x, y, key);
+    if (budget && now() >= budget.until) { budget.deferred = true; return null; }
+    var bytes = env.fs.readBytes(tilePath(key));
+    if (!bytes) { if (src) fetchTile(env, src, z, x, y, key); return null; }
+    job = _jobs[dkey] = { dec: mvt.decoder(bytes, near ? LAYERS_NEAR : LAYERS), key: key };
   }
-  if (src) fetchTile(env, src, z, x, y, key);
-  return null;
+  job.frame = _frame;
+  if (budget && now() >= budget.until) { budget.deferred = true; return null; }
+  var tile;
+  try { tile = job.dec.step(budget ? budget.until : Infinity); } catch (e) {
+    // Let go of the half-decoded tile before allocating anything else.
+    job = null;
+    delete _jobs[dkey];
+    // Out of memory is ours, not the file's (QuickJS may throw a bare null
+    // when it cannot even build the error): drop decoded tiles instead.
+    var oom = !(e instanceof Error) || String(e).indexOf('memory') >= 0;
+    if (oom) release();
+    env.log('maptiles: decode ' + key + ' failed: ' + e);
+    if (!oom) env.fs.unlink(tilePath(key));
+    return null;
+  }
+  if (!tile) { budget.deferred = true; return null; }
+  delete _jobs[dkey];
+  remember(dkey, tile);
+  return tile;
 }
 
 // The view needs n tiles at once. Below that the LRU evicts tiles still on
 // screen and every frame decodes again: a 2x iPad canvas needs ~24.
+// Called once per frame: also drops half-done decodes of tiles the last frame
+// no longer asked for (the view moved on).
 function reserve(n) {
   _capacity = Math.max(MAX_DECODED, n + 4);
+  for (var k in _jobs) if (_jobs[k].frame < _frame) delete _jobs[k];
+  _frame++;
 }
 
 function status(env) {
@@ -214,6 +235,7 @@ function status(env) {
 function release() {
   _decoded = {};
   _order = [];
+  _jobs = {};
 }
 
 module.exports = { get: get, status: status, source: source, release: release, reserve: reserve };

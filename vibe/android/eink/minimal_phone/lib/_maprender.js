@@ -27,6 +27,12 @@ var MIN_NAME_RANK = { 11: 8, 12: 7, 13: 7, 14: 6, 15: 4, 16: 4, 17: 0, 18: 0, 19
 var POI_RANK = { 17: 60, 18: 1e9, 19: 1e9, 20: 1e9 };
 var POI_MAX = { 17: 40, 18: 100, 19: 200, 20: 200 };
 
+// ctx.setColor only when the color changes: area fills alternate between few.
+var _color = null;
+function setColor(ctx, c) {
+  if (c !== _color) { _color = c; ctx.setColor(c); }
+}
+
 function zget(table, z) {
   if (table[z] != null) return table[z];
   return z < 11 ? table[11] : table[20];
@@ -66,12 +72,6 @@ function screenRing(t, ring, extent) {
   return out;
 }
 
-function ringArea(r) {
-  var a = 0;
-  for (var i = 0; i + 3 < r.length; i += 2) a += r[i] * r[i + 3] - r[i + 2] * r[i + 1];
-  return a / 2;
-}
-
 function onScreen(r, W, H) {
   var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (var i = 0; i < r.length; i += 2) {
@@ -84,11 +84,25 @@ function onScreen(r, W, H) {
 }
 
 // Outer rings fill with `color`; holes (negative area) punch back to the land.
+// One pass per ring: screen coordinates, bounds and the area's sign together
+// (a z16 downtown view fills ~15k building rings; this is most of a paint).
 function fillArea(ctx, env, t, f, extent, color) {
+  var k = t.size / extent, ox = t.ox, oy = t.oy, W = env.w, H = env.h;
   for (var i = 0; i < f.rings.length; i++) {
-    var r = screenRing(t, f.rings[i], extent);
-    if (r.length < 6 || !onScreen(r, env.w, env.h)) continue;
-    ctx.setColor(ringArea(r) > 0 ? color : BG);
+    var src = f.rings[i], n = src.length;
+    if (n < 6) continue;
+    var r = new Array(n), a = 0, minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (var j = 0; j < n; j += 2) {
+      var x = ox + src[j] * k, y = oy + src[j + 1] * k;
+      r[j] = x; r[j + 1] = y;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (j + 3 < n) a += src[j] * src[j + 3] - src[j + 2] * src[j + 1];
+    }
+    if (maxX < 0 || minX > W || maxY < 0 || minY > H) continue;
+    setColor(ctx, a > 0 ? color : BG);
     ctx.fillPolygon(r);
   }
 }
@@ -129,9 +143,9 @@ function placeLabel(ctx, env, o, text, cx, cy, size, bold) {
   if (b.x < 4 || b.x + b.w > env.w - 4 || b.y < o.top + 4 || b.y + b.h > o.bottom - 4) return false;
   if (overlaps(o.boxes, b)) return false;
   o.boxes.push(b);
-  ctx.setColor(BG);
+  setColor(ctx, BG);
   ctx.fillRect(b.x, b.y, b.w, b.h);
-  ctx.setColor(INK);
+  setColor(ctx, INK);
   ctx.fillText(text, b.x + pad, b.y + pad);
   return true;
 }
@@ -151,15 +165,15 @@ function drawRoads(ctx, env, tiles, z) {
   });
   roads.sort(function (a, b) { return a.rank - b.rank; });
   // Casings under fills, so crossings join instead of overlapping outlines.
-  ctx.setColor(INK);
+  setColor(ctx, INK);
   for (var i = 0; i < roads.length; i++) {
     var r = roads[i];
     if (r.rank >= 4) strokeRings(ctx, env, r.t, r.f, r.e, r.w + 4);
   }
   for (var j = 0; j < roads.length; j++) {
     var q = roads[j];
-    if (q.rank >= 4) { ctx.setColor(BG); strokeRings(ctx, env, q.t, q.f, q.e, q.w); }
-    else { ctx.setColor(INK); strokeRings(ctx, env, q.t, q.f, q.e, 2); }
+    if (q.rank >= 4) { setColor(ctx, BG); strokeRings(ctx, env, q.t, q.f, q.e, q.w); }
+    else { setColor(ctx, INK); strokeRings(ctx, env, q.t, q.f, q.e, 2); }
   }
 }
 
@@ -233,9 +247,9 @@ function drawPois(ctx, env, tiles, z, o) {
     }
     var box = label || icon;
     o.boxes.push(box);
-    ctx.setColor(BG);
+    setColor(ctx, BG);
     ctx.fillRect(box.x, box.y, box.w, box.h);
-    ctx.setColor(INK);
+    setColor(ctx, INK);
     ctx.setFont(sym);
     var g = POI_SYMBOL[f.props['class']] || '•';
     ctx.fillText(g, x - Math.round(ctx.measureText(g).width / 2), y - sym / 2);
@@ -245,6 +259,7 @@ function drawPois(ctx, env, tiles, z, o) {
 
 function draw(ctx, env, tiles, o) {
   var z = o.zoom;
+  _color = null;   // the caller drew in its own colors
   env = { w: o.w || env.w, h: o.h || env.h };   // only the canvas size is read
   o.boxes = o.boxes || [];
   o.top = o.top || 0;
@@ -270,7 +285,7 @@ function draw(ctx, env, tiles, o) {
   aa(true);
   forFeatures(tiles, 'water', function (t, f, e) {
     fillArea(ctx, env, t, f, e, WATER);
-    ctx.setColor(INK);
+    setColor(ctx, INK);
     strokeRings(ctx, env, t, f, e, 2, true);
   });
   drawRoads(ctx, env, tiles, z);
