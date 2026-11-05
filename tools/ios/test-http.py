@@ -13,7 +13,7 @@ out = root / 'build/ios-http-smoke'
 subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-fblocks', '-fwrapv', '-D_GNU_SOURCE',
                 '-DCONFIG_VERSION="2026-06-04"', '-I'+str(qjs), '-I'+str(root/'engine'),
                 '-I'+str(root/'app/jni'), str(root/'tools/ios/http-smoke.m'),
-                *[str(root/'engine'/(f + '.c')) for f in ['util', 'modules', 'raster', 'canvas', 'terminal',
+                *[str(root/'engine'/(f + '.c')) for f in ['util', 'modules', 'raster', 'canvas', 'canvas_ext', 'terminal',
                                                           'input', 'env', 'fs', 'widgets', 'state', 'runtime',
                                                           'layers_env']],
                 *[str(root/'engine/layers'/(f + '.c')) for f in ['layer_model', 'layer_cpu', 'layer_gpu_none',

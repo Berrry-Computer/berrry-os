@@ -26,7 +26,6 @@ static int current_alpha_byte(Runner *r, int alpha);
 static uint32_t blend_px(uint32_t dst, uint32_t color, int alpha);
 static void put_pixel(Runner *r, int x, int y, uint32_t color);
 static int utf8_decode(const char **pp);
-static void blend_pixel(Runner *r, int x, int y, uint32_t color, int alpha);
 static TtfFont *current_ttf_font(Runner *r);
 static float ttf_scale(Runner *r, TtfFont *font);
 static int ttf_text_width(Runner *r, const char *s);
@@ -407,6 +406,7 @@ int open_framebuffer(Runner *r, int fallback_w, int fallback_h) {
     r->color = 0xff000000u;
     r->line_width = 1;
     ctx_tf_reset(r);
+    ctx_style_reset(r);
     r->font_size = 18;
     r->alpha = 1.0;
     r->timer_ms = 0;
@@ -1159,7 +1159,7 @@ static int utf8_decode(const char **pp) {
     return cp;
 }
 
-static void blend_pixel(Runner *r, int x, int y, uint32_t color, int alpha) {
+void blend_pixel(Runner *r, int x, int y, uint32_t color, int alpha) {
     alpha = current_alpha_byte(r, alpha);
     if (alpha <= 0 || x < 0 || y < 0 || x >= r->width || y >= r->height || !in_clip(r, x, y)) {
         return;
@@ -1412,6 +1412,125 @@ void draw_text(Runner *r, int x, int y, const char *s, uint32_t color) {
         }
         cx += 6 * scale;
     }
+}
+
+/* Pixels from the text cell's top to the baseline. */
+int text_ascent(Runner *r) {
+    TtfFont *font = current_ttf_font(r);
+    float scale = ttf_scale(r, font);
+    if (!scale) {
+        return text_height(r);
+    }
+    int ascent = 0, descent = 0, line_gap = 0;
+    stbtt_GetFontVMetrics(&font->info, &ascent, &descent, &line_gap);
+    return (int)((float)ascent * scale);
+}
+
+/* The text as an 8-bit coverage mask, glyphs placed as ttf_draw_text places
+ * them with the cell's top-left at (pad, pad). */
+static uint8_t *ttf_text_mask(Runner *r, const char *s, int pad, int *out_w, int *out_h) {
+    TtfFont *font = current_ttf_font(r);
+    float scale = ttf_scale(r, font);
+    int mw = text_width(r, s) + pad * 2, mh = text_height(r) + pad * 2;
+    if (!scale || mw <= pad * 2 || mh <= pad * 2) {
+        return NULL;
+    }
+    uint8_t *mask = (uint8_t *)calloc((size_t)mw * (size_t)mh, 1);
+    if (!mask) {
+        return NULL;
+    }
+    int ascent = 0, descent = 0, line_gap = 0;
+    stbtt_GetFontVMetrics(&font->info, &ascent, &descent, &line_gap);
+    int baseline = pad + (int)((float)ascent * scale);
+    float cx = (float)pad;
+    const char *p = s;
+    int prev_cp = 0;
+    while (*p) {
+        int cp = 0;
+        TtfFont *face = ttf_resolve(font, utf8_decode(&p), &cp);
+        if (!cp || !face) {
+            continue;
+        }
+        float fscale = stbtt_ScaleForPixelHeight(&face->info, (float)r->font_size);
+        if (prev_cp && face == font) {
+            cx += (float)stbtt_GetCodepointKernAdvance(&face->info, prev_cp, cp) * fscale;
+        }
+        int w = 0, h = 0, xoff = 0, yoff = 0;
+        unsigned char *bitmap = stbtt_GetCodepointBitmap(&face->info, fscale, fscale, cp, &w, &h, &xoff, &yoff);
+        if (bitmap) {
+            int gx = (int)cx + xoff, gy = baseline + yoff;
+            for (int yy = 0; yy < h; yy++) {
+                int my = gy + yy;
+                if (my < 0 || my >= mh) continue;
+                for (int xx = 0; xx < w; xx++) {
+                    int mx = gx + xx;
+                    if (mx < 0 || mx >= mw) continue;
+                    uint8_t v = bitmap[yy * w + xx];
+                    if (v > mask[my * mw + mx]) mask[my * mw + mx] = v;
+                }
+            }
+            stbtt_FreeBitmap(bitmap, NULL);
+        }
+        int advance = 0, lsb = 0;
+        stbtt_GetCodepointHMetrics(&face->info, cp, &advance, &lsb);
+        cx += (float)advance * fscale;
+        prev_cp = (face == font) ? cp : 0;
+    }
+    *out_w = mw;
+    *out_h = mh;
+    return mask;
+}
+
+void draw_text_rotated(Runner *r, double ax, double ay, double ox, double oy,
+                       double angle, const char *s, uint32_t color) {
+    double c = cos(angle), sn = sin(angle);
+    if (fabs(sn) < 1e-9 && c > 0) {
+        draw_text(r, (int)floor(ax + ox + 0.5), (int)floor(ay + oy + 0.5), s, color);
+        return;
+    }
+    const int pad = 2;
+    int mw = 0, mh = 0;
+    uint8_t *mask = ttf_text_mask(r, s, pad, &mw, &mh);
+    if (!mask) {
+        /* No TrueType face: the bitmap font only draws upright. */
+        draw_text(r, (int)floor(ax + ox + 0.5), (int)floor(ay + oy + 0.5), s, color);
+        return;
+    }
+    /* Mask pixel (u, v) sits at text-frame (ox - pad + u, oy - pad + v). */
+    double u0 = ox - pad, v0 = oy - pad;
+    double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
+    for (int k = 0; k < 4; k++) {
+        double tx = u0 + ((k & 1) ? mw : 0), ty = v0 + ((k & 2) ? mh : 0);
+        double px = ax + tx * c - ty * sn, py = ay + tx * sn + ty * c;
+        if (px < minx) minx = px;
+        if (px > maxx) maxx = px;
+        if (py < miny) miny = py;
+        if (py > maxy) maxy = py;
+    }
+    int x0 = (int)floor(minx), x1 = (int)ceil(maxx), y0 = (int)floor(miny), y1 = (int)ceil(maxy);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > r->width) x1 = r->width;
+    if (y1 > r->height) y1 = r->height;
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            /* Inverse-rotate the pixel centre into the mask, then bilinear. */
+            double dx = x + 0.5 - ax, dy = y + 0.5 - ay;
+            double u = dx * c + dy * sn - u0 - 0.5, v = -dx * sn + dy * c - v0 - 0.5;
+            int iu = (int)floor(u), iv = (int)floor(v);
+            if (iu < -1 || iv < -1 || iu >= mw || iv >= mh) continue;
+            double fu = u - iu, fv = v - iv, acc = 0.0;
+            for (int k = 0; k < 4; k++) {
+                int su = iu + (k & 1), sv = iv + (k >> 1);
+                if (su < 0 || sv < 0 || su >= mw || sv >= mh) continue;
+                double wgt = ((k & 1) ? fu : 1.0 - fu) * ((k >> 1) ? fv : 1.0 - fv);
+                acc += wgt * mask[sv * mw + su];
+            }
+            int a = (int)(acc + 0.5);
+            if (a > 0) blend_pixel(r, x, y, color, a > 255 ? 255 : a);
+        }
+    }
+    free(mask);
 }
 
 /* Dither modes match the Android renderer: 0 none, 1 atkinson, 2 bayer. */

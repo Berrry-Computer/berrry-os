@@ -11,7 +11,7 @@ bin=$root/build/ios-app-sweep-bin
 mkdir -p "$out"
 xcrun clang -fobjc-arc -fblocks -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION='"2026-06-04"' \
   -I"$qjs" -I"$root/engine" -I"$root/app/jni" "$root/tools/ios/app-sweep.m" \
-  "$root"/engine/{util,modules,raster,canvas,terminal,input,env,fs,widgets,state,runtime,layers_env}.c \
+  "$root"/engine/{util,modules,raster,canvas,canvas_ext,terminal,input,env,fs,widgets,state,runtime,layers_env}.c \
   "$root"/engine/layers/{layer_model,layer_cpu,layer_gpu_none,layer_scene}.c \
   "$qjs"/{quickjs.c,libregexp.c,libunicode.c,cutils.c,dtoa.c} \
   -framework Foundation -o "$bin"

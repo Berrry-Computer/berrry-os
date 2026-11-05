@@ -541,6 +541,7 @@ module.exports = {
       { spec: 'app.manual@full()', label: 'Manual', section: 'Developer', dev: true },
       { spec: 'app.techdemo@full()', label: 'Demos', section: 'Developer', dev: true },
       { spec: 'app.present_lab@full()', label: 'Present Lab', section: 'Developer', dev: true },
+      { spec: 'app.canvas@full()', label: 'Canvas', section: 'Developer', dev: true },
       { spec: 'app.einkfx@full()', label: 'E-Ink FX', section: 'Developer', dev: true },
       { spec: 'app.keydebug@full()', label: 'KeyDbg', section: 'Developer', dev: true, requires: ['hardwareKeyboard'] },
       { spec: 'tool.fonttest@full()', label: 'FontTest', section: 'Developer', dev: true },

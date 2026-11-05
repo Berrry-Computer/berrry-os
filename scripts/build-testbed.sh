@@ -63,7 +63,7 @@ fi
 # Same source list as tools/kindle/build-berrry-js-runner.sh.
 SRC="
 $ENGINE/hosts/kindle.c
-$ENGINE/util.c $ENGINE/modules.c $ENGINE/raster.c $ENGINE/canvas.c
+$ENGINE/util.c $ENGINE/modules.c $ENGINE/raster.c $ENGINE/canvas.c $ENGINE/canvas_ext.c
 $ENGINE/terminal.c $ENGINE/input.c $ENGINE/env.c $ENGINE/fs.c
 $ENGINE/widgets.c $ENGINE/state.c $ENGINE/runtime.c $ENGINE/layers_env.c
 $ENGINE/layers/layer_model.c $ENGINE/layers/layer_cpu.c

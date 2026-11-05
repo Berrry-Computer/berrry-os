@@ -219,8 +219,14 @@ static JSValue js_ctx_draw_line(JSContext *ctx, JSValueConst this_val, int argc,
     long long profile_started = render_profile_start(r);
     double c[4] = {0, 0, 0, 0};
     for (int i = 0; i < 4; i++) JS_ToFloat64(ctx, &c[i], argv[i]);
-    draw_line_f(r, ctx_tf_x(r, c[0]), ctx_tf_y(r, c[1]),
-                ctx_tf_x(r, c[2]), ctx_tf_y(r, c[3]), r->color);
+    if (r->style.line_cap != CTX_CAP_BUTT || r->style.dash_n > 0) {
+        /* Caps and dashes are the stroker's (canvas_ext.c). */
+        double p[4] = { ctx_tf_x(r, c[0]), ctx_tf_y(r, c[1]), ctx_tf_x(r, c[2]), ctx_tf_y(r, c[3]) };
+        stroke_polyline_abs(r, p, 2, 0, r->color);
+    } else {
+        draw_line_f(r, ctx_tf_x(r, c[0]), ctx_tf_y(r, c[1]),
+                    ctx_tf_x(r, c[2]), ctx_tf_y(r, c[3]), r->color);
+    }
     render_profile_finish(r, RENDER_OP_DRAW_LINE, profile_started);
     return JS_UNDEFINED;
 }
@@ -394,6 +400,8 @@ static JSValue js_ctx_measure_text(JSContext *ctx, JSValueConst this_val, int ar
     JSValue obj = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, obj, "width", JS_NewInt32(ctx, text_width(r, s ? s : "")));
     JS_SetPropertyStr(ctx, obj, "height", JS_NewInt32(ctx, text_height(r)));
+    JS_SetPropertyStr(ctx, obj, "ascent", JS_NewInt32(ctx, text_ascent(r)));
+    JS_SetPropertyStr(ctx, obj, "descent", JS_NewInt32(ctx, text_height(r) - text_ascent(r)));
     if (argc > 0 && s) {
         JS_FreeCString(ctx, s);
     }
@@ -401,6 +409,44 @@ static JSValue js_ctx_measure_text(JSContext *ctx, JSValueConst this_val, int ar
     return obj;
 }
 
+/* s cut down with a trailing ellipsis to fit max_w pixels: a malloc'd copy,
+ * or NULL when s already fits (or max_w is not positive). */
+static char *fit_text(Runner *r, const char *s, double max_w) {
+    if (!(max_w > 0) || text_width(r, s) <= max_w) {
+        return NULL;
+    }
+    size_t n = strlen(s);
+    char *buf = (char *)malloc(n + 4);
+    if (!buf) {
+        return NULL;
+    }
+    while (n > 0) {
+        do n--; while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80);
+        size_t k = n;
+        while (k > 0 && s[k - 1] == ' ') k--;
+        memcpy(buf, s, k);
+        memcpy(buf + k, "\xE2\x80\xA6", 4);
+        if (text_width(r, buf) <= max_w) {
+            return buf;
+        }
+    }
+    buf[0] = '\0';
+    return buf;
+}
+
+/* Where the text cell's top-left sits relative to the anchor, from
+ * setTextAlign / setTextBaseline (default left / top: the anchor is the
+ * cell's top-left, as fillText always drew). */
+static void text_offsets(Runner *r, const char *s, double *ox, double *oy) {
+    int align = r->style.text_align, base = r->style.text_baseline;
+    double w = align == CTX_ALIGN_LEFT ? 0 : text_width(r, s);
+    *ox = align == CTX_ALIGN_CENTER ? -floor(w / 2) : align == CTX_ALIGN_RIGHT ? -w : 0;
+    double h = base == CTX_BASE_TOP ? 0 : text_height(r);
+    *oy = base == CTX_BASE_MIDDLE ? -floor(h / 2) : base == CTX_BASE_BOTTOM ? -h :
+          base == CTX_BASE_ALPHABETIC ? -text_ascent(r) : 0;
+}
+
+/* fillText(text, x, y[, maxWidth]). */
 static JSValue js_ctx_fill_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 3) {
@@ -410,13 +456,22 @@ static JSValue js_ctx_fill_text(JSContext *ctx, JSValueConst this_val, int argc,
     long long profile_started = render_profile_start(r);
     const char *s = JS_ToCString(ctx, argv[0]);
     if (s) {
-        draw_text(r, point_x(ctx, r, argv, 1), point_y(ctx, r, argv, 2), s, r->color);
+        double max_w = argc > 3 ? num_arg(ctx, argv, 3) * fabs(r->tf.sx) : 0;   /* local units */
+        char *cut = fit_text(r, s, max_w);
+        const char *t = cut ? cut : s;
+        double ox, oy;
+        text_offsets(r, t, &ox, &oy);
+        draw_text(r, point_x(ctx, r, argv, 1) + (int)ox, point_y(ctx, r, argv, 2) + (int)oy, t, r->color);
+        free(cut);
         JS_FreeCString(ctx, s);
     }
     render_profile_finish(r, RENDER_OP_FILL_TEXT, profile_started);
     return JS_UNDEFINED;
 }
 
+/* fillTextRotated(text, x, y, angle[, maxWidth]): angle in radians,
+ * clockwise on screen, about the anchor (x, y), which align and baseline
+ * place as for fillText. */
 static JSValue js_ctx_fill_text_rotated(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 4) {
@@ -425,8 +480,18 @@ static JSValue js_ctx_fill_text_rotated(JSContext *ctx, JSValueConst this_val, i
     Runner *r = runner(ctx);
     long long profile_started = render_profile_start(r);
     const char *s = JS_ToCString(ctx, argv[0]);
+    double angle = num_arg(ctx, argv, 3);
+    if (s && isfinite(angle)) {
+        double max_w = argc > 4 ? num_arg(ctx, argv, 4) * fabs(r->tf.sx) : 0;
+        char *cut = fit_text(r, s, max_w);
+        const char *t = cut ? cut : s;
+        double ox, oy;
+        text_offsets(r, t, &ox, &oy);
+        draw_text_rotated(r, ctx_tf_x(r, num_arg(ctx, argv, 1)), ctx_tf_y(r, num_arg(ctx, argv, 2)),
+                          ox, oy, angle, t, r->color);
+        free(cut);
+    }
     if (s) {
-        draw_text(r, point_x(ctx, r, argv, 1), point_y(ctx, r, argv, 2), s, r->color);
         JS_FreeCString(ctx, s);
     }
     render_profile_finish(r, RENDER_OP_FILL_TEXT_ROTATED, profile_started);
@@ -472,6 +537,7 @@ static JSValue js_ctx_save(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     }
     CtxSave *sv = &r->ctx_saves[r->ctx_save_depth++];
     sv->tf = r->tf;
+    sv->style = r->style;
     sv->color = r->color;
     sv->alpha = r->alpha;
     sv->line_width = r->line_width;
@@ -493,6 +559,7 @@ static JSValue js_ctx_restore(JSContext *ctx, JSValueConst this_val, int argc, J
     }
     CtxSave *sv = &r->ctx_saves[--r->ctx_save_depth];
     r->tf = sv->tf;
+    r->style = sv->style;
     r->color = sv->color;
     r->alpha = sv->alpha;
     r->line_width = sv->line_width;
@@ -603,5 +670,6 @@ JSValue make_ctx(JSContext *ctx) {
     JS_SetPropertyStr(ctx, obj, "setTransform", JS_NewCFunction(ctx, js_ctx_set_transform, "setTransform", 6));
     JS_SetPropertyStr(ctx, obj, "resetTransform", JS_NewCFunction(ctx, js_ctx_reset_transform, "resetTransform", 0));
     JS_SetPropertyStr(ctx, obj, "getTransform", JS_NewCFunction(ctx, js_ctx_get_transform, "getTransform", 0));
+    make_ctx_ext(ctx, obj);
     return obj;
 }

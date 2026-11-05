@@ -328,19 +328,33 @@ When sending this in a live agent response, omit the code fence and put a blank 
 **Text:**
 - `ctx.setFont(size, fontName)` — set font size (points), optional `"mono"` for terminal font
 - `ctx.fillText(text, x, y)` — draw text (y = top of text cell, text renders downward; to vertically center in a box: `y = boxY + (boxH - fontSize) / 2`)
-- `ctx.measureText(text)` → `{width, height}` — measure without drawing
+- `ctx.fillText(text, x, y, maxWidth)` — cut to `maxWidth` with a trailing `…`
+- `ctx.setTextAlign('left'|'center'|'right')` (`start`/`end` = left/right), `ctx.setTextBaseline('top'|'middle'|'alphabetic'|'bottom')` — where `x, y` sits on the text; defaults left/top, so old code is unchanged
+- `ctx.fillTextRotated(text, x, y, radians[, maxWidth])` — text rotated about `(x, y)` (honours align/baseline)
+- `ctx.measureText(text)` → `{width, height, ascent, descent}` — measure without drawing
+
+**Stroke style & paths (canvas 2D subset):**
+- `ctx.setLineCap('butt'|'round'|'square')`, `ctx.setLineJoin('miter'|'round'|'bevel')`, `ctx.setMiterLimit(n)`, `ctx.setLineDash([on, off, ...])` (≤16 entries, `[]` = solid), `ctx.getLineDash()`, `ctx.setLineDashOffset(n)` — used by `stroke`, `strokePolyline` and `drawLine` (which keeps its old look while cap is butt and no dash is set)
+- `ctx.strokePolyline(points, closed)` — flat Array or Int16/Float32/Float64Array of x,y pairs, joined with the current join/cap; a translucent stroke blends once (no darker joints)
+- `ctx.beginPath()`, `moveTo`, `lineTo`, `quadraticCurveTo`, `bezierCurveTo`, `arc(x, y, r, a0, a1, ccw)`, `ellipse(x, y, rx, ry, rotation, a0, a1, ccw)`, `rect`, `roundRect(x, y, w, h, r)`, `closePath()`, then `ctx.fill('nonzero'|'evenodd')` / `ctx.stroke()` — multiple subpaths, so holes work (ring = two arcs + evenodd, or opposite directions + nonzero). The path is captured through the transform at add time and lives until the next `beginPath`/frame
+- Line width and dash lengths are device pixels and do not scale with the transform (same as `setLineWidth`)
+
+**Images:**
+- An image is `{width, height, data, format}`, `format` `'rgba'|'rgb'|'luma'` (inferred from `data.length` when absent) — the shape `env.imagePixels` returns
+- `ctx.drawImage(img, x, y[, w, h])`, `ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh)` — scaled, alpha-blended, through the transform and clip; `ctx.setImageSmoothing(false)` for nearest-neighbour (pixel art), default bilinear
+- `ctx.getImageData(x, y, w, h)` → rgba image of the widget's own pixels (widget-local, ignores the transform); `ctx.putImageData(img, x, y)` writes it back opaque (no blend, respects the clip)
 
 **Clipping:**
 - `ctx.clip(x, y, w, h)` — enable clip rect
 - `ctx.unclip()` — disable clipping
 
 **Transform & state (canvas 2D subset):**
-- `ctx.save()` / `ctx.restore()` — push/pop transform, clip, color, alpha, line width, font and antialias (32 deep; an unmatched `restore` is a no-op)
+- `ctx.save()` / `ctx.restore()` — push/pop transform, clip, color, alpha, line width, font, antialias and the stroke/text/image style above (32 deep; an unmatched `restore` is a no-op)
 - `ctx.translate(x, y)`, `ctx.scale(s)` / `ctx.scale(sx, sy)` — compose with the current transform
 - `ctx.setTransform(a, b, c, d, e, f)` (b and c must be 0: no rotation or skew, so rects, circles and the clip stay axis-aligned), `ctx.resetTransform()`, `ctx.getTransform()` → `{a, b, c, d, e, f}`
-- Applies to every draw call, `ctx.clip`, `env.hitZone` (a tap lands on what was drawn) and `blitLuma`/`env.image`. Scale moves and sizes geometry (coords, rect sizes, radii) but not line width or font size. Each widget render starts at identity with its own save stack; `env.render`/`env.layer`/`env.layers.*` rects are not transformed. Untransformed fractional args truncate as they always did; under a transform, edges round
+- Applies to every draw call, `ctx.clip`, `env.hitZone` (a tap lands on what was drawn) and `blitLuma`/`env.image`. Scale moves and sizes geometry (coords, rect sizes, radii) but not line width or font size. Each widget render starts at identity and default style with its own save stack; `env.render`/`env.layer`/`env.layers.*` rects are not transformed. Untransformed fractional args truncate as they always did; under a transform, edges round
 
-All coordinates are widget-local; the bridge applies offsets automatically.
+All coordinates are widget-local; the bridge applies offsets automatically. `app.canvas@full` (`apps/tools/canvas@full`) demos every call above, one page per group.
 
 ## Widget Environment (`env`) API
 

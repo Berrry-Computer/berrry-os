@@ -255,7 +255,7 @@ static const char *const render_profile_op_names[RENDER_OP_COUNT] = {
     "clear", "setColor", "setAlpha", "fillRect", "fillRoundRect", "strokeRect",
     "setLineWidth", "drawLine", "fillCircle", "drawCircle", "fillPolygon", "setFont",
     "measureText", "fillText", "fillTextRotated", "blitLuma", "clip", "unclip",
-    "hitZone", "showKeyboard", "hideKeyboard"
+    "hitZone", "showKeyboard", "hideKeyboard", "path", "drawImage"
 };
 
 static void print_render_profile_phase(Runner *r, int phase, const char *name,
@@ -296,6 +296,7 @@ static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JS
     reset_hit_zones(r);
     r->antialias = r->antialias_default;
     ctx_tf_reset(r);
+    ctx_style_reset(r);
     r->ctx_save_depth = r->ctx_save_base = 0;
     {
         JSValue v = kernel_call(ctx, "frameBegin", 0, NULL);

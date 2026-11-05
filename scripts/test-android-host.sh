@@ -39,7 +39,7 @@ ln -sfn "$ROOT/vibe/android" "$VROOT/android"
 [ -f "$ROOT/vibe/boot" ] && cp "$ROOT/vibe/boot" "$VROOT/boot"
 
 E="$ROOT/engine"
-SRC="$E/util.c $E/modules.c $E/raster.c $E/canvas.c $E/terminal.c $E/input.c $E/env.c $E/fs.c
+SRC="$E/util.c $E/modules.c $E/raster.c $E/canvas.c $E/canvas_ext.c $E/terminal.c $E/input.c $E/env.c $E/fs.c
      $E/widgets.c $E/state.c $E/runtime.c $E/layers_env.c $E/layers/layer_model.c
      $E/layers/layer_cpu.c $E/layers/layer_scene.c $E/layers/layer_gpu_none.c
      $QJS/quickjs.c $QJS/libregexp.c $QJS/libunicode.c $QJS/cutils.c $QJS/dtoa.c

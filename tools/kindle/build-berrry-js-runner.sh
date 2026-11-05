@@ -15,6 +15,7 @@ $ENGINE_DIR/util.c
 $ENGINE_DIR/modules.c
 $ENGINE_DIR/raster.c
 $ENGINE_DIR/canvas.c
+$ENGINE_DIR/canvas_ext.c
 $ENGINE_DIR/terminal.c
 $ENGINE_DIR/input.c
 $ENGINE_DIR/env.c

@@ -16,7 +16,7 @@ LOCAL_CFLAGS := -std=gnu11 -O2 -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION=\"$(QJS_VE
 # The engine core, exactly the files the Kindle runner and iOS build...
 LOCAL_SRC_FILES := \
 	../../engine/util.c ../../engine/modules.c ../../engine/raster.c \
-	../../engine/canvas.c ../../engine/terminal.c ../../engine/input.c \
+	../../engine/canvas.c ../../engine/canvas_ext.c ../../engine/terminal.c ../../engine/input.c \
 	../../engine/env.c ../../engine/fs.c ../../engine/widgets.c \
 	../../engine/state.c ../../engine/runtime.c ../../engine/layers_env.c \
 	../../engine/layers/layer_model.c ../../engine/layers/layer_cpu.c \

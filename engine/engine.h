@@ -289,6 +289,8 @@ enum RenderProfileOp {
     RENDER_OP_HIT_ZONE,
     RENDER_OP_SHOW_KEYBOARD,
     RENDER_OP_HIDE_KEYBOARD,
+    RENDER_OP_PATH,          /* path fill/stroke, strokePolyline */
+    RENDER_OP_DRAW_IMAGE,
     RENDER_OP_COUNT
 };
 
@@ -316,10 +318,30 @@ typedef struct {
 } CtxTransform;
 
 #define CTX_SAVE_MAX 32
+#define CTX_DASH_MAX 16
+
+enum { CTX_CAP_BUTT, CTX_CAP_ROUND, CTX_CAP_SQUARE };
+enum { CTX_JOIN_MITER, CTX_JOIN_ROUND, CTX_JOIN_BEVEL };
+enum { CTX_ALIGN_LEFT, CTX_ALIGN_CENTER, CTX_ALIGN_RIGHT };
+enum { CTX_BASE_TOP, CTX_BASE_MIDDLE, CTX_BASE_ALPHABETIC, CTX_BASE_BOTTOM };
+
+/* Stroke, text and image settings (setLineCap, setTextAlign, ...). Dash
+ * lengths are pixels, like the line width: neither scales with the
+ * transform. */
+typedef struct {
+    int line_cap, line_join;
+    double miter_limit;
+    int dash_n;
+    double dash[CTX_DASH_MAX];
+    double dash_offset;
+    int text_align, text_baseline;
+    int image_smoothing;
+} CtxStyle;
 
 /* What ctx.save() pushes and ctx.restore() pops, as in canvas 2D. */
 typedef struct {
     CtxTransform tf;
+    CtxStyle style;
     uint32_t color;
     double alpha;
     int line_width, font_size, antialias;
@@ -374,6 +396,8 @@ typedef struct Runner {
     CtxSave ctx_saves[CTX_SAVE_MAX];
     int ctx_save_depth;
     int ctx_save_base;      /* restore() stops here: a child cannot pop its parent's saves */
+    CtxStyle style;
+    struct CtxPath *path;   /* beginPath ... fill/stroke, in absolute pixels (path.c) */
     int timer_ms;
     int refresh_mode;
     int full_refresh_every;
@@ -539,16 +563,25 @@ static inline void ctx_tf_reset(Runner *r) {
     r->tf.tx = r->tf.ty = 0.0;
 }
 
+static inline void ctx_style_reset(Runner *r) {
+    memset(&r->style, 0, sizeof(r->style));
+    r->style.miter_limit = 10.0;
+    r->style.image_smoothing = 1;
+}
+
 /* A child draw (env.render, renderIcon, a layer texture) starts at identity
  * with its own save stack; leaving drops its unrestored saves and puts the
  * parent's transform back. */
 typedef struct {
     CtxTransform tf;
+    CtxStyle style;
     int base, depth;
 } CtxScope;
 
 static inline void ctx_scope_enter(Runner *r, CtxScope *s) {
     s->tf = r->tf;
+    s->style = r->style;
+    ctx_style_reset(r);
     s->base = r->ctx_save_base;
     s->depth = r->ctx_save_depth;
     r->ctx_save_base = r->ctx_save_depth;
@@ -557,6 +590,7 @@ static inline void ctx_scope_enter(Runner *r, CtxScope *s) {
 
 static inline void ctx_scope_leave(Runner *r, const CtxScope *s) {
     r->tf = s->tf;
+    r->style = s->style;
     r->ctx_save_base = s->base;
     r->ctx_save_depth = s->depth;
 }
@@ -843,6 +877,19 @@ void fill_polygon_f(Runner *r, const double *pts, int n, uint32_t color);
 int text_width(Runner *r, const char *s);
 int text_height(Runner *r);
 void draw_text(Runner *r, int x, int y, const char *s, uint32_t color);
+int text_ascent(Runner *r);
+/* Text turned by angle (radians, clockwise on screen) about (ax, ay); the
+ * text cell's top-left sits at (ox, oy) from the anchor before turning. */
+void draw_text_rotated(Runner *r, double ax, double ay, double ox, double oy,
+                       double angle, const char *s, uint32_t color);
+/* One pixel at coverage alpha (0-255), honoring clip and ctx alpha. */
+void blend_pixel(Runner *r, int x, int y, uint32_t color, int alpha);
+/* path.c: contours (absolute pixels, implicitly closed) filled by the
+ * nonzero or even-odd rule, anti-aliased when r->antialias. */
+void fill_contours(Runner *r, const double *pts, const int *starts, int nc, int npts,
+                   int evenodd, uint32_t color);
+void stroke_polyline_abs(Runner *r, const double *pts, int n, int closed, uint32_t color);
+void make_ctx_ext(JSContext *ctx, JSValue obj);   /* canvas_ext.c */
 JSValue js_ctx_blit_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_image_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_image_pixels(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
