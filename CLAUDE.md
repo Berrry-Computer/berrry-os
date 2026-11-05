@@ -323,7 +323,7 @@ When sending this in a live agent response, omit the code fence and put a blank 
 - `ctx.drawLine(x1, y1, x2, y2)` — line (uses lineWidth; thick lines rendered as filled polygon)
 - `ctx.fillCircle(cx, cy, r)` — filled circle
 - `ctx.drawCircle(cx, cy, r)` — circle outline (uses lineWidth)
-- `ctx.fillPolygon([x1,y1, x2,y2, ...])` — filled polygon (scanline fill). Flat array of coordinate pairs, minimum 3 points. Use for diagonal shapes, rotated rects, arrows, custom silhouettes.
+- `ctx.fillPolygon([x1,y1, x2,y2, ...])` — filled polygon (scanline fill). Flat array of coordinate pairs, minimum 3 points. Use for diagonal shapes, rotated rects, arrows, custom silhouettes. `ctx.fillPolygon(typedArray, scale, dx, dy)` takes an Int16Array/Float32Array/Float64Array and draws `x*scale+dx, y*scale+dy` straight from the buffer, culled when off-surface (the map's tile rings); engines that have it report `ctx.fillPolygon.length >= 4`.
 
 **Text:**
 - `ctx.setFont(size, fontName)` — set font size (points), optional `"mono"` for terminal font

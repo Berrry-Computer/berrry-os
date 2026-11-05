@@ -83,27 +83,20 @@ function onScreen(r, W, H) {
   return maxX >= 0 && minX <= W && maxY >= 0 && minY <= H;
 }
 
-// Outer rings fill with `color`; holes (negative area) punch back to the land.
-// One pass per ring: screen coordinates, bounds and the area's sign together
-// (a z16 downtown view fills ~15k building rings; this is most of a paint).
+// Outer rings fill with `color`; holes (f.holes, from the decoder) punch back
+// to the land. The tile ring goes to ctx.fillPolygon as-is with its scale and
+// offset, so the engine transforms and culls it (a z16 downtown view fills
+// ~15k building rings; this is most of a paint).
+// An engine older than the typed fillPolygon (function length 1) gets screen
+// coordinates in a plain array instead.
 function fillArea(ctx, env, t, f, extent, color) {
-  var k = t.size / extent, ox = t.ox, oy = t.oy, W = env.w, H = env.h;
+  var k = t.size / extent, holes = f.holes, typed = ctx.fillPolygon.length >= 4;
   for (var i = 0; i < f.rings.length; i++) {
-    var src = f.rings[i], n = src.length;
-    if (n < 6) continue;
-    var r = new Array(n), a = 0, minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (var j = 0; j < n; j += 2) {
-      var x = ox + src[j] * k, y = oy + src[j + 1] * k;
-      r[j] = x; r[j + 1] = y;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-      if (j + 3 < n) a += src[j] * src[j + 3] - src[j + 2] * src[j + 1];
-    }
-    if (maxX < 0 || minX > W || maxY < 0 || minY > H) continue;
-    setColor(ctx, a > 0 ? color : BG);
-    ctx.fillPolygon(r);
+    var src = f.rings[i];
+    if (src.length < 6) continue;
+    setColor(ctx, holes && holes[i] ? BG : color);
+    if (typed) ctx.fillPolygon(src, k, t.ox, t.oy);
+    else ctx.fillPolygon(screenRing(t, src, extent));
   }
 }
 

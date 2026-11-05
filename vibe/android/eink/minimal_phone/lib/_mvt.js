@@ -5,7 +5,8 @@
 //   var tile = mvt.decode(bytes, {water: 1, transportation: 1});  // only these layers
 //   var d = mvt.decoder(bytes, only); d.step(Date.now() + 8)      // the same, in slices
 //   tile.water.features[0] -> { type: 3, props: {class: 'ocean'}, rings: [Int16Array [x,y,x,y,...], ...],
-//                                x0, y0, x1, y1 }   // bounding box, for culling
+//                                x0, y0, x1, y1,    // bounding box, for culling
+//                                holes }            // polygons: Uint8Array, 1 = ring i is a hole; null when none
 //
 // type is 1 point, 2 line, 3 polygon. Coordinates are tile-local, 0..extent
 // (usually 4096) plus the tile's buffer, kept as Int16Array: a downtown tile
@@ -94,7 +95,7 @@ function readGeometry(r, end) {
 }
 
 function readFeature(r, end, keys, values) {
-  var f = { type: 0, props: {}, rings: null, x0: 0, y0: 0, x1: 0, y1: 0 }, tags = null, geomStart = -1, geomEnd = -1;
+  var f = { type: 0, props: {}, rings: null, x0: 0, y0: 0, x1: 0, y1: 0, holes: null }, tags = null, geomStart = -1, geomEnd = -1;
   while (r.pos < end) {
     var key = r.varint(), field = key >> 3, wire = key & 7;
     if (field === 2) {
@@ -113,15 +114,18 @@ function readFeature(r, end, keys, values) {
     r.pos = geomStart;
     f.rings = readGeometry(r, geomEnd);
     r.pos = save;
-    var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, poly = f.type === 3;
     for (var i = 0; i < f.rings.length; i++) {
-      var ring = f.rings[i];
-      for (var j = 0; j < ring.length; j += 2) {
+      var ring = f.rings[i], a = 0, n = ring.length;
+      for (var j = 0; j < n; j += 2) {
         if (ring[j] < x0) x0 = ring[j];
         if (ring[j] > x1) x1 = ring[j];
         if (ring[j + 1] < y0) y0 = ring[j + 1];
         if (ring[j + 1] > y1) y1 = ring[j + 1];
+        if (poly && j + 3 < n) a += ring[j] * ring[j + 3] - ring[j + 2] * ring[j + 1];
       }
+      // Polygon rings with negative area are holes (MVT 2.1 winding order).
+      if (poly && !(a > 0)) { if (!f.holes) f.holes = new Uint8Array(f.rings.length); f.holes[i] = 1; }
     }
     f.x0 = x0; f.y0 = y0; f.x1 = x1; f.y1 = y1;
   }

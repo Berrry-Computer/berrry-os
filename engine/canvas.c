@@ -223,10 +223,74 @@ static JSValue js_ctx_draw_circle(JSContext *ctx, JSValueConst this_val, int arg
     return JS_UNDEFINED;
 }
 
+/* fillPolygon(points, scale, dx, dy) with a typed array: x * scale + dx,
+ * y * scale + dy, read straight from the buffer. 2-byte elements are read as
+ * Int16Array, 4 as Float32Array, 8 as Float64Array. The map fills thousands
+ * of Int16 tile rings per paint; this skips a JS array and a property read
+ * per vertex. A polygon whose bounds miss the surface (or clip) draws
+ * nothing. */
+static JSValue fill_polygon_typed(JSContext *ctx, int argc, JSValueConst *argv) {
+    size_t offset = 0, len = 0, bpe = 0, size = 0;
+    JSValue buf = JS_GetTypedArrayBuffer(ctx, argv[0], &offset, &len, &bpe);
+    if (JS_IsException(buf)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_UNDEFINED;
+    }
+    uint8_t *base = JS_GetArrayBuffer(ctx, &size, buf);
+    JS_FreeValue(ctx, buf);
+    if (!base || offset > size || len > size - offset ||
+        (bpe != 2 && bpe != 4 && bpe != 8)) {
+        return JS_UNDEFINED;
+    }
+    int n = (int)(len / bpe / 2);
+    if (n < 3) {
+        return JS_UNDEFINED;
+    }
+    double scale = 1.0, dx = 0.0, dy = 0.0;
+    if (argc > 1) JS_ToFloat64(ctx, &scale, argv[1]);
+    if (argc > 2) JS_ToFloat64(ctx, &dx, argv[2]);
+    if (argc > 3) JS_ToFloat64(ctx, &dy, argv[3]);
+    Runner *r = runner(ctx);
+    long long profile_started = render_profile_start(r);
+    dx += r->draw_offset_x;
+    dy += r->draw_offset_y;
+    double *pts = (double *)malloc((size_t)n * 2 * sizeof(double));
+    if (!pts) {
+        render_profile_finish(r, RENDER_OP_FILL_POLYGON, profile_started);
+        return JS_EXCEPTION;
+    }
+    const uint8_t *p = base + offset;
+    double min_x = 1e300, min_y = 1e300, max_x = -1e300, max_y = -1e300;
+    for (int i = 0; i < n * 2; i++) {
+        double v;
+        if (bpe == 2) { int16_t s; memcpy(&s, p + (size_t)i * 2, 2); v = s; }
+        else if (bpe == 4) { float f; memcpy(&f, p + (size_t)i * 4, 4); v = f; }
+        else { memcpy(&v, p + (size_t)i * 8, 8); }
+        v = v * scale + ((i & 1) ? dy : dx);
+        pts[i] = v;
+        if (i & 1) { if (v < min_y) min_y = v; if (v > max_y) max_y = v; }
+        else { if (v < min_x) min_x = v; if (v > max_x) max_x = v; }
+    }
+    double x0 = 0, y0 = 0, x1 = r->width, y1 = r->height;
+    if (r->clip_enabled) {
+        x0 = r->clip_x; y0 = r->clip_y;
+        x1 = r->clip_x + r->clip_w; y1 = r->clip_y + r->clip_h;
+    }
+    if (max_x >= x0 && min_x <= x1 && max_y >= y0 && min_y <= y1) {
+        fill_polygon_f(r, pts, n, r->color);
+    }
+    free(pts);
+    render_profile_finish(r, RENDER_OP_FILL_POLYGON, profile_started);
+    return JS_UNDEFINED;
+}
+
 static JSValue js_ctx_fill_polygon(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
-    if (argc < 1 || !JS_IsArray(ctx, argv[0])) {
+    if (argc < 1) {
         return JS_UNDEFINED;
+    }
+    if (!JS_IsArray(ctx, argv[0])) {
+        return JS_IsObject(argv[0]) ? fill_polygon_typed(ctx, argc, argv) : JS_UNDEFINED;
     }
     uint32_t len = 0;
     JSValue len_val = JS_GetPropertyStr(ctx, argv[0], "length");
@@ -381,7 +445,7 @@ JSValue make_ctx(JSContext *ctx) {
     JS_SetPropertyStr(ctx, obj, "drawLine", JS_NewCFunction(ctx, js_ctx_draw_line, "drawLine", 4));
     JS_SetPropertyStr(ctx, obj, "fillCircle", JS_NewCFunction(ctx, js_ctx_fill_circle, "fillCircle", 3));
     JS_SetPropertyStr(ctx, obj, "drawCircle", JS_NewCFunction(ctx, js_ctx_draw_circle, "drawCircle", 3));
-    JS_SetPropertyStr(ctx, obj, "fillPolygon", JS_NewCFunction(ctx, js_ctx_fill_polygon, "fillPolygon", 1));
+    JS_SetPropertyStr(ctx, obj, "fillPolygon", JS_NewCFunction(ctx, js_ctx_fill_polygon, "fillPolygon", 4));
     JS_SetPropertyStr(ctx, obj, "setFont", JS_NewCFunction(ctx, js_ctx_set_font, "setFont", 1));
     JS_SetPropertyStr(ctx, obj, "measureText", JS_NewCFunction(ctx, js_ctx_measure_text, "measureText", 1));
     JS_SetPropertyStr(ctx, obj, "fillText", JS_NewCFunction(ctx, js_ctx_fill_text, "fillText", 3));
