@@ -406,6 +406,7 @@ int open_framebuffer(Runner *r, int fallback_w, int fallback_h) {
     r->fd = -1;
     r->color = 0xff000000u;
     r->line_width = 1;
+    ctx_tf_reset(r);
     r->font_size = 18;
     r->alpha = 1.0;
     r->timer_ms = 0;
@@ -1616,9 +1617,11 @@ JSValue js_ctx_blit_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValu
 
     Runner *r = runner(ctx);
     long long profile_started = render_profile_start(r);
-    blit_luma_scaled(r, base + offset, sw, sh,
-                     r->draw_offset_x + dx, r->draw_offset_y + dy, dw, dh,
-                     dither, dither_levels);
+    ctx_tf_rect(r, dx, dy, dw, dh, &dx, &dy, &dw, &dh);
+    if (dw > 0 && dh > 0) {
+        blit_luma_scaled(r, base + offset, sw, sh, dx, dy, dw, dh,
+                         dither, dither_levels);
+    }
     JS_FreeValue(ctx, array_buffer);
     render_profile_finish(r, RENDER_OP_BLIT_LUMA, profile_started);
     return JS_UNDEFINED;
@@ -1818,15 +1821,17 @@ JSValue js_env_image(JSContext *ctx, JSValueConst this_val, int argc, JSValueCon
     int off_y = dy + (dh - draw_h) / 2;
 
     Runner *r = runner(ctx);
+    ctx_tf_rect(r, off_x, off_y, draw_w, draw_h, &off_x, &off_y, &draw_w, &draw_h);
+    if (draw_w <= 0 || draw_h <= 0) {
+        if (color) stbi_image_free(luma); else free(luma);
+        return JS_NewBool(ctx, 0);
+    }
     if (color) {
-        blit_rgba_scaled(r, luma, sw, sh,
-                         r->draw_offset_x + off_x, r->draw_offset_y + off_y,
-                         draw_w, draw_h);
+        blit_rgba_scaled(r, luma, sw, sh, off_x, off_y, draw_w, draw_h);
         stbi_image_free(luma);
         return JS_NewBool(ctx, 1);
     }
-    blit_luma_scaled(r, luma, sw, sh,
-                     r->draw_offset_x + off_x, r->draw_offset_y + off_y,
+    blit_luma_scaled(r, luma, sw, sh, off_x, off_y,
                      draw_w, draw_h, dither, dither_levels);
     free(luma);
     return JS_NewBool(ctx, 1);

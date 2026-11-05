@@ -489,10 +489,10 @@ JSValue js_env_hit_zone(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     }
 
     HitZone *z = &r->hit_zones[r->hit_zone_count++];
-    z->x = r->draw_offset_x + js_int_arg(ctx, argv, 0, 0);
-    z->y = r->draw_offset_y + js_int_arg(ctx, argv, 1, 0);
-    z->w = js_int_arg(ctx, argv, 2, 0);
-    z->h = js_int_arg(ctx, argv, 3, 0);
+    /* Through the ctx transform, so a zone lands on what was drawn there. */
+    double zr[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 4; i++) JS_ToFloat64(ctx, &zr[i], argv[i]);
+    ctx_tf_rect(r, zr[0], zr[1], zr[2], zr[3], &z->x, &z->y, &z->w, &z->h);
     snprintf(z->id, sizeof(z->id), "%s", id);
     snprintf(z->owner, sizeof(z->owner), "%s", widget_stack_top(r));
     JS_FreeCString(ctx, id);

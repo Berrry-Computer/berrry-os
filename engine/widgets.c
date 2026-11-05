@@ -292,6 +292,8 @@ JSValue js_env_render_icon(JSContext *ctx, JSValueConst this_val, int argc, JSVa
                 r->draw_offset_x = old_draw_offset_x + x;
                 r->draw_offset_y = old_draw_offset_y + y;
 
+                CtxScope ctx_scope;
+                ctx_scope_enter(r, &ctx_scope);
                 JSValue icon_env = JS_NewObject(ctx);
                 JS_SetPropertyStr(ctx, icon_env, "w", JS_NewInt32(ctx, w));
                 JS_SetPropertyStr(ctx, icon_env, "h", JS_NewInt32(ctx, h));
@@ -306,6 +308,7 @@ JSValue js_env_render_icon(JSContext *ctx, JSValueConst this_val, int argc, JSVa
                     JS_FreeValue(ctx, ret);
                 }
                 JS_FreeValue(ctx, icon_env);
+                ctx_scope_leave(r, &ctx_scope);
 
                 r->clip_enabled = old_clip_enabled;
                 r->clip_x = old_clip_x;
@@ -460,6 +463,8 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     int old_draw_offset_x = r->draw_offset_x;
     int old_draw_offset_y = r->draw_offset_y;
     int old_antialias = r->antialias;   /* a child's ctx.setAntialias stays its own */
+    CtxScope ctx_scope;                 /* and so do its ctx transform and saves */
+    ctx_scope_enter(r, &ctx_scope);
 
     int clip_x = old_draw_offset_x + x;
     int clip_y = old_draw_offset_y + y;
@@ -659,6 +664,7 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     r->draw_offset_x = old_draw_offset_x;
     r->draw_offset_y = old_draw_offset_y;
     r->antialias = old_antialias;
+    ctx_scope_leave(r, &ctx_scope);
 
     JS_SetPropertyStr(ctx, (JSValue)this_val, "w", old_w);
     JS_SetPropertyStr(ctx, (JSValue)this_val, "h", old_h);

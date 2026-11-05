@@ -495,6 +495,8 @@ static JSValue page_draw(JSContext *ctx, Runner *r, JSValueConst fn, int x, int 
     double alpha = r->alpha;
     int line_width = r->line_width, font_size = r->font_size, antialias = r->antialias;
     TtfFont *font = r->active_font;
+    CtxTransform tf = r->tf;
+    int save_depth = r->ctx_save_depth, save_base = r->ctx_save_base;
     int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
     if (clip_enabled) {
         if (cx > x0) x0 = cx;
@@ -515,6 +517,8 @@ static JSValue page_draw(JSContext *ctx, Runner *r, JSValueConst fn, int x, int 
     r->font_size = font_size;
     r->antialias = antialias;
     r->active_font = font;
+    r->tf = tf;
+    r->ctx_save_depth = save_depth; r->ctx_save_base = save_base;
     return ret;
 }
 
@@ -790,9 +794,12 @@ LAYERS_FN(js_layers_paint) {
     target_push(r, &temp, &t);
     r->draw_offset_x = r->draw_offset_y = 0;
     r->line_width = 1;
+    CtxScope ctx_scope;
+    ctx_scope_enter(r, &ctx_scope);
     berrry_check_off_main("layers callback");
     JSValue ret = JS_Call(ctx, argv[2], JS_UNDEFINED, 1, (JSValueConst *)&draw);
     target_pop(r, &t);
+    ctx_scope_leave(r, &ctx_scope);
     r->draw_offset_x = saved_ox; r->draw_offset_y = saved_oy;
     r->color = saved_color; r->line_width = saved_line;
     r->font_size = saved_size; r->active_font = saved_font;

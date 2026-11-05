@@ -308,6 +308,25 @@ typedef struct {
     int alt_latched, sym_latched, ctrl_latched, command_latched;
 } BerrryKeyEvent;
 
+/* ctx.translate/scale: widget-local -> slot-local, applied before the draw
+ * offset. Axis-aligned only (no rotation), so rects stay rects and the clip
+ * stays a rectangle. */
+typedef struct {
+    double sx, sy, tx, ty;
+} CtxTransform;
+
+#define CTX_SAVE_MAX 32
+
+/* What ctx.save() pushes and ctx.restore() pops, as in canvas 2D. */
+typedef struct {
+    CtxTransform tf;
+    uint32_t color;
+    double alpha;
+    int line_width, font_size, antialias;
+    struct TtfFont *active_font;
+    int clip_enabled, clip_x, clip_y, clip_w, clip_h;
+} CtxSave;
+
 typedef struct Runner {
     /* The raster: width x height RGBA32 pixels, row stride == width, in the
      * Android FrameBuffer word layout (0xAABBGGRR: bytes R,G,B,A in memory on
@@ -351,6 +370,10 @@ typedef struct Runner {
     int clip_h;
     int draw_offset_x;
     int draw_offset_y;
+    CtxTransform tf;        /* identity at each widget render; see ctx_tf_* */
+    CtxSave ctx_saves[CTX_SAVE_MAX];
+    int ctx_save_depth;
+    int ctx_save_base;      /* restore() stops here: a child cannot pop its parent's saves */
     int timer_ms;
     int refresh_mode;
     int full_refresh_every;
@@ -471,6 +494,72 @@ typedef struct Runner {
      * widgets (whose repaints it can't see) from one it may replay. */
     unsigned child_renders;
 } Runner;
+
+/* Widget-local point -> absolute pixel coords: ctx transform, then the
+ * child's draw offset. */
+static inline double ctx_tf_x(const Runner *r, double x) { return r->draw_offset_x + r->tf.tx + x * r->tf.sx; }
+static inline double ctx_tf_y(const Runner *r, double y) { return r->draw_offset_y + r->tf.ty + y * r->tf.sy; }
+
+static inline int ctx_tf_identity(const Runner *r) {
+    return r->tf.sx == 1.0 && r->tf.sy == 1.0 && r->tf.tx == 0.0 && r->tf.ty == 0.0;
+}
+
+/* Truncate toward zero like JS ToInt32 (what the int-taking ops always did
+ * with fractional args); NaN and out-of-range values become 0. */
+static inline int ctx_trunc(double v) {
+    return v > -2147483648.0 && v < 2147483648.0 ? (int)v : 0;
+}
+
+/* A widget-local rect in absolute pixels. Under the identity transform the
+ * args truncate as before; otherwise edges round, so rects that share an
+ * edge before the transform still share it after. */
+static inline void ctx_tf_rect(const Runner *r, double x, double y, double w, double h,
+                               int *ox, int *oy, int *ow, int *oh) {
+    if (ctx_tf_identity(r)) {
+        *ox = r->draw_offset_x + ctx_trunc(x); *oy = r->draw_offset_y + ctx_trunc(y);
+        *ow = ctx_trunc(w); *oh = ctx_trunc(h);
+        return;
+    }
+    double x0 = ctx_tf_x(r, x), x1 = ctx_tf_x(r, x + w);
+    double y0 = ctx_tf_y(r, y), y1 = ctx_tf_y(r, y + h);
+    if (x1 < x0) { double t = x0; x0 = x1; x1 = t; }
+    if (y1 < y0) { double t = y0; y0 = y1; y1 = t; }
+    int ix0 = (int)floor(x0 + 0.5), iy0 = (int)floor(y0 + 0.5);
+    *ox = ix0; *oy = iy0;
+    *ow = (int)floor(x1 + 0.5) - ix0; *oh = (int)floor(y1 + 0.5) - iy0;
+}
+
+/* A length (radius) under the transform: the geometric mean of the scales. */
+static inline double ctx_tf_len(const Runner *r, double d) {
+    return r->tf.sx == r->tf.sy ? d * fabs(r->tf.sx) : d * sqrt(fabs(r->tf.sx * r->tf.sy));
+}
+
+static inline void ctx_tf_reset(Runner *r) {
+    r->tf.sx = r->tf.sy = 1.0;
+    r->tf.tx = r->tf.ty = 0.0;
+}
+
+/* A child draw (env.render, renderIcon, a layer texture) starts at identity
+ * with its own save stack; leaving drops its unrestored saves and puts the
+ * parent's transform back. */
+typedef struct {
+    CtxTransform tf;
+    int base, depth;
+} CtxScope;
+
+static inline void ctx_scope_enter(Runner *r, CtxScope *s) {
+    s->tf = r->tf;
+    s->base = r->ctx_save_base;
+    s->depth = r->ctx_save_depth;
+    r->ctx_save_base = r->ctx_save_depth;
+    ctx_tf_reset(r);
+}
+
+static inline void ctx_scope_leave(Runner *r, const CtxScope *s) {
+    r->tf = s->tf;
+    r->ctx_save_base = s->base;
+    r->ctx_save_depth = s->depth;
+}
 
 typedef struct {
     const char *widget_path;

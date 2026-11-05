@@ -115,6 +115,37 @@ int js_int_arg(JSContext *ctx, JSValueConst *argv, int idx, int def) {
     return (int)v;
 }
 
+static double num_arg(JSContext *ctx, JSValueConst *argv, int idx) {
+    double v = 0.0;
+    JS_ToFloat64(ctx, &v, argv[idx]);
+    return v;
+}
+
+/* Arguments in widget-local coords -> absolute pixels through the ctx
+ * transform. Integers under the identity transform come out unchanged. */
+static void rect_arg(JSContext *ctx, Runner *r, JSValueConst *argv, int *x, int *y, int *w, int *h) {
+    ctx_tf_rect(r, num_arg(ctx, argv, 0), num_arg(ctx, argv, 1),
+                num_arg(ctx, argv, 2), num_arg(ctx, argv, 3), x, y, w, h);
+}
+
+static int point_x(JSContext *ctx, Runner *r, JSValueConst *argv, int idx) {
+    double v = num_arg(ctx, argv, idx);
+    if (ctx_tf_identity(r)) return r->draw_offset_x + ctx_trunc(v);
+    return (int)floor(ctx_tf_x(r, v) + 0.5);
+}
+
+static int point_y(JSContext *ctx, Runner *r, JSValueConst *argv, int idx) {
+    double v = num_arg(ctx, argv, idx);
+    if (ctx_tf_identity(r)) return r->draw_offset_y + ctx_trunc(v);
+    return (int)floor(ctx_tf_y(r, v) + 0.5);
+}
+
+static int len_arg(JSContext *ctx, Runner *r, JSValueConst *argv, int idx) {
+    double v = num_arg(ctx, argv, idx);
+    if (ctx_tf_identity(r)) return ctx_trunc(v);
+    return (int)floor(ctx_tf_len(r, v) + 0.5);
+}
+
 static JSValue js_ctx_fill_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 4) {
@@ -122,9 +153,9 @@ static JSValue js_ctx_fill_rect(JSContext *ctx, JSValueConst this_val, int argc,
     }
     Runner *r = runner(ctx);
     long long profile_started = render_profile_start(r);
-    fill_rect(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
-              r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
-              js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0), r->color);
+    int x, y, w, h;
+    rect_arg(ctx, r, argv, &x, &y, &w, &h);
+    fill_rect(r, x, y, w, h, r->color);
     render_profile_finish(r, RENDER_OP_FILL_RECT, profile_started);
     return JS_UNDEFINED;
 }
@@ -136,10 +167,9 @@ static JSValue js_ctx_fill_round_rect(JSContext *ctx, JSValueConst this_val, int
     }
     Runner *r = runner(ctx);
     long long profile_started = render_profile_start(r);
-    fill_round_rect(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
-                    r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
-                    js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0),
-                    js_int_arg(ctx, argv, 4, 0), r->color);
+    int x, y, w, h;
+    rect_arg(ctx, r, argv, &x, &y, &w, &h);
+    fill_round_rect(r, x, y, w, h, len_arg(ctx, r, argv, 4), r->color);
     render_profile_finish(r, RENDER_OP_FILL_ROUND_RECT, profile_started);
     return JS_UNDEFINED;
 }
@@ -151,9 +181,9 @@ static JSValue js_ctx_stroke_rect(JSContext *ctx, JSValueConst this_val, int arg
     }
     Runner *r = runner(ctx);
     long long profile_started = render_profile_start(r);
-    stroke_rect(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
-                r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
-                js_int_arg(ctx, argv, 2, 0), js_int_arg(ctx, argv, 3, 0), r->color);
+    int x, y, w, h;
+    rect_arg(ctx, r, argv, &x, &y, &w, &h);
+    stroke_rect(r, x, y, w, h, r->color);
     render_profile_finish(r, RENDER_OP_STROKE_RECT, profile_started);
     return JS_UNDEFINED;
 }
@@ -189,8 +219,8 @@ static JSValue js_ctx_draw_line(JSContext *ctx, JSValueConst this_val, int argc,
     long long profile_started = render_profile_start(r);
     double c[4] = {0, 0, 0, 0};
     for (int i = 0; i < 4; i++) JS_ToFloat64(ctx, &c[i], argv[i]);
-    draw_line_f(r, r->draw_offset_x + c[0], r->draw_offset_y + c[1],
-                r->draw_offset_x + c[2], r->draw_offset_y + c[3], r->color);
+    draw_line_f(r, ctx_tf_x(r, c[0]), ctx_tf_y(r, c[1]),
+                ctx_tf_x(r, c[2]), ctx_tf_y(r, c[3]), r->color);
     render_profile_finish(r, RENDER_OP_DRAW_LINE, profile_started);
     return JS_UNDEFINED;
 }
@@ -202,9 +232,8 @@ static JSValue js_ctx_fill_circle(JSContext *ctx, JSValueConst this_val, int arg
     }
     Runner *r = runner(ctx);
     long long profile_started = render_profile_start(r);
-    fill_circle(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
-                r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
-                js_int_arg(ctx, argv, 2, 0), r->color);
+    fill_circle(r, point_x(ctx, r, argv, 0), point_y(ctx, r, argv, 1),
+                len_arg(ctx, r, argv, 2), r->color);
     render_profile_finish(r, RENDER_OP_FILL_CIRCLE, profile_started);
     return JS_UNDEFINED;
 }
@@ -216,9 +245,8 @@ static JSValue js_ctx_draw_circle(JSContext *ctx, JSValueConst this_val, int arg
     }
     Runner *r = runner(ctx);
     long long profile_started = render_profile_start(r);
-    draw_circle(r, r->draw_offset_x + js_int_arg(ctx, argv, 0, 0),
-                r->draw_offset_y + js_int_arg(ctx, argv, 1, 0),
-                js_int_arg(ctx, argv, 2, 0), r->color);
+    draw_circle(r, point_x(ctx, r, argv, 0), point_y(ctx, r, argv, 1),
+                len_arg(ctx, r, argv, 2), r->color);
     render_profile_finish(r, RENDER_OP_DRAW_CIRCLE, profile_started);
     return JS_UNDEFINED;
 }
@@ -252,8 +280,10 @@ static JSValue fill_polygon_typed(JSContext *ctx, int argc, JSValueConst *argv) 
     if (argc > 3) JS_ToFloat64(ctx, &dy, argv[3]);
     Runner *r = runner(ctx);
     long long profile_started = render_profile_start(r);
-    dx += r->draw_offset_x;
-    dy += r->draw_offset_y;
+    /* Fold the ctx transform in: x * sx' + dx' in one multiply-add. */
+    double sx = scale * r->tf.sx, sy = scale * r->tf.sy;
+    dx = ctx_tf_x(r, dx);
+    dy = ctx_tf_y(r, dy);
     double *pts = (double *)malloc((size_t)n * 2 * sizeof(double));
     if (!pts) {
         render_profile_finish(r, RENDER_OP_FILL_POLYGON, profile_started);
@@ -266,7 +296,7 @@ static JSValue fill_polygon_typed(JSContext *ctx, int argc, JSValueConst *argv) 
         if (bpe == 2) { int16_t s; memcpy(&s, p + (size_t)i * 2, 2); v = s; }
         else if (bpe == 4) { float f; memcpy(&f, p + (size_t)i * 4, 4); v = f; }
         else { memcpy(&v, p + (size_t)i * 8, 8); }
-        v = v * scale + ((i & 1) ? dy : dx);
+        v = (i & 1) ? v * sy + dy : v * sx + dx;
         pts[i] = v;
         if (i & 1) { if (v < min_y) min_y = v; if (v > max_y) max_y = v; }
         else { if (v < min_x) min_x = v; if (v > max_x) max_x = v; }
@@ -316,7 +346,7 @@ static JSValue js_ctx_fill_polygon(JSContext *ctx, JSValueConst this_val, int ar
         JSValue v = JS_GetPropertyUint32(ctx, argv[0], i);
         double d = 0.0;
         JS_ToFloat64(ctx, &d, v);
-        pts[i] = d + ((i % 2 == 0) ? r->draw_offset_x : r->draw_offset_y);
+        pts[i] = (i % 2 == 0) ? ctx_tf_x(r, d) : ctx_tf_y(r, d);
         JS_FreeValue(ctx, v);
     }
     fill_polygon_f(r, pts, n, r->color);
@@ -380,8 +410,7 @@ static JSValue js_ctx_fill_text(JSContext *ctx, JSValueConst this_val, int argc,
     long long profile_started = render_profile_start(r);
     const char *s = JS_ToCString(ctx, argv[0]);
     if (s) {
-        draw_text(r, r->draw_offset_x + js_int_arg(ctx, argv, 1, 0),
-                  r->draw_offset_y + js_int_arg(ctx, argv, 2, 0), s, r->color);
+        draw_text(r, point_x(ctx, r, argv, 1), point_y(ctx, r, argv, 2), s, r->color);
         JS_FreeCString(ctx, s);
     }
     render_profile_finish(r, RENDER_OP_FILL_TEXT, profile_started);
@@ -397,8 +426,7 @@ static JSValue js_ctx_fill_text_rotated(JSContext *ctx, JSValueConst this_val, i
     long long profile_started = render_profile_start(r);
     const char *s = JS_ToCString(ctx, argv[0]);
     if (s) {
-        draw_text(r, r->draw_offset_x + js_int_arg(ctx, argv, 1, 0),
-                  r->draw_offset_y + js_int_arg(ctx, argv, 2, 0), s, r->color);
+        draw_text(r, point_x(ctx, r, argv, 1), point_y(ctx, r, argv, 2), s, r->color);
         JS_FreeCString(ctx, s);
     }
     render_profile_finish(r, RENDER_OP_FILL_TEXT_ROTATED, profile_started);
@@ -413,10 +441,7 @@ static JSValue js_ctx_clip(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     Runner *r = runner(ctx);
     long long profile_started = render_profile_start(r);
     r->clip_enabled = 1;
-    r->clip_x = r->draw_offset_x + js_int_arg(ctx, argv, 0, 0);
-    r->clip_y = r->draw_offset_y + js_int_arg(ctx, argv, 1, 0);
-    r->clip_w = js_int_arg(ctx, argv, 2, 0);
-    r->clip_h = js_int_arg(ctx, argv, 3, 0);
+    rect_arg(ctx, r, argv, &r->clip_x, &r->clip_y, &r->clip_w, &r->clip_h);
     render_profile_finish(r, RENDER_OP_CLIP, profile_started);
     return JS_UNDEFINED;
 }
@@ -430,6 +455,124 @@ static JSValue js_ctx_unclip(JSContext *ctx, JSValueConst this_val, int argc, JS
     r->clip_enabled = 0;
     render_profile_finish(r, RENDER_OP_UNCLIP, profile_started);
     return JS_UNDEFINED;
+}
+
+/* Canvas-2D-style transform state: save/restore push and pop the transform,
+ * clip, color, alpha, line width, font and antialias. translate/scale compose
+ * with the current transform; setTransform(a, b, c, d, e, f) replaces it and
+ * only takes b = c = 0 (no rotation or skew: rects, circles and the clip stay
+ * axis-aligned). Scale applies to geometry (coords, sizes, radii), not to
+ * line width or font size. Each widget render starts at identity with an
+ * empty stack, and a child (env.render) gets its own. */
+static JSValue js_ctx_save(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    Runner *r = runner(ctx);
+    if (r->ctx_save_depth >= CTX_SAVE_MAX) {
+        return JS_ThrowRangeError(ctx, "ctx.save: more than %d unrestored saves", CTX_SAVE_MAX);
+    }
+    CtxSave *sv = &r->ctx_saves[r->ctx_save_depth++];
+    sv->tf = r->tf;
+    sv->color = r->color;
+    sv->alpha = r->alpha;
+    sv->line_width = r->line_width;
+    sv->font_size = r->font_size;
+    sv->antialias = r->antialias;
+    sv->active_font = r->active_font;
+    sv->clip_enabled = r->clip_enabled;
+    sv->clip_x = r->clip_x; sv->clip_y = r->clip_y;
+    sv->clip_w = r->clip_w; sv->clip_h = r->clip_h;
+    return JS_UNDEFINED;
+}
+
+/* Pops one save; a restore with nothing saved is a no-op, as in canvas. */
+static JSValue js_ctx_restore(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    Runner *r = runner(ctx);
+    if (r->ctx_save_depth <= r->ctx_save_base) {
+        return JS_UNDEFINED;
+    }
+    CtxSave *sv = &r->ctx_saves[--r->ctx_save_depth];
+    r->tf = sv->tf;
+    r->color = sv->color;
+    r->alpha = sv->alpha;
+    r->line_width = sv->line_width;
+    r->font_size = sv->font_size;
+    r->antialias = sv->antialias;
+    r->active_font = sv->active_font;
+    r->clip_enabled = sv->clip_enabled;
+    r->clip_x = sv->clip_x; r->clip_y = sv->clip_y;
+    r->clip_w = sv->clip_w; r->clip_h = sv->clip_h;
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_translate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 2) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    double x = num_arg(ctx, argv, 0), y = num_arg(ctx, argv, 1);
+    if (!isfinite(x) || !isfinite(y)) {
+        return JS_UNDEFINED;
+    }
+    r->tf.tx += x * r->tf.sx;
+    r->tf.ty += y * r->tf.sy;
+    return JS_UNDEFINED;
+}
+
+/* scale(s) or scale(sx, sy). */
+static JSValue js_ctx_scale(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) {
+        return JS_UNDEFINED;
+    }
+    Runner *r = runner(ctx);
+    double sx = num_arg(ctx, argv, 0), sy = argc > 1 ? num_arg(ctx, argv, 1) : sx;
+    if (!isfinite(sx) || !isfinite(sy)) {
+        return JS_UNDEFINED;
+    }
+    r->tf.sx *= sx;
+    r->tf.sy *= sy;
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_set_transform(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 6) {
+        return JS_UNDEFINED;
+    }
+    double m[6];
+    for (int i = 0; i < 6; i++) {
+        m[i] = num_arg(ctx, argv, i);
+        if (!isfinite(m[i])) return JS_UNDEFINED;
+    }
+    if (m[1] != 0.0 || m[2] != 0.0) {
+        return JS_ThrowRangeError(ctx, "ctx.setTransform: rotation and skew are not supported (b and c must be 0)");
+    }
+    Runner *r = runner(ctx);
+    r->tf.sx = m[0]; r->tf.sy = m[3];
+    r->tf.tx = m[4]; r->tf.ty = m[5];
+    return JS_UNDEFINED;
+}
+
+static JSValue js_ctx_reset_transform(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    ctx_tf_reset(runner(ctx));
+    return JS_UNDEFINED;
+}
+
+/* {a, b, c, d, e, f} as in DOMMatrix; b and c are always 0. */
+static JSValue js_ctx_get_transform(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    Runner *r = runner(ctx);
+    JSValue o = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, o, "a", JS_NewFloat64(ctx, r->tf.sx));
+    JS_SetPropertyStr(ctx, o, "b", JS_NewFloat64(ctx, 0));
+    JS_SetPropertyStr(ctx, o, "c", JS_NewFloat64(ctx, 0));
+    JS_SetPropertyStr(ctx, o, "d", JS_NewFloat64(ctx, r->tf.sy));
+    JS_SetPropertyStr(ctx, o, "e", JS_NewFloat64(ctx, r->tf.tx));
+    JS_SetPropertyStr(ctx, o, "f", JS_NewFloat64(ctx, r->tf.ty));
+    return o;
 }
 
 JSValue make_ctx(JSContext *ctx) {
@@ -453,5 +596,12 @@ JSValue make_ctx(JSContext *ctx) {
     JS_SetPropertyStr(ctx, obj, "blitLuma", JS_NewCFunction(ctx, js_ctx_blit_luma, "blitLuma", 8));
     JS_SetPropertyStr(ctx, obj, "clip", JS_NewCFunction(ctx, js_ctx_clip, "clip", 4));
     JS_SetPropertyStr(ctx, obj, "unclip", JS_NewCFunction(ctx, js_ctx_unclip, "unclip", 0));
+    JS_SetPropertyStr(ctx, obj, "save", JS_NewCFunction(ctx, js_ctx_save, "save", 0));
+    JS_SetPropertyStr(ctx, obj, "restore", JS_NewCFunction(ctx, js_ctx_restore, "restore", 0));
+    JS_SetPropertyStr(ctx, obj, "translate", JS_NewCFunction(ctx, js_ctx_translate, "translate", 2));
+    JS_SetPropertyStr(ctx, obj, "scale", JS_NewCFunction(ctx, js_ctx_scale, "scale", 2));
+    JS_SetPropertyStr(ctx, obj, "setTransform", JS_NewCFunction(ctx, js_ctx_set_transform, "setTransform", 6));
+    JS_SetPropertyStr(ctx, obj, "resetTransform", JS_NewCFunction(ctx, js_ctx_reset_transform, "resetTransform", 0));
+    JS_SetPropertyStr(ctx, obj, "getTransform", JS_NewCFunction(ctx, js_ctx_get_transform, "getTransform", 0));
     return obj;
 }

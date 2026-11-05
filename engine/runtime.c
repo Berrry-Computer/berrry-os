@@ -295,6 +295,8 @@ static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JS
     set_system_keyboard_inset(ctx, env_obj, host_keyboard_inset());
     reset_hit_zones(r);
     r->antialias = r->antialias_default;
+    ctx_tf_reset(r);
+    r->ctx_save_depth = r->ctx_save_base = 0;
     {
         JSValue v = kernel_call(ctx, "frameBegin", 0, NULL);
         JS_FreeValue(ctx, v);
