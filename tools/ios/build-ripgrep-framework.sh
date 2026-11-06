@@ -22,6 +22,19 @@ rustup +"$TOOLCHAIN" target add "$TARGET" >/dev/null
 SOURCE="$ROOT/build/ripgrep-src"
 TARGET_DIR="$ROOT/build/rg-target"
 SHIM="$TARGET_DIR/$TARGET/ripgrep-embedded.o"
+FRAMEWORK="$ROOT/build/ios-rg-products/Debug-$SDK/RipgrepEmbedded.framework"
+# The intermediates are deleted after each build (below), so a rebuild is a
+# full ~6 minute release compile. Skip it when nothing that goes into the
+# framework changed: this script, the fetch/patch, the shim and the toolchain.
+INPUTS="$( { echo "$SDK $TOOLCHAIN"; cat "$0" "$ROOT/tools/ios/fetch-ripgrep.sh" \
+  "$ROOT/tools/ios/patches/ripgrep-ios-embedded.patch" "$ROOT/tools/ios/ripgrep-embedded.c"; \
+  git -C "$SOURCE" rev-parse HEAD; git -C "$SOURCE" diff HEAD; } | shasum -a 256)"
+STAMP="$(dirname "$FRAMEWORK")/.berrry-inputs"
+if [[ -f "$FRAMEWORK/RipgrepEmbedded" && "$(cat "$STAMP" 2>/dev/null)" == "$INPUTS" ]]; then
+  echo "RipgrepEmbedded is up to date"
+  exit 0
+fi
+rm -f "$STAMP"
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
 mkdir -p "$(dirname "$SHIM")"
 xcrun --sdk "$SDK" clang -target "$CLANG_TARGET" -O2 -fvisibility=hidden -Wall -Werror \
@@ -46,7 +59,6 @@ for symbol in write read isatty getenv fcntl pthread_create; do
     echo "rg still imports $symbol: the shim did not take over" >&2; exit 1
   fi
 done
-FRAMEWORK="$ROOT/build/ios-rg-products/Debug-$SDK/RipgrepEmbedded.framework"
 rm -rf "${FRAMEWORK:?}"
 mkdir -p "$FRAMEWORK"
 cp "$DYLIB" "$FRAMEWORK/RipgrepEmbedded"
@@ -74,6 +86,7 @@ cat > "$FRAMEWORK/Info.plist" <<PLIST
 <key>MinimumOSVersion</key><string>16.0</string>
 </dict></plist>
 PLIST
-# Intermediates are about 1 GB per SDK and rebuild in about a minute.
+# Intermediates are about 1 GB per SDK; a rebuild without them takes ~6 minutes.
 [[ "${RG_KEEP_TARGET:-0}" == 1 ]] || rm -rf "${TARGET_DIR:?}/$TARGET/release/build" "${TARGET_DIR:?}/$TARGET/release/deps" "${TARGET_DIR:?}/$TARGET/release/incremental"
 ls -l "$FRAMEWORK/RipgrepEmbedded"
+printf '%s\n' "$INPUTS" > "$STAMP"

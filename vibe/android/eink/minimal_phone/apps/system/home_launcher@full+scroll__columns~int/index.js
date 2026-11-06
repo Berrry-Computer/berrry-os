@@ -549,13 +549,15 @@ module.exports = {
       { spec: 'app.einktune@full()', label: 'E-ink', section: 'Developer', dev: true, requires: ['androidJni'] },
       { spec: 'app.jobs@full()', label: 'Jobs', section: 'Developer', dev: true },
       { spec: 'app.manual@full()', label: 'Manual', section: 'Developer', dev: true },
-      { spec: 'app.techdemo@full()', label: 'Demos', section: 'Developer', dev: true },
-      { spec: 'app.present_lab@full()', label: 'Present Lab', section: 'Developer', dev: true },
-      { spec: 'app.canvas@full()', label: 'Canvas', section: 'Developer', dev: true },
-      { spec: 'app.einkfx@full()', label: 'E-Ink FX', section: 'Developer', dev: true },
       { spec: 'app.keydebug@full()', label: 'KeyDbg', section: 'Developer', dev: true, requires: ['hardwareKeyboard'] },
-      { spec: 'tool.fonttest@full()', label: 'FontTest', section: 'Developer', dev: true },
-      { spec: 'test.egl-service@full()', label: 'EGL Test', section: 'Developer', dev: true, requires: ['opengl'] }
+      // Lab -- test and demo apps, their own page so they are one swipe from
+      // each other and not mixed into the tools above (also dev-only).
+      { spec: 'app.canvas@full()', label: 'Canvas', section: 'Lab', dev: true },
+      { spec: 'app.present_lab@full()', label: 'Present Lab', section: 'Lab', dev: true },
+      { spec: 'app.techdemo@full()', label: 'Demos', section: 'Lab', dev: true },
+      { spec: 'app.einkfx@full()', label: 'E-Ink FX', section: 'Lab', dev: true },
+      { spec: 'tool.fonttest@full()', label: 'FontTest', section: 'Lab', dev: true },
+      { spec: 'test.egl-service@full()', label: 'EGL Test', section: 'Lab', dev: true, requires: ['opengl'] }
     ];
     _pruneRecent(s, s.apps);
     _maybeShowWelcome(env);
@@ -1459,18 +1461,25 @@ module.exports = {
     // goes between rows instead of pooling above the pager.
     var rowsFit = Math.max(1, Math.floor(bodyH / rowH));
     if (rowsFit > 1) rowH = Math.floor(bodyH / rowsFit);
-    // Lay the grid out in equal column slots and center each icon in its slot.
-    // Spreading the icons edge-to-edge instead (PAD + col * iconGap) leaves the
-    // first icon flush against PAD while its label is centered on the icon, so
-    // any label wider than the icon runs off the left edge -- visible on the
-    // 1084px phone, where iconSize is capped at 104 but the gaps are huge.
+    // Spread the columns so the outer tiles sit on the PAD margins like the
+    // section label and rules. Centering icons in equal slots instead left half
+    // a slot of dead space at each edge (~60px on the iPad). A tile is as wide
+    // as the icon or its widest label, so a long label centered under the
+    // first icon still stays inside PAD; that width comes from every app, not
+    // this page, so icons don't shift between pages.
     var cellW = Math.floor((W - PAD * 2) / cols);
+    var tileW = iconSize;
+    for (var ai = 0; ai < s.apps.length; ai++) {
+      var aw = ctx.measureText(_fitLabel(ctx, s.apps[ai].label, cellW - GAP * 2)).width;
+      if (aw > tileW) tileW = aw;
+    }
+    var pitch = cols > 1 ? (W - PAD * 2 - tileW) / (cols - 1) : 0;
 
     for (var pi = 0; pi < apps.length; pi++) {
       var col = pi % cols;
       var row = Math.floor(pi / cols);
-      var cellX = PAD + col * cellW;
-      var ix = cellX + Math.floor((cellW - iconSize) / 2);
+      var centerX = Math.round(PAD + tileW / 2 + col * pitch);
+      var ix = centerX - Math.floor(iconSize / 2);
       var iy = y + row * rowH;
 
       // hitZone id is the s.apps index so the launch handler resolves it.
@@ -1482,10 +1491,14 @@ module.exports = {
       ctx.setColor('#000000');
       var label = _fitLabel(ctx, apps[pi].label, cellW - GAP * 2);
       var lm = ctx.measureText(label);
-      var labelCx = cellX + Math.floor(cellW / 2);
+      var labelCx = centerX;
       ctx.fillText(label, labelCx - Math.floor(lm.width / 2), iy + iconSize + GAP);
 
-      env.hitZone(cellX, iy, cellW, rowH, 'app:' + origIdx);
+      // Each column's zone runs halfway to its neighbours, edge columns to the
+      // screen edge, so the zones tile the row with no dead strips.
+      var zx0 = col === 0 ? 0 : Math.round(centerX - pitch / 2);
+      var zx1 = col === cols - 1 ? W : Math.round(centerX + pitch / 2);
+      env.hitZone(zx0, iy, zx1 - zx0, rowH, 'app:' + origIdx);
     }
   },
 

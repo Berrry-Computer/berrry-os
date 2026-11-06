@@ -43,16 +43,22 @@ DYLIB="$TARGET_DIR/$TARGET/$OUT_PROFILE/codex"
 file "$DYLIB" | grep -q 'shared library' || { echo "$DYLIB is not a dylib" >&2; exit 1; }
 FRAMEWORK="$ROOT/build/ios-codex-products/Debug-$SDK/CodexEmbedded.framework"
 mkdir -p "$FRAMEWORK"
-xcrun strip -x "$DYLIB" -o "$FRAMEWORK/CodexEmbedded"
-install_name_tool -id @rpath/CodexEmbedded.framework/CodexEmbedded "$FRAMEWORK/CodexEmbedded"
+# Replace a framework file only when its bytes change: a new mtime makes Xcode
+# copy and re-sign the ~800 MB framework into the app on every build.
+update() { if cmp -s "$1" "$2"; then rm "$1"; else mv "$1" "$2"; fi; }
+xcrun strip -x "$DYLIB" -o "$FRAMEWORK/.CodexEmbedded"
+install_name_tool -id @rpath/CodexEmbedded.framework/CodexEmbedded "$FRAMEWORK/.CodexEmbedded"
+update "$FRAMEWORK/.CodexEmbedded" "$FRAMEWORK/CodexEmbedded"
 for symbol in berrry_codex_run berrry_codex_set_process_api berrry_codex_exec_probe berrry_codex_cancel; do
   nm -gU "$FRAMEWORK/CodexEmbedded" | grep -E "[[:space:]]_${symbol}$" >/dev/null \
     || { echo "CodexEmbedded is missing $symbol" >&2; exit 1; }
 done
-cp "$ROOT/build/codex-src/LICENSE" "$FRAMEWORK/LICENSE.txt"
-cp "$ROOT/build/codex-src/NOTICE" "$FRAMEWORK/NOTICE.txt" 2>/dev/null || true
+cp "$ROOT/build/codex-src/LICENSE" "$FRAMEWORK/.LICENSE.txt" && update "$FRAMEWORK/.LICENSE.txt" "$FRAMEWORK/LICENSE.txt"
+if [[ -f "$ROOT/build/codex-src/NOTICE" ]]; then
+  cp "$ROOT/build/codex-src/NOTICE" "$FRAMEWORK/.NOTICE.txt" && update "$FRAMEWORK/.NOTICE.txt" "$FRAMEWORK/NOTICE.txt"
+fi
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/build/codex-src/codex-rs/Cargo.toml" | head -1)"
-cat > "$FRAMEWORK/Info.plist" <<PLIST
+cat > "$FRAMEWORK/.Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -65,4 +71,5 @@ cat > "$FRAMEWORK/Info.plist" <<PLIST
 <key>MinimumOSVersion</key><string>16.0</string>
 </dict></plist>
 PLIST
+update "$FRAMEWORK/.Info.plist" "$FRAMEWORK/Info.plist"
 ls -l "$FRAMEWORK/CodexEmbedded"

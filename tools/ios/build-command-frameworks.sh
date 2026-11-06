@@ -11,6 +11,9 @@ REV=c948fb6a3213d74a33b7ad713c494bf75c37a39c
 WASM_REV=0e791b31dd4335cc8928bec6a74a9c39edcdefad
 SOURCE="$ROOT/build/ios-system"
 mkdir -p build
+# Copy a file into the checkout only when its bytes change: a fresh mtime makes
+# xcodebuild recompile everything that includes it (all of wasm3) every build.
+update() { cmp -s "$1" "$2" || cp "$1" "$2"; }
 if [[ ! -d "$SOURCE/.git" ]]; then
   git clone https://github.com/holzschu/ios_system.git "$SOURCE"
   git -C "$SOURCE" checkout --detach "$REV"
@@ -48,7 +51,7 @@ if ! git -C "$SOURCE" apply --reverse --check "$PRINTF_PATCH" 2>/dev/null; then
   git -C "$SOURCE" apply --check "$PRINTF_PATCH"
   git -C "$SOURCE" apply "$PRINTF_PATCH"
 fi
-cp "$ROOT/tools/ios/runtime/berrry_scoped_environment.h" "$SOURCE/"
+update "$ROOT/tools/ios/runtime/berrry_scoped_environment.h" "$SOURCE/berrry_scoped_environment.h"
 AWK_PATCH="$ROOT/tools/ios/patches/ios-system-awk.patch"
 if ! git -C "$SOURCE" apply --reverse --check "$AWK_PATCH" 2>/dev/null; then
   git -C "$SOURCE" apply --check "$AWK_PATCH"
@@ -72,7 +75,7 @@ if ! git -C "$SOURCE/wasm3" apply --reverse --check "$PREOPEN_PATCH" 2>/dev/null
   git -C "$SOURCE/wasm3" apply --check "$PREOPEN_PATCH"
   git -C "$SOURCE/wasm3" apply "$PREOPEN_PATCH"
 fi
-cp "$ROOT/tools/ios/runtime/berrry_wasix.c" "$SOURCE/wasm3/source/"
+update "$ROOT/tools/ios/runtime/berrry_wasix.c" "$SOURCE/wasm3/source/berrry_wasix.c"
 # WASIX binaries are built for the threads ABI: 0xFE atomics (run
 # single-threaded), and -pthread builds add an imported shared memory filled
 # from passive data segments (memory.init / data.drop).
@@ -81,7 +84,7 @@ if ! git -C "$SOURCE/wasm3" apply --reverse --check "$ATOMICS_PATCH" 2>/dev/null
   git -C "$SOURCE/wasm3" apply --check "$ATOMICS_PATCH"
   git -C "$SOURCE/wasm3" apply "$ATOMICS_PATCH"
 fi
-cp "$ROOT/tools/ios/runtime/berrry_wasm_atomics.h" "$SOURCE/wasm3/source/"
+update "$ROOT/tools/ios/runtime/berrry_wasm_atomics.h" "$SOURCE/wasm3/source/berrry_wasm_atomics.h"
 # less/screen.c uses TARGET_OS_IPHONE without including TargetConditionals.h.
 # Force the SDK header instead of disabling compiler diagnostics or changing
 # the dependency checkout. Frameworks are signed when embedded in the app.

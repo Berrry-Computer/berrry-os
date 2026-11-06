@@ -12,25 +12,39 @@ fi
 [[ "$(git -C "$FX_SOURCE" rev-parse HEAD)" == "$FX_REV" ]]
 [[ "$("$FX_ZIG" version)" == 0.17.0 ]]
 mkdir -p "$ROOT/build"
-# Preserve the Kindle checkout and its platform patches. Keep probe sources for diagnostics.
-PROBE_SOURCE="$(mktemp -d "$ROOT/build/ios-fx-native.XXXXXX")"
-git -C "$FX_SOURCE" archive "$FX_REV" | tar -x -C "$PROBE_SOURCE"
+# Preserve the Kindle checkout and its platform patches: Fx is patched in its own
+# tree under build/. One fixed tree per mode, rebuilt only when an input below
+# changes, so Zig's cache (.zig-cache inside it, keyed on these paths) skips
+# unchanged work. A fresh mktemp tree per run rebuilt all of Fx on every app
+# build and left ~200 MB behind each time.
+PROBE_SOURCE="$ROOT/build/ios-fx-native-${1:-native}"
+INPUTS="$( { echo "$FX_REV"; "$FX_ZIG" version; cat "$0" "$ROOT/tools/ios/prepare-fx-zig-library.py" \
+  "$ROOT"/tools/ios/patches/fx-*.patch "$ROOT"/tools/ios/patches/zig-ios-*.patch \
+  "$ROOT/tools/ios/fx/embedded_process.zig"; } | shasum -a 256)"
+if [[ "$(cat "$PROBE_SOURCE/.berrry-inputs" 2>/dev/null)" != "$INPUTS" ]]; then
+  rm -rf "$PROBE_SOURCE"
+  mkdir -p "$PROBE_SOURCE"
+  git -C "$FX_SOURCE" archive "$FX_REV" | tar -x -C "$PROBE_SOURCE"
+  cd "$PROBE_SOURCE"
+  # Keep git apply inside this archive, not the enclosing Berrry checkout.
+  git init --quiet
+  git apply "$ROOT/tools/ios/patches/fx-ios-managed-upgrade.patch"
+  git apply "$ROOT/tools/ios/patches/fx-embedded-entry.patch"
+  git apply "$ROOT/tools/ios/patches/fx-ios-direct-executor.patch"
+  git apply "$ROOT/tools/ios/patches/fx-ios-headless-cancellation.patch"
+  git apply "$ROOT/tools/ios/patches/fx-ios-terminal-permissions.patch"
+  git apply "$ROOT/tools/ios/patches/fx-ios-interactive-terminal.patch"
+  git apply "$ROOT/tools/ios/patches/fx-ios-sandbox-search-open.patch"
+  cp "$ROOT/tools/ios/fx/embedded_process.zig" src/core/shared/embedded_process.zig
+  "$FX_ZIG" fmt --check src/core/upgrade/auto_upgrade.zig src/core/upgrade/upgrade_runtime.zig
+  "$FX_ZIG" fmt --check build.zig src/main.zig src/core/shared/io.zig src/core/shared/embedded_process.zig src/core/permissions/direct_command.zig src/core/shell_command/command_effect.zig src/core/cli/cli_ask.zig \
+    src/ui/shell_runtime.zig src/ui/resize_runtime.zig src/core/app/app_lifecycle.zig \
+    src/core/auth/login_flow.zig src/core/auth/grok_oauth.zig src/core/cli/cli_surface.zig src/core/workspace/pathing.zig \
+    src/core/execution/process_tree.zig
+  python3 "$ROOT/tools/ios/prepare-fx-zig-library.py" "$(dirname "$FX_ZIG")/lib" "$PROBE_SOURCE/zig-lib"
+  printf '%s\n' "$INPUTS" > "$PROBE_SOURCE/.berrry-inputs"
+fi
 cd "$PROBE_SOURCE"
-# Keep git apply inside this archive, not the enclosing Berrry checkout.
-git init --quiet
-git apply "$ROOT/tools/ios/patches/fx-ios-managed-upgrade.patch"
-git apply "$ROOT/tools/ios/patches/fx-embedded-entry.patch"
-git apply "$ROOT/tools/ios/patches/fx-ios-direct-executor.patch"
-git apply "$ROOT/tools/ios/patches/fx-ios-headless-cancellation.patch"
-git apply "$ROOT/tools/ios/patches/fx-ios-terminal-permissions.patch"
-git apply "$ROOT/tools/ios/patches/fx-ios-interactive-terminal.patch"
-git apply "$ROOT/tools/ios/patches/fx-ios-sandbox-search-open.patch"
-cp "$ROOT/tools/ios/fx/embedded_process.zig" src/core/shared/embedded_process.zig
-"$FX_ZIG" fmt --check src/core/upgrade/auto_upgrade.zig src/core/upgrade/upgrade_runtime.zig
-"$FX_ZIG" fmt --check build.zig src/main.zig src/core/shared/io.zig src/core/shared/embedded_process.zig src/core/permissions/direct_command.zig src/core/shell_command/command_effect.zig src/core/cli/cli_ask.zig \
-  src/ui/shell_runtime.zig src/ui/resize_runtime.zig src/core/app/app_lifecycle.zig \
-  src/core/auth/login_flow.zig src/core/auth/grok_oauth.zig src/core/cli/cli_surface.zig src/core/workspace/pathing.zig \
-  src/core/execution/process_tree.zig
 if [[ "${1:-}" == embedded-host ]]; then
   "$FX_ZIG" build fx-embedded -Doptimize=ReleaseSmall
   clang -Wall -Wextra -Werror "$ROOT/tools/ios/probe-fx-embedded.c" \
@@ -58,7 +72,6 @@ elif [[ $# != 0 ]]; then
   exit 2
 fi
 FX_ZIG_LIB="$PROBE_SOURCE/zig-lib"
-python3 "$ROOT/tools/ios/prepare-fx-zig-library.py" "$(dirname "$FX_ZIG")/lib" "$FX_ZIG_LIB"
 IOS_SDK="$(xcrun --sdk "$FX_SDK" --show-sdk-path)"
 # Zig 0.17 dropped `zig build --zig-lib-dir`; the environment variable remains.
 ZIG_LIB_DIR="$FX_ZIG_LIB" "$FX_ZIG" build "${FX_STEPS[@]}" -Dtarget="$FX_TARGET" -Doptimize=ReleaseSmall \

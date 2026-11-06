@@ -1115,14 +1115,24 @@ static int maybe_hot_reload_js(JSRuntime **rtp, JSContext **ctxp, Runner *r,
                       route_stack) != 0) {
         return -1;
     }
-    r->hot_reload_stamp = js_tree_stamp_for(opts, r);
+    /* The baseline is the tree this reload started from, not a fresh stamp: a
+     * file that lands while the reload runs (the second file of an scp, after
+     * load_js_app already built the widget path index) must still count as a
+     * change, or it is absorbed here and never loaded (a new icon.js stayed a
+     * placeholder until restart). */
+    r->hot_reload_stamp = stamp;
     r->hot_reload_stamp_ready = 1;
     r->hot_reload_dirty = 0;
     r->hot_reload_dirty_at_ms = 0;
     if (hot_reload_uses_inotify(r)) {
-        /* The edit may have added or moved directories; rebuild the watch set. */
+        /* The edit may have added or moved directories; rebuild the watch set.
+         * Re-arming drops events queued during the reload, so compare against
+         * the baseline once more and go again after the debounce if it moved. */
         if (!hot_reload_watch_arm(r, opts)) {
             r->hot_reload_next_check_ms = monotonic_ms() + r->hot_reload_interval_ms;
+        } else if (!js_tree_stamp_equal(js_tree_stamp_for(opts, r), stamp)) {
+            r->hot_reload_dirty = 1;
+            r->hot_reload_dirty_at_ms = monotonic_ms();
         }
     } else {
         r->hot_reload_next_check_ms = monotonic_ms() + r->hot_reload_interval_ms;
