@@ -247,7 +247,9 @@ function _fitLabel(ctx, text, maxW) {
 function _launcherIconSize(env, cols) {
   cols = cols || 4;
   var colW = Math.floor((env.w - PAD * 2) / cols);
-  return clamp(Math.floor(colW * 0.42), 72, 104);
+  // Scale with density like the label text does (a fixed 104px cap left the
+  // icons small next to 2x labels on the iPad), but never past half a column.
+  return clamp(uiPx(env, 64), 72, Math.max(72, Math.floor(colW * 0.55)));
 }
 
 // Grid columns: at least the `columns` param, more on wide screens so a column
@@ -1461,24 +1463,19 @@ module.exports = {
     // goes between rows instead of pooling above the pager.
     var rowsFit = Math.max(1, Math.floor(bodyH / rowH));
     if (rowsFit > 1) rowH = Math.floor(bodyH / rowsFit);
-    // Spread the columns so the outer tiles sit on the PAD margins like the
+    // Spread the columns so the outer icons sit on the PAD margins like the
     // section label and rules. Centering icons in equal slots instead left half
-    // a slot of dead space at each edge (~60px on the iPad). A tile is as wide
-    // as the icon or its widest label, so a long label centered under the
-    // first icon still stays inside PAD; that width comes from every app, not
-    // this page, so icons don't shift between pages.
+    // a slot of dead space at each edge (~60px on the iPad). Labels stay
+    // centered under their icon but are clamped inside PAD, so a label wider
+    // than its icon in an edge column ("Calculator") shifts inward a little
+    // rather than poking past the margin.
     var cellW = Math.floor((W - PAD * 2) / cols);
-    var tileW = iconSize;
-    for (var ai = 0; ai < s.apps.length; ai++) {
-      var aw = ctx.measureText(_fitLabel(ctx, s.apps[ai].label, cellW - GAP * 2)).width;
-      if (aw > tileW) tileW = aw;
-    }
-    var pitch = cols > 1 ? (W - PAD * 2 - tileW) / (cols - 1) : 0;
+    var pitch = cols > 1 ? (W - PAD * 2 - iconSize) / (cols - 1) : 0;
 
     for (var pi = 0; pi < apps.length; pi++) {
       var col = pi % cols;
       var row = Math.floor(pi / cols);
-      var centerX = Math.round(PAD + tileW / 2 + col * pitch);
+      var centerX = Math.round(PAD + iconSize / 2 + col * pitch);
       var ix = centerX - Math.floor(iconSize / 2);
       var iy = y + row * rowH;
 
@@ -1491,8 +1488,9 @@ module.exports = {
       ctx.setColor('#000000');
       var label = _fitLabel(ctx, apps[pi].label, cellW - GAP * 2);
       var lm = ctx.measureText(label);
-      var labelCx = centerX;
-      ctx.fillText(label, labelCx - Math.floor(lm.width / 2), iy + iconSize + GAP);
+      var lx = centerX - Math.floor(lm.width / 2);
+      lx = Math.max(PAD, Math.min(W - PAD - Math.ceil(lm.width), lx));
+      ctx.fillText(label, lx, iy + iconSize + GAP);
 
       // Each column's zone runs halfway to its neighbours, edge columns to the
       // screen edge, so the zones tile the row with no dead strips.
