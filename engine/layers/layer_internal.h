@@ -310,6 +310,9 @@ struct LayerEngine {
      * a host compositor still shows the outgoing page, so the settled scene
      * stays up until the next render replaces it. */
     int swipe_incoming_cached;
+    /* The snapshot came from a composited frame: layer_scene.c may draw the
+     * cards in the band over the incoming page (reveal_composited). */
+    int swipe_snapshot_cards;
     uint32_t* swipe_snapshot_cpu;
     uint32_t* swipe_incoming_cpu;
     int swipe_cpu_w, swipe_cpu_h;

@@ -155,6 +155,11 @@ int layer_engine_swipe_reveal(LayerEngine* engine, int direction);
  * this compositor can't take it (GL, or layers of its own): use reveal(). */
 int layer_engine_swipe_reveal_band(LayerEngine* engine, int direction,
                                    const uint32_t* band, int w, int h);
+/* reveal() over a framebuffer that holds the composited frame (cards baked
+ * in, as a nav slide makes it): the snapshot shows the outgoing cards, so a
+ * host compositor can draw the cards inside the band riding the incoming
+ * page instead of falling back to software. */
+int layer_engine_swipe_reveal_composited(LayerEngine* engine, int direction);
 int layer_engine_swipe_end(LayerEngine* engine, int direction, int64_t now_ms);
 int layer_engine_swipe_header(LayerEngine* engine, const char* owner,
                               const char* from_key, const char* to_key,

@@ -1430,7 +1430,8 @@ static void nav_transition_held(Runner *r, int direction) {
         layer_engine_capture_and_composite(e, now);
     }
     if (layer_engine_swipe(e, 0, 0, r->height, now, 0, now)) {
-        if (layer_engine_swipe_reveal(e, direction))
+        if (r->layers_external ? layer_engine_swipe_reveal_composited(e, direction)
+                               : layer_engine_swipe_reveal(e, direction))
             layer_engine_swipe_end(e, direction, now);
         else
             layer_engine_swipe_end(e, 0, now);

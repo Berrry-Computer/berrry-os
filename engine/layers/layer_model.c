@@ -1496,7 +1496,10 @@ int layer_engine_swipe(LayerEngine* e, float dx, int y, int h,
     if (dx < -limit) dx = -limit;
     if (dx > limit) dx = limit;
     e->swipe_anim.active = 0;
-    if (!e->swipe_dragging) e->swipe_link_count = 0;
+    if (!e->swipe_dragging) {
+        e->swipe_link_count = 0;
+        e->swipe_snapshot_cards = 0;
+    }
     float raw_velocity = 0.0f;
     int64_t sample_dt = sample_ms - prev_ms;
     if (sample_dt > 0 && sample_dt <= 50) {
@@ -1539,6 +1542,13 @@ int layer_engine_swipe_reveal(LayerEngine* e, int direction) {
     e->swipe_commit_pending = 1;
     e->swipe_base_ready = 0;
     e->dirty = 1;
+    return 1;
+}
+
+int layer_engine_swipe_reveal_composited(LayerEngine* e, int direction) {
+    if (!e || e->swipe_transition_active || e->swipe_commit_pending) return 0;
+    if (!layer_engine_swipe_reveal(e, direction)) return 0;
+    e->swipe_snapshot_cards = 1;
     return 1;
 }
 

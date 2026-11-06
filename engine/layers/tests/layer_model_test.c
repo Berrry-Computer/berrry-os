@@ -509,6 +509,52 @@ static void scene_swipe(void) {
     layer_engine_destroy(ext.e); free(ext.fb.pixels);
 }
 
+/* A nav slide over screens with a card inside the band (the home pager's
+ * dot): the host bakes the cards before the snapshot (reveal_composited), so
+ * the presenter draws them riding the incoming page, as the software swipe
+ * does, instead of dropping every frame to software. A card across the band
+ * edge still can't be split between page and chrome. */
+static void page_with_card(Rig* r, uint32_t c, float card_cy, int64_t t, int ext);
+static void scene_nav_cards(void) {
+    Rig cpu, ext;
+    rig_init(&cpu, 1, LAYER_CADENCE_VSYNC);
+    rig_init(&ext, 1, LAYER_CADENCE_VSYNC);
+    page_with_card(&cpu, PAGE_A, 50, 1000, 0);
+    page_with_card(&ext, PAGE_A, 50, 1000, 1);
+    Rig* both[2] = { &cpu, &ext };
+    for (int i = 0; i < 2; i++)
+        layer_engine_swipe(both[i]->e, 0, 20, 60, 1010, 0, 1010);
+    layer_engine_capture_and_composite(ext.e, 1010);
+    int ok = layer_engine_swipe_reveal(cpu.e, 1) &&
+             layer_engine_swipe_reveal_composited(ext.e, 1);
+    check("nav cards: reveal_composited", ok);
+    for (int k = 0; k < 2; k++) layer_engine_swipe_end(both[k]->e, 1, 1011);
+    page_with_card(&cpu, PAGE_B, 40, 1012, 0);
+    page_with_card(&ext, PAGE_B, 40, 1012, 1);
+    LayerSceneItem items[16];
+    int n = layer_engine_scene(ext.e, items, 16);
+    check("nav cards: pages + the card riding the incoming page",
+          n == 4 && items[3].slot >= 0 && items[3].clipped &&
+          items[3].clip[1] >= 20 && items[3].clip[3] <= 80);
+    int worst = 0, bad = 0, frames = 0;
+    for (int64_t t = 1014; t <= 1700 && layer_engine_needs_frame(cpu.e); t += 16, frames++) {
+        layer_engine_animate_and_composite(cpu.e, t);
+        layer_engine_advance(ext.e, t);
+        int d = scene_frame_diff(&cpu, &ext);
+        if (d < 0) bad++; else if (d > worst) worst = d;
+    }
+    check("nav cards: every frame is expressible", bad == 0 && frames >= 5);
+    check("nav cards: slide == software slide", worst == 0);
+    page_with_card(&ext, PAGE_A, 20, 2000, 1);
+    layer_engine_swipe(ext.e, 0, 20, 60, 2010, 0, 2010);
+    layer_engine_capture_and_composite(ext.e, 2010);
+    layer_engine_swipe_reveal_composited(ext.e, 1);
+    check("nav cards: a card across the band edge is not expressible",
+          layer_engine_scene(ext.e, items, 16) == -1);
+    layer_engine_destroy(cpu.e); free(cpu.fb.pixels);
+    layer_engine_destroy(ext.e); free(ext.fb.pixels);
+}
+
 /* The same swipe started from a cached neighbor (reveal_band, an env.layer
  * page) with a chrome card below the band: no JS render until the page has
  * landed, the card rides on top of the presenter's pages, the settled pair
@@ -579,7 +625,8 @@ static void scene_swipe_cached(void) {
           layer_engine_scene(ext.e, items, 16) == 1);
     check("cached swipe: landed == fresh page B", fb_equal(&cpu, &fresh));
 
-    /* A card inside the band moves with nothing: software for that frame. */
+    /* A card inside the band moves with nothing (the snapshot was taken
+     * without it): software for that frame. */
     page_with_card(&ext, PAGE_A, 50, 2000, 1);
     layer_engine_swipe(ext.e, -30, 20, 60, 2010, -20, 2000);
     layer_engine_swipe_reveal_band(ext.e, 1, band, W, 60);
@@ -670,6 +717,7 @@ int main(void) {
     zero_layer_swipe(LAYER_CADENCE_INK);
     scene_equivalence();
     scene_swipe();
+    scene_nav_cards();
     scene_swipe_cached();
     for (uint32_t seed = 1; seed <= 4; seed++) {
         damage_equivalence(LAYER_CADENCE_VSYNC, seed * 7919u);
