@@ -250,6 +250,16 @@ function _launcherIconSize(env, cols) {
   return clamp(Math.floor(colW * 0.42), 72, 104);
 }
 
+// Grid columns: at least the `columns` param, more on wide screens so a column
+// stays about two icons wide. A fixed 4 left ~150px of dead margin beside the
+// outer icons on an iPad (cells ~400px, icons capped at 104), out of line with
+// the section label and rules at PAD. The 600px phone keeps 4.
+function _gridCols(env) {
+  var want = (env.params && env.params.columns) || 4;
+  var fit = Math.floor((env.w - PAD * 2) / (_launcherIconSize(env, want) * 2));
+  return Math.max(want, fit);
+}
+
 function _horizontalDragDir(env) {
   var d = env.input && env.input.drag;
   if (!d || !d.ended) return null;
@@ -775,8 +785,8 @@ module.exports = {
     var STATUS_H_RESERVE = 60; // status strip + rule + spacing
 
     // ── Compute layout + apps for grid pages ──
-    var cols = (env.params && env.params.columns) || 4;
-    var iconSize = _launcherIconSize(env, cols);
+    var iconSize = _launcherIconSize(env, (env.params && env.params.columns) || 4);
+    var cols = _gridCols(env);
 
     // Vertical budget: replicate the status-strip + nav-strip reservations here so
     // we can auto-fit as many grid rows as the screen allows (was a hardcoded 3).
