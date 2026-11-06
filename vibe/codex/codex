@@ -6,6 +6,8 @@
 #   2. no /etc/resolv.conf + musl sockets not fwmark-tagged -> route through a
 #      bionic-node CONNECT proxy on loopback (DNS + Android routing for free).
 #   3. no system CA store findable by musl/rustls -> SSL_CERT_FILE = bootstrap bundle.
+# Plus: the TUI (and resume/fork) run without the shared background app-server,
+# which fails to start here (EACCES on its control socket); see the end of this file.
 # See docs/codex-on-device.md.
 
 PREFIX=/data/data/com.vibe.os/files/usr
@@ -39,4 +41,10 @@ export HTTP_PROXY="${HTTP_PROXY:-http://127.0.0.1:$PROXY_PORT}"
 export ALL_PROXY="${ALL_PROXY:-http://127.0.0.1:$PROXY_PORT}"
 export NO_PROXY="${NO_PROXY:-127.0.0.1,localhost}"
 
-exec "$CODEX_BIN" "$@"
+# Since 0.157 the interactive TUI (bare `codex`, `codex "prompt"`, resume, fork)
+# talks to a shared background app-server over a unix socket in CODEX_HOME. On
+# Android that server dies with "Permission denied (os error 13)" on its control
+# socket and the TUI refuses to start. --no-daemon runs the app-server
+# in-process, as `codex exec` always does; it is a root flag every subcommand
+# accepts (checked on 0.157: --version, exec, login, mcp, resume).
+exec "$CODEX_BIN" --no-daemon "$@"

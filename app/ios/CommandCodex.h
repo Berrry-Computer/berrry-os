@@ -20,6 +20,9 @@ BOOL BerrryParseCodexCommand(NSString *command, NSArray<NSString *> **arguments,
 // stand-in: isatty, termios (raw mode switches the terminal's line
 // discipline), the live size, and SIGWINCH on resize. Other forms keep pipes.
 BOOL BerrryCodexArgumentsUseTerminal(NSArray<NSString *> *arguments);
+// Those forms with --no-daemon added (unless given, or --remote): no shared
+// app-server daemon, which would take the app down with it.
+NSArray<NSString *> *BerrryCodexNoDaemonArguments(NSArray<NSString *> *arguments);
 
 // Test hook: runs argv through Codex's own process layer
 // (codex_utils_pty::spawn_pipe_process_no_stdin) and returns combined output.

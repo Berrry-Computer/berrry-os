@@ -240,6 +240,9 @@
     for (NSArray *arguments in @[@[@"codex", @"exec", @"hi"], @[@"codex", @"--version"], @[@"codex", @"-h"],
                                  @[@"codex", @"login", @"status"], @[@"codex", @"mcp", @"list"], @[@"codex", @"resume", @"--help"]])
         XCTAssertFalse(BerrryCodexArgumentsUseTerminal(arguments), @"%@", arguments);
+    XCTAssertEqualObjects(BerrryCodexNoDaemonArguments(@[@"codex", @"resume"]), (@[@"codex", @"--no-daemon", @"resume"]));
+    XCTAssertEqualObjects(BerrryCodexNoDaemonArguments(@[@"codex", @"--no-daemon"]), (@[@"codex", @"--no-daemon"]));
+    XCTAssertEqualObjects(BerrryCodexNoDaemonArguments(@[@"codex", @"--remote", @"ws://x"]), (@[@"codex", @"--remote", @"ws://x"]));
 }
 
 - (NSString *)read:(BerrryTerminalSession *)terminal until:(NSString *)needle timeout:(NSTimeInterval)timeout {

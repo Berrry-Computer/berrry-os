@@ -69,6 +69,22 @@ BOOL BerrryCodexArgumentsUseTerminal(NSArray<NSString *> *arguments) {
     return !command || ![other containsObject:command];
 }
 
+// The TUI (bare `codex`, a prompt, resume, fork) auto-starts a shared
+// app-server daemon; run in-process here, that exited the whole app with
+// status 1 on `codex`. --no-daemon keeps the app-server in-process, as
+// `codex exec` always does (same fix as Android's vibe/codex/codex
+// wrapper). Not added with --remote, which rejects it.
+NSArray<NSString *> *BerrryCodexNoDaemonArguments(NSArray<NSString *> *arguments) {
+    for (NSString *argument in arguments) {
+        if ([argument isEqual:@"--"]) break;
+        if ([argument isEqual:@"--no-daemon"] || [argument isEqual:@"--remote"] || [argument hasPrefix:@"--remote="])
+            return arguments;
+    }
+    NSMutableArray<NSString *> *result = [arguments mutableCopy];
+    [result insertObject:@"--no-daemon" atIndex:1];
+    return result;
+}
+
 // `sh -c SCRIPT` (Codex's shell tool; the Rust side maps bash/zsh -lc to it)
 // runs SCRIPT like the Berrry terminal runs a typed line, except that `;`,
 // `&&`, `||` lists and redirections are accepted for native commands too (the
@@ -209,6 +225,7 @@ BerrryCommandJob *BerrryStartCodexCommandWithSize(NSArray<NSString *> *arguments
         BerrryCodexLibrary *library = loadLibrary(path);
         if (library.failure) { dprintf(errors, "codex: %s\n", library.failure.UTF8String); return 126; }
         BOOL terminal = BerrryCodexArgumentsUseTerminal(argvStrings);
+        if (terminal) argvStrings = BerrryCodexNoDaemonArguments(argvStrings);
         CStrings strings = cStrings(argvStrings, codexEnvironment(job.environment, terminal));
         static int runs;
         if (terminal) {
