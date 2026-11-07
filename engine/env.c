@@ -361,6 +361,10 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     /* env.layers exists (BerrryHost.env_layers). Derived from the host table,
      * not guessed: Android leaves capabilities unset and always has them. */
     JS_SetPropertyStr(ctx, caps, "layers", JS_NewBool(ctx, berrry_engine_host()->env_layers ? 1 : 0));
+    /* env.layers.gl really executes (BerrryHost.app_gl_ready): a GL context
+     * came up. Android, unset, always has it through its GLES worker. */
+    JS_SetPropertyStr(ctx, caps, "appGl",
+                      JS_NewBool(ctx, host->app_gl_ready && host->app_gl_ready(r) ? 1 : 0));
     JS_SetPropertyStr(ctx, caps, "haptics", JS_NewBool(ctx, 0));
     /* Handing off to other apps: a host sets these true when it can. */
     JS_SetPropertyStr(ctx, caps, "share", JS_NewBool(ctx, 0));

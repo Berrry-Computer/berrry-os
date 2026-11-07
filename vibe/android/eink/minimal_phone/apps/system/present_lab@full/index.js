@@ -1898,10 +1898,14 @@ module.exports = {
 
   _drawPortal(ctx, env) {
     var f = this._frame(env), stats = env.layers.stats();
-    if (!stats.gpu || !env.layers.gl) {
+    // appGl: the host really runs env.layers.gl (Android's GLES worker, the
+    // iOS GL thread). Absent capabilities = Android, which has it.
+    if (!hostSupports(env, 'appGl') || !stats.gpu || !env.layers.gl) {
       ctx.setColor('#111111'); ctx.fillRect(f.x, f.y, f.w, f.h);
       ctx.setColor('#FFFFFF'); ctx.setFont(FONT.section);
-      centerText(ctx, 'App GLES requires a GPU', f.y + f.h / 2 - FONT.section, env.w);
+      centerText(ctx, "Shader layers aren't available", f.y + f.h / 2 - FONT.section, env.w);
+      ctx.setFont(FONT.small);
+      centerText(ctx, 'on this device', f.y + f.h / 2 + GAP, env.w);
       return;
     }
     var r = this._shaderResources(env);

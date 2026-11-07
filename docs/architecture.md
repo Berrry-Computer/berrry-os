@@ -96,6 +96,8 @@ and add their own host file. Nothing in `engine/*.c` knows which device it runs 
                       hit test, damage, cadence), layer_cpu.c (software
                       compositor), layer_gpu_none.c (no-GPU stub),
                       layer_scene.c (scene-as-data for host compositors),
+                      gles/layer_app_gl.c (env.layers.gl executor, GL hosts
+                      only: Android's layer_gpu.c, iOS's LayerGL.m),
                       tests/layer_model_test.c (scripts/test-layer-model.sh)
     hosts/
       kindle.c        Kindle host + macOS host-smoke build + main()

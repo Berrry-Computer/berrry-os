@@ -269,6 +269,13 @@ typedef struct {
     float opacity;
     int clipped;                 /* clip: screen rect x0, y0, x1, y1 */
     int clip[4];
+    /* An app GL surface (env.layers.gl.createSurface): pixels is NULL and the
+     * host's GL backend holds the contents, keyed by (gl_surface,
+     * texture_serial). tex_w x tex_h is the surface; the host stretches it
+     * over layer_w x layer_h (the layer's own size, which a, b, c, d map).
+     * Rows run bottom-up, as GL renders them. 0 = an ordinary texture. */
+    int gl_surface;
+    int layer_w, layer_h;
 } LayerSceneItem;
 
 /* After a JS render: keep the layer-free framebuffer as the base, advance

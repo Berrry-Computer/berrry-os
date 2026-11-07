@@ -897,11 +897,26 @@ LAYERS_FN(js_gl_buffer) {
     return out;
 }
 
+/* A host with its own GL thread learns of new work here (BerrryHost.app_gl_kick). */
+static void gl_kick(Runner *r) {
+    const BerrryHost *host = berrry_engine_host();
+    if (host->app_gl_kick) host->app_gl_kick(r);
+}
+
+/* stats().gpu: the GLES compositor (Android) or the host's app GL backend. */
+static int gpu_ready(Runner *r, LayerEngine *e) {
+    const BerrryHost *host = berrry_engine_host();
+    if (e && layer_engine_gpu_ready(e)) return 1;
+    return host->app_gl_ready && host->app_gl_ready(r);
+}
+
 LAYERS_FN(js_gl_repeat) {
     LAYERS_ENGINE();
     if (!e) return JS_NewBool(ctx, 0);
     int on = argc ? JS_ToBool(ctx, argv[0]) : 1;
-    return JS_NewBool(ctx, layer_engine_gl_repeat(e, on));
+    int ok = layer_engine_gl_repeat(e, on);
+    gl_kick(r);
+    return JS_NewBool(ctx, ok);
 }
 
 LAYERS_FN(js_gl_commit) {
@@ -912,7 +927,9 @@ LAYERS_FN(js_gl_commit) {
     uint32_t head = argc && JS_IsNumber(argv[0])
                   ? (uint32_t)arg_num(ctx, argc, argv, 0, 0) : control[0];
     control[0] = head;
-    return JS_NewInt32(ctx, layer_engine_gl_commit(e, head));
+    int pending = layer_engine_gl_commit(e, head);
+    if (pending > 0) gl_kick(r);
+    return JS_NewInt32(ctx, pending);
 }
 
 static int metric_of(const char *s) {
@@ -1218,7 +1235,6 @@ LAYERS_FN(js_layers_stats) {
     (void)argc; (void)argv; (void)this_val;
     Runner *r = runner(ctx);
     LayerEngine *e = r->layers;
-    const BerrryHost *host = berrry_engine_host();
     JSValue out = JS_NewObject(ctx);
     set_int(ctx, out, "count", e ? layer_engine_count(e) : 0);
     set_int(ctx, out, "capacity", layer_engine_capacity());
@@ -1226,7 +1242,7 @@ LAYERS_FN(js_layers_stats) {
     set_num(ctx, out, "fps", e ? layer_engine_fps(e) : 0);
     set_num(ctx, out, "p95Ms", e ? layer_engine_p95_ms(e) : 0);
     set_num(ctx, out, "worstMs", e ? layer_engine_worst_ms(e) : 0);
-    JS_SetPropertyStr(ctx, out, "gpu", JS_NewBool(ctx, e ? layer_engine_gpu_ready(e) : 0));
+    JS_SetPropertyStr(ctx, out, "gpu", JS_NewBool(ctx, gpu_ready(r, e)));
     set_int(ctx, out, "activeAnimations", e ? layer_engine_active_anims(e) : 0);
     set_int(ctx, out, "drawCalls", e ? layer_engine_draw_calls(e) : 0);
     set_int(ctx, out, "instanceBatches", e ? layer_engine_instance_batches(e) : 0);
@@ -1351,7 +1367,6 @@ static void external_off(Runner *r) {
 
 /* Hand the scene to the host. 1 = shown there, base holds no layers. */
 static int present_external(Runner *r) {
-    const BerrryHost *host = berrry_engine_host();
     LayerEngine *e = r->layers;
     int n = layer_engine_scene(e, NULL, 0);
     if (n < 0 || !ensure_items(r, n > 0 ? n : 1)) return 0;
@@ -1574,10 +1589,19 @@ int berrry_layers_host_frame(Runner *r, int (*present)(const LayerSceneItem *ite
     static int cap;
     if (animating) *animating = 0;
     if (!g_layers_threaded || !r || !present) return 0;
-    /* Never wait here: the JS thread holds the lock through a software
+    /* Never wait long here: the JS thread holds the lock through a software
      * composite (frame end, a nav slide's snapshot), which took 50ms+ on an
-     * iPad. Skip this vsync instead and ask for the next one. */
-    if (pthread_mutex_trylock(&g_layers_mutex) != 0) {
+     * iPad; skip this vsync then and ask for the next one. But the app-GL
+     * thread ticks on the same vsync and holds the lock ~0.5ms to run its
+     * batch: skipping on that contention dropped 59 of 60 frames, so wait out
+     * a short hold (up to 2ms) before giving up. */
+    int locked = pthread_mutex_trylock(&g_layers_mutex) == 0;
+    for (int spin = 0; !locked && spin < 20; spin++) {
+        struct timespec ts = { 0, 100000 };
+        nanosleep(&ts, NULL);
+        locked = pthread_mutex_trylock(&g_layers_mutex) == 0;
+    }
+    if (!locked) {
         if (animating) *animating = 1;
         return 0;
     }

@@ -175,8 +175,9 @@ static int card_items(LayerEngine* e, LayerSceneItem* items, int max, int out,
         int slot = e->order[i];
         const Layer* l = &e->layers[slot];
         float opacity = SOA(e->present_fields, LAYER_FIELD_OPACITY, slot);
-        if (!l->content || !l->content->pixels || l->w <= 0 || l->h <= 0 ||
-            opacity <= .001f) continue;
+        /* No pixels: only an app GL surface, whose contents the host holds. */
+        if (!l->content || (!l->content->pixels && !l->content->gl_surface_handle) ||
+            l->w <= 0 || l->h <= 0 || opacity <= .001f) continue;
         if (!affine_chain(e, slot)) return -1;
         int inband = 0;
         if (band) {
@@ -199,6 +200,9 @@ static int card_items(LayerEngine* e, LayerSceneItem* items, int max, int out,
         it->pixels = l->content->pixels;
         it->tex_w = l->content->w;
         it->tex_h = l->content->h;
+        it->gl_surface = l->content->gl_surface_handle;
+        it->layer_w = l->w;
+        it->layer_h = l->h;
         it->a = (x1 - x0) / (float)l->w;
         it->b = (y1 - y0) / (float)l->w;
         it->c = (x2 - x0) / (float)l->h;

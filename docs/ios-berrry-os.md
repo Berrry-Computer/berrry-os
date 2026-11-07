@@ -710,6 +710,25 @@ Kindle and Android (`NativeTests/HttpTests.m`). If `berrry_start` fails, the
 view shows one "could not start" label and later layout passes only resize
 it; they do not retry the start.
 
+App shader layers (`env.layers.gl`, Present Lab's Portal page) run on OpenGL
+ES 3 on a third thread, `berrry.gl` (`app/ios/LayerGL.m`): neither main nor the
+JS thread. It runs the executor Android's compositor runs
+(`engine/layers/gles/layer_app_gl.c`: GLSL compile/link, buffers, uniforms,
+draw into a surface FBO, repeat with the engine's time uniform). Each GL
+surface renders into a ring of three IOSurface-backed `CVPixelBuffer`s through
+`CVOpenGLESTextureCache`, so the GL texture and the IOSurface are the same
+memory; after `glFinish` the frame is published and `LayerPresenter.m` sets that
+IOSurface as the layer's `contents` on main (flipped upright, stretched over
+the layer). JS commits wake the thread (`BerrryHost.app_gl_kick`); a repeating
+batch re-runs at every tick of the thread's own `CADisplayLink` until
+`repeat(false)`, then the link pauses. The thread stops before the app resigns
+active (iOS kills GL in the background). `env.capabilities.appGl` and
+`layers.stats().gpu` are true only when the ES3 context came up;
+`BERRRY_APP_GL=0` keeps it down for A/B. A frame the presenter cannot express
+(a page swipe over layers) composites in software without the GL layer. Each
+batch should clear its surface: the ring means a batch draws over the frame
+from three batches ago, not the last one.
+
 Capabilities enable core widgets and network. The UIKit host installs a local
 terminal, WKWebView browser, system clipboard, document pickers, audio playback,
 foreground location, contacts, calendar, camera, the portable vector map, and screen light/torch controls.

@@ -102,6 +102,16 @@ typedef struct BerrryHost {
      * to its compositor. Re-read every frame, so the host can drop back to
      * software (return 0) at any time. NULL -> 0. */
     int (*layers_native)(struct Runner *r);
+    /* App shader layers (env.layers.gl) execute on this host: its own GL
+     * backend came up (iOS: app/ios/LayerGL.m, an ES3 context on a GL thread
+     * running engine/layers/gles/). Sets env.capabilities.appGl and
+     * env.layers.stats().gpu. NULL -> 0 (Android answers stats().gpu from its
+     * GLES worker, layer_engine_gpu_ready, and leaves capabilities unset). */
+    int (*app_gl_ready)(struct Runner *r);
+    /* The JS thread committed an env.layers.gl batch or switched repeat:
+     * wake the host's GL thread. Called under the env.layers lock; must not
+     * block. NULL: the host polls (Android's worker drains at vsync). */
+    void (*app_gl_kick)(struct Runner *r);
     /* env.fs writes into the module root's data/ dir go to r->data_root
      * instead (iOS: the app bundle is read-only). */
     int data_root_for_writes;

@@ -333,7 +333,7 @@ queue), never main.
 
 | Host | Main/UI thread | Scripts | Compositor |
 | --- | --- | --- | --- |
-| iOS | UIKit, display link, CA present | `berrry.js` thread; terminal on `berrry.terminal` | Core Animation |
+| iOS | UIKit, display link, CA present | `berrry.js` thread; terminal on `berrry.terminal` | Core Animation (app GL surfaces: `berrry.gl`) |
 | Android | glue: looper, lifecycle, window, input queueing | JS thread | GLES worker |
 | Kindle / Mac host runner / testbed | signals, stop watchdog | runner thread: poll loop, JS, refresh | CPU |
 

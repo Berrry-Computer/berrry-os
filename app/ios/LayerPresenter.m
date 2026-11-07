@@ -1,10 +1,13 @@
 #import "LayerPresenter.h"
+#import "LayerGL.h"
 
 /* One retained layer: a holder (screen-space clip, opacity, z) carrying the
  * content layer (texture, affine transform). Keys on the holder record which
  * pixels the content layer shows, so unchanged textures are never re-uploaded. */
 static NSString *const kSerial = @"berrrySerial";
 static NSString *const kVersion = @"berrryVersion";
+/* App GL surface handle (0 = ordinary pixels); kVersion is then its frame. */
+static NSString *const kGLSurface = @"berrryGLSurface";
 
 @interface BerrryLayerPresenter ()
 @property(nonatomic, weak) UIView *view;
@@ -61,6 +64,39 @@ static CGImageRef image_from_item(const LayerSceneItem *it) {
     return image;
 }
 
+/* The newest finished frame of the holder's GL surface, if it is newer than
+ * the one shown. The IOSurface itself is the contents: no copy. */
+- (BOOL)showGLFrame:(CALayer *)holder content:(CALayer *)content {
+    int surface = [[holder valueForKey:kGLSurface] intValue];
+    uint32_t serial = [[holder valueForKey:kSerial] unsignedIntValue];
+    uint32_t shown = [[holder valueForKey:kVersion] unsignedIntValue];
+    uint32_t frame = 0;
+    CVPixelBufferRef pb = berrry_gl_copy_frame(surface, serial, &frame);
+    if (!pb) return NO;
+    BOOL changed = !content.contents || frame != shown;
+    if (changed) {
+        IOSurfaceRef io = CVPixelBufferGetIOSurface(pb);
+        if (io) {
+            content.contents = (__bridge id)io;
+            [holder setValue:@(frame) forKey:kVersion];
+        }
+    }
+    CVPixelBufferRelease(pb);
+    return changed;
+}
+
+/* The GL thread finished frames: swap them in without a scene pass. */
+- (void)refreshGL {
+    if (!self.holders.count) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (CALayer *holder in self.holders.allValues) {
+        if ([[holder valueForKey:kGLSurface] intValue] <= 0) continue;
+        [self showGLFrame:holder content:holder.sublayers.firstObject];
+    }
+    [CATransaction commit];
+}
+
 - (void)takeDown {
     for (CALayer *holder in self.holders.allValues) [holder removeFromSuperlayer];
     [self.holders removeAllObjects];
@@ -84,7 +120,8 @@ static CGImageRef image_from_item(const LayerSceneItem *it) {
     NSMutableSet<NSNumber *> *seen = [NSMutableSet setWithCapacity:(NSUInteger)count];
     for (int i = 0; i < count; i++) {
         const LayerSceneItem *it = &items[i];
-        if (!it->pixels || it->tex_w <= 0 || it->tex_h <= 0) continue;
+        BOOL gl = it->gl_surface > 0;
+        if ((!gl && !it->pixels) || it->tex_w <= 0 || it->tex_h <= 0) continue;
         NSNumber *key = @(it->slot);
         [seen addObject:key];
         CALayer *holder = self.holders[key];
@@ -104,7 +141,12 @@ static CGImageRef image_from_item(const LayerSceneItem *it) {
         // Contents: only when this slot shows other pixels than last frame.
         uint32_t serial = [[holder valueForKey:kSerial] unsignedIntValue];
         uint32_t version = [[holder valueForKey:kVersion] unsignedIntValue];
-        if (!content.contents || serial != it->texture_serial || version != it->texture_version) {
+        if (gl) {
+            [holder setValue:@(it->gl_surface) forKey:kGLSurface];
+            if (serial != it->texture_serial) content.contents = nil;
+            [holder setValue:@(it->texture_serial) forKey:kSerial];
+            [self showGLFrame:holder content:content];
+        } else if (!content.contents || serial != it->texture_serial || version != it->texture_version) {
             CGImageRef image = image_from_item(it);
             if (image) {
                 content.contents = (__bridge id)image;
@@ -113,6 +155,7 @@ static CGImageRef image_from_item(const LayerSceneItem *it) {
             }
             [holder setValue:@(it->texture_serial) forKey:kSerial];
             [holder setValue:@(it->texture_version) forKey:kVersion];
+            [holder setValue:@0 forKey:kGLSurface];
         }
         // Holder = the clip rect in screen pixels (or the whole screen).
         CGRect clip = it->clipped
@@ -123,13 +166,17 @@ static CGImageRef image_from_item(const LayerSceneItem *it) {
         holder.zPosition = i;
         holder.opacity = it->opacity;
         // Content = the texture, mapped by the engine's affine, relative to the holder.
-        content.bounds = CGRectMake(0, 0, it->tex_w, it->tex_h);
+        // A GL surface is stretched over the layer (Android draws it as the
+        // layer's quad), and its rows run bottom-up: flip it upright first.
+        int bw = gl ? it->layer_w : it->tex_w, bh = gl ? it->layer_h : it->tex_h;
+        content.bounds = CGRectMake(0, 0, bw, bh);
         content.position = CGPointZero;
         CGAffineTransform m = CGAffineTransformMake(it->a, it->b, it->c, it->d,
                                                     it->tx - clip.origin.x, it->ty - clip.origin.y);
+        if (gl) m = CGAffineTransformConcat(CGAffineTransformMake(1, 0, 0, -1, 0, bh), m);
         content.affineTransform = m;
         // Axis-aligned at scale 1 reads like the software path's nearest texel.
-        BOOL exact = fabsf(it->b) < 1e-4f && fabsf(it->c) < 1e-4f &&
+        BOOL exact = !gl && fabsf(it->b) < 1e-4f && fabsf(it->c) < 1e-4f &&
                      fabsf(it->a - 1) < 1e-4f && fabsf(it->d - 1) < 1e-4f;
         content.magnificationFilter = exact ? kCAFilterNearest : kCAFilterLinear;
         content.minificationFilter = exact ? kCAFilterNearest : kCAFilterLinear;
@@ -149,6 +196,7 @@ static BerrryLayerPresenter *g_presenter;
 void berrry_set_layer_presenter(BerrryLayerPresenter *presenter) {
     if (g_presenter && g_presenter != presenter) [g_presenter present:NULL count:0];
     g_presenter = presenter;
+    berrry_gl_set_frame_handler(^{ [g_presenter refreshGL]; });
 }
 
 int berrry_layer_presenter_present(const LayerSceneItem *items, int count) {

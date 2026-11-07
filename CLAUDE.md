@@ -387,7 +387,7 @@ All coordinates are widget-local; the bridge applies offsets automatically. `app
 ```
 identity      android kindle
 core          fsRead fsWrite timers childRender routeStack
-display       framebuffer eink opengl layers
+display       framebuffer eink opengl layers appGl
 input         touch hardwareKeyboard overlayKeyboard haptics
 android-only  androidJni contentProvider contactsProvider calendarProvider localContentDb
 comms         network webview browser maps telephony sms emailAccount wifiControl bluetoothControl

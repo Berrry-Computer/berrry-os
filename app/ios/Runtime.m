@@ -6,6 +6,7 @@
  * BerrryHost table (ios_host() at the bottom) and drives it from UIKit. */
 #include "../../engine/engine.h"
 #import "LayerPresenter.h"
+#import "LayerGL.h"
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -618,6 +619,8 @@ int berrry_start(const char *resources, const char *documents, int width, int he
     NSString *docs = [NSString stringWithUTF8String:documents];
     void (^finish)(int) = [done copy];
     js_post(^{
+        // App shader layers: up before the first env, so appGl is truthful.
+        berrry_gl_start(&engine);
         int ok = start_impl(res.UTF8String, docs.UTF8String, width, height, scale) == 0;
         if (ok) publish(1);
         dispatch_block_t report = ^{ engine_ready = ok; if (finish) finish(ok); };
@@ -1024,6 +1027,9 @@ static int ios_layers_present(Runner *r, const LayerSceneItem *items, int count)
     return berrry_layer_presenter_present(items, count);
 }
 static void ios_frame_end(Runner *r) { (void)r; berrry_ios_frame_boundary(0); }
+// env.layers.gl on the GL thread (LayerGL.m).
+static int ios_app_gl_ready(Runner *r) { (void)r; return berrry_gl_ready(); }
+static void ios_app_gl_kick(Runner *r) { (void)r; berrry_gl_kick(); }
 static void ios_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps) {
     (void)r;
     // CFBundleVersion is the commit count build-ios.sh passes in.
@@ -1094,6 +1100,8 @@ static const BerrryHost *ios_host(void) {
         .env_layers = 1, // retained layers: Core Animation, software fallback
         .layer_cadence = LAYER_CADENCE_VSYNC, // an LCD: animate at the display link
         .layers_present = ios_layers_present,
+        .app_gl_ready = ios_app_gl_ready, // ES3 on its own thread, IOSurface contents
+        .app_gl_kick = ios_app_gl_kick,
         .raster_color = 1, // the screen shows color: keep setColor RGB, draw images in color
         .data_root_for_writes = 1, // the app bundle is read-only
         .js_memory_limit = (size_t)256 * 1024 * 1024, // Android's heap: map tiles outgrow 16MB

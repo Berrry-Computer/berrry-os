@@ -695,8 +695,51 @@ int call_on_input(JSContext *ctx, JSValueConst target, JSValueConst events,
     return 1;
 }
 
+/* Retained widgets may export layout(env): it declares geometry and may simply
+ * return an env.ui tree, which _stdlib.js reconciles into layers. It runs before
+ * render, which stays the optional one-shot CPU paint. env.ui is the stdlib's
+ * global `ui`, attached here because env objects are built before it exists. */
+static void call_layout(JSContext *ctx, JSValueConst target, JSValueConst env_obj) {
+    JSValue fn = JS_GetPropertyStr(ctx, target, "layout");
+    if (!JS_IsFunction(ctx, fn)) {
+        JS_FreeValue(ctx, fn);
+        return;
+    }
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue ret = JS_Call(ctx, fn, target, 1, (JSValue *)&env_obj);
+    JS_FreeValue(ctx, fn);
+    if (JS_IsException(ret)) {
+        dump_exception(ctx);
+    } else if (JS_IsObject(ret)) {
+        JSValue reconcile = JS_GetPropertyStr(ctx, global, "_reconcileLayerTree");
+        if (JS_IsFunction(ctx, reconcile)) {
+            JSValue args[2] = { ret, (JSValue)env_obj };
+            JSValue r = JS_Call(ctx, reconcile, global, 2, args);
+            if (JS_IsException(r)) dump_exception(ctx);
+            JS_FreeValue(ctx, r);
+        }
+        JS_FreeValue(ctx, reconcile);
+    }
+    JS_FreeValue(ctx, ret);
+    JS_FreeValue(ctx, global);
+}
+
+static void attach_env_ui(JSContext *ctx, JSValueConst env_obj) {
+    JSValue cur = JS_GetPropertyStr(ctx, env_obj, "ui");
+    if (JS_IsUndefined(cur)) {
+        JSValue global = JS_GetGlobalObject(ctx);
+        JSValue ui = JS_GetPropertyStr(ctx, global, "ui");
+        if (JS_IsObject(ui)) JS_SetPropertyStr(ctx, env_obj, "ui", ui);
+        else JS_FreeValue(ctx, ui);
+        JS_FreeValue(ctx, global);
+    }
+    JS_FreeValue(ctx, cur);
+}
+
 int call_render(JSContext *ctx, JSValueConst target, JSValueConst ctx_obj, JSValueConst env_obj) {
     berrry_check_off_main("render");
+    attach_env_ui(ctx, env_obj);
+    call_layout(ctx, target, env_obj);
     JSValue fn = JS_GetPropertyStr(ctx, target, "render");
     if (!JS_IsFunction(ctx, fn)) {
         JS_FreeValue(ctx, fn);

@@ -26,6 +26,9 @@ settings:
       # Claude Code host (app/ios/ClaudeHost, CommandClaude). Set to 0 for a
       # build without it; its sources then compile to nothing.
       - BERRRY_CLAUDE_HOST=1
+      # App shader layers use OpenGL ES (LayerGL.m, engine/layers/gles/).
+      - GLES_SILENCE_DEPRECATION=1
+      - COREVIDEO_SILENCE_GL_DEPRECATION=1
     OTHER_CFLAGS: ['-fwrapv']
     # Bind the app's libc calls to libSystem before ios_system's replacements.
     # Command frameworks themselves link ios_system first for job-local stdio.
@@ -38,6 +41,8 @@ settings:
         - DEBUG=1
         - CONFIG_VERSION=\"2026-06-04\"
         - BERRRY_CLAUDE_HOST=1
+        - GLES_SILENCE_DEPRECATION=1
+        - COREVIDEO_SILENCE_GL_DEPRECATION=1
 targets:
   Berrry:
     type: application
@@ -61,6 +66,10 @@ targets:
       - path: LayerPresenter.m
         compilerFlags: -O2
       - LayerPresenter.h
+      # env.layers.gl: ES3 on its own thread; runs engine/layers/gles/.
+      - path: LayerGL.m
+        compilerFlags: -O2
+      - LayerGL.h
       - path: ../../engine
         excludes: ["hosts/**", "layers/tests/**", "tests/**", "vendor/**"]
         compilerFlags: -O2
@@ -214,6 +223,9 @@ targets:
         embed: true
         link: false
       - sdk: Security.framework
+      - sdk: OpenGLES.framework
+      - sdk: CoreVideo.framework
+      - sdk: QuartzCore.framework
       - sdk: AVFoundation.framework
       - sdk: CoreHaptics.framework
       - sdk: Contacts.framework

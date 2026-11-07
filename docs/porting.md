@@ -144,7 +144,7 @@ flipped by each host's `describe` hook (`engine/hosts/kindle.c`,
 ```
   identity      android  kindle
   core          fsRead  fsWrite  timers  childRender  routeStack
-  display       framebuffer  eink  opengl  layers
+  display       framebuffer  eink  opengl  layers  appGl
   input         touch  hardwareKeyboard  overlayKeyboard  haptics
   android-only  androidJni  contentProvider  contactsProvider
                 calendarProvider  localContentDb
@@ -162,7 +162,11 @@ flipped by each host's `describe` hook (`engine/hosts/kindle.c`,
 Android and on the QuickJS engine; Android leaves the key unset like every
 other). A widget checks `env.layers` itself and draws an immediate-mode
 fallback without it; `env.layers.stats().cadence` says whether moves animate
-(`vsync`) or land in one frame (`ink`). Color is not a capability: the raster
+(`vsync`) or land in one frame (`ink`). `appGl` means `env.layers.gl` (app
+shader layers) really executes: a GLES 3 context came up (Android's GLES
+worker, iOS's `berrry.gl` thread; BerrryHost `app_gl_ready`). Without it
+`env.layers.gl` still records commands but nothing draws them, so check the
+key and say so (Present Lab's Portal page). Color is not a capability: the raster
 is RGBA32 everywhere, and an e-ink host reduces colors to gray (BerrryHost
 `raster_color = 0`), so widgets keep black-on-white for information either way.
 

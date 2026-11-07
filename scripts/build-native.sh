@@ -57,7 +57,7 @@ $QJS_DIR/quickjs.c $QJS_DIR/libregexp.c $QJS_DIR/libunicode.c
 $QJS_DIR/cutils.c $QJS_DIR/dtoa.c
 $JNI/host_android.c $JNI/host_android_keys.c $JNI/jni_bridge_qjs.c
 $JNI/input.c $JNI/layer_gpu.c $JNI/webview.c $JNI/net.c $JNI/pty_android.c
-$JNI/hotreload.c $JNI/kvcache.c
+$JNI/hotreload.c $JNI/kvcache.c $ENGINE/layers/gles/layer_app_gl.c
 $GLUE/android_native_app_glue.c
 "
 
