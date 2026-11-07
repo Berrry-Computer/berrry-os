@@ -129,6 +129,12 @@ mount_runtime() {
   fi
   bind_mount "$WORKSPACE_SRC" "$WORKSPACE_DST"
   bind_mount "$KINDLE_STORAGE_SRC" "$KINDLE_STORAGE_DST"
+
+  # wifid rewrites /var/run/resolv.conf on every network join; a copy made
+  # once goes stale (and DNS fails) as soon as the Kindle changes networks.
+  if [ -s /etc/resolv.conf ]; then
+    cat /etc/resolv.conf > "$MNT/etc/resolv.conf" 2>/dev/null || true
+  fi
 }
 
 unmount_one() {
