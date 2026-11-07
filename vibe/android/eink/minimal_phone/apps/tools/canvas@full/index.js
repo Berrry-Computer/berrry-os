@@ -8,6 +8,8 @@
 //   Transform  translate / scale / save / restore, hit zones through the transform
 //   Text       setTextAlign, setTextBaseline, fillText maxWidth, fillTextRotated, measureText
 //   Images     drawImage (3/5/9 args), setImageSmoothing, getImageData / putImageData
+//   Color      setColor swatches, alpha over color, ramps, text on color, rgb/rgba images
+//              (shown on e-ink too: there it shows what the panel does with color)
 //
 // Each page is drawn in a fixed 560 x 600 design box, fitted to the screen
 // with ctx.translate + ctx.scale: the demo uses the transform it shows off.
@@ -15,7 +17,7 @@
 // by hand (fs / lw below).
 
 var DW = 560, DH = 600;
-var PAGES = ['Shapes', 'Strokes', 'Paths', 'Transform', 'Text', 'Images'];
+var PAGES = ['Shapes', 'Strokes', 'Paths', 'Transform', 'Text', 'Images', 'Color'];
 
 function supported(ctx) {
   return !!(ctx.save && ctx.beginPath && ctx.drawImage && ctx.setTextAlign);
@@ -352,7 +354,104 @@ function pageImages(ctx, env, f) {
   label(ctx, f, px.width + 'x' + px.height + ' ' + px.format, 360, 410);
 }
 
-var DRAW = [pageShapes, pageStrokes, pagePaths, pageTransform, pageText, pageImages];
+function hex(r, g, b) {
+  return '#' + [r, g, b].map(function (v) {
+    v = Math.max(0, Math.min(255, Math.round(v)));
+    return (v < 16 ? '0' : '') + v.toString(16);
+  }).join('').toUpperCase();
+}
+
+// h in 0..1, full saturation and value.
+function hue(h) {
+  var i = Math.floor(h * 6) % 6, t = h * 6 - Math.floor(h * 6), u = 255 * t, d = 255 - u;
+  return [[255, u, 0], [d, 255, 0], [0, 255, u], [0, d, 255], [u, 0, 255], [255, 0, d]][i];
+}
+
+// 16 x 16: red grows left -> right, green top -> bottom, blue on a checker.
+// Swapped channels (the engine is ABGR inside) show as a mirrored picture.
+function colorImage(alpha) {
+  var n = 16, d = new Uint8Array(n * n * (alpha ? 4 : 3)), c = alpha ? 4 : 3;
+  for (var y = 0; y < n; y++) {
+    for (var x = 0; x < n; x++) {
+      var o = (y * n + x) * c;
+      d[o] = x * 17; d[o + 1] = y * 17; d[o + 2] = ((x >> 2) + (y >> 2)) & 1 ? 255 : 0;
+      if (alpha) d[o + 3] = Math.min(255, (x + y) * 9);
+    }
+  }
+  return { width: n, height: n, format: alpha ? 'rgba' : 'rgb', data: d };
+}
+
+var SWATCHES = [['R', 255, 0, 0], ['G', 0, 255, 0], ['B', 0, 0, 255], ['C', 0, 255, 255],
+                ['M', 255, 0, 255], ['Y', 255, 255, 0], ['K', 0, 0, 0], ['W', 255, 255, 255]];
+var _rgb = null, _rgba = null;
+
+function pageColor(ctx, env, f) {
+  _rgb = _rgb || colorImage(false);
+  _rgba = _rgba || colorImage(true);
+  label(ctx, f, 'setColor: primaries, secondaries, black, white', 0, 0);
+  ctx.setLineWidth(1);
+  SWATCHES.forEach(function (sw, i) {
+    var x = i * 70;
+    ctx.setColor(hex(sw[1], sw[2], sw[3]));
+    ctx.fillRect(x, 26, 62, 50);
+    ctx.setColor('#000000');
+    ctx.strokeRect(x, 26, 62, 50);
+    ctx.setFont(fs(f, 15));
+    ctx.fillText(sw[0], x + 4, 80);
+  });
+
+  label(ctx, f, 'setAlpha(0.5): R, G, B overlap', 0, 110);
+  ctx.setAntialias(true);
+  ctx.setAlpha(0.5);
+  [[255, 0, 0, 60, 190], [0, 200, 0, 130, 190], [0, 0, 255, 95, 250]].forEach(function (c) {
+    ctx.setColor(hex(c[0], c[1], c[2]));
+    ctx.fillCircle(c[3], c[4], 48);
+  });
+  ctx.setAlpha(1);
+  ctx.setAntialias(false);
+
+  label(ctx, f, 'text on color', 260, 110);
+  [[255, 0, 0], [0, 128, 0], [0, 0, 255], [255, 220, 0]].forEach(function (c, i) {
+    var y = 136 + i * 40, bg = hex(c[0], c[1], c[2]);
+    var dark = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] < 140;
+    ctx.setColor(bg);
+    ctx.fillRect(260, y, 300, 34);
+    ctx.setColor(dark ? '#FFFFFF' : '#000000');
+    ctx.setFont(fs(f, 18));
+    ctx.fillText('Text on ' + bg, 270, y + 7);
+  });
+
+  label(ctx, f, 'ramps: hue, red -> blue, black -> white', 0, 310);
+  var steps = 32, sw = 560 / steps;
+  for (var i = 0; i < steps; i++) {
+    var t = i / (steps - 1), x = Math.floor(i * sw), w = Math.floor((i + 1) * sw) - x;
+    var h = hue(i / steps);
+    ctx.setColor(hex(h[0], h[1], h[2]));
+    ctx.fillRect(x, 336, w, 30);
+    ctx.setColor(hex(255 * (1 - t), 0, 255 * t));
+    ctx.fillRect(x, 370, w, 30);
+    ctx.setColor(hex(255 * t, 255 * t, 255 * t));
+    ctx.fillRect(x, 404, w, 30);
+  }
+  ctx.setColor('#000000');
+  ctx.strokeRect(0, 336, 560, 98);
+
+  label(ctx, f, 'drawImage rgba over color   rgb smooth   rgb nearest', 0, 448);
+  ctx.setColor('#00A0FF');
+  ctx.fillRect(0, 474, 120, 120);
+  ctx.drawImage(_rgba, 0, 474, 120, 120);
+  ctx.setImageSmoothing(true);
+  ctx.drawImage(_rgb, 150, 474, 120, 120);
+  ctx.setImageSmoothing(false);
+  ctx.drawImage(_rgb, 300, 474, 120, 120);
+  ctx.setImageSmoothing(true);
+  ctx.setColor('#000000');
+  label(ctx, f, 'red: right', 440, 490);
+  label(ctx, f, 'green: down', 440, 520);
+  label(ctx, f, 'blue: checker', 440, 550);
+}
+
+var DRAW = [pageShapes, pageStrokes, pagePaths, pageTransform, pageText, pageImages, pageColor];
 
 module.exports = {
   init: function (env) {
