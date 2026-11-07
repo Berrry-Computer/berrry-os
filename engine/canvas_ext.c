@@ -975,6 +975,10 @@ static JSValue js_draw_image(JSContext *ctx, JSValueConst this_val, int argc, JS
     int smooth = r->style.image_smoothing;
     int ix0 = (int)floor(sx), iy0 = (int)floor(sy);
     int ix1 = (int)ceil(sx + sw) - 1, iy1 = (int)ceil(sy + sh) - 1;
+    /* Half the source footprint of one screen pixel. Past 2 texels bilinear
+     * would skip texels and alias (moire), so average the whole box. */
+    double hx = 0.5 * sw / fabs(X1 - X0), hy = 0.5 * sh / fabs(Y1 - Y0);
+    int box = smooth && (hx > 1 || hy > 1);
     for (int y = py0; y < py1; y++) {
         double vfrac = (y + 0.5 - Y0) / (Y1 - Y0);
         if (vfrac < 0 || vfrac >= 1) continue;
@@ -983,7 +987,28 @@ static JSValue js_draw_image(JSContext *ctx, JSValueConst this_val, int argc, JS
             double ufrac = (x + 0.5 - X0) / (X1 - X0);
             if (ufrac < 0 || ufrac >= 1) continue;
             double fx = sx + ufrac * sw, c[4] = {0, 0, 0, 0};
-            if (!smooth) {
+            if (box) {
+                int qx0 = (int)floor(fx - hx), qx1 = (int)ceil(fx + hx) - 1;
+                int qy0 = (int)floor(fy - hy), qy1 = (int)ceil(fy + hy) - 1;
+                if (qx0 < ix0) qx0 = ix0;
+                if (qy0 < iy0) qy0 = iy0;
+                if (qx1 > ix1) qx1 = ix1;
+                if (qy1 > iy1) qy1 = iy1;
+                if (qx1 < qx0) qx1 = qx0;
+                if (qy1 < qy0) qy1 = qy0;
+                double aw = 0;
+                for (int qy = qy0; qy <= qy1; qy++) {
+                    for (int qx = qx0; qx <= qx1; qx++) {
+                        double t[4];
+                        image_texel(&im, qx, qy, t);
+                        c[0] += t[0] * t[3]; c[1] += t[1] * t[3]; c[2] += t[2] * t[3];
+                        aw += t[3];
+                    }
+                }
+                if (aw <= 0) continue;
+                c[0] /= aw; c[1] /= aw; c[2] /= aw;
+                c[3] = aw / ((qx1 - qx0 + 1) * (qy1 - qy0 + 1));
+            } else if (!smooth) {
                 int tx = (int)floor(fx), ty = (int)floor(fy);
                 if (tx > ix1) tx = ix1;
                 if (ty > iy1) ty = iy1;

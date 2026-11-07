@@ -25,7 +25,6 @@ static int in_clip(Runner *r, int x, int y);
 static int current_alpha_byte(Runner *r, int alpha);
 static uint32_t blend_px(uint32_t dst, uint32_t color, int alpha);
 static void put_pixel(Runner *r, int x, int y, uint32_t color);
-static int utf8_decode(const char **pp);
 static TtfFont *current_ttf_font(Runner *r);
 static float ttf_scale(Runner *r, TtfFont *font);
 static int ttf_text_width(Runner *r, const char *s);
@@ -45,18 +44,22 @@ static JSValue make_image_pixels(JSContext *ctx, const char *path, const char *f
 
 /* Rasterized glyphs, per thread (each runner draws on one thread). stbtt
  * rasterizes from the outline on every call, which made fillText most of a
- * frame at the iPad's 2x sizes. Keyed by the face's font bytes, scale and
- * codepoint (the scale, not the font size: a fallback face's scale also
- * depends on the primary face it stands in for); closing any face bumps the generation, so a new font loaded at
- * the same address never reads the old one's glyphs. */
+ * frame at the iPad's 2x sizes. Keyed by the face's font bytes, scale, glyph
+ * id and horizontal phase (the scale, not the font size: a fallback face's
+ * scale also depends on the primary face it stands in for; the phase is the
+ * quarter pixel a shaped glyph's pen lands on, 0 for the legacy layout);
+ * closing any face bumps the generation, so a new font loaded at the same
+ * address never reads the old one's glyphs. */
 #define GLYPH_CACHE_SLOTS 2048
 #define GLYPH_CACHE_PROBE 8
 #define GLYPH_CACHE_MAX_BYTES (8u << 20)
+/* Horizontal phases per pixel a shaped glyph is rasterized at. */
+#define GLYPH_SUBPIXEL 4
 typedef struct {
     const unsigned char *data;
     unsigned char *bitmap;
     float scale;
-    int cp, gen;
+    int gid, sub, gen;
     int w, h, xoff, yoff;
 } GlyphEntry;
 static __thread GlyphEntry *g_glyphs;
@@ -70,9 +73,14 @@ static void glyph_cache_flush(void) {
     g_glyph_bytes = 0;
 }
 
-/* The glyph's coverage bitmap (NULL for an empty one, e.g. space). Owned by
- * the cache: valid until the next call on this thread. */
-static const unsigned char *glyph_bitmap(TtfFont *face, float fscale, int cp,
+int text_glyph_generation(void) {
+    return __atomic_load_n(&g_glyph_gen, __ATOMIC_RELAXED);
+}
+
+/* Glyph gid's coverage bitmap shifted right by sub/GLYPH_SUBPIXEL pixel
+ * (NULL for an empty one, e.g. space). Owned by the cache: valid until the
+ * next call on this thread. */
+static const unsigned char *glyph_bitmap(TtfFont *face, float fscale, int gid, int sub,
                                          int *w, int *h, int *xoff, int *yoff) {
     *w = *h = *xoff = *yoff = 0;
     if (!g_glyphs) g_glyphs = (GlyphEntry *)calloc(GLYPH_CACHE_SLOTS, sizeof(GlyphEntry));
@@ -83,25 +91,28 @@ static const unsigned char *glyph_bitmap(TtfFont *face, float fscale, int cp,
     uint32_t scale_bits;
     memcpy(&scale_bits, &fscale, sizeof(scale_bits));
     uint32_t hsh = (uint32_t)(uintptr_t)face->data * 2654435761u ^
-                   scale_bits * 40503u ^ (uint32_t)cp * 2246822519u;
+                   scale_bits * 40503u ^ (uint32_t)gid * 2246822519u ^ (uint32_t)sub * 3266489917u;
     GlyphEntry *slot = NULL;
     for (int i = 0; i < GLYPH_CACHE_PROBE; i++) {
         GlyphEntry *g = &g_glyphs[(hsh + (uint32_t)i) % GLYPH_CACHE_SLOTS];
-        if (g->data == face->data && g->scale == fscale && g->cp == cp && g->gen == gen) {
+        if (g->data == face->data && g->scale == fscale && g->gid == gid && g->sub == sub &&
+            g->gen == gen) {
             *w = g->w; *h = g->h; *xoff = g->xoff; *yoff = g->yoff;
             return g->bitmap;
         }
         if (!slot && (!g->data || g->gen != gen)) slot = g;
     }
     if (!slot) slot = &g_glyphs[hsh % GLYPH_CACHE_SLOTS];
-    unsigned char *bitmap = stbtt_GetCodepointBitmap(&face->info, fscale, fscale, cp, w, h, xoff, yoff);
+    unsigned char *bitmap = stbtt_GetGlyphBitmapSubpixel(
+        &face->info, fscale, fscale, (float)sub / GLYPH_SUBPIXEL, 0.0f, gid, w, h, xoff, yoff);
     size_t bytes = bitmap ? (size_t)*w * (size_t)*h : 0;
     if (g_glyph_bytes + bytes > GLYPH_CACHE_MAX_BYTES) glyph_cache_flush();
     if (slot->bitmap) g_glyph_bytes -= (size_t)slot->w * (size_t)slot->h;
     stbtt_FreeBitmap(slot->bitmap, NULL);
     slot->data = face->data;
     slot->scale = fscale;
-    slot->cp = cp;
+    slot->gid = gid;
+    slot->sub = sub;
     slot->gen = gen;
     slot->bitmap = bitmap;
     slot->w = *w; slot->h = *h; slot->xoff = *xoff; slot->yoff = *yoff;
@@ -114,6 +125,7 @@ static void close_ttf_face(TtfFont *font) {
         return;
     }
     if (font->data) __atomic_add_fetch(&g_glyph_gen, 1, __ATOMIC_RELAXED);
+    text_shape_face_closed(font);
     free(font->data);
     memset(font, 0, sizeof(*font));
 }
@@ -229,6 +241,17 @@ static TtfFont *build_fallback_chain(const char *fonts_dir) {
         snprintf(path, sizeof(path), "%s/%s", fonts_dir, defaults[i]);
         append_fallback_face(&tail, path);
     }
+    /* Scripts the shaper handles but our fonts don't cover. Android ships
+     * these (each a few hundred KB); elsewhere they are absent and skipped.
+     * CJK stays out: its face is ~16MB and the chain is loaded eagerly. */
+    const char *system_faces[] = {
+        "/system/fonts/NotoSansHebrew-Regular.ttf",
+        "/system/fonts/NotoNaskhArabic-Regular.ttf",
+        "/system/fonts/NotoSansDevanagari-VF.ttf",
+        NULL,
+    };
+    for (int i = 0; system_faces[i]; i++)
+        if (file_exists(system_faces[i])) append_fallback_face(&tail, system_faces[i]);
     g_fallback_chain = head;
     return head;
 }
@@ -364,6 +387,171 @@ void init_ttf_fonts(Runner *r, const Options *opts) {
     }
 }
 
+/* E-ink tuning (env.inkTune): how the raster becomes panel gray, plus how dark
+ * text edges are. The identity default leaves every byte as before.
+ *   text      coverage gamma for glyph edges, > 1 darkens thin text
+ *   gamma     curve on the final gray, > 1 darkens midtones
+ *   contrast  stretch around mid-gray
+ *   color     'luma' (brightness only), 'hue' (each hue pulled toward its own
+ *             gray level, so equal-brightness colors differ) or 'pattern'
+ *             (each hue gets a texture: stripes, dots, lines)
+ *   strength  0..1, how far 'hue'/'pattern' go
+ *   dither    ordered dither to `levels` grays (the Kindle panel shows 16)
+ * Text applies wherever glyphs are drawn; the rest applies where a host turns
+ * the raster into panel gray (raster_to_gray: the Kindle panel, --out-pgm). */
+enum { INK_COLOR_LUMA, INK_COLOR_HUE, INK_COLOR_PATTERN };
+static struct {
+    float text, gamma, contrast, strength;
+    int color, dither, levels;
+} g_ink = { 1, 1, 1, 1, INK_COLOR_LUMA, 0, 16 };
+static unsigned char g_ink_text_lut[256], g_ink_gray_lut[256];
+static int g_ink_text_on, g_ink_on;
+
+static void ink_tune_apply(void) {
+    for (int i = 0; i < 256; i++) {
+        double t = i / 255.0;
+        g_ink_text_lut[i] = (unsigned char)lround(255.0 * pow(t, 1.0 / g_ink.text));
+        double v = pow(t, g_ink.gamma);
+        v = (v - 0.5) * g_ink.contrast + 0.5;
+        g_ink_gray_lut[i] = (unsigned char)lround(255.0 * (v < 0 ? 0 : v > 1 ? 1 : v));
+    }
+    g_ink_text_on = g_ink.text != 1.0f;
+    g_ink_on = g_ink.gamma != 1.0f || g_ink.contrast != 1.0f ||
+               g_ink.color != INK_COLOR_LUMA || g_ink.dither;
+}
+
+/* Hue in sixths (0 red, 1 yellow, 2 green, 3 cyan, 4 blue, 5 magenta). */
+static float ink_hue6(int r, int g, int b, int mx, int mn) {
+    float d = (float)(mx - mn), h;
+    if (mx == r) h = (g - b) / d;
+    else if (mx == g) h = 2 + (b - r) / d;
+    else h = 4 + (r - g) / d;
+    return h < 0 ? h + 6 : h;
+}
+
+static int ink_pattern(int sector, int x, int y) {
+    switch (sector) {
+    case 0: return ((x + y) >> 1) & 1 ? 1 : -1;               /* red: diagonal */
+    case 1: return ((x - y) >> 1) & 1 ? 1 : -1;               /* yellow: other diagonal */
+    case 2: return (x & 3) == 0 && (y & 3) == 0 ? -2 : 0;     /* green: dots */
+    case 3: return (x >> 1) & 1 ? 1 : -1;                     /* cyan: vertical */
+    case 4: return (y >> 1) & 1 ? 1 : -1;                     /* blue: horizontal */
+    default: return ((x >> 1) ^ (y >> 1)) & 1 ? 1 : -1;       /* magenta: checker */
+    }
+}
+
+static unsigned char ink_px(uint32_t px, int x, int y) {
+    int r = px & 0xff, g = (px >> 8) & 0xff, b = (px >> 16) & 0xff;
+    int v;
+    if (r == g && g == b) {
+        v = r;
+    } else {
+        v = (r * 299 + g * 587 + b * 114) / 1000;
+        int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        float sat = (mx - mn) / 255.0f * g_ink.strength, h = ink_hue6(r, g, b, mx, mn);
+        if (g_ink.color == INK_COLOR_HUE) {
+            /* Target gray per hue, spread so neighbours differ. */
+            static const float T[7] = { 80, 225, 165, 200, 40, 120, 80 };
+            int i = (int)h;
+            float t = T[i] + (T[i + 1] - T[i]) * (h - i);
+            v += (int)lroundf((t - v) * sat);
+        } else if (g_ink.color == INK_COLOR_PATTERN) {
+            int sector = (int)(h + 0.5f) % 6;
+            v += (int)lroundf(ink_pattern(sector, x, y) * 56 * sat);
+        }
+        v = v < 0 ? 0 : v > 255 ? 255 : v;
+    }
+    v = g_ink_gray_lut[v];
+    if (g_ink.dither) {
+        static const unsigned char BAYER4[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+        int n = g_ink.levels - 1, scaled = v * n, q = scaled / 255;
+        if (q < n && scaled - q * 255 > BAYER4[(y & 3) * 4 + (x & 3)] * 16 + 8) q++;
+        v = (q * 255 + n / 2) / n;
+    }
+    return (unsigned char)v;
+}
+
+/* A gray host keeps RGB in the raster too while a hue-aware ink mode needs it;
+ * raster_to_gray reduces it at the panel instead of setColor doing it. */
+int raster_keeps_color(void) {
+    return berrry_engine_host()->raster_color || g_ink.color != INK_COLOR_LUMA;
+}
+
+static JSValue ink_tune_object(JSContext *ctx) {
+    static const char *COLORS[3] = { "luma", "hue", "pattern" };
+    JSValue o = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, o, "text", JS_NewFloat64(ctx, g_ink.text));
+    JS_SetPropertyStr(ctx, o, "gamma", JS_NewFloat64(ctx, g_ink.gamma));
+    JS_SetPropertyStr(ctx, o, "contrast", JS_NewFloat64(ctx, g_ink.contrast));
+    JS_SetPropertyStr(ctx, o, "color", JS_NewString(ctx, COLORS[g_ink.color]));
+    JS_SetPropertyStr(ctx, o, "strength", JS_NewFloat64(ctx, g_ink.strength));
+    JS_SetPropertyStr(ctx, o, "dither", JS_NewBool(ctx, g_ink.dither));
+    JS_SetPropertyStr(ctx, o, "levels", JS_NewInt32(ctx, g_ink.levels));
+    return o;
+}
+
+static void ink_tune_num(JSContext *ctx, JSValueConst o, const char *key, float *dst, float lo, float hi) {
+    JSValue v = JS_GetPropertyStr(ctx, o, key);
+    double d;
+    if (JS_IsNumber(v) && JS_ToFloat64(ctx, &d, v) == 0 && isfinite(d)) {
+        *dst = (float)(d < lo ? lo : d > hi ? hi : d);
+    }
+    JS_FreeValue(ctx, v);
+}
+
+/* env.inkTune() -> the current settings; env.inkTune({...}) sets the keys it
+ * has (see g_ink above) and repaints the whole panel. Process-wide. */
+JSValue js_env_ink_tune(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc > 0 && JS_IsObject(argv[0])) {
+        JSValueConst o = argv[0];
+        float levels = (float)g_ink.levels;
+        ink_tune_num(ctx, o, "text", &g_ink.text, 0.25f, 4);
+        ink_tune_num(ctx, o, "gamma", &g_ink.gamma, 0.25f, 4);
+        ink_tune_num(ctx, o, "contrast", &g_ink.contrast, 0.25f, 4);
+        ink_tune_num(ctx, o, "strength", &g_ink.strength, 0, 1);
+        ink_tune_num(ctx, o, "levels", &levels, 2, 256);
+        g_ink.levels = (int)levels;
+        JSValue v = JS_GetPropertyStr(ctx, o, "color");
+        const char *c = JS_IsString(v) ? JS_ToCString(ctx, v) : NULL;
+        if (c) {
+            if (!strcmp(c, "luma")) g_ink.color = INK_COLOR_LUMA;
+            else if (!strcmp(c, "hue")) g_ink.color = INK_COLOR_HUE;
+            else if (!strcmp(c, "pattern")) g_ink.color = INK_COLOR_PATTERN;
+            JS_FreeCString(ctx, c);
+        }
+        JS_FreeValue(ctx, v);
+        v = JS_GetPropertyStr(ctx, o, "dither");
+        if (!JS_IsUndefined(v)) g_ink.dither = JS_ToBool(ctx, v);
+        JS_FreeValue(ctx, v);
+        ink_tune_apply();
+        /* The raster may not change (gray stage only): forget what the panel
+         * shows so the next diff pushes every pixel through the new stage. */
+        Runner *r = runner(ctx);
+        if (r->shadow) memset(r->shadow, 0, (size_t)r->width * (size_t)r->height * sizeof(uint32_t));
+        mark_dirty_all(r);
+        r->pending_render = 1;
+    }
+    return ink_tune_object(ctx);
+}
+
+/* Apply data/ink_tune.json (the tuning app saves it) at startup, if present. */
+void ink_tune_load(JSContext *ctx, Runner *r) {
+    char *path = resolve_env_fs_path(r, "ink_tune.json", 1);
+    FILE *f = path ? fopen(path, "rb") : NULL;
+    free(path);
+    if (!f) return;
+    char buf[1024];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    JSValue o = JS_ParseJSON(ctx, buf, n, "ink_tune.json");
+    if (JS_IsObject(o)) JS_FreeValue(ctx, js_env_ink_tune(ctx, JS_UNDEFINED, 1, (JSValueConst *)&o));
+    else JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeValue(ctx, o);
+}
+
 int write_pgm(Runner *r, const char *path) {
     if (!path || !*path) {
         return 0;
@@ -431,6 +619,10 @@ void raster_to_gray(const Runner *r, unsigned char *dst, int dst_stride,
     for (int y = y0; y < y1; y++) {
         const uint32_t *src = r->base + (size_t)y * (size_t)r->width;
         unsigned char *out = dst + (size_t)(y - y0) * (size_t)dst_stride;
+        if (g_ink_on) {
+            for (int x = x0; x < x1; x++) out[x - x0] = ink_px(src[x], x, y);
+            continue;
+        }
         for (int x = x0; x < x1; x++) {
             out[x - x0] = raster_gray(src[x]);
         }
@@ -554,7 +746,7 @@ static int parse_rgb(const char *s, unsigned int *pr, unsigned int *pg, unsigned
 }
 
 uint32_t color_parse(const char *s) {
-    if (!berrry_engine_host()->raster_color) {
+    if (!raster_keeps_color()) {
         return raster_pack_gray(color_to_gray(s));
     }
     unsigned int r, g, b;
@@ -1198,34 +1390,6 @@ void fill_polygon(Runner *r, int *pts, int n, uint32_t color) {
     free(nodes);
 }
 
-static int utf8_decode(const char **pp) {
-    const unsigned char *p = (const unsigned char *)*pp;
-    int cp = 0xfffd;
-    int len = 1;
-    if (p[0] < 0x80) {
-        cp = p[0];
-    } else if (p[0] >= 0xc2 && p[0] < 0xe0) {
-        cp = p[0] & 0x1f;
-        len = 2;
-    } else if (p[0] >= 0xe0 && p[0] < 0xf0) {
-        cp = p[0] & 0x0f;
-        len = 3;
-    } else if (p[0] >= 0xf0 && p[0] < 0xf5) {
-        cp = p[0] & 0x07;
-        len = 4;
-    }
-    for (int i = 1; i < len; i++) {
-        if ((p[i] & 0xc0) != 0x80) {
-            cp = 0xfffd;
-            len = i;
-            break;
-        }
-        cp = (cp << 6) | (p[i] & 0x3f);
-    }
-    *pp += len;
-    return cp;
-}
-
 void blend_pixel(Runner *r, int x, int y, uint32_t color, int alpha) {
     alpha = current_alpha_byte(r, alpha);
     if (alpha <= 0 || x < 0 || y < 0 || x >= r->width || y >= r->height || !in_clip(r, x, y)) {
@@ -1258,7 +1422,7 @@ static void blend_glyph(Runner *r, int gx, int gy, const unsigned char *bitmap, 
         uint32_t *row = r->base + (size_t)y * (size_t)r->width;
         for (int x = x0; x < x1; x++) {
             if (!src[x]) continue;
-            int alpha = current_alpha_byte(r, src[x]);
+            int alpha = current_alpha_byte(r, g_ink_text_on ? g_ink_text_lut[src[x]] : src[x]);
             if (alpha <= 0) continue;
             row[x] = alpha >= 255 ? color : blend_px(row[x], color, alpha);
             drew = 1;
@@ -1289,7 +1453,7 @@ static float ttf_scale(Runner *r, TtfFont *font) {
  * height: those differ by font (Noto Sans Symbols' em is 0.49 of its line
  * height, Inter's 0.83), so scaling each face to the line height drew a ✓ next
  * to Inter at 59% of its size. Each face has its own unitsPerEm. */
-static float face_scale(TtfFont *primary, TtfFont *face, float primary_scale) {
+float ttf_face_scale(TtfFont *primary, TtfFont *face, float primary_scale) {
     if (face == primary) {
         return primary_scale;
     }
@@ -1334,25 +1498,29 @@ static int ttf_text_width(Runner *r, const char *s) {
     if (!scale || !s) {
         return 0;
     }
-    float cx = 0.0f;
-    const char *p = s;
-    int prev_cp = 0;
-    while (*p) {
-        int cp = 0;
-        TtfFont *face = ttf_resolve(font, utf8_decode(&p), &cp);
-        if (!cp || !face) {
-            continue;
-        }
-        float fscale = face_scale(font, face, scale);
-        if (prev_cp && face == font) {
-            cx += (float)stbtt_GetCodepointKernAdvance(&face->info, prev_cp, cp) * fscale;
-        }
-        int advance = 0, lsb = 0;
-        stbtt_GetCodepointHMetrics(&face->info, cp, &advance, &lsb);
-        cx += (float)advance * fscale;
-        prev_cp = (face == font) ? cp : 0;
+    const ShapedText *t = text_shape(font, scale, s);
+    return t ? (int)(t->width + 0.5f) : 0;
+}
+
+/* Where a laid-out glyph lands with the text's pen origin at whole pixel x:
+ * the pixel its bitmap origin sits on and the phase it is rasterized at. A
+ * shaped layout rounds the pen to the nearest quarter pixel; the legacy one
+ * truncates to a whole pixel, as the per-codepoint walk always did. */
+static void glyph_place(const ShapedText *t, const ShapedGlyph *g, int x, int *ix, int *sub) {
+    float px = (float)x + g->x;
+    if (!t->subpixel) {
+        *ix = (int)px;
+        *sub = 0;
+        return;
     }
-    return (int)(cx + 0.5f);
+    float fl = floorf(px);
+    int q = (int)((px - fl) * GLYPH_SUBPIXEL + 0.5f);
+    *ix = (int)fl;
+    if (q >= GLYPH_SUBPIXEL) {
+        q = 0;
+        (*ix)++;
+    }
+    *sub = q;
 }
 
 static int ttf_text_height(Runner *r) {
@@ -1376,31 +1544,19 @@ static void ttf_draw_text(Runner *r, int x, int y, const char *s, uint32_t color
     int ascent = 0, descent = 0, line_gap = 0;
     stbtt_GetFontVMetrics(&font->info, &ascent, &descent, &line_gap);
     int baseline = y + (int)((float)ascent * scale);
-
-    float cx = (float)x;
-    const char *p = s;
-    int prev_cp = 0;
-    while (*p) {
-        int cp = 0;
-        TtfFont *face = ttf_resolve(font, utf8_decode(&p), &cp);
-        if (!cp || !face) {
-            continue;
-        }
-        float fscale = face_scale(font, face, scale);
-        if (prev_cp && face == font) {
-            cx += (float)stbtt_GetCodepointKernAdvance(&face->info, prev_cp, cp) * fscale;
-        }
-
+    const ShapedText *t = text_shape(font, scale, s);
+    if (!t) {
+        return;
+    }
+    for (int i = 0; i < t->count; i++) {
+        const ShapedGlyph *g = &t->glyphs[i];
+        int gx = 0, sub = 0;
+        glyph_place(t, g, x, &gx, &sub);
         int w = 0, h = 0, xoff = 0, yoff = 0;
-        const unsigned char *bitmap = glyph_bitmap(face, fscale, cp, &w, &h, &xoff, &yoff);
+        const unsigned char *bitmap = glyph_bitmap(g->face, g->scale, g->gid, sub, &w, &h, &xoff, &yoff);
         if (bitmap) {
-            blend_glyph(r, (int)cx + xoff, baseline + yoff, bitmap, w, h, color);
+            blend_glyph(r, gx + xoff, baseline + (int)lroundf(g->y) + yoff, bitmap, w, h, color);
         }
-
-        int advance = 0, lsb = 0;
-        stbtt_GetCodepointHMetrics(&face->info, cp, &advance, &lsb);
-        cx += (float)advance * fscale;
-        prev_cp = (face == font) ? cp : 0;
     }
 }
 
@@ -1545,23 +1701,16 @@ static uint8_t *ttf_text_mask(Runner *r, const char *s, int pad, int *out_w, int
     int ascent = 0, descent = 0, line_gap = 0;
     stbtt_GetFontVMetrics(&font->info, &ascent, &descent, &line_gap);
     int baseline = pad + (int)((float)ascent * scale);
-    float cx = (float)pad;
-    const char *p = s;
-    int prev_cp = 0;
-    while (*p) {
-        int cp = 0;
-        TtfFont *face = ttf_resolve(font, utf8_decode(&p), &cp);
-        if (!cp || !face) {
-            continue;
-        }
-        float fscale = face_scale(font, face, scale);
-        if (prev_cp && face == font) {
-            cx += (float)stbtt_GetCodepointKernAdvance(&face->info, prev_cp, cp) * fscale;
-        }
+    const ShapedText *t = text_shape(font, scale, s);
+    for (int i = 0; t && i < t->count; i++) {
+        const ShapedGlyph *g = &t->glyphs[i];
+        int gx = 0, sub = 0;
+        glyph_place(t, g, pad, &gx, &sub);
         int w = 0, h = 0, xoff = 0, yoff = 0;
-        const unsigned char *bitmap = glyph_bitmap(face, fscale, cp, &w, &h, &xoff, &yoff);
+        const unsigned char *bitmap = glyph_bitmap(g->face, g->scale, g->gid, sub, &w, &h, &xoff, &yoff);
         if (bitmap) {
-            int gx = (int)cx + xoff, gy = baseline + yoff;
+            gx += xoff;
+            int gy = baseline + (int)lroundf(g->y) + yoff;
             for (int yy = 0; yy < h; yy++) {
                 int my = gy + yy;
                 if (my < 0 || my >= mh) continue;
@@ -1573,10 +1722,6 @@ static uint8_t *ttf_text_mask(Runner *r, const char *s, int pad, int *out_w, int
                 }
             }
         }
-        int advance = 0, lsb = 0;
-        stbtt_GetCodepointHMetrics(&face->info, cp, &advance, &lsb);
-        cx += (float)advance * fscale;
-        prev_cp = (face == font) ? cp : 0;
     }
     *out_w = mw;
     *out_h = mh;
@@ -1650,11 +1795,50 @@ static int normalize_bayer_levels(int levels) {
 
 /* Scale an 8-bit luma buffer into the framebuffer at absolute coords, with the
  * same dithering the Android renderer uses (fb_blit_luma). */
+/* Average src (bpp 1 = luma, 4 = straight-alpha RGBA) down to dw x dh, one
+ * box of source pixels per output pixel (color weighted by alpha). The blits
+ * below sample nearest, which aliases (moire) once the image shrinks past
+ * half size; they run on this first then. NULL on OOM. */
+static uint8_t *box_downscale(const uint8_t *src, int sw, int sh, int bpp, int dw, int dh) {
+    uint8_t *out = (uint8_t *)malloc((size_t)dw * (size_t)dh * (size_t)bpp);
+    if (!out) return NULL;
+    for (int y = 0; y < dh; y++) {
+        int y0 = (int)((long long)y * sh / dh), y1 = (int)((long long)(y + 1) * sh / dh);
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int x = 0; x < dw; x++) {
+            int x0 = (int)((long long)x * sw / dw), x1 = (int)((long long)(x + 1) * sw / dw);
+            if (x1 <= x0) x1 = x0 + 1;
+            unsigned long long acc[4] = { 0, 0, 0, 0 }, n = 0;
+            for (int yy = y0; yy < y1; yy++) {
+                const uint8_t *p = src + ((size_t)yy * sw + x0) * bpp;
+                for (int xx = x0; xx < x1; xx++, p += bpp, n++) {
+                    if (bpp == 1) { acc[0] += p[0]; continue; }
+                    acc[0] += (unsigned)p[0] * p[3]; acc[1] += (unsigned)p[1] * p[3];
+                    acc[2] += (unsigned)p[2] * p[3]; acc[3] += p[3];
+                }
+            }
+            uint8_t *o = out + ((size_t)y * dw + x) * bpp;
+            if (bpp == 1) { o[0] = (uint8_t)((acc[0] + n / 2) / n); continue; }
+            for (int k = 0; k < 3; k++) o[k] = acc[3] ? (uint8_t)((acc[k] + acc[3] / 2) / acc[3]) : 0;
+            o[3] = (uint8_t)((acc[3] + n / 2) / n);
+        }
+    }
+    return out;
+}
+
 static void blit_luma_scaled(Runner *r, const uint8_t *src, int sw, int sh,
                              int dx, int dy, int dw, int dh,
                              int dither, int dither_levels) {
     if (!r || !src || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) {
         return;
+    }
+    if (sw >= 2 * dw || sh >= 2 * dh) {
+        uint8_t *small = box_downscale(src, sw, sh, 1, dw, dh);
+        if (small) {
+            blit_luma_scaled(r, small, dw, dh, dx, dy, dw, dh, dither, dither_levels);
+            free(small);
+            return;
+        }
     }
 
     if (dither == DITHER_BAYER) {
@@ -1751,6 +1935,14 @@ static void blit_rgba_scaled(Runner *r, const uint8_t *src, int sw, int sh,
                              int dx, int dy, int dw, int dh) {
     if (!r || !src || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) {
         return;
+    }
+    if (sw >= 2 * dw || sh >= 2 * dh) {
+        uint8_t *small = box_downscale(src, sw, sh, 4, dw, dh);
+        if (small) {
+            blit_rgba_scaled(r, small, dw, dh, dx, dy, dw, dh);
+            free(small);
+            return;
+        }
     }
     for (int y = 0; y < dh; y++) {
         int sy = (int)((long long)y * sh / dh);
@@ -2020,7 +2212,7 @@ JSValue js_env_image(JSContext *ctx, JSValueConst this_val, int argc, JSValueCon
     int sw = 0, sh = 0;
     /* A color host draws an undithered image in color; a gray one (and any
      * dithered draw, which is a gray-levels technique) draws its luma. */
-    int color = berrry_engine_host()->raster_color && dither == DITHER_NONE;
+    int color = raster_keeps_color() && dither == DITHER_NONE;
     uint8_t *luma = color ? image_load_rgba(path, &sw, &sh) : image_load_luma(path, &sw, &sh);
     free(path);
     if (!luma) return JS_NewBool(ctx, 0);

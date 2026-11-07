@@ -10,10 +10,15 @@ settings:
     TARGETED_DEVICE_FAMILY: '1,2'
     CLANG_ENABLE_OBJC_ARC: YES
     CURRENT_PROJECT_VERSION: '1'  # build-ios.sh passes the commit count
-    HEADER_SEARCH_PATHS:
+    # QuickJS goes on the quote-only path (-iquote): it ships a VERSION file,
+    # which a case-insensitive disk hands to libc++'s #include <version> in
+    # any C++ unit (HarfBuzz) when the dir is a plain -I.
+    USER_HEADER_SEARCH_PATHS:
       - $(SRCROOT)/../../tools/kindle/artifacts/quickjs-2026-06-04
+    HEADER_SEARCH_PATHS:
       - $(SRCROOT)/../../engine
       - $(SRCROOT)/../jni
+      - $(SRCROOT)/../../engine/vendor/harfbuzz/src
     GCC_PREPROCESSOR_DEFINITIONS:
       - $(inherited)
       - _GNU_SOURCE
@@ -57,8 +62,14 @@ targets:
         compilerFlags: -O2
       - LayerPresenter.h
       - path: ../../engine
-        excludes: ["hosts/**", "layers/tests/**"]
+        excludes: ["hosts/**", "layers/tests/**", "tests/**", "vendor/**"]
         compilerFlags: -O2
+      # Text shaping (engine/shape.c): HarfBuzz as one amalgamated unit with
+      # its lean config (vendor/harfbuzz/config-override.h). Same flags as
+      # tools/kindle/build-berrry-js-runner.sh. Bidi is engine/bidi.c.
+      - path: ../../engine/vendor/harfbuzz/src
+        includes: [harfbuzz.cc]
+        compilerFlags: -O2 -w -DHAVE_CONFIG_OVERRIDE_H -I$(SRCROOT)/../../engine/vendor/harfbuzz -fno-exceptions -fno-rtti -fno-threadsafe-statics
       - Runtime.h
       - AgentSettings.h
       - AgentSettings.m

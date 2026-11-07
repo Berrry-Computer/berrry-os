@@ -410,27 +410,46 @@ static JSValue js_ctx_measure_text(JSContext *ctx, JSValueConst this_val, int ar
 }
 
 /* s cut down with a trailing ellipsis to fit max_w pixels: a malloc'd copy,
- * or NULL when s already fits (or max_w is not positive). */
+ * or NULL when s already fits (or max_w is not positive). The longest
+ * prefix (cut on a codepoint, trailing spaces dropped) whose text + "..."
+ * fits, found by bisection: every probe is a fresh string for the shaper, and
+ * walking back one codepoint at a time shaped (and cached) one per character. */
+static int fit_probe(Runner *r, const char *s, size_t k, char *buf, double max_w) {
+    while (k > 0 && s[k - 1] == ' ') k--;
+    memcpy(buf, s, k);
+    memcpy(buf + k, "\xE2\x80\xA6", 4);
+    return text_width(r, buf) <= max_w;
+}
+
 static char *fit_text(Runner *r, const char *s, double max_w) {
     if (!(max_w > 0) || text_width(r, s) <= max_w) {
         return NULL;
     }
     size_t n = strlen(s);
     char *buf = (char *)malloc(n + 4);
-    if (!buf) {
+    size_t *cuts = (size_t *)malloc((n + 1) * sizeof(size_t));
+    if (!buf || !cuts) {
+        free(buf);
+        free(cuts);
         return NULL;
     }
-    while (n > 0) {
-        do n--; while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80);
-        size_t k = n;
-        while (k > 0 && s[k - 1] == ' ') k--;
-        memcpy(buf, s, k);
-        memcpy(buf + k, "\xE2\x80\xA6", 4);
-        if (text_width(r, buf) <= max_w) {
-            return buf;
-        }
+    /* Codepoint starts below n: the candidate cut points, shortest first. */
+    long m = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (((unsigned char)s[i] & 0xC0) != 0x80) cuts[m++] = i;
     }
-    buf[0] = '\0';
+    long lo = -1, hi = m;
+    while (hi - lo > 1) {
+        long mid = lo + (hi - lo) / 2;
+        if (fit_probe(r, s, cuts[mid], buf, max_w)) lo = mid;
+        else hi = mid;
+    }
+    if (lo < 0) {
+        buf[0] = '\0';
+    } else {
+        fit_probe(r, s, cuts[lo], buf, max_w);
+    }
+    free(cuts);
     return buf;
 }
 

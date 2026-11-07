@@ -51,7 +51,8 @@ $ENGINE/util.c $ENGINE/modules.c $ENGINE/raster.c $ENGINE/canvas.c $ENGINE/canva
 $ENGINE/terminal.c $ENGINE/input.c $ENGINE/env.c $ENGINE/fs.c
 $ENGINE/widgets.c $ENGINE/state.c $ENGINE/runtime.c $ENGINE/layers_env.c
 $ENGINE/layers/layer_model.c $ENGINE/layers/layer_cpu.c
-$ENGINE/layers/layer_scene.c
+$ENGINE/layers/layer_scene.c $ENGINE/shape.c $ENGINE/bidi.c
+$ENGINE/vendor/harfbuzz/src/harfbuzz.cc
 $QJS_DIR/quickjs.c $QJS_DIR/libregexp.c $QJS_DIR/libunicode.c
 $QJS_DIR/cutils.c $QJS_DIR/dtoa.c
 $JNI/host_android.c $JNI/host_android_keys.c $JNI/jni_bridge_qjs.c
@@ -107,7 +108,10 @@ SKIPPED=0
 LINK_NEEDED=0
 
 # Common compiler flags
-CFLAGS="-fPIC -O2 -fvisibility=default -std=gnu11 -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION=\"$QJS_VERSION\" -I$ENGINE -I$ENGINE/layers -I$QJS_DIR -I$JNI -I$GLUE -I$SYSROOT/usr/include -Wno-unused-command-line-argument"
+CFLAGS="-fPIC -O2 -fvisibility=default -std=gnu11 -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION=\"$QJS_VERSION\" -I$ENGINE -I$ENGINE/layers -I$ENGINE/vendor/harfbuzz/src -I$QJS_DIR -I$JNI -I$GLUE -I$SYSROOT/usr/include -Wno-unused-command-line-argument"
+# Text shaping (engine/shape.c): HarfBuzz as one amalgamated C++ unit (no
+# exceptions/RTTI, so nothing links libc++; same flags as Android.mk).
+HB_FLAGS="-fPIC -Os -w -fvisibility=hidden -std=c++11 -fno-exceptions -fno-rtti -fno-threadsafe-statics -DHAVE_CONFIG_OVERRIDE_H -I$ENGINE/vendor/harfbuzz"
 
 for src in $SRC_FILES; do
     [ -f "$src" ] || continue
@@ -129,7 +133,10 @@ for src in $SRC_FILES; do
 
     if [ "$NEED_COMPILE" = "1" ]; then
         echo "  $(basename "$src")"
-        clang $CFLAGS -c "$src" -o "$OBJ"
+        case "$src" in
+            *.cc)       clang++ $HB_FLAGS -c "$src" -o "$OBJ" ;;
+            *)          clang $CFLAGS -c "$src" -o "$OBJ" ;;
+        esac
         COMPILED=$((COMPILED + 1))
         LINK_NEEDED=1
     else

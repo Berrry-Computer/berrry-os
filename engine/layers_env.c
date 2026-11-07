@@ -326,7 +326,9 @@ static JSValue shared_array(JSContext *ctx, void *bytes, size_t len, JSTypedArra
      * the JS context before the engine is reset (reload_js_app). */
     JSValue ab = JS_NewArrayBuffer(ctx, (uint8_t *)bytes, len, NULL, NULL, 0);
     if (JS_IsException(ab)) return ab;
-    JSValue ta = JS_NewTypedArray(ctx, 1, (JSValueConst *)&ab, type);
+    /* All three args: the constructor reads offset and length unchecked. */
+    JSValue targs[3] = { ab, JS_UNDEFINED, JS_UNDEFINED };
+    JSValue ta = JS_NewTypedArray(ctx, 3, (JSValueConst *)targs, type);
     JS_FreeValue(ctx, ab);
     return ta;
 }

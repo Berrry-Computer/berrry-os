@@ -729,6 +729,7 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
         goto fail;
     }
     kernel_configure_gestures(ctx, r, opts);
+    ink_tune_load(ctx, r);
     /* A one-shot run's state file is its result: write at every save point.
      * An interactive session (Kindle --interactive, iOS) debounces like
      * Android, the kernel's default (lib/_runtime.js saveDebounceMs). */

@@ -67,7 +67,7 @@ $ENGINE/util.c $ENGINE/modules.c $ENGINE/raster.c $ENGINE/canvas.c $ENGINE/canva
 $ENGINE/terminal.c $ENGINE/input.c $ENGINE/env.c $ENGINE/fs.c
 $ENGINE/widgets.c $ENGINE/state.c $ENGINE/runtime.c $ENGINE/layers_env.c
 $ENGINE/layers/layer_model.c $ENGINE/layers/layer_cpu.c
-$ENGINE/layers/layer_gpu_none.c $ENGINE/layers/layer_scene.c
+$ENGINE/layers/layer_gpu_none.c $ENGINE/layers/layer_scene.c $ENGINE/shape.c $ENGINE/bidi.c
 $QJS_DIR/quickjs.c $QJS_DIR/libregexp.c $QJS_DIR/libunicode.c
 $QJS_DIR/cutils.c $QJS_DIR/dtoa.c
 "
@@ -82,12 +82,21 @@ if [ "$NEED" = "0" ]; then
 fi
 
 if [ "$NEED" = "1" ]; then
-    echo "Compiling vibe-testbed (engine + QuickJS; takes a minute)..."
+    echo "Compiling vibe-testbed (engine + QuickJS + HarfBuzz; takes a few minutes)..."
+    # Text shaping: HarfBuzz is one C++ unit (no exceptions/RTTI, so no
+    # libc++ at link time). Same flags as the runner build.
+    TEXT_OBJ="$ARTIFACT_DIR/obj-text-testbed"
+    mkdir -p "$TEXT_OBJ"
+    V="$ENGINE/vendor"
+    clang++ -std=c++11 -Os -w -fno-exceptions -fno-rtti -fno-threadsafe-statics \
+        -DHAVE_CONFIG_OVERRIDE_H -I"$V/harfbuzz" -c "$V/harfbuzz/src/harfbuzz.cc" -o "$TEXT_OBJ/harfbuzz.o"
+    TEXT_OBJS="$TEXT_OBJ/harfbuzz.o"
     # shellcheck disable=SC2086
     clang -D_GNU_SOURCE -I"$QJS_DIR" -I"$ENGINE" -I"$ENGINE/layers" \
+        -I"$V/harfbuzz/src" \
         -I"$PROJECT_DIR/app/jni" -O2 -fwrapv \
         -DCONFIG_VERSION="\"$QJS_VERSION\"" -Wno-unused-command-line-argument \
-        $SRC -lm -o "$ELF.tmp"
+        $SRC $TEXT_OBJS -lm -o "$ELF.tmp"
     mv -f "$ELF.tmp" "$ELF"
     chmod 0755 "$ELF"
     ls -lh "$ELF"

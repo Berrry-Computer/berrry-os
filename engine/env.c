@@ -417,6 +417,7 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "image", JS_NewCFunction(ctx, js_env_image, "image", 6));
     JS_SetPropertyStr(ctx, env, "imageInfo", JS_NewCFunction(ctx, js_env_image_info, "imageInfo", 1));
     JS_SetPropertyStr(ctx, env, "imageLuma", JS_NewCFunction(ctx, js_env_image_luma, "imageLuma", 1));
+    JS_SetPropertyStr(ctx, env, "inkTune", JS_NewCFunction(ctx, js_env_ink_tune, "inkTune", 1));
     JS_SetPropertyStr(ctx, env, "imagePixels", JS_NewCFunction(ctx, js_env_image_pixels, "imagePixels", 2));
 
     JS_SetPropertyStr(ctx, env, "timer", JS_NewCFunction(ctx, js_env_timer, "timer", 1));

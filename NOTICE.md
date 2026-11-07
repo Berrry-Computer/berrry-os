@@ -24,6 +24,8 @@ Components are grouped by how they reach you:
 | netprobe.wasm test fixture (our `tools/ios/wasix/netprobe.c` statically linked with wasix-libc v2026-07-30.1) | `app/ios/NativeTests/Fixtures/netprobe.wasm` (test bundle only, not in the app), rebuilt by `tools/ios/build-wasix-netprobe.sh` | Our code MIT; wasix-libc (a wasi-libc fork) Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, with musl (MIT), cloudlibc (BSD-2-Clause), dlmalloc (CC0) portions | https://github.com/wasix-org/wasix-libc |
 | Node core polyfills for the iOS Claude host: buffer 6.0.3, base64-js 1.5.1, ieee754 1.2.1, events 3.3.0, readable-stream 4.7.0, string_decoder 1.3.0, safe-buffer 5.2.1, web-streams-polyfill 4.1.0 | `app/ios/ClaudeHost/vendor/node_modules/` (bundled into the iOS app with `ws` and the `vibe/claude-node` Bun shim by `tools/ios/stage-claude-host.sh`) | MIT; ieee754 is BSD-3-Clause | https://www.npmjs.com/ (fetched by `tools/ios/vendor-claude-host-deps.sh`) |
 | jsQR 1.4.0 (patched: accepts luma input) | `vibe/android/eink/minimal_phone/lib/_jsqr.js` | Apache-2.0 | https://github.com/cozmo/jsQR |
+| HarfBuzz 12.3.2 (text shaping; pruned to the files `harfbuzz.cc` includes under our lean `config-override.h`, otherwise unmodified; tarball sha256 `6f6db164359a2da5a84ef826615b448b33e6306067ad829d85d5b0bf936f1bb8`) | `engine/vendor/harfbuzz/` (linked into the Android `libvibe.so`, the iOS app and every engine runner by `engine/shape.c`) | MIT ("Old MIT", `engine/vendor/harfbuzz/COPYING`) | https://github.com/harfbuzz/harfbuzz |
+| Unicode Character Database 17.0.0 data (`DerivedBidiClass.txt`, `BidiBrackets.txt`, `UnicodeData.txt`; not vendored: `tools/gen-bidi-tables.py` turns them into tables) | `engine/bidi_tables.h` (generated; used by our UAX #9 implementation `engine/bidi.c`) | Unicode License v3 | https://www.unicode.org/Public/17.0.0/ucd/ |
 | Android NDK sysroot headers | `app/sysroot/usr/include/android/` | Apache-2.0 | https://android.googlesource.com/platform/bionic |
 
 Copyright notices are preserved in the vendored files; `ws` ships its own
@@ -309,7 +311,7 @@ bootstrap tarball, ship the corresponding source offer required by the GPL
 components. The tarball is not part of this repository.
 
 A built Android APK contains only our `libvibe.so` (the engine, with QuickJS
-linked in; see "Fetched at build time") and `classes.dex`. It no longer bundles
+linked in, see "Fetched at build time", and the vendored HarfBuzz) and `classes.dex`. It no longer bundles
 ICU or expat: those were leftovers of the removed WPE WebKit experiment.
 
 The release widget payload (`berrry-payload-<versionCode>.tar.gz`, built by

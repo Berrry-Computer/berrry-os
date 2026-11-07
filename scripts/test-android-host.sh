@@ -41,20 +41,27 @@ ln -sfn "$ROOT/vibe/android" "$VROOT/android"
 E="$ROOT/engine"
 SRC="$E/util.c $E/modules.c $E/raster.c $E/canvas.c $E/canvas_ext.c $E/terminal.c $E/input.c $E/env.c $E/fs.c
      $E/widgets.c $E/state.c $E/runtime.c $E/layers_env.c $E/layers/layer_model.c
-     $E/layers/layer_cpu.c $E/layers/layer_scene.c $E/layers/layer_gpu_none.c
+     $E/layers/layer_cpu.c $E/layers/layer_scene.c $E/layers/layer_gpu_none.c $E/shape.c $E/bidi.c
      $QJS/quickjs.c $QJS/libregexp.c $QJS/libunicode.c $QJS/cutils.c $QJS/dtoa.c
      $ROOT/app/jni/host_android.c $ROOT/app/jni/host_android_keys.c $ROOT/app/jni/input.c
      $ROOT/app/jni/kvcache.c $ROOT/app/jni/pty_android.c
      $H/harness.c $H/harness_ime.c"
 BIN="$WORK/android-host-harness"
+# Text shaping: HarfBuzz (one C++ unit), built without sanitizers
+# and cached in the work dir; the flags match Android.mk.
+V="$E/vendor"; TOBJ="$WORK/obj-text"; mkdir -p "$TOBJ"
+[ -f "$TOBJ/harfbuzz.o" ] || c++ -std=c++11 -O1 -w -fno-exceptions -fno-rtti -fno-threadsafe-statics \
+  -DHAVE_CONFIG_OVERRIDE_H -I"$V/harfbuzz" -c "$V/harfbuzz/src/harfbuzz.cc" -o "$TOBJ/harfbuzz.o"
+TEXT_OBJS="$TOBJ/harfbuzz.o"
 # -include stdio.h: input.c leans on bionic pulling it in transitively.
 cc -std=gnu11 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined \
    -fno-sanitize=function -Wno-everything -fwrapv -D_GNU_SOURCE \
    -DCONFIG_VERSION="\"$QJS_VERSION\"" -DVIBE_ROOT="\"$VROOT\"" \
    -DNDK_KEYCODES_H="\"$KEYCODES\"" \
    -I"$H/stubs" -I"$E" -I"$E/layers" -I"$QJS" -I"$ROOT/app/jni" \
+   -I"$V/harfbuzz/src" \
    -I"$JAVA_HOME/include" -I"$JNI_MD" \
-   $SRC -lm -o "$BIN"
+   $SRC $TEXT_OBJS -lm -o "$BIN"
 
 cd "$WORK"
 set +e

@@ -14,6 +14,8 @@ $ENGINE_DIR/hosts/kindle.c
 $ENGINE_DIR/util.c
 $ENGINE_DIR/modules.c
 $ENGINE_DIR/raster.c
+$ENGINE_DIR/shape.c
+$ENGINE_DIR/bidi.c
 $ENGINE_DIR/canvas.c
 $ENGINE_DIR/canvas_ext.c
 $ENGINE_DIR/terminal.c
@@ -60,12 +62,35 @@ $QJS_DIR/cutils.c
 $QJS_DIR/dtoa.c
 "
 
+# Text shaping (engine/shape.c): HarfBuzz (C++, one amalgamated unit),
+# vendored under engine/vendor/ (NOTICE.md). It is compiled once per target
+# into $ARTIFACT_DIR/obj-text-<target>/ and relinked after; it builds without
+# exceptions or RTTI and links without libc++. Bidi is engine/bidi.c.
+VENDOR_DIR="$ENGINE_DIR/vendor"
+HB_UNIT="$VENDOR_DIR/harfbuzz/src/harfbuzz.cc"
+HB_CXXFLAGS="-std=c++11 -Os -ffunction-sections -fdata-sections -fno-exceptions -fno-rtti -fno-threadsafe-statics -DHAVE_CONFIG_OVERRIDE_H -I$VENDOR_DIR/harfbuzz"
+
+# text_objs <target> <c++-compiler...>: print the vendored objects for
+# target, compiling the ones older than their sources. Compile only: the
+# final link stays a C link, so no C++ runtime comes in.
+text_objs() {
+  target="$1"; shift
+  dir="$ARTIFACT_DIR/obj-text-$target"
+  mkdir -p "$dir"
+  hb_obj="$dir/harfbuzz.o"
+  if [ ! -f "$hb_obj" ] || [ -n "$(find "$VENDOR_DIR/harfbuzz" -newer "$hb_obj" -type f | head -1)" ]; then
+    "$@" $HB_CXXFLAGS -c "$HB_UNIT" -o "$hb_obj.tmp" >&2 && mv "$hb_obj.tmp" "$hb_obj"
+  fi
+  printf '%s\n' "$hb_obj"
+}
+
 COMMON_CFLAGS="
 -D_GNU_SOURCE
 -I$QJS_DIR
 -I$ENGINE_DIR
 -I$ENGINE_DIR/layers
 -I$ROOT/app/jni
+-I$VENDOR_DIR/harfbuzz/src
 -Os
 -fwrapv
 -DBERRRY_VERSION_NAME=\"$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)\"
@@ -82,7 +107,8 @@ case "$(uname -s 2>/dev/null || echo unknown)" in
 esac
 
 if [ "$build_kind" = "host" ] || [ "$build_kind" = "all" ]; then
-  cc $COMMON_CFLAGS "$CONFIG_VERSION_FLAG" $SRC $QJS_SRCS $HOST_LIBS -o "$HOST_OUT"
+  HOST_TEXT_OBJS="$(text_objs host c++)"
+  cc $COMMON_CFLAGS "$CONFIG_VERSION_FLAG" $SRC $QJS_SRCS $HOST_TEXT_OBJS $HOST_LIBS -o "$HOST_OUT"
   chmod +x "$HOST_OUT"
 fi
 
@@ -92,21 +118,26 @@ ANDROID_OUT="$ARTIFACT_DIR/berrry-js-runner-android"
 if [ "$build_kind" = "android" ]; then
   NDK_ROOT="${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/28.0.13004108}"
   NDK_CC="$(ls "$NDK_ROOT"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android28-clang | head -1)"
-  "$NDK_CC" $COMMON_CFLAGS "$CONFIG_VERSION_FLAG" $SRC $QJS_SRCS -lm -s -o "$ANDROID_OUT"
+  ANDROID_TEXT_OBJS="$(text_objs android "$NDK_CC++")"
+  "$NDK_CC" $COMMON_CFLAGS "$CONFIG_VERSION_FLAG" $SRC $QJS_SRCS $ANDROID_TEXT_OBJS -lm -Wl,--gc-sections -s -o "$ANDROID_OUT"
   chmod +x "$ANDROID_OUT"
 fi
 
 if [ "$build_kind" = "kindle" ] || [ "$build_kind" = "all" ]; then
+  KINDLE_TARGET="-target arm-linux-musleabihf -mcpu=cortex_a53 -mfloat-abi=hard"
+  KINDLE_TEXT_OBJS="$(text_objs kindle zig c++ $KINDLE_TARGET)"
   zig cc \
     -target arm-linux-musleabihf \
     -mcpu=cortex_a53 \
     -mfloat-abi=hard \
     -static \
+    -Wl,--gc-sections \
     -s \
     $COMMON_CFLAGS \
     "$CONFIG_VERSION_FLAG" \
     $SRC \
     $QJS_SRCS \
+    $KINDLE_TEXT_OBJS \
     -lm \
     -o "$OUT"
   chmod +x "$OUT"

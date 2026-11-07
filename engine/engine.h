@@ -259,6 +259,9 @@ typedef struct TtfFont {
      * or a box on Kindle, which is why widgets had started degrading their
      * glyphs to ASCII and making the phone worse in the process. */
     struct TtfFont *fallback;
+    /* The HarfBuzz font over the same bytes (hb_font_t *), made on first
+     * shape by engine/shape.c and destroyed with the face. */
+    void *hb_font;
 } TtfFont;
 
 enum RenderProfilePhase {
@@ -894,6 +897,10 @@ JSValue js_ctx_blit_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValu
 JSValue js_env_image_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_image_pixels(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_image_luma(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_ink_tune(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+void ink_tune_load(JSContext *ctx, Runner *r);
+/* RGB stays in the raster: a color host, or a gray one in a hue-aware ink mode. */
+int raster_keeps_color(void);
 JSValue js_env_image(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 
 /* canvas.c */
@@ -1199,6 +1206,38 @@ int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj);
 void berrry_set_version(JSContext *ctx, JSValue system, const char *name, long long code);
 TtfFont *ttf_face_for(TtfFont *font, int cp);
 TtfFont *ttf_resolve(TtfFont *font, int cp, int *out_cp);
+/* The stbtt scale a face in primary's chain draws at (raster.c, face_scale). */
+float ttf_face_scale(TtfFont *primary, TtfFont *face, float primary_scale);
+
+/* engine/shape.c: one line of text laid out for drawing. Glyphs come in
+ * visual order (left to right on screen, after bidi reordering), each with
+ * the face that has it, that face's stbtt scale and its pen position in
+ * pixels from the text origin: x right, y down from the baseline. width is
+ * the sum of the advances: what text_width reports and fillText draws. */
+typedef struct ShapedGlyph {
+    TtfFont *face;
+    float scale;
+    float x, y;
+    int gid;
+} ShapedGlyph;
+typedef struct ShapedText {
+    int count;
+    float width;
+    /* 1: positions are fractional (HarfBuzz) and drawn at quarter-pixel
+     * phases; 0: the legacy layout, drawn at truncated whole pixels. */
+    int subpixel;
+    ShapedGlyph *glyphs;
+} ShapedText;
+/* s laid out in font (its fallback chain included) at the primary scale.
+ * The result is owned by a per-thread cache: valid until the next call on
+ * this thread. NULL only for no font / out of memory. BERRRY_SHAPING=0
+ * selects the legacy per-codepoint layout (stbtt advances + 'kern' table, no
+ * bidi) for A/B. */
+const ShapedText *text_shape(TtfFont *font, float scale, const char *s);
+/* Drop the face's HarfBuzz font; close_ttf_face calls it. */
+void text_shape_face_closed(TtfFont *face);
+/* Bumped whenever a face closes: cached layouts and glyphs carry it. */
+int text_glyph_generation(void);
 void term_init_grid(BerrryTerminal *t, int cols, int rows);
 void term_feed_byte(BerrryTerminal *t, unsigned char ch);
 void term_resize(BerrryTerminal *t, int cols, int rows);

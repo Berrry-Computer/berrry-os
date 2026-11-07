@@ -872,6 +872,9 @@ void term_resize(BerrryTerminal *t, int cols, int rows) {
     cols = term_clamp_int(cols, 1, TERM_MAX_COLS);
     rows = term_clamp_int(rows, 1, TERM_MAX_ROWS);
     if (cols == t->cols && rows == t->rows) return;
+    /* A full-screen region follows the new size; a narrower one an app set
+     * (DECSTBM) is only clamped below. */
+    if (t->scroll_top == 0 && t->scroll_bottom == t->rows - 1) t->scroll_bottom = rows - 1;
     t->cols = cols;
     t->rows = rows;
     t->cursor_row = term_clamp_int(t->cursor_row, 0, t->rows - 1);
