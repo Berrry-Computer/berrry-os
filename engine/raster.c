@@ -43,10 +43,73 @@ static uint8_t *image_load_luma(const char *path, int *out_w, int *out_h);
 static char *js_image_path(JSContext *ctx, JSValueConst v);
 static JSValue make_image_pixels(JSContext *ctx, const char *path, const char *format);
 
+/* Rasterized glyphs, per thread (each runner draws on one thread). stbtt
+ * rasterizes from the outline on every call, which made fillText most of a
+ * frame at the iPad's 2x sizes. Keyed by the face's font bytes, pixel size and
+ * codepoint; closing any face bumps the generation, so a new font loaded at
+ * the same address never reads the old one's glyphs. */
+#define GLYPH_CACHE_SLOTS 2048
+#define GLYPH_CACHE_PROBE 8
+#define GLYPH_CACHE_MAX_BYTES (8u << 20)
+typedef struct {
+    const unsigned char *data;
+    unsigned char *bitmap;
+    int size, cp, gen;
+    int w, h, xoff, yoff;
+} GlyphEntry;
+static __thread GlyphEntry *g_glyphs;
+static __thread size_t g_glyph_bytes;
+static int g_glyph_gen = 1;
+
+static void glyph_cache_flush(void) {
+    if (!g_glyphs) return;
+    for (int i = 0; i < GLYPH_CACHE_SLOTS; i++) stbtt_FreeBitmap(g_glyphs[i].bitmap, NULL);
+    memset(g_glyphs, 0, GLYPH_CACHE_SLOTS * sizeof(GlyphEntry));
+    g_glyph_bytes = 0;
+}
+
+/* The glyph's coverage bitmap (NULL for an empty one, e.g. space). Owned by
+ * the cache: valid until the next call on this thread. */
+static const unsigned char *glyph_bitmap(TtfFont *face, float fscale, int size, int cp,
+                                         int *w, int *h, int *xoff, int *yoff) {
+    *w = *h = *xoff = *yoff = 0;
+    if (!g_glyphs) g_glyphs = (GlyphEntry *)calloc(GLYPH_CACHE_SLOTS, sizeof(GlyphEntry));
+    if (!g_glyphs) {
+        return NULL;
+    }
+    int gen = __atomic_load_n(&g_glyph_gen, __ATOMIC_RELAXED);
+    uint32_t hsh = (uint32_t)(uintptr_t)face->data * 2654435761u ^
+                   (uint32_t)size * 40503u ^ (uint32_t)cp * 2246822519u;
+    GlyphEntry *slot = NULL;
+    for (int i = 0; i < GLYPH_CACHE_PROBE; i++) {
+        GlyphEntry *g = &g_glyphs[(hsh + (uint32_t)i) % GLYPH_CACHE_SLOTS];
+        if (g->data == face->data && g->size == size && g->cp == cp && g->gen == gen) {
+            *w = g->w; *h = g->h; *xoff = g->xoff; *yoff = g->yoff;
+            return g->bitmap;
+        }
+        if (!slot && (!g->data || g->gen != gen)) slot = g;
+    }
+    if (!slot) slot = &g_glyphs[hsh % GLYPH_CACHE_SLOTS];
+    unsigned char *bitmap = stbtt_GetCodepointBitmap(&face->info, fscale, fscale, cp, w, h, xoff, yoff);
+    size_t bytes = bitmap ? (size_t)*w * (size_t)*h : 0;
+    if (g_glyph_bytes + bytes > GLYPH_CACHE_MAX_BYTES) glyph_cache_flush();
+    if (slot->bitmap) g_glyph_bytes -= (size_t)slot->w * (size_t)slot->h;
+    stbtt_FreeBitmap(slot->bitmap, NULL);
+    slot->data = face->data;
+    slot->size = size;
+    slot->cp = cp;
+    slot->gen = gen;
+    slot->bitmap = bitmap;
+    slot->w = *w; slot->h = *h; slot->xoff = *xoff; slot->yoff = *yoff;
+    g_glyph_bytes += bytes;
+    return bitmap;
+}
+
 static void close_ttf_face(TtfFont *font) {
     if (!font) {
         return;
     }
+    if (font->data) __atomic_add_fetch(&g_glyph_gen, 1, __ATOMIC_RELAXED);
     free(font->data);
     memset(font, 0, sizeof(*font));
 }
@@ -1169,6 +1232,37 @@ void blend_pixel(Runner *r, int x, int y, uint32_t color, int alpha) {
     r->drew_anything = 1;
 }
 
+/* blend_pixel over a coverage bitmap, with the screen and clip bounds taken
+ * once per glyph instead of once per pixel. */
+static void blend_glyph(Runner *r, int gx, int gy, const unsigned char *bitmap, int w, int h,
+                        uint32_t color) {
+    int x0 = gx < 0 ? 0 : gx, y0 = gy < 0 ? 0 : gy;
+    int x1 = gx + w > r->width ? r->width : gx + w;
+    int y1 = gy + h > r->height ? r->height : gy + h;
+    if (r->clip_enabled) {
+        if (x0 < r->clip_x) x0 = r->clip_x;
+        if (y0 < r->clip_y) y0 = r->clip_y;
+        if (x1 > r->clip_x + r->clip_w) x1 = r->clip_x + r->clip_w;
+        if (y1 > r->clip_y + r->clip_h) y1 = r->clip_y + r->clip_h;
+    }
+    if (x0 >= x1 || y0 >= y1) {
+        return;
+    }
+    int drew = 0;
+    for (int y = y0; y < y1; y++) {
+        const unsigned char *src = bitmap + (size_t)(y - gy) * w - gx;
+        uint32_t *row = r->base + (size_t)y * (size_t)r->width;
+        for (int x = x0; x < x1; x++) {
+            if (!src[x]) continue;
+            int alpha = current_alpha_byte(r, src[x]);
+            if (alpha <= 0) continue;
+            row[x] = alpha >= 255 ? color : blend_px(row[x], color, alpha);
+            drew = 1;
+        }
+    }
+    if (drew) r->drew_anything = 1;
+}
+
 static TtfFont *current_ttf_font(Runner *r) {
     if (r->active_font && r->active_font->loaded) {
         return r->active_font;
@@ -1282,16 +1376,9 @@ static void ttf_draw_text(Runner *r, int x, int y, const char *s, uint32_t color
         }
 
         int w = 0, h = 0, xoff = 0, yoff = 0;
-        unsigned char *bitmap = stbtt_GetCodepointBitmap(&face->info, fscale, fscale, cp, &w, &h, &xoff, &yoff);
+        const unsigned char *bitmap = glyph_bitmap(face, fscale, r->font_size, cp, &w, &h, &xoff, &yoff);
         if (bitmap) {
-            int gx = (int)cx + xoff;
-            int gy = baseline + yoff;
-            for (int yy = 0; yy < h; yy++) {
-                for (int xx = 0; xx < w; xx++) {
-                    blend_pixel(r, gx + xx, gy + yy, color, bitmap[yy * w + xx]);
-                }
-            }
-            stbtt_FreeBitmap(bitmap, NULL);
+            blend_glyph(r, (int)cx + xoff, baseline + yoff, bitmap, w, h, color);
         }
 
         int advance = 0, lsb = 0;
@@ -1456,7 +1543,7 @@ static uint8_t *ttf_text_mask(Runner *r, const char *s, int pad, int *out_w, int
             cx += (float)stbtt_GetCodepointKernAdvance(&face->info, prev_cp, cp) * fscale;
         }
         int w = 0, h = 0, xoff = 0, yoff = 0;
-        unsigned char *bitmap = stbtt_GetCodepointBitmap(&face->info, fscale, fscale, cp, &w, &h, &xoff, &yoff);
+        const unsigned char *bitmap = glyph_bitmap(face, fscale, r->font_size, cp, &w, &h, &xoff, &yoff);
         if (bitmap) {
             int gx = (int)cx + xoff, gy = baseline + yoff;
             for (int yy = 0; yy < h; yy++) {
@@ -1469,7 +1556,6 @@ static uint8_t *ttf_text_mask(Runner *r, const char *s, int pad, int *out_w, int
                     if (v > mask[my * mw + mx]) mask[my * mw + mx] = v;
                 }
             }
-            stbtt_FreeBitmap(bitmap, NULL);
         }
         int advance = 0, lsb = 0;
         stbtt_GetCodepointHMetrics(&face->info, cp, &advance, &lsb);
