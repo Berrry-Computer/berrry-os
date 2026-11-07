@@ -45,8 +45,9 @@ static JSValue make_image_pixels(JSContext *ctx, const char *path, const char *f
 
 /* Rasterized glyphs, per thread (each runner draws on one thread). stbtt
  * rasterizes from the outline on every call, which made fillText most of a
- * frame at the iPad's 2x sizes. Keyed by the face's font bytes, pixel size and
- * codepoint; closing any face bumps the generation, so a new font loaded at
+ * frame at the iPad's 2x sizes. Keyed by the face's font bytes, scale and
+ * codepoint (the scale, not the font size: a fallback face's scale also
+ * depends on the primary face it stands in for); closing any face bumps the generation, so a new font loaded at
  * the same address never reads the old one's glyphs. */
 #define GLYPH_CACHE_SLOTS 2048
 #define GLYPH_CACHE_PROBE 8
@@ -54,7 +55,8 @@ static JSValue make_image_pixels(JSContext *ctx, const char *path, const char *f
 typedef struct {
     const unsigned char *data;
     unsigned char *bitmap;
-    int size, cp, gen;
+    float scale;
+    int cp, gen;
     int w, h, xoff, yoff;
 } GlyphEntry;
 static __thread GlyphEntry *g_glyphs;
@@ -70,7 +72,7 @@ static void glyph_cache_flush(void) {
 
 /* The glyph's coverage bitmap (NULL for an empty one, e.g. space). Owned by
  * the cache: valid until the next call on this thread. */
-static const unsigned char *glyph_bitmap(TtfFont *face, float fscale, int size, int cp,
+static const unsigned char *glyph_bitmap(TtfFont *face, float fscale, int cp,
                                          int *w, int *h, int *xoff, int *yoff) {
     *w = *h = *xoff = *yoff = 0;
     if (!g_glyphs) g_glyphs = (GlyphEntry *)calloc(GLYPH_CACHE_SLOTS, sizeof(GlyphEntry));
@@ -78,12 +80,14 @@ static const unsigned char *glyph_bitmap(TtfFont *face, float fscale, int size, 
         return NULL;
     }
     int gen = __atomic_load_n(&g_glyph_gen, __ATOMIC_RELAXED);
+    uint32_t scale_bits;
+    memcpy(&scale_bits, &fscale, sizeof(scale_bits));
     uint32_t hsh = (uint32_t)(uintptr_t)face->data * 2654435761u ^
-                   (uint32_t)size * 40503u ^ (uint32_t)cp * 2246822519u;
+                   scale_bits * 40503u ^ (uint32_t)cp * 2246822519u;
     GlyphEntry *slot = NULL;
     for (int i = 0; i < GLYPH_CACHE_PROBE; i++) {
         GlyphEntry *g = &g_glyphs[(hsh + (uint32_t)i) % GLYPH_CACHE_SLOTS];
-        if (g->data == face->data && g->size == size && g->cp == cp && g->gen == gen) {
+        if (g->data == face->data && g->scale == fscale && g->cp == cp && g->gen == gen) {
             *w = g->w; *h = g->h; *xoff = g->xoff; *yoff = g->yoff;
             return g->bitmap;
         }
@@ -96,7 +100,7 @@ static const unsigned char *glyph_bitmap(TtfFont *face, float fscale, int size, 
     if (slot->bitmap) g_glyph_bytes -= (size_t)slot->w * (size_t)slot->h;
     stbtt_FreeBitmap(slot->bitmap, NULL);
     slot->data = face->data;
-    slot->size = size;
+    slot->scale = fscale;
     slot->cp = cp;
     slot->gen = gen;
     slot->bitmap = bitmap;
@@ -1280,6 +1284,19 @@ static float ttf_scale(Runner *r, TtfFont *font) {
     return stbtt_ScaleForPixelHeight(&font->info, (float)r->font_size);
 }
 
+/* The size is the primary face's line height (ascent - descent = font_size).
+ * A fallback face is drawn at the primary's em size, not at its own line
+ * height: those differ by font (Noto Sans Symbols' em is 0.49 of its line
+ * height, Inter's 0.83), so scaling each face to the line height drew a ✓ next
+ * to Inter at 59% of its size. Each face has its own unitsPerEm. */
+static float face_scale(TtfFont *primary, TtfFont *face, float primary_scale) {
+    if (face == primary) {
+        return primary_scale;
+    }
+    return primary_scale * stbtt_ScaleForMappingEmToPixels(&face->info, 1.0f) /
+           stbtt_ScaleForMappingEmToPixels(&primary->info, 1.0f);
+}
+
 /* Which face in the chain can draw cp: the primary if it has the glyph, else
  * the first fallback that does. NULL when nothing in the chain covers it. */
 TtfFont *ttf_face_for(TtfFont *font, int cp) {
@@ -1326,8 +1343,7 @@ static int ttf_text_width(Runner *r, const char *s) {
         if (!cp || !face) {
             continue;
         }
-        /* Each face has its own unitsPerEm, so the scale is per-face. */
-        float fscale = stbtt_ScaleForPixelHeight(&face->info, (float)r->font_size);
+        float fscale = face_scale(font, face, scale);
         if (prev_cp && face == font) {
             cx += (float)stbtt_GetCodepointKernAdvance(&face->info, prev_cp, cp) * fscale;
         }
@@ -1370,13 +1386,13 @@ static void ttf_draw_text(Runner *r, int x, int y, const char *s, uint32_t color
         if (!cp || !face) {
             continue;
         }
-        float fscale = stbtt_ScaleForPixelHeight(&face->info, (float)r->font_size);
+        float fscale = face_scale(font, face, scale);
         if (prev_cp && face == font) {
             cx += (float)stbtt_GetCodepointKernAdvance(&face->info, prev_cp, cp) * fscale;
         }
 
         int w = 0, h = 0, xoff = 0, yoff = 0;
-        const unsigned char *bitmap = glyph_bitmap(face, fscale, r->font_size, cp, &w, &h, &xoff, &yoff);
+        const unsigned char *bitmap = glyph_bitmap(face, fscale, cp, &w, &h, &xoff, &yoff);
         if (bitmap) {
             blend_glyph(r, (int)cx + xoff, baseline + yoff, bitmap, w, h, color);
         }
@@ -1538,12 +1554,12 @@ static uint8_t *ttf_text_mask(Runner *r, const char *s, int pad, int *out_w, int
         if (!cp || !face) {
             continue;
         }
-        float fscale = stbtt_ScaleForPixelHeight(&face->info, (float)r->font_size);
+        float fscale = face_scale(font, face, scale);
         if (prev_cp && face == font) {
             cx += (float)stbtt_GetCodepointKernAdvance(&face->info, prev_cp, cp) * fscale;
         }
         int w = 0, h = 0, xoff = 0, yoff = 0;
-        const unsigned char *bitmap = glyph_bitmap(face, fscale, r->font_size, cp, &w, &h, &xoff, &yoff);
+        const unsigned char *bitmap = glyph_bitmap(face, fscale, cp, &w, &h, &xoff, &yoff);
         if (bitmap) {
             int gx = (int)cx + xoff, gy = baseline + yoff;
             for (int yy = 0; yy < h; yy++) {
