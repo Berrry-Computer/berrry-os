@@ -830,18 +830,28 @@ module.exports = {
     return moved;
   },
 
-  // Phase one: the table collapses into a stack. The jitter is what gives the
-  // pile an edge -- 16368 cards landing on one exact point is a single card.
+  // Phase one: the table collapses into a stack. Each card lands a little
+  // further down-right than the one above it, so the pile shows an edge --
+  // 16368 cards landing on one exact point is a single card. The spread used
+  // to be a 9x23 lattice 2.4 cells wide, which read as a block of cards
+  // three across rather than one deck.
   _dealCollapse(env) {
     var self = this;
     var moved = this._stormAll(env, function(batch, slot, i, L) {
       var cx = L.x + L.w / 2, cy = L.y + L.h / 2;
       var dur = 380 + (i % 64) * 3;
-      // Land them inside a card-shaped footprint rather than a round blob: a
-      // pile of 16368 cards should read as a deck squared up on the table.
-      var pw = L.cellW * 2.4, ph = pw * 1.4;
-      batch.set(slot, batch.fields.posX, cx + ((i % 9) - 4) * (pw / 9), dur, batch.ease.ease)
-           .set(slot, batch.fields.posY, cy + ((i % 23) - 11) * (ph / 23), dur, batch.ease.ease);
+      // Later slots draw on top: the top card sits up-left, the bottom of the
+      // pile peeks out down-right. A pixel of wobble keeps it hand-squared.
+      var edge = L.cellW * 0.2;
+      var rank = i / Math.max(1, L.count - 1);
+      if (L.faces) {
+        var groups = Math.ceil(L.count / L.faces);
+        rank = ((i % L.faces) * groups + Math.floor(i / L.faces)) / Math.max(1, L.count - 1);
+      }
+      var depth = (0.5 - rank) * edge;
+      var wobble = (i * 7) % 3 - 1;
+      batch.set(slot, batch.fields.posX, cx + depth + wobble, dur, batch.ease.ease)
+           .set(slot, batch.fields.posY, cy + depth, dur, batch.ease.ease);
     });
     if (!moved) return false;
     // Phase two runs from a timer: the fan has to start from where the collapse
@@ -1756,7 +1766,10 @@ module.exports = {
     // The deal computes every card's home from this, off the render path.
     env.cache('presentLabStormLayout', {
       x: f.x, y: tableY, w: f.w, h: tableH,
-      columns: columns, cellW: cellW, cellH: cellH, count: count
+      columns: columns, cellW: cellW, cellH: cellH, count: count,
+      // The readable table stacks by face (see its z below); the deal needs
+      // the same order to put the top card on top.
+      faces: stress ? 0 : DECK_FACES.length
     });
     // Liveness frees anything a full render did not declare, so a 16K field
     // would have to be re-declared card by card on every repaint — 13ms of
