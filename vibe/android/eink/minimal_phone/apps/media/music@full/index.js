@@ -3,6 +3,11 @@
 // and service.jobs keeps the position moving. This file only browses and
 // draws.
 var player = require('./_player.js');
+// params {fixture: "demo"}: a stand-in player with no audio, so the carousel
+// and the scrub bar render and respond on a host without a player.
+var fixture = require('./fixture.js');
+function isFixture(env) { return !!(env.params && env.params.fixture === 'demo'); }
+function P(env) { return isFixture(env) ? fixture : player; }
 
 // CC0 / public-domain albums streamed from archive.org (see catalog.js).
 var CATALOG = require('./catalog.js');
@@ -24,7 +29,7 @@ function startScan(env) {
   env.cache('_scanStart', Date.now());
   s.scanDone = false;
   s.error = null;
-  player.scanLibrary(env, function(files) {
+  P(env).scanLibrary(env, function(files) {
     if (env.cache('_scanGen') !== gen) return;
     s.files = files;
     s.scanDone = true;
@@ -71,19 +76,19 @@ function viewKey(s) {
 // The player's status when it is playing for us; a Radio-owned player reads
 // as "Nothing playing" here (and starting a track here silences the radio).
 function musicStatus(env) {
-  var st = player.status(env);
+  var st = P(env).status(env);
   return st.source === 'music' && st.queue.length ? st : null;
 }
 
 function nowPlaying(env) {
   var st = musicStatus(env);
-  return st ? player.current(env) : null;
+  return st ? P(env).current(env) : null;
 }
 
 // Hand a list to the player starting at index i, remembering which list it is
 // (viewKey) so the ">" marker lands on the right rows.
 function startQueue(env, s, items, i) {
-  player.play(env, {
+  P(env).play(env, {
     queue: items, index: i, source: 'music', queueKey: viewKey(s),
     owner: 'app.music@full()',
     cb: function(err) {
@@ -94,7 +99,236 @@ function startQueue(env, s, items, i) {
 
 function stepTrack(env, s, delta) {
   if (!musicStatus(env)) return false;
-  return delta > 0 ? player.next(env) : player.prev(env);
+  return delta > 0 ? P(env).next(env) : P(env).prev(env);
+}
+
+// --- Scrub bar ----------------------------------------------------------------
+// The progress bar seeks: a tap jumps there, a drag scrubs. On an LCD (layer
+// cadence "vsync") the knob is a small retained card (env.layers.card) and a
+// drag only moves that card under the finger -- no JS render, the damage is
+// the knob's old and new rects -- and the seek lands on release. On e-ink the
+// knob is drawn into the frame and a drag seeks once, on release.
+var _scrub = null;     // {gid, x} while a finger scrubs
+var _knobCmd = null;   // the knob position last commanded with to()
+
+function knobLayered(env) {
+  var L = env.layers;
+  return !!(L && typeof L.card === 'function' && typeof L.to === 'function' &&
+            !isEmbedded(env) && layersAnimate(env));
+}
+
+function scrubInput(env) {
+  var g = env.cache('_scrubGeo');
+  if (!g) { _scrub = null; return null; }
+  var input = env.input || {}, drag = input.drag || {}, touch = input.touch || {};
+  var sw = input.swipe || {};
+  var gid = touch.gestureId || 0;
+  var clampX = function(x) { return Math.max(g.x, Math.min(g.x + g.w, x)); };
+  var seekTo = function(x) {
+    P(env).seek(env, Math.round((clampX(x) - g.x) / g.w * g.total));
+    return { handled: true, repaint: true };
+  };
+  var moveKnob = function(x) {
+    if (!g.layered) return;
+    env.layers.to('mu:knob', { cx: clampX(x), cy: g.cy, duration: 0 });
+    _knobCmd = null;   // a finger position, not where the track is
+  };
+  if (_scrub && (!gid || _scrub.gid === gid)) {
+    if (drag.active && !drag.ended && !sw.active && touch.type !== 'cancel') {
+      _scrub.x = drag.x;
+      moveKnob(drag.x);
+      return { handled: true, repaint: false };
+    }
+    // Release: seek where the finger left the bar (a cancel puts it back).
+    var x = drag.x != null ? drag.x : (touch.x != null ? touch.x : _scrub.x);
+    _scrub = null;
+    spendGesture(env);
+    if (touch.type === 'cancel') return { handled: true, repaint: true };
+    return seekTo(x);
+  }
+  _scrub = null;
+  // Where the finger went down: the swipe's start for a fling (its drag
+  // fields are zeroed), else the drag's, else the touch's.
+  var src = sw.active ? sw : (drag.active || drag.ended) ? drag : null;
+  var x0 = src && src.startX != null ? src.startX : touch.downX;
+  var y0 = src && src.startY != null ? src.startY : touch.downY;
+  var onBar = x0 != null && y0 != null && y0 >= g.y0 && y0 < g.y1 &&
+              x0 >= g.x - g.d && x0 <= g.x + g.w + g.d;
+  if (!onBar || gestureSpent(env)) return input.hit === 'scrub' && touch.x != null ? seekTo(touch.x) : null;
+  if (drag.active && !drag.ended && !sw.active) {
+    _scrub = { gid: gid, x: drag.x };
+    moveKnob(drag.x);
+    return { handled: true, repaint: false };
+  }
+  if (sw.active || drag.ended) {   // a stroke too quick to report a drag
+    spendGesture(env);
+    return seekTo(sw.active ? sw.x : drag.x);
+  }
+  if (input.hit === 'scrub') return seekTo(touch.x != null ? touch.x : x0);
+  return null;
+}
+
+// Bar + knob. Registers the 'scrub' zone and publishes the geometry onInput
+// reads; with nothing to seek it is the plain progress bar.
+function drawScrubBar(ctx, env, x, y, w, barH, position, totalMs, canSeek) {
+  var frac = totalMs > 0 ? Math.max(0, Math.min(1, position / totalMs)) : 0;
+  ctx.setLineWidth(uiLine(env, 2));
+  ctx.strokeRect(x, y, w, barH);
+  ctx.setLineWidth(1);
+  var fill = Math.floor(w * frac);
+  if (fill > 0) ctx.fillRect(x, y, Math.min(fill, w), barH);
+  if (!canSeek) { env.cache('_scrubGeo', null); return; }
+  var d = Math.max(barH * 2 + 4, uiPx(env, 20));
+  d += d & 1;
+  var kx = x + Math.round(w * frac), ky = y + Math.floor(barH / 2);
+  var zoneH = uiTouchSize(env, 44);
+  var zy = ky - Math.floor(zoneH / 2);
+  var layered = knobLayered(env);
+  env.cache('_scrubGeo', { x: x, w: w, cy: ky, d: d, y0: zy, y1: zy + zoneH,
+                           total: totalMs, layered: layered });
+  env.hitZone(x - Math.floor(d / 2), zy, w + d, zoneH, 'scrub');
+  if (!layered) {
+    ctx.fillCircle(kx, ky, Math.floor(d / 2));
+    ctx.setColor('#FFFFFF');
+    ctx.fillCircle(kx, ky, Math.max(2, Math.floor(d / 2) - uiLine(env, 3)));
+    ctx.setColor('#000000');
+    return;
+  }
+  env.layers.card('mu:knob', { w: d, h: d, radius: Math.floor(d / 2), z: 5,
+                               fill: '#FFFFFF', border: '#000000', cx: kx, cy: ky });
+  var at = kx + ':' + ky;
+  if (!_scrub && _knobCmd !== at) {
+    env.layers.to('mu:knob', { cx: kx, cy: ky, duration: 0 });
+    _knobCmd = at;
+  }
+}
+
+// --- Album carousel --------------------------------------------------------------
+// The Public domain tab shows one album per page. Each page is an env.layer
+// ('mu:album:<i>'); on an LCD both neighbours are drawn ahead, so a drag or
+// fling slides cached pixels (stdlib pageSwipeInput) and settles; on e-ink a
+// swipe, a slow drag or the pager turns it in one refresh.
+function albumKey(i) { return 'mu:album:' + i; }
+
+function carouselInput(env, s) {
+  // The band is published by the last render; input that beats the first
+  // render (a runner script, a cold start) gets the whole screen.
+  var band = env.cache('_albBand');
+  var drawn = !!band;
+  if (!band) band = { y: 0, h: env.h, total: CATALOG.length };
+  var input = env.input || {};
+  var n = band.total;
+  if (drawn && typeof pageSwipeInput === 'function') {
+    var live = pageSwipeInput(env, { stateKey: 'albPage', total: n, y: band.y, h: band.h,
+                                     layerKey: albumKey });
+    if (live) return { handled: live.handled, repaint: live.repaint };
+  }
+  var page = s.albPage || 0, np = page;
+  var sw = input.swipe, dr = input.drag, touch = input.touch || {};
+  var src = sw && sw.active ? sw : dr && (dr.active || dr.ended) ? dr : null;
+  var y0 = src && src.startY != null ? src.startY : touch.downY;
+  var inBand = y0 == null || (y0 >= band.y && y0 < band.y + band.h);
+  if (input.hit === '_page_prev') np--;
+  else if (input.hit === '_page_next') np++;
+  else if (sw && sw.active && (sw.dir === 'left' || sw.dir === 'right') && inBand) {
+    if (gestureSpent(env)) return { handled: true, repaint: false };
+    np += sw.dir === 'left' ? 1 : -1;
+    spendGesture(env);
+  } else if (dr && dr.ended && inBand && !gestureSpent(env)) {
+    var dx = (dr.x || 0) - (dr.startX || 0), dy = (dr.y || 0) - (dr.startY || 0);
+    if (Math.abs(dx) < Math.max(72, Math.round(env.w * 0.16)) || Math.abs(dx) <= Math.abs(dy) * 1.15) return null;
+    np += dx < 0 ? 1 : -1;
+    spendGesture(env);
+  } else {
+    return null;
+  }
+  np = Math.max(0, Math.min(n - 1, np));
+  s.albPage = np;
+  return { handled: true, repaint: np !== page };
+}
+
+// Generated cover: a black square with the title set large in white and a
+// stripe pattern per album, so neighbours read as different at a glance.
+function drawCover(ctx, env, a, i, x, y, size, pressed) {
+  var fg = pressed ? '#000000' : '#FFFFFF', bg = pressed ? '#FFFFFF' : '#000000';
+  ctx.setColor(bg);
+  ctx.fillRect(x, y, size, size);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(uiLine(env, 3));
+  ctx.strokeRect(x, y, size, size);
+  ctx.setLineWidth(1);
+  var inset = Math.round(size * 0.08);
+  ctx.setColor(fg);
+  var stripes = 3 + (i % 4), sh = Math.max(2, Math.round(size * 0.018));
+  var sy0 = y + size - inset - stripes * sh * 3;
+  for (var k = 0; k < stripes; k++)
+    ctx.fillRect(x + inset, sy0 + k * sh * 3, Math.round((size - inset * 2) * (1 - k * 0.12)), sh);
+  ctx.setFont(FONT.small);
+  ctx.fillText(truncateText(ctx, a.composer.toUpperCase(), size - inset * 2), x + inset, y + inset);
+  var big = Math.max(FONT.title, Math.round(size * 0.11));
+  ctx.setFont(big, 'bold');
+  var lines = wrapText(ctx, a.title, size - inset * 2).slice(0, 3);
+  var lh = ctx.measureText('Mg').height + 2;
+  for (var l = 0; l < lines.length; l++)
+    ctx.fillText(lines[l], x + inset, y + inset + FONT.small + GAP * 2 + l * lh);
+  ctx.setColor('#000000');
+}
+
+function drawAlbumPage(ctx, env, a, i, y, h, ps, pressed) {
+  var W = env.w;
+  var textH = FONT.title + FONT.body + FONT.small * 2 + GAP * 5;
+  var size = Math.max(80, Math.min(W - PAD * 2, h - textH - GAP));
+  var cx = Math.floor((W - size) / 2);
+  var wid = 'album_' + a.id;
+  drawCover(ctx, env, a, i, cx, y, size, pressed === wid);
+  var ty = y + size + GAP * 2;
+  var tw = Math.max(size, Math.min(W - PAD * 2, size + PAD * 4));
+  var tx = Math.floor((W - tw) / 2);
+  var playingHere = ps && ps.queueKey === 'pd:' + a.id && ps.playing;
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.title, 'bold');
+  ctx.fillText(truncateText(ctx, (playingHere ? '> ' : '') + a.title, tw), tx, ty);
+  ty += FONT.title + GAP;
+  ctx.setFont(FONT.body);
+  ctx.fillText(truncateText(ctx, a.composer + ' - ' + a.artist, tw), tx, ty);
+  ty += FONT.body + GAP;
+  ctx.setFont(FONT.small);
+  var dst = download.albumStatus(env, a);
+  var meta = a.tracks.length + ' tracks - ' + a.license +
+             (dst.downloaded >= dst.total ? ' - offline' : dst.downloaded ? ' - ' + dst.downloaded + ' offline' : '');
+  ctx.fillText(truncateText(ctx, meta, tw), tx, ty);
+  env.hitZone(cx, y, size, ty + FONT.small - y, wid);
+}
+
+function renderCarousel(ctx, env, s, y) {
+  var W = env.w, H = env.h;
+  var n = CATALOG.length;
+  var pagerH = uiPagerHeight(env);
+  var band = { x: 0, y: y, w: W, h: Math.max(1, H - y - GAP - pagerH) };
+  var page = Math.max(0, Math.min(n - 1, s.albPage || 0));
+  s.albPage = page;
+  env.cache('_albBand', { y: band.y, h: band.h, total: n });
+  var ps = musicStatus(env);
+  var pressed = (env.input && env.input.pressed) || null;
+  var version = function(i, pr) {
+    var a = CATALOG[i], dst = download.albumStatus(env, a);
+    var playingHere = !!(ps && ps.queueKey === 'pd:' + a.id && ps.playing);
+    return [a.id, W, H, band.y, band.h, playingHere, dst.downloaded, pr === 'album_' + a.id];
+  };
+  var draw = function(i, pr) {
+    return function() { drawAlbumPage(ctx, env, CATALOG[i], i, band.y + GAP, band.h - GAP, ps, pr); };
+  };
+  if (env.layer) {
+    env.layer(albumKey(page), band, version(page, pressed), draw(page, pressed));
+    if (layersAnimate(env)) {
+      for (var nb = page - 1; nb <= page + 1; nb += 2) {
+        if (nb >= 0 && nb < n) env.layer(albumKey(nb), band, version(nb, null), draw(nb, null), { prefetch: true });
+      }
+    }
+  } else {
+    draw(page, pressed)();
+  }
+  drawPageIndicator(ctx, env, page, n, PAD, band.y + band.h + GAP, W - PAD * 2, pagerH);
 }
 
 module.exports = {
@@ -102,7 +336,7 @@ module.exports = {
   params: {},
 
   init(env) {
-    if (!player.available(env)) return;   // no MediaPlayer off Android
+    if (!P(env).available(env)) return;   // no MediaPlayer off Android
     initState(env, {
       scrollY: 0,
       pdScroll: 0,
@@ -121,7 +355,7 @@ module.exports = {
   // Input lives here; render() is draw-only apart from the position poll, so
   // the 1s progress timer can never re-fire play/pause or a track change.
   onInput(events, env) {
-    if (!player.available(env)) return false;
+    if (!P(env).available(env)) return false;
     return eachInputEvent(env, events, function(env) {
       var s = env.state;
       var hit = env.input.hit;
@@ -134,6 +368,9 @@ module.exports = {
         return claimed();
       }
       if (handleBack(env)) return true;
+
+      var scrub = scrubInput(env);
+      if (scrub) return scrub;
 
       if (hit === 'tab_local' || hit === 'tab_pd') {
         s.tab = hit === 'tab_pd' ? 'pd' : 'local';
@@ -158,8 +395,8 @@ module.exports = {
         }
         // Buffering: a tap cancels the connect. Otherwise pause/resume (a
         // player lost to a restart is rebuilt at the remembered position).
-        player.toggle(env);
-        if (player.status(env).playing) env.timer(1000);
+        P(env).toggle(env);
+        if (P(env).status(env).playing) env.timer(1000);
         return true;
       }
       if (hit === 'prev' || key === 'ArrowLeft') return stepTrack(env, s, -1);
@@ -200,12 +437,16 @@ module.exports = {
         return false;
       }
 
+      if (s.tab === 'pd' && !s.album) {
+        var car = carouselInput(env, s);
+        if (car) return car;
+      }
       return pageListInput(env, { stateKey: s.tab === 'pd' ? 'pdScroll' : 'scrollY' });
     });
   },
 
   render(ctx, env) {
-    if (!player.available(env)) {
+    if (!P(env).available(env)) {
       drawUnavailable(ctx, env, 'Music', 'This device has no audio playback.');
       return;
     }
@@ -231,16 +472,16 @@ module.exports = {
 
     // System interruptions can resume the native transport while our cached
     // state still says paused. Reconcile before deciding whether to poll again.
-    if (player.nativeTransport(env)) player.poll(env);
+    if (P(env).nativeTransport(env)) P(env).poll(env);
     var st = musicStatus(env);
-    var cur = st ? player.current(env) : null;
+    var cur = st ? P(env).current(env) : null;
     var playing = !!(st && st.playing);
     var buffering = !!(st && st.buffering);
 
     // Poll position while playing and on screen; service.jobs does the same
     // in the background, and poll() itself advances at the end of a track.
     if (playing) {
-      if (!player.nativeTransport(env)) player.poll(env);
+      if (!P(env).nativeTransport(env)) P(env).poll(env);
       env.timer(1000);
     }
     if (buffering) env.timer(500);
@@ -265,17 +506,14 @@ module.exports = {
     ctx.fillText(nameStr, PAD, y);
     y += FONT.title + GAP * 2;
 
-    // Progress bar
+    // Progress bar: a scrub bar once something is queued.
     var position = st ? st.position : 0;
     var totalMs = (st && st.duration > 0) ? st.duration : (cur && cur.secs ? cur.secs * 1000 : 1);
     var barX = PAD;
     var barW = W - PAD * 2;
     var barH = uiPx(env, 8);
-    ctx.setLineWidth(uiLine(env, 2));
-    ctx.strokeRect(barX, y, barW, barH);
-    ctx.setLineWidth(1);
-    var fill = Math.floor(barW * position / totalMs);
-    if (fill > 0) ctx.fillRect(barX, y, Math.min(fill, barW), barH);
+    if (_scrub) env.cancelTimers();   // the knob is the finger's until release
+    drawScrubBar(ctx, env, barX, y, barW, barH, position, totalMs, !!(cur && totalMs > 1));
     y += barH + GAP;
 
     // Time (or the stream state)
@@ -352,36 +590,17 @@ function renderPublicDomain(ctx, env, s, y) {
   var album = s.album ? albumById(s.album) : null;
 
   if (!album) {
+    env.cache('_albBand', null);
     y = sectionLabel(ctx, env, 'Free albums', y, { right: CATALOG.length + ' from archive.org' });
-    if (netUnavailable(env)) {
+    if (!isFixture(env) && netUnavailable(env)) {
       ctx.setFont(FONT.body);
       centerText(ctx, NET_OFFLINE_MSG, y + GAP * 2, W);
       return;
     }
-    var rowH = Math.max(uiTouchSize(env, 56), FONT.body + FONT.small + GAP * 3);
-    var ps = musicStatus(env);
-    pageList(ctx, env, {
-      items: CATALOG.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'pdScroll',
-      managed: true,
-      renderItem: function(i, ix, iy, iw) {
-        var a = CATALOG[i];
-        var wid = 'album_' + a.id;
-        var pressed = env.input.pressed === wid;
-        if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
-        var ty = iy + Math.floor((rowH - FONT.body - FONT.small - GAP) / 2);
-        ctx.setFont(FONT.body);
-        var playingHere = ps && ps.queueKey === 'pd:' + a.id && ps.playing;
-        ctx.fillText(truncateText(ctx, (playingHere ? '> ' : '') + a.composer + ': ' + a.title, iw - GAP * 2), ix + GAP, ty);
-        ctx.setFont(FONT.small);
-        ctx.fillText(truncateText(ctx, a.tracks.length + ' tracks - ' + a.artist + ' - ' + a.license, iw - GAP * 2),
-                     ix + GAP, ty + FONT.body + GAP);
-        if (pressed) ctx.setColor('#000000');
-        ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
-        env.hitZone(ix, iy, iw, rowH, wid);
-      }
-    });
+    renderCarousel(ctx, env, s, y);
     return;
   }
+  env.cache('_albBand', null);
 
   // Album header: back-to-albums button + title
   ctx.setFont(FONT.body);

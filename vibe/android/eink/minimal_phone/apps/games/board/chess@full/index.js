@@ -1,4 +1,9 @@
-// Chess game for Berrry OS — e-ink 600x800
+// Chess for Berrry OS. You play white against a small minimax AI.
+// Move by tap-tap (select, then a highlighted square), by typing e2e4, or by
+// dragging a piece. On a VSYNC host with env.layers the lifted piece is its
+// own retained layer that follows the finger with no JS render and snaps onto
+// its square (or springs back); on e-ink the move lands in the one frame after
+// release. See "Drag" below.
 // Pieces: 0=empty, 1-6 white (P N B R Q K), 7-12 black (p n b r q k)
 // White=1,2,3,4,5,6  Black=7,8,9,10,11,12
 // WHITE_P=1 WHITE_N=2 WHITE_B=3 WHITE_R=4 WHITE_Q=5 WHITE_K=6
@@ -36,71 +41,153 @@ function sameColor(a, b) { return (isWhite(a) && isWhite(b)) || (isBlack(a) && i
 function pieceType(p) { return p <= 6 ? p : p - 6; }
 // pieceType: 1=P 2=N 3=B 4=R 5=Q 6=K
 
-// Draw chess piece silhouette at center cx,cy with radius r.
-// type: 1=P 2=N 3=B 4=R 5=Q 6=K
-function drawPieceIcon(ctx, type, cx, cy, r, fg, bg) {
-  var s = r / 16; // scale factor (r=16 is base)
-  function X(v) { return cx + v * s; }
-  function Y(v) { return cy + v * s; }
-  function rect(x, y, w, h) { ctx.fillRect(X(x), Y(y), w * s, h * s); }
-  function circle(x, y, rr) { ctx.fillCircle(X(x), Y(y), rr * s); }
-  function poly(points) {
-    var out = [];
-    for (var i=0; i<points.length; i+=2) {
-      out.push(X(points[i]), Y(points[i+1]));
+// --- Pieces ------------------------------------------------------------------
+// Vector silhouettes on a 100-unit cell, centered on (0, 0), drawn with ctx
+// paths under a translate+scale. Each piece is a list of parts drawn in order,
+// each one filled and outlined, so a later part's fill covers the outline of
+// the part under it -- the classic diagram look. White pieces: white fill,
+// black outline. Black pieces: black fill, with the part seams and inner
+// marks drawn in white ("detail" strokes) so the shape still reads.
+// Line widths are device pixels (the transform does not scale them).
+var TAU = Math.PI * 2;
+
+function rr(c, x, y, w, h, r) { c.roundRect(x, y, w, h, r); }
+
+var PIECE_PARTS = {
+  1: [ // pawn
+    function(c) { c.moveTo(-9, -8); c.quadraticCurveTo(-11, 14, -22, 30); c.lineTo(22, 30);
+                  c.quadraticCurveTo(11, 14, 9, -8); c.closePath(); },
+    function(c) { rr(c, -15, -13, 30, 7, 3); },
+    function(c) { c.moveTo(11, -24); c.arc(0, -24, 11, 0, TAU); c.closePath(); },
+    function(c) { rr(c, -26, 28, 52, 11, 4); }
+  ],
+  2: [ // knight, facing left
+    function(c) {
+      c.moveTo(22, 30);
+      c.bezierCurveTo(27, 6, 25, -17, 8, -28);
+      c.lineTo(6, -41);
+      c.lineTo(-3, -31);
+      c.bezierCurveTo(-14, -30, -26, -17, -31, -3);
+      c.lineTo(-33, 5);
+      c.quadraticCurveTo(-32, 13, -24, 12);
+      c.lineTo(-14, 8);
+      c.quadraticCurveTo(-5, 5, -1, -2);
+      c.bezierCurveTo(-6, 10, -18, 19, -20, 30);
+      c.closePath();
+    },
+    function(c) { rr(c, -28, 28, 56, 11, 4); }
+  ],
+  3: [ // bishop
+    function(c) { c.moveTo(-15, 21); c.bezierCurveTo(-27, 3, -14, -17, 0, -30);
+                  c.bezierCurveTo(14, -17, 27, 3, 15, 21); c.closePath(); },
+    function(c) { c.moveTo(6, -35); c.arc(0, -35, 6, 0, TAU); c.closePath(); },
+    function(c) { rr(c, -19, 18, 38, 9, 3); },
+    function(c) { rr(c, -27, 28, 54, 11, 4); }
+  ],
+  4: [ // rook
+    function(c) { c.moveTo(-16, -17); c.lineTo(16, -17); c.lineTo(19, 23); c.lineTo(-19, 23); c.closePath(); },
+    function(c) {
+      c.moveTo(-23, -37); c.lineTo(-14, -37); c.lineTo(-14, -30); c.lineTo(-5, -30);
+      c.lineTo(-5, -37); c.lineTo(5, -37); c.lineTo(5, -30); c.lineTo(14, -30);
+      c.lineTo(14, -37); c.lineTo(23, -37); c.lineTo(23, -23); c.lineTo(17, -16);
+      c.lineTo(-17, -16); c.lineTo(-23, -23); c.closePath();
+    },
+    function(c) { rr(c, -24, 21, 48, 9, 3); },
+    function(c) { rr(c, -28, 29, 56, 10, 4); }
+  ],
+  5: [ // queen
+    function(c) {
+      c.moveTo(-22, 18); c.lineTo(-30, -20); c.lineTo(-15, -3); c.lineTo(-14, -28);
+      c.lineTo(-5, -6); c.lineTo(0, -32); c.lineTo(5, -6); c.lineTo(14, -28);
+      c.lineTo(15, -3); c.lineTo(30, -20); c.lineTo(22, 18); c.closePath();
+    },
+    function(c) {
+      var pts = [-30, -22, -14, -30, 0, -35, 14, -30, 30, -22];
+      for (var i = 0; i < pts.length; i += 2) {
+        c.moveTo(pts[i] + 4.5, pts[i + 1]); c.arc(pts[i], pts[i + 1], 4.5, 0, TAU); c.closePath();
+      }
+    },
+    function(c) { rr(c, -22, 15, 44, 11, 3); },
+    function(c) { rr(c, -27, 26, 54, 13, 5); }
+  ],
+  6: [ // king
+    function(c) {
+      c.moveTo(-3.5, -47); c.lineTo(3.5, -47); c.lineTo(3.5, -42); c.lineTo(10, -42);
+      c.lineTo(10, -35); c.lineTo(3.5, -35); c.lineTo(3.5, -26); c.lineTo(-3.5, -26);
+      c.lineTo(-3.5, -35); c.lineTo(-10, -35); c.lineTo(-10, -42); c.lineTo(-3.5, -42);
+      c.closePath();
+    },
+    function(c) {
+      c.moveTo(-22, 18); c.bezierCurveTo(-37, -2, -25, -27, -6, -18);
+      c.quadraticCurveTo(0, -31, 6, -18); c.bezierCurveTo(25, -27, 37, -2, 22, 18);
+      c.closePath();
+    },
+    function(c) { rr(c, -22, 15, 44, 11, 3); },
+    function(c) { rr(c, -27, 26, 54, 13, 5); }
+  ]
+};
+
+// Inner marks: drawn in the contrast color over the parts (black on a white
+// piece, white on a black one). Lines are [x1,y1,x2,y2]; dots are [x,y,r].
+var PIECE_DETAIL = {
+  1: { lines: [], blackLines: [[-14, -6, 14, -6], [-21, 28, 21, 28]] },
+  2: { lines: [], dots: [[-13, -17, 3.4], [-27, 4, 1.8]], mane: true, blackLines: [[-26, 28, 26, 28]] },
+  3: { lines: [[0, -18, 0, 4], [-7, -8, 7, -8]], blackLines: [[-18, 18, 18, 18], [-25, 28, 25, 28]] },
+  4: { lines: [], blackLines: [[-21, -23, 21, -23], [-16, -16, 16, -16], [-18, 21, 18, 21], [-26, 29, 26, 29]] },
+  5: { lines: [], blackLines: [[-20, 15, 20, 15], [-25, 26, 25, 26]] },
+  6: { lines: [], blackLines: [[-20, 15, 20, 15], [-25, 26, 25, 26], [0, -24, 0, 14]] }
+};
+
+// size = the square's side in px; the piece fills ~86% of it.
+function drawPiece(ctx, type, white, cx, cy, size) {
+  var parts = PIECE_PARTS[type];
+  if (!parts) return;
+  var k = size / 100 * 0.9;
+  var lw = Math.max(1.5, size * 0.032);
+  var fill = white ? '#FFFFFF' : '#111111';
+  var ink = white ? '#000000' : '#FFFFFF';
+  ctx.save();
+  ctx.translate(cx, cy + 3 * k);
+  ctx.scale(k);
+  ctx.setAntialias(true);
+  ctx.setLineJoin('round');
+  ctx.setLineCap('round');
+  ctx.setLineWidth(lw);
+  for (var i = 0; i < parts.length; i++) {
+    ctx.beginPath();
+    parts[i](ctx);
+    ctx.setColor(fill);
+    ctx.fill('nonzero');
+    ctx.setColor('#000000');
+    ctx.stroke();
+  }
+  var d = PIECE_DETAIL[type];
+  ctx.setColor(ink);
+  ctx.setLineWidth(Math.max(1, lw * (white ? 0.8 : 0.7)));
+  var lines = white ? d.lines : d.lines.concat(d.blackLines || []);
+  if (lines.length) {
+    ctx.beginPath();
+    for (var j = 0; j < lines.length; j++) {
+      ctx.moveTo(lines[j][0], lines[j][1]);
+      ctx.lineTo(lines[j][2], lines[j][3]);
     }
-    ctx.fillPolygon(out);
+    ctx.stroke();
   }
-  ctx.setColor(fg);
-  if (type === 1) { // Pawn
-    circle(0, -7, 5);
-    poly([-7,-2, 7,-2, 5,7, -5,7]);
-    rect(-9, 7, 18, 4);
-    rect(-12, 11, 24, 4);
-  } else if (type === 2) { // Knight
-    poly([
-      -8,12, 9,12, 7,8, 3,5, 7,1, 9,-4,
-      6,-9, 1,-13, -6,-12, -10,-7, -7,-4,
-      -2,-3, -5,2, -3,7, -8,8
-    ]);
-    rect(-11, 12, 24, 4);
-    ctx.setColor(bg);
-    circle(1, -9, 1.2);
-    poly([5,-6, 9,-5, 6,-3]);
-    ctx.setColor(fg);
-  } else if (type === 3) { // Bishop
-    circle(0, -12, 3.5);
-    poly([0,-10, 8,-3, 5,7, -5,7, -8,-3]);
-    rect(-7, 7, 14, 4);
-    rect(-11, 11, 22, 4);
-    ctx.setColor(bg);
-    ctx.setLineWidth(Math.max(2, Math.floor(2.2 * s)));
-    ctx.drawLine(X(4), Y(-8), X(-3), Y(3));
-    ctx.setLineWidth(1);
-    ctx.setColor(fg);
-  } else if (type === 4) { // Rook
-    rect(-12, -13, 5, 5);
-    rect(-3, -13, 6, 5);
-    rect(7, -13, 5, 5);
-    rect(-12, -8, 24, 4);
-    rect(-9, -4, 18, 12);
-    rect(-12, 8, 24, 4);
-    rect(-14, 12, 28, 4);
-  } else if (type === 5) { // Queen
-    circle(-10, -10, 2.8);
-    circle(0, -13, 3.2);
-    circle(10, -10, 2.8);
-    poly([-12,-8, -5,5, 0,-9, 5,5, 12,-8, 9,7, -9,7]);
-    rect(-9, 7, 18, 4);
-    rect(-13, 11, 26, 4);
-  } else if (type === 6) { // King
-    rect(-2, -15, 4, 7);
-    rect(-8, -12, 16, 3);
-    rect(-5, -7, 10, 4);
-    poly([-10,-3, 10,-3, 7,8, -7,8]);
-    rect(-9, 8, 18, 4);
-    rect(-13, 12, 26, 4);
+  if (d.mane) {
+    ctx.beginPath();
+    ctx.moveTo(9, -24);
+    ctx.bezierCurveTo(18, -13, 20, 6, 16, 26);
+    ctx.stroke();
   }
+  if (d.dots) {
+    for (var q = 0; q < d.dots.length; q++) {
+      ctx.beginPath();
+      ctx.moveTo(d.dots[q][0] + d.dots[q][2], d.dots[q][1]);
+      ctx.arc(d.dots[q][0], d.dots[q][1], d.dots[q][2], 0, TAU);
+      ctx.fill('nonzero');
+    }
+  }
+  ctx.restore();
 }
 
 function rc(r, c) { return r * 8 + c; }
@@ -624,6 +711,64 @@ function getAllLegal(s) {
   return legalMoves(s.board, s.whiteTurn, s.epSq, s.castleRights);
 }
 
+
+// --- Theme -----------------------------------------------------------------
+// env.screen.eink is the panel the host reports. E-ink: white and light-gray
+// squares, black frame, marks drawn as black shapes. Otherwise a classic
+// green/cream board with tinted last-move/selection squares.
+var _color = false;
+var BOARD_COLOR = { light: '#eeeed2', dark: '#769656', edge: '#3d4a2f' };
+var BOARD_INK = { light: '#FFFFFF', dark: '#c4c4c4', edge: '#000000', hatch: null };
+
+function colorHost(env) {
+  return !!(env && env.screen && env.screen.eink === false);
+}
+
+// --- Drag ------------------------------------------------------------------
+// _drag is transient (never saved):
+//   from/piece  the lifted piece
+//   fx/fy       the finger, last seen
+//   phase       'drag' (following the finger) | 'settle' (to() in flight)
+//   hide        the square whose piece the base leaves out (the layer shows it)
+//   until       wall clock when the settle has landed
+// VSYNC + env.layers: the piece is a retained card that follows the finger;
+// the board under it (with the legal-move dots) is the compositor's base and
+// is not redrawn until the drop. INK or no layers: nothing moves while the
+// finger is down and the move (or the selection) lands in one frame on release.
+var _geo = null;    // {x, y, cell} of the board the last frame drew
+var _drag = null;
+var _tex = 0;
+var DRAG_KEY = 'chess_drag';
+var SNAP_MS = 140, SPRING_MS = 260, LIFT = 1.15;
+
+function chessLayered(env) {
+  var L = env.layers;
+  return !!(L && typeof L.card === 'function' && typeof L.to === 'function' &&
+            typeof L.paint === 'function' && typeof L.useTexture === 'function' &&
+            layersAnimate(env));
+}
+
+function sqAt(x, y) {
+  var g = _geo;
+  if (!g || x == null || y == null) return -1;
+  var c = Math.floor((x - g.x) / g.cell), r = Math.floor((y - g.y) / g.cell);
+  return onBoard(r, c) ? rc(r, c) : -1;
+}
+
+function sqCenter(sq) {
+  return { x: _geo.x + col(sq) * _geo.cell + _geo.cell / 2,
+           y: _geo.y + row(sq) * _geo.cell + _geo.cell / 2 };
+}
+
+function findLegal(s, from, to) {
+  if (from < 0 || to < 0) return null;
+  var legal = legalMoves(s.board, s.whiteTurn, s.epSq, s.castleRights);
+  for (var i = 0; i < legal.length; i++) {
+    if (legal[i][0] === from && legal[i][1] === to) return legal[i];
+  }
+  return null;
+}
+
 module.exports = {
   name: 'app.chess',
   params: {},
@@ -657,6 +802,7 @@ module.exports = {
     _validMovesFor = -1;
     _boardKey = '';
     _aiSearch = null;
+    _drag = null;
   },
 
   // Input lives here; render() is draw-only -- with one deliberate exception,
@@ -665,7 +811,12 @@ module.exports = {
   // player-driven half moved out.
   onInput: function(events, env) {
     var self = this;
-    return eachInputEvent(env, events, function(env) {
+    return eachInputEvent(env, events, function(env, ev) {
+      var kind = ev && ev.kind;
+      if (kind === 'drag' || kind === 'dragend' || kind === 'swipe' || kind === 'cancel') {
+        var dragged = self._handleDrag(env, ev);
+        if (dragged !== null) return dragged;
+      }
       // Order matters: handleBack() only REPORTS, and returning true here left
       // the event unclaimed, so Escape popped the game before the move buffer
       // ever saw it. A half-typed move is a sub-view -- clear it and claim --
@@ -676,6 +827,7 @@ module.exports = {
         // a TAP on Back with a piece selected fell through unclaimed and popped
         // the game instead of clearing the selection.
         var st = env.state;
+        _drag = null;
         if (st.inputBuf || st.selected >= 0) {
           st.inputBuf = '';
           st.selected = -1;
@@ -684,14 +836,112 @@ module.exports = {
         }
         return true;
       }
+      // A tap lands on the settled board: finish any landing first.
+      if (_drag && _drag.phase === 'settle') _drag = null;
+      if (_drag) return false;
       return self._handleInput(env, env.input);
     });
+  },
+
+  // Drag events. Returns a repaint answer, or null when the event is not a
+  // piece drag (a swipe on the margin, say) and should fall through.
+  _handleDrag: function(env, ev) {
+    var s = env.state, dr = env.input.drag || {}, kind = ev.kind;
+    var layered = chessLayered(env);
+    if (kind === 'cancel') {
+      if (!_drag || _drag.phase !== 'drag') return null;
+      if (!layered) { _drag = null; return false; }
+      return this._drop(env, -1, -1, true);   // nowhere: springs back
+    }
+    // Hosts differ on the release: a 'dragend' event, or a 'drag' with ended.
+    var ended = kind === 'dragend' || kind === 'swipe' || (kind === 'drag' && !!dr.ended);
+    var x, y, sx, sy;
+    if (kind === 'swipe') {
+      var sw = env.input.swipe || {}, t = env.input.touch || {};
+      sx = sw.startX != null ? sw.startX : t.downX; sy = sw.startY != null ? sw.startY : t.downY;
+      x = sw.x != null ? sw.x : t.x; y = sw.y != null ? sw.y : t.y;
+    } else {
+      sx = dr.startX; sy = dr.startY; x = dr.x; y = dr.y;
+    }
+    if (!_drag) {
+      if (s.gameOver || !s.whiteTurn || s.thinking) return null;
+      var from = sqAt(sx, sy);
+      if (from < 0 || !isWhite(s.board[from])) return null;
+      _drag = { from: from, piece: s.board[from], fx: x, fy: y, phase: 'drag',
+                hide: layered ? from : -1, until: 0, painted: false };
+      // Lifting a piece selects it: the legal-move dots are in the base.
+      s.selected = from;
+      s.message = '';
+      _validMoves = null;
+      _validMovesFor = -1;
+      if (ended) return this._drop(env, x, y, layered);
+      return layered;   // one render: the board without the piece, plus the layer
+    }
+    if (_drag.phase !== 'drag') return false;
+    _drag.fx = x; _drag.fy = y;
+    if (ended) return this._drop(env, x, y, layered);
+    if (layered && _drag.painted) {
+      env.layers.to(DRAG_KEY, { cx: x, cy: y, scale: LIFT, duration: 0 });
+    }
+    return false;
+  },
+
+  // The finger let go over (x, y): play the move if it is legal, else put the
+  // piece back (it stays selected, so tap-to-place still works from here).
+  _drop: function(env, x, y, layered) {
+    var s = env.state, d = _drag;
+    var to = sqAt(x, y);
+    var mv = findLegal(s, d.from, to);
+    if (mv) {
+      s.message = '';
+      this._applyPlayerMove(s, mv);
+      s.selected = -1;
+      s.inputBuf = '';
+    } else {
+      s.selected = d.from;
+    }
+    // No layer yet (lifted and dropped within one batch): just land.
+    if (!layered || !d.painted) { _drag = null; return true; }
+    var dest = sqCenter(mv ? to : d.from);
+    var ms = mv ? SNAP_MS : SPRING_MS;
+    d.phase = 'settle';
+    d.hide = mv ? to : d.from;
+    d.until = Date.now() + ms;
+    var o = { cx: dest.x, cy: dest.y, scale: 1, duration: ms };
+    if (!mv) o.ease = 'spring';
+    env.layers.to(DRAG_KEY, o);
+    env.timeout(ms + 40);
+    return true;
+  },
+
+  // The lifted piece: a retained card with a painted texture, declared every
+  // frame it exists (an undeclared layer is released at frame end).
+  _renderDragLayer: function(env) {
+    if (!_drag || !_geo || !chessLayered(env)) return;
+    var d = _drag, size = Math.round(_geo.cell);
+    if (!d.painted) {
+      var type = pieceType(d.piece), white = isWhite(d.piece);
+      var paint = function(c) { drawPiece(c, type, white, size / 2, size / 2, size); };
+      var id = env.layers.paint(size, size, paint, _tex || 0);
+      if (!id && _tex) id = env.layers.paint(size, size, paint, 0);   // new engine
+      if (!id) { _drag = null; return; }
+      _tex = id;
+    }
+    var home = sqCenter(d.from);
+    env.layers.card(DRAG_KEY, { w: size, h: size, radius: 0, z: 10, cx: home.x, cy: home.y,
+                                fill: '#ffffff', border: '#ffffff' });
+    env.layers.useTexture(DRAG_KEY, _tex);
+    if (!d.painted) {
+      d.painted = true;
+      if (d.phase === 'drag') env.layers.to(DRAG_KEY, { cx: d.fx, cy: d.fy, scale: LIFT, duration: 0 });
+    }
   },
 
   render: function(ctx, env) {
 
     var s = env.state;
     var W = env.w, H = env.h;
+    _color = colorHost(env);
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
@@ -729,7 +979,7 @@ module.exports = {
     var msgH       = FONT.small + GAP;
     var footerReserve = fileGutter + GAP + statusH + capsH + moveH + msgH + PAD;
     var rankGutter = FONT.small * 2 + GAP;
-    var maxBoardByWidth = W - PAD * 2 - rankGutter; // rank labels + edge padding
+    var maxBoardByWidth = W - PAD * 2 - rankGutter - GAP * 2; // rank labels + frame
     var availH = Math.max(0, H - y - GAP - footerReserve);
     var boardSize = Math.floor(Math.min(maxBoardByWidth, availH) / 8) * 8;
     boardSize = Math.max(8 * 40, boardSize);
@@ -739,116 +989,128 @@ module.exports = {
     // square board is width-bound on a tall panel, so without this it sat low
     // with a screenful of white above it.
     var boardY = y + GAP + Math.floor(Math.max(0, availH - boardSize) / 2);
-    var gridLine = Math.max(2, Math.floor(cellSize * 0.025));
-    var pieceLine = Math.max(2, Math.floor(cellSize * 0.03));
-    var markLine = Math.max(3, Math.floor(cellSize * 0.045));
+    var markLine = Math.max(3, Math.floor(cellSize * 0.05));
+    _geo = { x: boardX, y: boardY, cell: cellSize };
+    var layered = chessLayered(env);
+    if (_drag && (!layered && _drag.phase === 'drag' ||
+                  _drag.phase === 'settle' && Date.now() >= _drag.until)) {
+      _drag = null;   // landed (or the host switched cadence mid-drag)
+    }
+    var hideSq = _drag ? _drag.hide : -1;
+    var B = _color ? BOARD_COLOR : BOARD_INK;
 
-    // Draw board
+    // Board edge: a solid frame around the squares.
+    var edge = Math.max(3, Math.round(cellSize * 0.06));
+    ctx.setColor(B.edge);
+    ctx.fillRect(boardX - edge, boardY - edge, boardSize + edge * 2, boardSize + edge * 2);
+
+    var vms = s.selected >= 0 ? getValidMovesForSq(s, s.selected) : [];
+    var checkSq = s.status === 'check' || s.status === 'checkmate' ? findKing(s.board, s.whiteTurn) : -1;
     var sq, r, c, bx, by;
     for (r=0; r<8; r++) {
       for (c=0; c<8; c++) {
         sq = rc(r,c);
         bx = boardX + c * cellSize;
         by = boardY + r * cellSize;
-        // Base square: line-grid board, no textured fills.
-        ctx.setColor('#FFFFFF');
+        var dark = (r + c) % 2 === 1;
+        ctx.setColor(dark ? B.dark : B.light);
         ctx.fillRect(bx, by, cellSize, cellSize);
-        ctx.setColor('#000000');
-
-        // Highlight last move — thick black border
-        if (s.lastMove && (sq === s.lastMove[0] || sq === s.lastMove[1])) {
-          ctx.setColor('#000000');
-          ctx.setLineWidth(markLine);
-          ctx.strokeRect(bx, by, cellSize, cellSize);
+        if (dark && B.hatch) {
+          // E-ink: a sparse diagonal hatch over the light gray, so dark
+          // squares stay distinct even where the panel flattens the gray.
+          ctx.clip(bx, by, cellSize, cellSize);
+          ctx.setColor(B.hatch);
+          var step = Math.max(6, Math.round(cellSize / 7));
+          for (var d = -cellSize; d < cellSize; d += step) {
+            ctx.drawLine(bx + d, by + cellSize, bx + d + cellSize, by);
+          }
+          ctx.unclip();
+        }
+        var isLast = s.lastMove && (sq === s.lastMove[0] || sq === s.lastMove[1]);
+        if (_color) {
+          if (isLast) { ctx.setColor(dark ? '#baca2b' : '#f6f669'); ctx.fillRect(bx, by, cellSize, cellSize); }
+          if (s.selected === sq) { ctx.setColor(dark ? '#baca2b' : '#f6f669'); ctx.fillRect(bx, by, cellSize, cellSize); }
+          if (sq === checkSq) { ctx.setColor('#e0584c'); ctx.fillRect(bx, by, cellSize, cellSize); }
+        } else {
+          // Last move: an inset frame. Selected, or the king in check: a
+          // heavier one.
+          var inset = Math.round(markLine / 2);
+          if (isLast) {
+            ctx.setColor('#000000');
+            ctx.setLineWidth(markLine);
+            ctx.strokeRect(bx + inset, by + inset, cellSize - markLine, cellSize - markLine);
+          }
+          if (s.selected === sq || sq === checkSq) {
+            ctx.setColor('#000000');
+            ctx.setLineWidth(markLine * 2);
+            ctx.strokeRect(bx + markLine, by + markLine, cellSize - markLine * 2, cellSize - markLine * 2);
+          }
           ctx.setLineWidth(1);
         }
 
-        // Selected square — thick black border
-        if (s.selected === sq) {
-          ctx.setColor('#000000');
-          ctx.setLineWidth(markLine);
-          ctx.strokeRect(bx, by, cellSize, cellSize);
-          ctx.setLineWidth(1);
+        var p = s.board[sq];
+        if (p !== EMPTY && sq !== hideSq) {
+          drawPiece(ctx, pieceType(p), isWhite(p), bx + cellSize / 2, by + cellSize / 2, cellSize);
         }
 
-        // Valid move dots
-        if (s.selected >= 0) {
-          var vms = getValidMovesForSq(s, s.selected);
-          for (var vi=0;vi<vms.length;vi++) {
-            if (vms[vi] === sq) {
+        // Legal destinations of the selected (or lifted) piece.
+        if (vms.indexOf(sq) >= 0) {
+          var occupied = p !== EMPTY && sq !== hideSq;
+          if (_color) {
+            ctx.setAlpha(0.28);
+            ctx.setColor('#000000');
+            ctx.setAntialias(true);
+            if (occupied) {
+              ctx.beginPath();
+              ctx.arc(bx + cellSize / 2, by + cellSize / 2, cellSize * 0.48, 0, TAU);
+              ctx.arc(bx + cellSize / 2, by + cellSize / 2, cellSize * 0.39, 0, TAU);
+              ctx.fill('evenodd');
+            } else {
+              ctx.fillCircle(bx + cellSize / 2, by + cellSize / 2, cellSize * 0.16);
+            }
+            ctx.setAntialias(false);
+            ctx.setAlpha(1);
+          } else {
+            ctx.setColor('#000000');
+            if (occupied) {
+              // Capture: four corner triangles.
+              var t = Math.round(cellSize * 0.24);
+              ctx.fillPolygon([bx, by, bx + t, by, bx, by + t]);
+              ctx.fillPolygon([bx + cellSize, by, bx + cellSize - t, by, bx + cellSize, by + t]);
+              ctx.fillPolygon([bx, by + cellSize, bx + t, by + cellSize, bx, by + cellSize - t]);
+              ctx.fillPolygon([bx + cellSize, by + cellSize, bx + cellSize - t, by + cellSize, bx + cellSize, by + cellSize - t]);
+            } else {
+              var dr = Math.max(5, Math.round(cellSize * 0.11));
+              ctx.setColor('#FFFFFF');
+              ctx.fillCircle(bx + cellSize / 2, by + cellSize / 2, dr + Math.max(2, Math.round(dr / 3)));
               ctx.setColor('#000000');
-              // Move markers scale with the cell. Fixed 5px dots and 8x2 corner
-              // ticks were legible on the phone's 66px cells; on the Kindle's
-              // ~155px cells they were specks the e-ink panel barely resolved.
-              var mk = Math.max(2, Math.round(cellSize * 0.03));
-              var ml = Math.max(8, Math.round(cellSize * 0.12));
-              if (s.board[sq] !== EMPTY) {
-                // Capture: corner marks
-                var m = Math.max(4, Math.round(cellSize * 0.06));
-                ctx.fillRect(bx+m, by+m, ml, mk); ctx.fillRect(bx+m, by+m, mk, ml);
-                ctx.fillRect(bx+cellSize-m-ml, by+m, ml, mk); ctx.fillRect(bx+cellSize-m-mk, by+m, mk, ml);
-                ctx.fillRect(bx+m, by+cellSize-m-mk, ml, mk); ctx.fillRect(bx+m, by+cellSize-m-ml, mk, ml);
-                ctx.fillRect(bx+cellSize-m-ml, by+cellSize-m-mk, ml, mk); ctx.fillRect(bx+cellSize-m-mk, by+cellSize-m-ml, mk, ml);
-              } else {
-                // Empty: dot
-                ctx.fillCircle(bx + cellSize/2, by + cellSize/2, Math.max(5, Math.round(cellSize * 0.075)));
-              }
+              ctx.fillCircle(bx + cellSize / 2, by + cellSize / 2, dr);
             }
           }
         }
 
-        // Board grid: draw top/left for every cell, plus outer right/bottom.
-        ctx.setColor('#000000');
-        ctx.setLineWidth(gridLine);
-        ctx.drawLine(bx, by, bx + cellSize, by);
-        ctx.drawLine(bx, by, bx, by + cellSize);
-        if (c === 7) ctx.drawLine(bx + cellSize, by, bx + cellSize, by + cellSize);
-        if (r === 7) ctx.drawLine(bx, by + cellSize, bx + cellSize, by + cellSize);
-        ctx.setLineWidth(1);
-
-        // Draw piece
-        var p = s.board[sq];
-        if (p !== EMPTY) {
-          var white = isWhite(p);
-          var pcx = bx + cellSize/2;
-          var pcy = by + cellSize/2;
-          var pieceR = Math.floor(cellSize * 0.36);
-          var iconR = Math.floor(pieceR * 0.72);
-          if (white) {
-            // White piece: white fill circle with black icon
-            ctx.setColor('#FFFFFF');
-            ctx.fillCircle(pcx, pcy, pieceR);
-            ctx.setColor('#000000');
-            ctx.setLineWidth(pieceLine);
-            ctx.drawCircle(pcx, pcy, pieceR);
-            ctx.setLineWidth(1);
-            drawPieceIcon(ctx, pieceType(p), pcx, pcy, iconR, '#000000', '#FFFFFF');
-          } else {
-            // Black piece: black fill circle with white icon
-            ctx.setColor('#000000');
-            ctx.fillCircle(pcx, pcy, pieceR);
-            ctx.setColor('#FFFFFF');
-            drawPieceIcon(ctx, pieceType(p), pcx, pcy, iconR, '#FFFFFF', '#000000');
-          }
-        }
-
-        // Register touch zone
         env.hitZone(bx, by, cellSize, cellSize, 'sq' + sq);
       }
     }
+    if (!_color) {
+      // A thin grid keeps light squares apart from the white page on e-ink.
+      ctx.setColor('#000000');
+      ctx.setLineWidth(1);
+      ctx.strokeRect(boardX, boardY, boardSize, boardSize);
+    }
 
-    // Rank/file labels
+    // Rank/file labels outside the frame.
     ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     for (r=0;r<8;r++) {
       var rankLabel = '' + (8-r);
       var rankM = ctx.measureText(rankLabel);
-      ctx.fillText(rankLabel, boardX - GAP - rankM.width, boardY + r*cellSize + (cellSize - FONT.small)/2);
+      ctx.fillText(rankLabel, boardX - edge - GAP - rankM.width, boardY + r*cellSize + (cellSize - FONT.small)/2);
     }
     for (c=0;c<8;c++) {
       var fileLabel = String.fromCharCode(97+c);
       var fileM = ctx.measureText(fileLabel);
-      ctx.fillText(fileLabel, boardX + c*cellSize + (cellSize - fileM.width)/2, boardY + 8*cellSize + GAP);
+      ctx.fillText(fileLabel, boardX + c*cellSize + (cellSize - fileM.width)/2, boardY + 8*cellSize + edge + GAP / 2);
     }
 
     // Info panel below board
@@ -910,9 +1172,12 @@ module.exports = {
     // Keep the AI search ticking. This is the one thing render still drives:
     // it advances on timer ticks, which produce no input events. Called last so
     // the committed move paints on the following frame, as it always did.
-    if (!s.gameOver && !s.whiteTurn) {
+    // Not while the player's piece is still landing: the timeout that ends
+    // the landing renders again and the search starts then.
+    if (!s.gameOver && !s.whiteTurn && !(_drag && _drag.phase === 'settle')) {
       this._stepAI(env, s);
     }
+    this._renderDragLayer(env);
   },
 
   // `inp` is the event onInput is dispatching; every input read stays inside
@@ -949,6 +1214,7 @@ module.exports = {
       _validMoves = null;
       _validMovesFor = -1;
       _aiSearch = null;
+      _drag = null;
       return true;
     }
 
@@ -1162,6 +1428,9 @@ module.exports = {
 
   destroy: function(env) {
     env.cancelTimers();
+    _drag = null;
+    _geo = null;
+    _tex = 0;
     _validMoves = null;
     _validMovesFor = -1;
     _boardKey = '';

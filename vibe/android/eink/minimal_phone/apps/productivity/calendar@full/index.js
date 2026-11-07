@@ -25,6 +25,7 @@ var _deviceTz = null;       // device IANA zone, fetched once for writes
 var _storeRevision = null;
 var _generation = 0;
 var _observer = null;       // null=not tried, -1=unsupported, >=0 live handle
+var _loadSeq = 0;           // bumped whenever _events changes (page layer versions)
 
 function scheduleRerender(env) {
   if (env && env.timer) env.timer(50);
@@ -216,6 +217,7 @@ function loadRange(env, start, end) {
       for (var j = 0; j < keys.length; j++) (map[keys[j]] = map[keys[j]] || []).push(ev);
     }
     _events = map;
+    _loadSeq++;
     _rangeStart = qStart;
     _rangeEnd = qEnd;
     _syncing = false;
@@ -225,6 +227,7 @@ function loadRange(env, start, end) {
     if (generation !== _generation) return;
     if (managed) { _permState = 'asked'; _events = {}; _cals = []; _calsLoaded = false; _writeCal = null; }
     _syncError = String(err);
+    _loadSeq++;
     _syncing = false;
     env.log('calendar: load failed: ' + err);
     scheduleRerender(env);
@@ -316,6 +319,62 @@ function openEdit(env, ev) {
   });
 }
 
+// --- Swipe pages (env.layer) ------------------------------------------------
+// Each view (month / week / day) is a run of pages with an integer index; the
+// content below the chrome is drawn as env.layer('cal:<mode>:<index>'). On an
+// LCD (layer cadence "vsync") both neighbours are drawn ahead, off screen, so
+// a horizontal drag slides cached pixels under the finger (stdlib
+// pageSwipeInput) and the first render lands after the settle. On e-ink
+// (cadence "ink") nothing is drawn ahead and a swipe turns the page in one
+// refresh, as before. With no env.layer the page is drawn directly.
+
+var DAY_MS = 86400000;
+function utcDays(y, m, d) { return Math.round(Date.UTC(y, m, d) / DAY_MS); }
+
+// Page index of the view in `v` ({viewYear, viewMonth, selectedDay}).
+function pageIdx(v, mode) {
+  if (mode === 'month') return v.viewYear * 12 + v.viewMonth;
+  var days = utcDays(v.viewYear, v.viewMonth, v.selectedDay);
+  if (mode === 'day') return days;
+  // Weeks start on Sunday; 1970-01-04 (day 3) was one.
+  return Math.floor((days - 3) / 7);
+}
+
+// The view `k` pages away, the way the chevrons move it: a month lands on its
+// 1st, a week keeps the weekday, a day is a day.
+function viewAt(v, mode, k) {
+  if (mode === 'month') {
+    var mi = v.viewYear * 12 + v.viewMonth + k;
+    return { viewYear: Math.floor(mi / 12), viewMonth: ((mi % 12) + 12) % 12,
+             selectedDay: k ? 1 : v.selectedDay };
+  }
+  var d = new Date(v.viewYear, v.viewMonth, v.selectedDay + (mode === 'week' ? 7 : 1) * k);
+  return { viewYear: d.getFullYear(), viewMonth: d.getMonth(), selectedDay: d.getDate() };
+}
+
+function pageKey(mode, idx) { return 'cal:' + mode + ':' + idx; }
+
+function setView(st, v) {
+  st.viewYear = v.viewYear; st.viewMonth = v.viewMonth; st.selectedDay = v.selectedDay;
+}
+
+// Run fn with the state pointed at view `v`, then put everything the page
+// renderers touch back: a drawn-ahead neighbour must not move the real view,
+// its scroll clamps or the scroll steps onInput reads.
+var _VIEW_CACHE = ['_calDayScroll', '_calAgenda:weekAgendaScroll'];
+function withView(env, v, fn) {
+  var st = env.state;
+  var saved = { viewYear: st.viewYear, viewMonth: st.viewMonth, selectedDay: st.selectedDay,
+                dayScrollPx: st.dayScrollPx, weekAgendaScroll: st.weekAgendaScroll };
+  var cached = [];
+  for (var i = 0; i < _VIEW_CACHE.length; i++) cached.push(env.cache(_VIEW_CACHE[i]));
+  setView(st, v);
+  try { fn(); } finally {
+    for (var k in saved) st[k] = saved[k];
+    for (var j = 0; j < _VIEW_CACHE.length; j++) env.cache(_VIEW_CACHE[j], cached[j] == null ? null : cached[j]);
+  }
+}
+
 module.exports = {
   name: 'app.calendar',
   params: {},
@@ -363,12 +422,16 @@ module.exports = {
     }
 
     var range = this._range(env);
-    ensureSync(env, range.start, range.end);
+    var animate = !!env.layer && layersAnimate(env);
+    if (animate) {
+      // Both neighbours are drawn ahead, so fetch their events as well.
+      ensureSync(env, this._range(env, viewAt(st, st.viewMode, -1)).start,
+                 this._range(env, viewAt(st, st.viewMode, 1)).end);
+    } else {
+      ensureSync(env, range.start, range.end);
+    }
     var y = this._drawChrome(ctx, env, range, now);
-
-    if (st.viewMode === 'day') this._renderDay(ctx, env, y, now);
-    else if (st.viewMode === 'week') this._renderWeek(ctx, env, y, now);
-    else this._renderMonth(ctx, env, y, now);
+    this._renderPages(ctx, env, y, now, animate);
 
     this._tickTimers(env);
   },
@@ -398,6 +461,11 @@ module.exports = {
 
     if (hit === 'grant') { _permState = 'unknown'; scheduleRerender(env); return true; }
 
+    // VSYNC: the page follows the finger and settles (null on e-ink, where
+    // the swipe below turns it in one refresh).
+    var live = this._liveSwipe(env);
+    if (live) return { handled: live.handled, repaint: live.repaint };
+
     var changed = false;
 
     // --- Chrome -----------------------------------------------------------
@@ -413,8 +481,24 @@ module.exports = {
     // Swipe left = forward in time (next), swipe right = back (prev) — matches
     // the terminal's swipe-to-switch feel. Vertical swipes scroll content.
     var sw = input.swipe;
+    // One finger, one page: a fling from a finger that already turned the
+    // page live must not turn it again.
+    if (sw && sw.active && gestureSpent(env)) sw = null;
     var swPrev = sw && sw.active && sw.dir === 'right';
     var swNext = sw && sw.active && sw.dir === 'left';
+    // A slow horizontal drag across the page (no fling) turns it on release
+    // too: on e-ink that is the stepwise form of the live swipe.
+    var dr = input.drag;
+    if (!(input.swipe && input.swipe.active) && dr && dr.ended && !gestureSpent(env)) {
+      var band = env.cache('_calBand');
+      var ddx = (dr.x || 0) - (dr.startX || 0), ddy = (dr.y || 0) - (dr.startY || 0);
+      if (Math.abs(ddx) >= Math.max(72, Math.round(env.w * 0.16)) &&
+          Math.abs(ddx) > Math.abs(ddy) * 1.15 &&
+          (!band || dr.startY == null || dr.startY >= band.y)) {
+        if (ddx < 0) swNext = true; else swPrev = true;
+      }
+    }
+    if (swPrev || swNext) spendGesture(env);
     var goPrev = hit === 'cal_prev' || input.key === 'ArrowLeft' || swPrev;
     var goNext = hit === 'cal_next' || input.key === 'ArrowRight' || swNext;
     if (goPrev || goNext) {
@@ -524,10 +608,72 @@ module.exports = {
     return changed;
   },
 
-  // {start, end, title} for the current view mode.
-  _range: function(env) {
-    var st = env.state;
-    var mode = st.viewMode || 'month';
+  // The page content below the chrome: the current page as an env.layer, and
+  // on a VSYNC host both neighbours drawn ahead for a live swipe.
+  _renderPages: function(ctx, env, y, now, animate) {
+    var st = env.state, mode = st.viewMode || 'month', self = this;
+    var draw = function() {
+      if (mode === 'day') self._renderDay(ctx, env, y, now);
+      else if (mode === 'week') self._renderWeek(ctx, env, y, now);
+      else self._renderMonth(ctx, env, y, now);
+    };
+    if (!env.layer) { env.cache('_calBand', null); draw(); return; }
+    var band = { x: 0, y: y, w: env.w, h: env.h - y };
+    env.cache('_calBand', { y: band.y, h: band.h });
+    // What a page shows besides its date: the loaded events, the access and
+    // sync state, today, the clock format, the scroll offsets.
+    var base = [mode, env.w, env.h, y, _loadSeq, _permState, _syncing, _syncError,
+                _calsLoaded, !!_writeCal, localKey(now.getFullYear(), now.getMonth(), now.getDate()),
+                clockUses24h(env)];
+    if (mode === 'day') base.push(st.dayScrollPx, Math.floor(now.getTime() / 60000));
+    if (mode === 'week') base.push(st.weekAgendaScroll);
+    var version = function(v, pressed) {
+      return base.concat([v.viewYear, v.viewMonth, v.selectedDay, pressed || null]);
+    };
+    var idx = pageIdx(st, mode);
+    env.layer(pageKey(mode, idx), band, version(st, env.input && env.input.pressed), draw);
+    if (!animate) return;
+    var ahead = function(v) { return function() { withView(env, v, draw); }; };
+    for (var k = -1; k <= 1; k += 2) {
+      var v = viewAt(st, mode, k);
+      env.layer(pageKey(mode, idx + k), band, version(v, null), ahead(v), { prefetch: true });
+    }
+  },
+
+  // A live horizontal page drag (VSYNC only; null otherwise). The stdlib
+  // pages an integer: calPage is the current view's index, and the view is
+  // moved with it, or put back when the slide is cancelled.
+  _liveSwipe: function(env) {
+    if (!env.layer || typeof pageSwipeInput !== 'function') return null;
+    var band = env.cache('_calBand');
+    if (!band) return null;
+    var st = env.state, mode = st.viewMode || 'month';
+    var before = pageIdx(st, mode);
+    st.calPage = before;
+    var live = pageSwipeInput(env, {
+      stateKey: 'calPage', min: before - 1, max: before + 1, y: band.y, h: band.h,
+      layerKey: function(p) { return pageKey(mode, p); }
+    });
+    if (!live) return null;
+    var after = st.calPage;
+    if (after !== before) {
+      if (live.changed) {
+        env.cache('_calSwipeFrom', { viewYear: st.viewYear, viewMonth: st.viewMonth,
+                                     selectedDay: st.selectedDay, idx: before });
+        setView(st, viewAt(st, mode, after - before));
+      } else {
+        // Cancelled: back to the view the finger started on.
+        var from = env.cache('_calSwipeFrom');
+        setView(st, from && from.idx === after ? from : viewAt(st, mode, after - before));
+      }
+    }
+    return live;
+  },
+
+  // {start, end, title} for the current view mode (or for view `v`).
+  _range: function(env, v) {
+    var st = v || env.state;
+    var mode = env.state.viewMode || 'month';
     if (mode === 'month') {
       return {
         start: new Date(st.viewYear, st.viewMonth, 1).getTime(),

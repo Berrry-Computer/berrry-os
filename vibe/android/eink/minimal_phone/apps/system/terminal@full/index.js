@@ -541,39 +541,292 @@ function drawTermLines(ctx, env, x, y, w, h, tabId, screen, frame) {
     }
 
     var selected = !!terminalSelection(env, tabId);
-    var ATTR_INVERSE = 2;
     var drawRows = Math.min(screen.rows, rows);
 
     for (var r = 0; r < drawRows; r++) {
-        // Hosts emit one Unicode scalar per cell, including wide-cell padding.
-        var line = Array.from(screen.lines[r] || '');
-        var ly = y + r * cellH;
-        var rowAttrs = screen.attrs[r];
         var isCursorRow = !selected && screen.cursorVisible && screen.cursorRow === r && !screen.scrolled;
+        drawTermRow(ctx, screen.lines[r], screen.attrs[r], x, y + r * cellH, cols, cellW, cellH,
+                    selected, isCursorRow ? screen.cursorCol : -1);
+    }
+}
 
-        if (isCursorRow) {
-            ctx.fillRect(x + screen.cursorCol * cellW, ly, cellW, cellH);
-        }
-
-        if (selected && line.length) ctx.fillRect(x, ly, Math.min(cols, line.length) * cellW, cellH);
-        if (rowAttrs && !selected) {
-            for (var c = 0; c < cols; c++) {
-                if (rowAttrs[c] & ATTR_INVERSE) {
-                    ctx.fillRect(x + c * cellW, ly, cellW, cellH);
-                }
-            }
-        }
-
-        for (var c = 0; c < line.length && c < cols; c++) {
-            var ch = line[c];
-            var isInverse = selected || (rowAttrs && (rowAttrs[c] & ATTR_INVERSE));
-            var isCursor = isCursorRow && c === screen.cursorCol;
-            if (ch === ' ' && !isInverse && !isCursor) continue;
-            if (isInverse || isCursor) ctx.setColor('#FFFFFF');
-            ctx.fillText(ch, x + c * cellW, ly);
-            if (isInverse || isCursor) ctx.setColor('#000000');
+// One terminal row at (x, ly): inverse cells, an optional cursor cell, text.
+// Shared by the live screen and the scrollback texture (drag scrolling).
+var ATTR_INVERSE = 2;
+function drawTermRow(ctx, text, rowAttrs, x, ly, cols, cellW, cellH, selected, cursorCol) {
+    // Hosts emit one Unicode scalar per cell, including wide-cell padding.
+    var line = Array.from(text || '');
+    if (cursorCol >= 0) ctx.fillRect(x + cursorCol * cellW, ly, cellW, cellH);
+    if (selected && line.length) ctx.fillRect(x, ly, Math.min(cols, line.length) * cellW, cellH);
+    if (rowAttrs && !selected) {
+        for (var c = 0; c < cols; c++) {
+            if (rowAttrs[c] & ATTR_INVERSE) ctx.fillRect(x + c * cellW, ly, cellW, cellH);
         }
     }
+    for (var c = 0; c < line.length && c < cols; c++) {
+        var ch = line[c];
+        var isInverse = selected || (rowAttrs && (rowAttrs[c] & ATTR_INVERSE));
+        var isCursor = c === cursorCol;
+        if (ch === ' ' && !isInverse && !isCursor) continue;
+        if (isInverse || isCursor) ctx.setColor('#FFFFFF');
+        ctx.fillText(ch, x + c * cellW, ly);
+        if (isInverse || isCursor) ctx.setColor('#000000');
+    }
+}
+
+// --- Drag scrolling (scrollback follows the finger) -------------------------
+//
+// A vertical drag on the terminal body scrolls the scrollback by whole lines.
+// What the finger moves depends on the layer cadence:
+//
+//   VSYNC (Android GL, iOS)   the first drag event asks for one render, which
+//                             draws the screen as usual and then builds two
+//                             retained cards: SB_BODY, a texture of the body
+//                             pixels with up to SB_MAX_TEX px of scrollback
+//                             above and below (rows read by probing termScroll
+//                             and put back), and SB_CHROME on top, the header
+//                             and bottom strip copied from the frame with the
+//                             body left transparent (cards have no clip). Every
+//                             further drag event only moves SB_BODY with
+//                             layers.to() -- no JS render. On release the PTY
+//                             view scrolls by the nearest whole line, the card
+//                             settles onto that line boundary, and one render
+//                             after the settle draws the real screen and stops
+//                             declaring the cards (render liveness frees them).
+//   INK (Kindle, Minimal)     nothing is drawn while the finger is down; the
+//                             release scrolls by the lines dragged and repaints
+//                             once. Damage is the engine's pixel diff, so only
+//                             the rows that changed refresh.
+//
+// A fling (kernel 'swipe') scrolls by what the finger moved, at least the old
+// 12 lines, and cuts (no settle).
+// Drags that start on a zone (header, keyboard, joystick, an inline widget)
+// or run horizontally are left to the existing handlers.
+var SB_BODY = 'term:sb:body';
+var SB_CHROME = 'term:sb:chrome';
+var SB_PREFIX = 'term:sb:';
+var SB_MAX_TEX = 4096;      // tallest texture we ask a GPU for
+var SB_SETTLE_MS = 140;
+var SB_FLING_LINES = 12;
+var _termRect = null;       // body geometry from the last render
+var _sb = null;             // live drag-scroll gesture
+var _sbTex = 0, _sbChromeTex = 0;
+var _sbShrink = false;      // textures to give back after a gesture
+
+function sbLayered(env) {
+    var L = env.layers;
+    return !!(L && typeof L.paint === 'function' && typeof L.card === 'function' &&
+              typeof L.useTexture === 'function' && typeof L.to === 'function' &&
+              typeof L.keep === 'function' && !isEmbedded(env) && layersAnimate(env));
+}
+
+function sbPaint(env, w, h, fn, prior) {
+    var id = env.layers.paint(w, h, fn, prior || 0);
+    // A new layer engine (reload) does not know the old id.
+    if (!id && prior) id = env.layers.paint(w, h, fn, 0);
+    return id;
+}
+
+// How far termScroll(k) really moved the view: the largest j <= |k| for which
+// the new screen is the old one shifted by j rows (the C side clamps at both
+// ends of the scrollback and does not report its offset). -1 = no shift fits
+// (output arrived in between).
+function sbShift(prev, next, k) {
+    var n = Math.min(prev.length, next.length), ak = Math.abs(k);
+    for (var j = ak; j >= 0; j--) {
+        var ok = true;
+        for (var r = 0; r + j < n && ok; r++) {
+            ok = k > 0 ? next[r + j] === prev[r] : next[r] === prev[r + j];
+        }
+        if (ok) return j;
+    }
+    return -1;
+}
+
+// Up to `limit` rows above (dir 1) or below (dir -1) the view, and the view
+// put back where it was. Returns {lines, attrs}, top to bottom.
+function sbProbe(env, tab, orig, dir, limit) {
+    var rows = orig.lines.length;
+    var step = Math.max(1, Math.floor(rows / 2));
+    var cur = orig, moved = 0;
+    while (moved < limit) {
+        var k = Math.min(step, limit - moved);
+        env.termScroll(dir * k, tab);
+        var next = env.termGetLines(tab);
+        if (!next || !next.lines) break;
+        var j = sbShift(cur.lines, next.lines, dir * k);
+        if (j < 0) j = k;
+        moved += j;
+        cur = next;
+        if (j < k) break;
+    }
+    // Back to the original view. At the bottom the C clamp makes it exact.
+    if (!orig.scrolled) env.termScroll(-1000000, tab);
+    else if (moved) env.termScroll(-dir * moved, tab);
+    var out = { lines: [], attrs: [] };
+    if (moved <= 0) return out;
+    var from = dir > 0 ? 0 : rows - moved;
+    for (var r = from; r < from + moved; r++) {
+        out.lines.push(cur.lines[r] || '');
+        out.attrs.push(cur.attrs ? cur.attrs[r] : null);
+    }
+    return out;
+}
+
+function sbDiscard(env) {
+    _sb = null;
+    if (_sbTex || _sbChromeTex) _sbShrink = true;
+    if (env.layers && env.layers.discard) env.layers.discard(SB_PREFIX);
+}
+
+// The engine has no texture free: once the cards are gone, shrink the
+// screen-sized buffers to a pixel so an idle terminal does not hold them (the
+// ids are reused by the next gesture). Render only: paint draws.
+function sbShrink(env) {
+    if (!_sbShrink) return;
+    _sbShrink = false;
+    if (!env.layers || !env.layers.paint) return;
+    var none = function () {};
+    if (_sbTex) _sbTex = env.layers.paint(1, 1, none, _sbTex);
+    if (_sbChromeTex) _sbChromeTex = env.layers.paint(1, 1, none, _sbChromeTex);
+}
+
+// Render side, after the screen is drawn: build the cards for a pending drag,
+// keep them while it lasts or settles, let them go after.
+function sbRender(ctx, env, tab, screen) {
+    var g = _sb;
+    if (!g) { sbShrink(env); return; }
+    if (!g.layered) return;
+    var R = _termRect;
+    if (!R || g.tab !== tab || !screen || !sbLayered(env)) { sbDiscard(env); sbShrink(env); return; }
+    if (g.settleUntil) {
+        if (Date.now() >= g.settleUntil) { sbDiscard(env); sbShrink(env); return; }
+        env.layers.keep(SB_PREFIX);
+        return;
+    }
+    if (g.built) { env.layers.keep(SB_PREFIX); return; }
+    if (!g.pending) return;
+    g.pending = false;
+
+    var W = env.w, H = env.h, cellH = R.cellH;
+    var margin = Math.min(screen.rows, Math.floor((SB_MAX_TEX - R.h) / 2 / cellH));
+    // No room for a texture, or nothing to scroll to: the gesture goes on
+    // unlayered (scrolls on release, like INK).
+    if (margin < 1 || !screen.lines) { g.layered = false; return; }
+    var above = sbProbe(env, tab, screen, 1, margin);
+    var below = screen.scrolled ? sbProbe(env, tab, screen, -1, margin) : { lines: [], attrs: [] };
+    var A = above.lines.length, B = below.lines.length;
+    if (!A && !B) { g.layered = false; return; }
+
+    var bodyImg = ctx.getImageData(0, R.y, W, R.h);
+    var topImg = R.y > 0 ? ctx.getImageData(0, 0, W, R.y) : null;
+    // The chrome starts under the last whole row: the strip below it (less
+    // than a row) is blank on screen, so rows sliding in must stay under it
+    // or the settled card and the real frame differ there.
+    var botY = R.y + R.rows * cellH;
+    var botImg = H > botY ? ctx.getImageData(0, botY, W, H - botY) : null;
+    var texH = R.h + (A + B) * cellH;
+    var rowsY = A * cellH;           // where the current view starts in the texture
+    var belowY = rowsY + R.rows * cellH;
+    _sbTex = sbPaint(env, W, texH, function (c) {
+        c.setColor('#FFFFFF');
+        c.fillRect(0, 0, W, texH);
+        c.putImageData(bodyImg, 0, rowsY);
+        c.setColor('#FFFFFF');
+        if (B) c.fillRect(0, belowY, W, texH - belowY);
+        c.setFont(TERM_FONT, 'mono');
+        c.setColor('#000000');
+        var i;
+        for (i = 0; i < A; i++)
+            drawTermRow(c, above.lines[i], above.attrs[i], R.x, i * cellH, R.cols, R.cellW, cellH, false, -1);
+        for (i = 0; i < B; i++)
+            drawTermRow(c, below.lines[i], below.attrs[i], R.x, belowY + i * cellH, R.cols, R.cellW, cellH, false, -1);
+    }, _sbTex);
+    _sbChromeTex = sbPaint(env, W, H, function (c) {
+        if (topImg) c.putImageData(topImg, 0, 0);
+        if (botImg) c.putImageData(botImg, 0, botY);
+    }, _sbChromeTex);
+    if (!_sbTex || !_sbChromeTex) { sbDiscard(env); sbShrink(env); return; }
+
+    g.A = A; g.B = B; g.cellH = cellH;
+    g.cx = W / 2;
+    g.cy0 = R.y - rowsY + texH / 2;
+    env.layers.card(SB_BODY, { w: W, h: texH, cx: g.cx, cy: g.cy0, radius: 0, z: 0,
+                               fill: '#ffffff', border: '#ffffff' });
+    env.layers.useTexture(SB_BODY, _sbTex);
+    env.layers.card(SB_CHROME, { w: W, h: H, cx: W / 2, cy: H / 2, radius: 0, z: 1,
+                                 fill: '#ffffff', border: '#ffffff' });
+    env.layers.useTexture(SB_CHROME, _sbChromeTex);
+    g.built = true;
+    sbMove(env, 0);
+}
+
+function sbClampDy(g, dy) {
+    if (!g.built) return dy;
+    return Math.max(-g.B * g.cellH, Math.min(g.A * g.cellH, dy));
+}
+
+function sbMove(env, duration) {
+    var g = _sb;
+    if (!g || !g.built) return;
+    var dy = g.lines != null ? g.lines * g.cellH : sbClampDy(g, g.dy);
+    env.layers.to(SB_BODY, { cx: g.cx, cy: g.cy0 + dy, duration: duration });
+}
+
+// onInput side. Returns undefined when the event is not a drag scroll.
+function sbInput(env, s, frame, tab, ev) {
+    var input = env.input || {};
+    var kind = ev && ev.kind;
+    if (kind !== 'drag' && kind !== 'dragend') return undefined;
+    var drag = input.drag;
+    var R = _termRect;
+    if (!drag || !R) return undefined;
+    // The release arrives as 'dragend' or as a 'drag' with drag.ended set.
+    var release = kind === 'dragend' || !!drag.ended;
+    if (!release && !drag.active) return undefined;
+    var gid = input.touch && input.touch.gestureId != null ? input.touch.gestureId : -1;
+    var g = _sb;
+    if (g && g.settleUntil && !release) {
+        // A new finger while the last one settles: the view is already scrolled.
+        sbDiscard(env);
+        g = null;
+    }
+    if (g && g.gid !== gid) { sbDiscard(env); g = null; }
+    var dx = (drag.x || 0) - (drag.startX || 0), dy = (drag.y || 0) - (drag.startY || 0);
+    if (!g) {
+        if (input.pressed || s.menuOpen || terminalSelection(env, tab)) return undefined;
+        if (drag.startY < R.y || drag.startY >= R.y + R.h) return undefined;
+        g = _sb = { gid: gid, tab: tab, dy: dy, horizontal: Math.abs(dx) > Math.abs(dy),
+                    layered: false, pending: false, built: false };
+        if (!g.horizontal && !release && sbLayered(env)) {
+            g.layered = true;
+            g.pending = true;
+            return true;        // one render builds the cards
+        }
+    }
+    if (g.horizontal) {
+        if (release) _sb = null;
+        return undefined;
+    }
+    g.dy = dy;
+    if (!release) {
+        if (g.built) sbMove(env, 0);
+        return false;           // the card moves on its own; INK draws nothing
+    }
+    // Release: scroll by the nearest whole line of what the finger moved.
+    var cellH = R.cellH || 1;
+    var lines = Math.round(sbClampDy(g, dy) / cellH);
+    if (lines) frameTermScroll(frame, env, lines, tab);
+    if (g.built) {
+        // Settle onto the line boundary (or back home for a short drag).
+        g.lines = lines;
+        sbMove(env, SB_SETTLE_MS);
+        g.settleUntil = Date.now() + SB_SETTLE_MS;
+        env.timeout(SB_SETTLE_MS + 20);
+        return false;
+    }
+    sbDiscard(env);
+    return !!lines || g.layered;
 }
 
 function termScreenHasText(screen) {
@@ -1395,7 +1648,7 @@ function handleTerminalKeyInput(env, s, tab, frame) {
     return keyHandled || !!(hit || key || text || mod);
 }
 
-function handleTerminalInput(env, frame) {
+function handleTerminalInput(env, frame, ev) {
     var s = env.state;
     if (!s || !inputHasValue(env.input)) return false;
     if (s.setupMode === null) {
@@ -1496,11 +1749,13 @@ function handleTerminalInput(env, frame) {
         } else if (sw.dir === 'right' && tab > 0) {
             setActiveTab(s, tab - 1);
             changed = true;
-        } else if (sw.dir === 'down') {
-            frameTermScroll(frame, env, 12, tab);
-            changed = true;
-        } else if (sw.dir === 'up') {
-            frameTermScroll(frame, env, -12, tab);
+        } else if (sw.dir === 'down' || sw.dir === 'up') {
+            // A fling: at least SB_FLING_LINES, more if the finger went further.
+            var flingDy = sw.y != null && sw.startY != null ? Math.abs(sw.y - sw.startY) : 0;
+            var flingLines = Math.max(SB_FLING_LINES,
+                Math.round(flingDy / ((_termRect && _termRect.cellH) || 1e9)));
+            if (_sb) sbDiscard(env);
+            frameTermScroll(frame, env, sw.dir === 'down' ? flingLines : -flingLines, tab);
             changed = true;
         }
     }
@@ -1514,6 +1769,9 @@ function handleTerminalInput(env, frame) {
     if (selection && (selection.tab !== tab || changed || (env.input.touch && env.input.touch.active))) {
         clearTerminalSelection(env, frame, tab);
     }
+
+    var sbResult = sbInput(env, s, frame, tab, ev);
+    if (sbResult !== undefined) return sbResult;
 
     if (openModalHit(env, tab, hit, frame)) return true;
 
@@ -1601,8 +1859,15 @@ module.exports = {
     // any of them also popped the terminal off the nav stack.
     onInput(events, env) {
         var frame = makeTermFrame();
-        return eachInputEvent(env, events, function (env) {
-            return handleTerminalInput(env, frame);
+        return eachInputEvent(env, events, function (env, ev) {
+            // A second finger (or a revoked press) ends a drag scroll; the
+            // cancel may carry nothing else handleTerminalInput would see.
+            if (ev && ev.kind === 'cancel' && _sb) {
+                var hadCards = _sb.layered;
+                sbDiscard(env);
+                if (hadCards) return true;
+            }
+            return handleTerminalInput(env, frame, ev);
         });
     },
 
@@ -1687,6 +1952,11 @@ module.exports = {
         if (frameTermAlive(frame, env, tab)) {
             screen = frameTermScreen(frame, env, tab);
             drawTermLines(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, screen, frame);
+            var cellM = ctx.measureText('M');
+            _termRect = { x: GAP, y: headerY, w: env.w - GAP * 2, h: termH, tab: tab,
+                          cellW: cellM.width, cellH: s._termCellH,
+                          cols: Math.max(1, Math.min(screen ? screen.cols : 1, Math.floor((env.w - GAP * 2) / cellM.width))),
+                          rows: Math.max(1, Math.min(screen ? screen.rows : 1, Math.floor(termH / s._termCellH))) };
             if (rescueBlankShell(env, s, tab, screen, frame)) {
                 ctx.setFont(FONT.body);
                 ctx.setColor('#000000');
@@ -1698,6 +1968,7 @@ module.exports = {
             }
             if (!terminalSelection(env, tab)) drawInlineWidgets(ctx, env, GAP, headerY, env.w - GAP * 2, termH, tab, screen);
         } else {
+            _termRect = null;
             ctx.setFont(FONT.body);
             centerText(ctx, 'Press Enter to start shell', headerY + 40, env.w);
         }
@@ -1710,6 +1981,9 @@ module.exports = {
 
         // Overflow menu overlay — drawn last so it sits above terminal + pager.
         if (overflow && s.menuOpen) drawHeaderMenu(ctx, env, acts, headerY);
+
+        // Drag scrolling: build / keep / drop the retained scrollback cards.
+        if (_sb || _sbShrink) sbRender(ctx, env, tab, screen);
 
         // URL detection — auto-open OAuth
         var pendingOpenUrl = env.termConsumeOpenUrl ? env.termConsumeOpenUrl(tab) : null;

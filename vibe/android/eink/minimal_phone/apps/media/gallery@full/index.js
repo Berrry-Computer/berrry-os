@@ -135,11 +135,37 @@ function drawThumb(ctx, env, path, x, y, w, h) {
   ctx.unclip();
 }
 
+// The photo viewer is this app's own parameterized instance
+// (app.gallery@full() with {index}); its code lives in _viewer.js.
+var viewer = require('./_viewer.js');
+
+function isViewer(env) {
+  var p = env.params || {};
+  return typeof p.index === 'number' || !!p.path;
+}
+
+function rollScan(env) {
+  if (!_images) scanImages(env);
+  return _images || [];
+}
+
+// Where the grid's pages slide (render publishes it with the page count).
+function gridLayerKey(p) { return 'gg:' + p; }
+
 module.exports = {
   name: 'app.gallery',
   params: {},
 
   init(env) {
+    if (isViewer(env)) {
+      // The tapped index is authoritative on every open: the instance is keyed
+      // by its params, so a persisted index would reopen the last swiped-to
+      // photo instead of the tapped one.
+      var p = env.params || {};
+      env.state.index = typeof p.index === 'number' ? p.index : 0;
+      viewer.init(env);
+      return;
+    }
     initState(env, { page: 0 });
     scanImages(env);
   },
@@ -148,6 +174,9 @@ module.exports = {
   // index into the module-level _images list, which this handler can read
   // directly, so no render->onInput handoff is needed for taps.
   onInput(events, env) {
+    if (isViewer(env)) {
+      return eachInputEvent(env, events, function(env, ev) { return viewer.onInput(env, ev, rollScan); });
+    }
     return eachInputEvent(env, events, function(env) {
       if (handleBack(env)) return true;
       var hit = (env.input || {}).hit;
@@ -163,15 +192,24 @@ module.exports = {
         env.cacheShared('galleryRoll', _images.map(function(im) {
           return { path: im.path, name: im.name };
         }));
-        env.navigate('view.gallery.image@full()', { index: gi });
+        env.navigate('app.gallery@full()', { index: gi });
         return true;
       }
 
+      // VSYNC: the grid page follows the finger, sliding in its prefetched
+      // neighbor; INK (null here): the one-refresh swipe / release paging.
+      var meta = env.cache('_pageList:page');
+      if (meta && meta.y != null) {
+        var live = pageSwipeInput(env, { stateKey: 'page', total: meta.totalPages,
+                                         y: meta.y, h: meta.h, layerKey: gridLayerKey });
+        if (live) return { handled: live.handled, repaint: live.repaint };
+      }
       return pageListInput(env, { stateKey: 'page' });
     });
   },
 
   render(ctx, env) {
+    if (isViewer(env)) { viewer.render(ctx, env, rollScan); return; }
     var W = env.w, H = env.h;
     var s = env.state;
 
@@ -230,39 +268,76 @@ module.exports = {
     if (s.page >= totalPages) s.page = totalPages - 1;
     if (s.page < 0) s.page = 0;
     // Pages are built from measured geometry, so onInput can only clamp against
-    // what render publishes here.
-    env.cache('_pageList:page', { totalPages: totalPages });
+    // what render publishes here (with the band a page swipe slides).
+    env.cache('_pageList:page', { totalPages: totalPages, y: gridY, h: gridH });
 
-    // ---- render current page ----
-    var entries = pages[s.page] || [];
-    var yy = gridY;
-    for (var e = 0; e < entries.length; e++) {
-      var ent = entries[e];
-      if (ent.type === 'h') {
-        sectionLabel(ctx, env, ent.label, yy + GAP / 2);
-        yy += headerH;
-        continue;
+    // ---- render pages ----
+    // Each page is an env.layer: its thumbnails (one image decode each) are
+    // drawn again only when what it shows changes, else its pixels and hit
+    // zones are replayed. On VSYNC the neighbors are drawn ahead, off screen,
+    // so a swipe slides cached pixels.
+    var band = { x: 0, y: gridY, w: W, h: gridH };
+    var pageVersion = function(p) {
+      var ents = pages[p] || [], v = [W, gridH, cellW, headerH];
+      for (var e = 0; e < ents.length; e++) {
+        if (ents[e].type === 'h') v.push(ents[e].label);
+        else for (var c = 0; c < ents[e].idx.length; c++) v.push(_images[ents[e].idx[c]].path);
       }
-      for (var c = 0; c < ent.idx.length; c++) {
-        var gi = ent.idx[c];
-        var cx = PAD + c * (cellW + margin);
-        var hitId = 'img_' + gi;
-        // Photo cropped to fill the cell; no resting border (the gap separates
-        // them). Press shows a thin inset frame for feedback.
-        drawThumb(ctx, env, _images[gi].path, cx, yy, cellW, cellH);
-        if (env.input.pressed === hitId) {
-          ctx.setColor('#000000');
-          ctx.setLineWidth(uiLine(env, 3));
-          ctx.strokeRect(cx + 1, yy + 1, cellW - 2, cellH - 2);
-          ctx.setLineWidth(1);
+      return v;
+    };
+    // Calls fn(gi, x, y) for each thumbnail cell on page p.
+    var eachCell = function(p, fn) {
+      var ents = pages[p] || [], yy = gridY;
+      for (var e = 0; e < ents.length; e++) {
+        var ent = ents[e];
+        if (ent.type === 'h') { fn(-1, ent.label, yy); yy += headerH; continue; }
+        for (var c = 0; c < ent.idx.length; c++) fn(ent.idx[c], PAD + c * (cellW + margin), yy);
+        yy += rowH;
+      }
+    };
+    var drawPage = function(p) {
+      return function() {
+        ctx.setColor('#FFFFFF');
+        ctx.fillRect(0, gridY, W, gridH);
+        ctx.setColor('#000000');
+        eachCell(p, function(gi, cx, cy) {
+          if (gi < 0) { sectionLabel(ctx, env, cx, cy + GAP / 2); return; }
+          // Photo cropped to fill the cell; no resting border (the gap
+          // separates them).
+          drawThumb(ctx, env, _images[gi].path, cx, cy, cellW, cellH);
+          env.hitZone(cx, cy, cellW, cellH, 'img_' + gi);
+        });
+      };
+    };
+    if (env.layer) {
+      env.layer(gridLayerKey(s.page), band, pageVersion(s.page), drawPage(s.page));
+      if (layersAnimate(env)) {
+        for (var nb = s.page - 1; nb <= s.page + 1; nb += 2) {
+          if (nb >= 0 && nb < totalPages)
+            env.layer(gridLayerKey(nb), band, pageVersion(nb), drawPage(nb), { prefetch: true });
         }
-        env.hitZone(cx, yy, cellW, cellH, hitId);
       }
-      yy += rowH;
+    } else {
+      drawPage(s.page)();
+    }
+
+    // Press shows a thin inset frame for feedback, over the kept page.
+    var pressed = env.input.pressed;
+    if (pressed && pressed.indexOf('img_') === 0) {
+      eachCell(s.page, function(gi, cx, cy) {
+        if (gi < 0 || pressed !== 'img_' + gi) return;
+        ctx.setColor('#000000');
+        ctx.setLineWidth(uiLine(env, 3));
+        ctx.strokeRect(cx + 1, cy + 1, cellW - 2, cellH - 2);
+        ctx.setLineWidth(1);
+      });
     }
 
     drawPageIndicator(ctx, env, s.page, totalPages, PAD, H - GAP - pagerH, W - PAD * 2, pagerH);
   },
 
-  destroy(env) { env.cancelTimers(); }
+  destroy(env) {
+    env.cancelTimers();
+    if (isViewer(env)) viewer.destroy(env);
+  }
 };

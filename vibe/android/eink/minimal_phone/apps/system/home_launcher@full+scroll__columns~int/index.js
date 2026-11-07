@@ -549,6 +549,7 @@ module.exports = {
       { spec: 'app.structure@full()', label: 'Structure', section: 'Developer', dev: true },
       { spec: 'app.refreshlab@full()', label: 'Refresh', section: 'Developer', dev: true, requires: ['androidJni'] },
       { spec: 'app.einktune@full()', label: 'E-ink', section: 'Developer', dev: true, requires: ['androidJni'] },
+      { spec: 'app.inklab@full()', label: 'Ink Lab', section: 'Developer', dev: true },
       { spec: 'app.jobs@full()', label: 'Jobs', section: 'Developer', dev: true },
       { spec: 'app.manual@full()', label: 'Manual', section: 'Developer', dev: true },
       { spec: 'app.keydebug@full()', label: 'KeyDbg', section: 'Developer', dev: true, requires: ['hardwareKeyboard'] },
@@ -556,6 +557,7 @@ module.exports = {
       // each other and not mixed into the tools above (also dev-only).
       { spec: 'app.canvas@full()', label: 'Canvas', section: 'Lab', dev: true },
       { spec: 'app.present_lab@full()', label: 'Present Lab', section: 'Lab', dev: true },
+      { spec: 'app.diorama@full()', label: 'Diorama', section: 'Lab', dev: true, requires: ['layers'] },
       { spec: 'app.techdemo@full()', label: 'Demos', section: 'Lab', dev: true },
       { spec: 'app.einkfx@full()', label: 'E-Ink FX', section: 'Lab', dev: true },
       { spec: 'tool.fonttest@full()', label: 'FontTest', section: 'Lab', dev: true },

@@ -5,8 +5,18 @@
 //              download a book's plain text into books/gutenberg-<id>.txt,
 //              which then shows up on the library shelf like any other file.
 //
+// A third view, the book itself, is this app's own parameterized instance
+// (app.reader@full() with {name, path}); its code lives in _book.js.
+//
 // Input is handled in onInput; render() is draw-only (the native runner clears
 // the input pulse before render when a widget exports onInput).
+
+var book = require('./_book.js');
+
+function isBook(env) {
+  var p = env.params || {};
+  return typeof p.name === 'string';
+}
 
 var TEXT_EXT = ['.txt', '.md', '.markdown', '.log'];
 
@@ -118,7 +128,7 @@ function downloadedById(env) {
 }
 
 function openBook(env, name, absPath) {
-  env.navigate('view.reader.book@full()', { name: name, path: absPath });
+  env.navigate('app.reader@full()', { name: name, path: absPath });
 }
 
 function cancelDownload(env) {
@@ -165,6 +175,7 @@ module.exports = {
   params: {},
 
   init(env) {
+    if (isBook(env)) { book.init(env); return; }
     initState(env, { page: 0, brpage: 0, q: '', view: 'library' });
     // The old hardcoded books/*.txt list pointed at files that never existed;
     // state may still hold it, so always rescan.
@@ -172,6 +183,7 @@ module.exports = {
   },
 
   onInput(events, env) {
+    if (isBook(env)) return eachInputEvent(env, events, book.onInput);
     var self = this;
     return eachInputEvent(env, events, function() {
       return self._handleInput(env);
@@ -201,7 +213,7 @@ module.exports = {
     if (hit && hit.indexOf('book:') === 0) {
       var t = (env.cache('bookTargets') || {})[hit.slice(5)];
       if (!t) return false;
-      env.navigate('view.reader.book@full()', { name: t.name, path: t.path || '' });
+      env.navigate('app.reader@full()', { name: t.name, path: t.path || '' });
       return true;
     }
 
@@ -242,11 +254,12 @@ module.exports = {
   },
 
   render(ctx, env) {
+    if (isBook(env)) { book.render(ctx, env); return; }
     var s = env.state;
     // A download completed (async, outside onInput): open the new book.
     if (_openAfter) {
       var t = _openAfter; _openAfter = null;
-      env.navigate('view.reader.book@full()', { name: t.name, path: t.path });
+      env.navigate('app.reader@full()', { name: t.name, path: t.path });
       return;
     }
     if (s.view === 'browse') { this._renderBrowse(ctx, env); return; }
@@ -455,5 +468,6 @@ module.exports = {
 
   destroy(env) {
     env.cancelTimers();
+    if (isBook(env)) book.destroy(env);
   }
 };
