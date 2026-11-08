@@ -150,6 +150,10 @@ function runEsm() {
   if (globalThis.Bun) globalThis.Bun.isStandaloneExecutable = true;
   process.env.DISABLE_AUTOUPDATER = process.env.DISABLE_AUTOUPDATER || '1';
   process.env.USE_BUILTIN_RIPGREP = process.env.USE_BUILTIN_RIPGREP || '0';
+  // Node's built-in Mozilla roots only: reading and parsing the OS store took
+  // ~2s of a Kindle start. NODE_EXTRA_CA_CERTS still applies; set
+  // CLAUDE_CODE_CERT_STORE=bundled,system to get the OS store back.
+  process.env.CLAUDE_CODE_CERT_STORE = process.env.CLAUDE_CODE_CERT_STORE || 'bundled';
   fastBundleLoader();
   // V8 code cache for the ~850 chunks an interactive start compiles, in node's
   // default dir (os.tmpdir(): $PREFIX/tmp on Android, the chroot's /tmp on the
@@ -184,17 +188,22 @@ function fastBundleLoader() {
   const { pathToFileURL, fileURLToPath } = require('url');
   const root = BUNDLE + '/';
   const urlRoot = pathToFileURL(root).href;
+  // Chunk names are [a-z0-9-]; when the bundle path needs no escaping either,
+  // path <-> URL is a prefix swap (pathToFileURL was ~1s of a Kindle start).
+  const plain = urlRoot === 'file://' + root;
+  const toUrl = plain ? (p) => 'file://' + p : (p) => pathToFileURL(p).href;
+  const toPath = plain ? (u) => u.slice(7) : fileURLToPath;
   Module.registerHooks({
     resolve(spec, ctx, next) {
       if (spec.endsWith('.js')) {
         if (spec.startsWith(urlRoot)) return { url: spec, format: 'module', shortCircuit: true };
-        if (spec.startsWith(root)) return { url: pathToFileURL(spec).href, format: 'module', shortCircuit: true };
+        if (spec.startsWith(root)) return { url: toUrl(spec), format: 'module', shortCircuit: true };
       }
       return next(spec, ctx);
     },
     load(url, ctx, next) {
       if (url.startsWith(urlRoot) && url.endsWith('.js')) {
-        return { format: 'module', source: fs.readFileSync(fileURLToPath(url), 'utf8'), shortCircuit: true };
+        return { format: 'module', source: fs.readFileSync(toPath(url), 'utf8'), shortCircuit: true };
       }
       return next(url, ctx);
     },
