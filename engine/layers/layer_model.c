@@ -1195,7 +1195,9 @@ void sample_rates(LayerEngine* e, int64_t now_ms) {
 }
 
 int sample_fps(LayerEngine* e, int64_t now_ms) {
-    (void)0;
+    /* Two callers can land on one vsync -- a scene frame and an app GL frame
+     * on its own thread (iOS) -- and the screen showed one frame. */
+    if (e->fps_last_frame_ms && now_ms - e->fps_last_frame_ms < 4) return 0;
     int64_t interval = e->fps_last_frame_ms ? now_ms - e->fps_last_frame_ms : 0;
     if (interval > 500) {
         e->fps_window_start_ms = now_ms;
@@ -1394,6 +1396,10 @@ static int settling_now(const LayerEngine* e) {
 }
 
 int layer_engine_settling(const LayerEngine* e) { return settling_now(e); }
+
+void layer_engine_count_frame(LayerEngine* e, int64_t now_ms) {
+    if (e && sample_fps(e, now_ms)) e->dirty = 1;
+}
 
 /* Ask for one JS render at the moment the transition ends. The engine cannot be
  * wrong about its own transition, which is why this replaces a widget polling

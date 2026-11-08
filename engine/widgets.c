@@ -1103,7 +1103,9 @@ static int switch_route(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst e
             parked_timer_drop(cur_id);
         }
     } else if (cur_id) {
-        parked_timer_put(cur_id, r->timer_ms);
+        /* A pending timeout is not parked: the screen renders on its way
+         * back and can ask again. */
+        parked_timer_put(cur_id, r->timer_once ? 0 : r->timer_ms);
     }
     free(cur_params);
 
@@ -1116,6 +1118,7 @@ static int switch_route(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst e
     /* The visible screen owns the one timer; an alive screen gets its parked
      * interval back, a new one sets its own in init. */
     r->timer_ms = 0;
+    r->timer_once = 0;
     if (kernel_instance(ctx, next_id ? next_id : "", 0)) {
         if (call_optional(ctx, next_mod, "init", env_obj) != 0) {
             if (next_id) kernel_inst_gone(ctx, next_id, 1);

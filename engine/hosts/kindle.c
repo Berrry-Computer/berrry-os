@@ -1959,6 +1959,10 @@ static int stepped_drag(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst c
                               route_stack, step_ms) != 0)
             return -1;
     }
+    /* The frame with the finger still down: a page swipe's mid-drag look. */
+    const char *held_png = getenv("BERRRY_DRAG_HELD_PNG");
+    if (held_png && *held_png && write_png(r, held_png) == 0)
+        printf("drag_held_png=%s\n", held_png);
     printf("drag_release\n");
     fflush(stdout);
     if (dispatch_touch_drag(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp, active_specp,

@@ -402,6 +402,10 @@ typedef struct Runner {
     CtxStyle style;
     struct CtxPath *path;   /* beginPath ... fill/stroke, in absolute pixels (path.c) */
     int timer_ms;
+    /* env.timeout: timer_ms is dropped by the first frame at or after
+     * timer_due_ms (hosts re-arm from timer_ms after every frame). */
+    int timer_once;
+    long long timer_due_ms;
     int refresh_mode;
     int full_refresh_every;
     int full_refresh_first;

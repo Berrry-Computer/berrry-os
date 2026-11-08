@@ -2,17 +2,45 @@
 #import "LayerGL.h"
 
 /* One retained layer: a holder (screen-space clip, opacity, z) carrying the
- * content layer (texture, affine transform). Keys on the holder record which
- * pixels the content layer shows, so unchanged textures are never re-uploaded. */
-static NSString *const kSerial = @"berrrySerial";
-static NSString *const kVersion = @"berrryVersion";
-/* App GL surface handle (0 = ordinary pixels); kVersion is then its frame. */
-static NSString *const kGLSurface = @"berrryGLSurface";
+ * content layer (texture, affine transform). The holder remembers what it was
+ * last given, so a frame only touches properties that changed: Storm moves
+ * 210+ cards every vsync, and setting a dozen properties on each through KVC
+ * was the bulk of main's frame. */
+@interface BerrryHolder : CALayer {
+@public
+    CALayer *content;
+    uint32_t serial, version;  /* texture shown; for a GL surface, version = its frame */
+    int gl;                    /* app GL surface handle, 0 = ordinary pixels */
+    uint32_t seen;             /* presenter generation that last listed this slot */
+    BOOL exact, placed;
+    CGRect clip;
+    int z;
+    float opacity;
+    CGRect bounds;
+    CGAffineTransform m;
+}
+@end
+@implementation BerrryHolder
+@end
+
+/* Pixels shared by several layers (Storm deals 52 faces to 210 cards) become
+ * one CGImage, not one copy per card. */
+@interface BerrryImage : NSObject {
+@public
+    uint32_t version, seen;
+    CGImageRef image;
+}
+@end
+@implementation BerrryImage
+- (void)dealloc { if (image) CGImageRelease(image); }
+@end
 
 @interface BerrryLayerPresenter ()
 @property(nonatomic, weak) UIView *view;
 @property(nonatomic, strong) CALayer *container;
-@property(nonatomic, strong) NSMutableDictionary<NSNumber *, CALayer *> *holders;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, BerrryHolder *> *holders;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, BerrryImage *> *images;
+@property(nonatomic) uint32_t generation;
 @property(nonatomic, readwrite) NSUInteger uploads;
 @property(nonatomic, readwrite) NSUInteger frames;
 @end
@@ -22,6 +50,7 @@ static NSString *const kGLSurface = @"berrryGLSurface";
     if ((self = [super init])) {
         _view = view;
         _holders = [NSMutableDictionary dictionary];
+        _images = [NSMutableDictionary dictionary];
         _pixelsPerPoint = view.contentScaleFactor > 0 ? view.contentScaleFactor : 1;
         _container = [CALayer layer];
         _container.anchorPoint = CGPointZero;
@@ -66,19 +95,16 @@ static CGImageRef image_from_item(const LayerSceneItem *it) {
 
 /* The newest finished frame of the holder's GL surface, if it is newer than
  * the one shown. The IOSurface itself is the contents: no copy. */
-- (BOOL)showGLFrame:(CALayer *)holder content:(CALayer *)content {
-    int surface = [[holder valueForKey:kGLSurface] intValue];
-    uint32_t serial = [[holder valueForKey:kSerial] unsignedIntValue];
-    uint32_t shown = [[holder valueForKey:kVersion] unsignedIntValue];
+- (BOOL)showGLFrame:(BerrryHolder *)holder {
     uint32_t frame = 0;
-    CVPixelBufferRef pb = berrry_gl_copy_frame(surface, serial, &frame);
+    CVPixelBufferRef pb = berrry_gl_copy_frame(holder->gl, holder->serial, &frame);
     if (!pb) return NO;
-    BOOL changed = !content.contents || frame != shown;
+    BOOL changed = !holder->content.contents || frame != holder->version;
     if (changed) {
         IOSurfaceRef io = CVPixelBufferGetIOSurface(pb);
         if (io) {
-            content.contents = (__bridge id)io;
-            [holder setValue:@(frame) forKey:kVersion];
+            holder->content.contents = (__bridge id)io;
+            holder->version = frame;
         }
     }
     CVPixelBufferRelease(pb);
@@ -90,16 +116,31 @@ static CGImageRef image_from_item(const LayerSceneItem *it) {
     if (!self.holders.count) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    for (CALayer *holder in self.holders.allValues) {
-        if ([[holder valueForKey:kGLSurface] intValue] <= 0) continue;
-        [self showGLFrame:holder content:holder.sublayers.firstObject];
-    }
+    for (BerrryHolder *holder in self.holders.allValues)
+        if (holder->gl > 0) [self showGLFrame:holder];
     [CATransaction commit];
+}
+
+- (CGImageRef)imageFor:(const LayerSceneItem *)it {
+    NSNumber *key = @(it->texture_serial);
+    BerrryImage *entry = self.images[key];
+    if (!entry || entry->version != it->texture_version || !entry->image) {
+        CGImageRef image = image_from_item(it);
+        if (!image) return NULL;
+        if (!entry) { entry = [BerrryImage new]; self.images[key] = entry; }
+        if (entry->image) CGImageRelease(entry->image);
+        entry->image = image;
+        entry->version = it->texture_version;
+        self.uploads++;
+    }
+    entry->seen = self.generation;
+    return entry->image;
 }
 
 - (void)takeDown {
     for (CALayer *holder in self.holders.allValues) [holder removeFromSuperlayer];
     [self.holders removeAllObjects];
+    [self.images removeAllObjects];
 }
 
 - (int)present:(const LayerSceneItem *)items count:(int)count {
@@ -115,76 +156,105 @@ static CGImageRef image_from_item(const LayerSceneItem *it) {
         return 1;
     }
     self.frames++;
+    uint32_t gen = ++self.generation;
     CGFloat ppp = self.pixelsPerPoint;
     CGRect screen = CGRectMake(0, 0, view.bounds.size.width * ppp, view.bounds.size.height * ppp);
-    NSMutableSet<NSNumber *> *seen = [NSMutableSet setWithCapacity:(NSUInteger)count];
     for (int i = 0; i < count; i++) {
         const LayerSceneItem *it = &items[i];
         BOOL gl = it->gl_surface > 0;
         if ((!gl && !it->pixels) || it->tex_w <= 0 || it->tex_h <= 0) continue;
         NSNumber *key = @(it->slot);
-        [seen addObject:key];
-        CALayer *holder = self.holders[key];
-        CALayer *content;
+        BerrryHolder *holder = self.holders[key];
         if (!holder) {
-            holder = [CALayer layer];
+            holder = [BerrryHolder layer];
             holder.anchorPoint = CGPointZero;
-            content = [CALayer layer];
+            CALayer *content = [CALayer layer];
             content.anchorPoint = CGPointZero;
             content.contentsGravity = kCAGravityResize;
+            content.position = CGPointZero;
             [holder addSublayer:content];
+            holder->content = content;
             [self.container addSublayer:holder];
             self.holders[key] = holder;
-        } else {
-            content = holder.sublayers.firstObject;
         }
+        holder->seen = gen;
+        CALayer *content = holder->content;
         // Contents: only when this slot shows other pixels than last frame.
-        uint32_t serial = [[holder valueForKey:kSerial] unsignedIntValue];
-        uint32_t version = [[holder valueForKey:kVersion] unsignedIntValue];
         if (gl) {
-            [holder setValue:@(it->gl_surface) forKey:kGLSurface];
-            if (serial != it->texture_serial) content.contents = nil;
-            [holder setValue:@(it->texture_serial) forKey:kSerial];
-            [self showGLFrame:holder content:content];
-        } else if (!content.contents || serial != it->texture_serial || version != it->texture_version) {
-            CGImageRef image = image_from_item(it);
-            if (image) {
-                content.contents = (__bridge id)image;
-                CGImageRelease(image);
-                self.uploads++;
+            if (holder->gl != it->gl_surface || holder->serial != it->texture_serial) {
+                content.contents = nil;
+                holder->version = 0;
             }
-            [holder setValue:@(it->texture_serial) forKey:kSerial];
-            [holder setValue:@(it->texture_version) forKey:kVersion];
-            [holder setValue:@0 forKey:kGLSurface];
+            holder->gl = it->gl_surface;
+            holder->serial = it->texture_serial;
+            [self showGLFrame:holder];
+        } else if (holder->gl || !content.contents || holder->serial != it->texture_serial ||
+                   holder->version != it->texture_version) {
+            CGImageRef image = [self imageFor:it];
+            if (image) content.contents = (__bridge id)image;
+            holder->serial = it->texture_serial;
+            holder->version = it->texture_version;
+            holder->gl = 0;
+        } else {
+            [self imageFor:it];  // keep the shared image alive
         }
         // Holder = the clip rect in screen pixels (or the whole screen).
         CGRect clip = it->clipped
             ? CGRectMake(it->clip[0], it->clip[1], it->clip[2] - it->clip[0], it->clip[3] - it->clip[1])
             : screen;
-        holder.frame = clip;
-        holder.masksToBounds = it->clipped ? YES : NO;
-        holder.zPosition = i;
-        holder.opacity = it->opacity;
+        BOOL fresh = !holder->placed;
+        holder->placed = YES;
+        if (fresh || !CGRectEqualToRect(clip, holder->clip)) {
+            holder.frame = clip;
+            holder->clip = clip;
+        }
+        if (fresh || holder.masksToBounds != (it->clipped ? YES : NO))
+            holder.masksToBounds = it->clipped ? YES : NO;
+        if (fresh || holder->z != i) { holder.zPosition = i; holder->z = i; }
+        if (fresh || holder->opacity != it->opacity) {
+            holder.opacity = it->opacity;
+            holder->opacity = it->opacity;
+        }
         // Content = the texture, mapped by the engine's affine, relative to the holder.
         // A GL surface is stretched over the layer (Android draws it as the
         // layer's quad), and its rows run bottom-up: flip it upright first.
         int bw = gl ? it->layer_w : it->tex_w, bh = gl ? it->layer_h : it->tex_h;
-        content.bounds = CGRectMake(0, 0, bw, bh);
-        content.position = CGPointZero;
+        CGRect bounds = CGRectMake(0, 0, bw, bh);
+        if (fresh || !CGRectEqualToRect(bounds, holder->bounds)) {
+            content.bounds = bounds;
+            holder->bounds = bounds;
+        }
         CGAffineTransform m = CGAffineTransformMake(it->a, it->b, it->c, it->d,
                                                     it->tx - clip.origin.x, it->ty - clip.origin.y);
         if (gl) m = CGAffineTransformConcat(CGAffineTransformMake(1, 0, 0, -1, 0, bh), m);
-        content.affineTransform = m;
+        if (fresh || !CGAffineTransformEqualToTransform(m, holder->m)) {
+            content.affineTransform = m;
+            holder->m = m;
+        }
         // Axis-aligned at scale 1 reads like the software path's nearest texel.
         BOOL exact = !gl && fabsf(it->b) < 1e-4f && fabsf(it->c) < 1e-4f &&
                      fabsf(it->a - 1) < 1e-4f && fabsf(it->d - 1) < 1e-4f;
-        content.magnificationFilter = exact ? kCAFilterNearest : kCAFilterLinear;
-        content.minificationFilter = exact ? kCAFilterNearest : kCAFilterLinear;
+        if (fresh || exact != holder->exact) {
+            content.magnificationFilter = exact ? kCAFilterNearest : kCAFilterLinear;
+            content.minificationFilter = exact ? kCAFilterNearest : kCAFilterLinear;
+            holder->exact = exact;
+        }
     }
-    for (NSNumber *key in self.holders.allKeys) {
-        if ([seen containsObject:key]) continue;
+    NSMutableArray<NSNumber *> *gone = nil;
+    for (NSNumber *key in self.holders) {
+        if (self.holders[key]->seen == gen) continue;
+        if (!gone) gone = [NSMutableArray array];
+        [gone addObject:key];
+    }
+    for (NSNumber *key in gone) {
         [self.holders[key] removeFromSuperlayer];
         [self.holders removeObjectForKey:key];
+    }
+    if (self.images.count > self.holders.count + 16) {
+        NSMutableArray<NSNumber *> *stale = [NSMutableArray array];
+        for (NSNumber *key in self.images)
+            if (self.images[key]->seen != gen) [stale addObject:key];
+        [self.images removeObjectsForKeys:stale];
     }
     [CATransaction commit];
     return 1;

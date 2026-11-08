@@ -112,6 +112,12 @@ typedef struct BerrryHost {
      * wake the host's GL thread. Called under the env.layers lock; must not
      * block. NULL: the host polls (Android's worker drains at vsync). */
     void (*app_gl_kick)(struct Runner *r);
+    /* The newest finished frame of app GL surface `surface` while it still
+     * belongs to texture `serial`, stretched to w x h as engine pixels
+     * (0xAABBGGRR, top row first). 1 if written. A page swipe bakes it into
+     * the outgoing snapshot, so a shader page does not leave a hole as it
+     * slides out. NULL: GL surfaces are left out of the snapshot. */
+    int (*app_gl_read)(int surface, uint32_t serial, uint32_t *dst, int w, int h);
     /* env.fs writes into the module root's data/ dir go to r->data_root
      * instead (iOS: the app bundle is read-only). */
     int data_root_for_writes;

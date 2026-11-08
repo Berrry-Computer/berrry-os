@@ -5,7 +5,9 @@ var LIFE_ROWS = 40;
 var SKETCH_COLS = 30;
 var SKETCH_ROWS = 35;
 
-// Transient data (not persisted in state)
+// Transient data (not persisted in state). _rev[i] counts changes to demo i
+// that state does not show (grids, ripples), for its kept layer's version.
+var _rev = [0, 0, 0, 0, 0, 0, 0, 0];
 var _maze = null;
 var _lifeGrid = null;
 var _mazeSeed = -1;
@@ -76,50 +78,113 @@ module.exports = {
     });
   },
 
-  render(ctx, env) {
-    if (handleBack(env)) return;
+  onInput(events, env) {
+    var s = env.state;
+    var n = DEMO_NAMES.length;
+    return eachInputEvent(env, events, function (env) {
+      var input = env.input || {};
+      var box = env.cache('demoBox');
+      var digit = input.text;
+      if (digit >= '1' && digit <= '9' && parseInt(digit, 10) <= n) {
+        s.demo = parseInt(digit, 10) - 1;
+        return true;
+      }
+      if (input.hit && input.hit.indexOf('tab_') === 0) {
+        s.demo = clamp(parseInt(input.hit.slice(4), 10), 0, n - 1);
+        return true;
+      }
+      // A drag that starts on the sketch grid paints; anywhere else in the
+      // band it slides the demos (LCD), or pages on release (e-ink).
+      var field = box && DEMOS[s.demo].field ? DEMOS[s.demo].field(env, s, box) : null;
+      var start = input.drag && input.drag.startX != null ? input.drag
+                : input.touch ? { startX: input.touch.downX, startY: input.touch.downY } : null;
+      var onField = field && start && inRect(start.startX, start.startY, field);
+      if (!onField) {
+        var live = box && pageSwipeInput(env, { stateKey: 'demo', total: n, wrap: true,
+                                                y: box.bandY, h: box.bandH, layerKey: pageKey });
+        if (live) return { handled: live.handled, repaint: live.repaint };
+        var sw = input.swipe;
+        if (sw && sw.active && !gestureSpent(env) && (sw.dir === 'left' || sw.dir === 'right')) {
+          spendGesture(env);
+          s.demo = (s.demo + (sw.dir === 'left' ? 1 : n - 1)) % n;
+          return true;
+        }
+      }
+      if (box && DEMOS[s.demo].input) {
+        DEMOS[s.demo].input(env, s, box);
+        _rev[s.demo]++;
+      }
+      return true;
+    });
+  },
 
+  render(ctx, env) {
     var s = env.state;
     var W = env.w;
     var H = env.h;
-
     if (s.demo == null) s.demo = 0;
     if (s.seed == null) s.seed = 42;
-
-    var demos = ['Maze', 'Life', 'Spiro', 'Sketch', 'Tree', 'Halftone', 'Ripples', 'Scope'];
-    var demoRenderers = [renderMaze, renderLife, renderSpirograph, renderSketch, renderTree, renderHalftone, renderRipples, renderScope];
-
-    // Direct digit jump
-    var digit = env.input.text;
-    if (digit >= '1' && digit <= '9' && parseInt(digit) <= demos.length) {
-      s.demo = parseInt(digit) - 1;
-    }
-
-    if (env.input.swipe && env.input.swipe.active) {
-      if (env.input.swipe.dir === 'left') s.demo = (s.demo + 1) % demos.length;
-      if (env.input.swipe.dir === 'right') s.demo = (s.demo + demos.length - 1) % demos.length;
-    }
-    if (env.input.hit && env.input.hit.indexOf('tab_') === 0) {
-      s.demo = parseInt(env.input.hit.slice(4), 10);
-    }
-    s.demo = clamp(s.demo, 0, demos.length - 1);
+    s.demo = clamp(s.demo, 0, DEMOS.length - 1);
 
     ctx.clear('#FFFFFF');
-
-    var contentTop = drawHeader(ctx, env, demos[s.demo]);
-    contentTop += GAP;
+    var contentTop = drawHeader(ctx, env, DEMOS[s.demo].name);
     var tabH = uiTouchSize(env, 78, { min: 72, max: 104 });
     var bottomInset = uiSize(34, env, { min: 28, max: 48 });
     var tabY = H - bottomInset - tabH;
-    var contentBottom = tabY - GAP;
-    demoRenderers[s.demo](ctx, env, s, PAD, contentTop, W - PAD * 2, contentBottom - contentTop);
-    drawDemoTabs(ctx, env, demos, s.demo, PAD, tabY, W - PAD * 2, tabH);
+    var box = { x: PAD, y: contentTop + GAP, w: W - PAD * 2, h: tabY - GAP - contentTop - GAP,
+                bandY: contentTop, bandH: tabY - contentTop };
+    env.cache('demoBox', box);
+
+    // Only the demo on screen moves; a neighbour drawn for a swipe is still.
+    env.cancelTimers();
+    if (DEMOS[s.demo].advance && DEMOS[s.demo].advance(env, s)) _rev[s.demo]++;
+
+    // Each demo is a kept layer of the band; its neighbours are drawn off
+    // screen so a swipe starts from their pixels (the home launcher's pattern).
+    var band = { x: 0, y: box.bandY, w: W, h: box.bandH };
+    var animate = layersAnimate(env);
+    var n = DEMOS.length;
+    for (var i = 0; i < n; i++) {
+      var near = i === (s.demo + 1) % n || i === (s.demo + n - 1) % n;
+      if (i !== s.demo && !(animate && near)) continue;
+      env.layer(pageKey(i), band, i === s.demo ? undefined : [i, W, H, s.seed, _rev[i], hasKeys(env)],
+                drawDemo(ctx, env, s, i, band, box),
+                i === s.demo ? undefined : { prefetch: true });
+    }
+    drawDemoTabs(ctx, env, DEMOS, s.demo, PAD, tabY, W - PAD * 2, tabH);
   },
 
   destroy(env) {
     env.cancelTimers();
   }
 };
+
+var DEMOS = [
+  { name: 'Maze', draw: renderMaze, input: inputMaze },
+  { name: 'Life', draw: renderLife, input: inputLife, advance: advanceLife },
+  { name: 'Spiro', draw: renderSpirograph, input: inputSpiro, advance: advanceSpiro },
+  { name: 'Sketch', draw: renderSketch, input: inputSketch, field: sketchField },
+  { name: 'Tree', draw: renderTree, input: inputTree },
+  { name: 'Halftone', draw: renderHalftone, input: inputHalftone },
+  { name: 'Ripples', draw: renderRipples, input: inputRipples, advance: advanceRipples },
+  { name: 'Scope', draw: renderScope, input: inputScope }
+];
+var DEMO_NAMES = DEMOS.map(function (d) { return d.name; });
+
+function pageKey(i) { return i >= 0 && i < DEMOS.length ? 'demo:' + i : null; }
+
+function inRect(x, y, r) {
+  return x != null && y != null && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+}
+
+function drawDemo(ctx, env, s, i, band, box) {
+  return function () {
+    // A prefetch draws over the demo already in the band.
+    ctx.setColor('#FFFFFF');
+    ctx.fillRect(band.x, band.y, band.w, band.h);
+    DEMOS[i].draw(ctx, env, s, box.x, box.y, box.w, box.h);
+  };
+}
 
 function demoAction(ctx, env, label, x, y, w, id, opts) {
   var h = uiTouchSize(env, 64, { min: 60, max: 86 });
@@ -154,42 +219,42 @@ function mkRng(seed) {
 }
 
 // === PLAYABLE MAZE ===
-function renderMaze(ctx, env, s, ox, oy, aw, ah) {
-  ctx.setColor('#000000');
+function mazeLayout(env, ox, oy, aw, ah) {
+  var actionH = demoButtonH(env);
+  var footerH = actionH + FONT.small + GAP * 3;
+  var cell = Math.min(Math.floor(aw / MAZE_COLS), Math.floor((ah - footerH) / MAZE_ROWS));
+  var mw = MAZE_COLS * cell;
+  return { cell: cell, mw: mw, mh: MAZE_ROWS * cell, mx: ox + Math.floor((aw - mw) / 2), my: oy };
+}
 
+function ensureMaze(s) {
   if (s.mazeSolved == null) s.mazeSolved = false;
   if (s.mazePlayerX == null) s.mazePlayerX = 0;
   if (s.mazePlayerY == null) s.mazePlayerY = 0;
+  if (!_maze || _mazeSeed !== s.seed) {
+    _maze = generateMaze(MAZE_COLS, MAZE_ROWS, s.seed);
+    _mazeSeed = s.seed;
+  }
+}
 
+function inputMaze(env, s, box) {
+  ensureMaze(s);
   if (env.input.hit === 'regen' || env.input.key === ' ') {
     s.seed = (s.seed + 7) | 0;
     _maze = null;
     s.mazePlayerX = 0;
     s.mazePlayerY = 0;
     s.mazeSolved = false;
+    return;
   }
-
   var cols = MAZE_COLS;
   var rows = MAZE_ROWS;
-  var actionH = demoButtonH(env);
-  var footerH = actionH + FONT.small + GAP * 3;
-  var cellW = Math.floor(aw / cols);
-  var cellH = Math.floor((ah - footerH) / rows);
-  var cell = Math.min(cellW, cellH);
-  var mw = cols * cell;
-  var mh = rows * cell;
-  var mx = ox + Math.floor((aw - mw) / 2);
-  var my = oy;
-
-  if (!_maze || _mazeSeed !== s.seed) {
-    _maze = generateMaze(cols, rows, s.seed);
-    _mazeSeed = s.seed;
-  }
+  var m = mazeLayout(env, box.x, box.y, box.w, box.h);
+  var cell = m.cell, mx = m.mx, my = m.my;
 
   // Player movement with wall collision
   var k = env.input.key;
   // Touch hosts: a tap on the maze steps the dot toward it (dominant axis).
-  env.hitZone(mx, my, mw, mh, 'maze_tap');
   if (!k && env.input.hit === 'maze_tap' && env.input.touch) {
     var tdx = env.input.touch.x - (mx + s.mazePlayerX * cell + cell / 2);
     var tdy = env.input.touch.y - (my + s.mazePlayerY * cell + cell / 2);
@@ -214,6 +279,16 @@ function renderMaze(ctx, env, s, ox, oy, aw, ah) {
       env.vibrate(200);
     }
   }
+}
+
+function renderMaze(ctx, env, s, ox, oy, aw, ah) {
+  ctx.setColor('#000000');
+  ensureMaze(s);
+  var cols = MAZE_COLS;
+  var rows = MAZE_ROWS;
+  var m = mazeLayout(env, ox, oy, aw, ah);
+  var cell = m.cell, mw = m.mw, mh = m.mh, mx = m.mx, my = m.my;
+  env.hitZone(mx, my, mw, mh, 'maze_tap');
 
   // Draw maze walls
   ctx.setLineWidth(uiControlStroke(env));
@@ -294,26 +369,43 @@ function generateMaze(cols, rows, seed) {
 }
 
 // === GAME OF LIFE WITH PRESETS ===
-function renderLife(ctx, env, s, ox, oy, aw, ah) {
-  var cols = LIFE_COLS;
-  var rows = LIFE_ROWS;
+function lifeLayout(env, ox, oy, aw, ah) {
   var actionH = demoButtonH(env);
-  var cell = Math.min(Math.floor(aw / cols), Math.floor((ah - actionH - FONT.small - GAP * 4) / rows));
-  var gw = cols * cell;
-  var gh = rows * cell;
-  var gx = ox + Math.floor((aw - gw) / 2);
-  var gy = oy;
+  var cell = Math.min(Math.floor(aw / LIFE_COLS), Math.floor((ah - actionH - FONT.small - GAP * 4) / LIFE_ROWS));
+  var gw = LIFE_COLS * cell;
+  return { cell: cell, gw: gw, gh: LIFE_ROWS * cell, gx: ox + Math.floor((aw - gw) / 2), gy: oy, actionH: actionH };
+}
 
+function ensureLife(s) {
   if (s.lifeRunning == null) s.lifeRunning = true;
   if (s.lifeGen == null) s.lifeGen = 0;
   if (s.lifePreset == null) s.lifePreset = 0;
-
   if (!_lifeGrid || _lifeSeed !== s.seed) {
-    _lifeGrid = makeLifeGrid(cols, rows, s.seed, LIFE_PRESET_NAMES[s.lifePreset]);
+    _lifeGrid = makeLifeGrid(LIFE_COLS, LIFE_ROWS, s.seed, LIFE_PRESET_NAMES[s.lifePreset]);
     s.lifeGen = 0;
     _lifeSeed = s.seed;
   }
+}
 
+var _lifeStepAt = 0;
+function advanceLife(env, s) {
+  ensureLife(s);
+  if (!s.lifeRunning) return false;
+  env.timer(EINK_ANIM_MS);
+  // A tap repaints too; the colony steps on its own clock.
+  var now = Date.now();
+  if (now - _lifeStepAt < EINK_ANIM_MS - 50) return false;
+  _lifeStepAt = now;
+  _lifeGrid = stepLife(_lifeGrid, LIFE_COLS, LIFE_ROWS);
+  s.lifeGen++;
+  return true;
+}
+
+function inputLife(env, s, box) {
+  ensureLife(s);
+  var cols = LIFE_COLS;
+  var rows = LIFE_ROWS;
+  var L = lifeLayout(env, box.x, box.y, box.w, box.h);
   if (env.input.key === ' ' || env.input.hit === 'playpause') {
     s.lifeRunning = !s.lifeRunning;
   }
@@ -334,19 +426,22 @@ function renderLife(ctx, env, s, ox, oy, aw, ah) {
   }
 
   // Tap to toggle cells
-  if (env.input.touch && env.input.touch.active) {
-    var tx = Math.floor((env.input.touch.x - gx) / cell);
-    var ty = Math.floor((env.input.touch.y - gy) / cell);
+  if (env.input.hit === 'life_tap' && env.input.touch) {
+    var tx = Math.floor((env.input.touch.x - L.gx) / L.cell);
+    var ty = Math.floor((env.input.touch.y - L.gy) / L.cell);
     if (tx >= 0 && tx < cols && ty >= 0 && ty < rows) {
       _lifeGrid[ty * cols + tx] = _lifeGrid[ty * cols + tx] ? 0 : 1;
     }
   }
+}
 
-  if (s.lifeRunning && _lifeGrid) {
-    _lifeGrid = stepLife(_lifeGrid, cols, rows);
-    s.lifeGen++;
-    env.timer(EINK_ANIM_MS);
-  }
+function renderLife(ctx, env, s, ox, oy, aw, ah) {
+  ensureLife(s);
+  var cols = LIFE_COLS;
+  var rows = LIFE_ROWS;
+  var L = lifeLayout(env, ox, oy, aw, ah);
+  var cell = L.cell, gw = L.gw, gh = L.gh, gx = L.gx, gy = L.gy, actionH = L.actionH;
+  env.hitZone(gx, gy, gw, gh, 'life_tap');
 
   ctx.setColor('#000000');
   if (_lifeGrid) {
@@ -435,20 +530,12 @@ function renderSpirograph(ctx, env, s, ox, oy, aw, ah) {
   var cx = ox + Math.floor(aw / 2);
   var cy = oy + Math.floor(artH * 0.47);
 
-  if (env.input.key === ' ' || env.input.hit === 'regen_spiro') {
-    s.spirR1 = 80 + Math.floor(mkRng(s.seed + s.spirAngle)() * 80);
-    s.spirR2 = 20 + Math.floor(mkRng(s.seed + s.spirAngle + 1)() * 60);
-    s.spirAngle++;
-    s.spiroAnimating = true;
-    _spiroProgress = 0;
-  }
-
   var maxR = Math.floor(Math.min(aw - GAP * 2, artH - GAP * 2) * 0.49);
   var R = maxR;
   var rawR = Math.floor(s.spirR2 * R / Math.max(1, s.spirR1));
   var r = clamp(rawR, Math.floor(R * 0.18), Math.floor(R * 0.42));
   var d = r * 0.8;
-  var totalSteps = 2000;
+  var totalSteps = SPIRO_STEPS;
   var maxT = Math.PI * 2 * r / gcd(R, r);
   ctx.setColor('#000000');
 
@@ -456,19 +543,7 @@ function renderSpirograph(ctx, env, s, ox, oy, aw, ah) {
   ctx.drawCircle(cx, cy, R);
 
   // Animate or draw full
-  var drawSteps;
-  if (s.spiroAnimating) {
-    _spiroProgress += 260;
-    if (_spiroProgress >= totalSteps) {
-      _spiroProgress = totalSteps;
-      s.spiroAnimating = false;
-    } else {
-      env.timer(EINK_ANIM_MS);
-    }
-    drawSteps = _spiroProgress;
-  } else {
-    drawSteps = totalSteps;
-  }
+  var drawSteps = s.spiroAnimating ? Math.min(_spiroProgress, totalSteps) : totalSteps;
 
   var prevX = cx + (R - r) + d;
   var prevY = cy;
@@ -495,6 +570,34 @@ function renderSpirograph(ctx, env, s, ox, oy, aw, ah) {
   demoAction(ctx, env, 'Draw', ox + Math.floor((aw - 220) / 2), oy + ah - actionH, 220, 'regen_spiro');
 }
 
+function inputSpiro(env, s) {
+  if (env.input.key === ' ' || env.input.hit === 'regen_spiro') {
+    s.spirR1 = 80 + Math.floor(mkRng(s.seed + s.spirAngle)() * 80);
+    s.spirR2 = 20 + Math.floor(mkRng(s.seed + s.spirAngle + 1)() * 60);
+    s.spirAngle++;
+    s.spiroAnimating = true;
+    _spiroProgress = 0;
+    _spiroStepAt = 0;
+  }
+}
+
+var SPIRO_STEPS = 2000;
+var _spiroStepAt = 0;
+function advanceSpiro(env, s) {
+  if (!s.spiroAnimating) return false;
+  var now = Date.now();
+  if (now - _spiroStepAt < EINK_ANIM_MS - 50) { env.timer(EINK_ANIM_MS); return false; }
+  _spiroStepAt = now;
+  _spiroProgress += 260;
+  if (_spiroProgress >= SPIRO_STEPS) {
+    _spiroProgress = SPIRO_STEPS;
+    s.spiroAnimating = false;
+  } else {
+    env.timer(EINK_ANIM_MS);
+  }
+  return true;
+}
+
 function gcd(a, b) {
   a = Math.abs(a); b = Math.abs(b);
   while (b) { var t = b; b = a % b; a = t; }
@@ -502,24 +605,35 @@ function gcd(a, b) {
 }
 
 // === ETCH-A-SKETCH WITH DRAG ===
-function renderSketch(ctx, env, s, ox, oy, aw, ah) {
-  var cols = SKETCH_COLS;
-  var rows = SKETCH_ROWS;
+function sketchLayout(env, ox, oy, aw, ah) {
   var actionH = demoButtonH(env);
-  var cell = Math.min(Math.floor(aw / cols), Math.floor((ah - actionH - FONT.small - GAP * 5) / rows));
-  var gw = cols * cell;
-  var gh = rows * cell;
-  var gx = ox + Math.floor((aw - gw) / 2);
-  var gy = oy;
+  var cell = Math.min(Math.floor(aw / SKETCH_COLS), Math.floor((ah - actionH - FONT.small - GAP * 5) / SKETCH_ROWS));
+  var gw = SKETCH_COLS * cell;
+  return { cell: cell, gw: gw, gh: SKETCH_ROWS * cell, gx: ox + Math.floor((aw - gw) / 2), gy: oy };
+}
 
+function sketchField(env, s, box) {
+  var L = sketchLayout(env, box.x, box.y, box.w, box.h);
+  return { x: L.gx, y: L.gy, w: L.gw, h: L.gh };
+}
+
+function ensureSketch(s) {
+  var cols = SKETCH_COLS;
   if (s.sketchX == null) s.sketchX = Math.floor(cols / 2);
-  if (s.sketchY == null) s.sketchY = Math.floor(rows / 2);
-
+  if (s.sketchY == null) s.sketchY = Math.floor(SKETCH_ROWS / 2);
   if (!_sketchGrid) {
     _sketchGrid = [];
-    for (var i = 0; i < cols * rows; i++) _sketchGrid[i] = 0;
+    for (var i = 0; i < cols * SKETCH_ROWS; i++) _sketchGrid[i] = 0;
     _sketchGrid[s.sketchY * cols + s.sketchX] = 1;
   }
+}
+
+function inputSketch(env, s, box) {
+  ensureSketch(s);
+  var cols = SKETCH_COLS;
+  var rows = SKETCH_ROWS;
+  var L = sketchLayout(env, box.x, box.y, box.w, box.h);
+  var cell = L.cell, gx = L.gx, gy = L.gy;
 
   // Keyboard movement
   var k = env.input.key;
@@ -565,8 +679,15 @@ function renderSketch(ctx, env, s, ox, oy, aw, ah) {
     s.sketchX = Math.floor(cols / 2);
     s.sketchY = Math.floor(rows / 2);
     env.vibrate(50);
-    return;
   }
+}
+
+function renderSketch(ctx, env, s, ox, oy, aw, ah) {
+  ensureSketch(s);
+  var cols = SKETCH_COLS;
+  var rows = SKETCH_ROWS;
+  var L = sketchLayout(env, ox, oy, aw, ah);
+  var cell = L.cell, gw = L.gw, gh = L.gh, gx = L.gx, gy = L.gy;
 
   // Draw grid
   ctx.setColor('#000000');
@@ -607,6 +728,11 @@ function renderTree(ctx, env, s, ox, oy, aw, ah) {
   if (s.treeDepth == null) s.treeDepth = 9;
   if (s.treeBranch == null) s.treeBranch = 70;
 
+  ctx.setColor('#000000');
+  drawTree(ctx, env, s, ox, oy, aw, ah);
+}
+
+function inputTree(env, s) {
   var k = env.input.key;
   if (k === 'a') s.treeAngle = Math.max(5, s.treeAngle - 5);
   if (k === 'd') s.treeAngle = Math.min(60, s.treeAngle + 5);
@@ -620,9 +746,9 @@ function renderTree(ctx, env, s, ox, oy, aw, ah) {
     s.treeDepth = 6 + Math.floor(rng() * 5);
     s.treeBranch = 40 + Math.floor(rng() * 50);
   }
+}
 
-  ctx.setColor('#000000');
-
+function drawTree(ctx, env, s, ox, oy, aw, ah) {
   var actionH = demoButtonH(env);
   var fieldH = ah - actionH - FONT.small - GAP * 4;
   var targetX = ox + Math.floor(aw * 0.04);
@@ -704,10 +830,6 @@ function renderHalftone(ctx, env, s, ox, oy, aw, ah) {
   var startX = ox + Math.floor((aw - gridW) / 2);
   var startY = oy;
 
-  if (env.input.key === ' ' || env.input.hit === 'regen_half') {
-    s.seed = (s.seed + 3) | 0;
-  }
-
   var mode = s.seed % 3;
 
   for (var r = 0; r < rows; r++) {
@@ -742,22 +864,19 @@ function renderHalftone(ctx, env, s, ox, oy, aw, ah) {
   demoAction(ctx, env, 'Change', ox + Math.floor((aw - 190) / 2), startY + gridH + GAP * 2 - 4, 190, 'regen_half');
 }
 
+function inputHalftone(env, s) {
+  if (env.input.key === ' ' || env.input.hit === 'regen_half') {
+    s.seed = (s.seed + 3) | 0;
+  }
+}
+
 // === TOUCH RIPPLES ===
 function renderRipples(ctx, env, s, ox, oy, aw, ah) {
   var actionH = demoButtonH(env);
   var fieldH = ah - actionH - FONT.small - GAP * 5;
   var fieldY = oy;
   var fieldW = aw;
-
-  if ((env.input.touch && env.input.touch.active &&
-      env.input.touch.x >= ox && env.input.touch.x < ox + aw &&
-      env.input.touch.y >= fieldY && env.input.touch.y < fieldY + fieldH) ||
-      env.input.hit === 'burst_ripples' || env.input.key === ' ') {
-    var tx = env.input.touch && env.input.touch.active ? env.input.touch.x : ox + Math.floor(aw / 2);
-    var ty = env.input.touch && env.input.touch.active ? env.input.touch.y : fieldY + Math.floor(fieldH / 2);
-    _ripples.push({ x: tx, y: ty, t: 0 });
-    if (_ripples.length > 8) _ripples.shift();
-  }
+  env.hitZone(ox, fieldY, fieldW, fieldH, 'ripple_tap');
 
   ctx.setColor('#000000');
   ctx.setLineWidth(uiControlStroke(env));
@@ -777,16 +896,38 @@ function renderRipples(ctx, env, s, ox, oy, aw, ah) {
       var rr = Math.floor((age * 9 + ring * 26) % maxR);
       if (rr > 4) ctx.drawCircle(rp.x, rp.y, rr);
     }
-    rp.t += 4;
   }
   ctx.unclip();
-  while (_ripples.length && _ripples[0].t > 44) _ripples.shift();
 
   ctx.setFont(FONT.small);
   var hintY = fieldY + fieldH + GAP;
   ctx.fillText('Tap the field to make waves', ox, hintY);
   demoAction(ctx, env, 'Burst', ox + Math.floor((aw - 180) / 2), hintY + FONT.small + GAP, 180, 'burst_ripples');
-  if (_ripples.length) env.timer(EINK_ANIM_MS);
+}
+
+function inputRipples(env, s, box) {
+  var actionH = demoButtonH(env);
+  var fieldH = box.h - actionH - FONT.small - GAP * 5;
+  var t = env.input.touch;
+  var tap = env.input.hit === 'ripple_tap' && t;
+  if (tap || env.input.hit === 'burst_ripples' || env.input.key === ' ') {
+    _ripples.push({ x: tap ? t.x : box.x + Math.floor(box.w / 2),
+                    y: tap ? t.y : box.y + Math.floor(fieldH / 2), t: 0 });
+    if (_ripples.length > 8) _ripples.shift();
+    _rippleStepAt = Date.now();
+  }
+}
+
+var _rippleStepAt = 0;
+function advanceRipples(env) {
+  if (!_ripples.length) return false;
+  env.timer(EINK_ANIM_MS);
+  var now = Date.now();
+  if (now - _rippleStepAt < EINK_ANIM_MS - 50) return false;
+  _rippleStepAt = now;
+  for (var i = 0; i < _ripples.length; i++) _ripples[i].t += 4;
+  while (_ripples.length && _ripples[0].t > 44) _ripples.shift();
+  return true;
 }
 
 function drawRipplePreview(ctx, x, y, baseR) {
@@ -807,11 +948,6 @@ function renderScope(ctx, env, s, ox, oy, aw, ah) {
   if (s.scopePhase == null) s.scopePhase = 0;
   if (s.scopeA == null) s.scopeA = 3;
   if (s.scopeB == null) s.scopeB = 4;
-  if (env.input.hit === 'shift_scope' || env.input.key === ' ') {
-    s.scopeA = s.scopeA % 5 + 2;
-    s.scopeB = s.scopeB % 6 + 3;
-    s.scopePhase += 0.7;
-  }
 
   ctx.setColor('#000000');
   ctx.setLineWidth(uiControlStroke(env));
@@ -833,4 +969,12 @@ function renderScope(ctx, env, s, ox, oy, aw, ah) {
   var hintY = oy + fieldH + GAP;
   ctx.fillText('A:' + s.scopeA + '  B:' + s.scopeB, ox, hintY);
   demoAction(ctx, env, 'Shift', ox + Math.floor((aw - 180) / 2), hintY + FONT.small + GAP, 180, 'shift_scope');
+}
+
+function inputScope(env, s) {
+  if (env.input.hit === 'shift_scope' || env.input.key === ' ') {
+    s.scopeA = s.scopeA % 5 + 2;
+    s.scopeB = s.scopeB % 6 + 3;
+    s.scopePhase += 0.7;
+  }
 }

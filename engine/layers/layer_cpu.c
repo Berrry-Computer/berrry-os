@@ -171,6 +171,33 @@ void layer_engine_capture_and_composite(LayerEngine* e, int64_t now_ms) {
     compose_damage(e, 1);
 }
 
+int layer_engine_bake_cards(LayerEngine* e, LayerGLRead gl_read) {
+    if (!e || !e->fb || !ensure_base(e)) return 0;
+    int w = e->fb->w, h = e->fb->h;
+    memcpy(e->base, e->fb->pixels, (size_t)w * h * sizeof(uint32_t));
+    e->base_valid = 1;
+    int rect[4] = { 0, 0, w, h };
+    int n = layer_order(e);
+    for (int i = 0; i < n; i++) {
+        Layer* l = &e->layers[e->order[i]];
+        LayerTexture* t = l->content;
+        if (!t || t->pixels || !t->gl_surface_handle || !gl_read || l->w <= 0 || l->h <= 0) {
+            composite_layer(e, l, rect);
+            continue;
+        }
+        /* The host's last frame stands in as pixels for this one blend. */
+        uint32_t* frame = malloc((size_t)l->w * l->h * sizeof(uint32_t));
+        if (frame && gl_read(t->gl_surface_handle, t->serial, frame, l->w, l->h)) {
+            t->pixels = frame;
+            composite_layer(e, l, rect);
+            t->pixels = NULL;
+        }
+        free(frame);
+    }
+    e->fb->dirty = 1;
+    return 1;
+}
+
 int layer_engine_animate_and_composite(LayerEngine* e, int64_t now_ms) {
     if (!e || !e->base_valid) return 0;
     advance_swipe(e, now_ms);

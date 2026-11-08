@@ -130,6 +130,9 @@ uint32_t layer_engine_base_version(const LayerEngine* engine);
  * Not "is anything animating" -- a card easing to its target is not this. A
  * widget with an expensive scene uses it to stay off the gesture's frames. */
 int layer_engine_settling(const LayerEngine* engine);
+/* A frame reached the screen without going through the scene: an app GL
+ * surface drawn by a host thread of its own. Counts it in stats().fps. */
+void layer_engine_count_frame(LayerEngine* engine, int64_t now_ms);
 /* Request one JS render when settling() goes false (immediately if it already
  * is). Replaces polling on a guessed timeout. */
 void layer_engine_render_when_idle(LayerEngine* engine);
@@ -160,6 +163,12 @@ int layer_engine_swipe_reveal_band(LayerEngine* engine, int direction,
  * host compositor can draw the cards inside the band riding the incoming
  * page instead of falling back to software. */
 int layer_engine_swipe_reveal_composited(LayerEngine* engine, int direction);
+/* Blend every card into the framebuffer at rest, after saving the layer-free
+ * frame as base: what a host compositor shows, as pixels a swipe snapshot can
+ * keep. A GL surface has no pixels here: gl_read (BerrryHost.app_gl_read)
+ * supplies its last frame, and without it the surface is left out. */
+typedef int (*LayerGLRead)(int surface, uint32_t serial, uint32_t* dst, int w, int h);
+int layer_engine_bake_cards(LayerEngine* engine, LayerGLRead gl_read);
 int layer_engine_swipe_end(LayerEngine* engine, int direction, int64_t now_ms);
 int layer_engine_swipe_header(LayerEngine* engine, const char* owner,
                               const char* from_key, const char* to_key,

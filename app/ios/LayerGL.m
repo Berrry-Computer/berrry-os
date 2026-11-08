@@ -70,6 +70,32 @@ CVPixelBufferRef berrry_gl_copy_frame(int surface, uint32_t serial, uint32_t *fr
     return pb;
 }
 
+int berrry_gl_read(int surface, uint32_t serial, uint32_t *dst, int w, int h) {
+    CVPixelBufferRef pb = berrry_gl_copy_frame(surface, serial, NULL);
+    if (!pb) return 0;
+    int ok = 0;
+    if (CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess) {
+        const uint8_t *base = CVPixelBufferGetBaseAddress(pb);
+        size_t stride = CVPixelBufferGetBytesPerRow(pb);
+        int sw = (int)CVPixelBufferGetWidth(pb), sh = (int)CVPixelBufferGetHeight(pb);
+        if (base && sw > 0 && sh > 0 && w > 0 && h > 0) {
+            for (int y = 0; y < h; y++) {
+                /* GL rows run bottom-up. */
+                const uint8_t *row = base + (size_t)(sh - 1 - (int)((int64_t)y * sh / h)) * stride;
+                for (int x = 0; x < w; x++) {
+                    const uint8_t *p = row + (size_t)((int64_t)x * sw / w) * 4;  /* BGRA */
+                    dst[(size_t)y * w + x] = (uint32_t)p[3] << 24 | (uint32_t)p[0] << 16 |
+                                             (uint32_t)p[1] << 8 | p[2];
+                }
+            }
+            ok = 1;
+        }
+        CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+    }
+    CVPixelBufferRelease(pb);
+    return ok;
+}
+
 static void clear_published(void) {
     os_unfair_lock_lock(&g_pub_lock);
     for (int i = 0; i < GL_RESOURCE_CAP; i++) {
@@ -205,6 +231,9 @@ static void gl_tick(void) {
                layer_engine_cadence(e) != LAYER_CADENCE_INK) {
         drew = layer_app_gl_replay(e, now_ms, &g_hooks);
     }
+    /* The scene only presents when a card changes, so without this the FPS
+     * readout counts ~6 frames a second under a shader running at 60. */
+    if (drew) layer_engine_count_frame(e, monotonic_ms());
     int more = e && (e->gl_dirty || (e->gl_repeat_enabled && e->gl_repeat_count > 0 &&
                                      layer_engine_cadence(e) != LAYER_CADENCE_INK));
     int touched[GL_RESOURCE_CAP], count = g_touched_count;

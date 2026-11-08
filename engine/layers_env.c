@@ -1118,6 +1118,8 @@ LAYERS_FN(js_layers_swipe_reveal) {
     LAYERS_ENGINE();
     if (!e || argc < 1) return JS_NewInt32(ctx, 0);
     int dir = clamp_dir(arg_num(ctx, argc, argv, 0, 0));
+    /* Same lock order as a nav slide: the presenter's, then the engine's. */
+    layers_lock();
     int locked = lock_outside_frame(e);
     int ok = 0;
     char *key = argc >= 2 && JS_IsString(argv[1]) ? arg_str(ctx, argc, argv, 1) : NULL;
@@ -1133,8 +1135,17 @@ LAYERS_FN(js_layers_swipe_reveal) {
             ok = 2;
         free(key);
     }
+    /* A host compositor holds the cards, so the framebuffer is the page
+     * without them and a snapshot of it slides out bare. Bake them in first,
+     * as a nav slide does; the cards inside the band then ride the incoming
+     * page instead of appearing at rest over the outgoing one. */
+    if (!ok && r->layers_external) {
+        layers_sync_fb(r);
+        if (layer_engine_bake_cards(e, berrry_engine_host()->app_gl_read)) ok = layer_engine_swipe_reveal_composited(e, dir);
+    }
     if (!ok) ok = layer_engine_swipe_reveal(e, dir);
     if (locked) layer_engine_app_unlock(e);
+    layers_unlock();
     return JS_NewInt32(ctx, ok);
 }
 

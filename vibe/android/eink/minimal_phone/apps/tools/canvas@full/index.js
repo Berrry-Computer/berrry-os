@@ -453,6 +453,14 @@ function pageColor(ctx, env, f) {
 
 var DRAW = [pageShapes, pageStrokes, pagePaths, pageTransform, pageText, pageImages, pageColor];
 
+function pageKey(n) { return n >= 0 && n < PAGES.length ? 'page:' + n : null; }
+
+// Everything a page's pixels depend on.
+function pageVersion(env, n, f) {
+  var s = env.state;
+  return [n, env.w, env.h, f.k, !!s.aa, s.taps || 0, s.dashOff || 0];
+}
+
 module.exports = {
   init: function (env) {
     initState(env, { page: 0, aa: false, taps: 0, dashOff: 0 });
@@ -465,6 +473,12 @@ module.exports = {
       if (hit === 'aa') { s.aa = !s.aa; return claimed(); }
       if (hit === 'tap') { s.taps = (s.taps || 0) + 1; return claimed(); }
       if (hit === 'dash') { s.dashOff = ((s.dashOff || 0) + 6) % 26; return claimed(); }
+      // On an LCD the page band follows the finger, sliding the neighbour's
+      // kept layer in (the home launcher's pattern); on e-ink this is null.
+      var band = env.cache('pageBand');
+      var live = band && pageSwipeInput(env, { stateKey: 'page', total: PAGES.length,
+                                               y: band.y, h: band.h, layerKey: pageKey });
+      if (live) return { handled: live.handled, repaint: live.repaint };
       return pageListInput(env, { totalPages: PAGES.length, stateKey: 'page', wrap: false });
     });
   },
@@ -484,11 +498,29 @@ module.exports = {
     var pagerH = uiCompactPagerHeight(env);
     var bottom = env.h - pagerH - GAP * 2;
     var f = fit(env, top + GAP, bottom);
-    ctx.save();
-    ctx.translate(f.x, f.y);
-    ctx.scale(f.k);
-    DRAW[s.page](ctx, env, f);
-    ctx.restore();
+    var band = { x: 0, y: top, w: env.w, h: bottom + GAP - top };
+    env.cache('pageBand', { y: band.y, h: band.h });
+    function drawPage(n) {
+      return function () {
+        // A prefetch draws over the page already in the band.
+        ctx.setColor('#FFFFFF');
+        ctx.fillRect(band.x, band.y, band.w, band.h);
+        ctx.save();
+        ctx.translate(f.x, f.y);
+        ctx.scale(f.k);
+        DRAW[n](ctx, env, f);
+        ctx.restore();
+      };
+    }
+    // Each page is a kept layer; the neighbours are drawn off screen so a
+    // swipe starts from their pixels with no render under the finger.
+    var animate = layersAnimate(env);
+    for (var n = 0; n < PAGES.length; n++) {
+      var near = Math.abs(n - s.page) === 1;
+      if (n !== s.page && !(animate && near)) continue;
+      env.layer(pageKey(n), band, pageVersion(env, n, f), drawPage(n),
+                n === s.page ? undefined : { prefetch: true });
+    }
     drawPageIndicator(ctx, env, s.page, PAGES.length, PAD, env.h - GAP - pagerH, env.w - PAD * 2, pagerH);
   }
 };

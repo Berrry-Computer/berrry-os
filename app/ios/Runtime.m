@@ -1102,6 +1102,7 @@ static const BerrryHost *ios_host(void) {
         .layers_present = ios_layers_present,
         .app_gl_ready = ios_app_gl_ready, // ES3 on its own thread, IOSurface contents
         .app_gl_kick = ios_app_gl_kick,
+        .app_gl_read = berrry_gl_read, // a shader page's last frame, for a swipe snapshot
         .raster_color = 1, // the screen shows color: keep setColor RGB, draw images in color
         .data_root_for_writes = 1, // the app bundle is read-only
         .js_memory_limit = (size_t)256 * 1024 * 1024, // Android's heap: map tiles outgrow 16MB

@@ -128,13 +128,15 @@ static void swipe_item(LayerSceneItem* it, const LayerEngine* e, int slot, uint3
  * outside the band (chrome) follow on top. A card inside it rides the
  * incoming page, as cpu_compose_swipe bakes it there, when the snapshot has
  * the outgoing cards too (reveal_composited: the home pager's dot under a
- * nav slide). Otherwise, or across the band edge, or with a swipe-linked
- * header, the frame takes the software path. */
+ * nav slide); one crossing the band edge takes the software path. A swipe-linked
+ * card (a header label scrubbed by swipeHeader/swipeMove) is chrome: the
+ * engine sets its present fields every frame, so it is drawn where it is.
+ * Without card-carrying snapshot, a card in the band takes the software path. */
 static int swipe_scene(LayerEngine* e, LayerSceneItem* items, int max) {
     static const uint32_t white = 0xffffffffu;
     static uint32_t white_serial, incoming_serial;
     int w = e->fb->w, h = e->swipe_h;
-    if (e->swipe_link_count || w <= 0 || h <= 0 ||
+    if (w <= 0 || h <= 0 ||
         e->swipe_y < 0 || e->swipe_y + h > e->fb->h) return -1;
     int outgoing = e->swipe_transition_active && e->swipe_snapshot_valid &&
                    e->swipe_snapshot_cpu && e->swipe_cpu_w == w && e->swipe_cpu_h == h;
@@ -163,11 +165,23 @@ static int swipe_scene(LayerEngine* e, LayerSceneItem* items, int max) {
     return card_items(e, items, max, out, band, incoming_x);
 }
 
+/* A card scrubbed by a swipe link (swipeHeader/swipeMove): fixed chrome. */
+static int swipe_linked(const LayerEngine* e, const Layer* l) {
+    for (int i = 0; i < e->swipe_link_count; i++) {
+        const SwipeLink* link = &e->swipe_links[i];
+        if (strcmp(link->owner, l->owner)) continue;
+        if (!strcmp(link->to_key, l->key) ||
+            (!link->move_one && !strcmp(link->from_key, l->key))) return 1;
+    }
+    return 0;
+}
+
 /* The layers back to front, appended after `out` items already written.
  * band (y0, y1, cards_ride) set: a layer reaching into it can't be drawn by
  * itself over a moving page unless cards_ride, and then only from inside it:
  * it moves by band_dx with the incoming page, clipped to the band (one
- * crossing the edge would split between page and fixed chrome), else -1. */
+ * crossing the edge would split between page and fixed chrome), else -1.
+ * Swipe-linked cards are chrome and never ride. */
 static int card_items(LayerEngine* e, LayerSceneItem* items, int max, int out,
                       const int* band, float band_dx) {
     int n = layer_order(e);
@@ -180,7 +194,7 @@ static int card_items(LayerEngine* e, LayerSceneItem* items, int max, int out,
             l->w <= 0 || l->h <= 0 || opacity <= .001f) continue;
         if (!affine_chain(e, slot)) return -1;
         int inband = 0;
-        if (band) {
+        if (band && !swipe_linked(e, l)) {
             int box[4];
             if (layer_screen_box(e, slot, box) && box[3] > band[0] && box[1] < band[1]) {
                 if (!band[2] || box[1] < band[0] || box[3] > band[1]) return -1;

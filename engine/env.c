@@ -21,6 +21,19 @@ static JSValue js_env_timer(JSContext *ctx, JSValueConst this_val, int argc, JSV
         if (r->timer_ms < 0) {
             r->timer_ms = 0;
         }
+        r->timer_once = 0;
+    }
+    return JS_UNDEFINED;
+}
+
+/* One-shot: the host fires it like a timer, and the frame it fires drops it
+ * (render_frame) unless that frame asks again. */
+static JSValue js_env_timeout(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    Runner *r = runner(ctx);
+    js_env_timer(ctx, this_val, argc, argv);
+    if (argc > 0 && r->timer_ms > 0) {
+        r->timer_once = 1;
+        r->timer_due_ms = monotonic_ms() + r->timer_ms;
     }
     return JS_UNDEFINED;
 }
@@ -30,6 +43,7 @@ static JSValue js_env_cancel_timers(JSContext *ctx, JSValueConst this_val, int a
     (void)argc;
     (void)argv;
     runner(ctx)->timer_ms = 0;
+    runner(ctx)->timer_once = 0;
     return JS_UNDEFINED;
 }
 /* Height of the host's native keyboard, or -1 when there is none and the
@@ -425,7 +439,7 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "imagePixels", JS_NewCFunction(ctx, js_env_image_pixels, "imagePixels", 2));
 
     JS_SetPropertyStr(ctx, env, "timer", JS_NewCFunction(ctx, js_env_timer, "timer", 1));
-    JS_SetPropertyStr(ctx, env, "timeout", JS_NewCFunction(ctx, js_env_timer, "timeout", 1));
+    JS_SetPropertyStr(ctx, env, "timeout", JS_NewCFunction(ctx, js_env_timeout, "timeout", 1));
     JS_SetPropertyStr(ctx, env, "cancelTimers", JS_NewCFunction(ctx, js_env_cancel_timers, "cancelTimers", 0));
     JS_SetPropertyStr(ctx, env, "showKeyboard", JS_NewCFunction(ctx, js_env_show_keyboard, "showKeyboard", 1));
     JS_SetPropertyStr(ctx, env, "hideKeyboard", JS_NewCFunction(ctx, js_env_hide_keyboard, "hideKeyboard", 0));

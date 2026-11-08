@@ -406,6 +406,11 @@ int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_o
                         JSValueConst env_obj) {
     const BerrryHost *host = berrry_engine_host();
     if (host->frame_begin) host->frame_begin(r);
+    /* A due env.timeout is spent by this frame; render may arm another. */
+    if (r->timer_once && monotonic_ms() >= r->timer_due_ms - 4) {
+        r->timer_ms = 0;
+        r->timer_once = 0;
+    }
     /* Retained layers: put the layer-free base back, open a liveness
      * generation; after JS, sweep undeclared layers and composite. */
     layers_frame_begin(r);

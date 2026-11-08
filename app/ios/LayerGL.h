@@ -31,5 +31,8 @@ void berrry_gl_kick(void);
  * still belongs to the texture `serial`. Returns a retained pixel buffer (the
  * caller releases it) and its frame number, or NULL if none is published. */
 CVPixelBufferRef berrry_gl_copy_frame(int surface, uint32_t serial, uint32_t *frame);
+/* BerrryHost.app_gl_read: that frame, nearest-sampled to w x h and turned
+ * upright, as engine pixels. Any thread. */
+int berrry_gl_read(int surface, uint32_t serial, uint32_t *dst, int w, int h);
 /* Called on main after the GL thread published new frames (coalesced). */
 void berrry_gl_set_frame_handler(void (^handler)(void));
