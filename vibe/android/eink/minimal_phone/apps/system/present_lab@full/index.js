@@ -17,7 +17,7 @@ var DEMOS = [
   { title: 'Storm', action: 'Deal',
     copy: 'Deal collapses the table into one stack and fans it back. Drag is a loupe, tap cuts the deck, and the readout toggles the 16368-card stress run.' },
   { title: 'Portal', action: 'Warp',
-    copy: 'A live GLSL layer: the render worker re-runs it every vsync on its own clock. Drag to steer, Warp to jump the phase.' }
+    copy: 'A live GLSL layer: the render worker re-runs it every vsync on its own clock. Drag to steer, pinch to zoom, Warp to jump the phase.' }
 ];
 
 // A compositor demo only means anything if the things it moves are the things
@@ -260,6 +260,11 @@ module.exports = {
         var prevDx = (prevX || 0) - (drag.startX || 0);
         return env.layers.swipe(dx, swipeRegion.y, swipeRegion.h,
                                 drag.timeMs, prevDx, drag.prevTimeMs);
+      }
+
+      if (page === 3 && env.input.pinch) {
+        self._pinchPortal(env, env.input.pinch);
+        return claimed(false);
       }
 
       if (page === 1 && ui && ui.dispatch) {
@@ -1072,7 +1077,7 @@ module.exports = {
     if (!gl || !gl.createProgram || !gl.createSurface) return null;
     var ink = isEinkSlow(env) ? 1 : 0;
     var r = _shaderRes;
-    if (r && r.version === 4 && r.ink === ink &&
+    if (r && r.version === 5 && r.ink === ink &&
         r.program && r.vertices && r.surface && r.texture) return r;
     var vs =
       'attribute vec2 a_position;\n' +
@@ -1088,7 +1093,7 @@ module.exports = {
     // rides on top of it.
     var field =
       ' float t=u_time+u_phase;\n' +
-      ' vec2 p=(v_uv-u_center)*vec2(u_resolution.x/u_resolution.y,1.);\n' +
+      ' vec2 p=(v_uv-u_center)*vec2(u_resolution.x/u_resolution.y,1.)/u_zoom;\n' +
       ' float a=atan(p.y,p.x), r=length(p);\n' +
       ' float rings=.5+.5*cos(42.*r-2.2*t+7.*sin(a*3.+t*.6));\n' +
       ' float spokes=.5+.5*cos(a*12.-t*.9+r*13.);\n' +
@@ -1096,7 +1101,7 @@ module.exports = {
     var fs = ink
       ? 'precision highp float;\n' +
         'uniform vec2 u_resolution; uniform vec2 u_center; uniform float u_phase;\n' +
-        'uniform float u_time;\n' +
+        'uniform float u_time; uniform float u_zoom;\n' +
         'varying vec2 v_uv;\n' +
         'void main(){\n' + field +
         ' float g=clamp(pow(rings*spokes,.7)+halo,0.,1.);\n' +
@@ -1107,7 +1112,7 @@ module.exports = {
         '}\n'
       : 'precision highp float;\n' +
         'uniform vec2 u_resolution; uniform vec2 u_center; uniform float u_phase;\n' +
-        'uniform float u_time;\n' +
+        'uniform float u_time; uniform float u_zoom;\n' +
         'varying vec2 v_uv;\n' +
         'void main(){\n' + field +
         ' vec3 cold=vec3(.03,.12,.28), hot=vec3(1.,.31,.08);\n' +
@@ -1118,18 +1123,39 @@ module.exports = {
     var surface = gl.createSurface(512, 768);
     if (!surface) return null;
     r = {
-      version: 4, ink: ink,
+      version: 5, ink: ink,
       program: gl.createProgram(vs, fs),
       vertices: gl.createBuffer(new Float32Array([-1,-1, -1,1, 1,-1, 1,1])),
       surface: surface.surface, texture: surface.texture,
-      resolution: 0, center: 0, phase: 0, time: 0
+      resolution: 0, center: 0, phase: 0, time: 0, zoom: 0
     };
     r.resolution = gl.uniform(r.program, 'u_resolution');
     r.center = gl.uniform(r.program, 'u_center');
     r.phase = gl.uniform(r.program, 'u_phase');
     r.time = gl.uniform(r.program, 'u_time');
+    r.zoom = gl.uniform(r.program, 'u_zoom');
     _shaderRes = r;
     return r;
+  },
+
+  // Pinch zoom: the live factor while fingers are down, the settled one in
+  // state after. 1 = the field as designed.
+  _portalZoom(env) {
+    var z = env.cache('presentLabPortalPinchZoom');
+    return z != null ? z : (env.state.portalZoom || 1);
+  },
+
+  // Like steering, a pinch only rewrites the command stream: no JS frame.
+  _pinchPortal(env, pinch) {
+    var base = env.state.portalZoom || 1;
+    var z = clamp(base * (pinch.scale || 1), 0.4, 5);
+    if (pinch.ended) {
+      env.cache('presentLabPortalPinchZoom', null);
+      if (!pinch.cancelled) env.state.portalZoom = z;
+    } else {
+      env.cache('presentLabPortalPinchZoom', z);
+    }
+    return this._paintShader(env, false);
   },
 
   _portalCenter(env) {
@@ -1148,6 +1174,7 @@ module.exports = {
       .uniform(r.resolution, [512, 768])
       .uniform(r.center, [c.u, c.v])
       .uniform(r.phase, [env.state.shaderPhase || 0])
+      .uniform(r.zoom, [this._portalZoom(env)])
       .uniformTime(r.time)
       .draw(batch.modes.TRIANGLE_STRIP, 0, 4)
       .commit();

@@ -1419,10 +1419,12 @@ int dispatch_pinch(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_ob
     JS_SetPropertyStr(ctx, pinch, "x", JS_NewInt32(ctx, x));
     JS_SetPropertyStr(ctx, pinch, "y", JS_NewInt32(ctx, y));
     JS_SetPropertyStr(ctx, input, "pinch", pinch);
+    /* No hit: widgets read env.input.hit as a tap, so a pinch over a button
+     * pressed it once per frame (Present Lab's Portal warped on every pinch
+     * sample). The target still routes the event to the zone's owner. */
     int rc = dispatch_hit_input_kind(ctx, r, modp, ctx_obj, env_obj, opts, state_pathp,
                                      active_specp, active_widget_pathp, route_stack,
-                                     target ? target->hit : NULL, phase < 2, x, y, target,
-                                     "pinch", 1);
+                                     NULL, phase < 2, x, y, target, "pinch", 1);
     /* Only pinch events carry it. */
     JS_SetPropertyStr(ctx, input, "pinch", JS_UNDEFINED);
     JS_FreeValue(ctx, input);
@@ -1693,7 +1695,12 @@ static int deliver_env_input(JSContext *ctx, Runner *r, JSValue *modp, JSValueCo
             set_env_input(ctx, env_obj, NULL, 0, 0, 0);
             return 0;
         }
+        /* render_frame clears pending_render, so nothing later presents
+         * this frame: a drag that revealed a page left the panel on a stale
+         * base until the finger lifted (Android, Kindle; iOS presents in
+         * frame_end). */
         int frame_rc = render_frame(ctx, r, *modp, ctx_obj, env_obj);
+        if (frame_rc == 0) berrry_present(r);
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         return frame_rc;
     }
