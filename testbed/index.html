@@ -433,7 +433,7 @@ async function discoverWidgets() {
   try {
     const resp = await fetch('../vibe/apps/');
     const html = await resp.text();
-    // Parse directory listing (works with python -m http.server, etc.)
+    // Parse directory listing (any static server whose listing links files as href="name.js")
     const matches = [...html.matchAll(/href="([^"]+\.js)"/g)].map(m => decodeURIComponent(m[1]));
     if (matches.length > 0) {
       const icons = matches.filter(f => f.endsWith('.icon.js'));
@@ -445,10 +445,10 @@ async function discoverWidgets() {
       ));
       populateList(matches.filter(f => !f.startsWith('_') && !f.endsWith('.icon.js')));
     } else {
-      list.innerHTML = '<div style="color:#888;font-size:11px">Start a server in the project root:<br><code>python3 -m http.server 8080</code><br>then open <code>testbed/</code></div>';
+      list.innerHTML = '<div style="color:#888;font-size:11px">Start a server in the project root:<br><code>npx http-server -p 8080</code><br>then open <code>testbed/</code></div>';
     }
   } catch(e) {
-    list.innerHTML = '<div style="color:#888;font-size:11px">Start a server in the project root:<br><code>python3 -m http.server 8080</code><br>then open <code>testbed/</code></div>';
+    list.innerHTML = '<div style="color:#888;font-size:11px">Start a server in the project root:<br><code>npx http-server -p 8080</code><br>then open <code>testbed/</code></div>';
   }
 }
 

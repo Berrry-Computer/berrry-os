@@ -4522,7 +4522,7 @@ and runs each config `runs` times (default 5), one process each: `jsc-jit`
 (`JSC_useJIT=false`), `qjs-O2`, `qjs-Os`. On Linux `jsbench.c` reads memory
 from `/proc/self/status` (VmRSS, VmHWM as the peak) and counts anonymous
 executable mappings from `/proc/self/maps` as the JIT pool.
-`tools/android/js-bench-summary.py` prints the median over runs of each run's
+`tools/android/js-bench-summary.mjs` prints the median over runs of each run's
 median. Raw lines: `build/jsbench-android/<serial>.log`.
 
 Nothing A142 (0005214BD000697), 5 runs per config, 2026-10-20:

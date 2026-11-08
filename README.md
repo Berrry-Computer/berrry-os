@@ -277,8 +277,8 @@ None ships an Android binary, so each needed work:
 Agents can also drive the running app from the shell without writing a widget:
 
 ```sh
-python3 scripts/vibe-data location get
-python3 scripts/vibe-data contacts list --search alice --limit 20
+node scripts/vibe-data location get
+node scripts/vibe-data contacts list --search alice --limit 20
 ```
 
 Claude Code and Codex are third-party tools under their own terms; this repo

@@ -9,7 +9,7 @@
  * the glyphs of a right-to-left run itself.
  *
  * The data is generated from the Unicode Character Database by
- * tools/gen-bidi-tables.py into bidi_tables.h. scripts/test-bidi.sh runs
+ * tools/gen-bidi-tables.mjs into bidi_tables.h. scripts/test-bidi.sh runs
  * Unicode's BidiTest.txt and BidiCharacterTest.txt against it.
  *
  * The caller passes the scratch (bidi_work_size); nothing is allocated. */

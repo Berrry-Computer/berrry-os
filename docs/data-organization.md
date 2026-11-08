@@ -36,9 +36,9 @@ updated data.
 1. Get the device location first:
 
    ```bash
-   python3 scripts/vibe-data location get
-   python3 scripts/vibe-data location get --src gps
-   python3 scripts/vibe-data location get --src network
+   node scripts/vibe-data location get
+   node scripts/vibe-data location get --src gps
+   node scripts/vibe-data location get --src network
    ```
 
    The script calls the running app's `claude_bridge` service, which dispatches
@@ -121,9 +121,9 @@ updated data.
 6. Verify through the widget provider or file contract:
 
    ```bash
-   python3 scripts/vibe-data food list --date YYYY-MM-DD
-   python3 scripts/vibe-data food day --date YYYY-MM-DD --slug place__food-now
-   python3 scripts/vibe-data food map --date YYYY-MM-DD --slug place__food-now
+   node scripts/vibe-data food list --date YYYY-MM-DD
+   node scripts/vibe-data food day --date YYYY-MM-DD --slug place__food-now
+   node scripts/vibe-data food map --date YYYY-MM-DD --slug place__food-now
    ```
 
    Use the equivalent provider methods for other widget types when available.
@@ -238,7 +238,7 @@ For location-aware answers, record the origin explicitly:
 }
 ```
 
-From shell, use `python3 scripts/vibe-data location get` to ask the running app's
+From shell, use `node scripts/vibe-data location get` to ask the running app's
 provider bridge for the same location data. Inside a widget, prefer
 `require('location').get(env)` for the best last-known fix and `getFresh(env)` for
 a live upgrade. If a shell run falls back to an older cached coordinate,

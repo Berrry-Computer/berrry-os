@@ -1,0 +1,212 @@
+#!/usr/bin/env node
+// Multi-touch input for an Android device over adb, no root, nothing installed.
+//
+// `adb shell input` drives one finger only (`motionevent` has no POINTER_DOWN),
+// and writing /dev/input/event* with sendevent is blocked by SELinux. The stock
+// `/system/bin/uinput` tool (Android's CTS input tool) is allowed: it registers a
+// virtual multi-touch screen through /dev/uinput (the shell uid is in its group)
+// and injects raw evdev frames. InputReader maps it onto display 0 as a DIRECT
+// touchscreen, so apps see real fingers: POINTER_DOWN, pinches, held drags. The
+// device disappears when the script ends.
+//
+//   touch.mjs pinch CX CY FROM TO [--ms 450] [--vertical]
+//       two fingers FROM px apart -> TO px apart about (CX, CY);
+//       TO > FROM spreads (zoom in), TO < FROM pinches (zoom out)
+//   touch.mjs drag X0 Y0 X1 Y1 [--ms 300] [--hold-ms 0]
+//       one finger; --hold-ms keeps it down at (X1, Y1) before lifting
+//   touch.mjs ... --shot out.png [--shot-at MS]
+//       screenshot while the gesture runs: MS after the fingers land
+//       (default: the moment the motion stops, i.e. mid-hold)
+//   touch.mjs ... --dump        print the uinput JSON instead of running it
+//
+// Device: ANDROID_SERIAL or -s SERIAL. Coordinates are screen pixels; the axis
+// range comes from `wm size`.
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, openSync, closeSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const EV_SYN = 0, EV_KEY = 1, EV_ABS = 3;
+const BTN_TOUCH = 330;
+const ABS_MT_SLOT = 47, ABS_MT_POSITION_X = 53, ABS_MT_POSITION_Y = 54, ABS_MT_TRACKING_ID = 57;
+const INPUT_PROP_DIRECT = 1;
+const FRAME_MS = 8;       // ~120 Hz, like a real panel
+const SETUP_MS = 1200;    // InputReader needs the device added before the first frame
+const REMOTE = '/data/local/tmp/berrry-touch.jsonl';
+
+function die(msg) {
+  process.stderr.write('touch.mjs: ' + msg + '\n');
+  process.exit(2);
+}
+
+function usage() {
+  process.stderr.write(USAGE);
+  process.exit(2);
+}
+
+var USAGE = `usage:
+  touch.mjs [-s SERIAL] pinch CX CY FROM TO [--vertical] [--ms N] [--hold-ms N] [--shot F] [--shot-at MS] [--dump]
+  touch.mjs [-s SERIAL] drag X0 Y0 X1 Y1 [--ms N] [--hold-ms N] [--shot F] [--shot-at MS] [--dump]
+`;
+
+function parseArgs(argv) {
+  const a = { serial: process.env.ANDROID_SERIAL || null, holdMs: 0, vertical: false, dump: false,
+              shot: null, shotAt: null, ms: null, pos: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const v = argv[i];
+    const next = () => (i + 1 < argv.length ? argv[++i] : die('missing value for ' + v));
+    if (v === '-s') a.serial = next();
+    else if (v === '--ms') a.ms = Number(next());
+    else if (v === '--hold-ms') a.holdMs = Number(next());
+    else if (v === '--shot') a.shot = next();
+    else if (v === '--shot-at') a.shotAt = Number(next());
+    else if (v === '--vertical') a.vertical = true;
+    else if (v === '--dump') a.dump = true;
+    else if (v === '-h' || v === '--help') usage();
+    else if (v.startsWith('--')) die('unknown option ' + v);
+    else a.pos.push(v);
+  }
+  a.cmd = a.pos.shift();
+  if (a.cmd !== 'pinch' && a.cmd !== 'drag') usage();
+  if (a.pos.length !== 4) usage();
+  const n = a.pos.map(Number);
+  if (n.some(Number.isNaN)) die('coordinates must be numbers');
+  if (a.cmd === 'pinch') [a.cx, a.cy, a.from, a.to] = n;
+  else [a.x0, a.y0, a.x1, a.y1] = n;
+  if (a.ms == null) a.ms = a.cmd === 'pinch' ? 450 : 300;
+  return a;
+}
+
+function adb(serial, args, opts = {}) {
+  return spawnSync('adb', (serial ? ['-s', serial] : []).concat(args), opts);
+}
+
+function screenSize(serial) {
+  const out = adb(serial, ['shell', 'wm', 'size'], { encoding: 'utf8' }).stdout || '';
+  let size = null;
+  for (const line of out.split('\n')) {        // "Override size" wins over "Physical size"
+    const m = /size:\s*(\d+)x(\d+)/.exec(line);
+    if (m) size = [Number(m[1]), Number(m[2])];
+  }
+  if (!size) die('cannot read screen size: ' + out.trim());
+  return size;
+}
+
+class Script {
+  constructor(w, h) {
+    this.lines = [];
+    this.t = 0;
+    this.down = new Set();
+    const axis = (code, max) => ({ code, info: { value: 0, minimum: 0, maximum: max, fuzz: 0, flat: 0, resolution: 0 } });
+    this.emit({
+      id: 1, command: 'register', name: 'berrry-touch', vid: 0x18d1, pid: 0xbe77, bus: 'usb',
+      configuration: [
+        { type: 'UI_SET_EVBIT', data: [EV_KEY, EV_ABS] },
+        { type: 'UI_SET_KEYBIT', data: [BTN_TOUCH] },
+        { type: 'UI_SET_ABSBIT', data: [ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID] },
+        { type: 'UI_SET_PROPBIT', data: [INPUT_PROP_DIRECT] }],
+      abs_info: [axis(ABS_MT_SLOT, 9), axis(ABS_MT_POSITION_X, w - 1),
+                 axis(ABS_MT_POSITION_Y, h - 1), axis(ABS_MT_TRACKING_ID, 65535)]
+    });
+    this.delay(SETUP_MS);
+    this.touchAt = this.t;
+  }
+
+  emit(obj) { this.lines.push(JSON.stringify(obj)); }
+
+  delay(ms) {
+    ms = Math.round(ms);
+    if (ms > 0) {
+      this.emit({ id: 1, command: 'delay', duration: ms });
+      this.t += ms;
+    }
+  }
+
+  // points: Map slot -> [x, y] for every finger down this frame; a slot
+  // missing from it lifts.
+  frame(points) {
+    const ev = [];
+    const slots = [...points.keys()].sort((a, b) => a - b);
+    for (const slot of slots) {
+      const [x, y] = points.get(slot);
+      ev.push(EV_ABS, ABS_MT_SLOT, slot);
+      if (!this.down.has(slot)) ev.push(EV_ABS, ABS_MT_TRACKING_ID, 100 + slot);
+      ev.push(EV_ABS, ABS_MT_POSITION_X, Math.round(x), EV_ABS, ABS_MT_POSITION_Y, Math.round(y));
+    }
+    for (const slot of [...this.down].sort((a, b) => a - b))
+      if (!points.has(slot)) ev.push(EV_ABS, ABS_MT_SLOT, slot, EV_ABS, ABS_MT_TRACKING_ID, -1);
+    if (!this.down.size && points.size) ev.push(EV_KEY, BTN_TOUCH, 1);
+    if (this.down.size && !points.size) ev.push(EV_KEY, BTN_TOUCH, 0);
+    ev.push(EV_SYN, 0, 0);
+    this.down = new Set(points.keys());
+    this.emit({ id: 1, command: 'inject', events: ev });
+  }
+
+  // pointsAt(f) -> Map for f in 0..1, played over ms.
+  path(pointsAt, ms) {
+    const steps = Math.max(1, Math.floor(ms / FRAME_MS));
+    this.frame(pointsAt(0));
+    for (let i = 1; i <= steps; i++) {
+      this.delay(ms / steps);
+      this.frame(pointsAt(i / steps));
+    }
+  }
+}
+
+function build(a, w, h) {
+  const s = new Script(w, h);
+  const at = a.cmd === 'pinch'
+    ? f => {
+        const d = (a.from + (a.to - a.from) * f) / 2;
+        return a.vertical
+          ? new Map([[0, [a.cx, a.cy - d]], [1, [a.cx, a.cy + d]]])
+          : new Map([[0, [a.cx - d, a.cy]], [1, [a.cx + d, a.cy]]]);
+      }
+    : f => new Map([[0, [a.x0 + (a.x1 - a.x0) * f, a.y0 + (a.y1 - a.y0) * f]]]);
+  s.path(at, a.ms);
+  const movedAt = s.t;
+  s.delay(a.holdMs);
+  s.frame(new Map());
+  s.delay(300);           // let the UP drain before the device is removed
+  return { script: s, movedAt };
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function main() {
+  const a = parseArgs(process.argv.slice(2));
+  const [w, h] = a.dump ? [1084, 2412] : screenSize(a.serial);
+  const { script, movedAt } = build(a, w, h);
+  const text = script.lines.join('\n') + '\n';
+  if (a.dump) {
+    process.stdout.write(text);
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'berrry-touch-'));
+  const local = join(dir, 'touch.jsonl');
+  try {
+    writeFileSync(local, text);
+    const push = adb(a.serial, ['push', local, REMOTE], { stdio: ['ignore', 'ignore', 'inherit'] });
+    if (push.status !== 0) die('adb push failed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const proc = spawn('adb', (a.serial ? ['-s', a.serial] : []).concat(['shell', 'uinput - < ' + REMOTE]),
+                     { stdio: 'inherit' });
+  const done = new Promise(r => proc.on('exit', code => r(code == null ? 1 : code)));
+  if (a.shot) {
+    const at = script.touchAt + (a.shotAt != null ? a.shotAt
+                                 : movedAt - script.touchAt + Math.min(a.holdMs, 400) / 2);
+    await sleep(at);
+    const fd = openSync(a.shot, 'w');
+    try {
+      const cap = adb(a.serial, ['exec-out', 'screencap', '-p'], { stdio: ['ignore', fd, 'inherit'] });
+      if (cap.status !== 0) die('screencap failed');
+    } finally {
+      closeSync(fd);
+    }
+  }
+  process.exit(await done);
+}
+
+main();

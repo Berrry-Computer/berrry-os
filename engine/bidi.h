@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Bidi_Class values, in the order of tools/gen-bidi-tables.py. */
+/* Bidi_Class values, in the order of tools/gen-bidi-tables.mjs. */
 enum {
     BIDI_L, BIDI_R, BIDI_AL, BIDI_EN, BIDI_ES, BIDI_ET, BIDI_AN, BIDI_CS,
     BIDI_NSM, BIDI_BN, BIDI_B, BIDI_S, BIDI_WS, BIDI_ON, BIDI_LRE, BIDI_LRO,

@@ -1,5 +1,13 @@
-#!/usr/bin/env python3
-"""
+#!/usr/bin/env node
+// vibe-data — CLI for querying the Berrry OS claude_bridge service.
+// Node port of the former Python script: same flags, same request/reply file
+// protocol, same exit codes. node: builtins only. On-device run it as
+// `node scripts/vibe-data ...` (Android has no /usr/bin/env for the shebang).
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const DOC = `
 vibe-data — CLI for querying the Berrry OS claude_bridge service.
 
 Usage:
@@ -21,241 +29,402 @@ Options:
 
 Exits 0 on ok, 1 on error or timeout. Writes raw .data to stdout by default
 (JSON-encoded for non-string values).
-"""
+`;
 
-import argparse
-import json
-import os
-import sys
-import time
-import uuid
+const VIBE_ROOT = '/sdcard/berry-os/vibe';
+const QUERY_PATH = path.join(VIBE_ROOT, 'claude-query.json');
+const REPLY_PATH = path.join(VIBE_ROOT, 'claude-reply.json');
+const LOCK_DIR = path.join(VIBE_ROOT, '.claude-query.lock');
+const OWNER_PATH = path.join(LOCK_DIR, 'owner.json');
 
-VIBE_ROOT = '/sdcard/berry-os/vibe'
-QUERY_PATH = os.path.join(VIBE_ROOT, 'claude-query.json')
-REPLY_PATH = os.path.join(VIBE_ROOT, 'claude-reply.json')
-LOCK_DIR = os.path.join(VIBE_ROOT, '.claude-query.lock')
+const sleep = (sec) => new Promise((r) => setTimeout(r, sec * 1000));
+const now = () => Date.now() / 1000;
+const errln = (s) => process.stderr.write(s + '\n');
 
+class UsageExit extends Error {
+  constructor(msg, code) { super(msg); this.code = code; }
+}
 
-def coerce(v):
-    """Coerce a CLI string into int/float/bool/None where it makes sense."""
-    if v.lower() in ('true', 'false'):
-        return v.lower() == 'true'
-    if v.lower() in ('null', 'none'):
-        return None
-    try:
-        i = int(v)
-        if str(i) == v:
-            return i
-    except ValueError:
-        pass
-    try:
-        return float(v)
-    except ValueError:
-        pass
-    return v
+// ---- Python-compatible number parsing / printing --------------------------
 
+// float() accepts surrounding whitespace, a sign, underscores between digits,
+// exponents, inf/infinity/nan.
+const PY_FLOAT = /^[+-]?(?:(?:\d(?:_?\d)*)?\.\d(?:_?\d)*|\d(?:_?\d)*\.?)(?:[eE][+-]?\d(?:_?\d)*)?$/;
+function pyFloat(v) {
+  const s = v.trim();
+  if (PY_FLOAT.test(s)) return Number(s.replace(/_/g, ''));
+  const m = /^([+-]?)(inf|infinity|nan)$/i.exec(s);
+  if (m) return m[2].toLowerCase() === 'nan' ? NaN : (m[1] === '-' ? -Infinity : Infinity);
+  return null;
+}
 
-def parse_kv_args(extra):
-    """Turn ['--src', 'gps', '--limit', '20'] into {'src':'gps','limit':20}."""
-    out = {}
-    i = 0
-    while i < len(extra):
-        tok = extra[i]
-        if not tok.startswith('--'):
-            raise SystemExit(f'unexpected positional arg: {tok}')
-        key = tok[2:]
-        if '=' in key:
-            k, v = key.split('=', 1)
-            out[k] = coerce(v)
-            i += 1
-            continue
-        if i + 1 >= len(extra):
-            # boolean flag with no value
-            out[key] = True
-            i += 1
-            continue
-        nxt = extra[i + 1]
-        if nxt.startswith('--'):
-            out[key] = True
-            i += 1
-        else:
-            out[key] = coerce(nxt)
-            i += 2
-    return out
-
-
-def lock_owner():
-    return {
-        'pid': os.getpid(),
-        'time': time.time(),
+// repr(float)
+function pyFloatRepr(x) {
+  if (Number.isNaN(x)) return 'nan';
+  if (!Number.isFinite(x)) return x > 0 ? 'inf' : '-inf';
+  if (x === 0) return Object.is(x, -0) ? '-0.0' : '0.0';
+  const [mant, e] = x.toExponential().split('e');
+  const exp = Number(e);
+  const neg = mant[0] === '-';
+  const digits = mant.replace(/[-.]/g, '');
+  let out;
+  if (exp >= -4 && exp < 16) {
+    if (exp >= 0) {
+      const ip = digits.slice(0, exp + 1).padEnd(exp + 1, '0');
+      const fp = digits.slice(exp + 1) || '0';
+      out = ip + '.' + fp;
+    } else {
+      out = '0.' + '0'.repeat(-exp - 1) + digits;
     }
+  } else {
+    const m = digits.length > 1 ? digits[0] + '.' + digits.slice(1) : digits;
+    out = m + 'e' + (exp < 0 ? '-' : '+') + String(Math.abs(exp)).padStart(2, '0');
+  }
+  return (neg ? '-' : '') + out;
+}
 
+// json.dumps(obj, indent=2) for values that came out of JSON.parse:
+// ensure_ascii escapes, Python float repr, integer text kept as integers.
+function pyNum(x) {
+  if (Number.isInteger(x) && Math.abs(x) < 1e21) return String(x);
+  if (Number.isNaN(x)) return 'NaN';
+  if (!Number.isFinite(x)) return x > 0 ? 'Infinity' : '-Infinity';
+  return pyFloatRepr(x);
+}
+function pyStr(s) {
+  return JSON.stringify(s).replace(/[\u007f-\uffff]/g, (c) =>
+    '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+function pyDumps(v, ind = '') {
+  if (v === null || v === undefined) return 'null';
+  if (typeof v === 'boolean') return v ? 'true' : 'false';
+  if (typeof v === 'number') return pyNum(v);
+  if (typeof v === 'string') return pyStr(v);
+  const inner = ind + '  ';
+  if (Array.isArray(v)) {
+    if (!v.length) return '[]';
+    return '[\n' + v.map((x) => inner + pyDumps(x, inner)).join(',\n') + '\n' + ind + ']';
+  }
+  const keys = Object.keys(v);
+  if (!keys.length) return '{}';
+  return '{\n' + keys.map((k) => inner + pyStr(k) + ': ' + pyDumps(v[k], inner)).join(',\n') +
+    '\n' + ind + '}';
+}
 
-def acquire_lock(timeout):
-    """Serialize access to the bridge's single query/reply files."""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            os.mkdir(LOCK_DIR)
-            try:
-                with open(os.path.join(LOCK_DIR, 'owner.json'), 'w') as f:
-                    json.dump(lock_owner(), f)
-            except OSError:
-                pass
-            return True
-        except FileExistsError:
-            # If a previous CLI was killed mid-request, clear an old lock.
-            try:
-                st = os.stat(LOCK_DIR)
-                if time.time() - st.st_mtime > max(30, timeout * 2):
-                    try:
-                        os.unlink(os.path.join(LOCK_DIR, 'owner.json'))
-                    except OSError:
-                        pass
-                    os.rmdir(LOCK_DIR)
-                    continue
-            except OSError:
-                pass
-            time.sleep(0.05)
-    return False
+// ---- args -----------------------------------------------------------------
 
+function coerce(v) {
+  // Coerce a CLI string into int/float/bool/null where it makes sense.
+  const l = v.toLowerCase();
+  if (l === 'true' || l === 'false') return l === 'true';
+  if (l === 'null' || l === 'none') return null;
+  if (/^-?(0|[1-9]\d*)$/.test(v) && v !== '-0') return Number(v);
+  const f = pyFloat(v);
+  if (f !== null) return f;
+  return v;
+}
 
-def release_lock():
-    try:
-        os.unlink(os.path.join(LOCK_DIR, 'owner.json'))
-    except OSError:
-        pass
-    try:
-        os.rmdir(LOCK_DIR)
-    except OSError:
-        pass
+function parseKvArgs(extra) {
+  // Turn ['--src', 'gps', '--limit', '20'] into {src:'gps', limit:20}.
+  const out = {};
+  let i = 0;
+  while (i < extra.length) {
+    const tok = extra[i];
+    if (!tok.startsWith('--')) throw new UsageExit(`unexpected positional arg: ${tok}`, 1);
+    const key = tok.slice(2);
+    const eq = key.indexOf('=');
+    if (eq >= 0) {
+      out[key.slice(0, eq)] = coerce(key.slice(eq + 1));
+      i += 1;
+      continue;
+    }
+    if (i + 1 >= extra.length) { // boolean flag with no value
+      out[key] = true;
+      i += 1;
+      continue;
+    }
+    const nxt = extra[i + 1];
+    if (nxt.startsWith('--')) {
+      out[key] = true;
+      i += 1;
+    } else {
+      out[key] = coerce(nxt);
+      i += 2;
+    }
+  }
+  return out;
+}
 
+// Mirrors the argparse setup of the Python original: global options are only
+// recognised before the first positional; from <provider> on, everything
+// after <provider> [<method>] is passed through untouched as provider args.
+const OPTS = {
+  '--raw': 'str', '--timeout': 'float', '--watch': 'float',
+  '--json': 'flag', '--quiet': 'flag', '--help': 'flag',
+};
+const USAGE = `usage: vibe-data [--raw RAW] [--timeout TIMEOUT] [--watch WATCH] [--json]
+                 [--quiet] [--help]
+                 [provider] [method] ...`;
 
-def write_query(payload):
-    req_id = payload.get('reqId') or str(uuid.uuid4())
-    tmp = f'{QUERY_PATH}.{req_id}.{os.getpid()}.tmp'
-    with open(tmp, 'w') as f:
-        json.dump(payload, f)
-    os.rename(tmp, QUERY_PATH)
+function usageError(msg) {
+  return new UsageExit(`${USAGE}\nvibe-data: error: ${msg}`, 2);
+}
 
+function matchOpt(tok) {
+  // -> [optionName, explicitValue|undefined] or null for "not an option"
+  if (tok === '-h') return ['--help', undefined];
+  if (!tok.startsWith('--')) return null;
+  const eq = tok.indexOf('=');
+  const name = eq >= 0 ? tok.slice(0, eq) : tok;
+  const val = eq >= 0 ? tok.slice(eq + 1) : undefined;
+  if (OPTS[name]) return [name, val];
+  const hits = Object.keys(OPTS).filter((o) => o.startsWith(name));
+  if (hits.length === 1) return [hits[0], val];
+  if (hits.length > 1) {
+    throw usageError(`ambiguous option: ${name} could match ${hits.join(', ')}`);
+  }
+  return null;
+}
 
-def wait_reply(req_id, timeout, quiet):
-    """Poll REPLY_PATH for a payload matching req_id."""
-    deadline = time.time() + timeout
-    spin = ['|', '/', '-', '\\']
-    spi = 0
-    while time.time() < deadline:
-        if os.path.exists(REPLY_PATH):
-            try:
-                with open(REPLY_PATH, 'r') as f:
-                    payload = json.load(f)
-            except (json.JSONDecodeError, OSError):
-                time.sleep(0.05)
-                continue
-            if payload.get('reqId') == req_id:
-                try:
-                    os.unlink(REPLY_PATH)
-                except OSError:
-                    pass
-                if not quiet and sys.stderr.isatty():
-                    sys.stderr.write('\r \r')
-                return payload
-        if not quiet and sys.stderr.isatty():
-            sys.stderr.write(f'\r{spin[spi % 4]} waiting…')
-            sys.stderr.flush()
-            spi += 1
-        time.sleep(0.1)
-    if not quiet and sys.stderr.isatty():
-        sys.stderr.write('\r \r')
-    return None
+function looksPositional(tok) {
+  if (!tok.startsWith('-') || tok === '-') return true;
+  if (/^-\d+$|^-\d*\.\d+$/.test(tok)) return true; // negative number
+  if (tok.includes(' ')) return true;
+  return false;
+}
 
+function parseArgs(argv) {
+  const a = { provider: null, method: null, raw: null, timeout: 5.0, watch: 0.0,
+              json: false, quiet: false, help: false, extra: [] };
+  const unknown = [];
+  let i = 0;
+  let pos = null; // index where positionals start
+  while (i < argv.length) {
+    const tok = argv[i];
+    if (tok === '--') { pos = i + 1; break; }
+    const m = matchOpt(tok);
+    if (!m) {
+      if (looksPositional(tok)) { pos = i; break; }
+      unknown.push(tok);
+      i += 1;
+      continue;
+    }
+    const [name, val] = m;
+    const kind = OPTS[name];
+    const key = name.slice(2);
+    if (kind === 'flag') {
+      if (val !== undefined) throw usageError(`argument ${name === '--help' ? '--help/-h' : name}: ignored explicit argument '${val}'`);
+      a[key] = true;
+      i += 1;
+      continue;
+    }
+    let v = val;
+    if (v === undefined) {
+      const nxt = argv[i + 1];
+      if (nxt === undefined || nxt === '--' || !looksPositional(nxt) || matchOpt(nxt)) {
+        throw usageError(`argument ${name}: expected one argument`);
+      }
+      v = nxt;
+      i += 2;
+    } else {
+      i += 1;
+    }
+    if (kind === 'float') {
+      const f = pyFloat(v);
+      if (f === null) throw usageError(`argument ${name}: invalid float value: '${v}'`);
+      a[key] = f;
+    } else {
+      a[key] = v;
+    }
+  }
+  if (pos !== null) {
+    // argparse drops the first '--'; every token after it is positional.
+    let rest = argv.slice(pos);
+    let literal = pos > 0 && argv[pos - 1] === '--';
+    let dd = literal ? -1 : rest.indexOf('--');
+    if (dd >= 0) rest.splice(dd, 1);
+    const isPos = (k) => literal || (dd >= 0 && k >= dd) || looksPositional(rest[k]);
+    let j = 0;
+    if (j < rest.length) a.provider = rest[j++];
+    if (j < rest.length && isPos(j)) a.method = rest[j++];
+    a.extra = rest.slice(j);
+  }
+  if (unknown.length) throw usageError(`unrecognized arguments: ${unknown.join(' ')}`);
+  return a;
+}
 
-def fmt_data(data, as_json):
-    if as_json:
-        return json.dumps(data, indent=2)
-    if data is None:
-        return ''
-    if isinstance(data, str):
-        return data
-    return json.dumps(data, indent=2)
+// ---- lock + files ---------------------------------------------------------
 
-
-def one_shot(args):
-    if args.raw:
-        try:
-            query_body = json.loads(args.raw)
-        except json.JSONDecodeError as e:
-            print(f'bad --raw JSON: {e}', file=sys.stderr)
-            return 2
-        query_body['reqId'] = str(uuid.uuid4())
-    else:
-        if not args.provider or not args.method:
-            print('usage: vibe-data <provider> <method> [--key val ...]',
-                  file=sys.stderr)
-            return 2
-        query_body = {
-            'reqId': str(uuid.uuid4()),
-            'provider': args.provider,
-            'method': args.method,
-            'args': parse_kv_args(args.extra),
+async function acquireLock(timeout) {
+  // Serialize access to the bridge's single query/reply files.
+  const deadline = now() + timeout;
+  while (now() < deadline) {
+    try {
+      fs.mkdirSync(LOCK_DIR);
+      try {
+        fs.writeFileSync(OWNER_PATH, JSON.stringify({ pid: process.pid, time: now() }));
+      } catch {}
+      return true;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      // If a previous CLI was killed mid-request, clear an old lock.
+      try {
+        const st = fs.statSync(LOCK_DIR);
+        if (now() - st.mtimeMs / 1000 > Math.max(30, timeout * 2)) {
+          try { fs.unlinkSync(OWNER_PATH); } catch {}
+          fs.rmdirSync(LOCK_DIR);
+          continue;
         }
+      } catch {}
+      await sleep(0.05);
+    }
+  }
+  return false;
+}
 
-    if not acquire_lock(args.timeout):
-        print(f'timeout waiting for bridge lock after {args.timeout}s',
-              file=sys.stderr)
-        return 1
-    try:
-        write_query(query_body)
-        reply = wait_reply(query_body['reqId'], args.timeout, args.quiet)
-        if reply is None:
-            print(f'timeout after {args.timeout}s', file=sys.stderr)
-            return 1
-    finally:
-        release_lock()
+let lockHeld = false;
+function releaseLock() {
+  lockHeld = false;
+  try { fs.unlinkSync(OWNER_PATH); } catch {}
+  try { fs.rmdirSync(LOCK_DIR); } catch {}
+}
 
-    if args.json:
-        print(json.dumps(reply, indent=2))
-        return 0 if reply.get('ok') else 1
+function writeQuery(payload) {
+  const reqId = payload.reqId || randomUUID();
+  const tmp = `${QUERY_PATH}.${reqId}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(payload));
+  fs.renameSync(tmp, QUERY_PATH);
+}
 
-    if not reply.get('ok'):
-        print(reply.get('error') or 'unknown error', file=sys.stderr)
-        return 1
-    out = fmt_data(reply.get('data'), args.json)
-    if out:
-        print(out)
-    return 0
+async function waitReply(reqId, timeout, quiet) {
+  // Poll REPLY_PATH for a payload matching reqId.
+  const deadline = now() + timeout;
+  const spin = ['|', '/', '-', '\\'];
+  const tty = !quiet && process.stderr.isTTY;
+  let spi = 0;
+  while (now() < deadline) {
+    if (fs.existsSync(REPLY_PATH)) {
+      let payload;
+      try {
+        payload = JSON.parse(fs.readFileSync(REPLY_PATH, 'utf8'));
+      } catch {
+        await sleep(0.05);
+        continue;
+      }
+      if (payload && payload.reqId === reqId) {
+        try { fs.unlinkSync(REPLY_PATH); } catch {}
+        if (tty) process.stderr.write('\r \r');
+        return payload;
+      }
+    }
+    if (tty) process.stderr.write(`\r${spin[spi % 4]} waiting…`);
+    spi += 1;
+    await sleep(0.1);
+  }
+  if (tty) process.stderr.write('\r \r');
+  return null;
+}
 
+function fmtData(data) {
+  if (data === null || data === undefined) return '';
+  if (typeof data === 'string') return data;
+  return pyDumps(data);
+}
 
-def main():
-    ap = argparse.ArgumentParser(add_help=False)
-    ap.add_argument('provider', nargs='?')
-    ap.add_argument('method', nargs='?')
-    ap.add_argument('--raw')
-    ap.add_argument('--timeout', type=float, default=5.0)
-    ap.add_argument('--watch', type=float, default=0.0)
-    ap.add_argument('--json', action='store_true')
-    ap.add_argument('--quiet', action='store_true')
-    ap.add_argument('--help', '-h', action='store_true')
-    ap.add_argument('extra', nargs=argparse.REMAINDER)
+async function oneShot(args) {
+  let queryBody;
+  if (args.raw) {
+    try {
+      queryBody = JSON.parse(args.raw);
+    } catch (e) {
+      errln(`bad --raw JSON: ${e.message}`);
+      return 2;
+    }
+    if (!queryBody || typeof queryBody !== 'object' || Array.isArray(queryBody)) {
+      errln('bad --raw JSON: not an object');
+      return 1;
+    }
+    queryBody.reqId = randomUUID();
+  } else {
+    if (!args.provider || !args.method) {
+      errln('usage: vibe-data <provider> <method> [--key val ...]');
+      return 2;
+    }
+    queryBody = {
+      reqId: randomUUID(),
+      provider: args.provider,
+      method: args.method,
+      args: parseKvArgs(args.extra),
+    };
+  }
 
-    args = ap.parse_args()
+  if (!(await acquireLock(args.timeout))) {
+    errln(`timeout waiting for bridge lock after ${pyFloatRepr(args.timeout)}s`);
+    return 1;
+  }
+  lockHeld = true;
+  let reply;
+  try {
+    writeQuery(queryBody);
+    reply = await waitReply(queryBody.reqId, args.timeout, args.quiet);
+    if (reply === null) {
+      errln(`timeout after ${pyFloatRepr(args.timeout)}s`);
+      return 1;
+    }
+  } finally {
+    releaseLock();
+  }
 
-    if args.help:
-        print(__doc__)
-        return 0
+  if (args.json) {
+    console.log(pyDumps(reply));
+    return reply.ok ? 0 : 1;
+  }
+  if (!reply.ok) {
+    errln(reply.error || 'unknown error');
+    return 1;
+  }
+  const out = fmtData(reply.data);
+  if (out) console.log(out);
+  return 0;
+}
 
-    if args.watch > 0:
-        try:
-            while True:
-                rc = one_shot(args)
-                if rc != 0:
-                    print(f'(exit {rc})', file=sys.stderr)
-                time.sleep(args.watch)
-        except KeyboardInterrupt:
-            return 0
+async function main() {
+  let args;
+  try {
+    args = parseArgs(process.argv.slice(2));
+  } catch (e) {
+    if (e instanceof UsageExit) { errln(e.message); return e.code; }
+    throw e;
+  }
+  if (args.help) {
+    console.log(DOC);
+    return 0;
+  }
 
-    return one_shot(args)
+  let watching = false;
+  // Ctrl-C: drop the bridge lock; a watch loop ends with 0, a one-shot dies
+  // by SIGINT like the Python original did.
+  process.on('SIGINT', () => {
+    if (lockHeld) releaseLock();
+    if (watching) process.exit(0);
+    process.removeAllListeners('SIGINT');
+    process.kill(process.pid, 'SIGINT');
+  });
 
+  if (args.watch > 0) {
+    watching = true;
+    for (;;) {
+      const rc = await oneShot(args);
+      if (rc !== 0) errln(`(exit ${rc})`);
+      await sleep(args.watch);
+    }
+  }
+  return oneShot(args);
+}
 
-if __name__ == '__main__':
-    sys.exit(main())
+main().then((rc) => { process.exitCode = rc; }, (e) => {
+  if (e instanceof UsageExit) { errln(e.message); process.exitCode = e.code; return; }
+  if (lockHeld) releaseLock();
+  errln(`vibe-data: ${e && e.message || e}`);
+  process.exitCode = 1;
+});

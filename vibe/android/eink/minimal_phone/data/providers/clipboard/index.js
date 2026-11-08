@@ -1,7 +1,7 @@
 // Clipboard provider for the claude_bridge CLI.
 //
-//   python3 scripts/vibe-data clipboard get
-//   python3 scripts/vibe-data --raw '{"provider":"clipboard","method":"set","args":{"text":"hi"}}'
+//   node scripts/vibe-data clipboard get
+//   node scripts/vibe-data --raw '{"provider":"clipboard","method":"set","args":{"text":"hi"}}'
 //
 // Exists so a shell-side caller can hand a long string (an OAuth code, a URL)
 // to a program running in the terminal without typing it key by key.

@@ -32,7 +32,7 @@ function usage() {
   console.error(`usage: food-nearby.mjs [--lat N --lon N] [--date YYYY-MM-DD] [--radius M] [--city slug] [--hood slug] [--slug slug] [--limit N] [--write]
 
 Defaults:
-  lat/lon  from python3 scripts/vibe-data location get
+  lat/lon  from node scripts/vibe-data location get
   date     local date
   radius   900
   city     san-francisco
@@ -79,7 +79,7 @@ function distanceMeters(aLat, aLon, bLat, bLon) {
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 function getLocation() {
-  const p = spawnSync("python3", ["scripts/vibe-data", "location", "get", "--timeout", "10"], {
+  const p = spawnSync(process.execPath, ["scripts/vibe-data", "--timeout", "10", "location", "get"], {
     cwd: ROOT,
     encoding: "utf8"
   });

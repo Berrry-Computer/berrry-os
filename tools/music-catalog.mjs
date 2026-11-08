@@ -1,0 +1,114 @@
+#!/usr/bin/env node
+// Regenerate apps/media/music@full/catalog.js from archive.org metadata.
+//
+// Every album below is a CC0 or public-domain-marked recording on archive.org;
+// tracks become direct download URLs that Android MediaPlayer streams as-is.
+// Usage: node tools/music-catalog.mjs   (writes the catalog.js in place)
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const OUT = path.join(ROOT, 'vibe/android/eink/minimal_phone/apps/media/music@full/catalog.js');
+
+async function meta(i) {
+  const res = await fetch('https://archive.org/metadata/' + i);
+  if (!res.ok) throw new Error(`archive.org/metadata/${i}: HTTP ${res.status}`);
+  return res.json();
+}
+
+const mp3s = (j) => j.files.filter((f) => f.name.toLowerCase().endsWith('.mp3'));
+
+// urllib.parse.quote(name): keep letters, digits, _.-~ and '/'.
+const quote = (s) => encodeURIComponent(s)
+  .replace(/%2F/g, '/')
+  .replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+
+const url = (i, name) => `https://archive.org/download/${i}/${quote(name)}`;
+
+function secs(l) {
+  if (!l) return 0;
+  if (l.includes(':')) {
+    let s = 0;
+    for (const x of l.split(':')) s = s * 60 + Number(x);
+    return Math.trunc(s);
+  }
+  return Math.trunc(Number(l));
+}
+
+// Two Goldberg derivatives carry mangled camel-case names on archive.org.
+const RENAME = {
+  'KimikoIshizaka-J.s.Bach--open-GoldbergVariationsBwv988piano-30Variatio30A1Clav.Quodlibet': 'Variatio 30 a 1 Clav. Quodlibet',
+  'KimikoIshizaka-J.s.Bach--open-GoldbergVariationsBwv988piano-31AriaDaCapoEFine': 'Aria da Capo e Fine',
+};
+
+function clean(n) {
+  n = n.replace(/\.mp3$/i, '');
+  if (n.includes(' - ')) n = n.slice(n.lastIndexOf(' - ') + 3); // "Artist - Work - 01 Aria"
+  n = n.replace(/^\d+[\s._-]+/, ''); // leading track number
+  n = n.replace(/_/g, ' ').trim();
+  return RENAME[n] ?? n;
+}
+
+const album = (id, title, composer, artist, license, items, tracks) => ({
+  id, title, composer, artist, license,
+  source: items.map((i) => 'archive.org/details/' + i).join(', '), tracks,
+});
+
+async function whole(ident) {
+  return mp3s(await meta(ident)).map((f) =>
+    ({ name: clean(f.name), url: url(ident, f.name), secs: secs(f.length) }));
+}
+
+const albums = [];
+albums.push(album('goldberg', 'Goldberg Variations', 'J. S. Bach', 'Kimiko Ishizaka, piano', 'CC0',
+  ['OpenGoldbergVariations'], await whole('OpenGoldbergVariations')));
+const FUGUE = 'pandacd-715-js-bach-the-art-of-the-fugue-kunst-der-fuge-bwv-1080';
+albums.push(album('artoffugue', 'The Art of Fugue', 'J. S. Bach', 'Kimiko Ishizaka, piano', 'CC0',
+  [FUGUE], await whole(FUGUE)));
+
+const CHOPIN = 'musopen-chopin';
+const fs_ = new Map(mp3s(await meta(CHOPIN)).map((f) => [f.name, f]));
+const pick = [['Nocturne Op. 9 no. 2 in E flat major.mp3', 'Nocturne Op. 9 No. 2'],
+  ['Fantasie Impromptu Op. 66.mp3', 'Fantaisie-Impromptu Op. 66'],
+  ['Waltz Op. 64 no. 1 in D flat major.mp3', 'Minute Waltz Op. 64 No. 1'],
+  ['Waltz Op. 64 no. 2 in C sharp minor.mp3', 'Waltz Op. 64 No. 2'],
+  ['Prelude Op. 28 no. 15.mp3', 'Raindrop Prelude Op. 28 No. 15'],
+  ['Ballade no. 1 - Op. 23.mp3', 'Ballade No. 1 Op. 23'],
+  ['PolonaiseOp.53InAFlatMajorheroic.mp3', 'Heroic Polonaise Op. 53'],
+  ['Nocturne Op. 27 no. 1 in C sharp minor.mp3', 'Nocturne Op. 27 No. 1'],
+  ['NocturneOp27No2.mp3', 'Nocturne Op. 27 No. 2'],
+  ['Grande Valse Brilliante Op.18 In E flat major.mp3', 'Grande Valse Brillante Op. 18'],
+  ['Nocturne Op. 48 no. 1 in C minor.mp3', 'Nocturne Op. 48 No. 1'],
+  ['Waltz Op. 69 no. 1 in A flat major.mp3', 'Waltz Op. 69 No. 1'],
+  ['Mazurka Op. 17 no. 4 in A minor.mp3', 'Mazurka Op. 17 No. 4'],
+  ['Fantasy Op. 49 in F minor.mp3', 'Fantaisie Op. 49']];
+const tr = [];
+for (const [n, t] of pick) {
+  if (!fs_.has(n)) {
+    process.stderr.write(`missing in ${CHOPIN}: ${n}\n`);
+    process.exit(1);
+  }
+  tr.push({ name: t, url: url(CHOPIN, n), secs: secs(fs_.get(n).length) });
+}
+albums.push(album('chopin', 'Chopin Favourites', 'Frederic Chopin', 'Musopen recordings', 'CC0', [CHOPIN], tr));
+
+const beet = [];
+for (const f of mp3s(await meta('MoonlightSonata_845'))) {
+  beet.push({ name: 'Moonlight Sonata, III. Presto agitato', url: url('MoonlightSonata_845', f.name), secs: secs(f.length) });
+}
+for (const f of mp3s(await meta('SymphonyNo.5'))) {
+  beet.push({ name: 'Symphony No. 5, I. Allegro con brio', url: url('SymphonyNo.5', f.name), secs: secs(f.length) });
+}
+albums.push(album('beethoven', 'Moonlight Sonata, Symphony No. 5', 'Beethoven', 'Paul Pitman, Musopen', 'Public domain',
+  ['MoonlightSonata_845', 'SymphonyNo.5'], beet));
+
+const out = `// Public-domain streaming catalogue for app.music. Every track is a direct
+// archive.org download URL for a CC0 / public-domain recording, played through
+// MediaPlayer.setDataSource(url). Generated by tools/music-catalog.mjs from the
+// archive.org metadata API (identifiers in each album's \`source\`).
+// Attribution: NOTICE.md ("Public-domain music catalogue").
+module.exports = ${JSON.stringify(albums, null, 2)};
+`;
+fs.writeFileSync(OUT, out);
+console.log(`${path.relative(ROOT, OUT)}: ${albums.length} albums, ${albums.reduce((n, a) => n + a.tracks.length, 0)} tracks`);

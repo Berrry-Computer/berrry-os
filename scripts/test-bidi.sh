@@ -2,7 +2,7 @@
 # Conformance test for engine/bidi.c (UAX #9) on the host (macOS or Linux):
 # runs Unicode's BidiTest.txt and BidiCharacterTest.txt, for the Unicode
 # version engine/bidi_tables.h was generated from, through
-# engine/tests/bidi_test.c, and checks that tools/gen-bidi-tables.py still
+# engine/tests/bidi_test.c, and checks that tools/gen-bidi-tables.mjs still
 # produces the checked-in header from the same data.
 #
 #   bash scripts/test-bidi.sh            # fetches the UCD files once
@@ -21,9 +21,9 @@ for f in extracted/DerivedBidiClass.txt BidiBrackets.txt UnicodeData.txt BidiTes
 done
 
 OUT="${TMPDIR:-/tmp}/bidi_test"
-python3 -I "$ROOT/tools/gen-bidi-tables.py" "$UCD_DIR" > "$OUT.tables.h"
+node "$ROOT/tools/gen-bidi-tables.mjs" "$UCD_DIR" > "$OUT.tables.h"
 cmp -s "$OUT.tables.h" "$ROOT/engine/bidi_tables.h" ||
-    { echo "engine/bidi_tables.h is stale: regenerate it with tools/gen-bidi-tables.py" >&2; exit 1; }
+    { echo "engine/bidi_tables.h is stale: regenerate it with tools/gen-bidi-tables.mjs" >&2; exit 1; }
 
 ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -I "$ROOT/engine" -o "$OUT" \
     "$ROOT/engine/tests/bidi_test.c" "$ROOT/engine/bidi.c"

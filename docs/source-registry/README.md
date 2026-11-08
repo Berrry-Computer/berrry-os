@@ -256,7 +256,7 @@ node scripts/food-nearby.mjs --radius 1200 --city san-francisco --hood soma --sl
 Default location comes from:
 
 ```
-python3 scripts/vibe-data location get
+node scripts/vibe-data location get
 ```
 
 Output contract:

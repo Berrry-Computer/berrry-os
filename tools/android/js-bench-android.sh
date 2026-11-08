@@ -57,4 +57,4 @@ for r in $(seq 1 "$RUNS"); do
 done
 if grep JSBENCH_ERR "$LOG"; then exit 1; fi
 "${A[@]}" shell "getprop ro.product.model; getprop ro.build.version.release" </dev/null | tr -d '\r' | paste -sd' ' -
-python3 "$ROOT/tools/android/js-bench-summary.py" "$LOG"
+node "$ROOT/tools/android/js-bench-summary.mjs" "$LOG"
