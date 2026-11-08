@@ -150,6 +150,20 @@ function runEsm() {
   if (globalThis.Bun) globalThis.Bun.isStandaloneExecutable = true;
   process.env.DISABLE_AUTOUPDATER = process.env.DISABLE_AUTOUPDATER || '1';
   process.env.USE_BUILTIN_RIPGREP = process.env.USE_BUILTIN_RIPGREP || '0';
+  fastBundleLoader();
+  // V8 code cache for the ~850 chunks an interactive start compiles, in node's
+  // default dir (os.tmpdir(): $PREFIX/tmp on Android, the chroot's /tmp on the
+  // Kindle). Node writes it only at a clean exit and a session usually dies by
+  // signal, so flush once startup has settled. CLAUDE_NODE_COMPILE_CACHE=0
+  // turns it off, =<dir> moves it.
+  const ccDir = process.env.CLAUDE_NODE_COMPILE_CACHE;
+  if (ccDir !== '0' && typeof Module.enableCompileCache === 'function') {
+    try {
+      Module.enableCompileCache(ccDir || undefined);
+      const ms = Number(process.env.CLAUDE_NODE_COMPILE_CACHE_FLUSH_MS || 20000);
+      if (ms > 0 && Module.flushCompileCache) setTimeout(() => Module.flushCompileCache(), ms).unref();
+    } catch (_) {}
+  }
   const url = require('url');
   (async () => {
     await import(url.pathToFileURL(path.join(BUNDLE, 'cli.mjs')).href);
@@ -157,6 +171,33 @@ function runEsm() {
     process.stderr.write((e && e.stack) || String(e));
     process.stderr.write('\n');
     process.exit(1);
+  });
+}
+
+// Chunks import each other by absolute path into bundle/: all ESM, no
+// symlinks, no package.json scopes to consult. Node's default resolve + load
+// still stats, realpaths and walks for a package.json on every one of ~850
+// modules; on the Kindle that was ~40% of the CPU to first paint (64s -> 46s
+// without it). CLAUDE_NODE_FAST_LOADER=0 turns it off.
+function fastBundleLoader() {
+  if (process.env.CLAUDE_NODE_FAST_LOADER === '0' || typeof Module.registerHooks !== 'function') return;
+  const { pathToFileURL, fileURLToPath } = require('url');
+  const root = BUNDLE + '/';
+  const urlRoot = pathToFileURL(root).href;
+  Module.registerHooks({
+    resolve(spec, ctx, next) {
+      if (spec.endsWith('.js')) {
+        if (spec.startsWith(urlRoot)) return { url: spec, format: 'module', shortCircuit: true };
+        if (spec.startsWith(root)) return { url: pathToFileURL(spec).href, format: 'module', shortCircuit: true };
+      }
+      return next(spec, ctx);
+    },
+    load(url, ctx, next) {
+      if (url.startsWith(urlRoot) && url.endsWith('.js')) {
+        return { format: 'module', source: fs.readFileSync(fileURLToPath(url), 'utf8'), shortCircuit: true };
+      }
+      return next(url, ctx);
+    },
   });
 }
 
