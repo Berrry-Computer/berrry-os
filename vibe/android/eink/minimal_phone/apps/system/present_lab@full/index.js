@@ -17,7 +17,7 @@ var DEMOS = [
   { title: 'Storm', action: 'Deal',
     copy: 'Deal collapses the table into one stack and fans it back. Drag is a loupe, tap cuts the deck, and the readout toggles the 16368-card stress run.' },
   { title: 'Portal', action: 'Warp',
-    copy: 'A live GLSL layer: the render worker re-runs it every vsync on its own clock. Drag to steer, pinch to zoom, Warp to jump the phase.' }
+    copy: 'A live GLSL layer: the render worker re-runs it every vsync on its own clock. Drag to steer, pinch to zoom, Warp to jump.' }
 ];
 
 // A compositor demo only means anything if the things it moves are the things
