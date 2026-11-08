@@ -18,7 +18,7 @@ mkdir -p "$ROOT/build"
 # unchanged work. A fresh mktemp tree per run rebuilt all of Fx on every app
 # build and left ~200 MB behind each time.
 PROBE_SOURCE="$ROOT/build/ios-fx-native-${1:-native}"
-INPUTS="$( { echo "$FX_REV"; "$FX_ZIG" version; cat "$0" "$ROOT/tools/ios/prepare-fx-zig-library.py" \
+INPUTS="$( { echo "$FX_REV"; "$FX_ZIG" version; cat "$0" "$ROOT/tools/ios/prepare-fx-zig-library.mjs" \
   "$ROOT"/tools/ios/patches/fx-*.patch "$ROOT"/tools/ios/patches/zig-ios-*.patch \
   "$ROOT/tools/ios/fx/embedded_process.zig"; } | shasum -a 256)"
 if [[ "$(cat "$PROBE_SOURCE/.berrry-inputs" 2>/dev/null)" != "$INPUTS" ]]; then
@@ -41,7 +41,7 @@ if [[ "$(cat "$PROBE_SOURCE/.berrry-inputs" 2>/dev/null)" != "$INPUTS" ]]; then
     src/ui/shell_runtime.zig src/ui/resize_runtime.zig src/core/app/app_lifecycle.zig \
     src/core/auth/login_flow.zig src/core/auth/grok_oauth.zig src/core/cli/cli_surface.zig src/core/workspace/pathing.zig \
     src/core/execution/process_tree.zig
-  python3 "$ROOT/tools/ios/prepare-fx-zig-library.py" "$(dirname "$FX_ZIG")/lib" "$PROBE_SOURCE/zig-lib"
+  node "$ROOT/tools/ios/prepare-fx-zig-library.mjs" "$(dirname "$FX_ZIG")/lib" "$PROBE_SOURCE/zig-lib"
   printf '%s\n' "$INPUTS" > "$PROBE_SOURCE/.berrry-inputs"
 fi
 cd "$PROBE_SOURCE"
@@ -50,7 +50,7 @@ if [[ "${1:-}" == embedded-host ]]; then
   clang -Wall -Wextra -Werror "$ROOT/tools/ios/probe-fx-embedded.c" \
     -o "$ROOT/build/probe-fx-embedded"
   "$ROOT/build/probe-fx-embedded" "$PROBE_SOURCE/zig-out/lib/libfx-embedded.dylib"
-  python3 "$ROOT/tools/ios/probe-fx-acp.py" "$PROBE_SOURCE/zig-out/lib/libfx-embedded.dylib"
+  node "$ROOT/tools/ios/probe-fx-acp.mjs" "$PROBE_SOURCE/zig-out/lib/libfx-embedded.dylib"
   exit
 fi
 FX_SDK=iphoneos

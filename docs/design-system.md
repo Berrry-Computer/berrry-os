@@ -36,7 +36,7 @@ Kindle, iOS, all on the shared QuickJS engine), with a real bold weight:
 silently. The terminal/code face stays `ctx.setFont(size, 'mono')` (Hack /
 Droid Sans Mono). Inter ships in `testbed/fonts/` and is copied to
 `vibe/fonts/` by `scripts/fetch-fonts.sh`, to the Kindle extension by its
-builder, and into the iOS bundle by `tools/ios/prepare-font-resources.py`.
+builder, and into the iOS bundle by `tools/ios/prepare-font-resources.mjs`.
 
 One type scale, sizes in points (scaled with the screen like `PAD`/`GAP`):
 

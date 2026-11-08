@@ -105,4 +105,29 @@ if [ "$MODE" = seed ]; then
   cp "$OUT" "$SEEDFILE"
   echo "seeded $SEEDFILE" >&2
 fi
-python3 -c "import json,sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True, indent=1))" "$OUT"
+# Canonical dump: keys sorted at every level, one-space indent, non-ASCII as
+# \uXXXX, so two runs diff cleanly. (Hand-rolled because JSON.stringify always
+# puts integer-like keys first, whatever order they are given in.)
+node -e '
+const esc = (s) => JSON.stringify(s).replace(/[\u007f-\uffff]/g,
+  (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+const num = (n) => {
+  if (Number.isInteger(n) || n === 0 || Math.abs(n) >= 1e-4) return String(n);
+  return n.toExponential().replace(/e([+-])(\d)$/, "e$10$2");  // 1e-7 -> 1e-07
+};
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+function dump(v, ind) {
+  const pad = " ".repeat(ind + 1), end = " ".repeat(ind);
+  if (v === null) return "null";
+  if (typeof v === "boolean") return String(v);
+  if (typeof v === "number") return num(v);
+  if (typeof v === "string") return esc(v);
+  if (Array.isArray(v)) {
+    if (!v.length) return "[]";
+    return "[\n" + v.map((x) => pad + dump(x, ind + 1)).join(",\n") + "\n" + end + "]";
+  }
+  const ks = Object.keys(v).sort(cmp);
+  if (!ks.length) return "{}";
+  return "{\n" + ks.map((k) => pad + esc(k) + ": " + dump(v[k], ind + 1)).join(",\n") + "\n" + end + "}";
+}
+console.log(dump(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")), 0));' "$OUT"

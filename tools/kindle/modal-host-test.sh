@@ -54,12 +54,11 @@ check() {  # check <label> <expected> <actual>
 # a pattern. A missing key reads as "-" rather than empty, so "never written"
 # and "written as empty" stay distinguishable.
 shared() {  # shared <key>   -- prints the value as compact JSON
-  python3 -c '
-import json,sys
-try: d=json.load(open(sys.argv[1]))
-except Exception: print("-"); raise SystemExit
-v=d.get(sys.argv[2],"-")
-print(v if isinstance(v,str) else json.dumps(v,separators=(",",":")))' "$T/state.shared.json" "$1"
+  node -e '
+let d;
+try { d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); } catch { console.log("-"); process.exit(0); }
+const v=Object.hasOwn(d,process.argv[2]) ? d[process.argv[2]] : "-";
+console.log(typeof v==="string" ? v : JSON.stringify(v).replace(/[\u007f-\uffff]/g,c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0")))' "$T/state.shared.json" "$1"
 }
 
 # -- the child renders at all -------------------------------------------------

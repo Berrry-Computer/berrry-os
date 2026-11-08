@@ -264,8 +264,8 @@ static int listenLoopback(int *port) {
 }
 
 // Manual check against a server on the Mac (the simulator shares its
-// loopback): TEST_RUNNER_BERRRY_WASIX_MAC_PORT=8123 with
-// `python3 -m http.server 8123` running.
+// loopback): TEST_RUNNER_BERRRY_WASIX_MAC_PORT=8123 with an HTTP/1.0 server
+// running, e.g. `node -e "require('net').createServer(s=>s.once('data',()=>s.end('HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nok\n'))).listen(8123)"`.
 - (void)testHTTPGetAgainstMacServer {
     NSString *port = NSProcessInfo.processInfo.environment[@"BERRRY_WASIX_MAC_PORT"];
     if (!port) XCTSkip(@"set BERRRY_WASIX_MAC_PORT to a Mac-side HTTP server");

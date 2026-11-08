@@ -20,19 +20,19 @@ rustup target add wasm32-wasip1 --toolchain "$TOOLCHAIN" >/dev/null
 
 # name|crate|version|binary inside the crate|extra cargo flags|patched crates
 manifest_rows() {
-  python3 - "$ROOT/tools/ios/wasi-packages.json" <<'PY'
-import json, sys
-for name, p in sorted(json.load(open(sys.argv[1]))["packages"].items()):
-    b = p.get("build")
-    if not b: continue  # downloaded by `pkg install`, not built here
-    flags = []
-    if b.get("no_default_features"): flags.append("--no-default-features")
-    if b.get("features"): flags += ["--features", ",".join(b["features"])]
-    # Patched dependencies: crate@version@sha256@patch, same version as the lock.
-    patches = ",".join("@".join([c["crate"], c["version"], c["sha256"], c["patch"]])
-                       for c in b.get("patch_crates", []))
-    print("|".join([name, b["crate"], b["version"], b.get("bin", name), " ".join(flags), patches]))
-PY
+  node - "$ROOT/tools/ios/wasi-packages.json" <<'JS'
+const packages = JSON.parse(require('fs').readFileSync(process.argv[2], 'utf8')).packages;
+for (const name of Object.keys(packages).sort()) {
+  const b = packages[name].build;
+  if (!b) continue;  // downloaded by `pkg install`, not built here
+  const flags = [];
+  if (b.no_default_features) flags.push('--no-default-features');
+  if (b.features?.length) flags.push('--features', b.features.join(','));
+  // Patched dependencies: crate@version@sha256@patch, same version as the lock.
+  const patches = (b.patch_crates ?? []).map((c) => [c.crate, c.version, c.sha256, c.patch].join('@')).join(',');
+  console.log([name, b.crate, b.version, b.bin ?? name, flags.join(' '), patches].join('|'));
+}
+JS
 }
 
 want=("$@")

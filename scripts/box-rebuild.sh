@@ -62,6 +62,7 @@ VERSION_CODE="${VERSION_CODE:-$(cd "$REPO_DIR" && git rev-list --count "$SOURCE_
 VERSION_NAME="${VERSION_NAME:-$(cd "$REPO_DIR" && git describe --tags --always "$SOURCE_REF" 2>/dev/null || git rev-parse --short "$SOURCE_REF")}"
 
 API="https://ascii.dev/api/box/v1"
+BOX_FIELD="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/box-field.mjs"  # .box.<field> of an API reply
 AUTH=(-H "Authorization: Bearer $BOX_API_KEY")
 
 log() { printf '%s\n' "=== $* ==="; }
@@ -69,10 +70,8 @@ log() { printf '%s\n' "=== $* ==="; }
 # 1. resolve current IP (changes across stop/resume)
 log "looking up $BOX_BUILD_ID"
 INFO=$(curl -sS "$API/boxes/$BOX_BUILD_ID" "${AUTH[@]}")
-STATE=$(printf '%s' "$INFO" | python3 -c \
-  'import sys,json;print(json.load(sys.stdin).get("box",{}).get("state",""))')
-IP=$(printf '%s' "$INFO" | python3 -c \
-  'import sys,json;print(json.load(sys.stdin).get("box",{}).get("ip",""))')
+STATE=$(printf '%s' "$INFO" | node "$BOX_FIELD" state)
+IP=$(printf '%s' "$INFO" | node "$BOX_FIELD" ip)
 echo "state=$STATE  ip=$IP"
 
 case "$STATE" in

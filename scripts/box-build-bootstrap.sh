@@ -43,6 +43,7 @@ LOG="${LOG:-0}"
 FORK="${FORK:-1}"
 
 API="https://ascii.dev/api/box/v1"
+BOX_FIELD="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/box-field.mjs"  # .box.<field> of an API reply
 AUTH=(-H "Authorization: Bearer $BOX_API_KEY")
 TMUX_SESSION="vibe-pkgs-build"
 REMOTE_LOG="\$HOME/work/vibe-packages/last-build.log"
@@ -56,8 +57,7 @@ if [ "$FORK" = "1" ] && [ "$STATUS" != "1" ] && [ "$ATTACH" != "1" ] && [ "$LOG"
   FORK_RESP=$(curl -sS -X POST "$API/boxes/$BOX_PKGS_BASE_ID/fork" \
     "${AUTH[@]}" -H "Content-Type: application/json" \
     -d "{\"name\":\"vibe-pkgs-build-$(date +%s)\",\"ttlSeconds\":null}")
-  BOX_ID=$(printf '%s' "$FORK_RESP" | python3 -c \
-    'import sys,json;print(json.load(sys.stdin).get("box",{}).get("id",""))')
+  BOX_ID=$(printf '%s' "$FORK_RESP" | node "$BOX_FIELD" id)
   [ -n "$BOX_ID" ] || { echo "fork failed: $FORK_RESP"; exit 2; }
   echo "fork id: $BOX_ID"
   DELETE_AFTER=1
@@ -70,10 +70,8 @@ fi
 log "waiting for $BOX_ID"
 for i in $(seq 1 60); do
   INFO=$(curl -sS "$API/boxes/$BOX_ID" "${AUTH[@]}")
-  STATE=$(printf '%s' "$INFO" | python3 -c \
-    'import sys,json;print(json.load(sys.stdin).get("box",{}).get("state",""))')
-  IP=$(printf '%s' "$INFO" | python3 -c \
-    'import sys,json;print(json.load(sys.stdin).get("box",{}).get("ip",""))')
+  STATE=$(printf '%s' "$INFO" | node "$BOX_FIELD" state)
+  IP=$(printf '%s' "$INFO" | node "$BOX_FIELD" ip)
   case "$STATE" in
     idle|running) break ;;
     archived|archiving) echo "base box archived; disk is gone."; exit 2 ;;

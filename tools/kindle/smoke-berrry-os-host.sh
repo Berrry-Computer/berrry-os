@@ -270,7 +270,7 @@ DRAGPARENT="$SMOKE_ROOT/apps/smoke/dragparent@full/index.js"
 # Tiles are sorted by label, so Clock's hit id moves whenever an app is added:
 # render home once and read Clock's index from the saved list.
 run_runner route-home home "$HOME" > /dev/null
-clock_tile="$(python3 -c 'import json,sys; a=json.load(open(sys.argv[1]))["apps"]; print([x["spec"] for x in a].index("app.clock@full()"))' "$STATE_DIR/home.json")" \
+clock_tile="$(node -e 'const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).apps; const i=a.map(x=>x.spec).indexOf("app.clock@full()"); if (i<0) process.exit(1); console.log(i)' "$STATE_DIR/home.json")" \
   || fail "no Clock tile in $STATE_DIR/home.json"
 log="$(run_runner route-open home "$HOME" --hit-seq "app:$clock_tile")"
 expect_log "$log" "navigate=app.clock@full()"

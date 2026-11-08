@@ -949,7 +949,7 @@ final class SmokeTests: XCTestCase {
         let globe = app.buttons["Next keyboard"]
         if globe.exists { globe.press(forDuration:1) }
         let chinese = app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@ OR label CONTAINS %@", "简体", "Pinyin")).firstMatch
-        guard chinese.waitForExistence(timeout:5) else { throw XCTSkip("Run tools/ios/test-pinyin-keyboard.py to provision Pinyin temporarily") }
+        guard chinese.waitForExistence(timeout:5) else { throw XCTSkip("Run tools/ios/test-pinyin-keyboard.mjs to provision Pinyin temporarily") }
         chinese.tap()
         app.keyboards.keys["n"].tap(); app.keyboards.keys["i"].tap()
         let pending = XCTAttachment(screenshot:app.screenshot())

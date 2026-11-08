@@ -50,13 +50,13 @@ Notes:
   this file's provenance as unknown.
 - Inter is the UI font on every host since design round 4. `scripts/fetch-fonts.sh`
   copies it into `vibe/fonts/`, the Kindle extension builder into
-  `<ext>/fonts/`, and `tools/ios/prepare-font-resources.py` into the iOS bundle.
+  `<ext>/fonts/`, and `tools/ios/prepare-font-resources.mjs` into the iOS bundle.
   Its copyright line declares no Reserved Font Name.
 - `DroidSans.ttf` reports internal family name **Roboto**, not Droid Sans. The
   filename is legacy; the license (Apache-2.0) is the same either way.
 - The iOS bundle includes Droid Sans Mono plus the existing Noto Emoji, Noto
   Sans Symbols and Noto Sans Symbols 2 fallback faces, staged from `testbed/fonts/`
-  and `vibe/fonts/` by `tools/ios/prepare-font-resources.py`. Full Apache-2.0
+  and `vibe/fonts/` by `tools/ios/prepare-font-resources.mjs`. Full Apache-2.0
   and OFL-1.1 license texts plus font copyright notices from
   `tools/ios/font-licenses/` are copied into the bundle alongside the fonts.
   License text sources: https://www.apache.org/licenses/LICENSE-2.0.txt and

@@ -13,6 +13,7 @@ REPO_DIR="${REPO_DIR:-/sdcard/berry-os}"
 OUT="${OUT:-$REPO_DIR/vibe/data/agent-track/box-tmux.json}"
 BOX_SSH_KEY="${BOX_SSH_KEY:-/data/data/com.vibe.os/files/home/.ssh/id_ed25519}"
 API="https://ascii.dev/api/box/v1"
+BOX_FIELD="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/box-field.mjs"  # .box.<field> of an API reply
 
 for d in "$REPO_DIR/.box-state" "$HOME" /data/data/com.vibe.os/files/home; do
   [ -f "$d/box.env" ] && . "$d/box.env"
@@ -23,16 +24,17 @@ done
 
 write_json() {
   mkdir -p "$(dirname "$OUT")"
-  python3 -c 'import json,os,sys,time
-payload=json.loads(sys.argv[1])
-payload["ts"]=int(time.time()*1000)
-tmp=os.environ["OUT"]+".tmp"
-with open(tmp,"w") as f: json.dump(payload,f,separators=(",",":"))
-os.replace(tmp,os.environ["OUT"])' "$1"
+  node -e 'const fs=require("fs");
+const payload=JSON.parse(process.argv[1]);
+payload.ts=Date.now();
+if (process.env.OUT === undefined) throw new Error("OUT not set");
+const tmp=process.env.OUT+".tmp";
+fs.writeFileSync(tmp, JSON.stringify(payload).replace(/[\u007f-\uffff]/g,(c)=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0")));
+fs.renameSync(tmp, process.env.OUT)' "$1"
 }
 
 fail() {
-  msg=$(printf '%s' "$1" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')
+  msg=$(printf '%s' "$1" | node -e 'console.log(JSON.stringify(require("fs").readFileSync(0,"utf8")).replace(/[\u007f-\uffff]/g,(c)=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0")))')
   write_json "{\"ok\":false,\"error\":$msg}"
   printf '%s\n' "$1" >&2
   exit 1
@@ -45,11 +47,11 @@ fail() {
 INFO=$(curl -sS "$API/boxes/$BOX_BUILD_ID" -H "Authorization: Bearer $BOX_API_KEY") \
   || fail "box api lookup failed"
 
-BOX_STATE=$(printf '%s' "$INFO" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("box",{}).get("state",""))') \
+BOX_STATE=$(printf '%s' "$INFO" | node "$BOX_FIELD" state) \
   || fail "box api response parse failed"
-BOX_IP=$(printf '%s' "$INFO" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("box",{}).get("ip",""))') \
+BOX_IP=$(printf '%s' "$INFO" | node "$BOX_FIELD" ip) \
   || fail "box api response parse failed"
-BOX_NAME=$(printf '%s' "$INFO" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("box",{}).get("name",""))') \
+BOX_NAME=$(printf '%s' "$INFO" | node "$BOX_FIELD" name) \
   || fail "box api response parse failed"
 
 [ -n "$BOX_IP" ] || fail "box has no IP (state=$BOX_STATE)"
@@ -71,124 +73,120 @@ REMOTE=$("${SSH[@]}" "user@$BOX_IP" '
 ' 2>&1) || fail "ssh/tmux probe failed: $REMOTE"
 
 export BOX_BUILD_ID BOX_IP BOX_STATE BOX_NAME REMOTE OUT
-python3 -c 'import base64,json,os,re,time
-remote=os.environ.get("REMOTE","")
-mode=None
-sessions=[]
-windows=[]
-captures={}
+node -e 'const fs=require("fs"), path=require("path");
+const remote=process.env.REMOTE||"";
+// Python str.splitlines(): every line-break char, no trailing empty line.
+const splitlines=(t)=>{ const a=t.split(/\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]/); if (a.length && a[a.length-1]==="") a.pop(); return a; };
+const cut=(t,n)=>Array.from(t).slice(0,n).join("");
+const isdigit=(t)=>/^[0-9]+$/.test(t);
+const ascii=(j)=>j.replace(/[\u007f-\uffff]/g,(c)=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"));
+let mode=null;
+const sessions=[], windows=[], captures={};
 
-def classify(text, command):
-    low = text.lower()
-    if "auth expired" in low or "invalid '\''refresh_token'\''" in low or "token_expired" in low:
-        return ("auth", "auth expired")
-    if "selected model is at capacity" in low or "rate limit" in low or "limit to reset" in low:
-        return ("blocked", "model/limit")
-    if "working (" in low or "esc to interrupt" in low or "◦ working" in low:
-        return ("working", "working")
-    if "pasted-wedge" in low or "staged-wedge" in low:
-        return ("watch", "unwedge loop")
-    if "[tg-ping" in low or "[orch-ping" in low:
-        if "idle ->" in low:
-            return ("watch", "pinging idle")
-        return ("watch", "watching")
-    if "worked for" in low or "completed and pushed" in low or "landed+pushed" in low:
-        return ("done", "done")
-    if command == "node":
-        return ("working", "agent")
-    if command == "bash":
-        return ("idle", "shell")
-    return ("idle", command or "idle")
-
-def clean_line(raw):
-    return re.sub(r"\s+", " ", raw).strip()
-
-def useful_detail(text, state, status):
-    lines=[clean_line(x) for x in text.splitlines()]
-    lines=[x for x in lines if x]
-    noise=(
-        "gpt-", "tab to queue message", "ctrl + t to view transcript",
-        "context left", "›", "└", "• ran", "• explored",
-        "[substrate-dispatch-core]:", "working (", "esc to interrupt",
-    )
-    priority=[
-        "auth expired", "invalid '\''refresh_token'\''", "token_expired",
-        "selected model is at capacity", "rate limit", "limit to reset",
-        "completed and pushed", "landed+pushed", "build green",
-        "focused results:", "metrics unchanged", "retroarch",
-        "idle ->", "alert:", "pasted-wedge", "staged-wedge",
-    ]
-    for raw in reversed(lines):
-        low=raw.lower()
-        if any(p in low for p in priority):
-            return raw[:160]
-    for raw in reversed(lines):
-        low=raw.lower()
-        if any(low.startswith(n) or n in low for n in noise):
-            continue
-        if len(raw) < 6:
-            continue
-        return raw[:160]
-    return status
-
-for line in remote.splitlines():
-    if line=="SESSIONS":
-        mode="sessions"; continue
-    if line=="WINDOWS":
-        mode="windows"; continue
-    if line=="CAPTURES":
-        mode="captures"; continue
-    if not line.strip():
-        continue
-    parts=line.split("\t")
-    if mode=="sessions" and len(parts)>=3:
-        sessions.append({
-            "name": parts[0],
-            "windows": int(parts[1]) if parts[1].isdigit() else 0,
-            "created": int(parts[2]) if parts[2].isdigit() else 0,
-        })
-    elif mode=="windows" and len(parts)>=6:
-        windows.append({
-            "session": parts[0],
-            "index": int(parts[1]) if parts[1].isdigit() else 0,
-            "name": parts[2],
-            "active": parts[3] == "1",
-            "path": parts[4],
-            "command": parts[5],
-        })
-    elif mode=="captures" and len(parts)>=2:
-        try:
-            captures[parts[0]]=base64.b64decode(parts[1]).decode("utf-8","replace")
-        except Exception:
-            captures[parts[0]]=""
-for w in windows:
-    text=captures.get("%s:%s" % (w["session"], w["index"]), "")
-    state,label=classify(text, w.get("command",""))
-    last=""
-    for raw in reversed(text.splitlines()):
-        s=re.sub(r"\s+", " ", raw).strip()
-        if s:
-            last=s
-            break
-    w["state"]=state
-    w["status"]=label
-    w["last"]=last[:160]
-    w["detail"]=useful_detail(text,state,label)
-payload={
-    "ok": True,
-    "ts": int(time.time()*1000),
-    "box": {
-        "id": os.environ.get("BOX_BUILD_ID",""),
-        "ip": os.environ.get("BOX_IP",""),
-        "state": os.environ.get("BOX_STATE",""),
-        "name": os.environ.get("BOX_NAME",""),
-    },
-    "sessions": sessions,
-    "windows": windows,
+function classify(text, command) {
+  const low=text.toLowerCase();
+  if (low.includes("auth expired") || low.includes("invalid \x27refresh_token\x27") || low.includes("token_expired"))
+    return ["auth", "auth expired"];
+  if (low.includes("selected model is at capacity") || low.includes("rate limit") || low.includes("limit to reset"))
+    return ["blocked", "model/limit"];
+  if (low.includes("working (") || low.includes("esc to interrupt") || low.includes("◦ working"))
+    return ["working", "working"];
+  if (low.includes("pasted-wedge") || low.includes("staged-wedge"))
+    return ["watch", "unwedge loop"];
+  if (low.includes("[tg-ping") || low.includes("[orch-ping")) {
+    if (low.includes("idle ->")) return ["watch", "pinging idle"];
+    return ["watch", "watching"];
+  }
+  if (low.includes("worked for") || low.includes("completed and pushed") || low.includes("landed+pushed"))
+    return ["done", "done"];
+  if (command === "node") return ["working", "agent"];
+  if (command === "bash") return ["idle", "shell"];
+  return ["idle", command || "idle"];
 }
-tmp=os.environ["OUT"]+".tmp"
-os.makedirs(os.path.dirname(os.environ["OUT"]), exist_ok=True)
-with open(tmp,"w") as f:
-    json.dump(payload,f,separators=(",",":"))
-os.replace(tmp,os.environ["OUT"])
-print("%s sessions, %s windows -> %s" % (len(sessions), len(windows), os.environ["OUT"]))'
+
+const cleanLine=(raw)=>raw.replace(/\s+/g, " ").trim();
+
+function usefulDetail(text, state, status) {
+  const lines=splitlines(text).map(cleanLine).filter(Boolean);
+  const noise=[
+    "gpt-", "tab to queue message", "ctrl + t to view transcript",
+    "context left", "›", "└", "• ran", "• explored",
+    "[substrate-dispatch-core]:", "working (", "esc to interrupt",
+  ];
+  const priority=[
+    "auth expired", "invalid \x27refresh_token\x27", "token_expired",
+    "selected model is at capacity", "rate limit", "limit to reset",
+    "completed and pushed", "landed+pushed", "build green",
+    "focused results:", "metrics unchanged", "retroarch",
+    "idle ->", "alert:", "pasted-wedge", "staged-wedge",
+  ];
+  for (const raw of [...lines].reverse()) {
+    const low=raw.toLowerCase();
+    if (priority.some((p)=>low.includes(p))) return cut(raw, 160);
+  }
+  for (const raw of [...lines].reverse()) {
+    const low=raw.toLowerCase();
+    if (noise.some((n)=>low.startsWith(n) || low.includes(n))) continue;
+    if (Array.from(raw).length < 6) continue;
+    return cut(raw, 160);
+  }
+  return status;
+}
+
+for (const line of splitlines(remote)) {
+  if (line==="SESSIONS") { mode="sessions"; continue; }
+  if (line==="WINDOWS") { mode="windows"; continue; }
+  if (line==="CAPTURES") { mode="captures"; continue; }
+  if (!line.trim()) continue;
+  const parts=line.split("\t");
+  if (mode==="sessions" && parts.length>=3) {
+    sessions.push({
+      name: parts[0],
+      windows: isdigit(parts[1]) ? parseInt(parts[1],10) : 0,
+      created: isdigit(parts[2]) ? parseInt(parts[2],10) : 0,
+    });
+  } else if (mode==="windows" && parts.length>=6) {
+    windows.push({
+      session: parts[0],
+      index: isdigit(parts[1]) ? parseInt(parts[1],10) : 0,
+      name: parts[2],
+      active: parts[3]==="1",
+      path: parts[4],
+      command: parts[5],
+    });
+  } else if (mode==="captures" && parts.length>=2) {
+    try { captures[parts[0]]=Buffer.from(parts[1],"base64").toString("utf8"); }
+    catch { captures[parts[0]]=""; }
+  }
+}
+for (const w of windows) {
+  const text=Object.hasOwn(captures, w.session+":"+w.index) ? captures[w.session+":"+w.index] : "";
+  const [state,label]=classify(text, w.command||"");
+  let last="";
+  for (const raw of splitlines(text).reverse()) {
+    const s=raw.replace(/\s+/g, " ").trim();
+    if (s) { last=s; break; }
+  }
+  w.state=state;
+  w.status=label;
+  w.last=cut(last,160);
+  w.detail=usefulDetail(text,state,label);
+}
+const payload={
+  ok: true,
+  ts: Date.now(),
+  box: {
+    id: process.env.BOX_BUILD_ID||"",
+    ip: process.env.BOX_IP||"",
+    state: process.env.BOX_STATE||"",
+    name: process.env.BOX_NAME||"",
+  },
+  sessions,
+  windows,
+};
+if (process.env.OUT === undefined) throw new Error("OUT not set");
+const OUT=process.env.OUT, tmp=OUT+".tmp";
+fs.mkdirSync(path.dirname(OUT), {recursive: true});
+fs.writeFileSync(tmp, ascii(JSON.stringify(payload)));
+fs.renameSync(tmp, OUT);
+console.log(`${sessions.length} sessions, ${windows.length} windows -> ${OUT}`);'

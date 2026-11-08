@@ -73,13 +73,27 @@ FRAMEWORK="$ROOT/build/ios-dash-products/Debug-$SDK/dash.framework"
 mkdir -p "$FRAMEWORK"
 cp src/dash "$FRAMEWORK/dash"
 cp COPYING "$FRAMEWORK/dash-LICENSE.txt"
-python3 - "$FRAMEWORK" <<'PY'
-import pathlib, plistlib, sys
-framework = pathlib.Path(sys.argv[1])
-with (framework / 'Info.plist').open('wb') as output:
-    plistlib.dump(dict(CFBundleExecutable='dash', CFBundleIdentifier='com.berrry.dashprobe',
-                      CFBundleName='dash', CFBundlePackageType='FMWK',
-                      CFBundleVersion='1', CFBundleShortVersionString='0.1',
-                      MinimumOSVersion='16.0'), output)
-PY
+# Same bytes plistlib.dump wrote: XML plist, keys sorted.
+cat > "$FRAMEWORK/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>dash</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.berrry.dashprobe</string>
+	<key>CFBundleName</key>
+	<string>dash</string>
+	<key>CFBundlePackageType</key>
+	<string>FMWK</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>MinimumOSVersion</key>
+	<string>16.0</string>
+</dict>
+</plist>
+PLIST
 echo "Probe artifact: $WORK/src/dash"

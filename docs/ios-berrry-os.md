@@ -171,7 +171,7 @@ menu to disappear resolves that test sequencing issue. The post-menu hold →
 drag → Copy sequence now passes in
 `build/ios-notes-selection-20261017-002320.xcresult`, with exact clipboard bytes
 checked in its sibling `.clipboard.json`. Reproduce with
-`python3 tools/ios/test-notes-selection.py <booted-simulator-UDID>`; the wrapper
+`node tools/ios/test-notes-selection.mjs <booted-simulator-UDID>`; the wrapper
 seeds a unique clipboard fixture before running, rejects skipped tests, and
 requires exactly `café monde` afterward. Temporary gesture diagnostics were removed. The signed
 device build passes in `build/ios-notes-touch-final-device.log`.
@@ -283,7 +283,7 @@ their default actions target the temporary buffer; widget editing remains in
 the existing Edit menu.
 
 The real Simplified Chinese Pinyin keyboard is exercised by
-`python3 tools/ios/test-pinyin-keyboard.py <booted-simulator-UDID>`. The wrapper
+`node tools/ios/test-pinyin-keyboard.mjs <booted-simulator-UDID>`. The wrapper
 saves the configured keyboard list, temporarily adds Pinyin, runs the UIKit test,
 requires an actual pass (not a skip), verifies the widget clipboard is exactly
 `你`, and restores the original list in a finally block. The UI test taps n/i,
@@ -666,7 +666,7 @@ attributes, cursor and selection retain the host's column positions (including
 explicit padding cells for wide glyphs). This does not add combining-sequence
 storage or shaping to the terminal cell model.
 
-`tools/ios/prepare-font-resources.py`, invoked by `scripts/build-ios.sh`, stages
+`tools/ios/prepare-font-resources.mjs`, invoked by `scripts/build-ios.sh`, stages
 Droid Sans Mono plus the existing Noto symbol and monochrome emoji faces. It also
 bundles their copyright notices and full license texts. Missing Noto assets give
 a fetch-fonts instruction rather than silently building without them. iOS passes
@@ -1043,7 +1043,7 @@ xcodebuild -project app/ios/Berrry.xcodeproj -scheme Berrry \
   -derivedDataPath build/ios CODE_SIGN_IDENTITY=- test
 bash tools/kindle/build-berrry-js-runner.sh host
 bash tools/lint-render-input.sh
-python3 tools/ios/test-http.py
+node tools/ios/test-http.mjs
 ```
 
 The UI smoke test navigates from the dashboard to the app grid, checks that
@@ -3119,7 +3119,7 @@ iteration; the preceding physical-device unlock failure remains unverified.
   passes four native audio tests and the Music UI test, which presses Home for
   eight seconds and returns to the player. A debug-only, UUID-scoped fixture
   probe records native status only while UIApplication is backgrounded.
-  `tools/ios/check-background-audio.py` verifies that evidence; the report in
+  `tools/ios/check-background-audio.mjs` verifies that evidence; the report in
   `build/ios-audio-background-proof.json` records 7.23 seconds in background,
   two native track transitions, and a running decoder clock without error.
   This is simulator evidence, not proof of audible playback or locked-screen
@@ -3157,7 +3157,7 @@ iteration; the preceding physical-device unlock failure remains unverified.
   The real local Files provider round trip also passes in
   `build/ios-documents-roundtrip-ready.xcresult`: choose a unique fixture through
   On My iPad, import it, use Open imported file, and export into a different
-  folder using the Save picker. `tools/ios/check-document-transfer.py` verifies
+  folder using the Save picker. `tools/ios/check-document-transfer.mjs` verifies
   the original remains and both copies exactly match the fixture bytes; evidence
   is in `build/ios-documents-roundtrip-bytes.json`. The initial attempt tapped
   Save before folder navigation completed; waiting for the destination's
@@ -3243,7 +3243,7 @@ invalid-command errors, and replay errors in text and JSON (the latter use
 Zig's file API). Output and errors reached separate captures, and all borrowed
 descriptors remained open afterward. The ABI contract is in
 `tools/ios/fx-embedded.h`. The ARM64 iOS library rebuild passed with both entry
-points exported. `tools/ios/probe-fx-acp.py` also passed two live socket-stream
+points exported. `tools/ios/probe-fx-acp.mjs` also passed two live socket-stream
 cycles through the real ACP server: initialize, an unsupported-method error,
 session creation/closure, and return after input EOF. Standard error stayed
 empty and the borrowed descriptors remained open. The library used the supplied

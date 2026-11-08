@@ -30,30 +30,27 @@ say() { printf '%s\n' "$*"; }
 # The state files are JSON whose KEYS contain JSON (spec|params), so pattern
 # matching them from the shell is a losing game. Parse properly instead, and
 # tolerate the line being absent so a missing value reads as "?" not as 0.
+state_field() {  # state_field <substring of the state key> <field>   <json on stdin>
+  node -e '
+const raw=require("fs").readFileSync(0,"utf8");
+const m=raw.match(/\{[\s\S]*\}/);
+let d=null;
+if (m) { try { d=JSON.parse(m[0]); } catch {} }
+let out="?";
+if (d) {
+  const e=Object.entries(d).find(([k])=>k.includes(process.argv[1]));
+  if (e) { const v=Object.hasOwn(e[1],process.argv[2]) ? e[1][process.argv[2]] : "?";
+           out=v===true?"True":v===false?"False":v===null?"None":String(v); }
+}
+console.log(out)' "$1" "$2"
+}
+
 saw_of() {  # saw_of <substring of the state key>   <json on stdin>
-  python3 -c '
-import json,sys,re
-raw=sys.stdin.read()
-m=re.search(r"\{.*\}",raw,re.S)
-if not m: print("?"); sys.exit()
-try: d=json.loads(m.group(0))
-except Exception: print("?"); sys.exit()
-for k,v in d.items():
-    if sys.argv[1] in k: print(v.get("saw","?")); sys.exit()
-print("?")' "$1"
+  state_field "$1" saw
 }
 
 fires_of() {  # fires_of <tag as it appears in the params>   <json on stdin>
-  python3 -c '
-import json,sys,re
-raw=sys.stdin.read()
-m=re.search(r"\{.*\}",raw,re.S)
-if not m: print("?"); sys.exit()
-try: d=json.loads(m.group(0))
-except Exception: print("?"); sys.exit()
-for k,v in d.items():
-    if sys.argv[1] in k: print(v.get("fires","?")); sys.exit()
-print("?")' "$1"
+  state_field "$1" fires
 }
 check() {  # check <label> <expected> <actual>
   if [ "$2" = "$3" ]; then
@@ -139,10 +136,9 @@ reply() {  # reply <runner args...>
   sh "$SSH" "cd $B && rm -f $BT/ts.json $BT/ts.children.json $BT/ts.routes.json && \
     ./bin/berrry-js-runner apps/system/terminal@full/index.js --stdlib lib/_stdlib.js \
     --module-root . --state $BT/ts.json --settle-ms 2500 $qargs" 2>/dev/null |
-  python3 -c '
-import sys,re,binascii
-h=re.findall(r"term_write[^\n]*hex=([0-9a-f]+)", sys.stdin.read())
-print(binascii.unhexlify(h[-1]).decode("utf-8","replace").strip() if h else "")'
+  node -e '
+const h=[...require("fs").readFileSync(0,"utf8").matchAll(/term_write[^\n]*hex=([0-9a-f]+)/g)].map(m=>m[1]);
+console.log(h.length ? Buffer.from(h[h.length-1],"hex").toString("utf8").trim() : "")'
 }
 
 for form in box url; do
@@ -176,12 +172,11 @@ mrun() {  # mrun <extra runner args...>
 }
 
 mshared() {  # mshared <key>  -- reads the dump off the device
-  sh "$SSH" "cat $BT/tm.shared.json" 2>/dev/null | python3 -c '
-import json,sys
-try: d=json.load(sys.stdin)
-except Exception: print("-"); raise SystemExit
-v=d.get(sys.argv[1],"-")
-print(v if isinstance(v,str) else json.dumps(v,separators=(",",":")))' "$1"
+  sh "$SSH" "cat $BT/tm.shared.json" 2>/dev/null | node -e '
+let d;
+try { d=JSON.parse(require("fs").readFileSync(0,"utf8")); } catch { console.log("-"); process.exit(0); }
+const v=Object.hasOwn(d,process.argv[1]) ? d[process.argv[1]] : "-";
+console.log(typeof v==="string" ? v : JSON.stringify(v).replace(/[\u007f-\uffff]/g,c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0")))' "$1"
 }
 
 mzones=$(mrun --dump-zones)

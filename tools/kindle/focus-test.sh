@@ -59,9 +59,8 @@ check() {  # check <label> <expected> <actual>
 # and it is only answerable from the write side.
 writes_of() {
   printf '%s' "$1" | sed -n 's/.*term_write tab=0 len=[0-9]* hex=\([0-9a-f]*\).*/\1/p' |
-    python3 -c 'import sys,binascii
-print("|".join(binascii.unhexlify(h.strip()).decode("utf-8","replace").strip()
-                for h in sys.stdin if h.strip()))'
+    node -e 'const hs=require("fs").readFileSync(0,"utf8").split("\n").map(h=>h.trim()).filter(Boolean);
+console.log(hs.map(h=>Buffer.from(h,"hex").toString("utf8").trim()).join("|"))'
 }
 
 # focus= as --dump-zones reports it: "<owner> src=tap|seed", or "(none)".
@@ -139,14 +138,17 @@ bubble_keys() {  # bubble_keys <handles> -> "host,mid,leaf" key counts
     --font testbed/fonts/default.ttf --w 600 --h 800 \
     --state "$T/b.json" --params "{\"handles\":\"$1\"}" \
     --hit-seq '300,180;kbd:z' >/dev/null 2>&1
-  python3 - "$T/b.json" "$T/b.children.json" <<'PY'
-import json, sys
-host = json.load(open(sys.argv[1]))
-kids = json.load(open(sys.argv[2]))
-def k(name):
-    return next((v.get("keys", 0) for key, v in kids.items() if key.startswith(name)), "?")
-print("%s,%s,%s" % (host.get("keys", 0), k("app.bubble_mid"), k("app.bubble_leaf")))
-PY
+  node - "$T/b.json" "$T/b.children.json" <<'JS'
+const fs = require("fs");
+const host = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const kids = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const get = (o, f) => (f in o ? o[f] : 0);
+function k(name) {
+  const e = Object.entries(kids).find(([key]) => key.startsWith(name));
+  return e ? get(e[1], "keys") : "?";
+}
+console.log(`${get(host, "keys")},${k("app.bubble_mid")},${k("app.bubble_leaf")}`);
+JS
 }
 check "declined key climbs to the nav top"  "1,1,1" "$(bubble_keys 0)"
 check "claimed key stops at the leaf"       "0,0,1" "$(bubble_keys 1)"

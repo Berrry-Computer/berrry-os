@@ -16,10 +16,10 @@ chk() {
   out=$("$R" "$f" --stdlib "$JS/lib/_stdlib.js" --module-root "$JS" \
         --font testbed/fonts/default.ttf --w 1236 --h 1648 --state "$T/cl.json" "$@" 2>&1)
   pop=$(printf '%s' "$out" | grep -c 'back_empty=1\|back=1' || true)
-  view=$(python3 -c "
-import json
-try: print(json.load(open('$T/cl.json')).get('view','-'))
-except Exception: print('-')")
+  view=$(node -e '
+let v="-";
+try { const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if ("view" in d) v=d.view; } catch {}
+console.log(v === null ? "None" : String(v))' "$T/cl.json")
   if [ "$pop" = "$want_pop" ] && [ "$view" = "$want_view" ]; then
     printf 'ok    %-44s pop=%s view=%s\n' "$name" "$pop" "$view"
   else

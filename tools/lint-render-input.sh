@@ -27,45 +27,61 @@ cd "$JS"
 dirs="apps widgets controls services"
 [ "$INCLUDE_DEV" = 1 ] && dirs="$dirs dev"
 
-python3 - $dirs <<'EOF'
-import os, re, sys
-# A drawButton return value is a render-time env.input.hit read in disguise.
-READ = re.compile(r"env\.input\.(hit|key|text|swipe|drag|touch)\b|handleBack\(env\)|(?:if\s*\(|=|&&|\|\||!)\s*drawButton\(")
-ON_INPUT = re.compile(r"\bonInput\s*[:(]|\bonInput\s*=")
-STRING = re.compile(r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'")
-RENDER = re.compile(r"\n([ \t]*)render\s*(?::\s*function)?\s*\(\s*ctx")
-offenders = []
-for top in sys.argv[1:]:
-    for dp, _, fs in os.walk(top):
-        for f in fs:
-            if not f.endswith(".js") or f == "icon.js":
-                continue
-            p = os.path.join(dp, f)
-            s = open(p, encoding="utf-8", errors="replace").read()
-            # Drop string literals (a dev tool printing "env.input.text" is not
-            # a read) and lines carrying an explicit allow marker.
-            s = STRING.sub('""', s)
-            s = "\n".join(l for l in s.split("\n") if "lint-render-input: allow" not in l)
-            if not READ.search(s):
-                continue
-            if not ON_INPUT.search(s):
-                n = len(READ.findall(s))
-                offenders.append((p, n, "no onInput; render-time input"))
-                continue
-            m = RENDER.search(s)
-            if not m:
-                continue
-            indent = m.group(1)
-            body = s[m.end():]
-            # render() ends at the next method at the same indent
-            end = re.search(r"\n" + re.escape(indent) + r"(?:[A-Za-z_$][\w$]*\s*(?::\s*function)?\s*\(|\})", body)
-            body = body[:end.start()] if end else body
-            n = len(READ.findall(body))
-            if n:
-                offenders.append((p, n, "has onInput but render() still reads input"))
-offenders.sort(key=lambda t: -t[1])
-for p, n, why in offenders:
-    print("%3d  %-70s %s" % (n, p, why))
-print("%d offender(s)" % len(offenders))
-sys.exit(1 if offenders else 0)
+node - $dirs <<'EOF'
+const fs = require("fs"), path = require("path");
+// A drawButton return value is a render-time env.input.hit read in disguise.
+const READ = /env\.input\.(hit|key|text|swipe|drag|touch)\b|handleBack\(env\)|(?:if\s*\(|=|&&|\|\||!)\s*drawButton\(/g;
+const ON_INPUT = /\bonInput\s*[:(]|\bonInput\s*=/;
+const STRING = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g;
+const RENDER = /\n([ \t]*)render\s*(?::\s*function)?\s*\(\s*ctx/;
+const count = (re, s) => (s.match(re) || []).length;
+// Top-down walk in raw readdir order (opendir does not sort), files of a
+// directory before its subdirectories, symlinked directories not followed.
+function walk(top, visit) {
+  let dir;
+  try { dir = fs.opendirSync(top); } catch { return; }
+  const dirs = [], files = [];
+  for (let e; (e = dir.readSync()); ) {
+    const p = path.join(top, e.name);
+    let isDir = e.isDirectory();
+    if (e.isSymbolicLink()) { try { isDir = fs.statSync(p).isDirectory(); } catch {} if (isDir) continue; }
+    (isDir ? dirs : files).push(e.name);
+  }
+  dir.closeSync();
+  visit(top, files);
+  for (const d of dirs) walk(path.join(top, d), visit);
+}
+const offenders = [];
+for (const top of process.argv.slice(2)) {
+  walk(top, (dp, fsNames) => {
+    for (const f of fsNames) {
+      if (!f.endsWith(".js") || f === "icon.js") continue;
+      const p = path.join(dp, f);
+      let s = fs.readFileSync(p, "utf8");
+      // Drop string literals (a dev tool printing "env.input.text" is not
+      // a read) and lines carrying an explicit allow marker.
+      s = s.replace(STRING, '""');
+      s = s.split("\n").filter((l) => !l.includes("lint-render-input: allow")).join("\n");
+      if (!count(READ, s)) continue;
+      if (!ON_INPUT.test(s)) {
+        offenders.push([p, count(READ, s), "no onInput; render-time input"]);
+        continue;
+      }
+      const m = RENDER.exec(s);
+      if (!m) continue;
+      const indent = m[1];
+      let body = s.slice(m.index + m[0].length);
+      // render() ends at the next method at the same indent
+      const end = new RegExp("\\n" + indent + "(?:[A-Za-z_$][\\w$]*\\s*(?::\\s*function)?\\s*\\(|\\})").exec(body);
+      if (end) body = body.slice(0, end.index);
+      const n = count(READ, body);
+      if (n) offenders.push([p, n, "has onInput but render() still reads input"]);
+    }
+  });
+}
+offenders.sort((a, b) => b[1] - a[1]);  // stable: ties keep walk order
+for (const [p, n, why] of offenders)
+  console.log(String(n).padStart(3) + "  " + p.padEnd(70) + " " + why);
+console.log(offenders.length + " offender(s)");
+process.exit(offenders.length ? 1 : 0);
 EOF

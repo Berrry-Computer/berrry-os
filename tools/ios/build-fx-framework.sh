@@ -20,23 +20,26 @@ update "$FX_FRAMEWORK/.FxEmbedded" "$FX_FRAMEWORK/FxEmbedded"
 # Xcode re-signs the framework by inserting LC_CODE_SIGNATURE (16 bytes) after
 # the load commands; with no header padding that write lands on __text and the
 # first Fx call dies with SIGILL on hardware.
-python3 - "$FX_FRAMEWORK/FxEmbedded" <<'PY'
-import struct, sys
-data = open(sys.argv[1], 'rb').read()
-ncmds, sizeofcmds = struct.unpack_from('<II', data, 16)
-end, first, off = 32 + sizeofcmds, len(data), 32
-for _ in range(ncmds):
-    cmd, size = struct.unpack_from('<II', data, off)
-    if cmd == 0x19:  # LC_SEGMENT_64
-        for i in range(struct.unpack_from('<I', data, off + 64)[0]):
-            sect = off + 72 + i * 80
-            start = struct.unpack_from('<I', data, sect + 48)[0]
-            if start:  # zerofill sections have no file offset
-                first = min(first, start)
-    off += size
-if first - end < 16:
-    sys.exit(f'FxEmbedded has {first - end} bytes of header padding; codesign would corrupt __text')
-PY
+node - "$FX_FRAMEWORK/FxEmbedded" <<'JS'
+const data = require('fs').readFileSync(process.argv[2]);
+const ncmds = data.readUInt32LE(16), sizeofcmds = data.readUInt32LE(20);
+let end = 32 + sizeofcmds, first = data.length, off = 32;
+for (let n = 0; n < ncmds; n++) {
+  const cmd = data.readUInt32LE(off), size = data.readUInt32LE(off + 4);
+  if (cmd === 0x19) {  // LC_SEGMENT_64
+    for (let i = 0; i < data.readUInt32LE(off + 64); i++) {
+      const sect = off + 72 + i * 80;
+      const start = data.readUInt32LE(sect + 48);
+      if (start) first = Math.min(first, start);  // zerofill sections have no file offset
+    }
+  }
+  off += size;
+}
+if (first - end < 16) {
+  console.error(`FxEmbedded has ${first - end} bytes of header padding; codesign would corrupt __text`);
+  process.exit(1);
+}
+JS
 git -C "$ROOT/tools/kindle/artifacts/fx-src" show 1a070af32cdfaf8cd0da6de3dc7f053302828b17:LICENSE > "$FX_FRAMEWORK/.LICENSE.txt"
 update "$FX_FRAMEWORK/.LICENSE.txt" "$FX_FRAMEWORK/LICENSE.txt"
 for symbol in berrry_fx_run berrry_fx_run_cancellable berrry_fx_cancel_ask berrry_fx_interrupt_probe berrry_fx_network_probe berrry_fx_connect_probe berrry_fx_unix_connect_probe; do

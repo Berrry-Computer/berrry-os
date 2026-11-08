@@ -38,7 +38,7 @@ T="${BERRRY_SUBVIEW_DIR:-${TMPDIR:-/tmp}/berrry-subview}"
 mkdir -p "$T"
 rc=0
 
-# check <label> <widget path> <hit-seq: open...;then Escape> <state expr on d>
+# check <label> <widget path> <hit-seq: open...;then Escape> <JS expr over the state, as d>
 check() {
   label=$1; wpath=$2; seq=$3; expr=$4
   rm -f "$T"/s.json "$T"/s.routes.json "$T"/s.children.json
@@ -52,12 +52,10 @@ check() {
   pops=$(printf '%s' "$out" | grep -c 'back=1\|back_empty=1' || true)
   # The claim as the runtime saw it, from the LAST dispatch (the Escape).
   claim=$(printf '%s' "$out" | sed -n 's/.*input_trace target=nav_top .*handled=//p' | tail -1)
-  closed=$(python3 -c '
-import json,sys
-try: d=json.load(open(sys.argv[1]))
-except Exception: print("?"); raise SystemExit
-try: print("1" if eval(sys.argv[2]) else "0")
-except Exception: print("?")' "$T/s.json" "$expr")
+  closed=$(node -e '
+let d;
+try { d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); } catch { console.log("?"); process.exit(0); }
+try { console.log(eval(process.argv[2]) ? "1" : "0"); } catch { console.log("?"); }' "$T/s.json" "$expr")
   if [ "$pops" = 0 ] && [ "$closed" = 1 ] && [ "$claim" = 1 ]; then
     printf 'ok    %-30s closed=1 claimed=1 pops=0\n' "$label"
   else
@@ -68,29 +66,29 @@ except Exception: print("?")' "$T/s.json" "$expr")
 }
 
 check "terminal: info overlay"  apps/system/terminal@full/index.js \
-  'info_btn;kbd:escape'              'd.get("showInfo") == False'
+  'info_btn;kbd:escape'              'd.showInfo === false'
 check "alarm: add form"         apps/time/alarm@full/index.js \
-  'add_alarm;kbd:escape'             'd.get("adding") == False'
+  'add_alarm;kbd:escape'             'd.adding === false'
 check "paperciv: help screen"   apps/games/adventure/paperciv@full/index.js \
-  'kbd:i;kbd:escape'                 'd.get("screen") == "map"'
+  'kbd:i;kbd:escape'                 'd.screen === "map"'
 check "chess: typed move"       apps/games/board/chess@full/index.js \
-  'kbd:e;kbd:escape'                 'd.get("inputBuf") == ""'
+  'kbd:e;kbd:escape'                 'd.inputBuf === ""'
 check "battleship: coordinate"  apps/games/board/battleship@full/index.js \
-  'auto_place;kbd:a;kbd:escape'      'd.get("coordInput") == ""'
+  'auto_place;kbd:a;kbd:escape'      'd.coordInput === ""'
 
 # The rest need --fakes. Their claims were written blind: no host runner could
 # load them, so "the tab overview closes without leaving the browser" was an
 # assertion about code nobody had run.
 check "browser: tab overview"   apps/internet/browser@full/index.js \
-  'tabs_btn;kbd:escape'              'd.get("mode") != "tabs"'
+  'tabs_btn;kbd:escape'              'd.mode !== "tabs"'
 check "browser: url field"      apps/internet/browser@full/index.js \
-  'url_bar;kbd:escape'               'not d.get("typing")'
+  'url_bar;kbd:escape'               '!d.typing'
 check "contacts: add form"      apps/communication/contacts@full/index.js \
-  'add_new;kbd:escape'               'd.get("mode") == "list"'
+  'add_new;kbd:escape'               'd.mode === "list"'
 check "contacts: search field"  apps/communication/contacts@full/index.js \
-  'search;kbd:escape'                'not d.get("searchFocus")'
+  'search;kbd:escape'                '!d.searchFocus'
 check "email: compose"          apps/communication/email@full/index.js \
-  'compose_btn;kbd:escape'           'd.get("view") == "inbox"'
+  'compose_btn;kbd:escape'           'd.view === "inbox"'
 # NOT covered, deliberately: map@full's s.mode search/results branch. The search
 # button pushes app.mapsearch@full onto the nav stack now, so 'search' is not a
 # sub-view of the map at all, and the in-app renderSearch/renderResults screens
@@ -98,7 +96,7 @@ check "email: compose"          apps/communication/email@full/index.js \
 # forces s.mode = 'map' on purpose (a persisted 'search' used to reopen stuck).
 # The branch is a guard for screens nothing currently opens.
 check "eventedit: title field"  apps/productivity/eventedit@full/index.js \
-  'title_input;kbd:escape'           'not d.get("titleFocus")'
+  'title_input;kbd:escape'           '!d.titleFocus'
 
 # ---------------------------------------------------------------------------
 # The other half of the return-value contract, and the one that bit hardest: a
@@ -110,18 +108,16 @@ check "eventedit: title field"  apps/productivity/eventedit@full/index.js \
 #
 # The rows above cannot catch this: they open the sub-view with the same tap,
 # so a broken open reads as "already closed" and passes.
-opens() {  # opens <label> <widget path> <hit> <state expr on d>
+opens() {  # opens <label> <widget path> <hit> <JS expr over the state, as d>
   label=$1; wpath=$2; hit=$3; expr=$4
   rm -f "$T"/s.json "$T"/s.routes.json "$T"/s.children.json
   "$R" "$JS/$wpath" --stdlib "$JS/lib/_stdlib.js" --module-root "$JS" \
     --font testbed/fonts/default.ttf --w 600 --h 800 --settle-ms 400 \
     --state "$T/s.json" --fakes "$FAKES" --hit-seq "$hit" >/dev/null 2>&1 || true
-  got=$(python3 -c '
-import json,sys
-try: d=json.load(open(sys.argv[1]))
-except Exception: print("?"); raise SystemExit
-try: print("1" if eval(sys.argv[2]) else "0")
-except Exception: print("?")' "$T/s.json" "$expr")
+  got=$(node -e '
+let d;
+try { d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); } catch { console.log("?"); process.exit(0); }
+try { console.log(eval(process.argv[2]) ? "1" : "0"); } catch { console.log("?"); }' "$T/s.json" "$expr")
   if [ "$got" = 1 ]; then
     printf 'ok    %-30s tap opened it\n' "$label"
   else
@@ -131,15 +127,15 @@ except Exception: print("?")' "$T/s.json" "$expr")
 }
 
 opens "browser: tap tabs button" apps/internet/browser@full/index.js \
-  'tabs_btn'                         'd.get("mode") == "tabs"'
+  'tabs_btn'                         'd.mode === "tabs"'
 opens "browser: tap url bar"     apps/internet/browser@full/index.js \
-  'url_bar'                          'd.get("typing") == True'
+  'url_bar'                          'd.typing === true'
 opens "contacts: tap add"        apps/communication/contacts@full/index.js \
-  'add_new'                          'd.get("mode") == "add"'
+  'add_new'                          'd.mode === "add"'
 opens "email: tap compose"       apps/communication/email@full/index.js \
-  'compose_btn'                      'd.get("view") == "compose"'
+  'compose_btn'                      'd.view === "compose"'
 opens "eventedit: tap title"     apps/productivity/eventedit@full/index.js \
-  'title_input'                      'bool(d.get("titleFocus"))'
+  'title_input'                      '!!d.titleFocus'
 
 # The control: with NO sub-view open, the same Escape must pop. Without this the
 # rows above would also pass if a widget started claiming every Back.

@@ -9,7 +9,7 @@ bash tools/ios/build-fx-framework.sh "$sdk"
 bash tools/ios/build-codex-framework.sh "$sdk"
 [[ "${BERRRY_RG:-1}" == 0 ]] || bash tools/ios/build-ripgrep-framework.sh "$sdk"
 [[ "${BERRRY_LG2:-1}" == 0 ]] || bash tools/ios/build-lg2-framework.sh "$sdk"
-python3 tools/ios/prepare-command-resources.py
+node tools/ios/prepare-command-resources.mjs
 # Download/build the existing, pinned engine dependency if absent.
 if [[ ! -f tools/kindle/artifacts/quickjs-2026-06-04/quickjs.c ]]; then
   bash tools/kindle/build-berrry-js-runner.sh host
@@ -18,7 +18,7 @@ mkdir -p build/ios-resources/widgets build/ios-resources/fonts
 # Bundle source only. Never copy personal data, caches, credentials or state.
 rsync -a --delete --include='*/' --include='*.js' --exclude='*' \
   vibe/android/eink/minimal_phone/ build/ios-resources/widgets/
-python3 tools/ios/prepare-font-resources.py
+node tools/ios/prepare-font-resources.mjs
 # WASI tools run by wasm3 as ordinary commands; built once, then reused.
 if [[ ! -d build/wasi-tools/bin ]]; then
   bash tools/ios/build-wasi-tools.sh || echo "warning: some WASI tools failed to build" >&2

@@ -16,7 +16,8 @@
 # STATUS: zone discovery and state-path detection WORK. Byte emission does
 # NOT -- busybox printf here does not turn \xNN into binary, so down()/move()/
 # up() write nothing usable and no gesture forms. The known-good path is to
-# generate the packets on the host with python (struct.pack('<iiHHi', ...))
+# generate the packets on the host (little-endian <iiHHi> input_event records,
+# e.g. Buffer.writeInt32LE/writeUInt16LE in node)
 # and scp them, which is what tools/kindle/kindle-cancel-test.sh does and why
 # that test passes 3/3. Finish this by having the harness ask the host for
 # packets at the discovered coordinates rather than building them in shell.

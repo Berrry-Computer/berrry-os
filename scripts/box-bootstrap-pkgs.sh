@@ -74,25 +74,28 @@ sed -i \
   -e "s|^TERMUX_PKG_SRCURL=.*|TERMUX_PKG_SRCURL=https://github.com/tmux/tmux/releases/download/\${TERMUX_PKG_VERSION}/tmux-\${TERMUX_PKG_VERSION}.tar.gz|" \
   -e "s|^TERMUX_PKG_SHA256=.*|TERMUX_PKG_SHA256=390759d25fdba016887ec982b808927e637070fd7d03a8021f8ef3102b9ae3c7|" \
   "$TMUX_BS"
-python3 - "$TMUX_BS" <<'PY'
-import sys, pathlib
-p = pathlib.Path(sys.argv[1])
-s = p.read_text()
-old = "\t./autogen.sh"
-new = ("\tif [ -x ./autogen.sh ]; then\n"
-       "\t\t./autogen.sh\n"
-       "\telse\n"
-       "\t\t# release tarball already ships bootstrapped autotools files;\n"
-       "\t\t# our configure.ac.patch left them stale-looking, push mtime\n"
-       "\t\t# forward so make does not try to rerun aclocal/automake.\n"
-       "\t\ttouch aclocal.m4 configure Makefile.in 2>/dev/null || true\n"
-       "\tfi")
-if old in s:
-    p.write_text(s.replace(old, new, 1))
-    print("patched tmux build.sh autogen guard")
-else:
-    print("tmux build.sh autogen guard already applied, skipping")
-PY
+# node is preinstalled on Ascii Boxes (docs/ascii-box-builds.md).
+node - "$TMUX_BS" <<'JS'
+const fs = require("fs");
+const p = process.argv[2];
+const s = fs.readFileSync(p, "utf8");
+const old = "\t./autogen.sh";
+const nu = "\tif [ -x ./autogen.sh ]; then\n" +
+  "\t\t./autogen.sh\n" +
+  "\telse\n" +
+  "\t\t# release tarball already ships bootstrapped autotools files;\n" +
+  "\t\t# our configure.ac.patch left them stale-looking, push mtime\n" +
+  "\t\t# forward so make does not try to rerun aclocal/automake.\n" +
+  "\t\ttouch aclocal.m4 configure Makefile.in 2>/dev/null || true\n" +
+  "\tfi";
+if (s.includes(old)) {
+  const i = s.indexOf(old);  // first occurrence only, like str.replace(.., 1)
+  fs.writeFileSync(p, s.slice(0, i) + nu + s.slice(i + old.length));
+  console.log("patched tmux build.sh autogen guard");
+} else {
+  console.log("tmux build.sh autogen guard already applied, skipping");
+}
+JS
 grep -E '^(TERMUX_PKG_SRCURL|TERMUX_PKG_SHA256)=' "$TMUX_BS"
 
 log "clone berry-os (for scripts/build-bootstrap.sh)"

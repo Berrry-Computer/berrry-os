@@ -20,14 +20,11 @@ run() {
 }
 
 value() {
-  python3 -c 'import json,sys
-d=json.load(open(sys.argv[1]))
-tag=sys.argv[2]
-field=sys.argv[3]
-for key,state in d.items():
-    if ("\"tag\":\""+tag+"\"") in key:
-        print(state.get(field,0)); break
-else: print(0)' "$T/state.children.json" "$1" "$2"
+  node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+const [tag,field]=process.argv.slice(2);
+const e=Object.entries(d).find(([key])=>key.includes("\"tag\":\""+tag+"\""));
+const v=e ? (field in e[1] ? e[1][field] : 0) : 0;
+console.log(v===true?"True":v===false?"False":v===null?"None":String(v))' "$T/state.children.json" "$1" "$2"
 }
 
 check() {

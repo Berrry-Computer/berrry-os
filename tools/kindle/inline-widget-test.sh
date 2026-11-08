@@ -79,7 +79,7 @@ check() {  # check <label> <expected> <actual>
 # shell. Reading it off term_write is what proves the whole loop closed.
 reply_of() {
   printf '%s' "$1" | sed -n 's/.*term_write tab=0 len=[0-9]* hex=\([0-9a-f]*\).*/\1/p' | head -1 |
-    python3 -c 'import sys,binascii;h=sys.stdin.read().strip();print(binascii.unhexlify(h).decode("utf-8","replace").strip() if h else "")'
+    node -e 'const h=require("fs").readFileSync(0,"utf8").trim();console.log(h?Buffer.from(h,"hex").toString("utf8").trim():"")'
 }
 
 for form in box url; do

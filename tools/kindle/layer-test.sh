@@ -51,18 +51,19 @@ check() {  # check <label> <expected> <actual>
   fi
 }
 
-field() {  # field <name> <python expr over s>
-  python3 -c 'import json,sys
-s=json.load(open(sys.argv[1]))
-print(eval(sys.argv[2]))' "$T/$1.json" "$2"
+field() {  # field <name> <JS expr over s>; booleans print as True/False
+  node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+const v=eval(process.argv[2]);
+console.log(v===true?"True":v===false?"False":v===null?"None":typeof v==="object"?JSON.stringify(v):String(v))' "$T/$1.json" "$2"
 }
 
 pixel() {  # pixel <name> <x> <y>: gray value from the P5 pgm
-  python3 -c 'import sys
-d=open(sys.argv[1],"rb").read()
-parts=d.split(b"\n",3)
-w,h=map(int,parts[1].split())
-print(parts[3][int(sys.argv[3])*w+int(sys.argv[2])])' "$T/$1.pgm" "$2" "$3"
+  node -e 'const d=require("fs").readFileSync(process.argv[1]);
+// "P5\n<w> <h>\n<max>\n<raster>": the raster starts after the third newline
+const n1=d.indexOf(10), n2=d.indexOf(10,n1+1), n3=d.indexOf(10,n2+1);
+const w=parseInt(d.toString("latin1",n1+1,n2).trim().split(/\s+/)[0],10);
+const p=d[n3+1+parseInt(process.argv[3],10)*w+parseInt(process.argv[2],10)];
+if (p===undefined) process.exit(1); console.log(p)' "$T/$1.pgm" "$2" "$3"
 }
 
 same() {  # same <a> <b>
@@ -122,7 +123,7 @@ regions() {  # regions <name>: the pct= of each refresh_regions line
  run vanim '{"step":3,"from":2}' --settle-ms 800)
 vr=$(regions vanim)
 check "VSYNC: C frames refresh only the damage" "True" \
-  "$(python3 -c 'import sys; v=[int(x) for x in sys.argv[1].split()]; print(len(v)>2 and v[0]==100 and all(0<x<50 for x in v[1:]))' "$vr")"
+  "$(node -e 'const v=process.argv[1].split(/\s+/).filter(Boolean).map(Number); console.log(v.length>2 && v[0]===100 && v.slice(1).every(x=>0<x && x<50) ? "True" : "False")' "$vr")"
 check "VSYNC: settled C frames == full redraw" "same" "$(same vanim fresh3)"
 check "VSYNC: final JS frame finds no diff"   "0" \
   "$(sed -n '/^settled_ms=/,$p' "$T/vanim.log" | grep -c '^refresh_regions' || true)"

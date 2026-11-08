@@ -66,7 +66,7 @@ rm -f "$HOST_STATE"
   --w 600 --h 800 --out-pgm "$ARTIFACT_DIR/smoke-home-index.pgm" \
   --state "$HOST_STATE" \
   "$ROOT/vibe/android/eink/minimal_phone/apps/system/home_launcher@full+scroll__columns~int/index.js" >/dev/null 2>&1
-clock_tile="$(python3 -c 'import json,sys; a=json.load(open(sys.argv[1]))["apps"]; print([x["spec"] for x in a].index("app.clock@full()"))' "$HOST_STATE")" \
+clock_tile="$(node -e 'const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).apps; const i=a.map(x=>x.spec).indexOf("app.clock@full()"); if (i<0) process.exit(1); console.log(i)' "$HOST_STATE")" \
   || fail "no Clock tile in $HOST_STATE"
 ssh_kindle "rm -f /mnt/us/extensions/berrry-os/state/home.routes.json; printf '{\"page\":1}\n' > /mnt/us/extensions/berrry-os/state/home.json"
 
