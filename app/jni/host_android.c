@@ -2846,6 +2846,9 @@ static int32_t handle_input_inner(struct android_app *app, AInputEvent *event) {
             hak_handle_key(keycode, AKeyEvent_getScanCode(event), action, AKeyEvent_getMetaState(event));
             if (g_threaded) q_post(0);
             else process_keys();
+        } else if (action == AKEY_EVENT_ACTION_UP && keycode == AKEYCODE_SHIFT_RIGHT) {
+            /* Only updates input.c's held-Ctrl state; nothing to dispatch. */
+            hak_handle_key(keycode, AKeyEvent_getScanCode(event), action, AKeyEvent_getMetaState(event));
         }
         /* Volume keys reach JS (camera shutter) and still change the volume. */
         return volume ? 0 : 1;

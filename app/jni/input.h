@@ -20,6 +20,7 @@ typedef struct {
     int sym_latched; // 1 if SYM was pressed and should modify the next key
     int command_latched; // 1 if raw command key (printed SYM) was pressed
     int ctrl_latched; // 1 if right-shift (Ctrl) was pressed and should modify the next key
+    int ctrl_held; // 1 between right-shift DOWN and UP
 
     struct {
         int x, y;

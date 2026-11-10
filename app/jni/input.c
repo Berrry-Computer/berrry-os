@@ -333,7 +333,14 @@ static int is_ctrl_key(int32_t keycode, int32_t scancode) {
 }
 
 void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int32_t action, int32_t meta) {
+    /* The IME (Gboard, Minimal Keyboard) re-injects letters typed under
+     * right-shift with left-shift meta, so AMETA_SHIFT_RIGHT_ON is gone and
+     * the one-shot latch covered only the first chord: RS held + N, N sent
+     * ^N then Shift+N. Track the key itself. No shift bit at all means it
+     * cannot be down, which clears a held state whose UP got lost. */
+    if (is_ctrl_key(keycode, scancode)) state->ctrl_held = action == AKEY_EVENT_ACTION_DOWN;
     if (action != AKEY_EVENT_ACTION_DOWN) return;
+    if (!(meta & AMETA_SHIFT_ON)) state->ctrl_held = 0;
 
     LOGI("key down raw: keycode=%d scancode=%d meta=0x%x", keycode, scancode, meta);
     state->raw_key_code = scancode;
@@ -352,7 +359,8 @@ void input_handle_key(InputState* state, int32_t keycode, int32_t scancode, int3
      * support is handled by the KEYCODE_SYM/scancode-249 latch paths below. */
     int sym = 0;
     /* Right shift acts as Ctrl on the Minimal Phone keyboard */
-    int ctrl_meta = (meta & AMETA_SHIFT_RIGHT_ON) != 0 || is_ctrl_key(keycode, scancode);
+    int ctrl_meta = (meta & AMETA_SHIFT_RIGHT_ON) != 0 || is_ctrl_key(keycode, scancode) ||
+                    state->ctrl_held;
     state->alt = alt;
     state->sym = sym;
     state->command = 0;
