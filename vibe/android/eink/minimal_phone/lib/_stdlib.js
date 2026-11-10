@@ -1144,6 +1144,20 @@ function hasFocus(env) {
   return env && env.hasFocus ? !!env.hasFocus() : true;
 }
 
+// editShortcutInput(input) -> input, with a Ctrl chord renamed to the editing
+// key text fields handle: Ctrl+V/C/X/A/Z/Y -> Paste/Copy/Cut/SelectAll/Undo/
+// Redo. Ctrl is right-shift on the Minimal Phone, the overlay keyboard's Ctrl
+// (hit 'kbd:ctrl-v'), or Cmd. Any other chord comes back with key null and no
+// text, so a field never types the bare letter of a Ctrl chord.
+var _EDIT_SHORTCUTS = { v: 'Paste', c: 'Copy', x: 'Cut', a: 'SelectAll', z: 'Undo', y: 'Redo' };
+function editShortcutInput(input) {
+  if (!input) return input;
+  var chord = input.hit && input.hit.indexOf('kbd:ctrl-') === 0 ? input.hit.slice(9) : null;
+  if (!chord && (input.ctrl || input.command) && input.key && input.key.length === 1) chord = input.key;
+  if (!chord) return input;
+  return Object.assign({}, input, { key: _EDIT_SHORTCUTS[chord.toLowerCase()] || null, text: '', rawText: '' });
+}
+
 // drawHeader(ctx, env, title, opts) — the canonical navbar: Back + centered
 // title + rule. Returns the content-top y. opts.subtitle draws a small centered
 // line under the title, inside the header band (above the rule) so it adds no
@@ -2040,7 +2054,7 @@ function fieldInput(env, state, key, opts) {
   // Focus can move below (tap in, tap out, Escape); remember where it started
   // so the caller can be told to repaint the caret.
   var focusedAtEntry = focused;
-  var input = env.input || {};
+  var input = editShortcutInput(env.input || {});
   var keyboardHit = !!(input.hit && input.hit.indexOf('kbd:') === 0);
   var touch = input.touch || {};
   var hasRect = x != null && y != null && w != null && h != null;

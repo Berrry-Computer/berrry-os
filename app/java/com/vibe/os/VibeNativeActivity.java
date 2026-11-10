@@ -241,7 +241,7 @@ public class VibeNativeActivity extends NativeActivity {
                 @Override public void onGlobalLayout() { updateAccessoryInset(); }
             });
 
-        Log.i(TAG, "VibeNativeActivity ready, IME view attached; keyboard="
+        Log.i(TAG, "VibeNativeActivity ready, IME view " + (imeView != null ? "attached" : "absent") + "; keyboard="
             + getResources().getConfiguration().keyboard);
     }
 

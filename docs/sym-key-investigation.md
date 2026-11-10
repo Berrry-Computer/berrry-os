@@ -241,3 +241,24 @@ adb logcat -d -s VibeInput     # → "key down raw: keycode=50 ..."
 # (hardware press SYM+V on the keydebug app — V will arrive with meta=0x0,
 #  no mod flag, identical to a bare V press)
 ```
+
+## Gboard eats right-shift (November 2026)
+
+With Gboard as the default IME, right-shift never reaches the app. The
+kernel reports `KEY_RIGHTSHIFT` + `KEY_N` (`getevent`), but VibeInput only
+sees N re-injected by the IME: `scancode=0 dev=-1 meta=0x41` (left shift). So
+Ctrl chords die (RS+V doesn't paste), and RS+N "works" in Terminal only as
+Shift+N -> `/`. Same RS+N from a `/system/bin/uinput` virtual keyboard:
+
+    IME                                   app sees
+    Gboard                                fake Shift+N        broken
+    Gboard, show_ime_with_hard_keyboard=0 fake Shift+N        broken
+    Minimal Keyboard (titanpocketkeyboard) RS=Ctrl, then N    works
+
+Not fixable in the app: the original event never reaches our input queue,
+so skipping `AInputQueue_preDispatchEvent` in a custom glue `process_input`
+and `FLAG_ALT_FOCUSABLE_IM` on the window (window no longer the IME target)
+both changed nothing. Fix: on the Minimal Phone keep the default IME on the
+bundled keyboard:
+
+    adb shell ime set com.example.minimalkeyboard/io.github.oin.titanpocketkeyboard.service.InputMethodService

@@ -40,7 +40,7 @@ module.exports = {
     var ctx = _ctx
     if (!ctx) return false
     var s = env.state
-    var input = env.input || {}
+    var input = editShortcutInput(env.input || {})
     var W = env.w
     var noteId = env.params && env.params.noteId
     if (!s.lines) s.lines = ['']
