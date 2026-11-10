@@ -1147,14 +1147,18 @@ function hasFocus(env) {
 // editShortcutInput(input) -> input, with a Ctrl chord renamed to the editing
 // key text fields handle: Ctrl+V/C/X/A/Z/Y -> Paste/Copy/Cut/SelectAll/Undo/
 // Redo. Ctrl is right-shift on the Minimal Phone, the overlay keyboard's Ctrl
-// (hit 'kbd:ctrl-v'), or Cmd. Any other chord comes back with key null and no
-// text, so a field never types the bare letter of a Ctrl chord.
+// (hit 'kbd:ctrl-v'), or Cmd. Ctrl+. types '/', which the Minimal Phone
+// keyboard lacks (same chord as in Terminal). Any other chord comes back with
+// key null and no text, so a field never types the bare letter of a chord.
 var _EDIT_SHORTCUTS = { v: 'Paste', c: 'Copy', x: 'Cut', a: 'SelectAll', z: 'Undo', y: 'Redo' };
+var _CHORD_CHARS = { '.': '/' };
 function editShortcutInput(input) {
   if (!input) return input;
   var chord = input.hit && input.hit.indexOf('kbd:ctrl-') === 0 ? input.hit.slice(9) : null;
   if (!chord && (input.ctrl || input.command) && input.key && input.key.length === 1) chord = input.key;
   if (!chord) return input;
+  var ch = _CHORD_CHARS[chord];
+  if (ch) return Object.assign({}, input, { key: ch, text: ch, rawText: ch, ctrl: false, command: false });
   return Object.assign({}, input, { key: _EDIT_SHORTCUTS[chord.toLowerCase()] || null, text: '', rawText: '' });
 }
 
