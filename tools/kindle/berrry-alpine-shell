@@ -5,6 +5,13 @@ set -eu
 
 ROOT="${BERRRY_OS_ROOT:-/mnt/us/extensions/berrry-os}"
 IMG="${BERRRY_ALPINE_IMG:-$ROOT/alpine/alpine.img}"
+# /mnt/us is Amazon's FUSE view (fsp) of the vfat partition at /mnt/base-us.
+# A loop device over the FUSE path deadlocked once RAM and zram were full: the
+# kernel's writeback waited on fsp, fsp waited for memory, and the chroot (and
+# then reboot's unmount) hung for good. Open the same file through vfat.
+case "$IMG" in
+  /mnt/us/*) [ -f "/mnt/base-us/${IMG#/mnt/us/}" ] && IMG="/mnt/base-us/${IMG#/mnt/us/}" ;;
+esac
 MNT="${BERRRY_ALPINE_MNT:-/var/tmp/berrry-alpine-root}"
 WORKSPACE_SRC="${BERRRY_ALPINE_WORKSPACE:-$ROOT}"
 WORKSPACE_DST="$MNT/workspace"
