@@ -341,6 +341,7 @@ function newGameState(s, seed) {
   var keep = genWorld(s);
   s.hero = { c: s.home.c + 1, r: s.home.r, mp: HERO_MP, spow: 3, maxMana: 12, att: 0, def: 0, xp: 0, level: 1 };
   s.army = [{ cid: C_CUT, count: 20 }, { cid: C_ARCH, count: 12 }];
+  s.garrison = [];
   s.townAvail = {}; s.townAvail[C_CUT] = 14; s.townAvail[C_ARCH] = 9; s.townAvail[C_GOLEM] = 7;
   s.denAvail = 8;
   populate(s, keep);
@@ -406,6 +407,11 @@ function tryMove(s, c, r) {
 }
 
 function resolveTile(s, c, r) {
+  if (c === s.home.c && r === s.home.r) {
+    var g = joinGarrison(s);
+    s.msg = g ? 'Home. ' + g + ' troops from the garrison joined you.' : 'Home at the keep.';
+    return;
+  }
   var oi = objAt(s, c, r);
   if (oi < 0) { s.msg = 'Marching. (' + s.hero.mp + ' moves left)'; return; }
   var o = s.objs[oi];
@@ -519,6 +525,20 @@ function recruitList(s) {
 function availOf(s, key) { return key === 'den' ? s.denAvail : (s.townAvail[key] || 0); }
 function setAvail(s, key, v) { if (key === 'den') s.denAvail = v; else s.townAvail[key] = v; }
 
+// The keep can be managed from anywhere. With the hero away, recruits wait
+// in the garrison and join the army the next time the hero walks in.
+function heroHome(s) { return s.hero.c === s.home.c && s.hero.r === s.home.r; }
+function joinGarrison(s) {
+  var g = s.garrison || [], n = armyCount(g);
+  for (var i = 0; i < g.length; i++) armyAdd(s.army, g[i].cid, g[i].count);
+  s.garrison = [];
+  return n;
+}
+function openKeep(s) {
+  s.recruitAt = 'home'; s.screen = 'town';
+  var n = heroHome(s) ? joinGarrison(s) : 0;
+  s.msg = n ? n + ' troops from the garrison joined your army.' : (heroHome(s) ? s.msg : 'Hero away: recruits wait here in the garrison.');
+}
 function recruit(s, cid, key, want) {
   var avail = availOf(s, key);
   var canAfford = Math.floor(s.gold / CR[cid].cost);
@@ -526,8 +546,10 @@ function recruit(s, cid, key, want) {
   if (n <= 0) { s.msg = (avail <= 0 ? 'None available.' : 'Not enough gold.'); return; }
   s.gold -= n * CR[cid].cost;
   setAvail(s, key, avail - n);
-  armyAdd(s.army, cid, n);
-  s.msg = 'Recruited ' + n + ' ' + CR[cid].name + '.';
+  var away = key !== 'den' && !heroHome(s);
+  if (away) { s.garrison = s.garrison || []; armyAdd(s.garrison, cid, n); }
+  else armyAdd(s.army, cid, n);
+  s.msg = 'Recruited ' + n + ' ' + CR[cid].name + (away ? ' into the garrison.' : '.');
 }
 
 // ── Battle setup ─────────────────────────────────────────────────────────
@@ -1008,12 +1030,10 @@ function drawMapScreen(ctx, env, s, W, H) {
 
   ctx.setFont(FONT.small);
   ctx.fillText(truncateText(ctx, s.msg || '', W - PAD * 2), PAD, L.msgY);
-  var onHome = (h.c === hk.c && h.r === hk.r);
-  var bw = Math.floor((W - PAD * 2 - GAP * 2) / 3), bx = PAD;
+  var bw = Math.floor((W - PAD * 2 - GAP * 3) / 4), bx = PAD;
   drawButton(ctx, env, 'End day', bx, L.barY, bw, barH(), 'endday', { filled: true, size: FONT.body }); bx += bw + GAP;
-  if (onHome) drawButton(ctx, env, 'Keep', bx, L.barY, bw, barH(), 'entertown', { size: FONT.body });
-  else drawButton(ctx, env, 'Hero', bx, L.barY, bw, barH(), 'findhero', { size: FONT.body });
-  bx += bw + GAP;
+  drawButton(ctx, env, 'Keep', bx, L.barY, bw, barH(), 'entertown', { size: FONT.body }); bx += bw + GAP;
+  drawButton(ctx, env, 'Hero', bx, L.barY, bw, barH(), 'findhero', { size: FONT.body }); bx += bw + GAP;
   drawButton(ctx, env, 'World', bx, L.barY, bw, barH(), 'world', { size: FONT.body });
 }
 
@@ -1129,17 +1149,18 @@ function drawTownScreen(ctx, env, s, W, H) {
   // army tiles
   var ay = hy + hs + GAP * 2;
   ctx.setFont(FONT.body, 'bold');
-  ctx.fillText('Army', PAD, ay);
+  var away = !den && !heroHome(s), shown = away ? (s.garrison || []) : s.army;
+  ctx.fillText(away ? 'Garrison' : 'Army', PAD, ay);
+  if (away) { ctx.setFont(FONT.small); rightText(ctx, 'Hero away with ' + armyCount(s.army), ay + 4, W - PAD); }
   ay += FONT.body + GAP;
   var barY = H - uiFooterBottomPad(env) - barH();
   var msgY = barY - FONT.small - 8;
-  var n = Math.max(1, s.army.length);
   var ts = Math.min(Math.floor((W - PAD * 2 - GAP * 5) / 6), msgY - ay - GAP);
-  if (!s.army.length) { ctx.setFont(FONT.small); ctx.fillText('(empty — recruit above)', PAD, ay); }
-  else if (ts >= 36) for (var j = 0; j < s.army.length; j++) framedCreature(ctx, s.army[j].cid, PAD + j * (ts + GAP), ay, ts, s.army[j].count);
+  if (!shown.length) { ctx.setFont(FONT.small); ctx.fillText('(empty — recruit above)', PAD, ay); }
+  else if (ts >= 36) for (var j = 0; j < shown.length; j++) framedCreature(ctx, shown[j].cid, PAD + j * (ts + GAP), ay, ts, shown[j].count);
   else {
     var parts = [];
-    for (var q = 0; q < s.army.length; q++) parts.push(s.army[q].count + ' ' + CR[s.army[q].cid].name);
+    for (var q = 0; q < shown.length; q++) parts.push(shown[q].count + ' ' + CR[shown[q].cid].name);
     ctx.setFont(FONT.small); ctx.fillText(truncateText(ctx, parts.join(', '), W - PAD * 2), PAD, ay);
   }
 
@@ -1299,13 +1320,19 @@ function mapInput(env, s, ev) {
   var pan = panInput(env, s, ev);
   if (pan != null) return pan;
   if (hit === 'endday' || key === 'e') { endDay(s); return claimed(); }
-  if (hit === 'entertown') { s.recruitAt = 'home'; s.screen = 'town'; s.msg = ''; return claimed(); }
+  if (hit === 'entertown' || key === 'k') { openKeep(s); return claimed(); }
   if (hit === 'findhero' || key === 'h') { centerCam(s, mapL(env, s), s.hero.c, s.hero.r); return claimed(); }
   if (hit === 'world' || key === 'w') { s.screen = 'world'; return claimed(); }
   if (hit === 'mgrid') {
     var t = env.input.touch;
     var cell = hexAtPointMap(env, s, t.x, t.y);
-    if (cell && !tryMove(s, cell.c, cell.r)) s.msg = 'Tap a bold hex next to your hero.';
+    if (!cell) return claimed();
+    var atKeep = cell.c === s.home.c && cell.r === s.home.r;
+    // the keep opens from anywhere; from next door the hero walks in first
+    if (atKeep && !heroHome(s) && !(hAdjacent(s.hero.c, s.hero.r, cell.c, cell.r) && s.hero.mp > 0)) { openKeep(s); return claimed(); }
+    if (atKeep && heroHome(s)) { openKeep(s); return claimed(); }
+    if (!tryMove(s, cell.c, cell.r)) s.msg = 'Tap a bold hex next to your hero.';
+    else if (atKeep && s.screen === 'map') openKeep(s);
     return claimed();
   }
   var dc = 0, dr = 0;
