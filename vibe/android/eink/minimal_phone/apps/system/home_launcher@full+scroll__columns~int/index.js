@@ -1399,10 +1399,11 @@ module.exports = {
     // Spread the columns so the outer icons sit on the PAD margins like the
     // section label and rules. Centering icons in equal slots instead left half
     // a slot of dead space at each edge (~60px on the iPad). Labels stay
-    // centered under their icon but are clamped inside PAD, so a label wider
-    // than its icon in an edge column ("Calculator") shifts inward a little
-    // rather than poking past the margin.
-    var cellW = Math.floor((W - PAD * 2) / cols);
+    // centered under their icon. Each owns the span between the midpoints to
+    // its neighbours; an edge column's span runs out to a small screen inset,
+    // past PAD, so "Connectivity" keeps full size there. A label only shifts
+    // off-center when centering would cross that inset.
+    var edge = Math.max(2, Math.round(GAP / 2));
     var pitch = cols > 1 ? (W - PAD * 2 - iconSize) / (cols - 1) : 0;
 
     for (var pi = 0; pi < apps.length; pi++) {
@@ -1419,10 +1420,13 @@ module.exports = {
 
       env.renderIcon(apps[pi].spec, { x: ix, y: iy, w: iconSize, h: iconSize });
       ctx.setColor('#000000');
-      var label = _fitLabel(ctx, apps[pi].label, cellW - GAP * 2);
+      var half = cols > 1 ? Math.floor((pitch - GAP) / 2) : W;
+      var spanL = col === 0 ? edge : centerX - half;
+      var spanR = col === cols - 1 ? W - edge : centerX + half;
+      var label = _fitLabel(ctx, apps[pi].label, spanR - spanL);
       var lm = ctx.measureText(label);
       var lx = centerX - Math.floor(lm.width / 2);
-      lx = Math.max(PAD, Math.min(W - PAD - Math.ceil(lm.width), lx));
+      lx = Math.max(spanL, Math.min(spanR - Math.ceil(lm.width), lx));
       ctx.fillText(label, lx, iy + iconSize + GAP);
 
       // Each column's zone runs halfway to its neighbours, edge columns to the
