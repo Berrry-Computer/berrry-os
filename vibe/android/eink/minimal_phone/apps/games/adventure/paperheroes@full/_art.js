@@ -232,3 +232,48 @@ module.exports = {
   drawCoins: drawCoins, drawChest: drawChest, drawMine: drawMine,
   drawKeep: drawKeep, drawHero: drawHero
 };
+
+// ── Small stat icons for the header (box s, top-left x,y) ────────────────
+function drawStatIcon(ctx, kind, x, y, s) {
+  var cx = x + s / 2, cy = y + s / 2, r = s / 2;
+  ctx.setColor('#000000');
+  if (kind === 'day') { // sun: disc + 8 rays
+    ctx.fillCircle(cx, cy, r * 0.42);
+    ctx.setLineWidth(2);
+    for (var i = 0; i < 8; i++) { var a = i * Math.PI / 4; ctx.drawLine(cx + Math.cos(a) * r * 0.62, cy + Math.sin(a) * r * 0.62, cx + Math.cos(a) * r * 0.95, cy + Math.sin(a) * r * 0.95); }
+    ctx.setLineWidth(1);
+  } else if (kind === 'moves') { // boot
+    ctx.fillPolygon([x + s * 0.30, y + s * 0.08, x + s * 0.58, y + s * 0.08, x + s * 0.58, y + s * 0.56, x + s * 0.92, y + s * 0.70,
+                     x + s * 0.92, y + s * 0.92, x + s * 0.24, y + s * 0.92, x + s * 0.30, y + s * 0.56]);
+  } else if (kind === 'gold') { // coin
+    ctx.fillCircle(cx, cy, r * 0.88); ctx.setColor('#FFFFFF'); ctx.fillCircle(cx, cy, r * 0.62);
+    ctx.setColor('#000000'); ctx.fillRect(cx - Math.max(1, s * 0.07), cy - r * 0.4, Math.max(2, s * 0.14), r * 0.8);
+  } else if (kind === 'army') { // pennant on pole
+    ctx.fillRect(x + s * 0.18, y + s * 0.06, Math.max(2, s * 0.1), s * 0.88);
+    ctx.fillPolygon([x + s * 0.26, y + s * 0.08, x + s * 0.92, y + s * 0.26, x + s * 0.26, y + s * 0.48]);
+  } else if (kind === 'level') { // 5-point star
+    var p = [];
+    for (var k = 0; k < 10; k++) { var ang = -Math.PI / 2 + k * Math.PI / 5, rr = k & 1 ? r * 0.42 : r * 0.98; p.push(cx + Math.cos(ang) * rr, cy + Math.sin(ang) * rr); }
+    ctx.fillPolygon(p);
+  } else if (kind === 'mana') { // drop
+    ctx.fillCircle(cx, cy + r * 0.25, r * 0.6);
+    ctx.fillPolygon([cx, y + s * 0.04, cx + r * 0.56, cy + r * 0.12, cx - r * 0.56, cy + r * 0.12]);
+  } else if (kind === 'round') { // crossed swords
+    ctx.setLineWidth(Math.max(2, Math.round(s / 9)));
+    ctx.drawLine(x + s * 0.12, y + s * 0.12, x + s * 0.88, y + s * 0.88); ctx.drawLine(x + s * 0.88, y + s * 0.12, x + s * 0.12, y + s * 0.88);
+    ctx.setLineWidth(1);
+    ctx.fillRect(x + s * 0.06, y + s * 0.62, s * 0.3, Math.max(2, s * 0.1)); ctx.fillRect(x + s * 0.64, y + s * 0.62, s * 0.3, Math.max(2, s * 0.1));
+  }
+}
+// Waymarker shrine: obelisk on a plinth.
+function drawShrine(ctx, cx, cy, s, used) {
+  var sh = Math.max(2, Math.round(s / 16));
+  var ob = [cx - s * 0.12, cy + s * 0.26, cx - s * 0.08, cy - s * 0.24, cx, cy - s * 0.36, cx + s * 0.08, cy - s * 0.24, cx + s * 0.12, cy + s * 0.26];
+  ctx.setColor('#000000'); ctx.fillPolygon(ob.map(function (v) { return v + sh; }));
+  ctx.setColor(used ? '#000000' : '#FFFFFF'); ctx.fillPolygon(ob);
+  ctx.setColor('#000000'); outline(ctx, ob, 2);
+  ctx.fillRect(cx - s * 0.24, cy + s * 0.26, s * 0.48, Math.max(3, s * 0.08));
+  if (!used) { ctx.fillCircle(cx, cy - s * 0.06, Math.max(2, s * 0.05)); }
+}
+module.exports.drawStatIcon = drawStatIcon;
+module.exports.drawShrine = drawShrine;

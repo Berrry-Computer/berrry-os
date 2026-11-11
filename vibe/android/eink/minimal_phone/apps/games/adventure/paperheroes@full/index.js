@@ -6,7 +6,7 @@
 
 var art = require('./_art.js');
 var STYLE = 'cut';
-var VER = 2; // bump when the saved-state shape changes (old saves start fresh)
+var VER = 3; // bump when the saved-state shape changes (old saves start fresh)
 
 // ── Creatures ──────────────────────────────────────────────────────────
 // att/def, min/max melee damage, hp, spd (battle move range in cells),
@@ -22,35 +22,21 @@ var CR = [
 var C_CUT=0, C_ARCH=1, C_GOLEM=2, C_WOLF=3, C_MAGE=4, C_DRAGON=5;
 
 // ── Map ────────────────────────────────────────────────────────────────
-// '.' grass, T forest, ^ mountain, ~ water (all but grass block movement)
-var TERRAIN = [
-  "..TT....^^..",
-  ".TT.....^...",
-  "......~~....",
-  "..^..~~..TT.",
-  "..^.~~...T..",
-  "....~...^...",
-  "TT..~..^^...",
-  "T...~~......",
-  "......~~..TT",
-  "..^^...~~..T",
-  "..^.....~...",
-  "TT.......~~.",
-  "T.........~.",
-  "..TT..^^...."
-];
-var MCOLS = 12, MROWS = TERRAIN.length;
-var TREE=1, ROCK=2, WATER=3;
-var TCODE = { '.': 0, 'T': TREE, '^': ROCK, '~': WATER };
-
-var HERO_MP = 8, RIVAL_MP = 5, SIGHT = 2, MINE_GOLD = 250;
+// A generated world, much larger than the screen: the map view is a camera
+// you drag around (it follows the hero), plus a whole-world overview.
+var WCOLS = 28, WROWS = 36;
+var TREE=1, ROCK=2, WATER=3;          // terrain; all three block movement
+var ROAD=1, BRIDGE=2;                 // s.road: decoration + guaranteed path
+var HERO_MP = 8, RIVAL_MP = 6, SIGHT = 2, MINE_GOLD = 250, SHRINE_XP = 120;
+var LOOK = 'grid';                    // map look: grid | open | dots
 
 // ── Battle grid ──
 var BCOLS = 11, BROWS = 11;
 
 // ── RNG ──
 function rng(seed) { return (seed * 1103515245 + 12345) & 0x7fffffff; }
-function rnd(s) { s.rseed = rng(s.rseed); return s.rseed; }
+// LCG low bits cycle fast; hand out the high bits only.
+function rnd(s) { s.rseed = rng(s.rseed); return s.rseed >>> 8; }
 function randInt(s, a, b) { return a + (rnd(s) % (b - a + 1)); }
 
 // ── Hex math (pointy-top, odd-r offset) — adventure map + battlefield ─────
@@ -120,7 +106,7 @@ function hexAt(L, cols, rows, tx, ty) {
 // Derived purely from env + header y so render and hit-testing agree.
 function battleLayout(env, y) {
   var W = env.w, H = env.h;
-  var stripY = y + FONT.small + GAP;
+  var stripY = y;
   var stripS = Math.max(36, Math.min(64, Math.floor((W - PAD * 2) / 9)));
   var gridTop = stripY + stripS + GAP;
   var barY = H - uiFooterBottomPad(env) - barH() - GAP;
@@ -132,25 +118,56 @@ function battleLayout(env, y) {
   L.stripY = stripY; L.stripS = stripS; L.barY = barY; L.logY = logY;
   return L;
 }
+// Map view: a camera over the world. Hexes are sized from the screen (about
+// nine across), the view shows visC x visR whole hexes centred in the band,
+// and partial hexes peek in at the edges so it reads as "the map goes on".
 function mapLayout(env, y) {
   var W = env.w, H = env.h;
-  var gridTop = y + FONT.small + GAP;
+  var top = y;
   var barY = H - uiFooterBottomPad(env) - barH() - GAP;
   var msgY = barY - FONT.small - 6;
-  var availH = msgY - gridTop - GAP;
-  var L = fitHex(MCOLS, MROWS, W - PAD * 2, availH);
-  L.gx = Math.floor((W - L.gw) / 2);
-  L.gy = gridTop + Math.max(0, Math.floor((availH - L.gh) / 2));
-  L.barY = barY; L.msgY = msgY;
-  return L;
+  var mh = msgY - GAP - top;
+  var hexH = Math.max(44, Math.round(Math.min(W, H) / 9.5));
+  var hexW = Math.round(0.8660254 * hexH), vrow = Math.round(hexH * 0.75);
+  var visC = Math.max(3, Math.min(WCOLS, Math.floor((W - hexW / 2) / hexW)));
+  var visR = Math.max(3, Math.min(WROWS, Math.floor((mh - hexH) / vrow) + 1));
+  return { top: top, h: mh, w: W, hexW: hexW, hexH: hexH, vrow: vrow, visC: visC, visR: visR,
+           gx: Math.floor((W - (visC * hexW + hexW / 2)) / 2),
+           gy: top + Math.floor((mh - ((visR - 1) * vrow + hexH)) / 2),
+           barY: barY, msgY: msgY };
+}
+function mapL(env, s) { return mapLayout(env, s.mapHdrY != null ? s.mapHdrY : estHdrY(env)); }
+// Screen top-left of world cell (c,r) under the camera, plus a live pan offset.
+function cellXY(L, s, c, r, pdx, pdy) {
+  return { x: L.gx + (c - s.cam.c) * L.hexW + ((r & 1) ? Math.floor(L.hexW / 2) : 0) + (pdx || 0),
+           y: L.gy + (r - s.cam.r) * L.vrow + (pdy || 0) };
+}
+function clampCam(s, L) {
+  s.cam.c = Math.max(0, Math.min(WCOLS - L.visC, s.cam.c));
+  s.cam.r = Math.max(0, Math.min(WROWS - L.visR, s.cam.r));
+}
+function centerCam(s, L, c, r) {
+  s.cam.c = c - Math.floor(L.visC / 2); s.cam.r = r - Math.floor(L.visR / 2);
+  clampCam(s, L);
+}
+// Keep the hero a hex away from the view's edge; recentre when it gets close.
+function followHero(s, L) {
+  var dc = s.hero.c - s.cam.c, dr = s.hero.r - s.cam.r;
+  if (dc < 1 || dc > L.visC - 2 || dr < 1 || dr > L.visR - 2) centerCam(s, L, s.hero.c, s.hero.r);
 }
 function hexAtPoint(env, s, tx, ty) {
   var y = (s.battle && s.battle.hdrY != null) ? s.battle.hdrY : estHdrY(env);
   return hexAt(battleLayout(env, y), BCOLS, BROWS, tx, ty);
 }
 function hexAtPointMap(env, s, tx, ty) {
-  var y = (s.mapHdrY != null) ? s.mapHdrY : estHdrY(env);
-  return hexAt(mapLayout(env, y), MCOLS, MROWS, tx, ty);
+  var L = mapL(env, s);
+  if (ty < L.top || ty > L.top + L.h) return null;
+  for (var r = s.cam.r - 1; r <= s.cam.r + L.visR; r++) for (var c = s.cam.c - 1; c <= s.cam.c + L.visC; c++) {
+    if (c < 0 || r < 0 || c >= WCOLS || r >= WROWS) continue;
+    var p = cellXY(L, s, c, r);
+    if (inHexWH(tx - p.x, ty - p.y, L.hexW, L.hexH)) return { c: c, r: r };
+  }
+  return null;
 }
 // Pick a hex neighbor from an arrow-key direction (best match by pixel angle).
 function hexStep(s, dc, dr) {
@@ -189,50 +206,147 @@ function gainXp(s, xp) {
   return ups.length ? ' Level ' + h.level + '! ' + ups[ups.length - 1] + ', +mana.' : '';
 }
 
-// ── New game ─────────────────────────────────────────────────────────────
-function newGame(env) {
-  var s = env.state;
+// ── World generation ─────────────────────────────────────────────────────
+function idx(c, r) { return r * WCOLS + c; }
+function inWorld(c, r) { return c >= 0 && r >= 0 && c < WCOLS && r < WROWS; }
+// Random walk painting `kind`; dir >= 0 biases the walk into a ridge/line.
+function walk(s, c, r, len, kind, dir) {
+  for (var k = 0; k < len; k++) {
+    if (inWorld(c, r)) s.map[idx(c, r)] = kind;
+    var nb = hNeighbors(c, r), d = (dir >= 0 && rnd(s) % 10 < 7) ? dir : rnd(s) % 6;
+    c = nb[d][0]; r = nb[d][1];
+  }
+}
+// Cheapest path a -> b over terrain (grass 1, forest 3, water 4, rock 7;
+// existing road is cheap so branches join it). Returns cell indices.
+function roadPath(s, a, b) {
+  var N = WCOLS * WROWS, dist = [], prev = [], done = [];
+  for (var i = 0; i < N; i++) { dist.push(1e9); prev.push(-1); done.push(0); }
+  var COST = [1, 3, 7, 4];
+  dist[a] = 0;
+  for (;;) {
+    var u = -1, ud = 1e9;
+    for (var j = 0; j < N; j++) if (!done[j] && dist[j] < ud) { ud = dist[j]; u = j; }
+    if (u < 0 || u === b) break;
+    done[u] = 1;
+    var nb = hNeighbors(u % WCOLS, Math.floor(u / WCOLS));
+    for (var k = 0; k < 6; k++) {
+      if (!inWorld(nb[k][0], nb[k][1])) continue;
+      var v = idx(nb[k][0], nb[k][1]);
+      var w = s.road[v] ? 0.5 : COST[s.map[v]];
+      if (ud + w < dist[v]) { dist[v] = ud + w; prev[v] = u; }
+    }
+  }
+  var path = [];
+  for (var p = b; p >= 0; p = prev[p]) path.unshift(p);
+  return path;
+}
+function carveRoad(s, path) {
+  for (var i = 0; i < path.length; i++) {
+    var v = path[i];
+    if (s.road[v]) continue;
+    s.road[v] = s.map[v] === WATER ? BRIDGE : ROAD;
+    s.map[v] = 0;
+  }
+}
+function genWorld(s) {
+  var N = WCOLS * WROWS, i;
+  s.map = []; s.road = []; s.seen = [];
+  for (i = 0; i < N; i++) { s.map.push(0); s.road.push(0); s.seen.push(0); }
+  for (i = 0; i < 30; i++) walk(s, randInt(s, 0, WCOLS - 1), randInt(s, 0, WROWS - 1), randInt(s, 4, 11), TREE, -1);
+  for (i = 0; i < 11; i++) walk(s, randInt(s, 0, WCOLS - 1), randInt(s, 0, WROWS - 1), randInt(s, 4, 8), ROCK, rnd(s) % 6);
+  for (i = 0; i < 2; i++) walk(s, randInt(s, 2, WCOLS - 3), randInt(s, 4, WROWS - 5), randInt(s, 3, 6), WATER, -1);
+  for (i = 0; i < 2; i++) { // rivers: meander top to bottom
+    var c = randInt(s, 5 + i * 10, 12 + i * 10), r = 0;
+    while (r < WROWS) {
+      s.map[idx(c, r)] = WATER;
+      var m = rnd(s) % 10;
+      if (m < 1 && c > 1) c--; else if (m < 2 && c < WCOLS - 2) c++; else r++;
+    }
+  }
+  s.home = { c: 2, r: WROWS - 3 };
+  var keep = { c: WCOLS - 3, r: 2 };
+  [s.home, keep].forEach(function (p) {
+    for (var rr = p.r - 2; rr <= p.r + 2; rr++) for (var cc = p.c - 3; cc <= p.c + 3; cc++)
+      if (inWorld(cc, rr) && hDist(p.c, p.r, cc, rr) <= 2) s.map[idx(cc, rr)] = 0;
+  });
+  var H = idx(s.home.c, s.home.r);
+  carveRoad(s, roadPath(s, H, idx(keep.c, keep.r)));
+  carveRoad(s, roadPath(s, H, idx(WCOLS - 3, WROWS - 4)));
+  carveRoad(s, roadPath(s, idx(3, 3), idx(Math.floor(WCOLS / 2), Math.floor(WROWS / 2))));
+  return keep;
+}
+// Cells reachable on foot from home (objects only go where you can walk).
+function reachable(s) {
+  var seenR = {}, q = [idx(s.home.c, s.home.r)], out = [];
+  seenR[q[0]] = 1;
+  while (q.length) {
+    var u = q.shift(); out.push(u);
+    var nb = hNeighbors(u % WCOLS, Math.floor(u / WCOLS));
+    for (var k = 0; k < 6; k++) {
+      if (!inWorld(nb[k][0], nb[k][1])) continue;
+      var v = idx(nb[k][0], nb[k][1]);
+      if (seenR[v] || s.map[v] !== 0) continue;
+      seenR[v] = 1; q.push(v);
+    }
+  }
+  return out;
+}
+var POOLS = [[C_CUT, C_ARCH], [C_WOLF, C_ARCH, C_GOLEM], [C_GOLEM, C_WOLF, C_MAGE], [C_MAGE, C_GOLEM, C_DRAGON]];
+function populate(s, keep) {
+  var cells = reachable(s), far = hDist(s.home.c, s.home.r, keep.c, keep.r);
+  function frac(c, r) { return Math.min(1.1, hDist(s.home.c, s.home.r, c, r) / far); }
+  function free(c, r, gap) {
+    if (hDist(c, r, s.home.c, s.home.r) < 3 || hDist(c, r, keep.c, keep.r) < 2) return false;
+    for (var i = 0; i < s.objs.length; i++) if (hDist(c, r, s.objs[i].c, s.objs[i].r) < gap) return false;
+    return true;
+  }
+  function place(n, gap, make, onRoad) {
+    for (var tries = 0; n > 0 && tries < 600; tries++) {
+      var v = cells[rnd(s) % cells.length], c = v % WCOLS, r = Math.floor(v / WCOLS);
+      if (onRoad && !s.road[v]) continue;
+      if (!free(c, r, gap)) continue;
+      var o = make(c, r, frac(c, r)); o.c = c; o.r = r; s.objs.push(o); n--;
+    }
+  }
+  function mon(c, r, t) {
+    var pool = POOLS[Math.min(3, Math.floor(t * 4))], cid = pool[rnd(s) % pool.length];
+    var budget = 50 + t * t * 1100 + randInt(s, 0, 40);
+    var o = { kind: 'mon', army: [{ cid: cid, count: Math.max(1, Math.round(budget / CR[cid].hp)) }],
+              reward: { gold: Math.round((300 + t * 1300) / 50) * 50 } };
+    if (t > 0.6 && rnd(s) % 3 === 0) o.reward.chest = 1;
+    return o;
+  }
+  s.objs = [];
+  s.objs.push({ kind: 'enemy', c: keep.c, r: keep.r,
+    army: [{ cid: C_ARCH, count: 20 }, { cid: C_WOLF, count: 14 }, { cid: C_GOLEM, count: 10 }, { cid: C_MAGE, count: 6 }, { cid: C_DRAGON, count: 2 }] });
+  s.objs.push({ kind: 'rival', c: keep.c - 1, r: keep.r + 2,
+    army: [{ cid: C_WOLF, count: 8 }, { cid: C_ARCH, count: 12 }, { cid: C_GOLEM, count: 4 }], reward: { gold: 1500 } });
+  place(7, 4, function () { return { kind: 'mine', owner: null }; });
+  place(2, 6, function () { return { kind: 'den' }; });
+  place(4, 5, function () { return { kind: 'shrine', used: false }; });
+  place(8, 3, mon, true);    // road guards
+  place(12, 2, mon);
+  place(7, 3, function (c, r, t) { return { kind: 'chest', amt: Math.round((1000 + t * 1500) / 100) * 100 }; });
+  place(18, 2, function (c, r, t) { return { kind: 'gold', amt: Math.round((300 + t * 700) / 50) * 50 }; });
+}
+
+function newGame(env) { newGameState(env.state, (Date.now() & 0x7fffffff) || 12345); }
+function newGameState(s, seed) {
   s.ver = VER;
-  s.rseed = (Date.now() & 0x7fffffff) || 12345;
+  s.rseed = seed;
   s.screen = 'map';
   s.day = 1;
   s.gold = 2500;
-  s.msg = 'Tap a bold hex to march. Fog hides the land.';
-
-  s.map = [];
-  for (var r = 0; r < MROWS; r++) for (var c = 0; c < MCOLS; c++) s.map.push(TCODE[TERRAIN[r][c]] || 0);
-  s.seen = [];
-  for (var i = 0; i < MCOLS * MROWS; i++) s.seen.push(0);
-
-  s.hero = { c: 2, r: 12, mp: HERO_MP, spow: 3, maxMana: 12, att: 0, def: 0, xp: 0, level: 1 };
+  s.msg = 'Drag to look around. Tap a bold hex to march.';
+  var keep = genWorld(s);
+  s.hero = { c: s.home.c + 1, r: s.home.r, mp: HERO_MP, spow: 3, maxMana: 12, att: 0, def: 0, xp: 0, level: 1 };
   s.army = [{ cid: C_CUT, count: 20 }, { cid: C_ARCH, count: 12 }];
-
-  s.home = { c: 1, r: 12 };
   s.townAvail = {}; s.townAvail[C_CUT] = 14; s.townAvail[C_ARCH] = 9; s.townAvail[C_GOLEM] = 7;
   s.denAvail = 8;
-
-  s.objs = [
-    { kind: 'gold',  c: 4, r: 11, amt: 600 },
-    { kind: 'gold',  c: 6, r: 6,  amt: 700 },
-    { kind: 'gold',  c: 1, r: 4,  amt: 600 },
-    { kind: 'gold',  c: 10, r: 6, amt: 800 },
-    { kind: 'chest', c: 3, r: 8,  amt: 1500 },
-    { kind: 'chest', c: 11, r: 3, amt: 2000 },
-    { kind: 'mine',  c: 5, r: 12, owner: null },
-    { kind: 'mine',  c: 1, r: 2,  owner: null },
-    { kind: 'mine',  c: 9, r: 10, owner: null },
-    { kind: 'den',   c: 6, r: 9 },
-    { kind: 'mon', c: 5, r: 9,  army: [{ cid: C_CUT, count: 16 }], reward: { gold: 500 } },
-    { kind: 'mon', c: 8, r: 7,  army: [{ cid: C_WOLF, count: 8 }], reward: { gold: 800 } },
-    { kind: 'mon', c: 3, r: 5,  army: [{ cid: C_GOLEM, count: 6 }], reward: { gold: 1000, chest: 1 } },
-    { kind: 'mon', c: 10, r: 4, army: [{ cid: C_ARCH, count: 14 }], reward: { gold: 700 } },
-    { kind: 'mon', c: 7, r: 3,  army: [{ cid: C_MAGE, count: 4 }], reward: { gold: 1200 } },
-    { kind: 'rival', c: 9, r: 2,
-      army: [{ cid: C_WOLF, count: 6 }, { cid: C_ARCH, count: 10 }, { cid: C_GOLEM, count: 3 }], reward: { gold: 1500 } },
-    { kind: 'enemy', c: 10, r: 1,
-      army: [{ cid: C_ARCH, count: 14 }, { cid: C_WOLF, count: 10 }, { cid: C_GOLEM, count: 8 }, { cid: C_MAGE, count: 4 }, { cid: C_DRAGON, count: 1 }] }
-  ];
-
+  populate(s, keep);
+  s.cam = { c: 0, r: WROWS };   // clamped + centred on first render
+  s.needFollow = true;
   s.battle = null;
   s.recruitAt = null;
   s.result = null;
@@ -241,11 +355,11 @@ function newGame(env) {
 }
 
 function reveal(s, c, r, rad) {
-  for (var rr = Math.max(0, r - rad); rr <= Math.min(MROWS - 1, r + rad); rr++)
-    for (var cc = Math.max(0, c - rad - 1); cc <= Math.min(MCOLS - 1, c + rad + 1); cc++)
-      if (hDist(c, r, cc, rr) <= rad) s.seen[rr * MCOLS + cc] = 1;
+  for (var rr = Math.max(0, r - rad); rr <= Math.min(WROWS - 1, r + rad); rr++)
+    for (var cc = Math.max(0, c - rad - 1); cc <= Math.min(WCOLS - 1, c + rad + 1); cc++)
+      if (hDist(c, r, cc, rr) <= rad) s.seen[rr * WCOLS + cc] = 1;
 }
-function seen(s, c, r) { return s.seen[r * MCOLS + c] === 1; }
+function seen(s, c, r) { return s.seen[r * WCOLS + c] === 1; }
 function isFighter(o) { return o.kind === 'mon' || o.kind === 'enemy' || o.kind === 'rival'; }
 // Index of the object on (c,r); a fighter wins over loot it is standing on.
 function objAt(s, c, r) {
@@ -260,8 +374,8 @@ function objAt(s, c, r) {
 }
 function findKind(s, kind) { for (var i = 0; i < s.objs.length; i++) if (s.objs[i].kind === kind) return i; return -1; }
 function terrainBlocked(s, c, r) {
-  if (c < 0 || c >= MCOLS || r < 0 || r >= MROWS) return true;
-  return s.map[r * MCOLS + c] !== 0;
+  if (c < 0 || c >= WCOLS || r < 0 || r >= WROWS) return true;
+  return s.map[r * WCOLS + c] !== 0;
 }
 function mineIncome(s, who) {
   var n = 0;
@@ -286,6 +400,7 @@ function tryMove(s, c, r) {
     return true;
   }
   h.c = c; h.r = r; h.mp--;
+  s.needFollow = true;
   reveal(s, c, r, SIGHT);
   resolveTile(s, c, r);
   return true;
@@ -300,6 +415,10 @@ function resolveTile(s, c, r) {
   else if (o.kind === 'mine') {
     if (o.owner === 'you') s.msg = 'Your mine. +' + MINE_GOLD + ' gold a day.';
     else { s.msg = (o.owner === 'rival' ? 'Mine retaken!' : 'Mine flagged!') + ' +' + MINE_GOLD + ' gold a day.'; o.owner = 'you'; }
+  }
+  else if (o.kind === 'shrine') {
+    if (o.used) s.msg = 'The shrine is quiet.';
+    else { o.used = true; s.msg = 'Paper shrine: +' + SHRINE_XP + ' xp.' + gainXp(s, SHRINE_XP); }
   }
   else if (o.kind === 'den') { s.recruitAt = 'den'; s.screen = 'town'; s.msg = 'Wolf den — recruit here.'; }
   else s.msg = 'Marching. (' + s.hero.mp + ' moves left)';
@@ -332,7 +451,7 @@ function rivalTurn(s) {
   var ri = findKind(s, 'rival');
   if (ri < 0) return null;
   var R = s.objs[ri], h = s.hero;
-  var N = MCOLS * MROWS, dist = [], prev = [];
+  var N = WCOLS * WROWS, dist = [], prev = [];
   for (var i = 0; i < N; i++) { dist.push(-1); prev.push(-1); }
   function passable(c, r) {
     if (terrainBlocked(s, c, r)) return false;
@@ -340,34 +459,34 @@ function rivalTurn(s) {
     var oi = objAt(s, c, r);
     return !(oi >= 0 && isFighter(s.objs[oi]) && s.objs[oi] !== R) || (c === h.c && r === h.r);
   }
-  var start = R.r * MCOLS + R.c, q = [start];
+  var start = R.r * WCOLS + R.c, q = [start];
   dist[start] = 0;
   while (q.length) {
-    var k = q.shift(), kc = k % MCOLS, kr = Math.floor(k / MCOLS);
+    var k = q.shift(), kc = k % WCOLS, kr = Math.floor(k / WCOLS);
     if (kc === h.c && kr === h.r && k !== start) continue; // can't path through the hero
     var nb = hNeighbors(kc, kr);
     for (var j = 0; j < 6; j++) {
       var nc = nb[j][0], nr = nb[j][1];
-      if (nc < 0 || nc >= MCOLS || nr < 0 || nr >= MROWS) continue;
-      var nk = nr * MCOLS + nc;
+      if (nc < 0 || nc >= WCOLS || nr < 0 || nr >= WROWS) continue;
+      var nk = nr * WCOLS + nc;
       if (dist[nk] >= 0 || !passable(nc, nr)) continue;
       dist[nk] = dist[k] + 1; prev[nk] = k; q.push(nk);
     }
   }
   var best = -1, bestD = 1e9;
-  var hk = h.r * MCOLS + h.c;
+  var hk = h.r * WCOLS + h.c;
   if (s.day > 7 && dist[hk] > 0 && dist[hk] <= 6 && armyHp(R.army) > armyHp(s.army) * 0.6) { best = hk; bestD = dist[hk] - 2; }
   for (var t = 0; t < s.objs.length; t++) {
     var o = s.objs[t];
     if (!(o.kind === 'gold' || o.kind === 'chest' || (o.kind === 'mine' && o.owner !== 'rival'))) continue;
-    var ok = o.r * MCOLS + o.c;
+    var ok = o.r * WCOLS + o.c;
     if (dist[ok] > 0 && dist[ok] < bestD) { bestD = dist[ok]; best = ok; }
   }
   if (best < 0) return null;
   var path = [];
   for (var p = best; p !== start && p >= 0; p = prev[p]) path.unshift(p);
   for (var st = 0; st < path.length && st < RIVAL_MP; st++) {
-    var pc = path[st] % MCOLS, pr = Math.floor(path[st] / MCOLS);
+    var pc = path[st] % WCOLS, pr = Math.floor(path[st] / WCOLS);
     if (pc === h.c && pr === h.r) {
       if (armyCount(s.army) <= 0) { s.screen = 'over'; s.result = 'lose'; return 'The rival hero caught you unguarded.'; }
       startBattle(s, R.army, { removeObj: s.objs.indexOf(R), reward: R.reward });
@@ -682,6 +801,7 @@ function finishBattle(s) {
   if (w.moveTo) {
     s.hero.c = w.moveTo.c; s.hero.r = w.moveTo.r; s.hero.mp = Math.max(0, s.hero.mp - 1);
     reveal(s, s.hero.c, s.hero.r, SIGHT);
+    s.needFollow = true;
   }
   if (w.removeObj != null && w.removeObj >= 0 && w.removeObj < s.objs.length) s.objs.splice(w.removeObj, 1);
   var got = 0;
@@ -709,95 +829,251 @@ function badge(ctx, cx, y, n, inv) {
   ctx.fillText(t, cx - m.width / 2, y + 2);
   ctx.setColor('#000000');
 }
-// Unscouted hex: blank paper with a light diagonal hatch (no outline).
-function drawFog(ctx, p, x, y, w, h) {
-  var cx = x + w / 2, cy = y + h / 2, s = Math.min(w, h);
-  ctx.setColor('#000000');
-  for (var k = -1; k <= 1; k++) ctx.drawLine(cx + k * s * 0.24 - s * 0.1, cy + s * 0.1, cx + k * s * 0.24 + s * 0.1, cy - s * 0.1);
+// Header with stats instead of a title: icon + number pairs centred between
+// Back and the right margin. The title still names the recents card; items
+// drop from the end when they don't fit. Returns the y below the header.
+function statHeader(ctx, env, title, items) {
+  var W = env.w, slot = {};
+  var y = drawHeader(ctx, env, title, { titleReserveOnly: true, titleSlot: slot });
+  var embedded = slot.y == null;
+  var cy = embedded ? PAD / 2 + FONT.body / 2 : slot.y + slot.h / 2;
+  ctx.setFont(FONT.body, 'bold');
+  var is = FONT.body, back = embedded ? PAD : PAD + Math.round(FONT.back * 1.8) + ctx.measureText('Back').width + GAP * 2;
+  ctx.setFont(FONT.body, 'bold');
+  var gap = GAP * 2, n = items.length, ws = [];
+  for (var i = 0; i < n; i++) ws.push(is + 4 + ctx.measureText(String(items[i].text)).width);
+  function total(k, g) { var t = 0; for (var j = 0; j < k; j++) t += ws[j]; return t + g * (k - 1); }
+  var avail = W - PAD - back;
+  if (total(n, gap) > avail) gap = GAP;
+  while (n > 1 && total(n, gap) > avail) n--;
+  var x = back + Math.floor((avail - total(n, gap)) / 2);
+  for (var k = 0; k < n; k++) {
+    art.drawStatIcon(ctx, items[k].icon, x, cy - is / 2, is);
+    ctx.setColor('#000000'); ctx.setFont(FONT.body, 'bold');
+    var tm = ctx.measureText(String(items[k].text));
+    ctx.fillText(String(items[k].text), x + is + 4, cy - tm.height / 2);
+    x += ws[k] + gap;
+  }
+  return embedded ? PAD + FONT.body + GAP : y;
 }
 
-function drawMapScreen(ctx, env, s, W, H) {
-  var y = drawHeader(ctx, env, 'Paper Heroes');
-  s.mapHdrY = y;
-  var h = s.hero, inc = mineIncome(s, 'you');
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
-  ctx.fillText('Day ' + s.day + '  Moves ' + h.mp + '  Gold ' + s.gold + (inc ? ' (+' + inc + ')' : '') +
-               '  Army ' + armyCount(s.army) + '  Lv ' + h.level, PAD, y + 2);
-
-  var L = mapLayout(env, y);
-  var hw = L.hexW, hh = L.hexH, sz = Math.min(hw, hh);
-  env.hitZone(L.gx, L.gy, L.gw, L.gh, 'mgrid');
-
-  // terrain, fog, grid
-  for (var r = 0; r < MROWS; r++) for (var c = 0; c < MCOLS; c++) {
-    var tl = topLeft(L, c, r), p = hexPtsWH(tl.x, tl.y, hw, hh);
-    if (!seen(s, c, r)) { drawFog(ctx, p, tl.x, tl.y, hw, hh); continue; }
-    var t = s.map[r * MCOLS + c];
-    if (t) art.drawTerrain(ctx, t, tl.x, tl.y, hw, hh, p, STYLE);
-    else if (objAt(s, c, r) < 0) art.drawTuft(ctx, tl.x, tl.y, hw, hh, c, r);
-    ctx.setColor('#000000');
-    strokeHexWH(ctx, tl.x, tl.y, hw, hh, 1);
+// Clip segment (x1,y1)-(x2,y2) to a convex clockwise polygon (Cyrus-Beck).
+function clipSeg(p, x1, y1, x2, y2) {
+  var t0 = 0, t1 = 1, dx = x2 - x1, dy = y2 - y1;
+  for (var i = 0; i < p.length; i += 2) {
+    var ax = p[i], ay = p[i + 1], bx = p[(i + 2) % p.length], by = p[(i + 3) % p.length];
+    var nx = -(by - ay), ny = bx - ax;
+    var num = nx * (x1 - ax) + ny * (y1 - ay), den = nx * dx + ny * dy;
+    if (den === 0) { if (num < 0) return null; continue; }
+    var t = -num / den;
+    if (den > 0) { if (t > t0) t0 = t; } else { if (t < t1) t1 = t; }
+    if (t0 > t1) return null;
   }
+  return [x1 + dx * t0, y1 + dy * t0, x1 + dx * t1, y1 + dy * t1];
+}
+// Unscouted land: an engraved diagonal hatch. Lines are x+y = k*sp in screen
+// space, so neighbouring fog hexes join into one continuous texture.
+function drawFog(ctx, p, x, y, w, h, sp) {
+  ctx.setColor('#000000'); ctx.setLineWidth(1);
+  var k0 = Math.ceil((x + y) / sp) * sp, k1 = x + w + y + h;
+  for (var k = k0; k <= k1; k += sp) {
+    var seg = clipSeg(p, x - 1, k - x + 1, x + w + 1, k - x - w - 1);
+    if (seg) ctx.drawLine(seg[0], seg[1], seg[2], seg[3]);
+  }
+}
+function dashLine(ctx, x1, y1, x2, y2, on, off, lw) {
+  var len = Math.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+  if (len < 1) return;
+  var ux = (x2 - x1) / len, uy = (y2 - y1) / len;
+  ctx.setLineWidth(lw);
+  for (var d = 0; d < len; d += on + off) {
+    var e = Math.min(len, d + on);
+    ctx.drawLine(x1 + ux * d, y1 + uy * d, x1 + ux * e, y1 + uy * e);
+  }
+  ctx.setLineWidth(1);
+}
+// Road: dashes from this hex's centre to the edge shared with each road
+// neighbour (the neighbour draws the other half). Bridges are a plank deck.
+function drawRoadCell(ctx, L, s, c, r, x, y, pdx, pdy) {
+  var cx = x + L.hexW / 2, cy = y + L.hexH / 2, bridge = s.road[idx(c, r)] === BRIDGE;
+  var nb = hNeighbors(c, r), lw = Math.max(3, Math.round(L.hexH / 18));
+  ctx.setColor('#000000');
+  for (var k = 0; k < 6; k++) {
+    var nc = nb[k][0], nr = nb[k][1];
+    if (!inWorld(nc, nr) || !s.road[idx(nc, nr)]) continue;
+    var q = cellXY(L, s, nc, nr, pdx, pdy);
+    var mx = (cx + q.x + L.hexW / 2) / 2, my = (cy + q.y + L.hexH / 2) / 2;
+    if (bridge) {
+      ctx.setLineWidth(lw * 4); ctx.drawLine(cx, cy, mx, my);
+      ctx.setColor('#FFFFFF'); ctx.setLineWidth(lw * 2.4); ctx.drawLine(cx, cy, mx, my);
+      ctx.setColor('#000000'); ctx.setLineWidth(1);
+      var ux = mx - cx, uy = my - cy, ln = Math.sqrt(ux * ux + uy * uy) || 1, px = -uy / ln * lw * 1.2, py = ux / ln * lw * 1.2;
+      for (var t = 0.2; t < 1; t += 0.25) ctx.drawLine(cx + ux * t - px, cy + uy * t - py, cx + ux * t + px, cy + uy * t + py);
+    } else dashLine(ctx, cx, cy, mx, my, lw * 2, lw * 1.4, lw);
+  }
+  if (bridge) { ctx.setColor('#FFFFFF'); ctx.fillCircle(cx, cy, lw * 1.2); ctx.setColor('#000000'); }
+}
 
-  // home keep
-  var hk = s.home, hktl = topLeft(L, hk.c, hk.r);
-  art.drawKeep(ctx, hktl.x + hw / 2, hktl.y + hh / 2, sz * 0.9, false);
+function mapStats(s) {
+  var inc = mineIncome(s, 'you');
+  return [{ icon: 'day', text: s.day }, { icon: 'moves', text: s.hero.mp },
+          { icon: 'gold', text: s.gold + (inc ? '+' + inc : '') }, { icon: 'level', text: s.hero.level },
+          { icon: 'army', text: armyCount(s.army) }];
+}
 
-  // objects (only where you've scouted)
+var _pan = null; // live drag offset while a finger pans the map (VSYNC hosts)
+
+function drawMapScreen(ctx, env, s, W, H) {
+  var y = statHeader(ctx, env, 'Paper Heroes', mapStats(s));
+  s.mapHdrY = y;
+  var h = s.hero, look = s.look || LOOK;
+  var L = mapLayout(env, y);
+  if (s.needFollow) { followHero(s, L); s.needFollow = false; }
+  clampCam(s, L);
+  var hw = L.hexW, hh = L.hexH, sz = Math.min(hw, hh);
+  var pdx = _pan ? _pan.dx : 0, pdy = _pan ? _pan.dy : 0;
+  env.hitZone(0, L.top, W, L.h, 'mgrid');
+  ctx.clip(0, L.top, W, L.h);
+  var r0 = s.cam.r - 2, r1 = s.cam.r + L.visR + 1, c0 = s.cam.c - 2, c1 = s.cam.c + L.visC + 1;
+  if (_pan) { r0 -= Math.ceil(Math.abs(pdy) / L.vrow); r1 += Math.ceil(Math.abs(pdy) / L.vrow); c0 -= Math.ceil(Math.abs(pdx) / hw); c1 += Math.ceil(Math.abs(pdx) / hw); }
+  function each(fn) {
+    for (var r = Math.max(0, r0); r <= Math.min(WROWS - 1, r1); r++)
+      for (var c = Math.max(0, c0); c <= Math.min(WCOLS - 1, c1); c++) {
+        var p = cellXY(L, s, c, r, pdx, pdy);
+        if (p.x > W || p.x + hw < 0 || p.y > L.top + L.h || p.y + hh < L.top) continue;
+        fn(c, r, p.x, p.y);
+      }
+  }
+  var fogSp = Math.max(6, Math.round(hh / 8));
+  // ground
+  each(function (c, r, x, ty) {
+    var poly = hexPtsWH(x, ty, hw, hh), v = idx(c, r);
+    if (!seen(s, c, r)) { drawFog(ctx, poly, x, ty, hw, hh, fogSp); return; }
+    var t = s.map[v];
+    if (s.road[v] === BRIDGE) t = WATER;
+    if (t) art.drawTerrain(ctx, t, x, ty, hw, hh, poly, STYLE);
+    else if (!s.road[v] && objAt(s, c, r) < 0) art.drawTuft(ctx, x, ty, hw, hh, c, r);
+  });
+  // roads
+  each(function (c, r, x, ty) { if (seen(s, c, r) && s.road[idx(c, r)]) drawRoadCell(ctx, L, s, c, r, x, ty, pdx, pdy); });
+  // grid
+  ctx.setColor('#000000');
+  each(function (c, r, x, ty) {
+    if (!seen(s, c, r)) return;
+    if (look === 'grid') strokeHexWH(ctx, x, ty, hw, hh, 1);
+    else if (look === 'dots') {
+      var pp = hexPtsWH(x, ty, hw, hh);
+      for (var i = 0; i < 12; i += 2) ctx.fillRect(Math.round(pp[i]) - 1, Math.round(pp[i + 1]) - 1, 3, 3);
+    }
+  });
+  // home keep, objects
+  var hk = s.home;
+  if (seen(s, hk.c, hk.r)) { var hp = cellXY(L, s, hk.c, hk.r, pdx, pdy); art.drawKeep(ctx, hp.x + hw / 2, hp.y + hh / 2, sz * 0.9, false); }
   for (var i = 0; i < s.objs.length; i++) {
     var o = s.objs[i];
     if (!seen(s, o.c, o.r)) continue;
-    var otl = topLeft(L, o.c, o.r), cx = otl.x + hw / 2, cy = otl.y + hh / 2;
+    var op = cellXY(L, s, o.c, o.r, pdx, pdy);
+    if (op.x > W || op.x + hw < 0 || op.y > L.top + L.h || op.y + hh < L.top) continue;
+    var cx = op.x + hw / 2, cy = op.y + hh / 2;
     if (o.kind === 'gold') art.drawCoins(ctx, cx, cy, sz * 0.8);
     else if (o.kind === 'chest') art.drawChest(ctx, cx, cy, sz * 0.8);
+    else if (o.kind === 'shrine') art.drawShrine(ctx, cx, cy, sz * 0.9, o.used);
     else if (o.kind === 'mine') {
-      art.drawMine(ctx, cx, cy, sz * 0.8, o.owner === 'you');
+      art.drawMine(ctx, cx, cy, sz * 0.86, o.owner === 'you');
       if (o.owner === 'rival') { ctx.setColor('#000000'); ctx.fillRect(cx - sz * 0.3, cy + sz * 0.3, sz * 0.6, 3); }
     }
     else if (o.kind === 'den') {
-      art.drawCreature(ctx, C_WOLF, cx, cy, sz * 0.62, { style: STYLE });
-      strokeHexWH(ctx, otl.x + 4, otl.y + 4, hw - 8, hh - 8, 2);
+      art.drawCreature(ctx, C_WOLF, cx, cy, sz * 0.66, { style: STYLE });
+      ctx.setColor('#000000'); strokeHexWH(ctx, op.x + 4, op.y + 4, hw - 8, hh - 8, 2);
     }
     else if (o.kind === 'mon') {
-      art.drawCreature(ctx, o.army[0].cid, cx, cy - sz * 0.1, sz * 0.62, { style: STYLE, flip: true });
-      badge(ctx, cx, otl.y + hh * 0.70, o.army[0].count, false);
+      art.drawCreature(ctx, o.army[0].cid, cx - hw * 0.06, cy - sz * 0.04, sz * 0.7, { style: STYLE, flip: true });
+      badge(ctx, op.x + hw * 0.74, op.y + hh * 0.56, o.army[0].count, false);
     }
     else if (o.kind === 'rival') {
-      ctx.setColor('#000000'); ctx.fillPolygon(hexPtsWH(otl.x, otl.y, hw, hh));
-      art.drawHero(ctx, cx, cy, sz * 0.74, '#FFFFFF', true);
+      ctx.setColor('#000000'); ctx.fillPolygon(hexPtsWH(op.x, op.y, hw, hh));
+      art.drawHero(ctx, cx, cy, sz * 0.74, '#FFFFFF');
     }
-    else if (o.kind === 'enemy') art.drawKeep(ctx, cx, cy, sz * 0.9, true);
+    else if (o.kind === 'enemy') art.drawKeep(ctx, cx, cy, sz * 0.95, true);
   }
-
-  // hero (on a white plate so it reads over a keep or mine)
-  var htl = topLeft(L, h.c, h.r), hx = htl.x + hw / 2, hy = htl.y + hh / 2;
-  if (objAt(s, h.c, h.r) >= 0 || (h.c === hk.c && h.r === hk.r)) {
-    ctx.setColor('#FFFFFF'); ctx.fillPolygon(hexPtsWH(htl.x + 3, htl.y + 3, hw - 6, hh - 6));
+  // hero (on a white plate so it reads over a keep, mine or road)
+  var hp2 = cellXY(L, s, h.c, h.r, pdx, pdy), hx = hp2.x + hw / 2, hy = hp2.y + hh / 2;
+  if (objAt(s, h.c, h.r) >= 0 || (h.c === hk.c && h.r === hk.r) || s.road[idx(h.c, h.r)]) {
+    ctx.setColor('#FFFFFF'); ctx.fillPolygon(hexPtsWH(hp2.x + 3, hp2.y + 3, hw - 6, hh - 6));
   }
-  art.drawHero(ctx, hx, hy, sz * 0.78);
-  // bold outline on the hexes you can step to
-  if (h.mp > 0) {
+  art.drawHero(ctx, hx, hy, sz * 0.8);
+  if (h.mp > 0 && !_pan) {
     var nb = hNeighbors(h.c, h.r);
     ctx.setColor('#000000');
     for (var k = 0; k < 6; k++) {
-      var nc = nb[k][0], nr = nb[k][1];
-      if (terrainBlocked(s, nc, nr)) continue;
-      var ntl = topLeft(L, nc, nr);
-      strokeHexWH(ctx, ntl.x, ntl.y, hw, hh, 3);
+      if (terrainBlocked(s, nb[k][0], nb[k][1])) continue;
+      var np = cellXY(L, s, nb[k][0], nb[k][1]);
+      strokeHexWH(ctx, np.x, np.y, hw, hh, 3);
     }
   }
+  ctx.unclip();
+  ctx.setColor('#000000'); ctx.fillRect(0, L.top + L.h, W, RULE);
 
-  ctx.setColor('#000000');
   ctx.setFont(FONT.small);
   ctx.fillText(truncateText(ctx, s.msg || '', W - PAD * 2), PAD, L.msgY);
-
   var onHome = (h.c === hk.c && h.r === hk.r);
-  var nBtns = onHome ? 3 : 2;
-  var bw = Math.floor((W - PAD * 2 - GAP * (nBtns - 1)) / nBtns), bx = PAD;
+  var bw = Math.floor((W - PAD * 2 - GAP * 2) / 3), bx = PAD;
   drawButton(ctx, env, 'End day', bx, L.barY, bw, barH(), 'endday', { filled: true, size: FONT.body }); bx += bw + GAP;
-  if (onHome) { drawButton(ctx, env, 'Keep', bx, L.barY, bw, barH(), 'entertown', { size: FONT.body }); bx += bw + GAP; }
-  drawButton(ctx, env, 'New', bx, L.barY, bw, barH(), 'newgame', { size: FONT.body });
+  if (onHome) drawButton(ctx, env, 'Keep', bx, L.barY, bw, barH(), 'entertown', { size: FONT.body });
+  else drawButton(ctx, env, 'Hero', bx, L.barY, bw, barH(), 'findhero', { size: FONT.body });
+  bx += bw + GAP;
+  drawButton(ctx, env, 'World', bx, L.barY, bw, barH(), 'world', { size: FONT.body });
+}
+
+// ── World overview: the whole map, tap to jump the camera there ──────────
+function worldLayout(env, y) {
+  var W = env.w, H = env.h;
+  var barY = H - uiFooterBottomPad(env) - barH() - GAP;
+  var top = y + GAP, availH = barY - GAP - top;
+  var L = fitHex(WCOLS, WROWS, W - PAD * 2, availH);
+  L.gx = Math.floor((W - L.gw) / 2);
+  L.gy = top + Math.max(0, Math.floor((availH - L.gh) / 2));
+  L.barY = barY;
+  return L;
+}
+function drawWorldScreen(ctx, env, s, W, H) {
+  var y = statHeader(ctx, env, 'Paper Heroes', mapStats(s));
+  s.worldHdrY = y;
+  var L = worldLayout(env, y), hw = L.hexW, hh = L.hexH, sz = Math.min(hw, hh);
+  env.hitZone(L.gx, L.gy, L.gw, L.gh, 'wgrid');
+  var fogSp = Math.max(4, Math.round(hh / 4));
+  for (var r = 0; r < WROWS; r++) for (var c = 0; c < WCOLS; c++) {
+    var tl = topLeft(L, c, r), p = hexPtsWH(tl.x, tl.y, hw, hh), cx = tl.x + hw / 2, cy = tl.y + hh / 2, v = idx(c, r);
+    if (!seen(s, c, r)) { drawFog(ctx, p, tl.x, tl.y, hw, hh, fogSp); continue; }
+    ctx.setColor('#000000');
+    var t = s.road[v] === BRIDGE ? WATER : s.map[v];
+    if (t === WATER) ctx.fillPolygon(p);
+    else if (t === ROCK) ctx.fillPolygon([cx, cy - sz * 0.36, cx + sz * 0.34, cy + sz * 0.28, cx - sz * 0.34, cy + sz * 0.28]);
+    else if (t === TREE) ctx.fillPolygon([cx, cy - sz * 0.3, cx + sz * 0.2, cy + sz * 0.2, cx - sz * 0.2, cy + sz * 0.2]);
+    if (s.road[v]) { ctx.setColor(t === WATER ? '#FFFFFF' : '#000000'); ctx.fillRect(cx - 1, cy - 1, 3, 3); ctx.setColor('#000000'); }
+  }
+  function mark(c, r, fn) { if (!seen(s, c, r)) return; var tl = topLeft(L, c, r); fn(tl.x + hw / 2, tl.y + hh / 2); }
+  mark(s.home.c, s.home.r, function (x, y2) { ctx.fillRect(x - sz * 0.4, y2 - sz * 0.4, sz * 0.8, sz * 0.8); ctx.setColor('#FFFFFF'); ctx.fillRect(x - sz * 0.2, y2 - sz * 0.2, sz * 0.4, sz * 0.4); ctx.setColor('#000000'); });
+  for (var i = 0; i < s.objs.length; i++) {
+    var o = s.objs[i];
+    mark(o.c, o.r, function (x, y2) {
+      if (o.kind === 'enemy') ctx.fillRect(x - sz * 0.45, y2 - sz * 0.45, sz * 0.9, sz * 0.9);
+      else if (o.kind === 'rival') { ctx.fillCircle(x, y2, sz * 0.48); ctx.setColor('#FFFFFF'); ctx.fillCircle(x, y2, sz * 0.18); ctx.setColor('#000000'); }
+      else if (o.kind === 'mon') { ctx.setLineWidth(2); ctx.drawCircle(x, y2, sz * 0.3); ctx.setLineWidth(1); }
+      else if (o.kind === 'mine') { ctx.fillPolygon([x - sz * 0.36, y2 + sz * 0.28, x, y2 - sz * 0.3, x + sz * 0.36, y2 + sz * 0.28]); if (o.owner === 'you') { ctx.setColor('#FFFFFF'); ctx.fillCircle(x, y2 + sz * 0.06, sz * 0.1); ctx.setColor('#000000'); } }
+      else ctx.fillCircle(x, y2, Math.max(2, sz * 0.14));
+    });
+  }
+  var h = s.hero, ht = topLeft(L, h.c, h.r);
+  ctx.fillCircle(ht.x + hw / 2, ht.y + hh / 2, sz * 0.6);
+  ctx.setColor('#FFFFFF'); ctx.fillCircle(ht.x + hw / 2, ht.y + hh / 2, sz * 0.3); ctx.setColor('#000000');
+  // camera frame
+  var ML = mapL(env, s), a = topLeft(L, s.cam.c, s.cam.r);
+  ctx.setLineWidth(3); ctx.strokeRect(a.x, a.y, ML.visC * hw + hw / 2, (ML.visR - 1) * L.vrow + hh); ctx.setLineWidth(1);
+  ctx.setFont(FONT.small);
+  var bw = Math.floor((W - PAD * 2 - GAP) / 2);
+  drawButton(ctx, env, 'Back to map', PAD, L.barY, bw, barH(), 'tomap', { filled: true, size: FONT.body });
+  drawButton(ctx, env, 'New game', PAD + bw + GAP, L.barY, bw, barH(), 'newgame', { size: FONT.body });
 }
 
 // ── Town / recruit screen ─────────────────────────────────────────────
@@ -808,13 +1084,14 @@ function framedCreature(ctx, cid, x, y, s, count) {
 }
 function drawTownScreen(ctx, env, s, W, H) {
   var den = s.recruitAt === 'den';
-  var y = drawHeader(ctx, env, den ? 'Wolf den' : 'Your keep');
   var h = s.hero, inc = mineIncome(s, 'you');
+  var y = statHeader(ctx, env, 'Paper Heroes', [{ icon: 'gold', text: s.gold + (inc ? '+' + inc : '') },
+    { icon: 'level', text: h.level }, { icon: 'army', text: armyCount(s.army) }]);
   ctx.setColor('#000000');
   ctx.setFont(FONT.body, 'bold');
-  ctx.fillText('Gold ' + s.gold, PAD, y + 4);
+  ctx.fillText(den ? 'Wolf den' : 'Your keep', PAD, y + 4);
   ctx.setFont(FONT.small);
-  rightText(ctx, inc ? '+' + inc + ' a day from mines' : 'No mines yet', y + 8, W - PAD);
+  rightText(ctx, inc ? '+' + inc + ' gold a day' : 'No mines yet', y + 8, W - PAD);
   var ry = y + FONT.body + GAP * 2;
 
   var list = recruitList(s);
@@ -912,14 +1189,13 @@ function wrapLines(ctx, text, w, n) {
 
 function drawBattleScreen(ctx, env, s, W, H) {
   var b = s.battle;
-  var y = drawHeader(ctx, env, 'Battle');
-  b.hdrY = y;
   var cur = curStack(b);
-  ctx.setColor('#000000'); ctx.setFont(FONT.small);
   var pC = 0, eC = 0, pa = aliveStacks(b, 0), ea = aliveStacks(b, 1);
   for (var i = 0; i < pa.length; i++) pC += pa[i].count;
   for (var j = 0; j < ea.length; j++) eC += ea[j].count;
-  ctx.fillText('Round ' + b.round + '   You ' + pC + ' vs Foe ' + eC + '   Mana ' + b.mana, PAD, y + 2);
+  var y = statHeader(ctx, env, 'Paper Heroes', [{ icon: 'round', text: b.round },
+    { icon: 'army', text: pC + ' vs ' + eC }, { icon: 'mana', text: b.mana }]);
+  b.hdrY = y;
 
   var L = battleLayout(env, y);
   env.hitZone(L.gx, L.gy, L.gw, L.gh, 'bgrid');
@@ -996,22 +1272,67 @@ function drawOverScreen(ctx, env, s, W, H) {
 
 // ═══════════════════════ INPUT ═════════════════════════════════════════
 
-function mapInput(env, s) {
+// Drag pans the camera. While the finger is down we only keep a pixel offset
+// (VSYNC hosts repaint it live; e-ink hosts draw nothing until release); on
+// release the offset snaps to whole hexes. One commit per gesture.
+var _panGid = -1;
+function panInput(env, s, ev) {
+  var kind = ev && ev.kind;
+  if (kind !== 'drag' && kind !== 'dragend' && kind !== 'swipe' && kind !== 'cancel') return null;
+  var L = mapL(env, s), dr = env.input.drag || {}, t = env.input.touch || {};
+  var gid = t.gestureId != null ? t.gestureId : -2;
+  if (kind === 'cancel') { var had = !!_pan; _pan = null; return had; }
+  var sx, sy, x, y;
+  if (kind === 'swipe') {
+    var sw = env.input.swipe || {};
+    sx = sw.startX != null ? sw.startX : t.downX; sy = sw.startY != null ? sw.startY : t.downY;
+    x = sw.x != null ? sw.x : t.x; y = sw.y != null ? sw.y : t.y;
+  } else { sx = dr.startX; sy = dr.startY; x = dr.x; y = dr.y; }
+  if (sx == null || x == null || sy < L.top || sy > L.top + L.h) return null;
+  var ended = kind === 'dragend' || kind === 'swipe' || !!dr.ended;
+  if (!ended) { _pan = { dx: x - sx, dy: y - sy }; return true; }
+  _pan = null;
+  if (gid === _panGid) return true;
+  _panGid = gid;
+  var dc = Math.round((x - sx) / L.hexW), drow = Math.round((y - sy) / L.vrow);
+  if (!dc && !drow) return true;
+  s.cam.c -= dc; s.cam.r -= drow;
+  clampCam(s, L);
+  return claimed();
+}
+
+function mapInput(env, s, ev) {
   var hit = env.input.hit;
   var key = env.input.key;
-  if (hit === 'newgame' || key === 'n') { newGame(env); return claimed(); }
+  var pan = panInput(env, s, ev);
+  if (pan != null) return pan;
   if (hit === 'endday' || key === 'e') { endDay(s); return claimed(); }
   if (hit === 'entertown') { s.recruitAt = 'home'; s.screen = 'town'; s.msg = ''; return claimed(); }
+  if (hit === 'findhero' || key === 'h') { centerCam(s, mapL(env, s), s.hero.c, s.hero.r); return claimed(); }
+  if (hit === 'world' || key === 'w') { s.screen = 'world'; return claimed(); }
   if (hit === 'mgrid') {
     var t = env.input.touch;
     var cell = hexAtPointMap(env, s, t.x, t.y);
-    if (cell) { tryMove(s, cell.c, cell.r); return claimed(); }
-    return false;
+    if (cell && !tryMove(s, cell.c, cell.r)) s.msg = 'Tap a bold hex next to your hero.';
+    return claimed();
   }
   var dc = 0, dr = 0;
   if (key === 'ArrowUp') dr = -1; else if (key === 'ArrowDown') dr = 1;
   else if (key === 'ArrowLeft') dc = -1; else if (key === 'ArrowRight') dc = 1;
   if (dc || dr) { var st = hexStep(s, dc, dr); if (st) tryMove(s, st[0], st[1]); return claimed(); }
+  return false;
+}
+
+function worldInput(env, s) {
+  var hit = env.input.hit, key = env.input.key;
+  if (hit === 'newgame') { newGame(env); return claimed(); }
+  if (hit === 'tomap' || hit === 'back_btn' || key === 'Escape' || key === 'w') { s.screen = 'map'; return claimed(); }
+  if (hit === 'wgrid') {
+    var t = env.input.touch, L = worldLayout(env, s.worldHdrY != null ? s.worldHdrY : estHdrY(env));
+    var cell = hexAt(L, WCOLS, WROWS, t.x, t.y);
+    if (cell) { centerCam(s, mapL(env, s), cell.c, cell.r); s.screen = 'map'; }
+    return claimed();
+  }
   return false;
 }
 
@@ -1085,14 +1406,15 @@ module.exports = {
 
   onInput(events, env) {
     var s = env.state;
-    return eachInputEvent(env, events, function (env) {
+    return eachInputEvent(env, events, function (env, ev) {
       if (s.screen === 'battle') return battleInput(env, s);
       if (s.screen === 'town') return townInput(env, s);
+      if (s.screen === 'world') return worldInput(env, s);
       if (s.screen === 'over') {
         if (env.input.hit === 'newgame') { newGame(env); return claimed(); }
         return false;
       }
-      return mapInput(env, s);
+      return mapInput(env, s, ev);
     });
   },
 
@@ -1104,6 +1426,27 @@ module.exports = {
     if (s.screen === 'battle' && s.battle) drawBattleScreen(ctx, env, s, W, H);
     else if (s.screen === 'town') drawTownScreen(ctx, env, s, W, H);
     else if (s.screen === 'over') drawOverScreen(ctx, env, s, W, H);
+    else if (s.screen === 'world') drawWorldScreen(ctx, env, s, W, H);
     else drawMapScreen(ctx, env, s, W, H);
   }
+};
+
+// Design-preview hook (dev/ph* wrappers for the app.pick pager): a fixed
+// world with the hero's surroundings scouted, drawn in the given map look.
+module.exports.previewWidget = function (look) {
+  var ps = null;
+  return {
+    render: function (ctx, env) {
+      if (!ps) {
+        ps = {}; newGameState(ps, 4242);
+        ps.look = look;
+        ps.hero.c += 2; ps.hero.r -= 3;
+        while (terrainBlocked(ps, ps.hero.c, ps.hero.r)) ps.hero.c++;
+        reveal(ps, ps.hero.c, ps.hero.r, 5);
+        ps.msg = 'Look: ' + look;
+      }
+      ctx.clear('#FFFFFF'); ctx.setColor('#000000');
+      drawMapScreen(ctx, env, ps, env.w, env.h);
+    }
+  };
 };
