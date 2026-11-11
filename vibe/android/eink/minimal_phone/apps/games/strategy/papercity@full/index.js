@@ -139,7 +139,7 @@ function newCity(s, seed) {
   s.money = 5000; s.year = 1900; s.tax = 8; s.debtYears = 0;
   s.tool = TOOL_ROAD; s.civic = 0; s.overlay = null;
   s.camX = Math.floor((COLS - 12) / 2); s.camY = Math.floor((ROWS - 11) / 2);
-  s.rank = rankOf(0); s.lastPop = 0;
+  s.rank = rankOf(0); s.lastPop = 0; s.news = []; s.lastGrant = 0;
   s.gameOver = false; s.auto = false; s.lastAuto = 0;
   s.menu = null; s.inspect = null; s.overview = false; s.confirmNew = 0;
   s.msg = 'Lay a road, then paint homes, shops and industry beside it.';
@@ -184,10 +184,12 @@ function analyze(s) {
 }
 
 function demand(s, a) {
-  var t = (s.tax - 8) * 0.05;
-  a.dR = clamp((a.jobs * 1.4 + 80 - a.pop) / Math.max(80, a.pop * 0.4) - t, -1, 1);
-  a.dC = clamp((a.pop * 0.25 - a.jobsC + 15) / Math.max(30, a.jobsC * 0.6 + 30) - t, -1, 1);
-  a.dI = clamp((a.pop * 0.4 - a.jobsI + 40) / Math.max(40, a.jobsI * 0.6 + 40) - t, -1, 1);
+  // Loop gain above 1: a home lot's people want more jobs than it takes to
+  // house them, so a city keeps growing while it has zoned, powered land.
+  var t = (s.tax - 8) * 0.05 - (a.mod || 0);
+  a.dR = clamp((a.jobs * 1.6 + 100 - a.pop) / Math.max(80, a.pop * 0.3) - t, -1, 1);
+  a.dC = clamp((a.pop * 0.3 - a.jobsC + 15) / Math.max(30, a.jobsC * 0.5 + 30) - t, -1, 1);
+  a.dI = clamp((a.pop * 0.45 - a.jobsI + 40) / Math.max(40, a.jobsI * 0.5 + 40) - t, -1, 1);
 }
 
 function hasAccess(a, c, r) { return a.road(c, r, 2) > 0; }
@@ -195,14 +197,14 @@ function served(a, ci, c, r) { return a[CIVIC[ci].key](c, r, CIVIC[ci].radius) >
 function crimeHits(a, c, r) { return a.pop >= 600 && !served(a, 1, c, r); }
 
 function landValue(a, c, r) {
-  var v = 35;
+  var v = 38;
   v += 6 * Math.min(4, a.park(c, r, 2));
   if (a.water(c, r, 2) > 0) v += 12;
   v += Math.min(8, a.wood(c, r, 1) * 2);
   v += Math.min(10, a.shops(c, r, 3));
   v -= Math.min(40, a.smoke(c, r, 3) * 4);
   if (served(a, 3, c, r)) v += 10;
-  if (crimeHits(a, c, r)) v -= 12;
+  if (crimeHits(a, c, r)) v -= 10;
   return clamp(v, 0, 100);
 }
 
@@ -213,17 +215,64 @@ function capLevel(kind, lv, pop, powered) {
   return pop >= 800 ? 3 : pop >= 200 ? 2 : 1;
 }
 
-function income(s, a) {
-  var tax = Math.round((a.pop * 0.5 + a.jobs * 0.4) * s.tax / 10);
+function income(s, a, strike) {
+  var tax = Math.round((a.pop * 0.5 + (strike ? a.jobsC : a.jobs) * 0.4) * s.tax / 10 * (a.taxMul || 1));
   var upkeep = a.roads + a.bridges * 3 + a.parks * 2;
   for (var i = 0; i < CIVIC.length; i++) upkeep += a.civic[i] * CIVIC[i].upkeep;
   return { tax: tax, upkeep: upkeep, net: tax - upkeep };
+}
+
+// ── Events ──────────────────────────────────────────────────────────────
+// About one year in five brings an event. Each has a weight and a test for
+// whether it can happen to this city now.
+function nearWater(s, c, r) {
+  for (var dr = -1; dr <= 1; dr++) for (var dc = -1; dc <= 1; dc++)
+    if (inMap(c + dc, r + dr) && s.terrain[idx(c + dc, r + dr)] === G_WATER) return true;
+  return false;
+}
+function riverside(s) {
+  var out = [];
+  for (var i = 0; i < N; i++) if (isZone(s.kind[i]) && s.lvl[i] > 0 && nearWater(s, i % COLS, Math.floor(i / COLS))) out.push(i);
+  return out;
+}
+var EVENTS = [
+  { key: 'boom', w: 3, ok: function (s, a) { return a.pop >= 150; } },
+  { key: 'slump', w: 3, ok: function (s, a) { return a.pop >= 400; } },
+  { key: 'flood', w: 2, ok: function (s, a) { return riverside(s).length >= 3; } },
+  { key: 'tornado', w: 1, ok: function (s, a) { return a.pop >= 1500; } },
+  { key: 'strike', w: 2, ok: function (s, a) { return a.jobsI >= 120; } },
+  { key: 'fair', w: 2, ok: function (s, a) { return a.parks >= 4 && a.pop >= 500; } },
+  { key: 'grant', w: 2, ok: function (s, a) { return s.money < 800 && s.year - (s.lastGrant || 0) >= 12; } }
+];
+function pickEvent(s, a, R) {
+  if (s.year < 1903 || R() >= 0.2) return null;
+  var ok = [], tw = 0;
+  for (var i = 0; i < EVENTS.length; i++) if (EVENTS[i].ok(s, a)) { ok.push(EVENTS[i]); tw += EVENTS[i].w; }
+  var x = R() * tw;
+  for (var j = 0; j < ok.length; j++) { x -= ok[j].w; if (x < 0) return ok[j].key; }
+  return null;
+}
+// Damage: knock developed lots down; returns how many were hit.
+function damage(s, a, cells, R, chance, full) {
+  var n = 0;
+  for (var i = 0; i < cells.length; i++) {
+    var ix = cells[i], lv = s.lvl[ix];
+    if (!lv || !isZone(s.kind[ix]) || R() >= chance) continue;
+    var nl = full ? 0 : lv - 1;
+    if (s.kind[ix] === K_RES) a.pop += POP[nl] - POP[lv];
+    s.lvl[ix] = nl; n++;
+  }
+  return n;
 }
 
 // One simulated year: lots grow or decline in random order, re-reading
 // demand after every change so a single year can't overshoot.
 function nextYear(s) {
   var a = analyze(s), R = rng(s.seed ^ Math.imul(s.year, 2654435761));
+  var ev = pickEvent(s, a, R), evText = null;
+  if (ev === 'boom') { a.mod = 0.35; evText = 'Boom year: a rail line brings newcomers.'; }
+  else if (ev === 'slump') { a.mod = -0.35; a.taxMul = 0.8; evText = 'Slump: trade dries up, taxes fall 20%.'; }
+  demand(s, a);
   var order = [];
   for (var i = 0; i < N; i++) {
     var k = s.kind[i];
@@ -264,13 +313,28 @@ function nextYear(s) {
       s.lvl[f] = 0; fires++; if (!fireAt) fireAt = { c: fc, r: fr };
     }
   }
-  var m = income(s, a);
+  if (ev === 'flood') {
+    var hit = damage(s, a, riverside(s), R, 0.25, false);
+    evText = 'Flood! ' + hit + ' riverside building' + (hit === 1 ? '' : 's') + ' damaged.';
+  } else if (ev === 'tornado') {
+    var lots = [];
+    for (var ti = 0; ti < N; ti++) if (isZone(s.kind[ti]) && s.lvl[ti] > 0) lots.push(ti);
+    var at = lots[Math.floor(R() * lots.length)], tc = at % COLS, tr = Math.floor(at / COLS), area = [];
+    for (var dr = -1; dr <= 1; dr++) for (var dc = -2; dc <= 2; dc++) if (inMap(tc + dc, tr + dr)) area.push(idx(tc + dc, tr + dr));
+    var lost = damage(s, a, area, R, 0.85, true);
+    evText = 'Tornado! ' + lost + ' building' + (lost === 1 ? '' : 's') + ' flattened near (' + tc + ',' + tr + ').';
+  } else if (ev === 'strike') evText = 'Factory strike: industry pays no tax this year.';
+  var m = income(s, a, ev === 'strike');
+  if (ev === 'fair') { var gate = a.parks * 40 + Math.round(a.pop / 20); m.net += gate; evText = 'Summer fair in the parks: +$' + fmt(gate) + ' from visitors.'; }
+  else if (ev === 'grant') { m.net += 1500; s.lastGrant = s.year; evText = 'State grant for a struggling town: +$1,500.'; }
   s.money += m.net;
   s.year++;
   var dp = a.pop - popBefore;
-  var bits = [s.year + ':', (m.net >= 0 ? '+$' : '-$') + fmt(Math.abs(m.net)),
+  var bits = [s.year + ':'];
+  if (evText) bits.push(evText);
+  bits = bits.concat([(m.net >= 0 ? '+$' : '-$') + fmt(Math.abs(m.net)),
               '(tax $' + fmt(m.tax) + ', upkeep $' + fmt(m.upkeep) + ').',
-              'Pop ' + fmt(a.pop) + (dp ? ' (' + (dp > 0 ? '+' : '') + fmt(dp) + ')' : '') + '.'];
+              'Pop ' + fmt(a.pop) + (dp ? ' (' + (dp > 0 ? '+' : '') + fmt(dp) + ')' : '') + '.']);
   if (fires) bits.push((fires === 1 ? 'A fire' : fires + ' fires') + ' burned down buildings near (' + fireAt.c + ',' + fireAt.r + ').' +
                        (a.civic[2] ? '' : ' Build a fire station (Civic).'));
   if (!a.civic[0] && a.lots >= 6) bits.push('Lots need power to grow: build a power plant (Civic).');
@@ -279,10 +343,16 @@ function nextYear(s) {
   s.rank = rank; s.lastPop = a.pop;
   if (s.money < 0) {
     s.debtYears = (s.debtYears || 0) + 1;
-    if (s.debtYears >= 2) { s.gameOver = true; s.auto = false; s.msg = 'Bankrupt in ' + s.year + '. Start a new city.'; return; }
+    if (s.debtYears >= 2) { s.gameOver = true; s.auto = false; s.msg = 'Bankrupt in ' + s.year + '. Start a new city.'; logNews(s); return; }
     bits.push('In debt: raise taxes or cut roads, or go bankrupt next year.');
   } else s.debtYears = 0;
   s.msg = bits.join(' ');
+  logNews(s);
+}
+function logNews(s) {
+  if (!s.news) s.news = [];
+  s.news.unshift(s.msg);
+  if (s.news.length > 12) s.news.length = 12;
 }
 
 // ── Building ────────────────────────────────────────────────────────────
@@ -972,9 +1042,11 @@ function drawBottom(ctx, env, s, a) {
   var tm = ctx.measureText(label);
   ctx.fillText(label, bx + Math.floor((bw - tm.width) / 2), y + Math.floor((h - tm.height) / 2));
   env.hitZone(bx, y, bw, h, 'next');
-  // Message: up to two lines between the meter and the button
+  // Message: up to two lines between the meter and the button; tap for the
+  // news log (the full text of the last twelve years)
   ctx.setColor('#000000'); ctx.setFont(FONT.small);
   var mx = GAP + dw + GAP * 2, mw = bx - GAP * 2 - mx;
+  env.hitZone(GAP, y, bx - GAP * 2, h, 'news');
   var lines = wrapText(ctx, s.msg || '', mw), lh = FONT.small + 4;
   var nl = Math.min(lines.length, Math.max(1, Math.floor(h / lh)));
   var ty = y + Math.floor((h - nl * lh) / 2);
@@ -1025,6 +1097,25 @@ function drawMenu(ctx, env, s, a) {
   ctx.fillText(truncateText(ctx, rankOf(a.pop) + ' · ' + fmt(a.jobs) + ' jobs · ' + 'Layer cycles value / power / safety', iw), ix, ry + rowH + GAP);
 }
 
+function drawNews(ctx, env, s) {
+  var x = GAP, w = env.w - GAP * 2, y = L.mapY, h = L.tbY - GAP - y, pad = GAP * 2;
+  ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
+  ctx.setColor('#000000'); ctx.setLineWidth(3); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
+  ctx.setFont(FONT.title, 'bold');
+  ctx.fillText('News', x + pad, y + pad);
+  var ty = y + pad + FONT.title + GAP * 2, lh = FONT.small + 5, iw = w - pad * 2;
+  var items = s.news && s.news.length ? s.news : ['Nothing yet. Tap Next to start the first year.'];
+  ctx.setFont(FONT.small);
+  for (var i = 0; i < items.length; i++) {
+    var lines = wrapText(ctx, items[i], iw);
+    if (ty + lines.length * lh > y + h - pad) break;
+    for (var j = 0; j < lines.length; j++) ctx.fillText(lines[j], x + pad, ty + j * lh);
+    ty += lines.length * lh + GAP;
+    ctx.fillRect(x + pad, ty - Math.floor(GAP / 2) - 1, iw, 1);
+  }
+  env.hitZone(x, y, w, h, 'news_close');
+}
+
 function drawCivicSheet(ctx, env, s, a) {
   var rowH = L.tbH, pad = GAP * 2, x = GAP, w = env.w - GAP * 2;
   var h = rowH * 2 + pad * 2 + GAP + FONT.small + GAP, y = L.tbY - GAP - h;
@@ -1062,7 +1153,7 @@ function inspectLines(s, a, c, r) {
   else if (lvl >= cap) out.push(k === K_IND ? 'Grows as population rises.' : 'Raise value (parks, water) to grow.');
   else out.push('Demand is rising: may grow next year.');
   if (k !== K_IND && a.smoke(c, r, 3) > 0) out.push('Industry nearby lowers its value.');
-  if (crimeHits(a, c, r)) out.push('Crime: no police nearby (-12 value).');
+  if (crimeHits(a, c, r)) out.push('Crime: no police nearby (-10 value).');
   out.push('Power ' + (pw ? '✓' : '✗') + '   Police ' + (served(a, 1, c, r) ? '✓' : '✗') +
            '   Fire ' + (served(a, 2, c, r) ? '✓' : '✗') + '   School ' + (served(a, 3, c, r) ? '✓' : '✗'));
   return out;
@@ -1104,6 +1195,7 @@ function render(ctx, env, s) {
   drawToolbar(ctx, env, s);
   drawBottom(ctx, env, s, a);
   if (s.menu === 'civic') drawCivicSheet(ctx, env, s, a);
+  else if (s.menu === 'news') drawNews(ctx, env, s);
   else if (s.menu) drawMenu(ctx, env, s, a);
 }
 
@@ -1143,6 +1235,8 @@ function handle(env, s) {
     }
     if (hit.indexOf('civic_') === 0) { s.civic = parseInt(hit.slice(6), 10); selectTool(s, TOOL_CIVIC); return true; }
     if (hit === 'overlay') { cycleOverlay(s); s.menu = null; return true; }
+    if (hit === 'news') { s.menu = s.menu === 'news' ? null : 'news'; s.inspect = null; return true; }
+    if (hit === 'news_close') { s.menu = null; return true; }
     if (hit === 'menu') { s.menu = s.menu ? null : 'menu'; s.inspect = null; return true; }
     if (hit === 'next') { s.menu = null; if (s.auto) { s.auto = false; s.msg = 'Paused.'; } else advance(s); return true; }
     if (hit === 'tax_down' || hit === 'tax_up') { s.tax = clamp(s.tax + (hit === 'tax_up' ? 1 : -1), 0, 20); return true; }
