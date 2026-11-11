@@ -1728,8 +1728,8 @@ function drawFieldPlaceholder(ctx, text, x, y, w, h, opts) {
   return ty;
 }
 
-// Text caret: blinks at 500ms on LCD panels; steady on e-ink, where each
-// blink would be a visible panel refresh.
+// Text caret (2 density-scaled px wide): blinks at 500ms on LCD panels;
+// steady on e-ink, where each blink would be a visible panel refresh.
 function _caretVisible(env) {
   return isEinkSlow(env) || Math.floor(Date.now() / 500) % 2 === 0;
 }
@@ -1848,7 +1848,7 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
         var prefix = display.slice(lines[caretLine].start, cursor);
         var cx = x + GAP + ctx.measureText(prefix).width + 1;
         var cy = y + topPad + caretLine * mLineH;
-        ctx.fillRect(cx, cy, 2, mH);
+        ctx.fillRect(cx, cy, uiLine(env, 2), mH);
       }
       _caretTick(env);
     }
@@ -1877,7 +1877,7 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
     if (selected) ctx.setColor('#000000');
     if (focused && !isPressed && !selected) {
       if (_caretVisible(env)) {
-        ctx.fillRect(x + GAP + (cw - off) + 1, textY, 2, tm.height);
+        ctx.fillRect(x + GAP + (cw - off) + 1, textY, uiLine(env, 2), tm.height);
       }
       _caretTick(env);
     }
