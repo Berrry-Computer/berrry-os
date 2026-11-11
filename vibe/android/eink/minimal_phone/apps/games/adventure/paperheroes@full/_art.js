@@ -307,3 +307,165 @@ function drawArtifact(ctx, id, x, y, s) {
   if (id === 'shield') ctx.fillRect(x + s * 0.47, y + s * 0.16, s * 0.06, s * 0.6);
 }
 module.exports.drawArtifact = drawArtifact;
+
+// ── Biomes ──────────────────────────────────────────────────────────────
+// meadow | snow | desert | swamp | badlands. Ground texture, then terrain
+// pieces swap per biome (pine/round trees, snowy pines, cacti, reeds, dead
+// trees; peaks, snowy peaks, mesas; lakes, ice, oasis, bog).
+function hsh(c, r, k) { return ((c * 73856093) ^ (r * 19349663) ^ (k * 83492791)) >>> 0; }
+function drawGround(ctx, biome, x, y, w, h, c, r) {
+  var v = hsh(c, r, 1) % 7, cx = x + w / 2, cy = y + h / 2;
+  ctx.setColor('#000000'); ctx.setLineWidth(1);
+  if (biome === 'snow') {
+    for (var i = 0; i < 4; i++) { var px = x + w * (0.22 + ((hsh(c, r, i) % 60) / 100)), py = y + h * (0.28 + ((hsh(c, r, i + 9) % 46) / 100)); ctx.fillRect(px, py, 2, 2); }
+  } else if (biome === 'desert') {
+    if (v < 4) for (var d = 0; d < 2; d++) { var dy = y + h * (0.45 + d * 0.2), dx = x + w * (0.22 + d * 0.16); arcLine(ctx, dx + w * 0.16, dy + h * 0.1, w * 0.18, Math.PI * 1.15, Math.PI * 1.85); }
+  } else if (biome === 'swamp') {
+    for (var s2 = 0; s2 < 3; s2++) { var sy = y + h * (0.4 + s2 * 0.14), sx = x + w * (0.25 + (s2 & 1) * 0.12); ctx.drawLine(sx, sy, sx + w * 0.3, sy); }
+    if (v < 3) { var rx = x + w * 0.7, ry = y + h * 0.66; ctx.drawLine(rx, ry, rx - 2, ry - 10); ctx.drawLine(rx + 3, ry, rx + 4, ry - 12); ctx.fillRect(rx + 2, ry - 15, 3, 6); }
+  } else if (biome === 'badlands') {
+    if (v < 4) { ctx.drawLine(cx - w * 0.2, cy, cx - w * 0.05, cy + h * 0.06); ctx.drawLine(cx - w * 0.05, cy + h * 0.06, cx + w * 0.04, cy - h * 0.04); ctx.drawLine(cx + w * 0.04, cy - h * 0.04, cx + w * 0.2, cy + h * 0.02); }
+  } else { // meadow: tufts and the odd flower
+    if (v < 2) { var tx = x + w * (0.3 + v * 0.3), ty = y + h * 0.66; ctx.drawLine(tx - 5, ty, tx - 7, ty - 5); ctx.drawLine(tx, ty, tx, ty - 7); ctx.drawLine(tx + 5, ty, tx + 7, ty - 5); }
+    else if (v === 2) { var fx = x + w * 0.62, fy = y + h * 0.42; ctx.drawLine(fx, fy, fx, fy + 8); ctx.fillCircle(fx, fy, 3); ctx.setColor('#FFFFFF'); ctx.fillCircle(fx, fy, 1); ctx.setColor('#000000'); }
+  }
+}
+function roundTree(ctx, cx, by, h) {
+  var r = h * 0.3, sh = Math.max(2, Math.round(h / 12));
+  ctx.setColor('#000000'); ctx.fillRect(cx - h * 0.05, by - h * 0.4, h * 0.1, h * 0.4);
+  ctx.fillCircle(cx + sh, by - h * 0.62 + sh, r);
+  ctx.setColor('#FFFFFF'); ctx.fillCircle(cx, by - h * 0.62, r);
+  ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.drawCircle(cx, by - h * 0.62, r); ctx.setLineWidth(1);
+  ctx.drawLine(cx - r * 0.4, by - h * 0.6, cx - r * 0.1, by - h * 0.72);
+}
+function cactus(ctx, cx, by, h) {
+  var w = h * 0.16, sh = Math.max(2, Math.round(h / 14));
+  var P = [cx - w / 2, by, cx - w / 2, by - h * 0.9, cx + w / 2, by - h * 0.9, cx + w / 2, by - h * 0.55, cx + w * 1.6, by - h * 0.55,
+           cx + w * 1.6, by - h * 0.78, cx + w * 2.4, by - h * 0.78, cx + w * 2.4, by - h * 0.42, cx + w / 2, by - h * 0.42, cx + w / 2, by];
+  ctx.setColor('#000000'); ctx.fillPolygon(P.map(function (v) { return v + sh; }));
+  ctx.setColor('#FFFFFF'); ctx.fillPolygon(P); ctx.setColor('#000000'); outline(ctx, P, 2);
+}
+function reed(ctx, cx, by, h) {
+  ctx.setColor('#000000'); ctx.setLineWidth(2);
+  for (var i = -1; i <= 1; i++) { ctx.drawLine(cx + i * h * 0.12, by, cx + i * h * 0.2, by - h * (0.7 + (i === 0 ? 0.2 : 0))); }
+  ctx.setLineWidth(1);
+  ctx.fillRect(cx - h * 0.04, by - h * 0.95, h * 0.08, h * 0.22);
+}
+function deadTree(ctx, cx, by, h) {
+  ctx.setColor('#000000'); ctx.setLineWidth(Math.max(2, Math.round(h / 12)));
+  ctx.drawLine(cx, by, cx, by - h * 0.75);
+  ctx.drawLine(cx, by - h * 0.45, cx - h * 0.25, by - h * 0.7); ctx.drawLine(cx, by - h * 0.55, cx + h * 0.22, by - h * 0.85);
+  ctx.drawLine(cx - h * 0.12, by - h * 0.58, cx - h * 0.1, by - h * 0.8);
+  ctx.setLineWidth(1);
+}
+function snowPine(ctx, cx, by, h) {
+  var w = h * 0.62;
+  var p = [cx, by - h, cx + w / 2, by - h * 0.18, cx - w / 2, by - h * 0.18];
+  var sh = Math.max(2, Math.round(h / 12));
+  ctx.setColor('#000000'); ctx.fillPolygon(p.map(function (v) { return v + sh; }));
+  ctx.fillPolygon(p);
+  ctx.setColor('#FFFFFF'); // snow bands
+  ctx.fillPolygon([cx, by - h, cx + w * 0.18, by - h * 0.7, cx - w * 0.18, by - h * 0.7]);
+  ctx.fillPolygon([cx - w * 0.3, by - h * 0.45, cx + w * 0.3, by - h * 0.45, cx + w * 0.36, by - h * 0.38, cx - w * 0.36, by - h * 0.38]);
+  ctx.setColor('#000000'); ctx.fillRect(cx - w * 0.08, by - h * 0.18, w * 0.16, h * 0.18);
+}
+function mesa(ctx, x, y, w, h) {
+  var b = y + h * 0.76, P = [x + w * 0.12, b, x + w * 0.26, y + h * 0.36, x + w * 0.74, y + h * 0.36, x + w * 0.88, b];
+  var sh = Math.max(2, Math.round(h / 16));
+  ctx.setColor('#000000'); ctx.fillPolygon(P.map(function (v) { return v + sh; }));
+  ctx.setColor('#FFFFFF'); ctx.fillPolygon(P); ctx.setColor('#000000'); outline(ctx, P, 2);
+  for (var i = 0; i < 2; i++) ctx.drawLine(x + w * (0.22 + i * 0.04), y + h * (0.5 + i * 0.12), x + w * (0.78 - i * 0.04), y + h * (0.5 + i * 0.12));
+}
+// Biome-aware terrain. Falls back to drawTerrain for meadow.
+function drawBiomeTerrain(ctx, biome, kind, x, y, w, h, hexPoly, c, r) {
+  var t = h * 0.42, v = hsh(c, r, 3) % 2;
+  if (kind === 1) {
+    if (biome === 'snow') { snowPine(ctx, x + w * 0.34, y + h * 0.6, t); snowPine(ctx, x + w * 0.66, y + h * 0.62, t * 0.9); snowPine(ctx, x + w * 0.5, y + h * 0.82, t); return; }
+    if (biome === 'desert') { cactus(ctx, x + w * 0.36, y + h * 0.78, h * 0.5); cactus(ctx, x + w * 0.62, y + h * 0.7, h * 0.36); return; }
+    if (biome === 'swamp') { reed(ctx, x + w * 0.3, y + h * 0.72, h * 0.4); deadTree(ctx, x + w * 0.62, y + h * 0.8, h * 0.56); return; }
+    if (biome === 'badlands') { deadTree(ctx, x + w * 0.4, y + h * 0.8, h * 0.6); deadTree(ctx, x + w * 0.68, y + h * 0.74, h * 0.42); return; }
+    if (v) { roundTree(ctx, x + w * 0.34, y + h * 0.66, t * 1.1); roundTree(ctx, x + w * 0.64, y + h * 0.82, t * 1.1); return; }
+  }
+  if (kind === 2) {
+    if (biome === 'desert' || biome === 'badlands') { mesa(ctx, x, y, w, h); return; }
+    if (biome === 'snow') { drawMountain(ctx, x, y, w, h, 'cut'); ctx.setColor('#000000');
+      ctx.fillPolygon([x + w * 0.48, y + h * 0.20, x + w * 0.62, y + h * 0.44, x + w * 0.34, y + h * 0.44]);
+      ctx.setColor('#FFFFFF'); ctx.fillPolygon([x + w * 0.48, y + h * 0.24, x + w * 0.58, y + h * 0.42, x + w * 0.38, y + h * 0.42]); ctx.setColor('#000000'); return; }
+  }
+  if (kind === 3) {
+    if (biome === 'snow') { // ice: white with crack lines
+      ctx.setColor('#000000'); ctx.setLineWidth(1);
+      ctx.drawLine(x + w * 0.3, y + h * 0.4, x + w * 0.5, y + h * 0.5); ctx.drawLine(x + w * 0.5, y + h * 0.5, x + w * 0.46, y + h * 0.7);
+      ctx.drawLine(x + w * 0.5, y + h * 0.5, x + w * 0.72, y + h * 0.44); return;
+    }
+    if (biome === 'swamp') { // bog: dense horizontal hatch
+      ctx.setColor('#000000');
+      for (var k = 0.3; k < 0.75; k += 0.08) ctx.drawLine(x + w * 0.18, y + h * k, x + w * 0.82, y + h * k);
+      return;
+    }
+  }
+  drawTerrain(ctx, kind, x, y, w, h, hexPoly, 'cut');
+}
+
+// ── Landmarks (decor props, no gameplay) ─────────────────────────────────
+function shadowPoly(ctx, P, s, fill) {
+  var sh = Math.max(2, Math.round(s / 18));
+  ctx.setColor('#000000'); ctx.fillPolygon(P.map(function (v) { return v + sh; }));
+  ctx.setColor(fill || '#FFFFFF'); ctx.fillPolygon(P); ctx.setColor('#000000'); outline(ctx, P, Math.max(2, Math.round(s / 26)));
+}
+function drawLandmark(ctx, kind, cx, cy, s) {
+  var u = function (pts) { var o = []; for (var i = 0; i < pts.length; i += 2) o.push(cx + (pts[i] - 0.5) * s, cy + (pts[i + 1] - 0.5) * s); return o; };
+  if (kind === 'house') {
+    shadowPoly(ctx, u([0.2,0.9, 0.2,0.5, 0.5,0.22, 0.8,0.5, 0.8,0.9]), s);
+    ctx.fillPolygon(u([0.14,0.52, 0.5,0.18, 0.86,0.52, 0.8,0.56, 0.5,0.28, 0.2,0.56]));
+    ctx.fillRect(cx - s * 0.06, cy + s * 0.15, s * 0.12, s * 0.25);
+  } else if (kind === 'windmill') {
+    shadowPoly(ctx, u([0.36,0.92, 0.42,0.42, 0.58,0.42, 0.64,0.92]), s);
+    var hx = cx, hy = cy - s * 0.1; ctx.setLineWidth(Math.max(2, Math.round(s / 18)));
+    for (var a = 0; a < 4; a++) { var ang = Math.PI / 4 + a * Math.PI / 2; ctx.drawLine(hx, hy, hx + Math.cos(ang) * s * 0.4, hy + Math.sin(ang) * s * 0.4); }
+    ctx.setLineWidth(1); ctx.fillCircle(hx, hy, s * 0.05);
+  } else if (kind === 'ruins') {
+    shadowPoly(ctx, u([0.18,0.9, 0.18,0.34, 0.3,0.34, 0.3,0.9]), s);
+    shadowPoly(ctx, u([0.44,0.9, 0.44,0.5, 0.52,0.44, 0.56,0.52, 0.56,0.9]), s);
+    shadowPoly(ctx, u([0.7,0.9, 0.7,0.62, 0.82,0.62, 0.82,0.9]), s);
+    ctx.fillRect(cx - s * 0.36, cy + s * 0.38, s * 0.72, Math.max(2, s * 0.04));
+  } else if (kind === 'stones') {
+    shadowPoly(ctx, u([0.16,0.86, 0.18,0.46, 0.3,0.42, 0.32,0.86]), s);
+    shadowPoly(ctx, u([0.42,0.86, 0.42,0.32, 0.58,0.32, 0.58,0.86]), s);
+    shadowPoly(ctx, u([0.68,0.86, 0.7,0.5, 0.82,0.48, 0.84,0.86]), s);
+    ctx.fillRect(cx - s * 0.1, cy - s * 0.2, s * 0.2, s * 0.06);
+  } else if (kind === 'sign') {
+    ctx.fillRect(cx - s * 0.03, cy - s * 0.3, s * 0.06, s * 0.7);
+    shadowPoly(ctx, u([0.24,0.24, 0.66,0.24, 0.76,0.32, 0.66,0.4, 0.24,0.4]), s);
+    shadowPoly(ctx, u([0.76,0.46, 0.34,0.46, 0.24,0.54, 0.34,0.62, 0.76,0.62]), s);
+  } else if (kind === 'bones') {
+    ctx.setLineWidth(Math.max(2, Math.round(s / 14)));
+    ctx.drawLine(cx - s * 0.3, cy + s * 0.2, cx + s * 0.3, cy - s * 0.05); ctx.drawLine(cx - s * 0.25, cy - s * 0.05, cx + s * 0.25, cy + s * 0.25);
+    ctx.setLineWidth(1);
+    shadowPoly(ctx, u([0.32,0.36, 0.5,0.18, 0.68,0.36, 0.62,0.5, 0.38,0.5]), s);
+    ctx.fillCircle(cx - s * 0.07, cy - s * 0.17, s * 0.04); ctx.fillCircle(cx + s * 0.07, cy - s * 0.17, s * 0.04);
+  } else if (kind === 'tent') {
+    shadowPoly(ctx, u([0.14,0.86, 0.5,0.22, 0.86,0.86]), s);
+    ctx.fillPolygon(u([0.44,0.86, 0.5,0.56, 0.56,0.86]));
+    ctx.drawLine(cx, cy - s * 0.28, cx, cy - s * 0.42); ctx.fillPolygon(u([0.5,0.08, 0.66,0.12, 0.5,0.16]));
+  } else if (kind === 'statue') {
+    shadowPoly(ctx, u([0.3,0.92, 0.3,0.78, 0.7,0.78, 0.7,0.92]), s);
+    shadowPoly(ctx, u([0.4,0.78, 0.42,0.4, 0.58,0.4, 0.6,0.78]), s);
+    ctx.setColor('#FFFFFF'); ctx.fillCircle(cx, cy - s * 0.18, s * 0.09); ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.drawCircle(cx, cy - s * 0.18, s * 0.09); ctx.setLineWidth(1);
+    ctx.drawLine(cx + s * 0.08, cy - s * 0.04, cx + s * 0.2, cy - s * 0.24);
+  }
+  ctx.setColor('#000000');
+}
+// Banner with a region name, centred at (cx, cy).
+function drawBanner(ctx, text, cx, cy, size) {
+  ctx.setFont(size, 'bold');
+  var m = ctx.measureText(text), w = m.width + size * 1.4, h = size + 10, x = cx - w / 2, y = cy - h / 2;
+  var P = [x, y, x + w, y, x + w - size * 0.4, y + h / 2, x + w, y + h, x, y + h, x + size * 0.4, y + h / 2];
+  ctx.setColor('#000000'); ctx.fillPolygon(P.map(function (v) { return v + 3; }));
+  ctx.setColor('#FFFFFF'); ctx.fillPolygon(P); ctx.setColor('#000000'); outline(ctx, P, 2);
+  ctx.fillText(text, cx - m.width / 2, y + 5);
+}
+module.exports.drawGround = drawGround;
+module.exports.drawBiomeTerrain = drawBiomeTerrain;
+module.exports.drawLandmark = drawLandmark;
+module.exports.drawBanner = drawBanner;

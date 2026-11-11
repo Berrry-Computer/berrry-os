@@ -58,6 +58,8 @@ function strokeHexWH(ctx, sx, sy, w, h, lw) {
   ctx.setLineWidth(1);
 }
 // Six hex neighbors of offset (col,row), returned as [col,row] pairs.
+// hexPtsWH edge e (point e -> e+1) faces hNeighbors index EDGE_NB[e]: NE, E, SE, SW, W, NW
+var EDGE_NB = [3, 1, 5, 4, 0, 2];
 function hNeighbors(col, row) {
   var d = (row & 1) === 1
     ? [[-1, 0], [1, 0], [0, -1], [1, -1], [0, 1], [1, 1]]
@@ -355,6 +357,97 @@ function reachable(s) {
   return out;
 }
 
+// ── Biomes, region names, landmarks ──────────────────────────────────────
+var BIOMES = ['meadow', 'snow', 'desert', 'swamp', 'badlands'];
+var BIOME_NAME = { meadow: 'meadow', snow: 'snowfield', desert: 'desert', swamp: 'swamp', badlands: 'badlands' };
+// interior terrain mix per biome: [tree, rock, water] weights
+var BIOME_MIX = { meadow: [5, 1, 2], snow: [3, 4, 1], desert: [2, 4, 1], swamp: [3, 1, 5], badlands: [3, 4, 0] };
+var BIOME_DECO = {
+  meadow: ['house', 'windmill', 'house', 'stones', 'sign'],
+  snow: ['stones', 'tent', 'statue', 'ruins'],
+  desert: ['bones', 'tent', 'ruins', 'statue'],
+  swamp: ['ruins', 'bones', 'stones', 'tent'],
+  badlands: ['bones', 'ruins', 'statue', 'bones']
+};
+var DECO_KINDS = ['house', 'windmill', 'ruins', 'stones', 'sign', 'bones', 'tent', 'statue'];
+var NAME_ADJ = ['Folded', 'Crumpled', 'Inky', 'Torn', 'Creased', 'Blotted', 'Quill', 'Pulp', 'Vellum', 'Scribbled', 'Faded', 'Dog-eared', 'Smudged', 'Gilded'];
+var NAME_NOUN = {
+  meadow: ['Vale', 'Fields', 'Meadows', 'Downs', 'Greens'],
+  snow: ['Peaks', 'Drifts', 'Glacier', 'Heights', 'Tundra'],
+  desert: ['Dunes', 'Sands', 'Waste', 'Mesas', 'Flats'],
+  swamp: ['Fen', 'Mire', 'Bog', 'Marsh', 'Sloughs'],
+  badlands: ['Barrens', 'Scar', 'Crags', 'Wastes', 'Ash']
+};
+var ZCH = 'abcdefghijklmnop';
+function zoneAt(s, c, r) { return s.zoneOf ? ZCH.indexOf(s.zoneOf.charAt(idx(c, r))) : -1; }
+function biomeAt(s, c, r) { var z = zoneAt(s, c, r); return z >= 0 && s.regions ? s.regions[z].biome : 'meadow'; }
+// Spread biomes so neighbours differ where possible: north leans cold,
+// south leans green; home is meadow, the enemy keep sits in badlands.
+function assignBiomes(s, seeds, adj, homeZ, keepZ) {
+  var Z = seeds.length, out = [], used = {};
+  for (var z = 0; z < Z; z++) out.push(null);
+  out[homeZ] = 'meadow'; out[keepZ] = 'badlands';
+  for (z = 0; z < Z; z++) {
+    if (out[z]) continue;
+    var north = seeds[z].r / WROWS < 0.35, south = seeds[z].r / WROWS > 0.65;
+    var pool = north ? ['snow', 'snow', 'badlands', 'desert', 'swamp'] : south ? ['meadow', 'swamp', 'meadow', 'desert', 'snow'] : ['desert', 'swamp', 'meadow', 'snow', 'badlands'];
+    var best = pool[rnd(s) % pool.length], tries = 0;
+    function clash(b) { for (var k = 0; k < adj[z].length; k++) if (out[adj[z][k]] === b) return true; return false; }
+    while (clash(best) && tries++ < 8) best = pool[rnd(s) % pool.length];
+    out[z] = best;
+  }
+  var names = {};
+  s.regions = [];
+  for (z = 0; z < Z; z++) {
+    var nm;
+    var adj, guard = 0; // every region gets its own adjective
+    do { adj = NAME_ADJ[rnd(s) % NAME_ADJ.length]; } while (names[adj] && guard++ < 40);
+    names[adj] = 1;
+    nm = adj + ' ' + NAME_NOUN[out[z]][rnd(s) % NAME_NOUN[out[z]].length];
+    s.regions.push({ name: nm, biome: out[z], c: seeds[z].c, r: seeds[z].r });
+  }
+}
+// Scenery after objects are placed: 2-4 props per region on open grass,
+// mills and houses beside roads, a signpost next to each road fork.
+function placeDeco(s) {
+  var N = WCOLS * WROWS, taken = {}, i, v;
+  s.deco = [];
+  for (i = 0; i < s.objs.length; i++) taken[idx(s.objs[i].c, s.objs[i].r)] = 1;
+  taken[idx(s.home.c, s.home.r)] = 1; taken[idx(s.hero.c, s.hero.r)] = 1;
+  function roadNb(c, r) { var n = 0, nb = hNeighbors(c, r); for (var k = 0; k < 6; k++) if (inWorld(nb[k][0], nb[k][1]) && s.road[idx(nb[k][0], nb[k][1])]) n++; return n; }
+  function open(v) { return s.map[v] === 0 && !s.road[v] && !taken[v]; }
+  function add(v, kind) { s.deco.push([v, DECO_KINDS.indexOf(kind)]); taken[v] = 1; for (var k = 0, nb = hNeighbors(v % WCOLS, Math.floor(v / WCOLS)); k < 6; k++) if (inWorld(nb[k][0], nb[k][1])) taken[idx(nb[k][0], nb[k][1])] = 1; }
+  // signposts at forks
+  for (v = 0; v < N; v++) {
+    if (!s.road[v] || roadNb(v % WCOLS, Math.floor(v / WCOLS)) < 3) continue;
+    var nb = hNeighbors(v % WCOLS, Math.floor(v / WCOLS));
+    for (var k = 0; k < 6; k++) { if (!inWorld(nb[k][0], nb[k][1])) continue; var u = idx(nb[k][0], nb[k][1]); if (open(u)) { add(u, 'sign'); break; } }
+  }
+  // label spot: nearest cell to the centre with nothing on or around it
+  for (var lz = 0; lz < s.regions.length; lz++) {
+    var RG = s.regions[lz], best = -1, bd = 1e9;
+    for (v = 0; v < N; v++) {
+      if (ZCH.indexOf(s.zoneOf.charAt(v)) !== lz || taken[v]) continue;
+      var vc = v % WCOLS, vr = Math.floor(v / WCOLS), clear = true, nb2 = hNeighbors(vc, vr);
+      for (var q = 0; q < 6 && clear; q++) if (inWorld(nb2[q][0], nb2[q][1]) && taken[idx(nb2[q][0], nb2[q][1])]) clear = false;
+      if (!clear || hDist(vc, vr, s.home.c, s.home.r) < 2) continue;
+      var d = hDist(vc, vr, RG.c, RG.r);
+      if (d < bd) { bd = d; best = v; }
+    }
+    if (best >= 0) { RG.lc = best % WCOLS; RG.lr = Math.floor(best / WCOLS); taken[best] = 1; }
+  }
+  for (var z = 0; z < s.regions.length; z++) {
+    var list = BIOME_DECO[s.regions[z].biome], want = 2 + rnd(s) % 3, cells = [];
+    for (v = 0; v < N; v++) if (ZCH.indexOf(s.zoneOf.charAt(v)) === z && open(v)) cells.push(v);
+    for (var t = 0; t < 40 && want > 0 && cells.length; t++) {
+      var kind = list[rnd(s) % list.length], cv = cells[rnd(s) % cells.length];
+      if (!open(cv)) continue;
+      if ((kind === 'house' || kind === 'windmill') && !roadNb(cv % WCOLS, Math.floor(cv / WCOLS))) continue;
+      add(cv, kind); want--;
+    }
+  }
+}
+
 var ZC = 3, ZR = 4; // zone grid (jittered)
 function genWorld(s) {
   var N = WCOLS * WROWS, i, c, r;
@@ -426,14 +519,18 @@ function genWorld(s) {
     var hard = depth[zA] >= depth[zB] ? ga : gb;
     gates.push({ cell: hard, t: Math.max(depth[zA], depth[zB]) / maxD });
   }
-  // 5. clear around home/keep, decorate zone interiors lightly
+  assignBiomes(s, seeds, adj, homeZ, keepZ);
+  var zs = ''; for (i = 0; i < N; i++) zs += ZCH.charAt(zone[i]); s.zoneOf = zs;
+  // 5. clear around home/keep, decorate zone interiors by biome
   [s.home, keep].forEach(function (p) {
     for (var rr = p.r - 2; rr <= p.r + 2; rr++) for (var cc = p.c - 3; cc <= p.c + 3; cc++)
       if (inWorld(cc, rr) && hDist(p.c, p.r, cc, rr) <= 2 && !wall[idx(cc, rr)]) { keepCell[idx(cc, rr)] = 1; s.map[idx(cc, rr)] = 0; }
   });
-  for (i = 0; i < Z * 3; i++) {
-    var sz2 = seeds[rnd(s) % Z], kind = [TREE, TREE, ROCK, WATER][rnd(s) % 4];
-    walk(s, sz2.c + randInt(s, -3, 3), sz2.r + randInt(s, -3, 3), randInt(s, 2, 5), kind, -1, keepCell);
+  for (i = 0; i < Z * 4; i++) {
+    var zi = rnd(s) % Z, sz2 = seeds[zi], mix = BIOME_MIX[s.regions[zi].biome];
+    var roll = rnd(s) % (mix[0] + mix[1] + mix[2]), kind = roll < mix[0] ? TREE : (roll < mix[0] + mix[1] ? ROCK : WATER);
+    // lakes come as fat blobs, ridges as lines, woods as clumps
+    walk(s, sz2.c + randInt(s, -3, 3), sz2.r + randInt(s, -3, 3), kind === WATER ? randInt(s, 4, 8) : randInt(s, 2, 5), kind, kind === ROCK ? rnd(s) % 6 : -1, keepCell);
   }
   // 6. roads: home -> keep through the passes, plus a spur into every zone
   var H = idx(s.home.c, s.home.r);
@@ -592,6 +689,7 @@ function newGameState(s, seed) {
   s.townAvail = {}; s.townAvail[C_CUT] = 14; s.townAvail[C_ARCH] = 9; s.townAvail[C_GOLEM] = 7;
   s.denAvail = 8;
   populate(s, keep);
+  placeDeco(s);
   s.cam = { c: 0, r: WROWS };   // clamped + centred on first render
   s.needFollow = true;
   s.battle = null;
@@ -646,10 +744,13 @@ function tryMove(s, c, r) {
     });
     return true;
   }
+  var fromZ = zoneAt(s, h.c, h.r);
   h.c = c; h.r = r; h.mp--;
   s.needFollow = true;
   reveal(s, c, r, sightOf(s));
   resolveTile(s, c, r);
+  var toZ = zoneAt(s, c, r);
+  if (toZ >= 0 && toZ !== fromZ && s.msg.indexOf('Marching') === 0) s.msg = 'Entering ' + s.regions[toZ].name + ', a ' + BIOME_NAME[s.regions[toZ].biome] + '. (' + h.mp + ' moves left)';
   return true;
 }
 
@@ -720,7 +821,7 @@ function walkRoute(s) {
     tryMove(s, c, r);
     if (h.c !== c || h.r !== r) { s.route = null; return; }   // a battle started, or blocked
     R.path.shift();
-    if (s.msg && s.msg.indexOf('Marching') !== 0) break;      // found something: stop and show it
+    if (s.msg && s.msg.indexOf('Marching') !== 0 && s.msg.indexOf('Entering') !== 0) break; // found something: stop and show it
   }
   if (!s.route) return;
   if (!R.path.length) { s.route = null; if (s.msg.indexOf('Marching') === 0) s.msg = 'Arrived.'; }
@@ -1342,20 +1443,46 @@ function drawMapScreen(ctx, env, s, W, H) {
       }
   }
   var fogSp = Math.max(6, Math.round(hh / 8));
+  var decoAt = {};
+  for (var dz = 0; s.deco && dz < s.deco.length; dz++) decoAt[s.deco[dz][0]] = 1;
+  function wet(c, r) { var v = idx(c, r); return s.map[v] === WATER || s.road[v] === BRIDGE; }
   // ground
   each(function (c, r, x, ty) {
     var poly = hexPtsWH(x, ty, hw, hh), v = idx(c, r);
     if (!seen(s, c, r)) { drawFog(ctx, poly, x, ty, hw, hh, fogSp); return; }
     var t = s.map[v];
     if (s.road[v] === BRIDGE) t = WATER;
-    if (t) art.drawTerrain(ctx, t, x, ty, hw, hh, poly, STYLE);
-    else if (!s.road[v] && objAt(s, c, r) < 0) art.drawTuft(ctx, x, ty, hw, hh, c, r);
+    var bio = biomeAt(s, c, r);
+    if (t) art.drawBiomeTerrain(ctx, bio, t, x, ty, hw, hh, poly, c, r);
+    else if (!s.road[v] && objAt(s, c, r) < 0 && !decoAt[v]) art.drawGround(ctx, bio, x, ty, hw, hh, c, r);
   });
+  // landmarks
+  for (var di = 0; s.deco && di < s.deco.length; di++) {
+    var dv = s.deco[di][0], dc = dv % WCOLS, dr = Math.floor(dv / WCOLS);
+    if (!seen(s, dc, dr) || objAt(s, dc, dr) >= 0) continue;
+    var dp = cellXY(L, s, dc, dr, pdx, pdy);
+    if (dp.x > W || dp.x + hw < 0 || dp.y > L.top + L.h || dp.y + hh < L.top) continue;
+    art.drawLandmark(ctx, DECO_KINDS[s.deco[di][1]], dp.x + hw / 2, dp.y + hh / 2, sz * 0.8);
+  }
   // roads
   each(function (c, r, x, ty) { if (seen(s, c, r) && s.road[idx(c, r)]) drawRoadCell(ctx, L, s, c, r, x, ty, pdx, pdy); });
   // grid
   ctx.setColor('#000000');
-  each(function (c, r, x, ty) { if (seen(s, c, r)) strokeHexWH(ctx, x, ty, hw, hh, 1); });
+  each(function (c, r, x, ty) { if (seen(s, c, r) && !wet(c, r)) strokeHexWH(ctx, x, ty, hw, hh, 1); });
+  // shores: bold edge wherever water touches land (EDGE_NB maps hex edge -> neighbour)
+  var lwS = Math.max(3, Math.round(hh / 16));
+  each(function (c, r, x, ty) {
+    if (!seen(s, c, r) || !wet(c, r)) return;
+    var P = hexPtsWH(x, ty, hw, hh), nb = hNeighbors(c, r);
+    ctx.setLineWidth(lwS);
+    for (var e = 0; e < 6; e++) {
+      var n = nb[EDGE_NB[e]];
+      if (!inWorld(n[0], n[1]) || wet(n[0], n[1])) continue;
+      var j = (e + 1) % 6;
+      ctx.drawLine(P[e * 2], P[e * 2 + 1], P[j * 2], P[j * 2 + 1]);
+    }
+    ctx.setLineWidth(1);
+  });
   // home keep, objects
   var hk = s.home;
   if (seen(s, hk.c, hk.r)) { var hp = cellXY(L, s, hk.c, hk.r, pdx, pdy); art.drawKeep(ctx, hp.x + hw / 2, hp.y + hh / 2, sz * 0.9, false); }
@@ -1385,6 +1512,15 @@ function drawMapScreen(ctx, env, s, W, H) {
       art.drawHero(ctx, cx, cy, sz * 0.74, '#FFFFFF');
     }
     else if (o.kind === 'enemy') art.drawKeep(ctx, cx, cy, sz * 0.95, true);
+  }
+  // region names over their centres
+  for (var rg = 0; s.regions && rg < s.regions.length; rg++) {
+    var RG = s.regions[rg];
+    var lc = RG.lc != null ? RG.lc : RG.c, lr = RG.lr != null ? RG.lr : RG.r;
+    if (!seen(s, lc, lr)) continue;
+    var bp = cellXY(L, s, lc, lr, pdx, pdy);
+    if (bp.x + hw < -W / 2 || bp.x > W * 1.5 || bp.y > L.top + L.h || bp.y + hh < L.top) continue;
+    art.drawBanner(ctx, RG.name, bp.x + hw / 2, bp.y + hh / 2, FONT.small);
   }
   // hero (on a white plate so it reads over a keep, mine or road)
   var hp2 = cellXY(L, s, h.c, h.r, pdx, pdy), hx = hp2.x + hw / 2, hy = hp2.y + hh / 2;
@@ -1464,6 +1600,13 @@ function drawWorldScreen(ctx, env, s, W, H) {
       else if (o.kind === 'mine') { ctx.fillPolygon([x - sz * 0.36, y2 + sz * 0.28, x, y2 - sz * 0.3, x + sz * 0.36, y2 + sz * 0.28]); if (o.owner === 'you') { ctx.setColor('#FFFFFF'); ctx.fillCircle(x, y2 + sz * 0.06, sz * 0.1); ctx.setColor('#000000'); } }
       else ctx.fillCircle(x, y2, Math.max(2, sz * 0.14));
     });
+  }
+  for (var rg = 0; s.regions && rg < s.regions.length; rg++) {
+    var RG = s.regions[rg];
+    var wlc = RG.lc != null ? RG.lc : RG.c, wlr = RG.lr != null ? RG.lr : RG.r;
+    if (!seen(s, wlc, wlr)) continue;
+    var rt = topLeft(L, wlc, wlr);
+    art.drawBanner(ctx, RG.name, rt.x + hw / 2, rt.y + hh / 2, Math.max(12, FONT.small - 2));
   }
   var h = s.hero, ht = topLeft(L, h.c, h.r);
   ctx.fillCircle(ht.x + hw / 2, ht.y + hh / 2, sz * 0.6);
