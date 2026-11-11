@@ -4,8 +4,10 @@
 // zoned lot within two cells of a road may grow (or decline) one level,
 // driven by demand (homes want jobs, shops want people, industry wants
 // workers) and by land value (parks, water and woods raise it, industry
-// lowers it). Taxes pay for upkeep; run out of money two years running and
-// the city goes bankrupt.
+// lowers it). Civic buildings shape that: a lot without power stays at
+// level 1, unpoliced districts lose value to crime, lots far from a fire
+// station can burn, and schools raise value. Taxes pay for upkeep; run out
+// of money two years running and the city goes bankrupt.
 //
 // Input: pick a tool in the strip, then drag on the map. Roads follow an
 // L-shaped path, zones/parks/clearing fill the dragged rectangle. The Look
@@ -18,6 +20,21 @@ var SAVE_V = 2;
 var G_GRASS = 0, G_WATER = 1, G_HILL = 2, G_FOREST = 3;
 // What is built on a cell
 var K_EMPTY = 0, K_ROAD = 1, K_RES = 2, K_COM = 3, K_IND = 4, K_PARK = 5;
+var K_POWER = 6, K_POLICE = 7, K_FIRE = 8, K_SCHOOL = 9;
+
+// Civic buildings: one cell each, serving every cell within `radius`.
+var CIVIC = [
+  { kind: K_POWER, key: 'power', label: 'Power', name: 'Power plant', cost: 600, upkeep: 30, radius: 8,
+    what: 'Powers lots within 8. Unpowered lots stay at level 1.' },
+  { kind: K_POLICE, key: 'police', label: 'Police', name: 'Police station', cost: 300, upkeep: 15, radius: 6,
+    what: 'Keeps crime off land value within 6 (from 600 people).' },
+  { kind: K_FIRE, key: 'fire', label: 'Fire', name: 'Fire station', cost: 300, upkeep: 15, radius: 6,
+    what: 'Buildings within 6 rarely burn (from 400 people).' },
+  { kind: K_SCHOOL, key: 'school', label: 'School', name: 'School', cost: 400, upkeep: 20, radius: 6,
+    what: 'Raises land value within 6.' }
+];
+function isCivic(k) { return k >= K_POWER && k <= K_SCHOOL; }
+function isZone(k) { return k === K_RES || k === K_COM || k === K_IND; }
 
 var TOOLS = [
   { id: 'look', label: 'Look' },
@@ -26,11 +43,12 @@ var TOOLS = [
   { id: 'com',  label: 'Shops', kind: K_COM, cost: 30 },
   { id: 'ind',  label: 'Industry', kind: K_IND, cost: 25 },
   { id: 'park', label: 'Park', kind: K_PARK, cost: 40 },
+  { id: 'civic', label: 'Civic' },
   { id: 'doze', label: 'Clear', cost: 5 }
 ];
-var TOOL_LOOK = 0, TOOL_ROAD = 1, TOOL_DOZE = 6;
+var TOOL_LOOK = 0, TOOL_ROAD = 1, TOOL_CIVIC = 6, TOOL_DOZE = 7;
 var BRIDGE_COST = 50;
-var KIND_NAME = ['Empty', 'Road', 'Homes', 'Shops', 'Industry', 'Park'];
+var KIND_NAME = ['Empty', 'Road', 'Homes', 'Shops', 'Industry', 'Park', 'Power plant', 'Police station', 'Fire station', 'School'];
 var LEVEL_NAME = [
   null, null,
   ['Empty lot', 'Cottage', 'Row houses', 'Apartments'],
@@ -119,7 +137,7 @@ function newCity(s, seed) {
   s.kind = []; s.lvl = [];
   for (var i = 0; i < N; i++) { s.kind[i] = K_EMPTY; s.lvl[i] = 0; }
   s.money = 5000; s.year = 1900; s.tax = 8; s.debtYears = 0;
-  s.tool = TOOL_ROAD;
+  s.tool = TOOL_ROAD; s.civic = 0; s.overlay = null;
   s.camX = Math.floor((COLS - 12) / 2); s.camY = Math.floor((ROWS - 11) / 2);
   s.rank = rankOf(0); s.lastPop = 0;
   s.gameOver = false; s.auto = false; s.lastAuto = 0;
@@ -143,11 +161,12 @@ function sat(fn) {
 
 function analyze(s) {
   var K = s.kind, Lv = s.lvl, T = s.terrain;
-  var a = { pop: 0, jobsC: 0, jobsI: 0, roads: 0, bridges: 0, parks: 0, lots: 0 };
+  var a = { pop: 0, jobsC: 0, jobsI: 0, roads: 0, bridges: 0, parks: 0, lots: 0, civic: [0, 0, 0, 0] };
   for (var i = 0; i < N; i++) {
     var k = K[i];
     if (k === K_ROAD) { a.roads++; if (T[i] === G_WATER) a.bridges++; }
     else if (k === K_PARK) a.parks++;
+    else if (isCivic(k)) a.civic[k - K_POWER]++;
     else if (k === K_RES) { a.pop += POP[Lv[i]]; a.lots++; }
     else if (k === K_COM) { a.jobsC += JOBS_C[Lv[i]]; a.lots++; }
     else if (k === K_IND) { a.jobsI += JOBS_I[Lv[i]]; a.lots++; }
@@ -157,7 +176,8 @@ function analyze(s) {
   a.park = sat(function (i) { return K[i] === K_PARK ? 1 : 0; });
   a.water = sat(function (i) { return T[i] === G_WATER && K[i] !== K_ROAD ? 1 : 0; });
   a.wood = sat(function (i) { return T[i] === G_FOREST && K[i] === K_EMPTY ? 1 : 0; });
-  a.smoke = sat(function (i) { return K[i] === K_IND ? Lv[i] : 0; });
+  a.smoke = sat(function (i) { return K[i] === K_IND ? Lv[i] : K[i] === K_POWER ? 3 : 0; });
+  CIVIC.forEach(function (cv) { a[cv.key] = sat(function (i) { return K[i] === cv.kind ? 1 : 0; }); });
   a.shops = sat(function (i) { return K[i] === K_COM ? Lv[i] : 0; });
   demand(s, a);
   return a;
@@ -171,6 +191,8 @@ function demand(s, a) {
 }
 
 function hasAccess(a, c, r) { return a.road(c, r, 2) > 0; }
+function served(a, ci, c, r) { return a[CIVIC[ci].key](c, r, CIVIC[ci].radius) > 0; }
+function crimeHits(a, c, r) { return a.pop >= 600 && !served(a, 1, c, r); }
 
 function landValue(a, c, r) {
   var v = 35;
@@ -179,10 +201,13 @@ function landValue(a, c, r) {
   v += Math.min(8, a.wood(c, r, 1) * 2);
   v += Math.min(10, a.shops(c, r, 3));
   v -= Math.min(40, a.smoke(c, r, 3) * 4);
+  if (served(a, 3, c, r)) v += 10;
+  if (crimeHits(a, c, r)) v -= 12;
   return clamp(v, 0, 100);
 }
 
-function capLevel(kind, lv, pop) {
+function capLevel(kind, lv, pop, powered) {
+  if (!powered) return 1;
   if (kind === K_RES) return lv >= 70 ? 3 : lv >= 45 ? 2 : 1;
   if (kind === K_COM) return (lv >= 60 && pop >= 1500) ? 3 : lv >= 40 ? 2 : 1;
   return pop >= 800 ? 3 : pop >= 200 ? 2 : 1;
@@ -191,6 +216,7 @@ function capLevel(kind, lv, pop) {
 function income(s, a) {
   var tax = Math.round((a.pop * 0.5 + a.jobs * 0.4) * s.tax / 10);
   var upkeep = a.roads + a.bridges * 3 + a.parks * 2;
+  for (var i = 0; i < CIVIC.length; i++) upkeep += a.civic[i] * CIVIC[i].upkeep;
   return { tax: tax, upkeep: upkeep, net: tax - upkeep };
 }
 
@@ -213,7 +239,7 @@ function nextYear(s) {
     var nl = lv;
     if (!hasAccess(a, c, r)) { if (lv > 0 && R() < 0.5) nl = lv - 1; }
     else {
-      var cap = capLevel(kind, landValue(a, c, r), a.pop);
+      var cap = capLevel(kind, landValue(a, c, r), a.pop, served(a, 0, c, r));
       if (lv > cap) { if (R() < 0.3) nl = lv - 1; }
       else if (d > 0 && lv < cap && R() < 0.1 + 0.5 * d) nl = lv + 1;
       else if (d < -0.25 && lv > 0 && R() < -d * 0.3) nl = lv - 1;
@@ -226,6 +252,18 @@ function nextYear(s) {
     a.jobs = a.jobsC + a.jobsI;
     demand(s, a);
   }
+  // Fires: rare inside a fire station's reach, likelier the bigger the
+  // building outside it. At most three a year.
+  var fires = 0, fireAt = null;
+  if (a.pop >= 400) for (var f = 0; f < N && fires < 3; f++) {
+    var fl = s.lvl[f];
+    if (!fl || !isZone(s.kind[f])) continue;
+    var fc = f % COLS, fr = Math.floor(f / COLS);
+    if (R() < (served(a, 2, fc, fr) ? 0.0005 : 0.004 * fl)) {
+      if (s.kind[f] === K_RES) a.pop -= POP[fl];
+      s.lvl[f] = 0; fires++; if (!fireAt) fireAt = { c: fc, r: fr };
+    }
+  }
   var m = income(s, a);
   s.money += m.net;
   s.year++;
@@ -233,6 +271,9 @@ function nextYear(s) {
   var bits = [s.year + ':', (m.net >= 0 ? '+$' : '-$') + fmt(Math.abs(m.net)),
               '(tax $' + fmt(m.tax) + ', upkeep $' + fmt(m.upkeep) + ').',
               'Pop ' + fmt(a.pop) + (dp ? ' (' + (dp > 0 ? '+' : '') + fmt(dp) + ')' : '') + '.'];
+  if (fires) bits.push((fires === 1 ? 'A fire' : fires + ' fires') + ' burned down buildings near (' + fireAt.c + ',' + fireAt.r + ').' +
+                       (a.civic[2] ? '' : ' Build a fire station (Civic).'));
+  if (!a.civic[0] && a.lots >= 6) bits.push('Lots need power to grow: build a power plant (Civic).');
   var rank = rankOf(a.pop);
   if (rank !== s.rank && a.pop > s.lastPop) bits.push('Now a ' + rank + '!');
   s.rank = rank; s.lastPop = a.pop;
@@ -262,14 +303,15 @@ function pathCells(a, b) {
   else { walk(0, sr, Math.abs(b.r - a.r)); walk(sc, 0, Math.abs(b.c - a.c)); }
   return out;
 }
-function dragCells(tool, a, b) { return tool === TOOL_ROAD ? pathCells(a, b) : rectCells(a, b); }
+function dragCells(tool, a, b) { return tool === TOOL_ROAD ? pathCells(a, b) : tool === TOOL_CIVIC ? [b] : rectCells(a, b); }
 
 function cellCost(s, tool, c, r) {
   var i = idx(c, r), g = s.terrain[i], k = s.kind[i];
   if (tool === TOOL_DOZE) return k !== K_EMPTY || g === G_FOREST ? TOOLS[tool].cost : -1;
   if (k !== K_EMPTY || g === G_HILL) return -1;
   if (tool === TOOL_ROAD) return g === G_WATER ? BRIDGE_COST : TOOLS[tool].cost;
-  return g === G_WATER ? -1 : TOOLS[tool].cost;
+  if (g === G_WATER) return -1;
+  return tool === TOOL_CIVIC ? CIVIC[s.civic || 0].cost : TOOLS[tool].cost;
 }
 
 function previewCost(s, tool, cells) {
@@ -295,7 +337,7 @@ function applyTool(s, tool, cells) {
       if (s.kind[ix] === K_EMPTY && s.terrain[ix] === G_FOREST) s.terrain[ix] = G_GRASS;
       s.kind[ix] = K_EMPTY;
     } else {
-      s.kind[ix] = TOOLS[tool].kind;
+      s.kind[ix] = tool === TOOL_CIVIC ? CIVIC[s.civic || 0].kind : TOOLS[tool].kind;
       if (s.terrain[ix] === G_FOREST) s.terrain[ix] = G_GRASS;
     }
     s.lvl[ix] = 0;
@@ -303,6 +345,7 @@ function applyTool(s, tool, cells) {
   }
   var what = tool === TOOL_DOZE ? 'Cleared ' + n + (n === 1 ? ' cell' : ' cells')
            : tool === TOOL_ROAD ? 'Built ' + n + ' road' + (n === 1 ? '' : 's')
+           : tool === TOOL_CIVIC ? 'Built a ' + CIVIC[s.civic || 0].name.toLowerCase()
            : 'Zoned ' + n + ' ' + TOOLS[tool].label.toLowerCase() + ' lot' + (n === 1 ? '' : 's');
   if (n > 0) s.msg = what + ' (-$' + fmt(spent) + ').' + (broke ? ' Out of money.' : '');
   else s.msg = broke ? 'Not enough money.' : tool === TOOL_DOZE ? 'Nothing to clear there.'
@@ -472,6 +515,11 @@ CATALOG[K_IND] = [null, [
   [B(0.04, 0.24, 0.92, 0.68, 0.5, 'flat', 'door'), B(0.7, 0.14, 0.16, 0.16, 1.2, 'stack', 'solid', { smoke: true })],
   [B(0.06, 0.2, 0.4, 0.7, 0.55, 'saw', 'door'), B(0.52, 0.14, 0.4, 0.36, 0.5, 'tank', 'ribs'), B(0.52, 0.56, 0.4, 0.34, 0.3, 'flat', 'door')]
 ]];
+CATALOG[K_POWER] = [null, [[B(0.06, 0.18, 0.44, 0.44, 0.75, 'tank', 'ribs'), B(0.66, 0.2, 0.12, 0.12, 1.0, 'stack', 'solid', { smoke: true }),
+                             B(0.54, 0.4, 0.4, 0.5, 0.3, 'flat', 'door')]]];
+CATALOG[K_POLICE] = [null, [[B(0.1, 0.26, 0.8, 0.56, 0.38, 'letter', 'windows', { letter: 'P' })]]];
+CATALOG[K_FIRE] = [null, [[B(0.68, 0.14, 0.22, 0.22, 0.85, 'flat', 'windows'), B(0.08, 0.3, 0.62, 0.56, 0.36, 'letter', 'garage', { letter: 'F' })]]];
+CATALOG[K_SCHOOL] = [null, [[B(0.08, 0.24, 0.8, 0.52, 0.38, 'gable', 'windows', { flag: true }), TR(0.9, 0.94)]]];
 function buildingBoxes(kind, lvl, v) {
   var set = CATALOG[kind] && CATALOG[kind][lvl];
   return set ? set[(v >>> 5) % set.length] : [];
@@ -499,6 +547,11 @@ function wallPattern(ctx, kind, x, y, w, h, T, v) {
     for (var ax = x; ax < x + w; ax += aw * 2) ctx.fillRect(ax, y, aw, Math.max(3, Math.round(h * 0.35)));
     ctx.setColor('#FFFFFF');
     ctx.fillRect(x + ws, y + Math.round(h * 0.5), w - ws * 2, Math.max(3, Math.round(h * 0.3)));
+  } else if (kind === 'garage') {
+    var gw2 = Math.max(6, Math.floor((w - ws * 3) / 2)), gh2 = Math.max(4, h - ws - 2);
+    for (var g2 = 0; g2 < 2; g2++) ctx.fillRect(x + ws + g2 * (gw2 + ws), y + h - gh2, gw2, gh2);
+    ctx.setColor('#000000');
+    for (var gy2 = y + h - gh2 + 3; gy2 < y + h; gy2 += 4) ctx.fillRect(x, gy2, w, 1);
   } else if (kind === 'ribs') {
     for (var rx = x + 3; rx < x + w - 2; rx += 5) ctx.fillRect(rx, y + 2, 2, h - 4);
   } else if (kind === 'door') {
@@ -510,7 +563,13 @@ function wallPattern(ctx, kind, x, y, w, h, T, v) {
   ctx.setColor('#000000');
 }
 
-function roofPattern(ctx, roof, x, y, w, d, dark) {
+function roofPattern(ctx, roof, x, y, w, d, letter) {
+  if (roof === 'letter') {
+    ctx.setFont(Math.max(10, Math.min(FONT.small + 2, d - 4)), 'bold');
+    var lm = ctx.measureText(letter || '?');
+    ctx.fillText(letter || '?', x + Math.floor((w - lm.width) / 2), y + Math.floor((d - lm.height) / 2));
+    return;
+  }
   if (roof === 'gable') {
     // Pitched roof: a ridge, the near slope shingled in vertical strokes
     var my = y + Math.floor(d / 2);
@@ -577,13 +636,18 @@ function drawBuilding(ctx, s, kind, lvl, x, y, T, v) {
     var ry = by - h;
     ctx.setColor(b.roof === 'stack' ? '#000000' : '#FFFFFF'); ctx.fillRect(bx, ry, bw, bd);
     ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(bx, ry, bw, bd); ctx.setLineWidth(1);
-    roofPattern(ctx, b.roof, bx, ry, bw, bd);
+    roofPattern(ctx, b.roof, bx, ry, bw, bd, b.letter);
     if (h > 0) {
       ctx.fillRect(bx, by + bd - h, bw, h);
       wallPattern(ctx, b.wall, bx, by + bd - h, bw, h, T, v);
     }
     if (b.mast) ctx.fillRect(bx + Math.floor(bw / 2) - 1, ry - Math.round(T * 0.25), 2, Math.round(T * 0.25) + Math.floor(bd / 2));
     if (b.smoke) drawSmoke(ctx, bx + Math.floor(bw / 2), ry, T);
+    if (b.flag) {
+      var fx = bx + Math.floor(bw * 0.2), fh = Math.round(T * 0.3), fw = Math.round(T * 0.16);
+      ctx.fillRect(fx, ry - fh + Math.floor(bd / 2), 2, fh);
+      ctx.fillPolygon([fx + 2, ry - fh + Math.floor(bd / 2), fx + 2 + fw, ry - fh + Math.floor(bd / 2) + fw / 3, fx + 2, ry - fh + Math.floor(bd / 2) + fw * 2 / 3]);
+    }
   }
 }
 
@@ -628,7 +692,7 @@ function drawLot(ctx, kind, x, y, T) {
   ctx.fillText(t, x + Math.floor((T - tm.width) / 2), y + Math.floor((T - tm.height) / 2));
 }
 
-function drawMap(ctx, env, s) {
+function drawMap(ctx, env, s, a) {
   var T = L.T, x0 = L.mapX, y0 = L.mapY;
   ctx.setColor('#FFFFFF'); ctx.fillRect(x0, y0, L.mapW, L.mapH);
   ctx.clip(x0, y0, L.mapW, L.mapH);
@@ -656,11 +720,56 @@ function drawMap(ctx, env, s) {
       if (s.lvl[i] > 0) drawBuilding(ctx, s, k, s.lvl[i], x, y, T, hash(mc, mr));
       else if (r < L.vr) drawLot(ctx, k, x, y, T);
     } else if (k === K_PARK) drawPark(ctx, s, mc, mr, x, y, T);
+    else if (isCivic(k)) drawBuilding(ctx, s, k, 1, x, y, T, 0);
     else if (k === K_EMPTY && s.terrain[i] === G_FOREST) drawTrees(ctx, s, x, y, T, hash(mc, mr), 2 + (hash(mc, mr) & 1));
   }
+  if (s.overlay) drawOverlay(ctx, s, a);
   drawPreview(ctx, s);
   ctx.unclip();
   ctx.setColor('#000000'); ctx.setLineWidth(3); ctx.strokeRect(x0, y0, L.mapW, L.mapH); ctx.setLineWidth(1);
+}
+
+// Map layers: a badge per cell answering one question.
+//   value  - land value in tens (0-9), inverted when 60+
+//   power  - lots: filled = powered, open with a slash = unpowered
+//   safety - lots: P if policed, F if fire-covered, ! if neither
+var OVERLAYS = [null, 'value', 'power', 'safety'];
+var OVERLAY_HELP = {
+  value: 'Land value in tens: black badges are 60+. Parks, water and schools raise it.',
+  power: 'Filled = powered lot. Slashed = no power: it stays at level 1.',
+  safety: 'P = police nearby, F = fire station nearby, ! = neither.'
+};
+function badgeBox(ctx, x, y, T, text, inv) {
+  ctx.setFont(FONT.small, 'bold');
+  var tm = ctx.measureText(text), bw = Math.max(Math.round(T * 0.5), tm.width + 8), bh = tm.height + 6;
+  var bx = x + Math.floor((T - bw) / 2), by = y + Math.floor((T - bh) / 2);
+  ctx.setColor(inv ? '#000000' : '#FFFFFF'); ctx.fillRect(bx, by, bw, bh);
+  ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(bx, by, bw, bh); ctx.setLineWidth(1);
+  ctx.setColor(inv ? '#FFFFFF' : '#000000');
+  ctx.fillText(text, bx + Math.floor((bw - tm.width) / 2), by + 3);
+  ctx.setColor('#000000');
+}
+function drawOverlay(ctx, s, a) {
+  var T = L.T;
+  for (var r = 0; r < L.vr; r++) for (var c = 0; c < L.vc; c++) {
+    var mc = s.camX + c, mr = s.camY + r, i = idx(mc, mr), k = s.kind[i], g = s.terrain[i];
+    var x = L.mapX + c * T, y = L.mapY + r * T;
+    if (s.overlay === 'value') {
+      if (!(isZone(k) || (k === K_EMPTY && (g === G_GRASS || g === G_FOREST)))) continue;
+      var v = landValue(a, mc, mr);
+      badgeBox(ctx, x, y, T, String(Math.min(9, Math.floor(v / 10))), v >= 60);
+    } else if (s.overlay === 'power') {
+      if (!isZone(k)) continue;
+      var on = served(a, 0, mc, mr), q = Math.round(T * 0.36), qx = x + Math.floor((T - q) / 2), qy = y + Math.floor((T - q) / 2);
+      ctx.setColor('#FFFFFF'); ctx.fillRect(qx - 3, qy - 3, q + 6, q + 6); ctx.setColor('#000000');
+      if (on) ctx.fillRect(qx, qy, q, q);
+      else { ctx.setLineWidth(3); ctx.strokeRect(qx, qy, q, q); ctx.drawLine(qx, qy + q, qx + q, qy); ctx.setLineWidth(1); }
+    } else if (s.overlay === 'safety') {
+      if (!isZone(k)) continue;
+      var p = served(a, 1, mc, mr), f = served(a, 2, mc, mr);
+      badgeBox(ctx, x, y, T, p && f ? 'PF' : p ? 'P' : f ? 'F' : '!', !p && !f);
+    }
+  }
 }
 
 // Live drag preview (set by onInput while a finger builds)
@@ -669,7 +778,14 @@ function drawPreview(ctx, s) {
   if (!_drag) return;
   var T = L.T, cells = dragCells(s.tool, _drag.a, _drag.b);
   ctx.setColor('#000000');
-  if (s.tool === TOOL_ROAD) {
+  if (s.tool === TOOL_CIVIC) {
+    // The building's cell and the square it will serve
+    var cv = CIVIC[s.civic || 0], bc = cells[0];
+    var qx = L.mapX + (bc.c - cv.radius - s.camX) * T, qy = L.mapY + (bc.r - cv.radius - s.camY) * T, qs = (cv.radius * 2 + 1) * T;
+    ctx.setLineWidth(3); ctx.strokeRect(qx, qy, qs, qs);
+    ctx.setLineWidth(5); ctx.strokeRect(L.mapX + (bc.c - s.camX) * T + 2, L.mapY + (bc.r - s.camY) * T + 2, T - 4, T - 4);
+    ctx.setLineWidth(1);
+  } else if (s.tool === TOOL_ROAD) {
     ctx.setLineWidth(3);
     for (var i = 0; i < cells.length; i++) {
       var x = L.mapX + (cells[i].c - s.camX) * T, y = L.mapY + (cells[i].r - s.camY) * T;
@@ -685,7 +801,8 @@ function drawPreview(ctx, s) {
     ctx.setColor('#000000');
   }
   var pc = previewCost(s, s.tool, cells);
-  var lbl = pc.n + (s.tool === TOOL_DOZE ? ' to clear' : s.tool === TOOL_ROAD ? ' road' : ' lots') + '  $' + fmt(pc.cost);
+  var lbl = s.tool === TOOL_CIVIC ? CIVIC[s.civic || 0].label + (pc.n ? '' : ' (blocked)') + '  $' + fmt(CIVIC[s.civic || 0].cost)
+          : pc.n + (s.tool === TOOL_DOZE ? ' to clear' : s.tool === TOOL_ROAD ? ' road' : ' lots') + '  $' + fmt(pc.cost);
   ctx.setFont(FONT.body, 'bold');
   var tm = ctx.measureText(lbl), last = cells[cells.length - 1];
   var lx = clamp(L.mapX + (last.c - s.camX) * T + T, L.mapX + 4, L.mapX + L.mapW - tm.width - 20);
@@ -716,6 +833,8 @@ function drawOverview(ctx, env, s) {
       else if (k === K_COM) { ctx.setLineWidth(2); ctx.strokeRect(x + ((o - q) >> 1), y + ((o - q) >> 1), q, q); ctx.setLineWidth(1); }
       else if (k === K_IND) ctx.fillPolygon([x + 1, y + o - 1, x + o - 1, y + o - 1, x + o - 1, y + o - q]);
       else ctx.fillRect(x + ((o - q) >> 1), y + ((o - q) >> 1), q, q);
+    } else if (isCivic(k)) {
+      ctx.fillRect(x, y, o, o); ctx.setColor('#FFFFFF'); ctx.fillRect(x + (o >> 1) - 1, y + (o >> 1) - 1, 3, 3); ctx.setColor('#000000');
     } else if (k === K_PARK || g === G_FOREST) ctx.fillCircle(x + o / 2, y + o / 2, Math.max(2, o * 0.28));
     else if (g === G_WATER) { ctx.fillRect(x, y + (o >> 2), o, 1); ctx.fillRect(x, y + 3 * (o >> 2), o, 1); }
     else if (g === G_HILL) ctx.fillPolygon([x + 2, y + o - 2, x + o / 2, y + 2, x + o - 2, y + o - 2]);
@@ -778,6 +897,12 @@ function drawToolGlyph(ctx, t, x, y, sz) {
     var tr = Math.round(sz * 0.26);
     ctx.fillCircle(x + sz / 2, y + m + tr, tr);
     ctx.fillRect(x + sz / 2 - 2, y + m + tr, 4, sz - m * 2 - tr);
+  } else if (t === TOOL_CIVIC) {
+    // Columns under a pediment
+    var pb = y + Math.round(sz * 0.36), cb = y + sz - m - 4, cw = Math.max(3, Math.round(sz * 0.1));
+    ctx.fillPolygon([x + m - 2, pb, x + sz / 2, y + m, x + sz - m + 2, pb]);
+    for (var ci = 0; ci < 3; ci++) ctx.fillRect(x + m + 2 + Math.round(ci * (sz - m * 2 - 4 - cw) / 2), pb + 2, cw, cb - pb - 2);
+    ctx.fillRect(x + m - 2, cb, sz - m * 2 + 4, 4);
   } else if (t === TOOL_DOZE) {
     ctx.setLineWidth(4);
     ctx.drawLine(x + m, y + m, x + sz - m, y + sz - m);
@@ -795,7 +920,7 @@ function drawToolbar(ctx, env, s) {
     ctx.setColor(inv ? '#000000' : '#FFFFFF'); ctx.fillRect(bx, y, bw, h);
     ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(bx, y, bw, h); ctx.setLineWidth(1);
     ctx.setFont(FONT.small, s.tool === i ? 'bold' : undefined);
-    var lbl = TOOLS[i].label, lh = FONT.small + GAP;
+    var lbl = i === TOOL_CIVIC && s.tool === i ? CIVIC[s.civic || 0].label : TOOLS[i].label, lh = FONT.small + GAP;
     var gs = clamp(h - lh - GAP * 2, 20, 56), gx = bx + Math.floor((bw - gs) / 2), gy = y + GAP;
     var fg = inv ? '#FFFFFF' : '#000000', bg = inv ? '#000000' : '#FFFFFF';
     ctx.setColor(fg);
@@ -889,13 +1014,29 @@ function drawMenu(ctx, env, s, a) {
   var bt = (m.net >= 0 ? '+$' : '-$') + fmt(Math.abs(m.net)) + '/yr', bm = ctx.measureText(bt);
   ctx.fillText(bt, ix + Math.floor((iw - bm.width) / 2), ry + Math.floor(rowH / 2) + 4);
   ry += rowH + pad;
-  var cw = Math.floor((iw - GAP * 2) / 3);
+  var cw = Math.floor((iw - GAP * 3) / 4);
   var armed = s.confirmNew && env.system.time - s.confirmNew < 3000;
-  sheetButton(ctx, env, s.auto ? 'Auto on' : 'Auto off', ix, ry, cw, rowH, 'auto', s.auto);
-  sheetButton(ctx, env, 'Overview', ix + cw + GAP, ry, cw, rowH, 'overview');
-  sheetButton(ctx, env, armed ? 'Sure?' : 'New city', ix + (cw + GAP) * 2, ry, iw - (cw + GAP) * 2, rowH, 'newcity', armed);
+  var ov = s.overlay ? s.overlay.charAt(0).toUpperCase() + s.overlay.slice(1) : 'Layer';
+  sheetButton(ctx, env, s.auto ? 'Auto on' : 'Auto', ix, ry, cw, rowH, 'auto', s.auto);
+  sheetButton(ctx, env, 'Map', ix + cw + GAP, ry, cw, rowH, 'overview');
+  sheetButton(ctx, env, ov, ix + (cw + GAP) * 2, ry, cw, rowH, 'overlay', !!s.overlay);
+  sheetButton(ctx, env, armed ? 'Sure?' : 'New', ix + (cw + GAP) * 3, ry, iw - (cw + GAP) * 3, rowH, 'newcity', armed);
   ctx.setFont(FONT.small);
-  ctx.fillText(truncateText(ctx, rankOf(a.pop) + ' · ' + fmt(a.jobs) + ' jobs · ' + 'tax raises money, lowers demand', iw), ix, ry + rowH + GAP);
+  ctx.fillText(truncateText(ctx, rankOf(a.pop) + ' · ' + fmt(a.jobs) + ' jobs · ' + 'Layer cycles value / power / safety', iw), ix, ry + rowH + GAP);
+}
+
+function drawCivicSheet(ctx, env, s, a) {
+  var rowH = L.tbH, pad = GAP * 2, x = GAP, w = env.w - GAP * 2;
+  var h = rowH * 2 + pad * 2 + GAP + FONT.small + GAP, y = L.tbY - GAP - h;
+  ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
+  ctx.setColor('#000000'); ctx.setLineWidth(3); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
+  var ix = x + pad, iw = w - pad * 2, cw = Math.floor((iw - GAP) / 2);
+  for (var i = 0; i < CIVIC.length; i++) {
+    var bx = ix + (i % 2) * (cw + GAP), by = y + pad + Math.floor(i / 2) * (rowH + GAP);
+    sheetButton(ctx, env, CIVIC[i].label + '  $' + CIVIC[i].cost + (a.civic[i] ? '  ×' + a.civic[i] : ''), bx, by, i % 2 ? iw - cw - GAP : cw, rowH, 'civic_' + i, s.civic === i);
+  }
+  ctx.setFont(FONT.small);
+  ctx.fillText(truncateText(ctx, CIVIC[s.civic || 0].what, iw), ix, y + pad + rowH * 2 + GAP * 2);
 }
 
 function inspectLines(s, a, c, r) {
@@ -909,16 +1050,21 @@ function inspectLines(s, a, c, r) {
   }
   if (k === K_ROAD) return [(g === G_WATER ? 'Bridge' : 'Road') + where, 'Upkeep $' + (g === G_WATER ? 4 : 1) + '/yr.', 'Lots within 2 cells can develop.'];
   if (k === K_PARK) return ['Park' + where, 'Upkeep $2/yr.', 'Raises land value within 2.'];
+  if (isCivic(k)) { var cv = CIVIC[k - K_POWER]; return [cv.name + where, 'Upkeep $' + cv.upkeep + '/yr.', cv.what]; }
   var lv = landValue(a, c, r), lvl = s.lvl[i], acc = hasAccess(a, c, r);
   var d = k === K_RES ? a.dR : k === K_COM ? a.dC : a.dI;
-  var cap = capLevel(k, lv, a.pop);
+  var pw = served(a, 0, c, r), cap = capLevel(k, lv, a.pop, pw);
   var out = [KIND_NAME[k] + ': ' + LEVEL_NAME[k][lvl] + where,
              'Land value ' + lv + (k === K_IND ? '' : ' (allows level ' + cap + ')') + '.'];
   if (!acc) out.push('No road within 2 cells: will not grow.');
+  else if (!pw) out.push('No power: stuck at level 1. Build a plant.');
   else if (d <= 0) out.push('Demand is ' + (d < -0.25 ? 'falling' : 'flat') + '.');
   else if (lvl >= cap) out.push(k === K_IND ? 'Grows as population rises.' : 'Raise value (parks, water) to grow.');
   else out.push('Demand is rising: may grow next year.');
   if (k !== K_IND && a.smoke(c, r, 3) > 0) out.push('Industry nearby lowers its value.');
+  if (crimeHits(a, c, r)) out.push('Crime: no police nearby (-12 value).');
+  out.push('Power ' + (pw ? '✓' : '✗') + '   Police ' + (served(a, 1, c, r) ? '✓' : '✗') +
+           '   Fire ' + (served(a, 2, c, r) ? '✓' : '✗') + '   School ' + (served(a, 3, c, r) ? '✓' : '✗'));
   return out;
 }
 
@@ -951,13 +1097,14 @@ function render(ctx, env, s) {
   drawTop(ctx, env, s, a);
   if (s.overview) drawOverview(ctx, env, s);
   else {
-    drawMap(ctx, env, s);
+    drawMap(ctx, env, s, a);
     env.hitZone(L.mapX, L.mapY, L.mapW, L.mapH, 'map');
     if (s.inspect && !s.menu) drawInspector(ctx, env, s, a);
   }
   drawToolbar(ctx, env, s);
   drawBottom(ctx, env, s, a);
-  if (s.menu) drawMenu(ctx, env, s, a);
+  if (s.menu === 'civic') drawCivicSheet(ctx, env, s, a);
+  else if (s.menu) drawMenu(ctx, env, s, a);
 }
 
 function selectTool(s, t) {
@@ -966,7 +1113,13 @@ function selectTool(s, t) {
   s.msg = t === TOOL_LOOK ? 'Look: drag to move around, tap a cell for details.'
         : t === TOOL_ROAD ? 'Road: drag a path. Lots within 2 cells of a road can grow.'
         : t === TOOL_DOZE ? 'Clear: drag over anything to remove it.'
+        : t === TOOL_CIVIC ? CIVIC[s.civic || 0].name + ' ($' + CIVIC[s.civic || 0].cost + '): tap a cell. ' + CIVIC[s.civic || 0].what
         : TOOLS[t].label + ': drag a rectangle to zone it ($' + TOOLS[t].cost + '/lot).';
+}
+
+function cycleOverlay(s) {
+  s.overlay = OVERLAYS[(OVERLAYS.indexOf(s.overlay || null) + 1) % OVERLAYS.length];
+  s.msg = s.overlay ? OVERLAY_HELP[s.overlay] : 'Layer off.';
 }
 
 function advance(s) {
@@ -982,7 +1135,14 @@ function handle(env, s) {
     return true;
   }
   if (hit) {
-    if (hit.indexOf('tool_') === 0) { selectTool(s, parseInt(hit.slice(5), 10)); return true; }
+    if (hit.indexOf('tool_') === 0) {
+      var nt = parseInt(hit.slice(5), 10);
+      selectTool(s, nt);
+      if (nt === TOOL_CIVIC) s.menu = 'civic';
+      return true;
+    }
+    if (hit.indexOf('civic_') === 0) { s.civic = parseInt(hit.slice(6), 10); selectTool(s, TOOL_CIVIC); return true; }
+    if (hit === 'overlay') { cycleOverlay(s); s.menu = null; return true; }
     if (hit === 'menu') { s.menu = s.menu ? null : 'menu'; s.inspect = null; return true; }
     if (hit === 'next') { s.menu = null; if (s.auto) { s.auto = false; s.msg = 'Paused.'; } else advance(s); return true; }
     if (hit === 'tax_down' || hit === 'tax_up') { s.tax = clamp(s.tax + (hit === 'tax_up' ? 1 : -1), 0, 20); return true; }
@@ -1032,9 +1192,10 @@ function handle(env, s) {
     }
     return true;
   }
-  // Keys: 1-7 tools, arrows pan, Enter/space next year, a auto, m overview
+  // Keys: 1-8 tools, arrows pan, Enter/space next year, a auto, m overview, v layer
   var k = inp.key, t = inp.text || '';
-  if (t >= '1' && t <= '7') { selectTool(s, t.charCodeAt(0) - 49); return true; }
+  if (t >= '1' && t <= '8') { selectTool(s, t.charCodeAt(0) - 49); if (s.tool === TOOL_CIVIC) s.menu = 'civic'; return true; }
+  if (t === 'v' || t === 'V') { cycleOverlay(s); return true; }
   if (k === 'ArrowUp') { s.camY -= 2; clampCam(s); return true; }
   if (k === 'ArrowDown') { s.camY += 2; clampCam(s); return true; }
   if (k === 'ArrowLeft') { s.camX -= 2; clampCam(s); return true; }
@@ -1049,6 +1210,7 @@ module.exports = {
   init: function (env) {
     var s = env.state;
     if (s.v !== SAVE_V || !s.kind || s.kind.length !== N) newCity(s, (Date.now() & 0x7fffffff) >>> 0);
+    if (s.civic == null) s.civic = 0;
     s.menu = null; s.overview = false;
   },
 
