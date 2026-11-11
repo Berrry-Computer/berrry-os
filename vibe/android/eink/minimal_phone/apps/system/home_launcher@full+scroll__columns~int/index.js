@@ -161,25 +161,6 @@ function _gridPages(apps, perPage) {
   return pages;
 }
 
-// Dock on the dashboard: the first four of these that this host can run, so
-// a host without phone/messages/app drawer (the Kindle) still gets a full row.
-var DOCK_SPECS = [
-  'app.phone@full()', 'app.sms@full()', 'app.claude@full()', 'app.appdrawer@full()',
-  'app.notes@full()', 'app.reader@full()', 'app.todo@full()', 'app.clock@full()',
-  'app.settings@full()'
-];
-var DOCK_SIZE = 4;
-
-function _dockApps(visibleApps) {
-  var out = [];
-  for (var i = 0; i < DOCK_SPECS.length && out.length < DOCK_SIZE; i++) {
-    for (var j = 0; j < visibleApps.length; j++) {
-      if (visibleApps[j].spec === DOCK_SPECS[i]) { out.push(visibleApps[j]); break; }
-    }
-  }
-  return out;
-}
-
 // Clock format follows Settings (data/settings.json, clockFormat '12h'|'24h').
 function _timeString(env, now) {
   var hours = now.getHours();
@@ -502,7 +483,6 @@ module.exports = {
       { spec: 'app.terminal@full()', label: 'Terminal', section: 'Essentials', requires: ['terminal'] },
       { spec: 'app.settings@full()', label: 'Settings', section: 'Essentials' },
       // More
-      // Also in the dashboard dock, so it gives up its Essentials slot.
       { spec: 'app.appdrawer@full()', label: 'Apps', section: 'More', requires: ['appLaunch'] },
       { spec: 'app.recorder@full()', label: 'Recorder', section: 'More', requires: ['audioCapture'] },
       { spec: 'app.storyteller@full()', label: 'Stories', section: 'More' },
@@ -979,89 +959,36 @@ module.exports = {
   },
 
   // Page 0 is the daily digest: today's remaining events + open tasks, a
-  // one-line agent-track summary (only while a track exists), the recent-apps
-  // strip when the screen has room for it, and a dock of four big tiles. The
-  // app grid lives on pages 1..N, one swipe away.
+  // one-line agent-track summary (only while a track exists) and the
+  // recent-apps strip pinned to the bottom. The app grid lives on pages
+  // 1..N, one swipe away.
   _renderDashboard: function(ctx, env, y, h, apps) {
     var W = env.w;
     var s = env.state;
     var bottom = y + h;
 
-    // Dock, pinned to the bottom of the page.
-    var dock = _dockApps(apps || []);
-    var dockM = this._dockMetrics(ctx, env, dock.length);
-    // The tiles are framed, so no rule above them: the pager rule below is
-    // the only line between the dock and the page dots.
-    var dockY = bottom - GAP - dockM.h;
-    var dockTop = dock.length ? dockY - GAP : bottom;
-
     var track = this._agentTrackSummary(env);
     ctx.setFont(FONT.small);
     var agentH = track ? ctx.measureText('Mg').height + GAP : 0;
 
-    // Recents only when the digest still keeps most of the page: on the
-    // 600x800 panel the dock wins, taller screens get both.
-    // Recents that are not already in the dock.
     var recentItems = [];
     for (var ri = 0; s.recent && ri < s.recent.length; ri++) {
-      var inDock = false;
-      for (var di = 0; di < dock.length; di++) if (dock[di].spec === s.recent[ri]) inDock = true;
-      if (!inDock) recentItems.push({ spec: s.recent[ri], idx: ri });
+      recentItems.push({ spec: s.recent[ri], idx: ri });
     }
     var recent = this._recentMetrics(ctx, env);
-    var stripH = RULE + GAP + recent.contentH + GAP;
-    var hasRecent = recentItems.length > 0 &&
-      (dockTop - y - agentH - stripH) >= Math.floor(h * 0.5);
-    if (!hasRecent) stripH = 0;
+    var stripH = recentItems.length ? RULE + GAP + recent.contentH + GAP : 0;
 
-    var digestH = Math.max(0, dockTop - y - GAP - agentH - stripH);
+    var digestH = Math.max(0, bottom - y - GAP - agentH - stripH);
     env.render('app.digest@full()', { x: 0, y: y, w: W, h: digestH, embedded: true });
 
     var ay = y + digestH + GAP;
     if (track) this._drawAgentLine(ctx, env, track, ay, agentH);
     ay += agentH;
 
-    if (hasRecent) {
+    if (recentItems.length) {
       ctx.setColor('#000000');
       ctx.fillRect(PAD, ay, W - PAD * 2, RULE);
       this._drawRecentStrip(ctx, env, ay + RULE + GAP, recent, apps || s.apps, recentItems);
-    }
-
-    if (dock.length) this._drawDock(ctx, env, dock, dockM, dockY);
-  },
-
-  _dockMetrics: function(ctx, env, n) {
-    var W = env.w;
-    n = Math.max(1, n || DOCK_SIZE);
-    var tileW = Math.floor((W - PAD * 2 - GAP * (n - 1)) / n);
-    var cols = (env.params && env.params.columns) || 4;
-    var iconSize = Math.min(_launcherIconSize(env, cols), tileW - GAP * 2);
-    ctx.setFont(FONT.small);
-    var labelH = ctx.measureText('Mg').height;
-    var h = Math.max(uiMinTouchPx(env), GAP + iconSize + GAP + labelH + GAP);
-    return { tileW: tileW, iconSize: iconSize, labelH: labelH, h: h };
-  },
-
-  // Four big framed tiles. Taps reuse the grid's app:<s.apps index> zones,
-  // so they launch (and record recents) exactly like a grid tile.
-  _drawDock: function(ctx, env, dock, m, y) {
-    var s = env.state;
-    var stroke = Math.max(RULE, uiControlStroke(env));
-    for (var i = 0; i < dock.length; i++) {
-      var x = PAD + i * (m.tileW + GAP);
-      var idx = s.apps.indexOf(dock[i]);
-      var isPressed = pressing(env, x, y, m.tileW, m.h);
-      ctx.setColor('#000000');
-      ctx.setLineWidth(isPressed ? stroke * 2 : stroke);
-      ctx.strokeRect(x, y, m.tileW, m.h);
-      ctx.setLineWidth(1);
-      var contentH = m.iconSize + GAP + m.labelH;
-      var iy = y + Math.floor((m.h - contentH) / 2);
-      env.renderIcon(dock[i].spec, { x: x + Math.floor((m.tileW - m.iconSize) / 2), y: iy, w: m.iconSize, h: m.iconSize });
-      ctx.setColor('#000000');
-      var label = _fitLabel(ctx, dock[i].label, m.tileW - GAP * 2);
-      ctx.fillText(label, x + Math.floor((m.tileW - ctx.measureText(label).width) / 2), iy + m.iconSize + GAP);
-      env.hitZone(x, y, m.tileW, m.h, 'app:' + idx);
     }
   },
 
