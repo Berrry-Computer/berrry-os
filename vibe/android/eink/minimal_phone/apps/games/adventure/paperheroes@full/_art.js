@@ -277,3 +277,33 @@ function drawShrine(ctx, cx, cy, s, used) {
 }
 module.exports.drawStatIcon = drawStatIcon;
 module.exports.drawShrine = drawShrine;
+
+// Artifact icons in a box (x,y,s), cut-paper: white shape, black outline, shadow.
+function drawArtifact(ctx, id, x, y, s) {
+  var u = function (pts) { var o = []; for (var i = 0; i < pts.length; i += 2) o.push(x + pts[i] * s, y + pts[i + 1] * s); return o; };
+  var P;
+  if (id === 'boots') P = u([0.30,0.10, 0.56,0.10, 0.56,0.56, 0.90,0.68, 0.90,0.90, 0.22,0.90, 0.30,0.56]);
+  else if (id === 'crown') P = u([0.12,0.78, 0.12,0.30, 0.32,0.52, 0.50,0.18, 0.68,0.52, 0.88,0.30, 0.88,0.78]);
+  else if (id === 'ink') P = u([0.38,0.10, 0.62,0.10, 0.62,0.30, 0.84,0.48, 0.84,0.90, 0.16,0.90, 0.16,0.48, 0.38,0.30]);
+  else if (id === 'sword') P = u([0.46,0.06, 0.54,0.06, 0.56,0.62, 0.74,0.62, 0.74,0.70, 0.56,0.70, 0.56,0.92, 0.44,0.92, 0.44,0.70, 0.26,0.70, 0.26,0.62, 0.44,0.62]);
+  else if (id === 'shield') P = u([0.16,0.12, 0.84,0.12, 0.84,0.50, 0.50,0.92, 0.16,0.50]);
+  var sh = Math.max(2, Math.round(s / 16)), lw = Math.max(2, Math.round(s / 22));
+  if (id === 'lens') {
+    var cx = x + s * 0.42, cy = y + s * 0.42, r = s * 0.28;
+    ctx.setColor('#000000'); ctx.setLineWidth(Math.max(3, Math.round(s / 10)));
+    ctx.drawLine(cx + r * 0.7, cy + r * 0.7, x + s * 0.88, y + s * 0.88); ctx.setLineWidth(1);
+    ctx.fillCircle(cx + sh, cy + sh, r);
+    ctx.setColor('#FFFFFF'); ctx.fillCircle(cx, cy, r);
+    ctx.setColor('#000000'); ctx.setLineWidth(lw); ctx.drawCircle(cx, cy, r); ctx.setLineWidth(1);
+    ctx.drawLine(cx - r * 0.4, cy - r * 0.1, cx - r * 0.1, cy - r * 0.4);
+    return;
+  }
+  if (!P) return;
+  ctx.setColor('#000000'); ctx.fillPolygon(P.map(function (v) { return v + sh; }));
+  ctx.setColor('#FFFFFF'); ctx.fillPolygon(P);
+  ctx.setColor('#000000'); outline(ctx, P, lw);
+  if (id === 'ink') ctx.fillRect(x + s * 0.16, y + s * 0.66, s * 0.68, s * 0.24);
+  if (id === 'crown') { ctx.fillCircle(x + s * 0.5, y + s * 0.62, s * 0.06); }
+  if (id === 'shield') ctx.fillRect(x + s * 0.47, y + s * 0.16, s * 0.06, s * 0.6);
+}
+module.exports.drawArtifact = drawArtifact;

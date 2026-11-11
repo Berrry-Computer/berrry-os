@@ -6,7 +6,7 @@
 
 var art = require('./_art.js');
 var STYLE = 'cut';
-var VER = 3; // bump when the saved-state shape changes (old saves start fresh)
+var VER = 4; // bump when the saved-state shape changes (old saves start fresh)
 
 // ── Creatures ──────────────────────────────────────────────────────────
 // att/def, min/max melee damage, hp, spd (battle move range in cells),
@@ -205,6 +205,90 @@ function gainXp(s, xp) {
   return ups.length ? ' Level ' + h.level + '! ' + ups[ups.length - 1] + ', +mana.' : '';
 }
 
+// ── Artifacts, spells, buildings ─────────────────────────────────────────
+var ARTS = {
+  boots:  { name: 'Seven-league boots', desc: '+3 moves a day', mp: 3 },
+  crown:  { name: 'Paper crown', desc: '+2 att, +2 def', att: 2, def: 2 },
+  ink:    { name: 'Inkwell', desc: '+6 max mana', mana: 6 },
+  lens:   { name: 'Lens of far sight', desc: 'see 2 hexes farther', sight: 2 },
+  sword:  { name: 'Folded blade', desc: '+3 att', att: 3 },
+  shield: { name: 'Cardboard shield', desc: '+3 def', def: 3 }
+};
+var ART_IDS = ['boots', 'crown', 'ink', 'lens', 'sword', 'shield'];
+function artSum(s, k) { var t = 0, a = s.hero.arts || []; for (var i = 0; i < a.length; i++) t += ARTS[a[i]][k] || 0; return t; }
+function heroMP(s) { return HERO_MP + artSum(s, 'mp'); }
+function sightOf(s) { return SIGHT + artSum(s, 'sight'); }
+function manaMax(s) { return s.hero.maxMana + artSum(s, 'mana'); }
+function heroAtt(s) { return s.hero.att + artSum(s, 'att'); }
+function heroDef(s) { return s.hero.def + artSum(s, 'def'); }
+function giveArt(s, id) {
+  var h = s.hero;
+  if (h.arts.indexOf(id) >= 0) { s.gold += 500; return 'You already own ' + ARTS[id].name + ': sold for 500 gold.'; }
+  h.arts.push(id);
+  if (ARTS[id].mp) h.mp += ARTS[id].mp;
+  if (ARTS[id].mana) h.mana += ARTS[id].mana;
+  if (ARTS[id].sight) reveal(s, h.c, h.r, sightOf(s));
+  return 'Found ' + ARTS[id].name + ' (' + ARTS[id].desc + ')!';
+}
+
+// target: foe / ally stack in battle, or 'map' (cast from the keep's Hero tab)
+var SPELLS = {
+  bolt:   { name: 'Bolt', cost: 6, target: 'foe' },
+  shield: { name: 'Shield', cost: 5, target: 'ally' },
+  haste:  { name: 'Haste', cost: 4, target: 'ally' },
+  meteor: { name: 'Meteor', cost: 12, target: 'foe' },
+  portal: { name: 'Town portal', cost: 10, target: 'map' }
+};
+var SPELL_ORDER = ['bolt', 'shield', 'haste', 'meteor', 'portal'];
+function boltDamage(s) { return 30 + s.hero.spow * 20; }
+function meteorDamage(s) { return 20 + s.hero.spow * 12; }
+function spellDesc(s, id) {
+  if (id === 'bolt') return boltDamage(s) + ' dmg to one stack';
+  if (id === 'shield') return 'one of yours takes half damage';
+  if (id === 'haste') return 'one of yours gets +3 speed';
+  if (id === 'meteor') return meteorDamage(s) + ' dmg to a stack + its neighbours';
+  return 'hero jumps back to the keep';
+}
+function learnNext(s) {
+  for (var i = 0; i < SPELL_ORDER.length; i++) {
+    var id = SPELL_ORDER[i];
+    if (s.hero.spells.indexOf(id) < 0) { s.hero.spells.push(id); return id; }
+  }
+  return null;
+}
+
+var BUILDS = [
+  { id: 'pens',   name: 'Wolf pens',    desc: 'Recruit Paper Wolves here', cost: 1500, cid: C_WOLF },
+  { id: 'market', name: 'Market',       desc: '+200 gold a day',            cost: 2000 },
+  { id: 'tower',  name: 'Mage tower',   desc: 'Ink Mages, +4 mana, a spell', cost: 3000, cid: C_MAGE },
+  { id: 'roost',  name: 'Dragon roost', desc: 'Paper Dragons (needs tower)', cost: 8000, cid: C_DRAGON, needs: 'tower' }
+];
+function income(s) { return mineIncome(s, 'you') + (s.built.market ? 200 : 0); }
+function build(s, id) {
+  var B = null;
+  for (var i = 0; i < BUILDS.length; i++) if (BUILDS[i].id === id) B = BUILDS[i];
+  if (!B || s.built[id]) return;
+  if (s.builtDay === s.day) { s.msg = 'One building a day. Come back tomorrow.'; return; }
+  if (B.needs && !s.built[B.needs]) { s.msg = 'Needs the ' + B.needs + ' first.'; return; }
+  if (s.gold < B.cost) { s.msg = 'Not enough gold.'; return; }
+  s.gold -= B.cost; s.built[id] = true; s.builtDay = s.day;
+  if (B.cid != null) s.townAvail[B.cid] = (s.townAvail[B.cid] || 0) + CR[B.cid].grow;
+  s.msg = B.name + ' built!';
+  if (id === 'tower') {
+    s.hero.maxMana += 4;
+    var sp = learnNext(s);
+    if (sp) s.msg += ' Learned ' + SPELLS[sp].name + '.';
+  }
+}
+// Older saves (VER 3) gain the new fields instead of restarting.
+function migrate(s) {
+  if (s.ver === 3) {
+    s.hero.arts = []; s.hero.spells = ['bolt']; s.hero.mana = s.hero.maxMana;
+    s.built = {}; s.builtDay = 0; s.route = null; s.pending = null; s.townTab = 'recruit';
+    s.ver = VER;
+  }
+}
+
 // ── World generation ─────────────────────────────────────────────────────
 function idx(c, r) { return r * WCOLS + c; }
 function inWorld(c, r) { return c >= 0 && r >= 0 && c < WCOLS && r < WROWS; }
@@ -313,9 +397,11 @@ function populate(s, keep) {
     var budget = 50 + t * t * 1100 + randInt(s, 0, 40);
     var o = { kind: 'mon', army: [{ cid: cid, count: Math.max(1, Math.round(budget / CR[cid].hp)) }],
               reward: { gold: Math.round((300 + t * 1300) / 50) * 50 } };
-    if (t > 0.6 && rnd(s) % 3 === 0) o.reward.chest = 1;
+    if (t > 0.55 && arts.length && rnd(s) % 2 === 0) o.reward.art = arts.pop();
     return o;
   }
+  var arts = ART_IDS.slice();
+  for (var ai = arts.length - 1; ai > 0; ai--) { var aj = rnd(s) % (ai + 1), at = arts[ai]; arts[ai] = arts[aj]; arts[aj] = at; }
   s.objs = [];
   s.objs.push({ kind: 'enemy', c: keep.c, r: keep.r,
     army: [{ cid: C_ARCH, count: 20 }, { cid: C_WOLF, count: 14 }, { cid: C_GOLEM, count: 10 }, { cid: C_MAGE, count: 6 }, { cid: C_DRAGON, count: 2 }] });
@@ -326,7 +412,11 @@ function populate(s, keep) {
   place(4, 5, function () { return { kind: 'shrine', used: false }; });
   place(8, 3, mon, true);    // road guards
   place(12, 2, mon);
-  place(7, 3, function (c, r, t) { return { kind: 'chest', amt: Math.round((1000 + t * 1500) / 100) * 100 }; });
+  place(7, 3, function (c, r, t) {
+    var o = { kind: 'chest', amt: Math.round((1000 + t * 1500) / 100) * 100 };
+    if (arts.length && rnd(s) % 3 === 0) o.art = arts.pop();
+    return o;
+  });
   place(18, 2, function (c, r, t) { return { kind: 'gold', amt: Math.round((300 + t * 700) / 50) * 50 }; });
 }
 
@@ -337,9 +427,11 @@ function newGameState(s, seed) {
   s.screen = 'map';
   s.day = 1;
   s.gold = 2500;
-  s.msg = 'Drag to look around. Tap a bold hex to march.';
+  s.msg = 'Drag to look around. Tap any scouted hex to plan a route.';
   var keep = genWorld(s);
-  s.hero = { c: s.home.c + 1, r: s.home.r, mp: HERO_MP, spow: 3, maxMana: 12, att: 0, def: 0, xp: 0, level: 1 };
+  s.hero = { c: s.home.c + 1, r: s.home.r, mp: HERO_MP, spow: 3, maxMana: 12, mana: 12, att: 0, def: 0, xp: 0, level: 1,
+            arts: [], spells: ['bolt'] };
+  s.built = {}; s.builtDay = 0; s.route = null; s.pending = null; s.townTab = 'recruit';
   s.army = [{ cid: C_CUT, count: 20 }, { cid: C_ARCH, count: 12 }];
   s.garrison = [];
   s.townAvail = {}; s.townAvail[C_CUT] = 14; s.townAvail[C_ARCH] = 9; s.townAvail[C_GOLEM] = 7;
@@ -401,7 +493,7 @@ function tryMove(s, c, r) {
   }
   h.c = c; h.r = r; h.mp--;
   s.needFollow = true;
-  reveal(s, c, r, SIGHT);
+  reveal(s, c, r, sightOf(s));
   resolveTile(s, c, r);
   return true;
 }
@@ -416,30 +508,114 @@ function resolveTile(s, c, r) {
   if (oi < 0) { s.msg = 'Marching. (' + s.hero.mp + ' moves left)'; return; }
   var o = s.objs[oi];
   if (o.kind === 'gold') { s.gold += o.amt; s.msg = 'Found ' + o.amt + ' gold!'; s.objs.splice(oi, 1); }
-  else if (o.kind === 'chest') { s.gold += o.amt; s.msg = 'Treasure chest: +' + o.amt + ' gold!'; s.objs.splice(oi, 1); }
+  else if (o.kind === 'chest') {
+    s.objs.splice(oi, 1);
+    if (o.art) s.msg = 'Treasure chest: ' + giveArt(s, o.art);
+    else { s.pending = { gold: o.amt, xp: Math.round(o.amt * 0.8) }; s.msg = 'A chest! Gold or experience?'; }
+  }
   else if (o.kind === 'mine') {
     if (o.owner === 'you') s.msg = 'Your mine. +' + MINE_GOLD + ' gold a day.';
     else { s.msg = (o.owner === 'rival' ? 'Mine retaken!' : 'Mine flagged!') + ' +' + MINE_GOLD + ' gold a day.'; o.owner = 'you'; }
   }
   else if (o.kind === 'shrine') {
     if (o.used) s.msg = 'The shrine is quiet.';
-    else { o.used = true; s.msg = 'Paper shrine: +' + SHRINE_XP + ' xp.' + gainXp(s, SHRINE_XP); }
+    else {
+      o.used = true;
+      var sp = learnNext(s);
+      s.msg = sp ? 'Paper shrine: you learn ' + SPELLS[sp].name + '!' : 'Paper shrine: +' + SHRINE_XP + ' xp.' + gainXp(s, SHRINE_XP);
+    }
   }
   else if (o.kind === 'den') { s.recruitAt = 'den'; s.screen = 'town'; s.msg = 'Wolf den — recruit here.'; }
   else s.msg = 'Marching. (' + s.hero.mp + ' moves left)';
 }
 
+// ── Tap-to-travel ────────────────────────────────────────────────────────
+// Route over scouted land only (no peeking through fog). Fighters block the
+// way unless they are the destination; loot on the way is picked up.
+function planRoute(s, tc, tr) {
+  if (!inWorld(tc, tr) || !seen(s, tc, tr) || terrainBlocked(s, tc, tr)) return null;
+  var h = s.hero, start = idx(h.c, h.r), goal = idx(tc, tr), prev = {}, q = [start];
+  prev[start] = -1;
+  while (q.length) {
+    var u = q.shift();
+    if (u === goal) break;
+    var nb = hNeighbors(u % WCOLS, Math.floor(u / WCOLS));
+    for (var k = 0; k < 6; k++) {
+      var nc = nb[k][0], nr = nb[k][1];
+      if (!inWorld(nc, nr)) continue;
+      var v = idx(nc, nr);
+      if (prev[v] !== undefined || !seen(s, nc, nr) || terrainBlocked(s, nc, nr)) continue;
+      var oi = objAt(s, nc, nr);
+      if (v !== goal && oi >= 0 && isFighter(s.objs[oi])) continue;
+      prev[v] = u; q.push(v);
+    }
+  }
+  if (prev[goal] === undefined) return null;
+  var path = [];
+  for (var p = goal; p !== start; p = prev[p]) path.unshift(p);
+  return path;
+}
+// Walk the stored route until it ends, moves run out, or something happens
+// (a fight, a find, a den, a chest choice) so the player sees it.
+function walkRoute(s) {
+  var R = s.route, h = s.hero;
+  while (R && R.path.length && h.mp > 0 && s.screen === 'map' && !s.pending) {
+    var v = R.path[0], c = v % WCOLS, r = Math.floor(v / WCOLS);
+    if (!hAdjacent(h.c, h.r, c, r)) { s.route = null; s.msg = 'Route lost. Tap the place again.'; return; }
+    tryMove(s, c, r);
+    if (h.c !== c || h.r !== r) { s.route = null; return; }   // a battle started, or blocked
+    R.path.shift();
+    if (s.msg && s.msg.indexOf('Marching') !== 0) break;      // found something: stop and show it
+  }
+  if (!s.route) return;
+  if (!R.path.length) { s.route = null; if (s.msg.indexOf('Marching') === 0) s.msg = 'Arrived.'; }
+  else if (h.mp <= 0 && s.screen === 'map') s.msg = 'Out of moves. End day, then tap the flag to go on.';
+}
+function routeTap(s, c, r) {
+  var R = s.route;
+  if (R && R.c === c && R.r === r && R.path.length) { walkRoute(s); return; }
+  var path = planRoute(s, c, r);
+  if (!path) { s.route = null; s.msg = seen(s, c, r) ? 'No known way there.' : 'Scout it first: no routes through fog.'; return; }
+  s.route = { c: c, r: r, path: path };
+  var mp = Math.max(1, heroMP(s)), extra = Math.max(0, path.length - s.hero.mp);
+  var days = s.hero.mp >= path.length ? 0 : Math.ceil(extra / mp);
+  s.msg = path.length + ' hexes' + (days ? ', ' + (days + 1) + ' days' : ', today') + '. Tap again to go.';
+}
+
+// Chest choice card, drawn over the map.
+function chestRect(env, L) {
+  var w = Math.min(env.w - PAD * 2, 420), h = FONT.body * 2 + barH() + GAP * 5;
+  return { x: Math.floor((env.w - w) / 2), y: L.top + Math.floor((L.h - h) / 2), w: w, h: h };
+}
+function drawChestChoice(ctx, env, s, L) {
+  var R = chestRect(env, L), p = s.pending;
+  ctx.setColor('#000000'); ctx.fillRect(R.x + 5, R.y + 5, R.w, R.h);
+  ctx.setColor('#FFFFFF'); ctx.fillRect(R.x, R.y, R.w, R.h);
+  ctx.setColor('#000000'); ctx.setLineWidth(3); ctx.strokeRect(R.x, R.y, R.w, R.h); ctx.setLineWidth(1);
+  var cs = FONT.body * 2;
+  art.drawChest(ctx, R.x + GAP * 2 + cs / 2, R.y + GAP * 2 + cs / 2, cs);
+  ctx.setFont(FONT.body, 'bold');
+  ctx.fillText('Treasure chest', R.x + GAP * 4 + cs, R.y + GAP * 2);
+  ctx.setFont(FONT.small);
+  ctx.fillText('Take the gold, or study the maps inside?', R.x + GAP * 4 + cs, R.y + GAP * 2 + FONT.body + 4);
+  var bw = Math.floor((R.w - GAP * 6) / 2), by = R.y + R.h - barH() - GAP * 2;
+  drawButton(ctx, env, p.gold + ' gold', R.x + GAP * 2, by, bw, barH(), 'ch_gold', { filled: true, size: FONT.body });
+  drawButton(ctx, env, p.xp + ' xp', R.x + GAP * 4 + bw, by, bw, barH(), 'ch_xp', { size: FONT.body });
+}
+
 function endDay(s) {
-  s.hero.mp = HERO_MP;
+  s.hero.mp = heroMP(s);
+  s.hero.mana = manaMax(s);
   s.day++;
   var notes = [];
-  var inc = mineIncome(s, 'you');
-  if (inc) { s.gold += inc; notes.push('Mines +' + inc + '.'); }
+  var inc = income(s);
+  if (inc) { s.gold += inc; notes.push('Income +' + inc + '.'); }
   if (s.day % 7 === 1) {
     s.townAvail[C_CUT] = (s.townAvail[C_CUT] || 0) + CR[C_CUT].grow;
     s.townAvail[C_ARCH] = (s.townAvail[C_ARCH] || 0) + CR[C_ARCH].grow;
     s.townAvail[C_GOLEM] = (s.townAvail[C_GOLEM] || 0) + CR[C_GOLEM].grow;
     s.denAvail += CR[C_WOLF].grow;
+    for (var bi = 0; bi < BUILDS.length; bi++) if (BUILDS[bi].cid != null && s.built[BUILDS[bi].id]) s.townAvail[BUILDS[bi].cid] = (s.townAvail[BUILDS[bi].cid] || 0) + CR[BUILDS[bi].cid].grow;
     var ri = findKind(s, 'rival');
     if (ri >= 0) { armyAdd(s.objs[ri].army, C_WOLF, 3); armyAdd(s.objs[ri].army, C_ARCH, 4); }
     notes.push('Week ' + (Math.floor((s.day - 1) / 7) + 1) + ': creatures replenished!');
@@ -518,10 +694,6 @@ function rivalTurn(s) {
 }
 
 // ── Recruiting ─────────────────────────────────────────────────────────
-function recruitList(s) {
-  if (s.recruitAt === 'den') return [{ cid: C_WOLF, availKey: 'den' }];
-  return [{ cid: C_CUT, availKey: C_CUT }, { cid: C_ARCH, availKey: C_ARCH }, { cid: C_GOLEM, availKey: C_GOLEM }];
-}
 function availOf(s, key) { return key === 'den' ? s.denAvail : (s.townAvail[key] || 0); }
 function setAvail(s, key, v) { if (key === 'den') s.denAvail = v; else s.townAvail[key] = v; }
 
@@ -577,7 +749,7 @@ function startBattle(s, enemyArmy, onWin) {
   s.battle = {
     stacks: placeSide(s.army, 0).concat(placeSide(enemyArmy, 1)),
     round: 1, queue: [], castUsed: false, casting: false, sel: -1,
-    mana: s.hero.maxMana, onWin: onWin, xp: armyHp(enemyArmy), log: 'Battle begins!'
+    mana: s.hero.mana, onWin: onWin, xp: armyHp(enemyArmy), log: 'Battle begins!'
   };
   s.screen = 'battle';
   buildQueue(s.battle);
@@ -599,7 +771,7 @@ function buildQueue(b) {
   for (var i = 0; i < b.stacks.length; i++) if (b.stacks[i].count > 0) idx.push(i);
   idx.sort(function (a, c) {
     var A = b.stacks[a], C = b.stacks[c];
-    if (CR[C.cid].spd !== CR[A.cid].spd) return CR[C.cid].spd - CR[A.cid].spd;
+    if (spdOf(C) !== spdOf(A)) return spdOf(C) - spdOf(A);
     if (A.side !== C.side) return A.side - C.side;
     return A.row - C.row;
   });
@@ -641,12 +813,12 @@ function newRound(b) {
 
 // ── Combat math ──────────────────────────────────────────────────────────
 // Your hero's level bonuses apply to every one of your stacks.
-function attOf(s, st) { return CR[st.cid].att + (st.side === 0 ? s.hero.att : 0); }
-function defOf(s, st) { return CR[st.cid].def + (st.side === 0 ? s.hero.def : 0) + (st.defend ? 4 : 0); }
+function attOf(s, st) { return CR[st.cid].att + (st.side === 0 ? heroAtt(s) : 0); }
+function defOf(s, st) { return CR[st.cid].def + (st.side === 0 ? heroDef(s) : 0) + (st.defend ? 4 : 0); }
 function dmgMult(s, atk, def) {
   var a = attOf(s, atk), d = defOf(s, def);
   var mult = a >= d ? (1 + 0.05 * (a - d)) : (1 / (1 + 0.05 * (d - a)));
-  return Math.min(4, Math.max(0.1, mult));
+  return Math.min(4, Math.max(0.1, mult)) * (def.shield ? 0.5 : 1);
 }
 function computeDamage(s, atk, def) {
   var A = CR[atk.cid];
@@ -705,7 +877,7 @@ function canShoot(b, st) { return CR[st.cid].shots > 0 && st.shots > 0 && !hasAd
 function reachableEmpty(b, st, c, r) {
   if (c < 0 || c >= BCOLS || r < 0 || r >= BROWS) return false;
   if (stackAt(b, c, r)) return false;
-  return hDist(st.col, st.row, c, r) <= CR[st.cid].spd;
+  return hDist(st.col, st.row, c, r) <= spdOf(st);
 }
 // Best empty hex adjacent to target reachable by st; null if none.
 function stepToAdjacent(b, st, target) {
@@ -760,14 +932,56 @@ function playerDefend(s) {
   b.log = CR[cur.cid].name + ' braces (+4 def).';
   b.queue.shift(); advanceBattle(s);
 }
-function boltDamage(s) { return 30 + s.hero.spow * 20; }
-function castLightning(s, target) {
-  var b = s.battle;
-  var dmg = boltDamage(s);
-  var kills = applyDamage(target, dmg);
-  b.mana -= 6; b.castUsed = true; b.casting = false;
-  b.log = 'Lightning strikes ' + CR[target.cid].name + '! (-' + dmg + (kills ? ', ' + kills + ' slain' : '') + ')';
+function spdOf(st) { return CR[st.cid].spd + (st.haste ? 3 : 0); }
+// Cast the readied spell b.casting on stack st. Casting doesn't use up the
+// active stack's turn; one spell per round.
+function castSpell(s, st) {
+  var b = s.battle, id = b.casting, sp = SPELLS[id];
+  if (!sp) { b.casting = false; return; }
+  var foe = st.side === 1;
+  if (sp.target === 'foe' && !foe) { b.log = 'Pick an enemy stack.'; return; }
+  if (sp.target === 'ally' && foe) { b.log = 'Pick one of your stacks.'; return; }
+  b.mana -= sp.cost; b.castUsed = true; b.casting = false;
+  if (id === 'bolt') {
+    var dmg = boltDamage(s), k = applyDamage(st, dmg);
+    b.log = 'Lightning strikes ' + CR[st.cid].name + '! (-' + dmg + (k ? ', ' + k + ' slain' : '') + ')';
+  } else if (id === 'meteor') {
+    var md = meteorDamage(s), hit = 0, slain = 0, nb = hNeighbors(st.col, st.row);
+    var targets = [st];
+    for (var i = 0; i < 6; i++) { var o = stackAt(b, nb[i][0], nb[i][1]); if (o && o.side === 1) targets.push(o); }
+    for (var j = 0; j < targets.length; j++) { slain += applyDamage(targets[j], md); hit++; }
+    b.log = 'Meteor! ' + hit + ' stack' + (hit > 1 ? 's' : '') + ' hit for ' + md + (slain ? ', ' + slain + ' slain' : '') + '.';
+  } else if (id === 'shield') { st.shield = true; b.log = CR[st.cid].name + ' is shielded: half damage this battle.'; }
+  else if (id === 'haste') { st.haste = true; b.log = CR[st.cid].name + ' is hasted: +3 speed this battle.'; }
   advanceBattle(s);
+}
+function battleSpells(s) {
+  var o = [], k = s.hero.spells || ['bolt'];
+  for (var i = 0; i < k.length; i++) if (SPELLS[k[i]].target !== 'map') o.push(k[i]);
+  return o;
+}
+function drawSpellSheet(ctx, env, s, L) {
+  var b = s.battle, list = battleSpells(s), W = env.w;
+  var rowH = Math.max(56, FONT.body + FONT.small + 22), top = L.stripY, x = PAD, w = W - PAD * 2;
+  var h = (list.length + 1) * (rowH + GAP) + GAP + FONT.body;
+  ctx.setColor('#000000'); ctx.fillRect(x + 5, top + 5, w, h);
+  ctx.setColor('#FFFFFF'); ctx.fillRect(x, top, w, h);
+  ctx.setColor('#000000'); ctx.setLineWidth(3); ctx.strokeRect(x, top, w, h); ctx.setLineWidth(1);
+  env.hitZone(x, top, w, h, 'sp_none');
+  ctx.setFont(FONT.body, 'bold'); ctx.fillText('Spellbook   mana ' + b.mana, x + GAP * 2, top + GAP);
+  var y = top + FONT.body + GAP * 2;
+  for (var i = 0; i < list.length; i++) {
+    var id = list[i], sp = SPELLS[id], ok = !b.castUsed && b.mana >= sp.cost;
+    var ry = y + i * (rowH + GAP);
+    ctx.setColor('#000000'); ctx.setLineWidth(ok ? 2 : 1); ctx.strokeRect(x + GAP, ry, w - GAP * 2, rowH); ctx.setLineWidth(1);
+    art.drawStatIcon(ctx, 'mana', x + GAP * 3, ry + (rowH - FONT.body * 1.4) / 2, FONT.body * 1.4);
+    var tx = x + GAP * 5 + FONT.body * 1.4;
+    ctx.setFont(FONT.body, 'bold'); ctx.fillText(sp.name, tx, ry + 8);
+    ctx.setFont(FONT.small); ctx.fillText(truncateText(ctx, spellDesc(s, id), w - (tx - x) - 60), tx, ry + 12 + FONT.body);
+    ctx.setFont(FONT.body, 'bold'); rightText(ctx, String(sp.cost), ry + (rowH - FONT.body) / 2, x + w - GAP * 3);
+    if (ok) env.hitZone(x + GAP, ry, w - GAP * 2, rowH, 'sp:' + id);
+  }
+  drawButton(ctx, env, 'Close', x + GAP, y + list.length * (rowH + GAP), w - GAP * 2, rowH, 'sp_close', { size: FONT.body });
 }
 
 // ── Enemy AI ──────────────────────────────────────────────────────────
@@ -780,7 +994,7 @@ function aiAct(s, cur) {
   var spot = stepToAdjacent(b, cur, target);
   if (spot) { cur.col = spot.c; cur.row = spot.r; meleeStrike(s, cur, target); return; }
   // can't reach — greedily hop toward target across hex neighbors, up to spd.
-  var steps = CR[cur.cid].spd, pc = cur.col, pr = cur.row, moved = false;
+  var steps = spdOf(cur), pc = cur.col, pr = cur.row, moved = false;
   for (var st2 = 0; st2 < steps; st2++) {
     var nb = hNeighbors(pc, pr), bc = -1, br = -1, bd = hDist(pc, pr, target.col, target.row);
     for (var i = 0; i < nb.length; i++) {
@@ -811,6 +1025,7 @@ function nearestFoe(st, foes) {
 function finishBattle(s) {
   var b = s.battle;
   var won = aliveStacks(b, 1).length === 0 && aliveStacks(b, 0).length > 0;
+  s.hero.mana = b.mana;
   if (!won) { s.battle = null; s.screen = 'over'; s.result = 'lose'; return; }
   var newArmy = [];
   for (var i = 0; i < b.stacks.length; i++) {
@@ -821,7 +1036,7 @@ function finishBattle(s) {
   var w = b.onWin || {};
   if (w.moveTo) {
     s.hero.c = w.moveTo.c; s.hero.r = w.moveTo.r; s.hero.mp = Math.max(0, s.hero.mp - 1);
-    reveal(s, s.hero.c, s.hero.r, SIGHT);
+    reveal(s, s.hero.c, s.hero.r, sightOf(s));
     s.needFollow = true;
   }
   if (w.removeObj != null && w.removeObj >= 0 && w.removeObj < s.objs.length) s.objs.splice(w.removeObj, 1);
@@ -829,6 +1044,7 @@ function finishBattle(s) {
   if (w.reward) got = (w.reward.gold || 0) + (w.reward.chest ? 1000 : 0);
   s.gold += got;
   var lv = gainXp(s, b.xp || 0);
+  if (w.reward && w.reward.art) lv += ' ' + giveArt(s, w.reward.art);
   s.battle = null;
   if (w.winGame) { s.screen = 'over'; s.result = 'win'; return; }
   s.screen = 'map';
@@ -1025,6 +1241,19 @@ function drawMapScreen(ctx, env, s, W, H) {
       strokeHexWH(ctx, np.x, np.y, hw, hh, 3);
     }
   }
+  if (s.route && !_pan) { // route: today = dots, later days = rings, flag at the end
+    var R = s.route, dr = Math.max(4, Math.round(sz * 0.1));
+    for (var ri = 0; ri < R.path.length; ri++) {
+      var rc = R.path[ri] % WCOLS, rr = Math.floor(R.path[ri] / WCOLS), rp = cellXY(L, s, rc, rr);
+      var rx = rp.x + hw / 2, ry = rp.y + hh / 2;
+      ctx.setColor('#FFFFFF'); ctx.fillCircle(rx, ry, dr + 2); ctx.setColor('#000000');
+      if (ri < h.mp) ctx.fillCircle(rx, ry, dr);
+      else { ctx.setLineWidth(2); ctx.drawCircle(rx, ry, dr); ctx.setLineWidth(1); }
+    }
+    var fp = cellXY(L, s, R.c, R.r);
+    strokeHexWH(ctx, fp.x + 2, fp.y + 2, hw - 4, hh - 4, 4);
+  }
+  if (s.pending) drawChestChoice(ctx, env, s, L);
   ctx.unclip();
   ctx.setColor('#000000'); ctx.fillRect(0, L.top + L.h, W, RULE);
 
@@ -1088,85 +1317,156 @@ function drawWorldScreen(ctx, env, s, W, H) {
   drawButton(ctx, env, 'New game', PAD + bw + GAP, L.barY, bw, barH(), 'newgame', { size: FONT.body });
 }
 
-// ── Town / recruit screen ─────────────────────────────────────────────
+// ── Town / keep screen: Recruit | Build | Hero tabs (a den only recruits) ──
 function framedCreature(ctx, cid, x, y, s, count) {
   ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(x, y, s, s); ctx.setLineWidth(1);
   art.drawCreature(ctx, cid, x + s / 2, y + s / 2 - (count != null ? s * 0.08 : 0), s * 0.74, { style: STYLE });
   if (count != null) badge(ctx, x + s / 2, y + s - FONT.small - 6, count, false);
 }
-function drawTownScreen(ctx, env, s, W, H) {
-  var den = s.recruitAt === 'den';
-  var h = s.hero, inc = mineIncome(s, 'you');
-  var y = statHeader(ctx, env, 'Paper Heroes', [{ icon: 'gold', text: s.gold + (inc ? '+' + inc : '') },
-    { icon: 'level', text: h.level }, { icon: 'army', text: armyCount(s.army) }]);
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.body, 'bold');
-  ctx.fillText(den ? 'Wolf den' : 'Your keep', PAD, y + 4);
-  ctx.setFont(FONT.small);
-  rightText(ctx, inc ? '+' + inc + ' gold a day' : 'No mines yet', y + 8, W - PAD);
-  var ry = y + FONT.body + GAP * 2;
-
-  var list = recruitList(s);
-  var rowH = Math.max(84, FONT.body + FONT.small * 2 + 30);
-  var btnH = Math.max(44, Math.min(rowH - 16, barH()));
-  for (var i = 0; i < list.length; i++) {
-    var it = list[i], cid = it.cid, avail = availOf(s, it.availKey), C = CR[cid];
-    var ty = ry + i * (rowH + GAP);
-    ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2));
-    ctx.strokeRect(PAD, ty, W - PAD * 2, rowH); ctx.setLineWidth(1);
-    var ps = rowH - 12;
-    framedCreature(ctx, cid, PAD + 6, ty + 6, ps, null);
-    var tx = PAD + ps + 18, bw = Math.max(68, Math.floor(W * 0.12)), bx = W - PAD - 8 - bw * 2 - GAP;
-    ctx.setFont(FONT.body, 'bold');
-    ctx.fillText(truncateText(ctx, C.name, bx - tx - 4), tx, ty + 10);
-    ctx.setFont(FONT.small);
-    ctx.fillText(C.cost + 'g each   ' + avail + ' ready', tx, ty + 14 + FONT.body);
-    ctx.fillText(truncateText(ctx, 'A' + C.att + ' D' + C.def + ' HP' + C.hp + ' Dmg' + C.min + '-' + C.max + (C.shots ? ' Ranged' : ''), bx - tx - 4),
-                 tx, ty + 16 + FONT.body + FONT.small);
-    drawButton(ctx, env, '+1', bx, ty + (rowH - btnH) / 2, bw, btnH, 'rec1:' + cid + ':' + it.availKey, { compact: true });
-    drawButton(ctx, env, 'Max', bx + bw + GAP, ty + (rowH - btnH) / 2, bw, btnH, 'recmax:' + cid + ':' + it.availKey, { compact: true });
-  }
-
-  // hero panel
-  var hy = ry + list.length * (rowH + GAP) + GAP;
-  ctx.setColor('#000000'); ctx.fillRect(PAD, hy, W - PAD * 2, RULE);
-  hy += GAP * 2;
-  var hs = Math.max(64, FONT.body * 2 + FONT.small + 24);
-  ctx.setLineWidth(2); ctx.strokeRect(PAD, hy, hs, hs); ctx.setLineWidth(1);
-  art.drawHero(ctx, PAD + hs / 2, hy + hs / 2, hs * 0.8);
-  var hx = PAD + hs + 14;
-  ctx.setFont(FONT.body, 'bold');
-  ctx.fillText('Hero  Lv ' + h.level, hx, hy + 2);
-  ctx.setFont(FONT.small);
-  ctx.fillText('XP ' + h.xp + ' / ' + xpFor(h.level + 1), hx, hy + FONT.body + 8);
-  ctx.fillText('Att +' + h.att + '  Def +' + h.def + '  Mana ' + h.maxMana + '  Bolt ' + boltDamage(s), hx, hy + FONT.body + FONT.small + 14);
-  // xp bar
-  var xb = hx, xw = W - PAD - hx, xy = hy + hs - 12;
-  var lo = xpFor(h.level), hi = xpFor(h.level + 1), f = Math.max(0, Math.min(1, (h.xp - lo) / Math.max(1, hi - lo)));
-  ctx.setLineWidth(2); ctx.strokeRect(xb, xy, xw, 12); ctx.setLineWidth(1);
-  ctx.fillRect(xb, xy, Math.round(xw * f), 12);
-
-  // army tiles
-  var ay = hy + hs + GAP * 2;
-  ctx.setFont(FONT.body, 'bold');
-  var away = !den && !heroHome(s), shown = away ? (s.garrison || []) : s.army;
-  ctx.fillText(away ? 'Garrison' : 'Army', PAD, ay);
-  if (away) { ctx.setFont(FONT.small); rightText(ctx, 'Hero away with ' + armyCount(s.army), ay + 4, W - PAD); }
-  ay += FONT.body + GAP;
+var TOWN_TABS = ['recruit', 'build', 'hero'];
+function townFrame(env) {
+  var H = env.h;
   var barY = H - uiFooterBottomPad(env) - barH();
-  var msgY = barY - FONT.small - 8;
-  var ts = Math.min(Math.floor((W - PAD * 2 - GAP * 5) / 6), msgY - ay - GAP);
-  if (!shown.length) { ctx.setFont(FONT.small); ctx.fillText('(empty — recruit above)', PAD, ay); }
-  else if (ts >= 36) for (var j = 0; j < shown.length; j++) framedCreature(ctx, shown[j].cid, PAD + j * (ts + GAP), ay, ts, shown[j].count);
+  return { barY: barY, msgY: barY - FONT.small - 8 };
+}
+function drawTownScreen(ctx, env, s, W, H) {
+  var den = s.recruitAt === 'den', h = s.hero, inc = income(s);
+  var y = statHeader(ctx, env, 'Paper Heroes', [{ icon: 'gold', text: s.gold + (inc ? '+' + inc : '') },
+    { icon: 'level', text: h.level }, { icon: 'mana', text: h.mana }, { icon: 'army', text: armyCount(s.army) }]);
+  var F = townFrame(env), tab = den ? 'recruit' : (s.townTab || 'recruit');
+  ctx.setColor('#000000');
+  if (den) {
+    ctx.setFont(FONT.body, 'bold'); ctx.fillText('Wolf den', PAD, y + 4);
+    y += FONT.body + GAP * 2;
+  } else {
+    var th = Math.max(44, FONT.body + 22);
+    drawSegmented(ctx, env, ['Recruit', 'Build', 'Hero'], PAD, y + 2, W - PAD * 2, th, TOWN_TABS.indexOf(tab), 'ttab_', { size: FONT.body });
+    y += th + GAP * 2;
+  }
+  if (tab === 'build') drawBuildTab(ctx, env, s, y, F);
+  else if (tab === 'hero') drawHeroTab(ctx, env, s, y, F);
+  else drawRecruitTab(ctx, env, s, y, F, den);
+  drawButton(ctx, env, 'Leave', PAD, F.barY, W - PAD * 2, barH(), 'townback', { filled: true, size: FONT.body });
+  ctx.setFont(FONT.small); ctx.setColor('#000000');
+  ctx.fillText(truncateText(ctx, s.msg || '', W - PAD * 2), PAD, F.msgY);
+}
+function recruitList(s) {
+  if (s.recruitAt === 'den') return [{ cid: C_WOLF, availKey: 'den' }];
+  var L = [{ cid: C_CUT, availKey: C_CUT }, { cid: C_ARCH, availKey: C_ARCH }, { cid: C_GOLEM, availKey: C_GOLEM }];
+  for (var i = 0; i < BUILDS.length; i++) if (BUILDS[i].cid != null && s.built[BUILDS[i].id]) L.push({ cid: BUILDS[i].cid, availKey: BUILDS[i].cid });
+  return L;
+}
+// A boxed row: icon square on the left, two text lines, up to two buttons.
+function drawRow(ctx, env, x, y, w, rh, icon, title, l1, l2, btns) {
+  ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(x, y, w, rh); ctx.setLineWidth(1);
+  var ps = rh - 12;
+  icon(x + 6, y + 6, ps);
+  var bw = Math.max(68, Math.floor(env.w * 0.12)), bh = Math.max(40, Math.min(rh - 12, barH()));
+  var bx = x + w - 8 - (bw + GAP) * btns.length + GAP, tx = x + ps + 18, tw = bx - tx - 4;
+  ctx.setColor('#000000'); ctx.setFont(FONT.body, 'bold');
+  var small = rh < FONT.body + FONT.small * 2 + 20;
+  ctx.fillText(truncateText(ctx, title, tw), tx, y + (small ? 4 : 10));
+  ctx.setFont(FONT.small);
+  ctx.fillText(truncateText(ctx, l1, tw), tx, y + (small ? 6 : 14) + FONT.body);
+  if (l2 && !small) ctx.fillText(truncateText(ctx, l2, tw), tx, y + 16 + FONT.body + FONT.small);
+  for (var i = 0; i < btns.length; i++)
+    drawButton(ctx, env, btns[i].label, bx + i * (bw + GAP), y + (rh - bh) / 2, bw, bh, btns[i].id, { compact: true, ghost: !!btns[i].ghost });
+}
+function drawRecruitTab(ctx, env, s, y, F, den) {
+  var W = env.w, list = recruitList(s);
+  var away = !den && !heroHome(s), shown = away ? (s.garrison || []) : s.army;
+  var foot = FONT.body + GAP * 2;
+  var rh = Math.min(Math.max(84, FONT.body + FONT.small * 2 + 30), Math.floor((F.msgY - GAP - foot - y) / list.length) - GAP);
+  rh = Math.max(56, rh);
+  for (var i = 0; i < list.length; i++) {
+    var it = list[i], C = CR[it.cid], avail = availOf(s, it.availKey);
+    (function (cid) {
+      drawRow(ctx, env, PAD, y + i * (rh + GAP), W - PAD * 2, rh, function (x, yy, ps) { framedCreature(ctx, cid, x, yy, ps, null); },
+        C.name, C.cost + 'g each   ' + avail + ' ready',
+        'A' + C.att + ' D' + C.def + ' HP' + C.hp + ' Dmg' + C.min + '-' + C.max + (C.shots ? ' Ranged' : ''),
+        [{ label: '+1', id: 'rec1:' + cid + ':' + it.availKey }, { label: 'Max', id: 'recmax:' + cid + ':' + it.availKey }]);
+    })(it.cid);
+  }
+  var ay = y + list.length * (rh + GAP) + GAP;
+  var parts = [];
+  for (var q = 0; q < shown.length; q++) parts.push(shown[q].count + ' ' + CR[shown[q].cid].name);
+  ctx.setColor('#000000'); ctx.setFont(FONT.small);
+  ctx.fillText(truncateText(ctx, (away ? 'Garrison: ' : 'Army: ') + (parts.join(', ') || 'empty'), W - PAD * 2), PAD, ay);
+}
+function drawBuildTab(ctx, env, s, y, F) {
+  var W = env.w, n = BUILDS.length;
+  var rh = Math.max(56, Math.min(Math.max(84, FONT.body + FONT.small * 2 + 30), Math.floor((F.msgY - GAP * 2 - FONT.small - y) / n) - GAP));
+  for (var i = 0; i < n; i++) {
+    var B = BUILDS[i], done = !!s.built[B.id], locked = B.needs && !s.built[B.needs];
+    var today = s.builtDay === s.day;
+    (function (B) {
+      drawRow(ctx, env, PAD, y + i * (rh + GAP), W - PAD * 2, rh, function (x, yy, ps) {
+        ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(x, yy, ps, ps); ctx.setLineWidth(1);
+        if (B.cid != null) art.drawCreature(ctx, B.cid, x + ps / 2, yy + ps / 2, ps * 0.74, { style: STYLE });
+        else art.drawCoins(ctx, x + ps / 2, yy + ps / 2, ps * 0.8);
+      }, B.name, B.desc, done ? 'Built' : B.cost + ' gold',
+        [done ? { label: 'Built', id: 'noop', ghost: true }
+              : { label: 'Build', id: 'build:' + B.id, ghost: locked || today || s.gold < B.cost }]);
+    })(B);
+  }
+  ctx.setColor('#000000'); ctx.setFont(FONT.small);
+  ctx.fillText(s.builtDay === s.day ? 'Built today. One building a day.' : 'One building a day.', PAD, y + n * (rh + GAP) + GAP);
+}
+function drawHeroTab(ctx, env, s, y, F) {
+  var W = env.w, h = s.hero;
+  var hs = Math.max(64, FONT.body * 2 + FONT.small + 24);
+  ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(PAD, y, hs, hs); ctx.setLineWidth(1);
+  art.drawHero(ctx, PAD + hs / 2, y + hs / 2, hs * 0.8);
+  var hx = PAD + hs + 14;
+  ctx.setFont(FONT.body, 'bold'); ctx.fillText('Hero  Lv ' + h.level, hx, y + 2);
+  ctx.setFont(FONT.small);
+  ctx.fillText('XP ' + h.xp + ' / ' + xpFor(h.level + 1) + '   Moves ' + heroMP(s) + '/day', hx, y + FONT.body + 8);
+  ctx.fillText('Att +' + heroAtt(s) + '  Def +' + heroDef(s) + '  Mana ' + h.mana + '/' + manaMax(s), hx, y + FONT.body + FONT.small + 14);
+  var xw = W - PAD - hx, xy = y + hs - 12, lo = xpFor(h.level), hi = xpFor(h.level + 1);
+  var f = Math.max(0, Math.min(1, (h.xp - lo) / Math.max(1, hi - lo)));
+  ctx.setLineWidth(2); ctx.strokeRect(hx, xy, xw, 12); ctx.setLineWidth(1); ctx.fillRect(hx, xy, Math.round(xw * f), 12);
+  y += hs + GAP * 2;
+  // artifacts: one slot per artifact in the world
+  ctx.setFont(FONT.body, 'bold'); ctx.fillText('Gear', PAD, y); y += FONT.body + GAP;
+  var n = ART_IDS.length, as = Math.min(Math.floor((W - PAD * 2 - GAP * (n - 1)) / n), 84);
+  for (var i = 0; i < n; i++) {
+    var id = ART_IDS[i], ax = PAD + i * (as + GAP), has = h.arts.indexOf(id) >= 0;
+    ctx.setColor('#000000'); ctx.setLineWidth(has ? 2 : 1); ctx.strokeRect(ax, y, as, as); ctx.setLineWidth(1);
+    if (has) art.drawArtifact(ctx, id, ax + as * 0.1, y + as * 0.1, as * 0.8);
+    else { ctx.setFont(FONT.small); var qm = ctx.measureText('?'); ctx.fillText('?', ax + (as - qm.width) / 2, y + (as - qm.height) / 2); }
+  }
+  y += as + 4;
+  ctx.setFont(FONT.small);
+  var names = [];
+  for (var j = 0; j < h.arts.length; j++) names.push(ARTS[h.arts[j]].name + ' (' + ARTS[h.arts[j]].desc + ')');
+  var gl = wrapLines(ctx, names.length ? names.join(', ') : 'Find gear in chests and on far guardians.', W - PAD * 2, 2);
+  for (var g = 0; g < gl.length; g++) ctx.fillText(gl[g], PAD, y + g * (FONT.small + 4));
+  y += gl.length * (FONT.small + 4) + GAP * 2;
+  // spells
+  ctx.setFont(FONT.body, 'bold'); ctx.fillText('Spells', PAD, y); y += FONT.body + GAP;
+  ctx.setFont(FONT.small);
+  var sn = [];
+  for (var k = 0; k < h.spells.length; k++) sn.push(SPELLS[h.spells[k]].name + ' ' + SPELLS[h.spells[k]].cost);
+  ctx.fillText(truncateText(ctx, sn.join('  ·  '), W - PAD * 2), PAD, y);
+  y += FONT.small + GAP * 2;
+  if (h.spells.indexOf('portal') >= 0 && !heroHome(s)) {
+    var ok = h.mana >= SPELLS.portal.cost;
+    drawButton(ctx, env, 'Town portal (' + SPELLS.portal.cost + ' mana): hero home', PAD, y, W - PAD * 2, barH(), 'portal', { ghost: !ok, size: FONT.body });
+    y += barH() + GAP;
+  }
+  // army / garrison
+  var away = !heroHome(s), shown = away ? (s.garrison || []) : s.army;
+  ctx.setFont(FONT.body, 'bold'); ctx.fillText(away ? 'Garrison' : 'Army', PAD, y);
+  if (away) { ctx.setFont(FONT.small); rightText(ctx, 'Hero away with ' + armyCount(s.army), y + 4, W - PAD); }
+  y += FONT.body + GAP;
+  var ts = Math.min(Math.floor((W - PAD * 2 - GAP * 5) / 6), F.msgY - y - GAP);
+  if (!shown.length) { ctx.setFont(FONT.small); ctx.fillText('(empty)', PAD, y); }
+  else if (ts >= 36) for (var a = 0; a < shown.length && a < 6; a++) framedCreature(ctx, shown[a].cid, PAD + a * (ts + GAP), y, ts, shown[a].count);
   else {
     var parts = [];
     for (var q = 0; q < shown.length; q++) parts.push(shown[q].count + ' ' + CR[shown[q].cid].name);
-    ctx.setFont(FONT.small); ctx.fillText(truncateText(ctx, parts.join(', '), W - PAD * 2), PAD, ay);
+    ctx.setFont(FONT.small); ctx.fillText(truncateText(ctx, parts.join(', '), W - PAD * 2), PAD, y);
   }
-
-  drawButton(ctx, env, 'Leave', PAD, barY, W - PAD * 2, barH(), 'townback', { filled: true, size: FONT.body });
-  ctx.setFont(FONT.small); ctx.setColor('#000000');
-  ctx.fillText(truncateText(ctx, s.msg || '', W - PAD * 2), PAD, msgY);
 }
 
 // ── Battle screen ─────────────────────────────────────────────────────
@@ -1179,6 +1479,8 @@ function drawStack(ctx, L, st, isCur, isSel) {
   art.drawCreature(ctx, st.cid, cx - w * 0.08, cy - s * 0.04, s * 0.74, { style: STYLE, flip: en, invert: en });
   badge(ctx, tl.x + w * 0.74, tl.y + h * 0.56, st.count, en);
   if (isSel) { ctx.setColor(en ? '#FFFFFF' : '#000000'); strokeHexWH(ctx, tl.x + 4, tl.y + 4, w - 8, h - 8, 2); ctx.setColor('#000000'); }
+  if (st.shield) { ctx.setColor(en ? '#FFFFFF' : '#000000'); strokeHexWH(ctx, tl.x + 3, tl.y + 3, w - 6, h - 6, 2); ctx.setColor('#000000'); }
+  if (st.haste) { ctx.setColor(en ? '#FFFFFF' : '#000000'); art.drawStatIcon(ctx, 'moves', tl.x + w * 0.62, tl.y + h * 0.16, s * 0.2); ctx.setColor('#000000'); }
   if (st.defend) { // small shield, top-left
     var sx = tl.x + w * 0.16, sy = tl.y + h * 0.22, ss = s * 0.16;
     ctx.setColor(en ? '#FFFFFF' : '#000000');
@@ -1250,16 +1552,17 @@ function drawBattleScreen(ctx, env, s, W, H) {
 
   // log (2 lines)
   ctx.setColor('#000000'); ctx.setFont(FONT.small);
-  var log = b.casting ? 'Bolt: tap an enemy stack (' + boltDamage(s) + ' dmg).' : b.log;
+  var log = b.casting ? SPELLS[b.casting].name + ': tap ' + (SPELLS[b.casting].target === 'foe' ? 'an enemy stack' : 'one of your stacks') + '.' : b.log;
   var lines = wrapLines(ctx, log, W - PAD * 2, 2);
   for (var li = 0; li < lines.length; li++) ctx.fillText(lines[li], PAD, L.logY + li * (FONT.small + 4));
 
-  var canCast = !b.castUsed && b.mana >= 6 && cur && cur.side === 0;
+  var canCast = !b.castUsed && cur && cur.side === 0;
   var bw = Math.floor((W - PAD * 2 - GAP * 2) / 3);
   drawButton(ctx, env, 'Wait', PAD, L.barY, bw, barH(), 'b_wait', { size: FONT.body });
   drawButton(ctx, env, 'Defend', PAD + bw + GAP, L.barY, bw, barH(), 'b_defend', { size: FONT.body });
-  drawButton(ctx, env, b.casting ? 'Cancel' : 'Bolt (6)', PAD + (bw + GAP) * 2, L.barY, bw, barH(), 'b_cast',
+  drawButton(ctx, env, b.casting ? 'Cancel' : 'Spells', PAD + (bw + GAP) * 2, L.barY, bw, barH(), 'b_cast',
              { filled: b.casting || canCast, ghost: !canCast && !b.casting, size: FONT.body });
+  if (b.sheet) drawSpellSheet(ctx, env, s, L);
 }
 
 // ── Game over ─────────────────────────────────────────────────────────
@@ -1317,6 +1620,11 @@ function panInput(env, s, ev) {
 function mapInput(env, s, ev) {
   var hit = env.input.hit;
   var key = env.input.key;
+  if (s.pending) { // chest choice is modal
+    if (hit === 'ch_gold') { s.gold += s.pending.gold; s.msg = '+' + s.pending.gold + ' gold.'; s.pending = null; }
+    else if (hit === 'ch_xp') { var px = s.pending.xp; s.pending = null; s.msg = '+' + px + ' xp.' + gainXp(s, px); }
+    return claimed();
+  }
   var pan = panInput(env, s, ev);
   if (pan != null) return pan;
   if (hit === 'endday' || key === 'e') { endDay(s); return claimed(); }
@@ -1331,14 +1639,17 @@ function mapInput(env, s, ev) {
     // the keep opens from anywhere; from next door the hero walks in first
     if (atKeep && !heroHome(s) && !(hAdjacent(s.hero.c, s.hero.r, cell.c, cell.r) && s.hero.mp > 0)) { openKeep(s); return claimed(); }
     if (atKeep && heroHome(s)) { openKeep(s); return claimed(); }
-    if (!tryMove(s, cell.c, cell.r)) s.msg = 'Tap a bold hex next to your hero.';
-    else if (atKeep && s.screen === 'map') openKeep(s);
+    if (hAdjacent(s.hero.c, s.hero.r, cell.c, cell.r)) {
+      s.route = null;
+      tryMove(s, cell.c, cell.r);
+      if (atKeep && s.screen === 'map') openKeep(s);
+    } else if (!(cell.c === s.hero.c && cell.r === s.hero.r)) routeTap(s, cell.c, cell.r);
     return claimed();
   }
   var dc = 0, dr = 0;
   if (key === 'ArrowUp') dr = -1; else if (key === 'ArrowDown') dr = 1;
   else if (key === 'ArrowLeft') dc = -1; else if (key === 'ArrowRight') dc = 1;
-  if (dc || dr) { var st = hexStep(s, dc, dr); if (st) tryMove(s, st[0], st[1]); return claimed(); }
+  if (dc || dr) { var st = hexStep(s, dc, dr); s.route = null; if (st) tryMove(s, st[0], st[1]); return claimed(); }
   return false;
 }
 
@@ -1362,6 +1673,15 @@ function townInput(env, s) {
     s.msg = 'Back on the road.';
     return claimed();
   }
+  if (hit && hit.indexOf('ttab_') === 0) { s.townTab = TOWN_TABS[parseInt(hit.slice(5), 10)] || 'recruit'; s.msg = ''; return claimed(); }
+  if (hit && hit.indexOf('build:') === 0) { build(s, hit.slice(6)); return claimed(); }
+  if (hit === 'portal') {
+    if (s.hero.mana < SPELLS.portal.cost) { s.msg = 'Not enough mana.'; return claimed(); }
+    s.hero.mana -= SPELLS.portal.cost; s.hero.c = s.home.c; s.hero.r = s.home.r; s.route = null; s.needFollow = true;
+    var g = joinGarrison(s);
+    s.msg = 'Whoosh! The hero is home.' + (g ? ' ' + g + ' troops joined.' : '');
+    return claimed();
+  }
   if (hit && hit.indexOf('rec1:') === 0) {
     var p = hit.split(':'); recruit(s, parseInt(p[1], 10), keyDecode(p[2]), 1); return claimed();
   }
@@ -1381,11 +1701,17 @@ function battleInput(env, s) {
 
   if (hit === 'b_wait') { playerWait(s); return claimed(); }
   if (hit === 'b_defend') { playerDefend(s); return claimed(); }
+  if (env.input.key === 'Escape' && (b.sheet || b.casting)) { b.sheet = false; b.casting = false; return claimed(); }
+  if (b.sheet) { // spellbook is modal
+    if (hit && hit.indexOf('sp:') === 0) { b.casting = hit.slice(3); b.sheet = false; }
+    else if (hit === 'sp_close' || hit === 'b_cast') b.sheet = false;
+    return claimed();
+  }
   if (hit === 'b_cast') {
     b.sel = -1;
     if (b.casting) { b.casting = false; b.log = 'Spell cancelled.'; }
-    else if (!b.castUsed && b.mana >= 6) b.casting = true;
-    else b.log = (b.castUsed ? 'Already cast this round.' : 'Not enough mana.');
+    else if (!b.castUsed) b.sheet = true;
+    else b.log = 'Already cast this round.';
     return claimed();
   }
   if (hit === 'bgrid') {
@@ -1395,8 +1721,8 @@ function battleInput(env, s) {
     var c = cellSel.c, r = cellSel.r;
     var st = stackAt(b, c, r);
     if (b.casting) {
-      if (st && st.side === 1) castLightning(s, st);
-      else b.log = 'Pick an enemy stack.';
+      if (st) castSpell(s, st);
+      else b.log = 'Tap a stack to cast on.';
       return claimed();
     }
     if (st && st.side === 1) {
@@ -1420,6 +1746,7 @@ module.exports = {
 
   init(env) {
     initState(env, { screen: null });
+    migrate(env.state);
     if (!env.state.screen || env.state.ver !== VER) newGame(env);
   },
 
