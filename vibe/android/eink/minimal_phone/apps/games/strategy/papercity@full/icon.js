@@ -1,4 +1,4 @@
-// SimCity icon — building skyline
+// Paper City icon — building skyline
 module.exports = function(ctx, env) {
   var w = env.w, h = env.h;
   var s = Math.min(w, h);

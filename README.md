@@ -28,11 +28,11 @@ It writes a file; the app appears.
 
 Roughly 150 widgets ship in-tree: launcher, terminal, phone, SMS, contacts,
 calendar, notes, files, browser, weather, maps, camera, music, plus a pile of
-games (chess, solitaire, minesweeper, roguelike, SimCity-alike).
+games (chess, solitaire, minesweeper, roguelike, Paper City city builder).
 
 | | | | |
 | --- | --- | --- | --- |
-| ![Home launcher](docs/images/home.png) | ![Chess](docs/images/chess.png) | ![Chords](docs/images/chords.png) | ![SimCity-alike](docs/images/simcity.png) |
+| ![Home launcher](docs/images/home.png) | ![Chess](docs/images/chess.png) | ![Chords](docs/images/chords.png) | ![Paper City](docs/images/papercity.png) |
 | Launcher | Chess | Chords | City builder |
 
 <sub>Rendered at 600x800 from the actual in-tree widget JS via the offscreen

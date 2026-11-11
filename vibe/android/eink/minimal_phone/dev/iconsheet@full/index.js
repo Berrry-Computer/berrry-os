@@ -13,7 +13,7 @@ var SPECS = [
   ['app.solitaire@full()', 'Solitaire'],
   ['app.minesweeper@full()', 'Mines'],
   ['app.wordchain@full()', 'Words'],
-  ['app.simcity@full()', 'SimCity'],
+  ['app.papercity@full()', 'Paper City'],
   ['app.browser@full()', 'Browser'],
   ['app.map@full()', 'Map'],
   ['app.sfevents@full()', 'Bay Events'],

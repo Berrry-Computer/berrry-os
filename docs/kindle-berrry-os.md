@@ -1757,7 +1757,7 @@ Home filtering on Kindle:
 
 | State | Apps |
 | --- | --- |
-| Enabled now | Bay Events, Calc, Chess, Chords, Clock, Convert, Demos, Dict, E-Ink FX, Files, FontTest, Food, Gallery, Grill, Habits, Light, Manual, Mines, Notes, PaperCiv, Reader, Recipes, Rogue, Sea Battle, Settings, SimCity, Solitaire, Structure, System, Terminal, Todo, TypeRPG, Words. |
+| Enabled now | Bay Events, Calc, Chess, Chords, Clock, Convert, Demos, Dict, E-Ink FX, Files, FontTest, Food, Gallery, Grill, Habits, Light, Manual, Mines, Notes, PaperCiv, Reader, Recipes, Rogue, Sea Battle, Settings, Paper City, Solitaire, Structure, System, Terminal, Todo, TypeRPG, Words. |
 | Enabled with degradation | Chords stays visible and works as a visual chord diagram/progression aid. Audio controls show a short visual-only notice on Kindle instead of starting Android AudioTrack. |
 | Hidden by capability | Browser, Calendar, Camera, Contacts, Email, EGL Test, KeyDbg, Map, Music, Phone, Radio, Record, SMS, Soccer, Sound, Tuner, Weather, WiFi/BT. |
 

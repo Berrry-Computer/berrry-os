@@ -534,7 +534,7 @@ module.exports = {
       { spec: 'app.battleship@full()', label: 'Sea Battle', section: 'Games' },
       { spec: 'app.roguelike@full()', label: 'Rogue', section: 'Games' },
       { spec: 'app.typingrpg@full()', label: 'TypeRPG', section: 'Games' },
-      { spec: 'app.simcity@full()', label: 'SimCity', section: 'Games' },
+      { spec: 'app.papercity@full()', label: 'Paper City', section: 'Games' },
       { spec: 'app.paperciv@full()', label: 'PaperCiv', section: 'Games' },
       { spec: 'app.paperheroes@full()', label: 'Paper Heroes', section: 'Games' },
       { spec: 'app.inkas@full()', label: 'Inkas', section: 'Games' },

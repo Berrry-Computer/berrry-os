@@ -1,1573 +1,1072 @@
-// SimCity for Berrry OS — e-ink 600x800
-// 24x24 cell world, 12x12 viewport at TILE=50.
-// Drag-to-build: drag a rect to place a 2x2/3x3/4x4 zone; drag a line to lay road.
-// 3-button bar: BUILD (tool picker) / GAME (auto + new) / NEXT YR (one-tap).
+// Paper City — a city builder for e-ink.
+//
+// You lay roads and paint zones; the city builds itself. Every year each
+// zoned lot within two cells of a road may grow (or decline) one level,
+// driven by demand (homes want jobs, shops want people, industry wants
+// workers) and by land value (parks, water and woods raise it, industry
+// lowers it). Taxes pay for upkeep; run out of money two years running and
+// the city goes bankrupt.
+//
+// Input: pick a tool in the strip, then drag on the map. Roads follow an
+// L-shaped path, zones/parks/clearing fill the dragged rectangle. The Look
+// tool pans on drag and inspects on tap. Next ▶ advances a year.
 
-var COLS = 24, ROWS = 24;
-var VC = 12, VR = 12;
-var TILE = 50;
-var MAP_VW = VC * TILE, MAP_VH = VR * TILE;       // 600 x 600
-var MAP_X = 0;
-var MAP_Y = 80;
-
-var HEADER_H = 80;
-var GRID_LW = 2;
-var TOOLBAR_Y = 680, TOOLBAR_H = 80;              // single 80h primary bar
-var STATUS_Y = 760;
-
-// Whole-screen layout. All of the above were fixed pixels for the 600x800
-// phone, so on the 1236x1648 Kindle the map sat as a 600x600 block in the
-// top-left corner with the bottom 55% of the panel blank. Recomputed per frame
-// from the actual screen; onInput calls this too, because cellAtScreen() and
-// the drag hit-tests resolve against exactly these values.
-function layoutScreen(env) {
-  // Standard drawHeader plus two status lines (drawCompactHeader); the map
-  // starts below both. Computed here, not measured, because onInput resolves
-  // map hits against this layout without a ctx.
-  var headerH = headerRuleBottom(env) + statusLineH() * 2 + GAP;
-  HEADER_H = headerH;
-  GRID_LW = uiLine(env, 2);
-  TOOLBAR_H = uiTouchSize(env, 80, { min: 80, max: 132 });
-  var statusH = FONT.small * 2 + GAP * 3;
-  var availH = env.h - headerH - TOOLBAR_H - statusH - GAP * 2;
-  // Tiles are sized to the width; on a tall screen that leaves vertical room,
-  // which becomes extra visible rows (up to the whole 24-row world) instead
-  // of blank panel. When the screen is wider than tall, height wins and the
-  // viewport stays the 12x12 square of the 600x800 phone.
-  var tileW = Math.floor((env.w - PAD * 2) / VC);
-  var tileH = Math.floor(availH / VC);
-  TILE = Math.max(20, Math.min(tileW, tileH));
-  VR = Math.max(VC, Math.min(ROWS, Math.floor(availH / TILE)));
-  MAP_VW = VC * TILE;
-  MAP_VH = VR * TILE;
-  MAP_X = Math.floor((env.w - MAP_VW) / 2);
-  // Pin the toolbar + status to the bottom and centre the map in what remains.
-  STATUS_Y = env.h - statusH + GAP;
-  TOOLBAR_Y = STATUS_Y - GAP - TOOLBAR_H;
-  MAP_Y = headerH + Math.max(0, Math.floor((TOOLBAR_Y - GAP - headerH - MAP_VH) / 2));
-}
-
-var ZONE_SIZE_MIN = 2;
-var ZONE_SIZE_MAX = 4;
+var COLS = 32, ROWS = 32, N = COLS * ROWS;
+var SAVE_V = 2;
 
 // Terrain
-var G_GRASS = 0, G_WATER = 1, G_MOUNTAIN = 2;
+var G_GRASS = 0, G_WATER = 1, G_HILL = 2, G_FOREST = 3;
+// What is built on a cell
+var K_EMPTY = 0, K_ROAD = 1, K_RES = 2, K_COM = 3, K_IND = 4, K_PARK = 5;
 
-// Building tile codes
-var T_EMPTY = 0;
-var T_ROAD  = 1;
-var T_RES   = 2;
-var T_COM   = 3;
-var T_IND   = 4;
-var T_PARK  = 5;
-var T_BLOCK = 9;
+var TOOLS = [
+  { id: 'look', label: 'Look' },
+  { id: 'road', label: 'Road', kind: K_ROAD, cost: 10 },
+  { id: 'res',  label: 'Homes', kind: K_RES, cost: 20 },
+  { id: 'com',  label: 'Shops', kind: K_COM, cost: 30 },
+  { id: 'ind',  label: 'Industry', kind: K_IND, cost: 25 },
+  { id: 'park', label: 'Park', kind: K_PARK, cost: 40 },
+  { id: 'doze', label: 'Clear', cost: 5 }
+];
+var TOOL_LOOK = 0, TOOL_ROAD = 1, TOOL_DOZE = 6;
+var BRIDGE_COST = 50;
+var KIND_NAME = ['Empty', 'Road', 'Homes', 'Shops', 'Industry', 'Park'];
+var LEVEL_NAME = [
+  null, null,
+  ['Empty lot', 'Cottage', 'Row houses', 'Apartments'],
+  ['Empty lot', 'Corner shop', 'Offices', 'Tower'],
+  ['Empty lot', 'Workshop', 'Factory', 'Works']
+];
+var POP = [0, 12, 40, 110];          // residents per R level
+var JOBS_C = [0, 6, 20, 60];         // jobs per C level
+var JOBS_I = [0, 10, 25, 50];        // jobs per I level
+var RANKS = [[0, 'Hamlet'], [200, 'Village'], [1000, 'Town'], [4000, 'City'], [12000, 'Metropolis']];
 
-var TOOL_BULLDOZE = 0, TOOL_ROAD = 1, TOOL_RES = 2,
-    TOOL_COM = 3, TOOL_IND = 4, TOOL_PARK = 5, TOOL_INSPECT = 6;
-var N_TOOLS = 7;
 
-var TOOL_TILE  = [-1, T_ROAD, T_RES, T_COM, T_IND, T_PARK, -1];
-var TOOL_LABEL = ['Bulldoze', 'Road', 'Res', 'Com', 'Ind', 'Park', 'Info'];
-var TOOL_COST_BASE = [10, 10, 200, 400, 320, 120, 0];
-
-function idx(r, c) { return r * COLS + c; }
+function idx(c, r) { return r * COLS + c; }
+function inMap(c, r) { return c >= 0 && r >= 0 && c < COLS && r < ROWS; }
 function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
-function isZoneTool(t) { return t === TOOL_RES || t === TOOL_COM || t === TOOL_IND || t === TOOL_PARK; }
-function zoneScale(sz) { return (sz * sz) / 4; }  // 2->1, 3->2.25, 4->4
-function placeCost(tool, sz) {
-  if (!isZoneTool(tool)) return TOOL_COST_BASE[tool];
-  return Math.round(TOOL_COST_BASE[tool] * zoneScale(sz));
+function fmt(n) {
+  var neg = n < 0, t = String(Math.abs(Math.round(n)));
+  for (var i = t.length - 3; i > 0; i -= 3) t = t.slice(0, i) + ',' + t.slice(i);
+  return (neg ? '-' : '') + t;
 }
-
-// ── Map generation ──
-function lcg(seed) {
-  return function() {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-    return seed;
+function rng(seed) {
+  var a = (seed >>> 0) || 1;
+  return function () {
+    a = (a + 0x6D2B79F5) | 0;
+    var t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+function hash(c, r) {
+  var h = Math.imul(c + 1, 374761393) ^ Math.imul(r + 1, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+function rankOf(pop) {
+  var n = RANKS[0][1];
+  for (var i = 0; i < RANKS.length; i++) if (pop >= RANKS[i][0]) n = RANKS[i][1];
+  return n;
+}
 
-function generateTerrain(seed) {
-  var rng = lcg(seed);
-  var g = [];
-  for (var i = 0; i < ROWS * COLS; i++) g[i] = G_GRASS;
-
-  var startSide = rng() % 4;
-  var r, c, dr, dc;
-  if (startSide === 0)      { r = 0;        c = rng() % COLS; dr = 1; dc = 0; }
-  else if (startSide === 1) { r = ROWS - 1; c = rng() % COLS; dr = -1; dc = 0; }
-  else if (startSide === 2) { r = rng() % ROWS; c = 0;        dr = 0; dc = 1; }
-  else                      { r = rng() % ROWS; c = COLS - 1; dr = 0; dc = -1; }
-  var width = 1;
-  while (r >= 0 && r < ROWS && c >= 0 && c < COLS) {
-    for (var w = -width; w <= width; w++) {
-      var rr = r + (dc !== 0 ? w : 0);
-      var cc = c + (dr !== 0 ? w : 0);
-      if (rr >= 0 && rr < ROWS && cc >= 0 && cc < COLS) g[idx(rr, cc)] = G_WATER;
+// ── World generation ─────────────────────────────────────────────────────
+function genTerrain(seed) {
+  var R = rng(seed), g = [];
+  for (var i = 0; i < N; i++) g[i] = G_GRASS;
+  function set(c, r, v) { if (inMap(c, r)) g[idx(c, r)] = v; }
+  // A river crossing the map, 1-2 cells wide, wandering a little.
+  var vertical = R() < 0.5, w = R() < 0.6 ? 1 : 2;
+  var pos = 4 + Math.floor(R() * 6) + (R() < 0.5 ? 0 : COLS - 14);
+  for (var t = 0; t < COLS; t++) {
+    for (var k = 0; k < w; k++) vertical ? set(pos + k, t, G_WATER) : set(t, pos + k, G_WATER);
+    if (R() < 0.3) {
+      pos = clamp(pos + (R() < 0.5 ? -1 : 1), 1, COLS - 3);
+      for (var k2 = 0; k2 < w; k2++) vertical ? set(pos + k2, t, G_WATER) : set(t, pos + k2, G_WATER);
     }
-    var roll = rng() % 100;
-    if (roll < 15 && dr === 0)      { r += (rng() & 1) ? 1 : -1; }
-    else if (roll < 15 && dc === 0) { c += (rng() & 1) ? 1 : -1; }
-    else { r += dr; c += dc; }
-    if ((rng() % 30) === 0 && width < 2) width++;
   }
-
-  for (var m = 0; m < 2; m++) {
-    var mr = 3 + (rng() % (ROWS - 6));
-    var mc = 3 + (rng() % (COLS - 6));
-    var mSize = 6 + (rng() % 5);
-    var wr = mr, wc = mc;
-    for (var s = 0; s < mSize; s++) {
-      if (wr >= 0 && wr < ROWS && wc >= 0 && wc < COLS && g[idx(wr, wc)] === G_GRASS) {
-        g[idx(wr, wc)] = G_MOUNTAIN;
+  // A lake
+  var lc = 5 + Math.floor(R() * (COLS - 10)), lr = 5 + Math.floor(R() * (ROWS - 10));
+  var lrad = 1.6 + R() * 1.6;
+  for (var r = lr - 4; r <= lr + 4; r++) for (var c = lc - 4; c <= lc + 4; c++) {
+    var d = Math.sqrt((c - lc) * (c - lc) + (r - lr) * (r - lr));
+    if (d < lrad + (hash(c, r) % 100) / 140) set(c, r, G_WATER);
+  }
+  // Hills and woods as random-walk clusters; hills keep off the middle.
+  function blob(v, n, steps, avoidMid) {
+    for (var b = 0; b < n; b++) {
+      var bc, br, tries = 0;
+      do {
+        bc = Math.floor(R() * COLS); br = Math.floor(R() * ROWS);
+      } while (avoidMid && tries++ < 20 && Math.abs(bc - COLS / 2) < 7 && Math.abs(br - ROWS / 2) < 7);
+      for (var s = 0; s < steps; s++) {
+        if (inMap(bc, br) && g[idx(bc, br)] === G_GRASS) g[idx(bc, br)] = v;
+        var dd = Math.floor(R() * 4);
+        if (dd === 0) bc++; else if (dd === 1) bc--; else if (dd === 2) br++; else br--;
       }
-      var d = rng() % 4;
-      if (d === 0) wr--; else if (d === 1) wr++;
-      else if (d === 2) wc--; else wc++;
     }
   }
+  blob(G_HILL, 3, 14, true);
+  blob(G_FOREST, 6, 22, false);
   return g;
 }
 
-// ── Zone helpers ──
-function zoneSizeAt(s, r, c) {
-  var v = s.tiles[idx(r, c)];
-  if (v < T_RES || v > T_PARK) return 0;
-  return s.sizes[idx(r, c)] || 2;
+function newCity(s, seed) {
+  s.v = SAVE_V;
+  s.seed = seed >>> 0;
+  s.terrain = genTerrain(s.seed);
+  s.kind = []; s.lvl = [];
+  for (var i = 0; i < N; i++) { s.kind[i] = K_EMPTY; s.lvl[i] = 0; }
+  s.money = 5000; s.year = 1900; s.tax = 8; s.debtYears = 0;
+  s.tool = TOOL_ROAD;
+  s.camX = Math.floor((COLS - 12) / 2); s.camY = Math.floor((ROWS - 11) / 2);
+  s.rank = rankOf(0); s.lastPop = 0;
+  s.gameOver = false; s.auto = false; s.lastAuto = 0;
+  s.menu = null; s.inspect = null; s.overview = false; s.confirmNew = 0;
+  s.msg = 'Lay a road, then paint homes, shops and industry beside it.';
 }
 
-function zoneOrigin(s, r, c) {
-  var v = s.tiles[idx(r, c)];
-  if (v >= T_RES && v <= T_PARK) return { r: r, c: c };
-  if (v !== T_BLOCK) return { r: r, c: c };
-  for (var dr = 0; dr <= ZONE_SIZE_MAX - 1; dr++) {
-    for (var dc = 0; dc <= ZONE_SIZE_MAX - 1; dc++) {
-      var rr = r - dr, cc = c - dc;
-      if (rr < 0 || cc < 0) continue;
-      var ov = s.tiles[idx(rr, cc)];
-      if (ov >= T_RES && ov <= T_PARK) {
-        var sz = s.sizes[idx(rr, cc)] || 2;
-        if (dr < sz && dc < sz) return { r: rr, c: cc };
-      }
+// ── Analysis: land value, road access, totals, demand ───────────────────
+// Summed-area tables give O(1) "how many X within radius k" queries.
+function sat(fn) {
+  var t = new Int32Array((COLS + 1) * (ROWS + 1)), W = COLS + 1;
+  for (var r = 0; r < ROWS; r++) for (var c = 0; c < COLS; c++) {
+    t[(r + 1) * W + c + 1] = fn(idx(c, r)) + t[r * W + c + 1] + t[(r + 1) * W + c] - t[r * W + c];
+  }
+  return function (c, r, k) {
+    var c0 = Math.max(0, c - k), r0 = Math.max(0, r - k);
+    var c1 = Math.min(COLS, c + k + 1), r1 = Math.min(ROWS, r + k + 1);
+    return t[r1 * W + c1] - t[r0 * W + c1] - t[r1 * W + c0] + t[r0 * W + c0];
+  };
+}
+
+function analyze(s) {
+  var K = s.kind, Lv = s.lvl, T = s.terrain;
+  var a = { pop: 0, jobsC: 0, jobsI: 0, roads: 0, bridges: 0, parks: 0, lots: 0 };
+  for (var i = 0; i < N; i++) {
+    var k = K[i];
+    if (k === K_ROAD) { a.roads++; if (T[i] === G_WATER) a.bridges++; }
+    else if (k === K_PARK) a.parks++;
+    else if (k === K_RES) { a.pop += POP[Lv[i]]; a.lots++; }
+    else if (k === K_COM) { a.jobsC += JOBS_C[Lv[i]]; a.lots++; }
+    else if (k === K_IND) { a.jobsI += JOBS_I[Lv[i]]; a.lots++; }
+  }
+  a.jobs = a.jobsC + a.jobsI;
+  a.road = sat(function (i) { return K[i] === K_ROAD ? 1 : 0; });
+  a.park = sat(function (i) { return K[i] === K_PARK ? 1 : 0; });
+  a.water = sat(function (i) { return T[i] === G_WATER && K[i] !== K_ROAD ? 1 : 0; });
+  a.wood = sat(function (i) { return T[i] === G_FOREST && K[i] === K_EMPTY ? 1 : 0; });
+  a.smoke = sat(function (i) { return K[i] === K_IND ? Lv[i] : 0; });
+  a.shops = sat(function (i) { return K[i] === K_COM ? Lv[i] : 0; });
+  demand(s, a);
+  return a;
+}
+
+function demand(s, a) {
+  var t = (s.tax - 8) * 0.05;
+  a.dR = clamp((a.jobs * 1.4 + 80 - a.pop) / Math.max(80, a.pop * 0.4) - t, -1, 1);
+  a.dC = clamp((a.pop * 0.25 - a.jobsC + 15) / Math.max(30, a.jobsC * 0.6 + 30) - t, -1, 1);
+  a.dI = clamp((a.pop * 0.4 - a.jobsI + 40) / Math.max(40, a.jobsI * 0.6 + 40) - t, -1, 1);
+}
+
+function hasAccess(a, c, r) { return a.road(c, r, 2) > 0; }
+
+function landValue(a, c, r) {
+  var v = 35;
+  v += 6 * Math.min(4, a.park(c, r, 2));
+  if (a.water(c, r, 2) > 0) v += 12;
+  v += Math.min(8, a.wood(c, r, 1) * 2);
+  v += Math.min(10, a.shops(c, r, 3));
+  v -= Math.min(40, a.smoke(c, r, 3) * 4);
+  return clamp(v, 0, 100);
+}
+
+function capLevel(kind, lv, pop) {
+  if (kind === K_RES) return lv >= 70 ? 3 : lv >= 45 ? 2 : 1;
+  if (kind === K_COM) return (lv >= 60 && pop >= 1500) ? 3 : lv >= 40 ? 2 : 1;
+  return pop >= 800 ? 3 : pop >= 200 ? 2 : 1;
+}
+
+function income(s, a) {
+  var tax = Math.round((a.pop * 0.5 + a.jobs * 0.4) * s.tax / 10);
+  var upkeep = a.roads + a.bridges * 3 + a.parks * 2;
+  return { tax: tax, upkeep: upkeep, net: tax - upkeep };
+}
+
+// One simulated year: lots grow or decline in random order, re-reading
+// demand after every change so a single year can't overshoot.
+function nextYear(s) {
+  var a = analyze(s), R = rng(s.seed ^ Math.imul(s.year, 2654435761));
+  var order = [];
+  for (var i = 0; i < N; i++) {
+    var k = s.kind[i];
+    if (k === K_RES || k === K_COM || k === K_IND) order.push(i);
+  }
+  for (var j = order.length - 1; j > 0; j--) {
+    var q = Math.floor(R() * (j + 1)), tmp = order[j]; order[j] = order[q]; order[q] = tmp;
+  }
+  var popBefore = a.pop;
+  for (var n = 0; n < order.length; n++) {
+    var ix = order[n], c = ix % COLS, r = Math.floor(ix / COLS);
+    var kind = s.kind[ix], lv = s.lvl[ix], d = kind === K_RES ? a.dR : kind === K_COM ? a.dC : a.dI;
+    var nl = lv;
+    if (!hasAccess(a, c, r)) { if (lv > 0 && R() < 0.5) nl = lv - 1; }
+    else {
+      var cap = capLevel(kind, landValue(a, c, r), a.pop);
+      if (lv > cap) { if (R() < 0.3) nl = lv - 1; }
+      else if (d > 0 && lv < cap && R() < 0.1 + 0.5 * d) nl = lv + 1;
+      else if (d < -0.25 && lv > 0 && R() < -d * 0.3) nl = lv - 1;
     }
+    if (nl === lv) continue;
+    s.lvl[ix] = nl;
+    if (kind === K_RES) a.pop += POP[nl] - POP[lv];
+    else if (kind === K_COM) a.jobsC += JOBS_C[nl] - JOBS_C[lv];
+    else a.jobsI += JOBS_I[nl] - JOBS_I[lv];
+    a.jobs = a.jobsC + a.jobsI;
+    demand(s, a);
   }
-  return { r: r, c: c };
+  var m = income(s, a);
+  s.money += m.net;
+  s.year++;
+  var dp = a.pop - popBefore;
+  var bits = [s.year + ':', (m.net >= 0 ? '+$' : '-$') + fmt(Math.abs(m.net)),
+              '(tax $' + fmt(m.tax) + ', upkeep $' + fmt(m.upkeep) + ').',
+              'Pop ' + fmt(a.pop) + (dp ? ' (' + (dp > 0 ? '+' : '') + fmt(dp) + ')' : '') + '.'];
+  var rank = rankOf(a.pop);
+  if (rank !== s.rank && a.pop > s.lastPop) bits.push('Now a ' + rank + '!');
+  s.rank = rank; s.lastPop = a.pop;
+  if (s.money < 0) {
+    s.debtYears = (s.debtYears || 0) + 1;
+    if (s.debtYears >= 2) { s.gameOver = true; s.auto = false; s.msg = 'Bankrupt in ' + s.year + '. Start a new city.'; return; }
+    bits.push('In debt: raise taxes or cut roads, or go bankrupt next year.');
+  } else s.debtYears = 0;
+  s.msg = bits.join(' ');
 }
 
-function adjRoadBlock(s, r0, c0, sz) {
-  for (var dr = 0; dr < sz; dr++) {
-    for (var dc = 0; dc < sz; dc++) {
-      var r = r0 + dr, c = c0 + dc;
-      if (r > 0      && s.tiles[idx(r-1, c)] === T_ROAD) return true;
-      if (r < ROWS-1 && s.tiles[idx(r+1, c)] === T_ROAD) return true;
-      if (c > 0      && s.tiles[idx(r, c-1)] === T_ROAD) return true;
-      if (c < COLS-1 && s.tiles[idx(r, c+1)] === T_ROAD) return true;
+// ── Building ────────────────────────────────────────────────────────────
+function rectCells(a, b) {
+  var out = [];
+  for (var r = Math.min(a.r, b.r); r <= Math.max(a.r, b.r); r++)
+    for (var c = Math.min(a.c, b.c); c <= Math.max(a.c, b.c); c++) out.push({ c: c, r: r });
+  return out;
+}
+// L-shaped path: along the longer axis first, then turn.
+function pathCells(a, b) {
+  var out = [], c = a.c, r = a.r;
+  var horizFirst = Math.abs(b.c - a.c) >= Math.abs(b.r - a.r);
+  out.push({ c: c, r: r });
+  function walk(dc, dr, steps) { for (var i = 0; i < steps; i++) { c += dc; r += dr; out.push({ c: c, r: r }); } }
+  var sc = b.c > a.c ? 1 : -1, sr = b.r > a.r ? 1 : -1;
+  if (horizFirst) { walk(sc, 0, Math.abs(b.c - a.c)); walk(0, sr, Math.abs(b.r - a.r)); }
+  else { walk(0, sr, Math.abs(b.r - a.r)); walk(sc, 0, Math.abs(b.c - a.c)); }
+  return out;
+}
+function dragCells(tool, a, b) { return tool === TOOL_ROAD ? pathCells(a, b) : rectCells(a, b); }
+
+function cellCost(s, tool, c, r) {
+  var i = idx(c, r), g = s.terrain[i], k = s.kind[i];
+  if (tool === TOOL_DOZE) return k !== K_EMPTY || g === G_FOREST ? TOOLS[tool].cost : -1;
+  if (k !== K_EMPTY || g === G_HILL) return -1;
+  if (tool === TOOL_ROAD) return g === G_WATER ? BRIDGE_COST : TOOLS[tool].cost;
+  return g === G_WATER ? -1 : TOOLS[tool].cost;
+}
+
+function previewCost(s, tool, cells) {
+  var n = 0, cost = 0;
+  for (var i = 0; i < cells.length; i++) {
+    if (!inMap(cells[i].c, cells[i].r)) continue;
+    var k = cellCost(s, tool, cells[i].c, cells[i].r);
+    if (k >= 0) { n++; cost += k; }
+  }
+  return { n: n, cost: cost };
+}
+
+function applyTool(s, tool, cells) {
+  var n = 0, spent = 0, skipped = 0, broke = false;
+  for (var i = 0; i < cells.length; i++) {
+    var c = cells[i].c, r = cells[i].r;
+    if (!inMap(c, r)) continue;
+    var cost = cellCost(s, tool, c, r);
+    if (cost < 0) { skipped++; continue; }
+    if (s.money < cost) { broke = true; break; }
+    var ix = idx(c, r);
+    if (tool === TOOL_DOZE) {
+      if (s.kind[ix] === K_EMPTY && s.terrain[ix] === G_FOREST) s.terrain[ix] = G_GRASS;
+      s.kind[ix] = K_EMPTY;
+    } else {
+      s.kind[ix] = TOOLS[tool].kind;
+      if (s.terrain[ix] === G_FOREST) s.terrain[ix] = G_GRASS;
     }
+    s.lvl[ix] = 0;
+    s.money -= cost; spent += cost; n++;
   }
-  return false;
+  var what = tool === TOOL_DOZE ? 'Cleared ' + n + (n === 1 ? ' cell' : ' cells')
+           : tool === TOOL_ROAD ? 'Built ' + n + ' road' + (n === 1 ? '' : 's')
+           : 'Zoned ' + n + ' ' + TOOLS[tool].label.toLowerCase() + ' lot' + (n === 1 ? '' : 's');
+  if (n > 0) s.msg = what + ' (-$' + fmt(spent) + ').' + (broke ? ' Out of money.' : '');
+  else s.msg = broke ? 'Not enough money.' : tool === TOOL_DOZE ? 'Nothing to clear there.'
+             : 'Nothing buildable there' + (tool === TOOL_ROAD ? ' (hills block roads).' : ' (needs empty land).');
 }
 
-function nearTypeBlock(s, r0, c0, sz, type, radius) {
-  for (var r = r0 - radius; r < r0 + sz + radius; r++) {
-    for (var c = c0 - radius; c < c0 + sz + radius; c++) {
-      if (r >= r0 && r < r0 + sz && c >= c0 && c < c0 + sz) continue;
-      if (r < 0 || r >= ROWS || c < 0 || c >= COLS) continue;
-      if (s.tiles[idx(r, c)] === type) return true;
-    }
-  }
-  return false;
-}
-
-function nearWaterBlock(s, r0, c0, sz) {
-  for (var r = r0 - 1; r < r0 + sz + 1; r++) {
-    for (var c = c0 - 1; c < c0 + sz + 1; c++) {
-      if (r < 0 || r >= ROWS || c < 0 || c >= COLS) continue;
-      if (s.terrain[idx(r, c)] === G_WATER) return true;
-    }
-  }
-  return false;
-}
-
-function blockClear(s, r0, c0, sz, allowWaterForRoad) {
-  if (r0 < 0 || c0 < 0 || r0 + sz > ROWS || c0 + sz > COLS) return false;
-  for (var dr = 0; dr < sz; dr++) {
-    for (var dc = 0; dc < sz; dc++) {
-      var r = r0 + dr, c = c0 + dc;
-      if (s.tiles[idx(r, c)] !== T_EMPTY) return false;
-      var g = s.terrain[idx(r, c)];
-      if (g === G_MOUNTAIN) return false;
-      if (g === G_WATER && !allowWaterForRoad) return false;
-    }
-  }
-  return true;
-}
-
-function computeStats(s) {
-  var st = { pop: 0, income: 0, expense: 0, jobs: 0, parks: 0,
-             roads: 0, res: 0, com: 0, ind: 0, polluted: 0,
-             activeRes: 0, activeCom: 0, activeInd: 0, bridges: 0 };
-  for (var r = 0; r < ROWS; r++) {
-    for (var c = 0; c < COLS; c++) {
-      var v = s.tiles[idx(r, c)];
-      if (v === T_ROAD) {
-        st.roads++;
-        st.expense += 1;
-        if (s.terrain[idx(r, c)] === G_WATER) { st.bridges++; st.expense += 1; }
-      } else if (v >= T_RES && v <= T_PARK) {
-        var sz = s.sizes[idx(r, c)] || 2;
-        var mult = zoneScale(sz);
-        if (v === T_RES) {
-          st.res++;
-          if (adjRoadBlock(s, r, c, sz)) {
-            st.activeRes++;
-            var hasJobs = nearTypeBlock(s, r, c, sz, T_COM, 3) || nearTypeBlock(s, r, c, sz, T_IND, 3);
-            var bonus = nearTypeBlock(s, r, c, sz, T_PARK, 2) ? 30 : 0;
-            if (nearWaterBlock(s, r, c, sz)) bonus += 20;
-            st.pop += Math.round((hasJobs ? (240 + bonus) : 60) * mult);
-          }
-        } else if (v === T_COM) {
-          st.com++;
-          if (adjRoadBlock(s, r, c, sz) && nearTypeBlock(s, r, c, sz, T_RES, 3)) {
-            st.activeCom++;
-            st.income += Math.round(32 * mult);
-            st.jobs += Math.round(80 * mult);
-          }
-        } else if (v === T_IND) {
-          st.ind++;
-          if (adjRoadBlock(s, r, c, sz)) {
-            st.activeInd++;
-            st.income += Math.round(20 * mult);
-            st.jobs += Math.round(120 * mult);
-            st.polluted += Math.max(1, Math.round(mult));
-          }
-        } else if (v === T_PARK) {
-          st.parks++;
-          st.expense += Math.max(1, Math.round(mult));
-        }
-      }
-    }
-  }
-  st.income += Math.floor(st.pop / 25);
-  var hap = 50 + st.parks * 4 - st.polluted * 3;
-  if (st.activeRes > 0) hap += Math.floor((st.jobs - st.pop) / 60);
-  st.happiness = clamp(hap, 0, 100);
-
-  if (st.activeRes === 0 && st.activeCom === 0 && st.activeInd === 0) {
-    st.dR = 1; st.dC = 0.3; st.dI = 0.5;
-  } else {
-    var targetR = st.jobs * 1.2;
-    st.dR = clamp((targetR - st.pop) / Math.max(120, st.pop + 80), -1, 1);
-    var targetC = st.pop / 80;
-    st.dC = clamp((targetC - st.activeCom) / Math.max(2, st.activeCom + 2), -1, 1);
-    var targetI = Math.max(2, st.pop / 100);
-    st.dI = clamp((targetI - st.activeInd) / Math.max(2, st.activeInd + 2), -1, 1);
-  }
-  return st;
-}
-
-// ── Terrain rendering ──
-function drawTerrain(ctx, s, r, c, x, y, sz) {
-  var g = s.terrain[idx(r, c)];
-  ctx.setColor('#FFFFFF');
-  ctx.fillRect(x, y, sz, sz);
-  ctx.setColor('#000000');
-  if (g === G_WATER) {
-    // Wavy dash lines
-    for (var dy = 6; dy < sz; dy += 10) {
-      var phase = (((r + c) & 1) ? 4 : 0);
-      for (var dx = 2 + phase; dx < sz - 2; dx += 10) {
-        ctx.fillRect(x + dx, y + dy, 6, 1);
-      }
-    }
-  } else if (g === G_MOUNTAIN) {
-    // Two-peak cluster
-    var p1x = x + 4,                   p1y = y + sz - 5;
-    var p2x = x + Math.floor(sz / 2) - 4, p2y = y + 8;
-    var p3x = x + Math.floor(sz / 2) + 2, p3y = y + sz - 5;
-    ctx.fillPolygon([p1x, p1y, p2x, p2y, p3x, p3y]);
-    var q1x = p3x - 2,                  q1y = y + sz - 5;
-    var q2x = x + sz - Math.floor(sz / 3), q2y = y + 14;
-    var q3x = x + sz - 4,               q3y = y + sz - 5;
-    ctx.fillPolygon([q1x, q1y, q2x, q2y, q3x, q3y]);
-    // Snow cap on tallest peak
-    ctx.setColor('#FFFFFF');
-    ctx.fillPolygon([p2x - 4, p2y + 8, p2x, p2y + 2, p2x + 4, p2y + 8]);
-    ctx.setColor('#000000');
-  } else {
-    // Sparse grass dots
-    ctx.fillRect(x + Math.floor(sz / 2), y + Math.floor(sz / 2), 1, 1);
-    if (((r * 7 + c * 13) & 3) === 0) {
-      ctx.fillRect(x + Math.floor(sz / 3), y + Math.floor(sz / 4), 1, 1);
-      ctx.fillRect(x + Math.floor(2 * sz / 3), y + Math.floor(3 * sz / 4), 1, 1);
-    }
-  }
-}
-
-function drawRoadTile(ctx, s, r, c, x, y, sz) {
-  var onWater = s.terrain[idx(r, c)] === G_WATER;
-  if (onWater) {
-    drawTerrain(ctx, s, r, c, x, y, sz);
-    ctx.setColor('#000000');
-    var bh = Math.floor(sz * 0.5);
-    ctx.fillRect(x, y + Math.floor((sz - bh) / 2), sz, bh);
-    // Pylons on edges
-    ctx.fillRect(x, y + Math.floor((sz - bh) / 2) - 2, 4, bh + 4);
-    ctx.fillRect(x + sz - 4, y + Math.floor((sz - bh) / 2) - 2, 4, bh + 4);
-    ctx.setColor('#FFFFFF');
-    ctx.fillRect(x + 4, y + Math.floor(sz / 2) - 1, sz - 8, 2);
-    ctx.setColor('#000000');
-    return;
-  }
-  ctx.setColor('#000000');
-  ctx.fillRect(x, y, sz, sz);
-  ctx.setColor('#FFFFFF');
-  var cx = x + Math.floor(sz / 2), cy = y + Math.floor(sz / 2);
-  ctx.fillRect(cx - 1, cy - 1, 3, 3);
-  function neighborRoad(dr, dc) {
-    var rr = r + dr, cc = c + dc;
-    return rr >= 0 && rr < ROWS && cc >= 0 && cc < COLS && s.tiles[idx(rr, cc)] === T_ROAD;
-  }
-  if (neighborRoad(-1, 0))  ctx.fillRect(cx - 1, y, 2, cy - y);              else ctx.fillRect(cx - 1, cy - 6, 2, 4);
-  if (neighborRoad( 1, 0))  ctx.fillRect(cx - 1, cy, 2, sz - (cy - y));      else ctx.fillRect(cx - 1, cy + 2, 2, 4);
-  if (neighborRoad( 0,-1))  ctx.fillRect(x, cy - 1, cx - x, 2);              else ctx.fillRect(cx - 6, cy - 1, 4, 2);
-  if (neighborRoad( 0, 1))  ctx.fillRect(cx, cy - 1, sz - (cx - x), 2);      else ctx.fillRect(cx + 2, cy - 1, 4, 2);
-  ctx.setColor('#000000');
-}
-
-// ── Building drawers ──
-function drawHouseSm(ctx, x, y, bsz, active) {
-  var pad = Math.floor(bsz * 0.12);
-  var bx = x + pad, by = y + pad + 6;
-  var bw = bsz - pad * 2, bh = bsz - pad * 2 - 6;
-  var roofH = Math.floor(bh * 0.42);
-  var bodyY = by + roofH;
-  ctx.fillPolygon([bx - 4, bodyY, bx + Math.floor(bw / 2), by, bx + bw + 4, bodyY]);
-  if (active) {
-    ctx.fillRect(bx, bodyY, bw, bh - roofH);
-    ctx.setColor('#FFFFFF');
-    var dw = Math.floor(bsz * 0.18), dh = Math.floor(bsz * 0.26);
-    ctx.fillRect(bx + Math.floor(bw / 2) - Math.floor(dw / 2), by + bh - dh, dw, dh);
-    var ws = Math.floor(bsz * 0.13);
-    ctx.fillRect(bx + 8, bodyY + 8, ws, ws);
-    ctx.fillRect(bx + bw - 8 - ws, bodyY + 8, ws, ws);
-    ctx.setColor('#000000');
-  } else {
-    ctx.strokeRect(bx, bodyY, bw, bh - roofH);
-  }
-}
-
-function drawApartment(ctx, x, y, bsz, szT, active, r0, c0) {
-  var pad = Math.floor(bsz * 0.08);
-  var bx = x + pad, by = y + pad + 14;
-  var bw = bsz - pad * 2, bh = bsz - pad * 2 - 14;
-  // Flat roof slab
-  ctx.fillRect(bx - 4, by - 6, bw + 8, 6);
-  if (active) {
-    ctx.fillRect(bx, by, bw, bh);
-    ctx.setColor('#FFFFFF');
-    var rows = szT === 3 ? 4 : 5;
-    var cols = szT === 3 ? 3 : 4;
-    var marginX = 8, marginY = 8;
-    var ww = Math.floor((bw - marginX * (cols + 1)) / cols);
-    var wh = Math.floor((bh - marginY * (rows + 1)) / rows);
-    if (ww < 4) ww = 4;
-    if (wh < 4) wh = 4;
-    for (var ri = 0; ri < rows; ri++) {
-      for (var ci = 0; ci < cols; ci++) {
-        var seed = ri * 7 + ci * 11 + r0 * 13 + c0 * 17;
-        if (seed % 6 === 1) continue;  // dark window
-        ctx.fillRect(bx + marginX + ci * (ww + marginX),
-                     by + marginY + ri * (wh + marginY),
-                     ww, wh);
-      }
-    }
-    // Door at base
-    var dw = Math.floor(bsz * 0.10), dh = Math.floor(bsz * 0.14);
-    ctx.setColor('#000000');
-    ctx.fillRect(bx + Math.floor((bw - dw) / 2), by + bh - dh, dw, dh);
-    ctx.setColor('#FFFFFF');
-    ctx.fillRect(bx + Math.floor((bw - dw) / 2) + 2,
-                 by + bh - dh + 2, dw - 4, dh - 2);
-    ctx.setColor('#000000');
-  } else {
-    ctx.strokeRect(bx, by, bw, bh);
-    var rowsO = szT === 3 ? 3 : 4;
-    for (var ro = 1; ro <= rowsO; ro++) {
-      var yy = by + Math.floor(bh * ro / (rowsO + 1));
-      ctx.drawLine(bx, yy, bx + bw, yy);
-    }
-  }
-}
-
-function drawComSm(ctx, x, y, bsz, active) {
-  var pad = Math.floor(bsz * 0.10);
-  var bx = x + pad, by = y + pad;
-  var bw = bsz - pad * 2, bh = bsz - pad * 2;
-  if (active) {
-    ctx.fillRect(bx, by, bw, bh);
-    ctx.setColor('#FFFFFF');
-    var ws = Math.floor(bsz * 0.10);
-    var gap = Math.floor(bsz * 0.06);
-    if (ws < 4) ws = 4;
-    if (gap < 3) gap = 3;
-    for (var wy = by + 6; wy + ws <= by + bh - 6; wy += ws + gap) {
-      for (var wx = bx + 6; wx + ws <= bx + bw - 6; wx += ws + gap) {
-        ctx.fillRect(wx, wy, ws, ws);
-      }
-    }
-    ctx.setColor('#000000');
-  } else {
-    ctx.strokeRect(bx, by, bw, bh);
-    ctx.drawLine(bx + Math.floor(bw / 3), by, bx + Math.floor(bw / 3), by + bh);
-    ctx.drawLine(bx + Math.floor(2 * bw / 3), by, bx + Math.floor(2 * bw / 3), by + bh);
-  }
-}
-
-function drawOfficeTower(ctx, x, y, bsz, szT, active, r0, c0) {
-  var pad = Math.floor(bsz * 0.08);
-  var bx = x + pad, by = y + pad + 8;
-  var bw = bsz - pad * 2, bh = bsz - pad * 2 - 8;
-  // Antenna mast above
-  ctx.fillRect(bx + Math.floor(bw / 2) - 1, by - 10, 2, 10);
-  ctx.fillCircle(bx + Math.floor(bw / 2), by - 12, 3);
-  if (active) {
-    ctx.fillRect(bx, by, bw, bh);
-    ctx.setColor('#FFFFFF');
-    var rows = szT === 3 ? 5 : 7;
-    var cols = szT === 3 ? 3 : 4;
-    var marginX = 8, marginY = 6;
-    var ww = Math.floor((bw - marginX * (cols + 1)) / cols);
-    var wh = Math.floor((bh - marginY * (rows + 1)) / rows);
-    if (ww < 4) ww = 4;
-    if (wh < 4) wh = 4;
-    for (var ri = 0; ri < rows; ri++) {
-      for (var ci = 0; ci < cols; ci++) {
-        var seed = ri * 5 + ci * 9 + r0 * 11 + c0 * 13;
-        if (seed % 7 === 2) continue;  // off light
-        ctx.fillRect(bx + marginX + ci * (ww + marginX),
-                     by + marginY + ri * (wh + marginY),
-                     ww, wh);
-      }
-    }
-    ctx.setColor('#000000');
-  } else {
-    ctx.strokeRect(bx, by, bw, bh);
-    var divs = szT === 3 ? 2 : 3;
-    for (var di = 1; di <= divs; di++) {
-      var dx = bx + Math.floor(bw * di / (divs + 1));
-      ctx.drawLine(dx, by, dx, by + bh);
-    }
-    ctx.drawLine(bx, by + Math.floor(bh / 2), bx + bw, by + Math.floor(bh / 2));
-  }
-}
-
-function drawIndSm(ctx, x, y, bsz, active) {
-  var pad = Math.floor(bsz * 0.10);
-  var bx = x + pad, by = y + pad;
-  var bw = bsz - pad * 2, bh = bsz - pad * 2;
-  var roofY = by + Math.floor(bh * 0.45);
-  if (active) ctx.fillRect(bx, roofY, bw, bh - (roofY - by));
-  else        ctx.strokeRect(bx, roofY, bw, bh - (roofY - by));
-  var st = Math.max(12, Math.floor(bsz * 0.16));
-  var stX = bx + bw - st - 8;
-  ctx.fillRect(stX, by + 6, st, roofY - by - 6);
-  if (active) {
-    ctx.fillCircle(stX + Math.floor(st / 2) + 4, by + 6, Math.floor(bsz * 0.07));
-    ctx.fillCircle(stX - 4, by + 4, Math.floor(bsz * 0.06));
-  } else {
-    ctx.fillRect(bx, roofY - 2, bw, 2);
-  }
-}
-
-function drawFactoryBig(ctx, x, y, bsz, szT, active) {
-  var pad = Math.floor(bsz * 0.08);
-  var bx = x + pad, by = y + pad;
-  var bw = bsz - pad * 2, bh = bsz - pad * 2;
-  var teeth = szT === 3 ? 3 : 4;
-  var toothW = Math.floor(bw / teeth);
-  var roofH = Math.floor(bh * 0.30);
-  var bodyY = by + roofH;
-  var bodyH = bh - roofH;
-  if (active) ctx.fillRect(bx, bodyY, bw, bodyH);
-  else        ctx.strokeRect(bx, bodyY, bw, bodyH);
-  // Sawtooth roof
-  for (var ti = 0; ti < teeth; ti++) {
-    var tx = bx + ti * toothW;
-    ctx.fillPolygon([tx, bodyY, tx + Math.floor(toothW / 2), by + 4, tx + toothW, bodyY]);
-  }
-  // Smokestacks
-  var stacks = szT === 3 ? 2 : 3;
-  var stW = Math.max(8, Math.floor(bsz * 0.09));
-  for (var si = 0; si < stacks; si++) {
-    var sx = bx + Math.floor(bw * (si + 1) / (stacks + 1)) - Math.floor(stW / 2);
-    var stackTop = by - 14;
-    ctx.fillRect(sx, stackTop, stW, 14 + roofH);
-    if (active) {
-      // Smoke puffs
-      ctx.fillCircle(sx + Math.floor(stW / 2), stackTop - 4, 4);
-      ctx.fillCircle(sx + Math.floor(stW / 2) + 7, stackTop - 9, 3);
-      ctx.fillCircle(sx + Math.floor(stW / 2) - 5, stackTop - 11, 2);
-    }
-  }
-  // Loading-bay rectangle on the body
-  if (active) {
-    ctx.setColor('#FFFFFF');
-    var dw = Math.floor(bsz * 0.16), dh = Math.floor(bsz * 0.14);
-    ctx.fillRect(bx + 8, bodyY + bodyH - dh - 4, dw, dh);
-    // Bar lines on door
-    ctx.setColor('#000000');
-    for (var li = 1; li < 4; li++) {
-      ctx.fillRect(bx + 8, bodyY + bodyH - dh - 4 + Math.floor(dh * li / 4), dw, 1);
-    }
-  }
-}
-
-function drawParkSm(ctx, x, y, bsz) {
-  var cx = x + Math.floor(bsz / 2);
-  var cy = y + Math.floor(bsz / 2);
-  var spread = Math.floor(bsz * 0.24);
-  var trunkH = Math.floor(bsz * 0.12);
-  for (var i = 0; i < 3; i++) {
-    var ox = cx + (i - 1) * spread;
-    var oy = cy + (i === 1 ? -6 : 6);
-    var rad = Math.floor(bsz * 0.10);
-    ctx.fillCircle(ox, oy - 6, rad);
-    ctx.fillCircle(ox - 7, oy - 2, Math.floor(rad * 0.7));
-    ctx.fillCircle(ox + 7, oy - 2, Math.floor(rad * 0.7));
-    ctx.fillRect(ox - 2, oy + 4, 4, trunkH);
-  }
-}
-
-function drawParkBig(ctx, x, y, bsz, szT, r0, c0) {
-  var cx = x + Math.floor(bsz / 2);
-  var cy = y + Math.floor(bsz / 2);
-  // Central pond (outlined, water lines inside)
-  var pondR = Math.floor(bsz * 0.20);
-  ctx.setLineWidth(2);
-  ctx.drawCircle(cx, cy, pondR);
-  ctx.setLineWidth(1);
-  for (var dy = -pondR + 2; dy < pondR - 1; dy += 5) {
-    var halfW = Math.floor(Math.sqrt(Math.max(0, pondR * pondR - dy * dy))) - 3;
-    if (halfW > 2) {
-      ctx.fillRect(cx - halfW, cy + dy, Math.min(6, halfW), 1);
-      ctx.fillRect(cx + halfW - 6, cy + dy, Math.min(6, halfW), 1);
-    }
-  }
-  // Trees on a ring
-  var trees = szT === 3 ? 6 : 8;
-  var ringR = Math.floor(bsz * 0.36);
-  for (var ti = 0; ti < trees; ti++) {
-    var rot = ((r0 + c0) & 1) ? Math.PI / trees : 0;
-    var ang = (Math.PI * 2 * ti) / trees + rot;
-    var tx = cx + Math.floor(Math.cos(ang) * ringR);
-    var ty = cy + Math.floor(Math.sin(ang) * ringR);
-    var rad = Math.max(4, Math.floor(bsz * 0.055));
-    ctx.fillCircle(tx, ty - 4, rad);
-    ctx.fillRect(tx - 1, ty + rad - 5, 2, 6);
-  }
-  // Path strokes connecting some trees toward pond (light cross)
-  ctx.setLineWidth(1);
-  ctx.drawLine(cx - ringR, cy, cx - pondR, cy);
-  ctx.drawLine(cx + pondR, cy, cx + ringR, cy);
-  ctx.drawLine(cx, cy - ringR, cx, cy - pondR);
-  ctx.drawLine(cx, cy + pondR, cx, cy + ringR);
-}
-
-function drawZoneActive(s, r0, c0, type, sz) {
-  if (type === T_RES) return adjRoadBlock(s, r0, c0, sz);
-  if (type === T_COM) return adjRoadBlock(s, r0, c0, sz) && nearTypeBlock(s, r0, c0, sz, T_RES, 3);
-  if (type === T_IND) return adjRoadBlock(s, r0, c0, sz);
-  return true;
-}
-
-function drawZone(ctx, s, type, r0, c0, x, y, bsz, szT) {
-  var active = drawZoneActive(s, r0, c0, type, szT);
-  ctx.setColor('#FFFFFF');
-  ctx.fillRect(x, y, bsz, bsz);
-  ctx.setColor('#000000');
-
-  if (szT === 2) {
-    if (type === T_RES)       drawHouseSm(ctx, x, y, bsz, active);
-    else if (type === T_COM)  drawComSm(ctx, x, y, bsz, active);
-    else if (type === T_IND)  drawIndSm(ctx, x, y, bsz, active);
-    else if (type === T_PARK) drawParkSm(ctx, x, y, bsz);
-  } else {
-    if (type === T_RES)       drawApartment(ctx, x, y, bsz, szT, active, r0, c0);
-    else if (type === T_COM)  drawOfficeTower(ctx, x, y, bsz, szT, active, r0, c0);
-    else if (type === T_IND)  drawFactoryBig(ctx, x, y, bsz, szT, active);
-    else if (type === T_PARK) drawParkBig(ctx, x, y, bsz, szT, r0, c0);
-  }
-
-  // Badge: letter + size
-  var letter = (type === T_RES) ? 'R' : (type === T_COM) ? 'C' : (type === T_IND) ? 'I' : 'P';
-  var label = letter + szT;
-  var bw = szT === 2 ? 22 : 28;
-  var bh = 18;
-  ctx.setColor('#000000');
-  ctx.fillRect(x + 2, y + 2, bw, bh);
-  ctx.setColor('#FFFFFF');
-  ctx.setFont(FONT.small);
-  var lm = ctx.measureText(label);
-  ctx.fillText(label, x + 2 + Math.floor((bw - lm.width) / 2),
-                       y + 2 + Math.floor((bh - lm.height) / 2));
-  ctx.setColor('#000000');
-
-  // Inactive indicator: small "!" badge in opposite corner
-  if (!active && type !== T_PARK) {
-    var bx2 = x + bsz - 18 - 2, by2 = y + 2;
-    ctx.fillRect(bx2, by2, 18, 18);
-    ctx.setColor('#FFFFFF');
-    ctx.fillRect(bx2 + 8, by2 + 3, 2, 8);
-    ctx.fillRect(bx2 + 8, by2 + 13, 2, 2);
-    ctx.setColor('#000000');
-  }
-}
-
-// ── Drag helpers ──
-function cellAtScreen(x, y) {
-  return { c: Math.floor((x - MAP_X) / TILE), r: Math.floor((y - MAP_Y) / TILE) };
-}
-
-function cellAtWorld(s, x, y) {
-  var sc = cellAtScreen(x, y);
-  return { r: s.viewY + sc.r, c: s.viewX + sc.c };
-}
-
-function dragInMap(d) {
-  return d && (d.active || d.ended) &&
-    d.startX >= MAP_X && d.startX < MAP_X + MAP_VW &&
-    d.startY >= MAP_Y && d.startY < MAP_Y + MAP_VH;
-}
-
-function dragBbox(s, d) {
-  var a = cellAtWorld(s, d.startX, d.startY);
-  var b = cellAtWorld(s, d.x, d.y);
-  a.r = clamp(a.r, 0, ROWS - 1); a.c = clamp(a.c, 0, COLS - 1);
-  b.r = clamp(b.r, 0, ROWS - 1); b.c = clamp(b.c, 0, COLS - 1);
-  var minR = Math.min(a.r, b.r), maxR = Math.max(a.r, b.r);
-  var minC = Math.min(a.c, b.c), maxC = Math.max(a.c, b.c);
-  return { minR: minR, minC: minC, maxR: maxR, maxC: maxC,
-           w: maxC - minC + 1, h: maxR - minR + 1,
-           startR: a.r, startC: a.c, endR: b.r, endC: b.c };
-}
-
-function dragZoneSize(s, d) {
-  var bb = dragBbox(s, d);
-  return Math.max(ZONE_SIZE_MIN, Math.min(ZONE_SIZE_MAX, Math.max(bb.w, bb.h)));
-}
-
-function dragZoneOrigin(s, d) {
-  var bb = dragBbox(s, d);
-  var sz = dragZoneSize(s, d);
-  var r0 = clamp(bb.minR, 0, ROWS - sz);
-  var c0 = clamp(bb.minC, 0, COLS - sz);
-  return { r: r0, c: c0, sz: sz };
-}
-
-// Bresenham line in cell coords, clamped to world
-function dragLineCells(s, d) {
-  var a = cellAtWorld(s, d.startX, d.startY);
-  var b = cellAtWorld(s, d.x, d.y);
-  a.r = clamp(a.r, 0, ROWS - 1); a.c = clamp(a.c, 0, COLS - 1);
-  b.r = clamp(b.r, 0, ROWS - 1); b.c = clamp(b.c, 0, COLS - 1);
-  var cells = [];
-  var dr = Math.abs(b.r - a.r), dc = Math.abs(b.c - a.c);
-  var sr = a.r < b.r ? 1 : -1;
-  var sc = a.c < b.c ? 1 : -1;
-  var err = dc - dr;
-  var r = a.r, c = a.c;
-  var guard = (dr + dc) * 2 + 8;
-  while (guard-- > 0) {
-    cells.push({ r: r, c: c });
-    if (r === b.r && c === b.c) break;
-    var e2 = 2 * err;
-    if (e2 > -dr) { err -= dr; c += sc; }
-    if (e2 <  dc) { err += dc; r += sr; }
-  }
-  return cells;
-}
-
-function drawDragPreview(ctx, env, s) {
-  var d = env.input.drag;
-  if (!d || !d.active) return;
-  if (!dragInMap(d)) return;
-  if (s.tool === TOOL_INSPECT) return;  // INSPECT drag is panning
-
-  ctx.clip(MAP_X, MAP_Y, MAP_VW, MAP_VH);
-
-  if (isZoneTool(s.tool)) {
-    var o = dragZoneOrigin(s, d);
-    var sx = MAP_X + (o.c - s.viewX) * TILE;
-    var sy = MAP_Y + (o.r - s.viewY) * TILE;
-    var sw = o.sz * TILE;
-    // Hatched fill (very light) + thick outline
-    ctx.setColor('#000000');
-    ctx.setLineWidth(3);
-    ctx.strokeRect(sx, sy, sw, sw);
-    ctx.setLineWidth(1);
-    // Corner dashes inside to emphasise selection
-    for (var dy = sy + 6; dy < sy + sw - 4; dy += 8) {
-      ctx.fillRect(sx + 6, dy, 4, 2);
-      ctx.fillRect(sx + sw - 10, dy, 4, 2);
-    }
-    // Size + cost label (filled black pill)
-    var cost = placeCost(s.tool, o.sz);
-    var lbl = o.sz + 'x' + o.sz + ' $' + cost;
-    ctx.setFont(FONT.body);
-    var lm = ctx.measureText(lbl);
-    var tx = sx + Math.floor((sw - lm.width) / 2);
-    var ty = sy + Math.floor((sw - lm.height) / 2);
-    ctx.setColor('#000000');
-    ctx.fillRect(tx - 8, ty - 4, lm.width + 16, lm.height + 8);
-    ctx.setColor('#FFFFFF');
-    ctx.fillText(lbl, tx, ty);
-    ctx.setColor('#000000');
-  } else if (s.tool === TOOL_ROAD || s.tool === TOOL_BULLDOZE) {
-    var cells = dragLineCells(s, d);
-    ctx.setColor('#000000');
-    for (var i = 0; i < cells.length; i++) {
-      var cc = cells[i];
-      var sx2 = MAP_X + (cc.c - s.viewX) * TILE;
-      var sy2 = MAP_Y + (cc.r - s.viewY) * TILE;
-      ctx.setLineWidth(3);
-      ctx.strokeRect(sx2 + 4, sy2 + 4, TILE - 8, TILE - 8);
-    }
-    ctx.setLineWidth(1);
-    // Count label at end of line
-    var last = cells[cells.length - 1];
-    var fx = MAP_X + (last.c - s.viewX) * TILE;
-    var fy = MAP_Y + (last.r - s.viewY) * TILE;
-    var ln = cells.length + ' tiles';
-    ctx.setFont(FONT.small);
-    var lnm = ctx.measureText(ln);
-    ctx.fillRect(fx, fy - 22, lnm.width + 10, lnm.height + 6);
-    ctx.setColor('#FFFFFF');
-    ctx.fillText(ln, fx + 5, fy - 19);
-    ctx.setColor('#000000');
-  }
-
-  ctx.unclip();
-}
-
-function drawViewport(ctx, s) {
-  // Terrain pass
-  for (var vr = 0; vr < VR; vr++) {
-    for (var vc = 0; vc < VC; vc++) {
-      var mr = s.viewY + vr, mc = s.viewX + vc;
-      drawTerrain(ctx, s, mr, mc, MAP_X + vc * TILE, MAP_Y + vr * TILE, TILE);
-    }
-  }
-  // Road pass
-  for (var vr2 = 0; vr2 < VR; vr2++) {
-    for (var vc2 = 0; vc2 < VC; vc2++) {
-      var mr2 = s.viewY + vr2, mc2 = s.viewX + vc2;
-      if (s.tiles[idx(mr2, mc2)] === T_ROAD) {
-        drawRoadTile(ctx, s, mr2, mc2, MAP_X + vc2 * TILE, MAP_Y + vr2 * TILE, TILE);
-      }
-    }
-  }
-  // Zone pass — scan wider for origins extending into view, clipped to map
-  ctx.clip(MAP_X, MAP_Y, MAP_VW, MAP_VH);
-  var rStart = Math.max(0, s.viewY - (ZONE_SIZE_MAX - 1));
-  var cStart = Math.max(0, s.viewX - (ZONE_SIZE_MAX - 1));
-  var rEnd = Math.min(ROWS, s.viewY + VR);
-  var cEnd = Math.min(COLS, s.viewX + VC);
-  for (var rr = rStart; rr < rEnd; rr++) {
-    for (var cc = cStart; cc < cEnd; cc++) {
-      var v = s.tiles[idx(rr, cc)];
-      if (v < T_RES || v > T_PARK) continue;
-      var sz = s.sizes[idx(rr, cc)] || 2;
-      // Skip if zone is fully off-viewport (origin too far above/left)
-      if (rr + sz <= s.viewY || cc + sz <= s.viewX) continue;
-      if (rr >= s.viewY + VR || cc >= s.viewX + VC) continue;
-      var zx = MAP_X + (cc - s.viewX) * TILE;
-      var zy = MAP_Y + (rr - s.viewY) * TILE;
-      drawZone(ctx, s, v, rr, cc, zx, zy, sz * TILE, sz);
-    }
-  }
-  ctx.unclip();
-
-  // Grid: structure, so 2px black (1px lines vanish on e-ink)
-  ctx.setColor('#000000');
-  ctx.setLineWidth(GRID_LW);
-  for (var gc = 0; gc <= VC; gc++) {
-    ctx.drawLine(MAP_X + gc * TILE, MAP_Y, MAP_X + gc * TILE, MAP_Y + MAP_VH);
-  }
-  for (var gr = 0; gr <= VR; gr++) {
-    ctx.drawLine(MAP_X, MAP_Y + gr * TILE, MAP_X + MAP_VW, MAP_Y + gr * TILE);
-  }
-  ctx.setLineWidth(GRID_LW + 1);
-  ctx.strokeRect(MAP_X, MAP_Y, MAP_VW, MAP_VH);
-  ctx.setLineWidth(1);
-}
-
-function drawToolGlyph(ctx, tool, x, y, sz, inv) {
-  ctx.setColor(inv ? '#FFFFFF' : '#000000');
-  if (tool === TOOL_BULLDOZE) {
-    ctx.setLineWidth(3);
-    ctx.drawLine(x + 6, y + 6, x + sz - 6, y + sz - 6);
-    ctx.drawLine(x + sz - 6, y + 6, x + 6, y + sz - 6);
-    ctx.setLineWidth(1);
-  } else if (tool === TOOL_ROAD) {
-    ctx.fillRect(x + 2, y + Math.floor(sz / 2) - 5, sz - 4, 10);
-    ctx.setColor(inv ? '#000000' : '#FFFFFF');
-    var dy = y + Math.floor(sz / 2) - 1;
-    for (var dx = x + 4; dx < x + sz - 4; dx += 6) ctx.fillRect(dx, dy, 3, 2);
-    ctx.setColor(inv ? '#FFFFFF' : '#000000');
-  } else if (tool === TOOL_RES) {
-    var pad = 4;
-    var bx = x + pad, by = y + pad + 4;
-    var bw = sz - pad * 2, bh = sz - pad * 2 - 4;
-    var roofH = Math.floor(bh * 0.4);
-    ctx.fillPolygon([bx - 2, by + roofH, bx + Math.floor(bw / 2), by, bx + bw + 2, by + roofH]);
-    ctx.fillRect(bx, by + roofH, bw, bh - roofH);
-  } else if (tool === TOOL_COM) {
-    ctx.fillRect(x + 6, y + 6, sz - 12, sz - 12);
-    ctx.setColor(inv ? '#000000' : '#FFFFFF');
-    for (var wy2 = y + 9; wy2 + 4 <= y + sz - 9; wy2 += 6) {
-      for (var wx2 = x + 9; wx2 + 4 <= x + sz - 9; wx2 += 6) {
-        ctx.fillRect(wx2, wy2, 3, 3);
-      }
-    }
-    ctx.setColor(inv ? '#FFFFFF' : '#000000');
-  } else if (tool === TOOL_IND) {
-    ctx.fillRect(x + 5, y + Math.floor(sz / 2), sz - 10, Math.floor(sz / 2) - 4);
-    ctx.fillRect(x + sz - 16, y + 6, 8, sz - Math.floor(sz / 2) - 4);
-  } else if (tool === TOOL_PARK) {
-    var cx2 = x + Math.floor(sz / 2);
-    var cy2 = y + Math.floor(sz / 2);
-    ctx.fillCircle(cx2, cy2 - 4, 8);
-    ctx.fillRect(cx2 - 2, cy2 + 2, 4, 8);
-  } else if (tool === TOOL_INSPECT) {
-    var cx3 = x + Math.floor(sz * 0.40);
-    var cy3 = y + Math.floor(sz * 0.40);
-    var r3 = Math.floor(sz * 0.22);
-    ctx.setLineWidth(3);
-    ctx.drawCircle(cx3, cy3, r3);
-    ctx.drawLine(cx3 + Math.floor(r3 * 0.7), cy3 + Math.floor(r3 * 0.7),
-                 x + sz - 6, y + sz - 6);
-    ctx.setLineWidth(1);
-  }
-}
-
-function signSym(v) {
-  if (v > 0.2) return '+';
-  if (v < -0.2) return '-';
-  return '=';
-}
-
-// Bottom of drawHeader() (Back + title + rule), computed without a ctx so
-// layoutScreen() -- which onInput also calls -- agrees with what render draws.
-function headerRuleBottom(env) {
+// ── Layout ───────────────────────────────────────────────────────────────
+// Recomputed from the screen every frame and before every input pass, so
+// hit-testing in onInput agrees with what render drew.
+var L = {};
+function headerBottom(env) {
+  if (isEmbedded(env)) return PAD + FONT.body + GAP * 2;
   return uiHeaderTopInset(env) + PAD - 4 + FONT.back + 14 + GAP + uiPx(env, 2) + RULE + GAP * 2;
 }
+function layout(env) {
+  L.top = headerBottom(env);
+  L.tbH = uiTouchSize(env, 72, { min: 72, max: 120 });
+  L.brH = uiTouchSize(env, 56, { min: 56, max: 96 });
+  L.brY = env.h - GAP - L.brH;
+  L.tbY = L.brY - GAP - L.tbH;
+  var availW = env.w - GAP * 2, availH = L.tbY - GAP - L.top;
+  L.vc = clamp(Math.round(availW / uiPx(env, 46)), 9, COLS);
+  L.T = Math.floor(availW / L.vc);
+  L.vr = clamp(Math.floor(availH / L.T), 4, ROWS);
+  L.mapW = L.vc * L.T; L.mapH = L.vr * L.T;
+  L.mapX = Math.floor((env.w - L.mapW) / 2);
+  L.mapY = L.top + Math.floor((availH - L.mapH) / 2);
+}
+function clampCam(s) {
+  s.camX = clamp(s.camX, 0, COLS - L.vc);
+  s.camY = clamp(s.camY, 0, ROWS - L.vr);
+}
+function inMapRect(x, y) { return x >= L.mapX && y >= L.mapY && x < L.mapX + L.mapW && y < L.mapY + L.mapH; }
+function cellAt(s, x, y) {
+  return { c: clamp(s.camX + Math.floor((x - L.mapX) / L.T), 0, COLS - 1),
+           r: clamp(s.camY + Math.floor((y - L.mapY) / L.T), 0, ROWS - 1) };
+}
 
-function statusLineH() { return Math.ceil(FONT.small * 1.3); }
-
-// Standard header (Back + "SimCity", matching the launcher tile) with the two
-// city status lines underneath it, instead of a bare chevron with the stats
-// crammed beside it.
-function drawCompactHeader(ctx, env, stats) {
-  var s = env.state;
-  var y = drawHeader(ctx, env, 'SimCity');
+// ── Drawing: terrain and roads ───────────────────────────────────────────
+function drawGround(ctx, s, c, r, x, y, T) {
+  var g = s.terrain[idx(c, r)], h = hash(c, r);
   ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
-  var lineH = statusLineH();
-  var infoX = PAD;
+  if (g === G_WATER) {
+    // Short wave dashes laid out in world space so neighbouring cells join.
+    var sp = Math.max(6, Math.floor(T / 4)), dl = Math.max(4, Math.floor(T * 0.28));
+    for (var j = 0, yy = y + Math.floor(sp / 2); yy < y + T - 1; yy += sp, j++) {
+      var off = ((r * 4 + j) & 1) ? Math.floor(T * 0.08) : Math.floor(T * 0.55);
+      ctx.fillRect(x + off, yy, dl, 2);
+      if (off > T / 2) ctx.fillRect(x + off - Math.floor(T / 2), yy, Math.floor(dl / 2), 2);
+    }
+    // Shoreline on the land side of the edge
+    var lw = 2;
+    if (inMap(c, r - 1) && s.terrain[idx(c, r - 1)] !== G_WATER) ctx.fillRect(x, y, T, lw);
+    if (inMap(c, r + 1) && s.terrain[idx(c, r + 1)] !== G_WATER) ctx.fillRect(x, y + T - lw, T, lw);
+    if (inMap(c - 1, r) && s.terrain[idx(c - 1, r)] !== G_WATER) ctx.fillRect(x, y, lw, T);
+    if (inMap(c + 1, r) && s.terrain[idx(c + 1, r)] !== G_WATER) ctx.fillRect(x + T - lw, y, lw, T);
+  } else if (g === G_HILL) {
+    ctx.setLineWidth(2);
+    var pk = [[0.30, 0.62, 0.22], [0.66, 0.42, 0.18]];
+    if (h & 1) pk = [[0.62, 0.64, 0.22], [0.30, 0.38, 0.17]];
+    for (var p = 0; p < 2; p++) {
+      var px = x + T * pk[p][0], py = y + T * pk[p][1], pw = T * pk[p][2];
+      ctx.drawLine(px - pw, py + pw * 0.8, px, py - pw * 0.6);
+      ctx.drawLine(px, py - pw * 0.6, px + pw, py + pw * 0.8);
+      ctx.fillPolygon([px, py - pw * 0.6, px + pw, py + pw * 0.8, px + pw * 0.3, py + pw * 0.8]);
+    }
+    ctx.setLineWidth(1);
+  } else if (g === G_FOREST) {
+    // trees are drawn in the object pass so tall ones overlap correctly
+  } else if ((h & 7) === 0) {
+    var tx = x + 6 + (h >>> 8) % Math.max(1, T - 14), ty = y + 6 + (h >>> 16) % Math.max(1, T - 14);
+    ctx.fillRect(tx, ty, 2, 4); ctx.fillRect(tx + 3, ty - 1, 2, 5);
+  }
+}
 
-  // Line 1: year / money / pop / happiness, RCI trend right-aligned
-  var line1 = 'Y' + s.year + '   $' + s.money +
-              '   Pop ' + stats.pop + '   Hap ' + stats.happiness + '%';
-  var rciTxt = 'R' + signSym(stats.dR) + ' C' + signSym(stats.dC) + ' I' + signSym(stats.dI);
-  if (s.autoTick) rciTxt = 'Auto ' + rciTxt;
-  var rm = ctx.measureText(rciTxt);
-  ctx.fillText(truncateText(ctx, line1, env.w - PAD * 2 - rm.width - GAP * 2), infoX, y);
-  ctx.fillText(rciTxt, env.w - PAD - rm.width, y);
+function isRoad(s, c, r) { return inMap(c, r) && s.kind[idx(c, r)] === K_ROAD; }
 
-  // Line 2: tool name + drag hint
-  var toolTxt = TOOL_LABEL[s.tool];
-  if (isZoneTool(s.tool))           toolTxt += ' — drag to size 2-4';
-  else if (s.tool === TOOL_ROAD)    toolTxt += ' — drag to lay path';
-  else if (s.tool === TOOL_BULLDOZE) toolTxt += ' — drag/tap to clear';
-  else if (s.tool === TOOL_INSPECT) toolTxt += ' — tap tile, drag to pan';
-  ctx.fillText(truncateText(ctx, toolTxt, env.w - PAD * 2), infoX, y + lineH);
+function drawRoad(ctx, s, c, r, x, y, T) {
+  var n = isRoad(s, c, r - 1), e = isRoad(s, c + 1, r), so = isRoad(s, c, r + 1), w = isRoad(s, c - 1, r);
+  if (!n && !e && !so && !w) { e = w = true; }
+  var bridge = s.terrain[idx(c, r)] === G_WATER;
+  var rw = Math.floor(T * 0.56), o = Math.floor((T - rw) / 2), b = 2;
+  var cx = x + Math.floor(T / 2), cy = y + Math.floor(T / 2);
+  function band(inset) {
+    ctx.fillRect(x + o + inset, y + o + inset, rw - inset * 2, rw - inset * 2);
+    if (n)  ctx.fillRect(x + o + inset, y, rw - inset * 2, o + inset);
+    if (so) ctx.fillRect(x + o + inset, y + o + rw - inset, rw - inset * 2, T - o - rw + inset);
+    if (w)  ctx.fillRect(x, y + o + inset, o + inset, rw - inset * 2);
+    if (e)  ctx.fillRect(x + o + rw - inset, y + o + inset, T - o - rw + inset, rw - inset * 2);
+  }
+  if (bridge) {
+    // Deck pylons standing in the water
+    ctx.setColor('#000000');
+    var py = Math.max(3, Math.floor(T * 0.08));
+    ctx.fillRect(x + o - py, y + o - py, py, py); ctx.fillRect(x + o + rw, y + o - py, py, py);
+    ctx.fillRect(x + o - py, y + o + rw, py, py); ctx.fillRect(x + o + rw, y + o + rw, py, py);
+  }
+  ctx.setColor('#000000'); band(0);
+  ctx.setColor('#FFFFFF'); band(b);
+  // Centre-line dashes
+  ctx.setColor('#000000');
+  var dl = Math.max(3, Math.floor(T / 10));
+  if (n)  for (var yy = y + 2; yy < cy - 2; yy += dl * 2) ctx.fillRect(cx - 1, yy, 2, dl);
+  if (so) for (var y2 = cy + dl; y2 < y + T - 2; y2 += dl * 2) ctx.fillRect(cx - 1, y2, 2, dl);
+  if (w)  for (var xx = x + 2; xx < cx - 2; xx += dl * 2) ctx.fillRect(xx, cy - 1, dl, 2);
+  if (e)  for (var x2 = cx + dl; x2 < x + T - 2; x2 += dl * 2) ctx.fillRect(x2, cy - 1, dl, 2);
+  ctx.setColor('#000000');
+}
+
+// ── Drawing: buildings ──────────────────────────────────────────────────
+// A building is a list of boxes, back to front: footprint (fx, fy, fw, fd)
+// as fractions of the cell, height h as a fraction of the cell, a roof style
+// and a wall pattern. {tree} entries plant a yard tree. Each level has four
+// variants, picked per cell, so a street never repeats one shape.
+function B(fx, fy, fw, fd, h, roof, wall, extra) {
+  var o = { fx: fx, fy: fy, fw: fw, fd: fd, h: h, roof: roof, wall: wall };
+  if (extra) for (var k in extra) o[k] = extra[k];
+  return o;
+}
+function TR(fx, fy) { return { tree: true, fx: fx, fy: fy }; }
+var CATALOG = {};
+CATALOG[K_RES] = [null, [
+  [B(0.18, 0.28, 0.64, 0.46, 0.3, 'gable', 'house')],
+  [B(0.06, 0.16, 0.4, 0.34, 0.26, 'gable', 'house'), B(0.54, 0.46, 0.4, 0.34, 0.26, 'gable', 'house')],
+  [B(0.08, 0.22, 0.56, 0.44, 0.3, 'gable', 'house'), TR(0.82, 0.86)],
+  [B(0.12, 0.18, 0.72, 0.3, 0.3, 'gable', 'house'), B(0.12, 0.48, 0.32, 0.34, 0.3, 'gable', 'house'), TR(0.74, 0.9)]
+], [
+  [B(0.06, 0.26, 0.44, 0.5, 0.42, 'gable', 'house'), B(0.5, 0.3, 0.44, 0.5, 0.32, 'gable', 'house')],
+  [B(0.05, 0.3, 0.3, 0.5, 0.38, 'gable', 'house'), B(0.35, 0.3, 0.3, 0.5, 0.5, 'gable', 'house'), B(0.65, 0.3, 0.3, 0.5, 0.38, 'gable', 'house')],
+  [B(0.12, 0.2, 0.76, 0.6, 0.55, 'flat', 'windows')],
+  [B(0.06, 0.06, 0.5, 0.36, 0.4, 'gable', 'house'), B(0.42, 0.5, 0.52, 0.38, 0.32, 'gable', 'house')]
+], [
+  [B(0.14, 0.22, 0.72, 0.62, 0.95, 'flat', 'windows')],
+  [B(0.25, 0.28, 0.5, 0.5, 1.3, 'flat', 'windows')],
+  [B(0.06, 0.12, 0.42, 0.48, 0.75, 'flat', 'windows'), B(0.52, 0.36, 0.42, 0.5, 0.95, 'flat', 'windows')],
+  [B(0.08, 0.1, 0.84, 0.32, 0.7, 'flat', 'windows'), B(0.08, 0.42, 0.36, 0.48, 0.7, 'flat', 'windows'), TR(0.72, 0.84)]
+]];
+CATALOG[K_COM] = [null, [
+  [B(0.14, 0.3, 0.72, 0.48, 0.28, 'flat', 'awning')],
+  [B(0.06, 0.26, 0.42, 0.46, 0.3, 'flat', 'awning'), B(0.52, 0.34, 0.42, 0.42, 0.24, 'flat', 'awning')],
+  [B(0.18, 0.1, 0.64, 0.4, 0.3, 'flat', 'awning'), B(0.08, 0.62, 0.84, 0.3, 0, 'lot', null)],
+  [B(0.16, 0.24, 0.68, 0.52, 0.36, 'sign', 'awning')]
+], [
+  [B(0.16, 0.22, 0.68, 0.62, 0.62, 'flat', 'bands')],
+  [B(0.1, 0.3, 0.8, 0.58, 0.35, 'flat', 'bands'), B(0.26, 0.3, 0.48, 0.36, 0.8, 'flat', 'windows')],
+  [B(0.06, 0.14, 0.4, 0.44, 0.6, 'flat', 'bands'), B(0.52, 0.32, 0.42, 0.5, 0.45, 'flat', 'windows')],
+  [B(0.14, 0.2, 0.72, 0.56, 0.7, 'dark', 'windows')]
+], [
+  [B(0.2, 0.2, 0.6, 0.6, 1.45, 'dark', 'stripes', { mast: true })],
+  [B(0.06, 0.18, 0.38, 0.5, 1.1, 'flat', 'stripes'), B(0.54, 0.3, 0.38, 0.5, 1.5, 'dark', 'stripes', { mast: true })],
+  [B(0.06, 0.3, 0.88, 0.62, 0.45, 'flat', 'bands'), B(0.26, 0.32, 0.48, 0.4, 1.5, 'dark', 'windows')],
+  [B(0.2, 0.22, 0.6, 0.6, 1.25, 'flat', 'windows')]
+]];
+CATALOG[K_IND] = [null, [
+  [B(0.12, 0.34, 0.66, 0.46, 0.24, 'flat', 'door'), B(0.66, 0.36, 0.12, 0.12, 0.55, 'stack', 'solid')],
+  [B(0.08, 0.24, 0.84, 0.6, 0.3, 'saw', 'door')],
+  [B(0.08, 0.14, 0.4, 0.4, 0.35, 'tank', 'ribs'), B(0.5, 0.42, 0.44, 0.42, 0.25, 'flat', 'door')],
+  [B(0.06, 0.18, 0.44, 0.36, 0.26, 'saw', 'door'), B(0.5, 0.5, 0.44, 0.4, 0.22, 'flat', 'door')]
+], [
+  [B(0.08, 0.3, 0.84, 0.56, 0.32, 'saw', 'door'), B(0.72, 0.24, 0.14, 0.14, 0.85, 'stack', 'solid', { smoke: true })],
+  [B(0.08, 0.08, 0.3, 0.3, 0.45, 'tank', 'ribs'), B(0.42, 0.08, 0.3, 0.3, 0.45, 'tank', 'ribs'), B(0.08, 0.5, 0.84, 0.42, 0.3, 'saw', 'door')],
+  [B(0.76, 0.14, 0.14, 0.14, 0.9, 'stack', 'solid'), B(0.06, 0.3, 0.88, 0.58, 0.4, 'flat', 'door')],
+  [B(0.06, 0.22, 0.5, 0.66, 0.36, 'saw', 'door'), B(0.6, 0.4, 0.34, 0.34, 0.5, 'tank', 'ribs')]
+], [
+  [B(0.06, 0.28, 0.88, 0.62, 0.38, 'saw', 'door'), B(0.16, 0.2, 0.14, 0.14, 0.95, 'stack', 'solid'), B(0.62, 0.2, 0.14, 0.14, 1.05, 'stack', 'solid', { smoke: true })],
+  [B(0.06, 0.06, 0.36, 0.36, 0.6, 'tank', 'ribs'), B(0.48, 0.1, 0.14, 0.14, 1.1, 'stack', 'solid', { smoke: true }), B(0.06, 0.48, 0.88, 0.44, 0.4, 'saw', 'door')],
+  [B(0.04, 0.24, 0.92, 0.68, 0.5, 'flat', 'door'), B(0.7, 0.14, 0.16, 0.16, 1.2, 'stack', 'solid', { smoke: true })],
+  [B(0.06, 0.2, 0.4, 0.7, 0.55, 'saw', 'door'), B(0.52, 0.14, 0.4, 0.36, 0.5, 'tank', 'ribs'), B(0.52, 0.56, 0.4, 0.34, 0.3, 'flat', 'door')]
+]];
+function buildingBoxes(kind, lvl, v) {
+  var set = CATALOG[kind] && CATALOG[kind][lvl];
+  return set ? set[(v >>> 5) % set.length] : [];
+}
+
+function wallPattern(ctx, kind, x, y, w, h, T, v) {
+  ctx.setColor('#FFFFFF');
+  var ws = Math.max(3, Math.round(T * 0.07));
+  if (kind === 'house') {
+    var dw = Math.max(4, Math.round(w * 0.22)), dh = Math.max(4, Math.round(h * 0.6));
+    ctx.fillRect(x + Math.round(w * ((v & 1) ? 0.62 : 0.18)), y + h - dh, dw, dh);
+    if (h > ws * 2 + 2) ctx.fillRect(x + Math.round(w * ((v & 1) ? 0.18 : 0.62)), y + Math.round(h * 0.3), ws + 1, ws);
+  } else if (kind === 'windows') {
+    for (var yy = y + ws; yy + ws <= y + h - ws; yy += ws * 2)
+      for (var xx = x + ws; xx + ws <= x + w - ws + 1; xx += ws * 2)
+        if (((xx * 7 + yy * 3 + v) % 9) !== 0) ctx.fillRect(xx, yy, ws, ws);
+  } else if (kind === 'bands') {
+    for (var by = y + ws; by + ws <= y + h - ws; by += ws * 2) ctx.fillRect(x + ws, by, w - ws * 2, Math.max(2, ws - 1));
+  } else if (kind === 'stripes') {
+    for (var sx = x + ws; sx + 2 <= x + w - ws + 1; sx += ws + 2) ctx.fillRect(sx, y + ws, 2, h - ws * 2);
+  } else if (kind === 'awning') {
+    var aw = Math.max(4, Math.round(w / 6));
+    ctx.fillRect(x, y, w, Math.max(3, Math.round(h * 0.35)));
+    ctx.setColor('#000000');
+    for (var ax = x; ax < x + w; ax += aw * 2) ctx.fillRect(ax, y, aw, Math.max(3, Math.round(h * 0.35)));
+    ctx.setColor('#FFFFFF');
+    ctx.fillRect(x + ws, y + Math.round(h * 0.5), w - ws * 2, Math.max(3, Math.round(h * 0.3)));
+  } else if (kind === 'ribs') {
+    for (var rx = x + 3; rx < x + w - 2; rx += 5) ctx.fillRect(rx, y + 2, 2, h - 4);
+  } else if (kind === 'door') {
+    var gw = Math.max(5, Math.round(w * 0.24)), gh = Math.max(4, Math.round(h * 0.6));
+    ctx.fillRect(x + ws, y + h - gh, gw, gh);
+    ctx.setColor('#000000');
+    for (var gy = y + h - gh + 2; gy < y + h; gy += 3) ctx.fillRect(x + ws, gy, gw, 1);
+  }
+  ctx.setColor('#000000');
+}
+
+function roofPattern(ctx, roof, x, y, w, d, dark) {
+  if (roof === 'gable') {
+    // Pitched roof: a ridge, the near slope shingled in vertical strokes
+    var my = y + Math.floor(d / 2);
+    ctx.fillRect(x, my - 1, w, 2);
+    for (var sx0 = x + 3; sx0 < x + w - 2; sx0 += 4) ctx.fillRect(sx0, my, 2, y + d - my);
+  } else if (roof === 'saw') {
+    var tw = Math.max(5, Math.floor(w / 4));
+    for (var sx = x; sx + tw <= x + w + 1; sx += tw) ctx.fillPolygon([sx, y + d, sx + tw, y + 1, sx + tw, y + d]);
+  } else if (roof === 'dark') {
+    ctx.fillRect(x, y, w, d);
+    ctx.setColor('#FFFFFF');
+    var cs = Math.max(3, Math.floor(w * 0.2));
+    ctx.fillRect(x + Math.floor((w - cs) / 2), y + Math.floor((d - cs) / 2), cs, cs);
+    ctx.setColor('#000000');
+  } else if (roof === 'tank') {
+    var rr = Math.floor(Math.min(w, d) / 2) - 2;
+    ctx.setLineWidth(2); ctx.drawCircle(x + Math.floor(w / 2), y + Math.floor(d / 2), rr); ctx.setLineWidth(1);
+    ctx.fillRect(x + Math.floor(w / 2) - 1, y + Math.floor(d / 2) - 1, 3, 3);
+  } else if (roof === 'lot') {
+    // parking bays
+    for (var px = x + 4; px < x + w - 3; px += Math.max(6, Math.floor(w / 6))) ctx.fillRect(px, y + 3, 2, Math.floor(d * 0.6));
+  } else if (roof === 'sign') {
+    var sw = Math.floor(w * 0.5), sh = Math.max(6, Math.floor(d * 0.36));
+    ctx.fillRect(x + Math.floor((w - sw) / 2), y + 2, sw, sh);
+    ctx.setColor('#FFFFFF'); ctx.fillRect(x + Math.floor((w - sw) / 2) + 3, y + 2 + Math.floor(sh / 2) - 1, sw - 6, 2); ctx.setColor('#000000');
+  } else if (roof === 'stack') {
+    ctx.fillRect(x, y, w, d);
+  } else if (roof === 'flat' && w > 16) {
+    var u = Math.max(3, Math.floor(w * 0.14));
+    ctx.fillRect(x + w - u - 3, y + 3, u, u);
+  }
+}
+
+function drawSmoke(ctx, cx, top, T) {
+  var r1 = Math.max(3, Math.round(T * 0.07));
+  ctx.setLineWidth(2);
+  ctx.drawCircle(cx + r1, top - r1 - 1, r1);
+  ctx.setLineWidth(1);
+}
+
+// Ground shadow east of a box: a 2px stipple, longer for taller boxes.
+function stipple(ctx, x, y, w, h) {
+  for (var yy = y - (y & 3); yy < y + h; yy += 4)
+    for (var xx = x - (x & 3) + ((yy & 4) ? 2 : 0); xx < x + w; xx += 4)
+      if (xx >= x && yy >= y) ctx.fillRect(xx, yy, 2, 2);
+}
+
+function drawBuilding(ctx, s, kind, lvl, x, y, T, v) {
+  var boxes = buildingBoxes(kind, lvl, v), rad = Math.max(3, Math.round(T * 0.11));
+  // Shadows first so no box in this cell is darkened by its neighbour's
+  ctx.setColor('#000000');
+  for (var j = 0; j < boxes.length; j++) {
+    var q = boxes[j];
+    if (q.tree || !q.h) continue;
+    var sl = Math.max(3, Math.min(Math.round(T * 0.3), Math.round(q.h * T * 0.3)));
+    stipple(ctx, Math.round(x + (q.fx + q.fw) * T), Math.round(y + q.fy * T) + 3, sl, Math.round(q.fd * T) - 3);
+  }
+  for (var i = 0; i < boxes.length; i++) {
+    var b = boxes[i];
+    if (b.tree) { drawTree(ctx, s, Math.round(x + b.fx * T), Math.round(y + b.fy * T), rad); continue; }
+    var bx = Math.round(x + b.fx * T), by = Math.round(y + b.fy * T);
+    var bw = Math.round(b.fw * T), bd = Math.round(b.fd * T), h = Math.round(b.h * T);
+    // Roof lifted by h above the footprint; the black front wall spans the lift.
+    var ry = by - h;
+    ctx.setColor(b.roof === 'stack' ? '#000000' : '#FFFFFF'); ctx.fillRect(bx, ry, bw, bd);
+    ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(bx, ry, bw, bd); ctx.setLineWidth(1);
+    roofPattern(ctx, b.roof, bx, ry, bw, bd);
+    if (h > 0) {
+      ctx.fillRect(bx, by + bd - h, bw, h);
+      wallPattern(ctx, b.wall, bx, by + bd - h, bw, h, T, v);
+    }
+    if (b.mast) ctx.fillRect(bx + Math.floor(bw / 2) - 1, ry - Math.round(T * 0.25), 2, Math.round(T * 0.25) + Math.floor(bd / 2));
+    if (b.smoke) drawSmoke(ctx, bx + Math.floor(bw / 2), ry, T);
+  }
+}
+
+function drawTree(ctx, s, cx, base, rad) {
+  stipple(ctx, cx + 1, base - Math.round(rad * 0.6), Math.round(rad * 1.4), Math.round(rad * 0.8));
+  ctx.fillRect(cx - 1, base - rad, 2, rad);
+  ctx.fillCircle(cx, base - rad * 1.7, rad);
+  ctx.setColor('#FFFFFF'); ctx.fillCircle(cx - Math.floor(rad / 3), base - rad * 2, Math.max(1, Math.floor(rad / 3))); ctx.setColor('#000000');
+}
+
+function drawTrees(ctx, s, x, y, T, v, count) {
+  var rad = Math.max(3, Math.round(T * 0.13));
+  var spots = [[0.28, 0.48], [0.7, 0.4], [0.5, 0.86], [0.2, 0.9], [0.82, 0.82]];
+  for (var i = 0; i < count; i++) {
+    var sp = spots[(i + v) % spots.length];
+    drawTree(ctx, s, Math.round(x + sp[0] * T), Math.round(y + sp[1] * T), rad);
+  }
+}
+
+function drawPark(ctx, s, c, r, x, y, T) {
+  var v = hash(c, r);
+  // Paths join neighbouring park cells
+  ctx.setColor('#000000');
+  var m = Math.floor(T / 2);
+  for (var dx = x + 3; dx < x + T - 3; dx += 6) ctx.fillRect(dx, y + m, 3, 2);
+  if ((v & 3) === 0) {
+    ctx.setLineWidth(2); ctx.drawCircle(x + m, y + m, Math.round(T * 0.18)); ctx.setLineWidth(1);
+    drawTrees(ctx, s, x, y, T, v, 1);
+  } else drawTrees(ctx, s, x, y, T, v, 3);
+}
+
+function drawLot(ctx, kind, x, y, T) {
+  // Zoned but empty: corner brackets and the zone letter
+  var m = Math.round(T * 0.14), l = Math.round(T * 0.18), x1 = x + m, y1 = y + m, x2 = x + T - m, y2 = y + T - m;
+  ctx.setColor('#000000');
+  ctx.fillRect(x1, y1, l, 2); ctx.fillRect(x1, y1, 2, l);
+  ctx.fillRect(x2 - l, y1, l, 2); ctx.fillRect(x2 - 2, y1, 2, l);
+  ctx.fillRect(x1, y2 - 2, l, 2); ctx.fillRect(x1, y2 - l, 2, l);
+  ctx.fillRect(x2 - l, y2 - 2, l, 2); ctx.fillRect(x2 - 2, y2 - l, 2, l);
+  ctx.setFont(FONT.small, 'bold');
+  var t = kind === K_RES ? 'H' : kind === K_COM ? 'S' : 'I', tm = ctx.measureText(t);
+  ctx.fillText(t, x + Math.floor((T - tm.width) / 2), y + Math.floor((T - tm.height) / 2));
+}
+
+function drawMap(ctx, env, s) {
+  var T = L.T, x0 = L.mapX, y0 = L.mapY;
+  ctx.setColor('#FFFFFF'); ctx.fillRect(x0, y0, L.mapW, L.mapH);
+  ctx.clip(x0, y0, L.mapW, L.mapH);
+  var c, r, x, y;
+  for (r = 0; r < L.vr; r++) for (c = 0; c < L.vc; c++) {
+    drawGround(ctx, s, s.camX + c, s.camY + r, x0 + c * T, y0 + r * T, T);
+  }
+  for (r = 0; r < L.vr; r++) for (c = 0; c < L.vc; c++) {
+    var wc = s.camX + c, wr = s.camY + r;
+    if (s.kind[idx(wc, wr)] === K_ROAD) drawRoad(ctx, s, wc, wr, x0 + c * T, y0 + r * T, T);
+  }
+  // Corner ticks on open land help aim a drag
+  ctx.setColor('#000000');
+  for (r = 1; r < L.vr; r++) for (c = 1; c < L.vc; c++) {
+    var k0 = s.kind[idx(s.camX + c, s.camY + r)];
+    if (k0 === K_EMPTY && s.terrain[idx(s.camX + c, s.camY + r)] === G_GRASS) ctx.fillRect(x0 + c * T - 1, y0 + r * T - 1, 2, 2);
+  }
+  // Objects row by row (and two rows below the view: towers reach up into it)
+  for (r = 0; r < L.vr + 2; r++) for (c = 0; c < L.vc; c++) {
+    var mc = s.camX + c, mr = s.camY + r;
+    if (!inMap(mc, mr)) continue;
+    var i = idx(mc, mr), k = s.kind[i];
+    x = x0 + c * T; y = y0 + r * T;
+    if (k === K_RES || k === K_COM || k === K_IND) {
+      if (s.lvl[i] > 0) drawBuilding(ctx, s, k, s.lvl[i], x, y, T, hash(mc, mr));
+      else if (r < L.vr) drawLot(ctx, k, x, y, T);
+    } else if (k === K_PARK) drawPark(ctx, s, mc, mr, x, y, T);
+    else if (k === K_EMPTY && s.terrain[i] === G_FOREST) drawTrees(ctx, s, x, y, T, hash(mc, mr), 2 + (hash(mc, mr) & 1));
+  }
+  drawPreview(ctx, s);
+  ctx.unclip();
+  ctx.setColor('#000000'); ctx.setLineWidth(3); ctx.strokeRect(x0, y0, L.mapW, L.mapH); ctx.setLineWidth(1);
+}
+
+// Live drag preview (set by onInput while a finger builds)
+var _drag = null;
+function drawPreview(ctx, s) {
+  if (!_drag) return;
+  var T = L.T, cells = dragCells(s.tool, _drag.a, _drag.b);
+  ctx.setColor('#000000');
+  if (s.tool === TOOL_ROAD) {
+    ctx.setLineWidth(3);
+    for (var i = 0; i < cells.length; i++) {
+      var x = L.mapX + (cells[i].c - s.camX) * T, y = L.mapY + (cells[i].r - s.camY) * T;
+      ctx.strokeRect(x + 3, y + 3, T - 6, T - 6);
+    }
+    ctx.setLineWidth(1);
+  } else {
+    var c0 = Math.min(_drag.a.c, _drag.b.c), r0 = Math.min(_drag.a.r, _drag.b.r);
+    var rx = L.mapX + (c0 - s.camX) * T, ry = L.mapY + (r0 - s.camY) * T;
+    var rw = (Math.abs(_drag.a.c - _drag.b.c) + 1) * T, rh = (Math.abs(_drag.a.r - _drag.b.r) + 1) * T;
+    ctx.setLineWidth(4); ctx.strokeRect(rx + 2, ry + 2, rw - 4, rh - 4); ctx.setLineWidth(1);
+    ctx.setColor('#FFFFFF'); ctx.setLineWidth(2); ctx.strokeRect(rx + 6, ry + 6, rw - 12, rh - 12); ctx.setLineWidth(1);
+    ctx.setColor('#000000');
+  }
+  var pc = previewCost(s, s.tool, cells);
+  var lbl = pc.n + (s.tool === TOOL_DOZE ? ' to clear' : s.tool === TOOL_ROAD ? ' road' : ' lots') + '  $' + fmt(pc.cost);
+  ctx.setFont(FONT.body, 'bold');
+  var tm = ctx.measureText(lbl), last = cells[cells.length - 1];
+  var lx = clamp(L.mapX + (last.c - s.camX) * T + T, L.mapX + 4, L.mapX + L.mapW - tm.width - 20);
+  var ly = clamp(L.mapY + (last.r - s.camY) * T - tm.height - 18, L.mapY + 4, L.mapY + L.mapH - tm.height - 16);
+  ctx.setColor(pc.cost > s.money ? '#FFFFFF' : '#000000');
+  ctx.fillRoundRect(lx, ly, tm.width + 16, tm.height + 10, 6);
+  ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(lx, ly, tm.width + 16, tm.height + 10); ctx.setLineWidth(1);
+  ctx.setColor(pc.cost > s.money ? '#000000' : '#FFFFFF');
+  ctx.fillText(lbl, lx + 8, ly + 5);
+  ctx.setColor('#000000');
+}
+
+// ── Drawing: overview (whole map, tap to jump) ──────────────────────────
+function overviewGeom() {
+  var o = Math.floor(Math.min(L.mapW, L.mapH) / COLS);
+  return { o: o, x: L.mapX + Math.floor((L.mapW - o * COLS) / 2), y: L.mapY + Math.floor((L.mapH - o * ROWS) / 2) };
+}
+function drawOverview(ctx, env, s) {
+  var G = overviewGeom(), o = G.o;
+  ctx.setColor('#FFFFFF'); ctx.fillRect(L.mapX, L.mapY, L.mapW, L.mapH);
+  ctx.setColor('#000000');
+  for (var r = 0; r < ROWS; r++) for (var c = 0; c < COLS; c++) {
+    var i = idx(c, r), x = G.x + c * o, y = G.y + r * o, k = s.kind[i], g = s.terrain[i];
+    if (k === K_ROAD) ctx.fillRect(x, y, o, o);
+    else if (k === K_RES || k === K_COM || k === K_IND) {
+      var lv = s.lvl[i], q = lv === 0 ? 3 : Math.round(o * (0.35 + lv * 0.2));
+      if (lv === 0) ctx.fillRect(x + (o >> 1) - 1, y + (o >> 1) - 1, 3, 3);
+      else if (k === K_COM) { ctx.setLineWidth(2); ctx.strokeRect(x + ((o - q) >> 1), y + ((o - q) >> 1), q, q); ctx.setLineWidth(1); }
+      else if (k === K_IND) ctx.fillPolygon([x + 1, y + o - 1, x + o - 1, y + o - 1, x + o - 1, y + o - q]);
+      else ctx.fillRect(x + ((o - q) >> 1), y + ((o - q) >> 1), q, q);
+    } else if (k === K_PARK || g === G_FOREST) ctx.fillCircle(x + o / 2, y + o / 2, Math.max(2, o * 0.28));
+    else if (g === G_WATER) { ctx.fillRect(x, y + (o >> 2), o, 1); ctx.fillRect(x, y + 3 * (o >> 2), o, 1); }
+    else if (g === G_HILL) ctx.fillPolygon([x + 2, y + o - 2, x + o / 2, y + 2, x + o - 2, y + o - 2]);
+  }
+  ctx.setLineWidth(4);
+  ctx.strokeRect(G.x + s.camX * o, G.y + s.camY * o, L.vc * o, L.vr * o);
+  ctx.setLineWidth(3); ctx.strokeRect(G.x - 2, G.y - 2, o * COLS + 4, o * ROWS + 4); ctx.setLineWidth(1);
+  env.hitZone(L.mapX, L.mapY, L.mapW, L.mapH, 'ov_map');
+}
+
+// ── Chrome ──────────────────────────────────────────────────────────────
+function drawPerson(ctx, x, y, sz) {
+  ctx.fillCircle(x + sz / 2, y + sz * 0.26, sz * 0.2);
+  ctx.fillPolygon([x + sz * 0.18, y + sz, x + sz * 0.28, y + sz * 0.5, x + sz * 0.72, y + sz * 0.5, x + sz * 0.82, y + sz]);
+}
+
+function drawTop(ctx, env, s, a) {
+  var slot = {}, cy;
+  drawHeader(ctx, env, 'Paper City', { titleReserveOnly: true, titleSlot: slot,
+                                       actions: [{ icon: 'menu', id: 'menu' }] });
+  if (slot.y == null) cy = PAD / 2 + FONT.body / 2 + 2;
+  else cy = slot.y + slot.h / 2;
+  // Money, people, year centred in the title band
+  ctx.setFont(FONT.body, 'bold');
+  var is = FONT.body, money = '$' + fmt(s.money), pop = fmt(a.pop), yr = String(s.year);
+  var wM = ctx.measureText(money).width, wP = ctx.measureText(pop).width, wY = ctx.measureText(yr).width, g = GAP * 3;
+  var tot = wM + g + is + 4 + wP + g + wY, x = Math.floor((env.w - tot) / 2);
+  var th = ctx.measureText(money).height, ty = Math.round(cy - th / 2);
+  ctx.setColor('#000000');
+  ctx.fillText(money, x, ty); x += wM + g;
+  drawPerson(ctx, x, Math.round(cy - is / 2), is); x += is + 4;
+  ctx.fillText(pop, x, ty); x += wP + g;
+  ctx.fillText(yr, x, ty);
+}
+
+function drawToolGlyph(ctx, t, x, y, sz) {
+  var m = Math.round(sz * 0.12);
+  if (t === TOOL_LOOK) {
+    var r = Math.round(sz * 0.24), cx = x + Math.round(sz * 0.42), cy = y + Math.round(sz * 0.42);
+    ctx.setLineWidth(3); ctx.drawCircle(cx, cy, r);
+    ctx.drawLine(cx + r * 0.7, cy + r * 0.7, x + sz - m, y + sz - m); ctx.setLineWidth(1);
+  } else if (t === TOOL_ROAD) {
+    var rh = Math.round(sz * 0.36), ry = y + Math.round((sz - rh) / 2);
+    ctx.fillRect(x + 2, ry, sz - 4, rh);
+    return 'road';
+  } else if (t === 2) {
+    var bw = sz - m * 2, roofH = Math.round(sz * 0.36), by = y + m + roofH;
+    ctx.fillPolygon([x + m - 2, by, x + sz / 2, y + m, x + sz - m + 2, by]);
+    ctx.fillRect(x + m + 3, by, bw - 6, sz - m - (by - y));
+  } else if (t === 3) {
+    ctx.fillRect(x + m, y + m + 4, sz - m * 2, sz - m * 2 - 4);
+    return 'shop';
+  } else if (t === 4) {
+    var base = y + Math.round(sz * 0.5);
+    ctx.fillRect(x + m, base, sz - m * 2, sz - m - (base - y));
+    ctx.fillRect(x + sz - m - Math.round(sz * 0.2), y + m, Math.round(sz * 0.14), base - y - m);
+    var tw = Math.floor((sz - m * 2 - Math.round(sz * 0.24)) / 2);
+    for (var k = 0; k < 2; k++) ctx.fillPolygon([x + m + k * tw, base, x + m + (k + 1) * tw, base - Math.round(sz * 0.18), x + m + (k + 1) * tw, base]);
+  } else if (t === 5) {
+    var tr = Math.round(sz * 0.26);
+    ctx.fillCircle(x + sz / 2, y + m + tr, tr);
+    ctx.fillRect(x + sz / 2 - 2, y + m + tr, 4, sz - m * 2 - tr);
+  } else if (t === TOOL_DOZE) {
+    ctx.setLineWidth(4);
+    ctx.drawLine(x + m, y + m, x + sz - m, y + sz - m);
+    ctx.drawLine(x + sz - m, y + m, x + m, y + sz - m);
+    ctx.setLineWidth(1);
+  }
+  return null;
 }
 
 function drawToolbar(ctx, env, s) {
-  // Inside the page margins like the map and status line (it used to run
-  // edge to edge). Adjacent buttons share an edge: a 4-up bar with gaps
-  // between would cost the labels width they do not have at 600px.
-  var btnCount = 4;
-  var x0 = PAD, barW = env.w - PAD * 2;
-  var btnW = Math.floor(barW / btnCount);
-  // BUILD — opens tool popup, shows current build tool
-  drawBuildButton(ctx, env, s, x0, TOOLBAR_Y, btnW, TOOLBAR_H, s.menu === 'build');
-  // INFO — direct-select INSPECT tool (no popup); also the pan/inspect mode
-  drawBigButton(ctx, env, 'Info',
-    x0 + btnW, TOOLBAR_Y, btnW, TOOLBAR_H, 'info',
-    { emphasized: s.tool === TOOL_INSPECT });
-  // GAME — opens AUTO/NEW popup
-  drawBigButton(ctx, env,
-    s.autoTick ? 'Game \u2022 auto' : 'Game',
-    x0 + 2 * btnW, TOOLBAR_Y, btnW, TOOLBAR_H, 'game',
-    { emphasized: s.menu === 'game' });
-  // TURN — one-tap NEXT YR / RESTART
-  drawBigButton(ctx, env,
-    s.gameOver ? 'Restart' : 'Next year ▶',
-    x0 + 3 * btnW, TOOLBAR_Y, barW - 3 * btnW, TOOLBAR_H, 'nextyear',
-    { emphasized: !s.gameOver });
-}
-
-function drawBuildButton(ctx, env, s, x, y, w, h, open) {
-  var pressed = pressing(env, x, y, w, h);
-  var inv = open !== pressed;
-  if (inv) {
-    ctx.setColor('#000000'); ctx.fillRect(x, y, w, h);
-  } else {
-    ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
-    ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
-  }
-  // Show the active build tool (or last-used when INFO is current)
-  var btool = (s.tool !== TOOL_INSPECT) ? s.tool : (s.buildTool || TOOL_ROAD);
-  // Glyph and label were 38px at fixed offsets (y+4, y+h-18) sized for an 80px
-  // bar; once the toolbar scaled, the label fell out of the button.
-  ctx.setFont(FONT.small);
-  var lblH = FONT.small + GAP;
-  var glyphSz = clamp(h - lblH - GAP, 24, 64);
-  drawToolGlyph(ctx, btool,
-    x + Math.floor((w - glyphSz) / 2),
-    y + Math.floor((h - lblH - glyphSz) / 2),
-    glyphSz, inv);
-  ctx.setColor(inv ? '#FFFFFF' : '#000000');
-  var lbl = TOOL_LABEL[btool];
-  var lm = ctx.measureText(lbl);
-  ctx.fillText(lbl, x + Math.floor((w - lm.width) / 2), y + h - lblH);
-  ctx.setColor('#000000');
-  env.hitZone(x, y, w, h, 'build');
-}
-
-// 4x2 popup grid of all 7 tools + CLOSE. Overlays the bottom of the map.
-function drawBuildPopup(ctx, env, s) {
-  var pX = PAD;
-  var pW = env.w - PAD * 2;
-  // Rows match the toolbar (a fixed 80px with a 38px glyph and the label at
-  // rowH-18 overflowed every cell once FONT.small scaled up).
-  var rowH = TOOLBAR_H;
-  var rows = 2;
-  var pH = rowH * rows;
-  var pY = TOOLBAR_Y - pH - 4;
-
-  // Frame
-  ctx.setColor('#FFFFFF');
-  ctx.fillRect(pX - 4, pY - 4, pW + 8, pH + 8);
-  ctx.setColor('#000000');
-  ctx.setLineWidth(3);
-  ctx.strokeRect(pX - 4, pY - 4, pW + 8, pH + 8);
-  ctx.setLineWidth(1);
-
-  var cols = 4;
-  var gap = 4;
-  var btnW = Math.floor((pW - (cols - 1) * gap) / cols);
-
-  // 6 build tools + CLOSE (INFO/INSPECT has its own top-level button)
-  for (var i = 0; i < 7; i++) {
-    var col = i % cols;
-    var row = Math.floor(i / cols);
-    var bx = pX + col * (btnW + gap);
-    var by = pY + row * rowH;
-
-    if (i === 6) {
-      drawBigButton(ctx, env, 'Close', bx, by, btnW, rowH, 'popup_close');
-      continue;
+  var n = TOOLS.length, x0 = GAP, w = env.w - GAP * 2, y = L.tbY, h = L.tbH;
+  for (var i = 0; i < n; i++) {
+    var bx = x0 + Math.floor(w * i / n), bw = x0 + Math.floor(w * (i + 1) / n) - bx;
+    var inv = (s.tool === i) !== pressing(env, bx, y, bw, h);
+    ctx.setColor(inv ? '#000000' : '#FFFFFF'); ctx.fillRect(bx, y, bw, h);
+    ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(bx, y, bw, h); ctx.setLineWidth(1);
+    ctx.setFont(FONT.small, s.tool === i ? 'bold' : undefined);
+    var lbl = TOOLS[i].label, lh = FONT.small + GAP;
+    var gs = clamp(h - lh - GAP * 2, 20, 56), gx = bx + Math.floor((bw - gs) / 2), gy = y + GAP;
+    var fg = inv ? '#FFFFFF' : '#000000', bg = inv ? '#000000' : '#FFFFFF';
+    ctx.setColor(fg);
+    var extra = drawToolGlyph(ctx, i, gx, gy, gs);
+    if (extra === 'road') {
+      ctx.setColor(bg);
+      for (var dx = gx + 4; dx < gx + gs - 4; dx += 8) ctx.fillRect(dx, gy + Math.floor(gs / 2) - 1, 4, 2);
+    } else if (extra === 'shop') {
+      ctx.setColor(bg);
+      var m = Math.round(gs * 0.12), aw = Math.max(3, Math.floor((gs - m * 2) / 6));
+      for (var ax = gx + m; ax < gx + gs - m; ax += aw * 2) ctx.fillRect(ax, gy + m + 4, aw, Math.round(gs * 0.18));
+      ctx.fillRect(gx + Math.round(gs * 0.4), gy + Math.round(gs * 0.55), Math.round(gs * 0.2), gs - m - Math.round(gs * 0.55));
     }
-
-    var selected = (s.tool === i);
-    var pressed = pressing(env, bx, by, btnW, rowH);
-    var inv = selected !== pressed;
-    if (inv) {
-      ctx.setColor('#000000'); ctx.fillRect(bx, by, btnW, rowH);
-    } else {
-      ctx.setColor('#FFFFFF'); ctx.fillRect(bx, by, btnW, rowH);
-      ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(bx, by, btnW, rowH); ctx.setLineWidth(1);
-    }
-    ctx.setFont(FONT.small);
-    var lblH = FONT.small + GAP;
-    var glyphSz = clamp(rowH - lblH - GAP, 24, 64);
-    drawToolGlyph(ctx, i, bx + Math.floor((btnW - glyphSz) / 2),
-                  by + Math.floor((rowH - lblH - glyphSz) / 2), glyphSz, inv);
-    ctx.setColor(inv ? '#FFFFFF' : '#000000');
-    var lbl = TOOL_LABEL[i];
-    var lm = ctx.measureText(lbl);
-    ctx.fillText(lbl, bx + Math.floor((btnW - lm.width) / 2), by + rowH - lblH);
+    ctx.setColor(fg);
+    var lt = truncateText(ctx, lbl, bw - 4), tm = ctx.measureText(lt);
+    ctx.fillText(lt, bx + Math.floor((bw - tm.width) / 2), y + h - lh);
     ctx.setColor('#000000');
-    env.hitZone(bx, by, btnW, rowH, 'popup_tool_' + i);
+    env.hitZone(bx, y, bw, h, 'tool_' + i);
   }
 }
 
-// Single-row game popup: AUTO toggle, NEW (two-tap confirm), CLOSE.
-function drawGamePopup(ctx, env, s) {
-  var pX = PAD;
-  var pW = env.w - PAD * 2;
-  var rowH = TOOLBAR_H;
-  var pY = TOOLBAR_Y - rowH - 4;
-
-  ctx.setColor('#FFFFFF');
-  ctx.fillRect(pX - 4, pY - 4, pW + 8, rowH + 8);
+function drawDemand(ctx, x, y, w, h, a) {
+  var labels = ['H', 'S', 'I'], d = [a.dR, a.dC, a.dI];
+  ctx.setFont(FONT.small, 'bold');
+  var lh = FONT.small + 2, zone = h - lh - 4, mid = y + Math.floor(zone / 2) + 2, half = Math.floor(zone / 2) - 2;
+  var bw = Math.floor((w - 8) / 3) - 6;
   ctx.setColor('#000000');
-  ctx.setLineWidth(3);
-  ctx.strokeRect(pX - 4, pY - 4, pW + 8, rowH + 8);
-  ctx.setLineWidth(1);
-
-  var cols = 3;
-  var gap = 4;
-  var btnW = Math.floor((pW - (cols - 1) * gap) / cols);
-
-  drawBigButton(ctx, env,
-    'Auto ' + (s.autoTick ? 'on' : 'off'),
-    pX, pY, btnW, rowH, 'popup_auto',
-    { emphasized: !!s.autoTick });
-
-  var armed = s.confirmNew && (env.system.time - s.confirmNew < 3000);
-  drawBigButton(ctx, env,
-    armed ? 'Confirm new' : 'New city',
-    pX + (btnW + gap), pY, btnW, rowH, 'popup_new',
-    { emphasized: !!armed });
-
-  drawBigButton(ctx, env, 'Close',
-    pX + 2 * (btnW + gap), pY, btnW, rowH, 'popup_close');
+  ctx.fillRect(x, mid - 1, w, 2);
+  for (var i = 0; i < 3; i++) {
+    var bx = x + 4 + i * (bw + 6) + 3, bh = Math.round(Math.abs(d[i]) * half);
+    if (d[i] >= 0) ctx.fillRect(bx, mid - bh, bw, bh);
+    else { ctx.setLineWidth(2); ctx.strokeRect(bx, mid, bw, Math.max(2, bh)); ctx.setLineWidth(1); }
+    var tm = ctx.measureText(labels[i]);
+    ctx.fillText(labels[i], bx + Math.floor((bw - tm.width) / 2), y + h - lh);
+  }
 }
 
-function drawBigButton(ctx, env, label, x, y, w, h, id, opts) {
-  opts = opts || {};
-  var pressed = pressing(env, x, y, w, h);
-  var emphasized = !!opts.emphasized;
-  var inv = emphasized !== pressed;
-  if (inv) {
-    ctx.setColor('#000000'); ctx.fillRect(x, y, w, h);
-    ctx.setColor('#FFFFFF');
-  } else {
-    ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
-    ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
+function drawBottom(ctx, env, s, a) {
+  var y = L.brY, h = L.brH, dw = uiPx(env, 84), bw = uiPx(env, 150);
+  drawDemand(ctx, GAP, y, dw, h, a);
+  var bx = env.w - GAP - bw;
+  var label = s.gameOver ? 'New city' : s.auto ? 'Pause ❚❚' : 'Next ▶';
+  var inv = !pressing(env, bx, y, bw, h);
+  ctx.setColor('#000000');
+  if (inv) ctx.fillRoundRect(bx, y, bw, h, 8);
+  else { ctx.setLineWidth(2); ctx.strokeRect(bx, y, bw, h); ctx.setLineWidth(1); }
+  ctx.setColor(inv ? '#FFFFFF' : '#000000');
+  ctx.setFont(FONT.body, 'bold');
+  var tm = ctx.measureText(label);
+  ctx.fillText(label, bx + Math.floor((bw - tm.width) / 2), y + Math.floor((h - tm.height) / 2));
+  env.hitZone(bx, y, bw, h, 'next');
+  // Message: up to two lines between the meter and the button
+  ctx.setColor('#000000'); ctx.setFont(FONT.small);
+  var mx = GAP + dw + GAP * 2, mw = bx - GAP * 2 - mx;
+  var lines = wrapText(ctx, s.msg || '', mw), lh = FONT.small + 4;
+  var nl = Math.min(lines.length, Math.max(1, Math.floor(h / lh)));
+  var ty = y + Math.floor((h - nl * lh) / 2);
+  for (var i = 0; i < nl; i++) {
+    var t = lines[i];
+    if (i === nl - 1 && lines.length > nl) t = truncateText(ctx, t + ' ' + lines.slice(nl).join(' '), mw);
+    ctx.fillText(t, mx, ty + i * lh);
   }
-  ctx.setFont(FONT.body, emphasized ? 'bold' : undefined);
-  var lm = ctx.measureText(label);
-  ctx.fillText(label,
-    x + Math.floor((w - lm.width) / 2),
-    y + Math.floor((h - lm.height) / 2));
+}
+
+function sheetButton(ctx, env, label, x, y, w, h, id, on, size) {
+  var inv = !!on !== pressing(env, x, y, w, h);
+  ctx.setColor(inv ? '#000000' : '#FFFFFF'); ctx.fillRect(x, y, w, h);
+  ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
+  ctx.setColor(inv ? '#FFFFFF' : '#000000'); ctx.setFont(size || FONT.body, 'bold');
+  var tm = ctx.measureText(label);
+  ctx.fillText(label, x + Math.floor((w - tm.width) / 2), y + Math.floor((h - tm.height) / 2));
   ctx.setColor('#000000');
   env.hitZone(x, y, w, h, id);
 }
 
-function drawStatusStrip(ctx, env, stats) {
-  var s = env.state;
-  ctx.setFont(FONT.small);
-  ctx.setColor('#000000');
-  var netN = stats.income - stats.expense;
-  var netStr = (netN >= 0 ? '+$' : '-$') + Math.abs(netN) + '/yr';
-  ctx.fillText('Net ' + netStr + '   Jobs ' + stats.jobs + '   Roads ' + stats.roads,
-    PAD, STATUS_Y);
-  var msg = s.message || '';
-  var msgT = truncateText(ctx, msg, env.w - PAD * 2);
-  // Was a flat 22px apart, which overlapped once FONT.small grew.
-  ctx.fillText(msgT, PAD, STATUS_Y + FONT.small + Math.floor(GAP / 2));
-}
-
-function inspectInfo(s, r, c) {
-  var v = s.tiles[idx(r, c)];
-  if (v === T_EMPTY) {
-    var g = s.terrain[idx(r, c)];
-    var ttype = g === G_WATER ? 'Water' : g === G_MOUNTAIN ? 'Mountain' : 'Grass';
-    var hints = g === G_WATER ? ['Roads here cost 5x (bridge).', 'Zones not buildable.']
-              : g === G_MOUNTAIN ? ['Nothing buildable here.']
-              : ['Empty grass. Build anything.'];
-    return { title: ttype + ' (' + r + ',' + c + ')', lines: hints };
-  }
-  if (v === T_ROAD) {
-    var onWater = s.terrain[idx(r, c)] === G_WATER;
-    return { title: 'Road (' + r + ',' + c + ')',
-             lines: [onWater ? 'Bridge over water.' : 'Road tile.',
-                     'Upkeep: $' + (onWater ? 2 : 1) + '/yr'] };
-  }
-  var o = zoneOrigin(s, r, c);
-  var ov = s.tiles[idx(o.r, o.c)];
-  var sz = s.sizes[idx(o.r, o.c)] || 2;
-  var mult = zoneScale(sz);
-  var hdr = sz + 'x' + sz + ' (' + o.r + ',' + o.c + ')';
-  if (ov === T_RES) {
-    var hasRoad = adjRoadBlock(s, o.r, o.c, sz);
-    var hasJobs = nearTypeBlock(s, o.r, o.c, sz, T_COM, 3) || nearTypeBlock(s, o.r, o.c, sz, T_IND, 3);
-    var hasPark = nearTypeBlock(s, o.r, o.c, sz, T_PARK, 2);
-    var hasWater = nearWaterBlock(s, o.r, o.c, sz);
-    var lines = ['Active: ' + (hasRoad ? 'yes' : 'no')];
-    if (!hasRoad) lines.push('Needs adjacent road.');
-    else {
-      var pop = Math.round((hasJobs ? (240 + (hasPark ? 30 : 0) + (hasWater ? 20 : 0)) : 60) * mult);
-      lines.push('Population: ' + pop);
-      if (!hasJobs) lines.push('No jobs within 3 (huge boost).');
-      if (hasPark) lines.push('+park bonus.');
-      if (hasWater) lines.push('+riverside bonus.');
-    }
-    return { title: 'Residential ' + hdr, lines: lines };
-  }
-  if (ov === T_COM) {
-    var hasRoad2 = adjRoadBlock(s, o.r, o.c, sz);
-    var hasRes = nearTypeBlock(s, o.r, o.c, sz, T_RES, 3);
-    var active2 = hasRoad2 && hasRes;
-    var lines2 = ['Active: ' + (active2 ? 'yes' : 'no')];
-    if (!hasRoad2) lines2.push('Needs adjacent road.');
-    if (!hasRes)   lines2.push('Needs RES within 3.');
-    if (active2) {
-      lines2.push('Income: $' + Math.round(32 * mult) + '/yr');
-      lines2.push('Jobs: ' + Math.round(80 * mult));
-    }
-    return { title: 'Commercial ' + hdr, lines: lines2 };
-  }
-  if (ov === T_IND) {
-    var hasRoad3 = adjRoadBlock(s, o.r, o.c, sz);
-    var lines3 = ['Active: ' + (hasRoad3 ? 'yes' : 'no')];
-    if (!hasRoad3) lines3.push('Needs adjacent road.');
-    if (hasRoad3) {
-      lines3.push('Income: $' + Math.round(20 * mult) + '/yr');
-      lines3.push('Jobs: ' + Math.round(120 * mult));
-      lines3.push('Pollution: -' + Math.max(1, Math.round(mult) * 3) + ' hap');
-    }
-    return { title: 'Industrial ' + hdr, lines: lines3 };
-  }
-  if (ov === T_PARK) {
-    return { title: 'Park ' + hdr,
-             lines: ['+4 happiness', 'Upkeep: $' + Math.max(1, Math.round(mult)) + '/yr',
-                     'Boosts adjacent RES.'] };
-  }
-  return { title: 'Tile', lines: ['Unknown.'] };
-}
-
-function drawInspectorPopover(ctx, env, s) {
-  var ins = s.inspect;
-  if (!ins) return;
-  var info = inspectInfo(s, ins.r, ins.c);
-  if (!info) return;
-
-  var pw = 420, ph = 320;
-  var px = Math.floor((env.w - pw) / 2);
-  var py = MAP_Y + Math.floor((MAP_VH - ph) / 2);
-
-  ctx.setColor('#FFFFFF');
-  ctx.fillRect(px, py, pw, ph);
-  ctx.setColor('#000000');
-  ctx.setLineWidth(3);
-  ctx.strokeRect(px, py, pw, ph);
-  ctx.setLineWidth(1);
-
-  // Close button — 72×72 in top-right corner
-  var xz = 72;
-  ctx.setColor('#000000');
-  ctx.fillRect(px + pw - xz, py, xz, xz);
-  ctx.setColor('#FFFFFF');
-  drawIcon(ctx, 'close', px + pw - xz + 16, py + 16, 40, 40);
-  ctx.setColor('#000000');
-  env.hitZone(px + pw - xz, py, xz, xz, 'inspect_close');
-
+function drawMenu(ctx, env, s, a) {
+  var rowH = L.tbH, pad = GAP * 2, x = GAP, w = env.w - GAP * 2;
+  var h = rowH * 2 + pad * 3 + FONT.small + GAP, y = L.tbY - GAP - h;
+  ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
+  ctx.setColor('#000000'); ctx.setLineWidth(3); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
+  var ix = x + pad, iw = w - pad * 2, ry = y + pad;
+  // Row 1: tax with − / +, and the yearly budget
+  var m = income(s, a);
+  var bw = Math.floor(iw / 4);
+  sheetButton(ctx, env, '−', ix, ry, bw, rowH, 'tax_down', false, FONT.title * 2);
+  sheetButton(ctx, env, '+', ix + iw - bw, ry, bw, rowH, 'tax_up', false, FONT.title * 2);
   ctx.setFont(FONT.title, 'bold');
-  ctx.fillText(info.title, px + 16, py + 16);
-
-  ctx.setFont(FONT.body);
-  var ly = py + 80;
-  for (var i = 0; i < info.lines.length; i++) {
-    var lt = truncateText(ctx, info.lines[i], pw - xz - 24);
-    ctx.fillText(lt, px + 16, ly);
-    ly += 28;
-  }
-
+  var tt = 'Tax ' + s.tax + '%', tm = ctx.measureText(tt);
+  ctx.fillText(tt, ix + Math.floor((iw - tm.width) / 2), ry + Math.floor(rowH / 2) - tm.height);
   ctx.setFont(FONT.small);
-  ctx.fillText('Tap a tile or X to close.', px + 16, py + ph - 24);
+  var bt = (m.net >= 0 ? '+$' : '-$') + fmt(Math.abs(m.net)) + '/yr', bm = ctx.measureText(bt);
+  ctx.fillText(bt, ix + Math.floor((iw - bm.width) / 2), ry + Math.floor(rowH / 2) + 4);
+  ry += rowH + pad;
+  var cw = Math.floor((iw - GAP * 2) / 3);
+  var armed = s.confirmNew && env.system.time - s.confirmNew < 3000;
+  sheetButton(ctx, env, s.auto ? 'Auto on' : 'Auto off', ix, ry, cw, rowH, 'auto', s.auto);
+  sheetButton(ctx, env, 'Overview', ix + cw + GAP, ry, cw, rowH, 'overview');
+  sheetButton(ctx, env, armed ? 'Sure?' : 'New city', ix + (cw + GAP) * 2, ry, iw - (cw + GAP) * 2, rowH, 'newcity', armed);
+  ctx.setFont(FONT.small);
+  ctx.fillText(truncateText(ctx, rankOf(a.pop) + ' · ' + fmt(a.jobs) + ' jobs · ' + 'tax raises money, lowers demand', iw), ix, ry + rowH + GAP);
 }
 
-function handlePan(env, s) {
-  // Swipe and drag-pan are reserved for INSPECT mode so that build tools can
-  // use drag for placement without the map scrolling out from under the finger.
-  if (s.tool !== TOOL_INSPECT) return;
-
-  var SWIPE_STEP = 4;
-  var sw = env.input.swipe;
-  if (sw && sw.active) {
-    if      (sw.dir === 'up')    s.viewY = clamp(s.viewY + SWIPE_STEP, 0, ROWS - VR);
-    else if (sw.dir === 'down')  s.viewY = clamp(s.viewY - SWIPE_STEP, 0, ROWS - VR);
-    else if (sw.dir === 'left')  s.viewX = clamp(s.viewX + SWIPE_STEP, 0, COLS - VC);
-    else if (sw.dir === 'right') s.viewX = clamp(s.viewX - SWIPE_STEP, 0, COLS - VC);
+function inspectLines(s, a, c, r) {
+  var i = idx(c, r), k = s.kind[i], g = s.terrain[i];
+  var where = ' (' + c + ',' + r + ')';
+  if (k === K_EMPTY) {
+    if (g === G_WATER) return ['Water' + where, 'Roads cross it as bridges ($' + BRIDGE_COST + ').', 'Raises land value within 2.'];
+    if (g === G_HILL) return ['Hills' + where, 'Nothing can be built here.'];
+    if (g === G_FOREST) return ['Woods' + where, 'Zoning clears the trees.', 'Raises value of lots next to it.'];
+    return ['Open land' + where, 'Land value ' + landValue(a, c, r) + '.', hasAccess(a, c, r) ? 'Near a road: zone it.' : 'No road within 2 yet.'];
   }
+  if (k === K_ROAD) return [(g === G_WATER ? 'Bridge' : 'Road') + where, 'Upkeep $' + (g === G_WATER ? 4 : 1) + '/yr.', 'Lots within 2 cells can develop.'];
+  if (k === K_PARK) return ['Park' + where, 'Upkeep $2/yr.', 'Raises land value within 2.'];
+  var lv = landValue(a, c, r), lvl = s.lvl[i], acc = hasAccess(a, c, r);
+  var d = k === K_RES ? a.dR : k === K_COM ? a.dC : a.dI;
+  var cap = capLevel(k, lv, a.pop);
+  var out = [KIND_NAME[k] + ': ' + LEVEL_NAME[k][lvl] + where,
+             'Land value ' + lv + (k === K_IND ? '' : ' (allows level ' + cap + ')') + '.'];
+  if (!acc) out.push('No road within 2 cells: will not grow.');
+  else if (d <= 0) out.push('Demand is ' + (d < -0.25 ? 'falling' : 'flat') + '.');
+  else if (lvl >= cap) out.push(k === K_IND ? 'Grows as population rises.' : 'Raise value (parks, water) to grow.');
+  else out.push('Demand is rising: may grow next year.');
+  if (k !== K_IND && a.smoke(c, r, 3) > 0) out.push('Industry nearby lowers its value.');
+  return out;
+}
 
-  var d = env.input.drag;
-  if (!d) return;
-  if (d.active &&
-      d.startX >= MAP_X && d.startX < MAP_X + MAP_VW &&
-      d.startY >= MAP_Y && d.startY < MAP_Y + MAP_VH) {
-    var anchor = env.scratch('panAnchor');
-    if (!anchor) {
-      anchor = { viewX: s.viewX, viewY: s.viewY };
-      env.scratch('panAnchor', anchor);
+function drawInspector(ctx, env, s, a) {
+  var lines = inspectLines(s, a, s.inspect.c, s.inspect.r);
+  var lh = FONT.body + 8, h = PAD + FONT.title + GAP + (lines.length - 1) * lh + PAD;
+  var x = L.mapX + GAP, w = L.mapW - GAP * 2, y = L.mapY + L.mapH - GAP - h;
+  // Keep the card off the inspected cell
+  var cellY = L.mapY + (s.inspect.r - s.camY) * L.T;
+  if (cellY + L.T > y) y = L.mapY + GAP;
+  ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
+  ctx.setColor('#000000'); ctx.setLineWidth(3); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
+  ctx.setFont(FONT.title, 'bold');
+  ctx.fillText(truncateText(ctx, lines[0], w - PAD * 2), x + PAD, y + PAD);
+  ctx.setFont(FONT.body);
+  for (var i = 1; i < lines.length; i++) ctx.fillText(truncateText(ctx, lines[i], w - PAD * 2), x + PAD, y + PAD + FONT.title + GAP + (i - 1) * lh);
+  // Mark the cell
+  var cx = L.mapX + (s.inspect.c - s.camX) * L.T, cyy = L.mapY + (s.inspect.r - s.camY) * L.T;
+  ctx.setLineWidth(4); ctx.strokeRect(cx, cyy, L.T, L.T); ctx.setLineWidth(1);
+}
+
+// ── Widget ──────────────────────────────────────────────────────────────
+var _pan = null, _gesture = -1;
+
+function render(ctx, env, s) {
+  layout(env);
+  clampCam(s);
+  var a = analyze(s);
+  ctx.clear('#FFFFFF');
+  drawTop(ctx, env, s, a);
+  if (s.overview) drawOverview(ctx, env, s);
+  else {
+    drawMap(ctx, env, s);
+    env.hitZone(L.mapX, L.mapY, L.mapW, L.mapH, 'map');
+    if (s.inspect && !s.menu) drawInspector(ctx, env, s, a);
+  }
+  drawToolbar(ctx, env, s);
+  drawBottom(ctx, env, s, a);
+  if (s.menu) drawMenu(ctx, env, s, a);
+}
+
+function selectTool(s, t) {
+  s.tool = t; s.menu = null; s.overview = false;
+  if (t !== TOOL_LOOK) s.inspect = null;
+  s.msg = t === TOOL_LOOK ? 'Look: drag to move around, tap a cell for details.'
+        : t === TOOL_ROAD ? 'Road: drag a path. Lots within 2 cells of a road can grow.'
+        : t === TOOL_DOZE ? 'Clear: drag over anything to remove it.'
+        : TOOLS[t].label + ': drag a rectangle to zone it ($' + TOOLS[t].cost + '/lot).';
+}
+
+function advance(s) {
+  if (s.gameOver) { newCity(s, (Date.now() ^ s.seed) >>> 0); return; }
+  nextYear(s);
+}
+
+function handle(env, s) {
+  var inp = env.input, hit = inp.hit, d = inp.drag;
+  if (inp.key === 'Escape' || hit === 'back_btn') {
+    if (_drag) { _drag = null; return claimed(); }
+    if (s.menu || s.inspect || s.overview) { s.menu = null; s.inspect = null; s.overview = false; return claimed(); }
+    return true;
+  }
+  if (hit) {
+    if (hit.indexOf('tool_') === 0) { selectTool(s, parseInt(hit.slice(5), 10)); return true; }
+    if (hit === 'menu') { s.menu = s.menu ? null : 'menu'; s.inspect = null; return true; }
+    if (hit === 'next') { s.menu = null; if (s.auto) { s.auto = false; s.msg = 'Paused.'; } else advance(s); return true; }
+    if (hit === 'tax_down' || hit === 'tax_up') { s.tax = clamp(s.tax + (hit === 'tax_up' ? 1 : -1), 0, 20); return true; }
+    if (hit === 'auto') { s.auto = !s.auto; s.lastAuto = env.system.time; s.menu = null; s.msg = s.auto ? 'Years pass on their own. Tap Pause to stop.' : 'Paused.'; return true; }
+    if (hit === 'overview') { s.overview = true; s.menu = null; s.msg = 'Tap anywhere to jump there.'; return true; }
+    if (hit === 'newcity') {
+      if (s.confirmNew && env.system.time - s.confirmNew < 3000) { newCity(s, (Date.now() ^ s.seed) >>> 0); }
+      else { s.confirmNew = env.system.time; }
+      return true;
     }
-    var dx = d.x - d.startX;
-    var dy = d.y - d.startY;
-    s.viewX = clamp(anchor.viewX - Math.round(dx / TILE), 0, COLS - VC);
-    s.viewY = clamp(anchor.viewY - Math.round(dy / TILE), 0, ROWS - VR);
+    if (hit === 'ov_map') {
+      var G = overviewGeom();
+      s.camX = Math.floor((inp.touch.x - G.x) / G.o - L.vc / 2);
+      s.camY = Math.floor((inp.touch.y - G.y) / G.o - L.vr / 2);
+      clampCam(s); s.overview = false; s.msg = '';
+      return true;
+    }
   }
-  if (d.ended) {
-    env.scratch('panAnchor', null);
+  if (s.menu && (hit === 'map' || (d && (d.active || d.ended)))) { if (hit === 'map') s.menu = null; return true; }
+  if (s.overview) return false;
+
+  var gid = inp.touch && inp.touch.gestureId;
+  // Drags on the map: pan with Look, build with everything else
+  if (d && (d.active || d.ended) && inMapRect(d.startX, d.startY)) {
+    if (s.tool === TOOL_LOOK) {
+      if (!_pan || _pan.g !== gid) _pan = { g: gid, x: s.camX, y: s.camY };
+      s.camX = _pan.x - Math.round((d.x - d.startX) / L.T);
+      s.camY = _pan.y - Math.round((d.y - d.startY) / L.T);
+      clampCam(s);
+      if (d.ended) _pan = null;
+      return true;
+    }
+    if (s.gameOver) return false;
+    _drag = { a: cellAt(s, d.startX, d.startY), b: cellAt(s, d.x, d.y) };
+    if (d.ended) {
+      if (_gesture !== gid) { _gesture = gid; applyTool(s, s.tool, dragCells(s.tool, _drag.a, _drag.b)); }
+      _drag = null;
+    }
+    return true;
   }
+  if (hit === 'map') {
+    var cell = cellAt(s, inp.touch.x, inp.touch.y);
+    if (s.tool === TOOL_LOOK) {
+      s.inspect = (s.inspect && s.inspect.c === cell.c && s.inspect.r === cell.r) ? null : cell;
+    } else if (!s.gameOver && _gesture !== gid) {
+      _gesture = gid; applyTool(s, s.tool, [cell]);
+    }
+    return true;
+  }
+  // Keys: 1-7 tools, arrows pan, Enter/space next year, a auto, m overview
+  var k = inp.key, t = inp.text || '';
+  if (t >= '1' && t <= '7') { selectTool(s, t.charCodeAt(0) - 49); return true; }
+  if (k === 'ArrowUp') { s.camY -= 2; clampCam(s); return true; }
+  if (k === 'ArrowDown') { s.camY += 2; clampCam(s); return true; }
+  if (k === 'ArrowLeft') { s.camX -= 2; clampCam(s); return true; }
+  if (k === 'ArrowRight') { s.camX += 2; clampCam(s); return true; }
+  if (k === 'Enter' || t === ' ') { advance(s); return true; }
+  if (t === 'a' || t === 'A') { s.auto = !s.auto; s.lastAuto = env.system.time; return true; }
+  if (t === 'm' || t === 'M') { s.overview = !s.overview; return true; }
+  return false;
 }
 
 module.exports = {
-  name: 'app.simcity',
-  params: {},
-
-  init: function(env) {
-    initState(env, {
-      tiles: null,
-      terrain: null,
-      sizes: null,
-      seed: 0,
-      money: 2500,
-      year: 1900,
-      pop: 0,
-      happiness: 50,
-      tool: TOOL_ROAD,
-      buildTool: TOOL_ROAD,
-      placeSize: 2,
-      message: 'Drag to build. Roads first, then zones.',
-      gameOver: false,
-      won: false,
-      viewX: 6,
-      viewY: 6,
-      autoTick: false,
-      lastAutoTick: 0,
-      inspect: null,
-      confirmNew: 0,
-      menu: null
-    });
-    if (!env.state.tiles || env.state.tiles.length !== ROWS * COLS) {
-      env.state.tiles = [];
-      for (var i = 0; i < ROWS * COLS; i++) env.state.tiles[i] = T_EMPTY;
-    }
-    if (!env.state.terrain || env.state.terrain.length !== ROWS * COLS) {
-      env.state.seed = (env.state.seed || 0) + Math.floor(Date.now() & 0x7fffffff);
-      env.state.terrain = generateTerrain(env.state.seed);
-    }
-    if (!env.state.sizes || env.state.sizes.length !== ROWS * COLS) {
-      env.state.sizes = [];
-      for (var j = 0; j < ROWS * COLS; j++) {
-        var vv = env.state.tiles[j];
-        env.state.sizes[j] = (vv >= T_RES && vv <= T_PARK) ? 2 : 0;
-      }
-    }
-    if (env.state.viewX == null) env.state.viewX = 6;
-    if (env.state.viewY == null) env.state.viewY = 6;
-    if (env.state.placeSize == null) env.state.placeSize = 2;
+  init: function (env) {
+    var s = env.state;
+    if (s.v !== SAVE_V || !s.kind || s.kind.length !== N) newCity(s, (Date.now() & 0x7fffffff) >>> 0);
+    s.menu = null; s.overview = false;
   },
 
-  // Input lives here; render() is draw-only. layoutScreen() runs first because
-  // tap/drag resolution depends on the same map geometry the drawing uses.
-  onInput: function(events, env) {
-    var self = this;
+  onInput: function (events, env) {
     return eachInputEvent(env, events, function (env) {
-      layoutScreen(env);
-      return self._handleInput(env);
+      layout(env);
+      return handle(env, env.state);
     });
   },
 
-  _handleInput: function(env) {
+  render: function (ctx, env) {
     var s = env.state;
-    var stats = computeStats(s);
-
-    // Closing the menu/inspector CLAIMS the Back (keep the screen); with
-    // nothing open we leave the event alone and the runtime pops for us.
-    if (env.input.key === 'Escape' || env.input.hit === 'back_btn') {
-      if (s.menu)         { s.menu = null; return claimed(); }
-      else if (s.inspect) { s.inspect = null; return claimed(); }
-      else                { return true; }
-    }
-
-    handlePan(env, s);
-    var hit = env.input.hit;
-    if (hit) {
-      if (hit === 'popup_close') {
-        s.menu = null;
-      } else if (hit === 'popup_auto') {
-        s.autoTick = !s.autoTick;
-        s.lastAutoTick = env.system.time;
-        s.message = 'Auto-tick ' + (s.autoTick ? 'ON (2s/turn)' : 'OFF') + '.';
-        s.menu = null;
-      } else if (hit === 'popup_new') {
-        var armed = s.confirmNew && (env.system.time - s.confirmNew < 3000);
-        if (armed) {
-          this._restart(env);
-          s.message = 'New city — fresh terrain, $2500.';
-          s.menu = null;
-        } else {
-          s.confirmNew = env.system.time;
-          s.message = 'Tap NEW again within 3s to confirm.';
-        }
-      } else if (hit.indexOf('popup_tool_') === 0) {
-        var newTool = parseInt(hit.slice(11));
-        s.tool = newTool;
-        if (newTool !== TOOL_INSPECT) s.buildTool = newTool;
-        if (s.tool !== TOOL_INSPECT) s.inspect = null;
-        s.menu = null;
-        s.message = TOOL_LABEL[s.tool] +
-          (isZoneTool(newTool)         ? ' — drag a rect to size 2-4.' :
-           newTool === TOOL_ROAD        ? ' — drag to lay a path.' :
-           newTool === TOOL_BULLDOZE    ? ' — drag/tap to clear.' :
-           newTool === TOOL_INSPECT     ? ' — tap tile, drag to pan.' : '');
-      } else if (hit === 'build') {
-        s.menu = s.menu === 'build' ? null : 'build';
-      } else if (hit === 'info') {
-        s.tool = TOOL_INSPECT;
-        s.menu = null;
-        s.message = 'Info — tap tile, drag to pan.';
-      } else if (hit === 'game') {
-        s.menu = s.menu === 'game' ? null : 'game';
-      } else if (hit === 'nextyear') {
-        if (s.gameOver) this._restart(env);
-        else            this._nextTurn(env, stats);
-      } else if (hit === 'inspect_close') {
-        s.inspect = null;
-      } else if (hit === 'map') {
-        // Tap on map: INSPECT mode handles tile inspection here.
-        // All other tools handled via drag.ended below.
-        if (s.tool === TOOL_INSPECT && !s.menu) {
-          var sc = cellAtScreen(env.input.touch.x, env.input.touch.y);
-          if (sc.r >= 0 && sc.r < VR && sc.c >= 0 && sc.c < VC) {
-            s.inspect = { r: s.viewY + sc.r, c: s.viewX + sc.c };
-          }
-        }
-      }
-    }
-
-    // Drag-based placement on release
-    var d = env.input.drag;
-    if (d && d.ended && dragInMap(d) && !s.menu && !s.gameOver) {
-      if (isZoneTool(s.tool)) {
-        var o = dragZoneOrigin(s, d);
-        this._placeZone(env, o.r, o.c, o.sz);
-      } else if (s.tool === TOOL_ROAD) {
-        this._placeRoadCells(env, dragLineCells(s, d));
-      } else if (s.tool === TOOL_BULLDOZE) {
-        this._bulldozeCells(env, dragLineCells(s, d));
-      }
-    }
-
-    // Keyboard. Digits and letters come through input.text -- the on-screen
-    // keyboard leaves input.key unset for them -- so matching on key made every
-    // tool hotkey, the auto-tick toggle and space-to-advance dead on Kindle.
-    // Arrows and Enter set key and were the only ones that worked.
-    var k = env.input.key;
-    var txt = env.input.text || '';
-    if      (txt === '1') { s.tool = TOOL_BULLDOZE; s.buildTool = TOOL_BULLDOZE; s.message = 'Bulldoze — drag to clear.'; }
-    else if (txt === '2') { s.tool = TOOL_ROAD;     s.buildTool = TOOL_ROAD;     s.message = 'Road — drag to lay path.'; }
-    else if (txt === '3') { s.tool = TOOL_RES;      s.buildTool = TOOL_RES;      s.message = 'Res — drag to size 2-4.'; }
-    else if (txt === '4') { s.tool = TOOL_COM;      s.buildTool = TOOL_COM;      s.message = 'Com — drag to size 2-4.'; }
-    else if (txt === '5') { s.tool = TOOL_IND;      s.buildTool = TOOL_IND;      s.message = 'Ind — drag to size 2-4.'; }
-    else if (txt === '6') { s.tool = TOOL_PARK;     s.buildTool = TOOL_PARK;     s.message = 'Park — drag to size 2-4.'; }
-    else if (txt === '7') { s.tool = TOOL_INSPECT;  s.message = 'Info — tap tile, drag to pan.'; }
-    else if (k === 'ArrowUp')    s.viewY = clamp(s.viewY - 2, 0, ROWS - VR);
-    else if (k === 'ArrowDown')  s.viewY = clamp(s.viewY + 2, 0, ROWS - VR);
-    else if (k === 'ArrowLeft')  s.viewX = clamp(s.viewX - 2, 0, COLS - VC);
-    else if (k === 'ArrowRight') s.viewX = clamp(s.viewX + 2, 0, COLS - VC);
-    else if (txt === 'a' || txt === 'A') {
-      s.autoTick = !s.autoTick;
-      s.lastAutoTick = env.system.time;
-      s.message = 'Auto-tick ' + (s.autoTick ? 'ON' : 'OFF') + '.';
-    }
-    else if (k === 'Enter' || txt === ' ') {
-      if (s.gameOver) this._restart(env);
-      else this._nextTurn(env, stats);
-    }
-    return true;
-  },
-
-  render: function(ctx, env) {
-    var s = env.state;
-    layoutScreen(env);
-
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    var stats = computeStats(s);
-    s.pop = stats.pop;
-    s.happiness = stats.happiness;
-
-    s.viewX = clamp(s.viewX, 0, COLS - VC);
-    s.viewY = clamp(s.viewY, 0, ROWS - VR);
-
-    drawCompactHeader(ctx, env, stats);
-    drawViewport(ctx, s);
-    drawDragPreview(ctx, env, s);
-    if (!s.gameOver) env.hitZone(MAP_X, MAP_Y, MAP_VW, MAP_VH, 'map');
-    drawToolbar(ctx, env, s);
-    drawStatusStrip(ctx, env, stats);
-
-    // Popups overlay above toolbar; inspector only when no menu is open
-    if      (s.menu === 'build') drawBuildPopup(ctx, env, s);
-    else if (s.menu === 'game')  drawGamePopup(ctx, env, s);
-    if (!s.menu && s.inspect)    drawInspectorPopover(ctx, env, s);
-
-    if (s.autoTick && !s.gameOver) {
+    if (s.auto && !s.gameOver) {
       env.timer(500);
-      var now = env.system.time;
-      if (!s.lastAutoTick || now - s.lastAutoTick >= 2000) {
-        s.lastAutoTick = now;
-        this._nextTurn(env, stats);
-      }
-    } else {
-      env.cancelTimers();
-    }
+      if (env.system.time - (s.lastAuto || 0) >= 2500) { s.lastAuto = env.system.time; nextYear(s); }
+    } else env.cancelTimers();
+    render(ctx, env, s);
   },
 
-  _placeZone: function(env, r0, c0, sz) {
-    var s = env.state;
-    if (s.gameOver) return;
-    var tool = s.tool;
-    if (!isZoneTool(tool)) return;
-    if (r0 + sz > ROWS) r0 = ROWS - sz;
-    if (c0 + sz > COLS) c0 = COLS - sz;
-    if (r0 < 0 || c0 < 0) return;
-    if (!blockClear(s, r0, c0, sz, false)) {
-      s.message = 'Need ' + sz + 'x' + sz + ' clear grass.';
-      return;
-    }
-    var cost = placeCost(tool, sz);
-    if (s.money < cost) { s.message = 'Need $' + cost + ' for ' + sz + 'x' + sz + '.'; return; }
-    var newTile = TOOL_TILE[tool];
-    s.tiles[idx(r0, c0)] = newTile;
-    s.sizes[idx(r0, c0)] = sz;
-    for (var dr = 0; dr < sz; dr++) {
-      for (var dc = 0; dc < sz; dc++) {
-        if (dr === 0 && dc === 0) continue;
-        s.tiles[idx(r0 + dr, c0 + dc)] = T_BLOCK;
-        s.sizes[idx(r0 + dr, c0 + dc)] = 0;
-      }
-    }
-    s.money -= cost;
-    s.message = 'Built ' + TOOL_LABEL[tool] + ' ' + sz + 'x' + sz + ' (-$' + cost + ').';
-  },
-
-  _placeRoadCells: function(env, cells) {
-    var s = env.state;
-    if (s.gameOver) return;
-    var placed = 0, totalCost = 0, bridges = 0, blocked = 0;
-    for (var i = 0; i < cells.length; i++) {
-      var r = cells[i].r, c = cells[i].c;
-      if (r < 0 || r >= ROWS || c < 0 || c >= COLS) continue;
-      var cur = s.tiles[idx(r, c)];
-      if (cur === T_ROAD) continue;
-      if (cur !== T_EMPTY) { blocked++; continue; }
-      var g = s.terrain[idx(r, c)];
-      if (g === G_MOUNTAIN) { blocked++; continue; }
-      var cellCost = (g === G_WATER) ? TOOL_COST_BASE[TOOL_ROAD] * 5 : TOOL_COST_BASE[TOOL_ROAD];
-      if (s.money < cellCost) break;
-      s.tiles[idx(r, c)] = T_ROAD;
-      s.money -= cellCost;
-      totalCost += cellCost;
-      placed++;
-      if (g === G_WATER) bridges++;
-    }
-    if (placed > 0) {
-      s.message = 'Built ' + placed + ' road' + (placed === 1 ? '' : 's') +
-        (bridges > 0 ? ' (' + bridges + ' bridge' + (bridges === 1 ? '' : 's') + ')' : '') +
-        ' (-$' + totalCost + ').';
-    } else if (blocked > 0) {
-      s.message = 'Blocked (occupied or mountains).';
-    } else {
-      s.message = 'Already road.';
-    }
-  },
-
-  _bulldozeCells: function(env, cells) {
-    var s = env.state;
-    if (s.gameOver) return;
-    var cleared = 0, totalCost = 0;
-    var seen = {};
-    var bcost = TOOL_COST_BASE[TOOL_BULLDOZE];
-    for (var i = 0; i < cells.length; i++) {
-      var r = cells[i].r, c = cells[i].c;
-      if (r < 0 || r >= ROWS || c < 0 || c >= COLS) continue;
-      var v = s.tiles[idx(r, c)];
-      if (v === T_EMPTY) continue;
-      if (s.money < bcost) break;
-      if (v === T_BLOCK || (v >= T_RES && v <= T_PARK)) {
-        var o = zoneOrigin(s, r, c);
-        var key = o.r + ',' + o.c;
-        if (seen[key]) continue;
-        seen[key] = true;
-        var osz = s.sizes[idx(o.r, o.c)] || 2;
-        for (var dr = 0; dr < osz; dr++) {
-          for (var dc = 0; dc < osz; dc++) {
-            if (o.r + dr < ROWS && o.c + dc < COLS) {
-              s.tiles[idx(o.r + dr, o.c + dc)] = T_EMPTY;
-            }
-          }
-        }
-        s.sizes[idx(o.r, o.c)] = 0;
-      } else {
-        s.tiles[idx(r, c)] = T_EMPTY;
-      }
-      s.money -= bcost;
-      totalCost += bcost;
-      cleared++;
-    }
-    if (cleared > 0) {
-      s.message = 'Cleared ' + cleared + ' tile' + (cleared === 1 ? '' : 's') + ' (-$' + totalCost + ').';
-    } else if (cells.length > 0) {
-      s.message = 'Nothing to clear.';
-    }
-  },
-
-  _nextTurn: function(env, stats) {
-    var s = env.state;
-    s.year += 1;
-    var net = stats.income - stats.expense;
-    s.money += net;
-    var bits = [(net >= 0 ? '+$' : '-$') + Math.abs(net), 'Pop ' + stats.pop];
-    if (s.money < 0) {
-      s.gameOver = true;
-      s.autoTick = false;
-      s.message = 'Bankrupt in ' + s.year + '! Tap Restart or New city.';
-      env.vibrate && env.vibrate(200);
-      return;
-    }
-    if (stats.pop >= 5000 && !s.won) {
-      s.won = true;
-      bits.push('METROPOLIS!');
-    }
-    s.message = s.year + ': ' + bits.join(', ');
-  },
-
-  _restart: function(env) {
-    var s = env.state;
-    s.tiles = [];
-    s.sizes = [];
-    for (var i = 0; i < ROWS * COLS; i++) {
-      s.tiles[i] = T_EMPTY;
-      s.sizes[i] = 0;
-    }
-    s.seed = Math.floor(Date.now() & 0x7fffffff);
-    s.terrain = generateTerrain(s.seed);
-    s.money = 2500;
-    s.year = 1900;
-    s.pop = 0;
-    s.happiness = 50;
-    s.tool = TOOL_ROAD;
-    s.buildTool = TOOL_ROAD;
-    s.placeSize = 2;
-    s.message = 'New city. Drag to build roads, then drag rects for zones.';
-    s.gameOver = false;
-    s.won = false;
-    s.viewX = 6;
-    s.viewY = 6;
-    s.autoTick = false;
-    s.inspect = null;
-    s.confirmNew = 0;
-    s.menu = null;
-  },
-
-  destroy: function(env) {}
+  destroy: function (env) { env.cancelTimers(); }
 };
