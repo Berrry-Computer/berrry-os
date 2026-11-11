@@ -290,19 +290,25 @@ function migrate(s) {
 }
 
 // ── World generation ─────────────────────────────────────────────────────
+// HoMM-style regions: the world is cut into ~12 zones (jittered Voronoi)
+// walled off by mountain, forest or river borders. Neighbouring zones meet
+// at one pass (a bridge on a river), and every pass is held by a guard
+// sized for the harder side. Inside a zone, mines, chests, shrines and dens
+// sit in small pockets whose only way in is blocked by their own guard.
+// Zones get tougher the more passes lie between them and home.
 function idx(c, r) { return r * WCOLS + c; }
 function inWorld(c, r) { return c >= 0 && r >= 0 && c < WCOLS && r < WROWS; }
-// Random walk painting `kind`; dir >= 0 biases the walk into a ridge/line.
-function walk(s, c, r, len, kind, dir) {
+// Random walk painting `kind` onto grass, never onto a protected cell.
+function walk(s, c, r, len, kind, dir, keep) {
   for (var k = 0; k < len; k++) {
-    if (inWorld(c, r)) s.map[idx(c, r)] = kind;
+    if (inWorld(c, r) && !keep[idx(c, r)] && s.map[idx(c, r)] === 0) s.map[idx(c, r)] = kind;
     var nb = hNeighbors(c, r), d = (dir >= 0 && rnd(s) % 10 < 7) ? dir : rnd(s) % 6;
     c = nb[d][0]; r = nb[d][1];
   }
 }
-// Cheapest path a -> b over terrain (grass 1, forest 3, water 4, rock 7;
-// existing road is cheap so branches join it). Returns cell indices.
-function roadPath(s, a, b) {
+// Cheapest path a -> b (grass 1, forest 3, water 4, rock 7, zone wall 400,
+// road 0.5 so branches join the network). Returns cell indices.
+function roadPath(s, a, b, wall) {
   var N = WCOLS * WROWS, dist = [], prev = [], done = [];
   for (var i = 0; i < N; i++) { dist.push(1e9); prev.push(-1); done.push(0); }
   var COST = [1, 3, 7, 4];
@@ -316,7 +322,7 @@ function roadPath(s, a, b) {
     for (var k = 0; k < 6; k++) {
       if (!inWorld(nb[k][0], nb[k][1])) continue;
       var v = idx(nb[k][0], nb[k][1]);
-      var w = s.road[v] ? 0.5 : COST[s.map[v]];
+      var w = s.road[v] ? 0.5 : (wall && wall[v] ? 400 : COST[s.map[v]]);
       if (ud + w < dist[v]) { dist[v] = ud + w; prev[v] = u; }
     }
   }
@@ -331,33 +337,6 @@ function carveRoad(s, path) {
     s.road[v] = s.map[v] === WATER ? BRIDGE : ROAD;
     s.map[v] = 0;
   }
-}
-function genWorld(s) {
-  var N = WCOLS * WROWS, i;
-  s.map = []; s.road = []; s.seen = [];
-  for (i = 0; i < N; i++) { s.map.push(0); s.road.push(0); s.seen.push(0); }
-  for (i = 0; i < 30; i++) walk(s, randInt(s, 0, WCOLS - 1), randInt(s, 0, WROWS - 1), randInt(s, 4, 11), TREE, -1);
-  for (i = 0; i < 11; i++) walk(s, randInt(s, 0, WCOLS - 1), randInt(s, 0, WROWS - 1), randInt(s, 4, 8), ROCK, rnd(s) % 6);
-  for (i = 0; i < 2; i++) walk(s, randInt(s, 2, WCOLS - 3), randInt(s, 4, WROWS - 5), randInt(s, 3, 6), WATER, -1);
-  for (i = 0; i < 2; i++) { // rivers: meander top to bottom
-    var c = randInt(s, 5 + i * 10, 12 + i * 10), r = 0;
-    while (r < WROWS) {
-      s.map[idx(c, r)] = WATER;
-      var m = rnd(s) % 10;
-      if (m < 1 && c > 1) c--; else if (m < 2 && c < WCOLS - 2) c++; else r++;
-    }
-  }
-  s.home = { c: 2, r: WROWS - 3 };
-  var keep = { c: WCOLS - 3, r: 2 };
-  [s.home, keep].forEach(function (p) {
-    for (var rr = p.r - 2; rr <= p.r + 2; rr++) for (var cc = p.c - 3; cc <= p.c + 3; cc++)
-      if (inWorld(cc, rr) && hDist(p.c, p.r, cc, rr) <= 2) s.map[idx(cc, rr)] = 0;
-  });
-  var H = idx(s.home.c, s.home.r);
-  carveRoad(s, roadPath(s, H, idx(keep.c, keep.r)));
-  carveRoad(s, roadPath(s, H, idx(WCOLS - 3, WROWS - 4)));
-  carveRoad(s, roadPath(s, idx(3, 3), idx(Math.floor(WCOLS / 2), Math.floor(WROWS / 2))));
-  return keep;
 }
 // Cells reachable on foot from home (objects only go where you can walk).
 function reachable(s) {
@@ -375,49 +354,225 @@ function reachable(s) {
   }
   return out;
 }
-var POOLS = [[C_CUT, C_ARCH], [C_WOLF, C_ARCH, C_GOLEM], [C_GOLEM, C_WOLF, C_MAGE], [C_MAGE, C_GOLEM, C_DRAGON]];
-function populate(s, keep) {
-  var cells = reachable(s), far = hDist(s.home.c, s.home.r, keep.c, keep.r);
-  function frac(c, r) { return Math.min(1.1, hDist(s.home.c, s.home.r, c, r) / far); }
-  function free(c, r, gap) {
-    if (hDist(c, r, s.home.c, s.home.r) < 3 || hDist(c, r, keep.c, keep.r) < 2) return false;
-    for (var i = 0; i < s.objs.length; i++) if (hDist(c, r, s.objs[i].c, s.objs[i].r) < gap) return false;
-    return true;
+
+var ZC = 3, ZR = 4; // zone grid (jittered)
+function genWorld(s) {
+  var N = WCOLS * WROWS, i, c, r;
+  s.map = []; s.road = []; s.seen = [];
+  for (i = 0; i < N; i++) { s.map.push(0); s.road.push(0); s.seen.push(0); }
+  // 1. zone seeds + Voronoi (hex distance)
+  var seeds = [];
+  for (var zr = 0; zr < ZR; zr++) for (var zc = 0; zc < ZC; zc++) {
+    var cw = WCOLS / ZC, ch = WROWS / ZR;
+    seeds.push({ c: Math.floor(zc * cw + cw * 0.25 + rnd(s) % Math.max(1, Math.floor(cw * 0.5))),
+                 r: Math.floor(zr * ch + ch * 0.25 + rnd(s) % Math.max(1, Math.floor(ch * 0.5))) });
   }
-  function place(n, gap, make, onRoad) {
-    for (var tries = 0; n > 0 && tries < 600; tries++) {
-      var v = cells[rnd(s) % cells.length], c = v % WCOLS, r = Math.floor(v / WCOLS);
-      if (onRoad && !s.road[v]) continue;
-      if (!free(c, r, gap)) continue;
-      var o = make(c, r, frac(c, r)); o.c = c; o.r = r; s.objs.push(o); n--;
+  var zone = [];
+  for (r = 0; r < WROWS; r++) for (c = 0; c < WCOLS; c++) {
+    var best = 0, bd = 1e9;
+    for (i = 0; i < seeds.length; i++) { var d = hDist(c, r, seeds[i].c, seeds[i].r) + (rnd(s) % 3) * 0.3; if (d < bd) { bd = d; best = i; } }
+    zone.push(best);
+  }
+  var Z = seeds.length;
+  // 2. borders: cells touching another zone; one terrain per zone pair
+  var pairType = {}, wall = [], border = {};
+  for (i = 0; i < N; i++) wall.push(0);
+  function pkey(a, b) { return a < b ? a + ',' + b : b + ',' + a; }
+  for (r = 0; r < WROWS; r++) for (c = 0; c < WCOLS; c++) {
+    var v = idx(c, r), nb = hNeighbors(c, r);
+    for (var k = 0; k < 6; k++) {
+      if (!inWorld(nb[k][0], nb[k][1])) continue;
+      var u = idx(nb[k][0], nb[k][1]);
+      if (zone[u] === zone[v]) continue;
+      var key = pkey(zone[u], zone[v]);
+      if (!pairType[key]) { var t = rnd(s) % 10; pairType[key] = t < 5 ? ROCK : (t < 8 ? TREE : WATER); }
+      wall[v] = 1; s.map[v] = pairType[key];
+      (border[key] = border[key] || []).push([v, u]);
     }
   }
-  function mon(c, r, t) {
-    var pool = POOLS[Math.min(3, Math.floor(t * 4))], cid = pool[rnd(s) % pool.length];
+  // 3. home and keep zones, then zone depth = passes from home
+  var homeZ = zone[idx(2, WROWS - 3)], keepZ = zone[idx(WCOLS - 3, 2)];
+  s.home = { c: seeds[homeZ].c, r: seeds[homeZ].r };
+  var keep = { c: seeds[keepZ].c, r: seeds[keepZ].r };
+  var adj = []; for (i = 0; i < Z; i++) adj.push([]);
+  for (var key2 in border) { var ab = key2.split(','); adj[+ab[0]].push(+ab[1]); adj[+ab[1]].push(+ab[0]); }
+  var depth = []; for (i = 0; i < Z; i++) depth.push(-1);
+  depth[homeZ] = 0; var q = [homeZ];
+  while (q.length) { var zz = q.shift(); for (k = 0; k < adj[zz].length; k++) if (depth[adj[zz][k]] < 0) { depth[adj[zz][k]] = depth[zz] + 1; q.push(adj[zz][k]); } }
+  var maxD = 1; for (i = 0; i < Z; i++) maxD = Math.max(maxD, depth[i]);
+  // 4. passes: every zone gets one toward home (its BFS parent), plus about a
+  //    third of the other borders; the rest stay solid walls.
+  var treeEdge = {};
+  for (i = 0; i < Z; i++) if (depth[i] > 0) {
+    var par = -1;
+    for (k = 0; k < adj[i].length; k++) if (depth[adj[i][k]] === depth[i] - 1 && (par < 0 || rnd(s) % 2)) par = adj[i][k];
+    if (par >= 0) treeEdge[pkey(i, par)] = 1;
+  }
+  var keepCell = []; for (i = 0; i < N; i++) keepCell.push(0);
+  var gates = [];
+  for (var key3 in border) {
+    var list = border[key3];
+    if (list.length < 2 || (!treeEdge[key3] && rnd(s) % 3)) continue;
+    var pick = list[Math.floor(list.length / 2 + (rnd(s) % Math.max(1, Math.floor(list.length / 3))) - list.length / 6)] || list[0];
+    var ga = pick[0], gb = pick[1], water = pairType[key3] === WATER;
+    [ga, gb].forEach(function (g) {
+      s.map[g] = 0; wall[g] = 0; if (water) s.road[g] = BRIDGE;
+      keepCell[g] = 1;
+      var nb2 = hNeighbors(g % WCOLS, Math.floor(g / WCOLS));
+      for (var m = 0; m < 6; m++) if (inWorld(nb2[m][0], nb2[m][1]) && !wall[idx(nb2[m][0], nb2[m][1])]) keepCell[idx(nb2[m][0], nb2[m][1])] = 1;
+    });
+    var zA = zone[ga], zB = zone[gb];
+    // the guard stands on the harder side of the pass
+    var hard = depth[zA] >= depth[zB] ? ga : gb;
+    gates.push({ cell: hard, t: Math.max(depth[zA], depth[zB]) / maxD });
+  }
+  // 5. clear around home/keep, decorate zone interiors lightly
+  [s.home, keep].forEach(function (p) {
+    for (var rr = p.r - 2; rr <= p.r + 2; rr++) for (var cc = p.c - 3; cc <= p.c + 3; cc++)
+      if (inWorld(cc, rr) && hDist(p.c, p.r, cc, rr) <= 2 && !wall[idx(cc, rr)]) { keepCell[idx(cc, rr)] = 1; s.map[idx(cc, rr)] = 0; }
+  });
+  for (i = 0; i < Z * 3; i++) {
+    var sz2 = seeds[rnd(s) % Z], kind = [TREE, TREE, ROCK, WATER][rnd(s) % 4];
+    walk(s, sz2.c + randInt(s, -3, 3), sz2.r + randInt(s, -3, 3), randInt(s, 2, 5), kind, -1, keepCell);
+  }
+  // 6. roads: home -> keep through the passes, plus a spur into every zone
+  var H = idx(s.home.c, s.home.r);
+  carveRoad(s, roadPath(s, H, idx(keep.c, keep.r), wall));
+  for (i = 0; i < Z; i++) if (i !== homeZ && i !== keepZ && rnd(s) % 3) carveRoad(s, roadPath(s, idx(seeds[i].c, seeds[i].r), H, wall));
+  _gen = { zone: zone, depth: depth, maxD: maxD, seeds: seeds, gates: gates, wall: wall, keepCell: keepCell, homeZ: homeZ, keepZ: keepZ };
+  return keep;
+}
+var _gen = null; // generation scratch shared by genWorld -> populate (not saved)
+
+var POOLS = [[C_CUT, C_ARCH], [C_WOLF, C_ARCH, C_GOLEM], [C_GOLEM, C_WOLF, C_MAGE], [C_MAGE, C_GOLEM, C_DRAGON]];
+function populate(s, keep) {
+  var G = _gen, N = WCOLS * WROWS;
+  var arts = ART_IDS.slice();
+  for (var ai = arts.length - 1; ai > 0; ai--) { var aj = rnd(s) % (ai + 1), tmp = arts[ai]; arts[ai] = arts[aj]; arts[aj] = tmp; }
+  function mon(t, art) {
+    var pool = POOLS[Math.min(3, Math.floor(t * 3.99))], cid = pool[rnd(s) % pool.length];
     var budget = 50 + t * t * 1100 + randInt(s, 0, 40);
     var o = { kind: 'mon', army: [{ cid: cid, count: Math.max(1, Math.round(budget / CR[cid].hp)) }],
               reward: { gold: Math.round((300 + t * 1300) / 50) * 50 } };
-    if (t > 0.55 && arts.length && rnd(s) % 2 === 0) o.reward.art = arts.pop();
+    if (art && arts.length) o.reward.art = arts.pop();
     return o;
   }
-  var arts = ART_IDS.slice();
-  for (var ai = arts.length - 1; ai > 0; ai--) { var aj = rnd(s) % (ai + 1), at = arts[ai]; arts[ai] = arts[aj]; arts[aj] = at; }
+  function tOf(v) { return G.depth[G.zone[v]] / G.maxD; }
+  function at(v) { for (var i = 0; i < s.objs.length; i++) if (idx(s.objs[i].c, s.objs[i].r) === v) return true; return false; }
+  function put(o, v) { o.c = v % WCOLS; o.r = Math.floor(v / WCOLS); s.objs.push(o); }
   s.objs = [];
   s.objs.push({ kind: 'enemy', c: keep.c, r: keep.r,
     army: [{ cid: C_ARCH, count: 20 }, { cid: C_WOLF, count: 14 }, { cid: C_GOLEM, count: 10 }, { cid: C_MAGE, count: 6 }, { cid: C_DRAGON, count: 2 }] });
-  s.objs.push({ kind: 'rival', c: keep.c - 1, r: keep.r + 2,
-    army: [{ cid: C_WOLF, count: 8 }, { cid: C_ARCH, count: 12 }, { cid: C_GOLEM, count: 4 }], reward: { gold: 1500 } });
-  place(7, 4, function () { return { kind: 'mine', owner: null }; });
-  place(2, 6, function () { return { kind: 'den' }; });
-  place(4, 5, function () { return { kind: 'shrine', used: false }; });
-  place(8, 3, mon, true);    // road guards
-  place(12, 2, mon);
-  place(7, 3, function (c, r, t) {
-    var o = { kind: 'chest', amt: Math.round((1000 + t * 1500) / 100) * 100 };
-    if (arts.length && rnd(s) % 3 === 0) o.art = arts.pop();
-    return o;
-  });
-  place(18, 2, function (c, r, t) { return { kind: 'gold', amt: Math.round((300 + t * 700) / 50) * 50 }; });
+  // pass guards
+  for (var g = 0; g < G.gates.length; g++) if (!at(G.gates[g].cell)) put(mon(Math.max(0.15, G.gates[g].t), G.gates[g].t > 0.7 && rnd(s) % 3 === 0), G.gates[g].cell);
+  // rival starts in the keep zone, next to the keep
+  var rnb = hNeighbors(keep.c, keep.r);
+  for (var ri = 0; ri < 6; ri++) { var rv = idx(rnb[ri][0], rnb[ri][1]); if (inWorld(rnb[ri][0], rnb[ri][1]) && s.map[rv] === 0 && !at(rv)) { put({ kind: 'rival', army: [{ cid: C_WOLF, count: 8 }, { cid: C_ARCH, count: 12 }, { cid: C_GOLEM, count: 4 }], reward: { gold: 1500 } }, rv); break; } }
+
+  // Path parent from home over walkable cells (fighters ignored): the cell
+  // you approach v from, where its guard will stand.
+  function approach() {
+    var prev = {}, q = [idx(s.home.c, s.home.r)];
+    prev[q[0]] = -1;
+    while (q.length) {
+      var u = q.shift(), nb = hNeighbors(u % WCOLS, Math.floor(u / WCOLS));
+      for (var k = 0; k < 6; k++) {
+        if (!inWorld(nb[k][0], nb[k][1])) continue;
+        var v = idx(nb[k][0], nb[k][1]);
+        if (prev[v] !== undefined || s.map[v] !== 0) continue;
+        prev[v] = u; q.push(v);
+      }
+    }
+    return prev;
+  }
+  // Everything that must stay reachable: home, keep's door, passes, objects.
+  function allReachable() {
+    var R = {}, cells = reachable(s);
+    for (var i = 0; i < cells.length; i++) R[cells[i]] = 1;
+    for (var j = 0; j < s.objs.length; j++) {
+      var o = s.objs[j], v = idx(o.c, o.r);
+      if (o.kind === 'enemy') { var ok = false, nb = hNeighbors(o.c, o.r); for (var k = 0; k < 6; k++) if (inWorld(nb[k][0], nb[k][1]) && R[idx(nb[k][0], nb[k][1])]) ok = true; if (!ok) return false; }
+      else if (!R[v]) return false;
+    }
+    return true;
+  }
+  // Wall a treasure into a pocket: every other open neighbour becomes forest
+  // or rock, so the only way in is the approach cell, where a guard stands.
+  // Reverted if it would cut anything off.
+  function pocket(v, from, t, art) {
+    var nb = hNeighbors(v % WCOLS, Math.floor(v / WCOLS)), changed = [];
+    for (var k = 0; k < 6; k++) {
+      if (!inWorld(nb[k][0], nb[k][1])) continue;
+      var u = idx(nb[k][0], nb[k][1]);
+      if (u === from || s.map[u] !== 0 || s.road[u] || G.keepCell[u] || at(u)) continue;
+      changed.push(u); s.map[u] = rnd(s) % 2 ? TREE : ROCK;
+    }
+    if (from < 0 || at(from) || G.keepCell[from] && s.road[from] === BRIDGE) { /* no guard spot */ }
+    else put(mon(Math.max(0.1, t), art), from);
+    if (!allReachable()) {
+      for (var i = 0; i < changed.length; i++) s.map[changed[i]] = 0;
+      if (s.objs.length && s.objs[s.objs.length - 1].c === from % WCOLS && s.objs[s.objs.length - 1].r === Math.floor(from / WCOLS)) {
+        s.objs.pop();
+        // no safe pocket: guard the treasure from its approach anyway
+        if (!at(from) && from >= 0) put(mon(Math.max(0.1, t), art), from);
+      }
+    }
+  }
+  // Candidate interior cells of a zone: walkable, off-road, not a pass, no object.
+  function spots(z) {
+    var cells = reachable(s), out = [];
+    for (var i = 0; i < cells.length; i++) {
+      var v = cells[i];
+      if (G.zone[v] !== z || s.road[v] || G.keepCell[v] || at(v)) continue;
+      if (hDist(v % WCOLS, Math.floor(v / WCOLS), s.home.c, s.home.r) < 3) continue;
+      out.push(v);
+    }
+    return out;
+  }
+  function guarded(o, z, t, art) {
+    var sp = spots(z);
+    for (var tries = 0; tries < 20 && sp.length; tries++) {
+      var v = sp[rnd(s) % sp.length], prev = approach(), from = prev[v];
+      if (from === undefined || from < 0 || at(from) || idx(s.home.c, s.home.r) === from) continue;
+      put(o, v); pocket(v, from, t, art); return true;
+    }
+    return false;
+  }
+  function loose(o, z) { var sp = spots(z); if (!sp.length) return; put(o, sp[rnd(s) % sp.length]); }
+
+  var order = [];
+  for (var z = 0; z < G.seeds.length; z++) order.push(z);
+  order.sort(function (a, b) { return G.depth[a] - G.depth[b]; });
+  var mines = 0, dens = 0, shrines = 0;
+  for (var oi = 0; oi < order.length; oi++) {
+    z = order[oi];
+    var t = G.depth[z] / G.maxD, home = z === G.homeZ;
+    if (home) { // starter zone: a free mine and some loose gold
+      loose({ kind: 'mine', owner: null }, z);
+      loose({ kind: 'gold', amt: 400 }, z); loose({ kind: 'gold', amt: 300 }, z);
+      continue;
+    }
+    if (mines < 7 && rnd(s) % 10 < 7) { guarded({ kind: 'mine', owner: null }, z, t, false); mines++; }
+    if (rnd(s) % 10 < 7) {
+      var ch = { kind: 'chest', amt: Math.round((1000 + t * 1500) / 100) * 100 };
+      if (t > 0.4 && arts.length && rnd(s) % 2 === 0) ch.art = arts.pop();
+      guarded(ch, z, t, false);
+    }
+    if (shrines < 5 && rnd(s) % 10 < 4) { guarded({ kind: 'shrine', used: false }, z, t * 0.8, false); shrines++; }
+    if (dens < 2 && G.depth[z] === 1) { guarded({ kind: 'den' }, z, t, false); dens++; }
+    loose({ kind: 'gold', amt: Math.round((300 + t * 700) / 50) * 50 }, z);
+    loose({ kind: 'gold', amt: Math.round((300 + t * 700) / 50) * 50 }, z);
+    if (rnd(s) % 2) { var wv = spots(z); if (wv.length) put(mon(t, t > 0.6 && rnd(s) % 2 === 0), wv[rnd(s) % wv.length]); } // a wanderer
+  }
+  // leftover artifacts: give them to the toughest pass guards
+  for (var gi = s.objs.length - 1; gi >= 0 && arts.length; gi--) {
+    var go = s.objs[gi];
+    if (go.kind === 'mon' && !go.reward.art && armyHp(go.army) > 500) go.reward.art = arts.pop();
+  }
+  var Rc = {}, rc = reachable(s);
+  for (var x = 0; x < rc.length; x++) Rc[rc[x]] = 1;
+  s.objs = s.objs.filter(function (o) { return o.kind !== 'mon' || Rc[idx(o.c, o.r)]; });
+  _gen = null;
 }
 
 function newGame(env) { newGameState(env.state, (Date.now() & 0x7fffffff) || 12345); }
@@ -637,8 +792,11 @@ function rivalTurn(s) {
   function passable(c, r) {
     if (terrainBlocked(s, c, r)) return false;
     if (c === s.home.c && r === s.home.r) return false;
+    if (c === h.c && r === h.r) return true;
     var oi = objAt(s, c, r);
-    return !(oi >= 0 && isFighter(s.objs[oi]) && s.objs[oi] !== R) || (c === h.c && r === h.r);
+    if (oi < 0 || s.objs[oi] === R) return true;
+    // neutral guards let the dark lord's rival slip past (it can't stop on them)
+    return !isFighter(s.objs[oi]) || s.objs[oi].kind === 'mon';
   }
   var start = R.r * WCOLS + R.c, q = [start];
   dist[start] = 0;
@@ -674,6 +832,8 @@ function rivalTurn(s) {
       s.battle.log = 'The rival hero attacks you!';
       return 'Ambush!';
     }
+    var gi = objAt(s, pc, pr);
+    if (gi >= 0 && s.objs[gi].kind === 'mon') { if (st >= Math.min(path.length, RIVAL_MP) - 1) break; continue; }
     R.c = pc; R.r = pr;
     var li = -1;
     for (var x = 0; x < s.objs.length; x++) if (s.objs[x] !== R && s.objs[x].c === pc && s.objs[x].r === pr) li = x;
@@ -1309,7 +1469,10 @@ function drawWorldScreen(ctx, env, s, W, H) {
   ctx.fillCircle(ht.x + hw / 2, ht.y + hh / 2, sz * 0.6);
   ctx.setColor('#FFFFFF'); ctx.fillCircle(ht.x + hw / 2, ht.y + hh / 2, sz * 0.3); ctx.setColor('#000000');
   // camera frame
-  var ML = mapL(env, s), a = topLeft(L, s.cam.c, s.cam.r);
+  var ML = mapL(env, s);
+  if (s.needFollow) { followHero(s, ML); s.needFollow = false; }
+  clampCam(s, ML);
+  var a = topLeft(L, s.cam.c, s.cam.r);
   ctx.setLineWidth(3); ctx.strokeRect(a.x, a.y, ML.visC * hw + hw / 2, (ML.visR - 1) * L.vrow + hh); ctx.setLineWidth(1);
   ctx.setFont(FONT.small);
   var bw = Math.floor((W - PAD * 2 - GAP) / 2);
