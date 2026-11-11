@@ -1708,23 +1708,33 @@ function textFieldHeight(ctx, text, w, opts) {
   return Math.max(48, n * lineH + 22);
 }
 
-// Placeholder (hint) text for an empty field. It must not read as typed
-// text, and e-ink rules out gray text, so the hint is black at REGULAR weight
-// (callers often leave the bold header face set) with a dotted underline --
-// typed text never has one. Returns the y the text was drawn at.
+// Placeholder (hint) text for an empty field, in gray so it can't read as
+// typed text. E-ink gets a darker gray: a light one dithers into a faint
+// smear there. Pass opts.env to pick the shade. Returns the y the text was
+// drawn at.
+function fieldPlaceholderColor(env) {
+  return isEinkSlow(env) ? '#666666' : '#9E9E9E';
+}
+
 function drawFieldPlaceholder(ctx, text, x, y, w, h, opts) {
   var size = (opts && opts.size) || Math.min(FONT.body, Math.max(FONT.small, Math.floor(h * 0.6)));
   ctx.setFont(size);
-  ctx.setColor('#000000');
+  ctx.setColor(fieldPlaceholderColor(opts && opts.env));
   var shown = truncateText(ctx, String(text), Math.max(1, w));
   var m = ctx.measureText(shown);
-  var dot = Math.max(2, Math.round(RULE));
-  // Center text + underline as one block.
-  var ty = (opts && opts.top != null) ? opts.top : y + Math.floor((h - m.height - dot) / 2);
+  var ty = (opts && opts.top != null) ? opts.top : y + Math.floor((h - m.height) / 2);
   ctx.fillText(shown, x, ty);
-  var uy = Math.min(y + h - dot - 1, ty + m.height + Math.max(1, Math.round(dot / 2)));
-  for (var dx = 0; dx + dot <= m.width; dx += dot * 3) ctx.fillRect(x + dx, uy, dot, dot);
+  ctx.setColor('#000000');
   return ty;
+}
+
+// Text caret: blinks at 500ms on LCD panels; steady on e-ink, where each
+// blink would be a visible panel refresh.
+function _caretVisible(env) {
+  return isEinkSlow(env) || Math.floor(Date.now() / 500) % 2 === 0;
+}
+function _caretTick(env) {
+  if (!isEinkSlow(env)) env.timer(500 - (Date.now() % 500) + 10);
 }
 
 function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
@@ -1790,8 +1800,11 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
     var mLineH = FONT.body + 8;
     var mMax = opts.maxLines || 6;
     var mH = ctx.measureText('M').height;
-    var topPad = 11;
     var lines = _fieldVisualLines(ctx, env, String(display), w - GAP * 2);
+    // Center the visible block of lines (glyph box of the last one, not its
+    // leading) so one line sits mid-field like the single-line path.
+    var shownLines = Math.max(1, Math.min(mMax, lines.length));
+    var topPad = Math.max(GAP, Math.floor((h - ((shownLines - 1) * mLineH + mH)) / 2));
     var caretLine = 0;
     for (var ci = 0; ci < lines.length; ci++) if (cursor >= lines[ci].start) caretLine = ci;
     // Cache destinations on adjacent visual rows, including offscreen rows.
@@ -1822,7 +1835,7 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
     caretLine -= firstLine;
     if (!display && placeholder && !focused) {
       if (isPressed) ctx.fillText(placeholder, x + GAP, y + Math.floor((h - mH) / 2));
-      else drawFieldPlaceholder(ctx, placeholder, x + GAP, y, w - GAP * 2, h);
+      else drawFieldPlaceholder(ctx, placeholder, x + GAP, y, w - GAP * 2, h, { env: env });
     } else {
       for (var li = 0; li < lines.length; li++) {
         drawSelectedLine(lines[li].start, lines[li].end, x + GAP, y + topPad + li * mLineH, mH);
@@ -1831,13 +1844,13 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
       }
     }
     if (focused && !isPressed && !selected) {
-      if (Math.floor(Date.now() / 500) % 2 === 0) {
+      if (_caretVisible(env)) {
         var prefix = display.slice(lines[caretLine].start, cursor);
         var cx = x + GAP + ctx.measureText(prefix).width + 1;
         var cy = y + topPad + caretLine * mLineH;
         ctx.fillRect(cx, cy, 2, mH);
       }
-      env.timer(500 - (Date.now() % 500) + 10);
+      _caretTick(env);
     }
     if (env.cache) env.cache('_fieldLayout:' + id, layout);
     if (isPressed) ctx.setColor('#000000');
@@ -1854,7 +1867,7 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   ctx.clip(x + GAP, y, iw, h);
   if (!display && placeholder && !focused) {
     if (isPressed) ctx.fillText(placeholder, x + GAP, textY);
-    else drawFieldPlaceholder(ctx, placeholder, x + GAP, y, iw, h);
+    else drawFieldPlaceholder(ctx, placeholder, x + GAP, y, iw, h, { env: env });
   } else {
     var dw = ctx.measureText(display).width;
     var cw = ctx.measureText(display.slice(0, cursor)).width;
@@ -1863,10 +1876,10 @@ function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
     saveLine({start:0, end:display.length}, x + GAP - off, textY, tm.height);
     if (selected) ctx.setColor('#000000');
     if (focused && !isPressed && !selected) {
-      if (Math.floor(Date.now() / 500) % 2 === 0) {
+      if (_caretVisible(env)) {
         ctx.fillRect(x + GAP + (cw - off) + 1, textY, 2, tm.height);
       }
-      env.timer(500 - (Date.now() % 500) + 10);
+      _caretTick(env);
     }
   }
   ctx.unclip();

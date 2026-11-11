@@ -886,6 +886,19 @@ module.exports = {
     if (jobsStripH) y = _drawJobsStrip(ctx, env, jobRows, jobsStripY);
     // contentY / contentH were computed above (identical to `y` here).
 
+    // The runner has one timer and the last env.timer() wins, so set ours
+    // before the page draws: a child that needs a faster tick (the agent
+    // prompt's caret blink) then overrides it for this frame.
+    // Dashboard agent status needs a live-ish pulse; other pages can tick at minute boundaries.
+    if (s.page === 0) {
+      env.timer(env.scratch('boxTrackFlashActive') ? 500 : 5000);
+    } else {
+      var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
+      env.timer(Math.max(1000, msToNextMin));
+    }
+    // A visible jobs strip carries positions and countdowns: keep it fresh.
+    if (jobsStripH) env.timer(1000);
+
     // ── Page content ──
     // Each page is an env.layer: drawn again only when its version (what it
     // shows) changes, otherwise its pixels and hit zones are replayed. On an
@@ -931,15 +944,6 @@ module.exports = {
     // ── Bottom navigation strip (chevrons + dots) ──
     this._drawNav(ctx, env, s.page, minPage, maxPage, navTop, STRIP_H);
 
-    // Dashboard agent status needs a live-ish pulse; other pages can tick at minute boundaries.
-    if (s.page === 0) {
-      env.timer(env.scratch('boxTrackFlashActive') ? 500 : 5000);
-    } else {
-      var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
-      env.timer(Math.max(1000, msToNextMin));
-    }
-    // A visible jobs strip carries positions and countdowns: keep it fresh.
-    if (jobsStripH) env.timer(1000);
   },
 
   _renderClaude: function(ctx, env, y, h) {

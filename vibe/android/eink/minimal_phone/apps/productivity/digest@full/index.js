@@ -301,9 +301,11 @@ module.exports = {
     env.hitZone(0, taskTop, W, Math.max(rowH, y - taskTop), 'dg_todo');
 
     // A sync in flight is the only thing that needs its own pulse; the home
-    // screen drives repaints otherwise.
+    // screen drives repaints otherwise. Embedded, never cancel: the runner has
+    // one timer slot, and cancelling it from the launcher's page kills the
+    // launcher's clock and a focused prompt's caret blink on the same frame.
     if (_syncing || _permState === 'unknown') env.timer(500);
-    else env.cancelTimers();
+    else if (!isEmbedded(env)) env.cancelTimers();
   },
 
   _drawEvents: function(ctx, env, agenda, now, y, maxRows, rowH) {

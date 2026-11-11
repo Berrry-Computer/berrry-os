@@ -22,7 +22,8 @@ function _firstTextFromContent(content) {
   if (Array.isArray(content)) {
     for (var i = 0; i < content.length; i++) {
       var b = content[i];
-      if (b && b.type === 'text' && typeof b.text === 'string') return b.text;
+      // Claude blocks are 'text'; Codex response_items use 'input_text'.
+      if (b && (b.type === 'text' || b.type === 'input_text') && typeof b.text === 'string') return b.text;
     }
   }
   return null;
@@ -77,6 +78,8 @@ function _extractCodexTitle(data) {
       if (!text || _isMetaContent(text)) continue;
       if (text.indexOf('<environment_context>') === 0) continue;
       if (text.indexOf('<permissions instructions>') === 0) continue;
+      if (text.indexOf('<user_instructions>') === 0) continue;
+      if (text.indexOf('# AGENTS.md instructions') === 0) continue;
       var first = _clipTitle(text);
       if (first) return first;
     } catch (e) {}
@@ -344,7 +347,8 @@ module.exports = {
     }
     env.scratch('codexSessionsError', null);
 
-    var titles = env.cache('codexTitles') || {};
+    // v2: titles cached before input_text parsing are stale '(codex session)'.
+    var titles = env.cache('codexTitles:v2') || {};
     var rolloutCount = 0;
     for (var yi = 0; yi < years.length; yi++) {
       if (!years[yi].isDir) continue;
@@ -388,7 +392,7 @@ module.exports = {
         }
       }
     }
-    env.cache('codexTitles', titles);
+    env.cache('codexTitles:v2', titles);
     out.sort(function(a, b) { return b.mtime - a.mtime; });
     env.scratch('codexProbe', 'years=' + years.length + ' rollouts=' + rolloutCount + ' sessions=' + out.length);
     return out;
@@ -489,11 +493,13 @@ module.exports = {
     var autoFocus = _autoFocus(env);
     var fieldOpts = { focused: autoFocus, multiline: true, maxLines: maxLines,
       placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search' };
-    var fieldH = Math.max(40, textFieldHeight(ctx, fs.query, fieldW, fieldOpts) - 8);
-    var rowH = Math.max(48, fieldH);
+    // One line of field == the New key's height, so the pair reads as one
+    // bar; extra wrapped lines grow the field downward only.
+    var keyH = Math.max(48, FONT.body + PAD);
+    var fieldH = Math.max(keyH, textFieldHeight(ctx, fs.query, fieldW, fieldOpts));
 
-    var ry = ly.reserve(rowH);
-    var fieldY = ry + Math.floor((rowH - fieldH) / 2);
+    var ry = ly.reserve(fieldH);
+    var fieldY = ry;
     inputField(ctx, env, fs, 'query', {
       id: 'search',
       x: fieldX,
@@ -506,7 +512,7 @@ module.exports = {
       managed: true,
       placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search'
     });
-    drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, 0, 'new_agent', { filled: true, size: FONT.body });
+    drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, keyH, 'new_agent', { filled: true, size: FONT.body });
     ly.gap(GAP * 2);
     if (env.agents && env.agents.configure) {
       var setupH = Math.max(48, FONT.body + PAD);
@@ -582,6 +588,20 @@ module.exports = {
 
     var live = _liveSessions(env);
 
+    // Provider and age sit in fixed columns sized to the widest visible
+    // value, so they line up row to row instead of trailing each title.
+    ctx.setFont(FONT.small);
+    var modelColW = 0, dateColW = 0;
+    for (var ci = 0; ci < maxRows && ci + scroll < filtered.length; ci++) {
+      var cit = filtered[ci + scroll];
+      modelColW = Math.max(modelColW, ctx.measureText(cit.provider === 'codex' ? 'Codex' : 'Claude').width);
+      var cds = _formatAge(cit.mtime, now.getTime());
+      if (cds) dateColW = Math.max(dateColW, ctx.measureText(cds).width);
+    }
+    var dateColX = W - PAD - dateColW;
+    var modelColX = dateColX - (dateColW ? GAP * 2 : 0) - modelColW;
+    var titleMaxW = modelColX - GAP * 2 - PAD;
+
     ctx.clip(0, ly.y, W, availH);
     for (var vi = 0; vi < maxRows && vi + scroll < filtered.length; vi++) {
       var it = filtered[vi + scroll];
@@ -603,29 +623,22 @@ module.exports = {
       var tm = ctx.measureText('Mg');
       var titleY = iy + Math.floor((sessionRowH - tm.height) / 2);
 
-      ctx.setFont(FONT.small);
-      var dateW = dateStr ? ctx.measureText(dateStr).width : 0;
-      var dateGap = dateStr ? GAP : 0;
       var model = it.provider === 'codex' ? 'Codex' : 'Claude';
-      var modelW = ctx.measureText(model).width;
-      var modelGap = GAP;
 
       if (isLive) {
         ctx.fillCircle(PAD / 2, iy + Math.floor(sessionRowH / 2), 3);
       }
 
       ctx.setFont(compact ? FONT.small : FONT.body);
-      var titleMaxW = W - PAD * 2 - dateW - dateGap - modelW - modelGap;
       var title = truncateText(ctx, it.title, titleMaxW);
       ctx.fillText(title, PAD, titleY);
 
+      // Small meta text shares the title's baseline.
+      var titleAsc = ctx.measureText('Mg').ascent;
       ctx.setFont(FONT.small);
-      ctx.fillText(model, PAD + titleMaxW + modelGap, titleY + 2);
-
-      if (dateStr) {
-        ctx.setFont(FONT.small);
-        ctx.fillText(dateStr, W - PAD - dateW, titleY + 2);
-      }
+      var metaY = titleY + Math.round(titleAsc - ctx.measureText('Mg').ascent);
+      ctx.fillText(model, modelColX, metaY);
+      if (dateStr) rightText(ctx, dateStr, metaY, W);
 
       if (isPressed) ctx.setColor('#000000');
       env.hitZone(0, iy, W, sessionRowH, 'sess:' + rowKey);

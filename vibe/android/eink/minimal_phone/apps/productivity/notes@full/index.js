@@ -208,9 +208,8 @@ module.exports = {
     // focused field showed as a bare box. Draw the hint here, clear of the
     // caret (an unfocused field already shows the placeholder).
     if (!s.query && (!softKeyboardHost(env) || s.focus === 'search')) {
-      // Same regular-weight, dotted-underline hint the stdlib field draws
-      // (no gray text on e-ink).
-      drawFieldPlaceholder(ctx, 'New note or search...', PAD + GAP * 2, fy, W - PAD * 2 - GAP * 3, fieldH)
+      // Same gray hint the stdlib field draws.
+      drawFieldPlaceholder(ctx, 'New note or search...', PAD + GAP * 2, fy, W - PAD * 2 - GAP * 3, fieldH, { env: env })
     }
 
     ly.gap(GAP * 2)
