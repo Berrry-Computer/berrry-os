@@ -28,7 +28,6 @@ var WCOLS = 28, WROWS = 36;
 var TREE=1, ROCK=2, WATER=3;          // terrain; all three block movement
 var ROAD=1, BRIDGE=2;                 // s.road: decoration + guaranteed path
 var HERO_MP = 8, RIVAL_MP = 6, SIGHT = 2, MINE_GOLD = 250, SHRINE_XP = 120;
-var LOOK = 'grid';                    // map look: grid | open | dots
 
 // ── Battle grid ──
 var BCOLS = 11, BROWS = 11;
@@ -926,7 +925,7 @@ var _pan = null; // live drag offset while a finger pans the map (VSYNC hosts)
 function drawMapScreen(ctx, env, s, W, H) {
   var y = statHeader(ctx, env, 'Paper Heroes', mapStats(s));
   s.mapHdrY = y;
-  var h = s.hero, look = s.look || LOOK;
+  var h = s.hero;
   var L = mapLayout(env, y);
   if (s.needFollow) { followHero(s, L); s.needFollow = false; }
   clampCam(s, L);
@@ -958,14 +957,7 @@ function drawMapScreen(ctx, env, s, W, H) {
   each(function (c, r, x, ty) { if (seen(s, c, r) && s.road[idx(c, r)]) drawRoadCell(ctx, L, s, c, r, x, ty, pdx, pdy); });
   // grid
   ctx.setColor('#000000');
-  each(function (c, r, x, ty) {
-    if (!seen(s, c, r)) return;
-    if (look === 'grid') strokeHexWH(ctx, x, ty, hw, hh, 1);
-    else if (look === 'dots') {
-      var pp = hexPtsWH(x, ty, hw, hh);
-      for (var i = 0; i < 12; i += 2) ctx.fillRect(Math.round(pp[i]) - 1, Math.round(pp[i + 1]) - 1, 3, 3);
-    }
-  });
+  each(function (c, r, x, ty) { if (seen(s, c, r)) strokeHexWH(ctx, x, ty, hw, hh, 1); });
   // home keep, objects
   var hk = s.home;
   if (seen(s, hk.c, hk.r)) { var hp = cellXY(L, s, hk.c, hk.r, pdx, pdy); art.drawKeep(ctx, hp.x + hw / 2, hp.y + hh / 2, sz * 0.9, false); }
@@ -1431,22 +1423,3 @@ module.exports = {
   }
 };
 
-// Design-preview hook (dev/ph* wrappers for the app.pick pager): a fixed
-// world with the hero's surroundings scouted, drawn in the given map look.
-module.exports.previewWidget = function (look) {
-  var ps = null;
-  return {
-    render: function (ctx, env) {
-      if (!ps) {
-        ps = {}; newGameState(ps, 4242);
-        ps.look = look;
-        ps.hero.c += 2; ps.hero.r -= 3;
-        while (terrainBlocked(ps, ps.hero.c, ps.hero.r)) ps.hero.c++;
-        reveal(ps, ps.hero.c, ps.hero.r, 5);
-        ps.msg = 'Look: ' + look;
-      }
-      ctx.clear('#FFFFFF'); ctx.setColor('#000000');
-      drawMapScreen(ctx, env, ps, env.w, env.h);
-    }
-  };
-};
