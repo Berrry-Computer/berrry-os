@@ -20,7 +20,7 @@ var SAVE_V = 2;
 var G_GRASS = 0, G_WATER = 1, G_HILL = 2, G_FOREST = 3;
 // What is built on a cell
 var K_EMPTY = 0, K_ROAD = 1, K_RES = 2, K_COM = 3, K_IND = 4, K_PARK = 5;
-var K_POWER = 6, K_POLICE = 7, K_FIRE = 8, K_SCHOOL = 9;
+var K_POWER = 6, K_POLICE = 7, K_FIRE = 8, K_SCHOOL = 9, K_STADIUM = 10, K_UNI = 11, K_AIRPORT = 12;
 
 // Civic buildings: one cell each, serving every cell within `radius`.
 var CIVIC = [
@@ -31,9 +31,33 @@ var CIVIC = [
   { kind: K_FIRE, key: 'fire', label: 'Fire', name: 'Fire station', cost: 300, upkeep: 15, radius: 6,
     what: 'Buildings within 6 rarely burn (from 400 people).' },
   { kind: K_SCHOOL, key: 'school', label: 'School', name: 'School', cost: 400, upkeep: 20, radius: 6,
-    what: 'Raises land value within 6.' }
+    what: 'Raises land value within 6.' },
+  // Landmarks: one each, unlocked by population, priced for a rich city.
+  // They push land value high enough for level-3 towers.
+  { kind: K_STADIUM, key: 'stadium', label: 'Stadium', name: 'Stadium', cost: 4000, upkeep: 60, radius: 8, unlock: 1500, size: 2,
+    what: '+8 land value within 8; fans make more people want to move in.' },
+  { kind: K_UNI, key: 'uni', label: 'University', name: 'University', cost: 7000, upkeep: 100, radius: 10, unlock: 2500, size: 2,
+    what: '+12 land value within 10; lets offices become towers sooner.' },
+  { kind: K_AIRPORT, key: 'airport', label: 'Airport', name: 'Airport', cost: 10000, upkeep: 150, radius: 3, unlock: 4000, size: 2,
+    what: 'Shops and industry boom city-wide; noisy within 3 (-10 value).' }
 ];
-function isCivic(k) { return k >= K_POWER && k <= K_SCHOOL; }
+var CI_STADIUM = 4, CI_UNI = 5, CI_AIRPORT = 6;
+// Landmarks cover 2x2 cells: the top-left cell holds lvl 0, the other
+// three hold lvl 2 ("part of the building to my upper left").
+function civicSize(k) { return isCivic(k) ? (CIVIC[k - K_POWER].size || 1) : 1; }
+function civicOrigin(s, c, r) {
+  var i = idx(c, r);
+  if (s.lvl[i] !== 2) return { c: c, r: r };
+  var k = s.kind[i], cand = [[c - 1, r], [c, r - 1], [c - 1, r - 1]];
+  for (var j = 0; j < 3; j++) {
+    var oc = cand[j][0], or = cand[j][1];
+    if (inMap(oc, or) && s.kind[idx(oc, or)] === k && s.lvl[idx(oc, or)] === 0) return { c: oc, r: or };
+  }
+  return { c: c, r: r };
+}
+function article(name) { return /^[aeiou]/i.test(name) ? 'an ' : 'a '; }
+function civicLocked(ci, a) { var cv = CIVIC[ci]; return cv.unlock ? (a.pop < cv.unlock ? 'locked' : a.civic[ci] ? 'built' : null) : null; }
+function isCivic(k) { return k >= K_POWER && k <= K_AIRPORT; }
 function isZone(k) { return k === K_RES || k === K_COM || k === K_IND; }
 
 var TOOLS = [
@@ -48,7 +72,7 @@ var TOOLS = [
 ];
 var TOOL_LOOK = 0, TOOL_ROAD = 1, TOOL_CIVIC = 6, TOOL_DOZE = 7;
 var BRIDGE_COST = 50;
-var KIND_NAME = ['Empty', 'Road', 'Homes', 'Shops', 'Industry', 'Park', 'Power plant', 'Police station', 'Fire station', 'School'];
+var KIND_NAME = ['Empty', 'Road', 'Homes', 'Shops', 'Industry', 'Park', 'Power plant', 'Police station', 'Fire station', 'School', 'Stadium', 'University', 'Airport'];
 var LEVEL_NAME = [
   null, null,
   ['Empty lot', 'Cottage', 'Row houses', 'Apartments'],
@@ -161,12 +185,12 @@ function sat(fn) {
 
 function analyze(s) {
   var K = s.kind, Lv = s.lvl, T = s.terrain;
-  var a = { pop: 0, jobsC: 0, jobsI: 0, roads: 0, bridges: 0, parks: 0, lots: 0, civic: [0, 0, 0, 0] };
+  var a = { pop: 0, jobsC: 0, jobsI: 0, roads: 0, bridges: 0, parks: 0, lots: 0, civic: [0, 0, 0, 0, 0, 0, 0] };
   for (var i = 0; i < N; i++) {
     var k = K[i];
     if (k === K_ROAD) { a.roads++; if (T[i] === G_WATER) a.bridges++; }
     else if (k === K_PARK) a.parks++;
-    else if (isCivic(k)) a.civic[k - K_POWER]++;
+    else if (isCivic(k)) { if (Lv[i] !== 2) a.civic[k - K_POWER]++; }
     else if (k === K_RES) { a.pop += POP[Lv[i]]; a.lots++; }
     else if (k === K_COM) { a.jobsC += JOBS_C[Lv[i]]; a.lots++; }
     else if (k === K_IND) { a.jobsI += JOBS_I[Lv[i]]; a.lots++; }
@@ -187,9 +211,10 @@ function demand(s, a) {
   // Loop gain above 1: a home lot's people want more jobs than it takes to
   // house them, so a city keeps growing while it has zoned, powered land.
   var t = (s.tax - 8) * 0.05 - (a.mod || 0);
-  a.dR = clamp((a.jobs * 1.6 + 100 - a.pop) / Math.max(80, a.pop * 0.3) - t, -1, 1);
-  a.dC = clamp((a.pop * 0.3 - a.jobsC + 15) / Math.max(30, a.jobsC * 0.5 + 30) - t, -1, 1);
-  a.dI = clamp((a.pop * 0.45 - a.jobsI + 40) / Math.max(40, a.jobsI * 0.5 + 40) - t, -1, 1);
+  var fans = a.civic[CI_STADIUM] ? 0.12 : 0, trade = a.civic[CI_AIRPORT] ? 0.2 : 0;
+  a.dR = clamp((a.jobs * 1.6 + 100 - a.pop) / Math.max(80, a.pop * 0.3) - t + fans, -1, 1);
+  a.dC = clamp((a.pop * 0.3 - a.jobsC + 15) / Math.max(30, a.jobsC * 0.5 + 30) - t + trade, -1, 1);
+  a.dI = clamp((a.pop * 0.45 - a.jobsI + 40) / Math.max(40, a.jobsI * 0.5 + 40) - t + trade, -1, 1);
 }
 
 function hasAccess(a, c, r) { return a.road(c, r, 2) > 0; }
@@ -204,14 +229,17 @@ function landValue(a, c, r) {
   v += Math.min(10, a.shops(c, r, 3));
   v -= Math.min(40, a.smoke(c, r, 3) * 4);
   if (served(a, 3, c, r)) v += 10;
+  if (served(a, CI_STADIUM, c, r)) v += 8;
+  if (served(a, CI_UNI, c, r)) v += 12;
+  if (served(a, CI_AIRPORT, c, r)) v -= 10;
   if (crimeHits(a, c, r)) v -= 10;
   return clamp(v, 0, 100);
 }
 
-function capLevel(kind, lv, pop, powered) {
+function capLevel(kind, lv, pop, powered, uni) {
   if (!powered) return 1;
   if (kind === K_RES) return lv >= 70 ? 3 : lv >= 45 ? 2 : 1;
-  if (kind === K_COM) return (lv >= 60 && pop >= 1500) ? 3 : lv >= 40 ? 2 : 1;
+  if (kind === K_COM) return (lv >= (uni ? 55 : 60) && (uni || pop >= 1500)) ? 3 : lv >= 40 ? 2 : 1;
   return pop >= 800 ? 3 : pop >= 200 ? 2 : 1;
 }
 
@@ -288,7 +316,7 @@ function nextYear(s) {
     var nl = lv;
     if (!hasAccess(a, c, r)) { if (lv > 0 && R() < 0.5) nl = lv - 1; }
     else {
-      var cap = capLevel(kind, landValue(a, c, r), a.pop, served(a, 0, c, r));
+      var cap = capLevel(kind, landValue(a, c, r), a.pop, served(a, 0, c, r), served(a, CI_UNI, c, r));
       if (lv > cap) { if (R() < 0.3) nl = lv - 1; }
       else if (d > 0 && lv < cap && R() < 0.1 + 0.5 * d) nl = lv + 1;
       else if (d < -0.25 && lv > 0 && R() < -d * 0.3) nl = lv - 1;
@@ -381,7 +409,17 @@ function cellCost(s, tool, c, r) {
   if (k !== K_EMPTY || g === G_HILL) return -1;
   if (tool === TOOL_ROAD) return g === G_WATER ? BRIDGE_COST : TOOLS[tool].cost;
   if (g === G_WATER) return -1;
-  return tool === TOOL_CIVIC ? CIVIC[s.civic || 0].cost : TOOLS[tool].cost;
+  if (tool === TOOL_CIVIC) {
+    var cv = CIVIC[s.civic || 0];
+    if (cv.unlock && (s.lastPop < cv.unlock || s.kind.indexOf(cv.kind) >= 0)) return -1;
+    for (var dr = 0; dr < (cv.size || 1); dr++) for (var dc = 0; dc < (cv.size || 1); dc++) {
+      if (!inMap(c + dc, r + dr)) return -1;
+      var j = idx(c + dc, r + dr), gj = s.terrain[j];
+      if (s.kind[j] !== K_EMPTY || gj === G_HILL || gj === G_WATER) return -1;
+    }
+    return cv.cost;
+  }
+  return TOOLS[tool].cost;
 }
 
 function previewCost(s, tool, cells) {
@@ -405,19 +443,33 @@ function applyTool(s, tool, cells) {
     var ix = idx(c, r);
     if (tool === TOOL_DOZE) {
       if (s.kind[ix] === K_EMPTY && s.terrain[ix] === G_FOREST) s.terrain[ix] = G_GRASS;
+      var bs = civicSize(s.kind[ix]);
+      if (bs > 1) {
+        var o = civicOrigin(s, c, r);
+        for (var br = 0; br < bs; br++) for (var bc = 0; bc < bs; bc++) {
+          if (inMap(o.c + bc, o.r + br)) { s.kind[idx(o.c + bc, o.r + br)] = K_EMPTY; s.lvl[idx(o.c + bc, o.r + br)] = 0; }
+        }
+      }
       s.kind[ix] = K_EMPTY;
+      s.lvl[ix] = 0;
     } else {
-      s.kind[ix] = tool === TOOL_CIVIC ? CIVIC[s.civic || 0].kind : TOOLS[tool].kind;
-      if (s.terrain[ix] === G_FOREST) s.terrain[ix] = G_GRASS;
+      var nk = tool === TOOL_CIVIC ? CIVIC[s.civic || 0].kind : TOOLS[tool].kind, ns = civicSize(nk);
+      for (var pr = 0; pr < ns; pr++) for (var pc = 0; pc < ns; pc++) {
+        var pi = idx(c + pc, r + pr);
+        s.kind[pi] = nk; s.lvl[pi] = (pr || pc) ? 2 : 0;
+        if (s.terrain[pi] === G_FOREST) s.terrain[pi] = G_GRASS;
+      }
     }
-    s.lvl[ix] = 0;
     s.money -= cost; spent += cost; n++;
   }
   var what = tool === TOOL_DOZE ? 'Cleared ' + n + (n === 1 ? ' cell' : ' cells')
            : tool === TOOL_ROAD ? 'Built ' + n + ' road' + (n === 1 ? '' : 's')
-           : tool === TOOL_CIVIC ? 'Built a ' + CIVIC[s.civic || 0].name.toLowerCase()
+           : tool === TOOL_CIVIC ? 'Built ' + article(CIVIC[s.civic || 0].name) + CIVIC[s.civic || 0].name.toLowerCase()
            : 'Zoned ' + n + ' ' + TOOLS[tool].label.toLowerCase() + ' lot' + (n === 1 ? '' : 's');
   if (n > 0) s.msg = what + ' (-$' + fmt(spent) + ').' + (broke ? ' Out of money.' : '');
+  else if (tool === TOOL_CIVIC && CIVIC[s.civic || 0].unlock && (s.lastPop < CIVIC[s.civic || 0].unlock || s.kind.indexOf(CIVIC[s.civic || 0].kind) >= 0))
+    s.msg = s.kind.indexOf(CIVIC[s.civic || 0].kind) >= 0 ? 'The city already has ' + article(CIVIC[s.civic || 0].name) + CIVIC[s.civic || 0].name.toLowerCase() + '.'
+          : CIVIC[s.civic || 0].name + ' needs ' + fmt(CIVIC[s.civic || 0].unlock) + ' people.';
   else s.msg = broke ? 'Not enough money.' : tool === TOOL_DOZE ? 'Nothing to clear there.'
              : 'Nothing buildable there' + (tool === TOOL_ROAD ? ' (hills block roads).' : ' (needs empty land).');
 }
@@ -590,6 +642,10 @@ CATALOG[K_POWER] = [null, [[B(0.06, 0.18, 0.44, 0.44, 0.75, 'tank', 'ribs'), B(0
 CATALOG[K_POLICE] = [null, [[B(0.1, 0.26, 0.8, 0.56, 0.38, 'letter', 'windows', { letter: 'P' })]]];
 CATALOG[K_FIRE] = [null, [[B(0.68, 0.14, 0.22, 0.22, 0.85, 'flat', 'windows'), B(0.08, 0.3, 0.62, 0.56, 0.36, 'letter', 'garage', { letter: 'F' })]]];
 CATALOG[K_SCHOOL] = [null, [[B(0.08, 0.24, 0.8, 0.52, 0.38, 'gable', 'windows', { flag: true }), TR(0.9, 0.94)]]];
+CATALOG[K_STADIUM] = [null, [[B(0.04, 0.16, 0.92, 0.72, 0.3, 'oval', 'ribs')]]];
+CATALOG[K_UNI] = [null, [[B(0.38, 0.1, 0.24, 0.22, 1.0, 'flat', 'windows', { flag: true }), B(0.06, 0.32, 0.88, 0.54, 0.42, 'gable', 'windows')]]];
+CATALOG[K_AIRPORT] = [null, [[B(0.08, 0.1, 0.16, 0.16, 0.9, 'dark', 'windows'), B(0.32, 0.14, 0.6, 0.3, 0.28, 'flat', 'bands'),
+                              B(0.0, 0.6, 1.0, 0.28, 0, 'runway', null)]]];
 function buildingBoxes(kind, lvl, v) {
   var set = CATALOG[kind] && CATALOG[kind][lvl];
   return set ? set[(v >>> 5) % set.length] : [];
@@ -653,6 +709,19 @@ function roofPattern(ctx, roof, x, y, w, d, letter) {
     ctx.setColor('#FFFFFF');
     var cs = Math.max(3, Math.floor(w * 0.2));
     ctx.fillRect(x + Math.floor((w - cs) / 2), y + Math.floor((d - cs) / 2), cs, cs);
+    ctx.setColor('#000000');
+  } else if (roof === 'oval') {
+    // Stands round a pitch
+    ctx.setLineWidth(2);
+    ctx.beginPath(); ctx.ellipse(x + w / 2, y + d / 2, w / 2 - 3, d / 2 - 3, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineWidth(1);
+    var fw = Math.floor(w * 0.5), fd = Math.floor(d * 0.44);
+    ctx.fillRect(x + Math.floor((w - fw) / 2), y + Math.floor((d - fd) / 2), fw, fd);
+    ctx.setColor('#FFFFFF'); ctx.fillRect(x + Math.floor(w / 2) - 1, y + Math.floor((d - fd) / 2) + 2, 2, fd - 4); ctx.setColor('#000000');
+  } else if (roof === 'runway') {
+    ctx.fillRect(x, y, w, d);
+    ctx.setColor('#FFFFFF');
+    for (var rx2 = x + 3; rx2 < x + w - 4; rx2 += 9) ctx.fillRect(rx2, y + Math.floor(d / 2) - 1, 5, 2);
     ctx.setColor('#000000');
   } else if (roof === 'tank') {
     var rr = Math.floor(Math.min(w, d) / 2) - 2;
@@ -781,16 +850,18 @@ function drawMap(ctx, env, s, a) {
     if (k0 === K_EMPTY && s.terrain[idx(s.camX + c, s.camY + r)] === G_GRASS) ctx.fillRect(x0 + c * T - 1, y0 + r * T - 1, 2, 2);
   }
   // Objects row by row (and two rows below the view: towers reach up into it)
-  for (r = 0; r < L.vr + 2; r++) for (c = 0; c < L.vc; c++) {
+  for (r = -1; r < L.vr + 2; r++) for (c = -1; c < L.vc; c++) {
     var mc = s.camX + c, mr = s.camY + r;
     if (!inMap(mc, mr)) continue;
     var i = idx(mc, mr), k = s.kind[i];
     x = x0 + c * T; y = y0 + r * T;
     if (k === K_RES || k === K_COM || k === K_IND) {
+      if (r < 0 || c < 0) continue;
       if (s.lvl[i] > 0) drawBuilding(ctx, s, k, s.lvl[i], x, y, T, hash(mc, mr));
       else if (r < L.vr) drawLot(ctx, k, x, y, T);
     } else if (k === K_PARK) drawPark(ctx, s, mc, mr, x, y, T);
-    else if (isCivic(k)) drawBuilding(ctx, s, k, 1, x, y, T, 0);
+    else if (isCivic(k)) { if (s.lvl[i] !== 2) drawBuilding(ctx, s, k, 1, x, y, T * civicSize(k), 0); }
+    else if (r < 0 || c < 0) continue;
     else if (k === K_EMPTY && s.terrain[i] === G_FOREST) drawTrees(ctx, s, x, y, T, hash(mc, mr), 2 + (hash(mc, mr) & 1));
   }
   if (s.overlay) drawOverlay(ctx, s, a);
@@ -853,7 +924,8 @@ function drawPreview(ctx, s) {
     var cv = CIVIC[s.civic || 0], bc = cells[0];
     var qx = L.mapX + (bc.c - cv.radius - s.camX) * T, qy = L.mapY + (bc.r - cv.radius - s.camY) * T, qs = (cv.radius * 2 + 1) * T;
     ctx.setLineWidth(3); ctx.strokeRect(qx, qy, qs, qs);
-    ctx.setLineWidth(5); ctx.strokeRect(L.mapX + (bc.c - s.camX) * T + 2, L.mapY + (bc.r - s.camY) * T + 2, T - 4, T - 4);
+    var fs = (cv.size || 1) * T;
+    ctx.setLineWidth(5); ctx.strokeRect(L.mapX + (bc.c - s.camX) * T + 2, L.mapY + (bc.r - s.camY) * T + 2, fs - 4, fs - 4);
     ctx.setLineWidth(1);
   } else if (s.tool === TOOL_ROAD) {
     ctx.setLineWidth(3);
@@ -1118,16 +1190,28 @@ function drawNews(ctx, env, s) {
 
 function drawCivicSheet(ctx, env, s, a) {
   var rowH = L.tbH, pad = GAP * 2, x = GAP, w = env.w - GAP * 2;
-  var h = rowH * 2 + pad * 2 + GAP + FONT.small + GAP, y = L.tbY - GAP - h;
+  var rows = Math.ceil(CIVIC.length / 2);
+  var h = rowH * rows + GAP * (rows - 1) + pad * 2 + GAP + FONT.small + GAP, y = L.tbY - GAP - h;
   ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
   ctx.setColor('#000000'); ctx.setLineWidth(3); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
   var ix = x + pad, iw = w - pad * 2, cw = Math.floor((iw - GAP) / 2);
   for (var i = 0; i < CIVIC.length; i++) {
     var bx = ix + (i % 2) * (cw + GAP), by = y + pad + Math.floor(i / 2) * (rowH + GAP);
-    sheetButton(ctx, env, CIVIC[i].label + '  $' + CIVIC[i].cost + (a.civic[i] ? '  ×' + a.civic[i] : ''), bx, by, i % 2 ? iw - cw - GAP : cw, rowH, 'civic_' + i, s.civic === i);
+    var lock = civicLocked(i, a), cv = CIVIC[i];
+    var label = lock === 'locked' ? cv.label + '  ' + fmt(cv.unlock) + ' ppl'
+              : lock === 'built' ? cv.label + '  ✓'
+              : cv.label + '  $' + fmt(cv.cost) + (a.civic[i] ? '  ×' + a.civic[i] : '');
+    sheetButton(ctx, env, label, bx, by, i % 2 ? iw - cw - GAP : cw, rowH, 'civic_' + i, s.civic === i);
+    if (lock) {
+      // a locked or finished landmark: dashed inner frame
+      ctx.setColor(s.civic === i ? '#FFFFFF' : '#000000');
+      var bw2 = i % 2 ? iw - cw - GAP : cw;
+      for (var dx = bx + 6; dx < bx + bw2 - 10; dx += 10) { ctx.fillRect(dx, by + 5, 5, 2); ctx.fillRect(dx, by + rowH - 7, 5, 2); }
+      ctx.setColor('#000000');
+    }
   }
   ctx.setFont(FONT.small);
-  ctx.fillText(truncateText(ctx, CIVIC[s.civic || 0].what, iw), ix, y + pad + rowH * 2 + GAP * 2);
+  ctx.fillText(truncateText(ctx, CIVIC[s.civic || 0].what, iw), ix, y + pad + rows * (rowH + GAP) + GAP);
 }
 
 function inspectLines(s, a, c, r) {
@@ -1144,7 +1228,7 @@ function inspectLines(s, a, c, r) {
   if (isCivic(k)) { var cv = CIVIC[k - K_POWER]; return [cv.name + where, 'Upkeep $' + cv.upkeep + '/yr.', cv.what]; }
   var lv = landValue(a, c, r), lvl = s.lvl[i], acc = hasAccess(a, c, r);
   var d = k === K_RES ? a.dR : k === K_COM ? a.dC : a.dI;
-  var pw = served(a, 0, c, r), cap = capLevel(k, lv, a.pop, pw);
+  var pw = served(a, 0, c, r), cap = capLevel(k, lv, a.pop, pw, served(a, CI_UNI, c, r));
   var out = [KIND_NAME[k] + ': ' + LEVEL_NAME[k][lvl] + where,
              'Land value ' + lv + (k === K_IND ? '' : ' (allows level ' + cap + ')') + '.'];
   if (!acc) out.push('No road within 2 cells: will not grow.');
