@@ -84,7 +84,8 @@ async function main() {
   const exe = new Uint8Array(fs.readFileSync(exePath));
   w.loadExe(exe, path.basename(exePath).toUpperCase());
   const t0 = Date.now();
-  const clicks = (arg('click', '') || '').split(';').filter(Boolean).map(s => s.split(',').map(Number));
+  const clicks = (arg('click', '') || '').split(';').filter(Boolean)
+    .map(s => s.split(',').map((v, i) => i < 3 ? Number(v) : v));
   let frames = 0;
   while (Date.now() - t0 < seconds * 1000 && !w.exited && !w.fatal) {
     let idle = false;
@@ -95,9 +96,16 @@ async function main() {
       throw err;
     }
     const el = (Date.now() - t0) / 1000;
+    // --click "t,x,y[,op];..." -- op d/m/u = pointer down/move/up, r = right
+    // click, k = key (x = VK code), default = a tap (down + up).
     while (clicks.length && clicks[0][0] <= el) {
-      const [, x, y] = clicks.shift();
-      w.mouse(x, y, 1); w.mouse(x, y, 0);
+      const [, x, y, op] = clicks.shift();
+      if (op === 'd') w.pointerDown(x, y, 1);
+      else if (op === 'm') w.pointerMove(x, y);
+      else if (op === 'u') w.pointerUp(x, y, 1);
+      else if (op === 'r') { w.pointerDown(x, y, 2); w.pointerUp(x, y, 2); }
+      else if (op === 'k') { w.key(x, true, y); w.key(x, false, 0); }
+      else { w.pointerDown(x, y, 1); w.pointerUp(x, y, 1); }
     }
     w.compose(); frames++;
     if (idle) await new Promise(r => setTimeout(r, 4));

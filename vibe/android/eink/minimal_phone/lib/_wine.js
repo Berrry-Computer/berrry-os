@@ -136,10 +136,10 @@ function create(opts) {
     get_screen_size: function () { return (self.screenW & 0xffff) | ((self.screenH & 0xffff) << 16); },
 
     // windows
-    create_window: function (hwnd, style, x, y, cx, cy, titleP) {
+    create_window: function (hwnd, style, x, y, cx, cy, titleP, menuId) {
       var top = !(style & 0x40000000);
       var w = {
-        hwnd: hwnd, style: style >>> 0, title: readStr(titleP),
+        hwnd: hwnd, style: style >>> 0, title: readStr(titleP), menuId: top ? menuId >>> 0 : 0,
         x: useDefault(x) ? 20 : x, y: useDefault(y) ? 20 : y,
         w: useDefault(cx) ? 400 : cx, h: useDefault(cy) ? 300 : cy,
         visible: !!(style & 0x10000000), child: !top, z: self.nextZ++, surface: 0,
@@ -194,13 +194,20 @@ function create(opts) {
     invalidate_frame: function () { self.dirty = true; },
     paint_begin: function () {}, paint_end: function () { self.dirty = true; },
     set_cursor: function () {}, set_cursor_image: function () {},
-    set_menu: function () {}, set_window_class: function () {},
+    // Menus are WAT-owned (parse, layout, hit-test, paint); the host only
+    // says which window has one and asks for the bar to be painted.
+    set_menu: function (hwnd, id) {
+      var w = win(hwnd); if (!w) return;
+      w.menuId = id >>> 0; w.menuLoaded = false; self.dirty = true;
+    },
+    set_window_class: function () {},
     dialog_loaded: function (hwnd, parent) {
       var w = win(hwnd);
       if (!w) {
-        self.windows[hwnd] = { hwnd: hwnd, x: 120, y: 100, w: 300, h: 200, visible: true,
+        w = self.windows[hwnd] = { hwnd: hwnd, x: 120, y: 100, w: 300, h: 200, visible: true,
           child: false, z: self.nextZ++, surface: 0, title: 'dialog' };
       }
+      w.isDialog = true; w.owner = parent | 0;
       self.dirty = true;
     },
     register_dialog_frame: function () {},
@@ -208,9 +215,10 @@ function create(opts) {
 
     // input
     check_input: function () {
-      var e = self.inputQ.shift();
+      var e = takeInput();
       self.lastEvt = e || null;
       if (!e) return 0;
+      if (e.sx !== undefined) { self.mouseX = e.sx; self.mouseY = e.sy; }
       return ((e.wParam & 0xffff) << 16) | (e.msg & 0xffff);
     },
     check_input_lparam: function () { return self.lastEvt ? self.lastEvt.lParam | 0 : 0; },
@@ -406,8 +414,13 @@ function create(opts) {
   // ---- composition ------------------------------------------------------
   // RGBA frame of the whole 640x480 desktop. Hosts with a native converter
   // (env.wine.blitSurface) pass it in opts.blit; otherwise this JS path runs.
-  function blitSurfaceJS(dst, dw, dh, s, dx, dy) {
+  function blitSurfaceJS(dst, dw, dh, s, dx, dy, clip) {
     var u8 = mem(), bpp = s.bpp, w = s.w, h = s.h, pal = null, i, x, y;
+    var y0 = 0, y1 = h, x0 = 0, x1 = w;
+    if (clip) {
+      y0 = Math.max(0, clip.y - dy); y1 = Math.min(h, clip.y + clip.h - dy);
+      x0 = Math.max(0, clip.x - dx); x1 = Math.min(w, clip.x + clip.w - dx);
+    }
     if (bpp <= 8 && s.pal) {
       pal = [];
       for (i = 0; i < Math.min(s.palN || 256, 1 << bpp); i++) {
@@ -416,10 +429,10 @@ function create(opts) {
         pal.push(s.dd ? [u8[p], u8[p + 1], u8[p + 2]] : [u8[p + 2], u8[p + 1], u8[p]]);
       }
     }
-    for (y = 0; y < h; y++) {
+    for (y = y0; y < y1; y++) {
       var ty = dy + y; if (ty < 0 || ty >= dh) continue;
       var row = s.bits + (s.topDown ? y : (h - 1 - y)) * s.stride;
-      for (x = 0; x < w; x++) {
+      for (x = x0; x < x1; x++) {
         var tx = dx + x; if (tx < 0 || tx >= dw) continue;
         var r, g, b, o = (ty * dw + tx) * 4;
         if (bpp === 32 || bpp === 24) {
@@ -442,10 +455,63 @@ function create(opts) {
     }
   }
 
+  // ---- menus ---------------------------------------------------------------
+  // CreateWindow/SetMenu name the menu; WAT parses it from the PE resource
+  // (menu_load) and paints the bar into the window surface and the open
+  // dropdown into its screen-sized overlay (menu_prepare_overlay). Same calls
+  // as wine-assembly lib/renderer.js _menuPaintBar / _menuPaintDropdown.
+  function ensureMenu(w) {
+    var e = self.exports;
+    if (w.menuLoaded || !w.menuId || !e.menu_load) return;
+    w.menuLoaded = true;
+    if (!(e.menu_bar_count && (e.menu_bar_count(w.hwnd) | 0) > 0)) e.menu_load(w.hwnd, w.menuId);
+  }
+  function paintMenuBar(w) {
+    var e = self.exports;
+    if (w.child || !e.menu_paint_bar || !e.menu_bar_count) return;
+    ensureMenu(w);
+    if (!((e.menu_bar_count(w.hwnd) | 0) > 0)) return;
+    var bx = (e.menu_bar_screen_x(w.hwnd) | 0) - w.x, by = (e.menu_bar_screen_y(w.hwnd) | 0) - w.y;
+    var open = (e.menu_open_hwnd() | 0) === (w.hwnd | 0) ? e.menu_open_top() | 0 : -1;
+    // Repainted on every composite, like the web host's drawWindow: a frame
+    // repaint (WM_NCPAINT) covers the bar with the face colour.
+    e.menu_paint_bar(w.hwnd, bx, by, w.w - bx * 2, open);
+  }
+  // The open dropdown's screen rect(s), or null.
+  function dropdownRects() {
+    var e = self.exports;
+    if (!e.menu_open_hwnd) return null;
+    var hwnd = e.menu_open_hwnd() | 0; if (!hwnd) return null;
+    var top = e.menu_open_top() | 0; if (top < 0) return null;
+    var hover = e.menu_open_hover() | 0;
+    var ex = e.menu_open_x ? e.menu_open_x() | 0 : -1, ey = e.menu_open_y ? e.menu_open_y() | 0 : -1;
+    var dx = ex >= 0 ? ex : (e.menu_bar_screen_x(hwnd) | 0) + (e.menu_bar_item_x(hwnd, top) | 0);
+    var dy = ey >= 0 ? ey : (e.menu_bar_screen_y(hwnd) | 0) + (e.menu_bar_screen_h() | 0);
+    var dh = e.menu_dropdown_height(hwnd, top) | 0, dw = e.menu_dropdown_width ? e.menu_dropdown_width(hwnd, top) | 0 : 180;
+    var rects = [];
+    if (dh > 0 && dw > 0) rects.push({ x: dx, y: dy, w: dw, h: dh });
+    if (hover >= 0 && e.menu_child_sub_count && (e.menu_child_sub_count(hwnd, top, hover) | 0) > 0) {
+      rects.push({ x: dx + dw, y: dy + 2 + hover * 20,
+        w: e.menu_submenu_width ? e.menu_submenu_width(hwnd, top, hover) | 0 : 180,
+        h: e.menu_submenu_height ? e.menu_submenu_height(hwnd, top, hover) | 0 : 0 });
+    }
+    return { hwnd: hwnd, top: top, hover: hover, dx: dx, dy: dy, rects: rects,
+      key: [hwnd, top, hover, e.menu_open_sub_hover ? e.menu_open_sub_hover() | 0 : -1, dx, dy].join(':') };
+  }
+  self.menuRects = function () { var m = dropdownRects(); return m ? m.rects : []; };
+
   self.compose = function () {
     var W = self.screenW, H = self.screenH;
     if (!self.frame) self.frame = { width: W, height: H, data: new Uint8Array(W * H * 4), format: 'rgba' };
     if (!self.dirty) return self.frame;
+    for (var mk in self.windows) { var mw = self.windows[mk]; if (mw.visible && !mw.child) paintMenuBar(mw); }
+    var menu = dropdownRects();
+    if (menu && self.exports.menu_prepare_overlay && self.exports.menu_prepare_overlay()) {
+      if (self.menuPaintKey !== menu.key) {
+        self.menuPaintKey = menu.key;
+        self.exports.menu_paint_dropdown(menu.hwnd, menu.top, menu.dx, menu.dy, menu.hover);
+      }
+    } else { self.menuPaintKey = null; menu = null; }
     var d = self.frame.data;
     var desk = self.desktopSurface && self.surfaces[self.desktopSurface];
     if (opts.fill) opts.fill(d, W, H, DESKTOP[0], DESKTOP[1], DESKTOP[2]);
@@ -468,8 +534,9 @@ function create(opts) {
       if (s.dd && w2.client && s.w <= w2.client.w + 1) { ox += w2.client.x; oy += w2.client.y; }
       blit(d, W, H, s, ox, oy);
     }
-    var ov = self.overlaySurface && self.surfaces[self.overlaySurface];
-    if (ov) blit(d, W, H, ov, 0, 0);
+    // The overlay is screen-sized; only the open dropdown's rects are menu.
+    var ov = menu && self.overlaySurface && self.surfaces[self.overlaySurface];
+    if (ov) for (var r = 0; r < menu.rects.length; r++) blitSurfaceJS(d, W, H, ov, 0, 0, menu.rects[r]);
     self.dirty = false;
     self.frameVersion++;
     self.frame.version = self.frameVersion;
@@ -496,6 +563,16 @@ function create(opts) {
   };
 
   // ---- input --------------------------------------------------------------
+  // The pointer model is a port of the parts of wine-assembly
+  // lib/renderer-input.js (handleMouseDown/Move/Up, takeInput) a touch host
+  // needs: an open menu owns the pointer, caption buttons and the caption
+  // drag are non-client work the WAT side does (nc_sysbutton_*,
+  // host_move_commit), menu bars open through menu_handle_bar_click,
+  // dialogs route through dialog_route_mouse_screen, and everything else is
+  // a WM_NCHITTEST + button message posted to the deepest enabled child
+  // under the point. The release goes to the window that got the press (or
+  // to the capture window). A second press within 500 ms / 4 px is folded
+  // into WM_LBUTTONDBLCLK, as the web host does.
   function topWindowAt(x, y) {
     var best = null;
     for (var k in self.windows) {
@@ -505,32 +582,179 @@ function create(opts) {
     }
     return best;
   }
-  self.mouse = function (x, y, buttons) {
-    x |= 0; y |= 0;
-    var prev = self.mouseButtons;
-    self.mouseX = x; self.mouseY = y; self.mouseButtons = buttons;
-    self.keys[1] = !!(buttons & 1); self.keys[2] = !!(buttons & 2);
-    // Target: the deepest child under the point, its lParam relative to that
-    // window's client origin -- both answered by the emulator's own window
-    // tree (the same exports wine-assembly's renderer-input.js uses).
-    var e = self.exports, w = topWindowAt(x, y);
-    var cx = x, cy = y, hwnd = 0;
-    if (w) {
-      hwnd = w.hwnd;
-      var deep = e.wnd_child_from_point_deep ? e.wnd_child_from_point_deep(hwnd, x, y) | 0 : 0;
-      if (deep) hwnd = deep;
-      if (e.wnd_mouse_msg_origin_x) {
-        cx = x - (e.wnd_mouse_msg_origin_x(hwnd) | 0);
-        cy = y - (e.wnd_mouse_msg_origin_y(hwnd) | 0);
-      } else {
-        var c = w.client || { x: 0, y: 0 };
-        cx = x - w.x - c.x; cy = y - w.y - c.y;
-      }
+  function lp16(x, y) { return ((y & 0xffff) << 16) | (x & 0xffff); }
+  function origin(h) {
+    var e = self.exports;
+    return { x: e.wnd_mouse_msg_origin_x(h) | 0, y: e.wnd_mouse_msg_origin_y(h) | 0 };
+  }
+  function disabled(h) {
+    var e = self.exports;
+    return !!(h && e.wnd_get_style_export && ((e.wnd_get_style_export(h) >>> 0) & 0x08000000));
+  }
+  function post(hwnd, msg, wp, lp, x, y) {
+    var q = self.inputQ, t = q[q.length - 1];
+    var ev = { msg: msg, wParam: wp, lParam: lp, hwnd: hwnd, sx: x, sy: y };
+    // Windows coalesces queued WM_MOUSEMOVEs for one window.
+    if (msg === 0x200 && t && t.msg === 0x200 && t.hwnd === hwnd && t.wParam === wp) q[q.length - 1] = ev;
+    else q.push(ev);
+  }
+  function isDown(m) { return m === 0x201 || m === 0x203 || m === 0x204; }
+  function isUp(m) { return m === 0x202 || m === 0x205; }
+  // A release is never handed over in the same pump as its press, nor a
+  // press in the same pump as the move that brought the pointer there: the
+  // guest must poll the queue empty once and HOLD_MS must pass (wine-assembly
+  // takeInput). A tap otherwise lands down+up back to back and a game that
+  // reads button state once a frame never sees it pressed.
+  var HOLD_MS = 30;
+  var hold = { press: null, move: null };
+  function headHold() {
+    var h = self.inputQ[0];
+    if (!h) return null;
+    if (isUp(h.msg) && hold.press) return hold.press;
+    if (isDown(h.msg) && hold.move && hold.move.pending) return hold.move;
+    return null;
+  }
+  function inputReady() {
+    if (!self.inputQ.length) return false;
+    var hd = headHold();
+    return !hd || !hd.polled || Date.now() - hd.at >= HOLD_MS;
+  }
+  self.inputReady = inputReady;
+  function takeInput() {
+    var q = self.inputQ;
+    if (!q.length) {
+      if (hold.press) hold.press.polled = true;
+      if (hold.move) hold.move.polled = true;
+      return null;
     }
-    var lp = ((cy & 0xffff) << 16) | (cx & 0xffff);
-    var mk = buttons & 3;
-    var msg = (buttons & 1) && !(prev & 1) ? 0x201 : !(buttons & 1) && (prev & 1) ? 0x202 : 0x200;
-    self.inputQ.push({ msg: msg, wParam: mk, lParam: lp, hwnd: hwnd, sx: x, sy: y });
+    var hd = headHold();
+    if (hd && (!hd.polled || Date.now() - hd.at < HOLD_MS)) { hd.polled = true; return null; }
+    var ev = q.shift();
+    if (isDown(ev.msg)) { hold.press = { at: Date.now(), polled: false }; if (hold.move) hold.move.pending = false; }
+    else if (isUp(ev.msg)) hold.press = null;
+    else if (ev.msg === 0x200) hold.move = { at: Date.now(), polled: false, pending: true };
+    return ev;
+  }
+
+  var ptr = { drag: null, last: null };
+  function setButtons(mask, down) {
+    self.mouseButtons = down ? (self.mouseButtons | mask) : (self.mouseButtons & ~mask);
+    self.keys[1] = !!(self.mouseButtons & 1); self.keys[2] = !!(self.mouseButtons & 2);
+  }
+  self.menuOpen = function () { var e = self.exports; return !!(e.menu_open_hwnd && e.menu_open_hwnd()); };
+
+  self.pointerDown = function (x, y, button) {
+    var e = self.exports, right = button === 2, mask = right ? 2 : 1;
+    x |= 0; y |= 0;
+    self.mouseX = x; self.mouseY = y;
+    setButtons(mask, true);
+    self.dirty = true;
+    var now = Date.now(), l = ptr.last;
+    var dbl = !right && l && now - l.t < 500 && Math.abs(l.x - x) <= 4 && Math.abs(l.y - y) <= 4;
+    ptr.last = dbl ? null : { x: x, y: y, t: now };
+    var msg = right ? 0x204 : dbl ? 0x203 : 0x201;
+    ptr.drag = null;
+
+    var modal = e.modal_dialog_hwnd ? e.modal_dialog_hwnd() | 0 : 0;
+    if (modal && self.windows[modal]) {
+      var mx = e.wnd_window_screen_x(modal) | 0, my = e.wnd_window_screen_y(modal) | 0;
+      if (x < mx || y < my || x >= mx + (e.wnd_screen_w(modal) | 0) || y >= my + (e.wnd_screen_h(modal) | 0)) return;
+    }
+    if (self.menuOpen()) {
+      if ((e.menu_handle_mouse_open(x, y) | 0) && e.get_capture_hwnd() && e.release_capture) e.release_capture();
+      ptr.drag = { kind: 'menu' };
+      return;
+    }
+    var w = topWindowAt(x, y);
+    if (!w || disabled(w.hwnd)) return;
+    if (w.z !== self.nextZ - 1) { w.z = self.nextZ++; }
+    if (!right && (w.style & 0x00C00000) === 0x00C00000 && e.nc_sysbutton_down &&
+        (e.nc_sysbutton_down(w.hwnd, x, y) | 0)) { ptr.drag = { kind: 'sys' }; return; }
+    var hit = e.hittest_sync ? e.hittest_sync(w.hwnd, x, y) | 0 : 1;
+    if (!right && hit === 2) { ptr.drag = { kind: 'move', w: w, ox: x - w.x, oy: y - w.y, x0: w.x, y0: w.y }; return; }
+    ensureMenu(w);
+    if (!right && e.menu_handle_bar_click && (e.menu_handle_bar_click(w.hwnd, x, y) | 0)) { ptr.drag = { kind: 'menu' }; return; }
+    if (!right && w.isDialog && e.dialog_route_mouse_screen &&
+        (e.dialog_route_mouse_screen(w.hwnd, msg, mask, x, y) | 0)) {
+      ptr.drag = { kind: 'dialog', parent: w.hwnd }; return;
+    }
+    var deep = e.wnd_child_from_point_deep ? e.wnd_child_from_point_deep(w.hwnd, x, y) >>> 0 : 0;
+    if (deep && disabled(deep)) deep = 0;
+    var target = deep || w.hwnd;
+    if (disabled(target)) return;
+    // A combobox opens from its parent's router (the web host does the same).
+    if (!right && deep && e.ctrl_get_class && (e.ctrl_get_class(deep) | 0) === 5 && e.dialog_route_mouse_screen) {
+      var par = (e.wnd_get_parent(deep) >>> 0) || w.hwnd;
+      if (e.dialog_route_mouse_screen(par, msg, mask, x, y) | 0) { ptr.drag = { kind: 'dialog', parent: par }; return; }
+    }
+    var o = origin(target);
+    post(target, 0x84, 0, lp16(x, y), x, y);
+    post(target, msg, mask, lp16(x - o.x, y - o.y), x, y);
+    ptr.drag = { kind: 'direct', target: target, ox: o.x, oy: o.y };
+  };
+
+  self.pointerMove = function (x, y) {
+    var e = self.exports, d = ptr.drag;
+    x |= 0; y |= 0;
+    if (x === self.mouseX && y === self.mouseY && self.mouseButtons) return;
+    self.mouseX = x; self.mouseY = y;
+    if (self.menuOpen()) {
+      if (e.menu_hover_from_point) { e.menu_hover_from_point(x, y); self.dirty = true; }
+      return;
+    }
+    if (d && d.kind === 'sys') { if (e.nc_sysbutton_move(x, y)) self.dirty = true; return; }
+    if (d && d.kind === 'move') {
+      d.w.x = x - d.ox; d.w.y = y - d.oy; self.dirty = true; return;
+    }
+    if (d && d.kind === 'menu') return;
+    var cap = e.get_capture_hwnd ? e.get_capture_hwnd() | 0 : 0;
+    if (cap) {
+      var co = origin(cap), lp = lp16(x - co.x, y - co.y);
+      if (e.ctrl_get_class && (e.ctrl_get_class(cap) | 0) && e.send_message) e.send_message(cap, 0x200, self.mouseButtons, lp);
+      else post(cap, 0x200, self.mouseButtons, lp, x, y);
+      self.dirty = true;
+      return;
+    }
+    if (d && d.kind === 'direct') { post(d.target, 0x200, self.mouseButtons, lp16(x - d.ox, y - d.oy), x, y); return; }
+    if (d) return;
+    var w = topWindowAt(x, y); if (!w) return;
+    var deep = e.wnd_child_from_point_deep ? e.wnd_child_from_point_deep(w.hwnd, x, y) >>> 0 : 0;
+    var t = deep && !disabled(deep) ? deep : w.hwnd, o = origin(t);
+    post(t, 0x200, self.mouseButtons, lp16(x - o.x, y - o.y), x, y);
+  };
+
+  self.pointerUp = function (x, y, button) {
+    var e = self.exports, right = button === 2, mask = right ? 2 : 1, d = ptr.drag;
+    x |= 0; y |= 0;
+    self.mouseX = x; self.mouseY = y;
+    setButtons(mask, false);
+    ptr.drag = null;
+    self.dirty = true;
+    var up = right ? 0x205 : 0x202;
+    if (d && d.kind === 'move') {
+      var nx = x - d.ox, ny = y - d.oy;
+      d.w.x = nx; d.w.y = ny;
+      if (e.host_move_commit) e.host_move_commit(d.w.hwnd, nx, ny);
+      return;
+    }
+    if (d && d.kind === 'sys') { e.nc_sysbutton_up(x, y); return; }
+    if (d && d.kind === 'menu') return;
+    if (d && d.kind === 'dialog') { e.dialog_route_mouse_screen(d.parent, up, 0, x, y); return; }
+    if (d && d.kind === 'direct') { post(d.target, up, 0, lp16(x - d.ox, y - d.oy), x, y); return; }
+    var cap = e.get_capture_hwnd ? e.get_capture_hwnd() | 0 : 0;
+    if (cap) { var co = origin(cap); post(cap, up, 0, lp16(x - co.x, y - co.y), x, y); return; }
+    var w = topWindowAt(x, y); if (!w) return;
+    var deep = e.wnd_child_from_point_deep ? e.wnd_child_from_point_deep(w.hwnd, x, y) >>> 0 : 0;
+    var t = deep && !disabled(deep) ? deep : w.hwnd, o = origin(t);
+    post(t, up, 0, lp16(x - o.x, y - o.y), x, y);
+  };
+
+  // Old one-call form: buttons is the new button mask.
+  self.mouse = function (x, y, buttons) {
+    var was = self.mouseButtons & 1;
+    if ((buttons & 1) && !was) self.pointerDown(x, y, 1);
+    else if (!(buttons & 1) && was) self.pointerUp(x, y, 1);
+    else self.pointerMove(x, y);
   };
   self.key = function (vk, down, ch) {
     vk &= 0xff;
@@ -572,8 +796,142 @@ function create(opts) {
     var entry = e.load_pe(bytes.length) >>> 0;
     log('[wine] PE loaded, entry 0x' + entry.toString(16));
     if (e.init_dx_com_thunks) e.init_dx_com_thunks();
+    loadStaticDlls();
     return entry;
   };
+
+  // ---- static DLLs ---------------------------------------------------------
+  // A program's own DLLs (SOL.EXE -> CARDS.DLL) are real PE images: map each
+  // import the exe names that we have a file for, patch the exe's IAT to it,
+  // run its DllMain, then seal the thunk table. System DLLs (KERNEL32, USER32,
+  // ...) are the emulator's built-in thunks and never reach this. A minimal,
+  // single-threaded port of wine-assembly lib/dll-loader.js (loadDll,
+  // patchExeImportsLocked, dllMainSteps, initCardsDllSteps).
+  var BUILTIN = /^(kernel32|user32|gdi32|advapi32|shell32|comctl32|comdlg32|winmm|ddraw|dsound|dinput|msvcrt|ole32|oleaut32|version|mpr|wsock32|ws2_32|shlwapi|imm32|winspool\.drv|ntdll|rpcrt4|lz32|msacm32|d3drm|d3dim|dplayx|winsock|msvfw32|avifil32|olepro32|riched32|riched20|uxtheme)(\.dll)?$/i;
+  function g2w(ga) { return self.exports.guest_to_wasm(ga >>> 0) >>> 0; }
+  function cstr(wa, max) {
+    var u8 = mem(), s = '';
+    for (var i = 0; i < (max || 256); i++) { var c = u8[wa + i]; if (!c) break; s += String.fromCharCode(c); }
+    return s;
+  }
+  function exeImportNames() {
+    var e = self.exports, dv = self.dv, base = e.get_image_base() >>> 0, out = [];
+    var peOff = dv.getUint32(g2w(base + 0x3c), true);
+    if (dv.getUint32(g2w(base + peOff), true) !== 0x4550) return out;
+    var importRva = dv.getUint32(g2w(base + peOff + 128), true);
+    if (!importRva) return out;
+    for (var d = g2w(base + importRva); ; d += 20) {
+      var ilt = dv.getUint32(d, true), nameRva = dv.getUint32(d + 12, true);
+      if (!ilt && !nameRva) break;
+      out.push({ name: cstr(g2w(base + nameRva)), nameRva: nameRva, importRva: importRva });
+    }
+    return out;
+  }
+  function dllRow(di) { return self.exports.get_dll_table() + di * 32; }
+  function dllExportName(di) {
+    var dv = self.dv, row = dllRow(di);
+    var addr = dv.getUint32(row, true) >>> 0, expRva = dv.getUint32(row + 8, true) >>> 0;
+    if (!expRva) return '';
+    return cstr(g2w(addr + dv.getUint32(g2w(addr + expRva) + 12, true)));
+  }
+  self.findDllExport = function (dllBase, name) {
+    var e = self.exports, dv = self.dv, n = e.get_dll_count() >>> 0, expRva = 0;
+    for (var di = 0; di < n; di++) if ((dv.getUint32(dllRow(di), true) >>> 0) === dllBase) { expRva = dv.getUint32(dllRow(di) + 8, true); break; }
+    if (!expRva) return 0;
+    var ed = g2w(dllBase + expRva);
+    var num = dv.getUint32(ed + 24, true), funcs = dv.getUint32(ed + 28, true);
+    var names = dv.getUint32(ed + 32, true), ords = dv.getUint32(ed + 36, true);
+    for (var i = 0; i < num; i++) {
+      if (cstr(g2w(dllBase + dv.getUint32(g2w(dllBase + names + i * 4), true)), 64) !== name) continue;
+      var ord = dv.getUint16(g2w(dllBase + ords + i * 2), true);
+      return (dllBase + dv.getUint32(g2w(dllBase + funcs + ord * 4), true)) >>> 0;
+    }
+    return 0;
+  };
+  // Call guest code at `addr` with stdcall `args` on the current stack and run
+  // it to the 0 sentinel return address, then restore the caller's CPU state.
+  self.callGuest = function (addr, args, what) {
+    var e = self.exports, dv = self.dv;
+    var regs = ['eax', 'ecx', 'edx', 'ebx', 'ebp', 'esi', 'edi'].filter(function (r) { return e['get_' + r] && e['set_' + r]; })
+      .map(function (r) { return [r, e['get_' + r]()]; });
+    var eip = e.get_eip(), esp = e.get_esp();
+    var yr = e.get_yield_reason ? e.get_yield_reason() : 0, yf = e.get_yield_flag ? e.get_yield_flag() : 0;
+    var fs = e.get_fs_base ? e.get_fs_base() >>> 0 : 0, seh = fs ? dv.getUint32(g2w(fs), true) : 0;
+    var sp = esp >>> 0;
+    for (var i = args.length - 1; i >= 0; i--) { sp -= 4; dv.setUint32(g2w(sp), args[i] >>> 0, true); }
+    sp -= 4; dv.setUint32(g2w(sp), 0, true);
+    e.set_esp(sp); e.set_eip(addr);
+    if (e.clear_yield) e.clear_yield();
+    if (e.set_yield_state) e.set_yield_state(0, 0);
+    var ret = 0, ok = false;
+    try {
+      for (var n = 0; n < 64; n++) {
+        e.run(2000000);
+        if ((e.get_eip() >>> 0) <= 2) { ok = true; ret = e.get_eax() >>> 0; break; }
+        var y = e.get_yield_reason ? e.get_yield_reason() >>> 0 : 0;
+        if (y === 2) break;
+        if (y) e.clear_yield();
+      }
+      if (!ok) log('[wine] ' + what + ' did not return');
+    } finally {
+      if (!(e.get_yield_reason && (e.get_yield_reason() >>> 0) === 2)) {
+        e.set_esp(esp); e.set_eip(eip);
+        regs.forEach(function (r) { e['set_' + r[0]](r[1]); });
+        if (e.set_yield_state) e.set_yield_state(yr, yf);
+        if (fs) dv.setUint32(g2w(fs), seh, true);
+      }
+    }
+    return ret;
+  };
+  function loadStaticDlls() {
+    var e = self.exports;
+    if (!e.load_dll || !e.get_dll_table) return;
+    var imps = exeImportNames(), loaded = [];
+    for (var i = 0; i < imps.length; i++) {
+      var nm = imps[i].name;
+      if (BUILTIN.test(nm)) continue;
+      var f = lookupFile(nm);
+      if (!f) continue;
+      var staging = e.get_staging() >>> 0;
+      if (f.bytes.length > (e.get_staging_size() >>> 0)) { log('[wine] ' + nm + ' too large'); continue; }
+      if (e.dll_load_lock_begin) e.dll_load_lock_begin();
+      mem().set(f.bytes, staging);
+      var addr = e.get_next_dll_addr() >>> 0;
+      if (e.set_next_dll_explicit_root) e.set_next_dll_explicit_root(1);
+      var main = e.load_dll(f.bytes.length, addr) >>> 0;
+      var di = e.get_last_loaded_dll_index ? e.get_last_loaded_dll_index() | 0 : (e.get_dll_count() | 0) - 1;
+      if (di < 0) { log('[wine] ' + nm + ' rejected by the loader'); continue; }
+      addr = self.dv.getUint32(dllRow(di), true) >>> 0;
+      log('[wine] DLL ' + nm + ' at 0x' + addr.toString(16) + ' DllMain 0x' + main.toString(16));
+      loaded.push({ name: nm, addr: addr, main: main, di: di, imp: imps[i] });
+    }
+    if (!loaded.length) return;
+    var base = e.get_image_base() >>> 0;
+    loaded.forEach(function (l) {
+      if (e.bind_dll_dependency && !e.bind_dll_dependency(base, l.di)) return;
+      e.patch_caller_iat(base, l.imp.importRva, base + l.imp.nameRva, l.di);
+    });
+    loaded.forEach(function (l) {
+      var ok = 1;
+      if (l.main) ok = self.callGuest(l.main, [l.addr, 1, 1], l.name + '!DllMain');
+      if (e.complete_dll_initialize && e.get_dll_generation) {
+        var gen = e.get_dll_generation(l.di) >>> 0;
+        e.complete_dll_initialize(l.di, gen, ok ? 1 : 2);
+      } else if (e.mark_dll_initialized) e.mark_dll_initialized(l.addr);
+      if (/^cards(\.dll)?$/i.test(l.name) && e.guest_alloc) {
+        // Prime CARDS.DLL's card geometry before the first cdtDraw (same as
+        // wine-assembly initCardsDllSteps).
+        var init = self.findDllExport(l.addr, 'cdtInit');
+        if (init) {
+          var p = e.guest_alloc(8) >>> 0;
+          e.guest_write32(p, 0); e.guest_write32(p + 4, 0);
+          self.callGuest(init, [p, p + 4], 'CARDS!cdtInit');
+          log('[wine] cdtInit card ' + (e.guest_read32(p) >>> 0) + 'x' + (e.guest_read32(p + 4) >>> 0));
+        }
+      }
+    });
+    if (e.seal_thunks) e.seal_thunks();
+  }
 
   // Run guest blocks until `budgetMs` of host time is used or the guest
   // parks (idle in GetMessage, waiting). Returns blocks run.
@@ -589,7 +947,7 @@ function create(opts) {
   self.idle = false;
   self.sleepUntil = 0;
   function messageWaitResume(e) {
-    var hostInput = self.inputQ.length > 0;
+    var hostInput = inputReady();
     if (!(e.has_pending_message && e.has_pending_message()) && !hostInput) return false;
     var ret = e.guest_read32(e.get_esp()) >>> 0;
     var ok = !!e.resume_message_wait();
