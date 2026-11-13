@@ -102,7 +102,7 @@ NDK_OBJ := $(OUT)/obj-quickjs
 
 # Step 1: Build native .so files
 # BERRRY_WINE=1 links berrry.wine's Windows guest into libvibe.so
-# (docs/berrry-wine.md; needs WINE_ASSEMBLY or ../wine-assembly). Off by
+# (docs/berrry-wine.md; guest pinned in tools/wine/wine-assembly.lock). Off by
 # default: the default build is unchanged.
 BERRRY_WINE ?= 0
 

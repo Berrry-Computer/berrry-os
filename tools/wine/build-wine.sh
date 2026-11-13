@@ -2,7 +2,11 @@
 # Build the berrry-wine guest: wine-assembly's .wasm, AOT-compiled to C by
 # wasm2c and linked into a Berrry host as env.wine (docs/berrry-wine.md).
 #
-#   WINE_ASSEMBLY=/path/to/wine-assembly tools/wine/build-wine.sh
+#   tools/wine/build-wine.sh                     # the pinned guest (wine-assembly.lock)
+#   WINE_WASM=/path/to/x.compat.wasm tools/wine/build-wine.sh   # a local build instead
+#
+# The pinned guest is downloaded once into build/wine/cache/<sha256>.wasm and
+# checked against the lock's sha256; a mismatch stops the build.
 #
 # Prints the object files to link (one per line) on stdout; everything else
 # goes to stderr and build/wine/*.log. tools/kindle/build-berrry-js-runner.sh
@@ -24,8 +28,7 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 TP="$ROOT/build/third_party"
 OUT="$ROOT/build/wine"
-WINE_ASSEMBLY="${WINE_ASSEMBLY:-$ROOT/../wine-assembly}"
-WASM="${WINE_WASM:-$WINE_ASSEMBLY/build/wine-assembly.compat.wasm}"
+WASM="${WINE_WASM:-}"
 CC="${CC:-cc}"
 OPT="${WINE_OPT:--O2}"
 # Variants for the benchmark in docs/berrry-wine.md: WINE_CFLAGS reaches every
@@ -51,7 +54,26 @@ if [ ! -x "$TP/wabt/out/wasm2c" ]; then
 fi
 [ -d "$TP/simde" ] || git clone --quiet --branch v0.8.2 --depth 1 https://github.com/simd-everywhere/simde "$TP/simde" >&2
 [ -n "$QJS_DIR" ] && [ -f "$QJS_DIR/quickjs.h" ] || { echo "[wine] no QuickJS tree; run tools/kindle/build-berrry-js-runner.sh host once" >&2; exit 1; }
-[ -f "$WASM" ] || { echo "[wine] no $WASM; set WINE_ASSEMBLY or WINE_WASM" >&2; exit 1; }
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+if [ -z "$WASM" ]; then
+  . "$ROOT/tools/wine/wine-assembly.lock"
+  WASM="$OUT/cache/$WINE_WASM_SHA256.wasm"
+  if [ ! -f "$WASM" ]; then
+    echo "[wine] fetching guest v$WINE_SITE_VERSION: $WINE_WASM_URL" >&2
+    mkdir -p "$OUT/cache"
+    curl -fsSL --retry 3 -o "$WASM.part" "$WINE_WASM_URL" || { rm -f "$WASM.part"; echo "[wine] download failed; set WINE_WASM to a local .compat.wasm" >&2; exit 1; }
+    got="$(sha256 "$WASM.part")"
+    [ "$got" = "$WINE_WASM_SHA256" ] || { rm -f "$WASM.part"; echo "[wine] sha256 mismatch for $WINE_WASM_URL: got $got, lock says $WINE_WASM_SHA256" >&2; exit 1; }
+    mv "$WASM.part" "$WASM"
+  fi
+fi
+[ -f "$WASM" ] || { echo "[wine] no $WASM" >&2; exit 1; }
+# Which guest wa.c came from: a switch to another (older) file must rebuild
+# even though its mtime is not newer.
+WASM_SHA="$(sha256 "$WASM")"
+[ "$(cat "$OUT/wa.c.sha256" 2>/dev/null)" = "$WASM_SHA" ] || rm -f "$OUT/wa.c"
 
 W2C="$TP/wabt/wasm2c"
 INC="-I$W2C -I$TP/simde -I$ROOT/engine/wine -I$OUT -I$QJS_DIR"
@@ -66,6 +88,7 @@ if newer "$OUT/wa.c" "$WASM"; then
   "$TP/wabt/out/wasm2c" --enable-threads "$OUT/wa-unshared.wasm" -o "$OUT/w2c.tmp/wa.c" -n wa >"$OUT/w2c.log" 2>&1
   mv "$OUT/w2c.tmp/wa.h" "$OUT/wa.h"
   mv "$OUT/w2c.tmp/wa.c" "$OUT/wa.c"
+  echo "$WASM_SHA" > "$OUT/wa.c.sha256"
 fi
 if [ "${WINE_GEN_ONLY:-0}" != "1" ] && newer "$OBJ/wa.o" "$OUT/wa.c"; then
   echo "[wine] cc $OPT $XFLAGS wa.c (~40 s at -O2)" >&2

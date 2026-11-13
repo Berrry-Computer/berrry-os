@@ -202,7 +202,7 @@ switches wasm2c to stack-depth counting. That way no process-wide SIGSEGV
 handler competes with ART (Android) or the crash reporter (iOS), and no 8 GB
 guard region is needed (iOS caps the address space, and the Kindle is
 32-bit). The cost is about 5-8% (benchmark above). All three were built from
-the same pinned guest (`wine-assembly.compat.wasm`, sha256 `196667d2...`).
+the same guest (a local build, sha256 `196667d2...`; the lock now pins site v695, see "Pinned guest").
 
 | Target | Built | Artifact | Size without / with wine | Run |
 | --- | --- | --- | --- | --- |
@@ -341,8 +341,7 @@ taps the Solitaire icon on an empty desktop).
 # once: the QuickJS tree the glue compiles against
 sh tools/kindle/build-berrry-js-runner.sh host
 # runner with the guest -> tools/kindle/artifacts/berrry-js-runner-host-wine
-BERRRY_WINE=1 WINE_ASSEMBLY=/path/to/wine-assembly \
-  sh tools/kindle/build-berrry-js-runner.sh host
+BERRRY_WINE=1 sh tools/kindle/build-berrry-js-runner.sh host
 # data dir: fonts + programs (dx-sdk samples bring their .ppm/.bmp textures)
 python3 tools/wine/stage-data.py /path/to/wine-assembly build/wine/data \
   /path/to/SKI32.EXE /path/to/wine-assembly/binaries/dx-sdk/bin
@@ -366,8 +365,7 @@ On the iPad (data goes to the app's `Documents/data/wine/`, including
 `icons/`; never uninstall the app, it holds user data):
 
 ```sh
-BERRRY_WINE=1 WINE_WASM=$PWD/build/wine/pinned.compat.wasm \
-  scripts/build-ios.sh iphoneos -allowProvisioningUpdates
+BERRRY_WINE=1 scripts/build-ios.sh iphoneos -allowProvisioningUpdates
 ios-deploy --id <ipad> --bundle build/ios/Build/Products/Debug-iphoneos/Berrry.app --justlaunch
 ios-deploy --id <ipad> --bundle_id com.berrry.os --upload SOL.EXE --to /Documents/data/wine/SOL.EXE
 # attached (not --detach) so the [wine] log lines come back on stdout
@@ -375,10 +373,21 @@ idevicedebug -u <ipad> -e BERRRY_BUNDLED_WIDGETS=1 -e BERRRY_TEST_RUN=1 \
   -e 'BERRRY_TEST_OPEN=berrry://app.wine@full?exe=TUNNEL.EXE&stats=1' run com.berrry.os
 ```
 
-`WINE_WASM=/path/to/a/copy.wasm` pins the guest. wine-assembly's `build/`
-changes whenever someone rebuilds it, and every target should use the same
-module. `build-wine.sh` writes `wa.c`/`wa.h` atomically, and the glue objects
-depend on `wa.h`, because `sizeof(w2c_wa)` changes with the module.
+### Pinned guest
+
+Every target compiles the same module, named in `tools/wine/wine-assembly.lock`:
+a berrry.app version URL (`wine-assembly-v<N>.dev.berrry.app`, which serves
+version N's files after later deploys too; berrry-server
+`src/subdomain-handler.js`) and its sha256. `build-wine.sh` downloads it once
+into `build/wine/cache/<sha256>.wasm`, refuses a file whose sha256 differs, and
+rebuilds `wa.c` whenever the guest's sha256 changes (`build/wine/wa.c.sha256`),
+not only when it is newer. Now: site v695 (build `f6f249389+`, 2026-11-13).
+To move, put another version's URL and sha256 in the lock
+(`curl -sI <url>` shows it as the etag), rebuild and rerun the programs.
+`WINE_WASM=/path/to/x.compat.wasm` builds a local wine-assembly build instead;
+the wine-assembly checkout is still where `stage-data.py` gets fonts, icons
+and programs. `build-wine.sh` writes `wa.c`/`wa.h` atomically, and the glue
+objects depend on `wa.h`, because `sizeof(w2c_wa)` changes with the module.
 
 Variant knobs for `tools/wine/build-wine.sh`: `WINE_OPT` (-O2), `WINE_CFLAGS`
 (e.g. `-DWASM_RT_MEMCHECK_BOUNDS_CHECK=1`), `WINE_OBJ_DIR` (keeps variant
