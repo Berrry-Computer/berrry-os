@@ -1,22 +1,51 @@
-// berrry.wine: run a Windows .exe (wine-assembly, compiled into the host as
-// env.wine) and show its desktop. docs/berrry-wine.md.
+// berrry.wine: a Windows 98 desktop that runs real .exe files (wine-assembly,
+// compiled into the host as env.wine). docs/berrry-wine.md.
 //
-// Programs live in vibe/data/wine/ (*.exe, plus the Win98 .FON fonts the
-// emulator rasterises text with in vibe/data/wine/fonts/). Params:
-//   exe     file name under vibe/data/wine/ (else: pick from a list)
-//   bootMs  guest time the first frame may use (default 1500) -- a one-shot
-//           host render shows the program up, not its first instruction
+// Programs live in vibe/data/wine/ (*.exe, the Win98 .FON fonts the emulator
+// rasterises text with in wine/fonts/, desktop icons as raw 32x32 RGBA in
+// wine/icons/<EXE>.rgba -- tools/wine/stage-data.py writes all three).
+// Params (also from a berrry://app.wine@full?exe=SOL.EXE link, see link-params):
+//   exe     program to start, a file name under vibe/data/wine/
+//   bootMs  guest time the first frame may use (host renders: show the
+//           program up, not its first instruction)
+//   stats   log fps / frame ms every few seconds
 //
-// Frame loop: env.timer drives render(); each render runs the guest until it
-// parks (GetMessage with nothing queued, Sleep) or the slice ends, composes
-// the 640x480 desktop and draws it scaled to the screen. On e-ink the slice
-// is longer and the timer slower: the panel shows one settled frame per tick.
+// The shell is drawn here, not by the guest: teal desktop, icons, a taskbar
+// (Start, Start menu, the running program, keyboard and right-click toggles,
+// clock). One program runs at a time (env.wine is one guest per process);
+// starting another closes the first. The guest's screen is sized to ours:
+//   desktop  (a tablet: at least 640x520 points) -- the guest desktop fills
+//            the screen above the taskbar at a whole zoom (2x on an iPad) and
+//            every window is drawn where the guest put it. A full-screen
+//            DirectDraw program is fitted to the screen instead.
+//   phone    (narrower) -- the web host's single-app rule: while a program
+//            runs there is no taskbar, its windows are fitted to the screen
+//            under a Back header.
+// Touch is the mouse (down / drag / up, a second tap is a double-click, the
+// right-click toggle makes the next tap a right click); keys go to the guest.
+// Back closes the running program first, then leaves.
 var Wine = require('_wine');
 
 var DATA_DIR = 'wine';
+var TEAL = '#008080', FACE = '#C0C0C0', SHADOW = '#808080', HILITE = '#FFFFFF', NAVY = '#000080';
+var LABELS = {
+  SOL: 'Solitaire', WINMINE: 'Minesweeper', NOTEPAD: 'Notepad', SKI32: 'SkiFree',
+  TUNNEL: 'Tunnel', CALC: 'Calculator', FREECELL: 'FreeCell', MSPAINT: 'Paint',
+  DONUT: 'Donut', DONUTS: 'Donuts', FLIP2D: 'Flip 2D', FLIP3DTL: 'Flip 3D',
+  GLOBE: 'Globe', TWIST: 'Twist', WORMHOLE: 'Wormhole', STRETCH: 'Stretch',
+  PALETTE: 'Palette', BOIDS: 'Boids', BELLHOP: 'Bellhop', VIEWER: 'Viewer',
+};
+// Desktop icons, in order; everything else is in the Start menu only.
+var FEATURED = ['SOL', 'WINMINE', 'NOTEPAD', 'SKI32', 'FREECELL', 'CALC', 'MSPAINT', 'TUNNEL', 'DONUT', 'DDEX1'];
+var EXE_RE = /^[A-Za-z0-9_.-]+\.exe$/i;
+
 var guest = null;          // one guest per JS context (env.wine is one-per-process)
 var guestExe = null;
 var guestErr = null;
+var icons = {};            // EXE -> image or false
+var exeCache = null;
+// Shell UI state (Start menu, toggles); per process like the guest itself.
+var ui = { startOpen: false, kbd: false, rclick: false, showFps: false };
 
 function isInk(env) {
   return !!(env.screen && env.screen.eink) ||
@@ -24,8 +53,29 @@ function isInk(env) {
 }
 
 function listExes(env) {
+  if (exeCache) return exeCache;
   var names = env.fs.readDir(DATA_DIR) || [];
-  return names.filter(function (n) { return /\.exe$/i.test(n); }).sort();
+  exeCache = names.filter(function (n) { return EXE_RE.test(n); }).sort();
+  return exeCache;
+}
+function baseName(exe) { return exe.replace(/\.exe$/i, '').toUpperCase(); }
+function label(exe) {
+  var b = baseName(exe);
+  return LABELS[b] || (/^DDEX\d$/.test(b) ? 'DDEX ' + b.slice(4) : b.charAt(0) + b.slice(1).toLowerCase());
+}
+function findExe(env, name) {
+  if (!name || !EXE_RE.test(name)) return null;
+  var up = name.toUpperCase(), all = listExes(env);
+  for (var i = 0; i < all.length; i++) if (all[i].toUpperCase() === up) return all[i];
+  return null;
+}
+function icon(env, exe) {
+  var b = baseName(exe);
+  if (icons[b] === undefined) {
+    var bytes = env.fs.readBytes(DATA_DIR + '/icons/' + b + '.rgba');
+    icons[b] = bytes && bytes.length === 32 * 32 * 4 ? { width: 32, height: 32, data: bytes, format: 'rgba' } : false;
+  }
+  return icons[b];
 }
 
 function readData(env, name) {
@@ -33,7 +83,21 @@ function readData(env, name) {
   return b && b.length ? b : null;
 }
 
-function boot(env, exe) {
+// ---- layout ---------------------------------------------------------------
+// z: whole guest-pixel zoom. Desktop: the largest that still leaves a 640x480
+// guest desktop. Phone: the UI scale rounded, so Win98 text stays readable.
+function layout(env) {
+  var scale = env.scale || 1;
+  var phone = env.w / scale < 640 || env.h / scale < 520;
+  var z = phone ? Math.max(1, Math.round(scale))
+    : Math.max(1, Math.min(Math.floor(env.w / 640), Math.floor(env.h / 520)));
+  var tbH = Math.max(28 * z, phone ? 44 : 0);
+  var gw = Math.max(phone ? 400 : 640, Math.floor(env.w / z));
+  var gh = Math.max(phone ? 300 : 480, Math.floor((env.h - tbH) / z));
+  return { phone: phone, z: z, tbH: tbH, gw: gw, gh: gh, tbY: env.h - tbH };
+}
+
+function boot(env, exe, L) {
   stop(env);
   guestErr = null;
   guestExe = exe;
@@ -45,6 +109,7 @@ function boot(env, exe) {
       instantiate: function (imports) { return env.wine.instantiate(imports); },
       destroy: function () { env.wine.destroy(); },
       blit: env.wine.blit, fill: env.wine.fill,
+      screenW: L.gw, screenH: L.gh,
       log: function (m) { env.log(m); },
       readFile: function (base) {
         var up = base.toUpperCase(), i;
@@ -57,10 +122,13 @@ function boot(env, exe) {
     if (!bytes) throw new Error('cannot read ' + DATA_DIR + '/' + exe);
     guest.loadExe(bytes, exe.toUpperCase());
     guest.booted = false;
+    guest.seenWindow = 0;
+    guest.perf = { t0: Date.now(), frames: 0, versions: 0, lastVersion: -1, runMs: 0, drawMs: 0, maxMs: 0 };
   } catch (e) {
     guestErr = String(e && e.message || e);
     env.log('[wine] boot failed: ' + guestErr);
     guest = null;
+    guestExe = null;
   }
 }
 
@@ -70,30 +138,367 @@ function stop(env) {
   guestExe = null;
 }
 
-// Where the guest is drawn: its focus rect (the open windows, or the whole
-// 640x480 desktop for full-screen DirectDraw) fitted to the area below the
-// header and centred. From 2x up the scale is a whole number, so pixel art
-// and bitmap fonts stay crisp (nearest-neighbour). src = guest pixels.
-function viewRect(env, top) {
-  var W = env.w, H = env.h - top;
-  var f = guest && guest.focusRect ? guest.focusRect() :
-    { x: 0, y: 0, w: guest ? guest.screenW : 640, h: guest ? guest.screenH : 480 };
-  var s = Math.min(W / f.w, H / f.h);
-  if (s >= 2) s = Math.floor(s);
-  var w = Math.floor(f.w * s), h = Math.floor(f.h * s);
-  return { x: Math.floor((W - w) / 2), y: top + Math.floor((H - h) / 2), w: w, h: h, s: s, src: f };
+function launch(env, exe) {
+  var s = ui;
+  s.startOpen = false;
+  env.state.exe = exe;
+  boot(env, exe, layout(env));
 }
 
-// Widget point -> guest desktop point.
+// The guest-to-screen mapping for this frame. Desktop: the whole guest
+// desktop at zoom z. A full-screen DirectDraw window, or any program on a
+// phone, is fitted (whole multiples from 2x up, so pixels stay square).
+function viewRect(env, L, top) {
+  if (!guest) return null;
+  var rects = guest.visibleRects(), fit = null;
+  for (var i = 0; i < rects.length; i++) {
+    var r = rects[i];
+    if (r.dd && !r.caption && r.x <= 0 && r.y <= 0 && r.w >= 320) fit = r;
+  }
+  if (!fit && L.phone) fit = guest.focusRect();
+  if (!fit) return { x: 0, y: 0, w: L.gw * L.z, h: L.gh * L.z, s: L.z, src: { x: 0, y: 0, w: L.gw, h: L.gh }, desktop: true };
+  var areaH = (L.phone ? env.h : L.tbY) - top;
+  var inset = env.system && env.system.keyboardInset ? Math.min(areaH / 2, env.system.keyboardInset) : 0;
+  areaH -= inset;
+  var s = Math.min(env.w / fit.w, areaH / fit.h);
+  if (s >= 2) s = Math.floor(s);
+  var w = Math.floor(fit.w * s), h = Math.floor(fit.h * s);
+  return { x: Math.floor((env.w - w) / 2), y: top + Math.floor((areaH - h) / 2), w: w, h: h, s: s,
+    src: { x: fit.x, y: fit.y, w: fit.w, h: fit.h } };
+}
+
 function toGuest(v, x, y) {
-  return { x: v.src.x + (x - v.x) / v.s, y: v.src.y + (y - v.y) / v.s };
+  return { x: Math.floor(v.src.x + (x - v.x) / v.s), y: Math.floor(v.src.y + (y - v.y) / v.s) };
 }
 
 var VK = {
-  Enter: 0x0D, Backspace: 0x08, Tab: 0x09, ' ': 0x20, Space: 0x20,
+  Enter: 0x0D, Return: 0x0D, Backspace: 0x08, Tab: 0x09, ' ': 0x20, Space: 0x20,
   ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28,
-  Left: 0x25, Up: 0x26, Right: 0x27, Down: 0x28, Delete: 0x2E, F2: 0x71, F3: 0x72,
+  Left: 0x25, Up: 0x26, Right: 0x27, Down: 0x28, Delete: 0x2E, Insert: 0x2D,
+  Home: 0x24, End: 0x23, PageUp: 0x21, PageDown: 0x22,
+  F1: 0x70, F2: 0x71, F3: 0x72, F4: 0x73, F5: 0x74, F6: 0x75, F7: 0x76, F8: 0x77,
+  F9: 0x78, F10: 0x79, F11: 0x7A, F12: 0x7B,
 };
+// "kbd:a" style keys from the on-screen keyboards carry the name in the hit.
+function keyOf(input) {
+  var key = input.key, text = input.text;
+  if (!key && input.hit && input.hit.indexOf('kbd:') === 0) {
+    key = input.hit.slice(4);
+    if (key === 'enter') key = 'Enter';
+    else if (key === 'backspace') key = 'Backspace';
+    else if (key === 'space') key = ' ';
+    else if (key === 'tab') key = 'Tab';
+    else if (key.length !== 1) return null;
+    if (!text && key.length === 1) text = key;
+  }
+  if (!key) return null;
+  return { key: key, text: text };
+}
+
+function sendKey(k) {
+  var vk = VK[k.key];
+  var ch = k.text && k.text.length === 1 ? k.text.charCodeAt(0) : 0;
+  if (!ch && (vk === 0x0D || vk === 0x08 || vk === 0x09 || vk === 0x20)) ch = vk;
+  if (!vk && ch) {
+    var c = String.fromCharCode(ch).toUpperCase();
+    if (/[A-Z0-9]/.test(c)) vk = c.charCodeAt(0);
+  }
+  if (vk) { guest.key(vk, true, ch); guest.key(vk, false, 0); return true; }
+  if (ch) { guest.typeChar(ch); return true; }
+  return false;
+}
+
+// ---- pointer --------------------------------------------------------------
+// One finger is the mouse. A press (or the first drag sample) is the button
+// going down, drag samples move it, a tap / dragend / cancel lets go.
+var ptr = { gid: -1, down: false, button: 1, last: null };
+
+function guestPoint(env, x, y) {
+  var v = guest && guest.view;
+  if (!v) return null;
+  return toGuest(v, x, y);
+}
+
+function pointerEvent(env, ev, s) {
+  var input = env.input || {};
+  var kind = ev.kind || input.kind;
+  var touch = input.touch || {};
+  var gid = touch.gestureId != null ? touch.gestureId : -2;
+  var drag = input.drag || {};
+  var p;
+  if (kind === 'press') {
+    if (input.hit !== 'wine_win') return false;
+    p = guestPoint(env, touch.downX != null ? touch.downX : touch.x, touch.downY != null ? touch.downY : touch.y);
+    if (!p) return false;
+    ptr.gid = gid; ptr.down = true; ptr.button = s.rclick ? 2 : 1; s.rclick = false;
+    guest.pointerDown(p.x, p.y, ptr.button);
+    ptr.last = p;
+    return true;
+  }
+  if (kind === 'drag' || kind === 'dragend') {
+    if (!ptr.down || ptr.gid !== gid) {
+      if (input.hit !== 'wine_win' && !(ptr.gid === gid && ptr.down)) return false;
+      p = guestPoint(env, drag.startX, drag.startY);
+      if (!p) return false;
+      ptr.gid = gid; ptr.down = true; ptr.button = 1;
+      guest.pointerDown(p.x, p.y, 1);
+    }
+    p = guestPoint(env, drag.x, drag.y);
+    guest.pointerMove(p.x, p.y);
+    ptr.last = p;
+    if (kind === 'dragend' || drag.ended) { guest.pointerUp(p.x, p.y, ptr.button); ptr.down = false; }
+    return true;
+  }
+  if (kind === 'tap' || kind === 'hold' || kind === 'cancel') {
+    if (kind !== 'cancel' && input.hit !== 'wine_win' && !(ptr.down && ptr.gid === gid)) return false;
+    if (kind === 'cancel' && !(ptr.down && ptr.gid === gid)) return false;
+    p = guestPoint(env, touch.x, touch.y) || ptr.last;
+    if (!p) return false;
+    if (!(ptr.down && ptr.gid === gid)) {
+      ptr.button = s.rclick ? 2 : 1; s.rclick = false;
+      guest.pointerDown(p.x, p.y, ptr.button);
+    }
+    guest.pointerUp(p.x, p.y, ptr.button);
+    ptr.down = false; ptr.gid = gid;
+    return true;
+  }
+  return false;
+}
+
+// ---- drawing --------------------------------------------------------------
+function bevel(ctx, x, y, w, h, z, pressed) {
+  ctx.setColor(FACE); ctx.fillRect(x, y, w, h);
+  ctx.setColor(pressed ? '#000000' : HILITE);
+  ctx.fillRect(x, y, w, z); ctx.fillRect(x, y, z, h);
+  ctx.setColor(pressed ? HILITE : '#000000');
+  ctx.fillRect(x, y + h - z, w, z); ctx.fillRect(x + w - z, y, z, h);
+  ctx.setColor(pressed ? SHADOW : SHADOW);
+  if (pressed) { ctx.fillRect(x + z, y + z, w - 2 * z, z); ctx.fillRect(x + z, y + z, z, h - 2 * z); }
+  else { ctx.fillRect(x + z, y + h - 2 * z, w - 2 * z, z); ctx.fillRect(x + w - 2 * z, y + z, z, h - 2 * z); }
+}
+
+function drawIconAt(ctx, env, exe, x, y, size) {
+  var img = icon(env, exe);
+  if (img) {
+    ctx.setImageSmoothing(false);
+    ctx.drawImage(img, x, y, size, size);
+    return;
+  }
+  // No staged icon: a generic program window.
+  var u = size / 32;
+  ctx.setColor('#000000'); ctx.fillRect(x + 2 * u, y + 5 * u, 28 * u, 22 * u);
+  ctx.setColor(HILITE); ctx.fillRect(x + 3 * u, y + 6 * u, 26 * u, 20 * u);
+  ctx.setColor(NAVY); ctx.fillRect(x + 3 * u, y + 6 * u, 26 * u, 5 * u);
+  ctx.setColor(FACE); ctx.fillRect(x + 24 * u, y + 7 * u, 4 * u, 3 * u);
+}
+
+function drawKeyboardGlyph(ctx, x, y, w, h, z) {
+  ctx.setColor('#000000'); ctx.fillRect(x, y, w, h);
+  ctx.setColor(HILITE); ctx.fillRect(x + z, y + z, w - 2 * z, h - 2 * z);
+  ctx.setColor('#000000');
+  for (var r = 0; r < 2; r++) for (var c = 0; c < 4; c++)
+    ctx.fillRect(x + 2 * z + c * Math.floor((w - 3 * z) / 4), y + 2 * z + r * 3 * z, 2 * z, 2 * z);
+  ctx.fillRect(x + 4 * z, y + h - 3 * z, w - 8 * z, z);
+}
+
+function drawWinLogo(ctx, x, y, u) {
+  var c = ['#FF0000', '#00A000', '#0000FF', '#FFD000'];
+  for (var i = 0; i < 4; i++) {
+    ctx.setColor(c[i]);
+    ctx.fillRect(x + (i & 1) * 7 * u, y + (i >> 1) * 6 * u, 6 * u, 5 * u);
+  }
+}
+
+function fontPx(env, z, base) { return Math.max(FONT.small, Math.round(base * z)); }
+
+function desktopIcons(env) {
+  var all = listExes(env), out = [];
+  FEATURED.forEach(function (b) {
+    for (var i = 0; i < all.length; i++) if (baseName(all[i]) === b) out.push(all[i]);
+  });
+  return out;
+}
+
+function drawDesktop(ctx, env, L) {
+  ctx.setColor(TEAL);
+  ctx.fillRect(0, 0, env.w, L.tbY);
+  var z = L.z, cellW = 76 * z, cellH = 72 * z, size = 32 * z;
+  var rows = Math.max(1, Math.floor((L.tbY - 8 * z) / cellH));
+  var list = desktopIcons(env);
+  ctx.setFont(fontPx(env, z, 11));
+  ctx.setTextAlign('center');
+  for (var i = 0; i < list.length; i++) {
+    var col = Math.floor(i / rows), row = i % rows;
+    var x = 4 * z + col * cellW, y = 8 * z + row * cellH;
+    if (x + cellW > env.w) break;
+    drawIconAt(ctx, env, list[i], x + (cellW - size) / 2, y, size);
+    ctx.setColor(HILITE);
+    ctx.fillText(label(list[i]), x + cellW / 2, y + size + 4 * z, cellW - 2 * z);
+    env.hitZone(x, y, cellW, cellH - 4 * z, 'wine_open_' + list[i]);
+  }
+  ctx.setTextAlign('left');
+}
+
+function drawTaskbar(ctx, env, L, s) {
+  var z = L.z, y = L.tbY, h = L.tbH, pad = 2 * z;
+  ctx.setColor(FACE); ctx.fillRect(0, y, env.w, h);
+  ctx.setColor(HILITE); ctx.fillRect(0, y + z, env.w, z);
+  var bh = h - 2 * pad - z, by = y + pad + z;
+  var fpx = fontPx(env, z, 11);
+  ctx.setFont(fpx);
+  // Start
+  ctx.measureText('Start');
+  var sw = Math.round(54 * z * Math.max(1, fpx / (11 * z)));
+  bevel(ctx, pad, by, sw, bh, z, !!s.startOpen);
+  drawWinLogo(ctx, pad + 4 * z, by + (bh - 11 * z) / 2, z);
+  ctx.setColor('#000000');
+  ctx.fillText('Start', pad + 19 * z, by + (bh - fpx) / 2);
+  ctx.fillText('Start', pad + 19 * z + 1, by + (bh - fpx) / 2);  // bold
+  env.hitZone(pad, by, sw, bh, 'wine_start');
+  // Tray: clock, right-click, keyboard, fps
+  var now = new Date();
+  var clock = pad2(now.getHours()) + ':' + pad2(now.getMinutes());
+  var cw = ctx.measureText(clock).width + 16 * z;
+  var trayW = cw + 2 * bh + (s.showFps && guest ? 64 * z : 0);
+  var tx = env.w - pad - trayW;
+  ctx.setColor(SHADOW); ctx.fillRect(tx, by, trayW, z); ctx.fillRect(tx, by, z, bh);
+  ctx.setColor(HILITE); ctx.fillRect(tx, by + bh - z, trayW, z); ctx.fillRect(tx + trayW - z, by, z, bh);
+  ctx.setColor('#000000');
+  ctx.fillText(clock, env.w - pad - cw + 8 * z, by + (bh - fpx) / 2);
+  env.hitZone(env.w - pad - cw, by, cw, bh, 'wine_clock');
+  var kx = tx + 2 * z;
+  bevel(ctx, kx, by + z, bh - 2 * z, bh - 2 * z, z, !!s.kbd);
+  drawKeyboardGlyph(ctx, kx + 4 * z, by + z + (bh - 2 * z - 10 * z) / 2, bh - 10 * z, 10 * z, z);
+  ctx.setColor('#000000'); ctx.setTextAlign('center');
+  env.hitZone(kx, by, bh, bh, 'wine_kbd');
+  var rx = kx + bh;
+  bevel(ctx, rx, by + z, bh - 2 * z, bh - 2 * z, z, !!s.rclick);
+  ctx.setColor('#000000');
+  ctx.fillText('R', rx + (bh - 2 * z) / 2, by + (bh - fpx) / 2);
+  env.hitZone(rx, by, bh, bh, 'wine_rclick');
+  ctx.setTextAlign('left');
+  if (s.showFps && guest && guest.perf.fps != null) {
+    ctx.fillText(guest.perf.fps + ' fps', rx + bh + 4 * z, by + (bh - fpx) / 2);
+  }
+  // The running program
+  if (guest && guestExe) {
+    var bx = pad + sw + 4 * z, bw = Math.min(160 * z, tx - bx - 4 * z);
+    if (bw > 40 * z) {
+      bevel(ctx, bx, by, bw, bh, z, true);
+      drawIconAt(ctx, env, guestExe, bx + 4 * z, by + (bh - 16 * z) / 2, 16 * z);
+      ctx.setColor('#000000');
+      ctx.fillText(windowTitle() || label(guestExe), bx + 24 * z, by + (bh - fpx) / 2, bw - 28 * z);
+      env.hitZone(bx, by, bw, bh, 'wine_task');
+    }
+  }
+}
+
+function windowTitle() {
+  if (!guest) return '';
+  var r = guest.visibleRects();
+  for (var i = r.length - 1; i >= 0; i--) if (r[i].title && !r[i].menu) return r[i].title;
+  return '';
+}
+
+function drawStartMenu(ctx, env, L) {
+  var z = L.z, all = listExes(env);
+  var rowH = Math.max(24 * z, L.phone ? 40 : 0), band = 21 * z;
+  var fpx = fontPx(env, z, 11);
+  ctx.setFont(fpx);
+  var tw = 0;
+  for (var i = 0; i < all.length; i++) tw = Math.max(tw, ctx.measureText(label(all[i])).width);
+  var w = Math.min(env.w - 4 * z, band + 40 * z + tw + 16 * z);
+  var items = all.length + 1;
+  var maxRows = Math.max(1, Math.floor((L.tbY - 8 * z) / rowH) - 1);
+  var cols = Math.ceil(items / maxRows), perCol = Math.ceil(items / cols);
+  var colW = w - band - 6 * z;
+  w = band + 6 * z + colW * cols;
+  if (w > env.w) { colW = Math.floor((env.w - band - 6 * z) / cols); w = env.w; }
+  var h = perCol * rowH + 6 * z + (cols > 1 ? 0 : 0);
+  var x = Math.min(2 * z, env.w - w), y = L.tbY - h;
+  bevel(ctx, x, y, w, h, z, false);
+  ctx.setColor(SHADOW); ctx.fillRect(x + 3 * z, y + 3 * z, band, h - 6 * z);
+  ctx.setColor(HILITE); ctx.setFont(fontPx(env, z, 14));
+  ctx.fillTextRotated('Berrry98', x + 3 * z + band / 2 - fontPx(env, z, 14) / 2, y + h - 10 * z, -Math.PI / 2);
+  ctx.setFont(fpx);
+  for (var j = 0; j < items; j++) {
+    var c = Math.floor(j / perCol), r = j % perCol;
+    var ix = x + 3 * z + band + c * colW, iy = y + 3 * z + r * rowH;
+    var isShut = j === all.length;
+    var id = isShut ? 'wine_shutdown' : 'wine_open_' + all[j];
+    if (pressing(env, ix, iy, colW, rowH)) { ctx.setColor(NAVY); ctx.fillRect(ix, iy, colW, rowH); }
+    var hl = pressing(env, ix, iy, colW, rowH);
+    if (isShut) {
+      ctx.setColor(SHADOW); ctx.fillRect(ix + 2 * z, iy, colW - 4 * z, z);
+      ctx.setColor(HILITE); ctx.fillRect(ix + 2 * z, iy + z, colW - 4 * z, z);
+      ctx.setColor('#000000'); ctx.fillRect(ix + 8 * z, iy + (rowH - 14 * z) / 2, 16 * z, 14 * z);
+      ctx.setColor('#00A000'); ctx.fillRect(ix + 10 * z, iy + (rowH - 10 * z) / 2, 12 * z, 10 * z);
+    } else {
+      drawIconAt(ctx, env, all[j], ix + 6 * z, iy + (rowH - 22 * z) / 2, 22 * z);
+    }
+    ctx.setColor(hl ? HILITE : '#000000');
+    ctx.fillText(isShut ? 'Shut Down...' : label(all[j]), ix + 34 * z, iy + (rowH - fpx) / 2, colW - 36 * z);
+    env.hitZone(ix, iy, colW, rowH, id);
+  }
+  return { x: x, y: y, w: w, h: h };
+}
+
+function drawGuest(ctx, env, L, v) {
+  var frame = guest.compose();
+  ctx.setImageSmoothing(v.s < 2 && v.s !== Math.floor(v.s));
+  if (v.desktop) {
+    // Copy just the windows over our own desktop, bottom to top.
+    var rects = guest.visibleRects();
+    for (var i = 0; i < rects.length; i++) {
+      var r = rects[i];
+      ctx.drawImage(frame, r.x, r.y, r.w, r.h, v.x + r.x * v.s, v.y + r.y * v.s, r.w * v.s, r.h * v.s);
+      env.hitZone(v.x + r.x * v.s, v.y + r.y * v.s, r.w * v.s, r.h * v.s, 'wine_win');
+    }
+  } else {
+    ctx.drawImage(frame, v.src.x, v.src.y, v.src.w, v.src.h, v.x, v.y, v.w, v.h);
+    env.hitZone(v.x, v.y, v.w, v.h, 'wine_win');
+  }
+}
+
+function runGuest(env) {
+  var ink = isInk(env);
+  var budget = ink ? 250 : 20;
+  if (!guest.booted) {
+    budget = (env.params && +env.params.bootMs) || 300;
+    guest.booted = true;
+  }
+  var t0 = Date.now();
+  try {
+    // On the first frame keep going through idle parks (timers, Sleep)
+    // until the budget is used; afterwards a park ends the slice.
+    do { guest.run(Math.max(1, budget - (Date.now() - t0))); }
+    while (budget > 100 && Date.now() - t0 < budget && !guest.exited && !guest.fatal);
+  } catch (e) {
+    guestErr = String(e && e.message || e);
+    env.log('[wine] guest fault: ' + guestErr);
+    guest.fatal = guestErr;
+  }
+  guest.perf.runMs += Date.now() - t0;
+}
+
+// Frame accounting: fps is guest frames that changed per second (what the
+// program actually drew), ms is our whole render (guest slice + present).
+function account(env, t0) {
+  var p = guest.perf, now = Date.now(), ms = now - t0;
+  p.frames++; p.drawMs += ms; p.maxMs = Math.max(p.maxMs, ms);
+  var ver = guest.frame ? guest.frame.version : 0;
+  if (ver !== p.lastVersion) { p.versions++; p.lastVersion = ver; }
+  var span = now - p.t0;
+  if (span >= 2000) {
+    p.fps = Math.round(p.versions * 1000 / span);
+    var line = '[wine] perf ' + guestExe + ' fps=' + p.fps + ' renders=' + p.frames +
+      ' frame-ms avg=' + (p.drawMs / p.frames).toFixed(1) + ' max=' + p.maxMs +
+      ' guest-ms avg=' + (p.runMs / p.frames).toFixed(1);
+    if (env.params && env.params.stats) env.log(line);
+    p.last = line;
+    p.t0 = now; p.frames = 0; p.versions = 0; p.drawMs = 0; p.runMs = 0; p.maxMs = 0;
+  }
+}
 
 module.exports = {
   name: 'app.wine',
@@ -101,43 +506,42 @@ module.exports = {
   init(env) {
     initState(env, { exe: null });
     if (!env.wine) return;
-    var exe = (env.params && env.params.exe) || env.state.exe;
-    if (exe && !guest) boot(env, exe);
+    exeCache = null;
+    var exe = findExe(env, env.params && env.params.exe);
+    if (exe && (!guest || guestExe !== exe)) launch(env, exe);
   },
 
   destroy(env) { stop(env); },
 
   onInput(events, env) {
     if (!env.wine) return false;
-    return eachInputEvent(env, events, function (env) {
-      if (handleBack(env)) return true;
+    var s = ui;
+    return eachInputEvent(env, events, function (env, ev) {
       var input = env.input || {};
       var hit = input.hit || '';
-      if (hit.indexOf('wine_pick_') === 0) {
-        env.state.exe = hit.slice('wine_pick_'.length);
-        boot(env, env.state.exe);
-        return claimed();
+      var kind = ev.kind || input.kind;
+      var isBackEv = input.key === 'Escape' || input.key === 'Back' || hit === 'back_btn' ||
+        hit === '_nav_back' || hit === 'kbd:escape' || hit === 'kbd:back';
+      if (isBackEv && kind !== 'cancel' && kind !== 'press') {
+        if (s.startOpen) { s.startOpen = false; return claimed(); }
+        if (guest) { stop(env); env.state.exe = null; return claimed(); }
+        return false;   // the runtime pops the screen
+      }
+      if (kind === 'tap') {
+        if (hit.indexOf('wine_open_') === 0) { launch(env, hit.slice('wine_open_'.length)); return claimed(); }
+        if (hit === 'wine_start') { s.startOpen = !s.startOpen; return claimed(); }
+        if (hit === 'wine_shutdown') { s.startOpen = false; stop(env); env.state.exe = null; env.back(); return claimed(); }
+        if (hit === 'wine_kbd') { s.kbd = !s.kbd; if (!s.kbd && env.hideKeyboard) env.hideKeyboard(); return claimed(); }
+        if (hit === 'wine_rclick') { s.rclick = !s.rclick; return claimed(); }
+        if (hit === 'wine_clock') { s.showFps = !s.showFps; return claimed(); }
+        if (hit === 'wine_task') { s.startOpen = false; return claimed(); }
+        if (s.startOpen && hit !== 'wine_win') { s.startOpen = false; return claimed(); }
       }
       if (!guest) return false;
-      var v = guest.view;
-      if (hit === 'wine_screen' && v && input.touch) {
-        var tx = input.touch.downX != null ? input.touch.downX : input.touch.x;
-        var ty = input.touch.downY != null ? input.touch.downY : input.touch.y;
-        var g = toGuest(v, tx, ty);
-        guest.mouse(g.x, g.y, 0); guest.mouse(g.x, g.y, 1); guest.mouse(g.x, g.y, 0);
-        return claimed();
-      }
-      if (input.drag && input.drag.active && v) {
-        var d = toGuest(v, input.drag.x, input.drag.y);
-        guest.mouse(d.x, d.y, input.drag.ended ? 0 : 1);
-        return claimed();
-      }
-      if (input.key) {
-        var vk = VK[input.key];
-        var ch = input.text && input.text.length === 1 ? input.text.charCodeAt(0) : 0;
-        if (!vk && ch) vk = String.fromCharCode(ch).toUpperCase().charCodeAt(0);
-        if (vk) { guest.key(vk, true, ch); guest.key(vk, false, 0); return claimed(); }
-      }
+      if (s.startOpen && kind === 'tap') { s.startOpen = false; return claimed(); }
+      if (pointerEvent(env, ev, s)) return claimed();
+      var k = kind === 'key' || input.key || (hit.indexOf('kbd:') === 0) ? keyOf(input) : null;
+      if (k && sendKey(k)) return claimed();
       return false;
     });
   },
@@ -147,65 +551,57 @@ module.exports = {
       drawUnavailable(ctx, env, 'Wine', 'Windows programs need a host built with the wine guest (BERRRY_WINE=1).');
       return;
     }
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-    var title = guest ? guestExe : 'Wine';
-    var top = drawHeader(ctx, env, title);
+    var t0 = Date.now();
+    var s = ui;
+    var L = layout(env);
+    if (guest) {
+      runGuest(env);
+      guest.placeWindows(L.phone ? 0 : 80);
+      if (guest.visibleRects().length) guest.seenWindow = Date.now();
+      // Closing the program (or its last window) brings the desktop back.
+      var gone = guest.exited || (guest.seenWindow && Date.now() - guest.seenWindow > 1500);
+      if (gone && !guest.fatal) { stop(env); env.state.exe = null; }
+    }
+    if (s.kbd && env.showKeyboard) env.showKeyboard('text');
 
-    if (!guest) {
-      var exes = listExes(env);
-      if (!exes.length || guestErr) {
-        drawEmptyState(ctx, env, top, {
-          title: guestErr ? 'Could not start' : 'No programs yet',
-          body: guestErr || 'Copy a Windows .exe into vibe/data/wine/ (fonts in vibe/data/wine/fonts/) and it shows up here.',
-        });
-        return;
+    var single = L.phone && guest;
+    var top = 0;
+    if (single) {
+      ctx.clear('#FFFFFF');
+      ctx.setColor('#000000');
+      top = drawHeader(ctx, env, windowTitle() || label(guestExe), {
+        actions: [{ label: s.kbd ? 'Kbd ✓' : 'Kbd', id: 'wine_kbd' },
+          { label: s.rclick ? 'Right ✓' : 'Right', id: 'wine_rclick' }],
+      });
+    } else {
+      drawDesktop(ctx, env, L);
+    }
+    if (guest) {
+      var v = viewRect(env, L, top);
+      guest.view = v;
+      if (!v.desktop && !single) { ctx.setColor('#000000'); ctx.fillRect(0, 0, env.w, L.tbY); }
+      drawGuest(ctx, env, L, v);
+      if (guest.fatal) {
+        ctx.setFont(FONT.small); ctx.setColor('#FFFFFF');
+        ctx.fillText('Stopped: ' + guest.fatal, PAD, (single ? env.h : L.tbY) - FONT.small - GAP, env.w - PAD * 2);
       }
-      var y = top + GAP, rowH = Math.max(uiMinTouchPx(env), FONT.body * 3);
-      ctx.setFont(FONT.body);
-      for (var i = 0; i < exes.length && y + rowH <= env.h; i++) {
-        drawButton(ctx, env, exes[i], PAD, y, env.w - PAD * 2, rowH - GAP, 'wine_pick_' + exes[i]);
-        y += rowH;
+    }
+    if (!single) {
+      if (guestErr && !guest) {
+        ctx.setFont(FONT.small); ctx.setColor('#FFFFFF');
+        ctx.fillText('Could not start: ' + guestErr, PAD, L.tbY - FONT.small - GAP, env.w - PAD * 2);
+      } else if (!listExes(env).length) {
+        ctx.setFont(FONT.body); ctx.setColor('#FFFFFF');
+        ctx.fillText('No programs yet: copy .exe files into vibe/data/wine/', PAD, PAD, env.w - PAD * 2);
       }
-      return;
+      if (s.startOpen) drawStartMenu(ctx, env, L);
+      drawTaskbar(ctx, env, L, s);
     }
-
-    // Run a slice of guest time, then present.
-    var ink = isInk(env);
-    var budget = ink ? 250 : 25;
-    if (!guest.booted) {
-      budget = (env.params && +env.params.bootMs) || 1500;
-      guest.booted = true;
+    if (guest) {
+      account(env, t0);
+      if (!guest.fatal) env.timer(isInk(env) ? 1000 : 16);
+    } else {
+      env.timer(isInk(env) ? 60000 : 15000);   // the clock
     }
-    try {
-      var t0 = Date.now();
-      // On the first frame keep going through idle parks (timers, Sleep)
-      // until the budget is used; afterwards a park ends the slice.
-      do { guest.run(Math.max(1, budget - (Date.now() - t0))); }
-      while (budget > 100 && Date.now() - t0 < budget && !guest.exited && !guest.fatal);
-    } catch (e) {
-      guestErr = String(e && e.message || e);
-      env.log('[wine] guest fault: ' + guestErr);
-      guest.fatal = guestErr;
-    }
-    if (env.params && env.params.stats) {
-      var st = guest.stats;
-      env.log('[wine] stats runs=' + st.runs + ' blocks=' + st.blocks + ' guest-ms=' + st.ms +
-              ' blocks/s=' + Math.round(st.blocks / Math.max(1, st.ms) * 1000));
-    }
-    var frame = guest.compose();
-    var v = viewRect(env, top);
-    guest.view = v;
-    ctx.setImageSmoothing(v.s < 2 && v.s !== Math.floor(v.s));
-    ctx.drawImage(frame, v.src.x, v.src.y, v.src.w, v.src.h, v.x, v.y, v.w, v.h);
-    env.hitZone(v.x, v.y, v.w, v.h, 'wine_screen');
-
-    if (guest.exited || guest.fatal) {
-      ctx.setFont(FONT.small);
-      var msg = guest.exited ? 'Program exited' : 'Stopped: ' + guest.fatal;
-      ctx.fillText(msg, PAD, Math.min(env.h - FONT.small - GAP, v.y + v.h + GAP), env.w - PAD * 2);
-      return;
-    }
-    env.timer(ink ? 1000 : 33);
   },
 };
