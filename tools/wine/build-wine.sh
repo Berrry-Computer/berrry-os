@@ -1,0 +1,83 @@
+#!/bin/sh
+# Build the berrry-wine guest: wine-assembly's .wasm, AOT-compiled to C by
+# wasm2c and linked into a Berrry host as env.wine (docs/berrry-wine.md).
+#
+#   WINE_ASSEMBLY=/path/to/wine-assembly tools/wine/build-wine.sh
+#
+# Prints the object files to link (one per line) on stdout; everything else
+# goes to stderr and build/wine/*.log. tools/kindle/build-berrry-js-runner.sh
+# calls it when BERRRY_WINE=1.
+#
+# Steps, each skipped when its output is newer than its inputs:
+#   1. wabt 1.0.37 from source + tools/wine/patches/wabt-atomic-wait.patch
+#      (stock wasm2c aborts on memory.atomic.wait/notify), SIMDe v0.8.2
+#      (wasm2c's SIMD lowering) -- both cloned under build/third_party/
+#   2. unshare-memory.py: drop the `shared` flag (wasm2c has no shared v128
+#      load/store; one native thread needs no SharedArrayBuffer)
+#   3. wasm2c -> build/wine/wa.c (~30 MB of C), cc -> wa.o
+#   4. gen-bind.py wa.h -> wine_bind.c (QuickJS glue), + wine_env.c, wasm-rt
+#
+# Uses the no-tail-call build (wine-assembly.compat.wasm): wasm2c 1.0.37's
+# tail-call lowering emits import fallbacks that do not compile.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+TP="$ROOT/build/third_party"
+OUT="$ROOT/build/wine"
+WINE_ASSEMBLY="${WINE_ASSEMBLY:-$ROOT/../wine-assembly}"
+WASM="${WINE_WASM:-$WINE_ASSEMBLY/build/wine-assembly.compat.wasm}"
+CC="${CC:-cc}"
+OPT="${WINE_OPT:--O2}"
+# Variants for the benchmark in docs/berrry-wine.md: WINE_CFLAGS reaches every
+# object (e.g. -DWASM_RT_MEMCHECK_BOUNDS_CHECK=1, the only mode a 32-bit host
+# such as the Kindle has), WINE_OBJ_DIR keeps their objects apart.
+XFLAGS="${WINE_CFLAGS:-}"
+OBJ="${WINE_OBJ_DIR:-$OUT}"
+QJS_DIR="${QJS_DIR:-$(ls -d "$ROOT"/tools/kindle/artifacts/quickjs-*/ 2>/dev/null | head -1)}"
+mkdir -p "$TP" "$OUT" "$OBJ"
+
+newer() { [ ! -f "$1" ] || [ -n "$(find "$2" -newer "$1" 2>/dev/null | head -1)" ]; }
+
+# 1. toolchain
+if [ ! -x "$TP/wabt/out/wasm2c" ]; then
+  echo "[wine] building wabt 1.0.37 (patched wasm2c)" >&2
+  [ -d "$TP/wabt" ] || git clone --quiet --branch 1.0.37 --depth 1 https://github.com/WebAssembly/wabt "$TP/wabt" >&2
+  git -C "$TP/wabt" submodule update --init --depth 1 >&2
+  git -C "$TP/wabt" apply --check "$ROOT/tools/wine/patches/wabt-atomic-wait.patch" 2>/dev/null &&
+    git -C "$TP/wabt" apply "$ROOT/tools/wine/patches/wabt-atomic-wait.patch"
+  cmake -S "$TP/wabt" -B "$TP/wabt/out" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_TESTS=OFF -DBUILD_LIBWASM=OFF >"$OUT/wabt-cmake.log" 2>&1
+  ninja -C "$TP/wabt/out" wasm2c wasm-objdump >"$OUT/wabt-build.log" 2>&1
+fi
+[ -d "$TP/simde" ] || git clone --quiet --branch v0.8.2 --depth 1 https://github.com/simd-everywhere/simde "$TP/simde" >&2
+[ -n "$QJS_DIR" ] && [ -f "$QJS_DIR/quickjs.h" ] || { echo "[wine] no QuickJS tree; run tools/kindle/build-berrry-js-runner.sh host once" >&2; exit 1; }
+[ -f "$WASM" ] || { echo "[wine] no $WASM; set WINE_ASSEMBLY or WINE_WASM" >&2; exit 1; }
+
+W2C="$TP/wabt/wasm2c"
+INC="-I$W2C -I$TP/simde -I$ROOT/engine/wine -I$OUT -I$QJS_DIR"
+
+# 2-3. guest
+if newer "$OUT/wa.c" "$WASM"; then
+  python3 "$ROOT/tools/wine/unshare-memory.py" "$WASM" "$OUT/wa-unshared.wasm" >&2
+  echo "[wine] wasm2c" >&2
+  "$TP/wabt/out/wasm2c" --enable-threads "$OUT/wa-unshared.wasm" -o "$OUT/wa.c" -n wa >"$OUT/w2c.log" 2>&1
+fi
+if newer "$OBJ/wa.o" "$OUT/wa.c"; then
+  echo "[wine] cc $OPT $XFLAGS wa.c (~40 s at -O2)" >&2
+  $CC $OPT $XFLAGS -c "$OUT/wa.c" $INC -include "$ROOT/engine/wine/berrry_wasm_atomics.h" \
+    -o "$OBJ/wa.o" >"$OBJ/cc-wa.log" 2>&1
+fi
+
+# 4. glue
+if newer "$OUT/wine_bind.c" "$OUT/wa.h"; then
+  python3 "$ROOT/tools/wine/gen-bind.py" "$OUT/wa.h" "$OUT/wine_bind.c" >&2
+fi
+for src in "$OUT/wine_bind.c" "$ROOT/engine/wine/wine_env.c" "$W2C/wasm-rt-impl.c" "$W2C/wasm-rt-mem-impl.c"; do
+  obj="$OBJ/$(basename "$src" .c).o"
+  if newer "$obj" "$src" || newer "$obj" "$ROOT/engine/wine/wine_bind.h"; then
+    $CC -O2 $XFLAGS -c "$src" $INC -o "$obj" >"$OBJ/cc-$(basename "$src" .c).log" 2>&1 ||
+      { cat "$OBJ/cc-$(basename "$src" .c).log" >&2; exit 1; }
+  fi
+  printf '%s\n' "$obj"
+done
+printf '%s\n' "$OBJ/wa.o"

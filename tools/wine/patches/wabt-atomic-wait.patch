@@ -1,0 +1,44 @@
+diff --git a/src/c-writer.cc b/src/c-writer.cc
+index 9370dbd..8e34bd4 100644
+--- a/src/c-writer.cc
++++ b/src/c-writer.cc
+@@ -4265,8 +4265,37 @@ void CWriter::Write(const ExprList& exprs) {
+         return;
+       }
+ 
+-      case ExprType::AtomicWait:
+-      case ExprType::AtomicNotify:
++      case ExprType::AtomicWait: {
++        // berrry-wine: emit a call to a host-provided helper instead of
++        // aborting. The runtime decides what waiting means (single-threaded
++        // hosts return 1 "not-equal" or 2 "timed-out").
++        const auto* aw = cast<AtomicWaitExpr>(&expr);
++        Memory* memory = module_->memories[module_->GetMemoryIndex(aw->memidx)];
++        bool is64 = aw->opcode == Opcode::MemoryAtomicWait64;
++        Write(StackVar(2, Type::I32), " = ",
++              is64 ? "berrry_wasm_atomic_wait64" : "berrry_wasm_atomic_wait32",
++              "(", ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
++              ", (u64)(", StackVar(2), ")");
++        if (aw->offset != 0)
++          Write(" + ", aw->offset, "u");
++        Write(", ", StackVar(1), ", ", StackVar(0), ");", Newline());
++        DropTypes(3);
++        PushType(Type::I32);
++        break;
++      }
++      case ExprType::AtomicNotify: {
++        const auto* an = cast<AtomicNotifyExpr>(&expr);
++        Memory* memory = module_->memories[module_->GetMemoryIndex(an->memidx)];
++        Write(StackVar(1, Type::I32), " = berrry_wasm_atomic_notify(",
++              ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
++              ", (u64)(", StackVar(1), ")");
++        if (an->offset != 0)
++          Write(" + ", an->offset, "u");
++        Write(", ", StackVar(0), ");", Newline());
++        DropTypes(2);
++        PushType(Type::I32);
++        break;
++      }
+       case ExprType::CallRef:
+         UNIMPLEMENTED("...");
+         break;
