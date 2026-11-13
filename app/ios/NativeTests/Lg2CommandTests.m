@@ -9,6 +9,7 @@
 // directory with HOME pointed inside it, so no user configuration is read.
 @interface Lg2CommandTests : XCTestCase
 @property(nonatomic, copy) NSString *directory;
+@property(nonatomic) int64_t commandTimeout; // seconds; 0 = 300
 @end
 @implementation Lg2CommandTests
 - (void)setUp {
@@ -715,7 +716,7 @@
         berrry_process_wait(process.id, &status);
         dispatch_semaphore_signal(done);
     });
-    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_SEC))) {
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (self.commandTimeout ?: 300) * NSEC_PER_SEC))) {
         XCTFail(@"%@ timed out", arguments);
         return -1;
     }
@@ -784,5 +785,38 @@
         [self status:@[@"git", @"-C", repo, @"config", @"user.email", env[@"BERRRY_WORKDIR_EMAIL"]] cwd:repo home:home output:nil];
     XCTAssertEqual(([self status:@[@"git", @"-C", repo, @"log", @"--oneline", @"-n", @"1"] cwd:repo home:home output:&output]), 0, @"%@", output);
     XCTAssertEqual(([self status:@[@"git", @"-C", repo, @"status", @"--short"] cwd:repo home:home output:&output]), 0, @"%@", output);
+}
+
+// The git commands Codex runs while starting in a repository
+// (codex-rs/git-utils), timed against the workdir checkout. Opt-in:
+// TEST_RUNNER_BERRRY_WORKDIR_GIT_PROBE=1. A command that never returns hangs
+// Codex, since cancelling an in-process command is cooperative.
+- (void)testCodexStartupGitCommandsInWorkdir {
+    if (![NSProcessInfo.processInfo.environment[@"BERRRY_WORKDIR_GIT_PROBE"] length]) XCTSkip(@"set TEST_RUNNER_BERRRY_WORKDIR_GIT_PROBE=1");
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *repo = [documents stringByAppendingPathComponent:@"berry-os"];
+    if (![NSFileManager.defaultManager fileExistsAtPath:[repo stringByAppendingPathComponent:@".git"]]) XCTSkip(@"no workdir checkout");
+    NSArray *prefix = @[@"git", @"-c", @"safe.bareRepository=explicit", @"-c", @"core.hooksPath=/dev/null", @"-c", @"core.fsmonitor=false"];
+    NSArray *commands = @[
+        @[@"config", @"--null", @"--get", @"core.fsmonitor"], @[@"version", @"--build-options"],
+        @[@"rev-parse", @"--git-dir"], @[@"rev-parse", @"HEAD"], @[@"rev-parse", @"--abbrev-ref", @"HEAD"],
+        @[@"remote", @"get-url", @"origin"], @[@"remote", @"-v"], @[@"remote"],
+        @[@"symbolic-ref", @"--quiet", @"refs/remotes/origin/HEAD"], @[@"remote", @"show", @"origin"],
+        @[@"for-each-ref", @"--format=%(refname:short)", @"refs/heads"],
+        @[@"rev-parse", @"--verify", @"--quiet", @"refs/remotes/origin/main"],
+        @[@"rev-list", @"--count", @"origin/main..HEAD"], @[@"branch", @"--show-current"],
+        @[@"status", @"--porcelain"], @[@"ls-files", @"--others", @"--exclude-standard"],
+        @[@"diff", @"--no-textconv", @"--no-ext-diff", @"HEAD"], @[@"log", @"-n", @"1"]];
+    self.commandTimeout = 20;
+    NSMutableString *report = [NSMutableString string];
+    for (NSArray *args in commands) {
+        NSString *output = nil;
+        CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+        int status = [self status:[prefix arrayByAddingObjectsFromArray:args] cwd:repo home:BerrryUserHome() output:&output];
+        double seconds = CFAbsoluteTimeGetCurrent() - t0;
+        NSString *first = [[output componentsSeparatedByString:@"\n"].firstObject substringToIndex:MIN((NSUInteger)80, [output componentsSeparatedByString:@"\n"].firstObject.length)];
+        [report appendFormat:@"%6.2fs rc=%d git %@ | %@\n", seconds, status, [args componentsJoinedByString:@" "], first];
+    }
+    NSLog(@"codex git probe:\n%@", report);
 }
 @end
