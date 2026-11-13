@@ -559,7 +559,57 @@ function create(opts) {
       n++;
     }
     if (!n || x1 - x0 < 32 || y1 - y0 < 32) return full;
+    // An open dropdown can hang below the window: keep it in view.
+    var mr = self.menuRects();
+    for (var i = 0; i < mr.length; i++) {
+      x0 = Math.max(0, Math.min(x0, mr[i].x)); y0 = Math.max(0, Math.min(y0, mr[i].y));
+      x1 = Math.min(W, Math.max(x1, mr[i].x + mr[i].w)); y1 = Math.min(H, Math.max(y1, mr[i].y + mr[i].h));
+    }
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  };
+
+  // Place each captioned top-level window once, the first time it is seen
+  // visible: inside the screen (a phone-sized desktop is narrower than the
+  // 600 px Solitaire asks for), and right of `left` when it fits there (a
+  // host keeps its desktop icons in that column). Moves go through
+  // host_move_commit, so the guest sees an ordinary WM_MOVE.
+  self.placeWindows = function (left) {
+    var e = self.exports, W = self.screenW, H = self.screenH;
+    for (var k in self.windows) {
+      var w = self.windows[k];
+      if (w.placed || !w.visible || w.child || (w.style & 0x00C00000) !== 0x00C00000) continue;
+      w.placed = true;
+      var nx = w.x, ny = w.y;
+      if (left && nx < left && left + w.w <= W) nx = left;
+      if (nx + w.w > W) nx = Math.max(0, W - w.w);
+      if (ny + w.h > H) ny = Math.max(0, H - w.h);
+      if (nx < 0) nx = 0;
+      if (ny < 0) ny = 0;
+      if ((nx !== w.x || ny !== w.y) && e.host_move_commit) {
+        w.x = nx; w.y = ny; e.host_move_commit(w.hwnd, nx, ny); self.dirty = true;
+      }
+    }
+  };
+
+  // What a host that draws its own desktop has to copy from the frame: the
+  // visible top-level windows bottom to top, then the open dropdown, each
+  // clamped to the screen. {x, y, w, h, hwnd, title, dd, caption}.
+  self.visibleRects = function () {
+    var W = self.screenW, H = self.screenH, out = [];
+    function push(r) {
+      var x0 = Math.max(0, r.x), y0 = Math.max(0, r.y);
+      var x1 = Math.min(W, r.x + r.w), y1 = Math.min(H, r.y + r.h);
+      if (x1 > x0 && y1 > y0) { r.x = x0; r.y = y0; r.w = x1 - x0; r.h = y1 - y0; out.push(r); }
+    }
+    var list = [];
+    for (var k in self.windows) { var w = self.windows[k]; if (w.visible && !w.child && w.w > 0 && w.h > 0) list.push(w); }
+    list.sort(function (a, b) { return a.z - b.z; });
+    list.forEach(function (w) {
+      push({ x: w.x, y: w.y, w: w.w, h: w.h, hwnd: w.hwnd, title: w.title || '',
+        dd: !!w.ddSurface, caption: (w.style & 0x00C00000) === 0x00C00000, dialog: !!w.isDialog });
+    });
+    self.menuRects().forEach(function (r) { push({ x: r.x, y: r.y, w: r.w, h: r.h, menu: true }); });
+    return out;
   };
 
   // ---- input --------------------------------------------------------------
@@ -755,6 +805,10 @@ function create(opts) {
     if ((buttons & 1) && !was) self.pointerDown(x, y, 1);
     else if (!(buttons & 1) && was) self.pointerUp(x, y, 1);
     else self.pointerMove(x, y);
+  };
+  // A character with no key behind it (a soft keyboard symbol): WM_CHAR only.
+  self.typeChar = function (ch) {
+    self.inputQ.push({ msg: 0x102, wParam: ch & 0xffff, lParam: 1 });
   };
   self.key = function (vk, down, ch) {
     vk &= 0xff;
