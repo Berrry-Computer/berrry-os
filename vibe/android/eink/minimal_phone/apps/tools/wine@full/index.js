@@ -462,7 +462,9 @@ function drawGuest(ctx, env, L, v) {
 
 function runGuest(env) {
   var ink = isInk(env);
-  var budget = ink ? 250 : 20;
+  // VSYNC: leave room for compose + present inside a 30 Hz tick (iOS display
+  // link); a 20 ms slice made the iPad skip every other tick (15 fps).
+  var budget = ink ? 250 : 12;
   if (!guest.booted) {
     budget = (env.params && +env.params.bootMs) || 300;
     guest.booted = true;

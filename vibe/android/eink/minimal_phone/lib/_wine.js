@@ -42,7 +42,7 @@ function create(opts) {
     guestMs: 0,
     screenW: opts.screenW || SCREEN_W,
     screenH: opts.screenH || SCREEN_H,
-    frame: null, frameVersion: 0, dirty: true,
+    frame: null, frameVersion: 0, dirty: true, batch: 20000,
     files: {},            // upper-case path -> {bytes}
     handles: {}, nextHandle: 0x100,
     stats: { runs: 0, blocks: 0, ms: 0 },
@@ -1010,7 +1010,10 @@ function create(opts) {
     return false;
   }
   self.run = function (budgetMs, batch) {
-    var e = self.exports, t0 = Date.now(), b = batch || 20000;
+    // Blocks per e.run: adapted so one call stays well inside the budget.
+    // A D3D program that never waits renders many frames per 20000 blocks,
+    // which overran a 20 ms slice to ~70 ms on the iPad (10 fps shown).
+    var e = self.exports, t0 = Date.now(), b = batch || self.batch;
     self.idle = false;
     while (!self.exited && !self.fatal) {
       var now = Date.now();
@@ -1022,6 +1025,11 @@ function create(opts) {
       if (opts.verbose && self.inputQ.length) log('[wine] run: yield=' + y0 + ' input=' + self.inputQ.length);
       if (y0 === 7 && !messageWaitResume(e)) { self.idle = true; break; }
       e.run(b);
+      if (!batch) {
+        var dt = Date.now() - now;
+        if (dt * 4 > budgetMs && b > 500) b = self.batch = b >> 1;
+        else if (dt * 16 < budgetMs && b < 20000) b = self.batch = Math.min(20000, b * 2);
+      }
       self.stats.runs++;
       if (e.get_last_run_blocks) self.stats.blocks += e.get_last_run_blocks() >>> 0;
       if (e.get_sleep_yielded && e.get_sleep_yielded()) {
