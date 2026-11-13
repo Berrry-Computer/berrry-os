@@ -17,14 +17,15 @@ NSString *BerrryClaudeScriptPath(NSDictionary<NSString *, NSString *> *environme
     return [documents stringByAppendingPathComponent:@"claude/cli.js"];
 }
 
-// The job whose terminal size children follow; one Claude runs at a time
-// (embedded agents are serialized by BerrryCommandJob).
-static BerrryCommandJob *activeClaudeJob;
+// The job whose terminal size children follow. Any number of Claudes run at
+// once, each on its own thread, and the host starts children from its JS
+// thread, so the job is the calling thread's (set around -run; the job
+// outlives the run).
+static _Thread_local __unsafe_unretained BerrryCommandJob *threadClaudeJob;
 static int claudeStartChild(int argc, const char *const *argv, const char *const *envp,
                             const char *cwd, BerrryProcess *result) {
     int columns = 80, rows = 24;
-    BerrryCommandJob *job;
-    @synchronized (BerrryClaudeHost.class) { job = activeClaudeJob; }
+    BerrryCommandJob *job = threadClaudeJob;
     [job getColumns:&columns rows:&rows];
     int error = berrry_process_start_with_size(argc, argv, envp, cwd, columns, rows, result);
     if (!error && job) BerrryProcessInheritTerminalSize(result->id, job);
@@ -39,7 +40,7 @@ BerrryCommandJob *BerrryStartClaudeCommandWithSize(NSArray<NSString *> *argument
     if (!hostDirectory) return fail(error, ENOENT, @"claude: host runtime is not bundled with this build");
     __block BerrryClaudeHost *running = nil;
     NSObject *lock = [NSObject new];
-    return [BerrryCommandJob startEmbeddedArguments:arguments directory:directory environment:environment columns:columns rows:rows runner:^int(BerrryCommandJob *job, NSArray<NSString *> *argv, int input, int output, int errors) {
+    return [BerrryCommandJob startConcurrentEmbeddedArguments:arguments directory:directory environment:environment columns:columns rows:rows runner:^int(BerrryCommandJob *job, NSArray<NSString *> *argv, int input, int output, int errors) {
         if (job.cancelled) return 130;
         NSString *script = BerrryClaudeScriptPath(job.environment);
         if (![NSFileManager.defaultManager isReadableFileAtPath:script]) {
@@ -73,10 +74,10 @@ BerrryCommandJob *BerrryStartClaudeCommandWithSize(NSArray<NSString *> *argument
         job.resizeHandler = ^{ [weakHost terminalResized]; };
         host.reportTiming = job.environment[@"CLAUDE_HOST_TIMING"].length > 0;
         @synchronized (lock) { running = host; }
-        @synchronized (BerrryClaudeHost.class) { activeClaudeJob = job; }
+        threadClaudeJob = job;
         int status = job.cancelled ? 130 : [host run];
         job.resizeHandler = nil; job.rawTerminalInput = NO;
-        @synchronized (BerrryClaudeHost.class) { activeClaudeJob = nil; }
+        threadClaudeJob = nil;
         @synchronized (lock) { running = nil; }
         return status;
     } cancel:^{

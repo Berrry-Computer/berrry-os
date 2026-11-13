@@ -151,6 +151,113 @@ static NSString *Plain(NSString *text) {
     XCTAssertEqual(status, 0, @"%@", out);
 }
 
+// Two Claude hosts at once (no per-agent lock any more): each runs a plain
+// host script that chdirs into its own directory, writes a file there by a
+// relative path and waits until the other run has started too. Neither may
+// see its working directory move, and each gets its own process.pid.
+- (void)testTwoClaudeHostsRunConcurrently {
+    NSString *root = [[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] stringByResolvingSymlinksInPath];
+    NSString *meet = [root stringByAppendingPathComponent:@"meet"];
+    XCTAssertTrue([NSFileManager.defaultManager createDirectoryAtPath:meet withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSString *script = [root stringByAppendingPathComponent:@"concurrent.js"];
+    NSString *source = @"// berrry-claude-ios-flat 0 concurrency test\n'use strict';\n"
+        "const fs = require('fs'), path = require('path');\n"
+        "const me = process.env.TEST_ME, other = process.env.TEST_OTHER, meet = process.env.TEST_MEET;\n"
+        "process.chdir(process.env.TEST_DIR);\n"
+        "const dir = process.cwd();\n"
+        "fs.writeFileSync('mine.txt', me);\n"
+        "fs.writeFileSync(path.join(meet, me), String(process.pid));\n"
+        "const deadline = Date.now() + 30000;\n"
+        "(function tick() {\n"
+        "  if (process.cwd() !== dir) { console.log('CWD MOVED ' + me + ' ' + process.cwd()); process.exit(3); }\n"
+        "  if (fs.existsSync(path.join(meet, other))) {\n"
+        "    const pid = fs.readFileSync(path.join(meet, other), 'utf8');\n"
+        "    console.log('DONE ' + me + ' pid=' + process.pid + ' other=' + pid + ' file=' + fs.readFileSync('mine.txt', 'utf8'));\n"
+        "    return;\n"
+        "  }\n"
+        "  if (Date.now() > deadline) { console.log('NO RENDEZVOUS ' + me); process.exit(4); }\n"
+        "  setTimeout(tick, 20);\n"
+        "})();\n";
+    XCTAssertTrue([source writeToFile:script atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    NSArray<NSString *> *names = @[@"alpha", @"beta"];
+    NSMutableArray<BerrryCommandJob *> *jobs = [NSMutableArray array];
+    for (NSUInteger i = 0; i < names.count; i++) {
+        NSString *dir = [root stringByAppendingPathComponent:names[i]];
+        XCTAssertTrue([NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]);
+        NSMutableDictionary *environment = [NSProcessInfo.processInfo.environment mutableCopy];
+        [environment addEntriesFromDictionary:@{@"BERRRY_CLAUDE_CLI": script, @"TEST_ME": names[i], @"TEST_OTHER": names[1 - i],
+                                                @"TEST_MEET": meet, @"TEST_DIR": dir}];
+        NSError *error;
+        BerrryCommandJob *job = BerrryStartClaudeCommandWithSize(@[@"claude"], root, environment, 80, 24, &error);
+        XCTAssertNotNil(job, @"%@", error);
+        if (job) [jobs addObject:job];
+    }
+    NSMutableArray<NSMutableString *> *texts = [NSMutableArray array];
+    for (NSUInteger i = 0; i < jobs.count; i++) [texts addObject:[NSMutableString string]];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:60];
+    for (BOOL done = NO; !done && deadline.timeIntervalSinceNow > 0;) {
+        done = YES;
+        for (NSUInteger i = 0; i < jobs.count; i++) {
+            for (NSData *d in @[jobs[i].readOutput, jobs[i].readError])
+                if (d.length) [texts[i] appendString:[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @""];
+            if (!jobs[i].finished) done = NO;
+        }
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    }
+    NSMutableSet *pids = [NSMutableSet set];
+    for (NSUInteger i = 0; i < jobs.count; i++) {
+        for (NSData *d in @[jobs[i].readOutput, jobs[i].readError])
+            if (d.length) [texts[i] appendString:[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @""];
+        XCTAssertTrue(jobs[i].finished, @"%@ did not finish: %@", names[i], texts[i]);
+        if (!jobs[i].finished) { [jobs[i] cancel]; continue; }
+        XCTAssertEqual(jobs[i].exitStatus, 0, @"%@", texts[i]);
+        NSString *done = [NSString stringWithFormat:@"DONE %@ ", names[i]], *file = [NSString stringWithFormat:@"file=%@", names[i]];
+        XCTAssertTrue([texts[i] containsString:done], @"%@", texts[i]);
+        XCTAssertTrue([texts[i] containsString:file], @"%@", texts[i]);
+        XCTAssertFalse([texts[i] containsString:@"waiting for"], @"%@", texts[i]);
+        NSString *pid = [NSString stringWithContentsOfFile:[meet stringByAppendingPathComponent:names[i]] encoding:NSUTF8StringEncoding error:nil];
+        if (pid) [pids addObject:pid];
+    }
+    XCTAssertEqual(pids.count, 2u, @"each run has its own process.pid");
+    [NSFileManager.defaultManager removeItemAtPath:root error:nil];
+}
+
+// The real bundle twice at once: two JS contexts load cli.js side by side.
+- (void)testTwoClaudeCodeBundlesStartConcurrently {
+    if (!self.haveBundle) { XCTSkip(@"no Claude Code cli.js available"); }
+    NSArray<NSArray<NSString *> *> *commands = @[@[@"claude", @"--version"], @[@"claude", @"--help"]];
+    NSArray<NSString *> *expected = @[@"(Claude Code)", @"Usage: claude"];
+    NSMutableArray<BerrryCommandJob *> *jobs = [NSMutableArray array];
+    for (NSArray *command in commands) {
+        NSError *error;
+        BerrryCommandJob *job = BerrryStartClaudeCommandWithSize(command, NSTemporaryDirectory(), NSProcessInfo.processInfo.environment, 80, 24, &error);
+        XCTAssertNotNil(job, @"%@", error);
+        if (job) [jobs addObject:job];
+    }
+    NSMutableArray<NSMutableString *> *texts = [NSMutableArray array];
+    for (NSUInteger i = 0; i < jobs.count; i++) [texts addObject:[NSMutableString string]];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:60];
+    for (BOOL done = NO; !done && deadline.timeIntervalSinceNow > 0;) {
+        done = YES;
+        for (NSUInteger i = 0; i < jobs.count; i++) {
+            for (NSData *d in @[jobs[i].readOutput, jobs[i].readError])
+                if (d.length) [texts[i] appendString:[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @""];
+            if (!jobs[i].finished) done = NO;
+        }
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    }
+    for (NSUInteger i = 0; i < jobs.count; i++) {
+        for (NSData *d in @[jobs[i].readOutput, jobs[i].readError])
+            if (d.length) [texts[i] appendString:[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @""];
+        XCTAssertTrue(jobs[i].finished, @"%@: %@", commands[i], texts[i]);
+        if (!jobs[i].finished) { [jobs[i] cancel]; continue; }
+        XCTAssertEqual(jobs[i].exitStatus, 0, @"%@", texts[i]);
+        NSString *want = expected[i];
+        XCTAssertTrue([texts[i] containsString:want], @"%@", texts[i]);
+        XCTAssertFalse([texts[i] containsString:@"waiting for"], @"%@", texts[i]);
+    }
+}
+
 - (void)testClaudeVersionThroughTerminal {
     if (!self.haveBundle) { XCTSkip(@"no Claude Code cli.js available"); }
     BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];

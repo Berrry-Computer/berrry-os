@@ -5,10 +5,7 @@
 #include <errno.h>
 #include <unistd.h>
 #include <stdatomic.h>
-
-static atomic_bool permissionInteractive;
-__attribute__((visibility("default"), used))
-int berrry_fx_permission_interactive(void) { return atomic_load(&permissionInteractive) ? 1 : 0; }
+#include <mach-o/loader.h>
 
 typedef int (*FxRun)(int, char **, char **, int, int, int, int (*)(void *), void *);
 typedef void (*FxCancel)(void);
@@ -23,6 +20,7 @@ typedef void (*FxMetered)(BerrryMeteredPipelineStart);
 @property(nonatomic) FxPipeline pipeline;
 @property(nonatomic) FxMetered metered;
 @property(nonatomic, copy) NSString *failure;
+@property(nonatomic) uintptr_t textStart, textEnd; // the image's __TEXT, to tell its calls apart
 @end
 @implementation BerrryFxLibrary
 @end
@@ -33,78 +31,159 @@ typedef void (*FxMetered)(BerrryMeteredPipelineStart);
 @implementation BerrryFxInvocation
 @end
 
-static BerrryCommandJob *activeFxJob;
+// Concurrent runs. Fx keeps its state in Zig globals (stdio, environment,
+// Io, caches), so two runs cannot share one image. The app bundles copies of
+// the framework (FxEmbedded, FxEmbedded2, ...; tools/ios/build-fx-framework.sh)
+// and each run takes a free one: dyld loads each copy as its own image, with
+// its own globals. Fx calls back by symbol name (dlsym RTLD_DEFAULT), so a
+// callback tells which run it serves by the image its return address is in.
+#define FX_SLOTS 4
+typedef struct {
+    BerrryFxLibrary *__unsafe_unretained library; // kept alive by the library cache
+    BerrryCommandJob *__unsafe_unretained job;    // set while busy; the job outlives its run
+    atomic_bool permissionInteractive, terminalInteractive;
+    BOOL busy;
+} FxSlot;
+static FxSlot slots[FX_SLOTS];
+static _Thread_local FxSlot *threadSlot; // the runner thread's, for calls not made from an Fx image
+
+static FxSlot *slotForAddress(const void *address) {
+    uintptr_t pc = (uintptr_t)address;
+    for (int i = 0; i < FX_SLOTS; i++) {
+        BerrryFxLibrary *library = slots[i].library;
+        if (library && pc >= library.textStart && pc < library.textEnd) return &slots[i];
+    }
+    return threadSlot;
+}
+#define CALLER_SLOT() slotForAddress(__builtin_extract_return_addr(__builtin_return_address(0)))
+
+static BerrryCommandJob *slotJob(FxSlot *slot) {
+    if (!slot) return nil;
+    @synchronized (BerrryFxInvocation.class) { return slot->busy ? slot->job : nil; }
+}
+
+__attribute__((visibility("default"), used))
+int berrry_fx_permission_interactive(void) {
+    FxSlot *slot = CALLER_SLOT();
+    return slot && atomic_load(&slot->permissionInteractive) ? 1 : 0;
+}
 __attribute__((visibility("default"), used))
 int berrry_fx_job_cancelled(void) {
-    @synchronized (BerrryFxInvocation.class) { return activeFxJob.cancelled ? 1 : 0; }
+    return slotJob(CALLER_SLOT()).cancelled ? 1 : 0;
 }
 
 // Bare `fx`, `fx login` and `fx setup` from the human terminal take raw bytes and
 // polls this size instead of termios, TIOCGWINSZ and SIGWINCH.
-static atomic_bool terminalInteractive;
 __attribute__((visibility("default"), used))
-int berrry_fx_terminal_interactive(void) { return atomic_load(&terminalInteractive) ? 1 : 0; }
+int berrry_fx_terminal_interactive(void) {
+    FxSlot *slot = CALLER_SLOT();
+    return slot && atomic_load(&slot->terminalInteractive) ? 1 : 0;
+}
 __attribute__((visibility("default"), used))
 int berrry_fx_terminal_size(int *columns, int *rows) {
-    if (!atomic_load(&terminalInteractive)) return 0;
-    @synchronized (BerrryFxInvocation.class) {
-        if (!activeFxJob) return 0;
-        [activeFxJob getColumns:columns rows:rows];
-    }
+    FxSlot *slot = CALLER_SLOT();
+    if (!slot || !atomic_load(&slot->terminalInteractive)) return 0;
+    BerrryCommandJob *job = slotJob(slot);
+    if (!job) return 0;
+    [job getColumns:columns rows:rows];
     return 1;
 }
 
-static void fxChildSize(int *columns, int *rows) {
-    *columns = 80; *rows = 24;
-    @synchronized (BerrryFxInvocation.class) { [activeFxJob getColumns:columns rows:rows]; }
-}
-static int fxFollowChild(int error, BerrryProcess *result) {
-    if (!error) {
-        @synchronized (BerrryFxInvocation.class) {
-            BerrryProcessInheritTerminalSize(result->id, activeFxJob);
-        }
-    }
+static int fxStartChildSized(FxSlot *slot, int count, const int *argc, const char *const *const *argv,
+    const char *const *envp, const char *cwd, BerrryPipelineCharge charge, void *context, BerrryProcess *result) {
+    int columns = 80, rows = 24;
+    BerrryCommandJob *job = slotJob(slot);
+    [job getColumns:&columns rows:&rows];
+    int error = count < 0 ? berrry_process_start_with_size(argc[0], argv[0], envp, cwd, columns, rows, result)
+                          : berrry_process_start_pipeline_with_size(count, argc, argv, envp, cwd, charge, context, columns, rows, result);
+    if (!error && job) BerrryProcessInheritTerminalSize(result->id, job);
     return error;
 }
 static int fxStartChild(int argc, const char *const *argv, const char *const *envp,
                         const char *cwd, BerrryProcess *result) {
-    int columns, rows; fxChildSize(&columns, &rows);
-    return fxFollowChild(berrry_process_start_with_size(argc, argv, envp, cwd, columns, rows, result), result);
+    return fxStartChildSized(CALLER_SLOT(), -1, &argc, (const char *const *const *)&argv, envp, cwd, NULL, NULL, result);
 }
 static int fxStartMeteredPipeline(int count, const int *argc, const char *const *const *argv,
     const char *const *envp, const char *cwd, BerrryPipelineCharge charge, void *context, BerrryProcess *result) {
-    int columns, rows; fxChildSize(&columns, &rows);
-    return fxFollowChild(berrry_process_start_pipeline_with_size(count, argc, argv, envp, cwd,
-                                                   charge, context, columns, rows, result), result);
+    return fxStartChildSized(CALLER_SLOT(), count, argc, argv, envp, cwd, charge, context, result);
 }
 static int fxStartPipeline(int count, const int *argc, const char *const *const *argv,
     const char *const *envp, const char *cwd, BerrryProcess *result) {
-    return fxStartMeteredPipeline(count, argc, argv, envp, cwd, NULL, NULL, result);
+    return fxStartChildSized(CALLER_SLOT(), count, argc, argv, envp, cwd, NULL, NULL, result);
 }
 
-// Only accessed on the serialized embedded-agent queue. Never unload a Zig
-// runtime or configure its process hooks from a caller/UI thread.
+static void findText(BerrryFxLibrary *library, void *symbol) {
+    Dl_info info;
+    if (!dladdr(symbol, &info) || !info.dli_fbase) return;
+    const struct mach_header_64 *header = info.dli_fbase;
+    const struct load_command *command = (const void *)(header + 1);
+    for (uint32_t i = 0; i < header->ncmds; i++) {
+        if (command->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *segment = (const void *)command;
+            if (!strcmp(segment->segname, "__TEXT")) {
+                library.textStart = (uintptr_t)header; // __TEXT starts at the header
+                library.textEnd = (uintptr_t)header + segment->vmsize;
+                return;
+            }
+        }
+        command = (const void *)((const char *)command + command->cmdsize);
+    }
+}
+
+// Images stay loaded: a Zig runtime is never unloaded.
 static BerrryFxLibrary *loadLibrary(NSString *path) {
     static NSMutableDictionary<NSString *, BerrryFxLibrary *> *libraries;
-    if (!libraries) libraries = [NSMutableDictionary dictionary];
-    if (libraries[path]) return libraries[path];
-    BerrryFxLibrary *library = [BerrryFxLibrary new];
-    void *handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
-    if (!handle) {
-        const char *detail = dlerror();
-        library.failure = detail ? [NSString stringWithUTF8String:detail] : @"Cannot load Fx framework";
-    } else {
-        library.run = dlsym(handle, "berrry_fx_run_cancellable");
-        library.cancel = dlsym(handle, "berrry_fx_cancel_ask");
-        library.configure = dlsym(handle, "berrry_fx_set_process_api");
-        library.pipeline = dlsym(handle, "berrry_fx_set_pipeline_start");
-        library.metered = dlsym(handle, "berrry_fx_set_metered_pipeline_start");
-        if (!library.run || !library.cancel || !library.configure || !library.pipeline || !library.metered)
-            library.failure = @"Fx framework does not provide the required embedded ABI";
+    @synchronized (BerrryFxLibrary.class) {
+        if (!libraries) libraries = [NSMutableDictionary dictionary];
+        if (libraries[path]) return libraries[path];
+        BerrryFxLibrary *library = [BerrryFxLibrary new];
+        void *handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+        if (!handle) {
+            const char *detail = dlerror();
+            library.failure = detail ? [NSString stringWithUTF8String:detail] : @"Cannot load Fx framework";
+        } else {
+            library.run = dlsym(handle, "berrry_fx_run_cancellable");
+            library.cancel = dlsym(handle, "berrry_fx_cancel_ask");
+            library.configure = dlsym(handle, "berrry_fx_set_process_api");
+            library.pipeline = dlsym(handle, "berrry_fx_set_pipeline_start");
+            library.metered = dlsym(handle, "berrry_fx_set_metered_pipeline_start");
+            if (!library.run || !library.cancel || !library.configure || !library.pipeline || !library.metered)
+                library.failure = @"Fx framework does not provide the required embedded ABI";
+            else findText(library, (void *)library.run);
+        }
+        libraries[path] = library;
+        return library;
     }
-    libraries[path] = library;
-    return library;
 }
+
+// Slot i's image: FxEmbedded.framework/FxEmbedded, then FxEmbedded<i+1>.
+static NSString *slotPath(NSBundle *bundle, int i) {
+    NSString *name = i ? [NSString stringWithFormat:@"FxEmbedded%d", i + 1] : @"FxEmbedded";
+    return [bundle.privateFrameworksPath stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"%@.framework/%@", name, name]];
+}
+// A free slot whose image is bundled, or -1 when all are busy.
+static int takeSlot(NSBundle *bundle, BerrryCommandJob *job, int *bundled) {
+    int count = 0;
+    for (int i = 0; i < FX_SLOTS; i++) {
+        if (![NSFileManager.defaultManager fileExistsAtPath:slotPath(bundle, i)]) break;
+        count++;
+        @synchronized (BerrryFxInvocation.class) {
+            if (slots[i].busy) continue;
+            slots[i].busy = YES; slots[i].job = job;
+        }
+        if (bundled) *bundled = count;
+        return i;
+    }
+    if (bundled) *bundled = count;
+    return -1;
+}
+static void releaseSlot(int i) {
+    atomic_store(&slots[i].permissionInteractive, false);
+    atomic_store(&slots[i].terminalInteractive, false);
+    @synchronized (BerrryFxInvocation.class) { slots[i].busy = NO; slots[i].job = nil; }
+}
+
 static int jobCancelled(void *context) {
     return [(__bridge BerrryCommandJob *)context cancelled] ? 1 : 0;
 }
@@ -166,6 +245,8 @@ BOOL BerrryFxArgumentsUseTerminal(NSArray<NSString *> *arguments) {
     return arguments.count == 1 || [@[@"login", @"setup"] containsObject:arguments[1]];
 }
 
+static int runInSlot(int slot, BerrryCommandJob *job, BerrryFxInvocation *invocation, NSArray<NSString *> *argvStrings,
+                     int input, int output, int errors, BOOL interactive, BOOL fullScreen, NSBundle *frameworks);
 static BerrryCommandJob *startFx(NSArray<NSString *> *arguments, NSString *directory,
                                      NSDictionary<NSString *, NSString *> *environment,
                                      NSBundle *bundle, BOOL interactive, int columns, int rows, NSError **error) {
@@ -177,51 +258,69 @@ static BerrryCommandJob *startFx(NSArray<NSString *> *arguments, NSString *direc
         return fail(error, ENOTSUP, @"Interactive Fx (bare fx, login, setup) needs the terminal");
     if (!fullScreen && ![@[@"ask", @"acp", @"--help", @"--version"] containsObject:arguments[1]])
         return fail(error, ENOTSUP, @"This Fx backend supports fx, login, setup, ask, acp, --help and --version");
-    NSString *path = [(bundle ?: NSBundle.mainBundle).privateFrameworksPath
-                     stringByAppendingPathComponent:@"FxEmbedded.framework/FxEmbedded"];
-    if (!path || ![NSFileManager.defaultManager fileExistsAtPath:path])
+    NSBundle *frameworks = bundle ?: NSBundle.mainBundle;
+    if (![NSFileManager.defaultManager fileExistsAtPath:slotPath(frameworks, 0)])
         return fail(error, ENOENT, @"Fx is not bundled with this build");
     BerrryFxInvocation *invocation = [BerrryFxInvocation new];
-    return [BerrryCommandJob startEmbeddedArguments:arguments directory:directory environment:environment columns:columns rows:rows runner:^int(BerrryCommandJob *job, NSArray<NSString *> *argvStrings, int input, int output, int errors) {
+    return [BerrryCommandJob startConcurrentEmbeddedArguments:arguments directory:directory environment:environment columns:columns rows:rows runner:^int(BerrryCommandJob *job, NSArray<NSString *> *argvStrings, int input, int output, int errors) {
         if (job.cancelled) return 130;
-        BerrryFxLibrary *library = loadLibrary(path);
-        if (library.failure) {
-            dprintf(errors, "fx: %s\n", library.failure.UTF8String);
-            return 126;
+        int bundled = 0, slot = takeSlot(frameworks, job, &bundled);
+        if (slot < 0) {
+            dprintf(errors, "fx: waiting for one of the %d fx already running in other tabs (Ctrl-C to give up)\n", bundled);
+            while ((slot = takeSlot(frameworks, job, NULL)) < 0) {
+                if (job.cancelled) return 130;
+                usleep(100000);
+            }
         }
-        invocation.cancelFunction = library.cancel;
-        BerrryProcessAPI api = {fxStartChild, berrry_process_cancel, berrry_process_wait};
-        library.configure(&api);
-        library.pipeline(fxStartPipeline);
-        library.metered(fxStartMeteredPipeline);
-        NSError *settingsError;
-        NSDictionary *overrides = (argvStrings.count == 1 || [@[@"ask",@"acp"] containsObject:argvStrings[1]]) ? [BerrryAgentSettings.shared overridesForEnvironment:job.environment error:&settingsError] : @{};
-        if (!overrides) { dprintf(errors, "fx: %s\n", settingsError.localizedDescription.UTF8String); return 1; }
-        NSMutableDictionary *fxEnvironment = [job.environment mutableCopy];
-        [fxEnvironment addEntriesFromDictionary:overrides];
-        if (fullScreen) fxEnvironment[@"TERM"] = @"xterm-256color";
-        NSMutableArray<NSString *> *entries = [NSMutableArray array];
-        for (NSString *key in fxEnvironment)
-            [entries addObject:[NSString stringWithFormat:@"%@=%@", key, fxEnvironment[key]]];
-        char **argv = calloc(argvStrings.count + 1, sizeof(char *));
-        char **envp = calloc(entries.count + 1, sizeof(char *));
-        if (!argv || !envp) { free(argv); free(envp); return 1; }
-        for (NSUInteger i = 0; i < argvStrings.count; i++) argv[i] = (char *)argvStrings[i].UTF8String;
-        for (NSUInteger i = 0; i < entries.count; i++) envp[i] = (char *)entries[i].UTF8String;
-        @synchronized (BerrryFxInvocation.class) { activeFxJob = job; }
-        atomic_store(&permissionInteractive, interactive);
-        atomic_store(&terminalInteractive, fullScreen);
-        int status = library.run((int)argvStrings.count, argv, envp, input, output, errors,
-                                 jobCancelled, (__bridge void *)job);
-        atomic_store(&permissionInteractive, false);
-        atomic_store(&terminalInteractive, false);
-        @synchronized (BerrryFxInvocation.class) { activeFxJob = nil; }
-        free(argv); free(envp);
+        int status = runInSlot(slot, job, invocation, argvStrings, input, output, errors, interactive, fullScreen, frameworks);
+        @synchronized (invocation) { invocation.cancelFunction = NULL; }
+        releaseSlot(slot);
         return status;
     } cancel:^{
-        FxCancel cancel = invocation.cancelFunction;
-        if (cancel) cancel(); // Job ownership protects against late/queued cancellation.
+        // cancel_ask of this run's image; the job flag is latched first. Under
+        // the invocation lock, so it cannot land on the image's next run.
+        @synchronized (invocation) {
+            FxCancel cancel = invocation.cancelFunction;
+            if (cancel) cancel();
+        }
     } error:error];
+}
+
+static int runInSlot(int slot, BerrryCommandJob *job, BerrryFxInvocation *invocation, NSArray<NSString *> *argvStrings,
+                     int input, int output, int errors, BOOL interactive, BOOL fullScreen, NSBundle *frameworks) {
+    BerrryFxLibrary *library = loadLibrary(slotPath(frameworks, slot));
+    if (library.failure) {
+        dprintf(errors, "fx: %s\n", library.failure.UTF8String);
+        return 126;
+    }
+    @synchronized (BerrryFxInvocation.class) { slots[slot].library = library; }
+    @synchronized (invocation) { invocation.cancelFunction = library.cancel; }
+    BerrryProcessAPI api = {fxStartChild, berrry_process_cancel, berrry_process_wait};
+    library.configure(&api);
+    library.pipeline(fxStartPipeline);
+    library.metered(fxStartMeteredPipeline);
+    NSError *settingsError;
+    NSDictionary *overrides = (argvStrings.count == 1 || [@[@"ask",@"acp"] containsObject:argvStrings[1]]) ? [BerrryAgentSettings.shared overridesForEnvironment:job.environment error:&settingsError] : @{};
+    if (!overrides) { dprintf(errors, "fx: %s\n", settingsError.localizedDescription.UTF8String); return 1; }
+    NSMutableDictionary *fxEnvironment = [job.environment mutableCopy];
+    [fxEnvironment addEntriesFromDictionary:overrides];
+    if (fullScreen) fxEnvironment[@"TERM"] = @"xterm-256color";
+    NSMutableArray<NSString *> *entries = [NSMutableArray array];
+    for (NSString *key in fxEnvironment)
+        [entries addObject:[NSString stringWithFormat:@"%@=%@", key, fxEnvironment[key]]];
+    char **argv = calloc(argvStrings.count + 1, sizeof(char *));
+    char **envp = calloc(entries.count + 1, sizeof(char *));
+    if (!argv || !envp) { free(argv); free(envp); return 1; }
+    for (NSUInteger i = 0; i < argvStrings.count; i++) argv[i] = (char *)argvStrings[i].UTF8String;
+    for (NSUInteger i = 0; i < entries.count; i++) envp[i] = (char *)entries[i].UTF8String;
+    atomic_store(&slots[slot].permissionInteractive, interactive);
+    atomic_store(&slots[slot].terminalInteractive, fullScreen);
+    threadSlot = &slots[slot];
+    int status = library.run((int)argvStrings.count, argv, envp, input, output, errors,
+                             jobCancelled, (__bridge void *)job);
+    threadSlot = NULL;
+    free(argv); free(envp);
+    return status;
 }
 
 BerrryCommandJob *BerrryStartFxCommand(NSArray<NSString *> *arguments, NSString *directory,

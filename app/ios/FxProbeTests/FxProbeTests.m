@@ -862,6 +862,130 @@ static NSString *capture(FILE *stream) {
         XCTAssertEqual(after.sa_mask, before[i].sa_mask);
     }
 }
+// Fx runs at once, each in its own copy of the image (CommandFx.m slots):
+// the gateway fixture holds every chat reply until both runs have sent their
+// request, so the runs only finish if they really run side by side. The reply
+// echoes each run's marker (its own stdio and environment). Two rounds, so the
+// second reuses images a finished run left behind.
+- (void)testTwoFxAsksRunConcurrently {
+    NSString *home = [[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] stringByResolvingSymlinksInPath];
+    XCTAssertTrue([NSFileManager.defaultManager createDirectoryAtPath:home withIntermediateDirectories:YES attributes:nil error:nil]);
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in address = {0}; address.sin_len = sizeof(address);
+    address.sin_family = AF_INET; address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    XCTAssertEqual(bind(listener, (struct sockaddr *)&address, sizeof(address)), 0);
+    XCTAssertEqual(listen(listener, 16), 0);
+    socklen_t length = sizeof(address);
+    XCTAssertEqual(getsockname(listener, (struct sockaddr *)&address, &length), 0);
+    NSString *base = [NSString stringWithFormat:@"http://127.0.0.1:%u", ntohs(address.sin_port)];
+    __block atomic_int chats = 0;
+    __block atomic_bool stop = false;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        while (!atomic_load(&stop)) {
+            struct pollfd ready = {listener, POLLIN, 0};
+            if (poll(&ready, 1, 200) != 1) continue;
+            int client = accept(listener, NULL, NULL);
+            if (client < 0) continue;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                struct timeval timeout = {5, 0};
+                setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+                NSMutableData *bytes = [NSMutableData data];
+                NSString *header = nil; NSUInteger bodyStart = 0, bodyLength = 0;
+                while (bytes.length < 2 * 1024 * 1024) {
+                    char buffer[4096]; ssize_t count = read(client, buffer, sizeof(buffer));
+                    if (count <= 0) break;
+                    [bytes appendBytes:buffer length:(NSUInteger)count];
+                    if (!header) {
+                        NSRange end = [bytes rangeOfData:[@"\r\n\r\n" dataUsingEncoding:NSUTF8StringEncoding] options:0 range:NSMakeRange(0, bytes.length)];
+                        if (end.location != NSNotFound) {
+                            bodyStart = NSMaxRange(end);
+                            header = [[NSString alloc] initWithData:[bytes subdataWithRange:NSMakeRange(0, bodyStart)] encoding:NSUTF8StringEncoding];
+                            for (NSString *line in [header componentsSeparatedByString:@"\r\n"])
+                                if ([line.lowercaseString hasPrefix:@"content-length:"]) bodyLength = [[line substringFromIndex:15] integerValue];
+                        }
+                    }
+                    if (header && bytes.length >= bodyStart + bodyLength) break;
+                }
+                if (!header) { close(client); return; }
+                NSString *body, *type = @"application/json";
+                if ([header hasPrefix:@"POST "]) {
+                    NSString *request = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding] ?: @"";
+                    NSRange marker = [request rangeOfString:@"BERRRY_CONC_[A-Z][0-9]" options:NSRegularExpressionSearch];
+                    NSString *answer = marker.location == NSNotFound ? @"BERRRY_CONC_NONE" : [[request substringWithRange:marker] stringByAppendingString:@"_OK"];
+                    // Both runs of a round must be waiting here at once.
+                    int round = (atomic_fetch_add(&chats, 1) / 2) + 1;
+                    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:15];
+                    while (atomic_load(&chats) < round * 2 && deadline.timeIntervalSinceNow > 0) usleep(10000);
+                    if (atomic_load(&chats) < round * 2) answer = @"BERRRY_CONC_ALONE";
+                    NSArray *events = @[@{@"type":@"text-delta", @"id":@"answer_1", @"delta":answer},
+                                        @{@"type":@"finish", @"finishReason":@{@"unified":@"stop", @"raw":@"stop"}}];
+                    NSMutableString *stream = [NSMutableString string];
+                    for (NSDictionary *event in events)
+                        [stream appendFormat:@"data: %@\n\n", [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:event options:0 error:nil] encoding:NSUTF8StringEncoding]];
+                    [stream appendString:@"data: [DONE]\n\n"]; body = stream; type = @"text/event-stream";
+                } else body = @"{\"data\":[{\"id\":\"openai/gpt-5\",\"type\":\"language\",\"tags\":[\"tool-use\"]}]}";
+                NSData *content = [body dataUsingEncoding:NSUTF8StringEncoding];
+                NSMutableData *response = [[[NSString stringWithFormat:@"HTTP/1.1 200 OK\r\nContent-Type: %@\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n", type, (unsigned long)content.length] dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+                [response appendData:content];
+                NSUInteger sent = 0;
+                while (sent < response.length) {
+                    ssize_t count = send(client, (const char *)response.bytes + sent, response.length - sent, MSG_NOSIGNAL);
+                    if (count <= 0) break;
+                    sent += (NSUInteger)count;
+                }
+                close(client);
+            });
+        }
+        close(listener);
+    });
+    for (int round = 1; round <= 2; round++) {
+        NSArray<NSString *> *tags = @[[NSString stringWithFormat:@"A%d", round], [NSString stringWithFormat:@"B%d", round]];
+        NSMutableArray<BerrryCommandJob *> *jobs = [NSMutableArray array];
+        for (NSString *tag in tags) {
+            NSString *workspace = [home stringByAppendingPathComponent:tag];
+            [NSFileManager.defaultManager createDirectoryAtPath:workspace withIntermediateDirectories:YES attributes:nil error:nil];
+            NSDictionary *environment = @{
+                @"HOME":workspace, @"FX_GATEWAY_BASE_URL":base,
+                @"FX_GATEWAY_CHAT_URL":[base stringByAppendingString:@"/v3/ai/language-model"],
+                @"AI_GATEWAY_API_KEY":@"e2e-placeholder", @"FX_MODEL":@"openai/gpt-5", @"FX_SKIP_ONBOARDING":@"1",
+                @"FX_AUTO_UPGRADE":@"0", @"FX_DISABLE_KEYCHAIN":@"1", @"TERM":@"dumb", @"NO_COLOR":@"1"};
+            NSError *error;
+            BerrryCommandJob *job = BerrryStartFxCommand(@[@"fx", @"ask", @"--no-save", [NSString stringWithFormat:@"Reply with BERRRY_CONC_%@.", tag]],
+                                                         workspace, environment, NSBundle.mainBundle, &error);
+            XCTAssertNotNil(job, @"%@", error);
+            if (!job) continue;
+            [job finishInput];
+            [jobs addObject:job];
+        }
+        NSMutableArray<NSMutableData *> *outputs = [NSMutableArray array], *errors = [NSMutableArray array];
+        for (NSUInteger i = 0; i < jobs.count; i++) { [outputs addObject:[NSMutableData data]]; [errors addObject:[NSMutableData data]]; }
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:40];
+        BOOL done = NO;
+        while (!done && deadline.timeIntervalSinceNow > 0) {
+            done = YES;
+            for (NSUInteger i = 0; i < jobs.count; i++) {
+                [outputs[i] appendData:jobs[i].readOutput]; [errors[i] appendData:jobs[i].readError];
+                if (!jobs[i].finished) done = NO;
+            }
+            usleep(5000);
+        }
+        for (NSUInteger i = 0; i < jobs.count; i++) {
+            [outputs[i] appendData:jobs[i].readOutput]; [errors[i] appendData:jobs[i].readError];
+            NSString *text = [[NSString alloc] initWithData:outputs[i] encoding:NSUTF8StringEncoding];
+            NSString *errorText = [[NSString alloc] initWithData:errors[i] encoding:NSUTF8StringEncoding];
+            XCTAssertTrue(jobs[i].finished, @"round %d run %@ did not finish: %@ %@", round, tags[i], text, errorText);
+            if (!jobs[i].finished) { [jobs[i] cancel]; continue; }
+            XCTAssertEqual(jobs[i].exitStatus, 0, @"%@", errorText);
+            NSString *expected = [NSString stringWithFormat:@"BERRRY_CONC_%@_OK", tags[i]];
+            XCTAssertTrue([text containsString:expected], @"round %d run %@: stdout=%@ stderr=%@", round, tags[i], text, errorText);
+            XCTAssertFalse([errorText containsString:@"waiting for"], @"%@", errorText);
+        }
+    }
+    atomic_store(&stop, true);
+    XCTAssertEqual(atomic_load(&chats), 4);
+    [NSFileManager.defaultManager removeItemAtPath:home error:nil];
+}
+
 - (void)testLiveGatewayHTTPSRejectsPlaceholderCredential {
     XCTSkipUnless([NSProcessInfo.processInfo.environment[@"BERRRY_LIVE_GATEWAY_TEST"] isEqual:@"1"], @"Explicit opt-in external HTTPS probe");
     NSString *home = [[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] stringByResolvingSymlinksInPath];

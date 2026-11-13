@@ -59,3 +59,21 @@ cat > "$FX_FRAMEWORK/.Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 update "$FX_FRAMEWORK/.Info.plist" "$FX_FRAMEWORK/Info.plist"
+# Copies for concurrent runs (CommandFx.m: one image per run, since Fx keeps
+# its state in globals): FxEmbedded2..N, each its own framework and install
+# name so dyld loads it as a separate image. Keep FX_SLOTS in step with
+# CommandFx.m and the frameworks listed in app/ios/project.yml.
+FX_SLOTS=4
+for slot in $(seq 2 "$FX_SLOTS"); do
+  name="FxEmbedded$slot"
+  copy="$ROOT/build/ios-fx-products/Debug-$FX_SDK/$name.framework"
+  mkdir -p "$copy"
+  cp "$FX_FRAMEWORK/FxEmbedded" "$copy/.$name"
+  install_name_tool -id "@rpath/$name.framework/$name" "$copy/.$name" 2>/dev/null
+  update "$copy/.$name" "$copy/$name"
+  cp "$FX_FRAMEWORK/LICENSE.txt" "$copy/.LICENSE.txt"
+  update "$copy/.LICENSE.txt" "$copy/LICENSE.txt"
+  sed -e "s/com.berrry.fx-embedded/com.berrry.fx-embedded$slot/" -e "s#<string>FxEmbedded</string>#<string>$name</string>#g" \
+    "$FX_FRAMEWORK/Info.plist" > "$copy/.Info.plist"
+  update "$copy/.Info.plist" "$copy/Info.plist"
+done

@@ -30,6 +30,20 @@
 #include <zlib.h>
 #include <compression.h>
 #include <dlfcn.h>
+#include <stdatomic.h>
+
+// Per-thread working directory (libsystem_pthread; not in the iOS headers).
+// A run keeps its cwd on its JS thread, so runs in one process do not move
+// each other's.
+int pthread_fchdir_np(int fd);
+static int threadChdir(const char *path) {
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int r = pthread_fchdir_np(fd), error = errno;
+    close(fd);
+    errno = error;
+    return r;
+}
 
 // JavaScriptCore's unhandled-rejection hook. Exported by the system framework
 // (macOS 10.15.4+, iOS 13.4+) but declared only in JSContextRefPrivate.h, so
@@ -197,6 +211,9 @@ static NSArray *statArray(const struct stat *st) {
     NSMutableDictionary<NSNumber *, dispatch_source_t> *_watches;
     int _nextWatchId;
     BOOL _stdinStarted;
+    // process.pid: runs share the app's pid, so each gets its own number
+    // (Claude Code names per-process files after it, e.g. cc-socks/<pid>.sock).
+    int _pid;
 }
 - (void)post:(void (^)(void))block;
 - (void)retain_;
@@ -266,6 +283,8 @@ static NSArray *statArray(const struct stat *st) {
         _children = [NSMutableDictionary dictionary]; _fetches = [NSMutableDictionary dictionary];
         _sockets = [NSMutableDictionary dictionary];
         _unixPaths = [NSMutableDictionary dictionary];
+        static atomic_int runs;
+        _pid = 20000 + atomic_fetch_add(&runs, 1) % 10000;
     }
     return self;
 }
@@ -478,7 +497,7 @@ static NSArray *statArray(const struct stat *st) {
 - (void)installProcess:(JSValue *)host {
     __weak BerrryClaudeHost *weakSelf = self;
     host[@"cwd"] = ^NSString *{ char b[PATH_MAX]; return getcwd(b, sizeof b) ? @(b) : @"/"; };
-    host[@"chdir"] = ^(NSString *path) { if (chdir(path.fileSystemRepresentation)) throwErrno(errno, @"chdir", path); };
+    host[@"chdir"] = ^(NSString *path) { if (threadChdir(path.fileSystemRepresentation)) throwErrno(errno, @"chdir", path); };
     host[@"now"] = ^double { return nowMs(); };
     host[@"hrtime"] = ^double { return monotonicNs(); };
     host[@"rss"] = ^double { return residentBytes(); };
@@ -507,7 +526,7 @@ static NSArray *statArray(const struct stat *st) {
     host[@"cpus"] = ^int { return (int)NSProcessInfo.processInfo.activeProcessorCount; };
     host[@"totalmem"] = ^double { return (double)NSProcessInfo.processInfo.physicalMemory; };
     host[@"uptime"] = ^double { return NSProcessInfo.processInfo.systemUptime; };
-    host[@"pid"] = ^int { return getpid(); };
+    host[@"pid"] = ^int { BerrryClaudeHost *s = weakSelf; return s ? s->_pid : getpid(); };
     host[@"uid"] = ^int { return getuid(); };
     host[@"gid"] = ^int { return getgid(); };
     host[@"stdinStart"] = ^{ [weakSelf startStdin]; };
@@ -1357,7 +1376,7 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
 
 - (int)run {
     @autoreleasepool {
-        if (_directory.length) chdir(_directory.fileSystemRepresentation);
+        if (_directory.length) threadChdir(_directory.fileSystemRepresentation);
         _startMs = nowMs();
         _ctx = [JSContext new];
         _ctx.name = @"claude";
@@ -1419,6 +1438,7 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
         _session = nil; _dispatch = nil; _loop = nil;
         _ctx[@"__host"] = nil;
         _ctx = nil;
+        pthread_fchdir_np(-1); // back to the process directory
         return code;
     }
 }

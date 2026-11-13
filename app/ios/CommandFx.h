@@ -5,9 +5,10 @@
 // --help, or --version entry. Bare `fx` (full-screen UI), `fx login` and
 // `fx setup` are accepted only by the Terminal variants; the host feeds them
 // raw bytes and Fx polls the size (see BerrryFxArgumentsUseTerminal).
-// bundle owns the packaged FxEmbedded.framework (nil means the main app).
-// The framework stays loaded; execution/configuration is serialized by the
-// embedded-agent queue. The returned job owns streams and cancellation.
+// bundle owns the packaged FxEmbedded.framework and its copies FxEmbedded2..4
+// (nil means the main app). Runs are concurrent: each takes a copy of its own
+// (Fx state is per image), a run past the last copy waits for one to free up.
+// Images stay loaded. The returned job owns streams and cancellation.
 BerrryCommandJob *BerrryStartFxCommand(NSArray<NSString *> *arguments,
                                      NSString *directory,
                                      NSDictionary<NSString *, NSString *> *environment,

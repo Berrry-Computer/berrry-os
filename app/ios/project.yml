@@ -190,7 +190,17 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
     dependencies:
+      # FxEmbedded2..4: copies so up to four fx run at once (CommandFx.m).
       - framework: ../../build/ios-fx-products/Debug-$(PLATFORM_NAME)/FxEmbedded.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-fx-products/Debug-$(PLATFORM_NAME)/FxEmbedded2.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-fx-products/Debug-$(PLATFORM_NAME)/FxEmbedded3.framework
+        embed: true
+        link: false
+      - framework: ../../build/ios-fx-products/Debug-$(PLATFORM_NAME)/FxEmbedded4.framework
         embed: true
         link: false
       # Optional embedded OpenAI Codex CLI (tools/ios/build-codex-framework.sh).
