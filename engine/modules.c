@@ -267,8 +267,10 @@ static void build_widget_file_index_rec(Runner *r, const char *rel_prefix) {
             continue;
         }
 
+        /* link-params: the deep-link allow list the hosts look up per spec. */
         if (S_ISREG(st.st_mode) &&
-            (strcmp(ent->d_name, "icon.js") == 0 || strcmp(ent->d_name, "index.js") == 0)) {
+            (strcmp(ent->d_name, "icon.js") == 0 || strcmp(ent->d_name, "index.js") == 0 ||
+             strcmp(ent->d_name, "link-params") == 0)) {
             char parent_rel[512];
             snprintf(parent_rel, sizeof(parent_rel), "%s", child_rel);
             char *slash = strrchr(parent_rel, '/');
