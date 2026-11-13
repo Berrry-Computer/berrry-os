@@ -5,9 +5,11 @@ as an ordinary app (`app.wine@full`), using berrry.wine (the `wine-assembly`
 checkout: a Win32/x86 emulator written in WAT and compiled to one `.wasm`),
 and later give GL/D3D programs a hardware path where the host has a GPU.
 
-Status as of 2026-11-12: Mac host runner only. Win32 GDI programs and
-DirectDraw / Direct3D (DX5 immediate mode, software rasterised inside the
-wasm) run and draw. Nothing has been built for or run on a device.
+Status as of 2026-11-12: Win32 GDI programs and DirectDraw / Direct3D (DX5
+immediate mode, software rasterised inside the wasm) run and draw on the Mac
+host runner. Android arm64, iOS (iphoneos) and Kindle armv7 builds with the
+guest compile and link (opt-in, `BERRRY_WINE=1`) but have not been installed
+or run on a device yet. See "Targets".
 
 ## Architecture
 
@@ -175,9 +177,73 @@ No GL program was runnable to test against: the sample exes that use
 `opengl32` need DLL loading (below) or are large games (Quake 3, Unreal's
 OpenGlDrv.dll).
 
+## Targets
+
+Every target is opt-in through `BERRRY_WINE=1`. Without it each build is the
+same as before: the host keeps a weak no-op `berrry_wine_install`, `env.wine`
+is absent and the launcher hides the Windows tile. All device builds use
+**explicit bounds checks** (`WASM_RT_MEMCHECK_BOUNDS_CHECK=1`), which also
+switches wasm2c to stack-depth counting. That way no process-wide SIGSEGV
+handler competes with ART (Android) or the crash reporter (iOS), and no 8 GB
+guard region is needed (iOS caps the address space, and the Kindle is
+32-bit). The cost is about 5-8% (benchmark above). All three were built from
+the same pinned guest (`wine-assembly.compat.wasm`, sha256 `196667d2...`).
+
+| Target | Built | Artifact | Size without / with wine | Run |
+| --- | --- | --- | --- | --- |
+| Mac host runner | yes | `tools/kindle/artifacts/berrry-js-runner-host-wine` | guard pages, -O2 | yes: render sweep, `test-android-host.sh` |
+| Android arm64 | yes | `build/libs/arm64-v8a/libvibe.so`, `build/vibe-os.apk` | .so 2.13 MB / 10.25 MB; APK 1.22 MB / 4.04 MB | no (not installed) |
+| Android loader APK | yes | `build/vibe-os-loader.apk` | 248 KB both (it carries only the loader; the guest is in the pushed `libvibe_real.so`) | no |
+| iOS iphoneos (Debug) | yes | `build/ios/Build/Products/Debug-iphoneos/Berrry.app`, `build/wine/ios-iphoneos/libberrry_wine.a` (9.8 MB) | `Berrry.debug.dylib` 3.54 MB / 11.40 MB; .app 417 MB / 424 MB | no (not deployed) |
+| Kindle armhf | yes | `tools/kindle/artifacts/berrry-js-runner-wine` (static, stripped) | 1.44 MB / 9.15 MB | no (not copied) |
+
+How each one is built:
+
+- **Android.** `make apk BERRRY_WINE=1` (or `make ndk` / `loader-apk`). The
+  Makefile runs `tools/wine/build-wine.sh` with `WINE_GEN_ONLY=1`, and
+  `app/jni/Android.mk` compiles the generated C as the `berrry_wine` static
+  library. It is linked with `LOCAL_WHOLE_STATIC_LIBRARIES`; a normal static
+  link would keep the weak no-op and drop the guest. For the loader flow,
+  push the BERRRY_WINE `libvibe.so` as `libvibe_real.so` as usual.
+  `HARNESS_WINE=1 bash scripts/test-android-host.sh` links the same
+  bounds-check guest into the Mac harness: 22/22 pass, the same as without it.
+- **iOS.** `BERRRY_WINE=1 scripts/build-ios.sh iphoneos -allowProvisioningUpdates`.
+  `tools/wine/build-wine-ios.sh` builds `libberrry_wine.a` with
+  `xcrun clang -target arm64-apple-ios16.0`. `build-ios.sh` passes
+  `BERRRY_WINE_LDFLAGS=-force_load <lib>`, which `project.yml` appends to
+  `OTHER_LDFLAGS` (empty by default). The guest is a prebuilt library rather
+  than an Xcode source, because 30 MB of C would recompile on every clean
+  build. `engine/wine/` stays excluded from the app's sources.
+  `Runtime.m`'s `install_env` (`berrry_ios_install_services`) calls the hook.
+  The guest runs inside widget `render()`, so it is on the JS thread, never
+  on main.
+- **Kindle.** `BERRRY_WINE=1 tools/kindle/build-berrry-js-runner.sh kindle`
+  cross-compiles the guest with
+  `zig cc -target arm-linux-musleabihf -mcpu=cortex_a53` into
+  `build/wine/kindle/` (`wa.o` is 48 MB unstripped, about a minute to
+  compile), then links `berrry-js-runner-wine`. It needs
+  `-U__ARM_FEATURE_CRYPTO`: with crypto on, SIMDe uses `poly128_t`, which
+  32-bit `arm_neon.h` lacks. The 30 MB of C is not too big to build, and the
+  stripped binary adds 7.7 MB.
+
+First things to check on hardware:
+
+- **Kindle.** The guest reserves 512 MB of linear memory (8192 pages,
+  touched lazily) inside a 3 GB 32-bit address space on a device with
+  512 MB of RAM. If that `mmap` fails, lower the import's page count in
+  `wine_env.c`, or have wine-assembly declare a smaller maximum.
+- **iOS.** Check that the same 512 MB reservation is accepted without the
+  extended-virtual-addressing entitlement.
+- **Android.** Check that the guest's time slice per frame (25 ms on VSYNC,
+  250 ms on INK) is still right on the device's CPU.
+
 ## What works
 
-All on the Mac host runner, `BERRRY_WINE=1` build. Screenshots are in
+All on the Mac host runner, `BERRRY_WINE=1` build. The app fits the
+program's open windows to the screen (`_wine.js` `focusRect`: the union of
+the visible top-level windows), so Minesweeper fills a 600x800 screen at 4x
+instead of sitting in a 640x480 desktop. Full-screen DirectDraw programs show
+the whole desktop. Screenshots are in
 `build/wine/review/` (git-ignored; re-create with `tools/wine/render-wine.sh`).
 
 | Program | Result | Screenshot |
@@ -202,18 +268,14 @@ All on the Mac host runner, `BERRRY_WINE=1` build. Screenshots are in
 - **Audio** (`beep_*`, waveOut, DirectSound) are stubs.
 - **Guest threads**: one guest thread; programs that create threads and wait
   on them stall.
-- **Android / iOS / Kindle builds**: only the Mac host runner links the guest.
-  Android needs `wa.c` in `Android.mk` (behind a build flag; ~6 MB of code),
-  iOS a target that compiles it (`engine/wine/` is excluded from the app for
-  now), the Kindle the bounds-check build (32-bit).
+- **Device runs**: the Android, iOS and Kindle builds link but have not been
+  run on hardware (see "Targets" for what to check first).
 - **Hot reload**: a JS reload drops `_wine.js` state but the native instance
   lives on; the app re-instantiates (destroying the old one) on next boot. A
   guest does not survive a reload.
 - **One guest per process** (wasm2c globals). Fine for one app on screen.
 - **Input**: no right-click, no hover (taps send move/down/up), keys only
   through the VK map in the app.
-- **Launcher**: `app.wine@full` is not on the home screen yet; add it with
-  `requires: ['wine']` when a device build exists.
 - **WAMR** was not built: comparing an interpreter/fast-JIT for the Kindle,
   where AOT C at 30 MB may be too big, is still open.
 
@@ -230,16 +292,30 @@ python3 tools/wine/stage-data.py /path/to/wine-assembly build/wine/data \
   /path/to/SKI32.EXE /path/to/wine-assembly/binaries/dx-sdk/bin
 # render one exe (PNG + log under build/wine/review/)
 tools/wine/render-wine.sh SKI32.EXE 2500 600x800
-tools/wine/render-wine.sh WINMINE.EXE 2000 600x800 --tap 110,230 --after-ms 600
+tools/wine/render-wine.sh WINMINE.EXE 2000 600x800 --tap 132,410 --after-ms 600
 # V8 reference run of the same .wasm and host protocol
 node tools/wine/node-host.js --wasm /path/to/wine-assembly.compat.wasm \
   --exe SKI32.EXE --seconds 3 --png out.png
 ```
+
+Device builds (build only; install as usual):
+
+```sh
+make apk loader-apk BERRRY_WINE=1                      # Android
+BERRRY_WINE=1 scripts/build-ios.sh iphoneos -allowProvisioningUpdates
+BERRRY_WINE=1 tools/kindle/build-berrry-js-runner.sh kindle
+```
+
+`WINE_WASM=/path/to/a/copy.wasm` pins the guest. wine-assembly's `build/`
+changes whenever someone rebuilds it, and every target should use the same
+module. `build-wine.sh` writes `wa.c`/`wa.h` atomically, and the glue objects
+depend on `wa.h`, because `sizeof(w2c_wa)` changes with the module.
 
 Variant knobs for `tools/wine/build-wine.sh`: `WINE_OPT` (-O2), `WINE_CFLAGS`
 (e.g. `-DWASM_RT_MEMCHECK_BOUNDS_CHECK=1`), `WINE_OBJ_DIR` (keeps variant
 objects apart), `BERRRY_WINE_SUFFIX` (runner name suffix);
 `render-wine.sh` takes `WINE_RUNNER`, `WINE_TAG`, `WINE_DATA`.
 
-Tools needed: cmake + ninja (wabt), python3, clang. Nothing is installed
+Tools needed: cmake + ninja (wabt), python3, clang; per target the NDK, Xcode +
+xcodegen, zig (Kindle). Nothing is installed
 globally; wabt and SIMDe are cloned into `build/third_party/`.
