@@ -979,6 +979,47 @@ static JSValue js_draw_image(JSContext *ctx, JSValueConst this_val, int argc, JS
      * would skip texels and alias (moire), so average the whole box. */
     double hx = 0.5 * sw / fabs(X1 - X0), hy = 0.5 * sh / fabs(Y1 - Y0);
     int box = smooth && (hx > 1 || hy > 1);
+    if (!smooth && r->alpha >= 1.0 && px1 > px0 && py1 > py0) {
+        /* Nearest at full alpha (pixel art, emulator frames): the texel
+         * column per screen column is computed once, opaque texels are
+         * stored, translucent ones blend. Same sampling as the loop below. */
+        int n = px1 - px0;
+        int *cols = (int *)malloc((size_t)n * sizeof(int));
+        if (cols) {
+            for (int x = px0; x < px1; x++) {
+                double ufrac = (x + 0.5 - X0) / (X1 - X0);
+                int tx = -1;
+                if (ufrac >= 0 && ufrac < 1) {
+                    tx = (int)floor(sx + ufrac * sw);
+                    if (tx > ix1) tx = ix1;
+                }
+                cols[x - px0] = tx;
+            }
+            int drew = 0;
+            for (int y = py0; y < py1; y++) {
+                double vfrac = (y + 0.5 - Y0) / (Y1 - Y0);
+                if (vfrac < 0 || vfrac >= 1) continue;
+                int ty = (int)floor(sy + vfrac * sh);
+                if (ty > iy1) ty = iy1;
+                const uint8_t *src = im.px + (size_t)ty * im.w * im.bpp;
+                uint32_t *row = r->base + (size_t)y * r->width;
+                for (int x = px0; x < px1; x++) {
+                    int tx = cols[x - px0];
+                    if (tx < 0) continue;
+                    const uint8_t *p = src + (size_t)tx * im.bpp;
+                    if (im.bpp == 1) { row[x] = 0xff000000u | (uint32_t)p[0] * 0x010101u; drew = 1; continue; }
+                    uint32_t col = 0xff000000u | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0];
+                    int a = im.bpp == 4 ? p[3] : 255;
+                    if (a == 255) { row[x] = col; drew = 1; }
+                    else if (a) blend_pixel(r, x, y, col, a);
+                }
+            }
+            if (drew) r->drew_anything = 1;
+            free(cols);
+            render_profile_finish(r, RENDER_OP_DRAW_IMAGE, started);
+            return JS_UNDEFINED;
+        }
+    }
     for (int y = py0; y < py1; y++) {
         double vfrac = (y + 0.5 - Y0) / (Y1 - Y0);
         if (vfrac < 0 || vfrac >= 1) continue;
