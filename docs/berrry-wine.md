@@ -5,16 +5,17 @@ as an ordinary app (`app.wine@full`), using berrry.wine (the `wine-assembly`
 checkout: a Win32/x86 emulator written in WAT and compiled to one `.wasm`),
 and later give GL/D3D programs a hardware path where the host has a GPU.
 
-Status as of 2026-11-12: Win32 GDI programs and DirectDraw / Direct3D (DX5
-immediate mode, software rasterised inside the wasm) run and draw on the Mac
-host runner. Android arm64, iOS (iphoneos) and Kindle armv7 builds with the
-guest compile and link (opt-in, `BERRRY_WINE=1`) but have not been installed
-or run on a device yet. See "Targets".
+Status as of 2026-11-13: Win32 GDI programs (Solitaire with `cards.dll`,
+Minesweeper, Notepad, SkiFree) and DirectDraw / Direct3D (DX5 immediate mode,
+software rasterised inside the wasm) run on the Mac host runner and on an
+iPad Air 5 (iOS 16.5), inside a Windows 98 style desktop. Android arm64 and
+Kindle armv7 builds with the guest compile and link (opt-in, `BERRRY_WINE=1`)
+but have not been run on those devices. See "Targets" and "The desktop".
 
 ## Architecture
 
 ```text
- app.wine@full (apps/tools/wine@full)      UI: exe picker, frame loop, touch/keys -> guest
+ app.wine@full (apps/tools/wine@full)      UI: Win98 desktop, frame loop, touch/keys -> guest
         |
  lib/_wine.js                               host side of wine-assembly's import protocol
         |  (293 imports as JS functions;      in plain JS: PE load, window tree, GDI/DD
@@ -34,8 +35,10 @@ or run on a device yet. See "Targets".
   `env.wine.destroy()` frees it; the next `instantiate` creates a fresh one.
 - **JS stays off the host main thread** as on every host: the guest runs
   inside the widget's `render()` on the JS thread, in bounded slices (first
-  frame: `bootMs`, default 1500 ms; afterwards 25 ms per frame on VSYNC, 250 ms
-  on INK), parked when the program waits in `GetMessage`/`Sleep`.
+  frame: `bootMs`, default 300 ms; afterwards 12 ms per frame on VSYNC, 250 ms
+  on INK), parked when the program waits in `GetMessage`/`Sleep`. `run()`
+  adapts its blocks-per-call so one call stays under a quarter of the slice:
+  a D3D program that never waits otherwise ran 70 ms per "20 ms" slice.
 - **Gating.** `env.wine` and `env.capabilities.wine = true` exist only in a
   runner linked with the guest. The hook is `BerrryHost.install_env`; the
   Kindle/Mac host (`engine/hosts/kindle.c`) calls a weak
@@ -67,8 +70,20 @@ re-implementation (630 lines) of the subset a desktop program needs:
 - Read-only files: the exe's directory and `C:\WINDOWS\FONTS` both resolve to
   `vibe/data/wine/` and `vibe/data/wine/fonts/` (`fs_*` and `fs_*_result`).
 - `.ini` reads answer the default (`ini_read_result`); no registry.
-- Mouse routed with the guest's own `wnd_child_from_point_deep` /
-  `wnd_mouse_msg_origin_x/y`; keys as VK codes + character.
+- Program DLLs (`loadStaticDlls`): every non-system import of the exe that
+  exists next to it (`CARDS.DLL`) is loaded with `load_dll`, its imports
+  bound and the exe's IAT patched, then `DllMain(PROCESS_ATTACH)` runs
+  through `callGuest`. `LoadLibrary` at run time (yield 5) is still missing.
+- Menus are drawn by the guest (WAT `menu_load` / `menu_paint_bar` /
+  `menu_paint_dropdown`); the host composes the bar into each window and the
+  open dropdown from the overlay surface.
+- The pointer model is the web host's (`renderer-input.js`): open menu,
+  caption buttons (`nc_sysbutton_*`), caption drag (`host_move_commit`),
+  menu bar, dialogs (`dialog_route_mouse_screen`), comboboxes, then
+  `WM_NCHITTEST` + button messages to the deepest enabled child, with
+  capture, coalesced moves and double-click folding (500 ms, 4 px).
+  `pointerDown/Move/Up(x, y, button)` take guest-screen coordinates.
+- Keys as VK codes + character (`key`), or `typeChar` for WM_CHAR only.
 - Everything else is a stub returning 0, logged once per name.
 
 ## Runtime choice: wasm2c
@@ -194,7 +209,7 @@ the same pinned guest (`wine-assembly.compat.wasm`, sha256 `196667d2...`).
 | Mac host runner | yes | `tools/kindle/artifacts/berrry-js-runner-host-wine` | guard pages, -O2 | yes: render sweep, `test-android-host.sh` |
 | Android arm64 | yes | `build/libs/arm64-v8a/libvibe.so`, `build/vibe-os.apk` | .so 2.13 MB / 10.25 MB; APK 1.22 MB / 4.04 MB | no (not installed) |
 | Android loader APK | yes | `build/vibe-os-loader.apk` | 248 KB both (it carries only the loader; the guest is in the pushed `libvibe_real.so`) | no |
-| iOS iphoneos (Debug) | yes | `build/ios/Build/Products/Debug-iphoneos/Berrry.app`, `build/wine/ios-iphoneos/libberrry_wine.a` (9.8 MB) | `Berrry.debug.dylib` 3.54 MB / 11.40 MB; .app 417 MB / 424 MB | no (not deployed) |
+| iOS iphoneos (Debug) | yes | `build/ios/Build/Products/Debug-iphoneos/Berrry.app`, `build/wine/ios-iphoneos/libberrry_wine.a` (9.8 MB) | `Berrry.debug.dylib` 3.54 MB / 11.40 MB; .app 417 MB / 424 MB | yes: iPad Air 5, iOS 16.5 (the 512 MB reservation is accepted) |
 | Kindle armhf | yes | `tools/kindle/artifacts/berrry-js-runner-wine` (static, stripped) | 1.44 MB / 9.15 MB | no (not copied) |
 
 How each one is built:
@@ -232,50 +247,91 @@ First things to check on hardware:
   touched lazily) inside a 3 GB 32-bit address space on a device with
   512 MB of RAM. If that `mmap` fails, lower the import's page count in
   `wine_env.c`, or have wine-assembly declare a smaller maximum.
-- **iOS.** Check that the same 512 MB reservation is accepted without the
-  extended-virtual-addressing entitlement.
-- **Android.** Check that the guest's time slice per frame (25 ms on VSYNC,
+- **iOS.** Done: the 512 MB reservation is accepted on an iPad Air 5
+  without the extended-virtual-addressing entitlement.
+- **Android.** Check that the guest's time slice per frame (12 ms on VSYNC,
   250 ms on INK) is still right on the device's CPU.
+
+## The desktop
+
+`app.wine@full` opens a Windows 98 style desktop, like the web version:
+
+- Teal desktop with icons and labels for the programs staged in
+  `vibe/data/wine/` (Solitaire, Minesweeper, Notepad, SkiFree, then
+  Tunnel, Donut, DDEX 1; FreeCell, Calculator and Paint get their icons when
+  their .exe is staged). Icons are the web version's PNGs, staged as raw
+  32x32 RGBA by `tools/wine/stage-data.py` (`wine/icons/<EXE>.rgba`);
+  other programs get a generic window icon. A tap launches.
+- Taskbar: Start (menu of every staged .exe plus Shut Down, which leaves
+  the app), the running program's button, a keyboard toggle (shows the
+  soft keyboard), `R` (the next tap is a right click) and the clock (a tap
+  toggles fps / frame ms; `stats=1` turns it on and logs it every 2 s).
+- Windows are composed at the guest's own positions at an integer zoom
+  (`floor(min(w/640, h/520))`: 2x on the iPad, a 820x1180 guest desktop).
+  The guest desktop size follows the screen. Captioned windows are moved
+  once to fit on screen, right of the icon column. A full-screen DirectDraw
+  window is fitted to the screen instead.
+- Phone-sized screens (under 640x520 logical) follow the web single-app
+  rule: the program alone, fitted to the width under a Back header with
+  `Kbd` / `Right` actions.
+- One program at a time (one guest per process). Launching another closes
+  the first. Closing the program (its close box, File > Exit, or its last
+  window going away) brings the desktop back. Back / Escape closes the Start
+  menu, then the program, then leaves the app.
+- Touch maps to the mouse: press = button down at the finger, drag = moves
+  with the button held, release = up, two quick taps = double click.
+  Hardware keys and the soft keyboard (`kbd:` keys) go to the guest as
+  WM_KEYDOWN / WM_CHAR (F1-F12, arrows, Enter, Backspace, Tab included).
+- Deep link: `berrry://app.wine@full?exe=SOL.EXE&stats=1` opens a program
+  directly (`link-params` lists `exe` and `stats`; params are opt-in per app).
 
 ## What works
 
-All on the Mac host runner, `BERRRY_WINE=1` build. The app fits the
-program's open windows to the screen (`_wine.js` `focusRect`: the union of
-the visible top-level windows), so Minesweeper fills a 600x800 screen at 4x
-instead of sitting in a 640x480 desktop. Full-screen DirectDraw programs show
-the whole desktop. Screenshots are in
-`build/wine/review/` (git-ignored; re-create with `tools/wine/render-wine.sh`).
+Mac host runner (`render-wine.sh`, `--hit-seq` taps) and the iPad Air 5
+(iOS 16.5, Debug build, wasm2c -O2 with bounds checks). iPad numbers are
+`[wine] perf` lines with `stats=1`: fps = guest frames that changed per
+second, frame ms = the whole widget render (guest slice + compose + draw).
+The iOS display link runs at 30 Hz, so 30 is the ceiling.
 
-| Program | Result | Screenshot |
+| Program | Result | iPad fps / frame ms |
 | --- | --- | --- |
-| SkiFree (`SKI32.EXE`) | runs, skier + stats window | `SKI32.EXE-600x800.png`, `SKI32.EXE-1236x1648.png` |
-| Minesweeper (`WINMINE.EXE`) | runs, a tap opens cells | `WINMINE.EXE-600x800.png`, `WINMINE.EXE-600x800-tap.png` |
-| Notepad (`NOTEPAD.EXE`) | runs, edit control + caret | `NOTEPAD.EXE-600x800.png`, `NOTEPAD.EXE-1084x2412.png` |
-| DDEX1 (DirectDraw sample) | runs, front buffer text | `DDEX1.EXE-600x800.png` |
-| DONUT (DirectDraw sprites) | runs, matches the wine-assembly reference frame | `DONUT.EXE-600x800.png` |
-| TUNNEL (D3D IM, DX5) | runs, ~86 fps reported by the program | `TUNNEL.EXE-600x800.png` |
-| FLIP3DTL (D3D IM, textured cube, "HAL") | runs, ~430 fps reported | `FLIP3DTL.EXE-600x800.png` |
-| Solitaire (`SOL.EXE`) | fails: `unimplemented API cdtInit` | `SOL.EXE-600x800.png` |
+| Solitaire (`SOL.EXE` + `CARDS.DLL`) | deals, menus, drag cards, double click | idle 0 / 3.6 |
+| Minesweeper (`WINMINE.EXE`) | menus (Expert resizes), cells, caption drag, close | idle 0 / 1.7 |
+| Notepad (`NOTEPAD.EXE`) | typing, Enter, menus | idle 0 / 2.4 |
+| SkiFree (`SKI32.EXE`) | runs, F2 restarts | 25 / 7.7 |
+| TUNNEL (D3D IM, DX5) | runs, menu bar | 24 / 16.5 (program's own counter: 164) |
+| FLIP3DTL (D3D IM, textured cube) | runs | 26-29 / 15.5 |
+| DONUT (DirectDraw sprites) | runs, full screen | 28-30 / 8 |
+| DDEX1, DDEX3 (DirectDraw flip samples) | run, full screen | 2 / 4.5 (they flip twice a second) |
+
+Before the slice fix TUNNEL showed 10 fps (70 ms renders) and FLIP3DTL 15.
+Screenshots of a host run are in `build/wine/review/` (git-ignored;
+re-create with `tools/wine/render-wine.sh`, e.g.
+`WINE_TAG=-launch tools/wine/render-wine.sh NONE.EXE 300 1640x2360 --hit-seq '80,80;'`
+taps the Solitaire icon on an empty desktop).
 
 ## What's missing
 
-- **DLL loading.** `has_dll_file` / `load_library` (yield 5) is not
-  implemented, so anything that imports a non-system DLL fails (Solitaire
-  needs `cards.dll`). Next thing to do.
-- **Menu bars** draw empty: wine-assembly draws menus on the host side.
+- **Run-time DLL loading.** Import-time DLLs load; `LoadLibrary`
+  (`has_dll_file` / yield 5) is not implemented.
+- **One program at a time**, and no desktop-level window manager: no
+  minimise to the taskbar, no overlapping programs.
+- **No tap injection on iOS**, so desktop taps, menus and keys were tested on
+  the Mac host runner and in the V8 reference host, and the iPad runs were
+  opened by deep link.
 - **GL/Glide/D3D9 replay** (above). D3DIM offload to the GPU.
 - **Writes**: files are read-only; no registry; `.ini` reads give defaults.
 - **Audio** (`beep_*`, waveOut, DirectSound) are stubs.
 - **Guest threads**: one guest thread; programs that create threads and wait
   on them stall.
-- **Device runs**: the Android, iOS and Kindle builds link but have not been
-  run on hardware (see "Targets" for what to check first).
+- **Device runs**: the iPad runs (above). Android and Kindle builds link but
+  have not been run on hardware (see "Targets" for what to check first).
 - **Hot reload**: a JS reload drops `_wine.js` state but the native instance
   lives on; the app re-instantiates (destroying the old one) on next boot. A
   guest does not survive a reload.
 - **One guest per process** (wasm2c globals). Fine for one app on screen.
-- **Input**: no right-click, no hover (taps send move/down/up), keys only
-  through the VK map in the app.
+- **Input**: right click only through the taskbar `R` toggle; no hover
+  without a pressed finger; keys only through the VK map in the app.
 - **WAMR** was not built: comparing an interpreter/fast-JIT for the Kindle,
   where AOT C at 30 MB may be too big, is still open.
 
@@ -304,6 +360,19 @@ Device builds (build only; install as usual):
 make apk loader-apk BERRRY_WINE=1                      # Android
 BERRRY_WINE=1 scripts/build-ios.sh iphoneos -allowProvisioningUpdates
 BERRRY_WINE=1 tools/kindle/build-berrry-js-runner.sh kindle
+```
+
+On the iPad (data goes to the app's `Documents/data/wine/`, including
+`icons/`; never uninstall the app, it holds user data):
+
+```sh
+BERRRY_WINE=1 WINE_WASM=$PWD/build/wine/pinned.compat.wasm \
+  scripts/build-ios.sh iphoneos -allowProvisioningUpdates
+ios-deploy --id <ipad> --bundle build/ios/Build/Products/Debug-iphoneos/Berrry.app --justlaunch
+ios-deploy --id <ipad> --bundle_id com.berrry.os --upload SOL.EXE --to /Documents/data/wine/SOL.EXE
+# attached (not --detach) so the [wine] log lines come back on stdout
+idevicedebug -u <ipad> -e BERRRY_BUNDLED_WIDGETS=1 -e BERRRY_TEST_RUN=1 \
+  -e 'BERRRY_TEST_OPEN=berrry://app.wine@full?exe=TUNNEL.EXE&stats=1' run com.berrry.os
 ```
 
 `WINE_WASM=/path/to/a/copy.wasm` pins the guest. wine-assembly's `build/`
