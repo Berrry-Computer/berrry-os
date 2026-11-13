@@ -45,7 +45,11 @@ var guestErr = null;
 var icons = {};            // EXE -> image or false
 var exeCache = null;
 // Shell UI state (Start menu, toggles); per process like the guest itself.
-var ui = { startOpen: false, kbd: false, rclick: false, showFps: false };
+var ui = { startOpen: false, kbd: false, rclick: false, showFps: false,
+  taskMenu: false, taskRect: null, closing: 0, note: '' };
+// A program asked to close (taskbar Close) gets this long to do it before
+// it is ended, as Win98's "not responding" End Task would.
+var CLOSE_GRACE_MS = 5000;
 
 function isInk(env) {
   return !!(env.screen && env.screen.eink) ||
@@ -140,7 +144,7 @@ function stop(env) {
 
 function launch(env, exe) {
   var s = ui;
-  s.startOpen = false;
+  s.startOpen = false; s.taskMenu = false; s.note = ''; s.closing = 0;
   env.state.exe = exe;
   boot(env, exe, layout(env));
 }
@@ -209,8 +213,13 @@ function sendKey(k) {
 }
 
 // ---- pointer --------------------------------------------------------------
-// One finger is the mouse. A press (or the first drag sample) is the button
-// going down, drag samples move it, a tap / dragend / cancel lets go.
+// One finger is the mouse: the first drag sample is the button going down,
+// drag samples move it, a dragend / swipe / cancel lets go; a tap or hold is a
+// click where the finger was. Hosts never hand onInput a 'press' (it is
+// render-time feedback only), and a drag carries the zone it started on in
+// `pressed`, not `hit` -- a finger that wobbled past the drag slop on the
+// close box used to be dropped whole, which is why Notepad would not close
+// on the iPad.
 var ptr = { gid: -1, down: false, button: 1, last: null };
 
 function guestPoint(env, x, y) {
@@ -222,26 +231,18 @@ function guestPoint(env, x, y) {
 function pointerEvent(env, ev, s) {
   var input = env.input || {};
   var kind = ev.kind || input.kind;
-  var touch = input.touch || {};
+  var touch = (ev.touch && ev.touch.gestureId != null ? ev.touch : input.touch) || {};
   var gid = touch.gestureId != null ? touch.gestureId : -2;
-  var drag = input.drag || {};
+  var drag = ev.drag || input.drag || {};
+  var mine = ptr.down && ptr.gid === gid;
   var p;
-  if (kind === 'press') {
-    if (input.hit !== 'wine_win') return false;
-    p = guestPoint(env, touch.downX != null ? touch.downX : touch.x, touch.downY != null ? touch.downY : touch.y);
-    if (!p) return false;
-    ptr.gid = gid; ptr.down = true; ptr.button = s.rclick ? 2 : 1; s.rclick = false;
-    guest.pointerDown(p.x, p.y, ptr.button);
-    ptr.last = p;
-    return true;
-  }
   if (kind === 'drag' || kind === 'dragend') {
-    if (!ptr.down || ptr.gid !== gid) {
-      if (input.hit !== 'wine_win' && !(ptr.gid === gid && ptr.down)) return false;
+    if (!mine) {
+      if ((ev.pressed || input.pressed || input.hit) !== 'wine_win') return false;
       p = guestPoint(env, drag.startX, drag.startY);
       if (!p) return false;
-      ptr.gid = gid; ptr.down = true; ptr.button = 1;
-      guest.pointerDown(p.x, p.y, 1);
+      ptr.gid = gid; ptr.down = true; ptr.button = s.rclick ? 2 : 1; s.rclick = false;
+      guest.pointerDown(p.x, p.y, ptr.button);
     }
     p = guestPoint(env, drag.x, drag.y);
     guest.pointerMove(p.x, p.y);
@@ -249,13 +250,23 @@ function pointerEvent(env, ev, s) {
     if (kind === 'dragend' || drag.ended) { guest.pointerUp(p.x, p.y, ptr.button); ptr.down = false; }
     return true;
   }
-  if (kind === 'tap' || kind === 'hold' || kind === 'cancel') {
-    if (kind !== 'cancel' && input.hit !== 'wine_win' && !(ptr.down && ptr.gid === gid)) return false;
-    if (kind === 'cancel' && !(ptr.down && ptr.gid === gid)) return false;
+  if (kind === 'swipe' || kind === 'cancel') {
+    // A fast flick ends as a swipe instead of a dragend; a cancel (second
+    // finger, route change) revokes the press. Either way, let go.
+    if (!mine) return false;
+    p = guestPoint(env, touch.x, touch.y) || ptr.last;
+    guest.pointerUp(p.x, p.y, ptr.button);
+    ptr.down = false;
+    return true;
+  }
+  if (kind === 'tap' || kind === 'hold') {
+    if (input.hit !== 'wine_win' && !mine) return false;
     p = guestPoint(env, touch.x, touch.y) || ptr.last;
     if (!p) return false;
-    if (!(ptr.down && ptr.gid === gid)) {
-      ptr.button = s.rclick ? 2 : 1; s.rclick = false;
+    if (!mine) {
+      // A hold is the right button (the touch way to a context menu), so is
+      // any tap after the R toggle.
+      ptr.button = s.rclick || kind === 'hold' ? 2 : 1; s.rclick = false;
       guest.pointerDown(p.x, p.y, ptr.button);
     }
     guest.pointerUp(p.x, p.y, ptr.button);
@@ -384,13 +395,51 @@ function drawTaskbar(ctx, env, L, s) {
   if (guest && guestExe) {
     var bx = pad + sw + 4 * z, bw = Math.min(160 * z, tx - bx - 4 * z);
     if (bw > 40 * z) {
-      bevel(ctx, bx, by, bw, bh, z, true);
+      var main = guest.mainWindow();
+      bevel(ctx, bx, by, bw, bh, z, !(main && main.minimized));
       drawIconAt(ctx, env, guestExe, bx + 4 * z, by + (bh - 16 * z) / 2, 16 * z);
       ctx.setColor('#000000');
       ctx.fillText(windowTitle() || label(guestExe), bx + 24 * z, by + (bh - fpx) / 2, bw - 28 * z);
       env.hitZone(bx, by, bw, bh, 'wine_task');
+      s.taskRect = { x: bx, y: by, w: bw, h: bh };
     }
   }
+}
+
+// The task button's menu (hold the button, or tap it in right-click mode):
+// what the Win98 taskbar's context menu offers for one window.
+var TASK_MENU = [['wine_tm_restore', 'Restore'], ['wine_tm_min', 'Minimize'], ['wine_tm_close', 'Close']];
+function drawTaskMenu(ctx, env, L, s) {
+  var r = s.taskRect; if (!r || !guest) return;
+  var z = L.z, rowH = Math.max(22 * z, L.phone ? 40 : 0), fpx = fontPx(env, z, 11);
+  var w = Math.max(r.w, 120 * z), h = TASK_MENU.length * rowH + 6 * z;
+  var x = Math.min(r.x, env.w - w), y = L.tbY - h;
+  bevel(ctx, x, y, w, h, z, false);
+  ctx.setFont(fpx);
+  var main = guest.mainWindow();
+  for (var i = 0; i < TASK_MENU.length; i++) {
+    var iy = y + 3 * z + i * rowH, id = TASK_MENU[i][0];
+    var off = !main || (id === 'wine_tm_restore' && !main.minimized) || (id === 'wine_tm_min' && main.minimized);
+    if (i === TASK_MENU.length - 1) { ctx.setColor(SHADOW); ctx.fillRect(x + 4 * z, iy, w - 8 * z, z); }
+    ctx.setColor(off ? SHADOW : '#000000');
+    ctx.fillText(TASK_MENU[i][1], x + 20 * z, iy + (rowH - fpx) / 2, w - 24 * z);
+    if (!off || id === 'wine_tm_close') env.hitZone(x + 3 * z, iy, w - 6 * z, rowH, id);
+  }
+}
+
+// Ask the program to close the way Win98 does (WM_SYSCOMMAND SC_CLOSE on its
+// own pump, so it can still ask to save); end it if it has not after
+// CLOSE_GRACE_MS. No program window at all: just end it.
+function closeProgram(env) {
+  var main = guest && guest.mainWindow();
+  if (!main || !guest.sysCommand(main.hwnd, 0xF060)) { endProgram(env); return; }
+  if (!ui.closing) ui.closing = Date.now();
+}
+function endProgram(env, note) {
+  if (note) { ui.note = note; env.log('[wine] ' + note); }
+  stop(env);
+  env.state.exe = null;
+  ui.closing = 0; ui.taskMenu = false;
 }
 
 function windowTitle() {
@@ -527,8 +576,8 @@ module.exports = {
       var isBackEv = input.key === 'Escape' || input.key === 'Back' || hit === 'back_btn' ||
         hit === '_nav_back' || hit === 'kbd:escape' || hit === 'kbd:back';
       if (isBackEv && kind !== 'cancel' && kind !== 'press') {
-        if (s.startOpen) { s.startOpen = false; return claimed(); }
-        if (guest) { stop(env); env.state.exe = null; return claimed(); }
+        if (s.startOpen || s.taskMenu) { s.startOpen = false; s.taskMenu = false; return claimed(); }
+        if (guest) { endProgram(env); return claimed(); }
         return false;   // the runtime pops the screen
       }
       if (kind === 'tap') {
@@ -538,11 +587,28 @@ module.exports = {
         if (hit === 'wine_kbd') { s.kbd = !s.kbd; if (!s.kbd && env.hideKeyboard) env.hideKeyboard(); return claimed(); }
         if (hit === 'wine_rclick') { s.rclick = !s.rclick; return claimed(); }
         if (hit === 'wine_clock') { s.showFps = !s.showFps; return claimed(); }
-        if (hit === 'wine_task') { s.startOpen = false; return claimed(); }
-        if (s.startOpen && hit !== 'wine_win') { s.startOpen = false; return claimed(); }
+        if (hit === 'wine_task') {
+          s.startOpen = false;
+          if (s.rclick) { s.rclick = false; s.taskMenu = !s.taskMenu; return claimed(); }
+          s.taskMenu = false;
+          // Win98: the button restores a minimised window, minimises the
+          // active one, and brings any other to the front.
+          var m = guest && guest.mainWindow();
+          if (m) guest.sysCommand(m.hwnd, m.minimized ? 0xF120 : 0xF020);
+          return claimed();
+        }
+        if (hit === 'wine_tm_close') { s.taskMenu = false; closeProgram(env); return claimed(); }
+        if (hit === 'wine_tm_min' || hit === 'wine_tm_restore') {
+          s.taskMenu = false;
+          var mw = guest && guest.mainWindow();
+          if (mw) guest.sysCommand(mw.hwnd, hit === 'wine_tm_min' ? 0xF020 : 0xF120);
+          return claimed();
+        }
+        if ((s.startOpen || s.taskMenu) && hit !== 'wine_win') { s.startOpen = false; s.taskMenu = false; return claimed(); }
       }
+      if (kind === 'hold' && hit === 'wine_task') { s.startOpen = false; s.taskMenu = true; return claimed(); }
       if (!guest) return false;
-      if (s.startOpen && kind === 'tap') { s.startOpen = false; return claimed(); }
+      if ((s.startOpen || s.taskMenu) && kind === 'tap') { s.startOpen = false; s.taskMenu = false; return claimed(); }
       if (pointerEvent(env, ev, s)) return claimed();
       var k = kind === 'key' || input.key || (hit.indexOf('kbd:') === 0) ? keyOf(input) : null;
       if (k && sendKey(k)) return claimed();
@@ -561,10 +627,14 @@ module.exports = {
     if (guest) {
       runGuest(env);
       guest.placeWindows(L.phone ? 0 : 80);
-      if (guest.visibleRects().length) guest.seenWindow = Date.now();
-      // Closing the program (or its last window) brings the desktop back.
+      // Closing the program (ExitProcess), or its last window going away
+      // (destroyed, not minimised), brings the desktop back.
+      if (guest.mainWindow()) guest.seenWindow = Date.now();
       var gone = guest.exited || (guest.seenWindow && Date.now() - guest.seenWindow > 1500);
-      if (gone && !guest.fatal) { stop(env); env.state.exe = null; }
+      if (gone && !guest.fatal) endProgram(env);
+      else if (s.closing && Date.now() - s.closing > CLOSE_GRACE_MS) {
+        endProgram(env, label(guestExe) + ' did not close; ended it');
+      }
     }
     if (s.kbd && env.showKeyboard) env.showKeyboard('text');
 
@@ -591,14 +661,15 @@ module.exports = {
       }
     }
     if (!single) {
-      if (guestErr && !guest) {
+      if ((guestErr || s.note) && !guest) {
         ctx.setFont(FONT.small); ctx.setColor('#FFFFFF');
-        ctx.fillText('Could not start: ' + guestErr, PAD, L.tbY - FONT.small - GAP, env.w - PAD * 2);
+        ctx.fillText(guestErr ? 'Could not start: ' + guestErr : s.note, PAD, L.tbY - FONT.small - GAP, env.w - PAD * 2);
       } else if (!listExes(env).length) {
         ctx.setFont(FONT.body); ctx.setColor('#FFFFFF');
         ctx.fillText('No programs yet: copy .exe files into vibe/data/wine/', PAD, PAD, env.w - PAD * 2);
       }
       if (s.startOpen) drawStartMenu(ctx, env, L);
+      if (s.taskMenu) drawTaskMenu(ctx, env, L, s);
       drawTaskbar(ctx, env, L, s);
     }
     if (guest) {

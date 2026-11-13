@@ -152,8 +152,17 @@ function create(opts) {
     },
     show_window: function (hwnd, cmd) {
       var w = win(hwnd); if (!w) return 0;
-      w.visible = !(cmd === 0 || cmd === 2 || cmd === 6 || cmd === 7 || cmd === 11);
-      if (cmd === 3 && !w.child) { w.x = 0; w.y = 0; w.w = self.screenW; w.h = self.screenH; }
+      var min = cmd === 2 || cmd === 6 || cmd === 7 || cmd === 11, wasMin = w.minimized;
+      w.visible = !(cmd === 0 || min);
+      // Minimised is not closed: the taskbar keeps the program and its
+      // button restores it (SC_RESTORE -> SW_RESTORE 9).
+      w.minimized = min && !w.child;
+      if (cmd === 3 && !w.child) {
+        if (!w.restore) w.restore = { x: w.x, y: w.y, w: w.w, h: w.h };
+        w.x = 0; w.y = 0; w.w = self.screenW; w.h = self.screenH;
+      } else if (cmd === 9 && w.restore && !wasMin) {
+        w.x = w.restore.x; w.y = w.restore.y; w.w = w.restore.w; w.h = w.restore.h; w.restore = null;
+      }
       if (w.visible) w.z = self.nextZ++;
       self.dirty = true;
       return 0;
@@ -211,7 +220,14 @@ function create(opts) {
       self.dirty = true;
     },
     register_dialog_frame: function () {},
-    sys_command: function () {},
+    // DefWindowProc's SC_MINIMIZE / SC_MAXIMIZE / SC_RESTORE arm reports the
+    // command here (the caption buttons, the taskbar): each is an SW_* by
+    // another name, applied as ShowWindow would (wine-assembly host-window.js).
+    sys_command: function (hwnd, sc) {
+      sc &= 0xFFF0;
+      var sw = sc === 0xF020 ? 6 : sc === 0xF030 ? 3 : sc === 0xF120 ? 9 : 0;
+      if (sw) imports.show_window(hwnd, sw);
+    },
 
     // input
     check_input: function () {
@@ -810,12 +826,41 @@ function create(opts) {
   self.typeChar = function (ch) {
     self.inputQ.push({ msg: 0x102, wParam: ch & 0xffff, lParam: 1 });
   };
-  self.key = function (vk, down, ch) {
+  // alt: Alt is held. Win98 then reports a SYSTEM key (WM_SYSKEYDOWN/UP,
+  // lParam bit 29), which is what DefWindowProc turns into Alt+F4 = SC_CLOSE
+  // and Alt+letter = the menu; a character becomes WM_SYSCHAR.
+  self.key = function (vk, down, ch, alt) {
     vk &= 0xff;
     self.keys[vk] = !!down;
-    var lp = down ? 1 : (0xC0000001 | 0);
-    self.inputQ.push({ msg: down ? 0x100 : 0x101, wParam: vk, lParam: lp });
-    if (down && ch) self.inputQ.push({ msg: 0x102, wParam: ch & 0xff, lParam: 1 });
+    self.keys[18] = !!alt && !!down;
+    var lp = (down ? 1 : (0xC0000001 | 0)) | (alt ? 0x20000000 : 0);
+    self.inputQ.push({ msg: (down ? 0x100 : 0x101) | (alt ? 4 : 0), wParam: vk, lParam: lp });
+    if (down && ch) self.inputQ.push({ msg: alt ? 0x106 : 0x102, wParam: ch & 0xff, lParam: alt ? 0x20000001 : 1 });
+    // Win98 DefWindowProc answers WM_SYSKEYDOWN VK_F4 with SC_CLOSE; the WAT
+    // one does not (the web host leaves Alt+F4 to the browser), so the host
+    // sends the SC_CLOSE behind the key.
+    if (alt && down && vk === 0x73) { var m = self.mainWindow(); if (m) self.sysCommand(m.hwnd, 0xF060); }
+  };
+  // A WM_SYSCOMMAND on the program's own pump, as the Win98 taskbar sends it:
+  // SC_CLOSE 0xF060, SC_MINIMIZE 0xF020, SC_RESTORE 0xF120. The program's
+  // own SC_CLOSE / WM_CLOSE handling runs, so it can still ask to save.
+  self.sysCommand = function (hwnd, sc) {
+    if (!hwnd || !self.windows[hwnd]) return false;
+    self.inputQ.push({ msg: 0x112, wParam: sc & 0xffff, lParam: 0, hwnd: hwnd });
+    self.dirty = true;
+    return true;
+  };
+  // The program's main window: the topmost captioned top-level window, shown
+  // or minimised (minimised windows are not visible but still the program's).
+  self.mainWindow = function () {
+    var best = null;
+    for (var k in self.windows) {
+      var w = self.windows[k];
+      if (w.child || !(w.visible || w.minimized)) continue;
+      var cap = (w.style & 0x00C00000) === 0x00C00000 ? 1 : 0;
+      if (!best || cap > best.cap || (cap === best.cap && w.z > best.w.z)) best = { w: w, cap: cap };
+    }
+    return best ? best.w : null;
   };
 
   // ---- boot ---------------------------------------------------------------

@@ -97,7 +97,8 @@ async function main() {
     }
     const el = (Date.now() - t0) / 1000;
     // --click "t,x,y[,op];..." -- op d/m/u = pointer down/move/up, r = right
-    // click, k = key (x = VK code), default = a tap (down + up).
+    // click, k = key (x = VK code, y = char), a = the same with Alt held,
+    // s = WM_SYSCOMMAND x to the main window, default = a tap (down + up).
     while (clicks.length && clicks[0][0] <= el) {
       const [, x, y, op] = clicks.shift();
       if (op === 'd') w.pointerDown(x, y, 1);
@@ -105,6 +106,8 @@ async function main() {
       else if (op === 'u') w.pointerUp(x, y, 1);
       else if (op === 'r') { w.pointerDown(x, y, 2); w.pointerUp(x, y, 2); }
       else if (op === 'k') { w.key(x, true, y); w.key(x, false, 0); }
+      else if (op === 'a') { w.key(x, true, y, true); w.key(x, false, 0, true); }
+      else if (op === 's') { const m = w.mainWindow(); if (m) w.sysCommand(m.hwnd, x); }
       else { w.pointerDown(x, y, 1); w.pointerUp(x, y, 1); }
     }
     w.compose(); frames++;
@@ -115,7 +118,7 @@ async function main() {
     `guest-ms=${w.stats.ms} frames=${frames} fatal=${w.fatal || '-'} exited=${w.exited}`);
   console.log('[node-host] stubs hit: ' + Object.keys(w.stubsHit).join(' '));
   console.log('[node-host] windows: ' + Object.values(w.windows).map(x =>
-    `0x${(x.hwnd >>> 0).toString(16)}${x.child ? 'c' : ''}${x.visible ? 'v' : ''} ${x.x},${x.y} ${x.w}x${x.h} s=${x.surface.toString(16)}${x.ddSurface ? ' dd=' + x.ddSurface.toString(16) : ''}`).join(' | '));
+    `0x${(x.hwnd >>> 0).toString(16)}${x.child ? 'c' : ''}${x.visible ? 'v' : ''}${x.minimized ? 'm' : ''} ${x.x},${x.y} ${x.w}x${x.h} s=${x.surface.toString(16)}${x.ddSurface ? ' dd=' + x.ddSurface.toString(16) : ''}`).join(' | '));
   if (has('png')) { writePng(arg('png'), f.width, f.height, f.data); console.log('[node-host] wrote ' + arg('png')); }
 }
 main().catch(e => { console.error(e); process.exit(1); });
