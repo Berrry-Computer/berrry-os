@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+// Run lib/_wine.js (the Berrry wine host core) under Node with a V8
+// WebAssembly instance. This is the reference the native wasm2c build is
+// compared against, and the V8 column of the benchmark in docs/berrry-wine.md.
+//
+//   node tools/wine/node-host.js --wasm build/wine/wa-unshared.wasm \
+//        --exe /path/ski32.exe --seconds 5 --png out.png
+//
+// --png needs no npm package: a tiny stored-deflate PNG writer is inlined.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
+
+const args = process.argv.slice(2);
+const arg = (k, d) => { const i = args.indexOf('--' + k); return i >= 0 ? args[i + 1] : d; };
+const has = k => args.includes('--' + k);
+
+const Wine = require(path.join(__dirname, '../../vibe/android/eink/minimal_phone/lib/_wine.js'));
+
+function writePng(file, w, h, rgba) {
+  const raw = Buffer.alloc((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 4 + 1)] = 0;
+    Buffer.from(rgba.buffer, rgba.byteOffset + y * w * 4, w * 4).copy(raw, y * (w * 4 + 1) + 1);
+  }
+  const crcTable = new Int32Array(256).map((_, n) => {
+    let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c;
+  });
+  const crc = b => { let c = -1; for (const x of b) c = crcTable[(c ^ x) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; };
+  const chunk = (t, d) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(d.length);
+    const td = Buffer.concat([Buffer.from(t), d]);
+    const c = Buffer.alloc(4); c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6;
+  fs.writeFileSync(file, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
+}
+
+const ring = [];
+process.on('exit', () => { if (ring.length) console.log('[node-host] last imports:\n  ' + ring.join('\n  ')); });
+async function main() {
+  const wasmPath = arg('wasm', 'build/wine/wa-unshared.wasm');
+  const exePath = arg('exe');
+  const seconds = +arg('seconds', '5');
+  const bytes = fs.readFileSync(wasmPath);
+  const module = new WebAssembly.Module(bytes);
+  const importNames = WebAssembly.Module.imports(module).filter(i => i.kind === 'function').map(i => i.name);
+  const memImport = WebAssembly.Module.imports(module).find(i => i.kind === 'memory');
+  const memory = new WebAssembly.Memory({ initial: 8192, maximum: 8192 });
+  const exeDir = path.dirname(exePath);
+  // The emulator rasterises text from Win98 bitmap .FON strikes it opens as
+  // C:\WINDOWS\FONTS\*.FON; wine-assembly ships them in fonts/.
+  const fontDir = arg('fonts', path.join(__dirname, '../../build/wine/fonts'));
+  const w = Wine.create({
+    importNames,
+    verbose: has('verbose'), apiLog: has('api-log'),
+    log: m => console.log(m),
+    readFile: (base) => {
+      for (const dir of [exeDir, fontDir]) {
+        if (!dir || !fs.existsSync(dir)) continue;
+        const hit = fs.readdirSync(dir).find(f => f.toUpperCase() === base.toUpperCase());
+        if (hit) return new Uint8Array(fs.readFileSync(path.join(dir, hit)));
+      }
+      return null;
+    },
+    instantiate: imports => {
+      const wrapped = {};
+      for (const [k, f] of Object.entries(imports)) {
+        wrapped[k] = has('trace') ? (...a) => {
+          ring.push(k + '(' + a.map(v => typeof v === 'number' ? (v >>> 0).toString(16) : v).join(',') + ')');
+          if (ring.length > 40) ring.shift();
+          return f(...a);
+        } : f;
+      }
+      const inst = new WebAssembly.Instance(module, { host: Object.assign({ memory }, wrapped) });
+      return { exports: inst.exports, buffer: memory.buffer };
+    },
+  });
+  void memImport;
+  const exe = new Uint8Array(fs.readFileSync(exePath));
+  w.loadExe(exe, path.basename(exePath).toUpperCase());
+  const t0 = Date.now();
+  const clicks = (arg('click', '') || '').split(';').filter(Boolean).map(s => s.split(',').map(Number));
+  let frames = 0;
+  while (Date.now() - t0 < seconds * 1000 && !w.exited && !w.fatal) {
+    let idle = false;
+    try { idle = w.run(16); } catch (err) {
+      const e = w.exports, hx = v => '0x' + (v >>> 0).toString(16);
+      console.log(`[node-host] fault ${err.message} eip=${hx(e.get_eip())} prev=${hx(e.get_dbg_prev_eip())} ` +
+        `prev2=${hx(e.get_dbg_prev2_eip())} esp=${hx(e.get_esp())} eax=${hx(e.get_eax())} after ${Date.now() - t0}ms`);
+      throw err;
+    }
+    const el = (Date.now() - t0) / 1000;
+    while (clicks.length && clicks[0][0] <= el) {
+      const [, x, y] = clicks.shift();
+      w.mouse(x, y, 1); w.mouse(x, y, 0);
+    }
+    w.compose(); frames++;
+    if (idle) await new Promise(r => setTimeout(r, 4));
+  }
+  const f = w.compose();
+  console.log(`[node-host] ${seconds}s: runs=${w.stats.runs} blocks=${w.stats.blocks} ` +
+    `guest-ms=${w.stats.ms} frames=${frames} fatal=${w.fatal || '-'} exited=${w.exited}`);
+  console.log('[node-host] stubs hit: ' + Object.keys(w.stubsHit).join(' '));
+  console.log('[node-host] windows: ' + Object.values(w.windows).map(x =>
+    `0x${(x.hwnd >>> 0).toString(16)}${x.child ? 'c' : ''}${x.visible ? 'v' : ''} ${x.x},${x.y} ${x.w}x${x.h} s=${x.surface.toString(16)}${x.ddSurface ? ' dd=' + x.ddSurface.toString(16) : ''}`).join(' | '));
+  if (has('png')) { writePng(arg('png'), f.width, f.height, f.data); console.log('[node-host] wrote ' + arg('png')); }
+}
+main().catch(e => { console.error(e); process.exit(1); });
