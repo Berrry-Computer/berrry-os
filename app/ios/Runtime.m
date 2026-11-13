@@ -227,6 +227,15 @@ static int repaint(void) {
 }
 
 static int touch_impl(int phase, int x, int y);
+#define HOT_RELOAD_POLL_MS 1000
+static JsTreeStamp hot_reload_stamp;
+static long long hot_reload_at; // 0: widgets are the bundled copy, no hot reload
+static void set_widget_root(char *root) {
+    free((char *)options.module_root_path); free((char *)options.stdlib_path); free((char *)options.widget_path);
+    options.module_root_path = root;
+    options.stdlib_path = join_path(root, "lib/_stdlib.js");
+    options.widget_path = join_path(root, "apps/system/home_launcher@full+scroll__columns~int/index.js");
+}
 static int start_impl(const char *resources, const char *documents, int width, int height, double scale) {
     if (context) return -1;
     terminal_directory = [NSString stringWithUTF8String:documents];
@@ -244,10 +253,15 @@ static int start_impl(const char *resources, const char *documents, int width, i
     // A live session: state saves are debounced like Android's
     // (lib/_runtime.js saveDebounceMs), not written after every frame.
     options.interactive = 1;
-    options.module_root_path = join_path(resources, "widgets");
-    options.stdlib_path = join_path(options.module_root_path, "lib/_stdlib.js");
-    options.widget_path = join_path(options.module_root_path,
-        "apps/system/home_launcher@full+scroll__columns~int/index.js");
+    // Widgets come from the workdir checkout when there is one (Android runs
+    // /sdcard/berry-os/vibe/... the same way), so edits there hot-reload; the
+    // bundled copy is the fallback. BERRRY_BUNDLED_WIDGETS=1 forces it.
+    char *checkout = join_path(documents, "berry-os/vibe/android/eink/minimal_phone");
+    char *checkout_stdlib = join_path(checkout, "lib/_stdlib.js");
+    int from_checkout = !getenv("BERRRY_BUNDLED_WIDGETS") && access(checkout_stdlib, R_OK) == 0;
+    free(checkout_stdlib);
+    if (from_checkout) set_widget_root(checkout);
+    else { free(checkout); set_widget_root(join_path(resources, "widgets")); }
     options.data_root_path = join_path(documents, "data");
     options.state_path = join_path(documents, "state/home.json");
     // Inter (UI face, + Inter-Bold.ttf for setFont(n, "bold")); the engine
@@ -261,8 +275,43 @@ static int start_impl(const char *resources, const char *documents, int width, i
     if (initialize_runner(&engine, &options) != 0) return -1;
     if (create_js_context(&engine, &runtime, &context) != 0) return -1;
     if (load_js_app(context, &engine, &options, &module, &drawing, &environment,
-        &state_path, &spec, &widget_path, &routes) != 0) return -1;
+        &state_path, &spec, &widget_path, &routes) != 0) {
+        if (!from_checkout) return -1;
+        // A checkout this build cannot run must not brick the app.
+        NSLog(@"berrry: widgets in the workdir checkout failed to load; using the bundled copy");
+        free_js_context(&engine, &runtime, &context, &module, &drawing, &environment);
+        set_widget_root(join_path(resources, "widgets"));
+        free(engine.module_root);
+        engine.module_root = infer_module_root(&options);
+        if (create_js_context(&engine, &runtime, &context) != 0) return -1;
+        if (load_js_app(context, &engine, &options, &module, &drawing, &environment,
+            &state_path, &spec, &widget_path, &routes) != 0) return -1;
+        from_checkout = 0;
+    }
+    if (from_checkout) {
+        hot_reload_stamp = js_tree_stamp_for(&options, &engine);
+        hot_reload_at = monotonic_ms() + HOT_RELOAD_POLL_MS;
+    }
     return repaint();
+}
+
+// Hot reload for the checkout: poll the .js tree (iOS has no inotify) and
+// reload the whole JS context on a change, as Android's reload_context does:
+// env.state, the nav stack and terminals survive, env.scratch does not.
+static void maybe_hot_reload(void) {
+    if (!hot_reload_at || monotonic_ms() < hot_reload_at) return;
+    hot_reload_at = monotonic_ms() + HOT_RELOAD_POLL_MS;
+    JsTreeStamp stamp = js_tree_stamp_for(&options, &engine);
+    if (js_tree_stamp_equal(stamp, hot_reload_stamp)) return;
+    hot_reload_stamp = stamp;
+    if (touching) touch_impl(3, down_x, down_y);
+    if (reload_js_app(&runtime, &context, &engine, &module, &drawing, &environment, &options,
+                      &state_path, &spec, &widget_path, &routes) != 0) {
+        NSLog(@"berrry: hot reload failed");
+        return;
+    }
+    NSLog(@"berrry: hot reload (%u js files)", stamp.file_count);
+    engine.pending_render = 1;
 }
 static int resize_impl(int width, int height, double scale) {
     if (!context || width < 1 || height < 1 || width > 8192 || height > 8192 ||
@@ -289,6 +338,7 @@ static void save_impl(void) {
 }
 static int tick_impl(void) {
     if (!context) return 0;
+    maybe_hot_reload();
     if (atomic_exchange(&native_dirty, 0)) engine.pending_render = 1;
     if (native_handler) call_terminal(@"terminal.poll", @[]);
     if (drain_terminal_output(&engine)) engine.pending_render = 1;

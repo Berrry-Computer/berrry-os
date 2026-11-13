@@ -1130,6 +1130,10 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
                        JSValue *modp, JSValue *ctx_objp, JSValue *env_objp,
                        char **active_state_pathp, char **active_specp,
                        char **active_widget_pathp, RouteStack *route_stack);
+int js_tree_stamp_equal(JsTreeStamp a, JsTreeStamp b);
+JsTreeStamp js_tree_stamp_for(const Options *opts, const Runner *r);
+int is_js_path(const char *path);
+int path_is_inside_dir(const char *path, const char *dir);
 int reload_js_app(JSRuntime **rtp, JSContext **ctxp, Runner *r,
                          JSValue *modp, JSValue *ctx_objp, JSValue *env_objp,
                          const Options *opts, char **active_state_pathp,

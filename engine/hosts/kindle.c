@@ -99,12 +99,6 @@ struct berrry_epdc_update_mtk {
 #define BERRRY_EPDC_NONE -1
 
 static void request_stop_signal(int signo);
-static int js_tree_stamp_equal(JsTreeStamp a, JsTreeStamp b);
-static void js_tree_stamp_add_file(JsTreeStamp *stamp, const struct stat *st);
-static int is_js_path(const char *path);
-static int path_is_inside_dir(const char *path, const char *dir);
-static void js_tree_stamp_visit(const char *path, JsTreeStamp *stamp, int depth);
-static JsTreeStamp js_tree_stamp_for(const Options *opts, const Runner *r);
 static int read_sysfs_int(const char *path, int *out);
 static int read_battery_percent(void);
 static char *find_status_marker(char *buf, size_t len);
@@ -154,84 +148,6 @@ static volatile sig_atomic_t g_stop_requested = 0;
 static void request_stop_signal(int signo) {
     (void)signo;
     g_stop_requested = 1;
-}
-
-static int js_tree_stamp_equal(JsTreeStamp a, JsTreeStamp b) {
-    return a.newest_mtime_ns == b.newest_mtime_ns &&
-           a.size_sum == b.size_sum &&
-           a.file_count == b.file_count;
-}
-
-static void js_tree_stamp_add_file(JsTreeStamp *stamp, const struct stat *st) {
-    if (!stamp || !st) return;
-    long long mtime_ns = stat_mtime_ns(st);
-    if (mtime_ns > stamp->newest_mtime_ns) {
-        stamp->newest_mtime_ns = mtime_ns;
-    }
-    stamp->size_sum += (unsigned long long)st->st_size;
-    stamp->file_count++;
-}
-
-static int is_js_path(const char *path) {
-    return path && ends_with(path, ".js");
-}
-
-static int path_is_inside_dir(const char *path, const char *dir) {
-    if (!path || !dir || !*dir) return 0;
-    char *real_dir = realpath_or_dup(dir);
-    char *real_path = realpath_or_dup(path);
-    size_t dir_len = strlen(real_dir);
-    int inside = strcmp(real_path, real_dir) == 0 ||
-                 (strncmp(real_path, real_dir, dir_len) == 0 && real_path[dir_len] == '/');
-    free(real_dir);
-    free(real_path);
-    return inside;
-}
-
-static void js_tree_stamp_visit(const char *path, JsTreeStamp *stamp, int depth) {
-    if (!path || !*path || !stamp || depth > 48) return;
-    struct stat st;
-    if (stat(path, &st) != 0) {
-        return;
-    }
-    if (S_ISREG(st.st_mode)) {
-        if (is_js_path(path)) {
-            js_tree_stamp_add_file(stamp, &st);
-        }
-        return;
-    }
-    if (!S_ISDIR(st.st_mode)) {
-        return;
-    }
-
-    DIR *d = opendir(path);
-    if (!d) {
-        return;
-    }
-    struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) {
-        if (ent->d_name[0] == '.') {
-            continue;
-        }
-        char *child = join_path(path, ent->d_name);
-        js_tree_stamp_visit(child, stamp, depth + 1);
-        free(child);
-    }
-    closedir(d);
-}
-
-static JsTreeStamp js_tree_stamp_for(const Options *opts, const Runner *r) {
-    JsTreeStamp stamp;
-    memset(&stamp, 0, sizeof(stamp));
-    const char *root = r && r->module_root ? r->module_root : NULL;
-    if (root && *root) {
-        js_tree_stamp_visit(root, &stamp, 0);
-    }
-    if (opts && opts->stdlib_path && *opts->stdlib_path &&
-        (!root || !path_is_inside_dir(opts->stdlib_path, root))) {
-        js_tree_stamp_visit(opts->stdlib_path, &stamp, 0);
-    }
-    return stamp;
 }
 
 /* ---- battery (sysfs power_supply, like Android's BatteryManager) ---- */
