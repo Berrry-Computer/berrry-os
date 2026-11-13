@@ -50,6 +50,10 @@ static int trace_on(void) {
         if (g_trace) g_trace_file = fopen(path.fileSystemRepresentation, "w");
         if (g_trace_file) setvbuf(g_trace_file, NULL, _IOLBF, 0);
         else g_trace_file = stderr;
+        // The engine reports on stdout (navigate_ms=...); keep it next to the
+        // trace, since there is no console without a debugger attached.
+        NSString *out = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/stdout.log"];
+        if (g_trace && freopen(out.fileSystemRepresentation, "w", stdout)) setvbuf(stdout, NULL, _IOLBF, 0);
     }
     return g_trace;
 }
@@ -272,8 +276,19 @@ static void trace_step(int kind, double ms) {
     // The layer clock and Core Animation run here, whatever JS is doing; JS
     // gets one tick queued for timers, press delay and software frames.
     int wants = 0;
-    berrry_host_frame(&wants);
+    int shown = berrry_host_frame(&wants);
     berrry_tick();
+    if (t0 && (wants || shown)) {
+        // Per-frame timeline on the engine's clock (monotonic_ms), to line up
+        // with navigate_ms= on stdout: when a slide frame was presented, the
+        // gap since the last one, and shown (1 presented, 0 skipped/locked,
+        // -1 handed to the JS thread for a software composite).
+        static long long last;
+        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+        long long now = (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+        fprintf(g_trace_file, "berrry-trace frame t=%lld dt=%lld shown=%d\n", now, last ? now - last : 0, shown);
+        last = now;
+    }
     if (t0) { g_trace_n[3]++; trace_step(1, (CACurrentMediaTime() - t0) * 1000); }
     // Layer animations step on this link: full rate while they run or a finger
     // is down (a drag that pauses must not drop to 30 and lag on the next move),

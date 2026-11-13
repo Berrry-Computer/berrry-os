@@ -1489,6 +1489,7 @@ static int frame_held(Runner *r) {
     if (g_layers_threaded && g_software_pending) {
         /* The host could not express this scene: composite it here. */
         g_software_pending = 0;
+        if (getenv("BERRRY_TRACE_FRAMES")) printf("layers_software_frame\n");
         external_off(r);
     }
     layers_sync_fb(r);

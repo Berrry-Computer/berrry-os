@@ -250,7 +250,16 @@ static int card_items(LayerEngine* e, LayerSceneItem* items, int max, int out,
 int layer_engine_scene(LayerEngine* e, LayerSceneItem* items, int max) {
     if (!e || !e->fb) return 0;
     /* A page transition shifts the base's own pixels, which no layer holds. */
-    if (layer_swipe_visible(e)) return swipe_scene(e, items, max);
+    if (layer_swipe_visible(e)) {
+        int n = swipe_scene(e, items, max);
+        static int trace = -1;
+        if (trace < 0) trace = getenv("BERRRY_TRACE_FRAMES") != NULL;
+        if (trace && (items || n < 0))
+            printf("swipe_scene n=%d x=%.0f active=%d pending=%d cards=%d drag=%d\n", n,
+                   e->swipe_x, e->swipe_transition_active, e->swipe_commit_pending,
+                   e->swipe_snapshot_cards, e->swipe_dragging);
+        return n;
+    }
     int out = card_items(e, items, max, 0, NULL, 0);
     /* NULL items: the count to size the array for (as swipe_scene does). */
     return items && out > max ? max : out;
