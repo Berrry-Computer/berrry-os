@@ -16,7 +16,7 @@ if [[ ! -f tools/kindle/artifacts/quickjs-2026-06-04/quickjs.c ]]; then
 fi
 mkdir -p build/ios-resources/widgets build/ios-resources/fonts
 # Bundle source only. Never copy personal data, caches, credentials or state.
-rsync -a --delete --include='*/' --include='*.js' --exclude='*' \
+rsync -a --delete --include='*/' --include='*.js' --include='link-params' --exclude='*' \
   vibe/android/eink/minimal_phone/ build/ios-resources/widgets/
 node tools/ios/prepare-font-resources.mjs
 # WASI tools run by wasm3 as ordinary commands; built once, then reused.
