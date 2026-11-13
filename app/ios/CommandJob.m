@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <sys/param.h>
+#include <stdatomic.h>
 
 void berrry_check_terminal_off_main(const char *where);   // engine/runtime.c
 
@@ -26,6 +27,8 @@ void berrry_check_terminal_off_main(const char *where);   // engine/runtime.c
     BerrryEmbeddedCommand _embeddedRunner;
     dispatch_block_t _embeddedCancel;
     BOOL _embeddedActive;
+    // Native commands: 0 queued, 1 running, 2 given up while queued (Ctrl-C).
+    int _nativeState;
 }
 @property(atomic) BOOL descriptorsTaken;
 @property(atomic, readwrite) BOOL finished;
@@ -35,18 +38,56 @@ void berrry_check_terminal_off_main(const char *where);   // engine/runtime.c
 @property(atomic, readwrite, copy) NSDictionary<NSString *, NSString *> *environment;
 @end
 
-static BerrryCommandJob *activeJob;
 static NSDictionary *snapshotEnvironment(void);
-static void installEnvironment(NSDictionary *environment);
+static char **environmentArray(NSDictionary *environment);
+static void freeEnvironmentArray(char **values);
 static BOOL validCString(id value);
-// Reuse one session on the serialized queue: upstream ios_closeSession drops
-// its dictionary entry without freeing the allocated session/command buffers.
-static const char workerSession[] = "berrry-command-worker";
-static dispatch_queue_t commandQueue(void) {
-    static dispatch_queue_t queue;
+// ios_system (tools/ios/patches/ios-system-argv.patch) reads and writes this
+// thread's environment here when it is set, and hands a copy to every command
+// thread it starts.
+extern __thread char **berrry_scoped_environment;
+
+// Native (ios_system) commands run side by side, each job on its own thread:
+// - its own ios_system session from a pool (cwd, streams, size). Sessions are
+//   reused: upstream ios_closeSession drops its table entry without freeing
+//   the session or its command buffers.
+// - its environment scoped to the thread (berrry_scoped_environment), never
+//   the process table.
+// - tools keep their globals per thread (__thread in the ios_system ports,
+//   getopt via tools/ios/runtime/berrry_getopt_tls.h).
+// Hooks called from command and relay threads find their job by the
+// ios_system context those threads carry (the job's _session).
+#define NATIVE_SESSIONS 64
+static char nativeSessions[NATIVE_SESSIONS][32];
+static BOOL nativeSessionBusy[NATIVE_SESSIONS];
+static dispatch_semaphore_t nativeSessionsFree(void) {
+    static dispatch_semaphore_t free;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ queue = dispatch_queue_create("com.berrry.commands", DISPATCH_QUEUE_SERIAL); });
-    return queue;
+    dispatch_once(&once, ^{
+        free = dispatch_semaphore_create(NATIVE_SESSIONS);
+        for (int i = 0; i < NATIVE_SESSIONS; i++) snprintf(nativeSessions[i], sizeof(nativeSessions[i]), "berrry-command-%d", i);
+    });
+    return free;
+}
+// Tests only: hold native jobs before they take a session, so a job's
+// directory can go away between start and run.
+static atomic_bool holdNativeStarts;
+void BerrryCommandJobHoldNativeStarts(BOOL hold) { atomic_store(&holdNativeStarts, hold); }
+static NSMapTable *runningNativeJobs; // _session -> job; guarded by BerrryCommandJob.class
+static BerrryCommandJob *nativeJobForContext(const void *context) {
+    return context ? [runningNativeJobs objectForKey:(__bridge id)context] : nil;
+}
+// Registration edits ios_system's command table, which running commands
+// read: finish it before any job starts a command.
+static void registerNativeCommands(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        BerrryRegisterJSCommand();
+        BerrryRegisterWasiCommands();
+        BerrryRegisterRipgrepCommand();
+        runningNativeJobs = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality
+                                                  valueOptions:NSPointerFunctionsStrongMemory];
+    });
 }
 
 // One run at a time per agent (claude, codex, fx each keep process globals),
@@ -211,7 +252,11 @@ static BOOL validCString(id value) {
         if (!validCString(key) || ![key length] || [key containsString:@"="] || !validCString(value)) { valid = NO; break; }
         copiedEnvironment[[key copy]] = [value copy];
     }
-    if (![NSFileManager.defaultManager isWritableFileAtPath:copiedEnvironment[@"HOME"] ?: @""])
+    // A HOME we can't write to (the app's own) becomes the user home. An
+    // explicit environment without HOME keeps it unset: fx strips HOME from
+    // the commands it runs on purpose.
+    if ((!environment || copiedEnvironment[@"HOME"]) &&
+        ![NSFileManager.defaultManager isWritableFileAtPath:copiedEnvironment[@"HOME"] ?: @""])
         copiedEnvironment[@"HOME"] = BerrryUserHome();
     // `pkg install curl` puts its CA bundle here; curl's built-in path doesn't exist on iOS.
     if (!copiedEnvironment[@"CURL_CA_BUNDLE"]) {
@@ -267,11 +312,47 @@ static BOOL validCString(id value) {
         [thread start];
         return job;
     }
-    dispatch_async(commandQueue(), ^{ @autoreleasepool {
+    NSString *label = command ?: [(job->_stages.firstObject ?: job->_arguments) componentsJoinedByString:@" "];
+    registerNativeCommands();
+    NSThread *thread = [[NSThread alloc] initWithBlock:^{ @autoreleasepool {
         berrry_check_terminal_off_main("command");   // ios_system: shell, wasm3/WASI tools
-        [job run:command directory:directory];
-        dispatch_group_leave(job->_completion);
-    } });
+        // All sessions busy (NATIVE_SESSIONS commands running): wait, say so,
+        // and let Ctrl-C give up at once (-cancel finishes a waiting job).
+        while (atomic_load(&holdNativeStarts) && !job.cancelled) usleep(1000);
+        dispatch_semaphore_t sessions = nativeSessionsFree();
+        BOOL held = dispatch_semaphore_wait(sessions, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC)) == 0;
+        if (!held) {
+            @synchronized (job) {
+                if (job->_nativeState == 0 && !job.cancelled && job->_errors[1] >= 0) {
+                    NSString *mine = [label componentsSeparatedByString:@" "].firstObject.lastPathComponent;
+                    dprintf(job->_errors[1], "%s: waiting for one of the %d native commands already running to finish (Ctrl-C to give up)\n",
+                            mine.UTF8String, NATIVE_SESSIONS);
+                }
+            }
+        }
+        while (!held && !job.cancelled)
+            held = dispatch_semaphore_wait(sessions, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC)) == 0;
+        int session = -1;
+        @synchronized (job) {
+            if (held && job->_nativeState != 2) {
+                job->_nativeState = 1;
+                @synchronized (BerrryCommandJob.class) {
+                    for (int i = 0; i < NATIVE_SESSIONS && session < 0; i++)
+                        if (!nativeSessionBusy[i]) { nativeSessionBusy[i] = YES; session = i; }
+                }
+            }
+        }
+        if (session >= 0) {
+            [job run:command directory:directory session:nativeSessions[session]];
+            @synchronized (BerrryCommandJob.class) { nativeSessionBusy[session] = NO; }
+        }
+        if (held) dispatch_semaphore_signal(sessions);
+        // A job given up while waiting was already finished by -cancel.
+        if (session >= 0) dispatch_group_leave(job->_completion);
+    } }];
+    thread.stackSize = 2 * 1024 * 1024;
+    thread.name = @"Berrry native command";
+    [thread start];
     return job;
 }
 - (void)adoptWorkingDirectory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment {
@@ -303,7 +384,7 @@ static BOOL validCString(id value) {
     self.exitStatus = self.cancelled ? 130 : status;
     self.finished = YES;
 }
-- (void)run:(NSString *)command directory:(NSString *)directory {
+- (void)run:(NSString *)command directory:(NSString *)directory session:(const char *)session {
     if (self.cancelled) {
         [self closeWorkerStreams]; self.exitStatus = 130; self.finished = YES; return;
     }
@@ -315,10 +396,7 @@ static BOOL validCString(id value) {
         [self closeWorkerStreams]; self.exitStatus = 1; self.finished = YES; return;
     }
     setvbuf(output, NULL, _IONBF, 0); setvbuf(errors, NULL, _IONBF, 0);
-    BerrryRegisterJSCommand();
-    BerrryRegisterWasiCommands();
-    BerrryRegisterRipgrepCommand();
-    ios_switchSession(workerSession);
+    ios_switchSession(session);
     ios_setContext(_session);
     BOOL enteredDirectory = pthread_chdir_np(directory.fileSystemRepresentation) == 0;
     if (enteredDirectory) ios_setDirectoryURL([NSURL fileURLWithPath:directory isDirectory:YES]);
@@ -327,16 +405,16 @@ static BOOL validCString(id value) {
     // ios_system only initializes thread_context when it is NULL.
     thread_context = _session;
     joinMainThread = true;
-    NSDictionary *previousEnvironment = snapshotEnvironment();
     NSMutableDictionary *jobEnvironment = [self.environment mutableCopy];
     @synchronized (BerrryCommandJob.class) {
         jobEnvironment[@"COLUMNS"] = [NSString stringWithFormat:@"%d", _columns];
         jobEnvironment[@"LINES"] = jobEnvironment[@"ROWS"] = [NSString stringWithFormat:@"%d", _rows];
     }
-    installEnvironment(jobEnvironment);
-    @synchronized (BerrryCommandJob.class) { activeJob = self; }
+    berrry_scoped_environment = environmentArray(jobEnvironment);
+    @synchronized (BerrryCommandJob.class) { [runningNativeJobs setObject:self forKey:(__bridge id)(void *)_session]; }
     int status = 126;
-    if (enteredDirectory && _stages) {
+    if (!berrry_scoped_environment) fprintf(errors, "Cannot set up the command environment\n");
+    else if (enteredDirectory && _stages) {
         int counts[64] = {0};
         const char **stages[64] = {0};
         BOOL allocated = YES;
@@ -358,10 +436,11 @@ static BOOL validCString(id value) {
     } else if (enteredDirectory) status = ios_system(command.UTF8String);
     else fprintf(errors, "Cannot enter working directory: %s\n", directory.UTF8String);
     if (enteredDirectory) self.workingDirectory = NSFileManager.defaultManager.currentDirectoryPath;
-    self.environment = snapshotEnvironment();
-    installEnvironment(previousEnvironment);
-    @synchronized (BerrryCommandJob.class) { activeJob = nil; }
-    ios_setContext(workerSession);
+    if (berrry_scoped_environment) self.environment = snapshotEnvironment(); // what `export`/`cd` left
+    freeEnvironmentArray(berrry_scoped_environment);
+    berrry_scoped_environment = NULL;
+    @synchronized (BerrryCommandJob.class) { [runningNativeJobs removeObjectForKey:(__bridge id)(void *)_session]; }
+    ios_setContext(session);
     thread_context = NULL;
     thread_stdin = thread_stdout = thread_stderr = NULL;
     pthread_fchdir_np(-1);
@@ -398,13 +477,22 @@ static NSDictionary *snapshotEnvironment(void) {
     }
     return result;
 }
-static void installEnvironment(NSDictionary *environment) {
-    NSMutableArray<NSString *> *entries = [NSMutableArray array];
-    for (NSString *key in environment) [entries addObject:[NSString stringWithFormat:@"%@=%@", key, environment[key]]];
-    char **values = calloc(entries.count + 1, sizeof(char *));
+// A thread's scoped environment: strings and array from malloc, as ios_system
+// frees and reallocs them (berrry_scoped_environment.h).
+static char **environmentArray(NSDictionary *environment) {
+    char **values = calloc(environment.count + 1, sizeof(char *));
+    if (!values) return NULL;
+    size_t count = 0;
+    for (NSString *key in environment) {
+        values[count] = strdup([NSString stringWithFormat:@"%@=%@", key, environment[key]].UTF8String);
+        if (!values[count]) { freeEnvironmentArray(values); return NULL; }
+        count++;
+    }
+    return values;
+}
+static void freeEnvironmentArray(char **values) {
     if (!values) return;
-    for (NSUInteger i = 0; i < entries.count; i++) values[i] = (char *)entries[i].UTF8String;
-    storeEnvironment(values); // Copies strings; this array is only borrowed.
+    for (size_t i = 0; values[i]; i++) free(values[i]);
     free(values);
 }
 - (void)closeOutputControls {
@@ -484,14 +572,26 @@ static NSData *readStream(int fd) {
     if (handler) handler();
 }
 - (void)cancel {
+    BOOL abandoned = NO;
     @synchronized (self) {
         self.cancelled = YES;
+        // Still waiting for a free native session: finish now, the job's
+        // thread sees state 2 and never runs it.
+        if (!_embeddedRunner && _nativeState == 0) {
+            _nativeState = 2; abandoned = YES;
+            [self closeWorkerStreams]; // under the lock the waiting notice writes with
+        }
         if (_embeddedActive && _embeddedCancel) _embeddedCancel();
         // Darwin can leave a large blocking write asleep after peer SHUT_RD.
         // Shut down the writing endpoint too, using owned descriptors so worker
         // cleanup cannot race descriptor reuse. No shared status flags change.
         if (_outputControl >= 0) shutdown(_outputControl, SHUT_WR);
         if (_errorControl >= 0) shutdown(_errorControl, SHUT_WR);
+    }
+    if (abandoned) {
+        self.exitStatus = 130; self.finished = YES;
+        dispatch_group_leave(_completion);
+        return;
     }
     [self finishInput];
     // A producer blocked on output must also wake up. SO_NOSIGPIPE turns its
@@ -503,20 +603,16 @@ static NSData *readStream(int fd) {
     return self.exitStatus;
 }
 BOOL BerrryCommandIsCancelled(void) {
-    @synchronized (BerrryCommandJob.class) {
-        return activeJob && ios_context() == activeJob->_session && activeJob.cancelled;
-    }
+    @synchronized (BerrryCommandJob.class) { return nativeJobForContext(ios_context()).cancelled; }
 }
 BerrryCommandJob *BerrryCurrentCommandJob(void) {
-    @synchronized (BerrryCommandJob.class) {
-        return activeJob && ios_context() == activeJob->_session ? activeJob : nil;
-    }
+    @synchronized (BerrryCommandJob.class) { return nativeJobForContext(ios_context()); }
 }
 BOOL BerrryCommandStreamIsTerminal(int stream, int fd) {
     if (stream < 0 || stream > 2 || fd < 0) return NO;
     @synchronized (BerrryCommandJob.class) {
-        BerrryCommandJob *job = activeJob;
-        if (!job || ios_context() != job->_session || job.descriptorsTaken) return NO;
+        BerrryCommandJob *job = nativeJobForContext(ios_context());
+        if (!job || job.descriptorsTaken) return NO;
         int own = stream == 0 ? job->_input[1] : stream == 1 ? job->_output[1] : job->_errors[1];
         return own >= 0 && fd == own;
     }
@@ -527,8 +623,9 @@ __attribute__((visibility("default"), used))
 int berrry_command_size(int *columns, int *rows) {
     if (!columns || !rows) return 0;
     @synchronized (BerrryCommandJob.class) {
-        if (!activeJob || ios_context() != activeJob->_session) return 0;
-        [activeJob getColumns:columns rows:rows];
+        BerrryCommandJob *job = nativeJobForContext(ios_context());
+        if (!job) return 0;
+        [job getColumns:columns rows:rows];
         return 1;
     }
 }
@@ -536,23 +633,26 @@ int berrry_command_size(int *columns, int *rows) {
 
 __attribute__((visibility("default"), used))
 int berrry_command_relay_metered(void) {
-    @synchronized (BerrryCommandJob.class) { return [activeJob hasRelayMeter]; }
+    @synchronized (BerrryCommandJob.class) { return [nativeJobForContext(ios_context()) hasRelayMeter]; }
 }
 __attribute__((visibility("default"), used))
 int berrry_command_relay_cancelled(void) {
-    // Relay threads have no ios_system thread_context. The serialized job
-    // retains ownership until every stage and relay has been joined.
-    @synchronized (BerrryCommandJob.class) { return !activeJob || activeJob.cancelled; }
+    // Relay threads carry their job's context (ios-system-concurrent.patch);
+    // the job stays registered until every stage and relay has been joined.
+    @synchronized (BerrryCommandJob.class) {
+        BerrryCommandJob *job = nativeJobForContext(ios_context());
+        return !job || job.cancelled;
+    }
 }
 __attribute__((visibility("default"), used))
 int berrry_command_relay_charge(size_t bytes) {
     BerrryCommandJob *job;
-    @synchronized (BerrryCommandJob.class) { job = activeJob; }
+    @synchronized (BerrryCommandJob.class) { job = nativeJobForContext(ios_context()); }
     return job && [job chargeRelay:bytes];
 }
 __attribute__((visibility("default"), used))
 void berrry_command_relay_failed(void) {
     BerrryCommandJob *job;
-    @synchronized (BerrryCommandJob.class) { job = activeJob; }
+    @synchronized (BerrryCommandJob.class) { job = nativeJobForContext(ios_context()); }
     [job cancel];
 }

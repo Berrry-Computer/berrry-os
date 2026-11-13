@@ -1387,23 +1387,164 @@ static NSString *canonicalPath(NSString *path) {
     XCTAssertEqual(failed.readOutput.length, 0u);
     XCTAssertTrue([[[NSString alloc] initWithData:failed.readError encoding:NSUTF8StringEncoding] containsString:@"job-error"]);
 }
+// Native commands run side by side: a long one never holds up another, and
+// two runs of the same tool are separate (their own stdin, env and cwd).
+- (void)testNativeCommandsRunSideBySide {
+    NSString *base = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSMutableArray<BerrryCommandJob *> *blockers = [NSMutableArray array];
+    NSMutableArray<NSString *> *directories = [NSMutableArray array];
+    for (int i = 0; i < 2; i++) {
+        NSString *directory = [base stringByAppendingPathComponent:[NSString stringWithFormat:@"tab%d", i]];
+        XCTAssertTrue([NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil]);
+        [directories addObject:directory];
+        NSDictionary *environment = @{@"PATH": @"/usr/bin:/bin", @"MARK": [NSString stringWithFormat:@"mark%d", i]};
+        BerrryCommandJob *blocker = [BerrryCommandJob startCommand:@"js -e 'print(\"ready\"); print(readStdin().trim() + \" \" + env.MARK)'"
+                                                         directory:directory environment:environment error:nil];
+        XCTAssertNotNil(blocker);
+        if (!blocker) return;
+        [blockers addObject:blocker];
+    }
+    for (BerrryCommandJob *blocker in blockers) {
+        NSMutableData *ready = [NSMutableData data];
+        [self pumpUntil:^BOOL { [ready appendData:blocker.readOutput]; return ready.length > 0; } timeout:5];
+        XCTAssertEqualObjects([[NSString alloc] initWithData:ready encoding:NSUTF8StringEncoding], @"ready\n");
+    }
+    // Both js runs are waiting on their stdin; other commands still run now.
+    BerrryCommandJob *echo = [BerrryCommandJob startCommand:@"echo side-by-side" directory:NSTemporaryDirectory() error:nil];
+    [echo finishInput];
+    [self pumpUntil:^BOOL { return echo.finished; } timeout:3];
+    XCTAssertTrue(echo.finished);
+    XCTAssertEqualObjects([[NSString alloc] initWithData:echo.readOutput encoding:NSUTF8StringEncoding], @"side-by-side\n");
+    XCTAssertFalse(blockers[0].finished || blockers[1].finished);
+    // Answer in reverse order: each run reads its own stdin and environment.
+    for (int i = 1; i >= 0; i--) {
+        BerrryCommandJob *blocker = blockers[i];
+        NSData *line = [[NSString stringWithFormat:@"answer%d\n", i] dataUsingEncoding:NSUTF8StringEncoding];
+        XCTAssertEqual([blocker writeInput:line], (NSInteger)line.length);
+        [blocker finishInput];
+        NSMutableData *output = [NSMutableData data];
+        [self pumpUntil:^BOOL { [output appendData:blocker.readOutput]; return blocker.finished; } timeout:5];
+        [output appendData:blocker.readOutput];
+        NSString *expected = [NSString stringWithFormat:@"answer%d mark%d\n", i, i];
+        XCTAssertEqualObjects([[NSString alloc] initWithData:output encoding:NSUTF8StringEncoding], expected);
+        XCTAssertEqual(blocker.exitStatus, 0);
+        XCTAssertEqualObjects(blocker.workingDirectory.stringByResolvingSymlinksInPath, directories[i].stringByResolvingSymlinksInPath);
+        XCTAssertEqualObjects(blocker.environment[@"MARK"], ([NSString stringWithFormat:@"mark%d", i]));
+    }
+    [NSFileManager.defaultManager removeItemAtPath:base error:nil];
+}
+// Many tools at once, each with its own options and directory: tool globals
+// and getopt state are per thread (berrry_getopt_tls.h).
+- (void)testConcurrentNativeToolsKeepTheirOwnOptions {
+    NSString *base = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSMutableArray<NSString *> *directories = [NSMutableArray array];
+    for (int i = 0; i < 4; i++) {
+        NSString *directory = [base stringByAppendingPathComponent:[NSString stringWithFormat:@"d%d", i]];
+        XCTAssertTrue([NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil]);
+        for (int f = 0; f <= i; f++) {
+            NSString *file = [directory stringByAppendingPathComponent:[NSString stringWithFormat:@"f%d_%d", i, f]];
+            XCTAssertTrue([[NSString stringWithFormat:@"line\n"] writeToFile:file atomically:NO encoding:NSUTF8StringEncoding error:nil]);
+        }
+        [directories addObject:directory];
+    }
+    for (int round = 0; round < 5; round++) {
+        NSMutableArray<BerrryCommandJob *> *jobs = [NSMutableArray array];
+        NSMutableArray<NSString *> *expected = [NSMutableArray array];
+        for (int i = 0; i < 16; i++) {
+            int d = i % 4;
+            NSArray<NSString *> *arguments;
+            NSMutableString *want = [NSMutableString string];
+            switch (i % 3) {
+                case 0: // ls -1: the files, one per line
+                    arguments = @[@"ls", @"-1"];
+                    for (int f = 0; f <= d; f++) [want appendFormat:@"f%d_%d\n", d, f];
+                    break;
+                case 1: // ls -1 -a: plus . and ..
+                    arguments = @[@"ls", @"-1", @"-a"];
+                    [want appendString:@".\n..\n"];
+                    for (int f = 0; f <= d; f++) [want appendFormat:@"f%d_%d\n", d, f];
+                    break;
+                default: // wc -l on the first file: one line
+                    arguments = @[@"wc", @"-l", [NSString stringWithFormat:@"f%d_0", d]];
+                    [want appendFormat:@"1 f%d_0\n", d];
+                    break;
+            }
+            BerrryCommandJob *job = [BerrryCommandJob startArguments:arguments directory:directories[d] environment:nil error:nil];
+            XCTAssertNotNil(job);
+            if (!job) return;
+            [job finishInput];
+            [jobs addObject:job];
+            [expected addObject:want];
+        }
+        NSMutableArray<NSMutableData *> *outputs = [NSMutableArray array];
+        for (NSUInteger i = 0; i < jobs.count; i++) [outputs addObject:[NSMutableData data]];
+        [self pumpUntil:^BOOL {
+            BOOL done = YES;
+            for (NSUInteger i = 0; i < jobs.count; i++) {
+                [outputs[i] appendData:jobs[i].readOutput];
+                done &= jobs[i].finished;
+            }
+            return done;
+        } timeout:10];
+        for (NSUInteger i = 0; i < jobs.count; i++) {
+            [outputs[i] appendData:jobs[i].readOutput];
+            NSString *text = [[NSString alloc] initWithData:outputs[i] encoding:NSUTF8StringEncoding];
+            // wc pads its count; compare words.
+            NSString *got = [[text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet]
+                             filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]].description;
+            NSString *want = [[expected[i] componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet]
+                              filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]].description;
+            XCTAssertEqual(jobs[i].exitStatus, 0, @"round %d job %lu", round, (unsigned long)i);
+            XCTAssertEqualObjects(got, want, @"round %d job %lu: %@", round, (unsigned long)i, text);
+        }
+    }
+    [NSFileManager.defaultManager removeItemAtPath:base error:nil];
+}
+// Ctrl-C on a job that has not started yet (all native sessions busy, held
+// here by the test hook) finishes it at once; it never runs.
+- (void)testWaitingNativeCommandCancelsAtOnce {
+    BerrryCommandJobHoldNativeStarts(YES);
+    BerrryCommandJob *waiting = [BerrryCommandJob startCommand:@"echo must-not-run" directory:NSTemporaryDirectory() error:nil];
+    XCTAssertNotNil(waiting);
+    [waiting cancel];
+    [self pumpUntil:^BOOL { return waiting.finished; } timeout:1];
+    BerrryCommandJobHoldNativeStarts(NO);
+    XCTAssertTrue(waiting.finished);
+    XCTAssertEqual(waiting.exitStatus, 130);
+    BerrryCommandJob *next = [BerrryCommandJob startCommand:@"echo next-job" directory:NSTemporaryDirectory() error:nil];
+    [next finishInput];
+    [self pumpUntil:^BOOL { return next.finished; } timeout:3];
+    XCTAssertEqualObjects([[NSString alloc] initWithData:next.readOutput encoding:NSUTF8StringEncoding], @"next-job\n");
+    XCTAssertEqual(waiting.readOutput.length, 0u);
+}
 - (void)testDeletedWorkingDirectoryDoesNotRunInPreviousDirectory {
     NSString *original = NSFileManager.defaultManager.currentDirectoryPath;
     NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     XCTAssertTrue([NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil]);
-    BerrryCommandJob *blocker = [BerrryCommandJob startCommand:@"js -e 'print(\"ready\"); readStdin()'" directory:NSTemporaryDirectory() error:nil];
-    XCTAssertNotNil(blocker);
-    if (!blocker) return;
-    NSMutableData *ready = [NSMutableData data];
-    [self pumpUntil:^BOOL { [ready appendData:blocker.readOutput]; return ready.length > 0; } timeout:5];
+    // Held: the job is accepted with its directory, which goes away before it runs.
+    BerrryCommandJobHoldNativeStarts(YES);
     BerrryCommandJob *queued = [BerrryCommandJob startCommand:@"echo must-not-run" directory:directory error:nil];
     XCTAssertNotNil(queued);
     XCTAssertTrue([NSFileManager.defaultManager removeItemAtPath:directory error:nil]);
-    [blocker cancel];
-    [self pumpUntil:^BOOL { return blocker.finished && queued.finished; } timeout:5];
+    BerrryCommandJobHoldNativeStarts(NO);
+    [self pumpUntil:^BOOL { return queued.finished; } timeout:5];
     XCTAssertEqual(queued.exitStatus, 126);
     XCTAssertEqual(queued.readOutput.length, 0u);
     XCTAssertTrue([[[NSString alloc] initWithData:queued.readError encoding:NSUTF8StringEncoding] containsString:@"working directory"]);
     XCTAssertEqualObjects(NSFileManager.defaultManager.currentDirectoryPath, original);
 }
+// export/unsetenv run on ios_system's command thread with a copy of the
+// job's environment; they still reach the job (ios-system-concurrent.patch).
+- (void)testExportAndUnsetenvReachTheJobEnvironment {
+    NSDictionary *environment = @{@"PATH": @"/usr/bin:/bin", @"OLD": @"x"};
+    BerrryCommandJob *exported = [BerrryCommandJob startCommand:@"export NEW=1" directory:NSTemporaryDirectory() environment:environment error:nil];
+    BerrryCommandJob *unset = [BerrryCommandJob startCommand:@"unsetenv OLD" directory:NSTemporaryDirectory() environment:environment error:nil];
+    [exported finishInput]; [unset finishInput];
+    [self pumpUntil:^BOOL { return exported.finished && unset.finished; } timeout:5];
+    XCTAssertEqualObjects(exported.environment[@"NEW"], @"1");
+    XCTAssertEqualObjects(exported.environment[@"OLD"], @"x");
+    XCTAssertNil(unset.environment[@"OLD"]);
+    XCTAssertNil(unset.environment[@"NEW"]);
+}
 @end
+

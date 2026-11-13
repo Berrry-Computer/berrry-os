@@ -2471,8 +2471,62 @@ front of the queue.
     run's stdin.
 - `CodexCommandTests/testTwoCodexTuisRunConcurrently`: two TUIs draw at once,
   Ctrl-C ends one and the other keeps redrawing.
-- Still one at a time: claude (`activeClaudeJob`, `chdir` in ClaudeHost) and
-  fx.
+- Claude runs concurrently too: each run is its own JSContext, and
+  `ClaudeHost.m` changes:
+  - cwd is per-thread (`pthread_fchdir_np` on the JS thread, reset when the
+    run returns) instead of a process `chdir`.
+  - Each run gets a virtual `process.pid` (20000+), so `cc-socks/<pid>.sock`
+    can't collide.
+  - The job that sizes child terminals is `_Thread_local`; it used to be the
+    `activeClaudeJob` global.
+
+  Tests: `ClaudeCommandTests/testTwoClaudeHostsRunConcurrently` (cwd stays
+  stable, pids differ) and `testTwoClaudeCodeBundlesStartConcurrently`.
+- fx (Zig, ~160 globals) runs concurrently through image slots:
+  - The app embeds `FxEmbedded` plus copies `FxEmbedded2..4`.
+    `build-fx-framework.sh` makes the copies, each with its own install
+    name, so dyld loads separate images with separate globals.
+  - A run takes a free slot. When all are busy it prints `fx: waiting for one
+    of the 4 fx already running in other tabs (Ctrl-C to give up)`.
+  - fx resolves host callbacks by name, so the app finds the right run from
+    the caller's return address (each slot's `__TEXT` range). A thread-local
+    slot is the fallback.
+  - The slot count lives in three places and must match: `FX_SLOTS` in
+    `CommandFx.m`, `FX_SLOTS` in the build script, and the `project.yml`
+    dependencies.
+  - Test: `FxProbeTests/testTwoFxAsksRunConcurrently` (two rounds, with the
+    gateway holding each reply until both runs arrive).
+- Native ios_system commands run side by side too (`CommandJob.m`):
+  - Each native job gets its own NSThread and one of 64 ios_system sessions
+    (`berrry-command-N`). ios_system keeps `currentSession` and the tool
+    globals (`ls`'s flags etc.) per thread already.
+  - Environment is per job: `berrry_scoped_environment` (a `__thread` in
+    ios_system's `libc_replacement.c`) holds the job's env, getenv/setenv
+    use it, and `export` in a job is snapshotted back into `job.environment`.
+    A command runs on its own ios_system thread with a copy of that env;
+    `export`/`setenv`/`unsetenv` also write the starting thread's copy
+    (`berrry_scoped_parent`), the way they wrote `previousPid`'s table.
+  - Callbacks find their job through `ios_context()` in a context-to-job
+    map (`runningNativeJobs`), not a global "active job".
+  - `tools/ios/patches/ios-system-concurrent.patch`: a lock around
+    `sessionList`, per-thread `parentSession`, the parent env pointer
+    (`libc_replacement.c`), PATH split per lookup, relay
+    threads carry the starting thread's context, and getopt state per thread.
+    `tools/ios/runtime/berrry_getopt_tls.h` is force-included into every
+    command source and maps `optind`/`optarg`/... to the thread's copy, the
+    way `errno` works.
+  - When all 64 sessions are busy, a job prints `<cmd>: waiting for one of
+    the 64 native commands already running to finish (Ctrl-C to give up)`
+    after 300 ms; Ctrl-C ends a waiting job at once with exit 130.
+  - A HOME the app can't write to becomes the user home, but an explicit
+    environment without HOME stays HOME-less (fx strips it on purpose).
+  - Tests (`CommandJobTests`): `testNativeCommandsRunSideBySide` (two js
+    runs blocked on stdin, an echo still finishes, each run reads its own
+    stdin, env and cwd), `testConcurrentNativeToolsKeepTheirOwnOptions`
+    (5 rounds of 16 concurrent `ls -1` / `ls -1 -a` / `wc -l` in 4 dirs),
+    `testExportAndUnsetenvReachTheJobEnvironment`,
+    `testWaitingNativeCommandCancelsAtOnce` (uses the tests-only
+    `BerrryCommandJobHoldNativeStarts`).
 
 ### Apps merged from main, QR Scan on iOS (2026-10-17)
 

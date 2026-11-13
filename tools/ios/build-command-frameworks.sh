@@ -31,6 +31,14 @@ if ! git -C "$SOURCE" apply --reverse --check "$PATCH" 2>/dev/null; then
   git -C "$SOURCE" apply --check "$PATCH"
   git -C "$SOURCE" apply "$PATCH"
 fi
+# Back out the concurrency patch (applied last, below) so the checks of the
+# patches under it see their own lines.
+CONCURRENT_PATCH="$ROOT/tools/ios/patches/ios-system-concurrent.patch"
+CONCURRENT_SAVED="$(mktemp -d)"
+if git -C "$SOURCE" apply --reverse --check "$CONCURRENT_PATCH" 2>/dev/null; then
+  for file in ios_system.m getopt.c getopt_long.c libc_replacement.c; do cp -p "$SOURCE/$file" "$CONCURRENT_SAVED/$file"; done
+  git -C "$SOURCE" apply --reverse "$CONCURRENT_PATCH"
+fi
 WASM_PATCH="$ROOT/tools/ios/patches/wasm3-cancellation.patch"
 ARGV_PATCH="$ROOT/tools/ios/patches/ios-system-argv.patch"
 if ! git -C "$SOURCE" apply --reverse --check "$ARGV_PATCH" 2>/dev/null; then
@@ -68,6 +76,19 @@ if ! git -C "$SOURCE" apply --reverse --check "$WASI_PATCH" 2>/dev/null; then
   git -C "$SOURCE" apply --check "$WASI_PATCH"
   git -C "$SOURCE" apply "$WASI_PATCH"
 fi
+# Commands of different jobs run at once: a locked session table, per-thread
+# sh session and getopt state, relay threads tagged with their job. It edits
+# lines the argv patch added, so it was backed out above and goes back now;
+# files whose bytes did not change get their old mtimes back.
+git -C "$SOURCE" apply --check "$CONCURRENT_PATCH"
+git -C "$SOURCE" apply "$CONCURRENT_PATCH"
+for file in ios_system.m getopt.c getopt_long.c libc_replacement.c; do
+  if [[ -f "$CONCURRENT_SAVED/$file" ]] && cmp -s "$CONCURRENT_SAVED/$file" "$SOURCE/$file"; then
+    touch -r "$CONCURRENT_SAVED/$file" "$SOURCE/$file"
+  fi
+done
+rm -rf "$CONCURRENT_SAVED"
+update "$ROOT/tools/ios/runtime/berrry_getopt_tls.h" "$SOURCE/berrry_getopt_tls.h"
 # WASI descriptors on iOS: no leaked preopens, readdir on its own dup, and
 # the WASIX socket imports (berrry_wasix.c is #included by m3_api_wasi.c).
 PREOPEN_PATCH="$ROOT/tools/ios/patches/wasm3-ios-fds.patch"
@@ -94,6 +115,6 @@ update "$ROOT/tools/ios/runtime/berrry_wasm_atomics.h" "$SOURCE/wasm3/source/ber
 xcodebuild -project "$SOURCE/ios_system.xcodeproj" \
   -target ios_system -target files -target shell -target text -target awk \
   -configuration Debug -sdk "$SDK" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
-  'OTHER_CFLAGS=$(inherited) -include TargetConditionals.h' \
+  'OTHER_CFLAGS=$(inherited) -include TargetConditionals.h -include $(SRCROOT)/berrry_getopt_tls.h' \
   GCC_OPTIMIZATION_LEVEL="${BERRRY_COMMANDS_OPT:-2}" \
   SYMROOT="$ROOT/build/ios-system-products"

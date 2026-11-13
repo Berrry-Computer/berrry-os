@@ -5,8 +5,11 @@
 typedef int (^BerrryEmbeddedCommand)(BerrryCommandJob *job, NSArray<NSString *> *arguments,
                                     int input, int output, int errors);
 
-// Command execution is serialized while ios_system shares command/session state.
+// Jobs run side by side: each native job has its own thread, ios_system
+// session and scoped environment (CommandJob.m).
 // Streams are nonblocking: callers must retry unaccepted input and drain output.
+// Tests only: while held, native jobs wait before they start running.
+void BerrryCommandJobHoldNativeStarts(BOOL hold);
 @interface BerrryCommandJob : NSObject
 @property(atomic, readonly) BOOL finished;
 @property(atomic, readonly) BOOL cancelled;
@@ -26,8 +29,8 @@ typedef int (^BerrryEmbeddedCommand)(BerrryCommandJob *job, NSArray<NSString *> 
 + (instancetype)startPipeline:(NSArray<NSArray<NSString *> *> *)stages directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment columns:(int)columns rows:(int)rows charge:(BerrryPipelineCharge)charge context:(void *)context error:(NSError **)error;
 + (instancetype)startCommand:(NSString *)command directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment columns:(int)columns rows:(int)rows error:(NSError **)error;
 + (instancetype)startArguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment columns:(int)columns rows:(int)rows error:(NSError **)error;
-// Embedded agents run serially on dedicated 8 MiB threads, outside ios_system's
-// queue, so their child commands can run there. Runner receives borrowed worker
+// Embedded agents run on dedicated 8 MiB threads, one run per agent name at a
+// time, outside ios_system. Runner receives borrowed worker
 // descriptors and immutable argv; job supplies cwd/env and latched cancellation.
 // cancel is a nonblocking hook called only while this job owns the agent runtime.
 // Runner must check job.cancelled at entry and cooperate with cancellation.

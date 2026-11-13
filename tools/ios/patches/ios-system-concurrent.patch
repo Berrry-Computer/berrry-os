@@ -1,0 +1,314 @@
+--- a/getopt.c	2026-11-12 19:48:41
++++ b/getopt.c	2026-11-12 19:48:41
+@@ -51,12 +51,28 @@
+ 
+ __thread int    __db_getopt_reset;    /* global reset for VxWorks. */
+ 
+-// Not __thread unless I rename them. 
+-int    opterr = 1,        /* if error message should be printed */
+-optind = 1,        /* index into parent argv vector */
+-optopt,            /* character checked for validity */
+-optreset;        /* reset getopt */
+-char    *optarg;        /* argument associated with option */
++// Per thread (berrry_getopt_tls.h maps optind and friends to these): commands
++// of different jobs parse their arguments at the same time.
++static __thread int berrry_tls_opterr = 1, berrry_tls_optind = 1, berrry_tls_optopt, berrry_tls_optreset;
++static __thread char *berrry_tls_optarg;
++int *berrry_optind(void) { return &berrry_tls_optind; }
++int *berrry_opterr(void) { return &berrry_tls_opterr; }
++int *berrry_optopt(void) { return &berrry_tls_optopt; }
++int *berrry_optreset(void) { return &berrry_tls_optreset; }
++char **berrry_optarg(void) { return &berrry_tls_optarg; }
++// The process-wide originals stay defined for anything built without the header.
++#undef opterr
++#undef optind
++#undef optopt
++#undef optreset
++#undef optarg
++int opterr = 1, optind = 1, optopt, optreset;
++char *optarg;
++#define optind (*berrry_optind())
++#define opterr (*berrry_opterr())
++#define optopt (*berrry_optopt())
++#define optreset (*berrry_optreset())
++#define optarg (*berrry_optarg())
+ 
+ #undef    BADCH
+ #define    BADCH    (int)'?'
+@@ -79,8 +95,8 @@
+ char * const *nargv;
+ const char *ostr;
+ {
+-    static char *progname;
+-    static char *place = EMSG;        /* option letter processing */
++    static __thread char *progname;
++    static __thread char *place = EMSG;        /* option letter processing */
+     char *oli;                /* option letter list index */
+     
+     /*
+--- a/getopt_long.c	2026-11-12 19:48:41
++++ b/getopt_long.c	2026-11-12 19:48:41
+@@ -111,17 +111,17 @@
+ static int gcd(int, int);
+ static void permute_args(int, int, int, char * const *);
+ 
+-static char *place = EMSG; /* option letter processing */
++static __thread char *place = EMSG; /* option letter processing */
+ 
+ /* XXX: set optreset to 1 rather than these two */
+-static int nonopt_start = -1; /* first non option argument (for permute) */
+-static int nonopt_end = -1;   /* first option after non options (for permute) */
++static __thread int nonopt_start = -1; /* first non option argument (for permute) */
++static __thread int nonopt_end = -1;   /* first option after non options (for permute) */
+ 
+ /* Error messages */
+ static const char recargchar[] = "option requires an argument -- %c";
+ static const char illoptchar[] = "illegal option -- %c"; /* From P1003.2 */
+ #ifdef GNU_COMPATIBLE
+-static int dash_prefix = NO_PREFIX;
++static __thread int dash_prefix = NO_PREFIX;
+ static const char gnuoptchar[] = "invalid option -- %c";
+ 
+ static const char recargstring[] = "option `%s%s' requires an argument";
+--- a/ios_system.m	2026-11-12 19:48:41
++++ b/ios_system.m	2026-11-12 19:48:41
+@@ -175,6 +175,21 @@
+ }
+ 
+ static NSMutableDictionary* sessionList;
++// Berrry runs commands of several sessions at once, one session per job: the
++// session table is shared, so every access takes this lock.
++static pthread_mutex_t berrry_session_lock = PTHREAD_MUTEX_INITIALIZER;
++static NSValue *berrry_session_lookup(id key) {
++    pthread_mutex_lock(&berrry_session_lock);
++    NSValue *value = [sessionList objectForKey:key];
++    pthread_mutex_unlock(&berrry_session_lock);
++    return value;
++}
++static void berrry_session_store(NSValue *value, id key) {
++    pthread_mutex_lock(&berrry_session_lock);
++    if (sessionList == nil) sessionList = [NSMutableDictionary new];
++    if (value) [sessionList setObject:value forKey:key]; else [sessionList removeObjectForKey:key];
++    pthread_mutex_unlock(&berrry_session_lock);
++}
+ static NSMutableDictionary* aliasDictionary;
+ 
+ // pointer to sessionParameters. thread-local variable so the entire system is thread-safe.
+@@ -274,7 +289,7 @@
+     if (sessionList == nil) {
+         return nil;
+     }
+-    sessionParameters *session = (sessionParameters*)[[sessionList objectForKey: sessionKey] pointerValue];
++    sessionParameters *session = (sessionParameters*)[berrry_session_lookup(sessionKey) pointerValue];
+     if (session == nil) {
+         return nil;
+     }
+@@ -291,7 +306,7 @@
+     if (sessionList == nil) {
+         return;
+     }
+-    resizedSession = (sessionParameters*)[[sessionList objectForKey: sessionKey] pointerValue];
++    resizedSession = (sessionParameters*)[berrry_session_lookup(sessionKey) pointerValue];
+     if (resizedSession == nil) {
+         return;
+     }
+@@ -315,7 +330,7 @@
+ int ios_getWindowSize(int *columns, int *rows, const void* sessionId) {
+     if ((columns == NULL) || (rows == NULL) || (sessionId == NULL)) return EINVAL;
+     id sessionKey = @((NSUInteger)sessionId);
+-    sessionParameters* session = (sessionParameters*)[[sessionList objectForKey: sessionKey] pointerValue];
++    sessionParameters* session = (sessionParameters*)[berrry_session_lookup(sessionKey) pointerValue];
+     if (session == NULL) return ENOENT;
+     if (session == currentSession && berrry_live_size(columns, rows)) return 0;
+     *columns = atoi(session->columns);
+@@ -410,7 +425,9 @@
+     sessionParameters* session;
+     int *pipelineStatus;
+     char **commandEnvironment;
++    char ***parentEnvironment; // the starting thread's scope, for export/unsetenv
+ } functionParameters;
++extern __thread char ***berrry_scoped_parent;
+ 
+ extern pthread_mutex_t pid_mtx;
+ extern _Atomic(int) cleanup_counter;
+@@ -641,6 +658,8 @@
+     functionParameters *p = (functionParameters *) parameters;
+     berrry_thread_status = p->pipelineStatus;
+     berrry_scoped_environment = p->commandEnvironment;
++    // Background commands can outlive their caller: no parent to write.
++    berrry_scoped_parent = p->backgroundCommand ? NULL : p->parentEnvironment;
+     NSLog(@"Storing thread_id: %x pid: %d isPipeOut: %x isPipeErr: %x stdin %d stdout %d stderr %d command= %s\n", pthread_self(), ios_currentPid(), p->isPipeOut, p->isPipeErr,
+           (p->stdin == nil) ? -1 : fileno(p->stdin),
+           (p->stdout == nil) ? -1 : fileno(p->stdout),
+@@ -1482,6 +1501,7 @@
+     int (*charge)(size_t);
+     int (*cancelled)(void);
+     void (*failed)(void);
++    void *context; // the starting thread's, so the host finds the right job
+ } berrry_meter_relay;
+ 
+ static int berrry_relay_ready(int fd, short events, berrry_meter_relay *relay) {
+@@ -1495,6 +1515,7 @@
+ }
+ static void *berrry_meter_run(void *context) {
+     berrry_meter_relay *relay = context;
++    thread_context = relay->context;
+     char bytes[4096];
+     bool failed = false;
+     for (;;) {
+@@ -1528,6 +1549,7 @@
+     berrry_meter_relay *relay = calloc(1, sizeof(*relay));
+     if (!relay || pipe(input) != 0) { berrry_meter_error = 126; free(relay); close(output); return NULL; }
+     relay->input = input[0]; relay->output = output;
++    relay->context = thread_context;
+     relay->charge = dlsym(RTLD_DEFAULT, "berrry_command_relay_charge");
+     relay->cancelled = dlsym(RTLD_DEFAULT, "berrry_command_relay_cancelled");
+     relay->failed = dlsym(RTLD_DEFAULT, "berrry_command_relay_failed");
+@@ -2006,7 +2028,8 @@
+     return returnValue;
+ }
+ 
+-sessionParameters* parentSession = NULL;
++// Per thread: each Berrry job runs its own sh session.
++__thread sessionParameters* parentSession = NULL;
+ 
+ // TODO: we *do* have multiple sh sessions running. We will need some way to make this safe.
+ //
+@@ -2070,7 +2093,7 @@
+     // Store current sesssion, create a new session specific for this, execute commands
+     id sessionKey = @((NSUInteger)sh_session);
+     if (sessionList != nil) {
+-        sessionParameters* runningShellSession = (sessionParameters*)[[sessionList objectForKey: sessionKey] pointerValue];
++        sessionParameters* runningShellSession = (sessionParameters*)[berrry_session_lookup(sessionKey) pointerValue];
+         if (runningShellSession != NULL) {
+             if ((runningShellSession->lastThreadId != 0) && (runningShellSession->lastThreadId != pthread_self())) {
+                 fprintf(thread_stderr, "Sorry, you cannot run sh while another sh command is running\n");
+@@ -2265,7 +2288,7 @@
+     currentSession = parent;
+     thread_stdin = savedInput; thread_stdout = savedOutput; thread_stderr = savedErrors;
+     if (savedDirectory) berrry_change_directory(savedDirectory);
+-    storeEnvironment(savedEnvironment);
++    if (!berrry_scoped_environment) storeEnvironment(savedEnvironment);
+     for (size_t i = 0; i < count; i++) free(savedEnvironment[i]);
+     free(savedEnvironment);
+     for (int i = 0; i < child.numCommandsAllocated; i++) free(child.commandName[i]);
+@@ -2458,16 +2481,13 @@
+ 
+     // NSFileManager *fileManager = [[NSFileManager alloc] init];
+     id sessionKey = @((NSUInteger)sessionId);
+-    if (sessionList == nil) {
+-        sessionList = [NSMutableDictionary new];
+-        if (currentSession != NULL) [sessionList setObject: [NSValue valueWithPointer:currentSession] forKey: sessionKey];
+-    }
+-    currentSession = (sessionParameters*)[[sessionList objectForKey: sessionKey] pointerValue];
++    if (sessionList == nil && currentSession != NULL) berrry_session_store([NSValue valueWithPointer:currentSession], sessionKey);
++    currentSession = (sessionParameters*)[berrry_session_lookup(sessionKey) pointerValue];
+     
+     if (currentSession == NULL) {
+         sessionParameters* newSession =  malloc(sizeof(sessionParameters));
+         initSessionParameters(newSession);
+-        [sessionList setObject: [NSValue valueWithPointer:newSession] forKey: sessionKey];
++        berrry_session_store([NSValue valueWithPointer:newSession], sessionKey);
+         currentSession = newSession;
+     } else {
+         NSString* currentSessionDir = [NSString stringWithCString:currentSession->currentDir encoding:NSUTF8StringEncoding];
+@@ -2496,7 +2516,7 @@
+     // delete information associated with current session:
+     if (sessionList == nil) return;
+     id sessionKey = @((NSUInteger)sessionId);
+-    [sessionList removeObjectForKey: sessionKey];
++    berrry_session_store(nil, sessionKey);
+     currentSession = NULL;
+ }
+ 
+@@ -2933,8 +2953,9 @@
+     // checks whether it has wasm signature, if so insert "wasm" before script name.
+     BOOL isDir = false;
+     // NSFileManager *fileManager = [[NSFileManager alloc] init];
+-    directoriesInPath = [fullCommandPath componentsSeparatedByString:@":"];
+-    for (NSString* path in directoriesInPath) {
++    // Split per call: other sessions run commands at the same time.
++    const char *scriptPath = getenv("PATH");
++    for (NSString* path in [(scriptPath ? @(scriptPath) : @"") componentsSeparatedByString:@":"]) {
+         // If we don't have access to the path component, there's no point in continuing:
+         if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir]) continue;
+         if (!isDir) continue; // same in the (unlikely) event the path component is not a directory
+@@ -3166,6 +3187,7 @@
+     params->session = currentSession;
+     params->pipelineStatus = NULL;
+     params->commandEnvironment = NULL;
++    params->parentEnvironment = NULL;
+     NSLog(@"After params creation, stdout %x stderr %x \n", params->stdout,  params->stderr);
+     params->backgroundCommand = isBackgroundCommand(command);
+     params->numInterpreter = 0;
+@@ -3559,11 +3581,8 @@
+                 // We go through the path, because that command may be a file in the path
+                 const char *commandPath = getenv("PATH");
+                 NSString* checkingPath = commandPath ? [NSString stringWithCString:commandPath encoding:NSUTF8StringEncoding] : @"";
+-                if (! [fullCommandPath isEqualToString:checkingPath]) {
+-                    fullCommandPath = checkingPath;
+-                    directoriesInPath = [fullCommandPath componentsSeparatedByString:@":"];
+-                }
+-                for (NSString* path in directoriesInPath) {
++                // Split per command: other sessions run commands at the same time.
++                for (NSString* path in [checkingPath componentsSeparatedByString:@":"]) {
+                     // If we don't have access to the path component, there's no point in continuing:
+                     if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir]) continue;
+                     if (!isDir) continue; // same in the (unlikely) event the path component is not a directory
+@@ -4121,6 +4140,7 @@
+             params->argv = argv;
+             if (berrry_scoped_environment) {
+                 params->commandEnvironment = berrry_env_copy(berrry_scoped_environment);
++                params->parentEnvironment = &berrry_scoped_environment;
+                 if (!params->commandEnvironment) function = berrry_environment_failed;
+             }
+             params->function = function;
+--- a/libc_replacement.c	2026-11-12 19:48:41
++++ b/libc_replacement.c	2026-11-12 19:48:41
+@@ -192,6 +192,28 @@
+ static pid_t current_pid = 0;
+ #include "berrry_scoped_environment.h"
+ __thread char **berrry_scoped_environment = NULL;
++// The scope of the thread that started this command (its berrry_scoped_environment),
++// so export/unsetenv reach the caller like they reach previousPid's table.
++__thread char ***berrry_scoped_parent = NULL;
++static int berrry_parent_set(const char *name, const char *value, int overwrite) {
++    int result = berrry_env_set(name, value, overwrite);
++    if (result || !berrry_scoped_parent || !*berrry_scoped_parent) return result;
++    char **mine = berrry_scoped_environment;
++    berrry_scoped_environment = *berrry_scoped_parent;
++    result = berrry_env_set(name, value, overwrite);
++    *berrry_scoped_parent = berrry_scoped_environment;
++    berrry_scoped_environment = mine;
++    return result;
++}
++static int berrry_parent_unset(const char *name) {
++    int result = berrry_env_unset(name);
++    if (result || !berrry_scoped_parent || !*berrry_scoped_parent) return result;
++    char **mine = berrry_scoped_environment;
++    berrry_scoped_environment = *berrry_scoped_parent;
++    result = berrry_env_unset(name);
++    berrry_scoped_environment = mine;
++    return result;
++}
+ // We need to lock current_pid during operations
+ pthread_mutex_t pid_mtx = PTHREAD_MUTEX_INITIALIZER;
+ _Atomic(int) cleanup_counter = 0;
+@@ -359,7 +381,7 @@
+ }
+ 
+ int ios_setenv_parent(const char* variableName, const char* value, int overwrite) {
+-    if (berrry_scoped_environment) return berrry_env_set(variableName, value, overwrite);
++    if (berrry_scoped_environment) return berrry_parent_set(variableName, value, overwrite);
+     return ios_setenv_pid(variableName, value, overwrite, previousPid[current_pid]);
+ }
+ 
+@@ -468,7 +490,7 @@
+ }
+ 
+ int ios_unsetenv_parent(const char* variableName) {
+-    if (berrry_scoped_environment) return berrry_env_unset(variableName);
++    if (berrry_scoped_environment) return berrry_parent_unset(variableName);
+     return ios_unsetenv_pid(variableName, previousPid[current_pid]);
+ }
+ 
