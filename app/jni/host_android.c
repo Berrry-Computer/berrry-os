@@ -110,6 +110,7 @@ static int g_down_x, g_down_y, g_touching;
 /* launch intents (written on the UI thread by onNewIntent, read by JS) */
 static pthread_mutex_t g_link_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char g_pending_link[256];
+static char g_pending_link_url[512];   /* the whole berrry:// link, for its ?query */
 static char g_pending_alarm[32];
 
 /* ---- threads (docs/threading.md) -------------------------------------------
@@ -2124,6 +2125,7 @@ static void apply_launch_intent(struct android_app *app) {
             LOGI("Intent navigate: %s", s);
             berrry_host_lock(&g_link_mutex);
             snprintf(g_pending_link, sizeof(g_pending_link), "%s", s);
+            g_pending_link_url[0] = '\0';
             berrry_host_unlock(&g_link_mutex);
             (*env)->ReleaseStringUTFChars(env, v, s);
         }
@@ -2140,6 +2142,7 @@ static void apply_launch_intent(struct android_app *app) {
             LOGI("Intent deep link: %s", link);
             berrry_host_lock(&g_link_mutex);
             snprintf(g_pending_link, sizeof(g_pending_link), "%s", link);
+            snprintf(g_pending_link_url, sizeof(g_pending_link_url), "%s", url);
             berrry_host_unlock(&g_link_mutex);
         }
         if (url) (*env)->ReleaseStringUTFChars(env, data, url);
@@ -2174,12 +2177,15 @@ void vibe_handle_new_intent(void) {
 }
 
 /* An arrival from outside starts from the root: reset the nav stack, then push. */
+static char *read_small_file(const char *path, size_t cap);
 static void apply_pending_link(void) {
     if (!g_ctx || !g_loaded) return;
-    char link[sizeof(g_pending_link)];
+    char link[sizeof(g_pending_link)], url[sizeof(g_pending_link_url)];
     berrry_host_lock(&g_link_mutex);
     memcpy(link, g_pending_link, sizeof(link));
+    memcpy(url, g_pending_link_url, sizeof(url));
     g_pending_link[0] = '\0';
+    g_pending_link_url[0] = '\0';
     berrry_host_unlock(&g_link_mutex);
     if (!link[0]) return;
     char *target = find_widget_file_for_spec(&engine, link, "index.js");
@@ -2188,11 +2194,22 @@ static void apply_pending_link(void) {
         return;
     }
     free(target);
-    if (!g_spec || strcmp(g_spec, link) != 0) {
+    /* Only the params the app names in its link-params file (deeplink.h). */
+    char params[512] = "{}";
+    char *allow_path = strchr(url, '?') ? find_widget_file_for_spec(&engine, link, "link-params") : NULL;
+    if (allow_path) {
+        char *allowed = read_small_file(allow_path, 256);
+        if (allowed) berrry_deeplink_params(url, allowed, params, sizeof(params));
+        free(allowed);
+        free(allow_path);
+    }
+    /* Params name another instance: push even when that app is on screen. */
+    int has_params = strcmp(params, "{}") != 0;
+    if (has_params || !g_spec || strcmp(g_spec, link) != 0) {
         if (unwind_route_to_root(g_ctx, &engine, &g_module, g_env, &g_state_path,
                                  &g_spec, &g_widget_path, &g_routes) >= 0 &&
-            (!g_spec || strcmp(g_spec, link) != 0)) {
-            kernel_nav_request(g_ctx, "push", link, "{}");
+            (has_params || !g_spec || strcmp(g_spec, link) != 0)) {
+            kernel_nav_request(g_ctx, "push", link, params);
         }
     }
     g_touching = 0;

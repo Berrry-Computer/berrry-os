@@ -29,6 +29,24 @@
                             @"berrry://app.T@full", @"vibe://app.todo@full", @"https://app.todo@full"])
         XCTAssertFalse(berrry_deeplink_spec(bad.UTF8String, spec, sizeof(spec)), @"%@", bad);
 }
+- (void)testParamsAreOptInPerApp {
+    char params[256];
+    // Only the names the app lists in its link-params file survive.
+    XCTAssertEqual(berrry_deeplink_params("berrry://app.wine@full?exe=SOL.EXE&spec=dev.x", "exe",
+                                          params, sizeof(params)), 1);
+    XCTAssertEqual(strcmp(params, "{\"exe\":\"SOL.EXE\"}"), 0, @"%s", params);
+    XCTAssertEqual(berrry_deeplink_params("berrry://app.wine@full?exe=a%20b%22+c#frag", "x, exe",
+                                          params, sizeof(params)), 1);
+    XCTAssertEqual(strcmp(params, "{\"exe\":\"a b\\\" c\"}"), 0, @"%s", params);
+    // No list, a name not on it, an underscore name, control bytes: nothing.
+    for (NSString *bad in @[@"berrry://app.wine@full?exe=x", @"berrry://app.wine@full?_tab=1",
+                            @"berrry://app.wine@full?exe=%0a", @"berrry://app.wine@full?exe",
+                            @"berrry://app.wine@full"]) {
+        const char *allowed = [bad hasSuffix:@"?exe=x"] ? "" : "exe _tab";
+        XCTAssertEqual(berrry_deeplink_params(bad.UTF8String, allowed, params, sizeof(params)), 0, @"%@", bad);
+        XCTAssertEqual(strcmp(params, "{}"), 0, @"%@ -> %s", bad, params);
+    }
+}
 - (void)testDelegateOpensAppLinksAndIgnoresOthers {
     XCTAssertTrue([self open:@"berrry://app.converter@full"]);
     XCTAssertTrue([self waitForRoute:"app.converter@full()"], @"%s", berrry_route());
@@ -38,6 +56,9 @@
     [self open:@"berrry://app.nonexistent@full"];
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
     XCTAssertEqual(strcmp(berrry_route(), "app.converter@full()"), 0, @"%s", berrry_route());
+    // A query the app did not opt into is dropped; the link still opens it.
+    XCTAssertTrue([self open:@"berrry://app.todo@full?x=1"]);
+    XCTAssertTrue([self waitForRoute:"app.todo@full()"], @"%s", berrry_route());
     XCTAssertTrue([self open:@"berrry://app.home.launcher@full+scroll(columns~int)"]);
     XCTAssertTrue([self waitForRoute:"app.home.launcher@full+scroll(columns~int)"], @"%s", berrry_route());
 }

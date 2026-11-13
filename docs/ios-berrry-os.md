@@ -2010,8 +2010,14 @@ a `host` that is a `Host` alias in `~/.ssh/config` (all tested).
   a QR code (`CFBundleURLTypes` in project.yml; `application:openURL:` in
   Main.m; `berrry_open_link` in Runtime.m). Android gets the same through a
   `VIEW`/`BROWSABLE` intent filter read in `host_android.c:apply_launch_intent`. Both
-  parse with `app/jni/deeplink.h`: `app.*` specs only, no params (any page can
-  fire a link), and an app the build lacks is ignored.
+  parse with `app/jni/deeplink.h`: `app.*` specs only, and an app the build
+  lacks is ignored. Any page can fire a link, so `?query` params are opt-in
+  per app: the app lists the names it accepts in a `link-params` file next to
+  its `index.js` (one per line), and only those reach `env.params`, as
+  printable-ASCII strings (`berrry://app.wine@full?exe=SOL.EXE` ->
+  `{exe: "SOL.EXE"}`). A link with params is pushed even when that app is
+  already on screen, since the params name another instance. Before
+  2026-11-13 iOS and Android both dropped every param.
 - `env.share(text)` presents the share sheet (anchored for the iPad popover).
   `_android.shareText` forwards to it, so QR Scan's Share works on iOS.
 - The app drawer works on iOS as a catalog: `env.apps.list()` returns the

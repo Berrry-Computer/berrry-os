@@ -177,7 +177,9 @@ means the app drawer can open other apps; `appList` means it can enumerate
 them (Android only: iOS offers a fixed URL-scheme catalog, filtered by
 `canOpenURL`). `deepLink` means `berrry://app.foo@full` opens that app from
 outside (Android intent filter, iOS URL scheme, both parsed by
-`app/jni/deeplink.h`: `app.*` specs only, no params, unknown apps ignored).
+`app/jni/deeplink.h`: `app.*` specs only, unknown apps ignored, and `?query`
+params only for the names an app lists in a `link-params` file next to its
+`index.js`, as strings).
 The Kindle sets all five false; iOS sets all but `appList`.
 
 The `ios-reduced` keys describe a smaller version of an Android feature that

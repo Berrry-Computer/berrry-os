@@ -160,30 +160,45 @@ static long long drag_repeat_at;
 static long long press_at;
 static int drag_x, drag_y;
 static char pending_link[128];
+static char pending_link_url[512];   // the whole link, for its ?query
 /* Any thread (audio, camera, location callbacks): the JS thread folds it into
  * pending_render on its next tick. */
 static atomic_int native_dirty;
 void berrry_native_changed(void) { atomic_store(&native_dirty, 1); }
-static void post_link(const char *target) {
+static void post_link(const char *target, const char *url) {
     NSString *copy = [NSString stringWithUTF8String:target];
+    NSString *whole = url ? [NSString stringWithUTF8String:url] : nil;
     js_post(^{
         snprintf(pending_link, sizeof(pending_link), "%s", copy.UTF8String);
+        snprintf(pending_link_url, sizeof(pending_link_url), "%s", whole ? whole.UTF8String : "");
         engine.pending_render = 1;
     });
 }
-void berrry_open_clock(void) { post_link("app.clock@full()"); }
+void berrry_open_clock(void) { post_link("app.clock@full()", NULL); }
 int berrry_open_link(const char *url) {
     char link[sizeof(pending_link)];
     if (!berrry_deeplink_spec(url, link, sizeof(link))) return 0;
-    post_link(link);
+    post_link(link, url);
     return 1;
 }
 #if DEBUG
 void berrry_open_spec_for_test(const char *spec) {
     if (!spec || !spec[0] || strlen(spec) >= sizeof(pending_link)) return;
-    post_link(spec);
+    post_link(spec, NULL);
 }
 #endif
+/* The params an arriving link may pass: those the app names in its
+ * link-params file (deeplink.h). "{}" for every other app. */
+static void link_params(const char *link, const char *url, char *out, size_t out_len) {
+    snprintf(out, out_len, "{}");
+    char *path = url && strchr(url, '?') ? find_widget_file_for_spec(&engine, link, "link-params") : NULL;
+    if (!path) return;
+    char allowed[256] = "";
+    FILE *f = fopen(path, "r");
+    if (f) { allowed[fread(allowed, 1, sizeof(allowed) - 1, f)] = 0; fclose(f); }
+    free(path);
+    berrry_deeplink_params(url, allowed, out, out_len);
+}
 
 static long long battery_checked_ms;
 /* The runner's sysfs probe reports a constant 100 on iOS; ask UIKit instead.
@@ -353,13 +368,19 @@ static int tick_impl(void) {
         // An arrival from outside starts from the root, as on Android
         // (apply_pending_link): repeated links would otherwise pile up until the
         // kernel's depth cap refuses them. Then it is one push request.
-        if (!spec || strcmp(spec, pending_link) != 0) {
+        // Params name another instance, so a link that carries them is pushed
+        // even when that app is already on screen.
+        char params[512];
+        link_params(pending_link, pending_link_url, params, sizeof(params));
+        int has_params = strcmp(params, "{}") != 0;
+        if (has_params || !spec || strcmp(spec, pending_link) != 0) {
             if (unwind_route_to_root(context, &engine, &module, environment, &state_path,
                                      &spec, &widget_path, &routes) < 0) return 0;
-            if (!spec || strcmp(spec, pending_link) != 0)
-                kernel_nav_request(context, "push", pending_link, "{}");
+            if (has_params || !spec || strcmp(spec, pending_link) != 0)
+                kernel_nav_request(context, "push", pending_link, params);
         }
         pending_link[0] = 0;
+        pending_link_url[0] = 0;
         touching = 0; dragging = 0; engine.pending_render = 1;
     }
     int navigated = handle_pending_navigation(context, &engine, &module, drawing,
