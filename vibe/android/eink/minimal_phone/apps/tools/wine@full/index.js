@@ -8,7 +8,7 @@
 //   exe     program to start, a file name under vibe/data/wine/
 //   bootMs  guest time the first frame may use (host renders: show the
 //           program up, not its first instruction)
-//   stats   log fps / frame ms every few seconds
+//   stats   show fps / frame ms in the tray and log them every 2 s
 //
 // The shell is drawn here, not by the guest: teal desktop, icons, a taskbar
 // (Start, Start menu, the running program, keyboard and right-click toggles,
@@ -359,7 +359,7 @@ function drawTaskbar(ctx, env, L, s) {
   var now = new Date();
   var clock = pad2(now.getHours()) + ':' + pad2(now.getMinutes());
   var cw = ctx.measureText(clock).width + 16 * z;
-  var trayW = cw + 2 * bh + (s.showFps && guest ? 64 * z : 0);
+  var trayW = cw + 2 * bh + (s.showFps && guest ? 116 * z : 0);
   var tx = env.w - pad - trayW;
   ctx.setColor(SHADOW); ctx.fillRect(tx, by, trayW, z); ctx.fillRect(tx, by, z, bh);
   ctx.setColor(HILITE); ctx.fillRect(tx, by + bh - z, trayW, z); ctx.fillRect(tx + trayW - z, by, z, bh);
@@ -378,7 +378,7 @@ function drawTaskbar(ctx, env, L, s) {
   env.hitZone(rx, by, bh, bh, 'wine_rclick');
   ctx.setTextAlign('left');
   if (s.showFps && guest && guest.perf.fps != null) {
-    ctx.fillText(guest.perf.fps + ' fps', rx + bh + 4 * z, by + (bh - fpx) / 2);
+    ctx.fillText(guest.perf.fps + ' fps ' + guest.perf.avgMs + 'ms', rx + bh + 4 * z, by + (bh - fpx) / 2);
   }
   // The running program
   if (guest && guestExe) {
@@ -491,6 +491,7 @@ function account(env, t0) {
   var span = now - p.t0;
   if (span >= 2000) {
     p.fps = Math.round(p.versions * 1000 / span);
+    p.avgMs = Math.round(p.drawMs / p.frames);
     var line = '[wine] perf ' + guestExe + ' fps=' + p.fps + ' renders=' + p.frames +
       ' frame-ms avg=' + (p.drawMs / p.frames).toFixed(1) + ' max=' + p.maxMs +
       ' guest-ms avg=' + (p.runMs / p.frames).toFixed(1);
@@ -506,6 +507,7 @@ module.exports = {
   init(env) {
     initState(env, { exe: null });
     if (!env.wine) return;
+    if (env.params && env.params.stats) ui.showFps = true;
     exeCache = null;
     var exe = findExe(env, env.params && env.params.exe);
     if (exe && (!guest || guestExe !== exe)) launch(env, exe);
