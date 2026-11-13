@@ -101,9 +101,15 @@ NDK_DEPS := $(QJS_DIR)/quickjs.c
 NDK_OBJ := $(OUT)/obj-quickjs
 
 # Step 1: Build native .so files
+# BERRRY_WINE=1 links berrry.wine's Windows guest into libvibe.so
+# (docs/berrry-wine.md; needs WINE_ASSEMBLY or ../wine-assembly). Off by
+# default: the default build is unchanged.
+BERRRY_WINE ?= 0
+
 ndk: $(NDK_DEPS)
 	rm -f $(OUT)/libs/arm64-v8a/libvibe.so
-	$(NDK_BUILD) \
+	@if [ "$(BERRRY_WINE)" = "1" ]; then QJS_DIR=$(CURDIR)/$(QJS_DIR) WINE_GEN_ONLY=1 tools/wine/build-wine.sh >/dev/null; fi
+	$(NDK_BUILD) BERRRY_WINE=$(BERRRY_WINE) \
 		NDK_PROJECT_PATH=$(CURDIR)/app \
 		NDK_OUT=$(CURDIR)/$(NDK_OBJ) \
 		NDK_LIBS_OUT=$(CURDIR)/$(OUT)/libs \

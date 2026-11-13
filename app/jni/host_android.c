@@ -1515,7 +1515,15 @@ done:
     return out;
 }
 
+/* env.wine (engine/wine/wine_env.c, docs/berrry-wine.md): a BERRRY_WINE=1
+ * build links the guest and a strong berrry_wine_install; otherwise this
+ * no-op leaves env.wine absent and the launcher hides the Windows tile. */
+__attribute__((weak)) void berrry_wine_install(JSContext *ctx, JSValue env) {
+    (void)ctx; (void)env;
+}
+
 static void android_install_env(JSContext *ctx, JSValue env) {
+    berrry_wine_install(ctx, env);
     jni_bridge_register(ctx, env);
     install_web(ctx, env);
     JSValue clip = JS_NewObject(ctx);

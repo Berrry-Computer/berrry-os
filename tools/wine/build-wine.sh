@@ -60,9 +60,14 @@ INC="-I$W2C -I$TP/simde -I$ROOT/engine/wine -I$OUT -I$QJS_DIR"
 if newer "$OUT/wa.c" "$WASM"; then
   python3 "$ROOT/tools/wine/unshare-memory.py" "$WASM" "$OUT/wa-unshared.wasm" >&2
   echo "[wine] wasm2c" >&2
-  "$TP/wabt/out/wasm2c" --enable-threads "$OUT/wa-unshared.wasm" -o "$OUT/wa.c" -n wa >"$OUT/w2c.log" 2>&1
+  # Into a temp dir, then rename: a concurrent target build never reads a
+  # half-written wa.c/wa.h.
+  mkdir -p "$OUT/w2c.tmp"
+  "$TP/wabt/out/wasm2c" --enable-threads "$OUT/wa-unshared.wasm" -o "$OUT/w2c.tmp/wa.c" -n wa >"$OUT/w2c.log" 2>&1
+  mv "$OUT/w2c.tmp/wa.h" "$OUT/wa.h"
+  mv "$OUT/w2c.tmp/wa.c" "$OUT/wa.c"
 fi
-if newer "$OBJ/wa.o" "$OUT/wa.c"; then
+if [ "${WINE_GEN_ONLY:-0}" != "1" ] && newer "$OBJ/wa.o" "$OUT/wa.c"; then
   echo "[wine] cc $OPT $XFLAGS wa.c (~40 s at -O2)" >&2
   $CC $OPT $XFLAGS -c "$OUT/wa.c" $INC -include "$ROOT/engine/wine/berrry_wasm_atomics.h" \
     -o "$OBJ/wa.o" >"$OBJ/cc-wa.log" 2>&1
@@ -71,6 +76,12 @@ fi
 # 4. glue
 if newer "$OUT/wine_bind.c" "$OUT/wa.h"; then
   python3 "$ROOT/tools/wine/gen-bind.py" "$OUT/wa.h" "$OUT/wine_bind.c" >&2
+fi
+# WINE_GEN_ONLY=1: stop at the generated C (build/wine/wa.c, wine_bind.c) for
+# a build system that compiles it itself (app/jni/Android.mk, the iOS lib).
+if [ "${WINE_GEN_ONLY:-0}" = "1" ]; then
+  printf '%s\n' "$OUT/wa.c" "$OUT/wine_bind.c"
+  exit 0
 fi
 for src in "$OUT/wine_bind.c" "$ROOT/engine/wine/wine_env.c" "$W2C/wasm-rt-impl.c" "$W2C/wasm-rt-mem-impl.c"; do
   obj="$OBJ/$(basename "$src" .c).o"

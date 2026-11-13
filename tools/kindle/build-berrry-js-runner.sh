@@ -110,10 +110,21 @@ esac
 # docs/berrry-wine.md) into a second host binary, berrry-js-runner-host-wine.
 # tools/wine/build-wine.sh builds it and prints the objects; the plain runner
 # is untouched (hosts/kindle.c's weak berrry_wine_install is the no-op).
+# The Kindle (32-bit armv7, no room for guard pages) gets the explicit
+# bounds-check build, cross-compiled with zig into build/wine/kindle/, and
+# links berrry-js-runner-wine. -U__ARM_FEATURE_CRYPTO: SIMDe would use
+# poly128_t, which 32-bit arm_neon.h does not have.
 WINE_OBJS=""
+KINDLE_WINE_OBJS=""
 if [ "${BERRRY_WINE:-0}" = "1" ] && [ "$build_kind" = "host" ]; then
   WINE_OBJS="$(QJS_DIR="$QJS_DIR" "$ROOT/tools/wine/build-wine.sh")"
   HOST_OUT="$ARTIFACT_DIR/berrry-js-runner-host-wine${BERRRY_WINE_SUFFIX:-}"
+fi
+if [ "${BERRRY_WINE:-0}" = "1" ] && [ "$build_kind" = "kindle" ]; then
+  KINDLE_WINE_OBJS="$(QJS_DIR="$QJS_DIR" CC="zig cc -target arm-linux-musleabihf -mcpu=cortex_a53 -mfloat-abi=hard" \
+    WINE_CFLAGS="-DWASM_RT_MEMCHECK_BOUNDS_CHECK=1 -U__ARM_FEATURE_CRYPTO ${WINE_CFLAGS:-}" WINE_OBJ_DIR="$ROOT/build/wine/kindle" \
+    "$ROOT/tools/wine/build-wine.sh")"
+  OUT="$ARTIFACT_DIR/berrry-js-runner-wine"
 fi
 
 if [ "$build_kind" = "host" ] || [ "$build_kind" = "all" ]; then
@@ -148,6 +159,7 @@ if [ "$build_kind" = "kindle" ] || [ "$build_kind" = "all" ]; then
     $SRC \
     $QJS_SRCS \
     $KINDLE_TEXT_OBJS \
+    $KINDLE_WINE_OBJS \
     -lm \
     -o "$OUT"
   chmod +x "$OUT"

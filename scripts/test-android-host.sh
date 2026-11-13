@@ -53,6 +53,13 @@ V="$E/vendor"; TOBJ="$WORK/obj-text"; mkdir -p "$TOBJ"
 [ -f "$TOBJ/harfbuzz.o" ] || c++ -std=c++11 -O1 -w -fno-exceptions -fno-rtti -fno-threadsafe-statics \
   -DHAVE_CONFIG_OVERRIDE_H -I"$V/harfbuzz" -c "$V/harfbuzz/src/harfbuzz.cc" -o "$TOBJ/harfbuzz.o"
 TEXT_OBJS="$TOBJ/harfbuzz.o"
+# HARNESS_WINE=1: link berrry.wine's guest the way a BERRRY_WINE=1 libvibe.so
+# does (explicit bounds checks; docs/berrry-wine.md). Built without
+# sanitizers: 30 MB of generated C under ASan is too slow to be useful.
+if [ "${HARNESS_WINE:-0}" = "1" ]; then
+  TEXT_OBJS="$TEXT_OBJS $(QJS_DIR="$QJS" WINE_CFLAGS=-DWASM_RT_MEMCHECK_BOUNDS_CHECK=1 \
+    WINE_OBJ_DIR="$ROOT/build/wine/harness" "$ROOT/tools/wine/build-wine.sh")"
+fi
 # -include stdio.h: input.c leans on bionic pulling it in transitively.
 cc -std=gnu11 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined \
    -fno-sanitize=function -Wno-everything -fwrapv -D_GNU_SOURCE \
