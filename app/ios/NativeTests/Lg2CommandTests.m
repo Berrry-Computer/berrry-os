@@ -1,6 +1,7 @@
 #import <XCTest/XCTest.h>
 #import "../TerminalSession.h"
 #import "../CommandProcess.h"
+#import "../CommandJob.h"
 #include <unistd.h>
 
 // `git` / `lg2` (lg2.framework, tools/ios/build-lg2-framework.sh). Skipped when
@@ -679,8 +680,10 @@
 // Exact argv + complete envp, like ClaudeHost's spawnSync. Returns the status;
 // output gets stdout followed by stderr.
 - (int)status:(NSArray<NSString *> *)arguments cwd:(NSString *)cwd output:(NSString **)output {
-    NSArray *environment = @[[@"HOME=" stringByAppendingString:[self.directory stringByAppendingPathComponent:@"home"]],
-                             @"PATH=/usr/bin:/bin", @"LC_ALL=C"];
+    return [self status:arguments cwd:cwd home:[self.directory stringByAppendingPathComponent:@"home"] output:output];
+}
+- (int)status:(NSArray<NSString *> *)arguments cwd:(NSString *)cwd home:(NSString *)home output:(NSString **)output {
+    NSArray *environment = @[[@"HOME=" stringByAppendingString:home], @"PATH=/usr/bin:/bin", @"LC_ALL=C"];
     __block int status = -1;
     __block NSMutableData *stdoutData = [NSMutableData data], *stderrData = [NSMutableData data];
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -744,5 +747,42 @@
 - (void)send:(NSString *)text terminal:(BerrryTerminalSession *)terminal {
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
     XCTAssertEqual(write(terminal.clientFD, data.bytes, data.length), (ssize_t)data.length);
+}
+
+// Not a check: sets up the app's own workdir repo, like Android's
+// /sdcard/berry-os (opt-in: TEST_RUNNER_BERRRY_WORKDIR_REPO=<ssh url>). Makes
+// the device's ~/.ssh/id_ed25519 once and logs its public key; once that key
+// is authorized on the remote, clones into Documents/berry-os. Idempotent.
+- (void)testProvisionWorkdirRepo {
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    NSString *url = env[@"BERRRY_WORKDIR_REPO"];
+    if (!url.length) XCTSkip(@"set TEST_RUNNER_BERRRY_WORKDIR_REPO");
+    NSString *home = BerrryUserHome();
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *repo = [documents stringByAppendingPathComponent:@"berry-os"];
+    NSString *ssh = [home stringByAppendingPathComponent:@".ssh"];
+    NSString *key = [ssh stringByAppendingPathComponent:@"id_ed25519"];
+    NSString *output = nil;
+    if (![NSFileManager.defaultManager fileExistsAtPath:key]) {
+        [NSFileManager.defaultManager createDirectoryAtPath:ssh withIntermediateDirectories:YES
+                                                 attributes:@{NSFilePosixPermissions: @0700} error:nil];
+        XCTAssertEqual(([self status:@[@"ssh-keygen", @"-q", @"-t", @"ed25519", @"-N", @"", @"-C", @"berrry-ipad", @"-f", key]
+                                 cwd:home home:home output:&output]), 0, @"%@", output);
+    }
+    NSString *pub = [NSString stringWithContentsOfFile:[key stringByAppendingString:@".pub"] encoding:NSUTF8StringEncoding error:nil];
+    NSLog(@"workdir key: %@", pub);
+    if (![NSFileManager.defaultManager fileExistsAtPath:[repo stringByAppendingPathComponent:@".git"]]) {
+        int status = [self status:@[@"git", @"clone", url, repo] cwd:documents home:home output:&output];
+        if (status) {
+            XCTFail(@"clone failed (authorize this key, then re-run): %@\n%@", pub, output);
+            return;
+        }
+    }
+    if ([env[@"BERRRY_WORKDIR_NAME"] length])
+        [self status:@[@"git", @"-C", repo, @"config", @"user.name", env[@"BERRRY_WORKDIR_NAME"]] cwd:repo home:home output:nil];
+    if ([env[@"BERRRY_WORKDIR_EMAIL"] length])
+        [self status:@[@"git", @"-C", repo, @"config", @"user.email", env[@"BERRRY_WORKDIR_EMAIL"]] cwd:repo home:home output:nil];
+    XCTAssertEqual(([self status:@[@"git", @"-C", repo, @"log", @"--oneline", @"-n", @"1"] cwd:repo home:home output:&output]), 0, @"%@", output);
+    XCTAssertEqual(([self status:@[@"git", @"-C", repo, @"status", @"--short"] cwd:repo home:home output:&output]), 0, @"%@", output);
 }
 @end

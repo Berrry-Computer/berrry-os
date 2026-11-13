@@ -230,6 +230,11 @@ static int touch_impl(int phase, int x, int y);
 static int start_impl(const char *resources, const char *documents, int width, int height, double scale) {
     if (context) return -1;
     terminal_directory = [NSString stringWithUTF8String:documents];
+    // Once the workdir checkout exists (Documents/berry-os, like Android's
+    // /sdcard/berry-os), the terminal and the agents it runs start there.
+    NSString *workdir = [terminal_directory stringByAppendingPathComponent:@"berry-os"];
+    if ([NSFileManager.defaultManager fileExistsAtPath:[workdir stringByAppendingPathComponent:@".git"]])
+        terminal_directory = workdir;
     memset(&options, 0, sizeof(options));
     options.fallback_w = width;
     options.fallback_h = height;

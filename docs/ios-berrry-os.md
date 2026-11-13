@@ -2407,6 +2407,37 @@ compile. After the fix, on the iPad Air 5 (iOS 16.5.1): ClaudeCommandTests
 5/5, CodexCommandTests 7/7 (device auth with the network opt-in), BerrryFx
 17 pass + 1 opt-in skip (`build/ipad-2026-10-26/`).
 
+#### Bash tool on just-bash (2026-11-12)
+
+Claude Code's Bash tool runs on just-bash (vercel-labs, Apache-2.0), in the
+host's JS context. There is no process to spawn.
+- `tools/just-bash/build.sh` builds `build/jb.cjs` from a pinned commit plus
+  `just-bash-host.patch`. `jb-shell.js` is the glue between the host and the
+  shell. It answers `bash --version`, maps `-c SCRIPT NAME ARGS` to `$0`/`$@`,
+  and runs `tail -f` as a JS follower that can be killed.
+- `bin/bash` is the same shell for the desktop:
+  `CLAUDE_CODE_SHELL=$PWD/tools/just-bash/bin/bash claude`.
+- Upstream tests: `sh tools/just-bash/test.sh` runs upstream's CI suites
+  (`test:unit`, `test:comparison`, `test:wasm`, `test:dist`) on the patched
+  tree. A plain clone gives a Git LFS pointer instead of `python.wasm`, and
+  pnpm skips the native tar addons, so the script fetches and builds both.
+  On 2026-11-12 all four suites passed (15388 + 1059 + 754 + 17 tests).
+- iPad tests: `WasiCommandTests/testClaudeHostBashToolRunsJustBash` runs the
+  shell checks. `ClaudeCommandTests/testClaudeLiveBashToolRunsOnJustBash` is
+  opt-in (`TEST_RUNNER_BERRRY_CLAUDE_LIVE=1`) and uses the logged-in account.
+
+#### Workdir repo (2026-11-12)
+
+As on Android, where the terminal starts in the `/sdcard/berry-os` checkout,
+the iPad terminal, and the agents it runs, start in `Documents/berry-os` once
+that directory is a git checkout.
+- Set it up with the opt-in test `Lg2CommandTests/testProvisionWorkdirRepo`,
+  run with `TEST_RUNNER_BERRRY_WORKDIR_REPO=<ssh url>`. Optional:
+  `TEST_RUNNER_BERRRY_WORKDIR_NAME` and `TEST_RUNNER_BERRRY_WORKDIR_EMAIL`.
+- The first run makes `~/.ssh/id_ed25519` on the device and logs its public
+  key. Authorize that key on the remote, for example as a deploy key. The
+  next run clones. Re-running is harmless.
+
 ### Apps merged from main, QR Scan on iOS (2026-10-17)
 
 After merging main (inkas, qrscan, einktune, refreshlab, appdrawer, view
