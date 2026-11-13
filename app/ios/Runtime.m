@@ -951,7 +951,15 @@ static void native_async_method(JSContext *ctx, JSValue object, const char *name
     JS_SetPropertyStr(ctx, object, name, JS_NewCFunctionData(ctx, native_request, 0, 0, 1, &data));
     JS_FreeValue(ctx, data);
 }
+/* env.wine (engine/wine/wine_env.c, docs/berrry-wine.md): BERRRY_WINE=1
+ * builds force-load build/wine/ios-<sdk>/libberrry_wine.a, whose strong
+ * definition replaces this no-op. */
+__attribute__((weak)) void berrry_wine_install(JSContext *ctx, JSValue env) {
+    (void)ctx; (void)env;
+}
+
 void berrry_ios_install_services(JSContext *ctx, JSValue env) {
+    berrry_wine_install(ctx, env);
     if (!native_handler) return;
     JSValue system = JS_GetPropertyStr(ctx, env, "system");
     NSString *home = BerrryUserHome(); // what commands get as HOME

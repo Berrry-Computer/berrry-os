@@ -30,6 +30,13 @@ cp build/wasi-tools/bin/*.wasm build/ios-resources/wasi-bin/ 2>/dev/null || true
 # Claude's Bash tool runs on just-bash (tools/just-bash); build it once (needs network).
 [ -f tools/just-bash/build/jb.cjs ] || sh tools/just-bash/build.sh > /dev/null || echo "warning: just-bash not built: Claude Code will have no shell" >&2
 bash tools/ios/stage-claude-host.sh build/ios-resources/claude-host > /dev/null
+# BERRRY_WINE=1: link berrry.wine's Windows guest (docs/berrry-wine.md) as a
+# prebuilt static library; env.wine and the launcher's Windows tile appear.
+wine_args=()
+if [[ "${BERRRY_WINE:-0}" == 1 ]]; then
+  wine_lib="$(bash tools/wine/build-wine-ios.sh "$sdk" | tail -1)"
+  wine_args=("BERRRY_WINE_LDFLAGS=-force_load $wine_lib")
+fi
 xcodegen generate --spec app/ios/project.yml
 # The command frameworks are built arm64-only for the simulator; without this a
 # generic simulator build also links x86_64 and fails on missing ios_system symbols.
@@ -37,4 +44,5 @@ arch_args=()
 [[ "$sdk" == iphonesimulator ]] && arch_args=(ARCHS=arm64)
 xcodebuild -project app/ios/Berrry.xcodeproj -scheme Berrry -configuration Debug \
   -sdk "$sdk" -derivedDataPath build/ios ${arch_args[@]+"${arch_args[@]}"} \
+  ${wine_args[@]+"${wine_args[@]}"} \
   CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD 2>/dev/null || echo 1)" "$@" build

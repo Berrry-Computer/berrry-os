@@ -32,7 +32,11 @@ settings:
     OTHER_CFLAGS: ['-fwrapv']
     # Bind the app's libc calls to libSystem before ios_system's replacements.
     # Command frameworks themselves link ios_system first for job-local stdio.
-    OTHER_LDFLAGS: ['$(inherited)', '-lSystem']
+    # BERRRY_WINE_LDFLAGS: empty unless scripts/build-ios.sh runs with
+    # BERRRY_WINE=1, then -force_load of the prebuilt guest library
+    # (tools/wine/build-wine-ios.sh, docs/berrry-wine.md).
+    OTHER_LDFLAGS: ['$(inherited)', '-lSystem', '$(BERRRY_WINE_LDFLAGS)']
+    BERRRY_WINE_LDFLAGS: ''
   configs:
     Debug:
       GCC_PREPROCESSOR_DEFINITIONS:
