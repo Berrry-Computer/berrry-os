@@ -3,7 +3,7 @@
 # guest (BERRRY_WINE=1 tools/kindle/build-berrry-js-runner.sh host).
 #
 #   tools/wine/render-wine.sh SKI32.EXE [bootMs] [WxH] [runner flags...]
-#   tools/wine/render-wine.sh WINMINE.EXE 2000 600x800 --tap 110,230 --after-ms 600
+#   tools/wine/render-wine.sh WINMINE.EXE 2000 600x800 --tap 132,410 --after-ms 600
 #
 # Data root: build/wine/data (vibe/data stand-in): wine/<exe> + wine/fonts/*.fon.
 # Writes build/wine/review/<exe>-<WxH>.png (+ .log).

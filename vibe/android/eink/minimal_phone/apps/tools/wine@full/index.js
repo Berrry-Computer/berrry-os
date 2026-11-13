@@ -70,13 +70,23 @@ function stop(env) {
   guestExe = null;
 }
 
-// Screen rect the 640x480 desktop is drawn into (below the header).
+// Where the guest is drawn: its focus rect (the open windows, or the whole
+// 640x480 desktop for full-screen DirectDraw) fitted to the area below the
+// header and centred. From 2x up the scale is a whole number, so pixel art
+// and bitmap fonts stay crisp (nearest-neighbour). src = guest pixels.
 function viewRect(env, top) {
   var W = env.w, H = env.h - top;
-  var gw = guest ? guest.screenW : 640, gh = guest ? guest.screenH : 480;
-  var s = Math.min(W / gw, H / gh);
-  var w = Math.floor(gw * s), h = Math.floor(gh * s);
-  return { x: Math.floor((W - w) / 2), y: top, w: w, h: h, s: s };
+  var f = guest && guest.focusRect ? guest.focusRect() :
+    { x: 0, y: 0, w: guest ? guest.screenW : 640, h: guest ? guest.screenH : 480 };
+  var s = Math.min(W / f.w, H / f.h);
+  if (s >= 2) s = Math.floor(s);
+  var w = Math.floor(f.w * s), h = Math.floor(f.h * s);
+  return { x: Math.floor((W - w) / 2), y: top + Math.floor((H - h) / 2), w: w, h: h, s: s, src: f };
+}
+
+// Widget point -> guest desktop point.
+function toGuest(v, x, y) {
+  return { x: v.src.x + (x - v.x) / v.s, y: v.src.y + (y - v.y) / v.s };
 }
 
 var VK = {
@@ -113,13 +123,13 @@ module.exports = {
       if (hit === 'wine_screen' && v && input.touch) {
         var tx = input.touch.downX != null ? input.touch.downX : input.touch.x;
         var ty = input.touch.downY != null ? input.touch.downY : input.touch.y;
-        var gx = (tx - v.x) / v.s, gy = (ty - v.y) / v.s;
-        guest.mouse(gx, gy, 0); guest.mouse(gx, gy, 1); guest.mouse(gx, gy, 0);
+        var g = toGuest(v, tx, ty);
+        guest.mouse(g.x, g.y, 0); guest.mouse(g.x, g.y, 1); guest.mouse(g.x, g.y, 0);
         return claimed();
       }
       if (input.drag && input.drag.active && v) {
-        var dx = (input.drag.x - v.x) / v.s, dy = (input.drag.y - v.y) / v.s;
-        guest.mouse(dx, dy, input.drag.ended ? 0 : 1);
+        var d = toGuest(v, input.drag.x, input.drag.y);
+        guest.mouse(d.x, d.y, input.drag.ended ? 0 : 1);
         return claimed();
       }
       if (input.key) {
@@ -186,8 +196,8 @@ module.exports = {
     var frame = guest.compose();
     var v = viewRect(env, top);
     guest.view = v;
-    ctx.setImageSmoothing(v.s < 1.5);
-    ctx.drawImage(frame, v.x, v.y, v.w, v.h);
+    ctx.setImageSmoothing(v.s < 2 && v.s !== Math.floor(v.s));
+    ctx.drawImage(frame, v.src.x, v.src.y, v.src.w, v.src.h, v.x, v.y, v.w, v.h);
     env.hitZone(v.x, v.y, v.w, v.h, 'wine_screen');
 
     if (guest.exited || guest.fatal) {

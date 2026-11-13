@@ -89,17 +89,24 @@ var _capLabels = {
   sms: 'SMS modem',
   telephony: 'phone modem',
   webview: 'web view',
-  wifiControl: 'Wi-Fi/Bluetooth controls'
+  wifiControl: 'Wi-Fi/Bluetooth controls',
+  wine: 'a build with Windows programs (BERRRY_WINE=1)'
 };
 
+// Opt-in build features: present only in a host built with them, Android
+// included, so "capabilities absent = Android has it" does not apply. Judged
+// by the env object the feature installs (env.wine: BERRRY_WINE=1 builds).
+var _buildCaps = { wine: 'wine' };
+
 function _cap(env, name) {
+  if (_buildCaps[name]) return !!env[_buildCaps[name]];
   if (!env.capabilities) return true;
   var caps = env.capabilities || {};
   return !!caps[name];
 }
 
 function _missingCaps(env, app) {
-  if (!env.capabilities || !app || !app.requires || !app.requires.length) return [];
+  if (!app || !app.requires || !app.requires.length) return [];
   var missing = [];
   for (var i = 0; i < app.requires.length; i++) {
     if (!_cap(env, app.requires[i])) missing.push(app.requires[i]);
@@ -127,7 +134,6 @@ function _withoutDevApps(env, apps) {
 
 function _appsForEnv(env, apps) {
   apps = _withoutDevApps(env, apps);
-  if (!env.capabilities) return apps;
   var visible = [];
   var hidden = [];
   for (var i = 0; i < apps.length; i++) {
@@ -504,6 +510,8 @@ module.exports = {
       { spec: 'app.wifi@full()', label: 'Connectivity', section: 'More', requires: ['networkStatus'] },
       { spec: 'app.sound@full()', label: 'Sound', section: 'More', requires: ['volumeStatus'] },
       { spec: 'app.sysinfo@full()', label: 'System', section: 'More' },
+      // Windows programs (docs/berrry-wine.md); only hosts built with the guest.
+      { spec: 'app.wine@full()', label: 'Windows', section: 'More', requires: ['wine'] },
       { spec: 'app.soccer@full()', label: 'Soccer', section: 'More', requires: ['network'] },
       { spec: 'app.sfevents@full()', label: 'Bay Events', section: 'More' },
       // Games

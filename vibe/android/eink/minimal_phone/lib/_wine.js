@@ -476,6 +476,25 @@ function create(opts) {
     return self.frame;
   };
 
+  // The part of the desktop worth showing: the union of the visible top-level
+  // windows (clamped to the screen), or the whole screen when nothing is open.
+  // A full-screen DirectDraw program's window is the whole screen anyway.
+  // Lets a host fit a 250 px Minesweeper to its widget instead of a 640x480
+  // desktop.
+  self.focusRect = function () {
+    var W = self.screenW, H = self.screenH, full = { x: 0, y: 0, w: W, h: H };
+    var x0 = W, y0 = H, x1 = 0, y1 = 0, n = 0;
+    for (var k in self.windows) {
+      var w = self.windows[k];
+      if (!w.visible || w.child || w.w <= 0 || w.h <= 0) continue;
+      x0 = Math.min(x0, Math.max(0, w.x)); y0 = Math.min(y0, Math.max(0, w.y));
+      x1 = Math.max(x1, Math.min(W, w.x + w.w)); y1 = Math.max(y1, Math.min(H, w.y + w.h));
+      n++;
+    }
+    if (!n || x1 - x0 < 32 || y1 - y0 < 32) return full;
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  };
+
   // ---- input --------------------------------------------------------------
   function topWindowAt(x, y) {
     var best = null;
