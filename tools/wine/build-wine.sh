@@ -74,7 +74,8 @@ if newer "$OUT/wine_bind.c" "$OUT/wa.h"; then
 fi
 for src in "$OUT/wine_bind.c" "$ROOT/engine/wine/wine_env.c" "$W2C/wasm-rt-impl.c" "$W2C/wasm-rt-mem-impl.c"; do
   obj="$OBJ/$(basename "$src" .c).o"
-  if newer "$obj" "$src" || newer "$obj" "$ROOT/engine/wine/wine_bind.h"; then
+  # wa.h too: wine_env.c allocates sizeof(w2c_wa), which changes with the wasm.
+  if newer "$obj" "$src" || newer "$obj" "$ROOT/engine/wine/wine_bind.h" || newer "$obj" "$OUT/wa.h"; then
     $CC -O2 $XFLAGS -c "$src" $INC -o "$obj" >"$OBJ/cc-$(basename "$src" .c).log" 2>&1 ||
       { cat "$OBJ/cc-$(basename "$src" .c).log" >&2; exit 1; }
   fi
