@@ -106,9 +106,19 @@ case "$(uname -s 2>/dev/null || echo unknown)" in
     ;;
 esac
 
+# BERRRY_WINE=1: link the wasm2c-compiled Windows guest (env.wine,
+# docs/berrry-wine.md) into a second host binary, berrry-js-runner-host-wine.
+# tools/wine/build-wine.sh builds it and prints the objects; the plain runner
+# is untouched (hosts/kindle.c's weak berrry_wine_install is the no-op).
+WINE_OBJS=""
+if [ "${BERRRY_WINE:-0}" = "1" ] && [ "$build_kind" = "host" ]; then
+  WINE_OBJS="$(QJS_DIR="$QJS_DIR" "$ROOT/tools/wine/build-wine.sh")"
+  HOST_OUT="$ARTIFACT_DIR/berrry-js-runner-host-wine${BERRRY_WINE_SUFFIX:-}"
+fi
+
 if [ "$build_kind" = "host" ] || [ "$build_kind" = "all" ]; then
   HOST_TEXT_OBJS="$(text_objs host c++)"
-  cc $COMMON_CFLAGS "$CONFIG_VERSION_FLAG" $SRC $QJS_SRCS $HOST_TEXT_OBJS $HOST_LIBS -o "$HOST_OUT"
+  cc $COMMON_CFLAGS "$CONFIG_VERSION_FLAG" $SRC $QJS_SRCS $HOST_TEXT_OBJS $WINE_OBJS $HOST_LIBS -o "$HOST_OUT"
   chmod +x "$HOST_OUT"
 fi
 

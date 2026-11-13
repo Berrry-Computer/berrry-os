@@ -71,7 +71,9 @@ targets:
         compilerFlags: -O2
       - LayerGL.h
       - path: ../../engine
-        excludes: ["hosts/**", "layers/tests/**", "tests/**", "vendor/**"]
+        # wine/: the wasm2c guest glue, linked only by BERRRY_WINE host builds
+        # (docs/berrry-wine.md).
+        excludes: ["hosts/**", "layers/tests/**", "tests/**", "vendor/**", "wine/**"]
         compilerFlags: -O2
       # Text shaping (engine/shape.c): HarfBuzz as one amalgamated unit with
       # its lean config (vendor/harfbuzz/config-override.h). Same flags as

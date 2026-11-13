@@ -11,7 +11,8 @@ set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 ARTIFACT_DIR="$ROOT/tools/kindle/artifacts"
-RUNNER="$ARTIFACT_DIR/berrry-js-runner-host"
+# BERRRY_RUNNER: another host build, e.g. berrry-js-runner-host-wine.
+RUNNER="${BERRRY_RUNNER:-$ARTIFACT_DIR/berrry-js-runner-host}"
 JS_ROOT="$ROOT/vibe/android/eink/minimal_phone"
 OUT_DIR="${BERRRY_RENDER_DIR:-$ARTIFACT_DIR/app-review}"
 W="${BERRRY_RENDER_W:-1236}"

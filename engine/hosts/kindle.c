@@ -2335,6 +2335,17 @@ static void kindle_term_resize(BerrryTerminal *t, int cols, int rows) {
 #endif
 }
 
+/* env.wine (engine/wine/wine_env.c, docs/berrry-wine.md): a build with the
+ * wasm2c-compiled Windows guest links a strong berrry_wine_install; every
+ * other build gets this no-op, so env.wine stays absent. */
+__attribute__((weak)) void berrry_wine_install(JSContext *ctx, JSValue env) {
+    (void)ctx; (void)env;
+}
+
+static void kindle_install_env(JSContext *ctx, JSValue env) {
+    berrry_wine_install(ctx, env);
+}
+
 /* Not const: --color (a host-smoke switch) flips raster_color so a Mac run
  * can render the way an RGB host would. */
 static BerrryHost kindle_host = {
@@ -2359,6 +2370,7 @@ static BerrryHost kindle_host = {
     .term_resize = kindle_term_resize,
     .js_interrupt = kindle_js_interrupt,
     .on_main_thread = kindle_on_main_thread,
+    .install_env = kindle_install_env,
 };
 
 /* ---- the runner thread: no widget JS on main ---------------------------------
