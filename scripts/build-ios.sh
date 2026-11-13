@@ -27,6 +27,8 @@ rm -rf build/ios-resources/wasi-bin && mkdir -p build/ios-resources/wasi-bin
 cp tools/ios/wasi-packages.json build/ios-resources/wasi-bin/packages.json
 cp build/wasi-tools/bin/*.wasm build/ios-resources/wasi-bin/ 2>/dev/null || true
 # Claude host JS runtime (BERRRY_CLAUDE_HOST); never includes Claude Code itself.
+# Claude's Bash tool runs on just-bash (tools/just-bash); build it once (needs network).
+[ -f tools/just-bash/build/jb.cjs ] || sh tools/just-bash/build.sh > /dev/null || echo "warning: just-bash not built: Claude Code will have no shell" >&2
 bash tools/ios/stage-claude-host.sh build/ios-resources/claude-host > /dev/null
 xcodegen generate --spec app/ios/project.yml
 # The command frameworks are built arm64-only for the simulator; without this a

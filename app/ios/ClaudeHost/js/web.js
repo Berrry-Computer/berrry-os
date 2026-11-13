@@ -535,6 +535,24 @@ class TextEncoderStream extends G.TransformStream {
 }
 G.TextDecoderStream = TextDecoderStream; G.TextEncoderStream = TextEncoderStream;
 
+// JSC lacks Compression/DecompressionStream (just-bash's tar z uses them).
+// Buffered like the zlib shim's streams: one H.zlib call at flush.
+function zlibStream(kinds, name) {
+  return class extends G.TransformStream {
+    constructor(format) {
+      var kind = kinds[format];
+      if (kind === undefined) throw new TypeError(name + ': unsupported format ' + format);
+      var parts = [];
+      super({
+        transform: function (chunk) { parts.push(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk.buffer || chunk)); },
+        flush: function (c) { var out = new Uint8Array(H.zlib(kind, concatBytes(parts))); if (out.length) c.enqueue(out); },
+      });
+    }
+  };
+}
+G.CompressionStream = zlibStream({ gzip: 3, deflate: 1, 'deflate-raw': 5 }, 'CompressionStream');
+G.DecompressionStream = zlibStream({ gzip: 2, deflate: 0, 'deflate-raw': 4 }, 'DecompressionStream');
+
 // ---------------------------------------------------------------- Blob / File / FormData
 function concatBytes(list) {
   var n = 0; list.forEach(function (b) { n += b.length; });

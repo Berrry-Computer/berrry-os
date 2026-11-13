@@ -84,3 +84,6 @@ BerrryCommandJob *BerrryCurrentCommandJob(void);
 BOOL BerrryCommandStreamIsTerminal(int stream, int fd);
 int berrry_command_cancelled(void); // Wasm3's dynamically resolved cancel hook.
 int berrry_command_size(int *columns, int *rows); // Live size on command threads.
+// HOME for commands and agents: the inherited HOME, or Library/Application
+// Support/home when that is not writable (a device's container root).
+NSString *BerrryUserHome(void);

@@ -1,0 +1,34 @@
+#!/usr/bin/env node
+// Desktop stand-in for the iOS shell: `bash [-l] [-c SCRIPT | FILE] [args]`
+// runs in just-bash (../jb-shell.js) on the real filesystem; commands it
+// lacks run as host processes. JB_TRACE=file logs every call, JB_NO_STREAM=1
+// buffers output until exit.
+'use strict';
+const fs = require('fs');
+const shell = require('../jb-shell.js')(require('../build/jb.cjs'));
+
+const trace = process.env.JB_TRACE;
+const log = trace && ((line) => fs.appendFileSync(trace, `[${process.pid} ${new Date().toISOString().slice(11, 23)}] ${line.slice(0, +(process.env.JB_TRACE_MAX || 600))}\n`));
+
+// Killed (Claude's timeout, Ctrl-C): take the host children with us.
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => {
+  const n = shell.killChildren(sig);
+  log?.(`signal ${sig}, ${n} children`);
+  process.exit(128 + require('os').constants.signals[sig]);
+});
+
+(async () => {
+  const args = process.argv.slice(2);
+  const { script, file, version } = shell.parseArgs(args);
+  const onOutput = process.env.JB_NO_STREAM ? undefined : {
+    write: (stream, data, kind) => (stream === 'stdout' ? process.stdout : process.stderr)
+      .write(Buffer.from(data, kind === 'bytes' ? 'latin1' : 'utf8')),
+  };
+  const r = await shell.run(args, {
+    cwd: process.cwd(), env: process.env, onOutput, log,
+    stdin: script === null && file === null && !version ? fs.readFileSync(0, 'utf8') : undefined,
+  });
+  process.stdout.write(r.stdout);
+  process.stderr.write(r.stderr);
+  process.exitCode = r.exitCode;
+})().catch((e) => { log?.(`crash ${e.stack}`); process.stderr.write(`bash: ${e.message}\n`); process.exitCode = 2; });

@@ -357,6 +357,57 @@ static NSString *sha256Hex(NSData *data) {
     XCTAssertTrue([text containsString:@"pipe=2\n"], @"%@", text);
     XCTAssertTrue([text containsString:@"async=1\n"], @"%@", text);
 }
+
+// Claude Code's Bash tool: `$CLAUDE_CODE_SHELL -c -l SCRIPT`, which the host
+// runs in-process on just-bash (tools/just-bash/jb-shell.js).
+- (void)testClaudeHostBashToolRunsJustBash {
+    NSString *shellScript = [self.tree stringByAppendingPathComponent:@"probe.sh"];
+    NSString *lines = @"f() { printf '[%s]' ${1+\"$@\"}; echo; }; f 'a b' c\n"
+        "[[ -x \"\" ]] && echo emptyx=bad || echo emptyx=ok\n"
+        "echo rg=$(rg -c needle sub/b.txt)\n"
+        "echo sorted=$(ls *.txt | sort | head -2 | tr '\\n' ,)\n"
+        "git init r > /dev/null 2>&1; echo gitinit=$? $(test -d r/.git && echo dotgit)\n"
+        "sleep 0.2 & echo bgpid=${!:+set}; wait; echo waited=$?\n"
+        "echo yes=$(yes | head -3 | wc -l | tr -d ' ')\n"
+        "ls /definitely/missing 2>&1 | sort | head -1 | grep -c missing | sed 's/^/merged=/'\n"
+        "pwd -P >| cwd.txt; echo cwd=$(cat cwd.txt | wc -l | tr -d ' ')\n"
+        "echo x > ap; echo y >> ap; echo append=$(tr '\\n' , < ap)\n"
+        "echo l1 > T; (sleep 1; echo READY >> T) & sleep 2; echo A=$(tail -n1 T)\n"
+        "tail -f T > o1 2> e1 & p=$!; sleep 1; echo more >> T; sleep 1; kill $p; wait $p; echo B=rc$? $(tr '\\n' , < o1) err=$(head -c 80 e1)\n"
+        "tail -f T 2>/dev/null | grep -m1 l1; echo D=${PIPESTATUS[*]}\n";
+    XCTAssertTrue([lines writeToFile:shellScript atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    NSString *script = [self.tree stringByAppendingPathComponent:@"probe-cli.js"];
+    NSString *body = @"// @bun @bytecode @bun-cjs\n(function(exports, require, module, __filename, __dirname) {"
+        "var t0 = Date.now(), fs = require('fs');"
+        "var src = fs.readFileSync(process.cwd() + '/probe.sh', 'utf8');"
+        "var c = require('child_process').spawn(process.env.CLAUDE_CODE_SHELL, ['-c', '-l', src], {cwd: process.cwd()});"
+        "c.stdout.on('data', function (d) { process.stdout.write(String(d)); });"
+        "c.stderr.on('data', function (d) { process.stdout.write('[err] ' + d); });"
+        "c.on('close', function (code) { process.stdout.write('rc=' + code + ' ms=' + (Date.now() - t0) + '\\n'); process.exit(0); });"
+        "})";
+    XCTAssertTrue([body writeToFile:script atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    NSMutableDictionary *environment = [NSProcessInfo.processInfo.environment mutableCopy];
+    environment[@"BERRRY_CLAUDE_CLI"] = script;
+    environment[@"CLAUDE_HOST_CACHE"] = self.tree;
+    NSError *error;
+    BerrryCommandJob *job = BerrryStartClaudeCommandWithSize(@[@"claude"], self.tree, environment, 80, 24, &error);
+    XCTAssertNotNil(job, @"%@", error);
+    NSMutableString *text = [NSMutableString string];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:45];
+    for (;;) {
+        NSData *out = job.readOutput, *err = job.readError;
+        if (out.length) [text appendString:[[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding] ?: @""];
+        if (err.length) [text appendString:[[NSString alloc] initWithData:err encoding:NSUTF8StringEncoding] ?: @""];
+        if (job.finished && !out.length && !err.length) break;
+        if (deadline.timeIntervalSinceNow < 0) { [job cancel]; XCTFail(@"claude host did not finish: %@", text); break; }
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    NSLog(@"jb probe:\n%@", text);
+    for (NSString *expected in @[@"[a b][c]\n", @"emptyx=ok\n", @"rg=2\n", @"sorted=a.txt,c.txt,", @"gitinit=0 dotgit\n",
+                                 @"bgpid=set\n", @"waited=0\n", @"yes=3\n", @"merged=1\n", @"cwd=1\n", @"append=x,y,\n", @"A=READY\n", @"B=rc143 l1,READY,more, err=\n", @"l1\nD=141 0\n", @"rc=0 "])
+        XCTAssertTrue([text containsString:expected], @"missing %@ in:\n%@", expected, text);
+    XCTAssertFalse([text containsString:@"[err]"], @"%@", text);
+}
 #endif
 
 // Timing for docs/ios-berrry-os.md: rg over the bundled widget tree. Logged,

@@ -6,7 +6,10 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdio.h>
 #include <unistd.h>
 
 typedef int (*CodexRun)(int, const char *const *, const char *const *, const char *, int, int, int);
@@ -90,7 +93,7 @@ NSArray<NSString *> *BerrryCodexNoDaemonArguments(NSArray<NSString *> *arguments
 // `&&`, `||` lists and redirections are accepted for native commands too (the
 // terminal only claims those for fx/js lines). Single commands and plain
 // pipelines go through ios_system's command parser.
-static BerrryCommandJob *startShellScript(NSString *script, NSString *directory,
+BerrryCommandJob *BerrryStartShellScript(NSString *script, NSString *directory,
     NSDictionary<NSString *, NSString *> *environment, int columns, int rows, NSError **error) {
     NSArray<NSDictionary *> *items; NSArray<NSArray<NSString *> *> *stages; NSArray<NSString *> *arguments;
     if (BerrryParseShellCommandList(script, &items, error))
@@ -125,7 +128,7 @@ static int codexStartChild(int argc, const char *const *argv, const char *const 
             }
             if (!script || !directory) return EINVAL;
             NSError *startError;
-            BerrryCommandJob *job = startShellScript(script, directory, environment, columns, rows, &startError);
+            BerrryCommandJob *job = BerrryStartShellScript(script, directory, environment, columns, rows, &startError);
             error = job ? BerrryProcessAdoptJob(job, result) : (int)(startError.code ?: EIO);
         }
     } else error = berrry_process_start_with_size(argc, argv, envp, cwd, columns, rows, result);
@@ -179,12 +182,20 @@ static BerrryCommandJob *fail(NSError **error, int code, NSString *message) {
 
 static NSDictionary<NSString *, NSString *> *codexEnvironment(NSDictionary<NSString *, NSString *> *environment, BOOL terminal) {
     NSMutableDictionary<NSString *, NSString *> *result = [(environment ?: NSProcessInfo.processInfo.environment) mutableCopy];
+    NSFileManager *files = NSFileManager.defaultManager;
     if (!result[@"CODEX_HOME"].length) {
         NSString *home = result[@"HOME"].length ? result[@"HOME"] : NSHomeDirectory();
         result[@"CODEX_HOME"] = [home stringByAppendingPathComponent:@".codex"];
+        // On a device the app's HOME is its container root, where an app
+        // cannot create directories; Codex then exits on the missing home
+        // (an exit(1) in its TUI startup that takes the app with it). Fall
+        // back to Application Support, which stays out of the Files app.
+        if (![files createDirectoryAtPath:result[@"CODEX_HOME"] withIntermediateDirectories:YES attributes:nil error:nil]) {
+            NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+            result[@"CODEX_HOME"] = [support stringByAppendingPathComponent:@"codex"];
+        }
     }
-    [NSFileManager.defaultManager createDirectoryAtPath:result[@"CODEX_HOME"]
-                            withIntermediateDirectories:YES attributes:nil error:nil];
+    [files createDirectoryAtPath:result[@"CODEX_HOME"] withIntermediateDirectories:YES attributes:nil error:nil];
     // The TUI draws for the terminal's xterm emulation (whatever TERM the app
     // inherited, e.g. "dumb" under Xcode); other runs keep their
     // non-interactive renderers off ANSI color probing.
@@ -206,6 +217,94 @@ static void freeCStrings(CStrings strings) {
     for (char **p = strings.argv; p && *p; p++) free(*p);
     for (char **p = strings.envp; p && *p; p++) free(*p);
     free(strings.argv); free(strings.envp);
+}
+
+// berrry_codex_run dup2s its descriptors over the process's fds 0-2 for the
+// whole run, so every other thread's writes to fd 1/2 (the engine's printf,
+// UIKit's os_log mirror under Xcode) land in the job's sockets too. Only the
+// terminal pump drains those; a pump thread that logs while one is full
+// blocks on its own drain and the whole app freezes. So Codex gets pipes,
+// read here into memory (up to a cap) and forwarded as the sockets accept
+// it: a write to fd 1/2 never blocks. The app's own stdio FILEs move to
+// copies of the original fds for the run, keeping its logs off the screen.
+typedef struct { int in, out, flags; char *buffer; size_t length, capacity; } CodexRelayStream;
+typedef struct { CodexRelayStream streams[2]; int savedFiles[2]; pthread_t thread; } CodexRelay;
+enum { kCodexRelayLimit = 16 << 20 };
+
+static void *codexRelayLoop(void *argument) {
+    CodexRelayStream *streams = ((CodexRelay *)argument)->streams;
+    for (;;) {
+        struct pollfd fds[4]; int count = 0;
+        for (int i = 0; i < 2; i++) {
+            if (streams[i].in >= 0) fds[count++] = (struct pollfd){streams[i].in, POLLIN, 0};
+            if (streams[i].length) fds[count++] = (struct pollfd){streams[i].out, POLLOUT, 0};
+        }
+        if (!count) return NULL;
+        if (poll(fds, count, -1) < 0 && errno != EINTR) return NULL;
+        for (int i = 0; i < 2; i++) {
+            CodexRelayStream *s = &streams[i];
+            if (s->in >= 0) {
+                char bytes[16384];
+                ssize_t got = read(s->in, bytes, sizeof(bytes));
+                if (!got || (got < 0 && errno != EAGAIN && errno != EINTR)) { close(s->in); s->in = -1; }
+                else if (got > 0 && s->length + got <= kCodexRelayLimit) {
+                    if (s->length + got > s->capacity) {
+                        s->capacity = MAX(s->capacity * 2, s->length + got);
+                        s->buffer = realloc(s->buffer, s->capacity);
+                    }
+                    memcpy(s->buffer + s->length, bytes, got); s->length += got;
+                }
+            }
+            if (s->length) {
+                ssize_t sent = write(s->out, s->buffer, s->length);
+                if (sent > 0) { memmove(s->buffer, s->buffer + sent, s->length - sent); s->length -= sent; }
+                else if (sent < 0 && errno != EAGAIN && errno != EINTR) s->length = 0; // reader gone
+            }
+        }
+    }
+}
+
+static void moveFile(FILE *file, int fd, int *saved) {
+    flockfile(file); fflush(file);
+    *saved = file->_file; file->_file = fd;
+    funlockfile(file);
+}
+
+// Returns NO (and changes nothing) when the pipes cannot be made.
+static BOOL startCodexRelay(CodexRelay *relay, int output, int errors, int fds[2]) {
+    int sinks[2] = {output, errors}, pipes[2][2];
+    for (int i = 0; i < 2; i++) {
+        if (pipe(pipes[i])) { if (i) { close(pipes[0][0]); close(pipes[0][1]); } return NO; }
+    }
+    for (int i = 0; i < 2; i++) {
+        fcntl(pipes[i][0], F_SETFL, fcntl(pipes[i][0], F_GETFL) | O_NONBLOCK);
+        fcntl(pipes[i][0], F_SETFD, FD_CLOEXEC); fcntl(pipes[i][1], F_SETFD, FD_CLOEXEC);
+        int flags = fcntl(sinks[i], F_GETFL);
+        fcntl(sinks[i], F_SETFL, flags | O_NONBLOCK);
+        relay->streams[i] = (CodexRelayStream){pipes[i][0], sinks[i], flags, NULL, 0, 0};
+        fds[i] = pipes[i][1];
+    }
+    if (pthread_create(&relay->thread, NULL, codexRelayLoop, relay)) {
+        for (int i = 0; i < 2; i++) { close(pipes[i][0]); close(pipes[i][1]); fcntl(sinks[i], F_SETFL, relay->streams[i].flags); }
+        return NO;
+    }
+    moveFile(stdout, dup(STDOUT_FILENO), &relay->savedFiles[0]);
+    moveFile(stderr, dup(STDERR_FILENO), &relay->savedFiles[1]);
+    return YES;
+}
+
+// After the run (fds 0-2 restored): EOF on both pipes ends the relay once it
+// has forwarded everything; the pump keeps reading until the job's streams drain.
+static void finishCodexRelay(CodexRelay *relay, int fds[2]) {
+    close(fds[0]); close(fds[1]);
+    pthread_join(relay->thread, NULL);
+    for (int i = 0; i < 2; i++) {
+        fcntl(relay->streams[i].out, F_SETFL, relay->streams[i].flags);
+        free(relay->streams[i].buffer);
+    }
+    int moved[2];
+    moveFile(stdout, relay->savedFiles[0], &moved[0]); close(moved[0]);
+    moveFile(stderr, relay->savedFiles[1], &moved[1]); close(moved[1]);
 }
 
 BOOL BerrryParseCodexCommand(NSString *command, NSArray<NSString *> **arguments, NSError **error) {
@@ -238,6 +337,10 @@ BerrryCommandJob *BerrryStartCodexCommandWithSize(NSArray<NSString *> *arguments
                 if (active) kill(getpid(), SIGWINCH);
             };
         }
+        // One run at a time (the framework also locks inside run): a queued job
+        // must not become the active one, or move stdio, under a running one.
+        static pthread_mutex_t runLock = PTHREAD_MUTEX_INITIALIZER;
+        pthread_mutex_lock(&runLock);
         // The cancel flag is process-wide; it only changes under this lock and
         // only for the active job, so a late Ctrl-C cannot leak into the next run.
         @synchronized (BerrryCodexLibrary.class) {
@@ -246,13 +349,17 @@ BerrryCommandJob *BerrryStartCodexCommandWithSize(NSArray<NSString *> *arguments
             activeTerminalRun = terminal ? (runs = runs % 1000000 + 1) : 0;
             if (library.cancel) library.cancel(job.cancelled ? 1 : 0);
         }
+        CodexRelay relay; int relayed[2];
+        BOOL relaying = startCodexRelay(&relay, output, errors, relayed);
         int status = library.run((int)argvStrings.count, (const char *const *)strings.argv,
                                  (const char *const *)strings.envp, job.workingDirectory.fileSystemRepresentation,
-                                 input, output, errors);
+                                 input, relaying ? relayed[0] : output, relaying ? relayed[1] : errors);
+        if (relaying) finishCodexRelay(&relay, relayed);
         @synchronized (BerrryCodexLibrary.class) {
             activeCodexJob = nil; activeCodexLibrary = nil; activeTerminalRun = 0;
             if (library.cancel) library.cancel(0);
         }
+        pthread_mutex_unlock(&runLock);
         job.resizeHandler = nil; job.rawTerminalInput = NO;
         freeCStrings(strings);
         return status;

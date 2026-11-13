@@ -13,5 +13,11 @@ cp -R "$ROOT/app/ios/ClaudeHost/js" "$OUT/js"
 cp -R "$ROOT/app/ios/ClaudeHost/vendor" "$OUT/vendor"
 cp "$ROOT/vibe/claude-node/bun-shim.js" "$ROOT/vibe/claude-node/bun-ant.js" "$OUT/bun/"
 cp -R "$ROOT/vibe/claude-node/vendor/ws" "$OUT/bun/vendor/ws"
+# just-bash runs bash/sh in-process (see node.js spawnShell); built by
+# tools/just-bash/build.sh, optional (without it there is no shell).
+if [ -f "$ROOT/tools/just-bash/build/jb.cjs" ]; then
+  mkdir -p "$OUT/just-bash"
+  cp "$ROOT/tools/just-bash/build/jb.cjs" "$ROOT/tools/just-bash/jb-shell.js" "$OUT/just-bash/"
+fi
 test ! -e "$OUT/cli.js"
 echo "$OUT"

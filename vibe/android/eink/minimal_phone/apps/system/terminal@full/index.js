@@ -92,9 +92,14 @@ function findUrls(screen) {
 
         // If a URL-like token reaches the row end, treat the next row as a wrap
         // continuation and avoid inserting a separator that would break the URL.
+        // The next row must be bare URL text: a URL that exactly fills its row
+        // and is followed by a newline looks the same, and gluing the next
+        // line on ("...state=abcPaste code here") breaks the OAuth state.
         var endsWithUrlRun = /https?:\/\/\S*$/.test(trimmed);
         var rowWrapped = trimmed.length >= screen.cols - 1;
-        pendingUrl = !!trimmed && (pendingUrl || endsWithUrlRun) && rowWrapped;
+        var next = (screen.lines[r + 1] || '').replace(/\s+$/, '');
+        pendingUrl = !!trimmed && (pendingUrl || endsWithUrlRun) && rowWrapped &&
+            /^\S+$/.test(next);
 
         if (!pendingUrl) {
             full += ' ';

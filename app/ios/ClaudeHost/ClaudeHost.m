@@ -440,6 +440,12 @@ static NSArray *statArray(const struct stat *st) {
         return [JSValue valueWithInt32:fd inContext:JSContext.currentContext];
     };
     host[@"close"] = ^(int fd) { if (fd > 2 && close(fd)) throwErrno(errno, @"close", nil); };
+    // A child's stdio fd outlives the caller's copy (child_process semantics).
+    host[@"dup"] = ^JSValue *(int fd) {
+        int copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+        if (copy < 0) { throwErrno(errno, @"dup", nil); return nil; }
+        return [JSValue valueWithInt32:copy inContext:JSContext.currentContext];
+    };
     host[@"read"] = ^JSValue *(int fd, JSValue *buffer, double offset, double length, double position) {
         size_t cap; uint8_t *p = mutableBytesOf(buffer, &cap);
         if (!p || offset < 0 || offset + length > cap) { throwErrno(EINVAL, @"read", nil); return nil; }

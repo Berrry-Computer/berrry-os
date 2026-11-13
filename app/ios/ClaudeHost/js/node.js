@@ -1134,7 +1134,9 @@ FileHandle.prototype.read = function (buf, off, len, pos) {
   return Promise.resolve({ bytesRead: n, buffer: buf });
 };
 FileHandle.prototype.write = function (d, off, len, pos) { var n = fs.writeSync(this.fd, d, off, len, pos); return Promise.resolve({ bytesWritten: n, buffer: d }); };
-FileHandle.prototype.writeFile = function (d, o) { H.ftruncate(this.fd, 0); fs.writeSync(this.fd, dataOf(d, o)); return Promise.resolve(); };
+// As in node: from the current position, no truncation (an O_APPEND handle
+// appends; just-bash's `>>` goes through here).
+FileHandle.prototype.writeFile = function (d, o) { fs.writeSync(this.fd, dataOf(d, o)); return Promise.resolve(); };
 FileHandle.prototype.appendFile = function (d, o) { fs.writeSync(this.fd, dataOf(d, o)); return Promise.resolve(); };
 FileHandle.prototype.readFile = function (o) { return Promise.resolve(fs.readFileSync(this.fd, o)); };
 FileHandle.prototype.stat = function (o) { return Promise.resolve(fs.fstatSync(this.fd, o)); };
@@ -1351,7 +1353,7 @@ define('child_process', function () {
     var e = opts.env || env;
     var envList = Object.keys(e).filter(function (k) { return e[k] !== undefined; }).map(function (k) { return k + '=' + e[k]; });
     var cwd = opts.cwd ? P(opts.cwd) : H.cwd();
-    if (env.CLAUDE_HOST_TRACE) H.write(2, '[trace] spawn ' + JSON.stringify(argv).slice(0, 160) + '\n', -1);
+    if (env.CLAUDE_HOST_TRACE) H.write(2, '[trace] spawn ' + JSON.stringify(argv).slice(0, 160) + ' stdio=' + JSON.stringify([].concat(opts && opts.stdio).map(function (o) { return o && typeof o === 'object' ? (typeof o.fd === 'number' ? 'fd' + o.fd : 'stream') : o; })) + '\n', -1);
     return { argv: argv, env: envList, cwd: cwd, opts: opts };
   }
   class ChildProcess extends EventEmitter {
@@ -1361,8 +1363,104 @@ define('child_process', function () {
     disconnect() {} send() { return false; }
     [Symbol.dispose]() { this.kill(); }
   }
+  // bash/sh run in-process on just-bash (tools/just-bash/jb-shell.js) when
+  // the host bundles it: there is no real shell on iOS. Its host commands
+  // come back through spawn() and so reach H.spawn.
+  // stdout/stderr given as a file descriptor (or a stream that has one), as
+  // Claude Code does for a Bash command's output file: the child's output goes
+  // there. Like a real child, it keeps its own copy: the caller closes its fd
+  // right after spawn().
+  function toStdioFd(readable, option) {
+    var fd = typeof option === 'number' ? option : option && typeof option.fd === 'number' ? option.fd : null;
+    if (fd === null) return;
+    var own = H.dup ? H.dup(fd) : fd;
+    readable.on('data', function (d) {
+      try { fs.writeSync(own, d); }
+      catch (e) { if (env.CLAUDE_HOST_TRACE) H.write(2, '[trace] stdio fd ' + fd + ': ' + e.message + '\n', -1); }
+    });
+    if (own !== fd) readable.on('end', function () { try { H.close(own); } catch (e) {} });
+  }
+  var jbShell;
+  function inProcessShell(argv0) {
+    if (!/^(ba)?sh$/.test(String(argv0).replace(/.*\//, '')) || env.BERRRY_JB_SHELL === '0') return null;
+    if (jbShell === undefined) {
+      var dir = H.hostDirectory + '/just-bash';
+      try { jbShell = H.stat(dir + '/jb.cjs', true, false) ? require(dir + '/jb-shell.js')(require(dir + '/jb.cjs')) : null; }
+      catch (e) { H.write(2, 'claude-host: just-bash failed to load: ' + (e && e.stack || e) + '\n', -1); jbShell = null; }
+    }
+    return jbShell;
+  }
+  function spawnShell(shell, n) {
+    var cp = new ChildProcess();
+    cp.spawnfile = n.argv[0]; cp.spawnargs = n.argv;
+    cp._id = ++seq; cp.pid = 10000 + cp._id;
+    var Readable = stream().Readable, Writable = stream().Writable;
+    var stdioOpt = n.opts.stdio;
+    if (typeof stdioOpt === 'string') stdioOpt = [stdioOpt, stdioOpt, stdioOpt];
+    stdioOpt = stdioOpt || ['pipe', 'pipe', 'pipe'];
+    var stdout = new Readable({ read: function () {} });
+    var stderr = new Readable({ read: function () {} });
+    var input = [], inputEnded = null;
+    var inputDone = new Promise(function (resolve) { inputEnded = resolve; });
+    var stdin = new Writable({
+      write: function (chunk, enc, cb) { input.push(Buffer.from(chunk)); cb(); },
+      final: function (cb) { inputEnded(); cb(); },
+    });
+    stdin.on('error', function () {});
+    var controller = new AbortController();
+    cp.kill = function (sig) {
+      if (cp.exitCode !== null || cp.signalCode !== null || controller.signal.aborted) return false;
+      cp.killed = true; cp._killSig = sig || 'SIGTERM';
+      shell.killChildren(cp._killSig); controller.abort();
+      return true;
+    };
+    cp.stdin = stdioOpt[0] === 'pipe' || stdioOpt[0] === undefined ? stdin : null;
+    cp.stdout = stdioOpt[1] === 'pipe' || stdioOpt[1] === undefined ? stdout : null;
+    cp.stderr = stdioOpt[2] === 'pipe' || stdioOpt[2] === undefined ? stderr : null;
+    cp.stdio = [cp.stdin, cp.stdout, cp.stderr];
+    if (stdioOpt[1] === 'inherit') stdout.on('data', function (d) { proc.stdout.write(d); });
+    if (stdioOpt[2] === 'inherit') stderr.on('data', function (d) { proc.stderr.write(d); });
+    toStdioFd(stdout, stdioOpt[1]); toStdioFd(stderr, stdioOpt[2]);
+    if (!cp.stdout) stdout.resume();
+    if (!cp.stderr) stderr.resume();
+    if (n.opts.signal) n.opts.signal.addEventListener('abort', function () { cp.kill(); }, { once: true });
+    var timer = n.opts.timeout > 0 ? G.setTimeout(function () { cp.kill(n.opts.killSignal); }, n.opts.timeout) : null;
+    var e = n.opts.env || env, shellEnv = {};
+    Object.keys(e).forEach(function (k) { if (e[k] !== undefined) shellEnv[k] = String(e[k]); });
+    var args = n.argv.slice(1);
+    // Only a shell that reads its script from stdin waits for stdin's end;
+    // with -c (Claude Code's case) commands see an empty stdin.
+    var parsed = shell.parseArgs(args), needsInput = parsed.script === null && parsed.file === null && !parsed.version;
+    if (!cp.stdin) inputEnded();
+    var log = env.CLAUDE_HOST_TRACE ? function (line) { H.write(2, '[jb] ' + line.slice(0, 600) + '\n', -1); } : undefined;
+    G.setImmediate(function () { cp.emit('spawn'); });
+    (needsInput ? inputDone : Promise.resolve()).then(function () {
+      return shell.run(args, {
+        cwd: n.cwd, env: shellEnv, signal: controller.signal, log: log,
+        stdin: needsInput ? Buffer.concat(input).toString('utf8') : undefined,
+        onOutput: { write: function (s, data, kind) { (s === 'stdout' ? stdout : stderr).push(Buffer.from(data, kind === 'bytes' ? 'latin1' : 'utf8')); } },
+      });
+    }).then(function (r) {
+      if (r.stdout.length) stdout.push(r.stdout);
+      if (r.stderr) stderr.push(Buffer.from(r.stderr));
+      return r.exitCode;
+    }, function (err) {
+      stderr.push(Buffer.from('bash: ' + (err && err.message || err) + '\n'));
+      return 2;
+    }).then(function (code) {
+      if (timer) G.clearTimeout(timer);
+      var sig = cp.killed ? cp._killSig : null;
+      cp.exitCode = sig ? null : code; cp.signalCode = sig;
+      stdout.push(null); stderr.push(null);
+      cp.emit('exit', cp.exitCode, sig);
+      G.setImmediate(function () { cp.emit('close', cp.exitCode, sig); });
+    });
+    return cp;
+  }
   function spawn(file, args, opts) {
     var n = normalize(file, args, opts);
+    var shell = inProcessShell(n.argv[0]);
+    if (shell) return spawnShell(shell, n);
     var cp = new ChildProcess();
     cp.spawnfile = n.argv[0]; cp.spawnargs = n.argv;
     var Readable = stream().Readable, Writable = stream().Writable;
@@ -1411,6 +1509,7 @@ define('child_process', function () {
     // 'inherit' → forward to our stdout/stderr.
     if (stdioOpt[1] === 'inherit') stdout.on('data', function (d) { proc.stdout.write(d); });
     if (stdioOpt[2] === 'inherit') stderr.on('data', function (d) { proc.stderr.write(d); });
+    toStdioFd(stdout, stdioOpt[1]); toStdioFd(stderr, stdioOpt[2]);
     if (stdioOpt[0] === 'ignore' || stdioOpt[0] === 'inherit') H.childCloseStdin(id);
     cp.stdin = stdioOpt[0] === 'pipe' || stdioOpt[0] === undefined ? stdin : null;
     cp.stdout = stdioOpt[1] === 'pipe' || stdioOpt[1] === undefined ? stdout : null;

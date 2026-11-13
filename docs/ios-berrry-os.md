@@ -1551,7 +1551,10 @@ dlopened the same way as Fx.
   and CodexCommandTests skip.
 - App side (`app/ios/CommandCodex.m`): `berrry_codex_run(argc, argv, envp,
   cwd, in, out, err)` runs in an embedded job. `CODEX_HOME` defaults to
-  `$HOME/.codex`, and `TERM` defaults to `dumb`.
+  `$HOME/.codex`, or `Library/Application Support/codex` when that can't be
+  created (on a device HOME is the read-only container root; Codex then
+  printed "Error finding codex home" and called `exit(1)`, killing the whole
+  app). `TERM` defaults to `dumb`.
 - Commands Codex runs: unified exec reaches `codex_utils_pty`, which on iOS
   calls back into the app's `BerrryProcessAPI`.
   - `bash`/`zsh`/`sh -lc SCRIPT` becomes `sh -c SCRIPT`.
@@ -1586,8 +1589,7 @@ dlopened the same way as Fx.
 - Login (ChatGPT account): `codex login --device-auth` prints the
   `https://auth.openai.com/codex/device` URL and a one-time code, then polls
   for up to 15 minutes; finish it in any browser. Credentials go to
-  `$CODEX_HOME/auth.json` (file store is the default; `CODEX_HOME` defaults to
-  `$HOME/.codex`), which `codex exec` and `codex login status` read. Ctrl-C
+  `$CODEX_HOME/auth.json` (file store is the default; `CODEX_HOME` defaults as above), which `codex exec` and `codex login status` read. Ctrl-C
   stops the poll. `codex login --with-api-key` reads the key from typed stdin
   (end with Ctrl-D).
 - Tests (`app/ios/NativeTests/CodexCommandTests.m`):
@@ -1643,10 +1645,18 @@ dlopened the same way as Fx.
     While `berrry_codex_terminal()` reports a terminal run, fds 0-2 are a
     tty with the job's size, and tcsetattr sets the job's raw mode. Resize
     raises SIGWINCH. Other subcommands keep plain pipes. While Codex owns
-    fds 0-2, anything else the app prints (including XCTest output) lands in
-    that terminal. `testBareCodexRunsInteractiveSignIn` covers the sign-in
-    screen, arrows, Enter/Esc, resize and Ctrl-C (simulator; the `iphoneos`
-    framework must be rebuilt to get the shim).
+    fds 0-2, anything else written to raw fd 1/2 (XCTest output, UIKit's
+    os_log mirror under Xcode) lands in that terminal. Fds 1/2 are pipes
+    that a relay thread in `CommandCodex.m` drains into memory and forwards
+    to the job's sockets, and the app's `stdout`/`stderr` FILEs point at
+    copies of the original fds for the run. Before that (fixed 2026-11-11)
+    Codex got the job sockets directly. On the iPad, UIKit logged an Auto
+    Layout warning on the main thread while the stderr socket was full;
+    that test pumps the terminal on the main thread, so nothing drained it
+    and the app hung before the sign-in screen, with no crash report. Any
+    thread that pumps a terminal and also logs could deadlock the same way.
+    `testBareCodexRunsInteractiveSignIn` covers the sign-in screen,
+    arrows, Enter/Esc, resize and Ctrl-C (passes on the iPad since that fix).
   - The script builds codex's `dev-small` profile (no debug info). Its
     `strip = "symbols"` would also drop the exported `berrry_codex_*` entry
     points, so the final link passes `-C strip=debuginfo`; the script checks

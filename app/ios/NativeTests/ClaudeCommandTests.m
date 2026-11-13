@@ -199,6 +199,26 @@ static NSString *Plain(NSString *text) {
     [terminal stop]; close(terminal.clientFD);
 }
 
+// A real logged-in turn (the account already signed in on this device; opt in
+// with TEST_RUNNER_BERRRY_CLAUDE_LIVE=1, it spends quota): Claude's Bash tool
+// runs a pipeline through the in-process just-bash shell.
+- (void)testClaudeLiveBashToolRunsOnJustBash {
+    if (!NSProcessInfo.processInfo.environment[@"BERRRY_CLAUDE_LIVE"].length) { XCTSkip(@"set TEST_RUNNER_BERRRY_CLAUDE_LIVE=1"); }
+    if (!self.haveBundle) { XCTSkip(@"no Claude Code cli.js available"); }
+    // A token only the command's output can carry (Claude never sees it otherwise).
+    NSString *token = [[NSUUID UUID].UUIDString substringToIndex:8].lowercaseString;
+    NSString *file = [NSTemporaryDirectory() stringByAppendingPathComponent:@"jb-token.txt"];
+    XCTAssertTrue([token writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    int status = -1;
+    NSString *out = [self runJob:@[@"claude", @"-p", @"--allowedTools", @"Bash", @"--max-turns", @"4",
+                                   @"Use the Bash tool to run exactly this command: cat jb-token.txt | tr a-z A-Z && echo x >> t && echo y >> t && wc -l < t\n"
+                                    "Then reply with only the command's output."]
+                     environment:@{@"CLAUDE_HOST_TRACE": @"1"} status:&status seconds:300];
+    XCTAssertEqual(status, 0, @"%@", out);
+    XCTAssertTrue([out containsString:@"[jb] exec"], @"Bash tool did not run in just-bash: %@", out);
+    XCTAssertTrue([out containsString:token.uppercaseString], @"%@", out);
+}
+
 // The --debug log of a print-mode turn (dummy key) shows the host gaps
 // closed on 2026-10-26: the ripgrep first-use test passes on the native rg
 // stub, axios's http adapter sends the policy-limits request (401 with a

@@ -11,7 +11,8 @@
 // process-wide fds 0/1/2, cwd and the job's environment variables are swapped
 // in (Rust std writes to fd 1 directly) and restored afterwards. Its shell and
 // exec tools spawn through berrry_process_start, i.e. ios_system/JS/WASM jobs.
-// CODEX_HOME defaults to $HOME/.codex when the job environment lacks it.
+// CODEX_HOME defaults to $HOME/.codex when the job environment lacks it, or
+// Library/Application Support/codex when that cannot be created (a device).
 BerrryCommandJob *BerrryStartCodexCommandWithSize(NSArray<NSString *> *arguments, NSString *directory,
     NSDictionary<NSString *, NSString *> *environment, NSBundle *bundle, int columns, int rows, NSError **error);
 BOOL BerrryParseCodexCommand(NSString *command, NSArray<NSString *> **arguments, NSError **error);
@@ -29,3 +30,9 @@ NSArray<NSString *> *BerrryCodexNoDaemonArguments(NSArray<NSString *> *arguments
 // Status is the command's exit status, or a negative errno.
 NSString *BerrryCodexExecProbe(NSArray<NSString *> *arguments, NSString *directory,
     NSDictionary<NSString *, NSString *> *environment, NSBundle *bundle, int *status, NSError **error);
+
+// `sh -c SCRIPT` for agents: SCRIPT runs like a typed terminal line, plus
+// `;`/`&&`/`||` lists and redirections for native commands (Codex's shell
+// tool, Claude Code's Bash tool).
+BerrryCommandJob *BerrryStartShellScript(NSString *script, NSString *directory,
+    NSDictionary<NSString *, NSString *> *environment, int columns, int rows, NSError **error);

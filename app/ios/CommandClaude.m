@@ -55,6 +55,12 @@ BerrryCommandJob *BerrryStartClaudeCommandWithSize(NSArray<NSString *> *argument
         NSString *path = hostEnvironment[@"PATH"];
         hostEnvironment[@"PATH"] = path.length ? [BerrryCommandStubDirectory() stringByAppendingFormat:@":%@", path]
                                                : BerrryCommandStubDirectory();
+        // The Bash tool's shell: the stub's path passes Claude Code's check
+        // (a name containing bash, executable); the host runs it in-process
+        // on just-bash, which hands stub commands back to the process API.
+        if (!hostEnvironment[@"CLAUDE_CODE_SHELL"].length)
+            hostEnvironment[@"CLAUDE_CODE_SHELL"] = [BerrryCommandStubDirectory() stringByAppendingPathComponent:@"bash"];
+        hostEnvironment[@"JUST_BASH_HOST_DIRS"] = BerrryCommandStubDirectory();
         BerrryClaudeHost *host = [[BerrryClaudeHost alloc] initWithHostDirectory:hostDirectory script:script arguments:argv
             environment:hostEnvironment directory:job.workingDirectory input:input output:output errors:errors processAPI:api];
         __weak BerrryCommandJob *weakJob = job;

@@ -739,6 +739,35 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["back_btn"].exists)
     }
 
+    // Bare codex, claude and fx open their full-screen UIs in the app's own
+    // terminal, the app keeps answering taps, and Ctrl-C returns to the shell.
+    // Screenshots are the evidence: the terminal draws pixels, not elements.
+    func testTerminalRunsAgentUIs() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString
+        app.launch()
+        for _ in 0..<8 {
+            if app.buttons["Terminal"].exists { break }
+            if app.buttons["_page_next"].exists { app.buttons["_page_next"].tap() }
+        }
+        app.buttons["Terminal"].tap()
+        if !app.buttons["native_key_Control"].waitForExistence(timeout: 3) { app.buttons["keyboard_btn"].tap() }
+        XCTAssertTrue(app.buttons["native_key_Control"].waitForExistence(timeout: 5))
+        for agent in ["codex", "claude", "fx"] {
+            app.typeText(agent + "\n")
+            sleep(agent == "claude" ? 40 : 20)
+            XCTAssertEqual(app.state, .runningForeground, agent)
+            XCTAssertTrue(app.buttons["native_key_Control"].isHittable, agent)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = agent + " full-screen UI"; shot.lifetime = .keepAlways; add(shot)
+            for _ in 0..<3 { app.buttons["native_key_Control"].tap(); app.typeText("c"); sleep(2) }
+            app.typeText("echo back-from-" + agent + "\n")
+            sleep(2)
+            let back = XCTAttachment(screenshot: app.screenshot())
+            back.name = "shell after " + agent; back.lifetime = .keepAlways; add(back)
+        }
+    }
+
     // A terminal flooding output must not stall the main thread: UI taps
     // keep answering while it runs, and Back reaches home.
     func testTerminalFloodKeepsMainResponsive() { terminalResponsiveness(flood: true) }

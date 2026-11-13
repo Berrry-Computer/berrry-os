@@ -7,6 +7,7 @@
 #include "../../engine/engine.h"
 #import "LayerPresenter.h"
 #import "LayerGL.h"
+#import "CommandJob.h"
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -898,7 +899,7 @@ static void native_async_method(JSContext *ctx, JSValue object, const char *name
 void berrry_ios_install_services(JSContext *ctx, JSValue env) {
     if (!native_handler) return;
     JSValue system = JS_GetPropertyStr(ctx, env, "system");
-    NSString *home = NSProcessInfo.processInfo.environment[@"HOME"] ?: NSHomeDirectory();
+    NSString *home = BerrryUserHome(); // what commands get as HOME
     JS_SetPropertyStr(ctx, system, "homeDirectory", JS_NewString(ctx, home.UTF8String));
     JS_FreeValue(ctx, system);
     JSValue text = JS_NewObject(ctx);

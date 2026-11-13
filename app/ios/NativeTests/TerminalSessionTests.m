@@ -4,6 +4,8 @@
 #import "TerminalScreen.h"
 #import "../CommandFx.h"
 #import "../CommandMixed.h"
+#import "../Runtime.h"
+#import <UIKit/UIKit.h>
 #include <unistd.h>
 #import <ios_system/ios_system.h>
 
@@ -610,5 +612,52 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"\r\nrecovered\r\n"]);
     [terminal stop]; close(terminal.clientFD);
     [NSFileManager.defaultManager removeItemAtPath:directory error:nil];
+}
+// The app's own Terminal screen (JS terminal widget, the app's terminal
+// thread), driven through the same key path as the keyboard: bare codex,
+// claude and fx draw their full-screen UIs, the app keeps committing frames,
+// and Ctrl-C returns to the shell. Screens land in Documents/agent-ui-*.png.
+- (void)saveFrame:(NSString *)name {
+    const uint32_t *pixels; int width, height;
+    if (!berrry_frame_lock(&pixels, &width, &height)) { XCTFail(@"no frame for %@", name); return; }
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef bitmap = CGBitmapContextCreate((void *)pixels, width, height, 8, width * 4, space,
+                                                kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+    CGImageRef image = CGBitmapContextCreateImage(bitmap);
+    berrry_frame_unlock();
+    NSData *png = UIImagePNGRepresentation([UIImage imageWithCGImage:image]);
+    CGImageRelease(image); CGContextRelease(bitmap); CGColorSpaceRelease(space);
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    [png writeToFile:[documents stringByAppendingFormat:@"/agent-ui-%@.png", name] atomically:YES];
+    XCTAttachment *attachment = [XCTAttachment attachmentWithImage:[UIImage imageWithData:png]];
+    attachment.name = name; attachment.lifetime = XCTAttachmentLifetimeKeepAlways; [self addAttachment:attachment];
+}
+- (void)spin:(double)seconds { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]]; }
+- (void)typeLine:(NSString *)line {
+    for (NSUInteger i = 0; i < line.length; i++) {
+        NSString *ch = [line substringWithRange:NSMakeRange(i, 1)];
+        berrry_key([ch isEqual:@" "] ? "space" : ch.UTF8String, ch.UTF8String);
+        [self spin:0.05];
+    }
+    berrry_key("Enter", ""); [self spin:0.2];
+}
+- (void)testAppTerminalRunsAgentUIs {
+    berrry_open_spec_for_test("app.terminal@full()");
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10];
+    while (strcmp(berrry_route(), "app.terminal@full()") && deadline.timeIntervalSinceNow > 0) [self spin:0.1];
+    XCTAssertEqual(strcmp(berrry_route(), "app.terminal@full()"), 0, @"%s", berrry_route());
+    [self spin:2];
+    for (NSString *agent in @[@"codex", @"claude", @"fx"]) {
+        [self typeLine:agent];
+        [self spin:[agent isEqual:@"claude"] ? 45 : 25];
+        int before = berrry_pixel_gray(0, 0);
+        [self saveFrame:agent];
+        XCTAssertEqual(strcmp(berrry_route(), "app.terminal@full()"), 0, @"%@: %s", agent, berrry_route());
+        XCTAssertNotEqual(before, -1, @"%@", agent);
+        for (int i = 0; i < 3; i++) { berrry_key("c", "\x03"); [self spin:2]; }
+        [self typeLine:[@"echo back-from-" stringByAppendingString:agent]];
+        [self spin:2];
+        [self saveFrame:[agent stringByAppendingString:@"-after"]];
+    }
 }
 @end

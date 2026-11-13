@@ -1,0 +1,2176 @@
+diff --git a/packages/just-bash/src/Bash.ts b/packages/just-bash/src/Bash.ts
+index 6c50384..a015da7 100644
+--- a/packages/just-bash/src/Bash.ts
++++ b/packages/just-bash/src/Bash.ts
+@@ -54,6 +54,7 @@ import {
+   type InterpreterOptions,
+   type InterpreterState,
+ } from "./interpreter/index.js";
++import type { HostShellOptions, OutputSink } from "./interpreter/types.js";
+ import {
+   type ExecutionLimitProfile,
+   type ExecutionLimits,
+@@ -218,6 +219,8 @@ export interface BashOptions {
+    * ```
+    */
+   customCommands?: CustomCommand[];
++  /** Hooks for running as a real host's shell (see HostShellOptions). */
++  host?: HostShellOptions;
+   /**
+    * Optional logger for execution tracing.
+    * When provided, logs exec commands (info), stdout (debug), stderr (info), and exit codes (info).
+@@ -325,6 +328,12 @@ export interface ExecOptions {
+    * positional parameters ($1, $2, "$@", etc.).
+    */
+   args?: string[];
++  /**
++   * Stream output as commands produce it instead of returning it all at the
++   * end. What is not streamed (output of a command that failed mid-way, a
++   * trailing error) is still in the returned stdout/stderr, written last.
++   */
++  onOutput?: OutputSink;
+ }
+ 
+ export class Bash {
+@@ -339,6 +348,7 @@ export class Bash {
+   private defenseInDepthConfig?: DefenseInDepthConfig | boolean;
+   private coverageWriter?: FeatureCoverageWriter;
+   private jsBootstrapCode?: string;
++  private hostOptions?: HostShellOptions;
+   private invokeToolFn?: (
+     path: string,
+     argsJson: string,
+@@ -545,6 +555,7 @@ export class Bash {
+       }
+     }
+ 
++    this.hostOptions = options.host;
+     // Register custom commands (after built-ins so they can override)
+     if (options.customCommands) {
+       for (const cmd of options.customCommands) {
+@@ -773,7 +784,9 @@ export class Bash {
+                 ...(callerState.tempExportedVars ?? []),
+               ])
+             : new Set(this.state.exportedVars);
+-      if (exportsEnv) {
++      // A replaced environment (`env -i X=1 cmd`) is what the command's
++      // children see, so its variables are exported too.
++      if (exportsEnv || replaceEnv) {
+         for (const key of Object.keys(effectiveOptions.env ?? {})) {
+           if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key)) {
+             exportedVars.add(key);
+@@ -843,6 +856,9 @@ export class Bash {
+         signal: effectiveOptions.signal,
+         // Extra arguments injected directly into first command's arg list
+         extraArgs: effectiveOptions.args,
++        // Only the host's own exec streams; a nested exec (bash -c, xargs)
++        // returns its output to the command that ran it.
++        outputSink: callerState ? undefined : effectiveOptions.onOutput,
+       };
+ 
+       // Normalize indented multi-line scripts (unless rawScript is true)
+@@ -906,10 +922,11 @@ export class Bash {
+             requireDefenseContext: defenseBox?.isEnabled() === true,
+             jsBootstrapCode: this.jsBootstrapCode,
+             invokeTool: this.invokeToolFn,
++            host: this.hostOptions,
+           };
+ 
+           const interpreter = new Interpreter(interpreterOptions, execState);
+-          const result = await interpreter.executeScript(ast);
++          const result = await interpreter.executeTopLevel(ast);
+           // Interpreter always sets env, assert it for type safety
+           const execResult = result as BashExecResult;
+           if (metadata) {
+diff --git a/packages/just-bash/src/commands/alias/alias.ts b/packages/just-bash/src/commands/alias/alias.ts
+index 3a8f908..0bf1600 100644
+--- a/packages/just-bash/src/commands/alias/alias.ts
++++ b/packages/just-bash/src/commands/alias/alias.ts
+@@ -27,6 +27,8 @@ export const aliasCommand: RuntimeCommand = {
+       return showHelp(aliasHelp);
+     }
+ 
++    // -p (print in reusable form) lists them, as with no arguments.
++    if (args[0] === "-p") args = args.slice(1);
+     // No arguments: list all aliases
+     if (args.length === 0) {
+       let stdout = "";
+diff --git a/packages/just-bash/src/commands/env/env.ts b/packages/just-bash/src/commands/env/env.ts
+index 8c0c795..cd0c37d 100644
+--- a/packages/just-bash/src/commands/env/env.ts
++++ b/packages/just-bash/src/commands/env/env.ts
+@@ -74,7 +74,7 @@ export const envCommand: RuntimeCommand = {
+     if (ignoreEnv) {
+       newEnv = new Map(setVars);
+     } else {
+-      newEnv = new Map(ctx.env);
++      newEnv = new Map(exportedEnv(ctx));
+       // Unset variables
+       for (const name of unsetVars) {
+         newEnv.delete(name);
+@@ -150,7 +150,7 @@ export const printenvCommand: RuntimeCommand = {
+     if (vars.length === 0) {
+       // Print all
+       const lines: string[] = [];
+-      for (const [key, value] of ctx.env) {
++      for (const [key, value] of exportedEnv(ctx)) {
+         lines.push(`${key}=${value}`);
+       }
+       return {
+@@ -164,7 +164,7 @@ export const printenvCommand: RuntimeCommand = {
+     const lines: string[] = [];
+     let exitCode = 0;
+     for (const varName of vars) {
+-      const value = ctx.env.get(varName);
++      const value = exportedEnv(ctx).get(varName);
+       if (value !== undefined) {
+         lines.push(value);
+       } else {
+@@ -182,6 +182,17 @@ export const printenvCommand: RuntimeCommand = {
+ 
+ import type { CommandFuzzInfo } from "../fuzz-flags-types.js";
+ 
++/**
++ * The environment a child process sees: exported variables only, as in bash
++ * (`X=1; env` does not list X). Falls back to every variable when the caller
++ * has no export information.
++ */
++function exportedEnv(ctx: RuntimeCommandContext): Map<string, string> {
++  return ctx.exportedEnv
++    ? new Map(Object.entries(ctx.exportedEnv))
++    : new Map(ctx.env);
++}
++
+ export const flagsForFuzzing: CommandFuzzInfo = {
+   name: "env",
+   flags: [
+diff --git a/packages/just-bash/src/commands/sed/sed.ts b/packages/just-bash/src/commands/sed/sed.ts
+index 5a69ad3..5823327 100644
+--- a/packages/just-bash/src/commands/sed/sed.ts
++++ b/packages/just-bash/src/commands/sed/sed.ts
+@@ -361,6 +361,7 @@ export const sedCommand: RuntimeCommand = {
+     const scriptFiles: string[] = [];
+     let silent = false;
+     let inPlace = false;
++    let backupSuffix = "";
+     let extendedRegex = false;
+     const files: string[] = [];
+ 
+@@ -371,8 +372,14 @@ export const sedCommand: RuntimeCommand = {
+         silent = true;
+       } else if (arg === "-i" || arg === "--in-place") {
+         inPlace = true;
++        // BSD sed's `-i ''` (no backup); an empty script means nothing anyway.
++        if (arg === "-i" && args[i + 1] === "") i++;
++      } else if (arg.startsWith("--in-place=")) {
++        inPlace = true;
++        backupSuffix = arg.slice("--in-place=".length);
+       } else if (arg.startsWith("-i")) {
+         inPlace = true;
++        backupSuffix = arg.slice(2);
+       } else if (arg === "-E" || arg === "-r" || arg === "--regexp-extended") {
+         extendedRegex = true;
+       } else if (arg === "-e") {
+@@ -516,6 +523,17 @@ export const sedCommand: RuntimeCommand = {
+               exitCode: result.exitCode ?? 1,
+             };
+           }
++          if (backupSuffix) {
++            const backup = backupSuffix.includes("*")
++              ? ctx.fs.resolvePath(
++                  ctx.cwd,
++                  backupSuffix.replace(/\*/g, file.split("/").pop() ?? file),
++                )
++              : `${filePath}${backupSuffix}`;
++            await withDefenseContext("in-place backup write", () =>
++              ctx.fs.writeFile(backup, fileContent),
++            );
++          }
+           await withDefenseContext("in-place output write", () =>
+             ctx.fs.writeFile(filePath, result.output),
+           );
+diff --git a/packages/just-bash/src/commands/xargs/xargs.ts b/packages/just-bash/src/commands/xargs/xargs.ts
+index e5b9828..7aa3b43 100644
+--- a/packages/just-bash/src/commands/xargs/xargs.ts
++++ b/packages/just-bash/src/commands/xargs/xargs.ts
+@@ -95,6 +95,24 @@ export const xargsCommand: RuntimeCommand = {
+     let noRunIfEmpty = false;
+     let commandStart = 0;
+ 
++    // Split attached option values (`-n1`, `-I{}`, `-d,`) into two args.
++    const split: string[] = [];
++    for (let i = 0; i < args.length; i++) {
++      const arg = args[i];
++      const attached = /^-([IdnP])(.+)$/.exec(arg);
++      if (attached) {
++        split.push(`-${attached[1]}`, attached[2]);
++      } else {
++        split.push(arg);
++        if (/^-[IdnP]$/.test(arg) && i + 1 < args.length) split.push(args[++i]);
++        else if (!arg.startsWith("-") || arg === "-") {
++          split.push(...args.slice(i + 1));
++          break;
++        }
++      }
++    }
++    args = split;
++
+     // Parse xargs options
+     for (let i = 0; i < args.length; i++) {
+       const arg = args[i];
+diff --git a/packages/just-bash/src/commands/yes/yes.ts b/packages/just-bash/src/commands/yes/yes.ts
+index d5fb9c5..8628c7c 100644
+--- a/packages/just-bash/src/commands/yes/yes.ts
++++ b/packages/just-bash/src/commands/yes/yes.ts
+@@ -7,6 +7,9 @@ import type {
+ } from "../../types.js";
+ import { showHelp, unknownOption } from "../help.js";
+ 
++/** Cap on one run's output: 4M lines of "y". */
++const YES_MAX_BYTES = 8 * 1024 * 1024;
++
+ const yesHelp = {
+   name: "yes",
+   summary: "output a string repeatedly",
+@@ -19,7 +22,8 @@ const yesHelp = {
+     "Real yes writes until its reader goes away. Pipelines here are not",
+     "streaming — a stage runs to completion before the next one starts — so",
+     "yes stops on its own after executionLimits.maxLoopIterations lines, or",
+-    "earlier if the repeated line would exceed the output size limit.",
++    "earlier if the repeated line would exceed the output size limit",
++    "(at most 8 MiB of output per run).",
+     "`yes | head -3` therefore behaves as expected; an unbounded consumer",
+     "sees a finite stream.",
+   ],
+@@ -60,9 +64,12 @@ export const yesCommand: RuntimeCommand = {
+       operands.push(arg);
+     }
+ 
++    // The whole stream is built up front, so a shell with large limits (a
++    // user's shell, not a sandbox) would build hundreds of MB for `yes | head`.
+     const maxBytes = Math.min(
+       ctx.limits.maxStringLength,
+       ctx.limits.maxOutputSize,
++      YES_MAX_BYTES,
+     );
+     // Many large operands can build one huge line, so charge the join too. The
+     // newline is charged by the repetition below, which keeps the reported
+diff --git a/packages/just-bash/src/fs/read-write-fs/read-write-fs.ts b/packages/just-bash/src/fs/read-write-fs/read-write-fs.ts
+index 4b12f7a..bb56f5f 100644
+--- a/packages/just-bash/src/fs/read-write-fs/read-write-fs.ts
++++ b/packages/just-bash/src/fs/read-write-fs/read-write-fs.ts
+@@ -191,6 +191,20 @@ export class ReadWriteFs implements IFileSystem {
+             );
+           }
+         }
++        // A character device (/dev/urandom, /dev/zero) may never end: a
++        // whole-file read takes at most 16 MiB from it.
++        if ((await fh.stat()).isCharacterDevice()) {
++          const buffer = new Uint8Array(16 * 1024 * 1024);
++          let length = 0;
++          while (length < buffer.length) {
++            const { bytesRead } = await fh.read(
++              buffer, length, Math.min(1 << 20, buffer.length - length), null,
++            );
++            if (bytesRead === 0) break;
++            length += bytesRead;
++          }
++          return buffer.slice(0, length);
++        }
+         const content = await fh.readFile();
+         return new Uint8Array(content);
+       } finally {
+@@ -1192,8 +1206,7 @@ export class ReadWriteFs implements IFileSystem {
+         `EACCES: permission denied, cp '${virtualSource}' contains an unsafe symlink`,
+       );
+     }
+-    const relative = preservedTarget.slice(this.canonicalRoot.length);
+-    return relative || "/";
++    return this.toVirtualFromCanonical(preservedTarget);
+   }
+ 
+   private async preflightCopyTree(
+@@ -1745,8 +1758,7 @@ export class ReadWriteFs implements IFileSystem {
+ 
+       if (isPathWithinRoot(canonicalTarget, this.canonicalRoot)) {
+         // Within root - compute virtual target path and return as relative
+-        const virtualTarget =
+-          canonicalTarget.slice(this.canonicalRoot.length) || "/";
++        const virtualTarget = this.toVirtualFromCanonical(canonicalTarget);
+         // Return as relative path from the link's virtual directory
+         if (linkDir === "/") {
+           return virtualTarget.startsWith("/")
+@@ -1781,6 +1793,16 @@ export class ReadWriteFs implements IFileSystem {
+    * Resolve all symlinks in a path to get the canonical physical path.
+    * This is equivalent to POSIX realpath().
+    */
++  /**
++   * Map a canonical real path inside the root to its virtual path. A root of
++   * "/" has no prefix to strip: slicing its length would drop the leading
++   * slash ("/Users/x" -> "Users/x").
++   */
++  private toVirtualFromCanonical(canonical: string): string {
++    if (this.canonicalRoot === "/") return canonical;
++    return canonical.slice(this.canonicalRoot.length) || "/";
++  }
++
+   async realpath(path: string): Promise<string> {
+     validatePath(path, "realpath");
+     const realPath = this.toRealPath(path);
+@@ -1819,8 +1841,7 @@ export class ReadWriteFs implements IFileSystem {
+     // with resolveAndValidate. Use boundary-safe prefix check to prevent
+     // /data matching /datastore.
+     if (isPathWithinRoot(resolved, this.canonicalRoot)) {
+-      const relative = resolved.slice(this.canonicalRoot.length);
+-      return relative || "/";
++      return this.toVirtualFromCanonical(resolved);
+     }
+     // Resolved path is outside root - reject it to prevent sandbox escape
+     throw new Error(`ENOENT: no such file or directory, realpath '${path}'`);
+diff --git a/packages/just-bash/src/index.ts b/packages/just-bash/src/index.ts
+index cc01c6d..0b801f2 100644
+--- a/packages/just-bash/src/index.ts
++++ b/packages/just-bash/src/index.ts
+@@ -14,6 +14,7 @@ export type {
+   JavaScriptConfig,
+ } from "./Bash.js";
+ export { Bash } from "./Bash.js";
++export type { HostShellOptions, OutputSink } from "./interpreter/types.js";
+ export type {
+   AllCommandName,
+   CommandName,
+diff --git a/packages/just-bash/src/interpreter/builtin-dispatch.ts b/packages/just-bash/src/interpreter/builtin-dispatch.ts
+index c8f1bf6..17a4ec0 100644
+--- a/packages/just-bash/src/interpreter/builtin-dispatch.ts
++++ b/packages/just-bash/src/interpreter/builtin-dispatch.ts
+@@ -5,6 +5,14 @@
+  * Separated from interpreter.ts for modularity.
+  */
+ 
++import {
++  handleDisown,
++  handleFg,
++  handleJobs,
++  handleKill,
++  handleWait,
++} from "./builtins/jobs.js";
++import { handleTrap } from "./builtins/trap.js";
+ import { isBrowserExcludedCommand } from "../commands/browser-excluded.js";
+ import { latin1FromBytes, unsafeBytesFromLatin1 } from "../encoding.js";
+ import {
+@@ -506,6 +514,9 @@ export async function dispatchBuiltin(
+   if (commandName === "shift") {
+     return handleShift(ctx, args);
+   }
++  if (commandName === "trap") {
++    return handleTrap(ctx, args);
++  }
+   if (commandName === "getopts") {
+     return handleGetopts(ctx, args);
+   }
+@@ -619,10 +630,50 @@ export async function dispatchBuiltin(
+   }
+   if (commandName === "exec") {
+     // exec - replace shell with command (stub: just run the command)
+-    if (args.length === 0) {
++    // Options: -a NAME passes NAME as argv[0] (Claude Code's grep/find
++    // wrappers run `exec -a ugrep "$claude"`, a multi-call binary); -c and -l
++    // are accepted. A command learns argv[0] from JUST_BASH_EXEC_ARGV0 in its
++    // environment, set for this one call.
++    let argv0: string | undefined;
++    let rest0 = args;
++    while (rest0.length && /^-[acl]+$/.test(rest0[0])) {
++      const flags = rest0[0];
++      rest0 = rest0.slice(1);
++      if (flags.includes("a")) {
++        argv0 = rest0[0];
++        rest0 = rest0.slice(1);
++      }
++    }
++    if (rest0[0] === "--") rest0 = rest0.slice(1);
++    if (rest0.length === 0) {
+       return OK;
+     }
+-    const [cmd, ...rest] = args;
++    const [cmd, ...rest] = rest0;
++    if (argv0 !== undefined) {
++      const previous = ctx.state.env.get("JUST_BASH_EXEC_ARGV0");
++      const wasExported = ctx.state.exportedVars?.has("JUST_BASH_EXEC_ARGV0");
++      ctx.state.env.set("JUST_BASH_EXEC_ARGV0", argv0);
++      ctx.state.exportedVars?.add("JUST_BASH_EXEC_ARGV0");
++      try {
++        const result = await runCommand(
++          cmd,
++          rest,
++          [],
++          stdin,
++          false,
++          false,
++          -1,
++          stdinRedirected,
++          stdinProvided,
++          stdinUnavailable,
++        );
++        return { ...result, internalProducerOmitsShellPrefix: true };
++      } finally {
++        if (previous === undefined) ctx.state.env.delete("JUST_BASH_EXEC_ARGV0");
++        else ctx.state.env.set("JUST_BASH_EXEC_ARGV0", previous);
++        if (!wasExported) ctx.state.exportedVars?.delete("JUST_BASH_EXEC_ARGV0");
++      }
++    }
+     // Re-dispatch with the same stdin, so the wrapped command inherits fd-0
+     // ownership too (`exec cmd < empty-file` is EOF, not "no redirection").
+     const result = await runCommand(
+@@ -640,8 +691,21 @@ export async function dispatchBuiltin(
+     return { ...result, internalProducerOmitsShellPrefix: true };
+   }
+   if (commandName === "wait") {
+-    // wait - wait for background jobs (stub: no-op in this context)
+-    return OK;
++    return handleWait(ctx, args);
++  }
++  if (commandName === "jobs") {
++    return handleJobs(ctx, args);
++  }
++  if (commandName === "disown") {
++    return handleDisown(ctx, args);
++  }
++  if (commandName === "fg") {
++    return handleFg(ctx, args);
++  }
++  if (commandName === "kill") {
++    // Only this shell's jobs; anything else is the host's kill.
++    const killed = handleKill(ctx, args);
++    if (killed) return killed;
+   }
+   if (commandName === "type") {
+     return await handleTypeHelper(
+@@ -813,6 +877,7 @@ export async function executeExternalCommand(
+     ctx,
+     commandName,
+     useDefaultPath ? defaultPath : undefined,
++    args,
+   );
+   if (!resolved) {
+     // Check if this is a browser-excluded command for a more helpful error
+@@ -842,6 +907,16 @@ export async function executeExternalCommand(
+       }
+       ctx.state.hashTable.set(commandName, resolved.path);
+     }
++    if (ctx.host?.runExternal) {
++      const external = await ctx.host.runExternal(resolved.path, args, {
++        cwd: ctx.state.cwd,
++        env: buildExportedEnv(),
++        stdin: stdin || ctx.state.groupStdin || "",
++        stream: ctx.state.outputSink,
++        signal: ctx.state.signal,
++      });
++      if (external) return external;
++    }
+     return await executeUserScript(resolved.path, args, stdin);
+   }
+   const { cmd, path: cmdPath } = resolved;
+@@ -871,6 +946,7 @@ export async function executeExternalCommand(
+   // this invocation has not created any extra descriptors yet.
+   ctx.state.fileDescriptors ??= new Map();
+   const cmdCtx: RuntimeCommandContext = {
++    stream: ctx.state.outputSink,
+     fs: ctx.fs,
+     fsIdentity: getFileSystemIdentity(ctx.fs),
+     cwd: ctx.state.cwd,
+diff --git a/packages/just-bash/src/interpreter/builtins/compgen.ts b/packages/just-bash/src/interpreter/builtins/compgen.ts
+index aae2ef2..fc8daeb 100644
+--- a/packages/just-bash/src/interpreter/builtins/compgen.ts
++++ b/packages/just-bash/src/interpreter/builtins/compgen.ts
+@@ -22,6 +22,7 @@
+  *   compgen -o option             - Completion option (plusdirs, dirnames, default, etc.)
+  */
+ 
++import { withoutStream } from "../output-sink.js";
+ import { AST, type WordPart } from "../../ast/types.js";
+ import { BoundedStringBuilder } from "../../bounded-builder.js";
+ import { utf8ByteLength } from "../../encoding.js";
+@@ -624,7 +625,7 @@ export async function handleCompgen(
+     try {
+       // Parse and execute the command
+       const ast = parse(commandString);
+-      const cmdResult = await ctx.executeScript(ast);
++      const cmdResult = await withoutStream(ctx, () => ctx.executeScript(ast));
+ 
+       // Check for errors
+       if (cmdResult.exitCode !== 0) {
+diff --git a/packages/just-bash/src/interpreter/builtins/jobs.ts b/packages/just-bash/src/interpreter/builtins/jobs.ts
+new file mode 100644
+index 0000000..6f493ae
+--- /dev/null
++++ b/packages/just-bash/src/interpreter/builtins/jobs.ts
+@@ -0,0 +1,223 @@
++/**
++ * Background jobs: `cmd &`, $!, jobs, wait, kill, disown, fg.
++ *
++ * A job is the statement run on an isolated copy of the shell state by a
++ * second interpreter, not awaited (Interpreter.startJob). Its output goes to
++ * the streaming sink when the shell has one, else to whoever `wait`s for it.
++ * kill aborts the job's signal: interpreted commands stop at the next
++ * statement, host commands are expected to kill their process on abort.
++ */
++
++import type { ExecResult } from "../../types.js";
++import { failure, OK } from "../helpers/result.js";
++import type { InterpreterContext } from "../types.js";
++
++export interface Job {
++  id: number;
++  pid: number;
++  command: string;
++  controller: AbortController;
++  promise: Promise<ExecResult>;
++  result?: ExecResult;
++  /** Set when killed, for the status `wait` reports (128 + signal). */
++  signal?: number;
++}
++
++/** Shared by a shell and the copies of its state its jobs run on. */
++export interface JobTable {
++  jobs: Map<number, Job>;
++  nextId: number;
++  nextPid: number;
++}
++
++export function jobTable(ctx: InterpreterContext): JobTable {
++  ctx.state.jobs ??= { jobs: new Map(), nextId: 1, nextPid: 40000 };
++  return ctx.state.jobs;
++}
++
++const SIGNALS: Record<string, number> = {
++  HUP: 1, INT: 2, QUIT: 3, KILL: 9, USR1: 10, USR2: 12, PIPE: 13,
++  ALRM: 14, TERM: 15,
++};
++
++function findJob(table: JobTable, spec: string): Job | undefined {
++  if (spec.startsWith("%")) {
++    const rest = spec.slice(1);
++    if (rest === "" || rest === "%" || rest === "+") {
++      return [...table.jobs.values()].pop();
++    }
++    if (/^\d+$/.test(rest)) return table.jobs.get(Number(rest));
++    return [...table.jobs.values()].find((j) => j.command.startsWith(rest));
++  }
++  if (/^\d+$/.test(spec)) {
++    return [...table.jobs.values()].find((j) => j.pid === Number(spec));
++  }
++  return undefined;
++}
++
++function status(job: Job): number {
++  if (job.signal !== undefined) return 128 + job.signal;
++  return job.result?.exitCode ?? 0;
++}
++
++/** Collect a finished job: its exit status and any output nobody streamed. */
++async function reap(table: JobTable, job: Job) {
++  await job.promise;
++  table.jobs.delete(job.id);
++  return {
++    stdout: job.result?.stdout ?? "",
++    stderr: job.result?.stderr ?? "",
++    exitCode: status(job),
++  };
++}
++
++export async function handleWait(
++  ctx: InterpreterContext,
++  args: string[],
++): Promise<ExecResult> {
++  const table = jobTable(ctx);
++  let stdout = "";
++  let stderr = "";
++  let exitCode = 0;
++  let any = false;
++  if (args[0] === "-n") {
++    any = true;
++    args = args.slice(1);
++  }
++  if (args[0] === "--") args = args.slice(1);
++
++  let targets: Job[];
++  if (args.length === 0) {
++    targets = [...table.jobs.values()];
++  } else {
++    targets = [];
++    for (const spec of args) {
++      const job = findJob(table, spec);
++      if (job) targets.push(job);
++      else {
++        stderr += `bash: wait: ${spec}: no such job\n`;
++        exitCode = 127;
++      }
++    }
++  }
++  if (any && targets.length) {
++    const first = await Promise.race(
++      targets.map((j) => j.promise.then(() => j)),
++    );
++    targets = [first];
++  }
++  for (const job of targets) {
++    const r = await reap(table, job);
++    stdout += r.stdout;
++    stderr += r.stderr;
++    // `wait` with no operands always succeeds, like bash.
++    if (args.length > 0 || any) exitCode = r.exitCode;
++  }
++  return { stdout, stderr, exitCode };
++}
++
++export function handleJobs(
++  ctx: InterpreterContext,
++  args: string[],
++): ExecResult {
++  const table = jobTable(ctx);
++  const pidsOnly = args.includes("-p");
++  const longForm = args.includes("-l");
++  const jobs = [...table.jobs.values()];
++  let stdout = "";
++  jobs.forEach((job, i) => {
++    if (pidsOnly) {
++      stdout += `${job.pid}\n`;
++      return;
++    }
++    const mark = i === jobs.length - 1 ? "+" : i === jobs.length - 2 ? "-" : " ";
++    const state = job.result
++      ? job.signal !== undefined
++        ? "Terminated"
++        : job.result.exitCode === 0
++          ? "Done"
++          : `Exit ${job.result.exitCode}`
++      : "Running";
++    const pid = longForm ? ` ${job.pid}` : "";
++    stdout += `[${job.id}]${mark}${pid} ${state.padEnd(24)}${job.command}${job.result ? "" : " &"}\n`;
++  });
++  // Like bash, finished jobs are reported once.
++  for (const job of jobs) if (job.result) table.jobs.delete(job.id);
++  return { stdout, stderr: "", exitCode: 0 };
++}
++
++/**
++ * kill for jobs. Returns null when an operand is not one of this shell's
++ * jobs, so the command falls through to the host's kill.
++ */
++export function handleKill(
++  ctx: InterpreterContext,
++  args: string[],
++): ExecResult | null {
++  const table = jobTable(ctx);
++  let signal = 15;
++  const rest = [...args];
++  if (rest[0] === "-l" || rest[0] === "-L") return null;
++  if (rest[0] === "-s" || rest[0] === "-n") {
++    const name = rest[1] ?? "";
++    signal = SIGNALS[name.toUpperCase().replace(/^SIG/, "")] ?? Number(name);
++    rest.splice(0, 2);
++  } else if (rest[0]?.startsWith("-") && rest[0] !== "--") {
++    const name = rest[0].slice(1);
++    signal = /^\d+$/.test(name)
++      ? Number(name)
++      : (SIGNALS[name.toUpperCase().replace(/^SIG/, "")] ?? Number.NaN);
++    rest.shift();
++  }
++  if (rest[0] === "--") rest.shift();
++  if (!Number.isFinite(signal)) return null;
++  if (rest.length === 0) return failure("kill: usage: kill [-s sigspec | -signum] pid | jobspec ...\n", 2);
++  const jobs = rest.map((spec) => findJob(table, spec));
++  if (jobs.some((j) => !j)) {
++    // %jobspec that matched nothing is ours to report; a pid may be a host process.
++    const bad = rest.find((spec, i) => !jobs[i] && spec.startsWith("%"));
++    if (bad) return failure(`bash: kill: ${bad}: no such job\n`);
++    return null;
++  }
++  for (const job of jobs as Job[]) {
++    if (signal === 0) continue; // existence check
++    if (!job.result) {
++      job.signal = signal;
++      job.controller.abort();
++    }
++  }
++  return OK;
++}
++
++export function handleDisown(
++  ctx: InterpreterContext,
++  args: string[],
++): ExecResult {
++  const table = jobTable(ctx);
++  const specs = args.filter((a) => !a.startsWith("-"));
++  if (specs.length === 0 || args.includes("-a")) {
++    if (args.includes("-a") || table.jobs.size) {
++      const last = [...table.jobs.values()].pop();
++      if (args.includes("-a")) table.jobs.clear();
++      else if (last) table.jobs.delete(last.id);
++    }
++    return OK;
++  }
++  for (const spec of specs) {
++    const job = findJob(table, spec);
++    if (!job) return failure(`bash: disown: ${spec}: no such job\n`);
++    table.jobs.delete(job.id);
++  }
++  return OK;
++}
++
++export async function handleFg(
++  ctx: InterpreterContext,
++  args: string[],
++): Promise<ExecResult> {
++  const table = jobTable(ctx);
++  const job = findJob(table, args[0] ?? "%+");
++  if (!job) return failure("bash: fg: current: no such job\n");
++  const r = await reap(table, job);
++  return { ...r, stdout: `${job.command}\n${r.stdout}` };
++}
+diff --git a/packages/just-bash/src/interpreter/builtins/trap.ts b/packages/just-bash/src/interpreter/builtins/trap.ts
+new file mode 100644
+index 0000000..75cf74a
+--- /dev/null
++++ b/packages/just-bash/src/interpreter/builtins/trap.ts
+@@ -0,0 +1,122 @@
++/**
++ * trap - set handlers for shell exit and signals
++ *
++ *   trap [-lp] [[ACTION] SIGNAL ...]
++ *
++ * Handlers are stored in state.traps. EXIT runs when the top-level script
++ * ends (Interpreter.executeTopLevel); no other signal is ever delivered to a
++ * just-bash shell, so the rest are stored for `trap -p` only.
++ */
++
++import type { ScriptNode } from "../../ast/types.js";
++import { parse } from "../../parser/parser.js";
++import type { ExecResult } from "../../types.js";
++import { ExitError } from "../errors.js";
++import { failure, OK } from "../helpers/result.js";
++import type { InterpreterContext } from "../types.js";
++
++const SIGNALS = [
++  "EXIT", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL",
++  "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM",
++];
++const PSEUDO = new Set(["EXIT", "ERR", "DEBUG", "RETURN"]);
++
++function signalName(spec: string): string | null {
++  if (/^\d+$/.test(spec)) return SIGNALS[Number(spec)] ?? null;
++  const name = spec.toUpperCase().replace(/^SIG/, "");
++  return SIGNALS.includes(name) || PSEUDO.has(name) ? name : null;
++}
++
++function quote(s: string): string {
++  return `'${s.replace(/'/g, `'\\''`)}'`;
++}
++
++function list(ctx: InterpreterContext, names?: string[]): string {
++  let out = "";
++  for (const [name, action] of ctx.state.traps ?? []) {
++    if (names && !names.includes(name)) continue;
++    out += `trap -- ${quote(action)} ${name === "EXIT" ? "EXIT" : `SIG${name}`}\n`;
++  }
++  return out;
++}
++
++export function handleTrap(
++  ctx: InterpreterContext,
++  args: string[],
++): ExecResult {
++  if (args[0] === "--") args = args.slice(1);
++  if (args.length === 0) return { stdout: list(ctx), stderr: "", exitCode: 0 };
++  if (args[0] === "-l") {
++    const out = SIGNALS.slice(1)
++      .map((s, i) => `${i + 1}) SIG${s}`)
++      .join("\t");
++    return { stdout: `${out}\n`, stderr: "", exitCode: 0 };
++  }
++  if (args[0] === "-p") {
++    const names = args.slice(1).map((s) => signalName(s) ?? s);
++    return {
++      stdout: list(ctx, names.length ? names : undefined),
++      stderr: "",
++      exitCode: 0,
++    };
++  }
++
++  // `trap SIGNAL` (a lone signal number or name) resets it, like `trap -`.
++  let action: string | null = args[0];
++  let specs = args.slice(1);
++  if (specs.length === 0) {
++    specs = [action];
++    action = "-";
++  }
++  if (action === "-") action = null;
++
++  let stderr = "";
++  for (const spec of specs) {
++    const name = signalName(spec);
++    if (!name) {
++      stderr += `bash: trap: ${spec}: invalid signal specification\n`;
++      continue;
++    }
++    ctx.state.traps ??= new Map();
++    if (action === null) ctx.state.traps.delete(name);
++    else ctx.state.traps.set(name, action);
++  }
++  return stderr ? failure(stderr) : OK;
++}
++
++/**
++ * Run and clear the EXIT trap, if any, after a shell (the top-level script
++ * or a subshell) finished with `status`. Returns what to append to that
++ * shell's output; `exitCode` is `status` unless the trap itself exits.
++ */
++export async function runExitTrap(
++  ctx: InterpreterContext,
++  status: number,
++  execute: (ast: ScriptNode) => Promise<ExecResult>,
++): Promise<ExecResult | null> {
++  const action = ctx.state.traps?.get("EXIT");
++  if (action === undefined) return null;
++  ctx.state.traps?.delete("EXIT");
++  if (action === "") return null;
++  ctx.state.lastExitCode = status;
++  ctx.state.env.set("?", String(status));
++  let ast: ScriptNode;
++  try {
++    ast = parse(action);
++  } catch (error) {
++    return failure(`bash: trap: ${(error as Error).message}\n`, status);
++  }
++  try {
++    const result = await execute(ast);
++    return { ...result, exitCode: status };
++  } catch (error) {
++    if (error instanceof ExitError) {
++      return {
++        stdout: error.stdout,
++        stderr: error.stderr,
++        exitCode: error.exitCode,
++      };
++    }
++    throw error;
++  }
++}
+diff --git a/packages/just-bash/src/interpreter/command-resolution.ts b/packages/just-bash/src/interpreter/command-resolution.ts
+index f90d605..0ad3084 100644
+--- a/packages/just-bash/src/interpreter/command-resolution.ts
++++ b/packages/just-bash/src/interpreter/command-resolution.ts
+@@ -6,7 +6,7 @@
+ 
+ import type { IFileSystem } from "../fs/interface.js";
+ import type { Command, CommandRegistry } from "../types.js";
+-import type { InterpreterState } from "./types.js";
++import type { HostShellOptions, InterpreterState } from "./types.js";
+ 
+ /**
+  * Context needed for command resolution
+@@ -15,6 +15,7 @@ export interface CommandResolutionContext {
+   fs: IFileSystem;
+   state: InterpreterState;
+   commands: CommandRegistry;
++  host?: HostShellOptions;
+ }
+ 
+ /**
+@@ -43,6 +44,7 @@ export async function resolveCommand(
+   ctx: CommandResolutionContext,
+   commandName: string,
+   pathOverride?: string,
++  args: string[] = [],
+ ): Promise<ResolveCommandResult> {
+   // If command contains "/", it's a path - resolve directly
+   if (commandName.includes("/")) {
+@@ -77,8 +79,15 @@ export async function resolveCommand(
+     }
+   }
+ 
++  // The host wants this invocation: only a PATH file will do.
++  const hostWanted = ctx.host?.preferHost?.(commandName, args) ?? false;
++  if (ctx.host?.registryFirst && !hostWanted) {
++    const cmd = ctx.commands.get(commandName);
++    if (cmd) return { cmd, path: `/usr/bin/${commandName}` };
++  }
++
+   // Check hash table first (unless pathOverride is set, which bypasses cache)
+-  if (!pathOverride && ctx.state.hashTable) {
++  if (!pathOverride && !hostWanted && ctx.state.hashTable) {
+     const cachedPath = ctx.state.hashTable.get(commandName);
+     if (cachedPath) {
+       try {
+@@ -119,7 +128,7 @@ export async function resolveCommand(
+         }
+         const isExecutable = (stat.mode & 0o111) !== 0;
+         // Check for registered command handler
+-        const cmd = ctx.commands.get(commandName);
++        const cmd = hostWanted ? undefined : ctx.commands.get(commandName);
+ 
+         // Determine if this is a system directory where command stubs live
+         const isSystemDir = isTrustedCommandStub(fullPath, commandName);
+diff --git a/packages/just-bash/src/interpreter/expansion.ts b/packages/just-bash/src/interpreter/expansion.ts
+index 10e945a..0757240 100644
+--- a/packages/just-bash/src/interpreter/expansion.ts
++++ b/packages/just-bash/src/interpreter/expansion.ts
+@@ -10,6 +10,7 @@
+  * - Glob expansion (*, ?, [...])
+  */
+ 
++import { withoutStream } from "./output-sink.js";
+ import type {
+   ParameterExpansionPart,
+   WordNode,
+@@ -826,7 +827,9 @@ async function expandPart(
+       const savedSuppressVerbose = ctx.state.suppressVerbose;
+       ctx.state.suppressVerbose = true;
+       try {
+-        const result = await ctx.executeScript(part.body);
++        const result = await withoutStream(ctx, () =>
++          ctx.executeScript(part.body),
++        );
+         // Restore environment but preserve exit code
+         const exitCode = result.exitCode;
+         ctx.state.env = savedEnv;
+diff --git a/packages/just-bash/src/interpreter/expansion/pattern-expansion.ts b/packages/just-bash/src/interpreter/expansion/pattern-expansion.ts
+index cfe07c2..d78e8e2 100644
+--- a/packages/just-bash/src/interpreter/expansion/pattern-expansion.ts
++++ b/packages/just-bash/src/interpreter/expansion/pattern-expansion.ts
+@@ -5,6 +5,7 @@
+  * Handles command substitution, variable expansion, and quoting within patterns.
+  */
+ 
++import { withoutStream } from "../output-sink.js";
+ import type { ScriptNode } from "../../ast/types.js";
+ import { Parser } from "../../parser/parser.js";
+ import { ExecutionLimitError, ExitError } from "../errors.js";
+@@ -126,7 +127,7 @@ async function executeCommandSubstitutionFromString(
+   ctx.state.suppressVerbose = true;
+ 
+   try {
+-    const result = await ctx.executeScript(ast);
++    const result = await withoutStream(ctx, () => ctx.executeScript(ast));
+     // Restore environment but preserve exit code
+     const exitCode = result.exitCode;
+     ctx.state.env = savedEnv;
+diff --git a/packages/just-bash/src/interpreter/expansion/variable.ts b/packages/just-bash/src/interpreter/expansion/variable.ts
+index 14ffeac..08f5266 100644
+--- a/packages/just-bash/src/interpreter/expansion/variable.ts
++++ b/packages/just-bash/src/interpreter/expansion/variable.ts
+@@ -198,8 +198,10 @@ export async function getVariable(
+       // Simulated bash version (from shared metadata)
+       return BASH_VERSION;
+     case "!":
+-      // PID of most recent background job (0 if none)
+-      return String(ctx.state.lastBackgroundPid);
++      // PID of most recent background job (unset if none, like bash)
++      return ctx.state.lastBackgroundPid
++        ? String(ctx.state.lastBackgroundPid)
++        : "";
+     case "BASHPID":
+       // Current bash process ID (changes in subshells, unlike $$)
+       return String(ctx.state.bashPid);
+@@ -502,13 +504,13 @@ export async function isVariableSet(
+     "RANDOM",
+     "SECONDS",
+     "BASH_VERSION",
+-    "!",
+     "BASHPID",
+     "LINENO",
+   ]);
+   if (alwaysSetSpecialVars.has(name)) {
+     return true;
+   }
++  if (name === "!") return ctx.state.lastBackgroundPid !== 0;
+ 
+   // $@ and $* are considered "set" only if there are positional parameters
+   if (name === "@" || name === "*") {
+diff --git a/packages/just-bash/src/interpreter/expansion/word-glob-expansion.ts b/packages/just-bash/src/interpreter/expansion/word-glob-expansion.ts
+index 311f2f3..b52b219 100644
+--- a/packages/just-bash/src/interpreter/expansion/word-glob-expansion.ts
++++ b/packages/just-bash/src/interpreter/expansion/word-glob-expansion.ts
+@@ -25,6 +25,7 @@ import {
+ } from "../helpers/ifs.js";
+ import type { InterpreterContext } from "../types.js";
+ import { analyzeWordParts } from "./analysis.js";
++import { shouldUseOperationWord } from "./word-split.js";
+ import {
+   handleArrayPatternRemoval,
+   handleArrayPatternReplacement,
+@@ -141,6 +142,14 @@ export async function expandWordWithGlobImpl(
+     return handleBraceExpansionResults(ctx, braceExpanded, hasQuoted);
+   }
+ 
++  // ${1+"$@"}, ${x:-"${a[@]}"}, "${1+"$@"}": a used operation word holding
++  // a quoted "$@" expands to separate words, like the operation word alone
++  // (Claude Code's grep/find/rg wrappers pass their arguments this way).
++  const opWord = await wordProducingOperationWord(ctx, wordParts);
++  if (opWord) {
++    return expandWordWithGlobImpl(ctx, { type: "Word", parts: opWord }, deps);
++  }
++
+   // Handle array expansion special cases
+   const arrayResult = await handleArrayExpansionCases(
+     ctx,
+@@ -212,6 +221,32 @@ export async function expandWordWithGlobImpl(
+   );
+ }
+ 
++function isAtExpansion(part: WordPart): boolean {
++  return (
++    part.type === "ParameterExpansion" &&
++    !part.operation &&
++    (part.parameter === "@" || part.parameter.endsWith("[@]"))
++  );
++}
++
++async function wordProducingOperationWord(
++  ctx: InterpreterContext,
++  wordParts: WordPart[],
++): Promise<WordPart[] | null> {
++  if (wordParts.length !== 1) return null;
++  let part = wordParts[0];
++  if (part.type === "DoubleQuoted" && part.parts.length === 1) {
++    part = part.parts[0];
++  }
++  if (part.type !== "ParameterExpansion") return null;
++  const opWord = await shouldUseOperationWord(ctx, part);
++  if (!opWord) return null;
++  const quotedAt = opWord.some(
++    (p) => p.type === "DoubleQuoted" && p.parts.some(isAtExpansion),
++  );
++  return quotedAt ? opWord : null;
++}
++
+ /**
+  * Handle brace expansion results with glob expansion
+  */
+diff --git a/packages/just-bash/src/interpreter/expansion/word-split.ts b/packages/just-bash/src/interpreter/expansion/word-split.ts
+index b2896be..a003342 100644
+--- a/packages/just-bash/src/interpreter/expansion/word-split.ts
++++ b/packages/just-bash/src/interpreter/expansion/word-split.ts
+@@ -41,7 +41,7 @@ export type ExpandPartFn = (
+  * Check if a ParameterExpansion with a default/alternative value should use that value.
+  * Returns the operation word parts if the value should be used, null otherwise.
+  */
+-async function shouldUseOperationWord(
++export async function shouldUseOperationWord(
+   ctx: InterpreterContext,
+   part: ParameterExpansionPart,
+ ): Promise<WordPart[] | null> {
+diff --git a/packages/just-bash/src/interpreter/helpers/file-tests.ts b/packages/just-bash/src/interpreter/helpers/file-tests.ts
+index a847aec..df10572 100644
+--- a/packages/just-bash/src/interpreter/helpers/file-tests.ts
++++ b/packages/just-bash/src/interpreter/helpers/file-tests.ts
+@@ -54,6 +54,9 @@ export async function evaluateFileTest(
+   operator: string,
+   operand: string,
+ ): Promise<boolean> {
++  // An empty path names no file (it would otherwise resolve to the cwd):
++  // bash says false for every file test, `[[ -x "" ]]` included.
++  if (operand === "") return false;
+   const path = resolvePath(ctx, operand);
+ 
+   switch (operator) {
+diff --git a/packages/just-bash/src/interpreter/host-pipeline.ts b/packages/just-bash/src/interpreter/host-pipeline.ts
+new file mode 100644
+index 0000000..3530ce6
+--- /dev/null
++++ b/packages/just-bash/src/interpreter/host-pipeline.ts
+@@ -0,0 +1,131 @@
++/**
++ * Host pipelines: `python3 serve.py | head -2`, `tail -f log | grep -m1 ready`.
++ *
++ * just-bash runs pipeline stages one after another, each reading the whole
++ * output of the previous one, so a producer that never ends hangs the
++ * pipeline. When the first stage is a host program (a PATH file, not a
++ * registered command) and every stage is a plain command on PATH, the host
++ * may run the whole pipeline as real concurrent processes
++ * (HostShellOptions.runPipeline).
++ */
++
++import type {
++  PipelineNode,
++  RedirectionNode,
++  SimpleCommandNode,
++  WordNode,
++} from "../ast/types.js";
++import type { ExecResult } from "../types.js";
++import { expandWordWithGlob } from "./expansion.js";
++import { clearArray, setArrayElement } from "./helpers/array.js";
++import { SHELL_BUILTINS } from "./helpers/shell-constants.js";
++import { findFirstInPath } from "./type-command.js";
++import type { HostPipelineStderr, InterpreterContext } from "./types.js";
++
++function literalName(word: WordNode | null): string | null {
++  if (!word || word.parts.length !== 1) return null;
++  const part = word.parts[0];
++  return part.type === "Literal" ? part.value : null;
++}
++
++/**
++ * The redirections a host stage may carry: its stderr (`2>&1`, `2>/dev/null`,
++ * `2>file`, `2>>file`) and, on the first stage, `</dev/null`.
++ */
++function hostRedirection(r: RedirectionNode, first: boolean): boolean {
++  if (r.fdVariable || r.target.type !== "Word") return false;
++  if (r.operator === "<") {
++    return first && (r.fd ?? 0) === 0 && literalName(r.target) === "/dev/null";
++  }
++  if (r.fd !== 2) return false;
++  if (r.operator === ">&") return literalName(r.target) === "1";
++  return r.operator === ">" || r.operator === ">>" || r.operator === ">|";
++}
++
++async function stderrSpec(
++  ctx: InterpreterContext,
++  redirections: RedirectionNode[],
++): Promise<HostPipelineStderr> {
++  let spec: HostPipelineStderr = "inherit";
++  for (const r of redirections) {
++    if (r.operator === "<") continue;
++    if (r.operator === ">&") {
++      spec = "stdout";
++      continue;
++    }
++    const target = (await expandWordWithGlob(ctx, r.target as WordNode)).values;
++    const path = ctx.fs.resolvePath(ctx.state.cwd, target.join(" "));
++    spec = path === "/dev/null" ? "null" : { path, append: r.operator === ">>" };
++  }
++  return spec;
++}
++
++/** Null when the pipeline is not one the host takes; then nothing ran. */
++export async function tryHostPipeline(
++  ctx: InterpreterContext,
++  node: PipelineNode,
++  env: () => Record<string, string>,
++): Promise<ExecResult | null> {
++  const host = ctx.host?.runPipeline;
++  if (!host || node.commands.length < 2 || node.timed) return null;
++  if (node.pipeStderr?.some(Boolean) || ctx.state.groupStdin) return null;
++  if (ctx.state.options.xtrace || ctx.state.options.noexec) return null;
++
++  const commands: SimpleCommandNode[] = [];
++  const paths: string[] = [];
++  for (const [i, command] of node.commands.entries()) {
++    if (command.type !== "SimpleCommand") return null;
++    if (command.assignments.length) return null;
++    if (!command.redirections.every((r) => hostRedirection(r, i === 0))) {
++      return null;
++    }
++    const name = literalName(command.name);
++    if (!name || SHELL_BUILTINS.has(name) || ctx.state.functions.has(name)) {
++      return null;
++    }
++    if (ctx.state.env.has(`BASH_ALIAS_${name}`)) return null;
++    // The producer must be a real program: a registered command finishes on
++    // its own, and the sequential pipeline handles it.
++    if (i === 0 && !name.includes("/") && ctx.commands.has(name)) {
++      const literal = command.args.map(literalName);
++      const words = literal.every((a) => a !== null) ? (literal as string[]) : null;
++      if (!words || !ctx.host?.preferHost?.(name, words)) return null;
++    }
++    const path = await findFirstInPath(ctx, name);
++    if (!path) return null;
++    commands.push(command);
++    paths.push(path);
++  }
++  const run = host(paths);
++  if (!run) return null;
++
++  const args: string[][] = [];
++  const stderr: HostPipelineStderr[] = [];
++  for (const command of commands) {
++    const words: string[] = [];
++    for (const word of command.args) {
++      words.push(...(await expandWordWithGlob(ctx, word)).values);
++    }
++    args.push(words);
++    stderr.push(await stderrSpec(ctx, command.redirections));
++  }
++  const r = await run(args, {
++    stderr,
++    cwd: ctx.state.cwd,
++    env: env(),
++    stream: ctx.state.outputSink,
++    signal: ctx.state.signal,
++  });
++
++  clearArray(ctx, "PIPESTATUS");
++  r.exitCodes.forEach((code, i) => {
++    setArrayElement(ctx, "PIPESTATUS", i, String(code));
++  });
++  let exitCode = r.exitCodes[r.exitCodes.length - 1] ?? 0;
++  if (ctx.state.options.pipefail) {
++    const failed = r.exitCodes.filter((c) => c !== 0);
++    if (failed.length) exitCode = failed[failed.length - 1];
++  }
++  if (node.negated) exitCode = exitCode === 0 ? 1 : 0;
++  return { stdout: r.stdout, stderr: r.stderr, exitCode };
++}
+diff --git a/packages/just-bash/src/interpreter/host-shell.test.ts b/packages/just-bash/src/interpreter/host-shell.test.ts
+new file mode 100644
+index 0000000..1ea41cb
+--- /dev/null
++++ b/packages/just-bash/src/interpreter/host-shell.test.ts
+@@ -0,0 +1,303 @@
++import { describe, expect, it } from "vitest";
++import { Bash } from "../Bash.js";
++import { defineCommand } from "../custom-commands.js";
++import type { OutputSink } from "./types.js";
++
++class Jobs extends Bash {
++  constructor() {
++    super({ host: { backgroundJobs: true } });
++  }
++}
++
++function collect() {
++  const events: string[] = [];
++  const sink: OutputSink = {
++    write: (stream, data) => events.push(`${stream}:${data}`),
++  };
++  return { events, sink };
++}
++
++describe("streaming output (exec onOutput)", () => {
++  it("writes each uncaptured command's output in order", async () => {
++    const { events, sink } = collect();
++    const r = await new Bash().exec("echo a; echo b >&2; echo c", {
++      onOutput: sink,
++    });
++    expect(events).toEqual(["stdout:a\n", "stderr:b\n", "stdout:c\n"]);
++    expect(r.stdout).toBe("");
++    expect(r.stderr).toBe("");
++  });
++
++  it("keeps captured output out of the stream", async () => {
++    const { events, sink } = collect();
++    await new Bash().exec(
++      'x=$(echo cap); echo "x=$x"; echo p | tr p q; f() { echo in; }; f > /tmp/f; cat /tmp/f',
++      { onOutput: sink },
++    );
++    expect(events).toEqual(["stdout:x=cap\n", "stdout:q\n", "stdout:in\n"]);
++  });
++
++  it("streams loop bodies as they run", async () => {
++    const { events, sink } = collect();
++    await new Bash().exec("for i in 1 2; do echo $i; done", {
++      onOutput: sink,
++    });
++    expect(events).toEqual(["stdout:1\n", "stdout:2\n"]);
++  });
++
++  it("merges a command's stderr for 2>&1 and still streams", async () => {
++    const seen: (OutputSink | undefined)[] = [];
++    const probe = defineCommand("probe", async (_args, ctx) => {
++      seen.push(ctx.stream);
++      ctx.stream?.write("stderr", "live\n");
++      return { stdout: "", stderr: "", exitCode: 0 };
++    });
++    const { events, sink } = collect();
++    await new Bash({ customCommands: [probe] }).exec(
++      "probe 2>&1; probe | cat; probe > /tmp/p",
++      { onOutput: sink },
++    );
++    expect(seen[0]).toBeDefined();
++    expect(seen[1]).toBeUndefined(); // a pipeline's earlier stage
++    expect(seen[2]).toBeUndefined(); // redirected
++    expect(events).toEqual(["stdout:live\n"]);
++  });
++
++  it("writes an xtrace line before the command's output", async () => {
++    const { events, sink } = collect();
++    await new Bash().exec("set -x; echo hi", { onOutput: sink });
++    expect(events).toEqual(["stderr:+ echo hi\n", "stdout:hi\n"]);
++  });
++
++  it("returns everything when no sink is given", async () => {
++    const r = await new Bash().exec("echo a; echo b");
++    expect(r.stdout).toBe("a\nb\n");
++  });
++});
++
++describe("host hooks", () => {
++  it("registryFirst runs a registered command over a PATH script", async () => {
++    const bash = new Bash({
++      files: { "/bin/hello": "echo from-script" },
++      customCommands: [
++        defineCommand("hello", async () => ({
++          stdout: "from-registry\n",
++          stderr: "",
++          exitCode: 0,
++        })),
++      ],
++      host: { registryFirst: true },
++    });
++    await bash.exec("chmod +x /bin/hello");
++    const r = await bash.exec("PATH=/bin; hello");
++    expect(r.stdout).toBe("from-registry\n");
++  });
++
++  it("runExternal handles a PATH file, or declines to the script", async () => {
++    const calls: string[] = [];
++    const bash = new Bash({
++      files: { "/opt/tool": "binary", "/opt/sh": "echo shell-script" },
++      host: {
++        runExternal: async (path, args) => {
++          calls.push(`${path} ${args.join(",")}`);
++          if (path.endsWith("/sh")) return null;
++          return { stdout: "ran\n", stderr: "", exitCode: 3 };
++        },
++      },
++    });
++    await bash.exec("chmod +x /opt/tool /opt/sh");
++    const r = await bash.exec("/opt/tool a b; echo rc=$?; /opt/sh");
++    expect(r.stdout).toBe("ran\nrc=3\nshell-script\n");
++    expect(calls).toEqual(["/opt/tool a,b", "/opt/sh "]);
++  });
++
++  it("runPipeline takes a pipeline of host programs", async () => {
++    const calls: string[] = [];
++    const seen: unknown[] = [];
++    const bash = new Bash({
++      files: { "/opt/prod": "x", "/opt/cons": "x" },
++      host: {
++        registryFirst: true,
++        runPipeline: (paths) =>
++          paths.every((p) => p.startsWith("/opt/"))
++            ? async (args, c) => {
++                calls.push(`${paths.join("|")} ${JSON.stringify(args)} ${c.cwd}`);
++                seen.push(c.stderr);
++                return { stdout: "piped\n", stderr: "", exitCodes: [141, 0] };
++              }
++            : null,
++      },
++    });
++    await bash.exec("chmod +x /opt/prod /opt/cons");
++    const r = await bash.exec(
++      'PATH=/opt:$PATH; x=v; prod "a $x" | cons -1; echo "${PIPESTATUS[*]}"; set -o pipefail; prod | cons; echo $?; echo hi | cons; f() { :; }; prod | f',
++    );
++    expect(r.stdout).toBe("piped\n141 0\npiped\n141\n");
++    expect(calls).toEqual([
++      '/opt/prod|/opt/cons [["a v"],["-1"]] /',
++      "/opt/prod|/opt/cons [[],[]] /",
++    ]);
++    expect(seen).toEqual([["inherit", "inherit"], ["inherit", "inherit"]]);
++    calls.length = 0;
++    seen.length = 0;
++    await bash.exec(
++      "PATH=/opt:$PATH; prod 2>/dev/null </dev/null | cons 2>&1; prod 2>>/tmp/e | cons 2>/tmp/f; prod | cons >/tmp/o",
++    );
++    expect(seen).toEqual([
++      ["null", "stdout"],
++      [{ path: "/tmp/e", append: true }, { path: "/tmp/f", append: false }],
++    ]);
++  });
++
++  it("preferHost runs one invocation of a registered command on the host", async () => {
++    const bash = new Bash({
++      files: { "/opt/tail": "x" },
++      host: {
++        registryFirst: true,
++        preferHost: (name, args) => name === "tail" && args.includes("-f"),
++        runExternal: async (path, args) => ({
++          stdout: `host ${path} ${args.join(" ")}\n`,
++          stderr: "",
++          exitCode: 0,
++        }),
++      },
++    });
++    const r = await bash.exec(
++      "chmod +x /opt/tail; PATH=/opt:$PATH; echo a > /f; tail -n1 /f; tail -f /f",
++    );
++    expect(r.stdout).toBe("a\nhost /opt/tail -f /f\n");
++  });
++
++  it("exec -a passes argv0 as JUST_BASH_EXEC_ARGV0", async () => {
++    const show = defineCommand("show", async (_args, ctx) => ({
++      stdout: `${ctx.env.get("JUST_BASH_EXEC_ARGV0") ?? "-"}\n`,
++      stderr: "",
++      exitCode: 0,
++    }));
++    const r = await new Bash({ customCommands: [show] }).exec(
++      "(exec -a ugrep show); show",
++    );
++    expect(r.stdout).toBe("ugrep\n-\n");
++  });
++
++  it("command -v finds an executable file in PATH", async () => {
++    const bash = new Bash({ files: { "/opt/bin/tool": "x" } });
++    const r = await bash.exec(
++      "chmod +x /opt/bin/tool; PATH=/opt/bin:$PATH; command -v tool; command -v nope; echo $?",
++    );
++    expect(r.stdout).toBe("/opt/bin/tool\n1\n");
++  });
++
++  it("alias -p lists aliases", async () => {
++    const r = await new Bash().exec(
++      "shopt -s expand_aliases; alias ll='ls -l'; alias -p",
++    );
++    expect(r.stdout).toBe("alias ll='ls -l'\n");
++  });
++});
++
++describe("trap", () => {
++  it("runs EXIT at the end and after exit, keeping the status", async () => {
++    const bash = new Bash();
++    let r = await bash.exec("trap 'echo bye $?' EXIT; echo body");
++    expect(r.stdout).toBe("body\nbye 0\n");
++    r = await bash.exec("trap 'echo bye' EXIT; exit 4");
++    expect(r.stdout).toBe("bye\n");
++    expect(r.exitCode).toBe(4);
++  });
++
++  it("gives a subshell its own EXIT trap", async () => {
++    const r = await new Bash().exec(
++      "trap 'echo outer' EXIT; ( trap 'echo inner' EXIT; echo sub ); echo main",
++    );
++    expect(r.stdout).toBe("sub\ninner\nmain\nouter\n");
++  });
++
++  it("lists and resets", async () => {
++    const r = await new Bash().exec(
++      "trap 'rm -f x' EXIT INT; trap -p; trap - INT; trap",
++    );
++    expect(r.stdout).toBe(
++      "trap -- 'rm -f x' EXIT\ntrap -- 'rm -f x' SIGINT\ntrap -- 'rm -f x' EXIT\n",
++    );
++  });
++});
++
++describe("background jobs off", () => {
++  it("runs `cmd &` to completion without the host option", async () => {
++    const r = await new Bash().exec("{ sleep 0.1; echo bg; } & echo fg");
++    expect(r.stdout).toBe("bg\nfg\n");
++  });
++});
++
++describe("background jobs", () => {
++  const Bash = Jobs;
++  it("runs `cmd &` without waiting, and wait collects it", async () => {
++    const r = await new Bash().exec(
++      "{ sleep 0.2; echo late; } & p=$!; echo pid=${p:+set}; echo now; wait; echo done",
++    );
++    expect(r.stdout).toBe("pid=set\nnow\nlate\ndone\n");
++  });
++
++  it("kill stops a job; wait reports 128+signal", async () => {
++    const start = Date.now();
++    const r = await new Bash().exec(
++      "sleep 30 & p=$!; kill $p; wait $p; echo rc=$?; sleep 30 & kill -9 %1; wait %1; echo rc=$?",
++    );
++    expect(r.stdout).toBe("rc=143\nrc=137\n");
++    expect(Date.now() - start).toBeLessThan(5000);
++  });
++
++  it("expands ${!} and ${!:-x}", async () => {
++    const r = await new Bash().exec(
++      "echo ${!:-none}; sleep 0 & [ ${!} = $! ] && echo ${!:+set}; wait",
++    );
++    expect(r.stdout).toBe("none\nset\n");
++  });
++
++  it("isolates the job's shell state", async () => {
++    const r = await new Bash().exec(
++      "x=1; { x=2; cd /tmp; } & wait; echo $x $PWD",
++    );
++    expect(r.stdout).toBe("1 /home/user\n");
++  });
++
++  it("jobs lists running jobs; wait -n and exit status", async () => {
++    const r = await new Bash().exec(
++      "sleep 0.2 & jobs; (exit 3) & wait $!; echo st=$?; wait",
++    );
++    expect(r.stdout).toMatch(/^\[1\]\S* +Running +sleep 0.2 &\nst=3\n$/);
++  });
++});
++
++describe("command fixes", () => {
++  it("file tests on an empty path are false", async () => {
++    const r = await new Bash().exec(
++      'b=""; [[ -x $b ]] && echo x; [ -e "" ] && echo e; [[ -d "" ]] && echo d; test -r "" || echo none',
++    );
++    expect(r.stdout).toBe("none\n");
++  });
++
++
++  it('${1+"$@"} keeps the arguments as separate words', async () => {
++    const r = await new Bash().exec(
++      'f() { printf "<%s>" ${1+"$@"}; echo; printf "<%s>" "${1:+"$@"}"; echo; a=(x "y z"); printf "<%s>" ${u-"${a[@]}"}; echo; }; f a "b c"; f',
++    );
++    expect(r.stdout).toBe("<a><b c>\n<a><b c>\n<x><y z>\n<>\n<>\n<x><y z>\n");
++  });
++
++
++  it("xargs takes attached option values", async () => {
++    const r = await new Bash().exec(
++      "echo p q | xargs -n1 echo; echo a | xargs -I{} echo x{}",
++    );
++    expect(r.stdout).toBe("p\nq\nxa\n");
++  });
++
++  it("sed -i keeps a backup with a suffix; BSD -i '' too", async () => {
++    const r = await new Bash().exec(
++      "echo x > /tmp/s; sed -i.bak s/x/y/ /tmp/s; sed -i '' s/y/z/ /tmp/s; cat /tmp/s /tmp/s.bak",
++    );
++    expect(r.stdout).toBe("z\nx\n");
++  });
++});
+diff --git a/packages/just-bash/src/interpreter/interpreter.ts b/packages/just-bash/src/interpreter/interpreter.ts
+index c585bc2..f7a9a64 100644
+--- a/packages/just-bash/src/interpreter/interpreter.ts
++++ b/packages/just-bash/src/interpreter/interpreter.ts
+@@ -10,6 +10,9 @@
+  * - Redirections (redirections.ts)
+  */
+ 
++import { getErrorMessage } from "./helpers/errors.js";
++import { type Job, jobTable } from "./builtins/jobs.js";
++import { beginIsolatedShellState } from "./state-transaction.js";
+ import type {
+   ArithmeticCommandNode,
+   CommandNode,
+@@ -17,6 +20,7 @@ import type {
+   GroupNode,
+   PipelineNode,
+   ScriptNode,
++  RedirectionNode,
+   SimpleCommandNode,
+   StatementNode,
+   SubshellNode,
+@@ -25,8 +29,12 @@ import {
+   decodedTextFromResult,
+   latin1FromBytes,
+   stdoutAsBytes,
++  stdoutKind,
+ } from "../encoding.js";
+ import { ExecutionOutputAccumulator } from "../execution-output.js";
++import { mergedSink } from "./output-sink.js";
++import { tryHostPipeline } from "./host-pipeline.js";
++import { runExitTrap } from "./builtins/trap.js";
+ import type { ExecutionScope } from "../execution-scope.js";
+ import type { IFileSystem } from "../fs/interface.js";
+ import { mapToRecord } from "../helpers/env.js";
+@@ -71,6 +79,7 @@ import {
+   BreakError,
+   ContinueError,
+   ErrexitError,
++  ControlFlowError,
+   ExecutionAbortedError,
+   ExecutionLimitError,
+   ExitError,
+@@ -109,9 +118,11 @@ import {
+   executeUserScript as executeUserScriptHelper,
+ } from "./subshell-group.js";
+ import type {
++  HostShellOptions,
+   InterpreterContext,
+   InterpreterExecOptions,
+   InterpreterState,
++  OutputSink,
+ } from "./types.js";
+ 
+ function unsupportedCommandNode(node: never): never {
+@@ -150,12 +161,16 @@ export interface InterpreterOptions {
+     argsJson: string,
+     abortSignal: AbortSignal,
+   ) => Promise<string>;
++  /** Host shell hooks */
++  host?: HostShellOptions;
+ }
+ 
+ export class Interpreter {
+   private ctx: InterpreterContext;
++  private options: InterpreterOptions;
+ 
+   constructor(options: InterpreterOptions, state: InterpreterState) {
++    this.options = options;
+     this.ctx = {
+       state,
+       fs: options.fs,
+@@ -173,6 +188,7 @@ export class Interpreter {
+       requireDefenseContext: options.requireDefenseContext ?? false,
+       jsBootstrapCode: options.jsBootstrapCode,
+       invokeTool: options.invokeTool,
++      host: options.host,
+     };
+   }
+ 
+@@ -234,6 +250,44 @@ export class Interpreter {
+     return env;
+   }
+ 
++  /**
++   * Run a whole shell script: executeScript, then the EXIT trap (also after
++   * `exit`, whose ExitError carries the trap's output on).
++   */
++  async executeTopLevel(node: ScriptNode): Promise<ExecResult> {
++    let result: ExecResult;
++    try {
++      result = await this.executeScript(node);
++    } catch (error) {
++      if (!(error instanceof ExitError)) throw error;
++      const trap = await runExitTrap(this.ctx, error.exitCode, (ast) =>
++        this.executeScript(ast),
++      );
++      if (!trap) throw error;
++      const exit = new ExitError(
++        trap.exitCode,
++        error.stdout + decodedTextFromResult(trap),
++        error.stderr + trap.stderr,
++      );
++      exit.internalOutputAccounting = { ...error.internalOutputAccounting };
++      throw exit;
++    }
++    const trap = await runExitTrap(this.ctx, result.exitCode, (ast) =>
++      this.executeScript(ast),
++    );
++    if (!trap) return result;
++    const output = new ExecutionOutputAccumulator(
++      this.ctx.executionScope,
++      "script",
++    );
++    output.appendResult(result, decodedTextFromResult(result));
++    output.appendResult(trap, decodedTextFromResult(trap));
++    return {
++      ...output.build(trap.exitCode),
++      env: mapToRecord(this.ctx.state.env),
++    };
++  }
++
+   async executeScript(node: ScriptNode): Promise<ExecResult> {
+     this.assertDefenseContext("execution");
+ 
+@@ -449,6 +503,12 @@ export class Interpreter {
+       return OK;
+     }
+ 
++    if (node.background) {
++      if (this.options.host?.backgroundJobs) return this.startJob(node);
++      // Run to completion, but still give $! a pid.
++      this.ctx.state.lastBackgroundPid = jobTable(this.ctx).nextPid++;
++    }
++
+     // Reset errexitSafe at the start of each statement
+     // It will be set by inner compound command executions if needed
+     this.ctx.state.errexitSafe = false;
+@@ -479,7 +539,9 @@ export class Interpreter {
+         if (operator === "&&" && exitCode !== 0) continue;
+         if (operator === "||" && exitCode === 0) continue;
+ 
+-        const result = await this.executePipeline(pipeline);
++        const result = this.streamOutput(
++          await this.executePipeline(pipeline),
++        );
+         // Decode each pipeline's stdout to text via its explicit `stdoutKind`
+         // before concatenating, so a statement that joins text-shaped and
+         // byte-shaped pipelines with && / || does not interleave raw byte and
+@@ -529,7 +591,74 @@ export class Interpreter {
+     return statementOutput.build(exitCode);
+   }
+ 
++  /**
++   * `statement &`: run it on an isolated copy of the shell state (as bash
++   * runs it in a forked subshell) without waiting. See builtins/jobs.ts.
++   */
++  private startJob(node: StatementNode): ExecResult {
++    const table = jobTable(this.ctx);
++    const restore = beginIsolatedShellState(this.ctx.state);
++    const state: InterpreterState = { ...this.ctx.state };
++    restore();
++    const controller = new AbortController();
++    const parentSignal = this.ctx.state.signal;
++    if (parentSignal?.aborted) controller.abort();
++    parentSignal?.addEventListener("abort", () => controller.abort(), {
++      once: true,
++    });
++    const pid = table.nextPid++;
++    if (table.jobs.size === 0) table.nextId = 1; // bash numbers from 1 again
++    Object.assign(state, {
++      signal: controller.signal,
++      bashPid: pid,
++      traps: undefined,
++      loopDepth: 0,
++      parentHasLoopContext: false,
++    });
++    const job: Job = {
++      id: table.nextId++,
++      pid,
++      command: (node.sourceText ?? "").replace(/\s*&\s*$/, "").trim(),
++      controller,
++      promise: Promise.resolve(OK),
++    };
++    const interpreter = new Interpreter(this.options, state);
++    job.promise = interpreter
++      .executeScript({
++        type: "Script",
++        statements: [{ ...node, background: false }],
++      })
++      .catch((error: unknown): ExecResult => {
++        if (error instanceof ControlFlowError) {
++          const code =
++            error instanceof ExitError
++              ? error.exitCode
++              : error instanceof ExecutionAbortedError
++                ? 128 + (job.signal ?? 15)
++                : 1;
++          // A killed job just ends (bash -c reports nothing either).
++          const stderr =
++            error instanceof ExecutionAbortedError
++              ? error.stderr.replace(/^bash: execution aborted\n/m, "")
++              : error.stderr;
++          return { stdout: error.stdout, stderr, exitCode: code };
++        }
++        return { stdout: "", stderr: `bash: ${getErrorMessage(error)}\n`, exitCode: 1 };
++      })
++      .then((result) => {
++        job.result = result;
++        return result;
++      });
++    table.jobs.set(job.id, job);
++    this.ctx.state.lastBackgroundPid = pid;
++    return OK;
++  }
++
+   private async executePipeline(node: PipelineNode): Promise<ExecResult> {
++    const hosted = await tryHostPipeline(this.ctx, node, () =>
++      this.buildExportedEnv(),
++    );
++    if (hosted) return hosted;
+     return executePipelineHelper(this.ctx, node, (cmd, stdin, stdinOwned) =>
+       this.executeCommand(cmd, stdin, stdinOwned),
+     );
+@@ -547,26 +676,53 @@ export class Interpreter {
+     stdinOwned = false,
+   ): Promise<ExecResult> {
+     const procSubMark = markProcessSubstitutions(this.ctx);
++    // A command that redirects its output keeps it from the stream: what it
++    // runs (a function body, a loop) must not write there either.
++    const sink = this.ctx.state.outputSink;
++    if (sink) this.ctx.state.outputSink = sinkForCommand(node, sink);
+     let result: ExecResult;
+     try {
+       result = await this.executeCommandInner(node, stdin, stdinOwned);
+     } catch (error) {
++      this.ctx.state.outputSink = sink;
+       await releaseProcessSubstitutions(this.ctx, procSubMark).catch(
+         () => undefined,
+       );
+       throw error;
+     }
++    this.ctx.state.outputSink = sink;
+     const writer = await releaseProcessSubstitutions(this.ctx, procSubMark);
+-    if (!writer.stdout && !writer.stderr) return result;
++    if (!writer.stdout && !writer.stderr) return this.streamOutput(result);
+     // A `>(cmd)` writer shares the shell's stdout and stderr in bash; append
+     // what it produced once the outer command has finished writing to it.
+-    return {
++    return this.streamOutput({
+       ...result,
+       stdout: writer.stdout
+         ? latin1FromBytes(stdoutAsBytes(result)) + writer.stdout
+         : result.stdout,
+       stdoutKind: writer.stdout ? "bytes" : result.stdoutKind,
+       stderr: result.stderr + writer.stderr,
++    });
++  }
++
++  /**
++   * With a streaming sink, write a result's output now and return it empty.
++   * Called per command and per statement, so output a construct returned
++   * without writing (a pipeline's earlier stages' stderr) still goes out in
++   * order with what follows.
++   */
++  private streamOutput(result: ExecResult): ExecResult {
++    const sink = this.ctx.state.outputSink;
++    if (!sink || (!result.stdout && !result.stderr)) return result;
++    if (result.stdout) sink.write("stdout", result.stdout, stdoutKind(result));
++    if (result.stderr) sink.write("stderr", result.stderr);
++    // Bytes already charged stay charged: they were output.
++    return {
++      ...result,
++      stdout: "",
++      stderr: "",
++      stdoutKind: undefined,
++      internalOutputAccounting: { stdout: 0, stderr: 0 },
+     };
+   }
+ 
+@@ -689,7 +845,7 @@ export class Interpreter {
+       return assignmentResult.error;
+     }
+     const tempAssignments = assignmentResult.tempAssignments;
+-    const xtraceAssignmentOutput = assignmentResult.xtraceOutput;
++    let xtraceAssignmentOutput = assignmentResult.xtraceOutput;
+     const restoreTempAssignments = (): void => {
+       for (const [name, value] of tempAssignments) {
+         if (value === undefined) this.ctx.state.env.delete(name);
+@@ -948,7 +1104,14 @@ export class Interpreter {
+     }
+ 
+     // Generate xtrace output before running the command
+-    const xtraceOutput = await traceSimpleCommand(this.ctx, commandName, args);
++    let xtraceOutput = await traceSimpleCommand(this.ctx, commandName, args);
++    // Streaming: the trace line goes out before what the command prints.
++    const traceSink = this.ctx.state.outputSink;
++    if (traceSink && (xtraceAssignmentOutput || xtraceOutput)) {
++      traceSink.write("stderr", xtraceAssignmentOutput + xtraceOutput);
++      xtraceOutput = "";
++      xtraceAssignmentOutput = "";
++    }
+ 
+     // Push tempEnvBindings onto the stack so unset can see them
+     // This allows `unset v` to reveal the underlying global value when
+@@ -1259,3 +1422,40 @@ export class Interpreter {
+     );
+   }
+ }
++
++const INPUT_REDIRECTIONS = new Set(["<", "<<", "<<-", "<<<"]);
++
++/**
++ * The sink a command's own output may stream to: the shell's when it
++ * redirects nothing, one stream merged into the other for a bare `2>&1` or
++ * `>&2` (`npm test 2>&1` still streams), none for anything else.
++ */
++function sinkForCommand(
++  node: CommandNode,
++  sink: OutputSink,
++): OutputSink | undefined {
++  const redirections =
++    "redirections" in node
++      ? (node.redirections as RedirectionNode[] | undefined)
++      : undefined;
++  let merged: OutputSink = sink;
++  for (const r of redirections ?? []) {
++    if (INPUT_REDIRECTIONS.has(r.operator)) continue;
++    if (r.operator === "<&" && (r.fd === null || r.fd === 0)) continue;
++    const target =
++      r.target.type === "Word" &&
++      r.target.parts.length === 1 &&
++      r.target.parts[0].type === "Literal"
++        ? r.target.parts[0].value
++        : null;
++    const fd = r.fd ?? 1;
++    if (r.operator === ">&" && fd === 2 && target === "1") {
++      merged = mergedSink(sink, "stdout");
++    } else if (r.operator === ">&" && fd === 1 && target === "2") {
++      merged = mergedSink(sink, "stderr");
++    } else {
++      return undefined;
++    }
++  }
++  return merged;
++}
+diff --git a/packages/just-bash/src/interpreter/output-sink.ts b/packages/just-bash/src/interpreter/output-sink.ts
+new file mode 100644
+index 0000000..035f239
+--- /dev/null
++++ b/packages/just-bash/src/interpreter/output-sink.ts
+@@ -0,0 +1,31 @@
++/**
++ * Streaming output (see OutputSink in types.ts): the sink is live only while
++ * a command's output would reach the exec result unchanged.
++ */
++import type { InterpreterContext, OutputSink } from "./types.js";
++
++/** Run `fn` with output captured (`$(...)`, `<(...)`, a pipeline stage). */
++export async function withoutStream<T>(
++  ctx: InterpreterContext,
++  fn: () => Promise<T>,
++): Promise<T> {
++  const sink = ctx.state.outputSink;
++  if (!sink) return fn();
++  ctx.state.outputSink = undefined;
++  try {
++    return await fn();
++  } finally {
++    ctx.state.outputSink = sink;
++  }
++}
++
++/** A sink that sends both streams to one of them (`2>&1`, `>&2`). */
++export function mergedSink(
++  sink: OutputSink,
++  to: "stdout" | "stderr",
++): OutputSink {
++  return {
++    write: (_stream, data, kind) =>
++      sink.write(to, data, to === "stdout" ? kind : undefined),
++  };
++}
+diff --git a/packages/just-bash/src/interpreter/pipeline-execution.ts b/packages/just-bash/src/interpreter/pipeline-execution.ts
+index ec10606..444a254 100644
+--- a/packages/just-bash/src/interpreter/pipeline-execution.ts
++++ b/packages/just-bash/src/interpreter/pipeline-execution.ts
+@@ -4,6 +4,7 @@
+  * Handles execution of command pipelines (cmd1 | cmd2 | cmd3).
+  */
+ 
++import { withoutStream } from "./output-sink.js";
+ import type { CommandNode, PipelineNode } from "../ast/types.js";
+ import {
+   encodeUtf8ToBytes,
+@@ -95,7 +96,12 @@ export async function executePipeline(
+     const outputCheckpoint = ctx.executionScope.outputBytesUsed;
+     try {
+       ctx.state.commandCount = ctx.executionScope.chargeCommand();
+-      result = await executeCommand(command, stdin, !isFirst);
++      // Only the last stage's output can reach the shell's own output.
++      result = isLast
++        ? await executeCommand(command, stdin, !isFirst)
++        : await withoutStream(ctx, () =>
++            executeCommand(command, stdin, !isFirst),
++          );
+     } catch (error) {
+       // BadSubstitutionError should fail the command but not abort the script
+       if (error instanceof BadSubstitutionError) {
+diff --git a/packages/just-bash/src/interpreter/process-substitution.ts b/packages/just-bash/src/interpreter/process-substitution.ts
+index 9d49469..6ec5536 100644
+--- a/packages/just-bash/src/interpreter/process-substitution.ts
++++ b/packages/just-bash/src/interpreter/process-substitution.ts
+@@ -26,6 +26,7 @@
+  * like bash) and nothing accumulates in the VFS across commands.
+  */
+ 
++import { withoutStream } from "./output-sink.js";
+ import type { ProcessSubstitutionPart, ScriptNode } from "../ast/types.js";
+ import { latin1FromBytes, readBytesFrom, stdoutAsBytes } from "../encoding.js";
+ import { InMemoryFs } from "../fs/in-memory-fs/index.js";
+@@ -283,7 +284,7 @@ async function runBody(
+ 
+   let result: ExecResult;
+   try {
+-    result = await ctx.executeScript(body);
++    result = await withoutStream(ctx, () => ctx.executeScript(body));
+   } catch (error) {
+     // Safety limits always propagate.
+     if (error instanceof ExecutionLimitError) throw error;
+diff --git a/packages/just-bash/src/interpreter/subshell-group.ts b/packages/just-bash/src/interpreter/subshell-group.ts
+index 36754e7..0c182f7 100644
+--- a/packages/just-bash/src/interpreter/subshell-group.ts
++++ b/packages/just-bash/src/interpreter/subshell-group.ts
+@@ -36,6 +36,7 @@ import {
+   type PreparedRedirections,
+   withPreparedRedirections,
+ } from "./redirections.js";
++import { runExitTrap } from "./builtins/trap.js";
+ import { beginIsolatedShellState } from "./state-transaction.js";
+ import type { InterpreterContext } from "./types.js";
+ 
+@@ -63,6 +64,9 @@ export async function executeSubshell(
+     if (entry) parentDescriptors.set(fd, entry);
+   }
+   const restoreState = beginIsolatedShellState(ctx.state);
++  // A subshell starts with no traps and runs its own EXIT trap.
++  const parentTraps = ctx.state.traps;
++  ctx.state.traps = undefined;
+   ctx.state.parentHasLoopContext = parentLoopDepth > 0;
+   ctx.state.loopDepth = 0;
+   ctx.state.bashPid = ctx.state.nextVirtualPid++;
+@@ -71,16 +75,33 @@ export async function executeSubshell(
+       ctx,
+       node.redirections,
+       stdin,
+-      (prepared) =>
+-        executeSubshellBody(
++      async (prepared) => {
++        const body = await executeSubshellBody(
+           ctx,
+           node,
+           prepared.stdin ?? stdin,
+           executeStatement,
+           stdinOwned || prepared.stdin !== undefined,
+-        ),
++        );
++        const trap = await runExitTrap(ctx, body.exitCode, async (ast) => {
++          const out = new ExecutionOutputAccumulator(ctx.executionScope, "trap");
++          let code = 0;
++          for (const stmt of ast.statements) {
++            const r = await executeStatement(stmt);
++            out.appendResult(r);
++            code = r.exitCode;
++          }
++          return out.build(code);
++        });
++        if (!trap) return body;
++        const out = new ExecutionOutputAccumulator(ctx.executionScope, "subshell");
++        out.appendResult(body);
++        out.appendResult(trap);
++        return out.build(trap.exitCode);
++      },
+     );
+   } finally {
++    ctx.state.traps = parentTraps;
+     const consumedDescriptors = new Map<number, number>();
+     for (const [fd, parentEntry] of parentDescriptors) {
+       const childEntry = getFdEntry(ctx, fd);
+diff --git a/packages/just-bash/src/interpreter/type-command.ts b/packages/just-bash/src/interpreter/type-command.ts
+index 0f060a8..1f21d52 100644
+--- a/packages/just-bash/src/interpreter/type-command.ts
++++ b/packages/just-bash/src/interpreter/type-command.ts
+@@ -483,6 +483,12 @@ export async function handleCommandV(
+         stdout += `${foundPath}\n`;
+       }
+     } else {
++      // An executable file in PATH (a host program).
++      const filePath = await findFirstInPath(ctx, name);
++      if (filePath) {
++        stdout += verboseDescribe ? `${name} is ${filePath}\n` : `${filePath}\n`;
++        continue;
++      }
+       // Not found - for -V, print error to stderr (matches test at line 237-255)
+       if (verboseDescribe) {
+         stderr += `${name}: not found\n`;
+diff --git a/packages/just-bash/src/interpreter/types.ts b/packages/just-bash/src/interpreter/types.ts
+index 41f2eed..ae1c44e 100644
+--- a/packages/just-bash/src/interpreter/types.ts
++++ b/packages/just-bash/src/interpreter/types.ts
+@@ -314,6 +314,15 @@ export interface ProcessState {
+  * Used for process substitution, here-documents, and compound command stdin.
+  */
+ export interface IOState {
++  /**
++   * Where output goes while nothing captures it (see OutputSink). Cleared
++   * for the duration of `$(...)`, pipeline stages, output redirections.
++   */
++  outputSink?: OutputSink;
++  /** `trap` actions by signal name ("EXIT", "INT", ...). */
++  traps?: Map<string, string>;
++  /** Background jobs (`cmd &`); shared with the state copies jobs run on. */
++  jobs?: import("./builtins/jobs.js").JobTable;
+   /** Stdin available for commands in compound commands (groups, subshells, while loops with piped input) */
+   groupStdin?: string;
+   /** Descriptor that supplied `groupStdin`, when it has a shared position. */
+@@ -468,6 +477,89 @@ export interface ShellArray {
+   elements: Map<string, string>;
+ }
+ 
++/**
++ * Hooks for running just-bash as the shell of a real host (an agent's Bash
++ * tool on a device with no fork): host binaries are not bash scripts.
++ */
++/**
++ * Streaming output for a top-level exec: a command whose stdout/stderr
++ * would reach the exec result unchanged writes here as it finishes (or, for
++ * a command given `ctx.stream`, chunk by chunk) instead of being buffered.
++ * `kind` is the stdout shape: "bytes" = latin1 byte string.
++ */
++export interface OutputSink {
++  write(stream: "stdout" | "stderr", data: string, kind?: "text" | "bytes"): void;
++}
++
++export interface HostShellOptions {
++  /**
++   * Bare command names resolve to registered commands (bundled or custom)
++   * before PATH, the way bash finds builtins first. Without it a real
++   * filesystem's PATH decides, and the registry is only consulted when
++   * /usr/bin is missing.
++   */
++  registryFirst?: boolean;
++  /**
++   * With registryFirst: run this invocation of a registered command as the
++   * host program on PATH instead (an option the bundled command lacks, such
++   * as `tail -f`). Literal arguments only, as written.
++   */
++  preferHost?: (name: string, args: string[]) => boolean;
++  /**
++   * `cmd &` starts a job that runs while the shell goes on (and may outlive
++   * exec()), with $!, jobs, wait and kill. Without it `cmd &` runs to
++   * completion first, which keeps a sandbox's guards around everything the
++   * script starts.
++   */
++  backgroundJobs?: boolean;
++  /**
++   * Run an executable file found on PATH or named by path. Return null to
++   * run it as a bash script instead (the default for every file).
++   */
++  runExternal?: (
++    path: string,
++    args: string[],
++    context: {
++      cwd: string;
++      env: Record<string, string>;
++      stdin: string;
++      /** See CommandContext.stream. */
++      stream?: OutputSink;
++      /** Aborted when the command's job is killed: stop the process. */
++      signal?: AbortSignal;
++    },
++  ) => Promise<ExecResult | null>;
++  /**
++   * Run a pipeline of host programs as concurrent processes (see
++   * host-pipeline.ts). Given each stage's PATH file, return null to let
++   * just-bash run the stages one by one, or a runner for the expanded
++   * arguments. stdout is the last stage's output that was not streamed.
++   */
++  runPipeline?: (paths: string[]) =>
++    | ((
++        args: string[][],
++        context: {
++          /** Per stage: where its stderr goes. */
++          stderr: HostPipelineStderr[];
++          cwd: string;
++          env: Record<string, string>;
++          stream?: OutputSink;
++          signal?: AbortSignal;
++        },
++      ) => Promise<{ stdout: string; stderr: string; exitCodes: number[] }>)
++    | null;
++}
++
++/**
++ * A host pipeline stage's stderr: the shell's stderr, merged into the stage's
++ * stdout (`2>&1`), discarded, or a file (absolute path).
++ */
++export type HostPipelineStderr =
++  | "inherit"
++  | "stdout"
++  | "null"
++  | { path: string; append: boolean };
++
+ export interface InterpreterContext {
+   state: InterpreterState;
+   fs: IFileSystem;
+@@ -523,4 +615,6 @@ export interface InterpreterContext {
+     argsJson: string,
+     abortSignal: AbortSignal,
+   ) => Promise<string>;
++  /** Host shell hooks (see HostShellOptions) */
++  host?: HostShellOptions;
+ }
+diff --git a/packages/just-bash/src/parser/expansion-parser.ts b/packages/just-bash/src/parser/expansion-parser.ts
+index 18d5f82..98ccb53 100644
+--- a/packages/just-bash/src/parser/expansion-parser.ts
++++ b/packages/just-bash/src/parser/expansion-parser.ts
+@@ -112,7 +112,8 @@ function parseParameterExpansion(
+ 
+   // Handle ${!var} indirection
+   let indirection = false;
+-  if (value[i] === "!") {
++  // ${!} and ${!:-x} are $! (last job's pid), not indirection.
++  if (value[i] === "!" && !/[}:]/.test(value[i + 1] || "")) {
+     indirection = true;
+     i++;
+   }
+diff --git a/packages/just-bash/src/types.ts b/packages/just-bash/src/types.ts
+index 7604c12..72d186e 100644
+--- a/packages/just-bash/src/types.ts
++++ b/packages/just-bash/src/types.ts
+@@ -188,6 +188,12 @@ export interface RuntimeCommandContext {
+    * actually holds UTF-8 — is the bug class this type prevents.
+    */
+   stdin: ByteString;
++  /**
++   * Set when this command's stdout and stderr go straight to a streaming
++   * exec's output. A command may write chunks here as they arrive and
++   * return empty stdout/stderr; anything it returns is written after them.
++   */
++  stream?: import("./interpreter/types.js").OutputSink;
+   /**
+    * Whether this command's direct dispatch received pipeline or redirection
+    * input, even when empty. Inherited group stdin is intentionally excluded.

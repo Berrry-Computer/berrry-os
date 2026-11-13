@@ -155,7 +155,9 @@
       else if (/\.(md|txt|html|css|sh)$/.test(filename)) m.exports = H.readFileUtf8(filename);
       else if (/\.node$/.test(filename)) m.exports = nativeAddonStub(filename);
       else {
-        var fn = H.compile(H.readFileUtf8(filename), filename);
+        // Like node, a #! line is a comment (blanked to keep line numbers).
+        var src = H.readFileUtf8(filename).replace(/^#!.*/, '');
+        var fn = H.compile(src, filename);
         fn.call(m.exports, m.exports, makeRequire(m), m, filename, dirname(filename));
       }
       m.loaded = true;

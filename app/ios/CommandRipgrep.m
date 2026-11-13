@@ -283,12 +283,23 @@ NSString *BerrryCommandStubDirectory(void) {
         [NSFileManager.defaultManager createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil];
         directory = path;
     });
-    // Recreated on every call: the system may purge tmp while the app runs.
-    for (NSString *name in @[@"rg"]) {
-        NSString *stub = [directory stringByAppendingPathComponent:name];
-        if (![NSFileManager.defaultManager fileExistsAtPath:stub]) {
+    // One stub per registered command, plus bash/sh (the Claude host runs
+    // those in-process on just-bash), so a $PATH scan finds every command:
+    // Bun.which for rg, just-bash for whatever it does not implement itself.
+    // Recreated when tmp was purged or the command set changed.
+    static NSUInteger stubbed;
+    NSArray<NSString *> *commands = commandsAsArray() ?: @[];
+    NSString *sentinel = [directory stringByAppendingPathComponent:@"rg"];
+    @synchronized (directory) {
+        if (stubbed != commands.count || ![NSFileManager.defaultManager fileExistsAtPath:sentinel]) {
             [NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
-            [NSFileManager.defaultManager createFileAtPath:stub contents:NSData.data attributes:@{NSFilePosixPermissions: @0755}];
+            for (NSString *name in [@[@"rg", @"bash", @"sh"] arrayByAddingObjectsFromArray:commands]) {
+                if (!name.length || [name containsString:@"/"]) continue;
+                NSString *stub = [directory stringByAppendingPathComponent:name];
+                if (![NSFileManager.defaultManager fileExistsAtPath:stub])
+                    [NSFileManager.defaultManager createFileAtPath:stub contents:NSData.data attributes:@{NSFilePosixPermissions: @0755}];
+            }
+            stubbed = commands.count;
         }
     }
     return directory;

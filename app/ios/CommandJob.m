@@ -197,6 +197,8 @@ static BOOL validCString(id value) {
         if (!validCString(key) || ![key length] || [key containsString:@"="] || !validCString(value)) { valid = NO; break; }
         copiedEnvironment[[key copy]] = [value copy];
     }
+    if (![NSFileManager.defaultManager isWritableFileAtPath:copiedEnvironment[@"HOME"] ?: @""])
+        copiedEnvironment[@"HOME"] = BerrryUserHome();
     // `pkg install curl` puts its CA bundle here; curl's built-in path doesn't exist on iOS.
     if (!copiedEnvironment[@"CURL_CA_BUNDLE"]) {
         NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -351,6 +353,22 @@ static BOOL validCString(id value) {
     [self closeOutputControls];
     self.exitStatus = self.cancelled ? 130 : status;
     self.finished = YES;
+}
+// On a device the inherited HOME is the app container root, where an app
+// cannot create files or directories: Claude Code failed to save its
+// credentials there and Codex exited on a missing ~/.codex. Not Documents,
+// which the Files app shows (credentials live under HOME).
+NSString *BerrryUserHome(void) {
+    static NSString *home;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *inherited = NSProcessInfo.processInfo.environment[@"HOME"] ?: NSHomeDirectory();
+        if ([NSFileManager.defaultManager isWritableFileAtPath:inherited]) { home = inherited; return; }
+        NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+        home = [support stringByAppendingPathComponent:@"home"];
+        [NSFileManager.defaultManager createDirectoryAtPath:home withIntermediateDirectories:YES attributes:nil error:nil];
+    });
+    return home;
 }
 static NSDictionary *snapshotEnvironment(void) {
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
