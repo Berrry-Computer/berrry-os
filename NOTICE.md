@@ -78,6 +78,7 @@ Notes:
 | Codex CLI 0.164.0 (ARMv7 cross build, tag `rust-v0.164.0`) | `tools/kindle/build-codex-armv7.sh` | Apache-2.0 | https://github.com/openai/codex |
 | Codex CLI 0.164.0 (codex-rs source, iOS embedded framework, experimental) | `tools/ios/fetch-codex.sh`, `tools/ios/build-codex-framework.sh`, `tools/ios/patches/codex-ios-embedded.patch` | Apache-2.0 (Codex) plus its crates.io dependencies (mostly MIT/Apache-2.0) | https://github.com/openai/codex |
 | mxc-sdk (Microsoft MXC, commit `b2112016`, a git dependency of Codex 0.164; patched for iOS) | `tools/ios/fetch-codex.sh`, `tools/ios/patches/mxc-sdk-ios.patch` | MIT | https://github.com/microsoft/mxc |
+| crossterm (openai-oss-forks/crossterm, commit `ed1cdab3`, Codex's pinned fork; patched for iOS) | `tools/ios/fetch-codex.sh`, `tools/ios/patches/crossterm-ios.patch` | MIT | https://github.com/openai-oss-forks/crossterm |
 | libgit2 1.9.0 + lg2 (holzschu/libgit2 iOS fork, source; iOS `git`/`lg2` command framework) | `tools/ios/build-lg2-framework.sh`, `tools/ios/patches/lg2-berrry.patch` | GPL-2.0 with linking exception (libgit2); CC0 (lg2 `examples/`); bundled sha1dc (MIT), llhttp (MIT), PCRE (BSD-3-Clause), xdiff (LGPL-2.1+); all in libgit2's `COPYING` | https://github.com/holzschu/libgit2 |
 | OpenSSL 3.5.9 (libcrypto only, static, linked into the iOS `lg2.framework` for libssh2) | `tools/ios/build-lg2-framework.sh` (release tarball, SHA-256 pinned) | Apache-2.0 | https://github.com/openssl/openssl |
 | libssh2 1.11.1 (static, linked into the iOS `lg2.framework` for `ssh://` remotes) | `tools/ios/build-lg2-framework.sh` (release tarball, SHA-256 pinned) | BSD-3-Clause | https://libssh2.org/ |
@@ -206,11 +207,15 @@ an iOS process backend in `codex-utils-pty` that hands every child command to
 the host's `berrry_process_*` API, an exported C entry point in the `cli`
 crate, argv/exit handling for in-process use, no `arboard` clipboard on
 iOS, and `rustls-platform-verifier` (MIT/Apache-2.0, already in Codex's
-lockfile) for TLS roots on iOS, plus a cooperative cancel flag (`berrry_codex_cancel`) for
-Ctrl-C. Codex 0.164 depends on Microsoft's mxc-sdk (MIT) by git; the script
+lockfile) for TLS roots on iOS, plus a per-run process stand-in
+(`cli/src/ios_process.c`: each in-process run gets its own fds 0-2, env, cwd,
+terminal state and Ctrl-C flag, so several run at once). Codex 0.164 depends on Microsoft's mxc-sdk (MIT) by git; the script
 clones it at the pinned commit into the ignored `build/codex-ios-mxc`, applies
 `tools/ios/patches/mxc-sdk-ios.patch` (two call sites gated off on iOS), and
-Codex's Cargo `[patch]` table points at that copy. `tools/ios/build-codex-framework.sh` packages the result as
+Codex's Cargo `[patch]` table points at that copy. The same is done for
+Codex's crossterm fork (MIT) in `build/codex-ios-crossterm` with
+`tools/ios/patches/crossterm-ios.patch` (its event reader and raw-mode state
+kept per run). `tools/ios/build-codex-framework.sh` packages the result as
 `CodexEmbedded.framework` with Codex's LICENSE and NOTICE. Cargo fetches the
 workspace's locked crates.io dependencies at build time; their licenses are
 those recorded in upstream `codex-rs/deny.toml`/`Cargo.lock` and are not yet

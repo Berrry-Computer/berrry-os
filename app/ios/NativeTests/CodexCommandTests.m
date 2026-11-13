@@ -267,4 +267,64 @@
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
     XCTAssertEqual(write(terminal.clientFD, data.bytes, data.length), (ssize_t)data.length);
 }
+
+// Two Codex TUIs at once, one per terminal (no login, so both stop at the
+// sign-in screen): each instance draws into its own terminal, input reaches
+// only its own, and Ctrl-C ends one while the other keeps running.
+- (void)testTwoCodexTuisRunConcurrently {
+    BerrryTerminalSession *first = [self terminal], *second = [self terminal];
+    [self send:@"codex\r" terminal:first];
+    [self send:@"codex\r" terminal:second];
+    NSString *one = [self read:first until:@"Sign in with ChatGPT" timeout:90];
+    NSString *two = [self read:second until:@"Sign in with ChatGPT" timeout:90];
+    XCTAssertFalse([two containsString:@"waiting for the codex"], @"%@", two);
+    XCTAssertTrue([one containsString:@"OpenAI"] && [two containsString:@"OpenAI"]);
+    for (int i = 0; i < 3; i++) { [self send:@"\x03" terminal:first]; usleep(300000); }
+    [self read:first until:@"\r\n$ " timeout:15];
+    // The second still runs: a key redraws its screen (the selection moves).
+    [self readAvailable:second seconds:1]; // drain
+    [self send:@"\x1b[B" terminal:second];
+    NSString *moved = [self readAvailable:second seconds:3];
+    XCTAssertTrue(moved.length > 0, @"second codex stopped drawing");
+    XCTAssertFalse([moved containsString:@"$ "], @"%@", moved);
+    for (int i = 0; i < 3; i++) { [self send:@"\x03" terminal:second]; usleep(300000); }
+    [self read:second until:@"\r\n$ " timeout:15];
+    [self send:@"echo both-done\r" terminal:first];
+    [self read:first until:@"both-done\r\n" timeout:5];
+    [first stop]; close(first.clientFD);
+    [second stop]; close(second.clientFD);
+}
+
+- (NSString *)readAvailable:(BerrryTerminalSession *)terminal seconds:(NSTimeInterval)seconds {
+    NSMutableData *data = [NSMutableData data];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while (deadline.timeIntervalSinceNow > 0) {
+        [terminal pump];
+        char bytes[4096]; ssize_t count;
+        while ((count = read(terminal.clientFD, bytes, sizeof(bytes))) > 0) [data appendBytes:bytes length:count];
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    }
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+// Bare `codex` (the TUI) with the device's own CODEX_HOME, started in plain
+// Documents and in the workdir checkout: what it draws in 30s, and whether
+// Ctrl-C gets the shell back. Opt-in: TEST_RUNNER_BERRRY_CODEX_TUI_PROBE=1.
+- (void)testCodexTuiStartsInWorkdir {
+    if (![NSProcessInfo.processInfo.environment[@"BERRRY_CODEX_TUI_PROBE"] length]) XCTSkip(@"set TEST_RUNNER_BERRRY_CODEX_TUI_PROBE=1");
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    for (NSString *dir in @[documents, [documents stringByAppendingPathComponent:@"berry-os"]]) {
+        BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:dir];
+        [self read:terminal until:@"\r\n$ " timeout:5];
+        [self send:@"codex\r" terminal:terminal];
+        CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+        NSString *screen = [self read:terminal until:@"\u2192never-matches\u2190" timeout:30];
+        NSLog(@"codex tui in %@: %lu chars in %.1fs:\n%@", dir.lastPathComponent, (unsigned long)screen.length,
+              CFAbsoluteTimeGetCurrent() - t0, [screen substringFromIndex:screen.length > 3000 ? screen.length - 3000 : 0]);
+        for (int i = 0; i < 3; i++) { [self send:@"\x03" terminal:terminal]; usleep(500000); }
+        NSString *after = [self read:terminal until:@"\r\n$ " timeout:15];
+        NSLog(@"codex tui in %@ after ctrl-c: shell back=%d", dir.lastPathComponent, [after containsString:@"$ "]);
+        XCTAssertTrue(screen.length > 200, @"codex drew nothing in %@", dir);
+    }
+}
 @end

@@ -49,11 +49,18 @@ static dispatch_queue_t commandQueue(void) {
     return queue;
 }
 
-static dispatch_queue_t embeddedQueue(void) {
-    static dispatch_queue_t queue;
+// One run at a time per agent (claude, codex, fx each keep process globals),
+// but different agents run side by side: a codex in one tab never waits for a
+// claude in another, and an agent can spawn a different one as a child.
+static dispatch_semaphore_t agentLock(NSString *name) {
+    static NSMutableDictionary<NSString *, dispatch_semaphore_t> *locks;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ queue = dispatch_queue_create("com.berrry.embedded-agents", DISPATCH_QUEUE_SERIAL); });
-    return queue;
+    dispatch_once(&once, ^{ locks = [NSMutableDictionary new]; });
+    @synchronized (locks) {
+        dispatch_semaphore_t lock = locks[name];
+        if (!lock) locks[name] = lock = dispatch_semaphore_create(1);
+        return lock;
+    }
 }
 
 @implementation BerrryCommandJob
@@ -152,6 +159,13 @@ static BOOL validCString(id value) {
     }
     return [self create:nil arguments:arguments stages:nil directory:directory environment:environment columns:columns rows:rows charge:NULL context:NULL runner:runner cancel:cancel isolated:NO error:error];
 }
++ (instancetype)startConcurrentEmbeddedArguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment columns:(int)columns rows:(int)rows runner:(BerrryEmbeddedCommand)runner cancel:(dispatch_block_t)cancel error:(NSError **)error {
+    if (!runner) {
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:EINVAL userInfo:nil];
+        return nil;
+    }
+    return [self create:nil arguments:arguments stages:nil directory:directory environment:environment columns:columns rows:rows charge:NULL context:NULL runner:runner cancel:cancel isolated:YES error:error];
+}
 + (instancetype)startIsolatedArguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment runner:(BerrryEmbeddedCommand)runner error:(NSError **)error {
     return [self startIsolatedArguments:arguments directory:directory environment:environment columns:80 rows:24 runner:runner error:error];
 }
@@ -233,21 +247,24 @@ static BOOL validCString(id value) {
     command = [command copy]; directory = [directory copy];
     dispatch_group_enter(job->_completion);
     if (runner) {
-        dispatch_block_t launch = ^{
-            NSThread *thread = [[NSThread alloc] initWithBlock:^{ @autoreleasepool {
-                berrry_check_terminal_off_main("embedded command");
-                [job runEmbedded];
-                dispatch_group_leave(job->_completion);
-            } }];
-            thread.stackSize = 8 * 1024 * 1024;
-            thread.name = @"Berrry embedded agent";
-            [thread start];
-        };
-        if (isolated) launch();
-        else dispatch_async(embeddedQueue(), ^{
-            launch();
-            [job waitUntilFinished]; // Serialize agent globals, not child commands.
-        });
+        NSString *name = job->_arguments.firstObject.lastPathComponent ?: @"";
+        dispatch_semaphore_t lock = isolated ? nil : agentLock(name);
+        NSThread *thread = [[NSThread alloc] initWithBlock:^{ @autoreleasepool {
+            berrry_check_terminal_off_main("embedded command");
+            // Waiting stays cancellable: Ctrl-C ends a queued run at once
+            // (runEmbedded sees cancelled and never calls the runner).
+            BOOL held = !lock || dispatch_semaphore_wait(lock, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC)) == 0;
+            if (!held) dprintf(job->_errors[1], "%s: waiting for the %s already running in another tab (Ctrl-C to give up)\n",
+                               name.UTF8String, name.UTF8String);
+            while (!held && !job.cancelled)
+                held = dispatch_semaphore_wait(lock, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC)) == 0;
+            [job runEmbedded];
+            if (held && lock) dispatch_semaphore_signal(lock);
+            dispatch_group_leave(job->_completion);
+        } }];
+        thread.stackSize = 8 * 1024 * 1024;
+        thread.name = @"Berrry embedded agent";
+        [thread start];
         return job;
     }
     dispatch_async(commandQueue(), ^{ @autoreleasepool {

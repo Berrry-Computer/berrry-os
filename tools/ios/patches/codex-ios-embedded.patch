@@ -1,8 +1,18 @@
 diff --git a/codex-rs/Cargo.toml b/codex-rs/Cargo.toml
-index 520b9418ee..a036690ab4 100644
+index 520b9418ee..e90ca8c78b 100644
 --- a/codex-rs/Cargo.toml
 +++ b/codex-rs/Cargo.toml
-@@ -669,5 +669,9 @@ tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev
+@@ -662,12 +662,18 @@ opt-level = 0
+ [patch.crates-io]
+ # Uncomment to debug local changes.
+ # ratatui = { path = "../../ratatui" }
+-crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "ed1cdab335221515706178d68495bba2aed1924f" }
++# Berrry iOS: this fork rev with per-run state for in-process Codex runs
++# (tools/ios/fetch-codex.sh, tools/ios/patches/crossterm-ios.patch).
++crossterm = { path = "../../codex-ios-crossterm" }
+ tokio-tungstenite = { git = "https://github.com/openai-oss-forks/tokio-tungstenite", rev = "0e5b2d73aa18dd9f0a50ee9ff199d5aef7594186" }
+ tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "4fffad30fe373adbdcffab9545e9e9bf4f2fc19f" }
+ 
  # Uncomment to debug local changes.
  # rmcp = { path = "../../rust-sdk/crates/rmcp" }
  
@@ -26,44 +36,90 @@ index fad5169ffa..2c819aea9d 100644
  [target.'cfg(windows)'.dependencies]
  codex-windows-sandbox = { workspace = true }
 diff --git a/codex-rs/arg0/src/lib.rs b/codex-rs/arg0/src/lib.rs
-index 2af8624b65..7d0ed9ece1 100644
+index 2af8624b65..3a440ab571 100644
 --- a/codex-rs/arg0/src/lib.rs
 +++ b/codex-rs/arg0/src/lib.rs
-@@ -18,6 +18,46 @@ use codex_windows_sandbox::CODEX_WINDOWS_SANDBOX_ARG1;
+@@ -18,6 +18,92 @@ use codex_windows_sandbox::CODEX_WINDOWS_SANDBOX_ARG1;
  use std::os::unix::fs::symlink;
  use tempfile::TempDir;
  
 +/// Argument vector for embedded hosts (Berrry OS on iOS), where Codex runs
-+/// in-process and `std::env::args_os()` is the host app's argv.
-+static EMBEDDED_ARGS: std::sync::Mutex<Option<Vec<OsString>>> = std::sync::Mutex::new(None);
++/// in-process and `std::env::args_os()` is the host app's argv. Several runs
++/// can be live at once, so it is kept per run ([`embedded_instance`]).
++static EMBEDDED_ARGS: std::sync::Mutex<Vec<(u64, Vec<OsString>)>> = std::sync::Mutex::new(Vec::new());
++
++#[cfg(target_os = "ios")]
++unsafe extern "C" {
++    fn berrry_codex_instance_id() -> u64;
++    fn berrry_codex_instance_cancelled() -> std::os::raw::c_int;
++}
++
++/// The embedded run the calling thread belongs to (iOS host; 0 elsewhere).
++/// Threads inherit it from the thread that spawned them.
++pub fn embedded_instance() -> u64 {
++    #[cfg(target_os = "ios")]
++    return unsafe { berrry_codex_instance_id() };
++    #[cfg(not(target_os = "ios"))]
++    0
++}
 +
 +pub fn set_embedded_args(args: Option<Vec<OsString>>) {
-+    if let Ok(mut slot) = EMBEDDED_ARGS.lock() {
-+        *slot = args;
++    let instance = embedded_instance();
++    if let Ok(mut slots) = EMBEDDED_ARGS.lock() {
++        slots.retain(|(id, _)| *id != instance);
++        if let Some(args) = args {
++            slots.push((instance, args));
++        }
 +    }
 +}
 +
 +/// The invocation's argv: the embedded override when set, else the process argv.
 +pub fn args_os() -> Vec<OsString> {
-+    if let Ok(slot) = EMBEDDED_ARGS.lock()
-+        && let Some(args) = slot.as_ref()
++    let instance = embedded_instance();
++    if let Ok(slots) = EMBEDDED_ARGS.lock()
++        && let Some((_, args)) = slots.iter().find(|(id, _)| *id == instance)
 +    {
 +        return args.clone();
 +    }
 +    std::env::args_os().collect()
 +}
 +
-+/// Cooperative cancel for embedded hosts (Ctrl-C in the Berrry terminal).
-+/// The host sets it while an invocation runs; the entry point then drops the
-+/// main future and returns exit status 130.
-+static EMBEDDED_CANCELLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-+
-+pub fn set_embedded_cancelled(cancelled: bool) {
-+    EMBEDDED_CANCELLED.store(cancelled, std::sync::atomic::Ordering::SeqCst);
++/// Cooperative cancel for embedded hosts (Ctrl-C in the Berrry terminal), per
++/// run: the entry point then drops the main future and returns status 130.
++pub fn embedded_cancelled() -> bool {
++    #[cfg(target_os = "ios")]
++    return unsafe { berrry_codex_instance_cancelled() != 0 };
++    #[cfg(not(target_os = "ios"))]
++    false
 +}
 +
-+pub fn embedded_cancelled() -> bool {
-+    EMBEDDED_CANCELLED.load(std::sync::atomic::Ordering::SeqCst)
++/// State that is process-wide in a normal Codex process but must be one per
++/// run when several runs share the process (the iOS host): each run gets its
++/// own `T`, created on first use and kept for the life of the process (a few
++/// bytes per run). Elsewhere there is exactly one.
++pub struct InstanceLocal<T: 'static> {
++    values: std::sync::Mutex<Vec<(u64, &'static T)>>,
++    init: fn() -> T,
++}
++
++impl<T: Send + Sync + 'static> InstanceLocal<T> {
++    pub const fn new(init: fn() -> T) -> Self {
++        Self { values: std::sync::Mutex::new(Vec::new()), init }
++    }
++}
++
++impl<T: Send + Sync + 'static> std::ops::Deref for InstanceLocal<T> {
++    type Target = T;
++    fn deref(&self) -> &T {
++        let instance = embedded_instance();
++        let mut values = self.values.lock().unwrap_or_else(|poison| poison.into_inner());
++        if let Some((_, value)) = values.iter().find(|(id, _)| *id == instance) {
++            return value;
++        }
++        let value: &'static T = Box::leak(Box::new((self.init)()));
++        values.push((instance, value));
++        value
++    }
 +}
 +
 +#[cfg(target_os = "ios")]
@@ -76,7 +132,7 @@ index 2af8624b65..7d0ed9ece1 100644
  const APPLY_PATCH_ARG0: &str = "apply_patch";
  const MISSPELLED_APPLY_PATCH_ARG0: &str = "applypatch";
  const LOCK_FILENAME: &str = ".lock";
-@@ -62,7 +102,7 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+@@ -62,7 +148,7 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
      #[cfg(target_os = "linux")]
      codex_utils_pty::init_spawn_helper(std::env::args_os());
      // Determine if we were invoked via the special alias.
@@ -85,7 +141,7 @@ index 2af8624b65..7d0ed9ece1 100644
      let argv0 = args.next().unwrap_or_default();
      let exe_name = Path::new(&argv0)
          .file_name()
-@@ -99,14 +139,14 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+@@ -99,14 +185,14 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
                  let mut stderr = std::io::stderr();
                  let cwd = match codex_utils_absolute_path::AbsolutePathBuf::current_dir() {
                      Ok(cwd) => cwd,
@@ -102,7 +158,7 @@ index 2af8624b65..7d0ed9ece1 100644
                  };
                  let cwd = cwd.into();
                  match runtime.block_on(codex_apply_patch::apply_patch(
-@@ -126,13 +166,17 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+@@ -126,13 +212,17 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
                  1
              }
          };
@@ -121,7 +177,7 @@ index 2af8624b65..7d0ed9ece1 100644
      let (path_entry_guard, updated_path_env_var) = prepare_path_env_var_with_aliases(
          InstallContext::current(),
          std::env::var_os("PATH"),
-@@ -210,11 +254,7 @@ where
+@@ -210,11 +300,7 @@ where
          .stack_size(THREAD_STACK_SIZE_BYTES)
          .spawn(move || {
              let runtime = build_runtime()?;
@@ -134,7 +190,7 @@ index 2af8624b65..7d0ed9ece1 100644
          })?;
      match handle.join() {
          Ok(result) => result,
-@@ -222,6 +262,58 @@ where
+@@ -222,6 +308,58 @@ where
      }
  }
  
@@ -211,37 +267,38 @@ index cad79b2cb2..1389dcb536 100644
  app_test_support = { workspace = true }
  assert_cmd = { workspace = true }
 diff --git a/codex-rs/cli/build.rs b/codex-rs/cli/build.rs
-index abccc48bb6..478c4c9a9d 100644
+index abccc48bb6..ef554aa041 100644
 --- a/codex-rs/cli/build.rs
 +++ b/codex-rs/cli/build.rs
 @@ -2,4 +2,16 @@ fn main() {
      if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
          println!("cargo:rustc-link-arg=-ObjC");
      }
-+    // Berrry OS: the in-process terminal stand-in (see src/ios_terminal.c). It
-+    // must be force-loaded so its isatty/termios/ioctl win over libSystem's for
++    // Berrry OS: the per-run process stand-in (see src/ios_process.c). It
++    // must be force-loaded so its libc definitions win over libSystem's for
 +    // every crate linked into the image.
 +    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
-+        println!("cargo:rerun-if-changed=src/ios_terminal.c");
++        println!("cargo:rerun-if-changed=src/ios_process.c");
 +        cc::Build::new()
-+            .file("src/ios_terminal.c")
++            .file("src/ios_process.c")
 +            .cargo_metadata(false)
-+            .compile("berrry_ios_terminal");
++            .compile("berrry_ios_process");
 +        let out = std::env::var("OUT_DIR").unwrap_or_default();
-+        println!("cargo:rustc-link-arg-bins=-Wl,-force_load,{out}/libberrry_ios_terminal.a");
++        println!("cargo:rustc-link-arg-bins=-Wl,-force_load,{out}/libberrry_ios_process.a");
 +    }
  }
 diff --git a/codex-rs/cli/src/ios_embedded.rs b/codex-rs/cli/src/ios_embedded.rs
 new file mode 100644
-index 0000000000..5d7bb57394
+index 0000000000..b973e1055e
 --- /dev/null
 +++ b/codex-rs/cli/src/ios_embedded.rs
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,161 @@
 +//! In-process entry point for Berrry OS on iOS. iOS has no child processes,
-+//! so the host app loads this crate as a framework and calls
-+//! [`berrry_codex_run`] on a dedicated thread with exact argv/envp/cwd and
-+//! three borrowed descriptors. Runs are serialized: process-wide stdio, env
-+//! and cwd are swapped in for the duration of one invocation and restored.
++//! so the host app loads this crate as a framework and runs each Codex
++//! invocation on a thread of its own through `berrry_codex_run_instance`
++//! (src/ios_process.c). Runs are concurrent: each is an instance with its own
++//! fds 0-2, environment and cwd, kept per thread by that file's libc
++//! stand-ins, so nothing process-wide is swapped here.
 +//! `std::process::exit` is patched to unwind with the exit code on iOS.
 +
 +use std::ffi::CStr;
@@ -251,9 +308,6 @@ index 0000000000..5d7bb57394
 +use std::os::raw::c_int;
 +use std::os::unix::ffi::OsStrExt;
 +use std::os::unix::ffi::OsStringExt;
-+use std::sync::Mutex;
-+
-+static RUN_LOCK: Mutex<()> = Mutex::new(());
 +
 +unsafe fn c_strings(list: *const *const c_char, count: Option<usize>) -> Vec<Vec<u8>> {
 +    let mut out = Vec::new();
@@ -288,70 +342,14 @@ index 0000000000..5d7bb57394
 +    codex_utils_pty::ios::set_process_api(api);
 +}
 +
-+/// Cooperative cancel (Ctrl-C) for the current [`berrry_codex_run`]. The host
-+/// sets it while a run is active and clears it before and after each run; a
-+/// set flag drops the run's main future and the run returns 130.
++/// Codex's main for the calling thread's instance (set up by
++/// `berrry_codex_run_instance`). Returns the exit status.
 +#[unsafe(no_mangle)]
-+pub extern "C" fn berrry_codex_cancel(cancelled: c_int) {
-+    codex_arg0::set_embedded_cancelled(cancelled != 0);
-+}
-+
-+fn process_cwd() -> Option<std::path::PathBuf> {
-+    // A fresh thread has no per-thread directory, so this is the process cwd.
-+    std::thread::spawn(|| std::env::current_dir().ok())
-+        .join()
-+        .ok()
-+        .flatten()
-+}
-+
-+/// Run one Codex CLI invocation. Returns its exit status.
-+#[unsafe(no_mangle)]
-+pub unsafe extern "C" fn berrry_codex_run(
-+    argc: c_int,
-+    argv: *const *const c_char,
-+    envp: *const *const c_char,
-+    cwd: *const c_char,
-+    input: c_int,
-+    output: c_int,
-+    errors: c_int,
-+) -> c_int {
-+    let _guard = RUN_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
++pub unsafe extern "C" fn berrry_codex_main(argc: c_int, argv: *const *const c_char) -> c_int {
 +    let args: Vec<OsString> = unsafe { c_strings(argv, Some(argc.max(0) as usize)) }
 +        .into_iter()
 +        .map(OsString::from_vec)
 +        .collect();
-+    let env = unsafe { c_strings(envp, None) };
-+
-+    // Job environment over the app environment; remember what to restore.
-+    let mut restore_env: Vec<(OsString, Option<OsString>)> = Vec::new();
-+    for entry in env {
-+        let Some(split) = entry.iter().position(|byte| *byte == b'=') else {
-+            continue;
-+        };
-+        if split == 0 {
-+            continue;
-+        }
-+        let key = OsString::from_vec(entry[..split].to_vec());
-+        let value = OsString::from_vec(entry[split + 1..].to_vec());
-+        restore_env.push((key.clone(), std::env::var_os(&key)));
-+        unsafe { std::env::set_var(&key, &value) };
-+    }
-+
-+    let saved_cwd = process_cwd();
-+    if !cwd.is_null() {
-+        let dir = std::ffi::OsStr::from_bytes(unsafe { CStr::from_ptr(cwd) }.to_bytes());
-+        let _ = std::env::set_current_dir(dir);
-+    }
-+
-+    let _ = std::io::stdout().flush();
-+    let _ = std::io::stderr().flush();
-+    let saved = unsafe { [libc::dup(0), libc::dup(1), libc::dup(2)] };
-+    unsafe {
-+        libc::dup2(input, 0);
-+        libc::dup2(output, 1);
-+        libc::dup2(errors, 2);
-+    }
-+
 +    codex_arg0::set_embedded_args(Some(args));
 +    let result = std::panic::catch_unwind(super::main);
 +    codex_arg0::set_embedded_args(None);
@@ -367,26 +365,8 @@ index 0000000000..5d7bb57394
 +            Err(_) => 101, // a real panic; the hook already printed it
 +        },
 +    };
-+
 +    let _ = std::io::stdout().flush();
 +    let _ = std::io::stderr().flush();
-+    for (fd, copy) in saved.into_iter().enumerate() {
-+        if copy >= 0 {
-+            unsafe {
-+                libc::dup2(copy, fd as c_int);
-+                libc::close(copy);
-+            }
-+        }
-+    }
-+    if let Some(dir) = saved_cwd {
-+        let _ = std::env::set_current_dir(dir);
-+    }
-+    for (key, value) in restore_env.into_iter().rev() {
-+        match value {
-+            Some(value) => unsafe { std::env::set_var(&key, value) },
-+            None => unsafe { std::env::remove_var(&key) },
-+        }
-+    }
 +    status
 +}
 +
@@ -474,104 +454,303 @@ index 0000000000..5d7bb57394
 +        code
 +    })
 +}
-diff --git a/codex-rs/cli/src/ios_terminal.c b/codex-rs/cli/src/ios_terminal.c
+diff --git a/codex-rs/cli/src/ios_process.c b/codex-rs/cli/src/ios_process.c
 new file mode 100644
-index 0000000000..ffc37c0085
+index 0000000000..4e0b84650f
 --- /dev/null
-+++ b/codex-rs/cli/src/ios_terminal.c
-@@ -0,0 +1,106 @@
-+// Terminal stand-in for the interactive TUI on iOS (Berrry OS). The app runs
-+// Codex in-process with fds 0/1/2 swapped to the terminal job's pipes; there is
-+// no PTY. While the host reports that the current run belongs to its human
-+// terminal (berrry_codex_terminal), these definitions make fds 0-2 look like
-+// that terminal to everything linked into this image (Rust std is_terminal,
-+// crossterm via rustix): isatty is true, tcgetattr/tcsetattr keep one termios
-+// per run and report raw/cooked to the host, and TIOCGWINSZ is the host's live
-+// size. Other fds, and every call while no terminal run is active, go to
-+// libSystem. The definitions are hidden: they bind only inside this image, and
-+// the app keeps libSystem's. Resize arrives as SIGWINCH raised by the host.
++++ b/codex-rs/cli/src/ios_process.c
+@@ -0,0 +1,511 @@
++// Process stand-in for Codex on iOS (Berrry OS). iOS has no child processes,
++// so the app runs every Codex invocation in-process, several at once (one per
++// terminal tab). Each run is an "instance" with its own fds 0-2, environment,
++// working directory, terminal state and Ctrl-C flag. The libc calls below are
++// defined hidden: they bind only inside this image, ahead of libSystem's, so
++// everything linked into Codex (Rust std, tokio/mio, crossterm via rustix,
++// sqlite) sees the instance of the calling thread while the app keeps
++// libSystem's. Threads inherit the instance from the thread that creates them
++// (pthread_create below); a thread with no instance gets libSystem unchanged.
++//
++//   fds 0-2   read/write/poll/kevent/fcntl/... go to the instance's descriptors
++//   terminal  isatty/termios/TIOCGWINSZ answer for the host's terminal while
++//             the host says fds 0-2 are one (BerrryCodexHost.terminal)
++//   env       getenv/setenv/unsetenv/putenv/_NSGetEnviron use the instance's
++//   cwd       per-thread directories (pthread_fchdir_np); chdir moves the
++//             calling thread and the directory later threads start in
++//
++// Resize arrives as SIGWINCH raised by the host (process-wide; every TUI
++// re-reads its own size).
++#include <crt_externs.h>
 +#include <dlfcn.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <pthread.h>
 +#include <stdarg.h>
++#include <stdatomic.h>
++#include <stdint.h>
++#include <stdlib.h>
 +#include <string.h>
++#include <sys/event.h>
 +#include <sys/ioctl.h>
++#include <sys/stat.h>
++#include <sys/uio.h>
 +#include <termios.h>
 +#include <unistd.h>
 +
 +#define HIDDEN __attribute__((visibility("hidden")))
++#define EXPORT __attribute__((visibility("default"), used))
 +
-+typedef int (*TerminalHook)(int *columns, int *rows);
-+typedef void (*RawHook)(int raw);
++int pthread_fchdir_np(int fd);
++
++typedef struct {
++    void *context;
++    // Nonzero while fds 0-2 are the human terminal; fills its live size.
++    int (*terminal)(void *context, int *columns, int *rows);
++    // tcsetattr on that terminal: raw (no ICANON) or cooked line discipline.
++    void (*raw)(void *context, int raw);
++    // Ctrl-C: nonzero once the run should stop (polled every 100 ms).
++    int (*cancelled)(void *context);
++    // The last thread of the instance is gone: the host may drop context.
++    void (*release)(void *context);
++} BerrryCodexHost;
++
++typedef struct Instance {
++    atomic_long refs;
++    uint64_t id;
++    BerrryCodexHost host;
++    int ended; // the run returned; leftover threads see /dev/null, no terminal
++    int fds[3], cwd;
++    pthread_mutex_t lock; // env, termios, ended
++    char **environ;
++    size_t count, capacity;
++    void **garbage; // replaced strings/arrays: getenv results stay valid
++    size_t garbageCount, garbageCapacity;
++    struct termios termios;
++} Instance;
++
++static __thread Instance *current;
++static pthread_key_t threadKey;
++static pthread_once_t threadKeyOnce = PTHREAD_ONCE_INIT;
 +
 +static void *libsystem(const char *name) {
 +    static void *handle;
 +    if (!handle) handle = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_NOLOAD);
 +    return handle ? dlsym(handle, name) : NULL;
 +}
++// real_NAME: libSystem's NAME (same signature as the stand-in here).
++#define REAL(name) \
++    static __typeof__(&name) real_##name; \
++    if (!real_##name) real_##name = (__typeof__(&name))libsystem(#name)
 +
-+static struct termios state;
-+static int state_run;
++static void retain(Instance *instance) { atomic_fetch_add(&instance->refs, 1); }
 +
-+// Nonzero run serial while the current run is attached to the human terminal.
-+static int terminal_run(int fd, int *columns, int *rows) {
-+    static TerminalHook hook;
-+    if (fd < 0 || fd > 2) return 0;
-+    if (!hook) hook = (TerminalHook)dlsym(RTLD_DEFAULT, "berrry_codex_terminal");
-+    int c = 80, r = 24;
-+    int run = hook ? hook(&c, &r) : 0;
++static void release(Instance *instance) {
++    if (!instance || atomic_fetch_sub(&instance->refs, 1) != 1) return;
++    if (instance->host.release) instance->host.release(instance->host.context);
++    for (int i = 0; i < 3; i++) close(instance->fds[i]);
++    if (instance->cwd >= 0) close(instance->cwd);
++    for (size_t i = 0; i < instance->count; i++) free(instance->environ[i]);
++    free(instance->environ);
++    for (size_t i = 0; i < instance->garbageCount; i++) free(instance->garbage[i]);
++    free(instance->garbage);
++    pthread_mutex_destroy(&instance->lock);
++    free(instance);
++}
++
++// Threads that end with pthread_exit (not just a returning start routine)
++// still drop their reference.
++static void threadExit(void *instance) { release(instance); }
++static void makeThreadKey(void) { pthread_key_create(&threadKey, threadExit); }
++
++static void enter(Instance *instance) {
++    pthread_once(&threadKeyOnce, makeThreadKey);
++    current = instance;
++    pthread_setspecific(threadKey, instance);
++    if (instance->cwd >= 0) pthread_fchdir_np(instance->cwd);
++}
++
++typedef struct { void *(*start)(void *); void *argument; Instance *instance; } Start;
++
++static void *trampoline(void *pointer) {
++    Start start = *(Start *)pointer;
++    free(pointer);
++    enter(start.instance); // the reference taken by pthread_create
++    return start.start(start.argument);
++}
++
++HIDDEN int pthread_create(pthread_t *thread, const pthread_attr_t *attributes,
++                          void *(*routine)(void *), void *argument) {
++    REAL(pthread_create);
++    Instance *instance = current;
++    if (!instance) return real_pthread_create(thread, attributes, routine, argument);
++    Start *start = malloc(sizeof *start);
++    if (!start) return EAGAIN;
++    *start = (Start){routine, argument, instance};
++    retain(instance);
++    int error = real_pthread_create(thread, attributes, trampoline, start);
++    if (error) { free(start); release(instance); }
++    return error;
++}
++
++// ---- descriptors 0-2 ------------------------------------------------------
++
++static int mapped(int fd) {
++    Instance *instance = current;
++    return instance && fd >= 0 && fd <= 2 ? instance->fds[fd] : fd;
++}
++
++HIDDEN ssize_t read(int fd, void *buffer, size_t length) {
++    REAL(read);
++    return real_read(mapped(fd), buffer, length);
++}
++HIDDEN ssize_t write(int fd, const void *buffer, size_t length) {
++    REAL(write);
++    return real_write(mapped(fd), buffer, length);
++}
++HIDDEN ssize_t readv(int fd, const struct iovec *vector, int count) {
++    REAL(readv);
++    return real_readv(mapped(fd), vector, count);
++}
++HIDDEN ssize_t writev(int fd, const struct iovec *vector, int count) {
++    REAL(writev);
++    return real_writev(mapped(fd), vector, count);
++}
++HIDDEN int fstat(int fd, struct stat *info) {
++    REAL(fstat);
++    return real_fstat(mapped(fd), info);
++}
++HIDDEN int fsync(int fd) {
++    REAL(fsync);
++    return real_fsync(mapped(fd));
++}
++HIDDEN int dup(int fd) {
++    REAL(dup);
++    return real_dup(mapped(fd));
++}
++HIDDEN int dup2(int fd, int target) {
++    REAL(dup2);
++    // The app's own fds 0-2 are not the instance's to replace.
++    if (current && target >= 0 && target <= 2) { errno = EBADF; return -1; }
++    return real_dup2(mapped(fd), target);
++}
++HIDDEN int close(int fd) {
++    REAL(close);
++    if (current && fd >= 0 && fd <= 2) return 0;
++    return real_close(fd);
++}
++HIDDEN int fcntl(int fd, int command, ...) {
++    REAL(fcntl);
++    va_list list;
++    va_start(list, command);
++    void *argument = va_arg(list, void *); // int or pointer: one 8-byte slot either way
++    va_end(list);
++    return real_fcntl(mapped(fd), command, argument);
++}
++
++HIDDEN int poll(struct pollfd *fds, nfds_t count, int timeout) {
++    REAL(poll);
++    Instance *instance = current;
++    if (!instance) return real_poll(fds, count, timeout);
++    int saved[count ? count : 1];
++    for (nfds_t i = 0; i < count; i++) { saved[i] = fds[i].fd; fds[i].fd = mapped(fds[i].fd); }
++    int result = real_poll(fds, count, timeout);
++    int error = errno;
++    for (nfds_t i = 0; i < count; i++) fds[i].fd = saved[i];
++    errno = error;
++    return result;
++}
++
++// mio registers fd 0 for readability; events come back by udata (its token).
++HIDDEN int kevent(int queue, const struct kevent *changes, int changeCount,
++                  struct kevent *events, int eventCount, const struct timespec *timeout) {
++    REAL(kevent);
++    Instance *instance = current;
++    int remap = 0;
++    for (int i = 0; instance && i < changeCount; i++)
++        if ((changes[i].filter == EVFILT_READ || changes[i].filter == EVFILT_WRITE) && changes[i].ident <= 2) remap = 1;
++    if (!remap) return real_kevent(queue, changes, changeCount, events, eventCount, timeout);
++    struct kevent *copy = malloc(sizeof *copy * changeCount);
++    if (!copy) { errno = ENOMEM; return -1; }
++    memcpy(copy, changes, sizeof *copy * changeCount);
++    for (int i = 0; i < changeCount; i++)
++        if ((copy[i].filter == EVFILT_READ || copy[i].filter == EVFILT_WRITE) && copy[i].ident <= 2)
++            copy[i].ident = (uintptr_t)mapped((int)copy[i].ident);
++    int result = real_kevent(queue, copy, changeCount, events, eventCount, timeout);
++    int error = errno;
++    free(copy);
++    errno = error;
++    return result;
++}
++
++// ---- terminal -------------------------------------------------------------
++
++static void cookedTermios(struct termios *state) {
++    memset(state, 0, sizeof *state);
++    state->c_iflag = BRKINT | ICRNL | IXON | IXANY | IMAXBEL | IUTF8;
++    state->c_oflag = OPOST | ONLCR;
++    state->c_cflag = CREAD | CS8 | HUPCL;
++    state->c_lflag = ECHOKE | ECHOE | ECHOK | ECHO | ECHOCTL | ISIG | ICANON | IEXTEN | PENDIN;
++    const cc_t defaults[] = {[VEOF] = 4, [VEOL] = 0xff, [VEOL2] = 0xff, [VERASE] = 0x7f,
++        [VWERASE] = 23, [VKILL] = 21, [VREPRINT] = 18, [VINTR] = 3, [VQUIT] = 0x1c,
++        [VSUSP] = 26, [VDSUSP] = 25, [VSTART] = 17, [VSTOP] = 19, [VLNEXT] = 22,
++        [VDISCARD] = 15, [VMIN] = 1, [VTIME] = 0, [VSTATUS] = 20};
++    memcpy(state->c_cc, defaults, sizeof defaults);
++    state->c_ispeed = state->c_ospeed = B38400;
++}
++
++// The instance when fds 0-2 are the host's terminal, with its size.
++static Instance *terminalOf(int fd, int *columns, int *rows) {
++    Instance *instance = current;
++    if (!instance || fd < 0 || fd > 2 || !instance->host.terminal) return NULL;
++    int c = 80, r = 24, yes;
++    pthread_mutex_lock(&instance->lock);
++    yes = !instance->ended && instance->host.terminal(instance->host.context, &c, &r);
++    pthread_mutex_unlock(&instance->lock);
 +    if (columns) *columns = c;
 +    if (rows) *rows = r;
-+    if (run && run != state_run) { // a new run starts on a sane cooked line
-+        memset(&state, 0, sizeof state);
-+        state.c_iflag = BRKINT | ICRNL | IXON | IXANY | IMAXBEL | IUTF8;
-+        state.c_oflag = OPOST | ONLCR;
-+        state.c_cflag = CREAD | CS8 | HUPCL;
-+        state.c_lflag = ECHOKE | ECHOE | ECHOK | ECHO | ECHOCTL | ISIG | ICANON | IEXTEN | PENDIN;
-+        const cc_t defaults[] = {[VEOF] = 4, [VEOL] = 0xff, [VEOL2] = 0xff, [VERASE] = 0x7f,
-+            [VWERASE] = 23, [VKILL] = 21, [VREPRINT] = 18, [VINTR] = 3, [VQUIT] = 0x1c,
-+            [VSUSP] = 26, [VDSUSP] = 25, [VSTART] = 17, [VSTOP] = 19, [VLNEXT] = 22,
-+            [VDISCARD] = 15, [VMIN] = 1, [VTIME] = 0, [VSTATUS] = 20};
-+        memcpy(state.c_cc, defaults, sizeof defaults);
-+        state.c_ispeed = state.c_ospeed = B38400;
-+        state_run = run;
-+    }
-+    return run;
++    return yes ? instance : NULL;
 +}
 +
 +HIDDEN int isatty(int fd) {
-+    static int (*real)(int);
-+    if (terminal_run(fd, NULL, NULL)) return 1;
-+    if (!real) real = (int (*)(int))libsystem("isatty");
-+    return real ? real(fd) : 0;
++    REAL(isatty);
++    if (terminalOf(fd, NULL, NULL)) return 1;
++    return real_isatty(mapped(fd));
 +}
 +
 +HIDDEN int tcgetattr(int fd, struct termios *termios) {
-+    static int (*real)(int, struct termios *);
-+    if (terminal_run(fd, NULL, NULL)) { *termios = state; return 0; }
-+    if (!real) real = (int (*)(int, struct termios *))libsystem("tcgetattr");
-+    return real ? real(fd, termios) : -1;
++    REAL(tcgetattr);
++    Instance *instance = terminalOf(fd, NULL, NULL);
++    if (instance) {
++        pthread_mutex_lock(&instance->lock);
++        *termios = instance->termios;
++        pthread_mutex_unlock(&instance->lock);
++        return 0;
++    }
++    return real_tcgetattr(mapped(fd), termios);
 +}
 +
 +HIDDEN int tcsetattr(int fd, int action, const struct termios *termios) {
-+    static int (*real)(int, int, const struct termios *);
-+    static RawHook raw;
-+    if (terminal_run(fd, NULL, NULL)) {
-+        state = *termios;
-+        if (!raw) raw = (RawHook)dlsym(RTLD_DEFAULT, "berrry_codex_terminal_raw");
-+        if (raw) raw(!(state.c_lflag & ICANON));
++    REAL(tcsetattr);
++    Instance *instance = terminalOf(fd, NULL, NULL);
++    if (instance) {
++        pthread_mutex_lock(&instance->lock);
++        instance->termios = *termios;
++        if (!instance->ended && instance->host.raw)
++            instance->host.raw(instance->host.context, !(termios->c_lflag & ICANON));
++        pthread_mutex_unlock(&instance->lock);
 +        return 0;
 +    }
-+    if (!real) real = (int (*)(int, int, const struct termios *))libsystem("tcsetattr");
-+    return real ? real(fd, action, termios) : -1;
++    return real_tcsetattr(mapped(fd), action, termios);
 +}
 +
 +HIDDEN int ioctl(int fd, unsigned long request, ...) {
-+    static int (*real)(int, unsigned long, ...);
++    REAL(ioctl);
 +    va_list list;
 +    va_start(list, request);
 +    void *argument = va_arg(list, void *); // every request used here takes a pointer
 +    va_end(list);
 +    int columns, rows;
-+    if (terminal_run(fd, &columns, &rows)) {
++    if (terminalOf(fd, &columns, &rows)) {
 +        if (request == TIOCGWINSZ) {
 +            struct winsize *size = argument;
 +            memset(size, 0, sizeof *size);
@@ -583,8 +762,214 @@ index 0000000000..ffc37c0085
 +            return tcsetattr(fd, TCSANOW, argument);
 +        if (request == TIOCSWINSZ) return 0;
 +    }
-+    if (!real) real = (int (*)(int, unsigned long, ...))libsystem("ioctl");
-+    return real ? real(fd, request, argument) : -1;
++    return real_ioctl(mapped(fd), request, argument);
++}
++
++// ---- environment ----------------------------------------------------------
++
++static void discard(Instance *instance, void *pointer) {
++    if (instance->garbageCount == instance->garbageCapacity) {
++        size_t capacity = instance->garbageCapacity ? instance->garbageCapacity * 2 : 16;
++        void **grown = realloc(instance->garbage, capacity * sizeof *grown);
++        if (!grown) return; // leak rather than free a string a caller may hold
++        instance->garbage = grown; instance->garbageCapacity = capacity;
++    }
++    instance->garbage[instance->garbageCount++] = pointer;
++}
++
++static ssize_t findVariable(Instance *instance, const char *name, size_t length) {
++    for (size_t i = 0; i < instance->count; i++)
++        if (!strncmp(instance->environ[i], name, length) && instance->environ[i][length] == '=') return (ssize_t)i;
++    return -1;
++}
++
++// Takes entry ("NAME=value", malloc'd). Called with the lock held.
++static int putEntry(Instance *instance, char *entry, size_t nameLength) {
++    ssize_t index = findVariable(instance, entry, nameLength);
++    if (index >= 0) { discard(instance, instance->environ[index]); instance->environ[index] = entry; return 0; }
++    if (instance->count + 1 >= instance->capacity) {
++        size_t capacity = instance->capacity ? instance->capacity * 2 : 64;
++        char **grown = malloc(capacity * sizeof *grown);
++        if (!grown) { free(entry); errno = ENOMEM; return -1; }
++        memcpy(grown, instance->environ, instance->count * sizeof *grown);
++        if (instance->environ) discard(instance, instance->environ); // _NSGetEnviron readers
++        instance->environ = grown; instance->capacity = capacity;
++    }
++    instance->environ[instance->count++] = entry;
++    instance->environ[instance->count] = NULL;
++    return 0;
++}
++
++static int validName(const char *name) { return name && *name && !strchr(name, '='); }
++
++HIDDEN char *getenv(const char *name) {
++    REAL(getenv);
++    Instance *instance = current;
++    if (!instance) return real_getenv(name);
++    if (!name) return NULL;
++    pthread_mutex_lock(&instance->lock);
++    ssize_t index = findVariable(instance, name, strlen(name));
++    char *value = index >= 0 ? instance->environ[index] + strlen(name) + 1 : NULL;
++    pthread_mutex_unlock(&instance->lock);
++    return value;
++}
++
++HIDDEN int setenv(const char *name, const char *value, int overwrite) {
++    REAL(setenv);
++    Instance *instance = current;
++    if (!instance) return real_setenv(name, value, overwrite);
++    if (!validName(name)) { errno = EINVAL; return -1; }
++    size_t length = strlen(name);
++    pthread_mutex_lock(&instance->lock);
++    int result = 0;
++    if (overwrite || findVariable(instance, name, length) < 0) {
++        char *entry = malloc(length + strlen(value) + 2);
++        if (!entry) { errno = ENOMEM; result = -1; }
++        else {
++            memcpy(entry, name, length); entry[length] = '=';
++            strcpy(entry + length + 1, value);
++            result = putEntry(instance, entry, length);
++        }
++    }
++    pthread_mutex_unlock(&instance->lock);
++    return result;
++}
++
++HIDDEN int unsetenv(const char *name) {
++    REAL(unsetenv);
++    Instance *instance = current;
++    if (!instance) return real_unsetenv(name);
++    if (!validName(name)) { errno = EINVAL; return -1; }
++    pthread_mutex_lock(&instance->lock);
++    ssize_t index = findVariable(instance, name, strlen(name));
++    if (index >= 0) {
++        discard(instance, instance->environ[index]);
++        memmove(&instance->environ[index], &instance->environ[index + 1],
++                (instance->count - index) * sizeof *instance->environ); // keeps the NULL
++        instance->count--;
++    }
++    pthread_mutex_unlock(&instance->lock);
++    return 0;
++}
++
++HIDDEN int putenv(char *string) {
++    REAL(putenv);
++    Instance *instance = current;
++    if (!instance) return real_putenv(string);
++    char *equals = string ? strchr(string, '=') : NULL;
++    if (!equals || equals == string) { errno = EINVAL; return -1; }
++    char *entry = strdup(string); // a copy: the instance owns its strings
++    if (!entry) { errno = ENOMEM; return -1; }
++    pthread_mutex_lock(&instance->lock);
++    int result = putEntry(instance, entry, (size_t)(equals - string));
++    pthread_mutex_unlock(&instance->lock);
++    return result;
++}
++
++// Rust's std::env::vars() reads *_NSGetEnviron() under its own env lock.
++HIDDEN char ***_NSGetEnviron(void) {
++    REAL(_NSGetEnviron);
++    Instance *instance = current;
++    return instance ? &instance->environ : real__NSGetEnviron();
++}
++
++// ---- working directory ----------------------------------------------------
++
++static int moveTo(Instance *instance, int directory) {
++    if (pthread_fchdir_np(directory)) { int error = errno; close(directory); errno = error; return -1; }
++    pthread_mutex_lock(&instance->lock);
++    int old = instance->cwd;
++    instance->cwd = directory;
++    pthread_mutex_unlock(&instance->lock);
++    if (old >= 0) close(old);
++    return 0;
++}
++
++HIDDEN int chdir(const char *path) {
++    REAL(chdir);
++    Instance *instance = current;
++    if (!instance) return real_chdir(path);
++    int directory = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++    return directory < 0 ? -1 : moveTo(instance, directory);
++}
++
++HIDDEN int fchdir(int fd) {
++    REAL(fchdir);
++    Instance *instance = current;
++    if (!instance) return real_fchdir(fd);
++    int directory = fcntl(fd, F_DUPFD_CLOEXEC, 3);
++    return directory < 0 ? -1 : moveTo(instance, directory);
++}
++
++// ---- instances ------------------------------------------------------------
++
++// The Rust side of a run (ios_embedded.rs): Codex's main for this thread's instance.
++extern int berrry_codex_main(int argc, const char *const *argv);
++
++static int ownedCopy(int fd) {
++    int copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
++    if (copy >= 0) fcntl(copy, F_SETNOSIGPIPE, 1);
++    return copy;
++}
++
++// Run one Codex CLI invocation on the calling thread as a new instance.
++// Returns its exit status. input/output/errors and host.context are borrowed
++// for the run; host.release is called once no thread of it is left.
++EXPORT int berrry_codex_run_instance(int argc, const char *const *argv, const char *const *envp,
++                                     const char *cwd, int input, int output, int errors,
++                                     const BerrryCodexHost *host) {
++    static atomic_ullong serial;
++    Instance *instance = calloc(1, sizeof *instance);
++    if (!instance) return 126;
++    atomic_init(&instance->refs, 1);
++    instance->id = atomic_fetch_add(&serial, 1) + 1;
++    if (host) instance->host = *host;
++    pthread_mutex_init(&instance->lock, NULL);
++    cookedTermios(&instance->termios);
++    int sources[3] = {input, output, errors};
++    for (int i = 0; i < 3; i++) instance->fds[i] = ownedCopy(sources[i]);
++    instance->cwd = open(cwd && *cwd ? cwd : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++    for (size_t i = 0; envp && envp[i]; i++) {
++        const char *equals = strchr(envp[i], '=');
++        char *entry = equals && equals != envp[i] ? strdup(envp[i]) : NULL;
++        if (entry) putEntry(instance, entry, (size_t)(equals - envp[i]));
++    }
++    if (!instance->environ) putEntry(instance, strdup("BERRRY_CODEX=1"), 12);
++    if (instance->fds[0] < 0 || instance->fds[1] < 0 || instance->fds[2] < 0 || instance->cwd < 0 || !instance->environ) {
++        instance->host.release = NULL; // the caller still owns context: nothing ran
++        release(instance);
++        return 126;
++    }
++    Instance *outer = current;
++    enter(instance);
++    int status = berrry_codex_main(argc, argv);
++
++    // Threads the run left behind keep the instance, but not the host's
++    // streams: they now read EOF and write to /dev/null, and stop seeing a
++    // terminal, so the host can drain the job and finish.
++    pthread_mutex_lock(&instance->lock);
++    instance->ended = 1;
++    pthread_mutex_unlock(&instance->lock);
++    int null = open("/dev/null", O_RDWR | O_CLOEXEC);
++    for (int i = 0; i < 3 && null >= 0; i++) dup2(null, instance->fds[i]); // ours, not 0-2: not refused
++    if (null >= 0) { REAL(close); real_close(null); }
++    current = outer;
++    pthread_setspecific(threadKey, outer);
++    release(instance);
++    return status;
++}
++
++// The host context of the calling thread's run (NULL outside one): valid while
++// that thread runs, since the thread holds a reference.
++EXPORT void *berrry_codex_current_context(void) {
++    return current ? current->host.context : NULL;
++}
++
++// For the Rust side (codex_arg0): this thread's run.
++HIDDEN uint64_t berrry_codex_instance_id(void) { return current ? current->id : 0; }
++HIDDEN int berrry_codex_instance_cancelled(void) {
++    Instance *instance = current;
++    return instance && instance->host.cancelled && instance->host.cancelled(instance->host.context);
 +}
 diff --git a/codex-rs/cli/src/login.rs b/codex-rs/cli/src/login.rs
 index b6836c33ef..aff6fc707c 100644
@@ -1246,10 +1631,22 @@ index 17eee61566..f751c7bd14 100644
      result: Result<String, arboard::Error>,
      deadline: Instant,
 diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
-index 147ff230b0..043bcd6cdc 100644
+index 147ff230b0..2a3689c222 100644
 --- a/codex-rs/tui/src/lib.rs
 +++ b/codex-rs/tui/src/lib.rs
-@@ -2349,7 +2349,7 @@ async fn load_config_or_exit_with_fallback_cwd(
+@@ -1211,6 +1211,11 @@ async fn run_ratatui_app(
+     let backend_id = crate::backend_id::BackendId::new();
+     let uses_remote_workspace = app_server_target.uses_remote_workspace();
+     let workload_identity_selected = is_workload_identity_selected();
++    // Berrry iOS: Codex runs in-process, so a second launch finds the
++    // first one's report hooks still installed; keep them.
++    #[cfg(target_os = "ios")]
++    let _ = color_eyre::install();
++    #[cfg(not(target_os = "ios"))]
+     color_eyre::install()?;
+ 
+     tooltips::announcement::prewarm(initial_config.http_client_factory());
+@@ -2349,7 +2354,7 @@ async fn load_config_or_exit_with_fallback_cwd(
              if let Some(worktree) = worktree {
                  worktree.report_startup_failure();
              }
@@ -1258,7 +1655,7 @@ index 147ff230b0..043bcd6cdc 100644
          }
      }
  }
-@@ -2424,7 +2424,7 @@ async fn load_bootstrap_config_or_exit(
+@@ -2424,7 +2429,7 @@ async fn load_bootstrap_config_or_exit(
              } else {
                  eprintln!("Error loading config.toml: {err}");
              }
@@ -1267,6 +1664,119 @@ index 147ff230b0..043bcd6cdc 100644
          }
      }
  }
+diff --git a/codex-rs/tui/src/terminal_program_status.rs b/codex-rs/tui/src/terminal_program_status.rs
+index 427b47d81d..54841bbe8f 100644
+--- a/codex-rs/tui/src/terminal_program_status.rs
++++ b/codex-rs/tui/src/terminal_program_status.rs
+@@ -18,7 +18,12 @@ use codex_terminal_detection::terminal_info;
+ use crossterm::Command;
+ use ratatui::crossterm::execute;
+ 
++#[cfg(not(target_os = "ios"))]
+ static SESSION_STATUS_STATE: SessionStatusState = SessionStatusState::new();
++// Berrry iOS: several Codex runs share the process, one terminal each.
++#[cfg(target_os = "ios")]
++static SESSION_STATUS_STATE: codex_arg0::InstanceLocal<SessionStatusState> =
++    codex_arg0::InstanceLocal::new(SessionStatusState::new);
+ static TERMINAL_PROGRAM_STATUS_SUPPORT: OnceLock<TerminalProgramStatusSupport> = OnceLock::new();
+ 
+ struct SessionStatusState {
+diff --git a/codex-rs/tui/src/tui.rs b/codex-rs/tui/src/tui.rs
+index 2a573f1e97..b332cb3325 100644
+--- a/codex-rs/tui/src/tui.rs
++++ b/codex-rs/tui/src/tui.rs
+@@ -3,10 +3,16 @@ use std::future::Future;
+ use std::io;
+ use std::io::IsTerminal;
+ use std::io::Result;
++#[cfg(not(target_os = "ios"))]
+ use std::io::Stdout;
+ use std::io::Write;
+ use std::io::stdin;
++#[cfg(not(target_os = "ios"))]
+ use std::io::stdout;
++#[cfg(target_os = "ios")]
++use self::instance_stdout::Stdout;
++#[cfg(target_os = "ios")]
++use self::instance_stdout::stdout;
+ use std::panic;
+ use std::pin::Pin;
+ use std::sync::Arc;
+@@ -470,7 +476,7 @@ pub(crate) fn init() -> Result<InitializedTerminal> {
+     if !stdin().is_terminal() {
+         return Err(std::io::Error::other("stdin is not a terminal"));
+     }
+-    if !stdout().is_terminal() {
++    if !std::io::stdout().is_terminal() {
+         return Err(std::io::Error::other("stdout is not a terminal"));
+     }
+     let mut restore_guard = TerminalInitializationGuard { active: true };
+@@ -1581,3 +1587,49 @@ fn ensure_virtual_terminal_processing() -> Result<()> {
+ fn ensure_virtual_terminal_processing() -> Result<()> {
+     Ok(())
+ }
++
++/// Berrry iOS: std's stdout buffer is one per process, and several Codex runs
++/// share the process (one terminal each). A partial frame buffered by one run
++/// could be flushed by another run's thread, into that run's terminal. The
++/// renderer writes through this instead: one buffer per run, written to fd 1
++/// (the run's own, see cli/src/ios_process.c) by the run that filled it.
++#[cfg(target_os = "ios")]
++mod instance_stdout {
++    use std::io;
++    use std::io::Write;
++    use std::sync::Mutex;
++
++    static BUFFER: codex_arg0::InstanceLocal<Mutex<Vec<u8>>> =
++        codex_arg0::InstanceLocal::new(|| Mutex::new(Vec::new()));
++
++    pub struct Stdout;
++
++    pub fn stdout() -> Stdout {
++        Stdout
++    }
++
++    fn drain(buffer: &mut Vec<u8>) -> io::Result<()> {
++        let mut out = std::mem::ManuallyDrop::new(unsafe {
++            <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(1)
++        });
++        let result = out.write_all(buffer);
++        buffer.clear();
++        result
++    }
++
++    impl Write for Stdout {
++        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
++            let mut buffer = BUFFER.lock().unwrap_or_else(|poison| poison.into_inner());
++            buffer.extend_from_slice(data);
++            if buffer.len() >= 16 * 1024 {
++                drain(&mut buffer)?;
++            }
++            Ok(data.len())
++        }
++
++        fn flush(&mut self) -> io::Result<()> {
++            let mut buffer = BUFFER.lock().unwrap_or_else(|poison| poison.into_inner());
++            drain(&mut buffer)
++        }
++    }
++}
+diff --git a/codex-rs/tui/src/tui/alternate_screen.rs b/codex-rs/tui/src/tui/alternate_screen.rs
+index 2313da69df..5dd645751f 100644
+--- a/codex-rs/tui/src/tui/alternate_screen.rs
++++ b/codex-rs/tui/src/tui/alternate_screen.rs
+@@ -27,6 +27,11 @@ use super::keyboard_modes;
+ use super::tmux::MouseCapture;
+ 
+ // Panic and exit cleanup cannot borrow Tui. Track the actual screen independently of its owner.
++// Berrry iOS: several Codex runs share the process, one terminal each.
++#[cfg(target_os = "ios")]
++pub(super) static ALTERNATE_SCREEN: codex_arg0::InstanceLocal<AlternateScreen> =
++    codex_arg0::InstanceLocal::new(AlternateScreen::default);
++#[cfg(not(target_os = "ios"))]
+ pub(super) static ALTERNATE_SCREEN: AlternateScreen = AlternateScreen {
+     active: AtomicBool::new(/*v*/ false),
+     mouse_active: AtomicBool::new(/*v*/ false),
 diff --git a/codex-rs/utils/pty/src/ios.rs b/codex-rs/utils/pty/src/ios.rs
 new file mode 100644
 index 0000000000..b87dcfc8fe

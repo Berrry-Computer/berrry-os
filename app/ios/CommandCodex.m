@@ -12,42 +12,61 @@
 #include <stdio.h>
 #include <unistd.h>
 
-typedef int (*CodexRun)(int, const char *const *, const char *const *, const char *, int, int, int);
+// Mirrors BerrryCodexHost in the Codex patch (cli/src/ios_process.c).
+typedef struct {
+    void *context;
+    int (*terminal)(void *context, int *columns, int *rows);
+    void (*raw)(void *context, int raw);
+    int (*cancelled)(void *context);
+    void (*release)(void *context);
+} BerrryCodexHost;
+typedef int (*CodexRun)(int, const char *const *, const char *const *, const char *, int, int, int, const BerrryCodexHost *);
+typedef void *(*CodexCurrentContext)(void);
 typedef void (*CodexConfigure)(const BerrryProcessAPI *);
 typedef int (*CodexProbe)(int, const char *const *, const char *const *, const char *, int);
-typedef void (*CodexCancel)(int);
 
 @interface BerrryCodexLibrary : NSObject
 @property(nonatomic) CodexRun run;
 @property(nonatomic) CodexConfigure configure;
 @property(nonatomic) CodexProbe probe;
-@property(nonatomic) CodexCancel cancel; // optional: older frameworks lack it
 @property(nonatomic, copy) NSString *failure;
 @end
 @implementation BerrryCodexLibrary
 @end
 
-static BerrryCommandJob *activeCodexJob;
-static BerrryCodexLibrary *activeCodexLibrary; // the active run's, for Ctrl-C
-static int activeTerminalRun; // nonzero while the active run owns the human terminal
+// One Codex invocation: the host context of its instance in the framework,
+// which keeps it (retained) until the last thread of the run is gone. Codex
+// runs are concurrent: each has its own fds 0-2, env, cwd and terminal state
+// there, so nothing here is process-wide.
+@interface BerrryCodexRun : NSObject
+@property(atomic, weak) BerrryCommandJob *job;
+@property(nonatomic) BOOL terminal; // the run owns the human terminal (the TUI)
+@end
+@implementation BerrryCodexRun
+@end
 
-// Looked up by the framework's terminal stand-in (cli/src/ios_terminal.c in
-// the Codex patch): fds 0-2 are this terminal while a nonzero run is returned.
-__attribute__((visibility("default"), used))
-int berrry_codex_terminal(int *columns, int *rows) {
-    @synchronized (BerrryCodexLibrary.class) {
-        if (!activeCodexJob || !activeTerminalRun) return 0;
-        [activeCodexJob getColumns:columns rows:rows];
-        return activeTerminalRun;
+// Called on Codex's threads (often without an autorelease pool).
+static int codexRunTerminal(void *context, int *columns, int *rows) {
+    @autoreleasepool {
+        BerrryCodexRun *run = (__bridge BerrryCodexRun *)context;
+        BerrryCommandJob *job = run.terminal ? run.job : nil;
+        if (!job) return 0;
+        [job getColumns:columns rows:rows];
+        return 1;
     }
 }
-// tcsetattr on the stand-in: raw (no ICANON) or cooked line discipline.
-__attribute__((visibility("default"), used))
-void berrry_codex_terminal_raw(int raw) {
-    @synchronized (BerrryCodexLibrary.class) {
-        if (activeTerminalRun) activeCodexJob.rawTerminalInput = raw != 0;
+static void codexRunRaw(void *context, int raw) {
+    @autoreleasepool { ((__bridge BerrryCodexRun *)context).job.rawTerminalInput = raw != 0; }
+}
+static int codexRunCancelled(void *context) {
+    @autoreleasepool {
+        BerrryCommandJob *job = ((__bridge BerrryCodexRun *)context).job;
+        return !job || job.cancelled;
     }
 }
+static void codexRunRelease(void *context) { CFRelease(context); }
+
+static _Atomic(CodexCurrentContext) currentContext; // set once the framework loads
 
 BOOL BerrryCodexArgumentsUseTerminal(NSArray<NSString *> *arguments) {
     // The interactive TUI: no subcommand (optionally a prompt), resume, fork or
@@ -111,8 +130,10 @@ BerrryCommandJob *BerrryStartShellScript(NSString *script, NSString *directory,
 static int codexStartChild(int argc, const char *const *argv, const char *const *envp,
                            const char *cwd, BerrryProcess *result) {
     int columns = 80, rows = 24;
-    BerrryCommandJob *parent;
-    @synchronized (BerrryCodexLibrary.class) { parent = activeCodexJob; }
+    BerrryCommandJob *parent = nil;
+    CodexCurrentContext current = currentContext;
+    void *context = current ? current() : NULL; // the calling thread's run
+    if (context) @autoreleasepool { parent = ((__bridge BerrryCodexRun *)context).job; }
     [parent getColumns:&columns rows:&rows];
     int error;
     if (argc == 3 && !strcmp(argv[0], "sh") && !strcmp(argv[1], "-c")) {
@@ -141,10 +162,8 @@ static NSString *frameworkPath(NSBundle *bundle) {
             stringByAppendingPathComponent:@"CodexEmbedded.framework/CodexEmbedded"];
 }
 
-// The Rust runtime is never unloaded. Configure/run are serialized by the
-// embedded-agent queue (and a lock inside the framework). The first dlopen
-// takes a while, so it has a lock of its own: Ctrl-C and resize take only
-// the class lock, which is never held across it.
+// The Rust runtime is never unloaded. The first dlopen takes a while; the
+// lock only makes concurrent first runs share one load.
 static BerrryCodexLibrary *loadLibrary(NSString *path) {
     static NSMutableDictionary<NSString *, BerrryCodexLibrary *> *libraries;
     static NSObject *loading;
@@ -158,13 +177,14 @@ static BerrryCodexLibrary *loadLibrary(NSString *path) {
             const char *detail = dlerror();
             library.failure = detail ? [NSString stringWithUTF8String:detail] : @"Cannot load Codex framework";
         } else {
-            library.run = (CodexRun)dlsym(handle, "berrry_codex_run");
+            library.run = (CodexRun)dlsym(handle, "berrry_codex_run_instance");
             library.configure = (CodexConfigure)dlsym(handle, "berrry_codex_set_process_api");
             library.probe = (CodexProbe)dlsym(handle, "berrry_codex_exec_probe");
-            library.cancel = (CodexCancel)dlsym(handle, "berrry_codex_cancel");
-            if (!library.run || !library.configure || !library.probe)
+            CodexCurrentContext current = (CodexCurrentContext)dlsym(handle, "berrry_codex_current_context");
+            if (!library.run || !library.configure || !library.probe || !current)
                 library.failure = @"Codex framework does not provide the embedded ABI";
             else {
+                currentContext = current;
                 BerrryProcessAPI api = {codexStartChild, berrry_process_cancel, berrry_process_wait};
                 library.configure(&api); // copied by the framework
             }
@@ -219,16 +239,13 @@ static void freeCStrings(CStrings strings) {
     free(strings.argv); free(strings.envp);
 }
 
-// berrry_codex_run dup2s its descriptors over the process's fds 0-2 for the
-// whole run, so every other thread's writes to fd 1/2 (the engine's printf,
-// UIKit's os_log mirror under Xcode) land in the job's sockets too. Only the
-// terminal pump drains those; a pump thread that logs while one is full
-// blocks on its own drain and the whole app freezes. So Codex gets pipes,
-// read here into memory (up to a cap) and forwarded as the sockets accept
-// it: a write to fd 1/2 never blocks. The app's own stdio FILEs move to
-// copies of the original fds for the run, keeping its logs off the screen.
+// Codex writes fds 1/2 through Rust's process-wide stdout/stderr locks; a run
+// blocked on a full job socket (a terminal that is not draining) would stall
+// every other run's output behind it. So each run gets pipes, read here into
+// memory (up to a cap) and forwarded as the sockets accept it: a write to
+// fd 1/2 never blocks.
 typedef struct { int in, out, flags; char *buffer; size_t length, capacity; } CodexRelayStream;
-typedef struct { CodexRelayStream streams[2]; int savedFiles[2]; pthread_t thread; } CodexRelay;
+typedef struct { CodexRelayStream streams[2]; pthread_t thread; } CodexRelay;
 enum { kCodexRelayLimit = 16 << 20 };
 
 static void *codexRelayLoop(void *argument) {
@@ -264,12 +281,6 @@ static void *codexRelayLoop(void *argument) {
     }
 }
 
-static void moveFile(FILE *file, int fd, int *saved) {
-    flockfile(file); fflush(file);
-    *saved = file->_file; file->_file = fd;
-    funlockfile(file);
-}
-
 // Returns NO (and changes nothing) when the pipes cannot be made.
 static BOOL startCodexRelay(CodexRelay *relay, int output, int errors, int fds[2]) {
     int sinks[2] = {output, errors}, pipes[2][2];
@@ -288,13 +299,12 @@ static BOOL startCodexRelay(CodexRelay *relay, int output, int errors, int fds[2
         for (int i = 0; i < 2; i++) { close(pipes[i][0]); close(pipes[i][1]); fcntl(sinks[i], F_SETFL, relay->streams[i].flags); }
         return NO;
     }
-    moveFile(stdout, dup(STDOUT_FILENO), &relay->savedFiles[0]);
-    moveFile(stderr, dup(STDERR_FILENO), &relay->savedFiles[1]);
     return YES;
 }
 
-// After the run (fds 0-2 restored): EOF on both pipes ends the relay once it
-// has forwarded everything; the pump keeps reading until the job's streams drain.
+// After the run (the framework has dropped its copies of the pipes): EOF on
+// both ends the relay once it has forwarded everything; the pump keeps
+// reading until the job's streams drain.
 static void finishCodexRelay(CodexRelay *relay, int fds[2]) {
     close(fds[0]); close(fds[1]);
     pthread_join(relay->thread, NULL);
@@ -302,9 +312,6 @@ static void finishCodexRelay(CodexRelay *relay, int fds[2]) {
         fcntl(relay->streams[i].out, F_SETFL, relay->streams[i].flags);
         free(relay->streams[i].buffer);
     }
-    int moved[2];
-    moveFile(stdout, relay->savedFiles[0], &moved[0]); close(moved[0]);
-    moveFile(stderr, relay->savedFiles[1], &moved[1]); close(moved[1]);
 }
 
 BOOL BerrryParseCodexCommand(NSString *command, NSArray<NSString *> **arguments, NSError **error) {
@@ -319,59 +326,30 @@ BerrryCommandJob *BerrryStartCodexCommandWithSize(NSArray<NSString *> *arguments
     NSString *path = frameworkPath(bundle);
     if (!path || ![NSFileManager.defaultManager fileExistsAtPath:path])
         return fail(error, ENOENT, @"Codex is not bundled with this build");
-    return [BerrryCommandJob startEmbeddedArguments:arguments directory:directory environment:environment columns:columns rows:rows runner:^int(BerrryCommandJob *job, NSArray<NSString *> *argvStrings, int input, int output, int errors) {
+    return [BerrryCommandJob startConcurrentEmbeddedArguments:arguments directory:directory environment:environment columns:columns rows:rows runner:^int(BerrryCommandJob *job, NSArray<NSString *> *argvStrings, int input, int output, int errors) {
         if (job.cancelled) return 130;
         BerrryCodexLibrary *library = loadLibrary(path);
         if (library.failure) { dprintf(errors, "codex: %s\n", library.failure.UTF8String); return 126; }
         BOOL terminal = BerrryCodexArgumentsUseTerminal(argvStrings);
         if (terminal) argvStrings = BerrryCodexNoDaemonArguments(argvStrings);
         CStrings strings = cStrings(argvStrings, codexEnvironment(job.environment, terminal));
-        static int runs;
-        if (terminal) {
-            // crossterm learns about a resize from SIGWINCH (signal-hook); with
-            // no handler installed the signal is ignored.
-            __weak BerrryCommandJob *weakJob = job;
-            job.resizeHandler = ^{
-                BOOL active;
-                @synchronized (BerrryCodexLibrary.class) { active = activeTerminalRun && activeCodexJob == weakJob; }
-                if (active) kill(getpid(), SIGWINCH);
-            };
-        }
-        // One run at a time (the framework also locks inside run): a queued job
-        // must not become the active one, or move stdio, under a running one.
-        static pthread_mutex_t runLock = PTHREAD_MUTEX_INITIALIZER;
-        pthread_mutex_lock(&runLock);
-        // The cancel flag is process-wide; it only changes under this lock and
-        // only for the active job, so a late Ctrl-C cannot leak into the next run.
-        @synchronized (BerrryCodexLibrary.class) {
-            activeCodexJob = job;
-            activeCodexLibrary = library;
-            activeTerminalRun = terminal ? (runs = runs % 1000000 + 1) : 0;
-            if (library.cancel) library.cancel(job.cancelled ? 1 : 0);
-        }
+        BerrryCodexRun *run = [BerrryCodexRun new];
+        run.job = job; run.terminal = terminal;
+        // crossterm learns about a resize from SIGWINCH (signal-hook); it is
+        // process-wide, so every running TUI re-reads its own size.
+        if (terminal) job.resizeHandler = ^{ kill(getpid(), SIGWINCH); };
+        BerrryCodexHost host = {(__bridge_retained void *)run, codexRunTerminal, codexRunRaw, codexRunCancelled, codexRunRelease};
         CodexRelay relay; int relayed[2];
         BOOL relaying = startCodexRelay(&relay, output, errors, relayed);
+        // Ctrl-C reaches the run through host.cancelled (job.cancelled, polled).
         int status = library.run((int)argvStrings.count, (const char *const *)strings.argv,
                                  (const char *const *)strings.envp, job.workingDirectory.fileSystemRepresentation,
-                                 input, relaying ? relayed[0] : output, relaying ? relayed[1] : errors);
+                                 input, relaying ? relayed[0] : output, relaying ? relayed[1] : errors, &host);
         if (relaying) finishCodexRelay(&relay, relayed);
-        @synchronized (BerrryCodexLibrary.class) {
-            activeCodexJob = nil; activeCodexLibrary = nil; activeTerminalRun = 0;
-            if (library.cancel) library.cancel(0);
-        }
-        pthread_mutex_unlock(&runLock);
         job.resizeHandler = nil; job.rawTerminalInput = NO;
         freeCStrings(strings);
         return status;
-    } cancel:^{
-        // Ctrl-C: Codex drops its main future and the run returns 130. Codex
-        // polls the flag every 100 ms (codex_arg0::set_embedded_cancelled).
-        // The active run's library: a cancel never waits on a first load (a
-        // job cancelled before its run starts is seen through job.cancelled).
-        @synchronized (BerrryCodexLibrary.class) {
-            if (activeCodexJob && activeCodexLibrary.cancel) activeCodexLibrary.cancel(1);
-        }
-    } error:error];
+    } cancel:nil error:error];
 }
 
 NSString *BerrryCodexExecProbe(NSArray<NSString *> *arguments, NSString *directory,

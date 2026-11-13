@@ -189,24 +189,33 @@ static NSString *canonicalPath(NSString *path) {
     __block int firstHooks = 0, queuedHooks = 0, nextHooks = 0;
     __block BOOL queuedRan = NO;
     XCTestExpectation *started = [self expectationWithDescription:@"First agent owns runtime"];
-    BerrryCommandJob *first = [BerrryCommandJob startEmbeddedArguments:@[@"first"] directory:NSTemporaryDirectory() environment:@{} runner:^int(BerrryCommandJob *job, NSArray *args, int input, int output, int errors) {
+    BerrryCommandJob *first = [BerrryCommandJob startEmbeddedArguments:@[@"agent"] directory:NSTemporaryDirectory() environment:@{} runner:^int(BerrryCommandJob *job, NSArray *args, int input, int output, int errors) {
         [started fulfill];
         while (!job.cancelled) usleep(1000);
         return 130;
     } cancel:^{ firstHooks++; } error:nil];
     [self waitForExpectations:@[started] timeout:3];
-    BerrryCommandJob *queued = [BerrryCommandJob startEmbeddedArguments:@[@"queued"] directory:NSTemporaryDirectory() environment:@{} runner:^int(BerrryCommandJob *job, NSArray *args, int input, int output, int errors) {
+    BerrryCommandJob *queued = [BerrryCommandJob startEmbeddedArguments:@[@"agent"] directory:NSTemporaryDirectory() environment:@{} runner:^int(BerrryCommandJob *job, NSArray *args, int input, int output, int errors) {
         queuedRan = YES; return 0;
     } cancel:^{ queuedHooks++; } error:nil];
+    // A different agent does not wait for this one.
+    BerrryCommandJob *other = [BerrryCommandJob startEmbeddedArguments:@[@"other"] directory:NSTemporaryDirectory() environment:@{} runner:^int(BerrryCommandJob *job, NSArray *args, int input, int output, int errors) {
+        return 7;
+    } cancel:nil error:nil];
+    [self pumpUntil:^BOOL { return other.finished; } timeout:3];
+    XCTAssertTrue(other.finished); XCTAssertEqual(other.exitStatus, 7);
+    // Ctrl-C on a queued run ends it without waiting for the owner.
     [queued cancel];
+    [self pumpUntil:^BOOL { return queued.finished; } timeout:3];
+    XCTAssertTrue(queued.finished); XCTAssertFalse(first.finished);
     XCTAssertFalse(first.cancelled); XCTAssertEqual(firstHooks, 0); XCTAssertEqual(queuedHooks, 0);
     [first cancel];
-    [self pumpUntil:^BOOL { return first.finished && queued.finished; } timeout:3];
+    [self pumpUntil:^BOOL { return first.finished; } timeout:3];
     XCTAssertTrue(first.finished && queued.finished);
     XCTAssertEqual(first.exitStatus, 130); XCTAssertEqual(queued.exitStatus, 130);
     XCTAssertFalse(queuedRan); XCTAssertEqual(firstHooks, 1); XCTAssertEqual(queuedHooks, 0);
     XCTestExpectation *nextStarted = [self expectationWithDescription:@"Next agent owns runtime"];
-    BerrryCommandJob *next = [BerrryCommandJob startEmbeddedArguments:@[@"next"] directory:NSTemporaryDirectory() environment:@{} runner:^int(BerrryCommandJob *job, NSArray *args, int input, int output, int errors) {
+    BerrryCommandJob *next = [BerrryCommandJob startEmbeddedArguments:@[@"agent"] directory:NSTemporaryDirectory() environment:@{} runner:^int(BerrryCommandJob *job, NSArray *args, int input, int output, int errors) {
         [nextStarted fulfill];
         while (!job.cancelled) usleep(1000);
         return 130;

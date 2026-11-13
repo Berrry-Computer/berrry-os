@@ -1549,8 +1549,9 @@ dlopened the same way as Fx.
 - Opt-out: remove the framework dependency in `app/ios/project.yml`. With
   the framework absent, `codex` prints "Codex is not bundled with this build"
   and CodexCommandTests skip.
-- App side (`app/ios/CommandCodex.m`): `berrry_codex_run(argc, argv, envp,
-  cwd, in, out, err)` runs in an embedded job. `CODEX_HOME` defaults to
+- App side (`app/ios/CommandCodex.m`): `berrry_codex_run_instance(argc, argv,
+  envp, cwd, in, out, err, host)` runs in an embedded job, any number at once
+  (see "Concurrent agents" below). `CODEX_HOME` defaults to
   `$HOME/.codex`, or `Library/Application Support/codex` when that can't be
   created (on a device HOME is the read-only container root; Codex then
   printed "Error finding codex home" and called `exit(1)`, killing the whole
@@ -1569,18 +1570,18 @@ dlopened the same way as Fx.
     app survives `codex`'s exit.
   - The argv override goes through `codex_arg0::args_os`, and arg0 makes no
     PATH aliases on iOS.
-  - Process stdio, env and cwd are swapped per run under a lock.
+  - Each run is an instance with its own stdio, env and cwd
+    (`cli/src/ios_process.c`); nothing process-wide is swapped.
   - arboard (the clipboard crate, which pulls in wayland) is not built.
   - The rustls platform verifier is used when no custom CA is configured.
     Without it, the websocket transport fails with UnknownIssuer.
   - `codex login` exits unwind too, and on iOS it installs no
     `codex-login.log` tracing subscriber (a global subscriber would outlive
     the login and capture later runs in the same process).
-  - Ctrl-C: `berrry_codex_cancel(1)` sets a flag in `codex_arg0`; the
-    entry point `select!`s the main future against it (polled every 100 ms),
-    drops it, shuts the runtime down with a 3 s bound, and the run returns
-    130. `CommandCodex.m` sets/clears the flag only under its lock and only
-    for the active job, so a late Ctrl-C cannot cancel the next run.
+  - Ctrl-C: the entry point `select!`s the main future against
+    `codex_arg0::embedded_cancelled()` (polled every 100 ms), which asks the
+    host for this run's job (`host.cancelled`); it drops the future, shuts the
+    runtime down with a 3 s bound, and the run returns 130.
 - 0.164 adds a git dependency on Microsoft's `mxc-sdk`, which does not
   compile for iOS (two calls into a module gated to Windows/Linux/macOS).
   `fetch-codex.sh` clones it at the pinned rev into `build/codex-ios-mxc`,
@@ -2437,6 +2438,41 @@ that directory is a git checkout.
 - The first run makes `~/.ssh/id_ed25519` on the device and logs its public
   key. Authorize that key on the remote, for example as a deploy key. The
   next run clones. Re-running is harmless.
+
+#### Concurrent agents (2026-11-12)
+
+claude, codex and fx used to share one serial queue, so a `codex` started
+while Claude was open in another tab waited with no output, and Ctrl-C
+could not end it either: a cancel only took effect once the job reached the
+front of the queue.
+- `CommandJob.m`: one lock per agent name, taken in the agent's thread. A
+  queued run prints `<name>: waiting for the <name> already running in another
+  tab (Ctrl-C to give up)`, and Ctrl-C ends it at once. Different agents run
+  side by side, so Claude's Bash tool can also start `codex`.
+- Codex needs no lock (`startConcurrentEmbeddedArguments`). Several runs live
+  in one process as instances (`cli/src/ios_process.c` in the Codex patch):
+  - Libc stand-ins are defined hidden, so they bind only inside the framework.
+    They route fds 0-2 (`read`/`write`/`poll`/`kevent`/`fcntl`/...), the
+    terminal (`isatty`/termios/`TIOCGWINSZ`), env (`getenv`/`setenv`/
+    `_NSGetEnviron`) and cwd (per-thread, `pthread_fchdir_np`) to the calling
+    thread's run.
+  - A `pthread_create` wrapper hands the run on to every thread it starts:
+    tokio workers, std threads, the blocking pool.
+  - When a run returns, threads it left behind see `/dev/null`, so the host
+    can drain the job and finish.
+  - Rust state that is one per process becomes one per run
+    (`codex_arg0::InstanceLocal`): argv, the TUI's alternate-screen and status
+    caches, and the renderer's stdout buffer. std's stdout buffer is shared by
+    the whole process and would mix frames between runs.
+  - crossterm's event reader and saved raw-mode termios are also once per
+    process. `tools/ios/patches/crossterm-ios.patch` on Codex's pinned fork
+    (`build/codex-ios-crossterm`, fetched by `fetch-codex.sh`) keeps them per
+    run. Without it, the second TUI stalled at "loading", waiting on the first
+    run's stdin.
+- `CodexCommandTests/testTwoCodexTuisRunConcurrently`: two TUIs draw at once,
+  Ctrl-C ends one and the other keeps redrawing.
+- Still one at a time: claude (`activeClaudeJob`, `chdir` in ClaudeHost) and
+  fx.
 
 ### Apps merged from main, QR Scan on iOS (2026-10-17)
 

@@ -46,3 +46,26 @@ elif ! git -C "$MXC_SOURCE" apply --check --reverse "$MXC_PATCH" 2>/dev/null; th
   echo "mxc iOS patch neither applies nor is already applied; inspect $MXC_SOURCE." >&2
   exit 1
 fi
+# crossterm: Codex pins openai-oss-forks/crossterm at this rev; the patch keeps
+# its process-wide event reader and raw-mode state per Codex run, since the
+# app runs several Codex invocations in one process. The Codex patch points
+# [patch.crates-io] crossterm at this copy.
+CROSSTERM_REV=ed1cdab335221515706178d68495bba2aed1924f  # [patch.crates-io] rev in rust-v0.164.0
+CROSSTERM_SOURCE="$ROOT/build/codex-ios-crossterm"
+CROSSTERM_PATCH="$ROOT/tools/ios/patches/crossterm-ios.patch"
+if [[ ! -d "$CROSSTERM_SOURCE/.git" ]]; then
+  rm -rf "$CROSSTERM_SOURCE"
+  git init -q "$CROSSTERM_SOURCE"
+  git -C "$CROSSTERM_SOURCE" fetch -q --depth 1 https://github.com/openai-oss-forks/crossterm.git "$CROSSTERM_REV"
+  git -C "$CROSSTERM_SOURCE" checkout -q --detach FETCH_HEAD
+fi
+if [[ "$(git -C "$CROSSTERM_SOURCE" rev-parse HEAD)" != "$CROSSTERM_REV" ]]; then
+  echo "crossterm checkout is not at $CROSSTERM_REV; leaving it unchanged." >&2
+  exit 1
+fi
+if git -C "$CROSSTERM_SOURCE" apply --check "$CROSSTERM_PATCH" 2>/dev/null; then
+  git -C "$CROSSTERM_SOURCE" apply "$CROSSTERM_PATCH"
+elif ! git -C "$CROSSTERM_SOURCE" apply --check --reverse "$CROSSTERM_PATCH" 2>/dev/null; then
+  echo "crossterm iOS patch neither applies nor is already applied; inspect $CROSSTERM_SOURCE." >&2
+  exit 1
+fi

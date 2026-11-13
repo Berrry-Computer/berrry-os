@@ -26,8 +26,8 @@ export IPHONEOS_DEPLOYMENT_TARGET=16.0
 # and `strip -x` below removes it (about 230 MB on a dev-small build).
 EXPORTS="$TARGET_DIR/codex-exports.txt"
 mkdir -p "$TARGET_DIR"
-printf '_%s\n' berrry_codex_run berrry_codex_set_process_api berrry_codex_exec_probe \
-  berrry_codex_cancel > "$EXPORTS"
+printf '_%s\n' berrry_codex_run_instance berrry_codex_current_context \
+  berrry_codex_set_process_api berrry_codex_exec_probe > "$EXPORTS"
 (
   cd "$ROOT/build/codex-src/codex-rs"
   # rustc refuses `bin` mixed with `cdylib`, and main.rs's `crate::` paths
@@ -49,7 +49,7 @@ update() { if cmp -s "$1" "$2"; then rm "$1"; else mv "$1" "$2"; fi; }
 xcrun strip -x "$DYLIB" -o "$FRAMEWORK/.CodexEmbedded"
 install_name_tool -id @rpath/CodexEmbedded.framework/CodexEmbedded "$FRAMEWORK/.CodexEmbedded"
 update "$FRAMEWORK/.CodexEmbedded" "$FRAMEWORK/CodexEmbedded"
-for symbol in berrry_codex_run berrry_codex_set_process_api berrry_codex_exec_probe berrry_codex_cancel; do
+for symbol in berrry_codex_run_instance berrry_codex_current_context berrry_codex_set_process_api berrry_codex_exec_probe; do
   nm -gU "$FRAMEWORK/CodexEmbedded" | grep -E "[[:space:]]_${symbol}$" >/dev/null \
     || { echo "CodexEmbedded is missing $symbol" >&2; exit 1; }
 done

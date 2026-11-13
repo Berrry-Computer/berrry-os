@@ -38,6 +38,10 @@ typedef int (^BerrryEmbeddedCommand)(BerrryCommandJob *job, NSArray<NSString *> 
                                 cancel:(dispatch_block_t)cancel
                                  error:(NSError **)error;
 + (instancetype)startEmbeddedArguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment columns:(int)columns rows:(int)rows runner:(BerrryEmbeddedCommand)runner cancel:(dispatch_block_t)cancel error:(NSError **)error;
+// Same contract, without the one-run-per-agent lock: for agents whose runs
+// keep no process-wide state (Codex's per-run process stand-in), so any
+// number run at once.
++ (instancetype)startConcurrentEmbeddedArguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment columns:(int)columns rows:(int)rows runner:(BerrryEmbeddedCommand)runner cancel:(dispatch_block_t)cancel error:(NSError **)error;
 - (void)resizeColumns:(int)columns rows:(int)rows;
 // Terminal line discipline the program asked for (termios stand-in for the
 // human terminal; there is no PTY). NO: the terminal edits a line, echoes it

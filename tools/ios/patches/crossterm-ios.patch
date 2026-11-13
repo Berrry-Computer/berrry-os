@@ -1,0 +1,90 @@
+diff --git a/src/event/internal.rs b/src/event/internal.rs
+index 6f9744c..fd14119 100644
+--- a/src/event/internal.rs
++++ b/src/event/internal.rs
+@@ -8,7 +8,12 @@ use crate::event::{Event, filter::Filter, read::InternalEventReader, timeout::Po
+ 
+ /// Static instance of `InternalEventReader`.
+ /// This needs to be static because there can be one event reader.
++#[cfg(not(target_os = "ios"))]
+ static EVENT_READER: Mutex<Option<InternalEventReader>> = parking_lot::const_mutex(None);
++/// Berrry iOS: one per in-process Codex run (each reads its own terminal).
++#[cfg(target_os = "ios")]
++static EVENT_READER: crate::per_run::PerRun<Mutex<Option<InternalEventReader>>> =
++    crate::per_run::PerRun::new(|| parking_lot::const_mutex(None));
+ 
+ pub(crate) fn lock_event_reader() -> MappedMutexGuard<'static, InternalEventReader> {
+     MutexGuard::map(EVENT_READER.lock(), |reader| {
+diff --git a/src/lib.rs b/src/lib.rs
+index 580809e..58c8321 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -262,6 +262,8 @@ pub mod clipboard;
+ pub mod ansi_support;
+ mod command;
+ pub(crate) mod macros;
++#[cfg(target_os = "ios")]
++pub(crate) mod per_run;
+ 
+ #[cfg(all(windows, not(feature = "windows")))]
+ compile_error!(
+diff --git a/src/per_run.rs b/src/per_run.rs
+new file mode 100644
+index 0000000..4394fab
+--- /dev/null
++++ b/src/per_run.rs
+@@ -0,0 +1,37 @@
++//! Berrry OS on iOS runs Codex in-process, several runs at once, each with its
++//! own terminal on its own fds 0-2 (Codex's cli/src/ios_process.c). State
++//! that crossterm keeps once per process (the event reader, the saved
++//! pre-raw-mode termios) is kept once per run there.
++
++use parking_lot::Mutex;
++
++unsafe extern "C" {
++    // The calling thread's run; threads inherit it from their creator.
++    fn berrry_codex_instance_id() -> u64;
++}
++
++pub(crate) struct PerRun<T: 'static> {
++    values: Mutex<Vec<(u64, &'static T)>>,
++    init: fn() -> T,
++}
++
++impl<T: Send + Sync + 'static> PerRun<T> {
++    pub(crate) const fn new(init: fn() -> T) -> Self {
++        Self { values: parking_lot::const_mutex(Vec::new()), init }
++    }
++}
++
++impl<T: Send + Sync + 'static> std::ops::Deref for PerRun<T> {
++    type Target = T;
++    fn deref(&self) -> &T {
++        let run = unsafe { berrry_codex_instance_id() };
++        let mut values = self.values.lock();
++        if let Some((_, value)) = values.iter().find(|(id, _)| *id == run) {
++            return value;
++        }
++        // A few bytes per run, kept for the life of the process.
++        let value: &'static T = Box::leak(Box::new((self.init)()));
++        values.push((run, value));
++        value
++    }
++}
+diff --git a/src/terminal/sys/unix.rs b/src/terminal/sys/unix.rs
+index e4fdc56..7740459 100644
+--- a/src/terminal/sys/unix.rs
++++ b/src/terminal/sys/unix.rs
+@@ -27,7 +27,12 @@ use std::{
+ 
+ // Some(Termios) -> we're in the raw mode and this is the previous mode
+ // None -> we're not in the raw mode
++#[cfg(not(target_os = "ios"))]
+ static TERMINAL_MODE_PRIOR_RAW_MODE: Mutex<Option<Termios>> = parking_lot::const_mutex(None);
++// Berrry iOS: one per in-process Codex run (each has its own terminal).
++#[cfg(target_os = "ios")]
++static TERMINAL_MODE_PRIOR_RAW_MODE: crate::per_run::PerRun<Mutex<Option<Termios>>> =
++    crate::per_run::PerRun::new(|| parking_lot::const_mutex(None));
+ 
+ pub(crate) fn is_raw_mode_enabled() -> bool {
+     TERMINAL_MODE_PRIOR_RAW_MODE.lock().is_some()
