@@ -822,7 +822,16 @@ function layoutGraph(g, ctx, w, h) {
                 : (maxRank + 1) * boxH + maxRank * rowGap;
   var scale = Math.min((w - GRAPH_X_PAD * 2) / Math.max(1, rawW), (h - GRAPH_Y_PAD * 2) / Math.max(1, rawH));
   if (!isFinite(scale) || scale <= 0) scale = 1;
-  scale = Math.min(1.65, scale);
+  // Fill the screen we have: no fixed upscale cap (type grows with it, see
+  // drawGraph), and when height binds, widen the boxes into the spare width
+  // instead of centring a narrow column.
+  var cols = lr ? maxRank + 1 : maxLayer;
+  var spareW = (w - GRAPH_X_PAD * 2) / scale - rawW;
+  if (spareW > 0) {
+    var grow = Math.min(spareW / cols, boxW * 1.4);
+    boxW += grow;
+    rawW += grow * cols;
+  }
   var ox = Math.max(GRAPH_X_PAD, (w - rawW * scale) / 2);
   var oy = Math.max(GRAPH_Y_PAD, (h - rawH * scale) / 2);
   var pos = {};
@@ -918,6 +927,8 @@ function drawPolyOutline(ctx, pts) {
 function drawGraph(ctx, g, x, y, w, h) {
   if (!g.order.length) return drawStructured(ctx, ['No diagram nodes found'], x, y, w, h);
   var lay = layoutGraph(g, ctx, w, h), pos = lay.pos, used = 0;
+  // Type scales with the layout; fitNodeLabel still shrinks what won't fit.
+  var fs = Math.max(FONT.small, Math.min(30, Math.round(FONT.small * lay.scale)));
   ctx.clip(x, y, w, h);
   ctx.setColor('#000000');
   for (var e = 0; e < g.edges.length; e++) {
@@ -929,14 +940,13 @@ function drawGraph(ctx, g, x, y, w, h) {
     var y2 = y + b.y + (lay.lr ? b.h / 2 : 0);
     arrow(ctx, x1, y1, x2, y2, edge.dashed);
     if (edge.label) {
-      ctx.setFont(FONT.small);
-      var lx = (x1 + x2) / 2, ly = (y1 + y2) / 2 - 16;
+      ctx.setFont(fs);
+      var lx = (x1 + x2) / 2, ly = (y1 + y2) / 2 - fs - 2;
       var m = ctx.measureText(edge.label);
-      ctx.setColor('#FFFFFF'); ctx.fillRect(lx - m.width / 2 - 6, ly - 4, m.width + 12, 18);
+      ctx.setColor('#FFFFFF'); ctx.fillRect(lx - m.width / 2 - 6, ly - 4, m.width + 12, fs + 4);
       ctx.setColor('#000000'); ctx.fillText(edge.label, lx - m.width / 2, ly);
     }
   }
-  var fs = FONT.small;
   for (var i = 0; i < g.order.length; i++) {
     var n = g.nodes[g.order[i]], p = pos[n.id];
     if (!p) continue;
