@@ -900,13 +900,63 @@ function create(opts) {
   };
 
   // ---- static DLLs ---------------------------------------------------------
-  // A program's own DLLs (SOL.EXE -> CARDS.DLL) are real PE images: map each
-  // import the exe names that we have a file for, patch the exe's IAT to it,
-  // run its DllMain, then seal the thunk table. System DLLs (KERNEL32, USER32,
-  // ...) are the emulator's built-in thunks and never reach this. A minimal,
-  // single-threaded port of wine-assembly lib/dll-loader.js (loadDll,
-  // patchExeImportsLocked, dllMainSteps, initCardsDllSteps).
-  var BUILTIN = /^(kernel32|user32|gdi32|advapi32|shell32|comctl32|comdlg32|winmm|ddraw|dsound|dinput|msvcrt|ole32|oleaut32|version|mpr|wsock32|ws2_32|shlwapi|imm32|winspool\.drv|ntdll|rpcrt4|lz32|msacm32|d3drm|d3dim|dplayx|winsock|msvfw32|avifil32|olepro32|riched32|riched20|uxtheme)(\.dll)?$/i;
+  // A program's own DLLs (SOL.EXE -> CARDS.DLL, CALC.EXE -> MSVCRT.DLL,
+  // WORDPAD -> RICHED20 -> USP10) are real PE images. Every import that we
+  // have a file for is mapped, recursively, dependencies first (wine-assembly
+  // lib/process-boot.js resolveDllGraph); the exe's IAT and each DLL's IAT
+  // are patched against the mapped set; DllMains run in load order; then the
+  // thunk table is sealed. Which DLLs are real files is decided by what the
+  // program ships and what the catalog fetched (lib/_wine_catalog.js lists
+  // the web's dll-registry DLL_PATHS ones per app); the rest are the
+  // emulator's built-in thunks. A single-threaded port of lib/dll-loader.js
+  // (loadDll, patchExeImportsLocked, patchDllImportsLocked, dllMainSteps,
+  // initCardsDllSteps).
+  var NEVER_FILE = /^(kernel32|user32|gdi32|advapi32|ntdll|shell32|ole32|winmm|ddraw|dsound|dinput|version)(\.dll)?$/i;
+  // Import DLL names of a PE image in a byte array (file offsets via the
+  // section table); [] for anything that is not a PE32.
+  function peImportNames(b) {
+    function u16(o) { return b[o] | b[o + 1] << 8; }
+    function u32(o) { return (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0; }
+    if (!b || b.length < 0x40 || u16(0) !== 0x5A4D) return [];
+    var pe = u32(0x3c);
+    if (pe + 0x100 > b.length || u32(pe) !== 0x4550) return [];
+    var nsec = u16(pe + 6), opt = pe + 24, sec = opt + u16(pe + 20);
+    var impRva = u32(opt + 104);
+    function off(rva) {
+      for (var i = 0; i < nsec; i++) {
+        var o = sec + i * 40, va = u32(o + 12), sz = Math.max(u32(o + 8), u32(o + 16));
+        if (rva >= va && rva < va + sz) return rva - va + u32(o + 20);
+      }
+      return -1;
+    }
+    var d = impRva ? off(impRva) : -1, out = [];
+    for (; d >= 0 && d + 20 <= b.length; d += 20) {
+      var ilt = u32(d), nameRva = u32(d + 12);
+      if (!ilt && !nameRva) break;
+      var n = off(nameRva), str = '';
+      for (; n >= 0 && n < b.length && b[n] && str.length < 64; n++) str += String.fromCharCode(b[n]);
+      if (str) out.push(str);
+    }
+    return out;
+  }
+  self.peImportNames = peImportNames;
+  // DLL file names to map for `names`, dependencies before dependants.
+  function dllGraph(names, seen, order) {
+    for (var i = 0; i < names.length; i++) {
+      var nm = names[i].toUpperCase();
+      if (!/\./.test(nm)) nm += '.DLL';
+      if (seen[nm]) continue;
+      // opts.loadable: the web's rule (dll-registry LOADABLE_DLLS: DLL_PATHS
+      // plus APP_LOCAL_DLLS); without it, any file but a core system DLL.
+      if (opts.loadable ? opts.loadable.indexOf(nm.toLowerCase()) < 0 : NEVER_FILE.test(nm)) continue;
+      seen[nm] = true;
+      var f = lookupFile(nm);
+      if (!f) continue;
+      dllGraph(peImportNames(f.bytes), seen, order);
+      order.push({ name: nm, file: f });
+    }
+    return order;
+  }
   function g2w(ga) { return self.exports.guest_to_wasm(ga >>> 0) >>> 0; }
   function cstr(wa, max) {
     var u8 = mem(), s = '';
@@ -982,35 +1032,51 @@ function create(opts) {
     }
     return ret;
   };
+  function baseOf(n) { return n.toUpperCase().replace(/\.DLL$/, ''); }
+  function patchImports(imageBase, importRva, rows) {
+    var e = self.exports, dv = self.dv;
+    if (!importRva) return;
+    for (var d = g2w(imageBase + importRva); ; d += 20) {
+      var ilt = dv.getUint32(d, true), nameRva = dv.getUint32(d + 12, true);
+      if (!ilt && !nameRva) break;
+      var want = baseOf(cstr(g2w(imageBase + nameRva)));
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i];
+        if (r.addr === imageBase || (baseOf(r.name) !== want && baseOf(r.exportName) !== want)) continue;
+        if (e.bind_dll_dependency && !e.bind_dll_dependency(imageBase, r.di)) continue;
+        e.patch_caller_iat(imageBase, importRva, imageBase + nameRva, r.di);
+        break;
+      }
+    }
+  }
   function loadStaticDlls() {
     var e = self.exports;
     if (!e.load_dll || !e.get_dll_table) return;
-    var imps = exeImportNames(), loaded = [];
-    for (var i = 0; i < imps.length; i++) {
-      var nm = imps[i].name;
-      if (BUILTIN.test(nm)) continue;
-      var f = lookupFile(nm);
-      if (!f) continue;
-      var staging = e.get_staging() >>> 0;
-      if (f.bytes.length > (e.get_staging_size() >>> 0)) { log('[wine] ' + nm + ' too large'); continue; }
+    var order = dllGraph(exeImportNames().map(function (x) { return x.name; }).concat(opts.dlls || []), {}, []);
+    var rows = [];
+    for (var i = 0; i < order.length; i++) {
+      var nm = order[i].name, bytes = order[i].file.bytes;
+      if (bytes.length > (e.get_staging_size() >>> 0)) { log('[wine] ' + nm + ' too large'); continue; }
       if (e.dll_load_lock_begin) e.dll_load_lock_begin();
-      mem().set(f.bytes, staging);
+      mem().set(bytes, e.get_staging() >>> 0);
       var addr = e.get_next_dll_addr() >>> 0;
       if (e.set_next_dll_explicit_root) e.set_next_dll_explicit_root(1);
-      var main = e.load_dll(f.bytes.length, addr) >>> 0;
+      var main = e.load_dll(bytes.length, addr) >>> 0;
+      if (e.dll_load_lock_end) e.dll_load_lock_end();
       var di = e.get_last_loaded_dll_index ? e.get_last_loaded_dll_index() | 0 : (e.get_dll_count() | 0) - 1;
       if (di < 0) { log('[wine] ' + nm + ' rejected by the loader'); continue; }
       addr = self.dv.getUint32(dllRow(di), true) >>> 0;
       log('[wine] DLL ' + nm + ' at 0x' + addr.toString(16) + ' DllMain 0x' + main.toString(16));
-      loaded.push({ name: nm, addr: addr, main: main, di: di, imp: imps[i] });
+      var peOff = self.dv.getUint32(g2w(addr + 0x3c), true);
+      rows.push({ name: nm, addr: addr, main: main, di: di, exportName: dllExportName(di),
+        importRva: self.dv.getUint32(g2w(addr + peOff + 128), true) >>> 0 });
     }
-    if (!loaded.length) return;
+    if (!rows.length) return;
     var base = e.get_image_base() >>> 0;
-    loaded.forEach(function (l) {
-      if (e.bind_dll_dependency && !e.bind_dll_dependency(base, l.di)) return;
-      e.patch_caller_iat(base, l.imp.importRva, base + l.imp.nameRva, l.di);
-    });
-    loaded.forEach(function (l) {
+    var imps = exeImportNames();
+    patchImports(base, imps.length ? imps[0].importRva : 0, rows);
+    rows.forEach(function (r) { patchImports(r.addr, r.importRva, rows); });
+    rows.forEach(function (l) {
       var ok = 1;
       if (l.main) ok = self.callGuest(l.main, [l.addr, 1, 1], l.name + '!DllMain');
       if (e.complete_dll_initialize && e.get_dll_generation) {

@@ -275,7 +275,8 @@ var SCENARIOS = {
       var ok = yield* launch(names[i]);
       var g = guest();
       if (!ok) { check('sweep.' + names[i], false, g && g.fatal ? 'fault: ' + g.fatal : 'no window'); yield* closeAny(); continue; }
-      tapId('wine_task', 'hold'); yield 100; tapId('wine_tm_close');
+      if (zoneById('wine_task')) { tapId('wine_task', 'hold'); yield 100; tapId('wine_tm_close'); }
+      else key('F4', '', true);   // phone: no taskbar; Alt+F4 is the same SC_CLOSE
       var t0 = Date.now(), closed = yield* gone(6500), note = app._test.ui.note;
       check('sweep.' + names[i], closed, closed ? (note ? 'ended after grace' : 'closed in ' + (Date.now() - t0) + 'ms') : 'still running');
       if (!closed) yield* closeAny();
