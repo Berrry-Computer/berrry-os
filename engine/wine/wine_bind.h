@@ -18,7 +18,7 @@
 struct w2c_host {
     int tid;                  /* guest thread slot: 0 main, 1..15 CreateThread */
     w2c_wa *wa;               /* this thread's instance */
-    JSContext *ctx;           /* JS thread only (NULL on a worker's host) */
+    JSContext *ctx;           /* used on the JS thread only (a worker host shares thread 0's) */
     JSValue *fn;              /* one per wine_import_names[i]; JS_UNDEFINED = missing */
     int js_exc;               /* an import threw: the trap carries a pending JS exception */
     wasm_rt_shared_memory_t *mem; /* the guest's 512 MB linear memory, one for every thread */

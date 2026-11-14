@@ -677,6 +677,9 @@ uint32_t wine_thr_create_thread(struct w2c_host *h, uint32_t start, uint32_t par
     nh->wa = nwa;
     nh->mem = W.mem;
     nh->fn = W.h0->fn;
+    /* Read only on the JS thread: a thread created there (inline or serial
+     * mode) runs its init_thread imports straight into JS, like thread 0. */
+    nh->ctx = W.h0->ctx;
     /* Re-applies the active data segments, as a new web Worker instance does. */
     wasm2c_wa_instantiate(nwa, nh);
     w2c_wa_init_thread(nwa, (uint32_t)t->slot, w2c_wa_get_image_base(cw), w2c_wa_get_code_start(cw),
