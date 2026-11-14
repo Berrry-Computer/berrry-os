@@ -264,8 +264,8 @@ way (inline and threaded both 377-378 in back-to-back runs), so the win is
 on a device, where frames are paced by the display.
 
 Tests: `tools/wine/test-futex.sh`; the event test in every mode
-(`WINE_SERIAL=1 tools/wine/test-events.sh 1640x2360 all`): threaded 91/3,
-serial 93/1, against 90/4 before threads. NFS3 and NFS2 SE now create their
+(`WINE_SERIAL=1 tools/wine/test-events.sh 1640x2360 all`): threaded 93/1,
+serial 93/1 (Task Manager), against 90/4 before threads. NFS3 and NFS2 SE now create their
 worker threads (six each), load their sound DLL and tracks; NFS2 SE then
 stops in the Glide path (no `glide_submit` backend: `grSstWinOpen` fails and
 the next Glide call traps), NFS3 on two files the demo never shipped
@@ -452,7 +452,8 @@ scenario):
 | --- | --- |
 | run and close cleanly | Notepad, Calculator, Paint, Regedit, Sound Recorder, FreeCell, Solitaire, Cruel, Golf, Pegged, Snake, Taipei, TicTactics, Reversi, Minesweeper, SkiFree, Spider, Pipe Dream, Crossword |
 | run, close only by the 5 s end | Pinball, Marbles, Blackjack, Blobby Volley, Moorhuhn, SimCity 2000 demo, Winamp (setup dialog), Funtris, Peaks, Pyramid, Four Stones (About box first), Bricks, DX-Ball, NFS2 SE (needs DirectX 5 box) |
-| fail | Task Manager (trap); NFS2 SE and NFS3 start their threads, then stop in the missing Glide backend / on files the demo lacks (see "Guest threads") |
+| fail | Task Manager (trap) |
+| start their threads, then stop | NFS2 SE (missing Glide backend), NFS3 (files the demo lacks); see "Guest threads" |
 | blocked, with the reason in a box | screensavers (need the web's WAT module), Rodent's Revenge and JezzBall (16-bit), Quake 3 demo (files not published) |
 | not fetched by the test (> 30 MB or asked first) | StarCraft, Diablo, Heroes 2, RollerCoaster Tycoon, Quake 2 demo, Half-Life Uplink |
 
@@ -461,8 +462,7 @@ The event test (`tools/wine/test-events.sh [WxH] [scenarios]`, runner
 Notepad typing / menu / close, SkiFree keys, launch-and-close of every
 staged exe and the catalog pass above. On a phone-sized screen it closes
 with Alt+F4 and then Back (no taskbar). Last runs at 1640x2360: threaded
-91 pass / 3 fail (Task Manager, NFS2 SE, DX-Ball's window came late),
-`WINE_SERIAL=1` 93 / 1 (Task Manager). Before guest threads: 90 / 4
+93 pass / 1 fail (Task Manager), `WINE_SERIAL=1` 93 / 1 (the same). Before guest threads: 90 / 4
 (WordPad, Task Manager, NFS3, `BELLHOP.EXE`).
 
 ## What works
