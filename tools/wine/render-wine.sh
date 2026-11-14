@@ -6,6 +6,7 @@
 #   tools/wine/render-wine.sh WINMINE.EXE 2000 600x800 --tap 132,410 --after-ms 600
 #
 # Data root: build/wine/data (vibe/data stand-in): wine/<exe> + wine/fonts/*.fon.
+# WINE_PARAMS='"importStats":"1"' adds app params (JSON members).
 # Writes build/wine/review/<exe>-<WxH>.png (+ .log).
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -28,7 +29,7 @@ rm -f "$OUT/state/$NAME.routes.json" "$OUT/state/$NAME.json"
   --data-root "${WINE_DATA:-$ROOT/build/wine/data}" \
   --out-png "$OUT/$NAME.png" \
   --state "$OUT/state/$NAME.json" --no-restore \
-  --params "{\"exe\":\"$EXE\",\"bootMs\":\"$BOOT\",\"stats\":\"1\"}" "$@" \
+  --params "{\"exe\":\"$EXE\",\"bootMs\":\"$BOOT\",\"stats\":\"1\"${WINE_PARAMS:+,$WINE_PARAMS}}" "$@" \
   "$ROOT/vibe/android/eink/minimal_phone/apps/tools/wine@full/index.js" > "$OUT/$NAME.log" 2>&1 || {
     tail -n 30 "$OUT/$NAME.log" >&2; exit 1; }
 grep -E '^\[wine\]|render ok|JS exception|frame_timing' "$OUT/$NAME.log" | head -40

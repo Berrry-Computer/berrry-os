@@ -147,11 +147,16 @@ function boot(env, exe, L) {
       loadable: app ? WineApps.catalog.loadable : null,
       dlls: app ? WineApps.dlls(app) : null,
       importNames: env.wine.importNames(),
+      importStats: !!(env.params && env.params.importStats),
+      native: env.wine,
       instantiate: function (imports) { return env.wine.instantiate(imports); },
       destroy: function () { env.wine.destroy(); },
       blit: env.wine.blit, fill: env.wine.fill,
       screenW: L.gw, screenH: L.gh,
       log: function (m) { env.log(m); },
+      // The program starts in its own directory, as the web's launcher does.
+      cwd: app ? (app.cwd || app.exe.replace(/\\[^\\]*$/, '')) : null,
+      listFiles: app ? function () { return app.files || []; } : null,
       readFile: app ? WineApps.fileReader(env, app) : function (base) {
         var up = base.toUpperCase(), i;
         for (i = 0; i < dir.length; i++) if (dir[i].toUpperCase() === up) return readData(env, dir[i]);
@@ -709,6 +714,11 @@ function account(env, t0) {
       ' guest-ms avg=' + (p.runMs / p.frames).toFixed(1);
     var gs = guest && guest.stats;
     if (gs && gs.ms) line += ' kblocks/s=' + Math.round(gs.blocks / gs.ms);
+    if (guest && guest.importCounts) {
+      var ic = guest.importCounts, top = Object.keys(ic).sort(function (x, y) { return ic[y] - ic[x]; }).slice(0, 12);
+      line += ' imports/s:' + top.map(function (k) { return ' ' + k + '=' + Math.round(ic[k] * 1000 / span); }).join('');
+      guest.importCounts = {};
+    }
     if (env.params && env.params.stats) env.log(line);
     p.last = line;
     p.t0 = now; p.frames = 0; p.versions = 0; p.drawMs = 0; p.runMs = 0; p.maxMs = 0;
@@ -865,3 +875,13 @@ module.exports = {
     }
   },
 };
+
+// Guest thread 0 may run on its own pthread (env.wine.threads): JS holds its
+// instance lock from the first export call of a render or input batch, so
+// hand it back when we are done rather than at the next guest slice.
+['onInput', 'render'].forEach(function (k) {
+  var f = module.exports[k];
+  module.exports[k] = function (a, b) {
+    try { return f.call(this, a, b); } finally { if (guest && guest.release) guest.release(); }
+  };
+});

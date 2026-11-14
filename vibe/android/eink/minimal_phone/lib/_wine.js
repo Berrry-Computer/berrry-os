@@ -79,7 +79,12 @@ function create(opts) {
     };
   }
 
-  function guestNow() { return (Date.now() - self.t0) & 0x7fffffff; }
+  // env.wine.threads (engine/wine/wine_threads.c) when the host has guest
+  // threads: the sync table, CreateThread, and the imports guest threads
+  // ask this JS thread to run. Absent on V8 (tools/wine/node-host.js).
+  var N = opts.native && opts.native.threads || null;
+  // One clock with the C side, which serves get_ticks itself.
+  function guestNow() { return N ? N.ticks() : (Date.now() - self.t0) & 0x7fffffff; }
 
   // ---- windows ----------------------------------------------------------
   function win(h) { return self.windows[h | 0]; }
@@ -380,6 +385,8 @@ function create(opts) {
     var key = path.toUpperCase().replace(/\//g, '\\');
     var base = key.split('\\').pop();
     if (self.files[key]) return self.files[key];
+    var abs = fullPath(path).toUpperCase();
+    if (self.files[abs]) return self.files[abs];
     if (self.files[base]) return self.files[base];
     if (opts.readFile) {
       var bytes = opts.readFile(base, path);
@@ -392,6 +399,16 @@ function create(opts) {
   imports.fs_create_file = function (pathP, access, share, disp, wide) {
     var path = guestPath(pathP, wide & 1);
     var f = lookupFile(path);
+    // Writes go to an in-memory overlay that lasts the session: a program
+    // that creates its save or config file (NFS3's player*.spc) finds it
+    // again, nothing reaches the app's cache. disp: 1 CREATE_NEW,
+    // 2 CREATE_ALWAYS, 4 OPEN_ALWAYS, 5 TRUNCATE_EXISTING.
+    if ((access & 0x40000000) && (disp === 1 || disp === 2 || disp === 4 || disp === 5)) {
+      if (disp === 1 && f) return -1;
+      if ((!f && disp !== 5) || (f && (disp === 2 || disp === 5))) {
+        f = self.files[fullPath(path).toUpperCase()] = { bytes: new Uint8Array(0) };
+      }
+    }
     if (!f) {
       if (!self.stubsHit['miss:' + path]) { self.stubsHit['miss:' + path] = 1; log('[wine] open miss ' + path); }
       return -1;
@@ -435,6 +452,144 @@ function create(opts) {
     return 0;
   };
   imports.fs_close_handle = function (h) { if (self.handles[h]) { delete self.handles[h]; return 1; } return 0; };
+  imports.fs_write_file_result = function (h, bufGA, n, nWrittenGA) {
+    var o = self.handles[h]; if (!o) return 6;
+    var f = o.file, e = self.exports, u8 = mem(), end = o.pos + (n >>> 0);
+    if (end > f.bytes.length) {
+      var nb = new Uint8Array(Math.max(end, f.bytes.length * 2));
+      nb.set(f.bytes); f.bytes = nb.subarray(0, end);
+    }
+    for (var done = 0, ga = bufGA >>> 0; done < (n >>> 0);) {
+      var chunk = Math.min((n >>> 0) - done, 4096 - ((ga + done) & 4095)), wa = e.guest_to_wasm(ga + done) >>> 0;
+      f.bytes.set(u8.subarray(wa, wa + chunk), o.pos + done);
+      done += chunk;
+    }
+    o.pos = end;
+    if (nWrittenGA) e.guest_write32(nWrittenGA >>> 0, n >>> 0);
+    return 0;
+  };
+  imports.fs_write_file = function (h, bufGA, n, nWrittenGA) {
+    return imports.fs_write_file_result(h, bufGA, n, nWrittenGA) === 0 ? 1 : 0;
+  };
+  imports.fs_set_end_of_file_result = function (h) {
+    var o = self.handles[h]; if (!o) return 6;
+    var f = o.file;
+    if (o.pos <= f.bytes.length) f.bytes = f.bytes.slice(0, o.pos);
+    else { var nb = new Uint8Array(o.pos); nb.set(f.bytes); f.bytes = nb; }
+    return 0;
+  };
+  imports.fs_set_end_of_file = function (h) { return imports.fs_set_end_of_file_result(h) === 0 ? 1 : 0; };
+  // Directories: the current one, full paths and FindFirstFile over the
+  // files the host lists (opts.listFiles: [{p: 'C:\\DIR\\NAME', n: size}],
+  // a catalog app's file list) plus the files written this session.
+  var cwd = (opts.cwd || 'C:\\').replace(/\\?$/, '\\');
+  function writeGuest(ga, bytes) {
+    var e = self.exports, u8 = mem();
+    for (var done = 0; done < bytes.length;) {
+      var chunk = Math.min(bytes.length - done, 4096 - ((ga + done) & 4095));
+      u8.set(bytes.subarray(done, done + chunk), e.guest_to_wasm(ga + done) >>> 0);
+      done += chunk;
+    }
+  }
+  function encodeStr(str, wide) {
+    var b = new Uint8Array((str.length + 1) * (wide ? 2 : 1));
+    for (var i = 0; i < str.length; i++) {
+      var c = str.charCodeAt(i);
+      if (wide) { b[2 * i] = c & 255; b[2 * i + 1] = c >> 8; } else b[i] = c < 256 ? c : 63;
+    }
+    return b;
+  }
+  function fullPath(p) {
+    p = p.replace(/\//g, '\\');
+    if (/^[A-Za-z]:\\/.test(p)) return p;
+    if (p.charAt(0) === '\\') return cwd.slice(0, 2) + p;
+    var parts = (cwd + p).split('\\'), out = [];
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i] === '.' || (parts[i] === '' && i > 0)) continue;
+      if (parts[i] === '..') { if (out.length > 1) out.pop(); continue; }
+      out.push(parts[i]);
+    }
+    return out.join('\\');
+  }
+  imports.fs_get_current_directory = function (bufSize, bufGA, wide) {
+    var c = cwd.length > 3 ? cwd.slice(0, -1) : cwd;
+    if ((bufSize >>> 0) <= c.length) return c.length + 1;
+    writeGuest(bufGA >>> 0, encodeStr(c, wide & 1));
+    return c.length;
+  };
+  imports.fs_get_full_path_name = function (fileWA, bufSize, bufGA, filePartGA, wide) {
+    var f = guestPath(fileWA, wide & 1);
+    if (!f) return 0;
+    var full = fullPath(f);
+    if ((bufSize >>> 0) <= full.length) return full.length + 1;
+    writeGuest(bufGA >>> 0, encodeStr(full, wide & 1));
+    if (filePartGA) {
+      var cut = full.lastIndexOf('\\') + 1;
+      self.exports.guest_write32(filePartGA >>> 0, /\\$/.test(full) ? 0 : (bufGA >>> 0) + cut * (wide & 1 ? 2 : 1));
+    }
+    return full.length;
+  };
+  function listDir(dir) {   // dir: upper-case full path without the trailing '\'
+    var seen = {}, out = [];
+    function add(p, n) {
+      var up = p.toUpperCase();
+      if (up.lastIndexOf(dir + '\\', 0) !== 0) return;
+      var rest = p.slice(dir.length + 1), cut = rest.indexOf('\\');
+      var name = cut < 0 ? rest : rest.slice(0, cut);
+      if (!name || seen[name.toUpperCase()]) return;
+      seen[name.toUpperCase()] = 1;
+      out.push({ name: name, size: cut < 0 ? n : 0, dir: cut >= 0 });
+    }
+    var list = opts.listFiles ? opts.listFiles() : [];
+    for (var i = 0; i < list.length; i++) add(list[i].p, list[i].n || 0);
+    for (var k in self.files) if (/^[A-Z]:\\/.test(k)) add(k, self.files[k].bytes.length);
+    return out;
+  }
+  function globRe(pat) {
+    var re = pat.toUpperCase().replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+    return new RegExp('^' + (pat === '*.*' ? '.*' : re) + '$');
+  }
+  function fillFind(ga, ent, wide) {
+    var b = new Uint8Array(wide ? 592 : 320), dv = new DataView(b.buffer);
+    dv.setUint32(0, ent.dir ? 0x10 : 0x80, true);
+    dv.setUint32(32, ent.size >>> 0, true);
+    b.set(encodeStr(ent.name, wide).subarray(0, wide ? 518 : 259), 44);
+    writeGuest(ga >>> 0, b);
+  }
+  self.finds = {};
+  imports.fs_find_first_file = function (patWA, findGA, wide) {
+    var full = fullPath(guestPath(patWA, wide & 1)), cut = full.lastIndexOf('\\');
+    var re = globRe(full.slice(cut + 1));
+    var hits = listDir(full.slice(0, cut).toUpperCase()).filter(function (e) { return re.test(e.name.toUpperCase()); });
+    if (!hits.length) return -1;
+    var h = self.nextHandle++;
+    self.finds[h] = { hits: hits, i: 1 };
+    fillFind(findGA, hits[0], wide & 1);
+    return h;
+  };
+  imports.fs_find_next_file = function (h, findGA, wide) {
+    var f = self.finds[h];
+    if (!f || f.i >= f.hits.length) return 0;
+    fillFind(findGA, f.hits[f.i++], wide & 1);
+    return 1;
+  };
+  imports.fs_find_close = function (h) { if (self.finds[h]) { delete self.finds[h]; return 1; } return 0; };
+  // GetFileSize/GetFileSizeEx: status apart from the size (0xffffffff is a
+  // legal low DWORD). wine-assembly lib/filesystem.js does the same.
+  imports.fs_file_size_result = function (h, lowWA, highGA) {
+    var o = self.handles[h]; if (!o) return 6;   // ERROR_INVALID_HANDLE
+    self.dv.setUint32(lowWA >>> 0, o.file.bytes.length >>> 0, true);
+    if (highGA) self.exports.guest_write32(highGA >>> 0, 0);
+    return 0;
+  };
+  // CRT _open: read-only files, so only the read modes open; _O_APPEND seeks
+  // to the end.
+  imports.fs_crt_open = function (pathWA, flags) {
+    if ((flags & 3) || (flags & 0x100)) return -1;   // write access / _O_CREAT
+    var h = imports.fs_create_file(pathWA, 0x80000000, 0, 3, 0);
+    if (h !== -1 && (flags & 8)) self.handles[h].pos = self.handles[h].file.bytes.length;
+    return h;
+  };
   imports.fs_get_file_size = function (h) { var o = self.handles[h]; return o ? o.file.bytes.length : -1; };
   imports.fs_set_file_pointer = function (h, dist, method) {
     var o = self.handles[h]; if (!o) return -1;
@@ -725,6 +880,7 @@ function create(opts) {
     if (isDown(ev.msg)) { hold.press = { at: Date.now(), polled: false }; if (hold.move) hold.move.pending = false; }
     else if (isUp(ev.msg)) hold.press = null;
     else if (ev.msg === 0x200) hold.move = { at: Date.now(), polled: false, pending: true };
+    if (N && self.threaded) N.input(inputReady() ? 1 : 0);
     return ev;
   }
 
@@ -895,6 +1051,15 @@ function create(opts) {
   var names = opts.importNames || [];
   for (var n = 0; n < names.length; n++) {
     if (!imports[names[n]]) imports[names[n]] = stub(names[n], 0);
+  }
+  // importStats: count calls per import (the perf line prints the top ones;
+  // what is hot decides which imports the C glue serves natively).
+  if (opts.importStats) {
+    self.importCounts = {};
+    Object.keys(imports).forEach(function (k) {
+      var f = imports[k];
+      imports[k] = function () { self.importCounts[k] = (self.importCounts[k] || 0) + 1; return f.apply(null, arguments); };
+    });
   }
   self.imports = imports;
 
@@ -1221,7 +1386,40 @@ function create(opts) {
     if (ok) { e.set_eip(ret); return true; }
     return false;
   }
+  // Guest thread 0 on its own pthread (env.wine.threads.start): this JS
+  // thread only answers the imports it posts (serve), maps DLLs for its
+  // LoadLibrary yields, and passes on whether host input is waiting.
+  function runThreaded(budgetMs) {
+    var t0 = Date.now();
+    for (;;) {
+      var left = budgetMs - (Date.now() - t0);
+      N.input(inputReady() ? 1 : 0);
+      N.serve(left > 0 ? left : 0);
+      var st = N.status();
+      threadLog(st);
+      if (st.t0 === 'loadlibrary') { serviceLoadLibrary(); N.resume(); continue; }
+      if (st.t0 === 'exited') { self.exited = true; break; }
+      if (st.t0 === 'trapped') { self.fatal = self.fatal || 'guest thread 0 trapped (see log)'; break; }
+      if (self.exited || self.fatal || Date.now() - t0 >= budgetMs) break;
+    }
+    self.idle = false;
+    return false;
+  }
+  function threadLog(st) {
+    for (var i = 0; i < st.log.length; i++) log(st.log[i]);
+    if (self.threaded) { self.stats.blocks = st.blocks; self.stats.ms = st.runMs; }
+    self.threadStatus = st;
+  }
+  // End of a render / onInput: let thread 0's pthread back in (JS keeps the
+  // instance lock from its first export call until here or the next serve).
+  self.release = function () { if (N) N.release(); };
   self.run = function (budgetMs, batch) {
+    if (N && !self.started) {
+      self.started = true;
+      self.threaded = !!N.start();
+      log('[wine] threads: ' + N.status().mode);
+    }
+    if (self.threaded) return runThreaded(budgetMs);
     // Blocks per e.run: adapted so one call stays well inside the budget.
     // A D3D program that never waits renders many frames per 20000 blocks,
     // which overran a 20 ms slice to ~70 ms on the iPad (10 fps shown).
@@ -1229,6 +1427,7 @@ function create(opts) {
     self.idle = false;
     while (!self.exited && !self.fatal) {
       var now = Date.now();
+      if (N) { N.serve(0); threadLog(N.status()); }
       if (self.sleepUntil) {
         if (guestNow() < self.sleepUntil) { self.idle = true; break; }
         self.sleepUntil = 0;
@@ -1254,6 +1453,12 @@ function create(opts) {
       else if (y === 5) serviceLoadLibrary();
       else if (y === 14 || y === 15 || y === 13 || y === 9) { e.clear_yield(); if (Date.now() - now < 1) { self.idle = true; break; } }
       else if (y === 1) {
+        if (N) {
+          // Parked on a handle another guest thread may signal: poll it.
+          if (!self.waitSince) self.waitSince = guestNow();
+          if (N.pollWait(guestNow() - self.waitSince)) { self.waitSince = 0; continue; }
+          self.idle = true; break;
+        }
         // WaitForSingleObject & co. on one thread: nothing else can signal,
         // so the timeout path is the only way out. Count and move on.
         if (!self.stubsHit['yield:1']) { self.stubsHit['yield:1'] = 1; log('[wine] guest waits on a handle (no threads yet)'); }
@@ -1266,6 +1471,13 @@ function create(opts) {
       if (Date.now() - t0 >= budgetMs) break;
     }
     self.stats.ms += Date.now() - t0;
+    if (N) {
+      // Thread 0 is idle: answer the other guest threads for the rest of
+      // the slice instead of leaving them blocked until the next frame.
+      var rest = budgetMs - (Date.now() - t0);
+      if (self.idle && rest > 0 && N.status().threads) N.serve(rest);
+      threadLog(N.status());
+    }
     return self.idle;
   };
 
