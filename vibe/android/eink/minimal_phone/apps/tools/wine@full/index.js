@@ -382,10 +382,12 @@ function drawIconAt(ctx, env, exe, x, y, size) {
   var a = WineApps.app(exe);
   if (a && a.emoji) {
     // Catalog icon not fetched (yet, or offline): the web desktop's emoji.
+    // Its font and align must not leak into the caller's labels.
+    ctx.save();
     ctx.setFont(Math.round(size * 0.75)); ctx.setColor('#000000');
     ctx.setTextAlign('center');
     ctx.fillText(a.emoji, x + size / 2, y + size * 0.1);
-    ctx.setTextAlign('left');
+    ctx.restore();
     return;
   }
   // No staged icon: a generic program window.
