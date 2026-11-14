@@ -1420,6 +1420,24 @@ function create(opts) {
       log('[wine] threads: ' + N.status().mode);
     }
     if (self.threaded) return runThreaded(budgetMs);
+    if (!N) return runSlice(budgetMs, batch);
+    // Thread 0 runs here, on the JS thread. When it is idle (Sleep, a
+    // message wait, a handle wait), answer the other guest threads in short
+    // turns and run thread 0 again as soon as it may continue: a thread it
+    // waits for may finish in microseconds, and a Sleep(5) loop polling a
+    // worker's flag (NFS2 SE) stalled when the whole remaining slice went
+    // to serving.
+    var start = Date.now();
+    for (;;) {
+      var idle = runSlice(budgetMs - (Date.now() - start), batch);
+      var rest = budgetMs - (Date.now() - start);
+      if (!idle || self.exited || self.fatal || rest <= 0 || !N.status().threads) return idle;
+      var turn = Math.min(rest, 2);
+      if (self.sleepUntil) turn = Math.min(rest, Math.max(0, self.sleepUntil - guestNow()));
+      N.serve(turn);
+    }
+  };
+  function runSlice(budgetMs, batch) {
     // Blocks per e.run: adapted so one call stays well inside the budget.
     // A D3D program that never waits renders many frames per 20000 blocks,
     // which overran a 20 ms slice to ~70 ms on the iPad (10 fps shown).
@@ -1471,15 +1489,9 @@ function create(opts) {
       if (Date.now() - t0 >= budgetMs) break;
     }
     self.stats.ms += Date.now() - t0;
-    if (N) {
-      // Thread 0 is idle: answer the other guest threads for the rest of
-      // the slice instead of leaving them blocked until the next frame.
-      var rest = budgetMs - (Date.now() - t0);
-      if (self.idle && rest > 0 && N.status().threads) N.serve(rest);
-      threadLog(N.status());
-    }
+    if (N) threadLog(N.status());
     return self.idle;
-  };
+  }
 
   // Release the guest (env.wine.destroy detaches `buffer`): drop our views.
   self.destroy = function () {
