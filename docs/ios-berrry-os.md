@@ -1546,6 +1546,11 @@ dlopened the same way as Fx.
   link-arg=-dynamiclib` and writes
   `build/ios-codex-products/Debug-<sdk>/CodexEmbedded.framework`.
   `scripts/build-ios.sh` calls it after Fx.
+- Code mode: upstream runs its JS tool host as a separate
+  `codex-code-mode-host` process on V8. iOS can neither spawn it nor JIT, so
+  the patch adds a QuickJS backend to `code-mode-runtime` (rquickjs, behind
+  the `quickjs` feature) and an in-process host over an in-memory duplex; the
+  iOS `cli` build turns both on. Other targets keep V8.
 - Opt-out: remove the framework dependency in `app/ios/project.yml`. With
   the framework absent, `codex` prints "Codex is not bundled with this build"
   and CodexCommandTests skip.

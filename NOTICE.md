@@ -215,7 +215,11 @@ crate, argv/exit handling for in-process use, no `arboard` clipboard on
 iOS, and `rustls-platform-verifier` (MIT/Apache-2.0, already in Codex's
 lockfile) for TLS roots on iOS, plus a per-run process stand-in
 (`cli/src/ios_process.c`: each in-process run gets its own fds 0-2, env, cwd,
-terminal state and Ctrl-C flag, so several run at once). Codex 0.164 depends on Microsoft's mxc-sdk (MIT) by git; the script
+terminal state and Ctrl-C flag, so several run at once). The patch also gives
+Codex's code mode a QuickJS backend run in-process on iOS (no V8 there): it
+adds the crates.io `rquickjs` 0.14 family (`rquickjs`, `-core`, `-macro`,
+`-sys`; MIT), and `rquickjs-sys` compiles the QuickJS C sources it bundles
+(MIT) into the framework. Codex 0.164 depends on Microsoft's mxc-sdk (MIT) by git; the script
 clones it at the pinned commit into the ignored `build/codex-ios-mxc`, applies
 `tools/ios/patches/mxc-sdk-ios.patch` (two call sites gated off on iOS), and
 Codex's Cargo `[patch]` table points at that copy. The same is done for
