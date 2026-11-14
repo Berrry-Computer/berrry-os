@@ -3,7 +3,8 @@
 # guest (BERRRY_WINE=1 tools/kindle/build-berrry-js-runner.sh host). Runs
 # dev/winetest@full, which plays taps, drags, holds and keys through the app
 # against Notepad, Minesweeper, Solitaire, SkiFree, then launches and closes
-# every staged program.
+# every staged program, then opens every catalog program
+# (tools/wine/fetch-apps.js caches them into the data root first).
 #
 #   tools/wine/test-events.sh [WxH] [scenarios]
 #   tools/wine/test-events.sh 1640x2360 notepad,close
@@ -20,6 +21,9 @@ mkdir -p "$OUT/state"
 NAME="winetest-$GEOM"
 LOG="$OUT/$NAME.log"
 rm -f "$OUT/state/$NAME.json" "$OUT/state/$NAME.routes.json"
+# The JS heap of the iOS and Android hosts (the runner's default is 16 MB,
+# less than one catalog program's data files).
+BERRRY_JS_MEMORY_MB="${BERRRY_JS_MEMORY_MB:-256}" \
 "${WINE_RUNNER:-$ROOT/tools/kindle/artifacts/berrry-js-runner-host-wine}" \
   --stdlib "$ROOT/vibe/android/eink/minimal_phone/lib/_stdlib.js" \
   --module-root "$ROOT/vibe/android/eink/minimal_phone" \

@@ -44,29 +44,57 @@ const ring = [];
 process.on('exit', () => { if (ring.length) console.log('[node-host] last imports:\n  ' + ring.join('\n  ')); });
 async function main() {
   const wasmPath = arg('wasm', 'build/wine/wa-unshared.wasm');
-  const exePath = arg('exe');
+  let exePath = arg('exe');
   const seconds = +arg('seconds', '5');
   const bytes = fs.readFileSync(wasmPath);
   const module = new WebAssembly.Module(bytes);
   const importNames = WebAssembly.Module.imports(module).filter(i => i.kind === 'function').map(i => i.name);
   const memImport = WebAssembly.Module.imports(module).find(i => i.kind === 'memory');
   const memory = new WebAssembly.Memory({ initial: 8192, maximum: 8192 });
-  const exeDir = path.dirname(exePath);
+  const exeDir = exePath ? path.dirname(exePath) : '.';
   // The emulator rasterises text from Win98 bitmap .FON strikes it opens as
   // C:\WINDOWS\FONTS\*.FON; wine-assembly ships them in fonts/.
   const fontDir = arg('fonts', path.join(__dirname, '../../build/wine/fonts'));
+  // --app <id>: a catalog program as app.wine@full runs it (lib/_wine_apps.js
+  // reader, the web's loadable-DLL rule and the app's DLLs), from the cache
+  // tools/wine/fetch-apps.js fills (--data, default build/wine/data).
+  let appReader = null, appOpts = {};
+  if (arg('app')) {
+    global.isNetError = () => true; global.netErrorText = () => '';
+    const dataDir = path.resolve(arg('data', path.join(__dirname, '../../build/wine/data')));
+    const fsEnv = { fs: {
+      readBytes: p => { try { return new Uint8Array(fs.readFileSync(path.join(dataDir, p))); } catch (e) { return null; } },
+      read: p => { try { return fs.readFileSync(path.join(dataDir, p), 'utf8'); } catch (e) { return null; } },
+      stat: p => { try { const st = fs.statSync(path.join(dataDir, p)); return { size: st.size, isDir: st.isDirectory() }; } catch (e) { return null; } },
+    } };
+    const Module = require('module');
+    const libDir = path.join(__dirname, '../../vibe/android/eink/minimal_phone/lib');
+    const origResolve = Module._resolveFilename;
+    Module._resolveFilename = function (req, ...rest) {
+      if (/^_wine/.test(req)) return path.join(libDir, req + '.js');
+      return origResolve.call(this, req, ...rest);
+    };
+    const WineApps = require(path.join(libDir, '_wine_apps.js'));
+    const a = WineApps.app(arg('app'));
+    if (!a || !a.files) throw new Error('no catalog program ' + arg('app'));
+    appReader = WineApps.fileReader(fsEnv, a);
+    appOpts = { loadable: WineApps.catalog.loadable, dlls: WineApps.dlls(a),
+      exe: path.join(dataDir, WineApps.localOf(a, a.exe)) };
+  }
   const w = Wine.create({
-    importNames,
+    importNames, loadable: appOpts.loadable, dlls: appOpts.dlls,
     verbose: has('verbose'), apiLog: has('api-log'),
+    // --screen WxH: the guest desktop size the app would give it (820x1180 on an iPad)
+    screenW: +(arg('screen', '640x480').split('x')[0]), screenH: +(arg('screen', '640x480').split('x')[1]),
     log: m => console.log(m),
-    readFile: (base) => {
+    readFile: appReader || ((base) => {
       for (const dir of [exeDir, fontDir]) {
         if (!dir || !fs.existsSync(dir)) continue;
         const hit = fs.readdirSync(dir).find(f => f.toUpperCase() === base.toUpperCase());
         if (hit) return new Uint8Array(fs.readFileSync(path.join(dir, hit)));
       }
       return null;
-    },
+    }),
     instantiate: imports => {
       const wrapped = {};
       for (const [k, f] of Object.entries(imports)) {
@@ -81,6 +109,7 @@ async function main() {
     },
   });
   void memImport;
+  if (appOpts.exe) exePath = appOpts.exe;
   const exe = new Uint8Array(fs.readFileSync(exePath));
   w.loadExe(exe, path.basename(exePath).toUpperCase());
   const t0 = Date.now();

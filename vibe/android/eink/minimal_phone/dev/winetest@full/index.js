@@ -117,7 +117,8 @@ function check(name, ok, detail) {
 
 // Launch through the app (params.exe), wait for its main window.
 function* launch(exe) {
-  app.init(T.aenvFor({ exe: exe, bootMs: '1200' }));
+  // a catalog id (no extension) opens through openApp, like an icon tap
+  app.init(T.aenvFor(/\./.test(exe) ? { exe: exe, bootMs: '1200' } : { app: exe, bootMs: '1200' }));
   for (var i = 0; i < 40 && !mainWin(); i++) yield 100;
   yield 300;
   return !!mainWin();
@@ -126,6 +127,24 @@ function* launch(exe) {
 function* gone(ms) {
   for (var t = 0; t < ms && guest(); t += 100) yield 100;
   return !guest();
+}
+// Close the running program as a user would: the taskbar's Close (SC_CLOSE,
+// ended after the 5 s grace) on the desktop; on a phone, Alt+F4 (the same
+// SC_CLOSE) and then Back, which ends it. -> detail string, or null if it
+// is still running.
+function* closePolitely() {
+  var t0 = Date.now(), closed;
+  app._test.ui.note = '';
+  if (zoneById('wine_task')) {
+    tapId('wine_task', 'hold'); yield 100; tapId('wine_tm_close');
+    closed = yield* gone(6500);
+    if (closed) return app._test.ui.note ? 'ended after grace' : 'closed in ' + (Date.now() - t0) + 'ms';
+    return null;
+  }
+  key('F4', '', true);
+  if (yield* gone(2500)) return 'closed in ' + (Date.now() - t0) + 'ms';
+  send({ kind: 'key', key: 'Escape' });
+  return (yield* gone(1000)) ? 'ended by Back' : null;
 }
 function* closeAny() {
   if (!guest()) return;
@@ -275,15 +294,41 @@ var SCENARIOS = {
       var ok = yield* launch(names[i]);
       var g = guest();
       if (!ok) { check('sweep.' + names[i], false, g && g.fatal ? 'fault: ' + g.fatal : 'no window'); yield* closeAny(); continue; }
-      if (zoneById('wine_task')) { tapId('wine_task', 'hold'); yield 100; tapId('wine_tm_close'); }
-      else key('F4', '', true);   // phone: no taskbar; Alt+F4 is the same SC_CLOSE
-      var t0 = Date.now(), closed = yield* gone(6500), note = app._test.ui.note;
-      check('sweep.' + names[i], closed, closed ? (note ? 'ended after grace' : 'closed in ' + (Date.now() - t0) + 'ms') : 'still running');
-      if (!closed) yield* closeAny();
+      var how = yield* closePolitely();
+      check('sweep.' + names[i], !!how, how || 'still running');
+      if (!how) yield* closeAny();
     }
   },
 };
-var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep'];
+// Every catalog program (tools/wine/fetch-apps.js caches them into the data
+// root): one with a known blocker must explain itself; a fetched one must
+// open a window and close again; one not fetched must offer to download.
+SCENARIOS.catalog = function* () {
+  var WineApps = require('_wine_apps'), ui = app._test.ui;
+  for (var i = 0; i < WineApps.apps.length; i++) {
+    var a = WineApps.apps[i], name = 'catalog.' + a.id;
+    if (a.why) {
+      app.init(T.aenvFor({ app: a.id })); yield 50;
+      check(name, ui.dialog && ui.dialog.kind === 'why', 'says why: ' + a.why);
+      tapId('wine_dlg_cancel'); yield 50;
+      continue;
+    }
+    if (!WineApps.installed(T.env, a)) {
+      app.init(T.aenvFor({ app: a.id })); yield 50;
+      var k = ui.dialog && ui.dialog.kind;
+      check(name, k === 'confirm' || k === 'download', 'not fetched: offers the download (' + k + ')');
+      tapId('wine_dlg_cancel'); yield 50;
+      continue;
+    }
+    var ok = yield* launch(a.id), g = guest();
+    if (!ok) { check(name, false, g && g.fatal ? 'fault: ' + g.fatal : 'no window'); yield* closeAny(); continue; }
+    var title = mainWin().title;
+    var how = yield* closePolitely();
+    check(name, !!how, '"' + title + '" ' + (how || 'still running'));
+    if (!how) yield* closeAny();
+  }
+};
+var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'catalog'];
 
 function* all(list) {
   for (var i = 0; i < list.length; i++) {
