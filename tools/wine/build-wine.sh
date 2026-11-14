@@ -62,6 +62,11 @@ if [ ! -x "$TP/wabt/out/wasm2c" ] || [ "$(cat "$TP/wabt/.berrry-patches" 2>/dev/
   cmake -D out="$TP/wabt/src/prebuilt/wasm2c_simd_source_declarations.cc" \
     -D in="$TP/wabt/src/template/wasm2c_simd.declarations.c" \
     -D symbol=s_simd_source_declarations -P "$TP/wabt/scripts/gen-wasm2c-templates.cmake" >&2
+  # wasm2c runs on this machine: never the target CC an iOS/Android caller
+  # passes for the guest objects (cmake caches it, so a first build that
+  # inherited it stays broken).
+  rm -rf "${TP:?}/wabt/out"
+  env -u CC -u CXX -u CFLAGS -u CXXFLAGS -u SDKROOT \
   cmake -S "$TP/wabt" -B "$TP/wabt/out" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_TESTS=OFF -DBUILD_LIBWASM=OFF >"$OUT/wabt-cmake.log" 2>&1
   ninja -C "$TP/wabt/out" wasm2c wasm-objdump wat2wasm >"$OUT/wabt-build.log" 2>&1

@@ -445,23 +445,32 @@ function iconLabel(ctx, text, maxW) {
 function drawDesktop(ctx, env, L) {
   ctx.setColor(TEAL);
   ctx.fillRect(0, 0, env.w, L.tbY);
-  var z = L.z, fpx = fontPx(env, z, 11), lh = Math.round(fpx * 1.15);
-  var cellW = 76 * z, size = 32 * z, cellH = Math.max(72 * z, size + 8 * z + 2 * lh);
-  var rows = Math.max(1, Math.floor((L.tbY - 8 * z) / cellH));
+  // u: the icons' own zoom. On a big screen at the guest's zoom they are a
+  // stamp-sized grid; give them half as much again (3x on an iPad), whole
+  // steps only so the 32x32 art stays crisp.
+  var z = L.z, u = L.phone ? z : Math.max(z, Math.round((env.scale || 1) * 1.5));
+  var fpx = fontPx(env, u, 11), lh = Math.round(fpx * 1.15);
+  var size = 32 * u, cellW = 76 * u, cellH = Math.max(80 * u, size + 12 * u + 2 * lh);
   var list = desktopIcons(env);
+  // Columns still fill top to bottom as in Explorer, but only as deep as the
+  // icons need once every column the width holds is used: a tall screen
+  // otherwise packs them all into a narrow strip on the left.
+  var cols = Math.max(1, Math.floor((env.w - 8 * u) / cellW));
+  var rows = Math.max(1, Math.min(Math.floor((L.tbY - 8 * u) / cellH), Math.ceil(list.length / cols)));
+  cellW = Math.min(110 * u, Math.floor((env.w - 8 * u) / Math.max(1, Math.min(cols, Math.ceil(list.length / rows)))));
   ctx.setFont(fpx);
   ctx.setTextAlign('center');
   for (var i = 0; i < list.length; i++) {
     var col = Math.floor(i / rows), row = i % rows;
-    var x = 4 * z + col * cellW, y = 8 * z + row * cellH;
+    var x = 4 * u + col * cellW, y = 8 * u + row * cellH;
     if (x + cellW > env.w) break;
     drawIconAt(ctx, env, list[i], x + (cellW - size) / 2, y, size);
     ctx.setColor(HILITE);
     // two lines, as Explorer wraps an icon's name
-    var lines = iconLabel(ctx, label(list[i]), cellW - 2 * z);
-    ctx.fillText(lines[0], x + cellW / 2, y + size + 4 * z, cellW - 2 * z);
-    if (lines[1]) ctx.fillText(lines[1], x + cellW / 2, y + size + 4 * z + lh, cellW - 2 * z);
-    env.hitZone(x, y, cellW, cellH - 4 * z, 'wine_app_' + list[i]);
+    var lines = iconLabel(ctx, label(list[i]), cellW - 4 * u);
+    ctx.fillText(lines[0], x + cellW / 2, y + size + 4 * u, cellW - 4 * u);
+    if (lines[1]) ctx.fillText(lines[1], x + cellW / 2, y + size + 4 * u + lh, cellW - 4 * u);
+    env.hitZone(x, y, cellW, cellH - 4 * u, 'wine_app_' + list[i]);
   }
   ctx.setTextAlign('left');
 }
