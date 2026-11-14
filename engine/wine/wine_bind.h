@@ -16,7 +16,9 @@
 #include "wasm-rt-impl.h"
 
 struct w2c_host {
-    JSContext *ctx;
+    int tid;                  /* guest thread slot: 0 main, 1..15 CreateThread */
+    w2c_wa *wa;               /* this thread's instance */
+    JSContext *ctx;           /* JS thread only (NULL on a worker's host) */
     JSValue *fn;              /* one per wine_import_names[i]; JS_UNDEFINED = missing */
     int js_exc;               /* an import threw: the trap carries a pending JS exception */
     wasm_rt_shared_memory_t *mem; /* the guest's 512 MB linear memory, one for every thread */
@@ -35,8 +37,30 @@ extern const char *const wine_import_names[];
 extern const int wine_export_count;
 extern const WineExport wine_exports[];
 
-/* One guest per process: the generated export wrappers call into this. */
+/* Guest thread 0's instance: the generated export wrappers (the JS-facing
+ * `exports`) call into it. Other guest threads have their own instances in
+ * engine/wine/wine_threads.c. */
 extern w2c_wa *wine_g_wa;
+extern const char *const wine_import_sigs[];
+
+/* ---- engine/wine/wine_threads.c ---- */
+/* True on the thread that owns the QuickJS context. Import shims call JS only
+ * there; anywhere else they go through wine_rpc(). */
+extern _Thread_local int wine_on_js_thread;
+uint64_t wine_rpc(struct w2c_host *h, int idx, int argc, const uint64_t *av);
+uint32_t wine_ticks(void);
+/* WINE_SERIAL=1: one guest thread runs at a time (taken around `run`). */
+void wine_serial_enter(void);
+void wine_serial_leave(void);
+/* Guest thread 0's instance lock, taken by every export call from JS: in
+ * threaded mode thread 0 runs on its own pthread and holds it while it runs. */
+void wine_t0_enter(void);
+void wine_t0_leave(void);
+int  wine_lock_depth(void);
+void wine_lock_unwind(int saved);
+void wine_threads_init(JSContext *ctx, struct w2c_host *h0);
+void wine_threads_free(void);
+void wine_threads_install(JSContext *ctx, JSValue wine);
 
 uint32_t wine_call_import_u32(struct w2c_host *h, int idx, int argc, JSValue *av);
 double   wine_call_import_f64(struct w2c_host *h, int idx, int argc, JSValue *av);
@@ -63,14 +87,18 @@ JSValue  wine_trapped(JSContext *c, int code);
 #define WINE_GUARD(c, CALL) do {                                        \
     wasm_rt_jmp_buf wine_saved_ = g_wasm_rt_jmp_buf;                    \
     WINE_DEPTH_SAVE;                                                    \
+    int wine_locks_ = wine_lock_depth();                                \
+    wine_t0_enter();                                                    \
     g_wasm_rt_jmp_buf.initialized = true;                               \
     int wine_code_ = sigsetjmp(g_wasm_rt_jmp_buf.buffer, 0);            \
     if (wine_code_) {                                                   \
         g_wasm_rt_jmp_buf = wine_saved_;                                \
         WINE_DEPTH_RESTORE;                                             \
+        wine_lock_unwind(wine_locks_);                                  \
         return wine_trapped(c, wine_code_);                             \
     }                                                                   \
     CALL;                                                               \
+    wine_t0_leave();                                                    \
     g_wasm_rt_jmp_buf = wine_saved_;                                    \
 } while (0)
 

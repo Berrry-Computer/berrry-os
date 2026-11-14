@@ -133,6 +133,7 @@ JSValue wine_trapped(JSContext *c, int code) {
 
 static void wine_free(JSContext *ctx) {
     if (!g_host) return;
+    wine_threads_free();   /* stops and joins the guest threads first */
     if (wine_g_wa) {
         wasm2c_wa_free(wine_g_wa);
         free(wine_g_wa);
@@ -167,6 +168,7 @@ static JSValue js_wine_instantiate(JSContext *ctx, JSValueConst this_val, int ar
 
     struct w2c_host *h = calloc(1, sizeof *h);
     h->ctx = ctx;
+    h->tid = 0;
     h->fn = calloc((size_t)wine_import_count, sizeof(JSValue));
     JSValue fns = JS_NewArray(ctx);
     for (int i = 0; i < wine_import_count; i++) {
@@ -181,6 +183,8 @@ static JSValue js_wine_instantiate(JSContext *ctx, JSValueConst this_val, int ar
     g_host = h;
 
     wine_g_wa = calloc(1, sizeof(w2c_wa));
+    h->wa = wine_g_wa;
+    wine_on_js_thread = 1;
     /* The start function and data segments can trap too. */
     {
         wasm_rt_jmp_buf saved = g_wasm_rt_jmp_buf;
@@ -198,6 +202,7 @@ static JSValue js_wine_instantiate(JSContext *ctx, JSValueConst this_val, int ar
         wasm2c_wa_instantiate(wine_g_wa, h);
         g_wasm_rt_jmp_buf = saved;
     }
+    wine_threads_init(ctx, h);
 
     JSValue exports = JS_NewObject(ctx);
     for (int i = 0; i < wine_export_count; i++)
@@ -342,6 +347,7 @@ void berrry_wine_install(JSContext *ctx, JSValue env) {
     JS_SetPropertyStr(ctx, wine, "blit", JS_NewCFunction(ctx, js_wine_blit, "blit", 6));
     JS_SetPropertyStr(ctx, wine, "fill", JS_NewCFunction(ctx, js_wine_fill, "fill", 6));
     JS_SetPropertyStr(ctx, wine, "runtime", JS_NewString(ctx, "wasm2c"));
+    wine_threads_install(ctx, wine);
     JS_SetPropertyStr(ctx, env, "wine", wine);
     JSValue caps = JS_GetPropertyStr(ctx, env, "capabilities");
     if (JS_IsObject(caps)) JS_SetPropertyStr(ctx, caps, "wine", JS_NewBool(ctx, 1));

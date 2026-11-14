@@ -112,8 +112,8 @@ if [ "${WINE_GEN_ONLY:-0}" != "1" ] && newer "$OBJ/wa.o" "$OUT/wa.c"; then
 fi
 
 # 4. glue
-if newer "$OUT/wine_bind.c" "$OUT/wa.h"; then
-  python3 "$ROOT/tools/wine/gen-bind.py" "$OUT/wa.h" "$OUT/wine_bind.c" >&2
+if newer "$OUT/wine_bind.c" "$OUT/wa.h" || newer "$OUT/wine_bind.c" "$ROOT/tools/wine/gen-bind.py"; then
+  python3 -I "$ROOT/tools/wine/gen-bind.py" "$OUT/wa.h" "$OUT/wine_bind.c" >&2
 fi
 # WINE_GEN_ONLY=1: stop at the generated C (build/wine/wa.c, wine_bind.c) for
 # a build system that compiles it itself (app/jni/Android.mk, the iOS lib).
@@ -121,7 +121,7 @@ if [ "${WINE_GEN_ONLY:-0}" = "1" ]; then
   printf '%s\n' "$OUT/wa.c" "$OUT/wine_bind.c"
   exit 0
 fi
-for src in "$OUT/wine_bind.c" "$ROOT/engine/wine/wine_env.c" "$ROOT/engine/wine/berrry_wasm_atomics.c" "$W2C/wasm-rt-impl.c" "$W2C/wasm-rt-mem-impl.c"; do
+for src in "$OUT/wine_bind.c" "$ROOT/engine/wine/wine_env.c" "$ROOT/engine/wine/wine_threads.c" "$ROOT/engine/wine/berrry_wasm_atomics.c" "$W2C/wasm-rt-impl.c" "$W2C/wasm-rt-mem-impl.c"; do
   obj="$OBJ/$(basename "$src" .c).o"
   # wa.h too: wine_env.c allocates sizeof(w2c_wa), which changes with the wasm.
   if newer "$obj" "$src" || newer "$obj" "$ROOT/engine/wine/wine_bind.h" || newer "$obj" "$OUT/wa.h"; then
