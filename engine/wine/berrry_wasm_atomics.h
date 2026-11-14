@@ -2,44 +2,49 @@
  *
  * Stock wasm2c (wabt 1.0.37) aborts on these two instructions. Our patched
  * c-writer (tools/wine/patches/wabt-atomic-wait.patch) emits calls to the
- * functions below instead. The guest runs on a single native thread, so no
- * other agent can ever change the watched word: a wait whose expected value
- * already differs returns 1 ("not-equal"), any other wait returns 2
- * ("timed-out") so the WAT scheduler falls back to its cooperative path, and
- * notify wakes nobody. Force-included into the generated C with -include.
+ * functions below instead. The guest's memory is shared and each guest
+ * thread runs on its own pthread, so these are real waits: a futex table
+ * (berrry_wasm_atomics.c) keyed by the watched address. Return values are
+ * the spec's: 0 "ok" (woken by notify), 1 "not-equal", 2 "timed-out".
+ * Force-included into the generated C with -include.
  */
 #ifndef BERRRY_WASM_ATOMICS_H
 #define BERRRY_WASM_ATOMICS_H
 
 #include <stdint.h>
-#include <string.h>
 #include "wasm-rt.h"
 
-static inline uint32_t berrry_wasm_atomic_wait32(wasm_rt_memory_t *mem,
+/* The futex table. `addr` is the host address of the watched word;
+ * timeout_ns < 0 waits forever. Usable from host code too (the C glue parks
+ * guest threads on words in guest memory the same way). */
+uint32_t berrry_futex_wait32(volatile void *addr, uint32_t expected, int64_t timeout_ns);
+uint32_t berrry_futex_wait64(volatile void *addr, uint64_t expected, int64_t timeout_ns);
+uint32_t berrry_futex_notify(volatile void *addr, uint32_t count);
+
+#define BERRRY_ATOMIC_CHECK(mem, addr, n)                                 \
+  do {                                                                    \
+    if ((addr) + (n) > (mem)->size) wasm_rt_trap(WASM_RT_TRAP_OOB);       \
+    if ((addr) & ((n) - 1)) wasm_rt_trap(WASM_RT_TRAP_UNALIGNED);         \
+  } while (0)
+
+static inline uint32_t berrry_wasm_atomic_wait32(wasm_rt_shared_memory_t *mem,
                                                  uint64_t addr, uint32_t expected,
                                                  uint64_t timeout) {
-  uint32_t cur;
-  (void)timeout;
-  if (addr + 4 > mem->size) wasm_rt_trap(WASM_RT_TRAP_OOB);
-  memcpy(&cur, mem->data + addr, 4);
-  return cur != expected ? 1u : 2u;
+  BERRRY_ATOMIC_CHECK(mem, addr, 4);
+  return berrry_futex_wait32(mem->data + addr, expected, (int64_t)timeout);
 }
 
-static inline uint32_t berrry_wasm_atomic_wait64(wasm_rt_memory_t *mem,
+static inline uint32_t berrry_wasm_atomic_wait64(wasm_rt_shared_memory_t *mem,
                                                  uint64_t addr, uint64_t expected,
                                                  uint64_t timeout) {
-  uint64_t cur;
-  (void)timeout;
-  if (addr + 8 > mem->size) wasm_rt_trap(WASM_RT_TRAP_OOB);
-  memcpy(&cur, mem->data + addr, 8);
-  return cur != expected ? 1u : 2u;
+  BERRRY_ATOMIC_CHECK(mem, addr, 8);
+  return berrry_futex_wait64(mem->data + addr, expected, (int64_t)timeout);
 }
 
-static inline uint32_t berrry_wasm_atomic_notify(wasm_rt_memory_t *mem,
+static inline uint32_t berrry_wasm_atomic_notify(wasm_rt_shared_memory_t *mem,
                                                  uint64_t addr, uint32_t count) {
-  (void)count;
-  if (addr + 4 > mem->size) wasm_rt_trap(WASM_RT_TRAP_OOB);
-  return 0;
+  BERRRY_ATOMIC_CHECK(mem, addr, 4);
+  return berrry_futex_notify(mem->data + addr, count);
 }
 
 #endif

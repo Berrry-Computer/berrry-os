@@ -1,0 +1,145 @@
+diff --git a/src/c-writer.cc b/src/c-writer.cc
+index 8e34bd4..9310247 100644
+--- a/src/c-writer.cc
++++ b/src/c-writer.cc
+@@ -5788,7 +5788,10 @@ void CWriter::Write(const SimdLoadLaneExpr& expr) {
+   // clang-format on
+   Memory* memory = module_->memories[module_->GetMemoryIndex(expr.memidx)];
+   Type result_type = expr.opcode.GetResultType();
+-  Write(StackVar(1, result_type), " = ", func, expr.val, "(",
++  std::string fn = std::string(func) + std::to_string(expr.val);
++  if (memory->page_limits.is_shared)  // berrry-wine: name_shared[_default32]
++    fn = GetMemoryAPIString(*memory, fn);
++  Write(StackVar(1, result_type), " = ", fn, "(",
+         ExternalInstancePtr(ModuleFieldType::Memory, memory->name), ", (u64)(",
+         StackVar(1), ")");
+ 
+@@ -5814,8 +5817,11 @@ void CWriter::Write(const SimdStoreLaneExpr& expr) {
+   }
+   // clang-format on
+   Memory* memory = module_->memories[module_->GetMemoryIndex(expr.memidx)];
++  std::string fn = std::string(func) + std::to_string(expr.val);
++  if (memory->page_limits.is_shared)  // berrry-wine: name_shared[_default32]
++    fn = GetMemoryAPIString(*memory, fn);
+ 
+-  Write(func, expr.val, "(",
++  Write(fn, "(",
+         ExternalInstancePtr(ModuleFieldType::Memory, memory->name), ", (u64)(",
+         StackVar(1), ")");
+ 
+@@ -5860,8 +5866,11 @@ void CWriter::Write(const LoadSplatExpr& expr) {
+       WABT_UNREACHABLE;
+   }
+   // clang-format on
++  std::string fn = func;
++  if (memory->page_limits.is_shared)  // berrry-wine: name_shared[_default32]
++    fn = GetMemoryAPIString(*memory, fn);
+   Type result_type = expr.opcode.GetResultType();
+-  Write(StackVar(0, result_type), " = ", func, "(",
++  Write(StackVar(0, result_type), " = ", fn, "(",
+         ExternalInstancePtr(ModuleFieldType::Memory, memory->name), ", (u64)(",
+         StackVar(0), ")");
+   if (expr.offset != 0)
+@@ -5884,9 +5893,12 @@ void CWriter::Write(const LoadZeroExpr& expr) {
+       WABT_UNREACHABLE;
+   }
+   // clang-format on
++  std::string fn = func;
++  if (memory->page_limits.is_shared)  // berrry-wine: name_shared[_default32]
++    fn = GetMemoryAPIString(*memory, fn);
+ 
+   Type result_type = expr.opcode.GetResultType();
+-  Write(StackVar(0, result_type), " = ", func, "(",
++  Write(StackVar(0, result_type), " = ", fn, "(",
+         ExternalInstancePtr(ModuleFieldType::Memory, memory->name), ", (u64)(",
+         StackVar(0), ")");
+   if (expr.offset != 0)
+diff --git a/src/template/wasm2c_simd.declarations.c b/src/template/wasm2c_simd.declarations.c
+index 39eb457..4ca794a 100644
+--- a/src/template/wasm2c_simd.declarations.c
++++ b/src/template/wasm2c_simd.declarations.c
+@@ -7,13 +7,55 @@
+ #endif
+ // TODO: equivalent constraint for ARM and other architectures
+ 
++// berrry-wine: v128 accesses to a shared memory. Each DEFINE_SIMD_* below
++// also emits name_shared / name_shared_default32 (the names c-writer uses for
++// a shared memory). They are plain, non-atomic accesses: the threads proposal
++// lets a v128 access tear, so nothing stronger is owed.
++#ifdef WASM_RT_C11_AVAILABLE
++#define SIMD_SHARED_ADDR(mem, addr, n) ((void*)MEM_ADDR(mem, addr, n))
++#define SIMD_SHARED_LOAD_FUNC(name, func, t)                          \
++  static inline v128 name##_shared_unchecked(                         \
++      wasm_rt_shared_memory_t* mem, u64 addr) {                       \
++    v128 result = func(SIMD_SHARED_ADDR(mem, addr, sizeof(t)));       \
++    SIMD_FORCE_READ(result);                                          \
++    return result;                                                    \
++  }                                                                   \
++  DEF_MEM_CHECKS0(name##_shared, _shared_, t, return, v128);
++#define SIMD_SHARED_LOAD_LANE(name, func, t, lane)                    \
++  static inline v128 name##_shared_unchecked(                         \
++      wasm_rt_shared_memory_t* mem, u64 addr, v128 vec) {             \
++    v128 result = func(SIMD_SHARED_ADDR(mem, addr, sizeof(t)), vec, lane); \
++    SIMD_FORCE_READ(result);                                          \
++    return result;                                                    \
++  }                                                                   \
++  DEF_MEM_CHECKS1(name##_shared, _shared_, t, return, v128, v128);
++#define SIMD_SHARED_STORE(name, t)                                    \
++  static inline void name##_shared_unchecked(                         \
++      wasm_rt_shared_memory_t* mem, u64 addr, v128 value) {           \
++    simde_wasm_v128_store(SIMD_SHARED_ADDR(mem, addr, sizeof(t)), value); \
++  }                                                                   \
++  DEF_MEM_CHECKS1(name##_shared, _shared_, t, , void, v128);
++#define SIMD_SHARED_STORE_LANE(name, func, t, lane)                   \
++  static inline void name##_shared_unchecked(                         \
++      wasm_rt_shared_memory_t* mem, u64 addr, v128 value) {           \
++    func(SIMD_SHARED_ADDR(mem, addr, sizeof(t)), value, lane);        \
++  }                                                                   \
++  DEF_MEM_CHECKS1(name##_shared, _shared_, t, , void, v128);
++#else
++#define SIMD_SHARED_LOAD_FUNC(name, func, t)
++#define SIMD_SHARED_LOAD_LANE(name, func, t, lane)
++#define SIMD_SHARED_STORE(name, t)
++#define SIMD_SHARED_STORE_LANE(name, func, t, lane)
++#endif
++
+ #define DEFINE_SIMD_LOAD_FUNC(name, func, t)                             \
+   static inline v128 name##_unchecked(wasm_rt_memory_t* mem, u64 addr) { \
+     v128 result = func(MEM_ADDR(mem, addr, sizeof(t)));                  \
+     SIMD_FORCE_READ(result);                                             \
+     return result;                                                       \
+   }                                                                      \
+-  DEF_MEM_CHECKS0(name, _, t, return, v128);
++  DEF_MEM_CHECKS0(name, _, t, return, v128);                           \
++  SIMD_SHARED_LOAD_FUNC(name, func, t)
+ 
+ #define DEFINE_SIMD_LOAD_LANE(name, func, t, lane)                     \
+   static inline v128 name##_unchecked(wasm_rt_memory_t* mem, u64 addr, \
+@@ -22,21 +64,24 @@
+     SIMD_FORCE_READ(result);                                           \
+     return result;                                                     \
+   }                                                                    \
+-  DEF_MEM_CHECKS1(name, _, t, return, v128, v128);
++  DEF_MEM_CHECKS1(name, _, t, return, v128, v128);                   \
++  SIMD_SHARED_LOAD_LANE(name, func, t, lane)
+ 
+ #define DEFINE_SIMD_STORE(name, t)                                     \
+   static inline void name##_unchecked(wasm_rt_memory_t* mem, u64 addr, \
+                                       v128 value) {                    \
+     simde_wasm_v128_store(MEM_ADDR(mem, addr, sizeof(t)), value);      \
+   }                                                                    \
+-  DEF_MEM_CHECKS1(name, _, t, , void, v128);
++  DEF_MEM_CHECKS1(name, _, t, , void, v128);                         \
++  SIMD_SHARED_STORE(name, t)
+ 
+ #define DEFINE_SIMD_STORE_LANE(name, func, t, lane)                    \
+   static inline void name##_unchecked(wasm_rt_memory_t* mem, u64 addr, \
+                                       v128 value) {                    \
+     func(MEM_ADDR(mem, addr, sizeof(t)), value, lane);                 \
+   }                                                                    \
+-  DEF_MEM_CHECKS1(name, _, t, , void, v128);
++  DEF_MEM_CHECKS1(name, _, t, , void, v128);                         \
++  SIMD_SHARED_STORE_LANE(name, func, t, lane)
+ 
+ // clang-format off
+ #if WABT_BIG_ENDIAN

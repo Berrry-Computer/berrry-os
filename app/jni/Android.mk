@@ -33,7 +33,7 @@ WINE_GEN := ../../build/wine
 W2C := ../../build/third_party/wabt/wasm2c
 include $(CLEAR_VARS)
 LOCAL_MODULE := berrry_wine
-LOCAL_SRC_FILES := $(WINE_GEN)/wa.c $(WINE_GEN)/wine_bind.c ../../engine/wine/wine_env.c \
+LOCAL_SRC_FILES := $(WINE_GEN)/wa.c $(WINE_GEN)/wine_bind.c ../../engine/wine/wine_env.c ../../engine/wine/berrry_wasm_atomics.c \
 	$(W2C)/wasm-rt-impl.c $(W2C)/wasm-rt-mem-impl.c
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/$(W2C) $(LOCAL_PATH)/../../build/third_party/simde \
 	$(LOCAL_PATH)/../../engine/wine $(LOCAL_PATH)/$(WINE_GEN) $(LOCAL_PATH)/$(QJS_DIR)

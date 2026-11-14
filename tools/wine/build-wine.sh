@@ -13,13 +13,17 @@
 # calls it when BERRRY_WINE=1.
 #
 # Steps, each skipped when its output is newer than its inputs:
-#   1. wabt 1.0.37 from source + tools/wine/patches/wabt-atomic-wait.patch
-#      (stock wasm2c aborts on memory.atomic.wait/notify), SIMDe v0.8.2
-#      (wasm2c's SIMD lowering) -- both cloned under build/third_party/
-#   2. unshare-memory.py: drop the `shared` flag (wasm2c has no shared v128
-#      load/store; one native thread needs no SharedArrayBuffer)
+#   1. wabt 1.0.37 from source + tools/wine/patches/wabt-*.patch, SIMDe
+#      v0.8.2 (wasm2c's SIMD lowering) -- both cloned under build/third_party/
+#        wabt-atomic-wait.patch  memory.atomic.wait/notify call
+#                                berrry_wasm_atomic_* (stock wasm2c aborts)
+#        wabt-shared-simd.patch  v128 loads/stores, splats and lane ops on a
+#                                shared memory (stock output does not compile)
+#   2. (gone: unshare-memory.py. The memory stays shared, one linear memory
+#      for every guest thread.)
 #   3. wasm2c -> build/wine/wa.c (~30 MB of C), cc -> wa.o
-#   4. gen-bind.py wa.h -> wine_bind.c (QuickJS glue), + wine_env.c, wasm-rt
+#   4. gen-bind.py wa.h -> wine_bind.c (QuickJS glue), + wine_env.c,
+#      berrry_wasm_atomics.c (the futex table), wasm-rt
 #
 # Uses the no-tail-call build (wine-assembly.compat.wasm): wasm2c 1.0.37's
 # tail-call lowering emits import fallbacks that do not compile.
@@ -42,15 +46,27 @@ mkdir -p "$TP" "$OUT" "$OBJ"
 newer() { [ ! -f "$1" ] || [ -n "$(find "$2" -newer "$1" 2>/dev/null | head -1)" ]; }
 
 # 1. toolchain
-if [ ! -x "$TP/wabt/out/wasm2c" ]; then
+# The stamp names the patch set: a tree built with fewer patches is rebuilt.
+PATCHES="wabt-atomic-wait wabt-shared-simd"
+if [ ! -x "$TP/wabt/out/wasm2c" ] || [ "$(cat "$TP/wabt/.berrry-patches" 2>/dev/null)" != "$PATCHES" ]; then
   echo "[wine] building wabt 1.0.37 (patched wasm2c)" >&2
   [ -d "$TP/wabt" ] || git clone --quiet --branch 1.0.37 --depth 1 https://github.com/WebAssembly/wabt "$TP/wabt" >&2
   git -C "$TP/wabt" submodule update --init --depth 1 >&2
-  git -C "$TP/wabt" apply --check "$ROOT/tools/wine/patches/wabt-atomic-wait.patch" 2>/dev/null &&
-    git -C "$TP/wabt" apply "$ROOT/tools/wine/patches/wabt-atomic-wait.patch"
+  for p in $PATCHES; do
+    # Skipped when already applied (an older tree with only the first one).
+    git -C "$TP/wabt" apply --check "$ROOT/tools/wine/patches/$p.patch" 2>/dev/null &&
+      git -C "$TP/wabt" apply "$ROOT/tools/wine/patches/$p.patch"
+  done
+  # wasm2c embeds its runtime templates from src/prebuilt/; the SIMD one
+  # changed, so regenerate it (ninja does not track the template).
+  cmake -D out="$TP/wabt/src/prebuilt/wasm2c_simd_source_declarations.cc" \
+    -D in="$TP/wabt/src/template/wasm2c_simd.declarations.c" \
+    -D symbol=s_simd_source_declarations -P "$TP/wabt/scripts/gen-wasm2c-templates.cmake" >&2
   cmake -S "$TP/wabt" -B "$TP/wabt/out" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_TESTS=OFF -DBUILD_LIBWASM=OFF >"$OUT/wabt-cmake.log" 2>&1
-  ninja -C "$TP/wabt/out" wasm2c wasm-objdump >"$OUT/wabt-build.log" 2>&1
+  ninja -C "$TP/wabt/out" wasm2c wasm-objdump wat2wasm >"$OUT/wabt-build.log" 2>&1
+  echo "$PATCHES" > "$TP/wabt/.berrry-patches"
+  rm -f "$OUT/wa.c"
 fi
 [ -d "$TP/simde" ] || git clone --quiet --branch v0.8.2 --depth 1 https://github.com/simd-everywhere/simde "$TP/simde" >&2
 [ -n "$QJS_DIR" ] && [ -f "$QJS_DIR/quickjs.h" ] || { echo "[wine] no QuickJS tree; run tools/kindle/build-berrry-js-runner.sh host once" >&2; exit 1; }
@@ -80,12 +96,11 @@ INC="-I$W2C -I$TP/simde -I$ROOT/engine/wine -I$OUT -I$QJS_DIR"
 
 # 2-3. guest
 if newer "$OUT/wa.c" "$WASM"; then
-  python3 "$ROOT/tools/wine/unshare-memory.py" "$WASM" "$OUT/wa-unshared.wasm" >&2
   echo "[wine] wasm2c" >&2
   # Into a temp dir, then rename: a concurrent target build never reads a
   # half-written wa.c/wa.h.
   mkdir -p "$OUT/w2c.tmp"
-  "$TP/wabt/out/wasm2c" --enable-threads "$OUT/wa-unshared.wasm" -o "$OUT/w2c.tmp/wa.c" -n wa >"$OUT/w2c.log" 2>&1
+  "$TP/wabt/out/wasm2c" --enable-threads "$WASM" -o "$OUT/w2c.tmp/wa.c" -n wa >"$OUT/w2c.log" 2>&1
   mv "$OUT/w2c.tmp/wa.h" "$OUT/wa.h"
   mv "$OUT/w2c.tmp/wa.c" "$OUT/wa.c"
   echo "$WASM_SHA" > "$OUT/wa.c.sha256"
@@ -106,7 +121,7 @@ if [ "${WINE_GEN_ONLY:-0}" = "1" ]; then
   printf '%s\n' "$OUT/wa.c" "$OUT/wine_bind.c"
   exit 0
 fi
-for src in "$OUT/wine_bind.c" "$ROOT/engine/wine/wine_env.c" "$W2C/wasm-rt-impl.c" "$W2C/wasm-rt-mem-impl.c"; do
+for src in "$OUT/wine_bind.c" "$ROOT/engine/wine/wine_env.c" "$ROOT/engine/wine/berrry_wasm_atomics.c" "$W2C/wasm-rt-impl.c" "$W2C/wasm-rt-mem-impl.c"; do
   obj="$OBJ/$(basename "$src" .c).o"
   # wa.h too: wine_env.c allocates sizeof(w2c_wa), which changes with the wasm.
   if newer "$obj" "$src" || newer "$obj" "$ROOT/engine/wine/wine_bind.h" || newer "$obj" "$OUT/wa.h"; then

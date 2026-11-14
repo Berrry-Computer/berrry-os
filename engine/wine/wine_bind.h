@@ -19,7 +19,7 @@ struct w2c_host {
     JSContext *ctx;
     JSValue *fn;              /* one per wine_import_names[i]; JS_UNDEFINED = missing */
     int js_exc;               /* an import threw: the trap carries a pending JS exception */
-    wasm_rt_memory_t mem;     /* the guest's 512 MB linear memory */
+    wasm_rt_shared_memory_t *mem; /* the guest's 512 MB linear memory, one for every thread */
     JSValue buffer;           /* ArrayBuffer over mem.data (borrowed), detached on free */
     int buffer_live;
 };

@@ -34,7 +34,7 @@ static int g_arg_err;
 static _Thread_local int g_rt_thread_ready;
 static int g_rt_ready;
 
-wasm_rt_memory_t *w2c_host_memory(struct w2c_host *h) { return &h->mem; }
+wasm_rt_shared_memory_t *w2c_host_memory(struct w2c_host *h) { return h->mem; }
 
 /* ---- imports: wasm -> JS --------------------------------------------- */
 
@@ -144,7 +144,8 @@ static void wine_free(JSContext *ctx) {
      * caller still holds the instance (lib/_wine.js destroy()). */
     if (g_host->ctx == ctx && g_host->buffer_live) JS_DetachArrayBuffer(ctx, g_host->buffer);
     free(g_host->fn);
-    wasm_rt_free_memory(&g_host->mem);
+    wasm_rt_free_memory_shared(g_host->mem);
+    free(g_host->mem);
     free(g_host);
     g_host = NULL;
 }
@@ -175,7 +176,8 @@ static JSValue js_wine_instantiate(JSContext *ctx, JSValueConst this_val, int ar
     }
     /* (import "host" "memory" (memory 8192 32768 shared)) -- pinned at 512 MB
      * so `buffer` never moves under the JS views. */
-    wasm_rt_allocate_memory(&h->mem, 8192, 8192, false, WASM_DEFAULT_PAGE_SIZE);
+    h->mem = calloc(1, sizeof *h->mem);
+    wasm_rt_allocate_memory_shared(h->mem, 8192, 8192, false, WASM_DEFAULT_PAGE_SIZE);
     g_host = h;
 
     wine_g_wa = calloc(1, sizeof(w2c_wa));
@@ -201,7 +203,7 @@ static JSValue js_wine_instantiate(JSContext *ctx, JSValueConst this_val, int ar
     for (int i = 0; i < wine_export_count; i++)
         JS_SetPropertyStr(ctx, exports, wine_exports[i].name,
                           JS_NewCFunction(ctx, wine_exports[i].fn, wine_exports[i].name, wine_exports[i].length));
-    h->buffer = JS_NewArrayBuffer(ctx, h->mem.data, (size_t)h->mem.size, NULL, NULL, 0);
+    h->buffer = JS_NewArrayBuffer(ctx, (uint8_t *)h->mem->data, (size_t)h->mem->size, NULL, NULL, 0);
     h->buffer_live = 1;
     JS_DefinePropertyValueStr(ctx, exports, "__fns", fns, 0);
     JS_DefinePropertyValueStr(ctx, exports, "__buffer", JS_DupValue(ctx, h->buffer), 0);
@@ -271,8 +273,8 @@ static JSValue js_wine_blit(JSContext *ctx, JSValueConst this_val, int argc, JSV
     }
     JS_FreeValue(ctx, masks);
 
-    const uint8_t *m = g_host->mem.data;
-    uint64_t msize = g_host->mem.size;
+    const uint8_t *m = (const uint8_t *)g_host->mem->data;
+    uint64_t msize = g_host->mem->size;
     if (w <= 0 || h <= 0) return JS_UNDEFINED;
     if ((uint64_t)bits + (uint64_t)stride * (uint64_t)h > msize) return JS_ThrowRangeError(ctx, "wine.blit: surface outside memory");
 

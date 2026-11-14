@@ -707,6 +707,8 @@ function account(env, t0) {
     var line = '[wine] perf ' + guestExe + ' fps=' + p.fps + ' renders=' + p.frames +
       ' frame-ms avg=' + (p.drawMs / p.frames).toFixed(1) + ' max=' + p.maxMs +
       ' guest-ms avg=' + (p.runMs / p.frames).toFixed(1);
+    var gs = guest && guest.stats;
+    if (gs && gs.ms) line += ' kblocks/s=' + Math.round(gs.blocks / gs.ms);
     if (env.params && env.params.stats) env.log(line);
     p.last = line;
     p.t0 = now; p.frames = 0; p.versions = 0; p.drawMs = 0; p.runMs = 0; p.maxMs = 0;
