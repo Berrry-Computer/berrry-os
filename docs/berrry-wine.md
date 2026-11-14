@@ -263,6 +263,12 @@ On the host runner a boot render gives the guest the whole render either
 way (inline and threaded both 377-378 in back-to-back runs), so the win is
 on a device, where frames are paced by the display.
 
+On the iPad Air 5 (Debug build, bounds checks), TUNNEL in its 640x480
+window: inline 21 fps shown / 17 ms renders, the program's own counter 59;
+threaded 30 fps shown (the 30 Hz display link) / 16 ms, own counter 91. The
+guest now runs while the app waits for the next frame. No crash reports from
+the threaded build; SkiFree and the desktop run as before.
+
 Tests: `tools/wine/test-futex.sh`; the event test in every mode
 (`WINE_SERIAL=1 tools/wine/test-events.sh 1640x2360 all`): threaded 93/1,
 serial 93/1 (Task Manager), against 90/4 before threads. NFS3 and NFS2 SE now create their
@@ -479,7 +485,7 @@ The iOS display link runs at 30 Hz, so 30 is the ceiling.
 | Minesweeper (`WINMINE.EXE`) | menus (Expert resizes), cells, caption drag, close | idle 0 / 1.7 |
 | Notepad (`NOTEPAD.EXE`) | typing, Enter, menus | idle 0 / 2.4 |
 | SkiFree (`SKI32.EXE`) | runs, F2 restarts | 25 / 7.7 |
-| TUNNEL (D3D IM, DX5) | runs, menu bar | 24 / 16.5 (program's own counter: 164) |
+| TUNNEL (D3D IM, DX5) | runs, menu bar | 30 / 16 threaded (program's own counter 91); inline before: 21 / 17 (own 59) |
 | FLIP3DTL (D3D IM, textured cube) | runs | 26-29 / 15.5 |
 | DONUT (DirectDraw sprites) | runs, full screen | 28-30 / 8 |
 | DDEX1, DDEX3 (DirectDraw flip samples) | run, full screen | 2 / 4.5 (they flip twice a second) |
