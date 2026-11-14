@@ -10,35 +10,56 @@ Minesweeper, Notepad, SkiFree) and DirectDraw / Direct3D (DX5 immediate mode,
 software rasterised inside the wasm) run on the Mac host runner and on an
 iPad Air 5 (iOS 16.5), inside a Windows 98 style desktop. Android arm64 and
 Kindle armv7 builds with the guest compile and link (opt-in, `BERRRY_WINE=1`)
-but have not been run on those devices. See "Targets" and "The desktop".
+but have not been run on those devices. Guest threads run as real threads
+(one pthread and one wasm2c instance each on a shared memory), as the web
+runs them in Workers. See "Guest threads", "Targets" and "The desktop".
 
 ## Architecture
 
 ```text
- app.wine@full (apps/tools/wine@full)      UI: Win98 desktop, frame loop, touch/keys -> guest
+ app.wine@full (apps/tools/wine@full)      UI only: Win98 desktop, frame loop, touch/keys
         |
  lib/_wine.js                               host side of wine-assembly's import protocol
-        |  (293 imports as JS functions;      in plain JS: PE load, window tree, GDI/DD
-        |   2290 exports as JS functions)     surfaces -> one 640x480 RGBA frame, files,
-        |                                     input queue, yield/resume loop, stubs
+        |  (JS imports; 2290 exports)         in plain JS: PE load, window tree, GDI/DD
+        |                                     surfaces -> one RGBA frame, files, input
  env.wine  (engine/wine/wine_env.c)          native: instantiate, memory as ArrayBuffer,
-        |                                     blit/fill of guest surfaces, trap guard
- build/wine/wine_bind.c (generated)          QuickJS <-> wasm2c shims, one per import/export
-        |                                     (tools/wine/gen-bind.py from wa.h)
+ env.wine.threads (engine/wine/wine_threads.c)  blit/fill, trap guard; guest threads
+        |
+ build/wine/wine_bind.c (generated)          per import: C body | wine_thr_* | JS call
+        |                                     (on the JS thread) | wine_rpc (elsewhere)
  build/wine/wa.c  (wasm2c, ~30 MB of C)      wine-assembly.compat.wasm compiled ahead of time
         |
- wasm2c runtime (wasm-rt-impl.c, guard pages) + SIMDe (SIMD lowering)
+ wasm2c runtime + SIMDe + berrry_wasm_atomics.c (futex table for atomic.wait/notify)
 ```
 
-- **One guest per process.** wasm2c keeps one instance (`wine_g_wa`), 8192
-  fixed pages (512 MB reserved, guard-page memcheck on 64-bit hosts).
-  `env.wine.destroy()` frees it; the next `instantiate` creates a fresh one.
-- **JS stays off the host main thread** as on every host: the guest runs
-  inside the widget's `render()` on the JS thread, in bounded slices (first
-  frame: `bootMs`, default 300 ms; afterwards 12 ms per frame on VSYNC, 250 ms
-  on INK), parked when the program waits in `GetMessage`/`Sleep`. `run()`
-  adapts its blocks-per-call so one call stays under a quarter of the slice:
-  a D3D program that never waits otherwise ran 70 ms per "20 ms" slice.
+Threads (the web's worker model, in C):
+
+```text
+  JS thread (widget render/onInput)            guest pthreads, one w2c_wa instance each
+  ---------------------------------            ----------------------------------------
+  _wine.js run(budget)                          thread 0 (main, own pthread when threaded)
+    N.serve(ms) <------- RPC slot ------------  thread 1..15 (CreateThread)
+      calls the JS import, writes the result      import kinds, from gen-bind.py:
+      futex-wakes the caller                        C body   ticks, math, traces, yield
+    N.status(), N.input(n), N.resume()              wine_thr_*  events, mutexes, waits,
+    exports (draw, input) under the t0 lock                     CreateThread, Sleep ...
+    guest.release() at the end of render            JS import   -> wine_rpc (blocks)
+                                  \                 /
+                       one shared linear memory (512 MB, wasm_rt_shared_memory_t)
+                       sync table (web layout) + thread table, W.lock + condvar
+```
+
+- **One guest per process.** wasm2c keeps thread 0's instance in
+  `wine_g_wa` (the one JS exports call), 8192 fixed pages of shared memory
+  (512 MB reserved, guard-page memcheck on 64-bit hosts). Every guest thread
+  gets its own `w2c_wa` on the same memory. `env.wine.destroy()` stops the
+  threads and frees everything; the next `instantiate` starts fresh.
+- **JS stays off the host main thread** as on every host. In the default
+  threaded mode guest thread 0 runs on its own pthread; the widget's
+  `render()` (on the JS thread) only serves the imports the guest threads
+  post, for its slice (first frame: `bootMs`, default 300 ms; afterwards
+  12 ms on VSYNC, 250 ms on INK), then composes the frame. See "Guest
+  threads".
 - **Gating.** `env.wine` and `env.capabilities.wine = true` exist only in a
   runner linked with the guest. The hook is `BerrryHost.install_env`; the
   Kindle/Mac host (`engine/hosts/kindle.c`) calls a weak
@@ -67,8 +88,12 @@ re-implementation (630 lines) of the subset a desktop program needs:
 - Windows and GDI surfaces composed into one 640x480 frame; DirectDraw
   primary surfaces; palettes; 1/4/8/16/24/32 bpp blits done natively
   (`env.wine.blit`).
-- Read-only files: the exe's directory and `C:\WINDOWS\FONTS` both resolve to
-  `vibe/data/wine/` and `vibe/data/wine/fonts/` (`fs_*` and `fs_*_result`).
+- Files: reads from the app's data (catalog files by guest path, then by
+  name, then the fonts); writes go to an in-memory overlay for the session
+  (`CreateFile` with a create disposition, `WriteFile`, `SetEndOfFile`);
+  the current directory is the program's own; `GetFullPathName`,
+  `FindFirstFile`/`FindNextFile` over the catalog's file list and the
+  overlay; CRT `_open` (read only).
 - `.ini` reads answer the default (`ini_read_result`); no registry.
 - Program DLLs (`loadStaticDlls`): every non-system import of the exe that
   exists next to it (`CARDS.DLL`) is loaded with `load_dll`, its imports
@@ -90,7 +115,7 @@ re-implementation (630 lines) of the subset a desktop program needs:
 
 | Runtime | Ran? | Notes |
 | --- | --- | --- |
-| **wasm2c (wabt 1.0.37), AOT to C, linked into the QuickJS runner** | **yes, chosen** | Needs the no-tail-call build, unshared memory, an atomics patch. Same C on Android, iOS (no JIT allowed) and Kindle |
+| **wasm2c (wabt 1.0.37), AOT to C, linked into the QuickJS runner** | **yes, chosen** | Needs the no-tail-call build and two wabt patches (atomic wait/notify, SIMD on shared memory). Same C on Android, iOS (no JIT allowed) and Kindle |
 | V8 (Node 24) | yes, reference | Not embeddable in our hosts (no V8 on iOS, size); `tools/wine/node-host.js` |
 | WAMR | no | Cloned, not built in this experiment |
 | wasm3 | no | No SIMD, no tail calls: cannot load wine-assembly |
@@ -141,15 +166,111 @@ Notes:
 ### wasm2c workarounds (all in `tools/wine/`)
 
 1. `patches/wabt-atomic-wait.patch`: stock wasm2c aborts on
-   `memory.atomic.wait32/64` / `notify`. The patch emits calls, which
-   `engine/wine/berrry_wasm_atomics.h` implements for one thread (wait
-   returns "not-equal"/"timed-out", notify wakes 0).
-2. `unshare-memory.py`: clears the `shared` flag on the imported memory;
-   wasm2c has no shared v128 loads/stores, and one native thread needs no
-   SharedArrayBuffer.
-3. SIMDe provides the SIMD intrinsics wasm2c's v128 lowering uses.
-4. `gen-bind.py` generates the QuickJS binding from `wa.h` (demangling
-   wasm2c's `0xHH` escapes in import/export names).
+   `memory.atomic.wait32/64` / `notify`. The patch emits calls to
+   `berrry_wasm_atomic_*` (`engine/wine/berrry_wasm_atomics.h`), real waits
+   on a futex table keyed by address (`berrry_wasm_atomics.c`: 64 buckets,
+   a mutex + condvar each). `tools/wine/test-futex.sh` tests it
+   (not-equal, timeouts, notify counts, 48 waiters, a 20000-round
+   ping-pong).
+2. `patches/wabt-shared-simd.patch`: wasm2c 1.0.37 emits v128 loads,
+   stores, splats and lane ops only for unshared memory, so the output did
+   not compile with the guest's shared memory. The patch adds the `_shared`
+   variants (plain accesses, as wasm2c does for scalar non-atomic shared
+   loads). `build-wine.sh` regenerates the SIMD template from it.
+   (`unshare-memory.py`, which cleared the `shared` flag instead, is gone:
+   one memory has to be visible to every guest thread. Measured cost of the
+   shared memory on TUNNEL: none, 377/391 vs 373/386 kblocks/s.)
+3. `wasm_rt_init_thread` / `wasm_rt_free_thread` on every guest pthread
+   (guard-page mode: the alternate signal stack; bounds-check mode on iOS,
+   Android and Kindle: a no-op).
+4. SIMDe provides the SIMD intrinsics wasm2c's v128 lowering uses.
+5. `gen-bind.py` generates the binding from `wa.h` (demangling wasm2c's
+   `0xHH` escapes in import/export names) and decides per import where it
+   runs (see "Guest threads").
+
+## Guest threads
+
+wine-assembly's web host runs each guest thread in its own Worker on one
+shared memory. Berrry does the same in C (`engine/wine/wine_threads.c`):
+
+- **One instance and one pthread per guest thread**, all on the guest's one
+  shared linear memory. `CreateThread` follows the web's `spawnPending`:
+  instantiate a new `w2c_wa`, `init_thread` from the creator's getters, copy
+  the DLL count, VLAN settings and ANSI code page, allocate and zero the
+  stack (`stack_reserve` from the PE header), push the parameter and a 0
+  return address, set the hwnd base (`0x10001 + 0x8000 + (slot-1)*0x800`),
+  build a TIB with its TLS slots, copy the inherited globals (MMX, SMC, winver,
+  x87 predecode), then start the pthread (8 MB stack) unless
+  `CREATE_SUSPENDED`. Up to 15 threads besides thread 0; handles start at
+  `0xE1000`, the Win32 thread id is slot + 1.
+- **Sync objects in C**, in the web's table layout: events, mutexes
+  (abandoned when the owner exits), semaphores, named objects (`create_event`
+  bit 31 = already existed), `WaitForSingleObject` / `WaitForMultipleObjects`
+  (all/any). A wait off the JS thread blocks on a condvar in 20 ms slices; on
+  the JS thread it returns the park code and the run loop polls it.
+- **Where each import runs** (`gen-bind.py`): thread primitives call
+  `wine_thr_*`; trivial or hot imports have a C body (ticks, math, traces,
+  `yield`, `cs_pump`, `has_dom`); the rest are JS. A JS import called on the
+  JS thread calls QuickJS directly; called on a guest thread it packs its
+  arguments into the RPC slot, rings a futex bell and blocks until the JS
+  thread has served it (`env.wine.threads.serve(ms)`). **No guest thread ever
+  enters QuickJS.** `log` alone is dropped on a guest thread.
+- **Thread 0** runs its yields in C too (`run_loop`): 7 message wait (parks
+  until a message or host input), 1 handle wait, 5 LoadLibrary (asks JS to
+  map the DLL), Sleep, spin yields 9/13/14/15, exit and traps. JS calls to
+  thread 0's exports (drawing, input) take a sticky lock that the JS thread
+  keeps until `serve()` or `guest.release()` (called at the end of every
+  render and onInput), so the guest never runs while JS reads its state.
+
+Modes:
+
+| Mode | Thread 0 | Others | Default on | Set with |
+| --- | --- | --- | --- | --- |
+| threaded | own pthread | own pthreads, in parallel | 64-bit hosts | (default) |
+| inline | in render(), on the JS thread | own pthreads, in parallel | - | `WINE_T0_THREAD=0` |
+| serial | in render(), on the JS thread | own pthreads, one guest thread at a time (ticket lock, dropped while parked) | 32-bit ARM (Kindle) | `WINE_SERIAL=1` (`0` turns it off) |
+
+Serial is the web's `serialSlices`: one core's worth of guest at a time,
+for a single-core device or a deterministic test.
+
+**Why thread 0 left the JS thread.** Profiling (the `importStats=1` app
+param prints imports per second on the perf line) showed the TUNNEL gap was
+not import cost: TUNNEL calls about 1257 `dx_trace`, 667 `get_window_rect`,
+534 math and 171 `get_ticks` per second, and Solitaire 2.1M `get_ticks` per
+second (those are now C). The gap was time: the app gave the guest 12 ms per
+render, rendered on a 16 ms timer and the iOS display link ran at 30 Hz, so
+the guest ran about 25% of wall time. On its own pthread it runs all the
+time, and the JS thread only serves imports and draws.
+
+**Design change from the brief.** The brief said "C glue, JS widget keeps
+only the UI". Porting all ~300 JS imports (windows, GDI, files, DirectX) to
+C would have been a second host. Instead only the thread primitives and the
+hot or trivial imports are C, and everything else stays in `_wine.js`,
+reached by RPC. That keeps one implementation of the Win32 host per platform
+(JS) while still keeping QuickJS single-threaded. `wine_g_wa` stays as
+thread 0's instance for the JS exports.
+
+Measured (Mac host runner, TUNNEL, `kblocks/s` = guest translated blocks per
+second of run time; the program's own counter in brackets):
+
+| Build | kblocks/s | TUNNEL fps (own) |
+| --- | --- | --- |
+| before (unshared memory, inline) | 373 / 386 | |
+| shared memory, inline | 377 / 391 | |
+| threaded | 377-402 | 119 at 640x480 |
+
+On the host runner a boot render gives the guest the whole render either
+way (inline and threaded both 377-378 in back-to-back runs), so the win is
+on a device, where frames are paced by the display.
+
+Tests: `tools/wine/test-futex.sh`; the event test in every mode
+(`WINE_SERIAL=1 tools/wine/test-events.sh 1640x2360 all`): threaded 91/3,
+serial 93/1, against 90/4 before threads. NFS3 and NFS2 SE now create their
+worker threads (six each), load their sound DLL and tracks; NFS2 SE then
+stops in the Glide path (no `glide_submit` backend: `grSstWinOpen` fails and
+the next Glide call traps), NFS3 on two files the demo never shipped
+(`GameData\Audio\Speech\English\off03B.bnk`, picked by the random seed the
+web's harness pins).
 
 ## GL / D3D path
 
@@ -243,7 +364,8 @@ How each one is built:
 
 First things to check on hardware:
 
-- **Kindle.** The guest reserves 512 MB of linear memory (8192 pages,
+- **Kindle.** Serial mode by default (`WINE_SERIAL`, one guest thread at a
+  time). The guest reserves 512 MB of linear memory (8192 pages,
   touched lazily) inside a 3 GB 32-bit address space on a device with
   512 MB of RAM. If that `mmap` fails, lower the import's page count in
   `wine_env.c`, or have wine-assembly declare a smaller maximum.
@@ -330,7 +452,7 @@ scenario):
 | --- | --- |
 | run and close cleanly | Notepad, Calculator, Paint, Regedit, Sound Recorder, FreeCell, Solitaire, Cruel, Golf, Pegged, Snake, Taipei, TicTactics, Reversi, Minesweeper, SkiFree, Spider, Pipe Dream, Crossword |
 | run, close only by the 5 s end | Pinball, Marbles, Blackjack, Blobby Volley, Moorhuhn, SimCity 2000 demo, Winamp (setup dialog), Funtris, Peaks, Pyramid, Four Stones (About box first), Bricks, DX-Ball, NFS2 SE (needs DirectX 5 box) |
-| fail | WordPad (stops after its frame), Task Manager (trap), NFS3 (loads `SOFTTRIA.DLL`, then needs `CreateThread`) |
+| fail | Task Manager (trap); NFS2 SE and NFS3 start their threads, then stop in the missing Glide backend / on files the demo lacks (see "Guest threads") |
 | blocked, with the reason in a box | screensavers (need the web's WAT module), Rodent's Revenge and JezzBall (16-bit), Quake 3 demo (files not published) |
 | not fetched by the test (> 30 MB or asked first) | StarCraft, Diablo, Heroes 2, RollerCoaster Tycoon, Quake 2 demo, Half-Life Uplink |
 
@@ -338,10 +460,10 @@ The event test (`tools/wine/test-events.sh [WxH] [scenarios]`, runner
 `dev/winetest@full`) drives Solitaire drags, Minesweeper click and flag,
 Notepad typing / menu / close, SkiFree keys, launch-and-close of every
 staged exe and the catalog pass above. On a phone-sized screen it closes
-with Alt+F4 and then Back (no taskbar). Last run: 90 pass / 4 fail at
-1640x2360, 64 / 4 at 600x800 (sweep and catalog only); the four are
-WordPad, Task Manager, NFS3 and the DirectPlay sample `BELLHOP.EXE`, which
-exits at once without a window.
+with Alt+F4 and then Back (no taskbar). Last runs at 1640x2360: threaded
+91 pass / 3 fail (Task Manager, NFS2 SE, DX-Ball's window came late),
+`WINE_SERIAL=1` 93 / 1 (Task Manager). Before guest threads: 90 / 4
+(WordPad, Task Manager, NFS3, `BELLHOP.EXE`).
 
 ## What works
 
@@ -370,11 +492,9 @@ taps the Solitaire icon on an empty desktop).
 
 ## What's missing
 
-- **WordPad** creates its frame and then stops on the host runner (the guest
-  returns to EIP 0 after a run of yield-5 FreeLibrary calls); the same
-  module and files progress in the V8 host (`node-host.js --app wordpad`).
-  **Task Manager** traps (`unreachable`) right after creating its window.
-- **`fs_find_first_file`** is a stub: Bricks says "Error" at start.
+- **Task Manager** traps (`unreachable`) right after creating its window.
+  (WordPad, which stopped after its frame, now opens and closes.)
+- **Glide** (`glide_submit`) has no backend: NFS2 SE stops there.
 - **One program at a time**: no overlapping programs from two exes.
 - **Catalog extras the web applies at boot**: `args` (command line),
   `startupRegistry` / `startupIni` seeding (`setup` in the catalog) and
@@ -383,10 +503,12 @@ taps the Solitaire icon on an empty desktop).
   the Mac host runner and in the V8 reference host, and the iPad runs were
   opened by deep link.
 - **GL/Glide/D3D9 replay** (above). D3DIM offload to the GPU.
-- **Writes**: files are read-only; no registry; `.ini` reads give defaults.
+- **Writes** last only for the session (in memory); no registry; `.ini`
+  reads give defaults.
 - **Audio** (`beep_*`, waveOut, DirectSound) are stubs.
-- **Guest threads**: one guest thread; programs that create threads and wait
-  on them stall.
+- **Guest threads**: done (above). Not yet: thread priorities as scheduling
+  hints; `SuspendThread` of a running thread takes effect at its next run
+  slice boundary, not mid-slice.
 - **Device runs**: the iPad runs (above). Android and Kindle builds link but
   have not been run on hardware (see "Targets" for what to check first).
 - **Hot reload**: a JS reload drops `_wine.js` state but the native instance
