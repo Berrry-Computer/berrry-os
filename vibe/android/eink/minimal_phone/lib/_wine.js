@@ -219,7 +219,27 @@ function create(opts) {
       w.isDialog = true; w.owner = parent | 0;
       self.dirty = true;
     },
-    register_dialog_frame: function () {},
+    // A dialog the WAT builds itself (MessageBox, the common dialogs, a
+    // DialogBox frame): no create_window comes for it, only this. Cascaded
+    // 40 px off its owner and kept on screen, as the web renderer does
+    // (wine-assembly lib/host-imports.js register_dialog_frame); WAT moves
+    // it with move_window if it wants it elsewhere. kind bit 2: WS_POPUP.
+    register_dialog_frame: function (hwnd, owner, titleP, cw, ch, kind) {
+      var popup = !!(kind & 4), o = win(owner);
+      var px = o ? o.x : 0, py = o ? o.y : 0;
+      if (!popup) {
+        px = Math.max(0, Math.min(px, self.screenW - cw - 40));
+        py = Math.max(0, Math.min(py, self.screenH - ch - 40));
+      }
+      var w = win(hwnd) || (self.windows[hwnd] = { hwnd: hwnd, surface: 0 });
+      w.style = popup ? 0x80000000 : 0x80C80000;
+      w.title = readStr(titleP);
+      w.x = px + 40; w.y = py + 40; w.w = cw; w.h = ch;
+      w.visible = !popup; w.child = false; w.isDialog = !popup; w.owner = owner | 0;
+      w.z = self.nextZ++ + (popup ? 1000000 : 0);
+      self.dirty = true;
+      log('[wine] dialog 0x' + (hwnd >>> 0).toString(16) + ' "' + w.title + '" ' + cw + 'x' + ch);
+    },
     // DefWindowProc's SC_MINIMIZE / SC_MAXIMIZE / SC_RESTORE arm reports the
     // command here (the caption buttons, the taskbar): each is an SW_* by
     // another name, applied as ShowWindow would (wine-assembly host-window.js).
@@ -313,7 +333,11 @@ function create(opts) {
     reg_query_info: function () { return 2; }, reg_delete_key: function () { return 2; },
     reg_delete_value: function () { return 2; },
 
-    has_dll_file: function () { return 0; },
+    // LoadLibrary asks before it yields (5) for the host to map the file.
+    has_dll_file: function (nameWA) {
+      var nm = readStr(nameWA, 260);
+      return nm && !NEVER_FILE.test(nm.split('\\').pop()) && lookupFile(nm) ? 1 : 0;
+    },
     service_load_library: function () { return 0; },
     resolve_ordinal: function () { return 0; },
     midi_num_devs: function () { return 0; },
@@ -359,7 +383,9 @@ function create(opts) {
     if (self.files[base]) return self.files[base];
     if (opts.readFile) {
       var bytes = opts.readFile(base, path);
-      if (bytes) { self.files[base] = { bytes: bytes }; return self.files[base]; }
+      // Cached under the path asked for: two directories may hold files of
+      // the same name (a catalog app's data tree).
+      if (bytes) { self.files[key] = { bytes: bytes }; return self.files[key]; }
     }
     return null;
   }
@@ -1049,11 +1075,20 @@ function create(opts) {
       }
     }
   }
+  self.loaded = {};   // DLL file name -> base address, every DLL mapped so far
   function loadStaticDlls() {
     var e = self.exports;
     if (!e.load_dll || !e.get_dll_table) return;
     var order = dllGraph(exeImportNames().map(function (x) { return x.name; }).concat(opts.dlls || []), {}, []);
-    var rows = [];
+    var base = e.get_image_base() >>> 0;
+    var imps = exeImportNames();
+    mapDlls(order, function (rows) { patchImports(base, imps.length ? imps[0].importRva : 0, rows); });
+    if (e.seal_thunks) e.seal_thunks();
+  }
+  // Map `order` (dependencies first), patch each one's imports against
+  // everything mapped (patchMore: the exe too, at boot), run the DllMains.
+  function mapDlls(order, patchMore) {
+    var e = self.exports, rows = [];
     for (var i = 0; i < order.length; i++) {
       var nm = order[i].name, bytes = order[i].file.bytes;
       if (bytes.length > (e.get_staging_size() >>> 0)) { log('[wine] ' + nm + ' too large'); continue; }
@@ -1067,15 +1102,20 @@ function create(opts) {
       if (di < 0) { log('[wine] ' + nm + ' rejected by the loader'); continue; }
       addr = self.dv.getUint32(dllRow(di), true) >>> 0;
       log('[wine] DLL ' + nm + ' at 0x' + addr.toString(16) + ' DllMain 0x' + main.toString(16));
+      self.loaded[nm] = addr;
       var peOff = self.dv.getUint32(g2w(addr + 0x3c), true);
       rows.push({ name: nm, addr: addr, main: main, di: di, exportName: dllExportName(di),
         importRva: self.dv.getUint32(g2w(addr + peOff + 128), true) >>> 0 });
     }
-    if (!rows.length) return;
-    var base = e.get_image_base() >>> 0;
-    var imps = exeImportNames();
-    patchImports(base, imps.length ? imps[0].importRva : 0, rows);
-    rows.forEach(function (r) { patchImports(r.addr, r.importRva, rows); });
+    if (!rows.length) return rows;
+    if (patchMore) patchMore(rows);
+    var all = rows.slice();
+    for (var k in self.loaded) {
+      if (rows.some(function (r) { return r.name === k; })) continue;
+      var di = dllIndexOf(self.loaded[k]);
+      if (di >= 0) all.push({ name: k, addr: self.loaded[k], di: di, exportName: dllExportName(di) });
+    }
+    rows.forEach(function (r) { patchImports(r.addr, r.importRva, all); });
     rows.forEach(function (l) {
       var ok = 1;
       if (l.main) ok = self.callGuest(l.main, [l.addr, 1, 1], l.name + '!DllMain');
@@ -1095,7 +1135,68 @@ function create(opts) {
         }
       }
     });
-    if (e.seal_thunks) e.seal_thunks();
+    return rows;
+  }
+  function dllIndexOf(addr) {
+    var e = self.exports, n = e.get_dll_count ? e.get_dll_count() | 0 : 0;
+    for (var i = 0; i < n; i++) if ((self.dv.getUint32(dllRow(i), true) >>> 0) === addr) return i;
+    return -1;
+  }
+  // LoadLibrary at run time (yield 5, wine-assembly lib/process-boot.js
+  // completeLoadLibrarySteps): map the named file and the registry DLLs it
+  // imports that are not mapped yet, run their DllMains, and answer the
+  // parked call with the module (or 0 + ERROR_MOD_NOT_FOUND).
+  function serviceLoadLibrary() {
+    var e = self.exports;
+    // The same yield carries FreeLibrary (and the DLL detach at exit). The
+    // module stays mapped (no detach callbacks, no unmapping): a leaked DLL
+    // is harmless here and a later LoadLibrary finds it again. FreeLibrary
+    // answers TRUE; FreeLibraryAndExitThread ends the thread as asked.
+    var unload = e.take_dll_unload_kind ? e.take_dll_unload_kind() | 0 : 0;
+    if (unload) {
+      if (unload === 2 && e.exit_thread_after_dll_unload) {
+        e.exit_thread_after_dll_unload(e.get_dll_unload_exit_code() >>> 0);
+        return;
+      }
+      if (unload !== 3) e.set_eax(1);
+      e.clear_yield();
+      resumeSentinel();
+      return;
+    }
+    var keep = e.take_loadlib_keep_regs ? e.take_loadlib_keep_regs() : 0;
+    var saved = keep ? [e.get_eax(), e.get_ecx(), e.get_edx()] : null;
+    var nameWA = e.get_loadlib_name ? e.get_loadlib_name() >>> 0 : 0;
+    var full = nameWA ? cstr(nameWA, 260) : '';
+    var file = full.split('\\').pop().toUpperCase();
+    if (file && !/\./.test(file)) file += '.DLL';
+    var addr = self.loaded[file] || 0;
+    if (!addr && file) {
+      var f = lookupFile(full) || lookupFile(file);
+      if (f) {
+        var seen = {}; for (var k in self.loaded) seen[k] = true;
+        seen[file] = true;
+        var order = dllGraph(peImportNames(f.bytes), seen, []);
+        order.push({ name: file, file: f });
+        try { mapDlls(order); } catch (err) { log('[wine] LoadLibrary ' + file + ': ' + (err && err.message || err)); }
+        addr = self.loaded[file] || 0;
+      }
+    }
+    log('[wine] LoadLibrary ' + (full || '?') + ' -> 0x' + addr.toString(16));
+    if (!addr && e.set_last_error) e.set_last_error(126);
+    if (saved) { e.set_eax(saved[0]); e.set_ecx(saved[1]); e.set_edx(saved[2]); }
+    else e.set_eax(addr);
+    e.clear_yield();
+    resumeSentinel();
+  }
+  // A call that parked with EIP 0 (the sentinel) returns to the address on
+  // top of the guest stack (wine-assembly dll-loader.js
+  // resumeAfterLoadLibraryYield). Without this the guest ran at address 0.
+  function resumeSentinel() {
+    var e = self.exports;
+    if ((e.get_eip() >>> 0) !== 0 || !e.set_eip || !e.set_esp) return;
+    var esp = e.get_esp() >>> 0, ret = self.dv.getUint32(g2w(esp), true) >>> 0;
+    if (!ret) return;
+    e.set_eip(ret); e.set_esp((esp + 4) >>> 0);
   }
 
   // Run guest blocks until `budgetMs` of host time is used or the guest
@@ -1150,6 +1251,7 @@ function create(opts) {
       var y = e.get_yield_reason() >>> 0;
       if (y === 2) { self.exited = true; break; }
       if (y === 7) { /* handled at the top of the next iteration */ }
+      else if (y === 5) serviceLoadLibrary();
       else if (y === 14 || y === 15 || y === 13 || y === 9) { e.clear_yield(); if (Date.now() - now < 1) { self.idle = true; break; } }
       else if (y === 1) {
         // WaitForSingleObject & co. on one thread: nothing else can signal,
