@@ -62,17 +62,35 @@ async function head(rel) {
   headCache[rel] = r;
   return r;
 }
+// Bytes the app will receive for a path. The site gzips on the wire, so a
+// HEAD's content-length is the compressed size and an identity request has
+// none: take the site's own size table, else a file already fetched, else
+// count a GET (cached in head.json).
+let SIZES = {};
+async function trueSize(rel) {
+  if (SIZES[rel]) return SIZES[rel];
+  const file = path.join(CACHE, 'files', rel);
+  if (fs.existsSync(file)) return fs.statSync(file).size;
+  const k = 'len:' + rel;
+  if (!(k in headCache)) {
+    const res = await fetch(BASE + encodeURI(rel));
+    if (!res.ok) throw new Error(`GET ${rel}: ${res.status}`);
+    let n = 0;
+    for await (const chunk of res.body) n += chunk.length;
+    headCache[k] = n;
+  }
+  return headCache[k];
+}
 // Published size and part count of a repo-relative path, or null.
 async function published(rel) {
-  const n = await head(rel);
-  if (n) return { size: n, parts: 0 };
+  if (await head(rel)) return { size: await trueSize(rel), parts: 0 };
   let size = 0, parts = 0;
   for (;; parts++) {
-    const p = await head(`${rel}.part${String(parts).padStart(3, '0')}`);
-    if (!p) break;
-    size += p;
+    const part = `${rel}.part${String(parts).padStart(3, '0')}`;
+    if (!(await head(part))) break;
+    if (!SIZES[rel]) size += await trueSize(part);
   }
-  return parts ? { size, parts } : null;
+  return parts ? { size: SIZES[rel] || size, parts } : null;
 }
 async function pool(items, n, fn) {
   const out = new Array(items.length);
@@ -118,6 +136,7 @@ const guestPath = p => p.replace(/\//g, '\\').toUpperCase();
 async function main() {
   fs.mkdirSync(CACHE, { recursive: true });
   const sizes = evalModule(await get('lib/app-file-sizes.generated.js'));
+  SIZES = sizes;
   const reg = evalModule(await get('lib/dll-registry.js'), { globalThis: {} });
   const { APPS, DESKTOP_APPS } = evalModule(await get('lib/apps.js'),
     { require: n => (/app-file-sizes/.test(n) ? sizes : null), process: { env: {} } });
