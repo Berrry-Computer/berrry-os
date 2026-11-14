@@ -1,0 +1,65 @@
+#!/usr/bin/env node
+// Fill a data root with catalog programs the way app.wine@full caches them
+// (lib/_wine_apps.js: wine/apps/<id>/<guest path, lower case>, .installed,
+// wine/fonts/, wine/icons/<id>.png), for host-runner tests and device seeding.
+// Same URLs and checks as the app; files are reused from the generator's
+// cache (build/wine/cache/site-v<N>/files/) when it has them.
+//
+//   node tools/wine/fetch-apps.js [--data build/wine/data] [--max-mb 30] [id ...]
+//
+// No ids: every catalog program without a known blocker and under --max-mb.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '../..');
+const Catalog = require(path.join(ROOT, 'vibe/android/eink/minimal_phone/lib/_wine_catalog.js'));
+const CACHE = path.join(ROOT, 'build/wine/cache/site-v' + Catalog.version, 'files');
+
+const args = process.argv.slice(2);
+let data = path.join(ROOT, 'build/wine/data'), maxMb = 30;
+const ids = [];
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--data') data = path.resolve(args[++i]);
+  else if (args[i] === '--max-mb') maxMb = +args[++i];
+  else ids.push(args[i]);
+}
+const wine = path.join(data, 'wine');
+const localOf = (a, p) => path.join(wine, 'apps', a.id, p.replace(/^[A-Za-z]:\\/, '').replace(/\\/g, '/').toLowerCase());
+const url = u => Catalog.base + u.split('/').map(encodeURIComponent).join('/');
+const partName = (n, j) => n + '.part' + String(j).padStart(3, '0');
+
+async function bytesOf(u) {
+  const c = path.join(CACHE, u);
+  if (fs.existsSync(c)) return fs.readFileSync(c);
+  const res = await fetch(url(u));
+  if (!res.ok) throw new Error(`GET ${u}: ${res.status}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+async function put(u, dst, n, parts) {
+  if (fs.existsSync(dst) && (n == null || fs.statSync(dst).size === n)) return;
+  let buf;
+  if (parts) {
+    const bufs = [];
+    for (let j = 0; j < parts; j++) bufs.push(await bytesOf(partName(u, j)));
+    buf = Buffer.concat(bufs);
+  } else buf = await bytesOf(u);
+  if (n != null && buf.length !== n) throw new Error(`${u}: ${buf.length} bytes, catalog says ${n}`);
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  fs.writeFileSync(dst, buf);
+}
+
+async function main() {
+  for (const f of Catalog.fonts) await put(f.u, path.join(wine, 'fonts', f.p), f.n);
+  // every icon, so a test run's desktop never goes to the network for one
+  for (const a of Catalog.apps) if (a.icon) await put(a.icon, path.join(wine, 'icons', a.id + '.png')).catch(() => {});
+  const want = Catalog.apps.filter(a => ids.length ? ids.includes(a.id)
+    : a.files && !a.why && a.bytes <= maxMb * 1048576);
+  for (const a of want) {
+    if (!a.files) { console.log(`${a.id}: nothing to fetch (${a.why})`); continue; }
+    for (const f of a.files) await put(f.u, localOf(a, f.p), f.n, f.k);
+    fs.writeFileSync(path.join(wine, 'apps', a.id, '.installed'), String(Catalog.version));
+    console.log(`${a.id}: ${(a.bytes / 1048576).toFixed(1)} MB`);
+  }
+}
+main().catch(e => { console.error(e.message); process.exit(1); });

@@ -1,11 +1,17 @@
 // berrry.wine: a Windows 98 desktop that runs real .exe files (wine-assembly,
 // compiled into the host as env.wine). docs/berrry-wine.md.
 //
-// Programs live in vibe/data/wine/ (*.exe, the Win98 .FON fonts the emulator
-// rasterises text with in wine/fonts/, desktop icons as raw 32x32 RGBA in
-// wine/icons/<EXE>.rgba -- tools/wine/stage-data.py writes all three).
-// Params (also from a berrry://app.wine@full?exe=SOL.EXE link, see link-params):
-//   exe     program to start, a file name under vibe/data/wine/
+// The desktop shows the web desktop's programs (lib/_wine_catalog.js, from
+// the pinned berrry.app site version). A program's files are fetched from
+// that site version the first time it is opened and cached under
+// vibe/data/wine/apps/<id>/ (lib/_wine_apps.js); after that it runs offline.
+// A program this host cannot run still has its icon and says why.
+// Staged programs (*.exe in vibe/data/wine/, desktop icons as raw 32x32
+// RGBA in wine/icons/<EXE>.rgba -- tools/wine/stage-data.py) are in the
+// Start menu. Fonts: the Win98 .FON files in wine/fonts/.
+// Params (also from a berrry://app.wine@full?app=sol link, see link-params):
+//   app     catalog program to open (its id: sol, notepad, ski32, ...)
+//   exe     staged program to start, a file name under vibe/data/wine/
 //   bootMs  guest time the first frame may use (host renders: show the
 //           program up, not its first instruction)
 //   stats   show fps / frame ms in the tray and log them every 2 s
@@ -25,6 +31,7 @@
 // right-click toggle makes the next tap a right click); keys go to the guest.
 // Back closes the running program first, then leaves.
 var Wine = require('_wine');
+var WineApps = require('_wine_apps');
 
 var DATA_DIR = 'wine';
 var TEAL = '#008080', FACE = '#C0C0C0', SHADOW = '#808080', HILITE = '#FFFFFF', NAVY = '#000080';
@@ -42,11 +49,13 @@ var EXE_RE = /^[A-Za-z0-9_.-]+\.exe$/i;
 var guest = null;          // one guest per JS context (env.wine is one-per-process)
 var guestExe = null;
 var guestErr = null;
-var icons = {};            // EXE -> image or false
+var icons = {};            // EXE or catalog id -> image or false
+var iconFetch = { busy: false, failed: {} };
 var exeCache = null;
 // Shell UI state (Start menu, toggles); per process like the guest itself.
 var ui = { startOpen: false, kbd: false, rclick: false, showFps: false,
-  taskMenu: false, taskRect: null, closing: 0, note: '' };
+  taskMenu: false, taskRect: null, closing: 0, note: '',
+  dialog: null, job: null };
 // A program asked to close (taskbar Close) gets this long to do it before
 // it is ended, as Win98's "not responding" End Task would.
 var CLOSE_GRACE_MS = 5000;
@@ -64,6 +73,8 @@ function listExes(env) {
 }
 function baseName(exe) { return exe.replace(/\.exe$/i, '').toUpperCase(); }
 function label(exe) {
+  var a = WineApps.app(exe);
+  if (a) return a.label;
   var b = baseName(exe);
   return LABELS[b] || (/^DDEX\d$/.test(b) ? 'DDEX ' + b.slice(4) : b.charAt(0) + b.slice(1).toLowerCase());
 }
@@ -74,12 +85,35 @@ function findExe(env, name) {
   return null;
 }
 function icon(env, exe) {
+  var a = WineApps.app(exe);
+  if (a) return appIcon(env, a);
   var b = baseName(exe);
   if (icons[b] === undefined) {
     var bytes = env.fs.readBytes(DATA_DIR + '/icons/' + b + '.rgba');
     icons[b] = bytes && bytes.length === 32 * 32 * 4 ? { width: 32, height: 32, data: bytes, format: 'rgba' } : false;
   }
   return icons[b];
+}
+
+// A catalog icon: the cached PNG, else fetched (one at a time, in the
+// background; a failure is not retried this session). Until then the emoji.
+function appIcon(env, a) {
+  if (icons[a.id] !== undefined) return icons[a.id];
+  var path = WineApps.iconPath(a);
+  var img = env.imagePixels ? env.imagePixels(path, { format: 'rgba' }) : null;
+  if (img && img.width) { icons[a.id] = img; return img; }
+  var u = WineApps.iconUrl(a);
+  if (u && !iconFetch.busy && !iconFetch.failed[a.id] && env.http && !netUnavailable(env)) {
+    iconFetch.busy = true;
+    env.http(u, { binary: true }, function (res) {
+      iconFetch.busy = false;
+      if (res && res.status === 200 && res.bytes && res.bytes.length) {
+        env.fs.writeBytes(path, res.bytes);
+        delete icons[a.id];
+      } else iconFetch.failed[a.id] = true;
+    });
+  }
+  return false;
 }
 
 function readData(env, name) {
@@ -107,24 +141,28 @@ function boot(env, exe, L) {
   guestExe = exe;
   var fonts = env.fs.readDir(DATA_DIR + '/fonts') || [];
   var dir = env.fs.readDir(DATA_DIR) || [];
+  var app = WineApps.app(exe);
   try {
     guest = Wine.create({
+      loadable: app ? WineApps.catalog.loadable : null,
+      dlls: app ? WineApps.dlls(app) : null,
       importNames: env.wine.importNames(),
       instantiate: function (imports) { return env.wine.instantiate(imports); },
       destroy: function () { env.wine.destroy(); },
       blit: env.wine.blit, fill: env.wine.fill,
       screenW: L.gw, screenH: L.gh,
       log: function (m) { env.log(m); },
-      readFile: function (base) {
+      readFile: app ? WineApps.fileReader(env, app) : function (base) {
         var up = base.toUpperCase(), i;
         for (i = 0; i < dir.length; i++) if (dir[i].toUpperCase() === up) return readData(env, dir[i]);
         for (i = 0; i < fonts.length; i++) if (fonts[i].toUpperCase() === up) return readData(env, 'fonts/' + fonts[i]);
         return null;
       },
     });
-    var bytes = readData(env, exe);
-    if (!bytes) throw new Error('cannot read ' + DATA_DIR + '/' + exe);
-    guest.loadExe(bytes, exe.toUpperCase());
+    var exeName = app ? app.exe.split('\\').pop().toUpperCase() : exe.toUpperCase();
+    var bytes = app ? env.fs.readBytes(WineApps.localOf(app, app.exe)) : readData(env, exe);
+    if (!bytes) throw new Error('cannot read ' + (app ? app.exe : DATA_DIR + '/' + exe));
+    guest.loadExe(bytes, exeName);
     guest.booted = false;
     guest.seenWindow = 0;
     guest.perf = { t0: Date.now(), frames: 0, versions: 0, lastVersion: -1, runMs: 0, drawMs: 0, maxMs: 0 };
@@ -144,10 +182,42 @@ function stop(env) {
 
 function launch(env, exe) {
   var s = ui;
-  s.startOpen = false; s.taskMenu = false; s.note = ''; s.closing = 0;
+  s.startOpen = false; s.taskMenu = false; s.note = ''; s.closing = 0; s.dialog = null;
   env.state.exe = exe;
   boot(env, exe, layout(env));
 }
+
+// Open a catalog program: say why it cannot run, or fetch what it is missing
+// (asking first when it is big), or start it.
+var ASK_BYTES = 4 << 20;
+function openApp(env, id) {
+  var a = WineApps.app(id), s = ui;
+  s.startOpen = false; s.taskMenu = false; s.note = '';
+  if (!a) return;
+  if (a.why) { s.dialog = { kind: 'why', app: a }; return; }
+  if (WineApps.installed(env, a)) { launch(env, a.id); return; }
+  var p = WineApps.plan(env, a);
+  if (!p.queue.length) { launch(env, a.id); return; }
+  if (netUnavailable(env)) { s.dialog = { kind: 'error', app: a, text: NET_OFFLINE_MSG }; return; }
+  if (p.total > ASK_BYTES) { s.dialog = { kind: 'confirm', app: a, bytes: p.total }; return; }
+  fetchApp(env, a);
+}
+function fetchApp(env, a) {
+  var s = ui;
+  if (s.job) s.job.cancelled = true;
+  s.dialog = { kind: 'download', app: a };
+  s.job = WineApps.download(env, a, function (job) {
+    if (job !== s.job || job.cancelled) return;
+    if (job.err) { s.job = null; s.dialog = { kind: 'error', app: a, text: job.err }; env.log('[wine] download ' + a.id + ': ' + job.err); return; }
+    if (job.done) { s.job = null; s.dialog = null; launch(env, a.id); }
+  });
+}
+function cancelFetch() {
+  if (ui.job) ui.job.cancelled = true;
+  ui.job = null;
+  ui.dialog = null;
+}
+function mb(n) { return n >= 1 << 20 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
 
 // The guest-to-screen mapping for this frame. Desktop: the whole guest
 // desktop at zoom z. A full-screen DirectDraw window, or any program on a
@@ -304,6 +374,15 @@ function drawIconAt(ctx, env, exe, x, y, size) {
     ctx.drawImage(img, x, y, size, size);
     return;
   }
+  var a = WineApps.app(exe);
+  if (a && a.emoji) {
+    // Catalog icon not fetched (yet, or offline): the web desktop's emoji.
+    ctx.setFont(Math.round(size * 0.75)); ctx.setColor('#000000');
+    ctx.setTextAlign('center');
+    ctx.fillText(a.emoji, x + size / 2, y + size * 0.1);
+    ctx.setTextAlign('left');
+    return;
+  }
   // No staged icon: a generic program window.
   var u = size / 32;
   ctx.setColor('#000000'); ctx.fillRect(x + 2 * u, y + 5 * u, 28 * u, 22 * u);
@@ -331,21 +410,39 @@ function drawWinLogo(ctx, x, y, u) {
 
 function fontPx(env, z, base) { return Math.max(FONT.small, Math.round(base * z)); }
 
+// The web desktop's programs, in its order. One that cannot run here keeps
+// its icon and says why when opened.
 function desktopIcons(env) {
-  var all = listExes(env), out = [];
+  return WineApps.apps.map(function (a) { return a.id; });
+}
+// Start menu: catalog programs already fetched, then the staged ones.
+function startItems(env) {
+  var out = [];
+  WineApps.apps.forEach(function (a) { if (WineApps.installed(env, a)) out.push({ key: a.id, id: 'wine_app_' + a.id }); });
+  var all = listExes(env);
   FEATURED.forEach(function (b) {
-    for (var i = 0; i < all.length; i++) if (baseName(all[i]) === b) out.push(all[i]);
+    for (var i = 0; i < all.length; i++) if (baseName(all[i]) === b) out.push({ key: all[i], id: 'wine_open_' + all[i] });
   });
+  all.forEach(function (e) { if (FEATURED.indexOf(baseName(e)) < 0) out.push({ key: e, id: 'wine_open_' + e }); });
   return out;
+}
+
+// An icon's name on at most two lines, broken between words only (the second
+// line, or a single word too long for one, is cut with an ellipsis).
+function iconLabel(ctx, text, maxW) {
+  var words = String(text).split(' '), first = words[0], i = 1;
+  while (i < words.length && ctx.measureText(first + ' ' + words[i]).width <= maxW) first += ' ' + words[i++];
+  return [first, words.slice(i).join(' ')];
 }
 
 function drawDesktop(ctx, env, L) {
   ctx.setColor(TEAL);
   ctx.fillRect(0, 0, env.w, L.tbY);
-  var z = L.z, cellW = 76 * z, cellH = 72 * z, size = 32 * z;
+  var z = L.z, fpx = fontPx(env, z, 11), lh = Math.round(fpx * 1.15);
+  var cellW = 76 * z, size = 32 * z, cellH = Math.max(72 * z, size + 8 * z + 2 * lh);
   var rows = Math.max(1, Math.floor((L.tbY - 8 * z) / cellH));
   var list = desktopIcons(env);
-  ctx.setFont(fontPx(env, z, 11));
+  ctx.setFont(fpx);
   ctx.setTextAlign('center');
   for (var i = 0; i < list.length; i++) {
     var col = Math.floor(i / rows), row = i % rows;
@@ -353,8 +450,11 @@ function drawDesktop(ctx, env, L) {
     if (x + cellW > env.w) break;
     drawIconAt(ctx, env, list[i], x + (cellW - size) / 2, y, size);
     ctx.setColor(HILITE);
-    ctx.fillText(label(list[i]), x + cellW / 2, y + size + 4 * z, cellW - 2 * z);
-    env.hitZone(x, y, cellW, cellH - 4 * z, 'wine_open_' + list[i]);
+    // two lines, as Explorer wraps an icon's name
+    var lines = iconLabel(ctx, label(list[i]), cellW - 2 * z);
+    ctx.fillText(lines[0], x + cellW / 2, y + size + 4 * z, cellW - 2 * z);
+    if (lines[1]) ctx.fillText(lines[1], x + cellW / 2, y + size + 4 * z + lh, cellW - 2 * z);
+    env.hitZone(x, y, cellW, cellH - 4 * z, 'wine_app_' + list[i]);
   }
   ctx.setTextAlign('left');
 }
@@ -459,12 +559,12 @@ function windowTitle() {
 }
 
 function drawStartMenu(ctx, env, L) {
-  var z = L.z, all = listExes(env);
+  var z = L.z, all = startItems(env);
   var rowH = Math.max(24 * z, L.phone ? 40 : 0), band = 21 * z;
   var fpx = fontPx(env, z, 11);
   ctx.setFont(fpx);
   var tw = 0;
-  for (var i = 0; i < all.length; i++) tw = Math.max(tw, ctx.measureText(label(all[i])).width);
+  for (var i = 0; i < all.length; i++) tw = Math.max(tw, ctx.measureText(label(all[i].key)).width);
   var w = Math.min(env.w - 4 * z, band + 40 * z + tw + 16 * z);
   var items = all.length + 1;
   var maxRows = Math.max(1, Math.floor((L.tbY - 8 * z) / rowH) - 1);
@@ -483,7 +583,7 @@ function drawStartMenu(ctx, env, L) {
     var c = Math.floor(j / perCol), r = j % perCol;
     var ix = x + 3 * z + band + c * colW, iy = y + 3 * z + r * rowH;
     var isShut = j === all.length;
-    var id = isShut ? 'wine_shutdown' : 'wine_open_' + all[j];
+    var id = isShut ? 'wine_shutdown' : all[j].id;
     if (pressing(env, ix, iy, colW, rowH)) { ctx.setColor(NAVY); ctx.fillRect(ix, iy, colW, rowH); }
     var hl = pressing(env, ix, iy, colW, rowH);
     if (isShut) {
@@ -492,13 +592,65 @@ function drawStartMenu(ctx, env, L) {
       ctx.setColor('#000000'); ctx.fillRect(ix + 8 * z, iy + (rowH - 14 * z) / 2, 16 * z, 14 * z);
       ctx.setColor('#00A000'); ctx.fillRect(ix + 10 * z, iy + (rowH - 10 * z) / 2, 12 * z, 10 * z);
     } else {
-      drawIconAt(ctx, env, all[j], ix + 6 * z, iy + (rowH - 22 * z) / 2, 22 * z);
+      drawIconAt(ctx, env, all[j].key, ix + 6 * z, iy + (rowH - 22 * z) / 2, 22 * z);
     }
     ctx.setColor(hl ? HILITE : '#000000');
-    ctx.fillText(isShut ? 'Shut Down...' : label(all[j]), ix + 34 * z, iy + (rowH - fpx) / 2, colW - 36 * z);
+    ctx.fillText(isShut ? 'Shut Down...' : label(all[j].key), ix + 34 * z, iy + (rowH - fpx) / 2, colW - 36 * z);
     env.hitZone(ix, iy, colW, rowH, id);
   }
   return { x: x, y: y, w: w, h: h };
+}
+
+// A Win98 message box over the desktop: why a program cannot run, asking
+// before a big download, the download's progress, or why it failed.
+function dialogContent(d) {
+  var a = d.app, j = ui.job;
+  if (d.kind === 'why') return { title: a.label, text: a.label + ' cannot run here: ' + a.why + '.', buttons: [['wine_dlg_cancel', 'OK']] };
+  if (d.kind === 'confirm') return { title: 'Download ' + a.label,
+    text: a.label + ' needs ' + mb(d.bytes) + ' from berrry.app (site v' + WineApps.catalog.version + '). It is kept on this device and runs offline afterwards.' +
+      (a.partly ? ' Note: it ' + a.partly + '.' : ''),
+    buttons: [['wine_dlg_go', 'Download'], ['wine_dlg_cancel', 'Cancel']] };
+  if (d.kind === 'download') return { title: 'Downloading ' + a.label,
+    text: j ? (j.file || '...') + '\n' + mb(j.got) + ' of ' + mb(j.total) + '  (' + Math.min(j.i + 1, j.queue.length) + '/' + j.queue.length + ' files)' : '',
+    bar: j && j.total ? j.got / j.total : 0, buttons: [['wine_dlg_cancel', 'Cancel']] };
+  return { title: a.label, text: 'Could not download ' + a.label + ': ' + d.text,
+    buttons: [['wine_dlg_go', 'Retry'], ['wine_dlg_cancel', 'Cancel']] };
+}
+function drawDialog(ctx, env, L) {
+  var c = dialogContent(ui.dialog), z = L.z, fpx = fontPx(env, z, 11);
+  var w = Math.min(env.w - 2 * GAP, Math.max(320 * z, Math.round(env.w * 0.5)));
+  var titleH = Math.max(18 * z, fpx + 8), btnH = Math.max(23 * z, L.phone ? 56 : 0), pad = Math.max(10 * z, GAP);
+  ctx.setFont(fpx);
+  var lines = wrapText(ctx, c.text, w - 2 * pad), lh = Math.round(fpx * 1.35);
+  var h = titleH + pad + lines.length * lh + (c.bar != null ? lh + pad : 0) + pad + btnH + pad + 2 * z;
+  var x = Math.round((env.w - w) / 2), y = Math.max(0, Math.round((L.tbY - h) / 2));
+  env.hitZone(0, 0, env.w, env.h, 'wine_dlg_bg');   // modal: swallows taps behind it
+  bevel(ctx, x, y, w, h, z, false);
+  ctx.setColor(NAVY); ctx.fillRect(x + 3 * z, y + 3 * z, w - 6 * z, titleH);
+  ctx.setColor(HILITE);
+  ctx.fillText(c.title, x + 8 * z, y + 3 * z + (titleH - fpx) / 2, w - 16 * z);
+  ctx.fillText(c.title, x + 8 * z + 1, y + 3 * z + (titleH - fpx) / 2, w - 16 * z);
+  var ty = y + 3 * z + titleH + pad;
+  ctx.setColor('#000000');
+  for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + pad, ty + i * lh);
+  ty += lines.length * lh;
+  if (c.bar != null) {
+    ty += pad / 2;
+    var bw = w - 2 * pad;
+    bevel(ctx, x + pad, ty, bw, lh, z, true);
+    ctx.setColor(NAVY); ctx.fillRect(x + pad + 2 * z, ty + 2 * z, Math.round((bw - 4 * z) * Math.max(0, Math.min(1, c.bar))), lh - 4 * z);
+    ty += lh + pad / 2;
+  }
+  var bwid = Math.max(75 * z, L.phone ? 120 : 0), gap = 6 * z;
+  var bx = x + w - pad - c.buttons.length * bwid - (c.buttons.length - 1) * gap, by = y + h - pad - btnH;
+  for (var b = 0; b < c.buttons.length; b++) {
+    var r = { x: bx + b * (bwid + gap), y: by };
+    bevel(ctx, r.x, r.y, bwid, btnH, z, pressing(env, r.x, r.y, bwid, btnH));
+    ctx.setColor('#000000'); ctx.setTextAlign('center');
+    ctx.fillText(c.buttons[b][1], r.x + bwid / 2, r.y + (btnH - fpx) / 2);
+    ctx.setTextAlign('left');
+    env.hitZone(r.x, r.y, bwid, btnH, c.buttons[b][0]);
+  }
 }
 
 function drawGuest(ctx, env, L, v) {
@@ -569,6 +721,8 @@ module.exports = {
     if (!env.wine) return;
     if (env.params && env.params.stats) ui.showFps = true;
     exeCache = null;
+    var id = env.params && env.params.app;
+    if (id && WineApps.app(id) && (!guest || guestExe !== id)) { openApp(env, id); return; }
     var exe = findExe(env, env.params && env.params.exe);
     if (exe && (!guest || guestExe !== exe)) launch(env, exe);
   },
@@ -588,11 +742,19 @@ module.exports = {
       var isBackEv = input.key === 'Escape' || input.key === 'Back' || hit === 'back_btn' ||
         hit === '_nav_back' || hit === 'kbd:escape' || hit === 'kbd:back';
       if (isBackEv && kind !== 'cancel' && kind !== 'press') {
+        if (s.dialog) { cancelFetch(); return claimed(); }
         if (s.startOpen || s.taskMenu) { s.startOpen = false; s.taskMenu = false; return claimed(); }
         if (guest) { endProgram(env); return claimed(); }
         return false;   // the runtime pops the screen
       }
+      if (s.dialog) {
+        if (kind !== 'tap') return kind === 'key' ? claimed() : false;
+        if (hit === 'wine_dlg_cancel') { cancelFetch(); return claimed(); }
+        if (hit === 'wine_dlg_go') { fetchApp(env, s.dialog.app); return claimed(); }
+        return claimed();   // modal
+      }
       if (kind === 'tap') {
+        if (hit.indexOf('wine_app_') === 0) { openApp(env, hit.slice('wine_app_'.length)); return claimed(); }
         if (hit.indexOf('wine_open_') === 0) { launch(env, hit.slice('wine_open_'.length)); return claimed(); }
         if (hit === 'wine_start') { s.startOpen = !s.startOpen; return claimed(); }
         if (hit === 'wine_shutdown') { s.startOpen = false; stop(env); env.state.exe = null; env.back(); return claimed(); }
@@ -685,17 +847,17 @@ module.exports = {
       if ((guestErr || s.note) && !guest) {
         ctx.setFont(FONT.small); ctx.setColor('#FFFFFF');
         ctx.fillText(guestErr ? 'Could not start: ' + guestErr : s.note, PAD, L.tbY - FONT.small - GAP, env.w - PAD * 2);
-      } else if (!listExes(env).length) {
-        ctx.setFont(FONT.body); ctx.setColor('#FFFFFF');
-        ctx.fillText('No programs yet: copy .exe files into vibe/data/wine/', PAD, PAD, env.w - PAD * 2);
       }
       if (s.startOpen) drawStartMenu(ctx, env, L);
       if (s.taskMenu) drawTaskMenu(ctx, env, L, s);
       drawTaskbar(ctx, env, L, s);
     }
+    if (s.dialog) drawDialog(ctx, env, L);
     if (guest) {
       account(env, t0);
       if (!guest.fatal) env.timer(isInk(env) ? 1000 : 16);
+    } else if (s.job) {
+      env.timer(isInk(env) ? 1000 : 250);      // download progress
     } else {
       env.timer(isInk(env) ? 60000 : 15000);   // the clock
     }
