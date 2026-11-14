@@ -1,0 +1,36 @@
+#!/bin/sh
+# Scripted event test for app.wine@full on the Mac host runner built with the
+# guest (BERRRY_WINE=1 tools/kindle/build-berrry-js-runner.sh host). Runs
+# dev/winetest@full, which plays taps, drags, holds and keys through the app
+# against Notepad, Minesweeper, Solitaire, SkiFree, then launches and closes
+# every staged program.
+#
+#   tools/wine/test-events.sh [WxH] [scenarios]
+#   tools/wine/test-events.sh 1640x2360 notepad,close
+#
+# Data root: build/wine/data (as render-wine.sh). Exit 1 on any FAIL.
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+GEOM="${1:-1640x2360}"
+RUN="${2:-all}"
+W="${GEOM%x*}"
+H="${GEOM#*x}"
+OUT="$ROOT/build/wine/review"
+mkdir -p "$OUT/state"
+NAME="winetest-$GEOM"
+LOG="$OUT/$NAME.log"
+rm -f "$OUT/state/$NAME.json" "$OUT/state/$NAME.routes.json"
+"${WINE_RUNNER:-$ROOT/tools/kindle/artifacts/berrry-js-runner-host-wine}" \
+  --stdlib "$ROOT/vibe/android/eink/minimal_phone/lib/_stdlib.js" \
+  --module-root "$ROOT/vibe/android/eink/minimal_phone" \
+  --font "$ROOT/testbed/fonts/Inter-Regular.ttf" \
+  --w "$W" --h "$H" --color \
+  --data-root "${WINE_DATA:-$ROOT/build/wine/data}" \
+  --out-png "$OUT/$NAME.png" \
+  --state "$OUT/state/$NAME.json" --no-restore \
+  --params "{\"run\":\"$RUN\",\"sync\":\"1\"}" \
+  "$ROOT/vibe/android/eink/minimal_phone/dev/winetest@full/index.js" > "$LOG" 2>&1 || {
+    tail -n 30 "$LOG" >&2; exit 1; }
+grep -E '^\[winetest\]|JS exception' "$LOG" || true
+echo "log=$LOG png=$OUT/$NAME.png"
+! grep -qE '^\[winetest\] FAIL|JS exception' "$LOG"

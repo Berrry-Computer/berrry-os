@@ -196,18 +196,27 @@ function keyOf(input) {
     if (!text && key.length === 1) text = key;
   }
   if (!key) return null;
-  return { key: key, text: text };
+  return { key: key, text: text, alt: !!input.alt };
 }
 
 function sendKey(k) {
   var vk = VK[k.key];
   var ch = k.text && k.text.length === 1 ? k.text.charCodeAt(0) : 0;
-  if (!ch && (vk === 0x0D || vk === 0x08 || vk === 0x09 || vk === 0x20)) ch = vk;
+  // Enter, Tab and Space also type a character; Backspace does not: the WAT
+  // edit control deletes on WM_KEYDOWN VK_BACK, and a WM_CHAR 8 after it
+  // deleted a second character (browsers never send one, so the web host
+  // does not either).
+  if (!ch && (vk === 0x0D || vk === 0x09 || vk === 0x20)) ch = vk;
+  if (vk === 0x08) ch = 0;
   if (!vk && ch) {
     var c = String.fromCharCode(ch).toUpperCase();
     if (/[A-Z0-9]/.test(c)) vk = c.charCodeAt(0);
   }
-  if (vk) { guest.key(vk, true, ch); guest.key(vk, false, 0); return true; }
+  // Alt only as a system-key modifier (Alt+F4): a key that resolved to a
+  // character already went through the Alt layer (the Minimal Phone types
+  // digits as Alt+letter), so it stays a plain WM_CHAR.
+  var alt = !!k.alt && !ch;
+  if (vk) { guest.key(vk, true, ch, alt); guest.key(vk, false, 0, alt); return true; }
   if (ch) { guest.typeChar(ch); return true; }
   return false;
 }
@@ -566,6 +575,9 @@ module.exports = {
 
   destroy(env) { stop(env); },
 
+  // For dev/winetest@full, which drives this module with synthetic events.
+  _test: { guest: function () { return guest; }, ui: ui, layout: layout },
+
   onInput(events, env) {
     if (!env.wine) return false;
     var s = ui;
@@ -651,10 +663,19 @@ module.exports = {
       drawDesktop(ctx, env, L);
     }
     if (guest) {
-      var v = viewRect(env, L, top);
+      // While a finger holds the mouse the mapping stays put: a fitted view
+      // (phone) refits around a window as it moves, so the window ran away
+      // from a title-bar drag.
+      var v = ptr.down && guest.view ? guest.view : viewRect(env, L, top);
       guest.view = v;
       if (!v.desktop && !single) { ctx.setColor('#000000'); ctx.fillRect(0, 0, env.w, L.tbY); }
       drawGuest(ctx, env, L, v);
+      var mw = guest.mainWindow();
+      if (single && mw && mw.minimized) {
+        // No taskbar on a phone: the minimised program waits behind a button.
+        ctx.setFont(FONT.body); ctx.setColor('#000000');
+        drawButton(ctx, env, 'Restore ' + (mw.title || label(guestExe)), PAD, top + PAD, env.w - PAD * 2, 72, 'wine_task');
+      }
       if (guest.fatal) {
         ctx.setFont(FONT.small); ctx.setColor('#FFFFFF');
         ctx.fillText('Stopped: ' + guest.fatal, PAD, (single ? env.h : L.tbY) - FONT.small - GAP, env.w - PAD * 2);

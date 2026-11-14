@@ -1105,6 +1105,12 @@ function create(opts) {
   self.destroy = function () {
     self.u8 = self.dv = null;
     self.buffer = null;
+    // The imports close over `self`, so a dead guest is a cycle only the
+    // cycle collector frees -- and QuickJS does not run it for big buffer
+    // allocations, so a few launches hit the heap limit. Drop the large
+    // parts (the frame, file bytes, surfaces) now; the cycle left is small.
+    self.frame = null; self.files = {}; self.surfaces = {}; self.windows = {};
+    self.handles = {}; self.inputQ = []; self.imports = null; self.exports = null;
     if (opts.destroy) opts.destroy();
   };
 
