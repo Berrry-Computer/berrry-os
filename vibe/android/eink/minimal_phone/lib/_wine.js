@@ -188,13 +188,102 @@ function create(opts) {
     },
     get_window_rect: function (hwnd, rect) {
       var w = win(hwnd); mem();
-      var r = w ? [w.x, w.y, w.x + w.w, w.y + w.h] : [0, 0, 0, 0];
+      // GetWindowRect(GetDesktopWindow()) is the screen: the desktop's
+      // pseudo HWND 0x10000 has no record here. Moorhuhn centres its
+      // "Loading" splash with it and used to put it at -58,-174.
+      var r = w ? [w.x, w.y, w.x + w.w, w.y + w.h]
+        : (hwnd | 0) === 0x10000 ? [0, 0, self.screenW, self.screenH] : [0, 0, 0, 0];
+      // A child's record is parent-relative; GetWindowRect is in screen
+      // coordinates. The guest's tree knows them (wine-assembly
+      // lib/host-window.js asks the same exports). VBRUN100 lays its
+      // controls out from GetWindowRect + ScreenToClient.
+      var e = self.exports;
+      if (w && w.child && e.wnd_window_screen_x && !self.inRectQuery) {
+        self.inRectQuery = true;
+        try {
+          var sx = e.wnd_window_screen_x(hwnd) | 0, sy = e.wnd_window_screen_y(hwnd) | 0;
+          r = [sx, sy, sx + (e.wnd_screen_w(hwnd) | 0), sy + (e.wnd_screen_h(hwnd) | 0)];
+        } finally { self.inRectQuery = false; }
+        mem();
+      }
       for (var i = 0; i < 4; i++) self.dv.setInt32((rect >>> 0) + i * 4, r[i], true);
     },
     get_window_client_size: function (hwnd) {
       var w = win(hwnd); if (!w) return 0;
       var c = w.client || { w: w.w, h: w.h };
       return (c.w & 0xffff) | ((c.h & 0xffff) << 16);
+    },
+    // IsWindow & co. for a handle the WAT table does not hold: the host's
+    // window list (wine-assembly lib/host-window.js get_window_info).
+    // prop 0 style, 1 visible, 2 enabled, 3 owning process, 4 exists.
+    // The guest's virtual LAN (src/09d-winsock.wat) with no wire: a solo
+    // run is as connected as it will ever be. net_link_open answering 0
+    // means "not yet" and the guest parks and asks again forever (Moorhuhn
+    // spun in socket() at boot). Same answers as wine-assembly
+    // lib/host-imports.js without ctx.vlanWire.
+    net_link_open: function () { return 1; },
+    net_frame_send: function () { return 1; },
+    net_frame_peek: function () { return 0; },
+    net_frame_commit: function () {},
+    // PostMessage to a window in this process (wine-assembly
+    // lib/host-window.js): Storm's timer thread posts WM_TIMER to Diablo's
+    // menu dialog this way.
+    post_window_message: function (hwnd, msg, wp, lp) {
+      var e = self.exports;
+      if (!e.post_message_q) return 0;
+      if (!win(hwnd) && !(e.wnd_lookup_live && e.wnd_lookup_live(hwnd))) return 0;
+      e.post_message_q(hwnd >>> 0, msg >>> 0, wp >>> 0, lp >>> 0);
+      return 1;
+    },
+    get_window_text_length: function (hwnd) { var w = win(hwnd); return w ? (w.title || '').length : 0; },
+    get_window_text: function (hwnd, bufWA, maxLen) {
+      var w = win(hwnd), t = (w && w.title) || '';
+      if (maxLen <= 0) return 0;
+      var u8 = mem(), len = Math.min(t.length, maxLen - 1);
+      for (var i = 0; i < len; i++) u8[(bufWA >>> 0) + i] = t.charCodeAt(i) & 0xff;
+      u8[(bufWA >>> 0) + len] = 0;
+      return len;
+    },
+    // GetWindow: siblings in z order (top first), GW_CHILD, GW_OWNER unknown
+    // here (wine-assembly lib/host-window.js get_window_related).
+    get_window_related: function (hwnd, cmd) {
+      var e = self.exports, me = win(hwnd), list = [];
+      var parentOf = function (w) { return w.child && e.wnd_get_parent ? e.wnd_get_parent(w.hwnd) >>> 0 : 0; };
+      function byZ(f) {
+        var out = [];
+        for (var k in self.windows) { var w = self.windows[k]; if (f(w)) out.push(w); }
+        return out.sort(function (a, b) { return (b.z - a.z) || (b.hwnd - a.hwnd); });
+      }
+      if (!me) {
+        if ((hwnd >>> 0) !== 0x10000 && hwnd) return 0;
+        if (cmd !== 5) return 0;
+        list = byZ(function (w) { return !w.child; });
+        return list.length ? list[0].hwnd >>> 0 : 0;
+      }
+      if (cmd <= 3) {
+        var p = parentOf(me);
+        list = byZ(function (w) { return !!w.child === !!me.child && (!me.child || parentOf(w) === p); });
+        if (!list.length) return 0;
+        if (cmd === 0) return list[0].hwnd >>> 0;
+        if (cmd === 1) return list[list.length - 1].hwnd >>> 0;
+        var at = -1;
+        for (var i = 0; i < list.length; i++) if ((list[i].hwnd >>> 0) === (hwnd >>> 0)) at = i;
+        if (at < 0) return 0;
+        if (cmd === 2) return at + 1 < list.length ? list[at + 1].hwnd >>> 0 : 0;
+        return at > 0 ? list[at - 1].hwnd >>> 0 : 0;
+      }
+      if (cmd === 5) {
+        list = byZ(function (w) { return w.child && parentOf(w) === (hwnd >>> 0); });
+        return list.length ? list[0].hwnd >>> 0 : 0;
+      }
+      return 0;
+    },
+    get_window_info: function (hwnd, prop) {
+      var w = win(hwnd); if (!w) return 0;
+      if (prop === 0) return w.style | 0;
+      if (prop === 1) return w.visible ? 1 : 0;
+      if (prop === 2 || prop === 4) return 1;
+      return 0;
     },
     set_window_text: function (hwnd, p) { var w = win(hwnd); if (w) w.title = readStr(p); },
     set_parent: function (hwnd, parent) { var w = win(hwnd); if (w) w.parent = parent; },
@@ -214,7 +303,21 @@ function create(opts) {
       var w = win(hwnd); if (!w) return;
       w.menuId = id >>> 0; w.menuLoaded = false; self.dirty = true;
     },
-    set_window_class: function () {},
+    // The class name GetClassName answers (wine-assembly lib/host-window.js);
+    // VBRUN100 checks its own form windows' class this way.
+    set_window_class: function (hwnd, classPtr) {
+      var w = win(hwnd); if (!w || (classPtr | 0) === -2) return;
+      var builtin = ['Button', 'Edit', 'Static', 'ListBox', 'ScrollBar', 'ComboBox'];
+      w.className = classPtr >= 0x80 && classPtr <= 0x85 ? builtin[classPtr - 0x80] : classPtr ? readStr(classPtr) : '';
+    },
+    get_window_class: function (hwnd, bufWA, maxLen) {
+      var w = win(hwnd), name = (w && w.className) || '';
+      if (maxLen <= 0) return 0;
+      var u8 = mem(), len = Math.min(name.length, maxLen - 1);
+      for (var i = 0; i < len; i++) u8[(bufWA >>> 0) + i] = name.charCodeAt(i) & 0xff;
+      u8[(bufWA >>> 0) + len] = 0;
+      return len;
+    },
     dialog_loaded: function (hwnd, parent) {
       var w = win(hwnd);
       if (!w) {
@@ -417,6 +520,14 @@ function create(opts) {
     self.handles[h] = { file: f, pos: 0 };
     return h;
   };
+  // _lopen/_lcreat: the same open, under a 16-bit HFILE (ours start at
+  // 0x100, inside it). VBRUN100 reads the task's own exe this way.
+  imports.fs_create_legacy_file = function (pathWA, access, creation, flagsAttrs, wide) {
+    var h = imports.fs_create_file(pathWA, access, 0, creation, wide);
+    return h > 0 && h < 0xffff ? h : -1;
+  };
+  // Every read here completes in the call: never "park and retry".
+  imports.fs_read_pending = function () { return 0; };
   // Buffer and byte-count pointers are guest addresses: translate them a
   // page at a time (sparse VirtualAlloc backings are not contiguous in wasm
   // memory; wine-assembly lib/filesystem.js guestChunk does the same).
@@ -455,6 +566,7 @@ function create(opts) {
   imports.fs_write_file_result = function (h, bufGA, n, nWrittenGA) {
     var o = self.handles[h]; if (!o) return 6;
     var f = o.file, e = self.exports, u8 = mem(), end = o.pos + (n >>> 0);
+    if (f.bytes.lazy) return 5;   // ERROR_ACCESS_DENIED: a streamed file is read-only
     if (end > f.bytes.length) {
       var nb = new Uint8Array(Math.max(end, f.bytes.length * 2));
       nb.set(f.bytes); f.bytes = nb.subarray(0, end);
@@ -474,6 +586,7 @@ function create(opts) {
   imports.fs_set_end_of_file_result = function (h) {
     var o = self.handles[h]; if (!o) return 6;
     var f = o.file;
+    if (f.bytes.lazy) return 5;
     if (o.pos <= f.bytes.length) f.bytes = f.bytes.slice(0, o.pos);
     else { var nb = new Uint8Array(o.pos); nb.set(f.bytes); f.bytes = nb; }
     return 0;
@@ -801,9 +914,15 @@ function create(opts) {
     var list = [];
     for (var k in self.windows) { var w = self.windows[k]; if (w.visible && !w.child && w.w > 0 && w.h > 0) list.push(w); }
     list.sort(function (a, b) { return a.z - b.z; });
+    // The window DirectDraw presents to under DDSCL_EXCLUSIVE owns the
+    // display whatever its style or position (wine-assembly lib/renderer.js
+    // _isExclusiveFullscreenWindow). Moorhuhn centers its 640x480 window on
+    // our wider screen, so the old "borderless at 0,0" guess missed it.
+    var e = self.exports, exHwnd = e && e.get_dx_exclusive_hwnd ? e.get_dx_exclusive_hwnd() >>> 0 : 0;
     list.forEach(function (w) {
       push({ x: w.x, y: w.y, w: w.w, h: w.h, hwnd: w.hwnd, title: w.title || '',
-        dd: !!w.ddSurface, caption: (w.style & 0x00C00000) === 0x00C00000, dialog: !!w.isDialog });
+        dd: !!w.ddSurface, caption: (w.style & 0x00C00000) === 0x00C00000, dialog: !!w.isDialog,
+        exclusive: exHwnd !== 0 && (w.hwnd >>> 0) === exHwnd });
     });
     self.menuRects().forEach(function (r) { push({ x: r.x, y: r.y, w: r.w, h: r.h, menu: true }); });
     return out;
@@ -1045,6 +1164,140 @@ function create(opts) {
     return best ? best.w : null;
   };
 
+  // ---- Win16 (NE) modules -------------------------------------------------
+  // Port of wine-assembly lib/dll-loader.js loadWin16Dlls and host.js
+  // _stageWin16Module. load_pe takes an NE task as it takes a PE; what the
+  // host adds is the task's own DLLs: the ones it imports are staged and
+  // loaded right after load_pe (their segments continue the task's selector
+  // arena), the ones it only LoadLibrary's (opts.win16Modules, the catalog's
+  // list: Rodent's Revenge reaches WEPUTIL that way) get a module id and
+  // their bytes arrive through host.win16_stage_module when asked for.
+  // Files are read synchronously, so no eager preload is needed (the web
+  // fetches them up front for the same reason, lib/app-files.js).
+  var WIN16_MODULE_IDS = { KERNEL: 1, USER: 2, GDI: 3, KEYBOARD: 4, SOUND: 5, SHELL: 6, MMSYSTEM: 7, COMMDLG: 8, CARDS: 9 };
+  var WIN16_SYSTEM_MODULES = 8, WIN16_DYNAMIC_BASE = 13, WIN16_DYNAMIC_MODULES = 24;
+  var WIN16_EMULATED = { DDEML: 1, WIN87EM: 1, VER: 1, TOOLHELP: 1, AVIFILE: 1, MSVIDEO: 1, DISPLAY: 1, LZEXPAND: 1 };
+  function win16ModuleNames(b) {
+    if (!b || b.length < 0x40 || b[0] !== 0x4D || b[1] !== 0x5A) return [];
+    var ne = (b[0x3c] | b[0x3d] << 8 | b[0x3e] << 16 | b[0x3f] << 24) >>> 0;
+    if (ne + 0x40 > b.length || b[ne] !== 0x4E || b[ne + 1] !== 0x45) return [];
+    var count = b[ne + 0x1e] | b[ne + 0x1f] << 8;
+    var modTab = ne + (b[ne + 0x28] | b[ne + 0x29] << 8), nameTab = ne + (b[ne + 0x2a] | b[ne + 0x2b] << 8), out = [];
+    for (var i = 0; i < count; i++) {
+      var q = nameTab + (b[modTab + i * 2] | b[modTab + i * 2 + 1] << 8), n = b[q], name = '';
+      for (var j = 0; j < n; j++) name += String.fromCharCode(b[q + 1 + j]);
+      out.push(name);
+    }
+    return out;
+  }
+  // A module's file: NAME.DLL, .VBX or .EXE (wine-assembly lib/vfs-seed.js
+  // win16FileCandidates; the reader is case-blind).
+  function win16File(name) {
+    if (!opts.readFile) return null;
+    var stem = String(name).replace(/^.*[\\\/]/, '').replace(/\.(?:dll|vbx|exe)$/i, '');
+    var ext = ['.DLL', '.VBX', '.EXE'];
+    for (var i = 0; i < ext.length; i++) {
+      var b = opts.readFile(stem + ext[i], stem + ext[i]);
+      if (b && !b.lazy) return b;
+    }
+    return null;
+  }
+  self.win16Files = {};
+  function loadWin16Dlls(exeBytes) {
+    var e = self.exports;
+    if (!e.load_ne_dll || !e.is_win16 || !e.is_win16()) return;
+    var stride = e.win16_dll_staging(1) - e.win16_dll_staging(0);
+    var appStride = e.win16_app_dll_staging_size ? e.win16_app_dll_staging_size() >>> 0 : 0x100000;
+    var importedList = win16ModuleNames(exeBytes), imported = {}, staged = {}, loadedMods = [];
+    importedList.forEach(function (n) { imported[n] = 1; });
+    function stage(name, id) {
+      var bytes = win16File(name);
+      if (!bytes) return false;
+      var room = id >= WIN16_DYNAMIC_BASE ? appStride : stride;
+      if (bytes.length > room) { log('[win16] ' + name + ': ' + bytes.length + ' bytes exceeds the staging slot'); return false; }
+      var base = e.win16_dll_staging(id) >>> 0, u8 = mem();
+      u8.fill(0, base, base + room);
+      u8.set(bytes, base);
+      staged[id] = bytes;
+      self.win16Files[name.toUpperCase()] = bytes;
+      return true;
+    }
+    for (var name in WIN16_MODULE_IDS) {
+      var id = WIN16_MODULE_IDS[name];
+      if (id <= WIN16_SYSTEM_MODULES) continue;
+      if (!stage(name, id)) continue;
+      if (!imported[name]) continue;
+      if (e.load_ne_dll(id)) { loadedMods.push({ name: name, id: id }); log('[win16] loaded ' + name); }
+    }
+    if (e.win16_dynamic_module_slot) {
+      var slotName = function (i) {
+        var at = e.win16_dynamic_module_slot(i) >>> 0, u8 = mem(), n = u8[at], s = '';
+        for (var j = 0; j < n; j++) s += String.fromCharCode(u8[at + 1 + j]);
+        return n ? s : null;
+      };
+      var claimed = {}, next = WIN16_DYNAMIC_BASE, i, nm;
+      // load_pe already named the modules the task's fixups refer to; keep
+      // their ids.
+      for (i = 0; i < WIN16_DYNAMIC_MODULES; i++) {
+        nm = slotName(i);
+        if (!nm) break;
+        claimed[nm] = 1;
+        next = WIN16_DYNAMIC_BASE + i + 1;
+        if (WIN16_EMULATED[nm.toUpperCase()]) continue;
+        if (!stage(nm, WIN16_DYNAMIC_BASE + i)) { log('[win16] ' + nm + ': no DLL found, imports from it will stop the task'); continue; }
+        if (e.load_ne_dll(WIN16_DYNAMIC_BASE + i)) { loadedMods.push({ name: nm, id: WIN16_DYNAMIC_BASE + i }); log('[win16] loaded ' + nm + ' as module ' + (WIN16_DYNAMIC_BASE + i)); }
+        else log('[win16] ' + nm + ': not a loadable NE');
+      }
+      var rest = importedList.concat(opts.win16Modules || []);
+      for (i = 0; i < rest.length; i++) {
+        nm = rest[i];
+        if (WIN16_MODULE_IDS[nm.toUpperCase()] || WIN16_EMULATED[nm.toUpperCase()] || claimed[nm]) continue;
+        claimed[nm] = 1;
+        if (next >= WIN16_DYNAMIC_BASE + WIN16_DYNAMIC_MODULES) { log('[win16] ' + nm + ': no module slot left'); continue; }
+        var isImport = !!imported[nm];
+        if (!isImport) {
+          var b = win16File(nm);
+          if (!b || b.length > appStride) continue;
+        } else if (!stage(nm, next)) { log('[win16] ' + nm + ': no DLL found, imports from it will stop the task'); continue; }
+        var slot = e.win16_dynamic_module_slot(next - WIN16_DYNAMIC_BASE) >>> 0, u8 = mem();
+        u8[slot] = nm.length;
+        for (var k = 0; k < nm.length; k++) u8[slot + 1 + k] = nm.charCodeAt(k);
+        if (!isImport) { log('[win16] registered ' + nm + ' as module ' + next + ' for LoadLibrary'); next++; continue; }
+        if (e.load_ne_dll(next)) { loadedMods.push({ name: nm, id: next }); log('[win16] loaded ' + nm + ' as module ' + next); next++; }
+        else { mem()[slot] = 0; log('[win16] ' + nm + ': not a loadable NE'); }
+      }
+    }
+    // LibEntry of every imported DLL before the task, dependencies first
+    // (wine-assembly queueWin16DllInits).
+    if (!e.win16_queue_dll_init || !e.win16_begin_dll_inits || !loadedMods.length) return;
+    var byName = {}, seen = {};
+    loadedMods.forEach(function (m) { byName[m.name.toUpperCase()] = m; });
+    function visit(m) {
+      if (seen[m.id]) return;
+      seen[m.id] = 1;
+      win16ModuleNames(staged[m.id]).forEach(function (d) { var x = byName[d.toUpperCase()]; if (x) visit(x); });
+      e.win16_queue_dll_init(m.id);
+    }
+    loadedMods.forEach(visit);
+    e.win16_begin_dll_inits();
+  }
+  // A 16-bit LoadLibrary of a module nothing imported: put its bytes in the
+  // id's staging slot (wine-assembly host.js _stageWin16Module). 0 = no such
+  // file, a LoadLibrary failure.
+  imports.win16_stage_module = function (pstr, id) {
+    var e = self.exports, u8 = mem(), n = u8[pstr >>> 0], name = '';
+    for (var i = 0; i < n; i++) name += String.fromCharCode(u8[(pstr >>> 0) + 1 + i]);
+    var bytes = self.win16Files[name.toUpperCase().replace(/\.(?:DLL|VBX|EXE)$/, '')] || win16File(name);
+    if (!bytes || !e.win16_dll_staging) return 0;
+    var room = e.win16_app_dll_staging_size ? e.win16_app_dll_staging_size() >>> 0 : 0x100000;
+    if (bytes.length > room) return 0;
+    var base = e.win16_dll_staging(id) >>> 0;
+    u8 = mem();
+    u8.fill(0, base, base + room);
+    u8.set(bytes, base);
+    return bytes.length;
+  };
+
   // ---- boot ---------------------------------------------------------------
   // Every import the module declares must exist; the ones this host does not
   // implement become logging stubs (0 / no-op).
@@ -1073,6 +1326,11 @@ function create(opts) {
     self.files[(name || 'APP.EXE').toUpperCase()] = { bytes: bytes };
     if (e.set_hwnd_base) e.set_hwnd_base(0x10001);  // first process session (wine-assembly lib/process-desktop.js)
     if (e.set_api_log) e.set_api_log(opts.apiLog ? 1 : 0);
+    // The uop tier is off in the guest until the host turns it on; the web
+    // host does so for every app unless the catalog says uop:false
+    // (wine-assembly host.js set_uop). Without it block-heavy loaders
+    // (Moorhuhn's LZ decode) run several times slower.
+    if (e.set_uop) e.set_uop(opts.uop === false ? 0 : 1);
     var staging = e.get_staging() >>> 0, cap = e.get_staging_size() >>> 0;
     if (bytes.length > cap) throw new Error('exe larger than staging (' + bytes.length + ' > ' + cap + ')');
     // Process identity first: load_pe may build argv while it resolves
@@ -1085,8 +1343,12 @@ function create(opts) {
     u8.set(bytes, staging);
     var entry = e.load_pe(bytes.length) >>> 0;
     log('[wine] PE loaded, entry 0x' + entry.toString(16));
+    // A 16-bit task's DLLs continue the selector arena load_pe started.
+    loadWin16Dlls(bytes);
     if (e.init_dx_com_thunks) e.init_dx_com_thunks();
-    loadStaticDlls();
+    // An NE task's DLLs are NE modules, loaded above; the PE loader would
+    // only reject them.
+    if (!(e.is_win16 && e.is_win16())) loadStaticDlls();
     return entry;
   };
 
@@ -1450,6 +1712,9 @@ function create(opts) {
         if (guestNow() < self.sleepUntil) { self.idle = true; break; }
         self.sleepUntil = 0;
       }
+      // Cross-thread SendMessage (engine/wine/wine_threads.c send_step):
+      // thread 0's own (yield 10) and the ones waiting for it.
+      if (N && N.sends) N.sends();
       var y0 = e.get_yield_reason() >>> 0;
       if (opts.verbose && self.inputQ.length) log('[wine] run: yield=' + y0 + ' input=' + self.inputQ.length);
       if (y0 === 7 && !messageWaitResume(e)) { self.idle = true; break; }
@@ -1465,6 +1730,7 @@ function create(opts) {
         var ms = e.get_sleep_timeout ? e.get_sleep_timeout() >>> 0 : 0;
         self.sleepUntil = ms ? guestNow() + ms : 0;
       }
+      if (N && N.sends) N.sends();
       var y = e.get_yield_reason() >>> 0;
       if (y === 2) { self.exited = true; break; }
       if (y === 7) { /* handled at the top of the next iteration */ }

@@ -148,6 +148,8 @@ function boot(env, exe, L) {
       dlls: app ? WineApps.dlls(app) : null,
       importNames: env.wine.importNames(),
       importStats: !!(env.params && env.params.importStats),
+      uop: !(app && app.uop === false),
+      win16Modules: app && app.win16Modules || null,
       native: env.wine,
       instantiate: function (imports) { return env.wine.instantiate(imports); },
       destroy: function () { env.wine.destroy(); },
@@ -234,6 +236,8 @@ function viewRect(env, L, top) {
     var r = rects[i];
     if (r.dd && !r.caption && r.x <= 0 && r.y <= 0 && r.w >= 320) fit = r;
   }
+  // DirectDraw exclusive wins over the geometry guess, wherever the window sits.
+  for (i = 0; i < rects.length; i++) if (rects[i].exclusive && rects[i].w >= 160) fit = rects[i];
   if (!fit && L.phone) fit = guest.focusRect();
   if (!fit) return { x: 0, y: 0, w: L.gw * L.z, h: L.gh * L.z, s: L.z, src: { x: 0, y: 0, w: L.gw, h: L.gh }, desktop: true };
   var areaH = (L.phone ? env.h : L.tbY) - top;

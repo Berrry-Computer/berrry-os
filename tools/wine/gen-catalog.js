@@ -110,7 +110,16 @@ function evalModule(src, extra) {
 function peInfo(b) {
   if (!b || b.length < 0x40 || b.readUInt16LE(0) !== 0x5A4D) return { kind: 'none', imports: [] };
   const pe = b.readUInt32LE(0x3c);
-  if (pe + 4 <= b.length && b.readUInt16LE(pe) === 0x454E) return { kind: 'ne', imports: [] };
+  if (pe + 0x40 <= b.length && b.readUInt16LE(pe) === 0x454E) {
+    // the module-reference table: each entry points at a Pascal name
+    const count = b.readUInt16LE(pe + 0x1e), mod = pe + b.readUInt16LE(pe + 0x28), names = pe + b.readUInt16LE(pe + 0x2a);
+    const imports = [];
+    for (let i = 0; i < count; i++) {
+      const q = names + b.readUInt16LE(mod + i * 2);
+      imports.push(b.toString('latin1', q + 1, q + 1 + b[q]));
+    }
+    return { kind: 'ne', imports };
+  }
   if (pe + 0x100 > b.length || b.readUInt32LE(pe) !== 0x4550) return { kind: 'mz', imports: [] };
   const nsec = b.readUInt16LE(pe + 6), opt = pe + 24, sec = opt + b.readUInt16LE(pe + 20);
   const impRva = b.readUInt32LE(opt + 104);
@@ -181,12 +190,14 @@ async function main() {
     const seen = new Set(list.map(f => base(f[0]).toLowerCase()));
     const queue = list.filter(f => /\.(exe|dll)$/i.test(f[0]));
     let exeKind = 'pe';
+    const neNames = [];
     while (queue.length) {
       const [url] = queue.shift();
       let info;
       try { info = peInfo(await get(url, { binary: true })); } catch (e) { info = null; }
       if (!info) continue;
       if (url === a.exe) exeKind = info.kind;
+      if (info.kind === 'ne') { neNames.push(...info.imports); continue; }
       for (const imp of info.imports) {
         const p = reg.dllPath(imp);
         if (!p || seen.has(imp)) continue;
@@ -195,7 +206,27 @@ async function main() {
         queue.push([p]);
       }
     }
-    if (exeKind === 'ne' || a.win16Modules) why.push('a 16-bit Windows program; berrry.wine runs 32-bit ones');
+    // A 16-bit (NE) task: the app's own modules sit beside the exe, named by
+    // its module-reference table or, for the ones it only LoadLibrary's, by
+    // the registry's win16Modules (lib/_wine.js loadWin16Dlls stages both).
+    // The web fetches NAME.DLL/.VBX/.EXE from the exe's directory by name
+    // (host.js _loadWin16Dlls); list whichever of those the site publishes.
+    if (exeKind === 'ne') {
+      entry.win16 = true;
+      if (a.win16Modules && a.win16Modules.length) entry.win16Modules = a.win16Modules.slice();
+      const system = new Set(['KERNEL', 'USER', 'GDI', 'KEYBOARD', 'SOUND', 'SHELL', 'MMSYSTEM', 'COMMDLG',
+        'DDEML', 'WIN87EM', 'VER', 'TOOLHELP', 'AVIFILE', 'MSVIDEO', 'DISPLAY', 'LZEXPAND']);
+      const wanted = [...new Set([...neNames, ...(a.win16Modules || []), 'CARDS'].map(n => n.toUpperCase()))]
+        .filter(n => !system.has(n));
+      for (const n of wanted) {
+        if (list.some(f => base(f[1]).replace(/\.[^.]*$/, '') === n)) continue;
+        for (const ext of ['.DLL', '.dll', '.VBX', '.vbx', '.EXE']) {
+          const u = `${exeDir}/${n}${ext}`, lower = `${exeDir}/${n.toLowerCase()}${ext}`;
+          if (await head(u)) { add(u); break; }
+          if (await head(lower)) { add(lower); break; }
+        }
+      }
+    }
     // publish check + sizes
     const files = await pool(list, 8, async ([url, g]) => {
       const pub = await published(url);
@@ -222,6 +253,11 @@ async function main() {
   // Win98's bitmap .FON strikes, and the open TrueType faces the web mounts
   // under Win98's file names (fonts/substitutions.json: ARIAL.TTF is
   // Liberation Sans). Fetched once into wine/fonts/, shared by every program.
+  // The site publishes only the CP1252 subsets (fonts/subset/<file>, the
+  // browser's mounts: wine-assembly lib/font-substitutions.js subsetPath);
+  // fonts/liberation/ is 404 there, and asking for it dropped every face,
+  // so Diablo's dialogs measured another font and came out 576x507, not
+  // 640x480 (its fire logo then blits at the wrong pitch).
   const fonts = [];
   const want = [];
   for (const f of ['System', 'Courier', 'Fixedsys', 'MSSansSerif', 'SmallFonts', 'Tahoma', 'TahomaBold', 'Terminal'])
@@ -229,7 +265,7 @@ async function main() {
   const subs = JSON.parse(await get('fonts/substitutions.json'));
   for (const face of subs.faces || []) for (const [style, src] of Object.entries(face.styles || {})) {
     const dst = (face.win98Files || {})[style];
-    if (dst && src) want.push(['fonts/' + src, dst.toUpperCase()]);
+    if (dst && src) want.push(['fonts/subset/' + src.slice(src.lastIndexOf('/') + 1), dst.toUpperCase()]);
   }
   for (const [u, name] of want) {
     const pub = await published(u);

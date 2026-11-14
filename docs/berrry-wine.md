@@ -93,12 +93,39 @@ re-implementation (630 lines) of the subset a desktop program needs:
   (`CreateFile` with a create disposition, `WriteFile`, `SetEndOfFile`);
   the current directory is the program's own; `GetFullPathName`,
   `FindFirstFile`/`FindNextFile` over the catalog's file list and the
-  overlay; CRT `_open` (read only).
+  overlay; CRT `_open` (read only); Win16 `_lopen`/`OpenFile`
+  (`fs_create_legacy_file`, an HFILE below 0xFFFF or -1). A file over 12 MB
+  (Diablo's 50 MB `spawn.mpq`) is not read whole: `WineApps.fileReader`
+  hands `_wine.js` a lazy read-only view that reads 256 KB blocks through
+  `env.fs.readBytes(path, offset, length)` and keeps the last 24 (the web
+  streams the same file with HTTP ranges). `readBytes` without a range still
+  refuses files over 16 MB; a write to a lazy file fails with
+  `ERROR_ACCESS_DENIED`.
 - `.ini` reads answer the default (`ini_read_result`); no registry.
 - Program DLLs (`loadStaticDlls`): every non-system import of the exe that
   exists next to it (`CARDS.DLL`) is loaded with `load_dll`, its imports
   bound and the exe's IAT patched, then `DllMain(PROCESS_ATTACH)` runs
-  through `callGuest`. `LoadLibrary` at run time (yield 5) is still missing.
+  through `callGuest`. Skipped for a Win16 task (below), whose modules the
+  NE loader stages instead.
+- Win16 (NE) programs, ported from wine-assembly's `ne-lifecycle` and
+  `loadWin16Dlls`: when `load_pe` finds an NE header (`is_win16`), every
+  module the exe references that the catalog ships (`win16Modules`, e.g.
+  Rodent's Revenge's `FIELD100`, `WEPUTIL`, plus `VBRUN100.DLL` and
+  `CARDS.DLL`) is staged into a dynamic module slot (13 on, 24 slots) with
+  `load_ne_dll` from `win16_dll_staging`, its `LibMain` queued
+  (`win16_queue_dll_init`) and started with `win16_begin_dll_inits`; a module
+  the guest asks for later comes through the `win16_stage_module` import (JS,
+  over RPC from a guest thread, as `gen-bind.py` classifies it). System
+  modules (KERNEL, USER, GDI, ...) and the emulated ones (DDEML, WIN87EM, VER,
+  TOOLHELP, AVIFILE, MSVIDEO, DISPLAY, LZEXPAND) are the guest's own and never
+  staged. The window imports VB1 relies on answer as the web host does:
+  `GetWindowRect` of a child is in screen coordinates, `GetWindowText`,
+  `GetWindow` (z-ordered siblings, `GW_CHILD`), `PostMessage` to another
+  window, window class names for the built-in classes 0x80-0x85.
+- The virtual LAN: `net_link_open` / `net_frame_send` answer 1 and
+  `net_frame_peek` 0 (a link with nobody on it), as the web's default. A 0
+  from `net_link_open` means "park and retry" to the guest, so Moorhuhn's
+  first `socket()` used to spin there forever.
 - Menus are drawn by the guest (WAT `menu_load` / `menu_paint_bar` /
   `menu_paint_dropdown`); the host composes the bar into each window and the
   open dropdown from the overlay surface.
@@ -215,6 +242,19 @@ shared memory. Berrry does the same in C (`engine/wine/wine_threads.c`):
   arguments into the RPC slot, rings a futex bell and blocks until the JS
   thread has served it (`env.wine.threads.serve(ms)`). **No guest thread ever
   enters QuickJS.** `log` alone is dropped on a guest thread.
+- **Cross-thread `SendMessage`**: a send to a window another thread owns
+  (Blobby Volley's render thread to its main window) is queued on the owner's
+  inbox in C (`SendReq`) and the sender blocks until the owner delivers it at
+  its next message point (yields 7, 10, 15, 17: GetMessage, PeekMessage, the
+  send wait itself, a nested modal loop) and writes the result back
+  (`send_step` / `send_dispatch` / `send_deliver`). A send to a window thread
+  0 owns, from thread 0 on the JS side, goes through
+  `env.wine.threads.sends()` in the run slice. Before this, a yield 10 send was
+  never delivered: Blobby's render thread waited forever and the window stayed
+  black at 1 fps.
+- **uop tier**: `set_uop` is on for every program unless the catalog says
+  `uop: false`, as on the web, and `CreateThread` copies the creator's
+  setting to the new instance.
 - **Thread 0** runs its yields in C too (`run_loop`): 7 message wait (parks
   until a message or host input), 1 handle wait, 5 LoadLibrary (asks JS to
   map the DLL), Sleep, spin yields 9/13/14/15, exit and traps. JS calls to
@@ -401,7 +441,10 @@ First things to check on hardware:
   (`floor(min(w/640, h/520))`: 2x on the iPad, a 820x1180 guest desktop).
   The guest desktop size follows the screen. Captioned windows are moved
   once to fit on screen, right of the icon column. A full-screen DirectDraw
-  window is fitted to the screen instead.
+  window is fitted to the screen instead, and so is the window that holds
+  DirectDraw exclusive mode (`get_dx_exclusive_hwnd`) wherever it sits:
+  Moorhuhn's 640x480 window is at 80,0 on the wide guest desktop and was
+  drawn over the icons.
 - Phone-sized screens (under 640x520 logical) follow the web single-app
   rule: the program alone, fitted to the width under a Back header with
   `Kbd` / `Right` actions.
@@ -436,7 +479,20 @@ version's `lib/apps.js`, with each program's files, sizes and DLLs, and a
 200 for, with their true sizes (the site gzips on the wire, so a HEAD's
 content-length is not the size; the generator takes the site's
 `lib/app-file-sizes.generated.js`, else counts a GET). Notes the generator
-cannot derive go in `tools/wine/catalog-notes.json`.
+cannot derive go in `tools/wine/catalog-notes.json`. For an NE exe the
+generator reads the module-reference table, marks the entry `win16: true`,
+lists the referenced modules the site ships next to the exe (`NAME.DLL`,
+`.VBX` or `.EXE`, by HEAD; system and emulated modules skipped) as
+`win16Modules`, and adds them to `files`.
+
+Fonts: the eight bitmap `.FON` strikes plus the open TrueType faces the web
+mounts under Win98 names (`fonts/substitutions.json`: `TIMESBD.TTF` is
+Liberation Serif Bold), taken from `fonts/subset/`, the CP1252 subsets the
+browser loads (the full `fonts/liberation/` files are not published). A
+missing face does not fail: the guest measures another font, and a dialog
+sized in its base units comes out the wrong size. Diablo's menu dialog did
+(576x507 instead of 640x480), and its fire logo, blitted at the art's own
+pitch into a narrower window, turned into horizontal streaks.
 
 `lib/_wine_apps.js` fetches a program on first open, one file at a time with
 `env.http(..., {binary: true})`, checks each size, joins files the site split
@@ -460,15 +516,20 @@ scenario):
 | run, close only by the 5 s end | Pinball, Marbles, Blackjack, Blobby Volley, Moorhuhn, SimCity 2000 demo, Winamp (setup dialog), Funtris, Peaks, Pyramid, Four Stones (About box first), Bricks, DX-Ball, NFS2 SE (needs DirectX 5 box) |
 | fail | Task Manager (trap) |
 | start their threads, then stop | NFS2 SE (missing Glide backend), NFS3 (files the demo lacks); see "Guest threads" |
-| blocked, with the reason in a box | screensavers (need the web's WAT module), Rodent's Revenge and JezzBall (16-bit), Quake 3 demo (files not published) |
+| blocked, with the reason in a box | screensavers (need the web's WAT module), Quake 3 demo (files not published) |
+| Win16, in the `games` scenario | Rodent's Revenge (board, F2 new game, arrow keys push blocks); JezzBall is in the catalog (`WEP4UTIL`, `CARDS`) but not driven by a test |
 | not fetched by the test (> 30 MB or asked first) | StarCraft, Diablo, Heroes 2, RollerCoaster Tycoon, Quake 2 demo, Half-Life Uplink |
 
 The event test (`tools/wine/test-events.sh [WxH] [scenarios]`, runner
 `dev/winetest@full`) drives Solitaire drags, Minesweeper click and flag,
 Notepad typing / menu / close, SkiFree keys, launch-and-close of every
-staged exe and the catalog pass above. On a phone-sized screen it closes
+staged exe, the catalog pass above and a `games` pass (Blobby Volley
+paints, Moorhuhn's title fills the view, Rodent's Revenge lays out its board
+and moves on arrow keys after F2, Diablo shareware reaches its main menu;
+each skipped as a pass when not fetched). On a phone-sized screen it closes
 with Alt+F4 and then Back (no taskbar). Last runs at 1640x2360: threaded
-93 pass / 1 fail (Task Manager), `WINE_SERIAL=1` 93 / 1 (the same). Before guest threads: 90 / 4
+98 pass / 1 fail (Task Manager) with the games; before them threaded
+93 / 1, `WINE_SERIAL=1` 93 / 1 (the same). Before guest threads: 90 / 4
 (WordPad, Task Manager, NFS3, `BELLHOP.EXE`).
 
 ## What works
@@ -501,6 +562,8 @@ taps the Solitaire icon on an empty desktop).
 - **Task Manager** traps (`unreachable`) right after creating its window.
   (WordPad, which stopped after its frame, now opens and closes.)
 - **Glide** (`glide_submit`) has no backend: NFS2 SE stops there.
+- **Stubs Moorhuhn calls**: an anonymous named `CreateFileMapping`
+  (`fs_create_file_mapping_result`), `DuplicateHandle`, `process_ctl(11)`.
 - **One program at a time**: no overlapping programs from two exes.
 - **Catalog extras the web applies at boot**: `args` (command line),
   `startupRegistry` / `startupIni` seeding (`setup` in the catalog) and

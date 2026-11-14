@@ -138,9 +138,48 @@ function fileReader(env, a) {
       for (var i = 0; i < Catalog.fonts.length; i++)
         if (Catalog.fonts[i].p === b.toUpperCase()) loc = fontPath(Catalog.fonts[i]);
     }
-    var bytes = loc ? env.fs.readBytes(loc) : null;
+    if (!loc) return null;
+    var st = env.fs.stat(loc);
+    if (st && st.size > WHOLE_MAX) return rangedBytes(env, loc, st.size);
+    var bytes = env.fs.readBytes(loc);
     return bytes && bytes.length ? bytes : null;
   };
+}
+
+// A file too big to hold in the JS heap (and past env.fs.readBytes' 16 MB
+// whole-file cap): Diablo's 50 MB spawn.mpq. Looks enough like a read-only
+// Uint8Array for lib/_wine.js (length, subarray, slice) and reads the disk a
+// block at a time through env.fs.readBytes(path, offset, length), keeping a
+// few recent blocks. The web streams the same file with HTTP ranges
+// (wine-assembly lib/apps.js httpRange). lazy: lib/_wine.js refuses writes.
+var WHOLE_MAX = 12 * 1024 * 1024, BLOCK = 256 * 1024, KEEP = 24;
+function rangedBytes(env, loc, size) {
+  var blocks = {}, order = [];
+  function block(i) {
+    var b = blocks[i];
+    if (b) return b;
+    b = env.fs.readBytes(loc, i * BLOCK, BLOCK) || new Uint8Array(0);
+    blocks[i] = b; order.push(i);
+    if (order.length > KEEP) delete blocks[order.shift()];
+    return b;
+  }
+  var v = {
+    length: size, lazy: true,
+    subarray: function (a, z) {
+      a = Math.max(0, a | 0); z = z === undefined ? size : Math.min(size, z);
+      if (z <= a) return new Uint8Array(0);
+      var i0 = Math.floor(a / BLOCK), i1 = Math.floor((z - 1) / BLOCK);
+      if (i0 === i1) return block(i0).subarray(a - i0 * BLOCK, z - i0 * BLOCK);
+      var out = new Uint8Array(z - a);
+      for (var i = i0, at = 0; i <= i1; i++) {
+        var b = block(i), s = i === i0 ? a - i * BLOCK : 0, e = i === i1 ? z - i * BLOCK : b.length;
+        out.set(b.subarray(s, e), at); at += e - s;
+      }
+      return out;
+    },
+  };
+  v.slice = function (a, z) { return new Uint8Array(v.subarray(a, z)); };
+  return v;
 }
 
 // The DLLs an app brings (loaded as the web does, with its imports).

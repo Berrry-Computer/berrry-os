@@ -11,7 +11,7 @@
 //   berrry://app.winetest@full?run=all       on a device (results on screen)
 //
 // Params: run = comma list of scenarios (default all): notepad, winmine, sol,
-// ski, window, close, sweep. sync=1 runs everything inside the first render
+// ski, window, close, sweep, games, catalog. sync=1 runs everything inside the first render
 // (the host runner renders once); otherwise one app frame per render, so a
 // device stays responsive. Logs "[winetest] PASS|FAIL <name> <detail>" and a
 // final "[winetest] done pass=N fail=M".
@@ -300,6 +300,95 @@ var SCENARIOS = {
     }
   },
 };
+// Catalog games that broke on the iPad, each through the path that broke it
+// (skipped, as PASS-with-reason, when tools/wine/fetch-apps.js has not
+// fetched them into the data root).
+function installedApp(id) {
+  var WineApps = require('_wine_apps'), a = WineApps.app(id);
+  return a && WineApps.installed(T.env, a) ? a : null;
+}
+// share of the main window's pixels that are not black
+function litShare(m) {
+  var g = guest(), f = g.compose(), d = f.data, W = f.width, lit = 0, n = 0;
+  for (var y = m.y; y < m.y + m.h; y += 2) for (var x = m.x; x < m.x + m.w; x += 2) {
+    var i = (y * W + x) * 4; n++;
+    if (d[i] | d[i + 1] | d[i + 2]) lit++;
+  }
+  return n ? lit / n : 0;
+}
+function* waitFor(f, ms) { for (var t = 0; t < ms && !f(); t += 200) yield 200; return !!f(); }
+SCENARIOS.games = function* () {
+  // Blobby Volley paints from a worker thread through TThread.Synchronize
+  // (a cross-thread SendMessage to the main thread).
+  if (!installedApp('blobby_volley')) check('games.blobby', true, 'skipped: not fetched');
+  else if (!(yield* launch('blobby_volley'))) check('games.blobby', false, 'no window');
+  else {
+    yield 3000;
+    var share = litShare(mainWin());
+    check('games.blobby', share > 0.2, 'window painted (' + Math.round(share * 100) + '% lit)');
+    yield* closeAny();
+  }
+  // Moorhuhn: winsock link at boot, the uop tier for its asset decode, then
+  // DirectDraw exclusive at 640x480 wherever the window sits.
+  if (!installedApp('moorhuhn')) check('games.moorhuhn', true, 'skipped: not fetched');
+  else if (!(yield* launch('moorhuhn'))) check('games.moorhuhn', false, 'no window');
+  else {
+    var ex = function () {
+      var r = guest() ? guest().visibleRects() : [];
+      for (var i = 0; i < r.length; i++) if (r[i].exclusive) return r[i];
+      return null;
+    };
+    var ok = yield* waitFor(ex, 30000);
+    check('games.moorhuhn', ok && guest().view && !guest().view.desktop,
+      ok ? 'title screen fills the view (' + ex().w + 'x' + ex().h + ')' : 'never took the display');
+    yield* closeAny();
+  }
+  // Rodent's Revenge: a Win16 (NE) Visual Basic 1 program; FIELD100 and
+  // WEPUTIL arrive through LoadLibrary.
+  if (!installedApp('wep16_rodent')) check('games.rodent', true, 'skipped: not fetched');
+  else if (!(yield* launch('wep16_rodent'))) check('games.rodent', false, 'no window');
+  else {
+    var m = mainWin();
+    yield 1500;
+    check('games.rodent.board', m.h >= 340 && litShare(m) > 0.9, 'board laid out (' + m.w + 'x' + m.h + ')');
+    // F2 deals a new game: the mouse appears in the centre cell of the
+    // 23x23 board (12 px cells; the board child sits at 3,77 in the window).
+    // The cats roam the open ring, so watch only the centre row right of the
+    // mouse: still while idle, changed once Right pushes its blocks (the
+    // web's A/B test, test/test-win16-vb-gameplay.js, checks the same push).
+    key('F2'); yield 1500;
+    var strip = function () { return hash(3 + 132, 77 + 132, 120, 12); };
+    var idle0 = strip(); yield 600;
+    var idle1 = strip();
+    key('ArrowRight'); yield 400; key('ArrowRight'); yield 600;
+    check('games.rodent.keys', idle0 === idle1 && strip() !== idle1, 'Right pushes the row of blocks');
+    yield* closeAny();
+  }
+  // Diablo: spawn.mpq (50 MB) streams through ranged env.fs.readBytes.
+  if (!installedApp('diablo_shareware')) check('games.diablo', true, 'skipped: not fetched');
+  else {
+    app.init(T.aenvFor({ app: 'diablo_shareware', bootMs: '1200' }));
+    // Storm paints the menu items itself and clears their captions, so look
+    // for the five 510x42 item buttons and the 390x154 fire logo: the sizes
+    // of the web's 640x480 dialog. They come from the dialog font's base
+    // units (Times New Roman, TIMESBD.TTF); without the TrueType faces the
+    // dialog measured another font, came out 576x507, and the logo, blitted
+    // at the art's own pitch into a 351x162 window, was horizontal streaks.
+    var items = function () {
+      var g = guest(), n = 0, logo = false; if (!g) return false;
+      for (var k in g.windows) {
+        var w = g.windows[k];
+        if (w.child && w.w === 510 && w.h === 42) n++;
+        if (w.child && w.w === 390 && w.h === 154) logo = true;
+      }
+      return n >= 5 && logo;
+    };
+    var menu = yield* waitFor(items, 120000);
+    check('games.diablo', menu, menu ? 'main menu at the web\'s geometry' : 'no 640x480 main menu in 120 s');
+    yield* closeAny();
+  }
+};
+
 // Every catalog program (tools/wine/fetch-apps.js caches them into the data
 // root): one with a known blocker must explain itself; a fetched one must
 // open a window and close again; one not fetched must offer to download.
@@ -328,7 +417,7 @@ SCENARIOS.catalog = function* () {
     if (!how) yield* closeAny();
   }
 };
-var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'catalog'];
+var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'catalog'];
 
 function* all(list) {
   for (var i = 0; i < list.length; i++) {

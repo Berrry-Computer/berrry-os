@@ -643,13 +643,27 @@ JSValue js_env_fs_write_bytes(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewInt32(ctx, wrote);
 }
 
-/* env.fs.readBytes(path) -> Uint8Array | null. Binary-safe read (map tiles,
- * images); same path rule as stat: absolute as-is, else under the data dir. */
+/* env.fs.readBytes(path[, offset, length]) -> Uint8Array | null. Binary-safe
+ * read (map tiles, images); same path rule as stat: absolute as-is, else under
+ * the data dir. The whole file only up to FS_READ_BYTES_MAX; with offset (and
+ * an optional length, default to the end) it reads that slice of a file of any
+ * size, the slice itself capped the same way (berrry.wine streams Diablo's
+ * 50 MB spawn.mpq this way). A slice past the end comes back short. */
 #define FS_READ_BYTES_MAX (16 * 1024 * 1024)
 JSValue js_env_fs_read_bytes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 1) {
         return JS_NULL;
+    }
+    int ranged = argc >= 2 && !JS_IsUndefined(argv[1]);
+    int64_t off = 0, want = -1;
+    if (ranged) {
+        if (JS_ToInt64(ctx, &off, argv[1]) || off < 0) {
+            return JS_NULL;
+        }
+        if (argc >= 3 && !JS_IsUndefined(argv[2]) && (JS_ToInt64(ctx, &want, argv[2]) || want < 0)) {
+            return JS_NULL;
+        }
     }
     Runner *r = runner(ctx);
     const char *arg = JS_ToCString(ctx, argv[0]);
@@ -664,12 +678,19 @@ JSValue js_env_fs_read_bytes(JSContext *ctx, JSValueConst this_val, int argc, JS
         return JS_NULL;
     }
     JSValue out = JS_NULL;
-    if (fseek(f, 0, SEEK_END) == 0) {
-        long size = ftell(f);
-        if (size >= 0 && size <= FS_READ_BYTES_MAX && fseek(f, 0, SEEK_SET) == 0) {
-            uint8_t *buf = (uint8_t *)malloc(size ? (size_t)size : 1);
-            if (buf && fread(buf, 1, (size_t)size, f) == (size_t)size) {
-                out = js_new_uint8array(ctx, buf, (size_t)size);
+    if (fseeko(f, 0, SEEK_END) == 0) {
+        int64_t size = (int64_t)ftello(f), n;
+        if (!ranged) {
+            n = size;
+        } else {
+            if (off > size) off = size;
+            n = size - off;
+            if (want >= 0 && want < n) n = want;
+        }
+        if (size >= 0 && n >= 0 && n <= FS_READ_BYTES_MAX && fseeko(f, (off_t)off, SEEK_SET) == 0) {
+            uint8_t *buf = (uint8_t *)malloc(n ? (size_t)n : 1);
+            if (buf && fread(buf, 1, (size_t)n, f) == (size_t)n) {
+                out = js_new_uint8array(ctx, buf, (size_t)n);
             }
             free(buf);
         }

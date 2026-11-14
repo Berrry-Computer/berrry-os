@@ -75,7 +75,17 @@ typedef struct WThread {
     int has_th;
     w2c_wa *wa;
     struct w2c_host *host;
+    struct SendReq *inbox;          /* cross-thread SendMessages for this thread (W.lock) */
+    _Atomic int inbox_n;
 } WThread;
+
+/* A SendMessage from another guest thread, parked on its sender until the
+ * receiver reaches a message call (send_deliver). */
+typedef struct SendReq {
+    uint32_t hwnd, msg, wp, lp, kind, result;
+    _Atomic uint32_t done;
+    struct SendReq *next;
+} SendReq;
 
 _Thread_local int wine_on_js_thread;
 static _Thread_local int t_serial_depth, t_t0_depth, t_js_holds, t_runner_holds;
@@ -728,6 +738,7 @@ uint32_t wine_thr_create_thread(struct w2c_host *h, uint32_t start, uint32_t par
     w2c_wa_set_smc_same_block(nwa, w2c_wa_get_smc_same_block(cw));
     w2c_wa_set_winver(nwa, w2c_wa_get_winver(cw));
     w2c_wa_set_x87_island_predecode(nwa, w2c_wa_get_x87_island_predecode(cw));
+    w2c_wa_set_uop(nwa, w2c_wa_get_uop(cw));
 
     pthread_mutex_lock(&W.lock);
     uint32_t handle;
@@ -916,6 +927,208 @@ static int finish_parked_wait(struct w2c_host *h, w2c_wa *wa, double elapsed_ms,
     return 1;
 }
 
+/* ---- cross-thread SendMessage --------------------------------------------
+ *
+ * The web's cooperative scheduler (lib/thread-manager.js
+ * resolveCooperativeThreadSend / serviceIncomingSends / _dispatchCooperativeSend)
+ * in pthread form. A SendMessage to a window of another thread parks the
+ * sender with yield 10 (get_send_target_tid/hwnd/msg/...). The sender posts
+ * a SendReq in the receiver's inbox and blocks; the receiver runs it on its
+ * own instance, but only at a message call (yield 7 GetMessage, 15 PeekMessage
+ * park, 10 its own outgoing send, 17 a message call that stopped because
+ * set_incoming_send_pending was raised), never mid-code: Blobby Volley's game
+ * thread paints every frame with TThread.Synchronize (SendMessage CM_EXECPROC
+ * to the main thread), and before this nothing answered yield 10, so its
+ * window stayed black. Win32 has the same rule. While a thread waits in its
+ * own SendMessage it delivers sends addressed to it (Win32 does too), so two
+ * threads sending to each other do not deadlock. */
+
+static int at_message_point(uint32_t y) { return y == 7 || y == 10 || y == 15 || y == 17; }
+
+static void send_kick(WThread *r) {
+    if (r->slot == 0) {
+        atomic_fetch_add(&W.t0_kick, 1);
+        berrry_futex_notify(&W.t0_kick, 1);
+    }
+}
+
+static SendReq *inbox_pop(WThread *t) {
+    if (!atomic_load(&t->inbox_n)) return NULL;
+    pthread_mutex_lock(&W.lock);
+    SendReq *q = t->inbox;
+    if (q) { t->inbox = q->next; atomic_fetch_sub(&t->inbox_n, 1); }
+    pthread_mutex_unlock(&W.lock);
+    return q;
+}
+
+static void send_deliver(WThread *t, int depth);
+static void send_wait(WThread *t, int depth);
+
+typedef struct {
+    uint32_t eip, esp, ebp, eax, ebx, ecx, edx, esi, edi, hse, steps, y, yf;
+} RegSnap;
+
+static void regs_save(w2c_wa *wa, RegSnap *s) {
+    s->eip = w2c_wa_get_eip(wa); s->esp = w2c_wa_get_esp(wa); s->ebp = w2c_wa_get_ebp(wa);
+    s->eax = w2c_wa_get_eax(wa); s->ebx = w2c_wa_get_ebx(wa); s->ecx = w2c_wa_get_ecx(wa);
+    s->edx = w2c_wa_get_edx(wa); s->esi = w2c_wa_get_esi(wa); s->edi = w2c_wa_get_edi(wa);
+    s->hse = w2c_wa_get_handler_set_eip(wa); s->steps = w2c_wa_get_steps(wa);
+    s->y = w2c_wa_get_yield_reason(wa); s->yf = w2c_wa_get_yield_flag(wa);
+}
+
+static void regs_restore(w2c_wa *wa, const RegSnap *s) {
+    w2c_wa_set_esp(wa, s->esp); w2c_wa_set_ebp(wa, s->ebp); w2c_wa_set_eax(wa, s->eax);
+    w2c_wa_set_ebx(wa, s->ebx); w2c_wa_set_ecx(wa, s->ecx); w2c_wa_set_edx(wa, s->edx);
+    w2c_wa_set_esi(wa, s->esi); w2c_wa_set_edi(wa, s->edi);
+    w2c_wa_set_handler_set_eip(wa, s->hse); w2c_wa_set_steps(wa, s->steps);
+    w2c_wa_set_yield_state(wa, s->y, s->yf); w2c_wa_set_eip(wa, s->eip);
+}
+
+/* Block (a guest thread) or keep the JS thread serving imports, ~ms. */
+static void send_pause(double ms) {
+    if (wine_on_js_thread) {
+        double until = now_ms() + ms;
+        do { if (!serve_one(W.ctx)) sched_yield(); } while (now_ms() < until);
+        return;
+    }
+    Parked p = park_begin();
+    sleep_ms(ms);
+    park_end(p);
+}
+
+/* Run one SendReq as a nested WndProc call on t's instance, then put t back
+ * exactly where it was. _dispatchCooperativeSend. */
+static uint32_t send_dispatch(WThread *t, SendReq *q, int depth) {
+    w2c_wa *wa = t->wa;
+    RegSnap saved;
+    regs_save(wa, &saved);
+    uint32_t r = 0;
+    if (q->kind == 1 && (!q->wp || !q->lp)) {
+        r = w2c_wa_thread_send_post(wa, q->hwnd, q->msg, q->wp, q->lp, q->kind, 0);
+        regs_restore(wa, &saved);
+        return r;
+    }
+    if (!w2c_wa_thread_send_begin(wa, q->hwnd, q->msg, q->wp, q->lp)) {
+        r = w2c_wa_get_eax(wa);
+        r = w2c_wa_thread_send_post(wa, q->hwnd, q->msg, q->wp, q->lp, q->kind, r);
+        regs_restore(wa, &saved);
+        return r;
+    }
+    int finished = 0;
+    double parked_at = 0;
+    while (!atomic_load(&W.stopping)) {
+        w2c_wa_run(wa, 1000000);
+        atomic_fetch_add(&W.blocks, w2c_wa_get_last_run_blocks(wa));
+        uint32_t y = w2c_wa_get_yield_reason(wa);
+        if (y != 1) parked_at = 0;
+        if (y == 10) { send_wait(t, depth + 1); continue; }
+        if (y == 17) { send_deliver(t, depth + 1); if (w2c_wa_get_yield_reason(wa) == 17) w2c_wa_clear_yield(wa); continue; }
+        if (y == 7) {
+            /* a modal loop inside the WndProc */
+            if (w2c_wa_has_pending_message(wa) || (t->slot == 0 && atomic_load(&W.host_input))) {
+                uint32_t ret = w2c_wa_guest_read32(wa, w2c_wa_get_esp(wa));
+                if (w2c_wa_resume_message_wait(wa)) w2c_wa_set_eip(wa, ret);
+            } else { send_deliver(t, depth + 1); send_pause(2); }
+            continue;
+        }
+        if (y == 1) {
+            if (!parked_at) parked_at = now_ms();
+            if (!finish_parked_wait(t->host, wa, now_ms() - parked_at, !wine_on_js_thread)) send_pause(1);
+            continue;
+        }
+        if (y == 9 || y == 13 || y == 14 || y == 15) { w2c_wa_clear_yield(wa); send_pause(0.2); continue; }
+        if (y) break;
+        if (w2c_wa_get_sleep_yielded(wa)) {
+            uint32_t ms = w2c_wa_get_sleep_timeout(wa);
+            send_pause(ms ? ms : 0);
+        }
+        if (!w2c_wa_get_eip(wa)) {
+            r = w2c_wa_thread_send_end(wa);
+            r = w2c_wa_thread_send_post(wa, q->hwnd, q->msg, q->wp, q->lp, q->kind, r);
+            finished = 1;
+            break;
+        }
+    }
+    if (!finished && w2c_wa_get_eip(wa)) w2c_wa_thread_send_end(wa);
+    regs_restore(wa, &saved);
+    return r;
+}
+
+/* t is at a message point: run every send waiting for it. */
+static void send_deliver(WThread *t, int depth) {
+    w2c_wa_set_incoming_send_pending(t->wa, 0);
+    if (depth > 64) return;
+    SendReq *q;
+    while ((q = inbox_pop(t))) {
+        q->result = send_dispatch(t, q, depth);
+        atomic_store(&q->done, 1);
+        berrry_futex_notify(&q->done, 1);
+    }
+}
+
+/* t is parked in its own SendMessage (yield 10): hand it to the receiver
+ * and wait for the result, delivering sends addressed to t meanwhile. */
+static void send_wait(WThread *t, int depth) {
+    w2c_wa *wa = t->wa;
+    uint32_t tid = w2c_wa_get_send_target_tid(wa);
+    WThread *r = tid >= 1 && tid <= MAX_WORKERS + 1 ? &W.t[tid - 1] : NULL;
+    if (r && (r == t || !r->wa || (r->slot && atomic_load(&r->state) != T_RUNNING) ||
+              (!r->slot && (atomic_load(&W.t0_status) == T0_EXITED || atomic_load(&W.t0_status) == T0_TRAPPED))))
+        r = NULL;
+    if (!r || depth > 64) {
+        static _Atomic int warned;
+        if (!atomic_exchange(&warned, 1))
+            tlog("[wine] thread %d: SendMessage to tid %u has no receiver", t->slot, tid);
+        w2c_wa_complete_thread_send(wa, 0);
+        return;
+    }
+    SendReq q = { w2c_wa_get_send_hwnd(wa), w2c_wa_get_send_msg(wa), w2c_wa_get_send_wparam(wa),
+                  w2c_wa_get_send_lparam(wa), w2c_wa_get_send_post_kind(wa), 0, 0, NULL };
+    pthread_mutex_lock(&W.lock);
+    SendReq **pp = &r->inbox;
+    while (*pp) pp = &(*pp)->next;
+    *pp = &q;
+    atomic_fetch_add(&r->inbox_n, 1);
+    pthread_mutex_unlock(&W.lock);
+    send_kick(r);
+    while (!atomic_load(&q.done)) {
+        int gone = atomic_load(&W.stopping) ||
+            (r->slot && atomic_load(&r->state) != T_RUNNING) ||
+            (!r->slot && (atomic_load(&W.t0_status) == T0_EXITED || atomic_load(&W.t0_status) == T0_TRAPPED));
+        if (gone) {
+            /* the receiver will never run it: take it back */
+            pthread_mutex_lock(&W.lock);
+            for (pp = &r->inbox; *pp; pp = &(*pp)->next)
+                if (*pp == &q) { *pp = q.next; atomic_fetch_sub(&r->inbox_n, 1); break; }
+            pthread_mutex_unlock(&W.lock);
+            if (!atomic_load(&q.done)) { w2c_wa_complete_thread_send(wa, 0); return; }
+            break;
+        }
+        if (atomic_load(&t->inbox_n)) send_deliver(t, depth + 1);
+        if (wine_on_js_thread) { send_pause(1); continue; }
+        Parked p = park_begin();
+        berrry_futex_wait32(&q.done, 0, 2000000);
+        park_end(p);
+    }
+    w2c_wa_complete_thread_send(wa, q.result);
+}
+
+/* After a run slice: answer t's own send, deliver the ones waiting for it,
+ * or ask its next message call to stop for them (set_incoming_send_pending:
+ * that call parks with yield 17). */
+static void send_step(WThread *t) {
+    w2c_wa *wa = t->wa;
+    uint32_t y = w2c_wa_get_yield_reason(wa);
+    if (y == 10) { send_wait(t, 0); y = w2c_wa_get_yield_reason(wa); }
+    if (!atomic_load(&t->inbox_n)) return;
+    if (at_message_point(y)) {
+        send_deliver(t, 0);
+        if (w2c_wa_get_yield_reason(wa) == 17) w2c_wa_clear_yield(wa);
+    } else {
+        w2c_wa_set_incoming_send_pending(wa, 1);
+    }
+}
+
 /* ---- the run loop of a guest thread on its own pthread ----------------- */
 
 static void run_loop(WThread *t) {
@@ -953,6 +1166,7 @@ static void run_loop(WThread *t) {
             if (dt > 2 && batch > 250) batch >>= 1;
             else if (dt < 0.5 && batch < 20000) batch <<= 1;
         }
+        if (w2c_wa_get_yield_reason(wa) == 10 || atomic_load(&t->inbox_n)) send_step(t);
         uint32_t y = w2c_wa_get_yield_reason(wa), eip = w2c_wa_get_eip(wa);
         uint32_t slept = w2c_wa_get_sleep_yielded(wa);
         uint32_t sleep_ms_v = slept ? w2c_wa_get_sleep_timeout(wa) : 0;
@@ -1217,6 +1431,19 @@ static JSValue js_poll_wait(JSContext *c, JSValueConst this_val, int argc, JSVal
     return JS_NewBool(c, done);
 }
 
+/* sends(): thread 0 runs inline (in the JS run loop): its SendMessage to
+ * another thread (yield 10) and the sends waiting for it (send_step). */
+static JSValue js_sends(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    if (!W.live || W.threaded) return JS_UNDEFINED;
+    WThread *t = &W.t[0];
+    if (w2c_wa_get_yield_reason(t->wa) != 10 && !atomic_load(&t->inbox_n)) return JS_UNDEFINED;
+    int ok = 0;
+    WINE_GUARD(c, (send_step(t), ok = 1));
+    (void)ok;
+    return JS_UNDEFINED;
+}
+
 static JSValue js_ticks(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val; (void)argc; (void)argv;
     return JS_NewInt32(c, (int32_t)wine_ticks());
@@ -1232,5 +1459,6 @@ void wine_threads_install(JSContext *ctx, JSValue wine) {
     JS_SetPropertyStr(ctx, t, "input", JS_NewCFunction(ctx, js_input, "input", 1));
     JS_SetPropertyStr(ctx, t, "status", JS_NewCFunction(ctx, js_status, "status", 0));
     JS_SetPropertyStr(ctx, t, "pollWait", JS_NewCFunction(ctx, js_poll_wait, "pollWait", 1));
+    JS_SetPropertyStr(ctx, t, "sends", JS_NewCFunction(ctx, js_sends, "sends", 0));
     JS_SetPropertyStr(ctx, wine, "threads", t);
 }
