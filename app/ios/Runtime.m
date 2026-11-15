@@ -1175,6 +1175,37 @@ static int ios_term_execute(BerrryTerminal *t, const char *argv_json) {
  * it on main on purpose, so there is nothing to check. */
 static int ios_on_main_thread(void) { return js_loop && pthread_main_np(); }
 
+/* env.touches(): Main.m sets the fingers on main, JS reads them. */
+static pthread_mutex_t fingers_mutex = PTHREAD_MUTEX_INITIALIZER;
+static BerrryTouch fingers[10];
+static int finger_count;
+static _Atomic long long fingers_read = -100000;
+
+void berrry_fingers(const int *ids, const int *xs, const int *ys, int n) {
+    BerrryTouch next[10];
+    if (n > 10) n = 10;
+    pthread_mutex_lock(&fingers_mutex);
+    for (int i = 0; i < n; i++) {
+        next[i] = (BerrryTouch){ ids[i], xs[i], ys[i], xs[i], ys[i] };
+        for (int j = 0; j < finger_count; j++)
+            if (fingers[j].id == ids[i]) { next[i].x0 = fingers[j].x0; next[i].y0 = fingers[j].y0; break; }
+    }
+    memcpy(fingers, next, sizeof(BerrryTouch) * (size_t)n);
+    finger_count = n;
+    pthread_mutex_unlock(&fingers_mutex);
+}
+
+int berrry_fingers_wanted(void) { return monotonic_ms() - fingers_read < 1000; }
+
+static int ios_touches(BerrryTouch *out, int max) {
+    fingers_read = monotonic_ms();
+    pthread_mutex_lock(&fingers_mutex);
+    int n = finger_count < max ? finger_count : max;
+    memcpy(out, fingers, sizeof(BerrryTouch) * (size_t)n);
+    pthread_mutex_unlock(&fingers_mutex);
+    return n;
+}
+
 static const BerrryHost *ios_host(void) {
     static const BerrryHost host = {
         .name = "ios",
@@ -1193,6 +1224,7 @@ static const BerrryHost *ios_host(void) {
         .js_memory_limit = (size_t)256 * 1024 * 1024, // Android's heap: map tiles outgrow 16MB
         .keyboard_inset = berrry_ios_keyboard_inset,
         .gestures = ios_gestures,
+        .touches = ios_touches,
         .keyboard_request = berrry_ios_keyboard_request,
         .http = berrry_ios_http,
         .term_start = ios_term_start,

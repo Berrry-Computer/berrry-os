@@ -33,6 +33,12 @@ void berrry_touch(int phase, int x, int y); /* 0 down, 1 move, 2 up, 3 cancel */
 /* Two fingers: phase 0 begin, 1 change, 2 end, 3 cancel; scale relative to
  * the begin, (x, y) the focal point in pixels. */
 void berrry_pinch(int phase, double scale, int x, int y);
+/* Main: every finger down now, for env.touches(): ids, pixels, down points.
+ * x0/y0 are filled by the runtime from the finger's first report. */
+void berrry_fingers(const int *ids, const int *xs, const int *ys, int n);
+/* A widget read env.touches() in the last second: a second finger stays a
+ * finger (the pinch recognizer does not begin). Any thread. */
+int berrry_fingers_wanted(void);
 void berrry_key(const char *key, const char *text);
 const char *berrry_route(void);
 const char *berrry_keyboard_owner(void);

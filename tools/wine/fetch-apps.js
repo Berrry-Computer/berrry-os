@@ -37,14 +37,17 @@ async function bytesOf(u) {
   return Buffer.from(await res.arrayBuffer());
 }
 async function put(u, dst, n, parts) {
-  if (fs.existsSync(dst) && (n == null || fs.statSync(dst).size === n)) return;
+  // .html is served with the site's Open Graph tags spliced in (see
+  // lib/_wine_apps.js sizeOk), so its size never matches the catalog.
+  const sizeOk = size => n == null || size === n || /\.html?$/i.test(dst);
+  if (fs.existsSync(dst) && sizeOk(fs.statSync(dst).size)) return;
   let buf;
   if (parts) {
     const bufs = [];
     for (let j = 0; j < parts; j++) bufs.push(await bytesOf(partName(u, j)));
     buf = Buffer.concat(bufs);
   } else buf = await bytesOf(u);
-  if (n != null && buf.length !== n) throw new Error(`${u}: ${buf.length} bytes, catalog says ${n}`);
+  if (!sizeOk(buf.length)) throw new Error(`${u}: ${buf.length} bytes, catalog says ${n}`);
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   fs.writeFileSync(dst, buf);
 }

@@ -4,6 +4,6 @@
 # so the URL stays good after later deploys; the sha256 catches anything else.
 # To move: pick a version, put its URL and the file's sha256 here, rebuild,
 # and rerun the programs (docs/berrry-wine.md "Pinned guest").
-WINE_SITE_VERSION=695 # build-info: f6f249389+ 2026-11-13 04:27
-WINE_WASM_URL=https://wine-assembly-v695.dev.berrry.app/build/wine-assembly.compat.wasm
-WINE_WASM_SHA256=cc23055f606a2ebd56a1bef3733e5b812429e1d1269092032cad7e9cb80e2525
+WINE_SITE_VERSION=701 # build-info: 05dcbecfa+ 2026-11-14 02:19
+WINE_WASM_URL=https://wine-assembly-v701.dev.berrry.app/build/wine-assembly.compat.wasm
+WINE_WASM_SHA256=6f2e2a1a8f65db5b35baa04bb986e618e1587b11ab8427852f5824aa6785e0d4

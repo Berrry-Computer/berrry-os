@@ -1551,6 +1551,18 @@ meanings. It is the hosts' API:
                                       dir  0 left 1 right 2 up 3 down
   touch(3)                 CANCEL
   gestureId()  swipeDirName(i)
+  finger()                 the finger down now or null: {hit (zone at
+                           DOWN), x, y (now), x0, y0, t0, id}. Read-only;
+                           widgets use stdlib fingerDown(env) from render
+                           for controls that act while held (wine's game
+                           pad): no event reports a finger that has not
+                           moved, and iOS clears press feedback before the
+                           next frame
+                           env.touches() (a BerrryHost hook: Android, iOS)
+                           is every finger instead, [{id, x, y, x0, y0}]
+                           widget-local; while a widget calls it a second
+                           finger does not start a pinch, and the kernel's
+                           gesture stays the first finger's
 
   dispatch + focus (b, c)
   begin()                             a new dispatch (event or batch)

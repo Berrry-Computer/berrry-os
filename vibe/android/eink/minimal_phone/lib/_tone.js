@@ -31,10 +31,12 @@
 // skipped, which today means 'track' only).
 //
 // Backends:
-//   Android  one reused MODE_STREAM AudioTrack on STREAM_MUSIC through env.jni
-//            (Creating a fresh AudioTrack per sound leaks them: AudioFlinger
-//            caps live tracks (~32), then every new track is born silent.)
 //   iOS      env.pcm.{start,write,status,stop} (app/ios/PCMPlayer.m)
+//   Android  the same env.pcm (app/jni/pcm_android.c, AAudio); with `mix`, or
+//            a host without it, one reused MODE_STREAM AudioTrack on
+//            STREAM_MUSIC through env.jni (Creating a fresh AudioTrack per
+//            sound leaks them: AudioFlinger caps live tracks (~32), then
+//            every new track is born silent.)
 //   Kindle   none: kind() is null.
 
 var STREAM_MUSIC = 3, CH_MONO = 4, PCM16 = 2, MODE_STREAM = 1;

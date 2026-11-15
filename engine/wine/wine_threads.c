@@ -125,13 +125,36 @@ static struct {
     pthread_mutex_t msg_m;
     char msgs[16][200];
     int msg_n;
+    /* waveOut CALLBACK_FUNCTION completions (lib/_wine_audio.js) for thread 0
+     * to run at its own batch boundary: handle, WAVEHDR guest address,
+     * callback, instance. The web queues them the same way and calls
+     * fire_wave_out_callback_bound between slices, never inside an import. */
+    pthread_mutex_t wcb_m;
+    uint32_t wcb[64][4];
+    _Atomic int wcb_n;
     struct timespec t_start;
 } W = {
     .lock = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER,
     .serial_m = PTHREAD_MUTEX_INITIALIZER, .serial_cv = PTHREAD_COND_INITIALIZER,
     .t0_m = PTHREAD_MUTEX_INITIALIZER, .rpc_m = PTHREAD_MUTEX_INITIALIZER,
-    .msg_m = PTHREAD_MUTEX_INITIALIZER,
+    .msg_m = PTHREAD_MUTEX_INITIALIZER, .wcb_m = PTHREAD_MUTEX_INITIALIZER,
 };
+
+/* Thread 0, at a batch boundary: deliver the oldest queued WOM_DONE callback.
+ * The export refuses (0) while another async callback is still running; the
+ * entry then waits for the next boundary. */
+static void wave_callbacks_step(w2c_wa *wa) {
+    if (!atomic_load(&W.wcb_n)) return;
+    pthread_mutex_lock(&W.wcb_m);
+    if (W.wcb_n > 0) {
+        uint32_t *q = W.wcb[0];
+        if (w2c_wa_fire_wave_out_callback_bound(wa, q[0], q[1], q[2], q[3])) {
+            memmove(W.wcb[0], W.wcb[1], sizeof W.wcb[0] * (size_t)(W.wcb_n - 1));
+            atomic_fetch_sub(&W.wcb_n, 1);
+        }
+    }
+    pthread_mutex_unlock(&W.wcb_m);
+}
 
 /* ---- small helpers ----------------------------------------------------- */
 
@@ -1157,6 +1180,7 @@ static void run_loop(WThread *t) {
             if (is_t0) atomic_store(&W.t0_status, T0_TRAPPED);
             return;
         }
+        if (is_t0) wave_callbacks_step(wa);
         double t0 = now_ms();
         w2c_wa_run(wa, batch);
         double dt = now_ms() - t0;
@@ -1292,6 +1316,7 @@ void wine_threads_init(JSContext *ctx, struct w2c_host *h0) {
     atomic_store(&W.run_us, 0);
     atomic_store(&W.rpcs, 0);
     W.msg_n = 0;
+    atomic_store(&W.wcb_n, 0);
 #if defined(__arm__) && !defined(__aarch64__)
     int serial_def = 1;   /* the Kindle: one slow core */
 #else
@@ -1444,6 +1469,41 @@ static JSValue js_sends(JSContext *c, JSValueConst this_val, int argc, JSValueCo
     return JS_UNDEFINED;
 }
 
+/* setEvent(handle): SetEvent from the JS thread (waveOut CALLBACK_EVENT,
+ * DirectSound notification positions). Events only, never a mutex. */
+static JSValue js_set_event(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    uint32_t h = 0;
+    if (argc > 0) JS_ToUint32(c, &h, argv[0]);
+    if (!W.live || !h || (h & 0x80000000u)) return JS_NewInt32(c, 0);
+    return JS_NewInt32(c, (int32_t)wine_thr_set_event(W.h0, h));
+}
+
+/* waveCallback(handle, waveHdr, callback, instance): queue a CALLBACK_FUNCTION
+ * WOM_DONE. Threaded: thread 0 runs it (wave_callbacks_step). Inline: the JS
+ * run loop calls fireWaveCallbacks() between its run slices. */
+static JSValue js_wave_callback(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    uint32_t a[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 4 && i < argc; i++) JS_ToUint32(c, &a[i], argv[i]);
+    if (!W.live) return JS_FALSE;
+    pthread_mutex_lock(&W.wcb_m);
+    int ok = W.wcb_n < 64;
+    if (ok) { memcpy(W.wcb[W.wcb_n], a, sizeof a); atomic_fetch_add(&W.wcb_n, 1); }
+    pthread_mutex_unlock(&W.wcb_m);
+    if (ok) { atomic_fetch_add(&W.t0_kick, 1); berrry_futex_notify(&W.t0_kick, 1); }
+    return JS_NewBool(c, ok);
+}
+
+static JSValue js_fire_wave_callbacks(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    if (!W.live || W.threaded || !atomic_load(&W.wcb_n)) return JS_UNDEFINED;
+    int ok = 0;
+    WINE_GUARD(c, (wave_callbacks_step(wine_g_wa), ok = 1));
+    (void)ok;
+    return JS_UNDEFINED;
+}
+
 static JSValue js_ticks(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val; (void)argc; (void)argv;
     return JS_NewInt32(c, (int32_t)wine_ticks());
@@ -1460,5 +1520,8 @@ void wine_threads_install(JSContext *ctx, JSValue wine) {
     JS_SetPropertyStr(ctx, t, "status", JS_NewCFunction(ctx, js_status, "status", 0));
     JS_SetPropertyStr(ctx, t, "pollWait", JS_NewCFunction(ctx, js_poll_wait, "pollWait", 1));
     JS_SetPropertyStr(ctx, t, "sends", JS_NewCFunction(ctx, js_sends, "sends", 0));
+    JS_SetPropertyStr(ctx, t, "setEvent", JS_NewCFunction(ctx, js_set_event, "setEvent", 1));
+    JS_SetPropertyStr(ctx, t, "waveCallback", JS_NewCFunction(ctx, js_wave_callback, "waveCallback", 4));
+    JS_SetPropertyStr(ctx, t, "fireWaveCallbacks", JS_NewCFunction(ctx, js_fire_wave_callbacks, "fireWaveCallbacks", 0));
     JS_SetPropertyStr(ctx, wine, "threads", t);
 }

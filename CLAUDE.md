@@ -363,7 +363,7 @@ All coordinates are widget-local; the bridge applies offsets automatically. `app
 
 **Navigation:** `env.navigate(spec)` — push widget. `env.back()` — pop. 8 screens deep including home; a push past that is refused, Back at home is a no-op.
 
-**Touch:** `env.hitZone(x, y, w, h, id)` — register touchable region. Max 128 per frame. On tap, `env.input.hit` equals the zone's `id`.
+**Touch:** `env.hitZone(x, y, w, h, id)` — register touchable region. Max 128 per frame. On tap, `env.input.hit` equals the zone's `id`. `env.touches()` → `[{id, x, y, x0, y0}]`, every finger down now (Android, iOS; undefined elsewhere — fall back to `fingerDown(env)`); while a widget calls it, a second finger is not a pinch (wine's game pad).
 
 **Composition:** `env.render(spec, {x, y, w, h, params, embedded, focus})` — render child widget inline. Different `params` = different instance (each with own state); no params = singleton. Pass `embedded: true` to signal the child it should drop full-screen chrome (back button, titles) and use a compact layout; the child sees `env.embedded === true`. Pass `focus: true` to seed keyboard focus onto that child (only if nothing is focused yet) — for a host whose child owns the keyboard the moment it appears, like `modal_host`. `env.renderIcon(spec, {x, y, w, h})` — render cached icon. `env.layer(key, {x, y, w, h}, version, fn, {prefetch})` — draw `fn()` into that rect once and replay its pixels + hit zones while `version` (any JSON value) is unchanged; `prefetch: true` draws it off screen so `pageSwipeInput({layerKey})` can slide it in without a render (`docs/architecture.md`, "Page layers"). `env.close(spec, params)` — destroy an instance and delete its persisted state (any pending save is dropped, so the file stays gone).
 
@@ -442,6 +442,7 @@ On Android every key above is effectively true except where the hardware or a ru
 - `pad2(n)` → `"07"`, `formatMs(ms)` → `"02:35"`, `formatHMS(ms)` → `"1:02:35"`, `formatSec(s)` → `"02:35"` or `"1h 02m 35s"`
 - `truncateText(ctx, text, maxW)` → text with `...` if exceeds width
 - `clampScroll(scrollY, itemCount, visible)` → clamped scroll offset
+- `fingerDown(env)` → `{hit, x, y, x0, y0, t0, id}` or null — the finger down right now (the zone it landed on, where it is); read it from `render` for controls that act while held (no `onInput` event reports a finger that has not moved). `apps/tools/wine@full/_controls.js` is the reference
 - `spendGesture(env)` / `gestureSpent(env)` — mark the current finger as already handled by this widget; `scrollListInput`/`pageListInput` then report a swipe from that finger as handled without stepping again (a widget running its own drag transition otherwise pages twice)
 - `scrollList(ctx, env, opts)` — scrollable list with swipe/arrow keys. Options: `{items, y, h, rowH, renderItem(i,x,y,w), stateKey}`
 - `pageList(ctx, env, opts)` — paginated grid with page indicators. Options: `{items, y, h, rowH, cols, renderItem(i,x,y,w), stateKey}`

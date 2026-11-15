@@ -23,6 +23,11 @@
 
 var SCREEN_W = 640, SCREEN_H = 480;
 var DESKTOP = [0x00, 0x80, 0x80];   // Win98 teal
+var ORDINALS = require('_wine_ordinals');
+var Registry = require('_wine_registry');
+var COMPAT = require('_wine_compat');
+var Glide = require('_wine_glide');
+var WineAudio = require('_wine_audio');
 
 function create(opts) {
   var log = opts.log || function () {};
@@ -58,6 +63,23 @@ function create(opts) {
     return self.u8;
   }
 
+  // A top-level window's client rect, as wine-assembly lib/renderer.js
+  // _computeClientRect: the guest's own rect when it has one, else the frame
+  // math it uses (3 px border, 19 px caption, 18 px menu bar).
+  function clientRect(w) {
+    var e = self.exports, h = w.hwnd;
+    if (e && e.get_client_rect_l) {
+      var l = e.get_client_rect_l(h) | 0, t = e.get_client_rect_t(h) | 0;
+      var r = e.get_client_rect_r(h) | 0, b = e.get_client_rect_b(h) | 0;
+      if (r > l && b > t) return { w: r - l, h: b - t };
+    }
+    var st = e && e.wnd_get_style_export ? e.wnd_get_style_export(h) >>> 0 : w.style >>> 0;
+    var cap = (st & 0x00C00000) === 0x00C00000 || (!w.child && !!(st & 0x00800000) && !!(st & 0x00080000));
+    var border = cap || !!(st & 0x00800000), bw = border ? 3 : 0;
+    var top = bw + (cap ? 19 : 0) + (!w.child && e && e.menu_bar_count && (e.menu_bar_count(h) | 0) > 0 ? 18 : 0) + (border ? 1 : 0);
+    var cw = w.w - 2 * bw, ch = w.h - top - (border ? 4 : 0);
+    return cw > 0 && ch > 0 ? { w: cw, h: ch } : null;
+  }
   function readStr(p, max) {
     if (!p) return '';
     var u8 = mem(), s = '', n = max || 260;
@@ -170,7 +192,13 @@ function create(opts) {
       }
       if (w.visible) w.z = self.nextZ++;
       self.dirty = true;
-      return 0;
+      // The guest takes its client size from this answer (src/01-header.wat:
+      // "packed client size (w | h<<16) after resize"). It was 0, so a
+      // maximised window kept the client it was created with: Heroes II makes
+      // its window 0x0, maximises it, sees a client that is not its 640x480
+      // frame and calls WinGStretchBlt, which the guest does not have.
+      var c = clientRect(w);
+      return c ? (c.w & 0xffff) | ((c.h & 0xffff) << 16) : 0;
     },
     move_window: function (hwnd, x, y, cw, ch, flags) {
       var w = win(hwnd); if (!w) return;
@@ -434,12 +462,6 @@ function create(opts) {
     gdi_set_window_rgn: function () { return 1; },
 
     // registry: empty hive. 2 = ERROR_FILE_NOT_FOUND.
-    reg_open_key: function () { return 2; }, reg_create_key: function () { return 2; },
-    reg_query_value: function () { return 2; }, reg_set_value: function () { return 0; },
-    reg_close_key: function () { return 0; }, reg_flush_key: function () { return 0; },
-    reg_enum_key: function () { return 259; }, reg_enum_value: function () { return 259; },
-    reg_query_info: function () { return 2; }, reg_delete_key: function () { return 2; },
-    reg_delete_value: function () { return 2; },
 
     // LoadLibrary asks before it yields (5) for the host to map the file.
     has_dll_file: function (nameWA) {
@@ -447,32 +469,67 @@ function create(opts) {
       return nm && !NEVER_FILE.test(nm.split('\\').pop()) && lookupFile(nm) ? 1 : 0;
     },
     service_load_library: function () { return 0; },
-    resolve_ordinal: function () { return 0; },
+    // A system DLL import by ordinal (SHELL32 #61, DSOUND #1): the guest API
+    // id from the web's ORDINAL_MAP (lib/_wine_ordinals.js), else -1 like the
+    // web. Was 0, which is API #0 (a C++ destructor), not "none".
+    resolve_ordinal: function (dllWA, ordinal) {
+      var id = ORDINALS[String(readStr(dllWA, 64) || '').toUpperCase() + '#' + (ordinal | 0)];
+      return id == null ? -1 : id;
+    },
     midi_num_devs: function () { return 0; },
     fs_logical_drive_mask: function () { return 4; }, // C:
     fs_file_api_ansi: function () { return 1; },
     fs_drive_type: function () { return 3; },          // DRIVE_FIXED
-    // Get{Private,}Profile{String,Int,Section}: no .ini files exist yet, so
-    // every read answers its default (wine-assembly lib/storage.js shape).
-    // kind 0 string: copy `def` (a wasm address) into the guest buffer;
-    // 1 int: the default itself; 2 section: empty list. Result -> resultWA.
+    // Get{Private,}Profile{String,Int,Section}: answered from the .ini file
+    // the guest sees (wine-assembly lib/storage.js). Was every read's default,
+    // so Winamp never saw the winamp.ini it ships with and opened its first-run
+    // "User information" dialog over the player. kind 0 string (a NULL app or
+    // key lists the section or key names), 1 int, 2 section lines.
     ini_read_result: function (kind, appWA, keyWA, def, bufGA, size, fileWA, wide, resultWA) {
-      var e = self.exports, u8 = mem(), result = 0, cw = wide ? 2 : 1;
-      if (kind === 1) result = def | 0;
-      else if (bufGA && size > 0) {
-        var n = 0;
-        if (kind === 0 && def) {
-          while (n < size - 1 && (u8[(def >>> 0) + n * cw] | (wide ? u8[(def >>> 0) + n * cw + 1] : 0))) n++;
-        }
-        var bytes = (n + (kind === 2 ? 2 : 1)) * cw;
-        for (var i = 0; i < bytes; i++) {
-          var src = i < n * cw ? u8[(def >>> 0) + i] : 0;
-          e.guest_write8((bufGA >>> 0) + i, src);
-        }
-        result = n;
+      var ini = iniResolve(readWide(fileWA, wide)), result = 0;
+      var app = appWA ? readWide(appWA, wide) : null, sec = app === null ? null : ini[iniName(ini, app)];
+      if (kind === 1) {
+        var k = sec && iniName(sec, readWide(keyWA, wide)), v = k ? parseInt(iniUnquote(sec[k]), 10) : NaN;
+        result = isNaN(v) ? def | 0 : v;
+      } else if (kind === 2) {
+        result = writeMulti(bufGA, sec ? Object.keys(sec).map(function (k) { return k + '=' + sec[k]; }) : [], size, wide);
+      } else if (app === null) {
+        result = writeMulti(bufGA, Object.keys(ini), size, wide);
+      } else if (!keyWA) {
+        result = writeMulti(bufGA, sec ? Object.keys(sec) : [], size, wide);
+      } else {
+        var key = sec && iniName(sec, readWide(keyWA, wide));
+        result = writeText(bufGA, key ? iniUnquote(sec[key]) : def ? readWide(def, wide) : '', size, wide);
       }
       self.dv.setInt32(resultWA >>> 0, result, true);
       return 0;
+    },
+    // WritePrivateProfileString: TRUE/FALSE. A NULL key drops the section, a
+    // NULL value the key. The file is rewritten in the session's overlay.
+    ini_write_string: function (appWA, keyWA, valueWA, fileWA, wide) {
+      var file = readWide(fileWA, wide), app = readWide(appWA, wide), ini = iniResolve(file);
+      var name = iniName(ini, app);
+      if (!keyWA) return iniWriteSection(file, app, null) === 0 ? 1 : 0;
+      var sec = name ? ini[name] : {}, key = iniName(sec, readWide(keyWA, wide)) || readWide(keyWA, wide);
+      if (!valueWA) delete sec[key]; else sec[key] = readWide(valueWA, wide);
+      return iniWriteSection(file, app, Object.keys(sec).map(function (k) { return k + '=' + sec[k]; })) === 0 ? 1 : 0;
+    },
+    // WritePrivateProfileSection: a Win32 error code (the guest owns the BOOL).
+    ini_write_section: function (appWA, stringsWA, fileWA, wide) {
+      if (!appWA && !stringsWA && !fileWA) return 0;
+      if (!appWA || !fileWA) return 87;
+      var entries = null;
+      if (stringsWA) {
+        entries = []; mem();
+        var cw = wide ? 2 : 1, pos = stringsWA >>> 0, line = '';
+        for (var n = 0; n < 65535; n++, pos += cw) {
+          var ch = wide ? self.dv.getUint16(pos, true) : self.dv.getUint8(pos);
+          if (ch) line += String.fromCharCode(ch);
+          else if (!line) break;
+          else { entries.push(line); line = ''; }
+        }
+      }
+      return iniWriteSection(readWide(fileWA, wide), readWide(appWA, wide), entries);
     },
   };
 
@@ -498,6 +555,106 @@ function create(opts) {
       if (bytes) { self.files[key] = { bytes: bytes }; return self.files[key]; }
     }
     return null;
+  }
+  // Profile files. A bare name is C:\Windows\<name>, else the first file of
+  // that name; sections and keys match without case; a value keeps its text
+  // and loses one pair of quotes only when read as a value (Moorhuhn 3 writes
+  // Version="1").
+  function readWide(wa, wide) { return wa ? guestPath(wa, wide) : ''; }
+  function iniPath(name) { return /[\\\/:]/.test(name) ? fullPath(name) : 'C:\\WINDOWS\\' + name; }
+  function iniBytes(name) {
+    var f = lookupFile(iniPath(name)) || (/[\\\/:]/.test(name) ? null : lookupFile(name));
+    var b = f && f.bytes;
+    return b && b.lazy ? b.subarray(0, Math.min(b.length, 1 << 20)) : b || null;
+  }
+  function iniText(b) {
+    var t = '', i;
+    if (b[0] === 0xff && b[1] === 0xfe) for (i = 2; i + 1 < b.length; i += 2) t += String.fromCharCode(b[i] | b[i + 1] << 8);
+    else for (i = 0; i < b.length; i++) t += String.fromCharCode(b[i]);
+    return t;
+  }
+  function iniParse(text) {
+    var out = {}, cur = null, lines = text.split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var t = lines[i].replace(/^\uFEFF/, '').trim();
+      if (!t || t.charAt(0) === ';' || t.charAt(0) === '#') continue;
+      var m = /^\[([^\]]+)\]$/.exec(t);
+      if (m) { cur = m[1]; if (!out[cur]) out[cur] = {}; continue; }
+      var eq = t.indexOf('=');
+      if (cur && eq >= 0) out[cur][t.slice(0, eq).trim()] = t.slice(eq + 1).trim();
+    }
+    return out;
+  }
+  function iniName(obj, name) {
+    if (!obj) return null;
+    var want = String(name || '').toLowerCase();
+    for (var k in obj) if (k.toLowerCase() === want) return k;
+    return null;
+  }
+  function iniUnquote(v) {
+    var q = v.charAt(0);
+    return v.length > 1 && (q === '"' || q === "'") && v.charAt(v.length - 1) === q ? v.slice(1, -1) : v;
+  }
+  // The web's defaults for the MCI device names, so mciSendString finds them.
+  function iniResolve(name) {
+    var b = iniBytes(name), ini = b ? iniParse(iniText(b)) : {};
+    var base = name.toLowerCase().replace(/\//g, '\\').split('\\').pop(), sec, n;
+    if (base === 'system.ini') {
+      n = iniName(ini, 'mci') || 'mci'; sec = ini[n] = ini[n] || {};
+      if (!iniName(sec, 'waveaudio')) sec.waveaudio = 'mciwave.drv';
+      if (!iniName(sec, 'sequencer')) sec.sequencer = 'mciseq.drv';
+    } else if (base === 'win.ini') {
+      n = iniName(ini, 'MCI Extensions') || 'MCI Extensions'; sec = ini[n] = ini[n] || {};
+      var ext = { mid: 'Sequencer', midi: 'Sequencer', rmi: 'Sequencer', wav: 'WaveAudio' };
+      for (var x in ext) if (!iniName(sec, x)) sec[x] = ext[x];
+    }
+    return ini;
+  }
+  // Replace (entries) or drop (null) one section, keeping the rest of the
+  // file's lines as written. -> Win32 error code.
+  function iniWriteSection(name, app, entries) {
+    var b = iniBytes(name), text = b ? iniText(b) : '', out = [], replacing = false, found = false;
+    var lines = text ? text.split(/\r?\n/) : [];
+    for (var i = 0; i < lines.length; i++) {
+      var h = /^\[([^\]]+)\]$/.exec(lines[i].trim());
+      if (h) {
+        replacing = h[1].toLowerCase() === app.toLowerCase();
+        if (replacing) { if (!found && entries) out.push.apply(out, ['[' + h[1] + ']'].concat(entries)); found = true; }
+      }
+      if (!replacing) out.push(lines[i]);
+    }
+    if (!found && entries) out.push.apply(out, ['[' + app + ']'].concat(entries));
+    var s = out.join('\r\n'), uni = b && b[0] === 0xff && b[1] === 0xfe;
+    var bytes = new Uint8Array(uni ? 2 + s.length * 2 : s.length);
+    if (uni) { bytes[0] = 0xff; bytes[1] = 0xfe; }
+    for (var j = 0; j < s.length; j++) {
+      var c = s.charCodeAt(j);
+      if (uni) { bytes[2 + j * 2] = c & 0xff; bytes[3 + j * 2] = c >>> 8; } else bytes[j] = c <= 255 ? c : 63;
+    }
+    var f = lookupFile(iniPath(name)) || (/[\\\/:]/.test(name) ? null : lookupFile(name));
+    if (f) f.bytes = bytes; else self.files[iniPath(name).toUpperCase()] = { bytes: bytes };
+    return 0;
+  }
+  // GetProfileString's buffers: the text (cut to size - 1) and a NUL;
+  // a list adds a NUL after each entry and one more at the end.
+  function writeText(ga, str, size, wide) {
+    if (!ga || size <= 0) return 0;
+    var n = Math.min(str.length, size - 1), cw = wide ? 2 : 1, e = self.exports;
+    for (var i = 0; i <= n; i++) {
+      var c = i < n ? str.charCodeAt(i) : 0;
+      e.guest_write8((ga >>> 0) + i * cw, c & 0xff);
+      if (wide) e.guest_write8((ga >>> 0) + i * cw + 1, c >>> 8);
+    }
+    return n;
+  }
+  function writeMulti(ga, entries, size, wide) {
+    if (!ga || size <= 0) return 0;
+    if (size === 1) { writeText(ga, '', 1, wide); return 0; }
+    var v = entries.length ? entries.join('\0') + '\0' : '';
+    var n = v.length + 1 > size ? size - 2 : v.length;
+    writeText(ga, v.slice(0, n), n + 1, wide);
+    writeText((ga >>> 0) + (n + 1) * (wide ? 2 : 1), '', 1, wide);
+    return n;
   }
   imports.fs_create_file = function (pathP, access, share, disp, wide) {
     var path = guestPath(pathP, wide & 1);
@@ -562,7 +719,187 @@ function create(opts) {
     if (highGA) self.exports.guest_write32(highGA >>> 0, 0);
     return 0;
   };
-  imports.fs_close_handle = function (h) { if (self.handles[h]) { delete self.handles[h]; return 1; } return 0; };
+  imports.fs_close_handle = function (h) {
+    if (self.handles[h]) { delete self.handles[h]; return 1; }
+    if (self.mappings[h]) { delete self.mappings[h]; return 1; }
+    return 0;
+  };
+
+  // File mappings (wine-assembly lib/filesystem.js, the copy path): a view is
+  // guest_map_alloc'd and filled from the file or the pagefile section; a
+  // writable view is copied back on FlushViewOfFile/UnmapViewOfFile. Named
+  // sections are found again by name (RollerCoaster Tycoon maps its
+  // scenarios, Moorhuhn publishes a named section). No async provider reads:
+  // a lazy file is materialized through its own subarray.
+  self.mappings = {};
+  var sections = {}, views = {};
+  function finishTo(resultWA, value, err) {
+    if (resultWA == null) return value;
+    self.dv.setUint32(resultWA >>> 0, value >>> 0, true);
+    return err | 0;
+  }
+  function mapHandle(sec) { var h = self.nextHandle++; self.mappings[h] = sec; return h; }
+  imports.fs_create_file_mapping = function (hFile, protect, sizeHi, sizeLo, nameWA, resultWA) {
+    var name = nameWA ? readStr(nameWA, 260).toLowerCase() : '';
+    var prot = protect & 0xff, writable = prot === 4 || prot === 0x40;
+    if (sizeHi) return finishTo(resultWA, 0, 87);
+    if (name && sections[name]) return finishTo(resultWA, mapHandle(sections[name]), 183);  // ERROR_ALREADY_EXISTS
+    var sec;
+    if ((hFile >>> 0) === 0xFFFFFFFF) {
+      if (!(sizeLo >>> 0)) return finishTo(resultWA, 0, 87);
+      sec = { anon: new Uint8Array(sizeLo >>> 0), writable: writable, size: sizeLo >>> 0 };
+    } else {
+      var o = self.handles[hFile];
+      if (!o) return finishTo(resultWA, 0, 6);
+      var f = o.file, size = (sizeLo >>> 0) || f.bytes.length;
+      if (!size) return finishTo(resultWA, 0, 1006);     // ERROR_FILE_INVALID
+      if (size > f.bytes.length) {
+        if (!writable || f.bytes.lazy) return finishTo(resultWA, 0, 5);
+        var nb = new Uint8Array(size); nb.set(f.bytes); f.bytes = nb;
+      }
+      sec = { file: f, writable: writable, size: size };
+    }
+    if (name) sections[name] = sec;
+    return finishTo(resultWA, mapHandle(sec), 0);
+  };
+  imports.fs_create_file_mapping_result = function (hFile, protect, sizeHi, sizeLo, nameWA, resultWA) {
+    return imports.fs_create_file_mapping(hFile, protect, sizeHi, sizeLo, nameWA, resultWA);
+  };
+  // In one process an unclaimed name genuinely does not exist: 0 + ERROR_FILE_NOT_FOUND.
+  imports.fs_open_file_mapping = function (nameWA, access, inherit, wide, resultWA) {
+    var name = nameWA ? (wide ? guestPath(nameWA, 1) : readStr(nameWA, 260)).toLowerCase() : '';
+    if (!name) return finishTo(resultWA, 0, 87);
+    return sections[name] ? finishTo(resultWA, mapHandle(sections[name]), 0) : finishTo(resultWA, 0, 2);
+  };
+  imports.fs_open_file_mapping_result = function (nameWA, access, inherit, wide, resultWA) {
+    return imports.fs_open_file_mapping(nameWA, access, inherit, wide, resultWA);
+  };
+  function copyToGuest(ga, src) {
+    var e = self.exports, u8 = mem();
+    for (var done = 0; done < src.length;) {
+      var chunk = Math.min(src.length - done, 4096 - ((ga + done) & 4095));
+      u8.set(src.subarray(done, done + chunk), e.guest_to_wasm(ga + done) >>> 0);
+      done += chunk;
+    }
+  }
+  function syncView(base, from, span) {
+    var v = views[base];
+    if (!v || !(v.access & 2) || !v.sec.writable) return;
+    var e = self.exports, u8 = mem(), dst = v.sec.anon || v.sec.file.bytes;
+    if (dst.lazy) return;
+    for (var done = 0, ga = from >>> 0; done < span;) {
+      var chunk = Math.min(span - done, 4096 - ((ga + done) & 4095)), wa = e.guest_to_wasm(ga + done) >>> 0;
+      dst.set(u8.subarray(wa, wa + chunk), v.offset + (ga - base) + done);
+      done += chunk;
+    }
+  }
+  imports.fs_map_view_of_file = function (hMapping, access, offHi, offLo, size, threadId, resultWA) {
+    var sec = self.mappings[hMapping], e = self.exports;
+    if (!sec) return finishTo(resultWA, 0, 6);
+    if (!(access & 7) || ((access & 2) && !sec.writable) || offHi) return finishTo(resultWA, 0, 87);
+    var off = offLo >>> 0;
+    if (off % 65536) return finishTo(resultWA, 0, 87);
+    var n = (size >>> 0) || (sec.size - off);
+    if (n <= 0 || off >= sec.size || n > sec.size - off) return finishTo(resultWA, 0, 87);
+    var alloc = e.guest_map_alloc || e.guest_alloc, ga = alloc(n) >>> 0;
+    if (!ga) return finishTo(resultWA, 0, 8);
+    var data = sec.anon || sec.file.bytes;
+    copyToGuest(ga, data.subarray(off, Math.min(off + n, data.length)));
+    views[ga] = { sec: sec, offset: off, size: n, access: access >>> 0 };
+    return finishTo(resultWA, ga, 0);
+  };
+  imports.fs_map_view_of_file_result = function (hMapping, access, offHi, offLo, size, resultWA, threadId) {
+    return imports.fs_map_view_of_file(hMapping, access, offHi, offLo, size, threadId, resultWA);
+  };
+  imports.fs_unmap_view = function (base) {
+    base >>>= 0;
+    var v = views[base], e = self.exports;
+    if (!v) return 0;
+    syncView(base, base, v.size);
+    delete views[base];
+    if (e.guest_map_free) e.guest_map_free(base);
+    return 1;
+  };
+  imports.fs_flush_view = function (addr, bytes) {
+    addr >>>= 0; bytes >>>= 0;
+    for (var k in views) {
+      var base = +k, v = views[k];
+      if (addr < base || addr >= base + v.size) continue;
+      syncView(base, addr, bytes ? Math.min(bytes, base + v.size - addr) : base + v.size - addr);
+      return 1;
+    }
+    return 0;
+  };
+
+  // mciSendString: the web's device table (lib/host-audio.js
+  // _mciStringCommand) without playback. "open" always makes a device under
+  // its alias, play/stop/close succeed, "status" answers stopped/0. Half-Life's
+  // launcher opens its intro AVI this way and stops with "Could not open MCI
+  // file for playback" when open fails.
+  var mci = { next: 1, devices: {}, aliases: {} };
+  function mciTokens(cmd) {
+    var out = [], re = /"([^"]*)"|(\S+)/g, m;
+    while ((m = re.exec(cmd))) out.push(m[1] != null ? m[1] : m[2]);
+    return out;
+  }
+  imports.mci_string = function (cmdWA, retWA, retLen) {
+    var cmd = cmdWA ? readStr(cmdWA, 512).trim() : '';
+    if (!cmd) return 0;
+    var t = mciTokens(cmd), lower = t.map(function (s) { return s.toLowerCase(); }), verb = lower[0];
+    function after(name) { var i = lower.indexOf(name); return i >= 0 && i + 1 < t.length ? t[i + 1] : ''; }
+    if (verb === 'open') {
+      if (lower[1] === 'cdaudio' || after('type').toLowerCase() === 'cdaudio') return 0x114;  // MCIERR_DEVICE_NOT_READY
+      var id = mci.next++;
+      mci.devices[id] = { element: t[1] || '' };
+      mci.aliases[(after('alias') || String(id)).toLowerCase()] = id;
+      return 0;
+    }
+    var name = (t[1] || '').toLowerCase(), dev = mci.aliases[name] || (Number(name) >>> 0);
+    if (!mci.devices[dev]) return 0x106;   // MCIERR_INVALID_DEVICE_ID
+    if (verb === 'close') {
+      for (var a in mci.aliases) if (mci.aliases[a] === dev) delete mci.aliases[a];
+      delete mci.devices[dev];
+    } else if (verb === 'status' && retWA && retLen) {
+      var v = lower.indexOf('mode') >= 0 ? 'stopped' : lower.indexOf('tracks') >= 0 ? '1' : '0', m = mem();
+      var n = Math.min(v.length, (retLen >>> 0) - 1);
+      for (var i = 0; i < n; i++) m[(retWA >>> 0) + i] = v.charCodeAt(i);
+      m[(retWA >>> 0) + n] = 0;
+    }
+    return 0;
+  };
+  // The mciSendCommand side of the same table: MCI_OPEN makes a device (its
+  // id is the answer, 0 = failure), MCI_GETDEVCAPS answers like the web,
+  // everything else succeeds without playing.
+  function mciOpen(typeWA, elemWA, flags, wide) {
+    var rd = function (wa) { return wide ? guestPath(wa, 1) : readStr(wa, 260); };
+    var type = (flags & 0x1000) === 0 && typeWA ? rd(typeWA).toLowerCase() : String(typeWA >>> 0);
+    if (type === 'cdaudio' || type === '516') return 0;
+    var id = mci.next++;
+    mci.devices[id] = { element: elemWA ? rd(elemWA) : '', type: type };
+    mci.aliases[String(id)] = id;
+    return id;
+  }
+  imports.mci_open = function (typeWA, elemWA, flags) { return mciOpen(typeWA, elemWA, flags, false); };
+  imports.mci_open_w = function (typeWA, elemWA, flags) { return mciOpen(typeWA, elemWA, flags, true); };
+  imports.mci_command = function (id, command, flags, paramsWA) {
+    var dev = mci.devices[id >>> 0];
+    if (!dev) return 0x101;   // MCIERR_INVALID_DEVICE_ID
+    if ((command >>> 0) === 0x080B && paramsWA) {   // MCI_GETDEVCAPS
+      mem();
+      var item = self.dv.getUint32((paramsWA >>> 0) + 8, true);
+      var v = item === 2 || item === 5 || item === 6 || item === 8 ? 1 : item === 4 ? 0x20A : 0;
+      self.dv.setUint32((paramsWA >>> 0) + 4, v, true);
+    }
+    if ((command >>> 0) === 0x0804) {   // MCI_CLOSE
+      for (var a in mci.aliases) if (mci.aliases[a] === (id >>> 0)) delete mci.aliases[a];
+      delete mci.devices[id >>> 0];
+    }
+    return 0;
+  };
+  imports.mci_get_device_id = function (nameWA) {
+    var name = nameWA ? readStr(nameWA, 512).trim().toLowerCase() : '';
+    return name && mci.aliases[name] || 0;
+  };
   imports.fs_write_file_result = function (h, bufGA, n, nWrittenGA) {
     var o = self.handles[h]; if (!o) return 6;
     var f = o.file, e = self.exports, u8 = mem(), end = o.pos + (n >>> 0);
@@ -613,7 +950,9 @@ function create(opts) {
     return b;
   }
   function fullPath(p) {
-    p = p.replace(/\//g, '\\');
+    // Windows reads a run of separators as one: Quake 3 asks for
+    // C:\\demoq3\*.pk3 (its base path C:\ plus "\demoq3").
+    p = p.replace(/[\/\\]+/g, '\\');
     if (/^[A-Za-z]:\\/.test(p)) return p;
     if (p.charAt(0) === '\\') return cwd.slice(0, 2) + p;
     var parts = (cwd + p).split('\\'), out = [];
@@ -687,6 +1026,28 @@ function create(opts) {
     return 1;
   };
   imports.fs_find_close = function (h) { if (self.finds[h]) { delete self.finds[h]; return 1; } return 0; };
+  // SetCurrentDirectory: any directory the file list or this session's
+  // writes put something in.
+  imports.fs_set_current_directory = function (pathWA, wide) {
+    var full = fullPath(guestPath(pathWA, wide & 1)).replace(/\\+$/, '');
+    if (!/^[A-Za-z]:$/.test(full) && !listDir(full.toUpperCase()).length) return 0;
+    cwd = full + '\\';
+    return 1;
+  };
+  // ReadFile at an offset (OVERLAPPED / positional): the handle's own
+  // position is left where it was. Returns a Win32 error, 38 at end of file.
+  imports.fs_read_file_at = function (h, bufGA, n, nReadGA, offLo, offHi) {
+    var o = self.handles[h];
+    if (nReadGA) self.exports.guest_write32(nReadGA >>> 0, 0);
+    if (!o) return 6;
+    if (offHi) return 38;
+    var keep = o.pos, start = offLo >>> 0;
+    o.pos = start;
+    imports.fs_read_file(h, bufGA, n, nReadGA);
+    var moved = o.pos !== start;
+    o.pos = keep;
+    return (n >>> 0) && !moved ? 38 : 0;
+  };
   // GetFileSize/GetFileSizeEx: status apart from the size (0xffffffff is a
   // legal low DWORD). wine-assembly lib/filesystem.js does the same.
   imports.fs_file_size_result = function (h, lowWA, highGA) {
@@ -834,6 +1195,7 @@ function create(opts) {
       if (w.visible && !w.child) list.push(w);
     }
     list.sort(function (a, b) { return a.z - b.z; });
+    var glideLayer = null;
     for (var j = 0; j < list.length; j++) {
       var w2 = list[j];
       var s = (w2.ddSurface && self.surfaces[w2.ddSurface]) || (w2.surface && self.surfaces[w2.surface]);
@@ -843,6 +1205,15 @@ function create(opts) {
       var ox = w2.x, oy = w2.y;
       if (s.dd && w2.client && s.w <= w2.client.w + 1) { ox += w2.client.x; oy += w2.client.y; }
       blit(d, W, H, s, ox, oy);
+      if (self.glideHwnd && (w2.hwnd | 0) === (self.glideHwnd | 0)) glideLayer = w2;
+    }
+    // The Glide front buffer: over its window's client area, or the screen
+    // origin when that window is not one we know.
+    var gs = self.glideHwnd && self.glide.surface();
+    if (gs) {
+      var gx = glideLayer ? glideLayer.x + (glideLayer.client ? glideLayer.client.x : 0) : 0;
+      var gy = glideLayer ? glideLayer.y + (glideLayer.client ? glideLayer.client.y : 0) : 0;
+      blit(d, W, H, gs, gx, gy);
     }
     // The overlay is screen-sized; only the open dropdown's rects are menu.
     var ov = menu && self.overlaySurface && self.surfaces[self.overlaySurface];
@@ -883,7 +1254,9 @@ function create(opts) {
   // 600 px Solitaire asks for), and right of `left` when it fits there (a
   // host keeps its desktop icons in that column). Moves go through
   // host_move_commit, so the guest sees an ordinary WM_MOVE.
-  self.placeWindows = function (left) {
+  // left: keep windows clear of the host's desktop icons; bottom: of its
+  // controls band (a window taller than the room left still starts at 0).
+  self.placeWindows = function (left, bottom) {
     var e = self.exports, W = self.screenW, H = self.screenH;
     for (var k in self.windows) {
       var w = self.windows[k];
@@ -892,7 +1265,8 @@ function create(opts) {
       var nx = w.x, ny = w.y;
       if (left && nx < left && left + w.w <= W) nx = left;
       if (nx + w.w > W) nx = Math.max(0, W - w.w);
-      if (ny + w.h > H) ny = Math.max(0, H - w.h);
+      var maxY = bottom && bottom < H ? bottom : H;
+      if (ny + w.h > maxY) ny = Math.max(0, maxY - w.h);
       if (nx < 0) nx = 0;
       if (ny < 0) ny = 0;
       if ((nx !== w.x || ny !== w.y) && e.host_move_commit) {
@@ -1298,6 +1672,33 @@ function create(opts) {
     return bytes.length;
   };
 
+  // ---- audio (lib/_wine_audio.js): waveOut + DirectSound, one JS mix ----
+  // opts.audioOut is the output ({start, write, status, stop}: env.pcm via
+  // _tone.js) or null for a silent wall-clock mixer; opts.audioCapture keeps
+  // that many seconds of the mix for tests.
+  self.audio = WineAudio.create({
+    mem: mem, exports: function () { return self.exports; }, native: N,
+    out: opts.audioOut || null, capture: opts.audioCapture || 0, log: log,
+  });
+  // opts.audioOff: leave voice_* / wave_out_* as the logging stubs (A/B).
+  if (!opts.audioOff) Object.keys(self.audio.imports).forEach(function (k) { imports[k] = self.audio.imports[k]; });
+
+  // ---- Glide (lib/_wine_glide.js): the web's software 3dfx path ----------
+  // Packets become draws the wasm's own D3D rasteriser shades; the front
+  // buffer is a 32 bpp surface in guest memory that compose() lays over the
+  // window's client area, as the web's GPU frame layer (renderer.js
+  // _frameLayerOffset). A null hwnd means the DirectX present window.
+  self.glide = Glide.createBridge({
+    exports: function () { return self.exports; }, mem: mem, log: log, statsMs: 10000,
+    onPresent: function (f) {
+      var h = f.hwnd >>> 0, e = self.exports;
+      if (!h && e && e.get_dx_present_hwnd) h = e.get_dx_present_hwnd() >>> 0;
+      self.glideHwnd = h || -1; self.dirty = true;
+    },
+    onClose: function () { self.glideHwnd = 0; self.dirty = true; },
+  });
+  imports.glide_submit = self.glide.submit;
+
   // ---- boot ---------------------------------------------------------------
   // Every import the module declares must exist; the ones this host does not
   // implement become logging stubs (0 / no-op).
@@ -1314,6 +1715,16 @@ function create(opts) {
       imports[k] = function () { self.importCounts[k] = (self.importCounts[k] || 0) + 1; return f.apply(null, arguments); };
     });
   }
+  // The registry (lib/_wine_registry.js, the web's lib/storage.js rules).
+  // opts.registry is the program's saved key tree (JSON), changed in place;
+  // opts.onRegistry fires after each write so the caller can persist it.
+  // The reg_* imports used to fail every call: Heroes II then took its
+  // no-settings path into WinGStretchBlt, which the guest does not have.
+  self.registry = Registry.create({
+    exports: function () { return self.exports; }, mem: mem,
+    data: opts.registry || {}, onChange: opts.onRegistry,
+  });
+  Object.keys(self.registry.imports).forEach(function (k) { imports[k] = self.registry.imports[k]; });
   self.imports = imports;
 
   var inst = opts.instantiate(imports);
@@ -1321,7 +1732,7 @@ function create(opts) {
   self.buffer = inst.buffer;   // ArrayBuffer over the whole linear memory
   mem();
 
-  self.loadExe = function (bytes, name) {
+  self.loadExe = function (bytes, name, args) {
     var e = self.exports;
     self.files[(name || 'APP.EXE').toUpperCase()] = { bytes: bytes };
     if (e.set_hwnd_base) e.set_hwnd_base(0x10001);  // first process session (wine-assembly lib/process-desktop.js)
@@ -1331,6 +1742,9 @@ function create(opts) {
     // (wine-assembly host.js set_uop). Without it block-heavy loaders
     // (Moorhuhn's LZ decode) run several times slower.
     if (e.set_uop) e.set_uop(opts.uop === false ? 0 : 1);
+    // The catalog's desktopColorDepth (wine-assembly host.js): 8 = an indexed
+    // desktop, set before any window exists.
+    if (e.set_desktop_color_depth) e.set_desktop_color_depth(opts.colorDepth === 8 ? 8 : 32);
     var staging = e.get_staging() >>> 0, cap = e.get_staging_size() >>> 0;
     if (bytes.length > cap) throw new Error('exe larger than staging (' + bytes.length + ' > ' + cap + ')');
     // Process identity first: load_pe may build argv while it resolves
@@ -1340,9 +1754,26 @@ function create(opts) {
     var u8 = mem();
     for (var i = 0; i < nm.length; i++) u8[staging + i] = nm.charCodeAt(i);
     if (e.set_exe_name) e.set_exe_name(staging, nm.length);
+    // The catalog's launch arguments (Heroes II's /R0), after the exe name as
+    // the web's configureExeOwned does: GetCommandLineA appends them.
+    if (args && e.set_extra_cmdline) {
+      for (i = 0; i < args.length; i++) u8[staging + i] = args.charCodeAt(i) & 0xff;
+      e.set_extra_cmdline(staging, args.length);
+    }
     u8.set(bytes, staging);
     var entry = e.load_pe(bytes.length) >>> 0;
+    // opts.environment: the catalog's process environment, staged name\0value\0
+    // (wine-assembly lib/process-boot.js stageEnvironmentVariable).
+    Object.keys(opts.environment || {}).forEach(function (k) {
+      var v = String(opts.environment[k]), m = mem(), at = e.get_staging() >>> 0;
+      for (var j = 0; j < k.length; j++) m[at + j] = k.charCodeAt(j) & 0xff;
+      m[at + k.length] = 0;
+      for (j = 0; j < v.length; j++) m[at + k.length + 1 + j] = v.charCodeAt(j) & 0xff;
+      m[at + k.length + 1 + v.length] = 0;
+      if (!e.set_process_environment_a || !e.set_process_environment_a(at, at + k.length + 1)) log('[wine] could not set ' + k);
+    });
     log('[wine] PE loaded, entry 0x' + entry.toString(16));
+    applyCompat(name);
     // A 16-bit task's DLLs continue the selector arena load_pe started.
     loadWin16Dlls(bytes);
     if (e.init_dx_com_thunks) e.init_dx_com_thunks();
@@ -1351,6 +1782,22 @@ function create(opts) {
     if (!(e.is_win16 && e.is_win16())) loadStaticDlls();
     return entry;
   };
+
+  // The web's per-exe byte patches (lib/_wine_compat.js), each written only
+  // over exactly the bytes it expects (wine-assembly lib/app-profiles.js
+  // applyExeCompatibilityPatches).
+  function applyCompat(exeName) {
+    var list = COMPAT[String(exeName || '').replace(/^.*[\\\/]/, '').toLowerCase()] || [];
+    list.forEach(function (p) {
+      var e = self.exports, u8 = mem(), wa = [], i;
+      for (i = 0; i < p.expected.length; i++) {
+        wa.push(e.guest_to_wasm(p.addr + i) >>> 0);
+        if (u8[wa[i]] !== p.expected[i]) { log('[wine] compat: not patching ' + p.label + ' (unexpected bytes)'); return; }
+      }
+      for (i = 0; i < wa.length; i++) u8[wa[i]] = p.replacement[i];
+      log('[wine] compat: ' + p.label);
+    });
+  }
 
   // ---- static DLLs ---------------------------------------------------------
   // A program's own DLLs (SOL.EXE -> CARDS.DLL, CALC.EXE -> MSVCRT.DLL,
@@ -1656,7 +2103,9 @@ function create(opts) {
     for (;;) {
       var left = budgetMs - (Date.now() - t0);
       N.input(inputReady() ? 1 : 0);
-      N.serve(left > 0 ? left : 0);
+      self.audio.pump();
+      // Serve in short turns while sound plays, so the mix stays ahead.
+      N.serve(left > 0 ? (self.audio.active() && left > 8 ? 8 : left) : 0);
       var st = N.status();
       threadLog(st);
       if (st.t0 === 'loadlibrary') { serviceLoadLibrary(); N.resume(); continue; }
@@ -1696,7 +2145,9 @@ function create(opts) {
       if (!idle || self.exited || self.fatal || rest <= 0 || !N.status().threads) return idle;
       var turn = Math.min(rest, 2);
       if (self.sleepUntil) turn = Math.min(rest, Math.max(0, self.sleepUntil - guestNow()));
+      if (self.audio.active()) turn = Math.min(turn, 8);
       N.serve(turn);
+      self.audio.pump();
     }
   };
   function runSlice(budgetMs, batch) {
@@ -1715,6 +2166,8 @@ function create(opts) {
       // Cross-thread SendMessage (engine/wine/wine_threads.c send_step):
       // thread 0's own (yield 10) and the ones waiting for it.
       if (N && N.sends) N.sends();
+      self.audio.pump();
+      if (N && N.fireWaveCallbacks) N.fireWaveCallbacks();
       var y0 = e.get_yield_reason() >>> 0;
       if (opts.verbose && self.inputQ.length) log('[wine] run: yield=' + y0 + ' input=' + self.inputQ.length);
       if (y0 === 7 && !messageWaitResume(e)) { self.idle = true; break; }
@@ -1761,6 +2214,7 @@ function create(opts) {
 
   // Release the guest (env.wine.destroy detaches `buffer`): drop our views.
   self.destroy = function () {
+    if (self.audio) self.audio.close();
     self.u8 = self.dv = null;
     self.buffer = null;
     // The imports close over `self`, so a dead guest is a cycle only the
@@ -1768,6 +2222,8 @@ function create(opts) {
     // allocations, so a few launches hit the heap limit. Drop the large
     // parts (the frame, file bytes, surfaces) now; the cycle left is small.
     self.frame = null; self.files = {}; self.surfaces = {}; self.windows = {};
+    if (self.glide) { self.glide.device = null; self.glide.view = null; } // 8 MB of TMU RAM; guest memory goes with the guest
+    self.glideHwnd = 0;
     self.handles = {}; self.inputQ = []; self.imports = null; self.exports = null;
     if (opts.destroy) opts.destroy();
   };

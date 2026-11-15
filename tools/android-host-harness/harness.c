@@ -127,6 +127,7 @@ int32_t AMotionEvent_getAction(const AInputEvent *e) { return e->action; }
 int64_t AMotionEvent_getEventTime(const AInputEvent *e) { (void)e; return 0; }
 int64_t AKeyEvent_getEventTime(const AInputEvent *e) { (void)e; return 0; }
 size_t AMotionEvent_getPointerCount(const AInputEvent *e) { return e->n > 1 ? (size_t)e->n : 1; }
+int32_t AMotionEvent_getPointerId(const AInputEvent *e, size_t i) { (void)e; return (int32_t)i; }
 float AMotionEvent_getX(const AInputEvent *e, size_t i) { return i ? e->x1 : e->x; }
 float AMotionEvent_getY(const AInputEvent *e, size_t i) { return i ? e->y1 : e->y; }
 
@@ -190,6 +191,10 @@ void webview_set_chrome_rects(int a, int b, int c, int d, int e, int f, int g, i
 }
 int webview_consume_chrome_action(void) { return 0; }
 int webview_pump(void) { return 0; }
+/* env.pcm (pcm_android.c, AAudio): absent here, as on a host without audio. */
+void pcm_install(JSContext *ctx, JSValue env) { (void)ctx; (void)env; }
+int pcm_pump(JSContext *ctx) { (void)ctx; return 0; }
+void pcm_forget_js(JSContext *ctx) { (void)ctx; }
 int webview_pixels_dirty(void) { return 0; }
 
 /* ---- net.c: every request fails offline on the next pump, the way a

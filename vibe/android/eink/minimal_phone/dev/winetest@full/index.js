@@ -11,7 +11,7 @@
 //   berrry://app.winetest@full?run=all       on a device (results on screen)
 //
 // Params: run = comma list of scenarios (default all): notepad, winmine, sol,
-// ski, window, close, sweep, games, catalog. sync=1 runs everything inside the first render
+// ski, window, close, sweep, games, pad, catalog. sync=1 runs everything inside the first render
 // (the host runner renders once); otherwise one app frame per render, so a
 // device stays responsive. Logs "[winetest] PASS|FAIL <name> <detail>" and a
 // final "[winetest] done pass=N fail=M".
@@ -116,9 +116,11 @@ function check(name, ok, detail) {
 }
 
 // Launch through the app (params.exe), wait for its main window.
-function* launch(exe) {
+function* launch(exe, extra) {
   // a catalog id (no extension) opens through openApp, like an icon tap
-  app.init(T.aenvFor(/\./.test(exe) ? { exe: exe, bootMs: '1200' } : { app: exe, bootMs: '1200' }));
+  var params = /\./.test(exe) ? { exe: exe, bootMs: '1200' } : { app: exe, bootMs: '1200' };
+  for (var k in extra || {}) params[k] = extra[k];
+  app.init(T.aenvFor(params));
   for (var i = 0; i < 40 && !mainWin(); i++) yield 100;
   yield 300;
   return !!mainWin();
@@ -389,6 +391,136 @@ SCENARIOS.games = function* () {
   }
 };
 
+// On-screen controls (apps/tools/wine@full/_controls.js). A finger held on a
+// pad zone is what fingerDown() reports in a real run; here `_fakeFinger`
+// stands in for it, and lift() ends the gesture as the host does (a tap).
+function press(id, dx, dy) {
+  var z = zoneById(id);
+  if (!z) return false;
+  gid++;
+  T.aenv._fakeFinger = { hit: id, x: Math.floor(z.x + z.w / 2) + (dx || 0), y: Math.floor(z.y + z.h / 2) + (dy || 0), id: gid };
+  return true;
+}
+function lift() {
+  var f = T.aenv._fakeFinger;
+  T.aenv._fakeFinger = null;
+  if (f) send({ kind: 'tap', hit: f.hit, touch: touchOf(f.x, f.y, f.x, f.y) });
+}
+// Count key downs per vk as they reach the guest (the hardware keys' path).
+function countKeys() {
+  var g = guest(), orig = g.key, n = {};
+  g.key = function (vk, down) { if (down) n[vk] = (n[vk] || 0) + 1; return orig.apply(g, arguments); };
+  return n;
+}
+SCENARIOS.pad = function* () {
+  // Rodent's Revenge: a tile game, so the arrows are keystrokes that repeat
+  // while held (catalog controls {dpad: {ways: 4, repeat: true}, New game}).
+  if (!installedApp('wep16_rodent')) check('pad.rodent', true, 'skipped: not fetched');
+  else if (!(yield* launch('wep16_rodent'))) check('pad.rodent', false, 'no window');
+  else {
+    yield 1500;
+    var pad = zoneById('wine_pad_dpad'), ng = zoneById('wine_pad_b0'), m = mainWin();
+    check('pad.rodent.shown', pad && zoneById('wine_pad_right') && ng,
+      pad ? 'pad at ' + pad.x + ',' + pad.y + ', New game at ' + ng.x + ',' + ng.y : 'no controls on a touch host without keys');
+    // Floating over the empty margin below the window, the pad bottom-left
+    // and New game bottom-right, as on the web.
+    var bottom = scr(m.x, m.y + m.h - 1).y;
+    check('pad.rodent.clear', pad && bottom < Math.min(pad.y, ng.y) && pad.x < ng.x,
+      'window bottom ' + bottom + ' above the controls');
+    var n = countKeys(), g = guest();
+    press('wine_pad_b0'); yield 200; lift(); yield 1500;
+    check('pad.rodent.newgame', n[0x71] === 1 && !g.keys[0x71], 'New game = one F2 (' + (n[0x71] | 0) + ')');
+    var strip = function () { return hash(3 + 132, 77 + 132, 120, 12); };
+    var idle0 = strip(); yield 600;
+    var idle1 = strip();
+    press('wine_pad_right'); yield 200;
+    var lit = n[0x27] === 1;
+    yield 800; lift(); yield 600;
+    var moved = strip();
+    check('pad.rodent.right', idle0 === idle1 && moved !== idle1, 'holding the right arrow pushes the row of blocks');
+    check('pad.rodent.repeat', lit && n[0x27] >= 4 && n[0x27] <= 8 && !g.keys[0x27],
+      'one keystroke at once, then repeats while held: ' + n[0x27] + ' in 1 s, up after');
+    // A tap shorter than a frame is never seen held: still one keystroke.
+    tapId('wine_pad_left'); yield 300;
+    check('pad.rodent.tap', n[0x25] === 1 && !g.keys[0x25], 'quick tap = one Left (' + (n[0x25] | 0) + ')');
+    // Sliding off an arrow follows the finger (from Up to Left = Left).
+    var up = zoneById('wine_pad_up'), k = up.w;
+    press('wine_pad_up'); yield 100;
+    T.aenv._fakeFinger.x -= k; T.aenv._fakeFinger.y += k; yield 100;
+    lift(); yield 300;
+    check('pad.rodent.slide', n[0x26] === 1 && n[0x25] === 2, 'Up, then Left after the slide (up=' + (n[0x26] | 0) + ' left=' + (n[0x25] | 0) + ')');
+    // The Pad toggle hides it (remembered for the program) and brings it back.
+    tapId('wine_pad'); yield 100;
+    var hidden = !zoneById('wine_pad_dpad');
+    tapId('wine_pad'); yield 100;
+    check('pad.toggle', hidden && !!zoneById('wine_pad_dpad'), 'Pad hides and shows the controls');
+    yield* closeAny();
+  }
+  // Blobby Volley: an action game, so the pad holds its keys (A/D, not the
+  // arrows) for as long as the finger stays; GetAsyncKeyState sees them.
+  if (!installedApp('blobby_volley')) check('pad.blobby', true, 'skipped: not fetched');
+  else if (!(yield* launch('blobby_volley'))) check('pad.blobby', false, 'no window');
+  else {
+    yield 3000;
+    // "Spiel starten" on the 640x480 title menu: a click, then a rally.
+    tapAt(405, 225); yield 3000;
+    var n2 = countKeys(), g2 = guest(), mw = mainWin();
+    var whole = function () { return hash(0, 0, mw.w, mw.h); };
+    var b0 = whole();
+    press('wine_pad_dpad', 40); yield 300;     // the joystick, pushed right
+    var held = !!g2.keys[68] && n2[68] === 1;
+    yield 700;
+    var held2 = !!g2.keys[68] && n2[68] === 1;
+    lift(); yield 300;
+    check('pad.blobby.hold', held && held2 && !g2.keys[68] && !n2[0x27],
+      'Right holds D (one key down, down for 1 s, up after; no arrow keys)');
+    check('pad.blobby.moves', whole() !== b0, 'the window changed while D was held');
+    press('wine_pad_b0'); yield 150;
+    var jump = !!g2.keys[87] && !!g2.keys[13];
+    lift(); yield 300;
+    check('pad.blobby.jump', jump && !g2.keys[87] && !g2.keys[13], 'Jump holds W and Enter together');
+    // Two fingers (env.touches): run right and jump at once, as on the web;
+    // lifting one leaves the other's keys down.
+    var jz = zoneById('wine_pad_dpad'), bz = zoneById('wine_pad_b0');
+    var run = { id: 101, x: jz.x + jz.w / 2 + 40, y: jz.y + jz.h / 2, x0: jz.x + jz.w / 2, y0: jz.y + jz.h / 2 };
+    var hop = { id: 102, x: bz.x + bz.w / 2, y: bz.y + bz.h / 2, x0: bz.x + bz.w / 2, y0: bz.y + bz.h / 2 };
+    T.aenv._fakeFingers = [run]; yield 150;
+    T.aenv._fakeFingers = [run, hop]; yield 200;
+    var both = !!g2.keys[68] && !!g2.keys[87] && !!g2.keys[13];
+    T.aenv._fakeFingers = [run]; yield 200;
+    var still = !!g2.keys[68] && !g2.keys[87];
+    T.aenv._fakeFingers = []; yield 200;
+    check('pad.blobby.two', both && still && !g2.keys[68], 'D and Jump held together, D stays when Jump lifts, all up after');
+    delete T.aenv._fakeFingers;
+    yield* closeAny();
+  }
+  // DX-Ball: the web's mouse stick moves the paddle (the cursor) at a speed
+  // set by the tilt, and Launch holds the left button.
+  if (!installedApp('dxball')) check('pad.dxball', true, 'skipped: not fetched');
+  else if (!(yield* launch('dxball'))) check('pad.dxball', false, 'no window');
+  else {
+    yield 3000;
+    var g3 = guest(), sz = zoneById('wine_pad_stick'), lz = zoneById('wine_pad_b0');
+    check('pad.dxball.shown', !!sz && !!lz, sz ? 'stick at ' + sz.x + ',' + sz.y : 'no mouse stick');
+    if (sz && lz) {
+      var cx = sz.x + sz.w / 2, cy = sz.y + sz.h / 2;
+      var x0 = g3.mouseX | 0;
+      T.aenv._fakeFingers = [{ id: 201, x: cx + sz.w / 2, y: cy, x0: cx, y0: cy }]; yield 500;
+      var x1 = g3.mouseX | 0;
+      T.aenv._fakeFingers = [{ id: 201, x: cx - sz.w / 2, y: cy, x0: cx, y0: cy }]; yield 500;
+      var x2 = g3.mouseX | 0;
+      T.aenv._fakeFingers = []; yield 100;
+      check('pad.dxball.stick', x1 > x0 + 20 && x2 < x1 - 20, 'cursor x ' + x0 + ' -> ' + x1 + ' (right) -> ' + x2 + ' (left)');
+      T.aenv._fakeFingers = [{ id: 202, x: lz.x + 5, y: lz.y + 5, x0: lz.x + 5, y0: lz.y + 5 }]; yield 150;
+      var btn = !!(g3.mouseButtons & 1);
+      T.aenv._fakeFingers = []; yield 150;
+      check('pad.dxball.launch', btn && !(g3.mouseButtons & 1), 'Launch holds the left button, up after');
+    }
+    delete T.aenv._fakeFingers;
+    yield* closeAny();
+  }
+};
+
 // Every catalog program (tools/wine/fetch-apps.js caches them into the data
 // root): one with a known blocker must explain itself; a fetched one must
 // open a window and close again; one not fetched must offer to download.
@@ -417,7 +549,225 @@ SCENARIOS.catalog = function* () {
     if (!how) yield* closeAny();
   }
 };
-var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'catalog'];
+// The mouse on a touch screen (apps/tools/wine@full/_mouse.js, the web's
+// rules). Minesweeper forced into trackpad mode (?mouse=trackpad): a drag
+// moves the cursor by the finger's travel from where it is, wherever the
+// finger starts; a tap or a long press clicks where the cursor is, not where
+// the finger is; a tap then a drag holds the button. Moorhuhn: the catalog's
+// trackpad, and the fullscreen picture fills the screen's width.
+function cursorAt() { var g = guest(); return { x: g.mouseX | 0, y: g.mouseY | 0 }; }
+// Move the guest cursor to guest point (gx, gy) with one trackpad drag that
+// starts at screen point (sx, sy).
+function* padMove(gx, gy, sx, sy) {
+  var c = cursorAt(), s = guest().view.s;
+  var dx = Math.round((gx - c.x) * s), dy = Math.round((gy - c.y) * s);
+  dragStart(sx, sy); yield 16;
+  dragTo(sx + Math.round(dx / 2), sy + Math.round(dy / 2)); yield 16;
+  dragTo(sx + dx, sy + dy, true); yield 50;
+}
+SCENARIOS.mouse = function* () {
+  if (!(yield* launch('WINMINE.EXE', { mouse: 'trackpad' }))) check('mouse.winmine', false, 'no window');
+  else {
+    var m = mainWin(), Mouse = require('../../apps/tools/wine@full/_mouse.js');
+    var cx = function (i) { return m.x + 15 + 8 + 16 * i; }, cy = function (j) { return m.y + 95 + 8 + 16 * j; };
+    var cell = function (i, j) { return hash(15 + 16 * i, 95 + 16 * j, 16, 16); };
+    var far = scr(cx(0), cy(0)), far2 = scr(cx(0), cy(1));   // where the finger goes: never the target
+    // Relative: the cursor moves by the drag's travel / the view scale.
+    var c0 = cursorAt(), s = guest().view.s, st = scr(cx(1), cy(6));
+    dragStart(st.x, st.y); yield 16;
+    dragTo(st.x + 5 * s, st.y - 3 * s, true); yield 50;
+    var c1 = cursorAt();
+    check('mouse.trackpad.relative', Mouse.pick(guest(), { mode: 'trackpad' }, guest().view) === 'trackpad' &&
+      c1.x === c0.x + 5 && c1.y === Math.max(0, c0.y - 3),
+      'drag of (5,-3) guest px from ' + st.x + ',' + st.y + ': cursor ' + c0.x + ',' + c0.y + ' -> ' + c1.x + ',' + c1.y);
+    yield 500;
+    yield* padMove(cx(7), cy(7), far.x, far.y);
+    var c2 = cursorAt();
+    check('mouse.trackpad.move', c2.x === cx(7) && c2.y === cy(7), 'cursor on cell 7,7 (' + c2.x + ',' + c2.y + ')');
+    // Right click at the cursor: a hold elsewhere flags cell 7,7, not cell 0,0.
+    yield 500;
+    var f77 = cell(7, 7), f00 = cell(0, 0);
+    tap(far.x, far.y, 'hold'); yield 300;
+    check('mouse.trackpad.rightclick', cell(7, 7) !== f77 && cell(0, 0) === f00, 'a hold on cell 0,0 flags cell 7,7 (the cursor)');
+    // The long press, timed by the app off the live finger (550 ms), and
+    // its release adds nothing.
+    var f77b = cell(7, 7);
+    gid++;
+    T.aenv._fakeFinger = { hit: 'wine_win', x: far2.x, y: far2.y, x0: far2.x, y0: far2.y, id: gid };
+    yield 300;
+    var early = cell(7, 7) === f77b;
+    yield 500;
+    var f77c = cell(7, 7);
+    T.aenv._fakeFinger = null;
+    send({ kind: 'hold', hit: 'wine_win', touch: touchOf(far2.x, far2.y, far2.x, far2.y) }); yield 300;
+    check('mouse.trackpad.longpress', early && f77c !== f77b && cell(7, 7) === f77c && cell(0, 1) === hash(15, 95 + 16, 16, 16),
+      'still finger: nothing at 300 ms, a right click at the cursor by 800 ms, none on release');
+    // Tap = left click at the cursor.
+    yield 500;
+    yield* padMove(cx(2), cy(2), far.x, far.y);
+    yield 500;
+    var b22 = cell(2, 2);
+    tap(far.x, far.y); yield 400;
+    check('mouse.trackpad.tap', cell(2, 2) !== b22 && cell(0, 0) === f00,
+      'a tap on cell 0,0 opens cell 2,2 (the cursor)');
+    // Tap, then a drag within 400 ms: the left button is held for the drag.
+    yield 500;
+    var g = guest();
+    // (no frame between the tap and the drag: a host frame here runs a guest
+    // slice, which can outlast the 400 ms window on the Mac runner)
+    tap(far.x, far.y);
+    dragStart(far.x, far.y);
+    dragTo(far.x + 4 * s, far.y); yield 16;
+    var held = !!(g.mouseButtons & 1);
+    dragTo(far.x + 8 * s, far.y, true); yield 50;
+    check('mouse.trackpad.tapdrag', held && !(g.mouseButtons & 1), 'tap-and-drag holds the button, the lift lets go');
+    // The drawn cursor: the arrow's black tip at the cursor's screen point.
+    yield* closeAny();
+  }
+  // Without the override Minesweeper is direct (the web's 'auto' outside a
+  // fullscreen game): a tap clicks under the finger.
+  if (yield* launch('WINMINE.EXE')) {
+    var m2 = mainWin(), Mouse2 = require('../../apps/tools/wine@full/_mouse.js');
+    check('mouse.direct.default', Mouse2.pick(guest(), Mouse2.cfgOf(null, {}), guest().view) === 'direct', 'desktop program: direct');
+    var p = scr(m2.x + 23 + 16 * 4, m2.y + 103 + 16 * 4);
+    tap(p.x, p.y); yield 300;
+    var c = cursorAt();
+    check('mouse.direct.tap', c.x === m2.x + 23 + 64 && c.y === m2.y + 103 + 64, 'cursor under the finger');
+    var ex = guest().exports;
+    check('mouse.cursor.shown', !Mouse2.guestHidden(guest()), 'Minesweeper shows its pointer (ShowCursor count ' +
+      (ex.get_cursor_display_count ? ex.get_cursor_display_count() | 0 : '?') + ', cursor ' + (ex.get_cursor ? ex.get_cursor() >>> 0 : '?') + ')');
+    yield* closeAny();
+  }
+  if (!installedApp('moorhuhn')) check('mouse.moorhuhn', true, 'skipped: not fetched');
+  else if (!(yield* launch('moorhuhn'))) check('mouse.moorhuhn', false, 'no window');
+  else {
+    var v;
+    for (var i = 0; i < 100; i++) { v = guest().view; if (v && v.exclusive) break; yield 100; }
+    var env = T.aenv;
+    check('fit.moorhuhn', v && v.exclusive && (env.w < env.h ? v.w === env.w : v.h >= env.h - 200) &&
+      Math.abs(v.w / v.h - v.src.w / v.src.h) < 0.01 && Math.abs(v.x + v.w / 2 - env.w / 2) <= 1,
+      v ? 'exclusive ' + v.src.w + 'x' + v.src.h + ' shown ' + v.w + 'x' + v.h + ' at ' + v.x + ',' + v.y + ' (x' + v.s.toFixed(3) + ')' : 'no view');
+    var M2 = require('../../apps/tools/wine@full/_mouse.js');
+    check('mouse.moorhuhn.trackpad', M2.pick(guest(), M2.cfgOf(require('_wine_apps').app('moorhuhn'), {}), v) === 'trackpad',
+      'catalog mode trackpad (the web\'s mobileTouch)');
+    // The cursor stays on the picture: a first drag brings it in from 0,0.
+    var st2 = { x: v.x + 50, y: v.y + 50 };
+    dragStart(st2.x, st2.y); yield 16;
+    dragTo(st2.x + Math.round(100 * v.s), st2.y + Math.round(100 * v.s), true); yield 300;
+    var a = cursorAt();
+    dragStart(st2.x, st2.y); yield 16;
+    dragTo(st2.x + Math.round(40 * v.s), st2.y + Math.round(20 * v.s), true); yield 50;
+    var b = cursorAt();
+    check('mouse.moorhuhn.relative', Math.abs(b.x - a.x - 40) <= 1 && Math.abs(b.y - a.y - 20) <= 1,
+      'drag of (40,20) guest px from the same spot: ' + a.x + ',' + a.y + ' -> ' + b.x + ',' + b.y);
+    // The soft keyboard: off when a program starts, the taskbar toggle turns
+    // it on and off, and it goes with the program.
+    var U = app._test.ui;
+    var kbd0 = U.kbd;
+    tapId('wine_kbd'); var kOn = U.kbd; yield 16;
+    tapId('wine_kbd'); var kOff = !U.kbd; yield 16;
+    check('kbd.toggle', !kbd0 && kOn && kOff, 'off at launch, the toggle turns it on and off');
+    tapId('wine_kbd'); yield 16;
+    // The close chip (the web's #page-fullscreen-exit): top right, a target
+    // of at least 44 pt, and a tap closes the program.
+    var chip = zoneById('wine_close'), u = env.scale || 1;
+    check('close.chip.zone', !!chip && chip.w >= 44 * u && chip.x + chip.w > env.w - 40 * u && chip.y < 100 * u,
+      chip ? 'chip ' + chip.w + 'x' + chip.h + ' at ' + chip.x + ',' + chip.y : 'no chip');
+    var t0 = Date.now();
+    tapId('wine_close');
+    for (var k = 0; k < 120 && guest(); k++) yield 100;
+    check('close.chip', !guest() && !U.kbd, guest() ? 'still running' : 'closed in ' + (Date.now() - t0) + 'ms, keyboard off');
+    if (yield* launch('moorhuhn')) {
+      check('kbd.relaunch', !U.kbd && !zoneById('wine_close') === !(guest().view && guest().view.exclusive),
+        'keyboard off on relaunch');
+    }
+    yield* closeAny();
+  }
+};
+// Sound (lib/_wine_audio.js). Winamp plays C:\DEMO.MP3 through
+// out_wave.dll's waveOut (the web's test-winamp-audio.js): buffers are
+// written, WOM_DONE comes back, the position moves, and the mix is not
+// silence (with params.pcm=1 also written to data/wine-audio-*.pcm, 44.1 kHz
+// mono s16le). Moorhuhn
+// plays DirectSound buffers from its menu.
+function pcmCheck(name, file) {
+  var A = guest().audio, pcm = A.capture(), nz = 0, sum = 0;
+  for (var i = 0; i < pcm.length; i++) { var x = pcm[i]; if (x) nz++; sum += x * x; }
+  var rms = pcm.length ? Math.sqrt(sum / pcm.length) : 0;
+  var keep = T.env.params && T.env.params.pcm;
+  if (keep && pcm.length) T.env.fs.writeBytes(file, new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.length * 2));
+  check(name, nz > 4410 && rms > 30, (pcm.length / 44100).toFixed(1) + ' s mixed, ' + nz + ' non-zero samples, rms ' +
+    Math.round(rms) + (keep ? ' -> data/' + file : ''));
+}
+SCENARIOS.audio = function* () {
+  if (!installedApp('winamp')) check('audio.winamp', true, 'skipped: not fetched');
+  else if (!(yield* launch('winamp', { audioCapture: '30' }))) check('audio.winamp', false, 'no window');
+  else {
+    var A = guest().audio, c = A.counts;
+    yield 1500;
+    // The first-run "Winamp Setup" dialog: IDCANCEL, as the web's test
+    // posts it (WM_COMMAND 2).
+    var dlg = mainWin();
+    if (dlg && /Setup/.test(dlg.title || '')) {
+      guest().exports.post_message_q(dlg.hwnd >>> 0, 0x111, 2, 0);
+      yield* waitFor(function () { var m = mainWin(); return m && !/Setup/.test(m.title || ''); }, 4000);
+    }
+    var mw = mainWin();
+    log(T.env, 'winamp main ' + (mw && JSON.stringify({ t: mw.title, x: mw.x, y: mw.y, w: mw.w, h: mw.h })));
+    // Play: the button on the classic skin, else the X hotkey.
+    for (var i = 0; i < 3 && !c.waveWrites; i++) {
+      tapAt(50, 97); yield 1500;
+      if (!c.waveWrites) { key('x', 'x'); yield 1500; }
+    }
+    yield* waitFor(function () { return c.womDone > 4; }, 8000);
+    check('audio.waveout.write', c.waveOpens > 0 && c.waveWrites > 2,
+      c.waveOpens + ' open, ' + c.waveWrites + ' buffers, ' + c.waveBytes + ' bytes');
+    var h = c.lastWaveOut, p0 = A.getPos(h), d0 = c.womDone;
+    yield 1000;
+    var p1 = A.getPos(h), d1 = c.womDone;
+    check('audio.waveout.done', d1 > d0 && d0 > 0, 'WOM_DONE ' + d0 + ' -> ' + d1 + ' in 1 s');
+    // 22050 Hz stereo 16-bit is 88200 bytes a second of real time.
+    check('audio.waveout.pos', p1 > p0, 'position ' + p0 + ' -> ' + p1 + ' (' + (p1 - p0) + ' bytes in 1 s)');
+    pcmCheck('audio.winamp.pcm', 'wine-audio-winamp.pcm');
+    var s = A.stats();
+    log(T.env, 'audio stats ' + JSON.stringify(s));
+    yield* closeAny();
+  }
+  if (!installedApp('moorhuhn')) check('audio.moorhuhn', true, 'skipped: not fetched');
+  else if (!(yield* launch('moorhuhn', { audioCapture: '20' }))) check('audio.moorhuhn', false, 'no window');
+  else {
+    yield 8000;
+    var c2 = guest().audio.counts;
+    check('audio.dsound.play', c2.plays > 0, c2.plays + ' DirectSound plays');
+    pcmCheck('audio.moorhuhn.pcm', 'wine-audio-moorhuhn.pcm');
+    log(T.env, 'audio stats ' + JSON.stringify(guest().audio.stats()));
+    yield* closeAny();
+  }
+};
+// A program that saves its window rect on exit must save the normal one,
+// not the minimised caption: WordPad stores GetWindowPlacement's
+// rcNormalPosition as Options\\FrameRect and reopened as a 112x27 title bar
+// after it was closed while minimised.
+SCENARIOS.placement = function* () {
+  var rp = 'wine/apps/wordpad/registry.json';
+  T.env.fs.unlink(rp);
+  if (!(yield* launch('wordpad'))) return check('placement.launch', false, 'no window');
+  var m = mainWin(), r0 = [m.x, m.y, m.x + m.w, m.y + m.h];
+  guest().sysCommand(m.hwnd, 0xF020); yield 500;
+  check('placement.min', mainWin() && mainWin().minimized, 'minimised');
+  var how = yield* closePolitely();
+  var fr = null;
+  try {
+    var reg = JSON.parse(T.env.fs.read(rp) || '{}');
+    for (var k in reg) if (/wordpad\\options$/i.test(k) && reg[k].values.FrameRect) fr = reg[k].values.FrameRect.data;
+  } catch (e) { fr = null; }
+  var got = fr ? [0, 4, 8, 12].map(function (o) { return fr[o] | fr[o + 1] << 8 | fr[o + 2] << 16 | fr[o + 3] << 24; }) : null;
+  check('placement.framerect', got && got.join() === r0.join(),
+    'closed: ' + how + ', saved ' + (got ? got.join(',') : 'none') + ' want ' + r0.join(','));
+  T.env.fs.unlink(rp);
+};
+
+var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'mouse', 'audio', 'catalog'];
 
 function* all(list) {
   for (var i = 0; i < list.length; i++) {

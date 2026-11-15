@@ -139,6 +139,102 @@ function peInfo(b) {
   return { kind: 'pe', imports };
 }
 
+// The web's on-screen controls for a game (its lib/apps.js touchControls,
+// drawn by lib/touch-controls.js), under the names app.wine@full's
+// _controls.js reads: the direction pad, key buttons (vk lists kept: Blobby's
+// Jump is W + Enter; the dpad's renamed directions too), mouse buttons
+// (`mouse`: 1 left, 2 right, pressed at the guest's cursor), the variable
+// speed mouse stick (`stick`: maxSpeed guest px/s, exp the response curve)
+// and button sizes (w/h, CSS px). Kept from the layout: each control's
+// screen corner (`pos`, bl/br/tl/tr; a picture corner like board-tl becomes
+// that screen corner) and `row` (0 at the corner, stacking inward), and
+// whether the pad is the cross (pulses) or the round joystick (held).
+// In-place key zones (Pinball's flippers) still become held buttons in the
+// corner on their side. Not drawn yet: WM_COMMAND buttons, swipe fields,
+// icons and view toggles.
+function touchControls(tc) {
+  if (!tc) return null;
+  const vks = v => (Array.isArray(v) ? v : [v]).filter(Number.isFinite).map(k => k | 0);
+  const out = {};
+  const corner = p => {
+    const m = /^(?:board-)?(tl|tr|bl|br)$/.exec(String(p || '').toLowerCase());
+    return m ? m[1] : 'bl';
+  };
+  if (tc.dpad) {
+    const d = { ways: tc.dpad.ways === 4 || tc.dpad.style === 'cross' ? 4 : 8 };
+    // The web's 'cross' is four arrows that pulse with keyboard auto-repeat
+    // (board games step one cell per pulse); its joystick holds the keys.
+    if (tc.dpad.style === 'cross' && tc.dpad.hold !== true) d.repeat = true;
+    if (tc.dpad.style !== 'cross') d.joystick = true;
+    d.pos = corner(tc.dpad.pos);
+    if (tc.dpad.row) d.row = tc.dpad.row | 0;
+    const map = tc.dpad.vks || {};
+    for (const dir of ['up', 'down', 'left', 'right']) if (map[dir] != null && vks(map[dir]).length) d[dir] = vks(map[dir]);
+    out.dpad = d;
+  }
+  if (tc.mouseJoystick) {
+    const j = tc.mouseJoystick;
+    out.stick = { pos: corner(j.pos),
+      maxSpeed: Number.isFinite(j.maxSpeed) ? Math.max(1, j.maxSpeed) : 900,
+      exp: Number.isFinite(j.responseExponent) ? Math.max(1, j.responseExponent) : 3 };
+  }
+  const buttons = (tc.buttons || []).filter(b => b && b.command == null &&
+    (Number.isFinite(b.mouseButton) || vks(b.vk).length || Number.isFinite(b.char))).map(b => {
+    const o = { label: b.label || b.title || '?' };
+    if (Number.isFinite(b.mouseButton)) {
+      // The web's DOM numbering: 0 left, 2 right.
+      o.mouse = (b.mouseButton | 0) === 2 ? 2 : 1;
+    } else {
+      o.vk = vks(b.vk);
+      if (Number.isFinite(b.char)) o.char = b.char | 0;
+      // A held key, as the web's default; a character or hold:false is one tap.
+      if (b.hold === false || o.char != null) o.tap = true;
+    }
+    o.pos = corner(b.pos);
+    if (b.row) o.row = b.row | 0;
+    if (Number.isFinite(b.width) && b.width > 0) o.w = b.width;
+    if (Number.isFinite(b.height) && b.height > 0) o.h = b.height;
+    return o;
+  });
+  // A key zone laid over the picture (Pinball's flippers and plunger) is a
+  // held button here: zones need the web's crop geometry.
+  // They come first: on the table they are the main controls.
+  const zones = (tc.zones || []).filter(z => z && z.mouseButton == null && vks(z.vk).length)
+    .map(z => ({ label: z.caption || z.title || z.label || '?', vk: vks(z.vk),
+      pos: z.rect && z.rect.x + z.rect.w / 2 < 0.5 ? 'bl' : 'br' }));
+  buttons.unshift(...zones);
+  if (buttons.length) out.buttons = buttons;
+  return out.dpad || out.buttons || out.stick ? out : null;
+}
+
+// The web's pointer settings for a touch screen (lib/apps.js, read by its
+// lib/browser-input.js and lib/touch-cursor.js), under the names
+// apps/tools/wine@full/_mouse.js reads:
+//   mode       mobileTouch: 'trackpad' (a drag moves the cursor, a tap clicks
+//              where it is) or 'direct' (a touch is the cursor). Absent:
+//              the web's 'auto', trackpad only while a fullscreen game asks
+//              for relative motion (relative, or the guest's capture hint).
+//   relative   relativeMouse true/false (absent = ask the guest)
+//   hideCursor hideHostCursor: the game paints its own pointer
+//   aimOnly, aim   touchControls.aimOnly / aimSensitivity: drags only aim,
+//              taps never click (the Fire button does), motion times aim
+//   tapHoldMs  touchControls.trackpadTapHoldMs: hold a trackpad tap's button
+//   edgeInset  touchControls.edgeInset: a direct touch that ends this close
+//              (guest px) to the game screen's edge leaves the cursor inside
+//   joystick   touchControls.mouseJoystick: a direct touch presses at once
+function pointer(a) {
+  const tc = a.touchControls || {}, o = {};
+  if (a.mobileTouch === 'trackpad' || a.mobileTouch === 'direct') o.mode = a.mobileTouch;
+  if (typeof a.relativeMouse === 'boolean') o.relative = a.relativeMouse;
+  if (a.hideHostCursor === true) o.hideCursor = true;
+  if (tc.aimOnly) o.aimOnly = true;
+  if (Number.isFinite(tc.aimSensitivity) && tc.aimSensitivity > 0) o.aim = tc.aimSensitivity;
+  if (Number.isFinite(tc.trackpadTapHoldMs) && tc.trackpadTapHoldMs > 0) o.tapHoldMs = tc.trackpadTapHoldMs;
+  if (Number.isFinite(tc.edgeInset) && tc.edgeInset > 0) o.edgeInset = tc.edgeInset;
+  if (tc.mouseJoystick) o.joystick = true;
+  return Object.keys(o).length ? o : null;
+}
+
 const base = p => p.split(/[\\/]/).pop();
 const guestPath = p => p.replace(/\//g, '\\').toUpperCase();
 
@@ -179,11 +275,20 @@ async function main() {
       if (typeof f === 'string') add(f);
       else if (f && f.url) add(f.url, f.vfsPath);
     }
+    let seedReg = null;
     if (a.localFileManifest) {
       try {
         const m = JSON.parse(await get(a.localFileManifest));
         const dir = path.posix.dirname(a.localFileManifest);
         for (const f of m.files || []) add(`${dir}/${f.url}`, f.vfsPath);
+        // The manifest's registry block is what the program's installer would
+        // have written (SimCity 2000: "not properly registered" without it).
+        // Stored as "reg:<path>" -> JSON text; lib/_wine_registry.js wants
+        // <path> -> {values}.
+        if (m.registry) {
+          seedReg = {};
+          for (const k of Object.keys(m.registry)) seedReg[k.replace(/^reg:/, '')] = JSON.parse(m.registry[k]);
+        }
       } catch (e) { why.push('its file manifest is not published'); }
     }
     // the exe and DLLs: kind and imports, then registry DLLs they pull in
@@ -232,12 +337,28 @@ async function main() {
       const pub = await published(url);
       return pub ? { u: url, p: g, n: pub.size, k: pub.parts || undefined } : { u: url, p: g, missing: true };
     });
-    const missing = files.filter(f => f.missing).map(f => f.u);
+    // Shortcuts, docs and DOS batch files in an installed tree (Hexen II's
+    // "H2 Ded DM.bat", Quake 3's extras/*.url) are never opened by the
+    // program; the site leaving them out does not stop it from running.
+    const missing = files.filter(f => f.missing && !/\.(url|html?|docx?|txt|bat)$/i.test(f.u)).map(f => f.u);
     if (missing.length) why.push(`${missing.length} file(s) not published (${base(missing[0])}${missing.length > 1 ? ', ...' : ''})`);
     entry.exe = exeGuest;
     entry.files = files.filter(f => !f.missing);
     entry.bytes = entry.files.reduce((s, f) => s + f.n, 0);
     if (a.args) entry.args = a.args;
+    if (seedReg) entry.registry = seedReg;
+    // An indexed 8-bit desktop (SimCity 2000 cycles its palette and warns
+    // about "not running in 256 colors" otherwise): host.js set_desktop_color_depth.
+    if (a.desktopColorDepth === 8) entry.colorDepth = 8;
+    // Process environment set after the exe loads (NFS II SE picks its Glide
+    // renderer from THRASH_DRIVER) and registry values written at every start
+    // (NFS III's Thrash Driver), as lib/browser-shell.js does.
+    if (a.environment) entry.environment = a.environment;
+    if (a.startupRegistry) entry.startupRegistry = a.startupRegistry;
+    const controls = touchControls(a.touchControls);
+    if (controls) entry.controls = controls;
+    const mouse = pointer(a);
+    if (mouse) entry.mouse = mouse;
     if (a.workingDirectory) entry.cwd = a.workingDirectory;
     if (a.startupRegistry || a.startupIni) entry.setup = true;
     if (a.audioCapture) entry.partly = 'records nothing: no microphone path';

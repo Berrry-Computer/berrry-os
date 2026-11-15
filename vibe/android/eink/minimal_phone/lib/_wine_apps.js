@@ -28,9 +28,13 @@ function localOf(a, guestPath) {
 function fontPath(f) { return DIR + '/fonts/' + f.p; }
 function url(u) { return Catalog.base + u.split('/').map(encodeURIComponent).join('/'); }
 function partName(name, j) { return name + '.part' + ('00' + j).slice(-3); }
+// The site serves .html with its own Open Graph tags spliced in, so an HTML
+// file (Half-Life's order page) never has the catalog's size; the web gets
+// the same altered bytes. Every other file must match exactly.
+function sizeOk(path, size, n) { return n == null || size === n || /\.html?$/i.test(path); }
 function have(env, path, n) {
   var st = env.fs.stat && env.fs.stat(path);
-  return !!(st && !st.isDir && (n == null || st.size === n));
+  return !!(st && !st.isDir && sizeOk(path, st.size, n));
 }
 function fontsReady(env) {
   for (var i = 0; i < Catalog.fonts.length; i++) if (!have(env, fontPath(Catalog.fonts[i]), Catalog.fonts[i].n)) return false;
@@ -104,7 +108,7 @@ function download(env, a, onChange) {
         finish(netErrorText(res, env) + ' (' + job.file + ')');
         return;
       }
-      if (e.n != null && res.bytes.length !== e.n) { finish('Wrong size for ' + job.file); return; }
+      if (!sizeOk(e.dst, res.bytes.length, e.n)) { finish('Wrong size for ' + job.file); return; }
       if (env.fs.writeBytes(e.dst, res.bytes) !== res.bytes.length) { finish('Cannot write ' + e.dst); return; }
       job.got += res.bytes.length;
       if (e.join && !join(env, e.join)) { finish('Cannot join ' + job.file); return; }

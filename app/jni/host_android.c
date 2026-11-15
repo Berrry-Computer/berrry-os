@@ -53,6 +53,8 @@
 #include "hotreload.h"
 #include "kvcache.h"
 #include "net.h"
+#include "pcm_android.h"
+#include <stdatomic.h>
 #include "paths.h"
 #include "pty_android.h"
 #include "vibe_api.h"
@@ -155,6 +157,7 @@ static void js_thread_stop(int skip_js);
 static char g_opt_widget[1024], g_opt_state[1024];
 
 static const BerrryHost *android_host(void);
+static int android_touches(BerrryTouch *out, int max);
 static void emit_event(const char *event, const char *data_json);
 
 /* ---- debug properties ----------------------------------------------------- */
@@ -1526,6 +1529,7 @@ __attribute__((weak)) void berrry_wine_install(JSContext *ctx, JSValue env) {
 static void android_install_env(JSContext *ctx, JSValue env) {
     berrry_wine_install(ctx, env);
     jni_bridge_register(ctx, env);
+    pcm_install(ctx, env);
     install_web(ctx, env);
     JSValue clip = JS_NewObject(ctx);
     set_fn(ctx, clip, "set", js_host_clipboard_set, 1);
@@ -1796,6 +1800,7 @@ static const BerrryHost *android_host(void) {
         .layers_native = android_layers_native,
         .keyboard_inset = android_keyboard_inset,
         .gestures = android_gestures,
+        .touches = android_touches,
         .http = android_http,
         .term_start = android_term_start,
         .term_alive = android_term_alive,
@@ -1868,6 +1873,7 @@ static void stop_context_ex(int run_js) {
     http_forget_all();
     /* env.jni holds JSValues (async callbacks, proxies) against this context. */
     jni_bridge_forget_js();
+    pcm_forget_js(g_ctx);
     free_js_context(&engine, &g_rt, &g_ctx, &g_module, &g_drawing, &g_env);
     layers_reset(&engine);
     engine.timer_ms = 0;
@@ -2561,6 +2567,7 @@ static int js_tick(void) {
         }
     }
     if (net_pump() > 0) engine.pending_render = 1;
+    (void)pcm_pump(g_ctx);   /* settles env.pcm.write promises; no repaint */
     if (jni_bridge_pump() > 0) engine.pending_render = 1;
     if (webview_pump() > 0) engine.pending_render = 1;
     drain_jobs(g_ctx);
@@ -2819,6 +2826,51 @@ static void post_pinch(int phase) {
     }
 }
 
+/* env.touches(): the glue thread keeps every finger here; the JS thread reads
+ * it. While a widget reads it (g_fingers_read under a second old) a second
+ * finger is a finger, not a pinch, and the one-finger gesture follows the
+ * first finger to land until it lifts. */
+static pthread_mutex_t g_fingers_mutex = PTHREAD_MUTEX_INITIALIZER;
+static BerrryTouch g_fingers[10];
+static int g_finger_count;
+static _Atomic long long g_fingers_read = -100000;
+static int g_primary_id = -1;
+
+static int fingers_wanted(void) { return monotonic_ms() - g_fingers_read < 1000; }
+
+static void fingers_update(const AInputEvent *event, int32_t action) {
+    size_t n = AMotionEvent_getPointerCount(event);
+    int gone = -1;
+    if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) gone = -2;
+    else if (action == AMOTION_EVENT_ACTION_POINTER_UP)
+        gone = AMotionEvent_getPointerId(event, (AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)
+                                                     >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+    BerrryTouch next[10];
+    int m = 0;
+    pthread_mutex_lock(&g_fingers_mutex);
+    for (size_t i = 0; gone != -2 && i < n && m < 10; i++) {
+        int id = AMotionEvent_getPointerId(event, i);
+        if (id == gone) continue;
+        BerrryTouch t = { id, (int)AMotionEvent_getX(event, i), (int)AMotionEvent_getY(event, i), 0, 0 };
+        t.x0 = t.x; t.y0 = t.y;
+        for (int j = 0; j < g_finger_count; j++)
+            if (g_fingers[j].id == id) { t.x0 = g_fingers[j].x0; t.y0 = g_fingers[j].y0; break; }
+        next[m++] = t;
+    }
+    memcpy(g_fingers, next, sizeof(BerrryTouch) * (size_t)m);
+    g_finger_count = m;
+    pthread_mutex_unlock(&g_fingers_mutex);
+}
+
+static int android_touches(BerrryTouch *out, int max) {
+    g_fingers_read = monotonic_ms();
+    pthread_mutex_lock(&g_fingers_mutex);
+    int n = g_finger_count < max ? g_finger_count : max;
+    memcpy(out, g_fingers, sizeof(BerrryTouch) * (size_t)n);
+    pthread_mutex_unlock(&g_fingers_mutex);
+    return n;
+}
+
 /* 1 when the event belongs to a pinch (or its leftover finger). */
 static int pinch_motion(const AInputEvent *event, int32_t action) {
     size_t n = AMotionEvent_getPointerCount(event);
@@ -2882,7 +2934,30 @@ static int32_t handle_input_inner(struct android_app *app, AInputEvent *event) {
         int32_t action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
         int x = (int)AMotionEvent_getX(event, 0);
         int y = (int)AMotionEvent_getY(event, 0);
-        if (pinch_motion(event, action)) return 1;
+        fingers_update(event, action);
+        if (action == AMOTION_EVENT_ACTION_DOWN) g_primary_id = AMotionEvent_getPointerId(event, 0);
+        if (fingers_wanted() && !g_pinching) {
+            /* The gesture is the first finger's: others only reach env.touches. */
+            if (g_primary_id < 0) {
+                if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) g_pinch_rest = 0;
+                return 1;
+            }
+            for (size_t i = 0; i < AMotionEvent_getPointerCount(event); i++)
+                if (AMotionEvent_getPointerId(event, i) == g_primary_id) {
+                    x = (int)AMotionEvent_getX(event, i);
+                    y = (int)AMotionEvent_getY(event, i);
+                }
+            if (action == AMOTION_EVENT_ACTION_POINTER_DOWN) return 1;
+            if (action == AMOTION_EVENT_ACTION_POINTER_UP) {
+                int idx = (AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)
+                          >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
+                if (AMotionEvent_getPointerId(event, idx) != g_primary_id) return 1;
+                action = AMOTION_EVENT_ACTION_UP;
+            }
+            if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) g_primary_id = -1;
+        } else if (pinch_motion(event, action)) {
+            return 1;
+        }
         int phase = action == AMOTION_EVENT_ACTION_DOWN ? 0 :
                     action == AMOTION_EVENT_ACTION_MOVE ? 1 :
                     action == AMOTION_EVENT_ACTION_UP ? 2 :

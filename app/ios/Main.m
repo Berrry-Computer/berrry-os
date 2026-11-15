@@ -11,7 +11,7 @@
 #include <mach/mach.h>
 #include <pthread.h>
 
-@interface BerrryView : UIView
+@interface BerrryView : UIView <UIGestureRecognizerDelegate>
 @property(nonatomic,strong) BerrryNativeServices *nativeServices;
 @property(nonatomic,strong) BerrryKeyboardInput *keyboardInput;
 @property(nonatomic) BOOL keyboardRequested;
@@ -80,7 +80,9 @@ static void trace_step(int kind, double ms) {
         // A second finger feeds the pinch recognizer; touches: follows only
         // the first, and the recognizer cancels it once it starts.
         self.multipleTouchEnabled = YES;
-        [self addGestureRecognizer:[[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(pinched:)]];
+        UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(pinched:)];
+        pinch.delegate = self;
+        [self addGestureRecognizer:pinch];
         self.contentMode = UIViewContentModeRedraw;
         self.accessibilityLabel = @"Berrry OS";
         self.keyboardInput = [[BerrryKeyboardInput alloc] initWithFrame:CGRectMake(0, 0, 1, 1)];
@@ -347,6 +349,26 @@ static UIColor *berrry_rgba_color(uint32_t p) {
     CGPoint p = [g locationInView:self];
     berrry_pinch(phase, g.scale, p.x*self.pixelWidth/self.bounds.size.width, p.y*self.pixelHeight/self.bounds.size.height);
 }
+// While a widget reads env.touches() (a game pad), two fingers are two
+// fingers, not a pinch.
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if ([g isKindOfClass:UIPinchGestureRecognizer.class]) return !berrry_fingers_wanted();
+    return YES;
+}
+// Every finger still down, for env.touches().
+- (void)fingers:(UIEvent *)event {
+    int ids[10], xs[10], ys[10], n = 0;
+    double sx = self.pixelWidth / self.bounds.size.width, sy = self.pixelHeight / self.bounds.size.height;
+    for (UITouch *t in event.allTouches) {
+        if (n >= 10 || t.view != self) continue;
+        if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) continue;
+        CGPoint p = [t locationInView:self];
+        ids[n] = (int)((uintptr_t)(__bridge void *)t & 0x7fffffff);
+        xs[n] = (int)(p.x * sx); ys[n] = (int)(p.y * sy);
+        n++;
+    }
+    berrry_fingers(ids, xs, ys, n);
+}
 - (void)touches:(NSSet<UITouch *> *)touches phase:(int)phase {
     if (!self.ready) return;
     // Only the first finger is the touch; a second one belongs to the pinch.
@@ -370,10 +392,10 @@ static UIColor *berrry_rgba_color(uint32_t p) {
     berrry_touch(phase, point.x*self.pixelWidth/self.bounds.size.width, point.y*self.pixelHeight/self.bounds.size.height);
     if (t0) trace_step(0, (CACurrentMediaTime() - t0) * 1000);
 }
-- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event { [self touches:touches phase:0]; }
-- (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event { [self touches:touches phase:1]; }
-- (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event { [self touches:touches phase:2]; }
-- (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event { [self touches:touches phase:3]; }
+- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event { [self fingers:event]; [self touches:touches phase:0]; }
+- (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event { [self fingers:event]; [self touches:touches phase:1]; }
+- (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event { [self fingers:event]; [self touches:touches phase:2]; }
+- (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event { [self fingers:event]; [self touches:touches phase:3]; }
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     NSMutableSet *unhandled = [presses mutableCopy];
     for (UIPress *press in presses) {

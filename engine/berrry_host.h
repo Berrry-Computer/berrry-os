@@ -30,6 +30,10 @@
 struct Runner;
 struct BerrryTerminal;
 
+/* One finger on the panel, in raster px: where it is and where it went down.
+ * id stays the same from down to up. */
+typedef struct BerrryTouch { int id, x, y, x0, y0; } BerrryTouch;
+
 typedef struct BerrryHost {
     /* Identity: env.system.platform ("kindle", "ios"). NULL -> "unknown". */
     const char *name;
@@ -144,6 +148,14 @@ typedef struct BerrryHost {
      * holdMs, holdOnMove); overwrite what differs. Called at load and after
      * a resize. The rules stay in the kernel. NULL -> the defaults. */
     void (*gestures)(struct Runner *r, JSContext *ctx, JSValue cfg);
+    /* env.touches(): every finger down now (at most max), for controls held
+     * by several fingers at once (a game pad: steer with one, fire with the
+     * other). Called on the JS thread; the host keeps the snapshot. A call
+     * also tells the host a widget is reading fingers: while one does (the
+     * last call under a second ago) the host lets a second finger stay a
+     * finger instead of starting a pinch. NULL -> env.touches is undefined
+     * and widgets read the one finger through fingerDown(). */
+    int (*touches)(BerrryTouch *out, int max);
 
     /* ---- network ------------------------------------------------------ */
     /* env.http(url, [opts], cb). The host owns the request and calls cb with

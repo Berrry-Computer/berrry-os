@@ -948,6 +948,20 @@ function hostSupports(env, key) {
   return caps[key] !== false;
 }
 
+// The finger that is down right now, or null: {hit, x, y, x0, y0, t0, id}
+// (hit = the zone it landed on, id = its gesture id). For controls that act
+// while held -- a game pad repeats an arrow until the finger lifts. onInput
+// only hears about a finger when it moves or lifts, so read this from render
+// (a timer keeps render running while a key is held). On a host without the
+// input kernel, render-time press feedback stands in.
+function fingerDown(env) {
+  if (typeof __runtime !== 'undefined' && __runtime.finger) return __runtime.finger();
+  var inp = env && env.input, t = inp && inp.touch;
+  if (!inp || !inp.pressed || !t || !(t.down || t.active)) return null;
+  return { hit: inp.pressed, x: t.x | 0, y: t.y | 0, x0: t.downX | 0, y0: t.downY | 0,
+           t0: 0, id: t.gestureId | 0 };
+}
+
 // True only where the Android JNI bridge really exists. Guard every env.jni.*
 // call site with this -- on the Kindle env.jni is undefined and touching it
 // throws inside init/render/timers, which reads as "the app crashed".

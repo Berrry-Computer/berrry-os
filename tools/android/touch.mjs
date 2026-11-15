@@ -14,6 +14,9 @@
 //       TO > FROM spreads (zoom in), TO < FROM pinches (zoom out)
 //   touch.mjs drag X0 Y0 X1 Y1 [--ms 300] [--hold-ms 0]
 //       one finger; --hold-ms keeps it down at (X1, Y1) before lifting
+//   touch.mjs two X0 Y0 X1 Y1 X2 Y2 [--ms 300] [--hold-ms 0]
+//       finger 1 drags (X0, Y0) -> (X1, Y1) and stays; finger 2 then lands
+//       at (X2, Y2); both stay --hold-ms and lift (steer + fire on a pad)
 //   touch.mjs ... --shot out.png [--shot-at MS]
 //       screenshot while the gesture runs: MS after the fingers land
 //       (default: the moment the motion stops, i.e. mid-hold)
@@ -47,6 +50,7 @@ function usage() {
 var USAGE = `usage:
   touch.mjs [-s SERIAL] pinch CX CY FROM TO [--vertical] [--ms N] [--hold-ms N] [--shot F] [--shot-at MS] [--dump]
   touch.mjs [-s SERIAL] drag X0 Y0 X1 Y1 [--ms N] [--hold-ms N] [--shot F] [--shot-at MS] [--dump]
+  touch.mjs [-s SERIAL] two X0 Y0 X1 Y1 X2 Y2 [--ms N] [--hold-ms N] [--shot F] [--shot-at MS] [--dump]
 `;
 
 function parseArgs(argv) {
@@ -67,12 +71,12 @@ function parseArgs(argv) {
     else a.pos.push(v);
   }
   a.cmd = a.pos.shift();
-  if (a.cmd !== 'pinch' && a.cmd !== 'drag') usage();
-  if (a.pos.length !== 4) usage();
+  if (a.cmd !== 'pinch' && a.cmd !== 'drag' && a.cmd !== 'two') usage();
+  if (a.pos.length !== (a.cmd === 'two' ? 6 : 4)) usage();
   const n = a.pos.map(Number);
   if (n.some(Number.isNaN)) die('coordinates must be numbers');
   if (a.cmd === 'pinch') [a.cx, a.cy, a.from, a.to] = n;
-  else [a.x0, a.y0, a.x1, a.y1] = n;
+  else [a.x0, a.y0, a.x1, a.y1, a.x2, a.y2] = n;
   if (a.ms == null) a.ms = a.cmd === 'pinch' ? 450 : 300;
   return a;
 }
@@ -164,6 +168,10 @@ function build(a, w, h) {
       }
     : f => new Map([[0, [a.x0 + (a.x1 - a.x0) * f, a.y0 + (a.y1 - a.y0) * f]]]);
   s.path(at, a.ms);
+  if (a.cmd === 'two') {
+    s.delay(100);
+    s.frame(new Map([[0, [a.x1, a.y1]], [1, [a.x2, a.y2]]]));
+  }
   const movedAt = s.t;
   s.delay(a.holdMs);
   s.frame(new Map());

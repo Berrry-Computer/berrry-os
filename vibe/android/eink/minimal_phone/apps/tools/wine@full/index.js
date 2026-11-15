@@ -23,15 +23,39 @@
 //   desktop  (a tablet: at least 640x520 points) -- the guest desktop fills
 //            the screen above the taskbar at a whole zoom (2x on an iPad) and
 //            every window is drawn where the guest put it. A full-screen
-//            DirectDraw program is fitted to the screen instead.
+//            DirectDraw program is fitted to the screen instead, as the web
+//            does: as big as fits (any scale, not a whole zoom; the width
+//            in portrait, the height in landscape), centred, nearest pixel.
 //   phone    (narrower) -- the web host's single-app rule: while a program
 //            runs there is no taskbar, its windows are fitted to the screen
 //            under a Back header.
-// Touch is the mouse (down / drag / up, a second tap is a double-click, the
-// right-click toggle makes the next tap a right click); keys go to the guest.
+// Touch is the mouse, by the web's rules (./_mouse.js): a trackpad for the
+// games that want one (a drag moves the drawn cursor, a tap clicks where it
+// is), the finger itself for the rest (down / drag / up, a second tap is a
+// double-click); a long press right-clicks, and so does the next tap after the
+// right-click toggle. Keys go to the guest.
 // Back closes the running program first, then leaves.
 var Wine = require('_wine');
 var WineApps = require('_wine_apps');
+var Tone = require('_tone');
+
+// The guest's sound output (lib/_wine_audio.js mixes every waveOut and
+// DirectSound voice into one 44.1 kHz mono PCM16 stream): env.pcm through
+// _tone.js (iOS PCMPlayer.m, Android pcm_android.c on AAudio). Without it
+// (the Kindle, the host runner) the mixer runs silent on the wall clock.
+var audioStream = Tone.stream({ sampleRate: 44100, tag: 'wine' });
+function audioOut(env) {
+  if (env.params && env.params.audio === '0') return null;
+  if (audioStream.kind(env) !== 'pcm') return null;
+  return {
+    start: function () { return audioStream.start(env); },
+    write: function (u8) { return env.pcm.write(u8); },
+    status: function () { return audioStream.status(env); },
+    stop: function () { audioStream.stop(env); },
+  };
+}
+var Pad = require('./_controls.js');
+var Mouse = require('./_mouse.js');
 
 var DATA_DIR = 'wine';
 var TEAL = '#008080', FACE = '#C0C0C0', SHADOW = '#808080', HILITE = '#FFFFFF', NAVY = '#000080';
@@ -132,7 +156,70 @@ function layout(env) {
   var tbH = Math.max(28 * z, phone ? 44 : 0);
   var gw = Math.max(phone ? 400 : 640, Math.floor(env.w / z));
   var gh = Math.max(phone ? 300 : 480, Math.floor((env.h - tbH) / z));
-  return { phone: phone, z: z, tbH: tbH, gw: gw, gh: gh, tbY: env.h - tbH };
+  // A docked soft keyboard covers the bottom of the canvas (env.h does not
+  // change): the taskbar sits on top of it, so its keyboard toggle stays in
+  // reach to put the keyboard away. The guest desktop keeps its size.
+  var kb = !phone && env.system && env.system.keyboardInset > 0 ? Math.min(env.system.keyboardInset, Math.round(env.h / 2)) : 0;
+  return { phone: phone, z: z, tbH: tbH, gw: gw, gh: gh, tbY: env.h - kb - tbH };
+}
+
+// ---- on-screen controls ------------------------------------------------------
+// The game pad (./_controls.js) for the running program: its catalog
+// controls, or a plain arrow pad when the user turns it on for a program that
+// has none. Shown by default on a touch screen with no hardware keyboard
+// (the iPad, a touch-only phone) for programs that list controls; the Pad
+// toggle hides or shows it (remembered per program), ?controls=1/0 forces it.
+function padSpec() {
+  var a = guestExe && WineApps.app(guestExe);
+  return a && a.controls || null;
+}
+function padAuto(env) {
+  return hostSupports(env, 'touch') && !(env.system && env.system.hardwareKeyboard);
+}
+function padShown(env) {
+  if (!guest || !guestExe) return false;
+  var p = env.params && env.params.controls;
+  if (p === '0' || p === 0) return false;
+  var pref = env.state.pad && env.state.pad[guestExe];
+  if (pref != null) return !!pref;
+  if (p === '1' || p === 1) return true;
+  return !!padSpec() && padAuto(env);
+}
+function padToggle(env) {
+  var on = !padShown(env);
+  var m = {}, old = env.state.pad || {};
+  for (var k in old) m[k] = old[k];
+  m[guestExe] = on;
+  env.state.pad = m;
+  if (!on) Pad.tick(guest, padSpec() || Pad.DEFAULT, null, null);
+}
+// The finger on the screen (a test drives its own).
+function padFinger(env) {
+  return env._fakeFinger !== undefined ? env._fakeFinger : fingerDown(env);
+}
+// Whether the pad reads every finger (env.touches), not the kernel's one.
+function padMulti(env) {
+  return env._fakeFingers !== undefined || (env._fakeFinger === undefined && typeof env.touches === 'function');
+}
+// The fingers on the pad `band` (as last drawn): a test's `_fakeFingers`
+// (env.touches() shaped) or `_fakeFinger`, else the host's.
+function padFingers(env, band) {
+  if (env._fakeFingers !== undefined) return Pad.fingers(band, env._fakeFingers || [], null);
+  if (!padMulti(env)) return Pad.fingers(band, null, padFinger(env));
+  return Pad.fingers(band, env.touches(), null);
+}
+// The controls for this frame over the usable `area`, placed around the
+// picture `pic` (screen rects), or null when they are hidden.
+function padBand(ctx, env, area, pic) {
+  if (!padShown(env)) return null;
+  return Pad.layout(ctx, env, padSpec() || Pad.DEFAULT, area, pic);
+}
+// What the controls should keep clear of: the fitted picture, or on the
+// desktop the program's main window.
+function padPicture(v) {
+  if (!v.desktop) return { x: v.x, y: v.y, w: v.w, h: v.h };
+  var m = guest.mainWindow();
+  return m ? { x: v.x + m.x * v.s, y: v.y + m.y * v.s, w: m.w * v.s, h: m.h * v.s } : null;
 }
 
 function boot(env, exe, L) {
@@ -150,7 +237,14 @@ function boot(env, exe, L) {
       importStats: !!(env.params && env.params.importStats),
       uop: !(app && app.uop === false),
       win16Modules: app && app.win16Modules || null,
+      registry: app ? loadRegistry(env, app) : null,
+      colorDepth: app && app.colorDepth,
+      environment: app && app.environment || null,
+      onRegistry: function () { regDirty = regDirty || Date.now(); },
       native: env.wine,
+      audioOut: audioOut(env),
+      audioOff: !!(env.params && env.params.audio === '0'),
+      audioCapture: env.params && +env.params.audioCapture || 0,
       instantiate: function (imports) { return env.wine.instantiate(imports); },
       destroy: function () { env.wine.destroy(); },
       blit: env.wine.blit, fill: env.wine.fill,
@@ -169,7 +263,7 @@ function boot(env, exe, L) {
     var exeName = app ? app.exe.split('\\').pop().toUpperCase() : exe.toUpperCase();
     var bytes = app ? env.fs.readBytes(WineApps.localOf(app, app.exe)) : readData(env, exe);
     if (!bytes) throw new Error('cannot read ' + (app ? app.exe : DATA_DIR + '/' + exe));
-    guest.loadExe(bytes, exeName);
+    guest.loadExe(bytes, exeName, app && app.args);
     guest.booted = false;
     guest.seenWindow = 0;
     guest.perf = { t0: Date.now(), frames: 0, versions: 0, lastVersion: -1, runMs: 0, drawMs: 0, maxMs: 0 };
@@ -181,7 +275,41 @@ function boot(env, exe, L) {
   }
 }
 
+// A catalog program's registry: the installer's keys from the catalog
+// (gen-catalog.js copies the web manifest's `registry` block), then what the
+// program wrote on earlier runs (wine/apps/<id>/registry.json). Saved when
+// the program stops and at most every 5 s while it writes.
+var regDirty = 0, regApp = null;
+function regPath(app) { return DATA_DIR + '/apps/' + app.id + '/registry.json'; }
+function loadRegistry(env, app) {
+  var data = JSON.parse(JSON.stringify(app.registry || {})), saved = null;
+  try { saved = JSON.parse(env.fs.read(regPath(app)) || 'null'); } catch (e) { saved = null; }
+  if (saved) for (var k in saved) data[k] = saved[k];
+  (app.startupRegistry || []).forEach(function (r) {
+    var key = null;
+    for (var k in data) if (k.toLowerCase() === r.keyPath.toLowerCase()) key = k;
+    if (!key) data[key = r.keyPath] = { values: {} };
+    data[key].values[r.valueName] = { type: r.type, data: r.data };
+  });
+  regApp = app; regDirty = 0;
+  return data;
+}
+function saveRegistry(env) {
+  if (!regDirty || !regApp || !guest || !guest.registry) return;
+  env.fs.write(regPath(regApp), JSON.stringify(guest.registry.own()));
+  regDirty = 0;
+}
+
 function stop(env) {
+  saveRegistry(env);
+  regApp = null;
+  // The soft keyboard belongs to one program session: the taskbar toggle
+  // turns it on, and it goes away with the program (it used to outlive it,
+  // so a stray tap on the toggle put the keyboard over every later game).
+  ui.kbd = false;
+  if (guest) Pad.tick(guest, Pad.DEFAULT, null, null);
+  Pad.reset();
+  Mouse.reset();
   if (guest) { try { guest.destroy(); } catch (e) { /* already gone */ } }
   guest = null;
   guestExe = null;
@@ -190,6 +318,7 @@ function stop(env) {
 function launch(env, exe) {
   var s = ui;
   s.startOpen = false; s.taskMenu = false; s.note = ''; s.closing = 0; s.dialog = null;
+  s.kbd = false;
   env.state.exe = exe;
   boot(env, exe, layout(env));
 }
@@ -229,25 +358,33 @@ function mb(n) { return n >= 1 << 20 ? (n / 1048576).toFixed(1) + ' MB' : Math.m
 // The guest-to-screen mapping for this frame. Desktop: the whole guest
 // desktop at zoom z. A full-screen DirectDraw window, or any program on a
 // phone, is fitted (whole multiples from 2x up, so pixels stay square).
-function viewRect(env, L, top) {
+// The web's fit (renderer.js _computeExclusivePresentationViewport, its
+// default 'nearest' mode): the picture as big as fits at any scale -- the
+// screen's width in portrait, its height in landscape -- and centred. In
+// portrait a pad that has a direction control (`band`, the controls as last
+// drawn) gets the band under the picture, at most 35% of the height
+// (_exclusiveTouchInset), and the picture centres in what is left.
+var MAX_INSET_SHARE = 0.35;
+function viewRect(env, L, top, band) {
   if (!guest) return null;
-  var rects = guest.visibleRects(), fit = null;
+  var rects = guest.visibleRects(), fit = null, exclusive = false;
   for (var i = 0; i < rects.length; i++) {
     var r = rects[i];
     if (r.dd && !r.caption && r.x <= 0 && r.y <= 0 && r.w >= 320) fit = r;
   }
   // DirectDraw exclusive wins over the geometry guess, wherever the window sits.
-  for (i = 0; i < rects.length; i++) if (rects[i].exclusive && rects[i].w >= 160) fit = rects[i];
+  for (i = 0; i < rects.length; i++) if (rects[i].exclusive && rects[i].w >= 160) { fit = rects[i]; exclusive = true; }
   if (!fit && L.phone) fit = guest.focusRect();
   if (!fit) return { x: 0, y: 0, w: L.gw * L.z, h: L.gh * L.z, s: L.z, src: { x: 0, y: 0, w: L.gw, h: L.gh }, desktop: true };
-  var areaH = (L.phone ? env.h : L.tbY) - top;
-  var inset = env.system && env.system.keyboardInset ? Math.min(areaH / 2, env.system.keyboardInset) : 0;
+  var bottom = L.phone ? env.h : L.tbY, areaH = bottom - top;
+  var inset = L.phone && env.system && env.system.keyboardInset ? Math.min(areaH / 2, env.system.keyboardInset) : 0;
+  if (!inset && band && (band.dpad || band.stick) && env.w < env.h) inset = Math.min(Math.round(areaH * MAX_INSET_SHARE), Math.max(0, bottom - band.top));
   areaH -= inset;
-  var s = Math.min(env.w / fit.w, areaH / fit.h);
-  if (s >= 2) s = Math.floor(s);
-  var w = Math.floor(fit.w * s), h = Math.floor(fit.h * s);
+  var s = Math.min(env.w / fit.w, areaH / fit.h), w, h;
+  if (env.w * fit.h <= areaH * fit.w) { w = env.w; h = Math.max(1, Math.round(w * fit.h / fit.w)); }
+  else { h = areaH; w = Math.max(1, Math.round(h * fit.w / fit.h)); }
   return { x: Math.floor((env.w - w) / 2), y: top + Math.floor((areaH - h) / 2), w: w, h: h, s: s,
-    src: { x: fit.x, y: fit.y, w: fit.w, h: fit.h } };
+    src: { x: fit.x, y: fit.y, w: fit.w, h: fit.h }, exclusive: exclusive };
 }
 
 function toGuest(v, x, y) {
@@ -301,67 +438,17 @@ function sendKey(k) {
 }
 
 // ---- pointer --------------------------------------------------------------
-// One finger is the mouse: the first drag sample is the button going down,
-// drag samples move it, a dragend / swipe / cancel lets go; a tap or hold is a
-// click where the finger was. Hosts never hand onInput a 'press' (it is
+// ./_mouse.js: the web's touch rules (trackpad or direct, per program and
+// per touch) and its drawn cursor. Hosts never hand onInput a 'press' (it is
 // render-time feedback only), and a drag carries the zone it started on in
 // `pressed`, not `hit` -- a finger that wobbled past the drag slop on the
 // close box used to be dropped whole, which is why Notepad would not close
 // on the iPad.
-var ptr = { gid: -1, down: false, button: 1, last: null };
-
-function guestPoint(env, x, y) {
-  var v = guest && guest.view;
-  if (!v) return null;
-  return toGuest(v, x, y);
+function mouseCfg(env) {
+  return Mouse.cfgOf(guestExe && WineApps.app(guestExe), env.params);
 }
-
 function pointerEvent(env, ev, s) {
-  var input = env.input || {};
-  var kind = ev.kind || input.kind;
-  var touch = (ev.touch && ev.touch.gestureId != null ? ev.touch : input.touch) || {};
-  var gid = touch.gestureId != null ? touch.gestureId : -2;
-  var drag = ev.drag || input.drag || {};
-  var mine = ptr.down && ptr.gid === gid;
-  var p;
-  if (kind === 'drag' || kind === 'dragend') {
-    if (!mine) {
-      if ((ev.pressed || input.pressed || input.hit) !== 'wine_win') return false;
-      p = guestPoint(env, drag.startX, drag.startY);
-      if (!p) return false;
-      ptr.gid = gid; ptr.down = true; ptr.button = s.rclick ? 2 : 1; s.rclick = false;
-      guest.pointerDown(p.x, p.y, ptr.button);
-    }
-    p = guestPoint(env, drag.x, drag.y);
-    guest.pointerMove(p.x, p.y);
-    ptr.last = p;
-    if (kind === 'dragend' || drag.ended) { guest.pointerUp(p.x, p.y, ptr.button); ptr.down = false; }
-    return true;
-  }
-  if (kind === 'swipe' || kind === 'cancel') {
-    // A fast flick ends as a swipe instead of a dragend; a cancel (second
-    // finger, route change) revokes the press. Either way, let go.
-    if (!mine) return false;
-    p = guestPoint(env, touch.x, touch.y) || ptr.last;
-    guest.pointerUp(p.x, p.y, ptr.button);
-    ptr.down = false;
-    return true;
-  }
-  if (kind === 'tap' || kind === 'hold') {
-    if (input.hit !== 'wine_win' && !mine) return false;
-    p = guestPoint(env, touch.x, touch.y) || ptr.last;
-    if (!p) return false;
-    if (!mine) {
-      // A hold is the right button (the touch way to a context menu), so is
-      // any tap after the R toggle.
-      ptr.button = s.rclick || kind === 'hold' ? 2 : 1; s.rclick = false;
-      guest.pointerDown(p.x, p.y, ptr.button);
-    }
-    guest.pointerUp(p.x, p.y, ptr.button);
-    ptr.down = false; ptr.gid = gid;
-    return true;
-  }
-  return false;
+  return Mouse.input(guest, mouseCfg(env), guest.view, ev, env.input || {}, s, padFinger(env));
 }
 
 // ---- drawing --------------------------------------------------------------
@@ -499,7 +586,8 @@ function drawTaskbar(ctx, env, L, s) {
   var now = new Date();
   var clock = pad2(now.getHours()) + ':' + pad2(now.getMinutes());
   var cw = ctx.measureText(clock).width + 16 * z;
-  var trayW = cw + 2 * bh + (s.showFps && guest ? 116 * z : 0);
+  var padBtn = !!guest;
+  var trayW = cw + (padBtn ? 3 : 2) * bh + (s.showFps && guest ? 116 * z : 0);
   var tx = env.w - pad - trayW;
   ctx.setColor(SHADOW); ctx.fillRect(tx, by, trayW, z); ctx.fillRect(tx, by, z, bh);
   ctx.setColor(HILITE); ctx.fillRect(tx, by + bh - z, trayW, z); ctx.fillRect(tx + trayW - z, by, z, bh);
@@ -517,9 +605,20 @@ function drawTaskbar(ctx, env, L, s) {
   ctx.fillText('R', rx + (bh - 2 * z) / 2, by + (bh - fpx) / 2);
   env.hitZone(rx, by, bh, bh, 'wine_rclick');
   ctx.setTextAlign('left');
-  if (s.showFps && guest && guest.perf.fps != null) {
-    ctx.fillText(guest.perf.fps + ' fps ' + guest.perf.avgMs + 'ms', rx + bh + 4 * z, by + (bh - fpx) / 2);
+  var fx = rx + bh;
+  if (padBtn) {
+    var shown = padShown(env);
+    bevel(ctx, fx, by + z, bh - 2 * z, bh - 2 * z, z, shown);
+    var gs = Math.round(bh * 0.45);
+    Pad.glyph(ctx, fx + (bh - 2 * z - gs) / 2 + (shown ? z : 0), by + z + (bh - 2 * z - gs) / 2 + (shown ? z : 0), gs);
+    env.hitZone(fx, by, bh, bh, 'wine_pad');
+    fx += bh;
   }
+  if (s.showFps && guest && guest.perf.fps != null) {
+    ctx.setColor('#000000');
+    ctx.fillText(guest.perf.fps + ' fps ' + guest.perf.avgMs + 'ms', fx + 4 * z, by + (bh - fpx) / 2);
+  }
+  if (guest && guest.perf.stat && env.params && env.params.stats) env.hitZone(0, 0, 1, 1, guest.perf.stat.slice(0, 127));
   // The running program
   if (guest && guestExe) {
     var bx = pad + sw + 4 * z, bw = Math.min(160 * z, tx - bx - 4 * z);
@@ -554,6 +653,36 @@ function drawTaskMenu(ctx, env, L, s) {
     ctx.fillText(TASK_MENU[i][1], x + 20 * z, iy + (rowH - fpx) / 2, w - 24 * z);
     if (!off || id === 'wine_tm_close') env.hitZone(x + 3 * z, iy, w - 6 * z, rowH, id);
   }
+}
+
+// The way out of a full-screen game, which covers the taskbar's corner of
+// the user's attention and has no title bar: the web's #page-fullscreen-exit
+// chip (index.html), a 40 px translucent circle with a ✕ at the top right,
+// 16 px below the safe area and 18 px in (8 px each in landscape), in the
+// controls' colours, its touch target grown to 56 px (8 px around) because
+// it is the only way out on a touch screen. The web ends the app on the
+// spot; here the program is asked first (closeProgram), as from the
+// taskbar, and ended if it has not gone in CLOSE_GRACE_MS.
+function drawCloseChip(ctx, env, finger) {
+  var u = env.scale || 1, scr = env.screen || {};
+  var d = Math.round(40 * u), slop = Math.round(8 * u);
+  var land = env.w > env.h;
+  var x = env.w - (scr.safeInsetRight || 0) - Math.round((land ? 8 : 18) * u) - d;
+  var y = (scr.safeInsetTop || 0) + Math.round((land ? 8 : 16) * u);
+  var on = !!(finger && finger.hit === 'wine_close');
+  ctx.setAntialias(true);
+  ctx.setColor(on ? '#ffffff' : '#12141a'); ctx.setAlpha(0.28);
+  ctx.fillCircle(x + d / 2, y + d / 2, d / 2);
+  ctx.setColor('#dcdcd7'); ctx.setAlpha(0.16); ctx.setLineWidth(Math.max(1, Math.round(u)));
+  ctx.drawCircle(x + d / 2, y + d / 2, d / 2 - 0.5);
+  var a = Math.round(5 * u), cx = x + d / 2, cy = y + d / 2;
+  ctx.setLineWidth(Math.max(2, Math.round(2 * u))); ctx.setLineCap('round');
+  ctx.setColor('#000000'); ctx.setAlpha(0.4);
+  ctx.drawLine(cx - a, cy - a + u, cx + a, cy + a + u); ctx.drawLine(cx + a, cy - a + u, cx - a, cy + a + u);
+  ctx.setColor('#dcdcd7'); ctx.setAlpha(0.72);
+  ctx.drawLine(cx - a, cy - a, cx + a, cy + a); ctx.drawLine(cx + a, cy - a, cx - a, cy + a);
+  ctx.setLineCap('butt'); ctx.setLineWidth(1); ctx.setAlpha(1); ctx.setAntialias(false);
+  env.hitZone(x - slop, y - slop, d + 2 * slop, d + 2 * slop, 'wine_close');
 }
 
 // Ask the program to close the way Win98 does (WM_SYSCOMMAND SC_CLOSE on its
@@ -673,9 +802,11 @@ function drawDialog(ctx, env, L) {
   }
 }
 
-function drawGuest(ctx, env, L, v) {
+function drawGuest(ctx, env, L, v, surface) {
   var frame = guest.compose();
-  ctx.setImageSmoothing(v.s < 2 && v.s !== Math.floor(v.s));
+  // Nearest pixel, the web's default; a picture shrunk below 1:1 (a phone)
+  // is filtered so text stays legible.
+  ctx.setImageSmoothing(v.s < 1);
   if (v.desktop) {
     // Copy just the windows over our own desktop, bottom to top.
     var rects = guest.visibleRects();
@@ -686,7 +817,10 @@ function drawGuest(ctx, env, L, v) {
     }
   } else {
     ctx.drawImage(frame, v.src.x, v.src.y, v.src.w, v.src.h, v.x, v.y, v.w, v.h);
-    env.hitZone(v.x, v.y, v.w, v.h, 'wine_win');
+    // As a trackpad the whole screen around the picture is the pad (the
+    // web's canvas covers it).
+    if (surface) env.hitZone(surface.x, surface.y, surface.w, surface.h, 'wine_win');
+    else env.hitZone(v.x, v.y, v.w, v.h, 'wine_win');
   }
 }
 
@@ -694,7 +828,11 @@ function runGuest(env) {
   var ink = isInk(env);
   // VSYNC: leave room for compose + present inside a 30 Hz tick (iOS display
   // link); a 20 ms slice made the iPad skip every other tick (15 fps).
-  var budget = ink ? 250 : 12;
+  // While a sound plays the guest gets 24 ms (param `slice`): Winamp decoding
+  // MP3 on the A142 left gaps in ~40% of 20 ms blocks at 12 and 16 ms (it did
+  // not queue its next waveOut buffer in time) and none from 20 ms up.
+  // Gapless sound is worth the frames.
+  var budget = ink ? 250 : (guest.audio && guest.audio.playing() ? +(env.params && env.params.slice) || 24 : 12);
   if (!guest.booted) {
     budget = (env.params && +env.params.bootMs) || 300;
     guest.booted = true;
@@ -710,7 +848,9 @@ function runGuest(env) {
     env.log('[wine] guest fault: ' + guestErr);
     guest.fatal = guestErr;
   }
+  if (guest.audio) guest.audio.pump();
   guest.perf.runMs += Date.now() - t0;
+  if (regDirty && Date.now() - regDirty > 5000) saveRegistry(env);
 }
 
 // Frame accounting: fps is guest frames that changed per second (what the
@@ -729,12 +869,32 @@ function account(env, t0) {
       ' guest-ms avg=' + (p.runMs / p.frames).toFixed(1);
     var gs = guest && guest.stats;
     if (gs && gs.ms) line += ' kblocks/s=' + Math.round(gs.blocks / gs.ms);
+    var as = guest.audio && guest.audio.active() ? guest.audio.stats() : null;
+    if (as) {
+      line += ' audio=' + as.out + ' voices=' + as.live + '/' + as.voices + ' lead-ms=' + as.leadMs +
+        ' mix-ms/block=' + as.mixMsPerBlock + ' max=' + as.mixMaxMs + ' underruns=' + as.underruns + ' starved=' + as.starved +
+        ' frames=' + as.frames + (as.writeErrors ? ' write-errors=' + as.writeErrors : '');
+      guest.audio.resetStats();
+    }
+    p.audio = as;
+    // The same numbers, short, for a device test to read (stats=1 puts them
+    // in a 1x1 hit zone id: XCUITest sees zones as buttons by id; 128 chars).
+    p.stat = 'wine_stat:fps=' + p.fps + ' ms=' + p.avgMs + (as ? ' audio=' + as.out + ' v=' + as.live + '/' + as.voices +
+      ' lead=' + as.leadMs + ' mix=' + as.mixMsPerBlock + ' max=' + as.mixMaxMs + ' ur=' + as.underruns + ' fr=' + as.frames +
+      ' wom=' + guest.audio.counts.womDone + ' ds=' + guest.audio.counts.plays : guest.audio ? ' audio=idle' : ' audio=off');
     if (guest && guest.importCounts) {
       var ic = guest.importCounts, top = Object.keys(ic).sort(function (x, y) { return ic[y] - ic[x]; }).slice(0, 12);
       line += ' imports/s:' + top.map(function (k) { return ' ' + k + '=' + Math.round(ic[k] * 1000 / span); }).join('');
       guest.importCounts = {};
     }
-    if (env.params && env.params.stats) env.log(line);
+    if (env.params && env.params.stats) {
+      env.log(line);
+      // Also kept in data/wine/perf.log (the last 60 lines), for a device
+      // run read back without a debugger.
+      var old = (env.fs.read(DATA_DIR + '/perf.log') || '').split('\n').filter(Boolean).slice(-59);
+      old.push(new Date().toISOString() + ' ' + (env.params.audio === '0' ? 'audio=0 ' : '') + line);
+      env.fs.write(DATA_DIR + '/perf.log', old.join('\n') + '\n');
+    }
     p.last = line;
     p.t0 = now; p.frames = 0; p.versions = 0; p.drawMs = 0; p.runMs = 0; p.maxMs = 0;
   }
@@ -747,6 +907,7 @@ module.exports = {
     initState(env, { exe: null });
     if (!env.wine) return;
     if (env.params && env.params.stats) ui.showFps = true;
+    if (!guest) ui.kbd = false;
     exeCache = null;
     var id = env.params && env.params.app;
     if (id && WineApps.app(id) && (!guest || guestExe !== id)) { openApp(env, id); return; }
@@ -785,8 +946,9 @@ module.exports = {
         if (hit.indexOf('wine_open_') === 0) { launch(env, hit.slice('wine_open_'.length)); return claimed(); }
         if (hit === 'wine_start') { s.startOpen = !s.startOpen; return claimed(); }
         if (hit === 'wine_shutdown') { s.startOpen = false; stop(env); env.state.exe = null; env.back(); return claimed(); }
-        if (hit === 'wine_kbd') { s.kbd = !s.kbd; if (!s.kbd && env.hideKeyboard) env.hideKeyboard(); return claimed(); }
+        if (hit === 'wine_kbd') { s.kbd = !s.kbd; s.kbdSeen = false; if (!s.kbd && env.hideKeyboard) env.hideKeyboard(); return claimed(); }
         if (hit === 'wine_rclick') { s.rclick = !s.rclick; return claimed(); }
+        if (hit === 'wine_pad') { if (guest) padToggle(env); return claimed(); }
         if (hit === 'wine_clock') { s.showFps = !s.showFps; return claimed(); }
         if (hit === 'wine_task') {
           s.startOpen = false;
@@ -799,6 +961,7 @@ module.exports = {
           return claimed();
         }
         if (hit === 'wine_tm_close') { s.taskMenu = false; closeProgram(env); return claimed(); }
+        if (hit === 'wine_close') { s.startOpen = false; s.taskMenu = false; closeProgram(env); return claimed(); }
         if (hit === 'wine_tm_min' || hit === 'wine_tm_restore') {
           s.taskMenu = false;
           var mw = guest && guest.mainWindow();
@@ -810,6 +973,7 @@ module.exports = {
       if (kind === 'hold' && hit === 'wine_task') { s.startOpen = false; s.taskMenu = true; return claimed(); }
       if (!guest) return false;
       if ((s.startOpen || s.taskMenu) && kind === 'tap') { s.startOpen = false; s.taskMenu = false; return claimed(); }
+      if (Pad.input(guest, padSpec() || Pad.DEFAULT, s.padBand, ev, input, padFinger(env), padMulti(env))) return claimed();
       if (pointerEvent(env, ev, s)) return claimed();
       var k = kind === 'key' || input.key || (hit.indexOf('kbd:') === 0) ? keyOf(input) : null;
       if (k && sendKey(k)) return claimed();
@@ -825,9 +989,15 @@ module.exports = {
     var t0 = Date.now();
     var s = ui;
     var L = layout(env);
+    // The controls as last drawn: what the finger is on now.
+    var band = guest && padShown(env) ? s.padBand : null;
     if (guest) {
+      // Keys the pad holds, repeats or lets go reach the guest before its slice.
+      Pad.tick(guest, padSpec() || Pad.DEFAULT, band, band ? padFingers(env, band) : null);
+      Mouse.tick(guest, mouseCfg(env), guest.view, padFinger(env), env.scale || 1);
       runGuest(env);
-      guest.placeWindows(L.phone ? 0 : 80);
+      // A new window opens above the controls when there is room.
+      guest.placeWindows(L.phone ? 0 : 80, band ? Math.floor(band.top / L.z) : 0);
       // Closing the program (ExitProcess), or its last window going away
       // (destroyed, not minimised), brings the desktop back.
       if (guest.mainWindow()) guest.seenWindow = Date.now();
@@ -837,6 +1007,15 @@ module.exports = {
         endProgram(env, label(guestExe) + ' did not close; ended it');
       }
     }
+    // env.showKeyboard is immediate-mode: the engine clears keyboardVisible
+    // at the start of every frame (engine/runtime.c), so it is asked for on
+    // each frame it should stay up, and simply not asked for to hide it.
+    // The user can also put the keyboard away with the iPad's own key: a
+    // docked keyboard that was up (inset > 0) and is gone turns the toggle
+    // off, so the next tap brings it back instead of doing nothing.
+    var kbInset = env.system && env.system.keyboardInset || 0;
+    if (s.kbd && kbInset > 0) s.kbdSeen = true;
+    else if (s.kbd && s.kbdSeen && !kbInset) s.kbd = s.kbdSeen = false;
     if (s.kbd && env.showKeyboard) env.showKeyboard('text');
 
     var single = L.phone && guest;
@@ -846,7 +1025,8 @@ module.exports = {
       ctx.setColor('#000000');
       top = drawHeader(ctx, env, windowTitle() || label(guestExe), {
         actions: [{ label: s.kbd ? 'Kbd ✓' : 'Kbd', id: 'wine_kbd' },
-          { label: s.rclick ? 'Right ✓' : 'Right', id: 'wine_rclick' }],
+          { label: s.rclick ? 'Right ✓' : 'Right', id: 'wine_rclick' },
+          { label: padShown(env) ? 'Pad ✓' : 'Pad', id: 'wine_pad' }],
       });
     } else {
       drawDesktop(ctx, env, L);
@@ -855,10 +1035,21 @@ module.exports = {
       // While a finger holds the mouse the mapping stays put: a fitted view
       // (phone) refits around a window as it moves, so the window ran away
       // from a title-bar drag.
-      var v = ptr.down && guest.view ? guest.view : viewRect(env, L, top);
+      var v = Mouse.holding() && guest.view ? guest.view : viewRect(env, L, top, s.padBand);
       guest.view = v;
+      var area = { x: 0, y: top, w: env.w, h: (single ? env.h : L.tbY) - top };
       if (!v.desktop && !single) { ctx.setColor('#000000'); ctx.fillRect(0, 0, env.w, L.tbY); }
-      drawGuest(ctx, env, L, v);
+      var mcfg = mouseCfg(env);
+      drawGuest(ctx, env, L, v, !v.desktop && Mouse.pick(guest, mcfg, v) === 'trackpad' ? area : null);
+      // The controls float over the game, translucent, in its empty margins
+      // where they fit (the web's touch-controls).
+      band = padBand(ctx, env, area, padPicture(v));
+      var finger = padFinger(env);
+      if (hostSupports(env, 'touch') || (env.params && env.params.cursor === '1')) {
+        Mouse.draw(ctx, env, guest, mcfg, v, !!band, !!(finger && finger.hit === 'wine_win'));
+      }
+      if (band) Pad.draw(ctx, env, padSpec() || Pad.DEFAULT, band);
+      if (v.exclusive && !single) drawCloseChip(ctx, env, finger);
       var mw = guest.mainWindow();
       if (single && mw && mw.minimized) {
         // No taskbar on a phone: the minimised program waits behind a button.
@@ -880,6 +1071,7 @@ module.exports = {
       drawTaskbar(ctx, env, L, s);
     }
     if (s.dialog) drawDialog(ctx, env, L);
+    s.padBand = guest ? band : null;
     if (guest) {
       account(env, t0);
       if (!guest.fatal) env.timer(isInk(env) ? 1000 : 16);

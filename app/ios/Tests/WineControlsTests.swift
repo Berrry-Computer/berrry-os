@@ -1,0 +1,337 @@
+import XCTest
+
+// The wine app's on-screen game pad (apps/tools/wine@full/_controls.js) on a
+// real touch screen: Berrry hit zones are accessibility buttons named by their
+// id, so the test taps New game and holds the right arrow like a finger.
+// Needs a BERRRY_WINE=1 build and Rodent's Revenge already fetched into the
+// app's data (open it once from the Windows launcher): BERRRY_TEST_RUN is not
+// a UUID here, so the run uses the installed app's own data, not a fresh one.
+final class WineControlsTests: XCTestCase {
+    private func open(_ id: String, _ extra: String = "&controls=1") -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = "wine"
+        app.launchEnvironment["BERRRY_BUNDLED_WIDGETS"] = "1"
+        app.launchEnvironment["BERRRY_TEST_OPEN"] = "berrry://app.wine@full?app=\(id)\(extra)"
+        app.launch()
+        return app
+    }
+
+    // The pixels of `rect` (points) in a fresh screenshot.
+    private func pixels(_ rect: CGRect) -> Data {
+        let image = XCUIScreen.main.screenshot().image
+        let s = image.scale
+        let px = CGRect(x: rect.minX * s, y: rect.minY * s, width: rect.width * s, height: rect.height * s).integral
+        guard let cg = image.cgImage?.cropping(to: px),
+              let data = cg.dataProvider?.data as Data? else { return Data() }
+        return data
+    }
+
+    private func attach(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name; shot.lifetime = .keepAlways; add(shot)
+    }
+
+    // Rodent's Revenge: New game (F2), then a finger held still on the right
+    // arrow. The arrows are keystrokes that repeat while held, so the mouse
+    // walks right and pushes the row of blocks. The middle of the board is
+    // block field the cats cannot reach until blocks move, so it is still
+    // while idle and changes only when the mouse does.
+    func testRodentArrowPadMovesTheBlocks() {
+        let app = open("wep16_rodent")
+        let right = app.buttons["wine_pad_right"], newGame = app.buttons["wine_pad_b0"]
+        XCTAssertTrue(right.waitForExistence(timeout: 60), "no on-screen pad")
+        XCTAssertTrue(newGame.exists)
+        let window = app.buttons["wine_win"].firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 30), "no Rodent window")
+        Thread.sleep(forTimeInterval: 3)
+        attach("Rodent with the pad")
+        newGame.tap()
+        Thread.sleep(forTimeInterval: 3)
+        let f = window.frame
+        let middle = CGRect(x: f.minX + f.width * 0.35, y: f.minY + f.height * 0.45,
+                            width: f.width * 0.3, height: f.height * 0.3)
+        let idle0 = pixels(middle)
+        Thread.sleep(forTimeInterval: 1.5)
+        let idle1 = pixels(middle)
+        attach("Rodent new game")
+        XCTAssertFalse(idle0.isEmpty)
+        XCTAssertEqual(idle0, idle1, "the middle of the board moved by itself")
+        right.press(forDuration: 1.5)
+        Thread.sleep(forTimeInterval: 1)
+        let moved = pixels(middle)
+        attach("Rodent after holding Right 1.5 s")
+        XCTAssertNotEqual(moved, idle1, "holding the right arrow did not move the mouse")
+        // Let go means let go: nothing keeps walking.
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(pixels(middle), moved, "the mouse kept moving after the finger lifted")
+        // The Pad toggle hides the controls and brings them back.
+        app.buttons["wine_pad"].tap()
+        XCTAssertTrue(right.waitForNonExistence(timeout: 5))
+        app.buttons["wine_pad"].tap()
+        XCTAssertTrue(right.waitForExistence(timeout: 5))
+    }
+
+    // DX-Ball: the web's mouse stick (the cursor's speed follows the tilt,
+    // so the paddle moves) and Launch (the left button: past the title
+    // screen). One finger at a time here: XCUITest cannot hold two; the
+    // two-finger case is the Mac test pad.blobby.two and touch.mjs two on
+    // Android. Needs DX-Ball fetched.
+    func testDXBallMouseStickAndLaunch() {
+        let app = open("dxball")
+        let stick = app.buttons["wine_pad_stick"], launch = app.buttons["wine_pad_b0"]
+        XCTAssertTrue(stick.waitForExistence(timeout: 60), "no mouse stick")
+        XCTAssertTrue(launch.exists)
+        Thread.sleep(forTimeInterval: 8)
+        attach("DX-Ball with the stick")
+        for _ in 0..<3 { launch.tap(); Thread.sleep(forTimeInterval: 2) }
+        attach("DX-Ball after Launch")
+        let window = app.buttons["wine_win"].firstMatch
+        let f = window.exists ? window.frame : app.frame
+        let paddle = CGRect(x: f.minX, y: f.minY + f.height * 0.8, width: f.width, height: f.height * 0.2)
+        let before = pixels(paddle)
+        let mid = stick.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        mid.press(forDuration: 0.05, thenDragTo: stick.coordinate(withNormalizedOffset: CGVector(dx: 1.0, dy: 0.5)),
+                  withVelocity: .slow, thenHoldForDuration: 1.5)
+        Thread.sleep(forTimeInterval: 0.5)
+        attach("DX-Ball after the stick held right")
+        XCTAssertNotEqual(pixels(paddle), before, "holding the stick right did not move the paddle")
+    }
+
+    // The mouse as a trackpad (apps/tools/wine@full/_mouse.js, the web's touch
+    // rules), forced onto Minesweeper with ?mouse=trackpad. On the iPad desktop
+    // one guest pixel is one point (2x zoom on a 2x screen), so a drag of N
+    // points moves the cursor N guest pixels. A big drag up-left parks the
+    // cursor at the desktop's corner, measured drags put it on the board's
+    // middle, and a long press on cell 0,0 right-clicks THERE: a flag goes
+    // up (the mine counter drops) while cell 0,0 under the finger stays as it
+    // was. Then the cursor moves two cells on and a tap on cell 0,0 opens a
+    // cell under the cursor, not cell 0,0 (the attachments show where). Needs Minesweeper fetched (open it once from the launcher).
+    func testTrackpadDragMovesTheCursorAndClicksWhereItIs() {
+        let app = open("winmine_wep", "&mouse=trackpad")
+        let window = app.buttons["wine_win"].firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 60), "no Minesweeper window")
+        Thread.sleep(forTimeInterval: 3)
+        let f = window.frame
+        // Screen points -> app coordinates (frames are in screen points; the
+        // app's own top-left is guest 0,0 on the desktop).
+        let origin = app.frame.origin
+        func at(_ p: CGPoint) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: p.x - origin.x, dy: p.y - origin.y))
+        }
+        // Minesweeper's cells are 16 px from (15, 95) in its window.
+        func cellCentre(_ i: CGFloat, _ j: CGFloat) -> CGPoint {
+            CGPoint(x: f.minX + 15 + 8 + 16 * i, y: f.minY + 95 + 8 + 16 * j)
+        }
+        func cell(_ i: CGFloat, _ j: CGFloat) -> CGRect {
+            let c = cellCentre(i, j)
+            return CGRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12)
+        }
+        func drag(from p: CGPoint, to q: CGPoint) {
+            at(p).press(forDuration: 0.05, thenDragTo: at(q))
+            Thread.sleep(forTimeInterval: 0.7)   // past the 400 ms tap-and-drag window
+        }
+        let start = CGPoint(x: f.maxX - 10, y: f.maxY - 10)
+        let far = cellCentre(0, 0)
+        // Park the cursor in the desktop's top-left corner (it stops there).
+        let corner = CGPoint(x: origin.x + 4, y: origin.y + 4)
+        for _ in 0..<4 { drag(from: start, to: corner) }
+        attach("Minesweeper, cursor parked")
+        // Two drags, from the window's corner (a drag must start on the
+        // program), that add up to the cell's guest position (1 point = 1 px).
+        let target = cellCentre(4, 4)
+        let half = CGVector(dx: (target.x - origin.x) / 2, dy: (target.y - origin.y) / 2)
+        let a = CGPoint(x: f.minX + 10, y: f.minY + 10)
+        for _ in 0..<2 { drag(from: a, to: CGPoint(x: a.x + half.dx, y: a.y + half.dy)) }
+        attach("Minesweeper, cursor on cell 4,4")
+        // The app's content may start below the status bar, so the cursor
+        // lands near cell 4,4, not on it: the checks below only need it to be
+        // somewhere other than the finger. Window-relative crops are exact.
+        let counter = CGRect(x: f.minX + 18, y: f.minY + 55, width: 40, height: 25)
+        let board = CGRect(x: f.minX + 15, y: f.minY + 95 + 32, width: 144, height: 112)
+        let c00 = pixels(cell(0, 0)), mines = pixels(counter)
+        // Long press on cell 0,0: a right click at the cursor.
+        at(far).press(forDuration: 1.0)
+        Thread.sleep(forTimeInterval: 1)
+        attach("Minesweeper, long press on 0,0 flags 4,4")
+        XCTAssertNotEqual(pixels(counter), mines, "the long press placed no flag (mine counter unchanged)")
+        XCTAssertEqual(pixels(cell(0, 0)), c00, "the right click landed under the finger")
+        // Two cells on, then a tap on cell 0,0: a left click at the cursor.
+        drag(from: CGPoint(x: start.x - 40, y: start.y - 40), to: CGPoint(x: start.x - 8, y: start.y - 8))
+        let b0 = pixels(board)
+        at(far).tap()
+        Thread.sleep(forTimeInterval: 1)
+        attach("Minesweeper, tap on 0,0 opens 6,6")
+        XCTAssertNotEqual(pixels(board), b0, "the tap opened nothing at the cursor")
+        XCTAssertEqual(pixels(cell(0, 0)), c00, "the tap clicked under the finger")
+    }
+
+    // A full-screen DirectDraw game: no soft keyboard unless the taskbar
+    // toggle asks for one in this session, and the web's close chip (a ✕ at
+    // the top right, apps/tools/wine@full drawCloseChip) brings the desktop
+    // back. Needs Moorhuhn fetched (open it once from the launcher).
+    func testFullscreenGameHasNoKeyboardAndTheCloseChipQuits() {
+        let app = open("moorhuhn", "")
+        // A plain tap() asks AX to scroll the element into view first, which
+        // a canvas hit zone cannot do; tap its middle instead.
+        func press(_ e: XCUIElement) { e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        let chip = app.buttons["wine_close"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 60), "no close chip over Moorhuhn")
+        Thread.sleep(forTimeInterval: 2)
+        attach("Moorhuhn with the close chip")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "a soft keyboard is up over the game")
+        XCTAssertGreaterThanOrEqual(chip.frame.width, 44, "close target under 44 pt")
+        // The taskbar toggle brings the keyboard up and takes it down.
+        let kbd = app.buttons["wine_kbd"]
+        XCTAssertTrue(kbd.exists)
+        press(kbd)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "the toggle did not show the keyboard")
+        attach("Moorhuhn, keyboard toggled on")
+        press(kbd)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "the toggle did not hide the keyboard")
+        // On again, then close: the keyboard goes with the program.
+        press(kbd)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        press(chip)
+        let icon = app.buttons["wine_app_moorhuhn"]
+        XCTAssertTrue(icon.waitForExistence(timeout: 15), "the desktop did not come back")
+        XCTAssertTrue(chip.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "the keyboard outlived the program")
+        attach("Desktop after the close chip")
+        // Relaunch from the desktop: still no keyboard.
+        press(icon)
+        XCTAssertTrue(chip.waitForExistence(timeout: 60), "Moorhuhn did not relaunch")
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "a soft keyboard came back on relaunch")
+        attach("Moorhuhn relaunched")
+        press(chip)
+        XCTAssertTrue(icon.waitForExistence(timeout: 15))
+    }
+
+    // Sound (lib/_wine_audio.js). With stats=1 the app appends its perf line
+    // every 2 s to wine/perf.log in its data (fps, audio=pcm|clock, voices,
+    // lead, mix ms per 20 ms block, underruns, env.pcm frames played); read it
+    // back with `xcrun devicectl device copy from`. audio=0 keeps the old
+    // stubs: the before of the before/after fps.
+    private var statLines: [String] = []
+
+    // Every 2 s for `seconds`: the app's stat zone (wine_stat:fps=.. audio=..).
+    private func sample(_ app: XCUIApplication, _ tag: String, seconds: Double) {
+        let stat = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'wine_stat:'"))
+        var last = ""
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            Thread.sleep(forTimeInterval: 2)
+            let e = stat.firstMatch
+            if e.exists, e.identifier != last {
+                last = e.identifier
+                let line = tag + " " + last
+                statLines.append(line)
+                print("[audio] " + line)
+            }
+        }
+    }
+
+    private func attachStats(_ name: String) {
+        let a = XCTAttachment(string: statLines.joined(separator: "\n"))
+        a.name = name; a.lifetime = .keepAlways; add(a)
+    }
+
+    private func run(_ id: String, _ extra: String, seconds: Double, shot: String) {
+        let app = open(id, "&stats=1" + extra)
+        XCTAssertTrue(app.buttons["wine_win"].firstMatch.waitForExistence(timeout: 120), "no \(id) window")
+        sample(app, id + (extra.isEmpty ? "" : " " + extra), seconds: seconds)
+        attach(shot)
+        app.terminate()
+    }
+
+    func testGameSoundBeforeAndAfter() {
+        run("moorhuhn", "&audio=0", seconds: 20, shot: "Moorhuhn, audio=0")
+        run("moorhuhn", "", seconds: 20, shot: "Moorhuhn with sound")
+        run("diablo_shareware", "&audio=0", seconds: 30, shot: "Diablo, audio=0")
+        run("diablo_shareware", "", seconds: 30, shot: "Diablo with sound")
+        attachStats("stats")
+    }
+
+    // Winamp plays C:\DEMO.MP3 through out_wave.dll (waveOut): close the
+    // first-run Setup dialog with its close box, then press Play on the
+    // classic skin (guest 50,97 in the 275x116 main window).
+    func testWinampPlaysTheDemo() {
+        let app = open("winamp", "&stats=1")
+        let wins = app.buttons.matching(identifier: "wine_win")
+        XCTAssertTrue(wins.firstMatch.waitForExistence(timeout: 120), "no Winamp window")
+        Thread.sleep(forTimeInterval: 3)
+        let origin = app.frame.origin
+        func tap(_ x: CGFloat, _ y: CGFloat) {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x - origin.x, dy: y - origin.y)).tap()
+        }
+        // A window by its guest size (the zone is the window at the desktop zoom).
+        func window(_ w: CGFloat, _ h: CGFloat) -> CGRect? {
+            for e in wins.allElementsBoundByIndex {
+                let f = e.frame
+                if f.height > 0 && abs(f.width / f.height - w / h) < 0.1 { return f }
+            }
+            return nil
+        }
+        attach("Winamp started")
+        print("[audio] winamp windows: " + wins.allElementsBoundByIndex.map { "\($0.frame)" }.joined(separator: " "))
+        // The Setup dialog may sit partly off the left edge: size it by its
+        // height and find the close box from its right edge.
+        for e in wins.allElementsBoundByIndex {
+            let d = e.frame
+            guard d.height > 0, abs(d.width / d.height - 275.0 / 116.0) > 0.1 else { continue }
+            let k = d.height / 200
+            tap(d.maxX - 14 * k, d.minY + 12 * k)
+            Thread.sleep(forTimeInterval: 2)
+            if wins.allElementsBoundByIndex.contains(where: { $0.frame == d }) {
+                // Still up: Escape is the dialog's IDCANCEL.
+                tap(d.midX, d.midY)
+                app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+                Thread.sleep(forTimeInterval: 2)
+            }
+            break
+        }
+        print("[audio] winamp windows after setup: " + wins.allElementsBoundByIndex.map { "\($0.frame)" }.joined(separator: " "))
+        attach("Winamp setup closed")
+        guard let m = window(275, 116) else { XCTFail("no Winamp main window"); return }
+        let k = m.width / 275
+        tap(m.minX + 50 * k, m.minY + 97 * k)
+        sample(app, "winamp", seconds: 12)
+        attach("Winamp playing")
+        attachStats("stats")
+        app.terminate()
+    }
+
+    // Every catalog program on the iPad: open it (fetching when missing,
+    // pressing the download dialog's Go), wait for its window, give it time to
+    // draw, screenshot. WINE_SWEEP="id id ..." (TEST_RUNNER_WINE_SWEEP to
+    // xcodebuild) narrows the list. The screenshots are the evidence; a
+    // program with no window in time is a failure.
+    func testSweepEveryCatalogApp() {
+        let all = """
+        screensavers notepad calc mspaint98 wordpad regedit taskman sndrec32_98 freecell sol cruel golf \
+        pegged snake wep16_rodent wep16_jezzball taipei tictac reversi winmine_wep ski32 pinball spider \
+        marbles bricks empipe funtris peaks pyramid fourstones cwordzap qblackjack dxball blobby_volley \
+        winamp starcraft_shareware diablo_shareware heroes2_demo rct quake2_demo quake3_demo \
+        halflife_uplink nfs2se_glide_demo nfs3_glide_demo simcity2000_demo moorhuhn hexen2_demo
+        """
+        let only = ProcessInfo.processInfo.environment["WINE_SWEEP"] ?? ""
+        let ids = (only.isEmpty ? all : only).split(whereSeparator: { " \n\\".contains($0) }).map(String.init)
+        var missing: [String] = []
+        for id in ids {
+            let app = open(id, "")
+            let go = app.buttons["wine_dlg_go"]
+            let win = app.buttons["wine_win"].firstMatch
+            let end = Date().addingTimeInterval(600)
+            while Date() < end && !win.exists {
+                if go.exists { go.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+                Thread.sleep(forTimeInterval: 2)
+            }
+            // RollerCoaster Tycoon reads its data for most of a minute first.
+            if win.exists { Thread.sleep(forTimeInterval: id == "rct" ? 75 : 12) } else { missing.append(id) }
+            attach("sweep " + id + (win.exists ? "" : " (no window)"))
+            app.terminate()
+        }
+        XCTAssertTrue(missing.isEmpty, "no window: " + missing.joined(separator: " "))
+    }
+}

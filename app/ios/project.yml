@@ -285,6 +285,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.berrry.os.uitests
         GENERATE_INFOPLIST_FILE: YES
+        # The UI-test runner is its own process: it must not link the wine
+        # guest that a BERRRY_WINE=1 build passes to every target.
+        OTHER_LDFLAGS: ['-lSystem']
     dependencies:
       - target: Berrry
   FxProbeTests:

@@ -46,6 +46,29 @@ static JSValue js_env_cancel_timers(JSContext *ctx, JSValueConst this_val, int a
     runner(ctx)->timer_once = 0;
     return JS_UNDEFINED;
 }
+/* env.touches() -> [{id, x, y, x0, y0}], widget-local: every finger down
+ * now (see BerrryHost.touches). */
+static JSValue js_env_touches(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    const BerrryHost *host = berrry_engine_host();
+    Runner *r = runner(ctx);
+    BerrryTouch t[10];
+    int n = host->touches ? host->touches(t, 10) : 0;
+    if (n < 0) n = 0;
+    if (n > 10) n = 10;
+    JSValue arr = JS_NewArray(ctx);
+    for (int i = 0; i < n; i++) {
+        JSValue o = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, o, "id", JS_NewInt32(ctx, t[i].id));
+        JS_SetPropertyStr(ctx, o, "x", JS_NewInt32(ctx, t[i].x - r->draw_offset_x));
+        JS_SetPropertyStr(ctx, o, "y", JS_NewInt32(ctx, t[i].y - r->draw_offset_y));
+        JS_SetPropertyStr(ctx, o, "x0", JS_NewInt32(ctx, t[i].x0 - r->draw_offset_x));
+        JS_SetPropertyStr(ctx, o, "y0", JS_NewInt32(ctx, t[i].y0 - r->draw_offset_y));
+        JS_SetPropertyUint32(ctx, arr, (uint32_t)i, o);
+    }
+    return arr;
+}
+
 /* Height of the host's native keyboard, or -1 when there is none and the
  * engine draws its own overlay keyboard. */
 int host_keyboard_inset(void) {
@@ -446,6 +469,8 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "fileExists", JS_NewCFunction(ctx, js_env_file_exists, "fileExists", 1));
     JS_SetPropertyStr(ctx, env, "hitZone", JS_NewCFunction(ctx, js_env_hit_zone, "hitZone", 5));
     JS_SetPropertyStr(ctx, env, "hasFocus", JS_NewCFunction(ctx, js_env_has_focus, "hasFocus", 0));
+    if (berrry_engine_host()->touches)
+        JS_SetPropertyStr(ctx, env, "touches", JS_NewCFunction(ctx, js_env_touches, "touches", 0));
     JS_SetPropertyStr(ctx, env, "back", JS_NewCFunction(ctx, js_env_back, "back", 0));
     JS_SetPropertyStr(ctx, env, "navigate", JS_NewCFunction(ctx, js_env_navigate, "navigate", 2));
     JS_SetPropertyStr(ctx, env, "close", JS_NewCFunction(ctx, js_env_close, "close", 2));

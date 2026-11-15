@@ -322,7 +322,7 @@ var __runtime = (function () {
   //             is still a tap -- fat fingers on e-ink do that constantly.
   //   dragend   anything else that moved: the end of a drag.
   var G = { down: false, x0: 0, y0: 0, t0: 0, hit: '', drag: false,
-            held: false, rx: 0, ry: 0, id: 0 };
+            held: false, rx: 0, ry: 0, x: 0, y: 0, id: 0 };
   var DIRS = ['left', 'right', 'up', 'down'];
 
   function swipeDir(dx, dy) {
@@ -339,6 +339,7 @@ var __runtime = (function () {
       G.hit = hit ? String(hit) : '';
       G.drag = false; G.held = false;
       G.rx = x; G.ry = y;
+      G.x = x; G.y = y;
       G.id++;
       return G.id;
     }
@@ -347,6 +348,7 @@ var __runtime = (function () {
       return 0;
     }
     if (!G.down) return 0;
+    G.x = x; G.y = y;
     var dx = x - G.x0, dy = y - G.y0;
     var adx = Math.abs(dx), ady = Math.abs(dy);
     var dt = t - G.t0;
@@ -585,6 +587,15 @@ var __runtime = (function () {
   return {
     touch: touch,
     gestureId: function () { return G.id; },
+    // The finger that is down right now, or null: the zone it landed on, where
+    // it is (screen pixels) and its gesture id. Read-only; for controls that
+    // act while held (a game pad: stdlib fingerDown()). No event reports a
+    // finger that has not moved yet, and press feedback is a render pulse
+    // some hosts clear before the next frame, so this is the one reliable
+    // "still held" signal.
+    finger: function () {
+      return G.down ? { hit: G.hit, x: G.x, y: G.y, x0: G.x0, y0: G.y0, t0: G.t0, id: G.id } : null;
+    },
     swipeDirName: function (i) { return DIRS[i] || ''; },
     configure: configure,
     begin: begin,
