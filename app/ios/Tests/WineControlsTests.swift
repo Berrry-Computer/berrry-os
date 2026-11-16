@@ -307,8 +307,13 @@ final class WineControlsTests: XCTestCase {
     // MIDI music (lib/_wine_midi.js + env.midi): SimCity 2000's demo plays
     // a .mid through MCI at its title. The stat zone's mid=loaded/seconds is
     // what the synth alone added. The SoundFont (32 MB) is fetched first.
-    func testSimCityPlaysMidiMusic() {
-        let app = open("simcity2000_demo", "&stats=1")
+    func testSimCityPlaysMidiMusic() { midiMusic("simcity2000_demo", "SimCity") }
+    // Heroes II: Miles (mss32.dll) through midiOut; a registry saved before
+    // there was a MIDI device has Music Volume 0, which the app drops.
+    func testHeroesPlaysMidiMusic() { midiMusic("heroes2_demo", "Heroes") }
+
+    private func midiMusic(_ id: String, _ name: String) {
+        let app = open(id, "&stats=1")
         let win = app.buttons["wine_win"].firstMatch
         let deadline = Date().addingTimeInterval(400)
         while !win.exists && Date() < deadline {
@@ -318,10 +323,10 @@ final class WineControlsTests: XCTestCase {
             }
             Thread.sleep(forTimeInterval: 2)
         }
-        attach("SimCity after launch")
-        XCTAssertTrue(win.exists, "no SimCity window")
-        sample(app, "simcity", seconds: 24)
-        attach("SimCity title with music")
+        attach(name + " after launch")
+        XCTAssertTrue(win.exists, "no \(name) window")
+        sample(app, id, seconds: 24)
+        attach(name + " with music")
         attachStats("midi stats")
         let heard = statLines.contains { l in
             guard let r = l.range(of: "mid=1/") else { return false }

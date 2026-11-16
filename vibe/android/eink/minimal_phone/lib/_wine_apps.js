@@ -85,6 +85,14 @@ function shaFinish(st, b) {   // b: the bytes after the last whole block
 function sha256(b) { return shaFinish(shaState(), b); }
 // Catalog programs that play MIDI (midiOut, midiStream or the MCI sequencer).
 var MIDI_APPS = { heroes2_demo: 1, pinball: 1, simcity2000_demo: 1, dxball: 1, marbles: 1, diablo_shareware: 1, rct: 1, empipe: 1 };
+// Registry values a program writes as "music off" when it finds no MIDI
+// device, and never turns back on by itself. Heroes II stores Music Volume 0
+// when midiOutGetNumDevs is 0 (every host before env.midi) and then plays no
+// music on any later run, device or not. Such a value saved by a host without
+// a MIDI device is dropped once one is there, so the program detects again.
+var MIDI_OFF = {
+  heroes2_demo: [['HKLM\\SOFTWARE\\New World Computing\\Heroes of Might and Magic 2 Demo\\1.0', 'Music Volume']],
+};
 
 function app(id) { return byId[id] || null; }
 function appDir(a) { return APPS + '/' + a.id; }
@@ -304,6 +312,7 @@ module.exports = {
   catalog: Catalog, app: app, apps: Catalog.apps, installed: installed, plan: plan,
   download: download, fileReader: fileReader, dlls: dlls, localOf: localOf,
   soundfontReady: soundfontReady, wantsSoundfont: wantsSoundfont, fetchSoundfont: fetchSoundfont,
+  midiOff: function (a) { return a && MIDI_OFF[a.id] || []; },
   soundfontPath: function () { return VIBE_DATA + '/' + SOUNDFONT.p; }, sha256: sha256,
   iconPath: function (a) { return DIR + '/icons/' + a.id + '.png'; },
   iconUrl: function (a) { return a.icon ? url(a.icon) : null; },

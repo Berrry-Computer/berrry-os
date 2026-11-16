@@ -1796,6 +1796,11 @@ function create(opts) {
     // The catalog's desktopColorDepth (wine-assembly host.js): 8 = an indexed
     // desktop, set before any window exists.
     if (e.set_desktop_color_depth) e.set_desktop_color_depth(opts.colorDepth === 8 ? 8 : 32);
+    // timeSetEvent callbacks on a winmm timer guest thread, started by the
+    // first timeSetEvent (the Windows model; on by default in the web's
+    // browser and test/run.js). Without it they wait for the main thread's
+    // pump or a slice boundary. opts.mmTimerThread false keeps that (A/B).
+    if (e.set_mm_timer_thread_mode && opts.mmTimerThread !== false) e.set_mm_timer_thread_mode(1);
     var staging = e.get_staging() >>> 0, cap = e.get_staging_size() >>> 0;
     if (bytes.length > cap) throw new Error('exe larger than staging (' + bytes.length + ' > ' + cap + ')');
     // Process identity first: load_pe may build argv while it resolves

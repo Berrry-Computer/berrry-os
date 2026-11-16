@@ -286,16 +286,27 @@ function boot(env, exe, L) {
 // A catalog program's registry: the installer's keys from the catalog
 // (gen-catalog.js copies the web manifest's `registry` block), then what the
 // program wrote on earlier runs (wine/apps/<id>/registry.json). Saved when
-// the program stops and at most every 5 s while it writes.
-var regDirty = 0, regApp = null;
+// the program stops and at most every 5 s while it writes. The file's
+// REG_HOST member is not a key: it says the host that saved it had a MIDI
+// device, so a "no device, music off" value (WineApps.midiOff) saved before
+// is dropped once there is one.
+var regDirty = 0, regApp = null, REG_HOST = '@host';
 function regPath(app) { return DATA_DIR + '/apps/' + app.id + '/registry.json'; }
+function lowerKey(o, name) {
+  for (var k in o) if (k.toLowerCase() === name.toLowerCase()) return k;
+  return null;
+}
 function loadRegistry(env, app) {
   var data = JSON.parse(JSON.stringify(app.registry || {})), saved = null;
   try { saved = JSON.parse(env.fs.read(regPath(app)) || 'null'); } catch (e) { saved = null; }
-  if (saved) for (var k in saved) data[k] = saved[k];
+  var host = saved && saved[REG_HOST] || {};
+  if (saved) for (var k in saved) if (k !== REG_HOST) data[k] = saved[k];
+  if (env.midi && !host.midi) WineApps.midiOff(app).forEach(function (kv) {
+    var key = lowerKey(data, kv[0]), vals = key && data[key].values, name = vals && lowerKey(vals, kv[1]);
+    if (name) { delete vals[name]; env.log('[wine] registry: ' + kv[1] + ' was saved without a MIDI device, dropped'); }
+  });
   (app.startupRegistry || []).forEach(function (r) {
-    var key = null;
-    for (var k in data) if (k.toLowerCase() === r.keyPath.toLowerCase()) key = k;
+    var key = lowerKey(data, r.keyPath);
     if (!key) data[key = r.keyPath] = { values: {} };
     data[key].values[r.valueName] = { type: r.type, data: r.data };
   });
@@ -304,7 +315,9 @@ function loadRegistry(env, app) {
 }
 function saveRegistry(env) {
   if (!regDirty || !regApp || !guest || !guest.registry) return;
-  env.fs.write(regPath(regApp), JSON.stringify(guest.registry.own()));
+  var own = guest.registry.own();
+  if (env.midi) own[REG_HOST] = { midi: 1 };
+  env.fs.write(regPath(regApp), JSON.stringify(own));
   regDirty = 0;
 }
 

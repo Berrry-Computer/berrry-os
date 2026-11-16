@@ -116,7 +116,9 @@ re-implementation (630 lines) of the subset a desktop program needs:
   RCT finds its install `Path` there), then the catalog's manifest registry
   and `startupRegistry`; what the program writes is saved per app to
   `wine/apps/<id>/registry.json` (seed keys nobody changed are left out).
-  Heroes II needs it (it opened a 0x0 window without its settings).
+  Heroes II needs it (it opened a 0x0 window without its settings). The
+  file's `@host` member is not a key: `{midi: 1}` says the host that saved it
+  had a MIDI device (see Audio, "MIDI", for why).
 - Process setup from the catalog: `args` (`set_extra_cmdline`),
   `colorDepth` 8 (`set_desktop_color_depth`, SimCity 2000's "256 colors"),
   `environment` (`set_process_environment_a`).
@@ -749,7 +751,7 @@ drag holds the left button; without the override it is direct (the cursor
 goes under the finger); Moorhuhn picks the catalog's trackpad, its 640x480
 picture is 1640x1230 centred in portrait (2075x1556 in landscape) and a
 drag of (40,20) moves the cursor (40,20). Last runs at 1640x2360: threaded
-`audio,games,pad,close` 48 pass / 1 fail with MIDI (the Pinball music threshold, since lowered; `audio` alone then 18 / 0); 132 pass / 0 fail with the audio pass (6 checks); before it 121 / 1 (Task Manager) with the mouse pass; before it 109 / 1;
+`audio,games,pad,close` 50 pass / 0 fail with Heroes II music and the winmm timer thread; before it 48 pass / 1 fail with MIDI (the Pinball music threshold, since lowered; `audio` alone then 18 / 0); 132 pass / 0 fail with the audio pass (6 checks); before it 121 / 1 (Task Manager) with the mouse pass; before it 109 / 1;
 before the pad 98 / 1; before them threaded
 93 / 1, `WINE_SERIAL=1` 93 / 1 (the same). Before guest threads: 90 / 4
 (WordPad, Task Manager, NFS3, `BELLHOP.EXE`).
@@ -888,7 +890,28 @@ pause, resume, seek, set time format milliseconds, status length / position
 | 3D Pinball | MCI sequencer, `PINBALL.MID` with notify, after Options > Music (off by default) | 6.2 s of 8, rms 4971; F2 aborts the notify (2 `MM_MCINOTIFY`) |
 | SimCity 2000 demo | MCI sequencer, `SOUNDS\10001.MID` with notify, at start | 10.3 s of 10, rms 7947 |
 | DX-Ball | `midiStream`, CALLBACK_FUNCTION, 25 buffers of 341 events at its title | rms 1876; 25 `MOM_DONE` when it closes the stream |
-| Heroes II demo | Miles (`MSS32.DLL`) opens `midiOut` and sends 240 setup messages | no notes within 20 s |
+| Heroes II demo | Miles (`MSS32.DLL`): `midiOut` (no callback), 240 setup messages, then the menu's XMI song from its 5 ms `timeSetEvent` service | 11.7 s (launch plus 10 s at the menu), rms 1336; 469 short messages |
+
+- **Heroes II and its saved Music Volume**: Heroes writes `Music Volume` 0
+  to its registry key (`HKLM\SOFTWARE\New World Computing\Heroes of Might
+  and Magic 2 Demo\1.0`) when it finds no MIDI device, and on later runs it
+  never starts a song, device or not. Every run before `env.midi`
+  (`midiOutGetNumDevs` 0) saved that 0 into `registry.json`, so with MIDI in
+  place Heroes still opened the port, sent Miles' channel setup and nothing
+  else, while its timer ran (`dbg_mm_timer`: the 5 ms slot's last tick moved
+  about 2 s every 2 s). With the value gone it writes its default (1) and
+  plays. The app now marks each saved registry `@host: {midi: 1}` when
+  `env.midi` exists; a file without the mark loses the values in
+  `WineApps.midiOff` (`MIDI_OFF` in `_wine_apps.js`, only Heroes' so far)
+  when it loads on a host with a device, so the program detects again. A
+  user's own 0 saved with a device stays. `audio.midi.heroes` starts from
+  such an old registry.
+- **winmm timer thread**: `loadExe` calls `set_mm_timer_thread_mode(1)`, as
+  the web's browser and `test/run.js` do: the first `timeSetEvent` starts a
+  winmm timer guest thread that runs the callbacks, instead of the main
+  thread's pump. Heroes plays either way (11.3 s with the old mode, 12.3 s
+  with the thread, same 10 s run); `opts.mmTimerThread === false` keeps the
+  old mode for A/B.
 
 Not here yet:
 

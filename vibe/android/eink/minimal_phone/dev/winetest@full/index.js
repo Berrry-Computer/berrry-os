@@ -776,6 +776,7 @@ function pcmCheck(name, file) {
   check(name, nz > 4410 && rms > 30, (pcm.length / 44100).toFixed(1) + ' s mixed, ' + nz + ' non-zero samples, rms ' +
     Math.round(rms) + (keep ? ' -> data/' + file : ''));
 }
+SCENARIOS.midi = function* () { yield* midiChecks(); };
 SCENARIOS.audio = function* () {
   if (!installedApp('winamp')) check('audio.winamp', true, 'skipped: not fetched');
   else if (!(yield* launch('winamp', { audioCapture: '30' }))) check('audio.winamp', false, 'no window');
@@ -967,10 +968,15 @@ function* midiChecks() {
     check('audio.midi.dxball.stream', c.streamOuts > 0 && c.streamEvents > 0 && c.momDone === c.streamOuts,
       c.streamOuts + ' buffers, ' + c.streamEvents + ' events, ' + c.momDone + ' MOM_DONE, callbacks ' + c.cbFired + ' run / ' + c.cbDropped + ' dropped');
   });
-  // Heroes II demo: Miles (MSS32) opens midiOut and sends its channel setup;
-  // no notes within 20 s here (its sequencer needs more of the game).
+  // Heroes II demo: Miles (MSS32) opens midiOut, sends its channel setup and
+  // plays the menu's XMI song from its timeSetEvent service. The registry
+  // starts as a host without a MIDI device left it (Music Volume 0, no
+  // @host mark), which the app must drop or Heroes stays silent.
+  if (installedApp('heroes2_demo')) T.env.fs.write('wine/apps/heroes2_demo/registry.json', JSON.stringify({
+    'HKLM\\SOFTWARE\\New World Computing\\Heroes of Might and Magic 2 Demo\\1.0': { values: { 'Music Volume': { type: 4, data: 0 } } } }));
   yield* midiApp('heroes2_demo', 'audio.midi.heroes', 20, function* () { yield 10000; }, function (c) {
-    check('audio.midi.heroes.open', c.opens > 0 && c.shortMsgs > 0, c.opens + ' midiOut, ' + c.shortMsgs + ' short messages, ' + (c.audible / 44100).toFixed(1) + ' s of music');
+    check('audio.midi.heroes.open', c.opens > 0 && c.shortMsgs > 240, c.opens + ' midiOut, ' + c.shortMsgs + ' short messages');
+    midiCheck('audio.midi.heroes.pcm', c, 2);
   });
 };
 // A program that saves its window rect on exit must save the normal one,
