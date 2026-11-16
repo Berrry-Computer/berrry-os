@@ -375,44 +375,133 @@ web's harness pins).
 
 ## GL / D3D path
 
-What the guest does today:
+What the pinned guest (v701, 05dcbecfa) does today:
 
 - **DirectDraw**: surfaces live in guest memory; `_wine.js` presents the
   primary surface through `env.wine.blit`. Works.
 - **Direct3D DX5 immediate mode**: the D3DIM executor in the wasm asks the
-  host first (`gpu_gl_call` opcodes `0x20000`-`0x20006`: draw, fence, ready,
-  flip, clear). Our host answers 0, so the guest takes its exact synchronous
-  path and rasterises in software inside the wasm. TUNNEL, FLIP3DTL (textured,
-  "HAL" device) and DONUT render correctly this way.
-- **OpenGL** (`opengl32` calls) is encoded by the WAT side into a command
-  stream in linear memory and flushed with `gpu_gl_call(0x10001, off, len)`;
-  `0x10002` is the readback barrier before GDI touches a GL window. wine-
-  assembly replays that stream in JS (`lib/gl-command-stream.js`,
-  `gl-render-host.js`, WebGL/headless-gl). Not implemented here: our stub
-  returns 0, so a GL program gets nothing on screen.
-- **Glide** (`glide_submit`/`glide_batch`) and **D3D9** (`0x30000`-`0x30019`,
-  shader bytecode + bridge) are the same shape. Not implemented.
+  host first (`gpu_gl_call` opcodes `0x20000`-`0x20006`). Our host answers 0,
+  so the guest rasterises in software inside the wasm. TUNNEL, FLIP3DTL
+  (textured, "HAL" device) and DONUT render correctly this way.
+- **OpenGL, Glide, D3D9**: our `gpu_gl_call` / `gpu_stream_kick` stubs
+  return 0, so these programs get nothing on screen (Hexen II shows
+  "wglCreateContext failed").
 
-Planned hardware path (not built):
+### Upstream moved to GPU stream v2 (Nov 14-16 2026)
+
+wine-assembly (`docs/gpu-stream-v2.md`, `docs/gpu-stream-v2-migration.md`)
+now lowers every 3D API inside the WAT into one byte-level command stream:
+about 20 generic ops (CREATE, UPLOAD, RELEASE, SHADER, LAYOUT, SAMPLER,
+TARGETS, VIEWPORT, RASTER, BIND, CONSTS, DRAW, DRAW_UP, CLEAR, COPY, FENCE,
+READBACK, PRESENT, MARK, WRAP) written into a ring plus an upload arena in
+wasm memory. The host sees one import:
 
 ```text
-guest WAT encoder --(gpu_gl_call 0x10001: offset,len in linear memory)--> host
-   Android/iOS: decode in C, replay on GLES 3 on the env.layers.gl thread
-                (engine/layers/gles/, capability appGl), present as a layer
-   Kindle/no GPU: keep answering 0 -> guest software path (D3DIM), or a CPU
-                  replay of the GL stream (port of gl-software-producer.js)
-   D3DIM: answer 0x20000-0x20006 from the same GLES executor (a port of
-          d3dim-gpu.js) instead of rasterising in the wasm
+gpu_stream_kick(ring_header_wa, mode) -> i32
+  mode 0 ASYNC  records published, run them whenever
+       1 SYNC   return after every published record ran
+       2 CLOSE  SYNC, then drop every resource of the device
+  returns 1 when an executor exists, 0 when none (the open fails)
 ```
 
-The stream is binary and the opcodes are documented in
-`lib/gl-command-stream.js`, so the replay belongs in C next to
-`engine/layers/gles/`, not in JS. It runs on the GL thread, never on main.
-Gate it behind `appGl` and keep the software answer (0) as the fallback.
+| API | upstream status (d083ce168, 2026-11-16) |
+| --- | --- |
+| Glide 2/3 | on the ring |
+| D3DIM (DX2-7) | on the ring; software arm still a JS Worker (D4) |
+| D3D9 / D3D8 | on the ring, `--d3d9-gps` on by default |
+| OpenGL | browser default is gps; CLI still the old JS path |
 
-No GL program was runnable to test against: the sample exes that use
-`opengl32` need DLL loading (below) or are large games (Quake 3, Unreal's
-OpenGlDrv.dll).
+API semantics, state rules, texture decode and fixed-function -> shader IR
+all live in the WAT. An executor only runs records in order, never reads
+guest memory outside the ring/arena, and fails loudly (`error_code`) on
+anything it did not advertise. The old per-API plan (decode the
+`gl-command-stream.js` stream in C, port `d3dim-gpu.js`) is obsolete: we
+write one executor for the ring.
+
+### Design: one C executor, GLES 3, Android and iOS (not built)
+
+```text
+ guest thread (wasm)              GL thread (never main, never JS)
+ -------------------              ---------------------------------
+ frontend writes records          gps_exec_drain(ring)
+ into ring + arena    ---------->   reads records straight from wasm
+ (shared wasm memory)               memory (no copies), runs GLES 3,
+ gpu_stream_kick(ring, mode)        writes read_pos / done_seq /
+   ASYNC: futex wake write_pos      completion slots / error_code
+   SYNC:  wait done_seq (30 s cap)
+                                  PRESENT -> texture of a layer surface
+ _wine.js compose: GDI DIB, then  the guest window / fullscreen rect
+ the GL layer over its rect       shows it; READBACK only when GDI or
+                                  the guest touches the pixels
+```
+
+Files:
+
+- `engine/wine/gps/gps_exec.c`: ring walk (8-byte records, WRAP), dispatch,
+  caps block, `done_seq`/slots/error publishing, device merge by seq.
+- `engine/wine/gps/gps_gles.c`: render targets as texture + FBO, LAYOUT as
+  vertex attrib formats on a VAO, SAMPLER as sampler objects, RASTER
+  (depth, blend, cull, colour mask, scissor, stencil), CONSTS as uniform
+  arrays, DRAW/DRAW_UP through a streaming VBO, CLEAR, COPY
+  (glBlitFramebuffer / copy-through-draw), FENCE (glFenceSync; occlusion
+  through GL_ANY_SAMPLES_PASSED), READBACK (glReadPixels into the arena),
+  PRESENT.
+- `engine/wine/gps/gps_ir_glsl.c`: core pixel/vertex shader IR
+  (`09af-d3d-shader-ir.wat` encoding, ABI 1) -> GLSL ES 3.00; a port of
+  upstream's `compileNativeIR`. Programs cached by IR hash (Adreno/Mali
+  compile stalls must not repeat per frame). Largest piece.
+- `engine/wine/gps/gps_layout.h`: generated by our
+  `tools/wine/gen-gps-header.js` from the pinned guest's
+  `lib/gpu-stream.generated.js` (upstream's C header is still "later").
+  The build refuses a header that does not match the pin.
+- `engine/wine/wine_env.c`: answers `gpu_stream_kick`; returns 0 when the
+  host has no executor (`appGl` false), which is today's behaviour.
+
+Hosts supply only a current GLES 3 context and a way to show a texture,
+the same split as `engine/layers/gles/layer_app_gl.c`: Android the
+compositor worker (`app/jni/layer_gpu.c`), iOS the GL thread
+(`app/ios/LayerGL.m`, IOSurface hand-off to Core Animation). No
+`#ifdef <host>` in `engine/`: a `BerrryHost` hook with a NULL default.
+
+Caps (written before the first record, CAP_VALID last): max texture and
+samplers from the driver (two units held back for fog). Not advertised on
+GLES 3: LOGIC_OP, counted OCCLUSION (GLES 3 only has any-samples-passed),
+BORDER_LINEAR. WAT derives what the guest sees from that, as the spec
+intends; nothing is approximated.
+
+Threading: the threaded guest blocks on a SYNC kick off main, which is
+allowed. A single-threaded guest (the JS thread runs it) hands the drain
+to the GL thread through a mailbox and waits; still never main. An
+executor error logs the op and shows "GPU: unsupported <op>" in the wine
+header instead of a frozen window.
+
+Why GLES 3 on iOS and not Metal: one executor for both, and `LayerGL.m`
+already runs GLES on iOS. A Metal executor (IR -> MSL) can sit behind the
+same ring later if iOS drops GLES.
+
+No GPU (Kindle, MP01 e-ink): first keep answering 0; D3DIM stays in the
+wasm rasteriser. Later, a thin C version of upstream's software executor:
+the rasteriser is already in the WAT (`09ah-d3d-software.wat`), so that
+would give Glide and GL to the Kindle too.
+
+Phases (each compares pixels with upstream's software executor):
+
+| phase | work | programs |
+| --- | --- | --- |
+| 0 | move the pin past d083ce168; C null executor that validates and counts; compare with upstream `--gpu-stream-dump` | rerun the full program sweep for the pin |
+| 1 | Glide (smallest shader set) | NFS II SE demo, Diablo II menu |
+| 2 | D3DIM on the GPU | TUNNEL, FLIP3DTL vs today's wasm pixels |
+| 3 | OpenGL | Quake 3 demo, Hexen II |
+| 4 | D3D9/D3D8, vertex shader IR | Morrowind-class |
+
+Mac tests run the same executor on an offscreen desktop GL 3.3 core
+context (`#version` swapped), driven by winetest scenarios for pixels and
+fps.
+
+Risks: about 3-4k lines of C (1-2k of it the IR translator); upstream is
+moving fast (layouts are append-only and versioned, the generated header
+and build check catch drift); A142 heat and battery under Quake 3; a 4 MB
+arena per ring plus textures.
 
 ## Targets
 
