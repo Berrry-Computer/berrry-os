@@ -97,6 +97,43 @@ final class WineControlsTests: XCTestCase {
         XCTAssertNotEqual(pixels(paddle), before, "holding the stick right did not move the paddle")
     }
 
+    // Pinball: the web's in-picture zones (flippers = the table's halves,
+    // the plunger over its corner), the nudges on the table's corners and
+    // the New game chip. New game, then a finger held on the plunger zone
+    // pulls it (Space) and launches the ball. Needs Pinball fetched.
+    func testPinballZonesLaunchTheBall() {
+        let app = open("pinball")
+        let plunger = app.buttons["wine_pad_z2"], newGame = app.buttons["wine_pad_b2"]
+        XCTAssertTrue(plunger.waitForExistence(timeout: 60), "no plunger zone")
+        XCTAssertTrue(app.buttons["wine_pad_z0"].exists && app.buttons["wine_pad_z1"].exists, "no flipper zones")
+        XCTAssertTrue(app.buttons["wine_pad_b0"].exists && app.buttons["wine_pad_b1"].exists, "no nudges")
+        Thread.sleep(forTimeInterval: 8)
+        attach("Pinball with zones")
+        // The score panel: blank right after New game, then "Player 1" /
+        // "Awaiting Deployment" once the ball drops into the plunger lane,
+        // and it changes again only when the ball is launched (the table's
+        // lights blink by themselves, the panel does not).
+        let w = app.buttons["wine_win"].firstMatch.frame
+        let panel = CGRect(x: w.minX + w.width * 0.64, y: w.minY + w.height * 0.62,
+                           width: w.width * 0.33, height: w.height * 0.3)
+        newGame.tap()
+        Thread.sleep(forTimeInterval: 0.5)
+        let blank = pixels(panel)
+        var before = blank, prev = Data()
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 1)
+            before = pixels(panel)
+            if before != blank && before == prev { break }
+            prev = before
+        }
+        XCTAssertNotEqual(before, blank, "New game never put the ball in the plunger lane")
+        attach("Pinball before the plunger")
+        plunger.press(forDuration: 1.2)
+        Thread.sleep(forTimeInterval: 3)
+        attach("Pinball after the plunger")
+        XCTAssertNotEqual(pixels(panel), before, "holding the plunger zone did not launch the ball")
+    }
+
     // The mouse as a trackpad (apps/tools/wine@full/_mouse.js, the web's touch
     // rules), forced onto Minesweeper with ?mouse=trackpad. On the iPad desktop
     // one guest pixel is one point (2x zoom on a 2x screen), so a drag of N
@@ -242,6 +279,28 @@ final class WineControlsTests: XCTestCase {
         XCTAssertTrue(app.buttons["wine_win"].firstMatch.waitForExistence(timeout: 120), "no \(id) window")
         sample(app, id + (extra.isEmpty ? "" : " " + extra), seconds: seconds)
         attach(shot)
+        app.terminate()
+    }
+
+    // Moorhuhn's aim (trackpad): fps idle, then while a finger drags the
+    // crosshair around, from the stat zone. A drop while dragging is the lag.
+    func testMoorhuhnAimFps() {
+        let app = open("moorhuhn", "&stats=1")
+        let win = app.buttons["wine_win"].firstMatch
+        XCTAssertTrue(win.waitForExistence(timeout: 120), "no moorhuhn window")
+        sample(app, "moorhuhn idle", seconds: 8)
+        let start = app.buttons["wine_pad_b0"]
+        if start.exists { start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        sample(app, "moorhuhn playing", seconds: 6)
+        let stat = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'wine_stat:'"))
+        for i in 0..<6 {
+            let a = win.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.45))
+            let b = win.coordinate(withNormalizedOffset: CGVector(dx: i % 2 == 0 ? 0.7 : 0.35, dy: 0.55))
+            a.press(forDuration: 0.05, thenDragTo: b, withVelocity: 400, thenHoldForDuration: 0.3)
+            if stat.firstMatch.exists { statLines.append("moorhuhn drag \(i) " + stat.firstMatch.identifier); print("[aim] " + statLines.last!) }
+        }
+        attach("Moorhuhn after aiming")
+        attachStats("aim stats")
         app.terminate()
     }
 

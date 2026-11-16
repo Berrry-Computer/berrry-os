@@ -125,9 +125,12 @@ function mouseUp(guest, b) {
   else P.mouse[b] = n - 1;
 }
 
-// What a finger lets go of: its held keys, its mouse button.
+// What a finger lets go of: its held keys, its mouse button. A finger on
+// the swipe field that never travelled far enough was a tap: the guest gets
+// the click the picture would have (the web's swipe field does the same).
 function release(guest, F) {
   if (!F) return;
+  if (guest && F.zone === 'wine_pad_swipe' && !F.fired && F.x != null) clickAt(guest, F.x, F.y);
   if (guest) {
     (F.keys || []).forEach(function (vk) { unhold(guest, vk); });
     if (F.mouse) mouseUp(guest, F.mouse);
@@ -152,6 +155,12 @@ function want(spec, band, zone, x, y) {
     return { keys: keys, repeat: !!spec.dpad.repeat, tap: false, ch: 0, mouse: 0 };
   }
   if (zone === 'wine_pad_stick') return spec.stick && band.stick ? { keys: [], stick: true, mouse: 0 } : null;
+  if (zone === 'wine_pad_swipe') return spec.swipes && band.swipe ? { keys: [], swipe: true, mouse: 0 } : null;
+  if (zone.indexOf('wine_pad_z') === 0) {
+    var z = spec.zones && spec.zones[+zone.slice('wine_pad_z'.length)];
+    if (!z) return null;
+    return { keys: z.mouse ? [] : z.vk.slice(), repeat: false, tap: false, ch: 0, mouse: z.mouse || 0 };
+  }
   var b = spec.buttons && spec.buttons[+zone.slice('wine_pad_b'.length)];
   if (!b) return null;
   if (b.mouse) return { keys: [], repeat: false, tap: false, ch: 0, mouse: b.mouse };
@@ -186,6 +195,14 @@ function zoneAt(band, x, y) {
     }
     return 'wine_pad_dpad';
   }
+  // Under the corner controls: the zones (a later one on top, as in the
+  // web's DOM), then the swipe field.
+  for (i = (band.zones || []).length - 1; i >= 0; i--) {
+    it = band.zones[i];
+    if (x >= it.x && x < it.x + it.w && y >= it.y && y < it.y + it.h) return 'wine_pad_z' + it.i;
+  }
+  var sw = band.swipe;
+  if (sw && x >= sw.x && x < sw.x + sw.w && y >= sw.y && y < sw.y + sw.h) return 'wine_pad_swipe';
   return '';
 }
 
@@ -222,6 +239,27 @@ function stickMove(guest, spec, band, f, t) {
   guest.pointerMove(nx, ny);
 }
 
+// The swipe field: one arrow keystroke per swipe, once the finger has
+// travelled SWIPE_PX (CSS px) from where it landed, the long axis deciding.
+var SWIPE_PX = 30;
+function swipeMove(guest, band, F, f) {
+  if (F.fired) return;
+  if (F.x0 == null) { F.x0 = f.x0 != null ? f.x0 : f.x; F.y0 = f.y0 != null ? f.y0 : f.y; }
+  var dx = f.x - F.x0, dy = f.y - F.y0;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE_PX * band.u) return;
+  F.fired = true;
+  var vk = Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? VK_RIGHT : VK_LEFT) : (dy > 0 ? VK_DOWN : VK_UP);
+  pulse(guest, [vk], 0);
+}
+// A left click at screen point (x, y) on the guest's picture.
+function clickAt(guest, x, y) {
+  var v = guest.view;
+  if (!v || !v.src || !(v.s > 0)) return;
+  var gx = Math.floor(v.src.x + (x - v.x) / v.s), gy = Math.floor(v.src.y + (y - v.y) / v.s);
+  guest.pointerDown(gx, gy, 1);
+  guest.pointerUp(gx, gy, 1);
+}
+
 // Once per render: follow every finger, run the repeat clocks, deliver
 // deferred releases. `list` is fingers() (or a test's stand-ins). F.cur is
 // what the finger means (the arrows under it), F.keys what it physically
@@ -243,6 +281,7 @@ function tick(guest, spec, band, list) {
     var w = want(spec, band, F.zone, f.x, f.y);
     if (!w) { release(guest, F); return; }
     if (w.stick) { stick = true; stickMove(guest, spec, band, f, t); F.cur = []; return; }
+    if (w.swipe) { swipeMove(guest, band, F, f); return; }
     if (w.mouse) { if (!F.mouse) { F.mouse = w.mouse; mouseDown(guest, w.mouse); } F.cur = []; return; }
     if (!F.cur || !same(F.cur, w.keys)) {
       (F.keys || []).forEach(function (vk) { unhold(guest, vk); });
@@ -294,7 +333,8 @@ function input(guest, spec, band, ev, input, finger, multi) {
     if ((kind === 'tap' || kind === 'hold') && isPad(id) && guest && band && !held(id) &&
         now() - (P.endAt[id] || 0) > 250) {
       var w = want(spec, band, id, touch.x | 0, touch.y | 0);
-      if (w && w.mouse) { mouseDown(guest, w.mouse); mouseUp(guest, w.mouse); }
+      if (w && w.swipe) clickAt(guest, touch.x | 0, touch.y | 0);
+      else if (w && w.mouse) { mouseDown(guest, w.mouse); mouseUp(guest, w.mouse); }
       else if (w && w.keys.length) pulse(guest, w.keys, w.ch);
     }
     if (!multi) {
@@ -323,6 +363,8 @@ var CSS = {
   text: [220, 220, 215, 0.72], textShadow: [0, 0, 0, 0.4],
   disc: [18, 20, 26, 0.26], discEdge: [220, 220, 215, 0.14],
   nub: [220, 220, 215, 0.28], nubDown: [255, 255, 255, 0.52],
+  zoneEdge: [255, 255, 255, 0.10], zoneDown: [255, 255, 255, 0.12],
+  caption: [255, 255, 255, 0.62], textOnLight: [18, 20, 26, 0.85], downOnLight: [18, 20, 26, 0.62],
 };
 function hex2(n) { n = Math.max(0, Math.min(255, n | 0)); return (n < 16 ? '0' : '') + n.toString(16); }
 function paint(ctx, c) { ctx.setColor('#' + hex2(c[0]) + hex2(c[1]) + hex2(c[2])); ctx.setAlpha(c[3]); }
@@ -344,7 +386,29 @@ function layoutPad(ctx, env, spec, area, pic) {
     while (c.length <= row) c.push([]);
     c[row].push(w);
   }
-  var band = { u: u, k: 56 * u, items: [], dpad: null, stick: null, top: area.y + area.h };
+  var band = { u: u, k: 56 * u, items: [], dpad: null, stick: null, zones: [], swipe: null, captions: [],
+    top: area.y + area.h };
+  var landscape = area.w > area.h;
+  // What zones and board buttons hang off: the picture, or with zonesOnCrop
+  // the table inside it (the web's mobileCrop, fractions of the picture).
+  var app = pic && spec.crop ? { x: pic.x + spec.crop.x * pic.w, y: pic.y + spec.crop.y * pic.h,
+    w: spec.crop.w * pic.w, h: spec.crop.h * pic.h } : pic;
+  if (app) {
+    (spec.zones || []).forEach(function (z, i) {
+      var r = z.rect;
+      band.zones.push({ x: Math.round(app.x + r.x * app.w), y: Math.round(app.y + r.y * app.h),
+        w: Math.round(r.w * app.w), h: Math.round(r.h * app.h), i: i, label: z.label || '' });
+      // A caption names an invisible zone from the letterbox right under
+      // the picture, never on it, and not at all in landscape or without
+      // room (the web's _layoutCaptions).
+      // Under the picture, which on a panned view can reach past the table;
+      // not on the desktop, where icon labels lie under the window.
+      if (z.caption && !landscape && !pic.desktop && area.y + area.h - (pic.y + pic.h) >= (8 + 16) * u)
+        band.captions.push({ text: z.caption, x: app.x + (z.captionX != null ? z.captionX : r.x + r.w / 2) * app.w,
+          y: pic.y + pic.h + 8 * u });
+    });
+    if (spec.swipes) band.swipe = { x: Math.round(pic.x), y: Math.round(pic.y), w: Math.round(pic.w), h: Math.round(pic.h) };
+  }
   if (spec.dpad) {
     var ds = (spec.dpad.joystick ? 140 : 168) * u;
     put(spec.dpad.pos || 'bl', spec.dpad.row, { w: ds, h: ds, dpad: true });
@@ -352,12 +416,33 @@ function layoutPad(ctx, env, spec, area, pic) {
   if (spec.stick) put(spec.stick.pos || 'bl', 0, { w: 112 * u, h: 112 * u, stick: true });
   ctx.setFont(Math.round(15 * u));
   (spec.buttons || []).forEach(function (b, i) {
-    var tw = ctx.measureText(b.label).width;
-    // The web's min-width / height (Crimsonland's 96 px Fire).
+    var tw = b.icon ? 0 : ctx.measureText(b.label).width;
+    // The web's min-width / height (Crimsonland's 96 px Fire); a `size`
+    // button is round, a chip a 40 px utility pill.
     var bw = Math.max(58 * u, tw + 36 * u, (b.w || 0) * u), bh = b.h ? Math.max(44, b.h) * u : 58 * u;
-    put(b.pos || 'br', b.row, { w: bw, h: bh, label: b.label, i: i });
+    if (b.size) bw = bh = b.size * u;
+    else if (b.chip) { bh = 40 * u; bw = b.icon ? 40 * u : Math.max(40 * u, tw + 20 * u); }
+    if (b.board) {
+      if (!app) return;
+      // On the picture's corner, at the web's measured circle (fit).
+      var corner = b.pos || 'tl', left = corner[1] === 'l', top = corner[0] === 't', sz = bw, bx, by;
+      if (b.fit && b.fit.r > 0) {
+        sz = Math.max(40 * u, Math.min(2 * b.fit.r * app.w, bw));
+        bx = app.x + (left ? b.fit.cx : 1 - b.fit.cx) * app.w - sz / 2;
+        by = app.y + (top ? b.fit.cy : 1 - b.fit.cy) * app.h - sz / 2;
+        bx = left ? Math.max(app.x, bx) : Math.min(app.x + app.w - sz, bx);
+        by = top ? Math.max(app.y, by) : Math.min(app.y + app.h - sz, by);
+      } else {
+        bx = left ? app.x + 6 * u : app.x + app.w - 6 * u - sz;
+        by = top ? app.y + 6 * u : app.y + app.h - 6 * u - sz;
+      }
+      band.items.push({ x: Math.round(bx), y: Math.round(by), w: Math.round(sz), h: Math.round(sz), label: b.label,
+        icon: b.icon, i: i, round: true });
+      return;
+    }
+    put((landscape && b.lpos) || b.pos || 'br', b.row, { w: bw, h: bh, label: b.label, icon: b.icon, i: i,
+      round: !!b.size });
   });
-  var landscape = area.w > area.h;
   Object.keys(corners).forEach(function (pos) {
     var rows = corners[pos].filter(function (r) { return r.length; });
     if (!rows.length) return;
@@ -386,7 +471,8 @@ function layoutPad(ctx, env, spec, area, pic) {
           band.dpad = { x: Math.round(wx), y: Math.round(wy), s: w.w, cx: wx + w.w / 2, cy: wy + w.w / 2,
             dead: (spec.dpad.joystick ? 14 : 20) * u, joystick: !!spec.dpad.joystick };
         } else {
-          band.items.push({ x: Math.round(wx), y: Math.round(wy), w: Math.round(w.w), h: Math.round(w.h), label: w.label, i: w.i });
+          band.items.push({ x: Math.round(wx), y: Math.round(wy), w: Math.round(w.w), h: Math.round(w.h), label: w.label,
+            icon: w.icon, i: w.i, round: w.round });
         }
         band.top = Math.min(band.top, wy);
         x = right ? x - w.w - gap : x + w.w + gap;
@@ -400,7 +486,25 @@ function layoutPad(ctx, env, spec, area, pic) {
 
 // One key: a rounded translucent plate, sunk to `shrink` of its size while
 // held. Returns the rect it drew (for the label).
-function plate(ctx, x, y, w, h, r, on, shrink, u) {
+// Whether the backdrop under a control is light (the phone's white margin
+// below the picture): there the web's white wash does not show, so a held
+// key darkens instead. One pixel, read before the control is drawn.
+function lightAt(ctx, x, y) {
+  if (!ctx.getImageData) return false;
+  var d = ctx.getImageData(Math.max(0, Math.round(x)), Math.max(0, Math.round(y)), 1, 1);
+  var p = d && d.data;
+  return !!p && p.length >= 3 && (p[0] * 0.3 + p[1] * 0.59 + p[2] * 0.11) > 160;
+}
+
+function plate(ctx, x, y, w, h, r, on, shrink, u, light) {
+  if (on && light) {
+    var dw0 = w * (1 - shrink) / 2, dh0 = h * (1 - shrink) / 2;
+    x += dw0; y += dh0; w -= 2 * dw0; h -= 2 * dh0; r *= shrink;
+    r = Math.min(r, h / 2, w / 2);
+    paint(ctx, CSS.downOnLight);
+    ctx.fillRoundRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h), Math.round(r));
+    return { x: x, y: y, w: w, h: h };
+  }
   if (on) {
     var dw = w * (1 - shrink) / 2, dh = h * (1 - shrink) / 2;
     x += dw; y += dh; w -= 2 * dw; h -= 2 * dh; r *= shrink;
@@ -413,12 +517,13 @@ function plate(ctx, x, y, w, h, r, on, shrink, u) {
   ctx.beginPath(); ctx.roundRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(w) - 1, Math.round(h) - 1, Math.round(r)); ctx.stroke();
   return { x: x, y: y, w: w, h: h };
 }
-function label(ctx, text, r, px, u, maxW) {
+// `dark`: the key rests on a light backdrop, where the web's pale text
+// would vanish; it is drawn dark and without the shadow.
+function label(ctx, text, r, px, u, maxW, dark) {
   ctx.setFont(px); ctx.setTextAlign('center'); ctx.setTextBaseline('middle');
   var cx = r.x + r.w / 2, cy = r.y + r.h / 2;
-  paint(ctx, CSS.textShadow);
-  ctx.fillText(text, cx, cy + u, maxW);
-  paint(ctx, CSS.text);
+  if (!dark) { paint(ctx, CSS.textShadow); ctx.fillText(text, cx, cy + u, maxW); }
+  paint(ctx, dark ? CSS.textOnLight : CSS.text);
   ctx.fillText(text, cx, cy, maxW);
   ctx.fillText(text, cx + Math.max(1, u / 2), cy, maxW);  // 600 weight
   ctx.setTextAlign('left'); ctx.setTextBaseline('top');
@@ -453,9 +558,30 @@ function disc(ctx, cx, cy, R, F, nubR, u) {
   paint(ctx, CSS.nub); ctx.drawCircle(nx, ny, nubR);
 }
 
+// The web's icon names, as glyphs from the font chain.
+var ICONS = { 'arrow-left': '←', 'arrow-right': '→', 'arrow-up': '↑', 'arrow-down': '↓', restart: '↻' };
+
 function draw(ctx, env, spec, band) {
   var u = band.u, k = band.k;
   ctx.setAntialias(true);
+  // The swipe field and the zones lie under everything else (their hit
+  // zones first: a later one wins). Zones are invisible at rest apart from
+  // a hairline, washed while held so they can be learned; a mouse zone
+  // carries a faint word (Moorhuhn's Reload over the shells).
+  if (band.swipe) env.hitZone(band.swipe.x, band.swipe.y, band.swipe.w, band.swipe.h, 'wine_pad_swipe');
+  (band.zones || []).forEach(function (z) {
+    var id = 'wine_pad_z' + z.i;
+    if (held(id)) { paint(ctx, CSS.zoneDown); ctx.fillRect(z.x, z.y, z.w, z.h); }
+    paint(ctx, CSS.zoneEdge); ctx.setLineWidth(Math.max(1, Math.round(u)));
+    ctx.strokeRect(z.x, z.y, z.w, z.h);
+    if (z.label) label(ctx, z.label, z, Math.round(13 * u), u, z.w - 8 * u);
+    env.hitZone(z.x, z.y, z.w, z.h, id);
+  });
+  (band.captions || []).forEach(function (c) {
+    ctx.setFont(Math.round(11 * u)); ctx.setTextAlign('center');
+    paint(ctx, lightAt(ctx, c.x, c.y) ? CSS.textOnLight : CSS.caption); ctx.fillText(c.text, Math.round(c.x), Math.round(c.y));
+    ctx.setTextAlign('left');
+  });
   if (band.dpad) {
     var d = band.dpad;
     if (d.joystick) {
@@ -468,8 +594,9 @@ function draw(ctx, env, spec, band) {
       env.hitZone(d.x, d.y, d.s, d.s, 'wine_pad_dpad');
       Object.keys(cells).forEach(function (dir) {
         var x = d.x + cells[dir][0] * k, y = d.y + cells[dir][1] * k;
-        var r = plate(ctx, x, y, k, k, 14 * u, !!lit[dir], 0.92, u);
-        label(ctx, cells[dir][2], r, Math.round(20 * u), u);
+        var lt = lightAt(ctx, x + 2, y + 2);
+        var r = plate(ctx, x, y, k, k, 14 * u, !!lit[dir], 0.92, u, lt);
+        label(ctx, cells[dir][2], r, Math.round(20 * u), u, 0, lt && !lit[dir]);
         env.hitZone(x, y, k, k, 'wine_pad_' + dir);
       });
     }
@@ -480,9 +607,10 @@ function draw(ctx, env, spec, band) {
     env.hitZone(st.x, st.y, st.s, st.s, 'wine_pad_stick');
   }
   band.items.forEach(function (b) {
-    var id = 'wine_pad_b' + b.i, on = !!held(id);
-    var r = plate(ctx, b.x, b.y, b.w, b.h, b.h / 2, on, 0.94, u);
-    label(ctx, b.label, r, Math.round(15 * u), u, b.w - 8 * u);
+    var id = 'wine_pad_b' + b.i, on = !!held(id), lt = lightAt(ctx, b.x + b.w / 2, b.y + 1);
+    var r = plate(ctx, b.x, b.y, b.w, b.h, b.h / 2, on, 0.94, u, lt);
+    if (b.icon && ICONS[b.icon]) label(ctx, ICONS[b.icon], r, Math.round(Math.min(22 * u, b.h * 0.5)), u, 0, lt && !on);
+    else label(ctx, b.label, r, Math.round(15 * u), u, b.w - 8 * u, lt && !on);
     env.hitZone(b.x, b.y, b.w, b.h, id);
   });
   ctx.setAlpha(1);

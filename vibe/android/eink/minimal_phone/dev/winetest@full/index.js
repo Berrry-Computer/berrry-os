@@ -519,6 +519,83 @@ SCENARIOS.pad = function* () {
     delete T.aenv._fakeFingers;
     yield* closeAny();
   }
+  // Pinball: the web's in-place zones on the table (the left half is the left
+  // flipper, the right half the right one, the plunger on top of it in the
+  // corner), both flippers held at once, and the nudges on the table's
+  // corners.
+  if (!installedApp('pinball')) check('pad.pinball', true, 'skipped: not fetched');
+  else if (!(yield* launch('pinball'))) check('pad.pinball', false, 'no window');
+  else {
+    yield 2000;
+    var g4 = guest(), lf = zoneById('wine_pad_z0'), rf = zoneById('wine_pad_z1'), pl = zoneById('wine_pad_z2');
+    var nl = zoneById('wine_pad_b0'), nr = zoneById('wine_pad_b1');
+    check('pad.pinball.zones', !!(lf && rf && pl && nl && nr) && lf.x < rf.x && pl.x > rf.x && nl.y < lf.y + lf.h,
+      lf ? 'flippers ' + lf.x + '/' + rf.x + ', plunger ' + pl.x + ',' + pl.y + ', nudges ' + nl.x + '/' + nr.x : 'no zones');
+    if (lf && rf && pl) {
+      var at = function (z, id) { var x = z.x + 4, y = z.y + z.h - 4; return { id: id, x: x, y: y, x0: x, y0: y }; };
+      var lft = at(lf, 301), rgt = { id: 302, x: rf.x + 10, y: rf.y + rf.h / 2, x0: rf.x + 10, y0: rf.y + rf.h / 2 };
+      T.aenv._fakeFingers = [lft, rgt]; yield 200;
+      var both2 = !!g4.keys[90] && !!g4.keys[191];
+      T.aenv._fakeFingers = [at(pl, 303)]; yield 200;
+      var plunge = !!g4.keys[32] && !g4.keys[90] && !g4.keys[191];
+      T.aenv._fakeFingers = []; yield 200;
+      check('pad.pinball.flippers', both2 && plunge && !g4.keys[32],
+        'Z and / held together, the corner is the plunger (Space), all up after');
+      // The game hears it: New game, then pull and let go of the plunger;
+      // the panel's "Awaiting Deployment" gives way.
+      var pw = mainWin(), panel = function () { return hash(Math.round(pw.w * 0.64), Math.round(pw.h * 0.62), Math.round(pw.w * 0.33), Math.round(pw.h * 0.3)); };
+      tapId('wine_pad_b2'); yield 2500;
+      var p0 = panel();
+      T.aenv._fakeFingers = [at(pl, 304)]; yield 1200;
+      T.aenv._fakeFingers = []; yield 3000;
+      check('pad.pinball.launch', panel() !== p0, 'the ball left the plunger (the panel changed)');
+    }
+    delete T.aenv._fakeFingers;
+    yield* closeAny();
+  }
+  // Moorhuhn: Reload is a zone over the shells that holds the right button.
+  if (!installedApp('moorhuhn')) check('pad.moorhuhn', true, 'skipped: not fetched');
+  else if (!(yield* launch('moorhuhn'))) check('pad.moorhuhn', false, 'no window');
+  else {
+    yield 3000;
+    var g5 = guest(), rz = zoneById('wine_pad_z0');
+    if (!rz) check('pad.moorhuhn.reload', false, 'no Reload zone');
+    else {
+      T.aenv._fakeFingers = [{ id: 401, x: rz.x + rz.w / 2, y: rz.y + rz.h / 2, x0: rz.x + rz.w / 2, y0: rz.y + rz.h / 2 }];
+      yield 150;
+      var rb = !!(g5.mouseButtons & 2);
+      T.aenv._fakeFingers = []; yield 150;
+      check('pad.moorhuhn.reload', rb && !(g5.mouseButtons & 2), 'Reload holds the right button, up after');
+    }
+    delete T.aenv._fakeFingers;
+    yield* closeAny();
+  }
+  // A swipe game (Rodent's Revenge, Rattler Race, Snake): swiping the
+  // picture steers (one arrow per swipe); a tap on it is still a click.
+  var swipeApp = ['wep16_rodent', 'wep16_rattler', 'snake', 'wep16_chips'].filter(installedApp)[0];
+  if (!swipeApp) check('pad.swipe', true, 'skipped: not fetched');
+  else if (!(yield* launch(swipeApp))) check('pad.swipe', false, 'no window');
+  else {
+    yield 1500;
+    var sf = zoneById('wine_pad_swipe'), n6 = countKeys(), g6 = guest();
+    if (!sf) check('pad.swipe', false, 'no swipe field');
+    else {
+      var cx6 = sf.x + sf.w / 2, cy6 = sf.y + sf.h / 2, u6 = T.aenv.scale || 1;
+      T.aenv._fakeFingers = [{ id: 501, x: cx6, y: cy6, x0: cx6, y0: cy6 }]; yield 100;
+      T.aenv._fakeFingers = [{ id: 501, x: cx6, y: cy6 - 60 * u6, x0: cx6, y0: cy6 }]; yield 100;
+      T.aenv._fakeFingers = [{ id: 501, x: cx6, y: cy6 - 200 * u6, x0: cx6, y0: cy6 }]; yield 100;
+      T.aenv._fakeFingers = []; yield 200;
+      var clicks = 0, down = g6.pointerDown;
+      g6.pointerDown = function () { clicks++; return down.apply(g6, arguments); };
+      T.aenv._fakeFingers = [{ id: 502, x: cx6, y: cy6, x0: cx6, y0: cy6 }]; yield 100;
+      T.aenv._fakeFingers = []; yield 200;
+      g6.pointerDown = down;
+      check('pad.swipe', n6[0x26] === 1 && !n6[0x28] && clicks === 1,
+        'a swipe up = one Up (' + (n6[0x26] | 0) + '), a tap = one click (' + clicks + ')');
+    }
+    delete T.aenv._fakeFingers;
+    yield* closeAny();
+  }
 };
 
 // Every catalog program (tools/wine/fetch-apps.js caches them into the data

@@ -21,6 +21,9 @@ OUT="$ROOT/build/wine/review"
 mkdir -p "$OUT/state"
 NAME="$EXE-$GEOM$TAG"
 rm -f "$OUT/state/$NAME.routes.json" "$OUT/state/$NAME.json"
+# Android's and iOS's JS heap (the runner's own default is 16 MB, which a
+# program decoding sound outgrows: Half-Life ran out at its first waveOut).
+BERRRY_JS_MEMORY_MB="${BERRRY_JS_MEMORY_MB:-256}" \
 "${WINE_RUNNER:-$ROOT/tools/kindle/artifacts/berrry-js-runner-host-wine}" \
   --stdlib "$ROOT/vibe/android/eink/minimal_phone/lib/_stdlib.js" \
   --module-root "$ROOT/vibe/android/eink/minimal_phone" \

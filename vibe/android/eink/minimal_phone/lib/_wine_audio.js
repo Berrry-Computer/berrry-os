@@ -41,6 +41,7 @@ function create(o) {
   var acc = new Float32Array(BLOCK), pcm = new Uint8Array(BLOCK * 2);
   // PCM16 little-endian: every host (arm64, x86-64) is little-endian.
   var pcm16 = new Int16Array(pcm.buffer), quiet = true, tmp = new Float32Array(4096);
+  var starvedTotal = 0;   // never reset: app.wine's slice reads it
   var st = { blocks: 0, mixMs: 0, mixMax: 0, underruns: 0, starved: 0, writes: 0, writeErr: 0, leadSum: 0, leadN: 0 };
   var cap = o.capture ? { buf: new Int16Array(OUT_RATE * o.capture), n: 0 } : null;
   var lastPump = 0;
@@ -351,7 +352,7 @@ function create(o) {
       }
       // Ran dry mid-block: the program did not queue its next buffer in time
       // (a guest too slow to decode), heard as a gap, not an output underrun.
-      if (k < BLOCK && k > 0) st.starved++;
+      if (k < BLOCK && k > 0) { st.starved++; starvedTotal++; }
       if (pos > last + 1) pos = last + 1;
     } else if (v.mode === 'snapshot' && v.playing) {
       if (!v.loop) {
@@ -592,6 +593,7 @@ function create(o) {
       };
     },
     counts: counts,
+    starvedTotal: function () { return starvedTotal; },
     getPos: getPos,
     resetStats: function () { st.blocks = st.mixMs = st.mixMax = st.underruns = st.starved = st.leadSum = st.leadN = 0; },
     capture: function () { return cap ? cap.buf.subarray(0, cap.n) : null; },

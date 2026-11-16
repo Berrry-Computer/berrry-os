@@ -144,15 +144,19 @@ function peInfo(b) {
 // _controls.js reads: the direction pad, key buttons (vk lists kept: Blobby's
 // Jump is W + Enter; the dpad's renamed directions too), mouse buttons
 // (`mouse`: 1 left, 2 right, pressed at the guest's cursor), the variable
-// speed mouse stick (`stick`: maxSpeed guest px/s, exp the response curve)
-// and button sizes (w/h, CSS px). Kept from the layout: each control's
-// screen corner (`pos`, bl/br/tl/tr; a picture corner like board-tl becomes
-// that screen corner) and `row` (0 at the corner, stacking inward), and
-// whether the pad is the cross (pulses) or the round joystick (held).
-// In-place key zones (Pinball's flippers) still become held buttons in the
-// corner on their side. Not drawn yet: WM_COMMAND buttons, swipe fields,
-// icons and view toggles.
-function touchControls(tc) {
+// speed mouse stick (`stick`: maxSpeed guest px/s, exp the response curve),
+// button sizes (w/h, CSS px; `size` a round button), icons (`icon`, the
+// web's name; the title is then only its name) and `chip` (the small utility
+// pill). In-place `zones` keep their rect, a fraction of the picture -- of
+// the table (`crop`, the web's mobileCrop) with zonesOnCrop -- with `caption`
+// (named under the picture) or `label` (a faint word inside). `swipes`
+// steers by swiping the picture. Kept from the layout: each control's screen
+// corner (`pos`, bl/br/tl/tr; a picture corner like board-tl becomes that
+// screen corner; `lpos` the landscape one) and `row` (0 at the corner,
+// stacking inward), and whether the pad is the cross (pulses) or the round
+// joystick (held). Not drawn: the view toggle (our picture fit is the
+// taskbar's) and WM_COMMAND buttons (the web's zoom toggle).
+function touchControls(tc, crop) {
   if (!tc) return null;
   const vks = v => (Array.isArray(v) ? v : [v]).filter(Number.isFinite).map(k => k | 0);
   const out = {};
@@ -191,20 +195,41 @@ function touchControls(tc) {
       if (b.hold === false || o.char != null) o.tap = true;
     }
     o.pos = corner(b.pos);
+    // On the picture's own corner (Pinball's nudges on the table), with the
+    // web's measured circle `fit` {cx, cy, r} in fractions of it.
+    if (/^board-/i.test(String(b.pos || ''))) {
+      o.board = true;
+      if (b.fit) o.fit = { cx: +b.fit.cx || 0, cy: +b.fit.cy || 0, r: +b.fit.r || 0 };
+    }
+    if (b.landscapePos) o.lpos = corner(b.landscapePos);
     if (b.row) o.row = b.row | 0;
     if (Number.isFinite(b.width) && b.width > 0) o.w = b.width;
     if (Number.isFinite(b.height) && b.height > 0) o.h = b.height;
+    if (Number.isFinite(b.size) && b.size > 0) o.size = b.size;
+    if (b.icon) o.icon = String(b.icon);
+    if (b.chip) o.chip = true;
     return o;
   });
-  // A key zone laid over the picture (Pinball's flippers and plunger) is a
-  // held button here: zones need the web's crop geometry.
-  // They come first: on the table they are the main controls.
-  const zones = (tc.zones || []).filter(z => z && z.mouseButton == null && vks(z.vk).length)
-    .map(z => ({ label: z.caption || z.title || z.label || '?', vk: vks(z.vk),
-      pos: z.rect && z.rect.x + z.rect.w / 2 < 0.5 ? 'bl' : 'br' }));
-  buttons.unshift(...zones);
   if (buttons.length) out.buttons = buttons;
-  return out.dpad || out.buttons || out.stick ? out : null;
+  const zones = (tc.zones || []).filter(z => z && z.rect &&
+    (Number.isFinite(z.mouseButton) || vks(z.vk).length)).map(z => {
+    const o = { rect: { x: +z.rect.x || 0, y: +z.rect.y || 0, w: +z.rect.w || 0, h: +z.rect.h || 0 } };
+    if (Number.isFinite(z.mouseButton)) {
+      o.mouse = (z.mouseButton | 0) === 2 ? 2 : 1;
+      if (z.label) o.label = String(z.label);
+    } else {
+      o.vk = vks(z.vk);
+    }
+    if (z.caption) o.caption = String(z.caption);
+    if (Number.isFinite(z.captionX)) o.captionX = z.captionX;
+    if (z.title) o.title = String(z.title);
+    return o;
+  });
+  if (zones.length) out.zones = zones;
+  if (zones.length && tc.zonesOnCrop && crop)
+    out.crop = { x: crop.x, y: crop.y, w: crop.w, h: crop.h };
+  if (tc.swipes) out.swipes = true;
+  return out.dpad || out.buttons || out.stick || out.zones || out.swipes ? out : null;
 }
 
 // The web's pointer settings for a touch screen (lib/apps.js, read by its
@@ -355,7 +380,7 @@ async function main() {
     // (NFS III's Thrash Driver), as lib/browser-shell.js does.
     if (a.environment) entry.environment = a.environment;
     if (a.startupRegistry) entry.startupRegistry = a.startupRegistry;
-    const controls = touchControls(a.touchControls);
+    const controls = touchControls(a.touchControls, a.mobileCrop);
     if (controls) entry.controls = controls;
     const mouse = pointer(a);
     if (mouse) entry.mouse = mouse;

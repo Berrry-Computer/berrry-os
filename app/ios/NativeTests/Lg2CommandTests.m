@@ -779,6 +779,16 @@
             return;
         }
     }
+    // TEST_RUNNER_BERRRY_WORKDIR_PULL=1 also brings an existing checkout up
+    // to date: a pull, and only when nothing in it is uncommitted.
+    if ([env[@"BERRRY_WORKDIR_PULL"] length]) {
+        XCTAssertEqual(([self status:@[@"git", @"-C", repo, @"status", @"--porcelain"] cwd:repo home:home output:&output]), 0, @"%@", output);
+        NSString *dirty = [output stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (dirty.length) { XCTFail(@"not pulling, the checkout has changes:\n%@", dirty); return; }
+        int status = [self status:@[@"git", @"pull"] cwd:repo home:home output:&output];
+        NSLog(@"workdir pull: %@", output);
+        XCTAssertEqual(status, 0, @"%@", output);
+    }
     if ([env[@"BERRRY_WORKDIR_NAME"] length])
         [self status:@[@"git", @"-C", repo, @"config", @"user.name", env[@"BERRRY_WORKDIR_NAME"]] cwd:repo home:home output:nil];
     if ([env[@"BERRRY_WORKDIR_EMAIL"] length])

@@ -58,8 +58,10 @@ Threads (the web's worker model, in C):
   threaded mode guest thread 0 runs on its own pthread; the widget's
   `render()` (on the JS thread) only serves the imports the guest threads
   post, for its slice (first frame: `bootMs`, default 300 ms; afterwards
-  12 ms on VSYNC, 250 ms on INK), then composes the frame. See "Guest
-  threads".
+  12 ms on VSYNC, 250 ms on INK; 24 ms for 5 s after a playing sound runs
+  dry, which Winamp's MP3 on the A142 needs; 24 ms on every sound made
+  Moorhuhn's iPad frames 32 ms and its crosshair trail the finger), then
+  composes the frame. See "Guest threads".
 - **Gating.** `env.wine` and `env.capabilities.wine = true` exist only in a
   runner linked with the guest. The hook is `BerrryHost.install_env`; the
   Kindle/Mac host (`engine/hosts/kindle.c`) calls a weak
@@ -409,6 +411,12 @@ the same guest (a local build, sha256 `196667d2...`; the lock now pins site v701
 | iOS iphoneos (Debug) | yes | `build/ios/Build/Products/Debug-iphoneos/Berrry.app`, `build/wine/ios-iphoneos/libberrry_wine.a` (9.8 MB) | `Berrry.debug.dylib` 3.54 MB / 11.40 MB; .app 417 MB / 424 MB | yes: iPad Air 5, iOS 16.5 (the 512 MB reservation is accepted) |
 | Kindle armhf | yes | `tools/kindle/artifacts/berrry-js-runner-wine` (static, stripped) | 1.44 MB / 9.15 MB | no (not copied) |
 
+The Kindle and Mac runners cap the JS heap at 16 MB unless
+`BERRRY_JS_MEMORY_MB` says otherwise (Android and iOS: 256 MB). That is too
+little for a program that plays sound: Half-Life's first `waveOut` write ran
+out of memory. `test-events.sh` and `render-wine.sh` set 256; a Kindle
+install of the wine runner has to set it in its launch script too.
+
 How each one is built:
 
 - **Android.** `make apk BERRRY_WINE=1` (or `make ndk` / `loader-apk`). The
@@ -487,7 +495,11 @@ First things to check on hardware:
   left it 1280x960. In portrait a pad with a direction control keeps the
   band under the picture (at most 35% of the height, the web's
   `_exclusiveTouchInset`) and the picture centres above it.
-- A DirectDraw-exclusive game has a close chip, the web's
+- A full-screen program (exclusive, or a DirectDraw window at the origin)
+  hides the taskbar and gets the whole screen, as the web's
+  `exclusive-fullscreen` does; the keyboard and pad toggles ride as chips
+  left of the close chip.
+- A full-screen game has a close chip, the web's
   `#page-fullscreen-exit`: a 40 pt translucent circle with an x in the top
   right (16 pt down, 18 pt in; 8/8 in landscape; inside the safe area),
   tap target 56 pt. It closes the program the taskbar Close way. A plain
@@ -589,16 +601,31 @@ otherwise.
   (site `lib/apps.js`), carried into the catalog as `controls` by
   `gen-catalog.js`: `dpad` `{ways: 4|8, repeat?, joystick?, pos?, row?,
   up/down/left/right?: [vk]}`, `buttons` `[{label, vk: [vk], char?, tap?,
-  mouse?, pos?, row?, w?, h?}]` and `stick` `{pos?, maxSpeed, exp}`. Kept: the
-  arrow pad (cross = 4-way and repeating unless `hold: true`; any other
-  style = 8-way held keys, the web's joystick), key buttons (several vks are
-  held together, `char` also sends that WM_CHAR, `hold: false` or `char`
-  makes a one-shot), mouse buttons (`mouseButton` 0/2 -> `mouse` 1/2, held
-  at the guest's cursor), the `mouseJoystick` (DX-Ball, Ricochet,
-  Jardinains: tilt = cursor speed, the web's curve), button `width`/`height`
-  and `zones` (Pinball's flippers, as buttons, first). Not drawn yet:
-  `command` buttons (the web's zoom toggle), swipes, icons, view toggles and
-  the zones' screen regions (Moorhuhn's, Pinball's).
+  mouse?, pos?, lpos?, row?, w?, h?, size?, icon?, chip?, board?, fit?}]`,
+  `stick` `{pos?, maxSpeed, exp}`, `zones` `[{rect, vk | mouse, label?,
+  caption?, captionX?}]`, `crop` and `swipes`. Kept: the arrow pad (cross =
+  4-way and repeating unless `hold: true`; any other style = 8-way held
+  keys, the web's joystick), key buttons (several vks are held together,
+  `char` also sends that WM_CHAR, `hold: false` or `char` makes a one-shot),
+  mouse buttons (`mouseButton` 0/2 -> `mouse` 1/2, held at the guest's
+  cursor), the `mouseJoystick` (DX-Ball, Ricochet, Jardinains: tilt =
+  cursor speed, the web's curve), button `width`/`height`, round `size`
+  buttons, `icon` glyphs (← → ↻), 40 px `chip`s, `landscapePos`, and:
+  - **zones**: invisible regions of the picture (fractions of it, or of the
+    `mobileCrop` table with `zonesOnCrop`) under the corner controls, a
+    later zone on top: Pinball's flippers are its two halves with the
+    plunger over the corner, Moorhuhn's Reload is the shells' strip (right
+    button). A hairline shows them, a wash while held; a mouse zone carries
+    its faint word; a `caption` names one from the margin below the picture
+    (portrait only, when there is room).
+  - **board buttons** (`pos: board-tl|tr`): on the picture's own corner at
+    the web's measured circle `fit` (Pinball's nudges on the table).
+  - **swipes** (Snake, Rodent's Revenge, Rattler Race, Chip's Challenge):
+    the whole picture is a swipe field; a finger that travels 30 px sends
+    one arrow keystroke for the long axis, a shorter touch is a click there.
+
+  Not done: `command` buttons (the web's zoom toggle) and the view toggle.
+  On a white margin a held key darkens instead of washing white.
 - **Several fingers at once**, as on the web: the pad reads `env.touches()`
   (Android, iOS) and each finger belongs to the control it landed on, so a
   game can steer and fire together; keys and mouse buttons are counted, so

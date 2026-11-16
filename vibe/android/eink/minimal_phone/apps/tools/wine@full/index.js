@@ -219,7 +219,7 @@ function padBand(ctx, env, area, pic) {
 function padPicture(v) {
   if (!v.desktop) return { x: v.x, y: v.y, w: v.w, h: v.h };
   var m = guest.mainWindow();
-  return m ? { x: v.x + m.x * v.s, y: v.y + m.y * v.s, w: m.w * v.s, h: m.h * v.s } : null;
+  return m ? { x: v.x + m.x * v.s, y: v.y + m.y * v.s, w: m.w * v.s, h: m.h * v.s, desktop: true } : null;
 }
 
 function boot(env, exe, L) {
@@ -376,8 +376,10 @@ function viewRect(env, L, top, band) {
   for (i = 0; i < rects.length; i++) if (rects[i].exclusive && rects[i].w >= 160) { fit = rects[i]; exclusive = true; }
   if (!fit && L.phone) fit = guest.focusRect();
   if (!fit) return { x: 0, y: 0, w: L.gw * L.z, h: L.gh * L.z, s: L.z, src: { x: 0, y: 0, w: L.gw, h: L.gh }, desktop: true };
-  var bottom = L.phone ? env.h : L.tbY, areaH = bottom - top;
-  var inset = L.phone && env.system && env.system.keyboardInset ? Math.min(areaH / 2, env.system.keyboardInset) : 0;
+  // Fitted, there is no taskbar on either layout (the web hides it while a
+  // program is full screen): the picture gets the whole screen.
+  var bottom = env.h, areaH = bottom - top;
+  var inset = env.system && env.system.keyboardInset ? Math.min(areaH / 2, env.system.keyboardInset) : 0;
   if (!inset && band && (band.dpad || band.stick) && env.w < env.h) inset = Math.min(Math.round(areaH * MAX_INSET_SHARE), Math.max(0, bottom - band.top));
   areaH -= inset;
   var s = Math.min(env.w / fit.w, areaH / fit.h), w, h;
@@ -618,7 +620,6 @@ function drawTaskbar(ctx, env, L, s) {
     ctx.setColor('#000000');
     ctx.fillText(guest.perf.fps + ' fps ' + guest.perf.avgMs + 'ms', fx + 4 * z, by + (bh - fpx) / 2);
   }
-  if (guest && guest.perf.stat && env.params && env.params.stats) env.hitZone(0, 0, 1, 1, guest.perf.stat.slice(0, 127));
   // The running program
   if (guest && guestExe) {
     var bx = pad + sw + 4 * z, bw = Math.min(160 * z, tx - bx - 4 * z);
@@ -663,26 +664,52 @@ function drawTaskMenu(ctx, env, L, s) {
 // it is the only way out on a touch screen. The web ends the app on the
 // spot; here the program is asked first (closeProgram), as from the
 // taskbar, and ended if it has not gone in CLOSE_GRACE_MS.
-function drawCloseChip(ctx, env, finger) {
+// With the taskbar gone the keyboard and pad toggles ride along beside it,
+// as the web's chip row does.
+function drawFullChips(ctx, env, finger, s) {
+  var u = env.scale || 1, step = Math.round(48 * u);
+  drawChip(ctx, env, finger, 0, 'wine_close', false);
+  drawChip(ctx, env, finger, step, 'wine_kbd', !!s.kbd);
+  drawChip(ctx, env, finger, 2 * step, 'wine_pad', padShown(env));
+}
+function drawChip(ctx, env, finger, dx, id, lit) {
   var u = env.scale || 1, scr = env.screen || {};
-  var d = Math.round(40 * u), slop = Math.round(8 * u);
+  var d = Math.round(40 * u), slop = Math.round(4 * u);
   var land = env.w > env.h;
-  var x = env.w - (scr.safeInsetRight || 0) - Math.round((land ? 8 : 18) * u) - d;
+  var x = env.w - (scr.safeInsetRight || 0) - Math.round((land ? 8 : 18) * u) - d - dx;
   var y = (scr.safeInsetTop || 0) + Math.round((land ? 8 : 16) * u);
-  var on = !!(finger && finger.hit === 'wine_close');
+  var on = lit || !!(finger && finger.hit === id);
   ctx.setAntialias(true);
   ctx.setColor(on ? '#ffffff' : '#12141a'); ctx.setAlpha(0.28);
   ctx.fillCircle(x + d / 2, y + d / 2, d / 2);
   ctx.setColor('#dcdcd7'); ctx.setAlpha(0.16); ctx.setLineWidth(Math.max(1, Math.round(u)));
   ctx.drawCircle(x + d / 2, y + d / 2, d / 2 - 0.5);
   var a = Math.round(5 * u), cx = x + d / 2, cy = y + d / 2;
+  if (id !== 'wine_close') {
+    // Light glyphs in the ✕'s colour: a keyboard, or the pad's plus.
+    ctx.setAntialias(false); ctx.setColor('#dcdcd7'); ctx.setAlpha(0.72);
+    var gs = Math.round(18 * u), t = Math.max(2, Math.round(2 * u));
+    if (id === 'wine_kbd') {
+      var gh = Math.round(gs * 0.62), gx = Math.round(cx - gs / 2), gy = Math.round(cy - gh / 2);
+      ctx.setLineWidth(t); ctx.strokeRect(gx, gy, gs, gh); ctx.setLineWidth(1);
+      for (var r = 0; r < 2; r++) for (var c = 0; c < 4; c++)
+        ctx.fillRect(gx + t + 1 + c * Math.floor((gs - 2 * t) / 4), gy + t + 1 + r * t * 1.5, t, t);
+      ctx.fillRect(gx + gs / 4, gy + gh - 2 * t, gs / 2, t);
+    } else {
+      var k = Math.round(gs / 3), px = Math.round(cx - gs / 2), py = Math.round(cy - gs / 2);
+      ctx.fillRect(px + k, py, k, gs); ctx.fillRect(px, py + k, gs, k);
+    }
+    ctx.setAlpha(1);
+    env.hitZone(x - slop, y - slop, d + 2 * slop, d + 2 * slop, id);
+    return;
+  }
   ctx.setLineWidth(Math.max(2, Math.round(2 * u))); ctx.setLineCap('round');
   ctx.setColor('#000000'); ctx.setAlpha(0.4);
   ctx.drawLine(cx - a, cy - a + u, cx + a, cy + a + u); ctx.drawLine(cx + a, cy - a + u, cx - a, cy + a + u);
   ctx.setColor('#dcdcd7'); ctx.setAlpha(0.72);
   ctx.drawLine(cx - a, cy - a, cx + a, cy + a); ctx.drawLine(cx + a, cy - a, cx - a, cy + a);
   ctx.setLineCap('butt'); ctx.setLineWidth(1); ctx.setAlpha(1); ctx.setAntialias(false);
-  env.hitZone(x - slop, y - slop, d + 2 * slop, d + 2 * slop, 'wine_close');
+  env.hitZone(x - slop, y - slop, d + 2 * slop, d + 2 * slop, id);
 }
 
 // Ask the program to close the way Win98 does (WM_SYSCOMMAND SC_CLOSE on its
@@ -828,11 +855,21 @@ function runGuest(env) {
   var ink = isInk(env);
   // VSYNC: leave room for compose + present inside a 30 Hz tick (iOS display
   // link); a 20 ms slice made the iPad skip every other tick (15 fps).
-  // While a sound plays the guest gets 24 ms (param `slice`): Winamp decoding
-  // MP3 on the A142 left gaps in ~40% of 20 ms blocks at 12 and 16 ms (it did
-  // not queue its next waveOut buffer in time) and none from 20 ms up.
-  // Gapless sound is worth the frames.
-  var budget = ink ? 250 : (guest.audio && guest.audio.playing() ? +(env.params && env.params.slice) || 24 : 12);
+  // A sound that runs dry gets the guest 24 ms (param `slice` forces it) for
+  // the next 5 s: Winamp decoding MP3 on the A142 left gaps in ~40% of 20 ms
+  // blocks at 12 and 16 ms (it did not queue its next waveOut buffer in time)
+  // and none from 20 ms up. Only then: 24 ms on every sound made every frame
+  // 32 ms, and Moorhuhn's crosshair trailed the finger at 30 fps on an iPad
+  // that keeps its sound fed at 12.
+  var budget = 12, a = guest.audio;
+  if (a && a.playing()) {
+    var forced = +(env.params && env.params.slice), starved = a.starvedTotal ? a.starvedTotal() : 0;
+    if (starved > (guest.starvedSeen || 0)) guest.longSliceUntil = Date.now() + 5000;
+    guest.starvedSeen = starved;
+    if (forced) budget = forced;
+    else if (Date.now() < (guest.longSliceUntil || 0)) budget = 24;
+  }
+  if (ink) budget = 250;
   if (!guest.booted) {
     budget = (env.params && +env.params.bootMs) || 300;
     guest.booted = true;
@@ -1018,7 +1055,7 @@ module.exports = {
     else if (s.kbd && s.kbdSeen && !kbInset) s.kbd = s.kbdSeen = false;
     if (s.kbd && env.showKeyboard) env.showKeyboard('text');
 
-    var single = L.phone && guest;
+    var single = L.phone && guest, full = false;
     var top = 0;
     if (single) {
       ctx.clear('#FFFFFF');
@@ -1037,8 +1074,9 @@ module.exports = {
       // from a title-bar drag.
       var v = Mouse.holding() && guest.view ? guest.view : viewRect(env, L, top, s.padBand);
       guest.view = v;
-      var area = { x: 0, y: top, w: env.w, h: (single ? env.h : L.tbY) - top };
-      if (!v.desktop && !single) { ctx.setColor('#000000'); ctx.fillRect(0, 0, env.w, L.tbY); }
+      full = !v.desktop && !single;
+      var area = { x: 0, y: top, w: env.w, h: (single || full ? env.h : L.tbY) - top };
+      if (full) { ctx.setColor('#000000'); ctx.fillRect(0, 0, env.w, env.h); }
       var mcfg = mouseCfg(env);
       drawGuest(ctx, env, L, v, !v.desktop && Mouse.pick(guest, mcfg, v) === 'trackpad' ? area : null);
       // The controls float over the game, translucent, in its empty margins
@@ -1049,7 +1087,9 @@ module.exports = {
         Mouse.draw(ctx, env, guest, mcfg, v, !!band, !!(finger && finger.hit === 'wine_win'));
       }
       if (band) Pad.draw(ctx, env, padSpec() || Pad.DEFAULT, band);
-      if (v.exclusive && !single) drawCloseChip(ctx, env, finger);
+      if (full) drawFullChips(ctx, env, finger, s);
+      // stats=1: the perf line as a 1 px zone a UI test reads (any layout).
+      if (guest.perf.stat && env.params && env.params.stats) env.hitZone(0, 0, 1, 1, guest.perf.stat.slice(0, 127));
       var mw = guest.mainWindow();
       if (single && mw && mw.minimized) {
         // No taskbar on a phone: the minimised program waits behind a button.
@@ -1058,10 +1098,10 @@ module.exports = {
       }
       if (guest.fatal) {
         ctx.setFont(FONT.small); ctx.setColor('#FFFFFF');
-        ctx.fillText('Stopped: ' + guest.fatal, PAD, (single ? env.h : L.tbY) - FONT.small - GAP, env.w - PAD * 2);
+        ctx.fillText('Stopped: ' + guest.fatal, PAD, (single || full ? env.h : L.tbY) - FONT.small - GAP, env.w - PAD * 2);
       }
     }
-    if (!single) {
+    if (!single && !full) {
       if ((guestErr || s.note) && !guest) {
         ctx.setFont(FONT.small); ctx.setColor('#FFFFFF');
         ctx.fillText(guestErr ? 'Could not start: ' + guestErr : s.note, PAD, L.tbY - FONT.small - GAP, env.w - PAD * 2);
