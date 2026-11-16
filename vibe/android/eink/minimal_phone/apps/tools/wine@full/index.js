@@ -1269,8 +1269,6 @@ module.exports = {
   },
 
   render(ctx, env) {
-    // A Windows desktop keeps its own grays (3D faces, the teal desktop), not paper.
-    if (ctx.setPaper) ctx.setPaper(false);
     if (!env.wine) {
       drawUnavailable(ctx, env, 'Wine', 'Windows programs need a host built with the wine guest (BERRRY_WINE=1).');
       return;
@@ -1310,6 +1308,10 @@ module.exports = {
 
     var single = L.phone && guest, full = false;
     var top = 0;
+    // Windows keeps its own grays (3D faces, the teal desktop), not paper; the
+    // phone's Berrry header around a program stays paper like every app.
+    var paper = function (on) { if (ctx.setPaper) ctx.setPaper(on); };
+    paper(!!single);
     if (single) {
       ctx.clear('#FFFFFF');
       ctx.setColor('#000000');
@@ -1331,7 +1333,9 @@ module.exports = {
       var area = { x: 0, y: top, w: env.w, h: (single || full ? env.h : L.tbY) - top };
       if (full) { ctx.setColor('#000000'); ctx.fillRect(0, 0, env.w, env.h); }
       var mcfg = mouseCfg(env);
+      paper(false);
       drawGuest(ctx, env, L, v, !v.desktop && Mouse.pick(guest, mcfg, v) === 'trackpad' ? area : null);
+      paper(!!single);
       // The controls float over the game, translucent, in its empty margins
       // where they fit (the web's touch-controls).
       band = padBand(ctx, env, area, padPicture(v));
