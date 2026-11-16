@@ -235,8 +235,9 @@ final class WineControlsTests: XCTestCase {
         XCTAssertTrue(chip.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "the keyboard outlived the program")
         attach("Desktop after the close chip")
-        // Relaunch from the desktop: still no keyboard.
-        press(icon)
+        // Relaunch from the desktop (a double tap, the web desktop's
+        // double-click: one tap only selects): still no keyboard.
+        icon.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
         XCTAssertTrue(chip.waitForExistence(timeout: 60), "Moorhuhn did not relaunch")
         Thread.sleep(forTimeInterval: 2)
         XCTAssertFalse(app.keyboards.firstMatch.exists, "a soft keyboard came back on relaunch")
@@ -398,6 +399,33 @@ final class WineControlsTests: XCTestCase {
     // draw, screenshot. WINE_SWEEP="id id ..." (TEST_RUNNER_WINE_SWEEP to
     // xcodebuild) narrows the list. The screenshots are the evidence; a
     // program with no window in time is a failure.
+    // The desktop as it opens: icons, labels, taskbar.
+    func testDesktopScreenshot() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = "wine"
+        app.launchEnvironment["BERRRY_BUNDLED_WIDGETS"] = "1"
+        app.launchEnvironment["BERRRY_TEST_OPEN"] = "berrry://app.wine@full"
+        app.launch()
+        sleep(8)
+        // A program left open last time comes back first: close it.
+        for _ in 0..<3 where app.buttons["wine_close"].exists { app.buttons["wine_close"].tap(); sleep(3) }
+        attach("desktop")
+        XCTAssertTrue(app.buttons["wine_start"].exists || app.otherElements.count > 0)
+    }
+
+    // dev/winetest@full on the device: TEST_RUNNER_WINETEST_RUN picks the
+    // scenarios (default diablosave). Its PASS/FAIL lines go to the log; the
+    // screen is attached every 30 s while it runs.
+    func testWinetestOnDevice() {
+        let run = ProcessInfo.processInfo.environment["WINETEST_RUN"] ?? "diablosave"
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = "wine"
+        app.launchEnvironment["BERRRY_BUNDLED_WIDGETS"] = "1"
+        app.launchEnvironment["BERRRY_TEST_OPEN"] = "berrry://app.winetest@full?run=\(run)"
+        app.launch()
+        for i in 0..<10 { sleep(30); attach("winetest \(i)") }
+    }
+
     func testSweepEveryCatalogApp() {
         let all = """
         screensavers notepad calc mspaint98 wordpad regedit taskman sndrec32_98 freecell sol cruel golf \

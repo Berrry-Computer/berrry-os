@@ -92,8 +92,20 @@ re-implementation (630 lines) of the subset a desktop program needs:
   (`env.wine.blit`).
 - Files: reads from the app's data (catalog files by guest path, then by
   name, then the fonts); writes go to an in-memory overlay for the session
-  (`CreateFile` with a create disposition, `WriteFile`, `SetEndOfFile`);
-  the current directory is the program's own; `GetFullPathName`,
+  (`CreateFile` with a create disposition, `WriteFile`, `SetEndOfFile`),
+  except the catalog's `persistFiles` globs (the web's
+  `lib/vfs-persistence.js`): those are written to
+  `wine/apps/<id>/saved/<drive>/<path>` within 2 s, on close/flush and when
+  the program stops, and shadow the shipped file on the next run (Diablo's
+  `C:\SPAWN_0.SV`). The rest of the web's `fs_*` imports live in
+  `lib/_wine_fs.js` with its return values and error codes: attributes,
+  delete/move/copy, create/remove directory, temp path and names,
+  `SearchPath`, short names, `DuplicateHandle`, `LockFile`, flush, file
+  information and times, CRT descriptor query/adopt, `SHFileOperation`, and
+  change notifications (tracked, never signalled: the host has no
+  `ResetEvent`). Diablo's "Unable to write to save file archive" was
+  `SetFileAttributesA(C:\SPAWN_0.SV, 0)` hitting the stub's FALSE.
+  The current directory is the program's own; `GetFullPathName`,
   `FindFirstFile`/`FindNextFile` over the catalog's file list and the
   overlay; CRT `_open` (read only); Win16 `_lopen`/`OpenFile`
   (`fs_create_legacy_file`, an HFILE below 0xFFFF or -1). A file over 12 MB
@@ -466,15 +478,38 @@ First things to check on hardware:
 `app.wine@full` opens a Windows 98 style desktop, like the web version:
 
 - Teal desktop with the web desktop's programs, in its order: the 46 of
-  site v701's `DESKTOP_APPS` (see "Catalog" below), each with the web's PNG
-  icon (fetched once into `wine/icons/<id>.png`; the web's emoji until then,
-  or offline). A tap opens the program: one that cannot run here says why
-  in a message box; one not on the device yet is downloaded first (asking
-  before anything over 4 MB, with a progress box and Cancel); a cached one
-  starts at once, also offline.
-- Taskbar: Start (the downloaded catalog programs and every staged .exe
+  site v701's `DESKTOP_APPS` (see "Catalog" below), each with the web's
+  icon, by its `lib/app-icon-manifest.json` buckets: a pre-extracted PNG
+  (fetched once into `wine/icons/<id>.png`), or for the "runtime" ones
+  (catalog `iconFrom: 'exe'`: DX-Ball, Blobby Volley) the exe's own
+  RT_GROUP_ICON/RT_ICON (`lib/_wine_icons.js`, a port of the web's
+  `resources-icon.js` extractIconRgba: PE `.rsrc` or NE table, 32 px first
+  then depth, 1/4/8/16/24/32-bit DIB + AND mask; byte-identical to the
+  web's on every exe in the data root), decoded once (from the installed
+  exe, or the exe alone fetched while the app is not installed, as the web
+  does) and kept as `wine/icons/<id>.icon` (`WICO`, version, w, h, RGBA;
+  0x0 = none). With neither (Screen Savers, or offline) the web's fallback:
+  the emoji in a 36 px `#c0c0c0` outset box.
+- The icon grid is the web's `#desktop-icons` CSS in CSS px times u (the
+  guest zoom on the desktop layout, the UI scale on a phone): 12 px padding
+  (plus the safe area), 80 px columns 8 apart, 84 px rows 4 apart, filled
+  row by row; 32 px icon with the web's drop-shadow filter (halo + 1 px
+  hard drop, baked per icon), its name 4 px below in 11 px white with a
+  1 px black text-shadow, at most 76 px wide, wrapped (a word too long
+  breaks, but may use the column pitch first: our UI font is wider than MS
+  Sans Serif), 3 lines at most. A tap selects an icon (name on navy, dotted
+  white outline); on the desktop layout a second tap within 500 ms opens
+  it (the web's double-click), on a phone the first tap does (the web's
+  single-app rule). More icons than a screen (the A142) are pages turned by
+  a vertical swipe, with page dots (the web scrolls). The program: one
+  that cannot run here says why in a message box; one not on the device
+  yet is downloaded first (asking before anything over 4 MB, with a
+  progress box and Cancel); a cached one starts at once, also offline.
+  Not ported: Sources / Read Me icons, the build stamp, hover.
+- Taskbar: Start (the web's menu look: gradient banner, 16 px icons in 26
+  px rows; it lists the downloaded catalog programs and every staged .exe
   in `vibe/data/wine/`, plus Shut Down, which leaves the app), the running
-  program's button (a tap minimises / restores it, a hold opens Restore /
+  program's button (bold while active, as the web's; a tap minimises / restores it, a hold opens Restore /
   Minimize / Close), a keyboard toggle (shows the
   soft keyboard; it belongs to one program session: off when a program
   starts or ends, never up over a game unless toggled there, and the
@@ -734,7 +769,12 @@ Notepad typing / menu / close, SkiFree keys, launch-and-close of every
 staged exe, the catalog pass above and a `games` pass (Blobby Volley
 paints, Moorhuhn's title fills the view, Rodent's Revenge lays out its board
 and moves on arrow keys after F2, Diablo shareware reaches its main menu;
-each skipped as a pass when not fetched). On a phone-sized screen it closes
+each skipped as a pass when not fetched). Two passes run only when named:
+`diablosave` (about 3 min) makes a Warrior from an empty save dir, checks
+Tristram is reached (shot: `wine/review-diablo-town.ppm` under the data
+root), `saved/c/spawn_0.sv` is written, and a relaunch opens Select Hero
+with him listed; `fsimports` calls the `lib/_wine_fs.js` imports directly
+against a running Notepad. On a phone-sized screen it closes
 with Alt+F4 and then Back (no taskbar). A `pad` pass drives the game
 controls with a held finger (`_fakeFinger`, what `fingerDown()` reports on
 a device): Rodent's New game is one F2, a held right arrow repeats (one
@@ -981,7 +1021,7 @@ taps the Solitaire icon on an empty desktop).
   state). NFS II SE and NFS III reach their races, but 3D runs about 2 fps on
   the Mac host (~90% in `d3d_software_step`); a native or GPU raster is next.
   Not ported: the worker/async render path, `d3d_software_samples`.
-- **Stubs Moorhuhn calls**: `DuplicateHandle`, `process_ctl(11)`.
+- **Stubs Moorhuhn calls**: `process_ctl(11)`.
 - **One program at a time**: no overlapping programs from two exes.
 - **Catalog extras the web applies at boot**: `startupIni` seeding and
   `workingDirectory` beyond resolving relative paths are not applied yet
@@ -1000,8 +1040,9 @@ taps the Solitaire icon on an empty desktop).
   in-picture zones from the web's `touchControls` yet; one finger at a time
   on hosts without `env.touches()` (Kindle).
 - **GL/Glide/D3D9 replay** (above). D3DIM offload to the GPU.
-- **Writes** last only for the session (in memory), except the registry;
-  `.ini` reads give defaults. MCI plays MIDI only (no AVI, no CD audio).
+- **Writes** last only for the session (in memory), except the registry
+  and the catalog's `persistFiles`; `.ini` reads give defaults. Change
+  notifications never fire. MCI plays MIDI only (no AVI, no CD audio).
 - **Audio**: waveOut, DirectSound and MIDI play (see Audio); MCI CD, waveIn,
   `PlaySound` and beeps are stubs.
 - **Guest threads**: done (above). Not yet: thread priorities as scheduling

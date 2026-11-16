@@ -48,7 +48,9 @@ function create(opts) {
     screenW: opts.screenW || SCREEN_W,
     screenH: opts.screenH || SCREEN_H,
     frame: null, frameVersion: 0, dirty: true, batch: 20000,
-    files: {},            // upper-case path -> {bytes}
+    files: {},            // upper-case path -> {bytes, attrs, path, ct/at/wt}
+    deleted: {},          // upper-case full path -> 1: DeleteFile'd, hides the app's copy
+    dirs: {},             // upper-case full path -> 1: CreateDirectory'd (and Win98's own)
     handles: {}, nextHandle: 0x100,
     stats: { runs: 0, blocks: 0, ms: 0 },
   };
@@ -544,18 +546,90 @@ function create(opts) {
   function lookupFile(path) {
     var key = path.toUpperCase().replace(/\//g, '\\');
     var base = key.split('\\').pop();
-    if (self.files[key]) return self.files[key];
     var abs = fullPath(path).toUpperCase();
+    // A deleted file stays gone, though the app's cache still holds it.
+    if (self.deleted[abs]) return null;
+    if (self.files[key]) return self.files[key];
     if (self.files[abs]) return self.files[abs];
-    if (self.files[base]) return self.files[base];
+    if (self.files[base] && !self.deleted[self.files[base].path]) return self.files[base];
     if (opts.readFile) {
       var bytes = opts.readFile(base, path);
       // Cached under the path asked for: two directories may hold files of
       // the same name (a catalog app's data tree).
-      if (bytes) { self.files[key] = { bytes: bytes }; return self.files[key]; }
+      if (bytes) { self.files[key] = { bytes: bytes, path: abs }; return self.files[key]; }
     }
     return null;
   }
+  // The VFS around self.files (wine-assembly lib/filesystem.js VirtualFS):
+  // directories are Win98's own, the ones CreateDirectory made and every
+  // parent of a known file; an entry carries its attributes and FILETIMEs.
+  ['C:\\WINDOWS', 'C:\\WINDOWS\\SYSTEM', 'C:\\WINDOWS\\TEMP', 'C:\\WINDOWS\\DESKTOP',
+    'C:\\WINDOWS\\APPLICATION DATA', 'C:\\WINDOWS\\START MENU', 'C:\\WINDOWS\\START MENU\\PROGRAMS',
+    'C:\\WINDOWS\\START MENU\\PROGRAMS\\STARTUP'].forEach(function (d) { self.dirs[d] = 1; });
+  function parentOf(absU) { var i = absU.replace(/\\+$/, '').lastIndexOf('\\'); return i > 0 ? absU.slice(0, i) : absU; }
+  function isDir(absU) {
+    absU = absU.replace(/\\+$/, '');
+    if (/^[A-Z]:$/.test(absU) || self.dirs[absU]) return true;
+    return !self.deleted[absU] && listDir(absU).length > 0;
+  }
+  function ensureDirs(absU) {
+    for (var d = absU.replace(/\\+$/, ''); !/^[A-Z]:$/.test(d) && d.indexOf('\\') > 0; d = parentOf(d)) {
+      self.dirs[d] = 1; delete self.deleted[d];
+    }
+  }
+  // FILETIME of now, as {lo, hi} (100 ns since 1601) without BigInt.
+  function fileTimeNow() {
+    var t = Date.now() + 11644473600000, a = t % 65536, p = Math.floor(t / 65536) * 10000;
+    var low = (p % 65536) * 65536 + a * 10000;
+    return { lo: low % 4294967296 >>> 0, hi: Math.floor(p / 65536) + Math.floor(low / 4294967296) >>> 0 };
+  }
+  function times(f) {
+    if (!f.wt) { var n = fileTimeNow(); f.ct = f.ct || n; f.at = f.at || n; f.wt = n; }
+    return [f.ct, f.at, f.wt];
+  }
+  function touch(f) { times(f); f.wt = f.at = fileTimeNow(); }
+  function newEntry(absU) { var f = { bytes: new Uint8Array(0), attrs: 0x80, path: absU }; times(f); return f; }
+  // Access masks as the web's fileAccessMask: generic rights to file rights.
+  function fileAccessMask(access) {
+    var m = access & 0x0fffffff;
+    if (access & 0x80000000) m |= 0x00120089;
+    if (access & 0x40000000) m |= 0x00120116;
+    if (access & 0x20000000) m |= 0x001200a0;
+    if (access & 0x10000000) m |= 0x001f01ff;
+    return m >>> 0;
+  }
+  function dropLocks(o) {
+    (o.locks || []).forEach(function (l) { var ls = l.file.locks, i = ls ? ls.indexOf(l) : -1; if (i >= 0) ls.splice(i, 1); });
+    o.locks = [];
+  }
+  // Files kept past the session: the guest paths a catalog app lists in
+  // persistFiles (wine-assembly lib/vfs-persistence.js, which keeps them in
+  // localStorage). opts.persist (or opts.readFile.persist, from
+  // lib/_wine_apps.js fileReader) = {match(absU), list(), write(absU, bytes),
+  // remove(absU)}; the reader then serves the saved copy. A changed file is
+  // written when its last handle closes, on FlushFileBuffers, 2 s after the
+  // first unsaved change and when the guest stops; the web flushes on the
+  // next microtask, which here would rewrite a save file per WriteFile.
+  var persist = opts.persist || (opts.readFile && opts.readFile.persist) || null;
+  var persistPending = {}, persistAt = 0;
+  function persistMark(f, gone) {
+    if (!persist || !f.path || !persist.match(f.path)) return;
+    f.persistDirty = !gone;
+    persistPending[f.path] = gone ? null : f;
+    if (!persistAt) persistAt = Date.now();
+  }
+  function persistFlush() {
+    var pend = persistPending;
+    persistPending = {}; persistAt = 0;
+    for (var k in pend) {
+      var f = pend[k];
+      try {
+        if (!f || self.deleted[k]) persist.remove(k);
+        else if (!f.bytes.lazy) { persist.write(k, f.bytes); f.persistDirty = false; }
+      } catch (e) { log('[wine] saving ' + k + ' failed: ' + (e && e.message || e)); }
+    }
+  }
+  self.persistFlush = function () { if (persist) persistFlush(); };
   // Profile files. A bare name is C:\Windows\<name>, else the first file of
   // that name; sections and keys match without case; a value keeps its text
   // and loses one pair of quotes only when read as a value (Moorhuhn 3 writes
@@ -656,31 +730,52 @@ function create(opts) {
     writeText((ga >>> 0) + (n + 1) * (wide ? 2 : 1), '', 1, wide);
     return n;
   }
-  imports.fs_create_file = function (pathP, access, share, disp, wide) {
-    var path = guestPath(pathP, wide & 1);
-    var f = lookupFile(path);
-    // Writes go to an in-memory overlay that lasts the session: a program
-    // that creates its save or config file (NFS3's player*.spc) finds it
-    // again, nothing reaches the app's cache. disp: 1 CREATE_NEW,
-    // 2 CREATE_ALWAYS, 4 OPEN_ALWAYS, 5 TRUNCATE_EXISTING.
-    if ((access & 0x40000000) && (disp === 1 || disp === 2 || disp === 4 || disp === 5)) {
-      if (disp === 1 && f) return -1;
-      if ((!f && disp !== 5) || (f && (disp === 2 || disp === 5))) {
-        f = self.files[fullPath(path).toUpperCase()] = { bytes: new Uint8Array(0) };
-      }
-    }
-    if (!f) {
+  // CreateFile (wine-assembly lib/filesystem.js createFileResult). Writes go
+  // to an in-memory overlay that lasts the session: a program that creates
+  // its save or config file (NFS3's player*.spc) finds it again; a path the
+  // catalog lists in persistFiles is also saved to disk (see persist below).
+  // disp: 1 CREATE_NEW, 2 CREATE_ALWAYS, 3 OPEN_EXISTING, 4 OPEN_ALWAYS,
+  // 5 TRUNCATE_EXISTING. -> {h, err}: an existing file opened by
+  // CREATE_ALWAYS / OPEN_ALWAYS succeeds with ERROR_ALREADY_EXISTS (183);
+  // a miss is ERROR_FILE_NOT_FOUND, or ERROR_PATH_NOT_FOUND (3) when the
+  // directory is missing too; a directory is ERROR_ACCESS_DENIED (Myth reads
+  // that as "exists").
+  function createFile(path, access, disp) {
+    var f = lookupFile(path), abs = fullPath(path).toUpperCase(), rights = fileAccessMask(access);
+    if (disp < 1 || disp > 5) return { h: -1, err: 87 };
+    if (disp === 5 && !(rights & 2)) return { h: -1, err: 5 };
+    if (/^[\\\/]{2}\.[\\\/]/.test(path)) return { h: -1, err: 2 };   // \\.\DEVICE
+    if (!f && isDir(abs)) return { h: -1, err: 5 };
+    var exists = !!f;
+    if (disp === 1 && exists) return { h: -1, err: 80 };                // ERROR_FILE_EXISTS
+    if (!exists && (disp === 3 || disp === 5)) {
       if (!self.stubsHit['miss:' + path]) { self.stubsHit['miss:' + path] = 1; log('[wine] open miss ' + path); }
-      return -1;
+      return { h: -1, err: isDir(parentOf(abs)) ? 2 : 3 };
     }
+    if (!exists) {
+      f = self.files[abs] = newEntry(abs);
+      delete self.deleted[abs];
+      ensureDirs(parentOf(abs));
+    } else if (disp === 2 || disp === 5) {
+      // Truncation keeps the file's identity (other handles see it).
+      if (f.bytes.lazy) return { h: -1, err: 5 };
+      f.bytes = new Uint8Array(0); touch(f);
+    }
+    if (!f.path) f.path = abs;
+    if (disp !== 3) persistMark(f);
     var h = self.nextHandle++;
-    self.handles[h] = { file: f, pos: 0 };
-    return h;
+    self.handles[h] = { file: f, pos: 0, access: access >>> 0, refs: 1 };
+    return { h: h, err: exists && (disp === 2 || disp === 4) ? 183 : 0 };
+  }
+  // (path, access, disposition, flags and attributes, wide): the web's
+  // order, as fs_create_file_result / fs_create_legacy_file.
+  imports.fs_create_file = function (pathP, access, disp, flags, wide) {
+    return createFile(guestPath(pathP, wide & 1), access, disp).h;
   };
   // _lopen/_lcreat: the same open, under a 16-bit HFILE (ours start at
   // 0x100, inside it). VBRUN100 reads the task's own exe this way.
   imports.fs_create_legacy_file = function (pathWA, access, creation, flagsAttrs, wide) {
-    var h = imports.fs_create_file(pathWA, access, 0, creation, wide);
+    var h = imports.fs_create_file(pathWA, access, creation, flagsAttrs, wide);
     return h > 0 && h < 0xffff ? h : -1;
   };
   // Every read here completes in the call: never "park and retry".
@@ -705,9 +800,9 @@ function create(opts) {
   // The *_result variants return a Win32 error code (0 = success) and pass
   // the value out through a wasm address (wine-assembly lib/filesystem.js).
   imports.fs_create_file_result = function (pathWA, access, creation, flags, wide, resultWA) {
-    var h = imports.fs_create_file(pathWA, access, 0, creation, wide);
-    self.dv.setInt32(resultWA >>> 0, h, true);
-    return h === -1 ? 2 : 0;   // ERROR_FILE_NOT_FOUND
+    var r = createFile(guestPath(pathWA, wide & 1), access, creation);
+    self.dv.setInt32(resultWA >>> 0, r.h, true);
+    return r.err;
   };
   imports.fs_read_file_result = function (h, bufGA, n, nReadGA) {
     return imports.fs_read_file(h, bufGA, n, nReadGA) ? 0 : 6;   // ERROR_INVALID_HANDLE
@@ -719,9 +814,18 @@ function create(opts) {
     if (highGA) self.exports.guest_write32(highGA >>> 0, 0);
     return 0;
   };
+  // A duplicated handle shares its record (and so the seek position) with
+  // the original; the record's locks go when its last handle closes. A
+  // persisted file is saved when its last handle closes.
   imports.fs_close_handle = function (h) {
-    if (self.handles[h]) { delete self.handles[h]; return 1; }
+    var o = self.handles[h];
+    if (o) {
+      delete self.handles[h];
+      if (--o.refs <= 0) { dropLocks(o); if (o.file.persistDirty) persistFlush(); }
+      return 1;
+    }
     if (self.mappings[h]) { delete self.mappings[h]; return 1; }
+    if (self.watches && self.watches[h >>> 0]) { delete self.watches[h >>> 0]; return 1; }
     return 0;
   };
 
@@ -960,6 +1064,7 @@ function create(opts) {
       done += chunk;
     }
     o.pos = end;
+    if (n >>> 0) { touch(f); persistMark(f); }
     if (nWrittenGA) e.guest_write32(nWrittenGA >>> 0, n >>> 0);
     return 0;
   };
@@ -972,6 +1077,7 @@ function create(opts) {
     if (f.bytes.lazy) return 5;
     if (o.pos <= f.bytes.length) f.bytes = f.bytes.slice(0, o.pos);
     else { var nb = new Uint8Array(o.pos); nb.set(f.bytes); f.bytes = nb; }
+    touch(f); persistMark(f);
     return 0;
   };
   imports.fs_set_end_of_file = function (h) { return imports.fs_set_end_of_file_result(h) === 0 ? 1 : 0; };
@@ -1038,9 +1144,12 @@ function create(opts) {
       seen[name.toUpperCase()] = 1;
       out.push({ name: name, size: cut < 0 ? n : 0, dir: cut >= 0 });
     }
-    var list = opts.listFiles ? opts.listFiles() : [];
-    for (var i = 0; i < list.length; i++) add(list[i].p, list[i].n || 0);
-    for (var k in self.files) if (/^[A-Z]:\\/.test(k)) add(k, self.files[k].bytes.length);
+    // This session's files first (their size is the current one), then
+    // the saved ones, then the app's; a deleted file is not listed.
+    for (var k in self.files) if (/^[A-Z]:\\/.test(k) && !self.deleted[k]) add(k, self.files[k].bytes.length);
+    var list = (persist && persist.list ? persist.list() : []).concat(opts.listFiles ? opts.listFiles() : []);
+    for (var i = 0; i < list.length; i++) if (!self.deleted[list[i].p.toUpperCase()]) add(list[i].p, list[i].n || 0);
+    for (var d in self.dirs) if (d.length > dir.length + 1) add(d + '\\', 0);
     return out;
   }
   function globRe(pat) {
@@ -1049,7 +1158,9 @@ function create(opts) {
   }
   function fillFind(ga, ent, wide) {
     var b = new Uint8Array(wide ? 592 : 320), dv = new DataView(b.buffer);
-    dv.setUint32(0, ent.dir ? 0x10 : 0x80, true);
+    var f = ent.dir ? null : self.files[ent.full], t = f ? times(f) : null;
+    dv.setUint32(0, ent.dir ? 0x10 : (f && f.attrs) || 0x80, true);
+    if (t) for (var i = 0; i < 3; i++) { dv.setUint32(4 + i * 8, t[i].lo, true); dv.setUint32(8 + i * 8, t[i].hi, true); }
     dv.setUint32(32, ent.size >>> 0, true);
     b.set(encodeStr(ent.name, wide).subarray(0, wide ? 518 : 259), 44);
     writeGuest(ga >>> 0, b);
@@ -1058,7 +1169,9 @@ function create(opts) {
   imports.fs_find_first_file = function (patWA, findGA, wide) {
     var full = fullPath(guestPath(patWA, wide & 1)), cut = full.lastIndexOf('\\');
     var re = globRe(full.slice(cut + 1));
-    var hits = listDir(full.slice(0, cut).toUpperCase()).filter(function (e) { return re.test(e.name.toUpperCase()); });
+    var dirU = full.slice(0, cut).toUpperCase();
+    var hits = listDir(dirU).filter(function (e) { return re.test(e.name.toUpperCase()); });
+    hits.forEach(function (e) { e.full = dirU + '\\' + e.name.toUpperCase(); });
     if (!hits.length) return -1;
     var h = self.nextHandle++;
     self.finds[h] = { hits: hits, i: 1 };
@@ -1076,7 +1189,7 @@ function create(opts) {
   // writes put something in.
   imports.fs_set_current_directory = function (pathWA, wide) {
     var full = fullPath(guestPath(pathWA, wide & 1)).replace(/\\+$/, '');
-    if (!/^[A-Za-z]:$/.test(full) && !listDir(full.toUpperCase()).length) return 0;
+    if (!/^[A-Za-z]:$/.test(full) && !isDir(full.toUpperCase())) return 0;
     cwd = full + '\\';
     return 1;
   };
@@ -1102,12 +1215,19 @@ function create(opts) {
     if (highGA) self.exports.guest_write32(highGA >>> 0, 0);
     return 0;
   };
-  // CRT _open: read-only files, so only the read modes open; _O_APPEND seeks
-  // to the end.
+  // CRT _open (the web's fs_crt_open): the access and disposition from the
+  // _O_* flags (_O_WRONLY 1, _O_RDWR 2, _O_APPEND 8, _O_CREAT 0x100,
+  // _O_TRUNC 0x200, _O_EXCL 0x400), the flags kept on the handle for
+  // _fdopen; _O_APPEND seeks to the end.
   imports.fs_crt_open = function (pathWA, flags) {
-    if ((flags & 3) || (flags & 0x100)) return -1;   // write access / _O_CREAT
-    var h = imports.fs_create_file(pathWA, 0x80000000, 0, 3, 0);
-    if (h !== -1 && (flags & 8)) self.handles[h].pos = self.handles[h].file.bytes.length;
+    if ((flags & 3) === 3 || (flags & 0xc000) === 0xc000) return -1;
+    var access = flags & 2 ? 0xc0000000 : flags & 1 ? 0x40000000 : 0x80000000;
+    var creation = flags & 0x100 ? (flags & 0x400 ? 1 : flags & 0x200 ? 2 : 4) : (flags & 0x200 ? 5 : 3);
+    var h = imports.fs_create_file(pathWA, access, creation, 0x80, 0);
+    if (h !== -1) {
+      self.handles[h].crtOpenFlags = flags >>> 0;
+      if (flags & 8) self.handles[h].pos = self.handles[h].file.bytes.length;
+    }
     return h;
   };
   imports.fs_get_file_size = function (h) { var o = self.handles[h]; return o ? o.file.bytes.length : -1; };
@@ -1117,9 +1237,22 @@ function create(opts) {
     o.pos = Math.max(0, base + (dist | 0));
     return o.pos;
   };
+  // A file's attributes are what the program set (FILE_ATTRIBUTE_NORMAL
+  // 0x80 until then, as the web's VFS); a directory is 0x10.
   imports.fs_get_file_attributes = function (pathP, wide) {
-    return lookupFile(guestPath(pathP, wide & 1)) ? 0x20 : -1;
+    var path = guestPath(pathP, wide & 1);
+    if (!path) return -1;
+    var f = lookupFile(path);
+    if (f) return f.attrs || 0x80;
+    return isDir(fullPath(path).toUpperCase()) ? 0x10 : -1;
   };
+  require('_wine_fs').install(self, imports, {
+    opts: opts, persist: persist, mem: mem, log: log, guestPath: guestPath, readStr: readStr,
+    fullPath: fullPath, lookupFile: lookupFile, listDir: listDir, isDir: isDir, parentOf: parentOf,
+    ensureDirs: ensureDirs, newEntry: newEntry, touch: touch, times: times, writeGuest: writeGuest,
+    encodeStr: encodeStr, fileAccessMask: fileAccessMask, persistMark: persistMark,
+    persistFlush: persistFlush, getCwd: function () { return cwd; },
+  });
 
   function attach(w, s) {
     // A DirectDraw primary owns the window while it exists; ordinary GDI
@@ -2181,6 +2314,7 @@ function create(opts) {
   // instance lock from its first export call until here or the next serve).
   self.release = function () { if (N) N.release(); };
   self.run = function (budgetMs, batch) {
+    if (persistAt && Date.now() - persistAt > 2000) persistFlush();
     if (N && !self.started) {
       self.started = true;
       self.threaded = !!N.start();
@@ -2271,6 +2405,7 @@ function create(opts) {
 
   // Release the guest (env.wine.destroy detaches `buffer`): drop our views.
   self.destroy = function () {
+    if (persist) persistFlush();
     if (self.audio) self.audio.close();
     self.u8 = self.dv = null;
     self.buffer = null;

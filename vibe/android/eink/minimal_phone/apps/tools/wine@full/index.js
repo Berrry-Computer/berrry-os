@@ -37,6 +37,7 @@
 // Back closes the running program first, then leaves.
 var Wine = require('_wine');
 var WineApps = require('_wine_apps');
+var WineIcons = require('_wine_icons');
 var Tone = require('_tone');
 
 // The guest's sound output (lib/_wine_audio.js mixes every waveOut and
@@ -119,15 +120,20 @@ function icon(env, exe) {
   return icons[b];
 }
 
-// A catalog icon: the cached PNG, else fetched (one at a time, in the
-// background; a failure is not retried this session). Until then the emoji.
+// A catalog icon, by the web's buckets (resources-icon.js loadAppIcon): the
+// pre-extracted PNG, cached, else fetched (one at a time, in the background;
+// a failure is not retried this session); or, for an app the catalog marks
+// iconFrom 'exe', the executable's own icon (exeIcon). Until then, or for
+// an app with neither, false: the emoji in its grey box (drawIconAt).
 function appIcon(env, a) {
   if (icons[a.id] !== undefined) return icons[a.id];
+  if (a.iconFrom === 'exe') return exeIcon(env, a);
   var path = WineApps.iconPath(a);
   var img = env.imagePixels ? env.imagePixels(path, { format: 'rgba' }) : null;
   if (img && img.width) { icons[a.id] = img; return img; }
   var u = WineApps.iconUrl(a);
-  if (u && !iconFetch.busy && !iconFetch.failed[a.id] && env.http && !netUnavailable(env)) {
+  if (!u) return (icons[a.id] = false);
+  if (!iconFetch.busy && !iconFetch.failed[a.id] && env.http && !netUnavailable(env)) {
     iconFetch.busy = true;
     env.http(u, { binary: true }, function (res) {
       iconFetch.busy = false;
@@ -138,6 +144,49 @@ function appIcon(env, a) {
     });
   }
   return false;
+}
+// The web's "runtime" icons: RT_GROUP_ICON/RT_ICON from the exe
+// (lib/_wine_icons.js, its extractIconRgba), kept decoded in
+// wine/icons/<id>.icon. Installed, the exe is read from disk; not yet, the
+// exe alone is fetched for it as the web does (when it is one file and not
+// big). The result, icon or none, is cached per catalog version.
+function exeIcon(env, a) {
+  var path = WineApps.iconCache(a), ver = WineApps.catalog.version;
+  var img = WineIcons.unpack(env.fs.readBytes(path), ver);
+  if (img !== null) return (icons[a.id] = img);
+  var f = WineApps.exeFile(a);
+  if (!f) return (icons[a.id] = false);
+  function keep(bytes) {
+    var got = null;
+    try { got = WineIcons.extract(bytes); } catch (e) { env.log('[wine] icon ' + a.id + ': ' + e); }
+    env.fs.writeBytes(path, WineIcons.pack(got, ver));
+    icons[a.id] = got || false;
+  }
+  if (WineApps.installed(env, a)) {
+    var bytes = env.fs.readBytes(f.path);
+    if (bytes) { keep(bytes); return icons[a.id]; }
+  }
+  // Not retried until something changes (an install, the fetch landing);
+  // another icon's fetch in flight: next frame.
+  if (!f.url || f.n > ASK_BYTES || iconFetch.failed[a.id] || !env.http || netUnavailable(env)) return (icons[a.id] = false);
+  if (iconFetch.busy) return false;
+  icons[a.id] = false;
+  iconFetch.busy = true;
+  env.http(f.url, { binary: true }, function (res) {
+    iconFetch.busy = false;
+    if (res && res.status === 200 && res.bytes && res.bytes.length === f.n) keep(res.bytes);
+    else iconFetch.failed[a.id] = true;
+  });
+  return false;
+}
+// The desktop's copy of an icon: the web's drop-shadow filter baked in.
+var shadowedIcons = {};
+function deskIcon(env, key) {
+  var img = icon(env, key);
+  if (!img) return null;
+  var c = shadowedIcons[key];
+  if (!c || c.src !== img) shadowedIcons[key] = c = { src: img, img: WineIcons.shadowed(img) };
+  return c.img;
 }
 
 function readData(env, name) {
@@ -344,6 +393,17 @@ function launch(env, exe) {
   boot(env, exe, layout(env));
 }
 
+// A tap on a desktop icon, by the web's rule (index.html initDesktop): it
+// selects the icon (its name on navy); on the desktop layout a second tap on
+// it within 500 ms opens it, as a double-click; on a phone (the web's
+// single-app mode) the first tap opens it.
+var DOUBLE_TAP_MS = 500;
+function iconTap(env, id) {
+  var now = Date.now(), again = ui.sel === id && now - (ui.selAt || 0) < DOUBLE_TAP_MS;
+  ui.sel = id; ui.selAt = now;
+  if (layout(env).phone || again) { ui.selAt = 0; openApp(env, id); }
+}
+
 // Open a catalog program: say why it cannot run, or fetch what it is missing
 // (asking first when it is big), or start it.
 var ASK_BYTES = 4 << 20;
@@ -369,7 +429,7 @@ function fetchApp(env, a) {
   s.job = WineApps.download(env, a, function (job) {
     if (job !== s.job || job.cancelled) return;
     if (job.err) { s.job = null; s.dialog = { kind: 'error', app: a, text: job.err }; env.log('[wine] download ' + a.id + ': ' + job.err); return; }
-    if (job.done) { s.job = null; s.dialog = null; launch(env, a.id); }
+    if (job.done) { s.job = null; s.dialog = null; delete icons[a.id]; launch(env, a.id); }
   });
 }
 // A program opened MIDI without the SoundFont (one not known to play MIDI):
@@ -510,22 +570,30 @@ function drawIconAt(ctx, env, exe, x, y, size) {
     return;
   }
   var a = WineApps.app(exe);
-  if (a && a.emoji) {
-    // Catalog icon not fetched (yet, or offline): the web desktop's emoji.
-    // Its font and align must not leak into the caller's labels.
-    ctx.save();
-    ctx.setFont(Math.round(size * 0.75)); ctx.setColor('#000000');
-    ctx.setTextAlign('center');
-    ctx.fillText(a.emoji, x + size / 2, y + size * 0.1);
-    ctx.restore();
-    return;
-  }
+  if (a && a.emoji) { drawEmojiBox(ctx, a.emoji, x, y, size); return; }
   // No staged icon: a generic program window.
   var u = size / 32;
   ctx.setColor('#000000'); ctx.fillRect(x + 2 * u, y + 5 * u, 28 * u, 22 * u);
   ctx.setColor(HILITE); ctx.fillRect(x + 3 * u, y + 6 * u, 26 * u, 20 * u);
   ctx.setColor(NAVY); ctx.fillRect(x + 3 * u, y + 6 * u, 26 * u, 5 * u);
   ctx.setColor(FACE); ctx.fillRect(x + 24 * u, y + 7 * u, 4 * u, 3 * u);
+}
+// A program with no icon (yet, or ever): the web's fallback, its emoji in
+// the .icon-img box -- #c0c0c0, a 2 px outset #dfdfdf border around the
+// 32x32 content (so 36 across), the glyph at 22 px. (x, y, size) is where a
+// real icon would go; the box grows 2/32 of it on every side, as the web's.
+// Font and align must not leak into the caller's labels.
+function drawEmojiBox(ctx, emoji, x, y, size) {
+  var u = size / 32, b = Math.max(1, Math.round(2 * u));
+  var bx = Math.round(x - 2 * u), by = Math.round(y - 2 * u), bs = Math.round(size + 4 * u);
+  ctx.setColor(FACE); ctx.fillRect(bx, by, bs, bs);
+  ctx.setColor('#DFDFDF'); ctx.fillRect(bx, by, bs, b); ctx.fillRect(bx, by, b, bs);
+  ctx.setColor('#959595'); ctx.fillRect(bx, by + bs - b, bs, b); ctx.fillRect(bx + bs - b, by, b, bs);
+  ctx.save();
+  ctx.setFont(Math.max(8, Math.round(22 * u))); ctx.setColor('#000000');
+  ctx.setTextAlign('center'); ctx.setTextBaseline('middle');
+  ctx.fillText(emoji, x + size / 2, y + size / 2);
+  ctx.restore();
 }
 
 function drawKeyboardGlyph(ctx, x, y, w, h, z) {
@@ -537,11 +605,13 @@ function drawKeyboardGlyph(ctx, x, y, w, h, z) {
   ctx.fillRect(x + 4 * z, y + h - 3 * z, w - 8 * z, z);
 }
 
+// The Start button's flag: the web's .win-flag, four 5 px squares 1 px
+// apart in red, green, blue and yellow.
 function drawWinLogo(ctx, x, y, u) {
-  var c = ['#FF0000', '#00A000', '#0000FF', '#FFD000'];
+  var c = ['#FF0000', '#00FF00', '#0000FF', '#FFFF00'];
   for (var i = 0; i < 4; i++) {
     ctx.setColor(c[i]);
-    ctx.fillRect(x + (i & 1) * 7 * u, y + (i >> 1) * 6 * u, 6 * u, 5 * u);
+    ctx.fillRect(x + (i & 1) * 6 * u, y + (i >> 1) * 6 * u, 5 * u, 5 * u);
   }
 }
 
@@ -555,7 +625,7 @@ function desktopIcons(env) {
 // Start menu: catalog programs already fetched, then the staged ones.
 function startItems(env) {
   var out = [];
-  WineApps.apps.forEach(function (a) { if (WineApps.installed(env, a)) out.push({ key: a.id, id: 'wine_app_' + a.id }); });
+  WineApps.apps.forEach(function (a) { if (WineApps.installed(env, a)) out.push({ key: a.id, id: 'wine_sm_' + a.id }); });
   var all = listExes(env);
   FEATURED.forEach(function (b) {
     for (var i = 0; i < all.length; i++) if (baseName(all[i]) === b) out.push({ key: all[i], id: 'wine_open_' + all[i] });
@@ -564,45 +634,120 @@ function startItems(env) {
   return out;
 }
 
-// An icon's name on at most two lines, broken between words only (the second
-// line, or a single word too long for one, is cut with an ellipsis).
-function iconLabel(ctx, text, maxW) {
-  var words = String(text).split(' '), first = words[0], i = 1;
-  while (i < words.length && ctx.measureText(first + ' ' + words[i]).width <= maxW) first += ' ' + words[i++];
-  return [first, words.slice(i).join(' ')];
+// The web desktop's icon grid (index.html #desktop-icons, .desktop-icon),
+// in CSS px times u: 12 px padding, 80 px columns 8 apart (auto-fill), 84 px
+// rows 4 apart, filled row by row in the catalog's order. A cell is the
+// 32 px icon 2 px from its top (the fallback's grey box is 36), then 4 px,
+// then its name. u is what a CSS px is on that screen: the guest zoom on the
+// desktop layout (the web scales the grid with the guest screen: 2x on an
+// iPad), the UI scale on a phone (the web's single-app desktop is CSS px at
+// 1:1). Cells are 80 pt and up, so every icon is a big enough target.
+// The phone web desktop scrolls when the icons do not fit; here the rows
+// that fit are a page and a vertical swipe turns it (e-ink: page, don't
+// scroll), with the web's scrollbar replaced by page dots.
+function deskGrid(env, L, n) {
+  var u = L.phone ? (env.scale || 1) : L.z, scr = env.screen || {};
+  var pad = 12 * u, cw = 80 * u, ch = 84 * u, gx = 8 * u, gy = 4 * u;
+  var left = pad + (scr.safeInsetLeft || 0), top = pad + (scr.safeInsetTop || 0);
+  var cols = Math.max(1, Math.floor((env.w - left - pad - (scr.safeInsetRight || 0) + gx) / (cw + gx)));
+  var rows = Math.max(1, Math.floor((L.tbY - top - pad + gy) / (ch + gy)));
+  var dots = 0;
+  if (cols * rows < n) { dots = 12 * u; rows = Math.max(1, Math.floor((L.tbY - top - pad - dots + gy) / (ch + gy))); }
+  var pages = Math.max(1, Math.ceil(n / (cols * rows)));
+  return { u: u, cw: cw, ch: ch, gx: gx, gy: gy, left: left, top: top, cols: cols, rows: rows, pages: pages, dots: dots };
+}
+
+// An icon's name: .icon-label is 11 px, line-height 1.1, at most 76 px wide
+// with 3 px padding, word-wrap: break-word (a word too long for the line
+// breaks between letters). Our UI font is wider than MS Sans Serif, which
+// broke names the web keeps whole (Minesweeper, RollerCoaster): a word alone
+// on its line may use the column's whole pitch (wideW) before it breaks.
+// Overflow is visible on the web; here the third line is the last (two would
+// cut real names, four would run into the next row) and ends with an
+// ellipsis if there is more. Memoised per font size.
+var labelMemo = {};
+function iconLabel(ctx, text, maxW, wideW, fpx) {
+  var key = fpx + '|' + maxW + '|' + wideW + '|' + text;
+  if (labelMemo[key]) return labelMemo[key];
+  var words = String(text).split(' '), lines = [], cur = '', MAXL = 3;
+  function fits(t) { return ctx.measureText(t).width <= maxW; }
+  for (var i = 0; i < words.length; i++) {
+    var w = words[i], t = cur ? cur + ' ' + w : w;
+    if (fits(t)) { cur = t; continue; }
+    if (cur) lines.push(cur);
+    while (ctx.measureText(w).width > wideW && w.length > 1) {
+      var k = w.length - 1;
+      while (k > 1 && ctx.measureText(w.slice(0, k)).width > wideW) k--;
+      lines.push(w.slice(0, k)); w = w.slice(k);
+    }
+    cur = w;
+  }
+  if (cur) lines.push(cur);
+  if (lines.length > MAXL) {
+    var last = lines[MAXL - 1];
+    while (last && ctx.measureText(last + '…').width > wideW) last = last.slice(0, -1);
+    lines = lines.slice(0, MAXL - 1).concat([last + '…']);
+  }
+  var wmax = 0;
+  for (i = 0; i < lines.length; i++) wmax = Math.max(wmax, ctx.measureText(lines[i]).width);
+  return (labelMemo[key] = { lines: lines, w: wmax });
 }
 
 function drawDesktop(ctx, env, L) {
   ctx.setColor(TEAL);
   ctx.fillRect(0, 0, env.w, L.tbY);
-  // u: the icons' own zoom. On a big screen at the guest's zoom they are a
-  // stamp-sized grid; give them half as much again (3x on an iPad), whole
-  // steps only so the 32x32 art stays crisp.
-  var z = L.z, u = L.phone ? z : Math.max(z, Math.round((env.scale || 1) * 1.5));
-  var fpx = fontPx(env, u, 11), lh = Math.round(fpx * 1.15);
-  var size = 32 * u, cellW = 76 * u, cellH = Math.max(80 * u, size + 12 * u + 2 * lh);
-  var list = desktopIcons(env);
-  // Columns still fill top to bottom as in Explorer, but only as deep as the
-  // icons need once every column the width holds is used: a tall screen
-  // otherwise packs them all into a narrow strip on the left.
-  var cols = Math.max(1, Math.floor((env.w - 8 * u) / cellW));
-  var rows = Math.max(1, Math.min(Math.floor((L.tbY - 8 * u) / cellH), Math.ceil(list.length / cols)));
-  cellW = Math.min(110 * u, Math.floor((env.w - 8 * u) / Math.max(1, Math.min(cols, Math.ceil(list.length / rows)))));
+  var list = desktopIcons(env), G = deskGrid(env, L, list.length), u = G.u;
+  var per = G.cols * G.rows, page = Math.max(0, Math.min(G.pages - 1, ui.deskPage || 0));
+  ui.deskPage = page; ui.deskPages = G.pages;
+  // The web's 11 px, but never under FONT.small (e-ink legibility); a bigger
+  // font gets a proportionally wider line, up to the column pitch.
+  var fpx = fontPx(env, u, 11), lh = Math.round(fpx * 1.1);
+  var wideW = Math.round(G.cw + G.gx - 2 * u), textW = Math.min(wideW, Math.round(70 * u * fpx / (11 * u)));
+  var sh = Math.max(1, Math.round(u)), ip = Math.round(u), ip3 = Math.round(3 * u);
   ctx.setFont(fpx);
   ctx.setTextAlign('center');
-  for (var i = 0; i < list.length; i++) {
-    var col = Math.floor(i / rows), row = i % rows;
-    var x = 4 * u + col * cellW, y = 8 * u + row * cellH;
-    if (x + cellW > env.w) break;
-    drawIconAt(ctx, env, list[i], x + (cellW - size) / 2, y, size);
-    ctx.setColor(HILITE);
-    // two lines, as Explorer wraps an icon's name
-    var lines = iconLabel(ctx, label(list[i]), cellW - 4 * u);
-    ctx.fillText(lines[0], x + cellW / 2, y + size + 4 * u, cellW - 4 * u);
-    if (lines[1]) ctx.fillText(lines[1], x + cellW / 2, y + size + 4 * u + lh, cellW - 4 * u);
-    env.hitZone(x, y, cellW, cellH - 4 * u, 'wine_app_' + list[i]);
+  ctx.setImageSmoothing(false);
+  for (var j = 0; j < per && page * per + j < list.length; j++) {
+    var id = list[page * per + j];
+    var x = Math.round(G.left + (j % G.cols) * (G.cw + G.gx)), y = Math.round(G.top + Math.floor(j / G.cols) * (G.ch + G.gy));
+    var ix = Math.round(x + (G.cw - 32 * u) / 2), iy = Math.round(y + 2 * u), is = Math.round(32 * u);
+    var img = deskIcon(env, id), boxed = !img;
+    if (img) {
+      var k = img.k, d = Math.round(img.width * u / k);
+      ctx.drawImage(img, ix - Math.round(2 * u), iy - Math.round(2 * u), d, d);
+    } else {
+      // the grey box is 36 high: the name starts 4 px lower
+      drawIconAt(ctx, env, id, ix, iy + Math.round(2 * u), is);
+    }
+    var L2 = iconLabel(ctx, label(id), textW, wideW, fpx);
+    var ly = Math.round(iy + (boxed ? 36 : 32) * u + 4 * u), cx = x + G.cw / 2;
+    var bw = Math.round(L2.w) + 2 * ip3, bh = L2.lines.length * lh + 2 * ip;
+    if (ui.sel === id) {
+      // .desktop-icon.selected .icon-label: navy, 1 px dotted white outline
+      var bx = Math.round(cx - bw / 2);
+      ctx.setColor(NAVY); ctx.fillRect(bx, ly, bw, bh);
+      ctx.setColor(HILITE); ctx.setLineWidth(sh); ctx.setLineDash([sh, sh]);
+      ctx.beginPath(); ctx.rect(bx - sh / 2, ly - sh / 2, bw + sh, bh + sh); ctx.stroke();
+      ctx.setLineDash([]); ctx.setLineWidth(1);
+    }
+    for (var l = 0; l < L2.lines.length; l++) {
+      var ty = ly + ip + l * lh + Math.round((lh - fpx) / 2);
+      ctx.setColor('#000000'); ctx.fillText(L2.lines[l], cx + sh, ty + sh);   // text-shadow: 1px 1px 0 #000
+      ctx.setColor(HILITE); ctx.fillText(L2.lines[l], cx, ty);
+    }
+    env.hitZone(x, y, Math.round(G.cw), Math.round(G.ch), 'wine_app_' + id);
   }
   ctx.setTextAlign('left');
+  if (G.pages > 1) {
+    var r = Math.max(2, Math.round(3 * u)), step = 4 * r, dy = Math.round(L.tbY - 6 * u - G.dots / 2);
+    var dx = Math.round(env.w / 2 - (G.pages - 1) * step / 2);
+    ctx.setAntialias(true);
+    for (var p = 0; p < G.pages; p++) {
+      ctx.setColor(HILITE); ctx.setAlpha(p === page ? 1 : 0.45);
+      ctx.fillCircle(dx + p * step, dy, r);
+    }
+    ctx.setAlpha(1); ctx.setAntialias(false);
+  }
 }
 
 function drawTaskbar(ctx, env, L, s) {
@@ -664,8 +809,11 @@ function drawTaskbar(ctx, env, L, s) {
       var main = guest.mainWindow();
       bevel(ctx, bx, by, bw, bh, z, !(main && main.minimized));
       drawIconAt(ctx, env, guestExe, bx + 4 * z, by + (bh - 16 * z) / 2, 16 * z);
+      // the web's .task-btn.active: pressed in, its title bold
       ctx.setColor('#000000');
-      ctx.fillText(windowTitle() || label(guestExe), bx + 24 * z, by + (bh - fpx) / 2, bw - 28 * z);
+      var tt = windowTitle() || label(guestExe), on = !(main && main.minimized);
+      ctx.fillText(tt, bx + 24 * z, by + (bh - fpx) / 2, bw - 28 * z);
+      if (on) ctx.fillText(tt, bx + 24 * z + 1, by + (bh - fpx) / 2, bw - 28 * z);
       env.hitZone(bx, by, bw, bh, 'wine_task');
       s.taskRect = { x: bx, y: by, w: bw, h: bh };
     }
@@ -771,44 +919,74 @@ function windowTitle() {
   return '';
 }
 
+// The web's #start-menu (index.html): 4 px in from the left, on the
+// taskbar; 2 px outset border and 2 px padding; the banner 26 px wide, a
+// #1084d0 -> #000080 gradient (solid navy on e-ink), its name in bold 18 px
+// reading upwards from 10 px off the bottom; rows of 16 px icon (in an
+// 18 px column) 8 px in and the name 10 px after it, 5 px above and below
+// (26 px rows; 40 px and up on a phone, a finger's), a separator (1 px
+// #808080 over 1 px white, 3 px margins) before Shut Down; a soft 2 px
+// shadow. Ours lists the programs (the web's lists site links: Add a Game,
+// Read Me, ...). Hover's navy row is the press highlight here.
 function drawStartMenu(ctx, env, L) {
   var z = L.z, all = startItems(env);
-  var rowH = Math.max(24 * z, L.phone ? 40 : 0), band = 21 * z;
-  var fpx = fontPx(env, z, 11);
+  var rowH = Math.max(26 * z, L.phone ? 40 : 0), band = 26 * z, sepH = 8 * z, inner = 4 * z;
+  var fpx = fontPx(env, z, 11), ico = 16 * z;
   ctx.setFont(fpx);
-  var tw = 0;
+  var tw = ctx.measureText('Shut Down...').width;
   for (var i = 0; i < all.length; i++) tw = Math.max(tw, ctx.measureText(label(all[i].key)).width);
-  var w = Math.min(env.w - 4 * z, band + 40 * z + tw + 16 * z);
+  var colW = Math.max(200 * z - band - 2 * inner, 36 * z + tw + 16 * z);
   var items = all.length + 1;
-  var maxRows = Math.max(1, Math.floor((L.tbY - 8 * z) / rowH) - 1);
+  var maxRows = Math.max(1, Math.floor((L.tbY - 8 * z - sepH - 2 * inner) / rowH));
   var cols = Math.ceil(items / maxRows), perCol = Math.ceil(items / cols);
-  var colW = w - band - 6 * z;
-  w = band + 6 * z + colW * cols;
-  if (w > env.w) { colW = Math.floor((env.w - band - 6 * z) / cols); w = env.w; }
-  var h = perCol * rowH + 6 * z + (cols > 1 ? 0 : 0);
-  var x = Math.min(2 * z, env.w - w), y = L.tbY - h;
+  var w = 2 * inner + band + colW * cols;
+  if (w > env.w - 4 * z) { colW = Math.floor((env.w - 4 * z - 2 * inner - band) / cols); w = 2 * inner + band + colW * cols; }
+  var h = 2 * inner + 4 * z + perCol * rowH + (cols === 1 ? sepH : 0);
+  var x = Math.max(0, Math.min(4 * z, env.w - w)), y = L.tbY - h;
+  // box-shadow: 2px 2px 4px rgba(0,0,0,.3), as two soft bands
+  ctx.setColor('#000000');
+  ctx.setAlpha(0.15); ctx.fillRect(x + 2 * z, y + 2 * z, w + z, h + z);
+  ctx.setAlpha(0.15); ctx.fillRect(x + 2 * z, y + 2 * z, w, h);
+  ctx.setAlpha(1);
   bevel(ctx, x, y, w, h, z, false);
-  ctx.setColor(SHADOW); ctx.fillRect(x + 3 * z, y + 3 * z, band, h - 6 * z);
-  ctx.setColor(HILITE); ctx.setFont(fontPx(env, z, 14));
-  ctx.fillTextRotated('Berrry98', x + 3 * z + band / 2 - fontPx(env, z, 14) / 2, y + h - 10 * z, -Math.PI / 2);
+  var bx = x + inner, by = y + inner, bh = h - 2 * inner;
+  if (isInk(env)) { ctx.setColor(NAVY); ctx.fillRect(bx, by, band, bh); }
+  else {
+    for (var g = 0; g < bh; g += z) {
+      var t = g / Math.max(1, bh - 1);
+      ctx.setColor('#' + [0x10 + (0 - 0x10) * t, 0x84 + (0 - 0x84) * t, 0xD0 + (0x80 - 0xD0) * t]
+        .map(function (c) { return ('0' + Math.round(c).toString(16)).slice(-2); }).join(''));
+      ctx.fillRect(bx, by + g, band, Math.min(z, bh - g));
+    }
+  }
+  var bf = fontPx(env, z, 18);
+  ctx.setColor(HILITE); ctx.setFont(bf, 'bold');
+  ctx.fillTextRotated('Berrry98', bx + band / 2 - bf / 2, by + bh - 10 * z, -Math.PI / 2);
   ctx.setFont(fpx);
   for (var j = 0; j < items; j++) {
     var c = Math.floor(j / perCol), r = j % perCol;
-    var ix = x + 3 * z + band + c * colW, iy = y + 3 * z + r * rowH;
     var isShut = j === all.length;
+    var ix = bx + band + c * colW, iy = by + 2 * z + r * rowH + (isShut && cols === 1 ? sepH : 0);
     var id = isShut ? 'wine_shutdown' : all[j].id;
-    if (pressing(env, ix, iy, colW, rowH)) { ctx.setColor(NAVY); ctx.fillRect(ix, iy, colW, rowH); }
+    if (isShut && cols === 1) {
+      ctx.setColor(SHADOW); ctx.fillRect(ix + 4 * z, iy - sepH + 3 * z, colW - 8 * z, z);
+      ctx.setColor(HILITE); ctx.fillRect(ix + 4 * z, iy - sepH + 4 * z, colW - 8 * z, z);
+    }
     var hl = pressing(env, ix, iy, colW, rowH);
+    if (hl) { ctx.setColor(NAVY); ctx.fillRect(ix, iy, colW, rowH); }
+    var gx = ix + 8 * z + z, gy = iy + (rowH - ico) / 2;
     if (isShut) {
-      ctx.setColor(SHADOW); ctx.fillRect(ix + 2 * z, iy, colW - 4 * z, z);
-      ctx.setColor(HILITE); ctx.fillRect(ix + 2 * z, iy + z, colW - 4 * z, z);
-      ctx.setColor('#000000'); ctx.fillRect(ix + 8 * z, iy + (rowH - 14 * z) / 2, 16 * z, 14 * z);
-      ctx.setColor('#00A000'); ctx.fillRect(ix + 10 * z, iy + (rowH - 10 * z) / 2, 12 * z, 10 * z);
+      // the web's Shut Down glyph: a grey monitor with a blue screen
+      ctx.setColor('#000000'); ctx.fillRect(gx, gy + z, 14 * z, 10 * z);
+      ctx.setColor(FACE); ctx.fillRect(gx + z, gy + 2 * z, 12 * z, 8 * z);
+      ctx.setColor('#1084D0'); ctx.fillRect(gx + 2 * z, gy + 3 * z, 10 * z, 6 * z);
+      ctx.setColor(SHADOW); ctx.fillRect(gx + 5 * z, gy + 11 * z, 4 * z, 2 * z);
+      ctx.setColor('#000000'); ctx.fillRect(gx + 3 * z, gy + 13 * z, 8 * z, 2 * z);
     } else {
-      drawIconAt(ctx, env, all[j].key, ix + 6 * z, iy + (rowH - 22 * z) / 2, 22 * z);
+      drawIconAt(ctx, env, all[j].key, gx, gy, ico);
     }
     ctx.setColor(hl ? HILITE : '#000000');
-    ctx.fillText(isShut ? 'Shut Down...' : label(all[j].key), ix + 34 * z, iy + (rowH - fpx) / 2, colW - 36 * z);
+    ctx.fillText(isShut ? 'Shut Down...' : label(all[j].key), ix + 36 * z, iy + (rowH - fpx) / 2, colW - 40 * z);
     env.hitZone(ix, iy, colW, rowH, id);
   }
   return { x: x, y: y, w: w, h: h };
@@ -995,7 +1173,8 @@ module.exports = {
   destroy(env) { stop(env); },
 
   // For dev/winetest@full, which drives this module with synthetic events.
-  _test: { guest: function () { return guest; }, ui: ui, layout: layout },
+  _test: { guest: function () { return guest; }, ui: ui, layout: layout, icon: icon,
+    forgetIcon: function (id) { delete icons[id]; delete shadowedIcons[id]; } },
 
   onInput(events, env) {
     if (!env.wine) return false;
@@ -1019,7 +1198,8 @@ module.exports = {
         return claimed();   // modal
       }
       if (kind === 'tap') {
-        if (hit.indexOf('wine_app_') === 0) { openApp(env, hit.slice('wine_app_'.length)); return claimed(); }
+        if (hit.indexOf('wine_app_') === 0) { iconTap(env, hit.slice('wine_app_'.length)); return claimed(); }
+        if (hit.indexOf('wine_sm_') === 0) { openApp(env, hit.slice('wine_sm_'.length)); return claimed(); }
         if (hit.indexOf('wine_open_') === 0) { launch(env, hit.slice('wine_open_'.length)); return claimed(); }
         if (hit === 'wine_start') { s.startOpen = !s.startOpen; return claimed(); }
         if (hit === 'wine_shutdown') { s.startOpen = false; stop(env); env.state.exe = null; env.back(); return claimed(); }
@@ -1048,6 +1228,14 @@ module.exports = {
         if ((s.startOpen || s.taskMenu) && hit !== 'wine_win') { s.startOpen = false; s.taskMenu = false; return claimed(); }
       }
       if (kind === 'hold' && hit === 'wine_task') { s.startOpen = false; s.taskMenu = true; return claimed(); }
+      // More icons than a screen: a vertical swipe turns the desktop's page.
+      if (kind === 'swipe' && !guest && (s.deskPages || 1) > 1 && !s.startOpen) {
+        var dir = input.swipe && input.swipe.dir;
+        if (dir === 'up' || dir === 'down') {
+          s.deskPage = Math.max(0, Math.min(s.deskPages - 1, (s.deskPage || 0) + (dir === 'up' ? 1 : -1)));
+          return claimed();
+        }
+      }
       if (!guest) return false;
       if ((s.startOpen || s.taskMenu) && kind === 'tap') { s.startOpen = false; s.taskMenu = false; return claimed(); }
       if (Pad.input(guest, padSpec() || Pad.DEFAULT, s.padBand, ev, input, padFinger(env), padMulti(env))) return claimed();

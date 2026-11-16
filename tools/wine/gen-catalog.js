@@ -270,8 +270,11 @@ async function main() {
   const reg = evalModule(await get('lib/dll-registry.js'), { globalThis: {} });
   const { APPS, DESKTOP_APPS } = evalModule(await get('lib/apps.js'),
     { require: n => (/app-file-sizes/.test(n) ? sizes : null), process: { env: {} } });
+  // The web's desktop icon buckets (lib/resources-icon.js loadAppIcon):
+  // `icons` have a pre-extracted PNG, `runtime` ones are taken from the
+  // executable at run time (iconFrom: 'exe', lib/_wine_icons.js), `noIcon`
+  // have none and keep the emoji in its grey box.
   const iconManifest = JSON.parse(await get('lib/app-icon-manifest.json'));
-  void iconManifest;
 
   const loadable = [...reg.LOADABLE_DLLS].sort();
   const apps = [];
@@ -280,6 +283,7 @@ async function main() {
     const entry = { id, label, emoji };
     const icon = `icons/apps/${id}.png`;
     if (await head(icon)) entry.icon = icon;
+    else if ((iconManifest.runtime || []).includes(id)) entry.iconFrom = 'exe';
     const why = [];
     if (a.watApp) why.push('a WAT screen-saver module, not a Windows program');
     if (!a.exe && !a.watApp) why.push('no program in the web registry');
@@ -385,6 +389,10 @@ async function main() {
     const mouse = pointer(a);
     if (mouse) entry.mouse = mouse;
     if (a.workingDirectory) entry.cwd = a.workingDirectory;
+    // The guest paths whose writes outlive the session (Diablo's spawn_*.sv):
+    // lib/vfs-persistence.js keeps them in localStorage, the app under
+    // wine/apps/<id>/saved/.
+    if (Array.isArray(a.persistFiles) && a.persistFiles.length) entry.persistFiles = a.persistFiles;
     if (a.startupRegistry || a.startupIni) entry.setup = true;
     if (a.audioCapture) entry.partly = 'records nothing: no microphone path';
     if (NOTES[id]) {

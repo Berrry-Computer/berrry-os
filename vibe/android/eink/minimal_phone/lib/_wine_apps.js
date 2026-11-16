@@ -7,6 +7,9 @@
 //   wine/apps/<id>/.installed                 the site version, written last
 //   wine/fonts/<NAME>.FON                     Win98 fonts, shared
 //   wine/icons/<id>.png                       desktop icons
+//   wine/icons/<id>.icon                      one taken from the exe (an app
+//                                             the catalog marks iconFrom:
+//                                             'exe'; lib/_wine_icons.js)
 //   wine/midi/GeneralUser-GS.sf2              the GM SoundFont env.midi plays
 //                                             MIDI with (lib/_wine_midi.js)
 //
@@ -250,9 +253,15 @@ function fileReader(env, a) {
   });
   var exeDir = a.exe.toUpperCase().replace(/\\[^\\]*$/, '');
   var cwd = (a.cwd || exeDir).toUpperCase().replace(/\\$/, '');
-  return function (b, path) {
+  var persist = savedFiles(env, a);
+  var reader = function (b, path) {
     var p = String(path || b).toUpperCase().replace(/\//g, '\\');
     if (!/^[A-Z]:\\/.test(p)) p = cwd + '\\' + p.replace(/^\.\\/, '');
+    // A saved copy shadows the app's own (the web's restore() does the same).
+    if (persist && persist.has(p)) {
+      var sb = env.fs.readBytes(persist.local(p));
+      return sb || new Uint8Array(0);
+    }
     var loc = full[p] || base[b.toUpperCase()];
     if (!loc) {
       for (var i = 0; i < Catalog.fonts.length; i++)
@@ -263,6 +272,43 @@ function fileReader(env, a) {
     if (st && st.size > WHOLE_MAX) return rangedBytes(env, loc, st.size);
     var bytes = env.fs.readBytes(loc);
     return bytes && bytes.length ? bytes : null;
+  };
+  reader.persist = persist;
+  return reader;
+}
+
+// The catalog's persistFiles (wine-assembly lib/apps.js, globs over guest
+// paths: Diablo's c:\spawn_*.sv): what the guest writes there is kept in
+// wine/apps/<id>/saved/<drive>/<path, lower case> and read back on the next
+// run. lib/_wine.js calls write/remove (its opts.readFile.persist); match()
+// takes an upper-case full guest path.
+function savedFiles(env, a) {
+  if (!a.persistFiles || !a.persistFiles.length) return null;
+  var res = a.persistFiles.map(function (g) {
+    return new RegExp('^' + g.toUpperCase().replace(/\//g, '\\').replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+  });
+  var root = appDir(a) + '/saved';
+  function local(p) { return root + '/' + p.charAt(0).toLowerCase() + '/' + p.slice(3).replace(/\\/g, '/').toLowerCase(); }
+  // What is saved now: {UPPER PATH: size}, read once and kept up to date.
+  var have = {};
+  (function walk(dir, guest) {
+    (env.fs.readDirStat(dir) || []).forEach(function (f) {
+      var g = guest + f.name.toUpperCase();
+      if (f.isDir) walk(dir + '/' + f.name, (guest ? g + '\\' : f.name.toUpperCase() + ':\\'));
+      else if (guest) have[g] = f.size;
+    });
+  })(root, '');
+  return {
+    match: function (p) { return res.some(function (r) { return r.test(p); }); },
+    has: function (p) { return have[p] !== undefined; },
+    local: local,
+    list: function () { return Object.keys(have).map(function (p) { return { p: p, n: have[p] }; }); },
+    write: function (p, bytes) {
+      if (env.fs.writeBytes(local(p), bytes) !== bytes.length) throw new Error('cannot write ' + local(p));
+      have[p] = bytes.length;
+    },
+    remove: function (p) { if (have[p] !== undefined) { env.fs.unlink(local(p)); delete have[p]; } },
   };
 }
 
@@ -316,4 +362,11 @@ module.exports = {
   soundfontPath: function () { return VIBE_DATA + '/' + SOUNDFONT.p; }, sha256: sha256,
   iconPath: function (a) { return DIR + '/icons/' + a.id + '.png'; },
   iconUrl: function (a) { return a.icon ? url(a.icon) : null; },
+  iconCache: function (a) { return DIR + '/icons/' + a.id + '.icon'; },
+  // The exe's catalog entry, and its site URL when it is one whole file
+  // (the web fetches it just for the icon while the app is not installed).
+  exeFile: function (a) {
+    var f = (a.files || []).filter(function (x) { return x.p === a.exe; })[0];
+    return f ? { path: localOf(a, a.exe), n: f.n, url: f.k ? null : url(f.u) } : null;
+  },
 };

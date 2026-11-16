@@ -11,7 +11,7 @@
 //   berrry://app.winetest@full?run=all       on a device (results on screen)
 //
 // Params: run = comma list of scenarios (default all): notepad, winmine, sol,
-// ski, window, close, sweep, games, pad, catalog. sync=1 runs everything inside the first render
+// ski, window, close, sweep, games, pad, icons, desktop, catalog. sync=1 runs everything inside the first render
 // (the host runner renders once); otherwise one app frame per render, so a
 // device stays responsive. Logs "[winetest] PASS|FAIL <name> <detail>" and a
 // final "[winetest] done pass=N fail=M".
@@ -389,6 +389,105 @@ SCENARIOS.games = function* () {
     check('games.diablo', menu, menu ? 'main menu at the web\'s geometry' : 'no 640x480 main menu in 120 s');
     yield* closeAny();
   }
+};
+
+// Diablo: a new Warrior from an empty save directory into Tristram, then a
+// relaunch lists him (Storm writes the save as the MPQ C:\SPAWN_0.SV, kept in
+// wine/apps/diablo_shareware/ as the web's persistFiles keeps it). The menu
+// points are the web's recipe (docs/re-notes/diablo-shareware.md): Single
+// Player 320,213, Warrior 420,298, OK 348,446. The town shot goes to
+// wine/review-diablo-town.ppm under the data root.
+function diabloMenu() {
+  var g = guest(), n = 0, logo = false; if (!g) return false;
+  for (var k in g.windows) {
+    var w = g.windows[k];
+    if (w.child && w.w === 510 && w.h === 42) n++;
+    if (w.child && w.w === 390 && w.h === 154) logo = true;
+  }
+  return n >= 5 && logo;
+}
+// A top-level dialog of Storm's is up (any child window at all): the menus
+// are SDlgDialog popups; in the town the game draws on the bare primary.
+function diabloDialogs() {
+  var g = guest(), n = 0; if (!g) return -1;
+  for (var k in g.windows) if (g.windows[k].child && g.windows[k].visible !== false) n++;
+  return n;
+}
+function* guestClick(x, y) {
+  var g = guest();
+  g.pointerMove(x, y); yield 150;
+  g.pointerDown(x, y, 1); yield 250;
+  g.pointerUp(x, y, 1); yield 150;
+}
+function savePpm(path) {
+  var f = guest().compose(), d = f.data, W = f.width, H = f.height;
+  var head = 'P6\n' + W + ' ' + H + '\n255\n', out = new Uint8Array(head.length + W * H * 3);
+  for (var i = 0; i < head.length; i++) out[i] = head.charCodeAt(i);
+  for (var p = 0, o = head.length; p < W * H; p++) { out[o++] = d[p * 4]; out[o++] = d[p * 4 + 1]; out[o++] = d[p * 4 + 2]; }
+  T.env.fs.writeBytes(path, out);
+}
+// Storm's dialogs by their controls' geometry (the titles are drawn, the
+// window text is not kept): Select Hero has 320x26 hero rows from y 256,
+// Choose Class three 320x33 class buttons at y 282/315/349, Enter Name one
+// 320x33 edit at y 315.
+function diabloAt(w, h, y) {
+  var g = guest(); if (!g) return false;
+  for (var k in g.windows) {
+    var c = g.windows[k];
+    if (c.child && c.visible !== false && c.x === 265 && c.y === y && c.w === w && c.h === h) return true;
+  }
+  return false;
+}
+function diabloTitled(t) {
+  if (t === 'Select Hero') return diabloAt(320, 26, 256);
+  if (t === 'Choose Class') return diabloAt(320, 33, 282) && diabloAt(320, 33, 349);
+  if (t === 'Enter Name') return diabloAt(320, 33, 315) && !diabloAt(320, 33, 282);
+  return false;
+}
+function* diabloSinglePlayer() {
+  if (!(yield* waitFor(diabloMenu, 120000))) return false;
+  yield 1500;
+  yield* guestClick(320, 213);                          // Single Player
+  return yield* waitFor(function () { return diabloTitled('Choose Class') || diabloTitled('Select Hero'); }, 20000);
+}
+SCENARIOS.diablosave = function* () {
+  var a = installedApp('diablo_shareware');
+  if (!a) { check('diablosave', true, 'skipped: not fetched'); return; }
+  var dir = 'wine/apps/diablo_shareware/saved/c';
+  (T.env.fs.readDir(dir) || []).forEach(function (n) { if (/^spawn_\d+\.sv$/i.test(n)) T.env.fs.unlink(dir + '/' + n); });
+  app.init(T.aenvFor({ app: 'diablo_shareware', bootMs: '1200' }));
+  if (!(yield* diabloSinglePlayer())) {
+    var g0 = guest(), ts = [];
+    for (var w0 in (g0 && g0.windows) || {}) ts.push(g0.windows[w0].title + (g0.windows[w0].child ? '/c' : ''));
+    check('diablosave.menu', false, 'no main menu / hero dialog in 140 s: ' + (g0 ? ts.join(',') : 'no guest') + ' menu=' + diabloMenu());
+    return;
+  }
+  if (!(yield* waitFor(function () { return diabloTitled('Choose Class'); }, 10000))) { check('diablosave.class', false, 'no Choose Class with an empty save dir'); return; }
+  yield 1000;
+  yield* guestClick(420, 298); yield 1000;              // Warrior
+  yield* guestClick(348, 446);                          // OK -> Enter Name
+  if (!(yield* waitFor(function () { return diabloTitled('Enter Name'); }, 10000))) { check('diablosave.name', false, 'no Enter Name'); return; }
+  yield 1500;
+  var g = guest(), keys = [[0x47, 103], [0x41, 97], [0x4c, 108]];
+  for (var i = 0; i < keys.length; i++) { g.key(keys[i][0], true, keys[i][1]); yield 100; g.key(keys[i][0], false); yield 200; }
+  yield 1000;
+  yield* guestClick(348, 446);                          // OK -> new game
+  // In Tristram: no Storm dialog child left, and no guest MessageBox (the
+  // "Unable to write to save file archive" error also leaves no menu).
+  var town = yield* waitFor(function () { return guest() && diabloDialogs() === 0 && !diabloTitled('Enter Name'); }, 90000);
+  if (town) yield 8000;
+  var saved = T.env.fs.stat(dir + '/spawn_0.sv');
+  check('diablosave.town', town && guest() && diabloDialogs() === 0 && saved,
+    town ? 'menus gone, in game (' + (guest() ? 'running' : 'exited') + ')' : 'still in the menus after 90 s');
+  if (guest()) savePpm('wine/review-diablo-town.ppm');
+  check('diablosave.file', saved && saved.size > 0, saved ? dir + '/spawn_0.sv ' + saved.size + ' bytes' : 'no spawn_0.sv in ' + dir);
+  yield* closeAny();
+  // A fresh boot reads the saved archive back: Single Player opens on Select
+  // Hero (a hero is listed) instead of going straight to Choose Class.
+  app.init(T.aenvFor({ app: 'diablo_shareware', bootMs: '1200' }));
+  var hero = (yield* diabloSinglePlayer()) && (yield 3000, true) && diabloTitled('Select Hero') && !diabloTitled('Choose Class');
+  check('diablosave.relaunch', hero, hero ? 'Select Hero lists the saved hero' : 'no hero after the relaunch');
+  yield* closeAny();
 };
 
 // On-screen controls (apps/tools/wine@full/_controls.js). A finger held on a
@@ -1002,7 +1101,169 @@ SCENARIOS.placement = function* () {
   T.env.fs.unlink(rp);
 };
 
-var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'mouse', 'audio', 'catalog'];
+// Desktop icons from the executables (lib/_wine_icons.js, the web's
+// resources-icon.js extractIconRgba). Unit: the staged NOTEPAD/SOL/SKI32
+// icons (wine/icons/<EXE>.rgba) are the web's own extraction of those exes,
+// so ours must give the same bytes; a 16-bit NE exe (JezzBall) decodes too.
+// App: the catalog's iconFrom 'exe' programs (DX-Ball, Blobby Volley) get a
+// real, non-uniform icon, 32 px or (Blobby) 64 px, and the cache file
+// round-trips.
+function iconStats(img) {
+  if (!img || !img.data) return null;
+  var seen = {}, colours = 0, opaque = 0;   // colours of the visible pixels
+  for (var i = 0; i < img.data.length; i += 4) {
+    if (!img.data[i + 3]) continue;
+    opaque++;
+    var k = img.data[i] << 16 | img.data[i + 1] << 8 | img.data[i + 2];
+    if (!seen[k]) { seen[k] = 1; colours++; }
+  }
+  return { w: img.width, h: img.height, colours: colours, opaque: opaque,
+    ok: img.data.length === img.width * img.height * 4 && colours >= 2 && opaque > 0 };
+}
+SCENARIOS.icons = function* () {
+  var WineIcons = require('_wine_icons'), WineApps = require('_wine_apps'), fs = T.env.fs;
+  ['NOTEPAD', 'SOL', 'SKI32'].forEach(function (n) {
+    var exe = fs.readBytes('wine/' + n + '.EXE'), want = fs.readBytes('wine/icons/' + n + '.rgba');
+    if (!exe || !want) return check('icons.unit.' + n, false, 'not staged (tools/wine/stage-data.py)');
+    var img = WineIcons.extract(exe), same = !!img && img.data.length === want.length;
+    for (var i = 0; same && i < want.length; i++) if (img.data[i] !== want[i]) same = false;
+    var st = iconStats(img);
+    check('icons.unit.' + n, same && st && st.ok, img ? img.width + 'x' + img.height + ' ' + st.colours + ' colours, ' +
+      (same ? 'same bytes as the web extraction' : 'DIFFERS from wine/icons/' + n + '.rgba') : 'no icon');
+  });
+  var jz = WineApps.app('wep16_jezzball'), jb = jz && WineApps.installed(T.env, jz) && fs.readBytes(WineApps.exeFile(jz).path);
+  if (jb) {
+    var st = iconStats(WineIcons.extract(jb));
+    check('icons.unit.ne', st && st.ok, 'JezzBall (NE) ' + (st ? st.w + 'x' + st.h + ' ' + st.colours + ' colours' : 'no icon'));
+  }
+  var any = false;
+  WineApps.apps.forEach(function (a) {
+    if (a.iconFrom !== 'exe') return;
+    if (!WineApps.installed(T.env, a)) { log(T.env, 'skip icons.' + a.id + ' (not installed)'); return; }
+    any = true;
+    fs.unlink(WineApps.iconCache(a));
+    app._test.forgetIcon(a.id);
+    var img = app._test.icon(T.aenv, a.id), st = iconStats(img);
+    var square = st && st.w === st.h && (st.w === 32 || st.w === 64);
+    check('icons.' + a.id, st && st.ok && square, st ? st.w + 'x' + st.h + ' ' + st.colours + ' colours, ' + st.opaque + ' opaque' : 'no icon (emoji fallback)');
+    var back = WineIcons.unpack(fs.readBytes(WineApps.iconCache(a)), WineApps.catalog.version);
+    // the host runner writes under the module root, not --data-root
+    if (back !== null) check('icons.' + a.id + '.cache', back && back.width === st.w && back.data.length === img.data.length, 'cache file round-trips');
+    var sh = WineIcons.shadowed(img);
+    check('icons.' + a.id + '.shadow', sh.width === 36 * sh.k && sh.width === sh.height, 'shadowed ' + sh.width + 'x' + sh.height);
+  });
+  if (!any) check('icons.runtime', false, 'no iconFrom exe program installed (tools/wine/fetch-apps.js dxball blobby_volley)');
+  yield 0;
+};
+
+// The desktop (the web's #desktop-icons): icons in the catalog's order row
+// by row, a tap selects (the label on navy), on the desktop layout a second
+// tap opens and on a phone the first one does; more icons than fit page
+// with a vertical swipe.
+SCENARIOS.desktop = function* () {
+  var WineApps = require('_wine_apps'), ui = app._test.ui;
+  yield* closeAny();
+  app.init(T.aenvFor({}));
+  ui.deskPage = 0; ui.sel = null;
+  yield 50;
+  var ids = WineApps.apps.map(function (a) { return a.id; });
+  var z0 = zoneById('wine_app_' + ids[0]), z1 = zoneById('wine_app_' + ids[1]);
+  check('desktop.order', z0 && z1 && z1.y === z0.y && z1.x > z0.x, 'row by row: ' + ids[0] + ' then ' + ids[1] + ' to its right');
+  check('desktop.target', z0 && z0.w >= 44 * (T.env.scale || 1) && z0.h >= 44 * (T.env.scale || 1), 'cell ' + (z0 ? z0.w + 'x' + z0.h : '?'));
+  var phone = app._test.layout(T.aenv).phone, target = 'notepad';
+  if (!zoneById('wine_app_' + target)) return check('desktop.tap', false, 'no notepad icon on page 1');
+  tapId('wine_app_' + target);
+  if (!phone) {
+    check('desktop.select', ui.sel === target && !guest(), 'one tap selects, does not open');
+    yield 50;
+    tapId('wine_app_' + target);
+  }
+  for (var i = 0; i < 40 && !mainWin(); i++) yield 100;
+  check('desktop.open', !!mainWin(), (phone ? 'one tap' : 'a second tap within 500 ms') + ' opens Notepad');
+  yield* closeAny();
+  yield* gone(2000);
+  yield 50;
+  if ((ui.deskPages || 1) > 1) {
+    var last = ids[ids.length - 1];
+    check('desktop.pages', !zoneById('wine_app_' + last), ui.deskPages + ' pages, ' + last + ' not on page 1');
+    send({ kind: 'swipe', swipe: { dir: 'up' } });
+    yield 50;
+    check('desktop.swipe', ui.deskPage === 1 && !!zoneById('wine_app_' + last), 'swipe up: page ' + (ui.deskPage + 1));
+    send({ kind: 'swipe', swipe: { dir: 'down' } });
+    yield 50;
+    check('desktop.swipe.back', ui.deskPage === 0 && !!zoneById('wine_app_' + ids[0]), 'swipe down: page 1');
+  }
+};
+
+// lib/_wine_fs.js against a running guest (Notepad), each import called the
+// way the WAT calls it: strings in guest memory, the web's return values.
+SCENARIOS.fsimports = function* () {
+  if (!(yield* launch('NOTEPAD.EXE'))) return check('fsimports.launch', false, 'no window');
+  var g = guest(), I = g.imports, E = g.exports;
+  function buf(n) { return E.guest_alloc(n) >>> 0; }
+  function wa(ga) { return E.guest_to_wasm(ga) >>> 0; }
+  function put(sList) {                    // ANSI string(s), double NUL after a list
+    var b = [].concat(sList), out = [];
+    b.forEach(function (x) { for (var i = 0; i < x.length; i++) out.push(x.charCodeAt(i)); out.push(0); });
+    if (Array.isArray(sList)) out.push(0);
+    var ga = buf(out.length + 8);
+    for (var i = 0; i < out.length; i++) g.u8[wa(ga + i)] = out[i];
+    return wa(ga);
+  }
+  function get(ga) { var s = ''; for (var i = 0; i < 260; i++) { var c = g.u8[wa(ga + i)]; if (!c) break; s += String.fromCharCode(c); } return s; }
+  function u32(ga) { var v = 0; for (var i = 3; i >= 0; i--) v = v * 256 + g.u8[wa(ga + i)]; return v; }
+  var D = put('C:\\FSTEST'), A = put('C:\\FSTEST\\A.TXT'), B = put('C:\\FSTEST\\B.TXT'), C = put('C:\\FSTEST\\C.TXT');
+  var out = buf(600), r = [], calls = 0;
+  function eq(name, got, want) { calls++; if (got !== want) r.push(name + '=' + got + ' (want ' + want + ')'); }
+  eq('mkdir', I.fs_create_directory(D, 0), 1);
+  eq('mkdir again', I.fs_create_directory(D, 0), 0);
+  var h = I.fs_create_file(A, 0xC0000000 | 0, 1, 0x80, 0);
+  eq('create', h > 0, true);
+  eq('setattr', I.fs_set_file_attributes(A, 2, 0), 1);
+  eq('getattr', I.fs_get_file_attributes(A, 0), 2);
+  eq('setattr miss', I.fs_set_file_attributes(B, 0, 0), 0);
+  eq('lock', I.fs_lock_file(h, 0, 0, 10, 0, 0), 0);
+  eq('lock overlap', I.fs_lock_file(h, 5, 0, 10, 0, 0), 33);
+  eq('unlock other', I.fs_lock_file(h, 0, 0, 5, 0, 1), 158);
+  eq('unlock', I.fs_lock_file(h, 0, 0, 10, 0, 1), 0);
+  var nh = I.fs_duplicate_handle(h, 0, 0, 2, 1);
+  eq('dup', nh > 0 && nh !== h, true);
+  eq('dup bad options', I.fs_duplicate_handle(h, 0, 0, 4, 1), -87);
+  eq('dup not a file', I.fs_duplicate_handle(0x7777, 0, 0, 2, 1), 0);
+  I.fs_close_handle(nh);
+  eq('flush', I.fs_flush_file_buffers(h), 0);
+  eq('flush bad', I.fs_flush_file_buffers(0x7777), 6);
+  eq('info', I.fs_file_information(h, out), 0);
+  eq('info attrs', u32(out), 2);
+  eq('info serial', u32(out + 28), 0x12345678);
+  eq('info links', u32(out + 40), 1);
+  I.fs_close_handle(h);
+  eq('copy', I.fs_copy_file(A, B, 1, 0), 1);
+  eq('copy exists', I.fs_copy_file(A, B, 1, 0), 0);
+  eq('move', I.fs_move_file(B, C, 0), 1);
+  eq('moved away', I.fs_get_file_attributes(B, 0), -1);
+  eq('rmdir full', I.fs_remove_directory(D, 0), 0);
+  eq('temp path', I.fs_get_temp_path(260, out, 0), 16);
+  eq('temp path text', get(out), 'C:\\WINDOWS\\TEMP\\');
+  eq('temp path short', I.fs_get_temp_path(4, out, 0), 17);
+  var n = I.fs_get_temp_file_name(put('C:\\WINDOWS\\TEMP'), put('abc'), 0, out, 0);
+  eq('temp name', n > 0 && /^C:\\WINDOWS\\TEMP\\abc[0-9a-f]+\.tmp$/.test(get(out)), true);
+  eq('temp file made', I.fs_get_file_attributes(put(get(out)), 0), 0x80);
+  eq('search', I.fs_search_path(D, put('C'), put('.TXT'), 260, out, 0, 0), 15);
+  eq('search text', get(out).toUpperCase(), 'C:\\FSTEST\\C.TXT');
+  eq('short name', I.fs_get_short_path_name(C, out, 260, 0), 15);
+  var ft = buf(8);                          // 2000-01-01 00:00 UTC = 0x01BF53EB256D4000
+  [0x00, 0x40, 0x6D, 0x25, 0xEB, 0x53, 0xBF, 0x01].forEach(function (b, i) { g.u8[wa(ft + i)] = b; });
+  eq('ft->st', I.fs_filetime_to_systemtime(ft, out), 1);
+  eq('st year', u32(out) & 0xFFFF, 2000);
+  eq('shell delete', I.fs_shell_file_operation(put(['C:\\FSTEST\\*.TXT']), 0, 3, 0), 0);
+  eq('deleted', I.fs_get_file_attributes(C, 0), -1);
+  eq('shell bad', I.fs_shell_file_operation(put(['C:\\NOPE\\X.TXT']), 0, 3, 0), 0x7C);
+  eq('rmdir', I.fs_remove_directory(D, 0), 1);
+  check('fsimports', !r.length, r.length ? r.join('; ') : calls + ' checks answer as the web does');
+};
+
+var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'mouse', 'audio', 'icons', 'desktop', 'catalog'];
 
 function* all(list) {
   for (var i = 0; i < list.length; i++) {
