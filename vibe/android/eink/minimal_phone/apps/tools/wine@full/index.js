@@ -203,8 +203,11 @@ function layout(env) {
   var z = phone ? Math.max(1, Math.round(scale))
     : Math.max(1, Math.min(Math.floor(env.w / 640), Math.floor(env.h / 520)));
   var tbH = Math.max(28 * z, phone ? 44 : 0);
-  var gw = Math.max(phone ? 400 : 640, Math.floor(env.w / z));
-  var gh = Math.max(phone ? 300 : 480, Math.floor((env.h - tbH) / z));
+  // At least 640x480 on a phone too: programs assume it (Solitaire, a
+  // 640x480 DirectDraw game), and the guest screen cannot grow later. A phone
+  // fits the program's window to its width, so a wider desktop costs nothing.
+  var gw = Math.max(640, Math.floor(env.w / z));
+  var gh = Math.max(480, Math.floor((env.h - tbH) / z));
   // A docked soft keyboard covers the bottom of the canvas (env.h does not
   // change): the taskbar sits on top of it, so its keyboard toggle stays in
   // reach to put the keyboard away. The guest desktop keeps its size.
