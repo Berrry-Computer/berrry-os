@@ -15,7 +15,9 @@
 //   buttons  [{label, vk: [vk...], char?, tap?, mouse?, pos?, row?, w?, h?}]
 //            held while the finger is down; tap: a one-shot keystroke; char
 //            also sends that WM_CHAR with the key down; mouse: 1/2 holds
-//            that mouse button at the guest's cursor instead. pos: bl/br/tl/tr
+//            that mouse button at the guest's cursor instead; command: posts
+//            WM_COMMAND (that id) once per press, a menu item as a button
+//            (the web's `command:`, guest.command). pos: bl/br/tl/tr
 //            corner; row: 0 at the corner, stacking inward; w/h: CSS px.
 //   stick    {pos?, maxSpeed, exp}: the web's mouse joystick, a disc whose
 //            tilt is a cursor speed (paddle games: DX-Ball, Jardinains).
@@ -164,6 +166,8 @@ function want(spec, band, zone, x, y) {
   var b = spec.buttons && spec.buttons[+zone.slice('wine_pad_b'.length)];
   if (!b) return null;
   if (b.mouse) return { keys: [], repeat: false, tap: false, ch: 0, mouse: b.mouse };
+  // A command button is a one-shot, as on the web: there is no held WM_COMMAND.
+  if (b.command != null) return { keys: [], repeat: false, tap: true, ch: 0, mouse: 0, command: b.command };
   return { keys: b.vk.slice(), repeat: false, tap: !!b.tap, ch: b.char || 0, mouse: 0 };
 }
 
@@ -283,6 +287,7 @@ function tick(guest, spec, band, list) {
     if (w.stick) { stick = true; stickMove(guest, spec, band, f, t); F.cur = []; return; }
     if (w.swipe) { swipeMove(guest, band, F, f); return; }
     if (w.mouse) { if (!F.mouse) { F.mouse = w.mouse; mouseDown(guest, w.mouse); } F.cur = []; return; }
+    if (w.command != null) { if (F.cur === null) guest.command(w.command); F.cur = []; return; }
     if (!F.cur || !same(F.cur, w.keys)) {
       (F.keys || []).forEach(function (vk) { unhold(guest, vk); });
       F.keys = []; F.repeatAt = 0;
@@ -335,6 +340,7 @@ function input(guest, spec, band, ev, input, finger, multi) {
       var w = want(spec, band, id, touch.x | 0, touch.y | 0);
       if (w && w.swipe) clickAt(guest, touch.x | 0, touch.y | 0);
       else if (w && w.mouse) { mouseDown(guest, w.mouse); mouseUp(guest, w.mouse); }
+      else if (w && w.command != null) guest.command(w.command);
       else if (w && w.keys.length) pulse(guest, w.keys, w.ch);
     }
     if (!multi) {

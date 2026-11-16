@@ -537,6 +537,20 @@ First things to check on hardware:
   hides the taskbar and gets the whole screen, as the web's
   `exclusive-fullscreen` does; the keyboard and pad toggles ride as chips
   left of the close chip.
+- A GDI program that takes the display with ChangeDisplaySettings (3D
+  Pinball's Options > Full Screen / F4, saved and so also at boot) counts
+  as exclusive by the web's rule (`get_display_fullscreen`, a captionless,
+  menuless window at the origin covering the mode; the live style, since
+  Pinball drops its caption with SetWindowLong). Once a mode is taken,
+  `GetWindowRect(GetDesktopWindow())` is the mode (as SM_CXSCREEN), and a
+  full-screen window still sized to the old desktop is resized to the mode
+  when the WAT applies it (`fitDisplayMode`: Pinball sizes itself from the
+  desktop rect before it asks for the mode, and at boot the WAT resizes its
+  1x1 helper, `$main_hwnd`, instead). Before: an 821x1153 window on the
+  iPad, the table small in its middle, desktop zoom, taskbar and pad zones
+  over the whole desktop. `winetest` `pinballfs` checks enter, boot, leave
+  and re-enter. On a phone the guest screen is narrower than 640, so the
+  score panel's right edge is cut (as windowed).
 - A full-screen game has a close chip, the web's
   `#page-fullscreen-exit`: a 40 pt translucent circle with an x in the top
   right (16 pt down, 18 pt in; 8/8 in landscape; inside the safe area),
@@ -580,11 +594,41 @@ First things to check on hardware:
   taps never click. `?mouse=trackpad|direct` overrides it. The long press
   is timed off the live finger each frame (no host reports a still finger
   to onInput), so it fires while the finger is down, as on the web.
-- The cursor is drawn on a touch screen (the web's arrow, one guest pixel
-  per art pixel) at the guest's cursor and stays where it was left; hidden
-  when the program hides its pointer (ShowCursor count < 0, SetCursor(NULL))
-  or paints its own (`mouse.hideCursor`: Moorhuhn, Diablo), and with the
-  game pad up shown only while a finger is on the game.
+- **Two fingers** on the game (`Mouse.observe`, from `env.touches()`:
+  Android, iOS; wine reads it every frame, so a second finger is never a
+  pinch) are one gesture until the last lifts, and take the first finger's
+  press with it (a held button is let go; its tap and long press never
+  fire), as the web's page gesture:
+
+  ```
+  gesture                          old            now
+  one-finger tap                   left click     left click
+  one-finger drag                  left drag      left drag
+  long press (550 ms, still)       right click    right click (web parity)
+  two-finger tap (< 350 ms, still) pinch/nothing  right click: first finger
+                                                  (direct) / cursor (trackpad)
+  two-finger parallel drag         pinch/nothing  wheel, 1 notch / 24 px (web)
+  two-finger spread / pinch        pinch/nothing  nothing (web: Fit/Fill)
+  ```
+
+  The wheel is the web's `handleWheel`: WM_MOUSEWHEEL sent to the focus
+  window (not yet DirectInput's wheel). A host without `env.touches()`
+  (Kindle, the Mac runner) has no second finger: long press and `R` only.
+  `mouse.edgeInset` is also ours for Heroes II (16): a tap on the screen's
+  edge left the cursor there and the adventure map scrolled until the next
+  touch.
+- The cursor is drawn on a touch screen (one guest pixel per art pixel) at
+  the guest's cursor and stays where it was left. It is the guest's own
+  cursor, as the web's `lib/touch-cursor.js` paints `canvas.style.cursor`:
+  `set_cursor` / `set_cursor_image` (lib/_wine.js `cursorImage()`) give a
+  cursor the guest built (CreateIconIndirect: Heroes II's gauntlet), one of
+  its exe's RT_GROUP_CURSOR resources (handle `0x680000 | id`), or a system
+  IDC_* drawn as the web's pixel art (`_cursors.js`: arrow, I-beam,
+  hourglass, resize arrows, ...). Before, both imports were no-ops and every
+  program got the web's arrow. Hidden when the program hides its pointer
+  (ShowCursor count < 0, SetCursor(NULL)) or paints its own
+  (`mouse.hideCursor`: Moorhuhn, Diablo), and with the game pad up shown
+  only while a finger is on the game.
   Hardware keys and the soft keyboard (`kbd:` keys) go to the guest as
   WM_KEYDOWN / WM_CHAR (F1-F12, arrows, Enter, Backspace, Tab included).
 - Game controls (below) for screens with no keys.
@@ -639,14 +683,18 @@ otherwise.
   (site `lib/apps.js`), carried into the catalog as `controls` by
   `gen-catalog.js`: `dpad` `{ways: 4|8, repeat?, joystick?, pos?, row?,
   up/down/left/right?: [vk]}`, `buttons` `[{label, vk: [vk], char?, tap?,
-  mouse?, pos?, lpos?, row?, w?, h?, size?, icon?, chip?, board?, fit?}]`,
+  mouse?, command?, pos?, lpos?, row?, w?, h?, size?, icon?, chip?, board?,
+  fit?}]`,
   `stick` `{pos?, maxSpeed, exp}`, `zones` `[{rect, vk | mouse, label?,
   caption?, captionX?}]`, `crop` and `swipes`. Kept: the arrow pad (cross =
   4-way and repeating unless `hold: true`; any other style = 8-way held
   keys, the web's joystick), key buttons (several vks are held together,
   `char` also sends that WM_CHAR, `hold: false` or `char` makes a one-shot),
   mouse buttons (`mouseButton` 0/2 -> `mouse` 1/2, held at the guest's
-  cursor), the `mouseJoystick` (DX-Ball, Ricochet, Jardinains: tilt =
+  cursor), command buttons (`command: id`: each press posts one WM_COMMAND,
+  wParam = id, lParam 0, to the topmost visible top-level window, the web's
+  `_command`, through `guest.command`; no v701 app has one: Funtris' New
+  game became F2), the `mouseJoystick` (DX-Ball, Ricochet, Jardinains: tilt =
   cursor speed, the web's curve), button `width`/`height`, round `size`
   buttons, `icon` glyphs (← → ↻), 40 px `chip`s, `landscapePos`, and:
   - **zones**: invisible regions of the picture (fractions of it, or of the
@@ -698,7 +746,8 @@ otherwise.
   guest's mouse. Each arrow is its own zone (`wine_pad_up` ... and
   `wine_pad_dpad` for the corners; the joystick is `wine_pad_dpad`), buttons
   are `wine_pad_b<i>`.
-  One finger at a time: the engine tracks one.
+  The guest's mouse takes a second finger too (two-finger tap / wheel,
+  above).
 
 ## Catalog
 
@@ -720,6 +769,22 @@ generator reads the module-reference table, marks the entry `win16: true`,
 lists the referenced modules the site ships next to the exe (`NAME.DLL`,
 `.VBX` or `.EXE`, by HEAD; system and emulated modules skipped) as
 `win16Modules`, and adds them to `files`.
+
+**Drift.** The catalog is a copy; nothing else notices when the web
+changes. `node tools/wine/gen-catalog.js --check` writes nothing: it
+regenerates in memory from the pinned site and lists the apps whose entries
+differ from the committed file (`funtris: controls`), then compares the web
+repo's committed `lib/apps.js` (`../wine-assembly` HEAD, or
+`$WINE_ASSEMBLY_DIR`; its uncommitted work is ignored) with the pinned
+site's, per app: desktop added/removed, `label`, `files`, `controls`,
+`mouse`, `persistFiles`, `icons`, setup fields. Exit 1 on either drift, 0 in
+sync or when the web repo or the site is not there (said so).
+`test-events.sh` runs it last and prints a `WARNING` (not a failure).
+Resync: catalog stale vs the pin -> `node tools/wine/gen-catalog.js` and
+commit `lib/_wine_catalog.js`; web ahead of the pin -> once that web commit
+is deployed to berrry.app, move `WINE_SITE_VERSION` (and the wasm URL and
+sha256, "Pinned guest") in `tools/wine/wine-assembly.lock` to that version,
+rerun the generator, and rerun the programs.
 
 Fonts: the eight bitmap `.FON` strikes plus the open TrueType faces the web
 mounts under Win98 names (`fonts/substitutions.json`: `TIMESBD.TTF` is

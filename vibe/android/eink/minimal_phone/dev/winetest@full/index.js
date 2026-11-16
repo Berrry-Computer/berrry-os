@@ -11,7 +11,7 @@
 //   berrry://app.winetest@full?run=all       on a device (results on screen)
 //
 // Params: run = comma list of scenarios (default all): notepad, winmine, sol,
-// ski, window, close, sweep, games, pad, icons, desktop, catalog. sync=1 runs everything inside the first render
+// ski, window, close, sweep, games, pad, command, mouse, touch2, cursor, icons, desktop, catalog. sync=1 runs everything inside the first render
 // (the host runner renders once); otherwise one app frame per render, so a
 // device stays responsive. Logs "[winetest] PASS|FAIL <name> <detail>" and a
 // final "[winetest] done pass=N fail=M".
@@ -47,6 +47,7 @@ function zoneById(id) {
 }
 function frame(ctx) {
   T.zones = [];
+  T.ctx = ctx;
   app.render(ctx, T.aenv);
 }
 function send(ev) {
@@ -725,6 +726,37 @@ SCENARIOS.catalog = function* () {
     if (!how) yield* closeAny();
   }
 };
+// A command button (the web's touch-controls `command:`): a press posts one
+// WM_COMMAND with that id to the program's window. No v701 app has one
+// (Funtris' New game became F2; Funtris itself still stops at its startup
+// box here), so Minesweeper's pad gets one for the run: Game > New (510).
+// The press must queue exactly one WM_COMMAND 510, lParam 0, to the main
+// window, the guest must take it, and the flagged board must come back new.
+SCENARIOS.command = function* () {
+  var Pad = require('../../apps/tools/wine@full/_controls.js'), saved = Pad.DEFAULT.buttons;
+  Pad.DEFAULT.buttons = [{ label: 'New game', command: 510, pos: 'br' }];
+  try {
+    if (!(yield* launch('WINMINE.EXE', { controls: '1' }))) return check('command', false, 'no window');
+    var g = guest(), m = mainWin(), btn = zoneById('wine_pad_b0');
+    check('command.shown', !!btn, btn ? 'New game at ' + btn.x + ',' + btn.y : 'no button');
+    if (!btn) return;
+    var cx = 15 + 8 + 16 * 7, cy = 95 + 8 + 16 * 7, board = function () { return hash(15, 95, 128, 128); };
+    var fresh = board();
+    tapAt(cx, cy, 'hold'); yield 500;   // hold = right button: a flag
+    var flagged = board();
+    var posts = [], push = g.inputQ.push;
+    g.inputQ.push = function (ev) { if (ev && ev.msg === 0x111) posts.push(ev); return push.apply(this, arguments); };
+    press('wine_pad_b0'); yield 300; lift(); yield 500;
+    delete g.inputQ.push;
+    var taken = !g.inputQ.some(function (ev) { return ev.msg === 0x111; });
+    check('command.post', posts.length === 1 && posts[0].wParam === 510 && posts[0].lParam === 0 &&
+      posts[0].hwnd === m.hwnd && taken,
+      posts.length + ' WM_COMMAND ' + posts.map(function (p) { return p.wParam + ' -> 0x' + (p.hwnd >>> 0).toString(16); }).join(',') +
+      ' (main 0x' + (m.hwnd >>> 0).toString(16) + '), ' + (taken ? 'taken by the guest' : 'still queued'));
+    check('command.newgame', flagged !== fresh && board() === fresh, 'the flagged board comes back new');
+    yield* closeAny();
+  } finally { Pad.DEFAULT.buttons = saved; }
+};
 // The mouse on a touch screen (apps/tools/wine@full/_mouse.js, the web's
 // rules). Minesweeper forced into trackpad mode (?mouse=trackpad): a drag
 // moves the cursor by the finger's travel from where it is, wherever the
@@ -859,6 +891,132 @@ SCENARIOS.mouse = function* () {
     }
     yield* closeAny();
   }
+};
+// The drawn cursor is the guest's (lib/_wine.js cursorImage, _cursors.js):
+// Notepad's edit control selects the system I-beam, Heroes II its own
+// cursor (the web's touch-cursor.js draws the same).
+function curDesc(c) {
+  return !c ? 'none' : c.image ? 'image ' + c.image.width + 'x' + c.image.height + ' hot ' + c.image.hotX + ',' + c.image.hotY : 'shape ' + c.shape;
+}
+SCENARIOS.cursor = function* () {
+  if (yield* launch('NOTEPAD.EXE')) {
+    tapAt(100, 100); yield 300;
+    var c = guest().cursorImage();
+    check('cursor.notepad.ibeam', c && c.shape === 'text', curDesc(c) + ' (handle 0x' + (guest().cursorHandle >>> 0).toString(16) + ')');
+    yield* closeAny();
+  }
+  if (!installedApp('heroes2_demo')) { check('cursor.heroes', true, 'skipped: not fetched'); return; }
+  if (!(yield* launch('heroes2_demo'))) return check('cursor.heroes', false, 'no window');
+  var g = guest(), ok = false, h;
+  for (var i = 0; i < 300 && !ok; i++) {
+    yield 100;
+    h = g.cursorImage();
+    ok = !!(h && h.image);
+  }
+  var e = g.exports;
+  var img = h && h.image, lit = 0;
+  for (var k = 3; img && k < img.data.length; k += 4) if (img.data[k]) lit++;
+  check('cursor.heroes', ok && lit > 20 && !require('../../apps/tools/wine@full/_mouse.js').guestHidden(g),
+    curDesc(h) + ', ' + lit + ' opaque px, handle 0x' + (g.cursorHandle >>> 0).toString(16) + ', ShowCursor ' +
+    (e.get_cursor_display_count ? e.get_cursor_display_count() | 0 : '?'));
+  yield* closeAny();
+};
+// Two fingers (_mouse.js observe, from env.touches(); here `_fakeFingers`
+// with `_fakeFinger` as the kernel's first finger). Minesweeper is direct:
+// a two-finger tap right-clicks (flags) under the first finger and nothing
+// else reaches the guest; the long press still right-clicks; a slow pair
+// does nothing; a parallel drag is the wheel.
+SCENARIOS.touch2 = function* () {
+  if (!(yield* launch('WINMINE.EXE'))) return check('touch2.launch', false, 'no window');
+  var m = mainWin(), g = guest(), Mouse = require('../../apps/tools/wine@full/_mouse.js');
+  var gx = function (i) { return m.x + 23 + 16 * i; }, gy = function (j) { return m.y + 103 + 16 * j; };
+  var cell = function (i, j) { return hash(15 + 16 * i, 95 + 16 * j, 16, 16); };
+  var log2 = [], od = g.pointerDown, ou = g.pointerUp, ow = g.wheel, wheels = [];
+  g.pointerDown = function (x, y, b) { log2.push('d' + b + '@' + x + ',' + y); return od.apply(g, arguments); };
+  g.pointerUp = function (x, y, b) { log2.push('u' + b + '@' + x + ',' + y); return ou.apply(g, arguments); };
+  g.wheel = function (x, y, d) { wheels.push(d); return ow.apply(g, arguments); };
+  var u = T.aenv.scale || 1;
+  function fingerAt(id, p, q) { return { id: id, x: q ? q.x : p.x, y: q ? q.y : p.y, x0: p.x, y0: p.y }; }
+  // The pair's timing on a virtual clock: a frame here runs a guest slice
+  // that can outlast a whole tap.
+  var vt = 0, step = function (ms) { vt += ms; return ms; };
+  Mouse._state.clock = function () { return vt; };
+  function* twoFingers(p, holdMs, dy) {
+    gid++;
+    // The second finger lands to the left: on the 600x800 window a
+    // finger 90 pt right of cell 7 is off the picture and does not count.
+    var a = fingerAt(1, p), b0 = { x: p.x - 90 * u, y: p.y };
+    T.aenv._fakeFinger = { hit: 'wine_win', x: p.x, y: p.y, x0: p.x, y0: p.y, id: gid };
+    T.aenv._fakeFingers = [a]; yield step(30);
+    T.aenv._fakeFingers = [a, fingerAt(2, b0)]; yield step(holdMs / 2);
+    if (dy) for (var k = 1; k <= 5; k++) {
+      var q1 = { x: p.x, y: p.y + dy * k / 5 }, q2 = { x: b0.x, y: b0.y + dy * k / 5 };
+      T.aenv._fakeFinger.x = q1.x; T.aenv._fakeFinger.y = q1.y;
+      T.aenv._fakeFingers = [fingerAt(1, p, q1), fingerAt(2, b0, q2)]; yield step(30);
+      send({ kind: 'drag', pressed: 'wine_win', touch: touchOf(q1.x, q1.y, p.x, p.y),
+        drag: { startX: p.x, startY: p.y, x: q1.x, y: q1.y, active: true } });
+    }
+    yield step(holdMs / 2);
+    // The first finger lifts (the kernel's tap / dragend), then the second.
+    var f = T.aenv._fakeFinger;
+    T.aenv._fakeFingers = [T.aenv._fakeFingers[1]]; T.aenv._fakeFinger = null;
+    if (dy) send({ kind: 'dragend', pressed: 'wine_win', touch: touchOf(f.x, f.y, p.x, p.y),
+      drag: { startX: p.x, startY: p.y, x: f.x, y: f.y, ended: true } });
+    else send({ kind: 'tap', hit: 'wine_win', touch: touchOf(p.x, p.y, p.x, p.y) });
+    yield step(30);
+    T.aenv._fakeFingers = []; yield 400;
+  }
+  // 1. a quick two-finger tap on cell 7,7
+  var p77 = scr(gx(7), gy(7)), c77 = cell(7, 7), board = hash(15, 95, 128, 128);
+  yield* twoFingers(p77, 120, 0);
+  var want = ['d2@' + gx(7) + ',' + gy(7), 'u2@' + gx(7) + ',' + gy(7)];
+  check('touch2.rightclick', log2.join(' ') === want.join(' ') && cell(7, 7) !== c77 && !Mouse._state.two,
+    'guest saw [' + log2.join(' ') + '] (want ' + want.join(' ') + '), cell 7,7 flagged: ' + (cell(7, 7) !== c77));
+  // 2. the long press still right-clicks (one finger, held still 800 ms)
+  log2.length = 0;
+  var p55 = scr(gx(5), gy(5)), c55 = cell(5, 5);
+  gid++;
+  T.aenv._fakeFinger = { hit: 'wine_win', x: p55.x, y: p55.y, x0: p55.x, y0: p55.y, id: gid };
+  T.aenv._fakeFingers = [fingerAt(3, p55)]; yield 800;
+  T.aenv._fakeFingers = []; T.aenv._fakeFinger = null;
+  send({ kind: 'hold', hit: 'wine_win', touch: touchOf(p55.x, p55.y, p55.x, p55.y) }); yield 300;
+  check('touch2.longpress', log2.join(' ') === 'd2@' + gx(5) + ',' + gy(5) + ' u2@' + gx(5) + ',' + gy(5) && cell(5, 5) !== c55,
+    'one still finger: [' + log2.join(' ') + ']');
+  // 3. a slow pair (held 700 ms) is no click and no long press
+  log2.length = 0;
+  var p33 = scr(gx(3), gy(3)), c33 = cell(3, 3);
+  yield* twoFingers(p33, 700, 0);
+  check('touch2.slow', !log2.length && cell(3, 3) === c33, 'held pair: [' + log2.join(' ') + ']');
+  // 4. a parallel drag is the wheel (one notch per 24 px), no click
+  log2.length = 0; wheels.length = 0;
+  yield* twoFingers(scr(gx(2), gy(2)), 100, 100 * u);
+  check('touch2.wheel', wheels.length === 4 && wheels.every(function (d) { return d > 0; }) && !log2.length,
+    wheels.length + ' notches ' + JSON.stringify(wheels) + ', clicks [' + log2.join(' ') + ']');
+  check('touch2.board', hash(15, 95, 128, 128) !== board, 'nothing opened but the flags');
+  delete T.aenv._fakeFingers; T.aenv._fakeFinger = null;
+  g.pointerDown = od; g.pointerUp = ou; g.wheel = ow;
+  yield* closeAny();
+  // The wheel reaches the guest: Notepad scrolled to its end scrolls back
+  // up for a two-finger drag upward (EM_GETFIRSTVISIBLELINE).
+  if (yield* launch('NOTEPAD.EXE')) {
+    tapAt(100, 100); yield 200;
+    for (var n = 0; n < 60; n++) key('Enter');
+    yield 600;
+    var edit = null, gg = guest(), mm = mainWin();
+    for (var kw in gg.windows) {
+      var w = gg.windows[kw];
+      if (w.child && gg.exports.wnd_get_parent && (gg.exports.wnd_get_parent(w.hwnd) >>> 0) === (mm.hwnd >>> 0)) edit = w.hwnd;
+    }
+    var first = function () { return edit ? gg.exports.send_message(edit, 0x00CE, 0, 0) | 0 : -1; };
+    var f0 = first(), nw = 0, ow2 = gg.wheel;
+    gg.wheel = function () { var r = ow2.apply(gg, arguments); if (r) nw++; return r; };
+    yield* twoFingers(at(150, 200), 100, -100 * u);
+    yield 300;
+    var f1 = first();
+    check('touch2.wheel.notepad', f0 > 0 && f1 < f0, nw + ' notches, first visible line ' + f0 + ' -> ' + f1 + ' (edit 0x' + (edit >>> 0).toString(16) + ', focus 0x' + ((gg.exports.get_focus_hwnd() >>> 0).toString(16)) + ')');
+    yield* closeAny();
+  }
+  Mouse._state.clock = null;
 };
 // Sound (lib/_wine_audio.js). Winamp plays C:\DEMO.MP3 through
 // out_wave.dll's waveOut (the web's test-winamp-audio.js): buffers are
@@ -1263,7 +1421,98 @@ SCENARIOS.fsimports = function* () {
   check('fsimports', !r.length, r.length ? r.join('; ') : calls + ' checks answer as the web does');
 };
 
-var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'mouse', 'audio', 'icons', 'desktop', 'catalog'];
+// The app's last frame (the screen, not the guest) as a PPM under the data
+// root, for a person to look at.
+function screenPpm(path) {
+  var img = T.ctx && T.ctx.getImageData ? T.ctx.getImageData(0, 0, T.env.w, T.env.h) : null;
+  if (!img) return;
+  var d = img.data, W = img.width, H = img.height, head = 'P6\n' + W + ' ' + H + '\n255\n';
+  var out = new Uint8Array(head.length + W * H * 3);
+  for (var i = 0; i < head.length; i++) out[i] = head.charCodeAt(i);
+  for (var p = 0, o = head.length; p < W * H; p++) { out[o++] = d[p * 4]; out[o++] = d[p * 4 + 1]; out[o++] = d[p * 4 + 2]; }
+  T.env.fs.writeBytes(path, out);
+}
+// Pinball's own Options > Full Screen (F4): ChangeDisplaySettings(640x480)
+// and a captionless, menuless window over the mode. It is shown the way the
+// web shows it (renderer.js _isExclusiveFullscreenWindow): fitted to the
+// screen, no taskbar, the pad's flipper zones on the table; at boot (the
+// option is saved) the window is the mode's size, not the desktop's
+// (it was 821x1153 with the table small in its middle, the desktop and
+// taskbar still around it). shotDir=<dir> (relative to the data root)
+// writes the screen and guest frames as PPMs for a person to look at.
+SCENARIOS.pinballfs = function* () {
+  if (!installedApp('pinball')) return check('pinballfs', true, 'skipped: not fetched');
+  if (!(yield* launch('pinball'))) return check('pinballfs', false, 'no window');
+  yield 3000;
+  var g = guest(), e = g.exports, sd = T.env.params && T.env.params.shotDir, L0 = app._test.layout(T.aenv);
+  function fs() { return !!e.get_display_fullscreen(); }
+  // F4 until the mode flips (the first key after a cold start can land
+  // while Pinball is still loading).
+  function* toggle(on) { for (var i = 0; i < 6 && fs() !== on; i++) { key('F4'); yield 1500; } yield 500; }
+  function shot(n) { if (sd) { screenPpm(sd + '/pinball-' + n + '.ppm'); savePpm(sd + '/pinball-' + n + '-guest.ppm'); } }
+  function geom() { var m = mainWin(), v = g.view; return m ? m.x + ',' + m.y + ' ' + m.w + 'x' + m.h + ' shown ' + v.x + ',' + v.y + ' ' + v.w + 'x' + v.h : 'no window'; }
+  // fitted: the window is the mode at the origin, the picture spans the
+  // screen's short axis, no taskbar
+  function fitted() {
+    var m = mainWin(), v = g.view, W = T.env.w, H = T.env.h;
+    return !!m && m.x === 0 && m.y === 0 && m.w <= 641 && m.h <= 481 && !v.desktop &&
+      (v.w === W || v.h === H) && v.x >= 0 && v.y >= 0 && v.x + v.w <= W && v.y + v.h <= H && !zoneById('wine_task');
+  }
+  function* flippers(tag) {
+    var lf = zoneById('wine_pad_z0'), rf = zoneById('wine_pad_z1'), v = g.view;
+    if (!lf || !rf) return check('pinballfs.' + tag + '.zones', false, 'no flipper zones');
+    check('pinballfs.' + tag + '.zones', lf.x >= v.x && rf.x + rf.w <= v.x + v.w && lf.y >= v.y && lf.y + lf.h <= v.y + v.h + 1,
+      'flippers ' + lf.x + '..' + (rf.x + rf.w) + ' on the picture ' + v.x + '..' + (v.x + v.w));
+    var f = function (z, id) { var x = z.x + 10, y = z.y + z.h - 10; return { id: id, x: x, y: y, x0: x, y0: y }; };
+    T.aenv._fakeFingers = [f(lf, 501), f(rf, 502)]; yield 200;
+    var both = !!g.keys[90] && !!g.keys[191];
+    T.aenv._fakeFingers = []; yield 200;
+    delete T.aenv._fakeFingers;
+    check('pinballfs.' + tag + '.flip', both && !g.keys[90] && !g.keys[191], 'Z and / held from the zones, up after');
+  }
+  // the game runs: New game, pull and let go of the plunger, the panel's
+  // "Awaiting Deployment" gives way (pad.pinball's check)
+  function* plays(tag) {
+    var pl = zoneById('wine_pad_z2'), m = mainWin();
+    if (!pl || !m) return check('pinballfs.' + tag + '.runs', false, 'no plunger zone');
+    // (a phone's guest screen is narrower than the mode: keep inside it)
+    var px = Math.round(m.w * 0.64), pw = Math.min(Math.round(m.w * 0.33), g.screenW - px);
+    var panel = function () { return hash(px, Math.round(m.h * 0.62), pw, Math.round(m.h * 0.3)); };
+    key('F2'); yield 2500;
+    var p0 = panel(), x = pl.x + 4, y = pl.y + pl.h - 4;
+    T.aenv._fakeFingers = [{ id: 503, x: x, y: y, x0: x, y0: y }]; yield 1200;
+    T.aenv._fakeFingers = []; yield 3000;
+    delete T.aenv._fakeFingers;
+    check('pinballfs.' + tag + '.runs', panel() !== p0, 'the ball left the plunger (the panel changed)');
+  }
+  yield* toggle(true);
+  shot('enter');
+  check('pinballfs.enter', fs() && fitted(), geom());
+  yield* flippers('enter');
+  yield* plays('enter');
+  // Saved full screen: the next start is full screen from the first frame.
+  yield* closeAny(); yield* gone(3000);
+  if (!(yield* launch('pinball'))) return check('pinballfs.boot', false, 'no window');
+  yield 3000;
+  g = guest(); e = g.exports;
+  shot('boot');
+  check('pinballfs.boot', fs() && fitted(), geom());
+  yield* flippers('boot');
+  yield* toggle(false);
+  shot('leave');
+  var m = mainWin();
+  var cap = !!m && ((e.wnd_get_style_export(m.hwnd) >>> 0) & 0x00C00000) === 0x00C00000;
+  check('pinballfs.leave', !fs() && cap && (g.view.desktop || L0.phone) && (!!zoneById('wine_task') || L0.phone),
+    'windowed again, taskbar back: ' + geom());
+  yield* toggle(true);
+  shot('again');
+  check('pinballfs.again', fs() && fitted(), geom());
+  // Leave it windowed: the option is saved and pad.pinball starts windowed.
+  yield* toggle(false);
+  yield* closeAny();
+};
+
+var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'catalog'];
 
 function* all(list) {
   for (var i = 0; i < list.length; i++) {

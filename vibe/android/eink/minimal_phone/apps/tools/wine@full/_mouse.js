@@ -23,39 +23,64 @@
 // (Quake): always trackpad, motion times `mouse.aim`, and taps never click.
 // ?mouse=trackpad|direct overrides the catalog (tests, a user's link).
 //
+// Two fingers on the game (observe(), from env.touches(): Android, iOS; a
+// host without it never sees a second finger) are one gesture until the
+// last lifts, as the web's page gesture (browser-input.js beginPinch): it
+// takes the first finger's press with it (a held button is let go, its long
+// press and tap never fire). Then:
+//   two-finger tap   both down and up within TWO_TAP_MS, neither moved past
+//                    the tap slop: one right click at the first finger
+//                    (direct) or at the cursor (trackpad). Ours; the web's
+//                    right click is the long press only, which stays.
+//   parallel drag    the web's wheel: the pair's centre travels 10 px before
+//                    the span changes 8 px (and the span change is under
+//                    3/4 of the travel); one notch per 24 px of vertical
+//                    travel.
+//   spread / pinch   the web toggles Fit/Fill; we have no such view toggle,
+//                    so it does nothing (and is not a tap).
+//
 // The cursor is drawn (draw()) at the guest's cursor position, as big as one
-// guest pixel is on screen, and stays where the finger left it. Hidden when
+// guest pixel is on screen, and stays where the finger left it: the guest's
+// own cursor picture (_cursors.js: the one it built or loaded from its exe,
+// else the art for the IDC_* it selected, as the web's touch-cursor.js
+// paints canvas.style.cursor). Hidden when
 // the program hides its pointer (ShowCursor count < 0, SetCursor(NULL)) or
 // paints its own (`mouse.hideCursor`); with the game pad up it shows only
 // while a finger is on the game, like the web.
 'use strict';
 
 var TAP_SLOP = 10, DRAG_TAP_MS = 400, LONG_PRESS_MS = 550, LONG_PRESS_SLOP = 10;
+var TWO_TAP_MS = 350, WHEEL_STEP = 24;
 
-// The web's arrow (touch-cursor.js SHAPES.default): K outline, W fill.
-var ARROW = [
-  'K...........', 'KK..........', 'KWK.........', 'KWWK........', 'KWWWK.......',
-  'KWWWWK......', 'KWWWWWK.....', 'KWWWWWWK....', 'KWWWWWWWK...', 'KWWWWWWWWK..',
-  'KWWWWWKKKKK.', 'KWWKWWK.....', 'KWK.KWWK....', 'KK..KWWK....', 'K....KWWK...',
-  '.....KWWK...', '......KWK...', '......KKK...'];
+var Cursors = require('./_cursors.js');
 
 // One gesture at a time (the engine tracks one finger).
 var M = {
   gid: -1, mode: '', down: false, button: 1, lastX: 0, lastY: 0, remX: 0, remY: 0,
   lastTapAt: 0, longGid: -1, seenGid: -1, seenAt: 0, pendingUp: 0, last: null,
   hint: false, hintAt: 0,
+  two: null,        // the two-finger gesture (observe())
+  spentGid: -1,     // the kernel gesture a second finger took over
 };
 
-function now() { return Date.now(); }
+// M.clock: a test's virtual clock (a runner frame can outlast a tap).
+function now() { return M.clock ? M.clock() : Date.now(); }
 
 function reset() {
   M.gid = -1; M.mode = ''; M.down = false; M.lastTapAt = 0; M.longGid = -1;
-  M.seenGid = -1; M.pendingUp = 0; M.last = null; M.remX = M.remY = 0;
+  M.seenGid = -1; M.pendingUp = 0; M.last = null; M.remX = M.remY = 0; M.two = null;
 }
 
+// Ours, for programs the web gives no touch rule (merged under the
+// catalog's): Heroes II scrolls its adventure map while the cursor sits on
+// the screen's edge, so a tap there scrolled until the next touch; the
+// cursor is left 16 px in (its frame), as StarCraft's 8.
+var LOCAL = { heroes2_demo: { edgeInset: 16 } };
+
 function cfgOf(app, params) {
-  var c = {}, src = app && app.mouse || {};
-  for (var k in src) c[k] = src[k];
+  var c = {}, src = app && app.mouse || {}, loc = app && LOCAL[app.id] || {};
+  for (var k in loc) c[k] = loc[k];
+  for (k in src) c[k] = src[k];
   var p = params && params.mouse;
   if (p === 'trackpad' || p === 'direct') c.mode = p;
   return c;
@@ -132,7 +157,7 @@ function edgeRelease(guest, cfg, v) {
 // off the live finger).
 function tick(guest, cfg, v, finger, scale) {
   if (M.pendingUp && now() >= M.pendingUp) flushUp(guest);
-  if (!finger || !v || finger.hit !== 'wine_win') return;
+  if (!finger || !v || finger.hit !== 'wine_win' || M.two || M.spentGid === finger.id) return;
   if (M.seenGid !== finger.id) { M.seenGid = finger.id; M.seenAt = now(); }
   if (M.longGid === finger.id || (M.gid === finger.id && M.down)) return;
   var slop = LONG_PRESS_SLOP * (scale || 1);   // the web's CSS pixels
@@ -160,6 +185,8 @@ function input(guest, cfg, v, ev, inp, s, finger) {
   var mine = M.gid === gid && M.mode;
   var fired = M.longFired === gid;
   if (!v) return false;
+  // The first finger of a two-finger gesture: observe() owns it.
+  if (gid === M.spentGid && gid !== -2) return true;
   if (M.pendingUp) flushUp(guest);
   var p;
 
@@ -228,6 +255,68 @@ function input(guest, cfg, v, ev, inp, s, finger) {
   return false;
 }
 
+// Two fingers. `list` is every finger down now that is on the game (not on
+// a pad control), env.touches() shaped [{id, x, y, x0, y0}], or null on a
+// host that reports one finger; `finger` the kernel's (fingerDown()).
+// Called each frame and before each input event. `scale`: screen px per
+// CSS px (the web's thresholds are CSS px).
+function observe(guest, cfg, v, list, finger, scale) {
+  var T = M.two, k = scale || 1, i;
+  if (!list || !v) { M.two = null; return; }
+  if (!T) {
+    if (list.length < 2) return;
+    // The first finger: the kernel's own (nearest its landing point).
+    var first = list[0], best = 1e9;
+    for (i = 0; finger && i < list.length; i++) {
+      var d = Math.abs(list[i].x0 - finger.x0) + Math.abs(list[i].y0 - finger.y0);
+      if (d < best) { best = d; first = list[i]; }
+    }
+    var second = list[0] === first ? list[1] : list[0];
+    // Retire the first finger's press (browser-input.js beginPinch).
+    if (M.down && M.mode) end(guest, cfg, v);
+    M.mode = '';
+    if (finger) { M.spentGid = finger.id; M.longGid = finger.id; }
+    M.two = T = { a: first.id, b: second.id, ax: first.x0, ay: first.y0, t0: now(), n: list.length,
+      moved: false, d0: 0, c0: null, cl: null, kind: '', rem: 0 };
+  }
+  T.n = Math.max(T.n, list.length);
+  var A = null, B = null;
+  for (i = 0; i < list.length; i++) {
+    var f = list[i];
+    if (Math.abs(f.x - f.x0) > TAP_SLOP * k || Math.abs(f.y - f.y0) > TAP_SLOP * k) T.moved = true;
+    if (f.id === T.a) A = f; else if (f.id === T.b) B = f;
+  }
+  if (A && B) {
+    var dist = Math.sqrt((A.x - B.x) * (A.x - B.x) + (A.y - B.y) * (A.y - B.y));
+    var c = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
+    if (!T.c0) { T.c0 = c; T.cl = c; T.d0 = dist; }
+    if (!T.kind) {
+      var travel = Math.sqrt((c.x - T.c0.x) * (c.x - T.c0.x) + (c.y - T.c0.y) * (c.y - T.c0.y));
+      var span = Math.abs(dist - T.d0);
+      if (span >= 8 * k && span >= travel * 0.75) T.kind = 'zoom';
+      else if (travel >= 10 * k) T.kind = 'wheel';
+    }
+    if (T.kind === 'wheel') {
+      T.rem += c.y - T.cl.y;
+      var p = pick(guest, cfg, v) === 'trackpad' ? cursor(guest) : toGuest(v, c.x, c.y);
+      while (Math.abs(T.rem) >= WHEEL_STEP * k) {
+        guest.wheel(p.x, p.y, T.rem > 0 ? 1 : -1);
+        T.rem += T.rem > 0 ? -WHEEL_STEP * k : WHEEL_STEP * k;
+      }
+    }
+    T.cl = c;
+  }
+  if (list.length) return;
+  // Every finger is up: a quick, still pair is a right click.
+  M.two = null;
+  if (T.kind || T.moved || T.n !== 2 || now() - T.t0 > TWO_TAP_MS) return;
+  var mode = pick(guest, cfg, v);
+  if (mode === 'trackpad' && cfg.aimOnly) return;
+  M.lastTapAt = 0;
+  click(guest, mode === 'trackpad' ? cursor(guest) : toGuest(v, T.ax, T.ay), 2, 0);
+  if (mode === 'direct') edgeRelease(guest, cfg, v);
+}
+
 function end(guest, cfg, v) {
   var p = M.mode === 'trackpad' ? cursor(guest) : (M.last || cursor(guest));
   if (M.down) guest.pointerUp(p.x, p.y, M.button);
@@ -252,24 +341,13 @@ function draw(ctx, env, guest, cfg, v, padUp, onGame) {
   if (padUp && !onGame) return;
   var mx = guest.mouseX | 0, my = guest.mouseY | 0, b = v.src;
   if (mx < b.x || my < b.y || mx >= b.x + b.w || my >= b.y + b.h) return;
-  var u = Math.max(1, v.s), x0 = v.x + (mx - b.x) * v.s, y0 = v.y + (my - b.y) * v.s;
-  ctx.save();
-  ctx.setAlpha(1);
-  for (var r = 0; r < ARROW.length; r++) {
-    var row = ARROW[r];
-    for (var c = 0; c < row.length; c++) {
-      var ch = row.charAt(c);
-      if (ch === '.') continue;
-      ctx.setColor(ch === 'K' ? '#000000' : '#FFFFFF');
-      var x = Math.floor(x0 + c * u), y = Math.floor(y0 + r * u);
-      ctx.fillRect(x, y, Math.floor(x0 + (c + 1) * u) - x, Math.floor(y0 + (r + 1) * u) - y);
-    }
-  }
-  ctx.restore();
+  var cur = guest.cursorImage ? guest.cursorImage() : { shape: 'default' };
+  if (!cur) return;
+  Cursors.draw(ctx, cur, v.x + (mx - b.x) * v.s, v.y + (my - b.y) * v.s, Math.max(1, v.s));
 }
 
 module.exports = {
-  cfgOf: cfgOf, pick: pick, tick: tick, input: input, draw: draw, reset: reset,
+  cfgOf: cfgOf, pick: pick, tick: tick, observe: observe, input: input, draw: draw, reset: reset,
   holding: holding, guestHidden: guestHidden, _state: M,
-  TAP_SLOP: TAP_SLOP, DRAG_TAP_MS: DRAG_TAP_MS, LONG_PRESS_MS: LONG_PRESS_MS,
+  TAP_SLOP: TAP_SLOP, DRAG_TAP_MS: DRAG_TAP_MS, LONG_PRESS_MS: LONG_PRESS_MS, TWO_TAP_MS: TWO_TAP_MS,
 };

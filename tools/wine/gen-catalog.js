@@ -6,6 +6,15 @@
 //   node tools/wine/gen-catalog.js            # writes lib/_wine_catalog.js
 //   node tools/wine/gen-catalog.js --check    # exit 1 when it is stale
 //
+// --check writes nothing. It regenerates in memory from the pinned site and
+// names the apps whose entries differ from the committed catalog (controls,
+// files, icon, persistFiles, ...), then compares the web repo's committed
+// lib/apps.js (../wine-assembly HEAD, or $WINE_ASSEMBLY_DIR) with the pinned
+// site's: a change there reaches us only once it is deployed and the lock
+// moves to that version. Exit 1 on either drift, 0 when in sync; no web repo
+// or no network is said and is not a failure (tools/wine/test-events.sh
+// prints a WARNING for exit 1).
+//
 // Source of truth: the site's own lib/apps.js (DESKTOP_APPS + APPS),
 // lib/dll-registry.js, lib/app-file-sizes.generated.js and
 // lib/app-icon-manifest.json at that version. They are evaluated in a bare vm
@@ -147,7 +156,8 @@ function peInfo(b) {
 // speed mouse stick (`stick`: maxSpeed guest px/s, exp the response curve),
 // button sizes (w/h, CSS px; `size` a round button), icons (`icon`, the
 // web's name; the title is then only its name) and `chip` (the small utility
-// pill). In-place `zones` keep their rect, a fraction of the picture -- of
+// pill), `command` (a menu item as a button: one WM_COMMAND with that id per
+// tap, the web's `command:` kind). In-place `zones` keep their rect, a fraction of the picture -- of
 // the table (`crop`, the web's mobileCrop) with zonesOnCrop -- with `caption`
 // (named under the picture) or `label` (a faint word inside). `swipes`
 // steers by swiping the picture. Kept from the layout: each control's screen
@@ -155,7 +165,7 @@ function peInfo(b) {
 // screen corner; `lpos` the landscape one) and `row` (0 at the corner,
 // stacking inward), and whether the pad is the cross (pulses) or the round
 // joystick (held). Not drawn: the view toggle (our picture fit is the
-// taskbar's) and WM_COMMAND buttons (the web's zoom toggle).
+// taskbar's).
 function touchControls(tc, crop) {
   if (!tc) return null;
   const vks = v => (Array.isArray(v) ? v : [v]).filter(Number.isFinite).map(k => k | 0);
@@ -182,10 +192,14 @@ function touchControls(tc, crop) {
       maxSpeed: Number.isFinite(j.maxSpeed) ? Math.max(1, j.maxSpeed) : 900,
       exp: Number.isFinite(j.responseExponent) ? Math.max(1, j.responseExponent) : 3 };
   }
-  const buttons = (tc.buttons || []).filter(b => b && b.command == null &&
-    (Number.isFinite(b.mouseButton) || vks(b.vk).length || Number.isFinite(b.char))).map(b => {
+  // The web's _addButton order: a command wins over a mouse button, which
+  // wins over keys (touch-controls.js begin()).
+  const buttons = (tc.buttons || []).filter(b => b && (Number.isFinite(b.command) ||
+    Number.isFinite(b.mouseButton) || vks(b.vk).length || Number.isFinite(b.char))).map(b => {
     const o = { label: b.label || b.title || '?' };
-    if (Number.isFinite(b.mouseButton)) {
+    if (Number.isFinite(b.command)) {
+      o.command = b.command | 0;
+    } else if (Number.isFinite(b.mouseButton)) {
       // The web's DOM numbering: 0 left, 2 right.
       o.mouse = (b.mouseButton | 0) === 2 ? 2 : 1;
     } else {
@@ -258,6 +272,98 @@ function pointer(a) {
   if (Number.isFinite(tc.edgeInset) && tc.edgeInset > 0) o.edgeInset = tc.edgeInset;
   if (tc.mouseJoystick) o.joystick = true;
   return Object.keys(o).length ? o : null;
+}
+
+// ---- --check --------------------------------------------------------------
+const WEB_DIR = process.env.WINE_ASSEMBLY_DIR || path.join(ROOT, '../wine-assembly');
+const stable = v => JSON.stringify(v === undefined ? null : v);
+// What changed between two catalogs, one line per app (added, removed, or
+// the fields whose value differs), plus fonts/loadable.
+function catalogDiff(a, b) {
+  const out = [];
+  if (!a) return ['(the committed catalog does not load)'];
+  for (const k of ['version', 'base', 'loadable', 'fonts'])
+    if (stable(a[k]) !== stable(b[k])) out.push(`${k} changed`);
+  const ia = new Map((a.apps || []).map(x => [x.id, x])), ib = new Map(b.apps.map(x => [x.id, x]));
+  for (const [id, x] of ib) {
+    const y = ia.get(id);
+    if (!y) { out.push(`${id}: added`); continue; }
+    const keys = [...new Set([...Object.keys(x), ...Object.keys(y)])].filter(k => k !== 'id');
+    const diff = keys.filter(k => stable(x[k]) !== stable(y[k]));
+    if (diff.length) out.push(`${id}: ${diff.join(', ')}`);
+  }
+  for (const id of ia.keys()) if (!ib.has(id)) out.push(`${id}: removed`);
+  return out;
+}
+// The web repo's committed file (git HEAD, so its uncommitted work in
+// progress is not drift), else the working copy, else null.
+function webFile(rel) {
+  const cp = require('child_process');
+  try {
+    return cp.execFileSync('git', ['-C', WEB_DIR, 'show', 'HEAD:' + rel],
+      { encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch (e) {}
+  const f = path.join(WEB_DIR, rel);
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null;
+}
+// The parts of one web app entry the catalog is made from, without the
+// network (file sizes and imports come from the site at generation time).
+function declared(a, iconBucket) {
+  if (!a) return null;
+  const files = [a.exe, ...(a.dlls || []), ...(a.files || []).map(f => (typeof f === 'string' ? f : f && f.url))]
+    .filter(Boolean);
+  return {
+    exe: a.exe || null, exeGuestPath: a.exeGuestPath || null, files, manifest: a.localFileManifest || null,
+    controls: touchControls(a.touchControls, a.mobileCrop), mouse: pointer(a),
+    persistFiles: a.persistFiles || null, args: a.args || null, cwd: a.workingDirectory || null,
+    environment: a.environment || null, startupRegistry: a.startupRegistry || null,
+    startupIni: a.startupIni || null, colorDepth: a.desktopColorDepth || null,
+    win16Modules: a.win16Modules || null, watApp: !!a.watApp, audioCapture: !!a.audioCapture, icons: iconBucket,
+  };
+}
+const FIELD = { files: 'files', manifest: 'files', exe: 'files', exeGuestPath: 'files', controls: 'controls',
+  mouse: 'mouse', persistFiles: 'persistFiles', icons: 'icons' };
+function bucket(manifest, id) {
+  for (const k of Object.keys(manifest || {})) if (Array.isArray(manifest[k]) && manifest[k].includes(id)) return k;
+  return null;
+}
+// The web repo against the pinned site: apps added/removed from the desktop
+// and, per app, which catalog fields its entry would change.
+function webDrift(site, siteIcons) {
+  if (!fs.existsSync(path.join(WEB_DIR, 'lib/apps.js'))) return null;
+  const src = webFile('lib/apps.js');
+  if (!src) return null;
+  let web, webIcons = null;
+  try {
+    const sizes = evalModule(webFile('lib/app-file-sizes.generated.js') || '');
+    web = evalModule(src, { require: n => (/app-file-sizes/.test(n) ? sizes : null), process: { env: {} } });
+    const m = webFile('lib/app-icon-manifest.json');
+    if (m) webIcons = JSON.parse(m);
+  } catch (e) { return Object.assign([`lib/apps.js does not evaluate: ${e.message}`], { where: WEB_DIR }); }
+  const out = [];
+  const ids = l => new Map((l || []).map(r => [r[0], r]));
+  const sd = ids(site.DESKTOP_APPS), wd = ids(web.DESKTOP_APPS);
+  for (const [id, r] of wd) {
+    const q = sd.get(id);
+    if (!q) { out.push(`${id}: added to the desktop`); continue; }
+    const why = [];
+    if (r[1] !== q[1] || r[2] !== q[2]) why.push('label');
+    const x = declared(web.APPS[id], bucket(webIcons, id)), y = declared(site.APPS[id], bucket(siteIcons, id));
+    for (const k of Object.keys(x || y || {})) {
+      if (stable(x && x[k]) === stable(y && y[k])) continue;
+      const f = FIELD[k] || k;
+      if (!why.includes(f)) why.push(f);
+    }
+    if (why.length) out.push(`${id}: ${why.join(', ')}`);
+  }
+  for (const id of sd.keys()) if (!wd.has(id)) out.push(`${id}: removed from the desktop`);
+  let rev = '';
+  try {
+    rev = ' @' + require('child_process').execFileSync('git', ['-C', WEB_DIR, 'rev-parse', '--short', 'HEAD'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch (e) {}
+  out.where = path.relative(ROOT, WEB_DIR) + rev;
+  return out;
 }
 
 const base = p => p.split(/[\\/]/).pop();
@@ -439,8 +545,24 @@ module.exports = ${json};
 `;
   if (CHECK) {
     const old = fs.existsSync(OUT) ? fs.readFileSync(OUT, 'utf8') : '';
-    if (old !== out) { console.error('lib/_wine_catalog.js is stale: run node tools/wine/gen-catalog.js'); process.exit(1); }
-    return;
+    let stale = false;
+    if (old !== out) {
+      stale = true;
+      console.log(`catalog STALE vs pinned site v${VERSION}: rerun node tools/wine/gen-catalog.js`);
+      let before = null;
+      try { before = evalModule(old); } catch (e) {}
+      for (const line of catalogDiff(before, body)) console.log('  ' + line);
+    } else console.log(`catalog in sync with pinned site v${VERSION}`);
+    const web = webDrift({ APPS, DESKTOP_APPS }, iconManifest);
+    if (web === null) console.log(`web repo not found (${WEB_DIR}): skipped the web check`);
+    else if (!web.length) console.log(`web repo ${web.where} matches pinned site v${VERSION}`);
+    else {
+      stale = true;
+      console.log(`web repo ${web.where} differs from pinned site v${VERSION} ` +
+        '(deploy it, move tools/wine/wine-assembly.lock to that version, rerun the generator):');
+      for (const line of web) console.log('  ' + line);
+    }
+    process.exit(stale ? 1 : 0);
   }
   fs.writeFileSync(OUT, out);
   const runnable = apps.filter(x => !x.why).length;
@@ -448,4 +570,8 @@ module.exports = ${json};
     `${fonts.length} fonts -> ${path.relative(ROOT, OUT)} (${out.length} bytes)`);
   for (const x of apps) console.log(`  ${x.id.padEnd(20)} ${x.bytes ? (x.bytes / 1e6).toFixed(1).padStart(7) + ' MB' : '          '} ${x.why || x.partly || ''}`);
 }
-main().catch(e => { console.error(e); process.exit(1); });
+main().catch(e => {
+  // --check is a warning in test runs: a site it cannot reach is said, not failed.
+  if (CHECK) { console.log(`catalog check skipped: could not regenerate (${e.message})`); process.exit(0); }
+  console.error(e); process.exit(1);
+});

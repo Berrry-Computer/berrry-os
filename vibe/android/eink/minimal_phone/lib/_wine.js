@@ -28,6 +28,7 @@ var Registry = require('_wine_registry');
 var COMPAT = require('_wine_compat');
 var Glide = require('_wine_glide');
 var WineAudio = require('_wine_audio');
+var Icons = require('_wine_icons');
 
 function create(opts) {
   var log = opts.log || function () {};
@@ -42,6 +43,7 @@ function create(opts) {
     calls: 0,
     inputQ: [], lastEvt: null,
     mouseX: 0, mouseY: 0, mouseButtons: 0,
+    cursorHandle: 0x67F00, cursorImages: {},   // set_cursor / set_cursor_image
     keys: {},
     t0: Date.now(),
     guestMs: 0,
@@ -207,6 +209,9 @@ function create(opts) {
       if (!(flags & 2)) { if (!useDefault(x)) w.x = x; if (!useDefault(y)) w.y = y; }
       if (!(flags & 1)) { if (!useDefault(cw)) w.w = Math.max(0, cw); if (!useDefault(ch)) w.h = Math.max(0, ch); }
       self.dirty = true;
+      // ChangeDisplaySettings moves the display's owner here; fit the
+      // program's full-screen window now, before it paints (fitDisplayMode).
+      if (displayMode()) fitDisplayMode();
     },
     set_window_zorder: function (hwnd) { var w = win(hwnd); if (w) w.z = self.nextZ++; self.dirty = true; },
     sync_window_client: function (hwnd, x, y, cw, ch) {
@@ -220,9 +225,14 @@ function create(opts) {
       var w = win(hwnd); mem();
       // GetWindowRect(GetDesktopWindow()) is the screen: the desktop's
       // pseudo HWND 0x10000 has no record here. Moorhuhn centres its
-      // "Loading" splash with it and used to put it at -58,-174.
+      // "Loading" splash with it and used to put it at -58,-174. Once the
+      // program has taken a mode with ChangeDisplaySettings the screen is
+      // that mode, as SM_CXSCREEN already says (the WAT keeps the mode after
+      // ChangeDisplaySettings(NULL)): Pinball sizes its full-screen window
+      // from this rect, and the web answers 640x480 here.
+      var dm = displayMode() || (self.modeTaken && modeSize());
       var r = w ? [w.x, w.y, w.x + w.w, w.y + w.h]
-        : (hwnd | 0) === 0x10000 ? [0, 0, self.screenW, self.screenH] : [0, 0, 0, 0];
+        : (hwnd | 0) === 0x10000 ? [0, 0, dm ? dm.w : self.screenW, dm ? dm.h : self.screenH] : [0, 0, 0, 0];
       // A child's record is parent-relative; GetWindowRect is in screen
       // coordinates. The guest's tree knows them (wine-assembly
       // lib/host-window.js asks the same exports). VBRUN100 lays its
@@ -326,7 +336,24 @@ function create(opts) {
     invalidate: function () { self.dirty = true; },
     invalidate_frame: function () { self.dirty = true; },
     paint_begin: function () {}, paint_end: function () { self.dirty = true; },
-    set_cursor: function () {}, set_cursor_image: function () {},
+    // The guest's cursor (wine-assembly lib/host-window.js set_cursor /
+    // set_cursor_image): the handle SetCursor (or DefWindowProc's
+    // WM_SETCURSOR) last selected, and the pixels of the cursors the guest
+    // BUILT (CreateIconIndirect: WAT composites the AND/XOR planes into
+    // BGRA, sent once per handle, bgraWa 0 after that). cursorImage() below
+    // resolves the handle to a picture for the drawn touch cursor.
+    set_cursor: function (hcur) { self.cursorHandle = hcur >>> 0; },
+    set_cursor_image: function (hcur, w, h, hotX, hotY, bgraWa) {
+      hcur = hcur >>> 0;
+      if (bgraWa && w > 0 && h > 0 && w <= 256 && h <= 256) {
+        var u8 = mem(), src = bgraWa >>> 0, px = new Uint8Array(w * h * 4);
+        for (var i = 0; i < w * h * 4; i += 4) {
+          px[i] = u8[src + i + 2]; px[i + 1] = u8[src + i + 1]; px[i + 2] = u8[src + i]; px[i + 3] = u8[src + i + 3];
+        }
+        self.cursorImages[hcur] = { width: w, height: h, data: px, format: 'rgba', hotX: hotX | 0, hotY: hotY | 0 };
+      }
+      self.cursorHandle = hcur;
+    },
     // Menus are WAT-owned (parse, layout, hit-test, paint); the host only
     // says which window has one and asks for the bar to be painted.
     set_menu: function (hwnd, id) {
@@ -1440,6 +1467,9 @@ function create(opts) {
     for (var k in self.windows) {
       var w = self.windows[k];
       if (w.placed || !w.visible || w.child || (w.style & 0x00C00000) !== 0x00C00000) continue;
+      // The live style: Pinball boots full screen with its caption taken
+      // off (SetWindowLong) and was moved off the origin, right of the icons.
+      if (e.wnd_get_style_export && ((e.wnd_get_style_export(w.hwnd) >>> 0) & 0x00C00000) !== 0x00C00000) continue;
       w.placed = true;
       var nx = w.x, ny = w.y;
       if (left && nx < left && left + w.w <= W) nx = left;
@@ -1453,6 +1483,55 @@ function create(opts) {
       }
     }
   };
+
+  // The display mode a program took with ChangeDisplaySettings (the GDI
+  // way to go full screen: Pinball's Options > Full Screen, F4), or null.
+  // wine-assembly exports it for lib/renderer.js _isExclusiveFullscreenWindow.
+  function modeSize() {
+    var e = self.exports;
+    if (!e || !e.get_display_mode_active || !e.get_display_mode_active()) return null;
+    var w = e.get_display_mode_w() | 0, h = e.get_display_mode_h() | 0;
+    return w > 0 && h > 0 ? { w: w, h: h } : null;
+  }
+  function displayMode() {
+    var e = self.exports;
+    if (!e || !e.get_display_fullscreen || !e.get_display_fullscreen()) return null;
+    var m = modeSize();
+    if (m) self.modeTaken = true;
+    return m;
+  }
+  // A window that is that whole display (the web's rule): top level, at the
+  // origin, no caption or menu bar (the live style: Pinball takes its
+  // caption off with SetWindowLong), and covering the mode.
+  function modeWindow(w, dm, anyMenu) {
+    var e = self.exports;
+    if (!dm || w.child || !w.visible || w.x > 0 || w.y > 0 || w.w < dm.w || w.h < dm.h) return false;
+    var st = e.wnd_get_style_export ? e.wnd_get_style_export(w.hwnd) >>> 0 : w.style >>> 0;
+    if ((st & 0x00C00000) === 0x00C00000) return false;
+    return anyMenu || !(e.menu_bar_count && (e.menu_bar_count(w.hwnd) | 0) > 0);
+  }
+  // The window that owns the display follows the mode (the WAT's
+  // change_display_settings_core resizes $main_hwnd to it). Pinball sizes
+  // its window from GetWindowRect(GetDesktopWindow()) BEFORE it asks for
+  // the mode, and at boot ($main_hwnd still its 1x1 helper) nothing shrank
+  // it: an 821x1153 window on the iPad with the table drawn small in its
+  // middle. A full-screen window larger than the mode gets the mode's size,
+  // with the WM_SIZE a resize owes it. Its menu bar may still be on (Pinball
+  // takes it off after the switch).
+  function fitDisplayMode() {
+    var dm = displayMode(), e = self.exports;
+    if (!dm || !e.host_resize_commit) return;
+    for (var k in self.windows) {
+      var w = self.windows[k];
+      // (on a phone the old desktop is narrower than the mode: 601x757)
+      var cover = { w: Math.min(dm.w, self.screenW), h: Math.min(dm.h, self.screenH) };
+      if ((w.w > dm.w + 1 || w.h > dm.h + 1) && modeWindow(w, cover, true)) {
+        w.x = 0; w.y = 0; w.w = dm.w; w.h = dm.h;
+        e.host_resize_commit(w.hwnd, 0, 0, dm.w, dm.h);
+        self.dirty = true;
+      }
+    }
+  }
 
   // What a host that draws its own desktop has to copy from the frame: the
   // visible top-level windows bottom to top, then the open dropdown, each
@@ -1472,10 +1551,11 @@ function create(opts) {
     // _isExclusiveFullscreenWindow). Moorhuhn centers its 640x480 window on
     // our wider screen, so the old "borderless at 0,0" guess missed it.
     var e = self.exports, exHwnd = e && e.get_dx_exclusive_hwnd ? e.get_dx_exclusive_hwnd() >>> 0 : 0;
+    var dm = displayMode();
     list.forEach(function (w) {
       push({ x: w.x, y: w.y, w: w.w, h: w.h, hwnd: w.hwnd, title: w.title || '',
         dd: !!w.ddSurface, caption: (w.style & 0x00C00000) === 0x00C00000, dialog: !!w.isDialog,
-        exclusive: exHwnd !== 0 && (w.hwnd >>> 0) === exHwnd });
+        exclusive: exHwnd !== 0 && (w.hwnd >>> 0) === exHwnd || modeWindow(w, dm) });
     });
     self.menuRects().forEach(function (r) { push({ x: r.x, y: r.y, w: r.w, h: r.h, menu: true }); });
     return out;
@@ -1561,6 +1641,68 @@ function create(opts) {
     self.mouseButtons = down ? (self.mouseButtons | mask) : (self.mouseButtons & ~mask);
     self.keys[1] = !!(self.mouseButtons & 1); self.keys[2] = !!(self.mouseButtons & 2);
   }
+  // The guest's current cursor as the web's touch cursor sees it
+  // (lib/touch-cursor.js reading host-window.js's canvas.style.cursor):
+  //   {image: {width, height, data, format, hotX, hotY}}  a cursor the guest
+  //        built (set_cursor_image) or one of its own RT_GROUP_CURSOR
+  //        resources (handle 0x680000 | id, host-imports.js
+  //        _decodeCursorResource: the group's best entry up to 32 px, its
+  //        RT_CURSOR DIB after the hotspot words)
+  //   {shape: 'default'|'text'|'wait'|...}  a system IDC_* (the web's CSS
+  //        keyword table), or null for SetCursor(NULL).
+  var IDC_SHAPE = { 0x7F00: 'default', 0x7F01: 'text', 0x7F02: 'wait', 0x7F03: 'crosshair',
+    0x7F04: 'crosshair', 0x7F82: 'nwse-resize', 0x7F83: 'nesw-resize', 0x7F84: 'ew-resize',
+    0x7F85: 'ns-resize', 0x7F86: 'move', 0x7F88: 'not-allowed', 0x7F89: 'pointer',
+    0x7F8A: 'progress', 0x7F8B: 'help' };
+  var resCursors = {};
+  function rsrcBytes(type, id) {
+    var e = self.exports;
+    if (!e || !e.rsrc_find_data_wa || !e.rsrc_last_size) return null;
+    var p = e.rsrc_find_data_wa(type >>> 0, id >>> 0) >>> 0;
+    if (!p) return null;
+    var n = e.rsrc_last_size() >>> 0;
+    return n ? mem().slice(p, p + n) : null;
+  }
+  function resourceCursor(id) {
+    if (id in resCursors) return resCursors[id];
+    var img = null;
+    try {
+      var g = rsrcBytes(12, id), best = -1, bestScore = -1;
+      for (var i = 0; g && g.length >= 6 && i < (g[4] | g[5] << 8); i++) {
+        var o = 6 + i * 14;
+        if (o + 14 > g.length) break;
+        var w = g[o] || 256, h = g[o + 1] || 256, bytes = (g[o + 8] | g[o + 9] << 8 | g[o + 10] << 16 | g[o + 11] << 24) >>> 0;
+        var score = (w <= 32 ? 1000 + w : 512 - w) * 1000 + (h <= 32 ? h : 0) * 10 + Math.min(bytes, 999);
+        if (score > bestScore) { bestScore = score; best = o; }
+      }
+      var b = best >= 0 ? rsrcBytes(1, g[best + 12] | g[best + 13] << 8) : null;
+      if (b && b.length > 44) {
+        var hx = g[best + 4] | g[best + 5] << 8, hy = g[best + 6] | g[best + 7] << 8;
+        var dibAt = function (o) { var v = b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24; return v === 40 || v === 108 || v === 124; };
+        if (dibAt(4) && !dibAt(0)) { hx = b[0] | b[1] << 8; hy = b[2] | b[3] << 8; b = b.subarray(4); }
+        img = Icons.iconImage(b);
+        if (img) {
+          // A masked pixel that still has colour is an inverting one (AND 1,
+          // XOR 1): a browser draws those dark, so draw it black.
+          var d = img.data;
+          for (var k = 0; k < d.length; k += 4) if (!d[k + 3] && (d[k] | d[k + 1] | d[k + 2])) { d[k] = d[k + 1] = d[k + 2] = 0; d[k + 3] = 255; }
+          img.hotX = hx; img.hotY = hy;
+        }
+      }
+    } catch (err) { img = null; }
+    return (resCursors[id] = img);
+  }
+  self.cursorImage = function () {
+    var h = self.cursorHandle >>> 0;
+    if (!h) return null;
+    if (self.cursorImages[h]) return { image: self.cursorImages[h] };
+    if ((h & 0xFF0000) === 0x680000) {
+      var img = resourceCursor(h & 0xFFFF);
+      return img ? { image: img } : { shape: 'default' };
+    }
+    return { shape: IDC_SHAPE[h & 0xFFFF] || 'default' };
+  };
+
   self.menuOpen = function () { var e = self.exports; return !!(e.menu_open_hwnd && e.menu_open_hwnd()); };
 
   self.pointerDown = function (x, y, button) {
@@ -1669,6 +1811,24 @@ function create(opts) {
     post(t, up, 0, lp16(x - o.x, y - o.y), x, y);
   };
 
+  // One wheel notch at guest point (x, y), as wine-assembly
+  // renderer-input.js handleWheel: deltaY > 0 is -120 (down), WM_MOUSEWHEEL
+  // to the focus window with screen coordinates and the MK_ button flags;
+  // the cursor stays put.
+  // (The web also queues it for a DirectInput mouse; not here yet.)
+  self.wheel = function (x, y, deltaY) {
+    var e = self.exports, target = e.get_focus_hwnd ? e.get_focus_hwnd() | 0 : 0;
+    if (!target) return false;
+    var delta = deltaY > 0 ? -120 : 120;
+    var wp = (((delta & 0xFFFF) << 16) | (self.mouseButtons & 3)) >>> 0;
+    var lp = ((((y | 0) & 0xFFFF) << 16) | ((x | 0) & 0xFFFF)) >>> 0;
+    // Sent, as the web does: a posted WM_MOUSEWHEEL never reached the edit
+    // control's scroll (Notepad stayed put).
+    if (e.send_message) e.send_message(target, 0x020A, wp, lp);
+    else post(target, 0x020A, wp, lp);
+    self.dirty = true;
+    return true;
+  };
   // Old one-call form: buttons is the new button mask.
   self.mouse = function (x, y, buttons) {
     var was = self.mouseButtons & 1;
@@ -1701,6 +1861,23 @@ function create(opts) {
   self.sysCommand = function (hwnd, sc) {
     if (!hwnd || !self.windows[hwnd]) return false;
     self.inputQ.push({ msg: 0x112, wParam: sc & 0xffff, lParam: 0, hwnd: hwnd });
+    self.dirty = true;
+    return true;
+  };
+  // A menu command as a game-pad button (wine-assembly lib/touch-controls.js
+  // _command): WM_COMMAND, wParam = the id, lParam 0, posted (never sent) to
+  // the topmost visible top-level window. Queued with the host input, like
+  // sysCommand, so it wakes a guest parked in GetMessage and is safe while
+  // guest thread 0 runs on its own pthread.
+  self.command = function (id) {
+    var top = null;
+    for (var k in self.windows) {
+      var w = self.windows[k];
+      if (w.child || !w.visible) continue;
+      if (!top || (w.z || 0) > (top.z || 0)) top = w;
+    }
+    if (!top) return false;
+    self.inputQ.push({ msg: 0x111, wParam: id & 0xffff, lParam: 0, hwnd: top.hwnd });
     self.dirty = true;
     return true;
   };
@@ -2315,6 +2492,7 @@ function create(opts) {
   self.release = function () { if (N) N.release(); };
   self.run = function (budgetMs, batch) {
     if (persistAt && Date.now() - persistAt > 2000) persistFlush();
+    fitDisplayMode();
     if (N && !self.started) {
       self.started = true;
       self.threaded = !!N.start();

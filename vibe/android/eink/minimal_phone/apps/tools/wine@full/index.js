@@ -549,6 +549,27 @@ function mouseCfg(env) {
 function pointerEvent(env, ev, s) {
   return Mouse.input(guest, mouseCfg(env), guest.view, ev, env.input || {}, s, padFinger(env));
 }
+// The fingers on the game for Mouse.observe (two-finger tap / wheel): every
+// finger from env.touches() (or a test's `_fakeFingers`) that landed on the
+// picture (anywhere off the controls when the whole screen is a trackpad),
+// not on a pad control. null on a host with one finger. Reading env.touches
+// every frame also keeps a second finger a finger, not a pinch.
+function mouseFingers(env) {
+  var v = guest && guest.view;
+  if (!v || !padMulti(env)) return null;
+  var all = env._fakeFingers !== undefined ? env._fakeFingers || [] : env.touches() || [];
+  var band = padShown(env) ? ui.padBand : null, pad = !v.desktop && Mouse.pick(guest, mouseCfg(env), v) === 'trackpad';
+  return Pad.fingers(band, all, null).filter(function (f) {
+    return !f.hit && (pad || (f.x0 >= v.x && f.y0 >= v.y && f.x0 < v.x + v.w && f.y0 < v.y + v.h));
+  });
+}
+function observeMouse(env) {
+  if (!guest || !guest.view) return;
+  // One finger (no env.touches): nothing to watch, and no catalog lookup per frame.
+  var list = mouseFingers(env);
+  if (!list && !Mouse._state.two) return;
+  Mouse.observe(guest, mouseCfg(env), guest.view, list, padFinger(env), env.scale || 1);
+}
 
 // ---- drawing --------------------------------------------------------------
 function bevel(ctx, x, y, w, h, z, pressed) {
@@ -1239,6 +1260,7 @@ module.exports = {
       if (!guest) return false;
       if ((s.startOpen || s.taskMenu) && kind === 'tap') { s.startOpen = false; s.taskMenu = false; return claimed(); }
       if (Pad.input(guest, padSpec() || Pad.DEFAULT, s.padBand, ev, input, padFinger(env), padMulti(env))) return claimed();
+      observeMouse(env);
       if (pointerEvent(env, ev, s)) return claimed();
       var k = kind === 'key' || input.key || (hit.indexOf('kbd:') === 0) ? keyOf(input) : null;
       if (k && sendKey(k)) return claimed();
@@ -1259,6 +1281,7 @@ module.exports = {
     if (guest) {
       // Keys the pad holds, repeats or lets go reach the guest before its slice.
       Pad.tick(guest, padSpec() || Pad.DEFAULT, band, band ? padFingers(env, band) : null);
+      observeMouse(env);
       Mouse.tick(guest, mouseCfg(env), guest.view, padFinger(env), env.scale || 1);
       runGuest(env);
       // A new window opens above the controls when there is room.

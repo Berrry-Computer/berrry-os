@@ -203,6 +203,46 @@ final class WineControlsTests: XCTestCase {
         XCTAssertEqual(pixels(cell(0, 0)), c00, "the tap clicked under the finger")
     }
 
+    // Two fingers (apps/tools/wine@full/_mouse.js observe): a quick
+    // two-finger tap is one right click under the first finger, so on
+    // Minesweeper it flags a cell and the mine counter drops; nothing opens.
+    func testTwoFingerTapRightClicks() {
+        let app = open("winmine_wep", "")
+        let window = app.buttons["wine_win"].firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 60), "no Minesweeper window")
+        Thread.sleep(forTimeInterval: 3)
+        let f = window.frame
+        attach("Minesweeper before")
+        let counter = CGRect(x: f.minX + 18, y: f.minY + 55, width: 40, height: 25)
+        let mines = pixels(counter)
+        window.twoFingerTap()
+        Thread.sleep(forTimeInterval: 1.5)
+        attach("Minesweeper after a two-finger tap")
+        XCTAssertNotEqual(pixels(counter), mines, "the two-finger tap placed no flag (mine counter unchanged)")
+        app.terminate()
+    }
+
+    // Heroes II builds its own cursor (CreateIconIndirect); the drawn touch
+    // cursor is that picture, not the generic arrow. A tap on the menu's
+    // empty cobbles moves it there; the screenshot is for review.
+    func testHeroesShowsItsOwnCursor() {
+        let app = open("heroes2_demo", "")
+        let win = app.buttons["wine_win"].firstMatch
+        let deadline = Date().addingTimeInterval(400)
+        while !win.exists && Date() < deadline {
+            for id in ["wine_dlg_go"] where app.buttons[id].exists {
+                app.buttons[id].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            Thread.sleep(forTimeInterval: 2)
+        }
+        XCTAssertTrue(win.exists, "no Heroes window")
+        Thread.sleep(forTimeInterval: 12)
+        win.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.62)).press(forDuration: 0.05)
+        Thread.sleep(forTimeInterval: 2)
+        attach("Heroes menu, its own cursor")
+        app.terminate()
+    }
+
     // A full-screen DirectDraw game: no soft keyboard unless the taskbar
     // toggle asks for one in this session, and the web's close chip (a ✕ at
     // the top right, apps/tools/wine@full drawCloseChip) brings the desktop
@@ -424,6 +464,49 @@ final class WineControlsTests: XCTestCase {
         app.launchEnvironment["BERRRY_TEST_OPEN"] = "berrry://app.winetest@full?run=\(run)"
         app.launch()
         for i in 0..<10 { sleep(30); attach("winetest \(i)") }
+    }
+
+    // Diablo shareware: Single Player, Warrior, a name, OK, then the town.
+    // The save archive was "Unable to write to save file archive" before the
+    // fs_* imports (lib/_wine_fs.js). Taps are guest pixels on the 640x480
+    // game fitted to the screen width; a screenshot per step.
+    func testDiabloNewHeroReachesTown() {
+        let app = open("diablo_shareware", "")
+        let win = app.windows.firstMatch
+        func tap(_ gx: Double, _ gy: Double) {
+            let f = win.frame, k = f.width / 640, top = (f.height - 480 * k) / 2
+            win.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: gx * k, dy: top + gy * k)).tap()
+        }
+        sleep(60); attach("diablo menu")
+        tap(320, 213); sleep(6); attach("diablo after single player")
+        tap(420, 298); sleep(2); tap(348, 446); sleep(4); attach("diablo enter name")
+        if app.buttons["wine_kbd"].exists { app.buttons["wine_kbd"].tap(); sleep(2) }
+        attach("diablo keyboard")
+        for ch in ["g", "a", "l"] {
+            let k = app.buttons["kbd:" + ch]
+            if k.exists { k.tap() } else if app.keyboards.keys[ch.uppercased()].exists { app.keyboards.keys[ch.uppercased()].tap() } else { app.typeText(ch) }
+            sleep(1)
+        }
+        attach("diablo name typed")
+        if app.buttons["wine_kbd"].exists { app.buttons["wine_kbd"].tap(); sleep(1) }
+        tap(348, 446); sleep(40); attach("diablo town")
+        sleep(10); attach("diablo town later")
+    }
+
+    // A saved hero (listed first in Select Hero) loads into the town.
+    func testDiabloSavedHeroLoads() {
+        let app = open("diablo_shareware", "")
+        let win = app.windows.firstMatch
+        func tap(_ gx: Double, _ gy: Double) {
+            let f = win.frame, k = f.width / 640, top = (f.height - 480 * k) / 2
+            win.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: gx * k, dy: top + gy * k)).tap()
+        }
+        sleep(60)
+        tap(320, 213); sleep(6); attach("diablo select hero")
+        tap(423, 271); sleep(2); tap(297, 447); sleep(45); attach("diablo loaded")
+        sleep(10); attach("diablo loaded later")
     }
 
     func testSweepEveryCatalogApp() {
