@@ -522,11 +522,14 @@ SCENARIOS.pad = function* () {
     var pad = zoneById('wine_pad_dpad'), ng = zoneById('wine_pad_b0'), m = mainWin();
     check('pad.rodent.shown', pad && zoneById('wine_pad_right') && ng,
       pad ? 'pad at ' + pad.x + ',' + pad.y + ', New game at ' + ng.x + ',' + ng.y : 'no controls on a touch host without keys');
-    // Floating over the empty margin below the window, the pad bottom-left
-    // and New game bottom-right, as on the web.
-    var bottom = scr(m.x, m.y + m.h - 1).y;
-    check('pad.rodent.clear', pad && bottom < Math.min(pad.y, ng.y) && pad.x < ng.x,
-      'window bottom ' + bottom + ' above the controls');
+    // Floating over the empty margin beside the window (below it in
+    // portrait, wherever the desktop leaves room in landscape), the pad
+    // bottom-left and New game bottom-right, as on the web: neither covers it.
+    var tl = scr(m.x, m.y), br = scr(m.x + m.w - 1, m.y + m.h - 1);
+    var clear = function (z) { return z.x >= br.x || z.x + z.w <= tl.x || z.y >= br.y || z.y + z.h <= tl.y; };
+    check('pad.rodent.clear', pad && clear(pad) && clear(ng) && pad.x < ng.x,
+      'window ' + tl.x + ',' + tl.y + '-' + br.x + ',' + br.y + ' clear of the pad ' +
+      (pad ? pad.x + ',' + pad.y + ' ' + pad.w + 'x' + pad.h : '-') + ' and New game ' + (ng ? ng.x + ',' + ng.y : '-'));
     var n = countKeys(), g = guest();
     press('wine_pad_b0'); yield 200; lift(); yield 1500;
     check('pad.rodent.newgame', n[0x71] === 1 && !g.keys[0x71], 'New game = one F2 (' + (n[0x71] | 0) + ')');

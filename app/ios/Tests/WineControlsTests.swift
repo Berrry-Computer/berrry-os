@@ -6,7 +6,28 @@ import XCTest
 // Needs a BERRRY_WINE=1 build and Rodent's Revenge already fetched into the
 // app's data (open it once from the Windows launcher): BERRRY_TEST_RUN is not
 // a UUID here, so the run uses the installed app's own data, not a fresh one.
+//
+// Orientation: TEST_RUNNER_ORIENTATION=portrait|landscape on the xcodebuild
+// line (ORIENTATION here; default portrait) turns the device before each test,
+// and every attachment name ends with it. Geometry is read from the element
+// frames, never assumed, so the same assertions hold both ways.
 final class WineControlsTests: XCTestCase {
+    private var orientation: UIDeviceOrientation {
+        ProcessInfo.processInfo.environment["ORIENTATION"] == "landscape" ? .landscapeLeft : .portrait
+    }
+
+    override func setUp() {
+        super.setUp()
+        rotate(orientation)
+    }
+
+    private func rotate(_ o: UIDeviceOrientation) {
+        if XCUIDevice.shared.orientation != o {
+            XCUIDevice.shared.orientation = o
+            Thread.sleep(forTimeInterval: 2)   // the rotation animation and the engine's resize
+        }
+    }
+
     private func open(_ id: String, _ extra: String = "&controls=1") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["BERRRY_TEST_RUN"] = "wine"
@@ -16,19 +37,46 @@ final class WineControlsTests: XCTestCase {
         return app
     }
 
-    // The pixels of `rect` (points) in a fresh screenshot.
+    // The pixels of `rect` (points, in the app's frames) in a fresh
+    // screenshot. The screenshot is the panel's own portrait buffer, so in
+    // landscape the rect is turned into it first.
     private func pixels(_ rect: CGRect) -> Data {
         let image = XCUIScreen.main.screenshot().image
+        guard let full = image.cgImage else { return Data() }
         let s = image.scale
-        let px = CGRect(x: rect.minX * s, y: rect.minY * s, width: rect.width * s, height: rect.height * s).integral
-        guard let cg = image.cgImage?.cropping(to: px),
+        let r = toPanel(rect, CGSize(width: CGFloat(full.width) / s, height: CGFloat(full.height) / s))
+        let px = CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s).integral
+        guard let cg = full.cropping(to: px),
               let data = cg.dataProvider?.data as Data? else { return Data() }
         return data
     }
 
+    // A rect in interface points -> the panel's portrait points (`panel`:
+    // the panel's size in points, portrait).
+    private func toPanel(_ rect: CGRect, _ panel: CGSize? = nil) -> CGRect {
+        let size = panel ?? { let b = XCUIScreen.main.screenshot().image
+            return CGSize(width: CGFloat(b.cgImage?.width ?? 0) / b.scale, height: CGFloat(b.cgImage?.height ?? 0) / b.scale) }()
+        guard size.width < size.height else { return rect }
+        switch XCUIDevice.shared.orientation {
+        case .landscapeLeft:    // the interface's top is the panel's right edge
+            return CGRect(x: size.width - rect.maxY, y: rect.minX, width: rect.height, height: rect.width)
+        case .landscapeRight:   // ... its left edge
+            return CGRect(x: rect.minY, y: size.height - rect.maxX, width: rect.height, height: rect.width)
+        default: return rect
+        }
+    }
+
     private func attach(_ name: String) {
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        shot.name = name + " [" + (XCUIDevice.shared.orientation.isLandscape ? "landscape" : "portrait") + "]"; shot.lifetime = .keepAlways; add(shot)
+    }
+
+    // The program's window: the biggest wine_win zone (a desktop program
+    // can have several, one per visible piece, and firstMatch may be a sliver).
+    private func programWindow(_ app: XCUIApplication) -> XCUIElement {
+        let all = app.buttons.matching(identifier: "wine_win").allElementsBoundByIndex
+        return all.max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+            ?? app.buttons["wine_win"].firstMatch
     }
 
     // Rodent's Revenge: New game (F2), then a finger held still on the right
@@ -44,10 +92,10 @@ final class WineControlsTests: XCTestCase {
         let window = app.buttons["wine_win"].firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: 30), "no Rodent window")
         Thread.sleep(forTimeInterval: 3)
+        let f = programWindow(app).frame
         attach("Rodent with the pad")
         newGame.tap()
         Thread.sleep(forTimeInterval: 3)
-        let f = window.frame
         let middle = CGRect(x: f.minX + f.width * 0.35, y: f.minY + f.height * 0.45,
                             width: f.width * 0.3, height: f.height * 0.3)
         let idle0 = pixels(middle)
@@ -69,6 +117,51 @@ final class WineControlsTests: XCTestCase {
         XCTAssertTrue(right.waitForNonExistence(timeout: 5))
         app.buttons["wine_pad"].tap()
         XCTAssertTrue(right.waitForExistence(timeout: 5))
+    }
+
+    // Rodent's Revenge turned while it runs: the view refits (the window and
+    // the pad stay on screen), the pad still walks the mouse after the turn,
+    // and turning back with no finger down leaves no key held (the board
+    // stays still). Ends in the orientation it started in.
+    func testRotationWhileRunning() {
+        let start = orientation
+        let other: UIDeviceOrientation = start.isLandscape ? .portrait : .landscapeLeft
+        let app = open("wep16_rodent")
+        let right = app.buttons["wine_pad_right"], newGame = app.buttons["wine_pad_b0"]
+        XCTAssertTrue(right.waitForExistence(timeout: 60), "no on-screen pad")
+        XCTAssertTrue(app.buttons["wine_win"].firstMatch.waitForExistence(timeout: 30), "no Rodent window")
+        Thread.sleep(forTimeInterval: 3)
+        func onScreen(_ tag: String) {
+            let screen = app.frame, w = programWindow(app).frame, seen = screen.intersection(w)
+            XCTAssertTrue(screen.contains(right.frame), "\(tag): the pad's right arrow \(right.frame) is off \(screen)")
+            XCTAssertGreaterThanOrEqual(seen.width * seen.height, w.width * w.height * 0.9, "\(tag): the window \(w) is off \(screen)")
+            XCTAssertFalse(right.frame.intersects(w), "\(tag): the pad \(right.frame) covers the window \(w)")
+        }
+        onScreen("before the turn")
+        newGame.tap()
+        Thread.sleep(forTimeInterval: 2)
+        rotate(other)
+        Thread.sleep(forTimeInterval: 1)
+        attach("Rodent turned")
+        onScreen("after the turn")
+        func middle() -> CGRect {
+            let f = programWindow(app).frame
+            return CGRect(x: f.minX + f.width * 0.35, y: f.minY + f.height * 0.45, width: f.width * 0.3, height: f.height * 0.3)
+        }
+        let idle = pixels(middle())
+        right.press(forDuration: 1.5)
+        Thread.sleep(forTimeInterval: 1)
+        let moved = pixels(middle())
+        attach("Rodent turned, after holding Right")
+        XCTAssertNotEqual(moved, idle, "after the turn, holding the right arrow did not move the mouse")
+        rotate(start)
+        Thread.sleep(forTimeInterval: 1)
+        onScreen("turned back")
+        let back0 = pixels(middle())
+        Thread.sleep(forTimeInterval: 1.5)
+        attach("Rodent turned back")
+        XCTAssertEqual(pixels(middle()), back0, "the board moved by itself after turning back (a key stuck)")
+        app.terminate()
     }
 
     // DX-Ball: the web's mouse stick (the cursor's speed follows the tilt,
@@ -113,7 +206,7 @@ final class WineControlsTests: XCTestCase {
         // "Awaiting Deployment" once the ball drops into the plunger lane,
         // and it changes again only when the ball is launched (the table's
         // lights blink by themselves, the panel does not).
-        let w = app.buttons["wine_win"].firstMatch.frame
+        let w = programWindow(app).frame
         let panel = CGRect(x: w.minX + w.width * 0.64, y: w.minY + w.height * 0.62,
                            width: w.width * 0.33, height: w.height * 0.3)
         newGame.tap()
@@ -148,7 +241,7 @@ final class WineControlsTests: XCTestCase {
         let window = app.buttons["wine_win"].firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: 60), "no Minesweeper window")
         Thread.sleep(forTimeInterval: 3)
-        let f = window.frame
+        let f = programWindow(app).frame
         // Screen points -> app coordinates (frames are in screen points; the
         // app's own top-left is guest 0,0 on the desktop).
         let origin = app.frame.origin
@@ -203,6 +296,46 @@ final class WineControlsTests: XCTestCase {
         XCTAssertEqual(pixels(cell(0, 0)), c00, "the tap clicked under the finger")
     }
 
+    // Two fingers down and up at once at `points` (interface points), through
+    // XCTest's own event synthesis (XCPointerEventPath, as WebDriverAgent
+    // does): XCUIElement.twoFingerTap spreads its fingers across the element's
+    // width in the panel's portrait axis, so on a small window in landscape
+    // the first finger fell on the title bar. Nil when XCTest lacks it.
+    private func multiTap(_ points: [CGPoint]) -> Bool? {
+        guard let pathClass = NSClassFromString("XCPointerEventPath") as? NSObject.Type,
+              let recordClass = NSClassFromString("XCSynthesizedEventRecord") as? NSObject.Type else { return nil }
+        typealias InitTouch = @convention(c) (AnyObject, Selector, CGPoint, Double) -> AnyObject
+        typealias Lift = @convention(c) (AnyObject, Selector, Double) -> Void
+        typealias InitRecord = @convention(c) (AnyObject, Selector, NSString, Int) -> AnyObject
+        typealias Add = @convention(c) (AnyObject, Selector, AnyObject) -> Void
+        typealias Synth = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<NSError?>?) -> Bool
+        func call<T>(_ o: AnyObject, _ name: String, _ type: T.Type) -> (T, Selector)? {
+            let sel = NSSelectorFromString(name)
+            guard o.responds(to: sel), let imp = (o as? NSObject)?.method(for: sel) else { return nil }
+            return (unsafeBitCast(imp, to: type), sel)
+        }
+        // The paths land in the panel's portrait points whatever orientation
+        // the record names (seen on the iPad), so turn them like pixels().
+        let interface = 1
+        let record = recordClass.perform(NSSelectorFromString("alloc")).takeUnretainedValue()
+        guard let (initRecord, rs) = call(record, "initWithName:interfaceOrientation:", InitRecord.self) else { return nil }
+        let rec = initRecord(record, rs, "two-finger tap", interface)
+        guard let (add, addSel) = call(rec, "addPointerEventPath:", Add.self) else { return nil }
+        for p in points {
+            let path = pathClass.perform(NSSelectorFromString("alloc")).takeUnretainedValue()
+            guard let (initTouch, ts) = call(path, "initForTouchAtPoint:offset:", InitTouch.self) else { return nil }
+            let touch = initTouch(path, ts, toPanel(CGRect(origin: p, size: .zero)).origin, 0)
+            guard let (lift, ls) = call(touch, "liftUpAtOffset:", Lift.self) else { return nil }
+            lift(touch, ls, 0.1)
+            add(rec, addSel, touch)
+        }
+        guard let (synth, ss) = call(rec, "synthesizeWithError:", Synth.self) else { return nil }
+        var error: NSError?
+        let ok = synth(rec, ss, &error)
+        if let error { print("[two-finger] " + error.localizedDescription) }
+        return ok
+    }
+
     // Two fingers (apps/tools/wine@full/_mouse.js observe): a quick
     // two-finger tap is one right click under the first finger, so on
     // Minesweeper it flags a cell and the mine counter drops; nothing opens.
@@ -211,11 +344,16 @@ final class WineControlsTests: XCTestCase {
         let window = app.buttons["wine_win"].firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: 60), "no Minesweeper window")
         Thread.sleep(forTimeInterval: 3)
-        let f = window.frame
+        let win = programWindow(app), f = win.frame
         attach("Minesweeper before")
         let counter = CGRect(x: f.minX + 18, y: f.minY + 55, width: 40, height: 25)
         let mines = pixels(counter)
-        window.twoFingerTap()
+        // Minesweeper's cells are 16 px from (15, 95) in its window (1 pt = 1 px):
+        // one finger on cell 4,4, the other on cell 6,6, so whichever the app
+        // counts first, the right click lands on a cell.
+        let first = CGPoint(x: f.minX + 15 + 8 + 16 * 4, y: f.minY + 95 + 8 + 16 * 4)
+        let second = CGPoint(x: first.x + 32, y: first.y + 32)
+        if multiTap([first, second]) == nil { win.twoFingerTap() }
         Thread.sleep(forTimeInterval: 1.5)
         attach("Minesweeper after a two-finger tap")
         XCTAssertNotEqual(pixels(counter), mines, "the two-finger tap placed no flag (mine counter unchanged)")
@@ -469,14 +607,16 @@ final class WineControlsTests: XCTestCase {
     // Diablo shareware: Single Player, Warrior, a name, OK, then the town.
     // The save archive was "Unable to write to save file archive" before the
     // fs_* imports (lib/_wine_fs.js). Taps are guest pixels on the 640x480
-    // game fitted to the screen width; a screenshot per step.
+    // game fitted to the screen; a screenshot per step.
     func testDiabloNewHeroReachesTown() {
         let app = open("diablo_shareware", "")
         let win = app.windows.firstMatch
         func tap(_ gx: Double, _ gy: Double) {
-            let f = win.frame, k = f.width / 640, top = (f.height - 480 * k) / 2
+            // Fitted and centred: by width in portrait, by height in landscape.
+            let f = win.frame, k = min(f.width / 640, f.height / 480)
+            let left = (f.width - 640 * k) / 2, top = (f.height - 480 * k) / 2
             win.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: gx * k, dy: top + gy * k)).tap()
+                .withOffset(CGVector(dx: left + gx * k, dy: top + gy * k)).tap()
         }
         sleep(60); attach("diablo menu")
         tap(320, 213); sleep(6); attach("diablo after single player")
@@ -499,9 +639,11 @@ final class WineControlsTests: XCTestCase {
         let app = open("diablo_shareware", "")
         let win = app.windows.firstMatch
         func tap(_ gx: Double, _ gy: Double) {
-            let f = win.frame, k = f.width / 640, top = (f.height - 480 * k) / 2
+            // Fitted and centred: by width in portrait, by height in landscape.
+            let f = win.frame, k = min(f.width / 640, f.height / 480)
+            let left = (f.width - 640 * k) / 2, top = (f.height - 480 * k) / 2
             win.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: gx * k, dy: top + gy * k)).tap()
+                .withOffset(CGVector(dx: left + gx * k, dy: top + gy * k)).tap()
         }
         sleep(60)
         tap(320, 213); sleep(6); attach("diablo select hero")

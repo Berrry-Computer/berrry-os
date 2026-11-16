@@ -144,6 +144,22 @@ static void trace_step(int kind, double ms) {
     self.zoneElements = elements;
     return elements;
 }
+// What is under a point, as a tap would find it: a native overlay, else the
+// LAST zone registered there (input.c hit_zone_at: what was drawn on top).
+// The default takes the first element in drawing order, so a covered zone (a
+// desktop icon under a wine window) won and the window read as occluded.
+- (id)accessibilityHitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    NSArray *elements = [self accessibilityElements];
+    for (NSInteger i = (NSInteger)elements.count - 1; i >= 0; i--) {
+        id e = elements[i];
+        if ([e isKindOfClass:[UIView class]]) {
+            UIView *v = e;
+            id hit = [v accessibilityHitTest:[self convertPoint:point toView:v] withEvent:event];
+            if (hit) return hit;
+        } else if (CGRectContainsPoint([e accessibilityFrameInContainerSpace], point)) return e;
+    }
+    return [super accessibilityHitTest:point withEvent:event];
+}
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (void)layoutSubviews {
     [super layoutSubviews];

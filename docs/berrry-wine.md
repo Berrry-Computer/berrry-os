@@ -1167,6 +1167,40 @@ idevicedebug -u <ipad> -e BERRRY_BUNDLED_WIDGETS=1 -e BERRRY_TEST_RUN=1 \
   -e 'BERRRY_TEST_OPEN=berrry://app.wine@full?exe=TUNNEL.EXE&stats=1' run com.berrry.os
 ```
 
+### iPad UI tests, portrait and landscape
+
+`app/ios/Tests/WineControlsTests.swift` turns the iPad before every test:
+`TEST_RUNNER_ORIENTATION=portrait|landscape` (default portrait; landscape is
+the device's `landscapeLeft`). Attachment names end with `[portrait]` or
+`[landscape]`. The tests read geometry from the zones' frames, never from
+fixed points; pixel crops go through `toPanel` because `XCUIScreen`
+screenshots are the panel's portrait buffer whatever the orientation, and the
+two-finger tap is synthesized at exact cells (`multiTap`, XCTest's own
+`XCPointerEventPath`): `twoFingerTap()` spreads its fingers across the
+element, which put the first finger on Minesweeper's title bar in
+landscape. `testRotationWhileRunning` turns the iPad under Rodent's Revenge
+and back (window and pad stay on screen and apart, the pad still walks the
+mouse, no key stays held). The programs must already be fetched on the
+device (Rodent, Pinball, DX-Ball, Moorhuhn, Heroes, SimCity, Diablo,
+Minesweeper).
+
+```sh
+rsync -a --delete vibe/android/eink/minimal_phone/ build/ios-resources/widgets/
+T=BerrryUITests/WineControlsTests
+for o in portrait landscape; do
+  TEST_RUNNER_ORIENTATION=$o xcodebuild test -project app/ios/Berrry.xcodeproj -scheme Berrry \
+    -destination platform=iOS,id=<ipad> -derivedDataPath build/ios -allowProvisioningUpdates \
+    "BERRRY_WINE_LDFLAGS=-force_load $PWD/build/wine/ios-iphoneos/libberrry_wine.a" \
+    -only-testing:$T -skip-testing:$T/testSweepEveryCatalogApp -skip-testing:$T/testWinetestOnDevice \
+    -resultBundlePath build/ios/R-$o-$(date +%s)
+done
+xcrun xcresulttool export attachments --path build/ios/R-<...> --output-path <dir>
+```
+
+The tests leave the iPad in the last orientation they set. The Mac host
+runner's landscape is the geometry swapped:
+`tools/wine/test-events.sh 2360x1640 games,pad,mouse,pinballfs,desktop`.
+
 ### Pinned guest
 
 Every target compiles the same module, named in `tools/wine/wine-assembly.lock`:
