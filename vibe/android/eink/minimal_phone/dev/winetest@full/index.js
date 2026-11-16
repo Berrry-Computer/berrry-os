@@ -11,7 +11,7 @@
 //   berrry://app.winetest@full?run=all       on a device (results on screen)
 //
 // Params: run = comma list of scenarios (default all): notepad, winmine, sol,
-// ski, window, close, sweep, games, pad, command, mouse, touch2, cursor, icons, desktop, catalog. sync=1 runs everything inside the first render
+// ski, window, close, sweep, games, pad, command, mouse, touch2, cursor, icons, desktop, calc, catalog. sync=1 runs everything inside the first render
 // (the host runner renders once); otherwise one app frame per render, so a
 // device stays responsive. Logs "[winetest] PASS|FAIL <name> <detail>" and a
 // final "[winetest] done pass=N fail=M".
@@ -1515,7 +1515,61 @@ SCENARIOS.pinballfs = function* () {
   yield* closeAny();
 };
 
-var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'catalog'];
+// Calculator (catalog id calc): a dialog as its main window, owner-drawn
+// buttons whose labels come from LoadString. On the A142 the display and
+// the C / MC / / / 6 / 3 labels read "He" / "H": the app composited (WAT's
+// menu_paint_bar, DrawText into the same text scratch) while guest thread 0
+// was parked inside its own DrawText, waiting on an import. Each launch
+// here composes (menu bar included) after every 1 ms serve while
+// Calculator paints; every launch must then show the same pixels (without
+// threads.settle 1-3 of 4 differ). Also: the phone header title (the
+// dialog's caption) and the display's text. calcRuns=N launches (4).
+// shotDir=<dir> writes calc-<n>.ppm (guest) and calc-screen.ppm.
+
+// id -> WM_GETTEXT of each child control of the main window
+function calcTexts() {
+  var g = guest(), e = g.exports, m = mainWin(), out = {};
+  if (!m || !e.wnd_next_child_slot || !e.guest_alloc) return out;
+  var buf = e.guest_alloc(64), u8 = new Uint8Array(g.buffer);
+  for (var slot = 0; (slot = e.wnd_next_child_slot(m.hwnd, slot) | 0) !== -1; slot++) {
+    var h = e.wnd_slot_hwnd(slot) >>> 0, n = e.send_message(h, 0x000D, 64, buf) | 0, wa = e.guest_to_wasm(buf) >>> 0, t = '';
+    for (var i = 0; i < n && i < 63; i++) t += String.fromCharCode(u8[wa + i]);
+    out[e.ctrl_get_id(h) | 0] = t;
+  }
+  return out;
+}
+SCENARIOS.calc = function* () {
+  if (!installedApp('calc')) return check('calc', true, 'skipped: not fetched');
+  var sd = T.env.params && T.env.params.shotDir, runs = +(T.env.params && T.env.params.calcRuns) || 4;
+  var hashes = [], title = '', display = '';
+  for (var n = 0; n < runs; n++) {
+    app.init(T.aenvFor({ app: 'calc', bootMs: '1200' }));
+    // Short serves, each followed by a compose with the menu bar: the
+    // composes land while Calculator is still painting.
+    for (var t0 = Date.now(); Date.now() - t0 < 4000 && (!mainWin() || Date.now() - t0 < 2500);) {
+      var g = guest(); if (!g) break;
+      g.run(1); g.dirty = true; g.compose(); g.release();
+    }
+    if (!mainWin()) return check('calc.launch', false, 'no window');
+    yield 500;
+    var m = mainWin();
+    hashes.push(hash(0, 60, m.w, m.h - 60));
+    if (sd) savePpm(sd + '/calc-' + n + '.ppm');
+    if (!n) {
+      if (sd) screenPpm(sd + '/calc-screen.ppm');
+      title = app._test.windowTitle ? app._test.windowTitle() : m.title;
+      display = calcTexts()[403];
+    }
+    yield* closeAny();
+  }
+  check('calc.title', title === 'Calculator', 'header title "' + title + '"');
+  check('calc.display', display === '0.', 'display text "' + display + '"');
+  var same = hashes.filter(function (h) { return h === hashes[0]; }).length;
+  check('calc.labels', same === hashes.length, same + '/' + hashes.length + ' launches drew the same window (' +
+    hashes.map(function (h) { return h.toString(16); }).join(' ') + ')');
+};
+
+var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'catalog'];
 
 function* all(list) {
   for (var i = 0; i < list.length; i++) {

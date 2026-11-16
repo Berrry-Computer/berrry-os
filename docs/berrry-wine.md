@@ -308,6 +308,14 @@ shared memory. Berrry does the same in C (`engine/wine/wine_threads.c`):
   thread 0's exports (drawing, input) take a sticky lock that the JS thread
   keeps until `serve()` or `guest.release()` (called at the end of every
   render and onInput), so the guest never runs while JS reads its state.
+  The lock does not make it a safe point: thread 0 drops it whenever it
+  parks in an import RPC, in the middle of a guest call. Exports that draw
+  through WAT's GDI (the menu bar and dropdown in `compose`) first call
+  `threads.settle(ms)`, which answers thread 0's imports until it is back
+  between batches; otherwise they share its half-done state (WAT's DrawText
+  decodes into one text scratch: Calculator's "C", "MC" and "0." drew as the
+  bar's "Help", "H"/"He", on the A142). Unsettled, the bar waits for the
+  next compose. `winetest` `calc` provokes it with 1 ms serves.
 
 Modes:
 
@@ -470,8 +478,13 @@ First things to check on hardware:
   `wine_env.c`, or have wine-assembly declare a smaller maximum.
 - **iOS.** Done: the 512 MB reservation is accepted on an iPad Air 5
   without the extended-virtual-addressing entitlement.
-- **Android.** Check that the guest's time slice per frame (12 ms on VSYNC,
-  250 ms on INK) is still right on the device's CPU.
+- **Android.** The A142 (1084x2412) draws a scaled guest frame in 13-19 ms
+  when warm, so on VSYNC the slice shrinks to `22 - draw` ms (at least 6,
+  fast hosts keep 12); the frame timer aims at a 16 ms period while the
+  guest draws (it counted from the end of render); and a slice ends early
+  once thread 0 has drawn and parked in a message wait
+  (`serve(ms, status().idleSeq)`, not with sound). SkiFree: 16-17 fps / 38 ms
+  renders before, 32-35 fps / 22 ms after, its own pace unchanged.
 
 ## The desktop
 

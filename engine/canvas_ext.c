@@ -995,24 +995,36 @@ static JSValue js_draw_image(JSContext *ctx, JSValueConst this_val, int argc, JS
                 }
                 cols[x - px0] = tx;
             }
-            int drew = 0;
+            int drew = 0, prev_ty = -1;
+            const uint32_t *prev = NULL;   /* the last row, when it was all stored */
             for (int y = py0; y < py1; y++) {
                 double vfrac = (y + 0.5 - Y0) / (Y1 - Y0);
                 if (vfrac < 0 || vfrac >= 1) continue;
                 int ty = (int)floor(sy + vfrac * sh);
                 if (ty > iy1) ty = iy1;
-                const uint8_t *src = im.px + (size_t)ty * im.w * im.bpp;
                 uint32_t *row = r->base + (size_t)y * r->width;
+                /* Scaled up, consecutive rows sample the same texel row:
+                 * copy the one just written (a 640 px guest frame on a
+                 * 1084 px phone repeats ~40% of its rows). */
+                if (prev && ty == prev_ty) {
+                    memcpy(row + px0, prev + px0, (size_t)n * sizeof(uint32_t));
+                    prev = row;
+                    continue;
+                }
+                const uint8_t *src = im.px + (size_t)ty * im.w * im.bpp;
+                int stored = 1;
                 for (int x = px0; x < px1; x++) {
                     int tx = cols[x - px0];
-                    if (tx < 0) continue;
+                    if (tx < 0) { stored = 0; continue; }
                     const uint8_t *p = src + (size_t)tx * im.bpp;
                     if (im.bpp == 1) { row[x] = 0xff000000u | (uint32_t)p[0] * 0x010101u; drew = 1; continue; }
                     uint32_t col = 0xff000000u | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0];
                     int a = im.bpp == 4 ? p[3] : 255;
                     if (a == 255) { row[x] = col; drew = 1; }
-                    else if (a) blend_pixel(r, x, y, col, a);
+                    else { stored = 0; if (a) blend_pixel(r, x, y, col, a); }
                 }
+                prev = stored ? row : NULL;
+                prev_ty = ty;
             }
             if (drew) r->drew_anything = 1;
             free(cols);

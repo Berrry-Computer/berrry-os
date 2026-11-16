@@ -1101,6 +1101,13 @@ function runGuest(env) {
   // 32 ms, and Moorhuhn's crosshair trailed the finger at 30 fps on an iPad
   // that keeps its sound fed at 12.
   var budget = 12, a = guest.audio;
+  // Where drawing the frame is slow (the A142 scales SkiFree to 1084 px in
+  // ~14-19 ms when warm) the slice gives way: SkiFree went from 26 to 35 fps
+  // at 6 ms (30 at 10), its own pace unchanged. Fast hosts keep 12. Only
+  // while frames change and nothing sounds: Pinball loading its table (no
+  // frame yet, sound on) at 6-7 ms ran 18 kblocks/s instead of ~100 and
+  // never showed the table.
+  if (guest.drawEma > 10 && guest.moving && !(a && a.active())) budget = Math.max(6, Math.round(22 - guest.drawEma));
   if (a && a.playing()) {
     var forced = +(env.params && env.params.slice), starved = a.starvedTotal ? a.starvedTotal() : 0;
     if (starved > (guest.starvedSeen || 0)) guest.longSliceUntil = Date.now() + 5000;
@@ -1125,7 +1132,8 @@ function runGuest(env) {
     guest.fatal = guestErr;
   }
   if (guest.audio) guest.audio.pump();
-  guest.perf.runMs += Date.now() - t0;
+  guest.sliceMs = Date.now() - t0;
+  guest.perf.runMs += guest.sliceMs;
   if (regDirty && Date.now() - regDirty > 5000) saveRegistry(env);
 }
 
@@ -1197,7 +1205,7 @@ module.exports = {
   destroy(env) { stop(env); },
 
   // For dev/winetest@full, which drives this module with synthetic events.
-  _test: { guest: function () { return guest; }, ui: ui, layout: layout, icon: icon,
+  _test: { guest: function () { return guest; }, ui: ui, layout: layout, icon: icon, windowTitle: windowTitle,
     forgetIcon: function (id) { delete icons[id]; delete shadowedIcons[id]; } },
 
   onInput(events, env) {
@@ -1374,7 +1382,15 @@ module.exports = {
     s.padBand = guest ? band : null;
     if (guest) {
       account(env, t0);
-      if (!guest.fatal) env.timer(isInk(env) ? 1000 : 16);
+      var drawMs = Date.now() - t0 - (guest.sliceMs || 0);
+      guest.drawEma = guest.drawEma == null ? drawMs : guest.drawEma * 0.9 + drawMs * 0.1;
+      // While the program draws, aim at a 16 ms frame, not 16 ms after one:
+      // the timer counts from the end of render, and SkiFree's 32 ms renders
+      // on the A142 came every 54 ms. Idle programs keep the plain 16.
+      var fv = guest.frame ? guest.frame.version : 0, moving = fv !== guest.timedVersion;
+      guest.timedVersion = fv;
+      guest.moving = moving;
+      if (!guest.fatal) env.timer(isInk(env) ? 1000 : moving ? Math.max(1, 16 - (Date.now() - t0)) : 16);
     } else if (s.job) {
       env.timer(isInk(env) ? 1000 : 250);      // download progress
     } else {

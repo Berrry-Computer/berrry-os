@@ -114,11 +114,18 @@ static struct {
     _Atomic int t0_want;
     pthread_mutex_t rpc_m;
     _Atomic uint32_t rpc_state;       /* 0 idle, 1 posted, 2 answered */
+    /* Thread 0 is parked in wine_rpc in the middle of a guest call (its
+     * WAT state half done): see js_settle. */
+    _Atomic int t0_in_rpc;
     int rpc_idx, rpc_argc;
     uint64_t rpc_args[16], rpc_ret;
     _Atomic uint32_t bell;
     _Atomic int t0_status;
     _Atomic uint32_t t0_kick;
+    /* Bumped each time thread 0 goes from running to parked in a message
+     * wait (yield 7, nothing queued): its frame is done until a timer or
+     * input. serve(ms, seq) returns early once it moves past seq. */
+    _Atomic uint32_t t0_idle_seq;
     _Atomic int host_input;
     _Atomic uint64_t blocks, run_us;
     _Atomic uint32_t rpcs;
@@ -283,6 +290,8 @@ static void park_end(Parked p) {
 uint64_t wine_rpc(struct w2c_host *h, int idx, int argc, const uint64_t *av) {
     (void)h;
     if (!W.live || atomic_load(&W.stopping)) return 0;
+    int mid = t_runner_holds;   /* only thread 0 holds it, and only inside w2c_wa_run */
+    if (mid) atomic_store(&W.t0_in_rpc, 1);
     Parked p = park_begin();
     pthread_mutex_lock(&W.rpc_m);
     uint64_t r = 0;
@@ -299,6 +308,7 @@ uint64_t wine_rpc(struct w2c_host *h, int idx, int argc, const uint64_t *av) {
     }
     pthread_mutex_unlock(&W.rpc_m);
     park_end(p);
+    if (mid) atomic_store(&W.t0_in_rpc, 0);
     return r;
 }
 
@@ -1162,7 +1172,7 @@ static void run_loop(WThread *t) {
     int is_t0 = t->slot == 0;
     uint32_t batch = is_t0 ? 2000 : 20000;
     double parked_at = 0;
-    int warned5 = 0;
+    int warned5 = 0, msg_idle = 0;
     for (;;) {
         if (atomic_load(&W.stopping) || atomic_load(&t->terminate)) break;
         if (atomic_load(&t->suspend) > 0) { Parked p = park_begin(); sleep_ms(5); park_end(p); continue; }
@@ -1200,15 +1210,22 @@ static void run_loop(WThread *t) {
         g_wasm_rt_jmp_buf = saved;
         if (atomic_load(&t->exit_req) || y == 2 || !eip) { runner_unlock(); break; }
         if (y != 1) parked_at = 0;
+        if (y != 7) msg_idle = 0;
         if (y == 7) {
             int go = w2c_wa_has_pending_message(wa) || (is_t0 && atomic_load(&W.host_input));
             if (go) {
                 uint32_t ret = w2c_wa_guest_read32(wa, w2c_wa_get_esp(wa));
                 if (w2c_wa_resume_message_wait(wa)) w2c_wa_set_eip(wa, ret);
+                msg_idle = 0;
                 runner_unlock();
                 continue;
             }
             runner_unlock();
+            if (is_t0 && !msg_idle) {
+                msg_idle = 1;
+                atomic_fetch_add(&W.t0_idle_seq, 1);
+                ring_bell();
+            }
             Parked p = park_begin();
             if (is_t0) berrry_futex_wait32(&W.t0_kick, atomic_load(&W.t0_kick), 4000000);
             else sleep_ms(4);
@@ -1318,6 +1335,7 @@ void wine_threads_init(JSContext *ctx, struct w2c_host *h0) {
     atomic_store(&W.blocks, 0);
     atomic_store(&W.run_us, 0);
     atomic_store(&W.rpcs, 0);
+    atomic_store(&W.t0_in_rpc, 0);
     W.msg_n = 0;
     atomic_store(&W.wcb_n, 0);
 #if defined(__arm__) && !defined(__aarch64__)
@@ -1360,10 +1378,16 @@ void wine_threads_free(void) {
 
 /* ---- env.wine.threads (JS thread) ---------------------------------------- */
 
+/* serve(ms[, idleSeq]): answer guest RPCs for up to ms. With idleSeq (from
+ * status().idleSeq), also return once thread 0 has gone idle in a message
+ * wait since then, so the app can show a finished frame at once. */
 static JSValue js_serve(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     double ms = 0;
     if (argc > 0) JS_ToFloat64(c, &ms, argv[0]);
+    int until_idle = argc > 1 && !JS_IsUndefined(argv[1]);
+    uint32_t idle_seq = 0;
+    if (until_idle) JS_ToUint32(c, &idle_seq, argv[1]);
     if (!W.live) return JS_NewInt32(c, 0);
     double deadline = now_ms() + ms;
     int served = 0;
@@ -1373,11 +1397,36 @@ static JSValue js_serve(JSContext *c, JSValueConst this_val, int argc, JSValueCo
         if (serve_one(c)) { served++; continue; }
         int st = atomic_load(&W.t0_status);
         if (st == T0_NEED_JS || st == T0_EXITED || st == T0_TRAPPED || W.msg_n) break;
+        if (until_idle && atomic_load(&W.t0_idle_seq) != idle_seq) break;
         double now = now_ms();
         if (now >= deadline) break;
         berrry_futex_wait32(&W.bell, b, (int64_t)((deadline - now) * 1e6));
     }
     return JS_NewInt32(c, served);
+}
+
+/* settle(ms): the JS thread is about to call thread 0's drawing exports
+ * outside an import (lib/_wine.js compose: the menu bar). If thread 0 is
+ * parked in wine_rpc in the middle of a guest call, they would run on its
+ * half-done state: WAT's DrawText decodes into one shared text scratch, so
+ * Calculator's labels came out as the menu bar's "Help" ("He", "H").
+ * Answer its imports until it is back between batches, up to ms. Leaves the
+ * t0 lock held, as any export call does. -> true when settled. */
+static JSValue js_settle(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    double ms = 0;
+    if (argc > 0) JS_ToFloat64(c, &ms, argv[0]);
+    if (!W.live || !W.threaded || !wine_on_js_thread) return JS_TRUE;
+    double deadline = now_ms() + ms;
+    for (;;) {
+        wine_t0_enter();
+        wine_t0_leave();
+        if (!atomic_load(&W.t0_in_rpc)) return JS_TRUE;
+        if (now_ms() >= deadline) return JS_FALSE;
+        js_release_t0();
+        uint32_t b = atomic_load(&W.bell);
+        if (!serve_one(c)) berrry_futex_wait32(&W.bell, b, 1000000);
+    }
 }
 
 static JSValue js_release(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -1438,6 +1487,7 @@ static JSValue js_status(JSContext *c, JSValueConst this_val, int argc, JSValueC
     JS_SetPropertyStr(c, o, "blocks", JS_NewFloat64(c, (double)atomic_load(&W.blocks)));
     JS_SetPropertyStr(c, o, "runMs", JS_NewFloat64(c, (double)atomic_load(&W.run_us) / 1000.0));
     JS_SetPropertyStr(c, o, "rpcs", JS_NewInt32(c, (int32_t)atomic_load(&W.rpcs)));
+    JS_SetPropertyStr(c, o, "idleSeq", JS_NewUint32(c, atomic_load(&W.t0_idle_seq)));
     pthread_mutex_lock(&W.msg_m);
     JSValue a = JS_NewArray(c);
     for (int i = 0; i < W.msg_n; i++) JS_SetPropertyUint32(c, a, (uint32_t)i, JS_NewString(c, W.msgs[i]));
@@ -1526,6 +1576,7 @@ void wine_threads_install(JSContext *ctx, JSValue wine) {
     JS_SetPropertyStr(ctx, t, "ticks", JS_NewCFunction(ctx, js_ticks, "ticks", 0));
     JS_SetPropertyStr(ctx, t, "serve", JS_NewCFunction(ctx, js_serve, "serve", 1));
     JS_SetPropertyStr(ctx, t, "release", JS_NewCFunction(ctx, js_release, "release", 0));
+    JS_SetPropertyStr(ctx, t, "settle", JS_NewCFunction(ctx, js_settle, "settle", 1));
     JS_SetPropertyStr(ctx, t, "start", JS_NewCFunction(ctx, js_start, "start", 0));
     JS_SetPropertyStr(ctx, t, "resume", JS_NewCFunction(ctx, js_resume, "resume", 0));
     JS_SetPropertyStr(ctx, t, "input", JS_NewCFunction(ctx, js_input, "input", 1));

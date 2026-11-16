@@ -376,11 +376,14 @@ function create(opts) {
       return len;
     },
     dialog_loaded: function (hwnd, parent) {
-      var w = win(hwnd);
+      var w = win(hwnd), e = self.exports;
       if (!w) {
         w = self.windows[hwnd] = { hwnd: hwnd, x: 120, y: 100, w: 300, h: 200, visible: true,
-          child: false, z: self.nextZ++, surface: 0, title: 'dialog' };
+          child: false, z: self.nextZ++, surface: 0, title: '' };
       }
+      // The template's caption (wine-assembly renderer.js createDialog):
+      // Calculator is a dialog, and the phone header showed "dialog".
+      if (!w.title && e.dlg_get_title_wa) w.title = readStr(e.dlg_get_title_wa(hwnd) >>> 0, 256);
       w.isDialog = true; w.owner = parent | 0;
       self.dirty = true;
     },
@@ -1381,9 +1384,20 @@ function create(opts) {
     var W = self.screenW, H = self.screenH;
     if (!self.frame) self.frame = { width: W, height: H, data: new Uint8Array(W * H * 4), format: 'rgba' };
     if (!self.dirty) return self.frame;
-    for (var mk in self.windows) { var mw = self.windows[mk]; if (mw.visible && !mw.child) paintMenuBar(mw); }
+    // The menu exports draw through WAT's GDI, whose DrawText decodes into
+    // one shared text scratch: run while thread 0 is parked inside its own
+    // DrawText (waiting on an import), they turned Calculator's "C", "MC"
+    // and "0." into the bar's "Help" ("H", "He"). Let it finish first; if
+    // it cannot (yet), leave the bar for the next compose.
+    // Only with a menu to paint: settling every frame cost SkiFree (no menu,
+    // thread 0 nearly always mid-import) ~8 ms a frame on the A142.
+    var menus = !!(self.exports.menu_open_hwnd && self.exports.menu_open_hwnd() | 0);
+    for (var mk0 in self.windows) { var w0 = self.windows[mk0]; if (w0.visible && !w0.child && w0.menuId) menus = true; }
+    var settled = !menus || !N || !N.settle || N.settle(2);
+    if (settled) for (var mk in self.windows) { var mw = self.windows[mk]; if (mw.visible && !mw.child) paintMenuBar(mw); }
     var menu = dropdownRects();
-    if (menu && self.exports.menu_prepare_overlay && self.exports.menu_prepare_overlay()) {
+    if (menu && !settled && self.menuPaintKey === menu.key) { /* the overlay still holds it */ }
+    else if (menu && settled && self.exports.menu_prepare_overlay && self.exports.menu_prepare_overlay()) {
       if (self.menuPaintKey !== menu.key) {
         self.menuPaintKey = menu.key;
         self.exports.menu_paint_dropdown(menu.hwnd, menu.top, menu.dx, menu.dy, menu.hover);
@@ -1424,7 +1438,8 @@ function create(opts) {
     // The overlay is screen-sized; only the open dropdown's rects are menu.
     var ov = menu && self.overlaySurface && self.surfaces[self.overlaySurface];
     if (ov) for (var r = 0; r < menu.rects.length; r++) blitSurfaceJS(d, W, H, ov, 0, 0, menu.rects[r]);
-    self.dirty = false;
+    self.dirty = !settled;   // paint the bar next time
+    if (!settled) self.stats.unsettled = (self.stats.unsettled | 0) + 1;
     self.frameVersion++;
     self.frame.version = self.frameVersion;
     return self.frame;
@@ -2466,18 +2481,23 @@ function create(opts) {
   // LoadLibrary yields, and passes on whether host input is waiting.
   function runThreaded(budgetMs) {
     var t0 = Date.now();
+    // A frame slice (not boot, not INK, no sound) ends as soon as thread 0
+    // has drawn and gone back to wait for its next message: SkiFree's frame
+    // takes ~2 ms of its 12, and the rest kept the A142 at 25 renders/s.
+    var seq = budgetMs <= 30 && !self.audio.active() && self.threadStatus ? self.threadStatus.idleSeq : undefined;
     for (;;) {
       var left = budgetMs - (Date.now() - t0);
       N.input(inputReady() ? 1 : 0);
       self.audio.pump();
       // Serve in short turns while sound plays, so the mix stays ahead.
-      N.serve(left > 0 ? (self.audio.active() && left > 8 ? 8 : left) : 0);
+      N.serve(left > 0 ? (self.audio.active() && left > 8 ? 8 : left) : 0, seq);
       var st = N.status();
       threadLog(st);
       if (st.t0 === 'loadlibrary') { serviceLoadLibrary(); N.resume(); continue; }
       if (st.t0 === 'exited') { self.exited = true; break; }
       if (st.t0 === 'trapped') { self.fatal = self.fatal || 'guest thread 0 trapped (see log)'; break; }
       if (self.exited || self.fatal || Date.now() - t0 >= budgetMs) break;
+      if (seq !== undefined && st.idleSeq !== seq) { seq = st.idleSeq; if (self.dirty) break; }
     }
     self.idle = false;
     return false;
