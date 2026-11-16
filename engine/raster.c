@@ -478,6 +478,18 @@ int raster_keeps_color(void) {
     return berrry_engine_host()->raster_color || g_ink.color != INK_COLOR_LUMA;
 }
 
+int runner_panel_eink(const Runner *r) {
+    int cad = berrry_engine_host()->layer_cadence;
+    return cad == LAYER_CADENCE_INK ||
+           (cad != LAYER_CADENCE_VSYNC && r->width == 600 && r->height == 800);
+}
+
+int runner_paper(const Runner *r) {
+    const char *p = getenv("BERRRY_PAPER");
+    if (p) return atoi(p) != 0;
+    return !runner_panel_eink(r) && raster_keeps_color();
+}
+
 static JSValue ink_tune_object(JSContext *ctx) {
     static const char *COLORS[3] = { "luma", "hue", "pattern" };
     JSValue o = JS_NewObject(ctx);

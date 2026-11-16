@@ -300,10 +300,10 @@ static uint32_t obj_color(JSContext *ctx, JSValueConst o, const char *name, cons
         c = (uint32_t)(int64_t)d;
     } else if (JS_IsString(v)) {
         const char *s = JS_ToCString(ctx, v);
-        c = color_parse(s ? s : fallback);
+        c = paper_color(runner(ctx)->paper, color_parse(s ? s : fallback));
         if (s) JS_FreeCString(ctx, s);
     } else {
-        c = color_parse(fallback);
+        c = paper_color(runner(ctx)->paper, color_parse(fallback));
     }
     JS_FreeValue(ctx, v);
     return c;

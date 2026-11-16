@@ -1269,6 +1269,8 @@ module.exports = {
   },
 
   render(ctx, env) {
+    // A Windows desktop keeps its own grays (3D faces, the teal desktop), not paper.
+    if (ctx.setPaper) ctx.setPaper(false);
     if (!env.wine) {
       drawUnavailable(ctx, env, 'Wine', 'Windows programs need a host built with the wine guest (BERRRY_WINE=1).');
       return;

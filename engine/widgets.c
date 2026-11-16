@@ -463,6 +463,8 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     int old_draw_offset_x = r->draw_offset_x;
     int old_draw_offset_y = r->draw_offset_y;
     int old_antialias = r->antialias;   /* a child's ctx.setAntialias stays its own */
+    int old_paper = r->paper;           /* and its ctx.setPaper */
+    r->paper = r->paper_default;
     CtxScope ctx_scope;                 /* and so do its ctx transform and saves */
     ctx_scope_enter(r, &ctx_scope);
 
@@ -664,6 +666,7 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     r->draw_offset_x = old_draw_offset_x;
     r->draw_offset_y = old_draw_offset_y;
     r->antialias = old_antialias;
+    r->paper = old_paper;
     ctx_scope_leave(r, &ctx_scope);
 
     JS_SetPropertyStr(ctx, (JSValue)this_val, "w", old_w);

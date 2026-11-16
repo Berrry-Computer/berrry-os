@@ -429,6 +429,8 @@ typedef struct Runner {
     int profile_render;
     int antialias;        /* AA edges on polygons, lines, circles (ctx.setAntialias) */
     int antialias_default; /* BERRRY_ANTIALIAS=1; each frame starts from it */
+    int paper;            /* grays drawn as warm paper/ink (ctx.setPaper) */
+    int paper_default;    /* LCD panels, unless BERRRY_PAPER=0; each frame starts from it */
     int profile_phase;
     long long profile_us[RENDER_PHASE_COUNT][RENDER_OP_COUNT];
     unsigned int profile_calls[RENDER_PHASE_COUNT][RENDER_OP_COUNT];
@@ -836,6 +838,11 @@ void close_framebuffer(Runner *r);
  * (r*299+g*587+b*114)/1000, so every pixel stays r==g==b and the gray panel
  * gets exactly the bytes the 8-bit raster used to produce. */
 uint32_t color_parse(const char *s);
+/* The panel is e-ink: host table, else the old 600x800 guess (not the
+ * BERRRY_LAYER_CADENCE override, so forcing VSYNC on e-ink keeps its look). */
+int runner_panel_eink(const Runner *r);
+/* Grays drawn as paper/ink: a color LCD, unless BERRRY_PAPER=0. */
+int runner_paper(const Runner *r);
 int color_to_gray(const char *s);
 /* (Re)allocate base + shadow at w x h, white, shadow inverted (so the first
  * diff reports everything). Returns 0 on success; on failure the old buffers
@@ -847,6 +854,19 @@ static inline uint32_t raster_pack_gray(int v) {
 }
 static inline uint32_t raster_pack_rgb(int r, int g, int b) {
     return 0xff000000u | ((uint32_t)b << 16) | ((uint32_t)g << 8) | (uint32_t)r;
+}
+/* Paper: on an LCD the e-ink palette (pure black on pure white) is harsh, so
+ * a neutral gray v is drawn between warm ink (v=0) and warm paper (v=255).
+ * Hues pass through, so photos, maps and app colors stay as they are. */
+#define PAPER_RGB 0xf5, 0xf0, 0xe6
+#define INK_RGB   0x2e, 0x2a, 0x25
+static inline uint32_t paper_color(int on, uint32_t c) {
+    unsigned r = c & 0xff, g = (c >> 8) & 0xff, b = (c >> 16) & 0xff;
+    if (!on || r != g || g != b) return c;
+    static const int P[3] = { PAPER_RGB }, I[3] = { INK_RGB };
+    return (c & 0xff000000u) | ((uint32_t)(I[2] + (P[2] - I[2]) * (int)r / 255) << 16) |
+           ((uint32_t)(I[1] + (P[1] - I[1]) * (int)r / 255) << 8) |
+           (uint32_t)(I[0] + (P[0] - I[0]) * (int)r / 255);
 }
 /* RGBA32 -> 8-bit gray with the same weights color_to_gray uses; exact
  * (returns v) for a gray pixel. */

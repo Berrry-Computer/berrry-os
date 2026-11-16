@@ -221,7 +221,7 @@ static int android_layer_cadence(void) {
     return cadence;
 }
 
-/* debug.vibe.layer_cadence / layer_damage / ink_frame_ms / antialias: the
+/* debug.vibe.layer_cadence / layer_damage / ink_frame_ms / antialias / paper: the
  * engine reads the same switches as BERRRY_* env vars when it creates the
  * runner and the layer engine. */
 static void apply_debug_props(void) {
@@ -230,6 +230,7 @@ static void apply_debug_props(void) {
     if (prop_get("debug.vibe.layer_damage", v, sizeof(v))) setenv("BERRRY_LAYER_DAMAGE", v, 1);
     if (prop_get("debug.vibe.ink_frame_ms", v, sizeof(v))) setenv("BERRRY_INK_FRAME_MS", v, 1);
     if (prop_get("debug.vibe.antialias", v, sizeof(v))) setenv("BERRRY_ANTIALIAS", v, 1);
+    if (prop_get("debug.vibe.paper", v, sizeof(v))) setenv("BERRRY_PAPER", v, 1);
     if (prop_get("debug.vibe.js_thread", v, sizeof(v))) setenv("BERRRY_JS_THREAD", v, 1);
 }
 

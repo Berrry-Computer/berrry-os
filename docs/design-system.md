@@ -11,6 +11,12 @@ There are two colors. That is the entire palette.
 - **Black** `#000000` — text, icons, rules, button fills, focus indicators
 - **White** `#FFFFFF` — backgrounds, inverted-on-press text
 
+On a color LCD (iPad, iPhone, the A142) the engine draws the same palette as
+paper: `#FFFFFF` becomes warm paper `#F5F0E6`, `#000000` warm ink `#2E2A25`,
+and every gray in between maps along that line (`paper_color` in
+`engine/engine.h`; `env.screen.paper` says it is on). Keep writing black and
+white; a widget with its own palette opts out with `ctx.setPaper(false)`.
+
 Light grays may appear on rare decorative backgrounds (selected row tint, disabled hint), but they MUST NOT carry meaning. If information depends on a color difference, use black-on-white vs. white-on-black instead.
 
 E-ink dithers grays into noise, so any gray fill in the path of text becomes unreadable. When in doubt, invert (fill a black rect, draw white text).

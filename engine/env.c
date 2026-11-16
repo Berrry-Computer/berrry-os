@@ -237,10 +237,8 @@ void update_env_geometry(JSContext *ctx, Runner *r, JSValue env) {
      * forcing VSYNC on an e-ink phone to A/B animations must not also switch
      * its layouts to LCD mode. AUTO hosts keep the old 600x800 guess. */
     {
-        int cad = berrry_engine_host()->layer_cadence;
-        int eink = cad == LAYER_CADENCE_INK ||
-                   (cad != LAYER_CADENCE_VSYNC && r->width == 600 && r->height == 800);
-        JS_SetPropertyStr(ctx, screen, "eink", JS_NewBool(ctx, eink));
+        JS_SetPropertyStr(ctx, screen, "eink", JS_NewBool(ctx, runner_panel_eink(r)));
+        JS_SetPropertyStr(ctx, screen, "paper", JS_NewBool(ctx, runner_paper(r)));
     }
     JS_SetPropertyStr(ctx, env, "screen", screen);
 

@@ -51,7 +51,7 @@ static JSValue js_ctx_clear(JSContext *ctx, JSValueConst this_val, int argc, JSV
         color = color_parse(s);
         JS_FreeCString(ctx, s);
     }
-    fill_rect(r, 0, 0, r->width, r->height, color);
+    fill_rect(r, 0, 0, r->width, r->height, paper_color(r->paper, color));
     render_profile_finish(r, RENDER_OP_CLEAR, profile_started);
     return JS_UNDEFINED;
 }
@@ -62,7 +62,7 @@ static JSValue js_ctx_set_color(JSContext *ctx, JSValueConst this_val, int argc,
     long long profile_started = render_profile_start(r);
     if (argc > 0) {
         const char *s = JS_ToCString(ctx, argv[0]);
-        r->color = color_parse(s);
+        r->color = paper_color(r->paper, color_parse(s));
         JS_FreeCString(ctx, s);
     }
     render_profile_finish(r, RENDER_OP_SET_COLOR, profile_started);
@@ -199,6 +199,15 @@ static JSValue js_ctx_set_line_width(JSContext *ctx, JSValueConst this_val, int 
         }
     }
     render_profile_finish(r, RENDER_OP_SET_LINE_WIDTH, profile_started);
+    return JS_UNDEFINED;
+}
+
+/* ctx.setPaper(on): draw this widget's grays as paper/ink (the LCD default,
+ * env.screen.paper) or as given (a Windows desktop, a game's own palette). */
+static JSValue js_ctx_set_paper(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    Runner *r = runner(ctx);
+    if (argc > 0) r->paper = JS_ToBool(ctx, argv[0]) && r->paper_default;
     return JS_UNDEFINED;
 }
 
@@ -671,6 +680,7 @@ JSValue make_ctx(JSContext *ctx) {
     JS_SetPropertyStr(ctx, obj, "strokeRect", JS_NewCFunction(ctx, js_ctx_stroke_rect, "strokeRect", 4));
     JS_SetPropertyStr(ctx, obj, "setLineWidth", JS_NewCFunction(ctx, js_ctx_set_line_width, "setLineWidth", 1));
     JS_SetPropertyStr(ctx, obj, "setAntialias", JS_NewCFunction(ctx, js_ctx_set_antialias, "setAntialias", 1));
+    JS_SetPropertyStr(ctx, obj, "setPaper", JS_NewCFunction(ctx, js_ctx_set_paper, "setPaper", 1));
     JS_SetPropertyStr(ctx, obj, "drawLine", JS_NewCFunction(ctx, js_ctx_draw_line, "drawLine", 4));
     JS_SetPropertyStr(ctx, obj, "fillCircle", JS_NewCFunction(ctx, js_ctx_fill_circle, "fillCircle", 3));
     JS_SetPropertyStr(ctx, obj, "drawCircle", JS_NewCFunction(ctx, js_ctx_draw_circle, "drawCircle", 3));

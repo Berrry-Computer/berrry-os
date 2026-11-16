@@ -316,6 +316,7 @@ When sending this in a live agent response, omit the code fence and put a blank 
 - `ctx.setAlpha(0.0–1.0)` — set opacity
 - `ctx.setLineWidth(w)` — set stroke width for `drawLine`, `strokeRect`, `drawCircle` (default 1, reset per widget render)
 - `ctx.setAntialias(on)` — AA edges for polygons, lines and circles; off by default (`BERRRY_ANTIALIAS=1` / `debug.vibe.antialias` flips the default), reset each frame and restored after a child render. Leave area fills that share edges aliased: AA shows seams between them
+- `ctx.setPaper(on)` — paper palette: on a color LCD (`env.screen.paper`) every neutral gray from `setColor`/`clear`/layer colors is drawn between warm ink `#2E2A25` (black) and warm paper `#F5F0E6` (white), hues pass through; e-ink panels draw as given. On by default for LCD hosts (`BERRRY_PAPER=0|1` / `debug.vibe.paper` overrides), reset per frame and per child render. Call `ctx.setPaper(false)` for a widget that owns its palette (wine's Windows desktop). Widgets keep writing `#000000`/`#ffffff`
 
 **Shapes:**
 - `ctx.fillRect(x, y, w, h)` — filled rectangle
