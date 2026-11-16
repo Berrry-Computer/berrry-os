@@ -128,7 +128,8 @@ re-implementation (630 lines) of the subset a desktop program needs:
   the bytes they expect: QuickBlackjack, RCT, and four exes not in the
   catalog. The web's thread-exit hook (Winamp's visualizer) is not ported.
 - MCI: `mciSendString` / `mciSendCommand` open devices under their alias and
-  succeed without playing (Half-Life's launcher stops on a failed open).
+  succeed without playing (Half-Life's launcher stops on a failed open),
+  except the sequencer, which plays MIDI files (see Audio, "MIDI").
 - `.ini` files (port of the web's `lib/storage.js`): `ini_read_result`
   reads strings, ints, whole sections and the section/key lists;
   `ini_write_string` / `ini_write_section` rewrite the file in place, keeping
@@ -748,7 +749,7 @@ drag holds the left button; without the override it is direct (the cursor
 goes under the finger); Moorhuhn picks the catalog's trackpad, its 640x480
 picture is 1640x1230 centred in portrait (2075x1556 in landscape) and a
 drag of (40,20) moves the cursor (40,20). Last runs at 1640x2360: threaded
-132 pass / 0 fail with the audio pass (6 checks); before it 121 / 1 (Task Manager) with the mouse pass; before it 109 / 1;
+`audio,games,pad,close` 48 pass / 1 fail with MIDI (the Pinball music threshold, since lowered; `audio` alone then 18 / 0); 132 pass / 0 fail with the audio pass (6 checks); before it 121 / 1 (Task Manager) with the mouse pass; before it 109 / 1;
 before the pad 98 / 1; before them threaded
 93 / 1, `WINE_SERIAL=1` 93 / 1 (the same). Before guest threads: 90 / 4
 (WordPad, Task Manager, NFS3, `BELLHOP.EXE`).
@@ -808,9 +809,110 @@ Measured (mix ms per 20 ms block, 1 ms clock, averaged):
 On the iPad, `env.pcm` frames advance at 44.1 kHz in both games. Moorhuhn
 runs faster with sound because the 8 ms serve cap gives the guest more and
 shorter turns. That is a scheduling effect, not a cost of the mixer.
+
+### The MIDI synth (`env.midi`)
+
+The synth is engine C (`engine/midi.c`), so every host has it
+(`capabilities.midiSynth`). It runs on vendored TinySoundFont and
+TinyMidiLoader (`engine/vendor/tinysoundfont/`, see NOTICE.md). It has no
+clock or thread of its own: the JS mixer sends each message when it is due
+and pulls samples into its block accumulator.
+
+| Call | What it does |
+| --- | --- |
+| `load(absPath) -> id` | Opens a synth on an `.sf2`. Returns an id > 0, or 0 with `error()` set. Output is 44.1 kHz mono. |
+| `send(id, status, d1, d2)` | Applies one channel message immediately: note on/off, CC (7/10/11/64/120/121/123, bank select, RPN bend range), program change, pitch bend. Channel pressure and poly aftertouch are ignored. Channel 10 (index 9) uses the drum bank. |
+| `sysex(id, bytes) -> 1/0` | Handles GM on (1/2), GS reset and XG reset (all channels back to the GM power-on state, drums on 9 again) and GM master volume. Anything else returns 0. |
+| `reset(id)` | `midiOutReset`: all sound off, controllers reset. Programs are kept. |
+| `render(id, out, offset, frames) -> voices` | Adds `frames` floats into the `Float32Array` from `offset`, clipped to its length. Does not allocate. |
+| `gain(id, g)` | Output multiplier, applied at mix time, so it also changes notes that are already sounding. |
+| `close(id)` | Frees the synth. |
+| `parseFile(bytes)` | Takes an SMF (format 0/1) or RIFF RMID and returns `{ms: Float64Array, msg: Uint32Array, lengthMs}`: channel messages only, `status \| d1<<8 \| d2<<16`, time in whole ms with the tempo map applied. Returns null for anything else. |
+
+- **Level**: `gain` 1.0 puts a dense GM arrangement (7 parts plus kit, CC7
+  100, velocity 96, TimGM6mb) at -17.5 dBFS RMS with peaks at -5.5 dBFS.
+  That is just under typical game sound effects and leaves headroom before
+  the mixer's clip.
+- **Cost**: each synth has 64 preallocated voices. When they are all in use,
+  a new note takes the voice that is furthest into its release. Measured on
+  the Mac (M-series, -O2): 0.145 ms per 882-frame block with 18 voices, and
+  0.48 ms with all 64.
+- **Memory**: a bank is decoded once per path and cached for the process
+  (about 2x the `.sf2`). Each synth is a `tsf_copy` of it, so a JS reload
+  that skips `close()` leaks only voices and channels, not samples.
+- **Test**: `bash scripts/test-midi.sh` (`engine/tests/midi_test.{c,js}`)
+  runs the binding without a host. It fetches TimGM6mb.sf2 into
+  `build/midi-test/` once.
+
+### MIDI (`lib/_wine_midi.js`)
+
+With `env.midi` the guest gets one MIDI device (`midiOutGetNumDevs` 1;
+without it 0, as before). It ports the web's MCI sequencer / MIDI bridge in
+`host-audio.js`: `midiOut*` (open with a window, function or event callback,
+short and long (SysEx) messages, reset, volume), `midiStream*` (open,
+`MIDIPROP_TIMEDIV` / `MIDIPROP_TEMPO`, `MIDIEVENT` buffers in ticks with
+`MEVT_SHORTMSG`, `MEVT_TEMPO`, `MEVT_NOP`, `MEVT_LONGMSG`, restart, pause,
+stop, close) and the MCI sequencer (`.mid` / `.midi` / `.rmi`, a
+`sequencer!file` element or type `sequencer`: open, play from/to, stop,
+pause, resume, seek, set time format milliseconds, status length / position
+/ mode / time format, close). Each device has its own synth.
+
+- **Timing**: the messages are placed on the mixer's output clock (the one
+  waveOut positions use), and `render()` is split at each message's frame, so
+  timing is sample accurate. A message sent now plays at what is heard now
+  plus the mixer's lead (about 60 ms). Stream and song events are placed from
+  their own tempo and division the same way.
+- **Callbacks**: `MOM_OPEN` and `MOM_CLOSE`; `MOM_DONE` when a buffer's last
+  event is heard (not when it is queued or mixed); `MOM_POSITIONCB` (with
+  `MIDIHDR.dwOffset`) when an `MEVT_F_CALLBACK` event is heard;
+  `MM_MCINOTIFY` SUCCESSFUL at the end of a song, SUPERSEDED when a new play
+  replaces a pending notify, ABORTED on stop, seek or close. The web has
+  none of the last two; it posts `MM_MCINOTIFY` only for cdaudio.
+- **SoundFont**: GeneralUser GS v2.0.3 (32.3 MB, NOTICE.md), fetched once
+  into `data/wine/midi/` from its project's GitHub at a pinned commit, in
+  2 MB HTTP ranges (`env.http` holds at most 8 MB on some hosts), hashed a
+  part at a time as they land (QuickJS does about 3 MB/s on a Mac), joined,
+  and checked for size and sha256 before it is kept. It is part of the download
+  of a catalog program known to play MIDI (`MIDI_APPS` in `_wine_apps.js`,
+  with the usual size question). Any other program that opens a MIDI device
+  starts the fetch in the background. Until the file is there (or offline)
+  every device runs silent with the same timing and callbacks. Each device
+  keeps its channels' programs and controllers and replays them to the synth
+  when it comes, so a song that is already playing comes in with its
+  instruments. `params.soundfont` uses another `.sf2` by host path (the
+  tests).
+- **Measured** (host runner, 1640x2360, GeneralUser GS; `audio` pass):
+
+| Program | What plays | Music heard (MIDI alone) |
+| --- | --- | --- |
+| 3D Pinball | MCI sequencer, `PINBALL.MID` with notify, after Options > Music (off by default) | 6.2 s of 8, rms 4971; F2 aborts the notify (2 `MM_MCINOTIFY`) |
+| SimCity 2000 demo | MCI sequencer, `SOUNDS\10001.MID` with notify, at start | 10.3 s of 10, rms 7947 |
+| DX-Ball | `midiStream`, CALLBACK_FUNCTION, 25 buffers of 341 events at its title | rms 1876; 25 `MOM_DONE` when it closes the stream |
+| Heroes II demo | Miles (`MSS32.DLL`) opens `midiOut` and sends 240 setup messages | no notes within 20 s |
+
+Not here yet:
+
+- A CALLBACK_FUNCTION from a MIDI device on a threaded guest (the default
+  on 64-bit hosts). Thread 0 must run it at a batch boundary, like
+  waveOut's (`env.wine.threads.waveCallback`), and that queue only knows
+  `WOM_DONE`. The JS side calls `env.wine.threads.midiCallback(handle, hdr,
+  cb, instance, msg)` when the host has it. Until then such callbacks are
+  dropped (logged once and counted); inline mode (`WINE_T0_THREAD=0`) runs
+  them between slices. DX-Ball plays anyway.
+- `mciSendString` "notify": the guest keeps the hwnd for MCIAVI and does
+  not pass it to the host, so the string form posts no `MM_MCINOTIFY`.
+- `midiStreamPosition` (no import in the guest), SMPTE time division,
+  `MCI_WAIT` (play returns at once), and time formats other than
+  milliseconds.
+- `env.midi.load` opens its path as given. On Android that is the real
+  `/sdcard/berry-os/vibe/data/...` path. Hosts that map the data directory
+  elsewhere (iOS, the host runner's `--data-root`, Kindle) need the engine
+  to resolve the path the way `env.fs` does (`fs_resolve`); until then they
+  play silent unless `params.soundfont` names the file.
+
 Not done:
 
-- MIDI (`midiOut*`, MCI sequencer) and MCI CD audio.
+- MCI CD audio.
 - waveIn (recording).
 - `PlaySound`/`sndPlaySound` and `beep_*`.
 - The mixer volume API (`mixer*`, `auxSetVolume`).
@@ -876,8 +978,8 @@ taps the Solitaire icon on an empty desktop).
   on hosts without `env.touches()` (Kindle).
 - **GL/Glide/D3D9 replay** (above). D3DIM offload to the GPU.
 - **Writes** last only for the session (in memory), except the registry;
-  `.ini` reads give defaults. MCI plays nothing (no MIDI, no AVI).
-- **Audio**: waveOut and DirectSound play (see Audio); MIDI, MCI CD, waveIn,
+  `.ini` reads give defaults. MCI plays MIDI only (no AVI, no CD audio).
+- **Audio**: waveOut, DirectSound and MIDI play (see Audio); MCI CD, waveIn,
   `PlaySound` and beeps are stubs.
 - **Guest threads**: done (above). Not yet: thread priorities as scheduling
   hints; `SuspendThread` of a running thread takes effect at its next run

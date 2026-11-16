@@ -245,6 +245,14 @@ function boot(env, exe, L) {
       audioOut: audioOut(env),
       audioOff: !!(env.params && env.params.audio === '0'),
       audioCapture: env.params && +env.params.audioCapture || 0,
+      // MIDI plays through env.midi with the SoundFont from wine/midi/
+      // (params.soundfont: another .sf2, by absolute path, for tests).
+      midi: env.midi || null,
+      soundfont: function () {
+        if (env.params && env.params.soundfont) return env.params.soundfont;
+        return WineApps.soundfontReady(env) ? WineApps.soundfontPath() : null;
+      },
+      onMidiWant: function () { fetchSoundfont(env); },
       instantiate: function (imports) { return env.wine.instantiate(imports); },
       destroy: function () { env.wine.destroy(); },
       blit: env.wine.blit, fill: env.wine.fill,
@@ -331,7 +339,10 @@ function openApp(env, id) {
   s.startOpen = false; s.taskMenu = false; s.note = '';
   if (!a) return;
   if (a.why) { s.dialog = { kind: 'why', app: a }; return; }
-  if (WineApps.installed(env, a)) { launch(env, a.id); return; }
+  var installed = WineApps.installed(env, a);
+  // A program that plays MIDI also fetches the SoundFont (once, for all of
+  // them); offline it starts anyway and plays without music.
+  if (installed && (!WineApps.wantsSoundfont(env, a) || netUnavailable(env) || sfJob)) { launch(env, a.id); return; }
   var p = WineApps.plan(env, a);
   if (!p.queue.length) { launch(env, a.id); return; }
   if (netUnavailable(env)) { s.dialog = { kind: 'error', app: a, text: NET_OFFLINE_MSG }; return; }
@@ -346,6 +357,19 @@ function fetchApp(env, a) {
     if (job !== s.job || job.cancelled) return;
     if (job.err) { s.job = null; s.dialog = { kind: 'error', app: a, text: job.err }; env.log('[wine] download ' + a.id + ': ' + job.err); return; }
     if (job.done) { s.job = null; s.dialog = null; launch(env, a.id); }
+  });
+}
+// A program opened MIDI without the SoundFont (one not known to play MIDI):
+// fetch it in the background; the synth picks it up when it lands.
+var sfJob = null;
+function fetchSoundfont(env) {
+  if (sfJob || ui.job || !env.midi || WineApps.soundfontReady(env) || netUnavailable(env)) return;
+  env.log('[wine] fetching the MIDI SoundFont');
+  sfJob = WineApps.fetchSoundfont(env, function (job) {
+    if (job !== sfJob) return;
+    if (job.err) env.log('[wine] SoundFont: ' + job.err);
+    else if (job.done) env.log('[wine] SoundFont ready');
+    if (job.err || job.done) sfJob = null;
   });
 }
 function cancelFetch() {
@@ -919,6 +943,9 @@ function account(env, t0) {
     p.stat = 'wine_stat:fps=' + p.fps + ' ms=' + p.avgMs + (as ? ' audio=' + as.out + ' v=' + as.live + '/' + as.voices +
       ' lead=' + as.leadMs + ' mix=' + as.mixMsPerBlock + ' max=' + as.mixMaxMs + ' ur=' + as.underruns + ' fr=' + as.frames +
       ' wom=' + guest.audio.counts.womDone + ' ds=' + guest.audio.counts.plays : guest.audio ? ' audio=idle' : ' audio=off');
+    var mc = guest.audio && guest.audio.midi && guest.audio.midi.counts;
+    // MIDI: synth loaded, seconds of music the synth alone has added so far.
+    if (mc) p.stat += ' mid=' + mc.loaded + '/' + (mc.audible / 44100).toFixed(1);
     if (guest && guest.importCounts) {
       var ic = guest.importCounts, top = Object.keys(ic).sort(function (x, y) { return ic[y] - ic[x]; }).slice(0, 12);
       line += ' imports/s:' + top.map(function (k) { return ' ' + k + '=' + Math.round(ic[k] * 1000 / span); }).join('');

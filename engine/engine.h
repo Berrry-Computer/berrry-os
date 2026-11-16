@@ -1144,6 +1144,10 @@ int initialize_runner(Runner *r, const Options *opts);
 /* host seam helpers (runtime.c, env.c) */
 void berrry_present(Runner *r);
 
+/* ---- General MIDI synth (midi.c) ------------------------------------- */
+/* env.midi: TinySoundFont on an .sf2, mixed into a JS Float32Array. */
+void install_env_midi(JSContext *ctx, JSValue env);
+
 /* ---- retained layers (layers_env.c) ---------------------------------- */
 /* env.layers on `env` (the Android API: card, grid, to, present, paint,
  * swipe*, buffer/commit, configure, stats...). */

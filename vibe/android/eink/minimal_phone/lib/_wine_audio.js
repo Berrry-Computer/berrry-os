@@ -19,14 +19,22 @@
 // runs against the wall clock, so a program pacing itself on the cursor
 // still moves; `capture` keeps the mixed PCM for tests.
 //
-//   var A = WineAudio.create({ mem, exports, native, out, log, capture });
-//   A.imports      host imports (voice_*, wave_out_*), merged by _wine.js
-//   A.pump()       mix ahead, complete WAVEHDRs, signal notifications
+// MIDI (lib/_wine_midi.js, when the host has env.midi) is one more source
+// in the same mix: its devices render a SoundFont synth into the block,
+// split at their messages' output frames, on this clock.
+//
+//   var A = WineAudio.create({ mem, exports, native, out, log, capture,
+//                              midi, soundfont, onMidiWant, threaded });
+//   A.imports      host imports (voice_*, wave_out_*, midi_*), merged by _wine.js
+//   A.midi         the MIDI side (null without env.midi): MCI sequencer, counts
+//   A.pump()       mix ahead, complete WAVEHDRs / MIDIHDRs, signal notifications
 //   A.stats()      {voices, leadMs, underruns, blocks, mixMs, played, out}
 //   A.close()      stop the output, drop every voice
 //
-// Not here (stubs in _wine.js): MIDI, MCI CD audio, waveIn, PlaySound, beeps.
+// Not here (stubs in _wine.js): MCI CD audio, waveIn, PlaySound, beeps; MIDI
+// when the host has no env.midi (midiOutGetNumDevs answers 0).
 
+var WineMidi = require('_wine_midi');
 var OUT_RATE = 44100, BLOCK = 882, LEAD_BLOCKS = 3, ANCHORS = 24;
 var WOM_DONE = 0x3BD;
 
@@ -399,9 +407,10 @@ function create(o) {
   function shiftAnchors(v, w) { for (var i = 0; i < v.anchors.length; i++) { v.anchors[i].p -= w; v.anchors[i].e -= w; } }
   function mixBlock() {
     var t = now(), i;
-    if (live.length) {
+    if (live.length || (midi && midi.busy())) {
       acc.fill(0);
       for (i = 0; i < live.length; i++) mixVoice(live[i], written);
+      if (midi) midi.mix(acc, written, BLOCK);
       for (i = 0; i < BLOCK; i++) {
         var s = acc[i];
         pcm16[i] = s >= 1 ? 32767 : s <= -1 ? -32768 : (s * 32767) | 0;
@@ -451,8 +460,16 @@ function create(o) {
     var p = played();
     st.leadSum += written - p; st.leadN++;
     var n = pumpHeaders() + notifyPump();
+    if (midi) midi.pump();
     prune();
     return n;
+  }
+  // The output frame a message sent now plays at: what is heard now plus
+  // the lead pump keeps, never before what has been mixed.
+  function nowFrame() {
+    startOut();
+    var t = rawPlayed() + Math.max(LEAD_BLOCKS * BLOCK, (clk.lead || 0) + BLOCK);
+    return Math.max(written, Math.ceil(t));
   }
 
   function mem() { return o.mem(); }
@@ -563,6 +580,12 @@ function create(o) {
     },
   };
   var spatial = {};
+  var midi = o.midi ? WineMidi.create({
+    synth: o.midi, soundfont: o.soundfont, onWant: o.onMidiWant, threaded: o.threaded,
+    mem: mem, exports: o.exports, native: N, log: log,
+    clock: { now: nowFrame, played: played, start: startOut },
+  }) : null;
+  if (midi) for (var mk in midi.imports) imports[mk] = midi.imports[mk];
   // The web's _listenerSpatialDefaults / _voiceSpatialDefaults: listener
   // front (0,0,1), top (0,1,0), factors 1; a buffer's cones 360 degrees,
   // cone orientation (0,0,1), distances 1 .. 1e9.
@@ -578,9 +601,10 @@ function create(o) {
 
   return {
     imports: imports,
+    midi: midi,
     pump: pump,
     active: function () { return !!clk.t0; },
-    playing: function () { return live.length > 0; },
+    playing: function () { return live.length > 0 || !!(midi && midi.busy()); },
     stats: function () {
       var lead = st.leadN ? st.leadSum / st.leadN / OUT_RATE * 1000 : 0;
       return {
@@ -598,6 +622,7 @@ function create(o) {
     resetStats: function () { st.blocks = st.mixMs = st.mixMax = st.underruns = st.starved = st.leadSum = st.leadN = 0; },
     capture: function () { return cap ? cap.buf.subarray(0, cap.n) : null; },
     close: function () {
+      if (midi) midi.close();
       for (var k in voices) stopVoice(voices[k]);
       voices = {}; live = []; regs = {}; headers = {};
       if (outOn) { try { out.stop(); } catch (e) {} }

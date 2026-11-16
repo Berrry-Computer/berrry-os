@@ -98,6 +98,21 @@ COMMON_CFLAGS="
 "
 CONFIG_VERSION_FLAG="-DCONFIG_VERSION=\"$QJS_VERSION\""
 
+# env.midi (engine/midi.c, TinySoundFont from engine/vendor/tinysoundfont/):
+# its own object at -O2 (the rest of the runner is -Os), since the voice
+# render loop is the per-block hot path. midi_obj <target> <c-compiler...>
+# prints the object, rebuilding it when midi.c or the vendored headers change.
+midi_obj() {
+  target="$1"; shift
+  dir="$ARTIFACT_DIR/obj-midi-$target"
+  mkdir -p "$dir"
+  obj="$dir/midi.o"
+  if [ ! -f "$obj" ] || [ -n "$(find "$ENGINE_DIR/midi.c" "$ENGINE_DIR/engine.h" "$VENDOR_DIR/tinysoundfont" -newer "$obj" -type f | head -1)" ]; then
+    "$@" $COMMON_CFLAGS -O2 -c "$ENGINE_DIR/midi.c" -o "$obj.tmp" >&2 && mv "$obj.tmp" "$obj"
+  fi
+  printf '%s\n' "$obj"
+}
+
 build_kind="${1:-kindle}"
 HOST_LIBS="-lm"
 case "$(uname -s 2>/dev/null || echo unknown)" in
@@ -128,7 +143,7 @@ if [ "${BERRRY_WINE:-0}" = "1" ] && [ "$build_kind" = "kindle" ]; then
 fi
 
 if [ "$build_kind" = "host" ] || [ "$build_kind" = "all" ]; then
-  HOST_TEXT_OBJS="$(text_objs host c++)"
+  HOST_TEXT_OBJS="$(text_objs host c++) $(midi_obj host cc)"
   cc $COMMON_CFLAGS "$CONFIG_VERSION_FLAG" $SRC $QJS_SRCS $HOST_TEXT_OBJS $WINE_OBJS $HOST_LIBS -o "$HOST_OUT"
   chmod +x "$HOST_OUT"
 fi
@@ -139,14 +154,14 @@ ANDROID_OUT="$ARTIFACT_DIR/berrry-js-runner-android"
 if [ "$build_kind" = "android" ]; then
   NDK_ROOT="${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/28.0.13004108}"
   NDK_CC="$(ls "$NDK_ROOT"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android28-clang | head -1)"
-  ANDROID_TEXT_OBJS="$(text_objs android "$NDK_CC++")"
+  ANDROID_TEXT_OBJS="$(text_objs android "$NDK_CC++") $(midi_obj android "$NDK_CC")"
   "$NDK_CC" $COMMON_CFLAGS "$CONFIG_VERSION_FLAG" $SRC $QJS_SRCS $ANDROID_TEXT_OBJS -lm -Wl,--gc-sections -s -o "$ANDROID_OUT"
   chmod +x "$ANDROID_OUT"
 fi
 
 if [ "$build_kind" = "kindle" ] || [ "$build_kind" = "all" ]; then
   KINDLE_TARGET="-target arm-linux-musleabihf -mcpu=cortex_a53 -mfloat-abi=hard"
-  KINDLE_TEXT_OBJS="$(text_objs kindle zig c++ $KINDLE_TARGET)"
+  KINDLE_TEXT_OBJS="$(text_objs kindle zig c++ $KINDLE_TARGET) $(midi_obj kindle zig cc $KINDLE_TARGET)"
   zig cc \
     -target arm-linux-musleabihf \
     -mcpu=cortex_a53 \

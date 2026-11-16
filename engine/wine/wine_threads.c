@@ -125,12 +125,14 @@ static struct {
     pthread_mutex_t msg_m;
     char msgs[16][200];
     int msg_n;
-    /* waveOut CALLBACK_FUNCTION completions (lib/_wine_audio.js) for thread 0
-     * to run at its own batch boundary: handle, WAVEHDR guest address,
-     * callback, instance. The web queues them the same way and calls
-     * fire_wave_out_callback_bound between slices, never inside an import. */
+    /* waveOut and midiOut CALLBACK_FUNCTION completions (lib/_wine_audio.js,
+     * lib/_wine_midi.js) for thread 0 to run at its own batch boundary, in
+     * order: kind (0 wave, 1 midi), handle, header guest address, callback,
+     * instance, message (midi). The web queues them the same way and calls
+     * fire_{wave,midi}_out_callback_bound between slices, never inside an
+     * import. */
     pthread_mutex_t wcb_m;
-    uint32_t wcb[64][4];
+    uint32_t wcb[64][6];
     _Atomic int wcb_n;
     struct timespec t_start;
 } W = {
@@ -140,7 +142,7 @@ static struct {
     .msg_m = PTHREAD_MUTEX_INITIALIZER, .wcb_m = PTHREAD_MUTEX_INITIALIZER,
 };
 
-/* Thread 0, at a batch boundary: deliver the oldest queued WOM_DONE callback.
+/* Thread 0, at a batch boundary: deliver the oldest queued callback.
  * The export refuses (0) while another async callback is still running; the
  * entry then waits for the next boundary. */
 static void wave_callbacks_step(w2c_wa *wa) {
@@ -148,7 +150,8 @@ static void wave_callbacks_step(w2c_wa *wa) {
     pthread_mutex_lock(&W.wcb_m);
     if (W.wcb_n > 0) {
         uint32_t *q = W.wcb[0];
-        if (w2c_wa_fire_wave_out_callback_bound(wa, q[0], q[1], q[2], q[3])) {
+        if (q[0] ? w2c_wa_fire_midi_out_callback_bound(wa, q[1], q[2], q[3], q[4], q[5])
+                 : w2c_wa_fire_wave_out_callback_bound(wa, q[1], q[2], q[3], q[4])) {
             memmove(W.wcb[0], W.wcb[1], sizeof W.wcb[0] * (size_t)(W.wcb_n - 1));
             atomic_fetch_sub(&W.wcb_n, 1);
         }
@@ -1482,10 +1485,9 @@ static JSValue js_set_event(JSContext *c, JSValueConst this_val, int argc, JSVal
 /* waveCallback(handle, waveHdr, callback, instance): queue a CALLBACK_FUNCTION
  * WOM_DONE. Threaded: thread 0 runs it (wave_callbacks_step). Inline: the JS
  * run loop calls fireWaveCallbacks() between its run slices. */
-static JSValue js_wave_callback(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val;
-    uint32_t a[4] = {0, 0, 0, 0};
-    for (int i = 0; i < 4 && i < argc; i++) JS_ToUint32(c, &a[i], argv[i]);
+static JSValue queue_callback(JSContext *c, int argc, JSValueConst *argv, uint32_t kind) {
+    uint32_t a[6] = {kind, 0, 0, 0, 0, 0};
+    for (int i = 0; i < 5 && i < argc; i++) JS_ToUint32(c, &a[i + 1], argv[i]);
     if (!W.live) return JS_FALSE;
     pthread_mutex_lock(&W.wcb_m);
     int ok = W.wcb_n < 64;
@@ -1493,6 +1495,16 @@ static JSValue js_wave_callback(JSContext *c, JSValueConst this_val, int argc, J
     pthread_mutex_unlock(&W.wcb_m);
     if (ok) { atomic_fetch_add(&W.t0_kick, 1); berrry_futex_notify(&W.t0_kick, 1); }
     return JS_NewBool(c, ok);
+}
+static JSValue js_wave_callback(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    return queue_callback(c, argc < 4 ? argc : 4, argv, 0);
+}
+/* midiCallback(handle, midiHdr, callback, instance, message): the same for a
+ * midiOut / midiStream CALLBACK_FUNCTION (MOM_DONE, MOM_POSITIONCB, ...). */
+static JSValue js_midi_callback(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    return queue_callback(c, argc, argv, 1);
 }
 
 static JSValue js_fire_wave_callbacks(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -1522,6 +1534,7 @@ void wine_threads_install(JSContext *ctx, JSValue wine) {
     JS_SetPropertyStr(ctx, t, "sends", JS_NewCFunction(ctx, js_sends, "sends", 0));
     JS_SetPropertyStr(ctx, t, "setEvent", JS_NewCFunction(ctx, js_set_event, "setEvent", 1));
     JS_SetPropertyStr(ctx, t, "waveCallback", JS_NewCFunction(ctx, js_wave_callback, "waveCallback", 4));
+    JS_SetPropertyStr(ctx, t, "midiCallback", JS_NewCFunction(ctx, js_midi_callback, "midiCallback", 5));
     JS_SetPropertyStr(ctx, t, "fireWaveCallbacks", JS_NewCFunction(ctx, js_fire_wave_callbacks, "fireWaveCallbacks", 0));
     JS_SetPropertyStr(ctx, wine, "threads", t);
 }

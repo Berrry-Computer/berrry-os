@@ -304,6 +304,33 @@ final class WineControlsTests: XCTestCase {
         app.terminate()
     }
 
+    // MIDI music (lib/_wine_midi.js + env.midi): SimCity 2000's demo plays
+    // a .mid through MCI at its title. The stat zone's mid=loaded/seconds is
+    // what the synth alone added. The SoundFont (32 MB) is fetched first.
+    func testSimCityPlaysMidiMusic() {
+        let app = open("simcity2000_demo", "&stats=1")
+        let win = app.buttons["wine_win"].firstMatch
+        let deadline = Date().addingTimeInterval(400)
+        while !win.exists && Date() < deadline {
+            // The download prompt, if one is up: accept it.
+            for id in ["wine_dlg_go"] where app.buttons[id].exists {
+                app.buttons[id].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            Thread.sleep(forTimeInterval: 2)
+        }
+        attach("SimCity after launch")
+        XCTAssertTrue(win.exists, "no SimCity window")
+        sample(app, "simcity", seconds: 24)
+        attach("SimCity title with music")
+        attachStats("midi stats")
+        let heard = statLines.contains { l in
+            guard let r = l.range(of: "mid=1/") else { return false }
+            return (Double(l[r.upperBound...].prefix { "0123456789.".contains($0) }) ?? 0) > 2
+        }
+        XCTAssertTrue(heard, "no MIDI music: \(statLines.last ?? "no stats")")
+        app.terminate()
+    }
+
     func testGameSoundBeforeAndAfter() {
         run("moorhuhn", "&audio=0", seconds: 20, shot: "Moorhuhn, audio=0")
         run("moorhuhn", "", seconds: 20, shot: "Moorhuhn with sound")

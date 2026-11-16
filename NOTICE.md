@@ -25,6 +25,7 @@ Components are grouped by how they reach you:
 | Node core polyfills for the iOS Claude host: buffer 6.0.3, base64-js 1.5.1, ieee754 1.2.1, events 3.3.0, readable-stream 4.7.0, string_decoder 1.3.0, safe-buffer 5.2.1, web-streams-polyfill 4.1.0 | `app/ios/ClaudeHost/vendor/node_modules/` (bundled into the iOS app with `ws` and the `vibe/claude-node` Bun shim by `tools/ios/stage-claude-host.sh`) | MIT; ieee754 is BSD-3-Clause | https://www.npmjs.com/ (fetched by `tools/ios/vendor-claude-host-deps.sh`) |
 | jsQR 1.4.0 (patched: accepts luma input) | `vibe/android/eink/minimal_phone/lib/_jsqr.js` | Apache-2.0 | https://github.com/cozmo/jsQR |
 | HarfBuzz 12.3.2 (text shaping; pruned to the files `harfbuzz.cc` includes under our lean `config-override.h`, otherwise unmodified; tarball sha256 `6f6db164359a2da5a84ef826615b448b33e6306067ad829d85d5b0bf936f1bb8`) | `engine/vendor/harfbuzz/` (linked into the Android `libvibe.so`, the iOS app and every engine runner by `engine/shape.c`) | MIT ("Old MIT", `engine/vendor/harfbuzz/COPYING`) | https://github.com/harfbuzz/harfbuzz |
+| TinySoundFont v0.9 + TinyMidiLoader v0.7 (`tsf.h`, `tml.h`, unmodified; commit `853a0a171759f1ddba0de1442133a75912bbeffa`) | `engine/vendor/tinysoundfont/` (the `env.midi` General MIDI synth, `engine/midi.c`, in the Android `libvibe.so`, the iOS app and every engine runner) | MIT (`engine/vendor/tinysoundfont/LICENSE`; based on SFZero, MIT) | https://github.com/schellingb/TinySoundFont |
 | Unicode Character Database 17.0.0 data (`DerivedBidiClass.txt`, `BidiBrackets.txt`, `UnicodeData.txt`; not vendored: `tools/gen-bidi-tables.mjs` turns them into tables) | `engine/bidi_tables.h` (generated; used by our UAX #9 implementation `engine/bidi.c`) | Unicode License v3 | https://www.unicode.org/Public/17.0.0/ucd/ |
 | Android NDK sysroot headers | `app/sysroot/usr/include/android/` | Apache-2.0 | https://android.googlesource.com/platform/bionic |
 
@@ -92,6 +93,7 @@ Notes:
 | hexyl 0.17.0 (wasm32-wasip1, bundled as `wasi-bin/hexyl.wasm`) | `tools/ios/build-wasi-tools.sh` | MIT OR Apache-2.0, plus crates.io dependencies (MIT/Apache-2.0) | https://github.com/sharkdp/hexyl |
 | QuickJS-ng v0.17.0 `qjs-wasi.wasm` (upstream release, not bundled) | the iOS app's `pkg install qjs` at run time, pinned by sha256 in `tools/ios/wasi-packages.json` | MIT | https://github.com/quickjs-ng/quickjs |
 | curl 8.4.0 WASIX build with OpenSSL 3.2.0, zlib 1.2.13 and a Mozilla CA bundle (Wasmer registry package `curl/curl` 8.4.0+build.05, not bundled) | the iOS app's `pkg install curl` at run time; archive and extracted module both pinned by sha256 in `tools/ios/wasi-packages.json` | curl license (MIT-style); OpenSSL Apache-2.0; zlib Zlib; CA certificates MPL-2.0 | https://wasmer.io/curl/curl, https://curl.se |
+| GeneralUser GS v2.0.3 SoundFont by S. Christian Collins (`GeneralUser-GS.sf2`, unmodified, 32,319,396 bytes), pinned to GeneralUser-GS commit `97049183643d5fc5a9322a69c5b09efb667c6c3a`, SHA-256 `9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe` (not bundled) | the wine app (`lib/_wine_apps.js`) at run time, into `data/wine/midi/`, the first time a program plays MIDI; size and sha256 checked before it is kept | GeneralUser GS License v2.0 (free use, including in software; redistribution allowed) | https://github.com/mrbumpy409/GeneralUser-GS |
 | wasi-sdk 34 (clang + wasm-ld, host build tool only) and the wasix-libc v2026-07-30.1 sysroot | `tools/ios/build-wasix-netprobe.sh` → `build/wasix/` (sha256-checked) | Apache-2.0 WITH LLVM-exception (wasi-sdk); wasix-libc as in the Vendored table | https://github.com/WebAssembly/wasi-sdk, https://github.com/wasix-org/wasix-libc |
 | Claude Code 2.1.302 (linux-arm64 release, re-hosted on-device) | `scripts/unpack-claude.js`, `tools/kindle/install-claude-code-usbnet.sh` | Anthropic commercial terms — **not** open source, not redistributable | https://claude.com/claude-code |
 | Claude Code 2.1.310 (linux-arm64 release, flattened for the iOS host into user-local `build/claude-ios/<version>/cli.js`, uploaded to the device's Documents, never bundled) | `tools/ios/prepare-claude-ios.sh`, `tools/ios/flatten-claude-bundle.mjs` | Anthropic commercial terms — **not** open source, not redistributable | https://claude.com/claude-code |
@@ -327,7 +329,7 @@ bootstrap tarball, ship the corresponding source offer required by the GPL
 components. The tarball is not part of this repository.
 
 A built Android APK contains only our `libvibe.so` (the engine, with QuickJS
-linked in, see "Fetched at build time", and the vendored HarfBuzz) and `classes.dex`. It no longer bundles
+linked in, see "Fetched at build time", and the vendored HarfBuzz and TinySoundFont) and `classes.dex`. It no longer bundles
 ICU or expat: those were leftovers of the removed WPE WebKit experiment.
 
 The release widget payload (`berrry-payload-<versionCode>.tar.gz`, built by

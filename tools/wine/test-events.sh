@@ -21,6 +21,11 @@ mkdir -p "$OUT/state"
 NAME="winetest-$GEOM"
 LOG="$OUT/$NAME.log"
 rm -f "$OUT/state/$NAME.json" "$OUT/state/$NAME.routes.json"
+# MIDI: env.midi.load takes a host path, so the SoundFont in the data root
+# is handed over as one (when tools/wine/fetch-apps.js or the app fetched it).
+DATA="${WINE_DATA:-$ROOT/build/wine/data}"
+SF=""
+[ -f "$DATA/wine/midi/GeneralUser-GS.sf2" ] && SF=",\"soundfont\":\"$DATA/wine/midi/GeneralUser-GS.sf2\""
 # The JS heap of the iOS and Android hosts (the runner's default is 16 MB,
 # less than one catalog program's data files).
 BERRRY_JS_MEMORY_MB="${BERRRY_JS_MEMORY_MB:-256}" \
@@ -29,10 +34,10 @@ BERRRY_JS_MEMORY_MB="${BERRRY_JS_MEMORY_MB:-256}" \
   --module-root "$ROOT/vibe/android/eink/minimal_phone" \
   --font "$ROOT/testbed/fonts/Inter-Regular.ttf" \
   --w "$W" --h "$H" --color \
-  --data-root "${WINE_DATA:-$ROOT/build/wine/data}" \
+  --data-root "$DATA" \
   --out-png "$OUT/$NAME.png" \
   --state "$OUT/state/$NAME.json" --no-restore \
-  --params "{\"run\":\"$RUN\",\"sync\":\"1\"}" \
+  --params "{\"run\":\"$RUN\",\"sync\":\"1\"$SF}" \
   "$ROOT/vibe/android/eink/minimal_phone/dev/winetest@full/index.js" > "$LOG" 2>&1 || {
     tail -n 30 "$LOG" >&2; exit 1; }
 grep -E '^\[winetest\]|JS exception' "$LOG" || true

@@ -820,6 +820,158 @@ SCENARIOS.audio = function* () {
     log(T.env, 'audio stats ' + JSON.stringify(guest().audio.stats()));
     yield* closeAny();
   }
+  yield* midiChecks();
+};
+// MIDI (lib/_wine_midi.js): with env.midi each program's music must reach
+// the mix -- counts.audible / energy are what the synth alone added, so a
+// program's wave sounds do not pass for music.
+function midiParams(sec) {
+  var p = { audioCapture: String(sec) };
+  if (T.env.params && T.env.params.soundfont) p.soundfont = T.env.params.soundfont;
+  return p;
+}
+function midiCounts() { var A = guest() && guest().audio; return A && A.midi ? A.midi.counts : null; }
+function midiCheck(name, c, minSec) {
+  var rms = c.audible ? Math.sqrt(c.energy / c.audible) * 32768 : 0;
+  check(name, c.audible > 44100 * minSec && rms > 30, (c.audible / 44100).toFixed(1) + ' s of music, rms ' + Math.round(rms) +
+    ' (' + c.opens + ' midiOut/stream, ' + c.seqPlays + ' MCI plays, ' + c.shortMsgs + ' short, ' + c.streamEvents + ' stream events, ' +
+    c.momDone + ' MOM_DONE, synth ' + (c.loaded ? 'loaded' : 'silent') + ')');
+}
+// The MIDI rules against a fake guest (memory, a window that records
+// posts) and a clock the test moves: MOM_OPEN, MOM_POSITIONCB when a flagged
+// event is heard, MOM_DONE when the buffer's last event is heard (not when
+// it is mixed), MM_MCINOTIFY SUCCESSFUL / SUPERSEDED / ABORTED. Run with the
+// real synth and with one whose SoundFont is missing (same timing, silent).
+function midiUnit(synth) {
+  var WineMidi = require('_wine_midi'), u8 = new Uint8Array(1 << 16), posts = [], P = 0, W = 0, LEAD = 2646;
+  var M = WineMidi.create({ synth: synth, soundfont: function () { return T.env.params.soundfont || '/missing.sf2'; },
+    mem: function () { return u8; }, exports: function () { return { post_message_q: function (h, m, w, l) { posts.push({ t: P, h: h, m: m, w: w >>> 0, l: l >>> 0 }); return 1; } }; },
+    clock: { now: function () { return Math.max(W, P + LEAD); }, played: function () { return P; }, start: function () {} },
+    log: function () {} });
+  var acc = new Float32Array(882), I = M.imports, heard = 0;
+  function w32(at, v) { u8[at] = v & 255; u8[at + 1] = v >>> 8 & 255; u8[at + 2] = v >>> 16 & 255; u8[at + 3] = v >>> 24 & 255; }
+  function r32(at) { return (u8[at] | u8[at + 1] << 8 | u8[at + 2] << 16 | u8[at + 3] << 24) >>> 0; }
+  function ms(t) {   // advance the heard clock to t ms, mixing ahead as the mixer does
+    var to = t * 44.1;
+    while (P < to) {
+      while (W < P + LEAD + 882) { acc.fill(0); M.mix(acc, W, 882); for (var i = 0; i < 882; i++) if (acc[i]) heard++; W += 882; }
+      P = Math.min(to, P + 441); M.pump();
+    }
+  }
+  function first(m) { for (var i = 0; i < posts.length; i++) if (posts[i].m === m) return posts[i]; return null; }
+  var r = {};
+  // midiStream: division 96, default tempo (1 tick = 5.2 ms); note on, then
+  // after 96 ticks note off with MEVT_F_CALLBACK, then 96 ticks of MEVT_NOP.
+  var h = I.midi_stream_open(0, 0x1234, 0, 0x10000);
+  M.pump();
+  r.open = h > 0 && !!first(0x3C7);
+  w32(0x100, 8); w32(0x104, 96); I.midi_stream_property(h, 0x100, 0x80000001);
+  var ev = [[0, 0x00403C90], [96, 0x40000000 | 0x3C80], [96, 0x02000000]];
+  ev.forEach(function (e, i) { w32(0x300 + i * 12, e[0]); w32(0x304 + i * 12, 0); w32(0x308 + i * 12, e[1]); });
+  w32(0x200, 0x300); w32(0x204, 36); w32(0x208, 36); w32(0x210, 0);
+  r.prep = I.midi_header(h, 0x200, 0x200, 0x300, 64, 0) === 0 && I.midi_header(h, 0x200, 0x200, 0x300, 64, 2) === 0;
+  I.midi_stream_control(h, 2);
+  ms(400);
+  r.early = !first(0x3CA) && !first(0x3C9);
+  ms(1300);
+  var pc = first(0x3CA), done = first(0x3C9);
+  r.posCb = pc && pc.t / 44.1;
+  r.done = done && done.t / 44.1;
+  r.doneFlag = (r32(0x210) & 5) === 1;
+  r.offset = r32(0x21C);
+  I.midi_stream_control(h, 0);
+  M.pump();
+  r.close = !!first(0x3C8);
+  r.streamHeard = heard;
+  // MCI sequencer: a 500 ms song (one note at 96 ppq, 120 bpm).
+  var smf = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0, 0x60, 0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, 12,
+    0, 0x90, 0x3c, 0x64, 0x60, 0x80, 0x3c, 0, 0, 0xff, 0x2f, 0];
+  var seq = M.seqOpen(new Uint8Array(smf), 'unit.mid'), pw = 0x400;
+  w32(pw, 0x777);
+  var t0 = P / 44.1;
+  posts = []; heard = 0;
+  M.seqCommand(seq, 0x0806, 1, pw, 3);   // play notify
+  ms(t0 + 300);
+  M.seqCommand(seq, 0x0806, 1 | 4, pw, 3);   // play from 0 notify: supersedes the first
+  ms(t0 + 1200);
+  r.mci = posts.filter(function (p) { return p.m === 0x3B9; }).map(function (p) { return p.w + '@' + Math.round(p.t / 44.1 - t0) + (p.l === 3 && p.h === 0x777 ? '' : '!'); }).join(' ');
+  M.seqCommand(seq, 0x0806, 1 | 4, pw, 3);
+  ms(t0 + 1400);
+  M.seqCommand(seq, 0x0808, 0, pw, 3);   // stop: aborts the pending notify
+  ms(t0 + 1500);
+  r.mciAbort = posts.filter(function (p) { return p.m === 0x3B9 && p.w === 4; }).length === 1;
+  r.seqHeard = heard;
+  M.seqClose(seq);
+  M.close();
+  return r;
+}
+function midiUnitCheck(name, r, sound) {
+  // A message sent now is heard after the mixer's lead (60 ms here): MOM_POSITIONCB
+  // at the note off (500 ms after), MOM_DONE at the end (1000 ms), each
+  // within one 10 ms clock step.
+  var near = function (v, t) { return v != null && v >= t + 60 && v < t + 60 + 20; };
+  check(name + '.stream', r.open && r.prep && r.early && near(r.posCb, 500) && r.offset === 12 && near(r.done, 1000) && r.doneFlag && r.close,
+    'MOM_POSITIONCB at ' + (r.posCb && r.posCb.toFixed(0)) + ' ms (offset ' + r.offset + '), MOM_DONE at ' + (r.done && r.done.toFixed(0)) +
+    ' ms, MHDR_DONE ' + r.doneFlag + ', open/close ' + r.open + '/' + r.close);
+  // SUPERSEDED (2) at the second play (the next pump), SUCCESSFUL (1) when
+  // its song ends 500 ms later (+ the lead, + what was already mixed).
+  check(name + '.mci', /^2@3[01]\d 1@8[6-9]\d$/.test(r.mci) && r.mciAbort, 'MM_MCINOTIFY ' + r.mci + ', stop -> ABORTED ' + r.mciAbort);
+  check(name + '.sound', sound ? r.streamHeard > 4410 && r.seqHeard > 4410 : r.streamHeard === 0 && r.seqHeard === 0,
+    (sound ? 'synth: ' : 'no SoundFont: ') + r.streamHeard + ' + ' + r.seqHeard + ' non-zero samples');
+}
+function* midiApp(id, name, sec, act, ok) {
+  if (!installedApp(id)) return check(name, true, 'skipped: not fetched');
+  if (!(yield* launch(id, midiParams(sec)))) return check(name, false, 'no window');
+  yield* act();
+  ok(midiCounts());
+  yield* closeAny();
+}
+function vk(k) {
+  var m = mainWin();
+  if (!m) return;
+  guest().exports.post_message_q(m.hwnd >>> 0, 0x100, k, 0);
+  guest().exports.post_message_q(m.hwnd >>> 0, 0x101, k, 0);
+}
+function* midiChecks() {
+  if (!T.env.midi) return check('audio.midi', true, 'skipped: no env.midi on this host');
+  var S = T.env.midi;
+  midiUnitCheck('audio.midi.unit', midiUnit(S), !!T.env.params.soundfont);
+  midiUnitCheck('audio.midi.unit.silent', midiUnit({ load: function () { return 0; }, error: function () { return 'no file'; }, parseFile: S.parseFile }), false);
+  // Pinball: Options > Music (WM_COMMAND 202, off by default) plays
+  // PINBALL.MID through the MCI sequencer with MCI_NOTIFY; F2 (new game)
+  // stops it, which aborts the notify (MM_MCINOTIFY to its window).
+  var pin = null;
+  yield* midiApp('pinball', 'audio.midi.pinball', 20, function* () {
+    yield 5000;
+    guest().exports.post_message_q(mainWin().hwnd >>> 0, 0x111, 202, 0);
+    yield 8000;
+    var c = midiCounts();
+    pin = { audible: c.audible, energy: c.energy };
+    vk(0x71); yield 2000;
+  }, function (c) {
+    var c0 = {}; for (var k in c) c0[k] = c[k];
+    if (pin) { c0.audible = pin.audible; c0.energy = pin.energy; }
+    // The song's first note is 4 beats in; 2-6 s of 8 are heard.
+    midiCheck('audio.midi.pinball.pcm', c0, 2);
+    check('audio.midi.pinball.notify', c.seqPlays > 0 && c.mciNotify > 0, c.mciNotify + ' MM_MCINOTIFY after F2');
+  });
+  // SimCity 2000 demo: mciSendCommand play notify of SOUNDS\10001.MID at start.
+  yield* midiApp('simcity2000_demo', 'audio.midi.simcity', 20, function* () { yield 10000; },
+    function (c) { midiCheck('audio.midi.simcity.pcm', c, 4); });
+  // DX-Ball: midiStream with CALLBACK_FUNCTION; Escape and a click reach the
+  // title, which queues 25 buffers and restarts the stream.
+  yield* midiApp('dxball', 'audio.midi.dxball', 20, function* () {
+    yield 5000; vk(27); yield 1500; tapAt(320, 240); yield 6000;
+  }, function (c) {
+    midiCheck('audio.midi.dxball.pcm', c, 0.3);
+    check('audio.midi.dxball.stream', c.streamOuts > 0 && c.streamEvents > 0 && c.momDone === c.streamOuts,
+      c.streamOuts + ' buffers, ' + c.streamEvents + ' events, ' + c.momDone + ' MOM_DONE, callbacks ' + c.cbFired + ' run / ' + c.cbDropped + ' dropped');
+  });
+  // Heroes II demo: Miles (MSS32) opens midiOut and sends its channel setup;
+  // no notes within 20 s here (its sequencer needs more of the game).
+  yield* midiApp('heroes2_demo', 'audio.midi.heroes', 20, function* () { yield 10000; }, function (c) {
+    check('audio.midi.heroes.open', c.opens > 0 && c.shortMsgs > 0, c.opens + ' midiOut, ' + c.shortMsgs + ' short messages, ' + (c.audible / 44100).toFixed(1) + ' s of music');
+  });
 };
 // A program that saves its window rect on exit must save the normal one,
 // not the minimised caption: WordPad stores GetWindowPlacement's

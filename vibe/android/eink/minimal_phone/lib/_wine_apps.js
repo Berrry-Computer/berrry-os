@@ -7,11 +7,18 @@
 //   wine/apps/<id>/.installed                 the site version, written last
 //   wine/fonts/<NAME>.FON                     Win98 fonts, shared
 //   wine/icons/<id>.png                       desktop icons
+//   wine/midi/GeneralUser-GS.sf2              the GM SoundFont env.midi plays
+//                                             MIDI with (lib/_wine_midi.js)
 //
 // Only what the catalog lists is fetched, and the catalog lists only what the
 // site answered 200 for, so nothing here can ask berrry.app for a file it
 // does not publish. A file the site split into name.part000.. (> 20 MB) is
 // fetched part by part and joined. A cached app runs without the network.
+// The SoundFont is the one file from elsewhere: its own project's pinned
+// commit on GitHub, fetched in HTTP ranges (env.http holds a body of 8 MB on
+// some hosts) and joined the same way; with a program known to play MIDI it
+// is part of that program's download, else it is fetched when a program
+// first opens a MIDI device.
 var Catalog = require('_wine_catalog');
 
 var DIR = 'wine';
@@ -19,6 +26,65 @@ var APPS = DIR + '/apps';
 var byId = {};
 Catalog.apps.forEach(function (a) { byId[a.id] = a; });
 var installedMemo = {};
+
+// GeneralUser GS v2.0.3 (S. Christian Collins, GeneralUser GS License v2.0:
+// free use and redistribution; NOTICE.md). 32,319,396 bytes, sha256
+// 9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe.
+var SOUNDFONT = {
+  u: 'https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/97049183643d5fc5a9322a69c5b09efb667c6c3a/GeneralUser-GS.sf2',
+  p: DIR + '/midi/GeneralUser-GS.sf2', n: 32319396, part: 2 << 20,
+  sha256: '9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe',
+};
+// SHA-256 (FIPS 180-4) of a Uint8Array, as hex: the SoundFont comes from a
+// third-party host, so it is checked before it is kept.
+var SHA_K = new Int32Array(64);
+(function () {
+  for (var c = 2, n = 0; n < 64; c++) {
+    for (var d = 2; d * d <= c; d++) if (c % d === 0) break;
+    if (d * d > c) SHA_K[n++] = (Math.pow(c, 1 / 3) % 1) * 4294967296 | 0;
+  }
+})();
+function shaBlocks(h, u, end, w) {
+  var K = SHA_K, h0 = h[0], h1 = h[1], h2 = h[2], h3 = h[3], h4 = h[4], h5 = h[5], h6 = h[6], h7 = h[7];
+  for (var o = 0; o < end; o += 64) {
+    var i, x, y;
+    for (i = 0; i < 16; i++) w[i] = u[o + 4 * i] << 24 | u[o + 4 * i + 1] << 16 | u[o + 4 * i + 2] << 8 | u[o + 4 * i + 3];
+    for (i = 16; i < 64; i++) {
+      x = w[i - 15]; y = w[i - 2];
+      w[i] = ((x >>> 7 | x << 25) ^ (x >>> 18 | x << 14) ^ x >>> 3) + w[i - 7] + ((y >>> 17 | y << 15) ^ (y >>> 19 | y << 13) ^ y >>> 10) + w[i - 16] | 0;
+    }
+    var a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, k = h7;
+    for (i = 0; i < 64; i++) {
+      var t1 = k + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + (e & f ^ ~e & g) + K[i] + w[i] | 0;
+      var t2 = ((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + (a & b ^ a & c ^ b & c) | 0;
+      k = g; g = f; f = e; e = d + t1 | 0; d = c; c = b; b = a; a = t1 + t2 | 0;
+    }
+    h0 = h0 + a | 0; h1 = h1 + b | 0; h2 = h2 + c | 0; h3 = h3 + d | 0;
+    h4 = h4 + e | 0; h5 = h5 + f | 0; h6 = h6 + g | 0; h7 = h7 + k | 0;
+  }
+  h[0] = h0; h[1] = h1; h[2] = h2; h[3] = h3; h[4] = h4; h[5] = h5; h[6] = h6; h[7] = h7;
+}
+// Hashed a part at a time as the parts land (QuickJS hashes about 3 MB a
+// second on a Mac), so no single frame pays for all 32 MB.
+function shaState() {
+  return { h: new Int32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]),
+    w: new Int32Array(64), n: 0, next: 0 };
+}
+function shaFinish(st, b) {   // b: the bytes after the last whole block
+  var n = st.n + b.length, rest = b.length & ~63;
+  shaBlocks(st.h, b, rest, st.w);
+  var tail = new Uint8Array((b.length - rest) < 56 ? 64 : 128), tl = tail.length, bits = n * 8;
+  tail.set(b.subarray(rest)); tail[b.length - rest] = 0x80;
+  tail[tl - 5] = bits / 4294967296;
+  tail[tl - 4] = bits >>> 24; tail[tl - 3] = bits >>> 16; tail[tl - 2] = bits >>> 8; tail[tl - 1] = bits;
+  shaBlocks(st.h, tail, tl, st.w);
+  var out = '';
+  for (var i = 0; i < 8; i++) out += ('0000000' + (st.h[i] >>> 0).toString(16)).slice(-8);
+  return out;
+}
+function sha256(b) { return shaFinish(shaState(), b); }
+// Catalog programs that play MIDI (midiOut, midiStream or the MCI sequencer).
+var MIDI_APPS = { heroes2_demo: 1, pinball: 1, simcity2000_demo: 1, dxball: 1, marbles: 1, diablo_shareware: 1, rct: 1, empipe: 1 };
 
 function app(id) { return byId[id] || null; }
 function appDir(a) { return APPS + '/' + a.id; }
@@ -49,8 +115,22 @@ function installed(env, a) {
 
 // What is still missing for `a`: [{u, dst, n, join}] in fetch order, plus the
 // byte total. A split file is one entry per part; the last carries `join`.
+function soundfontReady(env) { return have(env, SOUNDFONT.p, SOUNDFONT.n); }
+function wantsSoundfont(env, a) { return !!(env.midi && a && MIDI_APPS[a.id] && !soundfontReady(env)); }
+// The SoundFont as ranged parts (a part already on disk is not fetched again).
+function soundfontQueue(env) {
+  var q = [], k = Math.ceil(SOUNDFONT.n / SOUNDFONT.part), sha = shaState();
+  for (var j = 0; j < k; j++) {
+    var a = j * SOUNDFONT.part, n = Math.min(SOUNDFONT.part, SOUNDFONT.n - a), dst = partName(SOUNDFONT.p, j);
+    var join = j === k - 1 ? { dst: SOUNDFONT.p, parts: k, n: SOUNDFONT.n, sha256: SOUNDFONT.sha256, sha: sha } : null;
+    if (have(env, dst, n) && !join) continue;
+    q.push({ u: SOUNDFONT.u, abs: true, range: [a, a + n - 1], dst: dst, n: n, join: join, have: have(env, dst, n), sha: sha, part: j });
+  }
+  return q;
+}
 function plan(env, a) {
   var q = [], total = 0;
+  if (wantsSoundfont(env, a)) soundfontQueue(env).forEach(function (e) { q.push(e); total += e.n; });
   Catalog.fonts.forEach(function (f) {
     if (!have(env, fontPath(f), f.n)) { q.push({ u: f.u, dst: fontPath(f), n: f.n }); total += f.n; }
   });
@@ -67,16 +147,31 @@ function plan(env, a) {
   return { queue: q, total: total };
 }
 
+// Hash the whole blocks of part i of a checked file, in order (a part
+// already on disk from an earlier try is hashed when the join reaches it).
+function shaPart(st, i, b, last) {
+  if (!st || st.next !== i) return;
+  st.next++;
+  if (last) { st.last = b; return; }
+  shaBlocks(st.h, b, b.length, st.w);
+  st.n += b.length;
+}
 function join(env, j) {
-  var bufs = [], len = 0, i;
+  // Read straight into the joined buffer: the parts and the file are not
+  // held twice (the SoundFont is 32 MB).
+  var out = new Uint8Array(j.n), len = 0, i;
   for (i = 0; i < j.parts; i++) {
     var b = env.fs.readBytes(partName(j.dst, i));
-    if (!b) return false;
-    bufs.push(b); len += b.length;
+    if (!b || len + b.length > j.n) return false;
+    if (j.sha) shaPart(j.sha, i, b, i === j.parts - 1);
+    out.set(b, len); len += b.length;
   }
   if (len !== j.n) return false;
-  var out = new Uint8Array(len), at = 0;
-  for (i = 0; i < bufs.length; i++) { out.set(bufs[i], at); at += bufs[i].length; bufs[i] = null; }
+  // A bad checksum throws the parts away, so the next try fetches them again.
+  if (j.sha && (j.sha.next !== j.parts || shaFinish(j.sha, j.sha.last) !== j.sha256)) {
+    for (i = 0; i < j.parts; i++) env.fs.unlink(partName(j.dst, i));
+    return false;
+  }
   if (env.fs.writeBytes(j.dst, out) !== len) return false;
   for (i = 0; i < j.parts; i++) env.fs.unlink(partName(j.dst, i));
   return true;
@@ -87,14 +182,22 @@ function join(env, j) {
 // runs after every file and once at the end (done or err set).
 function download(env, a, onChange) {
   var p = plan(env, a);
-  var job = { app: a, queue: p.queue, i: 0, got: 0, total: p.total, file: '', done: false, err: '', cancelled: false };
+  return run(env, { app: a, queue: p.queue, total: p.total }, onChange, function () {
+    env.fs.write(appDir(a) + '/.installed', String(Catalog.version));
+    delete installedMemo[a.id];
+  });
+}
+// The SoundFont alone (a program opened MIDI without it): the same job.
+function fetchSoundfont(env, onChange) {
+  var q = soundfontQueue(env), total = 0;
+  q.forEach(function (e) { total += e.n; });
+  return run(env, { app: null, queue: q, total: total }, onChange, function () {});
+}
+function run(env, o, onChange, onDone) {
+  var job = { app: o.app, queue: o.queue, i: 0, got: 0, total: o.total, file: '', done: false, err: '', cancelled: false };
   function finish(err) {
     job.err = err || '';
-    if (!err) {
-      env.fs.write(appDir(a) + '/.installed', String(Catalog.version));
-      delete installedMemo[a.id];
-      job.done = true;
-    }
+    if (!err) { onDone(); job.done = true; }
     onChange(job);
   }
   function next() {
@@ -102,14 +205,19 @@ function download(env, a, onChange) {
     if (job.i >= job.queue.length) { finish(''); return; }
     var e = job.queue[job.i];
     job.file = e.u.split('/').pop();
-    env.http(url(e.u), { binary: true }, function (res) {
+    // The last SoundFont part may already be on disk (an interrupted join).
+    if (e.have) { job.got += e.n; job.i++; if (e.join && !join(env, e.join)) { finish('Cannot join ' + job.file); return; } onChange(job); next(); return; }
+    var opt = { binary: true };
+    if (e.range) opt.headers = { Range: 'bytes=' + e.range[0] + '-' + e.range[1] };
+    env.http(e.abs ? e.u : url(e.u), opt, function (res) {
       if (job.cancelled) return;
-      if (!res || isNetError(res) || res.status !== 200 || !res.bytes) {
-        finish(netErrorText(res, env) + ' (' + job.file + ')');
+      if (!res || isNetError(res) || res.status !== (e.range ? 206 : 200) || !res.bytes) {
+        finish(netErrorText(res, env) + ' (' + job.file + (res && res.status ? ' HTTP ' + res.status : '') + ')');
         return;
       }
       if (!sizeOk(e.dst, res.bytes.length, e.n)) { finish('Wrong size for ' + job.file); return; }
       if (env.fs.writeBytes(e.dst, res.bytes) !== res.bytes.length) { finish('Cannot write ' + e.dst); return; }
+      if (e.sha && !e.join) shaPart(e.sha, e.part, res.bytes, false);
       job.got += res.bytes.length;
       if (e.join && !join(env, e.join)) { finish('Cannot join ' + job.file); return; }
       job.i++;
@@ -195,6 +303,8 @@ function dlls(a) {
 module.exports = {
   catalog: Catalog, app: app, apps: Catalog.apps, installed: installed, plan: plan,
   download: download, fileReader: fileReader, dlls: dlls, localOf: localOf,
+  soundfontReady: soundfontReady, wantsSoundfont: wantsSoundfont, fetchSoundfont: fetchSoundfont,
+  soundfontPath: function () { return VIBE_DATA + '/' + SOUNDFONT.p; }, sha256: sha256,
   iconPath: function (a) { return DIR + '/icons/' + a.id + '.png'; },
   iconUrl: function (a) { return a.icon ? url(a.icon) : null; },
 };

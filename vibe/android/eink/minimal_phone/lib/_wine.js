@@ -832,15 +832,45 @@ function create(opts) {
   };
 
   // mciSendString: the web's device table (lib/host-audio.js
-  // _mciStringCommand) without playback. "open" always makes a device under
-  // its alias, play/stop/close succeed, "status" answers stopped/0. Half-Life's
-  // launcher opens its intro AVI this way and stops with "Could not open MCI
-  // file for playback" when open fails.
+  // _mciStringCommand). A sequencer (type sequencer, "sequencer!file", or a
+  // .mid / .midi / .rmi element) plays through lib/_wine_midi.js when the
+  // host has a synth; every other device opens under its alias without
+  // playback, play/stop/close succeed and "status" answers stopped/0.
+  // Half-Life's launcher opens its intro AVI this way and stops with "Could
+  // not open MCI file for playback" when open fails.
   var mci = { next: 1, devices: {}, aliases: {} };
   function mciTokens(cmd) {
     var out = [], re = /"([^"]*)"|(\S+)/g, m;
     while ((m = re.exec(cmd))) out.push(m[1] != null ? m[1] : m[2]);
     return out;
+  }
+  // The web's _mciSplitCompound + extension rule: -> {type, element}.
+  var MCI_COMPOUND = { sequencer: 1, waveaudio: 1, waveformaudio: 1, cdaudio: 1, avivideo: 1 };
+  function mciElement(type, element) {
+    var bang = element.indexOf('!');
+    if (bang > 0 && MCI_COMPOUND[element.slice(0, bang).toLowerCase()] && element.length > bang + 1)
+      return { type: type || element.slice(0, bang).toLowerCase(), element: element.slice(bang + 1) };
+    if (!type && /\.(mid|midi|rmi)$/i.test(element)) type = 'sequencer';
+    return { type: type, element: element };
+  }
+  // A sequencer device: the file from the guest's view, parsed by the synth.
+  function mciSeq(el) {
+    var A = self.audio && self.audio.midi;
+    if (!A || el.type !== 'sequencer') return null;
+    var f = el.element ? lookupFile(el.element) : null;
+    return A.seqOpen(f && f.bytes, el.element);
+  }
+  function mciDrop(id) {
+    var dev = mci.devices[id];
+    if (dev && dev.seq) self.audio.midi.seqClose(dev.seq);
+    for (var a in mci.aliases) if (mci.aliases[a] === id) delete mci.aliases[a];
+    delete mci.devices[id];
+  }
+  function mciRet(retWA, retLen, v) {
+    if (!retWA || !retLen) return;
+    var m = mem(), n = Math.min(v.length, (retLen >>> 0) - 1);
+    for (var i = 0; i < n; i++) m[(retWA >>> 0) + i] = v.charCodeAt(i);
+    m[(retWA >>> 0) + n] = 0;
   }
   imports.mci_string = function (cmdWA, retWA, retLen) {
     var cmd = cmdWA ? readStr(cmdWA, 512).trim() : '';
@@ -849,33 +879,49 @@ function create(opts) {
     function after(name) { var i = lower.indexOf(name); return i >= 0 && i + 1 < t.length ? t[i + 1] : ''; }
     if (verb === 'open') {
       if (lower[1] === 'cdaudio' || after('type').toLowerCase() === 'cdaudio') return 0x114;  // MCIERR_DEVICE_NOT_READY
+      var type = after('type').toLowerCase(), named = lower[1] === 'sequencer' || lower[1] === 'waveaudio';
+      if (!type && named) type = lower[1];
+      var el = mciElement(type, named || lower[1] === 'type' || lower[1] === 'alias' ? '' : t[1] || '');
       var id = mci.next++;
-      mci.devices[id] = { element: t[1] || '' };
+      mci.devices[id] = { element: el.element, type: el.type, seq: mciSeq(el) };
       mci.aliases[(after('alias') || String(id)).toLowerCase()] = id;
       return 0;
     }
-    var name = (t[1] || '').toLowerCase(), dev = mci.aliases[name] || (Number(name) >>> 0);
-    if (!mci.devices[dev]) return 0x106;   // MCIERR_INVALID_DEVICE_ID
-    if (verb === 'close') {
-      for (var a in mci.aliases) if (mci.aliases[a] === dev) delete mci.aliases[a];
-      delete mci.devices[dev];
-    } else if (verb === 'status' && retWA && retLen) {
-      var v = lower.indexOf('mode') >= 0 ? 'stopped' : lower.indexOf('tracks') >= 0 ? '1' : '0', m = mem();
-      var n = Math.min(v.length, (retLen >>> 0) - 1);
-      for (var i = 0; i < n; i++) m[(retWA >>> 0) + i] = v.charCodeAt(i);
-      m[(retWA >>> 0) + n] = 0;
-    }
+    var name = (t[1] || '').toLowerCase();
+    if (verb === 'close' && name === 'all') { for (var k in mci.devices) if (!mci.devices[k].cmd) mciDrop(+k); return 0; }
+    var dev = mci.aliases[name] || (Number(name) >>> 0), d = mci.devices[dev];
+    if (!d) return 0x106;   // MCIERR_INVALID_DEVICE_ID
+    if (verb === 'close') mciDrop(dev);
+    else if (d.seq) {
+      var r = self.audio.midi.seqString(d.seq, t, lower, dev);
+      if (r.ret != null) mciRet(retWA, retLen, r.ret);
+      return r.err;
+    } else if (verb === 'status') mciRet(retWA, retLen, lower.indexOf('mode') >= 0 ? 'stopped' : lower.indexOf('tracks') >= 0 ? '1' : '0');
     return 0;
   };
   // The mciSendCommand side of the same table: MCI_OPEN makes a device (its
-  // id is the answer, 0 = failure), MCI_GETDEVCAPS answers like the web,
-  // everything else succeeds without playing.
+  // id is the answer, 0 = failure), MCI_GETDEVCAPS answers like the web, a
+  // sequencer plays, everything else succeeds without playing. The guest
+  // hands the program the lowest free slot of its own table (1..15) for each
+  // device opened this way; the same slot is kept here, because it is the
+  // device id MM_MCINOTIFY carries.
+  function mciSlot() {
+    var used = {};
+    for (var k in mci.devices) if (mci.devices[k].cmd) used[mci.devices[k].slot] = 1;
+    for (var s = 1; s < 16; s++) if (!used[s]) return s;
+    return 0;
+  }
   function mciOpen(typeWA, elemWA, flags, wide) {
     var rd = function (wa) { return wide ? guestPath(wa, 1) : readStr(wa, 260); };
     var type = (flags & 0x1000) === 0 && typeWA ? rd(typeWA).toLowerCase() : String(typeWA >>> 0);
     if (type === 'cdaudio' || type === '516') return 0;
+    if ((flags & 0x1000) && ((typeWA >>> 0) & 0xFFFF) === 523) type = 'sequencer';   // MCI_DEVTYPE_SEQUENCER
+    var element = elemWA ? rd(elemWA) : '';
+    // A file name in the type field (no element): the web's rule.
+    if (!element && /\.(mid|midi|rmi|wav)$/i.test(type)) { element = type; type = ''; }
+    var el = mciElement(/^\d+$/.test(type) ? '' : type, element);
     var id = mci.next++;
-    mci.devices[id] = { element: elemWA ? rd(elemWA) : '', type: type };
+    mci.devices[id] = { element: el.element, type: el.type || type, cmd: true, slot: mciSlot(), seq: mciSeq(el) };
     mci.aliases[String(id)] = id;
     return id;
   }
@@ -883,17 +929,17 @@ function create(opts) {
   imports.mci_open_w = function (typeWA, elemWA, flags) { return mciOpen(typeWA, elemWA, flags, true); };
   imports.mci_command = function (id, command, flags, paramsWA) {
     var dev = mci.devices[id >>> 0];
+    command >>>= 0;
     if (!dev) return 0x101;   // MCIERR_INVALID_DEVICE_ID
-    if ((command >>> 0) === 0x080B && paramsWA) {   // MCI_GETDEVCAPS
+    if (command === 0x080B && paramsWA) {   // MCI_GETDEVCAPS
       mem();
       var item = self.dv.getUint32((paramsWA >>> 0) + 8, true);
-      var v = item === 2 || item === 5 || item === 6 || item === 8 ? 1 : item === 4 ? 0x20A : 0;
+      var v = item === 2 || item === 5 || item === 6 || item === 8 ? 1 : item === 4 ? (dev.seq ? 0x20B : 0x20A) : 0;
       self.dv.setUint32((paramsWA >>> 0) + 4, v, true);
+      return 0;
     }
-    if ((command >>> 0) === 0x0804) {   // MCI_CLOSE
-      for (var a in mci.aliases) if (mci.aliases[a] === (id >>> 0)) delete mci.aliases[a];
-      delete mci.devices[id >>> 0];
-    }
+    if (command === 0x0804) { mciDrop(id >>> 0); return 0; }   // MCI_CLOSE
+    if (dev.seq) return self.audio.midi.seqCommand(dev.seq, command, flags >>> 0, paramsWA >>> 0, dev.slot || (id >>> 0));
     return 0;
   };
   imports.mci_get_device_id = function (nameWA) {
@@ -1679,6 +1725,11 @@ function create(opts) {
   self.audio = WineAudio.create({
     mem: mem, exports: function () { return self.exports; }, native: N,
     out: opts.audioOut || null, capture: opts.audioCapture || 0, log: log,
+    // MIDI: opts.midi is env.midi (absent: midiOutGetNumDevs stays 0),
+    // opts.soundfont() the SoundFont's absolute path or null while it is not
+    // fetched, opts.onMidiWant() asks the app to fetch it.
+    midi: opts.audioOff ? null : opts.midi || null, soundfont: opts.soundfont, onMidiWant: opts.onMidiWant,
+    threaded: function () { return !!self.threaded; },
   });
   // opts.audioOff: leave voice_* / wave_out_* as the logging stubs (A/B).
   if (!opts.audioOff) Object.keys(self.audio.imports).forEach(function (k) { imports[k] = self.audio.imports[k]; });
@@ -2168,6 +2219,7 @@ function create(opts) {
       if (N && N.sends) N.sends();
       self.audio.pump();
       if (N && N.fireWaveCallbacks) N.fireWaveCallbacks();
+      if (self.audio.midi) self.audio.midi.fireCallbacks();
       var y0 = e.get_yield_reason() >>> 0;
       if (opts.verbose && self.inputQ.length) log('[wine] run: yield=' + y0 + ' input=' + self.inputQ.length);
       if (y0 === 7 && !messageWaitResume(e)) { self.idle = true; break; }

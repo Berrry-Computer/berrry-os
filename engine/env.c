@@ -403,6 +403,8 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, caps, "appGl",
                       JS_NewBool(ctx, host->app_gl_ready && host->app_gl_ready(r) ? 1 : 0));
     JS_SetPropertyStr(ctx, caps, "haptics", JS_NewBool(ctx, 0));
+    /* env.midi (midi.c): built into the engine, so every host has it. */
+    JS_SetPropertyStr(ctx, caps, "midiSynth", JS_NewBool(ctx, 1));
     /* Handing off to other apps: a host sets these true when it can. */
     JS_SetPropertyStr(ctx, caps, "share", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, caps, "openUrl", JS_NewBool(ctx, 0));
@@ -498,6 +500,8 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     if (host->env_layers) install_env_layers(ctx, r, env);
     // env.layer: cached page rasters, on every host (plain drawing underneath).
     install_env_layer(ctx, r, env);
+    // env.midi: the General MIDI synth (midi.c), on every host.
+    install_env_midi(ctx, env);
 
     /* env.jni / env.web exist only under --fakes. Left undefined otherwise, on
      * purpose: a widget that reaches for a content provider on a host that has
