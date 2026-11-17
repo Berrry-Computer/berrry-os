@@ -894,17 +894,25 @@ SCENARIOS.mouse = function* () {
     check('kbd.toggle', !kbd0 && kOn && kOff, 'off at launch, the toggle turns it on and off');
     tapId('wine_kbd'); yield 16;
     // The close chip (the web's #page-fullscreen-exit): top right, a target
-    // of at least 44 pt, and a tap closes the program.
-    var chip = zoneById('wine_close'), u = env.scale || 1;
-    check('close.chip.zone', !!chip && chip.w >= 44 * u && chip.x + chip.w > env.w - 40 * u && chip.y < 100 * u,
+    // of at least 44 pt, and a tap closes the program. A phone-sized screen
+    // (layout().phone: 600x800, the A142) has no chip by design: the web's
+    // single-app rule, the program under a Back header (docs/berrry-wine.md),
+    // so there the header's Back is the way out and must do the same job.
+    var phone = app._test.layout(env).phone;
+    var chip = zoneById('wine_close'), u = env.scale || 1, back = zoneById('back_btn');
+    if (phone) check('close.chip.zone', !chip && !!back && back.y < 100 * u,
+      chip ? 'chip on a phone at ' + chip.x + ',' + chip.y : back ? 'phone: no chip, Back ' + back.w + 'x' + back.h + ' at ' + back.x + ',' + back.y : 'phone: no Back');
+    else check('close.chip.zone', !!chip && chip.w >= 44 * u && chip.x + chip.w > env.w - 40 * u && chip.y < 100 * u,
       chip ? 'chip ' + chip.w + 'x' + chip.h + ' at ' + chip.x + ',' + chip.y : 'no chip');
     var t0 = Date.now();
-    tapId('wine_close');
+    tapId(phone ? 'back_btn' : 'wine_close');
     for (var k = 0; k < 120 && guest(); k++) yield 100;
     check('close.chip', !guest() && !U.kbd, guest() ? 'still running' : 'closed in ' + (Date.now() - t0) + 'ms, keyboard off');
     if (yield* launch('moorhuhn')) {
-      check('kbd.relaunch', !U.kbd && !zoneById('wine_close') === !(guest().view && guest().view.exclusive),
-        'keyboard off on relaunch');
+      // The chip comes back with the full-screen picture (never on a phone).
+      var ex2 = !!(guest().view && guest().view.exclusive) && !phone;
+      check('kbd.relaunch', !U.kbd && !!zoneById('wine_close') === ex2,
+        (U.kbd ? 'keyboard on' : 'keyboard off') + ' on relaunch, chip ' + (zoneById('wine_close') ? 'shown' : 'none'));
     }
     yield* closeAny();
   }
