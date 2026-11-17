@@ -396,7 +396,8 @@ stream v2, and the GL retire; `tools/wine/wine-assembly.lock`). What it does her
   `wine_gl_call` in `engine/wine/wine_env.c` says "WAT owns, GPU stream on"
   (0x57470007), in C on any thread. Quake 3 and Hexen II reach their menus.
   Without an executor (Kindle, `BERRRY_GPS=0`) it answers "off" (0x57470003)
-  and the guest's software rasteriser draws into the DIB (not yet checked).
+  and the guest's software rasteriser draws into the DIB (Quake 3 and Hexen II
+  reach their menus that way on the Mac host).
 - **D3D9**: upstream lowers it onto the ring too, but its shader validator
   (`gpu_gl_call` 0x30000) is still host JS; we decline it (0).
 - **COMCTL32**: the guest's common controls are WAT only since a6e88fb7d; the
@@ -471,9 +472,13 @@ Files:
   PRESENT on the GPU. The last two took NFS II SE on the A142's Mali from
   1.5 to 7.5 presents/s: it creates, uploads (6 kB) and releases ~500
   textures a frame, and an upload into a just-zeroed texture cost 2 ms. Caps: STENCIL, VS_IR (>= 258 vertex uniform
-  vectors). Not advertised: LOGIC_OP (destination-reading ops fail
+  vectors), BORDER_LINEAR (a BORDER axis with linear filtering is filtered
+  in the shader from NEAREST fetches, as upstream's WebGL executor; without
+  it software GL declines every GL_CLAMP + GL_LINEAR draw, reason 10, and
+  Quake 3 / Hexen II drew every frame in the guest's rasterizer: "0
+  draws/present"). Not advertised: LOGIC_OP (destination-reading ops fail
   UNSUPPORTED; the translator can do them in-shader from a dst copy on unit
-  9, not wired yet), OCCLUSION, BORDER_LINEAR, MIRRORONCE. COPY is
+  9, not wired yet), OCCLUSION, MIRRORONCE. COPY is
   UNSUPPORTED, as upstream's.
 - `gps_ir_glsl.c/.h`: shader IR -> GLSL ES 3.00 / 330 core (its own tests:
   `tools/wine/test-gps-ir.sh`).

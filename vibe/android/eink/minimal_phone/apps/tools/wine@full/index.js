@@ -1244,9 +1244,26 @@ function account(env, t0) {
       var gpsRate = (dpres * 1000 / span).toFixed(1), gpsDpp = dpres ? Math.round(ddraw / dpres) : 0;
       // Right after ms=: the zone id is cut at 128 chars, and the audio part runs long.
       p.stat = p.stat.replace(/^(wine_stat:fps=\S+ ms=\S+)/, '$1 gps=' + gpsRate + '/' + gpsDpp + '/e' + gst.errors);
+      // The GL thread's side for a device test (its own zone, stats=1):
+      // busy % / SYNC wait %, guest ms per slice, top GL ops count/ms.
+      p.gpsZone = 'wine_gps:busy=' + Math.round(gbusy) + ' wait=' + Math.round(gwait) + ' run=' + (p.runMs / p.frames).toFixed(1) +
+        ' ' + top.slice(0, 3).map(function (t) { return t[0] + '=' + t[1] + '/' + Math.round(t[2]); }).join(' ');
       line += ' gps presents/s=' + gpsRate + ' draws/present=' + gpsDpp + ' errors=' + gst.errors +
         ' timeouts=' + gst.timeouts + ' gl-busy=' + Math.round(gbusy) + '% sync-wait=' + Math.round(gwait) + '% syncs=' + gst.syncKicks + ' top: ' + gtop + ' kB/upload=' + gupKb +
         ' [' + gst.backend + ']' + (gst.error ? ' error: ' + gst.error : '');
+      // Software GL on the stream (upstream 09a8gt-gl-gps.wat, gl_gps_stat):
+      // frames drawn on the GPU / in the guest's rasterizer (a decline sends
+      // a frame to software), and the last decline reason seen this span.
+      var ge = guest.exports;
+      if (ge && ge.gl_gps_stat && ge.gl_gps_active && ge.gl_gps_active()) {
+        var gf = ge.gl_gps_stat(10) >>> 0, sf = ge.gl_gps_stat(11) >>> 0, why = '';
+        for (var r = 1; r < 32; r++) if ((ge.gl_gps_stat(16 + r) >>> 0) > ((p.glWhy || [])[r] || 0)) why += (why ? ',' : '') + r;
+        p.glWhy = []; for (r = 1; r < 32; r++) p.glWhy[r] = ge.gl_gps_stat(16 + r) >>> 0;
+        var gfs = (gf - (p.glGpu | 0)) + '/' + (sf - (p.glSw | 0));
+        line += ' gl frames gpu/sw=' + gfs + (why ? ' declines=' + why : '');
+        p.gpsZone += ' gl=' + gfs + (why ? ' d=' + why : '');
+        p.glGpu = gf; p.glSw = sf;
+      }
     }
     if (guest && guest.importCounts) {
       var ic = guest.importCounts, top = Object.keys(ic).sort(function (x, y) { return ic[y] - ic[x]; }).slice(0, 12);
@@ -1456,6 +1473,7 @@ module.exports = {
       if (guest.prof && env.params && env.params.stats) {
         env.hitZone(1, 0, 1, 1, ('wine_jsprof:' + guest.prof.summary() + ' st=' + (guest.stalls | 0)).slice(0, 127));
       }
+      if (guest.perf.gpsZone && env.params && env.params.stats) env.hitZone(2, 0, 1, 1, guest.perf.gpsZone.slice(0, 127));
       var mw = guest.mainWindow();
       if (single && mw && mw.minimized) {
         // No taskbar on a phone: the minimised program waits behind a button.

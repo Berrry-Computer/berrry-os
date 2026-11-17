@@ -7,9 +7,10 @@
  * worker, gps_service.c): never main, never the JS thread. Without GL headers
  * (Kindle) it compiles to a stub and gps_gles_available() is 0.
  *
- * Caps: VS_IR (when the context has the uniforms), STENCIL. Not LOGIC_OP
- * (destination-reading ops fail UNSUPPORTED; CLEAR/SET/COPY_INVERTED/INVERT/
- * NOOP work), not OCCLUSION, not BORDER_LINEAR, not MIRRORONCE. COPY is
+ * Caps: VS_IR (when the context has the uniforms), STENCIL, BORDER_LINEAR
+ * (filtered in the shader). Not LOGIC_OP (destination-reading ops fail
+ * UNSUPPORTED; CLEAR/SET/COPY_INVERTED/INVERT/NOOP work), not OCCLUSION,
+ * not MIRRORONCE. COPY is
  * UNSUPPORTED as upstream's.
  *
  * PRESENT reads the presented rect back (gamma applied on the GPU when the

@@ -26,6 +26,7 @@ typedef struct Device {
     int backend_tried;
     int queued;
     uint64_t want, done;
+    GpsStats seen;                /* the exec's counters at the last drain */
 } Device;
 
 typedef struct {
@@ -166,13 +167,21 @@ void gps_service_stats(GpsServiceStats* out) {
 
 /* ---- drains ---- */
 
+/* The exec's counters are per device and start over with each one (a
+ * program that closes its context and opens another, two at once): add what
+ * this device ran since its last drain, so the totals only grow. */
 static void note_stats(Device* d, int n) {
     const GpsStats* s = gps_exec_stats(d->exec);
+    GpsStats* o = &d->seen;
     g_st.drains++;
-    g_st.records = s->records;
-    g_st.draws = s->draws;
-    g_st.upload_bytes = s->upload_bytes;
-    for (int i = 0; i < GPS_STATS_OPS && i < GPS_OP_COUNT; i++) { g_st.counts[i] = s->counts[i]; g_st.op_us[i] = s->op_us[i]; }
+    g_st.records += s->records - o->records;
+    g_st.draws += s->draws - o->draws;
+    g_st.upload_bytes += s->upload_bytes - o->upload_bytes;
+    for (int i = 0; i < GPS_STATS_OPS && i < GPS_OP_COUNT; i++) {
+        g_st.counts[i] += s->counts[i] - o->counts[i];
+        g_st.op_us[i] += s->op_us[i] - o->op_us[i];
+    }
+    *o = *s;
     if (n < 0) {
         g_st.errors++;
         snprintf(g_st.error, sizeof g_st.error, "%s", gps_exec_error(d->exec));

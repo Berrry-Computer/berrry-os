@@ -281,7 +281,12 @@ GpsGles* gps_gles_new(void) {
     int vary = geti(GL_MAX_VARYING_COMPONENTS) / 4;
     int attrs = geti(GL_MAX_VERTEX_ATTRIBS);
     while (glGetError() != GL_NO_ERROR) {}
-    g->caps.flags = GPS_CAP_STENCIL | (vuni >= 258 && vary >= 11 && attrs >= 16 ? GPS_CAP_VS_IR : 0);
+    /* BORDER_LINEAR: a BORDER axis with linear filtering is filtered in the
+     * shader from NEAREST fetches (gps_ir_glsl.c tex_filtered, the variant's
+     * filt_* slots), as upstream's WebGL executor does. Without it software
+     * GL declines every GL_CLAMP + GL_LINEAR draw (reason 10) and Quake 3 /
+     * Hexen II drew nearly every frame in the guest's rasterizer. */
+    g->caps.flags = GPS_CAP_STENCIL | GPS_CAP_BORDER_LINEAR | (vuni >= 258 && vary >= 11 && attrs >= 16 ? GPS_CAP_VS_IR : 0);
     g->caps.max_texture = (uint32_t)geti(GL_MAX_TEXTURE_SIZE);
     g->caps.max_samplers = units >= GPS_GLSL_DST_UNIT + 1 ? MAX_SLOTS : (uint32_t)(units > 4 ? units - 2 : 2);
     g->caps.max_aniso = 1;

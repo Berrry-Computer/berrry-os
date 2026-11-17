@@ -1621,8 +1621,10 @@ function gpuLit() {
 SCENARIOS.gpu = function* () {
   var st0 = gpsStats(), sd = T.env.params && T.env.params.shotDir;
   if (!st0 || st0.backend === 'none') { check('gpu', true, 'skipped: no GPU executor on this host (' + (st0 ? st0.backend : 'no env.wine.gpsStats') + ')'); return; }
-  for (var i = 0; i < GPU_APPS.length; i++) {
-    var id = GPU_APPS[i], name = 'gpu.' + id;
+  // gpuApps=a,b narrows the list (a Mac A/B of one program).
+  var apps = T.env.params && T.env.params.gpuApps ? String(T.env.params.gpuApps).split(',') : GPU_APPS;
+  for (var i = 0; i < apps.length; i++) {
+    var id = apps[i], name = 'gpu.' + id;
     var exe = /\./.test(id);
     if (exe ? !T.env.fs.stat('wine/' + id) : !installedApp(id)) { check(name, true, 'skipped: not ' + (exe ? 'staged' : 'fetched')); continue; }
     var a = gpsStats();
@@ -1633,7 +1635,10 @@ SCENARIOS.gpu = function* () {
       var s = gpsStats();
       if (s.presents > a.presents || (exe && s.draws > a.draws)) { first = true; break; }
       if (s.errors > a.errors) break;
-      if (t && t % 5000 === 0) key('Enter', '\r');
+      // Not Quake 3: it boots to its menu without a key, and an Enter that
+      // lands while it is still loading (a slow, loaded host: 20-30 s to the
+      // first PRESENT) makes the guest trap ("Unreachable") or exit.
+      if (!/quake3/.test(id) && t && t % 5000 === 0) key('Enter', '\r');
       yield 500;
     }
     var s1 = gpsStats();
@@ -1648,10 +1653,26 @@ SCENARIOS.gpu = function* () {
     var m0 = gpsStats(), w0 = Date.now();
     yield 8000;
     var m1 = gpsStats(), sec = (Date.now() - w0) / 1000, pres = m1.presents - m0.presents;
+    var ge = guest() && guest().exports;
+    if (ge && ge.gl_gps_stat) {
+      var gs = [];
+      for (var si = 0; si < 80; si++) { var sv = ge.gl_gps_stat(si) >>> 0; if (sv) gs.push(si + '=' + sv); }
+      T.env.log('[winetest] gl_gps_stat ' + id + ': ' + gs.join(' ') + ' ops ' + JSON.stringify(m1.ops));
+    }
     var fps = pres / sec, dpp = pres ? (m1.draws - m0.draws) / pres : 0;
     // A D3DIM frame is in the program's DirectDraw surface: the window.
     var lit = exe ? litShare(mainWin()) : gpuLit(), dps = (m1.draws - m0.draws) / sec;
     if (sd) savePpm(sd + '/gpu-' + id.toLowerCase() + '.ppm');
+    // The executor's own picture too (compose() is the GDI side only).
+    var gfr = sd && T.env.wine.gpsFrames ? T.env.wine.gpsFrames() : [];
+    for (var fi = 0; fi < gfr.length; fi++) {
+      var fw = gfr[fi].w, fh = gfr[fi].h, px = new Uint8Array(fw * fh * 4);
+      if (!T.env.wine.gpsBlit(px, fw, fh, gfr[fi].surface, 0, 0)) continue;
+      var hd = 'P6\n' + fw + ' ' + fh + '\n255\n', po = new Uint8Array(hd.length + fw * fh * 3);
+      for (var hi = 0; hi < hd.length; hi++) po[hi] = hd.charCodeAt(hi);
+      for (var q = 0, o = hd.length; q < fw * fh; q++) { po[o++] = px[q * 4]; po[o++] = px[q * 4 + 1]; po[o++] = px[q * 4 + 2]; }
+      T.env.fs.writeBytes(sd + '/gpuframe-' + id.toLowerCase() + '-' + fi + '.ppm', po);
+    }
     var errs = m1.errors - a.errors;
     check(name, errs === 0 && (exe ? dps > 0 : pres > 0) && lit > 0.05,
       'first ' + (exe ? 'draw' : 'PRESENT') + ' after ' + (tFirst / 1000).toFixed(1) + ' s, ' +

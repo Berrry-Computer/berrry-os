@@ -435,7 +435,9 @@ final class WineControlsTests: XCTestCase {
     // Every 2 s for `seconds`: the app's stat zone (wine_stat:fps=.. audio=..).
     private func sample(_ app: XCUIApplication, _ tag: String, seconds: Double) {
         let stat = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'wine_stat:'"))
-        var last = ""
+        // GPU programs: the GL thread's zone (busy/wait %, guest ms, top ops).
+        let gps = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'wine_gps:'"))
+        var last = "", lastGps = ""
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
             Thread.sleep(forTimeInterval: 2)
@@ -445,6 +447,12 @@ final class WineControlsTests: XCTestCase {
                 let line = tag + " " + last
                 statLines.append(line)
                 print("[audio] " + line)
+            }
+            let g = gps.firstMatch
+            if g.exists, g.identifier != lastGps {
+                lastGps = g.identifier
+                statLines.append(tag + " " + lastGps)
+                print("[gps] " + tag + " " + lastGps)
             }
         }
     }
