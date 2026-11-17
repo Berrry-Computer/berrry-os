@@ -759,9 +759,11 @@ final class WineControlsTests: XCTestCase {
         sleep(10); attach("diablo loaded later")
     }
 
+    // Every catalog program but screensavers, which open no window by design
+    // (a box says they need the web's WAT module; winetest's catalog checks it).
     func testSweepEveryCatalogApp() {
         let all = """
-        screensavers notepad calc mspaint98 wordpad regedit taskman sndrec32_98 freecell sol cruel golf \
+        notepad calc mspaint98 wordpad regedit taskman sndrec32_98 freecell sol cruel golf \
         pegged snake wep16_rodent wep16_jezzball taipei tictac reversi winmine_wep ski32 pinball spider \
         marbles bricks empipe funtris peaks pyramid fourstones cwordzap qblackjack dxball blobby_volley \
         winamp starcraft_shareware diablo_shareware heroes2_demo rct quake2_demo quake3_demo \
