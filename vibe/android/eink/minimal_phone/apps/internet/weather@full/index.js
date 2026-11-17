@@ -1,24 +1,26 @@
 // --- Weather data helpers ---
 // Cities: just "My Location" on first run (where the host can locate itself),
 // otherwise an empty list with an Add city prompt. No hardcoded home cities.
-var _inflight = {};
+// Keyed by object, not index: every instance of this widget (the home
+// singleton, a copy embedded in modal_host) shares these module vars.
+var _inflight = new WeakMap();  // city object -> true while its fetch runs
 
 // Process-scoped (NOT persisted): re-detect the current location on every app
 // launch / hot reload. Persisting this in env.state froze "My Location" on the
 // first-ever (often IP) fix and never refreshed when the device moved.
-var _locDetected = false;
+var _locDetected = new WeakMap();  // state object -> true once detection started
 
-function fetchForCity(env, idx) {
-  var s = env.state;
+function fetchForCity(env, idx, st) {
+  var s = st || env.state;
   var c = s.cities[idx];
-  if (!c || _inflight[idx]) return;
+  if (!c || _inflight.get(c)) return;
   if (c.lat == null || c.lon == null) return;  // My Location before its first fix
   var now = Date.now();
   if (c.lastFetch && now - c.lastFetch < 600000 && c.current && c.unit === 'C' && c.current.feels != null && c.hourly && c.hourly.length >= HOURS && c.sun) return;
   // Host says there is no network: show the offline line instead of firing a
   // request that can only fail.
   if (netUnavailable(env)) { c.error = NET_OFFLINE_MSG; c.errorDetail = null; return; }
-  _inflight[idx] = true;
+  _inflight.set(c, true);
   // Remember the coords this request is for. "My Location" can be re-homed by an
   // async GPS fix while a fetch (started with the previous/default coords) is
   // still in flight; without this guard that stale response lands on the new
@@ -32,7 +34,7 @@ function fetchForCity(env, idx) {
     + '&temperature_unit=celsius&wind_speed_unit=kmh'
     + '&timezone=auto&forecast_days=7';
   env.http(url, {}, function(res) {
-    _inflight[idx] = false;
+    _inflight.delete(c);
     // Coords changed under us (re-homed mid-flight): discard, leave state clean
     // (current/lastFetch untouched from the reset) so the next render refetches.
     if (c.lat !== fetchLat || c.lon !== fetchLon) return;
@@ -103,8 +105,12 @@ function fetchForCity(env, idx) {
   });
 }
 
-function applyLocalFix(env, lat, lon, name) {
-  var c = env.state.cities[0];
+// st, not env.state: this lands from an async GPS/JNI callback, and env is one
+// object whose .state is swapped per instance only while that instance runs,
+// so env.state there is whichever widget rendered last (a modal_host copy of
+// weather then never got its fix and sat on "Finding your location...").
+function applyLocalFix(env, st, lat, lon, name) {
+  var c = st.cities[0];
   if (!c || !c.isLocal) return;
   c.error = null;
   c.errorDetail = null;
@@ -114,7 +120,7 @@ function applyLocalFix(env, lat, lon, name) {
   c.lastFetch = 0;
   c.current = null;
   c.daily = null;
-  fetchForCity(env, 0);
+  fetchForCity(env, 0, st);
 }
 
 // Prefer the device's real GPS fix (shared location provider — the same path the
@@ -122,12 +128,13 @@ function applyLocalFix(env, lat, lon, name) {
 // fix is available. GPS coords are accurate; the city label is best-effort from
 // ip-api (Open-Meteo geocoding has no reverse lookup).
 function detectLocation(env) {
-  if (_locDetected) return;
-  _locDetected = true;
+  var st = env.state;
+  if (_locDetected.get(st)) return;
+  _locDetected.set(st, true);
 
   // Nothing worked: say so on the My Location page (it offers Add city).
   function noFix(res) {
-    var c = env.state.cities[0];
+    var c = st.cities[0];
     if (!c || !c.isLocal || c.lat != null) return;
     c.error = res && isNetError(res) ? netErrorText(res, env) : 'Could not find your location';
     c.errorDetail = res ? netErrorDetail(res) : null;
@@ -137,7 +144,7 @@ function detectLocation(env) {
     if (netUnavailable(env)) { noFix(null); return; }
     env.http('http://ip-api.com/json/?fields=city,lat,lon', {}, function(res) {
       if (res.json && res.json.lat && res.json.lon) {
-        applyLocalFix(env, res.json.lat, res.json.lon, res.json.city || 'My Location');
+        applyLocalFix(env, st, res.json.lat, res.json.lon, res.json.city || 'My Location');
       } else {
         noFix(res);
       }
@@ -151,7 +158,7 @@ function detectLocation(env) {
     var url = 'https://nominatim.openstreetmap.org/reverse?lat=' + lat + '&lon=' + lon
       + '&format=json&zoom=12&addressdetails=1';
     env.http(url, { headers: { 'User-Agent': 'vibe-os-weather/1.0' } }, function(res) {
-      var c = env.state.cities[0];
+      var c = st.cities[0];
       if (!res.json || !c || !c.isLocal) return;
       var a = res.json.address || {};
       var name = a.city || a.town || a.village || a.municipality || a.suburb
@@ -170,7 +177,7 @@ function detectLocation(env) {
   Promise.resolve(prov.get(env)).then(function(r) {
     if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
       gotLastKnown = true;
-      applyLocalFix(env, r.lat, r.lng, null);
+      applyLocalFix(env, st, r.lat, r.lng, null);
       labelFromCoords(r.lat, r.lng);
     }
   }, function() {});
@@ -178,7 +185,7 @@ function detectLocation(env) {
   if (prov.getFresh) {
     Promise.resolve(prov.getFresh(env)).then(function(r) {
       if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
-        applyLocalFix(env, r.lat, r.lng, null);
+        applyLocalFix(env, st, r.lat, r.lng, null);
         labelFromCoords(r.lat, r.lng);
       } else if (!gotLastKnown) {
         ipFallback();
@@ -785,7 +792,7 @@ module.exports = {
     if (input.key === 'l' || input.hit === 'list_btn') { s.view = 'list'; return true; }
     if (input.key === 'r' || input.hit === 'retry_btn') {
       var cur = s.cities[s.page];
-      if (cur) { cur.lastFetch = 0; cur.error = null; _inflight[s.page] = false; fetchForCity(env, s.page); }
+      if (cur) { cur.lastFetch = 0; cur.error = null; _inflight.delete(cur); fetchForCity(env, s.page); }
       return true;
     }
     var before = s.page;
