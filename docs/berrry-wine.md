@@ -383,7 +383,8 @@ stream v2, and the GL retire; `tools/wine/wine-assembly.lock`). What it does her
 - **Glide 2/3**: on the GPU stream, drawn by the C executor
   (`engine/wine/gps/`) on the host's GL thread. Mac, iOS and Android. The
   new guest has no Glide software path, so on the Kindle (no GL) a Glide
-  open fails.
+  open fails. That is final: Glide games are real-time and get no Kindle
+  support (no software executor port).
 - **Direct3D DX5 immediate mode**: with an executor `_wine.js` turns on
   `d3dim_gpu_enable(1)` + `d3dim_lazy_enable(1)`; frames come back to the
   DirectDraw surface through READBACK. Without one (Kindle) the wasm's
