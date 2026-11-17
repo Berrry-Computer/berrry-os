@@ -2268,7 +2268,9 @@ function create(opts) {
   // emulator's built-in thunks. A single-threaded port of lib/dll-loader.js
   // (loadDll, patchExeImportsLocked, patchDllImportsLocked, dllMainSteps,
   // initCardsDllSteps).
-  var NEVER_FILE = /^(kernel32|user32|gdi32|advapi32|ntdll|shell32|ole32|winmm|ddraw|dsound|dinput|version)(\.dll)?$/i;
+  // comctl32: the guest's common controls are WAT only (wine-assembly
+  // a6e88fb7d); the Win98 file's DllMain thunks to 16-bit COMMCTRL and traps.
+  var NEVER_FILE = /^(kernel32|user32|gdi32|advapi32|ntdll|shell32|ole32|winmm|ddraw|dsound|dinput|version|comctl32)(\.dll)?$/i;
   // Import DLL names of a PE image in a byte array (file offsets via the
   // section table); [] for anything that is not a PE32.
   function peImportNames(b) {
@@ -2305,7 +2307,7 @@ function create(opts) {
       if (seen[nm]) continue;
       // opts.loadable: the web's rule (dll-registry LOADABLE_DLLS: DLL_PATHS
       // plus APP_LOCAL_DLLS); without it, any file but a core system DLL.
-      if (opts.loadable ? opts.loadable.indexOf(nm.toLowerCase()) < 0 : NEVER_FILE.test(nm)) continue;
+      if ((opts.loadable && opts.loadable.indexOf(nm.toLowerCase()) < 0) || NEVER_FILE.test(nm)) continue;
       seen[nm] = true;
       var f = lookupFile(nm);
       if (!f) continue;

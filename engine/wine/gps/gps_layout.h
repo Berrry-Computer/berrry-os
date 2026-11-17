@@ -5,8 +5,8 @@
 #ifndef GPS_LAYOUT_H
 #define GPS_LAYOUT_H
 
-#define GPS_LAYOUT_WASM_SHA256 "737a1d632bebb9b6f01a1b14bd0c812489d2dccf4cdb07d2a5d1caf1c4822f05"
-#define GPS_LAYOUT_SOURCE_SHA256 "9f84e3d8041c0cfe6f5e4e70914a57822b90e9858f8961a4a8f4c97af597a001"
+#define GPS_LAYOUT_WASM_SHA256 "0740cb8c77b4883565dff896c0eb1403277a8fa0d39bfa4c1cd72c56e1028852"
+#define GPS_LAYOUT_SOURCE_SHA256 "9e03bb29093499ebf78c9f7d4f95408c1ce02fa9f8ae96bd10e579fd1a0f0da4"
 
 #define GPS_MAGIC 844320839
 #define GPS_VERSION 2
@@ -30,6 +30,7 @@
 #define GPS_OP_RASTER 12
 #define GPS_OP_BIND 13
 #define GPS_OP_CONSTS 14
+#define GPS_OP_CLIP 15
 #define GPS_OP_DRAW 20
 #define GPS_OP_DRAW_UP 21
 #define GPS_OP_CLEAR 22
@@ -91,12 +92,16 @@
 #define GPS_CAP_OCCLUSION 16
 #define GPS_CAP_BORDER_LINEAR 32
 #define GPS_CAP_MIRRORONCE 64
+#define GPS_CAP_CLIP_PLANES 128
+#define GPS_CAP_WBUFFER 256
+#define GPS_CAP_COPY 512
 #define GPS_CLEAR_COLOR 1
 #define GPS_CLEAR_DEPTH 2
 #define GPS_CLEAR_STENCIL 4
 #define GPS_DEPTH_OFF 0
 #define GPS_DEPTH_Z 1
 #define GPS_DEPTH_W 2
+#define GPS_DEPTH_WBUFFER 3
 #define GPS_FOG_NONE 0
 #define GPS_FOG_VERTEX_ALPHA 1
 #define GPS_FOG_TABLE_W 2
@@ -250,7 +255,8 @@
 #define GPS_O_RASTER_LOGIC_OP 59 /* u8 */
 #define GPS_O_RASTER_Z_BIAS 60 /* f32 */
 #define GPS_O_RASTER_SLOPE_BIAS 64 /* f32 */
-#define GPS_O_RASTER_RESERVED 68 /* i32 x7 */
+#define GPS_O_RASTER_W_FAR 68 /* f32 */
+#define GPS_O_RASTER_RESERVED 72 /* i32 x6 */
 #define GPS_SZ_BIND 4
 #define GPS_O_BIND_COUNT 0 /* i32 */
 #define GPS_SZ_BIND_ENTRY 12
@@ -262,6 +268,9 @@
 #define GPS_O_CONSTS_PAD 1 /* u8 */
 #define GPS_O_CONSTS_FIRST 2 /* u16 */
 #define GPS_O_CONSTS_COUNT 4 /* i32 */
+#define GPS_SZ_CLIP 100
+#define GPS_O_CLIP_MASK 0 /* i32 */
+#define GPS_O_CLIP_PLANES 4 /* f32 x24 */
 #define GPS_SZ_DRAW 44
 #define GPS_O_DRAW_PRIM 0 /* u8 */
 #define GPS_O_DRAW_INDEX_SIZE 1 /* u8 */
@@ -344,6 +353,7 @@ static inline unsigned gps_op_payload(unsigned op) {
   case GPS_OP_RASTER: return 96;
   case GPS_OP_BIND: return 4;
   case GPS_OP_CONSTS: return 8;
+  case GPS_OP_CLIP: return 100;
   case GPS_OP_DRAW: return 44;
   case GPS_OP_DRAW_UP: return 44;
   case GPS_OP_CLEAR: return 32;
@@ -370,6 +380,7 @@ static inline const char* gps_op_name(unsigned op) {
   case GPS_OP_RASTER: return "RASTER";
   case GPS_OP_BIND: return "BIND";
   case GPS_OP_CONSTS: return "CONSTS";
+  case GPS_OP_CLIP: return "CLIP";
   case GPS_OP_DRAW: return "DRAW";
   case GPS_OP_DRAW_UP: return "DRAW_UP";
   case GPS_OP_CLEAR: return "CLEAR";

@@ -323,8 +323,11 @@ static int check_raster(GpsExec* x, const GpsRec* r) {
     int32_t sl = (int32_t)gps_rd32(f, GPS_O_RASTER_SCISSOR_LEFT), st = (int32_t)gps_rd32(f, GPS_O_RASTER_SCISSOR_TOP);
     int32_t sr = (int32_t)gps_rd32(f, GPS_O_RASTER_SCISSOR_RIGHT), sbm = (int32_t)gps_rd32(f, GPS_O_RASTER_SCISSOR_BOTTOM);
     if (sl < 0 || st < 0 || sr < sl || sbm < st) FAIL("null executor: RASTER seq %u: negative or inverted scissor", r->seq);
-    for (int i = 0; i < 7; i++)
-        if (gps_rd32(f, GPS_O_RASTER_RESERVED + 4 * i)) FAIL("null executor: RASTER seq %u: reserved words are not zero", r->seq);
+    /* w_far belongs to depth_mode 3 (the D3D W-buffer), behind GPS_CAP_WBUFFER, which is not advertised. */
+    if (gps_rd32(f, GPS_O_RASTER_W_FAR)) FAIL("null executor: RASTER seq %u: w_far without a W-buffer", r->seq);
+    /* The reserved tail, to the payload's end (its length moves as fields are added). */
+    for (int o = GPS_O_RASTER_RESERVED; o + 4 <= (int)gps_op_payload(GPS_OP_RASTER); o += 4)
+        if (gps_rd32(f, o)) FAIL("null executor: RASTER seq %u: reserved words are not zero", r->seq);
     return 0;
 #undef RF
 #undef R8

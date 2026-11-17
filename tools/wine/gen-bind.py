@@ -88,6 +88,8 @@ NATIVE.update({
     'math_pow': 'return pow(a0, a1);', 'math_pow2': 'return exp2(a0);',
     # GPU stream v2 (engine/wine/gps/gps_service.c): any guest thread, no JS.
     'gpu_stream_kick': 'return wine_gps_kick(h, a0, a1);',
+    # OpenGL's WGL-mode query (engine/wine/wine_env.c): answered in C.
+    'gpu_gl_call': 'return wine_gl_call(h, a0, a1, a2);',
 })
 # Debug output only: dropped on a guest thread rather than a round trip.
 JS_ONLY = {'log'}

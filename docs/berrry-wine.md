@@ -375,8 +375,8 @@ web's harness pins).
 
 ## GL / D3D path
 
-The pin is a local build of upstream cfdb58b61 (past d083ce168, GPU
-stream v2; `tools/wine/wine-assembly.lock`). What it does here:
+The pin is a local build of upstream a6e88fb7d (past d083ce168, GPU
+stream v2, and the GL retire; `tools/wine/wine-assembly.lock`). What it does here:
 
 - **DirectDraw**: surfaces live in guest memory; `_wine.js` presents the
   primary surface through `env.wine.blit`. Works everywhere.
@@ -388,13 +388,19 @@ stream v2; `tools/wine/wine-assembly.lock`). What it does here:
   `d3dim_gpu_enable(1)` + `d3dim_lazy_enable(1)`; frames come back to the
   DirectDraw surface through READBACK. Without one (Kindle) the wasm's
   software rasteriser stays.
-- **OpenGL, D3D9**: not yet. Upstream's GL and D3D9 frontends still have a
-  host-side half in JS (`lib/gl-compat.js` + `gl-command-stream.js` +
-  `gl-render-host.js`, ~4.2k lines: the GL state machine behind
-  `gpu_gl_call` 0x10001, and the D3D9 shader validator behind 0x30000).
-  Only after that half lowers GL onto its api-3 ring can our executor draw
-  it; the executor already accepts api 3/4 rings. Until then Quake 3 shows
-  a blank window and Hexen II "wglCreateContext failed", as before.
+- **OpenGL**: on the GPU stream. The guest owns WGL (contexts, make-current,
+  swap, ReadPixels; upstream src/09a8cw-gl-wgl.wat, the "GL retire" S1-S3)
+  and lowers software GL onto the ring. A host answers one record, the
+  0x10008 mode query that arrives as a `gpu_gl_call` stream flush (0x10001):
+  `wine_gl_call` in `engine/wine/wine_env.c` says "WAT owns, GPU stream on"
+  (0x57470007), in C on any thread. Quake 3 and Hexen II reach their menus.
+  Without an executor (Kindle, `BERRRY_GPS=0`) it answers "off" (0x57470003)
+  and the guest's software rasteriser draws into the DIB (not yet checked).
+- **D3D9**: upstream lowers it onto the ring too, but its shader validator
+  (`gpu_gl_call` 0x30000) is still host JS; we decline it (0).
+- **COMCTL32**: the guest's common controls are WAT only since a6e88fb7d; the
+  Win98 COMCTL32.DLL is never loaded (`NEVER_FILE` in `lib/_wine.js`), even
+  where the site's file list still carries it (NFS3).
 
 ### Upstream moved to GPU stream v2 (Nov 14-16 2026)
 
@@ -945,7 +951,7 @@ scenario):
 | run, close only by the 5 s end | Pinball, Marbles, Blackjack, Blobby Volley, Moorhuhn, SimCity 2000 demo, Winamp, Funtris, Peaks, Pyramid, Four Stones (About box first), Bricks, DX-Ball, NFS2 SE (needs DirectX 5 box) |
 | fail | Task Manager (trap) |
 | start their threads, then stop | NFS2 SE (missing Glide backend), NFS3 (files the demo lacks); see "Guest threads" |
-| reach their OpenGL window, which stays empty (no `gpu_gl_call` backend on any host yet; the web's Node runner looks the same) | Quake 3 demo, Hexen II demo ("wglCreateContext failed" box) |
+| reach their menus on the GPU stream (GL owned by the guest, `gpu` scenario) | Quake 3 demo, Hexen II demo |
 | blocked, with the reason in a box | screensavers (need the web's WAT module) |
 | Win16, in the `games` scenario | Rodent's Revenge (board, F2 new game, arrow keys push blocks); JezzBall is in the catalog (`WEP4UTIL`, `CARDS`) but not driven by a test |
 | not fetched by the test (> 30 MB or asked first) | StarCraft, Diablo, Heroes 2, RollerCoaster Tycoon, Quake 2 demo, Half-Life Uplink |

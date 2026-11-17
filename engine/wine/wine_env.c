@@ -145,6 +145,28 @@ uint32_t wine_gps_kick(struct w2c_host *h, uint32_t ring, uint32_t mode) {
     return gps_service_kick((uint8_t *)h->mem->data, h->mem->size, ring, mode);
 }
 
+/* OpenGL's one host call. The guest owns WGL and lowers GL onto the GPU
+ * stream (wine-assembly src/09a8cw-gl-wgl.wat): its first GL record, the
+ * 0x10008 mode query sent as a stream flush (0x10001), is answered "WAT owns
+ * contexts, GPU stream decided" (the tag 0x5747 in the high half), on when
+ * kicks run, off otherwise (the Kindle: the guest's software rasteriser draws
+ * into the DIB); no other GL record reaches a host. 0x10002 (resolve a GPU-owned window before
+ * GDI) has nothing to resolve here: the frame is on the ring. Everything
+ * else (the D3D9 shader validator 0x30000, the software D3DIM protocol) is
+ * declined with 0, which keeps the guest on its own path. Any thread. */
+#define WINE_GL_FLUSH 0x10001u
+#define WINE_GL_GDI_BARRIER 0x10002u
+#define WINE_GL_MODE_QUERY 0x10008u
+#define WINE_GL_MODE_OWNED 0x57470003u   /* + 4: GPU stream on */
+uint32_t wine_gl_call(struct w2c_host *h, uint32_t opcode, uint32_t stack, uint32_t bytes) {
+    if (opcode == WINE_GL_GDI_BARRIER) return 1;
+    if (opcode != WINE_GL_FLUSH || bytes < 8 || (uint64_t)stack + 8 > h->mem->size) return 0;
+    uint32_t rec[2];
+    memcpy(rec, (const uint8_t *)h->mem->data + stack, 8);
+    if (rec[0] != bytes || rec[1] != WINE_GL_MODE_QUERY) return 0;
+    return WINE_GL_MODE_OWNED | (gps_service_available() ? 4u : 0u);
+}
+
 static void wine_free(JSContext *ctx) {
     if (!g_host) return;
     wine_audio_unbind();   /* the mixer thread reads guest memory */

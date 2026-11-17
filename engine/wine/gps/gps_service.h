@@ -38,6 +38,8 @@ typedef void (*GpsPostFn)(void (*fn)(void* arg), void* arg);
 void gps_service_configure(GpsPostFn post);
 /* GpsRing header address `ring` in mem. mode GPS_KICK_*. */
 uint32_t gps_service_kick(uint8_t* mem, uint64_t mem_bytes, uint32_t ring, uint32_t mode);
+/* 1 when kicks run (an executor, or BERRRY_GPS=null), 0 when they are refused. */
+int gps_service_available(void);
 /* Instance gone: destroy every device (waits for the GL thread). */
 void gps_service_reset(void);
 

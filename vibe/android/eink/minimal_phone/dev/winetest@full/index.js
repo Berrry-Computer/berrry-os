@@ -1592,7 +1592,7 @@ SCENARIOS.calc = function* () {
 // Glide demos from the catalog; the DirectX 5 SDK's D3DIM samples where they
 // are staged in the data root (wine/TUNNEL.EXE, wine/FLIP3DTL.EXE): those
 // come back through Lock, not PRESENT, so they count draws instead.
-var GPU_APPS = ['nfs2se_glide_demo', 'nfs3_glide_demo', 'TUNNEL.EXE', 'FLIP3DTL.EXE'];
+var GPU_APPS = ['nfs2se_glide_demo', 'nfs3_glide_demo', 'quake3_demo', 'hexen2_demo', 'TUNNEL.EXE', 'FLIP3DTL.EXE'];
 function gpsStats() { var W = T.env.wine; return W && W.gpsStats ? W.gpsStats() : null; }
 function gpuLit() {
   var g = guest(), W = T.env.wine; if (!g || !W || !W.gpsFrames) return 0;

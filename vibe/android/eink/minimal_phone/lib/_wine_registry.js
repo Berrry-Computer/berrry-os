@@ -111,7 +111,67 @@ function create(opts) {
     return out.sort();
   }
 
+  // OLE class emulation (the web's lib/storage.js classEmulation): a CLSID
+  // with HKCR\CLSID\{x}\TreatAs (or AutoTreatAs) names its stand-in. GUIDs
+  // are at wasm addresses.
+  function guidAt(wa) {
+    var m = u8(), p = wa >>> 0, h = function (i, n) {
+      for (var s = ''; n--;) s = ('0' + m[p + i + n].toString(16)).slice(-2) + s;
+      return s;
+    }, tail = '';
+    for (var i = 8; i < 16; i++) tail += ('0' + m[p + i].toString(16)).slice(-2);
+    return '{' + h(0, 4) + '-' + h(4, 2) + '-' + h(6, 2) + '-' + tail.slice(0, 4) + '-' + tail.slice(4) + '}';
+  }
+  function putGuid(wa, g) {
+    var x = g.replace(/[{}-]/g, ''), m = u8(), p = wa >>> 0, b = function (i) { return parseInt(x.substr(i, 2), 16); };
+    for (var i = 0; i < 4; i++) m[p + i] = b(6 - 2 * i);
+    m[p + 4] = b(10); m[p + 5] = b(8); m[p + 6] = b(14); m[p + 7] = b(12);
+    for (i = 8; i < 16; i++) m[p + i] = b(2 * i);
+  }
+  function emulation(clsid, sub) {
+    var k = storeKey('HKCR\\CLSID\\' + clsid + '\\' + (sub || 'TreatAs'));
+    var v = k && data[k].values && data[k].values[valueName(data[k], '')];
+    if (!v) return { hr: 1, clsid: clsid };
+    var g = v.type === 1 && typeof v.data === 'string' ? v.data.replace(/\0.*$/, '') : '';
+    return /^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i.test(g)
+      ? { hr: 0, clsid: g.toLowerCase() } : { hr: 0x800401F3 }; // CO_E_CLASSSTRING
+  }
+
   var imports = {
+    // mode 0 CoTreatAsClass, 1 CoGetTreatAsClass, 2 activation (follow the
+    // chain; 1 = S_FALSE, no emulation, activate the class as asked).
+    com_treat_as_class: function (oldWA, newWA, mode) {
+      if (!oldWA || !newWA || mode < 0 || mode > 2) return 0x80070057 | 0;
+      var old = guidAt(oldWA), path = 'HKCR\\CLSID\\' + old;
+      if (mode) {
+        var f = emulation(old), seen = {};
+        seen[old] = 1;
+        while (mode === 2 && f.hr === 0) {
+          if (seen[f.clsid] || Object.keys(seen).length > 32) return 0x800401F3 | 0;
+          seen[f.clsid] = 1;
+          var nx = emulation(f.clsid);
+          if (nx.hr === 1) break;
+          f = nx;
+        }
+        if (f.hr !== 0 && f.hr !== 1) return f.hr | 0;
+        putGuid(newWA, f.clsid);
+        return f.hr;
+      }
+      if (!exists(path)) return 0x80040154 | 0; // REGDB_E_CLASSNOTREG
+      var target = guidAt(newWA);
+      if (target === old) { var a = emulation(old, 'AutoTreatAs'); if (a.hr > 1) return a.hr | 0; target = a.hr === 0 ? a.clsid : null; }
+      if (target === '{00000000-0000-0000-0000-000000000000}') target = null;
+      var tk = storeKey(path + '\\TreatAs');
+      if (target === null) {
+        for (var k in data) { var l = k.toLowerCase(), pre = (path + '\\TreatAs').toLowerCase(); if (l === pre || l.indexOf(pre + '\\') === 0) delete data[k]; }
+        if (opts.onChange) opts.onChange();
+      } else {
+        var entry = tk ? data[tk] : { values: {} };
+        entry.values[''] = { type: 1, data: target };
+        put(path + '\\TreatAs', entry);
+      }
+      return 0;
+    },
     reg_open_key: function (hKey, subWA, wide) {
       var path = keyPath(hKey, readWA(subWA, wide));
       return path !== null && exists(path) ? alloc(path) : 0;

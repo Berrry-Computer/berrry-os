@@ -46,6 +46,7 @@ extern const char *const wine_import_sigs[];
 /* ---- engine/wine/wine_env.c ---- */
 /* host.gpu_stream_kick(ring, mode): engine/wine/gps/gps_service.c. */
 uint32_t wine_gps_kick(struct w2c_host *h, uint32_t ring, uint32_t mode);
+uint32_t wine_gl_call(struct w2c_host *h, uint32_t opcode, uint32_t stack, uint32_t bytes);
 
 /* ---- engine/wine/wine_threads.c ---- */
 /* True on the thread that owns the QuickJS context. Import shims call JS only

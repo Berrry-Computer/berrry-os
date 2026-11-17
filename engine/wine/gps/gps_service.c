@@ -51,6 +51,14 @@ static void pick_mode(void) {
     else g_mode = g_post ? 1 : 0;
 }
 
+int gps_service_available(void) {
+    pthread_mutex_lock(&g_mu);
+    pick_mode();
+    int on = g_mode != 0;
+    pthread_mutex_unlock(&g_mu);
+    return on;
+}
+
 void gps_service_configure(GpsPostFn post) {
     pthread_mutex_lock(&g_mu);
     g_post = post;
