@@ -783,9 +783,9 @@ module.exports = {
     if (hr) return hr;
     if (input.hit === 'add_btn') { s.view = 'search'; s.searchBuf = ''; s.searchResults = []; return true; }
     if (input.key === 'l' || input.hit === 'list_btn') { s.view = 'list'; return true; }
-    if (input.key === 'r') {
+    if (input.key === 'r' || input.hit === 'retry_btn') {
       var cur = s.cities[s.page];
-      if (cur) { cur.lastFetch = 0; _inflight[s.page] = false; fetchForCity(env, s.page); }
+      if (cur) { cur.lastFetch = 0; cur.error = null; _inflight[s.page] = false; fetchForCity(env, s.page); }
       return true;
     }
     var before = s.page;
@@ -848,6 +848,14 @@ module.exports = {
         ctx.setFont(FONT.small);
         centerText(ctx, c.errorDetail, y + 40 + uiSize(30, env, { min: 26, max: 52 }), W);
         ctx.setFont(FONT.body);
+      }
+      if (c.error) {
+        // A failed fetch is otherwise a dead end on touch-only phones (the
+        // only reload was the 'r' key): offer Retry, and retry once a minute
+        // by itself (each render refetches while there is no data).
+        var rbW = uiTouchSize(env, 160, { min: 140, max: 280 }), rbH = uiTouchSize(env, 72, { min: 72, max: 110 });
+        drawButton(ctx, env, 'Retry', Math.floor((W - rbW) / 2), y + 40 + uiSize(80, env, { min: 70, max: 140 }), rbW, rbH, 'retry_btn');
+        env.timeout(60000);
       }
       drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - GAP - 48, W - PAD * 2, 48);
       return;
