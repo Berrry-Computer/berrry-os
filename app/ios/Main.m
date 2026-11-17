@@ -291,10 +291,20 @@ static void trace_step(int kind, double ms) {
 }
 - (void)tick:(CADisplayLink *)link {
     double t0 = trace_on() ? CACurrentMediaTime() : 0;
+    // BERRRY_STALL_PROBE (Runtime.m): main not reaching the display link in
+    // time means no tick reaches the JS thread either.
+    double sp = berrry_stall_ms() ? CACurrentMediaTime() * 1000 : 0;
+    if (sp) {
+        static double last;
+        if (last && sp - last >= berrry_stall_ms()) berrry_stall_log("main.link-gap", sp - last, NULL);
+        last = sp;
+    }
     // The layer clock and Core Animation run here, whatever JS is doing; JS
     // gets one tick queued for timers, press delay and software frames.
     int wants = 0;
     int shown = berrry_host_frame(&wants);
+    if (sp && CACurrentMediaTime() * 1000 - sp >= berrry_stall_ms())
+        berrry_stall_log("main.host-frame", CACurrentMediaTime() * 1000 - sp, NULL);
     berrry_tick();
     if (t0 && (wants || shown)) {
         // Per-frame timeline on the engine's clock (monotonic_ms), to line up
@@ -608,7 +618,9 @@ static void main_watchdog_start(void) {
 - (BOOL)application:(UIApplication *)application openURL:(NSURL *)url options:(NSDictionary *)options {
     return berrry_open_link(url.absoluteString.UTF8String) != 0;
 }
+- (void)applicationWillEnterForeground:(UIApplication *)application { berrry_set_foreground(1); }
 - (void)applicationDidEnterBackground:(UIApplication *)application {
+    berrry_set_foreground(0);
     // The save runs on the JS thread; keep the process alive until it lands.
     __block UIBackgroundTaskIdentifier task = [application beginBackgroundTaskWithExpirationHandler:^{
         [application endBackgroundTask:task]; task = UIBackgroundTaskInvalid;

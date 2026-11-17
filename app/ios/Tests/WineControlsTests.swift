@@ -33,6 +33,7 @@ final class WineControlsTests: XCTestCase {
         app.launchEnvironment["BERRRY_TEST_RUN"] = "wine"
         app.launchEnvironment["BERRRY_BUNDLED_WIDGETS"] = "1"
         app.launchEnvironment["BERRRY_TEST_OPEN"] = "berrry://app.wine@full?app=\(id)\(extra)"
+        if let ms = ProcessInfo.processInfo.environment["STALL_PROBE"] { app.launchEnvironment["BERRRY_STALL_PROBE"] = ms }
         app.launch()
         return app
     }

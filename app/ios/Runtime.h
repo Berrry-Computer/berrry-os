@@ -25,6 +25,10 @@ int berrry_pixel_gray(int x, int y);
 /* Display link, main: queue one JS tick (timers, press delay, software layer
  * frames). Coalesced: at most one is queued. */
 void berrry_tick(void);
+/* Main's app state: the JS thread's tick watchdog idles in the background. */
+void berrry_set_foreground(int foreground);
+int berrry_stall_ms(void);
+void berrry_stall_log(const char *what, double ms, const char *detail);
 /* Display link, main: advance the layer clock and present through Core
  * Animation, with JS doing anything meanwhile. *wants_frames: the clock or
  * the JS thread wants the full display rate. */

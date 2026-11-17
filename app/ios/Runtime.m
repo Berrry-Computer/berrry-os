@@ -13,6 +13,39 @@
 #include <stdatomic.h>
 
 static const BerrryHost *ios_host(void);
+static void tick_watchdog_start(void);
+static int engine_ready;
+
+/* BERRRY_STALL_PROBE=<ms>: log every wait on the JS thread or main longer
+ * than that to Documents/stall.log (pull it with afcclient). Off: one
+ * branch per call site. */
+static int stall_ms = -1;
+static FILE *stall_file;
+static pthread_mutex_t stall_lock = PTHREAD_MUTEX_INITIALIZER;
+static double stall_now(void) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+}
+int berrry_stall_ms(void) {
+    if (stall_ms < 0) {
+        const char *v = getenv("BERRRY_STALL_PROBE");
+        stall_ms = v ? atoi(v) : 0;
+        if (stall_ms > 0) {
+            NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/stall.log"];
+            stall_file = fopen(path.fileSystemRepresentation, "w");
+            if (stall_file) setvbuf(stall_file, NULL, _IOLBF, 0); else stall_ms = 0;
+        }
+    }
+    return stall_ms;
+}
+void berrry_stall_log(const char *what, double ms, const char *detail) {
+    pthread_mutex_lock(&stall_lock);
+    fprintf(stall_file, "%.0f %s %.1fms%s%s\n", stall_now(), what, ms, detail ? " " : "", detail ? detail : "");
+    pthread_mutex_unlock(&stall_lock);
+}
+#define STALL_T0() double _st0 = berrry_stall_ms() ? stall_now() : 0
+#define STALL_END(what, detail) do { if (_st0) { double _d = stall_now() - _st0; \
+    if (_d >= stall_ms) berrry_stall_log(what, _d, detail); } } while (0)
 
 /* Threads (docs/threading.md). QuickJS, the Runner and every engine call run
  * on one JS thread with its own run loop. Main captures touches and keys,
@@ -28,6 +61,7 @@ static void js_thread_start(void) {
     dispatch_semaphore_t up = dispatch_semaphore_create(0);
     NSThread *thread = [[NSThread alloc] initWithBlock:^{
         js_loop = (CFRunLoopRef)CFRetain(CFRunLoopGetCurrent());
+        if (!getenv("BERRRY_TICK_WATCHDOG") || strcmp(getenv("BERRRY_TICK_WATCHDOG"), "0")) tick_watchdog_start();
         // A port keeps the loop alive while nothing else is scheduled on it.
         [NSRunLoop.currentRunLoop addPort:[NSMachPort port] forMode:NSDefaultRunLoopMode];
         dispatch_semaphore_signal(up);
@@ -78,13 +112,33 @@ void berrry_set_native_handler(BerrryNativeHandler handler) { native_handler = [
 void berrry_set_native_request_handler(BerrryNativeRequestHandler handler) { native_request_handler = [handler copy]; }
 /* Native services touch UIKit: from the JS thread they run on main, and JS
  * waits for them. Main never waits for JS, so this cannot deadlock. */
+/* Per-frame services (pcm, microphone, camera, light, web): one a widget
+ * did not touch during a frame is stopped at its end, so leaving a screen
+ * releases them. The bookkeeping lives here, on the JS thread, so a frame
+ * costs main nothing: only a frame that has something to stop sends one
+ * frame.stop (berrry_ios_frame_boundary). JS thread only; no lock. */
+enum { SVC_PCM = 1, SVC_MIC = 2, SVC_CAMERA = 4, SVC_LIGHT = 8, SVC_WEB = 16 };
+static int svc_requested, svc_active;
+static void note_service(NSString *operation) {
+    int bit = 0;
+    if ([operation hasPrefix:@"pcm."]) bit = SVC_PCM;
+    else if ([operation hasPrefix:@"microphone."]) bit = SVC_MIC;
+    else if ([operation hasPrefix:@"camera."]) bit = [operation isEqualToString:@"camera.stop"] ? 0 : SVC_CAMERA;
+    else if ([operation hasPrefix:@"light."]) bit = SVC_LIGHT;
+    else if ([operation isEqualToString:@"web.show"]) bit = SVC_WEB;
+    svc_requested |= bit; svc_active |= bit;
+}
+
 static id call_native(NSString *operation, NSArray *arguments) {
     BerrryNativeHandler handler = native_handler;
     if (!handler) return nil;
+    note_service(operation);
     // PCM owns its own queue (PCMPlayer.h): starting the audio engine must not hold main.
     if (NSThread.isMainThread || [operation hasPrefix:@"pcm."]) return handler(operation, arguments);
     __block id result = nil;
+    STALL_T0();
     dispatch_sync(dispatch_get_main_queue(), ^{ result = handler(operation, arguments); });
+    STALL_END("js.native-sync", operation.UTF8String);
     return result;
 }
 /* Terminal sessions (TerminalSession.m: line discipline, command-line
@@ -233,7 +287,14 @@ static void refresh_system_info(void) {
 static void berrry_ios_frame_boundary(int beginning) {
     if (beginning) engine.pending_render = 0;
     if (beginning && context) refresh_system_info();
-    if (native_handler) call_native(beginning ? @"frame.begin" : @"frame.end", @[]);
+    if (beginning) svc_requested = 0;
+    else if (native_handler && (svc_active & ~svc_requested)) {
+        // Not through call_native: PCM stops here on the JS thread (like
+        // every pcm.* call), the UIKit services go to main without waiting.
+        int stop = svc_active & ~svc_requested;
+        svc_active &= ~stop;
+        native_handler(@"frame.stop", @[@(stop)]);
+    }
     if (!beginning) next_tick = engine.timer_ms > 0 ? monotonic_ms() + engine.timer_ms : 0;
 }
 static int repaint(void) {
@@ -656,7 +717,9 @@ static void publish(int pixels_changed) {
         for (int i = 0; i < count; i++) zone_label(engine.hit_zones[i].id, labels[i], sizeof(labels[i]));
     int resized = frame_w != engine.width || frame_h != engine.height || !frame_pixels;
     pixels_changed = pixels_changed || resized || base_version != frame_base_version;
+    STALL_T0();
     berrry_host_lock(&frame_lock);
+    STALL_END("js.frame-lock-wait", NULL);
     if (resized) {
         free(frame_pixels);
         frame_pixels = (uint32_t *)malloc((size_t)engine.width * engine.height * 4);
@@ -686,7 +749,6 @@ static void publish(int pixels_changed) {
 
 /* ---- the main-thread API (Runtime.h) ---- */
 
-static int engine_ready;
 int berrry_start(const char *resources, const char *documents, int width, int height,
                  double scale, void (^done)(int ok)) {
     const char *flag = getenv("BERRRY_JS_THREAD");
@@ -710,11 +772,48 @@ int berrry_start(const char *resources, const char *documents, int width, int he
 void berrry_resize(int width, int height, double scale) {
     js_post(^{ if (resize_impl(width, height, scale) == 0) publish(1); });
 }
+/* Ticks come from main's display link (Main.m). A main stall (UIKit
+ * layout, the keyboard, a UI test reading the screen) would stop them,
+ * and with them timers, the guest and anything pumped from the tick. The
+ * watchdog is a timer on the JS run loop pushed 40 ms past every tick's start:
+ * while main keeps up it never fires; in a stall it ticks every 40 ms
+ * until main is back. Off in the background (berrry_set_foreground). */
+static CFRunLoopTimerRef tick_watchdog;
+static atomic_int app_foreground = 1;
+static double stall_last_tick;
+static void run_tick(int watchdog, double posted) {
+    // Armed from the tick's start: a stall leaves at most ~40 ms between two.
+    if (tick_watchdog) CFRunLoopTimerSetNextFireDate(tick_watchdog, CFAbsoluteTimeGetCurrent() + 0.040);
+    double start = berrry_stall_ms() ? stall_now() : 0;
+    if (start) {
+        if (posted && start - posted >= stall_ms) berrry_stall_log("js.tick-queued", start - posted, "(JS thread busy with another job)");
+        if (stall_last_tick && start - stall_last_tick >= stall_ms) berrry_stall_log("js.tick-gap", start - stall_last_tick, watchdog ? "(watchdog)" : NULL);
+        if (watchdog) berrry_stall_log("js.watchdog-tick", 0, NULL);
+        stall_last_tick = start;
+    }
+    int changed = tick_impl();
+    if (start && stall_now() - start >= stall_ms) berrry_stall_log("js.tick-run", stall_now() - start, NULL);
+    publish(changed);
+}
+static void tick_watchdog_start(void) {
+    tick_watchdog = CFRunLoopTimerCreateWithHandler(NULL, CFAbsoluteTimeGetCurrent() + 0.040, 0.040, 0, 0,
+        ^(CFRunLoopTimerRef timer) {
+            (void)timer;
+            if (!engine_ready || !atomic_load(&app_foreground)) {
+                CFRunLoopTimerSetNextFireDate(tick_watchdog, CFAbsoluteTimeGetCurrent() + 3600);
+                return;
+            }
+            @autoreleasepool { run_tick(1, 0); }
+        });
+    CFRunLoopAddTimer(CFRunLoopGetCurrent(), tick_watchdog, kCFRunLoopCommonModes);
+}
+void berrry_set_foreground(int foreground) { atomic_store(&app_foreground, foreground != 0); }
 void berrry_tick(void) {
     if (atomic_exchange(&tick_queued, 1)) return;   /* one queued tick is enough */
+    double posted = berrry_stall_ms() ? stall_now() : 0;
     js_post(^{
         atomic_store(&tick_queued, 0);
-        publish(tick_impl());
+        run_tick(0, posted);
     });
 }
 void berrry_touch(int phase, int x, int y) {
@@ -759,7 +858,9 @@ static int present_threaded(const LayerSceneItem *items, int count) {
         copy[i].pixels = frame_pixels + (size_t)y * frame_w;
         copy[i].texture_version = frame_serial;
     }
+    STALL_T0();
     if (ok) ok = berrry_layer_presenter_present(copy, count);
+    STALL_END("main.present-holding-lock", NULL);
     berrry_host_unlock(&frame_lock);
     return ok;
 }

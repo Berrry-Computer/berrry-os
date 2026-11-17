@@ -37,7 +37,6 @@ int berrry_ios_hardware_keyboard(void) { return atomic_load(&hardware_keyboard);
 @property(nonatomic) NSInteger activeTab;
 @property(nonatomic) CGRect webRect;
 @property(nonatomic) BOOL webVisible;
-@property(nonatomic) BOOL frameRequestedWeb;
 @property(nonatomic,copy) NSString *importDirectory;
 @property(nonatomic,strong) NSDictionary *documentStatus;
 @property(nonatomic,strong) BerrryAudioPlayer *audio;
@@ -46,8 +45,6 @@ int berrry_ios_hardware_keyboard(void) { return atomic_load(&hardware_keyboard);
 @property(nonatomic,strong) BerrryAlarmProvider *alarms;
 @property(nonatomic,strong) BerrryHapticController *haptics;
 @property(nonatomic,copy) NSDictionary *pendingAlarmNotification;
-@property(atomic) BOOL frameRequestedPCM;
-@property(nonatomic) BOOL frameRequestedMicrophone;
 @property(nonatomic,strong) BerrryLocationProvider *location;
 @property(nonatomic,strong) BerrryLightController *light;
 @property(nonatomic,strong) BerrryNetworkStatus *network;
@@ -56,14 +53,13 @@ int berrry_ios_hardware_keyboard(void) { return atomic_load(&hardware_keyboard);
 @property(nonatomic,strong) BerrryContactsProvider *contacts;
 @property(nonatomic,strong) BerrryCalendarProvider *calendar;
 @property(nonatomic,strong) BerrryCameraController *camera;
-@property(nonatomic) BOOL cameraVisible, frameRequestedCamera;
+@property(nonatomic) BOOL cameraVisible;
 #if DEBUG
 @property(nonatomic,strong) NSMutableArray *contactFixture;
 @property(nonatomic,strong) NSMutableArray *calendarFixture;
 @property(nonatomic) NSUInteger calendarFixtureRevision;
 @property(nonatomic) BOOL cameraFixtureWritten;
 #endif
-@property(nonatomic) BOOL frameRequestedLight;
 @end
 
 // {label, launch URL}. Order is the drawer order. Max 50 schemes (iOS limit
@@ -373,7 +369,6 @@ static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
         if ([operation isEqual:@"camera.stop"]) {
             [self.camera stop]; self.camera.preview.hidden = YES; self.cameraVisible = NO; return nil;
         }
-        self.frameRequestedCamera = YES;
         if ([operation isEqual:@"camera.status"]) {
 #if DEBUG
             if ([[NSUUID alloc] initWithUUIDString:testRun ?: @""] &&
@@ -419,7 +414,6 @@ static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
     if ([operation isEqual:@"location.providers"]) return @[@"corelocation"];
     if ([operation hasPrefix:@"pcm."]) {
         // Called on the JS thread (call_native), never main: see PCMPlayer.h.
-        self.frameRequestedPCM = YES;
         @synchronized (self) { if (!self.pcm) self.pcm = [BerrryPCMPlayer new]; }
         if ([operation isEqual:@"pcm.start"]) {
             dispatch_async(dispatch_get_main_queue(), ^{ [self.audio perform:@"pause" arguments:@[]]; [self.microphone stop]; });
@@ -429,7 +423,6 @@ static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
         return self.pcm.status;
     }
     if ([operation hasPrefix:@"microphone."]) {
-        self.frameRequestedMicrophone = YES;
         if (!self.microphone) {
             NSString *root = self.documentsDirectory;
 #if DEBUG
@@ -502,22 +495,28 @@ static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
         return @YES;
     }
     if ([operation hasPrefix:@"light."]) {
-        self.frameRequestedLight = YES;
         if (!self.light) self.light = [[BerrryLightController alloc] initWithScreen:self.canvas.window.screen ?: UIScreen.mainScreen];
         if ([operation isEqual:@"light.status"]) return self.light.status;
         if ([operation isEqual:@"light.torch"]) return [self.light setTorch:[first boolValue]];
         if ([operation isEqual:@"light.brightness"] && [first isKindOfClass:NSNumber.class]) return @([self.light setBrightness:[first doubleValue]]);
     }
-    if ([operation isEqualToString:@"frame.begin"]) { self.frameRequestedPCM = NO; self.frameRequestedMicrophone = NO; self.frameRequestedWeb = NO; self.frameRequestedLight = NO; self.frameRequestedCamera = NO; return nil; }
-    if ([operation isEqualToString:@"frame.end"]) {
-        if (!self.frameRequestedPCM) [self.pcm stop];
-        if (!self.frameRequestedMicrophone) [self.microphone stop];
-        if (self.cameraVisible && !self.frameRequestedCamera) {
-            [self.camera stop]; self.camera.preview.hidden = YES; self.cameraVisible = NO;
-        }
-        if (!self.frameRequestedLight) [self.light reset];
-        self.webVisible = self.webVisible && self.frameRequestedWeb;
-        [self layoutWeb]; return nil;
+    // From the JS thread at the end of a frame (Runtime.m, note_service):
+    // the services no widget touched this frame. PCM stops right here, like
+    // every pcm.* call; the rest touch UIKit, so main does them, queued
+    // ahead of any later call that would restart them.
+    if ([operation isEqualToString:@"frame.stop"]) {
+        int stop = [first intValue];
+        if (stop & 1) [self.pcm stop];
+        dispatch_block_t ui = ^{
+            if (stop & 2) [self.microphone stop];
+            if ((stop & 4) && self.cameraVisible) {
+                [self.camera stop]; self.camera.preview.hidden = YES; self.cameraVisible = NO;
+            }
+            if (stop & 8) [self.light reset];
+            if (stop & 16) { self.webVisible = NO; [self layoutWeb]; }
+        };
+        if (NSThread.isMainThread) ui(); else dispatch_async(dispatch_get_main_queue(), ui);
+        return nil;
     }
     if ([operation isEqualToString:@"network.status"]) {
         if (!self.network) self.network = [BerrryNetworkStatus new];
@@ -625,7 +624,7 @@ static NSArray<NSArray<NSString *> *> *BerrryAppCatalog(void) {
     // Android's separate height hint is superseded by the full rectangle.
     if ([operation isEqualToString:@"web.setViewHeight"]) return nil;
     if ([operation isEqualToString:@"web.show"]) {
-        self.webVisible = YES; self.frameRequestedWeb = YES; [self layoutWeb]; return nil;
+        self.webVisible = YES; [self layoutWeb]; return nil;
     }
     if ([operation isEqualToString:@"web.hide"]) { self.webVisible = NO; [self layoutWeb]; return nil; }
     if ([operation isEqualToString:@"web.load"]) {
