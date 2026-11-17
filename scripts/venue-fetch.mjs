@@ -730,7 +730,9 @@ async function hEventbrite(entry, month) {
   for (let page = 1; page <= 8; page++) {
     const url = `https://www.eventbrite.com/org/${id}/showmore/?type=future&page=${page}`;
     const r = await get(url, { Accept: "application/json" });
-    let j; try { j = JSON.parse(r.text); } catch { return page === 1 ? null : out; }
+    // showmore went 403 (CloudFront "Request blocked") in Nov 2026 for every org;
+    // the organizer page still embeds the same events as "upcomingEvents" JSON.
+    let j; try { j = JSON.parse(r.text); } catch { return page === 1 ? await eventbriteOrgPage(entry, month) : out; }
     const evs = (j.data || {}).events || [];
     for (const e of evs) {
       const local = e.start && e.start.local;
@@ -743,6 +745,24 @@ async function hEventbrite(entry, month) {
     if (!(j.data || {}).has_next_page) break;
   }
   return out;
+}
+
+async function eventbriteOrgPage(entry, month) {
+  const id = entry.backend.id;
+  const r = await get(`https://www.eventbrite.com/o/${id}`, BROWSER);
+  const t = r.text || "";
+  const i = t.indexOf('"upcomingEvents":[');
+  if (i < 0) return null;
+  let d = 0, k = i + 17;
+  for (; k < t.length; k++) { if (t[k] === "[") d++; else if (t[k] === "]" && --d === 0) break; }
+  let evs; try { evs = JSON.parse(t.slice(i + 17, k + 1)); } catch { return null; }
+  const hour = (hms) => (hms ? Number(hms.slice(0, 2)) + Number(hms.slice(3, 5)) / 60 : null);
+  return evs.filter((e) => e.start_date && e.start_date.slice(0, 7) === month && !e.is_cancelled)
+    .map((e) => {
+      const start = hour(e.start_time), end = hour(e.end_time);
+      return { date: e.start_date, act: e.name || "", genre: "", start,
+        end: end != null && end !== start ? end : null, price: "", url: e.url || entry.url };
+    });
 }
 
 async function hRhpEvents(entry, month) {
@@ -1638,6 +1658,7 @@ async function fill(reg, month, { conc = 6, staleDays = 31, force = false, rebui
   const total = jobs.length;
   console.log(`fill ${month}: ${total} venues to fetch (conc ${conc})` + (rebuildDate && combo ? ` -> live-rebuild ${rebuildDate}/${combo}` : "") + `\n`);
   let ok = 0, empty = 0, err = 0, events = 0, i = 0, done = 0, dirty = false;
+  const regressed = [];
   const started = new Date().toISOString();
   const mark = (running) => writeProgress(month, { month, combo, date: rebuildDate, total, done, ok, empty, err, running, started, updated: new Date().toISOString() });
   mark(true);
@@ -1652,6 +1673,12 @@ async function fill(reg, month, { conc = 6, staleDays = 31, force = false, rebui
       const [e, kind, fn] = jobs[i++];
       try {
         const dated = await fn(e, month);
+        if (dated == null || dated.length === 0) {
+          // A venue that produced events in earlier months and now yields nothing is
+          // almost always a broken feed, not a dark month (Madrone/eventbrite, Nov 2026).
+          const past = pastDated(e.host, month);
+          if (past > 0) regressed.push(`${e.host} (${kind}, ${past} past)`);
+        }
         if (dated == null) { empty++; console.log(`  ~ ${e.host.padEnd(30)} ${kind} -> nothing`); }
         // An empty result must NOT wipe an existing non-empty cache — curated/agent
         // data would be lost when a handler simply can't read this venue's feed. Only
@@ -1672,6 +1699,20 @@ async function fill(reg, month, { conc = 6, staleDays = 31, force = false, rebui
   if (rebuildDate && combo) rebuildSummary(rebuildDate, combo);   // final catch-up
   mark(false);
   console.log(`\ndone: ${ok} cached (${events} events), ${empty} empty, ${err} errored`);
+  if (regressed.length) {
+    console.log(`\nREGRESSED (had events before, nothing now - fix the handler or registry):\n  ${regressed.sort().join("\n  ")}`);
+    writeProgress(month, { month, combo, date: rebuildDate, total, done, ok, empty, err, running: false, started, updated: new Date().toISOString(), regressed });
+  }
+}
+// Dated events cached for this host in months other than `month`.
+function pastDated(host, month) {
+  const dir = path.join(CACHE, host);
+  let n = 0;
+  for (const f of (fs.existsSync(dir) ? fs.readdirSync(dir) : [])) {
+    const m = f.match(/^(\d{4}-\d{2})\.json$/);
+    if (m && m[1] !== month) n += existingDated(host, m[1]);
+  }
+  return n;
 }
 
 const args = process.argv.slice(2);
