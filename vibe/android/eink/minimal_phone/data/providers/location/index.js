@@ -142,14 +142,23 @@ function getFresh(env, opts) {
     return new Promise(function(resolve, reject) {
       var done = false, cb = -1;
 
+      // env.jni.call resolves handle args on the worker thread when the call
+      // runs, while release() frees the slot right now. Releasing a handle
+      // just after queuing a call that uses it hands Java NULL or whatever
+      // object reused the slot. So every release below waits for the
+      // callback of the last call that uses that handle.
       function cleanup() {
         if (cb >= 0) {
-          env.jni.call(lm, 'removeUpdates',
-            '(Landroid/location/LocationListener;)V', [cb], function() {});
-          env.jni.release(cb);
+          var c = cb;
           cb = -1;
+          env.jni.call(lm, 'removeUpdates',
+            '(Landroid/location/LocationListener;)V', [c], function() {
+              env.jni.release(c);
+              env.jni.release(lm);
+            });
+        } else {
+          env.jni.release(lm);
         }
-        env.jni.release(lm);
       }
 
       env.jni.callStatic('android/os/Looper', 'getMainLooper',
@@ -201,17 +210,19 @@ function getFresh(env, opts) {
             return;
           }
 
-          var asked = 0;
+          // Release looper only once every request has run: a stale handle
+          // here became the Looper of the delivery Handler, and the next fix
+          // crashed the process in MessageQueue.enqueueMessage.
+          var pending = sources.length;
+          if (pending === 0) { env.jni.release(looper); cleanup(); reject('no providers asked'); return; }
           for (var i = 0; i < sources.length; i++) {
             env.jni.call(lm, 'requestLocationUpdates',
               '(Ljava/lang/String;JFLandroid/location/LocationListener;Landroid/os/Looper;)V',
               [sources[i], 0, 0, cb, looper], function(re) {
                 // Unknown/disabled provider throws; ignore and rely on the others.
+                if (--pending === 0) env.jni.release(looper);
               });
-            asked++;
           }
-          env.jni.release(looper);
-          if (asked === 0) { cleanup(); reject('no providers asked'); }
         });
     });
   });
