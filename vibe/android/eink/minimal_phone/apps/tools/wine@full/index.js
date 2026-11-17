@@ -380,6 +380,12 @@ function loadRegistry(env, app) {
     var key = lowerKey(data, kv[0]), vals = key && data[key].values, name = vals && lowerKey(vals, kv[1]);
     if (name) { delete vals[name]; env.log('[wine] registry: ' + kv[1] + ' was saved without a MIDI device, dropped'); }
   });
+  WineApps.windowMin(app).forEach(function (kv) {
+    var key = lowerKey(data, kv[0]);
+    if (!key) data[key = kv[0]] = { values: {} };
+    var vals = data[key].values, name = lowerKey(vals, kv[1]) || kv[1];
+    if (!vals[name] || vals[name].data < kv[2]) vals[name] = { type: 4, data: kv[2] };
+  });
   (app.startupRegistry || []).forEach(function (r) {
     var key = lowerKey(data, r.keyPath);
     if (!key) data[key = r.keyPath] = { values: {} };
@@ -1236,7 +1242,8 @@ function account(env, t0) {
       top.sort(function (a, b) { return b[2] - a[2]; });
       var gtop = top.slice(0, 3).map(function (t) { return t[0] + ' ' + t[1] + '/' + Math.round(t[2]) + 'ms'; }).join(', ');
       var gpsRate = (dpres * 1000 / span).toFixed(1), gpsDpp = dpres ? Math.round(ddraw / dpres) : 0;
-      p.stat += ' gps=' + gpsRate + '/' + gpsDpp + '/e' + gst.errors;
+      // Right after ms=: the zone id is cut at 128 chars, and the audio part runs long.
+      p.stat = p.stat.replace(/^(wine_stat:fps=\S+ ms=\S+)/, '$1 gps=' + gpsRate + '/' + gpsDpp + '/e' + gst.errors);
       line += ' gps presents/s=' + gpsRate + ' draws/present=' + gpsDpp + ' errors=' + gst.errors +
         ' timeouts=' + gst.timeouts + ' gl-busy=' + Math.round(gbusy) + '% sync-wait=' + Math.round(gwait) + '% syncs=' + gst.syncKicks + ' top: ' + gtop + ' kB/upload=' + gupKb +
         ' [' + gst.backend + ']' + (gst.error ? ' error: ' + gst.error : '');

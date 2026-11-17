@@ -775,10 +775,13 @@ SCENARIOS.command = function* () {
 // trackpad, and the fullscreen picture fills the screen's width.
 function cursorAt() { var g = guest(); return { x: g.mouseX | 0, y: g.mouseY | 0 }; }
 // Move the guest cursor to guest point (gx, gy) with one trackpad drag that
-// starts at screen point (sx, sy).
+// starts at screen point (sx, sy). The travel rounds away from zero: the
+// trackpad truncates screen px / view scale, so a rounded-down drag at a
+// fractional scale (3.07 on a 600x800 phone) stops one guest pixel short.
 function* padMove(gx, gy, sx, sy) {
   var c = cursorAt(), s = guest().view.s;
-  var dx = Math.round((gx - c.x) * s), dy = Math.round((gy - c.y) * s);
+  var away = function (d) { return d < 0 ? -Math.ceil(-d * s) : Math.ceil(d * s); };
+  var dx = away(gx - c.x), dy = away(gy - c.y);
   dragStart(sx, sy); yield 16;
   dragTo(sx + Math.round(dx / 2), sy + Math.round(dy / 2)); yield 16;
   dragTo(sx + dx, sy + dy, true); yield 50;
@@ -790,13 +793,17 @@ SCENARIOS.mouse = function* () {
     var cx = function (i) { return m.x + 15 + 8 + 16 * i; }, cy = function (j) { return m.y + 95 + 8 + 16 * j; };
     var cell = function (i, j) { return hash(15 + 16 * i, 95 + 16 * j, 16, 16); };
     var far = scr(cx(0), cy(0)), far2 = scr(cx(0), cy(1));   // where the finger goes: never the target
-    // Relative: the cursor moves by the drag's travel / the view scale.
-    var c0 = cursorAt(), s = guest().view.s, st = scr(cx(1), cy(6));
+    // Relative: the cursor moves by the drag's travel / the view scale,
+    // and stays on the picture: a phone's view shows only the window
+    // (view.src), so a cursor still at the desktop's 0,0 lands on its edge.
+    var c0 = cursorAt(), s = guest().view.s, st = scr(cx(1), cy(6)), src = guest().view.src;
+    var clampX = function (x) { return Math.max(src.x, Math.min(src.x + src.w - 1, x)); };
+    var clampY = function (y) { return Math.max(src.y, Math.min(src.y + src.h - 1, y)); };
     dragStart(st.x, st.y); yield 16;
-    dragTo(st.x + 5 * s, st.y - 3 * s, true); yield 50;
+    dragTo(st.x + Math.ceil(5 * s), st.y - Math.ceil(3 * s), true); yield 50;
     var c1 = cursorAt();
     check('mouse.trackpad.relative', Mouse.pick(guest(), { mode: 'trackpad' }, guest().view) === 'trackpad' &&
-      c1.x === c0.x + 5 && c1.y === Math.max(0, c0.y - 3),
+      c1.x === clampX(c0.x + 5) && c1.y === clampY(c0.y - 3),
       'drag of (5,-3) guest px from ' + st.x + ',' + st.y + ': cursor ' + c0.x + ',' + c0.y + ' -> ' + c1.x + ',' + c1.y);
     yield 500;
     yield* padMove(cx(7), cy(7), far.x, far.y);

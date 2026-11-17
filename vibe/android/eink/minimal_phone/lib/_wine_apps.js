@@ -97,6 +97,15 @@ var MIDI_OFF = {
   heroes2_demo: [['HKLM\\SOFTWARE\\New World Computing\\Heroes of Might and Magic 2 Demo\\1.0', 'Music Volume']],
 };
 
+// Window sizes a program keeps in the registry and opens at: a value under
+// the minimum is raised to it at launch. Heroes II with no saved size opens a
+// 320x240 or 480x360 window (CW_USEDEFAULT, from the screen), which cuts its
+// 640x480 picture, and saves that.
+var H2_KEY = 'HKLM\\SOFTWARE\\New World Computing\\Heroes of Might and Magic 2 Demo\\1.0';
+var WINDOW_MIN = {
+  heroes2_demo: [[H2_KEY, 'Main Game Width', 640], [H2_KEY, 'Main Game Height', 480]],
+};
+
 function app(id) { return byId[id] || null; }
 function appDir(a) { return APPS + '/' + a.id; }
 function localOf(a, guestPath) {
@@ -359,6 +368,7 @@ module.exports = {
   download: download, fileReader: fileReader, dlls: dlls, localOf: localOf,
   soundfontReady: soundfontReady, wantsSoundfont: wantsSoundfont, fetchSoundfont: fetchSoundfont,
   midiOff: function (a) { return a && MIDI_OFF[a.id] || []; },
+  windowMin: function (a) { return a && WINDOW_MIN[a.id] || []; },
   soundfontPath: function () { return VIBE_DATA + '/' + SOUNDFONT.p; }, sha256: sha256,
   iconPath: function (a) { return DIR + '/icons/' + a.id + '.png'; },
   iconUrl: function (a) { return a.icon ? url(a.icon) : null; },
