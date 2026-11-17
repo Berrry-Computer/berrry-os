@@ -7,6 +7,7 @@
 #include "../../engine/engine.h"
 #import "LayerPresenter.h"
 #import "LayerGL.h"
+#import "PCMPlayer.h"
 #import "CommandJob.h"
 #include <pthread.h>
 #include <stdatomic.h>
@@ -1219,6 +1220,12 @@ static const BerrryHost *ios_host(void) {
         .app_gl_ready = ios_app_gl_ready, // ES3 on its own thread, IOSurface contents
         .app_gl_kick = ios_app_gl_kick,
         .app_gl_read = berrry_gl_read, // a shader page's last frame, for a swipe snapshot
+        .gl_worker_post = berrry_gl_worker_post, // the wine guest's GPU stream executor
+        .pcm_open = berrry_pcm_native_open, // the wine guest's C mixer (PCMPlayer.m)
+        .pcm_write = berrry_pcm_native_write,
+        .pcm_status = berrry_pcm_native_status,
+        .pcm_close = berrry_pcm_native_close,
+        .pcm_thread_begin = berrry_pcm_native_thread_begin,
         .raster_color = 1, // the screen shows color: keep setColor RGB, draw images in color
         .data_root_for_writes = 1, // the app bundle is read-only
         .js_memory_limit = (size_t)256 * 1024 * 1024, // Android's heap: map tiles outgrow 16MB

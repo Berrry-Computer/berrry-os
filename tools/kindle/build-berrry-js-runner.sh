@@ -134,6 +134,11 @@ KINDLE_WINE_OBJS=""
 if [ "${BERRRY_WINE:-0}" = "1" ] && [ "$build_kind" = "host" ]; then
   WINE_OBJS="$(QJS_DIR="$QJS_DIR" "$ROOT/tools/wine/build-wine.sh")"
   HOST_OUT="$ARTIFACT_DIR/berrry-js-runner-host-wine${BERRRY_WINE_SUFFIX:-}"
+  # The guest's GPU stream executor (engine/wine/gps/) needs a GL thread:
+  # on the Mac an offscreen CGL 3.3 core context (BERRRY_GPS=0 turns it off).
+  case "$(uname -s 2>/dev/null)" in
+    Darwin) WINE_OBJS="$WINE_OBJS $ROOT/engine/hosts/gl_worker_cgl.c -framework OpenGL" ;;
+  esac
 fi
 if [ "${BERRRY_WINE:-0}" = "1" ] && [ "$build_kind" = "kindle" ]; then
   KINDLE_WINE_OBJS="$(QJS_DIR="$QJS_DIR" CC="zig cc -target arm-linux-musleabihf -mcpu=cortex_a53 -mfloat-abi=hard" \

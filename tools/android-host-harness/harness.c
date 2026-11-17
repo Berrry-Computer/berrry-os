@@ -152,6 +152,10 @@ jobject jni_bridge_get_activity(void) { return NULL; }
 /* ---- webview.c ---- */
 void webview_init(struct android_app *a) { (void)a; }
 void webview_destroy(void) {}
+/* app/jni/gl_worker_egl.c: no EGL on the Mac. A post runs inline with no
+ * context, so a GPU program's first SYNC kick answers 0 (software paths). */
+void gl_worker_egl_post(void (*fn)(void *), void *arg) { fn(arg); }
+void gl_worker_egl_stop(void) {}
 void webview_set_app(struct android_app *a) { (void)a; }
 void webview_ensure_started(void) {}
 void webview_set_view_height(int h) { (void)h; }
@@ -195,6 +199,12 @@ int webview_pump(void) { return 0; }
 void pcm_install(JSContext *ctx, JSValue env) { (void)ctx; (void)env; }
 int pcm_pump(JSContext *ctx) { (void)ctx; return 0; }
 void pcm_forget_js(JSContext *ctx) { (void)ctx; }
+/* The wine mixer's native sink: absent too (the host table names it). */
+int pcm_native_open(void) { return 0; }
+int pcm_native_write(const int16_t *pcm, int n) { (void)pcm; return n; }
+int pcm_native_status(uint64_t *heard, uint32_t *lead) { *heard = 0; *lead = 0; return 0; }
+void pcm_native_close(void) {}
+void pcm_native_thread_begin(void) {}
 int webview_pixels_dirty(void) { return 0; }
 
 /* ---- net.c: every request fails offline on the next pump, the way a

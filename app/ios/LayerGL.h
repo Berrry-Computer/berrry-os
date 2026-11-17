@@ -27,6 +27,12 @@ int berrry_gl_start(struct Runner *r);
 int berrry_gl_ready(void);
 /* New commands or a repeat switch (BerrryHost.app_gl_kick). Never blocks. */
 void berrry_gl_kick(void);
+/* BerrryHost.gl_worker_post: run fn(arg) on the GL thread with an ES3
+ * context of its own current (the wine guest's GPU stream executor,
+ * engine/wine/gps/). Queues and returns. Without the GL thread it runs on a
+ * serial queue with no context: the executor then finds no GL and the guest
+ * keeps its software paths. */
+void berrry_gl_worker_post(void (*fn)(void *arg), void *arg);
 /* Main, from the presenter: the newest finished frame of `surface` while it
  * still belongs to the texture `serial`. Returns a retained pixel buffer (the
  * caller releases it) and its frame number, or NULL if none is published. */

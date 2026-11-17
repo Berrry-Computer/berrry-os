@@ -24,6 +24,7 @@
 #define BERRRY_HOST_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include "quickjs.h"
 #include "layers/layer_engine.h"   /* LayerSceneItem, LAYER_CADENCE_* */
 
@@ -122,6 +123,34 @@ typedef struct BerrryHost {
      * the outgoing snapshot, so a shader page does not leave a hole as it
      * slides out. NULL: GL surfaces are left out of the snapshot. */
     int (*app_gl_read)(int surface, uint32_t serial, uint32_t *dst, int w, int h);
+    /* Run fn(arg) on the host's GL thread, with its GL context current (the
+     * same thread as its layer compositor, or one of its own). Queue and
+     * return at once; never run fn inline from the caller. The wine guest's
+     * GPU stream executor (engine/wine/gps/) drains through it, from a guest
+     * thread that may be the JS thread, so it must not need the JS thread to
+     * make progress. fn may leave any GL state behind except a bound
+     * framebuffer/program/VAO (it calls gps_gles_unbind). NULL -> no GPU
+     * executor: gpu_stream_kick answers 0 and the guest keeps its software
+     * paths (Glide then has none). */
+    void (*gl_worker_post)(void (*fn)(void *arg), void *arg);
+    /* Native PCM output: one 44.1 kHz mono PCM16 stream fed from a C thread
+     * (the wine guest's mixer, engine/wine/wine_audio.c), never from JS.
+     * pcm_open starts it (1 = playing; it may block on the audio server).
+     * pcm_write copies up to n frames into the host's ring and returns how
+     * many it took. pcm_status: the frame being heard now (*heard, counted
+     * from open, silence included, moving smoothly) and how far ahead of it
+     * the device has already pulled (*lead, frames): 1 while playing, 0 once
+     * it stopped or failed. The host's audio callback must only read the ring
+     * (no locks shared with the writer). All four are called from one thread
+     * at a time. NULL: no output; the mixer runs on the wall clock (Kindle,
+     * the host runner). */
+    int (*pcm_open)(void);
+    int (*pcm_write)(const int16_t *pcm, int n);
+    int (*pcm_status)(uint64_t *heard, uint32_t *lead);
+    void (*pcm_close)(void);
+    /* Called first on the thread that feeds pcm_write (the mixer): raise its
+     * priority the platform's way (an audio thread). NULL: left as is. */
+    void (*pcm_thread_begin)(void);
     /* env.fs writes into the module root's data/ dir go to r->data_root
      * instead (iOS: the app bundle is read-only). */
     int data_root_for_writes;

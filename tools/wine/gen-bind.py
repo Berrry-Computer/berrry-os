@@ -86,9 +86,21 @@ NATIVE.update({
     'math_sin': 'return sin(a0);', 'math_cos': 'return cos(a0);', 'math_tan': 'return tan(a0);',
     'math_atan2': 'return atan2(a0, a1);', 'math_log2': 'return log2(a0);',
     'math_pow': 'return pow(a0, a1);', 'math_pow2': 'return exp2(a0);',
+    # GPU stream v2 (engine/wine/gps/gps_service.c): any guest thread, no JS.
+    'gpu_stream_kick': 'return wine_gps_kick(h, a0, a1);',
 })
 # Debug output only: dropped on a guest thread rather than a round trip.
 JS_ONLY = {'log'}
+# Served in C (engine/wine/wine_audio.c, wine_audio_NAME) on every thread
+# while the native mixer runs (env.wine.audio.start: wine_audio_native),
+# otherwise by lib/_wine_audio.js like any import (app param audiomix=js).
+def native_audio(name):
+    return name.startswith('voice_') or name.startswith('wave_out_')
+# Answered in C (engine/wine/wine_fs.c, wine_NAME) for the handles
+# lib/_wine.js attached there (env.wine.fs.attach), else in JS: reads, seeks
+# and sizes, so a guest thread streaming a file never waits for the JS thread.
+FS_NATIVE = {'fs_read_file', 'fs_read_file_result', 'fs_read_file_at', 'fs_set_file_pointer',
+             'fs_seek_result', 'fs_get_file_size'}
 
 SIG = {'u32': 'i', 'u64': 'I', 'f32': 'f', 'f64': 'd', 'void': 'v'}
 
@@ -125,7 +137,17 @@ def main(header, out):
                 w('  ' + body)
             w('}')
             continue
+        if native_audio(name):
+            w('%s wine_audio_%s(struct w2c_host *h%s);' % (ret, name, params))
+        if name in FS_NATIVE:
+            assert ret == 'u32', name
+            w('int wine_%s(struct w2c_host *h%s, u32 *ret);' % (name, params))
         w('%s %s(struct w2c_host *h%s) {' % (ret, cname, params))
+        if name in FS_NATIVE:
+            w('  { u32 r_; if (wine_%s(h%s, &r_)) return r_; }' % (name, callargs))
+        if native_audio(name):
+            call = 'wine_audio_%s(h%s)' % (name, callargs)
+            w('  if (wine_audio_native) %s' % (('{ %s; return; }' % call) if ret == 'void' else 'return %s;' % call))
         w('  if (!wine_on_js_thread) {')
         if name in JS_ONLY:
             w('    %s' % ('return;' if ret == 'void' else 'return 0;'))

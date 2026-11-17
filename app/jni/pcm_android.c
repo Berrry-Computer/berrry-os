@@ -4,7 +4,7 @@
  *
  *   env.pcm.start()     -> {playing, frames, lead, queued, error}   (re)opens it
  *   env.pcm.write(u8)   -> Promise, resolved once those bytes have been heard,
- *                          rejected when the queue is full (8) or the stream stops
+ *                          rejected when the queue is full (64) or the stream stops
  *   env.pcm.status()    -> {playing, frames, lead, queued, error}
  *   env.pcm.stop()
  *
@@ -18,6 +18,7 @@
 #include "pcm_android.h"
 
 #include <aaudio/AAudio.h>
+#include <errno.h>
 #include <android/log.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -31,7 +32,12 @@
 
 #define PCM_RATE 44100
 #define RING (1 << 18)            /* frames, ~5.9 s: 8 chunks of a long tone fit */
-#define MAX_PENDING 8
+/* Writes not yet heard. A mixer keeps `lead` + a block written in 20 ms
+ * blocks; on the A142 (burst 1885, buffer 3770 frames) that is ~7.5 blocks,
+ * so a cap of 8 refused a block every few writes ("PCM queue is full") and
+ * each refusal was a 20 ms hole in the sound. The ring (RING) is the real
+ * limit; this only bounds the promises. */
+#define MAX_PENDING 64
 #define MAX_CHUNK (2 * 1024 * 1024) /* frames; iOS caps a write at 4 MB of bytes */
 
 static AAudioStream *g_stream;
@@ -290,4 +296,125 @@ void pcm_install(JSContext *ctx, JSValue env) {
     JS_SetPropertyStr(ctx, pcm, "status", JS_NewCFunction(ctx, js_pcm_status, "status", 0));
     JS_SetPropertyStr(ctx, pcm, "write", JS_NewCFunction(ctx, js_pcm_write, "write", 1));
     JS_SetPropertyStr(ctx, env, "pcm", pcm);
+}
+
+/* ---- the native sink (BerrryHost.pcm_*) ------------------------------------------
+ * The same stream setup as env.pcm (shared mode, two bursts of buffer), its
+ * own stream and ring: the callback reads only the ring and atomics; the
+ * mixer thread writes and asks for the position. */
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#define NRING (1 << 16)            /* frames, ~1.5 s */
+static AAudioStream *n_stream;
+static int16_t n_ring[NRING];
+static _Atomic uint64_t n_wr, n_rd, n_pulled;
+static _Atomic uint32_t n_short;
+static _Atomic int n_failed;
+static uint64_t n_heard;
+
+static aaudio_data_callback_result_t n_on_data(AAudioStream *s, void *user, void *audio, int32_t n) {
+    (void)s; (void)user;
+    int16_t *out = (int16_t *)audio;
+    uint64_t rd = atomic_load_explicit(&n_rd, memory_order_relaxed);
+    uint64_t wr = atomic_load_explicit(&n_wr, memory_order_acquire);
+    uint64_t have = wr - rd;
+    int32_t take = have < (uint64_t)n ? (int32_t)have : n;
+    for (int32_t i = 0; i < take; i++) out[i] = n_ring[(rd + (uint64_t)i) & (NRING - 1)];
+    if (take < n) {
+        memset(out + take, 0, (size_t)(n - take) * sizeof(int16_t));
+        if (wr) atomic_fetch_add_explicit(&n_short, 1, memory_order_relaxed);
+    }
+    atomic_store_explicit(&n_rd, rd + (uint64_t)take, memory_order_release);
+    atomic_fetch_add_explicit(&n_pulled, (uint64_t)n, memory_order_relaxed);
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+static void n_on_error(AAudioStream *s, void *user, aaudio_result_t err) {
+    (void)s; (void)user;
+    LOGE("native: %s", AAudio_convertResultToText(err));
+    atomic_store(&n_failed, 1);
+}
+
+void pcm_native_close(void) {
+    if (n_stream) {
+        AAudioStream_requestStop(n_stream);
+        AAudioStream_close(n_stream);
+        n_stream = NULL;
+    }
+    atomic_store(&n_wr, 0); atomic_store(&n_rd, 0); atomic_store(&n_pulled, 0);
+    n_heard = 0;
+}
+
+int pcm_native_open(void) {
+    pcm_native_close();
+    atomic_store(&n_failed, 0);
+    AAudioStreamBuilder *b = NULL;
+    aaudio_result_t r = AAudio_createStreamBuilder(&b);
+    if (r != AAUDIO_OK) { LOGE("native: %s", AAudio_convertResultToText(r)); return 0; }
+    AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT);
+    AAudioStreamBuilder_setSampleRate(b, PCM_RATE);
+    AAudioStreamBuilder_setChannelCount(b, 1);
+    AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
+    AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
+    AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_NONE);
+    AAudioStreamBuilder_setDataCallback(b, n_on_data, NULL);
+    AAudioStreamBuilder_setErrorCallback(b, n_on_error, NULL);
+    r = AAudioStreamBuilder_openStream(b, &n_stream);
+    AAudioStreamBuilder_delete(b);
+    if (r != AAUDIO_OK) { n_stream = NULL; LOGE("native open: %s", AAudio_convertResultToText(r)); return 0; }
+    if (AAudioStream_getSampleRate(n_stream) != PCM_RATE || AAudioStream_getFormat(n_stream) != AAUDIO_FORMAT_PCM_I16) {
+        LOGE("native: output format unavailable");
+        pcm_native_close();
+        return 0;
+    }
+    int32_t burst = AAudioStream_getFramesPerBurst(n_stream);
+    if (burst > 0) AAudioStream_setBufferSizeInFrames(n_stream, 2 * burst);
+    r = AAudioStream_requestStart(n_stream);
+    if (r != AAUDIO_OK) { LOGE("native start: %s", AAudio_convertResultToText(r)); pcm_native_close(); return 0; }
+    LOGI("native start: %d Hz mono, burst %d, buffer %d of %d frames", PCM_RATE, burst,
+         AAudioStream_getBufferSizeInFrames(n_stream), AAudioStream_getBufferCapacityInFrames(n_stream));
+    return 1;
+}
+
+int pcm_native_write(const int16_t *pcm, int n) {
+    uint64_t wr = atomic_load_explicit(&n_wr, memory_order_relaxed);
+    uint64_t rd = atomic_load_explicit(&n_rd, memory_order_acquire);
+    uint64_t room = NRING - (wr - rd);
+    int take = (uint64_t)n < room ? n : (int)room;
+    for (int i = 0; i < take; i++) n_ring[(wr + (uint64_t)i) & (NRING - 1)] = pcm[i];
+    atomic_store_explicit(&n_wr, wr + (uint64_t)take, memory_order_release);
+    return take;
+}
+
+/* As heard_now(): the presentation timestamp run forward to now. */
+int pcm_native_status(uint64_t *heard, uint32_t *lead) {
+    if (!n_stream || atomic_load(&n_failed)) return 0;
+    aaudio_stream_state_t st = AAudioStream_getState(n_stream);
+    if (st != AAUDIO_STREAM_STATE_STARTED && st != AAUDIO_STREAM_STATE_STARTING) return 0;
+    uint64_t pulled = atomic_load(&n_pulled), h = 0;
+    int64_t pos = 0, ns = 0;
+    if (AAudioStream_getTimestamp(n_stream, CLOCK_MONOTONIC, &pos, &ns) == AAUDIO_OK && pos >= 0) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        int64_t dt = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec - ns;
+        double f = (double)pos + (dt > 0 ? (double)dt * PCM_RATE / 1e9 : 0);
+        h = f > 0 ? (uint64_t)f : 0;
+    } else {
+        uint64_t buf = (uint64_t)AAudioStream_getBufferSizeInFrames(n_stream);
+        h = pulled > buf ? pulled - buf : 0;
+    }
+    if (h > pulled) h = pulled;
+    if (h < n_heard) h = n_heard;
+    n_heard = h;
+    int32_t burst = AAudioStream_getFramesPerBurst(n_stream);
+    *heard = h;
+    *lead = (uint32_t)(pulled - h + (uint64_t)(burst > 0 ? burst : 0));
+    return 1;
+}
+
+/* Android's THREAD_PRIORITY_AUDIO (-16): what an app's audio thread may ask. */
+void pcm_native_thread_begin(void) {
+    if (setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), -16) != 0)
+        LOGI("native: mixer thread priority unchanged (%d)", errno);
 }

@@ -1786,6 +1786,10 @@ static int android_on_main_thread(void) {
 #endif
 }
 
+/* gl_worker_egl.c: the wine guest's GPU stream executor's GL thread. */
+void gl_worker_egl_post(void (*fn)(void *), void *arg);
+void gl_worker_egl_stop(void);
+
 static const BerrryHost *android_host(void) {
     static BerrryHost host = {
         .name = "android",
@@ -1814,6 +1818,12 @@ static const BerrryHost *android_host(void) {
         .js_memory_limit = (size_t)256 * 1024 * 1024,
         .omit_capabilities = 1,
         .on_main_thread = android_on_main_thread,
+        .gl_worker_post = gl_worker_egl_post,
+        .pcm_open = pcm_native_open,       /* the wine guest's C mixer (pcm_android.c) */
+        .pcm_write = pcm_native_write,
+        .pcm_status = pcm_native_status,
+        .pcm_close = pcm_native_close,
+        .pcm_thread_begin = pcm_native_thread_begin,
     };
     if (!host.layer_cadence) host.layer_cadence = android_layer_cadence();
     return &host;
@@ -2984,6 +2994,9 @@ static void a_shutdown(struct android_app *app, int preserve) {
      * is waiting in onDestroy); a .so swap still saves and calls destroy(). */
     if (g_threaded) js_thread_stop(!preserve);
     else stop_context();
+    /* After the guest (it posts its last GPU work while it is destroyed):
+     * the GL thread runs this .so's code. */
+    gl_worker_egl_stop();
     hotreload_destroy(&g_hr);
     if (preserve) {
         /* PTYs keep running; the next .so adopts them. */

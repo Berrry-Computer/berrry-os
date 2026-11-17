@@ -10,6 +10,10 @@
  *   env.wine.instantiate(imps)  -> {exports: {run, load_pe, ...}, buffer}
  *   env.wine.blit(dst, dw, dh, surface, dx, dy)   native surface -> RGBA
  *   env.wine.fill(dst, w, h, r, g, b)
+ *   env.wine.gpsFrames()        -> [{surface, serial, x, y, w, h}] GPU frames
+ *   env.wine.gpsBlit(dst, dw, dh, surface, dx, dy[, cx, cy, cw, ch]) -> bool
+ *   env.wine.gpsSerial()        -> bumped by every GPU present / forget
+ *   env.wine.gpsStats()         -> {backend, kicks, draws, presents, ...}
  *   env.wine.destroy()
  *
  * `buffer` is an ArrayBuffer over the guest's 512 MB linear memory (no copy).
@@ -27,6 +31,9 @@
 #include <string.h>
 
 #include "wine_bind.h"
+#include "../berrry_host.h"
+#include "gps/gps_service.h"
+#include "gps/gps_layout.h"   /* gps_op_name */
 
 w2c_wa *wine_g_wa;
 static struct w2c_host *g_host;
@@ -131,9 +138,19 @@ JSValue wine_trapped(JSContext *c, int code) {
 
 /* ---- env.wine --------------------------------------------------------- */
 
+/* GPU stream v2: the guest's Glide / D3DIM / OpenGL / D3D9 frontends write
+ * command rings into its memory and kick; the records execute on the host's
+ * GL thread (gps_service.c). Called from whichever thread runs guest code. */
+uint32_t wine_gps_kick(struct w2c_host *h, uint32_t ring, uint32_t mode) {
+    return gps_service_kick((uint8_t *)h->mem->data, h->mem->size, ring, mode);
+}
+
 static void wine_free(JSContext *ctx) {
     if (!g_host) return;
+    wine_audio_unbind();   /* the mixer thread reads guest memory */
+    wine_fs_clear();
     wine_threads_free();   /* stops and joins the guest threads first */
+    gps_service_reset();   /* GPU devices hold pointers into guest memory */
     if (wine_g_wa) {
         wasm2c_wa_free(wine_g_wa);
         free(wine_g_wa);
@@ -181,6 +198,8 @@ static JSValue js_wine_instantiate(JSContext *ctx, JSValueConst this_val, int ar
     h->mem = calloc(1, sizeof *h->mem);
     wasm_rt_allocate_memory_shared(h->mem, 8192, 8192, false, WASM_DEFAULT_PAGE_SIZE);
     g_host = h;
+    gps_service_configure(berrry_engine_host()->gl_worker_post);
+    wine_audio_bind(h);
 
     wine_g_wa = calloc(1, sizeof(w2c_wa));
     h->wa = wine_g_wa;
@@ -339,6 +358,88 @@ static JSValue js_wine_fill(JSContext *ctx, JSValueConst this_val, int argc, JSV
     return JS_UNDEFINED;
 }
 
+/* ---- GPU stream frames ---- */
+
+static JSValue js_wine_gps_frames(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    GpsFrameInfo f[8];
+    int n = gps_service_frames(f, 8);
+    JSValue a = JS_NewArray(ctx);
+    for (int i = 0; i < n; i++) {
+        JSValue o = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, o, "surface", JS_NewUint32(ctx, f[i].surface));
+        JS_SetPropertyStr(ctx, o, "serial", JS_NewUint32(ctx, f[i].serial));
+        JS_SetPropertyStr(ctx, o, "stamp", JS_NewUint32(ctx, f[i].stamp));
+        JS_SetPropertyStr(ctx, o, "x", JS_NewInt32(ctx, f[i].dst_x));
+        JS_SetPropertyStr(ctx, o, "y", JS_NewInt32(ctx, f[i].dst_y));
+        JS_SetPropertyStr(ctx, o, "w", JS_NewInt32(ctx, f[i].w));
+        JS_SetPropertyStr(ctx, o, "h", JS_NewInt32(ctx, f[i].h));
+        JS_SetPropertyUint32(ctx, a, (uint32_t)i, o);
+    }
+    return a;
+}
+
+/* gpsBlit(dst, dw, dh, surface, dx, dy[, cx, cy, cw, ch]) */
+static JSValue js_wine_gps_blit(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    size_t dlen = 0;
+    uint8_t *dst = argc >= 6 ? u8_arg(ctx, argv[0], &dlen) : NULL;
+    int32_t dw, dh, dx, dy, c[4] = {0, 0, 0, 0};
+    uint32_t surface;
+    if (!dst || JS_ToInt32(ctx, &dw, argv[1]) || JS_ToInt32(ctx, &dh, argv[2]) || JS_ToUint32(ctx, &surface, argv[3]) ||
+        JS_ToInt32(ctx, &dx, argv[4]) || JS_ToInt32(ctx, &dy, argv[5]))
+        return JS_ThrowTypeError(ctx, "wine.gpsBlit(dst, dw, dh, surface, dx, dy[, cx, cy, cw, ch])");
+    if (dw <= 0 || dh <= 0 || (size_t)dw * (size_t)dh * 4 > dlen) return JS_ThrowRangeError(ctx, "wine.gpsBlit: dst too small");
+    c[2] = dw; c[3] = dh;
+    for (int i = 0; i < 4 && 6 + i < argc; i++) JS_ToInt32(ctx, &c[i], argv[6 + i]);
+    return JS_NewBool(ctx, gps_service_blit(surface, dst, dw, dh, dx, dy, c[0], c[1], c[2], c[3]));
+}
+
+static JSValue js_wine_gps_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    GpsServiceStats s;
+    gps_service_stats(&s);
+    JSValue o = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, o, "backend", JS_NewString(ctx, s.backend));
+    JS_SetPropertyStr(ctx, o, "kicks", JS_NewUint32(ctx, s.kicks));
+    JS_SetPropertyStr(ctx, o, "syncKicks", JS_NewUint32(ctx, s.sync_kicks));
+    JS_SetPropertyStr(ctx, o, "drains", JS_NewUint32(ctx, s.drains));
+    JS_SetPropertyStr(ctx, o, "records", JS_NewUint32(ctx, s.records));
+    JS_SetPropertyStr(ctx, o, "draws", JS_NewUint32(ctx, s.draws));
+    JS_SetPropertyStr(ctx, o, "presents", JS_NewUint32(ctx, s.presents));
+    JS_SetPropertyStr(ctx, o, "errors", JS_NewUint32(ctx, s.errors));
+    JS_SetPropertyStr(ctx, o, "devices", JS_NewUint32(ctx, s.devices));
+    JS_SetPropertyStr(ctx, o, "timeouts", JS_NewUint32(ctx, s.timeouts));
+    JS_SetPropertyStr(ctx, o, "busyMs", JS_NewFloat64(ctx, (double)s.busy_us / 1000.0));
+    JS_SetPropertyStr(ctx, o, "syncWaitMs", JS_NewFloat64(ctx, (double)s.sync_wait_us / 1000.0));
+    JS_SetPropertyStr(ctx, o, "uploadBytes", JS_NewFloat64(ctx, (double)s.upload_bytes));
+    /* ops: {NAME: [records, GL ms]} for every op seen. */
+    JSValue ops = JS_NewObject(ctx);
+    for (int i = 0; i < GPS_STATS_OPS; i++) {
+        if (!s.counts[i]) continue;
+        JSValue a = JS_NewArray(ctx);
+        JS_SetPropertyUint32(ctx, a, 0, JS_NewUint32(ctx, s.counts[i]));
+        JS_SetPropertyUint32(ctx, a, 1, JS_NewFloat64(ctx, (double)s.op_us[i] / 1000.0));
+        JS_SetPropertyStr(ctx, ops, gps_op_name((unsigned)i), a);
+    }
+    JS_SetPropertyStr(ctx, o, "ops", ops);
+    JS_SetPropertyStr(ctx, o, "serial", JS_NewUint32(ctx, gps_service_serial()));
+    if (s.error[0]) JS_SetPropertyStr(ctx, o, "error", JS_NewString(ctx, s.error));
+    return o;
+}
+
+static JSValue js_wine_gps_serial(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    return JS_NewUint32(ctx, gps_service_serial());
+}
+
+static JSValue js_wine_gps_forget(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    uint32_t s = 0;
+    if (argc >= 1 && !JS_ToUint32(ctx, &s, argv[0])) gps_service_forget(s);
+    return JS_UNDEFINED;
+}
+
 void berrry_wine_install(JSContext *ctx, JSValue env) {
     JSValue wine = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, wine, "importNames", JS_NewCFunction(ctx, js_wine_import_names, "importNames", 0));
@@ -346,8 +447,16 @@ void berrry_wine_install(JSContext *ctx, JSValue env) {
     JS_SetPropertyStr(ctx, wine, "destroy", JS_NewCFunction(ctx, js_wine_destroy, "destroy", 0));
     JS_SetPropertyStr(ctx, wine, "blit", JS_NewCFunction(ctx, js_wine_blit, "blit", 6));
     JS_SetPropertyStr(ctx, wine, "fill", JS_NewCFunction(ctx, js_wine_fill, "fill", 6));
+    JS_SetPropertyStr(ctx, wine, "gpsFrames", JS_NewCFunction(ctx, js_wine_gps_frames, "gpsFrames", 0));
+    JS_SetPropertyStr(ctx, wine, "gpsBlit", JS_NewCFunction(ctx, js_wine_gps_blit, "gpsBlit", 6));
+    JS_SetPropertyStr(ctx, wine, "gpsStats", JS_NewCFunction(ctx, js_wine_gps_stats, "gpsStats", 0));
+    JS_SetPropertyStr(ctx, wine, "gpsSerial", JS_NewCFunction(ctx, js_wine_gps_serial, "gpsSerial", 0));
+    JS_SetPropertyStr(ctx, wine, "gpsForget", JS_NewCFunction(ctx, js_wine_gps_forget, "gpsForget", 1));
     JS_SetPropertyStr(ctx, wine, "runtime", JS_NewString(ctx, "wasm2c"));
     wine_threads_install(ctx, wine);
+    wine_audio_install(ctx, wine);
+    wine_fs_install(ctx, wine);
+    gps_service_configure(berrry_engine_host()->gl_worker_post);   /* gpsStats().backend before a guest */
     JS_SetPropertyStr(ctx, env, "wine", wine);
     JSValue caps = JS_GetPropertyStr(ctx, env, "capabilities");
     if (JS_IsObject(caps)) JS_SetPropertyStr(ctx, caps, "wine", JS_NewBool(ctx, 1));

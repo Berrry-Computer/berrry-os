@@ -121,6 +121,10 @@ function* launch(exe, extra) {
   // a catalog id (no extension) opens through openApp, like an icon tap
   var params = /\./.test(exe) ? { exe: exe, bootMs: '1200' } : { app: exe, bootMs: '1200' };
   for (var k in extra || {}) params[k] = extra[k];
+  // The mixer under test (audiomix=js: lib/_wine_audio.js; default native).
+  ['audiomix', 'audiolead', 'jsstall', 'dsahead', 'dsab'].forEach(function (k) {
+    if (T.env.params && T.env.params[k] != null && params[k] == null) params[k] = T.env.params[k];
+  });
   app.init(T.aenvFor(params));
   for (var i = 0; i < 40 && !mainWin(); i++) yield 100;
   yield 300;
@@ -172,6 +176,9 @@ var SCENARIOS = {
     check('notepad.backspace', textLen() === 5, 'len=' + textLen());
     key('Enter'); key('x', 'x'); yield 400;
     check('notepad.enter', textLen() === 7, 'len=' + textLen() + ' (the WAT edit keeps a line break as one char)');
+    // keys that coalesced into one event (fast injection, an IME word) type them all
+    key('k', 'ok'); yield 400;
+    check('notepad.coalesced', textLen() === 9, 'len=' + textLen() + ' after one event with text "ok"');
     // double-click selects a word: the highlight changes the pixels
     var before = hash(6, 46, ew, eh);
     tapAt(20, 50); yield 60; tapAt(20, 50); yield 400;
@@ -1569,7 +1576,204 @@ SCENARIOS.calc = function* () {
     hashes.map(function (h) { return h.toString(16); }).join(' ') + ')');
 };
 
-var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'catalog'];
+// GPU stream v2 (engine/wine/gps/, docs/berrry-wine.md "GL / D3D path"):
+// a Glide / OpenGL program draws through the host's GL thread. Each must
+// reach PRESENT with no executor error, put a lit picture over its window,
+// and keep presenting; the rate is logged (presents/s, draws/present) for the
+// docs' table. shotDir=<dir> keeps each final frame as <dir>/gpu-<id>.ppm.
+// Skipped where the host has no executor (gpsStats().backend 'none').
+// Glide demos from the catalog; the DirectX 5 SDK's D3DIM samples where they
+// are staged in the data root (wine/TUNNEL.EXE, wine/FLIP3DTL.EXE): those
+// come back through Lock, not PRESENT, so they count draws instead.
+var GPU_APPS = ['nfs2se_glide_demo', 'nfs3_glide_demo', 'TUNNEL.EXE', 'FLIP3DTL.EXE'];
+function gpsStats() { var W = T.env.wine; return W && W.gpsStats ? W.gpsStats() : null; }
+function gpuLit() {
+  var g = guest(), W = T.env.wine; if (!g || !W || !W.gpsFrames) return 0;
+  var fr = W.gpsFrames(); if (!fr.length) return 0;
+  var f = g.compose(), d = f.data, FW = f.width, FH = f.height, best = 0;
+  for (var k = 0; k < fr.length; k++) {
+    var w = g.windows[fr[k].surface | 0], ox = (w ? w.x + (w.client ? w.client.x : 0) : 0) + fr[k].x;
+    var oy = (w ? w.y + (w.client ? w.client.y : 0) : 0) + fr[k].y, lit = 0, n = 0;
+    for (var y = Math.max(0, oy); y < Math.min(FH, oy + fr[k].h); y += 3)
+      for (var x = Math.max(0, ox); x < Math.min(FW, ox + fr[k].w); x += 3) {
+        var i = (y * FW + x) * 4; n++;
+        if (d[i] + d[i + 1] + d[i + 2] > 24) lit++;
+      }
+    if (n) best = Math.max(best, lit / n);
+  }
+  return best;
+}
+SCENARIOS.gpu = function* () {
+  var st0 = gpsStats(), sd = T.env.params && T.env.params.shotDir;
+  if (!st0 || st0.backend === 'none') { check('gpu', true, 'skipped: no GPU executor on this host (' + (st0 ? st0.backend : 'no env.wine.gpsStats') + ')'); return; }
+  for (var i = 0; i < GPU_APPS.length; i++) {
+    var id = GPU_APPS[i], name = 'gpu.' + id;
+    var exe = /\./.test(id);
+    if (exe ? !T.env.fs.stat('wine/' + id) : !installedApp(id)) { check(name, true, 'skipped: not ' + (exe ? 'staged' : 'fetched')); continue; }
+    var a = gpsStats();
+    if (!(yield* launch(id))) { check(name, false, 'no window'); yield* closeAny(); continue; }
+    // First frame: Glide/GL setup, the intro. Enter skips movies and splash.
+    var t0 = Date.now(), first = false;
+    for (var t = 0; t < 90000 && guest(); t += 500) {
+      var s = gpsStats();
+      if (s.presents > a.presents || (exe && s.draws > a.draws)) { first = true; break; }
+      if (s.errors > a.errors) break;
+      if (t && t % 5000 === 0) key('Enter', '\r');
+      yield 500;
+    }
+    var s1 = gpsStats();
+    if (!first) {
+      check(name, false, (guest() ? 'no PRESENT in ' + Math.round((Date.now() - t0) / 1000) + ' s' : 'program ended' + (guest() === null ? '' : '')) +
+        ' (' + s1.backend + ', kicks ' + (s1.kicks - a.kicks) + ', draws ' + (s1.draws - a.draws) +
+        (s1.error ? ', error: ' + s1.error : '') + ')');
+      yield* closeAny(); continue;
+    }
+    var tFirst = Date.now() - t0;
+    yield 3000;
+    var m0 = gpsStats(), w0 = Date.now();
+    yield 8000;
+    var m1 = gpsStats(), sec = (Date.now() - w0) / 1000, pres = m1.presents - m0.presents;
+    var fps = pres / sec, dpp = pres ? (m1.draws - m0.draws) / pres : 0;
+    // A D3DIM frame is in the program's DirectDraw surface: the window.
+    var lit = exe ? litShare(mainWin()) : gpuLit(), dps = (m1.draws - m0.draws) / sec;
+    if (sd) savePpm(sd + '/gpu-' + id.toLowerCase() + '.ppm');
+    var errs = m1.errors - a.errors;
+    check(name, errs === 0 && (exe ? dps > 0 : pres > 0) && lit > 0.05,
+      'first ' + (exe ? 'draw' : 'PRESENT') + ' after ' + (tFirst / 1000).toFixed(1) + ' s, ' +
+      (exe ? dps.toFixed(0) + ' draws/s' : fps.toFixed(1) + ' presents/s, ' + dpp.toFixed(0) + ' draws/present') +
+      ', ' + Math.round(lit * 100) + '% lit, errors ' + errs + (m1.error ? ' (' + m1.error + ')' : '') +
+      ', timeouts ' + (m1.timeouts - a.timeouts) + ', sync kicks ' + (m1.syncKicks - a.syncKicks) + ' [' + m1.backend + ']');
+    yield* closeAny();
+  }
+};
+
+// Long sound runs (lib/_wine_audio.js) in the Need for Speed Glide demos:
+// each streams its whole mix through one looping DirectSound ring. After
+// the first PRESENT, Enter skips the intro and menus for `nfsmenu`, then
+// Up (the gas) is held for `nfssec` seconds (default 30; run with
+// nfssec=300 for the long measurement). Every 10 s a line logs the deltas:
+// underruns and the ms they skipped, voices run dry, `late` rewrites (guest
+// bytes written into ring bytes already mixed: heard as the old lap), write
+// errors, the longest gap between pumps, presents/s, GL busy % and SYNC
+// wait %. The check: late rewrites under 4 KB a minute (a race between
+// GetCurrentPosition and a pump can leave a few bytes; the old heard-clock
+// cursor rewrote megabytes), stale ring blocks under 1%, no refused write,
+// and underruns under a limit per minute (nfsmaxur, default 6). Pump gaps
+// are logged, not judged: what they cost shows up as underruns. The mix is
+// analysed for silent gaps inside sound and clicks (both logged; engine
+// sound has clicks of its own); pcm=1 keeps it as data/wine-audio-<id>.pcm.
+// audiolegacy=1 (or dscursor=heard) runs the old rules for A/B.
+var NFS_APPS = ['nfs2se_glide_demo', 'nfs3_glide_demo'];
+function pcmGaps(pcm, from) {
+  // Runs of >= 2 ms of exact zeros with sound (rms > 200) in the 20 ms on
+  // both sides: an underrun or a dropped block, as heard. Clicks: a step
+  // between two samples over 12x the mean step of the 10 ms around it.
+  var gaps = 0, gapMs = 0, clicks = 0, n = pcm.length, i = from | 0;
+  function rms(a, b) { a = Math.max(0, a); b = Math.min(n, b); var s = 0; for (var k = a; k < b; k++) s += pcm[k] * pcm[k]; return b > a ? Math.sqrt(s / (b - a)) : 0; }
+  while (i < n) {
+    if (pcm[i] !== 0) { i++; continue; }
+    var j = i; while (j < n && pcm[j] === 0) j++;
+    if (j - i >= 88 && j < n && rms(i - 882, i) > 200 && rms(j, j + 882) > 200) { gaps++; gapMs += (j - i) / 44.1; }
+    i = j;
+  }
+  var W = 441, sum = 0, d = new Float32Array(n);
+  for (i = 1; i < n; i++) d[i] = Math.abs(pcm[i] - pcm[i - 1]);
+  for (i = 1; i < Math.min(n, 2 * W); i++) sum += d[i];
+  // (one click per 10 ms; the window slides one sample at a time, so the
+  // running sum stays exact)
+  var lastClick = -W;
+  for (i = W; i + W < n; i++) {
+    var mean = sum / (2 * W);
+    if (d[i] > 2000 && d[i] > 12 * mean && i - lastClick >= W) { clicks++; lastClick = i; }
+    sum += d[i + W] - d[i - W];
+  }
+  return { gaps: gaps, gapMs: Math.round(gapMs), clicks: clicks, sec: n / 44100 };
+}
+SCENARIOS.nfsaudio = function* () {
+  var P = T.env.params || {}, sec = +P.nfssec || 30, menu = +P.nfsmenu || 25, maxUr = P.nfsmaxur != null ? +P.nfsmaxur : 6;
+  var list = P.nfsapps ? String(P.nfsapps).split(',') : NFS_APPS, sd = P.shotDir;
+  for (var a = 0; a < list.length; a++) {
+    var id = list[a], name = 'nfsaudio.' + id;
+    if (!installedApp(id)) { check(name, true, 'skipped: not fetched'); continue; }
+    var g0 = gpsStats();
+    var lp = { audioCapture: String(sec + menu + 120), stats: '1' };
+    if (P.dscursor) lp.dscursor = P.dscursor;
+    if (P.audiolegacy) lp.audiolegacy = P.audiolegacy;
+    // jsprof=1 logs what the JS thread did in each pump gap over 70 ms;
+    // jsstall=MS/EVERY_S spins it; audiomix=js|native, audiolead=MS.
+    ['jsprof', 'jsstall', 'audiomix', 'audiolead', 'dsahead', 'dsab'].forEach(function (k) { if (P[k]) lp[k] = P[k]; });
+    if (!(yield* launch(id, lp))) { check(name, false, 'no window'); yield* closeAny(); continue; }
+    var t0 = Date.now(), first = false;
+    for (var t = 0; t < 90000 && guest(); t += 500) {
+      var s0 = gpsStats();
+      if (!g0 || (s0 && s0.presents > g0.presents)) { first = true; break; }
+      if (t && t % 5000 === 0) key('Enter', '\r');
+      yield 500;
+    }
+    if (!first) { check(name, false, 'no PRESENT in 90 s'); yield* closeAny(); continue; }
+    for (t = 0; t < menu * 1000 && guest(); t += 2500) { key('Enter', '\r'); yield 2500; }
+    var g = guest(); if (!g) { check(name, false, 'program ended in the menus'); continue; }
+    var A = g.audio, tot = A.totals, cap0 = A.capture() ? A.capture().length : 0;
+    log(T.env, name + ' voices ' + JSON.stringify(A.voiceInfo()));
+    if (sd) savePpm(sd + '/nfsaudio-' + id + '-start.ppm');
+    // Gas: the pad's first button (catalog controls: Gas = VK_UP), held
+    // by a finger as on a phone; the bare key where there is no pad.
+    var padGas = press('wine_pad_b0');
+    if (!padGas) g.key(0x26, true);
+    yield 500;
+    log(T.env, name + ' gas ' + (padGas ? 'pad' : 'key') + ', VK_UP ' + (g.keys[0x26] ? 'down' : 'up'));
+    var base = JSON.parse(JSON.stringify(tot)), prev = JSON.parse(JSON.stringify(tot)), gp = gpsStats(), tp = Date.now(), tStart = tp;
+    var prof = T.env.params.nfsprof && T.env.wine && T.env.wine.threads && T.env.wine.threads.profile;
+    if (prof) T.env.wine.threads.profile(true);
+    var c0 = A.counts.plays, worstGap = 0, gp0 = A.counts.getPos || 0, ul0 = A.counts.unlocks || 0;
+    while (guest() && Date.now() - tStart < sec * 1000) {
+      yield 1000;
+      if (!guest()) break;
+      if (Date.now() - tp < 10000) continue;
+      var gs = gpsStats(), span = Date.now() - tp, pf = guest().perf || {};
+      var l = name + ' t=' + Math.round((Date.now() - tStart) / 1000) + 's ur=+' + (tot.underruns - prev.underruns) +
+        ' skipped=+' + Math.round((tot.skipped - prev.skipped) / 44.1) + 'ms starved=+' + (tot.starved - prev.starved) +
+        ' late=+' + (tot.late - prev.late) + '/' + (tot.lateBytes - prev.lateBytes) + 'B stale=+' + (tot.stale - prev.stale) + '/' + (tot.ringBlocks - prev.ringBlocks) +
+        ' werr=+' + (tot.writeErr - prev.writeErr) + ' gaps>40/70/150=+' + (tot.gaps40 - prev.gaps40) + '/' + (tot.gaps70 - prev.gaps70) + '/' + (tot.gaps150 - prev.gaps150) +
+        ' gapMax=' + tot.gapMax + 'ms' +
+        (tot.phSleep != null ? ' ph=' + tot.phSleep + '/' + tot.phLock + '/' + tot.phStatus + '/' + tot.phWork + '/' + tot.phFire + ' lateLag/age=' + tot.lateLagMs + '/' + tot.lateAgeMs + ' ahead=' + tot.aheadMs + ' getpos/unlock=+' + (A.counts.getPos - gp0) + '/+' + (A.counts.unlocks - ul0) : '') + ' up=' + (guest().keys[0x26] ? 1 : 0) + ' fps=' + (pf.fps | 0) + ' frame-ms=' + (pf.avgMs | 0);
+      gp0 = A.counts.getPos || 0; ul0 = A.counts.unlocks || 0;
+      if (gs && gp) l += ' pres/s=' + ((gs.presents - gp.presents) * 1000 / span).toFixed(1) +
+        ' gl-busy=' + Math.round(((gs.busyMs || 0) - (gp.busyMs || 0)) * 100 / span) + '% sync-wait=' +
+        Math.round(((gs.syncWaitMs || 0) - (gp.syncWaitMs || 0)) * 100 / span) + '%';
+      // Imports guest threads waited on the JS thread for (this window).
+      var thr = T.env.wine && T.env.wine.threads && T.env.wine.threads.status(true);
+      if (thr && thr.rpcTop) l += ' rpc: ' + thr.rpcTop;
+      if (thr && thr.prof) l += ' prof: ' + thr.prof;
+      if (T.env.wine.audio && T.env.wine.audio.calls) l += ' nat: ' + T.env.wine.audio.calls();
+      if (T.env.wine.fs && T.env.wine.fs.stats) { var fq = T.env.wine.fs.stats(); l += ' fs: r' + fq.reads + ' eof' + fq.eof + ' seek' + fq.seeks + ' size' + fq.sizes + ' open' + fq.open; }
+      if (T.env.params.nfstrace && (T.env.params.nfstrace === '2' || tot.late > prev.late) && T.env.wine.audio.trace) {
+        T.env.wine.audio.trace().split('\n').forEach(function (x) { if (x) log(T.env, 'trace ' + x); });
+      }
+      log(T.env, l);
+      worstGap = Math.max(worstGap, tot.gapMax);
+      prev = JSON.parse(JSON.stringify(tot)); gp = gs; tp = Date.now(); tot.gapMax = 0;
+    }
+    if (prof) T.env.wine.threads.profile(false);
+    var mins = (Date.now() - tStart) / 60000;
+    if (padGas) lift(); else if (guest()) guest().key(0x26, false);
+    if (sd && guest()) savePpm(sd + '/nfsaudio-' + id + '-end.ppm');
+    var pcm = A.capture(), an = pcm ? pcmGaps(pcm.subarray(cap0)) : { gaps: 0, gapMs: 0, clicks: 0, sec: 0 };
+    if (P.pcm && pcm) T.env.fs.writeBytes('wine-audio-' + id + '.pcm', new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.length * 2));
+    var ur = tot.underruns - base.underruns, late = tot.late - base.late, stale = tot.stale - base.stale, rb = tot.ringBlocks - base.ringBlocks;
+    var st = A.stats();
+    var lateB = tot.lateBytes - base.lateBytes, m = Math.max(mins, 0.01);
+    check(name, guest() && lateB / m <= 4096 && stale * 100 <= rb && ur / m <= maxUr && tot.writeErr === base.writeErr,
+      mins.toFixed(1) + ' min held gas: ' + ur + ' underruns (' + (ur / mins).toFixed(1) + '/min, ' + Math.round((tot.skipped - base.skipped) / 44.1) +
+      ' ms skipped), late rewrites ' + late + ' (' + (tot.lateBytes - base.lateBytes) + ' B), stale ring blocks ' + stale + '/' + rb +
+      ', pump gaps >70 ms ' + (tot.gaps70 - base.gaps70) + ', starved ' + (tot.starved - base.starved) +
+      ', write errors ' + (tot.writeErr - base.writeErr) + ', worst pump gap ' + Math.max(worstGap, tot.gapMax) + ' ms; mix ' + an.sec.toFixed(0) + ' s: ' +
+      an.gaps + ' silent gaps (' + an.gapMs + ' ms), ' + an.clicks + ' clicks; lead ' + st.leadMs + ' ms' + (tot.aheadMs != null ? ', cursor ahead ' + tot.aheadMs + ' ms' : '') + ', out ' + st.out + ', plays ' + (A.counts.plays - c0));
+    yield* closeAny();
+  }
+};
+
+var ORDER = ['notepad', 'winmine', 'sol', 'ski', 'window', 'close', 'sweep', 'games', 'pad', 'command', 'mouse', 'touch2', 'cursor', 'audio', 'icons', 'desktop', 'calc', 'gpu', 'catalog'];
 
 function* all(list) {
   for (var i = 0; i < list.length; i++) {

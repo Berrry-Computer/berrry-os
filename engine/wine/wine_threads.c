@@ -77,6 +77,8 @@ typedef struct WThread {
     struct w2c_host *host;
     struct SendReq *inbox;          /* cross-thread SendMessages for this thread (W.lock) */
     _Atomic int inbox_n;
+    _Atomic int where;              /* WH_*: what it is doing (the profiler) */
+    _Atomic uint32_t wait_h;        /* WH_WAIT: the first handle */
 } WThread;
 
 /* A SendMessage from another guest thread, parked on its sender until the
@@ -90,6 +92,13 @@ typedef struct SendReq {
 _Thread_local int wine_on_js_thread;
 static _Thread_local int t_serial_depth, t_t0_depth, t_js_holds, t_runner_holds;
 static _Thread_local WThread *t_self;
+
+/* ---- profiler: what each guest thread is doing (env.wine.threads.profile) */
+enum { WH_NONE, WH_RUN, WH_WAIT, WH_SLEEP, WH_RPC, WH_IDLE, WH_T0LK, WH_YIELD, WH_SEND, WH_AUDIO, WH_LOOP, WH_N };
+static const char *const WH_NAMES[WH_N] = { "-", "run", "wait", "sleep", "rpc", "idle", "t0lk", "yield", "send", "audio", "loop" };
+#define WHERE(w) do { if (t_self) atomic_store(&t_self->where, (w)); } while (0)
+static void prof_stop(void);
+void wine_thr_where(int w) { if (t_self) atomic_store(&t_self->where, w == 1 ? WH_AUDIO : WH_RUN); }
 
 static struct {
     int live;
@@ -135,7 +144,9 @@ static struct {
     /* waveOut and midiOut CALLBACK_FUNCTION completions (lib/_wine_audio.js,
      * lib/_wine_midi.js) for thread 0 to run at its own batch boundary, in
      * order: kind (0 wave, 1 midi), handle, header guest address, callback,
-     * instance, message (midi). The web queues them the same way and calls
+     * instance, message (midi). Kind 2 is a window message from the native
+     * mixer (engine/wine/wine_audio.c: CALLBACK_WINDOW's WOM_DONE): hwnd,
+     * message, wParam, lParam, posted by thread 0 (post_message_q). The web queues them the same way and calls
      * fire_{wave,midi}_out_callback_bound between slices, never inside an
      * import. */
     pthread_mutex_t wcb_m;
@@ -157,8 +168,9 @@ static void wave_callbacks_step(w2c_wa *wa) {
     pthread_mutex_lock(&W.wcb_m);
     if (W.wcb_n > 0) {
         uint32_t *q = W.wcb[0];
-        if (q[0] ? w2c_wa_fire_midi_out_callback_bound(wa, q[1], q[2], q[3], q[4], q[5])
-                 : w2c_wa_fire_wave_out_callback_bound(wa, q[1], q[2], q[3], q[4])) {
+        if (q[0] == 2 ? w2c_wa_post_message_q(wa, q[1], q[2], q[3], q[4])
+            : q[0] ? w2c_wa_fire_midi_out_callback_bound(wa, q[1], q[2], q[3], q[4], q[5])
+                   : w2c_wa_fire_wave_out_callback_bound(wa, q[1], q[2], q[3], q[4])) {
             memmove(W.wcb[0], W.wcb[1], sizeof W.wcb[0] * (size_t)(W.wcb_n - 1));
             atomic_fetch_sub(&W.wcb_n, 1);
         }
@@ -287,12 +299,24 @@ static void park_end(Parked p) {
 
 /* ---- RPC: a guest thread asks the JS thread to run an import ------------ */
 
+/* Per import: RPCs and the time guest threads waited for them (status().rpcTop). */
+#define RPC_STAT_MAX 512
+static _Atomic uint32_t rpc_stat_n[RPC_STAT_MAX];
+static _Atomic uint64_t rpc_stat_us[RPC_STAT_MAX], rpc_stat_max[RPC_STAT_MAX];
+static uint64_t rpc_now_us(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+
 uint64_t wine_rpc(struct w2c_host *h, int idx, int argc, const uint64_t *av) {
     (void)h;
     if (!W.live || atomic_load(&W.stopping)) return 0;
     int mid = t_runner_holds;   /* only thread 0 holds it, and only inside w2c_wa_run */
     if (mid) atomic_store(&W.t0_in_rpc, 1);
+    uint64_t t_rpc = rpc_now_us();
     Parked p = park_begin();
+    WHERE(WH_RPC);
     pthread_mutex_lock(&W.rpc_m);
     uint64_t r = 0;
     if (!atomic_load(&W.stopping)) {
@@ -308,7 +332,14 @@ uint64_t wine_rpc(struct w2c_host *h, int idx, int argc, const uint64_t *av) {
     }
     pthread_mutex_unlock(&W.rpc_m);
     park_end(p);
+    WHERE(WH_RUN);
     if (mid) atomic_store(&W.t0_in_rpc, 0);
+    if (idx >= 0 && idx < RPC_STAT_MAX) {
+        uint64_t us = rpc_now_us() - t_rpc;
+        atomic_fetch_add(&rpc_stat_n[idx], 1);
+        atomic_fetch_add(&rpc_stat_us[idx], us);
+        if (us > atomic_load(&rpc_stat_max[idx])) atomic_store(&rpc_stat_max[idx], us);
+    }
     return r;
 }
 
@@ -633,6 +664,8 @@ static uint32_t wait_core(struct w2c_host *h, uint32_t n, const uint32_t *hs, in
     if (!can_block) return WAIT_PARK;
     double deadline = timeout == 0xFFFFFFFFu ? 0 : now_ms() + timeout;
     Parked p = park_begin();
+    if (t_self) atomic_store(&t_self->wait_h, hs[0]);
+    WHERE(WH_WAIT);
     pthread_mutex_lock(&W.lock);
     for (;;) {
         r = try_wait(n, hs, all, me);
@@ -653,6 +686,7 @@ static uint32_t wait_core(struct w2c_host *h, uint32_t n, const uint32_t *hs, in
     }
     pthread_mutex_unlock(&W.lock);
     park_end(p);
+    WHERE(WH_RUN);
     return r;
 }
 
@@ -1143,8 +1177,10 @@ static void send_wait(WThread *t, int depth) {
         if (atomic_load(&t->inbox_n)) send_deliver(t, depth + 1);
         if (wine_on_js_thread) { send_pause(1); continue; }
         Parked p = park_begin();
+        WHERE(WH_SEND);
         berrry_futex_wait32(&q.done, 0, 2000000);
         park_end(p);
+        WHERE(WH_RUN);
     }
     w2c_wa_complete_thread_send(wa, q.result);
 }
@@ -1176,7 +1212,7 @@ static void run_loop(WThread *t) {
     for (;;) {
         if (atomic_load(&W.stopping) || atomic_load(&t->terminate)) break;
         if (atomic_load(&t->suspend) > 0) { Parked p = park_begin(); sleep_ms(5); park_end(p); continue; }
-        if (is_t0) runner_lock();
+        if (is_t0) { WHERE(WH_T0LK); runner_lock(); }
         wasm_rt_jmp_buf saved = g_wasm_rt_jmp_buf;
         g_wasm_rt_jmp_buf.initialized = true;
         int code = sigsetjmp(g_wasm_rt_jmp_buf.buffer, 0);
@@ -1195,7 +1231,9 @@ static void run_loop(WThread *t) {
         }
         if (is_t0) wave_callbacks_step(wa);
         double t0 = now_ms();
+        WHERE(WH_RUN);
         w2c_wa_run(wa, batch);
+        WHERE(WH_LOOP);
         double dt = now_ms() - t0;
         atomic_fetch_add(&W.blocks, w2c_wa_get_last_run_blocks(wa));
         atomic_fetch_add(&W.run_us, (uint64_t)(dt * 1000));
@@ -1227,6 +1265,7 @@ static void run_loop(WThread *t) {
                 ring_bell();
             }
             Parked p = park_begin();
+            WHERE(WH_IDLE);
             if (is_t0) berrry_futex_wait32(&W.t0_kick, atomic_load(&W.t0_kick), 4000000);
             else sleep_ms(4);
             park_end(p);
@@ -1262,6 +1301,7 @@ static void run_loop(WThread *t) {
         runner_unlock();
         if (slept) {
             Parked p = park_begin();
+            WHERE(WH_SLEEP);
             if (sleep_ms_v) {
                 double until = now_ms() + sleep_ms_v;
                 while (!atomic_load(&W.stopping) && now_ms() < until) {
@@ -1274,6 +1314,7 @@ static void run_loop(WThread *t) {
             park_end(p);
         } else if (y == 9 || y == 13 || y == 14 || y == 15) {
             Parked p = park_begin();
+            WHERE(WH_YIELD);
             sleep_ms(0.2);
             park_end(p);
         } else if (W.serial) {
@@ -1353,6 +1394,7 @@ void wine_threads_init(JSContext *ctx, struct w2c_host *h0) {
 
 void wine_threads_free(void) {
     if (!W.live) return;
+    prof_stop();
     atomic_store(&W.stopping, 1);
     if (t_js_holds) { t_js_holds = 0; t_t0_depth = 0; pthread_mutex_unlock(&W.t0_m); }
     while (t_serial_depth) wine_serial_leave();
@@ -1474,10 +1516,101 @@ static JSValue js_input(JSContext *c, JSValueConst this_val, int argc, JSValueCo
     return JS_UNDEFINED;
 }
 
+/* A sampler thread (profile(true) .. profile(false)): every 2 ms, each live
+ * guest thread's WH_* state and guest EIP; status(true).prof reports, per
+ * thread, the share of samples per state, the waited-on handle, and the
+ * most frequent EIPs while running, then resets. */
+#define PE 24
+static struct {
+    pthread_mutex_t m;
+    pthread_t th;
+    _Atomic int on;
+    uint32_t n[MAX_WORKERS + 1][WH_N];
+    uint32_t eip[MAX_WORKERS + 1][PE], eipn[MAX_WORKERS + 1][PE];
+    uint32_t wh[MAX_WORKERS + 1], aeip[MAX_WORKERS + 1][PE], aeipn[MAX_WORKERS + 1][PE];
+} PR = { .m = PTHREAD_MUTEX_INITIALIZER };
+static void prof_eip(uint32_t *tab, uint32_t *cnt, uint32_t e) {
+    int lo = 0;
+    for (int k = 0; k < PE; k++) {
+        if (tab[k] == e) { cnt[k]++; return; }
+        if (cnt[k] < cnt[lo]) lo = k;
+    }
+    tab[lo] = e; cnt[lo] = 1;
+}
+static void *prof_main(void *arg) {
+    (void)arg;
+    while (atomic_load(&PR.on) && W.live && !atomic_load(&W.stopping)) {
+        pthread_mutex_lock(&PR.m);
+        for (int i = 0; i <= MAX_WORKERS; i++) {
+            WThread *t = &W.t[i];
+            if (!t->has_th || !t->wa || (i && t->state != T_RUNNING)) continue;
+            int w = atomic_load(&t->where);
+            if (w < 0 || w >= WH_N) w = 0;
+            PR.n[i][w]++;
+            if (w == WH_WAIT) PR.wh[i] = atomic_load(&t->wait_h);
+            if (w == WH_RUN) prof_eip(PR.eip[i], PR.eipn[i], w2c_wa_get_eip(t->wa));
+            if (w == WH_AUDIO) prof_eip(PR.aeip[i], PR.aeipn[i], w2c_wa_get_eip(t->wa));
+        }
+        pthread_mutex_unlock(&PR.m);
+        sleep_ms(2);
+    }
+    return NULL;
+}
+static void top3(char *b, size_t cap, size_t *len, const uint32_t *tab, const uint32_t *cnt) {
+    int used[3] = {-1, -1, -1};
+    for (int r = 0; r < 3; r++) {
+        int best = -1;
+        for (int k = 0; k < PE; k++) {
+            if (!cnt[k] || k == used[0] || k == used[1]) continue;
+            if (best < 0 || cnt[k] > cnt[best]) best = k;
+        }
+        if (best < 0) break;
+        used[r] = best;
+        if (*len < cap - 32) *len += (size_t)snprintf(b + *len, cap - *len, " %x:%u", tab[best], cnt[best]);
+    }
+}
+static void prof_report(char *b, size_t cap) {
+    size_t len = 0;
+    b[0] = 0;
+    pthread_mutex_lock(&PR.m);
+    for (int i = 0; i <= MAX_WORKERS; i++) {
+        uint32_t tot = 0;
+        for (int w = 1; w < WH_N; w++) tot += PR.n[i][w];
+        if (!tot) continue;
+        if (len < cap - 64) len += (size_t)snprintf(b + len, cap - len, "%s[s%d n%u", len ? " " : "", i, tot);
+        for (int w = 1; w < WH_N; w++)
+            if (PR.n[i][w] && len < cap - 32)
+                len += (size_t)snprintf(b + len, cap - len, " %s%u%%", WH_NAMES[w], PR.n[i][w] * 100 / tot);
+        if (PR.n[i][WH_WAIT] && len < cap - 32) len += (size_t)snprintf(b + len, cap - len, " h=%u", PR.wh[i]);
+        if (len < cap - 8) len += (size_t)snprintf(b + len, cap - len, " eip");
+        top3(b, cap, &len, PR.eip[i], PR.eipn[i]);
+        if (PR.n[i][WH_AUDIO] && len < cap - 8) { len += (size_t)snprintf(b + len, cap - len, " aud"); top3(b, cap, &len, PR.aeip[i], PR.aeipn[i]); }
+        if (len < cap - 2) len += (size_t)snprintf(b + len, cap - len, "]");
+    }
+    memset(PR.n, 0, sizeof PR.n); memset(PR.eipn, 0, sizeof PR.eipn); memset(PR.aeipn, 0, sizeof PR.aeipn);
+    pthread_mutex_unlock(&PR.m);
+}
+static void prof_stop(void) {
+    if (atomic_load(&PR.on)) { atomic_store(&PR.on, 0); pthread_join(PR.th, NULL); }
+}
+/* profile(on) */
+static JSValue js_profile(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int on = argc > 0 && JS_ToBool(c, argv[0]);
+    if (on && !atomic_load(&PR.on)) {
+        atomic_store(&PR.on, 1);
+        if (pthread_create(&PR.th, NULL, prof_main, NULL)) atomic_store(&PR.on, 0);
+    } else if (!on && atomic_load(&PR.on)) {
+        atomic_store(&PR.on, 0);
+        pthread_join(PR.th, NULL);
+    }
+    return JS_NewBool(c, atomic_load(&PR.on));
+}
+
 static const char *const T0_NAMES[] = { "inline", "running", "loadlibrary", "exited", "trapped" };
 
 static JSValue js_status(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val; (void)argc; (void)argv;
+    (void)this_val;
     JSValue o = JS_NewObject(c);
     JS_SetPropertyStr(c, o, "mode", JS_NewString(c, W.serial ? "serial" : W.threaded ? "threaded" : "inline"));
     JS_SetPropertyStr(c, o, "t0", JS_NewString(c, T0_NAMES[atomic_load(&W.t0_status)]));
@@ -1487,6 +1620,34 @@ static JSValue js_status(JSContext *c, JSValueConst this_val, int argc, JSValueC
     JS_SetPropertyStr(c, o, "blocks", JS_NewFloat64(c, (double)atomic_load(&W.blocks)));
     JS_SetPropertyStr(c, o, "runMs", JS_NewFloat64(c, (double)atomic_load(&W.run_us) / 1000.0));
     JS_SetPropertyStr(c, o, "rpcs", JS_NewInt32(c, (int32_t)atomic_load(&W.rpcs)));
+    if (argc > 0 && JS_ToBool(c, argv[0])) {
+        /* status(true): + rpcTop, "name n/total ms/max ms" for the 8 imports
+         * guest threads waited longest on since the last status(true). */
+        char buf[1024];
+        size_t len = 0;
+        int used[8] = {0}, nu = 0;
+        for (int k = 0; k < 8; k++) {
+            int best = -1;
+            for (int i = 0; i < wine_import_count && i < RPC_STAT_MAX; i++) {
+                int dup = 0;
+                for (int j = 0; j < nu; j++) if (used[j] == i) dup = 1;
+                if (dup || !atomic_load(&rpc_stat_n[i])) continue;
+                if (best < 0 || atomic_load(&rpc_stat_us[i]) > atomic_load(&rpc_stat_us[best])) best = i;
+            }
+            if (best < 0) break;
+            used[nu++] = best;
+            len += (size_t)snprintf(buf + len, sizeof buf - len, "%s%s %u/%llu/%llu", k ? ", " : "", wine_import_names[best],
+                atomic_load(&rpc_stat_n[best]), (unsigned long long)(atomic_load(&rpc_stat_us[best]) / 1000),
+                (unsigned long long)(atomic_load(&rpc_stat_max[best]) / 1000));
+            if (len >= sizeof buf) { len = sizeof buf - 1; break; }
+        }
+        buf[len] = 0;
+        JS_SetPropertyStr(c, o, "rpcTop", JS_NewString(c, buf));
+        char pb[2048];
+        prof_report(pb, sizeof pb);
+        JS_SetPropertyStr(c, o, "prof", JS_NewString(c, pb));
+        for (int i = 0; i < RPC_STAT_MAX; i++) { rpc_stat_n[i] = 0; rpc_stat_us[i] = 0; rpc_stat_max[i] = 0; }
+    }
     JS_SetPropertyStr(c, o, "idleSeq", JS_NewUint32(c, atomic_load(&W.t0_idle_seq)));
     pthread_mutex_lock(&W.msg_m);
     JSValue a = JS_NewArray(c);
@@ -1535,16 +1696,21 @@ static JSValue js_set_event(JSContext *c, JSValueConst this_val, int argc, JSVal
 /* waveCallback(handle, waveHdr, callback, instance): queue a CALLBACK_FUNCTION
  * WOM_DONE. Threaded: thread 0 runs it (wave_callbacks_step). Inline: the JS
  * run loop calls fireWaveCallbacks() between its run slices. */
+/* Any thread (the native mixer's included): 1 if queued, 0 when the queue
+ * is full or there is no guest. */
+int wine_thr_queue_wave_callback(const uint32_t a[6]) {
+    if (!W.live) return 0;
+    pthread_mutex_lock(&W.wcb_m);
+    int ok = W.wcb_n < 64;
+    if (ok) { memcpy(W.wcb[W.wcb_n], a, sizeof W.wcb[0]); atomic_fetch_add(&W.wcb_n, 1); }
+    pthread_mutex_unlock(&W.wcb_m);
+    if (ok) { atomic_fetch_add(&W.t0_kick, 1); berrry_futex_notify(&W.t0_kick, 1); }
+    return ok;
+}
 static JSValue queue_callback(JSContext *c, int argc, JSValueConst *argv, uint32_t kind) {
     uint32_t a[6] = {kind, 0, 0, 0, 0, 0};
     for (int i = 0; i < 5 && i < argc; i++) JS_ToUint32(c, &a[i + 1], argv[i]);
-    if (!W.live) return JS_FALSE;
-    pthread_mutex_lock(&W.wcb_m);
-    int ok = W.wcb_n < 64;
-    if (ok) { memcpy(W.wcb[W.wcb_n], a, sizeof a); atomic_fetch_add(&W.wcb_n, 1); }
-    pthread_mutex_unlock(&W.wcb_m);
-    if (ok) { atomic_fetch_add(&W.t0_kick, 1); berrry_futex_notify(&W.t0_kick, 1); }
-    return JS_NewBool(c, ok);
+    return JS_NewBool(c, wine_thr_queue_wave_callback(a));
 }
 static JSValue js_wave_callback(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
@@ -1581,6 +1747,7 @@ void wine_threads_install(JSContext *ctx, JSValue wine) {
     JS_SetPropertyStr(ctx, t, "resume", JS_NewCFunction(ctx, js_resume, "resume", 0));
     JS_SetPropertyStr(ctx, t, "input", JS_NewCFunction(ctx, js_input, "input", 1));
     JS_SetPropertyStr(ctx, t, "status", JS_NewCFunction(ctx, js_status, "status", 0));
+    JS_SetPropertyStr(ctx, t, "profile", JS_NewCFunction(ctx, js_profile, "profile", 1));
     JS_SetPropertyStr(ctx, t, "pollWait", JS_NewCFunction(ctx, js_poll_wait, "pollWait", 1));
     JS_SetPropertyStr(ctx, t, "sends", JS_NewCFunction(ctx, js_sends, "sends", 0));
     JS_SetPropertyStr(ctx, t, "setEvent", JS_NewCFunction(ctx, js_set_event, "setEvent", 1));

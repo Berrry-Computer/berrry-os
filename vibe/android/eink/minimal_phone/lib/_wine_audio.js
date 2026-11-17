@@ -11,10 +11,13 @@
 // is kept but not heard; 3D properties are stored and read back, not heard.
 //
 // The clock is the output's: positions follow env.pcm.status().frames (what
-// the player has rendered), not what was mixed, so waveOutGetPosition, the
-// DirectSound play cursor, notification positions and WOM_DONE all happen
-// when the sound is heard. Mixing runs LEAD_BLOCKS blocks ahead of that, or
-// the output's own `lead` plus a block when it reports one (Android AAudio).
+// the player has rendered), not what was mixed, so waveOutGetPosition, a
+// one-shot's cursor and WOM_DONE happen when the sound is heard. A looping
+// DirectSound ring is the exception: it is read from guest memory when it
+// is mixed, so its play cursor and notifications follow the mixer's read
+// position (ringCursor). Mixing runs ahead of the clock by the output's own
+// `lead` (Android AAudio) plus a margin of at least LEAD_BLOCKS blocks that
+// grows with the recent gaps between pumps (leadFrames).
 // With no output (Kindle, the host runner, a failed start) the same mixer
 // runs against the wall clock, so a program pacing itself on the cursor
 // still moves; `capture` keeps the mixed PCM for tests.
@@ -33,13 +36,23 @@
 //
 // Not here (stubs in _wine.js): MCI CD audio, waveIn, PlaySound, beeps; MIDI
 // when the host has no env.midi (midiOutGetNumDevs answers 0).
+//
+// The native mixer (o.nativeMix = env.wine.audio, engine/wine/wine_audio.c)
+// is the default where the host has it: the same rules in C, on a mixer
+// thread of its own, with the voice_* / wave_out_* imports answered in C on
+// the guest's threads, so the sound does not wait for this JS thread. Then
+// create() returns createNative's wrapper (same interface): JS keeps the
+// stats, MIDI's scheduling (fed ahead, lib/_wine_midi.js `sink`) and close.
+// This JS mixer stays for A/B (app param audiomix=js) and hosts without it.
 
 var WineMidi = require('_wine_midi');
-var OUT_RATE = 44100, BLOCK = 882, LEAD_BLOCKS = 3, ANCHORS = 24;
+var OUT_RATE = 44100, BLOCK = 882, LEAD_BLOCKS = 3, ANCHORS = 24, GAP_CAP_MS = 200;
 var WOM_DONE = 0x3BD;
 
 function create(o) {
+  if (o.nativeMix) return createNative(o);
   var log = o.log || function () {};
+  var cursorMode = o.cursor || 'mix';
   var N = o.native || null;
   var voices = {}, nextId = 0x0B0001, live = [];
   var regs = {}, headers = {}, serial = 0;
@@ -50,9 +63,14 @@ function create(o) {
   // PCM16 little-endian: every host (arm64, x86-64) is little-endian.
   var pcm16 = new Int16Array(pcm.buffer), quiet = true, tmp = new Float32Array(4096);
   var starvedTotal = 0;   // never reset: app.wine's slice reads it
-  var st = { blocks: 0, mixMs: 0, mixMax: 0, underruns: 0, starved: 0, writes: 0, writeErr: 0, leadSum: 0, leadN: 0 };
+  var st = { blocks: 0, mixMs: 0, mixMax: 0, underruns: 0, starved: 0, writes: 0, writeErr: 0, leadSum: 0, leadN: 0, late: 0, lateBytes: 0, gapMax: 0, stale: 0 };
+  // Lifetime totals of the same (tests sample them over minutes): underruns,
+  // frames the output skipped, voices run dry, rewrites of already-mixed
+  // ring bytes (`late`), failed writes, the longest gap between pumps.
+  var tot = { underruns: 0, skipped: 0, starved: 0, late: 0, lateBytes: 0, writeErr: 0, gapMax: 0, pumps: 0, stale: 0, ringBlocks: 0,
+    gaps40: 0, gaps70: 0, gaps150: 0 };
   var cap = o.capture ? { buf: new Int16Array(OUT_RATE * o.capture), n: 0 } : null;
-  var lastPump = 0;
+  var lastPump = 0, lastPumpT = 0, gapEnv = 0;
   // Lifetime counts (tests, the perf line): never reset.
   var counts = { waveOpens: 0, waveWrites: 0, waveBytes: 0, womDone: 0, plays: 0, notifies: 0, lastWaveOut: 0 };
 
@@ -135,10 +153,28 @@ function create(o) {
     }
     if (v.mode === 'snapshot') {
       if (!v.size) return 0;
-      var f = Math.floor(srcAt(v, played())) * v.fb;
+      var cur = ringCursor(v), f = Math.floor(cur) * v.fb;
+      // The write cursor this answer gives (play + 15 ms, unwrapped): the
+      // guest may write from here on, until it asks again (lateCheck).
+      if (v.loop) v.wcAt = Math.floor(cur + v.freq * 0.015);
       return v.loop ? f % v.size : Math.min(v.size, f);
     }
     return v.bytesWritten;
+  }
+  // The play cursor of a DirectSound buffer, in source frames (unwrapped).
+  // A looping ring is read live from guest memory when it is MIXED, up to
+  // a lead ahead of what is heard, so its cursor is the mixer's read
+  // position, as on the web, where it is the worklet's (audio-worklet-host
+  // cursorOf): the guest refills from the write cursor (play + 15 ms) on,
+  // and everything before that must already be taken. A cursor on the
+  // heard clock put the write cursor 50+ ms behind the read, so NFS II SE
+  // rewrote ~90% of its stream after it had been mixed and the old lap
+  // played instead (docs/berrry-wine.md, Audio). `cursor: 'heard'` (app
+  // param dscursor=heard) keeps the old rule for A/B. One-shots are copied
+  // at Play, so they keep the heard clock.
+  function ringCursor(v) {
+    if (v.loop && cursorMode !== 'heard') return v.pos;
+    return srcAt(v, played());
   }
 
   // ---- STREAM (waveOut, voice_write_stream) --------------------------------
@@ -196,7 +232,7 @@ function create(o) {
     if (loop === 2) {
       // Unlock of a playing looping ring: the mixer reads the ring from
       // guest memory as it goes, so the new bytes are picked up already.
-      if (v.loop && v.playing) { v.ringPtr = ptr >>> 0; v.ringLen = len >>> 0; }
+      if (v.loop && v.playing) { lateCheck(v, ptr >>> 0, len >>> 0); v.ringPtr = ptr >>> 0; v.ringLen = len >>> 0; v.refills++; }
       return;
     }
     var off = Math.max(0, Math.min(len, startOff | 0));
@@ -205,6 +241,8 @@ function create(o) {
     if (loop) {
       // A looping buffer is a ring: the cursor starts at `off` and wraps.
       v.loop = true; v.ringPtr = ptr >>> 0; v.ringLen = len >>> 0; v.shot = null;
+      v.shadow = new Uint8Array(len >>> 0); v.lapFrames = 0; v.refills = 0;
+      v.lapSeen = 0; v.lapChanged = 0; v.streaming = false; v.wcAt = null;
       v.size = len; v.start = off; v.pos = off / v.fb;
     } else {
       // A one-shot plays off..end: copy it now (the guest may rewrite it).
@@ -218,6 +256,54 @@ function create(o) {
     counts.plays++;
     if (v.playing && live.indexOf(v) < 0) live.push(v);
     notifyStart(v, len, off, !!loop);
+  }
+  // A rewrite of ring bytes the mixer has already taken: the guest wrote
+  // from the write cursor it was last given (play + 15 ms, the WAT's rule;
+  // v.wcAt) into what the mixer has read since, so the output has the old
+  // lap's bytes there instead. Counted in bytes that differ from what was
+  // mixed. Holds for either cursor rule: with the heard one the mixer is
+  // always a lead past that cursor; with the mix one only when it ran
+  // ahead of the guest between two GetCurrentPosition calls.
+  function lateCheck(v, ptr, len) {
+    if (!v.shadow || v.shadow.length !== len || ptr !== v.ringPtr || !len) return;
+    var fb = v.fb, fr = Math.floor(len / fb);
+    var w = Math.floor(ringCursor(v) + v.freq * 0.015);   // write cursor, unwrapped frames
+    if (v.wcAt != null && v.wcAt < w) w = v.wcAt;
+    var m = Math.floor(v.pos);                                  // mixed through
+    if (m <= w || !fr) return;
+    var u8 = mem(), sh = v.shadow, n = 0, f = w % fr;
+    for (var k = 0, span = Math.min(m - w, fr); k < span; k++) {
+      for (var c = 0, o = f * fb; c < fb; c++, o++) if (u8[ptr + o] !== sh[o]) n++;
+      if (++f === fr) f = 0;
+    }
+    if (n) { st.late++; st.lateBytes += n; tot.late++; tot.lateBytes += n; }
+  }
+  // A ring block about to be mixed that is byte for byte what was mixed
+  // there one lap ago, and not silence, in a ring the guest streams into:
+  // the guest has not refilled it yet (a stale read, heard as a repeat of
+  // the old lap). "Streams into" = some block of the last lap changed; a
+  // looped sample the guest Unlocks but never changes (NFS III's second
+  // ring) is all "stale" and means nothing. A diagnostic: late rewrites
+  // are the direct evidence.
+  function staleCheck(v, u8, rp, fr, i0, n) {
+    var sh = v.shadow, fb = v.fb, same = 0, quiet = true;
+    for (var j = 0, x = i0 % fr; j < n; j++) {
+      var o = x * fb, eq = true;
+      for (var c = 0; c < fb; c++) {
+        var b = u8[rp + o + c];
+        if (b !== sh[o + c]) eq = false;
+        if (b !== 0 && !(v.bits === 8 && b === 128)) quiet = false;
+      }
+      if (eq) same++;
+      if (++x === fr) x = 0;
+    }
+    var old = same * 2 > n;
+    if (!old) v.lapChanged++;
+    v.lapSeen += n;
+    if (v.lapSeen >= fr) { v.streaming = v.lapChanged > 0; v.lapSeen = 0; v.lapChanged = 0; }
+    if (!v.streaming) return;
+    tot.ringBlocks++;
+    if (!quiet && old) { st.stale++; tot.stale++; }
   }
   function isPlaying(id) {
     notifyPump();
@@ -263,7 +349,7 @@ function create(o) {
   function signal(h) { if (N && N.setEvent) N.setEvent(h >>> 0); }
   // Unwrapped byte position of a playing buffer, on the output clock.
   function notifyPos(v) {
-    var n = v.notify, f = Math.floor(srcAt(v, played())) * v.fb;
+    var n = v.notify, f = Math.floor(ringCursor(v)) * v.fb;
     return v.loop ? f : n.start + Math.min(n.size - n.start, f);
   }
   function notifyPump() {
@@ -360,7 +446,7 @@ function create(o) {
       }
       // Ran dry mid-block: the program did not queue its next buffer in time
       // (a guest too slow to decode), heard as a gap, not an output underrun.
-      if (k < BLOCK && k > 0) { st.starved++; starvedTotal++; }
+      if (k < BLOCK && k > 0) { st.starved++; starvedTotal++; tot.starved++; }
       if (pos > last + 1) pos = last + 1;
     } else if (v.mode === 'snapshot' && v.playing) {
       if (!v.loop) {
@@ -383,9 +469,13 @@ function create(o) {
         if (!fr || rp + v.ringLen > u8.length) return;
         var i0 = Math.floor(pos), need = Math.ceil(pos - i0 + BLOCK * step) + 2;
         if (tmp.length < need) tmp = new Float32Array(need * 2);
+        if (v.shadow && v.refills && v.lapFrames >= fr) staleCheck(v, u8, rp, fr, i0, need - 2);
+        v.lapFrames = (v.lapFrames || 0) + need - 2;
         for (var j = 0, x = i0 % fr; j < need; x = 0) {
           var run = Math.min(need - j, fr - x);
           decode(v, u8, rp + x * v.fb, run, tmp, j);
+          // What this block heard of the ring, for the late-write check.
+          if (v.shadow) v.shadow.set(u8.subarray(rp + x * v.fb, rp + (x + run) * v.fb), x * v.fb);
           j += run;
         }
         var rel = pos - i0;
@@ -425,8 +515,8 @@ function create(o) {
       st.writes++;
       try {
         var r = out.write(pcm);
-        if (r && r.then) r.then(null, function (e) { st.writeErr++; if (st.writeErr < 4) log('[wine] audio: write: ' + e); });
-      } catch (e) { st.writeErr++; }
+        if (r && r.then) r.then(null, function (e) { st.writeErr++; tot.writeErr++; if (tot.writeErr < 4) log('[wine] audio: write: ' + e); });
+      } catch (e) { st.writeErr++; tot.writeErr++; }
     }
   }
   // Retire voices with nothing left to play.
@@ -446,16 +536,30 @@ function create(o) {
     var t = now();
     if (!force && t - lastPump < 4) return 0;
     lastPump = t;
+    if (lastPumpT) {
+      var gap = t - lastPumpT;
+      gapEnv = Math.max(Math.min(gap, GAP_CAP_MS), gapEnv - gap * 0.001);
+      if (gap > st.gapMax) st.gapMax = gap;
+      if (gap > tot.gapMax) tot.gapMax = gap;
+      if (gap > 40) { tot.gaps40++; if (gap > 70) { tot.gaps70++; if (gap > 150) tot.gaps150++; } }
+      // app param jsprof=1 (apps/tools/wine@full/_jsprof.js): what the JS
+      // thread did in that gap.
+      if (gap > 70 && api.onGap) api.onGap(lastPumpT, t);
+    }
+    lastPumpT = t; tot.pumps++;
     var raw = rawPlayed();
     if (raw > written) {
       // Starved (or the clock jumped while JS was busy): the next block plays
       // now, so the mix restarts at the player's frame.
-      if (written && live.length) st.underruns++;
+      var skip = Math.ceil(raw) - written;
+      if (written && live.length) { st.underruns++; tot.underruns++; tot.skipped += skip; }
+      // The capture is what is heard: the skipped span is silence.
+      if (cap && written) { var z = Math.min(skip, cap.buf.length - cap.n); if (z > 0) { cap.buf.fill(0, cap.n, cap.n + z); cap.n += z; } }
       written = Math.ceil(raw);
     }
     // An output that pulls ahead of what it plays (Android's AAudio reports
     // `lead`) must find that much already written, plus a block of margin.
-    var target = raw + Math.max(LEAD_BLOCKS * BLOCK, (clk.lead || 0) + BLOCK);
+    var target = raw + leadFrames();
     while (written < target) mixBlock();
     var p = played();
     st.leadSum += written - p; st.leadN++;
@@ -464,11 +568,26 @@ function create(o) {
     prune();
     return n;
   }
+  // How far past the output's clock the mix is kept, in frames: what the
+  // output pulls ahead of it (`lead`, Android's AAudio: ~200 ms on the A142)
+  // plus a margin that outlasts the JS thread's gaps between pumps: at least
+  // LEAD_BLOCKS blocks, more while recent gaps were longer (gapEnv: the
+  // longest recent gap, decaying 1 ms a second so it outlasts the minute
+  // between rare long gaps, capped at GAP_CAP_MS). With only a block past
+  // `lead`, the A142's 40-90 ms gaps (a 32 ms render, then the timer) let the
+  // device drain its ring and pad with silence; the iPad's one 80-100 ms gap
+  // a minute was an underrun each time. A looping ring's cursor is the mix
+  // position, so a longer lead costs latency, not sync.
+  function leadFrames() {
+    if (o.legacyLead) return Math.max(LEAD_BLOCKS * BLOCK, (clk.lead || 0) + BLOCK);   // the old rule (A/B)
+    var margin = Math.max(LEAD_BLOCKS * BLOCK, Math.ceil((gapEnv + 20) * OUT_RATE / 1000));
+    return (clk.lead || 0) + margin;
+  }
   // The output frame a message sent now plays at: what is heard now plus
   // the lead pump keeps, never before what has been mixed.
   function nowFrame() {
     startOut();
-    var t = rawPlayed() + Math.max(LEAD_BLOCKS * BLOCK, (clk.lead || 0) + BLOCK);
+    var t = rawPlayed() + leadFrames();
     return Math.max(written, Math.ceil(t));
   }
 
@@ -599,7 +718,8 @@ function create(o) {
     return 0;
   }
 
-  return {
+  var api = {
+    onGap: null,
     imports: imports,
     midi: midi,
     pump: pump,
@@ -614,12 +734,20 @@ function create(o) {
         leadMs: Math.round(lead * 10) / 10, underruns: st.underruns, starved: st.starved,
         blocks: st.blocks, mixMsPerBlock: st.blocks ? Math.round(st.mixMs / st.blocks * 1000) / 1000 : 0,
         mixMaxMs: st.mixMax, writes: st.writes, writeErrors: st.writeErr,
+        late: st.late, lateBytes: st.lateBytes, gapMaxMs: st.gapMax, stale: st.stale,
       };
     },
     counts: counts,
     starvedTotal: function () { return starvedTotal; },
     getPos: getPos,
-    resetStats: function () { st.blocks = st.mixMs = st.mixMax = st.underruns = st.starved = st.leadSum = st.leadN = 0; },
+    totals: tot,
+    // The live voices' formats and ring sizes (tests log them).
+    voiceInfo: function () {
+      return live.map(function (v) {
+        return { id: v.id, mode: v.mode, loop: v.loop, rate: v.rate, freq: v.freq, ch: v.ch, bits: v.bits, ring: v.ringLen || v.size || 0 };
+      });
+    },
+    resetStats: function () { st.blocks = st.mixMs = st.mixMax = st.underruns = st.starved = st.leadSum = st.leadN = st.late = st.lateBytes = st.gapMax = st.stale = 0; },
     capture: function () { return cap ? cap.buf.subarray(0, cap.n) : null; },
     close: function () {
       if (midi) midi.close();
@@ -629,6 +757,99 @@ function create(o) {
       outOn = false; clk.t0 = 0;
     },
   };
+  return api;
+}
+
+// ---- the native mixer's wrapper ----------------------------------------------
+function createNative(o) {
+  var NA = o.nativeMix, log = o.log || function () {};
+  var so = { capture: o.capture || 0, lead: o.lead || 0, cursor: o.cursor === 'heard' ? 'heard' : null,
+    ahead: o.ahead === false ? 0 : 1 };
+  if (o.ab) for (var k in o.ab) so[k] = o.ab[k];
+  NA.start(so);
+  log('[wine] audio: native mixer (engine/wine/wine_audio.c)' + (NA.output ? '' : ', no output: wall clock'));
+  // The C side's numbers, at most every 20 ms (each call builds objects).
+  var snap = null, snapT = 0;
+  function S(force) {
+    var t = Date.now();
+    if (force || !snap || t - snapT > 20) { snap = NA.stats(); snapT = t; }
+    return snap;
+  }
+  // Live views: tests keep the object and read it again later.
+  function live(group, keys) {
+    var x = {};
+    keys.forEach(function (k) {
+      Object.defineProperty(x, k, { enumerable: true, get: function () { return S()[group][k]; },
+        // totals.gapMax = 0 (a test's window) resets the C side's maxima.
+        set: function (val) { if (k === 'gapMax' && !val) { NA.resetStats('gap'); snap = null; } } });
+    });
+    return x;
+  }
+  var totals = live('totals', ['underruns', 'skipped', 'starved', 'late', 'lateBytes', 'writeErr', 'gapMax', 'pumps',
+    'stale', 'ringBlocks', 'gaps40', 'gaps70', 'gaps150', 'phSleep', 'phLock', 'phStatus', 'phWork', 'phFire', 'lateLagMs', 'lateAgeMs', 'aheadMs']);
+  var counts = live('counts', ['waveOpens', 'waveWrites', 'waveBytes', 'womDone', 'plays', 'notifies', 'lastWaveOut', 'getPos', 'unlocks']);
+  var clockOf = {
+    now: function () { return NA.clock().now; },
+    played: function () { return NA.clock().played; },
+    start: function () { NA.startOut(); },
+  };
+  var midi = o.midi ? WineMidi.create({
+    synth: o.midi, soundfont: o.soundfont, onWant: o.onMidiWant, threaded: o.threaded,
+    mem: function () { return o.mem(); }, exports: o.exports, native: o.native || null, log: log,
+    clock: clockOf, sink: NA,
+  }) : null;
+  // voice_* / wave_out_* are answered in C (gen-bind's native_audio); only
+  // MIDI's imports stay in JS.
+  var imports = {};
+  if (midi) for (var mk in midi.imports) imports[mk] = midi.imports[mk];
+  var lastPumpT = 0, closed = false;
+  var api = {
+    onGap: null,
+    native: true,
+    imports: imports,
+    midi: midi,
+    // Feeds MIDI ahead and retires its buffers; the PCM needs nothing from
+    // here. A gap between calls is still timed for jsprof=1.
+    pump: function () {
+      if (closed) return 0;
+      var t = Date.now();
+      if (t - lastPumpT < 4) return 0;
+      if (lastPumpT && t - lastPumpT > 70 && api.onGap) api.onGap(lastPumpT, t);
+      lastPumpT = t;
+      if (midi) {
+        midi.pump();
+        var s = S();
+        midi.counts.energy = s.midiEnergy; midi.counts.audible = s.midiAudible; midi.counts.rendered = s.midiRendered;
+      }
+      return 0;
+    },
+    active: function () { return !closed && S().active; },
+    playing: function () { return !closed && (S().playing || !!(midi && midi.busy())); },
+    stats: function () {
+      var s = S(true);
+      return {
+        voices: s.voices, live: s.live, out: s.out, error: s.error, mixer: 'native',
+        played: s.played, written: s.written, frames: s.frames, leadMs: s.leadMs, latencyMs: s.latencyMs,
+        outLeadMs: s.outLeadMs, underruns: s.underruns, starved: s.starved, blocks: s.blocks,
+        mixMsPerBlock: s.mixMsPerBlock, mixMaxMs: s.mixMaxMs, writes: s.writes, writeErrors: s.writeErrors,
+        late: s.late, lateBytes: s.lateBytes, gapMaxMs: s.gapMaxMs, stale: s.stale,
+      };
+    },
+    counts: counts,
+    totals: totals,
+    starvedTotal: function () { return S().starvedTotal; },
+    getPos: function (id) { return NA.getPos(id >>> 0); },
+    voiceInfo: function () { return NA.voiceInfo(); },
+    resetStats: function () { NA.resetStats(); snap = null; },
+    capture: function () { return NA.capture(); },
+    close: function () {
+      if (closed) return;
+      closed = true;
+      if (midi) midi.close();
+      NA.stop();
+    },
+  };
+  return api;
 }
 
 module.exports = { create: create, OUT_RATE: OUT_RATE, BLOCK: BLOCK };

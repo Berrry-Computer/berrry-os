@@ -273,6 +273,30 @@ static void gl_post(dispatch_block_t block) {
     CFRunLoopWakeUp(g_loop);
 }
 
+/* The GPU stream executor's own context: its textures, programs and FBOs
+ * must not die with g_context on a JS reload (switch_engine), and its state
+ * must not leak into the app GL layers' drain. Same thread, so the two never
+ * run at once. */
+static EAGLContext *g_gps_context;
+
+void berrry_gl_worker_post(void (*fn)(void *arg), void *arg) {
+    if (!g_loop || !atomic_load(&g_ready)) {
+        static dispatch_queue_t q;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ q = dispatch_queue_create("berrry.gps.nogl", DISPATCH_QUEUE_SERIAL); });
+        dispatch_async(q, ^{ fn(arg); });
+        return;
+    }
+    gl_post(^{
+        @autoreleasepool {
+            if (!g_gps_context) g_gps_context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
+            [EAGLContext setCurrentContext:g_gps_context];
+            fn(arg);
+            [EAGLContext setCurrentContext:g_context];
+        }
+    });
+}
+
 void berrry_gl_kick(void) {
     if (!atomic_load(&g_ready) || atomic_load(&g_suspended)) return;
     if (atomic_exchange(&g_kick_queued, 1)) return;

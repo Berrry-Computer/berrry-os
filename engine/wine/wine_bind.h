@@ -43,6 +43,10 @@ extern const WineExport wine_exports[];
 extern w2c_wa *wine_g_wa;
 extern const char *const wine_import_sigs[];
 
+/* ---- engine/wine/wine_env.c ---- */
+/* host.gpu_stream_kick(ring, mode): engine/wine/gps/gps_service.c. */
+uint32_t wine_gps_kick(struct w2c_host *h, uint32_t ring, uint32_t mode);
+
 /* ---- engine/wine/wine_threads.c ---- */
 /* True on the thread that owns the QuickJS context. Import shims call JS only
  * there; anywhere else they go through wine_rpc(). */
@@ -61,6 +65,22 @@ void wine_lock_unwind(int saved);
 void wine_threads_init(JSContext *ctx, struct w2c_host *h0);
 void wine_threads_free(void);
 void wine_threads_install(JSContext *ctx, JSValue wine);
+
+/* Queue a callback for thread 0's next batch boundary (wave_callbacks_step):
+ * {kind 0 wave / 1 midi / 2 window message, ...}. 1 if queued. Any thread. */
+int wine_thr_queue_wave_callback(const uint32_t a[6]);
+uint32_t wine_thr_set_event(struct w2c_host *h, uint32_t handle);
+
+/* ---- engine/wine/wine_audio.c: the native mixer ---- */
+/* Set while env.wine.audio is started: the voice_* / wave_out_* import shims
+ * call wine_audio_NAME (tools/wine/gen-bind.py) instead of JS. */
+extern _Atomic int wine_audio_native;
+void wine_audio_install(JSContext *ctx, JSValue wine);
+void wine_audio_bind(struct w2c_host *h);   /* a new guest's memory */
+void wine_audio_unbind(void);               /* before the guest is freed */
+/* ---- engine/wine/wine_fs.c: file reads off the JS thread (env.wine.fs) ---- */
+void wine_fs_install(JSContext *ctx, JSValue wine);
+void wine_fs_clear(void);
 
 uint32_t wine_call_import_u32(struct w2c_host *h, int idx, int argc, JSValue *av);
 double   wine_call_import_f64(struct w2c_host *h, int idx, int argc, JSValue *av);

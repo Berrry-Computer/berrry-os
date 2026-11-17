@@ -28,6 +28,7 @@
  * volume take effect mid-note. Vendored commit:
  * schellingb/TinySoundFont 853a0a171759f1ddba0de1442133a75912bbeffa. */
 #include "engine.h"
+#include "midi.h"
 
 #if defined(__clang__) || defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -182,6 +183,71 @@ static void midi_send(tsf *f, int status, int d1, int d2) {
     }
 }
 
+static MidiSynth *midi_by_id(int id) {
+    if (id < 1 || id > MIDI_MAX_SYNTHS) return NULL;
+    MidiSynth *s = g_synths[id - 1];
+    return s && s->f ? s : NULL;
+}
+
+void berrry_midi_send(int id, int status, int d1, int d2) {
+    pthread_mutex_lock(&g_midi_lock);
+    MidiSynth *s = midi_by_id(id);
+    if (s && status >= 0x80 && status <= 0xEF) midi_send(s->f, status, d1, d2);
+    pthread_mutex_unlock(&g_midi_lock);
+}
+
+static int midi_sysex_locked(MidiSynth *s, const uint8_t *p, size_t n) {
+    if (!s) return 0;
+    if (n && p[0] == 0xF0) { p++; n--; }
+    int gm_on = n >= 4 && p[0] == 0x7E && p[2] == 0x09 && (p[3] == 0x01 || p[3] == 0x03);
+    int gs = n >= 9 && p[0] == 0x41 && p[2] == 0x42 && p[3] == 0x12 &&
+             p[4] == 0x40 && p[5] == 0x00 && p[6] == 0x7F && p[7] == 0x00;
+    int xg = n >= 7 && p[0] == 0x43 && (p[1] & 0xF0) == 0x10 && p[2] == 0x4C &&
+             p[3] == 0x00 && p[4] == 0x00 && p[5] == 0x7E && p[6] == 0x00;
+    if (gm_on || gs || xg) {
+        tsf_reset(s->f);
+        midi_channels_init(s->f);
+        s->master = 1.0f;
+        return 1;
+    }
+    if (n >= 6 && p[0] == 0x7F && p[2] == 0x04 && p[3] == 0x01) {
+        /* GM master volume, 14-bit, applied as a linear factor. */
+        s->master = (float)((p[4] & 0x7F) | ((p[5] & 0x7F) << 7)) / 16383.0f;
+        return 1;
+    }
+    return 0;
+}
+
+int berrry_midi_sysex(int id, const uint8_t *p, size_t n) {
+    pthread_mutex_lock(&g_midi_lock);
+    int done = midi_sysex_locked(midi_by_id(id), p, n);
+    pthread_mutex_unlock(&g_midi_lock);
+    return done;
+}
+
+static int midi_render_locked(MidiSynth *s, float *out, int frames) {
+    int active = 0;
+    if (s && (active = tsf_active_voice_count(s->f)) > 0) {
+        float g = BASE_LEVEL * s->gain * s->master;
+        for (int done = 0; done < frames; ) {
+            int n = frames - done < MIDI_SCRATCH ? frames - done : MIDI_SCRATCH;
+            tsf_render_float(s->f, s->scratch, n, 0);
+            for (int i = 0; i < n; i++) out[done + i] += g * s->scratch[i];
+            done += n;
+        }
+        active = tsf_active_voice_count(s->f);
+    }
+    return active;
+}
+
+int berrry_midi_render(int id, float *out, int frames) {
+    if (frames <= 0) return 0;
+    pthread_mutex_lock(&g_midi_lock);
+    int active = midi_render_locked(midi_by_id(id), out, frames);
+    pthread_mutex_unlock(&g_midi_lock);
+    return active;
+}
+
 static JSValue js_midi_send(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     int32_t st = 0, d1 = 0, d2 = 0;
@@ -216,27 +282,8 @@ static JSValue js_midi_sysex(JSContext *ctx, JSValueConst this_val, int argc, JS
     size_t n = 0, bpe = 0;
     if (argc < 2 || !typed_bytes(ctx, argv[1], &p, &n, &bpe) || bpe != 1) return JS_NewInt32(ctx, 0);
     /* Leading F0 optional; trailing F7 optional. */
-    if (n && p[0] == 0xF0) { p++; n--; }
-    int done = 0;
     pthread_mutex_lock(&g_midi_lock);
-    MidiSynth *s = midi_get(ctx, argv[0]);
-    if (s) {
-        int gm_on = n >= 4 && p[0] == 0x7E && p[2] == 0x09 && (p[3] == 0x01 || p[3] == 0x03);
-        int gs = n >= 9 && p[0] == 0x41 && p[2] == 0x42 && p[3] == 0x12 &&
-                 p[4] == 0x40 && p[5] == 0x00 && p[6] == 0x7F && p[7] == 0x00;
-        int xg = n >= 7 && p[0] == 0x43 && (p[1] & 0xF0) == 0x10 && p[2] == 0x4C &&
-                 p[3] == 0x00 && p[4] == 0x00 && p[5] == 0x7E && p[6] == 0x00;
-        if (gm_on || gs || xg) {
-            tsf_reset(s->f);
-            midi_channels_init(s->f);
-            s->master = 1.0f;
-            done = 1;
-        } else if (n >= 6 && p[0] == 0x7F && p[2] == 0x04 && p[3] == 0x01) {
-            /* GM master volume, 14-bit, applied as a linear factor. */
-            s->master = (float)((p[4] & 0x7F) | ((p[5] & 0x7F) << 7)) / 16383.0f;
-            done = 1;
-        }
-    }
+    int done = midi_sysex_locked(midi_get(ctx, argv[0]), p, n);
     pthread_mutex_unlock(&g_midi_lock);
     return JS_NewInt32(ctx, done);
 }
@@ -270,19 +317,8 @@ static JSValue js_midi_render(JSContext *ctx, JSValueConst this_val, int argc, J
     if (offset < 0 || frames <= 0 || (size_t)offset >= count) return JS_NewInt32(ctx, 0);
     if ((size_t)frames > count - (size_t)offset) frames = (int32_t)(count - (size_t)offset);
     float *out = (float *)bytes + offset;
-    int active = 0;
     pthread_mutex_lock(&g_midi_lock);
-    MidiSynth *s = midi_get(ctx, argv[0]);
-    if (s && (active = tsf_active_voice_count(s->f)) > 0) {
-        float g = BASE_LEVEL * s->gain * s->master;
-        for (int done = 0; done < frames; ) {
-            int n = frames - done < MIDI_SCRATCH ? frames - done : MIDI_SCRATCH;
-            tsf_render_float(s->f, s->scratch, n, 0);
-            for (int i = 0; i < n; i++) out[done + i] += g * s->scratch[i];
-            done += n;
-        }
-        active = tsf_active_voice_count(s->f);
-    }
+    int active = midi_render_locked(midi_get(ctx, argv[0]), out, frames);
     pthread_mutex_unlock(&g_midi_lock);
     return JS_NewInt32(ctx, active);
 }

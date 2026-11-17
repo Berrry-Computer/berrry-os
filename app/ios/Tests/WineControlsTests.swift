@@ -591,6 +591,113 @@ final class WineControlsTests: XCTestCase {
         XCTAssertTrue(app.buttons["wine_start"].exists || app.otherElements.count > 0)
     }
 
+    // GPU stream v2 (engine/wine/gps/ on LayerGL's ES3 thread): Glide and
+    // OpenGL programs draw on the GPU. Each must keep presenting with no
+    // executor error (the stat zone's gps=<presents/s>/<draws per present>/
+    // e<errors>) and put a picture over its window, not one flat colour.
+    // Downloads a program that is not fetched yet. TEST_RUNNER_GPU_APPS
+    // (comma list) narrows the set.
+    func testGpuProgramsPresent() {
+        let ids = (ProcessInfo.processInfo.environment["GPU_APPS"] ?? "nfs2se_glide_demo,nfs3_glide_demo,quake3_demo,hexen2_demo")
+            .split(separator: ",").map(String.init)
+        var failures: [String] = []
+        for id in ids {
+            let app = open(id, "&stats=1")
+            let win = app.buttons["wine_win"].firstMatch
+            let deadline = Date().addingTimeInterval(600)
+            while !win.exists && Date() < deadline {
+                for b in ["wine_dlg_go"] where app.buttons[b].exists {
+                    app.buttons[b].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                }
+                Thread.sleep(forTimeInterval: 2)
+            }
+            if !win.exists { failures.append("\(id): no window"); attach(id + " no window"); app.terminate(); continue }
+            let before = statLines.count
+            sample(app, id, seconds: 30)
+            attach(id + " on the GPU")
+            // The last stat line with gps=: rate/draws/eN.
+            var rate = 0.0, errs = -1
+            for l in statLines[before...].reversed() {
+                guard let r = l.range(of: " gps=") else { continue }
+                let f = l[r.upperBound...].prefix { $0 != " " }.split(separator: "/")
+                if f.count == 3 { rate = Double(f[0]) ?? 0; errs = Int(f[2].dropFirst()) ?? -1 }
+                break
+            }
+            let px = pixels(win.frame)
+            var distinct = Set<UInt32>()
+            px.withUnsafeBytes { (b: UnsafeRawBufferPointer) in
+                let n = b.count / 4
+                var i = 0
+                while i < n && distinct.count < 64 { distinct.insert(b.load(fromByteOffset: i * 4, as: UInt32.self) & 0xF0F0F0); i += 97 }
+            }
+            let line = "\(id): \(rate) presents/s, errors \(errs), \(distinct.count) colours"
+            statLines.append("[gpu] " + line); print("[gpu] " + line)
+            if rate <= 0 || errs != 0 || distinct.count < 8 { failures.append(line) }
+            app.terminate()
+        }
+        attachStats("gpu stats")
+        XCTAssertTrue(failures.isEmpty, failures.joined(separator: "; "))
+    }
+
+    // Long sound runs in the Need for Speed Glide demos (docs/berrry-wine.md,
+    // Audio): per program, Enter on the pad through the intro and menus, then
+    // TEST_RUNNER_NFS_SECONDS (default 300) in the race with Gas held in 20 s
+    // presses, the stat zone read between them. The zone's T=u/s/g/w/l are
+    // the program's totals (underruns / stale ring blocks / pump gaps > 70 ms
+    // / refused PCM writes / late ring rewrites);
+    // the attachment has every line. TEST_RUNNER_NFS_EXTRA adds app params
+    // ("&audiolegacy=1": the cursor and lead rules before the fix, for A/B).
+    func testNfsAudioLong() {
+        let env = ProcessInfo.processInfo.environment
+        let ids = (env["NFS_APPS"] ?? "nfs2se_glide_demo,nfs3_glide_demo").split(separator: ",").map(String.init)
+        let seconds = Double(env["NFS_SECONDS"] ?? "300") ?? 300
+        let extra = env["NFS_EXTRA"] ?? ""
+        func press(_ e: XCUIElement) { e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        func totals(_ l: String) -> [Int] {
+            guard let r = l.range(of: " T=") else { return [] }
+            return l[r.upperBound...].prefix { $0 != " " }.split(separator: "/").map { Int($0) ?? 0 }
+        }
+        let stat = { (app: XCUIApplication) in app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'wine_stat:'")).firstMatch }
+        for id in ids {
+            let app = open(id, "&stats=1&controls=1" + extra)
+            let win = app.buttons["wine_win"].firstMatch
+            let deadline = Date().addingTimeInterval(600)
+            while !win.exists && Date() < deadline {
+                if app.buttons["wine_dlg_go"].exists { press(app.buttons["wine_dlg_go"]) }
+                Thread.sleep(forTimeInterval: 2)
+            }
+            if !win.exists { attach(id + " no window"); app.terminate(); continue }
+            let enter = app.buttons["wine_pad_b4"], gas = app.buttons["wine_pad_b0"]
+            for _ in 0..<10 { if enter.exists { press(enter) }; Thread.sleep(forTimeInterval: 3) }
+            attach(id + " race start")
+            var first: [Int] = [], last: [Int] = []
+            let t0 = Date()
+            while Date().timeIntervalSince(t0) < seconds {
+                if gas.exists { gas.press(forDuration: 20) } else { Thread.sleep(forTimeInterval: 20) }
+                let s = stat(app)
+                // jsprof=1: what the JS thread did in pump gaps over 70 ms.
+                let jp = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'wine_jsprof:'")).firstMatch
+                if jp.exists { statLines.append("\(id) \(extra) " + jp.identifier); print("[nfsaudio] " + jp.identifier) }
+                if s.exists {
+                    let line = "\(id) \(extra) t=\(Int(Date().timeIntervalSince(t0)))s " + s.identifier
+                    statLines.append(line); print("[nfsaudio] " + line)
+                    let t = totals(s.identifier)
+                    if first.isEmpty { first = t }
+                    if !t.isEmpty { last = t }
+                }
+            }
+            attach(id + " race end")
+            let mins = Date().timeIntervalSince(t0) / 60
+            if first.count == 5 && last.count == 5 {
+                let line = String(format: "[nfsaudio] %@%@: %.1f min, underruns %d (%.1f/min), stale blocks %d, pump gaps >70 ms %d, refused writes %d, late rewrites %d",
+                                  id, extra, mins, last[0] - first[0], Double(last[0] - first[0]) / mins, last[1] - first[1], last[2] - first[2], last[3] - first[3], last[4] - first[4])
+                statLines.append(line); print(line)
+            }
+            app.terminate()
+        }
+        attachStats("nfsaudio stats")
+    }
+
     // dev/winetest@full on the device: TEST_RUNNER_WINETEST_RUN picks the
     // scenarios (default diablosave). Its PASS/FAIL lines go to the log; the
     // screen is attached every 30 s while it runs.

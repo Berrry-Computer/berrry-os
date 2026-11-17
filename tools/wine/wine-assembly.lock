@@ -1,9 +1,7 @@
-# The berrry.wine guest every BERRRY_WINE=1 build compiles (sourced by
-# tools/wine/build-wine.sh). A berrry.app version subdomain serves that version's
-# files forever (berrry-server src/subdomain-handler.js: <app>-v<N>.dev.berrry.app),
-# so the URL stays good after later deploys; the sha256 catches anything else.
-# To move: pick a version, put its URL and the file's sha256 here, rebuild,
-# and rerun the programs (docs/berrry-wine.md "Pinned guest").
-WINE_SITE_VERSION=701 # build-info: 05dcbecfa+ 2026-11-14 02:19
-WINE_WASM_URL=https://wine-assembly-v701.dev.berrry.app/build/wine-assembly.compat.wasm
-WINE_WASM_SHA256=6f2e2a1a8f65db5b35baa04bb986e618e1587b11ab8427852f5824aa6785e0d4
+WINE_SITE_VERSION=701 # build-info: 05dcbecfa+ 2026-11-14 02:19 (site data: compat, registry seed, catalog)
+# Guest wasm: GPU stream v2 (d083ce168) is not deployed yet (newest site v701 =
+# 05dcbecfa). Built locally from wine-assembly cfdb58b61 in build/wa-src
+# (git clone + tools/build.sh); file:// until a berrry.app version >= d083ce168
+# exists -- then point the URL there and keep the sha if it matches.
+WINE_WASM_URL=file://${ROOT}/build/wa-src/build/wine-assembly.compat.wasm
+WINE_WASM_SHA256=737a1d632bebb9b6f01a1b14bd0c812489d2dccf4cdb07d2a5d1caf1c4822f05

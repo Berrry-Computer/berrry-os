@@ -36,6 +36,13 @@
 //   M.fireCallbacks()  CALLBACK_FUNCTION, only between inline run slices
 //   M.seqOpen(bytes, name) / seqString / seqCommand / seqClose  (lib/_wine.js MCI)
 //   M.counts, M.busy(), M.close()
+//
+// With the native mixer (`sink` = env.wine.audio, engine/wine/wine_audio.c)
+// the synths render on its thread, not in mix(): every message is handed to
+// it with its output frame as soon as it is placed (pump() feeds streams and
+// the sequencer HORIZON ahead of the mix), so the music keeps time through a
+// busy JS thread. A reset or stop also drops what was handed over but not
+// played yet (sink.midiFlush).
 
 var RATE = 44100;
 var MOM_OPEN = 0x3C7, MOM_CLOSE = 0x3C8, MOM_DONE = 0x3C9, MOM_POSITIONCB = 0x3CA, MM_MCINOTIFY = 0x3B9;
@@ -45,10 +52,14 @@ var MCI_NOTIFY_SUCCESSFUL = 1, MCI_NOTIFY_SUPERSEDED = 2, MCI_NOTIFY_ABORTED = 4
 var MIDI_GAIN = 1;
 // Retry a missing SoundFont at most this often (an open or play asks).
 var RETRY_MS = 2000;
+// Native mixer: how far past the mix position stream / sequencer events are
+// handed over (the longest JS-thread stall the music rides through).
+var HORIZON = 0.4 * RATE;
 
 function create(o) {
   var log = o.log || function () {};
-  var S = o.synth || null, N = o.native || null, clock = o.clock;
+  var S = o.synth || null, N = o.native || null, clock = o.clock, sink = o.sink || null;
+  var feeding = false, horizon = 0;
   var ports = {}, nextHandle = 0x0C0001, live = [];
   var headers = {}, cbq = [], pool = [];
   var sf = { tried: 0, ok: false, err: '', wanted: false };
@@ -101,6 +112,7 @@ function create(o) {
   }
   function release(p) {
     if (!p.synth) return;
+    if (sink) sink.midiFlush(p.synth, 0, false);
     try { S.reset(p.synth); } catch (e) {}
     pool.push(p.synth);
     p.synth = 0;
@@ -134,15 +146,38 @@ function create(o) {
   // Queue a message (status | d1 << 8 | d2 << 16) or SysEx bytes at frame f.
   function at(p, f, msg, sysex, done) {
     var e = { f: f, msg: msg >>> 0, sysex: sysex || null, done: done || null }, a = p.evs, n = a.length;
-    if (!n || a[n - 1].f <= f) { a.push(e); return; }
-    var lo = 0, hi = n;
-    while (lo < hi) { var m = (lo + hi) >> 1; if (a[m].f <= f) lo = m + 1; else hi = m; }
-    a.splice(lo, 0, e);
+    if (!n || a[n - 1].f <= f) a.push(e);
+    else {
+      var lo = 0, hi = n;
+      while (lo < hi) { var m = (lo + hi) >> 1; if (a[m].f <= f) lo = m + 1; else hi = m; }
+      a.splice(lo, 0, e);
+    }
+    // Native mixer: a message sent now goes to it now.
+    if (sink && !feeding && f < horizon) feedPort(p, horizon);
+  }
+  // Native mixer: hand port p's events before frame `end` to it (placing
+  // the stream's / sequencer's events up to there first).
+  function feedPort(p, end) {
+    feeding = true;
+    try {
+      if (!p.synth && S && p.evs.length) attach(p);
+      if (p.stream) streamEmit(p, end);
+      if (p.seq) seqEmit(p, end);
+      while (p.evs.length && p.evs[0].f < end) apply(p, p.evs.shift());
+    } finally { feeding = false; }
+  }
+  function feed() {
+    horizon = clock.now() + HORIZON;
+    for (var i = 0; i < live.length; i++) feedPort(live[i], horizon);
   }
   // A message as it reaches the synth: the shadow state, then the synth.
   function apply(p, e) {
     if (e.done) { e.done(); return; }
-    if (e.sysex) { if (p.synth) try { S.sysex(p.synth, e.sysex); } catch (x) {} p.voices = 1; return; }
+    if (e.sysex) {
+      if (p.synth) try { if (sink) sink.midiSysex(p.synth, e.f, e.sysex); else S.sysex(p.synth, e.sysex); } catch (x) {}
+      p.voices = 1;
+      return;
+    }
     var st = e.msg & 255, d1 = e.msg >>> 8 & 127, d2 = e.msg >>> 16 & 127, op = st & 0xF0, ch = st & 15;
     if (st < 0x80 || st >= 0xF0) return;
     var c = p.chan[ch], key = ch << 7 | d1;
@@ -153,7 +188,7 @@ function create(o) {
       else if (d1 < 120) c.cc[d1] = d2;
     } else if (op === 0xC0) c.prog = d1;
     else if (op === 0xE0) c.bend = d1 | d2 << 7;
-    if (p.synth) try { S.send(p.synth, st, d1, d2); } catch (x) {}
+    if (p.synth) try { if (sink) sink.midi(p.synth, e.f, e.msg); else S.send(p.synth, st, d1, d2); } catch (x) {}
     p.voices = 1;
   }
   // Note-offs for what is held, at frame f (the web's _midiStopNotes: stop
@@ -170,6 +205,7 @@ function create(o) {
   // midiOutReset: pedal up and every note off on every channel, now.
   function resetPort(p, f) {
     p.evs = p.evs.filter(function (e) { return e.done && e.f < f; });
+    if (sink && p.synth) sink.midiFlush(p.synth, 0, false);
     for (var ch = 0; ch < 16; ch++) { at(p, f, (0xB0 | ch) | 64 << 8); at(p, f, (0xB0 | ch) | 123 << 8); }
     p.notes = {};
   }
@@ -212,7 +248,7 @@ function create(o) {
   function busy() {
     for (var i = 0; i < live.length; i++) {
       var p = live[i];
-      if (p.voices || p.evs.length || (p.stream && p.stream.running && p.stream.queue.length) || (p.seq && p.seq.state === 'playing')) return true;
+      if ((p.voices && !sink) || p.evs.length || (p.stream && p.stream.running && p.stream.queue.length) || (p.seq && p.seq.state === 'playing')) return true;
     }
     return false;
   }
@@ -367,6 +403,8 @@ function create(o) {
     if (!s.running) return;
     var f = clock.now();
     s.running = false; s.pausedAt = f;
+    // Native: what was handed over past the pause does not start.
+    if (sink && p.synth) sink.midiFlush(p.synth, f, true);
   }
   // midiStreamStop / close / reset: notes off, every buffer back (MOM_DONE).
   function streamDrain(p) {
@@ -473,6 +511,7 @@ function create(o) {
         // midiStreamStop: what is queued past now is not played.
         var f = clock.now();
         p.evs = p.evs.filter(function (e) { return e.f < f || (e.msg & 0xF0) !== 0x90; });
+        if (sink && p.synth) sink.midiFlush(p.synth, f, true);
         notesOff(p, f);
         streamDrain(p);
       }
@@ -548,6 +587,7 @@ function create(o) {
     if (q.state === 'playing') { q.pos = seqPosition(q); notesOff(p, f); }
     q.state = 'stopped';
     p.evs = p.evs.filter(function (e) { return e.f < f || (e.msg & 0xF0) !== 0x90; });
+    if (sink && p.synth) sink.midiFlush(p.synth, f, true);
   }
   // Play [from, to): controllers and programs before `from` are sent first
   // (a seek into the middle keeps the instruments).
@@ -693,6 +733,7 @@ function create(o) {
   }
 
   function pump() {
+    if (sink) feed();
     retire();
     seqPump();
     var e = o.exports();

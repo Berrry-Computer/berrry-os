@@ -2346,6 +2346,29 @@ static void kindle_install_env(JSContext *ctx, JSValue env) {
     berrry_wine_install(ctx, env);
 }
 
+/* A GL thread for the wine guest's GPU stream executor: the Mac host build
+ * links engine/hosts/gl_worker_cgl.c (an offscreen GL 3.3 core context on
+ * its own thread); the Kindle has no GL, so it gets NULL here and the guest
+ * keeps its software paths. */
+typedef void (*KindleGlPost)(void (*fn)(void *arg), void *arg);
+__attribute__((weak)) KindleGlPost berrry_gl_worker_poster(void) { return NULL; }
+
+/* No PCM output here (the wine mixer runs on the wall clock), but its thread
+ * still has to keep time while the guest's threads and GL load every core:
+ * on the Mac host runner it was descheduled for 70-110 ms at a time. */
+#include <sys/resource.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+static void kindle_pcm_thread_begin(void) {
+#ifdef __APPLE__
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#elif defined(__linux__)
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), -10);
+#endif
+}
+
 /* Not const: --color (a host-smoke switch) flips raster_color so a Mac run
  * can render the way an RGB host would. */
 static BerrryHost kindle_host = {
@@ -2371,6 +2394,7 @@ static BerrryHost kindle_host = {
     .js_interrupt = kindle_js_interrupt,
     .on_main_thread = kindle_on_main_thread,
     .install_env = kindle_install_env,
+    .pcm_thread_begin = kindle_pcm_thread_begin,
 };
 
 /* ---- the runner thread: no widget JS on main ---------------------------------
@@ -2468,6 +2492,7 @@ int main(int argc, char **argv) {
 }
 
 static int runner_main(int argc, char **argv) {
+    if (!kindle_host.gl_worker_post) kindle_host.gl_worker_post = berrry_gl_worker_poster();
     berrry_engine_set_host(&kindle_host);
     Options opts = parse_options(argc, argv);
 

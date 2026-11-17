@@ -33,8 +33,10 @@ WINE_GEN := ../../build/wine
 W2C := ../../build/third_party/wabt/wasm2c
 include $(CLEAR_VARS)
 LOCAL_MODULE := berrry_wine
-LOCAL_SRC_FILES := $(WINE_GEN)/wa.c $(WINE_GEN)/wine_bind.c ../../engine/wine/wine_env.c ../../engine/wine/wine_threads.c ../../engine/wine/berrry_wasm_atomics.c \
-	$(W2C)/wasm-rt-impl.c $(W2C)/wasm-rt-mem-impl.c
+LOCAL_SRC_FILES := $(WINE_GEN)/wa.c $(WINE_GEN)/wine_bind.c ../../engine/wine/wine_env.c ../../engine/wine/wine_threads.c ../../engine/wine/wine_audio.c ../../engine/wine/wine_fs.c ../../engine/wine/berrry_wasm_atomics.c \
+	$(W2C)/wasm-rt-impl.c $(W2C)/wasm-rt-mem-impl.c \
+	../../engine/wine/gps/gps_service.c ../../engine/wine/gps/gps_exec.c \
+	../../engine/wine/gps/gps_gles.c ../../engine/wine/gps/gps_ir_glsl.c
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/$(W2C) $(LOCAL_PATH)/../../build/third_party/simde \
 	$(LOCAL_PATH)/../../engine/wine $(LOCAL_PATH)/$(WINE_GEN) $(LOCAL_PATH)/$(QJS_DIR)
 LOCAL_CFLAGS := -O2 -w -fvisibility=hidden -DWASM_RT_MEMCHECK_BOUNDS_CHECK=1 \
@@ -65,7 +67,7 @@ LOCAL_SRC_FILES += \
 # layer compositor, WebView overlay, http, PTY spawn, inotify, KV cache.
 LOCAL_SRC_FILES += \
 	host_android.c host_android_keys.c jni_bridge_qjs.c input.c layer_gpu.c \
-	webview.c net.c pcm_android.c pty_android.c hotreload.c kvcache.c \
+	webview.c net.c pcm_android.c pty_android.c hotreload.c kvcache.c gl_worker_egl.c \
 	../../engine/layers/gles/layer_app_gl.c
 LOCAL_LDLIBS := -llog -landroid -ljnigraphics -lEGL -lGLESv3 -laaudio -lm
 LOCAL_STATIC_LIBRARIES := android_native_app_glue berrry_text

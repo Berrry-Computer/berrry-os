@@ -91,6 +91,11 @@ if [ -z "$WASM" ]; then
   fi
 fi
 [ -f "$WASM" ] || { echo "[wine] no $WASM" >&2; exit 1; }
+# The GPU stream executor (engine/wine/gps/) is compiled against the wire
+# format of the guest it runs: a re-pin must regenerate gps_layout.h.
+( . "$ROOT/tools/wine/wine-assembly.lock"
+  grep -q "GPS_LAYOUT_WASM_SHA256 \"$WINE_WASM_SHA256\"" "$ROOT/engine/wine/gps/gps_layout.h" ) ||
+  { echo "[wine] engine/wine/gps/gps_layout.h is stale for the pinned guest: node tools/wine/gen-gps-header.js" >&2; exit 1; }
 # Which guest wa.c came from: a switch to another (older) file must rebuild
 # even though its mtime is not newer.
 WASM_SHA="$(sha256 "$WASM")"
@@ -126,10 +131,16 @@ if [ "${WINE_GEN_ONLY:-0}" = "1" ]; then
   printf '%s\n' "$OUT/wa.c" "$OUT/wine_bind.c"
   exit 0
 fi
-for src in "$OUT/wine_bind.c" "$ROOT/engine/wine/wine_env.c" "$ROOT/engine/wine/wine_threads.c" "$ROOT/engine/wine/berrry_wasm_atomics.c" "$W2C/wasm-rt-impl.c" "$W2C/wasm-rt-mem-impl.c"; do
+GPS="$ROOT/engine/wine/gps"
+for src in "$OUT/wine_bind.c" "$ROOT/engine/wine/wine_env.c" "$ROOT/engine/wine/wine_threads.c" "$ROOT/engine/wine/wine_audio.c" "$ROOT/engine/wine/wine_fs.c" "$ROOT/engine/wine/berrry_wasm_atomics.c" "$W2C/wasm-rt-impl.c" "$W2C/wasm-rt-mem-impl.c" \
+           "$GPS/gps_service.c" "$GPS/gps_exec.c" "$GPS/gps_gles.c" "$GPS/gps_ir_glsl.c"; do
   obj="$OBJ/$(basename "$src" .c).o"
   # wa.h too: wine_env.c allocates sizeof(w2c_wa), which changes with the wasm.
-  if newer "$obj" "$src" || newer "$obj" "$ROOT/engine/wine/wine_bind.h" || newer "$obj" "$OUT/wa.h"; then
+  stale=0
+  for dep in "$src" "$ROOT/engine/wine/wine_bind.h" "$OUT/wa.h" "$ROOT/engine/berrry_host.h" "$ROOT/engine/midi.h" "$GPS"/*.h; do
+    newer "$obj" "$dep" && stale=1
+  done
+  if [ $stale = 1 ]; then
     $CC -O2 $XFLAGS -c "$src" $INC -o "$obj" >"$OBJ/cc-$(basename "$src" .c).log" 2>&1 ||
       { cat "$OBJ/cc-$(basename "$src" .c).log" >&2; exit 1; }
   fi

@@ -109,6 +109,9 @@ function create(opts) {
   // threads: the sync table, CreateThread, and the imports guest threads
   // ask this JS thread to run. Absent on V8 (tools/wine/node-host.js).
   var N = opts.native && opts.native.threads || null;
+  // env.wine's GPU stream frames (engine/wine/gps/): Glide / OpenGL / D3D
+  // programs the host's GL thread drew. Absent on hosts without the executor.
+  var G = opts.native && opts.native.gpsSerial ? opts.native : null;
   // One clock with the C side, which serves get_ticks itself.
   function guestNow() { return N ? N.ticks() : (Date.now() - self.t0) & 0x7fffffff; }
 
@@ -219,7 +222,9 @@ function create(opts) {
     },
     destroy_window: function (hwnd) {
       if (self.exports.wnd_lookup_retire) self.exports.wnd_lookup_retire(hwnd);
-      delete self.windows[hwnd | 0]; self.dirty = true; return 1;
+      delete self.windows[hwnd | 0]; self.dirty = true;
+      if (G) G.gpsForget(hwnd >>> 0);   // its GPU frame goes with it
+      return 1;
     },
     get_window_rect: function (hwnd, rect) {
       var w = win(hwnd); mem();
@@ -736,7 +741,7 @@ function create(opts) {
       if (uni) { bytes[2 + j * 2] = c & 0xff; bytes[3 + j * 2] = c >>> 8; } else bytes[j] = c <= 255 ? c : 63;
     }
     var f = lookupFile(iniPath(name)) || (/[\\\/:]/.test(name) ? null : lookupFile(name));
-    if (f) f.bytes = bytes; else self.files[iniPath(name).toUpperCase()] = { bytes: bytes };
+    if (f) { f.bytes = bytes; fsRebind(f); } else self.files[iniPath(name).toUpperCase()] = { bytes: bytes };
     return 0;
   }
   // GetProfileString's buffers: the text (cut to size - 1) and a NUL;
@@ -789,13 +794,47 @@ function create(opts) {
     } else if (disp === 2 || disp === 5) {
       // Truncation keeps the file's identity (other handles see it).
       if (f.bytes.lazy) return { h: -1, err: 5 };
-      f.bytes = new Uint8Array(0); touch(f);
+      f.bytes = new Uint8Array(0); touch(f); fsRebind(f);
     }
     if (!f.path) f.path = abs;
     if (disp !== 3) persistMark(f);
     var h = self.nextHandle++;
     self.handles[h] = { file: f, pos: 0, access: access >>> 0, refs: 1 };
+    fsAttach(h, self.handles[h]);
     return { h: h, err: exists && (disp === 2 || disp === 4) ? 183 : 0 };
+  }
+  // The read side of an open file in C (env.wine.fs, engine/wine/wine_fs.c):
+  // a guest thread's ReadFile / SetFilePointer / GetFileSize on it never
+  // waits for this thread (NFS II SE streams its music on its sound
+  // thread). C keeps the position (the record's pos is an accessor) and a
+  // reference to the bytes; whatever replaces f.bytes calls fsRebind(f).
+  // Not for a streamed (lazy) file. Without env.wine.fs all of it is JS.
+  var NF = opts.native && opts.native.fs || null;
+  function fsAttach(h, o) {
+    var b = o.file.bytes;
+    if (!NF || !(b instanceof Uint8Array) || !NF.attach(h, b)) return;
+    (o.file.nativeHandles = o.file.nativeHandles || []).push(h);
+    Object.defineProperty(o, 'pos', { configurable: true, enumerable: true,
+      get: function () { return NF.pos(h); }, set: function (v) { NF.setPos(h, v); } });
+  }
+  function fsPlain(h, o, pos) {
+    Object.defineProperty(o, 'pos', { configurable: true, enumerable: true, writable: true, value: pos });
+  }
+  function fsRebind(f) {
+    if (!NF || !f || !f.nativeHandles) return;
+    f.nativeHandles = f.nativeHandles.filter(function (h) {
+      var o = self.handles[h];
+      if (!o || o.file !== f) return false;
+      var pos = NF.pos(h);
+      if (f.bytes instanceof Uint8Array && NF.rebind(h, f.bytes)) return true;
+      NF.detach(h); fsPlain(h, o, pos);
+      return false;
+    });
+  }
+  function fsDetach(h, o) {
+    if (!NF || !o.file.nativeHandles || o.file.nativeHandles.indexOf(h) < 0) return;
+    fsPlain(h, o, NF.detach(h));
+    o.file.nativeHandles = o.file.nativeHandles.filter(function (x) { return x !== h; });
   }
   // (path, access, disposition, flags and attributes, wide): the web's
   // order, as fs_create_file_result / fs_create_legacy_file.
@@ -851,6 +890,7 @@ function create(opts) {
     var o = self.handles[h];
     if (o) {
       delete self.handles[h];
+      fsDetach(h, o);
       if (--o.refs <= 0) { dropLocks(o); if (o.file.persistDirty) persistFlush(); }
       return 1;
     }
@@ -889,7 +929,7 @@ function create(opts) {
       if (!size) return finishTo(resultWA, 0, 1006);     // ERROR_FILE_INVALID
       if (size > f.bytes.length) {
         if (!writable || f.bytes.lazy) return finishTo(resultWA, 0, 5);
-        var nb = new Uint8Array(size); nb.set(f.bytes); f.bytes = nb;
+        var nb = new Uint8Array(size); nb.set(f.bytes); f.bytes = nb; fsRebind(f);
       }
       sec = { file: f, writable: writable, size: size };
     }
@@ -1086,7 +1126,7 @@ function create(opts) {
     if (f.bytes.lazy) return 5;   // ERROR_ACCESS_DENIED: a streamed file is read-only
     if (end > f.bytes.length) {
       var nb = new Uint8Array(Math.max(end, f.bytes.length * 2));
-      nb.set(f.bytes); f.bytes = nb.subarray(0, end);
+      nb.set(f.bytes); f.bytes = nb.subarray(0, end); fsRebind(f);
     }
     for (var done = 0, ga = bufGA >>> 0; done < (n >>> 0);) {
       var chunk = Math.min((n >>> 0) - done, 4096 - ((ga + done) & 4095)), wa = e.guest_to_wasm(ga + done) >>> 0;
@@ -1107,6 +1147,7 @@ function create(opts) {
     if (f.bytes.lazy) return 5;
     if (o.pos <= f.bytes.length) f.bytes = f.bytes.slice(0, o.pos);
     else { var nb = new Uint8Array(o.pos); nb.set(f.bytes); f.bytes = nb; }
+    fsRebind(f);
     touch(f); persistMark(f);
     return 0;
   };
@@ -1383,6 +1424,10 @@ function create(opts) {
   self.compose = function () {
     var W = self.screenW, H = self.screenH;
     if (!self.frame) self.frame = { width: W, height: H, data: new Uint8Array(W * H * 4), format: 'rgba' };
+    if (G) {
+      var gser = G.gpsSerial();
+      if (gser !== self.gpsSerial) { self.gpsSerial = gser; self.dirty = true; }
+    }
     if (!self.dirty) return self.frame;
     // The menu exports draw through WAT's GDI, whose DrawText decodes into
     // one shared text scratch: run while thread 0 is parked inside its own
@@ -1426,6 +1471,18 @@ function create(opts) {
       if (s.dd && w2.client && s.w <= w2.client.w + 1) { ox += w2.client.x; oy += w2.client.y; }
       blit(d, W, H, s, ox, oy);
       if (self.glideHwnd && (w2.hwnd | 0) === (self.glideHwnd | 0)) glideLayer = w2;
+    }
+    // GPU stream frames (PRESENT): over the client area of the window they
+    // name, or of the DirectX present window, or the screen origin.
+    if (G && self.gpsSerial) {
+      var gf = G.gpsFrames();
+      for (var g = 0; g < gf.length; g++) {
+        var f = gf[g], fw = win(f.surface);
+        if (!fw && !f.surface && self.exports && self.exports.get_dx_present_hwnd) fw = win(self.exports.get_dx_present_hwnd());
+        if (fw && !fw.visible) continue;
+        var fx = fw ? fw.x + (fw.client ? fw.client.x : 0) : 0, fy = fw ? fw.y + (fw.client ? fw.client.y : 0) : 0;
+        G.gpsBlit(d, W, H, f.surface, fx + f.x, fy + f.y);
+      }
     }
     // The Glide front buffer: over its window's client area, or the screen
     // origin when that window is not one we know.
@@ -2047,9 +2104,15 @@ function create(opts) {
   // opts.audioOut is the output ({start, write, status, stop}: env.pcm via
   // _tone.js) or null for a silent wall-clock mixer; opts.audioCapture keeps
   // that many seconds of the mix for tests.
+  // The host's native mixer (env.wine.audio, engine/wine/wine_audio.c) when
+  // it has one; opts.audioMix 'js' keeps the JS mixer. Never with
+  // opts.audioOff (the imports stay the logging stubs). opts.audioAB: extra
+  // start() knobs for A/B (docs/berrry-wine.md, The native mixer).
+  var nativeMix = !opts.audioOff && opts.audioMix !== 'js' && opts.native && opts.native.audio || null;
   self.audio = WineAudio.create({
+    nativeMix: nativeMix, lead: opts.audioLead || 0, ahead: opts.audioAhead !== false, ab: opts.audioAB || null,
     mem: mem, exports: function () { return self.exports; }, native: N,
-    out: opts.audioOut || null, capture: opts.audioCapture || 0, log: log,
+    out: opts.audioOut || null, capture: opts.audioCapture || 0, log: log, cursor: opts.audioCursor, legacyLead: opts.audioLegacyLead,
     // MIDI: opts.midi is env.midi (absent: midiOutGetNumDevs stays 0),
     // opts.soundfont() the SoundFont's absolute path or null while it is not
     // fetched, opts.onMidiWant() asks the app to fetch it.
@@ -2126,6 +2189,19 @@ function create(opts) {
     // browser and test/run.js). Without it they wait for the main thread's
     // pump or a slice boundary. opts.mmTimerThread false keeps that (A/B).
     if (e.set_mm_timer_thread_mode && opts.mmTimerThread !== false) e.set_mm_timer_thread_mode(1);
+    // Direct3D immediate mode on GPU stream v2 (src/09abg-d3dim-gps.wat):
+    // WAT lowers D3DIM itself and the host's GL thread draws it (env.wine
+    // gps*), the frames coming back through Lock (READBACK) with the web's
+    // lazy sync. Only with an executor (a host GL thread): without one the
+    // guest's software rasterizer stays, as on the Kindle. opts.d3dimGpu
+    // false keeps software (A/B). Glide is always on the stream; OpenGL and
+    // D3D9 need the web's host-side GL frontend (lib/gl-compat.js), which
+    // this host does not have.
+    var gpsOn = G && G.gpsStats().backend !== 'none';
+    if (gpsOn && opts.d3dimGpu !== false && e.d3dim_gpu_enable) {
+      e.d3dim_gpu_enable(1);
+      if (e.d3dim_lazy_enable) e.d3dim_lazy_enable(1);
+    }
     var staging = e.get_staging() >>> 0, cap = e.get_staging_size() >>> 0;
     if (bytes.length > cap) throw new Error('exe larger than staging (' + bytes.length + ' > ' + cap + ')');
     // Process identity first: load_pe may build argv while it resolves
@@ -2510,6 +2586,16 @@ function create(opts) {
   // End of a render / onInput: let thread 0's pthread back in (JS keeps the
   // instance lock from its first export call until here or the next serve).
   self.release = function () { if (N) N.release(); };
+  // Between the phases of a frame (apps/tools/wine@full): feed the JS mixer
+  // and answer the imports guest threads posted meanwhile. NFS II SE's sound
+  // thread reads its music file (fs_read_file_result, ~40 a second) between
+  // reading the play cursor and writing the ring; each read waited for the
+  // JS thread's whole frame (up to 64 ms on the A142) and the write landed
+  // behind the mix (late rewrites).
+  self.service = function () {
+    self.audio.pump();
+    if (N && self.threaded && !self.exited && !self.fatal) N.serve(0);
+  };
   self.run = function (budgetMs, batch) {
     if (persistAt && Date.now() - persistAt > 2000) persistFlush();
     fitDisplayMode();
@@ -2605,6 +2691,7 @@ function create(opts) {
   self.destroy = function () {
     if (persist) persistFlush();
     if (self.audio) self.audio.close();
+    if (NF) NF.clear();
     self.u8 = self.dv = null;
     self.buffer = null;
     // The imports close over `self`, so a dead guest is a cycle only the

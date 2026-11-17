@@ -57,6 +57,7 @@ function audioOut(env) {
 }
 var Pad = require('./_controls.js');
 var Mouse = require('./_mouse.js');
+var JsProf = require('./_jsprof.js');
 
 var DATA_DIR = 'wine';
 var TEAL = '#008080', FACE = '#C0C0C0', SHADOW = '#808080', HILITE = '#FFFFFF', NAVY = '#000080';
@@ -297,6 +298,24 @@ function boot(env, exe, L) {
       audioOut: audioOut(env),
       audioOff: !!(env.params && env.params.audio === '0'),
       audioCapture: env.params && +env.params.audioCapture || 0,
+      // dscursor=heard: DirectSound ring cursors on the heard clock (the old
+      // rule, for A/B); default: the mixer's read position.
+      audioCursor: env.params && (env.params.dscursor || (env.params.audiolegacy === '1' ? 'heard' : null)) || null,
+      // audiolegacy=1: the heard cursor and the old lead (a block past the
+      // output's), the rules before the NFS sound fix, for A/B.
+      audioLegacyLead: !!(env.params && env.params.audiolegacy === '1'),
+      // audiomix=js: the JS mixer (lib/_wine_audio.js) instead of the native
+      // one (engine/wine/wine_audio.c); audiolead=MS: the native mixer's
+      // margin past the output's own lead (default: adaptive, >= 40 ms).
+      audioMix: env.params && env.params.audiomix || null,
+      audioLead: env.params && +env.params.audiolead || 0,
+      // dsahead=0: no adaptive cursor-ahead on a looping ring after a late
+      // rewrite (engine/wine/wine_audio.c ring_cursor), for A/B.
+      // dsab=gplerp:0: native mixer A/B knobs, passed to wine_audio.c start()
+      // (gplerp:0 = the cursor stepping by mixed blocks, not interpolated).
+      audioAB: env.params && env.params.dsab ? String(env.params.dsab).split(',').reduce(function (o, kv) {
+        var p = kv.split(':'); if (p[0]) o[p[0]] = +p[1] || 0; return o; }, {}) : null,
+      audioAhead: !(env.params && env.params.dsahead === '0'),
       // MIDI plays through env.midi with the SoundFont from wine/midi/
       // (params.soundfont: another .sf2, by absolute path, for tests).
       midi: env.midi || null,
@@ -324,6 +343,10 @@ function boot(env, exe, L) {
     var bytes = app ? env.fs.readBytes(WineApps.localOf(app, app.exe)) : readData(env, exe);
     if (!bytes) throw new Error('cannot read ' + (app ? app.exe : DATA_DIR + '/' + exe));
     guest.loadExe(bytes, exeName, app && app.args);
+    // jsprof=1: what the JS thread did in each long gap between audio pumps
+    // (./_jsprof.js); the stat zone gets a second, wine_jsprof:... zone.
+    guest.prof = env.params && env.params.jsprof === '1' ? JsProf.create(function (m) { env.log(m); }) : null;
+    if (guest.prof && guest.audio) guest.audio.onGap = guest.prof.gap;
     guest.booted = false;
     guest.seenWindow = 0;
     guest.perf = { t0: Date.now(), frames: 0, versions: 0, lastVersion: -1, runMs: 0, drawMs: 0, maxMs: 0 };
@@ -518,6 +541,17 @@ function keyOf(input) {
 }
 
 function sendKey(k) {
+  // One event can carry several characters: keys injected faster than a
+  // frame coalesce, and an IME commits a whole word at once. Type each one
+  // (k.key names only the last, so the rest used to be dropped).
+  if (k.text && k.text.length > 1) {
+    var any = false;
+    for (var i = 0; i < k.text.length; i++) {
+      var c1 = k.text.charAt(i);
+      if (sendKey({ key: c1 === '\n' ? 'Enter' : c1, text: c1 === '\n' ? '' : c1, alt: k.alt })) any = true;
+    }
+    return any;
+  }
   var vk = VK[k.key];
   var ch = k.text && k.text.length === 1 ? k.text.charCodeAt(0) : 0;
   // Enter, Tab and Space also type a character; Backspace does not: the WAT
@@ -1069,7 +1103,14 @@ function drawDialog(ctx, env, L) {
 }
 
 function drawGuest(ctx, env, L, v, surface) {
+  var prof = guest.prof;
+  if (prof) prof.mark(JsProf.PH.COMPOSE, 0);
   var frame = guest.compose();
+  if (prof) { prof.mark(JsProf.PH.COMPOSE, 1); prof.mark(JsProf.PH.DRAW, 0); }
+  drawFrame(ctx, env, v, surface, frame);
+  if (prof) prof.mark(JsProf.PH.DRAW, 1);
+}
+function drawFrame(ctx, env, v, surface, frame) {
   // Nearest pixel, the web's default; a picture shrunk below 1:1 (a phone)
   // is filtered so text stays legible.
   ctx.setImageSmoothing(v.s < 1);
@@ -1120,7 +1161,8 @@ function runGuest(env) {
     budget = (env.params && +env.params.bootMs) || 300;
     guest.booted = true;
   }
-  var t0 = Date.now();
+  var t0 = Date.now(), prof = guest.prof;
+  if (prof) prof.mark(JsProf.PH.SLICE, 0);
   try {
     // On the first frame keep going through idle parks (timers, Sleep)
     // until the budget is used; afterwards a park ends the slice.
@@ -1132,6 +1174,7 @@ function runGuest(env) {
     guest.fatal = guestErr;
   }
   if (guest.audio) guest.audio.pump();
+  if (prof) prof.mark(JsProf.PH.SLICE, 1);
   guest.sliceMs = Date.now() - t0;
   guest.perf.runMs += guest.sliceMs;
   if (regDirty && Date.now() - regDirty > 5000) saveRegistry(env);
@@ -1157,18 +1200,47 @@ function account(env, t0) {
     if (as) {
       line += ' audio=' + as.out + ' voices=' + as.live + '/' + as.voices + ' lead-ms=' + as.leadMs +
         ' mix-ms/block=' + as.mixMsPerBlock + ' max=' + as.mixMaxMs + ' underruns=' + as.underruns + ' starved=' + as.starved +
-        ' frames=' + as.frames + (as.writeErrors ? ' write-errors=' + as.writeErrors : '');
+        ' frames=' + as.frames + ' stale=' + as.stale + ' late=' + as.late + ' pump-gap-max=' + as.gapMaxMs +
+        (as.writeErrors ? ' write-errors=' + as.writeErrors : '');
       guest.audio.resetStats();
     }
     p.audio = as;
     // The same numbers, short, for a device test to read (stats=1 puts them
     // in a 1x1 hit zone id: XCUITest sees zones as buttons by id; 128 chars).
     p.stat = 'wine_stat:fps=' + p.fps + ' ms=' + p.avgMs + (as ? ' audio=' + as.out + ' v=' + as.live + '/' + as.voices +
-      ' lead=' + as.leadMs + ' mix=' + as.mixMsPerBlock + ' max=' + as.mixMaxMs + ' ur=' + as.underruns + ' fr=' + as.frames +
+      ' lead=' + as.leadMs + ' mix=' + as.mixMsPerBlock + ' ur=' + as.underruns + ' sl=' + as.stale + ' fr=' + as.frames +
+      // Since the program started: underruns / stale ring blocks / pump gaps
+      // over 70 ms / refused writes / late ring rewrites.
+      ' T=' + guest.audio.totals.underruns + '/' + guest.audio.totals.stale + '/' + guest.audio.totals.gaps70 + '/' + guest.audio.totals.writeErr + '/' + guest.audio.totals.late +
       ' wom=' + guest.audio.counts.womDone + ' ds=' + guest.audio.counts.plays : guest.audio ? ' audio=idle' : ' audio=off');
     var mc = guest.audio && guest.audio.midi && guest.audio.midi.counts;
     // MIDI: synth loaded, seconds of music the synth alone has added so far.
     if (mc) p.stat += ' mid=' + mc.loaded + '/' + (mc.audible / 44100).toFixed(1);
+    // GPU stream (engine/wine/gps/): presents/s / draws per present / errors.
+    var gst = env.wine && env.wine.gpsStats ? env.wine.gpsStats() : null;
+    if (gst && gst.kicks) {
+      var dpres = gst.presents - (p.gpsPres | 0), ddraw = gst.draws - (p.gpsDraws | 0);
+      // Share of the span the GL thread ran records / guests sat in SYNC kicks.
+      var gbusy = ((gst.busyMs || 0) - (p.gpsBusy || 0)) * 100 / span, gwait = ((gst.syncWaitMs || 0) - (p.gpsWait || 0)) * 100 / span;
+      p.gpsPres = gst.presents; p.gpsDraws = gst.draws; p.gpsBusy = gst.busyMs || 0; p.gpsWait = gst.syncWaitMs || 0;
+      // The three ops that took the most GL time this span: name count/ms.
+      var gops = gst.ops || {}, prevOps = p.gpsOps || {}, top = [];
+      for (var on in gops) {
+        var pr = prevOps[on] || [0, 0];
+        top.push([on, gops[on][0] - pr[0], gops[on][1] - pr[1]]);
+      }
+      p.gpsOps = gops;
+      var gup = gops.UPLOAD ? gops.UPLOAD[0] - (prevOps.UPLOAD ? prevOps.UPLOAD[0] : 0) : 0;
+      var gupKb = gup ? Math.round(((gst.uploadBytes || 0) - (p.gpsUpBytes || 0)) / gup / 1024) : 0;
+      p.gpsUpBytes = gst.uploadBytes || 0;
+      top.sort(function (a, b) { return b[2] - a[2]; });
+      var gtop = top.slice(0, 3).map(function (t) { return t[0] + ' ' + t[1] + '/' + Math.round(t[2]) + 'ms'; }).join(', ');
+      var gpsRate = (dpres * 1000 / span).toFixed(1), gpsDpp = dpres ? Math.round(ddraw / dpres) : 0;
+      p.stat += ' gps=' + gpsRate + '/' + gpsDpp + '/e' + gst.errors;
+      line += ' gps presents/s=' + gpsRate + ' draws/present=' + gpsDpp + ' errors=' + gst.errors +
+        ' timeouts=' + gst.timeouts + ' gl-busy=' + Math.round(gbusy) + '% sync-wait=' + Math.round(gwait) + '% syncs=' + gst.syncKicks + ' top: ' + gtop + ' kB/upload=' + gupKb +
+        ' [' + gst.backend + ']' + (gst.error ? ' error: ' + gst.error : '');
+    }
     if (guest && guest.importCounts) {
       var ic = guest.importCounts, top = Object.keys(ic).sort(function (x, y) { return ic[y] - ic[x]; }).slice(0, 12);
       line += ' imports/s:' + top.map(function (k) { return ' ' + k + '=' + Math.round(ic[k] * 1000 / span); }).join('');
@@ -1289,12 +1361,18 @@ module.exports = {
     var L = layout(env);
     // The controls as last drawn: what the finger is on now.
     var band = guest && padShown(env) ? s.padBand : null;
+    var prof = guest && guest.prof, PH = JsProf.PH;
+    function mk(ph, leave) { if (prof) prof.mark(ph, leave); }
     if (guest) {
+      if (guest.service) guest.service();
+      mk(PH.TICK, 0);
       // Keys the pad holds, repeats or lets go reach the guest before its slice.
       Pad.tick(guest, padSpec() || Pad.DEFAULT, band, band ? padFingers(env, band) : null);
       observeMouse(env);
       Mouse.tick(guest, mouseCfg(env), guest.view, padFinger(env), env.scale || 1);
+      mk(PH.TICK, 1);
       runGuest(env);
+      mk(PH.WIN, 0);
       // A new window opens above the controls when there is room.
       guest.placeWindows(L.phone ? 0 : 80, band ? Math.floor(band.top / L.z) : 0);
       // Closing the program (ExitProcess), or its last window going away
@@ -1305,6 +1383,7 @@ module.exports = {
       else if (s.closing && Date.now() - s.closing > CLOSE_GRACE_MS) {
         endProgram(env, label(guestExe) + ' did not close; ended it');
       }
+      mk(PH.WIN, 1);
     }
     // env.showKeyboard is immediate-mode: the engine clears keyboardVisible
     // at the start of every frame (engine/runtime.c), so it is asked for on
@@ -1323,6 +1402,7 @@ module.exports = {
     // phone's Berrry header around a program stays paper like every app.
     var paper = function (on) { if (ctx.setPaper) ctx.setPaper(on); };
     paper(!!single);
+    mk(PH.CHROME, 0);
     if (single) {
       ctx.clear('#FFFFFF');
       ctx.setColor('#000000');
@@ -1334,6 +1414,7 @@ module.exports = {
     } else {
       drawDesktop(ctx, env, L);
     }
+    mk(PH.CHROME, 1);
     if (guest) {
       // While a finger holds the mouse the mapping stays put: a fitted view
       // (phone) refits around a window as it moves, so the window ran away
@@ -1346,7 +1427,13 @@ module.exports = {
       var mcfg = mouseCfg(env);
       paper(false);
       drawGuest(ctx, env, L, v, !v.desktop && Mouse.pick(guest, mcfg, v) === 'trackpad' ? area : null);
+      // Between the phases of a frame the JS mixer is fed and guest
+      // threads' imports are answered (lib/_wine.js service): the frame's
+      // chrome and controls took 30-50 ms on the A142 (jsprof=1), and with
+      // one pump / serve per slice that was the wait.
+      if (guest.service) guest.service();
       paper(!!single);
+      mk(PH.CTRL, 0);
       // The controls float over the game, translucent, in its empty margins
       // where they fit (the web's touch-controls).
       band = padBand(ctx, env, area, padPicture(v));
@@ -1356,8 +1443,12 @@ module.exports = {
       }
       if (band) Pad.draw(ctx, env, padSpec() || Pad.DEFAULT, band);
       if (full) drawFullChips(ctx, env, finger, s);
+      mk(PH.CTRL, 1);
       // stats=1: the perf line as a 1 px zone a UI test reads (any layout).
       if (guest.perf.stat && env.params && env.params.stats) env.hitZone(0, 0, 1, 1, guest.perf.stat.slice(0, 127));
+      if (guest.prof && env.params && env.params.stats) {
+        env.hitZone(1, 0, 1, 1, ('wine_jsprof:' + guest.prof.summary() + ' st=' + (guest.stalls | 0)).slice(0, 127));
+      }
       var mw = guest.mainWindow();
       if (single && mw && mw.minimized) {
         // No taskbar on a phone: the minimised program waits behind a button.
@@ -1381,7 +1472,9 @@ module.exports = {
     if (s.dialog) drawDialog(ctx, env, L);
     s.padBand = guest ? band : null;
     if (guest) {
+      mk(PH.ACCT, 0);
       account(env, t0);
+      mk(PH.ACCT, 1);
       var drawMs = Date.now() - t0 - (guest.sliceMs || 0);
       guest.drawEma = guest.drawEma == null ? drawMs : guest.drawEma * 0.9 + drawMs * 0.1;
       // While the program draws, aim at a 16 ms frame, not 16 ms after one:
@@ -1403,8 +1496,32 @@ module.exports = {
 // instance lock from the first export call of a render or input batch, so
 // hand it back when we are done rather than at the next guest slice.
 ['onInput', 'render'].forEach(function (k) {
-  var f = module.exports[k];
+  var f = module.exports[k], ph = k === 'render' ? JsProf.PH.RENDER : JsProf.PH.INPUT;
   module.exports[k] = function (a, b) {
-    try { return f.call(this, a, b); } finally { if (guest && guest.release) guest.release(); }
+    var prof = guest && guest.prof;
+    if (prof) prof.mark(ph, 0);
+    if (k === 'render' && guest) jsStall(b);
+    try { return f.call(this, a, b); } finally {
+      if (prof) prof.mark(JsProf.PH.REL, 0);
+      if (guest && guest.release) guest.release();
+      if (prof) { prof.mark(JsProf.PH.REL, 1); prof.mark(ph, 1); }
+    }
   };
 });
+
+// jsstall=MS/EVERY_S (a test): every EVERY_S seconds a render first spins
+// the JS thread for MS ms, as a long GC or a slow frame would. With the
+// native mixer the sound must not underrun through it.
+function jsStall(env) {
+  var p = env && env.params && env.params.jsstall;
+  if (!p || !guest) return;
+  var m = /^(\d+)\/(\d+(?:\.\d+)?)$/.exec(String(p));
+  if (!m) return;
+  var now = Date.now();
+  if (!guest.stallAt) guest.stallAt = now + (+m[2]) * 1000;
+  if (now < guest.stallAt) return;
+  guest.stallAt = now + (+m[2]) * 1000;
+  guest.stalls = (guest.stalls || 0) + 1;
+  var end = now + (+m[1]);
+  while (Date.now() < end) { /* busy */ }
+}
