@@ -1736,6 +1736,123 @@ function create(opts) {
     return ev;
   }
 
+  // ---- the DirectInput mouse (wine-assembly lib/renderer-input.js) ---------
+  // A DirectInput mouse never reads WM_MOUSE*: GetDeviceState takes the two
+  // movement accumulators (and the live buttons, get_mouse_buttons_live),
+  // GetDeviceData drains one ordered FIFO of motion and button records. Both
+  // live in guest memory at DI_MOUSE_INPUT_STATE (src/09a8-handlers-directx
+  // .wat di_mouse_*), which the host fills:
+  //   +0 / +4     dx / dy since the last GetDeviceState
+  //   +8 / +12    FIFO head (the guest's) / tail (ours)
+  //   +16..+271   64 event words: type in the high nibble; 1..4 left/right
+  //               down/up and 7/8 middle over the guest-clock ms (low 28
+  //               bits), 5/6/9 over a signed 28-bit X/Y/wheel delta
+  //   +272..+280  X/Y/wheel motion that met a nearly full FIFO (the last 4
+  //               slots are kept for button edges), flushed before the next
+  //               edge so a click is never crowded out
+  //   +284        wheel (lZ) since the last GetDeviceState
+  // The address is the pinned guest's region map (build/wa-src
+  // lib/region-map.generated.js BASE.DI_MOUSE_INPUT_STATE): re-check it
+  // whenever tools/wine/wine-assembly.lock moves. The guest reads it with
+  // wasm atomics, from whichever pthread runs the game: QuickJS's Atomics
+  // are C11 atomics on a plain ArrayBuffer too, so the JS thread's stores
+  // are seen whole and in order (the slot before the tail), as the web's
+  // Atomics on its SharedArrayBuffer.
+  //
+  // Only physical motion is reported: the guest's SetCursorPos moves the
+  // Win32 cursor (set_mouse_position), never this, and a finger that lands
+  // somewhere (a tap, the start of a direct drag) appears there without
+  // travelling (the web's motion.teleport). Quake 3 reads its menu cursor,
+  // aim and buttons from here only.
+  var DI_BASE = 0x07B8F300, DI_SIZE = 0x120, DI_CAP = 64, DI_RESERVE = 4;
+  var AT = typeof Atomics !== 'undefined' ? Atomics : null;
+  var di = { point: null, events: {}, words: null };
+  function diWords() {
+    if (!di.words && self.buffer && self.buffer.byteLength >= DI_BASE + DI_SIZE) di.words = new Int32Array(self.buffer, DI_BASE, DI_SIZE >> 2);
+    return di.words;
+  }
+  function diLoad(w, i) { return AT ? AT.load(w, i) : w[i]; }
+  function diStore(w, i, v) { if (AT) AT.store(w, i, v | 0); else w[i] = v | 0; }
+  function diAdd(w, i, v) { if (AT) AT.add(w, i, v | 0); else w[i] = (w[i] + (v | 0)) | 0; }
+  function diXchg(w, i, v) { if (AT) return AT.exchange(w, i, v | 0); var o = w[i] | 0; w[i] = v | 0; return o; }
+  var DI_OVER = { 5: 68, 6: 69, 9: 70 };   // +272/+276/+280 as word indices
+  // One FIFO record (renderer-input.js _queueDirectInputMouseEvent).
+  function diEvent(type, data) {
+    var w = diWords();
+    if (!w || type < 1 || type > 9) return false;
+    function enqueue(code) {
+      var head = diLoad(w, 2) >>> 0, tail = diLoad(w, 3) >>> 0;
+      if (((tail - head) >>> 0) >= DI_CAP) return false;
+      diStore(w, 4 + (tail & (DI_CAP - 1)), code);
+      diStore(w, 3, (tail + 1) >>> 0);
+      return true;
+    }
+    function motion(t, d) { return ((t << 28) | ((d || 0) & 0x0FFFFFFF)) | 0; }
+    if (type === 5 || type === 6 || type === 9) {
+      var head = diLoad(w, 2) >>> 0, tail = diLoad(w, 3) >>> 0;
+      // Once motion overflows, later motion stays behind it.
+      if (diLoad(w, 68) || diLoad(w, 69) || diLoad(w, 70) || ((tail - head) >>> 0) >= DI_CAP - DI_RESERVE) {
+        diAdd(w, DI_OVER[type], data);
+        return true;
+      }
+      return enqueue(motion(type, data));
+    }
+    // A button edge: the overflowed motion goes first, so the click is
+    // hit-tested where the cursor was.
+    var order = [5, 6, 9];
+    for (var k = 0; k < 3; k++) {
+      var d = diXchg(w, DI_OVER[order[k]], 0);
+      if (d && !enqueue(motion(order[k], d))) { diAdd(w, DI_OVER[order[k]], d); return false; }
+    }
+    return enqueue(((type << 28) | (guestNow() & 0x0FFFFFFF)) | 0);
+  }
+  // A device the guest armed with SetEventNotification
+  // (di_set_event_notification; 1 keyboard, 2 mouse) hears its data changed.
+  function diSignal(type) {
+    var h = di.events[type] >>> 0;
+    if (h && N && N.setEvent) N.setEvent(h);
+  }
+  function diMotion(dx, dy) {
+    var w = diWords();
+    dx |= 0; dy |= 0;
+    if (!w || (!dx && !dy)) return;
+    if (dx) { diAdd(w, 0, dx); diEvent(5, dx); }
+    if (dy) { diAdd(w, 1, dy); diEvent(6, dy); }
+    diSignal(2);
+  }
+  // Pointer motion to guest point (x, y). rel {dx, dy}: the physical counts
+  // (a trackpad drag, the mouse stick), which may be more than the cursor
+  // moved when it is pinned to the picture's edge. teleport: the pointer
+  // appeared at (x, y), nothing travelled. Otherwise the travel from where
+  // DirectInput last saw the pointer.
+  function diMove(x, y, rel, teleport) {
+    var p = di.point;
+    if (rel) diMotion(rel.dx, rel.dy);
+    else if (p && !teleport) diMotion(x - p.x, y - p.y);
+    di.point = { x: x, y: y };
+  }
+  function diButton(mask, down) {
+    var type = mask === 1 ? (down ? 1 : 2) : mask === 2 ? (down ? 3 : 4) : mask === 0x10 ? (down ? 7 : 8) : 0;
+    if (type && diEvent(type, 0)) diSignal(2);
+  }
+  function diWheel(delta) {
+    var w = diWords();
+    if (!w || !(delta | 0)) return;
+    diAdd(w, 71, delta);
+    if (diEvent(9, delta)) diSignal(2);
+  }
+  imports.di_set_event_notification = function (deviceType, handle) {
+    if (handle) di.events[deviceType >>> 0] = handle >>> 0;
+    else delete di.events[deviceType >>> 0];
+    if (handle && N && N.setEvent) N.setEvent(handle >>> 0);
+    return 1;
+  };
+  self.diMouse = function () {
+    var w = diWords();
+    return w ? { dx: diLoad(w, 0), dy: diLoad(w, 1), head: diLoad(w, 2) >>> 0, tail: diLoad(w, 3) >>> 0,
+      overflow: [diLoad(w, 68), diLoad(w, 69), diLoad(w, 70)], point: di.point } : null;
+  };
+
   var ptr = { drag: null, last: null };
   function setButtons(mask, down) {
     self.mouseButtons = down ? (self.mouseButtons | mask) : (self.mouseButtons & ~mask);
@@ -1809,7 +1926,12 @@ function create(opts) {
     var e = self.exports, right = button === 2, mask = right ? 2 : 1;
     x |= 0; y |= 0;
     self.mouseX = x; self.mouseY = y;
+    // A press where the pointer already is, or where a finger just landed:
+    // DirectInput sees the edge, never a jump to it.
+    diMove(x, y, null, true);
+    var was = !!(self.mouseButtons & mask);
     setButtons(mask, true);
+    if (!was) diButton(mask, true);
     self.dirty = true;
     var now = Date.now(), l = ptr.last;
     var dbl = !right && l && now - l.t < 500 && Math.abs(l.x - x) <= 4 && Math.abs(l.y - y) <= 4;
@@ -1855,9 +1977,12 @@ function create(opts) {
     ptr.drag = { kind: 'direct', target: target, ox: o.x, oy: o.y };
   };
 
-  self.pointerMove = function (x, y) {
+  // rel {dx, dy}: physical counts for DirectInput (see diMove); teleport:
+  // the pointer appeared here (no DirectInput motion).
+  self.pointerMove = function (x, y, rel, teleport) {
     var e = self.exports, d = ptr.drag;
     x |= 0; y |= 0;
+    diMove(x, y, rel && (rel.dx || rel.dy) ? rel : null, !!teleport);
     if (x === self.mouseX && y === self.mouseY && self.mouseButtons) return;
     self.mouseX = x; self.mouseY = y;
     if (self.menuOpen()) {
@@ -1889,7 +2014,10 @@ function create(opts) {
     var e = self.exports, right = button === 2, mask = right ? 2 : 1, d = ptr.drag;
     x |= 0; y |= 0;
     self.mouseX = x; self.mouseY = y;
+    diMove(x, y, null, true);
+    var was = !!(self.mouseButtons & mask);
     setButtons(mask, false);
+    if (was) diButton(mask, false);
     ptr.drag = null;
     self.dirty = true;
     var up = right ? 0x205 : 0x202;
@@ -1915,11 +2043,12 @@ function create(opts) {
   // renderer-input.js handleWheel: deltaY > 0 is -120 (down), WM_MOUSEWHEEL
   // to the focus window with screen coordinates and the MK_ button flags;
   // the cursor stays put.
-  // (The web also queues it for a DirectInput mouse; not here yet.)
+  // A DirectInput mouse gets it too (lZ and a type-9 record), focus or not.
   self.wheel = function (x, y, deltaY) {
     var e = self.exports, target = e.get_focus_hwnd ? e.get_focus_hwnd() | 0 : 0;
-    if (!target) return false;
     var delta = deltaY > 0 ? -120 : 120;
+    diWheel(delta);
+    if (!target) return false;
     var wp = (((delta & 0xFFFF) << 16) | (self.mouseButtons & 3)) >>> 0;
     var lp = ((((y | 0) & 0xFFFF) << 16) | ((x | 0) & 0xFFFF)) >>> 0;
     // Sent, as the web does: a posted WM_MOUSEWHEEL never reached the edit
@@ -1954,6 +2083,7 @@ function create(opts) {
     var lp = (down ? 1 : (0xC0000001 | 0)) | scan | (alt ? 0x20000000 : 0);
     self.inputQ.push({ msg: (down ? 0x100 : 0x101) | (alt ? 4 : 0), wParam: vk, lParam: lp });
     if (down && ch) self.inputQ.push({ msg: alt ? 0x106 : 0x102, wParam: ch & 0xff, lParam: (alt ? 0x20000001 : 1) | scan });
+    diSignal(1);   // a DirectInput keyboard armed with SetEventNotification
     // Win98 DefWindowProc answers WM_SYSKEYDOWN VK_F4 with SC_CLOSE; the WAT
     // one does not (the web host leaves Alt+F4 to the browser), so the host
     // sends the SC_CLOSE behind the key.
@@ -2727,6 +2857,7 @@ function create(opts) {
     if (self.audio) self.audio.close();
     if (NF) NF.clear();
     self.u8 = self.dv = null;
+    di.words = null;
     self.buffer = null;
     // The imports close over `self`, so a dead guest is a cycle only the
     // cycle collector frees -- and QuickJS does not run it for big buffer

@@ -1679,6 +1679,131 @@ SCENARIOS.gpu = function* () {
       (exe ? dps.toFixed(0) + ' draws/s' : fps.toFixed(1) + ' presents/s, ' + dpp.toFixed(0) + ' draws/present') +
       ', ' + Math.round(lit * 100) + '% lit, errors ' + errs + (m1.error ? ' (' + m1.error + ')' : '') +
       ', timeouts ' + (m1.timeouts - a.timeouts) + ', sync kicks ' + (m1.syncKicks - a.syncKicks) + ' [' + m1.backend + ']');
+    // At its main menu by now (11 s after the first PRESENT, past the id intro).
+    if (id === 'quake3_demo' && guest()) { yield 1000; yield* q3Mouse(sd); }
+    yield* closeAny();
+  }
+};
+
+// The executor's picture of the biggest GPU stream frame: {w, h, px} rgba.
+function gpuFrame() {
+  var W = T.env.wine, fr = W && W.gpsFrames ? W.gpsFrames() : [], best = null;
+  for (var i = 0; i < fr.length; i++) if (!best || fr[i].w * fr[i].h > best.w * best.h) best = fr[i];
+  if (!best) return null;
+  var px = new Uint8Array(best.w * best.h * 4);
+  return W.gpsBlit(px, best.w, best.h, best.surface, 0, 0) ? { w: best.w, h: best.h, px: px } : null;
+}
+function gpuFramePpm(f, path) {
+  var hd = 'P6\n' + f.w + ' ' + f.h + '\n255\n', po = new Uint8Array(hd.length + f.w * f.h * 3);
+  for (var hi = 0; hi < hd.length; hi++) po[hi] = hd.charCodeAt(hi);
+  for (var q = 0, o = hd.length; q < f.w * f.h; q++) { po[o++] = f.px[q * 4]; po[o++] = f.px[q * 4 + 1]; po[o++] = f.px[q * 4 + 2]; }
+  T.env.fs.writeBytes(path, po);
+}
+// Pixels that differ between two frames (by more than a little) from row
+// fromY down, and their box.
+function frameDiff(a, b, fromY) {
+  if (!a || !b || a.w !== b.w || a.h !== b.h) return { n: -1 };
+  var n = 0, x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+  for (var y = fromY | 0; y < a.h; y++) for (var x = 0; x < a.w; x++) {
+    var i = (y * a.w + x) * 4;
+    if (Math.abs(a.px[i] - b.px[i]) + Math.abs(a.px[i + 1] - b.px[i + 1]) + Math.abs(a.px[i + 2] - b.px[i + 2]) > 60) {
+      n++; if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y;
+    }
+  }
+  return { n: n, box: n ? [x0, y0, x1, y1] : null };
+}
+// Mouse counts as a trackpad drag sends them (_mouse.js moveBy: relative,
+// the guest cursor clamped), in `steps` samples.
+function* diDrag(dx, dy, steps) {
+  for (var i = 0; i < steps; i++) {
+    var g = guest(); if (!g) return;
+    g.pointerMove(g.mouseX | 0, g.mouseY | 0, { dx: Math.round(dx / steps), dy: Math.round(dy / steps) });
+    yield 40;
+  }
+}
+function* diClick() {
+  var g = guest(); if (!g) return;
+  g.pointerDown(g.mouseX | 0, g.mouseY | 0, 1); yield 120;
+  if (guest()) guest().pointerUp(g.mouseX | 0, g.mouseY | 0, 1);
+}
+// Quake 3 reads its mouse through DirectInput only (lib/_wine.js diMove):
+// trackpad motion must move its menu cursor (in its 640x480 virtual
+// screen, one count per unit), and DirectInput clicks must work the menus:
+// SINGLE PLAYER on the main menu opens the level screen, FIGHT there starts
+// the level. Run inside gpu (quake3_demo at its menu) or alone (q3mouse).
+function* q3Mouse(sd) {
+  var g = guest();
+  if (!g || !g.diMouse) { check('gpu.q3mouse', false, 'no guest / no diMouse'); return; }
+  function shot(n) { var f = gpuFrame(); if (sd && f) gpuFramePpm(f, sd + '/q3mouse-' + n + '.ppm'); return f; }
+  // Pin the cursor in the top-left corner (Q3 clamps it), then down onto
+  // SINGLE PLAYER (centred, y ~150).
+  yield* diDrag(-800, -600, 8);
+  yield 600;
+  var d0 = g.diMouse(), f0 = shot(0);
+  yield* diDrag(320, 152, 8);
+  yield 800;
+  var d1 = g.diMouse(), f1 = shot(1), mv = frameDiff(f0, f1, 130);
+  var hit = mv.box && mv.box[0] <= 330 && mv.box[2] >= 310 && mv.box[1] <= 160 && mv.box[3] >= 140;
+  check('gpu.q3mouse.move', d1.tail - d0.tail >= 16 && d1.head === d1.tail && hit,
+    'queued ' + (d1.tail - d0.tail) + ', drained ' + (d1.head - d0.head) + ', below the logo ' + mv.n + ' px changed in ' + JSON.stringify(mv.box));
+  // A click, then up to `ms` for the screen to change (Q3 loads the next
+  // menu's art first: seconds on a loaded host). The press and release must
+  // reach the DirectInput FIFO and be drained.
+  function* clickChanges(name, what, ms, n) {
+    var before = gpuFrame(), q0 = g.diMouse();
+    yield* diClick();
+    var share = 0, t = 0, f = null;
+    while (t < ms && guest()) {
+      yield 500; t += 500;
+      f = gpuFrame();
+      var ck = frameDiff(before, f, 0);
+      share = f ? ck.n / (f.w * f.h) : 0;
+      if (share > 0.1) break;
+    }
+    var q1 = guest() ? g.diMouse() : q0;
+    if (sd && f) gpuFramePpm(f, sd + '/q3mouse-' + n + '.ppm');
+    check(name, share > 0.1 && q1.tail - q0.tail === 2 && q1.head === q1.tail,
+      what + ': ' + Math.round(share * 100) + '% of the screen changed after ' + (t / 1000).toFixed(1) +
+      ' s; DirectInput records ' + (q1.tail - q0.tail) + ' queued, ' + (q1.head - q0.head) + ' drained');
+  }
+  yield* clickChanges('gpu.q3mouse.click', 'SINGLE PLAYER', 15000, 2);
+  // FIGHT: the level screen's bottom-right button. It opens the difficulty
+  // screen the first time, else (g_spSkill saved in q3config.cfg) the level.
+  yield* diDrag(800, 600, 8);
+  yield* diDrag(-60, -30, 4);
+  yield 800;
+  yield* clickChanges('gpu.q3mouse.fight', 'FIGHT', 15000, 3);
+}
+SCENARIOS.q3mouse = function* () {
+  var st0 = gpsStats(), sd = T.env.params && T.env.params.shotDir;
+  if (!st0 || st0.backend === 'none') { check('q3mouse', true, 'skipped: no GPU executor'); return; }
+  if (!installedApp('quake3_demo')) { check('q3mouse', true, 'skipped: not fetched'); return; }
+  var a = gpsStats();
+  if (!(yield* launch('quake3_demo'))) { check('q3mouse', false, 'no window'); return; }
+  for (var t = 0; t < 90000 && guest() && !(gpsStats().presents > a.presents); t += 500) yield 500;
+  yield 12000;   // the id intro, then the main menu
+  yield* q3Mouse(sd);
+};
+
+// Which programs read a DirectInput mouse (named only; diApps=a,b, default
+// the GPU stream games): launch, wait for the menu, send trackpad motion
+// and report whether the guest drained the FIFO (logged, not judged: a game
+// on the Win32 mouse never drains it).
+SCENARIOS.diprobe = function* () {
+  var apps = T.env.params && T.env.params.diApps ? String(T.env.params.diApps).split(',') : ['quake3_demo', 'hexen2_demo', 'quake2_demo'];
+  for (var i = 0; i < apps.length; i++) {
+    var id = apps[i];
+    if (!installedApp(id)) { log(T.env, 'diprobe ' + id + ': not fetched'); continue; }
+    if (!(yield* launch(id))) { log(T.env, 'diprobe ' + id + ': no window'); yield* closeAny(); continue; }
+    yield 15000;
+    var g = guest(); if (!g) { log(T.env, 'diprobe ' + id + ': ended'); continue; }
+    var d0 = g.diMouse();
+    yield* diDrag(60, 30, 6);
+    yield* diClick();
+    yield 1500;
+    var d1 = guest() ? g.diMouse() : d0;
+    log(T.env, 'diprobe ' + id + ': queued ' + (d1.tail - d0.tail) + ', drained ' + (d1.head - d0.head) +
+      ', state dx/dy left ' + d1.dx + '/' + d1.dy + ' (from ' + d0.dx + '/' + d0.dy + ')');
     yield* closeAny();
   }
 };

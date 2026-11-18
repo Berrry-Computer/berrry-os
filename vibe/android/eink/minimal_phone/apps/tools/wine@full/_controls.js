@@ -240,7 +240,9 @@ function stickMove(guest, spec, band, f, t) {
   if (!ix && !iy) return;
   var nx = (guest.mouseX | 0) + ix, ny = (guest.mouseY | 0) + iy;
   if (b) { nx = Math.max(b.x, Math.min(b.x + b.w - 1, nx)); ny = Math.max(b.y, Math.min(b.y + b.h - 1, ny)); }
-  guest.pointerMove(nx, ny);
+  // DirectInput gets the step the cursor made (the web's directDx).
+  var ox = guest.mouseX | 0, oy = guest.mouseY | 0;
+  guest.pointerMove(nx, ny, { dx: nx - ox, dy: ny - oy });
 }
 
 // The swipe field: one arrow keystroke per swipe, once the finger has

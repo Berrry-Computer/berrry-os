@@ -126,7 +126,9 @@ function moveBy(guest, cfg, v, dx, dy) {
   var b = v.src;
   var nx = Math.max(b.x, Math.min(b.x + b.w - 1, (guest.mouseX | 0) + ix));
   var ny = Math.max(b.y, Math.min(b.y + b.h - 1, (guest.mouseY | 0) + iy));
-  guest.pointerMove(nx, ny);
+  // The whole travel is DirectInput motion, also past a pinned cursor
+  // (Quake 3's menu cursor and aim read only that).
+  guest.pointerMove(nx, ny, { dx: ix, dy: iy });
 }
 
 function click(guest, p, button, holdMs) {
@@ -149,7 +151,8 @@ function edgeRelease(guest, cfg, v) {
   var mx = guest.mouseX | 0, my = guest.mouseY | 0;
   var nx = Math.min(Math.max(mx, b.x + n), b.x + b.w - 1 - n);
   var ny = Math.min(Math.max(my, b.y + n), b.y + b.h - 1 - n);
-  if (nx !== mx || ny !== my) guest.pointerMove(nx, ny);
+  // An appearance, not travel: DirectInput must not see the jump.
+  if (nx !== mx || ny !== my) guest.pointerMove(nx, ny, null, true);
 }
 
 // Once per render: a pending tap release, and the long press (the kernel
