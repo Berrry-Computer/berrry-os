@@ -179,6 +179,7 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIFileSharingEnabled: true
+        NSLocalNetworkUsageDescription: Berrry accepts commands from your own computer on the local network only when you turn on its developer bridge.
         NSLocationWhenInUseUsageDescription: Berrry uses your location for local weather and location-aware apps while you use them.
         NSMicrophoneUsageDescription: Berrry uses the microphone to record audio and tune instruments when you open those tools.
         NSCameraUsageDescription: Berrry uses the camera to take photos and control the flashlight when you choose those actions.

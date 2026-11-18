@@ -9,8 +9,10 @@
 //   vibe-data wine mouse --x 320 --y 240 --action click
 //   vibe-data wine mouse --dx 40 --dy 0      (relative move)
 //   vibe-data wine shot [--area view|screen|window] [--path wine/shots/x.png] [--format png|ppm]
+//   vibe-data --host ip wine shot --inline --pull /tmp/shots   (bytes in the reply)
 //   vibe-data wine open --app quake3_demo [--stats 1]
-// (scripts/vibe-data --ios runs the same over afcclient on the iPad.)
+// (scripts/vibe-data --ios runs the same over afcclient on the iPad, --host
+// over the network bridge, engine/bridge_net.c.)
 //
 // It drives the wine app's own module (apps/tools/wine@full, the same
 // instance the screen runs: require() shares the module cache) through the
@@ -241,9 +243,18 @@ function shot(env, a) {
     for (var c = 0; c < head.length; c++) bytes[c] = head.charCodeAt(c);
     bytes.set(rgb, head.length);
   } else bytes = encodePng(rgb, w, h);
-  if (!env.fs.writeBytes(path, bytes)) return Promise.reject('write failed: ' + path);
-  return { running: true, path: path, w: w, h: h, area: area, rect: { x: x0, y: y0, w: w, h: h },
+  var out = { running: true, path: path, w: w, h: h, area: area, rect: { x: x0, y: y0, w: w, h: h },
     frameVersion: f.version == null ? null : f.version, bytes: bytes.length };
+  // inline: the bytes ride in the reply (claude_bridge sends a Uint8Array as
+  // {$bytes: base64}), one round trip over vibe-data --host; nothing is
+  // written unless a path was named too.
+  if (a.inline) {
+    out.data = bytes;
+    out.name = path.replace(/^.*\//, '');
+    if (!a.path) { delete out.path; return out; }
+  }
+  if (!env.fs.writeBytes(path, bytes)) return Promise.reject('write failed: ' + path);
+  return out;
 }
 
 // open: {app: catalog id | exe: staged .exe, plus app params (stats, ...)}

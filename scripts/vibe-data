@@ -6,8 +6,10 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const DOC = `
 vibe-data — CLI for querying the Berrry OS claude_bridge service.
@@ -20,6 +22,8 @@ Usage:
   vibe-data --raw '{"provider":"location","method":"get"}'
   vibe-data --ios wine status                 # the iPad, from the Mac (afcclient)
   vibe-data --adb wine shot --pull /tmp/shots # an Android phone, from the Mac
+  vibe-data --host 192.168.1.20 --ios wine status        # the iPad over Wi-Fi
+  vibe-data --host 192.168.1.20 wine shot --pull /tmp/s  # one round trip, PNG inline
 
 Options:
   --ios          Talk to the Berrry iOS app over USB with afcclient: the query
@@ -30,9 +34,28 @@ Options:
                  $ANDROID_SERIAL; --udid picks a serial): same files under
                  /sdcard/berry-os/vibe as on the phone.
   --udid ID      Device for --ios / --adb.
+  --host IP[:PORT]
+                 Talk to the app's network bridge (engine/bridge_net.c) over
+                 HTTP instead of files: tens of ms a request instead of seconds.
+                 It is OFF until enabled on the device (Android: adb shell
+                 setprop debug.vibe.bridge_port 8765, then force-stop + start;
+                 iOS/Kindle: a data/bridge.conf with "port=8765", or
+                 BERRRY_BRIDGE_PORT=8765). Every request carries the token the
+                 app wrote to its data/bridge.json:
+                   --token T | --token-file F (bridge.json or the bare token) |
+                   $BERRRY_BRIDGE_TOKEN | the cache build/bridge/<host>.json,
+                   filled the first time with --ios / --adb (which then only
+                   fetch bridge.json over USB) and refreshed on a 401.
+                 PORT defaults to the cached bridge.json's, else 8765.
+  --token T, --token-file F
+                 The bridge token (see --host).
+  --time         Print the round-trip time to stderr.
   --pull DIR     When the reply's data has a "path" (a data-dir relative file,
                  e.g. wine shot), copy that file into DIR and print its local
-                 path as data.localPath.
+                 path as data.localPath. With --host the file comes inline
+                 instead (args.inline=true is added; a provider returns bytes
+                 as {$bytes: base64}): each one is written into DIR (named by
+                 data.name / data.path) and replaced by its local path.
   Without --ios/--adb the files are read and written directly (on-device).
 
   --key val      Args passed through to the provider as args.key = val.
@@ -179,9 +202,11 @@ const OPTS = {
   '--raw': 'str', '--timeout': 'float', '--watch': 'float',
   '--json': 'flag', '--quiet': 'flag', '--help': 'flag',
   '--ios': 'flag', '--adb': 'flag', '--udid': 'str', '--pull': 'str',
+  '--host': 'str', '--token': 'str', '--token-file': 'str', '--time': 'flag',
 };
 const USAGE = `usage: vibe-data [--raw RAW] [--timeout TIMEOUT] [--watch WATCH] [--json]
                  [--quiet] [--help] [--ios | --adb] [--udid ID] [--pull DIR]
+                 [--host IP[:PORT] [--token T | --token-file F]] [--time]
                  [provider] [method] ...`;
 
 function usageError(msg) {
@@ -214,7 +239,7 @@ function looksPositional(tok) {
 function parseArgs(argv) {
   const a = { provider: null, method: null, raw: null, timeout: null, watch: 0.0,
               json: false, quiet: false, help: false, ios: false, adb: false, udid: null,
-              pull: null, extra: [] };
+              pull: null, host: null, token: null, tokenFile: null, time: false, extra: [] };
   const unknown = [];
   let i = 0;
   let pos = null; // index where positionals start
@@ -230,7 +255,7 @@ function parseArgs(argv) {
     }
     const [name, val] = m;
     const kind = OPTS[name];
-    const key = name.slice(2);
+    const key = name.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
     if (kind === 'flag') {
       if (val !== undefined) throw usageError(`argument ${name === '--help' ? '--help/-h' : name}: ignored explicit argument '${val}'`);
       a[key] = true;
@@ -270,7 +295,7 @@ function parseArgs(argv) {
   }
   if (unknown.length) throw usageError(`unrecognized arguments: ${unknown.join(' ')}`);
   if (a.ios && a.adb) throw usageError('argument --ios: not allowed with argument --adb');
-  if (a.timeout === null) a.timeout = a.ios || a.adb ? 30.0 : 5.0;
+  if (a.timeout === null) a.timeout = a.host ? 30.0 : a.ios || a.adb ? 30.0 : 5.0;
   return a;
 }
 
@@ -422,6 +447,141 @@ function makeTransport(args) {
   };
 }
 
+// ---- network bridge (--host) -------------------------------------------------
+// POST /query with the token as a Bearer header; the reply is the same
+// envelope the reply file carries. No lock: the bridge takes concurrent
+// requests (4 connections) and matches each reply to its connection.
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const NET_DEFAULT_PORT = 8765;
+
+function hostCachePath(host) {
+  return path.join(REPO, 'build', 'bridge', `${host.replace(/[^A-Za-z0-9.-]/g, '_')}.json`);
+}
+
+function parseTokenText(text) {
+  const t = String(text).trim();
+  if (t.startsWith('{')) { const j = JSON.parse(t); return { token: j.token, port: j.port || null }; }
+  return { token: t, port: null };
+}
+
+// bridge.json from the device over USB (the --ios / --adb transport).
+function fetchBridgeInfo(args) {
+  let text = null;
+  if (args.ios) {
+    const udid = args.udid || process.env.BERRRY_IOS_UDID || null;
+    const t = scratch('bridge.json');
+    try {
+      try { run('afcclient', [...(udid ? ['-u', udid] : []), '--container', IOS_APP, 'get', `${IOS_DATA}/bridge.json`, t.file]); } catch {}
+      if (fs.existsSync(t.file)) text = fs.readFileSync(t.file, 'utf8');
+    } finally { t.done(); }
+  } else if (args.adb) {
+    const serial = args.udid || null;
+    const out = run('adb', [...(serial ? ['-s', serial] : []), 'shell', `cat '${ADB_ROOT}/data/bridge.json' 2>/dev/null; true`]);
+    if (out.trim()) text = out;
+  }
+  if (!text) return null;
+  const info = parseTokenText(text);
+  if (!info.token) return null;
+  return info;
+}
+
+function resolveToken(args, host, refresh) {
+  if (!refresh) {
+    if (args.token) return { token: args.token, port: null, src: '--token' };
+    if (args.tokenFile) return { ...parseTokenText(fs.readFileSync(args.tokenFile, 'utf8')), src: args.tokenFile };
+    if (process.env.BERRRY_BRIDGE_TOKEN) return { token: process.env.BERRRY_BRIDGE_TOKEN, port: null, src: 'env' };
+    try { return { ...parseTokenText(fs.readFileSync(hostCachePath(host), 'utf8')), src: 'cache' }; } catch {}
+  }
+  if (!args.ios && !args.adb) return null;
+  const info = fetchBridgeInfo(args);
+  if (!info) return null;
+  fs.mkdirSync(path.dirname(hostCachePath(host)), { recursive: true });
+  fs.writeFileSync(hostCachePath(host), JSON.stringify(info) + '\n', { mode: 0o600 });
+  return { ...info, src: args.ios ? 'ios' : 'adb' };
+}
+
+function netPost(hostname, port, token, payload, timeoutSec) {
+  const body = Buffer.from(JSON.stringify(payload));
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname, port, method: 'POST', path: '/query', agent: false,
+      headers: { 'Content-Type': 'application/json', 'Content-Length': body.length,
+                 Authorization: `Bearer ${token}` } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+      res.on('error', reject);
+    });
+    req.setTimeout(timeoutSec * 1000, () => req.destroy(new Error(`timeout after ${timeoutSec}s`)));
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+function makeNetTransport(args) {
+  const m = /^\[?([^\]]+?)\]?(?::(\d+))?$/.exec(args.host);
+  if (!m) throw new UsageExit(`bad --host: ${args.host}`, 2);
+  const hostname = m[1];
+  let tok = resolveToken(args, hostname, false);
+  if (!tok || !tok.token) {
+    throw new UsageExit(`no bridge token for ${hostname}: pass --token / --token-file, or --ios / --adb ` +
+      `to fetch data/bridge.json over USB (is the bridge enabled on the device?)`, 1);
+  }
+  const port = () => Number(m[2] || tok.port || NET_DEFAULT_PORT);
+  return {
+    name: 'net',
+    async query(payload, timeoutSec) {
+      let res = await netPost(hostname, port(), tok.token, payload, timeoutSec);
+      if (res.status === 401 && (args.ios || args.adb) && !args.token && !args.tokenFile) {
+        // The app restarted (a new token per start): fetch it again once.
+        const fresh = resolveToken(args, hostname, true);
+        if (fresh && fresh.token && fresh.token !== tok.token) {
+          tok = fresh;
+          res = await netPost(hostname, port(), tok.token, payload, timeoutSec);
+        }
+      }
+      let reply = null;
+      try { reply = JSON.parse(res.text); } catch {}
+      if (res.status !== 200) {
+        const why = reply && reply.error ? reply.error : res.text.trim();
+        throw new Error(`bridge ${hostname}:${port()}: HTTP ${res.status}: ${why}`);
+      }
+      if (!reply) throw new Error(`bridge ${hostname}:${port()}: reply is not JSON`);
+      return reply;
+    },
+  };
+}
+
+// {$bytes: base64} values in a reply: written into dir (--pull) or shown as
+// a size. The first one written also becomes data.localPath.
+function inlineBytes(data, dir) {
+  let first = null, n = 0;
+  const nameFor = (parent, key) => {
+    let base = parent && typeof parent.name === 'string' ? parent.name
+      : parent && typeof parent.path === 'string' ? path.basename(parent.path) : `${key || 'bytes'}.bin`;
+    base = path.basename(base) || 'bytes.bin';
+    if (n > 0) base = `${key}-${base}`;
+    return base;
+  };
+  const walk = (v, parent, key) => {
+    if (!v || typeof v !== 'object') return v;
+    if (typeof v.$bytes === 'string') {
+      const buf = Buffer.from(v.$bytes, 'base64');
+      if (!dir) return `<${buf.length} bytes inline; --pull DIR writes them>`;
+      fs.mkdirSync(dir, { recursive: true });
+      const local = path.join(dir, nameFor(parent, key));
+      fs.writeFileSync(local, buf);
+      n += 1;
+      if (!first) first = local;
+      return local;
+    }
+    for (const k of Object.keys(v)) v[k] = walk(v[k], v, k);
+    return v;
+  };
+  const out = walk(data, null, null);
+  if (first && out && typeof out === 'object' && !Array.isArray(out) && !out.localPath) out.localPath = first;
+  return out;
+}
+
 let transport = null;
 
 function writeQuery(payload) {
@@ -497,6 +657,26 @@ async function oneShot(args) {
     };
   }
 
+  if (transport.name === 'net') {
+    if (args.pull && !args.raw && queryBody.args && queryBody.args.inline === undefined) queryBody.args.inline = true;
+    const t0 = process.hrtime.bigint();
+    let reply;
+    try {
+      reply = await transport.query(queryBody, args.timeout);
+    } catch (e) {
+      errln(e.message);
+      return 1;
+    }
+    if (args.time) errln(`round trip ${(Number(process.hrtime.bigint() - t0) / 1e6).toFixed(1)} ms`);
+    try {
+      reply.data = inlineBytes(reply.data, args.pull);
+    } catch (e) {
+      errln(`pull failed: ${e.message}`);
+      return 1;
+    }
+    return printReply(args, reply);
+  }
+
   if (!(await acquireLock(args.timeout))) {
     errln(`timeout waiting for bridge lock after ${pyFloatRepr(args.timeout)}s`);
     return 1;
@@ -523,6 +703,10 @@ async function oneShot(args) {
     }
   }
 
+  return printReply(args, reply);
+}
+
+function printReply(args, reply) {
   if (args.json) {
     console.log(pyDumps(reply));
     return reply.ok ? 0 : 1;
@@ -548,8 +732,13 @@ async function main() {
     console.log(DOC);
     return 0;
   }
-  transport = makeTransport(args);
-  lockDir = transport.lockDir;
+  try {
+    transport = args.host ? makeNetTransport(args) : makeTransport(args);
+  } catch (e) {
+    if (e instanceof UsageExit) { errln(e.message); return e.code; }
+    throw e;
+  }
+  lockDir = transport.lockDir || LOCK_DIR;
 
   let watching = false;
   // Ctrl-C: drop the bridge lock; a watch loop ends with 0, a one-shot dies

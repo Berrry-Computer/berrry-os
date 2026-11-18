@@ -361,6 +361,12 @@ static int start_impl(const char *resources, const char *documents, int width, i
 #endif
     berrry_engine_set_host(ios_host());
     if (initialize_runner(&engine, &options) != 0) return -1;
+    // vibe-data over Wi-Fi (engine/bridge_net.c): off unless
+    // Documents/data/bridge.conf (put there with afcclient) or
+    // BERRRY_BRIDGE_PORT names a port; the token lands in
+    // Documents/data/bridge.json.
+    if (berrry_bridge_net_start(options.data_root_path, 1) > 0)
+        NSLog(@"berrry: vibe-data bridge listening (token in Documents/data/bridge.json)");
     if (create_js_context(&engine, &runtime, &context) != 0) return -1;
     if (load_js_app(context, &engine, &options, &module, &drawing, &environment,
         &state_path, &spec, &widget_path, &routes) != 0) {
@@ -427,37 +433,11 @@ static int resize_impl(int width, int height, double scale) {
  * first query, and again after a hot reload (a new context has no
  * subscriber). JS thread only, like every tick. */
 static long long bridge_checked_ms;
-static int bridge_subscribed(void) {
-    static const char probe[] =
-        "typeof __bus!=='undefined'&&!!__bus.handlers&&!!__bus.handlers.claude_query";
-    JSValue v = JS_Eval(context, probe, sizeof(probe) - 1, "<bridge>", JS_EVAL_TYPE_GLOBAL);
-    int on = JS_IsException(v) ? 0 : JS_ToBool(context, v);
-    if (JS_IsException(v)) dump_exception(context);
-    JS_FreeValue(context, v);
-    return on;
-}
-static void bridge_start(void) {
-    char *path = join_path(options.module_root_path, "services/claude_bridge/index.js");
-    JSValue mod = load_commonjs(context, path);
-    free(path);
-    if (JS_IsException(mod)) { dump_exception(context); NSLog(@"berrry: claude_bridge failed to load"); return; }
-    const char *id = "service.claude_bridge";
-    // Its own env over the screen env, as Android's services_start builds one.
-    JSValue env = JS_NewObjectProto(context, environment);
-    JS_SetPropertyStr(context, env, "spec", JS_NewString(context, id));
-    JS_SetPropertyStr(context, env, "_cacheNs", JS_NewString(context, id));
-    JS_SetPropertyStr(context, env, "_routeId", JS_NewString(context, id));
-    JS_SetPropertyStr(context, env, "state", JS_NewObject(context));
-    JS_SetPropertyStr(context, env, "params", JS_NewObject(context));
-    JS_SetPropertyStr(context, env, "input", JS_NewObject(context));
-    (void)kernel_instance(context, id, 1);
-    if (call_optional(context, mod, "init", env) != 0) NSLog(@"berrry: claude_bridge init threw");
-    kernel_inst_inited(context, id);
-    // The subscription's closure holds env; nothing C-side outlives the context.
-    JS_FreeValue(context, env);
-    JS_FreeValue(context, mod);
-}
 static void bridge_poll(void) {
+    // The network transport (engine/bridge_net.c, vibe-data --host): queries
+    // its connections queued since the last tick.
+    if (berrry_bridge_net_drain(context, environment, options.module_root_path) > 0)
+        engine.pending_render = 1;
     long long now = monotonic_ms();
     if (!bridge_query_path || now - bridge_checked_ms < 100) return;
     bridge_checked_ms = now;
@@ -466,7 +446,8 @@ static void bridge_poll(void) {
     char *q = read_file(bridge_query_path, &len);
     unlink(bridge_query_path);
     if (!q || !len) { free(q); return; }
-    if (!bridge_subscribed()) bridge_start();
+    // The bridge's module (iOS runs no services), started on the first query.
+    (void)berrry_bridge_service(context, environment, options.module_root_path);
     // Parsed as JSON, never evaluated: the file is data. The reply goes where
     // this host can write: env.fs's data dir.
     JSValue query = JS_ParseJSON(context, q, len, "<claude_query>");
@@ -474,19 +455,11 @@ static void bridge_poll(void) {
     if (JS_IsException(query)) { dump_exception(context); return; }   // not JSON: the client times out
     if (JS_IsObject(query)) {
         JS_SetPropertyStr(context, query, "_reply", JS_NewString(context, "claude-reply.json"));
-        JSValue global = JS_GetGlobalObject(context);
-        JSValue bus = JS_GetPropertyStr(context, global, "__bus");
-        JSValue dispatch = JS_GetPropertyStr(context, bus, "dispatch");
-        if (JS_IsFunction(context, dispatch)) {
-            JSValue args[2] = { JS_NewString(context, "claude_query"), query };
-            JSValue v = JS_Call(context, dispatch, bus, 2, args);
-            if (JS_IsException(v)) dump_exception(context);
-            JS_FreeValue(context, v);
-            JS_FreeValue(context, args[0]);
-        }
-        JS_FreeValue(context, dispatch);
-        JS_FreeValue(context, bus);
-        JS_FreeValue(context, global);
+        // A file query is not a network one, whatever it claims.
+        JSAtom net = JS_NewAtom(context, "_net");
+        JS_DeleteProperty(context, query, net, 0);
+        JS_FreeAtom(context, net);
+        (void)berrry_bridge_dispatch(context, query);
     }
     JS_FreeValue(context, query);
     drain_jobs(context);
@@ -1431,6 +1404,7 @@ static const BerrryHost *ios_host(void) {
         .term_execute = ios_term_execute,
         .term_write_returns_status = 1,
         .on_main_thread = ios_on_main_thread,
+        .bridge_wake = berrry_tick,
     };
     return &host;
 }

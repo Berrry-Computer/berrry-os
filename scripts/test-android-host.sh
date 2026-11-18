@@ -40,7 +40,7 @@ ln -sfn "$ROOT/vibe/android" "$VROOT/android"
 
 E="$ROOT/engine"
 SRC="$E/util.c $E/modules.c $E/raster.c $E/canvas.c $E/canvas_ext.c $E/terminal.c $E/input.c $E/env.c $E/fs.c
-     $E/widgets.c $E/state.c $E/runtime.c $E/layers_env.c $E/layers/layer_model.c
+     $E/widgets.c $E/state.c $E/runtime.c $E/bridge_net.c $E/layers_env.c $E/layers/layer_model.c
      $E/layers/layer_cpu.c $E/layers/layer_scene.c $E/layers/layer_gpu_none.c $E/shape.c $E/bidi.c $E/midi.c
      $QJS/quickjs.c $QJS/libregexp.c $QJS/libunicode.c $QJS/cutils.c $QJS/dtoa.c
      $ROOT/app/jni/host_android.c $ROOT/app/jni/host_android_keys.c $ROOT/app/jni/input.c
@@ -73,6 +73,9 @@ cc -std=gnu11 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined \
 cd "$WORK"
 set +e
 # BERRRY_ASSERT_OFF_MAIN: any JS on the harness main thread aborts the run.
+# The vibe-data network bridge on a loopback port (engine/bridge_net.c).
+BRIDGE_PROPS="debug.vibe.bridge_port=$((20000 + $$ % 20000));debug.vibe.bridge_bind=local"
+HARNESS_PROPS="${HARNESS_PROPS:+$HARNESS_PROPS;}$BRIDGE_PROPS" \
 HARNESS_LOG="$WORK/logcat.txt" HARNESS_OUT="$WORK/out" BERRRY_ASSERT_OFF_MAIN=1 \
   ASAN_OPTIONS="detect_leaks=0:abort_on_error=0" UBSAN_OPTIONS="print_stacktrace=1" \
   "$BIN" 2>"$WORK/stderr.txt"

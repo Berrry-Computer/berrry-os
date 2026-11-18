@@ -503,6 +503,8 @@ Pipeline: the script writes `/sdcard/berry-os/vibe/claude-query.json` with `{req
 
 From the Mac: `--ios` runs it over afcclient against the iPad app (`Documents/data/claude-query.json` / `claude-reply.json`, polled by `Runtime.m` `bridge_poll`; `BERRRY_IOS_UDID` picks the device), `--adb` over adb against an Android phone; `--pull DIR` copies a reply's `data.path` file (e.g. `wine shot`) to the Mac. The `wine` provider drives the running wine program (status, key, mouse, shot, open): `docs/berrry-wine.md`, "Remote control"; iOS transport and how to bring the app up: `docs/ios-berrry-os.md`, "Remote control".
 
+**Over the network (`--host`):** `engine/bridge_net.c` serves the same bridge as `POST /query` (Bearer token) on every host, so a Mac agent drives a device over Wi-Fi in ~20 ms instead of a USB file copy per request (`--ios` ~5 s). OFF by default: Android `adb shell setprop debug.vibe.bridge_port 8765` (+ `debug.vibe.bridge_bind local|lan`, then force-stop + start), iOS/Kindle a `data/bridge.conf` with `port=8765` (or `BERRRY_BRIDGE_PORT`). Each start writes a fresh 256-bit token to `data/bridge.json` (reach it over USB: `--ios`/`--adb` fetch it into `build/bridge/<ip>.json`); `node scripts/vibe-data --host <ip> --ios wine status`, `... wine shot --pull DIR` (PNG inline). Anyone on the Wi-Fi can reach the port and the token crosses it in clear HTTP: enable it on trusted networks only and turn it off after. Details: `docs/architecture.md`, "The vibe-data bridge over the network".
+
 Add a new provider by dropping `data/providers/<name>/index.js` (exporting methods as `(env, args) -> data | Promise<data>`) and adding an entry to the `providers` map in `services/claude_bridge/index.js`.
 
 ## Inline Widgets in the Terminal (ask-the-user loop)

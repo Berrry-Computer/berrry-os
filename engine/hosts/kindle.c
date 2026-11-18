@@ -1072,6 +1072,117 @@ static int maybe_hot_reload_js(JSRuntime **rtp, JSContext **ctxp, Runner *r,
     fflush(stdout);
     return 0;
 }
+/* --interactive without a touch device (macOS, or --input none): the live
+ * loop minus evdev. Timers, http, layer frames, hot reload, state saves and
+ * network vibe-data queries (engine/bridge_net.c) keep running until
+ * --duration-ms or SIGINT/SIGTERM, so a Mac-side agent can drive a widget
+ * (a wine program) over the bridge. --out-png is rewritten every frame. */
+static int headless_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValue *modp,
+                         JSValue *ctx_objp, JSValue *env_objp,
+                         const Options *opts, char **state_pathp,
+                         char **active_specp, char **active_widget_pathp,
+                         RouteStack *route_stack) {
+    JSContext *ctx = *ctxp;
+    JSValue ctx_obj = *ctx_objp;
+    JSValue env_obj = *env_objp;
+    long long start = monotonic_ms();
+    long long deadline = opts->duration_ms > 0 ? start + opts->duration_ms : 0;
+    long long next_timer = r->timer_ms > 0 ? start + r->timer_ms : 0;
+    printf("interactive_input=none\n");
+    fflush(stdout);
+#define HEADLESS_FRAME() do { \
+        set_env_input(ctx, env_obj, NULL, 0, 0, 0); \
+        if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj, opts, \
+                                                 *state_pathp, opts->report_each_frame, \
+                                                 active_specp ? *active_specp : NULL, \
+                                                 route_stack) != 0) \
+            return -1; \
+        next_timer = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0; \
+    } while (0)
+    while (!g_stop_requested) {
+        /* Queries first: a long frame (a wine guest slice) should not make a
+         * waiting connection sit through a second one. */
+        if (berrry_bridge_net_drain(ctx, env_obj, r->module_root) > 0) r->pending_render = 1;
+        int layer_wait = berrry_layers_wait_ms(r);
+        if (layer_wait == 0) {
+            berrry_layers_frame(r);
+            layer_wait = berrry_layers_wait_ms(r);
+        }
+        if (r->pending_render) {
+            r->pending_render = 0;
+            HEADLESS_FRAME();
+            layer_wait = berrry_layers_wait_ms(r);
+        }
+        refresh_display(r);
+        int reloaded = 0;
+        if (maybe_hot_reload_js(rtp, ctxp, r, modp, ctx_objp, env_objp, opts, state_pathp,
+                                active_specp, active_widget_pathp, route_stack, &reloaded) != 0)
+            return -1;
+        if (reloaded) {
+            ctx = *ctxp;
+            ctx_obj = *ctx_objp;
+            env_obj = *env_objp;
+            next_timer = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0;
+            continue;
+        }
+        if (persist_state_if_due(ctx, env_obj, opts, *state_pathp,
+                                 active_specp ? *active_specp : NULL, route_stack) < 0)
+            fprintf(stderr, "interactive: failed to save state to %s\n", *state_pathp);
+        long long now = monotonic_ms();
+        if (deadline > 0 && now >= deadline) break;
+        int timeout = 250;
+        if (deadline > 0 && deadline - now < timeout) timeout = (int)(deadline - now);
+        if (next_timer > 0 && next_timer - now < timeout) timeout = next_timer > now ? (int)(next_timer - now) : 0;
+        if (layer_wait >= 0 && layer_wait < timeout) timeout = layer_wait;
+        struct pollfd pfds[1 + MAX_TERMINALS + MAX_HTTP_REQS];
+        int n = 0;
+        if (berrry_bridge_net_wake_fd() >= 0) {
+            pfds[n].fd = berrry_bridge_net_wake_fd();
+            pfds[n].events = POLLIN;
+            pfds[n++].revents = 0;
+        }
+        int pty_first = n;
+        for (int i = 0; i < MAX_TERMINALS; i++) {
+            BerrryTerminal *term = r->terminals ? &r->terminals[i] : NULL;
+            if (!term || !term->alive || term->master_fd < 0) continue;
+            pfds[n].fd = term->master_fd;
+            pfds[n].events = POLLIN | POLLHUP | POLLERR;
+            pfds[n++].revents = 0;
+        }
+        int pty_end = n;
+        for (int i = 0; i < MAX_HTTP_REQS; i++) {
+            if (!r->http_reqs[i].active || r->http_reqs[i].fd < 0) continue;
+            pfds[n].fd = r->http_reqs[i].fd;
+            pfds[n].events = POLLIN | POLLHUP | POLLERR;
+            pfds[n++].revents = 0;
+        }
+        int pr = poll(pfds, (nfds_t)n, timeout);
+        if (pr < 0 && errno != EINTR) {
+            fprintf(stderr, "poll failed: %s\n", strerror(errno));
+            return -1;
+        }
+        int frame = 0;
+        if (http_pump(ctx, r) > 0) frame = 1;
+        if (berrry_bridge_net_drain(ctx, env_obj, r->module_root) > 0) frame = 1;
+        for (int i = pty_first; i < pty_end && pr > 0; i++) {
+            if (!(pfds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            for (int t = 0; t < MAX_TERMINALS; t++) {
+                BerrryTerminal *term = r->terminals ? &r->terminals[t] : NULL;
+                if (term && term->master_fd == pfds[i].fd) { (void)term_read_pending(term); frame = 1; }
+            }
+        }
+        if (next_timer > 0 && monotonic_ms() >= next_timer) frame = 1;
+        if (frame) HEADLESS_FRAME();
+    }
+#undef HEADLESS_FRAME
+    if (state_pathp && *state_pathp && save_state(ctx, env_obj, *state_pathp) != 0)
+        fprintf(stderr, "interactive: failed to save state to %s\n", *state_pathp);
+    if (save_route_session(ctx, env_obj, opts, active_specp ? *active_specp : NULL, route_stack) != 0)
+        fprintf(stderr, "interactive: failed to save route session\n");
+    printf("interactive_done headless=1 duration_ms=%lld\n", monotonic_ms() - start);
+    return 0;
+}
+
 #ifdef __linux__
 static AbsRange query_abs_range(int fd, int code, const char *name) {
     struct input_absinfo info;
@@ -1172,6 +1283,9 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
     JSValue ctx_obj = *ctx_objp;
     JSValue env_obj = *env_objp;
     const char *path = opts->input_path ? opts->input_path : "/dev/input/event1";
+    if (strcmp(path, "none") == 0)
+        return headless_loop(rtp, ctxp, r, modp, ctx_objp, env_objp, opts, state_pathp,
+                             active_specp, active_widget_pathp, route_stack);
     int fd = open(path, O_RDONLY | O_NONBLOCK);
     if (fd < 0) {
         fprintf(stderr, "input open failed: %s: %s\n", path, strerror(errno));
@@ -1313,7 +1427,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
         }
         if (layer_wait >= 0 && layer_wait < timeout) timeout = layer_wait;
 
-        struct pollfd pfds[2 + MAX_TERMINALS + MAX_HTTP_REQS];
+        struct pollfd pfds[3 + MAX_TERMINALS + MAX_HTTP_REQS];
         int pty_ids[MAX_TERMINALS];
         memset(pfds, 0, sizeof(pfds));
         pfds[0].fd = fd;
@@ -1342,6 +1456,12 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
             pfds[poll_count].events = POLLIN;
             poll_count++;
         }
+        /* A vibe-data query arrived over the network (engine/bridge_net.c). */
+        if (berrry_bridge_net_wake_fd() >= 0) {
+            pfds[poll_count].fd = berrry_bridge_net_wake_fd();
+            pfds[poll_count].events = POLLIN;
+            poll_count++;
+        }
 
         int pr = poll(pfds, (nfds_t)poll_count, timeout);
         if (pr < 0) {
@@ -1356,6 +1476,19 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
         /* Finished HTTP requests run their widget callback, then repaint. */
         if (http_pump(ctx, r) > 0) {
             r->pending_render = 0;
+            set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+            if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj,
+                                                     opts, *state_pathp,
+                                                     opts->report_each_frame,
+                                                     active_specp ? *active_specp : NULL,
+                                                     route_stack) != 0) {
+                close_input_fd(fd, grabbed);
+                return -1;
+            }
+            next_timer = r->timer_ms > 0 ? monotonic_ms() + r->timer_ms : 0;
+        }
+        /* Network vibe-data queries: the provider ran; show what it changed. */
+        if (berrry_bridge_net_drain(ctx, env_obj, r->module_root) > 0) {
             set_env_input(ctx, env_obj, NULL, 0, 0, 0);
             if (render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj,
                                                      opts, *state_pathp,
@@ -1798,19 +1931,9 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
                             const Options *opts, char **state_pathp,
                             char **active_specp, char **active_widget_pathp,
                             RouteStack *route_stack) {
-    (void)rtp;
-    (void)ctxp;
-    (void)r;
-    (void)modp;
-    (void)ctx_objp;
-    (void)env_objp;
-    (void)opts;
-    (void)state_pathp;
-    (void)active_specp;
-    (void)active_widget_pathp;
-    (void)route_stack;
-    fprintf(stderr, "interactive input requires Linux evdev\n");
-    return -1;
+    /* No evdev here: the headless loop (no touch input). */
+    return headless_loop(rtp, ctxp, r, modp, ctx_objp, env_objp, opts, state_pathp,
+                         active_specp, active_widget_pathp, route_stack);
 }
 #endif /* __linux__ */
 
@@ -2562,6 +2685,14 @@ static int runner_main(int argc, char **argv) {
             sigaction(SIGINT, &stop_action, NULL);
         }
         g_interactive = 1;
+        /* The vibe-data network bridge: off unless BERRRY_BRIDGE_PORT or
+         * <data>/bridge.conf names a port (engine/bridge_net.c). */
+        {
+            char *data_dir = r.data_root ? xstrdup(r.data_root)
+                           : r.module_root ? join_path(r.module_root, "data") : NULL;
+            (void)berrry_bridge_net_start(data_dir, 1);
+            free(data_dir);
+        }
         set_env_input(ctx, env_obj, NULL, 0, 0, 0);
         if (render_persist_frame_to_state_report(ctx, &r, mod, ctx_obj, env_obj, &opts,
                                                  active_state_path, opts.report_each_frame,
@@ -2829,6 +2960,7 @@ static int runner_main(int argc, char **argv) {
     status = 0;
 
 done:
+    berrry_bridge_net_stop();
     /* Error exits may still have one eips child using the mapped framebuffer.
      * Reap it before unmapping; unlike flush_refresh_display(), do not submit a
      * possibly half-rendered pending frame after an error. */

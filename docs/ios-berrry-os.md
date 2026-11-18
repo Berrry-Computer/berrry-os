@@ -1064,6 +1064,37 @@ the default `--timeout` is 30 s with `--ios`. `--adb` is the same over adb for
 an Android phone. The `wine` provider (`data/providers/wine`) is described in
 `docs/berrry-wine.md`, "Remote control".
 
+### Over Wi-Fi (vibe-data --host)
+
+The same bridge over HTTP (`engine/bridge_net.c`, docs/architecture.md, "The
+vibe-data bridge over the network"): ~20 ms a request on the iPad instead of
+~5 s. OFF by default. Turn it on with a `Documents/data/bridge.conf` and
+(re)start the app; the app then writes a fresh token to
+`Documents/data/bridge.json` (0600) and listens until it exits:
+
+```sh
+export BERRRY_IOS_UDID=00008103-0009313214D0801E
+printf 'port=8765\nbind=lan\n' > /tmp/bridge.conf
+afcclient -u $BERRRY_IOS_UDID --container com.berrry.os put /tmp/bridge.conf /Documents/data/bridge.conf
+# relaunch Berrry, then (the first call fetches bridge.json over USB into
+# build/bridge/<ip>.json; a 401 after an app restart refetches it):
+node scripts/vibe-data --host <ipad-ip> --ios --time wine status
+node scripts/vibe-data --host <ipad-ip> wine shot --pull /tmp/shots   # PNG inline, one round trip
+# off again (takes effect at the next launch):
+afcclient -u $BERRRY_IOS_UDID --container com.berrry.os rm /Documents/data/bridge.conf
+```
+
+`BERRRY_BRIDGE_PORT` / `BERRRY_BRIDGE_BIND` in the launch environment (a UI
+test) work too and win over the file. The iPad's address: `nc -z -G 1
+192.168.1.$i 8765` over the subnet, or Settings > Wi-Fi. Info.plist carries
+`NSLocalNetworkUsageDescription` in case iOS asks about local-network access.
+Anyone on the same Wi-Fi can reach the port (the token is what keeps them
+out, and it crosses the network in clear HTTP): enable it on a trusted
+network only and remove `bridge.conf` when done; `bind=local` keeps it on
+127.0.0.1. Measured 2026-11-17 (iPad Air 5, SkiFree running): status median
+21 ms (p90 36 ms, n=30), key/mouse 24-32 ms, an 820x1108 shot (2.7 MB PNG,
+inline base64) 410-445 ms; the same status over `--ios` 5.2 s.
+
 The app has to be running in the foreground. ios-deploy installs it but cannot
 start it without `--debug`, and this iPad (iOS 16) is not on `devicectl`, so
 a UI test brings it up and keeps it open: `WineControlsTests/testHoldOpenForRemote`

@@ -191,6 +191,12 @@ typedef struct BerrryHost {
      * {status, body, json, error} later. NULL -> env.http is a no-op. */
     JSValue (*http)(JSContext *ctx, int argc, JSValueConst *argv);
 
+    /* A vibe-data network query was queued (engine/bridge_net.c): wake the
+     * JS thread so its next tick drains it. Called from a bridge connection
+     * thread; must not block or run JS. NULL: the host ticks often enough
+     * anyway, or polls berrry_bridge_net_wake_fd(). */
+    void (*bridge_wake)(void);
+
     /* ---- terminals ---------------------------------------------------- */
     /* The engine owns the VT state (struct BerrryTerminal) and reads output
      * from t->master_fd itself (non-blocking read()). The host owns the

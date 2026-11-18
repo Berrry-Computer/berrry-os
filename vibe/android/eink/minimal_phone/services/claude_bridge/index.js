@@ -12,6 +12,8 @@
 // A host that cannot write there names its own reply path in q._reply
 // (iOS: Runtime.m bridge_poll reads Documents/data/claude-query.json and
 // sets _reply to 'claude-reply.json', i.e. Documents/data/claude-reply.json).
+// A query that came over the network (engine/bridge_net.c, vibe-data --host)
+// carries q._net instead and is answered on its connection.
 //
 // Add a new provider by dropping it under data/providers/<name>/index.js
 // and adding a line below. Providers are require()'d lazily.
@@ -54,7 +56,32 @@ function load(name, env) {
   }
 }
 
-function reply(env, reqId, data, error, path) {
+// Bytes in a reply (a provider returning a Uint8Array, e.g. wine shot
+// --inline) travel as {$bytes: <base64>, length}; vibe-data --pull writes them
+// to disk. __bridgeBase64 is the engine's (engine/bridge_net.c); the loop is
+// the fallback for a context that has not seen a network query yet.
+var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function base64(u8) {
+  if (typeof __bridgeBase64 === 'function') return __bridgeBase64(u8);
+  var out = [], i = 0, n = u8.length;
+  for (; i + 2 < n; i += 3) {
+    var v = (u8[i] << 16) | (u8[i + 1] << 8) | u8[i + 2];
+    out.push(B64[v >> 18] + B64[(v >> 12) & 63] + B64[(v >> 6) & 63] + B64[v & 63]);
+  }
+  if (i < n) {
+    var w = (u8[i] << 16) | (i + 1 < n ? u8[i + 1] << 8 : 0);
+    out.push(B64[w >> 18] + B64[(w >> 12) & 63] + (i + 1 < n ? B64[(w >> 6) & 63] : '=') + '=');
+  }
+  return out.join('');
+}
+function bytesOut(k, v) {
+  return v instanceof Uint8Array ? { $bytes: base64(v), length: v.length } : v;
+}
+
+// to: a q._reply path (file transport), or {net: id} for a query that came
+// over the network (q._net, engine/bridge_net.c): the reply goes back on
+// that connection instead of into a file.
+function reply(env, reqId, data, error, to) {
   var payload = {
     reqId: reqId || null,
     ok: !error,
@@ -62,16 +89,22 @@ function reply(env, reqId, data, error, path) {
     error: error || null,
     ts: Date.now()
   };
-  env.fs.write(path || REPLY_PATH, JSON.stringify(payload));
+  var json = JSON.stringify(payload, bytesOut);
+  if (to && typeof to === 'object') {
+    if (typeof __bridgeReply === 'function') __bridgeReply(to.net, json);
+    return;
+  }
+  env.fs.write(to || REPLY_PATH, json);
 }
 
 function handle(env, q) {
-  if (!q || typeof q !== 'object') {
+  if (!q || typeof q !== 'object' || Array.isArray(q)) {
     reply(env, null, null, 'bad query: not an object');
     return;
   }
   var reqId = q.reqId || ('r' + Date.now());
-  var to = typeof q._reply === 'string' ? q._reply : null;
+  var to = q._net != null ? { net: q._net } :
+    typeof q._reply === 'string' ? q._reply : null;
 
   if (!q.provider || !q.method) {
     reply(env, reqId, null, 'missing provider or method', to);

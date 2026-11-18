@@ -56,7 +56,7 @@ LOCAL_SRC_FILES := \
 	../../engine/bidi.c \
 	../../engine/canvas.c ../../engine/canvas_ext.c ../../engine/terminal.c ../../engine/input.c \
 	../../engine/env.c ../../engine/fs.c ../../engine/widgets.c \
-	../../engine/state.c ../../engine/runtime.c ../../engine/layers_env.c \
+	../../engine/state.c ../../engine/runtime.c ../../engine/bridge_net.c ../../engine/layers_env.c \
 	../../engine/layers/layer_model.c ../../engine/layers/layer_cpu.c \
 	../../engine/layers/layer_scene.c ../../engine/midi.c
 # ...the QuickJS interpreter...

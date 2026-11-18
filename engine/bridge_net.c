@@ -1,0 +1,798 @@
+/* engine/bridge_net.c -- the vibe-data bridge over the network.
+ *
+ * The file transport (claude-query.json -> __bus "claude_query" ->
+ * services/claude_bridge -> claude-reply.json) costs a USB file copy per
+ * request on a remote device (afcclient: seconds). This is the same request
+ * over one HTTP/1.1 connection:
+ *
+ *   POST /query  Authorization: Bearer <token>
+ *   {"reqId", "provider", "method", "args"}
+ *   -> 200 {"reqId", "ok", "data", "error", "ts"}   (Connection: close)
+ *
+ * OFF unless a host starts it and the configuration names a port:
+ * BERRRY_BRIDGE_PORT=N (Android maps setprop debug.vibe.bridge_port N onto
+ * it), or, where the host allows it, a <data>/bridge.conf ("port=N" lines).
+ * BERRRY_BRIDGE_BIND / bind=: lan (0.0.0.0, the default once enabled),
+ * local (127.0.0.1) or an IPv4 address.
+ *
+ * Every start mints a 256-bit token from /dev/urandom and writes
+ * {port, bind, token} to <data>/bridge.json (0600, removed on stop); it is
+ * logged nowhere. A request without the right token (constant-time compare)
+ * gets 401 before its body is read. Requests are capped (8 KB of headers,
+ * 1 MB body, 5 s to arrive, 4 connections, 60 s for the reply).
+ *
+ * Threads: one listener + one thread per connection; none of them runs JS.
+ * A connection queues its body and waits; the host's JS thread drains the
+ * queue (berrry_bridge_net_drain, from its tick), dispatches each query as
+ * "claude_query" with q._net = <id>, and the bridge service answers through
+ * __bridgeReply(id, json), which hands the reply back to the waiting
+ * connection. Ids only grow, so a reply for a connection that already gave
+ * up (or a context from before a hot reload) matches nothing. */
+#include "engine.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+
+#define BRIDGE_MAX_CONN 4
+#define BRIDGE_MAX_HEADER 8192
+#define BRIDGE_MAX_BODY (1024 * 1024)
+#define BRIDGE_READ_MS 5000
+#define BRIDGE_WRITE_MS 10000
+#define BRIDGE_REPLY_MS 60000
+#define BRIDGE_TOKEN_BYTES 32
+
+enum { SLOT_FREE, SLOT_RUNNING, SLOT_EXITED };
+enum { Q_NONE, Q_QUEUED, Q_TAKEN, Q_DONE };
+
+typedef struct BridgeConn {
+    int state;              /* SLOT_*: the thread */
+    pthread_t thread;
+    int fd;
+    /* The query, guarded by g_lock. */
+    int q;                  /* Q_* */
+    unsigned id;
+    char *body;
+    size_t body_len;
+    char *reply;
+    size_t reply_len;
+} BridgeConn;
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
+static BridgeConn g_conn[BRIDGE_MAX_CONN];
+static pthread_t g_listener;
+static int g_running;
+static volatile int g_stop;
+static int g_listen_fd = -1;
+static int g_stop_pipe[2] = { -1, -1 };   /* readable once stopping */
+static int g_wake_pipe[2] = { -1, -1 };   /* a byte per queued query */
+static unsigned g_next_id = 1;
+static char g_token[BRIDGE_TOKEN_BYTES * 2 + 1];
+static char *g_info_path;
+static int g_port;
+static char g_bind[64];
+
+static void set_nonblock(int fd) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+}
+static void set_cloexec(int fd) {
+    int fl = fcntl(fd, F_GETFD, 0);
+    if (fl >= 0) fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+}
+
+static int ct_token_eq(const char *got, size_t len) {
+    /* Constant-time in the token: always 64 rounds, length folded in. */
+    size_t want = strlen(g_token);
+    unsigned diff = (unsigned)(len ^ want);
+    for (size_t i = 0; i < want; i++) {
+        unsigned char c = len ? (unsigned char)got[i % len] : 0;
+        diff |= (unsigned)(c ^ (unsigned char)g_token[i]);
+    }
+    return diff == 0 && want > 0;
+}
+
+/* ---- config ------------------------------------------------------------ */
+
+static int parse_port(const char *s) {
+    if (!s || !*s) return 0;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    while (end && (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')) end++;
+    if (!end || *end || v <= 0 || v > 65535) return 0;
+    return (int)v;
+}
+
+static void read_conf(const char *data_dir, int *port, char *bind, size_t bind_len) {
+    char *path = join_path(data_dir, "bridge.conf");
+    size_t len = 0;
+    char *text = read_file(path, &len);
+    free(path);
+    if (!text) return;
+    for (char *line = text; line && *line; ) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+        while (*line == ' ' || *line == '\t') line++;
+        char *eq = strchr(line, '=');
+        if (*line != '#' && eq) {
+            *eq = '\0';
+            char *val = eq + 1;
+            size_t vl = strlen(val);
+            while (vl && (val[vl - 1] == '\r' || val[vl - 1] == ' ')) val[--vl] = '\0';
+            if (strcmp(line, "port") == 0) *port = parse_port(val);
+            else if (strcmp(line, "bind") == 0) snprintf(bind, bind_len, "%s", val);
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    free(text);
+}
+
+static int resolve_bind(const char *name, struct in_addr *out) {
+    if (!name || !*name || strcmp(name, "lan") == 0 || strcmp(name, "any") == 0) {
+        out->s_addr = htonl(INADDR_ANY);
+        return 0;
+    }
+    if (strcmp(name, "local") == 0 || strcmp(name, "loopback") == 0) {
+        out->s_addr = htonl(INADDR_LOOPBACK);
+        return 0;
+    }
+    return inet_pton(AF_INET, name, out) == 1 ? 0 : -1;
+}
+
+static int make_token(void) {
+    unsigned char raw[BRIDGE_TOKEN_BYTES];
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return -1;
+    size_t got = 0;
+    while (got < sizeof(raw)) {
+        ssize_t n = read(fd, raw + got, sizeof(raw) - got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    close(fd);
+    if (got != sizeof(raw)) return -1;
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(raw); i++) {
+        g_token[i * 2] = hex[raw[i] >> 4];
+        g_token[i * 2 + 1] = hex[raw[i] & 15];
+    }
+    g_token[sizeof(raw) * 2] = '\0';
+    memset(raw, 0, sizeof(raw));
+    return 0;
+}
+
+static int write_info(void) {
+    char json[256];
+    int n = snprintf(json, sizeof(json),
+                     "{\"port\":%d,\"bind\":\"%s\",\"token\":\"%s\",\"pid\":%d}\n",
+                     g_port, g_bind, g_token, (int)getpid());
+    char *tmp = (char *)malloc(strlen(g_info_path) + 8);
+    if (!tmp) return -1;
+    sprintf(tmp, "%s.tmp", g_info_path);
+    unlink(tmp);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    int ok = fd >= 0 && write(fd, json, (size_t)n) == n;
+    if (fd >= 0) close(fd);
+    ok = ok && rename(tmp, g_info_path) == 0;
+    if (!ok) unlink(tmp);
+    free(tmp);
+    return ok ? 0 : -1;
+}
+
+/* ---- one connection ------------------------------------------------------ */
+
+static ssize_t send_all(int fd, const char *p, size_t n) {
+    long long deadline = monotonic_ms() + BRIDGE_WRITE_MS;
+    size_t done = 0;
+    while (done < n) {
+#ifdef MSG_NOSIGNAL
+        ssize_t w = send(fd, p + done, n - done, MSG_NOSIGNAL);
+#else
+        ssize_t w = send(fd, p + done, n - done, 0);
+#endif
+        if (w > 0) { done += (size_t)w; continue; }
+        if (w < 0 && errno == EINTR) continue;
+        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            long long left = deadline - monotonic_ms();
+            if (left <= 0 || g_stop) return -1;
+            struct pollfd p2 = { fd, POLLOUT, 0 };
+            poll(&p2, 1, left > 200 ? 200 : (int)left);
+            continue;
+        }
+        return -1;
+    }
+    return (ssize_t)done;
+}
+
+static void respond(int fd, int status, const char *reason, const char *body, size_t len) {
+    char head[256];
+    int n = snprintf(head, sizeof(head),
+                     "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\n"
+                     "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+                     status, reason, len);
+    if (send_all(fd, head, (size_t)n) == n && len) send_all(fd, body, len);
+}
+
+static void respond_error(int fd, int status, const char *reason, const char *msg) {
+    char body[256];
+    int n = snprintf(body, sizeof(body), "{\"reqId\":null,\"ok\":false,\"data\":null,\"error\":\"%s\"}", msg);
+    respond(fd, status, reason, body, (size_t)n);
+}
+
+/* Read into buf until `want` bytes are there (or, want == 0, until the end of
+ * the headers). Returns bytes held, -1 on error/EOF, -2 on timeout, -3 when
+ * buf is full first. */
+static long read_until(int fd, char *buf, size_t cap, size_t have, size_t want,
+                       long long deadline, size_t *header_end) {
+    for (;;) {
+        if (want == 0 && have >= 4) {
+            for (size_t i = 0; i + 3 < have; i++) {
+                if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+                    *header_end = i + 4;
+                    return (long)have;
+                }
+            }
+        }
+        if (want && have >= want) return (long)have;
+        if (have >= cap) return -3;
+        long long left = deadline - monotonic_ms();
+        if (left <= 0) return -2;
+        struct pollfd pf[2] = { { fd, POLLIN, 0 }, { g_stop_pipe[0], POLLIN, 0 } };
+        int pr = poll(pf, 2, (int)left);
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr < 0 || (pf[1].revents & POLLIN)) return -1;
+        if (pr == 0) return -2;
+        ssize_t n = recv(fd, buf + have, cap - have, 0);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        if (n <= 0) return -1;
+        have += (size_t)n;
+    }
+}
+
+/* Case-insensitive header lookup in [buf, end): value start + length. */
+static const char *header(const char *buf, size_t end, const char *name, size_t *vlen) {
+    size_t nl = strlen(name);
+    const char *p = memchr(buf, '\n', end);
+    while (p && (size_t)(p - buf) + 1 < end) {
+        const char *line = p + 1;
+        const char *eol = memchr(line, '\n', end - (size_t)(line - buf));
+        if (!eol) break;
+        if ((size_t)(eol - line) > nl && strncasecmp(line, name, nl) == 0 && line[nl] == ':') {
+            const char *v = line + nl + 1;
+            while (v < eol && (*v == ' ' || *v == '\t')) v++;
+            const char *ve = eol;
+            while (ve > v && (ve[-1] == '\r' || ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+            *vlen = (size_t)(ve - v);
+            return v;
+        }
+        p = eol;
+    }
+    return NULL;
+}
+
+static void wake_js(void) {
+    if (g_wake_pipe[1] >= 0) {
+        char b = 1;
+        ssize_t w = write(g_wake_pipe[1], &b, 1);
+        (void)w;
+    }
+    const BerrryHost *h = berrry_engine_host();
+    if (h && h->bridge_wake) h->bridge_wake();
+}
+
+static void serve(BridgeConn *c) {
+    int fd = c->fd;
+    long long deadline = monotonic_ms() + BRIDGE_READ_MS;
+    char *head = (char *)malloc(BRIDGE_MAX_HEADER);
+    if (!head) return;
+    size_t hend = 0;
+    long have = read_until(fd, head, BRIDGE_MAX_HEADER, 0, 0, deadline, &hend);
+    if (have < 0) {
+        if (have == -2) respond_error(fd, 408, "Request Timeout", "request timeout");
+        else if (have == -3) respond_error(fd, 431, "Request Header Fields Too Large", "headers over 8 KB");
+        free(head);
+        return;
+    }
+    /* Request line. */
+    if (!(hend > 12 && strncmp(head, "POST /query ", 12) == 0)) {
+        int is_post = strncmp(head, "POST ", 5) == 0;
+        if (is_post) respond_error(fd, 404, "Not Found", "POST /query");
+        else respond_error(fd, 405, "Method Not Allowed", "POST /query");
+        free(head);
+        return;
+    }
+    /* Auth before the body: a client without the token never gets a buffer. */
+    size_t tl = 0;
+    const char *tok = header(head, hend, "Authorization", &tl);
+    if (tok && tl > 7 && strncasecmp(tok, "Bearer ", 7) == 0) { tok += 7; tl -= 7; }
+    else tok = header(head, hend, "X-Berrry-Token", &tl);
+    if (!tok || !ct_token_eq(tok, tl)) {
+        respond_error(fd, 401, "Unauthorized", "bad or missing token");
+        free(head);
+        return;
+    }
+    size_t cl_len = 0;
+    const char *cl = header(head, hend, "Content-Length", &cl_len);
+    if (!cl) { respond_error(fd, 411, "Length Required", "Content-Length required"); free(head); return; }
+    char num[24];
+    if (cl_len == 0 || cl_len >= sizeof(num)) { respond_error(fd, 400, "Bad Request", "bad Content-Length"); free(head); return; }
+    memcpy(num, cl, cl_len);
+    num[cl_len] = '\0';
+    char *end = NULL;
+    unsigned long long body_len = strtoull(num, &end, 10);
+    if (!end || *end || num[0] == '-') { respond_error(fd, 400, "Bad Request", "bad Content-Length"); free(head); return; }
+    if (body_len > BRIDGE_MAX_BODY) { respond_error(fd, 413, "Payload Too Large", "body over 1 MB"); free(head); return; }
+    if (body_len == 0) { respond_error(fd, 400, "Bad Request", "empty body"); free(head); return; }
+    char *body = (char *)malloc((size_t)body_len + 1);
+    if (!body) { free(head); return; }
+    size_t pre = (size_t)have - hend;
+    if (pre > body_len) pre = (size_t)body_len;
+    memcpy(body, head + hend, pre);
+    free(head);
+    size_t unused = 0;
+    long got = read_until(fd, body, (size_t)body_len, pre, (size_t)body_len, deadline, &unused);
+    if (got < 0) {
+        if (got == -2) respond_error(fd, 408, "Request Timeout", "request timeout");
+        free(body);
+        return;
+    }
+    body[body_len] = '\0';
+
+    /* Queue it for the JS thread and wait for its reply. */
+    pthread_mutex_lock(&g_lock);
+    c->id = g_next_id++;
+    if (g_next_id == 0) g_next_id = 1;
+    c->body = body;
+    c->body_len = (size_t)body_len;
+    c->reply = NULL;
+    c->q = Q_QUEUED;
+    pthread_mutex_unlock(&g_lock);
+    wake_js();
+
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += BRIDGE_REPLY_MS / 1000;
+    pthread_mutex_lock(&g_lock);
+    while (c->q != Q_DONE && !g_stop) {
+        if (pthread_cond_timedwait(&g_cond, &g_lock, &until) == ETIMEDOUT) break;
+    }
+    char *reply = c->q == Q_DONE ? c->reply : NULL;
+    size_t reply_len = c->reply_len;
+    char *left = c->body;   /* still queued: the JS thread never took it */
+    c->q = Q_NONE;
+    c->reply = NULL;
+    c->body = NULL;
+    pthread_mutex_unlock(&g_lock);
+    free(left);
+    if (reply) respond(fd, 200, "OK", reply, reply_len);
+    else if (g_stop) respond_error(fd, 503, "Service Unavailable", "bridge stopping");
+    else respond_error(fd, 504, "Gateway Timeout", "no reply from the app");
+    free(reply);
+}
+
+static void *conn_main(void *arg) {
+    BridgeConn *c = (BridgeConn *)arg;
+    serve(c);
+    shutdown(c->fd, SHUT_RDWR);
+    close(c->fd);
+    pthread_mutex_lock(&g_lock);
+    c->fd = -1;
+    c->state = SLOT_EXITED;
+    pthread_mutex_unlock(&g_lock);
+    return NULL;
+}
+
+/* ---- listener -------------------------------------------------------------- */
+
+static int open_listener(void) {
+    struct in_addr addr;
+    if (resolve_bind(g_bind, &addr) != 0) return -1;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    set_cloexec(fd);
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)g_port);
+    sa.sin_addr = addr;
+    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(fd, 8) != 0) {
+        close(fd);
+        return -1;
+    }
+    set_nonblock(fd);
+    return fd;
+}
+
+static void reap_slots(int wait_all) {
+    for (int i = 0; i < BRIDGE_MAX_CONN; i++) {
+        pthread_mutex_lock(&g_lock);
+        int st = g_conn[i].state;
+        pthread_mutex_unlock(&g_lock);
+        if (st == SLOT_EXITED || (wait_all && st == SLOT_RUNNING)) {
+            pthread_join(g_conn[i].thread, NULL);
+            pthread_mutex_lock(&g_lock);
+            g_conn[i].state = SLOT_FREE;
+            pthread_mutex_unlock(&g_lock);
+        }
+    }
+}
+
+static void *listener_main(void *arg) {
+    (void)arg;
+    while (!g_stop) {
+        struct pollfd pf[2] = { { g_listen_fd, POLLIN, 0 }, { g_stop_pipe[0], POLLIN, 0 } };
+        int pr = poll(pf, g_listen_fd >= 0 ? 2 : 1, 1000);
+        if (g_stop) break;
+        reap_slots(0);
+        if (g_listen_fd < 0) {
+            /* The socket went away under us (iOS reclaims a suspended app's
+             * sockets): bind again. */
+            g_listen_fd = open_listener();
+            continue;
+        }
+        if (pr <= 0 || !(pf[0].revents & POLLIN)) {
+            if (pr > 0 && (pf[0].revents & (POLLERR | POLLNVAL))) { close(g_listen_fd); g_listen_fd = -1; }
+            continue;
+        }
+        int cfd = accept(g_listen_fd, NULL, NULL);
+        if (cfd < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED) continue;
+            if (errno == EMFILE || errno == ENFILE) { usleep(100000); continue; }
+            close(g_listen_fd);
+            g_listen_fd = -1;
+            continue;
+        }
+        set_cloexec(cfd);
+        set_nonblock(cfd);
+        int one = 1;
+        setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#ifdef SO_NOSIGPIPE
+        setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+        int slot = -1;
+        pthread_mutex_lock(&g_lock);
+        for (int i = 0; i < BRIDGE_MAX_CONN; i++) if (g_conn[i].state == SLOT_FREE) { slot = i; break; }
+        if (slot >= 0) {
+            memset(&g_conn[slot], 0, sizeof(g_conn[slot]));
+            g_conn[slot].fd = cfd;
+            g_conn[slot].state = SLOT_RUNNING;
+        }
+        pthread_mutex_unlock(&g_lock);
+        if (slot < 0) {
+            respond_error(cfd, 503, "Service Unavailable", "too many connections");
+            close(cfd);
+            continue;
+        }
+        if (pthread_create(&g_conn[slot].thread, NULL, conn_main, &g_conn[slot]) != 0) {
+            close(cfd);
+            pthread_mutex_lock(&g_lock);
+            g_conn[slot].state = SLOT_FREE;
+            pthread_mutex_unlock(&g_lock);
+        }
+    }
+    reap_slots(1);
+    return NULL;
+}
+
+static void close_pipe(int p[2]) {
+    if (p[0] >= 0) close(p[0]);
+    if (p[1] >= 0) close(p[1]);
+    p[0] = p[1] = -1;
+}
+
+int berrry_bridge_net_start(const char *data_dir, int allow_conf_file) {
+    if (g_running) return 1;
+    int port = parse_port(getenv("BERRRY_BRIDGE_PORT"));
+    char bind[64] = "";
+    if (getenv("BERRRY_BRIDGE_BIND")) snprintf(bind, sizeof(bind), "%s", getenv("BERRRY_BRIDGE_BIND"));
+    if (!port && allow_conf_file && data_dir) read_conf(data_dir, &port, bind, sizeof(bind));
+    if (!port) return 0;
+    if (!data_dir) { fprintf(stderr, "bridge: no data dir for the token; not started\n"); return -1; }
+    struct in_addr probe;
+    if (resolve_bind(bind, &probe) != 0) { fprintf(stderr, "bridge: bad bind '%s'\n", bind); return -1; }
+    char shown[INET_ADDRSTRLEN] = "0.0.0.0";
+    inet_ntop(AF_INET, &probe, shown, sizeof(shown));
+    snprintf(g_bind, sizeof(g_bind), "%s", shown);
+    g_port = port;
+    if (make_token() != 0) { fprintf(stderr, "bridge: no randomness; not started\n"); return -1; }
+    free(g_info_path);
+    g_info_path = join_path(data_dir, "bridge.json");
+    g_stop = 0;
+    if (pipe(g_stop_pipe) != 0 || pipe(g_wake_pipe) != 0) {
+        close_pipe(g_stop_pipe);
+        close_pipe(g_wake_pipe);
+        return -1;
+    }
+    for (int i = 0; i < 2; i++) { set_cloexec(g_stop_pipe[i]); set_cloexec(g_wake_pipe[i]); }
+    set_nonblock(g_wake_pipe[0]);
+    set_nonblock(g_wake_pipe[1]);
+    g_listen_fd = open_listener();
+    if (g_listen_fd < 0) {
+        fprintf(stderr, "bridge: cannot listen on %s:%d: %s\n", g_bind, g_port, strerror(errno));
+        close_pipe(g_stop_pipe);
+        close_pipe(g_wake_pipe);
+        return -1;
+    }
+    if (write_info() != 0) {
+        fprintf(stderr, "bridge: cannot write %s; not started\n", g_info_path);
+        close(g_listen_fd);
+        g_listen_fd = -1;
+        close_pipe(g_stop_pipe);
+        close_pipe(g_wake_pipe);
+        return -1;
+    }
+    memset(g_conn, 0, sizeof(g_conn));
+    if (pthread_create(&g_listener, NULL, listener_main, NULL) != 0) {
+        unlink(g_info_path);
+        close(g_listen_fd);
+        g_listen_fd = -1;
+        close_pipe(g_stop_pipe);
+        close_pipe(g_wake_pipe);
+        return -1;
+    }
+    g_running = 1;
+    printf("bridge: listening on %s:%d (token in %s)\n", g_bind, g_port, g_info_path);
+    fflush(stdout);
+    return 1;
+}
+
+void berrry_bridge_net_stop(void) {
+    if (!g_running) return;
+    g_stop = 1;
+    char b = 1;
+    ssize_t w = write(g_stop_pipe[1], &b, 1);
+    (void)w;
+    pthread_mutex_lock(&g_lock);
+    pthread_cond_broadcast(&g_cond);
+    pthread_mutex_unlock(&g_lock);
+    pthread_join(g_listener, NULL);
+    if (g_listen_fd >= 0) close(g_listen_fd);
+    g_listen_fd = -1;
+    close_pipe(g_stop_pipe);
+    close_pipe(g_wake_pipe);
+    if (g_info_path) unlink(g_info_path);
+    memset(g_token, 0, sizeof(g_token));
+    g_running = 0;
+}
+
+int berrry_bridge_net_wake_fd(void) { return g_running ? g_wake_pipe[0] : -1; }
+
+int berrry_bridge_net_pending(void) {
+    if (!g_running) return 0;
+    int n = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < BRIDGE_MAX_CONN; i++) if (g_conn[i].q == Q_QUEUED) n++;
+    pthread_mutex_unlock(&g_lock);
+    return n;
+}
+
+/* ---- JS thread side ----------------------------------------------------- */
+
+static int deliver(unsigned id, const char *json, size_t len) {
+    int found = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < BRIDGE_MAX_CONN; i++) {
+        BridgeConn *c = &g_conn[i];
+        if (c->q == Q_TAKEN && c->id == id) {
+            c->reply = (char *)malloc(len + 1);
+            if (c->reply) { memcpy(c->reply, json, len); c->reply[len] = '\0'; }
+            c->reply_len = c->reply ? len : 0;
+            c->q = Q_DONE;
+            found = 1;
+            pthread_cond_broadcast(&g_cond);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return found;
+}
+
+static void deliver_error(unsigned id, const char *msg) {
+    char body[256];
+    int n = snprintf(body, sizeof(body), "{\"reqId\":null,\"ok\":false,\"data\":null,\"error\":\"%s\"}", msg);
+    deliver(id, body, (size_t)n);
+}
+
+/* __bridgeReply(id, json) -> true when a connection was waiting for it. */
+static JSValue js_bridge_reply(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    uint32_t id = 0;
+    if (argc < 2 || JS_ToUint32(ctx, &id, argv[0]) != 0) return JS_FALSE;
+    size_t len = 0;
+    const char *s = JS_ToCStringLen(ctx, &len, argv[1]);
+    if (!s) return JS_EXCEPTION;
+    int ok = deliver(id, s, len);
+    JS_FreeCString(ctx, s);
+    return JS_NewBool(ctx, ok);
+}
+
+/* __bridgeBase64(Uint8Array | ArrayBuffer) -> string: inline bytes in a reply
+ * (a wine shot) without a JS loop over a megabyte. */
+static JSValue js_bridge_base64(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) return JS_NewString(ctx, "");
+    size_t len = 0, off = 0, bpe = 0;
+    uint8_t *p = NULL;
+    JSValue buf = JS_GetTypedArrayBuffer(ctx, argv[0], &off, &len, &bpe);
+    if (!JS_IsException(buf)) {
+        size_t blen = 0;
+        uint8_t *base = JS_GetArrayBuffer(ctx, &blen, buf);
+        JS_FreeValue(ctx, buf);
+        if (base) p = base + off;
+    } else {
+        JSValue exc = JS_GetException(ctx);
+        JS_FreeValue(ctx, exc);
+        p = JS_GetArrayBuffer(ctx, &len, argv[0]);
+        if (!p) {
+            exc = JS_GetException(ctx);
+            JS_FreeValue(ctx, exc);
+            return JS_ThrowTypeError(ctx, "__bridgeBase64: Uint8Array or ArrayBuffer");
+        }
+    }
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t out_len = (len + 2) / 3 * 4;
+    char *out = (char *)malloc(out_len + 1);
+    if (!out) return JS_ThrowOutOfMemory(ctx);
+    size_t o = 0, i = 0;
+    for (; i + 2 < len; i += 3) {
+        uint32_t v = ((uint32_t)p[i] << 16) | ((uint32_t)p[i + 1] << 8) | p[i + 2];
+        out[o++] = tbl[v >> 18]; out[o++] = tbl[(v >> 12) & 63];
+        out[o++] = tbl[(v >> 6) & 63]; out[o++] = tbl[v & 63];
+    }
+    if (i < len) {
+        uint32_t v = (uint32_t)p[i] << 16;
+        if (i + 1 < len) v |= (uint32_t)p[i + 1] << 8;
+        out[o++] = tbl[v >> 18]; out[o++] = tbl[(v >> 12) & 63];
+        out[o++] = i + 1 < len ? tbl[(v >> 6) & 63] : '=';
+        out[o++] = '=';
+    }
+    JSValue s = JS_NewStringLen(ctx, out, o);
+    free(out);
+    return s;
+}
+
+static void install_globals(JSContext *ctx) {
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue have = JS_GetPropertyStr(ctx, global, "__bridgeReply");
+    if (!JS_IsFunction(ctx, have)) {
+        JS_SetPropertyStr(ctx, global, "__bridgeReply",
+                          JS_NewCFunction(ctx, js_bridge_reply, "__bridgeReply", 2));
+        JS_SetPropertyStr(ctx, global, "__bridgeBase64",
+                          JS_NewCFunction(ctx, js_bridge_base64, "__bridgeBase64", 1));
+    }
+    JS_FreeValue(ctx, have);
+    JS_FreeValue(ctx, global);
+}
+
+int berrry_bridge_subscribed(JSContext *ctx) {
+    static const char probe[] =
+        "typeof __bus!=='undefined'&&!!__bus.handlers&&!!__bus.handlers.claude_query";
+    JSValue v = JS_Eval(ctx, probe, sizeof(probe) - 1, "<bridge>", JS_EVAL_TYPE_GLOBAL);
+    int on = JS_IsException(v) ? 0 : JS_ToBool(ctx, v);
+    if (JS_IsException(v)) dump_exception(ctx);
+    JS_FreeValue(ctx, v);
+    return on;
+}
+
+int berrry_bridge_service(JSContext *ctx, JSValueConst env_proto, const char *module_root) {
+    install_globals(ctx);
+    if (berrry_bridge_subscribed(ctx)) return 1;
+    if (!module_root) return 0;
+    /* A host without services (iOS, Kindle) starts the bridge's module
+     * itself, with its own env over the screen env as Android's
+     * services_start builds one; again after a hot reload (a new context has
+     * no subscriber). */
+    char *path = join_path(module_root, "services/claude_bridge/index.js");
+    JSValue mod = load_commonjs(ctx, path);
+    free(path);
+    if (JS_IsException(mod)) { dump_exception(ctx); fprintf(stderr, "bridge: claude_bridge failed to load\n"); return 0; }
+    const char *id = "service.claude_bridge";
+    JSValue env = JS_NewObjectProto(ctx, env_proto);
+    JS_SetPropertyStr(ctx, env, "spec", JS_NewString(ctx, id));
+    JS_SetPropertyStr(ctx, env, "_cacheNs", JS_NewString(ctx, id));
+    JS_SetPropertyStr(ctx, env, "_routeId", JS_NewString(ctx, id));
+    JS_SetPropertyStr(ctx, env, "state", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "params", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, env, "input", JS_NewObject(ctx));
+    (void)kernel_instance(ctx, id, 1);
+    if (call_optional(ctx, mod, "init", env) != 0) fprintf(stderr, "bridge: claude_bridge init threw\n");
+    kernel_inst_inited(ctx, id);
+    /* The subscription's closure holds env; nothing C-side outlives the context. */
+    JS_FreeValue(ctx, env);
+    JS_FreeValue(ctx, mod);
+    return berrry_bridge_subscribed(ctx);
+}
+
+int berrry_bridge_dispatch(JSContext *ctx, JSValue query) {
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue bus = JS_GetPropertyStr(ctx, global, "__bus");
+    JSValue dispatch = JS_GetPropertyStr(ctx, bus, "dispatch");
+    int ok = 0;
+    if (JS_IsFunction(ctx, dispatch)) {
+        JSValue args[2] = { JS_NewString(ctx, "claude_query"), query };
+        JSValue v = JS_Call(ctx, dispatch, bus, 2, args);
+        if (JS_IsException(v)) dump_exception(ctx);
+        else ok = 1;
+        JS_FreeValue(ctx, v);
+        JS_FreeValue(ctx, args[0]);
+    }
+    JS_FreeValue(ctx, dispatch);
+    JS_FreeValue(ctx, bus);
+    JS_FreeValue(ctx, global);
+    return ok;
+}
+
+int berrry_bridge_net_drain(JSContext *ctx, JSValueConst env_proto, const char *module_root) {
+    if (!g_running || !ctx) return 0;
+    if (g_wake_pipe[0] >= 0) {
+        char sink[64];
+        while (read(g_wake_pipe[0], sink, sizeof(sink)) > 0) {}
+    }
+    int done = 0;
+    for (;;) {
+        unsigned id = 0;
+        char *body = NULL;
+        size_t len = 0;
+        pthread_mutex_lock(&g_lock);
+        for (int i = 0; i < BRIDGE_MAX_CONN; i++) {
+            BridgeConn *c = &g_conn[i];
+            if (c->q != Q_QUEUED) continue;
+            c->q = Q_TAKEN;
+            id = c->id;
+            body = c->body;   /* the connection frees it when it is done */
+            c->body = NULL;
+            len = c->body_len;
+            break;
+        }
+        pthread_mutex_unlock(&g_lock);
+        if (!body) break;
+        done++;
+        if (!berrry_bridge_service(ctx, env_proto, module_root)) {
+            free(body);
+            deliver_error(id, "claude_bridge service not running");
+            continue;
+        }
+        /* Parsed as JSON, never evaluated: the body is data. */
+        JSValue q = JS_ParseJSON(ctx, body, len, "<bridge>");
+        free(body);
+        if (JS_IsException(q)) {
+            JSValue exc = JS_GetException(ctx);
+            JS_FreeValue(ctx, exc);
+            deliver_error(id, "bad query: not JSON");
+            continue;
+        }
+        if (!JS_IsObject(q) || JS_IsArray(ctx, q)) {
+            JS_FreeValue(ctx, q);
+            deliver_error(id, "bad query: not an object");
+            continue;
+        }
+        /* A network client names no file: _reply would be an env.fs write
+         * anywhere the app may write. */
+        JSAtom a = JS_NewAtom(ctx, "_reply");
+        JS_DeleteProperty(ctx, q, a, 0);
+        JS_FreeAtom(ctx, a);
+        JS_SetPropertyStr(ctx, q, "_net", JS_NewUint32(ctx, id));
+        if (!berrry_bridge_dispatch(ctx, q)) deliver_error(id, "dispatch failed");
+        JS_FreeValue(ctx, q);
+        drain_jobs(ctx);
+    }
+    return done;
+}

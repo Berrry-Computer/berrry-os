@@ -1047,6 +1047,24 @@ int dispatch_synthetic_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValueCo
                                     char **active_specp, char **active_widget_pathp,
                                     RouteStack *route_stack, const char *dir);
 
+/* bridge_net.c: the vibe-data bridge over HTTP (docs/architecture.md,
+ * "The vibe-data bridge"). Off unless BERRRY_BRIDGE_PORT (or, when the host
+ * allows it, data_dir/bridge.conf) names a port. start: 1 listening, 0 not
+ * enabled, <0 failed; idempotent; the token goes to data_dir/bridge.json.
+ * Any thread may start/stop; drain runs on the JS thread (each host tick):
+ * dispatches queued queries as __bus "claude_query" with q._net set and
+ * returns how many. wake_fd: readable when a query is queued (-1 when off),
+ * for a host that sleeps in poll(). service: subscribe services/claude_bridge
+ * when nothing listens to claude_query yet (hosts without services). */
+int berrry_bridge_net_start(const char *data_dir, int allow_conf_file);
+void berrry_bridge_net_stop(void);
+int berrry_bridge_net_wake_fd(void);
+int berrry_bridge_net_pending(void);
+int berrry_bridge_net_drain(JSContext *ctx, JSValueConst env_proto, const char *module_root);
+int berrry_bridge_service(JSContext *ctx, JSValueConst env_proto, const char *module_root);
+int berrry_bridge_subscribed(JSContext *ctx);
+int berrry_bridge_dispatch(JSContext *ctx, JSValue query);
+
 /* env.c */
 void set_system_keyboard_inset(JSContext *ctx, JSValueConst env_obj, int inset);
 void update_env_geometry(JSContext *ctx, Runner *r, JSValue env);

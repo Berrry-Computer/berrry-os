@@ -1361,7 +1361,10 @@ Not done:
 A Mac-side agent can see and drive the running program without a human:
 `data/providers/wine/index.js` behind the `claude_bridge` (`scripts/vibe-data`;
 `--ios` over afcclient for the iPad, `--adb` for an Android phone, plain on the
-phone itself; transport in `docs/ios-berrry-os.md`, "Remote control"). It
+phone itself; `--host <ip>` over Wi-Fi through the network bridge,
+`engine/bridge_net.c`, ~20 ms a call instead of seconds; transport, how to
+enable it and its security posture in `docs/ios-berrry-os.md`, "Remote
+control"). It
 `require`s the wine app's own module, so it acts on the guest the screen runs,
 through the same calls `dev/winetest@full` uses (`guest.key`, `typeChar`,
 `pointerDown/Move/Up`, `wheel`). Coordinates are guest pixels.
@@ -1377,7 +1380,28 @@ vibe-data --ios wine mouse  --x 320 --y 240 --action click   # move|click|down|u
 vibe-data --ios wine mouse  --dx 40 --dy 0             # relative move from the guest's cursor
 vibe-data --ios wine shot   --pull /tmp/shots          # PNG of what the app shows (--area view);
                               # --area screen|window, --format ppm, --path wine/shots/x.png
+vibe-data --host 192.168.1.144 --ios wine status       # the same over Wi-Fi (token via USB once)
+vibe-data --host 192.168.1.144 wine shot --pull /tmp/s # --inline: the PNG rides in the reply
 ```
+
+The Mac host runner serves the bridge too: `--interactive` without evdev runs
+a headless loop (timers, http, layer frames, bridge queries) until
+`--duration-ms` or Ctrl-C, so a widget (a wine program) can be driven the same
+way with no device:
+
+```sh
+BERRRY_BRIDGE_PORT=8765 BERRRY_BRIDGE_BIND=local BERRRY_JS_MEMORY_MB=256 \
+  tools/kindle/artifacts/berrry-js-runner-host-wine \
+  --stdlib vibe/android/eink/minimal_phone/lib/_stdlib.js \
+  --module-root vibe/android/eink/minimal_phone --w 1640 --h 2360 --color \
+  --data-root build/wine/data --params '{"exe":"SKI32.EXE"}' --interactive \
+  vibe/android/eink/minimal_phone/apps/tools/wine@full/index.js &
+node scripts/vibe-data --host 127.0.0.1 --token-file build/wine/data/bridge.json wine status
+```
+
+(The host runner is the Kindle host, an e-ink panel: the guest runs 250 ms
+slices there, so a call waits up to one slice; ~5-9 ms when it lands between
+them.)
 
 With no program running every method answers `{"running": false, ...}` (the
 last boot error and note included). A tap's release and each typed
@@ -1385,7 +1409,9 @@ character after the first go through the app's `_test.later` queue, run from
 its render: they land only while the wine screen is drawing. `shot` copies
 the last composed frame (`guest.frame`, GPU stream and Glide frames included)
 into a stored-deflate PNG (no zlib in the engine) under the data dir, and
-`--pull DIR` copies it to the Mac.
+`--pull DIR` copies it to the Mac. `--inline` (added by vibe-data for
+`--host --pull`) returns the PNG in the reply instead (`data: {$bytes}`, named
+by `name`; nothing is written unless `--path` is given too).
 
 ## What works
 

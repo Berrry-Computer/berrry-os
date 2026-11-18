@@ -232,6 +232,12 @@ static void apply_debug_props(void) {
     if (prop_get("debug.vibe.antialias", v, sizeof(v))) setenv("BERRRY_ANTIALIAS", v, 1);
     if (prop_get("debug.vibe.paper", v, sizeof(v))) setenv("BERRRY_PAPER", v, 1);
     if (prop_get("debug.vibe.js_thread", v, sizeof(v))) setenv("BERRRY_JS_THREAD", v, 1);
+    /* The vibe-data network bridge (engine/bridge_net.c): only a prop turns
+     * it on here (adb shell setprop; no app can), never a file on /sdcard. */
+    if (prop_get("debug.vibe.bridge_port", v, sizeof(v))) setenv("BERRRY_BRIDGE_PORT", v, 1);
+    else unsetenv("BERRRY_BRIDGE_PORT");
+    if (prop_get("debug.vibe.bridge_bind", v, sizeof(v))) setenv("BERRRY_BRIDGE_BIND", v, 1);
+    else unsetenv("BERRRY_BRIDGE_BIND");
 }
 
 /* ---- stdout/stderr -> logcat ---------------------------------------------
@@ -1790,6 +1796,13 @@ static int android_on_main_thread(void) {
 void gl_worker_egl_post(void (*fn)(void *), void *arg);
 void gl_worker_egl_stop(void);
 
+/* A network vibe-data query is queued: end the JS thread's 16 ms sleep. */
+static void bridge_wake_js(void) {
+    pthread_mutex_lock(&g_q_mutex);
+    pthread_cond_signal(&g_q_cond);
+    pthread_mutex_unlock(&g_q_mutex);
+}
+
 static const BerrryHost *android_host(void) {
     static BerrryHost host = {
         .name = "android",
@@ -1824,6 +1837,7 @@ static const BerrryHost *android_host(void) {
         .pcm_status = pcm_native_status,
         .pcm_close = pcm_native_close,
         .pcm_thread_begin = pcm_native_thread_begin,
+        .bridge_wake = bridge_wake_js,
     };
     if (!host.layer_cadence) host.layer_cadence = android_layer_cadence();
     return &host;
@@ -2518,6 +2532,9 @@ static void a_startup(struct android_app *app, int reload) {
         LOGE("initialize_runner failed");
         return;
     }
+    /* Off unless setprop debug.vibe.bridge_port N; token in data/bridge.json. */
+    if (berrry_bridge_net_start(VIBE_ROOT "/data", 0) > 0)
+        LOGI("vibe-data bridge on port %s", getenv("BERRRY_BRIDGE_PORT"));
     if (reload && b->saved_terms) {
         if (b->saved_term_size == sizeof(BerrryTerminal)) {
             free(engine.terminals);
@@ -2585,6 +2602,7 @@ static int js_tick(void) {
     if (services_tick()) engine.pending_render = 1;
     drain_jobs(g_ctx);
     check_claude_query();
+    if (berrry_bridge_net_drain(g_ctx, g_env, PLATFORM_DIR) > 0) engine.pending_render = 1;
     check_term_dump();
     check_testbed();
     apply_pending_link();
@@ -2994,6 +3012,8 @@ static void a_shutdown(struct android_app *app, int preserve) {
      * is waiting in onDestroy); a .so swap still saves and calls destroy(). */
     if (g_threaded) js_thread_stop(!preserve);
     else stop_context();
+    /* Its threads run this .so's code: gone before a swap unloads it. */
+    berrry_bridge_net_stop();
     /* After the guest (it posts its last GPU work while it is destroyed):
      * the GL thread runs this .so's code. */
     gl_worker_egl_stop();

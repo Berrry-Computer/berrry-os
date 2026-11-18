@@ -25,6 +25,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 #include <android_native_app_glue.h>
 #include <android/log.h>
@@ -388,6 +391,35 @@ static int route_depth(char *top, size_t n) {
     return depth;
 }
 
+/* One POST /query over loopback; the JS thread answers while run_for ticks. */
+static void net_query(int port, const char *token, const char *body, char *out, size_t cap) {
+    out[0] = '\0';
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        snprintf(out, cap, "connect failed: %s", strerror(errno));
+        if (fd >= 0) close(fd);
+        return;
+    }
+    char req[1024];
+    int n = snprintf(req, sizeof(req), "POST /query HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\n"
+                     "Content-Length: %zu\r\n\r\n%s", token, strlen(body), body);
+    if (write(fd, req, (size_t)n) != n) { close(fd); return; }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    size_t have = 0;
+    for (int i = 0; i < 200; i++) {
+        ssize_t r = recv(fd, out + have, cap - 1 - have, 0);
+        if (r > 0) { have += (size_t)r; out[have] = '\0'; continue; }
+        if (r == 0) break;
+        run_for(20);
+    }
+    close(fd);
+}
+
 static void save_window(const char *name) {
     const char *dir = getenv("HARNESS_OUT");
     if (!dir) return;
@@ -522,6 +554,34 @@ int main(void) {
     CHECK(reply && strstr(reply, "\"h1\"") && strstr(reply, "\"ok\":true"),
           "claude-query bridge: %s", reply ? reply : "(no reply)");
     free(reply);
+
+    /* the network bridge (engine/bridge_net.c): on here because the script
+     * sets debug.vibe.bridge_port/bridge_bind in HARNESS_PROPS */
+    char *info = slurp(VIBE_ROOT "/data/bridge.json");
+    char token[80] = "";
+    int port = 0;
+    if (info) {
+        const char *t = strstr(info, "\"token\":\"");
+        const char *pp = strstr(info, "\"port\":");
+        if (t) sscanf(t + 9, "%70[0-9a-f]", token);
+        if (pp) port = atoi(pp + 7);
+    }
+    CHECK(info && port > 0 && strlen(token) == 64, "network bridge: bridge.json (port %d, 64-hex token)", port);
+    free(info);
+    if (port > 0) {
+        char resp[4096];
+        net_query(port, token, "{\"reqId\":\"n1\",\"provider\":\"system\",\"method\":\"time\"}", resp, sizeof(resp));
+        CHECK(strncmp(resp, "HTTP/1.1 200", 12) == 0 && strstr(resp, "\"n1\"") && strstr(resp, "\"ok\":true"),
+              "network bridge: POST /query answered (%.40s)", resp);
+        net_query(port, "0000000000000000000000000000000000000000000000000000000000000000",
+                  "{\"reqId\":\"n2\",\"provider\":\"system\",\"method\":\"time\"}", resp, sizeof(resp));
+        CHECK(strncmp(resp, "HTTP/1.1 401", 12) == 0 && !strstr(resp, "\"n2\""),
+              "network bridge: wrong token refused (%.24s)", resp);
+        net_query(port, token, "{\"reqId\":\"n3\",\"provider\":\"system\",\"method\":\"time\",\"_reply\":\"../pwned.json\"}",
+                  resp, sizeof(resp));
+        CHECK(strstr(resp, "\"n3\"") && access(VIBE_ROOT "/pwned.json", F_OK) != 0,
+              "network bridge: a client's _reply path is ignored");
+    }
 
     /* testbed.json -> PNG */
     char tbout[600];

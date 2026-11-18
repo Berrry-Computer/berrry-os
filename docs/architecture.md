@@ -271,6 +271,7 @@ optional; NULL means the documented default.
                                                                 route + sidecars
   js_memory_limit           -                 -                 16 MB
   omit_capabilities         0                 0                 env.capabilities set
+  bridge_wake()             - (polls wake fd) berrry_tick       next tick drains it
 ```
 
 Android (`app/jni/host_android.c`) sets: `present` (ANativeWindow blit or the
@@ -283,6 +284,52 @@ old JSC runtime used, holds on MOVE), `http`, the `term_*` set over forkpty,
 VIBE_ROOT/data/), `js_memory_limit` 256 MB and `omit_capabilities` 1. Keys
 reach the engine as one dispatch each with the full description
 (`runner_set_key_event`), not as a synthetic hit id.
+
+### The vibe-data bridge over the network
+
+`engine/bridge_net.c` is the `vibe-data` bridge (services/claude_bridge,
+`claude_query`) over HTTP, so a Mac-side agent drives a device over Wi-Fi in
+tens of ms instead of a USB file copy per request. Mechanism only, one copy
+for every host:
+
+```
+  Mac: vibe-data --host ip ...                       device
+  POST /query  Authorization: Bearer <token>   ->  listener thread (accept)
+  {"reqId","provider","method","args"}              -> connection thread: auth,
+                                                       read <= 1 MB, queue, wait
+  JS thread, each host tick:  berrry_bridge_net_drain(ctx, env, module_root)
+    JSON-parse (never eval), drop _reply, set q._net = id,
+    __bus.dispatch("claude_query", q) -> provider
+    claude_bridge reply(): __bridgeReply(id, json) -> the waiting connection
+  <- 200 {"reqId","ok","data","error","ts"}   Connection: close
+```
+
+No thread but the host's JS thread runs JS; the bridge threads only queue
+and wake it (`BerrryHost.bridge_wake`, or `berrry_bridge_net_wake_fd()` for a
+host asleep in poll()). Hosts: `berrry_bridge_net_start(data_dir,
+allow_conf_file)` once at startup, `_drain` from the tick, `_stop` before
+teardown (Android: before a `.so` swap unloads the code its threads run).
+Hosts without services (iOS, Kindle, the Mac runner) get the bridge module
+started by `berrry_bridge_service`. A provider returns bytes as a
+`Uint8Array`; the bridge sends them as `{$bytes: base64, length}`
+(`__bridgeBase64`).
+
+Security posture: OFF unless explicitly enabled (`BERRRY_BRIDGE_PORT`; Android
+`setprop debug.vibe.bridge_port N`, which only adb shell can set; iOS/Kindle
+also `data/bridge.conf` with `port=N`, `bind=lan|local|<ipv4>`). Each start
+mints a 256-bit token from `/dev/urandom` into `data/bridge.json` (0600,
+deleted on stop; never logged), reachable only over USB/ssh (afcclient, adb,
+ssh); every request must carry it (constant-time compare; 401 before the body
+is read). Limits: 8 KB of headers, 1 MB body, 5 s to send the request, 4
+connections (a 5th gets 503), 60 s for the reply (504). `bind=lan` (default
+once enabled) listens on 0.0.0.0, i.e. anyone on the Wi-Fi can reach the port
+and, with the token, run every provider (contacts, sms, fs, location, the
+wine guest): enable it on trusted networks only and turn it off after
+(`bind=local` for 127.0.0.1 only). Plain HTTP: the token and the replies
+cross the LAN unencrypted. On Android the token file is on /sdcard, which any
+app with all-files access can read (as it can already write
+claude-query.json). Tests: `scripts/test-android-host.sh` ("network bridge"),
+the Mac runner with `--interactive` (headless loop, no evdev).
 
 The engine owns the VT state and reads terminal output from `t->master_fd`
 itself (non-blocking `read()`), so a host only supplies the process behind that
