@@ -613,7 +613,10 @@ final class WineControlsTests: XCTestCase {
         let extra = env["HOLD_EXTRA"] ?? "&stats=1"
         let app = XCUIApplication()
         app.launchEnvironment["BERRRY_TEST_RUN"] = "wine"
-        app.launchEnvironment["BERRRY_BUNDLED_WIDGETS"] = "1"
+        // Widgets from the workdir checkout, as a normal launch: a remote
+        // agent edits JS there (afcclient) and the session should run it.
+        // TEST_RUNNER_HOLD_BUNDLED=1 takes the app's bundled copy instead.
+        if env["HOLD_BUNDLED"] == "1" { app.launchEnvironment["BERRRY_BUNDLED_WIDGETS"] = "1" }
         app.launchEnvironment["BERRRY_TEST_OPEN"] = id.isEmpty ? "berrry://app.wine@full" : "berrry://app.wine@full?app=\(id)\(extra)"
         app.launch()
         let deadline = Date().addingTimeInterval(Double(env["HOLD_SECONDS"] ?? "600") ?? 600)
