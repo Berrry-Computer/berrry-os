@@ -13,5 +13,8 @@
   "recipe": "Plain WordPress homepage; events + TicketWeb links in HTML.",
   "genre": "indie/pop",
   "active": true,
-  "notes": ""
+  "notes": "",
+  "lat": 37.7696864,
+  "lon": -122.4203028,
+  "geo_verified": true
 }

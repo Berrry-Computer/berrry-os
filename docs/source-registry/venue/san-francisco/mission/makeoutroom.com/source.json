@@ -8,11 +8,14 @@
   "url": "http://www.makeoutroom.com/",
   "access": "js-api",
   "backend": {
-    "kind": "eventbrite",
-    "id": "40279596193"
+    "kind": "weebly-blog",
+    "url": "https://www.makeoutroom.com/"
   },
   "recipe": "Own site fails TLS to bots; ticketed shows via Eventbrite org 40279596193. Free DJ nights not listed there.",
   "genre": "indie/garage/soul+DJ",
   "active": true,
-  "notes": "Call 415-647-2888 for bar nights."
+  "notes": "Call 415-647-2888 for bar nights. Own site is a Weebly blog, one post per night with several acts; weebly-blog handler. The Eventbrite organizer feed misses the free nights (Tuesday jazz).",
+  "lat": 37.7551690,
+  "lon": -122.4195356,
+  "geo_verified": true
 }

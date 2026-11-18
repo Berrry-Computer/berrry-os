@@ -6,8 +6,25 @@
   "hood": "mission",
   "address": "2099 Folsom St",
   "url": "https://ritespotcafe.net",
-  "access": "direct",
+  "access": "js-api",
   "genre": "jazz / piano / singer-songwriter",
   "active": true,
-  "notes": "Old dinner/drinks dive with nightly FREE live music (~9pm, $8/person min during shows). Old PHP site with per-month calendar pages (e.g. /April2026); 403s bots on WebFetch but is live."
+  "notes": "Old dinner/drinks dive with nightly FREE live music (~9pm, $8/person min during shows). Old PHP site with per-month calendar pages (e.g. /April2026); 403s bots on WebFetch but is live. Month pages /{Month}{YYYY}.html list <li><div class=priceTag>17th Tue</div><div class=largeMargin>act</div>; parsed by html-list (monthUrl + dayOfMonth).",
+  "backend": {
+    "kind": "html-list",
+    "monthUrl": "https://www.ritespotcafe.net/{Month}{YYYY}.html",
+    "headers": {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"
+    },
+    "parser": {
+      "item": "li",
+      "act": ".largeMargin",
+      "date": ".priceTag",
+      "dayOfMonth": true,
+      "defaultStart": 21
+    }
+  },
+  "lat": 37.7638277,
+  "lon": -122.4150115,
+  "geo_verified": true
 }

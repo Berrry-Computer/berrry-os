@@ -87,7 +87,7 @@ async function getPage(host, url, headers, maxAgeMs = 86400000) {
   const safe = String(host).replace(/[^a-z0-9.-]/gi, "_");
   const hp = path.join(PAGES, safe + ".html"), mp = path.join(PAGES, safe + ".json");
   if (fs.existsSync(hp) && fs.existsSync(mp)) {
-    try { const m = JSON.parse(fs.readFileSync(mp, "utf8")); if (Date.now() - Date.parse(m.fetched) < maxAgeMs) return { text: fs.readFileSync(hp, "utf8"), status: m.status, cached: true }; } catch {}
+    try { const m = JSON.parse(fs.readFileSync(mp, "utf8")); if (m.url === url && Date.now() - Date.parse(m.fetched) < maxAgeMs) return { text: fs.readFileSync(hp, "utf8"), status: m.status, cached: true }; } catch {}
   }
   const r = await get(url, headers || {});
   if (r.text || r.status) { fs.writeFileSync(hp, r.text || ""); fs.writeFileSync(mp, JSON.stringify({ url, status: r.status, fetched: new Date().toISOString() }) + "\n"); }
@@ -191,12 +191,19 @@ function fieldFromBlock(block, sel) {
 async function hHtmlList(entry, month) {
   const b = entry.backend || {}, pr = b.parser || {};
   if (!pr.item || !pr.act || !pr.date) return null;
-  const r = await getPage(entry.host, entry.url, b.headers);
+  // Per-month calendar pages (Rite Spot: /November2026.html): backend.monthUrl takes
+  // {Month} (full name), {Mon}, {YYYY}, {MM} for the target month.
+  const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const mName = MONTH_NAMES[Number(month.slice(5, 7)) - 1];
+  const url = b.monthUrl ? b.monthUrl.replace(/\{Month\}/g, mName).replace(/\{Mon\}/g, mName.slice(0, 3)).replace(/\{YYYY\}/g, month.slice(0, 4)).replace(/\{MM\}/g, month.slice(5, 7)) : entry.url;
+  const r = await getPage(entry.host, url, b.headers);
   if (!r.text) return null;
   const out = [];
   for (const blk of selectBlocks(r.text, pr.item)) {
     const dRaw = fieldFromBlock(blk, pr.date);
     let date = normDate(dRaw);
+    // Month page listing only the day ("17th Tue"): parser.dayOfMonth resolves it in the target month.
+    if (!date && dRaw && pr.dayOfMonth) { const d = String(dRaw).match(/^\s*(\d{1,2})(?:st|nd|rd|th)?\b/i); if (d) date = `${month}-${("0" + d[1]).slice(-2)}`; }
     // Yearless date ("Wed, Jul 8") — infer the year from the target month.
     if (!date && dRaw) { const m2 = String(dRaw).match(/([A-Za-z]{3,9})\s+(\d{1,2})/); if (m2) { const mo = MONTHS[m2[1].slice(0, 3).toLowerCase()]; if (mo) date = `${month.slice(0, 4)}-${mo}-${("0" + m2[2]).slice(-2)}`; } }
     if (!date || !date.startsWith(month)) continue;
@@ -207,7 +214,7 @@ async function hHtmlList(entry, month) {
     if (start == null && pr.defaultStart != null) start = pr.defaultStart;
     const ev = { date, act: String(act).trim().slice(0, 120), genre: pr.genre ? (fieldFromBlock(blk, pr.genre) || "") : "",
       start, end: pr.end ? parseTime(fieldFromBlock(blk, pr.end)) : null,
-      url: pr.url ? fieldFromBlock(blk, pr.url) : entry.url };
+      url: pr.url ? fieldFromBlock(blk, pr.url) : url };
     if (ev.doors == null && pr.defaultDoors != null) ev.doors = pr.defaultDoors;
     for (const k of ["doors", "price", "age", "desc", "note"]) {
       if (pr[k]) {
@@ -216,6 +223,41 @@ async function hHtmlList(entry, month) {
       }
     }
     out.push(ev);
+  }
+  return out;
+}
+
+// Weebly blog-as-calendar (Make-Out Room): one post per night titled "Tuesday,
+// November 17", each .paragraph in the body one act (name in the first <strong>).
+// Titles get typos ("Tuesday, November 18" for Tue the 17th): when the weekday
+// disagrees with the date, snap to the nearest date with that weekday (±3 days).
+const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+async function hWeeblyBlog(entry, month) {
+  const b = entry.backend || {};
+  const r = await getPage(entry.host, b.url || entry.url, b.headers || BROWSER);
+  if (!r.text) return null;
+  const out = [];
+  for (const blk of selectBlocks(r.text, ".blog-post")) {
+    const title = stripTags(fieldFromBlock(blk, ".blog-title-link") || "");
+    const m = title.match(/([A-Za-z]+),?\s+([A-Za-z]{3,9})\s+(\d{1,2})/); if (!m) continue;
+    const mo = MONTHS[m[2].slice(0, 3).toLowerCase()]; if (!mo) continue;
+    let yr = Number(month.slice(0, 4)); if (month.slice(5, 7) === "12" && mo === "01") yr++; else if (month.slice(5, 7) === "01" && mo === "12") yr--;
+    const d = new Date(Date.UTC(yr, Number(mo) - 1, Number(m[3])));
+    const want = WEEKDAYS.indexOf(m[1].toLowerCase());
+    if (want >= 0 && want !== d.getUTCDay()) { let diff = (want - d.getUTCDay() + 7) % 7; if (diff > 3) diff -= 7; d.setUTCDate(d.getUTCDate() + diff); }
+    const date = d.toISOString().slice(0, 10);
+    if (!date.startsWith(month)) continue;
+    const href = (blk.match(/class="blog-title-link[^"]*"\s+href="([^"]+)"/) || [])[1];
+    const url = href ? (href.startsWith("//") ? "https:" + href : href) : entry.url;
+    for (const para of blk.match(/<div class="paragraph"[\s\S]*?<\/div>/g) || []) {
+      const act = decodeEntities(stripTags((para.match(/<strong>([\s\S]*?)<\/strong>/i) || [])[1] || "")).replace(/[~\s]+$/, "");
+      if (!act || act.length < 3) continue;
+      const txt = stripTags(para);
+      const show = txt.match(/(\d{1,2}(?::\d{2})?\s*[ap]m)\s*show/i), doors = txt.match(/(\d{1,2}(?::\d{2})?\s*[ap]m)\s*doors/i);
+      const price = /\b(free|no cover)\b/i.test(txt) ? "Free" : ((txt.match(/\$\d+(?:\.\d\d)?/) || [])[0] || "");
+      out.push({ date, act: act.slice(0, 120), genre: "", start: parseTime(show ? show[1] : txt), end: null,
+        ...(doors ? { doors: parseTime(doors[1]) } : {}), price, desc: decodeEntities(txt).slice(0, 300), url });
+    }
   }
   return out;
 }
@@ -1546,7 +1588,7 @@ const HANDLERS = {
   "simple-events-calendar": hSimpleEventsCalendar,
   "tupelo-calendar": hTupeloCalendar,
   "cornerstone-webflow": hCornerstoneWebflow,
-  "html-list": hHtmlList, "json-map": hJsonMap,   // semi-universal, selector-configured
+  "html-list": hHtmlList, "json-map": hJsonMap, "weebly-blog": hWeeblyBlog,   // semi-universal, selector-configured
   etix: hEtix, seetickets: hSeetickets, ticketweb: hTicketweb,
   wix: hWix, "wix-events": hWix,
   axs: hAxs, aeg: hAxs,
