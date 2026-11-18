@@ -677,12 +677,10 @@ function mapLayout(ctx, env, hdrY) {
 // (s.cx, s.cy), its top edge at `top`. Pin tap zones go to `zones` as
 // [x, y, w, h, id] in the same coordinates. Returns tiles still missing.
 function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones) {
-  // Map labels keep clear of the curated pins drawn over them below.
-  var pinBoxes = [];
-  for (var pb = 0; _pins && pb < _pins.length; pb++) {
-    var pq = toScreen(_pins[pb].lat, _pins[pb].lon, s.cx, s.cy, s.zoom, w, h);
-    pinBoxes.push({ x: pq.x - 12, y: pq.y + top - 24, w: 24, h: 28 });
-  }
+  // Curated pins outrank base-map text (as in Google Maps): place every pin
+  // marker and label first, then the tile labels skip whatever they would hit.
+  var pinLayout = layoutPins(ctx, s, w, h, top, labelBottom);
+  var pinBoxes = pinLayout.boxes.slice();
   var missing = drawTiles(ctx, env, s, w, h, top, labelBottom, pinBoxes);
 
   if (_gps.valid) {
@@ -710,31 +708,16 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones) {
   }
 
   // Curated food pins (labeled, on top of map data)
-  if (_pins && _pins.length) {
-    var labelBoxes = [];
-    var orderedPins = _pins.slice().sort(function(a, b) {
-      return (b.star ? 1 : 0) - (a.star ? 1 : 0);
-    });
-    // Markers first, each reserved as an obstacle, so no label is later
-    // printed under (or over) a neighbouring pin.
-    var placed = [];
-    for (var pi = 0; pi < orderedPins.length; pi++) {
-      var pin = orderedPins[pi];
-      var pp = toScreen(pin.lat, pin.lon, s.cx, s.cy, s.zoom, w, h);
-      if (pp.x < -30 || pp.x > w + 30 || pp.y < -20 || pp.y > h + 20) continue;
-      var py = pp.y + top;
-      drawPinMarker(ctx, pp.x, py);
-      labelBoxes.push({ x: pp.x - 8, y: py - 20, w: 16, h: 22 });
-      placed.push({ pin: pin, x: pp.x, y: py });
-    }
-    for (var pl = 0; pl < placed.length; pl++) {
-      var pd = placed[pl];
-      var lblRect = drawPinLabel(ctx, pd.x, pd.y, pd.pin, w, labelBoxes, labelBottom);
-      // Whole marker AND label are tappable -> open the venue detail page.
-      var pinId = 'pin#' + pd.pin.name;
-      zones.push([pd.x - 22, pd.y - 34, 44, 48, pinId]);
-      if (lblRect) zones.push([lblRect.x - 2, lblRect.y - 2, lblRect.w + 4, lblRect.h + 4, pinId]);
-    }
+  for (var pm = 0; pm < pinLayout.placed.length; pm++) {
+    drawPinMarker(ctx, pinLayout.placed[pm].x, pinLayout.placed[pm].y);
+  }
+  for (var pl = 0; pl < pinLayout.placed.length; pl++) {
+    var pd = pinLayout.placed[pl];
+    if (pd.label) paintPinLabel(ctx, pd.label);
+    // Whole marker AND label are tappable -> open the venue detail page.
+    var pinId = 'pin#' + pd.pin.name;
+    zones.push([pd.x - 22, pd.y - 34, 44, 48, pinId]);
+    if (pd.label) zones.push([pd.label.x - 2, pd.label.y - 2, pd.label.w + 4, pd.label.h + 4, pinId]);
   }
   return missing;
 }
@@ -830,9 +813,31 @@ function drawPinMarker(ctx, x, y) {
   ctx.fillCircle(x, cy, 3);
 }
 
-// White-plated label for the pin whose tip is (x, y). Starred pins get first
-// claim on label space; a crowded pin drops its detail line before its name.
-function drawPinLabel(ctx, x, y, pin, W, labelBoxes, labelBottom) {
+// Screen positions of the on-screen pins, marker boxes reserved first so no
+// label lands on a neighbouring pin, then labels (starred pins first).
+function layoutPins(ctx, s, w, h, top, labelBottom) {
+  var out = { placed: [], boxes: [] };
+  if (!_pins || !_pins.length) return out;
+  var ordered = _pins.slice().sort(function(a, b) {
+    return (b.star ? 1 : 0) - (a.star ? 1 : 0);
+  });
+  for (var i = 0; i < ordered.length; i++) {
+    var pp = toScreen(ordered[i].lat, ordered[i].lon, s.cx, s.cy, s.zoom, w, h);
+    if (pp.x < -30 || pp.x > w + 30 || pp.y < -20 || pp.y > h + 20) continue;
+    var py = pp.y + top;
+    out.boxes.push({ x: pp.x - 8, y: py - 20, w: 16, h: 22 });
+    out.placed.push({ pin: ordered[i], x: pp.x, y: py, label: null });
+  }
+  for (var j = 0; j < out.placed.length; j++) {
+    var pd = out.placed[j];
+    pd.label = layoutPinLabel(ctx, pd.x, pd.y, pd.pin, w, out.boxes, labelBottom);
+  }
+  return out;
+}
+
+// Label box for the pin whose tip is (x, y), pushed onto labelBoxes, or null.
+// A crowded pin drops its detail line before its name.
+function layoutPinLabel(ctx, x, y, pin, W, labelBoxes, labelBottom) {
   var r = 7, cy = y - 12;
   ctx.setFont(FONT.small);
   var name = pin.name || '';
@@ -849,39 +854,26 @@ function drawPinLabel(ctx, x, y, pin, W, labelBoxes, labelBottom) {
     width: Math.max(nameM.width, detailM.width),
     height: detailLine ? lineH * 2 : lineH
   };
-  var rect = pickLabelRect(x, cy, r, tm, W, labelBoxes || [], labelBottom || 720);
+  var rect = pickLabelRect(x, cy, r, tm, W, labelBoxes, labelBottom || 720);
   if (!rect && detailLine) {
     detailLine = '';
     tm = { width: nameM.width, height: lineH };
-    rect = pickLabelRect(x, cy, r, tm, W, labelBoxes || [], labelBottom || 720);
+    rect = pickLabelRect(x, cy, r, tm, W, labelBoxes, labelBottom || 720);
   }
-  if (!rect && !pin.star) return null;
-  if (!rect) {
-    // A starred pin gets to fall back to a forced position -- but only if that
-    // position is still free. Forcing it unconditionally is what turned a
-    // cluster of starred venues into a stack of labels printed through each
-    // other; unreadable is worse than absent, and the pin itself still marks
-    // the spot (tapping it opens the venue).
-    rect = {
-      x: Math.max(2, Math.min(W - tm.width - 10, x + r + 4)),
-      y: Math.min(labelBottom - tm.height - 8, cy - Math.floor(tm.height / 2) - 2),
-      w: tm.width + 8,
-      h: tm.height + 8
-    };
-    if (!rectIsFree(rect, labelBoxes || [])) return null;
-  }
-  if (labelBoxes) labelBoxes.push(rect);
+  if (!rect) return null;
+  labelBoxes.push(rect);
+  return { x: rect.x, y: rect.y, w: rect.w, h: rect.h, name: nameLine, detail: detailLine, star: !!pin.star };
+}
 
-  var lx = rect.x + 3;
-  var ly = rect.y + 2;
+function paintPinLabel(ctx, L) {
+  var lineH = mapLineH(FONT.small);
   ctx.setColor('#FFFFFF');
-  ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+  ctx.fillRect(L.x, L.y, L.w, L.h);
   ctx.setColor('#000000');
-  ctx.setFont(FONT.small, pin.star ? 'bold' : undefined);
-  ctx.fillText(nameLine, lx, ly);
+  ctx.setFont(FONT.small, L.star ? 'bold' : undefined);
+  ctx.fillText(L.name, L.x + 3, L.y + 2);
   ctx.setFont(FONT.small);
-  if (detailLine) ctx.fillText(detailLine, lx, ly + lineH);
-  return rect; // label box, for a whole-label tap zone
+  if (L.detail) ctx.fillText(L.detail, L.x + 3, L.y + 2 + lineH);
 }
 
 // Open the venue-detail modal for a tapped pin: stash the pin in cacheShared
