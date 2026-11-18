@@ -1356,6 +1356,37 @@ Not done:
   close from a tap on its close box or from Escape in the XCUITest. On the
   host the test closes it by posting `IDCANCEL`.
 
+## Remote control (`vibe-data wine`)
+
+A Mac-side agent can see and drive the running program without a human:
+`data/providers/wine/index.js` behind the `claude_bridge` (`scripts/vibe-data`;
+`--ios` over afcclient for the iPad, `--adb` for an Android phone, plain on the
+phone itself; transport in `docs/ios-berrry-os.md`, "Remote control"). It
+`require`s the wine app's own module, so it acts on the guest the screen runs,
+through the same calls `dev/winetest@full` uses (`guest.key`, `typeChar`,
+`pointerDown/Move/Up`, `wheel`). Coordinates are guest pixels.
+
+```sh
+vibe-data --ios wine open   --app quake3_demo --stats 1  # push app.wine@full with those params
+vibe-data --ios wine status   # id, alive/exited/fatal, title, windows, screen, view,
+                              # mouse, fps, stat (wine_stat:... gps=), gps (gl=gpu/sw), perf line
+vibe-data --ios wine key    --key Down                 # tap (down, up 100 ms later; --holdMs)
+vibe-data --ios wine key    --key Enter --action down  # down | up; --vk 0x0D; --alt true
+vibe-data --ios wine key    --text "idkfa"             # one tapped key per character
+vibe-data --ios wine mouse  --x 320 --y 240 --action click   # move|click|down|up|wheel; --button right
+vibe-data --ios wine mouse  --dx 40 --dy 0             # relative move from the guest's cursor
+vibe-data --ios wine shot   --pull /tmp/shots          # PNG of what the app shows (--area view);
+                              # --area screen|window, --format ppm, --path wine/shots/x.png
+```
+
+With no program running every method answers `{"running": false, ...}` (the
+last boot error and note included). A tap's release and each typed
+character after the first go through the app's `_test.later` queue, run from
+its render: they land only while the wine screen is drawing. `shot` copies
+the last composed frame (`guest.frame`, GPU stream and Glide frames included)
+into a stored-deflate PNG (no zlib in the engine) under the data dir, and
+`--pull DIR` copies it to the Mac.
+
 ## What works
 
 Mac host runner (`render-wine.sh`, `--hit-seq` taps) and the iPad Air 5

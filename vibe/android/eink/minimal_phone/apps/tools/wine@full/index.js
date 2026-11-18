@@ -412,6 +412,7 @@ function stop(env) {
   if (guest) Pad.tick(guest, Pad.DEFAULT, null, null);
   Pad.reset();
   Mouse.reset();
+  later = [];
   if (guest) { try { guest.destroy(); } catch (e) { /* already gone */ } }
   guest = null;
   guestExe = null;
@@ -1137,6 +1138,18 @@ function drawFrame(ctx, env, v, surface, frame) {
   }
 }
 
+// Remote actions due now (_test.later): run before the slice, so a release
+// lands at least one slice after its press. Dropped with the program.
+var later = [];
+function runLater(env) {
+  if (!later.length) return;
+  var now = Date.now(), due = later.filter(function (l) { return l.at <= now; });
+  later = later.filter(function (l) { return l.at > now; });
+  for (var i = 0; i < due.length; i++) {
+    try { due[i].fn(guest); } catch (e) { env.log('[wine] remote: ' + e); }
+  }
+}
+
 function runGuest(env) {
   var ink = isInk(env);
   // VSYNC: leave room for compose + present inside a 30 Hz tick (iOS display
@@ -1300,9 +1313,13 @@ module.exports = {
 
   destroy(env) { stop(env); },
 
-  // For dev/winetest@full, which drives this module with synthetic events.
+  // For dev/winetest@full, which drives this module with synthetic events,
+  // and data/providers/wine (the vibe-data remote: exe/error, and later()
+  // for a key or button released a while after the press).
   _test: { guest: function () { return guest; }, ui: ui, layout: layout, icon: icon, windowTitle: windowTitle,
-    forgetIcon: function (id) { delete icons[id]; delete shadowedIcons[id]; } },
+    forgetIcon: function (id) { delete icons[id]; delete shadowedIcons[id]; },
+    exe: function () { return guestExe; }, error: function () { return guestErr; },
+    later: function (ms, fn) { later.push({ at: Date.now() + (ms | 0), fn: fn }); } },
 
   onInput(events, env) {
     if (!env.wine) return false;
@@ -1389,6 +1406,7 @@ module.exports = {
     function mk(ph, leave) { if (prof) prof.mark(ph, leave); }
     if (guest) {
       if (guest.service) guest.service();
+      runLater(env);
       mk(PH.TICK, 0);
       // Keys the pad holds, repeats or lets go reach the guest before its slice.
       Pad.tick(guest, padSpec() || Pad.DEFAULT, band, band ? padFingers(env, band) : null);

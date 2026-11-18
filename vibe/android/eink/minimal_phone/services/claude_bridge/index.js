@@ -9,6 +9,9 @@
 //   { reqId, provider, method, args? }
 // Reply JSON (we write to /sdcard/berry-os/vibe/claude-reply.json):
 //   { reqId, ok, data, error, ts }
+// A host that cannot write there names its own reply path in q._reply
+// (iOS: Runtime.m bridge_poll reads Documents/data/claude-query.json and
+// sets _reply to 'claude-reply.json', i.e. Documents/data/claude-reply.json).
 //
 // Add a new provider by dropping it under data/providers/<name>/index.js
 // and adding a line below. Providers are require()'d lazily.
@@ -31,7 +34,8 @@ var providers = {
   audio:    'audio',
   venues:   'venues',
   clipboard: 'clipboard',
-  food:     'food'
+  food:     'food',
+  wine:     'wine'
 };
 
 // No local cache — require() at the bridge level already memoizes, and
@@ -50,7 +54,7 @@ function load(name, env) {
   }
 }
 
-function reply(env, reqId, data, error) {
+function reply(env, reqId, data, error, path) {
   var payload = {
     reqId: reqId || null,
     ok: !error,
@@ -58,7 +62,7 @@ function reply(env, reqId, data, error) {
     error: error || null,
     ts: Date.now()
   };
-  env.fs.write(REPLY_PATH, JSON.stringify(payload));
+  env.fs.write(path || REPLY_PATH, JSON.stringify(payload));
 }
 
 function handle(env, q) {
@@ -67,30 +71,31 @@ function handle(env, q) {
     return;
   }
   var reqId = q.reqId || ('r' + Date.now());
+  var to = typeof q._reply === 'string' ? q._reply : null;
 
   if (!q.provider || !q.method) {
-    reply(env, reqId, null, 'missing provider or method');
+    reply(env, reqId, null, 'missing provider or method', to);
     return;
   }
 
   var p = load(q.provider, env);
   if (!p) {
-    reply(env, reqId, null, 'unknown provider: ' + q.provider);
+    reply(env, reqId, null, 'unknown provider: ' + q.provider, to);
     return;
   }
   if (typeof p[q.method] !== 'function') {
     reply(env, reqId, null,
-      'unknown method: ' + q.provider + '.' + q.method);
+      'unknown method: ' + q.provider + '.' + q.method, to);
     return;
   }
 
   env.log('claude_bridge: ' + q.provider + '.' + q.method + ' reqId=' + reqId);
   try {
     Promise.resolve(p[q.method](env, q.args || {}))
-      .then(function(data) { reply(env, reqId, data, null); },
-            function(err)  { reply(env, reqId, null, String(err)); });
+      .then(function(data) { reply(env, reqId, data, null, to); },
+            function(err)  { reply(env, reqId, null, String(err), to); });
   } catch (e) {
-    reply(env, reqId, null, 'throw: ' + e);
+    reply(env, reqId, null, 'throw: ' + e, to);
   }
 }
 

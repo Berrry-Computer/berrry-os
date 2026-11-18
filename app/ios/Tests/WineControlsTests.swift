@@ -600,6 +600,31 @@ final class WineControlsTests: XCTestCase {
         XCTAssertTrue(app.buttons["wine_start"].exists || app.otherElements.count > 0)
     }
 
+    // Not a check: opens a wine program and keeps the app up for a Mac-side
+    // agent to drive it over the vibe-data bridge (scripts/vibe-data --ios
+    // wine status|key|mouse|shot; docs/ios-berrry-os.md, "Remote control").
+    // TEST_RUNNER_HOLD_APP: catalog id (default: the desktop),
+    // TEST_RUNNER_HOLD_EXTRA: more link params ("&stats=1"),
+    // TEST_RUNNER_HOLD_SECONDS: how long (default 600). The app is
+    // terminated when the test ends.
+    func testHoldOpenForRemote() {
+        let env = ProcessInfo.processInfo.environment
+        let id = env["HOLD_APP"] ?? ""
+        let extra = env["HOLD_EXTRA"] ?? "&stats=1"
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = "wine"
+        app.launchEnvironment["BERRRY_BUNDLED_WIDGETS"] = "1"
+        app.launchEnvironment["BERRRY_TEST_OPEN"] = id.isEmpty ? "berrry://app.wine@full" : "berrry://app.wine@full?app=\(id)\(extra)"
+        app.launch()
+        let deadline = Date().addingTimeInterval(Double(env["HOLD_SECONDS"] ?? "600") ?? 600)
+        while Date() < deadline {
+            // A program not fetched yet asks first.
+            if app.buttons["wine_dlg_go"].exists { app.buttons["wine_dlg_go"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+            Thread.sleep(forTimeInterval: 5)
+        }
+        attach("hold end")
+    }
+
     // GPU stream v2 (engine/wine/gps/ on LayerGL's ES3 thread): Glide and
     // OpenGL programs draw on the GPU. Each must keep presenting with no
     // executor error (the stat zone's gps=<presents/s>/<draws per present>/

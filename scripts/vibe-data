@@ -3,8 +3,10 @@
 // Node port of the former Python script: same flags, same request/reply file
 // protocol, same exit codes. node: builtins only. On-device run it as
 // `node scripts/vibe-data ...` (Android has no /usr/bin/env for the shebang).
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const DOC = `
@@ -16,12 +18,27 @@ Usage:
   vibe-data location get --src fused
   vibe-data contacts list --search alice --limit 20
   vibe-data --raw '{"provider":"location","method":"get"}'
+  vibe-data --ios wine status                 # the iPad, from the Mac (afcclient)
+  vibe-data --adb wine shot --pull /tmp/shots # an Android phone, from the Mac
 
 Options:
+  --ios          Talk to the Berrry iOS app over USB with afcclient: the query
+                 goes to its Documents/data/claude-query.json, the reply comes
+                 from Documents/data/claude-reply.json (Runtime.m bridge_poll).
+                 Device: --udid, else $BERRRY_IOS_UDID, else the only one.
+  --adb          Talk to the Android app from a dev machine with adb (honours
+                 $ANDROID_SERIAL; --udid picks a serial): same files under
+                 /sdcard/berry-os/vibe as on the phone.
+  --udid ID      Device for --ios / --adb.
+  --pull DIR     When the reply's data has a "path" (a data-dir relative file,
+                 e.g. wine shot), copy that file into DIR and print its local
+                 path as data.localPath.
+  Without --ios/--adb the files are read and written directly (on-device).
+
   --key val      Args passed through to the provider as args.key = val.
                  Values that look like ints / floats are coerced.
   --raw JSON     Send a raw query payload (bypasses --key parsing).
-  --timeout SEC  How long to wait for a reply (default 5).
+  --timeout SEC  How long to wait for a reply (default 5; 30 with --ios/--adb).
   --watch SEC    Repeat every SEC seconds.
   --json         Emit the full reply envelope as JSON.
   --quiet        Suppress the wait spinner.
@@ -161,9 +178,10 @@ function parseKvArgs(extra) {
 const OPTS = {
   '--raw': 'str', '--timeout': 'float', '--watch': 'float',
   '--json': 'flag', '--quiet': 'flag', '--help': 'flag',
+  '--ios': 'flag', '--adb': 'flag', '--udid': 'str', '--pull': 'str',
 };
 const USAGE = `usage: vibe-data [--raw RAW] [--timeout TIMEOUT] [--watch WATCH] [--json]
-                 [--quiet] [--help]
+                 [--quiet] [--help] [--ios | --adb] [--udid ID] [--pull DIR]
                  [provider] [method] ...`;
 
 function usageError(msg) {
@@ -194,8 +212,9 @@ function looksPositional(tok) {
 }
 
 function parseArgs(argv) {
-  const a = { provider: null, method: null, raw: null, timeout: 5.0, watch: 0.0,
-              json: false, quiet: false, help: false, extra: [] };
+  const a = { provider: null, method: null, raw: null, timeout: null, watch: 0.0,
+              json: false, quiet: false, help: false, ios: false, adb: false, udid: null,
+              pull: null, extra: [] };
   const unknown = [];
   let i = 0;
   let pos = null; // index where positionals start
@@ -250,12 +269,18 @@ function parseArgs(argv) {
     a.extra = rest.slice(j);
   }
   if (unknown.length) throw usageError(`unrecognized arguments: ${unknown.join(' ')}`);
+  if (a.ios && a.adb) throw usageError('argument --ios: not allowed with argument --adb');
+  if (a.timeout === null) a.timeout = a.ios || a.adb ? 30.0 : 5.0;
   return a;
 }
 
 // ---- lock + files ---------------------------------------------------------
 
+// The lock lives next to the files it guards; for a remote device, on this
+// machine (one per device).
+let lockDir = LOCK_DIR;
 async function acquireLock(timeout) {
+  const LOCK_DIR = lockDir, OWNER_PATH = path.join(lockDir, 'owner.json');
   // Serialize access to the bridge's single query/reply files.
   const deadline = now() + timeout;
   while (now() < deadline) {
@@ -284,16 +309,124 @@ async function acquireLock(timeout) {
 
 let lockHeld = false;
 function releaseLock() {
+  const LOCK_DIR = lockDir, OWNER_PATH = path.join(lockDir, 'owner.json');
   lockHeld = false;
   try { fs.unlinkSync(OWNER_PATH); } catch {}
   try { fs.rmdirSync(LOCK_DIR); } catch {}
 }
 
+// ---- transports -------------------------------------------------------------
+// local: this filesystem (on-device). ios: afcclient into the app container
+// (each call ~1 s over USB). adb: adb push/shell/pull from a dev machine.
+// All three write the query under a temp name and rename it into place, so
+// the app's poll never reads half a file.
+const IOS_APP = 'com.berrry.os';
+const IOS_DATA = '/Documents/data';
+const ADB_ROOT = VIBE_ROOT;
+
+function run(cmd, argv) {
+  return execFileSync(cmd, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 });
+}
+
+function scratch(name) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vibe-data-'));
+  return { dir, file: path.join(dir, name), done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+function makeTransport(args) {
+  if (args.ios) {
+    const udid = args.udid || process.env.BERRRY_IOS_UDID || null;
+    const afc = (...cmd) => run('afcclient', [...(udid ? ['-u', udid] : []), '--container', IOS_APP, ...cmd]);
+    // afcclient exits 0 on a missing file: a get is judged by the local copy.
+    const get = (remote, local) => {
+      try { fs.unlinkSync(local); } catch {}
+      let err = '';
+      try { afc('get', remote, local); } catch (e) { err = String(e.stderr || e.message); }
+      if (fs.existsSync(local)) return true;
+      if (err && !/Not found/.test(err)) throw new Error(`afcclient get ${remote}: ${err.trim()}`);
+      return false;
+    };
+    return {
+      name: 'ios',
+      lockDir: path.join(os.tmpdir(), `vibe-data-ios-${udid || 'default'}.lock`),
+      pollSec: 0.3,
+      writeQuery(payload) {
+        const t = scratch('q.json');
+        try {
+          fs.writeFileSync(t.file, JSON.stringify(payload));
+          const tmp = `${IOS_DATA}/claude-query.json.${payload.reqId}.tmp`;
+          afc('put', t.file, tmp);
+          afc('mv', tmp, `${IOS_DATA}/claude-query.json`);
+        } finally { t.done(); }
+      },
+      readReply() {
+        const t = scratch('r.json');
+        try { return get(`${IOS_DATA}/claude-reply.json`, t.file) ? fs.readFileSync(t.file, 'utf8') : null; }
+        finally { t.done(); }
+      },
+      removeReply() { try { afc('rm', `${IOS_DATA}/claude-reply.json`); } catch {} },
+      pull(rel, dir) {
+        const local = path.join(dir, path.basename(rel));
+        fs.mkdirSync(dir, { recursive: true });
+        if (!get(`${IOS_DATA}/${rel}`, local)) throw new Error(`not on the device: ${IOS_DATA}/${rel}`);
+        return local;
+      },
+    };
+  }
+  if (args.adb) {
+    const serial = args.udid || null;
+    const adb = (...cmd) => run('adb', [...(serial ? ['-s', serial] : []), ...cmd]);
+    return {
+      name: 'adb',
+      lockDir: path.join(os.tmpdir(), `vibe-data-adb-${serial || process.env.ANDROID_SERIAL || 'default'}.lock`),
+      pollSec: 0.2,
+      writeQuery(payload) {
+        const t = scratch('q.json');
+        try {
+          fs.writeFileSync(t.file, JSON.stringify(payload));
+          const tmp = `${ADB_ROOT}/claude-query.json.${payload.reqId}.tmp`;
+          adb('push', t.file, tmp);
+          adb('shell', `mv '${tmp}' '${ADB_ROOT}/claude-query.json'`);
+        } finally { t.done(); }
+      },
+      readReply() {
+        const out = adb('shell', `cat '${ADB_ROOT}/claude-reply.json' 2>/dev/null; true`);
+        return out.trim() ? out : null;
+      },
+      removeReply() { try { adb('shell', `rm -f '${ADB_ROOT}/claude-reply.json'`); } catch {} },
+      pull(rel, dir) {
+        const local = path.join(dir, path.basename(rel));
+        fs.mkdirSync(dir, { recursive: true });
+        adb('pull', `${ADB_ROOT}/data/${rel}`, local);
+        return local;
+      },
+    };
+  }
+  return {
+    name: 'local',
+    lockDir: LOCK_DIR,
+    pollSec: 0.1,
+    writeQuery(payload) {
+      const tmp = `${QUERY_PATH}.${payload.reqId}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(payload));
+      fs.renameSync(tmp, QUERY_PATH);
+    },
+    readReply() { return fs.existsSync(REPLY_PATH) ? fs.readFileSync(REPLY_PATH, 'utf8') : null; },
+    removeReply() { try { fs.unlinkSync(REPLY_PATH); } catch {} },
+    pull(rel, dir) {
+      const local = path.join(dir, path.basename(rel));
+      fs.mkdirSync(dir, { recursive: true });
+      fs.copyFileSync(path.join(VIBE_ROOT, 'data', rel), local);
+      return local;
+    },
+  };
+}
+
+let transport = null;
+
 function writeQuery(payload) {
-  const reqId = payload.reqId || randomUUID();
-  const tmp = `${QUERY_PATH}.${reqId}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(payload));
-  fs.renameSync(tmp, QUERY_PATH);
+  payload.reqId = payload.reqId || randomUUID();
+  transport.writeQuery(payload);
 }
 
 async function waitReply(reqId, timeout, quiet) {
@@ -303,23 +436,24 @@ async function waitReply(reqId, timeout, quiet) {
   const tty = !quiet && process.stderr.isTTY;
   let spi = 0;
   while (now() < deadline) {
-    if (fs.existsSync(REPLY_PATH)) {
+    const text = transport.readReply();
+    if (text !== null) {
       let payload;
       try {
-        payload = JSON.parse(fs.readFileSync(REPLY_PATH, 'utf8'));
+        payload = JSON.parse(text);
       } catch {
         await sleep(0.05);
         continue;
       }
       if (payload && payload.reqId === reqId) {
-        try { fs.unlinkSync(REPLY_PATH); } catch {}
+        transport.removeReply();
         if (tty) process.stderr.write('\r \r');
         return payload;
       }
     }
     if (tty) process.stderr.write(`\r${spin[spi % 4]} waiting…`);
     spi += 1;
-    await sleep(0.1);
+    await sleep(transport.pollSec);
   }
   if (tty) process.stderr.write('\r \r');
   return null;
@@ -350,11 +484,16 @@ async function oneShot(args) {
       errln('usage: vibe-data <provider> <method> [--key val ...]');
       return 2;
     }
+    // --pull is a CLI option wherever it stands (it reads naturally after
+    // the method: `wine shot --pull /tmp`); no provider takes a `pull` arg.
+    const extra = args.extra.slice();
+    const pi = extra.indexOf('--pull');
+    if (pi >= 0 && pi + 1 < extra.length) { args.pull = args.pull || extra[pi + 1]; extra.splice(pi, 2); }
     queryBody = {
       reqId: randomUUID(),
       provider: args.provider,
       method: args.method,
-      args: parseKvArgs(args.extra),
+      args: parseKvArgs(extra),
     };
   }
 
@@ -373,6 +512,15 @@ async function oneShot(args) {
     }
   } finally {
     releaseLock();
+  }
+
+  if (args.pull && reply.ok && reply.data && typeof reply.data.path === 'string') {
+    try {
+      reply.data.localPath = transport.pull(reply.data.path, args.pull);
+    } catch (e) {
+      errln(`pull failed: ${e.message}`);
+      return 1;
+    }
   }
 
   if (args.json) {
@@ -400,6 +548,8 @@ async function main() {
     console.log(DOC);
     return 0;
   }
+  transport = makeTransport(args);
+  lockDir = transport.lockDir;
 
   let watching = false;
   // Ctrl-C: drop the bridge lock; a watch loop ends with 0, a one-shot dies

@@ -617,6 +617,7 @@ typedef struct {
     const char *fonts_dir; // Optional explicit directory for bundled fallback/mono faces.
     const char *state_path;
     int no_restore;
+    int no_route_save;          /* leave the saved route session as it is */
     const char *param_format;
     const char *input_hit;
     const char *input_hit_seq;

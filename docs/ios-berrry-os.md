@@ -1033,7 +1033,46 @@ lives in `Documents/data`, saved widget state and routes in `Documents/state`.
 File sharing exposes Documents through Finder / Files. App updates preserve it.
 
 The engine persists changes during rendering and at background/termination
-boundaries. No development endpoint or remote-control listener is exposed.
+boundaries. No network endpoint or remote-control listener is exposed; the
+only control channel is the file bridge below, reachable over USB by whoever
+can read the app's container.
+
+## Remote control (vibe-data over afcclient)
+
+The `vibe-data` bridge works on iOS as on Android, with files in the app's
+container instead of `/sdcard`: `Runtime.m` `bridge_poll` (JS thread, every
+tick, at most every 100 ms) picks up `Documents/data/claude-query.json`,
+unlinks it, starts `services/claude_bridge` if the current context has no
+subscriber (iOS runs no other services; a hot reload makes a new context, so
+it starts again), and dispatches `claude_query` with `_reply` set to
+`claude-reply.json`; the bridge writes the reply to
+`Documents/data/claude-reply.json` (env.fs writes land in `Documents/data`).
+From the Mac:
+
+```sh
+export BERRRY_IOS_UDID=00008103-0009313214D0801E
+node scripts/vibe-data --ios system info
+node scripts/vibe-data --ios wine status
+node scripts/vibe-data --ios wine key --key Down          # tap: released 100 ms later
+node scripts/vibe-data --ios wine shot --pull /tmp/shots  # -> data.localPath (PNG)
+```
+
+`--ios` puts the query under a temp name and `mv`s it into place (the poll
+never reads half a file), then `get`s the reply until its `reqId` matches and
+`rm`s it. Each afcclient call takes about a second, so a request is 3-5 s and
+the default `--timeout` is 30 s with `--ios`. `--adb` is the same over adb for
+an Android phone. The `wine` provider (`data/providers/wine`) is described in
+`docs/berrry-wine.md`, "Remote control".
+
+The app has to be running in the foreground. ios-deploy installs it but cannot
+start it without `--debug`, and this iPad (iOS 16) is not on `devicectl`, so
+a UI test brings it up and keeps it open: `WineControlsTests/testHoldOpenForRemote`
+with `TEST_RUNNER_HOLD_APP=<catalog id>` (empty: the desktop),
+`TEST_RUNNER_HOLD_EXTRA` (default `&stats=1`) and `TEST_RUNNER_HOLD_SECONDS`
+(default 600). It runs with `BERRRY_BUNDLED_WIDGETS=1`, so the bundled JS
+(rsync'd into `build/ios-resources/widgets/` before the build) is what runs; a
+normal launch runs `Documents/berry-os/vibe/android/eink/minimal_phone`
+instead, so copy changed widget JS there too.
 
 ## Validation
 

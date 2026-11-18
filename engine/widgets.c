@@ -899,7 +899,8 @@ static char *js_object_params_json(JSContext *ctx, JSValueConst obj) {
 
 int save_route_session(JSContext *ctx, JSValueConst env_obj, const Options *opts,
                               const char *active_spec, const RouteStack *route_stack) {
-    if (!opts || !opts->state_path || !*opts->state_path || !active_spec || !*active_spec) {
+    if (!opts || !opts->state_path || !*opts->state_path || !active_spec || !*active_spec ||
+        opts->no_route_save) {
         return 0;
     }
 

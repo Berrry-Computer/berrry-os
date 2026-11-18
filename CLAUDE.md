@@ -501,6 +501,8 @@ node scripts/vibe-data --raw '{"provider":"location","method":"get"}'
 
 Pipeline: the script writes `/sdcard/berry-os/vibe/claude-query.json` with `{reqId, provider, method, args}`. `host_android.c` polls for that file and emits a `claude_query` event. The `claude_bridge` service (`vibe/android/eink/minimal_phone/services/claude_bridge/index.js`) dispatches to a provider under `data/providers/<name>/index.js` and writes `/sdcard/berry-os/vibe/claude-reply.json`. The CLI polls for a matching `reqId`. Flags: `--timeout SEC`, `--watch SEC`, `--json`, `--quiet`.
 
+From the Mac: `--ios` runs it over afcclient against the iPad app (`Documents/data/claude-query.json` / `claude-reply.json`, polled by `Runtime.m` `bridge_poll`; `BERRRY_IOS_UDID` picks the device), `--adb` over adb against an Android phone; `--pull DIR` copies a reply's `data.path` file (e.g. `wine shot`) to the Mac. The `wine` provider drives the running wine program (status, key, mouse, shot, open): `docs/berrry-wine.md`, "Remote control"; iOS transport and how to bring the app up: `docs/ios-berrry-os.md`, "Remote control".
+
 Add a new provider by dropping `data/providers/<name>/index.js` (exporting methods as `(env, args) -> data | Promise<data>`) and adding an entry to the `providers` map in `services/claude_bridge/index.js`.
 
 ## Inline Widgets in the Terminal (ask-the-user loop)

@@ -305,6 +305,7 @@ static int repaint(void) {
 
 static int touch_impl(int phase, int x, int y);
 #define HOT_RELOAD_POLL_MS 1000
+static char *bridge_query_path;   // Documents/data/claude-query.json (bridge_poll)
 static JsTreeStamp hot_reload_stamp;
 static long long hot_reload_at; // 0: widgets are the bundled copy, no hot reload
 static void set_widget_root(char *root) {
@@ -340,7 +341,17 @@ static int start_impl(const char *resources, const char *documents, int width, i
     if (from_checkout) set_widget_root(checkout);
     else { free(checkout); set_widget_root(join_path(resources, "widgets")); }
     options.data_root_path = join_path(documents, "data");
+    free(bridge_query_path);
+    bridge_query_path = join_path(documents, "data/claude-query.json");
     options.state_path = join_path(documents, "state/home.json");
+#if DEBUG
+    // A UI test run named by a UUID keeps its own Documents (TestRuns/<id>);
+    // a named one ("wine": the installed programs are too big to copy) runs
+    // on the person's. It must not leave its last screen as theirs: the next
+    // normal launch reopened Hexen II after the GPU test.
+    const char *test_run = getenv("BERRRY_TEST_RUN");
+    if (test_run && strstr(documents, "/TestRuns/") == NULL) options.no_route_save = 1;
+#endif
     // Inter (UI face, + Inter-Bold.ttf for setFont(n, "bold")); the engine
     // falls back to fonts/default.ttf when it is missing.
     options.font_path = join_path(resources, "fonts/Inter-Regular.ttf");
@@ -408,6 +419,79 @@ static int resize_impl(int width, int height, double scale) {
     repaint();
     return 0;
 }
+/* The vibe-data bridge (scripts/vibe-data --ios), as Android's
+ * check_claude_query: Documents/data/claude-query.json -> __bus "claude_query"
+ * -> services/claude_bridge -> Documents/data/claude-reply.json (env.fs
+ * writes land under Documents/data; the Mac reaches both with afcclient).
+ * iOS runs no other services, so the bridge's module is started here on the
+ * first query, and again after a hot reload (a new context has no
+ * subscriber). JS thread only, like every tick. */
+static long long bridge_checked_ms;
+static int bridge_subscribed(void) {
+    static const char probe[] =
+        "typeof __bus!=='undefined'&&!!__bus.handlers&&!!__bus.handlers.claude_query";
+    JSValue v = JS_Eval(context, probe, sizeof(probe) - 1, "<bridge>", JS_EVAL_TYPE_GLOBAL);
+    int on = JS_IsException(v) ? 0 : JS_ToBool(context, v);
+    if (JS_IsException(v)) dump_exception(context);
+    JS_FreeValue(context, v);
+    return on;
+}
+static void bridge_start(void) {
+    char *path = join_path(options.module_root_path, "services/claude_bridge/index.js");
+    JSValue mod = load_commonjs(context, path);
+    free(path);
+    if (JS_IsException(mod)) { dump_exception(context); NSLog(@"berrry: claude_bridge failed to load"); return; }
+    const char *id = "service.claude_bridge";
+    // Its own env over the screen env, as Android's services_start builds one.
+    JSValue env = JS_NewObjectProto(context, environment);
+    JS_SetPropertyStr(context, env, "spec", JS_NewString(context, id));
+    JS_SetPropertyStr(context, env, "_cacheNs", JS_NewString(context, id));
+    JS_SetPropertyStr(context, env, "_routeId", JS_NewString(context, id));
+    JS_SetPropertyStr(context, env, "state", JS_NewObject(context));
+    JS_SetPropertyStr(context, env, "params", JS_NewObject(context));
+    JS_SetPropertyStr(context, env, "input", JS_NewObject(context));
+    (void)kernel_instance(context, id, 1);
+    if (call_optional(context, mod, "init", env) != 0) NSLog(@"berrry: claude_bridge init threw");
+    kernel_inst_inited(context, id);
+    // The subscription's closure holds env; nothing C-side outlives the context.
+    JS_FreeValue(context, env);
+    JS_FreeValue(context, mod);
+}
+static void bridge_poll(void) {
+    long long now = monotonic_ms();
+    if (!bridge_query_path || now - bridge_checked_ms < 100) return;
+    bridge_checked_ms = now;
+    if (access(bridge_query_path, F_OK) != 0) return;
+    size_t len = 0;
+    char *q = read_file(bridge_query_path, &len);
+    unlink(bridge_query_path);
+    if (!q || !len) { free(q); return; }
+    if (!bridge_subscribed()) bridge_start();
+    // Parsed as JSON, never evaluated: the file is data. The reply goes where
+    // this host can write: env.fs's data dir.
+    JSValue query = JS_ParseJSON(context, q, len, "<claude_query>");
+    free(q);
+    if (JS_IsException(query)) { dump_exception(context); return; }   // not JSON: the client times out
+    if (JS_IsObject(query)) {
+        JS_SetPropertyStr(context, query, "_reply", JS_NewString(context, "claude-reply.json"));
+        JSValue global = JS_GetGlobalObject(context);
+        JSValue bus = JS_GetPropertyStr(context, global, "__bus");
+        JSValue dispatch = JS_GetPropertyStr(context, bus, "dispatch");
+        if (JS_IsFunction(context, dispatch)) {
+            JSValue args[2] = { JS_NewString(context, "claude_query"), query };
+            JSValue v = JS_Call(context, dispatch, bus, 2, args);
+            if (JS_IsException(v)) dump_exception(context);
+            JS_FreeValue(context, v);
+            JS_FreeValue(context, args[0]);
+        }
+        JS_FreeValue(context, dispatch);
+        JS_FreeValue(context, bus);
+        JS_FreeValue(context, global);
+    }
+    JS_FreeValue(context, query);
+    drain_jobs(context);
+    engine.pending_render = 1;
+}
 static void save_impl(void) {
     if (!context) return;
     save_state(context, environment, state_path);
@@ -420,6 +504,7 @@ static int tick_impl(void) {
     if (native_handler) call_terminal(@"terminal.poll", @[]);
     if (drain_terminal_output(&engine)) engine.pending_render = 1;
     drain_jobs(context);
+    bridge_poll();
     // Links come from any app or page: an app this build lacks is ignored,
     // not routed to the unsupported screen. Checked here, once the engine
     // has its module root (a cold-launch link arrives before berrry_start).
