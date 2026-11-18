@@ -99,7 +99,8 @@ var _gpsFetching = false;
 // docs/data-organization.md):
 //   param `path` -> explicit, e.g. summary/2026-06-30/brighton-beach/map.json
 //   param `pins` -> legacy bare filename
-//   no param     -> summary/<today>/<sole place-combo>/map.json
+//   param `date+slug` / `slug` -> summary/<date|today>/<slug>/map.json
+//   no param     -> summary/<today>/<newest query folder with a map.json>/map.json
 //   fallback     -> flat map-pins.json, then latefood.json
 // Shape: { items: [{name, lat, lon, star, src, verified}] }.
 var _pins = null;
@@ -113,18 +114,17 @@ function pinsDateKey(env) {
   return d.getFullYear() + '-' + m + '-' + day;
 }
 
-// The single sub-directory of `dir`, or null if zero/many (ambiguous).
-function pinsSoleSubdir(env, dir) {
+// The most recently written sub-directory of `dir` holding a map.json, or null.
+function pinsNewestSubdir(env, dir) {
   var list = env.fs && env.fs.readDirStat && env.fs.readDirStat(dir);
   if (!list || !list.length) return null;
-  var found = null;
+  var best = null, bestT = -1;
   for (var i = 0; i < list.length; i++) {
-    if (list[i].isDir) {
-      if (found) return null;
-      found = list[i].name;
-    }
+    if (!list[i].isDir) continue;
+    var st = env.fs.stat(dir + '/' + list[i].name + '/map.json');
+    if (st && st.mtime > bestT) { bestT = st.mtime; best = list[i].name; }
   }
-  return found;
+  return best;
 }
 
 // Resolve the pins file, or null to let loadPins fall back to legacy flat files.
@@ -132,8 +132,9 @@ function pinsFile(env) {
   var p = env.params || {};
   if (p.path) return p.path;
   if (p.pins) return p.pins;
-  var dir = 'summary/' + pinsDateKey(env);
-  var combo = pinsSoleSubdir(env, dir);
+  var dir = 'summary/' + (p.date || pinsDateKey(env));
+  if (p.slug) return dir + '/' + p.slug + '/map.json';
+  var combo = pinsNewestSubdir(env, dir);
   if (combo) return dir + '/' + combo + '/map.json';
   return null;
 }
@@ -714,14 +715,24 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones) {
     var orderedPins = _pins.slice().sort(function(a, b) {
       return (b.star ? 1 : 0) - (a.star ? 1 : 0);
     });
+    // Markers first, each reserved as an obstacle, so no label is later
+    // printed under (or over) a neighbouring pin.
+    var placed = [];
     for (var pi = 0; pi < orderedPins.length; pi++) {
       var pin = orderedPins[pi];
       var pp = toScreen(pin.lat, pin.lon, s.cx, s.cy, s.zoom, w, h);
       if (pp.x < -30 || pp.x > w + 30 || pp.y < -20 || pp.y > h + 20) continue;
-      var lblRect = drawFoodPin(ctx, pp.x, pp.y + top, pin, w, labelBoxes, labelBottom);
+      var py = pp.y + top;
+      drawPinMarker(ctx, pp.x, py);
+      labelBoxes.push({ x: pp.x - 8, y: py - 20, w: 16, h: 22 });
+      placed.push({ pin: pin, x: pp.x, y: py });
+    }
+    for (var pl = 0; pl < placed.length; pl++) {
+      var pd = placed[pl];
+      var lblRect = drawPinLabel(ctx, pd.x, pd.y, pd.pin, w, labelBoxes, labelBottom);
       // Whole marker AND label are tappable -> open the venue detail page.
-      var pinId = 'pin#' + pin.name;
-      zones.push([pp.x - 22, pp.y + top - 34, 44, 48, pinId]);
+      var pinId = 'pin#' + pd.pin.name;
+      zones.push([pd.x - 22, pd.y - 34, 44, 48, pinId]);
       if (lblRect) zones.push([lblRect.x - 2, lblRect.y - 2, lblRect.w + 4, lblRect.h + 4, pinId]);
     }
   }
@@ -797,7 +808,11 @@ function pickLabelRect(x, cy, r, tm, W, boxes, bottom) {
     { x: x + r + 4, y: cy - Math.floor(FONT.small / 2) - 2, w: w, h: h },
     { x: x - r - 4 - w, y: cy - Math.floor(FONT.small / 2) - 2, w: w, h: h },
     { x: x - Math.floor(w / 2), y: cy - r - h - 2, w: w, h: h },
-    { x: x - Math.floor(w / 2), y: cy + r + 2, w: w, h: h }
+    { x: x - Math.floor(w / 2), y: cy + 14, w: w, h: h },
+    { x: x + r + 2, y: cy - r - h, w: w, h: h },
+    { x: x - r - 2 - w, y: cy - r - h, w: w, h: h },
+    { x: x + r + 2, y: cy + 10, w: w, h: h },
+    { x: x - r - 2 - w, y: cy + 10, w: w, h: h }
   ];
   for (var i = 0; i < candidates.length; i++) {
     if (rectFits(candidates[i], W, bottom) && rectIsFree(candidates[i], boxes)) return candidates[i];
@@ -805,16 +820,20 @@ function pickLabelRect(x, cy, r, tm, W, boxes, bottom) {
   return null;
 }
 
-// Teardrop pin with a white-haloed label. Tip sits exactly on (x, y).
-// Starred pins get first claim on label space; nearby non-star labels can drop.
-function drawFoodPin(ctx, x, y, pin, W, labelBoxes, labelBottom) {
+// Teardrop pin marker. Tip sits exactly on (x, y).
+function drawPinMarker(ctx, x, y) {
   var r = 7, cy = y - 12;
   ctx.setColor('#000000');
   ctx.fillCircle(x, cy, r);
   ctx.fillPolygon([x - 5, cy + 3, x + 5, cy + 3, x, y]);
   ctx.setColor('#FFFFFF');
   ctx.fillCircle(x, cy, 3);
+}
 
+// White-plated label for the pin whose tip is (x, y). Starred pins get first
+// claim on label space; a crowded pin drops its detail line before its name.
+function drawPinLabel(ctx, x, y, pin, W, labelBoxes, labelBottom) {
+  var r = 7, cy = y - 12;
   ctx.setFont(FONT.small);
   var name = pin.name || '';
   var detail = pin.label || '';
@@ -831,6 +850,11 @@ function drawFoodPin(ctx, x, y, pin, W, labelBoxes, labelBottom) {
     height: detailLine ? lineH * 2 : lineH
   };
   var rect = pickLabelRect(x, cy, r, tm, W, labelBoxes || [], labelBottom || 720);
+  if (!rect && detailLine) {
+    detailLine = '';
+    tm = { width: nameM.width, height: lineH };
+    rect = pickLabelRect(x, cy, r, tm, W, labelBoxes || [], labelBottom || 720);
+  }
   if (!rect && !pin.star) return null;
   if (!rect) {
     // A starred pin gets to fall back to a forced position -- but only if that
