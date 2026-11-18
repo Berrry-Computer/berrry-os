@@ -288,6 +288,9 @@ function boot(env, exe, L) {
       dlls: app ? WineApps.dlls(app) : null,
       importNames: env.wine.importNames(),
       importStats: !!(env.params && env.params.importStats),
+      // glStrict=1: a GL draw leaving the GPU mid-frame stops the program
+      // (lib/_wine.js glFallbacks) instead of finishing in software.
+      glStrict: !!(env.params && env.params.glStrict === '1'),
       uop: !(app && app.uop === false),
       win16Modules: app && app.win16Modules || null,
       registry: app ? loadRegistry(env, app) : null,

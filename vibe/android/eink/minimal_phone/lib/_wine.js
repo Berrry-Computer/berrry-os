@@ -58,6 +58,19 @@ function extendedVk(vk) {
     vk === 0x5D || vk === 0x6F || vk === 0x90;
 }
 
+// Why a GL draw left the GPU mid-frame: the $why codes upstream's
+// 09a8gt-gl-gps.wat / 09a8g-gl-raster.wat pass to $glg_decline, read off
+// that source (a6e88fb7d). Some codes have more than one cause.
+var GL_WHY = {
+  1: 'logic op (no CAP_LOGIC_OP)', 2: 'stencil op', 3: 'stipple / stencil op',
+  4: 'stencil (no CAP_STENCIL) / stencil op', 5: 'stencil op', 6: 'both front+back buffers / stencil op',
+  7: 'draw into a bitmap', 8: 'no or foreign render target', 9: '1D texture on a line/point',
+  10: 'texture border / clamp mode', 11: 'second texture on a line/point', 12: 'projective texcoord on a line/point',
+  13: 'glBitmap', 14: 'stencil DrawPixels', 15: 'glAccum', 17: 'target not y-flipped',
+  18: 'texture over 2048', 22: 'texture missing or not 32 bpp', 23: 'point/line size over 13',
+  25: 'texture env combine', 26: 'shader combine refused'
+};
+
 function create(opts) {
   var log = opts.log || function () {};
   var self = {
@@ -2742,6 +2755,28 @@ function create(opts) {
     self.idle = false;
     return false;
   }
+  // GL draws the guest moved off the GPU (upstream $glg_decline: stat 14
+  // counts them, 16+why each reason): logged once per change of reasons and
+  // at most every 5 s; opts.glStrict (wine@full glStrict=1) stops the
+  // program on the first one, so a fallback is a failure, not a slow frame.
+  var glDecl = 0, glWhy = [], glSeen = '', glLogAt = 0;
+  function glFallbacks() {
+    var e = self.exports;
+    if (!e || !e.gl_gps_stat || !e.gl_gps_active || !e.gl_gps_active()) return;
+    var n = e.gl_gps_stat(14) >>> 0;
+    if (n === glDecl) return;
+    var got = [], keys = [];
+    for (var r = 1; r < 32; r++) {
+      var c = e.gl_gps_stat(16 + r) >>> 0, d = c - (glWhy[r] || 0);
+      if (d > 0) { got.push('why=' + r + ' ' + (GL_WHY[r] || '?') + ' x' + d); keys.push(r); }
+      glWhy[r] = c;
+    }
+    var line = '[wine] GL fallback to software: ' + (n - glDecl) + ' (total ' + n + ') ' + got.join(', ');
+    glDecl = n;
+    if (opts.glStrict) { log(line); self.fatal = self.fatal || 'GL fallback: ' + got.join(', '); return; }
+    var now = Date.now(), k = keys.join(',');
+    if (k !== glSeen || now - glLogAt >= 5000) { log(line); glSeen = k; glLogAt = now; }
+  }
   function threadLog(st) {
     for (var i = 0; i < st.log.length; i++) log(st.log[i]);
     if (self.threaded) { self.stats.blocks = st.blocks; self.stats.ms = st.runMs; }
@@ -2761,6 +2796,11 @@ function create(opts) {
     if (N && self.threaded && !self.exited && !self.fatal) N.serve(0);
   };
   self.run = function (budgetMs, batch) {
+    var r = runGuest(budgetMs, batch);
+    glFallbacks();
+    return r;
+  };
+  function runGuest(budgetMs, batch) {
     if (persistAt && Date.now() - persistAt > 2000) persistFlush();
     fitDisplayMode();
     if (N && !self.started) {
@@ -2787,7 +2827,7 @@ function create(opts) {
       N.serve(turn);
       self.audio.pump();
     }
-  };
+  }
   function runSlice(budgetMs, batch) {
     // Blocks per e.run: adapted so one call stays well inside the budget.
     // A D3D program that never waits renders many frames per 20000 blocks,

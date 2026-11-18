@@ -1225,6 +1225,15 @@ static void run_loop(WThread *t) {
             sigprocmask(SIG_UNBLOCK, &s, NULL);
             runner_unlock();
             tlog("[wine] guest thread %d: wasm trap: %s", t->slot, wasm_rt_strerror((wasm_rt_trap_t)code));
+            /* The x86 state at the trap, for an upstream report (register
+             * getters only: a guest memory read could trap again here). */
+            RegSnap r;
+            regs_save(wa, &r);
+            tlog("[wine] trap regs eip=%08x esp=%08x ebp=%08x eax=%08x ebx=%08x ecx=%08x edx=%08x esi=%08x edi=%08x",
+                 r.eip, r.esp, r.ebp, r.eax, r.ebx, r.ecx, r.edx, r.esi, r.edi);
+            tlog("[wine] trap state handler_set_eip=%08x steps=%u yield=%u/%u api_calls=%u fallback_fn=%u last_dll=%u",
+                 r.hse, r.steps, r.y, r.yf, w2c_wa_get_api_calls(wa),
+                 w2c_wa_get_block_exec_last_fallback_fn(wa), w2c_wa_get_last_loaded_dll_index(wa));
             t->exit_code = 0xC0000005u;
             if (is_t0) atomic_store(&W.t0_status, T0_TRAPPED);
             return;

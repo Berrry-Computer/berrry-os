@@ -617,6 +617,8 @@ final class WineControlsTests: XCTestCase {
         // agent edits JS there (afcclient) and the session should run it.
         // TEST_RUNNER_HOLD_BUNDLED=1 takes the app's bundled copy instead.
         if env["HOLD_BUNDLED"] == "1" { app.launchEnvironment["BERRRY_BUNDLED_WIDGETS"] = "1" }
+        // Engine stdout (wine traps, env.log) lands in Documents/stdout.log.
+        if env["HOLD_TRACE"] == "1" { app.launchEnvironment["BERRRY_TRACE_FRAMES"] = "1" }
         app.launchEnvironment["BERRRY_TEST_OPEN"] = id.isEmpty ? "berrry://app.wine@full" : "berrry://app.wine@full?app=\(id)\(extra)"
         app.launch()
         let deadline = Date().addingTimeInterval(Double(env["HOLD_SECONDS"] ?? "600") ?? 600)

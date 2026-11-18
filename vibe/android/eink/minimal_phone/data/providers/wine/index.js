@@ -263,8 +263,23 @@ function open(env, a) {
   var params = {};
   for (var k in a) if (a[k] != null && a[k] !== true) params[k] = String(a[k]);
   if (!params.app && !params.exe) return Promise.reject('open: --app <catalog id> or --exe <file>');
+  // A running program's screen is the one replaced, not covered: each open
+  // used to push, so a sweep kept every earlier guest alive underneath and
+  // the 8th open was refused (stack full) with the old program still on top.
+  // Pop and push queue in order (lib/_runtime.js navRequest).
+  if (guest()) env.back();
   env.navigate('app.wine@full()', params);
   return { opening: params };
 }
 
-module.exports = { status: status, key: key, mouse: mouse, shot: shot, open: open };
+// prof: what guest threads waited on since the last prof (engine/wine/
+// wine_threads.c status(true)): rpcTop "import calls/total ms/max ms" for
+// the 8 imports waited on longest, guest run ms, the RPC count.
+function prof(env) {
+  var th = env.wine && env.wine.threads;
+  if (!guest() || !th || !th.status) return none(env);
+  var s = th.status(true);
+  return { running: true, t0: s.t0, mode: s.mode, runMs: s.runMs, rpcs: s.rpcs, rpcTop: s.rpcTop, prof: s.prof || null };
+}
+
+module.exports = { status: status, key: key, mouse: mouse, shot: shot, open: open, prof: prof };
