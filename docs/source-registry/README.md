@@ -235,6 +235,19 @@ against the venue/event page where possible.
 - `build-schedule-day.mjs <YYYY-MM-DD> [--combo <c> --write]` — assemble a day from
   month caches, ordered by `dark_days`, and print a FETCH QUEUE of candidates whose
   cache is missing/stale (probable-active first).
+- `venue-fetch.mjs --aggregator offbeatsf.com <YYYY-MM>` — cache an aggregator's
+  month (tribe REST: venue name, website, geo per event) to
+  `sources/aggregator/<host>/<YYYY-MM>.json`. It is never merged into venue caches.
+- **Tonight's run, in order:** `--fill <month> --stale-days 1` → read its REGRESSED
+  list (handlers that broke; check those rooms on their own sites) →
+  `--aggregator offbeatsf.com <month>` → `build-schedule-day ... --write`. The
+  builder diffs the aggregator against the venue feeds: a show at a slot the feeds
+  missed joins the schedule labelled `via OffbeatSF` and is printed under
+  AGGREGATOR LEADS (`UNREGIST` = venue not in the registry: add it). A placeholder
+  slot ("act varies") takes the aggregator's act name. Verify leads on the venue's
+  own site, then backfill or register; list what stays unverified in `meta.json`.
+- `--host` and `--fill` never overwrite a non-empty month cache with an empty
+  result (`--force` to override), so a broken handler can't erase curated data.
 - `food-nearby.mjs [--lat N --lon N] [--radius M] [--write]` — discover nearby
   food/drink candidates with keyless Overpass, write the raw capture to
   `sources/<date>/<city>/<hood>/overpass-api.de/amenity-food-nearby.json`, and

@@ -51,7 +51,7 @@ function priority(entry, dow) {
 // specials, trivia/karaoke, screenings) and date-only stubs. Curation drops
 // them here so the schedule stays live-music. Blocklist (music genres are too
 // varied to allowlist); default = keep.
-const NONMUSIC = /\b(pilates|yoga|aikido|zumba|tai ?chi|meditation|spin class|class|lesson|workshop|seminar|lecture|\bcamp\b|trivia|bingo|quiz night|(?<!live[- ]band )karaoke|happy hour|brunch|farmers?.market|wine tasting|tasting room|watch party|watch [a-z. ]+ vs|big screen|viewing party|world cup|\bvs\.?\b|screening|\bfilm\b|movie|book club|story ?time|meeting|comedy|stand[- ]?up|taco tuesday|game night|mah ?jong|singo|milonga|tango|line danc(e|ing)|plant swap|paint|kids|toddler|worship|sunday service|networking|private event|industry night|case of the mondays|\bgala\b|fundraiser gala|author (talk|event)|speaker series|redesigning the stories|the musical|\bbroadway\b|\bimprov\b|youth theat|children'?s theat|\bPYTC\b)\b/i;
+const NONMUSIC = /\b(pilates|yoga|aikido|zumba|tai ?chi|meditation|spin class|class|lesson|workshop|seminar|lecture|\bcamp\b|trivia|bingo|quiz night|(?<!live[- ]band )karaoke|sketch|figure drawing|poet(ry)?|a reading|happy hour|brunch|farmers?.market|wine tasting|tasting room|watch party|watch [a-z. ]+ vs|big screen|viewing party|world cup|\bvs\.?\b|screening|\bfilm\b|movie|book club|story ?time|meeting|comedy|stand[- ]?up|taco tuesday|game night|mah ?jong|singo|milonga|tango|line danc(e|ing)|plant swap|paint|kids|toddler|worship|sunday service|networking|private event|industry night|case of the mondays|\bgala\b|fundraiser gala|author (talk|event)|speaker series|redesigning the stories|the musical|\bbroadway\b|\bimprov\b|youth theat|children'?s theat|\bPYTC\b)\b/i;
 // Feed category (schema.org @type via venue-fetch) is authoritative when present: a
 // ComedyEvent/ScreeningEvent/etc. drops regardless of title, catching the name-only
 // noise (a bare comedian name, an untitled musical) a text blocklist can't. Music /
@@ -213,12 +213,59 @@ playing.push(...deduped);
 playing.sort((a, b) => regionRank(a) - regionRank(b) || (a.start ?? 99) - (b.start ?? 99) || placeKey(a).localeCompare(placeKey(b)));
 fetchQueue.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1]));
 
+// Aggregator leads (venue-fetch --aggregator <host> <month>): shows the venue feeds
+// missed. A lead at a registered venue whose cache is silent at that hour, or at a
+// venue not in the registry, joins the schedule flagged "via <aggregator>" and is
+// listed below for own-site verification + backfill (docs/source-registry/README.md).
+// A covered slot whose act is a placeholder ("act varies") takes the lead's act name.
+const AGG = path.join(ROOT, "vibe/data/sources/aggregator");
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
+const slugCity = (c) => String(c || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
+const normName = (n) => decodeEntities(n).toLowerCase().replace(/^the\s+/, "").replace(/[^a-z0-9]+/g, "");
+const regByName = {};
+for (const [h, e] of Object.entries(reg)) if (e.name) regByName[normName(e.name)] = h;
+const leads = [];
+for (const agg of fs.existsSync(AGG) ? fs.readdirSync(AGG) : []) {
+  const f = path.join(AGG, agg, month + ".json"); if (!fs.existsSync(f)) continue;
+  const label = (reg[agg] && reg[agg].name) || agg;
+  for (const a of JSON.parse(fs.readFileSync(f, "utf8")).events || []) {
+    if (a.date !== date) continue;
+    if (!includeNonMusic && !(a.cats || []).some((c) => /music|concert|jazz|blues/i.test(c)) && !isMusic(a.act)) continue;
+    if (!includeNonMusic && !isMusic(a.act)) continue;
+    const wh = hostOf(a.website), an = normName(a.venue);
+    const social = /(^|\.)(instagram|facebook|linktr|eventbrite|yelp|google|tiktok|x|twitter)\.(com|ee)$/.test(wh);
+    // "Royal Cuckoo Organ Lounge" ~ registry "The Royal Cuckoo": name prefix match (>= 6 chars).
+    const host = (wh && !social && reg[wh] ? wh : null) || regByName[an] ||
+      Object.entries(regByName).find(([n]) => n.length >= 6 && an.length >= 6 && (an.startsWith(n) || n.startsWith(an)))?.[1] || null;
+    const entry = host ? reg[host] : null;
+    const city = entry ? entry.city : slugCity(a.city);
+    if (targetCities.size && !targetCities.has(String(city).toLowerCase())) continue;
+    if (targetHoods.size && !(entry && targetHoods.has(String(entry.hood || "").toLowerCase()))) continue;
+    if (entry && entry.active === false) continue;
+    const near = playing.filter((e) => (host ? e.host === host : normName(e.name) === normName(a.venue)) &&
+      (a.start == null || e.start == null || Math.abs(e.start - a.start) <= 1.5));
+    const vague = near.find((e) => /varies|tba|tbd|see calendar/i.test(e.act || ""));
+    if (vague) { vague.act = a.act; vague.note = `act via ${label}`; continue; }
+    if (near.length) continue;
+    const ev = { host: host || "lead:" + normName(a.venue), name: entry ? entry.name : a.venue, city, hood: entry && entry.hood,
+      act: a.act, genre: `via ${label}`, start: a.start, end: a.end, price: a.price, url: a.url, lead: agg, registered: !!host,
+      lat: entry && entry.geo_verified === true ? entry.lat : undefined, lon: entry && entry.geo_verified === true ? entry.lon : undefined,
+      geo_verified: !!(entry && entry.geo_verified === true) };
+    playing.push(ev); leads.push(ev);
+  }
+}
+playing.sort((a, b) => regionRank(a) - regionRank(b) || (a.start ?? 99) - (b.start ?? 99) || placeKey(a).localeCompare(placeKey(b)));
+
 console.log(`# ${date} (${dow}) — ${playing.length} events from cache`);
 for (const e of playing)
   console.log(`  ${String(e.start ?? "?").padStart(5)} ${e.name.slice(0, 24).padEnd(24)} ${(e.act || "").slice(0, 30)}`);
 console.log(`\n# FETCH QUEUE (${fetchQueue.length}) — probable-active first`);
 for (const [prio, host, name, why] of fetchQueue.slice(0, 40))
   console.log(`  p${prio} ${host.padEnd(32)} ${why}  (${name.slice(0, 28)})`);
+if (leads.length) {
+  console.log(`\n# AGGREGATOR LEADS (${leads.length}) — missed by venue feeds; verify on own site, then backfill or register`);
+  for (const e of leads) console.log(`  ${String(e.start ?? "?").padStart(5)} ${e.registered ? "         " : "UNREGIST "}${e.name.slice(0, 26).padEnd(26)} ${e.act.slice(0, 34)}`);
+}
 
 if (doWrite && combo) {
   const outdir = path.join(ROOT, "vibe/data/summary", date, combo);

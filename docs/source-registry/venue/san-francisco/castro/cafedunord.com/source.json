@@ -11,13 +11,24 @@
   "url": "https://cafedunord.com/calendar/",
   "access": "js-api",
   "backend": {
-    "kind": "ticketweb",
-    "detected": true
+    "kind": "html-list",
+    "headers": {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"
+    },
+    "parser": {
+      "item": ".bill-card",
+      "act": ".bill-card__name",
+      "date": ".bill-card__date@datetime",
+      "start": ".bill-card__date@datetime",
+      "doors": ".bill-card__meta",
+      "note": ".bill-card__room",
+      "url": ".bill-btn--buy@href"
+    }
   },
   "recipe": "ticketweb WP plugin: More-Info button title attr = \"More Info Button - <act> - <DD Month>\"; parse act+date, year from month.",
   "genre": "indie/singer-songwriter",
   "active": true,
-  "notes": "",
+  "notes": " Nov 2026 redesign dropped the TicketWeb plugin markup; own calendar now lists .bill-card items (Cafe du Nord + Swedish American Hall rooms, room in note).",
   "dark_days": [
     "mon"
   ]

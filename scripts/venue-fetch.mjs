@@ -1757,11 +1757,44 @@ function pastDated(host, month) {
   return n;
 }
 
+// Aggregators with a tribe (The Events Calendar) REST feed carry venue name, website
+// and geo per event, which is enough to match them to registry hosts.
+const AGG_TRIBE = { "offbeatsf.com": "https://offbeatsf.com" };
+async function fetchAggregator(entry, month) {
+  const base = AGG_TRIBE[entry.host]; if (!base) return null;
+  const [y, m] = month.split("-").map(Number), last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const out = [];
+  let url = `${base}/wp-json/tribe/events/v1/events?start_date=${month}-01&end_date=${month}-${last}%2023:59&per_page=100`;
+  for (let page = 0; url && page < 30; page++) {
+    const r = await get(url, BROWSER);
+    let j; try { j = JSON.parse(r.text || ""); } catch { break; }
+    for (const e of j.events || []) {
+      const v = e.venue || {};
+      out.push({ date: e.start_date.slice(0, 10), act: decodeEntities(e.title).slice(0, 120), start: parseTime(String(e.start_date).slice(11, 16)), end: parseTime(String(e.end_date || "").slice(11, 16)),
+        venue: decodeEntities(v.venue || ""), address: v.address || "", city: v.city || "", lat: v.geo_lat ?? null, lon: v.geo_lng ?? null,
+        website: v.website || "", price: decodeEntities(e.cost || ""), cats: (e.categories || []).map((c) => c.name), url: e.url });
+    }
+    url = j.next_rest_url || null;
+  }
+  const dir = path.join(ROOT, "vibe/data/sources/aggregator", entry.host);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, month + ".json"), JSON.stringify({ host: entry.host, month, fetched: new Date().toISOString().slice(0, 10), events: out }, null, 1) + "\n");
+  return out.length;
+}
+
 const args = process.argv.slice(2);
 const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? (args[i + 1] ?? true) : d; };
 const reg = loadRegistry();
 
-if (args.includes("--coverage")) {
+if (opt("--aggregator", null)) {
+  // Aggregator leads cache: vibe/data/sources/aggregator/<host>/<YYYY-MM>.json.
+  // Not merged into venue caches (aggregators misdate small shows); build-schedule-day
+  // diffs it against the venue feeds and prints/flags what they missed.
+  const host = opt("--aggregator", null);
+  const month = args.find((a) => /^\d{4}-\d{2}$/.test(a)) || new Date().toISOString().slice(0, 7);
+  const n = await fetchAggregator(reg[host] || { host }, month);
+  console.log(n == null ? `${host}: no aggregator processor` : `${host}: ${n} events cached for ${month}`);
+} else if (args.includes("--coverage")) {
   coverage(reg);
 } else if (args.includes("--fill")) {
   // --rebuild <YYYY-MM-DD> --combo <c> turns the sweep into a live progressive fill:
@@ -1831,8 +1864,11 @@ if (args.includes("--coverage")) {
     if (dated == null) console.log(`${host}: ${kind} handler returned nothing (JS/blocked?). ${TODO[kind] || ""}`);
     else {
       const normalized = Array.isArray(dated) ? { dated } : (dated || { dated: [] });
-      writeCache(host, month, normalized.dated || [], normalized.weekly);
-      console.log(`${host}: ${kind} -> ${(normalized.dated || []).length} dated, ${(normalized.weekly || []).length} weekly events cached for ${month}`);
+      // Same guard as --fill: an empty result never wipes a non-empty cache.
+      if (!(normalized.dated || []).length && !(normalized.weekly || []).length && existingDated(host, month) > 0 && !args.includes("--force"))
+        console.log(`${host}: ${kind} -> 0 (kept existing ${existingDated(host, month)}; --force to overwrite)`);
+      else writeCache(host, month, normalized.dated || [], normalized.weekly);
+      if (normalized.dated?.length || normalized.weekly?.length || !(existingDated(host, month) > 0)) console.log(`${host}: ${kind} -> ${(normalized.dated || []).length} dated, ${(normalized.weekly || []).length} weekly events cached for ${month}`);
     }
   }
 } else {
