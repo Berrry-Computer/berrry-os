@@ -118,7 +118,7 @@ const applyRe = (v, re) => { if (v == null) return v; const m = String(v).match(
 const decodeEntities = (s) => String(s == null ? "" : s)
   .replace(/&amp;/g, "&").replace(/&#0?39;|&rsquo;|&#8217;|&apos;/g, "'").replace(/&quot;|&#0?34;/g, '"')
   .replace(/&#8211;|&ndash;/g, "–").replace(/&#8212;|&mdash;/g, "—").replace(/&#8230;|&hellip;/g, "…")
-  .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#0?(\d+);/g, (_, n) => String.fromCharCode(+n)).trim();
+  .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16))).replace(/&#0?(\d+);/g, (_, n) => String.fromCharCode(+n)).trim();
 
 // json-map: field spec = dotted path (a.b[0].c), or [path, "regex"] to post-extract.
 function jsonPath(obj, p) {
@@ -655,6 +655,34 @@ function etixDate(s) {
   if (!(M >= 1 && M <= 12 && D >= 1 && D <= 31)) return null;
   return `${year}-${("0" + M).slice(-2)}-${("0" + D).slice(-2)}`;
 }
+// Yoshi's own calendar (li.event-indv): "Tue 11.17 to Thu 11.19" date ranges are
+// multi-night runs sold under one etix link, which hEtix's slug dates miss. Each night
+// of a run becomes an event; time from the aria-label "- 7:30PM", sold-out kept as note.
+async function hYoshis(entry, month) {
+  const r = await getPage(entry.host, entry.url, BROWSER);
+  if (!r.text) return null;
+  const out = [], year = Number(month.slice(0, 4));
+  for (const li of r.text.split(/<li\s+class="event-indv">/).slice(1)) {
+    const when = stripTags((li.match(/event-cell\s+edate[^>]*>([\s\S]*?)<\/div>/) || [])[1] || "");
+    const ds = [...when.matchAll(/(\d{1,2})\.(\d{1,2})/g)].map((m) => [Number(m[1]), Number(m[2])]);
+    if (!ds.length) continue;
+    const act = decodeEntities(stripTags((li.match(/<h3>([\s\S]*?)<\/h3>/) || [])[1] || "")); if (!act) continue;
+    const aria = (li.match(/aria-label="([^"]*\d{1,2}:\d{2}\s*[AP]M[^"]*)"/i) || [])[1] || "";
+    const url = (li.match(/<h3><a\s[^>]*href="([^"]+)"/) || [])[1] || entry.url;
+    const price = stripTags((li.match(/class="price">([\s\S]*?)<\/p>/) || [])[1] || "");
+    const sold = /sold out/i.test(aria + li.slice(0, 1500));
+    const [m0, d0] = ds[0], [m1, d1] = ds[ds.length - 1];
+    const a = new Date(Date.UTC(year, m0 - 1, d0)), b = new Date(Date.UTC(m1 < m0 ? year + 1 : year, m1 - 1, d1));
+    for (let t = a; t <= b; t = new Date(t.getTime() + 86400000)) {
+      const date = t.toISOString().slice(0, 10);
+      if (!date.startsWith(month)) continue;
+      out.push({ date, act, genre: decodeEntities(stripTags((li.match(/class="topline">([\s\S]*?)<\/p>/) || [])[1] || "")), start: parseTime(aria), end: null,
+        price, ...(sold ? { note: "Sold out" } : {}), url });
+    }
+  }
+  return out;
+}
+
 async function hEtix(entry, month) {
   const r = await getPage(entry.host, entry.url || ("https://www." + entry.host), BROWSER);
   if (!r.text) return null;
@@ -1588,7 +1616,7 @@ const HANDLERS = {
   "simple-events-calendar": hSimpleEventsCalendar,
   "tupelo-calendar": hTupeloCalendar,
   "cornerstone-webflow": hCornerstoneWebflow,
-  "html-list": hHtmlList, "json-map": hJsonMap, "weebly-blog": hWeeblyBlog,   // semi-universal, selector-configured
+  "html-list": hHtmlList, "json-map": hJsonMap, "weebly-blog": hWeeblyBlog, "yoshis": hYoshis,   // semi-universal, selector-configured
   etix: hEtix, seetickets: hSeetickets, ticketweb: hTicketweb,
   wix: hWix, "wix-events": hWix,
   axs: hAxs, aeg: hAxs,
@@ -1760,7 +1788,40 @@ function pastDated(host, month) {
 // Aggregators with a tribe (The Events Calendar) REST feed carry venue name, website
 // and geo per event, which is enough to match them to registry hosts.
 const AGG_TRIBE = { "offbeatsf.com": "https://offbeatsf.com" };
+// DoStuff network (dothebay.com): /events/music/YYYY/M/D page 1 holds that day's
+// whole music list as schema.org microdata cards (name, venue, locality, geo, startDate).
+const AGG_DOSTUFF = { "dothebay.com": "https://dothebay.com" };
+async function fetchDoStuff(base, month, days) {
+  const [y, m] = month.split("-").map(Number), last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const out = [];
+  for (let d = 1; d <= last; d++) {
+    const date = `${month}-${String(d).padStart(2, "0")}`;
+    if (days && !days.includes(date)) continue;
+    const r = await get(`${base}/events/music/${y}/${m}/${d}`, BROWSER);
+    for (const card of (r.text || "").split(/<div class="ds-listing event-card/).slice(1)) {
+      const link = (card.match(/data-permalink="(\/events\/(\d{4})\/(\d{1,2})\/(\d{1,2})\/[^"]+)"/) || []);
+      if (!link[1] || `${link[2]}-${link[3].padStart(2, "0")}-${link[4].padStart(2, "0")}` !== date) continue;
+      const pick = (re) => { const x = card.match(re); return x ? decodeEntities(x[1]) : ""; };
+      const start = pick(/itemprop="startDate"[^>]*content="([^"]+)"/);
+      out.push({ date, act: pick(/ds-listing-event-title-text"[^>]*>([^<]+)/).slice(0, 120), start: parseTime(start.slice(11, 16)), end: null,
+        venue: pick(/ds-venue-name[\s\S]*?itemprop="name">([^<]+)/), address: pick(/itemprop="streetAddress" content="([^"]*)"/),
+        city: pick(/itemprop="addressLocality" content="([^"]*)"/), lat: Number(pick(/itemprop="latitude" content="([^"]*)"/)) || null,
+        lon: Number(pick(/itemprop="longitude" content="([^"]*)"/)) || null, website: "", price: "", cats: ["music"], url: base + link[1] });
+    }
+  }
+  return out;
+}
 async function fetchAggregator(entry, month) {
+  const dir = path.join(ROOT, "vibe/data/sources/aggregator", entry.host), file = path.join(dir, month + ".json");
+  if (AGG_DOSTUFF[entry.host]) {
+    // --date YYYY-MM-DD[,..] refreshes only those days, keeping the rest of the month's cache.
+    const days = opt("--date", null) ? String(opt("--date", null)).split(",") : null;
+    const fresh = await fetchDoStuff(AGG_DOSTUFF[entry.host], month, days);
+    const old = days && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")).events.filter((e) => !days.includes(e.date)) : [];
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ host: entry.host, month, fetched: new Date().toISOString().slice(0, 10), events: [...old, ...fresh] }, null, 1) + "\n");
+    return fresh.length;
+  }
   const base = AGG_TRIBE[entry.host]; if (!base) return null;
   const [y, m] = month.split("-").map(Number), last = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const out = [];
@@ -1776,7 +1837,6 @@ async function fetchAggregator(entry, month) {
     }
     url = j.next_rest_url || null;
   }
-  const dir = path.join(ROOT, "vibe/data/sources/aggregator", entry.host);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, month + ".json"), JSON.stringify({ host: entry.host, month, fetched: new Date().toISOString().slice(0, 10), events: out }, null, 1) + "\n");
   return out.length;

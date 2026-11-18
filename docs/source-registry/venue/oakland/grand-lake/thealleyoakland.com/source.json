@@ -9,5 +9,52 @@
   "access": "js-api",
   "genre": "piano bar / standards / sing-along",
   "active": true,
-  "notes": "Historic dive piano bar on Grand Ave. Live piano Thu 8-12, Fri/Sat 9-1, Mon 7-12; live guitar Tue/Wed 8-12; karaoke Sun. No cover. Wix. 21+. Low-key lounge piano rather than concert billing."
+  "notes": "Historic dive piano bar on Grand Ave. Live piano Thu 8-12, Fri/Sat 9-1, Mon 7-12; live guitar Tue/Wed 8-12; karaoke Sun. No cover. Wix. 21+. Low-key lounge piano rather than concert billing.",
+  "backend": {
+    "kind": "manual",
+    "weekly": [
+      {
+        "days": [
+          "mon"
+        ],
+        "act": "Live piano",
+        "genre": "piano bar",
+        "start": 19,
+        "end": 24,
+        "price": "Free"
+      },
+      {
+        "days": [
+          "tue",
+          "wed"
+        ],
+        "act": "Live guitar",
+        "genre": "guitar",
+        "start": 20,
+        "end": 24,
+        "price": "Free"
+      },
+      {
+        "days": [
+          "thu"
+        ],
+        "act": "Live piano",
+        "genre": "piano bar",
+        "start": 20,
+        "end": 24,
+        "price": "Free"
+      },
+      {
+        "days": [
+          "fri",
+          "sat"
+        ],
+        "act": "Live piano",
+        "genre": "piano bar",
+        "start": 21,
+        "end": 25,
+        "price": "Free"
+      }
+    ]
+  }
 }

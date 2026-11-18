@@ -9,5 +9,20 @@
   "access": "js-aggregator",
   "genre": "open mic / rock / latin / dj",
   "active": true,
-  "notes": "70-year West Berkeley dive with patio, food pop-ups, DJs and live music. Wednesday open mic plus periodic band nights. Real domain missouriloungebar.com. Own site doesn't render a calendar - schedule on FB/IG, shows on DoTheBay/Songkick."
+  "notes": "70-year West Berkeley dive with patio, food pop-ups, DJs and live music. Wednesday open mic plus periodic band nights. Real domain missouriloungebar.com. Own site doesn't render a calendar - schedule on FB/IG, shows on DoTheBay/Songkick. Own site (Nov 2026): Tuesdays 6-9pm Open Mic, Wednesdays 7pm DJs.",
+  "backend": {
+    "kind": "manual",
+    "weekly": [
+      {
+        "days": [
+          "tue"
+        ],
+        "act": "Open Mic",
+        "genre": "open mic",
+        "start": 18,
+        "end": 21,
+        "price": "Free"
+      }
+    ]
+  }
 }

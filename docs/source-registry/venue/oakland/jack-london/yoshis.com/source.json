@@ -14,8 +14,7 @@
   "genre": "jazz / latin",
   "notes": "Seated club + Japanese restaurant.",
   "backend": {
-    "kind": "etix",
-    "id": "oakland-yoshis",
-    "detected": true
+    "kind": "yoshis",
+    "note": "was etix (slug dates miss multi-night runs)"
   }
 }

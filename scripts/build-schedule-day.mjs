@@ -69,7 +69,7 @@ function decodeEntities(s) {
   return String(s == null ? "" : s)
     .replace(/&amp;/g, "&").replace(/&#0?39;|&rsquo;|&#8217;|&apos;/g, "'").replace(/&quot;|&#0?34;/g, '"')
     .replace(/&#8211;|&ndash;/g, "–").replace(/&#8212;|&mdash;/g, "—").replace(/&nbsp;/g, " ")
-    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#0?(\d+);/g, (_, n) => String.fromCharCode(+n));
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16))).replace(/&#0?(\d+);/g, (_, n) => String.fromCharCode(+n));
 }
 function fmtHour(h) {
   if (h == null) return "";
@@ -307,7 +307,7 @@ if (doWrite && combo) {
     name: l.events[0].host,
     events: l.events.map(scheduleEvent),
   }));
-  const placeBits = [...targetCities, ...targetHoods].filter(Boolean);
+  const placeBits = (preset && !cityOpt ? [preset, ...targetHoods] : [...targetCities, ...targetHoods]).filter(Boolean);
   const placeSubtitle = placeBits.length ? `${date} · ${placeBits.join("+")}` : date;
   const titleTopic = includeNonMusic ? "Nightlife" : "Live music";
   const sched = { title: `${titleTopic} · ${dow[0].toUpperCase() + dow.slice(1)}`, subtitle: placeSubtitle, start: 16, end: 26, packed: true, tracks };

@@ -235,12 +235,14 @@ against the venue/event page where possible.
 - `build-schedule-day.mjs <YYYY-MM-DD> [--combo <c> --write]` — assemble a day from
   month caches, ordered by `dark_days`, and print a FETCH QUEUE of candidates whose
   cache is missing/stale (probable-active first).
-- `venue-fetch.mjs --aggregator offbeatsf.com <YYYY-MM>` — cache an aggregator's
-  month (tribe REST: venue name, website, geo per event) to
-  `sources/aggregator/<host>/<YYYY-MM>.json`. It is never merged into venue caches.
+- `venue-fetch.mjs --aggregator offbeatsf.com|dothebay.com <YYYY-MM> [--date D,..]` —
+  cache an aggregator's month to `sources/aggregator/<host>/<YYYY-MM>.json`; never
+  merged into venue caches. OffbeatSF (tribe REST, SF small rooms, no-cover jazz/blues)
+  and DoTheBay (`/events/music/Y/M/D` microdata, Bay-wide ticketed shows incl. East
+  Bay) catch different misses; run both. `--date` refreshes only those days.
 - **Tonight's run, in order:** `--fill <month> --stale-days 1` → read its REGRESSED
   list (handlers that broke; check those rooms on their own sites) →
-  `--aggregator offbeatsf.com <month>` → `build-schedule-day ... --write`. The
+  `--aggregator offbeatsf.com <month>` + `--aggregator dothebay.com <month> --date <day>` → `build-schedule-day ... --write`. The
   builder diffs the aggregator against the venue feeds: a show at a slot the feeds
   missed joins the schedule labelled `via OffbeatSF` and is printed under
   AGGREGATOR LEADS (`UNREGIST` = venue not in the registry: add it). A placeholder
