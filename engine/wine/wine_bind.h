@@ -72,6 +72,23 @@ void wine_threads_install(JSContext *ctx, JSValue wine);
 int wine_thr_queue_wave_callback(const uint32_t a[6]);
 uint32_t wine_thr_set_event(struct w2c_host *h, uint32_t handle);
 
+/* Constant answers (engine/wine/wine_threads.c, env.wine.threads.constSet):
+ * while wine_const_on[i], import i returns wine_const_val[i] in C on every
+ * thread and counts a hit, instead of calling JS (on a guest thread, a
+ * wine_rpc round trip to the JS thread). JS turns an entry on while the
+ * answer cannot change without JS changing it first: an empty input queue,
+ * no MIDI stream queued, a stub. Indexes are wine_import_names'. */
+#define WINE_CONST_MAX 512
+extern uint8_t wine_const_on[WINE_CONST_MAX];     /* __atomic_* access only */
+extern uint64_t wine_const_val[WINE_CONST_MAX];
+extern uint32_t wine_const_hits[WINE_CONST_MAX];
+static inline int wine_const(int idx, uint64_t *v) {
+    if (!__atomic_load_n(&wine_const_on[idx], __ATOMIC_ACQUIRE)) return 0;
+    *v = __atomic_load_n(&wine_const_val[idx], __ATOMIC_RELAXED);
+    __atomic_fetch_add(&wine_const_hits[idx], 1, __ATOMIC_RELAXED);
+    return 1;
+}
+
 /* ---- engine/wine/wine_audio.c: the native mixer ---- */
 /* Set while env.wine.audio is started: the voice_* / wave_out_* import shims
  * call wine_audio_NAME (tools/wine/gen-bind.py) instead of JS. */

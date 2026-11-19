@@ -141,6 +141,8 @@ function create(opts) {
       if (!self.stubsHit[name]) {
         self.stubsHit[name] = 1;
         log('[wine] stub ' + name + '(' + Array.prototype.slice.call(arguments).join(',') + ')');
+        // Logged once; from now on C answers it (constSet), no round trip.
+        constSet(name, ret || 0);
       } else self.stubsHit[name]++;
       return ret || 0;
     };
@@ -1709,6 +1711,7 @@ function create(opts) {
     // Windows coalesces queued WM_MOUSEMOVEs for one window.
     if (msg === 0x200 && t && t.msg === 0x200 && t.hwnd === hwnd && t.wParam === wp) q[q.length - 1] = ev;
     else q.push(ev);
+    inputConst();
   }
   function isDown(m) { return m === 0x201 || m === 0x203 || m === 0x204; }
   function isUp(m) { return m === 0x202 || m === 0x205; }
@@ -1719,7 +1722,22 @@ function create(opts) {
   // reads button state once a frame never sees it pressed.
   var HOLD_MS = 30;
   var hold = { press: null, move: null };
+  // check_input is answered 0 in C while the queue is empty (inputConst),
+  // so the guest's empty polls are its hit count: a new one marks the held
+  // press / move polled, as takeInput's empty branch does.
+  var pollHits = 0;
+  function notePolls() {
+    var n = constHits('check_input');
+    if (n === pollHits) return;
+    pollHits = n;
+    if (hold.press) hold.press.polled = true;
+    if (hold.move) hold.move.polled = true;
+  }
+  function inputConst() {
+    if (self.inputQ.length) constClear('check_input'); else constSet('check_input', 0);
+  }
   function headHold() {
+    notePolls();
     var h = self.inputQ[0];
     if (!h) return null;
     if (isUp(h.msg) && hold.press) return hold.press;
@@ -1742,6 +1760,7 @@ function create(opts) {
     var hd = headHold();
     if (hd && (!hd.polled || Date.now() - hd.at < HOLD_MS)) { hd.polled = true; return null; }
     var ev = q.shift();
+    inputConst();
     if (isDown(ev.msg)) { hold.press = { at: Date.now(), polled: false }; if (hold.move) hold.move.pending = false; }
     else if (isUp(ev.msg)) hold.press = null;
     else if (ev.msg === 0x200) hold.move = { at: Date.now(), polled: false, pending: true };
@@ -1869,6 +1888,7 @@ function create(opts) {
   var ptr = { drag: null, last: null };
   function setButtons(mask, down) {
     self.mouseButtons = down ? (self.mouseButtons | mask) : (self.mouseButtons & ~mask);
+    mouseConst();
     self.keys[1] = !!(self.mouseButtons & 1); self.keys[2] = !!(self.mouseButtons & 2);
   }
   // The guest's current cursor as the web's touch cursor sees it
@@ -2081,6 +2101,7 @@ function create(opts) {
   // A character with no key behind it (a soft keyboard symbol): WM_CHAR only.
   self.typeChar = function (ch) {
     self.inputQ.push({ msg: 0x102, wParam: ch & 0xffff, lParam: 1 });
+    inputConst();
   };
   // alt: Alt is held. Win98 then reports a SYSTEM key (WM_SYSKEYDOWN/UP,
   // lParam bit 29), which is what DefWindowProc turns into Alt+F4 = SC_CLOSE
@@ -2096,6 +2117,7 @@ function create(opts) {
     var lp = (down ? 1 : (0xC0000001 | 0)) | scan | (alt ? 0x20000000 : 0);
     self.inputQ.push({ msg: (down ? 0x100 : 0x101) | (alt ? 4 : 0), wParam: vk, lParam: lp });
     if (down && ch) self.inputQ.push({ msg: alt ? 0x106 : 0x102, wParam: ch & 0xff, lParam: (alt ? 0x20000001 : 1) | scan });
+    inputConst();
     diSignal(1);   // a DirectInput keyboard armed with SetEventNotification
     // Win98 DefWindowProc answers WM_SYSKEYDOWN VK_F4 with SC_CLOSE; the WAT
     // one does not (the web host leaves Alt+F4 to the browser), so the host
@@ -2108,6 +2130,7 @@ function create(opts) {
   self.sysCommand = function (hwnd, sc) {
     if (!hwnd || !self.windows[hwnd]) return false;
     self.inputQ.push({ msg: 0x112, wParam: sc & 0xffff, lParam: 0, hwnd: hwnd });
+    inputConst();
     self.dirty = true;
     return true;
   };
@@ -2125,6 +2148,7 @@ function create(opts) {
     }
     if (!top) return false;
     self.inputQ.push({ msg: 0x111, wParam: id & 0xffff, lParam: 0, hwnd: top.hwnd });
+    inputConst();
     self.dirty = true;
     return true;
   };
@@ -2292,6 +2316,7 @@ function create(opts) {
     // opts.soundfont() the SoundFont's absolute path or null while it is not
     // fetched, opts.onMidiWant() asks the app to fetch it.
     midi: opts.audioOff ? null : opts.midi || null, soundfont: opts.soundfont, onMidiWant: opts.onMidiWant,
+    onMidiBusy: function (b) { if (b) constClear('midi_stream_service'); else constSet('midi_stream_service', 0); },
     threaded: function () { return !!self.threaded; },
   });
   // opts.audioOff: leave voice_* / wave_out_* as the logging stubs (A/B).
@@ -2313,13 +2338,33 @@ function create(opts) {
   });
   imports.glide_submit = self.glide.submit;
 
+  // ---- constant answers (engine/wine/wine_bind.h wine_const) --------------
+  // An import whose answer only changes when JS changes it is answered in C
+  // while it holds (env.wine.threads.constSet): a guest thread then never
+  // waits on this thread for it. Off with importStats (those count in JS).
+  var constIdx = {};
+  function constOn() { return !!(N && N.constSet) && !opts.importStats; }
+  function constSet(name, v) { var i = constIdx[name]; if (i !== undefined && constOn()) N.constSet(i, v >>> 0); }
+  function constClear(name) { var i = constIdx[name]; if (i !== undefined && constOn()) N.constClear(i); }
+  function constHits(name) { var i = constIdx[name]; return i !== undefined && constOn() ? N.constHits(i) >>> 0 : 0; }
+  function mouseConst() {
+    constSet('get_mouse_buttons_live', self.mouseButtons);
+    constSet('get_mouse_buttons', self.mouseButtons);
+  }
+
   // ---- boot ---------------------------------------------------------------
   // Every import the module declares must exist; the ones this host does not
   // implement become logging stubs (0 / no-op).
   var names = opts.importNames || [];
   for (var n = 0; n < names.length; n++) {
     if (!imports[names[n]]) imports[names[n]] = stub(names[n], 0);
+    constIdx[names[n]] = n;
   }
+  // Answers that only change when JS changes them, left in C from the start.
+  constSet('net_frame_peek', 0);          // no virtual LAN wire
+  constSet('midi_stream_service', 0);   // no stream queued yet (onMidiBusy)
+  inputConst();
+  mouseConst();
   // importStats: count calls per import (the perf line prints the top ones;
   // what is hot decides which imports the C glue serves natively).
   if (opts.importStats) {

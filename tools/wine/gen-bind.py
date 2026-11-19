@@ -145,6 +145,9 @@ def main(header, out):
             assert ret == 'u32', name
             w('int wine_%s(struct w2c_host *h%s, u32 *ret);' % (name, params))
         w('%s %s(struct w2c_host *h%s) {' % (ret, cname, params))
+        # A constant JS left in C (wine_const, wine_bind.h): no JS, no RPC.
+        if ret in ('void', 'u32', 'u64') and idx < 512:
+            w('  { uint64_t k_; if (wine_const(%d, &k_)) %s }' % (idx, 'return;' if ret == 'void' else 'return (%s)k_;' % ret))
         if name in FS_NATIVE:
             w('  { u32 r_; if (wine_%s(h%s, &r_)) return r_; }' % (name, callargs))
         if native_audio(name):

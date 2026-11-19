@@ -297,6 +297,38 @@ static void park_end(Parked p) {
     if (p.t0) runner_lock();
 }
 
+/* ---- constant answers (wine_bind.h wine_const) -------------------------- */
+
+uint8_t wine_const_on[WINE_CONST_MAX];
+uint64_t wine_const_val[WINE_CONST_MAX];
+uint32_t wine_const_hits[WINE_CONST_MAX];
+
+/* constSet(idx, value): import idx answers value in C until constClear. */
+static JSValue js_const_set(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int32_t i = -1;
+    double v = 0;
+    if (argc < 1 || JS_ToInt32(c, &i, argv[0]) || i < 0 || i >= WINE_CONST_MAX) return JS_FALSE;
+    if (argc > 1 && JS_ToFloat64(c, &v, argv[1])) return JS_EXCEPTION;
+    __atomic_store_n(&wine_const_val[i], (uint64_t)(uint32_t)(int64_t)v, __ATOMIC_RELAXED);
+    __atomic_store_n(&wine_const_on[i], 1, __ATOMIC_RELEASE);
+    return JS_TRUE;
+}
+static JSValue js_const_clear(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int32_t i = -1;
+    if (argc < 1 || JS_ToInt32(c, &i, argv[0]) || i < 0 || i >= WINE_CONST_MAX) return JS_FALSE;
+    __atomic_store_n(&wine_const_on[i], 0, __ATOMIC_RELEASE);
+    return JS_TRUE;
+}
+/* constHits(idx): calls answered in C so far (only grows; JS diffs it). */
+static JSValue js_const_hits(JSContext *c, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int32_t i = -1;
+    if (argc < 1 || JS_ToInt32(c, &i, argv[0]) || i < 0 || i >= WINE_CONST_MAX) return JS_NewInt32(c, 0);
+    return JS_NewUint32(c, __atomic_load_n(&wine_const_hits[i], __ATOMIC_RELAXED));
+}
+
 /* ---- RPC: a guest thread asks the JS thread to run an import ------------ */
 
 /* Per import: RPCs and the time guest threads waited for them (status().rpcTop). */
@@ -1402,6 +1434,10 @@ void wine_threads_init(JSContext *ctx, struct w2c_host *h0) {
 }
 
 void wine_threads_free(void) {
+    /* The next guest starts with every import answered by JS. Not in init:
+     * lib/_wine.js sets its constants while building the imports, before
+     * env.wine.load instantiates (and inits) the module. */
+    for (int i = 0; i < WINE_CONST_MAX; i++) { __atomic_store_n(&wine_const_on[i], 0, __ATOMIC_RELEASE); wine_const_hits[i] = 0; }
     if (!W.live) return;
     prof_stop();
     atomic_store(&W.stopping, 1);
@@ -1763,5 +1799,8 @@ void wine_threads_install(JSContext *ctx, JSValue wine) {
     JS_SetPropertyStr(ctx, t, "waveCallback", JS_NewCFunction(ctx, js_wave_callback, "waveCallback", 4));
     JS_SetPropertyStr(ctx, t, "midiCallback", JS_NewCFunction(ctx, js_midi_callback, "midiCallback", 5));
     JS_SetPropertyStr(ctx, t, "fireWaveCallbacks", JS_NewCFunction(ctx, js_fire_wave_callbacks, "fireWaveCallbacks", 0));
+    JS_SetPropertyStr(ctx, t, "constSet", JS_NewCFunction(ctx, js_const_set, "constSet", 2));
+    JS_SetPropertyStr(ctx, t, "constClear", JS_NewCFunction(ctx, js_const_clear, "constClear", 1));
+    JS_SetPropertyStr(ctx, t, "constHits", JS_NewCFunction(ctx, js_const_hits, "constHits", 1));
     JS_SetPropertyStr(ctx, wine, "threads", t);
 }

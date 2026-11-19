@@ -62,6 +62,15 @@ function create(o) {
   var feeding = false, horizon = 0;
   var ports = {}, nextHandle = 0x0C0001, live = [];
   var headers = {}, cbq = [], pool = [];
+  // o.onBusy(busy): headers went empty <-> non-empty. While empty,
+  // midi_stream_service has nothing to retire, so lib/_wine.js leaves it
+  // answered in C (no round trip from a guest thread's message loop).
+  var queued = false;
+  function syncBusy() {
+    var b = false;
+    for (var k in headers) { b = true; break; }
+    if (b !== queued) { queued = b; if (o.onBusy) o.onBusy(b); }
+  }
   var sf = { tried: 0, ok: false, err: '', wanted: false };
   var counts = { opens: 0, shortMsgs: 0, longMsgs: 0, streamOuts: 0, streamEvents: 0, momDone: 0,
     positionCb: 0, seqPlays: 0, seqDone: 0, mciNotify: 0, cbFired: 0, cbDropped: 0, rendered: 0, loaded: 0, energy: 0, audible: 0 };
@@ -305,6 +314,7 @@ function create(o) {
     if (h.done) return;
     h.done = true;
     delete headers[h.wa];
+    syncBusy();
     w32(h.wa + 16, (u32(h.wa + 16) | MHDR_DONE) & ~MHDR_INQUEUE);
     counts.momDone++;
     notify(p, MOM_DONE, h.ga);
@@ -338,7 +348,7 @@ function create(o) {
       var f = clock.now();
       at(p, f, 0, u.slice(data, data + len));
       at(p, f, 0, null, function () { h.due = f; h.heard = true; });
-      headers[wa] = h; h.due = Infinity;
+      headers[wa] = h; h.due = Infinity; syncBusy();
       w32(wa + 16, (flags | MHDR_INQUEUE) & ~MHDR_DONE);
       return 0;
     }
@@ -356,7 +366,7 @@ function create(o) {
     }
     counts.streamOuts++;
     h.evs = evs; h.pos = 0;
-    headers[wa] = h;
+    headers[wa] = h; syncBusy();
     p.stream.queue.push(h);
     w32(wa + 16, (flags | MHDR_INQUEUE) & ~MHDR_DONE);
     return 0;

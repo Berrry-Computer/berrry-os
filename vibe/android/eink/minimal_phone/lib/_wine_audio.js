@@ -27,7 +27,7 @@
 // split at their messages' output frames, on this clock.
 //
 //   var A = WineAudio.create({ mem, exports, native, out, log, capture,
-//                              midi, soundfont, onMidiWant, threaded });
+//                              midi, soundfont, onMidiWant, onMidiBusy, threaded });
 //   A.imports      host imports (voice_*, wave_out_*, midi_*), merged by _wine.js
 //   A.midi         the MIDI side (null without env.midi): MCI sequencer, counts
 //   A.pump()       mix ahead, complete WAVEHDRs / MIDIHDRs, signal notifications
@@ -700,7 +700,7 @@ function create(o) {
   };
   var spatial = {};
   var midi = o.midi ? WineMidi.create({
-    synth: o.midi, soundfont: o.soundfont, onWant: o.onMidiWant, threaded: o.threaded,
+    synth: o.midi, soundfont: o.soundfont, onWant: o.onMidiWant, onBusy: o.onMidiBusy, threaded: o.threaded,
     mem: mem, exports: o.exports, native: N, log: log,
     clock: { now: nowFrame, played: played, start: startOut },
   }) : null;
@@ -794,7 +794,7 @@ function createNative(o) {
     start: function () { NA.startOut(); },
   };
   var midi = o.midi ? WineMidi.create({
-    synth: o.midi, soundfont: o.soundfont, onWant: o.onMidiWant, threaded: o.threaded,
+    synth: o.midi, soundfont: o.soundfont, onWant: o.onMidiWant, onBusy: o.onMidiBusy, threaded: o.threaded,
     mem: function () { return o.mem(); }, exports: o.exports, native: o.native || null, log: log,
     clock: clockOf, sink: NA,
   }) : null;
