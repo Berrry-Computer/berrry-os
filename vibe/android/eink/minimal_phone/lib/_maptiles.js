@@ -238,4 +238,13 @@ function release() {
   _jobs = {};
 }
 
-module.exports = { get: get, status: status, source: source, release: release, reserve: reserve };
+// Map closed: drop half-done decodes and shrink back to the base LRU, but keep
+// the most recent decoded tiles so reopening the same area draws at once
+// instead of re-decoding megabytes of downtown vector data from disk.
+function trim() {
+  _jobs = {};
+  _capacity = MAX_DECODED;
+  while (_order.length > _capacity) delete _decoded[_order.shift()];
+}
+
+module.exports = { get: get, status: status, source: source, release: release, trim: trim, reserve: reserve };
