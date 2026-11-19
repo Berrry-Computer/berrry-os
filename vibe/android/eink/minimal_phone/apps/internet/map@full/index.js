@@ -184,6 +184,31 @@ function loadPins(env) {
   } catch (e) { _pins = []; }
 }
 
+// Load the pins, and frame them whenever their file is new to this instance:
+// first open, a newer summary, or a reused/hot-reloaded instance that never
+// saw this file. The fitted file is kept in state, so a pan the user makes
+// afterwards survives until the data changes. Re-checked at most every 2s.
+var _pinsKey = null, _pinsCheckedAt = 0;
+function ensurePins(env, force) {
+  var t = Date.now();
+  if (!force && _pins && t - _pinsCheckedAt < 2000) return;
+  _pinsCheckedAt = t;
+  var file = pinsFile(env);
+  var st = file && env.fs && env.fs.stat ? env.fs.stat(file) : null;
+  var key = (file || 'legacy') + '@' + (st ? st.mtime : 0);
+  if (key !== _pinsKey || !_pins) { loadPins(env); _pinsKey = key; }
+  var s = env.state;
+  // With a curated overlay present, frame all its pins instead of the GPS
+  // dot: the user opened the map to see the places. Lock out the late-GPS
+  // auto-recenter so the fix arriving a beat later can't yank the view away
+  // (Locate still recenters on demand).
+  if (_pins && _pins.length && s._fitKey !== key) {
+    s._gpsLocked = true;
+    fitPinsView(env);
+    s._fitKey = key;
+  }
+}
+
 var _gpsFreshAsked = false;
 var _gpsLiveRevision = 0;
 
@@ -484,15 +509,7 @@ module.exports = {
     // Request fresh GPS fix (async; centers on arrival in render)
     requestLocation(env);
 
-    loadPins(env);
-    // With a curated overlay present, frame all its pins instead of the GPS
-    // dot — the user opened the map to see the places. Lock out the late-GPS
-    // auto-recenter so the fix arriving a beat later can't yank the view away
-    // (LOC button still recenters on demand).
-    if (_pins && _pins.length) {
-      s._gpsLocked = true;
-      fitPinsView(env);
-    }
+    ensurePins(env, true);
     // Tiles load from render (disk cache first); the timer retries failed
     // ones and moves the location dot.
     env.timer(5000);
@@ -530,6 +547,8 @@ module.exports = {
       s.cx = lon2x(s.lon, s.zoom);
       s.cy = lat2y(s.lat, s.zoom);
     }
+
+    ensurePins(env, false);
 
     // Auto-center on first GPS fix (handles the init() race)
     if (!s._gpsLocked && _gps.valid) {
@@ -636,8 +655,8 @@ module.exports = {
     if (env.layers && env.layers.discard) env.layers.discard('map');
     _mapTex = _uiTex = _hdrTex = 0; _gest = null; _holdUntil = 0; _mapRect = null;
     _texView = ''; _texZones = [];
-    maptiles.release();
-    _pins = null;
+    maptiles.trim();
+    _pins = null; _pinsKey = null;
   }
 };
 
