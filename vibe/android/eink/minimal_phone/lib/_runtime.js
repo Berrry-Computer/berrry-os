@@ -76,6 +76,7 @@ var __runtime = (function () {
                           // null = unaddressed (every child may see it)
   var skipTop = false;    // the nav top must not see it first (focused child)
   var sawBack = false;    // a Back/Escape is in this dispatch
+  var backTapped = false; // ...and it was a tap on a Back zone, not a key
   var claimed = false;    // some onInput claimed the dispatch
   var pendingBubble = false; // an addressed child declined (handled:false)
   var topBubbled = false; // the nav top already got its bubbled turn
@@ -116,6 +117,7 @@ var __runtime = (function () {
     target = null;
     skipTop = false;
     sawBack = false;
+    backTapped = false;
     claimed = false;
     pendingBubble = false;
     topBubbled = false;
@@ -134,7 +136,10 @@ var __runtime = (function () {
   function event(kind, hit, key, touch, owner) {
     // A cancel names the zone the revoked press started on (press feedback);
     // it is not a press of that zone, so a cancelled press on Back never pops.
-    if (kind !== 'cancel' && isBack(hit, key)) sawBack = true;
+    if (kind !== 'cancel' && isBack(hit, key)) {
+      sawBack = true;
+      backTapped = hit === 'back_btn' || hit === '_nav_back';
+    }
     // A cancel and a press are addressed to the zone the finger is on, even a
     // keyboard key: they are press feedback, not a character. A drag, its end
     // and a swipe are finger motion whatever the host reports for touch (the
@@ -243,13 +248,23 @@ var __runtime = (function () {
   }
 
   // Back/Escape by default. Unclaimed, it belongs to the nav stack; with focus
-  // the USER set, it leaves the field first. A {focus:true} seed absorbs
-  // nothing, so Escape still closes a modal the user never focused by hand.
+  // the USER set, a Back/Escape KEY leaves the field first. A tap on a Back
+  // zone always pops: the tap itself just moved focus to the zone's owner (a
+  // child drawing its own Back, like the map in a chromeless modal), so
+  // treating it as "leave the field" swallowed every tap on that button.
+  // A {focus:true} seed absorbs nothing, so Escape still closes a modal the
+  // user never focused by hand.
   // Returns 0 nothing to do, 1 pop the nav stack, 2 focus blurred instead.
   // Decides at most once a dispatch.
   function back() {
     if (!sawBack || claimed) return 0;
     sawBack = false;
+    if (backTapped) {
+      backTapped = false;
+      focus = '';
+      focusFromTap = false;
+      return 1;
+    }
     if (focus && focusFromTap) {
       focus = '';
       focusFromTap = false;
