@@ -43,6 +43,15 @@ function optsFor(hdr) {
   return opts;
 }
 
+function chromelessFor(env, hdr, data) {
+  var spec = data && data.spec;
+  if (!spec) return false;
+  var map = env.state.chromeless || (env.state.chromeless = {});
+  if (hdr && hdr.chromeless != null) map[spec] = !!hdr.chromeless;
+  else if (hdr && (hdr.title || hdr.action)) map[spec] = false;
+  return !!map[spec];
+}
+
 function cleanupKeys(env, k) {
   if (k) env.cacheShared(k, null);
   env.cacheShared('_modalHdr', null);
@@ -86,7 +95,11 @@ module.exports = {
     var hdr = env.cacheShared && env.cacheShared('_modalHdr');
     var title = titleFor(hdr, data);
     var opts = optsFor(hdr);
-    var y = (hdr && hdr.chromeless) ? 0 : drawHeader(ctx, env, title, opts);
+    // Chromeless is remembered per child spec: the child only publishes it
+    // during its render, and Back clears _modalHdr before the pop, so the
+    // live flag alone would flash our header in on open and on Back.
+    var bare = chromelessFor(env, hdr, data);
+    var y = bare ? 0 : drawHeader(ctx, env, title, opts);
 
     // No payload? Show a state (NOT env.back — that could loop with the chip
     // re-firing) and let Back get out.
@@ -133,7 +146,7 @@ module.exports = {
     var sub1 = (hdr && hdr.subtitle) || '', sub2 = (hdr2 && hdr2.subtitle) || '';
     // The child just asked for the whole screen (it publishes during render):
     // repaint once so it gets it, rather than one frame under our header.
-    if (!!(hdr2 && hdr2.chromeless) !== !!(hdr && hdr.chromeless)) { env.timeout(1); return; }
+    if (chromelessFor(env, hdr2, data) !== bare) { env.timeout(1); return; }
     if (y === 0) return;
     if (hdr2 && (title2 !== title || sub2 !== sub1)) {
       ctx.setColor('#FFFFFF');
