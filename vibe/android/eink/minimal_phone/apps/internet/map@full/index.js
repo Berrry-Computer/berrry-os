@@ -186,8 +186,8 @@ function loadPins(env) {
 
 // Load the pins, and frame them whenever their file is new to this instance:
 // first open, a newer summary, or a reused/hot-reloaded instance that never
-// saw this file. The fitted file is kept in state, so a pan the user makes
-// afterwards survives until the data changes. Re-checked at most every 2s.
+// saw this file. The fitted file is kept in state (cleared by init), so a pan
+// the user makes afterwards survives until the data changes. Re-checked at most every 2s.
 var _pinsKey = null, _pinsCheckedAt = 0;
 function ensurePins(env, force) {
   var t = Date.now();
@@ -509,6 +509,9 @@ module.exports = {
     // Request fresh GPS fix (async; centers on arrival in render)
     requestLocation(env);
 
+    // Every open frames the places again; _fitKey only keeps a pan from being
+    // undone while this instance stays open (render re-checks the file).
+    delete s._fitKey;
     ensurePins(env, true);
     // Tiles load from render (disk cache first); the timer retries failed
     // ones and moves the location dot.
