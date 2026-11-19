@@ -316,7 +316,7 @@ function drawTiles(ctx, env, s, W, mapH, mapTop, labelBottom, boxes) {
 function getMapH(env) {
   // The full-bleed map area. Controls float on top of the map instead of
   // consuming map height.
-  return Math.max(200, env.h - 48);
+  return Math.max(200, env.h - uiHeaderTopInset(env));
 }
 
 function centerOnLocation(s, loc) {
@@ -342,17 +342,23 @@ function fitPinsView(env) {
     if (p.lon > maxLon) maxLon = p.lon;
   }
   var cLat = (minLat + maxLat) / 2, cLon = (minLon + maxLon) / 2;
-  var W = env.w, H = getMapH(env), pad = 48;
+  // Fit into the band the floating keys leave free: Back/zoom on top, the
+  // control row plus status/credit lines below.
+  var W = env.w, H = getMapH(env), pad = 48, b = mapButtonSize(env);
+  var padTop = b + GAP * 2 + 24;
+  var padBot = b + uiFooterBottomPad(env) + mapLineH(FONT.small) * 2 + GAP * 3 + 8;
   var z = FIT_MAX_ZOOM;
   for (; z > MIN_ZOOM; z--) {
     var spanX = lon2x(maxLon, z) - lon2x(minLon, z);
     var spanY = lat2y(minLat, z) - lat2y(maxLat, z); // lat2y inverts: south=larger y
-    if (spanX <= W - 2 * pad && spanY <= H - 2 * pad) break;
+    if (spanX <= W - 2 * pad && spanY <= H - padTop - padBot) break;
   }
   s.zoom = z;
-  s.lat = cLat; s.lon = cLon;
+  s.lon = cLon;
   s.cx = lon2x(cLon, z);
-  s.cy = lat2y(cLat, z);
+  // The band's middle sits (padTop - padBot) / 2 below the map's middle.
+  s.cy = lat2y(cLat, z) - (padTop - padBot) / 2;
+  s.lat = y2lat(s.cy, z);
   return true;
 }
 
@@ -552,6 +558,11 @@ module.exports = {
     }
 
     ensurePins(env, false);
+    // Inside app.modal_host: drop its header too, the floating Back covers it.
+    if (isEmbedded(env) && env.cacheShared) {
+      var mh = env.cacheShared('_modalHdr');
+      if (!mh || !mh.chromeless) env.cacheShared('_modalHdr', { chromeless: true });
+    }
 
     // Auto-center on first GPS fix (handles the init() race)
     if (!s._gpsLocked && _gps.valid) {
@@ -665,19 +676,28 @@ module.exports = {
 
 // Header row: title, back, zoom level and the GPS dot. Returns its bottom.
 function drawMapHeader(ctx, env, s) {
-  var W = env.w;
-  ctx.setColor('#000000');
-  var hdrY = drawHeader(ctx, env, 'Map');
+  // No header bar: the map runs to the top edge, under the floating Back key
+  // and zoom plate drawMapTopControls paints with the other overlays.
+  // Returns where the map starts (the status-bar/cutout inset, 0 embedded).
+  return uiHeaderTopInset(env);
+}
+
+// Floating Back key and a small zoom plate, styled like the bottom controls.
+function drawMapTopControls(ctx, env, s, L) {
+  var W = env.w, b = L.btnSz, y = L.mapTop + GAP;
+  drawMapFloatingIconButton(ctx, env, 'back', L.inset, y, b, b, 'back_btn');
   ctx.setFont(FONT.small);
   var zoomText = 'Zoom ' + s.zoom;
   var zm = ctx.measureText(zoomText);
-  // Sit on the header's own row. PAD+2 assumed the header started at the top
-  // of the panel; on a phone with a status-bar/cutout inset drawHeader is
-  // pushed down and this label floated above it, outside the app's chrome.
-  var zoomY = uiHeaderTopInset(env) + PAD - 4 + Math.floor((FONT.back + 14 - zm.height) / 2);
-  rightText(ctx, zoomText, zoomY, W);
-  if (_gps.valid) ctx.fillCircle(W - PAD - zm.width - 12, zoomY + Math.floor(zm.height / 2), 4);
-  return hdrY;
+  var dot = _gps.valid ? 12 : 0;
+  var pw = zm.width + dot + GAP * 2, ph = mapLineH(FONT.small) + GAP;
+  var px = W - L.inset - pw;
+  mapFloatingPlate(ctx, env, px, y, pw, ph);
+  ctx.setLineWidth(RULE);
+  ctx.strokeRect(px, y, pw, ph);
+  ctx.setLineWidth(1);
+  if (_gps.valid) ctx.fillCircle(px + GAP + 4, y + Math.floor(ph / 2), 4);
+  ctx.fillText(zoomText, px + GAP + dot, y + Math.floor((ph - zm.height) / 2));
 }
 
 function mapLayout(ctx, env, hdrY) {
@@ -747,6 +767,7 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones) {
 // Center crosshair, coordinates/status, credit and the floating buttons.
 function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   var W = env.w;
+  drawMapTopControls(ctx, env, s, L);
   ctx.setColor('#000000');
   var crossY = L.mapTop + Math.floor(L.mapH / 2);
   ctx.fillRect(W / 2 - 8, crossY - 1, 16, 2);
