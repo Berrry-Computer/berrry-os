@@ -70,9 +70,15 @@ log "patch packages/tmux/build.sh: use release tarball + handle no-autogen"
 # the autogen call conditional + touch the pre-bootstrapped autotools files
 # so make doesn't try to re-aclocal after our configure.ac patch.
 TMUX_BS="$HOME/work/vibe-packages/packages/tmux/build.sh"
+# The SHA is the release asset's for whatever version the recipe is at (a
+# pinned SHA broke when upstream moved tmux to 3.8). Hash it here, once.
+TMUX_VER="$(sed -n 's/^TERMUX_PKG_VERSION=//p' "$TMUX_BS" | tr -d '"' | head -1)"
+TMUX_SHA="$(curl -fsSL "https://github.com/tmux/tmux/releases/download/$TMUX_VER/tmux-$TMUX_VER.tar.gz" | sha256sum | cut -d' ' -f1)"
+[ -n "$TMUX_VER" ] && [ "$TMUX_SHA" != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ] \
+  || { echo "could not fetch the tmux $TMUX_VER release tarball"; exit 2; }
 sed -i \
   -e "s|^TERMUX_PKG_SRCURL=.*|TERMUX_PKG_SRCURL=https://github.com/tmux/tmux/releases/download/\${TERMUX_PKG_VERSION}/tmux-\${TERMUX_PKG_VERSION}.tar.gz|" \
-  -e "s|^TERMUX_PKG_SHA256=.*|TERMUX_PKG_SHA256=390759d25fdba016887ec982b808927e637070fd7d03a8021f8ef3102b9ae3c7|" \
+  -e "s|^TERMUX_PKG_SHA256=.*|TERMUX_PKG_SHA256=$TMUX_SHA|" \
   "$TMUX_BS"
 # node is preinstalled on Ascii Boxes (docs/ascii-box-builds.md).
 node - "$TMUX_BS" <<'JS'
@@ -134,7 +140,8 @@ else
     fi
   done
   log "seed build complete; output:"
-  ls -la output/ | head -30
+  # head closes the pipe early: under pipefail that SIGPIPE (141) ended the run.
+  ls -la output/ | head -30 || true
   if [ -n "$FAILED" ]; then
     log "FAILED packages:$FAILED"
   fi

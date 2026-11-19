@@ -14,7 +14,8 @@ OUTPUT="$PROJECT_DIR/build/bootstrap-aarch64.tar.gz"
 VIBE_PREFIX="/data/data/com.vibe.os/files/usr"
 
 # Local debs from vibe-packages build (rebuilt with com.vibe.os prefix)
-VIBE_PACKAGES_DIR="$PROJECT_DIR/vibe-packages"
+# (box-bootstrap-pkgs.sh exports VIBE_PACKAGES_DIR=~/work/vibe-packages on the box)
+VIBE_PACKAGES_DIR="${VIBE_PACKAGES_DIR:-$PROJECT_DIR/vibe-packages}"
 DEBS_DIR="$VIBE_PACKAGES_DIR/output"
 
 cleanup() {
