@@ -51,7 +51,7 @@ function priority(entry, dow) {
 // specials, trivia/karaoke, screenings) and date-only stubs. Curation drops
 // them here so the schedule stays live-music. Blocklist (music genres are too
 // varied to allowlist); default = keep.
-const NONMUSIC = /\b(pilates|yoga|aikido|zumba|tai ?chi|meditation|spin class|class|lesson|workshop|seminar|lecture|\bcamp\b|trivia|bingo|quiz night|(?<!live[- ]band )karaoke|sketch|figure drawing|poet(ry)?|a reading|happy hour|brunch|farmers?.market|wine tasting|tasting room|watch party|watch [a-z. ]+ vs|big screen|viewing party|world cup|\bvs\.?\b|screening|\bfilm\b|movie|book club|story ?time|meeting|comedy|stand[- ]?up|taco tuesday|game night|mah ?jong|singo|milonga|tango|line danc(e|ing)|plant swap|paint|kids|toddler|worship|sunday service|networking|private event|industry night|case of the mondays|\bgala\b|fundraiser gala|author (talk|event)|speaker series|redesigning the stories|the musical|\bbroadway\b|\bimprov\b|youth theat|children'?s theat|\bPYTC\b)\b/i;
+const NONMUSIC = /\b(pilates|yoga|aikido|zumba|tai ?chi|meditation|spin class|class|lesson|workshop|seminar|lecture|\bcamp\b|trivia|bingo|quiz night|(?<!live[- ]band )karaoke|sketch|figure drawing|keep the pint|meetup|mix (&|&amp;|&#0?38;|and) mingle|speed dating|poet(ry)?|a reading|happy hour|brunch|farmers?.market|wine tasting|tasting room|watch party|watch [a-z. ]+ vs|big screen|viewing party|world cup|\bvs\.?\b|screening|\bfilm\b|movie|book club|story ?time|meeting|comedy|stand[- ]?up|taco tuesday|game night|mah ?jong|singo|milonga|tango|line danc(e|ing)|plant swap|paint|kids|toddler|worship|sunday service|networking|private event|industry night|case of the mondays|\bgala\b|fundraiser gala|author (talk|event)|speaker series|redesigning the stories|the musical|\bbroadway\b|\bimprov\b|youth theat|children'?s theat|\bPYTC\b)\b/i;
 // Feed category (schema.org @type via venue-fetch) is authoritative when present: a
 // ComedyEvent/ScreeningEvent/etc. drops regardless of title, catching the name-only
 // noise (a bare comedian name, an untitled musical) a text blocklist can't. Music /
@@ -232,6 +232,7 @@ for (const agg of fs.existsSync(AGG) ? fs.readdirSync(AGG) : []) {
     if (a.date !== date) continue;
     if (!includeNonMusic && !(a.cats || []).some((c) => /music|concert|jazz|blues/i.test(c)) && !isMusic(a.act)) continue;
     if (!includeNonMusic && !isMusic(a.act)) continue;
+    if (/^\s*(untitled|tba|tbd|private event)\s*$/i.test(a.act || "")) continue;   // placeholder listing, no act
     const wh = hostOf(a.website), an = normName(a.venue);
     const social = /(^|\.)(instagram|facebook|linktr|eventbrite|yelp|google|tiktok|x|twitter)\.(com|ee)$/.test(wh);
     // "Royal Cuckoo Organ Lounge" ~ registry "The Royal Cuckoo": name prefix match (>= 6 chars).

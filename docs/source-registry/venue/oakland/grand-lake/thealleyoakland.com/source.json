@@ -56,5 +56,8 @@
         "price": "Free"
       }
     ]
-  }
+  },
+  "lat": 37.8131536,
+  "lon": -122.2472379,
+  "geo_verified": true
 }

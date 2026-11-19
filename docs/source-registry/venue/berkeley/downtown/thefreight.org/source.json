@@ -1,6 +1,10 @@
 {
-  "host": "thefreight.org", "type": "venue", "name": "Freight & Salvage",
-  "city": "berkeley", "hood": "downtown", "address": "2020 Addison St",
+  "host": "thefreight.org",
+  "type": "venue",
+  "name": "Freight & Salvage",
+  "city": "berkeley",
+  "hood": "downtown",
+  "address": "2020 Addison St",
   "url": "https://thefreight.org/shows/",
   "access": "direct",
   "backend": {
@@ -11,5 +15,8 @@
   },
   "recipe": "Fetch shows page with full browser headers. Non-profit folk/acoustic.",
   "genre": "folk / acoustic / roots",
-  "notes": "Dark-day: closed July 3-4 (holidays). Often dark early week."
+  "notes": "Dark-day: closed July 3-4 (holidays). Often dark early week.",
+  "lat": 37.8707642,
+  "lon": -122.2695319,
+  "geo_verified": true
 }

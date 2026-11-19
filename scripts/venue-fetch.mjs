@@ -1797,16 +1797,23 @@ async function fetchDoStuff(base, month, days) {
   for (let d = 1; d <= last; d++) {
     const date = `${month}-${String(d).padStart(2, "0")}`;
     if (days && !days.includes(date)) continue;
-    const r = await get(`${base}/events/music/${y}/${m}/${d}`, BROWSER);
+    // A busy day spills onto ?page=2.. (25 cards per page): keep paging while a page
+    // still holds this day's cards.
+    for (let page = 1, hit = 1; hit && page <= 6; page++) {
+    hit = 0;
+    const r = await get(`${base}/events/music/${y}/${m}/${d}` + (page > 1 ? `?page=${page}` : ""), BROWSER);
     for (const card of (r.text || "").split(/<div class="ds-listing event-card/).slice(1)) {
       const link = (card.match(/data-permalink="(\/events\/(\d{4})\/(\d{1,2})\/(\d{1,2})\/[^"]+)"/) || []);
       if (!link[1] || `${link[2]}-${link[3].padStart(2, "0")}-${link[4].padStart(2, "0")}` !== date) continue;
+      if (out.some((e) => e.url === base + link[1])) continue;
+      hit++;
       const pick = (re) => { const x = card.match(re); return x ? decodeEntities(x[1]) : ""; };
       const start = pick(/itemprop="startDate"[^>]*content="([^"]+)"/);
       out.push({ date, act: pick(/ds-listing-event-title-text"[^>]*>([^<]+)/).slice(0, 120), start: parseTime(start.slice(11, 16)), end: null,
         venue: pick(/ds-venue-name[\s\S]*?itemprop="name">([^<]+)/), address: pick(/itemprop="streetAddress" content="([^"]*)"/),
         city: pick(/itemprop="addressLocality" content="([^"]*)"/), lat: Number(pick(/itemprop="latitude" content="([^"]*)"/)) || null,
         lon: Number(pick(/itemprop="longitude" content="([^"]*)"/)) || null, website: "", price: "", cats: ["music"], url: base + link[1] });
+    }
     }
   }
   return out;
