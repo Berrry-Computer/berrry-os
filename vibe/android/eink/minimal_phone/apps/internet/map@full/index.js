@@ -24,6 +24,7 @@ var _mapRect = null;     // {top, h} of the map area, from the last render
 var _gest = null;        // live drag {dx, dy} or pinch {k, f0x, f0y, fx, fy}
 var _holdUntil = 0;      // a pinch is settling onto its whole zoom
 var _lastMissing = 0;
+var _areaRev = 0;        // bumped while the raster map area is incomplete
 var _texView = '', _texReady = 0, _texZones = [], _reuseTex = false;  // what _mapTex shows
 
 function mapLayered(env) {
@@ -601,12 +602,27 @@ module.exports = {
     var tileStatus = maptiles.status(env);
 
     if (!layered) {
-      ctx.clip(0, L.mapTop, W, L.mapH);
-      var zones = [];
-      _lastMissing = drawMapArea(ctx, env, s, W, L.mapH, L.mapTop, L.labelBottom, zones);
-      ctx.unclip();
+      var paintArea = function () {
+        ctx.clip(0, L.mapTop, W, L.mapH);
+        var zones = [];
+        _lastMissing = drawMapArea(ctx, env, s, W, L.mapH, L.mapTop, L.labelBottom, zones);
+        ctx.unclip();
+        for (var zi = 0; zi < zones.length; zi++) env.hitZone(zones[zi][0], zones[zi][1], zones[zi][2], zones[zi][3], zones[zi][4]);
+        // Still loading or decoding: the next frame must draw again.
+        if (_lastMissing || _frameTiles.deferred) _areaRev++;
+      };
+      // A full map frame is ~300ms of vector drawing. Keep its pixels (and pin
+      // zones) and replay them while the view is unchanged, so a press frame
+      // only repaints the button and its inversion lands while the finger is
+      // still down.
+      if (typeof env.layer === 'function') {
+        env.layer('mapview', { x: 0, y: L.mapTop, w: W, h: L.mapH },
+                  [s.zoom, s.cx, s.cy, W, L.mapTop, L.mapH, _pinsKey, _areaRev,
+                   _gps.valid ? [_gps.lat, _gps.lon] : 0, s.bookmarks.length], paintArea);
+      } else {
+        paintArea();
+      }
       if (_frameTiles.deferred) env.timeout(50);
-      for (var zi = 0; zi < zones.length; zi++) env.hitZone(zones[zi][0], zones[zi][1], zones[zi][2], zones[zi][3], zones[zi][4]);
       drawMapOverlays(ctx, env, s, L, _lastMissing, tileStatus);
       return;
     }
