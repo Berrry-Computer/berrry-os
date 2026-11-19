@@ -12,6 +12,8 @@
 //
 // A child drives the header by publishing cacheShared('_modalHdr', {title,
 // action}); a tap on the action is reported back via '_modalActionFired'.
+// {chromeless: true} drops the header: the child gets the whole screen and
+// draws its own Back (id 'back_btn', so the default Back still pops us).
 //
 // Back is the runtime's job now. This host used to detect it and call
 // env.back() itself, which pops TWICE under the opt-out default (verified:
@@ -84,7 +86,7 @@ module.exports = {
     var hdr = env.cacheShared && env.cacheShared('_modalHdr');
     var title = titleFor(hdr, data);
     var opts = optsFor(hdr);
-    var y = drawHeader(ctx, env, title, opts);
+    var y = (hdr && hdr.chromeless) ? 0 : drawHeader(ctx, env, title, opts);
 
     // No payload? Show a state (NOT env.back — that could loop with the chip
     // re-firing) and let Back get out.
@@ -129,6 +131,10 @@ module.exports = {
     var hdr2 = env.cacheShared && env.cacheShared('_modalHdr');
     var title2 = titleFor(hdr2, data);
     var sub1 = (hdr && hdr.subtitle) || '', sub2 = (hdr2 && hdr2.subtitle) || '';
+    // The child just asked for the whole screen (it publishes during render):
+    // repaint once so it gets it, rather than one frame under our header.
+    if (!!(hdr2 && hdr2.chromeless) !== !!(hdr && hdr.chromeless)) { env.timeout(1); return; }
+    if (y === 0) return;
     if (hdr2 && (title2 !== title || sub2 !== sub1)) {
       ctx.setColor('#FFFFFF');
       ctx.fillRect(0, 0, env.w, y);
