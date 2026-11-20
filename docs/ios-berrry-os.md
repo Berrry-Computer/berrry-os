@@ -416,9 +416,12 @@ signed device build pass in `build/ios-fx-resume-host.log` and
 
 ## Agent provider and structured terminal launch
 
-On iOS, the agent panel defaults to the bundled Fx backend. Claude/Codex
-session paths are absent on this platform instead of falling back to Android
-paths. Android and Kindle retain Claude as their default; launch working
+On iOS, the agent panel defaults to the bundled Codex (since 2026-11-19; it
+was Fx before). Codex and Fx sessions are listed from `$HOME/.codex/sessions`
+and `$HOME/.fx/sessions` under the HOME commands get (`env.system.homeDirectory`);
+Claude session paths are absent on this platform instead of falling back to
+Android paths. The panel no longer shows the Fx setup button (the native
+`env.agents.configure` sheet below still exists, unused). Android and Kindle retain Claude as their default; launch working
 directories now come from their provider descriptors.
 
 The iOS host exposes `env.termExecute(argv, tab)` for an idle terminal. It
@@ -430,9 +433,9 @@ terminal. WASM tools continue to use the native command registry's WASM runner.
 
 Fx handoffs use this API, with `--` separating flags from the literal prompt.
 An empty New action opens `fx --help`; a nonempty prompt runs `fx ask`.
-The panel lists saved Fx sessions but does not yet configure gateway credentials;
-Claude/Codex embedded iOS execution is still unfinished. Existing credentials
-and model configuration are required for real gateway requests.
+Codex handoffs (the default since 2026-11-19) type `codex [prompt]` or
+`codex resume <id> [prompt]` into the terminal; the panel lists Codex and Fx
+sessions.
 
 All terminal-session tests pass in `build/ios-terminal-argv-fixed.xcresult`,
 including exact multiline/control argument handling, busy rejection, and Fx
@@ -1019,6 +1022,38 @@ Choose the connected iPad in Xcode and Run. For a different signing team, pass
 `DEVELOPMENT_TEAM=YOUR_TEAM_ID` to the build script or select the team in Xcode.
 The generated project and Info.plist are ignored; edit `project.yml` instead.
 Signing and installing do not require uninstalling an existing app.
+
+### New device checklist
+
+Installing the app is not the whole setup. Without a workdir checkout the app
+runs its bundled widgets, and the agents start in an empty `Documents` with no
+`AGENTS.md`, so Codex does not know it is inside Berrry. One script does it all:
+
+```sh
+scripts/ios-setup-device.sh <udid>          # build + install + key + clone + relaunch
+scripts/ios-setup-device.sh <udid> --pull   # later: update a clean checkout
+```
+
+- It runs `Lg2CommandTests/testProvisionWorkdirRepo` (see "Workdir repo"),
+  which makes an ssh key inside the app, adds the public key as a
+  **read-only** deploy key titled `<device name> berrry-os` (`--rw` for
+  read-write), clones into `Documents/berry-os` and relaunches.
+- Deploy keys cannot be limited to a branch, and branch rules need GitHub Pro
+  on a private repo, so devices get read-only keys: they pull, and changes made
+  on the device are copied off by hand.
+- The private key never leaves the device, so every device has its own deploy
+  key (GitHub also refuses one key on two repos).
+- `xcrun devicectl list devices` gives the UDID (the Hostname column, before
+  `.coredevice.local`).
+
+Screenshots of a device on iOS 17 and later: `idevicescreenshot` fails
+("screenshotr: Invalid service") and `devicectl` has no screenshot command.
+Start a tunnel once in its own Terminal window (`sudo uvx pymobiledevice3
+remote tunneld`, it needs a password and stays in the foreground), then
+`uvx pymobiledevice3 developer dvt screenshot --tunnel <udid> out.png` reads
+the screen without launching or touching the app. Run the screenshot with its
+own `UV_CACHE_DIR`: the sudo run leaves root-owned files in the default uv
+cache.
 
 ## Data and resources
 
@@ -2509,6 +2544,8 @@ host's JS context. There is no process to spawn.
   opt-in (`TEST_RUNNER_BERRRY_CLAUDE_LIVE=1`) and uses the logged-in account.
 
 #### Workdir repo (2026-11-12)
+
+`scripts/ios-setup-device.sh` wraps the steps below (New device checklist).
 
 As on Android, where the terminal starts in the `/sdcard/berry-os` checkout,
 the iPad terminal, and the agents it runs, start in `Documents/berry-os` once
