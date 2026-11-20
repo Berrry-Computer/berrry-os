@@ -9,7 +9,7 @@ var ALPINE_MNT = '/var/tmp/berrry-alpine-root';
 var ALPINE_HOME = ALPINE_MNT + '/root';
 
 var PROVIDERS = {
-  ios: { fx: { sessionsDir: null, cwd: null } },
+  ios: { codex: { sessionsDir: null, cwd: null }, fx: { sessionsDir: null, cwd: null } },
   android: {
     claude: {
       sessionsDir: '/sdcard/berry-os/.claude/projects/-storage-emulated-0-berry-os',
@@ -38,10 +38,14 @@ function platformOf(env) {
 }
 
 // descriptor(env, 'claude') -> { sessionsDir, cwd }
+// On iOS both live under the HOME commands get (env.system.homeDirectory):
+// Codex's CODEX_HOME defaults to $HOME/.codex (app/ios/CommandCodex.m).
+var IOS_SESSIONS = { codex: '/.codex/sessions', fx: '/.fx/sessions' };
+
 function descriptor(env, provider) {
-  if (platformOf(env) === 'ios' && provider === 'fx') {
+  if (platformOf(env) === 'ios' && IOS_SESSIONS[provider]) {
     var home = env && env.system && env.system.homeDirectory;
-    return { sessionsDir: typeof home === 'string' && home[0] === '/' ? home.replace(/\/+$/, '') + '/.fx/sessions' : null, cwd: null };
+    return { sessionsDir: typeof home === 'string' && home[0] === '/' ? home.replace(/\/+$/, '') + IOS_SESSIONS[provider] : null, cwd: null };
   }
   return PROVIDERS[platformOf(env)][provider] || null;
 }
@@ -58,7 +62,7 @@ function agentCwd(env, provider) {
 
 module.exports = {
   platformOf: platformOf,
-  defaultProvider: function(env) { return platformOf(env) === 'ios' ? 'fx' : 'claude'; },
+  defaultProvider: function(env) { return platformOf(env) === 'ios' ? 'codex' : 'claude'; },
   descriptor: descriptor,
   sessionsDir: sessionsDir,
   agentCwd: agentCwd

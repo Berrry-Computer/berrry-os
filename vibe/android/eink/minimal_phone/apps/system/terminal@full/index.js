@@ -1,6 +1,7 @@
 // Terminal emulator app with swipeable tab pager
 // SYM key = modifier for terminal shortcuts
 
+var AGENTS = require('_agents');
 var intents = require('./_intents.js');
 var inlineW = require('./_inline_widgets.js');
 var jobs = require('./_jobs.js');
@@ -425,30 +426,31 @@ function pad2(n) {
     return n < 10 ? '0' + n : String(n);
 }
 
-function addCodexDateDir(out, seen, ms, utc) {
+function addCodexDateDir(out, seen, root, ms, utc) {
     var d = new Date(ms);
     if (!d || isNaN(d.getTime())) return;
     var y = utc ? d.getUTCFullYear() : d.getFullYear();
     var m = (utc ? d.getUTCMonth() : d.getMonth()) + 1;
     var day = utc ? d.getUTCDate() : d.getDate();
-    var path = CODEX_SESSIONS_DIR + '/' + y + '/' + pad2(m) + '/' + pad2(day);
+    var path = root + '/' + y + '/' + pad2(m) + '/' + pad2(day);
     if (!seen[path]) {
         seen[path] = true;
         out.push(path);
     }
 }
 
-function codexSessionCandidateDirs(sinceMs) {
+function codexSessionCandidateDirs(env, sinceMs) {
+    var root = AGENTS.sessionsDir(env, 'codex') || CODEX_SESSIONS_DIR;
     var now = Date.now();
     var start = (sinceMs || now) - 60000;
     var offsets = [-86400000, 0, 86400000];
     var dirs = [];
     var seen = {};
     for (var i = 0; i < offsets.length; i++) {
-        addCodexDateDir(dirs, seen, start + offsets[i], false);
-        addCodexDateDir(dirs, seen, now + offsets[i], false);
-        addCodexDateDir(dirs, seen, start + offsets[i], true);
-        addCodexDateDir(dirs, seen, now + offsets[i], true);
+        addCodexDateDir(dirs, seen, root, start + offsets[i], false);
+        addCodexDateDir(dirs, seen, root, now + offsets[i], false);
+        addCodexDateDir(dirs, seen, root, start + offsets[i], true);
+        addCodexDateDir(dirs, seen, root, now + offsets[i], true);
     }
     return dirs;
 }
@@ -457,7 +459,7 @@ function findNewCodexSession(env, sinceMs) {
     if (!env.fs || !env.fs.readDirStat) return null;
     var best = null;
     var minTs = (sinceMs || 0) - 60000;
-    var dirs = codexSessionCandidateDirs(sinceMs);
+    var dirs = codexSessionCandidateDirs(env, sinceMs);
     for (var di = 0; di < dirs.length; di++) {
         var ddir = dirs[di];
         var files = env.fs.readDirStat(ddir) || [];

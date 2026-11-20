@@ -1,6 +1,7 @@
 // Agents — Claude/Codex session browser + launcher.
 // Kept as app.claude for launcher compatibility.
 var AGENTS = require('_agents');
+var PROVIDER_LABEL = { claude: 'Claude', codex: 'Codex', fx: 'Fx' };
 var AGENT_HANDOFF = '.agent-handoff.json';
 
 var META_PREFIXES = [
@@ -180,7 +181,7 @@ module.exports = {
       if (!env.hasFocus) return false;
       events = (events || []).filter(function(ev) {
         var h = ev.hit;
-        return !(h === 'new_agent' || h === 'agent_setup' || (typeof h === 'string' && h.indexOf('sess:') === 0));
+        return !(h === 'new_agent' || (typeof h === 'string' && h.indexOf('sess:') === 0));
       });
       if (!events.length) return false;
     }
@@ -198,7 +199,6 @@ module.exports = {
 
       var input = env.input || {};
 
-      if (input.hit === 'agent_setup' && env.agents && env.agents.configure) { env.agents.configure(); return true; }
       // + New button.
       if (input.hit === 'new_agent') {
         var p = s.query; s.query = ''; s.scroll = 0;
@@ -514,11 +514,6 @@ module.exports = {
     });
     drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, keyH, 'new_agent', { filled: true, size: FONT.body });
     ly.gap(GAP * 2);
-    if (env.agents && env.agents.configure) {
-      var setupH = Math.max(48, FONT.body + PAD);
-      drawButton(ctx, env, 'Fx setup', PAD, ly.y, W - PAD * 2, setupH, 'agent_setup');
-      ly.gap(setupH + GAP + FONT.small);
-    }
 
     var sessions = this._sessions(env);
     var claudeErr = env.scratch('claudeSessionsError');
@@ -594,7 +589,7 @@ module.exports = {
     var modelColW = 0, dateColW = 0;
     for (var ci = 0; ci < maxRows && ci + scroll < filtered.length; ci++) {
       var cit = filtered[ci + scroll];
-      modelColW = Math.max(modelColW, ctx.measureText(cit.provider === 'codex' ? 'Codex' : 'Claude').width);
+      modelColW = Math.max(modelColW, ctx.measureText(PROVIDER_LABEL[cit.provider] || 'Claude').width);
       var cds = _formatAge(cit.mtime, now.getTime());
       if (cds) dateColW = Math.max(dateColW, ctx.measureText(cds).width);
     }
@@ -623,7 +618,7 @@ module.exports = {
       var tm = ctx.measureText('Mg');
       var titleY = iy + Math.floor((sessionRowH - tm.height) / 2);
 
-      var model = it.provider === 'codex' ? 'Codex' : 'Claude';
+      var model = PROVIDER_LABEL[it.provider] || 'Claude';
 
       if (isLive) {
         ctx.fillCircle(PAD / 2, iy + Math.floor(sessionRowH / 2), 3);
