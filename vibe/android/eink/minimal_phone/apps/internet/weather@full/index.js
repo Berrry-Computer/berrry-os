@@ -368,23 +368,16 @@ function fmtClock(iso) {
 // --- Hourly strip ---------------------------------------------------------
 // The next HOURS hours as one wide strip, HOUR_VIEW hours to a screen width.
 // It pages HOUR_VIEW hours at a time: on e-ink a swipe (or a slow drag, or
-// the chevrons) turns it in one refresh. On an LCD (layer cadence "vsync")
-// the strip is painted once into a retained texture (env.layers.paint) on a
-// card the width of all the hours; a drag only translates that card under
-// the finger (env.layers.to, duration 0: no JS render, damage = the strip
-// band) and the release settles it onto a page with a short animation. With
-// no env.layers it is drawn straight into the frame at the page's offset.
+// the chevrons) turns it in one refresh. With a layer engine the strip is one
+// column card per hour (a keyed ui.canvas whose deps are the hours it shows),
+// all parented to one invisible group node: a drag only translates the group
+// under the finger (env.layers.to, duration 0: no JS render) and the release
+// settles it onto a page; a refresh that changes one hour repaints that
+// hour's column and the two whose curve segments reach it. With no env.layers
+// (or embedded) it is drawn straight into the frame at the page's offset.
 var HOURS = 48, HOUR_VIEW = 12;
-var _hrTex = 0, _hrSig = '';   // painted texture + what it shows
-var _hrCmd = null;             // the card center last commanded with to()
+var _hrCmd = null;             // the group origin last commanded with to()
 var _hrGest = null;            // {gid, off0, dx} while a finger drags the strip
-
-function hourLayered(env) {
-  var L = env.layers;
-  return !!(L && typeof L.paint === 'function' && typeof L.useTexture === 'function' &&
-            typeof L.card === 'function' && typeof L.to === 'function' &&
-            !isEmbedded(env) && layersAnimate(env));
-}
 
 // Geometry of the strip for n hours at this width. Every x is a whole pixel
 // so the texture slid to a page lands exactly on the direct drawing.
@@ -417,16 +410,49 @@ function hourGeom(ctx, env, hrs) {
            h: h, w: Math.max(W, stripW) };
 }
 
-// Draw the whole strip with its left edge at x = ox (strip x 0) and top at
-// y = oy. Points off the surface simply fall outside it.
-function drawHourStrip(ctx, env, c, hrs, g, ox, oy) {
-  var n = g.n, plotTop = oy + g.plotTop, baseY = oy + g.baseY, plotH = g.plotH;
-  var mn = 999, mx = -999;
+// Which hours carry a temperature label (first / last / min / max of every
+// screenful) and which carry the precip peak label. Pure data: the strip's
+// drawing and the column cards' deps both read it.
+function hourMarks(g, hrs) {
+  var n = g.n, mn = 999, mx = -999;
   for (var a = 0; a < n; a++) {
     if (hrs[a].temp < mn) mn = hrs[a].temp;
     if (hrs[a].temp > mx) mx = hrs[a].temp;
   }
+  // peaks is a list, one per screenful: the last screenful overlaps the one
+  // before it when n is not a multiple of HOUR_VIEW, and the label is drawn
+  // once per screenful (as it always was).
+  var lbls = {}, peaks = [], peak = {};
+  for (var p = 0; p < g.pages; p++) {
+    var f0 = Math.round(g.offs[p] / g.colW), f1 = Math.min(n - 1, f0 + HOUR_VIEW - 1);
+    var lo = f0, hi = f0, pk = -1;
+    for (var q = f0; q <= f1; q++) {
+      if (hrs[q].temp < hrs[lo].temp) lo = q;
+      if (hrs[q].temp > hrs[hi].temp) hi = q;
+      if (hrs[q].pp == null || hrs[q].pp <= 0) continue;
+      if (pk < 0 || hrs[q].pp > hrs[pk].pp) pk = q;
+    }
+    lbls[f0] = 1; lbls[f1] = 1;
+    if (lo > f0 + 1 && lo < f1 - 1) lbls[lo] = 1;
+    if (hi > f0 + 1 && hi < f1 - 1) lbls[hi] = 1;
+    if (pk >= 0) { peaks.push(pk); peak[pk] = 1; }
+  }
+  return { mn: mn, mx: mx, lbls: lbls, peaks: peaks, peak: peak };
+}
+
+// Draw the strip with its left edge at x = ox (strip x 0) and top at y = oy.
+// win {x0, x1} (strip x) limits the work to what can reach that span -- a
+// column card draws only its own neighbourhood; every lattice (night dots,
+// stippled baseline) keeps its phase, so the pixels are the full drawing's.
+// Without win the whole strip is drawn; points off the surface fall outside.
+function drawHourStrip(ctx, env, c, hrs, g, ox, oy, win) {
+  var n = g.n, plotTop = oy + g.plotTop, baseY = oy + g.baseY, plotH = g.plotH;
+  var mk = hourMarks(g, hrs), mn = mk.mn, mx = mk.mx;
   var rng = (mx - mn) || 1, ws = hrs[0].h;
+  // Strip-x reach of the window; text is never wider than two columns.
+  var reach = Math.ceil(g.colW * 2) + 8;
+  var wx0 = win ? win.x0 : -1e9, wx1 = win ? win.x1 : 1e9;
+  var near = function(sx) { return sx >= wx0 - reach && sx < wx1 + reach; };
   var pts = [];
   for (var i = 0; i < n; i++) {
     pts.push({ x: ox + g.xs[i], y: baseY - Math.floor((hrs[i].temp - mn) / rng * plotH),
@@ -434,22 +460,35 @@ function drawHourStrip(ctx, env, c, hrs, g, ox, oy) {
   }
   var x0 = pts[0].x, x1 = pts[n - 1].x;
   var hourAt = function(x) { return ws + (x - x0) / g.colW; };
+  // First lattice point at or after screen x lo, stepping `step` from x0.
+  var from = function(step) {
+    if (!win) return x0;
+    var lo = ox + wx0 - 2;
+    return lo <= x0 ? x0 : x0 + Math.ceil((lo - x0) / step) * step;
+  };
+  var until = win ? ox + wx1 + 2 : 1e9;
   ctx.setColor('#000000');
 
   // Day/night: dotted texture over night columns (under the curve).
   if (c.sun) {
-    for (var nx = x0; nx <= x1; nx += 6) {
+    for (var nx = from(6); nx <= x1 && nx < until; nx += 6) {
       var hod = hourAt(nx) % 24;
       if (hod < c.sun.riseH || hod >= c.sun.setH)
         for (var ny = plotTop + 4; ny < baseY; ny += 8) ctx.fillRect(nx, ny, 1, 1);
     }
   }
   // Stippled baseline, curve, dots.
-  for (var bx = x0; bx < x1; bx += 4) ctx.fillRect(bx, baseY, 2, 2);
+  for (var bx = from(4); bx < x1 && bx < until; bx += 4) ctx.fillRect(bx, baseY, 2, 2);
   ctx.setLineWidth(2);
-  for (var li = 0; li < n - 1; li++) ctx.drawLine(pts[li].x, pts[li].y, pts[li + 1].x, pts[li + 1].y);
+  for (var li = 0; li < n - 1; li++) {
+    if (win && (g.xs[li + 1] < wx0 - 4 || g.xs[li] >= wx1 + 4)) continue;
+    ctx.drawLine(pts[li].x, pts[li].y, pts[li + 1].x, pts[li + 1].y);
+  }
   ctx.setLineWidth(1);
-  for (var di = 0; di < n; di++) ctx.fillCircle(pts[di].x, pts[di].y, 3);
+  for (var di = 0; di < n; di++) {
+    if (win && (g.xs[di] < wx0 - 6 || g.xs[di] >= wx1 + 6)) continue;
+    ctx.fillCircle(pts[di].x, pts[di].y, 3);
+  }
 
   // Sunrise / sunset markers, every day the strip covers.
   ctx.setFont(FONT.small);
@@ -460,6 +499,7 @@ function drawHourStrip(ctx, env, c, hrs, g, ox, oy) {
       for (var v = marks[m][0]; v <= ws + span; v += 24) {
         if (v < ws) continue;
         var emx = x0 + Math.round((v - ws) * g.colW);
+        if (!near(emx - ox)) continue;
         for (var my = plotTop; my < baseY; my += 6) ctx.fillRect(emx, my, 1, 3);
         var elm = ctx.measureText(marks[m][1]);
         ctx.fillText(marks[m][1], emx - Math.floor(elm.width / 2), plotTop - elm.height - 1);
@@ -468,17 +508,9 @@ function drawHourStrip(ctx, env, c, hrs, g, ox, oy) {
   }
 
   // Temps: first / last / min / max of every screenful.
-  var lbls = {};
-  for (var p = 0; p < g.pages; p++) {
-    var f0 = Math.round(g.offs[p] / g.colW), f1 = Math.min(n - 1, f0 + HOUR_VIEW - 1);
-    var lo = f0, hi = f0;
-    for (var q = f0; q <= f1; q++) { if (pts[q].t < pts[lo].t) lo = q; if (pts[q].t > pts[hi].t) hi = q; }
-    lbls[f0] = 1; lbls[f1] = 1;
-    if (lo > f0 + 1 && lo < f1 - 1) lbls[lo] = 1;
-    if (hi > f0 + 1 && hi < f1 - 1) lbls[hi] = 1;
-  }
-  for (var key in lbls) {
+  for (var key in mk.lbls) {
     var pt = pts[+key];
+    if (!near(g.xs[+key])) continue;
     var ts = pt.t + '\xB0', tm = ctx.measureText(ts);
     var ly = pt.y - tm.height - 3;
     if (ly < plotTop - tm.height - 2) ly = pt.y + 5;
@@ -486,6 +518,7 @@ function drawHourStrip(ctx, env, c, hrs, g, ox, oy) {
   }
   // Hour ticks every 3h.
   for (var ti = 0; ti < n; ti += 3) {
+    if (!near(g.xs[ti])) continue;
     var lbl = ti === 0 ? 'Now' : fmtHour(env, pts[ti].h);
     var lm = ctx.measureText(lbl);
     var tx = pts[ti].x - Math.floor(lm.width / 2);
@@ -497,31 +530,27 @@ function drawHourStrip(ctx, env, c, hrs, g, ox, oy) {
     var ppH = 14, ppBaseY = oy + g.afterTicks + g.smallH + 2 + ppH;
     for (var b = 0; b < n; b++) {
       if (pts[b].pp == null || pts[b].pp <= 0) continue;
+      if (win && (g.xs[b] < wx0 - 4 || g.xs[b] >= wx1 + 4)) continue;
       var bh = Math.max(3, Math.round(pts[b].pp / 100 * ppH));
       ctx.fillRect(pts[b].x - 3, ppBaseY - bh, 6, bh);
     }
-    for (var pp = 0; pp < g.pages; pp++) {
-      var s0 = Math.round(g.offs[pp] / g.colW), s1 = Math.min(n - 1, s0 + HOUR_VIEW - 1), pk = -1;
-      for (var z = s0; z <= s1; z++) {
-        if (pts[z].pp == null || pts[z].pp <= 0) continue;
-        if (pk < 0 || pts[z].pp > pts[pk].pp) pk = z;
-      }
-      if (pk < 0) continue;
-      var pl = pts[pk].pp + '%', plm = ctx.measureText(pl);
-      ctx.fillText(pl, pts[pk].x - Math.floor(plm.width / 2), ppBaseY - ppH - plm.height);
+    for (var pq = 0; pq < mk.peaks.length; pq++) {
+      var pk = mk.peaks[pq], pkp = pts[pk];
+      if (!near(g.xs[pk])) continue;
+      var pl = pkp.pp + '%', plm = ctx.measureText(pl);
+      ctx.fillText(pl, pkp.x - Math.floor(plm.width / 2), ppBaseY - ppH - plm.height);
     }
   }
 }
 
-// Card center x for a strip scrolled by `off` px.
-function hourCardCx(g, off) { return Math.round(g.w / 2) - off; }
-
-// Move the strip card. A live drag position (live) is never "settled", so the
-// next render puts the card back on its page if the finger went away.
+// Move the strip's group node: its origin is strip x 0, at x = -off. A live
+// drag position (live) is never "settled", so the next render puts the strip
+// back on its page if the finger went away.
 function hourMove(env, g, top, off, duration, live) {
-  var cx = hourCardCx(g, off);
-  env.layers.to('wx:hours', { cx: cx, cy: top + g.h / 2, duration: duration || 0, ease: 'ease' });
-  _hrCmd = live ? null : cx + ':' + top;
+  if (!g.gkey) return;
+  // The group is 2x2 and its origin is its top-left corner: center = origin + 1.
+  env.layers.to(g.gkey, { cx: 1 - off, cy: top + 1, duration: duration || 0, ease: 'ease' });
+  _hrCmd = live ? null : g.gkey + ':' + (-off) + ':' + top;
 }
 
 // Rubber band past either end of the strip.
@@ -660,6 +689,373 @@ function renderSearch(ctx, env) {
     });
   } else if (s.searchResults && s.searchResults.length === 0) {
     ctx.setFont(FONT.body); centerText(ctx, 'No results found', y + 20, W);
+  }
+}
+
+// --- Retained tree --------------------------------------------------------
+// The weather screen is a few static cards: the header, the hero (current
+// conditions), the hourly caption, one column per hour, the 7-day caption and
+// one row per day. layout() declares each as a keyed ui.canvas whose deps are
+// exactly the data it shows, so a refresh repaints only the cards whose data
+// changed. render() keeps what is not a card: the white base, hit zones, the
+// pager (drawPageIndicator), the transient states (no cities, no fix,
+// loading/offline, all with their own buttons), and the Cities / Add City
+// views (pageList + inputField, immediate mode).
+
+// Cards cut, as the screen always did: no enter fade, no FLIP, gone at once.
+var WX_CUT = { duration: 0, ease: 'linear', enterScale: 1, exitScale: 1 };
+var WX_REST = { opacity: 1, scale: 1 };
+var _wxFrame = null;   // {owner, m}: layout()'s model, reused by the render right after it
+
+function wxOwner(env) { return String(env.spec || '') + '#' + String(env.instanceId || ''); }
+
+// Cards need the layer engine, env.ui, and a ctx to measure with before
+// render runs. Embedded (modal_host) draws the same pieces by hand.
+function wxTree(env) {
+  var L = env.layers;
+  return !!(L && env.ui && env._ctx && typeof L.card === 'function' &&
+            typeof L.paint === 'function' && typeof L.useTexture === 'function' &&
+            typeof L.to === 'function' && !isEmbedded(env));
+}
+
+// Stable short id per city for card keys (keys are capped at 64 bytes with
+// the tree path): coming back to a city binds its textures, no repaint.
+function wxCityId(c) {
+  if (c.isLocal) return 'loc';
+  var str = c.name + '|' + c.lat + '|' + c.lon, h = 0x811c9dc5;
+  for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(36);
+}
+
+// The side effects the screen has always had on every frame.
+function wxPrepare(env) {
+  var s = env.state;
+  ensureDefaults(env);
+  if (s.cities[0] && s.cities[0].isLocal) detectLocation(env);
+  if (s.view === 'weather' && s.cities[s.page]) fetchForCity(env, s.page);
+}
+
+// drawHeader's Back zone and Cities action, without drawing: the tree's
+// header card paints drawHeader into its texture, render registers these.
+function wxHeaderModel(ctx, env, title, action) {
+  var W = env.w, rowY = uiHeaderTopInset(env) + PAD - 4, rowH = FONT.back + 14;
+  _updateBackZone(env);
+  var bz = { x: _backZone.x, y: _backZone.y, w: _backZone.w, h: _backZone.h };
+  var hd = { title: title, action: action, bz: bz, backDown: pressing(env, bz.x, bz.y, bz.w, bz.h),
+             act: null, actDown: false, h: uiHeaderHeight(env) };
+  if (action) {
+    ctx.setFont(FONT.back);
+    var aw = Math.ceil(ctx.measureText(action.label).width) + 24;
+    hd.act = { x: W - PAD - aw, y: rowY, w: aw, h: rowH, id: action.id };
+    hd.actDown = pressing(env, hd.act.x, hd.act.y, aw, rowH);
+  }
+  return hd;
+}
+
+function wxDrawHeader(ctx, env, hd) {
+  return drawHeader(ctx, env, hd.title, hd.action ? { action: hd.action } : null);
+}
+
+// --- Data cards (draw at dy: the card's top in the target) ---
+function drawHero(ctx, env, c, y, heroH, iconSize) {
+  var W = env.w;
+  var today = c.daily[0] || { hi: c.current.temp, lo: c.current.temp };
+  drawWeatherIcon(ctx, PAD + Math.floor(iconSize / 2), y + Math.floor(heroH / 2), iconSize, c.current.code);
+
+  // Right column: a few key stats only (precip lives on the graph + 7-day below)
+  var slines = ['H ' + today.hi + '\xB0  L ' + today.lo + '\xB0'];
+  if (c.current.feels != null) slines.push('Feels ' + c.current.feels + '\xB0');
+  slines.push('Hum ' + c.current.humidity + '%');
+  slines.push('Wind ' + c.current.wind + 'km/h');
+  ctx.setFont(FONT.small);
+  var colW = 0;
+  for (var di = 0; di < slines.length; di++) { var dw = ctx.measureText(slines[di]).width; if (dw > colW) colW = dw; }
+  var colX = W - PAD - colW, lineH = uiSize(22, env, { min: 22, max: 40 });
+  var cyS = y + Math.floor((heroH - slines.length * lineH) / 2);
+  for (var di2 = 0; di2 < slines.length; di2++) ctx.fillText(slines[di2], colX, cyS + di2 * lineH);
+
+  // Center: big temp with condition beneath it
+  var tempCx = Math.floor((PAD + iconSize + GAP + colX - GAP) / 2);
+  ctx.setFont(FONT.jumbo, 'bold');
+  var tempStr = c.current.temp + '\xB0', tmm = ctx.measureText(tempStr);
+  ctx.setFont(FONT.body);
+  var cond = weatherDesc(c.current.code), cmh = ctx.measureText(cond).height, cmw = ctx.measureText(cond).width;
+  var stackTop = y + Math.floor((heroH - (tmm.height + 2 + cmh)) / 2);
+  ctx.setFont(FONT.jumbo, 'bold');
+  ctx.fillText(tempStr, tempCx - Math.floor(tmm.width / 2), stackTop);
+  ctx.setFont(FONT.body);
+  ctx.fillText(cond, tempCx - Math.floor(cmw / 2), stackTop + tmm.height + 2);
+}
+
+// Rule + "NEXT 12 HOURS" + the strip's pager. cap.* are absolute; dy shifts.
+function drawHourCaption(ctx, env, cap, dy) {
+  ctx.setColor('#000000');
+  ctx.fillRect(PAD, cap.ruleY + dy, env.w - PAD * 2, RULE);
+  ctx.setColor('#000000');
+  drawCaps(ctx, env, cap.label, PAD, cap.y + dy);
+  if (cap.pages > 1) {
+    ctx.setFont(FONT.small);
+    ctx.fillText(cap.pg, cap.txtX, cap.txtY + dy);
+    if (cap.page > 0) drawIcon(ctx, 'chevron_left', cap.prevX, cap.iy + dy, cap.ic, cap.ic);
+    if (cap.page < cap.pages - 1) drawIcon(ctx, 'chevron_right', cap.nextX, cap.iy + dy, cap.ic, cap.ic);
+  }
+}
+
+function drawForecastHead(ctx, env, ruleY, capY) {
+  ctx.setColor('#000000');
+  ctx.fillRect(PAD, ruleY, env.w - PAD * 2, RULE);
+  drawCaps(ctx, env, '7-day forecast', PAD, capY);   // round-4 section label
+}
+
+function drawDayRow(ctx, env, f, ry, d) {
+  var W = env.w, rowH = d.rowH;
+  ctx.setFont(FONT.body); ctx.setColor('#000000');
+  var dm = ctx.measureText(f.day);
+  ctx.fillText(f.day, d.cD, ry + Math.floor((rowH - dm.height) / 2));
+  drawSmallIcon(ctx, d.cI, ry + 3, d.siSz, f.code);
+  // Stippled track (range of temps)
+  var trackY = ry + Math.floor(rowH / 2);
+  for (var sx = d.bX; sx < d.bX + d.bW; sx += 4) ctx.fillRect(sx, trackY, 2, 2);
+  var lF = (f.lo - d.gLo) / d.tRange, hF = (f.hi - d.gLo) / d.tRange;
+  var lX = d.bX + Math.floor(d.bW * lF), hX = d.bX + Math.floor(d.bW * hF);
+  ctx.fillRect(lX, trackY - 3, Math.max(hX - lX, 6), 6);
+  ctx.setFont(FONT.body, 'bold');
+  var tl = f.lo + ' / ' + f.hi, tlm = ctx.measureText(tl);
+  ctx.fillText(tl, W - PAD - tlm.width, ry + Math.floor((rowH - tlm.height) / 2));
+}
+
+// The weather view as data: { view, header, body, nodes, zones, strip }.
+// nodes: {key, x, y, w, h, deps, draw(ctx, dx, dy)} drawing their absolute
+// content shifted by (dx, dy). Strip columns are in the strip group's space.
+function wxModel(ctx, env, tree) {
+  var W = env.w, H = env.h, s = env.state;
+  var m = { view: s.view, nodes: [], cols: [], zones: [], body: null, header: null, strip: null, pager: false };
+  if (s.view !== 'weather') return m;
+  var c = s.cities[s.page];
+  if (!c) {
+    m.header = wxHeaderModel(ctx, env, 'Weather', null);
+    m.body = 'empty';
+    return m;
+  }
+  m.city = c;
+  m.cid = wxCityId(c);
+  m.header = wxHeaderModel(ctx, env, c.name.split(',')[0].trim(), { label: 'Cities', id: 'list_btn' });
+  m.pager = true;
+  var y = m.header.h;
+  m.y = y;
+  if (c.isLocal && c.lat == null && c.error) { m.body = 'nofix'; return m; }
+  if (!c.current || !c.daily) { m.body = 'loading'; return m; }
+  var cid = m.cid;
+
+  // Hero: icon | temp + condition | compact stat column
+  var today = c.daily[0] || { hi: c.current.temp, lo: c.current.temp };
+  var heroH = uiSize(118, env, { min: 118, max: 210 });
+  var iconSize = uiIconSize(env, 86, { min: 86, max: 150 });
+  var cur = c.current, heroY = y;
+  m.nodes.push({ key: 'hero:' + cid, x: 0, y: heroY, w: W, h: heroH,
+    deps: [W, heroH, iconSize, cur.code, cur.temp, cur.feels, cur.humidity, cur.wind, today.hi, today.lo],
+    draw: function(cx, dx, dy) { drawHero(cx, env, c, heroY + dy, heroH, iconSize); } });
+  y += heroH + GAP;
+
+  // Hourly strip: caption card + one column card per hour.
+  var hrs = c.hourly || [];
+  if (hrs.length < 2) env.cache('_hrGeom', null);
+  else {
+    var ruleY = y;
+    y += RULE + GAP + 4;
+    var g = hourGeom(ctx, env, hrs);
+    var page = Math.max(0, Math.min(g.pages - 1, s.hourPage || 0));
+    s.hourPage = page;
+    var first = Math.round(g.offs[page] / g.colW);
+    var cap = { ruleY: ruleY, y: y, page: page, pages: g.pages,
+                label: first === 0 ? 'Next ' + Math.min(HOUR_VIEW, g.n) + ' hours'
+                                   : 'Hours +' + first + ' to +' + Math.min(g.n, first + HOUR_VIEW) };
+    ctx.setFont(FONT.label, 'bold');   // drawCaps' font
+    var capH = ctx.measureText('N').height;
+    if (g.pages > 1) {
+      ctx.setFont(FONT.small);
+      cap.pg = (page + 1) + '/' + g.pages;
+      var pgm = ctx.measureText(cap.pg);
+      cap.ic = capH + 4;
+      var zone = uiTouchSize(env, 44, { min: 44, max: 72 });
+      cap.nextX = W - PAD - cap.ic; cap.txtX = cap.nextX - GAP - pgm.width; cap.prevX = cap.txtX - GAP - cap.ic;
+      cap.iy = y + Math.floor((capH - cap.ic) / 2);
+      cap.txtY = y + Math.floor((capH - pgm.height) / 2);
+      var zy = y + Math.floor((capH - zone) / 2);
+      m.zones.push([cap.prevX - Math.floor((zone - cap.ic) / 2), zy, zone, zone, 'hr_prev']);
+      m.zones.push([cap.nextX - Math.floor((zone - cap.ic) / 2), zy, zone, zone, 'hr_next']);
+    }
+    y += capH + GAP;
+    var top = y;
+    m.nodes.push({ key: 'hcap:' + cid, x: 0, y: ruleY, w: W, h: top - ruleY,
+      deps: [W, cap.label, cap.pages, cap.page, cap.pg || ''],
+      draw: function(cx, dx, dy) { drawHourCaption(cx, env, cap, dy); } });
+
+    var gkey = tree ? 'root/wx/hg:' + cid : null;
+    var layered = tree && layersAnimate(env);
+    g.gkey = gkey;
+    env.cache('_hrGeom', { top: top, h: g.h, w: g.w, pages: g.pages, offs: g.offs, layered: layered, gkey: gkey });
+    m.strip = { g: g, top: top, page: page, hrs: hrs, gkey: gkey };
+    if (tree) m.cols = hourColumns(ctx, env, c, hrs, g, cid);
+    y = top + g.h;
+  }
+
+  // Forecast header
+  var fRule = y;
+  y += RULE + GAP + 4;
+  var fCap = y;
+  ctx.setFont(FONT.label, 'bold');   // drawCaps' font
+  y += ctx.measureText('7').height + GAP;
+  m.nodes.push({ key: 'fcap', x: 0, y: fRule, w: W, h: y - fRule, deps: [W],
+    draw: function(cx, dx, dy) { drawForecastHead(cx, env, fRule + dy, fCap + dy); } });
+
+  // Temp range
+  var gLo = 999, gHi = -999;
+  for (var i = 0; i < c.daily.length; i++) {
+    if (c.daily[i].lo < gLo) gLo = c.daily[i].lo;
+    if (c.daily[i].hi > gHi) gHi = c.daily[i].hi;
+  }
+  // Dynamically size rows to fill remaining space (reserve bottom row for the page indicator only; Cities lives in the top bar)
+  var btmRes = 48 + GAP * 2;
+  var availH = H - btmRes - y;
+  var numDays = Math.min(c.daily.length, 7);
+  var rowH = Math.floor(availH / numDays);
+  var rowMin = uiTouchSize(env, 28, { min: 28, max: 52 });
+  var rowMax = uiTouchSize(env, 48, { min: 48, max: 92 });
+  if (rowH < rowMin) rowH = rowMin;
+  if (rowH > rowMax) rowH = rowMax;
+  var siSz = rowH - 6;
+  ctx.setFont(FONT.body);
+  var maxDW = 0;
+  for (var j = 0; j < c.daily.length; j++) { var dw2 = ctx.measureText(c.daily[j].day).width; if (dw2 > maxDW) maxDW = dw2; }
+  ctx.setFont(FONT.body, 'bold');
+  var tcW = ctx.measureText('00 / 00').width + GAP;
+  var cD = PAD, cI = cD + maxDW + GAP, bX = cI + siSz + GAP, bE = W - PAD - tcW - GAP;
+  var d = { rowH: rowH, siSz: siSz, cD: cD, cI: cI, bX: bX, bW: bE - bX, gLo: gLo, tRange: gHi - gLo || 1 };
+  var dGeo = [W, rowH, siSz, cI, bX, d.bW, gLo, gHi];
+  for (var k = 0; k < numDays; k++) {
+    var ry = y + k * rowH;
+    if (ry + rowH > H - btmRes) break;
+    (function(f, ry, k) {
+      m.nodes.push({ key: 'day:' + cid + ':' + k, x: 0, y: ry, w: W, h: rowH,
+        deps: [dGeo, f.day, f.code, f.lo, f.hi],
+        draw: function(cx, dx, dy) { drawDayRow(cx, env, f, ry + dy, d); } });
+    })(c.daily[k], ry, k);
+  }
+  return m;
+}
+
+// One card per hour, in the strip group's space (x = strip x, y = 0). Column
+// edges are even, halfway between two hours, so every texture lands on whole
+// pixels. A column repaints when an hour whose drawing reaches it changes:
+// its own and its neighbours' (the curve segments), within `reach` hours.
+function hourColumns(ctx, env, c, hrs, g, cid) {
+  var n = g.n, mk = hourMarks(g, hrs), cols = [];
+  // Widest label vs. half a column: a wider label reaches two columns over.
+  ctx.setFont(FONT.small);
+  var lw = 0, probe = ['Now', '100%', '-88\xB0', fmtHour(env, 12), fmtHour(env, 23)];
+  for (var p = 0; p < probe.length; p++) lw = Math.max(lw, ctx.measureText(probe[p]).width);
+  var reach = lw / 2 + 4 > g.colW / 2 ? 2 : 1;
+  var sun = c.sun ? [c.sun.riseH, c.sun.setH] : null;
+  var geo = [env.w, g.w, g.h, n, g.colW, g.plotTop, g.plotH, g.smallH, g.maxPP > 0, g.pages,
+             typeof clockUses24h === 'function' ? clockUses24h(env) : '', mk.mn, mk.mx, hrs[0].h, sun];
+  var edge = [0];
+  for (var i = 1; i < n; i++) edge.push(2 * Math.round((g.xs[i - 1] + g.xs[i]) / 4));
+  edge.push(g.w);
+  for (var k = 0; k < n; k++) {
+    var near = [];
+    for (var j = k - reach; j <= k + reach; j++) {
+      var hr = hrs[j];
+      near.push(hr ? [hr.h, hr.temp, hr.pp, mk.lbls[j] ? 1 : 0, mk.peak[j] ? 1 : 0] : null);
+    }
+    (function(x0, x1) {
+      cols.push({ key: 'h:' + cid + ':' + k, x: x0, y: 0, w: x1 - x0, h: g.h, deps: [geo, near],
+        draw: function(cx, dx, dy) { drawHourStrip(cx, env, c, hrs, g, dx, dy, { x0: x0, x1: x1 }); } });
+    })(edge[k], edge[k + 1]);
+  }
+  return cols;
+}
+
+// Paint a card: opaque white, then its content at the texture's origin. Any
+// hit zone a stdlib helper registers while painting (drawHeader's) is
+// dropped: a texture is painted once, zones are render()'s, every frame.
+function wxPaint(env, n) {
+  return function(cx) {
+    var hz = env.hitZone;
+    env.hitZone = function() {};
+    try {
+      cx.setColor('#FFFFFF');
+      cx.fillRect(0, 0, n.w, n.h);
+      cx.setColor('#000000');
+      n.draw(cx, -n.x, -n.y);
+    } finally { env.hitZone = hz; }
+  };
+}
+
+function wxTreeOf(env, m) {
+  var ui = env.ui, kids = [];
+  function card(n, parent) {
+    var o = { key: n.key, x: n.x, y: n.y, w: n.w, h: n.h, z: 1, deps: n.deps,
+              transition: WX_CUT, draw: wxPaint(env, n) };
+    if (parent) o.parent = parent;
+    return ui.canvas(o).enter(WX_REST);
+  }
+  var hd = m.header;
+  if (hd) kids.push(card({ key: 'hdr', x: 0, y: 0, w: env.w, h: hd.h,
+    deps: [env.w, hd.h, hd.title, hd.action ? hd.action.label : null, hd.backDown, hd.actDown],
+    draw: function(cx) { wxDrawHeader(cx, env, hd); } }));
+  for (var i = 0; i < m.nodes.length; i++) kids.push(card(m.nodes[i]));
+  if (m.strip) {
+    var st = m.strip, off = st.g.offs[st.page];
+    // The strip's origin: a 2x2 invisible group anchored at its top-left
+    // corner, which is strip (0, 0) on screen. The widget moves it (driven):
+    // the reconciler only seeds it where the page is when it is first made.
+    kids.push(ui.group({ key: 'hg:' + m.cid, x: -off, y: st.top, w: 2, h: 2, z: 1,
+                         anchorX: 0, anchorY: 0, driven: 'all', transition: WX_CUT }).enter(WX_REST));
+    for (var k = 0; k < m.cols.length; k++) kids.push(card(m.cols[k], st.gkey));
+  }
+  return ui.zstack({ key: 'wx' }, kids);
+}
+
+// The loading / offline / no-fix / no-cities bodies: rare, each with its own
+// button, drawn straight into the frame under the header card.
+function wxDrawBody(ctx, env, m) {
+  var W = env.w, H = env.h, s = env.state, c = m.city, y = m.y;
+  if (m.body === 'empty') {
+    // No cities: a host that can't locate itself (Kindle), or the user
+    // deleted them all.
+    drawEmptyState(ctx, env, m.header.h, {
+      title: 'No cities yet',
+      body: canLocate(env)
+        ? 'Add a city to see its forecast.'
+        : 'This device can\'t look up its own location. Add a city to see its forecast.',
+      action: { label: 'Add city', id: 'add_btn' },
+      hint: netUnavailable(env) ? NET_OFFLINE_MSG + '. Forecasts need a connection.' : null
+    });
+  } else if (m.body === 'nofix') {
+    // My Location never got a fix (no GPS permission, no network).
+    drawEmptyState(ctx, env, y, {
+      title: 'Can\'t find your location',
+      body: c.error + '. Add a city by name instead.',
+      action: { label: 'Add city', id: 'add_btn' }
+    });
+  } else if (m.body === 'loading') {
+    ctx.setFont(FONT.body);
+    centerText(ctx, c.error || (netUnavailable(env) ? NET_OFFLINE_MSG
+      : (c.lat == null ? 'Finding your location...' : 'Loading...')), y + 40, W);
+    if (c.error && c.errorDetail) {
+      ctx.setFont(FONT.small);
+      centerText(ctx, c.errorDetail, y + 40 + uiSize(30, env, { min: 26, max: 52 }), W);
+      ctx.setFont(FONT.body);
+    }
+    if (c.error) {
+      // A failed fetch is otherwise a dead end on touch-only phones (the
+      // only reload was the 'r' key): offer Retry, and retry once a minute
+      // by itself (each render refetches while there is no data).
+      var rbW = uiTouchSize(env, 160, { min: 140, max: 280 }), rbH = uiTouchSize(env, 72, { min: 72, max: 110 });
+      drawButton(ctx, env, 'Retry', Math.floor((W - rbW) / 2), y + 40 + uiSize(80, env, { min: 70, max: 140 }), rbW, rbH, 'retry_btn');
+      env.timeout(60000);
+    }
   }
 }
 
@@ -803,223 +1199,77 @@ module.exports = {
     return s.page !== before;
   },
 
-  render(ctx, env) {
-    var W = env.w, H = env.h, s = env.state;
-    ensureDefaults(env);
-
-    if (s.cities[0] && s.cities[0].isLocal) detectLocation(env);
-
-    if (s.view === 'list') { renderList(ctx, env); return; }
-    if (s.view === 'search') { renderSearch(ctx, env); return; }
-
-    // --- Weather view ---
-    var c = s.cities[s.page];
-    ctx.clear('#FFFFFF'); ctx.setColor('#000000');
-    if (!c) {
-      // No cities: a host that can't locate itself (Kindle), or the user
-      // deleted them all.
-      var ey = drawHeader(ctx, env, 'Weather');
-      drawEmptyState(ctx, env, ey, {
-        title: 'No cities yet',
-        body: canLocate(env)
-          ? 'Add a city to see its forecast.'
-          : 'This device can\'t look up its own location. Add a city to see its forecast.',
-        action: { label: 'Add city', id: 'add_btn' },
-        hint: netUnavailable(env) ? NET_OFFLINE_MSG + '. Forecasts need a connection.' : null
-      });
-      return;
-    }
-
-    fetchForCity(env, s.page);
-
-    // --- Standard header: Back + city as the title + Cities action button ---
-    var title = c.name.split(',')[0].trim();
-    var y = drawHeader(ctx, env, title, { action: { label: 'Cities', id: 'list_btn' } });
-
-    if (c.isLocal && c.lat == null && c.error) {
-      // My Location never got a fix (no GPS permission, no network).
-      drawEmptyState(ctx, env, y, {
-        title: 'Can\'t find your location',
-        body: c.error + '. Add a city by name instead.',
-        action: { label: 'Add city', id: 'add_btn' }
-      });
-      drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - GAP - 48, W - PAD * 2, 48);
-      return;
-    }
-
-    if (!c.current || !c.daily) {
-      ctx.setFont(FONT.body);
-      centerText(ctx, c.error || (netUnavailable(env) ? NET_OFFLINE_MSG
-        : (c.lat == null ? 'Finding your location...' : 'Loading...')), y + 40, W);
-      if (c.error && c.errorDetail) {
-        ctx.setFont(FONT.small);
-        centerText(ctx, c.errorDetail, y + 40 + uiSize(30, env, { min: 26, max: 52 }), W);
-        ctx.setFont(FONT.body);
-      }
-      if (c.error) {
-        // A failed fetch is otherwise a dead end on touch-only phones (the
-        // only reload was the 'r' key): offer Retry, and retry once a minute
-        // by itself (each render refetches while there is no data).
-        var rbW = uiTouchSize(env, 160, { min: 140, max: 280 }), rbH = uiTouchSize(env, 72, { min: 72, max: 110 });
-        drawButton(ctx, env, 'Retry', Math.floor((W - rbW) / 2), y + 40 + uiSize(80, env, { min: 70, max: 140 }), rbW, rbH, 'retry_btn');
-        env.timeout(60000);
-      }
-      drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - GAP - 48, W - PAD * 2, 48);
-      return;
-    }
-
-    // --- Hero: icon | temp + condition | compact stat column ---
-    var today = c.daily[0] || { hi: c.current.temp, lo: c.current.temp };
-    var heroH = uiSize(118, env, { min: 118, max: 210 });
-    var iconSize = uiIconSize(env, 86, { min: 86, max: 150 });
-    drawWeatherIcon(ctx, PAD + Math.floor(iconSize / 2), y + Math.floor(heroH / 2), iconSize, c.current.code);
-
-    // Right column: a few key stats only (precip lives on the graph + 7-day below)
-    var slines = ['H ' + today.hi + '\xB0  L ' + today.lo + '\xB0'];
-    if (c.current.feels != null) slines.push('Feels ' + c.current.feels + '\xB0');
-    slines.push('Hum ' + c.current.humidity + '%');
-    slines.push('Wind ' + c.current.wind + 'km/h');
-    ctx.setFont(FONT.small);
-    var colW = 0;
-    for (var di = 0; di < slines.length; di++) { var dw = ctx.measureText(slines[di]).width; if (dw > colW) colW = dw; }
-    var colX = W - PAD - colW, lineH = uiSize(22, env, { min: 22, max: 40 });
-    var cyS = y + Math.floor((heroH - slines.length * lineH) / 2);
-    for (var di2 = 0; di2 < slines.length; di2++) ctx.fillText(slines[di2], colX, cyS + di2 * lineH);
-
-    // Center: big temp with condition beneath it
-    var tempCx = Math.floor((PAD + iconSize + GAP + colX - GAP) / 2);
-    ctx.setFont(FONT.jumbo, 'bold');
-    var tempStr = c.current.temp + '\xB0', tmm = ctx.measureText(tempStr);
-    ctx.setFont(FONT.body);
-    var cond = weatherDesc(c.current.code), cmh = ctx.measureText(cond).height, cmw = ctx.measureText(cond).width;
-    var stackTop = y + Math.floor((heroH - (tmm.height + 2 + cmh)) / 2);
-    ctx.setFont(FONT.jumbo, 'bold');
-    ctx.fillText(tempStr, tempCx - Math.floor(tmm.width / 2), stackTop);
-    ctx.setFont(FONT.body);
-    ctx.fillText(cond, tempCx - Math.floor(cmw / 2), stackTop + tmm.height + 2);
-    y += heroH + GAP;
-
-    // --- Hourly strip: temp curve + day/night shading + precip, paged ---
-    y = this._renderHourly(ctx, env, c, y);
-
-    // Forecast header
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP + 4;
-    drawCaps(ctx, env, '7-day forecast', PAD, y);   // round-4 section label
-    y += ctx.measureText('7').height + GAP;
-
-    // Temp range
-    var gLo = 999, gHi = -999;
-    for (var i = 0; i < c.daily.length; i++) {
-      if (c.daily[i].lo < gLo) gLo = c.daily[i].lo;
-      if (c.daily[i].hi > gHi) gHi = c.daily[i].hi;
-    }
-    var tRange = gHi - gLo || 1;
-
-    // Dynamically size rows to fill remaining space (reserve bottom row for the page indicator only; Cities lives in the top bar)
-    var btmRes = 48 + GAP * 2;
-    var availH = H - btmRes - y;
-    var numDays = Math.min(c.daily.length, 7);
-    var rowH = Math.floor(availH / numDays);
-    var rowMin = uiTouchSize(env, 28, { min: 28, max: 52 });
-    var rowMax = uiTouchSize(env, 48, { min: 48, max: 92 });
-    if (rowH < rowMin) rowH = rowMin;
-    if (rowH > rowMax) rowH = rowMax;
-    var siSz = rowH - 6;
-
-    ctx.setFont(FONT.body);
-    var maxDW = 0;
-    for (var i = 0; i < c.daily.length; i++) { var dw2 = ctx.measureText(c.daily[i].day).width; if (dw2 > maxDW) maxDW = dw2; }
-    ctx.setFont(FONT.body, 'bold');
-    var tcW = ctx.measureText('00 / 00').width + GAP;
-    var cD = PAD, cI = cD + maxDW + GAP, bX = cI + siSz + GAP, bE = W - PAD - tcW - GAP, bW = bE - bX;
-
-    for (var i = 0; i < numDays; i++) {
-      var f = c.daily[i], ry = y + i * rowH;
-      if (ry + rowH > H - btmRes) break;
-      ctx.setFont(FONT.body); ctx.setColor('#000000');
-      var dm = ctx.measureText(f.day);
-      ctx.fillText(f.day, cD, ry + Math.floor((rowH - dm.height) / 2));
-      drawSmallIcon(ctx, cI, ry + 3, siSz, f.code);
-      // Stippled track (range of temps)
-      var trackY = ry + Math.floor(rowH / 2);
-      for (var sx = bX; sx < bX + bW; sx += 4) ctx.fillRect(sx, trackY, 2, 2);
-      var lF = (f.lo - gLo) / tRange, hF = (f.hi - gLo) / tRange;
-      var lX = bX + Math.floor(bW * lF), hX = bX + Math.floor(bW * hF);
-      ctx.fillRect(lX, trackY - 3, Math.max(hX - lX, 6), 6);
-      ctx.setFont(FONT.body, 'bold');
-      var tl = f.lo + ' / ' + f.hi, tlm = ctx.measureText(tl);
-      ctx.fillText(tl, W - PAD - tlm.width, ry + Math.floor((rowH - tlm.height) / 2));
-    }
-
-    // Page indicator (Cities now lives in the top bar)
-    drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - GAP - 48, W - PAD * 2, 48);
+  // The weather view as a retained tree (see "Retained tree" above). Null
+  // when there is no layer engine, or in the Cities / Add City views, which
+  // stay immediate: the cards of the weather view are then not declared and
+  // the engine drops them; their textures stay cached by key, so coming back
+  // binds them again without a repaint.
+  layout(env) {
+    if (!wxTree(env)) return null;
+    wxPrepare(env);
+    var cx = env._ctx;
+    cx.save();
+    var m = wxModel(cx, env, true);
+    cx.restore();
+    _wxFrame = { owner: wxOwner(env), m: m };
+    if (m.view !== 'weather') return null;
+    return wxTreeOf(env, m);
   },
 
-  // Hourly strip section below the hero. Returns the y below it.
-  _renderHourly: function(ctx, env, c, y) {
-    var W = env.w, s = env.state;
-    var hrs = c.hourly || [];
-    if (hrs.length < 2) { env.cache('_hrGeom', null); return y; }
-    ctx.setColor('#000000');
-    ctx.fillRect(PAD, y, W - PAD * 2, RULE); y += RULE + GAP + 4;
-    var g = hourGeom(ctx, env, hrs);
-    var page = Math.max(0, Math.min(g.pages - 1, s.hourPage || 0));
-    s.hourPage = page;
+  render(ctx, env) {
+    var W = env.w, H = env.h, s = env.state;
+    var tree = wxTree(env), m = null;
+    if (tree && _wxFrame && _wxFrame.owner === wxOwner(env)) m = _wxFrame.m;
+    _wxFrame = null;
+    if (!m) {
+      wxPrepare(env);
+      ctx.save();
+      m = wxModel(ctx, env, tree);
+      ctx.restore();
+    }
 
-    // Section label (round-4 caps) + a pager when there is more than a screen.
-    var first = Math.round(g.offs[page] / g.colW);
-    ctx.setColor('#000000');
-    drawCaps(ctx, env, first === 0 ? 'Next ' + Math.min(HOUR_VIEW, g.n) + ' hours'
-                                   : 'Hours +' + first + ' to +' + Math.min(g.n, first + HOUR_VIEW), PAD, y);
-    var capH = ctx.measureText('N').height;
-    if (g.pages > 1) {
-      ctx.setFont(FONT.small);
-      var pg = (page + 1) + '/' + g.pages, pgm = ctx.measureText(pg);
-      var ic = capH + 4, zone = uiTouchSize(env, 44, { min: 44, max: 72 });
-      var nextX = W - PAD - ic, txtX = nextX - GAP - pgm.width, prevX = txtX - GAP - ic;
-      var iy = y + Math.floor((capH - ic) / 2);
-      ctx.fillText(pg, txtX, y + Math.floor((capH - pgm.height) / 2));
-      if (page > 0) drawIcon(ctx, 'chevron_left', prevX, iy, ic, ic);
-      if (page < g.pages - 1) drawIcon(ctx, 'chevron_right', nextX, iy, ic, ic);
-      var zy = y + Math.floor((capH - zone) / 2);
-      env.hitZone(prevX - Math.floor((zone - ic) / 2), zy, zone, zone, 'hr_prev');
-      env.hitZone(nextX - Math.floor((zone - ic) / 2), zy, zone, zone, 'hr_next');
-    }
-    y += capH + GAP;
+    if (m.view === 'list') { renderList(ctx, env); return; }
+    if (m.view === 'search') { renderSearch(ctx, env); return; }
 
-    var top = y;
-    var layered = hourLayered(env);
-    env.cache('_hrGeom', { top: top, h: g.h, w: g.w, pages: g.pages, offs: g.offs, layered: layered });
-    if (!layered) {
-      _hrGest = null;
-      ctx.clip(0, top, W, g.h);
-      drawHourStrip(ctx, env, c, hrs, g, -g.offs[page], top);
-      ctx.unclip();
-      return top + g.h;
+    // --- Weather view ---
+    ctx.clear('#FFFFFF'); ctx.setColor('#000000');
+    var hd = m.header;
+    if (tree) {
+      // The header is a card; its zones are registered here, in drawHeader's
+      // order (Back first, so a widget zone over that corner still wins).
+      setAppTask(env, hd.title);
+      env.hitZone(hd.bz.x, hd.bz.y, hd.bz.w, hd.bz.h, 'back_btn');
+      if (hd.act) env.hitZone(hd.act.x, hd.act.y, hd.act.w, hd.act.h, hd.act.id);
+    } else {
+      wxDrawHeader(ctx, env, hd);
+      for (var i = 0; i < m.nodes.length; i++) {
+        ctx.setColor('#000000');
+        m.nodes[i].draw(ctx, 0, 0);
+      }
+      if (m.strip) {
+        _hrGest = null;
+        var st = m.strip;
+        ctx.clip(0, st.top, W, st.g.h);
+        drawHourStrip(ctx, env, m.city, st.hrs, st.g, -st.g.offs[st.page], st.top, null);
+        ctx.unclip();
+      }
     }
-    // Retained: one texture holding every hour, on a card that only moves.
-    env.layers.card('wx:hours', { w: g.w, h: g.h, radius: 0, z: 0,
-                                  fill: '#ffffff', border: '#ffffff',
-                                  cx: hourCardCx(g, g.offs[page]), cy: top + g.h / 2 });
-    var sig = [c.name, c.lastFetch, hrs.length, hrs[0].h, W, g.w, g.h,
-               typeof clockUses24h === 'function' ? clockUses24h(env) : ''].join('|');
-    if (_hrTex && !env.layers.useTexture('wx:hours', _hrTex)) _hrTex = 0;  // a new engine
-    if (!_hrTex || sig !== _hrSig) {
-      _hrTex = env.layers.paint(g.w, g.h, function(pc) {
-        pc.setColor('#FFFFFF');
-        pc.fillRect(0, 0, g.w, g.h);
-        drawHourStrip(pc, env, c, hrs, g, 0, 0);
-      }, _hrTex || 0);
-      _hrSig = sig;
-      if (_hrTex) env.layers.useTexture('wx:hours', _hrTex);
+    for (var z = 0; z < m.zones.length; z++) env.hitZone.apply(env, m.zones[z]);
+    if (m.body) wxDrawBody(ctx, env, m);
+
+    // Page indicator (Cities lives in the top bar)
+    if (m.pager) drawPageIndicator(ctx, env, s.page, s.cities.length, PAD, H - GAP - 48, W - PAD * 2, 48);
+
+    // Keep the strip's group on its page unless a finger is dragging it (or
+    // a to() already sent it there).
+    if (tree && m.strip && !_hrGest) {
+      var sg = m.strip, want = sg.gkey + ':' + (-sg.g.offs[sg.page]) + ':' + sg.top;
+      if (_hrCmd !== want) hourMove(env, sg.g, sg.top, sg.g.offs[sg.page], 0);
     }
-    if (!_hrGest && _hrCmd !== hourCardCx(g, g.offs[page]) + ':' + top)
-      hourMove(env, g, top, g.offs[page], 0);
-    return top + g.h;
   },
 
   destroy(env) {
     env.cancelTimers();
-    _hrTex = 0; _hrSig = ''; _hrCmd = null; _hrGest = null;
+    _hrCmd = null; _hrGest = null; _wxFrame = null;
   }
 };

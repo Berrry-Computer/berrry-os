@@ -185,58 +185,35 @@ function drawCardSlot(ctx, x, y, w, h, strong) {
   return r;
 }
 
-// Every page declares its body through layout(): a tree under its own root key
-// ('catch:root', 'deck:root', ...), whose layers the reconciler keys by path
-// ('root/catch:root/catch:table'). What a page still declares by hand (the
+// layout() returns one tree, LAB_KEY: the header chrome (on a panel that
+// animates) and the page body, a subtree under the page's own root key
+// ('catch:root', 'deck:root', ...). The reconciler keys layers by path
+// ('root/lab/catch:root/catch:table'). What a page still declares by hand (the
 // flying catch cards, the storm field) keeps a bare prefix. Leaving a page
-// discards both.
+// discards both; the chrome is not under any page's prefix, so it survives.
+var LAB_KEY = 'lab';
 var PAGE_PREFIX = [
-  ['catch:', 'root/catch:'],
-  ['root/deck:'],
-  ['storm:', 'root/storm:'],
-  ['shader:', 'root/shader:']
+  ['catch:', 'root/lab/catch:'],
+  ['root/lab/deck:'],
+  ['storm:', 'root/lab/storm:'],
+  ['shader:', 'root/lab/shader:']
 ];
 
 // Tree keys a page still drives imperatively by path.
-var PORTAL_KEY = 'root/shader:root/shader:portal';
-var PROBE_KEY = 'root/shader:root/shader:probe';
+var PORTAL_KEY = 'root/lab/shader:root/shader:portal';
+var PROBE_KEY = 'root/lab/shader:root/shader:probe';
 
 // layout() has no ctx, so a tree that sizes a chip from its own text measures
 // with the last render's ctx (measureText reads the runner's font, not frame
 // state). Before the first render it falls back to an estimate.
 var _measureCtx = null, _measureGuessed = false;
 function textWidth(text, size) {
-  if (_measureCtx) { _measureCtx.setFont(size); return _measureCtx.measureText(text).width; }
+  return textMetrics(text, size).width;
+}
+function textMetrics(text, size) {
+  if (_measureCtx) { _measureCtx.setFont(size); return _measureCtx.measureText(text); }
   _measureGuessed = true;
-  return text.length * size * 0.62;
-}
-
-// The reconciler rewrites env.cache('_ui.textures') to just the textures of the
-// tree it reconciled, which used to be fine while only the deck had a tree.
-// With a tree on every page, the deck's canvases (and the neighbour prewarm)
-// would be forgotten on the first frame of any other page and painted again
-// into fresh textures on return. Texture handles are never recycled, so a
-// remembered entry stays valid: put back what the reconcile pruned. Module
-// scope, so a reload (new engine, new handles) starts empty.
-var _uiTextureKeep = {};
-function keepUiTextures(env) {
-  var tex = env.cache('_ui.textures') || {}, changed = false, k;
-  for (k in _uiTextureKeep) if (!tex[k]) { tex[k] = _uiTextureKeep[k]; changed = true; }
-  for (k in tex) _uiTextureKeep[k] = tex[k];
-  if (changed) env.cache('_ui.textures', tex);
-}
-
-// A discarded page's layers are gone, but the reconciler still remembers them
-// in '_ui.prev' and would re-declare each one to play its exit fade over the
-// next page. Forget them with the layers.
-function forgetUiKeys(env, prefix) {
-  var names = ['_ui.prev', '_ui.exits'];
-  for (var n = 0; n < names.length; n++) {
-    var m = env.cache(names[n]), changed = false;
-    if (!m) continue;
-    for (var k in m) if (k.indexOf(prefix) === 0) { delete m[k]; changed = true; }
-    if (changed) env.cache(names[n], m);
-  }
+  return { width: text.length * size * 0.62, height: size };
 }
 
 // E-ink has no hue and about four usable greys, so a pastel fill lands as a
@@ -269,7 +246,6 @@ module.exports = {
     // report that (the bind succeeds), so drop the ids and repaint once.
     _faceTextures = {};
     _shaderRes = null;
-    _uiTextureKeep = {};
     if (env.cache) env.cache('_ui.textures', null);
     if (!Array.isArray(env.state.deckOrder) || env.state.deckOrder.length !== DECK_IDS.length)
       env.state.deckOrder = DECK_IDS.slice();
@@ -509,17 +485,10 @@ module.exports = {
   },
 
   // Page geometry from env alone, because layout() runs before render() and
-  // has no ctx. The header height is drawHeader's own arithmetic; render
-  // records what drawHeader really returned, and that wins from then on, so a
-  // drift in the stdlib header costs one frame, not a misplaced page.
+  // has no ctx: the header height is uiHeaderHeight, drawHeader's return value
+  // without drawing.
   _geom(env, headerBottom) {
-    if (headerBottom == null) {
-      var seen = env.cache('presentLabHeaderBottom');
-      headerBottom = seen && seen.w === env.w && seen.h === env.h ? seen.v
-        : isEmbedded(env) ? PAD
-        : uiHeaderTopInset(env) + PAD - 4 + FONT.back + 14 + GAP + uiPx(env, 2) +
-          RULE + GAP * 2;
-    }
+    if (headerBottom == null) headerBottom = uiHeaderHeight(env);
     var pagerH = uiCompactPagerHeight(env);
     var pagerY = env.h - uiFooterBottomPad(env) - pagerH;
     var copyH = FONT.small * 2 + GAP * 3;
@@ -546,7 +515,6 @@ module.exports = {
     var prefixes = PAGE_PREFIX[page] || [], n = 0;
     for (var i = 0; i < prefixes.length; i++) {
       n += env.layers.discard(prefixes[i]) || 0;
-      if (prefixes[i].indexOf('root/') === 0) forgetUiKeys(env, prefixes[i]);
     }
     return n;
   },
@@ -683,7 +651,9 @@ module.exports = {
       for (i = 0; i < CATCH_CARDS.length; i++)
         painted += this._warmFace(env, CATCH_CARDS[i], size.w, size.h);
     } else if (page === 1) {
-      painted += uiPrewarm(env, this._deckTree(env));
+      // Same wrapper as layout(), so the prewarmed textures land under the
+      // keys the real reconcile reads.
+      painted += uiPrewarm(env, env.ui.zstack({ key: LAB_KEY }, [this._deckTree(env)]));
     } else if (page === 2) {
       // Only the readable table is warmed. STRESS shares one spec across 16368
       // instances, so it has exactly one texture and nothing to paint ahead.
@@ -1304,9 +1274,10 @@ module.exports = {
   // Each page returns its tree here; the reconciler turns it into keyed cards
   // before render() runs. What is NOT in a tree, and why (see the report in
   // the commit that made this split):
-  //   - header chrome (nav title, action, page title, FPS badge): its motion is
-  //     bound to the native swipe (swipeHeader/swipeMove) and the FPS badge is
-  //     a native `metric` card the reconciler cannot declare.
+  //   - the nav title: its rect is drawHeader's titleSlot (centred in the band
+  //     between the measured Back and the action), known only once render()
+  //     has run drawHeader. The rest of the header chrome is in the tree
+  //     (_chromeNodes); its motion is not -- see there.
   //   - the five flying catch cards: C flies them with rotation and scale from
   //     onInput to(); a tree node is re-targeted to its laid-out spot on every
   //     reconcile, which would stop them mid-air.
@@ -1316,15 +1287,56 @@ module.exports = {
   layout(env) {
     if (!env.ui) return null;
     var page = clamp(env.state.demoPage || 0, 0, DEMOS.length - 1);
-    if (page === 0) return this._catchTree(env);
-    if (page === 1) return this._deckTree(env);
-    if (page === 2) return this._stormTree(env);
-    return this._portalTree(env);
+    var body = page === 0 ? this._catchTree(env) : page === 1 ? this._deckTree(env)
+             : page === 2 ? this._stormTree(env) : this._portalTree(env);
+    return env.ui.zstack({ key: LAB_KEY }, this._chromeNodes(env, page).concat([body]));
+  },
+
+  // Header chrome on a panel that animates (e-ink paints it in render()): the
+  // header action, the page title and the FPS badge. The tree owns what each
+  // card IS (size, label, colours, z, hit); during a page change both pages'
+  // action and title cards are declared, so the outgoing pair is still there
+  // to crossfade. Their motion stays imperative and is marked `driven`: the
+  // crossfade is bound to the native swipe timeline (swipeHeader, two layers
+  // scrubbed by one progress value) or played as a timed to() pair, and
+  // render() pins the settled card -- see _drawHeaderAction/_drawPageTitle.
+  // The tree only creates a card at rest and drops it (instantly) when its
+  // page is gone.
+  _chromeNodes(env, page) {
+    if (!env.layers || isEinkSlow(env)) return [];
+    var nodes = [], tr = env.cache('presentLabHeaderTransition');
+    var pages = tr && tr.from !== tr.to ? [tr.from, tr.to] : [page];
+    var titleY = this._geom(env).titleY;
+    var drop = { opacity: 0, duration: 0 };
+    for (var i = 0; i < pages.length; i++) {
+      var p = pages[i], ar = this._headerActionRect(null, env, p);
+      nodes.push(env.ui.text(DEMOS[p].action, {
+        key: 'chrome:action:' + p, x: ar.cx - ar.w / 2, y: ar.cy - ar.h / 2, w: ar.w, h: ar.h,
+        radius: 0, fill: '#111111', border: '#111111', color: '#FFFFFF', fontSize: FONT.back,
+        hit: p === page ? 'demo_action' : '', z: 31000, driven: 'all'
+      }).exit(drop));
+      var tt = this._pageTitleRect(null, p, titleY);
+      nodes.push(env.ui.text(this._pageTitleLabel(p), {
+        key: 'chrome:title:' + p, x: tt.cx - tt.w / 2, y: tt.cy - tt.h / 2, w: tt.w, h: tt.h,
+        radius: 0, fill: '#FAFAF7', border: '#FAFAF7', color: '#111111', fontSize: FONT.title,
+        z: 30000, driven: 'all'
+      }).exit(drop));
+    }
+    // FPS: a native metric card (C rewrites its label every frame). One badge
+    // serves every page and the perf page needs a wider one, so its rect
+    // changes with the page; it snaps there (duration 0), as before.
+    var fb = this._fpsRect(env, titleY, page);
+    nodes.push(env.ui.text(fb.perf ? '-- FPS  -- UPD  P95 --ms' : '-- FPS  -- UPD', {
+      key: 'chrome:fps', x: fb.cx - fb.w / 2, y: fb.cy - fb.h / 2, w: fb.w, h: fb.h,
+      radius: Math.round(fb.h / 2), fill: '#111111', border: '#111111', color: '#FFFFFF',
+      fontSize: FONT.tiny, metric: fb.perf ? 'perf' : 'fps', z: 29000,
+      transition: { duration: 0, ease: 'linear', enterScale: 1 }, enter: { opacity: 1, scale: 1 }
+    }));
+    return nodes;
   },
 
   // Nodes that should simply appear where they are declared: no enter fade, no
-  // travel. (A zero duration falls back to the default in the reconciler's
-  // enter path, so the entrance is made invisible by starting at rest instead.)
+  // travel (duration 0 is instant; the entrance starts at rest as well).
   _still(opts) {
     opts.transition = { duration: 0, ease: 'ease', enterScale: 1 };
     opts.enter = { opacity: 1, scale: 1 };
@@ -1569,7 +1581,6 @@ module.exports = {
     // A chip layout() had to guess the width of is re-laid out from real
     // metrics on the next frame.
     if (_measureGuessed) { _measureGuessed = false; env.timeout(1); }
-    keepUiTextures(env);
     ctx.clear(inkBg(env, '#FAFAF7'));
     var page = clamp(env.state.demoPage || 0, 0, DEMOS.length - 1);
     env.state.demoPage = page;
@@ -1602,15 +1613,10 @@ module.exports = {
       titleSlot: navTitleSlot
     });
 
-    // layout() already placed this frame's tree from its own estimate of the
-    // header; if drawHeader disagrees, remember the real value and lay out
-    // again on the next frame.
-    var guess = this._geom(env);
-    env.cache('presentLabHeaderBottom', { w: env.w, h: env.h, v: headerBottom });
-    if (guess.headerBottom !== headerBottom) {
-      env.log('present_lab: header estimate ' + guess.headerBottom + ' != ' + headerBottom);
-      env.timeout(1);
-    }
+    // layout() placed this frame's tree from uiHeaderHeight; the two are kept
+    // in step in the stdlib, so a mismatch is a stdlib bug worth a log line.
+    if (uiHeaderHeight(env) !== headerBottom)
+      env.log('present_lab: uiHeaderHeight ' + uiHeaderHeight(env) + ' != drawHeader ' + headerBottom);
     var g = this._geom(env, headerBottom);
     var pagerH = g.pagerH, pagerY = g.pagerY, titleY = g.titleY;
     var bodyY = g.bodyY, bodyBottom = g.bodyBottom;
@@ -1649,12 +1655,13 @@ module.exports = {
                       { transition: pagerTransition, wrap: true });
     if (pagerTransition) env.cache('presentLabHeaderTransition', null);
     this._warmNeighbours(env, page);
-    keepUiTextures(env);
   },
 
+  // ctx may be null (layout): measure with the last render's ctx instead.
   _headerActionRect(ctx, env, page) {
-    ctx.setFont(FONT.back);
-    var m = ctx.measureText(DEMOS[page].action);
+    var m;
+    if (ctx) { ctx.setFont(FONT.back); m = ctx.measureText(DEMOS[page].action); }
+    else m = textMetrics(DEMOS[page].action, FONT.back);
     var h = FONT.back + 14;
     var w = Math.ceil(m.width) + 24;
     return {
@@ -1702,18 +1709,8 @@ module.exports = {
     env.cache('presentLabNavTitleSlot', slot);
   },
 
-  _headerActionCard(env, page, rect, hit, initial) {
-    env.layers.card('chrome:action:' + page, {
-      cx: initial ? initial.cx : rect.cx,
-      cy: initial ? initial.cy : rect.cy,
-      w: rect.w, h: rect.h, radius: 0,
-      fill: '#111111', border: '#111111',
-      label: DEMOS[page].action, labelColor: '#FFFFFF', fontSize: FONT.back,
-      opacity: initial && initial.opacity != null ? initial.opacity : 1,
-      hit: hit ? 'demo_action' : '', z: 31000
-    });
-  },
-
+  // The action and title cards are layout()'s (_chromeNodes); this moves them.
+  // Their tree keys are paths, so motion goes through ui.layerKey / ui.to.
   _drawHeaderAction(ctx, env, page) {
     if (!env.layers || isEinkSlow(env)) {
       // E-ink keeps one-refresh semantics; drawHeader reserved the geometry,
@@ -1727,152 +1724,94 @@ module.exports = {
       ctx.setColor('#111111');
       return;
     }
+    this._crossfadeChrome(env, 'chrome:action:', page,
+                          function(p) { return this._headerActionRect(ctx, env, p); },
+                          // The action is fixed navbar chrome: its right edge and
+                          // vertical position must not wander with page direction;
+                          // only the differently sized cards crossfade.
+                          function() { return 0; });
+  },
 
+  // Settled: pin the page's card at rest. card() seeds position and opacity
+  // only for a layer it creates (and these are `driven`, so the reconciler
+  // never moves them), so a repaint that lands while a crossfade is still
+  // scrubbing would otherwise leave the card parked mid-fade.
+  // Changing page: bind both cards to the native swipe progress, so a slow drag
+  // scrubs the crossfade, release settles it with the page, and cancellation
+  // reverses it without a timer or another JS frame; or, for a tap/key, play
+  // the same crossfade as a timed pair.
+  _crossfadeChrome(env, prefix, page, rectFor, liftFor) {
     var tr = env.cache('presentLabHeaderTransition');
     if (!tr || tr.from === tr.to) {
-      var r = this._headerActionRect(ctx, env, page);
-      this._headerActionCard(env, page, r, true, null);
-      // card() seeds position and opacity only for a layer it creates. A
-      // repaint that lands while a crossfade is still scrubbing would
-      // otherwise leave this label parked at whatever opacity the gesture had
-      // reached, so pin it whenever no transition is in flight.
-      env.layers.to('chrome:action:' + page,
-                    { cx: r.cx, cy: r.cy, opacity: 1, duration: 0 });
+      var r = rectFor.call(this, page);
+      ui.to(env, prefix + page, { cx: r.cx, cy: r.cy, opacity: 1, duration: 0 });
       return;
     }
-
-    var fromRect = this._headerActionRect(ctx, env, tr.from);
-    var toRect = this._headerActionRect(ctx, env, tr.to);
-    var rects = env.cache('presentLabHeaderRects') || {};
-    rects[tr.from] = fromRect;
-    rects[tr.to] = toRect;
-    env.cache('presentLabHeaderRects', rects);
-    // The action is fixed navbar chrome. Its right edge and vertical position
-    // must not wander with page direction; only the differently sized cards
-    // crossfade as swipe progress changes.
-    var lift = 0;
-    this._headerActionCard(env, tr.from, fromRect, false, null);
-    this._headerActionCard(env, tr.to, toRect, true, null);
+    var fromRect = rectFor.call(this, tr.from), toRect = rectFor.call(this, tr.to);
+    var lift = liftFor.call(this, fromRect);
+    var fromKey = ui.layerKey(env, prefix + tr.from), toKey = ui.layerKey(env, prefix + tr.to);
+    if (!fromKey || !toKey) return;
     if (tr.interactive && typeof env.layers.swipeHeader === 'function') {
-      // The native swipe position is already resampled at display time. Bind
-      // both cards to that exact progress so a slow drag scrubs the crossfade,
-      // release settles it with the page, and cancellation reverses it without
-      // an independent timer or another JS frame. A zero lift pins their Y.
-      env.layers.swipeHeader('chrome:action:' + tr.from,
-                             'chrome:action:' + tr.to,
-                             tr.direction, lift);
+      env.layers.swipeHeader(fromKey, toKey, tr.direction, lift);
       return;
     }
-    // Reset the incoming label just off its slot before animating it in.
-    env.layers.to('chrome:action:' + tr.to, {
-      cx: toRect.cx, cy: toRect.cy + lift * tr.direction,
-      opacity: 0, duration: 0
-    });
-    env.layers.to('chrome:action:' + tr.from, {
-      cx: fromRect.cx, cy: fromRect.cy - lift * tr.direction,
-      opacity: 0, duration: 160, ease: 'ease'
-    });
-    env.layers.to('chrome:action:' + tr.to, {
-      cx: toRect.cx, cy: toRect.cy, opacity: 1, duration: 210, ease: 'ease'
-    });
+    // Reset the incoming card just off its slot before animating it in.
+    env.layers.to(toKey, { cx: toRect.cx, cy: toRect.cy + lift * tr.direction, opacity: 0, duration: 0 });
+    env.layers.to(fromKey, { cx: fromRect.cx, cy: fromRect.cy - lift * tr.direction,
+                             opacity: 0, duration: 160, ease: 'ease' });
+    env.layers.to(toKey, { cx: toRect.cx, cy: toRect.cy, opacity: 1, duration: 210, ease: 'ease' });
   },
 
   _pageTitleLabel(page) {
     return (page + 1) + '. ' + DEMOS[page].title;
   },
 
+  // ctx may be null (layout): measure with the last render's ctx instead.
   _pageTitleRect(ctx, page, titleY) {
-    ctx.setFont(FONT.title);
-    var m = ctx.measureText(this._pageTitleLabel(page));
+    var m;
+    if (ctx) { ctx.setFont(FONT.title); m = ctx.measureText(this._pageTitleLabel(page)); }
+    else m = textMetrics(this._pageTitleLabel(page), FONT.title);
     var h = Math.max(FONT.title + 8, Math.ceil(m.height) + 8);
     var w = Math.ceil(m.width) + 10;
     return { cx: PAD + w / 2, cy: titleY + h / 2, w: w, h: h };
   },
 
-  _pageTitleCard(env, page, rect) {
-    env.layers.card('chrome:title:' + page, {
-      cx: rect.cx, cy: rect.cy, w: rect.w, h: rect.h, radius: 0,
-      fill: '#FAFAF7', border: '#FAFAF7',
-      label: this._pageTitleLabel(page), labelColor: '#111111',
-      fontSize: FONT.title, z: 30000
-    });
-  },
-
   _drawPageTitle(ctx, env, page, titleY) {
-    var tr = env.cache('presentLabHeaderTransition');
     if (!env.layers || isEinkSlow(env)) {
       ctx.setColor('#111111');
       ctx.setFont(FONT.title, 'bold');
       ctx.fillText(this._pageTitleLabel(page), PAD, titleY);
-      if (tr) env.cache('presentLabHeaderTransition', null);
+      if (env.cache('presentLabHeaderTransition')) env.cache('presentLabHeaderTransition', null);
       return;
     }
-    if (!tr || tr.from === tr.to) {
-      var rect = this._pageTitleRect(ctx, page, titleY);
-      this._pageTitleCard(env, page, rect);
-      env.layers.to('chrome:title:' + page,
-                    { cx: rect.cx, cy: rect.cy, opacity: 1, duration: 0 });
-      return;
-    }
-
-    var fromRect = this._pageTitleRect(ctx, tr.from, titleY);
-    var toRect = this._pageTitleRect(ctx, tr.to, titleY);
-    // Keep the two long labels spatially distinct while they crossfade. A
-    // shallow action-label lift works for short words, but page titles need
-    // most of a text line or they read as one garbled jumping label.
-    var lift = Math.max(28, Math.round(fromRect.h * 0.72));
-    this._pageTitleCard(env, tr.from, fromRect);
-    this._pageTitleCard(env, tr.to, toRect);
-    if (tr.interactive && typeof env.layers.swipeHeader === 'function') {
-      env.layers.swipeHeader('chrome:title:' + tr.from,
-                             'chrome:title:' + tr.to,
-                             tr.direction, lift);
-    } else {
-      env.layers.to('chrome:title:' + tr.to, {
-        cx: toRect.cx, cy: toRect.cy + lift * tr.direction,
-        opacity: 0, duration: 0
-      });
-      env.layers.to('chrome:title:' + tr.from, {
-        cx: fromRect.cx, cy: fromRect.cy - lift * tr.direction,
-        opacity: 0, duration: 160, ease: 'ease'
-      });
-      env.layers.to('chrome:title:' + tr.to, {
-        cx: toRect.cx, cy: toRect.cy,
-        opacity: 1, duration: 210, ease: 'ease'
-      });
-    }
+    this._crossfadeChrome(env, 'chrome:title:', page,
+                          function(p) { return this._pageTitleRect(ctx, p, titleY); },
+                          // Keep the two long labels spatially distinct while they
+                          // crossfade: page titles need most of a text line or
+                          // they read as one garbled jumping label.
+                          function(r) { return Math.max(28, Math.round(r.h * 0.72)); });
   },
 
-  _drawFps(ctx, env, titleY, page) {
+  // The FPS badge's rect. The native metric layer rewrites the label every
+  // frame, so size it for the widest string it can produce instead of
+  // guessing: an under-sized badge draws its centered text off the screen.
+  _fpsRect(env, titleY, page) {
     var perf = page === 2;
     var h = clamp(Math.round(FONT.small * 1.55), 42, 64);
-    // The native metric layer rewrites the label every frame, so measure the
-    // widest string it can produce instead of guessing: an under-sized badge
-    // draws its centered text straight off the right edge of the screen.
-    ctx.setFont(FONT.tiny);
     var widest = perf ? '16384L  120 FPS  120 UPD  P95 120ms' : '120 FPS  120 UPD';
-    var w = Math.min(Math.round(ctx.measureText(widest).width + h),
-                     env.w - PAD * 2);
-    var cx = env.w - PAD - w / 2;
-    var cy = titleY + FONT.title / 2;
-    if (isEinkSlow(env) || !env.layers) {
-      ctx.setColor('#111111');
-      ctx.setFont(FONT.small);
-      var label = 'E-INK';
-      var m = ctx.measureText(label);
-      ctx.fillText(label, cx - m.width / 2, cy - m.height / 2);
-      return;
-    }
-    env.layers.card('chrome:fps', {
-      cx: cx, cy: cy, w: w, h: h, radius: Math.round(h / 2),
-      fill: '#111111', border: '#111111',
-      label: perf ? '-- FPS  -- UPD  P95 --ms' : '-- FPS  -- UPD',
-      labelColor: '#FFFFFF', fontSize: FONT.tiny,
-      metric: perf ? 'perf' : 'fps', z: 29000
-    });
-    // One retained badge serves every page and the perf page needs a wider box
-    // than the rest, so the declared center changes under a live layer. That is
-    // the case card() re-seeds: nothing else ever moves this badge.
+    var w = Math.min(Math.round(textWidth(widest, FONT.tiny) + h), env.w - PAD * 2);
+    return { perf: perf, cx: env.w - PAD - w / 2, cy: titleY + FONT.title / 2, w: w, h: h };
+  },
+
+  // On a panel that animates the badge is layout()'s ('chrome:fps').
+  _drawFps(ctx, env, titleY, page) {
+    if (!isEinkSlow(env) && env.layers) return;
+    var fb = this._fpsRect(env, titleY, page);
+    ctx.setColor('#111111');
+    ctx.setFont(FONT.small);
+    var label = 'E-INK';
+    var m = ctx.measureText(label);
+    ctx.fillText(label, fb.cx - m.width / 2, fb.cy - m.height / 2);
   },
 
   // The catch table, painted into the 'catch:table' canvas in stage-local

@@ -260,8 +260,8 @@ function gridTree(env, G) {
           c.strokeRect(1, 1, it.w - 2, it.h - 2);
           c.setLineWidth(1);
         }
-      }).transition({ duration: 0 }).enter({ opacity: 1, scale: 1, duration: 1 })
-        .exit({ opacity: 0, scale: 1, duration: 1 }));
+      }).transition({ duration: 0 }).enter({ opacity: 1, scale: 1 })
+        .exit({ opacity: 0, scale: 1 }));
     }
   }
   return U.zstack({ key: 'g', x: 0, y: 0, w: G.W, h: G.H }, kids);

@@ -6,19 +6,24 @@
 // is composed by the engine (Android GL worker, iOS Core Animation, CPU
 // compositor elsewhere) with no JS render.
 //
-// env.layers features it leans on:
-//   paint() + useTexture()  seamless scenery tiles painted once with the
-//                           ordinary ctx; one texture shared by 5 tiles/plane
-//   layout() + env.ui       the static skeleton (clip root, wheel pivot, moon)
-//                           is a declared tree; the moving parts hang off it
-//   configure({parent})     a scene graph: root (clip) > plane nodes > tiles;
-//                           root > sky wheel > sun, moon, halo, 90 stars
-//   configure({anchorX/Y})  2x2 invisible group nodes anchored at their origin,
-//                           so a child's cx/cy is plane-local
-//   configure({clip})       the root clips every descendant to the stage
-//   to()                    pan = ONE to() per plane node (its 10 tiles follow);
-//                           time = ONE rotation on the wheel (92 layers swing);
-//                           duration 0 while the finger is down, spring fling
+// The whole scene is one layout() tree (env.ui). What it leans on:
+//   ui.group                invisible pivots: root (clips the stage) > sky
+//                           wheel > sun, moon, halo, 90 stars; root > five
+//                           plane nodes > tiles; root > lantern node > lanterns.
+//                           A group's children are placed in its local space.
+//   canvas texture:         one texture per plane variant, shared by its five
+//                           tiles; one lantern texture for every lantern
+//   declared opacity /      the time of day is a declaration: every opacity
+//   rotation + transition   (night sky, glow, halo, sun, stars, night tiles)
+//                           and the wheel's rotation are functions of theta,
+//                           and the transition says how to get there (a 45-deg
+//                           linear sweep segment, a spring, or instant on INK).
+//                           Changing theta = one reconcile = one to() per layer.
+//   driven + ui.to          the finger owns the pan: plane nodes and the
+//                           lantern node have driven cx, moved by ui.to on
+//                           every drag move with no JS render. Lanterns are
+//                           driven 'all': born at the tap, then risen / popped
+//                           by ui.to.
 //   present()               grab mid-fling where the scene really is; drop a
 //                           lantern at the tap point in a moving plane's space
 //   card hit ids            tap a lantern while it rises: hit-tested in C
@@ -55,23 +60,31 @@ var CHIPS = [
   { id: 'dio_night', label: 'Night', theta: 180 }
 ];
 
-// Module scope, not env.cache: texture ids and layer slots are only valid for
-// the engine that minted them, and this file re-evaluates when that engine
-// does (hot reload, .so swap).
-var _tex = {};
-var G = null;             // geometry of the last render
+// Full layer keys of the tree's nodes (the reconciler keys by path). ui.to
+// takes these as-is: a full key is found without scanning the last tree.
+var K_SCENE = 'root/dio';
+var K_ROOT = K_SCENE + '/root';
+var K_SKY = K_ROOT + '/nightsky';
+var K_GLOW = K_ROOT + '/glow';
+var K_WHEEL = K_ROOT + '/wheel';
+var K_HALO = K_WHEEL + '/halo';
+var K_SUN = K_WHEEL + '/sun';
+var K_LANTERNS = K_ROOT + '/lanterns';
+function kStar(i) { return K_WHEEL + '/star:' + i; }
+function kPlane(id) { return K_ROOT + '/plane:' + id; }
+function kTile(id, night, k) { return kPlane(id) + '/' + (night ? 'n' : 'd') + k; }
+function kLantern(n) { return K_LANTERNS + '/lantern:' + n; }
+
+// Module scope: gesture and sweep bookkeeping, re-made with the file.
+var G = null;             // geometry of the last layout
 var _grab = null;         // the live gesture
-var _lanterns = [];       // {key, born, life, popped}
+var _lanterns = [];       // {n, x, y, born, life, popped, launched}
 var _lanternSeq = 0;
 var _sweep = null;        // chained clock sweep {points, seg, nextAt}
-
-// Layers layout() declares through the env.ui tree. The reconciler keys them by
-// tree path, so imperative code addresses them by these full keys. Only the
-// layers whose transform and opacity never move away from their declared value
-// live in the tree (see layout()): everything a to() drives stays imperative.
-var K_ROOT = 'root/dio/dio:root';
-var K_WHEEL = 'root/dio/dio:wheel';
+var _time = null;         // the declared time: {theta, tr:{duration, ease}}
 var _top = null;          // drawHeader's real bottom, once it disagrees
+var _fingerTime = false;  // driveTime moved the clock layers since the last setTime
+var STILL = { duration: 0 };
 
 // ---- small math ----------------------------------------------------------
 
@@ -355,34 +368,60 @@ function paintLantern(c, w, h) {
   c.fillRect(Math.round(w * 0.3), h - cap, Math.round(w * 0.4), cap);
 }
 
-// paint() once per (name, size); re-paint if the engine lost the id.
-function texture(env, name, w, h, fn) {
-  var k = name + ':' + w + 'x' + h;
-  if (_tex[k]) return _tex[k];
-  var id = env.layers.paint(w, h, fn);
-  if (id && env.layers.upload) env.layers.upload(id);
-  _tex[k] = id;
-  return id;
+
+// ---- time of day: one function of theta, read by the tree and the finger ----
+
+function starTwinkle(i) { return 0.45 + ((i * 37) % 11) / 20; }   // per-star brightness
+
+// Every layer the clock moves, by full key, with the field it sets.
+function timeFields(theta) {
+  var n = nightOf(theta), d = duskOf(theta), stars = clampN(n * 1.3 - 0.3, 0, 1);
+  var out = {}, k;
+  out[K_WHEEL] = { rotation: theta };
+  out[K_SKY] = { opacity: n * 0.96 };
+  out[K_HALO] = { opacity: d * 0.55 };
+  out[K_GLOW] = { opacity: d * 0.9 };
+  out[K_SUN] = { opacity: 1 - n * 0.6 };
+  for (k = 0; k < TILE_K.length; k++)
+    out[kTile('cloud', false, TILE_K[k])] = { opacity: 1 - n * 0.75 };
+  for (var p = 1; p < PLANES.length; p++)
+    for (k = 0; k < TILE_K.length; k++)
+      out[kTile(PLANES[p].id, true, TILE_K[k])] = { opacity: n };
+  for (var i = 0; i < STAR_COUNT; i++) out[kStar(i)] = { opacity: stars * starTwinkle(i) };
+  return out;
 }
 
-function useTex(env, key, name, w, h, fn) {
-  var id = texture(env, name, w, h, fn);
-  if (id && !env.layers.useTexture(key, id)) {
-    delete _tex[name + ':' + w + 'x' + h];
-    id = texture(env, name, w, h, fn);
-    if (id) env.layers.useTexture(key, id);
+// The declared time. The tree re-targets a clock layer when its declared
+// value changes, with this transition. What it cannot see: the finger moved
+// the layers (driveTime) since the last declaration. A layer whose declared
+// value is the same before and after the drag (the glow is 0 at both ends of
+// a spin through dusk) gets no to() from the reconciler and would stay where
+// the finger left it -- so push exactly those here (stdlib gap, see report).
+function setTime(env, theta, duration, ease) {
+  var tr = { duration: duration, ease: ease };
+  if (_fingerTime && _time) pushTime(env, theta, tr, timeFields(_time.theta));
+  _fingerTime = false;
+  _time = { theta: theta, tr: tr };
+}
+
+// Straight to the layers, no render. `unchangedFrom`: only the layers whose
+// value there equals the new one (the rest the reconciler re-targets).
+function pushTime(env, theta, tr, unchangedFrom) {
+  var T = timeFields(theta);
+  for (var key in T) {
+    var f = T[key], o = { duration: tr.duration, ease: tr.ease || 'linear' }, skip = false;
+    for (var fk in f) {
+      if (unchangedFrom && unchangedFrom[key][fk] !== f[fk]) skip = true;
+      o[fk] = f[fk];
+    }
+    if (!skip) ui.to(env, key, o);
   }
 }
 
-// ---- scene declaration ----------------------------------------------------
-
-// An invisible 2x2 group node whose origin is its anchor: children use
-// node-local coordinates, and to({cx, cy}) moves the whole subtree.
-function node(env, key, parent, x, y, z, fresh) {
-  var o = { w: 2, h: 2, radius: 0, z: z, opacity: 0, fill: '#000000', border: '#000000', label: '' };
-  if (fresh) { o.cx = x; o.cy = y; }
-  env.layers.card(key, o);
-  env.layers.configure(key, { anchorX: 0, anchorY: 0, parent: parent });
+// The finger's path: every clock layer follows it, no render.
+function driveTime(env, theta) {
+  _fingerTime = true;
+  pushTime(env, theta, STILL, null);
 }
 
 // ---- the declared tree ----------------------------------------------------
@@ -394,141 +433,115 @@ function headerBottom(env) {
   return uiHeaderTopInset(env) + PAD - 4 + FONT.back + 14 + GAP + uiPx(env, 2) + RULE + GAP * 2;
 }
 
-function noDraw() {}
+// A node centred on (cx, cy) in its parent's space.
+function at(key, cx, cy, w, h, o) {
+  o.key = key; o.x = cx - w / 2; o.y = cy - h / 2; o.w = w; o.h = h;
+  if (!o.transition) o.transition = STILL;
+  return o;
+}
 
-// The tree's version of node(): a 2x2 group whose origin is its anchor. A tree
-// card is always declared at opacity 1, so the group is a canvas with an empty
-// (transparent) texture instead of an opacity-0 card. x/y are the anchor point
-// in the parent's space; the reconciler centres a card on x + w/2.
-function uiGroup(ui, key, parent, x, y, extra) {
-  var o = { key: key, x: x - 1, y: y - 1, w: 2, h: 2, z: 0, anchorX: 0, anchorY: 0,
-            draw: noDraw, deps: 0, transition: { duration: 0 } };
+// An invisible 2x2 group whose origin is its anchor: children use its local
+// coordinates and moving it moves the whole subtree. (ax, ay) is the anchor
+// in the parent's space; the reconciler centres a node on x + w/2.
+function pivot(ui, key, parent, ax, ay, extra, kids) {
+  var o = { key: key, x: ax - 1, y: ay - 1, w: 2, h: 2, z: 0, anchorX: 0, anchorY: 0,
+            transition: STILL };
   if (parent) o.parent = parent;
-  if (extra && extra.clip) o.clip = extra.clip;
-  return ui.canvas(o).enter({ opacity: 1, scale: 1 });
+  for (var k in extra) o[k] = extra[k];
+  return ui.group(o, kids).enter(STILL);
 }
 
-// The scene's static skeleton: the clipping root, the sky wheel's pivot and
-// the moon. These are exactly the layers whose position, scale and opacity
-// stay at their declared values -- the reconciler re-targets all three on
-// every pass (to({cx, cy, opacity: 1, scale: 1})), so a layer a to() fades,
-// pans or pops (night sky, glow, halo, sun, stars, plane nodes and tiles,
-// lanterns) cannot be a tree node without being yanked back. Those stay
-// imperative in declareScene(), parented onto these keys. The wheel's
-// rotation is not a field the reconciler writes, so applyTime still turns it.
 function sceneTree(env, g) {
-  var ui = env.ui;
-  var moonS = Math.round(g.sunR * 1.5);
-  var moon = ui.canvas({
-    key: 'dio:moon', parent: K_WHEEL, x: -moonS / 2, y: g.orbit - moonS / 2, w: moonS, h: moonS,
-    z: 6, deps: [moonS], transition: { duration: 0 },
-    draw: function(c) { paintMoon(c, moonS); }
-  }).enter({ opacity: 1, scale: 1 });
-  var wheel = uiGroup(ui, 'dio:wheel', K_ROOT, g.wheelX, g.wheelY, null);
-  var root = uiGroup(ui, 'dio:root', null, 0, g.sy, { clip: { x: 0, y: 0, w: g.W, h: g.sh } });
-  // Flat, parents first. The engine scene graph comes from `parent`, not from
-  // tree nesting, and the reconciler creates a nested node AFTER its children
-  // (post-order flatten), so a child naming its tree parent would be
-  // configured against a key that does not exist yet on the first frame.
-  // A fill-less zstack is not a layer: it only scopes the keys.
-  return ui.zstack({ key: 'dio' }, [root, wheel, moon]);
-}
-
-function child(env, key, parent, spec, cx, cy, fresh) {
-  if (fresh) { spec.cx = cx; spec.cy = cy; }
-  env.layers.card(key, spec);
-  env.layers.configure(key, { parent: parent });
-}
-
-function declareScene(env, g) {
-  var L = env.layers, s = env.state;
-  // The root, wheel and moon come from layout()'s tree, reconciled before this
-  // render, so they exist already; the night sky is the first imperative layer.
-  var fresh = !L.present('dio:nightsky');
-  var theta = s.theta;
-  var offs = s.offs || [];
+  var ui = env.ui, offs = env.state.offs || [];
+  var T = timeFields(_time.theta), tr = _time.tr;
+  // a clock layer: its declared opacity / rotation, reached with the time's transition
+  function timed(full, o) {
+    var f = T[full];
+    for (var k in f) o[k] = f[k];
+    o.transition = tr;
+    return o;
+  }
+  function canvas(o) { return ui.canvas(o).enter(STILL); }
 
   // Sky: the day blue is the immediate-mode base; night is one card over it.
-  child(env, 'dio:nightsky', K_ROOT,
-        { w: g.W, h: g.sh, radius: 0, z: 2, fill: '#101c3d', border: '#101c3d', label: '' },
-        g.W / 2, g.sh / 2, fresh);
+  var sky = canvas(timed(K_SKY, at('nightsky', g.W / 2, g.sh / 2, g.W, g.sh,
+    { parent: K_ROOT, z: 2, fill: '#101c3d', border: '#101c3d' })));
 
   // Sunset glow: flat bands over the lower sky, faded in around the horizon.
   var glowTop = Math.round(g.sh * 0.12), glowH = Math.round(g.sh * 0.5);
-  child(env, 'dio:glow', K_ROOT, { w: g.W, h: glowH, radius: 0, z: 3, fill: '#f6a26b',
-        border: '#f6a26b', label: '' }, g.W / 2, glowTop + glowH / 2, fresh);
-  useTex(env, 'dio:glow', 'glow', g.W, glowH, function(c) { paintGlow(c, g.W, glowH); });
+  var glow = canvas(timed(K_GLOW, at('glow', g.W / 2, glowTop + glowH / 2, g.W, glowH,
+    { parent: K_ROOT, z: 3, fill: '#f6a26b', border: '#f6a26b', deps: [g.key],
+      draw: function(c) { paintGlow(c, g.W, glowH); } })));
 
-  // The sky wheel (a tree node, with the moon): sun, dusk halo and the stars
-  // hang off it too. Its rotation is a to() target, so it is seeded here.
-  if (fresh) L.to(K_WHEEL, { rotation: theta, duration: 0 });
-  var haloS = g.sunR * 7;
-  child(env, 'dio:halo', K_WHEEL, { w: haloS, h: haloS, radius: 0, z: 4, fill: '#fd8a52',
-        border: '#fd8a52', label: '' }, 0, -g.orbit, fresh);
-  useTex(env, 'dio:halo', 'halo', haloS, haloS, function(c) { paintHalo(c, haloS); });
-  var sunS = g.sunR * 2;
-  child(env, 'dio:sun', K_WHEEL, { w: sunS, h: sunS, radius: 0, z: 6, fill: '#ffd54a',
-        border: '#ffd54a', label: '' }, 0, -g.orbit, fresh);
-  useTex(env, 'dio:sun', 'sun', sunS, sunS, function(c) { paintSun(c, sunS); });
-
+  // The sky wheel: sun, moon, dusk halo and the stars turn with it.
+  var haloS = g.sunR * 7, sunS = g.sunR * 2, moonS = Math.round(g.sunR * 1.5);
+  var sky_kids = [
+    canvas(timed(K_HALO, at('halo', 0, -g.orbit, haloS, haloS,
+      { parent: K_WHEEL, z: 4, fill: '#fd8a52', border: '#fd8a52', deps: [haloS],
+        draw: function(c) { paintHalo(c, haloS); } }))),
+    canvas(timed(K_SUN, at('sun', 0, -g.orbit, sunS, sunS,
+      { parent: K_WHEEL, z: 6, fill: '#ffd54a', border: '#ffd54a', deps: [sunS],
+        draw: function(c) { paintSun(c, sunS); } }))),
+    canvas(at('moon', 0, g.orbit, moonS, moonS,
+      { parent: K_WHEEL, z: 6, deps: [moonS], draw: function(c) { paintMoon(c, moonS); } }))
+  ];
   var R = rng(4242), rMax = Math.sqrt(g.W * g.W / 4 + g.wheelY * g.wheelY) * 1.05;
   var rMin = g.orbit * 0.25;
   for (var i = 0; i < STAR_COUNT; i++) {
     var a = R() * TAU, rr = rMin + Math.sqrt(R()) * (rMax - rMin);
     var sz = g.star + (R() < 0.15 ? g.star : 0);
-    var key = 'dio:star:' + i;
-    child(env, key, K_WHEEL, { w: sz, h: sz, radius: Math.floor(sz / 2), z: 5,
-          fill: '#ffffff', border: '#fff7d6', label: '', opacity: 0 },
-          Math.cos(a) * rr, Math.sin(a) * rr, fresh);
+    sky_kids.push(canvas(timed(kStar(i), at('star:' + i, Math.cos(a) * rr, Math.sin(a) * rr, sz, sz,
+      { parent: K_WHEEL, z: 5, radius: Math.floor(sz / 2), fill: '#ffffff', border: '#fff7d6' }))));
   }
+  var wheel = pivot(ui, 'wheel', K_ROOT, g.wheelX, g.wheelY, timed(K_WHEEL, {}), sky_kids);
 
-  // Depth planes: a node per plane, five tiles sharing one texture (two with
-  // the night variant crossfading on top).
+  // Depth planes: a node per plane (the finger owns its cx), five tiles
+  // sharing one texture (two with the night variant crossfading on top).
+  var stage = [sky, glow, wheel];
   for (var p = 0; p < PLANES.length; p++) {
-    var pl = PLANES[p], band = g.bands[p], pk = 'dio:plane:' + pl.id;
-    var o = typeof offs[p] === 'number' ? offs[p] : 0;
-    node(env, pk, K_ROOT, wrapNorm(o, g.W), band.top, 0, fresh);
+    var pl = PLANES[p], band = g.bands[p], tiles = [];
     for (var vi = 0; vi < (pl.night ? 2 : 1); vi++) {
       var night = vi === 1;
       for (var k = 0; k < TILE_K.length; k++) {
-        var tk = pk + (night ? ':n' : ':d') + TILE_K[k];
-        child(env, tk, pk, { w: g.W, h: band.h, radius: 0, z: pl.z + vi, fill: '#000000',
-              border: '#000000', label: '' }, TILE_K[k] * g.W + g.W / 2, band.h / 2, fresh);
-        (function(id, nt, bh) {
-          useTex(env, tk, id + (nt ? ':night' : ':day'), g.W, bh,
-                 function(c) { paintPlane(c, id, nt, g.W, bh, g); });
-        })(pl.id, night, band.h);
+        var o = at((night ? 'n' : 'd') + TILE_K[k], TILE_K[k] * g.W + g.W / 2, band.h / 2, g.W, band.h,
+          { parent: kPlane(pl.id), z: pl.z + vi, fill: '#000000', border: '#000000',
+            texture: pl.id + (night ? ':night:' : ':day:') + g.W + 'x' + band.h,
+            draw: paintTile(pl.id, night, g.W, band.h, g) });
+        var full = kTile(pl.id, night, TILE_K[k]);
+        tiles.push(canvas(T[full] ? timed(full, o) : o));
       }
     }
+    stage.push(pivot(ui, 'plane:' + pl.id, K_ROOT,
+      wrapNorm(typeof offs[p] === 'number' ? offs[p] : 0, g.W), band.top, { driven: ['cx'] }, tiles));
   }
-  node(env, 'dio:lanterns', K_ROOT,
-       typeof offs[PLANES.length] === 'number' ? offs[PLANES.length] : 0,
-       g.bands[LANTERN_PLANE].top, 0, fresh);
 
-  // Lanterns alive from earlier gestures: re-declare to keep them.
-  var now = Date.now(), keep = [];
+  // Lanterns ride their own node at the hills' depth; each is born where it
+  // was tapped and from then on moved only by ui.to (driven: 'all').
+  var lw = g.lantern.w, lh = g.lantern.h, lights = [];
   for (var li = 0; li < _lanterns.length; li++) {
     var ln = _lanterns[li];
-    if (now - ln.born > ln.life + 200) continue;
-    keep.push(ln);
-    declareLantern(env, g, ln.key, 0, 0, false);
+    lights.push(canvas(at('lantern:' + ln.n, ln.x, ln.y, lw, lh,
+      { parent: K_LANTERNS, z: 14, fill: '#ff8f3a', border: '#ff8f3a', driven: 'all',
+        hit: 'dio_lantern:' + ln.n, texture: 'lantern:' + lw + 'x' + lh,
+        draw: function(c) { paintLantern(c, lw, lh); } })).exit(STILL));
   }
-  _lanterns = keep;
+  stage.push(pivot(ui, 'lanterns', K_ROOT,
+    typeof offs[PLANES.length] === 'number' ? offs[PLANES.length] : 0,
+    g.bands[LANTERN_PLANE].top, { driven: ['cx'] }, lights));
 
-  if (fresh) applyTime(env, g, theta, 0, 'linear');
-  return fresh;
+  // The root clips every descendant to the stage. A fill-less zstack is not a
+  // layer: it only scopes the keys under 'root/dio'.
+  var root = pivot(ui, 'root', null, 0, g.sy, { clip: { x: 0, y: 0, w: g.W, h: g.sh } }, stage);
+  return ui.zstack({ key: 'dio' }, [root]);
 }
 
-function declareLantern(env, g, key, x, y, fresh) {
-  var lw = g.lantern.w, lh = g.lantern.h;
-  child(env, key, 'dio:lanterns', { w: lw, h: lh, radius: 0, z: 14, fill: '#ff8f3a',
-        border: '#ff8f3a', label: '', hit: 'dio_lantern:' + key }, x, y, fresh);
-  useTex(env, key, 'lantern', lw, lh, function(c) { paintLantern(c, lw, lh); });
+function paintTile(id, night, W, bh, g) {
+  return function(c) { paintPlane(c, id, night, W, bh, g); };
 }
 
 // ---- motion: every call below sets a target, the engine does the frames ----
 
-function planeKey(i) { return i < PLANES.length ? 'dio:plane:' + PLANES[i].id : 'dio:lanterns'; }
+function planeKey(i) { return i < PLANES.length ? kPlane(PLANES[i].id) : K_LANTERNS; }
 function planeFactor(i) { return i < PLANES.length ? PLANES[i].f : PLANES[LANTERN_PLANE].f; }
 
 // Where each plane really is now (mid-fling included), re-seated into
@@ -541,7 +554,7 @@ function grabPlanes(env, g) {
     var x = p ? p.cx : 0;
     if (i < PLANES.length) {
       x = wrapNorm(x, g.W);
-      env.layers.to(k, { cx: x, duration: 0 });
+      ui.to(env, k, { cx: x, duration: 0 });
     }
     offs.push(x);
   }
@@ -554,32 +567,10 @@ function panPlanes(env, g, base, dx, duration, ease) {
   for (var i = 0; i <= PLANES.length; i++) {
     var shift = clampN(dx * planeFactor(i), -maxShift, maxShift);
     var x = base[i] + shift;
-    env.layers.to(planeKey(i), { cx: x, duration: duration, ease: ease });
+    ui.to(env, planeKey(i), { cx: x, duration: duration, ease: ease });
     out.push(x);
   }
   return out;
-}
-
-function applyTime(env, g, theta, duration, ease) {
-  var L = env.layers, n = nightOf(theta), d = duskOf(theta);
-  L.to(K_WHEEL, { rotation: theta, duration: duration, ease: ease });
-  L.to('dio:nightsky', { opacity: n * 0.96, duration: duration, ease: ease });
-  L.to('dio:halo', { opacity: d * 0.55, duration: duration, ease: ease });
-  L.to('dio:glow', { opacity: d * 0.9, duration: duration, ease: ease });
-  L.to('dio:sun', { opacity: 1 - n * 0.6, duration: duration, ease: ease });
-  for (var k = 0; k < TILE_K.length; k++)
-    L.to('dio:plane:cloud:d' + TILE_K[k], { opacity: 1 - n * 0.75, duration: duration, ease: ease });
-  for (var p = 1; p < PLANES.length; p++)
-    for (var t = 0; t < TILE_K.length; t++)
-      L.to('dio:plane:' + PLANES[p].id + ':n' + TILE_K[t], { opacity: n, duration: duration, ease: ease });
-  // One to() per star. layerBatch (env.layers.buffer) would make this one
-  // native commit, but buffer() crashes the QuickJS engine today (see the
-  // report: shared_array passes argc 1 to JS_NewTypedArray).
-  for (var i = 0; i < STAR_COUNT; i++) {
-    var tw = 0.45 + ((i * 37) % 11) / 20;            // per-star brightness
-    L.to('dio:star:' + i, { opacity: clampN(n * 1.3 - 0.3, 0, 1) * tw,
-                            duration: duration, ease: ease });
-  }
 }
 
 function currentTheta(env, fallback) {
@@ -591,24 +582,24 @@ function animates(env) { return layersAnimate(env); }
 
 // Forward sweep to a chip's time, 45 degrees per linear segment, so the
 // opacity tweens (which are linear between endpoints) track the sun.
-function startSweep(env, g, target) {
+function startSweep(env, target) {
   var from = currentTheta(env, env.state.theta);
   var delta = (((target - from) % 360) + 360) % 360;
   if (delta < 0.5) return false;
   var to = from + delta;
   env.state.theta = to;
-  if (!animates(env)) { _sweep = null; applyTime(env, g, to, 0, 'linear'); return true; }
+  if (!animates(env)) { _sweep = null; setTime(env, to, 0, 'linear'); return true; }
   var pts = [], steps = Math.max(1, Math.ceil(delta / 45));
   for (var i = 1; i <= steps; i++) pts.push(from + delta * i / steps);
   _sweep = { points: pts, seg: Math.round(Math.max(180, 1600 * delta / 360 / steps)) };
-  stepSweep(env, g);
+  stepSweep(env);
   return true;
 }
 
-function stepSweep(env, g) {
+// Declare the next segment; the render that follows reconciles it.
+function stepSweep(env) {
   if (!_sweep) return;
-  var th = _sweep.points.shift();
-  applyTime(env, g, th, _sweep.seg, 'linear');
+  setTime(env, _sweep.points.shift(), _sweep.seg, 'linear');
   if (_sweep.points.length) {
     _sweep.nextAt = Date.now() + _sweep.seg - 12;
     env.timeout(_sweep.seg - 8);
@@ -617,41 +608,45 @@ function stepSweep(env, g) {
   }
 }
 
+// A lantern is a tree node, so it is born in the next layout pass (the caller
+// repaints); render() then sends it up (launchLanterns).
 function spawnLantern(env, g, sx, sy) {
-  var lp = env.layers.present('dio:lanterns');
+  var lp = env.layers.present(K_LANTERNS);
   if (!lp) return false;
-  if (_lanterns.length >= LANTERN_MAX) {
-    var old = _lanterns.shift();
-    env.layers.to(old.key, { opacity: 0, duration: 0 });
-  }
-  var key = 'dio:lantern:' + (_lanternSeq++ % 64);
+  if (_lanterns.length >= LANTERN_MAX) _lanterns.shift();   // its exit is instant
   // Plane-local point under the finger: screen minus the root and node origins.
-  var lx = sx - lp.cx, ly = sy - g.sy - lp.cy;
-  declareLantern(env, g, key, lx, ly, true);
-  env.layers.to(key, { cx: lx, cy: ly, opacity: 1, scale: 1, rotation: 0, duration: 0 });
-  var drift = (lx % 7) - 3;
-  if (animates(env)) {
-    var life = 9000;
-    env.layers.to(key, { cy: ly - g.sh * 0.9, cx: lx + drift * g.lantern.w, opacity: 0,
-                         rotation: drift * 3, duration: life, ease: 'linear' });
-    _lanterns.push({ key: key, born: Date.now(), life: life });
-  } else {
-    // INK: rise a short way and stay lit.
-    env.layers.to(key, { cy: ly - g.sh * 0.12, duration: 0 });
-    _lanterns.push({ key: key, born: Date.now(), life: 1e9 });
-  }
+  _lanterns.push({ n: _lanternSeq++ % 64, x: sx - lp.cx, y: sy - g.sy - lp.cy,
+                   born: Date.now(), life: animates(env) ? 9000 : 1e9 });
   env.state.lanterns = (env.state.lanterns || 0) + 1;
   return true;
 }
 
-function popLantern(env, key) {
+function launchLanterns(env, g) {
   for (var i = 0; i < _lanterns.length; i++) {
     var ln = _lanterns[i];
-    if (ln.key !== key || ln.popped) continue;
+    if (ln.launched) continue;
+    var key = kLantern(ln.n), lx = ln.x, ly = ln.y;
+    ln.launched = true;
+    ui.to(env, key, { cx: lx, cy: ly, opacity: 1, scale: 1, rotation: 0, duration: 0 });
+    var drift = (lx % 7) - 3;
+    if (animates(env)) {
+      ui.to(env, key, { cy: ly - g.sh * 0.9, cx: lx + drift * g.lantern.w, opacity: 0,
+                        rotation: drift * 3, duration: ln.life, ease: 'linear' });
+    } else {
+      // INK: rise a short way and stay lit.
+      ui.to(env, key, { cy: ly - g.sh * 0.12, duration: 0 });
+    }
+  }
+}
+
+function popLantern(env, n) {
+  for (var i = 0; i < _lanterns.length; i++) {
+    var ln = _lanterns[i];
+    if (ln.n !== n || ln.popped) continue;
     ln.popped = true;
     ln.born = Date.now();
     ln.life = 320;
-    env.layers.to(key, { scale: 2.2, opacity: 0, duration: animates(env) ? 320 : 0, ease: 'linear' });
+    ui.to(env, kLantern(n), { scale: 2.2, opacity: 0, duration: animates(env) ? 320 : 0, ease: 'linear' });
     env.state.popped = (env.state.popped || 0) + 1;
     return true;
   }
@@ -670,17 +665,24 @@ module.exports = {
   init: function(env) {
     initState(env, { theta: -40, offs: null, lanterns: 0, popped: 0 });
     // Texture ids do not survive an engine reload but env.cache does: drop the
-    // tree's remembered ids so the moon repaints instead of binding a stranger.
+    // tree's remembered ids so every canvas repaints instead of binding a stranger.
     if (env.cache) env.cache('_ui.textures', null);
   },
 
-  // Geometry and the declared skeleton. Runs before render() on every frame;
-  // the reconciler keeps the three tree layers, render() declares the rest.
+  // The whole scene. Runs before render() on every frame.
   layout: function(env) {
     if (!env.ui || !env.layers || !env.layers.paint || !env.layers.configure) return null;
     var g = geometry(env, _top != null ? _top : headerBottom(env));
-    if (G && G.key !== g.key) { env.layers.discard('dio:'); _tex = {}; }
+    // A new stage size: drop the layers so the tree re-creates every node where
+    // it settles (instead of animating there) and repaints at the new size.
+    if (G && G.key !== g.key) { env.layers.discard(K_SCENE + '/'); _lanterns = []; _grab = null; }
     G = g;
+    if (!_time) _time = { theta: env.state.theta, tr: STILL };
+    if (_sweep && Date.now() >= _sweep.nextAt) stepSweep(env);
+    var now = Date.now(), keep = [];
+    for (var i = 0; i < _lanterns.length; i++)
+      if (now - _lanterns[i].born <= _lanterns[i].life + 200) keep.push(_lanterns[i]);
+    _lanterns = keep;
     return sceneTree(env, g);
   },
 
@@ -694,12 +696,12 @@ module.exports = {
       if (kind === 'tap' && hit) {
         if (hit.indexOf('dio_lantern:') === 0) {
           handled = true;
-          if (popLantern(env, hit.slice(12))) repaint = repaint || !anim;
+          if (popLantern(env, +hit.slice(12))) repaint = repaint || !anim;
           continue;
         }
         for (var c = 0; c < CHIPS.length; c++) if (CHIPS[c].id === hit) {
           handled = true;
-          if (startSweep(env, g, CHIPS[c].theta)) repaint = true;
+          if (startSweep(env, CHIPS[c].theta)) repaint = true;
         }
         if (hit === 'dio_left' || hit === 'dio_right') {
           handled = true;
@@ -710,7 +712,7 @@ module.exports = {
       }
       if (kind === 'tap' && touch && touch.y >= g.sy && touch.y < g.sy + g.sh) {
         handled = true;
-        if (spawnLantern(env, g, touch.x, touch.y)) repaint = repaint || !anim;
+        if (spawnLantern(env, g, touch.x, touch.y)) repaint = true;   // a new tree node
         continue;
       }
       if (kind === 'key') {
@@ -722,11 +724,11 @@ module.exports = {
           _sweep = null;
           var th = currentTheta(env, s.theta) + (key === 'ArrowUp' ? 45 : -45);
           s.theta = th;
-          applyTime(env, g, th, anim ? 700 : 0, 'spring');
+          setTime(env, th, anim ? 700 : 0, 'spring');
           handled = true; repaint = true;
         } else if (key === 'Enter' || key === ' ' || key === 'l') {
           spawnLantern(env, g, g.W / 2, g.sy + g.sh * 0.6);
-          handled = true; repaint = repaint || !anim;
+          handled = true; repaint = true;
         }
         continue;
       }
@@ -739,7 +741,7 @@ module.exports = {
           _sweep = null;
           _grab = { sx: drag.startX, sy: drag.startY, axis: '', base: grabPlanes(env, g),
                     theta: currentTheta(env, s.theta), samples: [] };
-          if (anim) applyTime(env, g, _grab.theta, 0, 'linear');   // stop a spin
+          if (anim) driveTime(env, _grab.theta);   // stop a spin
         }
         var dx = (drag.x || 0) - _grab.sx, dy = (drag.y || 0) - _grab.sy;
         _grab.samples.push({ x: drag.x || 0, y: drag.y || 0, t: t });
@@ -752,7 +754,7 @@ module.exports = {
           // VSYNC: the scene follows the finger, no JS render. INK: nothing
           // moves until release.
           if (anim && _grab.axis === 'x') panPlanes(env, g, _grab.base, dx, 0, 'linear');
-          else if (anim && _grab.axis === 'y') applyTime(env, g, _grab.theta - dy * spin, 0, 'linear');
+          else if (anim && _grab.axis === 'y') driveTime(env, _grab.theta - dy * spin);
           continue;
         }
         // Release: velocity over the last samples, then one target.
@@ -767,8 +769,8 @@ module.exports = {
           var spinV = anim ? clampN(-vy * 320 * spin, -60, 60) : 0;
           var th2 = _grab.theta - dy * spin + spinV;
           s.theta = th2;
-          applyTime(env, g, th2, anim ? 900 : 0, anim ? 'spring' : 'linear');
-          repaint = true;                            // the clock label
+          setTime(env, th2, anim ? 900 : 0, anim ? 'spring' : 'linear');
+          repaint = true;                            // the clock label + the tree
         }
         _grab = null;
         continue;
@@ -778,6 +780,7 @@ module.exports = {
     return handled ? { handled: true, repaint: repaint } : repaint;
   },
 
+  // Immediate-mode base under the layers: header, day sky, HUD.
   render: function(ctx, env) {
     if (!env.layers || !env.layers.paint || !env.layers.configure) {
       drawUnavailable(ctx, env, 'Diorama', 'This host has no retained-layer compositor (env.layers).');
@@ -790,20 +793,18 @@ module.exports = {
     var g = G;
     if (!g || g.sy !== top) {
       // headerBottom() disagreed with drawHeader: trust the drawn header from
-      // now on and let the next layout() move the tree there.
+      // now on and let the next layout() rebuild the tree there.
       env.log('diorama: header top ' + (g && g.sy) + ' != ' + top);
       _top = top;
       g = geometry(env, top);
-      if (G && G.key !== g.key) { env.layers.discard('dio:'); _tex = {}; }
-      G = g;
       env.timeout(1);
+    } else {
+      launchLanterns(env, g);
     }
 
     // Base: the day sky under the scene, the HUD under it.
     ctx.setColor('#bfe3f5');
     ctx.fillRect(0, g.sy, g.W, g.sh);
-    declareScene(env, g);
-    if (_sweep && Date.now() >= _sweep.nextAt) stepSweep(env, g);
 
     var hy = g.hudY + GAP;
     ctx.setColor('#000000');
@@ -834,6 +835,7 @@ module.exports = {
   },
 
   destroy: function(env) {
-    _grab = null; _sweep = null; _lanterns = []; G = null; _top = null;
+    _grab = null; _sweep = null; _lanterns = []; G = null; _top = null; _time = null; _fingerTime = false;
+    uiDropScope(env);
   }
 };

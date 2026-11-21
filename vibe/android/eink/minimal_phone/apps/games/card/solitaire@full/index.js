@@ -283,13 +283,6 @@ function drawEmptySlot(ctx, x, y, w, h, label) {
 // Everything a drag needs to map a finger to a pile, and a pile to pixels.
 // Computed by layout() and kept for onInput.
 
-// Bottom of the stdlib header (drawHeader's return value), known before
-// render() draws it: layout() runs first and needs it to place the felt.
-function headerBottom(env) {
-  if (isEmbedded(env)) return PAD;
-  return uiHeaderTopInset(env) + PAD - 4 + FONT.back + 14 + GAP + uiPx(env, 2) + RULE + GAP * 2;
-}
-
 function layoutFor(env, s, hdrY) {
   sizeCards(env);
   var W = env.w, H = env.h;
@@ -394,9 +387,6 @@ function moveRun(s, src, dst) {
 var ROOT_KEY = 'sol';
 function cardId(c) { return SUITS[c.s] + RANKS[c.r]; }
 function cardKey(c) { return 'card:' + cardId(c); }
-// The layer key the reconciler declares a direct child of the root under (its
-// tree path). Only the drag needs it: it moves those layers itself.
-function layerKey(c) { return 'root/' + ROOT_KEY + '/' + cardKey(c); }
 
 // --- Drag ------------------------------------------------------------------
 // _drag is transient (never saved):
@@ -408,7 +398,7 @@ function layerKey(c) { return 'root/' + ROOT_KEY + '/' + cardKey(c); }
 //            with a heavier outline, raised in z) and follows the finger
 // The run's cards are already retained layers. On lift, layout() re-declares
 // them at the finger, on top; after that each finger move is one imperative
-// env.layers.to(..., duration 0) per card from onInput -- no layout, no JS
+// ui.to(env, key, {..., duration 0}) per card from onInput -- no layout, no JS
 // render. On release the state changes and layout() simply declares the cards
 // where the rules put them (or back home); the reconciler animates from where
 // the finger left them. On INK nothing happens while the finger is down and
@@ -416,8 +406,6 @@ function layerKey(c) { return 'root/' + ROOT_KEY + '/' + cardKey(c); }
 var _drag = null;
 var _L = null;
 var _springBack = false;   // the next layout's moved cards spring (a refused drop)
-var _declared = {};        // key -> {d: deps json, z} as last declared
-var _zLag = false;         // a z changed under unchanged deps (see layout)
 
 var CARD_MOVE = { duration: 240, ease: 'ease', enterScale: 1 };
 var CARD_SPRING = { duration: 320, ease: 'spring', enterScale: 1 };
@@ -432,7 +420,7 @@ function solLayered(env) {
 function followFinger(env, x, y) {
   var d = _drag, w = _L.cardW;
   for (var i = 0; i < d.cards.length; i++) {
-    env.layers.to(layerKey(d.cards[i]), {
+    ui.to(env, cardKey(d.cards[i]), {
       cx: x - d.grabX + w / 2, cy: y - d.grabY + i * STACK_UP + CARD_H_FULL / 2, duration: 0
     });
   }
@@ -625,7 +613,7 @@ function stockCountNode(env, L, n) {
 function solTree(env) {
   var s = env.state;
   _color = colorHost(env);
-  var L = layoutFor(env, s, headerBottom(env));
+  var L = layoutFor(env, s, uiHeaderHeight(env));
   _L = L;
   var sel = s.selSrc, kids = feltNodes(env, L), i;
   var moveTr = _springBack ? CARD_SPRING : CARD_MOVE;
@@ -655,18 +643,6 @@ function solTree(env) {
   for (i = 0; i < foot.length; i++) kids.push(foot[i]);
   _springBack = false;
 
-  // The reconciler reuses a canvas's previous declaration (z and hit included)
-  // while its deps are unchanged -- see the gap noted in the port report. Every
-  // move in this game also changes the moved cards' deps (selection or lift
-  // clears, or a flip), so this should never fire; if it does, one more
-  // layout puts the stale z right.
-  var next = {};
-  for (i = 0; i < kids.length; i++) {
-    var o = kids[i].opts, d = JSON.stringify(o.deps), was = _declared[o.key];
-    if (was && was.d === d && was.z !== (o.z || 0)) _zLag = true;
-    next[o.key] = { d: d, z: o.z || 0 };
-  }
-  _declared = next;
   return env.ui.zstack({ key: ROOT_KEY, x: 0, y: 0, w: env.w, h: env.h }, kids);
 }
 
@@ -687,7 +663,6 @@ module.exports = {
       message: ''
     });
     _drag = null;
-    _declared = {};
   },
 
   // Input lives here; layout() and render() never read it. Taps resolve
@@ -723,7 +698,6 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     drawHeader(ctx, env, 'Solitaire');
-    if (_zLag) { _zLag = false; env.timeout(1); }
     var L = _L;
     if (!L) return;
     env.hitZone(L.stockX, L.topY, CW, CARD_H_FULL, 'stock');

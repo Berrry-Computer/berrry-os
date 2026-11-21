@@ -44,13 +44,11 @@ function idFor(str) {
 function rowGeom(env) {
   var rowY = uiHeaderTopInset(env) + PAD - 4, rowH = FONT.back + 14;
   var ruleY = rowY + rowH + GAP + uiPx(env, 2);
-  return { rowY: rowY, rowH: rowH, ruleY: ruleY, top: ruleY + RULE + GAP * 2 };
+  return { rowY: rowY, rowH: rowH, ruleY: ruleY, top: uiHeaderHeight(env) };
 }
 
 // The y where the body starts: what drawHeader(ctx, env, title) returns.
-function headerTop(env) {
-  return isEmbedded(env) ? PAD : rowGeom(env).top;
-}
+function headerTop(env) { return uiHeaderHeight(env); }
 
 function backIconSize(env) {
   return uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });

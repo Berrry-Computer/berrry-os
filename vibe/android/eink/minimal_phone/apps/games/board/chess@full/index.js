@@ -1,9 +1,20 @@
 // Chess for Berrry OS. You play white against a small minimax AI.
 // Move by tap-tap (select, then a highlighted square), by typing e2e4, or by
-// dragging a piece. On a VSYNC host with env.layers the lifted piece is its
-// own retained layer that follows the finger with no JS render and snaps onto
-// its square (or springs back); on e-ink the move lands in the one frame after
-// release. See "Drag" below.
+// dragging a piece.
+//
+// Retained tree: layout(env) returns an env.ui tree (see "Tree" below). The
+// board (squares, frame, rank/file labels) is one canvas whose deps are pure
+// geometry + theme; every piece is its own canvas keyed by a stable identity
+// ('pc:wP3', assigned from the board at game start and carried through every
+// move, see "Piece identity"), sharing one texture per piece kind. A move is
+// only a new x/y on the same key: C animates it on VSYNC and lands it in one
+// frame on INK; nothing repaints. A capture leaves the tree (fades out), a
+// promotion swaps the piece's texture. Highlights (last move, selection,
+// check, legal targets) are small per-square canvases on shared textures. The
+// footer (status, captures, move field, message) is one canvas gated by its
+// text. render() keeps only the header, the square hit zones and the AI step.
+// Drag: the lifted piece is the same layer, moved with ui.to() per finger
+// sample from onInput (no layout, no render); see "Drag".
 // Pieces: 0=empty, 1-6 white (P N B R Q K), 7-12 black (p n b r q k)
 // White=1,2,3,4,5,6  Black=7,8,9,10,11,12
 // WHITE_P=1 WHITE_N=2 WHITE_B=3 WHITE_R=4 WHITE_Q=5 WHITE_K=6
@@ -724,28 +735,117 @@ function colorHost(env) {
   return !!(env && env.screen && env.screen.eink === false);
 }
 
+// --- Geometry ----------------------------------------------------------------
+// One function for layout() (the layers) and render() (the hit zones), so a
+// tap is always resolved against the board the layers were declared at.
+// Every footer row is reserved up front -- status, captures, the move field
+// and the message -- so the field can never be pushed off the bottom edge.
+// The board is square, so on a tall panel (1084x2412) it is width-bound; it is
+// centred in the band between the header and the footer block rather than
+// pinned under the header with a screenful of white above the footer.
+function chessGeom(env) {
+  var W = env.w, H = env.h;
+  var y = uiHeaderHeight(env);
+  var fileGutter = FONT.small + GAP * 2;          // room for the a..h labels
+  var statusH    = FONT.body + GAP;
+  var capsH      = (FONT.small + 2) * 2;
+  var fieldH     = FONT.body + GAP;
+  var moveH      = FONT.small + 4 + fieldH + GAP;
+  var msgH       = FONT.small + GAP;
+  var footerReserve = fileGutter + GAP + statusH + capsH + moveH + msgH + PAD;
+  var rankGutter = FONT.small * 2 + GAP;
+  var maxBoardByWidth = W - PAD * 2 - rankGutter - GAP * 2; // rank labels + frame
+  var availH = Math.max(0, H - y - GAP - footerReserve);
+  var boardSize = Math.floor(Math.min(maxBoardByWidth, availH) / 8) * 8;
+  boardSize = Math.max(8 * 40, boardSize);
+  var cell = boardSize / 8;
+  var boardX = Math.floor((W - boardSize) / 2);
+  var boardY = y + GAP + Math.floor(Math.max(0, availH - boardSize) / 2);
+  return {
+    W: W, H: H, hdrY: y, boardX: boardX, boardY: boardY, boardSize: boardSize, cell: cell,
+    edge: Math.max(3, Math.round(cell * 0.06)),
+    markLine: Math.max(3, Math.floor(cell * 0.05)),
+    fileGutter: fileGutter, statusH: statusH, capsH: capsH, fieldH: fieldH, moveH: moveH,
+    infoY: boardY + boardSize + fileGutter + GAP
+  };
+}
+
+// --- Piece identity -----------------------------------------------------------
+// A piece's layer key is what it IS ('pc:wN1'), never the square it stands on,
+// so the reconciler sees a move as the same layer with a new x/y. The saved
+// state stays a plain 64-square board: ids are derived, not saved. They are
+// assigned by scanning the board (game start, a loaded save, a new game) and
+// then carried through each move by trackIds(). The current set is mirrored
+// into env.cache so a hot reload keeps the same keys mid-game. If the board
+// ever disagrees with the ids (a state edited elsewhere) they are re-derived.
+var _ids = null;        // {b: board csv, ids: [64] id|null}
+var _idsCached = null;  // the _ids object last written to env.cache
+
+function freshIds(board) {
+  var n = {}, ids = [];
+  for (var sq = 0; sq < 64; sq++) {
+    var p = board[sq];
+    if (p === EMPTY) { ids.push(null); continue; }
+    var k = (isWhite(p) ? 'w' : 'b') + PIECE_DISPLAY[p];
+    n[k] = n[k] || 0;
+    ids.push(k + (n[k]++));
+  }
+  return ids;
+}
+
+// The ids after `mv` is played on `board` (the board before the move).
+function trackIds(ids, board, mv, isWhiteTurn) {
+  var out = ids.slice(), from = mv[0], to = mv[1], flags = mv[2];
+  if (flags === 2) out[rc(row(to) + (isWhiteTurn ? 1 : -1), col(to))] = null;
+  out[to] = out[from];          // a capture's id simply drops out here
+  out[from] = null;
+  if (flags === 1) {
+    var kr = row(to);
+    if (col(to) === 6) { out[rc(kr, 5)] = out[rc(kr, 7)]; out[rc(kr, 7)] = null; }
+    else { out[rc(kr, 3)] = out[rc(kr, 0)]; out[rc(kr, 0)] = null; }
+  }
+  return out;
+}
+
+function syncIds(env, board) {
+  var b = board.join(',');
+  if (!_ids || _ids.b !== b) {
+    var c = env.cache('chess.ids');
+    _ids = c && c.b === b && c.ids && c.ids.length === 64 ? c : { b: b, ids: freshIds(board) };
+  }
+  if (_idsCached !== _ids) { env.cache('chess.ids', _ids); _idsCached = _ids; }
+  return _ids.ids;
+}
+
 // --- Drag ------------------------------------------------------------------
 // _drag is transient (never saved):
-//   from/piece  the lifted piece
-//   fx/fy       the finger, last seen
-//   phase       'drag' (following the finger) | 'settle' (to() in flight)
-//   hide        the square whose piece the base leaves out (the layer shows it)
-//   until       wall clock when the settle has landed
-// VSYNC + env.layers: the piece is a retained card that follows the finger;
-// the board under it (with the legal-move dots) is the compositor's base and
-// is not redrawn until the drop. INK or no layers: nothing moves while the
-// finger is down and the move (or the selection) lands in one frame on release.
-var _geo = null;    // {x, y, cell} of the board the last frame drew
+//   from/id   the lifted piece: its square and its identity
+//   fx/fy     the finger, last seen
+//   lift      true on a VSYNC host with layers: the piece's own layer is
+//             lifted (scaled, raised) and follows the finger
+// On lift, layout() re-declares the piece at the finger, on top; after that
+// each finger move is one ui.to(env, 'pc:<id>', {..., duration 0}) from
+// onInput -- no layout, no JS render. On release the state changes and
+// layout() declares the piece on its new square (or back home) with a snap
+// (or spring) transition; the reconciler animates from where the finger left
+// it. On INK nothing moves while the finger is down and the move (or the
+// selection) lands in the one frame after release.
+var _geo = null;    // {x, y, cell} of the board the last layout declared
+var _G = null;      // chessGeom() of the last layout
 var _drag = null;
-var _tex = 0;
-var DRAG_KEY = 'chess_drag';
-var SNAP_MS = 140, SPRING_MS = 260, LIFT = 1.15;
+var _land = null;   // {id, tr}: the next layout lands this piece with tr
+var _landUntil = 0; // wall clock when a landing piece has arrived (AI waits)
+var LIFT = 1.15;
+
+var MOVE = { duration: 220, ease: 'ease', enterScale: 1 };
+var SNAP = { duration: 140, ease: 'ease', enterScale: 1 };
+var SPRING_BACK = { duration: 260, ease: 'spring', enterScale: 1 };
+var CUT = { duration: 0, ease: 'ease', enterScale: 1 };
 
 function chessLayered(env) {
   var L = env.layers;
-  return !!(L && typeof L.card === 'function' && typeof L.to === 'function' &&
-            typeof L.paint === 'function' && typeof L.useTexture === 'function' &&
-            layersAnimate(env));
+  return !!(L && typeof L.to === 'function' && typeof L.paint === 'function' &&
+            env.ui && layersAnimate(env));
 }
 
 function sqAt(x, y) {
@@ -755,11 +855,6 @@ function sqAt(x, y) {
   return onBoard(r, c) ? rc(r, c) : -1;
 }
 
-function sqCenter(sq) {
-  return { x: _geo.x + col(sq) * _geo.cell + _geo.cell / 2,
-           y: _geo.y + row(sq) * _geo.cell + _geo.cell / 2 };
-}
-
 function findLegal(s, from, to) {
   if (from < 0 || to < 0) return null;
   var legal = legalMoves(s.board, s.whiteTurn, s.epSq, s.castleRights);
@@ -767,6 +862,247 @@ function findLegal(s, from, to) {
     if (legal[i][0] === from && legal[i][1] === to) return legal[i];
   }
   return null;
+}
+
+// --- Tree --------------------------------------------------------------------
+// z bands: board 1 < last-move 2 < selection/check 3 < pieces 10 (the piece
+// that just moved 11, above a captured one fading out) < legal targets 20 <
+// the lifted piece 100 < footer 5 (it never overlaps the board).
+// Paint counter: PAINT_LOG = true logs every texture paint, per frame.
+var PAINT_LOG = false;
+var _paints = [];
+function counted(name, fn) {
+  return function(c, env, item) { _paints.push(name); fn(c, env, item); };
+}
+
+function boardNode(env, G) {
+  var B = _color ? BOARD_COLOR : BOARD_INK, color = _color;
+  var top = G.boardY - G.edge, h = G.infoY - top;
+  var bx0 = G.boardX, by0 = G.boardY - top, size = G.boardSize, cell = G.cell, edge = G.edge;
+  return env.ui.canvas({
+    key: 'board', x: 0, y: top, w: G.W, h: h, z: 1,
+    draw: counted('board', function(c) {
+      c.clear('#FFFFFF');
+      c.setColor(B.edge);
+      c.fillRect(bx0 - edge, by0 - edge, size + edge * 2, size + edge * 2);
+      for (var r = 0; r < 8; r++) {
+        for (var cc = 0; cc < 8; cc++) {
+          var dark = (r + cc) % 2 === 1, bx = bx0 + cc * cell, by = by0 + r * cell;
+          c.setColor(dark ? B.dark : B.light);
+          c.fillRect(bx, by, cell, cell);
+          if (dark && B.hatch) {
+            c.clip(bx, by, cell, cell);
+            c.setColor(B.hatch);
+            var step = Math.max(6, Math.round(cell / 7));
+            for (var d = -cell; d < cell; d += step) c.drawLine(bx + d, by + cell, bx + d + cell, by);
+            c.unclip();
+          }
+        }
+      }
+      if (!color) {
+        // A thin grid keeps light squares apart from the white page on e-ink.
+        c.setColor('#000000');
+        c.setLineWidth(1);
+        c.strokeRect(bx0, by0, size, size);
+      }
+      c.setFont(FONT.small);
+      c.setColor('#000000');
+      for (var rr2 = 0; rr2 < 8; rr2++) {
+        var rl = '' + (8 - rr2), rm = c.measureText(rl);
+        c.fillText(rl, bx0 - edge - GAP - rm.width, by0 + rr2 * cell + (cell - FONT.small) / 2);
+      }
+      for (var fc = 0; fc < 8; fc++) {
+        var fl = String.fromCharCode(97 + fc), fm = c.measureText(fl);
+        c.fillText(fl, bx0 + fc * cell + (cell - fm.width) / 2, by0 + size + edge + GAP / 2);
+      }
+    })
+  }).deps([G.W, h, size, bx0, edge, color, 'white-bottom'])
+    .transition(CUT).enter({ opacity: 1, scale: 1 });
+}
+
+function sqRect(G, sq) {
+  return { x: G.boardX + col(sq) * G.cell, y: G.boardY + row(sq) * G.cell };
+}
+
+// A square mark: 'last' (inset frame / tint), 'sel' and 'chk' (heavier frame /
+// tint / red). One shared texture per kind and square shade.
+function markNode(env, G, kind, sq) {
+  var cell = G.cell, ml = G.markLine, color = _color, dark = (row(sq) + col(sq)) % 2 === 1;
+  var at = sqRect(G, sq), shade = color ? (dark ? 'd' : 'l') : 'x';
+  var look = kind === 'chk' && !color ? 'sel' : kind;   // e-ink: check looks like selection
+  return env.ui.canvas({
+    key: 'mk:' + kind + ':' + sq, x: at.x, y: at.y, w: cell, h: cell, z: kind === 'last' ? 2 : 3,
+    fill: '#00000000', border: '#00000000',
+    texture: 'mk-' + look + '-' + shade,
+    draw: counted('mark:' + kind, function(c) {
+      if (color) {
+        c.setColor(kind === 'chk' ? '#e0584c' : (dark ? '#baca2b' : '#f6f669'));
+        c.fillRect(0, 0, cell, cell);
+      } else if (look === 'last') {
+        var inset = Math.round(ml / 2);
+        c.setColor('#000000');
+        c.setLineWidth(ml);
+        c.strokeRect(inset, inset, cell - ml, cell - ml);
+      } else {
+        c.setColor('#000000');
+        c.setLineWidth(ml * 2);
+        c.strokeRect(ml, ml, cell - ml * 2, cell - ml * 2);
+      }
+    })
+  }).deps([look, cell, ml, color, shade])
+    .transition(CUT).enter({ opacity: 1, scale: 1 }).exit({ opacity: 0, scale: 1, duration: 0 });
+}
+
+// A legal destination: a dot on an empty square, a capture mark on an occupied one.
+function targetNode(env, G, sq, occupied) {
+  var cell = G.cell, color = _color, at = sqRect(G, sq);
+  return env.ui.canvas({
+    key: 'tg:' + sq, x: at.x, y: at.y, w: cell, h: cell, z: 20,
+    fill: '#00000000', border: '#00000000',
+    texture: 'tg-' + (occupied ? 'cap' : 'dot') + (color ? '-c' : '-i'),
+    draw: counted(occupied ? 'target:cap' : 'target:dot', function(c) {
+      var m = cell / 2;
+      if (color) {
+        c.setAlpha(0.28);
+        c.setColor('#000000');
+        c.setAntialias(true);
+        if (occupied) {
+          c.beginPath();
+          c.arc(m, m, cell * 0.48, 0, TAU);
+          c.arc(m, m, cell * 0.39, 0, TAU);
+          c.fill('evenodd');
+        } else {
+          c.fillCircle(m, m, cell * 0.16);
+        }
+        c.setAntialias(false);
+        c.setAlpha(1);
+      } else if (occupied) {
+        var t = Math.round(cell * 0.24);
+        c.setColor('#000000');
+        c.fillPolygon([0, 0, t, 0, 0, t]);
+        c.fillPolygon([cell, 0, cell - t, 0, cell, t]);
+        c.fillPolygon([0, cell, t, cell, 0, cell - t]);
+        c.fillPolygon([cell, cell, cell - t, cell, cell, cell - t]);
+      } else {
+        var dr = Math.max(5, Math.round(cell * 0.11));
+        c.setColor('#FFFFFF');
+        c.fillCircle(m, m, dr + Math.max(2, Math.round(dr / 3)));
+        c.setColor('#000000');
+        c.fillCircle(m, m, dr);
+      }
+    })
+  }).deps([occupied, cell, color])
+    .transition(CUT).enter({ opacity: 1, scale: 1 }).exit({ opacity: 0, scale: 1, duration: 0 });
+}
+
+// One piece. Texture shared per kind ('pc-wN'); a promotion changes the kind,
+// so the same layer binds the queen's texture.
+function pieceNode(env, G, id, p, sq, tr, top, anim) {
+  var cell = G.cell, type = pieceType(p), white = isWhite(p), at = sqRect(G, sq);
+  var o = {
+    key: 'pc:' + id, x: at.x, y: at.y, w: cell, h: cell, z: top ? 11 : 10,
+    fill: '#00000000', border: '#00000000',
+    texture: 'pc-' + PIECE_LABELS[p],
+    draw: counted('piece:' + PIECE_LABELS[p], function(c) {
+      drawPiece(c, type, white, cell / 2, cell / 2, cell);
+    })
+  };
+  if (_drag && _drag.lift && _drag.id === id) {
+    o.x = _drag.fx - cell / 2; o.y = _drag.fy - cell / 2;
+    o.scale = LIFT; o.z = 100; tr = CUT;
+  }
+  return env.ui.canvas(o).deps([type, white, cell])
+    .transition(tr).enter({ opacity: 1, scale: 1 })
+    .exit({ opacity: 0, scale: 1, duration: anim ? 200 : 0 });
+}
+
+function statusLine(s) {
+  if (s.gameOver) return s.result;
+  if (s.thinking) return 'AI thinking...';
+  if (s.status === 'check') return (s.whiteTurn ? 'White' : 'Black') + ' is in check!';
+  return (s.whiteTurn ? 'White' : 'Black') + ' to move';
+}
+
+function footerNode(env, G, s) {
+  var W = G.W, h = G.H - G.infoY;
+  var status = statusLine(s);
+  var wc = s.whiteCaps && s.whiteCaps.length ? 'White took: ' + capturedText(s.whiteCaps) : '';
+  var bc = s.blackCaps && s.blackCaps.length ? 'Black took: ' + capturedText(s.blackCaps) : '';
+  var field = !s.gameOver && s.whiteTurn;
+  var shown = (s.keyboardMode || s.inputBuf) ? s.inputBuf + '_' : 'e2e4 + Enter';
+  var msg = s.message || '';
+  // Grows with the screen: a fixed 9-char box was a stub on the 1084px
+  // phone. Never wider than the content column.
+  var fieldW = Math.min(W - PAD * 2, Math.max(Math.round(FONT.body * 9), uiSize(260, env)));
+  var lw = uiLine(env, 2);
+  return env.ui.canvas({
+    key: 'footer', x: 0, y: G.infoY, w: W, h: h, z: 5,
+    draw: counted('footer', function(c) {
+      c.clear('#FFFFFF');
+      c.setColor('#000000');
+      var y = 0;
+      c.setFont(FONT.body, 'bold');
+      centerText(c, status, y, W);
+      y += G.statusH;
+      // Captured pieces (two reserved lines, drawn or not)
+      c.setFont(FONT.small);
+      if (wc) c.fillText(truncateText(c, wc, W - PAD * 2), PAD, y);
+      if (bc) c.fillText(truncateText(c, bc, W - PAD * 2), PAD, y + FONT.small + 2);
+      y += G.capsH;
+      // Move input -- its own reserved row, so it is fully on screen at every
+      // geometry whether or not anything has been typed yet.
+      if (field) {
+        c.setColor('#000000');
+        c.setFont(FONT.small);
+        c.fillText('Move:', PAD, y);
+        var fieldY = y + FONT.small + 4;
+        c.setLineWidth(lw);
+        c.strokeRect(PAD, fieldY, fieldW, G.fieldH);
+        c.setLineWidth(1);
+        c.setFont(FONT.body);
+        c.fillText(truncateText(c, shown, fieldW - GAP), PAD + GAP / 2, fieldY + (G.fieldH - FONT.body) / 2);
+      }
+      y += G.moveH;
+      if (msg) {
+        c.setFont(FONT.small);
+        centerText(c, msg, y, W);
+      }
+    })
+  }).deps([status, wc, bc, field, shown, msg, W, h, fieldW, lw, G.statusH, G.capsH, G.moveH])
+    .transition(CUT).enter({ opacity: 1, scale: 1 });
+}
+
+function chessTree(env) {
+  var s = env.state;
+  _color = colorHost(env);
+  var G = chessGeom(env);
+  _G = G;
+  _geo = { x: G.boardX, y: G.boardY, cell: G.cell };
+  if (_drag && _drag.lift && !chessLayered(env)) _drag = null;   // cadence changed mid-drag
+  var anim = layersAnimate(env);
+  var ids = syncIds(env, s.board);
+  var kids = [boardNode(env, G)], sq;
+  var last = s.lastMove;
+  if (last) {
+    kids.push(markNode(env, G, 'last', last[0]));
+    if (last[1] !== last[0]) kids.push(markNode(env, G, 'last', last[1]));
+  }
+  if (s.selected >= 0) kids.push(markNode(env, G, 'sel', s.selected));
+  var checkSq = s.status === 'check' || s.status === 'checkmate' ? findKing(s.board, s.whiteTurn) : -1;
+  if (checkSq >= 0) kids.push(markNode(env, G, 'chk', checkSq));
+  var moved = last ? last[1] : -1;
+  for (sq = 0; sq < 64; sq++) {
+    var p = s.board[sq];
+    if (p === EMPTY || !ids[sq]) continue;
+    var tr = MOVE;
+    if (_land && _land.id === ids[sq]) tr = _land.tr;
+    kids.push(pieceNode(env, G, ids[sq], p, sq, tr, sq === moved, anim));
+  }
+  _land = null;
+  var vms = s.selected >= 0 ? getValidMovesForSq(s, s.selected) : [];
+  for (var i = 0; i < vms.length; i++) kids.push(targetNode(env, G, vms[i], s.board[vms[i]] !== EMPTY));
+  kids.push(footerNode(env, G, s));
+  return env.ui.zstack({ key: 'chess', x: 0, y: 0, w: G.W, h: G.H }, kids);
 }
 
 module.exports = {
@@ -803,12 +1139,16 @@ module.exports = {
     _boardKey = '';
     _aiSearch = null;
     _drag = null;
+    _land = null;
+    _landUntil = 0;
   },
 
-  // Input lives here; render() is draw-only -- with one deliberate exception,
-  // the AI. _stepAI is driven by env.timer ticks, not by input events, so it
-  // has to keep running from render or black would simply never move. Only the
-  // player-driven half moved out.
+  // Input lives here; layout() and render() never read it -- with one
+  // deliberate exception, the AI. _stepAI is driven by env.timer ticks, not by
+  // input events, so it keeps running from render or black would simply never
+  // move. Taps resolve against the base's square zones: the layers carry no
+  // hit id (a hit-less layer is transparent to input), and a piece still
+  // sliding in is hit-tested where the board says it is, not mid-flight.
   onInput: function(events, env) {
     var self = this;
     return eachInputEvent(env, events, function(env, ev) {
@@ -836,8 +1176,6 @@ module.exports = {
         }
         return true;
       }
-      // A tap lands on the settled board: finish any landing first.
-      if (_drag && _drag.phase === 'settle') _drag = null;
       if (_drag) return false;
       return self._handleInput(env, env.input);
     });
@@ -847,11 +1185,10 @@ module.exports = {
   // piece drag (a swipe on the margin, say) and should fall through.
   _handleDrag: function(env, ev) {
     var s = env.state, dr = env.input.drag || {}, kind = ev.kind;
-    var layered = chessLayered(env);
     if (kind === 'cancel') {
-      if (!_drag || _drag.phase !== 'drag') return null;
-      if (!layered) { _drag = null; return false; }
-      return this._drop(env, -1, -1, true);   // nowhere: springs back
+      if (!_drag) return null;
+      if (!_drag.lift) { _drag = null; return false; }
+      return this._drop(env, -1, -1);   // nowhere: springs back
     }
     // Hosts differ on the release: a 'dragend' event, or a 'drag' with ended.
     var ended = kind === 'dragend' || kind === 'swipe' || (kind === 'drag' && !!dr.ended);
@@ -867,28 +1204,26 @@ module.exports = {
       if (s.gameOver || !s.whiteTurn || s.thinking) return null;
       var from = sqAt(sx, sy);
       if (from < 0 || !isWhite(s.board[from])) return null;
-      _drag = { from: from, piece: s.board[from], fx: x, fy: y, phase: 'drag',
-                hide: layered ? from : -1, until: 0, painted: false };
-      // Lifting a piece selects it: the legal-move dots are in the base.
+      var ids = _ids && _ids.b === s.board.join(',') ? _ids.ids : null;
+      _drag = { from: from, id: ids ? ids[from] : null, fx: x, fy: y,
+                lift: !ended && !!ids && chessLayered(env) };
+      // Lifting a piece selects it: the legal-move marks show while it is up.
       s.selected = from;
       s.message = '';
       _validMoves = null;
       _validMovesFor = -1;
-      if (ended) return this._drop(env, x, y, layered);
-      return layered;   // one render: the board without the piece, plus the layer
+      if (ended) return this._drop(env, x, y);
+      return _drag.lift;   // one layout: the piece lifted at the finger, the marks
     }
-    if (_drag.phase !== 'drag') return false;
     _drag.fx = x; _drag.fy = y;
-    if (ended) return this._drop(env, x, y, layered);
-    if (layered && _drag.painted) {
-      env.layers.to(DRAG_KEY, { cx: x, cy: y, scale: LIFT, duration: 0 });
-    }
+    if (ended) return this._drop(env, x, y);
+    if (_drag.lift) ui.to(env, 'pc:' + _drag.id, { cx: x, cy: y, scale: LIFT, duration: 0 });
     return false;
   },
 
   // The finger let go over (x, y): play the move if it is legal, else put the
   // piece back (it stays selected, so tap-to-place still works from here).
-  _drop: function(env, x, y, layered) {
+  _drop: function(env, x, y) {
     var s = env.state, d = _drag;
     var to = sqAt(x, y);
     var mv = findLegal(s, d.from, to);
@@ -900,53 +1235,33 @@ module.exports = {
     } else {
       s.selected = d.from;
     }
-    // No layer yet (lifted and dropped within one batch): just land.
-    if (!layered || !d.painted) { _drag = null; return true; }
-    var dest = sqCenter(mv ? to : d.from);
-    var ms = mv ? SNAP_MS : SPRING_MS;
-    d.phase = 'settle';
-    d.hide = mv ? to : d.from;
-    d.until = Date.now() + ms;
-    var o = { cx: dest.x, cy: dest.y, scale: 1, duration: ms };
-    if (!mv) o.ease = 'spring';
-    env.layers.to(DRAG_KEY, o);
-    env.timeout(ms + 40);
+    _drag = null;
+    if (d.lift) {
+      // The next layout declares the piece on its square; it travels there
+      // from the finger. The AI waits for it to land.
+      var tr = mv ? SNAP : SPRING_BACK;
+      _land = { id: d.id, tr: tr };
+      _landUntil = Date.now() + tr.duration;
+      if (mv) env.timeout(tr.duration + 40);
+    }
     return true;
   },
 
-  // The lifted piece: a retained card with a painted texture, declared every
-  // frame it exists (an undeclared layer is released at frame end).
-  _renderDragLayer: function(env) {
-    if (!_drag || !_geo || !chessLayered(env)) return;
-    var d = _drag, size = Math.round(_geo.cell);
-    if (!d.painted) {
-      var type = pieceType(d.piece), white = isWhite(d.piece);
-      var paint = function(c) { drawPiece(c, type, white, size / 2, size / 2, size); };
-      var id = env.layers.paint(size, size, paint, _tex || 0);
-      if (!id && _tex) id = env.layers.paint(size, size, paint, 0);   // new engine
-      if (!id) { _drag = null; return; }
-      _tex = id;
-    }
-    var home = sqCenter(d.from);
-    env.layers.card(DRAG_KEY, { w: size, h: size, radius: 0, z: 10, cx: home.x, cy: home.y,
-                                fill: '#ffffff', border: '#ffffff' });
-    env.layers.useTexture(DRAG_KEY, _tex);
-    if (!d.painted) {
-      d.painted = true;
-      if (d.phase === 'drag') env.layers.to(DRAG_KEY, { cx: d.fx, cy: d.fy, scale: LIFT, duration: 0 });
-    }
+  layout: function(env) {
+    if (!env.ui) return null;
+    return chessTree(env);
   },
 
+  // The base under the layers: the header (with its New game action) and the
+  // square hit zones. Everything else is a layer.
   render: function(ctx, env) {
-
     var s = env.state;
-    var W = env.w, H = env.h;
-    _color = colorHost(env);
+    var W = env.w;
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
     // Header — New Game lives as a header action (top-right)
-    var y = drawHeader(ctx, env, 'Chess', { action: { label: 'New game', id: 'newgame' } });
+    drawHeader(ctx, env, 'Chess', { action: { label: 'New game', id: 'newgame' } });
 
     // drawHeader lays its action out in a band FONT.back+14 tall -- 32px on the
     // phone, ~61px on a 2.6x display, both under the 48dp touch minimum. Keep
@@ -960,224 +1275,23 @@ module.exports = {
     var actY = Math.max(0, uiHeaderTopInset(env) + PAD - 4 - Math.floor((actH - bandH) / 2));
     env.hitZone(W - PAD - actW, actY, actW, actH, 'newgame');
 
-    // Board layout — footer holds status + captures + keyboard input field
-    // (the New Game button moved to the header, freeing vertical room).
-    // The board is square, so on a tall panel (1084x2412) it is width-bound and
-    // cannot fill the screen. Rather than pinning it to the header and leaving
-    // two thirds of the screen blank, take up part of the slack above the board
-    // so board + status sit near the optical centre.
-    // Every footer row is reserved up front -- status, captures, the move field
-    // and the message -- so the field can never be pushed off the bottom edge.
-    // It used to be stacked below however many capture lines happened to exist
-    // and was clipped by the screen edge on the phone, taking the "Invalid
-    // move" feedback with it.
-    var fileGutter = FONT.small + GAP * 2;          // room for the a..h labels
-    var statusH    = FONT.body + GAP;
-    var capsH      = (FONT.small + 2) * 2;
-    var fieldH     = FONT.body + GAP;
-    var moveH      = FONT.small + 4 + fieldH + GAP;
-    var msgH       = FONT.small + GAP;
-    var footerReserve = fileGutter + GAP + statusH + capsH + moveH + msgH + PAD;
-    var rankGutter = FONT.small * 2 + GAP;
-    var maxBoardByWidth = W - PAD * 2 - rankGutter - GAP * 2; // rank labels + frame
-    var availH = Math.max(0, H - y - GAP - footerReserve);
-    var boardSize = Math.floor(Math.min(maxBoardByWidth, availH) / 8) * 8;
-    boardSize = Math.max(8 * 40, boardSize);
-    var cellSize = boardSize / 8;
-    var boardX = Math.floor((W - boardSize) / 2); // centered horizontally
-    // Centre the board in the band between the header and the footer block. A
-    // square board is width-bound on a tall panel, so without this it sat low
-    // with a screenful of white above it.
-    var boardY = y + GAP + Math.floor(Math.max(0, availH - boardSize) / 2);
-    var markLine = Math.max(3, Math.floor(cellSize * 0.05));
-    _geo = { x: boardX, y: boardY, cell: cellSize };
-    var layered = chessLayered(env);
-    if (_drag && (!layered && _drag.phase === 'drag' ||
-                  _drag.phase === 'settle' && Date.now() >= _drag.until)) {
-      _drag = null;   // landed (or the host switched cadence mid-drag)
-    }
-    var hideSq = _drag ? _drag.hide : -1;
-    var B = _color ? BOARD_COLOR : BOARD_INK;
-
-    // Board edge: a solid frame around the squares.
-    var edge = Math.max(3, Math.round(cellSize * 0.06));
-    ctx.setColor(B.edge);
-    ctx.fillRect(boardX - edge, boardY - edge, boardSize + edge * 2, boardSize + edge * 2);
-
-    var vms = s.selected >= 0 ? getValidMovesForSq(s, s.selected) : [];
-    var checkSq = s.status === 'check' || s.status === 'checkmate' ? findKing(s.board, s.whiteTurn) : -1;
-    var sq, r, c, bx, by;
-    for (r=0; r<8; r++) {
-      for (c=0; c<8; c++) {
-        sq = rc(r,c);
-        bx = boardX + c * cellSize;
-        by = boardY + r * cellSize;
-        var dark = (r + c) % 2 === 1;
-        ctx.setColor(dark ? B.dark : B.light);
-        ctx.fillRect(bx, by, cellSize, cellSize);
-        if (dark && B.hatch) {
-          // E-ink: a sparse diagonal hatch over the light gray, so dark
-          // squares stay distinct even where the panel flattens the gray.
-          ctx.clip(bx, by, cellSize, cellSize);
-          ctx.setColor(B.hatch);
-          var step = Math.max(6, Math.round(cellSize / 7));
-          for (var d = -cellSize; d < cellSize; d += step) {
-            ctx.drawLine(bx + d, by + cellSize, bx + d + cellSize, by);
-          }
-          ctx.unclip();
-        }
-        var isLast = s.lastMove && (sq === s.lastMove[0] || sq === s.lastMove[1]);
-        if (_color) {
-          if (isLast) { ctx.setColor(dark ? '#baca2b' : '#f6f669'); ctx.fillRect(bx, by, cellSize, cellSize); }
-          if (s.selected === sq) { ctx.setColor(dark ? '#baca2b' : '#f6f669'); ctx.fillRect(bx, by, cellSize, cellSize); }
-          if (sq === checkSq) { ctx.setColor('#e0584c'); ctx.fillRect(bx, by, cellSize, cellSize); }
-        } else {
-          // Last move: an inset frame. Selected, or the king in check: a
-          // heavier one.
-          var inset = Math.round(markLine / 2);
-          if (isLast) {
-            ctx.setColor('#000000');
-            ctx.setLineWidth(markLine);
-            ctx.strokeRect(bx + inset, by + inset, cellSize - markLine, cellSize - markLine);
-          }
-          if (s.selected === sq || sq === checkSq) {
-            ctx.setColor('#000000');
-            ctx.setLineWidth(markLine * 2);
-            ctx.strokeRect(bx + markLine, by + markLine, cellSize - markLine * 2, cellSize - markLine * 2);
-          }
-          ctx.setLineWidth(1);
-        }
-
-        var p = s.board[sq];
-        if (p !== EMPTY && sq !== hideSq) {
-          drawPiece(ctx, pieceType(p), isWhite(p), bx + cellSize / 2, by + cellSize / 2, cellSize);
-        }
-
-        // Legal destinations of the selected (or lifted) piece.
-        if (vms.indexOf(sq) >= 0) {
-          var occupied = p !== EMPTY && sq !== hideSq;
-          if (_color) {
-            ctx.setAlpha(0.28);
-            ctx.setColor('#000000');
-            ctx.setAntialias(true);
-            if (occupied) {
-              ctx.beginPath();
-              ctx.arc(bx + cellSize / 2, by + cellSize / 2, cellSize * 0.48, 0, TAU);
-              ctx.arc(bx + cellSize / 2, by + cellSize / 2, cellSize * 0.39, 0, TAU);
-              ctx.fill('evenodd');
-            } else {
-              ctx.fillCircle(bx + cellSize / 2, by + cellSize / 2, cellSize * 0.16);
-            }
-            ctx.setAntialias(false);
-            ctx.setAlpha(1);
-          } else {
-            ctx.setColor('#000000');
-            if (occupied) {
-              // Capture: four corner triangles.
-              var t = Math.round(cellSize * 0.24);
-              ctx.fillPolygon([bx, by, bx + t, by, bx, by + t]);
-              ctx.fillPolygon([bx + cellSize, by, bx + cellSize - t, by, bx + cellSize, by + t]);
-              ctx.fillPolygon([bx, by + cellSize, bx + t, by + cellSize, bx, by + cellSize - t]);
-              ctx.fillPolygon([bx + cellSize, by + cellSize, bx + cellSize - t, by + cellSize, bx + cellSize, by + cellSize - t]);
-            } else {
-              var dr = Math.max(5, Math.round(cellSize * 0.11));
-              ctx.setColor('#FFFFFF');
-              ctx.fillCircle(bx + cellSize / 2, by + cellSize / 2, dr + Math.max(2, Math.round(dr / 3)));
-              ctx.setColor('#000000');
-              ctx.fillCircle(bx + cellSize / 2, by + cellSize / 2, dr);
-            }
-          }
-        }
-
-        env.hitZone(bx, by, cellSize, cellSize, 'sq' + sq);
-      }
-    }
-    if (!_color) {
-      // A thin grid keeps light squares apart from the white page on e-ink.
-      ctx.setColor('#000000');
-      ctx.setLineWidth(1);
-      ctx.strokeRect(boardX, boardY, boardSize, boardSize);
+    var G = _G || chessGeom(env);
+    for (var sq = 0; sq < 64; sq++) {
+      env.hitZone(G.boardX + col(sq) * G.cell, G.boardY + row(sq) * G.cell, G.cell, G.cell, 'sq' + sq);
     }
 
-    // Rank/file labels outside the frame.
-    ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
-    for (r=0;r<8;r++) {
-      var rankLabel = '' + (8-r);
-      var rankM = ctx.measureText(rankLabel);
-      ctx.fillText(rankLabel, boardX - edge - GAP - rankM.width, boardY + r*cellSize + (cellSize - FONT.small)/2);
+    if (PAINT_LOG && _paints.length) {
+      env.log('[chess] paints=' + _paints.length + ' ' + _paints.join(','));
     }
-    for (c=0;c<8;c++) {
-      var fileLabel = String.fromCharCode(97+c);
-      var fileM = ctx.measureText(fileLabel);
-      ctx.fillText(fileLabel, boardX + c*cellSize + (cellSize - fileM.width)/2, boardY + 8*cellSize + edge + GAP / 2);
-    }
-
-    // Info panel below board
-    var infoY = boardY + boardSize + fileGutter + GAP;
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.small);
-
-    // Status line
-    var statusText = '';
-    if (s.gameOver) {
-      statusText = s.result;
-    } else if (s.thinking) {
-      statusText = 'AI thinking...';
-    } else if (s.status === 'check') {
-      statusText = (s.whiteTurn ? 'White' : 'Black') + ' is in check!';
-    } else {
-      statusText = (s.whiteTurn ? 'White' : 'Black') + ' to move';
-    }
-    ctx.setFont(FONT.body, 'bold');
-    centerText(ctx, statusText, infoY, W);
-    infoY += statusH;
-
-    // Captured pieces (two reserved lines, drawn or not)
-    ctx.setFont(FONT.small);
-    if (s.whiteCaps && s.whiteCaps.length > 0) {
-      ctx.fillText(truncateText(ctx, 'White took: ' + capturedText(s.whiteCaps), W - PAD * 2), PAD, infoY);
-    }
-    if (s.blackCaps && s.blackCaps.length > 0) {
-      ctx.fillText(truncateText(ctx, 'Black took: ' + capturedText(s.blackCaps), W - PAD * 2), PAD, infoY + FONT.small + 2);
-    }
-    infoY += capsH;
-
-    // Move input — its own reserved row, so it is fully on screen at every
-    // geometry whether or not anything has been typed yet.
-    if (!s.gameOver && s.whiteTurn) {
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.small);
-      ctx.fillText('Move:', PAD, infoY);
-      var fieldY = infoY + FONT.small + 4;
-      // Grows with the screen: a fixed 9-char box was a stub on the 1084px
-      // phone. Never wider than the content column.
-      var fieldW = Math.min(W - PAD * 2, Math.max(Math.round(FONT.body * 9), uiSize(260, env)));
-      ctx.setLineWidth(uiLine(env, 2));
-      ctx.strokeRect(PAD, fieldY, fieldW, fieldH);
-      ctx.setLineWidth(1);
-      ctx.setFont(FONT.body);
-      var shown = (s.keyboardMode || s.inputBuf) ? s.inputBuf + '_' : 'e2e4 + Enter';
-      ctx.fillText(truncateText(ctx, shown, fieldW - GAP),
-                   PAD + GAP / 2, fieldY + (fieldH - FONT.body) / 2);
-    }
-    infoY += moveH;
-
-    // Message
-    if (s.message) {
-      ctx.setFont(FONT.small);
-      centerText(ctx, s.message, infoY, W);
-    }
+    _paints = [];
 
     // Keep the AI search ticking. This is the one thing render still drives:
-    // it advances on timer ticks, which produce no input events. Called last so
-    // the committed move paints on the following frame, as it always did.
-    // Not while the player's piece is still landing: the timeout that ends
-    // the landing renders again and the search starts then.
-    if (!s.gameOver && !s.whiteTurn && !(_drag && _drag.phase === 'settle')) {
+    // it advances on timer ticks, which produce no input events. Not while the
+    // player's piece is still landing: the timeout _drop armed renders again
+    // and the search starts then.
+    if (!s.gameOver && !s.whiteTurn && Date.now() >= _landUntil) {
       this._stepAI(env, s);
     }
-    this._renderDragLayer(env);
   },
 
   // `inp` is the event onInput is dispatching; every input read stays inside
@@ -1215,6 +1329,8 @@ module.exports = {
       _validMovesFor = -1;
       _aiSearch = null;
       _drag = null;
+      _land = null;
+      _landUntil = 0;
       return true;
     }
 
@@ -1306,6 +1422,10 @@ module.exports = {
       s.thinking = false;
       env.cancelTimers();
       if (mv) this._applyPlayerMove(s, mv);
+      // This runs in render, after layout() declared the frame: ask for one
+      // more so the move is declared (it used to stay on 'AI thinking...'
+      // with the old board until the next input).
+      env.timeout(1);
       return;
     }
 
@@ -1395,6 +1515,13 @@ module.exports = {
     var newEp = newEpSq(board, mv, isWhiteTurn);
     var newCr = newCastleRights(board, mv, s.castleRights, isWhiteTurn);
 
+    // Carry the pieces' identities through the move (see "Piece identity").
+    if (_ids && _ids.b === board.join(',')) {
+      _ids = { b: newBoard.join(','), ids: trackIds(_ids.ids, board, mv, isWhiteTurn) };
+    } else {
+      _ids = null;
+    }
+
     s.board = newBoard;
     s.epSq = newEp;
     s.castleRights = newCr;
@@ -1429,8 +1556,10 @@ module.exports = {
   destroy: function(env) {
     env.cancelTimers();
     _drag = null;
+    _land = null;
     _geo = null;
-    _tex = 0;
+    _G = null;
+    if (typeof uiDropScope === 'function') uiDropScope(env);
     _validMoves = null;
     _validMovesFor = -1;
     _boardKey = '';

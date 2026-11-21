@@ -183,10 +183,17 @@ var ui = {
   // Move a node's layer yourself (a drag) by its own key: the tree key is a
   // path ('root/sol/card:SJ'), this finds it from the last reconcile.
   layerKey: function(env, key) {
-    var prev=env.cache('_ui.prev')||{}, tail='/'+key;
-    if(prev[key]) return key;
-    for(var k in prev) if(k.length>=tail.length&&k.slice(-tail.length)===tail) return k;
-    return null;
+    var map=_uiShortKeys[_uiOwner(env)];
+    if(map&&map[key]) return map[key];
+    var prev=env.cache('_ui.prev')||{};
+    return prev[key]?key:null;
+  },
+  // Hand a node back to the tree after the widget moved it itself (a drag on
+  // fields that are not driven): the next reconcile re-sends its target.
+  release: function(env, key) {
+    var full=ui.layerKey(env,key), prev=env.cache('_ui.prev');
+    if(!full||!prev||!prev[full]) return false;
+    prev[full].target=null; env.cache('_ui.prev',prev); return true;
   },
   to: function(env, key, target) {
     var full=ui.layerKey(env,key);
@@ -315,6 +322,16 @@ function _uiSame(a, b) {
 // keys keep their names, so a widget reading them from its own layout() sees
 // its own. uiDropScope(env) forgets an instance (call it from destroy).
 var _UI_SCOPED = ['_ui.prev', '_ui.exits', '_ui.textures'];
+// short key -> tree path per owner, rebuilt each reconcile (ui.to on a drag)
+var _uiShortKeys = {};
+// env.cache outlives this JS context (a reload makes a new layer engine), so
+// texture ids remembered by an older context name nothing: drop them.
+var _uiEpoch = String(Date.now()) + ':' + String(Math.random());
+function _uiTexturesNow(env) {
+  var t=env.cache('_ui.textures')||{};
+  if(t['#epoch']!==_uiEpoch) t={'#epoch':_uiEpoch};
+  return t;
+}
 function uiScope(env) {
   if (!env || !env.cache) return;
   var who = _uiOwner(env), cur = env.cache('_ui.owner');
@@ -353,7 +370,7 @@ function _reconcileLayerTree(root, env) {
   var prev=env.cache('_ui.prev')||{}, exits=env.cache('_ui.exits')||{};
   // Textures outlive the tree that painted them: a page's canvases come back
   // when the page does, and uiPrewarm fills this ahead of time.
-  var textures=env.cache('_ui.textures')||{}, nextTextures=Object.assign({},textures);
+  var textures=_uiTexturesNow(env), nextTextures=Object.assign({},textures), shortKeys={};
   var now=Date.now(), nextExits={};
   // A page swipe is its own entrance: C slides the whole body in from the edge.
   // If every card ALSO plays its enter animation on top of that, the arriving
@@ -362,7 +379,7 @@ function _reconcileLayerTree(root, env) {
   // state and the departing page's cards are retired at once instead of fading
   // across the incoming one.
   var arriving=!!(env.layers.settling&&env.layers.settling());
-  for(var dying in exits) if(exits[dying].until>now) {
+  for(var dying in exits) if(exits[dying].until>now&&!flat[dying]) {
     var ex=exits[dying]; env.layers.card(dying,_uiCardSpec(ex.item,1,1));
     env.layers.to(dying,{opacity:0,scale:ex.scale,
                          duration:arriving?0:Math.max(0,ex.until-now),ease:ex.ease});
@@ -375,7 +392,7 @@ function _reconcileLayerTree(root, env) {
     var depsOld=old&&old.opts&&old.opts.deps!=null?JSON.stringify(old.opts.deps):null;
     // Unchanged deps keep the old CONTENT (text, label, draw); placement and
     // behaviour (z, hit, fill, parent...) always come from the new node.
-    if(old&&depsNow!=null&&depsNow===depsOld) {
+    if(old&&depsNow!=null&&depsNow===depsOld&&(old.opts&&old.opts.texture)===item.opts.texture) {
       var kept=Object.assign({},item.opts), co=old.opts||{};
       ['text','checked','label','name','image','draw','color','fontSize'].forEach(function(f){ if(f in co) kept[f]=co[f]; });
       contentItem={type:old.type,x:item.x,y:item.y,w:item.w,h:item.h,opts:kept};
@@ -397,16 +414,21 @@ function _reconcileLayerTree(root, env) {
     var live=old&&old.decl&&(!env.layers.present||env.layers.present(key));
     if(old&&!live) old=null;
     var decl=old?old.decl:target;
-    item.target=target; item.decl=decl;
+    item.target=target; item.decl=decl; item.driven=driven||null;
+    var tail=key.slice(key.lastIndexOf('/')+1);
+    shortKeys[key]=key; if(!shortKeys[tail]) shortKeys[tail]=key;
     if(old) {
       env.layers.card(key,_uiCardDecl(contentItem,decl));
       // Only a changed target is animated: re-sending an unchanged one every
       // pass restarted transitions and pulled back motion the widget started.
-      if(!_uiSame(old.target,target)) {
+      // A field that stops being driven is handed back: its target is re-sent.
+      var released=(old.driven||[]).filter(function(f){return !driven||driven.indexOf(f)<0;});
+      if(!_uiSame(old.target,target)||released.length) {
         var move={duration:tr.duration==null?0:tr.duration,ease:tr.ease||'ease'}, any=false;
         for(var m=0;m<_UI_FIELDS.length;m++) {
           var fld=_UI_FIELDS[m];
           if(target[fld]==null||(driven&&driven.indexOf(fld)>=0)) continue;
+          if(old.target&&old.target[fld]===target[fld]&&released.indexOf(fld)<0&&_uiSame(old.target,target)) continue;
           move[fld]=target[fld]; any=true;
         }
         if(any) env.layers.to(key,move);
@@ -417,7 +439,7 @@ function _reconcileLayerTree(root, env) {
       var seed={cx:decl.cx+(enter.x||0),cy:decl.cy+(enter.y||0),
         opacity:enter.opacity==null?0:enter.opacity,
         scale:enter.scale==null?(tr.enterScale==null?0.96:tr.enterScale):enter.scale,
-        rotation:decl.rotation};
+        rotation:enter.rotation==null?decl.rotation:enter.rotation};
       // a driven field starts where it is declared; the enter only animates the rest
       if(driven) for(var dv=0;dv<driven.length;dv++) seed[driven[dv]]=decl[driven[dv]];
       item.decl=seed;
@@ -444,7 +466,7 @@ function _reconcileLayerTree(root, env) {
       // opts.texture names a texture several nodes share (tiles of one
       // pattern); a group is a transparent texture shared per size.
       var texKey=item.type==='group'?'#group:'+Math.round(item.w)+'x'+Math.round(item.h)
-                :item.opts.texture?'#'+item.opts.texture:key;
+                :item.opts.texture?'#'+item.opts.texture+'|'+(depsNow==null?'':depsNow):key;
       var shared=texKey!==key&&nextTextures[texKey]&&nextTextures[texKey].frame===now;
       var prior=nextTextures[texKey], signature=item.type==='group'?'__group':depsNow==null?'__once':depsNow, textureId=prior&&prior.id;
       // env.cache outlives the layer engine (JS context reload on a stdlib edit,
@@ -465,6 +487,10 @@ function _reconcileLayerTree(root, env) {
     if(env.layers.present&&!env.layers.present(oldKey)) continue;
     var oldItem=prev[oldKey], otr=oldItem.opts&&oldItem.opts.transition||ui.FADE;
     var ox=oldItem.opts&&oldItem.opts.exit||{},dur=ox.duration!=null?ox.duration:otr.duration!=null?otr.duration:180, until=now+dur;
+    // an instant exit: leave it undeclared, the engine drops it this frame
+    if(dur<=0&&!arriving) continue;
+    if(ox.z!=null) oldItem={type:oldItem.type,x:oldItem.x,y:oldItem.y,w:oldItem.w,h:oldItem.h,
+                            opts:Object.assign({},oldItem.opts,{z:ox.z})};
     env.layers.card(oldKey,_uiCardSpec(oldItem,1,1));
     env.layers.to(oldKey,{cx:oldItem.x+oldItem.w/2+(ox.x||0),cy:oldItem.y+oldItem.h/2+(ox.y||0),
                           opacity:ox.opacity==null?0:ox.opacity,
@@ -474,7 +500,7 @@ function _reconcileLayerTree(root, env) {
     nextExits[oldKey]={item:oldItem,until:until,scale:otr.exitScale==null?0.96:otr.exitScale,ease:otr.ease||'ease'};
     if(!soonest||until<soonest) soonest=until;
   }
-  _uiActions[actionOwner]=actionBucket;
+  _uiActions[actionOwner]=actionBucket; _uiShortKeys[actionOwner]=shortKeys;
   env.cache('_ui.prev',flat); env.cache('_ui.exits',nextExits);env.cache('_ui.textures',nextTextures);
   if(soonest) env.timeout(Math.max(1,soonest-now+8));
   return root;
@@ -507,18 +533,22 @@ function uiPrewarm(env, root) {
   var flat={_ordinal:0};
   _layoutUiNode(root,{x:0,y:0,w:env.w,h:env.h},'root',flat);
   delete flat._ordinal; delete flat._widgets;
-  var textures=env.cache('_ui.textures')||{}, painted=0;
+  var textures=_uiTexturesNow(env), painted=0;
   for(var key in flat) {
     var item=flat[key];
     if(item.type!=='canvas'||typeof item.opts.draw!=='function') continue;
-    var signature=item.opts.deps==null?'__once':JSON.stringify(item.opts.deps);
-    var prior=textures[key];
+    var depsNow=item.opts.deps==null?null:JSON.stringify(item.opts.deps);
+    var signature=depsNow==null?'__once':depsNow;
+    // same texture key as the reconcile, so arriving finds it
+    var texKey=item.opts.texture?'#'+item.opts.texture+'|'+(depsNow==null?'':depsNow):key;
+    var prior=textures[texKey];
     if(prior&&prior.deps===signature&&prior.id) continue;
     var drawItem=item;
+    // repaint into the id this key already has (ids are never freed)
     var id=env.layers.paint(Math.round(item.w),Math.round(item.h),
-      function(c){drawItem.opts.draw(c,env,drawItem);},0);
+      function(c){drawItem.opts.draw(c,env,drawItem);},prior&&prior.id||0);
     if(!id) continue;
-    textures[key]={id:id,deps:signature};
+    textures[texKey]={id:id,deps:signature};
     painted++;
     if(env.layers.upload) env.layers.upload(id);
   }

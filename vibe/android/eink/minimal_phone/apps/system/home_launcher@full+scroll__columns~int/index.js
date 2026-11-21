@@ -382,8 +382,7 @@ function _jobsStripHeight(env, rows) {
 // the same nodes into the frame at (x, y) and registers hit as a zone.
 
 // Pages cut, as they always did: no FLIP move, no enter fade, and an outgoing
-// card goes at once (a swipe retires it via settling()). The 1ms exit is the
-// shortest the reconcile takes: 0 falls back to its 180ms default.
+// card goes at once (duration 0 is instant; a swipe retires it via settling()).
 var HOME_CUT = { duration: 0, ease: 'linear', enterScale: 1, exitScale: 1 };
 
 function _homeOwner(env) {
@@ -393,33 +392,6 @@ function _homeOwner(env) {
 // layout() measures and lays out the frame; render() runs right after it and
 // reuses that model instead of measuring everything twice.
 var _homeFrameModel = null;
-
-// Texture pool. The reconcile (_reconcileLayerTree) remembers a canvas's
-// texture id only while the canvas is in the tree, and the engine never frees
-// a texture or reuses its id. A page of tiles that leaves on a swipe and comes
-// back would be painted into fresh textures every time: one swipe leaked a
-// page of icon bitmaps and, after ~16K canvases, paint() returned 0 and the
-// grid went blank. The launcher keeps every id it was given, by node key
-// (bounded: one per app tile + a handful of chrome), and hands them back to
-// the reconcile before it runs, so a returning tile binds its old texture and
-// only repaints in place when its deps changed. The epoch is this JS context:
-// ids remembered by an older context (env.cache outlives a reload) are dropped
-// along with the stdlib's own, so new icon code is painted.
-var _homeEpoch = String(Date.now()) + ':' + String(Math.random());
-
-function _homeTexSync(env) {
-  var pool = env.cache('homeTexPool');
-  var cur = env.cache('_ui.textures') || {};
-  if (!pool || pool.epoch !== _homeEpoch) {
-    pool = { epoch: _homeEpoch, tex: {} };
-    cur = {};
-  }
-  var k;
-  for (k in cur) if (cur[k] && cur[k].id) pool.tex[k] = cur[k];
-  for (k in pool.tex) if (!cur[k]) cur[k] = pool.tex[k];
-  env.cache('homeTexPool', pool);
-  env.cache('_ui.textures', cur);
-}
 
 function _homeCanvasDraw(n) {
   return function(ctx) {
@@ -572,6 +544,10 @@ module.exports = {
 
   init(env) {
     var s = env.state;
+    // env.cache outlives this JS context (hot reload), and a texture id it
+    // remembers may still bind to pixels painted by the old icon code: start
+    // the reconciler's texture map empty so this context paints its own.
+    if (env.cache) env.cache('_ui.textures', null);
     if (s.page == null) s.page = 0;
     if (!s.recent) s.recent = [];
     // Tiles are laid out in this order, one section after another (see
@@ -887,7 +863,6 @@ module.exports = {
       this._pageNodes(env, c, m, env.state.page, env.input && env.input.pressed || null));
     c.restore();
     _homeFrameModel = { owner: _homeOwner(env), m: m };
-    _homeTexSync(env);
     return this._tree(env, nodes);
   },
 
@@ -913,7 +888,7 @@ module.exports = {
         // Pages cut, as they always did: no FLIP move, no enter fade, and an
         // outgoing card is gone at once (a swipe retires it via settling()).
         transition: HOME_CUT
-      }).enter({ opacity: 1, scale: 1 }).exit({ opacity: 0, scale: 1, duration: 1 }));
+      }).enter({ opacity: 1, scale: 1 }));
     }
     return env.ui.zstack({ key: 'h' }, kids);
   },
@@ -1226,7 +1201,8 @@ module.exports = {
 
   // On an LCD the pages either side are painted ahead, while nothing moves,
   // so the frame a swipe lands on binds textures instead of rasterising a
-  // page of icons. The textures stay in the launcher's pool (_homeTexSync).
+  // page of icons. The reconcile keeps every texture id by key, so a page
+  // that comes back binds what was painted here.
   _prewarmNeighbours(env, ctx, m) {
     if (!layersAnimate(env) || typeof uiPrewarm !== 'function') return;
     if (env.layers.settling && env.layers.settling()) {
@@ -1234,19 +1210,14 @@ module.exports = {
       return;
     }
     var page = env.state.page || 0;
-    var painted = 0;
-    // The reconcile just narrowed the stdlib's texture map to this page; put
-    // the pool back so uiPrewarm skips everything already painted.
-    _homeTexSync(env);
     ctx.save();
     for (var nb = page - 1; nb <= page + 1; nb += 2) {
       // Grid pages only: the dashboard's lines change on their own clock, and
       // the agent page is a child widget with nothing to paint ahead.
       if (nb < 1 || nb > m.maxPage) continue;
-      painted += uiPrewarm(env, this._tree(env, this._pageNodes(env, ctx, m, nb, null)));
+      uiPrewarm(env, this._tree(env, this._pageNodes(env, ctx, m, nb, null)));
     }
     ctx.restore();
-    if (painted) _homeTexSync(env);
   },
 
   render(ctx, env) {
