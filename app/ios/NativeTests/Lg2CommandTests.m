@@ -780,7 +780,7 @@
         }
     }
     // TEST_RUNNER_BERRRY_WORKDIR_PULL=1 also brings an existing checkout up
-    // to date: a pull, and only when nothing in it is uncommitted.
+    // to date: a pull, and only when no tracked file has changes.
     // TEST_RUNNER_BERRRY_WORKDIR_DISCARD=1 instead throws local changes away
     // (fetch, then reset --hard to the branch's remote): for a checkout whose
     // edits were only copies of work since pushed. Untracked files stay.
@@ -796,7 +796,11 @@
         XCTAssertEqual(status, 0, @"%@", output);
     } else if ([env[@"BERRRY_WORKDIR_PULL"] length]) {
         XCTAssertEqual(([self status:@[@"git", @"-C", repo, @"status", @"--porcelain"] cwd:repo home:home output:&output]), 0, @"%@", output);
-        NSString *dirty = [output stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        // Untracked files (a widget made on the device) don't stop a pull:
+        // checkout refuses to overwrite one, so a clash fails the pull itself.
+        NSPredicate *tracked = [NSPredicate predicateWithFormat:@"length > 0 AND NOT (SELF BEGINSWITH '??')"];
+        NSString *dirty = [[[output componentsSeparatedByString:@"\n"] filteredArrayUsingPredicate:tracked]
+                           componentsJoinedByString:@"\n"];
         if (dirty.length) { XCTFail(@"not pulling, the checkout has changes:\n%@", dirty); return; }
         int status = [self status:@[@"git", @"pull"] cwd:repo home:home output:&output];
         NSLog(@"workdir pull: %@", output);
