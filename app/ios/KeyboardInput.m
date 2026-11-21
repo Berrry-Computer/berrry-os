@@ -131,19 +131,10 @@
 // only while there is one.
 - (void)useAssistantBar:(NSArray<UIView *> *)fixed symbols:(NSArray<UIButton *> *)symbols edit:(UIButton *)edit {
     __weak typeof(self) weakSelf = self;
-    // Every item in this bar gets one key-wide slot: a word is cut to "E…"
-    // (custom views and title items alike), so the named keys are SF Symbols
-    // as UIKit's own shortcuts are, and the rest are single characters.
-    UIBarButtonItem *(^key)(NSString *, NSString *, void (^)(void)) = ^UIBarButtonItem *(NSString *title, NSString *identifier, void (^tap)(void)) {
-        UIImage *icon = title.length > 1 ? [UIImage systemImageNamed:title] : nil;
-        UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithPrimaryAction:[UIAction actionWithTitle:icon ? identifier : title image:icon identifier:nil handler:^(UIAction *action) { tap(); }]];
-        item.tintColor = UIColor.labelColor;
-        item.accessibilityIdentifier = [@"native_key_" stringByAppendingString:identifier];
-        return item;
-    };
-    NSArray *titles = @[@"escape",@"arrow.right.to.line",@"arrow.left.to.line",@"control"], *keys = @[@"Escape",@"Tab",@"BackTab",@"Control"];
-    // Ctrl and ✥ draw a state (latched, held), so they stay our own buttons
-    // with a key-like rounded background; a glyph fits the slot uncut.
+    // Every key is our own button with a fixed width: in this bar a word
+    // is cut to "E…", so the named keys are SF Symbols, as UIKit's are.
+    NSArray *titles = @[@"escape",@"arrow.right.to.line",@"arrow.left.to.line",@"control"];
+    // Ctrl and ✥ also draw a state (latched, held) on a key-like background.
     UIBarButtonItem *(^own)(UIButton *, CGFloat) = ^UIBarButtonItem *(UIButton *button, CGFloat w) {
         button.tintColor = UIColor.labelColor;
         button.layer.cornerRadius = 8;
@@ -152,38 +143,56 @@
         [button.heightAnchor constraintEqualToConstant:40].active = YES;
         return [[UIBarButtonItem alloc] initWithCustomView:button];
     };
+    // Esc ⇤ Ctrl: the init's buttons (tags 0-3, shortcut:), as one-size
+    // symbols in fixed slots so none of them is drawn smaller than another.
     NSMutableArray *left = [NSMutableArray new];
-    for (NSUInteger i = 0; i < 3; i++) {
-        NSUInteger tag = i;
-        [left addObject:key(titles[i], keys[i], ^{ [weakSelf shortcutTag:tag]; })];
+    UIImageSymbolConfiguration *big = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightMedium];
+    // One look for every key: our own 52 pt button with an SF Symbol at
+    // 20 pt medium (text keys: 22 pt medium), no text-key padding (it left
+    // the icon a sliver and stretched it), drawn at its own aspect.
+    UIButton *(^icon)(UIButton *, NSString *, NSString *) = ^UIButton *(UIButton *button, NSString *symbol, NSString *label) {
+        [button setTitle:nil forState:UIControlStateNormal];
+        [button setImage:[UIImage systemImageNamed:symbol withConfiguration:big] forState:UIControlStateNormal];
+        button.contentEdgeInsets = UIEdgeInsetsZero;
+        button.imageView.contentMode = UIViewContentModeScaleAspectFit;
+        button.accessibilityLabel = label;
+        return button;
+    };
+    for (NSUInteger i = 0; i < 4; i++) {
+        if (i == 1) continue;   // Tab: the iPad keyboard has its own key
+        [left addObject:own(icon((UIButton *)fixed[i], titles[i], @[@"Escape", @"Tab", @"Shift-Tab", @"Control"][i]), 52)];
     }
-    [self.controlButton setTitle:nil forState:UIControlStateNormal];
-    [self.controlButton setImage:[UIImage systemImageNamed:titles[3]] forState:UIControlStateNormal];
-    [left addObject:own(self.controlButton, 44)];
-    for (UIView *view in fixed) {
-        if (![view.accessibilityIdentifier isEqual:@"native_key_Joystick"]) continue;
-        ((UIButton *)view).titleLabel.font = [UIFont systemFontOfSize:26];
-        [left addObject:own((UIButton *)view, 96)];
-    }
-    // The first five symbols always show; the rest fold into #+= when short.
-    NSMutableArray *common = [NSMutableArray new], *right = [NSMutableArray new], *menu = [NSMutableArray new];
+    for (UIView *view in fixed)
+        if ([view.accessibilityIdentifier isEqual:@"native_key_Joystick"])
+        {   // ✥ reads better here than SF's dpad
+            ((UIButton *)view).titleLabel.font = [UIFont systemFontOfSize:26];
+            [left addObject:own((UIButton *)view, 96)];
+        }
+    // Each side of the bar has about 310 pt on a 820 pt iPad; past that UIKit
+    // shrinks the whole side. Left: 3 x 52 + 96 = 252 pt; right: / # ⋯ 3 x 52.
+    NSMutableArray *menu = [NSMutableArray new];
+    UIButton *slash = symbols.firstObject;
+    slash.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightMedium];
+    slash.contentEdgeInsets = UIEdgeInsetsZero;
     for (UIButton *button in symbols) {
+        if (button == slash) continue;
         NSString *symbol = [button titleForState:UIControlStateNormal];
-        void (^type)(void) = ^{ [weakSelf unmarkText]; [weakSelf emitCommittedText:symbol]; };
-        // our own 44 pt key: UIKit's title items sit cramped against each other
-        button.titleLabel.font = [UIFont systemFontOfSize:20];
-        [(common.count < 5 ? common : right) addObject:own(button, 44)];
-        [menu addObject:[UIAction actionWithTitle:symbol image:nil identifier:nil handler:^(UIAction *action) { type(); }]];
+        [menu addObject:[UIAction actionWithTitle:symbol image:nil identifier:nil handler:^(UIAction *action) {
+            [weakSelf unmarkText];
+            [weakSelf emitCommittedText:symbol];
+        }]];
     }
-    UIBarButtonItem *folded = [[UIBarButtonItem alloc] initWithTitle:@"#+=" menu:[UIMenu menuWithTitle:@"" children:menu]];
-    folded.tintColor = UIColor.labelColor;
-    edit.titleLabel.font = [UIFont systemFontOfSize:20];
-    UIBarButtonItem *more = own(edit, 44);
+    // the # key types # too (shell comments), first in its own menu
+    [menu insertObject:[UIAction actionWithTitle:@"#" image:nil identifier:nil handler:^(UIAction *action) {
+        [weakSelf unmarkText];
+        [weakSelf emitCommittedText:@"#"];
+    }] atIndex:0];
+    UIButton *more = [self barButton:@"#" identifier:@"Symbols"];
+    more.menu = [UIMenu menuWithTitle:@"" children:menu];
+    more.showsMenuAsPrimaryAction = YES;
     self.inputAssistantItem.leadingBarButtonGroups = @[[[UIBarButtonItemGroup alloc] initWithBarButtonItems:left representativeItem:nil]];
-    self.inputAssistantItem.trailingBarButtonGroups = @[
-        [[UIBarButtonItemGroup alloc] initWithBarButtonItems:common representativeItem:nil],
-        [[UIBarButtonItemGroup alloc] initWithBarButtonItems:right representativeItem:folded],
-        [[UIBarButtonItemGroup alloc] initWithBarButtonItems:@[more] representativeItem:nil]];
+    self.inputAssistantItem.trailingBarButtonGroups = @[[[UIBarButtonItemGroup alloc] initWithBarButtonItems:@[
+        own(slash, 52), own(icon(more, @"number", @"More symbols"), 52), own(icon(edit, @"ellipsis", @"Edit"), 52)] representativeItem:nil]];
     self.compositionBar = [[UIView alloc] initWithFrame:CGRectMake(0,0,320,28)];
     self.compositionBar.backgroundColor = UIColor.secondarySystemBackgroundColor;
     self.compositionLabel = [[UILabel alloc] initWithFrame:CGRectMake(12,2,296,24)];
@@ -227,6 +236,11 @@
         if (button.hidden == room) button.hidden = !room;
     }
 }
+// The drag key shows the held direction as an arrow, ✥ at rest.
+- (void)showJoystick:(UIButton *)view direction:(NSString *)direction {
+    NSDictionary *glyph = @{@"ArrowLeft":@"\u2190", @"ArrowRight":@"\u2192", @"ArrowUp":@"\u2191", @"ArrowDown":@"\u2193"};
+    [view setTitle:direction ? glyph[direction] : @"\u2725" forState:UIControlStateNormal];
+}
 - (void)joystick:(UILongPressGestureRecognizer *)gesture {
     UIButton *view = (UIButton *)gesture.view;
     // Held: a pressed-key background, and the glyph shows the direction.
@@ -241,7 +255,7 @@
         [self.joystickTimer invalidate]; self.joystickTimer = nil;
         self.joystickDirection = nil;
         view.backgroundColor = UIColor.clearColor;
-        [view setTitle:@"\u2725" forState:UIControlStateNormal];
+        [self showJoystick:view direction:nil];
         return;
     }
     CGPoint p = [gesture locationInView:view];
@@ -252,8 +266,7 @@
     if ([direction isEqual:self.joystickDirection] || (!direction && !self.joystickDirection)) return;
     self.joystickDirection = direction;
     [self.joystickTimer invalidate]; self.joystickTimer = nil;
-    NSDictionary *glyph = @{@"ArrowLeft":@"\u2190", @"ArrowRight":@"\u2192", @"ArrowUp":@"\u2191", @"ArrowDown":@"\u2193"};
-    [view setTitle:direction ? glyph[direction] : @"\u2725" forState:UIControlStateNormal];
+    [self showJoystick:view direction:direction];
     if (!direction) return;
     [self.joystickHaptic impactOccurred];
     [self unmarkText];
