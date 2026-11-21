@@ -131,7 +131,9 @@ The raster went from 1 to 4 bytes per pixel. At Kindle size (1236x1648) one
 RGBA32 buffer is 8,148,096 B (~7.8 MiB); the engine keeps two (r->base and
 the shadow used for the dirty diff), ~15.5 MiB against ~3.9 MiB for the old
 gray pair. A screen with live env.layers adds a layer-free copy of base
-(another ~7.8 MiB) plus one RGBA texture per layer; the LayerEngine reserves
+(another ~7.8 MiB), on the software compositor a copy of the last composed
+frame (~7.8 MiB more, for damage-limited JS renders) plus one RGBA texture per
+layer; the LayerEngine reserves
 its arena lazily, on the first env.layers call. At 600x800 a buffer is
 1.83 MiB. The Kindle framebuffer itself stays 8-bit gray.
 
@@ -144,6 +146,19 @@ treats a C frame like a render: it presents the damaged rects. Cadence and
 damage follow Android (CLAUDE.md, "Layer engine cadence and damage") with env
 overrides instead of setprops: `BERRRY_LAYER_CADENCE=ink|vsync`,
 `BERRRY_LAYER_DAMAGE=0` (every frame full), `BERRRY_INK_FRAME_MS=N`.
+
+The software compositor (`engine/layers/layer_cpu.c`) has two speedups that
+draw the same pixels as the plain per-pixel path. A card whose transform
+chain has no rotation, skew or perspective (translate + scale: the retained
+UI) is blended through one texel map per column and one per row instead of an
+unproject per pixel; opaque texels at opacity 1 are a store. And a JS render
+no longer damages the whole frame: the new base is diffed against the last
+one, and the damage is that bounding box plus the cards that changed;
+everything else comes from the last composed frame (`front`). The first
+frame, a resize, a GL bake or a host-compositor frame fall back to a full
+compose. `BERRRY_LAYER_FAST=0` forces the per-pixel path (A/B);
+`BERRRY_LAYER_VERIFY=1` redraws every software frame in full on the
+per-pixel path and logs `layer_verify ok|mismatch` to stderr (a test hook).
 
 Kindle: eips takes no region, so the damage rect cannot pick a sub-rect for a
 bare eips pass; it narrows the shadow diff, and with it the refresh regions

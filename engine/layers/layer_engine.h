@@ -193,6 +193,17 @@ void layer_engine_set_ink_frame_ms(LayerEngine* engine, int ms);
 int layer_engine_damage(const LayerEngine* engine, int out_xywh[4]);
 /* Debug/A-B: 0 = treat every frame as fully damaged (the old behaviour). */
 void layer_engine_set_damage_tracking(LayerEngine* engine, int enabled);
+/* Software compositor: on (default), layers with no rotation, skew or
+ * perspective in their transform chain blend through per-column/per-row texel
+ * maps; off, every layer takes the per-pixel unproject path. Same pixels
+ * either way (scripts/test-layer-model.sh checks it); off is for A/B.
+ * BERRRY_LAYER_FAST=0 turns it off on the QuickJS hosts. */
+void layer_engine_set_cpu_fast_path(LayerEngine* engine, int enabled);
+/* Test hook: after every software frame, redraw it in full on the per-pixel
+ * path and compare. layer_engine_cpu_verify returns the frames checked and
+ * stores the mismatching ones. BERRRY_LAYER_VERIFY=1 on the QuickJS hosts. */
+void layer_engine_set_cpu_verify(LayerEngine* engine, int enabled);
+int layer_engine_cpu_verify(const LayerEngine* engine, int* mismatches);
 int layer_engine_count(const LayerEngine* engine);
 float layer_engine_fps(const LayerEngine* engine);
 float layer_engine_p95_ms(const LayerEngine* engine);
@@ -219,6 +230,21 @@ int layer_engine_texture_rgba(LayerEngine* engine, int w, int h,
  * it, so a widget can pay that cost while idle instead of on the frame a page
  * arrives. */
 int layer_engine_texture_upload(LayerEngine* engine, int texture_id);
+/* Free a texture id from layer_engine_texture_rgba / env.layers.paint.
+ * Returns 0 for an unknown, already freed or GL-surface id. The id is dead at
+ * once (every call taking it returns 0) and its slot is reused by a later
+ * texture under a new id (next generation), so a stale id never reaches the
+ * new texture. The pixels (and the GL texture, deleted by the GL worker on its
+ * next frame) go when the last user lets go: a layer bound to it with
+ * useTexture keeps showing it until it is rebound to another id, re-declared
+ * with other content, or released. */
+int layer_engine_free_texture(LayerEngine* engine, int texture_id);
+/* Textures alive (engine-wide, card textures included); *live_ids gets the
+ * ids currently allocated. */
+int layer_engine_texture_count(const LayerEngine* engine, int* live_ids);
+/* 1 when texture_id names a live texture. */
+int layer_engine_texture_valid(const LayerEngine* engine, int texture_id);
+#define LAYER_TEXTURE_GENERATIONS 1024
 int layer_engine_texture_update_rgba(LayerEngine* engine, int texture_id,
                                      int w, int h, const void* pixels,
                                      size_t byte_length);

@@ -74,10 +74,74 @@ static void release_texture(LayerEngine* e, LayerTexture* texture) {
     LayerTexture** link = &e->textures;
     while (*link && *link != texture) link = &(*link)->next;
     if (*link == texture) *link = texture->next;
-    if (texture->gpu_texture && e->gpu_delete_queue && e->gpu_delete_count < MAX_LAYERS)
-        e->gpu_delete_queue[e->gpu_delete_count++] = texture->gpu_texture;
+    if (texture->want_upload && e->pending_uploads > 0) e->pending_uploads--;
+    if (texture->gpu_texture) {
+        /* The GL worker deletes it on its next frame (under the same lock). */
+        if (e->gpu_delete_count >= e->gpu_delete_cap) {
+            int cap = e->gpu_delete_cap ? e->gpu_delete_cap * 2 : 256;
+            unsigned int* q = (unsigned int*)realloc(e->gpu_delete_queue, (size_t)cap * sizeof(*q));
+            if (q) { e->gpu_delete_queue = q; e->gpu_delete_cap = cap; }
+        }
+        if (e->gpu_delete_count < e->gpu_delete_cap)
+            e->gpu_delete_queue[e->gpu_delete_count++] = texture->gpu_texture;
+    }
     free(texture->pixels);
     free(texture);
+}
+
+LayerTexture* layer_texture_by_id(const LayerEngine* e, int id) {
+    if (!e || id <= 0) return NULL;
+    int slot = (id - 1) % MAX_LAYERS;
+    if (slot >= e->texture_handle_count) return NULL;
+    LayerTexture* t = e->texture_handles[slot];
+    return t && t->handle == id ? t : NULL;
+}
+
+/* Bind t to a texture id: a freed slot first (next generation), else a new
+ * one. fresh_only: GL surfaces keep generation 0, since their id doubles as
+ * the slot index (AppGLSurface.texture_handle). */
+static int texture_attach(LayerEngine* e, LayerTexture* t, int fresh_only) {
+    int slot;
+    if (!fresh_only && e->texture_free_count > 0) {
+        slot = e->texture_free[--e->texture_free_count];
+        e->texture_gen[slot] = (uint16_t)((e->texture_gen[slot] + 1) % LAYER_TEXTURE_GENERATIONS);
+    } else if (e->texture_handle_count < MAX_LAYERS) {
+        slot = e->texture_handle_count++;
+        e->texture_gen[slot] = 0;
+    } else {
+        return 0;
+    }
+    t->handle = slot + 1 + (int)e->texture_gen[slot] * MAX_LAYERS;
+    e->texture_handles[slot] = t;
+    e->texture_live++;
+    return t->handle;
+}
+
+int layer_engine_free_texture(LayerEngine* e, int texture_id) {
+    LayerTexture* t = layer_texture_by_id(e, texture_id);
+    /* A GL surface's texture belongs to the surface. */
+    if (!t || t->gl_surface_handle) return 0;
+    int slot = (texture_id - 1) % MAX_LAYERS;
+    e->texture_handles[slot] = NULL;
+    e->texture_free[e->texture_free_count++] = slot;
+    e->texture_live--;
+    /* Drop the id's reference. A layer still showing the texture keeps its
+     * own until it is rebound, re-declared or released; then it goes. */
+    t->handle = 0;
+    release_texture(e, t);
+    e->dirty = 1;
+    return 1;
+}
+
+int layer_engine_texture_valid(const LayerEngine* e, int texture_id) {
+    return layer_texture_by_id(e, texture_id) != NULL;
+}
+
+int layer_engine_texture_count(const LayerEngine* e, int* live_ids) {
+    int n = 0;
+    if (e) for (const LayerTexture* t = e->textures; t; t = t->next) n++;
+    if (live_ids) *live_ids = e ? e->texture_live : 0;
+    return n;
 }
 
 static uint32_t hash_bytes(uint32_t h, const void* data, size_t n) {
@@ -359,7 +423,10 @@ LayerEngine* layer_engine_create(FrameBuffer* fb, FontRenderer* font) {
     e->field_anims = (FieldAnim*)calloc(LAYER_ANIM_CAPACITY, sizeof(FieldAnim));
     e->field_anim_index = (int*)malloc(field_values * sizeof(int));
     e->texture_handles = (LayerTexture**)calloc(MAX_LAYERS, sizeof(LayerTexture*));
-    e->gpu_delete_queue = (unsigned int*)calloc(MAX_LAYERS, sizeof(unsigned int));
+    e->texture_free = (int*)calloc(MAX_LAYERS, sizeof(int));
+    e->texture_gen = (uint16_t*)calloc(MAX_LAYERS, sizeof(uint16_t));
+    e->gpu_delete_cap = 1024;
+    e->gpu_delete_queue = (unsigned int*)calloc((size_t)e->gpu_delete_cap, sizeof(unsigned int));
     e->gl_buffers = (AppGLBuffer*)calloc(GL_RESOURCE_CAP, sizeof(AppGLBuffer));
     e->gl_programs = (AppGLProgram*)calloc(GL_RESOURCE_CAP, sizeof(AppGLProgram));
     e->gl_surfaces = (AppGLSurface*)calloc(GL_RESOURCE_CAP, sizeof(AppGLSurface));
@@ -372,7 +439,8 @@ LayerEngine* layer_engine_create(FrameBuffer* fb, FontRenderer* font) {
         !e->order || !e->sort_keys || !e->instance_data || !e->model_fields ||
         !e->present_fields || !e->present_spare || !e->patches ||
         !e->shared_control || !e->field_anims || !e->field_anim_index ||
-        !e->texture_handles || !e->gpu_delete_queue || !e->gl_buffers ||
+        !e->texture_handles || !e->texture_free || !e->texture_gen ||
+        !e->gpu_delete_queue || !e->gl_buffers ||
         !e->gl_programs || !e->gl_surfaces || !e->gl_uniform_handles ||
         !e->gl_commands || !e->gl_uniform_values || !e->gl_control_words ||
         !e->gl_repeat_cmds) {
@@ -420,6 +488,11 @@ void layer_engine_destroy(LayerEngine* e) {
     free(e->field_anims);
     free(e->field_anim_index);
     free(e->texture_handles);
+    free(e->texture_free);
+    free(e->texture_gen);
+    free(e->axis_cols);
+    free(e->axis_rows);
+    free(e->front);
     free(e->gpu_delete_queue);
     free(e->gl_buffers);
     free(e->gl_programs);
@@ -827,8 +900,8 @@ int layer_engine_configure_node(LayerEngine* e, const char* owner,
 
 int layer_engine_texture_rgba(LayerEngine* e, int w, int h,
                               const void* pixels, size_t byte_length) {
-    if (!e || !pixels || w <= 0 || h <= 0 ||
-        byte_length < (size_t)w * h * 4 || e->texture_handle_count >= MAX_LAYERS)
+    if (!e || !pixels || w <= 0 || h <= 0 || byte_length < (size_t)w * h * 4 ||
+        (e->texture_handle_count >= MAX_LAYERS && !e->texture_free_count))
         return 0;
     LayerTexture* t = (LayerTexture*)calloc(1, sizeof(*t));
     if (!t) return 0;
@@ -837,19 +910,17 @@ int layer_engine_texture_rgba(LayerEngine* e, int w, int h,
     memcpy(t->pixels, pixels, (size_t)w * h * 4);
     t->w = w; t->h = h; t->gpu_dirty = 1; t->refs = 1;
     t->serial = layer_texture_serial();
-    t->handle = ++e->texture_handle_count;
+    texture_attach(e, t, 0);
     t->signature = 0x80000000u | (uint32_t)t->handle;
     t->next = e->textures; e->textures = t;
-    e->texture_handles[t->handle - 1] = t;
     return t->handle;
 }
 
 int layer_engine_texture_update_rgba(LayerEngine* e, int texture_id,
                                      int w, int h, const void* pixels,
                                      size_t byte_length) {
-    if (!e || texture_id <= 0 || texture_id > e->texture_handle_count ||
-        !pixels || w <= 0 || h <= 0 || byte_length < (size_t)w*h*4) return 0;
-    LayerTexture* t = e->texture_handles[texture_id-1];
+    if (!e || !pixels || w <= 0 || h <= 0 || byte_length < (size_t)w*h*4) return 0;
+    LayerTexture* t = layer_texture_by_id(e, texture_id);
     if (!t || t->gl_surface_handle) return 0;
     size_t bytes = (size_t)w*h*4;
     uint32_t* next = (uint32_t*)realloc(t->pixels, bytes);
@@ -865,8 +936,7 @@ int layer_engine_texture_update_rgba(LayerEngine* e, int texture_id,
  * layer draws it. Called from the JS thread under the app lock; the worker
  * drains the flags in gpu_draw. */
 int layer_engine_texture_upload(LayerEngine* e, int texture_id) {
-    if (!e || texture_id <= 0 || texture_id > e->texture_handle_count) return 0;
-    LayerTexture* t = e->texture_handles[texture_id - 1];
+    LayerTexture* t = layer_texture_by_id(e, texture_id);
     if (!t || t->gl_surface_handle) return 0;
     if (!t->want_upload) { t->want_upload = 1; e->pending_uploads++; }
     e->dirty = 1;
@@ -875,9 +945,9 @@ int layer_engine_texture_upload(LayerEngine* e, int texture_id) {
 
 int layer_engine_set_texture(LayerEngine* e, const char* owner,
                              const char* key, int texture_id) {
-    if (!e || texture_id <= 0 || texture_id > e->texture_handle_count) return 0;
+    LayerTexture* texture = layer_texture_by_id(e, texture_id);
+    if (!texture) return 0;
     int slot = find_layer(e, owner ? owner : "", key ? key : "");
-    LayerTexture* texture = e->texture_handles[texture_id - 1];
     if (slot < 0 || !texture) return 0;
     Layer* l = &e->layers[slot];
     if (l->content != texture) {
@@ -932,10 +1002,9 @@ int layer_engine_gl_create_surface(LayerEngine* e, const char* owner,
     if (!t) return 0;
     t->w = w; t->h = h; t->refs = 1;
     t->serial = layer_texture_serial();
-    t->handle = ++e->texture_handle_count;
+    texture_attach(e, t, 1);
     t->signature = 0xc0000000u | (uint32_t)t->handle;
     t->next = e->textures; e->textures = t;
-    e->texture_handles[t->handle - 1] = t;
 
     AppGLSurface* s = &e->gl_surfaces[e->gl_surface_count];
     snprintf(s->owner, sizeof(s->owner), "%s", owner ? owner : "");
@@ -1138,6 +1207,9 @@ int ensure_base(LayerEngine* e) {
     if (!e || !e->fb || !e->fb->pixels || e->fb->w <= 0 || e->fb->h <= 0) return 0;
     if (e->base && e->base_w == e->fb->w && e->base_h == e->fb->h) return 1;
     free(e->base);
+    free(e->front);
+    e->front = NULL;
+    e->front_valid = 0;
     e->base = (uint32_t*)malloc((size_t)e->fb->w * e->fb->h * sizeof(uint32_t));
     e->base_w = e->fb->w; e->base_h = e->fb->h; e->base_valid = 0;
     return e->base != NULL;
@@ -1922,6 +1994,10 @@ int take_damage(LayerEngine* e, int out_box[4]) {
     }
     memcpy(e->last_damage, out_box, sizeof(e->last_damage));
     e->last_damage_any = any;
+    /* Whoever takes the damage draws it somewhere else than the software
+     * compositor's last frame, unless that is the caller (compose_damage puts
+     * the flag back). */
+    e->front_valid = 0;
     e->damage_full = 0;
     e->damage_any = 0;
     return any;
@@ -1939,6 +2015,22 @@ int layer_engine_damage(const LayerEngine* e, int out_xywh[4]) {
         out_xywh[3] = e->last_damage[3] - e->last_damage[1];
     }
     return 1;
+}
+
+void layer_engine_set_cpu_fast_path(LayerEngine* e, int enabled) {
+    if (!e) return;
+    layer_engine_app_lock(e);
+    e->cpu_general_only = !enabled;
+    layer_engine_app_unlock(e);
+}
+
+void layer_engine_set_cpu_verify(LayerEngine* e, int enabled) {
+    if (e) e->cpu_verify = enabled != 0;
+}
+
+int layer_engine_cpu_verify(const LayerEngine* e, int* mismatches) {
+    if (mismatches) *mismatches = e ? e->cpu_verify_mismatches : 0;
+    return e ? e->cpu_verify_frames : 0;
 }
 
 void layer_engine_set_damage_tracking(LayerEngine* e, int enabled) {

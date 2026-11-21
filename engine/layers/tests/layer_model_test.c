@@ -105,8 +105,9 @@ static int fb_equal(const Rig* a, const Rig* b) {
 static void damage_equivalence(int cadence, uint32_t seed0) {
     Rig a, b;
     rng = seed0;
-    rig_init(&a, 1, cadence);   /* damage-limited */
-    rig_init(&b, 0, cadence);   /* every frame full */
+    rig_init(&a, 1, cadence);   /* damage-limited, separable fast path */
+    rig_init(&b, 0, cadence);   /* every frame full, per-pixel path */
+    layer_engine_set_cpu_fast_path(b.e, 0);
     int dragging = 0;
     int64_t t = 5000;
     int mismatches = 0, limited = 0, idle = 0;
@@ -116,6 +117,10 @@ static void damage_equivalence(int cadence, uint32_t seed0) {
         if (op == 0 || step == 0) {
             /* A JS render: new base, a random subset of cards declared. */
             uint32_t seed = (uint32_t)rnd(1000);
+            /* Most renders repaint the same base, or change it in one rect:
+             * the incremental capture must match a full one. */
+            int base_kind = step == 0 ? 0 : rnd(3);
+            int bx = rnd(W), by = rnd(H), bw = 1 + rnd(30), bh = 1 + rnd(30);
             int clip = rnd(2);
             int decl[6], size[6], fill[6], z[6], cx[6], cy[6];
             for (int k = 0; k < 6; k++) {
@@ -124,7 +129,15 @@ static void damage_equivalence(int cadence, uint32_t seed0) {
             }
             Rig* rigs[2] = { &a, &b };
             for (int i = 0; i < 2; i++) {
-                rig_base(rigs[i], seed);
+                if (base_kind == 0) {
+                    rig_base(rigs[i], seed);
+                } else {
+                    layer_engine_restore_base(rigs[i]->e);
+                    if (base_kind == 2)
+                        for (int y = by; y < by + bh && y < H; y++)
+                            for (int x = bx; x < bx + bw && x < W; x++)
+                                rigs[i]->fb.pixels[y * W + x] = 0xff000000u | (seed * 7919u + (uint32_t)x);
+                }
                 layer_engine_begin_render(rigs[i]->e);
                 for (int k = 0; k < 6; k++)
                     if (decl[k]) rig_declare(rigs[i], k, size[k], fill[k], z[k], (float)cx[k], (float)cy[k]);
@@ -188,6 +201,84 @@ static void damage_equivalence(int cadence, uint32_t seed0) {
     free(a.fb.pixels); free(b.fb.pixels);
 }
 
+/* ---- texture ids: free, reuse, a card still bound ---- */
+static void texture_free_reuse(void) {
+    FrameBuffer fb;
+    memset(&fb, 0, sizeof(fb));
+    fb.w = W; fb.h = H;
+    fb.pixels = (uint32_t*)calloc(W * H, sizeof(uint32_t));
+    LayerEngine* e = layer_engine_create(&fb, NULL);
+    layer_engine_set_cadence(e, LAYER_CADENCE_INK);
+    uint32_t green[100], blue[100];
+    for (int i = 0; i < 100; i++) { green[i] = 0xff00ff00u; blue[i] = 0xffff0000u; }
+    base(&fb);
+    layer_engine_begin_render(e);
+    declare(e, 20, 20);
+    int a = layer_engine_texture_rgba(e, 10, 10, green, sizeof green);
+    check("texture: id allocated", a > 0 && layer_engine_set_texture(e, "t", "a", a));
+    layer_engine_end_render(e);
+    layer_engine_capture_and_composite(e, 1000);
+    check("texture: bound card shows it", px(&fb, 20, 20) == 0xff00ff00u);
+    int before = layer_engine_texture_count(e, NULL);
+    check("free: live id frees", layer_engine_free_texture(e, a));
+    check("free: twice is refused", !layer_engine_free_texture(e, a));
+    check("free: dead id is invalid", !layer_engine_texture_valid(e, a) &&
+          !layer_engine_texture_update_rgba(e, a, 10, 10, blue, sizeof blue) &&
+          !layer_engine_texture_upload(e, a));
+    check("free: a card still bound keeps the pixels",
+          layer_engine_texture_count(e, NULL) == before);
+    layer_engine_restore_base(e);
+    layer_engine_begin_render(e);
+    declare(e, 20, 20);
+    check("free: a dead id cannot be bound", !layer_engine_set_texture(e, "t", "a", a));
+    layer_engine_end_render(e);
+    layer_engine_capture_and_composite(e, 1010);
+    check("free: the bound card still draws it", px(&fb, 20, 20) == 0xff00ff00u);
+
+    int b = layer_engine_texture_rgba(e, 10, 10, blue, sizeof blue);
+    check("reuse: the freed slot comes back under a new id",
+          b > 0 && b != a && (b - 1) % 16384 == (a - 1) % 16384);
+    check("reuse: the old id still does not name it", !layer_engine_texture_valid(e, a) &&
+          layer_engine_texture_valid(e, b));
+    layer_engine_restore_base(e);
+    layer_engine_begin_render(e);
+    declare(e, 20, 20);
+    layer_engine_set_texture(e, "t", "a", b);
+    layer_engine_end_render(e);
+    layer_engine_capture_and_composite(e, 1020);
+    check("rebind: card shows the new texture", px(&fb, 20, 20) == 0xffff0000u);
+    check("rebind: the freed texture is gone", layer_engine_texture_count(e, NULL) == before);
+
+    /* Released card: the last reference goes with it. */
+    layer_engine_free_texture(e, b);
+    layer_engine_restore_base(e);
+    layer_engine_begin_render(e);
+    layer_engine_end_render(e);
+    layer_engine_capture_and_composite(e, 1030);
+    check("release: a freed texture goes with its last card",
+          layer_engine_texture_count(e, NULL) == before - 1);
+
+    /* 20K paint/free cycles never reach the 16384 cap. */
+    int ok = 1, ids = 0;
+    for (int i = 0; i < 20000 && ok; i++) {
+        int id = layer_engine_texture_rgba(e, 10, 10, green, sizeof green);
+        ok = id > 0 && layer_engine_free_texture(e, id);
+    }
+    layer_engine_texture_count(e, &ids);
+    check("20K texture/free cycles: no cap, no leak",
+          ok && ids == 0 && layer_engine_texture_count(e, NULL) == before - 1);
+    /* Ids stay exact in a float field (TEX_ID): below 2^24. */
+    int big = 0;
+    for (int i = 0; i < 3000; i++) {
+        int id = layer_engine_texture_rgba(e, 1, 1, green, 4);
+        if (id > big) big = id;
+        layer_engine_free_texture(e, id);
+    }
+    check("ids stay below 2^24", big > 0 && big <= (1 << 24));
+    layer_engine_destroy(e);
+    free(fb.pixels);
+}
+
 static void ink_cadence(void) {
     FrameBuffer fb;
     memset(&fb, 0, sizeof(fb));
@@ -220,6 +311,25 @@ static void ink_cadence(void) {
     check("damage covers the old and new box only",
           layer_engine_damage(e, d) && d[0] == 15 && d[1] == 15 && d[0] + d[2] == 65 && d[3] == 10);
     check("an unchanged frame composes nothing", !layer_engine_animate_and_composite(e, 1032));
+
+    /* A JS render that repaints the same base and re-declares the same card
+     * changes nothing; one that changes the base in a rect damages that rect. */
+    layer_engine_restore_base(e);
+    layer_engine_begin_render(e);
+    declare(e, 20, 20);
+    layer_engine_end_render(e);
+    layer_engine_capture_and_composite(e, 1033);
+    check("JS render with nothing changed damages nothing",
+          !layer_engine_damage(e, d) && px(&fb, 60, 20) == RED && px(&fb, 20, 20) == WHITE);
+    layer_engine_restore_base(e);
+    layer_engine_begin_render(e);
+    for (int y = 80; y < 90; y++) for (int x = 70; x < 85; x++) fb.pixels[y * W + x] = 0xff00ff00u;
+    declare(e, 20, 20);
+    layer_engine_end_render(e);
+    layer_engine_capture_and_composite(e, 1034);
+    check("JS render damages only the base rect it changed",
+          layer_engine_damage(e, d) && d[0] == 70 && d[1] == 80 && d[2] == 15 && d[3] == 10 &&
+          px(&fb, 60, 20) == RED && px(&fb, 75, 85) == 0xff00ff00u);
 
     /* Drag: the page stays put, then snaps on release. */
     layer_engine_swipe(e, -30, 0, H, 1040, -20, 1030);
@@ -713,6 +823,7 @@ int main(void) {
     free(fb.pixels);
 
     ink_cadence();
+    texture_free_reuse();
     zero_layer_swipe(LAYER_CADENCE_VSYNC);
     zero_layer_swipe(LAYER_CADENCE_INK);
     scene_equivalence();

@@ -6,7 +6,7 @@ var SKETCH_COLS = 30;
 var SKETCH_ROWS = 35;
 
 // Transient data (not persisted in state). _rev[i] counts changes to demo i
-// that state does not show (grids, ripples), for its kept layer's version.
+// that state does not show (grids, ripples), for its page canvas's deps.
 var _rev = [0, 0, 0, 0, 0, 0, 0, 0];
 var _maze = null;
 var _lifeGrid = null;
@@ -77,21 +77,17 @@ module.exports = {
       scopeB: 4
     });
     // Texture ids do not survive an engine reload but env.cache does: drop the
-    // tree's remembered ids so the tabs repaint instead of binding a stranger.
+    // tree's remembered ids so the pages repaint instead of binding a stranger.
     if (env.cache) env.cache('_ui.textures', null);
   },
 
-  // The tab strip is declared as a retained tree: one canvas card per tab,
-  // repainted only when its own active/pressed state changes. The demo pages
-  // stay env.layer page layers drawn in render() (see the note there).
+  // The whole screen is a retained tree: the header (ui.header), the demo
+  // band (ui.pager: one canvas page per demo, painted in widget coordinates,
+  // its hit zones captured as layer hits) and the tab strip. Without a layer
+  // engine render() paints the same tree (uiPaintTree).
   layout(env) {
-    if (!treeTabs(env)) return null;
-    var s = env.state;
-    var active = clamp(s.demo == null ? 0 : s.demo, 0, DEMOS.length - 1);
-    var t = tabGeometry(env);
-    return env.ui.zstack({ key: 'tabs' }, t.cells.map(function (c, i) {
-      return tabNode(env, c, i, active, t);
-    }));
+    if (!treeMode(env)) return null;
+    return demoTree(env);
   },
 
   onInput(events, env) {
@@ -99,7 +95,7 @@ module.exports = {
     var n = DEMO_NAMES.length;
     return eachInputEvent(env, events, function (env) {
       var input = env.input || {};
-      var box = env.cache('demoBox');
+      var box = demoBox(env);
       var digit = input.text;
       if (digit >= '1' && digit <= '9' && parseInt(digit, 10) <= n) {
         s.demo = parseInt(digit, 10) - 1;
@@ -111,22 +107,17 @@ module.exports = {
       }
       // A drag that starts on the sketch grid paints; anywhere else in the
       // band it slides the demos (LCD), or pages on release (e-ink).
-      var field = box && DEMOS[s.demo].field ? DEMOS[s.demo].field(env, s, box) : null;
+      var field = DEMOS[s.demo].field ? DEMOS[s.demo].field(env, s, box) : null;
       var start = input.drag && input.drag.startX != null ? input.drag
                 : input.touch ? { startX: input.touch.downX, startY: input.touch.downY } : null;
       var onField = field && start && inRect(start.startX, start.startY, field);
       if (!onField) {
-        var live = box && pageSwipeInput(env, { stateKey: 'demo', total: n, wrap: true,
-                                                y: box.bandY, h: box.bandH, layerKey: pageKey });
-        if (live) return { handled: live.handled, repaint: live.repaint };
-        var sw = input.swipe;
-        if (sw && sw.active && !gestureSpent(env) && (sw.dir === 'left' || sw.dir === 'right')) {
-          spendGesture(env);
-          s.demo = (s.demo + (sw.dir === 'left' ? 1 : n - 1)) % n;
-          return true;
-        }
+        var pg = uiPagerInput(env, 'demos');
+        if (pg && (pg.handled || pg.changed)) return { handled: pg.handled, repaint: pg.repaint };
+        // A drag off the field that is not (yet) a page turn changes nothing.
+        if (input.drag && input.drag.active && !input.drag.ended) return false;
       }
-      if (box && DEMOS[s.demo].input) {
+      if (DEMOS[s.demo].input) {
         DEMOS[s.demo].input(env, s, box);
         _rev[s.demo]++;
       }
@@ -135,38 +126,9 @@ module.exports = {
   },
 
   render(ctx, env) {
-    var s = env.state;
-    var W = env.w;
-    var H = env.h;
-    if (s.demo == null) s.demo = 0;
-    if (s.seed == null) s.seed = 42;
-    s.demo = clamp(s.demo, 0, DEMOS.length - 1);
-
     ctx.clear('#FFFFFF');
-    var contentTop = drawHeader(ctx, env, DEMOS[s.demo].name);
-    var tabs = tabGeometry(env);
-    var tabY = tabs.y;
-    var box = { x: PAD, y: contentTop + GAP, w: W - PAD * 2, h: tabY - GAP - contentTop - GAP,
-                bandY: contentTop, bandH: tabY - contentTop };
-    env.cache('demoBox', box);
-
-    // Only the demo on screen moves; a neighbour drawn for a swipe is still.
-    env.cancelTimers();
-    if (DEMOS[s.demo].advance && DEMOS[s.demo].advance(env, s)) _rev[s.demo]++;
-
-    // Each demo is a kept layer of the band; its neighbours are drawn off
-    // screen so a swipe starts from their pixels (the home launcher's pattern).
-    var band = { x: 0, y: box.bandY, w: W, h: box.bandH };
-    var animate = layersAnimate(env);
-    var n = DEMOS.length;
-    for (var i = 0; i < n; i++) {
-      var near = i === (s.demo + 1) % n || i === (s.demo + n - 1) % n;
-      if (i !== s.demo && !(animate && near)) continue;
-      env.layer(pageKey(i), band, i === s.demo ? undefined : [i, W, H, s.seed, _rev[i], hasKeys(env)],
-                drawDemo(ctx, env, s, i, band, box),
-                i === s.demo ? undefined : { prefetch: true });
-    }
-    if (!treeTabs(env)) drawDemoTabs(ctx, env, DEMOS, s.demo, PAD, tabY, W - PAD * 2, tabs.h);
+    if (treeMode(env)) return;
+    uiPaintTree(ctx, env, demoTree(env));
   },
 
   destroy(env) {
@@ -186,19 +148,46 @@ var DEMOS = [
 ];
 var DEMO_NAMES = DEMOS.map(function (d) { return d.name; });
 
-function pageKey(i) { return i >= 0 && i < DEMOS.length ? 'demo:' + i : null; }
-
 function inRect(x, y, r) {
   return x != null && y != null && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
-function drawDemo(ctx, env, s, i, band, box) {
-  return function () {
-    // A prefetch draws over the demo already in the band.
-    ctx.setColor('#FFFFFF');
-    ctx.fillRect(band.x, band.y, band.w, band.h);
-    DEMOS[i].draw(ctx, env, s, box.x, box.y, box.w, box.h);
-  };
+// Where the demo band is: between the header and the tab strip. box is the
+// demo's drawing area inside it.
+function demoBox(env) {
+  var contentTop = uiHeaderHeight(env);
+  var tabY = tabGeometry(env).y;
+  return { x: PAD, y: contentTop + GAP, w: env.w - PAD * 2, h: tabY - GAP - contentTop - GAP,
+           bandY: contentTop, bandH: tabY - contentTop };
+}
+
+function demoTree(env) {
+  var s = env.state;
+  if (s.seed == null) s.seed = 42;
+  s.demo = clamp(s.demo == null ? 0 : s.demo, 0, DEMOS.length - 1);
+  // Only the demo on screen moves; a neighbour painted ahead is still.
+  env.cancelTimers();
+  if (DEMOS[s.demo].advance && DEMOS[s.demo].advance(env, s)) _rev[s.demo]++;
+  var box = demoBox(env), W = env.w, H = env.h, keys = hasKeys(env);
+  var t = tabGeometry(env), active = s.demo;
+  return env.ui.zstack({ key: 'td' }, [
+    env.ui.header(env, DEMOS[s.demo].name),
+    env.ui.pager(env, { key: 'demos', stateKey: 'demo', count: DEMOS.length, wrap: true, keys: false,
+                        x: 0, y: box.bandY, w: W, h: box.bandH }, function (i) {
+      return env.ui.canvas({
+        key: 'demo', x: 0, y: box.bandY, w: W, h: box.bandH, origin: 'widget', zones: true,
+        deps: [i, W, H, s.seed, _rev[i], keys],
+        draw: function (c) {
+          c.setColor('#FFFFFF');
+          c.fillRect(0, box.bandY, W, box.bandH);
+          DEMOS[i].draw(c, env, s, box.x, box.y, box.w, box.h);
+        }
+      });
+    }),
+    env.ui.zstack({ key: 'tabs' }, t.cells.map(function (c, i) {
+      return tabNode(env, c, i, active, t);
+    }))
+  ]);
 }
 
 function demoAction(ctx, env, label, x, y, w, id, opts) {
@@ -211,10 +200,10 @@ function demoButtonH(env) {
   return uiTouchSize(env, 64, { min: 60, max: 86 });
 }
 
-// The tabs are tree cards wherever there is a layer engine to hold them;
-// without one render() draws them as before.
-function treeTabs(env) {
-  return !!(env.ui && env.layers && env.layers.paint && env.layers.useTexture);
+// The tree is reconciled into layers wherever there is a layer engine to
+// hold it; without one render() paints it.
+function treeMode(env) {
+  return !!(env.ui && env.ui.pager && env.layers && env.layers.paint && env.layers.useTexture);
 }
 
 // Same cells drawDemoTabs lays out: equal widths, the last takes the remainder.
@@ -252,19 +241,6 @@ function tabNode(env, c, i, active, t) {
       drawButton(c2, env, String(i + 1), bx, by, bw, bh, null, { filled: filled, pressed: pressed });
     }
   }).enter({ opacity: 1, scale: 1 });
-}
-
-function drawDemoTabs(ctx, env, demos, active, x, y, w, h) {
-  var n = demos.length;
-  var gap = Math.max(4, Math.floor(GAP / 2));
-  var cellW = Math.floor((w - gap * (n - 1)) / n);
-  ctx.setFont(FONT.small);
-  for (var i = 0; i < n; i++) {
-    var tx = x + i * (cellW + gap);
-    var tw = i === n - 1 ? x + w - tx : cellW;
-    var filled = i === active;
-    drawButton(ctx, env, String(i + 1), tx, y, tw, h, 'tab_' + i, { filled: filled });
-  }
 }
 
 // === SEEDED RANDOM ===

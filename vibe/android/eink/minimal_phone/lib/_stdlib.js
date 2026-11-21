@@ -238,6 +238,15 @@ function _layoutUiNode(node, rect, path, flat) {
     (flat._widgets=flat._widgets||[]).push({ key:full, x:x, y:y, w:Math.max(1,w), h:Math.max(1,h), opts:o });
     return;
   }
+  if (node.type==='pager') {
+    // The current page is laid out in the pager's rect; the pager itself is
+    // no layer. Its other children (the indicator) sit at their own rects.
+    var band={x:x,y:y,w:Math.max(1,w),h:Math.max(1,h)};
+    (flat._pagers=flat._pagers||[]).push({ key:full, rect:band, opts:o });
+    _uiLayoutPage(o, o.page, band, full, flat);
+    for(var pk=0;pk<kids.length;pk++) _layoutUiNode(kids[pk],band,full,flat);
+    return;
+  }
   if (!container || o.fill || o.border || o.hit)
     flat[full]={ key:full, type:node.type, x:x, y:y, w:Math.max(1,w), h:Math.max(1,h), opts:o };
   if (node.type==='vstack' || node.type==='hstack') {
@@ -289,9 +298,10 @@ function _uiCardSpec(item, opacity, scale, dx, dy) {
   return {
     cx:item.x+item.w/2+(dx||0), cy:item.y+item.h/2+(dy||0), w:item.w, h:item.h,
     radius:o.radius||0,
-    // a group (and a canvas, which brings its own texture) has no fill of its own
-    fill:o.fill||(type==='rule'?'#111111':type==='group'?'#00000000':'#FFFFFF'),
-    border:o.border||o.fill||(type==='rule'?'#111111':type==='group'?'#00000000':'#FFFFFF'),
+    // a group (and a canvas, which brings its own texture) has no fill of its
+    // own; a zone (a hit a canvas registered while painting) draws nothing
+    fill:o.fill||(type==='rule'?'#111111':type==='group'||type==='zone'?'#00000000':'#FFFFFF'),
+    border:o.border||o.fill||(type==='rule'?'#111111':type==='group'||type==='zone'?'#00000000':'#FFFFFF'),
     label:label, labelColor:o.color||'#111111', fontSize:o.fontSize||FONT.body,
     icon:icon, opacity:opacity, scale:scale, z:o.z||0,
     hit:o.hit||(o.on&&typeof o.on.tap==='string'&&o.on.tap)||''
@@ -332,6 +342,26 @@ function _uiTexturesNow(env) {
   if(t['#epoch']!==_uiEpoch) t={'#epoch':_uiEpoch};
   return t;
 }
+// Textures the current tree does not use stay cached (a page comes back, a
+// prewarmed neighbour arrives) up to this many bytes; past it the least
+// recently used are freed (also past this many textures). Engines without
+// freeTexture keep everything.
+var UI_TEXTURE_SPARE_BYTES = 32 * 1024 * 1024, UI_TEXTURE_SPARE_COUNT = 1024;
+function _uiTextureBytes(item) { return Math.max(1, Math.round(item.w)) * Math.max(1, Math.round(item.h)) * 4; }
+function _uiFreeTextures(env, textures, keep) {
+  if (!env.layers || typeof env.layers.freeTexture !== 'function') return;
+  var spare = [], k;
+  for (k in textures) { var t = textures[k]; if (k !== '#epoch' && t && t.id && !keep(t)) spare.push(k); }
+  spare.sort(function(a, b) { return (textures[b].frame || 0) - (textures[a].frame || 0); });
+  var bytes = 0;
+  for (var i = 0; i < spare.length; i++) {
+    var e = textures[spare[i]];
+    bytes += e.bytes || 0;
+    if (bytes <= UI_TEXTURE_SPARE_BYTES && i < UI_TEXTURE_SPARE_COUNT) continue;
+    env.layers.freeTexture(e.id);
+    delete textures[spare[i]];
+  }
+}
 function uiScope(env) {
   if (!env || !env.cache) return;
   var who = _uiOwner(env), cur = env.cache('_ui.owner');
@@ -350,8 +380,13 @@ function uiScope(env) {
 }
 function uiDropScope(env) {
   if (!env || !env.cache) return;
-  var who = _uiOwner(env), bank = env.cache('_ui.bank') || {};
-  if (bank[who]) { delete bank[who]; env.cache('_ui.bank', bank); }
+  var who = _uiOwner(env), bank = env.cache('_ui.bank') || {}, mine = null;
+  if (bank[who]) { mine = bank[who]['_ui.textures']; delete bank[who]; env.cache('_ui.bank', bank); }
+  if (env.cache('_ui.owner') === who) mine = env.cache('_ui.textures');
+  // the instance is gone: so are its textures (cards still showing one keep
+  // it until they are rebound)
+  if (mine && mine['#epoch'] === _uiEpoch && env.layers && typeof env.layers.freeTexture === 'function')
+    for (var k in mine) if (k !== '#epoch' && mine[k] && mine[k].id) env.layers.freeTexture(mine[k].id);
   if (env.cache('_ui.owner') === who) {
     for (var i = 0; i < _UI_SCOPED.length; i++) env.cache(_UI_SCOPED[i], null);
     env.cache('_ui.owner', null);
@@ -367,6 +402,9 @@ function _reconcileLayerTree(root, env) {
   delete flat._ordinal;
   _uiWidgetFrame[actionOwner]=flat._widgets||[];
   delete flat._widgets;
+  var pagers=flat._pagers||null;
+  delete flat._pagers;
+  _uiPublishPagers(env, pagers);
   var prev=env.cache('_ui.prev')||{}, exits=env.cache('_ui.exits')||{};
   // Textures outlive the tree that painted them: a page's canvases come back
   // when the page does, and uiPrewarm fills this ahead of time.
@@ -385,7 +423,11 @@ function _reconcileLayerTree(root, env) {
                          duration:arriving?0:Math.max(0,ex.until-now),ease:ex.ease});
     if(!arriving) nextExits[dying]=ex;
   }
-  for(var key in flat) {
+  // Zone cards a canvas captured while painting are appended to keys (and to
+  // flat) as they are found, so this one loop declares them too.
+  var keys=Object.keys(flat);
+  for(var ki=0;ki<keys.length;ki++) {
+    var key=keys[ki];
     var item=flat[key], old=prev[key], tr=item.opts.transition||ui.SPRING;
     var enter=item.opts.enter||{}, contentItem=item;
     var depsNow=item.opts.deps==null?null:JSON.stringify(item.opts.deps);
@@ -461,25 +503,50 @@ function _reconcileLayerTree(root, env) {
     if(item.type==='image' && item.opts.image && env.layers.useTexture &&
        !env.layers.useTexture(key,item.opts.image))
       env.log('[ui] image node '+key+': texture '+item.opts.image+' is gone');
-    var draw=item.type==='group'?function(){}:item.opts.draw;
-    if((item.type==='canvas'||item.type==='group')&&typeof draw==='function'&&env.layers.paint){
+    // A zone is drawn like a group: the engine's colour parser drops alpha, so
+    // a '#00000000' fill would be opaque black; a blank texture is clear.
+    var blank=item.type==='group'||item.type==='zone';
+    var draw=blank?function(){}:item.opts.draw;
+    if((item.type==='canvas'||blank)&&typeof draw==='function'&&env.layers.paint){
       // opts.texture names a texture several nodes share (tiles of one
       // pattern); a group is a transparent texture shared per size.
-      var texKey=item.type==='group'?'#group:'+Math.round(item.w)+'x'+Math.round(item.h)
+      var texKey=blank?'#group:'+Math.round(item.w)+'x'+Math.round(item.h)
                 :item.opts.texture?'#'+item.opts.texture+'|'+(depsNow==null?'':depsNow):key;
       var shared=texKey!==key&&nextTextures[texKey]&&nextTextures[texKey].frame===now;
-      var prior=nextTextures[texKey], signature=item.type==='group'?'__group':depsNow==null?'__once':depsNow, textureId=prior&&prior.id;
+      var prior=nextTextures[texKey], signature=_uiTexSig(env,item,depsNow,prior), textureId=prior&&prior.id;
+      var zones=prior&&prior.zones||null;
       // env.cache outlives the layer engine (JS context reload on a stdlib edit,
       // .so swap), so a remembered handle can name a texture the engine no
       // longer has. Binding is what reports that, and a stale id cannot be
       // updated in place: drop it so paint() allocates a fresh texture,
       // otherwise the card keeps an empty one and the deps gate never reopens.
       if(textureId&&!env.layers.useTexture(key,textureId)) textureId=0;
-      if(!shared&&(!prior||prior.deps!==signature||!textureId))
-        textureId=env.layers.paint(Math.round(item.w),Math.round(item.h),
-          function(ctx){draw(ctx,env,item);},textureId||0);
-      if(textureId){env.layers.useTexture(key,textureId);nextTextures[texKey]={id:textureId,deps:signature,frame:now};}
+      if(!shared&&(!prior||prior.deps!==signature||!textureId)) {
+        var painted=_uiPaintCanvas(env,item,draw,textureId||0);
+        textureId=painted.id; zones=painted.zones;
+      }
+      if(textureId){
+        env.layers.useTexture(key,textureId);
+        nextTextures[texKey]={id:textureId,deps:signature,frame:now,bytes:_uiTextureBytes(item)};
+        if(zones) nextTextures[texKey].zones=zones;
+      }
+      // opts.zones: the hit zones the draw registered become layer hits of
+      // their own, above the canvas, in registration order (last wins, as
+      // it would among plain zones).
+      if(item.opts.zones&&zones) for(var zi=0;zi<zones.length;zi++) {
+        var zk=key+'/~'+zi, zr=zones[zi];
+        flat[zk]={key:zk,type:'zone',x:item.x+zr[0],y:item.y+zr[1],w:Math.max(1,zr[2]),h:Math.max(1,zr[3]),
+          opts:{hit:zr[4],z:(item.opts.z||0)+1+zi,parent:item.opts.parent,transition:_UI_CUT,
+                enter:{opacity:1,scale:1},exit:{duration:0}}};
+        keys.push(zk);
+      }
     }
+  }
+  // A pager paints the pages either side of the current one while nothing
+  // moves, so the page a swipe lands on binds textures instead of painting.
+  if(pagers&&layersAnimate(env)&&env.layers.paint) {
+    if(arriving) { if(env.layers.whenIdle) env.layers.whenIdle(); }
+    else for(var pi=0;pi<pagers.length;pi++) _uiPrewarmPager(env,pagers[pi],nextTextures);
   }
   var soonest=0;
   for(var oldKey in prev) if(!flat[oldKey]) {
@@ -501,6 +568,7 @@ function _reconcileLayerTree(root, env) {
     if(!soonest||until<soonest) soonest=until;
   }
   _uiActions[actionOwner]=actionBucket; _uiShortKeys[actionOwner]=shortKeys;
+  _uiFreeTextures(env,nextTextures,function(t){return t.frame===now;});
   env.cache('_ui.prev',flat); env.cache('_ui.exits',nextExits);env.cache('_ui.textures',nextTextures);
   if(soonest) env.timeout(Math.max(1,soonest-now+8));
   return root;
@@ -532,28 +600,465 @@ function uiPrewarm(env, root) {
   uiScope(env);
   var flat={_ordinal:0};
   _layoutUiNode(root,{x:0,y:0,w:env.w,h:env.h},'root',flat);
-  delete flat._ordinal; delete flat._widgets;
-  var textures=_uiTexturesNow(env), painted=0;
+  delete flat._ordinal; delete flat._widgets; delete flat._pagers;
+  var textures=_uiTexturesNow(env);
+  var painted=_uiPrewarmFlat(env,flat,textures);
+  env.cache('_ui.textures',textures);
+  return painted;
+}
+
+// Paint every canvas of a laid-out flat tree into textures (no layers), under
+// the key and signature the reconcile will look for.
+function _uiPrewarmFlat(env, flat, textures) {
+  var painted=0;
   for(var key in flat) {
     var item=flat[key];
-    if(item.type!=='canvas'||typeof item.opts.draw!=='function') continue;
+    if(!item||item.type!=='canvas'||typeof item.opts.draw!=='function') continue;
     var depsNow=item.opts.deps==null?null:JSON.stringify(item.opts.deps);
-    var signature=depsNow==null?'__once':depsNow;
     // same texture key as the reconcile, so arriving finds it
     var texKey=item.opts.texture?'#'+item.opts.texture+'|'+(depsNow==null?'':depsNow):key;
     var prior=textures[texKey];
+    var signature=_uiTexSig(env,item,depsNow,prior,true);
     if(prior&&prior.deps===signature&&prior.id) continue;
-    var drawItem=item;
-    // repaint into the id this key already has (ids are never freed)
-    var id=env.layers.paint(Math.round(item.w),Math.round(item.h),
-      function(c){drawItem.opts.draw(c,env,drawItem);},prior&&prior.id||0);
-    if(!id) continue;
-    textures[texKey]={id:id,deps:signature};
+    // repaint into the id this key already has (a freed one gets a new id)
+    var p=_uiPaintCanvas(env,item,item.opts.draw,prior&&prior.id||0);
+    if(!p.id) continue;
+    textures[texKey]={id:p.id,deps:signature,frame:Date.now(),bytes:_uiTextureBytes(item)};
+    if(p.zones) textures[texKey].zones=p.zones;
     painted++;
-    if(env.layers.upload) env.layers.upload(id);
+    if(env.layers.upload) env.layers.upload(p.id);
   }
-  env.cache('_ui.textures',textures);
   return painted;
+}
+
+// A page cut: no FLIP move, no enter fade, an outgoing node is gone at once
+// (a swipe already slid it away; on e-ink a fade is an extra refresh).
+var _UI_CUT={ duration: 0, ease: 'linear', enterScale: 1, exitScale: 1 };
+
+// The texture signature a canvas is repainted on: its deps; for a canvas that
+// captures its zones (opts.zones), also the zone under a finger that is down
+// (not dragging), so press feedback drawn with pressing() repaints exactly
+// when the press lands on or leaves one of its controls. noPress: a prewarm.
+function _uiTexSig(env, item, depsNow, prior, noPress) {
+  var sig=item.type==='group'||item.type==='zone'?'__group':depsNow==null?'__once':depsNow;
+  if(item.opts&&item.opts.zones) sig+='|p:'+(noPress?'':_uiPressedZone(env,item,prior&&prior.zones));
+  return sig;
+}
+
+function _uiPressedZone(env, item, zones) {
+  var input=env&&env.input||{}, t=input.touch;
+  if(!zones||!t||!t.down||(input.drag&&input.drag.active)) return '';
+  var x=t.downX-item.x, y=t.downY-item.y;
+  for(var i=zones.length-1;i>=0;i--) {
+    var z=zones[i];
+    if(x>=z[0]&&x<z[0]+z[2]&&y>=z[1]&&y<z[1]+z[3]) return z[4];
+  }
+  return '';
+}
+
+// Paint one canvas node into a texture. opts.origin 'widget': draw in widget
+// coordinates (the ctx is translated by the node's position), so code written
+// for render() -- pressing(), env.hitZone with screen-local rects -- draws a
+// page unchanged. opts.zones: env.hitZone calls made while painting are kept
+// (texture-local [x, y, w, h, id]) instead of registered; the reconcile turns
+// them into layer hits. -> {id, zones}
+function _uiPaintCanvas(env, item, draw, priorId) {
+  var o=item.opts||{}, W=Math.round(item.w), H=Math.round(item.h);
+  var widget=o.origin==='widget'&&(item.x||item.y);
+  if(!o.zones&&!widget)
+    return {id:env.layers.paint(W,H,function(ctx){draw(ctx,env,item);},priorId||0), zones:null};
+  var zones=o.zones?[]:null, cur=null, orig=env.hitZone, id=0;
+  if(zones) env.hitZone=function(x, y, w, h, hid) {
+    if(hid==null||hid==='') return;
+    var t=cur&&cur.getTransform?cur.getTransform():{a:1,d:1,e:0,f:0};
+    var zx=t.a*x+t.e, zy=t.d*y+t.f, zw=t.a*w, zh=t.d*h;
+    if(zw<0){zx+=zw;zw=-zw;} if(zh<0){zy+=zh;zh=-zh;}
+    var x0=Math.max(0,Math.round(zx)), y0=Math.max(0,Math.round(zy));
+    var x1=Math.min(W,Math.round(zx+zw)), y1=Math.min(H,Math.round(zy+zh));
+    if(x1>x0&&y1>y0) zones.push([x0,y0,x1-x0,y1-y0,String(hid)]);
+  };
+  try {
+    id=env.layers.paint(W,H,function(ctx){
+      cur=ctx;
+      if(widget) ctx.translate(-item.x,-item.y);
+      draw(ctx,env,item);
+    },priorId||0);
+  } finally {
+    if(zones) env.hitZone=orig;
+  }
+  return {id:id, zones:zones};
+}
+
+// ---- ui.pager -------------------------------------------------------------
+// ui.pager(env, opts, pageFn) -> node. A paged band: pageFn(i, rect) returns
+// page i's subtree, laid out in the pager's rect under the path key 'p'+i, so
+// every page keeps its own layers and textures. opts:
+//   key        pager key (default 'pager'); uiPagerInput(env, key) drives it
+//   stateKey   env.state field holding the page (default 'page')
+//   count      pages; wrap: true pages around the ends
+//   x y w h    the band (default: the rect the parent gives it)
+//   indicator  true (docked under the band, like pageList) or {x,y,w,h}:
+//              the stdlib page indicator as tree nodes (ui.pagerIndicator)
+//   cut        false keeps the page nodes' own transitions; by default a
+//              page change is a cut (_UI_CUT) unless a node set its own
+//   prewarm    false: do not paint the neighbours ahead (VSYNC)
+// Motion is the engine's page swipe (pageSwipeInput): on VSYNC the band
+// follows the finger and settles in C, the neighbour renders once when the
+// drag is recognised (its canvases prewarmed, so that is a bind) and its
+// cards are seeded at rest; on INK nothing moves until release and the turn
+// is one frame. Hit zones a page canvas registers (opts.zones) are layer hits.
+function _uiPagerKey(env, key) {
+  return '_ui.pager:' + String(env && env.instanceId || '') + ':' + key;
+}
+
+function _uiPagerWrap(page, count, wrap) {
+  page = page | 0;
+  if (wrap) return ((page % count) + count) % count;
+  return Math.max(0, Math.min(count - 1, page));
+}
+
+ui.pager = function(env, opts, pages) {
+  opts = Object.assign({}, opts || {});
+  var key = String(opts.key || 'pager'), sk = opts.stateKey || 'page';
+  var count = Math.max(1, opts.count | 0), wrap = !!opts.wrap, s = env.state || {};
+  var page = _uiPagerWrap(opts.page != null ? opts.page : (s[sk] || 0), count, wrap);
+  if (opts.page == null && s[sk] !== page) s[sk] = page;
+  opts.key = key; opts.stateKey = sk; opts.count = count; opts.wrap = wrap;
+  opts.page = page; opts.pages = pages;
+  var kids = [];
+  if (opts.indicator && count > 1) {
+    var ir = opts.indicator === true ? null : opts.indicator;
+    if (!ir && opts.y != null && opts.h != null) {
+      var ih = uiPagerHeight(env);
+      ir = { x: PAD, y: opts.y + opts.h, w: env.w - PAD * 2, h: ih };
+    }
+    if (ir) {
+      var ind = ui.pagerIndicator(env, { key: 'ind', page: page, count: count, wrap: wrap,
+        x: ir.x, y: ir.y, w: ir.w, h: ir.h, z: opts.indicatorZ, prevId: opts.prevId, nextId: opts.nextId });
+      opts._ind = ind._geom;
+      kids.push(ind);
+    }
+  }
+  return _uiNode('pager', opts, kids);
+};
+
+// Page i's subtree, wrapped under its page key, with the pager's cut as the
+// default transition. Laid out with its own ordinal counter, so unkeyed nodes
+// get the same path keys live and in a prewarm.
+function _uiLayoutPage(o, i, rect, path, flat) {
+  var node = typeof o.pages === 'function' ? o.pages(i, rect) : null;
+  if (!node) return;
+  if (o.cut !== false) _uiDefaultCut(node);
+  var sub = { _ordinal: 0 };
+  _layoutUiNode(_uiNode('zstack', { key: 'p' + i }, [node]), rect, path, sub);
+  for (var k in sub) {
+    if (k === '_ordinal') continue;
+    if (k === '_widgets' || k === '_pagers') {
+      flat[k] = (flat[k] || []).concat(sub[k]);
+      continue;
+    }
+    flat[k] = sub[k];
+  }
+}
+
+function _uiDefaultCut(node) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) { for (var a = 0; a < node.length; a++) _uiDefaultCut(node[a]); return; }
+  var o = node.opts || (node.opts = {});
+  if (!o.transition) o.transition = _UI_CUT;
+  if (!o.enter) o.enter = { opacity: 1, scale: 1 };
+  if (node.type === 'pager') return;
+  var kids = node.children || [];
+  for (var i = 0; i < kids.length; i++) _uiDefaultCut(kids[i]);
+}
+
+// What uiPagerInput needs from the last layout: the band, the page bounds and
+// the indicator's touch targets. Written by every layout pass (reconcile,
+// uiPaintTree, uiPrewarm).
+function _uiPublishPagers(env, pagers) {
+  if (!pagers || !env || !env.cache) return;
+  for (var i = 0; i < pagers.length; i++) {
+    var p = pagers[i], o = p.opts, g = o._ind || null;
+    env.cache(_uiPagerKey(env, o.key), {
+      x: p.rect.x, y: p.rect.y, w: p.rect.w, h: p.rect.h, count: o.count, wrap: o.wrap,
+      stateKey: o.stateKey, live: o.live !== false, keys: o.keys == null ? true : o.keys,
+      prevId: g ? g.prevId : '_page_prev', nextId: g ? g.nextId : '_page_next',
+      prev: g ? g.prevHit : null, next: g ? g.nextHit : null
+    });
+  }
+}
+
+function _uiPrewarmPager(env, p, textures) {
+  var o = p.opts;
+  if (o.prewarm === false || o.count < 2) return 0;
+  var seen = {}, painted = 0;
+  seen[o.page] = true;
+  for (var d = -1; d <= 1; d += 2) {
+    var nb = o.page + d;
+    if (o.wrap) nb = _uiPagerWrap(nb, o.count, true);
+    else if (nb < 0 || nb >= o.count) continue;
+    if (seen[nb]) continue;
+    seen[nb] = true;
+    var sub = { _ordinal: 0 };
+    _uiLayoutPage(o, nb, p.rect, p.key, sub);
+    delete sub._ordinal; delete sub._widgets; delete sub._pagers;
+    painted += _uiPrewarmFlat(env, sub, textures);
+  }
+  return painted;
+}
+
+// uiPagerInput(env, key, opts) -> null (no such pager laid out yet) or
+//   { page, totalPages, changed, repaint, handled }   -- onInput-ready
+// pageListInput for a ui.pager: the live drag (pageSwipeInput) on VSYNC, a
+// fling or a slow drag across the band that turns the page on release,
+// ArrowLeft/Right (opts.keys / the pager's keys: 'all' adds Up/Down, false
+// none), and the indicator's arrows. Writes env.state[stateKey].
+function uiPagerInput(env, key, opts) {
+  opts = opts || {};
+  var m = env && env.cache ? env.cache(_uiPagerKey(env, key || 'pager')) : null;
+  if (!m) return null;
+  var s = env.state, sk = m.stateKey, total = Math.max(1, m.count), wrap = !!m.wrap;
+  var input = env.input || {};
+  var before = s[sk] || 0, page = before;
+  // Arrow press feedback is a two-frame state (DOWN draws it, UP clears it).
+  var pressed = m.prev && pressing(env, m.prev.x, m.prev.y, m.prev.w, m.prev.h) ? m.prevId
+              : m.next && pressing(env, m.next.x, m.next.y, m.next.w, m.next.h) ? m.nextId : null;
+  var pressKey = '_ui.pagerPress:' + key;
+  var pressChanged = (env.cache(pressKey) || null) !== pressed;
+  if (pressChanged) env.cache(pressKey, pressed);
+
+  // The engine slides full framebuffer rows: only a full-width band is live.
+  var fullWidth = !m.x && m.w >= env.w;
+  if (m.live && fullWidth && opts.live !== false) {
+    var live = pageSwipeInput(env, { stateKey: sk, total: total, wrap: wrap, y: m.y, h: m.h });
+    if (live) return { page: live.page, totalPages: total, changed: live.changed,
+                       repaint: live.repaint || pressChanged, handled: live.handled };
+  }
+  var handled = false, sw = input.swipe, dr = input.drag;
+  var inBand = function(y) { return y == null || (y >= m.y && y < m.y + m.h); };
+  if (sw && sw.active && gestureSpent(env)) {
+    handled = true;  // this finger already turned the page
+  } else if (sw && sw.active && (sw.dir === 'left' || sw.dir === 'right') &&
+             (!dr || inBand(dr.startY))) {
+    page += sw.dir === 'left' ? 1 : -1;
+    handled = true;
+    spendGesture(env);
+  } else if (dr && dr.ended && !gestureSpent(env) && inBand(dr.startY)) {
+    // A slow drag across the band (no fling) turns on release: the e-ink
+    // path, nothing moved while the finger was down.
+    var ddx = (dr.x || 0) - (dr.startX || 0), ddy = (dr.y || 0) - (dr.startY || 0);
+    if (Math.abs(ddx) >= Math.max(72, Math.round((env.w || 600) * 0.16)) &&
+        Math.abs(ddx) > Math.abs(ddy) * 1.15) {
+      page += ddx < 0 ? 1 : -1;
+      handled = true;
+      spendGesture(env);
+    }
+  }
+  var keys = opts.keys != null ? opts.keys : m.keys, k = input.key;
+  if (keys) {
+    if (k === 'ArrowRight' || (keys === 'all' && k === 'ArrowDown')) { page += 1; handled = true; }
+    if (k === 'ArrowLeft' || (keys === 'all' && k === 'ArrowUp')) { page -= 1; handled = true; }
+  }
+  if (input.hit && input.hit === m.nextId) { page += 1; handled = true; }
+  if (input.hit && input.hit === m.prevId) { page -= 1; handled = true; }
+  page = _uiPagerWrap(page, total, wrap);
+  s[sk] = page;
+  var changed = page !== before;
+  return { page: page, totalPages: total, changed: changed,
+           repaint: changed || pressChanged, handled: handled || pressChanged };
+}
+
+// ui.pagerIndicator(env, {key, page, count, wrap, x, y, w, h, z, prevId,
+// nextId}) -> node: drawPageIndicator as tree nodes. The chevrons are canvases
+// over the whole touch half (hit prevId/nextId, default _page_prev/_page_next),
+// faded out at a clamped end; the rings are one canvas, the selected dot a
+// card that travels (spring) to its slot; more than 6 pages show "N / M".
+// Same geometry as drawPageIndicator (_pagerIndicatorGeom).
+ui.pagerIndicator = function(env, opts) {
+  opts = opts || {};
+  var total = Math.max(1, opts.count | 0), page = opts.page | 0;
+  var g = _pagerIndicatorGeom(env, page, total, opts.x, opts.y, opts.w, opts.h, { wrap: opts.wrap });
+  var z = opts.z != null ? opts.z : 30, prevId = opts.prevId || '_page_prev', nextId = opts.nextId || '_page_next';
+  var kids = [], slide = layersAnimate(env);
+  var fade = { duration: slide ? 180 : 0, ease: 'ease', enterScale: 1, exitScale: 1 };
+  // VSYNC: the legacy retained arrows (engine icon cards, a rounded black
+  // press plate, a white icon over it) and a marker card that glides; INK:
+  // drawIcon/fillCircle in canvases, as drawPageIndicator draws them there.
+  function arrow(side, visible, hr, id) {
+    var down = visible && pressing(env, hr.x, hr.y, hr.w, hr.h);
+    var ax = side === 'left' ? g.x : g.x + g.w - g.arrowW;
+    var icon = side === 'left' ? 'chevron_left' : 'chevron_right';
+    var cut = { opacity: visible ? 1 : 0, scale: 1 };
+    if (slide) return ui.zstack({ key: side }, [
+      // the touch half: an invisible layer, live only while the arrow shows
+      ui.group({ key: 'hit', x: hr.x, y: hr.y, w: hr.w, h: hr.h, z: z, hit: id,
+                 opacity: visible ? 1 : 0, transition: fade }).enter(cut),
+      ui.box({ key: 'plate', x: hr.x, y: g.activeY, w: hr.w, h: g.activeH, radius: g.activeRadius,
+               fill: '#000000', border: '#000000', z: z + 1, transition: press,
+               opacity: down ? 1 : 0 }).enter({ opacity: down ? 1 : 0, scale: 1 }),
+      ui.icon(icon, { key: 'icon', x: ax, y: g.arrowY, w: g.arrowW, h: g.arrowH, color: '#000000',
+                      z: z + 2, transition: fade, opacity: visible && !down ? 1 : 0 })
+        .enter({ opacity: visible && !down ? 1 : 0, scale: 1 }),
+      ui.icon(icon, { key: 'on', x: ax, y: g.arrowY, w: g.arrowW, h: g.arrowH, color: '#FFFFFF',
+                      fill: '#000000', border: '#000000', z: z + 3, transition: press,
+                      opacity: down ? 1 : 0 }).enter({ opacity: down ? 1 : 0, scale: 1 })
+    ]);
+    return ui.canvas({
+      key: side, x: hr.x, y: hr.y, w: hr.w, h: hr.h, z: z, hit: id,
+      opacity: visible ? 1 : 0, transition: _UI_CUT,
+      deps: [side, down, hr.x, hr.y, hr.w, hr.h, ax, g.arrowY, g.arrowW, g.arrowH, g.activeY, g.activeH],
+      draw: function(c) {
+        c.setColor('#000000');
+        if (down) {
+          c.fillRoundRect(0, g.activeY - hr.y, hr.w, g.activeH, g.activeRadius);
+          c.setColor('#FFFFFF');
+        }
+        drawIcon(c, icon, ax - hr.x, g.arrowY - hr.y, g.arrowW, g.arrowH);
+      }
+    }).enter(cut);
+  }
+  var press = { duration: slide ? 70 : 0, ease: 'ease', enterScale: 1, exitScale: 1 };
+  kids.push(arrow('left', g.hasPrev, g.prevHit, prevId));
+  kids.push(arrow('right', g.hasNext, g.nextHit, nextId));
+  if (total <= 6) {
+    var pad = 2, rx = g.dotsX - pad, ry = g.midY - g.dotR - pad;
+    kids.push(ui.canvas({
+      key: 'dots', x: rx, y: ry, w: g.dotsW + pad * 2 + 1, h: g.dotR * 2 + pad * 2 + 1, z: z,
+      deps: [total, g.dotR, g.dotGap, g.dotsW, slide ? -1 : page], transition: _UI_CUT,
+      draw: function(c) {
+        c.setColor('#000000');
+        for (var p = 0; p < total; p++) {
+          var dcx = g.dotsX + p * (g.dotR * 2 + g.dotGap) + g.dotR - rx;
+          if (p === page && !slide) c.fillCircle(dcx, g.midY - ry, g.dotR);
+          else c.drawCircle(dcx, g.midY - ry, g.dotR);
+        }
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+    if (slide) kids.push(ui.box({
+      key: 'mark', x: g.activeCx - g.dotR, y: g.midY - g.dotR, w: g.dotR * 2, h: g.dotR * 2,
+      radius: g.dotR, fill: '#000000', border: '#000000', z: z + 1,
+      transition: { duration: 260, ease: 'spring', enterScale: 1, exitScale: 1 }
+    }).enter({ opacity: 1, scale: 1 }));
+  } else {
+    var label = (page + 1) + ' / ' + total;
+    var lm = uiMeasureText(env, label, FONT.small);
+    var lw = Math.ceil(lm.width) + 4, lh = Math.ceil(lm.height) + 2;
+    var lx = g.centerCx - Math.floor(lm.width / 2), ly = g.midY - Math.floor(lm.height / 2);
+    kids.push(ui.canvas({
+      key: 'count', x: lx - 2, y: ly - 1, w: lw, h: lh, z: z, deps: [label, lw, lh], transition: _UI_CUT,
+      draw: function(c) {
+        c.clear('#FFFFFF');
+        c.setColor('#000000');
+        c.setFont(FONT.small);
+        c.fillText(label, 2, 1);
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+  }
+  var node = ui.zstack({ key: opts.key || 'ind' }, kids);
+  node._geom = { prevId: prevId, nextId: nextId,
+                 prevHit: g.hasPrev ? g.prevHit : null, nextHit: g.hasNext ? g.nextHit : null };
+  return node;
+};
+
+// ---- ui.header --------------------------------------------------------------
+// ui.header(env, title, opts) -> node: drawHeader as one retained card, same
+// pixels and the same hit ids ('back_btn', each action's id) as layer hits.
+// opts: drawHeader's (actions/action, subtitle, tabs) plus key (default
+// 'hdr'), z (default 20) and bg (default '#FFFFFF'; null = transparent). The
+// texture repaints when the title/actions change or a press lands on Back or
+// an action. Embedded: nothing (drawHeader draws nothing there either).
+// uiHeaderSlots(env, title, opts) gives the same rects for layout code.
+ui.header = function(env, title, opts) {
+  opts = opts || {};
+  var key = opts.key || 'hdr';
+  if (isEmbedded(env)) return ui.zstack({ key: key }, []);
+  setAppTask(env, title);
+  var dopts = {}, k;
+  for (k in opts) if (k !== 'key' && k !== 'z' && k !== 'bg') dopts[k] = opts[k];
+  var sl = uiHeaderSlots(env, title, dopts), W = env.w;
+  var h = Math.max(sl.top, sl.back.y + sl.back.h);
+  var acts = ((dopts.actions) || (dopts.action ? [dopts.action] : [])).map(function(a) {
+    return a ? [a.id || '', a.label || '', a.icon || '', !!a.filled, !!a.reserveOnly] : null;
+  });
+  var tabs = dopts.tabs ? [dopts.tabs.items, dopts.tabs.selected, dopts.tabs.size || 0] : null;
+  var bg = opts.bg === undefined ? '#FFFFFF' : opts.bg;
+  return ui.zstack({ key: key }, [ui.canvas({
+    key: 'bar', x: 0, y: 0, w: W, h: h, z: opts.z == null ? 20 : opts.z, origin: 'widget', zones: true,
+    deps: [W, h, String(title == null ? '' : title), dopts.subtitle || '', acts, tabs, !!dopts.titleReserveOnly, bg],
+    transition: _UI_CUT,
+    draw: function(c) {
+      if (bg) { c.setColor(bg); c.fillRect(0, 0, W, h); }
+      c.setColor('#000000');
+      drawHeader(c, env, title, dopts);
+    }
+  }).enter({ opacity: 1, scale: 1 })]);
+};
+
+// ---- uiPaintTree --------------------------------------------------------------
+// uiPaintTree(ctx, env, root): draw a ui tree straight into the frame, for a
+// host or a path with no layer engine (or an embedded widget): nodes in z
+// order (ties in tree order), canvases through save/translate/clip (origin
+// 'widget' ones untranslated), fills, rules, text, icons; every hit id a
+// plain zone (a canvas's own hit before its draw, so the zones it registers
+// win, as their layers would). ui.widget children are rendered last, and
+// function actions still reach ui.dispatch. -> the laid-out items.
+function uiPaintTree(ctx, env, root) {
+  if (!root) return [];
+  var flat = { _ordinal: 0 };
+  _layoutUiNode(root, { x: 0, y: 0, w: env.w, h: env.h }, 'root', flat);
+  var widgets = flat._widgets || [];
+  _uiPublishPagers(env, flat._pagers);
+  delete flat._ordinal; delete flat._widgets; delete flat._pagers;
+  var items = [], n = 0, key;
+  for (key in flat) items.push({ it: flat[key], i: n++ });
+  items.sort(function(a, b) { return ((a.it.opts.z || 0) - (b.it.opts.z || 0)) || (a.i - b.i); });
+  var owner = _uiOwner(env), bucket = {};
+  function solid(c) { return c && !(c.length === 9 && c.slice(7) === '00'); }
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i].it, o = it.opts, t = it.type;
+    if (o.opacity != null && o.opacity <= 0.02) continue;
+    var hit = o.hit || (o.on && typeof o.on.tap === 'string' ? o.on.tap : '');
+    if (!hit && o.on && (typeof o.on.tap === 'function' || typeof o.on.swipe === 'function')) {
+      hit = '_ui:' + it.key; bucket[hit] = o.on;
+    }
+    if (hit) env.hitZone(it.x, it.y, it.w, it.h, hit);
+    if (t === 'canvas') {
+      if (typeof o.draw !== 'function') continue;
+      ctx.save();
+      if (o.origin === 'widget') ctx.clip(it.x, it.y, it.w, it.h);
+      else { ctx.translate(it.x, it.y); ctx.clip(0, 0, it.w, it.h); }
+      o.draw(ctx, env, it);
+      ctx.unclip();
+      ctx.restore();
+      continue;
+    }
+    if (t === 'group' || t === 'zone') continue;
+    var fill = o.fill || (t === 'rule' ? '#111111' : null);
+    if (solid(fill)) {
+      ctx.setColor(fill);
+      if (o.radius) ctx.fillRoundRect(it.x, it.y, it.w, it.h, o.radius);
+      else ctx.fillRect(it.x, it.y, it.w, it.h);
+    }
+    if (solid(o.border) && o.border !== fill) { ctx.setColor(o.border); ctx.strokeRect(it.x, it.y, it.w, it.h); }
+    var label = t === 'text' ? o.text : t === 'checkbox' ? (o.checked ? '✓' : '') : '';
+    if (label) {
+      ctx.setColor(o.color || '#111111');
+      ctx.setFont(o.fontSize || FONT.body);
+      var m = ctx.measureText(label);
+      ctx.fillText(label, it.x + Math.floor((it.w - m.width) / 2), it.y + Math.floor((it.h - m.height) / 2));
+    }
+    if (t === 'icon' && o.name) { ctx.setColor(o.color || '#111111'); drawIcon(ctx, o.name, it.x, it.y, it.w, it.h); }
+  }
+  ctx.setColor('#000000');
+  _uiActions[owner] = bucket;
+  for (var wi = 0; wi < widgets.length; wi++) {
+    var wn = widgets[wi], wo = wn.opts, r = { x: wn.x, y: wn.y, w: wn.w, h: wn.h };
+    if (wo.params) r.params = wo.params;
+    if (wo.embedded !== false) r.embedded = true;
+    if (wo.focus) r.focus = true;
+    env.render(wo.spec, r);
+  }
+  return items.map(function(e) { return e.it; });
 }
 
 // Responsive size tokens:
@@ -1403,15 +1908,140 @@ function uiHeaderHeight(env, opts) {
   return y + GAP + uiPx(env, 2) + RULE + GAP * 2;
 }
 
+// A text measurer for code that has no ctx in hand: layout(), which runs
+// before render. M.font(size, face) then M.measure(text); M.ctx is a
+// ctx-shaped object for helpers that take one (truncateText). Measures with
+// the widget's own ctx (env._ctx, save/restore around every call, so render
+// starts from the state it expects); without one it estimates, wide enough
+// that a reserved slot is never short.
+function _uiMeasurer(env, ctx) {
+  var c = ctx || (env && env._ctx) || null, size = FONT.body, face;
+  var M = {
+    font: function(s, f) { size = s; face = f; if (ctx) ctx.setFont(s, f); },
+    measure: function(text) {
+      text = String(text == null ? '' : text);
+      if (ctx) return ctx.measureText(text);
+      if (c && c.measureText) {
+        c.save(); c.setFont(size, face);
+        var m = c.measureText(text);
+        c.restore();
+        return m;
+      }
+      return { width: Math.ceil(text.length * size * 0.62), height: Math.round(size * 1.25),
+               ascent: size, descent: Math.round(size * 0.25) };
+    }
+  };
+  M.ctx = { measureText: M.measure };
+  return M;
+}
+
+// uiMeasureText(env, text, size, font) -> {width, height, ascent, descent}:
+// ctx.measureText for layout(). See _uiMeasurer.
+function uiMeasureText(env, text, size, font) {
+  var M = _uiMeasurer(env);
+  M.font(size == null ? FONT.body : size, font);
+  return M.measure(text);
+}
+
+// drawHeader's geometry, shared by drawHeader (which draws it), uiHeaderSlots
+// and ui.header (which lay it out without a ctx). M from _uiMeasurer. Every
+// number here is the one drawHeader has always drawn at.
+function _uiHeaderGeom(env, title, opts, M) {
+  var W = env.w;
+  var g = { W: W, rowY: uiHeaderTopInset(env) + PAD - 4, rowH: FONT.back + 14 };
+  _updateBackZone(env);
+  g.back = { x: _backZone.x, y: _backZone.y, w: _backZone.w, h: _backZone.h };
+  M.font(FONT.back);
+  var backTm = M.measure('Back');
+  g.iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
+  g.backTextX = PAD + g.iconSz + Math.floor(GAP / 2);
+  g.backTextY = g.rowY + Math.floor((g.rowH - backTm.height) / 2);
+  g.backIconY = g.rowY + Math.floor((g.rowH - g.iconSz) / 2);
+  g.backRight = g.backTextX + backTm.width;
+
+  // Right-side actions, right to left, inside the header band.
+  var actions = (opts && opts.actions) || (opts && opts.action ? [opts.action] : null);
+  var actionsLeft = W - PAD;
+  g.hasActions = !!actions;
+  g.actions = [];
+  if (actions) {
+    var ah = g.rowH, ay = g.rowY, apadx = 12, ar = W - PAD;
+    for (var ai = 0; ai < actions.length; ai++) {
+      var act = actions[ai];
+      if (!act) continue;
+      M.font(FONT.back);
+      var am = null, aw;
+      if (act.icon) aw = ah;
+      else { am = M.measure(act.label); aw = Math.ceil(am.width) + apadx * 2; }
+      var ax = ar - aw;
+      g.actions.push({ act: act, id: act.id || null, x: ax, y: ay, w: aw, h: ah,
+                       textX: ax + apadx, textY: am ? ay + Math.floor((ah - am.height) / 2) : ay });
+      ar = ax - GAP;
+      actionsLeft = ax;
+    }
+  }
+  g.actionsLeft = actionsLeft;
+
+  if (opts && opts.tabs) {
+    var tyo = uiPx(env, 4), tx0 = g.backRight + GAP * 3;
+    g.tabs = { x: tx0, y: g.rowY - tyo, w: actionsLeft - (actions ? GAP : 0) - tx0, h: g.rowH + tyo * 2 };
+    title = null;
+  }
+
+  // Title: centered across the full width, or within the free band between
+  // Back and the actions (truncated) when they would collide.
+  M.font(FONT.title, 'bold');
+  if (title == null) title = '';
+  title = String(title);
+  var ttm = M.measure(title);
+  var titleY = g.rowY + Math.floor((g.rowH - ttm.height) / 2);
+  var fullTx = Math.floor((W - ttm.width) / 2);
+  var bandL = g.backRight + GAP, bandR = actionsLeft - GAP, bandW = bandR - bandL;
+  var titleText = title, titleX = fullTx;
+  if (actions || fullTx < bandL || fullTx + ttm.width > bandR) {
+    var fitted = truncateText(M.ctx, title, bandW);
+    var ftm = M.measure(fitted);
+    var tx = bandL + Math.floor((bandW - ftm.width) / 2);
+    if (tx < bandL) tx = bandL;
+    titleText = fitted;
+    titleX = tx;
+  }
+  var titleMetric = M.measure(titleText);
+  g.title = { x: titleX, y: titleY, w: titleMetric.width, h: titleMetric.height, text: titleText };
+  var y = g.rowY + g.rowH;
+  if (opts && opts.subtitle) {
+    M.font(FONT.small);
+    var subt = truncateText(M.ctx, opts.subtitle, W - PAD * 2);
+    var subm = M.measure(subt);
+    g.subtitle = { x: Math.floor((W - subm.width) / 2), y: y, w: subm.width, h: subm.height, text: subt };
+    y += FONT.small + 2;
+  }
+  y += GAP + uiPx(env, 2);
+  g.ruleY = y;
+  g.top = y + RULE + GAP * 2;
+  return g;
+}
+
+// uiHeaderSlots(env, title, opts) -> where drawHeader puts everything, for
+// layout code: {back, title, actions:[{id,x,y,w,h}], subtitle, rule, top}.
+// back is the 'back_btn' zone; top is what drawHeader returns. Embedded: no
+// header, top = PAD.
+function uiHeaderSlots(env, title, opts) {
+  if (isEmbedded(env)) return { back: null, title: null, actions: [], subtitle: null, rule: null, top: PAD };
+  var g = _uiHeaderGeom(env, title, opts, _uiMeasurer(env));
+  return {
+    back: g.back, title: g.title, subtitle: g.subtitle || null, tabs: g.tabs || null,
+    actions: g.actions.map(function(a) { return { id: a.id, x: a.x, y: a.y, w: a.w, h: a.h }; }),
+    rule: { x: PAD, y: g.ruleY, w: g.W - PAD * 2, h: RULE }, row: { y: g.rowY, h: g.rowH }, top: g.top
+  };
+}
+
 function drawHeader(ctx, env, title, opts) {
   if (isEmbedded(env)) return PAD;
   // The top-of-stack full screen owns the recents card identity.
   setAppTask(env, title);
-  var W = env.w;
-  var rowY = uiHeaderTopInset(env) + PAD - 4;
-  var rowH = FONT.back + 14;
-  _updateBackZone(env);
-  var bz = _backZone;
+  var g = _uiHeaderGeom(env, title, opts, _uiMeasurer(env, ctx));
+  var bz = g.back;
   // Register the back chevron as a REAL zone, not just a rect backPressed()
   // hit-tests in JS. The runtime pops the nav stack for any unclaimed Back, and
   // it can only recognise one by id — a geometric-only back button is invisible
@@ -1421,57 +2051,34 @@ function drawHeader(ctx, env, title, opts) {
   // Back button
   ctx.setColor('#000000');
   ctx.setFont(FONT.back);
-  var backTm = ctx.measureText('Back');
-  var iconSz = uiIconSize(env, FONT.back, { min: FONT.back, max: Math.round(FONT.back * 1.8) });
-  var backTextY = rowY + Math.floor((rowH - backTm.height) / 2);
-  var backIconY = rowY + Math.floor((rowH - iconSz) / 2);
   var backIsPressed = pressing(env, bz.x, bz.y, bz.w, bz.h);
   if (backIsPressed) {
     ctx.fillRect(bz.x, bz.y, bz.w, bz.h);
     ctx.setColor('#FFFFFF');
   }
-  drawIcon(ctx, 'back', PAD, backIconY, iconSz, iconSz);
-  ctx.fillText('Back', PAD + iconSz + Math.floor(GAP / 2), backTextY);
+  drawIcon(ctx, 'back', PAD, g.backIconY, g.iconSz, g.iconSz);
+  ctx.fillText('Back', g.backTextX, g.backTextY);
   if (backIsPressed) ctx.setColor('#000000');
-  var backRight = PAD + iconSz + Math.floor(GAP / 2) + backTm.width;
 
-  // Optional right-side action buttons, laid out right-to-left and kept within
-  // the header band so they clear the rule below.
-  var actions = (opts && opts.actions) || (opts && opts.action ? [opts.action] : null);
-  var actionsLeft = W - PAD;   // left edge of the leftmost action (for title fit)
-  if (actions) {
-    var ah = rowH, ay = rowY, apadx = 12, ar = W - PAD;
-    for (var ai = 0; ai < actions.length; ai++) {
-      var act = actions[ai];
-      if (!act) continue;
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.back);
-      // act.icon renders a square vector-icon button (e.g. 'menu'); otherwise
-      // act.label renders a text button.
-      var am, aw;
-      if (act.icon) {
-        aw = ah;
-      } else {
-        am = ctx.measureText(act.label);
-        aw = Math.ceil(am.width) + apadx * 2;
-      }
-      var ax = ar - aw;
-      var ap = pressing(env, ax, ay, aw, ah);
-      var afill = act.filled ? !ap : ap;
-      // Header actions are borderless by default — like Back, just text/icon
-      // with fill-on-press feedback. Pass {filled:true} for a solid button.
-      // reserveOnly keeps the exact layout + hit zone while a retained layer
-      // supplies animated pixels (used by PRESENT Lab's changing page action).
-      if (!act.reserveOnly) {
-        if (afill) { ctx.fillRect(ax, ay, aw, ah); ctx.setColor('#FFFFFF'); }
-        if (act.icon) drawIcon(ctx, act.icon, ax, ay, aw, ah);
-        else ctx.fillText(act.label, ax + apadx, ay + Math.floor((ah - am.height) / 2));
-        if (afill) ctx.setColor('#000000');
-      }
-      if (act.id) env.hitZone(ax, ay, aw, ah, act.id);
-      ar = ax - GAP;
-      actionsLeft = ax;
+  // Optional right-side action buttons. act.icon renders a square vector-icon
+  // button (e.g. 'menu'); otherwise act.label renders a text button.
+  for (var ai = 0; ai < g.actions.length; ai++) {
+    var a = g.actions[ai], act = a.act;
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.back);
+    var ap = pressing(env, a.x, a.y, a.w, a.h);
+    var afill = act.filled ? !ap : ap;
+    // Header actions are borderless by default — like Back, just text/icon
+    // with fill-on-press feedback. Pass {filled:true} for a solid button.
+    // reserveOnly keeps the exact layout + hit zone while a retained layer
+    // supplies animated pixels (used by PRESENT Lab's changing page action).
+    if (!act.reserveOnly) {
+      if (afill) { ctx.fillRect(a.x, a.y, a.w, a.h); ctx.setColor('#FFFFFF'); }
+      if (act.icon) drawIcon(ctx, act.icon, a.x, a.y, a.w, a.h);
+      else ctx.fillText(act.label, a.textX, a.textY);
+      if (afill) ctx.setColor('#000000');
     }
+    if (act.id) env.hitZone(a.x, a.y, a.w, a.h, act.id);
   }
 
   // opts.tabs puts joined keys in the header row instead of a title (round 4:
@@ -1479,11 +2086,9 @@ function drawHeader(ctx, env, title, opts) {
   // span the band from a little right of Back to the right margin (or the
   // leftmost action), slightly taller than the Back row.
   if (opts && opts.tabs) {
-    var tb = opts.tabs, tx0 = backRight + GAP * 3;
-    var tyo = uiPx(env, 4);
-    drawSegmented(ctx, env, tb.items, tx0, rowY - tyo, actionsLeft - (actions ? GAP : 0) - tx0, rowH + tyo * 2,
+    var tb = opts.tabs;
+    drawSegmented(ctx, env, tb.items, g.tabs.x, g.tabs.y, g.tabs.w, g.tabs.h,
                   tb.selected, tb.ids || tb.idPrefix || 'tab_', { size: tb.size });
-    title = null;
   }
 
   // Title. With no chrome on the right, center across the full width (classic
@@ -1492,53 +2097,29 @@ function drawHeader(ctx, env, title, opts) {
   // title stays balanced and never overlaps the buttons.
   ctx.setColor('#000000');
   ctx.setFont(FONT.title, 'bold');
-  if (title == null) title = '';
-  var ttm = ctx.measureText(title);
-  var titleY = rowY + Math.floor((rowH - ttm.height) / 2);
-  var fullTx = Math.floor((W - ttm.width) / 2);
-  var bandL = backRight + GAP, bandR = actionsLeft - GAP, bandW = bandR - bandL;
-  var titleText = title, titleX = fullTx;
-  if (actions || fullTx < bandL || fullTx + ttm.width > bandR) {
-    var fitted = truncateText(ctx, title, bandW);
-    var ftm = ctx.measureText(fitted);
-    var tx = bandL + Math.floor((bandW - ftm.width) / 2);
-    if (tx < bandL) tx = bandL;
-    titleText = fitted;
-    titleX = tx;
-  }
-  var titleMetric = ctx.measureText(titleText);
   // A retained-chrome user may reserve these exact pixels and draw the title
   // as a layer. Exposing the resolved slot avoids duplicating Back/action
   // measurements in the caller when a changing action recenters the title.
   if (opts && opts.titleSlot) {
-    opts.titleSlot.x = titleX;
-    opts.titleSlot.y = titleY;
-    opts.titleSlot.w = titleMetric.width;
-    opts.titleSlot.h = titleMetric.height;
-    opts.titleSlot.text = titleText;
+    opts.titleSlot.x = g.title.x;
+    opts.titleSlot.y = g.title.y;
+    opts.titleSlot.w = g.title.w;
+    opts.titleSlot.h = g.title.h;
+    opts.titleSlot.text = g.title.text;
   }
-  if (!(opts && opts.titleReserveOnly)) ctx.fillText(titleText, titleX, titleY);
-  var y = rowY + rowH;
+  if (!(opts && opts.titleReserveOnly)) ctx.fillText(g.title.text, g.title.x, g.title.y);
 
   // Optional subtitle: a small centered line under the title, kept inside the
   // header band (above the rule) so it costs no extra row below it.
-  if (opts && opts.subtitle) {
+  if (g.subtitle) {
     ctx.setColor('#000000');
     ctx.setFont(FONT.small);
-    // Keep it inside the header band: truncate to the usable width so a long
-    // subtitle can't overflow the screen edges.
-    var subt = truncateText(ctx, opts.subtitle, W - PAD * 2);
-    var subm = ctx.measureText(subt);
-    ctx.fillText(subt, Math.floor((W - subm.width) / 2), y);
-    y += FONT.small + 2;
+    ctx.fillText(g.subtitle.text, g.subtitle.x, g.subtitle.y);
   }
-  y += GAP + uiPx(env, 2);
 
   // One rule (round 4: never two), then two GAPs of air before the body.
-  ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-  y += RULE + GAP * 2;
-
-  return y;
+  ctx.fillRect(PAD, g.ruleY, g.W - PAD * 2, RULE);
+  return g.top;
 }
 
 // backPressed: true if user tapped the header Back zone OR pressed Escape
@@ -3175,9 +3756,12 @@ function pageList(ctx, env, opts) {
 
 // ── drawPageIndicator: < ○ ● ○ > with tappable left/right halves ──
 // env is optional — if provided, registers hitZones for prev/next
-function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
-  if (total <= 1) return;
-
+// The indicator's geometry, shared by drawPageIndicator and
+// ui.pagerIndicator. Layout and interaction use different bounds at the
+// physical footer: the glyphs stay inside the rounded-corner safe area, while
+// each target keeps the familiar full-screen half and extends to the bottom
+// edge.
+function _pagerIndicatorGeom(env, page, total, x, y, w, h, opts) {
   var footerDocked = !!(env && env.h && env.w &&
                         y + h >= env.h - uiFooterBottomPad(env));
   if (footerDocked) {
@@ -3186,26 +3770,54 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
     w = env.w - safeX * 2;
     y = env.h - uiFooterBottomPad(env) - h;
   }
-
-  var halfW = Math.floor(w / 2);
-  // Layout and interaction use different bounds at the physical footer. The
-  // glyphs stay inside the rounded-corner safe area, while each target keeps
-  // the familiar full-screen half and extends to the bottom edge.
-  var hitX = footerDocked ? 0 : x;
-  var hitW = footerDocked ? env.w : w;
-  var hitHalfW = Math.floor(hitW / 2);
+  var g = { x: x, y: y, w: w, h: h, footerDocked: footerDocked };
+  g.hitX = footerDocked ? 0 : x;
+  g.hitW = footerDocked ? env.w : w;
+  g.hitHalfW = Math.floor(g.hitW / 2);
   var hitLift = footerDocked
     ? uiSize(24, env, { min: 20, max: 36, gain: 0.7 }) : 0;
-  var hitY = Math.max(0, y - hitLift);
-  var hitH = footerDocked ? env.h - hitY : h;
-  var retainedArrows = layersAnimate(env);
+  g.hitY = Math.max(0, y - hitLift);
+  g.hitH = footerDocked ? env.h - g.hitY : h;
   // A wrapping pager has no ends. Hiding the arrows at page 0 and the last
   // page then tells the user "you cannot go that way" while a swipe in the
   // same direction wraps happily -- the chrome and the input disagreed.
   // Callers that clamp (the default) keep the hide-at-the-ends look.
-  var wraps = !!(opts && opts.wrap);
-  var hasPrev = wraps || page > 0;
-  var hasNext = wraps || page < total - 1;
+  g.wraps = !!(opts && opts.wrap);
+  g.hasPrev = g.wraps || page > 0;
+  g.hasNext = g.wraps || page < total - 1;
+  g.prevHit = { x: g.hitX, y: g.hitY, w: g.hitHalfW, h: g.hitH };
+  g.nextHit = { x: g.hitX + g.hitHalfW, y: g.hitY, w: g.hitW - g.hitHalfW, h: g.hitH };
+  var insetY = Math.max(4, Math.floor(h * 0.08));
+  var innerY = y + insetY;
+  var innerH = Math.max(28, h - insetY * 2);
+  g.arrowW = uiIconSize(env, 44, { min: 36, max: 56, gain: 0.6 });
+  g.centerW = w - g.arrowW * 2;
+  g.midY = innerY + Math.floor(innerH / 2);
+  g.arrowH = Math.min(innerH, g.arrowW);
+  g.arrowY = g.midY - Math.floor(g.arrowH / 2);
+  g.activeH = footerDocked
+    ? uiPagerHeight(env, { base: 72, min: 72, max: 96 }) : innerH;
+  g.activeY = g.midY - Math.floor(g.activeH / 2);
+  g.activeRadius = uiSize(10, env, { min: 10, max: 18, gain: 0.7 });
+  g.centerCx = x + g.arrowW + Math.floor(g.centerW / 2);
+  if (total <= 6) {
+    g.dotR = uiIconSize(env, 7, { min: 6, max: 10, gain: 0.8 });
+    g.dotGap = uiIconSize(env, 10, { min: 8, max: 14, gain: 0.8 });
+    g.dotsW = total * g.dotR * 2 + (total - 1) * g.dotGap;
+    g.dotsX = g.centerCx - Math.floor(g.dotsW / 2);
+    g.activeCx = g.dotsX + page * (g.dotR * 2 + g.dotGap) + g.dotR;
+  }
+  return g;
+}
+
+function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
+  if (total <= 1) return;
+
+  var g = _pagerIndicatorGeom(env, page, total, x, y, w, h, opts);
+  x = g.x; y = g.y; w = g.w;
+  var hitX = g.hitX, hitW = g.hitW, hitHalfW = g.hitHalfW, hitY = g.hitY, hitH = g.hitH;
+  var retainedArrows = layersAnimate(env);
+  var wraps = g.wraps, hasPrev = g.hasPrev, hasNext = g.hasNext;
   // Use the live DOWN state, not input.pressed. The latter names the gesture
   // owner and can survive into the UP repaint that changes pages, baking an
   // inverted half-pager into the base under native-only settle frames.
@@ -3214,18 +3826,8 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
   var nextPressed = !!(env && hasNext &&
                        pressing(env, hitX + hitHalfW, hitY,
                                 hitW - hitHalfW, hitH));
-  var insetY = Math.max(4, Math.floor(h * 0.08));
-  var innerY = y + insetY;
-  var innerH = Math.max(28, h - insetY * 2);
-
-  var arrowW = uiIconSize(env, 44, { min: 36, max: 56, gain: 0.6 });
-  var centerW = w - arrowW * 2;
-  var midY = innerY + Math.floor(innerH / 2);
-  var arrowH = Math.min(innerH, arrowW);
-  var arrowY = midY - Math.floor(arrowH / 2);
-  var activeH = footerDocked
-    ? uiPagerHeight(env, { base: 72, min: 72, max: 96 }) : innerH;
-  var activeY = midY - Math.floor(activeH / 2);
+  var arrowW = g.arrowW, midY = g.midY, arrowH = g.arrowH, arrowY = g.arrowY;
+  var activeH = g.activeH, activeY = g.activeY;
 
   function retainedArrow(side, visible, pressed, arrowX,
                          activeX, activeW, fromVisible) {
@@ -3328,14 +3930,10 @@ function drawPageIndicator(ctx, env, page, total, x, y, w, h, opts) {
   }
 
   // Center: dots (≤6) or "N / M" text (>6)
-  var centerCx = x + arrowW + Math.floor(centerW / 2);
+  var centerCx = g.centerCx;
 
   if (total <= 6) {
-    var dotR = uiIconSize(env, 7, { min: 6, max: 10, gain: 0.8 });
-    var dotGap = uiIconSize(env, 10, { min: 8, max: 14, gain: 0.8 });
-    var dotsW = total * dotR * 2 + (total - 1) * dotGap;
-    var dx = centerCx - Math.floor(dotsW / 2);
-    var activeCx = dx + page * (dotR * 2 + dotGap) + dotR;
+    var dotR = g.dotR, dotGap = g.dotGap, dx = g.dotsX, activeCx = g.activeCx;
     var animateMarker = layersAnimate(env);
     for (var p = 0; p < total; p++) {
       var px = dx + p * (dotR * 2 + dotGap);

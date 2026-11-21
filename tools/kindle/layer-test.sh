@@ -177,6 +177,17 @@ check "BERRRY_NAV_SLIDE=0: a cut"             "1"     "$(navr navc)"
 check "INK push: one refresh"                 "1"     "$(navr navi)"
 check "INK push: lands on the new screen"     "same"  "$(same navi pg0i)"
 
+# -- freeTexture: free, reuse, a card still bound, 20K paint/free cycles -------
+(W=../../../../tools/kindle/layer-freetexture.js ; run ft -)
+check "freeTexture: advertised"                "True"  "$(field ft "s['r']['api']")"
+check "freeTexture: bound, then freed"         "True"  "$(field ft "s['r']['bound'] && s['r']['free']")"
+check "freeTexture: twice is refused"          "False" "$(field ft "s['r']['freeTwice']")"
+check "freeTexture: dead id binds/uploads nothing" "False" "$(field ft "s['r']['useDead'] || s['r']['uploadDead']")"
+check "freeTexture: slot reused, new id"       "True"  "$(field ft "s['r']['reuse']")"
+check "freeTexture: 20K cycles, no cap"        "True"  "$(field ft "s['r']['cycles']")"
+check "freeTexture: no ids or textures leak"   "0 0"   "$(field ft "s['r']['ids']+' '+s['r']['textures']")"
+check "freeTexture: card still bound shows it" "0"     "$(pixel ft 100 100)"
+
 # -- geometry: Kindle panel size -------------------------------------------------
 (export LW=1236 LH=1648 ; run big -)
 check "1236x1648: three layers"           "3"     "$(field big "s['stats']['count']")"

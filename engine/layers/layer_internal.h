@@ -189,10 +189,19 @@ struct LayerEngine {
     int* field_anim_index;
     int field_anim_count;
     LayerTexture* textures;
+    /* Texture ids: slot index + 1 + generation * LAYER_MAX_LAYERS. A freed
+     * slot (layer_engine_free_texture) goes on texture_free and comes back
+     * with the next generation, so a stale id never names the new texture.
+     * texture_handle_count is the high-water mark of slots ever used. */
     LayerTexture** texture_handles;
     int texture_handle_count;
+    int* texture_free;
+    int texture_free_count;
+    uint16_t* texture_gen;
+    int texture_live;          /* handles currently bound to a texture */
     unsigned int* gpu_delete_queue;
     int gpu_delete_count;
+    int gpu_delete_cap;
     AppGLBuffer* gl_buffers;
     AppGLProgram* gl_programs;
     AppGLSurface* gl_surfaces;
@@ -361,6 +370,24 @@ struct LayerEngine {
     int gl_frame_ran;        /* app GL drew this frame: GL-surface layers changed */
     uint32_t swipe_damage_sig;
     int swipe_damage_box[4];
+    /* Software compositor scratch (layer_cpu.c): per-column / per-row texel
+     * maps for separable layers, and a switch back to the per-pixel path
+     * (layer_engine_set_cpu_fast_path, for A/B and the pixel-identity test). */
+    int* axis_cols;
+    int* axis_rows;
+    int axis_cap;
+    int cpu_general_only;
+    /* The last frame the software compositor produced (same size as base),
+     * valid once a full frame has been composed. A JS render whose base only
+     * changed in a rect restores everything outside the damage from here
+     * instead of re-blending every card (layer_engine_capture_and_composite). */
+    uint32_t* front;
+    int front_valid;
+    /* BERRRY_LAYER_VERIFY=1: after every software frame, redraw it in full on
+     * the per-pixel path and count frames that differ (a test hook). */
+    int cpu_verify;
+    int cpu_verify_frames;
+    int cpu_verify_mismatches;
 };
 
 #define SOA(array, field, slot) ((array)[(size_t)(field) * LAYER_MAX_LAYERS + (slot)])
@@ -390,6 +417,8 @@ void advance_swipe(LayerEngine* e, int64_t now_ms);
 
 /* layer_model.c: the next LayerTexture.serial. */
 uint32_t layer_texture_serial(void);
+/* layer_model.c: the texture a JS-visible id names, or NULL (freed, stale). */
+LayerTexture* layer_texture_by_id(const LayerEngine* e, int id);
 
 /* layer_cpu.c */
 int cpu_capture_swipe_snapshot(LayerEngine* e);

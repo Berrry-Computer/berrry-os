@@ -82,7 +82,14 @@ env.layers.grid(prefix,n,spec)    bulk identical-card allocation in one crossing
 env.layers.configure(key,spec)    parent, anchor, planar mat4 and clip
 env.layers.texture/useTexture     retained RGBA texture handles
 env.layers.paint(w,h,draw[,id])   one-shot ctx paint into a retained texture;
-                                  an existing handle is updated in place
+                                  an existing handle is updated in place (a
+                                  freed id paints a new texture: keep the
+                                  returned id)
+env.layers.freeTexture(id)        free a texture()/paint() id: dead at once,
+                                  its slot reused under a new id (generation),
+                                  pixels + GL texture go when no card shows it
+                                  (a bound card keeps it until rebound);
+                                  stats().textures/.textureIds count them
 env.layers.upload(textureId)      hand a painted texture to the GPU on the next
                                   frame instead of on the frame that first
                                   draws it -- prewarming a page it is not on

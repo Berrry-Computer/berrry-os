@@ -123,6 +123,10 @@ static LayerEngine *layers_get(Runner *r) {
     layer_engine_set_cadence(r->layers, berrry_layers_cadence(r));
     const char *ev = getenv("BERRRY_LAYER_DAMAGE");
     if (ev && !strcmp(ev, "0")) layer_engine_set_damage_tracking(r->layers, 0);
+    ev = getenv("BERRRY_LAYER_FAST");
+    if (ev && !strcmp(ev, "0")) layer_engine_set_cpu_fast_path(r->layers, 0);
+    ev = getenv("BERRRY_LAYER_VERIFY");
+    if (ev && !strcmp(ev, "1")) layer_engine_set_cpu_verify(r->layers, 1);
     r->layers_ink_ms = 100;
     ev = getenv("BERRRY_INK_FRAME_MS");
     if (ev && *ev) r->layers_ink_ms = atoi(ev) < 0 ? 0 : atoi(ev);
@@ -301,6 +305,12 @@ static uint32_t obj_color(JSContext *ctx, JSValueConst o, const char *name, cons
     } else if (JS_IsString(v)) {
         const char *s = JS_ToCString(ctx, v);
         c = paper_color(runner(ctx)->paper, color_parse(s ? s : fallback));
+        /* '#RRGGBBAA' and 'transparent' carry alpha, which color_parse drops:
+         * a card fill of '#00000000' is meant to be clear, not black. */
+        unsigned int a;
+        if (s && (!strcmp(s, "transparent") || !strcmp(s, "none"))) c = 0;
+        else if (s && s[0] == '#' && strlen(s) == 9 && sscanf(s + 7, "%02x", &a) == 1)
+            c = (c & 0x00FFFFFFu) | ((uint32_t)a << 24);
         if (s) JS_FreeCString(ctx, s);
     } else {
         c = paper_color(runner(ctx)->paper, color_parse(fallback));
@@ -762,6 +772,17 @@ LAYERS_FN(js_layers_use_texture) {
     return JS_NewBool(ctx, ok);
 }
 
+/* freeTexture(id): free a texture() / paint() id. true when the id was live.
+ * The id dies at once (paint(..., id), useTexture, upload return 0/false for
+ * it) and a later texture may reuse its slot under a different id. A card
+ * still bound to it keeps showing it until rebound; the pixels and the GL
+ * texture go when the last card lets go. GL-surface textures are refused. */
+LAYERS_FN(js_layers_free_texture) {
+    LAYERS_ENGINE();
+    if (!e || argc < 1) return JS_NewBool(ctx, 0);
+    return JS_NewBool(ctx, layer_engine_free_texture(e, (int)arg_num(ctx, argc, argv, 0, 0)));
+}
+
 /* upload(id): GPU prewarm on Android. The software and Core Animation paths
  * upload on use, so this only validates the id. */
 LAYERS_FN(js_layers_upload) {
@@ -808,7 +829,9 @@ LAYERS_FN(js_layers_paint) {
     JS_FreeValue(ctx, draw);
     layers_lock();
     e = r->layers;   /* a reload inside fn can have replaced the engine */
-    int id = !e ? 0 : prior_id
+    /* A prior id that was freed (freeTexture) paints a new texture: the
+     * caller keeps the returned id either way. */
+    int id = !e ? 0 : prior_id && layer_engine_texture_valid(e, prior_id)
            ? layer_engine_texture_update_rgba(e, prior_id, w, h, temp.pixels, (size_t)w * h * 4)
            : layer_engine_texture_rgba(e, w, h, temp.pixels, (size_t)w * h * 4);
     layers_unlock();
@@ -1249,6 +1272,9 @@ LAYERS_FN(js_layers_stats) {
     JSValue out = JS_NewObject(ctx);
     set_int(ctx, out, "count", e ? layer_engine_count(e) : 0);
     set_int(ctx, out, "capacity", layer_engine_capacity());
+    int texture_ids = 0;
+    set_int(ctx, out, "textures", e ? layer_engine_texture_count(e, &texture_ids) : 0);
+    set_int(ctx, out, "textureIds", texture_ids);
     JS_SetPropertyStr(ctx, out, "animating", JS_NewBool(ctx, e ? layer_engine_needs_frame(e) : 0));
     set_num(ctx, out, "fps", e ? layer_engine_fps(e) : 0);
     set_num(ctx, out, "p95Ms", e ? layer_engine_p95_ms(e) : 0);
@@ -1317,6 +1343,7 @@ void install_env_layers(JSContext *ctx, Runner *r, JSValue env) {
     put_fn(ctx, layers, "useTexture", js_layers_use_texture, 2);
     put_fn(ctx, layers, "paint", js_layers_paint, 4);
     put_fn(ctx, layers, "upload", js_layers_upload, 1);
+    put_fn(ctx, layers, "freeTexture", js_layers_free_texture, 1);
     put_fn(ctx, layers, "card", js_layers_card, 2);
     put_fn(ctx, layers, "grid", js_layers_grid, 3);
     put_fn(ctx, layers, "to", js_layers_to, 2);
