@@ -1,8 +1,17 @@
 // Klondike Solitaire for Berrry OS.
 // Play by tap-to-select / tap-to-place, or drag a card (or a face-up run) onto
-// a pile. On a VSYNC host with env.layers the dragged run is its own retained
-// layer that follows the finger and eases into place (or springs back); on
-// e-ink the drop lands in the one frame after release. See "Drag" below.
+// a pile.
+//
+// Retained tree: layout(env) returns an env.ui tree in which every one of the
+// 52 cards is its own keyed canvas, 'card:<suit><rank>' (a data id, never a
+// pile index). Moving a card between piles is only a new x/y on the same key:
+// the reconciler hands the move to C, which animates it on VSYNC and lands it
+// in one frame on INK. A card's texture is repainted only when its .deps change
+// (face up/down, selected, lifted, size), so a flip repaints that one card and
+// a move repaints nothing. The felt and the pile outlines are one canvas whose
+// deps are pure geometry. render() keeps only the header and the hit zones of
+// empty piles (the base the layers sit on). See "Drag" for the one imperative
+// piece.
 // Cards: {suit:0-3, rank:1-13, up:bool}
 // suit: 0=spades(black), 1=hearts(red), 2=diamonds(red), 3=clubs(black)
 
@@ -123,6 +132,7 @@ function sizeCards(env) {
   }
 }
 
+
 // Height of the tallest tableau column as it will actually be drawn -- used to
 // centre the whole game block on a panel too tall for a width-bound layout.
 function tallestPile(tableau) {
@@ -134,14 +144,12 @@ function tallestPile(tableau) {
   }
   return tallest;
 }
-var TOP_AREA_Y = 0;
-var TOP_AREA_H = 0;
 
 // --- Theme -----------------------------------------------------------------
 // E-ink (env.screen.eink, the panel the host reports) keeps the black-on-white
 // table with hatched red suits. A host that says its panel is not e-ink gets a
-// felt table, white cards and real red suits. Set once per render; the
-// drag texture is painted from the same render, so it always matches.
+// felt table, white cards and real red suits. Set once per layout(); it is in
+// every canvas's deps, so a host that changes its answer repaints them all.
 var _color = false;
 var C_FELT = '#1f6b3d', C_SLOT = '#a7d3b4', C_RED = '#c8102e',
     C_BACK = '#1d4e89', C_BACK_LINE = '#4f7fbf', C_SEL = '#ffd23f';
@@ -270,9 +278,18 @@ function drawEmptySlot(ctx, x, y, w, h, label) {
   ctx.setColor('#000000');
 }
 
+
 // --- Layout ----------------------------------------------------------------
 // Everything a drag needs to map a finger to a pile, and a pile to pixels.
-// Computed by render (the frame the user sees) and kept for onInput.
+// Computed by layout() and kept for onInput.
+
+// Bottom of the stdlib header (drawHeader's return value), known before
+// render() draws it: layout() runs first and needs it to place the felt.
+function headerBottom(env) {
+  if (isEmbedded(env)) return PAD;
+  return uiHeaderTopInset(env) + PAD - 4 + FONT.back + 14 + GAP + uiPx(env, 2) + RULE + GAP * 2;
+}
+
 function layoutFor(env, s, hdrY) {
   sizeCards(env);
   var W = env.w, H = env.h;
@@ -280,6 +297,8 @@ function layoutFor(env, s, hdrY) {
   var blockH = CARD_H_FULL + GAP + tallestPile(s.tableau);
   // Only panels far taller than they are wide (2.2:1, not the phone's 1.33:1)
   // bias the block toward the centre; on the phone it already fills the screen.
+  // When a column grows the block re-centres: every card and the pile
+  // outlines get a new y, which the reconciler animates -- nothing repaints.
   var tallPanel = H / W > 1.6;
   var topY = hdrY + 2 + (tallPanel ? Math.max(0, Math.floor((H - hdrY - footerH - blockH) * 0.35)) : 0);
   var colW = Math.floor((W - PAD * 2) / 7);
@@ -368,105 +387,81 @@ function moveRun(s, src, dst) {
   return landed;
 }
 
+// --- Card identity -----------------------------------------------------------
+// A card's key is what it IS, never where it is: 'card:HQ', 'card:S10'. The
+// reconciler matches keys across layout() runs, so the same layer (and the same
+// texture) travels from pile to pile.
+var ROOT_KEY = 'sol';
+function cardId(c) { return SUITS[c.s] + RANKS[c.r]; }
+function cardKey(c) { return 'card:' + cardId(c); }
+// The layer key the reconciler declares a direct child of the root under (its
+// tree path). Only the drag needs it: it moves those layers itself.
+function layerKey(c) { return 'root/' + ROOT_KEY + '/' + cardKey(c); }
+
 // --- Drag ------------------------------------------------------------------
 // _drag is transient (never saved):
 //   src      where the run came from (pre-move)
-//   cards    copies of the run, for the texture
+//   cards    the run, top card first
 //   grabX/Y  finger offset from the run's top-left
 //   fx/fy    the finger, last seen
-//   phase    'drag' (following the finger) | 'settle' (to() in flight)
-//   hide     the pile slice the base must leave out while the layer shows it
-//   until    wall clock when the settle has landed
-// On a VSYNC host with env.layers the run is a retained card that follows the
-// finger with no JS render; the table under it is the compositor's base,
-// untouched until the drop. On INK (or without layers) nothing is drawn while
-// the finger is down and the drop is applied in the one frame after release.
+//   lift     true on a VSYNC host with layers: the run is lifted (repainted
+//            with a heavier outline, raised in z) and follows the finger
+// The run's cards are already retained layers. On lift, layout() re-declares
+// them at the finger, on top; after that each finger move is one imperative
+// env.layers.to(..., duration 0) per card from onInput -- no layout, no JS
+// render. On release the state changes and layout() simply declares the cards
+// where the rules put them (or back home); the reconciler animates from where
+// the finger left them. On INK nothing happens while the finger is down and
+// the drop lands in the one frame after release.
 var _drag = null;
 var _L = null;
-var _tex = 0;
-var DRAG_KEY = 'sol_drag';
-var SETTLE_MS = 180, SPRING_MS = 260;
+var _springBack = false;   // the next layout's moved cards spring (a refused drop)
+var _declared = {};        // key -> {d: deps json, z} as last declared
+var _zLag = false;         // a z changed under unchanged deps (see layout)
+
+var CARD_MOVE = { duration: 240, ease: 'ease', enterScale: 1 };
+var CARD_SPRING = { duration: 320, ease: 'spring', enterScale: 1 };
+var CARD_DRAG = { duration: 0, ease: 'ease', enterScale: 1 };
 
 function solLayered(env) {
   var Ly = env.layers;
-  return !!(Ly && typeof Ly.card === 'function' && typeof Ly.to === 'function' &&
-            typeof Ly.paint === 'function' && typeof Ly.useTexture === 'function' &&
-            layersAnimate(env));
+  return !!(Ly && typeof Ly.to === 'function' && typeof Ly.paint === 'function' &&
+            env.ui && layersAnimate(env));
 }
 
-function runSize(n) {
-  var sh = _color ? 6 : 0;   // a drop shadow on color hosts; none on e-ink
-  return { w: CW + sh, h: (n - 1) * STACK_UP + CARD_H_FULL + sh, sh: sh };
-}
-
-function paintRun(c, cards, cardW, sz) {
-  if (sz.sh) {
-    c.setAlpha(0.28);
-    c.setColor('#000000');
-    c.fillRoundRect(sz.sh, sz.sh, cardW, sz.h - sz.sh, cardRadius(cardW));
-    c.setAlpha(1);
+function followFinger(env, x, y) {
+  var d = _drag, w = _L.cardW;
+  for (var i = 0; i < d.cards.length; i++) {
+    env.layers.to(layerKey(d.cards[i]), {
+      cx: x - d.grabX + w / 2, cy: y - d.grabY + i * STACK_UP + CARD_H_FULL / 2, duration: 0
+    });
   }
-  for (var i = 0; i < cards.length; i++) {
-    var last = i === cards.length - 1;
-    drawCard(c, null, cards[i], 0, i * STACK_UP, cardW, last ? CARD_H_FULL : STACK_UP, null);
-  }
-  // A lifted run reads as lifted on any panel: a heavier outline.
-  if (!sz.sh) {
-    c.setColor('#000000');
-    c.setLineWidth(3);
-    c.strokeRect(0, 0, cardW, sz.h);
-    c.setLineWidth(1);
-  }
-}
-
-function moveDragCard(env, x, y, duration, ease) {
-  var sz = runSize(_drag.cards.length);
-  var o = { cx: x + sz.w / 2, cy: y + sz.h / 2, duration: duration || 0 };
-  if (ease) o.ease = ease;
-  env.layers.to(DRAG_KEY, o);
 }
 
 // The finger let go at (x, y): drop the run where its top card is (or, if
-// that is not a legal home, where the finger is), else send it back.
-function dropRun(env, x, y, layered) {
+// that is not a legal home, where the finger is), else it goes back.
+function dropRun(env, x, y) {
   var s = env.state, d = _drag, L = _L;
   var topX = x - d.grabX, topY = y - d.grabY;
   var aim = targetAt(L, topX + L.cardW / 2, topY + CARD_H_FULL / 2);
   var landed = moveRun(s, d.src, aim) || moveRun(s, d.src, targetAt(L, x, y));
-  if (!layered || !d.painted) {   // INK, or lifted and dropped in one batch
-    _drag = null;
-    // Put back on its own pile is not a mistake worth a message.
-    var home = aim && d.src.type === 'tableau' && aim.type === 'tableau' && aim.col === d.src.col;
-    if (!landed && aim && !home) s.message = 'Invalid move';
-    return true;
-  }
-  var dest;
-  if (landed) {
-    // The layout after the move (a tall panel re-centres on the new piles).
-    var NL = layoutFor(env, s, L.hdrY);
-    dest = landed.type === 'foundation'
-      ? { x: NL.fStartX + landed.f * NL.fStep, y: NL.topY }
-      : { x: colX(NL, landed.col), y: cardY(NL, s.tableau[landed.col], landed.idx) };
-    d.hide = landed;
-  } else {
-    dest = d.home;
-    d.hide = d.src;
-  }
-  d.phase = 'settle';
-  d.until = Date.now() + (landed ? SETTLE_MS : SPRING_MS);
-  moveDragCard(env, dest.x, dest.y, landed ? SETTLE_MS : SPRING_MS, landed ? null : 'spring');
-  env.timeout((landed ? SETTLE_MS : SPRING_MS) + 40);
-  return true;
+  _drag = null;
+  _springBack = !landed;
+  // Put back on its own pile is not a mistake worth a message, and a lifted
+  // run that springs home has already said it.
+  var home = aim && d.src.type === 'tableau' && aim.type === 'tableau' && aim.col === d.src.col;
+  if (!landed && aim && !home && !d.lift) s.message = 'Invalid move';
+  // A lifted run must be re-declared even when nothing moved: it drops its
+  // lift and the cards go home. Unlifted (INK), only a landed move repaints.
+  return d.lift || !!landed || !!s.message;
 }
 
 function handleDrag(env, ev) {
   var s = env.state, dr = env.input.drag || {}, L = _L;
-  var layered = solLayered(env);
   var kind = ev.kind;
   if (kind === 'cancel') {
-    if (!_drag || _drag.phase !== 'drag') return false;
-    if (!layered) { _drag = null; return false; }
-    return dropRun(env, -9999, -9999, true);   // nowhere: springs back
+    if (!_drag) return false;
+    return dropRun(env, -9999, -9999);   // nowhere: goes home
   }
   // Hosts differ on the release: a 'dragend' event, or a 'drag' with ended.
   var ended = kind === 'dragend' || kind === 'swipe' || (kind === 'drag' && !!dr.ended);
@@ -484,30 +479,195 @@ function handleDrag(env, ev) {
     var src = sourceAt(L, s, sx, sy);
     if (!src) return false;
     var o = srcOrigin(L, s, src);
-    _drag = { src: src, cards: JSON.parse(JSON.stringify(srcCards(s, src))),
-              grabX: sx - o.x, grabY: sy - o.y, home: o, fx: x, fy: y,
-              phase: 'drag', hide: src, until: 0, painted: false };
+    _drag = { src: src, cards: srcCards(s, src).slice(),
+              grabX: sx - o.x, grabY: sy - o.y, fx: x, fy: y,
+              lift: !ended && solLayered(env) };
     s.selSrc = null;
     s.message = '';
-    if (ended) return dropRun(env, x, y, layered);
-    // One render: the base without the run, and the run as its own layer.
-    return layered;
+    if (ended) return dropRun(env, x, y);
+    // One layout: the run repaints lifted, on top, at the finger.
+    return _drag.lift;
   }
-  if (_drag.phase !== 'drag') return false;
   _drag.fx = x; _drag.fy = y;
-  if (ended) return dropRun(env, x, y, layered);
-  if (layered && _drag.painted) moveDragCard(env, x - _drag.grabX, y - _drag.grabY, 0);
+  if (ended) return dropRun(env, x, y);
+  if (_drag.lift) followFinger(env, x, y);
   return false;
 }
 
-// Should pile slot `i` of this pile be left out of the base (it is in flight)?
-function hiddenFrom(kind, col) {
-  var h = _drag && _drag.hide;
-  if (!h) return -1;
-  if (kind === 'waste' && h.type === 'waste') return 0;
-  if (kind === 'tableau' && h.type === 'tableau' && h.col === col) return h.idx;
-  if (kind === 'foundation' && h.type === 'foundation' && h.f === col) return 0;
+function isLifted(c) {
+  if (!_drag || !_drag.lift) return -1;
+  var id = cardId(c);
+  for (var i = 0; i < _drag.cards.length; i++) if (cardId(_drag.cards[i]) === id) return i;
   return -1;
+}
+
+// --- Tree --------------------------------------------------------------------
+
+// One card's canvas. Its texture is the card face (or back), plus the
+// selection ring or the lift outline: exactly what deps names.
+function cardNode(env, card, x, y, z, sel, liftIdx, tr) {
+  var w = _L.cardW, h = CARD_H_FULL, up = !!card.up, lifted = liftIdx >= 0;
+  var face = { s: card.s, r: card.r, up: up }, color = _color;
+  var node = env.ui.canvas({
+    key: cardKey(card), x: x, y: y, w: w, h: h, z: lifted ? 300 + liftIdx : z,
+    radius: cardRadius(w),
+    fill: color ? C_FELT : '#FFFFFF', border: color ? C_FELT : '#FFFFFF',
+    draw: function(c) {
+      _color = color;
+      drawCard(c, null, face, 0, 0, w, h, null);
+      if (sel || lifted) {
+        c.setColor(sel && color ? C_SEL : '#000000');
+        c.setLineWidth(sel ? 4 : 3);
+        c.strokeRect(1, 1, w - 2, h - 2);
+        c.setLineWidth(1);
+        c.setColor('#000000');
+      }
+    }
+  }).deps([up, sel, lifted, w, h, color])
+    .transition(tr)
+    .enter({ opacity: 1, scale: 1 });
+  return node;
+}
+
+// The table: a background that depends only on the panel, and one canvas
+// holding every pile outline. The outlines are drawn relative to their own
+// rect, so when a tall panel re-centres the block they move like the cards do
+// (a new y, no repaint); their deps are sizes only.
+function feltNodes(env, L) {
+  var W = env.w, H = env.h, color = _color, top = L.hdrY;
+  var felt = env.ui.canvas({
+    key: 'felt', x: 0, y: top, w: W, h: H - top, z: 1,
+    draw: function(c) { c.clear(color ? C_FELT : '#FFFFFF'); }
+  }).deps([W, H, top, color]).transition(env.ui.FADE).enter({ opacity: 1, scale: 1 });
+  var x0 = PAD, y0 = L.topY;
+  var slots = [{ x: L.stockX, y: 0, w: CW, label: 'O' },
+               { x: L.wasteX, y: 0, w: CW, label: '' }];
+  for (var f = 0; f < 4; f++) slots.push({ x: L.fStartX + f * L.fStep, y: 0, w: CW, label: 'A' });
+  for (var col = 0; col < 7; col++) slots.push({ x: colX(L, col), y: L.tabY - L.topY, w: L.cardW, label: 'K' });
+  var sw = W - PAD * 2, sh = L.tabY - L.topY + CARD_H_FULL;
+  var outlines = env.ui.canvas({
+    key: 'slots', x: x0, y: y0, w: sw, h: sh, z: 2,
+    draw: function(c) {
+      _color = color;
+      c.clear(color ? C_FELT : '#FFFFFF');
+      // Every pile's outline, always: a card covers its slot, an empty pile
+      // shows it. So this never repaints during play.
+      for (var i = 0; i < slots.length; i++) {
+        var sl = slots[i];
+        drawEmptySlot(c, sl.x - x0, sl.y, sl.w, CARD_H_FULL, sl.label);
+      }
+    }
+  }).deps([sw, sh, color, CW, L.cardW, CARD_H_FULL, L.colW, L.fStartX, L.tabY - L.topY])
+    .transition(CARD_MOVE).enter({ opacity: 1, scale: 1 });
+  return [felt, outlines];
+}
+
+function footerNodes(env, s) {
+  var W = env.w, H = env.h, color = _color;
+  var bottomY = H - PAD - 48;
+  var btnH = Math.max(48, FONT.body + PAD, uiTouchSize(env, 48, { min: 44, max: 72 }));
+  var btnW = Math.max(uiTouchSize(env, 120, { min: 110, max: 260 }),
+                      Math.round(FONT.body * 0.5 * 8) + PAD * 2);   // ~'New game'
+  var top = bottomY - 44, moves = s.moves, won = !!s.won, msg = s.message || '';
+  var status = env.ui.canvas({
+    key: 'status', x: 0, y: top, w: W, h: H - top, z: 3,
+    draw: function(c) {
+      c.clear(color ? C_FELT : '#FFFFFF');
+      c.setColor(color ? '#FFFFFF' : '#000000');
+      var b = bottomY - top;
+      if (won) {
+        c.setFont(FONT.heading, 'bold');
+        centerText(c, 'You win!', b - 40, W);
+        c.setFont(FONT.body);
+        centerText(c, 'Moves: ' + moves, b - 10, W);
+      } else {
+        c.setFont(FONT.small);
+        c.fillText('Moves: ' + moves, PAD, b + 14);
+      }
+      if (msg) {
+        c.setFont(FONT.small);
+        var mm = c.measureText(msg);
+        c.fillText(msg, Math.floor((W - mm.width) / 2), b - 12);
+      }
+    }
+  }).deps([moves, won, msg, W, H, color]).transition(env.ui.FADE).enter({ opacity: 1, scale: 1 });
+  var button = env.ui.canvas({
+    key: 'newgame', x: W - PAD - btnW, y: bottomY + 4, w: btnW, h: btnH, z: 4,
+    draw: function(c) {
+      c.clear('#FFFFFF');
+      c.setColor('#000000');
+      c.setLineWidth(uiLine(env, 2));
+      c.strokeRect(0, 0, btnW, btnH);
+      c.setLineWidth(1);
+      c.setFont(FONT.body);
+      var m = c.measureText('New game');
+      c.fillText('New game', Math.floor((btnW - m.width) / 2), Math.floor((btnH - m.height) / 2));
+    }
+  }).deps([btnW, btnH]).on({ tap: 'newgame' }).transition(env.ui.FADE).enter({ opacity: 1, scale: 1 });
+  return [status, button];
+}
+
+function stockCountNode(env, L, n) {
+  var color = _color, h = FONT.small + 4, w = Math.ceil(String(n).length * FONT.small * 0.62) + 4;
+  var inset = Math.max(4, Math.round(CW * 0.054));
+  return env.ui.canvas({
+    key: 'stockcount', x: L.stockX + inset - 2, y: L.topY + CARD_H_FULL - FONT.small - Math.round(GAP / 2) - 2,
+    w: w, h: h, z: 90,
+    draw: function(c) {
+      c.clear(color ? C_BACK : '#000000');
+      c.setColor('#FFFFFF');
+      c.setFont(FONT.small);
+      c.fillText('' + n, 2, 2);
+    }
+  }).deps([n, color, w]).transition(CARD_MOVE).enter({ opacity: 1, scale: 1 });
+}
+
+function solTree(env) {
+  var s = env.state;
+  _color = colorHost(env);
+  var L = layoutFor(env, s, headerBottom(env));
+  _L = L;
+  var sel = s.selSrc, kids = feltNodes(env, L), i;
+  var moveTr = _springBack ? CARD_SPRING : CARD_MOVE;
+  function add(card, x, y, z, isSel) {
+    var li = isLifted(card);
+    var at = li >= 0 ? { x: _drag.fx - _drag.grabX, y: _drag.fy - _drag.grabY + li * STACK_UP }
+                     : { x: x, y: y };
+    kids.push(cardNode(env, card, at.x, at.y, z, isSel, li, li >= 0 ? CARD_DRAG : moveTr));
+  }
+  // z bands: stock < tableau < waste < foundations < a lifted run. Within a
+  // pile, deeper cards sit lower.
+  for (i = 0; i < s.stock.length; i++) add(s.stock[i], L.stockX, L.topY, 10 + i, false);
+  for (var col = 0; col < 7; col++) {
+    var pile = s.tableau[col];
+    for (i = 0; i < pile.length; i++)
+      add(pile[i], colX(L, col), cardY(L, pile, i), 40 + i,
+          !!(sel && sel.type === 'tableau' && sel.col === col && i >= sel.idx));
+  }
+  for (i = 0; i < s.waste.length; i++)
+    add(s.waste[i], L.wasteX, L.topY, 100 + i, !!(sel && sel.type === 'waste' && i === s.waste.length - 1));
+  for (var f = 0; f < 4; f++) {
+    var fp = s.foundations[f];
+    for (i = 0; i < fp.length; i++) add(fp[i], L.fStartX + f * L.fStep, L.topY, 140 + i, false);
+  }
+  if (s.stock.length) kids.push(stockCountNode(env, L, s.stock.length));
+  var foot = footerNodes(env, s);
+  for (i = 0; i < foot.length; i++) kids.push(foot[i]);
+  _springBack = false;
+
+  // The reconciler reuses a canvas's previous declaration (z and hit included)
+  // while its deps are unchanged -- see the gap noted in the port report. Every
+  // move in this game also changes the moved cards' deps (selection or lift
+  // clears, or a flip), so this should never fire; if it does, one more
+  // layout puts the stale z right.
+  var next = {};
+  for (i = 0; i < kids.length; i++) {
+    var o = kids[i].opts, d = JSON.stringify(o.deps), was = _declared[o.key];
+    if (was && was.d === d && was.z !== (o.z || 0)) _zLag = true;
+    next[o.key] = { d: d, z: o.z || 0 };
+  }
+  _declared = next;
+  return env.ui.zstack({ key: ROOT_KEY, x: 0, y: 0, w: env.w, h: env.h }, kids);
 }
 
 module.exports = {
@@ -527,10 +687,15 @@ module.exports = {
       message: ''
     });
     _drag = null;
+    _declared = {};
   },
 
-  // Input lives here; render() is draw-only. Taps are keyed off hitZone ids;
-  // drags are mapped through the layout the last frame drew (_L).
+  // Input lives here; layout() and render() never read it. Taps resolve
+  // against the settled table: the cards' layers carry no hit id (a hit-less
+  // layer is transparent to input), and render() registers the classic pile
+  // zones from the same layout the cards were declared at. A layer hit-tests
+  // where it is drawn NOW, so a card still flying to the waste would catch a
+  // quick second tap on the stock; the settled zones never do.
   onInput: function(events, env) {
     var self = this;
     return eachInputEvent(env, events, function(env, ev) {
@@ -539,168 +704,39 @@ module.exports = {
       if (kind === 'drag' || kind === 'dragend' || kind === 'swipe' || kind === 'cancel') {
         return handleDrag(env, ev);
       }
-      if (!env.input.hit) return false;
-      // A tap lands on the settled table: finish any landing first.
-      if (_drag && _drag.phase === 'settle') _drag = null;
-      if (_drag) return false;
+      if (!env.input.hit || _drag) return false;
       self._handleInput(env, env.input);
       return true;
     });
   },
 
-  render: function(ctx, env) {
-    var s = env.state;
-    var W = env.w, H = env.h;
-    _color = colorHost(env);
-    var layered = solLayered(env);
-    if (_drag && (!layered && _drag.phase === 'drag' || _drag.phase === 'settle' && Date.now() >= _drag.until)) {
-      _drag = null;   // landed (or a host switched cadence mid-drag)
-    }
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    var y = drawHeader(ctx, env, 'Solitaire');
-    var L = layoutFor(env, s, y);
-    _L = L;
-    if (_color) {
-      ctx.setColor(C_FELT);
-      ctx.fillRect(0, y + 1, W, H - y - 1);
-      ctx.setColor('#000000');
-    }
-    var fg = _color ? '#FFFFFF' : '#000000';
-    var topY = L.topY, slotW = CW, slotH = CARD_H_FULL;
-    TOP_AREA_Y = topY;
-
-    // Stock pile
-    if (s.stock.length > 0) {
-      drawCard(ctx, env, {s: 0, r: 0, up: false}, L.stockX, topY, slotW, slotH, 'stock');
-      ctx.setFont(FONT.small);
-      ctx.setColor('#FFFFFF');
-      ctx.fillText('' + s.stock.length, L.stockX + Math.max(4, Math.round(CW * 0.054)),
-                  topY + slotH - FONT.small - Math.round(GAP / 2));
-      ctx.setColor('#000000');
-    } else {
-      drawEmptySlot(ctx, L.stockX, topY, slotW, slotH, 'O');
-      env.hitZone(L.stockX, topY, slotW, slotH, 'stock');
-    }
-
-    // Waste pile (its top card may be in flight)
-    var wasteShown = s.waste.length - (hiddenFrom('waste') === 0 ? 1 : 0);
-    if (wasteShown > 0) {
-      drawCard(ctx, env, s.waste[wasteShown - 1], L.wasteX, topY, slotW, slotH, 'waste');
-    } else {
-      drawEmptySlot(ctx, L.wasteX, topY, slotW, slotH, '');
-      if (s.waste.length) env.hitZone(L.wasteX, topY, slotW, slotH, 'waste');
-    }
-
-    // Foundations
-    for (var f = 0; f < 4; f++) {
-      var fx = L.fStartX + f * L.fStep;
-      var fp = s.foundations[f];
-      var fShown = fp.length - (hiddenFrom('foundation', f) === 0 ? 1 : 0);
-      if (fShown > 0) {
-        drawCard(ctx, env, fp[fShown - 1], fx, topY, slotW, slotH, 'f' + f);
-      } else {
-        // Empty foundation accepts any ace: "A", not a suit.
-        drawEmptySlot(ctx, fx, topY, slotW, slotH, 'A');
-        env.hitZone(fx, topY, slotW, slotH, 'f' + f);
-      }
-    }
-    TOP_AREA_H = slotH + GAP;
-
-    // Tableau
-    var selSrc = s.selSrc, cardW = L.cardW;
-    var selColor = _color ? C_SEL : '#000000';
-    for (var col = 0; col < 7; col++) {
-      var pile = s.tableau[col];
-      var cx = colX(L, col);
-      var hid = hiddenFrom('tableau', col);
-      var shown = hid >= 0 ? Math.min(hid, pile.length) : pile.length;
-      if (shown === 0) {
-        drawEmptySlot(ctx, cx, L.tabY, cardW, CARD_H_FULL, 'K');
-        env.hitZone(cx, L.tabY, cardW, CARD_H_FULL, 't' + col + '_empty');
-        continue;
-      }
-      var cy = L.tabY;
-      for (var ci = 0; ci < shown; ci++) {
-        var card = pile[ci];
-        var isLast = ci === shown - 1;
-        var vis = isLast ? CARD_H_FULL : (card.up ? STACK_UP : STACK_DOWN);
-        drawCard(ctx, env, card, cx, cy, cardW, vis, card.up ? 't' + col + '_' + ci : null);
-        // Selection: thick outline + a bar on the left edge, unmistakable
-        // even when stacked.
-        if (selSrc && selSrc.type === 'tableau' && selSrc.col === col && ci >= selSrc.idx) {
-          ctx.setColor(selColor);
-          ctx.setLineWidth(3);
-          ctx.strokeRect(cx - 2, cy - 2, cardW + 4, vis + 4);
-          ctx.setLineWidth(1);
-          ctx.fillRect(cx - 5, cy, 4, vis);
-          ctx.setColor('#000000');
-        }
-        cy += card.up ? STACK_UP : STACK_DOWN;
-      }
-    }
-
-    if (selSrc && selSrc.type === 'waste') {
-      ctx.setColor(selColor);
-      ctx.setLineWidth(3);
-      ctx.strokeRect(L.wasteX - 2, topY - 2, slotW + 4, slotH + 4);
-      ctx.setLineWidth(1);
-      ctx.fillRect(L.wasteX - 5, topY, 4, slotH);
-      ctx.setColor('#000000');
-    }
-
-    // Bottom bar: moves + status + new game
-    var bottomY = H - PAD - 48;
-    ctx.setColor(fg);
-    ctx.setFont(FONT.small);
-    if (s.won) {
-      ctx.setFont(FONT.heading, 'bold');
-      centerText(ctx, 'You win!', bottomY - 40, W);
-      ctx.setFont(FONT.body);
-      centerText(ctx, 'Moves: ' + s.moves, bottomY - 10, W);
-    } else {
-      ctx.fillText('Moves: ' + s.moves, PAD, bottomY + 14);
-    }
-    if (s.message) {
-      ctx.setFont(FONT.small);
-      var mm = ctx.measureText(s.message);
-      ctx.fillText(s.message, Math.floor((W - mm.width) / 2), bottomY - 12);
-    }
-
-    ctx.setFont(FONT.body);
-    var btnH = uiTouchSize(env, 48, { min: 44, max: 72 });
-    var btnW = Math.max(uiTouchSize(env, 120, { min: 110, max: 260 }),
-                        ctx.measureText('New game').width + PAD * 2);
-    if (_color) {
-      ctx.setColor('#FFFFFF');
-      ctx.fillRect(W - PAD - btnW, bottomY + 4, btnW, Math.max(48, btnH));
-    }
-    ctx.setColor('#000000');
-    drawButton(ctx, env, 'New game', W - PAD - btnW, bottomY + 4, btnW, btnH, 'newgame', {});
-
-    this._renderDragLayer(env, layered);
+  layout: function(env) {
+    if (!env.ui) return null;
+    return solTree(env);
   },
 
-  // The run in the finger: one retained card with a painted texture. Declared
-  // every frame it exists (an undeclared layer is released at frame end).
-  _renderDragLayer: function(env, layered) {
-    if (!_drag || !layered) return;
-    var d = _drag, sz = runSize(d.cards.length), cardW = _L.cardW;
-    if (!d.painted) {
-      var paint = function(c) { paintRun(c, d.cards, cardW, sz); };
-      var id = env.layers.paint(sz.w, sz.h, paint, _tex || 0);
-      if (!id && _tex) id = env.layers.paint(sz.w, sz.h, paint, 0);   // new engine
-      if (!id) { _drag = null; return; }
-      _tex = id;
-    }
-    env.layers.card(DRAG_KEY, { w: sz.w, h: sz.h, radius: 0, z: 10,
-                                cx: d.home.x + sz.w / 2, cy: d.home.y + sz.h / 2,
-                                fill: '#ffffff', border: '#ffffff' });
-    env.layers.useTexture(DRAG_KEY, _tex);
-    if (!d.painted) {
-      d.painted = true;
-      if (d.phase === 'drag') moveDragCard(env, d.fx - d.grabX, d.fy - d.grabY, 0);
+  // The base under the layers: the header, and the pile hit zones (the same
+  // ids and rects as before the port). Paints nothing else -- the felt canvas
+  // covers the rest.
+  render: function(ctx, env) {
+    var s = env.state;
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+    drawHeader(ctx, env, 'Solitaire');
+    if (_zLag) { _zLag = false; env.timeout(1); }
+    var L = _L;
+    if (!L) return;
+    env.hitZone(L.stockX, L.topY, CW, CARD_H_FULL, 'stock');
+    if (s.waste.length) env.hitZone(L.wasteX, L.topY, CW, CARD_H_FULL, 'waste');
+    for (var f = 0; f < 4; f++) env.hitZone(L.fStartX + f * L.fStep, L.topY, CW, CARD_H_FULL, 'f' + f);
+    for (var col = 0; col < 7; col++) {
+      var pile = s.tableau[col], x = colX(L, col);
+      if (!pile.length) { env.hitZone(x, L.tabY, L.cardW, CARD_H_FULL, 't' + col + '_empty'); continue; }
+      for (var i = 0; i < pile.length; i++) {
+        if (!pile[i].up) continue;
+        var vis = i === pile.length - 1 ? CARD_H_FULL : STACK_UP;
+        env.hitZone(x, cardY(L, pile, i), L.cardW, vis, 't' + col + '_' + i);
+      }
     }
   },
 
@@ -821,6 +857,6 @@ module.exports = {
   destroy: function(env) {
     _drag = null;
     _L = null;
-    _tex = 0;
+    _declared = {};
   }
 };

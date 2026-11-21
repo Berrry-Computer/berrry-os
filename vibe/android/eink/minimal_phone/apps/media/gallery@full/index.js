@@ -1,4 +1,7 @@
+var chrome = require('./_chrome.js');
+
 var _images = null;
+var _byId = {};        // photo id -> index in _images (thumbnail taps carry ids)
 var _scanning = false;
 var _scanStart = 0;    // epoch ms when the current scan began
 var _lastScanAt = 0;   // epoch ms of the last completed scan (for freshness check)
@@ -46,11 +49,14 @@ function scanImages(env) {
     for (var i = 0; i < entries.length; i++) {
       var e = entries[i];
       if (e.isDir || !isImageFile(e.name)) continue;
-      _images.push({ name: e.name, path: dir + '/' + e.name, modified: e.mtime || 0 });
+      var path = dir + '/' + e.name;
+      _images.push({ id: chrome.idFor(path), name: e.name, path: path, modified: e.mtime || 0 });
     }
   }
 
   _images.sort(function(a, b) { return b.modified - a.modified; });
+  _byId = {};
+  for (var k = 0; k < _images.length; k++) _byId[_images[k].id] = k;
   _lastScanAt = _scanStart;
   _scanning = false;
 }
@@ -121,7 +127,7 @@ function buildPages(geom) {
 // Draw a photo cropped to fill the cell (center-crop / "cover"), not letterboxed.
 // env.image aspect-FITS into its rect, so to COVER we scale the image up to the
 // larger of the two ratios and clip to the cell. Falls back to a plain fit if
-// dimensions are unavailable.
+// dimensions are unavailable. Runs inside a thumbnail's texture (0,0 = cell).
 function drawThumb(ctx, env, path, x, y, w, h) {
   var info = env.imageInfo(path);
   ctx.clip(x, y, w, h);
@@ -149,8 +155,154 @@ function rollScan(env) {
   return _images || [];
 }
 
-// Where the grid's pages slide (render publishes it with the page count).
-function gridLayerKey(p) { return 'gg:' + p; }
+// ---- grid model --------------------------------------------------------------
+//
+// One pass, shared by layout() (which turns it into nodes) and render()
+// (which paints the base: empty state, pager). No ctx needed: the day label
+// is FONT.label tall (measureText reports the font size as the line height).
+
+var _grid = null;      // the model layout() built this frame, for render()
+
+function gridModel(env) {
+  var W = env.w, H = env.h, s = env.state;
+
+  // Re-scan when a photo dir changed since our last scan (e.g. a new
+  // capture from the Camera app, or a delete in the viewer). Singletons
+  // aren't re-init'd on Back, so a frame is the only place to notice. Cheap:
+  // frames only fire on input/nav, and this is a handful of stat() calls.
+  if (!_scanning && _images && dirsChangedSince(env, _lastScanAt)) scanImages(env);
+
+  // Camera / Rescan live in the navbar's action slot. Ask the capability
+  // rather than the platform: offering the action on a device with no camera
+  // just bounces off the unsupported fallback screen.
+  var caps = env.capabilities || {};
+  var actions = [{ label: 'Rescan', id: 'rescan' }];
+  if (caps.camera !== false) actions.push({ label: 'Camera', id: 'gocam' });
+  var G = { W: W, H: H, caps: caps, actions: actions, top: chrome.headerTop(env),
+            pages: null, page: 0 };
+  if (_scanning || !_images || _images.length === 0) return G;
+
+  // No count line -- the vertical space goes to the grid. Thumbnails stay
+  // square; pagination handles however many rows fit on a page.
+  var cols = 3, margin = Math.max(4, Math.round(GAP / 2));
+  G.cellW = G.cellH = Math.floor((W - PAD * 2 - margin * (cols - 1)) / cols);
+  G.margin = margin;
+  G.gridY = G.top;
+  G.pagerH = uiCompactPagerHeight(env);
+  G.gridH = H - G.gridY - GAP - G.pagerH;       // reserve bottom pager strip
+  G.headerH = FONT.label + GAP * 2;             // round-4 day label + one GAP each side
+  G.rowH = G.cellH + margin;
+  G.pages = buildPages({ cols: cols, gridH: G.gridH, headerH: G.headerH, rowH: G.rowH, now: Date.now() });
+  if (s.page >= G.pages.length) s.page = G.pages.length - 1;
+  if (s.page < 0) s.page = 0;
+  G.page = s.page;
+  // Pages are built from geometry, so onInput can only clamp against what
+  // the frame publishes here (with the band a page swipe slides).
+  env.cache('_pageList:page', { totalPages: G.pages.length, y: G.gridY, h: G.gridH });
+  return G;
+}
+
+// ---- grid tree (declarative tier) --------------------------------------------
+//
+// Every thumbnail is a canvas node keyed by its PHOTO ID, never its index:
+// a rescan that inserts a new photo at the top shifts every index, but the
+// keys stay put, so the engine moves the existing textures to their new cells
+// instead of repainting them. deps = what the texture shows (path, mtime,
+// size): a thumbnail decodes its JPEG once, not once per frame.
+
+function dayDraw(env, label) {
+  return function(c, e, it) {
+    c.clear('#FFFFFF');
+    sectionLabel(c, env, label, Math.floor(GAP / 2), { x: 0, w: it.w });
+  };
+}
+
+function thumbDraw(env, path) {
+  return function(c, e, it) { drawThumb(c, env, path, 0, 0, it.w, it.h); };
+}
+
+function gridTree(env, G) {
+  var U = env.ui || ui;
+  var kids = chrome.header(env, 'Gallery', G.actions);
+  if (G.pages) {
+    var ents = G.pages[G.page] || [], yy = G.gridY, pressedAt = null;
+    for (var e = 0; e < ents.length; e++) {
+      var ent = ents[e];
+      if (ent.type === 'h') {
+        kids.push(U.canvas({
+          key: 'day:' + ent.label, x: PAD, y: yy, w: G.W - PAD * 2, h: G.headerH,
+          deps: [ent.label, G.W, G.headerH], draw: dayDraw(env, ent.label)
+        }).transition(U.FADE));
+        yy += G.headerH;
+        continue;
+      }
+      for (var c = 0; c < ent.idx.length; c++) {
+        var im = _images[ent.idx[c]], cx = PAD + c * (G.cellW + G.margin);
+        kids.push(U.canvas({
+          key: 'photo:' + im.id, x: cx, y: yy, w: G.cellW, h: G.cellH,
+          deps: [im.path, im.modified, G.cellW, G.cellH], draw: thumbDraw(env, im.path)
+        }).on({ tap: 'img:' + im.id }).transition(U.FADE));
+        if (pressing(env, cx, yy, G.cellW, G.cellH)) pressedAt = { x: cx, y: yy };
+      }
+      yy += G.rowH;
+    }
+    // Press feedback: ONE ring card that sits on whichever cell the finger
+    // is on. Its texture is drawn once per cell size; a press moves it, it
+    // never repaints a thumbnail.
+    if (pressedAt) {
+      var lw = uiLine(env, 3);
+      kids.push(U.canvas({
+        key: 'press', x: pressedAt.x, y: pressedAt.y, w: G.cellW, h: G.cellH, z: 5,
+        deps: [G.cellW, G.cellH, lw],
+        draw: function(c, e, it) {
+          c.setColor('#000000');
+          c.setLineWidth(lw);
+          c.strokeRect(1, 1, it.w - 2, it.h - 2);
+          c.setLineWidth(1);
+        }
+      }).transition({ duration: 0 }).enter({ opacity: 1, scale: 1, duration: 1 })
+        .exit({ opacity: 0, scale: 1, duration: 1 }));
+    }
+  }
+  return U.zstack({ key: 'g', x: 0, y: 0, w: G.W, h: G.H }, kids);
+}
+
+// ---- grid base (imperative tier) ---------------------------------------------
+// What is not a node: the scanning / empty states (drawEmptyState) and the
+// pager dots (drawPageIndicator owns the _page_prev/_page_next zones that
+// pageListInput reads).
+
+function gridRender(ctx, env, G, painted) {
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+  if (!painted) chrome.paintTree(ctx, env, gridTree(env, G));
+  var y = G.top, caps = G.caps;
+
+  if (_scanning) {
+    ctx.setFont(FONT.body);
+    centerText(ctx, 'Scanning for images...', G.H / 2, G.W);
+    env.timer(500);
+    return;
+  }
+  if (!G.pages) {
+    var where = caps.ios ? 'Files > Berrry > data/photos'
+      : isKindle(env) ? '/mnt/us/pictures' : '/sdcard/DCIM or /sdcard/Pictures';
+    drawEmptyState(ctx, env, y, {
+      title: 'No photos yet',
+      body: 'Gallery shows photos taken with the Camera app and any .jpg or .png files copied to the device, grouped by day.',
+      action: caps.camera !== false ? { label: 'Take a photo', id: 'gocam' } : null,
+      hint: 'Photo folders: ' + where
+    });
+    return;
+  }
+  drawPageIndicator(ctx, env, G.page, G.pages.length, PAD, G.H - GAP - G.pagerH,
+                    G.W - PAD * 2, G.pagerH);
+}
+
+// layout() ran this frame (and its tree went to the reconciler)? An engine
+// without layout() support calls render() alone: render then builds the
+// model and paints the tree itself.
+var _laidOut = false;
 
 module.exports = {
   name: 'app.gallery',
@@ -170,9 +322,8 @@ module.exports = {
     scanImages(env);
   },
 
-  // Input is handled here; render() is draw-only. Thumbnail ids carry their
-  // index into the module-level _images list, which this handler can read
-  // directly, so no render->onInput handoff is needed for taps.
+  // Input is handled here; layout() and render() only describe and draw.
+  // Thumbnail taps carry the photo id; _byId maps it back to the roll.
   onInput(events, env) {
     if (isViewer(env)) {
       return eachInputEvent(env, events, function(env, ev) { return viewer.onInput(env, ev, rollScan); });
@@ -184,8 +335,8 @@ module.exports = {
       if (hit === 'gocam') { env.navigate('app.camera@full()'); return true; }
       if (hit === 'rescan') { scanImages(env); return true; }
 
-      if (hit && hit.indexOf('img_') === 0 && _images) {
-        var gi = parseInt(hit.slice(4), 10);
+      if (hit && hit.indexOf('img:') === 0 && _images) {
+        var gi = _byId[hit.slice(4)];
         if (!(gi >= 0 && gi < _images.length)) return false;
         // Publish the full roll so the viewer can swipe through it; pass the
         // tapped position as the start index.
@@ -196,148 +347,41 @@ module.exports = {
         return true;
       }
 
-      // VSYNC: the grid page follows the finger, sliding in its prefetched
-      // neighbor; INK (null here): the one-refresh swipe / release paging.
+      // VSYNC: the grid page follows the finger (the thumbnail cards ride
+      // the incoming page); INK (null here): the one-refresh swipe / release
+      // paging.
       var meta = env.cache('_pageList:page');
       if (meta && meta.y != null) {
         var live = pageSwipeInput(env, { stateKey: 'page', total: meta.totalPages,
-                                         y: meta.y, h: meta.h, layerKey: gridLayerKey });
+                                         y: meta.y, h: meta.h });
         if (live) return { handled: live.handled, repaint: live.repaint };
       }
       return pageListInput(env, { stateKey: 'page' });
     });
   },
 
+  // Declarative tier: the chrome and the thumbnails as a keyed node tree.
+  layout(env) {
+    if (isViewer(env)) {
+      _laidOut = true;
+      return viewer.layout(env, rollScan);
+    }
+    _grid = gridModel(env);
+    _laidOut = true;
+    return chrome.useTree(env) ? gridTree(env, _grid) : null;
+  },
+
   render(ctx, env) {
-    if (isViewer(env)) { viewer.render(ctx, env, rollScan); return; }
-    var W = env.w, H = env.h;
-    var s = env.state;
-
-    // Re-scan when a photo dir changed since our last scan (e.g. a new
-    // capture from the Camera app, or a delete in the viewer). Singletons
-    // aren't re-init'd on Back, so render is the only place to notice. Cheap:
-    // render only fires on input/nav, and this is a handful of stat() calls.
-    if (!_scanning && _images && dirsChangedSince(env, _lastScanAt)) scanImages(env);
-
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    // Camera / Rescan live in the navbar's action slot now. Ask the capability
-    // rather than the platform: offering the action on a device with no camera
-    // just bounces off the unsupported fallback screen.
-    var caps = env.capabilities || {};
-    var actions = [{ label: 'Rescan', id: 'rescan' }];
-    if (caps.camera !== false) actions.push({ label: 'Camera', id: 'gocam' });
-    var y = drawHeader(ctx, env, 'Gallery', { actions: actions });
-
-    if (_scanning) {
-      ctx.setFont(FONT.body);
-      centerText(ctx, 'Scanning for images...', H / 2, W);
-      env.timer(500);
-      return;
-    }
-
-    if (!_images || _images.length === 0) {
-      var where = caps.ios ? 'Files > Berrry > data/photos'
-        : isKindle(env) ? '/mnt/us/pictures' : '/sdcard/DCIM or /sdcard/Pictures';
-      drawEmptyState(ctx, env, y, {
-        title: 'No photos yet',
-        body: 'Gallery shows photos taken with the Camera app and any .jpg or .png files copied to the device, grouped by day.',
-        action: caps.camera !== false ? { label: 'Take a photo', id: 'gocam' } : null,
-        hint: 'Photo folders: ' + where
-      });
-      return;
-    }
-
-    // ---- grid geometry ----
-    // No count line — the vertical space goes to the grid. Thumbnails stay
-    // square; pagination handles however many rows fit on a page.
-    var cols = 3, margin = Math.max(4, Math.round(GAP / 2));
-    var cellW = Math.floor((W - PAD * 2 - margin * (cols - 1)) / cols);
-    var gridY = y;
-    var pagerH = uiCompactPagerHeight(env);
-    var gridH = H - gridY - GAP - pagerH;       // reserve bottom pager strip
-    // Day headers are round-4 section labels (bold caps, then one GAP).
-    ctx.setFont(FONT.label, 'bold');
-    var headerH = ctx.measureText('MG').height + GAP * 2;
-    var cellH = cellW;
-    var rowH = cellH + margin;
-
-    var pages = buildPages({ cols: cols, gridH: gridH, headerH: headerH, rowH: rowH, now: Date.now() });
-    var totalPages = pages.length;
-    if (s.page >= totalPages) s.page = totalPages - 1;
-    if (s.page < 0) s.page = 0;
-    // Pages are built from measured geometry, so onInput can only clamp against
-    // what render publishes here (with the band a page swipe slides).
-    env.cache('_pageList:page', { totalPages: totalPages, y: gridY, h: gridH });
-
-    // ---- render pages ----
-    // Each page is an env.layer: its thumbnails (one image decode each) are
-    // drawn again only when what it shows changes, else its pixels and hit
-    // zones are replayed. On VSYNC the neighbors are drawn ahead, off screen,
-    // so a swipe slides cached pixels.
-    var band = { x: 0, y: gridY, w: W, h: gridH };
-    var pageVersion = function(p) {
-      var ents = pages[p] || [], v = [W, gridH, cellW, headerH];
-      for (var e = 0; e < ents.length; e++) {
-        if (ents[e].type === 'h') v.push(ents[e].label);
-        else for (var c = 0; c < ents[e].idx.length; c++) v.push(_images[ents[e].idx[c]].path);
-      }
-      return v;
-    };
-    // Calls fn(gi, x, y) for each thumbnail cell on page p.
-    var eachCell = function(p, fn) {
-      var ents = pages[p] || [], yy = gridY;
-      for (var e = 0; e < ents.length; e++) {
-        var ent = ents[e];
-        if (ent.type === 'h') { fn(-1, ent.label, yy); yy += headerH; continue; }
-        for (var c = 0; c < ent.idx.length; c++) fn(ent.idx[c], PAD + c * (cellW + margin), yy);
-        yy += rowH;
-      }
-    };
-    var drawPage = function(p) {
-      return function() {
-        ctx.setColor('#FFFFFF');
-        ctx.fillRect(0, gridY, W, gridH);
-        ctx.setColor('#000000');
-        eachCell(p, function(gi, cx, cy) {
-          if (gi < 0) { sectionLabel(ctx, env, cx, cy + GAP / 2); return; }
-          // Photo cropped to fill the cell; no resting border (the gap
-          // separates them).
-          drawThumb(ctx, env, _images[gi].path, cx, cy, cellW, cellH);
-          env.hitZone(cx, cy, cellW, cellH, 'img_' + gi);
-        });
-      };
-    };
-    if (env.layer) {
-      env.layer(gridLayerKey(s.page), band, pageVersion(s.page), drawPage(s.page));
-      if (layersAnimate(env)) {
-        for (var nb = s.page - 1; nb <= s.page + 1; nb += 2) {
-          if (nb >= 0 && nb < totalPages)
-            env.layer(gridLayerKey(nb), band, pageVersion(nb), drawPage(nb), { prefetch: true });
-        }
-      }
-    } else {
-      drawPage(s.page)();
-    }
-
-    // Press shows a thin inset frame for feedback, over the kept page.
-    var pressed = env.input.pressed;
-    if (pressed && pressed.indexOf('img_') === 0) {
-      eachCell(s.page, function(gi, cx, cy) {
-        if (gi < 0 || pressed !== 'img_' + gi) return;
-        ctx.setColor('#000000');
-        ctx.setLineWidth(uiLine(env, 3));
-        ctx.strokeRect(cx + 1, cy + 1, cellW - 2, cellH - 2);
-        ctx.setLineWidth(1);
-      });
-    }
-
-    drawPageIndicator(ctx, env, s.page, totalPages, PAD, H - GAP - pagerH, W - PAD * 2, pagerH);
+    var laid = _laidOut;
+    _laidOut = false;
+    if (isViewer(env)) { viewer.render(ctx, env, rollScan, laid); return; }
+    var G = laid && _grid ? _grid : gridModel(env);
+    gridRender(ctx, env, G, laid && chrome.useTree(env));
   },
 
   destroy(env) {
     env.cancelTimers();
+    uiDropScope(env);
     if (isViewer(env)) viewer.destroy(env);
   }
 };

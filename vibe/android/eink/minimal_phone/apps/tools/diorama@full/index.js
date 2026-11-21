@@ -9,6 +9,8 @@
 // env.layers features it leans on:
 //   paint() + useTexture()  seamless scenery tiles painted once with the
 //                           ordinary ctx; one texture shared by 5 tiles/plane
+//   layout() + env.ui       the static skeleton (clip root, wheel pivot, moon)
+//                           is a declared tree; the moving parts hang off it
 //   configure({parent})     a scene graph: root (clip) > plane nodes > tiles;
 //                           root > sky wheel > sun, moon, halo, 90 stars
 //   configure({anchorX/Y})  2x2 invisible group nodes anchored at their origin,
@@ -63,6 +65,14 @@ var _lanterns = [];       // {key, born, life, popped}
 var _lanternSeq = 0;
 var _sweep = null;        // chained clock sweep {points, seg, nextAt}
 
+// Layers layout() declares through the env.ui tree. The reconciler keys them by
+// tree path, so imperative code addresses them by these full keys. Only the
+// layers whose transform and opacity never move away from their declared value
+// live in the tree (see layout()): everything a to() drives stays imperative.
+var K_ROOT = 'root/dio/dio:root';
+var K_WHEEL = 'root/dio/dio:wheel';
+var _top = null;          // drawHeader's real bottom, once it disagrees
+
 // ---- small math ----------------------------------------------------------
 
 function clampN(v, a, b) { return v < a ? a : v > b ? b : v; }
@@ -103,7 +113,7 @@ function periodOf(theta) {
 
 // ---- geometry --------------------------------------------------------------
 
-function layout(env, top) {
+function geometry(env, top) {
   var W = env.w, H = env.h;
   var chipH = 72;
   var hudH = chipH + GAP * 3 + FONT.small + GAP;
@@ -368,14 +378,60 @@ function useTex(env, key, name, w, h, fn) {
 
 // An invisible 2x2 group node whose origin is its anchor: children use
 // node-local coordinates, and to({cx, cy}) moves the whole subtree.
-function node(env, key, parent, x, y, z, fresh, extra) {
+function node(env, key, parent, x, y, z, fresh) {
   var o = { w: 2, h: 2, radius: 0, z: z, opacity: 0, fill: '#000000', border: '#000000', label: '' };
   if (fresh) { o.cx = x; o.cy = y; }
   env.layers.card(key, o);
-  var cfg = { anchorX: 0, anchorY: 0 };
-  if (parent) cfg.parent = parent;
-  if (extra && extra.clip) cfg.clip = extra.clip;
-  env.layers.configure(key, cfg);
+  env.layers.configure(key, { anchorX: 0, anchorY: 0, parent: parent });
+}
+
+// ---- the declared tree ----------------------------------------------------
+
+// Height of drawHeader's band without drawing it: layout() runs before
+// render() and needs the stage top. render() checks it against the real one.
+function headerBottom(env) {
+  if (isEmbedded(env)) return PAD;
+  return uiHeaderTopInset(env) + PAD - 4 + FONT.back + 14 + GAP + uiPx(env, 2) + RULE + GAP * 2;
+}
+
+function noDraw() {}
+
+// The tree's version of node(): a 2x2 group whose origin is its anchor. A tree
+// card is always declared at opacity 1, so the group is a canvas with an empty
+// (transparent) texture instead of an opacity-0 card. x/y are the anchor point
+// in the parent's space; the reconciler centres a card on x + w/2.
+function uiGroup(ui, key, parent, x, y, extra) {
+  var o = { key: key, x: x - 1, y: y - 1, w: 2, h: 2, z: 0, anchorX: 0, anchorY: 0,
+            draw: noDraw, deps: 0, transition: { duration: 0 } };
+  if (parent) o.parent = parent;
+  if (extra && extra.clip) o.clip = extra.clip;
+  return ui.canvas(o).enter({ opacity: 1, scale: 1 });
+}
+
+// The scene's static skeleton: the clipping root, the sky wheel's pivot and
+// the moon. These are exactly the layers whose position, scale and opacity
+// stay at their declared values -- the reconciler re-targets all three on
+// every pass (to({cx, cy, opacity: 1, scale: 1})), so a layer a to() fades,
+// pans or pops (night sky, glow, halo, sun, stars, plane nodes and tiles,
+// lanterns) cannot be a tree node without being yanked back. Those stay
+// imperative in declareScene(), parented onto these keys. The wheel's
+// rotation is not a field the reconciler writes, so applyTime still turns it.
+function sceneTree(env, g) {
+  var ui = env.ui;
+  var moonS = Math.round(g.sunR * 1.5);
+  var moon = ui.canvas({
+    key: 'dio:moon', parent: K_WHEEL, x: -moonS / 2, y: g.orbit - moonS / 2, w: moonS, h: moonS,
+    z: 6, deps: [moonS], transition: { duration: 0 },
+    draw: function(c) { paintMoon(c, moonS); }
+  }).enter({ opacity: 1, scale: 1 });
+  var wheel = uiGroup(ui, 'dio:wheel', K_ROOT, g.wheelX, g.wheelY, null);
+  var root = uiGroup(ui, 'dio:root', null, 0, g.sy, { clip: { x: 0, y: 0, w: g.W, h: g.sh } });
+  // Flat, parents first. The engine scene graph comes from `parent`, not from
+  // tree nesting, and the reconciler creates a nested node AFTER its children
+  // (post-order flatten), so a child naming its tree parent would be
+  // configured against a key that does not exist yet on the first frame.
+  // A fill-less zstack is not a layer: it only scopes the keys.
+  return ui.zstack({ key: 'dio' }, [root, wheel, moon]);
 }
 
 function child(env, key, parent, spec, cx, cy, fresh) {
@@ -386,38 +442,34 @@ function child(env, key, parent, spec, cx, cy, fresh) {
 
 function declareScene(env, g) {
   var L = env.layers, s = env.state;
-  var fresh = !L.present('dio:root');
+  // The root, wheel and moon come from layout()'s tree, reconciled before this
+  // render, so they exist already; the night sky is the first imperative layer.
+  var fresh = !L.present('dio:nightsky');
   var theta = s.theta;
   var offs = s.offs || [];
 
-  node(env, 'dio:root', null, 0, g.sy, 0, true, { clip: { x: 0, y: 0, w: g.W, h: g.sh } });
-
   // Sky: the day blue is the immediate-mode base; night is one card over it.
-  child(env, 'dio:nightsky', 'dio:root',
+  child(env, 'dio:nightsky', K_ROOT,
         { w: g.W, h: g.sh, radius: 0, z: 2, fill: '#101c3d', border: '#101c3d', label: '' },
         g.W / 2, g.sh / 2, fresh);
 
   // Sunset glow: flat bands over the lower sky, faded in around the horizon.
   var glowTop = Math.round(g.sh * 0.12), glowH = Math.round(g.sh * 0.5);
-  child(env, 'dio:glow', 'dio:root', { w: g.W, h: glowH, radius: 0, z: 3, fill: '#f6a26b',
+  child(env, 'dio:glow', K_ROOT, { w: g.W, h: glowH, radius: 0, z: 3, fill: '#f6a26b',
         border: '#f6a26b', label: '' }, g.W / 2, glowTop + glowH / 2, fresh);
   useTex(env, 'dio:glow', 'glow', g.W, glowH, function(c) { paintGlow(c, g.W, glowH); });
 
-  // The sky wheel: sun, moon, dusk halo and the stars all hang off one node.
-  node(env, 'dio:wheel', 'dio:root', g.wheelX, g.wheelY, 0, fresh);
-  if (fresh) L.to('dio:wheel', { rotation: theta, duration: 0 });
+  // The sky wheel (a tree node, with the moon): sun, dusk halo and the stars
+  // hang off it too. Its rotation is a to() target, so it is seeded here.
+  if (fresh) L.to(K_WHEEL, { rotation: theta, duration: 0 });
   var haloS = g.sunR * 7;
-  child(env, 'dio:halo', 'dio:wheel', { w: haloS, h: haloS, radius: 0, z: 4, fill: '#fd8a52',
+  child(env, 'dio:halo', K_WHEEL, { w: haloS, h: haloS, radius: 0, z: 4, fill: '#fd8a52',
         border: '#fd8a52', label: '' }, 0, -g.orbit, fresh);
   useTex(env, 'dio:halo', 'halo', haloS, haloS, function(c) { paintHalo(c, haloS); });
   var sunS = g.sunR * 2;
-  child(env, 'dio:sun', 'dio:wheel', { w: sunS, h: sunS, radius: 0, z: 6, fill: '#ffd54a',
+  child(env, 'dio:sun', K_WHEEL, { w: sunS, h: sunS, radius: 0, z: 6, fill: '#ffd54a',
         border: '#ffd54a', label: '' }, 0, -g.orbit, fresh);
   useTex(env, 'dio:sun', 'sun', sunS, sunS, function(c) { paintSun(c, sunS); });
-  var moonS = Math.round(g.sunR * 1.5);
-  child(env, 'dio:moon', 'dio:wheel', { w: moonS, h: moonS, radius: 0, z: 6, fill: '#f4f1de',
-        border: '#f4f1de', label: '' }, 0, g.orbit, fresh);
-  useTex(env, 'dio:moon', 'moon', moonS, moonS, function(c) { paintMoon(c, moonS); });
 
   var R = rng(4242), rMax = Math.sqrt(g.W * g.W / 4 + g.wheelY * g.wheelY) * 1.05;
   var rMin = g.orbit * 0.25;
@@ -425,7 +477,7 @@ function declareScene(env, g) {
     var a = R() * TAU, rr = rMin + Math.sqrt(R()) * (rMax - rMin);
     var sz = g.star + (R() < 0.15 ? g.star : 0);
     var key = 'dio:star:' + i;
-    child(env, key, 'dio:wheel', { w: sz, h: sz, radius: Math.floor(sz / 2), z: 5,
+    child(env, key, K_WHEEL, { w: sz, h: sz, radius: Math.floor(sz / 2), z: 5,
           fill: '#ffffff', border: '#fff7d6', label: '', opacity: 0 },
           Math.cos(a) * rr, Math.sin(a) * rr, fresh);
   }
@@ -435,7 +487,7 @@ function declareScene(env, g) {
   for (var p = 0; p < PLANES.length; p++) {
     var pl = PLANES[p], band = g.bands[p], pk = 'dio:plane:' + pl.id;
     var o = typeof offs[p] === 'number' ? offs[p] : 0;
-    node(env, pk, 'dio:root', wrapNorm(o, g.W), band.top, 0, fresh);
+    node(env, pk, K_ROOT, wrapNorm(o, g.W), band.top, 0, fresh);
     for (var vi = 0; vi < (pl.night ? 2 : 1); vi++) {
       var night = vi === 1;
       for (var k = 0; k < TILE_K.length; k++) {
@@ -449,7 +501,7 @@ function declareScene(env, g) {
       }
     }
   }
-  node(env, 'dio:lanterns', 'dio:root',
+  node(env, 'dio:lanterns', K_ROOT,
        typeof offs[PLANES.length] === 'number' ? offs[PLANES.length] : 0,
        g.bands[LANTERN_PLANE].top, 0, fresh);
 
@@ -510,7 +562,7 @@ function panPlanes(env, g, base, dx, duration, ease) {
 
 function applyTime(env, g, theta, duration, ease) {
   var L = env.layers, n = nightOf(theta), d = duskOf(theta);
-  L.to('dio:wheel', { rotation: theta, duration: duration, ease: ease });
+  L.to(K_WHEEL, { rotation: theta, duration: duration, ease: ease });
   L.to('dio:nightsky', { opacity: n * 0.96, duration: duration, ease: ease });
   L.to('dio:halo', { opacity: d * 0.55, duration: duration, ease: ease });
   L.to('dio:glow', { opacity: d * 0.9, duration: duration, ease: ease });
@@ -531,7 +583,7 @@ function applyTime(env, g, theta, duration, ease) {
 }
 
 function currentTheta(env, fallback) {
-  var p = env.layers.present('dio:wheel');
+  var p = env.layers.present(K_WHEEL);
   return p ? p.rotation : fallback;
 }
 
@@ -617,6 +669,19 @@ function stepPan(env, g, dx) {
 module.exports = {
   init: function(env) {
     initState(env, { theta: -40, offs: null, lanterns: 0, popped: 0 });
+    // Texture ids do not survive an engine reload but env.cache does: drop the
+    // tree's remembered ids so the moon repaints instead of binding a stranger.
+    if (env.cache) env.cache('_ui.textures', null);
+  },
+
+  // Geometry and the declared skeleton. Runs before render() on every frame;
+  // the reconciler keeps the three tree layers, render() declares the rest.
+  layout: function(env) {
+    if (!env.ui || !env.layers || !env.layers.paint || !env.layers.configure) return null;
+    var g = geometry(env, _top != null ? _top : headerBottom(env));
+    if (G && G.key !== g.key) { env.layers.discard('dio:'); _tex = {}; }
+    G = g;
+    return sceneTree(env, g);
   },
 
   onInput: function(events, env) {
@@ -722,9 +787,17 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     var top = drawHeader(ctx, env, 'Diorama');
-    var g = layout(env, top);
-    if (G && G.key !== g.key) { env.layers.discard('dio:'); _tex = {}; }
-    G = g;
+    var g = G;
+    if (!g || g.sy !== top) {
+      // headerBottom() disagreed with drawHeader: trust the drawn header from
+      // now on and let the next layout() move the tree there.
+      env.log('diorama: header top ' + (g && g.sy) + ' != ' + top);
+      _top = top;
+      g = geometry(env, top);
+      if (G && G.key !== g.key) { env.layers.discard('dio:'); _tex = {}; }
+      G = g;
+      env.timeout(1);
+    }
 
     // Base: the day sky under the scene, the HUD under it.
     ctx.setColor('#bfe3f5');
@@ -761,6 +834,6 @@ module.exports = {
   },
 
   destroy: function(env) {
-    _grab = null; _sweep = null; _lanterns = []; G = null;
+    _grab = null; _sweep = null; _lanterns = []; G = null; _top = null;
   }
 };

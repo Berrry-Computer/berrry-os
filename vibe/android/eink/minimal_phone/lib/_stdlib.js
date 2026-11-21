@@ -152,6 +152,9 @@ function _uiNode(type, opts, children) {
 // only), so keep them in the JS context. Scope by widget instance: component
 // paths are local, and two live widgets are allowed to use the same keys.
 var _uiActions = {};
+// ui.widget nodes of this frame's tree, per owner; _uiRenderWidgets takes them
+// once, so a frame whose layout() returned nothing renders no stale children.
+var _uiWidgetFrame = {};
 
 function _uiOwner(env) {
   return String(env && env.spec || '') + '#' + String(env && env.instanceId || '');
@@ -170,6 +173,25 @@ var ui = {
   icon: function(name, style) { style=style||{}; style.name=name; return _uiNode('icon', style); },
   image: function(handle, style) { style=style||{}; style.image=handle; return _uiNode('image', style); },
   canvas: function(style) { return _uiNode('canvas', style||{}); },
+  // An invisible layer: a pivot / clip / parent for other nodes (anchorX/Y,
+  // clip, matrix), drawn as nothing. Its children are laid out inside it.
+  group: function(opts, kids) { return _uiNode('group', opts, kids); },
+  // A child widget in the tree: env.render(spec, {rect, params, embedded}) at
+  // its laid-out rect, after the parent's render, so it keeps its own
+  // instance, state, hit zones and focus. Drawn on the base, under the cards.
+  widget: function(spec, opts) { opts=opts||{}; opts.spec=String(spec); return _uiNode('widget', opts); },
+  // Move a node's layer yourself (a drag) by its own key: the tree key is a
+  // path ('root/sol/card:SJ'), this finds it from the last reconcile.
+  layerKey: function(env, key) {
+    var prev=env.cache('_ui.prev')||{}, tail='/'+key;
+    if(prev[key]) return key;
+    for(var k in prev) if(k.length>=tail.length&&k.slice(-tail.length)===tail) return k;
+    return null;
+  },
+  to: function(env, key, target) {
+    var full=ui.layerKey(env,key);
+    return full&&env.layers&&env.layers.to?env.layers.to(full,target):false;
+  },
   dispatch: function(env) {
     var input=env&&env.input||{}, hit=input.hit||'';
     var actions=_uiActions[_uiOwner(env)]||{}, action=actions[hit];
@@ -201,6 +223,16 @@ function _layoutUiNode(node, rect, path, flat) {
   var full=path+'/'+key, x=o.x!=null?o.x:rect.x, y=o.y!=null?o.y:rect.y;
   var w=o.w!=null?o.w:rect.w, h=o.h!=null?o.h:rect.h;
   var kids=_uiChildren(node), pad=o.pad||0, gap=o.gap||0;
+  // Record this node before its children: object order is the reconcile
+  // order, and a child naming its ancestor as `parent` needs that layer to
+  // exist when it is configured (else it stays top-level for a frame).
+  var container=node.type==='vstack'||node.type==='hstack'||node.type==='zstack'||node.type==='spacer';
+  if (node.type==='widget') {
+    (flat._widgets=flat._widgets||[]).push({ key:full, x:x, y:y, w:Math.max(1,w), h:Math.max(1,h), opts:o });
+    return;
+  }
+  if (!container || o.fill || o.border || o.hit)
+    flat[full]={ key:full, type:node.type, x:x, y:y, w:Math.max(1,w), h:Math.max(1,h), opts:o };
   if (node.type==='vstack' || node.type==='hstack') {
     var vertical=node.type==='vstack', room=(vertical?h:w)-pad*2-gap*Math.max(0,kids.length-1);
     var fixed=0, flexible=0;
@@ -219,36 +251,109 @@ function _layoutUiNode(node, rect, path, flat) {
   } else {
     for(var z=0;z<kids.length;z++) _layoutUiNode(kids[z],{x:x+pad,y:y+pad,w:w-pad*2,h:h-pad*2},full,flat);
   }
-  if (node.type==='vstack'||node.type==='hstack'||node.type==='zstack'||node.type==='spacer') {
-    if (!o.fill && !o.border && !o.hit) return;
-  }
-  flat[full]={ key:full, type:node.type, x:x, y:y, w:Math.max(1,w), h:Math.max(1,h), opts:o };
+}
+
+// The transform a node declares: where it settles. Defaults are the old
+// fixed targets (centre of its rect, opaque, unscaled).
+function _uiTarget(item) {
+  var o=item.opts||{}, t={cx:item.x+item.w/2, cy:item.y+item.h/2,
+    opacity:o.opacity==null?1:o.opacity, scale:o.scale==null?1:o.scale};
+  if(o.rotation!=null) t.rotation=o.rotation;
+  return t;
+}
+
+// opts.driven: fields the widget moves itself with env.layers.to (a drag, a
+// fade, a pan). The reconciler seeds them once, on create, and then declares
+// the same seed every pass, so a re-declare never re-seeds them and to() is
+// never asked to move them back. 'all' = every transform field.
+var _UI_FIELDS=['cx','cy','opacity','scale','rotation'];
+function _uiDriven(o) {
+  var d=o&&o.driven; if(!d) return null;
+  if(d==='all'||d===true) return _UI_FIELDS;
+  return Array.isArray(d)?d:[String(d)];
 }
 
 function _uiCardSpec(item, opacity, scale, dx, dy) {
   var o=item.opts||{}, type=item.type, label='';
   if(type==='text') label=o.text;
   else if(type==='checkbox') label=o.checked?'✓':'';
-  else if(type==='image') label=o.label||'IMAGE';
+  else if(type==='image') label=o.label||'';
   var icon=type==='icon' ? o.name : null;
   return {
     cx:item.x+item.w/2+(dx||0), cy:item.y+item.h/2+(dy||0), w:item.w, h:item.h,
-    radius:o.radius||0, fill:o.fill||(type==='rule'?'#111111':'#FFFFFF'),
-    border:o.border||o.fill||(type==='rule'?'#111111':'#FFFFFF'),
+    radius:o.radius||0,
+    // a group (and a canvas, which brings its own texture) has no fill of its own
+    fill:o.fill||(type==='rule'?'#111111':type==='group'?'#00000000':'#FFFFFF'),
+    border:o.border||o.fill||(type==='rule'?'#111111':type==='group'?'#00000000':'#FFFFFF'),
     label:label, labelColor:o.color||'#111111', fontSize:o.fontSize||FONT.body,
     icon:icon, opacity:opacity, scale:scale, z:o.z||0,
     hit:o.hit||(o.on&&typeof o.on.tap==='string'&&o.on.tap)||''
   };
 }
 
+// A card spec carrying a declared transform (cx/cy/opacity/scale/rotation)
+// plus the props the engine takes that a node may set itself.
+function _uiCardDecl(item, decl) {
+  var spec=_uiCardSpec(item, decl.opacity, decl.scale), o=item.opts||{};
+  spec.cx=decl.cx; spec.cy=decl.cy;
+  if(decl.rotation!=null) spec.rotation=decl.rotation;
+  if(o.metric) spec.metric=o.metric;
+  if(o.filter) spec.filter=o.filter;
+  return spec;
+}
+
+function _uiSame(a, b) {
+  if(!a||!b) return false;
+  for(var i=0;i<_UI_FIELDS.length;i++) if(a[_UI_FIELDS[i]]!==b[_UI_FIELDS[i]]) return false;
+  return true;
+}
+
+// The reconciler's diff state ('_ui.prev', '_ui.exits', '_ui.textures') lives
+// in env.cache, which is per spec: two instances of one widget on the nav stack
+// (gallery grid + viewer) would read each other's keys as "gone" and queue
+// exits for them. Swap the instance's own copy in before it reconciles; the
+// keys keep their names, so a widget reading them from its own layout() sees
+// its own. uiDropScope(env) forgets an instance (call it from destroy).
+var _UI_SCOPED = ['_ui.prev', '_ui.exits', '_ui.textures'];
+function uiScope(env) {
+  if (!env || !env.cache) return;
+  var who = _uiOwner(env), cur = env.cache('_ui.owner');
+  if (cur === who) return;
+  var bank = env.cache('_ui.bank') || {}, i;
+  if (cur) {
+    var saved = {};
+    for (i = 0; i < _UI_SCOPED.length; i++) saved[_UI_SCOPED[i]] = env.cache(_UI_SCOPED[i]) || null;
+    bank[cur] = saved;
+  }
+  var mine = bank[who] || {};
+  for (i = 0; i < _UI_SCOPED.length; i++) env.cache(_UI_SCOPED[i], mine[_UI_SCOPED[i]] || null);
+  delete bank[who];
+  env.cache('_ui.bank', bank);
+  env.cache('_ui.owner', who);
+}
+function uiDropScope(env) {
+  if (!env || !env.cache) return;
+  var who = _uiOwner(env), bank = env.cache('_ui.bank') || {};
+  if (bank[who]) { delete bank[who]; env.cache('_ui.bank', bank); }
+  if (env.cache('_ui.owner') === who) {
+    for (var i = 0; i < _UI_SCOPED.length; i++) env.cache(_UI_SCOPED[i], null);
+    env.cache('_ui.owner', null);
+  }
+}
+
 function _reconcileLayerTree(root, env) {
   if (!root || !env || !env.layers) return root;
+  uiScope(env);
   var actionOwner=_uiOwner(env), actionBucket={};
   var flat={_ordinal:0};
   _layoutUiNode(root,{x:0,y:0,w:env.w,h:env.h},'root',flat);
   delete flat._ordinal;
+  _uiWidgetFrame[actionOwner]=flat._widgets||[];
+  delete flat._widgets;
   var prev=env.cache('_ui.prev')||{}, exits=env.cache('_ui.exits')||{};
-  var textures=env.cache('_ui.textures')||{}, nextTextures={};
+  // Textures outlive the tree that painted them: a page's canvases come back
+  // when the page does, and uiPrewarm fills this ahead of time.
+  var textures=env.cache('_ui.textures')||{}, nextTextures=Object.assign({},textures);
   var now=Date.now(), nextExits={};
   // A page swipe is its own entrance: C slides the whole body in from the edge.
   // If every card ALSO plays its enter animation on top of that, the arriving
@@ -268,27 +373,62 @@ function _reconcileLayerTree(root, env) {
     var enter=item.opts.enter||{}, contentItem=item;
     var depsNow=item.opts.deps==null?null:JSON.stringify(item.opts.deps);
     var depsOld=old&&old.opts&&old.opts.deps!=null?JSON.stringify(old.opts.deps):null;
-    if(old&&depsNow!=null&&depsNow===depsOld)
-      contentItem={type:old.type,x:item.x,y:item.y,w:item.w,h:item.h,opts:old.opts};
+    // Unchanged deps keep the old CONTENT (text, label, draw); placement and
+    // behaviour (z, hit, fill, parent...) always come from the new node.
+    if(old&&depsNow!=null&&depsNow===depsOld) {
+      var kept=Object.assign({},item.opts), co=old.opts||{};
+      ['text','checked','label','name','image','draw','color','fontSize'].forEach(function(f){ if(f in co) kept[f]=co[f]; });
+      contentItem={type:old.type,x:item.x,y:item.y,w:item.w,h:item.h,opts:kept};
+    }
     var action=item.opts.on;
     if(action&&(typeof action.tap==='function'||typeof action.swipe==='function')){
       var actionHit='_ui:'+key;actionBucket[actionHit]=action;
       contentItem={type:contentItem.type,x:contentItem.x,y:contentItem.y,w:contentItem.w,h:contentItem.h,
                    opts:Object.assign({},contentItem.opts,{hit:actionHit})};
     }
+    // target: where the node settles. decl: the transform card() was given
+    // when the layer was made. card() re-seeds a live layer whenever that
+    // changes, so a live node keeps its first decl and every later change of
+    // target goes through to(). Fields in opts.driven are never sent to to():
+    // the widget moves them itself.
+    var target=_uiTarget(item), driven=_uiDriven(item.opts);
+    // A layer the engine dropped (a page discard, a reload) is made again
+    // where it settles, without an enter.
+    var live=old&&old.decl&&(!env.layers.present||env.layers.present(key));
+    if(old&&!live) old=null;
+    var decl=old?old.decl:target;
+    item.target=target; item.decl=decl;
     if(old) {
-      env.layers.card(key,_uiCardSpec(contentItem,1,1));
-      env.layers.to(key,{cx:item.x+item.w/2,cy:item.y+item.h/2,opacity:1,scale:1,
-                         duration:tr.duration||0,ease:tr.ease||'ease'});
-    } else if(arriving) {
-      env.layers.card(key,_uiCardSpec(contentItem,1,1));
+      env.layers.card(key,_uiCardDecl(contentItem,decl));
+      // Only a changed target is animated: re-sending an unchanged one every
+      // pass restarted transitions and pulled back motion the widget started.
+      if(!_uiSame(old.target,target)) {
+        var move={duration:tr.duration==null?0:tr.duration,ease:tr.ease||'ease'}, any=false;
+        for(var m=0;m<_UI_FIELDS.length;m++) {
+          var fld=_UI_FIELDS[m];
+          if(target[fld]==null||(driven&&driven.indexOf(fld)>=0)) continue;
+          move[fld]=target[fld]; any=true;
+        }
+        if(any) env.layers.to(key,move);
+      }
+    } else if(arriving||driven===_UI_FIELDS||(prev[key]&&!live)) {
+      env.layers.card(key,_uiCardDecl(contentItem,decl));
     } else {
-      var enterOpacity=enter.opacity==null?0:enter.opacity;
-      var enterScale=enter.scale==null?(tr.enterScale==null?0.96:tr.enterScale):enter.scale;
-      env.layers.card(key,_uiCardSpec(contentItem,enterOpacity,enterScale,enter.x,enter.y));
-      env.layers.to(key,{cx:item.x+item.w/2,cy:item.y+item.h/2,opacity:1,scale:1,
-                         duration:enter.duration||tr.duration||180,
-                         ease:enter.ease||tr.ease||'ease'});
+      var seed={cx:decl.cx+(enter.x||0),cy:decl.cy+(enter.y||0),
+        opacity:enter.opacity==null?0:enter.opacity,
+        scale:enter.scale==null?(tr.enterScale==null?0.96:tr.enterScale):enter.scale,
+        rotation:decl.rotation};
+      // a driven field starts where it is declared; the enter only animates the rest
+      if(driven) for(var dv=0;dv<driven.length;dv++) seed[driven[dv]]=decl[driven[dv]];
+      item.decl=seed;
+      env.layers.card(key,_uiCardDecl(contentItem,seed));
+      var to={duration:enter.duration!=null?enter.duration:tr.duration!=null?tr.duration:180,ease:enter.ease||tr.ease||'ease'};
+      for(var q=0;q<_UI_FIELDS.length;q++) {
+        var fq=_UI_FIELDS[q];
+        if(target[fq]==null||(driven&&driven.indexOf(fq)>=0)) continue;
+        to[fq]=target[fq];
+      }
+      env.layers.to(key,to);
     }
     if(env.layers.configure && (item.opts.matrix || item.opts.clip ||
        item.opts.anchorX!=null || item.opts.anchorY!=null || item.opts.parent)) {
@@ -296,26 +436,35 @@ function _reconcileLayerTree(root, env) {
         clip:item.opts.clip,anchorX:item.opts.anchorX==null?0.5:item.opts.anchorX,
         anchorY:item.opts.anchorY==null?0.5:item.opts.anchorY});
     }
-    if(item.type==='image' && item.opts.image && env.layers.useTexture)
-      env.layers.useTexture(key,item.opts.image);
-    if(item.type==='canvas'&&typeof item.opts.draw==='function'&&env.layers.paint){
-      var prior=textures[key], signature=depsNow==null?'__once':depsNow, textureId=prior&&prior.id;
+    if(item.type==='image' && item.opts.image && env.layers.useTexture &&
+       !env.layers.useTexture(key,item.opts.image))
+      env.log('[ui] image node '+key+': texture '+item.opts.image+' is gone');
+    var draw=item.type==='group'?function(){}:item.opts.draw;
+    if((item.type==='canvas'||item.type==='group')&&typeof draw==='function'&&env.layers.paint){
+      // opts.texture names a texture several nodes share (tiles of one
+      // pattern); a group is a transparent texture shared per size.
+      var texKey=item.type==='group'?'#group:'+Math.round(item.w)+'x'+Math.round(item.h)
+                :item.opts.texture?'#'+item.opts.texture:key;
+      var shared=texKey!==key&&nextTextures[texKey]&&nextTextures[texKey].frame===now;
+      var prior=nextTextures[texKey], signature=item.type==='group'?'__group':depsNow==null?'__once':depsNow, textureId=prior&&prior.id;
       // env.cache outlives the layer engine (JS context reload on a stdlib edit,
       // .so swap), so a remembered handle can name a texture the engine no
       // longer has. Binding is what reports that, and a stale id cannot be
       // updated in place: drop it so paint() allocates a fresh texture,
       // otherwise the card keeps an empty one and the deps gate never reopens.
       if(textureId&&!env.layers.useTexture(key,textureId)) textureId=0;
-      if(!prior||prior.deps!==signature||!textureId)
+      if(!shared&&(!prior||prior.deps!==signature||!textureId))
         textureId=env.layers.paint(Math.round(item.w),Math.round(item.h),
-          function(ctx){item.opts.draw(ctx,env,item);},textureId||0);
-      if(textureId){env.layers.useTexture(key,textureId);nextTextures[key]={id:textureId,deps:signature};}
+          function(ctx){draw(ctx,env,item);},textureId||0);
+      if(textureId){env.layers.useTexture(key,textureId);nextTextures[texKey]={id:textureId,deps:signature,frame:now};}
     }
   }
   var soonest=0;
   for(var oldKey in prev) if(!flat[oldKey]) {
+    // already gone (a discarded page): don't bring it back to fade it out
+    if(env.layers.present&&!env.layers.present(oldKey)) continue;
     var oldItem=prev[oldKey], otr=oldItem.opts&&oldItem.opts.transition||ui.FADE;
-    var ox=oldItem.opts&&oldItem.opts.exit||{},dur=ox.duration||otr.duration||180, until=now+dur;
+    var ox=oldItem.opts&&oldItem.opts.exit||{},dur=ox.duration!=null?ox.duration:otr.duration!=null?otr.duration:180, until=now+dur;
     env.layers.card(oldKey,_uiCardSpec(oldItem,1,1));
     env.layers.to(oldKey,{cx:oldItem.x+oldItem.w/2+(ox.x||0),cy:oldItem.y+oldItem.h/2+(ox.y||0),
                           opacity:ox.opacity==null?0:ox.opacity,
@@ -331,6 +480,20 @@ function _reconcileLayerTree(root, env) {
   return root;
 }
 
+// Called by the engine after a layout() widget's render (modules.c).
+function _uiRenderWidgets(env) {
+  var owner=_uiOwner(env), list=_uiWidgetFrame[owner];
+  if(!list) return;
+  delete _uiWidgetFrame[owner];
+  for(var i=0;i<list.length;i++) {
+    var n=list[i], o=n.opts, r={x:n.x,y:n.y,w:n.w,h:n.h};
+    if(o.params) r.params=o.params;
+    if(o.embedded!==false) r.embedded=true;
+    if(o.focus) r.focus=true;
+    env.render(o.spec,r);
+  }
+}
+
 // uiPrewarm(env, tree) -- paint a ui tree's canvas textures without declaring
 // any of its layers, and hand each one to the GPU. A page built with ui pays
 // for every canvas the first time it is shown, and that is the frame a page
@@ -340,9 +503,10 @@ function _reconcileLayerTree(root, env) {
 // bind instead of a rasterise plus an upload.
 function uiPrewarm(env, root) {
   if(!root||!env.layers||!env.layers.paint) return 0;
+  uiScope(env);
   var flat={_ordinal:0};
   _layoutUiNode(root,{x:0,y:0,w:env.w,h:env.h},'root',flat);
-  delete flat._ordinal;
+  delete flat._ordinal; delete flat._widgets;
   var textures=env.cache('_ui.textures')||{}, painted=0;
   for(var key in flat) {
     var item=flat[key];
@@ -828,6 +992,10 @@ function drawIcon(ctx, name, x, y, w, h) {
 
 // ── Touch helpers (widget-local coordinates) ──
 
+// The rect a tap on (x, y, w, h) is taken from, grown to the minimum touch
+// size the way drawButton does: for a ui node's hit area.
+function uiTouchRect(env, x, y, w, h, opts) { return _touchRect(env, x, y, w, h, opts); }
+
 function _touchRect(env, x, y, w, h, opts) {
   opts = opts || {};
   if (opts.exact) return { x: x, y: y, w: w, h: h };
@@ -1196,6 +1364,15 @@ function editShortcutInput(input) {
 // opts.titleReserveOnly suppresses its pixels while preserving layout;
 // opts.titleSlot receives the resolved {x,y,w,h,text} for retained chrome.
 // This is the one place Back chrome lives — don't hand-roll back buttons.
+// The y drawHeader returns, without drawing: for layout(), which runs before
+// render and has no ctx. Keep in step with drawHeader below.
+function uiHeaderHeight(env, opts) {
+  if (isEmbedded(env)) return PAD;
+  var y = uiHeaderTopInset(env) + PAD - 4 + FONT.back + 14;
+  if (opts && opts.subtitle) y += FONT.small + 2;
+  return y + GAP + uiPx(env, 2) + RULE + GAP * 2;
+}
+
 function drawHeader(ctx, env, title, opts) {
   if (isEmbedded(env)) return PAD;
   // The top-of-stack full screen owns the recents card identity.

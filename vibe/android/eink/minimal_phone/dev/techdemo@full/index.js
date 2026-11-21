@@ -76,6 +76,22 @@ module.exports = {
       scopeA: 3,
       scopeB: 4
     });
+    // Texture ids do not survive an engine reload but env.cache does: drop the
+    // tree's remembered ids so the tabs repaint instead of binding a stranger.
+    if (env.cache) env.cache('_ui.textures', null);
+  },
+
+  // The tab strip is declared as a retained tree: one canvas card per tab,
+  // repainted only when its own active/pressed state changes. The demo pages
+  // stay env.layer page layers drawn in render() (see the note there).
+  layout(env) {
+    if (!treeTabs(env)) return null;
+    var s = env.state;
+    var active = clamp(s.demo == null ? 0 : s.demo, 0, DEMOS.length - 1);
+    var t = tabGeometry(env);
+    return env.ui.zstack({ key: 'tabs' }, t.cells.map(function (c, i) {
+      return tabNode(env, c, i, active, t);
+    }));
   },
 
   onInput(events, env) {
@@ -128,9 +144,8 @@ module.exports = {
 
     ctx.clear('#FFFFFF');
     var contentTop = drawHeader(ctx, env, DEMOS[s.demo].name);
-    var tabH = uiTouchSize(env, 78, { min: 72, max: 104 });
-    var bottomInset = uiSize(34, env, { min: 28, max: 48 });
-    var tabY = H - bottomInset - tabH;
+    var tabs = tabGeometry(env);
+    var tabY = tabs.y;
     var box = { x: PAD, y: contentTop + GAP, w: W - PAD * 2, h: tabY - GAP - contentTop - GAP,
                 bandY: contentTop, bandH: tabY - contentTop };
     env.cache('demoBox', box);
@@ -151,7 +166,7 @@ module.exports = {
                 drawDemo(ctx, env, s, i, band, box),
                 i === s.demo ? undefined : { prefetch: true });
     }
-    drawDemoTabs(ctx, env, DEMOS, s.demo, PAD, tabY, W - PAD * 2, tabH);
+    if (!treeTabs(env)) drawDemoTabs(ctx, env, DEMOS, s.demo, PAD, tabY, W - PAD * 2, tabs.h);
   },
 
   destroy(env) {
@@ -194,6 +209,49 @@ function demoAction(ctx, env, label, x, y, w, id, opts) {
 
 function demoButtonH(env) {
   return uiTouchSize(env, 64, { min: 60, max: 86 });
+}
+
+// The tabs are tree cards wherever there is a layer engine to hold them;
+// without one render() draws them as before.
+function treeTabs(env) {
+  return !!(env.ui && env.layers && env.layers.paint && env.layers.useTexture);
+}
+
+// Same cells drawDemoTabs lays out: equal widths, the last takes the remainder.
+function tabGeometry(env) {
+  var h = uiTouchSize(env, 78, { min: 72, max: 104 });
+  var bottomInset = uiSize(34, env, { min: 28, max: 48 });
+  var y = env.h - bottomInset - h;
+  var x = PAD, w = env.w - PAD * 2, n = DEMOS.length;
+  var gap = Math.max(4, Math.floor(GAP / 2));
+  var cellW = Math.floor((w - gap * (n - 1)) / n);
+  var cells = [];
+  for (var i = 0; i < n; i++) {
+    var tx = x + i * (cellW + gap);
+    cells.push({ x: tx, w: i === n - 1 ? x + w - tx : cellW });
+  }
+  return { y: y, h: h, cells: cells };
+}
+
+// One tab. The card covers the tab's TOUCH rect (drawButton's hit zone grows a
+// narrow button to the minimum touch size), the button is painted inside it,
+// and z rises with i so an overlap goes to the later tab -- the same winner as
+// the last-registered hit zone had.
+function tabNode(env, c, i, active, t) {
+  var r = _touchRect(env, c.x, t.y, c.w, t.h);
+  var bx = c.x - r.x, by = t.y - r.y, bw = c.w, bh = t.h;
+  var filled = i === active;
+  var pressed = pressing(env, c.x, t.y, c.w, t.h);
+  return env.ui.canvas({
+    key: 'tab:' + i, x: r.x, y: r.y, w: r.w, h: r.h, z: 40 + i, hit: 'tab_' + i,
+    deps: [filled, pressed, bw, bh, bx, by],
+    transition: { duration: 0 },
+    draw: function (c2) {
+      c2.setColor('#000000');
+      c2.setFont(FONT.small);
+      drawButton(c2, env, String(i + 1), bx, by, bw, bh, null, { filled: filled, pressed: pressed });
+    }
+  }).enter({ opacity: 1, scale: 1 });
 }
 
 function drawDemoTabs(ctx, env, demos, active, x, y, w, h) {

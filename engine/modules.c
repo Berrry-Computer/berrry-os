@@ -700,12 +700,13 @@ int call_on_input(JSContext *ctx, JSValueConst target, JSValueConst events,
 /* Retained widgets may export layout(env): it declares geometry and may simply
  * return an env.ui tree, which _stdlib.js reconciles into layers. It runs before
  * render, which stays the optional one-shot CPU paint. env.ui is the stdlib's
- * global `ui`, attached here because env objects are built before it exists. */
-static void call_layout(JSContext *ctx, JSValueConst target, JSValueConst env_obj) {
+ * global `ui`, attached here because env objects are built before it exists.
+ * Returns 1 when the widget has a layout(). */
+static int call_layout(JSContext *ctx, JSValueConst target, JSValueConst env_obj) {
     JSValue fn = JS_GetPropertyStr(ctx, target, "layout");
     if (!JS_IsFunction(ctx, fn)) {
         JS_FreeValue(ctx, fn);
-        return;
+        return 0;
     }
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue ret = JS_Call(ctx, fn, target, 1, (JSValue *)&env_obj);
@@ -724,6 +725,22 @@ static void call_layout(JSContext *ctx, JSValueConst target, JSValueConst env_ob
     }
     JS_FreeValue(ctx, ret);
     JS_FreeValue(ctx, global);
+    return 1;
+}
+
+/* ui.widget nodes of the tree layout() returned: child widgets drawn with
+ * env.render at their laid-out rects after the parent's render, so they keep
+ * their own instance, state and hit zones (_uiRenderWidgets in _stdlib.js). */
+static void call_ui_widgets(JSContext *ctx, JSValueConst env_obj) {
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue fn = JS_GetPropertyStr(ctx, global, "_uiRenderWidgets");
+    if (JS_IsFunction(ctx, fn)) {
+        JSValue r = JS_Call(ctx, fn, global, 1, (JSValue *)&env_obj);
+        if (JS_IsException(r)) dump_exception(ctx);
+        JS_FreeValue(ctx, r);
+    }
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, global);
 }
 
 static void attach_env_ui(JSContext *ctx, JSValueConst env_obj) {
@@ -741,10 +758,12 @@ static void attach_env_ui(JSContext *ctx, JSValueConst env_obj) {
 int call_render(JSContext *ctx, JSValueConst target, JSValueConst ctx_obj, JSValueConst env_obj) {
     berrry_check_off_main("render");
     attach_env_ui(ctx, env_obj);
-    call_layout(ctx, target, env_obj);
+    int retained = call_layout(ctx, target, env_obj);
     JSValue fn = JS_GetPropertyStr(ctx, target, "render");
     if (!JS_IsFunction(ctx, fn)) {
         JS_FreeValue(ctx, fn);
+        /* a layout()-only widget is all layers: nothing to paint by hand */
+        if (retained) { call_ui_widgets(ctx, env_obj); return 0; }
         fprintf(stderr, "module exports.render is not a function\n");
         return -1;
     }
@@ -757,5 +776,6 @@ int call_render(JSContext *ctx, JSValueConst target, JSValueConst ctx_obj, JSVal
         return -1;
     }
     JS_FreeValue(ctx, ret);
+    if (retained) call_ui_widgets(ctx, env_obj);
     return 0;
 }

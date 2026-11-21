@@ -13,13 +13,30 @@
 //   double tap   toggles zoom (2.5x about the tap / back to 1x).
 //   + / - keys   zoom, arrows pan while zoomed, Back/Escape unzooms first.
 //
-// Pinch / pan / double-tap on VSYNC: the photo (with a margin around the
-// view) is painted once into a layer texture and that card follows the
-// fingers (env.layers.card/to, no JS render per frame), with a white backdrop
-// card under it and the header snapshot on a card above it. Release commits
-// the zoom to state and one sharp render replaces the cards (render liveness
-// frees cards a render does not declare). INK hosts and hosts without
-// env.layers never make a card: the gesture is one render at its end.
+// Two tiers, side by side, never sharing a key:
+//
+//   DECLARATIVE  layout() returns the chrome as env.ui nodes (_chrome.js):
+//                the navbar with the "3 / 12  2.5x" counter, Delete, and the
+//                delete-confirm strip. The reconciler owns those keys
+//                ('root/v/...'); each texture repaints only when its deps
+//                (the counter text, a press) change.
+//   IMPERATIVE   render() paints the photo band (env.layer pages 'gp:<i>'),
+//                and onInput drives the live zoom: the photo (with a margin
+//                around the view) is painted once into a texture and the
+//                card 'gz:photo' follows the fingers via env.layers.to(), no
+//                JS render per frame, over a white 'gz:bg'. Release commits
+//                the zoom and one sharp render replaces the cards (render
+//                liveness frees cards a render does not declare). C owns the
+//                motion between committed targets, which is what the retained
+//                tree cannot express from layout() (it runs on change, not
+//                per finger sample).
+//
+// The header cards sit at z 10+, above the zoom cards, so a zooming photo
+// slides under a live header -- no header snapshot card needed. INK hosts and
+// hosts without env.layers never make a zoom card: the gesture is one render
+// at its end, and without env.layers the chrome tree is painted by render().
+
+var chrome = require('./_chrome.js');
 
 var MAX_ZOOM = 4, DTAP_ZOOM = 2.5, DTAP_MS = 400;
 
@@ -28,9 +45,9 @@ var _g = null;     // live gesture: {pan, gid, dx, dy} | {pinch, f0x, f0y, s, fx
 var _tap = null;   // last single tap on the photo {t, x, y} (double-tap detection)
 var _geo = null;   // geometry of the last render {W, top, h, path, iw, ih}
 var _tex = 0, _texKey = '';   // painted photo texture and the view it shows
-var _hdrImg = null, _hdrTex = 0, _hdrKey = '';
 var _holdUntil = 0;           // VSYNC: a settle animation owns the cards until then
 var _openZoom = 0;            // params.zoom: open the first photo at this zoom
+var _frame = null;            // this frame's model, built by layout() for render()
 
 function layered(env) {
   var L = env.layers;
@@ -87,7 +104,8 @@ function drawPhoto(ctx, env, path, g, z, dx, dy) {
 
 function texMargin(g) { return Math.round(Math.min(g.W, g.h) / 3); }
 
-// Backdrop, photo texture and header cards, at rest (the view as rendered).
+// Backdrop and photo texture cards, at rest (the view as rendered). The
+// header above them is the tree's ('hdr:*', z 10+), not a card of ours.
 function ensureCards(env) {
   var g = _geo, z = _z;
   if (!g || !z || !g.iw) return false;
@@ -114,20 +132,6 @@ function ensureCards(env) {
                        fill: '#ffffff', border: '#ffffff' });
   L.useTexture('gz:photo', _tex);
   L.to('gz:photo', { cx: bcx, cy: bcy, scale: 1, duration: 0 });
-  if (_hdrImg && g.top > 0) {
-    var hk = _hdrImg.key;
-    if (!_hdrTex || hk !== _hdrKey) {
-      var hid = 0;
-      if (typeof L.texture === 'function') hid = L.texture(g.W, g.top, _hdrImg.img.data);
-      if (!hid) hid = L.paint(g.W, g.top, function(c) { c.putImageData(_hdrImg.img, 0, 0); }, 0);
-      _hdrTex = hid; _hdrKey = hid ? hk : '';
-    }
-    if (_hdrTex) {
-      L.card('gz:hdr', { w: g.W, h: g.top, cx: g.W / 2, cy: g.top / 2, radius: 0, z: 2,
-                         fill: '#ffffff', border: '#ffffff' });
-      L.useTexture('gz:hdr', _hdrTex);
-    }
-  }
   return true;
 }
 
@@ -352,26 +356,24 @@ function viewerInput(env, ev, scan) {
   return { handled: nav.handled, repaint: nav.changed };
 }
 
-// ---- render --------------------------------------------------------------
+// ---- frame model ----------------------------------------------------------
 
-function viewerRender(ctx, env, scan) {
+// Everything a frame needs, computed once by layout() and read by render().
+// Null when there is nothing to show (the viewer pops itself).
+function prepare(env, scan) {
   var W = env.w, H = env.h;
   var s = env.state;
   var roll = viewerRoll(env, scan);
-  if (roll.length === 0) { env.back(); return; }
+  if (roll.length === 0) { env.back(); return null; }
   clampIndex(s, roll);
+  var cur = roll[s.index];
+  if (!cur || !cur.path) { env.back(); return null; }
 
   var confirm = !!env.scratch('confirm');
-  var cur = roll[s.index];
-  if (!cur || !cur.path) { env.back(); return; }
   var z = zoomFor(cur.path);
   if (_openZoom) { z.k = _openZoom; _openZoom = 0; }
 
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
-  var title = (s.index + 1) + ' / ' + roll.length + (z.k > 1 ? '  ' + (Math.round(z.k * 10) / 10) + '×' : '');
-  var top = drawHeader(ctx, env, title, confirm ? null : { action: { label: 'Delete', id: 'del' } });
-
+  var top = chrome.headerTop(env);
   var btnH = uiTouchSize(env, 50, { min: 48, max: 76 });
   var botH = confirm ? uiTouchSize(env, 140, { min: 132, max: 210 }) : 0;
   var bandH = H - top - botH;
@@ -385,6 +387,62 @@ function viewerRender(ctx, env, scan) {
   // pageListInput / pageSwipeInput read the band and page count from here.
   env.cache('_pageList:index', { totalPages: roll.length, y: top, h: bandH, wrap: false });
 
+  var title = (s.index + 1) + ' / ' + roll.length + (z.k > 1 ? '  ' + (Math.round(z.k * 10) / 10) + '×' : '');
+  return { W: W, H: H, roll: roll, index: s.index, cur: cur, confirm: confirm, z: z,
+           top: top, btnH: btnH, botH: botH, bandH: bandH, info: info, geo: geo, title: title };
+}
+
+// ---- chrome tree (declarative tier) -----------------------------------------
+
+function viewerTree(env, F) {
+  var U = env.ui || ui;
+  var kids = chrome.header(env, F.title, F.confirm ? [] : [{ label: 'Delete', id: 'del' }]);
+  if (F.confirm) {
+    // The confirm strip slides up from the bottom edge (one frame on INK).
+    var W = F.W, H = F.H, stripY = H - F.botH, name = F.cur.name || '';
+    var slide = { y: F.botH, opacity: 1, scale: 1 };
+    kids.push(U.canvas({
+      key: 'cf:bg', x: 0, y: stripY, w: W, h: F.botH, z: 10,
+      deps: [name, W, F.botH],
+      draw: function(c) {
+        c.clear('#FFFFFF');
+        c.setColor('#000000');
+        c.fillRect(0, 0, W, uiControlStroke(env));
+        c.setFont(FONT.body, 'bold');
+        var qm = centerText(c, 'Delete this photo?', GAP, W);
+        c.setFont(FONT.small);
+        centerText(c, truncateText(c, name, W - PAD * 2), GAP + qm.height + GAP, W);
+      }
+    }).enter(slide).exit(slide));
+    var bby = H - F.btnH - GAP, bbw = Math.floor((W - PAD * 3) / 2);
+    kids.push(chrome.button(env, 'cf:cancel', 'Cancel', { x: PAD, y: bby, w: bbw, h: F.btnH },
+                            'cancel', { font: FONT.small }).enter(slide).exit(slide));
+    kids.push(chrome.button(env, 'cf:del', 'Delete', { x: W - PAD - bbw, y: bby, w: bbw, h: F.btnH },
+                            'confirmdel', { font: FONT.small, filled: true }).enter(slide).exit(slide));
+  }
+  return U.zstack({ key: 'v', x: 0, y: 0, w: F.W, h: F.H }, kids);
+}
+
+function viewerLayout(env, scan) {
+  _frame = prepare(env, scan);
+  if (!_frame || !chrome.useTree(env)) return null;
+  return viewerTree(env, _frame);
+}
+
+// ---- photo band (imperative tier) ---------------------------------------------
+
+// laid: layout() ran this frame and its tree went to the reconciler. When it
+// did not (no env.layers, embedded, an engine without layout()), the same
+// chrome nodes are painted here, over the photo.
+function viewerRender(ctx, env, scan, laid) {
+  var F = laid ? _frame : prepare(env, scan);
+  if (!F) return;
+  var W = F.W, top = F.top, bandH = F.bandH, roll = F.roll, z = F.z, geo = F.geo;
+  var index = F.index, confirm = F.confirm;
+
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+
   var band = { x: 0, y: top, w: W, h: bandH };
   var pageVersion = function(i) {
     var r = roll[i];
@@ -394,7 +452,7 @@ function viewerRender(ctx, env, scan) {
     return function() {
       var r = roll[i];
       if (!r) return;
-      var inf = i === s.index ? info : env.imageInfo(r.path);
+      var inf = i === index ? F.info : env.imageInfo(r.path);
       var g = { W: W, top: top, h: bandH, iw: inf && inf.width > 0 ? inf.width : 0,
                 ih: inf && inf.height > 0 ? inf.height : 0 };
       drawPhoto(ctx, env, r.path, g, { k: 1, ox: 0, oy: 0 }, 0, top);
@@ -404,49 +462,31 @@ function viewerRender(ctx, env, scan) {
   if (z.k > 1) {
     // Zoomed: drawn every time (a page layer holds the 1x photo for swipes).
     ctx.clip(0, top, W, bandH);
-    drawPhoto(ctx, env, cur.path, geo, z, 0, top);
+    drawPhoto(ctx, env, F.cur.path, geo, z, 0, top);
     ctx.unclip();
   } else if (env.layer) {
-    env.layer('gp:' + s.index, band, pageVersion(s.index), drawPage(s.index));
+    env.layer('gp:' + index, band, pageVersion(index), drawPage(index));
     if (!confirm && layersAnimate(env)) {
-      for (var nb = s.index - 1; nb <= s.index + 1; nb += 2) {
+      for (var nb = index - 1; nb <= index + 1; nb += 2) {
         if (nb >= 0 && nb < roll.length)
           env.layer('gp:' + nb, band, pageVersion(nb), drawPage(nb), { prefetch: true });
       }
     }
   } else {
     ctx.clip(0, top, W, bandH);
-    drawPage(s.index)();
+    drawPage(index)();
     ctx.unclip();
   }
 
   // A settle animation still owns the screen: keep its cards over this frame.
+  // (The header cards need no such care: the tree declares them every frame,
+  // and because every frame has them, the software compositor always has a
+  // card-bearing base to move the zoom cards over.)
   if (_holdUntil && Date.now() < _holdUntil && env.layers && env.layers.keep) env.layers.keep('gz:');
   else _holdUntil = 0;
-  // The software compositor only moves cards over a base captured by a render
-  // that had a card (a render with none drops the base). A transparent pixel
-  // in the header corner keeps the base, so a pinch or pan can put its cards
-  // up from onInput and move them with no render. Outside the swipe band, so
-  // a page slide stays a plain band slide.
-  if (!confirm && layered(env)) {
-    env.layers.card('gz:keep', { w: 1, h: 1, cx: 0, cy: 0, radius: 0, z: 0, opacity: 0,
-                                 fill: '#ffffff', border: '#ffffff' });
-  }
 
-  if (confirm) {
-    var stripY = H - botH;
-    ctx.setColor('#000000');
-    ctx.fillRect(0, stripY, W, uiControlStroke(env));
-    var qy = stripY + GAP;
-    ctx.setFont(FONT.body, 'bold');
-    var qm = centerText(ctx, 'Delete this photo?', qy, W);
-    ctx.setFont(FONT.small);
-    centerText(ctx, truncateText(ctx, cur.name || '', W - PAD * 2), qy + qm.height + GAP, W);
-    var bby = H - btnH - GAP, bbw = Math.floor((W - PAD * 3) / 2);
-    drawButton(ctx, env, 'Cancel', PAD, bby, bbw, btnH, 'cancel');
-    drawButton(ctx, env, 'Delete', W - PAD - bbw, bby, bbw, btnH, 'confirmdel', { filled: true });
-    return;
-  }
+  if (!laid || !chrome.useTree(env)) chrome.paintTree(ctx, env, viewerTree(env, F));
+  if (confirm) return;
 
   // Side bands turn the page at 1x; the middle (or the whole photo, zoomed)
   // takes the double tap. They start below the header so Back stays Back.
@@ -454,17 +494,11 @@ function viewerRender(ctx, env, scan) {
   if (z.k > 1) {
     env.hitZone(0, top, W, bandH, 'photo');
   } else {
-    var lx = s.index > 0 ? bandW : 0;
-    var rx = s.index < roll.length - 1 ? W - bandW : W;
+    var lx = index > 0 ? bandW : 0;
+    var rx = index < roll.length - 1 ? W - bandW : W;
     if (lx) env.hitZone(0, top, bandW, bandH, 'nav_prev');
     if (rx < W) env.hitZone(rx, top, W - rx, bandH, 'nav_next');
     env.hitZone(lx, top, rx - lx, bandH, 'photo');
-  }
-
-  // The header as it is now, for the card that covers a zooming photo.
-  if (layered(env) && top > 0) {
-    var hk = [title, W, top].join('|');
-    if (!_hdrImg || _hdrImg.key !== hk) _hdrImg = { key: hk, img: ctx.getImageData(0, 0, W, top) };
   }
 }
 
@@ -479,7 +513,8 @@ function viewerInit(env) {
 function viewerDestroy(env) {
   if (env.layers && env.layers.discard) env.layers.discard('gz:');
   _z = null; _g = null; _tap = null; _geo = null; _holdUntil = 0;
-  _tex = 0; _texKey = ''; _hdrImg = null; _hdrTex = 0; _hdrKey = '';
+  _tex = 0; _texKey = ''; _frame = null;
 }
 
-module.exports = { init: viewerInit, onInput: viewerInput, render: viewerRender, destroy: viewerDestroy };
+module.exports = { init: viewerInit, onInput: viewerInput, layout: viewerLayout,
+                   render: viewerRender, destroy: viewerDestroy };

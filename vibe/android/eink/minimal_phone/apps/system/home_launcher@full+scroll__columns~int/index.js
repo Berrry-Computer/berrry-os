@@ -209,9 +209,6 @@ function _fitText(ctx, text, maxW) {
   return truncateText(ctx, text, maxW);
 }
 
-// Tile label: FONT.small, one step down (FONT.tiny) for a long label that
-// would otherwise truncate ("Connectivity" on the scaled-up A142 grid), and
-// only then "...". Leaves the chosen font set for the caller's fillText.
 // Pressed tile: a light wash behind the icon plus a frame. A black fill
 // would swallow the icon, since every icon draws in black.
 function _drawPressed(ctx, x, y, size) {
@@ -222,14 +219,6 @@ function _drawPressed(ctx, x, y, size) {
   ctx.setLineWidth(RULE);
   ctx.strokeRect(x - pad, y - pad, size + pad * 2, size + pad * 2);
   ctx.setLineWidth(1);
-}
-
-function _fitLabel(ctx, text, maxW) {
-  ctx.setFont(FONT.small);
-  if (ctx.measureText(text).width <= maxW) return text;
-  ctx.setFont(FONT.tiny);
-  if (ctx.measureText(text).width <= maxW) return text;
-  return _fitText(ctx, text, maxW);
 }
 
 function _launcherIconSize(env, cols) {
@@ -385,37 +374,160 @@ function _jobsStripHeight(env, rows) {
   return n * uiTouchSize(env, 40) + RULE + GAP;
 }
 
-function _drawJobsStrip(ctx, env, rows, y) {
+// ── Retained-tree nodes ──
+// A node is { key, x, y, w, h, z, hit, deps, draw(ctx, ox, oy), bg } or, for a
+// child widget, { key, widget, x, y, w, h, focus }. In tree mode each becomes
+// an env.ui.canvas (draw runs into its texture at ox = oy = 0, repainted only
+// when deps change) or an env.ui.widget; without a layer engine render() draws
+// the same nodes into the frame at (x, y) and registers hit as a zone.
+
+// Pages cut, as they always did: no FLIP move, no enter fade, and an outgoing
+// card goes at once (a swipe retires it via settling()). The 1ms exit is the
+// shortest the reconcile takes: 0 falls back to its 180ms default.
+var HOME_CUT = { duration: 0, ease: 'linear', enterScale: 1, exitScale: 1 };
+
+function _homeOwner(env) {
+  return String(env.spec || '') + '#' + String(env.instanceId || '');
+}
+
+// layout() measures and lays out the frame; render() runs right after it and
+// reuses that model instead of measuring everything twice.
+var _homeFrameModel = null;
+
+// Texture pool. The reconcile (_reconcileLayerTree) remembers a canvas's
+// texture id only while the canvas is in the tree, and the engine never frees
+// a texture or reuses its id. A page of tiles that leaves on a swipe and comes
+// back would be painted into fresh textures every time: one swipe leaked a
+// page of icon bitmaps and, after ~16K canvases, paint() returned 0 and the
+// grid went blank. The launcher keeps every id it was given, by node key
+// (bounded: one per app tile + a handful of chrome), and hands them back to
+// the reconcile before it runs, so a returning tile binds its old texture and
+// only repaints in place when its deps changed. The epoch is this JS context:
+// ids remembered by an older context (env.cache outlives a reload) are dropped
+// along with the stdlib's own, so new icon code is painted.
+var _homeEpoch = String(Date.now()) + ':' + String(Math.random());
+
+function _homeTexSync(env) {
+  var pool = env.cache('homeTexPool');
+  var cur = env.cache('_ui.textures') || {};
+  if (!pool || pool.epoch !== _homeEpoch) {
+    pool = { epoch: _homeEpoch, tex: {} };
+    cur = {};
+  }
+  var k;
+  for (k in cur) if (cur[k] && cur[k].id) pool.tex[k] = cur[k];
+  for (k in pool.tex) if (!cur[k]) cur[k] = pool.tex[k];
+  env.cache('homeTexPool', pool);
+  env.cache('_ui.textures', cur);
+}
+
+function _homeCanvasDraw(n) {
+  return function(ctx) {
+    ctx.clear(n.bg || '#FFFFFF');
+    if (n.draw) n.draw(ctx, 0, 0);
+  };
+}
+
+function _homeDrawNode(ctx, env, n) {
+  if (n.widget) {
+    env.render(n.widget, { x: n.x, y: n.y, w: n.w, h: n.h, embedded: true, focus: !!n.focus });
+    return;
+  }
+  if (n.bg) {
+    ctx.setColor(n.bg);
+    ctx.fillRect(n.x, n.y, n.w, n.h);
+  }
+  if (n.draw) n.draw(ctx, n.x, n.y);
+  if (n.hit) env.hitZone(n.x, n.y, n.w, n.h, n.hit);
+}
+
+function _ruleNode(key, x, y, w, h) {
+  return { key: key, x: x, y: y, w: w, h: h, z: 10, bg: '#000000', deps: [w, h] };
+}
+
+// How far the press wash reaches past the icon (see _drawPressed).
+function _pressPad(size) {
+  return Math.max(2, Math.floor(size / 12));
+}
+
+// Tile label: FONT.small, one step down (FONT.tiny) for a long label that
+// would otherwise truncate ("Connectivity" on the scaled-up A142 grid), and
+// only then "...". -> { text, size, w }
+function _fitLabelInfo(ctx, text, maxW) {
+  ctx.setFont(FONT.small);
+  var w = ctx.measureText(text).width;
+  if (w <= maxW) return { text: text, size: FONT.small, w: w };
+  ctx.setFont(FONT.tiny);
+  w = ctx.measureText(text).width;
+  if (w > maxW) {
+    text = _fitText(ctx, text, maxW);
+    w = ctx.measureText(text).width;
+  }
+  return { text: text, size: FONT.tiny, w: w };
+}
+
+// A stable short key for an app (layer keys are capped at 64 bytes and the
+// longest specs run past that once the tree path is prefixed).
+function _appKey(s, spec) {
+  for (var i = 0; i < s.apps.length; i++) if (s.apps[i].spec === spec) return String(i);
+  return String(spec).slice(0, 40);
+}
+
+// An app tile: press wash, icon (env.renderIcon), label. t.iconX/Y and
+// t.labelX/Y are tile-local.
+function _tileNode(env, t) {
+  return {
+    key: t.key, x: t.x, y: t.y, w: t.w, h: t.h, z: t.z, hit: t.hit,
+    deps: [t.w, t.h, t.spec, t.label.text, t.label.size, t.iconX, t.iconY, t.iconSize,
+           t.labelX, t.labelY, !!t.pressed],
+    draw: function(ctx, ox, oy) {
+      if (t.pressed) _drawPressed(ctx, ox + t.iconX, oy + t.iconY, t.iconSize);
+      env.renderIcon(t.spec, { x: ox + t.iconX, y: oy + t.iconY, w: t.iconSize, h: t.iconSize });
+      ctx.setColor('#000000');
+      ctx.setFont(t.label.size);
+      ctx.fillText(t.label.text, ox + t.labelX, oy + t.labelY);
+    }
+  };
+}
+
+// Jobs strip rows (keyed by row, not job id, so the texture pool stays
+// bounded) and the rule under them.
+function _jobsStripNodes(env, rows, y, out) {
   var W = env.w;
   var rowH = uiTouchSize(env, 40);
   var n = rows.jobs.length + (rows.more ? 1 : 0);
-  ctx.setFont(FONT.body);
-  var textH = ctx.measureText('Mg').height;
-  var iconW = ctx.measureText('(o)').width + GAP;
   for (var i = 0; i < n; i++) {
-    var ry = y + i * rowH;
-    var ty = ry + Math.floor((rowH - textH) / 2);
-    ctx.setColor('#000000');
-    if (i < rows.jobs.length) {
-      var j = rows.jobs[i];
-      var detail = _jobDetail(j);
-      var dm = ctx.measureText(detail);
-      var detailW = Math.min(dm.width, Math.floor((W - PAD * 2) * 0.45));
-      var detailX = W - PAD - detailW;
-      ctx.fillText(jobs.icon(j.kind), PAD, ty);
-      var labelX = PAD + iconW;
-      var labelW = detailX - GAP - labelX;
-      ctx.fillText(truncateText(ctx, String(j.label || j.kind), labelW), labelX, ty);
-      if (detail) ctx.fillText(truncateText(ctx, detail, detailW), detailX, ty);
-      env.hitZone(0, ry, W, rowH, 'job_' + j.id);
-    } else {
-      ctx.fillText('+' + rows.more + ' more', PAD + iconW, ty);
-      env.hitZone(0, ry, W, rowH, 'job_more');
-    }
+    var j = i < rows.jobs.length ? rows.jobs[i] : null;
+    var icon = j ? jobs.icon(j.kind) : '';
+    var label = j ? String(j.label || j.kind) : '+' + rows.more + ' more';
+    var detail = j ? _jobDetail(j) : '';
+    out.push({
+      key: 'job:' + i, x: 0, y: y + i * rowH, w: W, h: rowH, z: 10,
+      hit: j ? 'job_' + j.id : 'job_more',
+      deps: [W, rowH, icon, label, detail],
+      draw: (function(icon, label, detail, isJob) {
+        return function(ctx, ox, oy) {
+          ctx.setFont(FONT.body);
+          ctx.setColor('#000000');
+          var textH = ctx.measureText('Mg').height;
+          var iconW = ctx.measureText('(o)').width + GAP;
+          var ty = oy + Math.floor((rowH - textH) / 2);
+          if (!isJob) {
+            ctx.fillText(label, ox + PAD + iconW, ty);
+            return;
+          }
+          var dm = ctx.measureText(detail);
+          var detailW = Math.min(dm.width, Math.floor((W - PAD * 2) * 0.45));
+          var detailX = W - PAD - detailW;
+          ctx.fillText(icon, ox + PAD, ty);
+          var labelX = PAD + iconW;
+          ctx.fillText(truncateText(ctx, label, detailX - GAP - labelX), ox + labelX, ty);
+          if (detail) ctx.fillText(truncateText(ctx, detail, detailW), ox + detailX, ty);
+        };
+      })(icon, label, detail, !!j)
+    });
   }
-  var ruleY = y + n * rowH;
-  ctx.fillRect(PAD, ruleY, W - PAD * 2, RULE);
-  return ruleY + RULE + GAP;
+  out.push(_ruleNode('jobrule', PAD, y + n * rowH, W - PAD * 2, RULE));
 }
 
 function _readJsonFile(env, path, label) {
@@ -692,11 +804,13 @@ module.exports = {
     // pageSwipeInput, the compositor moves two bitmaps); on e-ink it returns
     // null and the one-refresh swipe below pages on release. The band is the
     // page content: the status strip, jobs strip and nav dots stay put.
+    // No layerKey: the page is tree cards, not an env.layer bitmap, so the
+    // neighbor renders on the reveal (its textures prewarmed, see
+    // _prewarmNeighbours) and the reconcile seeds it at rest while C slides.
     var band = env.cache('pageBand');
     if (band && typeof pageSwipeInput === 'function') {
       var live = pageSwipeInput(env, { stateKey: 'page', min: minPage, max: maxPage,
-                                       y: band.y, h: band.h,
-                                       layerKey: function(p) { return p >= 0 ? 'page:' + p : null; } });
+                                       y: band.y, h: band.h });
       if (live) {
         if (live.changed && page === -1) env.cacheShared('agentPanelBlur', true);
         return { handled: live.handled, repaint: live.repaint };
@@ -754,21 +868,62 @@ module.exports = {
     return true;
   },
 
-  render(ctx, env) {
+  // ── Retained tree ──
+  // layout() declares the screen as an env.ui tree: the status strip, the jobs
+  // strip, the page contents (tiles, section label, dashboard lines) are
+  // ui.canvas cards with their own textures and hit ids, and the embedded
+  // digest / agent panel are ui.widget children. render() keeps the parts that
+  // are not tree nodes yet: the white base, timers, the pager (stdlib
+  // drawPageIndicator owns its own retained arrows and footer hit zones) and
+  // the agent panel's cacheShared hand-off. The page swipe stays imperative
+  // (onInput -> pageSwipeInput); a swipe renders the neighbor while the finger
+  // is down and the reconcile seeds its cards at rest (settling()).
+  layout(env) {
+    if (!this._treeMode(env)) return null;
+    var c = env._ctx;
+    c.save();
+    var m = this._model(env, c);
+    var nodes = this._chromeNodes(env, m).concat(
+      this._pageNodes(env, c, m, env.state.page, env.input && env.input.pressed || null));
+    c.restore();
+    _homeFrameModel = { owner: _homeOwner(env), m: m };
+    _homeTexSync(env);
+    return this._tree(env, nodes);
+  },
+
+  // Tree mode needs the layer engine (cards) and a ctx to measure text with
+  // before render runs. Everything else draws the same nodes by hand.
+  _treeMode(env) {
+    if (isEmbedded(env) && env.params && env.params.modal === 'box_tracks') return false;
+    return !!(env.ui && env.layers && env.layers.card && env.layers.paint && env._ctx);
+  },
+
+  _tree(env, nodes) {
+    var kids = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (n.widget) {
+        kids.push(env.ui.widget(n.widget, { key: n.key, x: n.x, y: n.y, w: n.w, h: n.h,
+                                            focus: !!n.focus }));
+        continue;
+      }
+      kids.push(env.ui.canvas({
+        key: n.key, x: n.x, y: n.y, w: n.w, h: n.h, z: n.z || 10, hit: n.hit || '',
+        deps: n.deps, draw: _homeCanvasDraw(n),
+        // Pages cut, as they always did: no FLIP move, no enter fade, and an
+        // outgoing card is gone at once (a swipe retires it via settling()).
+        transition: HOME_CUT
+      }).enter({ opacity: 1, scale: 1 }).exit({ opacity: 0, scale: 1, duration: 1 }));
+    }
+    return env.ui.zstack({ key: 'h' }, kids);
+  },
+
+  // Everything both layout() and render() need: what is visible, where the
+  // bands are, the page bounds. ctx is only measured with.
+  _model(env, ctx) {
     var W = env.w;
     var H = env.h;
     var s = env.state;
-
-    if (isEmbedded(env) && env.params && env.params.modal === 'box_tracks') {
-      if (env.cacheShared) env.cacheShared('_modalHdr', { title: 'Agent Track Status' });
-      ctx.clear('#FFFFFF');
-      this._drawAgentTrack(ctx, env, 0, H, true);
-      env.timer(env.scratch('boxTrackFlashActive') ? 500 : 5000);
-      return;
-    }
-
-    // The launcher is the nav root, so it owns the default recents-card label.
-    setAppTask(env, 'Berrry OS');
     var visibleApps = _appsForEnv(env, s.apps);
     _pruneRecent(s, visibleApps);
 
@@ -777,14 +932,10 @@ module.exports = {
     var SECTION = 24;
     var STRIP_H = RULE + uiCompactPagerHeight(env);  // separator rule + tap-target pager
     var NAV_BOTTOM_PAD = uiFooterBottomPad(env);  // keep pager clear of rounded corners / gesture area
-    var STATUS_H_RESERVE = 60; // status strip + rule + spacing
 
-    // ── Compute layout + apps for grid pages ──
     var iconSize = _launcherIconSize(env, (env.params && env.params.columns) || 4);
     var cols = _gridCols(env);
 
-    // Vertical budget: replicate the status-strip + nav-strip reservations here so
-    // we can auto-fit as many grid rows as the screen allows (was a hardcoded 3).
     ctx.setFont(FONT.body);
     var statusH = ctx.measureText('Mg').height;
     var statusRuleY = Math.max(SECTION + statusH + GAP, uiHeaderTopInset(env) + GAP);
@@ -803,30 +954,33 @@ module.exports = {
 
     ctx.setFont(FONT.small);
     var gridLabelH = ctx.measureText('Mg').height;
-    // Must match _renderGrid's rowH exactly so rows don't overflow the nav strip.
+    // Must match _gridNodes' rowH exactly so rows don't overflow the nav strip.
     var gridRowH = iconSize + GAP + gridLabelH + GAP * 2;
     var gridBodyH = contentH - (FONT.label + GAP * 3);  // minus the section label
     var rowsPerGridPage = Math.max(1, Math.floor(gridBodyH / gridRowH));
-    var perGridPage = cols * rowsPerGridPage;
-    var pages = _gridPages(visibleApps, perGridPage);
-    var gridPages = pages.length;
-
-    // Page range: -1 .. (gridPages)
+    var pages = _gridPages(visibleApps, cols * rowsPerGridPage);
     var minPage = -1;
-    var maxPage = gridPages;  // page 0 = dashboard, pages 1..gridPages = grids
+    var maxPage = pages.length;  // page 0 = dashboard, pages 1..N = grids
     // onInput cannot measure the grid, so publish the bound it needs to clamp.
     env.cache('maxPage', maxPage);
-
-    // Clamp (in case maxPage shrinks after a launch)
     if (s.page < minPage) s.page = minPage;
     if (s.page > maxPage) s.page = maxPage;
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    // ── Status strip (all pages) ──
-    var y = SECTION;
     var now = env.system ? env.system.time : new Date();
+    return {
+      W: W, H: H, visibleApps: visibleApps, SECTION: SECTION, STRIP_H: STRIP_H,
+      iconSize: iconSize, cols: cols, statusH: statusH, statusRuleY: statusRuleY,
+      jobRows: jobRows, jobsStripH: jobsStripH, jobsStripY: jobsStripY,
+      contentY: contentY, contentH: contentH, navTop: navTop, gridLabelH: gridLabelH,
+      pages: pages, gridPages: pages.length, minPage: minPage, maxPage: maxPage,
+      now: now, status: this._statusGeom(env, ctx, now, SECTION, statusH, statusRuleY)
+    };
+  },
+
+  // Date (left), time (bold, right of it) and battery, kept clear of a cutout
+  // and the rounded top corners.
+  _statusGeom(env, ctx, now, y, statusH, ruleY) {
+    var W = env.w;
     var fullDateStr = _days[now.getDay()] + ', ' + _months[now.getMonth()] + ' ' + now.getDate();
     var shortDateStr = _daysShort[now.getDay()] + ', ' + _months[now.getMonth()] + ' ' + now.getDate();
     var compactDateStr = _months[now.getMonth()] + ' ' + now.getDate();  // weekday dropped for tight lanes beside a cutout
@@ -836,7 +990,6 @@ module.exports = {
     ctx.setFont(FONT.body);
     var batSrc = batteryLevel(env);  // null until the JNI read lands -> render blank
     var batStr = null;
-    var batm = null;
     // The arc result is the first geometrically visible pixel. Keep one
     // additional UI gap so glyph antialiasing never rides the physical mask.
     var statusLeft = Math.max(PAD, uiTopCornerSideInset(env, 'left', y) + GAP);
@@ -844,8 +997,7 @@ module.exports = {
     var batX = W - statusRight;
     if (batSrc != null) {
       batStr = batSrc + '%';
-      batm = ctx.measureText(batStr);
-      batX = W - batm.width - statusRight;
+      batX = W - ctx.measureText(batStr).width - statusRight;
     }
     var timeRightLimit = batStr ? batX - GAP : W - statusRight;
     var cutout = uiScreenCutout(env);
@@ -882,23 +1034,248 @@ module.exports = {
                 : ctx.measureText(shortDateStr).width <= dateMaxW ? shortDateStr
                 : compactDateStr;
     dateStr = _fitText(ctx, dateStr, dateMaxW);
-    if (dateStr) ctx.fillText(dateStr, dateX, y);
-    ctx.setFont(FONT.body, 'bold');
-    ctx.fillText(timeStr, timeX, y);
-    ctx.setFont(FONT.body);
-    if (batStr) {
-      ctx.fillText(batStr, batX, y);
+    return { y: y, ruleY: ruleY, dateStr: dateStr, dateX: dateX, timeStr: timeStr,
+             timeX: Math.round(timeX), batStr: batStr, batX: Math.round(batX) };
+  },
+
+  // Status strip + jobs strip: on every page, outside the swipe band.
+  _chromeNodes(env, m) {
+    var W = m.W;
+    var st = m.status;
+    var nodes = [{
+      key: 'status', x: 0, y: 0, w: W, h: st.ruleY + 3, z: 10,
+      deps: [W, st.dateStr, st.dateX, st.timeStr, st.timeX, st.batStr, st.batX, st.y, st.ruleY],
+      draw: function(ctx, ox, oy) {
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.body);
+        if (st.dateStr) ctx.fillText(st.dateStr, ox + st.dateX, oy + st.y);
+        ctx.setFont(FONT.body, 'bold');
+        ctx.fillText(st.timeStr, ox + st.timeX, oy + st.y);
+        ctx.setFont(FONT.body);
+        if (st.batStr) ctx.fillText(st.batStr, ox + st.batX, oy + st.y);
+        ctx.fillRect(ox + PAD, oy + st.ruleY, W - PAD * 2, 3);
+      }
+    }];
+    if (m.jobsStripH) _jobsStripNodes(env, m.jobRows, m.jobsStripY, nodes);
+    return nodes;
+  },
+
+  // The swipe band's contents for page p. pressed is the held zone id (press
+  // feedback is part of a tile's deps); the prewarm passes null.
+  _pageNodes(env, ctx, m, p, pressed) {
+    if (p === -1) {
+      return [{ key: 'agent', widget: 'app.claude@full()', x: 0, y: m.contentY, w: m.W,
+                h: m.contentH, focus: !!env.hasFocus }];
     }
-    y = statusRuleY;
-    ctx.fillRect(PAD, y, W - PAD * 2, 3);
-    y += 3 + GAP;
-    if (jobsStripH) y = _drawJobsStrip(ctx, env, jobRows, jobsStripY);
-    // contentY / contentH were computed above (identical to `y` here).
+    if (p === 0) return this._dashboardNodes(env, ctx, m, pressed);
+    return this._gridNodes(env, ctx, m, p, pressed);
+  },
+
+  // Page 0 is the daily digest: today's remaining events + open tasks, a
+  // one-line agent-track summary (only while a track exists) and the
+  // recent-apps strip pinned to the bottom. The app grid lives on pages
+  // 1..N, one swipe away.
+  _dashboardNodes(env, ctx, m, pressed) {
+    var W = m.W;
+    var s = env.state;
+    var y = m.contentY;
+    var bottom = y + m.contentH;
+    var nodes = [];
+
+    var track = this._agentTrackSummary(env);
+    ctx.setFont(FONT.small);
+    var labelH = ctx.measureText('Mg').height;
+    var agentH = track ? labelH + GAP : 0;
+
+    var recentSpecs = (s.recent || []).slice(0, 5);
+    var iconSize = _launcherIconSize(env, (env.params && env.params.columns) || 4);
+    var recentContentH = iconSize + GAP + labelH;
+    var stripH = recentSpecs.length ? RULE + GAP + recentContentH + GAP : 0;
+
+    var digestH = Math.max(0, bottom - y - GAP - agentH - stripH);
+    nodes.push({ key: 'digest', widget: 'app.digest@full()', x: 0, y: y, w: W, h: Math.max(1, digestH) });
+
+    var ay = y + digestH + GAP;
+    if (track) {
+      // One-line agent-track summary. The full per-window breakdown still
+      // opens in the modal host on tap.
+      var zoneY = ay - Math.floor(GAP / 2);
+      var label = track.label, right = track.right || '';
+      nodes.push({
+        key: 'agentline', x: 0, y: zoneY, w: W, h: agentH + GAP, z: 10, hit: 'box_tracks_open',
+        deps: [W, label, right],
+        draw: function(c, ox, oy) {
+          c.setColor('#000000');
+          c.setFont(FONT.small);
+          var rightW = right ? c.measureText(right).width : 0;
+          var ty = oy + Math.floor(GAP / 2);
+          c.fillText(truncateText(c, label, W - PAD * 2 - rightW - (right ? GAP : 0)), ox + PAD, ty);
+          if (right) c.fillText(right, ox + W - PAD - rightW, ty);
+        }
+      });
+    }
+    ay += agentH;
+
+    if (recentSpecs.length) {
+      nodes.push(_ruleNode('recentrule', PAD, ay, W - PAD * 2, RULE));
+      var topY = ay + RULE + GAP;
+      var n = recentSpecs.length;
+      var slotW = Math.floor((W - PAD * 2) / n);
+      var pad = _pressPad(iconSize);
+      for (var ri = 0; ri < n; ri++) {
+        var spec = recentSpecs[ri];
+        var hit = 'recent:' + ri;
+        var lbl = _fitLabelInfo(ctx, _labelForSpec(m.visibleApps, spec), slotW - GAP * 2);
+        var slotX = PAD + ri * slotW;
+        var iconX = Math.floor(slotW / 2) - Math.floor(iconSize / 2);
+        nodes.push(_tileNode(env, {
+          key: 'r:' + _appKey(s, spec), hit: hit, spec: spec, z: 20,
+          x: slotX, y: topY - pad, w: slotW, h: recentContentH + pad,
+          iconX: iconX, iconY: pad, iconSize: iconSize, label: lbl,
+          labelX: Math.floor(slotW / 2) - Math.floor(lbl.w / 2), labelY: pad + iconSize + GAP,
+          pressed: pressed === hit
+        }));
+      }
+    }
+    return nodes;
+  },
+
+  // Grid page p (1..N): a bold caps section label with the grid page number
+  // on the right, then the tiles.
+  _gridNodes(env, ctx, m, p, pressed) {
+    var W = m.W;
+    var s = env.state;
+    var page = m.pages[p - 1];
+    var apps = page ? page.apps : [];
+    var cols = m.cols;
+    var iconSize = m.iconSize;
+    var y = m.contentY;
+    var nodes = [];
+    var label = page ? page.label : 'Apps';
+    var right = m.gridPages > 1 ? p + '/' + m.gridPages : null;
+    var headH = FONT.label + GAP * 3;
+    nodes.push({
+      key: 'sec:' + p, x: 0, y: y, w: W, h: headH, z: 10, deps: [W, label, right],
+      draw: function(c, ox, oy) { sectionLabel(c, env, label, oy + GAP, { x: ox + PAD, w: W - PAD * 2, right: right }); }
+    });
+    y += headH;
+    var bodyH = m.contentH - headH;
+
+    var rowH = iconSize + GAP + m.gridLabelH + GAP * 2;
+    // Spread the rows over the page body: the leftover (less than one row)
+    // goes between rows instead of pooling above the pager.
+    var rowsFit = Math.max(1, Math.floor(bodyH / rowH));
+    if (rowsFit > 1) rowH = Math.floor(bodyH / rowsFit);
+    // Spread the columns so the outer icons sit on the PAD margins like the
+    // section label and rules. Labels stay centered under their icon. Each
+    // owns the span between the midpoints to its neighbours; an edge column's
+    // span runs out to a small screen inset, past PAD, so "Connectivity" keeps
+    // full size there. A label only shifts off-center when centering would
+    // cross that inset.
+    var edge = Math.max(2, Math.round(GAP / 2));
+    var pitch = cols > 1 ? (W - PAD * 2 - iconSize) / (cols - 1) : 0;
+    var pad = _pressPad(iconSize);
+
+    for (var pi = 0; pi < apps.length; pi++) {
+      var col = pi % cols;
+      var row = Math.floor(pi / cols);
+      var centerX = Math.round(PAD + iconSize / 2 + col * pitch);
+      var ix = centerX - Math.floor(iconSize / 2);
+      var iy = y + row * rowH;
+      // The hit id is the s.apps index so the launch handler resolves it.
+      var origIdx = s.apps.indexOf(apps[pi]);
+      var hit = 'app:' + origIdx;
+      var half = cols > 1 ? Math.floor((pitch - GAP) / 2) : W;
+      var spanL = col === 0 ? edge : centerX - half;
+      var spanR = col === cols - 1 ? W - edge : centerX + half;
+      var lbl = _fitLabelInfo(ctx, apps[pi].label, spanR - spanL);
+      var lx = centerX - Math.floor(lbl.w / 2);
+      lx = Math.max(spanL, Math.min(spanR - Math.ceil(lbl.w), lx));
+      // Each column's card runs halfway to its neighbours, edge columns to the
+      // screen edge, so the cards tile the row with no dead strips. It starts
+      // `pad` above the icon so the press frame fits; that strip overlaps the
+      // blank bottom of the row above, which sits higher (z) and keeps it.
+      var zx0 = col === 0 ? 0 : Math.round(centerX - pitch / 2);
+      var zx1 = col === cols - 1 ? W : Math.round(centerX + pitch / 2);
+      var isPressed = pressed === hit;
+      nodes.push(_tileNode(env, {
+        key: 't:' + origIdx, hit: hit, spec: apps[pi].spec,
+        z: isPressed ? 60 : 40 - Math.min(row, 20),
+        x: zx0, y: iy - pad, w: zx1 - zx0, h: rowH + pad,
+        iconX: ix - zx0, iconY: pad, iconSize: iconSize, label: lbl,
+        labelX: lx - zx0, labelY: pad + iconSize + GAP, pressed: isPressed
+      }));
+    }
+    return nodes;
+  },
+
+  // Agent page hand-off. Hand the panel its inputs through cacheShared, NOT
+  // params: params are part of the instance key, so passing q minted a fresh
+  // instance (JS reload, cold title scan, a leaked state file) on every
+  // keystroke. Focus-aware hosts deliver keys to the panel (seeded with
+  // focus), which owns its prompt; legacy hosts need the parent-owned query
+  // mirrored down. Runs before the panel renders (tree: after render()).
+  _agentPanelSync(env) {
+    if (!env.hasFocus) env.cacheShared('agentQuery', env.state.agentQuery || '');
+    if (env.state.agentPanelAction) {
+      env.cacheShared('agentPanelAction', env.state.agentPanelAction);
+      if (!env.hasFocus && env.state.agentPanelAction === 'new_agent') env.state.agentQuery = '';
+      env.state.agentPanelAction = null;
+    }
+  },
+
+  // On an LCD the pages either side are painted ahead, while nothing moves,
+  // so the frame a swipe lands on binds textures instead of rasterising a
+  // page of icons. The textures stay in the launcher's pool (_homeTexSync).
+  _prewarmNeighbours(env, ctx, m) {
+    if (!layersAnimate(env) || typeof uiPrewarm !== 'function') return;
+    if (env.layers.settling && env.layers.settling()) {
+      if (env.layers.whenIdle) env.layers.whenIdle();
+      return;
+    }
+    var page = env.state.page || 0;
+    var painted = 0;
+    // The reconcile just narrowed the stdlib's texture map to this page; put
+    // the pool back so uiPrewarm skips everything already painted.
+    _homeTexSync(env);
+    ctx.save();
+    for (var nb = page - 1; nb <= page + 1; nb += 2) {
+      // Grid pages only: the dashboard's lines change on their own clock, and
+      // the agent page is a child widget with nothing to paint ahead.
+      if (nb < 1 || nb > m.maxPage) continue;
+      painted += uiPrewarm(env, this._tree(env, this._pageNodes(env, ctx, m, nb, null)));
+    }
+    ctx.restore();
+    if (painted) _homeTexSync(env);
+  },
+
+  render(ctx, env) {
+    var s = env.state;
+
+    if (isEmbedded(env) && env.params && env.params.modal === 'box_tracks') {
+      if (env.cacheShared) env.cacheShared('_modalHdr', { title: 'Agent Track Status' });
+      ctx.clear('#FFFFFF');
+      this._drawAgentTrack(ctx, env, 0, env.h, true);
+      env.timer(env.scratch('boxTrackFlashActive') ? 500 : 5000);
+      return;
+    }
+
+    // The launcher is the nav root, so it owns the default recents-card label.
+    setAppTask(env, 'Berrry OS');
+    var tree = this._treeMode(env);
+    var m = null;
+    if (tree && _homeFrameModel && _homeFrameModel.owner === _homeOwner(env)) m = _homeFrameModel.m;
+    _homeFrameModel = null;
+    if (!m) { ctx.save(); m = this._model(env, ctx); ctx.restore(); }
+
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
 
     // The runner has one timer and the last env.timer() wins, so set ours
     // before the page draws: a child that needs a faster tick (the agent
     // prompt's caret blink) then overrides it for this frame.
     // Dashboard agent status needs a live-ish pulse; other pages can tick at minute boundaries.
+    var now = m.now;
     if (s.page === 0) {
       env.timer(env.scratch('boxTrackFlashActive') ? 500 : 5000);
     } else {
@@ -906,103 +1283,21 @@ module.exports = {
       env.timer(Math.max(1000, msToNextMin));
     }
     // A visible jobs strip carries positions and countdowns: keep it fresh.
-    if (jobsStripH) env.timer(1000);
+    if (m.jobsStripH) env.timer(1000);
 
-    // ── Page content ──
-    // Each page is an env.layer: drawn again only when its version (what it
-    // shows) changes, otherwise its pixels and hit zones are replayed. On an
-    // LCD the neighbors are drawn ahead, off screen, so a swipe slides cached
-    // pixels and no page render lands on the gesture. The agent page (-1) is
-    // never drawn ahead: its panel takes keyboard focus.
-    var self = this;
-    var band = { x: 0, y: contentY, w: W, h: contentH };
-    var pressed = (env.input && env.input.pressed) || null;
-    var pageVersion = function(p) {
-      if (p === -1) return null;
-      if (p === 0) {
-        // The digest child repaints itself, so on screen this page always
-        // draws; the version only keeps a drawn-ahead copy current.
-        return [Math.floor(now.getTime() / 300000), s.recent, visibleApps.length,
-                self._agentTrackSummary(env), pressed];
-      }
-      var pg = pages[p - 1];
-      var specs = [];
-      for (var i = 0; pg && i < pg.apps.length; i++) specs.push(pg.apps[i].spec, pg.apps[i].label);
-      return [specs, pg && pg.label, gridPages, cols, iconSize,
-              pressed && pressed.indexOf('app:') === 0 ? pressed : null];
-    };
-    var drawPage = function(p) {
-      return function() {
-        if (p === -1) self._renderClaude(ctx, env, contentY, contentH);
-        else if (p === 0) self._renderDashboard(ctx, env, contentY, contentH, visibleApps);
-        else self._renderGrid(ctx, env, pages[p - 1], p - 1, gridPages, cols, iconSize, contentY, contentH);
-      };
-    };
-    if (env.layer) {
-      env.layer('page:' + s.page, band, pageVersion(s.page), drawPage(s.page));
-      if (layersAnimate(env)) {
-        for (var nb = s.page - 1; nb <= s.page + 1; nb += 2) {
-          if (nb >= 0 && nb <= maxPage)
-            env.layer('page:' + nb, band, pageVersion(nb), drawPage(nb), { prefetch: true });
-        }
-      }
-    } else {
-      drawPage(s.page)();
+    if (s.page === -1) this._agentPanelSync(env);
+
+    if (!tree) {
+      // No layer engine: the same nodes, drawn into the frame with hit zones.
+      var nodes = this._chromeNodes(env, m).concat(
+        this._pageNodes(env, ctx, m, s.page, env.input && env.input.pressed || null));
+      for (var i = 0; i < nodes.length; i++) _homeDrawNode(ctx, env, nodes[i]);
     }
 
     // ── Bottom navigation strip (chevrons + dots) ──
-    this._drawNav(ctx, env, s.page, minPage, maxPage, navTop, STRIP_H);
+    this._drawNav(ctx, env, s.page, m.minPage, m.maxPage, m.navTop, m.STRIP_H);
 
-  },
-
-  _renderClaude: function(ctx, env, y, h) {
-    // Hand the panel its inputs through cacheShared, NOT params: params are part
-    // of the instance key, so passing q minted a fresh instance (JS reload, cold
-    // title scan, a leaked state file) on every keystroke. Focus-aware hosts
-    // deliver keys to the panel (seeded with focus), which owns its prompt;
-    // legacy hosts need the parent-owned query mirrored down.
-    if (!env.hasFocus) env.cacheShared('agentQuery', env.state.agentQuery || '');
-    if (env.state.agentPanelAction) {
-      env.cacheShared('agentPanelAction', env.state.agentPanelAction);
-      if (!env.hasFocus && env.state.agentPanelAction === 'new_agent') env.state.agentQuery = '';
-      env.state.agentPanelAction = null;
-    }
-    env.render('app.claude@full()', { x: 0, y: y, w: env.w, h: h, embedded: true,
-      focus: !!env.hasFocus });
-  },
-
-  // Page 0 is the daily digest: today's remaining events + open tasks, a
-  // one-line agent-track summary (only while a track exists) and the
-  // recent-apps strip pinned to the bottom. The app grid lives on pages
-  // 1..N, one swipe away.
-  _renderDashboard: function(ctx, env, y, h, apps) {
-    var W = env.w;
-    var s = env.state;
-    var bottom = y + h;
-
-    var track = this._agentTrackSummary(env);
-    ctx.setFont(FONT.small);
-    var agentH = track ? ctx.measureText('Mg').height + GAP : 0;
-
-    var recentItems = [];
-    for (var ri = 0; s.recent && ri < s.recent.length; ri++) {
-      recentItems.push({ spec: s.recent[ri], idx: ri });
-    }
-    var recent = this._recentMetrics(ctx, env);
-    var stripH = recentItems.length ? RULE + GAP + recent.contentH + GAP : 0;
-
-    var digestH = Math.max(0, bottom - y - GAP - agentH - stripH);
-    env.render('app.digest@full()', { x: 0, y: y, w: W, h: digestH, embedded: true });
-
-    var ay = y + digestH + GAP;
-    if (track) this._drawAgentLine(ctx, env, track, ay, agentH);
-    ay += agentH;
-
-    if (recentItems.length) {
-      ctx.setColor('#000000');
-      ctx.fillRect(PAD, ay, W - PAD * 2, RULE);
-      this._drawRecentStrip(ctx, env, ay + RULE + GAP, recent, apps || s.apps, recentItems);
-    }
+    if (tree) this._prewarmNeighbours(env, ctx, m);
   },
 
   // Agent-track summary for the dashboard line, or null when there is no
@@ -1026,20 +1321,6 @@ module.exports = {
       label: 'Agent tracks: ' + wins.length + ' open (' + parts.join(', ') + ')',
       right: (!st.ts || nowMs - st.ts > 120000) ? 'stale' : _boxTmuxAge(st.ts, nowMs)
     };
-  },
-
-  // One-line agent-track summary. The full per-window breakdown still opens in
-  // the modal host on tap -- it just no longer owns half the home screen.
-  _drawAgentLine: function(ctx, env, track, y, h) {
-    var W = env.w;
-    var label = track.label;
-    var right = track.right || '';
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.small);
-    var rightW = right ? ctx.measureText(right).width : 0;
-    ctx.fillText(truncateText(ctx, label, W - PAD * 2 - rightW - (right ? GAP : 0)), PAD, y);
-    if (right) ctx.fillText(right, W - PAD - rightW, y);
-    env.hitZone(0, y - Math.floor(GAP / 2), W, h + GAP, 'box_tracks_open');
   },
 
   _agentLive: function(env) {
@@ -1342,104 +1623,6 @@ module.exports = {
     }
     ry = this._drawBoxTmux(ctx, env, st, ry, y + h - GAP, nowMs, detailed);
     if (inverted) ctx.setColor('#000000');
-  },
-
-  _recentMetrics: function(ctx, env) {
-    ctx.setFont(FONT.small);
-    var cols = (env.params && env.params.columns) || 4;
-    var iconSize = _launcherIconSize(env, cols);
-    var labelM = ctx.measureText('Mg');
-    return {
-      iconSize: iconSize,
-      labelH: labelM.height,
-      contentH: iconSize + GAP + labelM.height
-    };
-  },
-
-  // items: [{spec, idx}] where idx is the s.recent index the tap resolves.
-  _drawRecentStrip: function(ctx, env, topY, metrics, apps, items) {
-    var W = env.w;
-    var s = env.state;
-    var iconSize = metrics.iconSize;
-    var cols = Math.min(5, items.length);
-    if (!cols) return;
-    var slotW = Math.floor((W - PAD * 2) / cols);
-    var y = topY;
-    var labelY = y + iconSize + GAP;
-
-    for (var ri = 0; ri < cols; ri++) {
-      var slotCx = PAD + ri * slotW + Math.floor(slotW / 2);
-      var rx = slotCx - Math.floor(iconSize / 2);
-      var rspec = items[ri].spec;
-      var zone = 'recent:' + items[ri].idx;
-      if (env.input.pressed === zone) _drawPressed(ctx, rx, y, iconSize);
-      env.renderIcon(rspec, { x: rx, y: y, w: iconSize, h: iconSize });
-      ctx.setColor('#000000');
-      var rlbl = _fitLabel(ctx, _labelForSpec(apps || s.apps, rspec), slotW - GAP * 2);
-      var rlm = ctx.measureText(rlbl);
-      ctx.fillText(rlbl, slotCx - Math.floor(rlm.width / 2), labelY);
-      env.hitZone(rx - 4, y, iconSize + 8, metrics.contentH, zone);
-    }
-  },
-
-  _renderGrid: function(ctx, env, page, pageIndex, pageCount, cols, iconSize, y, h) {
-    var W = env.w;
-    var s = env.state;
-    var apps = page ? page.apps : [];
-
-    // A bold caps section label (Essentials / More / Games) with the grid
-    // page number as a plain caption on the right.
-    sectionLabel(ctx, env, page ? page.label : 'Apps', y + GAP,
-      { right: pageCount > 1 ? (pageIndex + 1) + '/' + pageCount : null });
-    y += FONT.label + GAP * 3;
-    var bodyH = h - (FONT.label + GAP * 3);
-
-    ctx.setFont(FONT.small);
-    var labelM = ctx.measureText('Mg');
-    var rowH = iconSize + GAP + labelM.height + GAP * 2;
-    // Spread the rows over the page body: the leftover (less than one row)
-    // goes between rows instead of pooling above the pager.
-    var rowsFit = Math.max(1, Math.floor(bodyH / rowH));
-    if (rowsFit > 1) rowH = Math.floor(bodyH / rowsFit);
-    // Spread the columns so the outer icons sit on the PAD margins like the
-    // section label and rules. Centering icons in equal slots instead left half
-    // a slot of dead space at each edge (~60px on the iPad). Labels stay
-    // centered under their icon. Each owns the span between the midpoints to
-    // its neighbours; an edge column's span runs out to a small screen inset,
-    // past PAD, so "Connectivity" keeps full size there. A label only shifts
-    // off-center when centering would cross that inset.
-    var edge = Math.max(2, Math.round(GAP / 2));
-    var pitch = cols > 1 ? (W - PAD * 2 - iconSize) / (cols - 1) : 0;
-
-    for (var pi = 0; pi < apps.length; pi++) {
-      var col = pi % cols;
-      var row = Math.floor(pi / cols);
-      var centerX = Math.round(PAD + iconSize / 2 + col * pitch);
-      var ix = centerX - Math.floor(iconSize / 2);
-      var iy = y + row * rowH;
-
-      // hitZone id is the s.apps index so the launch handler resolves it.
-      var origIdx = s.apps.indexOf(apps[pi]);
-      var appPressed = env.input.pressed === 'app:' + origIdx;
-      if (appPressed) _drawPressed(ctx, ix, iy, iconSize);
-
-      env.renderIcon(apps[pi].spec, { x: ix, y: iy, w: iconSize, h: iconSize });
-      ctx.setColor('#000000');
-      var half = cols > 1 ? Math.floor((pitch - GAP) / 2) : W;
-      var spanL = col === 0 ? edge : centerX - half;
-      var spanR = col === cols - 1 ? W - edge : centerX + half;
-      var label = _fitLabel(ctx, apps[pi].label, spanR - spanL);
-      var lm = ctx.measureText(label);
-      var lx = centerX - Math.floor(lm.width / 2);
-      lx = Math.max(spanL, Math.min(spanR - Math.ceil(lm.width), lx));
-      ctx.fillText(label, lx, iy + iconSize + GAP);
-
-      // Each column's zone runs halfway to its neighbours, edge columns to the
-      // screen edge, so the zones tile the row with no dead strips.
-      var zx0 = col === 0 ? 0 : Math.round(centerX - pitch / 2);
-      var zx1 = col === cols - 1 ? W : Math.round(centerX + pitch / 2);
-      env.hitZone(zx0, iy, zx1 - zx0, rowH, 'app:' + origIdx);
-    }
   },
 
   _drawNav: function(ctx, env, page, minPage, maxPage, y, h) {

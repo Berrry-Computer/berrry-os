@@ -185,9 +185,59 @@ function drawCardSlot(ctx, x, y, w, h, strong) {
   return r;
 }
 
-// The declarative deck's layers are keyed by their component path, not by the
-// node key, so its page prefix is the tree root rather than 'deck:'.
-var PAGE_PREFIX = ['catch:', 'root/', 'storm:', 'shader:'];
+// Every page declares its body through layout(): a tree under its own root key
+// ('catch:root', 'deck:root', ...), whose layers the reconciler keys by path
+// ('root/catch:root/catch:table'). What a page still declares by hand (the
+// flying catch cards, the storm field) keeps a bare prefix. Leaving a page
+// discards both.
+var PAGE_PREFIX = [
+  ['catch:', 'root/catch:'],
+  ['root/deck:'],
+  ['storm:', 'root/storm:'],
+  ['shader:', 'root/shader:']
+];
+
+// Tree keys a page still drives imperatively by path.
+var PORTAL_KEY = 'root/shader:root/shader:portal';
+var PROBE_KEY = 'root/shader:root/shader:probe';
+
+// layout() has no ctx, so a tree that sizes a chip from its own text measures
+// with the last render's ctx (measureText reads the runner's font, not frame
+// state). Before the first render it falls back to an estimate.
+var _measureCtx = null, _measureGuessed = false;
+function textWidth(text, size) {
+  if (_measureCtx) { _measureCtx.setFont(size); return _measureCtx.measureText(text).width; }
+  _measureGuessed = true;
+  return text.length * size * 0.62;
+}
+
+// The reconciler rewrites env.cache('_ui.textures') to just the textures of the
+// tree it reconciled, which used to be fine while only the deck had a tree.
+// With a tree on every page, the deck's canvases (and the neighbour prewarm)
+// would be forgotten on the first frame of any other page and painted again
+// into fresh textures on return. Texture handles are never recycled, so a
+// remembered entry stays valid: put back what the reconcile pruned. Module
+// scope, so a reload (new engine, new handles) starts empty.
+var _uiTextureKeep = {};
+function keepUiTextures(env) {
+  var tex = env.cache('_ui.textures') || {}, changed = false, k;
+  for (k in _uiTextureKeep) if (!tex[k]) { tex[k] = _uiTextureKeep[k]; changed = true; }
+  for (k in tex) _uiTextureKeep[k] = tex[k];
+  if (changed) env.cache('_ui.textures', tex);
+}
+
+// A discarded page's layers are gone, but the reconciler still remembers them
+// in '_ui.prev' and would re-declare each one to play its exit fade over the
+// next page. Forget them with the layers.
+function forgetUiKeys(env, prefix) {
+  var names = ['_ui.prev', '_ui.exits'];
+  for (var n = 0; n < names.length; n++) {
+    var m = env.cache(names[n]), changed = false;
+    if (!m) continue;
+    for (var k in m) if (k.indexOf(prefix) === 0) { delete m[k]; changed = true; }
+    if (changed) env.cache(names[n], m);
+  }
+}
 
 // E-ink has no hue and about four usable greys, so a pastel fill lands as a
 // mid-grey wash: the cards stop reading as separate objects, the label loses
@@ -219,6 +269,7 @@ module.exports = {
     // report that (the bind succeeds), so drop the ids and repaint once.
     _faceTextures = {};
     _shaderRes = null;
+    _uiTextureKeep = {};
     if (env.cache) env.cache('_ui.textures', null);
     if (!Array.isArray(env.state.deckOrder) || env.state.deckOrder.length !== DECK_IDS.length)
       env.state.deckOrder = DECK_IDS.slice();
@@ -267,7 +318,7 @@ module.exports = {
         return claimed(false);
       }
 
-      if (page === 1 && ui && ui.dispatch) {
+      if (ui && ui.dispatch) {
         var declarativeAction = ui.dispatch(env);
         if (declarativeAction) return declarativeAction === true ? claimed(true) : declarativeAction;
       }
@@ -457,12 +508,32 @@ module.exports = {
     return claimed(true);
   },
 
-  _frame(env) {
-    return (env.cache && env.cache('presentLabFrame')) || {
-      x: PAD, y: uiHeaderTopInset(env) + 150,
-      w: env.w - PAD * 2, h: env.h - uiHeaderTopInset(env) - 330
+  // Page geometry from env alone, because layout() runs before render() and
+  // has no ctx. The header height is drawHeader's own arithmetic; render
+  // records what drawHeader really returned, and that wins from then on, so a
+  // drift in the stdlib header costs one frame, not a misplaced page.
+  _geom(env, headerBottom) {
+    if (headerBottom == null) {
+      var seen = env.cache('presentLabHeaderBottom');
+      headerBottom = seen && seen.w === env.w && seen.h === env.h ? seen.v
+        : isEmbedded(env) ? PAD
+        : uiHeaderTopInset(env) + PAD - 4 + FONT.back + 14 + GAP + uiPx(env, 2) +
+          RULE + GAP * 2;
+    }
+    var pagerH = uiCompactPagerHeight(env);
+    var pagerY = env.h - uiFooterBottomPad(env) - pagerH;
+    var copyH = FONT.small * 2 + GAP * 3;
+    var titleY = headerBottom + GAP * 2;
+    var bodyY = titleY + FONT.title + GAP * 2;
+    var bodyBottom = pagerY - copyH - GAP;
+    return {
+      headerBottom: headerBottom, pagerH: pagerH, pagerY: pagerY,
+      titleY: titleY, bodyY: bodyY, bodyBottom: bodyBottom,
+      frame: { x: PAD, y: bodyY, w: env.w - PAD * 2, h: Math.max(160, bodyBottom - bodyY) }
     };
   },
+
+  _frame(env) { return this._geom(env).frame; },
 
   _inStage(env, x, y) {
     var f = this._frame(env);
@@ -472,7 +543,12 @@ module.exports = {
 
   _discardPageBody(env, page) {
     if (!env.layers || typeof env.layers.discard !== 'function') return 0;
-    return env.layers.discard(PAGE_PREFIX[page] || '');
+    var prefixes = PAGE_PREFIX[page] || [], n = 0;
+    for (var i = 0; i < prefixes.length; i++) {
+      n += env.layers.discard(prefixes[i]) || 0;
+      if (prefixes[i].indexOf('root/') === 0) forgetUiKeys(env, prefixes[i]);
+    }
+    return n;
   },
 
   // ---- 1. Catch -----------------------------------------------------------
@@ -1183,14 +1259,18 @@ module.exports = {
     // will sit still while the shader keeps moving, which is the point.
     if (batch.repeat) batch.repeat(true);
     env.cache('presentLabGlCommits', (env.cache('presentLabGlCommits') || 0) + 1);
-    if (pulse && env.layers.present('shader:probe')) {
-      var f = this._frame(env), p = env.layers.present('shader:probe');
+    if (pulse && env.layers.present(PROBE_KEY)) {
+      var p = env.layers.present(PROBE_KEY);
       var phase = env.state.shaderPhase || 0;
-      env.layers.to('shader:probe', {
-        cx: f.x + f.w * (phase % 2 ? 0.77 : 0.23),
-        cy: f.y + f.h * (phase % 3 ? 0.30 : 0.70),
-        rotation: (p ? p.rotation : 0) + 360,
+      // Where the chip goes is declared: the tree places it at this spot with
+      // this transition on the repaint Warp asks for. The spin is not a
+      // position, and the tree has no rotation, so it stays a to().
+      env.cache('presentLabProbe', {
+        u: phase % 2 ? 0.77 : 0.23, v: phase % 3 ? 0.30 : 0.70,
         duration: 1700, ease: 'spring'
+      });
+      env.layers.to(PROBE_KEY, {
+        rotation: (p ? p.rotation : 0) + 360, duration: 1700, ease: 'spring'
       });
     }
     env.log('present_lab: app GL command stream phase=' + (env.state.shaderPhase || 0));
@@ -1206,16 +1286,183 @@ module.exports = {
       u: clamp((x - f.x) / Math.max(1, f.w), 0.05, 0.95),
       v: clamp(1 - (y - f.y) / Math.max(1, f.h), 0.05, 0.95)
     });
-    if (env.layers.present('shader:probe'))
-      env.layers.to('shader:probe', { cx: x, cy: y, duration: 130, ease: 'ease' });
+    // A live drag has no layout() run behind it (steering asks for no JS
+    // frame), so the chip follows the finger with a to() from input. The spot
+    // is also recorded, so the next layout declares the chip where the finger
+    // left it instead of snapping it home.
+    env.cache('presentLabProbe', {
+      u: (x - f.x) / Math.max(1, f.w), v: (y - f.y) / Math.max(1, f.h),
+      duration: 130, ease: 'ease'
+    });
+    if (env.layers.present(PROBE_KEY))
+      env.layers.to(PROBE_KEY, { cx: x, cy: y, duration: 130, ease: 'ease' });
     return this._paintShader(env, false);
   },
 
-  // ---- declarative deck ---------------------------------------------------
+  // ---- layout: every page's retained body ---------------------------------
+  //
+  // Each page returns its tree here; the reconciler turns it into keyed cards
+  // before render() runs. What is NOT in a tree, and why (see the report in
+  // the commit that made this split):
+  //   - header chrome (nav title, action, page title, FPS badge): its motion is
+  //     bound to the native swipe (swipeHeader/swipeMove) and the FPS badge is
+  //     a native `metric` card the reconciler cannot declare.
+  //   - the five flying catch cards: C flies them with rotation and scale from
+  //     onInput to(); a tree node is re-targeted to its laid-out spot on every
+  //     reconcile, which would stop them mid-air.
+  //   - the storm field: a 16K grid()/keep() run moved by SoA patches; same
+  //     re-targeting problem, and a node per card would not fit a frame.
 
   layout(env) {
-    if ((env.state.demoPage || 0) !== 1 || !env.ui) return null;
-    return this._deckTree(env);
+    if (!env.ui) return null;
+    var page = clamp(env.state.demoPage || 0, 0, DEMOS.length - 1);
+    if (page === 0) return this._catchTree(env);
+    if (page === 1) return this._deckTree(env);
+    if (page === 2) return this._stormTree(env);
+    return this._portalTree(env);
+  },
+
+  // Nodes that should simply appear where they are declared: no enter fade, no
+  // travel. (A zero duration falls back to the default in the reconciler's
+  // enter path, so the entrance is made invisible by starting at rest instead.)
+  _still(opts) {
+    opts.transition = { duration: 0, ease: 'ease', enterScale: 1 };
+    opts.enter = { opacity: 1, scale: 1 };
+    return opts;
+  },
+
+  // Catch: the table (empty slots, the slot each card is headed for, the score)
+  // is MODEL, so it is one retained canvas repainted only when a target or the
+  // score changes. The cards it is about stay imperative (see layout()).
+  _catchTree(env) {
+    var f = this._frame(env), self = this;
+    var docks = this._catchDocks(env);
+    var targets = this._catchTargets(env).slice();
+    var size = this._catchSize(env);
+    var catches = env.state.catches || 0;
+    // Two cards headed for one slot stack their labels downward, and the
+    // bottom slot's can run past the stage. The canvas is transparent and
+    // reaches a few label lines below the stage so those still print over the
+    // page copy, exactly as the immediate-mode table did.
+    var spill = FONT.tiny * 4;
+    return env.ui.zstack({ key: 'catch:root', x: f.x, y: f.y, w: f.w, h: f.h }, [
+      env.ui.canvas(this._still({
+        key: 'catch:table', x: f.x, y: f.y, w: f.w, h: f.h + spill, z: 5,
+        deps: [targets, catches, size.w, size.h, f.w, f.h, isEinkSlow(env)],
+        draw: function(ctx) {
+          self._drawCatchTable(ctx, env, f, docks, targets, size, catches);
+        }
+      }))
+    ]);
+  },
+
+  // Storm: the two readout chips. The table itself is declared in render.
+  _stormTree(env) {
+    var f = this._frame(env);
+    var kids = [];
+    if (!this._stormDeferred(env)) {
+      var stats = env.layers.stats();
+      var plan = this._stormPlan(env, stats);
+      var head = plan.stress ? plan.count + ' CARDS  /  1 BATCH  /  25-TAP  /  STRESS'
+                             : plan.count + ' CARDS  /  TAP HERE FOR STRESS';
+      // Two lines, and the second one is the interesting one. "16368 instances"
+      // is a claim about a number; draw calls, live animation records and how
+      // many cards the last touch actually reached are what the number costs.
+      var cost = [];
+      if (stats.drawCalls != null) cost.push(stats.drawCalls + ' DRAW');
+      if (stats.activeAnimations != null) cost.push(stats.activeAnimations + ' ANIM');
+      var moved = env.cache('presentLabStormTouched');
+      if (moved != null) cost.push(moved + ' MOVED');
+      // Retained chips above the field: grid() spends z from its base upward,
+      // one per instance, so they ride above the whole run.
+      var hudH = FONT.tiny + GAP;
+      var hudZ = 100 + plan.count + 8;
+      var chip = function(key, text, row, hit) {
+        if (!text) return;
+        kids.push(env.ui.text(text, this._still({
+          key: key,
+          x: f.x + GAP, y: f.y + GAP + row * (hudH + Math.round(GAP / 2)),
+          w: Math.round(textWidth(text, FONT.tiny)) + GAP * 2, h: hudH,
+          radius: Math.round(hudH / 2),
+          fill: '#FFFFFF', border: '#111111', color: '#111111', fontSize: FONT.tiny,
+          hit: hit || '', z: hudZ + row
+        })));
+      }.bind(this);
+      chip('storm:hud0', head, 0, 'storm:filter');
+      chip('storm:hud1', cost.join('  /  '), 1);
+    }
+    return env.ui.zstack({ key: 'storm:root', x: f.x, y: f.y, w: f.w, h: f.h }, kids);
+  },
+
+  _portalLive(env) {
+    // appGl: the host really runs env.layers.gl (Android's GLES worker, the
+    // iOS GL thread). Absent capabilities = Android, which has it.
+    return hostSupports(env, 'appGl') && !!env.layers.gl && !!env.layers.stats().gpu;
+  },
+
+  // Portal: the shader's layer and the ordinary chrome riding above it.
+  _portalTree(env) {
+    var f = this._frame(env), kids = [];
+    var r = this._portalLive(env) ? this._shaderResources(env) : null;
+    if (r) {
+      kids.push(env.ui.image(r.texture, this._still({
+        key: 'shader:portal', x: f.x, y: f.y, w: f.w, h: f.h, radius: 24,
+        // A blank label: an image node without one is labelled 'IMAGE', which
+        // only shows if the bind fails -- and then it should show nothing.
+        label: ' ', fill: '#111111', border: '#111111',
+        hit: 'shader:portal', z: 100,
+        anchorX: 0.5, anchorY: 0.5, clip: { x: 0, y: 0, w: f.w, h: f.h }
+      })));
+      // Chips are sized from their own type, not from a scaled pixel slab: at
+      // 2.6x a "108px" pill came out 283px wide and read as a button, not a tag.
+      var probeH = FONT.small + GAP * 2;
+      var probeW = Math.round(FONT.small * 3.4);
+      var at = env.cache('presentLabProbe') || { u: 0.23, v: 0.70 };
+      kids.push(env.ui.text('GL', {
+        key: 'shader:probe',
+        x: Math.round(f.x + f.w * at.u - probeW / 2),
+        y: Math.round(f.y + f.h * at.v - probeH / 2),
+        w: probeW, h: probeH, radius: Math.round(probeH / 2),
+        fill: '#FFFFFF', border: '#111111', color: '#111111', fontSize: FONT.small, z: 110,
+        transition: { duration: at.duration || 0, ease: at.ease || 'ease', enterScale: 1 },
+        enter: { opacity: 1, scale: 1 }
+      }));
+
+      // The claim of this page is composition: the render worker paints a
+      // shader into ONE retained layer, and ordinary widgets sit on top of it
+      // at the same vsync. A page that is nothing but the shader cannot show
+      // that, so here is a piece of ordinary app chrome doing exactly that.
+      var sheetW = Math.min(f.w - GAP * 4, uiSize(520, env));
+      var titleH = FONT.body + GAP;
+      var subH = FONT.tiny + GAP;
+      var sheetH = titleH + subH + GAP * 2;
+      var sheetCy = f.y + f.h - sheetH / 2 - GAP * 2;
+      var sheetX = f.x + (f.w - sheetW) / 2, sheetY = sheetCy - sheetH / 2;
+      kids.push(env.ui.box(this._still({
+        key: 'shader:sheet', x: sheetX, y: sheetY, w: sheetW, h: sheetH,
+        radius: Math.round(FONT.body * 0.7), fill: '#FFFFFF', border: '#111111', z: 111
+      })));
+      kids.push(env.ui.text('Warp field', this._still({
+        key: 'shader:title', x: sheetX + GAP, y: sheetY + GAP, w: sheetW - GAP * 2, h: titleH,
+        fill: '#FFFFFF', border: '#FFFFFF', color: '#111111', fontSize: FONT.body, z: 112
+      })));
+      kids.push(env.ui.text('ONE GL LAYER  ·  CHROME ABOVE IT', this._still({
+        key: 'shader:sub', x: sheetX + GAP, y: sheetY + sheetH - GAP - subH,
+        w: sheetW - GAP * 2, h: subH,
+        fill: '#FFFFFF', border: '#FFFFFF', color: '#111111', fontSize: FONT.tiny, z: 112
+      })));
+      // The meter rides above the sheet as its own layer: it is the only thing
+      // here whose text changes, and only it repaints when it does.
+      var meterLabel = 'GL COMMITS  ' + (env.cache('presentLabGlCommits') || 0);
+      var meterH = FONT.tiny + GAP * 2;
+      var meterW = Math.round(meterLabel.length * FONT.tiny * 0.62) + GAP * 4;
+      kids.push(env.ui.text(meterLabel, this._still({
+        key: 'shader:meter', x: f.x + f.w - meterW - GAP * 2, y: sheetY - meterH - GAP,
+        w: meterW, h: meterH, radius: Math.round(meterH / 2),
+        fill: '#111111', border: '#111111', color: '#FFFFFF', fontSize: FONT.tiny, z: 112
+      })));
+    }
+    return env.ui.zstack({ key: 'shader:root', x: f.x, y: f.y, w: f.w, h: f.h }, kids);
   },
 
   // Split out of layout() so the prewarm can build the same tree while the deck
@@ -1318,6 +1565,11 @@ module.exports = {
 
   render(ctx, env) {
     env.log('present_lab: JS render page=' + (env.state.demoPage || 0));
+    _measureCtx = ctx;
+    // A chip layout() had to guess the width of is re-laid out from real
+    // metrics on the next frame.
+    if (_measureGuessed) { _measureGuessed = false; env.timeout(1); }
+    keepUiTextures(env);
     ctx.clear(inkBg(env, '#FAFAF7'));
     var page = clamp(env.state.demoPage || 0, 0, DEMOS.length - 1);
     env.state.demoPage = page;
@@ -1350,28 +1602,33 @@ module.exports = {
       titleSlot: navTitleSlot
     });
 
-    var pagerH = uiCompactPagerHeight(env);
-    var pagerY = env.h - uiFooterBottomPad(env) - pagerH;
-    var copyH = FONT.small * 2 + GAP * 3;
-    var titleY = headerBottom + GAP * 2;
-    var bodyY = titleY + FONT.title + GAP * 2;
+    // layout() already placed this frame's tree from its own estimate of the
+    // header; if drawHeader disagrees, remember the real value and lay out
+    // again on the next frame.
+    var guess = this._geom(env);
+    env.cache('presentLabHeaderBottom', { w: env.w, h: env.h, v: headerBottom });
+    if (guess.headerBottom !== headerBottom) {
+      env.log('present_lab: header estimate ' + guess.headerBottom + ' != ' + headerBottom);
+      env.timeout(1);
+    }
+    var g = this._geom(env, headerBottom);
+    var pagerH = g.pagerH, pagerY = g.pagerY, titleY = g.titleY;
+    var bodyY = g.bodyY, bodyBottom = g.bodyBottom;
     // Header action, page heading and FPS are fixed chrome whose state is
     // scrubbed/faded. Only the body below them moves horizontally.
     env.cache('presentLabSwipeRegion', {
       y: bodyY, h: Math.max(1, pagerY - bodyY)
     });
-    var bodyBottom = pagerY - copyH - GAP;
-    var frame = { x: PAD, y: bodyY, w: env.w - PAD * 2, h: Math.max(160, bodyBottom - bodyY) };
-    env.cache('presentLabFrame', frame);
 
     this._drawNavTitle(env, page, navTitleSlot, retainedHeader);
     this._drawHeaderAction(ctx, env, page);
     this._drawPageTitle(ctx, env, page, titleY);
 
-    if (page === 0) this._drawCatch(ctx, env);
-    else if (page === 1) this._drawDeckFloor(ctx, env);
+    // Page bodies are layout()'s. What is left here is what cannot be a node
+    // yet (see layout()) and the parts of a page that are plain pixels.
+    if (page === 0) this._declareCatchCards(env);
     else if (page === 2) this._drawStorm(ctx, env);
-    else this._drawPortal(ctx, env);
+    else if (page === 3) this._drawPortal(ctx, env);
 
     ctx.setFont(FONT.small);
     // The page copy is the only explanation of what the demo is doing, so it
@@ -1392,6 +1649,7 @@ module.exports = {
                       { transition: pagerTransition, wrap: true });
     if (pagerTransition) env.cache('presentLabHeaderTransition', null);
     this._warmNeighbours(env, page);
+    keepUiTextures(env);
   },
 
   _headerActionRect(ctx, env, page) {
@@ -1617,18 +1875,16 @@ module.exports = {
     // the case card() re-seeds: nothing else ever moves this badge.
   },
 
-  _drawCatch(ctx, env) {
-    var f = this._frame(env);
-    var docks = this._catchDocks(env);
-    var targets = this._catchTargets(env);
-    var size = this._catchSize(env);
-
-    // The table: an empty card slot at every dock, exactly the size of the card
-    // that can land on it.
+  // The catch table, painted into the 'catch:table' canvas in stage-local
+  // coordinates over a transparent texture (the page ground shows through):
+  // an empty card slot at every dock, exactly the size of the card that can
+  // land on it.
+  _drawCatchTable(ctx, env, f, docks, targets, size, catches) {
+    var ox = f.x, oy = f.y;
     ctx.setColor(inkGuide(env, '#C8C8C2'));
     for (var d = 0; d < docks.length; d++)
-      drawCardSlot(ctx, Math.round(docks[d].x - size.w / 2),
-                   Math.round(docks[d].y - size.h / 2), size.w, size.h, false);
+      drawCardSlot(ctx, Math.round(docks[d].x - size.w / 2) - ox,
+                   Math.round(docks[d].y - size.h / 2) - oy, size.w, size.h, false);
 
     // MODEL: the slot each card is headed for right now. Retarget moves these
     // on one frame while the retained cards are still in flight.
@@ -1658,22 +1914,29 @@ module.exports = {
       var t = docks[targets[i] % docks.length];
       var sx = Math.round(t.x - size.w / 2), sy = Math.round(t.y - size.h / 2);
       ctx.setColor('#111111');
-      drawCardSlot(ctx, sx, sy, size.w, size.h, true);
+      drawCardSlot(ctx, sx - ox, sy - oy, size.w, size.h, true);
       var label = catchLabel(CATCH_CARDS[i]);
       var lm = ctx.measureText(label);
       var ly = placeLabel(t.x, sy + size.h + Math.round(GAP / 2), lm.width + GAP, FONT.tiny);
-      ctx.fillText(label, t.x - lm.width / 2, ly);
+      ctx.fillText(label, t.x - lm.width / 2 - ox, ly - oy);
     }
     ctx.setLineWidth(1);
 
     ctx.setFont(FONT.tiny);
     ctx.setColor(inkMuted(env, '#77716A'));
-    ctx.fillText('Model = slot   Present = card', f.x + GAP, f.y + GAP);
+    ctx.fillText('Model = slot   Present = card', GAP, GAP);
     ctx.setColor('#111111');
     ctx.setFont(FONT.body, 'bold');
-    var score = 'Caught ' + (env.state.catches || 0);
-    ctx.fillText(score, f.x + GAP, f.y + GAP + FONT.tiny + GAP);
+    ctx.fillText('Caught ' + catches, GAP, GAP + FONT.tiny + GAP);
+  },
 
+  // PRESENT: the five cards. Declared by hand, not by the tree: C flies them
+  // (cx, cy, rotation, scale) from to() calls made in onInput, and a tree node
+  // is re-targeted to its laid-out rect on every reconcile, which would stop
+  // every card mid-air on the next repaint.
+  _declareCatchCards(env) {
+    var docks = this._catchDocks(env);
+    var size = this._catchSize(env);
     var fresh = !env.layers.present('catch:' + CATCH_CARDS[0].key);
     for (var n = 0; n < CATCH_CARDS.length; n++) {
       var c = CATCH_CARDS[n];
@@ -1693,24 +1956,51 @@ module.exports = {
     if (fresh) this._retargetCatch(env);
   },
 
-  // The declarative canvas covers the stage, so anything drawn here would be
-  // hidden. Keep the immediate frame empty and let layout() own the page.
-  _drawDeckFloor(ctx, env) {},
+  // Declaring 16K layers is ~15ms of JS thread, and the frame that first shows
+  // this page is the frame a page swipe is animating on. Skip the field (and
+  // its readout) for exactly that frame and ask for another one: the gesture
+  // keeps panel cadence and the field lands ~11ms later, while the swipe is
+  // still settling.
+  //
+  // Only STRESS is that expensive. A table of ~210 cards declares in well
+  // under a millisecond, and deferring it meant swiping onto this page showed
+  // an empty stage until the gesture finished -- paying the price of a cost
+  // the default density does not have.
+  _stormDeferred(env) {
+    return !!(env.state.stormBlur && env.layers.settling && env.layers.settling() &&
+              !env.layers.present('storm:0'));
+  },
+
+  // Two densities, and the readable one is the default. A capacity run puts
+  // 16368 cards on a stage this size, which makes each one an 8x12px fleck --
+  // and a touch sample that has to walk all of them was slow enough to earn a
+  // "not responding" warning. The table deals cards you can actually read;
+  // STRESS is still one tap away, and is what the capacity claim is for.
+  // Shared by layout() (the readout) and render() (the field).
+  _stormPlan(env, stats) {
+    var f = this._frame(env);
+    var stress = !!env.state.stormBlur;
+    // The readout chips are opaque and sit at the top of the stage. A quad
+    // field can be read through them; a table of cards you are meant to read
+    // cannot, so it starts below them.
+    var hudReserve = (FONT.tiny + GAP) * 2 + GAP;
+    var tableY = stress ? f.y : f.y + hudReserve;
+    var tableH = f.h - (tableY - f.y);
+    var count, columns;
+    if (stress) {
+      count = stats.gpu ? Math.max(48, stats.capacity - 16) : 48;
+      columns = count > 48 ? 128 : 8;
+    } else {
+      columns = 14;
+      count = columns * Math.max(3, Math.floor(tableH / ((f.w / columns) * 1.42)));
+    }
+    return { f: f, stress: stress, tableY: tableY, tableH: tableH,
+             count: count, columns: columns };
+  },
 
   _drawStorm(ctx, env) {
     var f = this._frame(env);
-    // Declaring 16K layers is ~15ms of JS thread, and the frame that first
-    // shows this page is the frame a page swipe is animating on. Skip the
-    // field for exactly that frame and ask for another one: the gesture keeps
-    // panel cadence and the field lands ~11ms later, while the swipe is still
-    // settling.
-    //
-    // Only STRESS is that expensive. A table of ~210 cards declares in well
-    // under a millisecond, and deferring it meant swiping onto this page
-    // showed an empty stage until the gesture finished -- paying the price of
-    // a cost the default density does not have.
-    if (env.state.stormBlur && env.layers.settling && env.layers.settling() &&
-        !env.layers.present('storm:0')) {
+    if (this._stormDeferred(env)) {
       ctx.setColor(inkMuted(env, '#555555'));
       ctx.setFont(FONT.tiny);
       ctx.fillText('DEALING...', f.x + GAP, f.y + GAP);
@@ -1721,31 +2011,11 @@ module.exports = {
       env.layers.whenIdle();
       return;
     }
-    var statsBefore = env.layers.stats();
-    // Two densities, and the readable one is the default. A capacity run puts
-    // 16368 cards on a stage this size, which makes each one an 8x12px fleck
-    // -- and a touch sample that has to walk all of them was slow enough to
-    // earn a "not responding" warning. The table deals cards you can actually
-    // read; STRESS is still one tap away, and is what the capacity claim is
-    // for. Everything below is shared: the deal, the cut and the loupe do not
-    // know which density they are moving.
-    var stress = !!env.state.stormBlur;
-    var deckColumns = 14;
-    // The readout chips are opaque and sit at the top of the stage. A quad
-    // field can be read through them; a table of cards you are meant to read
-    // cannot, so it starts below them.
-    var hudReserve = (FONT.tiny + GAP) * 2 + GAP;
-    var tableY = stress ? f.y : f.y + hudReserve;
-    var tableH = f.h - (tableY - f.y);
-    var count, columns;
-    if (stress) {
-      count = statsBefore.gpu ? Math.max(48, statsBefore.capacity - 16) : 48;
-      columns = count > 48 ? 128 : 8;
-    } else {
-      columns = deckColumns;
-      var deckCellW = f.w / columns;
-      count = columns * Math.max(3, Math.floor(tableH / (deckCellW * 1.42)));
-    }
+    // The plan reads only gpu and capacity, which the reconcile that just ran
+    // cannot change, so it is the same plan layout() sized the readout from.
+    var plan = this._stormPlan(env, env.layers.stats());
+    var stress = plan.stress, tableY = plan.tableY, tableH = plan.tableH;
+    var count = plan.count, columns = plan.columns;
     var rows = Math.ceil(count / columns);
     var cellW = f.w / columns, cellH = tableH / rows;
     ctx.setColor(inkGuide(env, '#D4D4CE'));
@@ -1781,7 +2051,8 @@ module.exports = {
     // stayed retained and held the capacity. Drop the field and deal it again.
     var mode = stress ? 'stress' : 'table';
     if (env.cache('presentLabStormMode') !== mode) {
-      this._discardPageBody(env, 2);
+      // The field only: the readout is the tree's, declared this frame.
+      env.layers.discard('storm:');
       env.cache('presentLabStormMode', mode);
       env.cache('presentLabStormSpec', null);
       env.cache('presentLabStormBase', null);
@@ -1872,44 +2143,10 @@ module.exports = {
         })) declared++;
       }
     }
-    // Two lines, and the second one is the interesting one. "16368 instances"
-    // is a claim about a number; draw calls, live animation records and how
-    // many cards the last touch actually reached are what the number costs --
-    // and they are the quantities every comment in this file reasons about.
-    ctx.setFont(FONT.tiny);
-    var head = stress ? count + ' CARDS  /  1 BATCH  /  25-TAP  /  STRESS'
-                      : count + ' CARDS  /  TAP HERE FOR STRESS';
-    var cost = [];
-    if (statsBefore.drawCalls != null) cost.push(statsBefore.drawCalls + ' DRAW');
-    if (statsBefore.activeAnimations != null)
-      cost.push(statsBefore.activeAnimations + ' ANIM');
-    var moved = env.cache('presentLabStormTouched');
-    if (moved != null) cost.push(moved + ' MOVED');
-    // Presented frames vs app updates rides on the engine's own metric badge,
-    // which C keeps current. A chip drawn from here could only ever show what
-    // was true at the last JS render -- and during a drag there isn't one.
-    var costLine = cost.join('  /  ');
-    // Layers composite above the immediate frame, so a readout drawn with ctx
-    // sits *under* 16K quads -- which is exactly where it was. These two are
-    // retained chips of their own, keyed inside the page prefix so the page
-    // transition still discards them with the field. They ride above the whole
-    // grid: grid() spends z from its base upward, one per instance.
-    var hudH = FONT.tiny + GAP;
-    var hudZ = 100 + count + 8;
-    function hudChip(key, text, row, hit) {
-      if (!text) return;
-      env.layers.card(key, {
-        cx: f.x + GAP + (ctx.measureText(text).width + GAP * 2) / 2,
-        cy: f.y + GAP + row * (hudH + Math.round(GAP / 2)) + hudH / 2,
-        w: Math.round(ctx.measureText(text).width) + GAP * 2, h: hudH,
-        radius: Math.round(hudH / 2),
-        fill: '#FFFFFF', border: '#111111',
-        label: text, labelColor: '#111111', fontSize: FONT.tiny,
-        hit: hit || '', z: hudZ + row
-      });
-    }
-    hudChip('storm:hud0', head, 0, 'storm:filter');
-    hudChip('storm:hud1', costLine, 1);
+    // The readout chips are layout()'s ('storm:root' tree): layers composite
+    // above the immediate frame, so a readout drawn with ctx would sit under
+    // the field. Presented frames vs app updates ride on the engine's own
+    // metric badge, which C keeps current.
 
     // Phase two of a deal (or the square-up after a cut) is a timer callback,
     // and a timer callback arrives here as a render. Run it after the field is
@@ -1936,11 +2173,11 @@ module.exports = {
     }
   },
 
+  // The portal's layers are layout()'s ('shader:root'). What is left here is
+  // pixels: the fallback panel, and the GL command stream for the shader.
   _drawPortal(ctx, env) {
-    var f = this._frame(env), stats = env.layers.stats();
-    // appGl: the host really runs env.layers.gl (Android's GLES worker, the
-    // iOS GL thread). Absent capabilities = Android, which has it.
-    if (!hostSupports(env, 'appGl') || !stats.gpu || !env.layers.gl) {
+    var f = this._frame(env);
+    if (!this._portalLive(env)) {
       ctx.setColor('#111111'); ctx.fillRect(f.x, f.y, f.w, f.h);
       ctx.setColor('#FFFFFF'); ctx.setFont(FONT.section);
       centerText(ctx, "Shader layers aren't available", f.y + f.h / 2 - FONT.section, env.w);
@@ -1950,75 +2187,16 @@ module.exports = {
     }
     var r = this._shaderResources(env);
     if (!r) return;
-    env.layers.card('shader:portal', {
-      cx: f.x + f.w / 2, cy: f.y + f.h / 2,
-      w: f.w, h: f.h, radius: 24,
-      fill: '#111111', border: '#111111', label: '',
-      hit: 'shader:portal', z: 100
-    });
-    // The handles live in module scope now, so they die with the engine rather
-    // than outliving it. Keep the bind as a belt-and-braces probe: a dead one
-    // means the whole set is dead. It is not sufficient on its own -- a stale
-    // id that has been handed to some other texture binds perfectly happily.
-    if (!env.layers.useTexture('shader:portal', r.texture)) {
+    // The handles live in module scope, so they die with the engine rather
+    // than outliving it. Keep the bind as a belt-and-braces probe: the tree
+    // bound r.texture without looking at the result, and a dead bind means the
+    // whole set is dead. (Not sufficient on its own -- a stale id that has
+    // been handed to some other texture binds perfectly happily.)
+    if (!env.layers.useTexture(PORTAL_KEY, r.texture)) {
       _shaderRes = null;
       r = this._shaderResources(env);
-      if (!r || !env.layers.useTexture('shader:portal', r.texture)) return;
+      if (!r || !env.layers.useTexture(PORTAL_KEY, r.texture)) return;
     }
-    env.layers.configure('shader:portal', {
-      anchorX: 0.5, anchorY: 0.5,
-      clip: { x: 0, y: 0, w: f.w, h: f.h }
-    });
-    // Chips are sized from their own type, not from a scaled pixel slab: at
-    // 2.6x a "108px" pill came out 283px wide and read as a button, not a tag.
-    var probeH = FONT.small + GAP * 2;
-    var probeW = Math.round(FONT.small * 3.4);
-    env.layers.card('shader:probe', {
-      cx: f.x + f.w * 0.23, cy: f.y + f.h * 0.70,
-      w: probeW, h: probeH, radius: Math.round(probeH / 2),
-      fill: '#FFFFFF', border: '#111111', label: 'GL',
-      labelColor: '#111111', fontSize: FONT.small, z: 110
-    });
-
-    // The claim of this page is composition: the render worker paints a shader
-    // into ONE retained layer, and ordinary widgets sit on top of it at the
-    // same vsync. A page that is nothing but the shader cannot show that, so
-    // here is a piece of ordinary app chrome doing exactly that.
-    var sheetW = Math.min(f.w - GAP * 4, uiSize(520, env));
-    var titleH = FONT.body + GAP;
-    var subH = FONT.tiny + GAP;
-    var sheetH = titleH + subH + GAP * 2;
-    var sheetY = f.y + f.h - sheetH / 2 - GAP * 2;
-    env.layers.card('shader:sheet', {
-      cx: f.x + f.w / 2, cy: sheetY,
-      w: sheetW, h: sheetH, radius: Math.round(FONT.body * 0.7),
-      fill: '#FFFFFF', border: '#111111', label: '', z: 111
-    });
-    env.layers.card('shader:title', {
-      cx: f.x + f.w / 2, cy: sheetY - sheetH / 2 + GAP + titleH / 2,
-      w: sheetW - GAP * 2, h: titleH, radius: 0,
-      fill: '#FFFFFF', border: '#FFFFFF',
-      label: 'Warp field', labelColor: '#111111', fontSize: FONT.body, z: 112
-    });
-    env.layers.card('shader:sub', {
-      cx: f.x + f.w / 2, cy: sheetY + sheetH / 2 - GAP - subH / 2,
-      w: sheetW - GAP * 2, h: subH, radius: 0,
-      fill: '#FFFFFF', border: '#FFFFFF',
-      label: 'ONE GL LAYER  ·  CHROME ABOVE IT',
-      labelColor: '#111111', fontSize: FONT.tiny, z: 112
-    });
-    // The meter rides above the sheet as its own layer: it is the only thing
-    // here whose text changes, and only it repaints when it does.
-    var meterLabel = 'GL COMMITS  ' + (env.cache('presentLabGlCommits') || 0);
-    var meterH = FONT.tiny + GAP * 2;
-    var meterW = Math.round(meterLabel.length * FONT.tiny * 0.62) + GAP * 4;
-    env.layers.card('shader:meter', {
-      cx: f.x + f.w - meterW / 2 - GAP * 2,
-      cy: sheetY - sheetH / 2 - meterH / 2 - GAP,
-      w: meterW, h: meterH, radius: Math.round(meterH / 2),
-      fill: '#111111', border: '#111111',
-      label: meterLabel, labelColor: '#FFFFFF', fontSize: FONT.tiny, z: 112
-    });
     this._paintShader(env, false);
   },
 
