@@ -188,6 +188,14 @@ function create(opts) {
     cs_pump: function () { return 0; },
     get_ticks: function () { return guestNow(); },
     real_time_ms: function () { return guestNow(); },
+    // The process pointer key (EncodePointer). The web uses the CSPRNG;
+    // QuickJS has none, and the key only has to differ per process.
+    entropy_u32: function () { return (Math.random() * 0x100000000) ^ Date.now(); },
+    // The web harness's guarded input (an agent proving its events landed):
+    // token 0 = off, so the guest never asks the other two.
+    check_input_token: function () { return 0; },
+    input_validate: function () { return 0; },
+    input_consumed: function () { return 0; },
     wall_clock: function (out, kind) {
       out >>>= 0; if (!out || kind > 4) return 0;
       mem(); var dv = self.dv, d = new Date();
@@ -2412,16 +2420,13 @@ function create(opts) {
     // Direct3D immediate mode on GPU stream v2 (src/09abg-d3dim-gps.wat):
     // WAT lowers D3DIM itself and the host's GL thread draws it (env.wine
     // gps*), the frames coming back through Lock (READBACK) with the web's
-    // lazy sync. Only with an executor (a host GL thread): without one the
-    // guest's software rasterizer stays, as on the Kindle. opts.d3dimGpu
-    // false keeps software (A/B). Glide is always on the stream; OpenGL and
-    // D3D9 need the web's host-side GL frontend (lib/gl-compat.js), which
-    // this host does not have.
+    // lazy sync. Since wine-assembly 36cfef40c that is the only D3DIM path
+    // (the guest's software rasterizer is gone): a host without an executor
+    // (the Kindle) refuses the kick and the draw traps. Glide is always on
+    // the stream; OpenGL and D3D9 need the web's host-side GL frontend
+    // (lib/gl-compat.js), which this host does not have.
     var gpsOn = G && G.gpsStats().backend !== 'none';
-    if (gpsOn && opts.d3dimGpu !== false && e.d3dim_gpu_enable) {
-      e.d3dim_gpu_enable(1);
-      if (e.d3dim_lazy_enable) e.d3dim_lazy_enable(1);
-    }
+    if (gpsOn && e.d3dim_lazy_enable) e.d3dim_lazy_enable(1);
     var staging = e.get_staging() >>> 0, cap = e.get_staging_size() >>> 0;
     if (bytes.length > cap) throw new Error('exe larger than staging (' + bytes.length + ' > ' + cap + ')');
     // Process identity first: load_pe may build argv while it resolves

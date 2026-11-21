@@ -1,7 +1,7 @@
 WINE_SITE_VERSION=701 # build-info: 05dcbecfa+ 2026-11-14 02:19 (site data: compat, registry seed, catalog)
-# Guest wasm: GPU stream v2 (d083ce168) is not deployed yet (newest site v701 =
-# 05dcbecfa). Built locally from wine-assembly a6e88fb7d in build/wa-src
-# (git clone + tools/build.sh); file:// until a berrry.app version >= d083ce168
+# Guest wasm: newer than any deployed site (newest site v701 = 05dcbecfa).
+# Built locally from wine-assembly b4470851b in build/wa-b4470851b
+# (git clone + tools/build.sh); file:// until a berrry.app version >= b4470851b
 # exists -- then point the URL there and keep the sha if it matches.
-WINE_WASM_URL=file://${ROOT}/build/wa-src/build/wine-assembly.compat.wasm
-WINE_WASM_SHA256=0740cb8c77b4883565dff896c0eb1403277a8fa0d39bfa4c1cd72c56e1028852
+WINE_WASM_URL=file://${ROOT}/build/wa-b4470851b/build/wine-assembly.compat.wasm
+WINE_WASM_SHA256=fe3e7ddc63d8704d2203020b897d44547cec016701353f13bedd8c85dca9e9ff
