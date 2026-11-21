@@ -1,6 +1,7 @@
 // Agents — Claude/Codex session browser + launcher.
 // Kept as app.claude for launcher compatibility.
 var AGENTS = require('_agents');
+var CODEX_TITLES = require('_codex_titles');
 var PROVIDER_LABEL = { claude: 'Claude', codex: 'Codex', fx: 'Fx' };
 var AGENT_HANDOFF = '.agent-handoff.json';
 
@@ -55,34 +56,6 @@ function _extractTitle(data) {
       var first = _clipTitle(text);
       if (!first) continue;
       return first;
-    } catch (e) {}
-  }
-  return null;
-}
-
-function _extractCodexTitle(data) {
-  var i = 0, n = data.length;
-  while (i < n) {
-    var nl = data.indexOf('\n', i);
-    var end = nl < 0 ? n : nl;
-    var line = data.substring(i, end);
-    i = end + 1;
-    if (!line || line.charAt(0) !== '{') continue;
-    try {
-      var rec = JSON.parse(line);
-      var text = null;
-      if (rec.type === 'event_msg' && rec.payload && rec.payload.type === 'user_message') {
-        text = rec.payload.message;
-      } else if (rec.type === 'response_item' && rec.payload && rec.payload.type === 'message' && rec.payload.role === 'user') {
-        text = _firstTextFromContent(rec.payload.content);
-      }
-      if (!text || _isMetaContent(text)) continue;
-      if (text.indexOf('<environment_context>') === 0) continue;
-      if (text.indexOf('<permissions instructions>') === 0) continue;
-      if (text.indexOf('<user_instructions>') === 0) continue;
-      if (text.indexOf('# AGENTS.md instructions') === 0) continue;
-      var first = _clipTitle(text);
-      if (first) return first;
     } catch (e) {}
   }
   return null;
@@ -347,8 +320,7 @@ module.exports = {
     }
     env.scratch('codexSessionsError', null);
 
-    // v2: titles cached before input_text parsing are stale '(codex session)'.
-    var titles = env.cache('codexTitles:v2') || {};
+    var titles = env.cache('codexTitles:v3') || {};
     var rolloutCount = 0;
     for (var yi = 0; yi < years.length; yi++) {
       if (!years[yi].isDir) continue;
@@ -378,21 +350,14 @@ module.exports = {
             var id = m[1];
             var path = ddir + '/' + fn;
             var mtime = e.mtime || 0;
-            var c = titles[id];
-            var title;
-            if (c && c.mtime === mtime) {
-              title = c.title;
-            } else {
-              var head = env.fs.readHead(path, TITLE_HEAD_BYTES);
-              title = (head && _extractCodexTitle(head)) || '(codex session)';
-              titles[id] = { title: title, mtime: mtime };
-            }
-            out.push({ provider: 'codex', id: id, title: title, mtime: mtime });
+            var c = CODEX_TITLES.title(env, path, mtime, titles[id]);
+            titles[id] = c;
+            out.push({ provider: 'codex', id: id, title: c.title, mtime: mtime });
           }
         }
       }
     }
-    env.cache('codexTitles:v2', titles);
+    env.cache('codexTitles:v3', titles);
     out.sort(function(a, b) { return b.mtime - a.mtime; });
     env.scratch('codexProbe', 'years=' + years.length + ' rollouts=' + rolloutCount + ' sessions=' + out.length);
     return out;

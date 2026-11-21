@@ -8,6 +8,7 @@ var _days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', '
 var _daysShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 var _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 var _agents = require('_agents');
+var _codexTitles = require('_codex_titles');
 var jobs = require('./_jobs.js');
 var _boxTmuxPath = 'agent-track/box-tmux.json';
 var _terminalRunnerPath = 'agent-track/terminal-runner.json';
@@ -1100,12 +1101,8 @@ module.exports = {
             if (!m) continue;
             var id = m[1];
             var key = 'codex:' + id;
-            var c = titles[key];
-            if (!c || c.mtime !== e.mtime) {
-              var head = env.fs.readHead(ddir + '/' + fn, 65536);
-              c = { title: _extractAgentTitle(head, 'codex'), mtime: e.mtime };
-              titles[key] = c;
-            }
+            var c = _codexTitles.title(env, ddir + '/' + fn, e.mtime || 0, titles[key]);
+            titles[key] = c;
             sessions.push({ provider: 'codex', key: key, title: c.title, mtime: e.mtime || 0 });
           }
         }
