@@ -135,6 +135,9 @@ The adapted AWK sources (`awk-awk-35/src`) carry the Lucent Technologies
 permissive license, copied into the app as `awk-LICENSE.txt`. Our
 `ios-system-awk.patch` preserves app signal handlers, uses a scoped thread-local
 C locale, and checks cooperative job cancellation during interpreted execution.
+`ios-system-cut.patch` builds text_cmds' `cut` (University of California
+BSD license, copied into the app as `cut-LICENSE.txt`), which upstream ships as
+source only, into the `text` framework with per-thread option state.
 Our local launcher patch checks the WASM entry point before calling it and
 avoids pointer arithmetic on a null filename-separator search result.
 The Wasm3 submodule also carries a local cancellation patch: loop backedges

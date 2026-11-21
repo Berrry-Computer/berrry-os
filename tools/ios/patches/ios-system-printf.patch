@@ -35,7 +35,7 @@ index 9237fce..ba4e64b 100644
  				227633A629B0A60E00DBF1C6 /* modes.c in Sources */,
  				22C505862098ADD800FDDFA9 /* find.c in Sources */,
 diff --git a/shell_cmds/printf/printf.c b/shell_cmds/printf/printf.c
-index 438b85e..502554d 100644
+index 438b85e..352e8fd 100644
 --- a/shell_cmds/printf/printf.c
 +++ b/shell_cmds/printf/printf.c
 @@ -62,6 +62,8 @@ static const char rcsid[] =
@@ -140,10 +140,24 @@ index 438b85e..502554d 100644
  }
  
  static int
-@@ -684,3 +683,36 @@ usage(void)
+@@ -684,3 +683,50 @@ usage(void)
  {
  	(void)fprintf(stderr, "usage: printf format [arguments ...]\n");
  }
++
++/* Darwin has no C.UTF-8 (a Linux name agents and Codex set): read it, and
++ * POSIX.UTF-8, as C with UTF-8 characters. On success base is consumed. */
++static locale_t open_locale(int mask, const char *name, locale_t base)
++{
++    locale_t locale = newlocale(mask, name, base);
++    if (locale || (strncmp(name, "C.", 2) && strncmp(name, "POSIX.", 6))) return locale;
++    locale = newlocale(mask, "C", base);
++    if (locale && (mask & LC_CTYPE_MASK)) {
++        locale_t utf8 = newlocale(LC_CTYPE_MASK, "UTF-8", locale);
++        if (utf8) locale = utf8;
++    }
++    return locale;
++}
 +
 +/* Each invocation owns its numeric scratch buffer and thread locale. */
 +int printf_main(int argc, char *argv[])
@@ -151,7 +165,7 @@ index 438b85e..502554d 100644
 +    const char *all = ios_getenv("LC_ALL");
 +    const char *language = ios_getenv("LANG");
 +    const char *base = all && *all ? all : (language && *language ? language : "C");
-+    locale_t locale = newlocale(LC_ALL_MASK, base, NULL);
++    locale_t locale = open_locale(LC_ALL_MASK, base, NULL);
 +    if (!locale) { warnx("unsupported locale: %s", base); return 1; }
 +    if (!all || !*all) {
 +        const char *names[] = { "LC_CTYPE", "LC_NUMERIC" };
@@ -159,7 +173,7 @@ index 438b85e..502554d 100644
 +        for (int i = 0; i < 2; i++) {
 +            const char *name = ios_getenv(names[i]);
 +            if (!name || !*name) continue;
-+            locale_t adjusted = newlocale(masks[i], name, locale);
++            locale_t adjusted = open_locale(masks[i], name, locale);
 +            if (!adjusted) {
 +                warnx("unsupported locale: %s", name);
 +                freelocale(locale);

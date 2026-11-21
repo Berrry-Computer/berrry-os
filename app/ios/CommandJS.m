@@ -507,15 +507,52 @@ static JSModuleDef *loadCommandModule(JSContext *ctx, const char *name, void *op
     return module;
 }
 
+// `js --check file...`: compile without running, the way the engine loads a
+// widget (CommonJS wrapper on the first line, so line numbers match the file),
+// or as a module for .mjs. Prints file:line for each syntax error. There is no
+// node on iOS; this is what agents use instead of `node --check`.
+static int checkSources(int argc, char **argv) {
+    JSRuntime *runtime = JS_NewRuntime();
+    JSContext *ctx = runtime ? JS_NewContext(runtime) : NULL;
+    if (!ctx) { if (runtime) JS_FreeRuntime(runtime); return 1; }
+    int failed = 0;
+    for (int i = 2; i < argc; i++) {
+        NSString *filename = [NSString stringWithUTF8String:argv[i]];
+        if (!filename.isAbsolutePath) filename = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:filename];
+        NSString *text = [NSString stringWithContentsOfFile:filename.stringByStandardizingPath encoding:NSUTF8StringEncoding error:NULL];
+        if (!text) { fprintf(commandErrors(), "js: cannot read %s\n", argv[i]); failed = 1; continue; }
+        BOOL module = [filename.pathExtension isEqual:@"mjs"];
+        NSString *source = module ? text : [NSString stringWithFormat:@"(function(module, exports, require) {%@\n})", text];
+        const char *bytes = source.UTF8String;
+        JSValue result = JS_Eval(ctx, bytes, strlen(bytes), argv[i],
+                                 (module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL) | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (JS_IsException(result)) {
+            JSValue exception = JS_GetException(ctx);
+            const char *message = JS_ToCString(ctx, exception);
+            JSValue stack = JS_GetPropertyStr(ctx, exception, "stack");
+            const char *where = JS_IsString(stack) ? JS_ToCString(ctx, stack) : NULL;
+            fprintf(commandErrors(), "%s: %s\n%s", argv[i], message ?: "syntax error", where ?: "");
+            JS_FreeCString(ctx, where); JS_FreeCString(ctx, message);
+            JS_FreeValue(ctx, stack); JS_FreeValue(ctx, exception);
+            failed = 1;
+        } else fprintf(commandOutput(), "%s: ok\n", argv[i]);
+        JS_FreeValue(ctx, result);
+    }
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(runtime);
+    return failed;
+}
+
 // Exported for ios_system's MAIN/dlsym command registry.
 __attribute__((visibility("default"), used))
 int berrry_js_main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc > 2 && strcmp(argv[1], "--check") == 0) return checkSources(argc, argv);
         BOOL inlineSource = argc > 1 && strcmp(argv[1], "-e") == 0;
         BOOL explicitModule = argc > 1 && strcmp(argv[1], "--module") == 0;
         int sourceIndex = inlineSource || explicitModule ? 2 : 1;
         if (argc <= sourceIndex) {
-            fprintf(commandErrors(), "Usage: js [-e source | file.js | --module file.js] [args...]\n");
+            fprintf(commandErrors(), "Usage: js [-e source | file.js | --module file.js] [args...]\n       js --check file.js...\n");
             return 2;
         }
         NSString *filename = inlineSource ? @"<command>" : [NSString stringWithUTF8String:argv[sourceIndex]];

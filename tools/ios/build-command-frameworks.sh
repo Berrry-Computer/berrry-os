@@ -70,6 +70,12 @@ if ! git -C "$SOURCE" apply --reverse --check "$PWD_PATCH" 2>/dev/null; then
   git -C "$SOURCE" apply --check "$PWD_PATCH"
   git -C "$SOURCE" apply "$PWD_PATCH"
 fi
+# cut (text_cmds ships the source; ios_system never built or registered it).
+CUT_PATCH="$ROOT/tools/ios/patches/ios-system-cut.patch"
+if ! git -C "$SOURCE" apply --reverse --check "$CUT_PATCH" 2>/dev/null; then
+  git -C "$SOURCE" apply --check "$CUT_PATCH"
+  git -C "$SOURCE" apply "$CUT_PATCH"
+fi
 # WASI tools: <name>.wasm resolves through the app's berrry_wasi_resolve hook.
 WASI_PATCH="$ROOT/tools/ios/patches/ios-system-wasi-tools.patch"
 if ! git -C "$SOURCE" apply --reverse --check "$WASI_PATCH" 2>/dev/null; then

@@ -112,15 +112,33 @@ NSArray<NSString *> *BerrryCodexNoDaemonArguments(NSArray<NSString *> *arguments
 // `&&`, `||` lists and redirections are accepted for native commands too (the
 // terminal only claims those for fx/js lines). Single commands and plain
 // pipelines go through ios_system's command parser.
+// A script the parsers refuse runs as a command that prints why and exits 2,
+// like sh on a syntax error. Failing the spawn instead reached Codex only as
+// "Invalid argument (os error 22)", with no hint of what to change.
+static BerrryCommandJob *shellRefusal(NSError *refusal, NSString *directory,
+    NSDictionary<NSString *, NSString *> *environment, int columns, int rows, NSError **error) {
+    NSString *message = refusal.localizedDescription ?: @"cannot run this command";
+    return [BerrryCommandJob startIsolatedArguments:@[@"sh"] directory:directory environment:environment
+                                            columns:columns rows:rows
+                                             runner:^int(BerrryCommandJob *job, NSArray<NSString *> *arguments, int input, int output, int errors) {
+        dprintf(errors, "sh: %s\n", message.UTF8String);
+        return 2;
+    } error:error];
+}
+
 BerrryCommandJob *BerrryStartShellScript(NSString *script, NSString *directory,
     NSDictionary<NSString *, NSString *> *environment, int columns, int rows, NSError **error) {
     NSArray<NSDictionary *> *items; NSArray<NSArray<NSString *> *> *stages; NSArray<NSString *> *arguments;
-    if (BerrryParseShellCommandList(script, &items, error))
-        return items ? BerrryStartCommandList(items, directory, environment, columns, rows, error) : nil;
-    if (BerrryParseMixedPipeline(script, &stages, error))
-        return stages ? BerrryStartMixedPipeline(stages, directory, environment, columns, rows, error) : nil;
-    if (BerrryParseFxCommand(script, &arguments, error))
-        return arguments ? BerrryStartFxCommandWithSize(arguments, directory, environment, nil, columns, rows, error) : nil;
+    NSError *refusal;
+    if (BerrryParseShellCommandList(script, &items, &refusal))
+        return items ? BerrryStartCommandList(items, directory, environment, columns, rows, error)
+                     : shellRefusal(refusal, directory, environment, columns, rows, error);
+    if (BerrryParseMixedPipeline(script, &stages, &refusal))
+        return stages ? BerrryStartMixedPipeline(stages, directory, environment, columns, rows, error)
+                      : shellRefusal(refusal, directory, environment, columns, rows, error);
+    if (BerrryParseFxCommand(script, &arguments, &refusal))
+        return arguments ? BerrryStartFxCommandWithSize(arguments, directory, environment, nil, columns, rows, error)
+                         : shellRefusal(refusal, directory, environment, columns, rows, error);
     if (BerrryParseDirectCommand(script, @"js", &arguments, NULL) && arguments)
         return BerrryStartJSCommandWithSize(arguments, directory, environment, columns, rows, error);
     return [BerrryCommandJob startCommand:script directory:directory environment:environment

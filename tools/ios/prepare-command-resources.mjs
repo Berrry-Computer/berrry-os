@@ -75,3 +75,4 @@ writeFileSync(join(target, 'extraCommandsDictionary.plist'), plistDumps({}));
 // Preserve printf's individual copyright and license in the built application.
 writeFileSync(join(target, 'printf-LICENSE.txt'), licenseHeader(join(root, 'build/ios-system/shell_cmds/printf/printf.c')));
 writeFileSync(join(target, 'awk-LICENSE.txt'), licenseHeader(join(root, 'build/ios-system/awk-awk-35/src/main.c')));
+writeFileSync(join(target, 'cut-LICENSE.txt'), licenseHeader(join(root, 'build/ios-system/text_cmds/cut/cut.c')));

@@ -2,6 +2,7 @@
 #import "../CommandJob.h"
 #import "../CommandJS.h"
 #import "../CommandProcess.h"
+#import "../CommandCodex.h"
 #import <ios_system/ios_system.h>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -1320,6 +1321,83 @@ static NSString *canonicalPath(NSString *path) {
     [self pumpUntil:^BOOL { return next.finished; } timeout:3];
     XCTAssertEqual(next.exitStatus, 0);
     XCTAssertEqualObjects([[NSString alloc] initWithData:next.readOutput encoding:NSUTF8StringEncoding], @"after-wasm\n");
+}
+// Codex's shell tool (`sh -c SCRIPT`): status, stdout, stderr.
+- (NSArray *)runShellScript:(NSString *)script in:(NSString *)directory {
+    NSError *error;
+    BerrryCommandJob *job = BerrryStartShellScript(script, directory, @{}, 80, 24, &error);
+    XCTAssertNotNil(job, @"%@: %@", script, error);
+    if (!job) return @[@-1, @"", error.localizedDescription ?: @""];
+    [job finishInput];
+    NSMutableData *output = [NSMutableData data], *errors = [NSMutableData data];
+    [self pumpUntil:^BOOL { [output appendData:job.readOutput]; [errors appendData:job.readError]; return job.finished; } timeout:10];
+    [output appendData:job.readOutput]; [errors appendData:job.readError];
+    return @[@(job.exitStatus), [[NSString alloc] initWithData:output encoding:NSUTF8StringEncoding] ?: @"",
+             [[NSString alloc] initWithData:errors encoding:NSUTF8StringEncoding] ?: @""];
+}
+- (NSString *)scratchDirectory {
+    NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    [NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    [self addTeardownBlock:^{ [NSFileManager.defaultManager removeItemAtPath:directory error:nil]; }];
+    return directory;
+}
+// `home_launcher@full+scroll__columns~int` is a real widget directory: sh
+// expands ~ only at the start of a word, and so must the list parser.
+- (void)testShellScriptKeepsMidWordTilde {
+    NSString *directory = [self scratchDirectory];
+    [@"one\n" writeToFile:[directory stringByAppendingPathComponent:@"columns~int"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSArray *r = [self runShellScript:@"wc -l columns~int && cat columns~int" in:directory];
+    XCTAssertEqualObjects(r[0], @0, @"%@", r[2]);
+    XCTAssertTrue([r[1] containsString:@"one"], @"%@", r[1]);
+}
+// A script the parser refuses still starts, prints the reason and exits 2;
+// failing the spawn only told Codex "Invalid argument (os error 22)".
+- (void)testShellScriptRefusalIsReadable {
+    NSArray *r = [self runShellScript:@"ls ~ && echo hi" in:[self scratchDirectory]];
+    XCTAssertEqualObjects(r[0], @2);
+    XCTAssertTrue([r[2] containsString:@"Shell expansion"], @"%@", r[2]);
+}
+// cut is ported into ios_system's text framework (ios-system-cut.patch); its
+// option state is per thread and reset every run.
+- (void)testCutFieldsCharactersAndPipeline {
+    NSString *directory = [self scratchDirectory];
+    [@"a:b:c\nd:e:f\n" writeToFile:[directory stringByAppendingPathComponent:@"in.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSArray *fields = [self runShellScript:@"cut -d: -f2,3 in.txt" in:directory];
+    XCTAssertEqualObjects(fields[0], @0, @"%@", fields[2]);
+    XCTAssertEqualObjects(fields[1], @"b:c\ne:f\n");
+    NSArray *characters = [self runShellScript:@"cat in.txt | cut -c1" in:directory];
+    XCTAssertEqualObjects(characters[1], @"a\nd\n", @"%@", characters[2]);
+    NSArray *again = [self runShellScript:@"cut -d: -f1 in.txt" in:directory];
+    XCTAssertEqualObjects(again[1], @"a\nd\n", @"%@", again[2]);
+    NSArray *usage = [self runShellScript:@"cut in.txt" in:directory];
+    XCTAssertNotEqualObjects(usage[0], @0);
+    XCTAssertTrue([usage[2] containsString:@"usage"], @"%@", usage[2]);
+}
+// Codex sets LANG=C.UTF-8, which Darwin does not have: printf printed
+// "unsupported locale" and nothing else, so `printf ... | cut` came out empty.
+- (void)testPrintfAcceptsLinuxUTF8Locale {
+    NSError *error;
+    BerrryCommandJob *job = BerrryStartShellScript(@"printf 'a:b:c\\n' | cut -d: -f2", NSTemporaryDirectory(),
+                                                   @{@"LANG": @"C.UTF-8", @"LC_CTYPE": @"C.UTF-8"}, 80, 24, &error);
+    XCTAssertNotNil(job, @"%@", error); if (!job) return;
+    [job finishInput];
+    NSMutableData *output = [NSMutableData data], *errors = [NSMutableData data];
+    [self pumpUntil:^BOOL { [output appendData:job.readOutput]; [errors appendData:job.readError]; return job.finished; } timeout:10];
+    [output appendData:job.readOutput]; [errors appendData:job.readError];
+    XCTAssertEqualObjects([[NSString alloc] initWithData:output encoding:NSUTF8StringEncoding], @"b\n",
+                          @"%@", [[NSString alloc] initWithData:errors encoding:NSUTF8StringEncoding]);
+}
+- (void)testJSCheckReportsSyntaxErrorsWithoutRunning {
+    NSString *directory = [self scratchDirectory];
+    [@"module.exports = { render(ctx) { ctx.clear('#fff'); } };\nreturn;\n" writeToFile:[directory stringByAppendingPathComponent:@"good.js"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"var a = 1;\nvar b = {;\n" writeToFile:[directory stringByAppendingPathComponent:@"bad.js"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"print('ran')\n" writeToFile:[directory stringByAppendingPathComponent:@"side.js"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSArray *good = [self runShellScript:@"js --check good.js side.js" in:directory];
+    XCTAssertEqualObjects(good[0], @0, @"%@", good[2]);
+    XCTAssertFalse([good[1] containsString:@"ran\n"], @"--check must not run the file: %@", good[1]);
+    NSArray *bad = [self runShellScript:@"js --check good.js bad.js" in:directory];
+    XCTAssertEqualObjects(bad[0], @1);
+    XCTAssertTrue([bad[2] containsString:@"bad.js:2"], @"%@", bad[2]);
 }
 - (void)pumpUntil:(BOOL (^)(void))condition timeout:(NSTimeInterval)seconds {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];

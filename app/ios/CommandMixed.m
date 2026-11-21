@@ -64,7 +64,8 @@ BOOL BerrryParseMixedPipeline(NSString *command, NSArray<NSArray<NSString *> *> 
             if (next != '\n') [word appendFormat:@"%C", next];
         } else if (c == quote) quote = 0;
         else if (!quote && (c == '\'' || c == '"')) quote = c;
-        else if (quote != '\'' && (c == '$' || c == '`' || (!quote && (c == '*' || c == '?' || c == '[' || c == '~')))) {
+        // As in sh, ~ expands only at the start of a word: `columns~int` is literal.
+        else if (quote != '\'' && (c == '$' || c == '`' || (!quote && (c == '*' || c == '?' || c == '[' || (c == '~' && !word.length))))) {
             failure = failure ?: @"Shell expansion is not supported in fx/js pipelines; quote literal arguments with single quotes";
             [word appendFormat:@"%C", c];
         } else [word appendFormat:@"%C", c];
@@ -368,7 +369,8 @@ static NSArray *tokenizeList(NSString *command, BOOL *sawOperator, NSString **fa
             if (escaped != '\n') [word appendFormat:@"%C", escaped];
         } else if (c == quote) quote = 0;
         else if (!quote && (c == '\'' || c == '"')) { quote = c; quoted = YES; }
-        else if (quote != '\'' && (c == '$' || c == '`' || (!quote && (c == '*' || c == '?' || c == '[' || c == '~')))) {
+        // As in sh, ~ expands only at the start of a word: `columns~int` is literal.
+        else if (quote != '\'' && (c == '$' || c == '`' || (!quote && (c == '*' || c == '?' || c == '[' || (c == '~' && !word.length))))) {
             problem = problem ?: @"Shell expansion is not supported with fx/js; quote literal arguments with single quotes";
             [word appendFormat:@"%C", c];
         } else [word appendFormat:@"%C", c];
