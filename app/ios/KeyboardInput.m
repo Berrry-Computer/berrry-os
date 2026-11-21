@@ -4,11 +4,13 @@
 @property(nonatomic,strong) UIButton *controlButton;
 @property(nonatomic) BOOL controlLatched;
 @property(nonatomic,strong) UILabel *compositionLabel;
+@property(nonatomic,strong) UIView *compositionBar;
 @property(nonatomic) NSUInteger compositionMutationDepth;
 @property(nonatomic,copy) NSArray<UIButton *> *symbolButtons;
 @property(nonatomic,copy) NSArray<UIView *> *fixedButtons;
 @property(nonatomic,copy) NSString *joystickDirection;
 @property(nonatomic,strong) NSTimer *joystickTimer;
+@property(nonatomic,strong) UIImpactFeedbackGenerator *joystickHaptic;
 @end
 // The accessory bar reports its layout so edit keys can be fitted to width.
 @interface BerrryKeyBar : UIView
@@ -102,6 +104,10 @@
             [fixed addObject:hide];
         }
         self.fixedButtons = fixed;
+        if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
+            [self useAssistantBar:fixed symbols:symbolButtons edit:edit];
+            return self;
+        }
         BerrryKeyBar *accessory = [[BerrryKeyBar alloc] initWithFrame:CGRectMake(0,0,320,68)];
         accessory.backgroundColor = UIColor.systemBackgroundColor;
         accessory.onLayout = ^{ [weakSelf fitSymbolButtons]; };
@@ -117,7 +123,85 @@
     }
     return self;
 }
-- (UIView *)inputAccessoryView { return self.shortcutBar; }
+// The iPad keyboard has a shortcut bar of its own (UIKit's undo/redo/paste
+// when left alone). Our keys go there instead of a second bar on top, in the
+// keyboard's colours: Esc Tab ⇤ Ctrl ✥ on the left, symbols and ⋯ on the
+// right. When the symbols do not fit UIKit folds them into one #+= key that
+// opens them as a menu. The composition (marked text) gets a strip of its own
+// only while there is one.
+- (void)useAssistantBar:(NSArray<UIView *> *)fixed symbols:(NSArray<UIButton *> *)symbols edit:(UIButton *)edit {
+    __weak typeof(self) weakSelf = self;
+    // Every item in this bar gets one key-wide slot: a word is cut to "E…"
+    // (custom views and title items alike), so the named keys are SF Symbols
+    // as UIKit's own shortcuts are, and the rest are single characters.
+    UIBarButtonItem *(^key)(NSString *, NSString *, void (^)(void)) = ^UIBarButtonItem *(NSString *title, NSString *identifier, void (^tap)(void)) {
+        UIImage *icon = title.length > 1 ? [UIImage systemImageNamed:title] : nil;
+        UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithPrimaryAction:[UIAction actionWithTitle:icon ? identifier : title image:icon identifier:nil handler:^(UIAction *action) { tap(); }]];
+        item.tintColor = UIColor.labelColor;
+        item.accessibilityIdentifier = [@"native_key_" stringByAppendingString:identifier];
+        return item;
+    };
+    NSArray *titles = @[@"escape",@"arrow.right.to.line",@"arrow.left.to.line",@"control"], *keys = @[@"Escape",@"Tab",@"BackTab",@"Control"];
+    // Ctrl and ✥ draw a state (latched, held), so they stay our own buttons
+    // with a key-like rounded background; a glyph fits the slot uncut.
+    UIBarButtonItem *(^own)(UIButton *, CGFloat) = ^UIBarButtonItem *(UIButton *button, CGFloat w) {
+        button.tintColor = UIColor.labelColor;
+        button.layer.cornerRadius = 8;
+        button.translatesAutoresizingMaskIntoConstraints = NO;
+        [button.widthAnchor constraintEqualToConstant:w].active = YES;
+        [button.heightAnchor constraintEqualToConstant:40].active = YES;
+        return [[UIBarButtonItem alloc] initWithCustomView:button];
+    };
+    NSMutableArray *left = [NSMutableArray new];
+    for (NSUInteger i = 0; i < 3; i++) {
+        NSUInteger tag = i;
+        [left addObject:key(titles[i], keys[i], ^{ [weakSelf shortcutTag:tag]; })];
+    }
+    [self.controlButton setTitle:nil forState:UIControlStateNormal];
+    [self.controlButton setImage:[UIImage systemImageNamed:titles[3]] forState:UIControlStateNormal];
+    [left addObject:own(self.controlButton, 44)];
+    for (UIView *view in fixed) {
+        if (![view.accessibilityIdentifier isEqual:@"native_key_Joystick"]) continue;
+        ((UIButton *)view).titleLabel.font = [UIFont systemFontOfSize:26];
+        [left addObject:own((UIButton *)view, 96)];
+    }
+    // The first five symbols always show; the rest fold into #+= when short.
+    NSMutableArray *common = [NSMutableArray new], *right = [NSMutableArray new], *menu = [NSMutableArray new];
+    for (UIButton *button in symbols) {
+        NSString *symbol = [button titleForState:UIControlStateNormal];
+        void (^type)(void) = ^{ [weakSelf unmarkText]; [weakSelf emitCommittedText:symbol]; };
+        // our own 44 pt key: UIKit's title items sit cramped against each other
+        button.titleLabel.font = [UIFont systemFontOfSize:20];
+        [(common.count < 5 ? common : right) addObject:own(button, 44)];
+        [menu addObject:[UIAction actionWithTitle:symbol image:nil identifier:nil handler:^(UIAction *action) { type(); }]];
+    }
+    UIBarButtonItem *folded = [[UIBarButtonItem alloc] initWithTitle:@"#+=" menu:[UIMenu menuWithTitle:@"" children:menu]];
+    folded.tintColor = UIColor.labelColor;
+    edit.titleLabel.font = [UIFont systemFontOfSize:20];
+    UIBarButtonItem *more = own(edit, 44);
+    self.inputAssistantItem.leadingBarButtonGroups = @[[[UIBarButtonItemGroup alloc] initWithBarButtonItems:left representativeItem:nil]];
+    self.inputAssistantItem.trailingBarButtonGroups = @[
+        [[UIBarButtonItemGroup alloc] initWithBarButtonItems:common representativeItem:nil],
+        [[UIBarButtonItemGroup alloc] initWithBarButtonItems:right representativeItem:folded],
+        [[UIBarButtonItemGroup alloc] initWithBarButtonItems:@[more] representativeItem:nil]];
+    self.compositionBar = [[UIView alloc] initWithFrame:CGRectMake(0,0,320,28)];
+    self.compositionBar.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    self.compositionLabel = [[UILabel alloc] initWithFrame:CGRectMake(12,2,296,24)];
+    self.compositionLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    self.compositionLabel.font = [UIFont systemFontOfSize:17];
+    self.compositionLabel.accessibilityIdentifier = @"native_composition";
+    [self.compositionBar addSubview:self.compositionLabel];
+}
+- (UIView *)inputAccessoryView {
+    if (self.compositionBar) return self.compositionLabel.text.length ? self.compositionBar : nil;
+    return self.shortcutBar;
+}
+// iPad: show or drop the composition strip when the composition starts or ends.
+- (void)setComposition:(NSString *)text {
+    BOOL was = self.compositionLabel.text.length > 0;
+    self.compositionLabel.text = text;
+    if (self.compositionBar && was != (text.length > 0) && self.isFirstResponder) [self reloadInputViews];
+}
 - (UIButton *)barButton:(NSString *)title identifier:(NSString *)identifier {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     [button setTitle:title forState:UIControlStateNormal];
@@ -132,7 +216,7 @@
 // Show symbol keys in priority order while they fit beside the fixed keys.
 - (void)fitSymbolButtons {
     UIView *bar = self.fixedButtons.firstObject.superview;
-    if (!bar) return;
+    if (![bar isKindOfClass:UIStackView.class]) return;   // iPad: UIKit's bar folds them
     CGFloat spacing = ((UIStackView *)bar).spacing, left = bar.bounds.size.width;
     for (UIView *view in self.fixedButtons) left -= [view systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].width + spacing;
     BOOL room = YES;
@@ -144,14 +228,20 @@
     }
 }
 - (void)joystick:(UILongPressGestureRecognizer *)gesture {
-    UIView *view = gesture.view;
+    UIButton *view = (UIButton *)gesture.view;
+    // Held: a pressed-key background, and the glyph shows the direction.
     if (gesture.state == UIGestureRecognizerStateBegan) {
-        self.joystickDirection = nil; view.alpha = 0.4;
+        self.joystickDirection = nil;
+        view.backgroundColor = UIColor.systemGray3Color;
+        if (!self.joystickHaptic) self.joystickHaptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [self.joystickHaptic prepare];
         return;
     }
     if (gesture.state != UIGestureRecognizerStateChanged) {
         [self.joystickTimer invalidate]; self.joystickTimer = nil;
-        self.joystickDirection = nil; view.alpha = 1;
+        self.joystickDirection = nil;
+        view.backgroundColor = UIColor.clearColor;
+        [view setTitle:@"\u2725" forState:UIControlStateNormal];
         return;
     }
     CGPoint p = [gesture locationInView:view];
@@ -162,7 +252,10 @@
     if ([direction isEqual:self.joystickDirection] || (!direction && !self.joystickDirection)) return;
     self.joystickDirection = direction;
     [self.joystickTimer invalidate]; self.joystickTimer = nil;
+    NSDictionary *glyph = @{@"ArrowLeft":@"\u2190", @"ArrowRight":@"\u2192", @"ArrowUp":@"\u2191", @"ArrowDown":@"\u2193"};
+    [view setTitle:direction ? glyph[direction] : @"\u2725" forState:UIControlStateNormal];
     if (!direction) return;
+    [self.joystickHaptic impactOccurred];
     [self unmarkText];
     if (self.keyHandler) self.keyHandler(direction, @"");
     // Same cadence as Android: 300ms before repeating, then every 120ms.
@@ -173,21 +266,25 @@
         }];
     }];
 }
-- (void)shortcut:(UIButton *)button {
-    if (button.tag == 0 && self.markedTextRange) { [self cancelComposition]; return; }
+- (void)shortcut:(UIButton *)button { [self shortcutTag:button.tag]; }
+- (void)shortcutTag:(NSInteger)tag {
+    if (tag == 0 && self.markedTextRange) { [self cancelComposition]; return; }
     [self unmarkText];
-    if (button.tag == 3) {
-        self.controlLatched = !self.controlLatched;
-        [self.controlButton setTitle:self.controlLatched ? @"Ctrl\u2022" : @"Ctrl" forState:UIControlStateNormal];
-        return;
-    }
+    if (tag == 3) { [self latchControl:!self.controlLatched]; return; }
     NSArray *keys = @[@"Escape",@"Tab",@"BackTab"];
-    if (self.keyHandler) self.keyHandler(keys[button.tag], @"");
+    if (self.keyHandler) self.keyHandler(keys[tag], @"");
+}
+- (void)latchControl:(BOOL)on {
+    self.controlLatched = on;
+    if (self.compositionBar) {
+        // iPad: a latched Ctrl is an inverted key, as shift shows caps lock
+        self.controlButton.backgroundColor = on ? UIColor.labelColor : UIColor.clearColor;
+        self.controlButton.tintColor = on ? UIColor.systemBackgroundColor : UIColor.labelColor;
+    } else [self.controlButton setTitle:on ? @"Ctrl\u2022" : @"Ctrl" forState:UIControlStateNormal];
 }
 - (BOOL)resignFirstResponder {
     [self cancelComposition];
-    self.controlLatched = NO;
-    [self.controlButton setTitle:@"Ctrl" forState:UIControlStateNormal];
+    [self latchControl:NO];
     return [super resignFirstResponder];
 }
 + (NSString *)specialKeyForCode:(UIKeyboardHIDUsage)code characters:(NSString *)characters modifiers:(UIKeyModifierFlags)modifiers {
@@ -263,8 +360,7 @@
     if (!self.keyHandler) return;
     [text enumerateSubstringsInRange:NSMakeRange(0,text.length) options:NSStringEnumerationByComposedCharacterSequences usingBlock:^(NSString *part, NSRange range, NSRange enclosing, BOOL *stop) {
         if (self.controlLatched) {
-            self.controlLatched = NO;
-            [self.controlButton setTitle:@"Ctrl" forState:UIControlStateNormal];
+            [self latchControl:NO];
             self.keyHandler([@"ctrl-" stringByAppendingString:part.lowercaseString], @"");
         }
         else if ([part isEqual:@"\n"] || [part isEqual:@"\r"] || [part isEqual:@"\r\n"]) self.keyHandler(@"Enter", @"");
@@ -275,7 +371,7 @@
 // in the widget: do not replay it or expose it to UIKit as an editable mirror.
 - (void)finishCompositionMutation {
     if (self.compositionMutationDepth) return;
-    self.compositionLabel.text = self.markedTextRange ? self.text : @"";
+    [self setComposition:self.markedTextRange ? self.text : @""];
     if (!self.markedTextRange && self.text.length) {
         NSString *committed = [self.text copy];
         self.compositionMutationDepth++;
@@ -289,7 +385,7 @@
     self.text = @"";
     [super unmarkText];
     self.compositionMutationDepth--;
-    self.compositionLabel.text = @"";
+    [self setComposition:@""];
 }
 - (void)setMarkedText:(NSString *)text selectedRange:(NSRange)range {
     self.compositionMutationDepth++;
