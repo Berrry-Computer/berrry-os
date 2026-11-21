@@ -117,7 +117,9 @@ function check(name, ok, detail) {
 }
 
 // Launch through the app (params.exe), wait for its main window.
-function* launch(exe, extra) {
+// waitMs: how long to wait for the main window (default 4 s). A big catalog
+// program takes longer on a slow phone (RCT's 5 MB exe: 14 s on the A142).
+function* launch(exe, extra, waitMs) {
   // a catalog id (no extension) opens through openApp, like an icon tap
   var params = /\./.test(exe) ? { exe: exe, bootMs: '1200' } : { app: exe, bootMs: '1200' };
   for (var k in extra || {}) params[k] = extra[k];
@@ -126,7 +128,7 @@ function* launch(exe, extra) {
     if (T.env.params && T.env.params[k] != null && params[k] == null) params[k] = T.env.params[k];
   });
   app.init(T.aenvFor(params));
-  for (var i = 0; i < 40 && !mainWin(); i++) yield 100;
+  for (var i = 0; i < (waitMs || 4000) / 100 && !mainWin(); i++) yield 100;
   yield 300;
   return !!mainWin();
 }
@@ -213,8 +215,9 @@ var SCENARIOS = {
   sol: function* () {
     if (!(yield* launch('SOL.EXE'))) return check('sol.launch', false, 'no window');
     var waste = hash(120, 45, 80, 100);
-    tapAt(55, 85); yield 500;   // the deck
-    check('sol.click.deck', hash(120, 45, 80, 100) !== waste, 'tap on the deck turns a card');
+    tapAt(55, 85);   // the deck
+    var turned = yield* waitFor(function () { return hash(120, 45, 80, 100) !== waste; }, 3000);
+    check('sol.click.deck', turned, 'tap on the deck turns a card');
     // drag the first tableau card's top 300 px right, look mid-drag
     var src = at(50, 160), dst = at(330, 290);
     var target = hash(300, 260, 80, 80);
@@ -223,10 +226,11 @@ var SCENARIOS = {
       dragTo(Math.round(src.x + (dst.x - src.x) * i / 6), Math.round(src.y + (dst.y - src.y) * i / 6));
       yield 60;
     }
-    yield 200;
-    check('sol.drag.card', hash(300, 260, 80, 80) !== target, 'the card follows the finger');
-    dragTo(dst.x, dst.y, true); yield 500;
-    check('sol.drag.release', hash(300, 260, 80, 80) === target, 'released on no pile: it goes back');
+    var follows = yield* waitFor(function () { return hash(300, 260, 80, 80) !== target; }, 3000);
+    check('sol.drag.card', follows, 'the card follows the finger');
+    dragTo(dst.x, dst.y, true);
+    var back = yield* waitFor(function () { return hash(300, 260, 80, 80) === target; }, 3000);
+    check('sol.drag.release', back, 'released on no pile: it goes back');
     yield* closeAny();
   },
 
@@ -264,10 +268,11 @@ var SCENARIOS = {
     // scroll bar: type lines until it scrolls, then the up arrow moves back
     tapAt(100, 100); yield 100;
     for (var l = 0; l < 70; l++) key('Enter');
-    key('z', 'z'); yield 600;
+    key('z', 'z'); yield* settle();
     var mw = mainWin(), body = hash(4, 46, mw.w - 30, mw.h - 70);
-    tapAt(mw.w - 12, 50); yield 100; tapAt(mw.w - 12, 50); yield 400;
-    check('window.scrollbar', hash(4, 46, mw.w - 30, mw.h - 70) !== body, 'scroll-bar arrow scrolls');
+    tapAt(mw.w - 12, 50); yield 100; tapAt(mw.w - 12, 50);
+    var scrolled = yield* waitFor(function () { return hash(4, 46, mw.w - 30, mw.h - 70) !== body; }, 3000);
+    check('window.scrollbar', scrolled, 'scroll-bar arrow scrolls');
     yield* closeAny();
   },
 
@@ -327,6 +332,12 @@ function litShare(m) {
   return n ? lit / n : 0;
 }
 function* waitFor(f, ms) { for (var t = 0; t < ms && !f(); t += 200) yield 200; return !!f(); }
+// Until the guest has taken every queued input event (keys typed in a burst
+// take seconds on a slow phone), then one more beat for it to repaint.
+function* settle(ms) {
+  yield* waitFor(function () { var g = guest(); return !g || !g.inputQ || !g.inputQ.length; }, ms || 10000);
+  yield 300;
+}
 SCENARIOS.games = function* () {
   // Blobby Volley paints from a worker thread through TThread.Synchronize
   // (a cross-thread SendMessage to the main thread).
@@ -359,7 +370,7 @@ SCENARIOS.games = function* () {
   else if (!(yield* launch('wep16_rodent'))) check('games.rodent', false, 'no window');
   else {
     var m = mainWin();
-    yield 1500;
+    yield* waitFor(function () { m = mainWin() || m; return m.h >= 340 && litShare(m) > 0.9; }, 15000);
     check('games.rodent.board', m.h >= 340 && litShare(m) > 0.9, 'board laid out (' + m.w + 'x' + m.h + ')');
     // F2 deals a new game: the mouse appears in the centre cell of the
     // 23x23 board (12 px cells; the board child sits at 3,77 in the window).
@@ -368,10 +379,14 @@ SCENARIOS.games = function* () {
     // web's A/B test, test/test-win16-vb-gameplay.js, checks the same push).
     key('F2'); yield 1500;
     var strip = function () { return hash(3 + 132, 77 + 132, 120, 12); };
+    // the deal is done once the strip holds still (a slow phone takes longer)
+    var last = strip();
+    yield* waitFor(function () { var h = strip(), same = h === last; last = h; return same; }, 8000);
     var idle0 = strip(); yield 600;
     var idle1 = strip();
-    key('ArrowRight'); yield 400; key('ArrowRight'); yield 600;
-    check('games.rodent.keys', idle0 === idle1 && strip() !== idle1, 'Right pushes the row of blocks');
+    key('ArrowRight'); yield 400; key('ArrowRight');
+    var pushed = yield* waitFor(function () { return strip() !== idle1; }, 3000);
+    check('games.rodent.keys', idle0 === idle1 && pushed, 'Right pushes the row of blocks');
     yield* closeAny();
   }
   // Diablo: spawn.mpq (50 MB) streams through ranged env.fs.readBytes.
@@ -728,7 +743,7 @@ SCENARIOS.catalog = function* () {
       tapId('wine_dlg_cancel'); yield 50;
       continue;
     }
-    var ok = yield* launch(a.id), g = guest();
+    var ok = yield* launch(a.id, null, 20000), g = guest();
     if (!ok) { check(name, false, g && g.fatal ? 'fault: ' + g.fatal : 'no window'); yield* closeAny(); continue; }
     var title = mainWin().title;
     var how = yield* closePolitely();
@@ -1026,7 +1041,7 @@ SCENARIOS.touch2 = function* () {
   if (yield* launch('NOTEPAD.EXE')) {
     tapAt(100, 100); yield 200;
     for (var n = 0; n < 60; n++) key('Enter');
-    yield 600;
+    yield* settle();
     var edit = null, gg = guest(), mm = mainWin();
     for (var kw in gg.windows) {
       var w = gg.windows[kw];
@@ -1036,7 +1051,7 @@ SCENARIOS.touch2 = function* () {
     var f0 = first(), nw = 0, ow2 = gg.wheel;
     gg.wheel = function () { var r = ow2.apply(gg, arguments); if (r) nw++; return r; };
     yield* twoFingers(at(150, 200), 100, -100 * u);
-    yield 300;
+    yield* waitFor(function () { return first() < f0; }, 3000);
     var f1 = first();
     check('touch2.wheel.notepad', f0 > 0 && f1 < f0, nw + ' notches, first visible line ' + f0 + ' -> ' + f1 + ' (edit 0x' + (edit >>> 0).toString(16) + ', focus 0x' + ((gg.exports.get_focus_hwnd() >>> 0).toString(16)) + ')');
     yield* closeAny();
@@ -1097,6 +1112,15 @@ SCENARIOS.audio = function* () {
   else if (!(yield* launch('moorhuhn', { audioCapture: '20' }))) check('audio.moorhuhn', false, 'no window');
   else {
     yield 8000;
+    // a slow phone reaches the first sound effect later: listen on (the
+    // capture holds 20 s) until a non-zero sample, a second at a time
+    for (var t = 0, seen = 0; t < 12; t++) {
+      var pcm = guest().audio.capture(), loud = false;
+      for (var j = seen; pcm && j < pcm.length && !loud; j++) loud = pcm[j] !== 0;
+      if (loud) break;
+      seen = pcm ? pcm.length : 0;
+      yield 1000;
+    }
     var c2 = guest().audio.counts;
     check('audio.dsound.play', c2.plays > 0, c2.plays + ' DirectSound plays');
     pcmCheck('audio.moorhuhn.pcm', 'wine-audio-moorhuhn.pcm');
@@ -1227,6 +1251,8 @@ function* midiChecks() {
   yield* midiApp('pinball', 'audio.midi.pinball', 20, function* () {
     yield 5000;
     guest().exports.post_message_q(mainWin().hwnd >>> 0, 0x111, 202, 0);
+    // 8 s from when the song starts (a slow phone takes a while to get there)
+    yield* waitFor(function () { var c = midiCounts(); return c && c.seqPlays > 0; }, 10000);
     yield 8000;
     var c = midiCounts();
     pin = { audible: c.audible, energy: c.energy };
