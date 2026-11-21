@@ -218,6 +218,55 @@ static BerrryCommandJob *fail(NSError **error, int code, NSString *message) {
     return nil;
 }
 
+// Codex keeps per-folder trust in config.toml under the absolute path, and
+// iOS moves the app's data container to a new UUID on reinstall, so every
+// update asked "Trust this folder?" again. Point [projects."..."] tables at
+// the current container; where that makes two tables one (TOML refuses a
+// duplicate), keep the current container's own entry, else the last one.
+NSString *BerrryCodexRehomeProjects(NSString *toml, NSString *container) {
+    static NSRegularExpression *uuid;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        uuid = [NSRegularExpression regularExpressionWithPattern:
+                @"(/var/mobile/Containers/Data/Application/)[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?=/)"
+                                                        options:0 error:nil];
+    });
+    if (!toml.length || container.length != 36) return toml;
+    NSString *replacement = [@"$1" stringByAppendingString:[NSRegularExpression escapedTemplateForString:container]];
+    // Split into tables: the preamble, then one entry per header line.
+    NSMutableArray<NSMutableArray<NSString *> *> *tables = [NSMutableArray arrayWithObject:[NSMutableArray array]];
+    for (NSString *line in [toml componentsSeparatedByString:@"\n"]) {
+        if ([[line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] hasPrefix:@"["])
+            [tables addObject:[NSMutableArray array]];
+        [tables.lastObject addObject:line];
+    }
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSNumber *> *chosen = [NSMutableDictionary dictionary], *current = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < tables.count; i++) {
+        NSString *header = i ? tables[i].firstObject : nil;
+        NSString *key = @"";
+        if (header && [header rangeOfString:@"[projects."].location != NSNotFound) {
+            key = [uuid stringByReplacingMatchesInString:header options:0 range:NSMakeRange(0, header.length) withTemplate:replacement];
+            tables[i][0] = key;
+            BOOL own = [key isEqual:header];
+            if (!chosen[key]) [keys addObject:key];
+            if (!current[key].boolValue) { chosen[key] = @(i); current[key] = @(own); }
+        }
+        if (!key.length) { key = [NSString stringWithFormat:@"#%lu", (unsigned long)i]; [keys addObject:key]; chosen[key] = @(i); }
+    }
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (NSString *key in keys) [lines addObjectsFromArray:tables[chosen[key].unsignedIntegerValue]];
+    return [lines componentsJoinedByString:@"\n"];
+}
+static void rehomeProjects(NSString *codexHome) {
+    NSString *container = NSHomeDirectory().lastPathComponent;
+    if (![NSHomeDirectory() containsString:@"/Containers/Data/Application/"]) return;
+    NSString *path = [codexHome stringByAppendingPathComponent:@"config.toml"];
+    NSString *toml = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+    NSString *rehomed = BerrryCodexRehomeProjects(toml, container);
+    if (rehomed && ![rehomed isEqual:toml]) [rehomed writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+}
+
 static NSDictionary<NSString *, NSString *> *codexEnvironment(NSDictionary<NSString *, NSString *> *environment, BOOL terminal) {
     NSMutableDictionary<NSString *, NSString *> *result = [(environment ?: NSProcessInfo.processInfo.environment) mutableCopy];
     NSFileManager *files = NSFileManager.defaultManager;
@@ -234,6 +283,7 @@ static NSDictionary<NSString *, NSString *> *codexEnvironment(NSDictionary<NSStr
         }
     }
     [files createDirectoryAtPath:result[@"CODEX_HOME"] withIntermediateDirectories:YES attributes:nil error:nil];
+    rehomeProjects(result[@"CODEX_HOME"]);
     // The TUI draws for the terminal's xterm emulation (whatever TERM the app
     // inherited, e.g. "dumb" under Xcode); other runs keep their
     // non-interactive renderers off ANSI color probing.

@@ -1387,6 +1387,30 @@ static NSString *canonicalPath(NSString *path) {
     XCTAssertEqualObjects([[NSString alloc] initWithData:output encoding:NSUTF8StringEncoding], @"b\n",
                           @"%@", [[NSString alloc] initWithData:errors encoding:NSUTF8StringEncoding]);
 }
+// Codex trust survives the container move a reinstall makes: old container
+// paths point at the current one, duplicates merge (TOML rejects them), the
+// current container's own decision wins, other tables stay.
+- (void)testCodexTrustFollowsTheAppContainer {
+    NSString *now = @"8EE40AC6-A8CD-4002-BFBD-0FEB368AFB7F";
+    NSString *toml = @"[tui]\nx = 1\n\n"
+        "[projects.\"/private/var/mobile/Containers/Data/Application/2E699652-3A37-458E-9A0E-E8B82DCA25C5/Documents/berry-os\"]\ntrust_level = \"untrusted\"\n\n"
+        "[projects.\"/private/var/mobile/Containers/Data/Application/8EE40AC6-A8CD-4002-BFBD-0FEB368AFB7F/Documents/berry-os\"]\ntrust_level = \"trusted\"\n\n"
+        "[projects.\"/private/var/mobile/Containers/Data/Application/239C2187-5858-4782-8819-761ADEDC5DB7/Documents/other\"]\ntrust_level = \"trusted\"\n\n"
+        "[projects.\"/tmp/elsewhere\"]\ntrust_level = \"trusted\"\n";
+    NSString *want = @"[tui]\nx = 1\n\n"
+        "[projects.\"/private/var/mobile/Containers/Data/Application/8EE40AC6-A8CD-4002-BFBD-0FEB368AFB7F/Documents/berry-os\"]\ntrust_level = \"trusted\"\n\n"
+        "[projects.\"/private/var/mobile/Containers/Data/Application/8EE40AC6-A8CD-4002-BFBD-0FEB368AFB7F/Documents/other\"]\ntrust_level = \"trusted\"\n\n"
+        "[projects.\"/tmp/elsewhere\"]\ntrust_level = \"trusted\"\n";
+    XCTAssertEqualObjects(BerrryCodexRehomeProjects(toml, now), want);
+    XCTAssertEqualObjects(BerrryCodexRehomeProjects(want, now), want);
+}
+// Codex sends multi-line scripts: a newline separates commands like `;`,
+// blank lines are nothing, and a line ending in && continues.
+- (void)testShellScriptRunsLines {
+    NSArray *r = [self runShellScript:@"echo one\n\necho two &&\necho three\n" in:[self scratchDirectory]];
+    XCTAssertEqualObjects(r[0], @0, @"%@", r[2]);
+    XCTAssertEqualObjects(r[1], @"one\ntwo\nthree\n", @"%@", r[2]);
+}
 - (void)testJSCheckReportsSyntaxErrorsWithoutRunning {
     NSString *directory = [self scratchDirectory];
     [@"module.exports = { render(ctx) { ctx.clear('#fff'); } };\nreturn;\n" writeToFile:[directory stringByAppendingPathComponent:@"good.js"] atomically:YES encoding:NSUTF8StringEncoding error:nil];

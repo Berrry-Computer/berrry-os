@@ -354,7 +354,14 @@ static NSArray *tokenizeList(NSString *command, BOOL *sawOperator, NSString **fa
                 if (next == '<' || next == '>' || next == '&') problem = problem ?: @"Here-documents and <> are not supported with fx/js";
                 else op = @"<";
             } else if (c == '(' || c == ')') problem = problem ?: @"Subshells are not supported with fx/js";
-            else if (c == '\n' || c == '\r') problem = problem ?: @"Multi-line commands are not supported with fx/js";
+            // A newline ends a command like `;` (as in sh); blank lines and a
+            // newline right after another separator add nothing.
+            else if (c == '\n' || c == '\r') {
+                id last = tokens.lastObject;
+                if (last && ![last isKindOfClass:NSString.class] &&
+                    [@[@";", @"&&", @"||", @"|"] containsObject:[last name]]) op = nil;
+                else if (last) op = @";";
+            }
             if (op) [tokens addObject:listOperator(op)];
             if (!c) break;
             continue;

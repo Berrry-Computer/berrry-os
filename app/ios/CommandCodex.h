@@ -34,5 +34,8 @@ NSString *BerrryCodexExecProbe(NSArray<NSString *> *arguments, NSString *directo
 // `sh -c SCRIPT` for agents: SCRIPT runs like a typed terminal line, plus
 // `;`/`&&`/`||` lists and redirections for native commands (Codex's shell
 // tool, Claude Code's Bash tool).
+// Rewrites config.toml [projects."..."] paths from older app containers to
+// `container` (a UUID), merging duplicates. Exposed for tests.
+NSString *BerrryCodexRehomeProjects(NSString *toml, NSString *container);
 BerrryCommandJob *BerrryStartShellScript(NSString *script, NSString *directory,
     NSDictionary<NSString *, NSString *> *environment, int columns, int rows, NSError **error);

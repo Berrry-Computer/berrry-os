@@ -54,6 +54,13 @@ if ! git -C "$SOURCE" apply --reverse --check "$FTS_PATCH" 2>/dev/null; then
   git -C "$SOURCE" apply --check "$FTS_PATCH"
   git -C "$SOURCE" apply "$FTS_PATCH"
 fi
+# ls: upstream made half of its option flags per thread; the rest (-a, -1,
+# sort order, ...) leaked between ls runs of different jobs.
+LS_PATCH="$ROOT/tools/ios/patches/ios-system-ls-threads.patch"
+if ! git -C "$SOURCE" apply --reverse --check "$LS_PATCH" 2>/dev/null; then
+  git -C "$SOURCE" apply --check "$LS_PATCH"
+  git -C "$SOURCE" apply "$LS_PATCH"
+fi
 PRINTF_PATCH="$ROOT/tools/ios/patches/ios-system-printf.patch"
 if ! git -C "$SOURCE" apply --reverse --check "$PRINTF_PATCH" 2>/dev/null; then
   git -C "$SOURCE" apply --check "$PRINTF_PATCH"

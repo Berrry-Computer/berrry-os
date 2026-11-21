@@ -8,6 +8,6 @@ If `pwd` is under `/private/var/mobile/Containers/` you are an agent running ins
 
 - The app loads widgets from this checkout and reloads them the moment a file under `vibe/android/eink/minimal_phone/` changes, so the user sees your edit right away. Ask them to look; you cannot screenshot the screen.
 - Available: `ls cat head tail wc cut grep egrep sed awk sort uniq tr diff find xargs tee cp mv rm mkdir touch stat du date env printf`, `rg`, `git` (libgit2's `lg2`: status, diff, log, add, commit, pull; no `diff --check`, no hooks), `js`, plus `curl`, `jaq` (a jq), `sd` and `hexyl` after `pkg install <name>`.
-- Missing: `node`, `python`, `bash` features (sh here is a small parser: `;`, `&&`, `||`, `|` and simple redirections; no `$(...)`, globs, `~` at the start of a word or subshells, so pass paths literally).
+- Missing: `node`, `python`, `bash` features (sh here is a small parser: `;`, newlines, `&&`, `||`, `|` and simple redirections; no `$(...)`, globs, `~` at the start of a word or subshells, so pass paths literally).
 - Syntax-check a widget with `js --check path/to/index.js` (QuickJS, the engine the app runs; nothing is executed). `js -e 'print(1+1)'` and `js file.js` run JavaScript.
 - The checkout's deploy key is read-only: commit locally if useful, but `git push` fails. Say what changed so the user can bring it to a computer.
