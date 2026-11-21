@@ -781,7 +781,20 @@
     }
     // TEST_RUNNER_BERRRY_WORKDIR_PULL=1 also brings an existing checkout up
     // to date: a pull, and only when nothing in it is uncommitted.
-    if ([env[@"BERRRY_WORKDIR_PULL"] length]) {
+    // TEST_RUNNER_BERRRY_WORKDIR_DISCARD=1 instead throws local changes away
+    // (fetch, then reset --hard to the branch's remote): for a checkout whose
+    // edits were only copies of work since pushed. Untracked files stay.
+    if ([env[@"BERRRY_WORKDIR_DISCARD"] length]) {
+        NSString *head = [NSString stringWithContentsOfFile:[repo stringByAppendingPathComponent:@".git/HEAD"]
+                                                   encoding:NSUTF8StringEncoding error:nil];
+        NSString *branch = [[head stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+                            stringByReplacingOccurrencesOfString:@"ref: refs/heads/" withString:@""];
+        XCTAssertEqual(([self status:@[@"git", @"fetch", @"origin"] cwd:repo home:home output:&output]), 0, @"%@", output);
+        int status = [self status:@[@"git", @"reset", @"--hard", [@"origin/" stringByAppendingString:branch]]
+                              cwd:repo home:home output:&output];
+        NSLog(@"workdir reset to origin/%@: %@", branch, output);
+        XCTAssertEqual(status, 0, @"%@", output);
+    } else if ([env[@"BERRRY_WORKDIR_PULL"] length]) {
         XCTAssertEqual(([self status:@[@"git", @"-C", repo, @"status", @"--porcelain"] cwd:repo home:home output:&output]), 0, @"%@", output);
         NSString *dirty = [output stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (dirty.length) { XCTFail(@"not pulling, the checkout has changes:\n%@", dirty); return; }
