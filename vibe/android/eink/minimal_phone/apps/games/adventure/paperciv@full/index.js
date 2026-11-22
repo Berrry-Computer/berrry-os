@@ -35,6 +35,7 @@ function applyDims(s) {
   MCOLS = s.mc || 40;
   MROWS = s.mr || 30;
   STYLE = s.style && STYLE_NAMES[s.style] ? s.style : 'engraved';
+  ART = s.art && ART_NAMES[s.art] ? s.art : 'woodcut';
 }
 
 // Vertices of the regular pointy-top hexagon on the [sx,sx+sz] x [sy,sy+sz]
@@ -1559,6 +1560,13 @@ function scaleCtx(ctx, ox, oy, k) {
     drawCircle: function(x, y, r) { ctx.drawCircle(tx(x), ty(y), r * k); },
     drawLine: function(x1, y1, x2, y2) { ctx.drawLine(tx(x1), ty(y1), tx(x2), ty(y2)); },
     fillText: function(t, x, y) { ctx.fillText(t, tx(x), ty(y)); },
+    setLineCap: function(c) { ctx.setLineCap(c); },
+    setLineJoin: function(j) { ctx.setLineJoin(j); },
+    strokePolyline: function(p, closed) {
+      var q = [];
+      for (var i = 0; i < p.length; i += 2) { q.push(tx(p[i])); q.push(ty(p[i + 1])); }
+      ctx.strokePolyline(q, !!closed);
+    },
     fillPolygon: function(p) {
       var q = [];
       for (var i = 0; i < p.length; i += 2) { q.push(tx(p[i])); q.push(ty(p[i + 1])); }
@@ -1731,6 +1739,147 @@ function drawTerrainArt(ctx, terr, sx, sy, c) {
 
 }
 
+// ── Terrain art sets ──
+// 'classic' is the original fine line art (drawTerrainArt). 'woodcut' redraws
+// every terrain as a few bold shapes that read at a glance on e-ink; 'tone'
+// is woodcut over a light grey tint per terrain (decoration only: the shapes
+// alone still say what the land is). Chosen per game (Menu > Art).
+var ARTS = ['woodcut', 'tone', 'classic'];
+var ART_NAMES = { classic: 'Fine line', woodcut: 'Woodcut', tone: 'Woodcut + tone' };
+var ART = 'woodcut';
+var TONE = ['#A6A6A6', '#CFCFCF', '#FFFFFF', '#FFFFFF', '#E2E2E2', '#EDEDED', '#C4C4C4', '#F4F4F4', '#E6E6E6'];
+
+// Points along an ellipse arc (radians, clockwise in screen space).
+function arcPts(cx, cy, rx, ry, a0, a1, n) {
+  var out = [];
+  for (var i = 0; i <= n; i++) {
+    var a = a0 + (a1 - a0) * i / n;
+    out.push(cx + Math.cos(a) * rx, cy + Math.sin(a) * ry);
+  }
+  return out;
+}
+
+// A row of rounded wave crests from x0 to x1 at height y (art units).
+function waveRow(g, sx, sy, x0, x1, y, amp, w) {
+  var pts = [], seg = 10;
+  for (var x = x0; x <= x1; x += 2) {
+    var t = (x - x0) / seg * Math.PI;
+    pts.push(sx + x, sy + y - Math.abs(Math.sin(t)) * amp);
+  }
+  g.setLineWidth(w);
+  g.strokePolyline(pts, false);
+}
+
+function pine(g, sx, sy, cx, top, size, outline) {
+  var s = size;
+  var tiers = [[cx, top, s * 0.55, s * 0.5], [cx, top + s * 0.32, s * 0.72, s * 0.55]];
+  if (outline) {
+    g.setColor('#FFFFFF');
+    g.fillPolygon([sx + cx, sy + top - 3, sx + cx - s * 0.72 - 3, sy + top + s * 0.9, sx + cx + s * 0.72 + 3, sy + top + s * 0.9]);
+    g.setColor('#000000');
+  }
+  for (var i = 0; i < tiers.length; i++) {
+    var t = tiers[i];
+    g.fillPolygon([sx + t[0], sy + t[1], sx + t[0] - t[2], sy + t[1] + t[3], sx + t[0] + t[2], sy + t[1] + t[3]]);
+  }
+  g.fillRect(sx + cx - 1.5, sy + top + s * 0.86, 3, s * 0.22);
+}
+
+function tuft(g, sx, sy, bx, by, h) {
+  g.setLineWidth(2.2);
+  var blades = [[-6, -0.65], [-3, -0.95], [0, -1.1], [3, -0.95], [6, -0.65]];
+  for (var i = 0; i < blades.length; i++) {
+    g.drawLine(sx + bx + blades[i][0] * 0.3, sy + by, sx + bx + blades[i][0], sy + by + blades[i][1] * h);
+  }
+}
+
+function drawTerrainWoodcut(g, terr, sx, sy, r, c, waterInk) {
+  g.setColor('#000000');
+  g.setLineCap('round');
+  g.setLineJoin('round');
+  var odd = ((r + c) & 1) ? 7 : 0;
+  if (terr === T_OCEAN) {
+    g.setColor(waterInk);
+    waveRow(g, sx, sy, 6 + odd, 26 + odd, 14, 4, 2.6);
+    waveRow(g, sx, sy, 22 - odd, 46 - odd, 28, 4, 2.6);
+    waveRow(g, sx, sy, 8 + odd, 28 + odd, 42, 4, 2.6);
+  } else if (terr === T_COAST) {
+    g.setColor(waterInk);
+    waveRow(g, sx, sy, 12 + odd, 32 + odd, 20, 3, 2);
+    waveRow(g, sx, sy, 22 - odd, 42 - odd, 36, 3, 2);
+  } else if (terr === T_PLAINS) {
+    // ploughed field: slanted furrows, a sheaf on top
+    g.setLineWidth(2.4);
+    for (var i = 0; i < 4; i++) g.drawLine(sx + 9, sy + 26 + i * 7, sx + 44, sy + 21 + i * 7);
+    g.setLineWidth(2);
+    g.drawLine(sx + 40, sy + 8, sx + 40, sy + 20);
+    g.drawLine(sx + 40, sy + 20, sx + 35, sy + 9);
+    g.drawLine(sx + 40, sy + 20, sx + 45, sy + 9);
+    g.fillCircle(sx + 40, sy + 8, 2.2);
+    g.fillCircle(sx + 35, sy + 9, 2);
+    g.fillCircle(sx + 45, sy + 9, 2);
+  } else if (terr === T_GRASS) {
+    tuft(g, sx, sy, 15, 42, 15);
+    tuft(g, sx, sy, 38, 38, 17);
+    tuft(g, sx, sy, 26, 25, 12);
+  } else if (terr === T_FOREST) {
+    pine(g, sx, sy, 17, 6, 24, false);
+    pine(g, sx, sy, 39, 4, 26, false);
+    pine(g, sx, sy, 28, 18, 28, true);
+  } else if (terr === T_HILLS) {
+    var back = arcPts(sx + 19, sy + 40, 15, 20, Math.PI, Math.PI * 2, 16);
+    g.fillPolygon(back);
+    var front = arcPts(sx + 35, sy + 44, 17, 22, Math.PI, Math.PI * 2, 18);
+    g.setColor('#FFFFFF');
+    g.fillPolygon(front);
+    g.setColor('#000000');
+    g.setLineWidth(2.6);
+    g.strokePolyline(front, false);
+    g.setLineWidth(1.8);
+    for (var h = 0; h < 3; h++) g.drawLine(sx + 24 + h * 4, sy + 42, sx + 30 + h * 4, sy + 30 + h * 2);
+    g.setLineWidth(2.6);
+    g.drawLine(sx + 4, sy + 44, sx + 52, sy + 44);
+  } else if (terr === T_MOUNTAIN) {
+    g.setColor('#FFFFFF');
+    g.fillPolygon([sx + 15, sy + 14, sx + 2, sy + 46, sx + 30, sy + 46]);
+    g.setColor('#000000');
+    g.setLineWidth(2.4);
+    g.strokePolyline([sx + 2, sy + 46, sx + 15, sy + 14, sx + 28, sy + 40], false);
+    g.fillPolygon([sx + 32, sy + 2, sx + 12, sy + 48, sx + 53, sy + 48]);
+    g.setColor('#FFFFFF');
+    g.fillPolygon([sx + 32, sy + 2, sx + 25, sy + 18, sx + 29, sy + 15, sx + 32, sy + 20, sx + 35, sy + 15, sx + 39, sy + 18]);
+    g.setLineWidth(1.6);
+    g.drawLine(sx + 36, sy + 26, sx + 44, sy + 40);
+    g.setColor('#000000');
+  } else if (terr === T_DESERT) {
+    g.setLineWidth(2.6);
+    g.strokePolyline(arcPts(sx + 20, sy + 46, 17, 13, Math.PI, Math.PI * 1.95, 12), false);
+    g.strokePolyline(arcPts(sx + 40, sy + 50, 14, 12, Math.PI * 1.05, Math.PI * 2, 12), false);
+    var dots = [[10, 40], [16, 44], [24, 41], [30, 45], [36, 46], [44, 47]];
+    for (var d = 0; d < dots.length; d++) g.fillCircle(sx + dots[d][0], sy + dots[d][1], 1.4);
+    // sun
+    g.setLineWidth(2);
+    g.drawCircle(sx + 40, sy + 13, 5);
+    for (var a = 0; a < 8; a++) {
+      var an = a * Math.PI / 4;
+      g.drawLine(sx + 40 + Math.cos(an) * 8, sy + 13 + Math.sin(an) * 8, sx + 40 + Math.cos(an) * 11, sy + 13 + Math.sin(an) * 11);
+    }
+  } else if (terr === T_SWAMP) {
+    g.setLineWidth(2.2);
+    g.drawLine(sx + 6, sy + 40, sx + 22, sy + 40);
+    g.drawLine(sx + 28, sy + 44, sx + 48, sy + 44);
+    g.drawLine(sx + 14, sy + 49, sx + 32, sy + 49);
+    var reeds = [[12, 14, 36], [21, 10, 38], [34, 16, 40], [43, 12, 38]];
+    for (var k = 0; k < reeds.length; k++) {
+      var rx = reeds[k][0];
+      g.drawLine(sx + rx, sy + reeds[k][1] + 4, sx + rx, sy + reeds[k][2]);
+      g.fillRect(sx + rx - 2, sy + reeds[k][1], 4, 9);
+    }
+  }
+  g.setLineCap('butt');
+  g.setLineWidth(1);
+}
+
 // Sea in the two lighter looks: a couple of short swells, no stipple.
 function drawSparseWaves(ctx, terr, sx, sy, r, c, color) {
   ctx.setColor(color);
@@ -1766,7 +1915,17 @@ function drawCell(ctx, r, c, s, sx, sy) {
   var water = isWater(terr);
   var g = scaleCtx(ctx, sx, sy, CELL / PC_ART);
 
-  if (STYLE === 'wash' && water) {
+  if (ART !== 'classic') {
+    // Woodcut art: one base fill (white, a wash-grey sea, or the terrain's
+    // tone), then the bold shapes. Water ink goes white on a dark fill.
+    var base = '#FFFFFF';
+    if (ART === 'tone') base = TONE[terr];
+    if (STYLE === 'wash' && water) base = terr === T_OCEAN ? '#B0B0B0' : '#D4D4D4';
+    ctx.setColor(base);
+    ctx.fillPolygon(hexPts(sx, sy, CELL));
+    var ink = (water && base !== '#FFFFFF' && (terr === T_OCEAN || STYLE === 'wash')) ? '#FFFFFF' : '#000000';
+    drawTerrainWoodcut(g, terr, sx, sy, r, c, ink);
+  } else if (STYLE === 'wash' && water) {
     ctx.setColor(terr === T_OCEAN ? '#B0B0B0' : '#D4D4D4');
     ctx.fillPolygon(hexPts(sx, sy, CELL));
     drawSparseWaves(g, terr, sx, sy, r, c, '#FFFFFF');
@@ -3318,6 +3477,7 @@ function paperCivMenuItems(s) {
     { label: 'World', id: 'menu_world' },
     { label: 'Chronicle', id: 'menu_log' },
     { label: 'Map: ' + STYLE_NAMES[STYLE], id: 'menu_style' },
+    { label: 'Art: ' + ART_NAMES[ART], id: 'menu_art' },
     { label: 'How to play', id: 'menu_help' },
     { label: 'New game', id: 'menu_new' }
   ];
@@ -3823,6 +3983,7 @@ function mapInput(env, s) {
     if (hit === 'menu_world') { s.screen = 'world'; s.menu = null; return true; }
     if (hit === 'menu_log') { s.screen = 'log'; s.logScroll = 0; s.menu = null; return true; }
     if (hit === 'menu_help') { s.helpFrom = 'map'; s.screen = 'help'; s.menu = null; return true; }
+    if (hit === 'menu_art') { s.art = ARTS[(ARTS.indexOf(ART) + 1) % ARTS.length]; applyDims(s); return true; }
     if (hit === 'menu_style') { s.style = STYLES[(STYLES.indexOf(STYLE) + 1) % STYLES.length]; applyDims(s); return true; }
     if (hit === 'menu_new') { openSetup(s); return true; }
     return false;
@@ -3993,9 +4154,10 @@ module.exports = {
 
   // Renders the map screen of a fixed demo game in one look ('engraved',
   // 'wash', 'atlas'). Used by the dev look pickers; never touches env.state.
-  preview(ctx, env, style) {
+  preview(ctx, env, style, art) {
     var s = demoState();
     s.style = style;
+    s.art = art || 'woodcut';
     applyDims(s);
     drawMapScreen(ctx, env, s, env.w, env.h);
   },
