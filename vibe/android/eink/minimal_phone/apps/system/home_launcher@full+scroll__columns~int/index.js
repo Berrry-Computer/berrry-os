@@ -1269,6 +1269,13 @@ module.exports = {
     this._drawNav(ctx, env, s.page, m.minPage, m.maxPage, m.navTop, m.STRIP_H);
 
     if (tree) this._prewarmNeighbours(env, ctx, m);
+
+    // The agent page and the digest are ui.widget children. An engine from
+    // before 2026-11-21 reconciles the tree but never calls _uiRenderWidgets,
+    // so on a phone still running that .so both pages came up blank. Draw them
+    // here; the frame's list is taken once, so a newer engine's own call after
+    // render finds it empty and nothing renders twice.
+    if (tree && typeof _uiRenderWidgets === 'function') _uiRenderWidgets(env);
   },
 
   // Agent-track summary for the dashboard line, or null when there is no
