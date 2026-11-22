@@ -1,5 +1,7 @@
-// PaperCiv — Civilization for e-ink
-// Large scrolling map, tech tree, 10 unit types, city improvements
+// PaperCiv — a small Civilization for e-ink
+// Hex map, 1-3 rival civilizations, a tech tree, cities that work the best
+// tiles of their land as they grow, goody huts, go-to orders, rush-buying,
+// and three ways to win (conquest, learning, score at the end of time).
 
 // ── Map constants ──
 // PC_ART is the native size every per-cell drawing was authored at. CELL is the
@@ -7,6 +9,8 @@
 // art is drawn in PC_ART space and scaled to CELL via scaleCtx() so it fills the
 // cell instead of clinging to the top-left corner on larger e-ink layouts.
 var PC_ART = 56;
+// MCOLS/MROWS are per game (setup picks the world size); applyDims() loads
+// them from state before any input or render touches the map.
 var MCOLS = 40, MROWS = 30, CELL = 56;
 var VIEW_COLS = 10, VIEW_ROWS = 10;
 var MAP_X = 4, MAP_Y = 114;
@@ -16,8 +20,23 @@ var MAP_X = 4, MAP_Y = 114;
 var HROW = Math.round(CELL * 0.75);
 var MAP_PX_W = VIEW_COLS * CELL, MAP_PX_H = VIEW_ROWS * CELL;
 var BTM_Y = MAP_Y + MAP_PX_H + 2;
+var VER = 2;
+
+// Map look. 'engraved' = detailed line art on a fine grid, 'wash' = grey
+// water and fog with a bold coastline, 'atlas' = white sea, bold coast and a
+// dotted grid. Kept per game (Menu > Map style).
+var STYLES = ['engraved', 'wash', 'atlas'];
+var STYLE_NAMES = { engraved: 'Engraved', wash: 'Ink wash', atlas: 'Atlas' };
+var STYLE = 'engraved';
+
+function applyDims(s) {
+  MCOLS = s.mc || 40;
+  MROWS = s.mr || 30;
+  STYLE = s.style && STYLE_NAMES[s.style] ? s.style : 'engraved';
+}
 
 // Vertices of a pointy-top hexagon inscribed in the [sx,sx+sz] x [sy,sy+sz] box.
+// Vertex order: 0 top, 1 upper-right, 2 lower-right, 3 bottom, 4 lower-left, 5 upper-left.
 function hexPts(sx, sy, sz) {
   var hw = sz * 0.5, q = sz * 0.25;
   return [ sx + hw, sy,
@@ -27,6 +46,9 @@ function hexPts(sx, sy, sz) {
            sx,      sy + sz - q,
            sx,      sy + q ];
 }
+
+// Hex edge (as a vertex pair) facing each hexNeighbors() slot [W,E,NW,NE,SW,SE].
+var NB_EDGE = [[4, 5], [1, 2], [5, 0], [0, 1], [3, 4], [2, 3]];
 
 // Is local point (lx,ly) inside the inscribed hexagon of a size-sz box?
 function inHex(lx, ly, sz) {
@@ -42,12 +64,20 @@ function inHex(lx, ly, sz) {
   return true;
 }
 
+// Half-width of the hex at local row ly (for scanline fills clipped to the hex).
+function hexHalfW(ly, sz) {
+  var hw = sz * 0.5, q = sz * 0.25;
+  if (ly < q) return hw * (ly / q);
+  if (ly > sz - q) return hw * ((sz - ly) / q);
+  return hw;
+}
+
 // Screen top-left of a tile's box. vc/vr are view-relative; mr is the absolute
 // map row (its parity drives the odd-row half-cell shift).
 function tileScreenX(vc, mr) { return MAP_X + vc * CELL + ((mr & 1) ? (CELL >> 1) : 0); }
 function tileScreenY(vr) { return MAP_Y + vr * HROW; }
 
-// Six hex neighbors of (r,c) in odd-r offset coordinates.
+// Six hex neighbors of (r,c) in odd-r offset coordinates: [W,E,NW,NE,SW,SE].
 function hexNeighbors(r, c) {
   var odd = (r & 1) === 1;
   return odd
@@ -59,6 +89,7 @@ function isHexNeighbor(r1, c1, r2, c2) {
   for (var i = 0; i < n.length; i++) if (n[i][0] === r2 && n[i][1] === c2) return true;
   return false;
 }
+function onMap(r, c) { return r >= 0 && r < MROWS && c >= 0 && c < MCOLS; }
 
 // Offset (odd-r) -> cube coords, for true hex distance.
 function offToCube(r, c) {
@@ -70,12 +101,18 @@ function hexDistance(r1, c1, r2, c2) {
   return (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2])) / 2;
 }
 
-// The tiles a city works: its own hex + the 6 ring neighbors (7 total),
-// replacing the old 3x3 (9-tile) square footprint.
-function cityWorkTiles(r, c) {
-  var t = [[r, c]], n = hexNeighbors(r, c);
-  for (var i = 0; i < n.length; i++) t.push(n[i]);
-  return t;
+// Every on-map tile within `rad` hexes of (r,c), the centre first.
+function hexesWithin(r, c, rad) {
+  var out = [];
+  for (var dr = -rad; dr <= rad; dr++) {
+    for (var dc = -rad - 1; dc <= rad + 1; dc++) {
+      var nr = r + dr, nc = c + dc;
+      if (!onMap(nr, nc)) continue;
+      if (hexDistance(r, c, nr, nc) <= rad) out.push([nr, nc]);
+    }
+  }
+  out.sort(function (a, b) { return hexDistance(r, c, a[0], a[1]) - hexDistance(r, c, b[0], b[1]); });
+  return out;
 }
 
 function pcLineH(size) { return Math.ceil(size * 1.16); }
@@ -106,26 +143,29 @@ function pcChar(env) {
   return '';
 }
 
-// Height of the stdlib header band. render publishes what drawHeader actually
-// returned into s._hdrY; this is the fallback for input arriving before the
-// first frame. Map taps resolve against MAP_Y, so the two must agree.
+// Height of the empire strip under the header (one row: year, gold, research).
+function pcStripH(env) { return Math.max(pcLineH(FONT.small), uiPx(env, 22)) + GAP * 2; }
+
+// Height of the stdlib header band + strip. render publishes the real value
+// into s._hdrY; this is the fallback for input arriving before the first frame.
+// Map taps resolve against MAP_Y, so the two must agree.
 function pcHeaderY(env) {
   return uiHeaderTopInset(env) + (PAD - 4) + (FONT.back + 14) + GAP + uiPx(env, 2) +
-         RULE + GAP * 2 + pcLineH(FONT.small) * 2 + GAP;
+         RULE + pcStripH(env);
+}
+
+// Bottom panel: a message line, then the unit card beside the action buttons.
+function pcBottomH(env) {
+  var smallLH = pcLineH(FONT.small);
+  return smallLH + GAP + Math.max(pcButtonH(env), smallLH * 2 + 4) + GAP * 2;
 }
 
 function setMapLayout(env, y) {
   var W = env.w;
   var H = env.h;
-  var bottomPad = uiFooterBottomPad(env);
-  var bottomLimit = H - bottomPad;
-  var btnH = pcButtonH(env);
-  var smallLH = pcLineH(FONT.small);
-  // Bottom bar is a single button row beside up to 3 status lines (action
-  // buttons share the row; Build/Ranged are mutually exclusive so 3 fit).
-  var bottomPanelH = Math.max(btnH, smallLH * 3) + GAP * 2;
+  var bottomLimit = H - uiFooterBottomPad(env);
   var availW = Math.max(240, W - PAD * 2);
-  var availH = Math.max(200, bottomLimit - y - bottomPanelH);
+  var availH = Math.max(200, bottomLimit - y - pcBottomH(env));
 
   // Pack as many columns as fit at the min cell, then size the (square) cell to
   // fill the width exactly so the map spans edge-to-edge with no dead gutters.
@@ -165,16 +205,30 @@ function fitText(ctx, text, maxW) {
   return str;
 }
 
+// Word-wrap into lines no wider than maxW.
+function wrapLines(ctx, text, maxW) {
+  var words = String(text || '').split(' '), lines = [], cur = '';
+  for (var i = 0; i < words.length; i++) {
+    var next = cur ? cur + ' ' + words[i] : words[i];
+    if (cur && ctx.measureText(next).width > maxW) { lines.push(cur); cur = words[i]; }
+    else cur = next;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
 // ── Terrain ──
 var T_OCEAN=0, T_COAST=1, T_PLAINS=2, T_GRASS=3, T_FOREST=4,
     T_HILLS=5, T_MOUNTAIN=6, T_DESERT=7, T_SWAMP=8;
 var TERR_NAME = ['Ocean','Coast','Plains','Grassland','Forest','Hills','Mountain','Desert','Swamp'];
 var TERR_MOVE = [99, 99, 1, 1, 2, 2, 99, 1, 3];
 var TERR_DEF  = [0, 0, 0, 0, 1, 2, 0, 0, -1];
-var TERR_FOOD = [0, 1, 2, 3, 1, 1, 0, 0, 1];
-var TERR_PROD = [0, 0, 1, 1, 2, 2, 0, 0, 0];
-var TERR_GOLD = [0, 1, 1, 0, 0, 0, 0, 2, 0];
-var TERR_SCI  = [0, 0, 0, 0, 1, 0, 0, 0, 0];
+// Yields of one worked tile. Water feeds and trades a little so coastal
+// cities are worth founding; mountains are impassable but can be mined.
+var TERR_FOOD = [1, 2, 2, 3, 1, 1, 0, 0, 1];
+var TERR_PROD = [0, 0, 1, 1, 2, 2, 1, 0, 0];
+var TERR_GOLD = [1, 1, 1, 0, 0, 0, 0, 2, 0];
+var TERR_SCI  = [0, 0, 0, 0, 1, 0, 0, 0, 1];
 
 // Compact one-line stats for terrain index `t`: name + nonzero yields + defense.
 // e.g. "Forest  F1 P2 S1  +1def" or "Ocean" (no yields). Used in the status bar.
@@ -185,8 +239,8 @@ function tileStatsLine(t) {
   if (TERR_GOLD[t]) parts.push('G' + TERR_GOLD[t]);
   if (TERR_SCI[t])  parts.push('S' + TERR_SCI[t]);
   var line = TERR_NAME[t];
-  if (parts.length) line += '  ' + parts.join(' ');
-  if (TERR_DEF[t]) line += '  ' + (TERR_DEF[t] > 0 ? '+' : '') + TERR_DEF[t] + 'def';
+  if (parts.length) line += ' ' + parts.join(' ');
+  if (TERR_DEF[t]) line += ' ' + (TERR_DEF[t] > 0 ? '+' : '') + TERR_DEF[t] + 'def';
   return line;
 }
 
@@ -214,7 +268,19 @@ var TECHS = [
   {name:'Sailing',       cost:14, era:0, prereq:3,   unlocks:'Galley'},
   {name:'Currency',      cost:22, era:1, prereq:3,   unlocks:'Marketplace'},
   {name:'Education',     cost:40, era:2, prereq:4,   unlocks:'University'},
+  {name:'Philosophy',    cost:90, era:3, prereq:18,  unlocks:'Learning victory'},
 ];
+var T_PHILOSOPHY = 19;
+// Real cost: later eras cost more per point. Philosophy also needs every
+// other tech known first (techAvailable), so learning is a late-game win.
+function techCost(t) { return Math.round(TECHS[t].cost * [2, 7, 16, 30][TECHS[t].era]); }
+function techAvailable(s, o, t) {
+  if (s.techs[o][t] || !hasTech(s, o, TECHS[t].prereq)) return false;
+  if (t === T_PHILOSOPHY) {
+    for (var k = 0; k < TECHS.length; k++) if (k !== t && !s.techs[o][k]) return false;
+  }
+  return true;
+}
 var ERA_NAMES = ['Ancient','Classical','Medieval','Renaissance'];
 
 // Display order for the tech screen: group by era then cost (techs are appended
@@ -249,6 +315,7 @@ var UNITS = [
   {name:'Frigate',   ch:'F', str:4, hp:4, mov:4, cost:6, range:2, tech:15,  sea:true, cap:2},
   {name:'Galley',    ch:'G', str:2, hp:3, mov:3, cost:4, range:0, tech:16,  sea:true, cap:3},
 ];
+function unitCost(t) { return UNITS[t].cost * 3; }
 
 // ── City improvements ──
 var IMPR = [
@@ -260,31 +327,75 @@ var IMPR = [
   {name:'Marketplace', cost:12, tech:17, effect:'gold', val:3},
   {name:'University',  cost:16, tech:18, effect:'sci',  val:4},
 ];
+var IMPR_HELP = { food: 'food', sci: 'science', def: 'defence', gold: 'gold', grow: 'growth' };
+function imprCost(i) { return IMPR[i].cost; }
 
 var CITY_GROW_FOOD = 10;
+var POP_CAP = 6, POP_CAP_AQ = 12;     // a city needs an Aqueduct to grow past 6
+var CITY_RADIUS = 2;                  // land a city claims (and can work)
+var TURN_LIMIT = 250;
+
+// ── Civilizations ──
+var CIVS = [
+  { name: 'Romans', adj: 'Roman', cities: ['Rome','Milan','Naples','Venice','Turin','Genoa','Florence','Pisa','Bologna','Verona','Palermo','Bari'] },
+  { name: 'Egyptians', adj: 'Egyptian', cities: ['Thebes','Memphis','Giza','Luxor','Aswan','Cairo','Helios','Karnak','Abydos','Sais','Tanis','Edfu'] },
+  { name: 'Greeks', adj: 'Greek', cities: ['Athens','Sparta','Corinth','Argos','Delphi','Eretria','Rhodes','Ephesus','Miletus','Megara','Olympia','Knossos'] },
+  { name: 'Persians', adj: 'Persian', cities: ['Persepolis','Susa','Pasargadae','Ecbatana','Babylon','Tarsus','Gordion','Bactra','Hamadan','Shiraz','Isfahan','Nineveh'] },
+];
+
+var SIZES = { small: [32, 24], normal: [40, 30], large: [52, 40] };
+var DIFF = {
+  easy:   { aiProd: 0.75, aiSci: 0.8,  peace: 40, gold: 40, mult: 0.7 },
+  normal: { aiProd: 1.0,  aiSci: 1.0,  peace: 25, gold: 20, mult: 1.0 },
+  hard:   { aiProd: 1.35, aiSci: 1.25, peace: 12, gold: 10, mult: 1.5 },
+};
+
+// Calendar: 50-year turns early, slowing to 5-year turns near the end.
+function yearOf(turn) {
+  var y = -4000, t = 1;
+  var steps = [[50, 50], [50, 25], [50, 20], [50, 10], [1e9, 5]];
+  for (var i = 0; i < steps.length && t < turn; i++) {
+    var n = Math.min(steps[i][0], turn - t);
+    y += n * steps[i][1];
+    t += n;
+  }
+  if (y === 0) y = 1;
+  return y < 0 ? (-y) + ' BC' : y + ' AD';
+}
 
 // ── RNG ──
 function rng(seed) {
   seed = (seed * 1103515245 + 12345) & 0x7fffffff;
   return seed;
 }
+function roll(s, n) { s.rseed = rng(s.rseed); return (s.rseed >> 8) % n; }
+function randomSeed() { return 1000 + Math.floor(Math.random() * 899000); }
 
 // ── Map generation — island-continent style ──
+function landType(v) {
+  if (v < 60) return T_PLAINS;
+  if (v < 120) return T_GRASS;
+  if (v < 170) return T_FOREST;
+  if (v < 200) return T_HILLS;
+  if (v < 220) return T_DESERT;
+  if (v < 235) return T_SWAMP;
+  return T_MOUNTAIN;
+}
+
 function generateMap(seed) {
   var map = [];
   var N = MROWS * MCOLS;
   for (var i = 0; i < N; i++) map[i] = T_OCEAN;
 
-  // place 4-6 continents using random walkers
-  seed = rng(seed);
-  var numCont = 4 + ((seed >> 8) % 3);
-  for (var ci = 0; ci < numCont; ci++) {
+  // Continents from random walkers, added until about a third of the world
+  // is land, so a large world isn't mostly sea and a small one isn't one blob.
+  var area = MROWS * MCOLS, land = 0, target = Math.round(area * 0.36);
+  for (var ci = 0; ci < 60 && land < target; ci++) {
     seed = rng(seed);
-    var cr = 4 + ((seed >> 4) % (MROWS - 8));
+    var cr = 2 + ((seed >> 4) % (MROWS - 4));
     seed = rng(seed);
-    var cc = 4 + ((seed >> 4) % (MCOLS - 8));
-    // random walk to create land mass
-    var size = 60 + ((seed >> 8) % 80);
+    var cc = 2 + ((seed >> 4) % (MCOLS - 4));
+    var size = 50 + ((seed >> 8) % 90);
     var wr = cr, wc = cc;
     for (var s = 0; s < size; s++) {
       seed = rng(seed);
@@ -293,47 +404,29 @@ function generateMap(seed) {
       else if (dir === 2) wc--; else wc++;
       if (wr < 1) wr = 1; if (wr >= MROWS-1) wr = MROWS-2;
       if (wc < 1) wc = 1; if (wc >= MCOLS-1) wc = MCOLS-2;
-      if (map[wr*MCOLS+wc] === T_OCEAN) {
-        // assign terrain type based on position + randomness
-        seed = rng(seed);
-        var v = (seed >> 4) & 0xff;
-        if (v < 60) map[wr*MCOLS+wc] = T_PLAINS;
-        else if (v < 120) map[wr*MCOLS+wc] = T_GRASS;
-        else if (v < 170) map[wr*MCOLS+wc] = T_FOREST;
-        else if (v < 200) map[wr*MCOLS+wc] = T_HILLS;
-        else if (v < 220) map[wr*MCOLS+wc] = T_DESERT;
-        else if (v < 235) map[wr*MCOLS+wc] = T_SWAMP;
-        else map[wr*MCOLS+wc] = T_MOUNTAIN;
-      }
-      // spread outward too
-      for (var sp = 0; sp < 2; sp++) {
-        seed = rng(seed);
-        var sr = wr + ((seed >> 2) % 3) - 1;
-        seed = rng(seed);
-        var sc = wc + ((seed >> 2) % 3) - 1;
+      for (var sp = 0; sp < 3; sp++) {
+        var sr = wr, sc = wc;
+        if (sp > 0) {
+          seed = rng(seed); sr = wr + ((seed >> 2) % 3) - 1;
+          seed = rng(seed); sc = wc + ((seed >> 2) % 3) - 1;
+        }
         if (sr >= 1 && sr < MROWS-1 && sc >= 1 && sc < MCOLS-1 && map[sr*MCOLS+sc] === T_OCEAN) {
           seed = rng(seed);
-          var v2 = (seed >> 4) & 0xff;
-          if (v2 < 60) map[sr*MCOLS+sc] = T_PLAINS;
-          else if (v2 < 120) map[sr*MCOLS+sc] = T_GRASS;
-          else if (v2 < 170) map[sr*MCOLS+sc] = T_FOREST;
-          else if (v2 < 200) map[sr*MCOLS+sc] = T_HILLS;
-          else if (v2 < 220) map[sr*MCOLS+sc] = T_DESERT;
-          else if (v2 < 235) map[sr*MCOLS+sc] = T_SWAMP;
-          else map[sr*MCOLS+sc] = T_MOUNTAIN;
+          map[sr*MCOLS+sc] = landType((seed >> 4) & 0xff);
+          land++;
         }
       }
     }
   }
 
   // add coast tiles: ocean hexes that touch land on any of their 6 sides
-  for (var r = 1; r < MROWS-1; r++) {
-    for (var c = 1; c < MCOLS-1; c++) {
+  for (var r = 0; r < MROWS; r++) {
+    for (var c = 0; c < MCOLS; c++) {
       if (map[r*MCOLS+c] !== T_OCEAN) continue;
       var nb = hexNeighbors(r, c), adj = false;
       for (var ni = 0; ni < nb.length; ni++) {
         var nr = nb[ni][0], nc = nb[ni][1];
-        if (nr<0||nr>=MROWS||nc<0||nc>=MCOLS) continue;
+        if (!onMap(nr, nc)) continue;
         if (map[nr*MCOLS+nc] > T_COAST) { adj = true; break; }
       }
       if (adj) map[r*MCOLS+c] = T_COAST;
@@ -343,82 +436,130 @@ function generateMap(seed) {
   return {map: map, seed: seed};
 }
 
-// find a valid land tile near target area
-function findLand(map, startR, startC, seed) {
-  for (var rad = 0; rad < 15; rad++) {
-    for (var dr = -rad; dr <= rad; dr++) {
-      for (var dc = -rad; dc <= rad; dc++) {
-        var r = startR+dr, c = startC+dc;
-        if (r<1||r>=MROWS-1||c<1||c>=MCOLS-1) continue;
-        var t = map[r*MCOLS+c];
-        if (t >= T_PLAINS && t <= T_GRASS) return {r:r, c:c};
+// Start tiles: plains or grass on the biggest landmasses, each as far from
+// the others as the map allows. Very small islands only as a last resort.
+function pickStarts(map, n) {
+  var N = MROWS * MCOLS, isl = [], sizes = [];
+  for (var i = 0; i < N; i++) isl.push(-1);
+  for (var i2 = 0; i2 < N; i2++) {
+    if (isl[i2] >= 0 || !isLandPassable(map[i2])) continue;
+    var id = sizes.length, q = [i2], cnt = 0;
+    isl[i2] = id;
+    while (q.length) {
+      var cur = q.pop(); cnt++;
+      var nb = hexNeighbors(Math.floor(cur / MCOLS), cur % MCOLS);
+      for (var k = 0; k < 6; k++) {
+        if (!onMap(nb[k][0], nb[k][1])) continue;
+        var ni = nb[k][0]*MCOLS + nb[k][1];
+        if (isl[ni] < 0 && isLandPassable(map[ni])) { isl[ni] = id; q.push(ni); }
       }
     }
+    sizes.push(cnt);
   }
-  return {r: startR, c: startC};
+  var cand = [];
+  for (var j = 0; j < N; j++) {
+    var r = Math.floor(j / MCOLS), c = j % MCOLS;
+    if (r < 4 || r >= MROWS - 4 || c < 4 || c >= MCOLS - 4) continue;
+    if (map[j] !== T_PLAINS && map[j] !== T_GRASS) continue;
+    cand.push({ r: r, c: c, size: sizes[isl[j]] });
+  }
+  var starts = [];
+  for (var o = 0; o < n; o++) {
+    var best = null, bs = -1e9;
+    for (var m = 0; m < cand.length; m++) {
+      var cd = cand[m], dmin = 99;
+      for (var a = 0; a < starts.length; a++) dmin = Math.min(dmin, hexDistance(cd.r, cd.c, starts[a].r, starts[a].c));
+      var sc = Math.min(cd.size, 60) * 2 + Math.min(dmin, 14) * 6;
+      if (starts.length === 0) sc += (cd.r < MROWS / 2 ? 10 : 0) + (cd.c < MCOLS / 2 ? 10 : 0);
+      if (sc > bs) { bs = sc; best = cd; }
+    }
+    starts.push(best || { r: 2 + o * 3, c: 2 + o * 3 });
+  }
+  return starts;
 }
 
 // ── Game state ──
-function newGame(env) {
-  var s = env.state;
-  var seed = Date.now() & 0x7fffffff;
-  var gen = generateMap(seed);
+function newGameState(s, opts) {
+  opts = opts || {};
+  var size = SIZES[opts.size] ? opts.size : 'normal';
+  var diff = DIFF[opts.diff] ? opts.diff : 'normal';
+  var rivals = clamp(opts.rivals || 1, 1, 3);
+  var seed = opts.seed || randomSeed();
+  s.ver = VER;
+  s.size = size; s.diff = diff;
+  s.mc = SIZES[size][0]; s.mr = SIZES[size][1];
+  if (!s.style) s.style = 'engraved';
+  applyDims(s);
+
+  var gen = generateMap(seed * 7919 + 17);
   s.seed = seed;
   s.rseed = gen.seed;
   s.turn = 1;
   s.phase = 'play';
-  s.screen = 'map'; // map, tech, city
+  s.result = null;
+  s.screen = 'map';
   s.map = gen.map;
+  s.nciv = rivals + 1;
 
   s.fog = [];
   for (var i = 0; i < MROWS*MCOLS; i++) s.fog[i] = 0;
 
-  // find start positions on different continents/areas
-  var p0 = findLand(s.map, 6, 6, seed);
-  var p1 = findLand(s.map, MROWS-7, MCOLS-7, seed);
+  var starts = pickStarts(s.map, s.nciv);
 
-  s.units = [
-    {type:U_WARRIOR, owner:0, r:p0.r, c:p0.c, hp:3, moves:1, done:false},
-    {type:U_SETTLER, owner:0, r:p0.r, c:p0.c+1 < MCOLS ? p0.c+1 : p0.c-1, hp:1, moves:2, done:false},
-    {type:U_WARRIOR, owner:1, r:p1.r, c:p1.c, hp:3, moves:1, done:false},
-    {type:U_SETTLER, owner:1, r:p1.r, c:p1.c+1 < MCOLS ? p1.c+1 : p1.c-1, hp:1, moves:2, done:false},
-  ];
-  // ensure settler tiles are land
-  for (var i = 0; i < s.units.length; i++) {
-    var u = s.units[i];
-    if (s.map[u.r*MCOLS+u.c] < T_PLAINS || s.map[u.r*MCOLS+u.c] >= T_MOUNTAIN) {
-      s.map[u.r*MCOLS+u.c] = T_PLAINS;
-    }
+  s.units = [];
+  for (var o2 = 0; o2 < s.nciv; o2++) {
+    var p = starts[o2];
+    s.map[p.r*MCOLS+p.c] = T_GRASS;
+    var nb = hexNeighbors(p.r, p.c), side = nb[1];
+    if (!onMap(side[0], side[1])) side = nb[0];
+    var st = s.map[side[0]*MCOLS+side[1]];
+    if (st < T_PLAINS || st >= T_MOUNTAIN) s.map[side[0]*MCOLS+side[1]] = T_PLAINS;
+    s.units.push({type:U_SETTLER, owner:o2, r:p.r, c:p.c, hp:1, moves:2, done:false});
+    s.units.push({type:U_WARRIOR, owner:o2, r:side[0], c:side[1], hp:3, moves:1, done:false});
   }
 
+  // Goody huts scattered over land, away from every start.
+  s.huts = {};
+  var want = Math.round(MROWS * MCOLS / 70), tries = 0;
+  while (want > 0 && tries++ < 4000) {
+    var hr = 1 + roll(s, MROWS - 2), hc = 1 + roll(s, MCOLS - 2), ht = s.map[hr*MCOLS+hc];
+    if (ht < T_PLAINS || ht === T_MOUNTAIN || s.huts[hr*MCOLS+hc]) continue;
+    var near = false;
+    for (var a = 0; a < starts.length; a++) if (hexDistance(hr, hc, starts[a].r, starts[a].c) < 4) near = true;
+    if (near) continue;
+    s.huts[hr*MCOLS+hc] = 1;
+    want--;
+  }
+
+  revealAround(s, starts[0].r, starts[0].c, 3);
   s.cities = [];
-  s.cityNames0 = ['Rome','Milan','Naples','Venice','Turin','Genoa','Florence','Pisa','Bologna','Verona','Palermo','Bari'];
-  s.cityNames1 = ['Thebes','Memphis','Giza','Luxor','Aswan','Cairo','Helios','Karnak','Abydos','Sais','Tanis','Edfu'];
-  s.nameIdx = [0, 0];
+  s.nameIdx = []; s.gold = []; s.techs = []; s.researching = []; s.resProgress = []; s.alive = [];
+  for (var o3 = 0; o3 < s.nciv; o3++) {
+    s.nameIdx.push(0);
+    s.gold.push(o3 === 0 ? DIFF[diff].gold : 20);
+    var tk = [];
+    for (var t = 0; t < TECHS.length; t++) tk.push(t === 0);
+    s.techs.push(tk);
+    s.researching.push(-1);
+    s.resProgress.push(0);
+    s.alive.push(true);
+  }
 
   s.curUnit = 0;
-  s.cursorR = p0.r;
-  s.cursorC = p0.c;
-  // viewport
-  s.viewR = Math.max(0, p0.r - Math.floor(VIEW_ROWS/2));
-  s.viewC = Math.max(0, p0.c - Math.floor(VIEW_COLS/2));
+  s.cursorR = starts[0].r;
+  s.cursorC = starts[0].c;
+  s.viewR = Math.max(0, starts[0].r - Math.floor(VIEW_ROWS/2));
+  s.viewC = Math.max(0, starts[0].c - Math.floor(VIEW_COLS/2));
   clampView(s);
+  s._layoutCols = 0;
 
-  s.msg = 'Tap highlighted tile.';
-  s.gold = [10, 10];
-  s.science = [0, 0];
-
-  // tech: array of booleans per player
-  s.techs = [[], []];
-  for (var i = 0; i < TECHS.length; i++) { s.techs[0][i] = false; s.techs[1][i] = false; }
-  // both start with agriculture
-  s.techs[0][0] = true; s.techs[1][0] = true;
-  s.researching = [-1, -1]; // tech index being researched
-  s.resProgress = [0, 0];
-
+  s.log = [];
+  s.msg = 'Found your capital: Settler > Found.';
   s.techScroll = 0;
-  s.cityIdx = 0; // for city screen
+  s.cityIdx = 0;
   s.menu = null;
+  s.pendGo = null;
+  s.confirmNew = false;
 
   updateFog(s);
 }
@@ -428,36 +569,34 @@ function clampView(s) {
   s.viewC = Math.max(0, Math.min(MCOLS - VIEW_COLS, s.viewC));
 }
 
-function centerViewOnCursor(s) {
-  s.viewR = s.cursorR - Math.floor(VIEW_ROWS / 2);
-  s.viewC = s.cursorC - Math.floor(VIEW_COLS / 2);
+function centerViewOn(s, r, c) {
+  s.viewR = r - Math.floor(VIEW_ROWS / 2);
+  s.viewC = c - Math.floor(VIEW_COLS / 2);
   clampView(s);
 }
 
 function centerViewOnFocus(s) {
   var u = s.units && s.units[s.curUnit];
-  if (u && u.owner === 0) {
-    s.cursorR = u.r;
-    s.cursorC = u.c;
-  }
-  centerViewOnCursor(s);
-}
-
-function normalizeTouchHints(s) {
-  if (s.msg === 'WASD moves units. B=build city. N=next unit.' ||
-      s.msg === 'WASD moves units....' ||
-      s.msg === 'Tap unit, then tap adjacent highlighted tile.') {
-    s.msg = 'Tap highlighted tile.';
-  }
+  if (u && u.owner === 0) { s.cursorR = u.r; s.cursorC = u.c; }
+  centerViewOn(s, s.cursorR, s.cursorC);
 }
 
 function scrollToCursor(s) {
-  var margin = 3;
+  var margin = 2;
   if (s.cursorR < s.viewR + margin) s.viewR = s.cursorR - margin;
   if (s.cursorR >= s.viewR + VIEW_ROWS - margin) s.viewR = s.cursorR - VIEW_ROWS + margin + 1;
   if (s.cursorC < s.viewC + margin) s.viewC = s.cursorC - margin;
   if (s.cursorC >= s.viewC + VIEW_COLS - margin) s.viewC = s.cursorC - VIEW_COLS + margin + 1;
   clampView(s);
+}
+
+// Event log: everything that happened to you, newest last. s.msg mirrors the
+// latest line for the strip under the map.
+function note(s, text) {
+  s.msg = text;
+  if (!s.log) s.log = [];
+  s.log.push({ t: s.turn, m: text });
+  if (s.log.length > 60) s.log.splice(0, s.log.length - 60);
 }
 
 function updateFog(s) {
@@ -466,23 +605,17 @@ function updateFog(s) {
   }
   for (var u = 0; u < s.units.length; u++) {
     if (s.units[u].owner !== 0) continue;
-    revealAround(s, s.units[u].r, s.units[u].c, 3);
+    revealAround(s, s.units[u].r, s.units[u].c, 2);
   }
-  for (var i = 0; i < s.cities.length; i++) {
-    if (s.cities[i].owner !== 0) continue;
-    revealAround(s, s.cities[i].r, s.cities[i].c, 4);
+  for (var i2 = 0; i2 < s.cities.length; i2++) {
+    if (s.cities[i2].owner !== 0) continue;
+    revealAround(s, s.cities[i2].r, s.cities[i2].c, 3);
   }
 }
 
 function revealAround(s, cr, cc, radius) {
-  for (var dr = -radius; dr <= radius; dr++) {
-    for (var dc = -radius; dc <= radius; dc++) {
-      if (dr*dr+dc*dc > radius*radius+1) continue;
-      var nr = cr+dr, nc = cc+dc;
-      if (nr<0||nr>=MROWS||nc<0||nc>=MCOLS) continue;
-      s.fog[nr*MCOLS+nc] = 2;
-    }
-  }
+  var t = hexesWithin(cr, cc, radius);
+  for (var i = 0; i < t.length; i++) s.fog[t[i][0]*MCOLS+t[i][1]] = 2;
 }
 
 function unitAt(s, r, c, ex) {
@@ -504,7 +637,7 @@ function cityIsCoastal(s, city) {
   var nb = hexNeighbors(city.r, city.c);
   for (var i=0;i<nb.length;i++) {
     var nr=nb[i][0], nc=nb[i][1];
-    if (nr<0||nr>=MROWS||nc<0||nc>=MCOLS) continue;
+    if (!onMap(nr, nc)) continue;
     if (isWater(s.map[nr*MCOLS+nc])) return true;
   }
   return false;
@@ -529,47 +662,159 @@ function cityDefBonus(s, ci) {
   return bonus;
 }
 
+function hasImpr(city, effect) {
+  for (var i = 0; i < city.improvements.length; i++) if (IMPR[city.improvements[i]].effect === effect) return true;
+  return false;
+}
+
+function unitLabel(u) {
+  return (u.owner === 0 ? 'Your ' : CIVS[u.owner].adj + ' ') + UNITS[u.type].name;
+}
+
+// ── Territory ──
+// Each city claims the land within CITY_RADIUS; a tile goes to the nearest
+// city, the older one on a tie. Returns {own, city} arrays indexed by tile.
+function computeTerritory(s) {
+  var N = MROWS * MCOLS, own = [], cityOf = [], dist = [];
+  for (var i = 0; i < N; i++) { own.push(-1); cityOf.push(-1); dist.push(99); }
+  for (var ci = 0; ci < s.cities.length; ci++) {
+    var city = s.cities[ci], t = hexesWithin(city.r, city.c, CITY_RADIUS);
+    for (var k = 0; k < t.length; k++) {
+      var idx = t[k][0]*MCOLS + t[k][1], d = hexDistance(city.r, city.c, t[k][0], t[k][1]);
+      if (d < dist[idx]) { dist[idx] = d; own[idx] = city.owner; cityOf[idx] = ci; }
+    }
+  }
+  return { own: own, city: cityOf };
+}
+
+// Yields of a city this turn. The centre tile always gives at least 2 food,
+// 1 production and 1 gold; each citizen then works the best other tile of
+// the city's own land. Every citizen eats 2 food.
+function cityYield(s, ci, terr) {
+  terr = terr || computeTerritory(s);
+  var city = s.cities[ci];
+  var ct = s.map[city.r*MCOLS+city.c];
+  var food = Math.max(2, TERR_FOOD[ct]), prod = Math.max(1, TERR_PROD[ct]);
+  var gold = TERR_GOLD[ct] + 1, sci = TERR_SCI[ct] + 2;
+  var cand = [], t = hexesWithin(city.r, city.c, CITY_RADIUS);
+  for (var k = 1; k < t.length; k++) {
+    var idx = t[k][0]*MCOLS + t[k][1];
+    if (terr.city[idx] !== ci) continue;
+    var eu = unitAt(s, t[k][0], t[k][1], -1);
+    if (eu >= 0 && s.units[eu].owner !== city.owner) continue;   // enemy standing on it
+    var tt = s.map[idx];
+    cand.push({ r: t[k][0], c: t[k][1], f: TERR_FOOD[tt], p: TERR_PROD[tt], g: TERR_GOLD[tt], x: TERR_SCI[tt] });
+  }
+  // Starving cities favour food; otherwise a balanced mix.
+  cand.sort(function (a, b) {
+    return (b.f * 4 + b.p * 3 + b.g * 2 + b.x * 2) - (a.f * 4 + a.p * 3 + a.g * 2 + a.x * 2);
+  });
+  var worked = [];
+  for (var w = 0; w < cand.length && w < city.pop; w++) {
+    var tl = cand[w];
+    food += tl.f; prod += tl.p; gold += tl.g; sci += tl.x;
+    worked.push([tl.r, tl.c]);
+  }
+  sci += Math.floor(city.pop / 2);
+  var sciPct = 0;
+  for (var j = 0; j < city.improvements.length; j++) {
+    var im = IMPR[city.improvements[j]];
+    if (im.effect === 'food') food += im.val;
+    else if (im.effect === 'gold') gold += im.val;
+    else if (im.effect === 'sci') sciPct += im.val;
+  }
+  // Library +50%, University +67% of the city's science.
+  sci = Math.floor(sci * (1 + sciPct / 6));
+  var eat = city.pop * 2;
+  return { food: food, prod: prod, gold: gold, sci: sci, eat: eat, surplus: food - eat, worked: worked };
+}
+
+function growReq(city) {
+  var req = CITY_GROW_FOOD * city.pop + 5;
+  if (hasImpr(city, 'grow')) req = Math.floor(req * 0.7);
+  return req;
+}
+function popCap(city) { return hasImpr(city, 'grow') ? POP_CAP_AQ : POP_CAP; }
+
+function buildCost(city) {
+  return city.prodType === 'unit' ? unitCost(city.prodIdx) : imprCost(city.prodIdx);
+}
+function buildName(city) {
+  return city.prodType === 'unit' ? UNITS[city.prodIdx].name : IMPR[city.prodIdx].name;
+}
+// Gold to finish the current build now: 2 per missing shield, double if
+// nothing has been put in yet.
+function rushCost(city) {
+  var left = Math.max(0, buildCost(city) - city.prodProgress);
+  return left * 2 * (city.prodProgress > 0 ? 1 : 2);
+}
+
+// Army upkeep: three units per city are free, each one past that costs 1 gold.
+function upkeep(s, owner) {
+  var units = 0, cities = 0;
+  for (var i = 0; i < s.units.length; i++) if (s.units[i].owner === owner && s.units[i].type !== U_SETTLER) units++;
+  for (var j = 0; j < s.cities.length; j++) if (s.cities[j].owner === owner) cities++;
+  return Math.max(0, units - Math.max(1, cities) * 3);
+}
+
+// Science and gold per turn for an owner (for the strip and the tech screen).
+function empireRates(s, owner) {
+  var terr = computeTerritory(s), sci = 0, gold = 0;
+  for (var i = 0; i < s.cities.length; i++) {
+    if (s.cities[i].owner !== owner) continue;
+    var y = cityYield(s, i, terr);
+    sci += y.sci; gold += y.gold;
+  }
+  return { sci: sci, gold: gold - upkeep(s, owner), upkeep: upkeep(s, owner) };
+}
+
 function foundCity(s, unitIdx) {
   var u = s.units[unitIdx];
-  if (u.type !== U_SETTLER) return;
+  if (u.type !== U_SETTLER) return false;
   var t = s.map[u.r*MCOLS+u.c];
-  if (t < T_PLAINS || t >= T_MOUNTAIN) return;
-  if (cityAt(s, u.r, u.c) >= 0) return;
+  if (t < T_PLAINS || t >= T_MOUNTAIN) { if (u.owner === 0) s.msg = 'Cannot found a city on ' + TERR_NAME[t] + '.'; return false; }
+  for (var i = 0; i < s.cities.length; i++) {
+    if (hexDistance(u.r, u.c, s.cities[i].r, s.cities[i].c) < 3) {
+      if (u.owner === 0) s.msg = 'Too close to ' + s.cities[i].name + '.';
+      return false;
+    }
+  }
 
-  var names = u.owner === 0 ? s.cityNames0 : s.cityNames1;
-  var idx = s.nameIdx[u.owner];
-  var name = names[idx % names.length];
-  s.nameIdx[u.owner]++;
+  var names = CIVS[u.owner].cities;
+  var idx = s.nameIdx[u.owner]++;
+  var name = names[idx % names.length] + (idx >= names.length ? ' II' : '');
 
   s.cities.push({
     owner: u.owner, r: u.r, c: u.c, name: name,
-    pop: 1, food: 0, producing: U_WARRIOR, prodProgress: 0,
-    prodType: 'unit', // 'unit' or 'impr'
-    prodIdx: U_WARRIOR,
-    improvements: []
+    pop: 1, food: 0, prodProgress: 0,
+    prodType: 'unit', prodIdx: U_WARRIOR,
+    improvements: [], founded: s.turn
   });
+  // A hut under the new city is simply taken.
+  delete s.huts[u.r*MCOLS+u.c];
   s.units.splice(unitIdx, 1);
   if (s.curUnit >= s.units.length) s.curUnit = 0;
-  s.msg = name + ' founded!';
-  updateFog(s);
+  if (u.owner === 0) { note(s, name + ' founded.'); updateFog(s); }
+  else if (s.fog[u.r*MCOLS+u.c] > 0) note(s, 'The ' + CIVS[u.owner].name + ' found ' + name + '.');
+  return true;
 }
 
 function isWater(t) { return t === T_OCEAN || t === T_COAST; }
-function isLandPassable(t) { return t >= T_PLAINS && t < T_MOUNTAIN; }
+function isLandPassable(t) { return t >= T_PLAINS && t !== T_MOUNTAIN; }
 function shipFreeCap(u) { return (UNITS[u.type].cap || 0) - (u.cargo ? u.cargo.length : 0); }
 
 // Land unit boards an adjacent friendly ship with free capacity. The unit
 // leaves the map (stored in ship.cargo) and the ship becomes the selection.
 function embark(s, landIdx, shipIdx) {
   var ship = s.units[shipIdx];
-  if (shipFreeCap(ship) <= 0) { s.msg = UNITS[ship.type].name + ' is full.'; return false; }
+  if (shipFreeCap(ship) <= 0) { if (ship.owner === 0) s.msg = UNITS[ship.type].name + ' is full.'; return false; }
   var u = s.units[landIdx];
   if (!ship.cargo) ship.cargo = [];
-  u.r = ship.r; u.c = ship.c; u.moves = 0; u.done = true;
+  u.r = ship.r; u.c = ship.c; u.moves = 0; u.done = true; u.fort = false; u.go = null;
   ship.cargo.push(u);
   s.units.splice(landIdx, 1);
-  s.msg = UNITS[u.type].name + ' boards ' + UNITS[ship.type].name;
   if (u.owner === 0) {
+    s.msg = UNITS[u.type].name + ' boards the ' + UNITS[ship.type].name + '.';
     s.curUnit = s.units.indexOf(ship);
     if (s.curUnit < 0 || s.curUnit >= s.units.length) s.curUnit = 0;
     s.cursorR = ship.r; s.cursorC = ship.c;
@@ -586,15 +831,63 @@ function disembark(s, shipIdx, nr, nc) {
   var u = ship.cargo.shift();
   u.r = nr; u.c = nc; u.moves = 0; u.done = true;
   s.units.push(u);
-  s.msg = UNITS[u.type].name + ' lands ashore.';
-  if (ship.owner === 0) updateFog(s);
+  if (ship.owner === 0) { s.msg = UNITS[u.type].name + ' lands ashore.'; updateFog(s); }
+  popHut(s, u);
   return true;
+}
+
+// Can unit u step onto (nr,nc) as a plain move (no fight, no boarding)?
+function canStep(s, u, nr, nc) {
+  if (!onMap(nr, nc)) return false;
+  var t = s.map[nr*MCOLS+nc];
+  return UNITS[u.type].sea ? isWater(t) : isLandPassable(t);
+}
+
+// Goody hut: entered by any unit. You get one of five things; a rival just
+// takes the gold.
+function popHut(s, u) {
+  var idx = u.r*MCOLS+u.c;
+  if (!s.huts || !s.huts[idx]) return;
+  delete s.huts[idx];
+  if (u.owner !== 0) { s.gold[u.owner] += 25; return; }
+  var r = roll(s, 100);
+  if (r < 30) {
+    var g = 25 + roll(s, 26);
+    s.gold[0] += g;
+    note(s, 'The village gives you ' + g + ' gold.');
+  } else if (r < 50) {
+    var opts = [];
+    for (var t = 0; t < TECHS.length; t++) if (techAvailable(s, 0, t) && t !== T_PHILOSOPHY) opts.push(t);
+    if (opts.length) {
+      var tk = opts[roll(s, opts.length)];
+      s.techs[0][tk] = true;
+      if (s.researching[0] === tk) { s.researching[0] = -1; s.resProgress[0] = 0; }
+      note(s, 'Village elders teach you ' + TECHS[tk].name + '.');
+    } else { s.gold[0] += 40; note(s, 'The village gives you 40 gold.'); }
+  } else if (r < 70) {
+    var type = canBuild(s, 0, U_HORSEMAN) ? U_HORSEMAN : (canBuild(s, 0, U_ARCHER) ? U_ARCHER : U_WARRIOR);
+    var nb = hexNeighbors(u.r, u.c);
+    for (var k = 0; k < nb.length; k++) {
+      var nr = nb[k][0], nc = nb[k][1];
+      if (!onMap(nr, nc) || !isLandPassable(s.map[nr*MCOLS+nc]) || unitAt(s, nr, nc, -1) >= 0) continue;
+      s.units.push({ type: type, owner: 0, r: nr, c: nc, hp: UNITS[type].hp, moves: 0, done: true });
+      note(s, 'Mercenaries join you: a ' + UNITS[type].name + '.');
+      return;
+    }
+    s.gold[0] += 30; note(s, 'The village gives you 30 gold.');
+  } else if (r < 85) {
+    var t2 = hexesWithin(u.r, u.c, 6);
+    for (var m = 0; m < t2.length; m++) { var fi = t2[m][0]*MCOLS+t2[m][1]; if (!s.fog[fi]) s.fog[fi] = 1; }
+    note(s, 'Scouts map the lands around the village.');
+  } else {
+    note(s, 'The village is abandoned.');
+  }
 }
 
 function moveUnit(s, unitIdx, dr, dc) {
   var u = s.units[unitIdx];
   var nr = u.r+dr, nc = u.c+dc;
-  if (nr<0||nr>=MROWS||nc<0||nc>=MCOLS) return false;
+  if (!onMap(nr, nc)) return false;
   var terr = s.map[nr*MCOLS+nc];
   var udata = UNITS[u.type];
   var ei = unitAt(s, nr, nc, unitIdx);
@@ -625,63 +918,118 @@ function moveUnit(s, unitIdx, dr, dc) {
   if (ei >= 0) {
     var enemy = s.units[ei];
     if (enemy.owner === u.owner) return false;
+    if (udata.str <= 0) return false;            // settlers don't fight
     combat(s, unitIdx, ei);
-    u.moves = 0; u.done = true;
     return true;
   }
 
-  u.r = nr; u.c = nc;
+  // Non-combat units can't walk into a foreign city.
+  var ci = cityAt(s, nr, nc);
+  if (ci >= 0 && s.cities[ci].owner !== u.owner && udata.str <= 0) return false;
+
+  u.r = nr; u.c = nc; u.fort = false;
   u.moves = Math.max(0, u.moves - cost);
   if (u.moves <= 0) u.done = true;
 
-  var ci = cityAt(s, nr, nc);
-  if (ci >= 0 && s.cities[ci].owner !== u.owner) {
-    s.cities[ci].owner = u.owner;
-    s.msg = s.cities[ci].name + ' captured!';
-    checkVictory(s);
-  }
+  if (ci >= 0 && s.cities[ci].owner !== u.owner) captureCity(s, ci, u.owner);
+  popHut(s, u);
   if (u.owner === 0) updateFog(s);
   return true;
 }
 
+function captureCity(s, ci, owner) {
+  var city = s.cities[ci], was = city.owner;
+  city.owner = owner;
+  city.pop = Math.max(1, city.pop - 1);
+  city.food = 0; city.prodProgress = 0;
+  city.prodType = 'unit'; city.prodIdx = U_WARRIOR;
+  // Walls and castles don't survive a sack.
+  city.improvements = city.improvements.filter(function (i) { return IMPR[i].effect !== 'def'; });
+  if (owner === 0) note(s, 'You capture ' + city.name + '!');
+  else if (was === 0) note(s, 'The ' + CIVS[owner].name + ' capture ' + city.name + '!');
+  else if (s.fog[city.r*MCOLS+city.c] > 0) note(s, 'The ' + CIVS[owner].name + ' take ' + city.name + '.');
+  checkVictory(s);
+}
+
+// Attack and defence strength for atk hitting def where def stands.
+function combatStr(s, atk, def) {
+  var a = UNITS[atk.type].str;
+  var d = UNITS[def.type].str + TERR_DEF[s.map[def.r*MCOLS+def.c]] + (def.fort ? 1 : 0);
+  var ci = cityAt(s, def.r, def.c);
+  if (ci >= 0 && s.cities[ci].owner === def.owner) d += cityDefBonus(s, ci);
+  return { a: Math.max(0.5, a), d: Math.max(0.5, d) };
+}
+
+// Exact odds of the melee: up to MELEE_ROUNDS rounds, each costing the
+// defender 1 health with chance a/(a+d), else the attacker; it stops when
+// either drops. Both standing at the end is a draw.
+var MELEE_ROUNDS = 6;
+function meleeOdds(s, atk, def) {
+  var st = combatStr(s, atk, def), p = st.a / (st.a + st.d);
+  var cur = {}; cur[atk.hp + ',' + def.hp] = 1;
+  var win = 0, lose = 0;
+  for (var round = 0; round < MELEE_ROUNDS; round++) {
+    var next = {};
+    for (var key in cur) {
+      var pr = cur[key], parts = key.split(','), ah = +parts[0], dh = +parts[1];
+      if (dh - 1 <= 0) win += pr * p; else { var k1 = ah + ',' + (dh - 1); next[k1] = (next[k1] || 0) + pr * p; }
+      if (ah - 1 <= 0) lose += pr * (1 - p); else { var k2 = (ah - 1) + ',' + dh; next[k2] = (next[k2] || 0) + pr * (1 - p); }
+    }
+    cur = next;
+  }
+  return { win: win, lose: lose, draw: Math.max(0, 1 - win - lose) };
+}
+
 function combat(s, ai, di) {
   var atk = s.units[ai], def = s.units[di];
-  var aStr = UNITS[atk.type].str;
-  var dStr = UNITS[def.type].str + TERR_DEF[s.map[def.r*MCOLS+def.c]];
-  // city defense bonus
-  var ci = cityAt(s, def.r, def.c);
-  if (ci >= 0 && s.cities[ci].owner === def.owner) dStr += cityDefBonus(s, ci);
-
-  var rounds = 4;
-  for (var i = 0; i < rounds; i++) {
+  var st = combatStr(s, atk, def);
+  var p = st.a / (st.a + st.d);
+  for (var i = 0; i < MELEE_ROUNDS; i++) {
     s.rseed = rng(s.rseed);
-    var roll = (s.rseed & 0xff) / 255;
-    if (roll < aStr / (aStr + dStr + 1)) def.hp--;
+    if ((s.rseed & 0xff) / 255 < p) def.hp--;
     else atk.hp--;
     if (atk.hp <= 0 || def.hp <= 0) break;
   }
+  atk.moves = 0; atk.done = true; atk.fort = false;
+  var seen = atk.owner === 0 || def.owner === 0;
 
   if (def.hp <= 0) {
-    s.msg = UNITS[atk.type].name + ' defeats ' + UNITS[def.type].name + '!';
-    atk.r = def.r; atk.c = def.c;
-    s.units.splice(di, 1);
-    if (ai > di) ai--;
-    if (s.curUnit > di) s.curUnit--;
-    if (s.curUnit >= s.units.length) s.curUnit = 0;
-    var cci = cityAt(s, atk.r, atk.c);
-    if (cci >= 0 && s.cities[cci].owner !== atk.owner) {
-      s.cities[cci].owner = atk.owner;
-      s.msg += ' ' + s.cities[cci].name + ' captured!';
+    if (seen) note(s, unitLabel(atk) + ' defeats ' + unitLabel(def).replace('Your ', 'your ') + '.');
+    killUnit(s, di);
+    var ai2 = s.units.indexOf(atk);
+    // The winner advances into an emptied tile (taking a city that's left bare).
+    if (unitAt(s, def.r, def.c, -1) < 0) {
+      atk.r = def.r; atk.c = def.c;
+      var cci = cityAt(s, atk.r, atk.c);
+      if (cci >= 0 && s.cities[cci].owner !== atk.owner) captureCity(s, cci, atk.owner);
+      popHut(s, atk);
     }
+    if (atk.owner === 0) { s.curUnit = ai2; updateFog(s); }
     checkVictory(s);
   } else if (atk.hp <= 0) {
-    s.msg = UNITS[atk.type].name + ' falls to ' + UNITS[def.type].name + '!';
-    s.units.splice(ai, 1);
-    if (s.curUnit >= s.units.length) s.curUnit = 0;
-  } else {
-    s.msg = UNITS[atk.type].name + ' health ' + atk.hp + ' vs ' + UNITS[def.type].name + ' health ' + def.hp;
+    if (seen) note(s, unitLabel(atk) + ' falls to ' + unitLabel(def).replace('Your ', 'your ') + '.');
+    killUnit(s, ai);
+    checkVictory(s);
+  } else if (seen) {
+    note(s, UNITS[atk.type].name + ' ' + atk.hp + '/' + UNITS[atk.type].hp + ' vs ' +
+         UNITS[def.type].name + ' ' + def.hp + '/' + UNITS[def.type].hp + ': both hold.');
   }
-  if (s.units[0] && s.units[0].owner === 0) updateFog(s);
+}
+
+function killUnit(s, idx) {
+  var cur = s.units[s.curUnit];
+  s.units.splice(idx, 1);
+  var ni = cur ? s.units.indexOf(cur) : -1;
+  s.curUnit = ni >= 0 ? ni : 0;
+}
+
+// Ranged damage ignores the unit's own health; cover (terrain, walls,
+// fortifying) soaks some of it.
+function rangedDamage(s, atk, def) {
+  var soak = Math.max(0, TERR_DEF[s.map[def.r*MCOLS+def.c]]) + (def.fort ? 1 : 0);
+  var ci = cityAt(s, def.r, def.c);
+  if (ci >= 0 && s.cities[ci].owner === def.owner) soak += Math.floor(cityDefBonus(s, ci) / 2);
+  return Math.max(1, Math.ceil(UNITS[atk.type].str / 2) - Math.floor(soak / 2));
 }
 
 function rangedAttack(s, ai, tr, tc) {
@@ -693,37 +1041,77 @@ function rangedAttack(s, ai, tr, tc) {
   if (ei < 0 || s.units[ei].owner === atk.owner) return false;
 
   var def = s.units[ei];
-  var dmg = Math.max(1, UNITS[atk.type].str);
+  var dmg = rangedDamage(s, atk, def);
   def.hp -= dmg;
-  atk.moves = 0; atk.done = true;
+  atk.moves = 0; atk.done = true; atk.fort = false;
+  var seen = atk.owner === 0 || def.owner === 0;
 
   if (def.hp <= 0) {
-    s.msg = UNITS[atk.type].name + ' destroys ' + UNITS[def.type].name + '!';
-    s.units.splice(ei, 1);
-    if (s.curUnit >= s.units.length) s.curUnit = 0;
+    if (seen) note(s, unitLabel(atk) + ' destroys ' + unitLabel(def).replace('Your ', 'your ') + '.');
+    killUnit(s, ei);
     checkVictory(s);
-  } else {
-    s.msg = UNITS[atk.type].name + ' hits ' + UNITS[def.type].name + ' (health ' + def.hp + ')';
+  } else if (seen) {
+    note(s, unitLabel(atk) + ' hits ' + unitLabel(def).replace('Your ', 'your ') + ' for ' + dmg + '.');
   }
   return true;
 }
 
-function checkVictory(s) {
-  var c0=0,c1=0,u0=0,u1=0;
-  for (var i=0;i<s.cities.length;i++) { if(s.cities[i].owner===0) c0++; else c1++; }
-  for (var i=0;i<s.units.length;i++) { if(s.units[i].owner===0) u0++; else u1++; }
-  if (c1===0 && u1===0 && (c0>0||s.turn===1)) { s.phase='won'; s.msg='VICTORY! You conquered the world!'; }
-  if (c0===0 && u0===0 && s.turn>1) { s.phase='lost'; s.msg='DEFEAT! Your civilization fell.'; }
+// ── Victory ──
+function civScore(s, o) {
+  var sc = 0;
+  for (var i = 0; i < s.cities.length; i++) if (s.cities[i].owner === o) sc += 4 + s.cities[i].pop * 2 + s.cities[i].improvements.length;
+  for (var t = 0; t < TECHS.length; t++) if (s.techs[o][t]) sc += 3;
+  return sc;
+}
+function playerScore(s) {
+  var base = civScore(s, 0) * 10;
+  if (s.phase === 'won') base += Math.max(0, (TURN_LIMIT - s.turn) * 8);
+  return Math.round(base * DIFF[s.diff || 'normal'].mult);
 }
 
+function checkVictory(s) {
+  if (s.phase !== 'play' || !s.alive) return;
+  for (var o = 0; o < s.nciv; o++) {
+    if (!s.alive[o]) continue;
+    var cities = 0, settlers = 0;
+    for (var i = 0; i < s.cities.length; i++) if (s.cities[i].owner === o) cities++;
+    for (var j = 0; j < s.units.length; j++) if (s.units[j].owner === o && s.units[j].type === U_SETTLER) settlers++;
+    if (cities === 0 && settlers === 0) {
+      s.alive[o] = false;
+      for (var k = s.units.length - 1; k >= 0; k--) if (s.units[k].owner === o) killUnit(s, k);
+      if (o === 0) { s.phase = 'lost'; s.result = 'fell'; note(s, 'Your civilization has fallen.'); return; }
+      note(s, 'The ' + CIVS[o].name + ' are no more.');
+    }
+  }
+  var rivalsLeft = 0;
+  for (var o2 = 1; o2 < s.nciv; o2++) if (s.alive[o2]) rivalsLeft++;
+  if (rivalsLeft === 0) { s.phase = 'won'; s.result = 'conquest'; note(s, 'Every rival has fallen. The world is yours!'); return; }
+  for (var o3 = 0; o3 < s.nciv; o3++) {
+    if (s.alive[o3] && s.techs[o3][T_PHILOSOPHY]) {
+      if (o3 === 0) { s.phase = 'won'; s.result = 'learning'; note(s, 'Your philosophers usher in an age of reason!'); }
+      else { s.phase = 'lost'; s.result = 'learning'; note(s, 'The ' + CIVS[o3].name + ' reach the age of reason first.'); }
+      return;
+    }
+  }
+  if (s.turn > TURN_LIMIT) {
+    var best = 0;
+    for (var o4 = 1; o4 < s.nciv; o4++) if (s.alive[o4] && civScore(s, o4) > civScore(s, best)) best = o4;
+    s.phase = best === 0 ? 'won' : 'lost';
+    s.result = 'time';
+    note(s, best === 0 ? 'Time runs out with your empire the greatest.' : 'Time runs out. The ' + CIVS[best].name + ' are greatest.');
+  }
+}
+
+// ── Turn flow ──
 function nextUnit(s) {
-  var start = s.curUnit;
-  for (var i=1; i<=s.units.length; i++) {
-    var idx = (start+i) % s.units.length;
-    if (s.units[idx].owner===0 && !s.units[idx].done) {
+  var n = s.units.length, start = s.curUnit;
+  for (var i=1; i<=n; i++) {
+    var idx = (start+i) % n;
+    var u = s.units[idx];
+    if (u.owner===0 && !u.done && !u.go) {
       s.curUnit = idx;
-      s.cursorR = s.units[idx].r;
-      s.cursorC = s.units[idx].c;
+      s.cursorR = u.r;
+      s.cursorC = u.c;
       scrollToCursor(s);
       return true;
     }
@@ -731,214 +1119,392 @@ function nextUnit(s) {
   return false;
 }
 
+function anyUnitReady(s) {
+  for (var i = 0; i < s.units.length; i++) {
+    var u = s.units[i];
+    if (u.owner === 0 && !u.done && !u.go) return true;
+  }
+  return false;
+}
+
+// Shortest walk (fewest steps) for u to (tr,tc) over tiles you have seen.
+// The target may hold a foe (the last step is then an attack).
+function findPath(s, u, tr, tc) {
+  if (!onMap(tr, tc) || (u.r === tr && u.c === tc)) return null;
+  var N = MROWS * MCOLS, prev = {}, start = u.r*MCOLS+u.c, goal = tr*MCOLS+tc;
+  var q = [start]; prev[start] = -1;
+  var sea = UNITS[u.type].sea;
+  for (var h = 0; h < q.length; h++) {
+    var cur = q[h];
+    if (cur === goal) break;
+    var r = Math.floor(cur / MCOLS), c = cur % MCOLS, nb = hexNeighbors(r, c);
+    for (var k = 0; k < nb.length; k++) {
+      var nr = nb[k][0], nc = nb[k][1];
+      if (!onMap(nr, nc)) continue;
+      var ni = nr*MCOLS+nc;
+      if (prev[ni] !== undefined) continue;
+      if (u.owner === 0 && !s.fog[ni]) continue;
+      var t = s.map[ni];
+      if (sea ? !isWater(t) : !isLandPassable(t)) continue;
+      var oi = unitAt(s, nr, nc, -1);
+      if (oi >= 0 && ni !== goal) continue;
+      if (oi >= 0 && s.units[oi].owner === u.owner) continue;
+      prev[ni] = cur;
+      q.push(ni);
+    }
+  }
+  if (prev[goal] === undefined) return null;
+  var path = [], at = goal;
+  while (at !== start) { path.unshift([Math.floor(at / MCOLS), at % MCOLS]); at = prev[at]; }
+  return path;
+}
+
+function pathTurns(s, u, path) {
+  var mov = UNITS[u.type].mov, left = u.moves, turns = 1;
+  for (var i = 0; i < path.length; i++) {
+    var cost = UNITS[u.type].sea ? 1 : TERR_MOVE[s.map[path[i][0]*MCOLS+path[i][1]]];
+    if (cost > left && left < mov) { turns++; left = mov; }
+    left = Math.max(0, left - cost);
+    if (left <= 0 && i < path.length - 1) { turns++; left = mov; }
+  }
+  return turns;
+}
+
+// Walk a unit along its go-to order as far as its moves allow. Stops (and
+// drops the order) when it arrives, is blocked, or meets a foe on the way.
+function runGoto(s, i) {
+  var u = s.units[i];
+  for (var guard = 0; guard < 8 && u.go && u.moves > 0 && !u.done; guard++) {
+    var path = findPath(s, u, u.go[0], u.go[1]);
+    if (!path || !path.length) { u.go = null; break; }
+    var step = path[0], oi = unitAt(s, step[0], step[1], -1);
+    if (oi >= 0) { u.go = null; if (u.owner === 0) note(s, UNITS[u.type].name + ' stops: the way is blocked.'); break; }
+    var before = u.moves;
+    if (!moveUnit(s, s.units.indexOf(u), step[0] - u.r, step[1] - u.c)) { if (u.moves === before) break; }
+    if (s.units.indexOf(u) < 0) return;
+    if (u.r === u.go[0] && u.c === u.go[1]) { u.go = null; u.done = true; }
+  }
+}
+
 function endTurn(s) {
   doAI(s);
   s.turn++;
+  var terr = computeTerritory(s);
 
-  // process both players
-  for (var owner = 0; owner < 2; owner++) {
-    // science
+  for (var owner = 0; owner < s.nciv; owner++) {
+    if (!s.alive[owner]) continue;
+    var D = DIFF[s.diff || 'normal'];
     var sci = 0;
-    for (var i=0;i<s.cities.length;i++) {
-      if (s.cities[i].owner !== owner) continue;
-      var city = s.cities[i];
-      sci += city.pop;
-      // library bonus
-      if (city.improvements) {
-        for (var j=0;j<city.improvements.length;j++) {
-          if (IMPR[city.improvements[j]].effect==='sci') sci += IMPR[city.improvements[j]].val;
-        }
-      }
-      // worked tiles (city hex + 6 neighbors)
-      var wtSci = cityWorkTiles(city.r, city.c);
-      for (var wi=0;wi<wtSci.length;wi++) {
-        var nr=wtSci[wi][0], nc=wtSci[wi][1];
-        if (nr>=0&&nr<MROWS&&nc>=0&&nc<MCOLS) sci += TERR_SCI[s.map[nr*MCOLS+nc]];
-      }
-    }
-    s.science[owner] += sci;
-
-    // research
-    if (s.researching[owner] >= 0) {
-      s.resProgress[owner] += sci;
-      if (s.resProgress[owner] >= TECHS[s.researching[owner]].cost) {
-        s.techs[owner][s.researching[owner]] = true;
-        if (owner === 0) s.msg = TECHS[s.researching[owner]].name + ' discovered! Unlocks ' + TECHS[s.researching[owner]].unlocks;
-        s.researching[owner] = -1;
-        s.resProgress[owner] = 0;
-      }
-    }
-    // AI auto-pick research
-    if (owner === 1 && s.researching[1] < 0) {
-      for (var t = 0; t < TECHS.length; t++) {
-        if (!s.techs[1][t] && hasTech(s, 1, TECHS[t].prereq)) {
-          s.researching[1] = t; break;
-        }
-      }
-    }
-
-    // cities
     for (var i=0;i<s.cities.length;i++) {
       var city = s.cities[i];
       if (city.owner !== owner) continue;
-      var food=0, prod=0, gold=0;
-      var wt=cityWorkTiles(city.r,city.c);
-      for (var wi=0;wi<wt.length;wi++) {
-        var nr=wt[wi][0],nc=wt[wi][1];
-        if (nr<0||nr>=MROWS||nc<0||nc>=MCOLS) continue;
-        var t=s.map[nr*MCOLS+nc];
-        food+=TERR_FOOD[t]; prod+=TERR_PROD[t]; gold+=TERR_GOLD[t];
-      }
-      // building yield bonuses — granary (food), marketplace (gold)
-      if (city.improvements) {
-        for (var j=0;j<city.improvements.length;j++) {
-          var eff = IMPR[city.improvements[j]].effect;
-          if (eff==='food') food += IMPR[city.improvements[j]].val;
-          else if (eff==='gold') gold += IMPR[city.improvements[j]].val;
-        }
-      }
-      city.food += food;
-      s.gold[owner] += gold + city.pop;
+      var y = cityYield(s, i, terr);
+      sci += y.sci;
+      s.gold[owner] += y.gold;
 
-      // growth
-      var growReq = CITY_GROW_FOOD * city.pop;
-      // aqueduct makes growth easier
-      if (city.improvements) {
-        for (var j=0;j<city.improvements.length;j++) {
-          if (IMPR[city.improvements[j]].effect==='grow') growReq = Math.floor(growReq * 0.7);
+      // growth (or starvation)
+      city.food += y.surplus;
+      if (city.food < 0) {
+        if (city.pop > 1) { city.pop--; city.food = 0; if (owner === 0) note(s, city.name + ' starves.'); }
+        else city.food = 0;
+      } else if (city.food >= growReq(city)) {
+        if (city.pop < popCap(city)) {
+          city.food = 0; city.pop++;
+          if (owner===0) note(s, city.name + ' grows to ' + city.pop + '.');
+        } else {
+          city.food = growReq(city);
+          if (owner === 0 && !city.capNoted) { note(s, city.name + ' needs an Aqueduct to grow.'); city.capNoted = true; }
         }
-      }
-      if (city.food >= growReq) {
-        city.food = 0; city.pop++;
-        if (owner===0) s.msg = city.name + ' grows to ' + city.pop + '!';
       }
 
       // production
+      var prod = owner === 0 ? y.prod : Math.max(1, Math.round(y.prod * D.aiProd));
       city.prodProgress += prod;
-      var buildCost;
-      if (city.prodType === 'unit') {
-        buildCost = UNITS[city.prodIdx].cost * 3;
-      } else {
-        buildCost = IMPR[city.prodIdx].cost;
-      }
-      if (city.prodProgress >= buildCost) {
-        city.prodProgress = 0;
-        if (city.prodType === 'impr') {
-          // add improvement
-          if (city.improvements.indexOf(city.prodIdx) < 0) {
-            city.improvements.push(city.prodIdx);
-            if (owner===0) s.msg = city.name + ' builds ' + IMPR[city.prodIdx].name + '!';
-          }
-          city.prodType = 'unit'; city.prodIdx = U_WARRIOR;
-        } else {
-          // spawn unit
-          var dirs = [[0,1],[1,0],[0,-1],[-1,0],[1,1],[-1,1],[1,-1],[-1,-1]];
-          for (var d=0;d<dirs.length;d++) {
-            var nr=city.r+dirs[d][0], nc=city.c+dirs[d][1];
-            if (nr<0||nr>=MROWS||nc<0||nc>=MCOLS) continue;
-            var tt=s.map[nr*MCOLS+nc];
-            var udata = UNITS[city.prodIdx];
-            if (udata.sea && !isWater(tt)) continue;
-            if (!udata.sea && (tt<T_PLAINS||tt>=T_MOUNTAIN)) continue;
-            if (unitAt(s,nr,nc,-1)>=0) continue;
-            s.units.push({
-              type:city.prodIdx, owner:owner, r:nr, c:nc,
-              hp:udata.hp, moves:udata.mov, done:true
-            });
-            if (owner===0) s.msg = city.name + ' produces ' + udata.name + '!';
-            break;
-          }
-        }
+      if (city.prodProgress >= buildCost(city)) finishBuild(s, i);
+    }
+
+    // research
+    s.gold[owner] = Math.max(0, s.gold[owner] - upkeep(s, owner));
+    if (owner !== 0) sci = Math.round(sci * D.aiSci);
+    if (s.researching[owner] >= 0) {
+      s.resProgress[owner] += sci;
+      var rt = s.researching[owner];
+      if (s.resProgress[owner] >= techCost(rt)) {
+        s.techs[owner][rt] = true;
+        if (owner === 0) note(s, TECHS[rt].name + ' discovered. Unlocks ' + TECHS[rt].unlocks + '.');
+        else if (TECHS[rt].era >= 3) note(s, 'The ' + CIVS[owner].name + ' learn ' + TECHS[rt].name + '.');
+        s.resProgress[owner] = s.resProgress[owner] - techCost(rt);
+        s.researching[owner] = -1;
       }
     }
+    if (owner !== 0 && s.researching[owner] < 0) aiPickResearch(s, owner);
   }
 
-  // refresh units
-  for (var i=0;i<s.units.length;i++) {
-    var u = s.units[i];
-    u.moves = UNITS[u.type].mov; u.done = false;
-    if (u.hp < UNITS[u.type].hp) {
-      var ci = cityAt(s, u.r, u.c);
-      if (ci >= 0 && s.cities[ci].owner === u.owner) u.hp = Math.min(UNITS[u.type].hp, u.hp+1);
+  // refresh units: moves back, heal at home or when fortified
+  for (var k=0;k<s.units.length;k++) {
+    var u = s.units[k];
+    u.moves = UNITS[u.type].mov;
+    u.done = u.owner === 0 && !!u.fort;
+    var maxHp = UNITS[u.type].hp;
+    if (u.hp < maxHp) {
+      var hc = cityAt(s, u.r, u.c);
+      if (hc >= 0 && s.cities[hc].owner === u.owner) u.hp = Math.min(maxHp, u.hp + 2);
+      else if (u.fort || terr.own[u.r*MCOLS+u.c] === u.owner) u.hp = Math.min(maxHp, u.hp + 1);
     }
   }
-  s.curUnit = 0;
+  // standing go-to orders walk on
+  var movers = s.units.filter(function (u) { return u.owner === 0 && u.go; });
+  for (var m = 0; m < movers.length; m++) { var mi = s.units.indexOf(movers[m]); if (mi >= 0) runGoto(s, mi); }
+
+  s.curUnit = s.units.length ? s.units.length - 1 : 0;
   updateFog(s);
-  nextUnit(s);
+  if (!nextUnit(s)) s.curUnit = 0;
   checkVictory(s);
+  // Research ran out: open the tech screen so the empire never idles.
+  if (s.phase === 'play' && s.researching[0] < 0 && anyResearchable(s, 0)) {
+    s.screen = 'tech';
+  }
+}
+
+function anyResearchable(s, o) {
+  for (var t = 0; t < TECHS.length; t++) if (techAvailable(s, o, t)) return true;
+  return false;
+}
+
+function spawnUnit(s, city, type) {
+  var udata = UNITS[type];
+  var spots = [[city.r, city.c]].concat(hexNeighbors(city.r, city.c));
+  for (var d = 0; d < spots.length; d++) {
+    var nr = spots[d][0], nc = spots[d][1];
+    if (!onMap(nr, nc)) continue;
+    var tt = s.map[nr*MCOLS+nc];
+    if (udata.sea ? !isWater(tt) : (d > 0 && !isLandPassable(tt))) continue;
+    if (unitAt(s, nr, nc, -1) >= 0) continue;
+    var u = { type: type, owner: city.owner, r: nr, c: nc, hp: udata.hp, moves: udata.mov, done: false };
+    s.units.push(u);
+    return u;
+  }
+  return null;
+}
+
+function finishBuild(s, ci) {
+  var city = s.cities[ci], owner = city.owner;
+  city.fresh = true;   // the AI re-plans after every finished build
+  if (city.prodType === 'impr') {
+    if (city.improvements.indexOf(city.prodIdx) < 0) city.improvements.push(city.prodIdx);
+    if (owner === 0) note(s, city.name + ' builds a ' + IMPR[city.prodIdx].name + '.');
+    city.prodProgress = 0;
+    city.prodType = 'unit'; city.prodIdx = bestDefender(s, owner);
+    if (owner === 0) s.msg = city.name + ': ' + IMPR[city.improvements[city.improvements.length - 1]].name + ' done. Now ' + UNITS[city.prodIdx].name + '.';
+    return;
+  }
+  // Settlers cost a citizen; a size-1 city waits until it grows.
+  if (city.prodIdx === U_SETTLER && city.pop < 2) {
+    city.prodProgress = unitCost(U_SETTLER);
+    if (owner === 0 && !city.settlerWait) { note(s, city.name + ' must grow to 2 for a Settler.'); city.settlerWait = true; }
+    return;
+  }
+  var u = spawnUnit(s, city, city.prodIdx);
+  if (!u) { city.prodProgress = buildCost(city); return; }
+  city.settlerWait = false;
+  if (city.prodIdx === U_SETTLER) city.pop--;
+  city.prodProgress -= buildCost(city);
+  if (owner === 0) { note(s, city.name + ' trains a ' + UNITS[city.prodIdx].name + '.'); u.done = false; }
+}
+
+function bestDefender(s, o) {
+  var best = U_WARRIOR, bs = 0;
+  for (var t = 0; t < UNITS.length; t++) {
+    if (UNITS[t].sea || t === U_SETTLER || UNITS[t].range > 0 || !canBuild(s, o, t)) continue;
+    var sc = UNITS[t].str + UNITS[t].hp * 0.5;
+    if (sc > bs) { bs = sc; best = t; }
+  }
+  return best;
 }
 
 // ── AI ──
-function doAI(s) {
-  for (var i=0;i<s.units.length;i++) {
-    var u=s.units[i];
-    if (u.owner!==1) continue;
+function aiPickResearch(s, o) {
+  var best = -1;
+  for (var t = 0; t < TECHS.length; t++) {
+    if (!techAvailable(s, o, t)) continue;
+    if (best < 0 || techCost(t) < techCost(best)) best = t;
+  }
+  s.researching[o] = best;
+}
 
-    if (u.type===U_SETTLER) {
-      // walk a bit then settle
-      if (cityAt(s,u.r,u.c)<0) {
-        var t=s.map[u.r*MCOLS+u.c];
-        // count nearby cities
-        var nearCity = false;
-        for (var j=0;j<s.cities.length;j++) {
-          if (hexDistance(u.r,u.c,s.cities[j].r,s.cities[j].c)<5) { nearCity=true; break; }
+function siteScore(s, r, c) {
+  if (!onMap(r, c) || !isLandPassable(s.map[r*MCOLS+c])) return -1;
+  for (var i = 0; i < s.cities.length; i++) if (hexDistance(r, c, s.cities[i].r, s.cities[i].c) < 3) return -1;
+  var sc = 0, t = hexesWithin(r, c, 1);
+  for (var k = 0; k < t.length; k++) {
+    var tt = s.map[t[k][0]*MCOLS+t[k][1]];
+    sc += TERR_FOOD[tt] * 2 + TERR_PROD[tt] + TERR_GOLD[tt];
+  }
+  if (cityIsCoastal(s, { r: r, c: c })) sc += 2;
+  return sc;
+}
+
+// One step toward (tr,tc), fighting whatever blocks the final hex.
+function stepToward(s, u, tr, tc) {
+  var path = findPath(s, u, tr, tc);
+  var i = s.units.indexOf(u);
+  if (path && path.length) return moveUnit(s, i, path[0][0] - u.r, path[0][1] - u.c);
+  // No route: greedy neighbour that gets closer.
+  var nb = hexNeighbors(u.r, u.c), best = null, bd = hexDistance(u.r, u.c, tr, tc);
+  for (var k = 0; k < nb.length; k++) {
+    if (!canStep(s, u, nb[k][0], nb[k][1]) || unitAt(s, nb[k][0], nb[k][1], -1) >= 0) continue;
+    var d = hexDistance(nb[k][0], nb[k][1], tr, tc);
+    if (d < bd) { bd = d; best = nb[k]; }
+  }
+  return best ? moveUnit(s, i, best[0] - u.r, best[1] - u.c) : false;
+}
+
+function aiTurn(s, o) {
+  var D = DIFF[s.diff || 'normal'];
+  var mine = s.units.filter(function (u) { return u.owner === o; });
+  var myCities = [];
+  for (var ci = 0; ci < s.cities.length; ci++) if (s.cities[ci].owner === o) myCities.push(s.cities[ci]);
+  var hostile = s.turn >= D.peace;
+
+  for (var ui = 0; ui < mine.length; ui++) {
+    var u = mine[ui];
+    if (s.units.indexOf(u) < 0) continue;
+    var ud = UNITS[u.type];
+
+    if (u.type === U_SETTLER) {
+      for (var step = 0; step < 3 && s.units.indexOf(u) >= 0 && u.moves > 0; step++) {
+        var here = siteScore(s, u.r, u.c);
+        var best = null, bs = here >= 0 ? here + 3 : -1;
+        var area = hexesWithin(u.r, u.c, 8);
+        for (var a = 0; a < area.length; a++) {
+          if (unitAt(s, area[a][0], area[a][1], s.units.indexOf(u)) >= 0) continue;
+          var sc = siteScore(s, area[a][0], area[a][1]) - hexDistance(u.r, u.c, area[a][0], area[a][1]);
+          if (sc > bs) { bs = sc; best = area[a]; }
         }
-        if (!nearCity && t>=T_PLAINS && t<T_MOUNTAIN) {
-          foundCity(s,i); i--; continue;
-        }
+        if (!best) { if (here >= 0 || myCities.length === 0) foundCity(s, s.units.indexOf(u)); break; }
+        if (!stepToward(s, u, best[0], best[1])) { if (here >= 0) foundCity(s, s.units.indexOf(u)); break; }
       }
-      // wander
-      s.rseed = rng(s.rseed);
-      var dir = (s.rseed>>4)%4;
-      var drs=[0,0,-1,1], dcs=[-1,1,0,0];
-      moveUnit(s,i,drs[dir],dcs[dir]);
       continue;
     }
+    if (ud.sea) continue;
 
-    // combat units — find targets
-    var bestR=-1,bestC=-1,bestD=999;
-    for (var j=0;j<s.units.length;j++) {
-      if (s.units[j].owner===0) {
-        var d=hexDistance(u.r,u.c,s.units[j].r,s.units[j].c);
-        if (d<bestD) { bestD=d; bestR=s.units[j].r; bestC=s.units[j].c; }
+    // Garrison: a city with no one inside keeps the first unit that reaches it.
+    var homeCi = cityAt(s, u.r, u.c);
+    if (homeCi >= 0 && s.cities[homeCi].owner === o) {
+      var others = 0;
+      for (var g = 0; g < mine.length; g++) if (mine[g] !== u && mine[g].r === u.r && mine[g].c === u.c) others++;
+      if (!u.guard) {
+        var guarded = false;
+        for (var g2 = 0; g2 < mine.length; g2++) if (mine[g2] !== u && mine[g2].guard === s.cities[homeCi].name && s.units.indexOf(mine[g2]) >= 0) guarded = true;
+        if (!guarded) u.guard = s.cities[homeCi].name;
+      }
+      if (u.guard === s.cities[homeCi].name) {
+        u.fort = true;
+        // shoot from the walls
+        if (ud.range > 0) aiShoot(s, u);
+        continue;
       }
     }
-    for (var j=0;j<s.cities.length;j++) {
-      if (s.cities[j].owner===0) {
-        var d=hexDistance(u.r,u.c,s.cities[j].r,s.cities[j].c);
-        if (d<bestD) { bestD=d; bestR=s.cities[j].r; bestC=s.cities[j].c; }
+    u.guard = null;
+
+    if (ud.range > 0 && aiShoot(s, u)) continue;
+
+    // Target: nearest foreign unit or city within reach (anywhere once at war).
+    var tgt = null, td = hostile ? 99 : 5;
+    for (var j = 0; j < s.units.length; j++) {
+      var e = s.units[j];
+      if (e.owner === o || UNITS[e.type].sea) continue;
+      var d = hexDistance(u.r, u.c, e.r, e.c);
+      if (d < td) { td = d; tgt = [e.r, e.c]; }
+    }
+    for (var c2 = 0; c2 < s.cities.length; c2++) {
+      var cy = s.cities[c2];
+      if (cy.owner === o) continue;
+      var d2 = hexDistance(u.r, u.c, cy.r, cy.c) - 1;  // cities pull a little harder
+      if (d2 < td) { td = d2; tgt = [cy.r, cy.c]; }
+    }
+    if (!tgt) {
+      // Unguarded home city first, else drift.
+      for (var hc = 0; hc < myCities.length; hc++) {
+        var cityHere = myCities[hc];
+        var occ = unitAt(s, cityHere.r, cityHere.c, -1);
+        if (occ < 0) { tgt = [cityHere.r, cityHere.c]; break; }
       }
     }
-    if (bestR>=0) {
-      var maxM = UNITS[u.type].mov;
-      for (var m=0;m<maxM;m++) {
-        var dr=bestR>u.r?1:(bestR<u.r?-1:0);
-        var dc=bestC>u.c?1:(bestC<u.c?-1:0);
-        if (dr!==0 && !moveUnit(s,i,dr,0)) {
-          if (dc!==0) moveUnit(s,i,0,dc);
-        } else if (dr===0&&dc!==0) moveUnit(s,i,0,dc);
-        if (i>=s.units.length||s.units[i].owner!==1) break;
+    if (!tgt) {
+      var nb = hexNeighbors(u.r, u.c), pick = nb[roll(s, 6)];
+      if (canStep(s, u, pick[0], pick[1]) && unitAt(s, pick[0], pick[1], -1) < 0) moveUnit(s, s.units.indexOf(u), pick[0] - u.r, pick[1] - u.c);
+      continue;
+    }
+    for (var mv = 0; mv < ud.mov + 1 && s.units.indexOf(u) >= 0 && u.moves > 0 && !u.done; mv++) {
+      // Only swing when the odds are fair (or the target is an empty city).
+      if (isHexNeighbor(u.r, u.c, tgt[0], tgt[1])) {
+        var di = unitAt(s, tgt[0], tgt[1], -1);
+        if (di >= 0) {
+          var od = meleeOdds(s, u, s.units[di]);
+          if (od.win < 0.4 && od.lose > 0.35) { u.fort = true; u.done = true; break; }
+        }
       }
+      if (!stepToward(s, u, tgt[0], tgt[1])) break;
     }
   }
 
-  // AI city production
-  for (var i=0;i<s.cities.length;i++) {
-    if (s.cities[i].owner!==1) continue;
-    var city = s.cities[i];
-    // build best available unit
-    var best = U_WARRIOR;
-    for (var ut=0; ut<UNITS.length; ut++) {
-      if (ut===U_SETTLER || ut===U_FRIGATE || ut===U_GALLEY) continue;
-      if (canBuild(s,1,ut)) best = ut;
+  // City production
+  var settlers = mine.filter(function (u) { return u.type === U_SETTLER && s.units.indexOf(u) >= 0; }).length;
+  var target = Math.min(8, 2 + Math.floor(s.turn / 15));
+  var army = mine.filter(function (u) { return u.type !== U_SETTLER && s.units.indexOf(u) >= 0; }).length;
+  var armyCap = 2 + myCities.length * 2 + (s.turn >= D.peace ? myCities.length : 0);
+  for (var k = 0; k < s.cities.length; k++) {
+    var city = s.cities[k];
+    if (city.owner !== o) continue;
+    if (!city.fresh && city.prodProgress > 0 && !(city.prodType === 'unit' && city.prodIdx === U_SETTLER && city.pop < 2)) continue;
+    city.fresh = false;
+    var guard = unitAt(s, city.r, city.c, -1) >= 0;
+    var choice = null;
+    if (!guard) choice = ['unit', bestDefender(s, o)];
+    else if (myCities.length + settlers < target && city.pop >= 2 && canBuild(s, o, U_SETTLER)) { choice = ['unit', U_SETTLER]; settlers++; }
+    else if ((s.turn + k) % 3 !== 0 || army >= armyCap) {
+      for (var im = 0; im < IMPR.length; im++) {
+        if (hasTech(s, o, IMPR[im].tech) && city.improvements.indexOf(im) < 0) { choice = ['impr', im]; break; }
+      }
     }
-    // occasionally build settlers if few cities
-    var aiCities=0;
-    for (var j=0;j<s.cities.length;j++) if (s.cities[j].owner===1) aiCities++;
-    if (aiCities < 4 && canBuild(s,1,U_SETTLER) && s.turn%8===0) best = U_SETTLER;
-    city.prodType = 'unit'; city.prodIdx = best;
+    if (!choice) {
+      army++;
+      var bt = U_WARRIOR, bsc = 0;
+      for (var t = 0; t < UNITS.length; t++) {
+        if (UNITS[t].sea || t === U_SETTLER || !canBuild(s, o, t)) continue;
+        var sc2 = UNITS[t].str + (UNITS[t].mov > 1 ? 1 : 0);
+        if (sc2 > bsc) { bsc = sc2; bt = t; }
+      }
+      choice = ['unit', bt];
+    }
+    city.prodType = choice[0]; city.prodIdx = choice[1];
+    // Rich rivals buy.
+    if (s.gold[o] > 80 && rushCost(city) <= s.gold[o] - 40) { s.gold[o] -= rushCost(city); city.prodProgress = buildCost(city); }
   }
 }
+
+function aiShoot(s, u) {
+  var range = UNITS[u.type].range, best = -1, bh = 99;
+  for (var j = 0; j < s.units.length; j++) {
+    var e = s.units[j];
+    if (e.owner === u.owner) continue;
+    var d = hexDistance(u.r, u.c, e.r, e.c);
+    if (d >= 1 && d <= range && e.hp < bh) { bh = e.hp; best = j; }
+  }
+  if (best < 0) return false;
+  return rangedAttack(s, s.units.indexOf(u), s.units[best].r, s.units[best].c);
+}
+
+function doAI(s) {
+  for (var o = 1; o < s.nciv; o++) {
+    if (!s.alive[o]) continue;
+    if (s.researching[o] < 0) aiPickResearch(s, o);
+    aiTurn(s, o);
+    if (s.phase !== 'play') return;
+  }
+}
+
 
 // ── Drawing ──
 
@@ -1005,38 +1571,35 @@ function scaleCtx(ctx, ox, oy, k) {
   };
 }
 
-function drawCell(ctx, r, c, s, sx, sy) {
-  var idx = r*MCOLS+c;
-  var fog = s.fog[idx];
-  if (fog===0) return;
-  var terr = s.map[idx];
-  var dim = fog===1;
-
-  // Draw all cell art in PC_ART space, scaled to fill the live CELL.
-  ctx = scaleCtx(ctx, sx, sy, CELL / PC_ART);
-
-  // Background fill — white hexagon. Filling the hex (not the box) also wipes any
-  // art that bled in from the row above, since their hexes never overlap.
+// Fog of the unknown, clipped to the hex. The fill lines are aligned to the
+// screen, not the tile, so neighbouring hexes join into one engraved sheet.
+function drawFogHex(ctx, sx, sy) {
+  var sz = CELL;
+  if (STYLE === 'wash') {
+    ctx.setColor('#8C8C8C');
+    ctx.fillPolygon(hexPts(sx, sy, sz));
+    return;
+  }
   ctx.setColor('#FFFFFF');
-  ctx.fillPolygon(hexPts(sx, sy, PC_ART));
+  ctx.fillPolygon(hexPts(sx, sy, sz));
   ctx.setColor('#000000');
-  if (terr === T_OCEAN) {
-    // Full stipple, masked to the hexagon so the texture doesn't square off.
-    for (var oy = 0; oy < PC_ART; oy += 2) {
-      var ooff = (oy % 4 === 0) ? 0 : 1;
-      for (var ox = ooff; ox < PC_ART; ox += 2) {
-        if (inHex(ox, oy, PC_ART)) ctx.fillRect(sx + ox, sy + oy, 1, 1);
-      }
-    }
-  } else if (terr === T_COAST) {
-    // Sparser stipple — every 4th pixel, masked to the hexagon
-    for (var py = 0; py < PC_ART; py += 4) {
-      for (var px = (py % 8 === 0) ? 0 : 2; px < PC_ART; px += 4) {
-        if (inHex(px, py, PC_ART)) ctx.fillRect(sx + px, sy + py, 1, 1);
-      }
+  var step = 6;
+  var y0 = Math.ceil(sy / step) * step;
+  for (var y = y0; y < sy + sz; y += step) {
+    var hw = hexHalfW(y - sy, sz);
+    if (hw < 1) continue;
+    var x0 = Math.ceil(sx + sz / 2 - hw), x1 = Math.floor(sx + sz / 2 + hw);
+    if (STYLE === 'atlas') {
+      // dotted rows, offset every other row: a quiet parchment texture
+      var off = ((y / step) & 1) ? 3 : 0;
+      for (var x = Math.ceil((x0 - off) / 6) * 6 + off; x < x1; x += 6) ctx.fillRect(x, y, 2, 2);
+    } else {
+      ctx.fillRect(x0, y, x1 - x0, 1);
     }
   }
+}
 
+function drawTerrainArt(ctx, terr, sx, sy, c) {
   // Terrain details — 56px cells with rich detail
   ctx.setColor('#000000');
   if (terr===T_OCEAN) {
@@ -1169,25 +1732,159 @@ function drawCell(ctx, r, c, s, sx, sy) {
     ctx.fillCircle(sx+19, sy+19, 3);
   }
 
-  // Dim cells (explored but out of sight): overlay a stipple to fade them
-  if (dim) {
+}
+
+// Sea in the two lighter looks: a couple of short swells, no stipple.
+function drawSparseWaves(ctx, terr, sx, sy, r, c, color) {
+  ctx.setColor(color);
+  var rows = terr === T_OCEAN ? [16, 36] : [22];
+  for (var w = 0; w < rows.length; w++) {
+    var wo = ((r + c + w) & 1) ? 10 : 18;
+    var wy = sy + rows[w];
+    thickLine(ctx, sx + wo, wy + 4, sx + wo + 7, wy);
+    thickLine(ctx, sx + wo + 7, wy, sx + wo + 14, wy + 4);
+    thickLine(ctx, sx + wo + 14, wy + 4, sx + wo + 21, wy);
+  }
+}
+
+// Goody hut: a little thatched roundhouse.
+function drawHut(g, sx, sy) {
+  var cx = sx + 28, by = sy + 44;
+  g.setColor('#FFFFFF');
+  g.fillRect(cx - 14, by - 22, 28, 24);
+  g.setColor('#000000');
+  fillTri(g, cx, by - 24, cx - 14, by - 10, cx + 14, by - 10);
+  g.fillRect(cx - 10, by - 10, 20, 10);
+  g.setColor('#FFFFFF');
+  g.fillRect(cx - 3, by - 7, 6, 7);
+  g.setColor('#000000');
+}
+
+function drawCell(ctx, r, c, s, sx, sy) {
+  var idx = r*MCOLS+c;
+  var fog = s.fog[idx];
+  if (fog === 0) { drawFogHex(ctx, sx, sy); return; }
+  var terr = s.map[idx];
+  var dim = fog === 1;
+  var water = isWater(terr);
+  var g = scaleCtx(ctx, sx, sy, CELL / PC_ART);
+
+  if (STYLE === 'wash' && water) {
+    ctx.setColor(terr === T_OCEAN ? '#B0B0B0' : '#D4D4D4');
+    ctx.fillPolygon(hexPts(sx, sy, CELL));
+    drawSparseWaves(g, terr, sx, sy, r, c, '#FFFFFF');
+  } else {
+    // White hexagon. Filling the hex (not the box) also wipes any art that
+    // bled in from the row above, since their hexes never overlap.
     ctx.setColor('#FFFFFF');
+    ctx.fillPolygon(hexPts(sx, sy, CELL));
+    if (water && STYLE === 'atlas') {
+      drawSparseWaves(g, terr, sx, sy, r, c, '#000000');
+    } else {
+      g.setColor('#000000');
+      if (terr === T_OCEAN) {
+        // Full stipple, masked to the hexagon so the texture doesn't square off.
+        for (var oy = 0; oy < PC_ART; oy += 2) {
+          var ooff = (oy % 4 === 0) ? 0 : 1;
+          for (var ox = ooff; ox < PC_ART; ox += 2) {
+            if (inHex(ox, oy, PC_ART)) g.fillRect(sx + ox, sy + oy, 1, 1);
+          }
+        }
+      } else if (terr === T_COAST) {
+        for (var py = 0; py < PC_ART; py += 4) {
+          for (var px = (py % 8 === 0) ? 0 : 2; px < PC_ART; px += 4) {
+            if (inHex(px, py, PC_ART)) g.fillRect(sx + px, sy + py, 1, 1);
+          }
+        }
+      }
+      drawTerrainArt(g, terr, sx, sy, c);
+    }
+  }
+
+  if (s.huts && s.huts[idx] && cityAt(s, r, c) < 0) drawHut(g, sx, sy);
+
+  // Dim cells (explored but out of sight): a stipple fades them
+  if (dim) {
+    g.setColor('#FFFFFF');
     for (var dy = 0; dy < PC_ART; dy += 2) {
       var doff = (dy % 4 === 0) ? 0 : 1;
       for (var dx = doff; dx < PC_ART; dx += 2) {
-        if (inHex(dx, dy, PC_ART)) ctx.fillRect(sx + dx, sy + dy, 1, 1);
+        if (inHex(dx, dy, PC_ART)) g.fillRect(sx + dx, sy + dy, 1, 1);
       }
     }
   }
 
-  // Hex outline
-  ctx.setColor('#000000');
-  ctx.setLineWidth(1);
-  var hp = hexPts(sx, sy, PC_ART);
-  for (var e = 0; e < 6; e++) {
-    var a = e * 2, b = ((e + 1) % 6) * 2;
-    ctx.drawLine(hp[a], hp[a + 1], hp[b], hp[b + 1]);
+  // Grid: a fine line when engraved, dotted in the atlas, none in the wash.
+  if (STYLE !== 'wash') {
+    ctx.setColor('#000000');
+    ctx.setLineWidth(1);
+    if (STYLE === 'atlas') ctx.setLineDash([2, 4]);
+    var hp = hexPts(sx, sy, CELL);
+    for (var e = 0; e < 6; e++) {
+      var a = e * 2, b = ((e + 1) % 6) * 2;
+      ctx.drawLine(hp[a], hp[a + 1], hp[b], hp[b + 1]);
+    }
+    if (STYLE === 'atlas') ctx.setLineDash([]);
   }
+}
+
+// Draw one hex edge, pulled `inset` px toward the hex centre.
+function hexEdge(ctx, sx, sy, a, b, inset) {
+  var hp = hexPts(sx, sy, CELL), cx = sx + CELL / 2, cy = sy + CELL / 2;
+  var t = inset / (CELL / 2);
+  var x1 = hp[a*2] + (cx - hp[a*2]) * t, y1 = hp[a*2+1] + (cy - hp[a*2+1]) * t;
+  var x2 = hp[b*2] + (cx - hp[b*2]) * t, y2 = hp[b*2+1] + (cy - hp[b*2+1]) * t;
+  ctx.drawLine(x1, y1, x2, y2);
+}
+
+// Visit every tile in view: fn(r, c, sx, sy).
+function eachViewTile(s, fn) {
+  for (var vr = 0; vr < VIEW_ROWS; vr++) {
+    for (var vc = 0; vc <= VIEW_COLS; vc++) {
+      var mr = s.viewR + vr, mc = s.viewC + vc;
+      if (!onMap(mr, mc)) continue;
+      fn(mr, mc, tileScreenX(vc, mr), tileScreenY(vr));
+    }
+  }
+}
+
+// Bold coastline wherever seen land meets water (all looks).
+function drawCoastlines(ctx, s) {
+  ctx.setColor('#000000');
+  ctx.setLineWidth(STYLE === 'engraved' ? 2 : Math.max(3, Math.round(CELL * 0.05)));
+  ctx.setLineCap('round');
+  eachViewTile(s, function (r, c, sx, sy) {
+    var idx = r*MCOLS+c;
+    if (!s.fog[idx] || isWater(s.map[idx])) return;
+    var nb = hexNeighbors(r, c);
+    for (var k = 0; k < 6; k++) {
+      var nr = nb[k][0], nc = nb[k][1];
+      if (!onMap(nr, nc) || !isWater(s.map[nr*MCOLS+nc])) continue;
+      hexEdge(ctx, sx, sy, NB_EDGE[k][0], NB_EDGE[k][1], 0);
+    }
+  });
+  ctx.setLineCap('butt');
+  ctx.setLineWidth(1);
+}
+
+// Borders: your land solid, rivals dashed, drawn just inside each edge.
+function drawBorders(ctx, s, terr) {
+  ctx.setColor('#000000');
+  var wMine = Math.max(3, Math.round(CELL * 0.07)), wRival = Math.max(2, Math.round(CELL * 0.045));
+  eachViewTile(s, function (r, c, sx, sy) {
+    var idx = r*MCOLS+c, o = terr.own[idx];
+    if (o < 0 || !s.fog[idx]) return;
+    var nb = hexNeighbors(r, c);
+    for (var k = 0; k < 6; k++) {
+      var nr = nb[k][0], nc = nb[k][1];
+      if (onMap(nr, nc) && terr.own[nr*MCOLS+nc] === o) continue;
+      if (o === 0) { ctx.setLineWidth(wMine); ctx.setLineDash([]); }
+      else { ctx.setLineWidth(wRival); ctx.setLineDash([Math.round(CELL * 0.12), Math.round(CELL * 0.08)]); }
+      hexEdge(ctx, sx, sy, NB_EDGE[k][0], NB_EDGE[k][1], (o === 0 ? wMine : wRival) / 2 + 2);
+    }
+  });
+  ctx.setLineDash([]);
+  ctx.setLineWidth(1);
 }
 
 // Draw unit as a detailed warrior figure inside badge
@@ -1455,12 +2152,26 @@ function drawUnitIcon(ctx, type, cx, cy, r, light) {
   }
 }
 
+
+// Little civ tag (first letter) on a rival's unit or city.
+function drawCivTag(ctx, owner, x, y, sz) {
+  ctx.setColor('#000000');
+  ctx.fillRect(x, y, sz, sz);
+  ctx.setColor('#FFFFFF');
+  ctx.setFont(Math.max(10, Math.round(sz * 0.72)), 'bold');
+  var ch = CIVS[owner].name.charAt(0), m = ctx.measureText(ch);
+  ctx.fillText(ch, x + (sz - m.width) / 2, y + (sz - m.height) / 2);
+  ctx.setColor('#000000');
+}
+
 function drawUnitOnMap(ctx, u, s, selected, sx, sy) {
   if (s.fog[u.r*MCOLS+u.c]<2 && u.owner!==0) return;
-  var isEnemy = u.owner===1;
+  var isEnemy = u.owner!==0;
   var k = CELL / PC_ART;
   var cx = sx + Math.floor(CELL/2);
   var cy = sy + Math.floor(CELL/2);
+  // A garrison sits small in the upper-left so its city stays readable.
+  if (cityAt(s, u.r, u.c) >= 0) { k *= 0.62; cx = sx + Math.round(CELL * 0.3); cy = sy + Math.round(CELL * 0.34); }
   // Icon is drawn about the cell center in PC_ART space, scaled to CELL.
   var g = scaleCtx(ctx, cx, cy, k);
 
@@ -1476,20 +2187,30 @@ function drawUnitOnMap(ctx, u, s, selected, sx, sy) {
     drawUnitIcon(g, u.type, cx, cy, 16, true);
   } else if (isEnemy) {
     // Enemy: white circle with thick black border
-    var R = Math.round(18 * k);
+    var R2 = Math.round(18 * k);
     ctx.setColor('#FFFFFF');
-    ctx.fillCircle(cx, cy, R);
+    ctx.fillCircle(cx, cy, R2);
     ctx.setColor('#000000');
-    ctx.drawCircle(cx, cy, R);
-    ctx.drawCircle(cx, cy, R+1);
-    ctx.drawCircle(cx, cy, R+2);
+    ctx.drawCircle(cx, cy, R2);
+    ctx.drawCircle(cx, cy, R2+1);
+    ctx.drawCircle(cx, cy, R2+2);
     drawUnitIcon(g, u.type, cx, cy, 14, false);
+    var ts = Math.max(12, Math.round(CELL * 0.24));
+    drawCivTag(ctx, u.owner, cx - R2 - 2, cy - R2 - 2, ts);
   } else {
     // Friendly: black circle badge
-    var R = Math.round(18 * k);
+    var R3 = Math.round(18 * k);
     ctx.setColor('#000000');
-    ctx.fillCircle(cx, cy, R);
+    ctx.fillCircle(cx, cy, R3);
     drawUnitIcon(g, u.type, cx, cy, 14, true);
+  }
+
+  // Fortified: a rampart bar under the badge
+  if (u.fort) {
+    ctx.setColor('#000000');
+    var fw = Math.round(28 * k), fh = Math.max(3, Math.round(4 * k));
+    ctx.fillRect(cx - fw / 2, cy + Math.round(20 * k) + 2, fw, fh);
+    for (var m = 0; m < 3; m++) ctx.fillRect(cx - fw / 2 + m * (fw - fh) / 2, cy + Math.round(20 * k) + 2 - fh, fh, fh);
   }
 
   // HP bar — bottom of cell
@@ -1497,13 +2218,18 @@ function drawUnitOnMap(ctx, u, s, selected, sx, sy) {
   if (u.hp < maxHp) {
     var barW = Math.floor((CELL-10)*u.hp/maxHp);
     ctx.setColor('#FFFFFF');
-    ctx.fillRect(sx+4, sy+CELL-8, CELL-8, 6);
+    ctx.fillRect(sx+4, sy+CELL-10, CELL-8, 7);
     ctx.setColor('#000000');
-    ctx.fillRect(sx+5, sy+CELL-7, barW, 4);
+    ctx.strokeRect(sx+4, sy+CELL-10, CELL-8, 7);
+    ctx.fillRect(sx+5, sy+CELL-9, barW, 5);
   }
 
-  // Done indicator — small open circle in top-right
-  if (u.owner===0 && u.done) {
+  // Done indicator — small open circle in top-right; go-to shows an arrow
+  if (u.owner===0 && u.go) {
+    ctx.setColor('#000000');
+    var ax = sx + CELL - 12, ay = sy + 8;
+    ctx.fillPolygon([ax - 6, ay - 4, ax + 2, ay - 4, ax + 2, ay - 8, ax + 9, ay, ax + 2, ay + 8, ax + 2, ay + 4, ax - 6, ay + 4]);
+  } else if (u.owner===0 && u.done && !u.fort) {
     ctx.setColor('#000000');
     ctx.drawCircle(sx+CELL-8, sy+7, 4);
   }
@@ -1525,9 +2251,11 @@ function drawCityOnMap(ctx, city, s, sx, sy) {
   if (s.fog[city.r*MCOLS+city.c]<1) return;
   var dim = s.fog[city.r*MCOLS+city.c]===1;
   var own = city.owner===0;
+  var real = ctx;
   // Draw the city in PC_ART space, scaled to fill the live CELL.
   ctx = scaleCtx(ctx, sx, sy, CELL / PC_ART);
-  // Owner distinction: own = solid black, enemy = stippled (texture)
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(sx+3, sy+3, PC_ART-6, PC_ART-14);
   ctx.setColor('#000000');
   // Outer wall
   ctx.fillRect(sx+4, sy+10, PC_ART-8, 3);
@@ -1554,7 +2282,7 @@ function drawCityOnMap(ctx, city, s, sx, sy) {
   // Gate
   ctx.fillRect(sx+Math.floor(PC_ART/2)-4, sy+34, 8, 9);
 
-  // Enemy cities: stipple over wall body to distinguish ownership
+  // Rival cities: stipple over the wall body
   if (!own) {
     ctx.setColor('#FFFFFF');
     fillStipple(ctx, sx+5, sy+13, PC_ART-10, 27);
@@ -1567,42 +2295,150 @@ function drawCityOnMap(ctx, city, s, sx, sy) {
   ctx.setColor('#000000');
   ctx.drawCircle(sx+PC_ART-10, sy+10, 9);
   ctx.drawCircle(sx+PC_ART-10, sy+10, 10);
-  ctx.setFont(FONT.small,'mono');
+  ctx.setFont(FONT.small,'bold');
   var popStr = ''+city.pop;
   var pm = ctx.measureText(popStr);
   ctx.fillText(popStr, sx+PC_ART-10-Math.floor(pm.width/2), sy+10-Math.floor(pm.height/2));
 
-  // City name stays inside the tile so it cannot spill into the next map row.
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.small);
-  var label = fitText(ctx, city.name, PC_ART - 4);
-  var nm = ctx.measureText(label);
-  var labelY = sy + PC_ART - nm.height - 2;
-  ctx.setColor('#FFFFFF');
-  ctx.fillRect(sx + 2, labelY - 1, PC_ART - 4, nm.height + 2);
-  ctx.setColor('#000000');
-  ctx.fillText(label, sx+Math.floor((PC_ART-nm.width)/2), labelY);
+  // Name plate: yours black on white, rivals white on black.
+  real.setFont(Math.max(11, Math.min(FONT.small, Math.round(CELL * 0.24))), 'bold');
+  var pw = CELL + Math.round(CELL * 0.3);
+  var label = fitText(real, city.name, pw - 6);
+  var nm = real.measureText(label);
+  var ph = Math.ceil(nm.height) + 4;
+  var px = sx + CELL / 2 - pw / 2, py = sy + CELL - ph - 1;
+  real.setColor(own ? '#FFFFFF' : '#000000');
+  real.fillRect(px, py, pw, ph);
+  real.setColor('#000000');
+  real.strokeRect(px, py, pw, ph);
+  real.setColor(own ? '#000000' : '#FFFFFF');
+  real.fillText(label, sx + CELL / 2 - nm.width / 2, py + 2);
+  real.setColor('#000000');
+  if (!own) drawCivTag(real, city.owner, sx + 2, sy + 2, Math.max(12, Math.round(CELL * 0.24)));
 
   // Dim overlay if explored but not visible
   if (dim) {
     ctx.setColor('#FFFFFF');
-    fillStipple(ctx, sx, sy, PC_ART, PC_ART);
+    fillStipple(ctx, sx, sy, PC_ART, PC_ART - 14);
+    ctx.setColor('#000000');
   }
 }
 
-function drawCursor(ctx, s) {
-  var sx = tileScreenX(s.cursorC - s.viewC, s.cursorR);
-  var sy = tileScreenY(s.cursorR - s.viewR);
-  if (sx < MAP_X - CELL || sy < MAP_Y - CELL || sx >= MAP_X + MAP_PX_W || sy >= MAP_Y + MAP_PX_H) return;
-  ctx.setColor('#000000');
-  // Bold hexagon outline, drawn twice (inset) for an e-ink-readable double ring.
-  ctx.setLineWidth(Math.max(3, Math.floor(CELL * 0.06)));
+function hexOutline(ctx, sx, sy, w) {
+  ctx.setLineWidth(w);
   var hp = hexPts(sx, sy, CELL);
   for (var e = 0; e < 6; e++) {
     var a = e * 2, b = ((e + 1) % 6) * 2;
     ctx.drawLine(hp[a], hp[a + 1], hp[b], hp[b + 1]);
   }
   ctx.setLineWidth(1);
+}
+
+function drawCursor(ctx, s) {
+  var vr = s.cursorR - s.viewR, vc = s.cursorC - s.viewC;
+  if (vr < 0 || vr >= VIEW_ROWS || vc < 0 || vc > VIEW_COLS) return;
+  ctx.setColor('#000000');
+  hexOutline(ctx, tileScreenX(vc, s.cursorR), tileScreenY(vr), Math.max(3, Math.floor(CELL * 0.06)));
+}
+
+// Small boxed label centred at the bottom of a hex (odds, damage, turns).
+function hexTag(ctx, sx, sy, text, inverse) {
+  ctx.setFont(Math.max(12, Math.min(FONT.small, Math.round(CELL * 0.26))), 'bold');
+  var m = ctx.measureText(text), pw = Math.ceil(m.width) + 8, ph = Math.ceil(m.height) + 4;
+  var px = Math.round(sx + CELL / 2 - pw / 2), py = Math.round(sy + CELL - ph - 2);
+  ctx.setColor(inverse ? '#000000' : '#FFFFFF');
+  ctx.fillRect(px, py, pw, ph);
+  ctx.setColor('#000000');
+  ctx.strokeRect(px, py, pw, ph);
+  ctx.setColor(inverse ? '#FFFFFF' : '#000000');
+  ctx.fillText(text, px + 4, py + 2);
+  ctx.setColor('#000000');
+}
+
+function inView(s, r, c) {
+  var vr = r - s.viewR, vc = c - s.viewC;
+  return vr >= 0 && vr < VIEW_ROWS && vc >= 0 && vc <= VIEW_COLS;
+}
+
+// Where the selected unit can go this tap, what a fight would cost, and the
+// planned route of a go-to order awaiting confirmation.
+function drawUnitHints(ctx, s, selUnit) {
+  if (!selUnit || selUnit.owner !== 0) return;
+  var ud = UNITS[selUnit.type];
+  if (!selUnit.done && selUnit.moves > 0) {
+    var nb = hexNeighbors(selUnit.r, selUnit.c);
+    for (var di = 0; di < nb.length; di++) {
+      var mr = nb[di][0], mc = nb[di][1];
+      if (!onMap(mr, mc) || !inView(s, mr, mc)) continue;
+      var mterr = s.map[mr*MCOLS+mc];
+      var occ = unitAt(s, mr, mc, s.curUnit);
+      var friendlyHere = occ >= 0 && s.units[occ].owner === selUnit.owner;
+      var canMove = false;
+      if (ud.sea) {
+        if (isWater(mterr)) canMove = !friendlyHere;
+        else if (selUnit.cargo && selUnit.cargo.length > 0 && isLandPassable(mterr) && occ < 0 && cityAt(s, mr, mc) < 0) canMove = true;
+      } else if (isWater(mterr)) {
+        canMove = friendlyHere && UNITS[s.units[occ].type].sea && shipFreeCap(s.units[occ]) > 0;
+      } else if (mterr !== T_MOUNTAIN && !(TERR_MOVE[mterr] > selUnit.moves && selUnit.moves < ud.mov)) {
+        canMove = !friendlyHere;
+      }
+      if (!canMove) continue;
+      var mx = tileScreenX(mc - s.viewC, mr), my = tileScreenY(mr - s.viewR);
+      var isEnemy = occ >= 0 && s.units[occ].owner !== selUnit.owner;
+      if (isEnemy) {
+        if (ud.str <= 0) continue;
+        ctx.setColor('#000000');
+        hexOutline(ctx, mx, my, Math.max(3, Math.floor(CELL * 0.05)));
+        var od = meleeOdds(s, selUnit, s.units[occ]);
+        hexTag(ctx, mx, my, Math.round(od.win * 100) + '%', od.win >= 0.5);
+      } else {
+        var dotR = Math.max(5, Math.floor(CELL * 0.08));
+        ctx.setColor('#000000');
+        ctx.fillCircle(mx + CELL / 2, my + CELL / 2, dotR);
+        ctx.setColor('#FFFFFF');
+        ctx.fillCircle(mx + CELL / 2, my + CELL / 2, Math.max(3, dotR - 3));
+      }
+    }
+  }
+
+  // Ranged target rings with the damage the shot would do.
+  if (!selUnit.done && ud.range > 0) {
+    for (var ui2 = 0; ui2 < s.units.length; ui2++) {
+      var en = s.units[ui2];
+      if (en.owner === selUnit.owner || s.fog[en.r*MCOLS+en.c] < 2) continue;
+      var hd = hexDistance(selUnit.r, selUnit.c, en.r, en.c);
+      if (hd < 1 || hd > ud.range || !inView(s, en.r, en.c)) continue;
+      var ex = tileScreenX(en.c - s.viewC, en.r), ey = tileScreenY(en.r - s.viewR);
+      var ecx = ex + CELL / 2, ecy = ey + CELL / 2, rr = Math.floor(CELL * 0.4);
+      ctx.setColor('#000000');
+      ctx.setLineWidth(Math.max(2, Math.floor(CELL * 0.045)));
+      ctx.drawCircle(ecx, ecy, rr);
+      ctx.setLineWidth(1);
+      thickLine(ctx, ecx - rr - 3, ecy, ecx - rr + 6, ecy);
+      thickLine(ctx, ecx + rr - 6, ecy, ecx + rr + 3, ecy);
+      thickLine(ctx, ecx, ecy - rr - 3, ecx, ecy - rr + 6);
+      var dmg = rangedDamage(s, selUnit, en);
+      hexTag(ctx, ex, ey, dmg >= en.hp ? 'kill' : '-' + dmg, dmg >= en.hp);
+    }
+  }
+
+  // Pending go-to: dots along the route, turns on the destination.
+  if (s.pendGo && s.pendGo.path) {
+    var path = s.pendGo.path;
+    for (var p = 0; p < path.length; p++) {
+      if (!inView(s, path[p][0], path[p][1])) continue;
+      var px = tileScreenX(path[p][1] - s.viewC, path[p][0]), py = tileScreenY(path[p][0] - s.viewR);
+      ctx.setColor('#000000');
+      if (p === path.length - 1) {
+        ctx.setLineDash([Math.round(CELL * 0.1), Math.round(CELL * 0.07)]);
+        hexOutline(ctx, px, py, Math.max(3, Math.floor(CELL * 0.06)));
+        ctx.setLineDash([]);
+        hexTag(ctx, px, py, s.pendGo.turns + (s.pendGo.turns === 1 ? ' turn' : ' turns'), true);
+      } else {
+        ctx.fillCircle(px + CELL / 2, py + CELL / 2, Math.max(4, Math.floor(CELL * 0.07)));
+      }
+    }
+  }
 }
 
 // ── Tech screen ──
@@ -1613,36 +2449,39 @@ function techInput(env, s) {
   var hit = env.input.hit;
   if (hit && hit.indexOf('tech:') === 0) {
     var ti = parseInt(hit.slice(5));
-    s.researching[0] = ti;
-    s.resProgress[0] = 0;
-    s.msg = 'Researching ' + TECHS[ti].name;
+    if (s.researching[0] !== ti) {
+      // Switching keeps half of what was put in.
+      s.resProgress[0] = Math.floor(s.resProgress[0] / 2);
+      s.researching[0] = ti;
+    }
+    s.msg = 'Researching ' + TECHS[ti].name + '.';
     s.screen = 'map';
-    return true;
+    return claimed();
   }
   return pageListInput(env, { stateKey: 'techScroll' });
 }
+
+function turnsFor(left, rate) { return rate > 0 ? Math.max(1, Math.ceil(left / rate)) : 0; }
 
 function drawTechScreen(ctx, env, s, W, H) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
   var y = drawHeader(ctx, env, 'Technology');
+  var rate = empireRates(s, 0).sci;
 
-  // Current research status
-  ctx.setFont(FONT.body);
   if (s.researching[0] >= 0) {
     var rt = TECHS[s.researching[0]];
-    ctx.fillText('Researching: ' + rt.name + ' (' + s.resProgress[0] + '/' + rt.cost + ')', PAD, y);
+    var left = techCost(s.researching[0]) - s.resProgress[0];
+    y = drawMeter(ctx, PAD, y, W - PAD * 2, rt.name, s.resProgress[0] + '/' + techCost(s.researching[0]) + (rate ? '  ' + turnsFor(left, rate) + 't' : ''), s.resProgress[0] / techCost(s.researching[0]));
   } else {
-    ctx.fillText('Select a tech to research:', PAD, y);
+    ctx.setFont(FONT.body, 'bold');
+    ctx.fillText('Choose what to research next', PAD, y);
+    y += pcLineH(FONT.body) + 2;
   }
-  y += pcLineH(FONT.body) + 2;
-  var sciFont = FONT.small;
-  ctx.setFont(sciFont);
-  ctx.fillText('Science/turn: ' + s.science[0], PAD, y);
-  y += pcLineH(sciFont) + GAP;
+  ctx.setFont(FONT.small);
+  ctx.fillText('Science +' + rate + ' a turn. Philosophy wins the game.', PAD, y);
+  y += pcLineH(FONT.small) + GAP;
 
-  // Two text lines per row, so the row has to be tall enough for both at the
-  // current font scale — 64px fixed put the second line through the separator.
   var techSubFont = FONT.small;
   var techTop = 6;
   var rowH = Math.max(uiTouchSize(env, 64, { min: 64, max: 96 }),
@@ -1651,14 +2490,14 @@ function drawTechScreen(ctx, env, s, W, H) {
     managed: true,
     items: TECHS.length,
     y: y,
-    h: H - y,
+    h: H - y - uiFooterBottomPad(env),
     rowH: rowH,
     stateKey: 'techScroll',
     renderItem: function(i, x, iy, w) {
       var ti = TECH_ORDER[i];
       var tech = TECHS[ti];
       var owned = s.techs[0][ti];
-      var available = !owned && hasTech(s, 0, tech.prereq);
+      var available = techAvailable(s, 0, ti);
       var isRes = s.researching[0] === ti;
 
       if (isRes) {
@@ -1667,24 +2506,24 @@ function drawTechScreen(ctx, env, s, W, H) {
         ctx.setColor('#FFFFFF');
       } else if (owned) {
         ctx.setColor('#000000');
-        fillStipple(ctx, x, iy + 2, w, rowH - 4);
-      } else {
-        ctx.setColor('#000000');
+        fillStipple(ctx, x + w - 90, iy + 2, 90, rowH - 4);
       }
+      if (!isRes) ctx.setColor('#000000');
 
-      ctx.setFont(FONT.body);
-      ctx.fillText('[' + ERA_NAMES[tech.era] + '] ' + tech.name, x + 8, iy + techTop);
+      ctx.setFont(FONT.body, available || isRes ? 'bold' : undefined);
+      ctx.fillText(tech.name, x + 8, iy + techTop);
       ctx.setFont(techSubFont);
-      var status = owned ? 'Done' : (available ? 'Cost: ' + tech.cost : 'Needs: ' + (tech.prereq >= 0 ? TECHS[tech.prereq].name : '?'));
-      ctx.fillText(fitText(ctx, status + '  Unlocks: ' + tech.unlocks, w - 16),
+      var era = ERA_NAMES[tech.era];
+      var status = owned ? 'Known'
+        : (available ? 'Cost ' + techCost(ti) + (rate ? ', ' + turnsFor(techCost(ti) - (isRes ? s.resProgress[0] : 0), rate) + ' turns' : '')
+        : (ti === T_PHILOSOPHY && hasTech(s, 0, tech.prereq) ? 'Needs every other tech' : 'Needs ' + (tech.prereq >= 0 ? TECHS[tech.prereq].name : '?')));
+      ctx.fillText(fitText(ctx, era + ' · ' + status + ' · ' + tech.unlocks, w - 16),
                    x + 8, iy + techTop + pcLineH(FONT.body));
 
-      if (isRes || owned) ctx.setColor('#000000');
+      ctx.setColor('#000000');
       ctx.fillRect(x, iy + rowH - RULE, w, RULE);
 
-      if (available && !isRes) {
-        env.hitZone(x, iy + 2, w, rowH - 4, 'tech:' + ti);
-      }
+      if (available && !isRes) env.hitZone(x, iy + 2, w, rowH - 4, 'tech:' + ti);
     }
   });
 }
@@ -2004,6 +2843,7 @@ function drawMeter(ctx, x, y, w, label, valStr, frac) {
   return y + lh + 4;
 }
 
+
 // ── City screen ──
 function myCityList(s) {
   var out = [];
@@ -2013,7 +2853,7 @@ function myCityList(s) {
 
 function cityInput(env, s) {
   var myCities = myCityList(s);
-  if (myCities.length === 0) { s.screen = 'map'; return true; }
+  if (myCities.length === 0) { s.screen = 'map'; return claimed(); }
   if (s.cityIdx >= myCities.length) s.cityIdx = 0;
   // claimed(): going back to the map is a screen change INSIDE the game. A
   // bare `true` leaves the Back unclaimed, so the nav stack pops too and the
@@ -2021,14 +2861,28 @@ function cityInput(env, s) {
   if (backPressed(env) || pcChar(env) === 'q') { s.screen = 'map'; return claimed(); }
 
   var hit = env.input.hit;
+  var city = s.cities[myCities[s.cityIdx]];
   if (hit && hit.indexOf('pb:') === 0) {
-    var city = s.cities[myCities[s.cityIdx]];
     var parts = hit.split(':');
-    city.prodType = parts[1];
-    city.prodIdx = parseInt(parts[2]);
-    city.prodProgress = 0;
-    return true;
+    if (city.prodType !== parts[1] || city.prodIdx !== parseInt(parts[2])) {
+      // Shields carry over between units, or between buildings, but switching
+      // kind loses half.
+      if (city.prodType !== parts[1]) city.prodProgress = Math.floor(city.prodProgress / 2);
+      city.prodType = parts[1];
+      city.prodIdx = parseInt(parts[2]);
+    }
+    return claimed();
   }
+  if (hit === 'buy') {
+    var cost = rushCost(city);
+    if (cost > 0 && s.gold[0] >= cost) {
+      s.gold[0] -= cost;
+      city.prodProgress = buildCost(city);
+      note(s, 'Bought ' + buildName(city) + ' in ' + city.name + ' for ' + cost + ' gold.');
+    }
+    return claimed();
+  }
+  if (hit === 'city_map') { s.cursorR = city.r; s.cursorC = city.c; centerViewOn(s, city.r, city.c); s.screen = 'map'; return claimed(); }
 
   // City nav — pager halves, arrow keys, and horizontal swipes, clamped like
   // the home pager. (Vertical swipes fall through to the build list.)
@@ -2050,23 +2904,16 @@ function drawCityScreen(ctx, env, s, W, H) {
 
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
-  var y = drawHeader(ctx, env, city.name);
+  var y = drawHeader(ctx, env, city.name, { action: { label: 'Map', id: 'city_map' } });
 
   var innerX = PAD, innerW = W - PAD * 2;
 
   // ── City panorama banner ──
-  // The banner is a picture, not a text row: keep it a fixed fraction of the
-  // screen height so it stays a readable landscape instead of collapsing to a
-  // wide 84px sliver on a tall panel.
   var bannerH = clamp(Math.round(H * 0.11), 84, 220);
-  var bannerTop = y;
   ctx.setColor('#000000');
   ctx.setLineWidth(RULE);
   ctx.strokeRect(innerX, y, innerW, bannerH);
   ctx.setLineWidth(1);
-  // Backdrop landscape fills the whole frame (corners covered later by badges);
-  // the skyline is inset so buildings never run under those badges.
-  // Floor sized so the FONT.small "Pop"/"Def" caption fits under its number.
   var badgeR = clamp(Math.round(bannerH * 0.24), Math.round(FONT.small * 1.5),
                      Math.max(44, Math.round(FONT.small * 2.6)));
   var skyInset = badgeR * 2 + GAP;
@@ -2075,7 +2922,6 @@ function drawCityScreen(ctx, env, s, W, H) {
   var sky = drawCitySkyline(ctx, innerX + skyInset, y + 2, innerW - skyInset * 2, bannerH - 4, city);
   ctx.unclip();
 
-  // Pop + defence badges in the reserved corners (white-backed, number over label).
   var defBonus = cityDefBonus(s, ci);
   function badge(bx, by, big, small) {
     var R = badgeR;
@@ -2099,17 +2945,12 @@ function drawCityScreen(ctx, env, s, W, H) {
   var badgeCy = y + Math.floor(bannerH / 2);
   badge(innerX + badgeR + 4, badgeCy, '' + city.pop, 'Pop');
   badge(innerX + innerW - badgeR - 4, badgeCy, '' + defBonus, 'Def');
-
   y += bannerH;
 
-  // ── Building tags under the skyline ──
-  // One small caption per landmark, centred under its building (clamped to the
-  // banner), with a short connector tick up to the silhouette.
   var lm = sky.landmarks;
   if (lm.length > 0) {
-    var tagFont = FONT.small;
-    var tagH = pcLineH(tagFont) + 6;
-    ctx.setFont(tagFont);
+    var tagH = pcLineH(FONT.small) + 6;
+    ctx.setFont(FONT.small);
     ctx.setColor('#000000');
     var prevR = innerX;
     for (var ti = 0; ti < lm.length; ti++) {
@@ -2117,9 +2958,8 @@ function drawCityScreen(ctx, env, s, W, H) {
       var tw = ctx.measureText(nm).width;
       var tcx = lm[ti].cx;
       var tx = Math.round(tcx - tw / 2);
-      if (tx < prevR + 4) tx = prevR + 4;                 // avoid overlap with previous
+      if (tx < prevR + 4) tx = prevR + 4;
       if (tx + tw > innerX + innerW) tx = innerX + innerW - tw;
-      // connector tick from building down into the tag strip
       ctx.fillRect(tcx - 1, y + 1, 2, 5);
       ctx.fillText(nm, tx, y + 7);
       prevR = tx + tw;
@@ -2128,24 +2968,12 @@ function drawCityScreen(ctx, env, s, W, H) {
   }
   y += GAP;
 
-  // ── Yield stat cards ──
-  var food = 0, prod = 0, gold = 0;
-  var wt = cityWorkTiles(city.r, city.c);
-  for (var wi = 0; wi < wt.length; wi++) {
-    var nr = wt[wi][0], nc = wt[wi][1];
-    if (nr < 0 || nr >= MROWS || nc < 0 || nc >= MCOLS) continue;
-    var t = s.map[nr * MCOLS + nc];
-    food += TERR_FOOD[t]; prod += TERR_PROD[t]; gold += TERR_GOLD[t];
-  }
-  // building yield bonuses (mirror endTurn)
-  for (var bi = 0; bi < city.improvements.length; bi++) {
-    var be = IMPR[city.improvements[bi]].effect, bv = IMPR[city.improvements[bi]].val;
-    if (be === 'food') food += bv; else if (be === 'gold') gold += bv;
-  }
+  // ── Yield cards: food surplus, production, gold ──
+  var yl = cityYield(s, ci);
   var cards = [
-    { kind: 'food', val: food },
-    { kind: 'prod', val: prod },
-    { kind: 'gold', val: gold }
+    { kind: 'food', val: yl.surplus },
+    { kind: 'prod', val: yl.prod },
+    { kind: 'gold', val: yl.gold }
   ];
   var cardW = Math.floor((innerW - GAP * 2) / 3);
   var cardH = Math.max(56, pcLineH(FONT.title) + GAP * 2);
@@ -2158,7 +2986,7 @@ function drawCityScreen(ctx, env, s, W, H) {
     drawYieldGlyph(ctx, cards[c2].kind, cxp + 8, y + (cardH - glyphSz) / 2, glyphSz);
     ctx.setColor('#000000');
     ctx.setFont(FONT.title, 'bold');
-    var vs = '+' + cards[c2].val;
+    var vs = (cards[c2].val >= 0 ? '+' : '') + cards[c2].val;
     var vm = ctx.measureText(vs);
     ctx.fillText(vs, cxp + cardW - vm.width - 10, y + (cardH - vm.height) / 2);
   }
@@ -2166,25 +2994,31 @@ function drawCityScreen(ctx, env, s, W, H) {
   y += cardH + GAP;
 
   // ── Growth + production meters ──
-  var growReq = CITY_GROW_FOOD * city.pop;
-  for (var gi = 0; gi < city.improvements.length; gi++) {
-    if (IMPR[city.improvements[gi]].effect === 'grow') growReq = Math.floor(growReq * 0.7);
-  }
-  y = drawMeter(ctx, innerX, y, innerW, 'Growth', city.food + '/' + growReq, city.food / growReq);
+  var gr = growReq(city);
+  var capped = city.pop >= popCap(city);
+  var gLabel = capped ? 'Size max (Aqueduct)' : (yl.surplus > 0 ? city.food + '/' + gr + '  ' + turnsFor(gr - city.food, yl.surplus) + 't' : city.food + '/' + gr + (yl.surplus < 0 ? ' starving' : ' stalled'));
+  y = drawMeter(ctx, innerX, y, innerW, 'Growth', gLabel, capped ? 1 : city.food / gr);
+  var bc = buildCost(city);
+  y = drawMeter(ctx, innerX, y, innerW, 'Build', city.prodProgress + '/' + bc + '  ' + turnsFor(bc - city.prodProgress, yl.prod) + 't', city.prodProgress / bc);
 
-  var prodName = city.prodType === 'unit' ? UNITS[city.prodIdx].name : IMPR[city.prodIdx].name;
-  var prodCost = city.prodType === 'unit' ? UNITS[city.prodIdx].cost * 3 : IMPR[city.prodIdx].cost;
-  y = drawMeter(ctx, innerX, y, innerW, 'Build', city.prodProgress + '/' + prodCost, city.prodProgress / prodCost);
+  // Now building + Buy
+  var rc = rushCost(city);
+  var bh = Math.max(40, FONT.small + 22);
   ctx.setFont(FONT.small);
+  var buyLabel = 'Buy ' + rc + 'g';
+  var buyW = buttonWidth(ctx, buyLabel);
   ctx.setColor('#000000');
-  ctx.fillText('Now building: ' + prodName, innerX, y);
-  y += pcLineH(FONT.small) + 2;
+  ctx.setFont(FONT.body, 'bold');
+  ctx.fillText(fitText(ctx, buildName(city), innerW - buyW - GAP), innerX, y + (bh - FONT.body) / 2);
+  if (rc > 0 && s.gold[0] >= rc) {
+    drawButton(ctx, env, buyLabel, innerX + innerW - buyW, y, buyW, bh, 'buy', { compact: true, size: FONT.small });
+  } else {
+    ctx.setFont(FONT.small);
+    rightText(ctx, rc > 0 ? 'Buy ' + rc + 'g (have ' + s.gold[0] + ')' : 'Done next turn', y + (bh - FONT.small) / 2, innerX + innerW);
+  }
+  y += bh + GAP;
 
-  // ── Buildable list (scrollable) ──
-  ctx.setColor('#000000');
-  drawCaps(ctx, env, 'Choose production', innerX, y);
-  y += FONT.label + GAP;
-
+  // ── Buildable list ──
   var coastal = cityIsCoastal(s, city);
   var builds = [];
   for (var ut = 0; ut < UNITS.length; ut++) {
@@ -2198,23 +3032,19 @@ function drawCityScreen(ctx, env, s, W, H) {
     builds.push({ kind: 'impr', idx: im });
   }
 
-  // Bottom pager strip (standard control, like home/terminal) when >1 city.
   var pagerH = uiCompactPagerHeight(env);
   var stripH = (myCities.length > 1) ? (RULE + pagerH) : 0;
   var listBottom = H - uiFooterBottomPad(env) - stripH;
 
-  // Same two-line row as the tech list: the name and its stat line both have
-  // to fit, so the row grows with the font rather than staying at 60px.
   var buildSubFont = FONT.small;
   var buildTop = 8;
   var rowH = Math.max(uiTouchSize(env, 60, { min: 60, max: 96 }),
                       buildTop + pcLineH(FONT.body) + pcLineH(buildSubFont) + buildTop);
-  var listH = listBottom - y;
   pageList(ctx, env, {
     managed: true,
     items: builds.length,
     y: y,
-    h: listH,
+    h: listBottom - y,
     rowH: rowH,
     stateKey: 'cityBuildScroll',
     renderItem: function(i, x, iy, w) {
@@ -2222,16 +3052,15 @@ function drawCityScreen(ctx, env, s, W, H) {
       var isUnit = b.kind === 'unit';
       var sel = (city.prodType === b.kind) && (city.prodIdx === b.idx);
       var name = isUnit ? UNITS[b.idx].name : IMPR[b.idx].name;
-      var cost = isUnit ? UNITS[b.idx].cost * 3 : IMPR[b.idx].cost;
+      var cost = isUnit ? unitCost(b.idx) : imprCost(b.idx);
+      var U = UNITS[b.idx];
       var sub = isUnit
-        ? ('STR ' + UNITS[b.idx].str + '  HP ' + UNITS[b.idx].hp + '  MOV ' + UNITS[b.idx].mov)
-        : (IMPR[b.idx].effect.charAt(0).toUpperCase() + IMPR[b.idx].effect.slice(1) + ' +' + IMPR[b.idx].val);
+        ? ('Str ' + U.str + ' · HP ' + U.hp + ' · Move ' + U.mov + (U.range ? ' · Range ' + U.range : '') + (b.idx === U_SETTLER ? ' · uses 1 pop' : ''))
+        : (IMPR[b.idx].effect === 'sci' ? '+' + Math.round(IMPR[b.idx].val / 6 * 100) + '% science' : IMPR[b.idx].effect === 'grow' ? 'Faster growth, size to 12' : '+' + IMPR[b.idx].val + ' ' + IMPR_HELP[IMPR[b.idx].effect]);
 
-      // selected row: filled black card, white content
       if (sel) { ctx.setColor('#000000'); ctx.fillRect(x, iy + 2, w, rowH - 4); }
       var fg = sel ? '#FFFFFF' : '#000000';
 
-      // icon tile on the left
       var iconBox = rowH - 12;
       var icx = x + 8, icy = iy + 6;
       ctx.setColor(fg);
@@ -2240,91 +3069,207 @@ function drawCityScreen(ctx, env, s, W, H) {
       ctx.setLineWidth(1);
       var gcx = icx + iconBox / 2, gcy = icy + iconBox / 2;
       if (isUnit) {
-        // drawUnitIcon draws at radius 14; scale it to whatever the icon tile
-        // ended up being instead of leaving a small glyph in a big box.
         var g = scaleCtx(ctx, gcx, gcy, (iconBox * 0.44) / 14);
         drawUnitIcon(g, b.idx, gcx, gcy, 14, sel);
       } else {
         drawImprGlyph(ctx, b.idx, gcx, gcy, fg, sel ? '#000000' : '#FFFFFF');
       }
 
-      // text block
       var tx = icx + iconBox + 12;
       ctx.setColor(fg);
-      ctx.setFont(FONT.body);
+      ctx.setFont(FONT.body, 'bold');
       ctx.fillText(name, tx, iy + buildTop);
       ctx.setFont(buildSubFont);
-      ctx.fillText(sub, tx, iy + buildTop + pcLineH(FONT.body));
-
-      // cost / hammer on the right
-      ctx.setColor(fg);
+      var cs = turnsFor(cost - (sel ? city.prodProgress : 0), yl.prod) + 't';
       ctx.setFont(FONT.body);
-      var cs = isUnit ? (cost + 'p') : (cost + 'p');
       var cm = ctx.measureText(cs);
       ctx.fillText(cs, x + w - cm.width - 12, iy + (rowH - cm.height) / 2);
+      ctx.setFont(buildSubFont);
+      ctx.fillText(fitText(ctx, sub, x + w - cm.width - 24 - tx), tx, iy + buildTop + pcLineH(FONT.body));
 
-      // separator
       ctx.setColor('#000000');
       ctx.fillRect(x, iy + rowH - RULE, w, RULE);
-
       env.hitZone(x, iy + 2, w, rowH - 4, 'pb:' + b.kind + ':' + b.idx);
     }
   });
 
-  // Bottom pager strip — shared control (chevrons + dots), like home/terminal.
   if (myCities.length > 1) {
-    var stripY = listBottom;
     ctx.setColor('#000000');
-    ctx.fillRect(PAD, stripY, W - PAD * 2, RULE);
-    drawPageIndicator(ctx, env, s.cityIdx, myCities.length, PAD, stripY + RULE, W - PAD * 2, pagerH);
+    ctx.fillRect(PAD, listBottom, W - PAD * 2, RULE);
+    drawPageIndicator(ctx, env, s.cityIdx, myCities.length, PAD, listBottom + RULE, W - PAD * 2, pagerH);
   }
+}
+
+// ── World screen: the whole map at a glance; tap to look there ──
+function worldLayout(env, s, y) {
+  var W = env.w, H = env.h;
+  var availW = W - PAD * 2, availH = Math.max(120, Math.round((H - y - uiFooterBottomPad(env)) * 0.62));
+  var cw = Math.max(3, Math.floor(Math.min(availW / (MCOLS + 0.5), availH / (MROWS * 0.8 + 0.2))));
+  var rh = Math.max(2, Math.round(cw * 0.8));
+  var mw = Math.round(cw * (MCOLS + 0.5)), mh = rh * MROWS + Math.round(cw * 0.2);
+  return { x: Math.floor((W - mw) / 2), y: y, cw: cw, rh: rh, w: mw, h: mh };
+}
+
+function worldInput(env, s) {
+  if (backPressed(env) || pcChar(env) === 'q') { s.screen = 'map'; return claimed(); }
+  if (env.input.hit === 'world_map') {
+    var L = worldLayout(env, s, s._worldY || 100);
+    var r = clamp(Math.floor((env.input.touch.y - L.y) / L.rh), 0, MROWS - 1);
+    var c = clamp(Math.floor((env.input.touch.x - L.x - ((r & 1) ? L.cw / 2 : 0)) / L.cw), 0, MCOLS - 1);
+    s.cursorR = r; s.cursorC = c;
+    centerViewOn(s, r, c);
+    s.screen = 'map';
+    return claimed();
+  }
+  return false;
+}
+
+function drawWorldScreen(ctx, env, s, W, H) {
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+  var y = drawHeader(ctx, env, 'World');
+  s._worldY = y;
+  var L = worldLayout(env, s, y);
+  var terr = computeTerritory(s);
+  ctx.setColor('#7A7A7A');
+  ctx.fillRect(L.x, L.y, L.w, L.h);
+  for (var r = 0; r < MROWS; r++) {
+    for (var c = 0; c < MCOLS; c++) {
+      var idx = r*MCOLS+c, x = L.x + c * L.cw + ((r & 1) ? L.cw / 2 : 0), yy = L.y + r * L.rh;
+      var f = s.fog[idx], t = s.map[idx];
+      if (!f) { ctx.setColor('#7A7A7A'); ctx.fillRect(x, yy, L.cw, L.rh); continue; }
+      if (isWater(t)) { ctx.setColor(t === T_OCEAN ? '#C4C4C4' : '#DDDDDD'); ctx.fillRect(x, yy, L.cw, L.rh); }
+      else if (t === T_MOUNTAIN || t === T_HILLS || t === T_FOREST) {
+        ctx.setColor('#000000');
+        var d = Math.max(1, Math.floor(L.cw / 3));
+        ctx.fillRect(x + L.cw / 2 - d / 2, yy + L.rh / 2 - d / 2, d, d);
+      }
+      if (terr.own[idx] === 0) {
+        ctx.setColor('#000000');
+        ctx.fillRect(x, yy + L.rh - 1, L.cw, 1);
+      }
+    }
+  }
+  // cities and your units on top
+  for (var i = 0; i < s.cities.length; i++) {
+    var ct = s.cities[i];
+    if (!s.fog[ct.r*MCOLS+ct.c]) continue;
+    var cx = L.x + ct.c * L.cw + ((ct.r & 1) ? L.cw / 2 : 0), cy = L.y + ct.r * L.rh;
+    var cs = Math.max(6, L.cw + 3);
+    ctx.setColor('#000000');
+    ctx.fillRect(cx + L.cw / 2 - cs / 2, cy + L.rh / 2 - cs / 2, cs, cs);
+    if (ct.owner !== 0) { ctx.setColor('#FFFFFF'); ctx.fillRect(cx + L.cw / 2 - cs / 2 + 2, cy + L.rh / 2 - cs / 2 + 2, cs - 4, cs - 4); ctx.setColor('#000000'); ctx.strokeRect(cx + L.cw / 2 - cs / 2, cy + L.rh / 2 - cs / 2, cs, cs); }
+  }
+  for (var j = 0; j < s.units.length; j++) {
+    var u = s.units[j];
+    if (u.owner !== 0) continue;
+    var ux = L.x + u.c * L.cw + ((u.r & 1) ? L.cw / 2 : 0) + L.cw / 2, uy = L.y + u.r * L.rh + L.rh / 2;
+    ctx.setColor('#000000');
+    ctx.fillCircle(ux, uy, Math.max(2, Math.round(L.cw * 0.45)));
+  }
+  // viewport frame
+  ctx.setColor('#000000');
+  ctx.setLineWidth(RULE);
+  ctx.strokeRect(L.x + s.viewC * L.cw, L.y + s.viewR * L.rh, (VIEW_COLS + 0.5) * L.cw, VIEW_ROWS * L.rh);
+  ctx.strokeRect(L.x - 2, L.y - 2, L.w + 4, L.h + 4);
+  ctx.setLineWidth(1);
+  env.hitZone(L.x, L.y, L.w, L.h, 'world_map');
+
+  // Legend + rivals
+  y = L.y + L.h + GAP * 2;
+  ctx.setFont(FONT.small);
+  ctx.fillText('■ yours  □ rival city  ● your unit  · tap to look', PAD, y);
+  y += pcLineH(FONT.small) + GAP;
+  y = sectionLabel(ctx, env, 'Civilizations', y);
+  for (var o = 0; o < s.nciv; o++) {
+    var nc = 0, np = 0, nt = 0;
+    for (var k = 0; k < s.cities.length; k++) if (s.cities[k].owner === o) { nc++; np += s.cities[k].pop; }
+    for (var t2 = 0; t2 < TECHS.length; t2++) if (s.techs[o][t2]) nt++;
+    ctx.setFont(FONT.body, o === 0 ? 'bold' : undefined);
+    ctx.setColor('#000000');
+    var line = CIVS[o].name + (o === 0 ? ' (you)' : '');
+    ctx.fillText(line, PAD, y);
+    ctx.setFont(FONT.small);
+    rightText(ctx, s.alive[o] ? nc + (nc === 1 ? ' city · ' : ' cities · ') + np + ' pop · ' + nt + ' techs · ' + civScore(s, o) + ' pts' : 'fallen', y + 2, W - PAD);
+    y += pcLineH(FONT.body) + GAP;
+    if (y > H - uiFooterBottomPad(env) - FONT.body) break;
+  }
+}
+
+// ── Chronicle (event log) ──
+function logInput(env, s) {
+  if (backPressed(env) || pcChar(env) === 'q') { s.screen = 'map'; return claimed(); }
+  return pageListInput(env, { stateKey: 'logScroll' });
+}
+
+function drawLogScreen(ctx, env, s, W, H) {
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+  var y = drawHeader(ctx, env, 'Chronicle');
+  var log = (s.log || []).slice().reverse();
+  if (!log.length) {
+    drawEmptyState(ctx, env, y + PAD, { title: 'Nothing yet', body: 'Founding, battles, discoveries and growth are written here as they happen.' });
+    return;
+  }
+  var lh = pcLineH(FONT.small);
+  var rowH = GAP + lh * 3 + GAP;
+  pageList(ctx, env, {
+    managed: true, items: log.length, y: y, h: H - y - uiFooterBottomPad(env), rowH: rowH, stateKey: 'logScroll',
+    renderItem: function (i, x, iy, w) {
+      var e = log[i];
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.small, 'bold');
+      ctx.fillText(yearOf(e.t) + ' · turn ' + e.t, x + 4, iy + GAP);
+      ctx.setFont(FONT.small);
+      var lines = wrapLines(ctx, e.m, w - 8);
+      for (var k = 0; k < Math.min(2, lines.length); k++) ctx.fillText(lines[k], x + 4, iy + GAP + lh * (k + 1));
+      ctx.fillRect(x, iy + rowH - RULE, w, RULE);
+    }
+  });
 }
 
 // ── Help screen ──
 var HELP_PAGES = [
-  { title: 'Controls', lines: [
-    'Tap your unit to select it.',
-    'Tap an adjacent highlighted tile to move.',
-    'Tap an enemy tile to attack.',
-    'Tap Build with a Settler to found a city.',
-    'Tap Next to cycle units.',
-    'Tap End to finish the turn.',
-    'Open Menu for Tech, City, Help, New.',
-    'Swipe the map to scroll.',
-    'Keyboard shortcuts still work.',
+  { title: 'Moving', lines: [
+    'Tap one of your units to select it.',
+    'Dots mark where it can step; tap one.',
+    'Tap a far hex to plan a route, tap it',
+    'again to go. The unit walks on each turn.',
+    'Next skips to the next ready unit.',
+    'End finishes the turn (it darkens',
+    'when nobody is left to move).',
+    'Swipe the map to look around.',
   ]},
-  { title: 'Gameplay', lines: [
-    'Found cities with Settlers using Build.',
-    'Cities produce units and buildings.',
-    'Research techs to unlock new units.',
-    'Move units into enemies to attack.',
-    'Build ships in a coastal city.',
-    'Move a unit onto a ship to board it.',
-    'Move a loaded ship onto shore to unload.',
-    'Capture all enemy cities to win!',
+  { title: 'Fighting', lines: [
+    'Tap an enemy next to you to attack.',
+    'The % on it is your chance to win.',
+    'Archers and siege shoot from range:',
+    'the tag shows damage, or "kill".',
+    'Fortify: +1 defence, heals each turn.',
+    'Hills, forests, walls help defenders.',
+    'Empty cities fall to whoever walks in.',
   ]},
-  { title: 'Units', lines: [
-    'Warrior — basic melee fighter',
-    'Settler — founds new cities',
-    'Archer — ranged attack (2 tiles)',
-    'Spearman — strong defense',
-    'Swordsman — heavy melee',
-    'Horseman — fast (3 moves)',
-    'Knight — armored cavalry',
-    'Catapult — siege (range 3)',
-    'Crossbow — improved ranged',
-    'Musketeer — powerful infantry',
-    'Cannon — heavy siege (range 4)',
-    'Galley — early ship (needs Sailing)',
-    'Frigate — warship (needs Navigation)',
+  { title: 'Cities', lines: [
+    'Settler > Found starts a city (3+ hexes',
+    'from any other). A city claims land',
+    'two hexes around it; each citizen works',
+    'its best tile. Citizens eat 2 food.',
+    'Size 6 needs an Aqueduct to grow on.',
+    'Settlers cost 1 pop (city size 2+).',
+    'Tap your city to open it. Buy finishes',
+    'the build for gold.',
   ]},
-  { title: 'Terrain', lines: [
-    'Plains/Grass — easy to cross',
-    'Forest — slow, +1 defense',
-    'Hills — slow, +2 defense',
-    'Mountain/Ocean — impassable',
-    'Desert — fast, no food',
-    'Swamp — very slow, -1 defense',
+  { title: 'Winning', lines: [
+    'Conquest: every rival loses its cities.',
+    'Learning: know every tech, then',
+    'research Philosophy first.',
+    'Time: after turn ' + TURN_LIMIT + ' the biggest score wins.',
+    'Huts: enter them for gold, techs,',
+    'mercenaries or maps.',
+    'Rivals stay calm early (less on Hard).',
+    'Three units per city are free; each',
+    'extra one costs 1 gold a turn.',
+    'Menu > World shows the whole map.',
   ]},
 ];
 
@@ -2338,6 +3283,9 @@ function helpInput(env, s) {
     if (sw.dir === 'left') s.helpPage++;
     if (sw.dir === 'right') s.helpPage--;
   }
+  var hit = env.input.hit;
+  if (hit === '_page_next') s.helpPage++;
+  if (hit === '_page_prev') s.helpPage--;
   var k = env.input.key;
   if (k === 'ArrowRight' || k === 'ArrowDown') s.helpPage++;
   if (k === 'ArrowLeft' || k === 'ArrowUp') s.helpPage--;
@@ -2349,61 +3297,44 @@ function drawHelpScreen(ctx, env, s, W, H) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
   var y = drawHeader(ctx, env, 'How to play');
-
-
   if (s.helpPage == null) s.helpPage = 0;
   s.helpPage = clamp(s.helpPage, 0, HELP_PAGES.length - 1);
-  var pages = HELP_PAGES;
-  var pg = pages[s.helpPage];
-
-  // Page title: a section label (round 4: no second rule under the header)
+  var pg = HELP_PAGES[s.helpPage];
   y = sectionLabel(ctx, env, pg.title, y);
-
-  // Page content
-  ctx.setFont(FONT.small);
-  var lineH = pcLineH(FONT.small) + 2;
+  ctx.setFont(FONT.body);
+  var lineH = pcLineH(FONT.body) + 4;
   for (var i = 0; i < pg.lines.length; i++) {
-    ctx.fillText(pg.lines[i], PAD + 8, y);
+    ctx.fillText(fitText(ctx, pg.lines[i], W - PAD * 2), PAD, y);
     y += lineH;
   }
-
-  // Page indicator at bottom
-  var dotY = H - uiFooterBottomPad(env) - 28;
-  var dotR = 5, dotGap = 16;
-  var dotsW = pages.length * dotGap;
-  var dotX = Math.floor((W - dotsW) / 2);
-  for (var i = 0; i < pages.length; i++) {
-    var cx = dotX + i * dotGap + dotR;
-    if (i === s.helpPage) {
-      ctx.fillCircle(cx, dotY, dotR);
-    } else {
-      ctx.drawCircle(cx, dotY, dotR);
-    }
-  }
-  ctx.setFont(FONT.small);
-  centerText(ctx, 'Swipe to change page', dotY + 12, W);
+  var pagerH = uiCompactPagerHeight(env);
+  var py = H - uiFooterBottomPad(env) - pagerH;
+  ctx.fillRect(PAD, py - RULE, W - PAD * 2, RULE);
+  drawPageIndicator(ctx, env, s.helpPage, HELP_PAGES.length, PAD, py, W - PAD * 2, pagerH);
 }
 
-function paperCivMenuItems(s, selectedUnit) {
+// ── Menu ──
+function paperCivMenuItems(s) {
   return [
-    { label: 'Tech', id: 'menu_tech' },
-    { label: 'City', id: 'menu_city' },
-    { label: 'Help', id: 'menu_help' },
-    { label: s.confirmNew ? 'Sure New' : 'New', id: 'menu_new', filled: s.confirmNew }
+    { label: 'Technology', id: 'menu_tech' },
+    { label: 'Cities', id: 'menu_city' },
+    { label: 'World', id: 'menu_world' },
+    { label: 'Chronicle', id: 'menu_log' },
+    { label: 'Map: ' + STYLE_NAMES[STYLE], id: 'menu_style' },
+    { label: 'How to play', id: 'menu_help' },
+    { label: 'New game', id: 'menu_new' }
   ];
 }
 
-function drawPaperCivMenu(ctx, env, s, W, headerY, selectedUnit) {
-  var items = paperCivMenuItems(s, selectedUnit);
+function drawPaperCivMenu(ctx, env, s, W, headerY) {
+  var items = paperCivMenuItems(s);
   env.hitZone(0, headerY, W, env.h - headerY, 'menu_scrim');
 
-  var rowH = uiTouchSize(env, 64, { min: 68, max: 84 });
+  var rowH = uiTouchSize(env, 60, { min: 60, max: 84 });
   var pad = GAP;
   ctx.setFont(FONT.body);
   var menuW = uiTouchSize(env, 220, { min: 240, max: 340 });
-  for (var i = 0; i < items.length; i++) {
-    menuW = Math.max(menuW, buttonWidth(ctx, items[i].label) + PAD * 2);
-  }
+  for (var i = 0; i < items.length; i++) menuW = Math.max(menuW, buttonWidth(ctx, items[i].label) + PAD * 2);
   menuW = Math.min(W - PAD * 2, menuW);
   var menuH = items.length * rowH + pad * 2;
   var mx = W - PAD - menuW;
@@ -2416,11 +3347,10 @@ function drawPaperCivMenu(ctx, env, s, W, headerY, selectedUnit) {
   ctx.strokeRect(mx, my, menuW, menuH);
   ctx.setLineWidth(1);
 
-  for (var i = 0; i < items.length; i++) {
-    var item = items[i];
-    var ry = my + pad + i * rowH;
-    var pressed = pressing(env, mx, ry, menuW, rowH);
-    var filled = item.filled ? !pressed : pressed;
+  for (var j = 0; j < items.length; j++) {
+    var item = items[j];
+    var ry = my + pad + j * rowH;
+    var filled = pressing(env, mx, ry, menuW, rowH);
     if (filled) {
       ctx.fillRect(mx, ry, menuW, rowH);
       ctx.setColor('#FFFFFF');
@@ -2428,46 +3358,439 @@ function drawPaperCivMenu(ctx, env, s, W, headerY, selectedUnit) {
     ctx.setFont(FONT.body);
     ctx.fillText(item.label, mx + PAD, ry + Math.floor((rowH - FONT.body) / 2));
     if (filled) ctx.setColor('#000000');
-    if (i < items.length - 1) ctx.fillRect(mx, ry + rowH, menuW, RULE);
+    if (j < items.length - 1) ctx.fillRect(mx + PAD / 2, ry + rowH, menuW - PAD, 1);
     env.hitZone(mx, ry, menuW, rowH, item.id);
   }
 }
 
-// Standard header (Back + "PaperCiv" as on the launcher tile + Menu), with
-// the empire stats as FONT.small rows under the rule. They used to be squeezed
-// beside Back in a ~12px font.
-function drawPaperCivHeader(ctx, env, s, cityCount, unitCount) {
-  var y = drawHeader(ctx, env, 'PaperCiv', {
-    action: { label: s.menu ? 'Close' : 'Menu', id: 'btn_menu', filled: !!s.menu }
-  });
-
-  var W = env.w;
-  var statW = W - PAD * 2;
-  var lh = pcLineH(FONT.small);
-  ctx.setFont(FONT.small);
+// ── Empire strip: year · gold · research ──
+function drawEmpireStrip(ctx, env, s, y) {
+  var W = env.w, h = pcStripH(env), lh = pcLineH(FONT.small);
+  var ty = y + Math.floor((h - lh) / 2);
+  var rates = empireRates(s, 0);
   ctx.setColor('#000000');
-  var line1 = 'Turn ' + s.turn + '   Gold ' + s.gold[0] +
-              '   Cities ' + cityCount + '   Units ' + unitCount;
-  var line2 = 'Research ' + (s.researching[0] >= 0 ? TECHS[s.researching[0]].name : 'none');
-  // One row when it fits (wide screens), two otherwise. The fallback
-  // pcHeaderY() assumes two, so the map never starts above the stats.
-  var one = line1 + '   ' + line2;
-  if (ctx.measureText(one).width <= statW) {
-    ctx.fillText(one, PAD, y);
-    return y + lh + GAP;
+  ctx.setFont(FONT.small, 'bold');
+  var yr = yearOf(s.turn);
+  ctx.fillText(yr, PAD, ty);
+  var x = PAD + ctx.measureText(yr).width + PAD;
+  // coin
+  var cr = Math.round(lh * 0.42);
+  ctx.fillCircle(x + cr, ty + lh / 2, cr);
+  ctx.setColor('#FFFFFF');
+  ctx.drawCircle(x + cr, ty + lh / 2, Math.max(2, cr - 3));
+  ctx.setColor('#000000');
+  x += cr * 2 + 6;
+  ctx.setFont(FONT.small);
+  var gs = s.gold[0] + (rates.gold >= 0 ? ' +' : ' ') + rates.gold;
+  ctx.fillText(gs, x, ty);
+  x += ctx.measureText(gs).width + PAD;
+
+  // research fills the rest; tap opens the tech screen
+  var rx = x, rw = W - PAD - rx;
+  if (s.researching[0] >= 0) {
+    var rt = TECHS[s.researching[0]];
+    var bw = Math.max(40, Math.round(rw * 0.32));
+    var name = fitText(ctx, rt.name, rw - bw - GAP);
+    ctx.fillText(name, rx, ty);
+    var bx = W - PAD - bw, bh = Math.max(8, lh - 6);
+    ctx.setLineWidth(RULE);
+    ctx.strokeRect(bx, ty + (lh - bh) / 2, bw, bh);
+    ctx.setLineWidth(1);
+    var f = clamp(s.resProgress[0] / techCost(s.researching[0]), 0, 1);
+    ctx.fillRect(bx + 2, ty + (lh - bh) / 2 + 2, Math.floor((bw - 4) * f), bh - 4);
+  } else {
+    ctx.setFont(FONT.small, 'bold');
+    var lbl = anyResearchable(s, 0) ? 'Choose research ›' : 'All known';
+    var lw = ctx.measureText(lbl).width + 12;
+    ctx.fillRect(W - PAD - lw, ty - 2, lw, lh + 4);
+    ctx.setColor('#FFFFFF');
+    ctx.fillText(lbl, W - PAD - lw + 6, ty);
+    ctx.setColor('#000000');
   }
-  ctx.fillText(fitText(ctx, line1, statW), PAD, y);
-  ctx.fillText(fitText(ctx, line2, statW), PAD, y + lh);
-  return y + lh * 2 + GAP;
+  env.hitZone(rx, y, W - PAD - rx, h, 'strip_tech');
+  ctx.fillRect(PAD, y + h - 1, W - PAD * 2, 1);
+  return y + h;
 }
 
-// All map-screen input. Runs before render, so it recomputes the map geometry
-// itself -- cellAtScreen resolves taps against MAP_X/MAP_Y/CELL, and if render
-// were the only place those were set, the first tap of a session would resolve
-// against nothing.
+// HP as pips (or a fraction when there are many).
+function hpText(u) {
+  var max = UNITS[u.type].hp;
+  if (max > 5) return 'HP ' + u.hp + '/' + max;
+  var t = '';
+  for (var i = 0; i < max; i++) t += i < u.hp ? '●' : '○';
+  return t;
+}
+
+function unitActions(s, selUnit) {
+  var a = [];
+  if (selUnit && selUnit.owner === 0 && !selUnit.done) {
+    if (selUnit.type === U_SETTLER) a.push({ label: 'Found', id: 'build' });
+    else if (!UNITS[selUnit.type].sea) a.push({ label: 'Fortify', id: 'fortify' });
+  } else if (selUnit && selUnit.owner === 0 && (selUnit.fort || selUnit.go)) {
+    a.push({ label: 'Wake', id: 'wake' });
+  }
+  a.push({ label: 'Next', id: 'next' });
+  a.push({ label: 'End', id: 'endturn', filled: !anyUnitReady(s) });
+  return a;
+}
+
+function drawBottomPanel(ctx, env, s, selUnit) {
+  var W = env.w;
+  var footerInset = uiFooterHorizontalInset(env);
+  ctx.setColor('#000000');
+  ctx.fillRect(footerInset, BTM_Y, W - footerInset * 2, RULE);
+  var smallLH = pcLineH(FONT.small);
+  var y = BTM_Y + RULE + GAP / 2;
+
+  // Message line — tap for the chronicle.
+  ctx.setFont(FONT.small);
+  var more = 'Log ›';
+  var mw = ctx.measureText(more).width;
+  ctx.fillText(fitText(ctx, s.msg || '', W - PAD * 2 - mw - GAP), PAD, y);
+  ctx.setFont(FONT.small, 'bold');
+  ctx.fillText(more, W - PAD - mw, y);
+  env.hitZone(0, y - GAP / 2, W, smallLH + GAP, 'msg');
+  y += smallLH + GAP / 2;
+
+  // Buttons on the right
+  var btnH = pcButtonH(env), btnGap = GAP;
+  var minBtnW = uiTouchSize(env, 64, { min: 60, max: 110 });
+  var actions = unitActions(s, selUnit);
+  ctx.setFont(FONT.body);
+  var bx = W - footerInset, actionLeft = bx;
+  for (var ai = actions.length - 1; ai >= 0; ai--) {
+    var bw = Math.max(minBtnW, buttonWidth(ctx, actions[ai].label));
+    bx -= bw;
+    drawButton(ctx, env, actions[ai].label, bx, y, bw, btnH, actions[ai].id, { filled: actions[ai].filled });
+    actionLeft = bx;
+    bx -= btnGap;
+  }
+
+  // Unit card on the left: portrait + two lines.
+  var px = footerInset, ps = btnH;
+  var textX = px + ps + GAP, textW = Math.max(60, actionLeft - GAP - textX);
+  var cur = s.fog[s.cursorR*MCOLS+s.cursorC] > 0 ? s.map[s.cursorR*MCOLS+s.cursorC] : -1;
+  var cci = cityAt(s, s.cursorR, s.cursorC);
+  var l1 = '', l2 = '';
+  ctx.setColor('#000000');
+  if (selUnit && selUnit.owner === 0) {
+    ctx.fillRect(px, y, ps, ps);
+    var k = (ps * 0.4) / 14;
+    drawUnitIcon(scaleCtx(ctx, px + ps / 2, y + ps / 2, k), selUnit.type, px + ps / 2, y + ps / 2, 14, true);
+    l1 = UNITS[selUnit.type].name + '  ' + hpText(selUnit);
+    var st = selUnit.go ? 'On the way' : selUnit.fort ? 'Fortified' : selUnit.done ? 'Done' : 'Moves ' + selUnit.moves + '/' + UNITS[selUnit.type].mov;
+    if (selUnit.cargo && selUnit.cargo.length) st = 'Carrying ' + selUnit.cargo.length + '/' + UNITS[selUnit.type].cap;
+    l2 = st + (cur >= 0 ? ' · ' + tileStatsLine(cur) : '');
+  } else {
+    ctx.setLineWidth(RULE);
+    ctx.strokeRect(px, y, ps, ps);
+    ctx.setLineWidth(1);
+    l1 = cur >= 0 ? TERR_NAME[cur] : 'Unexplored';
+    l2 = cur >= 0 ? tileStatsLine(cur) : 'No unit selected';
+  }
+  if (cci >= 0 && s.fog[s.cursorR*MCOLS+s.cursorC] > 0) {
+    var city = s.cities[cci];
+    l2 = city.owner === 0 ? city.name + ': ' + buildName(city) + ' ' + city.prodProgress + '/' + buildCost(city)
+                          : city.name + ' (' + CIVS[city.owner].adj + ', size ' + city.pop + ')';
+  }
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.body, 'bold');
+  var l1y = y + Math.max(0, Math.floor((ps - pcLineH(FONT.body) - smallLH) / 2));
+  ctx.fillText(fitText(ctx, l1, textW), textX, l1y);
+  ctx.setFont(FONT.small);
+  ctx.fillText(fitText(ctx, l2, textW), textX, l1y + pcLineH(FONT.body));
+}
+
+// ── Map screen ──
+function drawMapScreen(ctx, env, s, W, H) {
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+  var hdrY = drawHeader(ctx, env, 'PaperCiv', {
+    action: { label: s.menu ? 'Close' : 'Menu', id: 'btn_menu', filled: !!s.menu }
+  });
+  hdrY = drawEmpireStrip(ctx, env, s, hdrY);
+  s._hdrY = hdrY;
+  setMapLayout(env, hdrY);
+  if (s._layoutCols !== VIEW_COLS || s._layoutRows !== VIEW_ROWS || s._layoutCell !== CELL) {
+    centerViewOnFocus(s);
+    s._layoutCols = VIEW_COLS;
+    s._layoutRows = VIEW_ROWS;
+    s._layoutCell = CELL;
+  } else {
+    clampView(s);
+  }
+
+  var terr = computeTerritory(s);
+  ctx.clip(MAP_X, MAP_Y, MAP_PX_W, MAP_PX_H);
+  // Top-to-bottom so each hex's white fill cleans bleed from the row above.
+  eachViewTile(s, function (r, c, sx, sy) { drawCell(ctx, r, c, s, sx, sy); });
+  drawCoastlines(ctx, s);
+  drawBorders(ctx, s, terr);
+
+  for (var i = 0; i < s.cities.length; i++) {
+    var cy = s.cities[i];
+    if (!inView(s, cy.r, cy.c)) continue;
+    drawCityOnMap(ctx, cy, s, tileScreenX(cy.c - s.viewC, cy.r), tileScreenY(cy.r - s.viewR));
+  }
+  var selUnit = (s.curUnit >= 0 && s.curUnit < s.units.length) ? s.units[s.curUnit] : null;
+  for (var j = 0; j < s.units.length; j++) {
+    var u = s.units[j];
+    if (!inView(s, u.r, u.c)) continue;
+    drawUnitOnMap(ctx, u, s, j === s.curUnit && u.owner === 0, tileScreenX(u.c - s.viewC, u.r), tileScreenY(u.r - s.viewR));
+  }
+  if (s.phase === 'play') drawUnitHints(ctx, s, selUnit);
+  drawCursor(ctx, s);
+  ctx.unclip();
+
+  if (s.phase !== 'play') { drawEndCard(ctx, env, s, W, H); return; }
+
+  drawBottomPanel(ctx, env, s, selUnit);
+  if (!s.menu) env.hitZone(MAP_X, MAP_Y, MAP_PX_W, MAP_PX_H, 'map');
+  if (s.menu === 'game') drawPaperCivMenu(ctx, env, s, W, hdrY);
+}
+
+function drawEndCard(ctx, env, s, W, H) {
+  var lines = {
+    conquest: 'Every rival has fallen.',
+    learning: s.phase === 'won' ? 'Your philosophers lead the world.' : 'A rival reached the age of reason.',
+    time: s.phase === 'won' ? 'Time ran out; yours is the greatest empire.' : 'Time ran out; a rival was greater.',
+    fell: 'Your last city has fallen.'
+  };
+  var bh = uiTouchSize(env, 52, { min: 52, max: 76 });
+  var vbH = PAD * 2 + FONT.heading + GAP * 2 + pcLineH(FONT.body) * 2 + GAP * 2 + bh;
+  var vbY = Math.floor((H - vbH) / 2), vbX = PAD, vbW = W - PAD * 2;
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(vbX, vbY, vbW, vbH);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(RULE * 2);
+  ctx.strokeRect(vbX, vbY, vbW, vbH);
+  ctx.setLineWidth(1);
+  var y = vbY + PAD;
+  ctx.setFont(FONT.heading, 'bold');
+  centerText(ctx, s.phase === 'won' ? 'Victory' : 'Defeat', y, W);
+  y += FONT.heading + GAP * 2;
+  ctx.setFont(FONT.body);
+  centerText(ctx, lines[s.result] || '', y, W);
+  y += pcLineH(FONT.body);
+  centerText(ctx, yearOf(s.turn) + ' · score ' + playerScore(s), y, W);
+  y += pcLineH(FONT.body) + GAP * 2;
+  var bw = Math.floor((vbW - PAD * 2 - GAP) / 2);
+  drawButton(ctx, env, 'World', vbX + PAD, y, bw, bh, 'menu_world', { size: FONT.body });
+  drawButton(ctx, env, 'New game', vbX + PAD + bw + GAP, y, bw, bh, 'newgame', { filled: true, size: FONT.body });
+}
+
+// ── Title + new-game setup ──
+var SETUP_ROWS = [
+  { key: 'size', label: 'World', vals: ['small', 'normal', 'large'], names: ['Small', 'Normal', 'Large'] },
+  { key: 'rivals', label: 'Rivals', vals: [1, 2, 3], names: ['1', '2', '3'] },
+  { key: 'diff', label: 'Difficulty', vals: ['easy', 'normal', 'hard'], names: ['Easy', 'Normal', 'Hard'] }
+];
+
+function openSetup(s) {
+  s.setup = s.setup || { size: 'normal', rivals: 2, diff: 'normal' };
+  if (!s.setup.seed) s.setup.seed = randomSeed();
+  s.setupFrom = s.screen;
+  s.screen = 'setup';
+  s.menu = null;
+}
+
+function drawSetupScreen(ctx, env, s, W, H) {
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+  var y = drawHeader(ctx, env, 'New game'), S = s.setup;
+  var th = Math.max(48, FONT.body + 24);
+  for (var i = 0; i < SETUP_ROWS.length; i++) {
+    var R = SETUP_ROWS[i];
+    ctx.setColor('#000000'); ctx.setFont(FONT.body, 'bold'); ctx.fillText(R.label, PAD, y);
+    drawSegmented(ctx, env, R.names, PAD, y + FONT.body + 6, W - PAD * 2, th, R.vals.indexOf(S[R.key]), 'su_' + i + '_', { size: FONT.body });
+    y += FONT.body + th + GAP * 3;
+  }
+  ctx.setFont(FONT.small); ctx.setColor('#000000');
+  var sz = SIZES[S.size];
+  var rivalNames = [];
+  for (var r = 1; r <= S.rivals; r++) rivalNames.push(CIVS[r].name);
+  ctx.fillText(fitText(ctx, sz[0] + '×' + sz[1] + ' hexes. You lead the Romans against the ' + rivalNames.join(', ') + '.', W - PAD * 2), PAD, y);
+  y += pcLineH(FONT.small);
+  ctx.fillText(S.diff === 'easy' ? 'Rivals build slowly and keep the peace ~40 turns.' : S.diff === 'hard' ? 'Rivals build fast and march by turn 12.' : 'Rivals turn hostile around turn 25.', PAD, y);
+  y += pcLineH(FONT.small) + GAP * 3;
+  ctx.setFont(FONT.body, 'bold'); ctx.fillText('Map number', PAD, y);
+  ctx.setFont(FONT.small); ctx.fillText('same number = same world (type digits)', PAD, y + FONT.body + 4);
+  var bw = Math.max(110, Math.floor(W * 0.22));
+  ctx.setFont(FONT.title, 'bold'); rightText(ctx, String(S.seed), y, W - PAD - bw - GAP * 2);
+  drawButton(ctx, env, 'Reroll', W - PAD - bw, y - 6, bw, Math.max(40, FONT.body + 16), 'su_reroll', { compact: true });
+  var bh = pcButtonH(env);
+  var barY = H - uiFooterBottomPad(env) - bh;
+  var b2 = Math.floor((W - PAD * 2 - GAP) / 2);
+  drawButton(ctx, env, 'Cancel', PAD, barY, b2, bh, 'su_cancel', { size: FONT.body });
+  drawButton(ctx, env, 'Start', PAD + b2 + GAP, barY, b2, bh, 'su_start', { filled: true, size: FONT.body });
+}
+
+function setupInput(env, s) {
+  var hit = env.input.hit, key = env.input.key, S = s.setup;
+  if (hit && /^su_\d_\d$/.test(hit)) {
+    var R = SETUP_ROWS[+hit.charAt(3)]; S[R.key] = R.vals[+hit.charAt(5)]; return claimed();
+  }
+  if (hit === 'su_reroll') { S.seed = randomSeed(); return claimed(); }
+  var d = env.input.text || key;
+  if (d && /^[0-9]$/.test(d)) { S.seed = parseInt((String(S.seed).length >= 6 ? '' : String(S.seed)) + d, 10) || parseInt(d, 10) || 1; return claimed(); }
+  if (key === 'Backspace') { S.seed = Math.floor(S.seed / 10) || 1; return claimed(); }
+  if (hit === 'su_start' || key === 'Enter') {
+    newGameState(s, S);
+    S.seed = null;
+    return claimed();
+  }
+  if (hit === 'su_cancel' || backPressed(env)) {
+    if (!s.map) return hit === 'su_cancel' ? claimed() : false;  // no game yet: Back leaves the app
+    s.screen = s.setupFrom && s.setupFrom !== 'setup' ? s.setupFrom : 'title';
+    return claimed();
+  }
+  return false;
+}
+
+function drawTitleScreen(ctx, env, s, W, H) {
+  ctx.clear('#FFFFFF');
+  ctx.setColor('#000000');
+  var y = uiHeaderTopInset(env) + PAD * 2;
+  var bannerH = clamp(Math.round(H * 0.3), 160, 520), bx = PAD, bw = W - PAD * 2;
+  ctx.setLineWidth(RULE * 2);
+  ctx.strokeRect(bx, y, bw, bannerH);
+  ctx.setLineWidth(1);
+  ctx.clip(bx + 3, y + 3, bw - 6, bannerH - 6);
+  drawCityPanorama(ctx, bx + 3, y + 3, bw - 6, bannerH - 6, [T_MOUNTAIN, T_FOREST, T_HILLS, T_GRASS, T_COAST, T_OCEAN], 7);
+  drawCitySkyline(ctx, bx + bw * 0.12, y + 3, bw * 0.76, bannerH - 6,
+                  { r: 3, c: 9, name: 'Rome', pop: 6, improvements: [2, 1, 0, 5, 3] });
+  ctx.unclip();
+  y += bannerH + PAD;
+  ctx.setFont(FONT.heading, 'bold');
+  centerText(ctx, 'PaperCiv', y, W);
+  y += FONT.heading + GAP;
+  ctx.setFont(FONT.small);
+  if (s.map && s.phase === 'play') {
+    var nc = myCityList(s).length;
+    centerText(ctx, yearOf(s.turn) + ' · turn ' + s.turn + ' · ' + nc + (nc === 1 ? ' city' : ' cities') + ' · ' + s.gold[0] + ' gold', y, W);
+  } else {
+    centerText(ctx, 'Found cities, learn, and outlast your rivals.', y, W);
+  }
+  y += pcLineH(FONT.small) + GAP * 4;
+  var bh = pcButtonH(env);
+  var w2 = Math.min(W - PAD * 2, 320), x2 = (W - w2) / 2;
+  if (s.map && s.phase === 'play') {
+    drawButton(ctx, env, 'Continue', x2, y, w2, bh, 'ti_cont', { filled: true, size: FONT.body });
+    y += bh + GAP * 2;
+  }
+  drawButton(ctx, env, 'New game', x2, y, w2, bh, 'newgame', { size: FONT.body });
+  y += bh + GAP * 2;
+  drawButton(ctx, env, 'How to play', x2, y, w2, bh, 'menu_help', { ghost: true, size: FONT.body });
+}
+
+function titleInput(env, s) {
+  var hit = env.input.hit, key = env.input.key;
+  if ((hit === 'ti_cont' || key === 'Enter') && s.map && s.phase === 'play') { s.screen = 'map'; return claimed(); }
+  if (hit === 'newgame') { openSetup(s); return claimed(); }
+  if (hit === 'menu_help') { s.helpFrom = 'title'; s.screen = 'help'; return claimed(); }
+  return false;
+}
+
+// ── Map input ──
+// Runs before render, so it recomputes the map geometry itself -- taps
+// resolve against MAP_X/MAP_Y/CELL, and if render were the only place those
+// were set, the first tap of a session would resolve against nothing.
+function selectUnit(s, ui) {
+  var u = s.units[ui];
+  s.curUnit = ui;
+  s.cursorR = u.r; s.cursorC = u.c;
+  s.pendGo = null;
+}
+
+function tapTile(env, s, tr, tc) {
+  var selUnit = (s.curUnit >= 0 && s.curUnit < s.units.length) ? s.units[s.curUnit] : null;
+  var mine = selUnit && selUnit.owner === 0;
+  var canMoveUnit = mine && !selUnit.done && selUnit.moves > 0;
+  var tgt = unitAt(s, tr, tc, -1);
+  var tci = cityAt(s, tr, tc);
+  var visible = s.fog[tr*MCOLS+tc] > 0;
+
+  // Ranged units fire first: tap an in-range enemy to shoot it (no melee).
+  if (mine && !selUnit.done && UNITS[selUnit.type].range > 0 && tgt >= 0 && s.units[tgt].owner !== 0 &&
+      s.fog[tr*MCOLS+tc] === 2 && hexDistance(selUnit.r, selUnit.c, tr, tc) <= UNITS[selUnit.type].range) {
+    rangedAttack(s, s.curUnit, tr, tc);
+    s.pendGo = null;
+    if (s.units[s.curUnit] && s.units[s.curUnit].done) nextUnit(s);
+    return;
+  }
+
+  // Tapped the selected unit itself: on a city, open it.
+  if (mine && selUnit.r === tr && selUnit.c === tc) {
+    if (tci >= 0 && s.cities[tci].owner === 0) openCity(s, tci);
+    else if (selUnit.fort || selUnit.go) { selUnit.fort = false; selUnit.go = null; selUnit.done = false; s.msg = UNITS[selUnit.type].name + ' awaits orders.'; }
+    return;
+  }
+
+  // Another of your units: select it (waking it if fortified).
+  if (tgt >= 0 && s.units[tgt].owner === 0) {
+    var u = s.units[tgt];
+    selectUnit(s, tgt);
+    if (u.fort) { u.fort = false; u.done = u.moves <= 0; }
+    s.msg = UNITS[u.type].name + (u.done ? ' has moved.' : ' ready.');
+    return;
+  }
+
+  // Your city with nobody in it: open it.
+  if (tci >= 0 && s.cities[tci].owner === 0 && tgt < 0 && !(canMoveUnit && isHexNeighbor(selUnit.r, selUnit.c, tr, tc))) {
+    openCity(s, tci);
+    return;
+  }
+
+  if (canMoveUnit && isHexNeighbor(selUnit.r, selUnit.c, tr, tc)) {
+    s.pendGo = null;
+    var before = s.units[s.curUnit];
+    moveUnit(s, s.curUnit, tr - selUnit.r, tc - selUnit.c);
+    var after = s.units.indexOf(before);
+    if (after >= 0) { s.curUnit = after; s.cursorR = before.r; s.cursorC = before.c; if (before.done) nextUnit(s); }
+    else nextUnit(s);
+    return;
+  }
+
+  s.cursorR = tr; s.cursorC = tc;
+  if (canMoveUnit && visible) {
+    if (s.pendGo && s.pendGo.r === tr && s.pendGo.c === tc) {
+      selUnit.go = [tr, tc];
+      s.pendGo = null;
+      runGoto(s, s.curUnit);
+      var still = s.units.indexOf(selUnit);
+      if (still >= 0) { s.cursorR = selUnit.r; s.cursorC = selUnit.c; }
+      if (still < 0 || selUnit.done || selUnit.go || selUnit.moves <= 0) nextUnit(s);
+      return;
+    }
+    var path = findPath(s, selUnit, tr, tc);
+    if (path && tgt >= 0) path.pop();   // stop next to a foe
+    if (path && path.length) {
+      var turns = pathTurns(s, selUnit, path);
+      s.pendGo = { r: tr, c: tc, path: path, turns: turns };
+      s.msg = 'Route: ' + turns + (turns === 1 ? ' turn' : ' turns') + '. Tap the hex again to go.';
+    } else {
+      s.pendGo = null;
+      s.msg = 'No known route there.';
+    }
+    return;
+  }
+  s.pendGo = null;
+  if (!visible) s.msg = 'Unexplored.';
+}
+
+function openCity(s, ci) {
+  var list = myCityList(s), at = list.indexOf(ci);
+  if (at < 0) return;
+  s.cityIdx = at;
+  s.cityBuildScroll = 0;
+  s.screen = 'city';
+}
+
 function mapInput(env, s) {
-  if (s.menu && backPressed(env)) { s.menu = null; s.confirmNew = false; return claimed(); }
-  if (handleBack(env)) return true;
+  var hit = env.input.hit;
+  if (s.menu && backPressed(env)) { s.menu = null; return claimed(); }
+  if (s.pendGo && backPressed(env)) { s.pendGo = null; s.msg = 'Route cancelled.'; return claimed(); }
+  if (backPressed(env)) { s.screen = 'title'; return claimed(); }
 
   setMapLayout(env, s._hdrY || pcHeaderY(env));
   clampView(s);
@@ -2476,131 +3799,136 @@ function mapInput(env, s) {
   var key = env.input.key;
   var ch = pcChar(env);
 
-  if (s.phase==='won'||s.phase==='lost') {
-    if (env.input.hit==='newgame'||ch==='n') { newGame(env); return true; }
+  if (s.phase !== 'play') {
+    if (hit === 'newgame' || ch === 'n') { openSetup(s); return claimed(); }
+    if (hit === 'menu_world') { s.screen = 'world'; return claimed(); }
+    var sw0 = env.input.swipe;
+    if (sw0 && sw0.active) return panView(s, sw0.dir);
+    return false;
+  }
+
+  if (s.menu) {
+    if (hit === 'btn_menu' || hit === 'menu_scrim') { s.menu = null; return true; }
+    if (hit === 'menu_tech') { s.screen = 'tech'; s.menu = null; return true; }
+    if (hit === 'menu_city') { if (myCityList(s).length) s.screen = 'city'; else s.msg = 'No cities yet.'; s.menu = null; return true; }
+    if (hit === 'menu_world') { s.screen = 'world'; s.menu = null; return true; }
+    if (hit === 'menu_log') { s.screen = 'log'; s.logScroll = 0; s.menu = null; return true; }
+    if (hit === 'menu_help') { s.helpFrom = 'map'; s.screen = 'help'; s.menu = null; return true; }
+    if (hit === 'menu_style') { s.style = STYLES[(STYLES.indexOf(STYLE) + 1) % STYLES.length]; applyDims(s); return true; }
+    if (hit === 'menu_new') { openSetup(s); return true; }
     return false;
   }
 
   var canMoveUnit = selUnit && selUnit.owner===0 && !selUnit.done && selUnit.moves>0;
 
-  // WASD/Arrows: directly move unit if one is selected and active, else move cursor
-  if (key==='ArrowUp'||ch==='w') {
-    if (canMoveUnit) {
-      moveUnit(s,s.curUnit,-1,0);
-      s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
-    } else { s.cursorR=Math.max(0,s.cursorR-1); scrollToCursor(s); }
-  }
-  if (key==='ArrowDown'||ch==='s') {
-    if (canMoveUnit) {
-      moveUnit(s,s.curUnit,1,0);
-      s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
-    } else { s.cursorR=Math.min(MROWS-1,s.cursorR+1); scrollToCursor(s); }
-  }
-  if (key==='ArrowLeft'||ch==='a') {
-    if (canMoveUnit) {
-      moveUnit(s,s.curUnit,0,-1);
-      s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
-    } else { s.cursorC=Math.max(0,s.cursorC-1); scrollToCursor(s); }
-  }
-  if (key==='ArrowRight'||ch==='d') {
-    if (canMoveUnit) {
-      moveUnit(s,s.curUnit,0,1);
-      s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c; scrollToCursor(s);
-    } else { s.cursorC=Math.min(MCOLS-1,s.cursorC+1); scrollToCursor(s); }
-  }
-
-  // Enter/Space: select unit under cursor, or confirm action
-  if (key==='Enter'||ch===' ') {
-    var ui=unitAt(s,s.cursorR,s.cursorC,-1);
-    if (ui>=0&&s.units[ui].owner===0) {
-      s.curUnit=ui;
-      s.msg='Tap highlighted tile.';
+  // Keys: arrows/WASD move the unit (west/east, or the NW/SE diagonals for
+  // up/down on the hex grid) or the cursor when nothing can move.
+  var dir = null;
+  if (key === 'ArrowUp' || ch === 'w') dir = 2;
+  else if (key === 'ArrowDown' || ch === 's') dir = 5;
+  else if (key === 'ArrowLeft' || ch === 'a') dir = 0;
+  else if (key === 'ArrowRight' || ch === 'd') dir = 1;
+  if (dir != null) {
+    var from = canMoveUnit ? [selUnit.r, selUnit.c] : [s.cursorR, s.cursorC];
+    var nb = hexNeighbors(from[0], from[1])[dir];
+    if (onMap(nb[0], nb[1])) {
+      if (canMoveUnit) tapTile(env, s, nb[0], nb[1]);
+      else { s.cursorR = nb[0]; s.cursorC = nb[1]; }
+      scrollToCursor(s);
     }
+    return true;
   }
+  if (key === 'Enter' || ch === ' ') { tapTile(env, s, s.cursorR, s.cursorC); return true; }
 
-  // map tap — tap adjacent cell to move, tap unit to select, tap far to pan cursor
-  if (!s.menu && env.input.hit==='map') {
+  if (hit === 'map') {
     // Nearest hex center to the touch point (Voronoi of centers == the hex grid).
     var tpx = env.input.touch.x, tpy = env.input.touch.y, tr = -1, tc = -1, bestD = 1e9;
-    for (var pvr = 0; pvr < VIEW_ROWS; pvr++) {
-      for (var pvc = 0; pvc <= VIEW_COLS; pvc++) {
-        var pmr = s.viewR + pvr, pmc = s.viewC + pvc;
-        if (pmr<0||pmr>=MROWS||pmc<0||pmc>=MCOLS) continue;
-        var ccx = tileScreenX(pvc, pmr) + CELL/2, ccy = tileScreenY(pvr) + CELL/2;
-        var ddx = tpx-ccx, ddy = tpy-ccy, dd = ddx*ddx+ddy*ddy;
-        if (dd < bestD) { bestD = dd; tr = pmr; tc = pmc; }
-      }
-    }
-    if (tc>=0&&tc<MCOLS&&tr>=0&&tr<MROWS) {
-      // Ranged units fire first: tap an in-range enemy to shoot it (no melee).
-      var rangedReady = selUnit && selUnit.owner===0 && !selUnit.done && UNITS[selUnit.type].range>0;
-      var tgtUnit = unitAt(s, tr, tc, -1);
-      var enemyInRange = rangedReady && tgtUnit>=0 && s.units[tgtUnit].owner!==0
-        && hexDistance(selUnit.r, selUnit.c, tr, tc) <= UNITS[selUnit.type].range;
-      if (enemyInRange) {
-        rangedAttack(s, s.curUnit, tr, tc);
-        s.cursorR=tr; s.cursorC=tc;
-      } else if (canMoveUnit) {
-        var dr=tr-selUnit.r, dc=tc-selUnit.c;
-        // Adjacent hex — move directly there
-        if (isHexNeighbor(selUnit.r, selUnit.c, tr, tc)) {
-          moveUnit(s,s.curUnit,dr,dc);
-          s.cursorR=s.units[s.curUnit].r; s.cursorC=s.units[s.curUnit].c;
-        } else if (dr===0&&dc===0) {
-          // Tapped on self — do nothing
-        } else {
-          // Tapped far away — check if it's a unit to select
-          var ui=unitAt(s,tr,tc,-1);
-          if (ui>=0&&s.units[ui].owner===0) { s.curUnit=ui; s.cursorR=tr; s.cursorC=tc; }
-          else { s.cursorR=tr; s.cursorC=tc; }
-        }
-      } else {
-        s.cursorR=tr; s.cursorC=tc;
-        var ui=unitAt(s,tr,tc,-1);
-        if (ui>=0&&s.units[ui].owner===0) {
-          s.curUnit=ui;
-          s.msg='Tap highlighted tile.';
-        }
-      }
-    }
+    eachViewTile(s, function (r, c, sx, sy) {
+      var ddx = tpx - (sx + CELL / 2), ddy = tpy - (sy + CELL / 2), dd = ddx * ddx + ddy * ddy;
+      if (dd < bestD) { bestD = dd; tr = r; tc = c; }
+    });
+    if (tr >= 0) tapTile(env, s, tr, tc);
+    return true;
   }
 
-  // swipe to scroll
-  if (!s.menu && env.input.swipe && env.input.swipe.active) {
-    if (env.input.swipe.dir==='up') s.viewR=Math.min(MROWS-VIEW_ROWS,s.viewR+3);
-    if (env.input.swipe.dir==='down') s.viewR=Math.max(0,s.viewR-3);
-    if (env.input.swipe.dir==='left') s.viewC=Math.min(MCOLS-VIEW_COLS,s.viewC+3);
-    if (env.input.swipe.dir==='right') s.viewC=Math.max(0,s.viewC-3);
-  }
+  var sw = env.input.swipe;
+  if (sw && sw.active) return panView(s, sw.dir);
 
-  // button actions
-  if (env.input.hit==='build'||ch==='b') {
-    if (selUnit&&selUnit.type===U_SETTLER&&!selUnit.done) foundCity(s,s.curUnit);
+  if (hit === 'strip_tech' || ch === 't') { s.screen = 'tech'; return true; }
+  if (hit === 'msg' || ch === 'l') { s.screen = 'log'; s.logScroll = 0; return true; }
+  if (hit === 'btn_menu' || ch === 'm') { s.menu = 'game'; return true; }
+  if (ch === 'c') { if (myCityList(s).length) s.screen = 'city'; return true; }
+  if (ch === 'v') { s.screen = 'world'; return true; }
+  if (hit === 'build' || ch === 'b') {
+    if (selUnit && selUnit.owner === 0 && selUnit.type === U_SETTLER && !selUnit.done) {
+      if (foundCity(s, s.curUnit)) { s.pendGo = null; if (!nextUnit(s)) s.msg = s.msg; }
+    }
+    return true;
   }
-  if (env.input.hit==='shoot'||ch==='r') {
-    if (selUnit&&UNITS[selUnit.type].range>0&&!selUnit.done) rangedAttack(s,s.curUnit,s.cursorR,s.cursorC);
+  if (hit === 'fortify' || ch === 'f') {
+    if (selUnit && selUnit.owner === 0 && !selUnit.done) {
+      selUnit.fort = true; selUnit.done = true; selUnit.go = null; s.pendGo = null;
+      if (!nextUnit(s)) s.msg = 'Everyone has moved. Tap End.';
+    }
+    return true;
   }
-  if (env.input.hit==='next'||ch==='n') {
-    if (!nextUnit(s)) s.msg='All units done. Tap End.';
+  if (hit === 'wake') {
+    if (selUnit && selUnit.owner === 0) { selUnit.fort = false; selUnit.go = null; selUnit.done = selUnit.moves <= 0; }
+    return true;
   }
-  if (env.input.hit==='wait'||ch==='f') {
-    if (selUnit&&selUnit.owner===0) { selUnit.done=true;selUnit.moves=0; if(!nextUnit(s))s.msg='All done. Tap End.'; }
-    s.menu = null;
+  if (hit === 'next' || ch === 'n') {
+    s.pendGo = null;
+    if (!nextUnit(s)) s.msg = 'Everyone has moved. Tap End.';
+    return true;
   }
-  if (env.input.hit==='endturn'||ch==='e') endTurn(s);
-  if (env.input.hit==='btn_menu') { s.menu = s.menu === 'game' ? null : 'game'; s.confirmNew=false; }
-  if (env.input.hit==='menu_scrim') { s.menu=null; s.confirmNew=false; }
-  if (env.input.hit==='menu_tech'||ch==='t') { s.screen='tech'; s.menu=null; s.confirmNew=false; }
-  if (env.input.hit==='menu_city'||ch==='c') { s.screen='city'; s.menu=null; s.confirmNew=false; }
-  if (env.input.hit==='menu_help'||ch==='i') { s.screen='help'; s.menu=null; s.helpScroll=0; s.confirmNew=false; }
-  // New game with confirmation
-  if (env.input.hit==='menu_new'||ch==='g') {
-    if (s.confirmNew) { newGame(env); }
-    else { s.confirmNew=true; s.menu='game'; s.msg='Tap New again to start a new game.'; }
-  } else if (env.input.hit||key||ch) {
-    s.confirmNew=false;
+  if (hit === 'endturn' || ch === 'e') {
+    s.pendGo = null;
+    s.msg = '';
+    var logBefore = s.log.length;
+    endTurn(s);
+    // Show the most important thing that happened (the first, usually).
+    if (s.log.length > logBefore) {
+      var fresh = s.log.slice(logBefore);
+      s.msg = fresh.length > 1 ? fresh[0].m + ' (+' + (fresh.length - 1) + ' more)' : fresh[0].m;
+    } else if (!s.msg) s.msg = yearOf(s.turn) + '.';
+    if (s.units[s.curUnit] && s.units[s.curUnit].owner === 0) centerViewOnFocus(s);
+    return true;
   }
+  return false;
+}
+
+function panView(s, dir) {
+  var step = Math.max(2, Math.floor(Math.min(VIEW_ROWS, VIEW_COLS) / 2));
+  if (dir === 'up') s.viewR += step;
+  if (dir === 'down') s.viewR -= step;
+  if (dir === 'left') s.viewC += step;
+  if (dir === 'right') s.viewC -= step;
+  clampView(s);
   return true;
+}
+
+// ── Preview hook (dev pickers render the map look on a fixed game) ──
+var _demo = null;
+function demoState() {
+  if (_demo) return _demo;
+  var s = {};
+  newGameState(s, { size: 'normal', rivals: 2, diff: 'normal', seed: 4242 });
+  foundCity(s, 0);
+  for (var t = 0; t < 18; t++) {
+    var c0 = myCityList(s);
+    if (c0.length && t === 2) s.cities[c0[0]].prodIdx = U_SETTLER;
+    if (s.researching[0] < 0) aiPickResearch(s, 0);
+    endTurn(s);
+  }
+  for (var i = 0; i < s.units.length; i++) if (s.units[i].owner === 0) { s.curUnit = i; break; }
+  var cap = s.cities[myCityList(s)[0]] || s.units[s.curUnit];
+  var around = hexesWithin(cap.r, cap.c, 7);
+  for (var k = 0; k < around.length; k++) { var fi = around[k][0]*MCOLS+around[k][1]; if (!s.fog[fi]) s.fog[fi] = k < 40 ? 2 : 1; }
+  s.screen = 'map'; s.phase = 'play'; s.menu = null;
+  s.cursorR = s.units[s.curUnit].r; s.cursorC = s.units[s.curUnit].c;
+  s._layoutCols = 0;
+  _demo = s;
+  return s;
 }
 
 // ── Main ──
@@ -2608,17 +3936,34 @@ module.exports = {
   name: 'app.paperciv',
 
   init(env) {
-    initState(env, { phase: null });
-    if (!env.state.phase) newGame(env);
+    initState(env, { screen: null });
+    var s = env.state;
+    if (!s.map || s.ver !== VER) {
+      s.map = null; s.units = null; s.cities = null;
+      s.screen = null;
+      openSetup(s);
+      return;
+    }
+    applyDims(s);
+    if (s.screen !== 'setup') s.screen = 'title';
+    s.menu = null;
   },
 
   onInput(events, env) {
     var s = env.state;
-    normalizeTouchHints(s);
+    if (s.map) applyDims(s);
     return eachInputEvent(env, events, function (env) {
+      if (s.screen === 'setup') return setupInput(env, s);
+      if (s.screen === 'title') return titleInput(env, s);
       if (s.screen === 'tech') return techInput(env, s);
       if (s.screen === 'city') return cityInput(env, s);
-      if (s.screen === 'help') return helpInput(env, s);
+      if (s.screen === 'world') return worldInput(env, s);
+      if (s.screen === 'log') return logInput(env, s);
+      if (s.screen === 'help') {
+        var r = helpInput(env, s);
+        if (s.screen === 'map' && s.helpFrom === 'title') s.screen = 'title';
+        return r;
+      }
       return mapInput(env, s);
     });
   },
@@ -2626,252 +3971,24 @@ module.exports = {
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
-    normalizeTouchHints(s);
-
+    if (s.map) applyDims(s);
+    if (s.screen === 'setup' || !s.map) { if (!s.setup) openSetup(s); drawSetupScreen(ctx, env, s, W, H); return; }
+    if (s.screen === 'title') { drawTitleScreen(ctx, env, s, W, H); return; }
     if (s.screen === 'tech') { drawTechScreen(ctx, env, s, W, H); return; }
     if (s.screen === 'city') { drawCityScreen(ctx, env, s, W, H); return; }
+    if (s.screen === 'world') { drawWorldScreen(ctx, env, s, W, H); return; }
+    if (s.screen === 'log') { drawLogScreen(ctx, env, s, W, H); return; }
     if (s.screen === 'help') { drawHelpScreen(ctx, env, s, W, H); return; }
+    drawMapScreen(ctx, env, s, W, H);
+  },
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    ctx.setFont(FONT.small);
-    var p0c=0,p0u=0;
-    for (var i=0;i<s.cities.length;i++) if(s.cities[i].owner===0) p0c++;
-    for (var i=0;i<s.units.length;i++) if(s.units[i].owner===0) p0u++;
-
-    // Header is the stats/control strip: Back + full-word stats + Menu.
-    var hdrY = drawPaperCivHeader(ctx, env, s, p0c, p0u);
-    // Publish the header height mapInput sizes the map against.
-    s._hdrY = hdrY;
-    setMapLayout(env, hdrY);
-    if (s._layoutCols !== VIEW_COLS || s._layoutRows !== VIEW_ROWS || s._layoutCell !== CELL) {
-      centerViewOnFocus(s);
-      s._layoutCols = VIEW_COLS;
-      s._layoutRows = VIEW_ROWS;
-      s._layoutCell = CELL;
-    } else {
-      clampView(s);
-    }
-    var focusUnit = s.units && s.units[s.curUnit];
-    if (focusUnit && focusUnit.owner === 0 && s.fog[s.cursorR * MCOLS + s.cursorC] === 0) {
-      centerViewOnFocus(s);
-    }
-
-    ctx.setColor('#000000');
-
-    // ── Map with clipping ──
-    ctx.clip(MAP_X, MAP_Y, MAP_PX_W, MAP_PX_H);
-
-    // Render top-to-bottom so each hex's white fill cleans bleed from the row above.
-    // One extra column covers the half-cell offset of odd rows.
-    for (var vr = 0; vr < VIEW_ROWS; vr++) {
-      for (var vc = 0; vc <= VIEW_COLS; vc++) {
-        var mr = s.viewR + vr, mc = s.viewC + vc;
-        if (mr<0||mr>=MROWS||mc<0||mc>=MCOLS) continue;
-        drawCell(ctx, mr, mc, s, tileScreenX(vc, mr), tileScreenY(vr));
-      }
-    }
-
-    // cities in view
-    for (var i=0;i<s.cities.length;i++) {
-      var c=s.cities[i];
-      var vr=c.r-s.viewR, vc=c.c-s.viewC;
-      if (vr<0||vr>=VIEW_ROWS||vc<0||vc>VIEW_COLS) continue;
-      drawCityOnMap(ctx, c, s, tileScreenX(vc, c.r), tileScreenY(vr));
-    }
-
-    // units in view
-    var selUnit = (s.curUnit>=0 && s.curUnit<s.units.length) ? s.units[s.curUnit] : null;
-    for (var i=0;i<s.units.length;i++) {
-      var u=s.units[i];
-      var vr=u.r-s.viewR, vc=u.c-s.viewC;
-      if (vr<0||vr>=VIEW_ROWS||vc<0||vc>VIEW_COLS) continue;
-      drawUnitOnMap(ctx, u, s, i===s.curUnit&&u.owner===0, tileScreenX(vc, u.r), tileScreenY(vr));
-    }
-
-    // Movement indicators — show valid moves around selected unit
-    if (selUnit && selUnit.owner===0 && !selUnit.done && selUnit.moves>0) {
-      var hexDirs = hexNeighbors(selUnit.r, selUnit.c);
-      for (var di=0; di<hexDirs.length; di++) {
-        var mr = hexDirs[di][0], mc = hexDirs[di][1];
-        if (mr<0||mr>=MROWS||mc<0||mc>=MCOLS) continue;
-        var vr2 = mr-s.viewR, vc2 = mc-s.viewC;
-        if (vr2<0||vr2>=VIEW_ROWS||vc2<0||vc2>VIEW_COLS) continue;
-        var mterr = s.map[mr*MCOLS+mc];
-        var udata2 = UNITS[selUnit.type];
-        var occ = unitAt(s, mr, mc, s.curUnit);
-        var friendlyHere = occ>=0 && s.units[occ].owner===selUnit.owner;
-        // Decide whether the tile is a valid destination, including amphibious
-        // embark (land->friendly ship) and disembark (loaded ship->empty land).
-        var canMove = false;
-        if (udata2.sea) {
-          if (isWater(mterr)) canMove = !friendlyHere;
-          else if (selUnit.cargo && selUnit.cargo.length>0 && isLandPassable(mterr) && occ<0 && cityAt(s,mr,mc)<0) canMove = true;
-        } else {
-          if (isWater(mterr)) {
-            canMove = friendlyHere && UNITS[s.units[occ].type].sea && shipFreeCap(s.units[occ])>0;
-          } else if (mterr!==T_MOUNTAIN && !(TERR_MOVE[mterr]>selUnit.moves && selUnit.moves<udata2.mov)) {
-            canMove = !friendlyHere;
-          }
-        }
-        if (!canMove) continue;
-        var mx = tileScreenX(vc2, mr), my = tileScreenY(vr2);
-        // Draw move dot indicator
-        var isEnemy = occ>=0 && s.units[occ].owner!==selUnit.owner;
-        if (isEnemy) {
-          // Attack indicator — X marks
-          ctx.setColor('#000000');
-          var acx=mx+CELL/2, acy=my+CELL/2;
-          var mark = Math.max(7, Math.floor(CELL * 0.12));
-          thickLine(ctx, acx-mark, acy-mark, acx+mark, acy+mark);
-          thickLine(ctx, acx-mark, acy+mark, acx+mark, acy-mark);
-          // Outline the hex
-          ctx.setLineWidth(Math.max(3, Math.floor(CELL * 0.05)));
-          var ehp = hexPts(mx, my, CELL);
-          for (var ee = 0; ee < 6; ee++) {
-            var ea = ee*2, eb = ((ee+1)%6)*2;
-            ctx.drawLine(ehp[ea], ehp[ea+1], ehp[eb], ehp[eb+1]);
-          }
-          ctx.setLineWidth(1);
-        } else {
-          // Move indicator — dot in center
-          var dotR = Math.max(5, Math.floor(CELL * 0.08));
-          ctx.setColor('#000000');
-          ctx.fillCircle(mx+CELL/2, my+CELL/2, dotR);
-          ctx.setColor('#FFFFFF');
-          ctx.fillCircle(mx+CELL/2, my+CELL/2, Math.max(3, dotR - 3));
-        }
-      }
-    }
-
-    // Ranged target rings — enemy units a selected ranged unit can shoot.
-    if (selUnit && selUnit.owner===0 && !selUnit.done && UNITS[selUnit.type].range>0) {
-      var rng = UNITS[selUnit.type].range;
-      for (var ui2=0; ui2<s.units.length; ui2++) {
-        var en = s.units[ui2];
-        if (en.owner===selUnit.owner) continue;
-        if (s.fog[en.r*MCOLS+en.c]===0) continue;
-        var hd = hexDistance(selUnit.r, selUnit.c, en.r, en.c);
-        if (hd<1 || hd>rng) continue;
-        var evr = en.r-s.viewR, evc = en.c-s.viewC;
-        if (evr<0||evr>=VIEW_ROWS||evc<0||evc>VIEW_COLS) continue;
-        var ecx = tileScreenX(evc, en.r)+CELL/2, ecy = tileScreenY(evr)+CELL/2;
-        var rr = Math.floor(CELL*0.34);
-        ctx.setColor('#000000');
-        ctx.setLineWidth(Math.max(2, Math.floor(CELL*0.045)));
-        ctx.drawCircle(ecx, ecy, rr);
-        ctx.drawCircle(ecx, ecy, Math.floor(rr*0.5));
-        // crosshair ticks
-        thickLine(ctx, ecx-rr-3, ecy, ecx-rr+5, ecy);
-        thickLine(ctx, ecx+rr-5, ecy, ecx+rr+3, ecy);
-        thickLine(ctx, ecx, ecy-rr-3, ecx, ecy-rr+5);
-        thickLine(ctx, ecx, ecy+rr-5, ecx, ecy+rr+3);
-        ctx.setLineWidth(1);
-      }
-    }
-
-    drawCursor(ctx, s);
-    ctx.unclip();
-
-    // ── Bottom Panel ──
-    var footerInset = uiFooterHorizontalInset(env);
-    ctx.fillRect(footerInset, BTM_Y, W - footerInset * 2, 2);
-    var by = BTM_Y + GAP;
-
-    if (s.phase==='won'||s.phase==='lost') {
-      // Centered modal box — independent of the (now compact) bottom panel.
-      var vbH = 188, vbY = Math.floor((H - vbH) / 2), vbX = PAD, vbW = W - PAD * 2;
-      ctx.setColor('#FFFFFF');
-      ctx.fillRect(vbX, vbY, vbW, vbH);
-      ctx.setColor('#000000');
-      ctx.setLineWidth(RULE);
-      ctx.strokeRect(vbX, vbY, vbW, vbH);
-      ctx.setLineWidth(1);
-      ctx.setFont(FONT.heading, 'bold');
-      centerText(ctx, s.phase==='won'?'Victory!':'Defeat', vbY+34, W);
-      ctx.setFont(FONT.body);
-      centerText(ctx, 'Turn '+s.turn, vbY+82, W);
-      var ngW = buttonWidth(ctx, 'New game');
-      drawButton(ctx, env, 'New game', Math.floor((W - ngW) / 2), vbY+112, ngW, 52, 'newgame', { filled: true });
-      return;
-    }
-
-    // Bottom bar: a single row of content-sized action buttons packed against
-    // the right edge, with status text filling the space to their left.
-    // Build/Ranged are mutually exclusive, so there are at most 3 buttons.
-    var actions = [];
-    if (selUnit && selUnit.owner===0 && selUnit.type===U_SETTLER && !selUnit.done) {
-      actions.push({ label: 'Build', id: 'build' });
-    }
-    if (selUnit && UNITS[selUnit.type].range>0 && !selUnit.done) {
-      actions.push({ label: 'Ranged', id: 'shoot' });
-    }
-    actions.push({ label: 'Next', id: 'next' });
-    actions.push({ label: 'End', id: 'endturn' });
-
-    var btnH = pcButtonH(env), btnGap = GAP;
-    var minBtnW = uiTouchSize(env, 72, { min: 64, max: 110 });
-    ctx.setFont(FONT.body);
-    var bx = W - footerInset;
-    var actionLeft = bx;
-    for (var ai = actions.length - 1; ai >= 0; ai--) {
-      var bw = Math.max(minBtnW, buttonWidth(ctx, actions[ai].label));
-      bx -= bw;
-      drawButton(ctx, env, actions[ai].label, bx, by, bw, btnH, actions[ai].id);
-      actionLeft = bx;
-      bx -= btnGap;
-    }
-
-    // Status text — one descriptive line, one message line, optional city line.
-    var statusX = PAD;
-    var statusW = Math.max(120, actionLeft - GAP - statusX);
-    var smallLH = pcLineH(FONT.small);
-    var unitLine = '';
-    var terrainLine = '';
-    if (selUnit && selUnit.owner===0) {
-      var cap = UNITS[selUnit.type].cap || 0;
-      var mvLabel;
-      if (cap > 0 && selUnit.cargo && selUnit.cargo.length > 0) {
-        mvLabel = 'Carrying ' + selUnit.cargo.length + '/' + cap + ' - tap shore';
-      } else {
-        mvLabel = selUnit.done ? 'Done' : (selUnit.moves>0 ? 'Moves '+selUnit.moves+' - tap tile' : 'Moves 0');
-      }
-      unitLine = UNITS[selUnit.type].name+'  HP '+selUnit.hp+'/'+UNITS[selUnit.type].hp+'  '+mvLabel;
-      if (s.fog[s.cursorR*MCOLS+s.cursorC]>0) {
-        terrainLine = tileStatsLine(s.map[s.cursorR*MCOLS+s.cursorC]);
-      }
-    } else {
-      unitLine = 'No unit selected';
-      if (s.fog[s.cursorR*MCOLS+s.cursorC]>0) {
-        terrainLine = tileStatsLine(s.map[s.cursorR*MCOLS+s.cursorC]);
-      }
-    }
-    // With a unit selected, lead with the unit; otherwise lead with the tile
-    // stats so they're never the part fitText() truncates away.
-    var line1;
-    if (selUnit && selUnit.owner===0) {
-      line1 = terrainLine ? unitLine + '   ' + terrainLine : unitLine;
-    } else {
-      line1 = terrainLine ? terrainLine + '   ' + unitLine : unitLine;
-    }
-    ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
-    ctx.fillText(fitText(ctx, line1, statusW), statusX, by);
-    ctx.fillText(fitText(ctx, s.msg, statusW), statusX, by + smallLH);
-
-    // city quick-panel if cursor on own city
-    var cci = cityAt(s, s.cursorR, s.cursorC);
-    if (cci >= 0 && s.cities[cci].owner === 0) {
-      var city = s.cities[cci];
-      var pn = city.prodType==='unit' ? UNITS[city.prodIdx].name : IMPR[city.prodIdx].name;
-      ctx.fillText(fitText(ctx, city.name+' building: '+pn, statusW), statusX, by + smallLH * 2);
-    }
-
-    // map hit zone
-    if (!s.menu) env.hitZone(MAP_X, MAP_Y, MAP_PX_W, MAP_PX_H, 'map');
-    if (s.menu === 'game') drawPaperCivMenu(ctx, env, s, W, hdrY, selUnit);
-
+  // Renders the map screen of a fixed demo game in one look ('engraved',
+  // 'wash', 'atlas'). Used by the dev look pickers; never touches env.state.
+  preview(ctx, env, style) {
+    var s = demoState();
+    s.style = style;
+    applyDims(s);
+    drawMapScreen(ctx, env, s, env.w, env.h);
   },
 
   destroy(env) { env.cancelTimers(); }
