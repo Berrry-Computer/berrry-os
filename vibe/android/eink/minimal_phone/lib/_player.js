@@ -34,6 +34,12 @@ var POLL_STALE_MS = 3000;   // an unanswered poll is retried after this long
 // the A142 with Deutschlandfunk AAC; healthy radio streams take 4-7s). Past
 // this long the chain is declared failed and its player released.
 var PREPARE_TIMEOUT_MS = 15000;
+// A live stream that drops mid-play (the server closes the socket, MediaPlayer
+// tries a Range re-open, the Icecast server refuses it, onError fires with
+// nobody listening) is re-tuned from poll(), which the jobs service runs in
+// the background: up to STREAM_RETRIES tries, STREAM_RETRY_MS apart.
+var STREAM_RETRIES = 6;
+var STREAM_RETRY_MS = 3000;
 
 var _live = {};   // slot number -> JNI wrapper of the live player (no-pin fallback)
 
@@ -91,7 +97,9 @@ function defaults() {
     pinned: false,     // handle is an env.jni.pin() number (survives a JS context reload)
     queueKey: null,    // what the owner considers the queue identity
     owner: null,
-    startedAt: 0       // when the current play() began preparing
+    startedAt: 0,      // when the current play() began preparing
+    retries: 0,        // stream re-tunes since it last played (poll())
+    retryAt: 0         // earliest time for the next one
   };
 }
 
@@ -389,6 +397,7 @@ function play(env, opts) {
   st.playing = false;
   st.buffering = true;
   st.startedAt = Date.now();
+  if (!opts.retry) st.retries = 0;   // a user tune gets a fresh budget
   save(env, st);
   syncJob(env, st, 'running');
   if (env.log) env.log('player: play seq=' + seq + ' ' + st.source + ' ' + String(src || '').slice(0, 96) + (src !== item.path ? ' (resolved)' : ''));
@@ -553,8 +562,9 @@ function pause(env) {
     return;
   }
   if (st.buffering) { stop(env); return; }
-  if (!st.playing) return;
+  if (!st.playing) { if (st.retries) { st.retries = 0; save(env, st); } return; }
   st.playing = false;
+  st.retries = 0;
   save(env, st);
   syncJob(env, st, 'paused');
   if (st.handle > 0) callOnHandle(env, 'pause', '()V', []);
@@ -694,6 +704,12 @@ function poll(env, cb) {
     if (cb) cb(st);
     return;
   }
+  if (usable(env) && !st.playing && !st.buffering && st.retries > 0 && isStream(st)) {
+    // A re-tune failed (the network may still be switching): try again.
+    if (Date.now() >= st.retryAt) retryStream(env, st, st.error || 'retune failed');
+    if (cb) cb(status(env));
+    return;
+  }
   if (!usable(env) || !(st.handle > 0) || !st.playing || st.buffering) {
     if (cb) cb(st);
     return;
@@ -728,6 +744,21 @@ function poll(env, cb) {
     }
     cur.position = pos > 0 ? pos : 0;
     var stream = isStream(cur);
+    if (stream) {
+      // getCurrentPosition answers even in the Error state, so ask directly.
+      env.jni.call(mp, 'isPlaying', '()Z', [], function(errP, alive) {
+        var c3 = status(env);
+        if (c3.seq !== seq || c3.handle !== handle) { finish(c3); return; }
+        if (!errP && alive) {
+          if (c3.retries) { c3.retries = 0; save(env, c3); }
+          finish(c3);
+          return;
+        }
+        retryStream(env, c3, 'stream dropped');
+        finish(status(env));
+      });
+      return;
+    }
     var done = function() {
       if (!stream && cur.duration > 0 && cur.position >= cur.duration - 500 && cur.queue.length > 0) {
         save(env, cur);
@@ -750,6 +781,25 @@ function poll(env, cb) {
       done();
     }
   });
+}
+
+// Re-tune the current stream, or give up once STREAM_RETRIES in a row failed.
+function retryStream(env, st, why) {
+  var n = (st.retries || 0) + 1;
+  if (n > STREAM_RETRIES) {
+    if (env.log) env.log('player: ' + why + '; gave up after ' + STREAM_RETRIES + ' re-tunes');
+    stop(env);
+    var cur = status(env);
+    cur.error = 'stream dropped';
+    cur.retries = 0;
+    save(env, cur);
+    return;
+  }
+  if (env.log) env.log('player: ' + why + ', re-tune ' + n + '/' + STREAM_RETRIES + ' ' + (st.label || ''));
+  st.retries = n;
+  st.retryAt = Date.now() + STREAM_RETRY_MS;
+  save(env, st);
+  play(env, { retry: true });
 }
 
 // State lives in cacheShared, so there is nothing to re-attach after a widget
