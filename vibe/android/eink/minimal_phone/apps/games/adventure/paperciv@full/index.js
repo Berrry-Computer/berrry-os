@@ -14,10 +14,12 @@ var PC_ART = 56;
 var MCOLS = 40, MROWS = 30, CELL = 56;
 var VIEW_COLS = 10, VIEW_ROWS = 10;
 var MAP_X = 4, MAP_Y = 114;
-// Hex layout: pointy-top hexes inscribed in a CELL x CELL box, "odd-r" offset
-// (odd map rows shoved right by half a cell). Rows pitch at 3/4 of the box so
+// Hex layout: regular pointy-top hexes, CELL wide and CELL*HEX_K tall, centred
+// on a CELL x CELL tile box (the box the art is drawn in), "odd-r" offset (odd
+// map rows shoved right by half a cell). Rows pitch at 3/4 of the hex height so
 // the slanted edges interlock. HROW is set in setMapLayout alongside CELL.
-var HROW = Math.round(CELL * 0.75);
+var HEX_K = 2 / Math.sqrt(3);
+var HROW = Math.round(CELL * HEX_K * 0.75);
 var MAP_PX_W = VIEW_COLS * CELL, MAP_PX_H = VIEW_ROWS * CELL;
 var BTM_Y = MAP_Y + MAP_PX_H + 2;
 var VER = 2;
@@ -35,47 +37,43 @@ function applyDims(s) {
   STYLE = s.style && STYLE_NAMES[s.style] ? s.style : 'engraved';
 }
 
-// Vertices of a pointy-top hexagon inscribed in the [sx,sx+sz] x [sy,sy+sz] box.
-// Vertex order: 0 top, 1 upper-right, 2 lower-right, 3 bottom, 4 lower-left, 5 upper-left.
+// Vertices of the regular pointy-top hexagon on the [sx,sx+sz] x [sy,sy+sz]
+// tile box: sz wide, sz*HEX_K tall, so its tips poke hexOver(sz) above and
+// below the box. Vertex order: 0 top, 1 upper-right, 2 lower-right, 3 bottom,
+// 4 lower-left, 5 upper-left.
+function hexOver(sz) { return sz * (HEX_K - 1) / 2; }
 function hexPts(sx, sy, sz) {
-  var hw = sz * 0.5, q = sz * 0.25;
-  return [ sx + hw, sy,
-           sx + sz, sy + q,
-           sx + sz, sy + sz - q,
-           sx + hw, sy + sz,
-           sx,      sy + sz - q,
-           sx,      sy + q ];
+  var hw = sz * 0.5, h = sz * HEX_K, q = h * 0.25, top = sy - hexOver(sz);
+  return [ sx + hw, top,
+           sx + sz, top + q,
+           sx + sz, top + h - q,
+           sx + hw, top + h,
+           sx,      top + h - q,
+           sx,      top + q ];
 }
 
 // Hex edge (as a vertex pair) facing each hexNeighbors() slot [W,E,NW,NE,SW,SE].
 var NB_EDGE = [[4, 5], [1, 2], [5, 0], [0, 1], [3, 4], [2, 3]];
 
-// Is local point (lx,ly) inside the inscribed hexagon of a size-sz box?
-function inHex(lx, ly, sz) {
-  var hw = sz * 0.5, q = sz * 0.25, sl = q / hw;
-  if (lx < 0 || lx > sz || ly < 0 || ly > sz) return false;
-  if (lx < hw) {
-    if (ly < q - sl * lx) return false;
-    if (ly > sz - q + sl * lx) return false;
-  } else {
-    if (ly < sl * (lx - hw)) return false;
-    if (ly > sz - sl * (lx - hw)) return false;
-  }
-  return true;
+// Half-width of the hex at box-local row ly (for scanline fills clipped to
+// the hex); ly runs from -hexOver(sz) to sz + hexOver(sz).
+function hexHalfW(ly, sz) {
+  var hw = sz * 0.5, h = sz * HEX_K, q = h * 0.25, y = ly + hexOver(sz);
+  if (y < 0 || y > h) return 0;
+  if (y < q) return hw * (y / q);
+  if (y > h - q) return hw * ((h - y) / q);
+  return hw;
 }
 
-// Half-width of the hex at local row ly (for scanline fills clipped to the hex).
-function hexHalfW(ly, sz) {
-  var hw = sz * 0.5, q = sz * 0.25;
-  if (ly < q) return hw * (ly / q);
-  if (ly > sz - q) return hw * ((sz - ly) / q);
-  return hw;
+// Is box-local point (lx,ly) inside the hex of a size-sz tile box?
+function inHex(lx, ly, sz) {
+  return Math.abs(lx - sz / 2) <= hexHalfW(ly, sz);
 }
 
 // Screen top-left of a tile's box. vc/vr are view-relative; mr is the absolute
 // map row (its parity drives the odd-row half-cell shift).
 function tileScreenX(vc, mr) { return MAP_X + vc * CELL + ((mr & 1) ? (CELL >> 1) : 0); }
-function tileScreenY(vr) { return MAP_Y + vr * HROW; }
+function tileScreenY(vr) { return MAP_Y + Math.round(hexOver(CELL)) + vr * HROW; }
 
 // Six hex neighbors of (r,c) in odd-r offset coordinates: [W,E,NW,NE,SW,SE].
 function hexNeighbors(r, c) {
@@ -174,15 +172,15 @@ function setMapLayout(env, y) {
   VIEW_COLS = clamp(Math.floor(availW / minCell), 6, MCOLS);
   // Upper bound tracks minCell for the same reason: a fixed 96px cap pinned the
   // hexes to a third of their intended physical size on a high-dpi panel.
-  CELL = clamp(Math.floor(Math.min(availW / VIEW_COLS, availH / 3)), 40,
+  CELL = clamp(Math.floor(Math.min(availW / VIEW_COLS, availH / 3.5)), 40,
                Math.max(96, Math.round(minCell * 1.6)));
   // Hex rows pitch at 3/4 CELL, so more rows fit than a square grid would allow.
-  HROW = Math.round(CELL * 0.75);
-  VIEW_ROWS = clamp(Math.floor((availH - CELL * 0.25) / HROW), 4, MROWS);
+  HROW = Math.round(CELL * HEX_K * 0.75);
+  VIEW_ROWS = clamp(Math.floor((availH - CELL * HEX_K * 0.25) / HROW), 4, MROWS);
   // Odd rows shove right by half a cell — widen the band by that half so their
   // right column isn't clipped away.
   MAP_PX_W = VIEW_COLS * CELL + (CELL >> 1);
-  MAP_PX_H = (VIEW_ROWS - 1) * HROW + CELL;
+  MAP_PX_H = (VIEW_ROWS - 1) * HROW + Math.ceil(CELL * HEX_K);
   MAP_X = Math.floor((W - MAP_PX_W) / 2);
   MAP_Y = y;
   BTM_Y = MAP_Y + MAP_PX_H + 2;
@@ -1584,8 +1582,9 @@ function drawFogHex(ctx, sx, sy) {
   ctx.fillPolygon(hexPts(sx, sy, sz));
   ctx.setColor('#000000');
   var step = 6;
-  var y0 = Math.ceil(sy / step) * step;
-  for (var y = y0; y < sy + sz; y += step) {
+  var ov = hexOver(sz);
+  var y0 = Math.ceil((sy - ov) / step) * step;
+  for (var y = y0; y < sy + sz + ov; y += step) {
     var hw = hexHalfW(y - sy, sz);
     if (hw < 1) continue;
     var x0 = Math.ceil(sx + sz / 2 - hw), x1 = Math.floor(sx + sz / 2 + hw);
@@ -1784,15 +1783,15 @@ function drawCell(ctx, r, c, s, sx, sy) {
       g.setColor('#000000');
       if (terr === T_OCEAN) {
         // Full stipple, masked to the hexagon so the texture doesn't square off.
-        for (var oy = 0; oy < PC_ART; oy += 2) {
-          var ooff = (oy % 4 === 0) ? 0 : 1;
+        for (var oy = -4; oy < PC_ART + 5; oy += 2) {
+          var ooff = (((oy % 4) + 4) % 4 === 0) ? 0 : 1;
           for (var ox = ooff; ox < PC_ART; ox += 2) {
             if (inHex(ox, oy, PC_ART)) g.fillRect(sx + ox, sy + oy, 1, 1);
           }
         }
       } else if (terr === T_COAST) {
-        for (var py = 0; py < PC_ART; py += 4) {
-          for (var px = (py % 8 === 0) ? 0 : 2; px < PC_ART; px += 4) {
+        for (var py = -4; py < PC_ART + 5; py += 4) {
+          for (var px = (((py % 8) + 8) % 8 === 0) ? 0 : 2; px < PC_ART; px += 4) {
             if (inHex(px, py, PC_ART)) g.fillRect(sx + px, sy + py, 1, 1);
           }
         }
@@ -1806,8 +1805,8 @@ function drawCell(ctx, r, c, s, sx, sy) {
   // Dim cells (explored but out of sight): a stipple fades them
   if (dim) {
     g.setColor('#FFFFFF');
-    for (var dy = 0; dy < PC_ART; dy += 2) {
-      var doff = (dy % 4 === 0) ? 0 : 1;
+    for (var dy = -4; dy < PC_ART + 5; dy += 2) {
+      var doff = (((dy % 4) + 4) % 4 === 0) ? 0 : 1;
       for (var dx = doff; dx < PC_ART; dx += 2) {
         if (inHex(dx, dy, PC_ART)) g.fillRect(sx + dx, sy + dy, 1, 1);
       }
@@ -1831,7 +1830,7 @@ function drawCell(ctx, r, c, s, sx, sy) {
 // Draw one hex edge, pulled `inset` px toward the hex centre.
 function hexEdge(ctx, sx, sy, a, b, inset) {
   var hp = hexPts(sx, sy, CELL), cx = sx + CELL / 2, cy = sy + CELL / 2;
-  var t = inset / (CELL / 2);
+  var t = inset / (CELL * HEX_K / 2);
   var x1 = hp[a*2] + (cx - hp[a*2]) * t, y1 = hp[a*2+1] + (cy - hp[a*2+1]) * t;
   var x2 = hp[b*2] + (cx - hp[b*2]) * t, y2 = hp[b*2+1] + (cy - hp[b*2+1]) * t;
   ctx.drawLine(x1, y1, x2, y2);
@@ -3104,8 +3103,8 @@ function drawCityScreen(ctx, env, s, W, H) {
 function worldLayout(env, s, y) {
   var W = env.w, H = env.h;
   var availW = W - PAD * 2, availH = Math.max(120, Math.round((H - y - uiFooterBottomPad(env)) * 0.62));
-  var cw = Math.max(3, Math.floor(Math.min(availW / (MCOLS + 0.5), availH / (MROWS * 0.8 + 0.2))));
-  var rh = Math.max(2, Math.round(cw * 0.8));
+  var cw = Math.max(3, Math.floor(Math.min(availW / (MCOLS + 0.5), availH / (MROWS * 0.866 + 0.2))));
+  var rh = Math.max(2, Math.round(cw * 0.866));
   var mw = Math.round(cw * (MCOLS + 0.5)), mh = rh * MROWS + Math.round(cw * 0.2);
   return { x: Math.floor((W - mw) / 2), y: y, cw: cw, rh: rh, w: mw, h: mh };
 }
