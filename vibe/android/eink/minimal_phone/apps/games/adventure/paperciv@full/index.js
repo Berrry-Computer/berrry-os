@@ -3094,6 +3094,18 @@ function drawCitySkyline(ctx, x, y, w, h, city) {
 function drawYieldGlyph(ctx, kind, x, y, sz) {
   ctx.setColor('#000000');
   var cx = x + sz / 2, cy = y + sz / 2;
+  if (kind === 'sci') {
+    // open book
+    ctx.fillPolygon([cx - 10, cy - 6, cx - 1, cy - 8, cx - 1, cy + 7, cx - 10, cy + 5]);
+    ctx.fillPolygon([cx + 1, cy - 8, cx + 10, cy - 6, cx + 10, cy + 5, cx + 1, cy + 7]);
+    ctx.setColor('#FFFFFF');
+    for (var ln = 0; ln < 3; ln++) {
+      ctx.fillRect(cx - 8, cy - 3 + ln * 3.5, 5, 1);
+      ctx.fillRect(cx + 3, cy - 3 + ln * 3.5, 5, 1);
+    }
+    ctx.setColor('#000000');
+    return;
+  }
   if (kind === 'food') {
     // wheat sheaf — three fanning stalks with grain ticks
     var stalks = [[-6, 8], [0, -2], [6, 8]];
@@ -3244,6 +3256,88 @@ function cityInput(env, s) {
   return pageListInput(env, { stateKey: 'cityBuildScroll' });
 }
 
+// A label/value line over a thin progress bar (city screen right column).
+function slimMeter(ctx, x, y, w, label, value, frac) {
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small, 'bold');
+  ctx.fillText(label, x, y);
+  ctx.setFont(FONT.small);
+  rightText(ctx, value, y, x + w);
+  y += pcLineH(FONT.small) + 3;
+  var bh = 10;
+  ctx.setLineWidth(RULE);
+  ctx.strokeRect(x, y, w, bh);
+  ctx.setLineWidth(1);
+  ctx.fillRect(x + 2, y + 2, Math.floor((w - 4) * clamp(frac, 0, 1)), bh - 4);
+  return y + bh + GAP + 2;
+}
+
+// The land a city claims (radius CITY_RADIUS) drawn with the map's tile art,
+// centred in a w-wide box at (x, y). Worked tiles get a bold inner ring and a
+// dot; land that isn't this city's is faded. Returns the bottom y.
+function drawCityLand(ctx, s, ci, yl, x, y, w) {
+  var city = s.cities[ci];
+  var terr = computeTerritory(s);
+  var span = CITY_RADIUS * 2 + 1;
+  var saveCell = CELL;
+  CELL = Math.floor(w / span);
+  var hrow = CELL * HEX_K * 0.75;
+  var h = Math.ceil((span - 1) * hrow + CELL * HEX_K);
+  var cx = x + w / 2, cy = y + h / 2;
+  var worked = {};
+  for (var i = 0; i < yl.worked.length; i++) worked[yl.worked[i][0] * MCOLS + yl.worked[i][1]] = 1;
+  var tiles = hexesWithin(city.r, city.c, CITY_RADIUS);
+  tiles.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+  ctx.clip(x, y, w, h);
+  var pos = [];
+  for (var k = 0; k < tiles.length; k++) {
+    var r = tiles[k][0], c = tiles[k][1];
+    var dx = (c - city.c) + 0.5 * ((r & 1) - (city.r & 1));
+    var sx = Math.round(cx + dx * CELL - CELL / 2), sy = Math.round(cy + (r - city.r) * hrow - CELL / 2);
+    pos.push([r, c, sx, sy]);
+    var fog = s.fog[r * MCOLS + c];
+    if (fog === 1) s.fog[r * MCOLS + c] = 2;                 // draw remembered land plainly here
+    drawCell(ctx, r, c, s, sx, sy);
+    s.fog[r * MCOLS + c] = fog;
+    if (terr.city[r * MCOLS + c] !== ci && fog) {
+      ctx.setColor('#FFFFFF');
+      for (var yy = Math.ceil(sy - hexOver(CELL)); yy < sy + CELL + hexOver(CELL); yy += 3) {
+        var hw = hexHalfW(yy - sy, CELL);
+        if (hw >= 1) ctx.fillRect(Math.ceil(sx + CELL / 2 - hw), yy, Math.floor(hw * 2), 2);
+      }
+    }
+  }
+  for (var m = 0; m < pos.length; m++) {
+    var P = pos[m], idx = P[0] * MCOLS + P[1];
+    if (P[0] === city.r && P[1] === city.c) { drawCityOnMap(ctx, city, s, P[2], P[3]); continue; }
+    if (!worked[idx]) continue;
+    ctx.setColor('#000000');
+    ctx.setLineWidth(Math.max(3, Math.round(CELL * 0.07)));
+    var hp = hexPts(P[2], P[3], CELL), ccx = P[2] + CELL / 2, ccy = P[3] + CELL / 2, t = 0.12;
+    var q = [];
+    for (var e = 0; e < 12; e += 2) q.push(hp[e] + (ccx - hp[e]) * t, hp[e + 1] + (ccy - hp[e + 1]) * t);
+    ctx.strokePolyline(q, true);
+    ctx.setLineWidth(1);
+    // yield chip: food/prod/gold of the tile
+    var tt = s.map[idx];
+    var chip = TERR_FOOD[tt] + '·' + TERR_PROD[tt] + '·' + TERR_GOLD[tt];
+    ctx.setFont(Math.max(11, Math.round(CELL * 0.22)), 'bold');
+    var cm = ctx.measureText(chip), pw = Math.ceil(cm.width) + 6, ph = Math.ceil(cm.height) + 2;
+    var px = Math.round(ccx - pw / 2), py = Math.round(P[3] + CELL - ph - 2);
+    ctx.setColor('#000000');
+    ctx.fillRect(px, py, pw, ph);
+    ctx.setColor('#FFFFFF');
+    ctx.fillText(chip, px + 3, py + 1);
+  }
+  ctx.unclip();
+  CELL = saveCell;
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+  var leg = 'Worked: food·build·gold';
+  ctx.fillText(fitText(ctx, leg, w), x + Math.max(0, (w - ctx.measureText(leg).width) / 2), y + h + 2);
+  return y + h + pcLineH(FONT.small) + 2;
+}
+
 function drawCityScreen(ctx, env, s, W, H) {
   var myCities = myCityList(s);
   if (myCities.length === 0) { s.screen = 'map'; return; }
@@ -3254,118 +3348,66 @@ function drawCityScreen(ctx, env, s, W, H) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
   var y = drawHeader(ctx, env, city.name, { action: { label: 'Map', id: 'city_map' } });
-
   var innerX = PAD, innerW = W - PAD * 2;
-
-  // ── City panorama banner ──
-  var bannerH = clamp(Math.round(H * 0.11), 84, 220);
-  ctx.setColor('#000000');
-  ctx.setLineWidth(RULE);
-  ctx.strokeRect(innerX, y, innerW, bannerH);
-  ctx.setLineWidth(1);
-  var badgeR = clamp(Math.round(bannerH * 0.24), Math.round(FONT.small * 1.5),
-                     Math.max(44, Math.round(FONT.small * 2.6)));
-  var skyInset = badgeR * 2 + GAP;
-  ctx.clip(innerX + 2, y + 2, innerW - 4, bannerH - 4);
-  drawCityPanorama(ctx, innerX + 2, y + 2, innerW - 4, bannerH - 4, cityAdjTerrain(s, city), city.r * 131 + city.c * 17);
-  var sky = drawCitySkyline(ctx, innerX + skyInset, y + 2, innerW - skyInset * 2, bannerH - 4, city);
-  ctx.unclip();
-
-  var defBonus = cityDefBonus(s, ci);
-  function badge(bx, by, big, small) {
-    var R = badgeR;
-    var bigF = Math.max(FONT.small, Math.round(R * 0.8));
-    var smallF = Math.max(FONT.small, Math.round(R * 0.5));
-    var gp = 2;
-    ctx.setColor('#FFFFFF');
-    ctx.fillCircle(bx, by, R);
-    ctx.setColor('#000000');
-    ctx.setLineWidth(RULE);
-    ctx.drawCircle(bx, by, R);
-    ctx.setLineWidth(1);
-    var topY = by - Math.floor((bigF + gp + smallF) / 2);
-    ctx.setFont(bigF, 'bold');
-    var bm = ctx.measureText(big);
-    ctx.fillText(big, bx - bm.width / 2, topY);
-    ctx.setFont(smallF);
-    var sm = ctx.measureText(small);
-    ctx.fillText(small, bx - sm.width / 2, topY + bigF + gp);
-  }
-  var badgeCy = y + Math.floor(bannerH / 2);
-  badge(innerX + badgeR + 4, badgeCy, '' + city.pop, 'Pop');
-  badge(innerX + innerW - badgeR - 4, badgeCy, '' + defBonus, 'Def');
-  y += bannerH;
-
-  var lm = sky.landmarks;
-  if (lm.length > 0) {
-    var tagH = pcLineH(FONT.small) + 6;
-    ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
-    var prevR = innerX;
-    for (var ti = 0; ti < lm.length; ti++) {
-      var nm = lm[ti].name;
-      var tw = ctx.measureText(nm).width;
-      var tcx = lm[ti].cx;
-      var tx = Math.round(tcx - tw / 2);
-      if (tx < prevR + 4) tx = prevR + 4;
-      if (tx + tw > innerX + innerW) tx = innerX + innerW - tw;
-      ctx.fillRect(tcx - 1, y + 1, 2, 5);
-      ctx.fillText(nm, tx, y + 7);
-      prevR = tx + tw;
-    }
-    y += tagH;
-  }
-  y += GAP;
-
-  // ── Yield cards: food surplus, production, gold ──
   var yl = cityYield(s, ci);
-  var cards = [
-    { kind: 'food', val: yl.surplus },
-    { kind: 'prod', val: yl.prod },
-    { kind: 'gold', val: yl.gold }
+
+  // ── Left: the city's land, drawn with the map's own tiles ──
+  var landW = Math.min(Math.round(innerW * 0.54), Math.round((H - y) * 0.5));
+  var land = drawCityLand(ctx, s, ci, yl, innerX, y, landW);
+
+  // ── Right: what the city makes, then growth and build progress ──
+  var colX = innerX + landW + PAD, colW = innerX + innerW - colX;
+  var gr = growReq(city), capped = city.pop >= popCap(city);
+  var rowH = Math.max(28, pcLineH(FONT.body) + 6), gsz = rowH - 6;
+  var stats = [
+    { k: 'food', label: 'Food', val: (yl.surplus >= 0 ? '+' : '') + yl.surplus, sub: yl.food + ' grown, ' + yl.eat + ' eaten' },
+    { k: 'prod', label: 'Build', val: '' + yl.prod },
+    { k: 'gold', label: 'Gold', val: '+' + yl.gold },
+    { k: 'sci', label: 'Science', val: '+' + yl.sci },
+    { k: 'def', label: 'Defence', val: '' + cityDefBonus(s, ci) }
   ];
-  var cardW = Math.floor((innerW - GAP * 2) / 3);
-  var cardH = Math.max(56, pcLineH(FONT.title) + GAP * 2);
-  var glyphSz = Math.round(cardH * 0.5);
-  ctx.setLineWidth(RULE);
-  for (var c2 = 0; c2 < cards.length; c2++) {
-    var cxp = innerX + c2 * (cardW + GAP);
+  var sy2 = y;
+  for (var st = 0; st < stats.length; st++) {
+    var S2 = stats[st];
+    drawYieldGlyph(scaleCtx(ctx, colX + gsz / 2, sy2 + 1 + gsz / 2, gsz / 22), S2.k, colX, sy2 + 1, gsz);
     ctx.setColor('#000000');
-    ctx.strokeRect(cxp, y, cardW, cardH);
-    drawYieldGlyph(ctx, cards[c2].kind, cxp + 8, y + (cardH - glyphSz) / 2, glyphSz);
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.title, 'bold');
-    var vs = (cards[c2].val >= 0 ? '+' : '') + cards[c2].val;
-    var vm = ctx.measureText(vs);
-    ctx.fillText(vs, cxp + cardW - vm.width - 10, y + (cardH - vm.height) / 2);
+    ctx.setFont(FONT.body);
+    ctx.fillText(S2.label, colX + gsz + GAP, sy2 + (rowH - FONT.body) / 2 - 1);
+    ctx.setFont(FONT.body, 'bold');
+    rightText(ctx, S2.val, sy2 + (rowH - FONT.body) / 2 - 1, colX + colW);
+    sy2 += rowH;
+    if (S2.sub) {
+      ctx.setFont(FONT.small);
+      ctx.fillText(fitText(ctx, S2.sub, colW - gsz - GAP), colX + gsz + GAP, sy2 - 6);
+      sy2 += pcLineH(FONT.small) - 2;
+    }
   }
-  ctx.setLineWidth(1);
-  y += cardH + GAP;
-
-  // ── Growth + production meters ──
-  var gr = growReq(city);
-  var capped = city.pop >= popCap(city);
-  var gLabel = capped ? 'Size max (Aqueduct)' : (yl.surplus > 0 ? city.food + '/' + gr + '  ' + turnsFor(gr - city.food, yl.surplus) + 't' : city.food + '/' + gr + (yl.surplus < 0 ? ' starving' : ' stalled'));
-  y = drawMeter(ctx, innerX, y, innerW, 'Growth', gLabel, capped ? 1 : city.food / gr);
+  sy2 += GAP;
+  var gText = capped ? 'Size ' + city.pop + ' max: Aqueduct' :
+    (yl.surplus > 0 ? 'Grows in ' + turnsFor(gr - city.food, yl.surplus) + 't' : yl.surplus < 0 ? 'Starving!' : 'Not growing');
+  sy2 = slimMeter(ctx, colX, sy2, colW, 'Size ' + city.pop, gText, capped ? 1 : city.food / gr);
   var bc = buildCost(city);
-  y = drawMeter(ctx, innerX, y, innerW, 'Build', city.prodProgress + '/' + bc + '  ' + turnsFor(bc - city.prodProgress, yl.prod) + 't', city.prodProgress / bc);
-
-  // Now building + Buy
-  var rc = rushCost(city);
-  var bh = Math.max(40, FONT.small + 22);
-  ctx.setFont(FONT.small);
-  var buyLabel = 'Buy ' + rc + 'g';
-  var buyW = buttonWidth(ctx, buyLabel);
+  sy2 = slimMeter(ctx, colX, sy2, colW, fitText(ctx, buildName(city), colW * 0.6),
+                  city.prodProgress >= bc ? 'next turn' : turnsFor(bc - city.prodProgress, yl.prod) + 't', city.prodProgress / bc);
+  y = Math.max(land, sy2) + GAP;
   ctx.setColor('#000000');
-  ctx.setFont(FONT.body, 'bold');
-  ctx.fillText(fitText(ctx, buildName(city), innerW - buyW - GAP), innerX, y + (bh - FONT.body) / 2);
-  if (rc > 0 && s.gold[0] >= rc) {
-    drawButton(ctx, env, buyLabel, innerX + innerW - buyW, y, buyW, bh, 'buy', { compact: true, size: FONT.small });
-  } else {
-    ctx.setFont(FONT.small);
-    rightText(ctx, rc > 0 ? 'Buy ' + rc + 'g (have ' + s.gold[0] + ')' : 'Done next turn', y + (bh - FONT.small) / 2, innerX + innerW);
+  ctx.fillRect(innerX, y, innerW, RULE);
+  y += RULE + GAP;
+
+  // Buy: finish the current build now for gold (only while there's a gap).
+  var rc = rushCost(city);
+  if (rc > 0) {
+    var bh = Math.max(44, FONT.body + 20);
+    var can = s.gold[0] >= rc;
+    var lbl = can ? 'Buy ' + buildName(city) + ' now · ' + rc + ' gold' : 'Buy needs ' + rc + ' gold (you have ' + s.gold[0] + ')';
+    if (can) drawButton(ctx, env, lbl, innerX, y, innerW, bh, 'buy', { size: FONT.body });
+    else {
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.small);
+      centerText(ctx, lbl, y + (bh - FONT.small) / 2, W);
+    }
+    y += bh + GAP;
   }
-  y += bh + GAP;
 
   // ── Buildable list ──
   var coastal = cityIsCoastal(s, city);
