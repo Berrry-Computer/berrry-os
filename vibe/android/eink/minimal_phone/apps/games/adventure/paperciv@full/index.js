@@ -4054,7 +4054,8 @@ function setupInput(env, s) {
 function drawTitleScreen(ctx, env, s, W, H) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
-  var y = uiHeaderTopInset(env) + PAD * 2;
+  // Standard header: its Back leaves the game for the home screen.
+  var y = drawHeader(ctx, env, 'PaperCiv');
   var bannerH = clamp(Math.round(H * 0.3), 160, 520), bx = PAD, bw = W - PAD * 2;
   ctx.setLineWidth(RULE * 2);
   ctx.strokeRect(bx, y, bw, bannerH);
@@ -4065,9 +4066,6 @@ function drawTitleScreen(ctx, env, s, W, H) {
                   { r: 3, c: 9, name: 'Rome', pop: 6, improvements: [2, 1, 0, 5, 3] });
   ctx.unclip();
   y += bannerH + PAD;
-  ctx.setFont(FONT.heading, 'bold');
-  centerText(ctx, 'PaperCiv', y, W);
-  y += FONT.heading + GAP;
   ctx.setFont(FONT.small);
   if (s.map && s.phase === 'play') {
     var nc = myCityList(s).length;
@@ -4194,7 +4192,7 @@ function mapInput(env, s) {
   var hit = env.input.hit;
   if (s.menu && backPressed(env)) { s.menu = null; return claimed(); }
   if (s.pendGo && backPressed(env)) { s.pendGo = null; s.msg = 'Route cancelled.'; return claimed(); }
-  if (backPressed(env)) { s.screen = 'title'; return claimed(); }
+  if (backPressed(env)) return false;   // leave the game: the runtime pops to home
 
   setMapLayout(env, s._hdrY || pcHeaderY(env));
   clampView(s);
