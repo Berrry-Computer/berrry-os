@@ -158,30 +158,31 @@ function pcBottomH(env) {
   return smallLH + GAP + Math.max(pcButtonH(env), smallLH * 2 + 4) + GAP * 2;
 }
 
+// The map is a window onto a bigger world, so it runs edge to edge and fills
+// every pixel between the header strip and the bottom panel. Hexes cut by the
+// screen edges are drawn partly (VIEW_ROWS/VIEW_COLS count the whole ones the
+// view logic scrolls by; one extra row and column are drawn into the margin).
 function setMapLayout(env, y) {
   var W = env.w;
   var H = env.h;
   var bottomLimit = H - uiFooterBottomPad(env);
-  var availW = Math.max(240, W - PAD * 2);
   var availH = Math.max(200, bottomLimit - y - pcBottomH(env));
 
-  // Pack as many columns as fit at the min cell, then size the (square) cell to
-  // fill the width exactly so the map spans edge-to-edge with no dead gutters.
-  // Rows follow from that cell size; keep at least 4 rows visible.
+  // As many columns as fit at the min cell, then the cell sized so they span
+  // the full width exactly. Rows follow from that cell size.
   var minCell = pcMinCell(env);
-  VIEW_COLS = clamp(Math.floor(availW / minCell), 6, MCOLS);
-  // Upper bound tracks minCell for the same reason: a fixed 96px cap pinned the
-  // hexes to a third of their intended physical size on a high-dpi panel.
-  CELL = clamp(Math.floor(Math.min(availW / VIEW_COLS, availH / 3.5)), 40,
+  VIEW_COLS = clamp(Math.floor(W / minCell), 6, MCOLS);
+  // Upper bound tracks minCell: a fixed 96px cap pinned the hexes to a third
+  // of their intended physical size on a high-dpi panel.
+  CELL = clamp(Math.floor(Math.min(W / VIEW_COLS, availH / 3.5)), 40,
                Math.max(96, Math.round(minCell * 1.6)));
-  // Hex rows pitch at 3/4 CELL, so more rows fit than a square grid would allow.
   HROW = Math.round(CELL * HEX_K * 0.75);
   VIEW_ROWS = clamp(Math.floor((availH - CELL * HEX_K * 0.25) / HROW), 4, MROWS);
-  // Odd rows shove right by half a cell — widen the band by that half so their
-  // right column isn't clipped away.
-  MAP_PX_W = VIEW_COLS * CELL + (CELL >> 1);
-  MAP_PX_H = (VIEW_ROWS - 1) * HROW + Math.ceil(CELL * HEX_K);
-  MAP_X = Math.floor((W - MAP_PX_W) / 2);
+  MAP_PX_W = W;
+  MAP_PX_H = availH;
+  // Even rows start a quarter cell off the left edge and odd rows end a
+  // quarter cell past the right one, so both edges are cut alike.
+  MAP_X = Math.round((W - (VIEW_COLS + 0.5) * CELL) / 2);
   MAP_Y = y;
   BTM_Y = MAP_Y + MAP_PX_H + 2;
 }
@@ -1838,8 +1839,8 @@ function hexEdge(ctx, sx, sy, a, b, inset) {
 
 // Visit every tile in view: fn(r, c, sx, sy).
 function eachViewTile(s, fn) {
-  for (var vr = 0; vr < VIEW_ROWS; vr++) {
-    for (var vc = 0; vc <= VIEW_COLS; vc++) {
+  for (var vr = 0; vr <= VIEW_ROWS; vr++) {
+    for (var vc = -1; vc <= VIEW_COLS; vc++) {
       var mr = s.viewR + vr, mc = s.viewC + vc;
       if (!onMap(mr, mc)) continue;
       fn(mr, mc, tileScreenX(vc, mr), tileScreenY(vr));
@@ -2335,7 +2336,7 @@ function hexOutline(ctx, sx, sy, w) {
 
 function drawCursor(ctx, s) {
   var vr = s.cursorR - s.viewR, vc = s.cursorC - s.viewC;
-  if (vr < 0 || vr >= VIEW_ROWS || vc < 0 || vc > VIEW_COLS) return;
+  if (vr < 0 || vr > VIEW_ROWS || vc < -1 || vc > VIEW_COLS) return;
   ctx.setColor('#000000');
   hexOutline(ctx, tileScreenX(vc, s.cursorR), tileScreenY(vr), Math.max(3, Math.floor(CELL * 0.06)));
 }
@@ -2356,7 +2357,7 @@ function hexTag(ctx, sx, sy, text, inverse) {
 
 function inView(s, r, c) {
   var vr = r - s.viewR, vc = c - s.viewC;
-  return vr >= 0 && vr < VIEW_ROWS && vc >= 0 && vc <= VIEW_COLS;
+  return vr >= 0 && vr <= VIEW_ROWS && vc >= -1 && vc <= VIEW_COLS;
 }
 
 // Where the selected unit can go this tap, what a fight would cost, and the
@@ -3520,7 +3521,7 @@ function drawMapScreen(ctx, env, s, W, H) {
   }
 
   var terr = computeTerritory(s);
-  ctx.clip(MAP_X, MAP_Y, MAP_PX_W, MAP_PX_H);
+  ctx.clip(0, MAP_Y, MAP_PX_W, MAP_PX_H);
   // Top-to-bottom so each hex's white fill cleans bleed from the row above.
   eachViewTile(s, function (r, c, sx, sy) { drawCell(ctx, r, c, s, sx, sy); });
   drawCoastlines(ctx, s);
@@ -3544,7 +3545,7 @@ function drawMapScreen(ctx, env, s, W, H) {
   if (s.phase !== 'play') { drawEndCard(ctx, env, s, W, H); return; }
 
   drawBottomPanel(ctx, env, s, selUnit);
-  if (!s.menu) env.hitZone(MAP_X, MAP_Y, MAP_PX_W, MAP_PX_H, 'map');
+  if (!s.menu) env.hitZone(0, MAP_Y, MAP_PX_W, MAP_PX_H, 'map');
   if (s.menu === 'game') drawPaperCivMenu(ctx, env, s, W, hdrY);
 }
 
