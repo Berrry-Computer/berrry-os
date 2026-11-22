@@ -141,15 +141,12 @@ function pcChar(env) {
   return '';
 }
 
-// Height of the empire strip under the header (one row: year, gold, research).
-function pcStripH(env) { return Math.max(pcLineH(FONT.small), uiPx(env, 22)) + GAP * 2; }
-
-// Height of the stdlib header band + strip. render publishes the real value
-// into s._hdrY; this is the fallback for input arriving before the first frame.
-// Map taps resolve against MAP_Y, so the two must agree.
+// Top of the map: right under the stdlib header rule (the year, gold and
+// research live in the header row itself). render publishes the real value
+// into s._hdrY; this is the fallback for input arriving before the first
+// frame. Map taps resolve against MAP_Y, so the two must agree.
 function pcHeaderY(env) {
-  return uiHeaderTopInset(env) + (PAD - 4) + (FONT.back + 14) + GAP + uiPx(env, 2) +
-         RULE + pcStripH(env);
+  return uiHeaderTopInset(env) + (PAD - 4) + (FONT.back + 14) + GAP + uiPx(env, 2) + RULE;
 }
 
 // Bottom panel: a message line, then the unit card beside the action buttons.
@@ -3363,53 +3360,61 @@ function drawPaperCivMenu(ctx, env, s, W, headerY) {
   }
 }
 
-// ── Empire strip: year · gold · research ──
-function drawEmpireStrip(ctx, env, s, y) {
-  var W = env.w, h = pcStripH(env), lh = pcLineH(FONT.small);
-  var ty = y + Math.floor((h - lh) / 2);
+// ── Empire info in the header row: year · gold · research ──
+// Fills the title band between Back and Menu (drawHeader reserves the title
+// slot without drawing it). Tapping the research part opens the tech screen.
+function drawEmpireHeader(ctx, env, s, actionLabel) {
+  var W = env.w;
+  var rowY = uiHeaderTopInset(env) + PAD - 4, rowH = FONT.back + 14;
+  ctx.setFont(FONT.back);
+  var L = _backZone.x + _backZone.w + GAP;
+  var R = W - PAD - (Math.ceil(ctx.measureText(actionLabel).width) + 24) - GAP;
+  var f = FONT.body, cy = rowY + rowH / 2;
+  function midY(t) { return Math.round(cy - ctx.measureText(t).height / 2); }
   var rates = empireRates(s, 0);
   ctx.setColor('#000000');
-  ctx.setFont(FONT.small, 'bold');
-  var yr = yearOf(s.turn);
-  ctx.fillText(yr, PAD, ty);
-  var x = PAD + ctx.measureText(yr).width + PAD;
-  // coin
-  var cr = Math.round(lh * 0.42);
-  ctx.fillCircle(x + cr, ty + lh / 2, cr);
-  ctx.setColor('#FFFFFF');
-  ctx.drawCircle(x + cr, ty + lh / 2, Math.max(2, cr - 3));
-  ctx.setColor('#000000');
-  x += cr * 2 + 6;
-  ctx.setFont(FONT.small);
-  var gs = s.gold[0] + (rates.gold >= 0 ? ' +' : ' ') + rates.gold;
-  ctx.fillText(gs, x, ty);
-  x += ctx.measureText(gs).width + PAD;
 
-  // research fills the rest; tap opens the tech screen
-  var rx = x, rw = W - PAD - rx;
+  ctx.setFont(f, 'bold');
+  var yr = yearOf(s.turn);
+  ctx.fillText(yr, L, midY(yr));
+  var x = L + Math.ceil(ctx.measureText(yr).width) + GAP * 2;
+
+  var cr = Math.round(f * 0.42);
+  ctx.fillCircle(x + cr, cy, cr);
+  ctx.setColor('#FFFFFF');
+  ctx.drawCircle(x + cr, cy, Math.max(2, cr - 3));
+  ctx.setColor('#000000');
+  x += cr * 2 + 5;
+  ctx.setFont(f);
+  var gs = s.gold[0] + (rates.gold >= 0 ? ' +' : ' ') + rates.gold;
+  ctx.fillText(gs, x, midY(gs));
+  x += Math.ceil(ctx.measureText(gs).width) + GAP * 2;
+
+  var rx = x, rw = R - rx;
+  if (rw < 40) return;
   if (s.researching[0] >= 0) {
     var rt = TECHS[s.researching[0]];
-    var bw = Math.max(40, Math.round(rw * 0.32));
-    var name = fitText(ctx, rt.name, rw - bw - GAP);
-    ctx.fillText(name, rx, ty);
-    var bx = W - PAD - bw, bh = Math.max(8, lh - 6);
+    var bw = clamp(Math.round(rw * 0.3), 30, 70), bh = Math.max(10, Math.round(f * 0.6));
+    ctx.setFont(FONT.small);
+    var rn = fitText(ctx, rt.name, rw - bw - GAP);
+    ctx.fillText(rn, rx, midY(rn));
+    var bx = R - bw, by = Math.round(cy - bh / 2);
     ctx.setLineWidth(RULE);
-    ctx.strokeRect(bx, ty + (lh - bh) / 2, bw, bh);
+    ctx.strokeRect(bx, by, bw, bh);
     ctx.setLineWidth(1);
-    var f = clamp(s.resProgress[0] / techCost(s.researching[0]), 0, 1);
-    ctx.fillRect(bx + 2, ty + (lh - bh) / 2 + 2, Math.floor((bw - 4) * f), bh - 4);
+    var fr = clamp(s.resProgress[0] / techCost(s.researching[0]), 0, 1);
+    ctx.fillRect(bx + 2, by + 2, Math.floor((bw - 4) * fr), bh - 4);
   } else {
     ctx.setFont(FONT.small, 'bold');
-    var lbl = anyResearchable(s, 0) ? 'Choose research ›' : 'All known';
-    var lw = ctx.measureText(lbl).width + 12;
-    ctx.fillRect(W - PAD - lw, ty - 2, lw, lh + 4);
+    var lbl = anyResearchable(s, 0) ? 'Research ›' : 'All known';
+    var lw = Math.ceil(ctx.measureText(lbl).width) + 12, lh = FONT.small + 8;
+    var lx = Math.max(rx, R - lw);
+    ctx.fillRect(lx, Math.round(cy - lh / 2), lw, lh);
     ctx.setColor('#FFFFFF');
-    ctx.fillText(lbl, W - PAD - lw + 6, ty);
+    ctx.fillText(lbl, lx + 6, midY(lbl));
     ctx.setColor('#000000');
   }
-  env.hitZone(rx, y, W - PAD - rx, h, 'strip_tech');
-  ctx.fillRect(PAD, y + h - 1, W - PAD * 2, 1);
-  return y + h;
+  env.hitZone(rx, rowY, R - rx, rowH, 'strip_tech');
 }
 
 // HP as pips (or a fraction when there are many).
@@ -3505,10 +3510,14 @@ function drawBottomPanel(ctx, env, s, selUnit) {
 function drawMapScreen(ctx, env, s, W, H) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
+  var act = s.menu ? 'Close' : 'Menu';
   var hdrY = drawHeader(ctx, env, 'PaperCiv', {
-    action: { label: s.menu ? 'Close' : 'Menu', id: 'btn_menu', filled: !!s.menu }
+    action: { label: act, id: 'btn_menu', filled: !!s.menu },
+    titleReserveOnly: true
   });
-  hdrY = drawEmpireStrip(ctx, env, s, hdrY);
+  drawEmpireHeader(ctx, env, s, act);
+  // Map starts right under the rule, not after drawHeader's body gap.
+  hdrY -= GAP * 2;
   s._hdrY = hdrY;
   setMapLayout(env, hdrY);
   if (s._layoutCols !== VIEW_COLS || s._layoutRows !== VIEW_ROWS || s._layoutCell !== CELL) {
