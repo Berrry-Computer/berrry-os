@@ -1759,15 +1759,22 @@ function arcPts(cx, cy, rx, ry, a0, a1, n) {
   return out;
 }
 
-// A row of rounded wave crests from x0 to x1 at height y (art units).
-function waveRow(g, sx, sy, x0, x1, y, amp, w) {
-  var pts = [], seg = 10;
-  for (var x = x0; x <= x1; x += 2) {
-    var t = (x - x0) / seg * Math.PI;
-    pts.push(sx + x, sy + y - Math.abs(Math.sin(t)) * amp);
+// A smooth swell (sine) from x0 to x1 at height y (art units); wavelength
+// `len`, phase `ph` so neighbouring rows don't line up.
+function waveRow(g, sx, sy, x0, x1, y, amp, w, len, ph) {
+  var pts = [];
+  len = len || 14; ph = ph || 0;
+  for (var x = x0; x <= x1 + 0.01; x += 1.5) {
+    pts.push(sx + x, sy + y + Math.sin((x / len + ph) * Math.PI * 2) * amp);
   }
   g.setLineWidth(w);
   g.strokePolyline(pts, false);
+}
+
+// Horizontal extent of the hex at art row y, inset by `pad`.
+function hexSpan(y, pad) {
+  var hw = hexHalfW(y, PC_ART) - pad;
+  return [PC_ART / 2 - hw, PC_ART / 2 + hw];
 }
 
 function pine(g, sx, sy, cx, top, size, outline) {
@@ -1785,11 +1792,20 @@ function pine(g, sx, sy, cx, top, size, outline) {
   g.fillRect(sx + cx - 1.5, sy + top + s * 0.86, 3, s * 0.22);
 }
 
+// A grass tuft: three tapering blades curving out from one root.
 function tuft(g, sx, sy, bx, by, h) {
-  g.setLineWidth(2.2);
-  var blades = [[-6, -0.65], [-3, -0.95], [0, -1.1], [3, -0.95], [6, -0.65]];
+  var blades = [[-1, 0.8, -7], [0, 1.0, 1], [1, 0.75, 7]];
   for (var i = 0; i < blades.length; i++) {
-    g.drawLine(sx + bx + blades[i][0] * 0.3, sy + by, sx + bx + blades[i][0], sy + by + blades[i][1] * h);
+    var dir = blades[i][0], len = h * blades[i][1], lean = blades[i][2];
+    var pts = [];
+    for (var t = 0; t <= 1.0001; t += 0.2) {
+      pts.push(sx + bx + dir * 1.5 + lean * t * t, sy + by - len * t);
+    }
+    // tapering: draw thick at the root, thin at the tip
+    g.setLineWidth(2.6);
+    g.strokePolyline(pts.slice(0, 8), false);
+    g.setLineWidth(1.6);
+    g.strokePolyline(pts.slice(6), false);
   }
 }
 
@@ -1799,14 +1815,20 @@ function drawTerrainWoodcut(g, terr, sx, sy, r, c, waterInk) {
   g.setLineJoin('round');
   var odd = ((r + c) & 1) ? 7 : 0;
   if (terr === T_OCEAN) {
+    // open sea: three full swells running edge to edge
     g.setColor(waterInk);
-    waveRow(g, sx, sy, 6 + odd, 26 + odd, 14, 4, 2.6);
-    waveRow(g, sx, sy, 22 - odd, 46 - odd, 28, 4, 2.6);
-    waveRow(g, sx, sy, 8 + odd, 28 + odd, 42, 4, 2.6);
+    var rows = [8, 24, 40];
+    for (var wr = 0; wr < rows.length; wr++) {
+      var sp = hexSpan(rows[wr], 3);
+      waveRow(g, sx, sy, sp[0], sp[1], rows[wr], 2.6, 2.4, 14, wr * 0.33);
+    }
   } else if (terr === T_COAST) {
+    // shallows: one gentle swell and a scatter of foam
     g.setColor(waterInk);
-    waveRow(g, sx, sy, 12 + odd, 32 + odd, 20, 3, 2);
-    waveRow(g, sx, sy, 22 - odd, 42 - odd, 36, 3, 2);
+    var cs = hexSpan(22, 8);
+    waveRow(g, sx, sy, cs[0], cs[1], 22, 1.8, 1.8, 18, (odd ? 0.5 : 0));
+    var foam = [[14, 36], [24, 40], [34, 36], [42, 41], [19, 45], [30, 47]];
+    for (var fi = 0; fi < foam.length; fi++) g.fillRect(sx + foam[fi][0] - 2, sy + foam[fi][1], 4, 1.6);
   } else if (terr === T_PLAINS) {
     // ploughed field: slanted furrows, a sheaf on top
     g.setLineWidth(2.4);
@@ -1819,26 +1841,36 @@ function drawTerrainWoodcut(g, terr, sx, sy, r, c, waterInk) {
     g.fillCircle(sx + 35, sy + 9, 2);
     g.fillCircle(sx + 45, sy + 9, 2);
   } else if (terr === T_GRASS) {
-    tuft(g, sx, sy, 15, 42, 15);
-    tuft(g, sx, sy, 38, 38, 17);
-    tuft(g, sx, sy, 26, 25, 12);
+    tuft(g, sx, sy, 15, 44, 16);
+    tuft(g, sx, sy, 39, 40, 18);
+    tuft(g, sx, sy, 27, 26, 13);
   } else if (terr === T_FOREST) {
     pine(g, sx, sy, 17, 6, 24, false);
     pine(g, sx, sy, 39, 4, 26, false);
     pine(g, sx, sy, 28, 18, 28, true);
   } else if (terr === T_HILLS) {
-    var back = arcPts(sx + 19, sy + 40, 15, 20, Math.PI, Math.PI * 2, 16);
-    g.fillPolygon(back);
-    var front = arcPts(sx + 35, sy + 44, 17, 22, Math.PI, Math.PI * 2, 18);
-    g.setColor('#FFFFFF');
-    g.fillPolygon(front);
-    g.setColor('#000000');
+    // two rolling hills drawn as contour lines, the near one in front
+    var hills = [[19, 36, 15, 14], [36, 44, 18, 17]];
+    for (var hi = 0; hi < hills.length; hi++) {
+      var H = hills[hi];
+      var outer = arcPts(sx + H[0], sy + H[1], H[2], H[3], Math.PI, Math.PI * 2, 18);
+      var far = hi === 0;
+      g.setColor(far ? '#000000' : '#FFFFFF');
+      g.fillPolygon(outer);
+      g.setColor('#000000');
+      g.setLineWidth(2.8);
+      g.strokePolyline(outer, false);
+      g.setLineWidth(1.6);
+      // contours: white on the dark far hill, black on the near one
+      g.setColor(far ? '#FFFFFF' : '#000000');
+      for (var ci = 1; ci <= 2; ci++) {
+        var f = 1 - ci * 0.32;
+        g.strokePolyline(arcPts(sx + H[0] + ci * 1.5, sy + H[1], H[2] * f, H[3] * f, Math.PI * 1.08, Math.PI * 1.92, 12), false);
+      }
+      g.setColor('#000000');
+    }
     g.setLineWidth(2.6);
-    g.strokePolyline(front, false);
-    g.setLineWidth(1.8);
-    for (var h = 0; h < 3; h++) g.drawLine(sx + 24 + h * 4, sy + 42, sx + 30 + h * 4, sy + 30 + h * 2);
-    g.setLineWidth(2.6);
-    g.drawLine(sx + 4, sy + 44, sx + 52, sy + 44);
+    g.drawLine(sx + 4, sy + 44, sx + 18, sy + 44);
   } else if (terr === T_MOUNTAIN) {
     g.setColor('#FFFFFF');
     g.fillPolygon([sx + 15, sy + 14, sx + 2, sy + 46, sx + 30, sy + 46]);
@@ -1960,7 +1992,15 @@ function drawCell(ctx, r, c, s, sx, sy) {
   if (s.huts && s.huts[idx] && cityAt(s, r, c) < 0) drawHut(g, sx, sy);
 
   // Dim cells (explored but out of sight): a stipple fades them
-  if (dim) {
+  if (dim && ART !== 'classic') {
+    // every third screen row knocked out in white: reads as faded print
+    ctx.setColor('#FFFFFF');
+    var ov = hexOver(CELL);
+    for (var yy = Math.ceil((sy - ov) / 3) * 3; yy < sy + CELL + ov; yy += 3) {
+      var hw = hexHalfW(yy - sy, CELL);
+      if (hw >= 1) ctx.fillRect(Math.ceil(sx + CELL / 2 - hw), yy, Math.floor(hw * 2), 1);
+    }
+  } else if (dim) {
     g.setColor('#FFFFFF');
     for (var dy = -4; dy < PC_ART + 5; dy += 2) {
       var doff = (((dy % 4) + 4) % 4 === 0) ? 0 : 1;
@@ -2330,35 +2370,36 @@ function drawUnitOnMap(ctx, u, s, selected, sx, sy) {
   if (cityAt(s, u.r, u.c) >= 0) { k *= 0.62; cx = sx + Math.round(CELL * 0.3); cy = sy + Math.round(CELL * 0.34); }
   // Icon is drawn about the cell center in PC_ART space, scaled to CELL.
   var g = scaleCtx(ctx, cx, cy, k);
+  // The figure inside the badge, drawn 30% larger than its authored size.
+  var gi = scaleCtx(ctx, cx, cy, k * 1.3);
 
   if (selected) {
     // Selected: large black circle with white border (3px ring stays crisp)
-    var R = Math.round(22 * k);
+    var R = Math.round(23 * k);
     ctx.setColor('#000000');
     ctx.fillCircle(cx, cy, R);
     ctx.setColor('#FFFFFF');
-    ctx.drawCircle(cx, cy, R);
-    ctx.drawCircle(cx, cy, R+1);
-    ctx.drawCircle(cx, cy, R+2);
-    drawUnitIcon(g, u.type, cx, cy, 16, true);
+    ctx.drawCircle(cx, cy, R - 3);
+    ctx.drawCircle(cx, cy, R - 4);
+    drawUnitIcon(gi, u.type, cx, cy, 16, true);
   } else if (isEnemy) {
     // Enemy: white circle with thick black border
-    var R2 = Math.round(18 * k);
+    var R2 = Math.round(20 * k);
     ctx.setColor('#FFFFFF');
     ctx.fillCircle(cx, cy, R2);
     ctx.setColor('#000000');
     ctx.drawCircle(cx, cy, R2);
     ctx.drawCircle(cx, cy, R2+1);
     ctx.drawCircle(cx, cy, R2+2);
-    drawUnitIcon(g, u.type, cx, cy, 14, false);
+    drawUnitIcon(gi, u.type, cx, cy, 14, false);
     var ts = Math.max(12, Math.round(CELL * 0.24));
     drawCivTag(ctx, u.owner, cx - R2 - 2, cy - R2 - 2, ts);
   } else {
     // Friendly: black circle badge
-    var R3 = Math.round(18 * k);
+    var R3 = Math.round(20 * k);
     ctx.setColor('#000000');
     ctx.fillCircle(cx, cy, R3);
-    drawUnitIcon(g, u.type, cx, cy, 14, true);
+    drawUnitIcon(gi, u.type, cx, cy, 14, true);
   }
 
   // Fortified: a rampart bar under the badge
