@@ -1809,103 +1809,255 @@ function tuft(g, sx, sy, bx, by, h) {
   }
 }
 
+// Stable per-tile hash: the same hex always draws the same variant.
+function tileHash(r, c) {
+  var h = (Math.imul(r + 1, 73856093) ^ Math.imul(c + 1, 19349663)) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+  return h ^ (h >>> 16);
+}
+
+// Mirror a (scaled) art context left-right about the tile box centre.
+function mirrorCtx(g, sx) {
+  var m = sx * 2 + PC_ART;
+  function fx(x) { return m - x; }
+  function pts(p) { var q = []; for (var i = 0; i < p.length; i += 2) q.push(fx(p[i]), p[i + 1]); return q; }
+  var o = {};
+  for (var key in g) o[key] = g[key];
+  o.fillRect = function (x, y, w, h) { g.fillRect(m - x - w, y, w, h); };
+  o.strokeRect = function (x, y, w, h) { g.strokeRect(m - x - w, y, w, h); };
+  o.fillCircle = function (x, y, rr) { g.fillCircle(fx(x), y, rr); };
+  o.drawCircle = function (x, y, rr) { g.drawCircle(fx(x), y, rr); };
+  o.drawLine = function (x1, y1, x2, y2) { g.drawLine(fx(x1), y1, fx(x2), y2); };
+  o.fillPolygon = function (p) { g.fillPolygon(pts(p)); };
+  o.strokePolyline = function (p, closed) { g.strokePolyline(pts(p), closed); };
+  return o;
+}
+
+// A round-crowned leafy tree.
+function leafTree(g, sx, sy, cx, top, size) {
+  var rr = size * 0.32;
+  g.setColor('#FFFFFF');
+  g.fillCircle(sx + cx, sy + top + rr, rr + 2.5);
+  g.setColor('#000000');
+  g.fillCircle(sx + cx, sy + top + rr, rr);
+  g.fillCircle(sx + cx - rr * 0.7, sy + top + rr * 1.35, rr * 0.7);
+  g.fillCircle(sx + cx + rr * 0.7, sy + top + rr * 1.35, rr * 0.7);
+  g.setColor('#FFFFFF');
+  g.setLineWidth(1.4);
+  g.drawLine(sx + cx - rr * 0.35, sy + top + rr * 0.6, sx + cx - rr * 0.1, sy + top + rr * 0.35);
+  g.setColor('#000000');
+  g.fillRect(sx + cx - 1.6, sy + top + rr * 1.8, 3.2, size * 0.3);
+}
+
+function peak(g, sx, sy, cx, top, half, base, solid) {
+  if (solid) {
+    g.fillPolygon([sx + cx, sy + top, sx + cx - half, sy + base, sx + cx + half, sy + base]);
+    var sc = (base - top) * 0.3;
+    g.setColor('#FFFFFF');
+    g.fillPolygon([sx + cx, sy + top, sx + cx - sc * 0.45, sy + top + sc, sx + cx - sc * 0.15, sy + top + sc * 0.8,
+                   sx + cx, sy + top + sc * 1.1, sx + cx + sc * 0.2, sy + top + sc * 0.8, sx + cx + sc * 0.5, sy + top + sc]);
+    g.setLineWidth(1.6);
+    g.drawLine(sx + cx + half * 0.15, sy + top + (base - top) * 0.5, sx + cx + half * 0.5, sy + base - 3);
+    g.setColor('#000000');
+  } else {
+    g.setColor('#FFFFFF');
+    g.fillPolygon([sx + cx, sy + top, sx + cx - half, sy + base, sx + cx + half, sy + base]);
+    g.setColor('#000000');
+    g.setLineWidth(2.4);
+    g.strokePolyline([sx + cx - half, sy + base, sx + cx, sy + top, sx + cx + half, sy + base], false);
+  }
+}
+
 function drawTerrainWoodcut(g, terr, sx, sy, r, c, waterInk) {
+  var h = tileHash(r, c);
+  var v = (h >>> 3) % 4;                    // layout variant 0..3
+  if (h & 1) g = mirrorCtx(g, sx);          // and a left/right flip
   g.setColor('#000000');
   g.setLineCap('round');
   g.setLineJoin('round');
   var odd = ((r + c) & 1) ? 7 : 0;
   if (terr === T_OCEAN) {
-    // open sea: three full swells running edge to edge
+    // open sea: three full swells; now and then a fish or a whale's tail
     g.setColor(waterInk);
     var rows = [8, 24, 40];
     for (var wr = 0; wr < rows.length; wr++) {
+      if (((h >>> 6) % 23) === 0 && wr === 1) continue;
       var sp = hexSpan(rows[wr], 3);
-      waveRow(g, sx, sy, sp[0], sp[1], rows[wr], 2.6, 2.4, 14, wr * 0.33);
+      waveRow(g, sx, sy, sp[0], sp[1], rows[wr], 2.6, 2.4, 14, wr * 0.33 + (h % 7) / 7);
+    }
+    var rare = (h >>> 6) % 23;
+    if (rare === 0) {               // whale tail breaking the surface
+      g.fillPolygon([sx + 28, sy + 30, sx + 25, sy + 20, sx + 17, sy + 15, sx + 24, sy + 17, sx + 28, sy + 21,
+                     sx + 32, sy + 17, sx + 39, sy + 15, sx + 31, sy + 20]);
+    } else if (rare === 1 || rare === 2) {  // a fish
+      g.fillPolygon(arcPts(sx + 26, sy + 31, 6, 3, 0, Math.PI * 2, 12));
+      g.fillPolygon([sx + 31, sy + 31, sx + 36, sy + 27, sx + 36, sy + 35]);
     }
   } else if (terr === T_COAST) {
-    // shallows: one gentle swell and a scatter of foam
     g.setColor(waterInk);
     var cs = hexSpan(22, 8);
-    waveRow(g, sx, sy, cs[0], cs[1], 22, 1.8, 1.8, 18, (odd ? 0.5 : 0));
-    var foam = [[14, 36], [24, 40], [34, 36], [42, 41], [19, 45], [30, 47]];
-    for (var fi = 0; fi < foam.length; fi++) g.fillRect(sx + foam[fi][0] - 2, sy + foam[fi][1], 4, 1.6);
+    waveRow(g, sx, sy, cs[0], cs[1], 18 + v * 3, 1.8, 1.8, 18, (odd ? 0.5 : 0));
+    for (var fi = 0; fi < 6; fi++) {
+      var fh = tileHash(r * 7 + fi, c * 3 + fi);
+      g.fillRect(sx + 11 + (fh % 32) - 2, sy + 33 + ((fh >>> 5) % 13), 4, 1.6);
+    }
   } else if (terr === T_PLAINS) {
-    // ploughed field: slanted furrows, a sheaf on top
     g.setLineWidth(2.4);
-    for (var i = 0; i < 4; i++) g.drawLine(sx + 9, sy + 26 + i * 7, sx + 44, sy + 21 + i * 7);
-    g.setLineWidth(2);
-    g.drawLine(sx + 40, sy + 8, sx + 40, sy + 20);
-    g.drawLine(sx + 40, sy + 20, sx + 35, sy + 9);
-    g.drawLine(sx + 40, sy + 20, sx + 45, sy + 9);
-    g.fillCircle(sx + 40, sy + 8, 2.2);
-    g.fillCircle(sx + 35, sy + 9, 2);
-    g.fillCircle(sx + 45, sy + 9, 2);
+    var n = v === 3 ? 3 : 4;
+    for (var i = 0; i < n; i++) g.drawLine(sx + 9, sy + 26 + i * 7, sx + 44, sy + 21 + i * 7);
+    if (v === 1) {
+      // haystack
+      g.fillPolygon(arcPts(sx + 38, sy + 20, 7, 10, Math.PI, Math.PI * 2, 10));
+      g.fillRect(sx + 31, sy + 19, 14, 2);
+      g.setColor('#FFFFFF');
+      g.setLineWidth(1.2);
+      g.drawLine(sx + 34, sy + 18, sx + 37, sy + 13);
+      g.drawLine(sx + 39, sy + 18, sx + 41, sy + 14);
+      g.setColor('#000000');
+    } else {
+      var shx = v === 2 ? 18 : 40;
+      g.setLineWidth(2);
+      g.drawLine(sx + shx, sy + 8, sx + shx, sy + 20);
+      g.drawLine(sx + shx, sy + 20, sx + shx - 5, sy + 9);
+      g.drawLine(sx + shx, sy + 20, sx + shx + 5, sy + 9);
+      g.fillCircle(sx + shx, sy + 8, 2.2);
+      g.fillCircle(sx + shx - 5, sy + 9, 2);
+      g.fillCircle(sx + shx + 5, sy + 9, 2);
+    }
   } else if (terr === T_GRASS) {
-    tuft(g, sx, sy, 15, 44, 16);
-    tuft(g, sx, sy, 39, 40, 18);
-    tuft(g, sx, sy, 27, 26, 13);
+    var layouts = [
+      [[15, 44, 16], [39, 40, 18], [27, 26, 13]],
+      [[20, 40, 17], [38, 30, 14]],
+      [[13, 34, 13], [29, 46, 17], [42, 28, 13]],
+      [[24, 42, 18], [40, 44, 13], [17, 24, 11]]
+    ];
+    var L = layouts[v];
+    for (var t = 0; t < L.length; t++) tuft(g, sx, sy, L[t][0], L[t][1], L[t][2]);
+    if (v === 1) {
+      // wild flowers
+      var fl = [[30, 44], [36, 48], [24, 50]];
+      for (var f = 0; f < fl.length; f++) {
+        g.setLineWidth(1.4);
+        g.drawLine(sx + fl[f][0], sy + fl[f][1], sx + fl[f][0], sy + fl[f][1] - 6);
+        g.fillCircle(sx + fl[f][0], sy + fl[f][1] - 7, 2.4);
+        g.setColor('#FFFFFF'); g.fillCircle(sx + fl[f][0], sy + fl[f][1] - 7, 0.9); g.setColor('#000000');
+      }
+    } else if (v === 3) {
+      // a stone
+      g.fillPolygon([sx + 29, sy + 30, sx + 31, sy + 24, sx + 36, sy + 21, sx + 41, sy + 23, sx + 44, sy + 29, sx + 40, sy + 31, sx + 33, sy + 31]);
+      g.setColor('#FFFFFF');
+      g.setLineWidth(1.4);
+      g.drawLine(sx + 33, sy + 25, sx + 36, sy + 23.5);
+      g.setColor('#000000');
+    }
   } else if (terr === T_FOREST) {
-    pine(g, sx, sy, 17, 6, 24, false);
-    pine(g, sx, sy, 39, 4, 26, false);
-    pine(g, sx, sy, 28, 18, 28, true);
+    if (v === 0) {
+      pine(g, sx, sy, 17, 6, 24, false);
+      pine(g, sx, sy, 39, 4, 26, false);
+      pine(g, sx, sy, 28, 18, 28, true);
+    } else if (v === 1) {
+      leafTree(g, sx, sy, 18, 8, 26);
+      pine(g, sx, sy, 38, 4, 28, false);
+      leafTree(g, sx, sy, 30, 22, 24);
+    } else if (v === 2) {
+      leafTree(g, sx, sy, 16, 12, 24);
+      leafTree(g, sx, sy, 38, 8, 26);
+      leafTree(g, sx, sy, 27, 22, 26);
+    } else {
+      pine(g, sx, sy, 12, 12, 20, false);
+      pine(g, sx, sy, 26, 3, 22, false);
+      pine(g, sx, sy, 41, 8, 22, false);
+      pine(g, sx, sy, 20, 22, 22, true);
+      pine(g, sx, sy, 35, 22, 24, true);
+    }
   } else if (terr === T_HILLS) {
-    // two rolling hills drawn as contour lines, the near one in front
-    var hills = [[19, 36, 15, 14], [36, 44, 18, 17]];
-    for (var hi = 0; hi < hills.length; hi++) {
-      var H = hills[hi];
+    var hillSets = [
+      [[19, 36, 15, 14], [36, 44, 18, 17]],
+      [[28, 44, 22, 20]],
+      [[14, 40, 11, 12], [40, 36, 13, 14], [27, 46, 15, 13]],
+      [[38, 34, 14, 13], [21, 45, 18, 17]]
+    ];
+    var HS = hillSets[v];
+    for (var hi = 0; hi < HS.length; hi++) {
+      var H = HS[hi];
       var outer = arcPts(sx + H[0], sy + H[1], H[2], H[3], Math.PI, Math.PI * 2, 18);
-      var far = hi === 0;
+      var far = HS.length > 1 && hi === 0;
       g.setColor(far ? '#000000' : '#FFFFFF');
       g.fillPolygon(outer);
       g.setColor('#000000');
       g.setLineWidth(2.8);
       g.strokePolyline(outer, false);
       g.setLineWidth(1.6);
-      // contours: white on the dark far hill, black on the near one
       g.setColor(far ? '#FFFFFF' : '#000000');
       for (var ci = 1; ci <= 2; ci++) {
-        var f = 1 - ci * 0.32;
-        g.strokePolyline(arcPts(sx + H[0] + ci * 1.5, sy + H[1], H[2] * f, H[3] * f, Math.PI * 1.08, Math.PI * 1.92, 12), false);
+        var fr = 1 - ci * 0.32;
+        g.strokePolyline(arcPts(sx + H[0] + ci * 1.5, sy + H[1], H[2] * fr, H[3] * fr, Math.PI * 1.08, Math.PI * 1.92, 12), false);
       }
       g.setColor('#000000');
     }
-    g.setLineWidth(2.6);
-    g.drawLine(sx + 4, sy + 44, sx + 18, sy + 44);
+    if (v === 1) { tuft(g, sx, sy, 44, 46, 9); tuft(g, sx, sy, 12, 46, 8); }
   } else if (terr === T_MOUNTAIN) {
-    g.setColor('#FFFFFF');
-    g.fillPolygon([sx + 15, sy + 14, sx + 2, sy + 46, sx + 30, sy + 46]);
-    g.setColor('#000000');
-    g.setLineWidth(2.4);
-    g.strokePolyline([sx + 2, sy + 46, sx + 15, sy + 14, sx + 28, sy + 40], false);
-    g.fillPolygon([sx + 32, sy + 2, sx + 12, sy + 48, sx + 53, sy + 48]);
-    g.setColor('#FFFFFF');
-    g.fillPolygon([sx + 32, sy + 2, sx + 25, sy + 18, sx + 29, sy + 15, sx + 32, sy + 20, sx + 35, sy + 15, sx + 39, sy + 18]);
-    g.setLineWidth(1.6);
-    g.drawLine(sx + 36, sy + 26, sx + 44, sy + 40);
-    g.setColor('#000000');
+    if (v === 0 || v === 2) {
+      peak(g, sx, sy, 15, 14, 13, 46, false);
+      peak(g, sx, sy, 32, 2, 21, 48, true);
+    } else if (v === 1) {
+      peak(g, sx, sy, 28, 0, 24, 48, true);
+    } else {
+      peak(g, sx, sy, 13, 18, 11, 46, false);
+      peak(g, sx, sy, 43, 14, 12, 46, false);
+      peak(g, sx, sy, 28, 4, 17, 48, true);
+    }
   } else if (terr === T_DESERT) {
     g.setLineWidth(2.6);
     g.strokePolyline(arcPts(sx + 20, sy + 46, 17, 13, Math.PI, Math.PI * 1.95, 12), false);
     g.strokePolyline(arcPts(sx + 40, sy + 50, 14, 12, Math.PI * 1.05, Math.PI * 2, 12), false);
     var dots = [[10, 40], [16, 44], [24, 41], [30, 45], [36, 46], [44, 47]];
     for (var d = 0; d < dots.length; d++) g.fillCircle(sx + dots[d][0], sy + dots[d][1], 1.4);
-    // sun
-    g.setLineWidth(2);
-    g.drawCircle(sx + 40, sy + 13, 5);
-    for (var a = 0; a < 8; a++) {
-      var an = a * Math.PI / 4;
-      g.drawLine(sx + 40 + Math.cos(an) * 8, sy + 13 + Math.sin(an) * 8, sx + 40 + Math.cos(an) * 11, sy + 13 + Math.sin(an) * 11);
+    if (v === 0 || v === 2) {
+      g.setLineWidth(2);
+      g.drawCircle(sx + 40, sy + 13, 5);
+      for (var a = 0; a < 8; a++) {
+        var an = a * Math.PI / 4;
+        g.drawLine(sx + 40 + Math.cos(an) * 8, sy + 13 + Math.sin(an) * 8, sx + 40 + Math.cos(an) * 11, sy + 13 + Math.sin(an) * 11);
+      }
+    } else if (v === 1) {
+      // saguaro
+      g.fillRect(sx + 34, sy + 10, 5, 26);
+      g.fillRect(sx + 27, sy + 18, 4, 10);
+      g.fillRect(sx + 27, sy + 26, 9, 4);
+      g.fillRect(sx + 42, sy + 14, 4, 10);
+      g.fillRect(sx + 37, sy + 22, 9, 4);
+      g.fillCircle(sx + 36.5, sy + 10, 2.5);
+    } else {
+      // oasis: palm over a pool
+      g.fillPolygon(arcPts(sx + 30, sy + 34, 10, 3, 0, Math.PI * 2, 14));
+      g.setLineWidth(2.4);
+      g.strokePolyline([sx + 30, sy + 33, sx + 31, sy + 24, sx + 33, sy + 14], false);
+      var fronds = [[-10, 2], [-7, -5], [0, -8], [7, -5], [10, 2]];
+      for (var fd = 0; fd < fronds.length; fd++) {
+        g.strokePolyline([sx + 33, sy + 14, sx + 33 + fronds[fd][0] * 0.6, sy + 14 + fronds[fd][1] * 0.6 - 2, sx + 33 + fronds[fd][0], sy + 14 + fronds[fd][1]], false);
+      }
     }
   } else if (terr === T_SWAMP) {
     g.setLineWidth(2.2);
     g.drawLine(sx + 6, sy + 40, sx + 22, sy + 40);
     g.drawLine(sx + 28, sy + 44, sx + 48, sy + 44);
     g.drawLine(sx + 14, sy + 49, sx + 32, sy + 49);
-    var reeds = [[12, 14, 36], [21, 10, 38], [34, 16, 40], [43, 12, 38]];
-    for (var k = 0; k < reeds.length; k++) {
-      var rx = reeds[k][0];
-      g.drawLine(sx + rx, sy + reeds[k][1] + 4, sx + rx, sy + reeds[k][2]);
-      g.fillRect(sx + rx - 2, sy + reeds[k][1], 4, 9);
+    var reedSets = [
+      [[12, 14, 36], [21, 10, 38], [34, 16, 40], [43, 12, 38]],
+      [[16, 12, 38], [26, 16, 40], [40, 10, 40]],
+      [[10, 18, 36], [19, 12, 38], [28, 16, 38]]
+    ];
+    var RS = reedSets[v % 3];
+    for (var k = 0; k < RS.length; k++) {
+      var rx = RS[k][0];
+      g.drawLine(sx + rx, sy + RS[k][1] + 4, sx + rx, sy + RS[k][2]);
+      g.fillRect(sx + rx - 2, sy + RS[k][1], 4, 9);
+    }
+    if (v === 2 || v === 3) {
+      // lily pads
+      g.fillPolygon(arcPts(sx + 40, sy + 30, 6, 3, 0.4, Math.PI * 2 - 0.4, 12).concat([sx + 40, sy + 30]));
+      g.fillPolygon(arcPts(sx + 44, sy + 22, 4, 2, 0.5, Math.PI * 2 - 0.5, 10).concat([sx + 44, sy + 22]));
     }
   }
   g.setLineCap('butt');
