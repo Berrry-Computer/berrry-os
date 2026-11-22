@@ -31,12 +31,19 @@ if ! git -C "$SOURCE" apply --reverse --check "$PATCH" 2>/dev/null; then
   git -C "$SOURCE" apply --check "$PATCH"
   git -C "$SOURCE" apply "$PATCH"
 fi
-# Back out the concurrency patch (applied last, below) so the checks of the
-# patches under it see their own lines.
+# Back out the virtual-path and concurrency patches (applied last, below) so
+# the checks of the patches under them see their own lines.
 CONCURRENT_PATCH="$ROOT/tools/ios/patches/ios-system-concurrent.patch"
+VFS_PATCH="$ROOT/tools/ios/patches/ios-system-vfs.patch"
+LAST_FILES="ios_system.m getopt.c getopt_long.c libc_replacement.c shell_cmds_ios/open.m text_cmds/ed/buf.c"
 CONCURRENT_SAVED="$(mktemp -d)"
+for file in $LAST_FILES; do
+  mkdir -p "$CONCURRENT_SAVED/$(dirname "$file")"; cp -p "$SOURCE/$file" "$CONCURRENT_SAVED/$file"
+done
+if git -C "$SOURCE" apply --reverse --check "$VFS_PATCH" 2>/dev/null; then
+  git -C "$SOURCE" apply --reverse "$VFS_PATCH"
+fi
 if git -C "$SOURCE" apply --reverse --check "$CONCURRENT_PATCH" 2>/dev/null; then
-  for file in ios_system.m getopt.c getopt_long.c libc_replacement.c; do cp -p "$SOURCE/$file" "$CONCURRENT_SAVED/$file"; done
   git -C "$SOURCE" apply --reverse "$CONCURRENT_PATCH"
 fi
 WASM_PATCH="$ROOT/tools/ios/patches/wasm3-cancellation.patch"
@@ -95,7 +102,12 @@ fi
 # files whose bytes did not change get their old mtimes back.
 git -C "$SOURCE" apply --check "$CONCURRENT_PATCH"
 git -C "$SOURCE" apply "$CONCURRENT_PATCH"
-for file in ios_system.m getopt.c getopt_long.c libc_replacement.c; do
+# Virtual paths (tools/ios/vfs): chdir maps its argument, the session keeps
+# real directories, and what commands see ($PWD, PATH hits, cd errors, the
+# environment) goes out virtual. Foundation calls map their paths first.
+git -C "$SOURCE" apply --check "$VFS_PATCH"
+git -C "$SOURCE" apply "$VFS_PATCH"
+for file in $LAST_FILES; do
   if [[ -f "$CONCURRENT_SAVED/$file" ]] && cmp -s "$CONCURRENT_SAVED/$file" "$SOURCE/$file"; then
     touch -r "$CONCURRENT_SAVED/$file" "$SOURCE/$file"
   fi
@@ -119,6 +131,28 @@ if ! git -C "$SOURCE/wasm3" apply --reverse --check "$ATOMICS_PATCH" 2>/dev/null
   git -C "$SOURCE/wasm3" apply "$ATOMICS_PATCH"
 fi
 update "$ROOT/tools/ios/runtime/berrry_wasm_atomics.h" "$SOURCE/wasm3/source/berrry_wasm_atomics.h"
+# The virtual-path libc shim, linked into every image below as one object:
+# its hidden stand-ins capture each image's own libc path calls. chdir stays
+# ios_system's (exported, session-aware, maps its argument), so no image gets
+# the shim's chdir and the commands keep binding to ios_system's.
+update "$ROOT/tools/ios/vfs/berrry_vfs_libc.h" "$SOURCE/berrry_vfs_libc.h"
+VFS_DIR="$ROOT/build/ios-system-products/berrry-vfs-$SDK"
+VFS_OBJ="$VFS_DIR/berrry_vfs_libc.o"
+if [[ "$SDK" == iphoneos ]]; then VFS_TARGET=arm64-apple-ios14.0; else VFS_TARGET=arm64-apple-ios14.0-simulator; fi
+mkdir -p "$VFS_DIR"
+xcrun --sdk "$SDK" clang -target "$VFS_TARGET" -std=gnu11 -O2 -g -Wall -Wextra -Werror \
+  -DBERRRY_VFS_NO_CHDIR -I "$ROOT/tools/ios/vfs" \
+  -c "$ROOT/tools/ios/vfs/berrry_vfs_libc.c" -o "$VFS_OBJ.new"
+# Xcode does not track an object passed in OTHER_LDFLAGS: a changed shim
+# removes the linked binaries so every image relinks with it.
+if ! cmp -s "$VFS_OBJ.new" "$VFS_OBJ"; then
+  mv "$VFS_OBJ.new" "$VFS_OBJ"
+  for target in ios_system files shell text awk; do
+    rm -f "$ROOT/build/ios-system-products/Debug-$SDK/$target.framework/$target"
+  done
+else
+  rm -f "$VFS_OBJ.new"
+fi
 # less/screen.c uses TARGET_OS_IPHONE without including TargetConditionals.h.
 # Force the SDK header instead of disabling compiler diagnostics or changing
 # the dependency checkout. Frameworks are signed when embedded in the app.
@@ -129,5 +163,6 @@ xcodebuild -project "$SOURCE/ios_system.xcodeproj" \
   -target ios_system -target files -target shell -target text -target awk \
   -configuration Debug -sdk "$SDK" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
   'OTHER_CFLAGS=$(inherited) -include TargetConditionals.h -include $(SRCROOT)/berrry_getopt_tls.h' \
+  "OTHER_LDFLAGS=\$(inherited) \"$VFS_OBJ\"" \
   GCC_OPTIMIZATION_LEVEL="${BERRRY_COMMANDS_OPT:-2}" \
   SYMROOT="$ROOT/build/ios-system-products"

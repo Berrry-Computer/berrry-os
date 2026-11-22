@@ -1,4 +1,5 @@
 #import "CommandClaude.h"
+#import "VirtualPaths.h"
 #if BERRRY_CLAUDE_HOST
 #import "ClaudeHost/ClaudeHost.h"
 #import "CommandProcess.h"
@@ -15,6 +16,49 @@ NSString *BerrryClaudeScriptPath(NSDictionary<NSString *, NSString *> *environme
     if (path.length) return path;
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     return [documents stringByAppendingPathComponent:@"claude/cli.js"];
+}
+
+// Claude Code keys its state by cwd: ~/.claude/projects/<cwd with every
+// non-alphanumeric as '-'> holds a project's sessions, ~/.claude.json
+// "projects" its trust. Before virtual paths those cwds were container paths,
+// so move both to the virtual names (VirtualPaths.h); a project directory
+// already there keeps its files and gains the old ones it lacks. `home` is
+// real. Returns the project directories moved.
+static NSRegularExpression *containerSlug(void) {
+    static NSRegularExpression *pattern;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pattern = [NSRegularExpression regularExpressionWithPattern:
+                   @"^(?:-private)?-var-mobile-Containers-Data-Application-[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
+                   @"(?:(-Library-Application-Support-home)(?=-|$)|(?=-))(.*)$" options:0 error:nil];
+    });
+    return pattern;
+}
+int BerrryClaudeRehomeProjects(NSString *home) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *config = [home stringByAppendingPathComponent:@".claude.json"];
+    NSString *json = [NSString stringWithContentsOfFile:config encoding:NSUTF8StringEncoding error:NULL];
+    NSString *virtualJSON = BerrryVirtualizeContainerPaths(json);
+    // Only when the result still parses: a merged duplicate key would not.
+    if (virtualJSON && ![virtualJSON isEqual:json] &&
+        [NSJSONSerialization JSONObjectWithData:[virtualJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL])
+        [virtualJSON writeToFile:config atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    NSString *projects = [home stringByAppendingPathComponent:@".claude/projects"];
+    int moved = 0;
+    for (NSString *name in [files contentsOfDirectoryAtPath:projects error:NULL]) {
+        NSTextCheckingResult *m = [containerSlug() firstMatchInString:name options:0 range:NSMakeRange(0, name.length)];
+        if (!m) continue;
+        NSString *rest = [name substringWithRange:[m rangeAtIndex:2]];
+        NSString *target = [m rangeAtIndex:1].location != NSNotFound ? [@"-home-berrry" stringByAppendingString:rest] : rest;
+        if (!target.length) continue;
+        NSString *from = [projects stringByAppendingPathComponent:name], *to = [projects stringByAppendingPathComponent:target];
+        if ([files moveItemAtPath:from toPath:to error:NULL]) { moved++; continue; }
+        for (NSString *item in [files contentsOfDirectoryAtPath:from error:NULL])
+            [files moveItemAtPath:[from stringByAppendingPathComponent:item] toPath:[to stringByAppendingPathComponent:item] error:NULL];
+        if (![files contentsOfDirectoryAtPath:from error:NULL].count) [files removeItemAtPath:from error:NULL];
+        moved++;
+    }
+    return moved;
 }
 
 // The job whose terminal size children follow. Any number of Claudes run at
@@ -42,12 +86,15 @@ BerrryCommandJob *BerrryStartClaudeCommandWithSize(NSArray<NSString *> *argument
     NSObject *lock = [NSObject new];
     return [BerrryCommandJob startConcurrentEmbeddedArguments:arguments directory:directory environment:environment columns:columns rows:rows runner:^int(BerrryCommandJob *job, NSArray<NSString *> *argv, int input, int output, int errors) {
         if (job.cancelled) return 130;
-        NSString *script = BerrryClaudeScriptPath(job.environment);
+        // The job's environment is virtual; the host reads the script itself.
+        NSString *script = BerrryRealPath(BerrryClaudeScriptPath(job.environment));
         if (![NSFileManager.defaultManager isReadableFileAtPath:script]) {
             dprintf(errors, "claude: no Claude Code bundle at %s\n"
-                            "Copy cli.js there (it is not shipped with Berrry) or set BERRRY_CLAUDE_CLI.\n", script.UTF8String);
+                            "Copy cli.js there (it is not shipped with Berrry) or set BERRRY_CLAUDE_CLI.\n", BerrryVirtualPath(script).UTF8String);
             return 127;
         }
+        if (BerrryVirtualPathsActive() && job.environment[@"HOME"].length)
+            BerrryClaudeRehomeProjects(BerrryRealPath(job.environment[@"HOME"]));
         BerrryProcessAPI api = {claudeStartChild, berrry_process_cancel, berrry_process_wait};
         NSMutableDictionary<NSString *, NSString *> *hostEnvironment = [job.environment mutableCopy];
         hostEnvironment[@"TERM"] = @"xterm-256color"; // the terminal's emulation, not the app's inherited TERM

@@ -5,6 +5,7 @@
 #import "../CommandProcess.h"
 #import "../CommandCodex.h"
 #import "../TerminalSession.h"
+#import "../VirtualPaths.h"
 #if BERRRY_CLAUDE_HOST
 #import "../CommandClaude.h"
 #endif
@@ -151,8 +152,9 @@ static NSString *sha256Hex(NSData *data) {
         XCTAssertEqual(ios_system("cd sub"), 0);
         XCTAssertEqual(ios_system("rg -c needle b.txt"), 0);
         XCTAssertEqualObjects(readStream(output), @"2\n");
-        // ios_system's parser turns typed ../ arguments into absolute paths.
-        NSString *tree = self.tree;
+        // ios_system's parser turns typed ../ arguments into absolute paths,
+        // which tools print virtually.
+        NSString *tree = BerrryVirtualPath(self.tree);
         XCTAssertEqual(ios_system("rg -l needle ../a.txt"), 0);
         XCTAssertEqualObjects(readStream(output), [tree stringByAppendingString:@"/a.txt\n"]);
         XCTAssertEqual(ios_system("rg -l hay .."), 0);
@@ -204,7 +206,7 @@ static NSString *sha256Hex(NSData *data) {
         XCTAssertEqual(ios_system("echo bar | wasitestsd bar baz"), 0);
         XCTAssertEqualObjects(readStream(output), @"baz\n");
         XCTAssertEqual(ios_system("which wasitestsd"), 0);
-        XCTAssertEqualObjects(readStream(output), [installed stringByAppendingString:@"\n"]);
+        XCTAssertEqualObjects(readStream(output), [BerrryVirtualPath(installed) stringByAppendingString:@"\n"]);
         XCTAssertEqual(ios_system("pkg list"), 0);
         NSString *list = readStream(output);
         XCTAssertTrue([list containsString:@"rg"] && [list containsString:@"bundled"] && [list containsString:@"qjs"] && [list containsString:@"wasitestsd"], @"%@", list);

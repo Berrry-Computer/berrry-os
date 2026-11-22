@@ -1,4 +1,5 @@
 #import "CommandProcess.h"
+#import "VirtualPaths.h"
 #import "CommandJob.h"
 #import "CommandRipgrep.h"
 #include <errno.h>
@@ -28,9 +29,9 @@ static int startJob(int count, const int *argc, const char *const *const *argv,
                 NSString *argument = argv[stage][i] ? [NSString stringWithUTF8String:argv[stage][i]] : nil;
                 if (!argument) return EINVAL;
                 // A program that found a command through BerrryCommandStubDirectory()
-                // on its PATH runs it by that path; ios_system wants the name.
+                // on its PATH runs it by that path (virtual or real); ios_system wants the name.
                 if (!i && [argument hasPrefix:@"/"] &&
-                    [argument.stringByDeletingLastPathComponent.stringByStandardizingPath
+                    [BerrryRealPath(argument.stringByDeletingLastPathComponent).stringByStandardizingPath
                         isEqual:BerrryCommandStubDirectory().stringByStandardizingPath])
                     argument = argument.lastPathComponent;
                 [arguments addObject:argument];

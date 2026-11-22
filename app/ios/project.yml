@@ -104,6 +104,18 @@ targets:
       - CommandMixed.m
       - CommandJob.h
       - CommandJob.m
+      # Virtual paths for commands and agents (tools/ios/vfs): the core is
+      # exported so each tool image's libc shim finds it with dlsym.
+      - VirtualPaths.h
+      - VirtualPaths.m
+      - ../../tools/ios/vfs/berrry_vfs.h
+      - ../../tools/ios/vfs/berrry_vfs.c
+      # The stand-ins under prefixed names, for the Claude host's opt-in
+      # (berrry_vfs_redirect.h): the app itself keeps libSystem's calls.
+      - ../../tools/ios/vfs/berrry_vfs_redirect.h
+      - ../../tools/ios/vfs/berrry_vfs_libc.h
+      - path: ../../tools/ios/vfs/berrry_vfs_libc.c
+        compilerFlags: -DBERRRY_VFS_PREFIX
       - AudioCapture.h
       - AudioCapture.m
       - PCMPlayer.h
@@ -261,6 +273,7 @@ targets:
       - sdk: GameController.framework
       - sdk: JavaScriptCore.framework
       - sdk: libz.tbd
+      - sdk: libsqlite3.tbd
       - sdk: libcompression.tbd
   BerrryNativeTests:
     type: bundle.unit-test
@@ -278,6 +291,7 @@ targets:
         embed: false
       - sdk: UIKit.framework
       - sdk: WebKit.framework
+      - sdk: libsqlite3.tbd
   BerrryUITests:
     type: bundle.ui-testing
     platform: iOS

@@ -7,6 +7,8 @@
 //   JSC_useJIT=false build/claude-host-mac/claude-host ...   (iOS-like: no JIT)
 #import <Foundation/Foundation.h>
 #import "ClaudeHost.h"
+#import "VirtualPaths.h"
+#include "../../tools/ios/vfs/berrry_vfs.h"
 #import <objc/runtime.h>
 #include <spawn.h>
 #include <signal.h>
@@ -28,7 +30,7 @@ static int macStart(int argc, const char *const *argv, const char *const *envp, 
     posix_spawn_file_actions_adddup2(&fa, err[1], 2);
     int fds[] = {in[0], in[1], out[0], out[1], err[0], err[1]};
     for (int i = 0; i < 6; i++) posix_spawn_file_actions_addclose(&fa, fds[i]);
-    if (cwd) posix_spawn_file_actions_addchdir_np(&fa, cwd);
+    if (cwd) posix_spawn_file_actions_addchdir_np(&fa, BerrryRealPath(@(cwd)).fileSystemRepresentation);
     pid_t pid;
     int r = posix_spawnp(&pid, argv[0], &fa, NULL, (char *const *)argv, (char *const *)envp);
     posix_spawn_file_actions_destroy(&fa);
@@ -64,9 +66,18 @@ int main(int argc, char **argv) {
         }
         if (!cli || !hostDir) { fprintf(stderr, "usage: claude-host --host-dir DIR --cli cli.js [--timing] -- args\n"); return 2; }
         char cwd[PATH_MAX]; getcwd(cwd, sizeof cwd);
+        // BERRRY_VFS_CONTAINER=DIR: DIR plays the iOS data container, so the
+        // host runs in the virtual namespace like the app (tools/ios/vfs).
+        NSDictionary<NSString *, NSString *> *environment = NSProcessInfo.processInfo.environment;
+        NSString *directory = @(cwd);
+        if (environment[@"BERRRY_VFS_CONTAINER"].length) {
+            berrry_vfs_init(environment[@"BERRRY_VFS_CONTAINER"].fileSystemRepresentation, NULL);
+            environment = BerrryVirtualEnvironment(environment);
+            directory = BerrryVirtualPath(directory);
+        }
         BerrryProcessAPI api = {macStart, macCancel, macWait};
         BerrryClaudeHost *host = [[BerrryClaudeHost alloc] initWithHostDirectory:hostDir script:cli arguments:args
-            environment:NSProcessInfo.processInfo.environment directory:@(cwd) input:0 output:1 errors:2 processAPI:api];
+            environment:environment directory:directory input:0 output:1 errors:2 processAPI:api];
         host.interactive = isatty(1) && isatty(0);
         // The app's terminal session plays the tty; here it is the real one.
         static struct termios saved;

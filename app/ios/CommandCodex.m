@@ -9,6 +9,8 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sqlite3.h>
+#import "VirtualPaths.h"
 #include <stdio.h>
 #include <unistd.h>
 
@@ -224,15 +226,7 @@ static BerrryCommandJob *fail(NSError **error, int code, NSString *message) {
 // the current container; where that makes two tables one (TOML refuses a
 // duplicate), keep the current container's own entry, else the last one.
 NSString *BerrryCodexRehomeProjects(NSString *toml, NSString *container) {
-    static NSRegularExpression *uuid;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        uuid = [NSRegularExpression regularExpressionWithPattern:
-                @"(/var/mobile/Containers/Data/Application/)[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?=/)"
-                                                        options:0 error:nil];
-    });
-    if (!toml.length || container.length != 36) return toml;
-    NSString *replacement = [@"$1" stringByAppendingString:[NSRegularExpression escapedTemplateForString:container]];
+    if (!toml.length) return toml;
     // Split into tables: the preamble, then one entry per header line.
     NSMutableArray<NSMutableArray<NSString *> *> *tables = [NSMutableArray arrayWithObject:[NSMutableArray array]];
     for (NSString *line in [toml componentsSeparatedByString:@"\n"]) {
@@ -241,16 +235,18 @@ NSString *BerrryCodexRehomeProjects(NSString *toml, NSString *container) {
         [tables.lastObject addObject:line];
     }
     NSMutableArray<NSString *> *keys = [NSMutableArray array];
-    NSMutableDictionary<NSString *, NSNumber *> *chosen = [NSMutableDictionary dictionary], *current = [NSMutableDictionary dictionary];
+    // Which decision a merged key keeps: one already virtual (the newest Codex
+    // wrote it), else the current container's, else the first.
+    NSMutableDictionary<NSString *, NSNumber *> *chosen = [NSMutableDictionary dictionary], *rank = [NSMutableDictionary dictionary];
     for (NSUInteger i = 0; i < tables.count; i++) {
         NSString *header = i ? tables[i].firstObject : nil;
         NSString *key = @"";
         if (header && [header rangeOfString:@"[projects."].location != NSNotFound) {
-            key = [uuid stringByReplacingMatchesInString:header options:0 range:NSMakeRange(0, header.length) withTemplate:replacement];
+            key = BerrryVirtualizeContainerPaths(header);
             tables[i][0] = key;
-            BOOL own = [key isEqual:header];
-            if (!chosen[key]) [keys addObject:key];
-            if (!current[key].boolValue) { chosen[key] = @(i); current[key] = @(own); }
+            int r = [key isEqual:header] ? 2 : container.length && [header containsString:container] ? 1 : 0;
+            if (!chosen[key]) { [keys addObject:key]; chosen[key] = @(i); rank[key] = @(r); }
+            else if (r > rank[key].intValue) { chosen[key] = @(i); rank[key] = @(r); }
         }
         if (!key.length) { key = [NSString stringWithFormat:@"#%lu", (unsigned long)i]; [keys addObject:key]; chosen[key] = @(i); }
     }
@@ -258,13 +254,49 @@ NSString *BerrryCodexRehomeProjects(NSString *toml, NSString *container) {
     for (NSString *key in keys) [lines addObjectsFromArray:tables[chosen[key].unsignedIntegerValue]];
     return [lines componentsJoinedByString:@"\n"];
 }
+// The thread index has the same problem: state_5.sqlite keeps each thread's
+// rollout file and cwd as absolute paths, so after a reinstall
+// `codex resume <id>` failed with "no rollout found for thread id" although
+// the rollout sat in the same CODEX_HOME. Returns the rows it moved.
+int BerrryCodexRehomeThreads(NSString *database) {
+    if (![NSFileManager.defaultManager fileExistsAtPath:database]) return 0;
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(database.fileSystemRepresentation, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) { sqlite3_close(db); return 0; }
+    sqlite3_busy_timeout(db, 2000);
+    sqlite3_stmt *select = NULL, *update = NULL;
+    int moved = 0;
+    if (sqlite3_prepare_v2(db, "SELECT id, rollout_path, cwd FROM threads WHERE rollout_path LIKE '%/Containers/Data/Application/%' OR cwd LIKE '%/Containers/Data/Application/%'", -1, &select, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, "UPDATE threads SET rollout_path = ?, cwd = ? WHERE id = ?", -1, &update, NULL) == SQLITE_OK) {
+        sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL);
+        while (sqlite3_step(select) == SQLITE_ROW) {
+            NSString *paths[2], *rehomed[2];
+            for (int c = 0; c < 2; c++) {
+                const unsigned char *text = sqlite3_column_text(select, c + 1);
+                paths[c] = text ? @((const char *)text) : @"";
+                rehomed[c] = BerrryVirtualizeContainerPaths(paths[c]);
+            }
+            if ([rehomed[0] isEqual:paths[0]] && [rehomed[1] isEqual:paths[1]]) continue;
+            sqlite3_reset(update);
+            sqlite3_bind_text(update, 1, rehomed[0].UTF8String, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(update, 2, rehomed[1].UTF8String, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_value(update, 3, sqlite3_column_value(select, 0));
+            if (sqlite3_step(update) == SQLITE_DONE) moved++;
+        }
+        sqlite3_exec(db, moved ? "COMMIT" : "ROLLBACK", NULL, NULL, NULL);
+    }
+    sqlite3_finalize(select);
+    sqlite3_finalize(update);
+    sqlite3_close(db);
+    return moved;
+}
+// `codexHome` is real (Foundation and sqlite here are outside the namespace).
 static void rehomeProjects(NSString *codexHome) {
-    NSString *container = NSHomeDirectory().lastPathComponent;
-    if (![NSHomeDirectory() containsString:@"/Containers/Data/Application/"]) return;
+    if (!BerrryVirtualPathsActive()) return;
     NSString *path = [codexHome stringByAppendingPathComponent:@"config.toml"];
     NSString *toml = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
-    NSString *rehomed = BerrryCodexRehomeProjects(toml, container);
+    NSString *rehomed = BerrryCodexRehomeProjects(toml, NSHomeDirectory().lastPathComponent);
     if (rehomed && ![rehomed isEqual:toml]) [rehomed writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    BerrryCodexRehomeThreads([codexHome stringByAppendingPathComponent:@"state_5.sqlite"]);
 }
 
 static NSDictionary<NSString *, NSString *> *codexEnvironment(NSDictionary<NSString *, NSString *> *environment, BOOL terminal) {
@@ -272,18 +304,20 @@ static NSDictionary<NSString *, NSString *> *codexEnvironment(NSDictionary<NSStr
     NSFileManager *files = NSFileManager.defaultManager;
     if (!result[@"CODEX_HOME"].length) {
         NSString *home = result[@"HOME"].length ? result[@"HOME"] : NSHomeDirectory();
-        result[@"CODEX_HOME"] = [home stringByAppendingPathComponent:@".codex"];
+        result[@"CODEX_HOME"] = BerrryVirtualPath([home stringByAppendingPathComponent:@".codex"]);
         // On a device the app's HOME is its container root, where an app
         // cannot create directories; Codex then exits on the missing home
         // (an exit(1) in its TUI startup that takes the app with it). Fall
         // back to Application Support, which stays out of the Files app.
-        if (![files createDirectoryAtPath:result[@"CODEX_HOME"] withIntermediateDirectories:YES attributes:nil error:nil]) {
+        if (![files createDirectoryAtPath:BerrryRealPath(result[@"CODEX_HOME"]) withIntermediateDirectories:YES attributes:nil error:nil]) {
             NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
-            result[@"CODEX_HOME"] = [support stringByAppendingPathComponent:@"codex"];
+            result[@"CODEX_HOME"] = BerrryVirtualPath([support stringByAppendingPathComponent:@"codex"]);
         }
     }
-    [files createDirectoryAtPath:result[@"CODEX_HOME"] withIntermediateDirectories:YES attributes:nil error:nil];
-    rehomeProjects(result[@"CODEX_HOME"]);
+    // Codex gets the virtual CODEX_HOME; this side works on the real one.
+    NSString *codexHome = BerrryRealPath(result[@"CODEX_HOME"]);
+    [files createDirectoryAtPath:codexHome withIntermediateDirectories:YES attributes:nil error:nil];
+    rehomeProjects(codexHome);
     // The TUI draws for the terminal's xterm emulation (whatever TERM the app
     // inherited, e.g. "dumb" under Xcode); other runs keep their
     // non-interactive renderers off ANSI color probing.

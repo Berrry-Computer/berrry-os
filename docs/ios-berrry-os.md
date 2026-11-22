@@ -996,6 +996,62 @@ and `build/ios-resize-ipad-install.log`; the fresh launch is rejected because th
 iPad is locked (`build/ios-resize-ipad-launch.log`). This is not a hardware
 rotation pass.
 
+## Virtual paths for commands and agents
+
+iOS moves the app's data container to a new UUID on every install, so any
+absolute path a tool saved went stale (Codex lost its trust entries and
+`codex resume` failed with "no rollout found"). Everything the terminal runs
+(ios_system commands, the WASI shell, lg2, rg, Codex, Fx, Claude Code) now
+sees a fixed namespace instead:
+
+```text
+/home/berrry      <container>/Library/Application Support/home   HOME
+/Documents ...    <container>/Documents (also /Library, /tmp, /SystemData)
+/opt/berrry/app   the app bundle
+anything else     unchanged (/dev/null, /usr, /System)
+a stale container or bundle path   maps to the current one
+```
+
+- **Core:** `tools/ios/vfs/berrry_vfs.{h,c}`, pure string mapping, tested on the
+  Mac by `sh tools/ios/vfs/tests/run.sh` (ASan/UBSan core, real file
+  operations through the stand-ins, and the prefixed variant).
+- **Per image:** `tools/ios/vfs/berrry_vfs_libc.c` defines hidden libc
+  stand-ins (open, stat, rename, getcwd, realpath, fcntl F_GETPATH, glob,
+  fts, mkstemp, confstr, getpwuid, ...) and includes the core, so the linker
+  binds that image's own calls to them and nothing else changes. Each image
+  configures itself from `confstr(_CS_DARWIN_USER_TEMP_DIR)` and is a
+  passthrough outside an iOS app container. Linked into ios_system + files/
+  shell/text/awk (`build-command-frameworks.sh`, patch
+  `ios-system-vfs.patch`), lg2, RipgrepEmbedded, CodexEmbedded
+  (`codex-ios-embedded.patch` build.rs) and FxEmbedded
+  (`fx-ios-virtual-paths.patch`). `-DBERRRY_VFS_NO_<FN>` drops a stand-in an
+  image defines itself (Codex chdir/fcntl, rg open/openat/opendir/fcntl,
+  ios_system's exported chdir). Check with `nm -u`: no path-taking libc
+  symbol may be imported.
+- **The cwd is real underneath**, getcwd reports it virtually; a symlink
+  target is stored real (the kernel follows it) and read back virtually.
+- **App image:** keeps libSystem's calls. `app/ios/VirtualPaths.{h,m}` maps at
+  the boundary: `CommandJob` stores a virtual directory and environment
+  (HOME=/home/berrry, TMPDIR=/tmp/) and enters the real one; CommandJS,
+  CommandMixed redirects, CommandWasi output, CommandCodex (CODEX_HOME) and
+  CommandClaude map by hand. The Claude host runs in the app image, so
+  `ClaudeHost.m` opts in per file with `berrry_vfs_redirect.h`
+  (stand-ins named `berrry_vfs_p_*`, built with `-DBERRRY_VFS_PREFIX`).
+- **Migration:** Codex's config.toml `[projects."..."]` and state_5.sqlite
+  `threads` rows, and Claude's `~/.claude/projects/<cwd slug>` and
+  `~/.claude.json` trust keys, are rewritten from container paths (any
+  install) to virtual ones the first time each tool starts.
+- **Widgets are not inside it:** `env.system.homeDirectory` and the JS runtime
+  keep real paths.
+- **Tests:** `tools/ios/test-claude-host-mac.sh` (vfs checks with
+  `BERRRY_VFS_CONTAINER`), `NativeTests/CommandJobTests.m`
+  `testCommandsSeeVirtualPaths`, `testCodexTrustFollowsTheAppContainer`,
+  `testCodexThreadsFollowTheAppContainer`,
+  `testClaudeProjectsFollowTheAppContainer`.
+- **Known edges:** `..` out of `/home/berrry` is lexical (`/home`); `df` and
+  `mount` show real mount points; a dash build needs the stand-ins in its
+  image.
+
 ## Build
 
 Requires Xcode with iOS platform support and `xcodegen` on PATH. The build

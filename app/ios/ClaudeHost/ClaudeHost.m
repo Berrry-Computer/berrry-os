@@ -31,6 +31,10 @@
 #include <compression.h>
 #include <dlfcn.h>
 #include <stdatomic.h>
+#import "../VirtualPaths.h"
+// Claude sees the virtual namespace (tools/ios/vfs): every file call below
+// goes through the prefixed stand-ins; Foundation reads map by hand.
+#include "../../../tools/ios/vfs/berrry_vfs_redirect.h"
 
 // Per-thread working directory (libsystem_pthread; not in the iOS headers).
 // A run keeps its cwd on its JS thread, so runs in one process do not move
@@ -360,7 +364,7 @@ static NSArray *statArray(const struct stat *st) {
     };
     host[@"readFileUtf8"] = ^JSValue *(NSString *path) {
         NSError *error;
-        NSData *data = [NSData dataWithContentsOfFile:path options:0 error:&error];
+        NSData *data = [NSData dataWithContentsOfFile:BerrryRealPath(path) options:0 error:&error];
         if (!data) {
             NSError *u = error.userInfo[NSUnderlyingErrorKey];
             int e = [u.domain isEqual:NSPOSIXErrorDomain] ? (int)u.code : ENOENT;
@@ -442,7 +446,7 @@ static NSArray *statArray(const struct stat *st) {
     host[@"ftruncate"] = ^(int fd, double len) { if (ftruncate(fd, (off_t)len)) throwErrno(errno, @"ftruncate", nil); };
     host[@"fsync"] = ^(int fd) { if (fsync(fd)) throwErrno(errno, @"fsync", nil); };
     host[@"copyFile"] = ^(NSString *from, NSString *to, int flags) {
-        NSData *d = [NSData dataWithContentsOfFile:from];
+        NSData *d = [NSData dataWithContentsOfFile:BerrryRealPath(from)];
         if (!d) { throwErrno(ENOENT, @"copyfile", from); return; }
         int fd = open(to.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | ((flags & 1) ? O_EXCL : 0), 0666);
         if (fd < 0) { throwErrno(errno, @"copyfile", to); return; }
@@ -1138,7 +1142,7 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
 
 static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
     memset(a, 0, sizeof *a);
-    const char *p = path.fileSystemRepresentation;
+    const char *p = BerrryRealPath(path).fileSystemRepresentation;
     size_t n = strlen(p);
     if (!n || n >= sizeof a->sun_path) return NO;
     a->sun_family = AF_UNIX;
@@ -1361,8 +1365,8 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
         if (exception) { ctx.exception = [JSValue valueWithJSValueRef:exception inContext:ctx]; return nil; }
         return [JSValue valueWithJSValueRef:fn inContext:ctx];
     };
-    host[@"hostDirectory"] = _hostDirectory;
-    host[@"scriptPath"] = _scriptPath;
+    host[@"hostDirectory"] = BerrryVirtualPath(_hostDirectory);
+    host[@"scriptPath"] = BerrryVirtualPath(_scriptPath);
     host[@"report"] = ^(NSString *line) {
         BerrryClaudeHost *s = weakSelf;
         if (!s.reportTiming) return;
@@ -1406,7 +1410,7 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
         [self installWatch:host];
         [self installLoader:host];
         host[@"argv"] = _arguments;
-        host[@"env"] = _environment;
+        host[@"env"] = BerrryVirtualEnvironment(_environment);
         _ctx[@"__host"] = host;
         NSString *bootPath = [_hostDirectory stringByAppendingPathComponent:@"js/bootstrap.js"];
         NSString *boot = [NSString stringWithContentsOfFile:bootPath encoding:NSUTF8StringEncoding error:nil];

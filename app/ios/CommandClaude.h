@@ -9,6 +9,9 @@
 // $BERRRY_CLAUDE_CLI, else <Documents>/claude/cli.js.
 #if BERRRY_CLAUDE_HOST
 NSString *BerrryClaudeScriptPath(NSDictionary<NSString *, NSString *> *environment);
+// Moves Claude Code's per-cwd state from container paths to virtual ones
+// (`home` real); exposed for tests.
+int BerrryClaudeRehomeProjects(NSString *home);
 BerrryCommandJob *BerrryStartClaudeCommandWithSize(NSArray<NSString *> *arguments, NSString *directory,
     NSDictionary<NSString *, NSString *> *environment, int columns, int rows, NSError **error);
 #endif

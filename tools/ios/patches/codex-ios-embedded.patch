@@ -2054,10 +2054,10 @@ index cad79b2cb2..cc9fae75c7 100644
  app_test_support = { workspace = true }
  assert_cmd = { workspace = true }
 diff --git a/codex-rs/cli/build.rs b/codex-rs/cli/build.rs
-index abccc48bb6..ef554aa041 100644
+index abccc48bb6..0b6682b7f4 100644
 --- a/codex-rs/cli/build.rs
 +++ b/codex-rs/cli/build.rs
-@@ -2,4 +2,16 @@ fn main() {
+@@ -2,4 +2,36 @@ fn main() {
      if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
          println!("cargo:rustc-link-arg=-ObjC");
      }
@@ -2066,8 +2066,28 @@ index abccc48bb6..ef554aa041 100644
 +    // every crate linked into the image.
 +    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
 +        println!("cargo:rerun-if-changed=src/ios_process.c");
++        // The virtual-path libc shim (Berrry repo tools/ios/vfs), compiled
++        // into the same archive. build-codex-framework.sh sets BERRRY_VFS_DIR;
++        // the fallback is that repo's layout (build/codex-src/codex-rs/cli).
++        // ios_process.c keeps its own chdir/fcntl and maps through the shim.
++        println!("cargo:rerun-if-env-changed=BERRRY_VFS_DIR");
++        let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
++        let vfs = std::env::var("BERRRY_VFS_DIR")
++            .map(std::path::PathBuf::from)
++            .unwrap_or_else(|_| std::path::Path::new(&manifest).join("../../../../tools/ios/vfs"));
++        let shim = vfs.join("berrry_vfs_libc.c");
++        assert!(shim.is_file(), "missing {} (set BERRRY_VFS_DIR)", shim.display());
++        println!("cargo:rerun-if-changed={}", shim.display());
++        // berrry_vfs_libc.c #includes the mapping core (berrry_vfs.c).
++        for file in ["berrry_vfs_libc.h", "berrry_vfs.c", "berrry_vfs.h"] {
++            println!("cargo:rerun-if-changed={}", vfs.join(file).display());
++        }
 +        cc::Build::new()
 +            .file("src/ios_process.c")
++            .file(&shim)
++            .include(&vfs)
++            .define("BERRRY_VFS_NO_CHDIR", None)
++            .define("BERRRY_VFS_NO_FCNTL", None)
 +            .cargo_metadata(false)
 +            .compile("berrry_ios_process");
 +        let out = std::env::var("OUT_DIR").unwrap_or_default();
@@ -2258,10 +2278,10 @@ index 0000000000..7c757ad668
 +}
 diff --git a/codex-rs/cli/src/ios_process.c b/codex-rs/cli/src/ios_process.c
 new file mode 100644
-index 0000000000..4e0b84650f
+index 0000000000..37fbc642d8
 --- /dev/null
 +++ b/codex-rs/cli/src/ios_process.c
-@@ -0,0 +1,511 @@
+@@ -0,0 +1,525 @@
 +// Process stand-in for Codex on iOS (Berrry OS). iOS has no child processes,
 +// so the app runs every Codex invocation in-process, several at once (one per
 +// terminal tab). Each run is an "instance" with its own fds 0-2, environment,
@@ -2278,6 +2298,10 @@ index 0000000000..4e0b84650f
 +//   env       getenv/setenv/unsetenv/putenv/_NSGetEnviron use the instance's
 +//   cwd       per-thread directories (pthread_fchdir_np); chdir moves the
 +//             calling thread and the directory later threads start in
++//   paths     virtual in and out (tools/ios/vfs/berrry_vfs_libc.c, linked into
++//             this archive): the host hands over a virtual cwd and every path
++//             Codex passes or reads back is in /home/berrry, /tmp, ... form.
++//             chdir and fcntl live here, so they map through its helpers.
 +//
 +// Resize arrives as SIGWINCH raised by the host (process-wide; every TUI
 +// re-reads its own size).
@@ -2285,6 +2309,7 @@ index 0000000000..4e0b84650f
 +#include <dlfcn.h>
 +#include <errno.h>
 +#include <fcntl.h>
++#include <limits.h>
 +#include <poll.h>
 +#include <pthread.h>
 +#include <stdarg.h>
@@ -2298,6 +2323,8 @@ index 0000000000..4e0b84650f
 +#include <sys/uio.h>
 +#include <termios.h>
 +#include <unistd.h>
++
++#include "berrry_vfs_libc.h"
 +
 +#define HIDDEN __attribute__((visibility("hidden")))
 +#define EXPORT __attribute__((visibility("default"), used))
@@ -2446,7 +2473,10 @@ index 0000000000..4e0b84650f
 +    va_start(list, command);
 +    void *argument = va_arg(list, void *); // int or pointer: one 8-byte slot either way
 +    va_end(list);
-+    return real_fcntl(mapped(fd), command, argument);
++    int result = real_fcntl(mapped(fd), command, argument);
++    if (result != -1 && (command == F_GETPATH || command == F_GETPATH_NOFIRMLINK))
++        berrry_vfs_out(argument, PATH_MAX); // a MAXPATHLEN buffer by contract
++    return result;
 +}
 +
 +HIDDEN int poll(struct pollfd *fds, nfds_t count, int timeout) {
@@ -2689,6 +2719,9 @@ index 0000000000..4e0b84650f
 +
 +HIDDEN int chdir(const char *path) {
 +    REAL(chdir);
++    char buffer[PATH_MAX];
++    path = berrry_vfs_in(path, buffer);
++    if (!path) return -1;
 +    Instance *instance = current;
 +    if (!instance) return real_chdir(path);
 +    int directory = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -2730,6 +2763,7 @@ index 0000000000..4e0b84650f
 +    cookedTermios(&instance->termios);
 +    int sources[3] = {input, output, errors};
 +    for (int i = 0; i < 3; i++) instance->fds[i] = ownedCopy(sources[i]);
++    // cwd is virtual: open is the vfs shim's, which maps it.
 +    instance->cwd = open(cwd && *cwd ? cwd : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 +    for (size_t i = 0; envp && envp[i]; i++) {
 +        const char *equals = strchr(envp[i], '=');

@@ -1,5 +1,6 @@
 #import "CommandWasi.h"
 #import "CommandJob.h"
+#import "VirtualPaths.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <ios_system/ios_system.h>
 #include <errno.h>
@@ -81,7 +82,7 @@ int berrry_which_main(int argc, char **argv) {
             if (name && (registeredCommand(name) || [agents containsObject:name])) found = name;
             else if (berrry_wasi_resolve(argv[i], path, sizeof(path))) found = @(path);
             if (!found) { status = 1; continue; }
-            if (first == 1) fprintf(thread_stdout, "%s\n", found.UTF8String);
+            if (first == 1) fprintf(thread_stdout, "%s\n", BerrryVirtualPath(found).UTF8String);
         }
         return status;
     }
@@ -197,7 +198,7 @@ static NSData *unpackArchive(NSString *name, NSDictionary *archive, NSData *data
         if (!member || destination.isAbsolutePath || [destination.pathComponents containsObject:@".."]) { *failure = [NSString stringWithFormat:@"bad archive file %@", destination]; return nil; }
         NSString *path = [documents stringByAppendingPathComponent:destination];
         if (!writeFile(member, path, failure)) return nil;
-        fprintf(thread_stdout, "  %s\n", path.UTF8String);
+        fprintf(thread_stdout, "  %s\n", BerrryVirtualPath(path).UTF8String);
     }
     return wasm;
 }
@@ -216,7 +217,7 @@ static int install(NSString *name, NSString *urlText, NSString *expected) {
         archive = package[@"archive"];
         if (![urlText isKindOfClass:NSString.class]) {
             if (bundled && [NSFileManager.defaultManager fileExistsAtPath:bundled]) {
-                fprintf(thread_stdout, "%s is bundled with Berrry: %s\n", name.UTF8String, bundled.UTF8String);
+                fprintf(thread_stdout, "%s is bundled with Berrry: %s\n", name.UTF8String, BerrryVirtualPath(bundled).UTF8String);
                 return 0;
             }
             fprintf(thread_stderr, "pkg: %s has no download URL and is not bundled in this build\n", name.UTF8String);
@@ -253,14 +254,14 @@ static int install(NSString *name, NSString *urlText, NSString *expected) {
     NSError *error;
     if (![NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:&error] ||
         ![data writeToFile:[directory stringByAppendingPathComponent:[name stringByAppendingString:@".wasm"]] options:NSDataWritingAtomic error:&error]) {
-        fprintf(thread_stderr, "pkg: cannot write %s: %s\n", directory.UTF8String, error.localizedDescription.UTF8String);
+        fprintf(thread_stderr, "pkg: cannot write %s: %s\n", BerrryVirtualPath(directory).UTF8String, error.localizedDescription.UTF8String);
         return 1;
     }
     fprintf(thread_stdout, "Installed %s (%lu bytes, sha256 %s)%s\n", name.UTF8String, (unsigned long)data.length,
             actual.UTF8String, expected ? "" : " - unverified, no SHA256 given");
     if ([package[@"note"] isKindOfClass:NSString.class] && archive) {
         NSString *documents = BerrryWasiUserDirectory().stringByDeletingLastPathComponent;
-        fprintf(thread_stdout, "%s\n", [package[@"note"] stringByReplacingOccurrencesOfString:@"$DOCUMENTS" withString:documents].UTF8String);
+        fprintf(thread_stdout, "%s\n", [package[@"note"] stringByReplacingOccurrencesOfString:@"$DOCUMENTS" withString:BerrryVirtualPath(documents)].UTF8String);
     }
     return 0;
 }
@@ -309,7 +310,7 @@ int berrry_pkg_main(int argc, char **argv) {
                         if (!extra.isAbsolutePath && ![extra.pathComponents containsObject:@".."])
                             [NSFileManager.defaultManager removeItemAtPath:[BerrryWasiUserDirectory().stringByDeletingLastPathComponent stringByAppendingPathComponent:extra] error:nil];
                 if ([NSFileManager.defaultManager removeItemAtPath:path error:nil]) fprintf(thread_stdout, "Removed %s\n", argv[i]);
-                else { fprintf(thread_stderr, "pkg: %s is not installed in %s\n", argv[i], BerrryWasiUserDirectory().UTF8String); status = 1; }
+                else { fprintf(thread_stderr, "pkg: %s is not installed in %s\n", argv[i], BerrryVirtualPath(BerrryWasiUserDirectory()).UTF8String); status = 1; }
             }
             return status;
         }

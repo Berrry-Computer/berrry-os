@@ -3,6 +3,7 @@
 #import "CommandRipgrep.h"
 #import "CommandWasi.h"
 #import "ThreadDirectory.h"
+#import "VirtualPaths.h"
 #import <ios_system/ios_system.h>
 #include <sys/socket.h>
 #include <fcntl.h>
@@ -256,15 +257,22 @@ static BOOL validCString(id value) {
     // explicit environment without HOME keeps it unset: fx strips HOME from
     // the commands it runs on purpose.
     if ((!environment || copiedEnvironment[@"HOME"]) &&
-        ![NSFileManager.defaultManager isWritableFileAtPath:copiedEnvironment[@"HOME"] ?: @""])
+        ![NSFileManager.defaultManager isWritableFileAtPath:BerrryRealPath(copiedEnvironment[@"HOME"] ?: @"")])
         copiedEnvironment[@"HOME"] = BerrryUserHome();
     // `pkg install curl` puts its CA bundle here; curl's built-in path doesn't exist on iOS.
     if (!copiedEnvironment[@"CURL_CA_BUNDLE"]) {
         NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
         copiedEnvironment[@"CURL_CA_BUNDLE"] = [documents stringByAppendingPathComponent:@"share/curl/ca-certificates.crt"];
     }
+    // Commands live in the virtual namespace (VirtualPaths.h): the job keeps
+    // its directory and environment virtual and maps where the host enters.
+    if (BerrryVirtualPathsActive()) {
+        if (!copiedEnvironment[@"TMPDIR"]) copiedEnvironment[@"TMPDIR"] = @"/tmp/";
+        copiedEnvironment = [BerrryVirtualEnvironment(copiedEnvironment) mutableCopy];
+        if (validCString(directory) && directory.isAbsolutePath) directory = BerrryVirtualPath(directory);
+    }
     if (!valid || !validCString(directory) || !directory.isAbsolutePath || strlen(directory.UTF8String) >= MAXPATHLEN ||
-        ![[NSFileManager defaultManager] fileExistsAtPath:directory isDirectory:&isDirectory] || !isDirectory) {
+        ![[NSFileManager defaultManager] fileExistsAtPath:BerrryRealPath(directory) isDirectory:&isDirectory] || !isDirectory) {
         if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:EINVAL userInfo:nil];
         return nil;
     }
@@ -356,14 +364,14 @@ static BOOL validCString(id value) {
     return job;
 }
 - (void)adoptWorkingDirectory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment {
-    if (directory.length) self.workingDirectory = directory;
-    if (environment) self.environment = environment;
+    if (directory.length) self.workingDirectory = BerrryVirtualPath(directory);
+    if (environment) self.environment = BerrryVirtualEnvironment(environment);
 }
 - (void)runEmbedded {
     int status = 130;
     BOOL entered = NO;
     if (!self.cancelled) {
-        entered = pthread_chdir_np(self.workingDirectory.fileSystemRepresentation) == 0;
+        entered = pthread_chdir_np(BerrryRealPath(self.workingDirectory).fileSystemRepresentation) == 0;
         status = 126;
         if (entered) {
             NSMutableDictionary *environment = [self.environment mutableCopy];
@@ -398,8 +406,9 @@ static BOOL validCString(id value) {
     setvbuf(output, NULL, _IONBF, 0); setvbuf(errors, NULL, _IONBF, 0);
     ios_switchSession(session);
     ios_setContext(_session);
-    BOOL enteredDirectory = pthread_chdir_np(directory.fileSystemRepresentation) == 0;
-    if (enteredDirectory) ios_setDirectoryURL([NSURL fileURLWithPath:directory isDirectory:YES]);
+    NSString *realDirectory = BerrryRealPath(directory);
+    BOOL enteredDirectory = pthread_chdir_np(realDirectory.fileSystemRepresentation) == 0;
+    if (enteredDirectory) ios_setDirectoryURL([NSURL fileURLWithPath:realDirectory isDirectory:YES]);
     ios_setStreams(input, output, errors);
     // Dispatch may reuse a worker thread that previously ran another session.
     // ios_system only initializes thread_context when it is NULL.
@@ -435,8 +444,8 @@ static BOOL validCString(id value) {
         } else status = 1;
     } else if (enteredDirectory) status = ios_system(command.UTF8String);
     else fprintf(errors, "Cannot enter working directory: %s\n", directory.UTF8String);
-    if (enteredDirectory) self.workingDirectory = NSFileManager.defaultManager.currentDirectoryPath;
-    if (berrry_scoped_environment) self.environment = snapshotEnvironment(); // what `export`/`cd` left
+    if (enteredDirectory) self.workingDirectory = BerrryVirtualPath(NSFileManager.defaultManager.currentDirectoryPath);
+    if (berrry_scoped_environment) self.environment = BerrryVirtualEnvironment(snapshotEnvironment()); // what `export`/`cd` left
     freeEnvironmentArray(berrry_scoped_environment);
     berrry_scoped_environment = NULL;
     @synchronized (BerrryCommandJob.class) { [runningNativeJobs removeObjectForKey:(__bridge id)(void *)_session]; }
@@ -459,7 +468,8 @@ NSString *BerrryUserHome(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSString *inherited = NSProcessInfo.processInfo.environment[@"HOME"] ?: NSHomeDirectory();
-        if ([NSFileManager.defaultManager isWritableFileAtPath:inherited]) { home = inherited; return; }
+        // In the virtual namespace HOME is always /home/berrry (VirtualPaths.h).
+        if (!BerrryVirtualPathsActive() && [NSFileManager.defaultManager isWritableFileAtPath:inherited]) { home = inherited; return; }
         NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
         home = [support stringByAppendingPathComponent:@"home"];
         [NSFileManager.defaultManager createDirectoryAtPath:home withIntermediateDirectories:YES attributes:nil error:nil];

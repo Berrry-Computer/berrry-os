@@ -1,4 +1,5 @@
 #import <XCTest/XCTest.h>
+#import "../VirtualPaths.h"
 #import "../CommandProcess.h"
 #import "../CommandRipgrep.h"
 #import "../TerminalSession.h"
@@ -328,7 +329,8 @@ static NSString *sortedLines(NSString *text) {
     }
     XCTAssertTrue([text containsString:@"builtin=0\n"], @"%@", text);
     NSString *stub = [BerrryCommandStubDirectory() stringByAppendingPathComponent:@"rg"];
-    NSString *which = [NSString stringWithFormat:@"which=%@\n", stub];
+    // The host sees the virtual namespace (VirtualPaths.h).
+    NSString *which = [NSString stringWithFormat:@"which=%@\n", BerrryVirtualPath(stub)];
     XCTAssertTrue([text containsString:which], @"%@", text);
     XCTAssertTrue([text containsString:@"sync=0:2\n"], @"%@", text);
     XCTAssertTrue([text containsString:@"files=0:a.txt,c.txt,probe-cli.js,sub/b.txt\n"], @"%@", text);

@@ -22,6 +22,8 @@ rustup +"$TOOLCHAIN" target add "$TARGET" >/dev/null
 OUT_PROFILE="$PROFILE"; [[ "$PROFILE" == dev ]] && OUT_PROFILE=debug
 TARGET_DIR="$ROOT/build/codex-target"
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
+# cli/build.rs compiles the virtual-path libc shim into Codex's image.
+export BERRRY_VFS_DIR="$ROOT/tools/ios/vfs"
 # Export only the C ABI CommandCodex.m calls; every Rust symbol becomes local
 # and `strip -x` below removes it (about 230 MB on a dev-small build).
 EXPORTS="$TARGET_DIR/codex-exports.txt"

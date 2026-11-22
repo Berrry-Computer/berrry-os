@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import "Runtime.h"
 #import "NativeServices.h"
+#import "VirtualPaths.h"
 #import "CommandJS.h"
 #import "CommandWasi.h"
 #import "CommandRipgrep.h"
@@ -635,5 +636,6 @@ static void main_watchdog_start(void) {
 - (void)applicationWillTerminate:(UIApplication *)application { berrry_save(^{}); }
 @end
 int main(int argc, char **argv) {
+    BerrryVirtualPathsInit(); // before any thread can run a command
     @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(BerrryDelegate.class)); }
 }

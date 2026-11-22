@@ -1,0 +1,401 @@
+diff --git a/ios_system.m b/ios_system.m
+--- a/ios_system.m
++++ b/ios_system.m
+@@ -29,6 +29,30 @@
+ extern int pthread_fchdir_np(int fd);
+ static BOOL berrry_change_directory(NSString *path) {
+     return path && pthread_chdir_np(path.fileSystemRepresentation) == 0;
++}
++// Virtual paths (tools/ios/vfs): sessions keep real directories internally;
++// what commands are handed or shown goes out virtual, and a path that comes
++// in from a command (virtual or real) is mapped before Foundation sees it.
++#include "berrry_vfs_libc.h"
++static NSString *berrry_ns_real(NSString *path) {
++    if (![path hasPrefix:@"/"]) return path;
++    char buf[PATH_MAX];
++    const char *in = path.fileSystemRepresentation, *out = berrry_vfs_in(in, buf);
++    return (out && out != in) ? @(out) : path;
++}
++static NSString *berrry_ns_virtual(NSString *path) {
++    if (![path hasPrefix:@"/"]) return path;
++    char buf[PATH_MAX];
++    if (strlcpy(buf, path.fileSystemRepresentation, sizeof buf) >= sizeof buf || berrry_vfs_out(buf, sizeof buf)) return path;
++    return @(buf);
++}
++// Session directory as commands see it, in a per-thread buffer.
++static const char *berrry_shown_dir(const char *dir) {
++    static __thread char shown[PATH_MAX];
++    if (!dir) return dir;
++    strlcpy(shown, dir, sizeof shown);
++    berrry_vfs_out(shown, sizeof shown);
++    return shown;
+ }
+ 
+ #include <sys/stat.h>
+@@ -361,7 +385,7 @@
+         return currentSession->lines;
+     }
+     if (strcmp(name, "PWD") == 0) {
+-        return currentSession->currentDir;
++        return (char *)berrry_shown_dir(currentSession->currentDir);
+     }
+     if (strcmp(name, "RANDOM") == 0) {
+         sprintf(randomValue, "%d", random()&0x7FFF);
+@@ -695,7 +719,7 @@
+     {
+         int retval;
+         if (currentSession && pthread_chdir_np(currentSession->currentDir) != 0) {
+-            fprintf(thread_stderr, "Cannot enter command working directory: %s\n", currentSession->currentDir);
++            fprintf(thread_stderr, "Cannot enter command working directory: %s\n", berrry_shown_dir(currentSession->currentDir));
+             retval = 126;
+         } else retval = p->function(p->argc, p->argv);
+         if (berrry_thread_status) *berrry_thread_status = retval;
+@@ -767,39 +791,39 @@
+     }
+     directoriesInPath = [fullCommandPath componentsSeparatedByString:@":"];
+     setenv("PATH", fullCommandPath.UTF8String, 1); // 1 = override existing value
+-    setenv("APPDIR", [[NSBundle mainBundle] resourcePath].UTF8String, 1);
+-    setenv("PATH_LOCALE", docsPath.UTF8String, 0); // CURL config in ~/Documents/ or [Cloud Drive]/
++    setenv("APPDIR", berrry_ns_virtual([[NSBundle mainBundle] resourcePath]).UTF8String, 1);
++    setenv("PATH_LOCALE", berrry_ns_virtual(docsPath).UTF8String, 0); // CURL config in ~/Documents/ or [Cloud Drive]/
+ 
+     setenv("TERM", "xterm", 1); // 1 = override existing value
+-    setenv("TMPDIR", NSTemporaryDirectory().UTF8String, 0); // tmp directory
++    setenv("TMPDIR", berrry_ns_virtual(NSTemporaryDirectory()).UTF8String, 0); // tmp directory
+     setenv("CLICOLOR", "1", 1);
+     setenv("LSCOLORS", "ExFxBxDxCxegedabagacad", 0); // colors for ls on black background
+     
+     // We can't write in $HOME so we need to set the position of config files:
+-    setenv("SSH_HOME", docsPath.UTF8String, 0);  // SSH keys in ~/Documents/.ssh/ or [Cloud Drive]/.ssh
+-    setenv("DIG_HOME", docsPath.UTF8String, 0);  // .digrc is in ~/Documents/.digrc or [Cloud Drive]/.digrc
+-    setenv("CURL_HOME", docsPath.UTF8String, 0); // CURL config in ~/Documents/ or [Cloud Drive]/
+-    setenv("CURLOPT_SSH_KNOWNHOSTS", [docsPath stringByAppendingPathComponent:@".ssh/known_hosts"].UTF8String, 0);
+-    setenv("SSL_CERT_FILE", [docsPath stringByAppendingPathComponent:@"cacert.pem"].UTF8String, 0); // SLL cacert.pem in ~/Documents/cacert.pem or [Cloud Drive]/cacert.pem
++    setenv("SSH_HOME", berrry_ns_virtual(docsPath).UTF8String, 0);  // SSH keys in ~/Documents/.ssh/ or [Cloud Drive]/.ssh
++    setenv("DIG_HOME", berrry_ns_virtual(docsPath).UTF8String, 0);  // .digrc is in ~/Documents/.digrc or [Cloud Drive]/.digrc
++    setenv("CURL_HOME", berrry_ns_virtual(docsPath).UTF8String, 0); // CURL config in ~/Documents/ or [Cloud Drive]/
++    setenv("CURLOPT_SSH_KNOWNHOSTS", berrry_ns_virtual([docsPath stringByAppendingPathComponent:@".ssh/known_hosts"]).UTF8String, 0);
++    setenv("SSL_CERT_FILE", berrry_ns_virtual([docsPath stringByAppendingPathComponent:@"cacert.pem"]).UTF8String, 0); // SLL cacert.pem in ~/Documents/cacert.pem or [Cloud Drive]/cacert.pem
+     // iOS already defines "HOME" as the home dir of the application
+     for (int i = 0; i < MaxPythonInterpreters; i++) PythonIsRunning[i] = false;
+     for (int i = 0; i < MaxPerlInterpreters; i++) PerlIsRunning[i] = false;
+     // environment variables for Python:
+-    setenv("PYTHONHOME", libPath.UTF8String, 0);  // Python files are in ~/Library/lib/python[23].x/
++    setenv("PYTHONHOME", berrry_ns_virtual(libPath).UTF8String, 0);  // Python files are in ~/Library/lib/python[23].x/
+     // XDG setup directories (~/Library/Caches, ~/Library/Preferences):
+-    setenv("XDG_CACHE_HOME", [libPath stringByAppendingPathComponent:@"Caches"].UTF8String, 0);
+-    setenv("XDG_CONFIG_HOME", [libPath stringByAppendingPathComponent:@"Preferences"].UTF8String, 0);
+-    setenv("XDG_STATE_HOME", libPath.UTF8String, 0);
+-    setenv("XDG_DATA_HOME", libPath.UTF8String, 0);
++    setenv("XDG_CACHE_HOME", berrry_ns_virtual([libPath stringByAppendingPathComponent:@"Caches"]).UTF8String, 0);
++    setenv("XDG_CONFIG_HOME", berrry_ns_virtual([libPath stringByAppendingPathComponent:@"Preferences"]).UTF8String, 0);
++    setenv("XDG_STATE_HOME", berrry_ns_virtual(libPath).UTF8String, 0);
++    setenv("XDG_DATA_HOME", berrry_ns_virtual(libPath).UTF8String, 0);
+     // if we use Python, we define a few more environment variables:
+     setenv("PYTHONEXECUTABLE", "python3", 0);  // Python executable name for python3
+     // setenv("PYZMQ_BACKEND", "cffi", 0);
+     // Configuration files are in $HOME (and hidden)
+-    setenv("JUPYTER_CONFIG_DIR", [docsPath stringByAppendingPathComponent:@".jupyter"].UTF8String, 0);
+-    setenv("IPYTHONDIR", [docsPath stringByAppendingPathComponent:@".ipython"].UTF8String, 0);
+-    setenv("MPLCONFIGDIR", [docsPath stringByAppendingPathComponent:@".config/matplotlib"].UTF8String, 0);
++    setenv("JUPYTER_CONFIG_DIR", berrry_ns_virtual([docsPath stringByAppendingPathComponent:@".jupyter"]).UTF8String, 0);
++    setenv("IPYTHONDIR", berrry_ns_virtual([docsPath stringByAppendingPathComponent:@".ipython"]).UTF8String, 0);
++    setenv("MPLCONFIGDIR", berrry_ns_virtual([docsPath stringByAppendingPathComponent:@".config/matplotlib"]).UTF8String, 0);
+     // hg config file in ~/Documents/.hgrc
+-    setenv("HGRCPATH", [docsPath stringByAppendingPathComponent:@".hgrc"].UTF8String, 0);
++    setenv("HGRCPATH", berrry_ns_virtual([docsPath stringByAppendingPathComponent:@".hgrc"]).UTF8String, 0);
+     directoriesInPath = [fullCommandPath componentsSeparatedByString:@":"];
+     setenv("PATH", fullCommandPath.UTF8String, 1); // 1 = override existing value
+     // Store the maximum number of file descriptors allowed:
+@@ -933,7 +957,7 @@
+         }
+     }
+     if ([argumentString hasPrefix:@"../"] || [argumentString hasPrefix:@"./.."] || [argumentString isEqualToString:@".."]) {
+-        argumentString = pathJoin(@(currentSession->currentDir), argumentString);
++        argumentString = pathJoin(@(berrry_shown_dir(currentSession->currentDir)), argumentString);
+     }
+     if (strcmp(command, "export") == 0) {
+         argumentString = [[variableName stringByAppendingString:@"="] stringByAppendingString:argumentString];
+@@ -1024,7 +1048,7 @@
+     NSString* commandDictionary = [applicationDirectory stringByAppendingPathComponent:@"commandDictionary.plist"];
+     NSURL *locationURL = [NSURL fileURLWithPath:commandDictionary isDirectory:NO];
+     if ([locationURL checkResourceIsReachableAndReturnError:&error] == NO) { NSLog(@"%@", [error localizedDescription]); return; }
+-    NSData* loadedFromFile = [NSData dataWithContentsOfFile:commandDictionary  options:0 error:&error];
++    NSData* loadedFromFile = [NSData dataWithContentsOfFile:berrry_ns_real(commandDictionary)  options:0 error:&error];
+     if (!loadedFromFile) { NSLog(@"%@", [error localizedDescription]); return; }
+     commandList = [NSPropertyListSerialization propertyListWithData:loadedFromFile options:NSPropertyListImmutable format:NULL error:&error];
+     if (!commandList) { NSLog(@"%@", [error localizedDescription]); return; }
+@@ -1035,7 +1059,7 @@
+         NSString* extraCommandsDictionary = [applicationDirectory stringByAppendingPathComponent:@"extraCommandsDictionary.plist"];
+         locationURL = [NSURL fileURLWithPath:extraCommandsDictionary isDirectory:NO];
+         if ([locationURL checkResourceIsReachableAndReturnError:&error] == NO) { NSLog(@"%@", [error localizedDescription]); return; }
+-        NSData* extraLoadedFromFile = [NSData dataWithContentsOfFile:extraCommandsDictionary  options:0 error:&error];
++        NSData* extraLoadedFromFile = [NSData dataWithContentsOfFile:berrry_ns_real(extraCommandsDictionary)  options:0 error:&error];
+         if (!extraLoadedFromFile) { NSLog(@"%@", [error localizedDescription]); return; }
+         NSDictionary* extraCommandList = [NSPropertyListSerialization propertyListWithData:extraLoadedFromFile options:NSPropertyListImmutable format:NULL error:&error];
+         if (!extraCommandList) { NSLog(@"%@", [error localizedDescription]); return; }
+@@ -1050,7 +1074,7 @@
+     BOOL isDir;
+     // NSFileManager *fileManager = [[NSFileManager alloc] init];
+ 
+-    if (![NSFileManager.defaultManager fileExistsAtPath:mRoot isDirectory:&isDir]) {
++    if (![NSFileManager.defaultManager fileExistsAtPath:berrry_ns_real(mRoot) isDirectory:&isDir]) {
+       return 0;
+     }
+ 
+@@ -1125,18 +1149,18 @@
+ void __cd_to_dir(NSString *newDir, NSFileManager *fileManager) {
+   BOOL isDir;
+   // Check for permission and existence:
+-  if (![fileManager fileExistsAtPath:newDir isDirectory:&isDir]) {
+-    fprintf(thread_stderr, "cd: %s: no such file or directory\n", [newDir UTF8String]);
++  if (![fileManager fileExistsAtPath:berrry_ns_real(newDir) isDirectory:&isDir]) {
++    fprintf(thread_stderr, "cd: %s: no such file or directory\n", [berrry_ns_virtual(newDir) UTF8String]);
+     return;
+   }
+   if (!isDir) {
+-    fprintf(thread_stderr, "cd: %s: not a directory\n", [newDir UTF8String]);
++    fprintf(thread_stderr, "cd: %s: not a directory\n", [berrry_ns_virtual(newDir) UTF8String]);
+     return;
+   }
+ 
+-  if (![fileManager isReadableFileAtPath:newDir] ||
++  if (![fileManager isReadableFileAtPath:berrry_ns_real(newDir)] ||
+       !berrry_change_directory(newDir)) {
+-    fprintf(thread_stderr, "cd: %s: permission denied\n", [newDir UTF8String]);
++    fprintf(thread_stderr, "cd: %s: permission denied\n", [berrry_ns_virtual(newDir) UTF8String]);
+     return;
+   }
+ 
+@@ -1151,7 +1175,7 @@
+     return;
+   }
+   
+-  fprintf(thread_stderr, "cd: %s: permission denied\n", [newDir UTF8String]);
++  fprintf(thread_stderr, "cd: %s: permission denied\n", [berrry_ns_virtual(newDir) UTF8String]);
+   // If the user tried to go above the miniRoot, set it to miniRoot
+   if ([miniRoot hasPrefix:resultDir]) {
+     berrry_change_directory(miniRoot);
+@@ -1245,13 +1269,15 @@
+ }
+ 
+ int chdir_nolock(const char* path) {
++    char mapped[PATH_MAX];
++    if (!(path = berrry_vfs_in(path, mapped))) return -1;
+     // NSLog(@"chdir_nolock: %s thread %x\n", path, pthread_self());
+     // Same function as chdir, except it does not lock. To be called from ios_releaseThread*()
+     // NSFileManager *fileManager = [[NSFileManager alloc] init];
+     NSString* newDir = @(path);
+     BOOL isDir;
+     // Check for permission and existence:
+-    if (![NSFileManager.defaultManager fileExistsAtPath:newDir isDirectory:&isDir]) {
++    if (![NSFileManager.defaultManager fileExistsAtPath:berrry_ns_real(newDir) isDirectory:&isDir]) {
+         errno = ENOENT; // No such file or directory
+         return -1;
+     }
+@@ -1259,7 +1285,7 @@
+         errno = ENOTDIR; // Not a directory
+         return -1;
+     }
+-    if (![NSFileManager.defaultManager isReadableFileAtPath:newDir] ||
++    if (![NSFileManager.defaultManager isReadableFileAtPath:berrry_ns_real(newDir)] ||
+         !berrry_change_directory(newDir)) {
+         errno = EACCES; // Permission denied
+         return -1;
+@@ -1298,6 +1324,8 @@
+ // For some Unix commands that call chdir:
+ // Is also called at the end of the execution of each command
+ int chdir(const char* path) {
++    char mapped[PATH_MAX];
++    if (!(path = berrry_vfs_in(path, mapped))) return -1;
+     while (cleanup_counter > 0) { } // Don't chdir while a command is ending.
+     // NSLog(@"Locking for thread %x in chdir, cd %s\n", pthread_self(), path);
+     // We cannot have someone change the current directory while a command is starting or terminating.
+@@ -1307,7 +1335,7 @@
+     NSString* newDir = @(path);
+     BOOL isDir;
+     // Check for permission and existence:
+-    if (![NSFileManager.defaultManager fileExistsAtPath:newDir isDirectory:&isDir]) {
++    if (![NSFileManager.defaultManager fileExistsAtPath:berrry_ns_real(newDir) isDirectory:&isDir]) {
+         errno = ENOENT; // No such file or directory
+         // NSLog(@"Unlocking for thread %x in chdir (no such directory)\n", pthread_self());
+         pthread_mutex_unlock(&pid_mtx);
+@@ -1319,7 +1347,7 @@
+         pthread_mutex_unlock(&pid_mtx);
+         return -1;
+     }
+-    if (![NSFileManager.defaultManager isReadableFileAtPath:newDir] ||
++    if (![NSFileManager.defaultManager isReadableFileAtPath:berrry_ns_real(newDir)] ||
+         !berrry_change_directory(newDir)) {
+         errno = EACCES; // Permission denied
+         // NSLog(@"Unlocking for thread %x in chdir (not readable)\n", pthread_self());
+@@ -1410,7 +1438,7 @@
+             // "cd -" option to pop back to previous directory
+             newDir = @(currentSession->previousDirectory);
+         }
+-        newDir = pathJoin(@(currentSession->currentDir), newDir);
++        newDir = berrry_ns_real(pathJoin(@(currentSession->currentDir), newDir));
+         // Store directory usage for autocomplete:
+         // It should not be a dictionary. NSArray? NSMutableArray?
+         // Need to store directoryname + number of times = sounds a lot like a Swift dictionary.
+@@ -2737,7 +2765,7 @@
+         return error;
+     }
+ 
+-    NSData* dataLoadedFromFile = [NSData dataWithContentsOfFile:fileLocation  options:0 error:&error];
++    NSData* dataLoadedFromFile = [NSData dataWithContentsOfFile:berrry_ns_real(fileLocation)  options:0 error:&error];
+     if (!dataLoadedFromFile) return error;
+     NSDictionary* newCommandList = [NSPropertyListSerialization propertyListWithData:dataLoadedFromFile options:NSPropertyListImmutable format:NULL error:&error];
+     if (!newCommandList) return error;
+@@ -2955,24 +2983,25 @@
+     // NSFileManager *fileManager = [[NSFileManager alloc] init];
+     // Split per call: other sessions run commands at the same time.
+     const char *scriptPath = getenv("PATH");
+-    for (NSString* path in [(scriptPath ? @(scriptPath) : @"") componentsSeparatedByString:@":"]) {
++    for (__strong NSString* path in [(scriptPath ? @(scriptPath) : @"") componentsSeparatedByString:@":"]) {
++        path = berrry_ns_virtual(path);
+         // If we don't have access to the path component, there's no point in continuing:
+-        if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir]) continue;
++        if (![NSFileManager.defaultManager fileExistsAtPath:berrry_ns_real(path) isDirectory:&isDir]) continue;
+         if (!isDir) continue; // same in the (unlikely) event the path component is not a directory
+         // search for 3 possibilities: name, name.wasm3 and name.wasm
+         NSString* locationName;
+         NSString* locationNameBasis = [path stringByAppendingPathComponent:scriptName];
+-        bool fileFound = [NSFileManager.defaultManager fileExistsAtPath:locationNameBasis isDirectory:&isDir];
++        bool fileFound = [NSFileManager.defaultManager fileExistsAtPath:berrry_ns_real(locationNameBasis) isDirectory:&isDir];
+         fileFound = fileFound && !isDir;
+         if (fileFound) locationName = locationNameBasis;
+         if (!fileFound) {
+             locationName = [locationNameBasis stringByAppendingString:@".wasm3"];
+-            fileFound = [NSFileManager.defaultManager fileExistsAtPath:locationName isDirectory:&isDir];
++            fileFound = [NSFileManager.defaultManager fileExistsAtPath:berrry_ns_real(locationName) isDirectory:&isDir];
+             fileFound = fileFound && !isDir;
+         }
+         if (!fileFound) {
+             locationName = [locationNameBasis stringByAppendingString:@".wasm"];
+-            fileFound = [NSFileManager.defaultManager fileExistsAtPath:locationName isDirectory:&isDir];
++            fileFound = [NSFileManager.defaultManager fileExistsAtPath:berrry_ns_real(locationName) isDirectory:&isDir];
+             fileFound = fileFound && !isDir;
+         }
+         if (!fileFound) continue;
+@@ -2986,7 +3015,7 @@
+         // At this point the file exists, is a file.
+         if (!isRealCommand(locationName.UTF8String)) // if it's one of our fake commands, search is over.
+             return NULL;
+-        NSData *data = [NSData dataWithContentsOfFile:locationName]; // You have the data. Conversion to String probably failed.
++        NSData *data = [NSData dataWithContentsOfFile:berrry_ns_real(locationName)]; // You have the data. Conversion to String probably failed.
+         NSString *fileContent = [[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding];
+         if ((fileContent == nil) && (data.length > 0)) {
+             // Conversion to string failed with UTF8. Try with Ascii as a backup:
+@@ -3564,7 +3593,7 @@
+                 NSString* test_string = @"~";
+                 commandName = [commandName stringByReplacingOccurrencesOfString:test_string withString:replacement_string options:NULL range:NSMakeRange(0, 1)];
+             }
+-            if ([NSFileManager.defaultManager fileExistsAtPath:commandName isDirectory:&isDir]  && (!isDir)) {
++            if ([NSFileManager.defaultManager fileExistsAtPath:berrry_ns_real(commandName) isDirectory:&isDir]  && (!isDir)) {
+                 // File exists, is a file.
+                 struct stat sb;
+                 if (stat(commandName.UTF8String, &sb) == 0) {
+@@ -3582,38 +3611,39 @@
+                 const char *commandPath = getenv("PATH");
+                 NSString* checkingPath = commandPath ? [NSString stringWithCString:commandPath encoding:NSUTF8StringEncoding] : @"";
+                 // Split per command: other sessions run commands at the same time.
+-                for (NSString* path in [checkingPath componentsSeparatedByString:@":"]) {
++                for (__strong NSString* path in [checkingPath componentsSeparatedByString:@":"]) {
++                    path = berrry_ns_virtual(path);
+                     // If we don't have access to the path component, there's no point in continuing:
+-                    if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir]) continue;
++                    if (![NSFileManager.defaultManager fileExistsAtPath:berrry_ns_real(path) isDirectory:&isDir]) continue;
+                     if (!isDir) continue; // same in the (unlikely) event the path component is not a directory
+                     NSString* locationName;
+                     if (!cmdIsAFile) {
+                         // search for 4 possibilities: name, name.bc, name.ll and name.wasm
+                         NSString* locationNameBasis = [path stringByAppendingPathComponent:commandName];
+-                        bool fileFound = [NSFileManager.defaultManager fileExistsAtPath:locationNameBasis isDirectory:&isDir];
++                        bool fileFound = [NSFileManager.defaultManager fileExistsAtPath:berrry_ns_real(locationNameBasis) isDirectory:&isDir];
+                         fileFound = fileFound && !isDir;
+                         if (fileFound) locationName = locationNameBasis;
+                         if (enableLLVMInterpreter) {
+                             if (!fileFound) {
+                                 locationName = [locationNameBasis stringByAppendingString:@".bc"];
+-                                fileFound = [NSFileManager.defaultManager fileExistsAtPath:locationName isDirectory:&isDir];
++                                fileFound = [NSFileManager.defaultManager fileExistsAtPath:berrry_ns_real(locationName) isDirectory:&isDir];
+                                 fileFound = fileFound && !isDir;
+                             }
+                             if (!fileFound) {
+                                 locationName = [locationNameBasis stringByAppendingString:@".ll"];
+-                                fileFound = [NSFileManager.defaultManager fileExistsAtPath:locationName isDirectory:&isDir];
++                                fileFound = [NSFileManager.defaultManager fileExistsAtPath:berrry_ns_real(locationName) isDirectory:&isDir];
+                                 fileFound = fileFound && !isDir;
+                             }
+                         }
+                         // Berrry: WASI tools resolve above, and never shadow a registered command.
+                         if (!fileFound && 0) {
+                             locationName = [locationNameBasis stringByAppendingString:@".wasm3"];
+-                            fileFound = [NSFileManager.defaultManager fileExistsAtPath:locationName isDirectory:&isDir];
++                            fileFound = [NSFileManager.defaultManager fileExistsAtPath:berrry_ns_real(locationName) isDirectory:&isDir];
+                             fileFound = fileFound && !isDir;
+                         }
+                         if (!fileFound && 0) {
+                             locationName = [locationNameBasis stringByAppendingString:@".wasm"];
+-                            fileFound = [NSFileManager.defaultManager fileExistsAtPath:locationName isDirectory:&isDir];
++                            fileFound = [NSFileManager.defaultManager fileExistsAtPath:berrry_ns_real(locationName) isDirectory:&isDir];
+                             fileFound = fileFound && !isDir;
+                         }
+                         if (!fileFound) continue;
+@@ -3661,7 +3691,7 @@
+                     } else {
+                         if (isRealCommand(locationName.UTF8String)) {
+                             cmdIsReal = true;
+-                            NSData *data = [NSData dataWithContentsOfFile:locationName]; // You have the data. Conversion to String probably failed.
++                            NSData *data = [NSData dataWithContentsOfFile:berrry_ns_real(locationName)]; // You have the data. Conversion to String probably failed.
+                             NSString *fileContent = [[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding];
+                             if ((fileContent == nil) && (data.length > 0)) {
+                                 // Conversion to string failed with UTF8. Try with Ascii as a backup:
+diff --git a/shell_cmds_ios/open.m b/shell_cmds_ios/open.m
+--- a/shell_cmds_ios/open.m
++++ b/shell_cmds_ios/open.m
+@@ -8,6 +8,8 @@
+ #include <stdio.h>
+ #include "ios_system/ios_system.h"
+ #include "ios_error.h"
++#include "../berrry_vfs_libc.h" // virtual paths (tools/ios/vfs)
++#include <limits.h>
+ 
+ #import <UIKit/UIKit.h>
+ 
+@@ -120,7 +122,9 @@
+     return -1;
+   }
+   
+-    NSURL *fileURL = [NSURL fileURLWithPath:@(argv[1]) relativeToURL:[NSURL fileURLWithPath:NSFileManager.defaultManager.currentDirectoryPath]];
++    char mapped[PATH_MAX];
++    const char *target = berrry_vfs_in(argv[1], mapped);
++    NSURL *fileURL = [NSURL fileURLWithPath:@(target ? target : argv[1]) relativeToURL:[NSURL fileURLWithPath:NSFileManager.defaultManager.currentDirectoryPath]];
+   // NSURL *fileURL = [NSURL fileURLWithPath:[@(argv[1]) stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet] relativeToURL:[NSURL fileURLWithPath:NSFileManager.defaultManager.currentDirectoryPath]];
+   
+   if (fileURL && [NSFileManager.defaultManager fileExistsAtPath:fileURL.path]) {
+diff --git a/text_cmds/ed/buf.c b/text_cmds/ed/buf.c
+--- a/text_cmds/ed/buf.c
++++ b/text_cmds/ed/buf.c
+@@ -35,6 +35,7 @@
+ #include "ed.h"
+ // from ios_system:
+ #include "ios_error.h"
++#include "../../berrry_vfs_libc.h" // virtual paths (tools/ios/vfs)
+ #include <pthread.h>
+ #import <Foundation/Foundation.h>
+ 
+@@ -202,7 +203,11 @@
+ 	u = umask(077);
+     // getenv($HOME) + "/tmp/" or NSString * NSTemporaryDirectory(void);
+     // the latter, I guess.
+-    sprintf(sfn, "%s/ed.XXXXXX", NSTemporaryDirectory().UTF8String);
++    // Virtual (/tmp/...): the name shows up in error messages.
++    char tmpdir[PATH_MAX];
++    strlcpy(tmpdir, NSTemporaryDirectory().UTF8String, sizeof tmpdir);
++    berrry_vfs_out(tmpdir, sizeof tmpdir);
++    sprintf(sfn, "%s/ed.XXXXXX", tmpdir);
+ 	// strcpy(sfn, "/tmp/ed.XXXXXX");
+ 	if ((fd = mkstemp(sfn)) == -1 ||
+ 	    (sfp = fdopen(fd, "w+")) == NULL) {

@@ -3,7 +3,10 @@
 #import "../CommandJS.h"
 #import "../CommandProcess.h"
 #import "../CommandCodex.h"
+#import "../CommandClaude.h"
+#import "../VirtualPaths.h"
 #import <ios_system/ios_system.h>
+#include <sqlite3.h>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -122,8 +125,10 @@ int berrry_signal_probe(int argc, char **argv) {
 
 // NSString symlink resolution maps /private/var to /var on devices, while
 // getcwd() reports /private/var; realpath() gives one spelling for both.
+// Jobs report virtual paths (VirtualPaths.h); compare them as real ones.
 static NSString *canonicalPath(NSString *path) {
     char resolved[PATH_MAX];
+    path = path ? BerrryRealPath(path) : nil;
     return path && realpath(path.fileSystemRepresentation, resolved) ? @(resolved) : path;
 }
 
@@ -1387,22 +1392,50 @@ static NSString *canonicalPath(NSString *path) {
     XCTAssertEqualObjects([[NSString alloc] initWithData:output encoding:NSUTF8StringEncoding], @"b\n",
                           @"%@", [[NSString alloc] initWithData:errors encoding:NSUTF8StringEncoding]);
 }
-// Codex trust survives the container move a reinstall makes: old container
-// paths point at the current one, duplicates merge (TOML rejects them), the
-// current container's own decision wins, other tables stay.
+// Codex trust survives the container move a reinstall makes: container
+// paths from any install become virtual (/Documents/..., /home/berrry),
+// duplicates merge (TOML rejects them), a virtual entry wins, then the current
+// container's own decision, and other tables stay.
 - (void)testCodexTrustFollowsTheAppContainer {
     NSString *now = @"8EE40AC6-A8CD-4002-BFBD-0FEB368AFB7F";
     NSString *toml = @"[tui]\nx = 1\n\n"
         "[projects.\"/private/var/mobile/Containers/Data/Application/2E699652-3A37-458E-9A0E-E8B82DCA25C5/Documents/berry-os\"]\ntrust_level = \"untrusted\"\n\n"
         "[projects.\"/private/var/mobile/Containers/Data/Application/8EE40AC6-A8CD-4002-BFBD-0FEB368AFB7F/Documents/berry-os\"]\ntrust_level = \"trusted\"\n\n"
-        "[projects.\"/private/var/mobile/Containers/Data/Application/239C2187-5858-4782-8819-761ADEDC5DB7/Documents/other\"]\ntrust_level = \"trusted\"\n\n"
+        "[projects.\"/private/var/mobile/Containers/Data/Application/239C2187-5858-4782-8819-761ADEDC5DB7/Documents/other\"]\ntrust_level = \"untrusted\"\n\n"
+        "[projects.\"/Documents/other\"]\ntrust_level = \"trusted\"\n\n"
+        "[projects.\"/var/mobile/Containers/Data/Application/239C2187-5858-4782-8819-761ADEDC5DB7/Library/Application Support/home\"]\ntrust_level = \"trusted\"\n\n"
         "[projects.\"/tmp/elsewhere\"]\ntrust_level = \"trusted\"\n";
     NSString *want = @"[tui]\nx = 1\n\n"
-        "[projects.\"/private/var/mobile/Containers/Data/Application/8EE40AC6-A8CD-4002-BFBD-0FEB368AFB7F/Documents/berry-os\"]\ntrust_level = \"trusted\"\n\n"
-        "[projects.\"/private/var/mobile/Containers/Data/Application/8EE40AC6-A8CD-4002-BFBD-0FEB368AFB7F/Documents/other\"]\ntrust_level = \"trusted\"\n\n"
+        "[projects.\"/Documents/berry-os\"]\ntrust_level = \"trusted\"\n\n"
+        "[projects.\"/Documents/other\"]\ntrust_level = \"trusted\"\n\n"
+        "[projects.\"/home/berrry\"]\ntrust_level = \"trusted\"\n\n"
         "[projects.\"/tmp/elsewhere\"]\ntrust_level = \"trusted\"\n";
     XCTAssertEqualObjects(BerrryCodexRehomeProjects(toml, now), want);
     XCTAssertEqualObjects(BerrryCodexRehomeProjects(want, now), want);
+}
+// `codex resume <id>` survives it too: the thread index's rollout paths and
+// cwds become virtual; other paths and rows stay.
+- (void)testCodexThreadsFollowTheAppContainer {
+    NSString *old = @"/private/var/mobile/Containers/Data/Application/B43A200D-03B1-4931-9A6F-59A5D2D6E084";
+    NSString *path = [[self scratchDirectory] stringByAppendingPathComponent:@"state_5.sqlite"];
+    sqlite3 *db = NULL;
+    XCTAssertEqual(sqlite3_open(path.fileSystemRepresentation, &db), SQLITE_OK);
+    NSString *sql = [NSString stringWithFormat:@"CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT);"
+        "INSERT INTO threads VALUES ('a', '%@/Library/Application Support/home/.codex/sessions/r-a.jsonl', '%@/Documents/berry-os');"
+        "INSERT INTO threads VALUES ('b', '/tmp/r-b.jsonl', '/tmp');", old, old];
+    XCTAssertEqual(sqlite3_exec(db, sql.UTF8String, NULL, NULL, NULL), SQLITE_OK);
+    sqlite3_close(db);
+    XCTAssertEqual(BerrryCodexRehomeThreads(path), 1);
+    XCTAssertEqual(BerrryCodexRehomeThreads(path), 0);
+    sqlite3_open(path.fileSystemRepresentation, &db);
+    sqlite3_stmt *rows = NULL;
+    sqlite3_prepare_v2(db, "SELECT rollout_path || '|' || cwd FROM threads ORDER BY id", -1, &rows, NULL);
+    NSMutableArray *got = [NSMutableArray array];
+    while (sqlite3_step(rows) == SQLITE_ROW) [got addObject:@((const char *)sqlite3_column_text(rows, 0))];
+    sqlite3_finalize(rows);
+    sqlite3_close(db);
+    XCTAssertEqualObjects(got, (@[@"/home/berrry/.codex/sessions/r-a.jsonl|/Documents/berry-os", @"/tmp/r-b.jsonl|/tmp"]));
+    XCTAssertEqual(BerrryCodexRehomeThreads([path stringByAppendingString:@".missing"]), 0);
 }
 // Codex sends multi-line scripts: a newline separates commands like `;`,
 // blank lines are nothing, and a line ending in && continues.
@@ -1530,7 +1563,7 @@ static NSString *canonicalPath(NSString *path) {
         NSString *expected = [NSString stringWithFormat:@"answer%d mark%d\n", i, i];
         XCTAssertEqualObjects([[NSString alloc] initWithData:output encoding:NSUTF8StringEncoding], expected);
         XCTAssertEqual(blocker.exitStatus, 0);
-        XCTAssertEqualObjects(blocker.workingDirectory.stringByResolvingSymlinksInPath, directories[i].stringByResolvingSymlinksInPath);
+        XCTAssertEqualObjects(canonicalPath(blocker.workingDirectory), canonicalPath(directories[i]));
         XCTAssertEqualObjects(blocker.environment[@"MARK"], ([NSString stringWithFormat:@"mark%d", i]));
     }
     [NSFileManager.defaultManager removeItemAtPath:base error:nil];
@@ -1648,5 +1681,54 @@ static NSString *canonicalPath(NSString *path) {
     XCTAssertNil(unset.environment[@"OLD"]);
     XCTAssertNil(unset.environment[@"NEW"]);
 }
+// Commands live in the virtual namespace (VirtualPaths.h): what they see and
+// print is /home/berrry, /tmp, /Documents..., never this install's container.
+- (void)testCommandsSeeVirtualPaths {
+    XCTAssertTrue(BerrryVirtualPathsActive());
+    NSString *directory = [self scratchDirectory];
+    NSString *virtual = BerrryVirtualPath(directory);
+    XCTAssertTrue([virtual hasPrefix:@"/tmp/"], @"%@", virtual);
+    XCTAssertEqualObjects(BerrryRealPath(virtual).stringByStandardizingPath, directory.stringByStandardizingPath);
+    NSArray *r = [self runShellScript:@"pwd\nprintenv TMPDIR\ntouch a\nls\ncd ..\npwd\n" in:directory];
+    XCTAssertEqualObjects(r[0], @0, @"%@", r[2]);
+    NSString *want = [NSString stringWithFormat:@"%@\n/tmp/\na\n/tmp\n", virtual];
+    XCTAssertEqualObjects(r[1], want, @"%@", r[2]);
+    XCTAssertTrue([NSFileManager.defaultManager fileExistsAtPath:[directory stringByAppendingPathComponent:@"a"]]);
+    NSString *container = NSHomeDirectory().lastPathComponent;
+    XCTAssertFalse([r[1] containsString:container]);
+    // A job's directory comes back virtual after a cd.
+    NSError *error;
+    BerrryCommandJob *job = BerrryStartShellScript(@"cd /home/berrry", directory, @{}, 80, 24, &error);
+    XCTAssertNotNil(job, @"%@", error); if (!job) return;
+    [job finishInput];
+    [self pumpUntil:^BOOL { [job readOutput]; [job readError]; return job.finished; } timeout:10];
+    XCTAssertEqualObjects(job.workingDirectory, @"/home/berrry");
+}
+#if BERRRY_CLAUDE_HOST
+// Claude Code's per-cwd sessions and trust move to the virtual names; a
+// project directory already there keeps its files and gains the old ones.
+- (void)testClaudeProjectsFollowTheAppContainer {
+    NSString *home = [self scratchDirectory];
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *projects = [home stringByAppendingPathComponent:@".claude/projects"];
+    NSString *old = @"-private-var-mobile-Containers-Data-Application-B43A200D-03B1-4931-9A6F-59A5D2D6E084";
+    for (NSString *dir in @[[old stringByAppendingString:@"-Documents-berry-os"],
+                            [old stringByAppendingString:@"-Library-Application-Support-home"],
+                            @"-Documents-berry-os", @"-tmp-x"])
+        [files createDirectoryAtPath:[projects stringByAppendingPathComponent:dir] withIntermediateDirectories:YES attributes:nil error:nil];
+    [@"old" writeToFile:[projects stringByAppendingPathComponent:[old stringByAppendingString:@"-Documents-berry-os/s1.jsonl"]] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"new" writeToFile:[projects stringByAppendingPathComponent:@"-Documents-berry-os/s2.jsonl"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSString *json = @"{\"projects\": {\"/private/var/mobile/Containers/Data/Application/B43A200D-03B1-4931-9A6F-59A5D2D6E084/Documents/berry-os\": {\"hasTrustDialogAccepted\": true}}}";
+    [json writeToFile:[home stringByAppendingPathComponent:@".claude.json"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    XCTAssertEqual(BerrryClaudeRehomeProjects(home), 2);
+    XCTAssertEqual(BerrryClaudeRehomeProjects(home), 0);
+    NSArray *got = [[files contentsOfDirectoryAtPath:projects error:nil] sortedArrayUsingSelector:@selector(compare:)];
+    XCTAssertEqualObjects(got, (@[@"-Documents-berry-os", @"-home-berrry", @"-tmp-x"]));
+    NSArray *sessions = [[files contentsOfDirectoryAtPath:[projects stringByAppendingPathComponent:@"-Documents-berry-os"] error:nil] sortedArrayUsingSelector:@selector(compare:)];
+    XCTAssertEqualObjects(sessions, (@[@"s1.jsonl", @"s2.jsonl"]));
+    NSString *config = [NSString stringWithContentsOfFile:[home stringByAppendingPathComponent:@".claude.json"] encoding:NSUTF8StringEncoding error:nil];
+    XCTAssertTrue([config containsString:@"\"/Documents/berry-os\""], @"%@", config);
+}
+#endif
 @end
 

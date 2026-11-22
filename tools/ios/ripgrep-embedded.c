@@ -11,9 +11,15 @@
 // the job; the app and other libraries keep libSystem's. Runs are serialized
 // (the Rust std stdout buffer and ripgrep's flags are process-wide), so one
 // global context is enough, and ripgrep's worker threads see it too.
+//
+// Paths are virtual in and out (/home/berrry, /tmp, ...): the rest of libc's
+// path functions come from tools/ios/vfs/berrry_vfs_libc.c, linked into the
+// same dylib; open/openat/opendir/fcntl are defined here, so they map through
+// its helpers. The job's cwd is virtual too.
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -25,6 +31,8 @@
 #include <sys/uio.h>
 #include <dirent.h>
 #include <unistd.h>
+
+#include "berrry_vfs_libc.h"
 
 extern int pthread_fchdir_np(int fd); // Darwin SPI, as in app/ios/ThreadDirectory.h
 
@@ -137,7 +145,10 @@ HIDDEN int close(int fd) {
 // whether to search stdin; the copy must be the job's stream.
 HIDDEN int fcntl(int fd, int command, ...) {
     va_list list; va_start(list, command); intptr_t argument = va_arg(list, intptr_t); va_end(list);
-    return REAL(fcntl)(mapped(fd), command, argument);
+    int result = REAL(fcntl)(mapped(fd), command, argument);
+    if (result != -1 && (command == F_GETPATH || command == F_GETPATH_NOFIRMLINK))
+        berrry_vfs_out((char *)argument, PATH_MAX); // a MAXPATHLEN buffer by contract
+    return result;
 }
 HIDDEN off_t lseek(int fd, off_t offset, int whence) {
     return REAL(lseek)(mapped(fd), offset, whence);
@@ -153,16 +164,22 @@ HIDDEN int open(const char *path, int flags, ...) {
     int mode = 0;
     if (flags & O_CREAT) { va_list list; va_start(list, flags); mode = va_arg(list, int); va_end(list); }
     if (isCancelled()) { errno = ECANCELED; return -1; }
+    char buffer[PATH_MAX];
+    if (!(path = berrry_vfs_in(path, buffer))) return -1;
     return REAL(open)(path, flags, mode);
 }
 HIDDEN int openat(int directory, const char *path, int flags, ...) {
     int mode = 0;
     if (flags & O_CREAT) { va_list list; va_start(list, flags); mode = va_arg(list, int); va_end(list); }
     if (isCancelled()) { errno = ECANCELED; return -1; }
+    char buffer[PATH_MAX];
+    if (!(path = berrry_vfs_in(path, buffer))) return -1;
     return REAL(openat)(directory, path, flags, mode);
 }
 HIDDEN DIR *opendir(const char *path) {
     if (isCancelled()) { errno = ECANCELED; return NULL; }
+    char buffer[PATH_MAX];
+    if (!(path = berrry_vfs_in(path, buffer))) return NULL;
     return REAL(opendir)(path);
 }
 
@@ -201,7 +218,9 @@ int berrry_rg_run(int argc, const char *const *argv, const BerrryRgJob *job) {
     if (argc < 1 || !argv || !job || !job->cwd) return 2;
     pthread_once(&realOnce, loadReal);
     pthread_mutex_lock(&runLock);
-    int directory = REAL(open)(job->cwd, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+    char cwd[PATH_MAX];
+    const char *cwdPath = berrry_vfs_in(job->cwd, cwd); // virtual from the host
+    int directory = cwdPath ? REAL(open)(cwdPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0) : -1;
     if (directory < 0) { pthread_mutex_unlock(&runLock); return 126; }
     fds[0] = job->input; fds[1] = job->output; fds[2] = job->error;
     terminal = job->terminal; environment = job->envp; cwdFD = directory;

@@ -34,8 +34,12 @@ NSString *BerrryCodexExecProbe(NSArray<NSString *> *arguments, NSString *directo
 // `sh -c SCRIPT` for agents: SCRIPT runs like a typed terminal line, plus
 // `;`/`&&`/`||` lists and redirections for native commands (Codex's shell
 // tool, Claude Code's Bash tool).
-// Rewrites config.toml [projects."..."] paths from older app containers to
-// `container` (a UUID), merging duplicates. Exposed for tests.
+// Codex state written before virtual paths (VirtualPaths.h) names container
+// paths, from this install or older ones: these rewrite them in virtual form.
+// config.toml [projects."..."] headers merge when they meet (TOML rejects
+// duplicates), keeping a virtual entry, else `container`'s (the current
+// container UUID), else the first. Exposed for tests.
 NSString *BerrryCodexRehomeProjects(NSString *toml, NSString *container);
+int BerrryCodexRehomeThreads(NSString *database);
 BerrryCommandJob *BerrryStartShellScript(NSString *script, NSString *directory,
     NSDictionary<NSString *, NSString *> *environment, int columns, int rows, NSError **error);

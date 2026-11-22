@@ -3,6 +3,7 @@
 #import "CommandFx.h"
 #import "CommandMixed.h"
 #import "CommandIO.h"
+#import "VirtualPaths.h"
 #include <unistd.h>
 #import <ios_system/ios_system.h>
 #include "quickjs.h"
@@ -145,7 +146,7 @@ static int runManagedChild(int count, int *counts, const char ***stages,
     NSString *directory = cwd ? [NSString stringWithUTF8String:cwd] : managedJS->job.workingDirectory;
     if (!directory.isAbsolutePath) directory = [managedJS->job.workingDirectory stringByAppendingPathComponent:directory];
     BOOL isDirectory = NO;
-    if (![NSFileManager.defaultManager fileExistsAtPath:directory isDirectory:&isDirectory] || !isDirectory) {
+    if (![NSFileManager.defaultManager fileExistsAtPath:BerrryRealPath(directory) isDirectory:&isDirectory] || !isDirectory) {
         fprintf(errors, "exec: cannot enter directory %s\n", directory.UTF8String); return 2;
     }
     NSMutableDictionary *environment = envp ? [NSMutableDictionary dictionary] : [commandEnvironment() mutableCopy];
@@ -492,7 +493,7 @@ static char *normalizeCommandModule(JSContext *ctx, const char *base, const char
 }
 static JSModuleDef *loadCommandModule(JSContext *ctx, const char *name, void *opaque) {
     if (commandCancelled()) { JS_ThrowInternalError(ctx, "command cancelled"); return NULL; }
-    NSData *source = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:name]];
+    NSData *source = [NSData dataWithContentsOfFile:BerrryRealPath([NSString stringWithUTF8String:name])];
     if (!source) { JS_ThrowReferenceError(ctx, "cannot read module: %s", name); return NULL; }
     if (source.length > 16 * 1024 * 1024) { JS_ThrowRangeError(ctx, "module exceeds 16 MiB"); return NULL; }
     NSMutableData *terminated = [source mutableCopy]; [terminated appendBytes:"" length:1];
@@ -518,8 +519,8 @@ static int checkSources(int argc, char **argv) {
     int failed = 0;
     for (int i = 2; i < argc; i++) {
         NSString *filename = [NSString stringWithUTF8String:argv[i]];
-        if (!filename.isAbsolutePath) filename = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:filename];
-        NSString *text = [NSString stringWithContentsOfFile:filename.stringByStandardizingPath encoding:NSUTF8StringEncoding error:NULL];
+        if (!filename.isAbsolutePath) filename = [BerrryVirtualPath(NSFileManager.defaultManager.currentDirectoryPath) stringByAppendingPathComponent:filename];
+        NSString *text = [NSString stringWithContentsOfFile:BerrryRealPath(filename.stringByStandardizingPath) encoding:NSUTF8StringEncoding error:NULL];
         if (!text) { fprintf(commandErrors(), "js: cannot read %s\n", argv[i]); failed = 1; continue; }
         BOOL module = [filename.pathExtension isEqual:@"mjs"];
         NSString *source = module ? text : [NSString stringWithFormat:@"(function(module, exports, require) {%@\n})", text];
@@ -556,11 +557,11 @@ int berrry_js_main(int argc, char **argv) {
             return 2;
         }
         NSString *filename = inlineSource ? @"<command>" : [NSString stringWithUTF8String:argv[sourceIndex]];
-        if (!inlineSource && !filename.isAbsolutePath) filename = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:filename];
+        if (!inlineSource && !filename.isAbsolutePath) filename = [BerrryVirtualPath(NSFileManager.defaultManager.currentDirectoryPath) stringByAppendingPathComponent:filename];
         if (!inlineSource) filename = filename.stringByStandardizingPath;
         BOOL module = explicitModule || (!inlineSource && [filename.pathExtension isEqual:@"mjs"]);
         NSData *source = inlineSource ? [[NSString stringWithUTF8String:argv[2]] dataUsingEncoding:NSUTF8StringEncoding]
-            : [NSData dataWithContentsOfFile:filename];
+            : [NSData dataWithContentsOfFile:BerrryRealPath(filename)];
         if (!source) { fprintf(commandErrors(), "js: cannot read %s\n", argv[sourceIndex]); return 1; }
         // QuickJS requires one trailing NUL even with an explicit source length.
         NSMutableData *terminated = [source mutableCopy];

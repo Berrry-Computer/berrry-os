@@ -35,6 +35,7 @@ if [[ "$(cat "$PROBE_SOURCE/.berrry-inputs" 2>/dev/null)" != "$INPUTS" ]]; then
   git apply "$ROOT/tools/ios/patches/fx-ios-terminal-permissions.patch"
   git apply "$ROOT/tools/ios/patches/fx-ios-interactive-terminal.patch"
   git apply "$ROOT/tools/ios/patches/fx-ios-sandbox-search-open.patch"
+  git apply "$ROOT/tools/ios/patches/fx-ios-virtual-paths.patch"
   cp "$ROOT/tools/ios/fx/embedded_process.zig" src/core/shared/embedded_process.zig
   "$FX_ZIG" fmt --check src/core/upgrade/auto_upgrade.zig src/core/upgrade/upgrade_runtime.zig
   "$FX_ZIG" fmt --check build.zig src/main.zig src/core/shared/io.zig src/core/shared/embedded_process.zig src/core/permissions/direct_command.zig src/core/shell_command/command_effect.zig src/core/cli/cli_ask.zig \
@@ -45,8 +46,17 @@ if [[ "$(cat "$PROBE_SOURCE/.berrry-inputs" 2>/dev/null)" != "$INPUTS" ]]; then
   printf '%s\n' "$INPUTS" > "$PROBE_SOURCE/.berrry-inputs"
 fi
 cd "$PROBE_SOURCE"
+# Virtual paths (tools/ios/vfs): the libc stand-ins go into the fx-embedded
+# image as one object, so Fx's own calls bind to them instead of libSystem's.
+# Outside an iOS app container they pass every path through (the Mac probe).
+VFS_OBJECT="$PROBE_SOURCE/berrry_vfs_libc.o"
+vfs_object() {
+  "$@" -std=c11 -O2 -Wall -Wextra -I "$ROOT/tools/ios/vfs" \
+    -c "$ROOT/tools/ios/vfs/berrry_vfs_libc.c" -o "$VFS_OBJECT"
+}
 if [[ "${1:-}" == embedded-host ]]; then
-  "$FX_ZIG" build fx-embedded -Doptimize=ReleaseSmall
+  vfs_object clang
+  "$FX_ZIG" build fx-embedded -Doptimize=ReleaseSmall -Dberrry-vfs-object="$VFS_OBJECT"
   clang -Wall -Wextra -Werror "$ROOT/tools/ios/probe-fx-embedded.c" \
     -o "$ROOT/build/probe-fx-embedded"
   "$ROOT/build/probe-fx-embedded" "$PROBE_SOURCE/zig-out/lib/libfx-embedded.dylib"
@@ -58,21 +68,24 @@ FX_SDK=iphoneos
 FX_TARGET=aarch64-ios.16.0
 FX_STEPS=(install)
 FX_EXTERNAL_LINK=0
+FX_CLANG_TARGET=arm64-apple-ios16.0
 if [[ "${1:-}" == embedded-ios ]]; then
   # Zig 0.17's Mach-O linker leaves every libSystem symbol undefined against
   # the iPhoneOS SDK (the simulator SDK links), so Apple's linker makes the dylib.
-  FX_STEPS=(fx-embedded -Dembedded-static=true)
+  FX_STEPS=(fx-embedded -Dembedded-static=true -Dberrry-vfs-object="$VFS_OBJECT")
   FX_EXTERNAL_LINK=1
 elif [[ "${1:-}" == embedded-simulator ]]; then
-  FX_STEPS=(fx-embedded)
+  FX_STEPS=(fx-embedded -Dberrry-vfs-object="$VFS_OBJECT")
   FX_SDK=iphonesimulator
   FX_TARGET=aarch64-ios.16.0-simulator
+  FX_CLANG_TARGET=arm64-apple-ios16.0-simulator
 elif [[ $# != 0 ]]; then
   echo 'Usage: probe-fx-native.sh [embedded-host|embedded-ios|embedded-simulator]' >&2
   exit 2
 fi
 FX_ZIG_LIB="$PROBE_SOURCE/zig-lib"
 IOS_SDK="$(xcrun --sdk "$FX_SDK" --show-sdk-path)"
+if [[ "${1:-}" == embedded-* ]]; then vfs_object xcrun --sdk "$FX_SDK" clang -target "$FX_CLANG_TARGET" -isysroot "$IOS_SDK"; fi
 # Zig 0.17 dropped `zig build --zig-lib-dir`; the environment variable remains.
 ZIG_LIB_DIR="$FX_ZIG_LIB" "$FX_ZIG" build "${FX_STEPS[@]}" -Dtarget="$FX_TARGET" -Doptimize=ReleaseSmall \
   --sysroot "$IOS_SDK" --search-prefix /usr \
@@ -80,6 +93,6 @@ ZIG_LIB_DIR="$FX_ZIG_LIB" "$FX_ZIG" build "${FX_STEPS[@]}" -Dtarget="$FX_TARGET"
 if [[ "$FX_EXTERNAL_LINK" == 1 ]]; then
   FX_LIB="$ROOT/build/ios-fx-native-probe/lib"
   xcrun --sdk "$FX_SDK" clang -target arm64-apple-ios16.0 -isysroot "$IOS_SDK" -dynamiclib \
-    -Wl,-all_load "$FX_LIB/libfx-embedded.a" -o "$FX_LIB/libfx-embedded.dylib" \
+    -Wl,-all_load "$FX_LIB/libfx-embedded.a" "$VFS_OBJECT" -o "$FX_LIB/libfx-embedded.dylib" \
     -install_name @rpath/FxEmbedded.framework/FxEmbedded -Wl,-headerpad_max_install_names
 fi

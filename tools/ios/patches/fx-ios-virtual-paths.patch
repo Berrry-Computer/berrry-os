@@ -1,0 +1,219 @@
+diff --git a/build.zig b/build.zig
+index 463bf93..0924ad0 100644
+--- a/build.zig
++++ b/build.zig
+@@ -51,6 +51,11 @@ pub fn build(b: *std.Build) void {
+     // Whether this is a libfx artifact, which leaves out what only the fx
+     // binary uses, such as its E2E test controls.
+     build_options.addOption(bool, "libfx", false);
++    // Berrry's iOS libc stand-ins for virtual paths (tools/ios/vfs), compiled
++    // by the caller into an object for the fx-embedded image. With it, the
++    // workspace walk maps an absolute path to the real tree first.
++    const berrry_vfs_object = b.option([]const u8, "berrry-vfs-object", "Object with Berrry's virtual-path libc stand-ins for fx-embedded");
++    build_options.addOption(bool, "berrry_vfs", berrry_vfs_object != null);
+ 
+     const exe = b.addExecutable(.{
+         .name = "fx",
+@@ -81,8 +86,12 @@ pub fn build(b: *std.Build) void {
+         .root_module = exe.root_module,
+     });
+     if (embedded_static) {
++        // The external link adds the berrry-vfs object itself.
+         embedded.bundle_compiler_rt = true;
+     } else {
++        // Shared with the fx executable's module, which no fx-embedded build
++        // links: the option is only passed for fx-embedded.
++        if (berrry_vfs_object) |object| embedded.root_module.addObjectFile(.{ .cwd_relative = object });
+         embedded.install_name = "@rpath/FxEmbedded.framework/FxEmbedded";
+         // Leave room after the load commands: Xcode adds LC_CODE_SIGNATURE when
+         // it signs the embedded framework, which would otherwise overwrite __text.
+diff --git a/src/core/workspace/pathing.zig b/src/core/workspace/pathing.zig
+index e78f48c..60b675c 100644
+--- a/src/core/workspace/pathing.zig
++++ b/src/core/workspace/pathing.zig
+@@ -4,6 +4,7 @@ const builtin_mod = @import("builtin");
+ const file_mutation_contract = @import("../tooling/file_mutation_contract.zig");
+ const io_mod = @import("../shared/io.zig");
+ const types = @import("../shared/types.zig");
++const build_options = @import("build_options");
+ 
+ const PathScope = enum {
+     workspace_only,
+@@ -485,6 +486,11 @@ const BoundedTraversalStep = union(enum) {
+     },
+ };
+ 
++// Berrry's iOS tools see virtual paths (/home/berrry, /Documents, ...; see
++// tools/ios/vfs) that the image's libc stand-ins map call by call. The walk
++// below opens one component at a time from "/", where no virtual root
++// exists, so it runs on the real path, and what it reports goes back to the
++// virtual form the rest of fx (and the workspace root) uses.
+ fn traverseBoundedAbsoluteFileTarget(
+     workspace_root: []const u8,
+     pending_scratch: []u8,
+@@ -493,6 +499,113 @@ fn traverseBoundedAbsoluteFileTarget(
+     path_scratch: []u8,
+     component_scratch: []BoundedFileTargetComponent,
+     symbolic_link_expansions: *usize,
++) FileTargetResolveError!BoundedTraversalStep {
++    if (comptime !berrry_vfs.enabled) {
++        return traverseBoundedRealFileTarget(workspace_root, pending_scratch, pending_path_len, mode, path_scratch, component_scratch, symbolic_link_expansions);
++    }
++    if (pending_path_len == 0 or pending_path_len > pending_scratch.len) return error.InvalidPath;
++    var workspace_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
++    const real_workspace_root = berrry_vfs.toReal(workspace_root, &workspace_buffer);
++    // In place: a symlink restart moves the rest of the pending path by the
++    // offset the walk reached in it.
++    var pending_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
++    var real_path_len = pending_path_len;
++    const real_pending = berrry_vfs.toReal(pending_scratch[0..pending_path_len], &pending_buffer);
++    if (real_pending.ptr != pending_scratch.ptr) {
++        if (real_pending.len > pending_scratch.len) return error.InvalidPath;
++        @memcpy(pending_scratch[0..real_pending.len], real_pending);
++        real_path_len = real_pending.len;
++    }
++    const step = try traverseBoundedRealFileTarget(real_workspace_root, pending_scratch, real_path_len, mode, path_scratch, component_scratch, symbolic_link_expansions);
++    return switch (step) {
++        .restart_path_len => |len| .{ .restart_path_len = berrry_vfs.toVirtualInPlace(path_scratch, len, null, &.{}) },
++        .complete => |complete| complete: {
++            var anchor_path_end = complete.anchor_path_end;
++            const len = berrry_vfs.toVirtualInPlace(path_scratch, complete.path_len, &anchor_path_end, component_scratch[0..complete.component_count]);
++            break :complete .{ .complete = .{
++                .path_len = len,
++                .anchor_path_end = anchor_path_end,
++                .component_count = complete.component_count,
++            } };
++        },
++    };
++}
++
++const berrry_vfs = struct {
++    const enabled = builtin_mod.os.tag.isDarwin() and @hasDecl(build_options, "berrry_vfs") and build_options.berrry_vfs;
++    const max = std.Io.Dir.max_path_bytes;
++
++    // berrry_vfs.h: `path` itself when unchanged, `buf` when rewritten, NULL
++    // when the result does not fit.
++    extern fn berrry_vfs_to_real(path: [*:0]const u8, buf: [*]u8, size: usize) ?[*:0]const u8;
++    extern fn berrry_vfs_to_virtual(path: [*:0]const u8, buf: [*]u8, size: usize) ?[*:0]const u8;
++
++    /// `path` mapped into `buf`, or `path` itself when nothing maps.
++    fn toReal(path: []const u8, buf: *[max]u8) []const u8 {
++        return map(berrry_vfs_to_real, path, buf);
++    }
++
++    fn toVirtual(path: []const u8, buf: *[max]u8) []const u8 {
++        return map(berrry_vfs_to_virtual, path, buf);
++    }
++
++    fn map(comptime f: anytype, path: []const u8, buf: *[max]u8) []const u8 {
++        var z: [max + 1]u8 = undefined;
++        if (path.len == 0 or path.len > max) return path;
++        @memcpy(z[0..path.len], path);
++        z[path.len] = 0;
++        const input: [*:0]const u8 = z[0..path.len :0].ptr;
++        const mapped = f(input, buf, buf.len) orelse return path;
++        if (mapped == input) return path;
++        return std.mem.span(mapped);
++    }
++
++    /// Rewrites the walked real path in `path[0..len]` to its virtual form and
++    /// moves the anchor and component offsets with it; returns the new length.
++    /// When an offset falls inside the part that maps (the walk stopped above
++    /// a virtual root, e.g. creating the container's own dirs), everything
++    /// stays real: correct, only not virtual.
++    fn toVirtualInPlace(path: []u8, len: usize, anchor: ?*usize, components: []BoundedFileTargetComponent) usize {
++        var buf: [max]u8 = undefined;
++        const virtual = toVirtual(path[0..len], &buf);
++        if (virtual.ptr == path.ptr or virtual.len > path.len) return len;
++        const delta = @as(isize, @intCast(virtual.len)) - @as(isize, @intCast(len));
++        if (anchor) |end| if (!shifts(path[0..len], end.*, virtual, delta)) return len;
++        for (components) |component| {
++            if (!shifts(path[0..len], component.end, virtual, delta)) return len;
++            const start = @as(isize, @intCast(component.start)) + delta;
++            if (start < 1) return len;
++            const name = path[component.start..component.end];
++            if (!std.mem.eql(u8, virtual[@intCast(start)..][0..name.len], name)) return len;
++        }
++        if (anchor) |end| end.* = @intCast(@as(isize, @intCast(end.*)) + delta);
++        for (components) |*component| {
++            component.start = @intCast(@as(isize, @intCast(component.start)) + delta);
++            component.end = @intCast(@as(isize, @intCast(component.end)) + delta);
++        }
++        @memcpy(path[0..virtual.len], virtual);
++        return virtual.len;
++    }
++
++    // Whether `real[0..end]` maps to `virtual[0..end + delta]`.
++    fn shifts(real: []const u8, end: usize, virtual: []const u8, delta: isize) bool {
++        const shifted = @as(isize, @intCast(end)) + delta;
++        if (end > real.len or shifted < 1 or shifted > @as(isize, @intCast(virtual.len))) return false;
++        if (end == real.len) return @as(usize, @intCast(shifted)) == virtual.len;
++        var buf: [max]u8 = undefined;
++        const prefix = toVirtual(real[0..end], &buf);
++        return prefix.len == @as(usize, @intCast(shifted)) and std.mem.eql(u8, prefix, virtual[0..prefix.len]);
++    }
++};
++
++fn traverseBoundedRealFileTarget(
++    workspace_root: []const u8,
++    pending_scratch: []u8,
++    pending_path_len: usize,
++    mode: types.ResolveMode,
++    path_scratch: []u8,
++    component_scratch: []BoundedFileTargetComponent,
++    symbolic_link_expansions: *usize,
+ ) FileTargetResolveError!BoundedTraversalStep {
+     if (pending_path_len == 0 or pending_path_len > pending_scratch.len or path_scratch.len == 0) {
+         return error.InvalidPath;
+@@ -1253,6 +1366,51 @@ test "bounded resolver anchors existing workspace target at workspace root" {
+     try std.testing.expectEqualStrings("file.txt", resolved.canonical_target_path[resolved.relative_components[1].start..resolved.relative_components[1].end]);
+ }
+ 
++test "bounded resolver walks virtual paths on the real tree and reports them virtually" {
++    if (comptime !berrry_vfs.enabled) return error.SkipZigTest;
++    const vfs = struct {
++        extern fn berrry_vfs_init(container: ?[*:0]const u8, bundle: ?[*:0]const u8) void;
++    };
++    const alloc = std.testing.allocator;
++    var tmp = std.testing.tmpDir(.{});
++    defer tmp.cleanup();
++    try tmp.dir.createDirPath(io_mod.getIo(), "Documents/ws/src");
++    try tmp.dir.createDirPath(io_mod.getIo(), "Library/Application Support/home");
++    try writeTestFile(tmp.dir, "Documents/ws/src/file.txt", "inside");
++    const container = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
++    defer alloc.free(container);
++    const container_z = try alloc.dupeSentinel(u8, container, 0);
++    defer alloc.free(container_z);
++    vfs.berrry_vfs_init(container_z.ptr, null);
++    defer vfs.berrry_vfs_init(null, null);
++    // An absolute virtual target, as the libc stand-ins store it.
++    try tmp.dir.symLink(io_mod.getIo(), "/Documents/ws/src", "Documents/ws/link", .{ .is_directory = true });
++
++    var primary: [std.Io.Dir.max_path_bytes]u8 = undefined;
++    var secondary: [std.Io.Dir.max_path_bytes]u8 = undefined;
++    var components: [8]BoundedFileTargetComponent = undefined;
++    const workspace = "/Documents/ws";
++
++    const existing = try resolveFileMutationTargetBounded(workspace, "src/file.txt", .existing, &primary, &secondary, &components);
++    try std.testing.expectEqualStrings("/Documents/ws/src/file.txt", existing.canonical_target_path);
++    try std.testing.expectEqual(workspace.len, existing.anchor_path_end);
++    try std.testing.expect(!existing.anchor_is_external);
++    try std.testing.expectEqual(@as(usize, 2), existing.relative_components.len);
++    try std.testing.expectEqualStrings("src", existing.canonical_target_path[existing.relative_components[0].start..existing.relative_components[0].end]);
++    try std.testing.expectEqualStrings("file.txt", existing.canonical_target_path[existing.relative_components[1].start..existing.relative_components[1].end]);
++
++    const linked = try resolveFileMutationTargetBounded(workspace, "link/file.txt", .existing, &primary, &secondary, &components);
++    try std.testing.expectEqualStrings("/Documents/ws/src/file.txt", linked.canonical_target_path);
++    try std.testing.expect(!linked.anchor_is_external);
++
++    const created = try resolveFileMutationTargetBounded(workspace, "/home/berrry/new/deep.txt", .create, &primary, &secondary, &components);
++    try std.testing.expectEqualStrings("/home/berrry/new/deep.txt", created.canonical_target_path);
++    try std.testing.expectEqualStrings("/home/berrry", created.canonical_target_path[0..created.anchor_path_end]);
++    try std.testing.expect(created.anchor_is_external);
++    try std.testing.expectEqual(@as(usize, 2), created.relative_components.len);
++    try std.testing.expectEqualStrings("new", created.canonical_target_path[created.relative_components[0].start..created.relative_components[0].end]);
++}
++
+ test "bounded resolver anchors existing explicit external target at parent" {
+     const alloc = std.testing.allocator;
+     var arena_state = std.heap.ArenaAllocator.init(alloc);

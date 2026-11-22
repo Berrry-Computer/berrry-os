@@ -1,4 +1,5 @@
 #import "CommandMixed.h"
+#import "VirtualPaths.h"
 #import "CommandFx.h"
 #import "CommandJS.h"
 #include <poll.h>
@@ -481,7 +482,7 @@ static int runList(BerrryCommandJob *job, NSArray<NSDictionary *> *items, int in
             int flags = [kind isEqual:@"<"] ? O_RDONLY : O_WRONLY | O_CREAT | ([kind hasSuffix:@">>"] ? O_APPEND : O_TRUNC);
             // O_NONBLOCK: a FIFO without a peer must not block this thread
             // where Ctrl-C cannot reach it. Only files and devices are allowed.
-            int fd = open(path.fileSystemRepresentation, flags | O_CLOEXEC | O_NONBLOCK, 0666);
+            int fd = open(BerrryRealPath(path).fileSystemRepresentation, flags | O_CLOEXEC | O_NONBLOCK, 0666);
             if (fd < 0) { dprintf(errors, "%s: %s\n", name.UTF8String, strerror(errno)); failed = YES; break; }
             [opened addObject:@(fd)];
             struct stat info;

@@ -109,9 +109,20 @@ mkdir -p "$CMAKE_BUILD"
 # The exports go on the lg2 target alone (a deferred target_link_options from
 # a project include): in CMAKE_EXE_LINKER_FLAGS they break every configure
 # check (no lg2_main in the probe), so a fresh cache picks no HTTPS backend.
-cat > "$CMAKE_BUILD/lg2-exports.cmake" <<'CMAKE'
-cmake_language(DEFER DIRECTORY ${CMAKE_SOURCE_DIR} CALL target_link_options lg2 PRIVATE
-  -Wl,-exported_symbol,_lg2_main -Wl,-exported_symbol,_ssh_keygen_main)
+# The virtual-path libc shim (tools/ios/vfs) goes in as one object, linked
+# into lg2 alone: its hidden stand-ins capture lg2's, libssh2's and
+# libcrypto's libc path calls. chdir stays ios_system's (session-aware, maps
+# its argument), so the shim is built without one.
+VFS_OBJ="$CMAKE_BUILD/berrry_vfs_libc.o"
+if [[ "$SDK" == iphoneos ]]; then VFS_TARGET=arm64-apple-ios16.0; else VFS_TARGET=arm64-apple-ios16.0-simulator; fi
+xcrun --sdk "$SDK" clang -target "$VFS_TARGET" -std=gnu11 -O2 -g -Wall -Wextra -Werror \
+  -DBERRRY_VFS_NO_CHDIR -I "$ROOT/tools/ios/vfs" \
+  -c "$ROOT/tools/ios/vfs/berrry_vfs_libc.c" -o "$VFS_OBJ.new"
+if cmp -s "$VFS_OBJ.new" "$VFS_OBJ"; then rm -f "$VFS_OBJ.new"; else mv "$VFS_OBJ.new" "$VFS_OBJ"; fi
+cat > "$CMAKE_BUILD/lg2-exports.cmake" <<CMAKE
+cmake_language(DEFER DIRECTORY \${CMAKE_SOURCE_DIR} CALL target_link_options lg2 PRIVATE
+  -Wl,-exported_symbol,_lg2_main -Wl,-exported_symbol,_ssh_keygen_main "$VFS_OBJ")
+cmake_language(DEFER DIRECTORY \${CMAKE_SOURCE_DIR} CALL set_property TARGET lg2 APPEND PROPERTY LINK_DEPENDS "$VFS_OBJ")
 CMAKE
 # pkg-config is pointed at an empty directory so a host libssh2 (Homebrew)
 # can't be picked up; FindLibSSH2 then gets the static build's exact paths.
