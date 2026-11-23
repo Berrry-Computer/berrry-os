@@ -469,3 +469,16 @@ module.exports.drawGround = drawGround;
 module.exports.drawBiomeTerrain = drawBiomeTerrain;
 module.exports.drawLandmark = drawLandmark;
 module.exports.drawBanner = drawBanner;
+
+// Torn map piece: a rolled scroll with a jagged torn edge.
+function drawScroll(ctx, cx, cy, s) {
+  var w = s * 0.7, h = s * 0.5, x = cx - w / 2, y = cy - h / 2;
+  var P = [x, y, x + w, y, x + w * 0.92, y + h * 0.25, x + w, y + h * 0.5, x + w * 0.9, y + h * 0.75, x + w, y + h, x, y + h];
+  shadowPoly(ctx, P, s);
+  ctx.setLineWidth(Math.max(2, Math.round(s / 30)));
+  ctx.drawLine(x + w * 0.15, y + h * 0.3, x + w * 0.5, y + h * 0.55); ctx.drawLine(x + w * 0.5, y + h * 0.55, x + w * 0.7, y + h * 0.35);
+  ctx.setLineWidth(1);
+  ctx.fillPolygon([x + w * 0.62, y + h * 0.6, x + w * 0.74, y + h * 0.72, x + w * 0.62, y + h * 0.84, x + w * 0.5, y + h * 0.72]);
+  ctx.setColor('#000000'); ctx.fillRect(x - s * 0.04, y - s * 0.04, s * 0.08, h + s * 0.08);
+}
+module.exports.drawScroll = drawScroll;
