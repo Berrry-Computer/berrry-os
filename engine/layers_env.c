@@ -820,6 +820,9 @@ LAYERS_FN(js_layers_paint) {
     JSValue draw = JS_GetPropertyStr(ctx, this_val, "_ctx");
     uint32_t saved_color = r->color;
     int saved_line = r->line_width, saved_size = r->font_size;
+    /* fn's ctx.setAntialias / setPaper stay its own, as a child's do: the
+     * next texture or the frame goes on with the caller's. */
+    int saved_aa = r->antialias, saved_paper = r->paper;
     TtfFont *saved_font = r->active_font;
     int saved_ox = r->draw_offset_x, saved_oy = r->draw_offset_y;
     RasterTarget t;
@@ -835,6 +838,7 @@ LAYERS_FN(js_layers_paint) {
     r->draw_offset_x = saved_ox; r->draw_offset_y = saved_oy;
     r->color = saved_color; r->line_width = saved_line;
     r->font_size = saved_size; r->active_font = saved_font;
+    r->antialias = saved_aa; r->paper = saved_paper;
     JS_FreeValue(ctx, draw);
     layers_lock();
     e = r->layers;   /* a reload inside fn can have replaced the engine */

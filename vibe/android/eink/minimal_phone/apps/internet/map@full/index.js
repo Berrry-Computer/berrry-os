@@ -14,34 +14,31 @@ var PAN_PX = 80;
 var _lastZoomFactor = 0;   // cached Math.pow(2, zoom) * TILE_SIZE
 var _lastZoom = -1;
 
-// VSYNC hosts draw the map into a layer texture (with a margin around the
-// view) and move or scale that texture with the finger; tiles are redrawn
-// once, when the gesture lands. The header and floating controls ride on a
-// transparent card above it. E-ink keeps the plain raster: one frame per
-// gesture, at release.
-var _mapTex = 0, _uiTex = 0, _hdrTex = 0, _hdrH = 0;
-var _mapRect = null;     // {top, h} of the map area, from the last render
+// With a layer engine the map is a retained tree (mapTree): a still view
+// group clipped to the map area, a body group inside it and the tiles canvas
+// hung under the body, then the floating controls as one canvas above. On
+// VSYNC the tiles canvas is drawn with a margin around the view and a drag or
+// pinch moves the body with ui.to (no JS render); the tiles are redrawn once,
+// when the gesture lands, and the body goes back to rest in that frame. INK
+// draws no margin and moves nothing while the finger is down: one frame per
+// gesture, at release. Without layers render() paints the plain raster.
+var MAP_VIEW = 'root/map/view';
+var MAP_BODY = 'root/map/body';
+var _mapRect = null;     // {top, h} of the map area, from the last frame
 var _gest = null;        // live drag {dx, dy} or pinch {k, f0x, f0y, fx, fy}
 var _holdUntil = 0;      // a pinch is settling onto its whole zoom
 var _lastMissing = 0;
 var _areaRev = 0;        // bumped while the raster map area is incomplete
-var _texView = '', _texReady = 0, _texZones = [], _reuseTex = false;  // what _mapTex shows
+var _tilesDeps = null;   // what the tiles canvas shows; kept while a gesture holds it
+var _bodyRest = null, _bodyOff = false;
 
-function mapLayered(env) {
-  var L = env.layers;
-  return !!(L && typeof L.paint === 'function' && typeof L.useTexture === 'function' &&
-            typeof L.card === 'function' && !isEmbedded(env) && layersAnimate(env));
+// The body follows the finger: VSYNC, full screen.
+function mapLive(env) {
+  return uiTreeMode(env) && !isEmbedded(env) && layersAnimate(env);
 }
 
 function mapMargin(env) {
   return Math.round(Math.min(env.w, env.h) / 4);
-}
-
-function paintTex(env, w, h, fn, prior) {
-  var id = env.layers.paint(w, h, fn, prior || 0);
-  // A new layer engine (reload) does not know the old id.
-  if (!id && prior) id = env.layers.paint(w, h, fn, 0);
-  return id;
 }
 
 // Where the map texture's center sits on screen for the live gesture.
@@ -51,9 +48,10 @@ function gestureCardCenter(env, g) {
   return { x: vx + g.dx, y: vy + g.dy, k: 1 };
 }
 
-function moveMapCard(env) {
-  var c = gestureCardCenter(env, _gest);
-  env.layers.to('map', { cx: c.x, cy: c.y, scale: c.k, duration: 0 });
+// Put the body's center at screen point c (view-local in ui.to).
+function moveBody(env, c, duration) {
+  _bodyOff = true;
+  ui.to(env, 'body', { cx: c.x, cy: c.y - _mapRect.top, scale: c.k, duration: duration });
 }
 
 function syncLatLon(s) {
@@ -69,7 +67,7 @@ function mapPinch(env, p, layered) {
   if (p.began || !_gest || !_gest.pinch) _gest = { pinch: true, f0x: p.x, f0y: p.y, k: 1, fx: p.x, fy: p.y };
   _gest.k = p.scale; _gest.fx = p.x; _gest.fy = p.y;
   if (!p.ended) {
-    if (layered) moveMapCard(env);
+    if (layered) moveBody(env, gestureCardCenter(env, _gest), 0);
     return false;
   }
   var g = _gest;
@@ -86,7 +84,7 @@ function mapPinch(env, p, layered) {
   s.zoom += n;
   syncLatLon(s);
   if (!layered) return true;
-  env.layers.to('map', { cx: c.x, cy: c.y, scale: g.k, duration: 150 });
+  moveBody(env, c, 150);
   _holdUntil = Date.now() + 160;
   env.timeout(170);
   return false;
@@ -369,14 +367,14 @@ function fitPins(env) {
 
 function handleMapInput(env, ev) {
   var s = env.state, inp = env.input || {};
-  var layered = mapLayered(env) && !!_mapRect;
+  var layered = mapLive(env) && !!_mapRect;
   if (ev && ev.kind === 'pinch' && ev.pinch) return mapPinch(env, ev.pinch, layered);
   var drag = inp.drag;
   if (ev && (ev.kind === 'drag' || ev.kind === 'dragend') && drag && !(_gest && _gest.pinch)) {
     var dx = (drag.x || 0) - (drag.startX || 0), dy = (drag.y || 0) - (drag.startY || 0);
     if (ev.kind === 'drag' && drag.active && !drag.ended) {
       _gest = { dx: dx, dy: dy };
-      if (layered) moveMapCard(env);
+      if (layered) moveBody(env, gestureCardCenter(env, _gest), 0);
       return false;
     }
     _gest = null;
@@ -532,163 +530,169 @@ module.exports = {
     });
   },
 
+  layout(env) {
+    return uiTreeMode(env) ? mapTree(env) : null;
+  },
+
   render(ctx, env) {
-    var W = env.w, H = env.h, s = env.state;
-
-    // Returning from that modal via "Show on map": recenter on the chosen venue.
-    if (env.cacheShared) {
-      var vgoto = env.cacheShared('_venueGoto');
-      if (vgoto && typeof vgoto.lat === 'number') {
-        s.lat = vgoto.lat; s.lon = vgoto.lon;
-        s.cx = lon2x(s.lon, s.zoom); s.cy = lat2y(s.lat, s.zoom);
-        env.cacheShared('_venueGoto', null);
-      }
-    }
-
+    var W = env.w, s = env.state;
     ctx.clear('#FFFFFF');
+    if (uiTreeMode(env)) return;
     ctx.setColor('#000000');
+    mapFrameStart(env);
 
-    // A search screen (app.mapsearch) we pushed may have returned a place to
-    // recenter on. Search/results are now their own nav-stack widgets, not an
-    // in-widget mode, so there's no modal-Back handshake to maintain here.
-    var goto_ = takeResult(env, 'mapGoto');
-    if (goto_ && typeof goto_.lat === 'number' && typeof goto_.lon === 'number') {
-      s.lat = goto_.lat; s.lon = goto_.lon;
-      s.cx = lon2x(s.lon, s.zoom);
-      s.cy = lat2y(s.lat, s.zoom);
-    }
-
-    ensurePins(env, false);
-    // Inside app.modal_host: drop its header too, the floating Back covers it.
-    if (isEmbedded(env) && env.cacheShared) {
-      var mh = env.cacheShared('_modalHdr');
-      if (!mh || !mh.chromeless) env.cacheShared('_modalHdr', { chromeless: true });
-    }
-
-    // Auto-center on first GPS fix (handles the init() race)
-    if (!s._gpsLocked && _gps.valid) {
-      centerOnLocation(s, _gps);
-      s._gpsLocked = true;
-    }
-
-    // Handle deferred locate-me (fix arrives a frame or two after request)
-    finishLocate(s);
-
-    var layered = mapLayered(env);
-    // Decoding is the slow part (100ms+ for a downtown tile on a phone). On a
-    // VSYNC host the finger moves the map through onInput, so a frame decodes
-    // for a few ms and the rest continues next frame; e-ink frames are rare
-    // and each one is a full refresh, so they decode more at once.
-    _frameTiles = { until: Date.now() + (layered ? 8 : 250), deferred: false, ready: 0 };
-    var hdrY = 0;
-    if (layered) {
-      // The header gets its own top card, painted first for its height: the
-      // map card's margin reaches up under it, and drawing it twice would
-      // register Back twice.
-      // Its opaque band needs the height the header itself reports, so the
-      // first frame (or a new inset) paints twice.
-      var paintHdr = function (c) {
-        c.setColor('#FFFFFF');
-        c.fillRect(0, 0, W, _hdrH);
-        hdrY = drawMapHeader(c, env, s);
-      };
-      _hdrTex = paintTex(env, W, H, paintHdr, _hdrTex);
-      if (hdrY !== _hdrH) { _hdrH = hdrY; _hdrTex = paintTex(env, W, H, paintHdr, _hdrTex); }
-    } else {
-      hdrY = drawMapHeader(ctx, env, s);
-    }
-    var L = mapLayout(ctx, env, hdrY);
+    // E-ink frames are rare and each one is a full refresh, so they decode
+    // more at once.
+    _frameTiles = { until: Date.now() + 250, deferred: false, ready: 0 };
+    var L = mapLayout(ctx, env, drawMapHeader(ctx, env, s));
     _mapRect = { top: L.mapTop, h: L.mapH };
     var tileStatus = maptiles.status(env);
-
-    if (!layered) {
-      var paintArea = function () {
-        ctx.clip(0, L.mapTop, W, L.mapH);
-        var zones = [];
-        _lastMissing = drawMapArea(ctx, env, s, W, L.mapH, L.mapTop, L.labelBottom, zones);
-        ctx.unclip();
-        for (var zi = 0; zi < zones.length; zi++) env.hitZone(zones[zi][0], zones[zi][1], zones[zi][2], zones[zi][3], zones[zi][4]);
-        // Still loading or decoding: the next frame must draw again.
-        if (_lastMissing || _frameTiles.deferred) _areaRev++;
-      };
-      // A full map frame is ~300ms of vector drawing. Keep its pixels (and pin
-      // zones) and replay them while the view is unchanged, so a press frame
-      // only repaints the button and its inversion lands while the finger is
-      // still down.
-      if (typeof env.layer === 'function') {
-        env.layer('mapview', { x: 0, y: L.mapTop, w: W, h: L.mapH },
-                  [s.zoom, s.cx, s.cy, W, L.mapTop, L.mapH, _pinsKey, _areaRev,
-                   _gps.valid ? [_gps.lat, _gps.lon] : 0, s.bookmarks.length], paintArea);
-      } else {
-        paintArea();
-      }
-      if (_frameTiles.deferred) env.timeout(50);
-      drawMapOverlays(ctx, env, s, L, _lastMissing, tileStatus);
-      return;
-    }
-
-    // Layered: the base raster is covered by the two cards below.
-    var m = mapMargin(env), texW = W + 2 * m, texH = L.mapH + 2 * m;
-    var vcx = W / 2, vcy = L.mapTop + L.mapH / 2;
-    if (_holdUntil && Date.now() >= _holdUntil) _holdUntil = 0;
-    env.layers.card('map', { w: texW, h: texH, cx: vcx, cy: vcy, radius: 0, z: 0,
-                             fill: '#ffffff', border: '#ffffff' });
-    var view = s.zoom + ',' + s.cx + ',' + s.cy + ',' + texW + ',' + texH;
-    if (!_gest && !_holdUntil && _mapTex && view === _texView) {
-      // A tile still decoding: unless one finished, the texture already
-      // shows everything there is, and repainting it costs more than a slice.
-      drawTiles(null, env, s, texW, texH, 0, 0, null);
-      if (_frameTiles.deferred && _frameTiles.ready === _texReady) _reuseTex = true;
-    }
-    if (_gest || _holdUntil || _reuseTex) {
-      // Mid-gesture (a timer frame), settling, or decoding: keep the texture.
-      if (_mapTex) env.layers.useTexture('map', _mapTex);
-      if (_reuseTex) {
-        env.layers.to('map', { cx: vcx, cy: vcy, scale: 1, duration: 0 });
-        for (var rz = 0; rz < _texZones.length; rz++) env.hitZone.apply(env, _texZones[rz]);
-      }
+    var paintArea = function () {
+      ctx.clip(0, L.mapTop, W, L.mapH);
+      var zones = [];
+      _lastMissing = drawMapArea(ctx, env, s, W, L.mapH, L.mapTop, L.labelBottom, zones);
+      ctx.unclip();
+      for (var zi = 0; zi < zones.length; zi++) env.hitZone(zones[zi][0], zones[zi][1], zones[zi][2], zones[zi][3], zones[zi][4]);
+      // Still loading or decoding: the next frame must draw again.
+      if (_lastMissing || _frameTiles.deferred) _areaRev++;
+    };
+    // A full map frame is ~300ms of vector drawing. Keep its pixels (and pin
+    // zones) and replay them while the view is unchanged, so a press frame
+    // only repaints the button and its inversion lands while the finger is
+    // still down.
+    if (typeof env.layer === 'function') {
+      env.layer('mapview', { x: 0, y: L.mapTop, w: W, h: L.mapH },
+                [s.zoom, s.cx, s.cy, W, L.mapTop, L.mapH, _pinsKey, _areaRev,
+                 _gps.valid ? [_gps.lat, _gps.lon] : 0, s.bookmarks.length], paintArea);
     } else {
-      var mapZones = [];
-      var texLabelBottom = L.labelBottom - (L.mapTop - m);
-      _mapTex = paintTex(env, texW, texH, function (c) {
-        c.setColor('#FFFFFF');
-        c.fillRect(0, 0, texW, texH);
-        _lastMissing = drawMapArea(c, env, s, texW, texH, 0, texLabelBottom, mapZones);
-      }, _mapTex);
-      _texView = view; _texReady = _frameTiles.ready;
-      if (_mapTex) env.layers.useTexture('map', _mapTex);
-      env.layers.to('map', { cx: vcx, cy: vcy, scale: 1, duration: 0 });
-      _texZones = [];
-      for (var mz = 0; mz < mapZones.length; mz++) {
-        var zz = mapZones[mz];
-        _texZones.push([zz[0] - m, zz[1] + L.mapTop - m, zz[2], zz[3], zz[4]]);
-        env.hitZone(zz[0] - m, zz[1] + L.mapTop - m, zz[2], zz[3], zz[4]);
-      }
+      paintArea();
     }
-    _reuseTex = false;
-    // The rest of a deferred decode, soon: input runs in between.
-    if (_frameTiles.deferred) env.timeout(16);
-    // Floating controls over the map, transparent elsewhere.
-    _uiTex = paintTex(env, W, H, function (c) {
-      drawMapOverlays(c, env, s, L, _lastMissing, tileStatus);
-    }, _uiTex);
-    env.layers.card('mapui', { w: W, h: H, cx: W / 2, cy: H / 2, radius: 0, z: 1,
-                               fill: '#ffffff', border: '#ffffff' });
-    if (_uiTex) env.layers.useTexture('mapui', _uiTex);
-    env.layers.card('maphdr', { w: W, h: H, cx: W / 2, cy: H / 2, radius: 0, z: 2,
-                                fill: '#ffffff', border: '#ffffff' });
-    if (_hdrTex) env.layers.useTexture('maphdr', _hdrTex);
+    if (_frameTiles.deferred) env.timeout(50);
+    drawMapOverlays(ctx, env, s, L, _lastMissing, tileStatus);
   },
 
   destroy(env) {
     env.cancelTimers();
-    if (env.layers && env.layers.discard) env.layers.discard('map');
-    _mapTex = _uiTex = _hdrTex = 0; _gest = null; _holdUntil = 0; _mapRect = null;
-    _texView = ''; _texZones = [];
+    _gest = null; _holdUntil = 0; _mapRect = null;
+    _tilesDeps = null; _bodyRest = null; _bodyOff = false;
     maptiles.trim();
     _pins = null; _pinsKey = null;
   }
 };
+
+// Per-frame bookkeeping before the map is laid out or painted: a place handed
+// back by venue detail or search, the pins file, the modal chrome, GPS.
+function mapFrameStart(env) {
+  var s = env.state;
+  // Returning from that modal via "Show on map": recenter on the chosen venue.
+  if (env.cacheShared) {
+    var vgoto = env.cacheShared('_venueGoto');
+    if (vgoto && typeof vgoto.lat === 'number') {
+      s.lat = vgoto.lat; s.lon = vgoto.lon;
+      s.cx = lon2x(s.lon, s.zoom); s.cy = lat2y(s.lat, s.zoom);
+      env.cacheShared('_venueGoto', null);
+    }
+  }
+
+  // A search screen (app.mapsearch) we pushed may have returned a place to
+  // recenter on. Search/results are now their own nav-stack widgets, not an
+  // in-widget mode, so there's no modal-Back handshake to maintain here.
+  var goto_ = takeResult(env, 'mapGoto');
+  if (goto_ && typeof goto_.lat === 'number' && typeof goto_.lon === 'number') {
+    s.lat = goto_.lat; s.lon = goto_.lon;
+    s.cx = lon2x(s.lon, s.zoom);
+    s.cy = lat2y(s.lat, s.zoom);
+  }
+
+  ensurePins(env, false);
+  // Inside app.modal_host: drop its header too, the floating Back covers it.
+  if (isEmbedded(env) && env.cacheShared) {
+    var mh = env.cacheShared('_modalHdr');
+    if (!mh || !mh.chromeless) env.cacheShared('_modalHdr', { chromeless: true });
+  }
+
+  // Auto-center on first GPS fix (handles the init() race)
+  if (!s._gpsLocked && _gps.valid) {
+    centerOnLocation(s, _gps);
+    s._gpsLocked = true;
+  }
+
+  // Handle deferred locate-me (fix arrives a frame or two after request)
+  finishLocate(s);
+}
+
+// The retained tree: view (still, clipped) > body (moved by a gesture) >
+// tiles, and the floating controls above.
+function mapTree(env) {
+  var W = env.w, s = env.state;
+  mapFrameStart(env);
+  var live = mapLive(env);
+  // Decoding is the slow part (100ms+ for a downtown tile on a phone). On a
+  // VSYNC host the finger moves the map through onInput, so a frame decodes
+  // for a few ms and the rest continues next frame; e-ink frames are rare
+  // and each one is a full refresh, so they decode more at once.
+  _frameTiles = { until: Date.now() + (live ? 8 : 250), deferred: false, ready: 0 };
+  var mc = env._ctx;
+  mc.save();
+  var L = mapLayout(mc, env, drawMapHeader(mc, env, s));
+  mc.restore();
+  _mapRect = { top: L.mapTop, h: L.mapH };
+  var tileStatus = maptiles.status(env);
+
+  var m = live ? mapMargin(env) : 0, texW = W + 2 * m, texH = L.mapH + 2 * m;
+  var texLabelBottom = L.labelBottom - (L.mapTop - m);
+  if (_holdUntil && Date.now() >= _holdUntil) _holdUntil = 0;
+  // A finger down or a pinch settling keeps the texture it started on. Else
+  // decode this frame's share first: the canvas repaints when the view moved
+  // or another tile became ready, and draws only what is ready now.
+  if (!(_gest || _holdUntil) || !_tilesDeps) {
+    _lastMissing = drawTiles(null, env, s, texW, texH, 0, 0, null);
+    _tilesDeps = [s.zoom, s.cx, s.cy, texW, texH, L.mapTop, texLabelBottom, _pinsKey,
+                  _frameTiles.ready, _lastMissing, _gps.valid ? [_gps.lat, _gps.lon] : 0,
+                  s.bookmarks.length];
+  }
+  // The rest of a deferred decode, soon: input runs in between.
+  if (_frameTiles.deferred) env.timeout(live ? 16 : 50);
+
+  var nodes = [];
+  nodes.push(ui.group({ key: 'view', x: 0, y: L.mapTop, w: W, h: L.mapH,
+                        clip: { x: 0, y: 0, w: W, h: L.mapH }, transition: _UI_CUT }, [])
+             .enter({ opacity: 1, scale: 1 }));
+  nodes.push(ui.group({ key: 'body', parent: MAP_VIEW, x: 0, y: 0, w: W, h: L.mapH,
+                        driven: ['cx', 'cy', 'scale'], transition: _UI_CUT }, [])
+             .enter({ opacity: 1, scale: 1 }));
+  // The body sits at rest unless a gesture holds it (moveBody); a gesture
+  // that ended, or a new rest (rotation, inset), goes straight back.
+  var rest = W + ',' + L.mapH;
+  if (!_gest && !_holdUntil && (_bodyOff || _bodyRest !== rest)) {
+    if (_bodyRest !== null) ui.to(env, 'body', { cx: W / 2, cy: L.mapH / 2, scale: 1, duration: 0 });
+    _bodyOff = false;
+  }
+  _bodyRest = rest;
+  nodes.push(ui.canvas({
+    key: 'tiles', parent: MAP_BODY, x: -m, y: -m, w: texW, h: texH, zones: true,
+    deps: _tilesDeps, transition: _UI_CUT,
+    draw: function (c) {
+      c.setColor('#FFFFFF');
+      c.fillRect(0, 0, texW, texH);
+      // Only the tiles decoded above: what the deps say is on it.
+      _frameTiles.until = 0;
+      var zones = [];
+      drawMapArea(c, env, s, texW, texH, 0, texLabelBottom, zones);
+      for (var zi = 0; zi < zones.length; zi++) env.hitZone.apply(env, zones[zi]);
+    }
+  }).enter({ opacity: 1, scale: 1 }));
+
+  // Floating controls over the map, transparent elsewhere.
+  nodes.push(ui.canvas({
+    key: 'ui', x: 0, y: 0, w: W, h: env.h, z: 1, origin: 'widget', zones: true,
+    deps: [s.zoom, s.cx, s.cy, _lastMissing ? 1 : 0, tileStatus.error || '', tileStatus.attribution,
+           _gps.valid, !!(_pins && _pins.length), W, env.h, L.mapTop, L.controlY, L.btnSz, L.locateW],
+    transition: _UI_CUT,
+    draw: function (c) { drawMapOverlays(c, env, s, L, _lastMissing, tileStatus); }
+  }).enter({ opacity: 1, scale: 1 }));
+  return ui.zstack({ key: 'map' }, nodes);
+}
 
 // Header row: title, back, zoom level and the GPS dot. Returns its bottom.
 function drawMapHeader(ctx, env, s) {

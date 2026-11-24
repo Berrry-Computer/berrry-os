@@ -296,6 +296,11 @@ Rules:
   moves with `ui.to` (rows above/below are probed into extra cards first),
   inline widgets as retained children hung under `body`, modal chips as
   cards. A release scrolls the PTY and settles the body back to rest.
+- The map is a tree too (`apps/internet/map@full`): a clipped `view` group,
+  a `body` group a drag or pinch moves with `ui.to` (cx, cy, scale; VSYNC
+  only), the tiles canvas under it (drawn with a margin on VSYNC, deps = the
+  view and how many tiles are decoded) and the floating controls as one
+  canvas above. The tiles are redrawn once, when the gesture lands.
 - Not for the tree: WebView/camera overlays, wine.
 - Check: `tools/kindle/retained-diff.sh <app dir>` renders HEAD and the
   working tree at 600x800, 1084x2412 and 1236x1648 on INK and VSYNC; a port
