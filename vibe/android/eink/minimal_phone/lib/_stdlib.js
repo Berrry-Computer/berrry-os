@@ -3576,7 +3576,8 @@ function pageListInput(env, opts) {
   // calls this without drawing a pageList keeps the plain swipe.
   if (meta.y != null && opts.live !== false) {
     var live = pageSwipeInput(env, { stateKey: key, total: total, wrap: wrap,
-                                     y: meta.y, h: meta.h });
+                                     y: meta.y, h: meta.h,
+                                     layerKey: meta.layer ? function(p) { return _pageListLayerKey(key, p); } : undefined });
     if (live) return { page: live.page, totalPages: total, changed: live.changed,
                        repaint: live.repaint || pressChanged, handled: live.handled };
   }
@@ -3674,8 +3675,15 @@ function scrollList(ctx, env, opts) {
   return { scrollY: scrollY, visibleCount: visibleCount, maxScroll: maxScroll };
 }
 
+function _pageListLayerKey(key, page) { return 'pl:' + key + ':' + page; }
+
 // ── pageList: page-by-page navigation with render loop ──
-// opts: { items, y, h, rowH, renderItem(i,x,y,w), cols, stateKey, wrap, margin }
+// opts: { items, y, h, rowH, renderItem(i,x,y,w), cols, stateKey, wrap, margin,
+//         version }
+// version (opt-in): what the pages show besides their items' indexes, as any
+// JSON value or a function(page) -> value. With it each page is kept as an
+// env.layer and only redrawn when that changes; renderItem must then draw
+// nothing that the version does not cover (a clock, a loading icon).
 function pageList(ctx, env, opts) {
   var items = opts.items;
   var count = typeof items === 'number' ? items : items.length;
@@ -3696,8 +3704,9 @@ function pageList(ctx, env, opts) {
   var totalPages = Math.max(1, Math.ceil(count / perPage));
 
   // Publish what pageListInput needs to clamp against.
+  var kept = opts.version !== undefined && !!env.layer;
   if (env.cache) env.cache('_pageList:' + key, { totalPages: totalPages, perPage: perPage, wrap: wrap,
-                                                 y: areaY, h: areaH });
+                                                 y: areaY, h: areaH, layer: kept });
 
   // Input: swipe left/right, ArrowLeft/Right, Space
   if (!opts.managed) {
@@ -3722,18 +3731,46 @@ function pageList(ctx, env, opts) {
   var page = s[key];
 
   // Render items for current page
-  var start = page * perPage;
-  var end = Math.min(start + perPage, count);
-  ctx.clip(0, areaY, env.w, areaH);
-  for (var i = start; i < end; i++) {
-    var pi = i - start;
-    var col = pi % cols;
-    var row = Math.floor(pi / cols);
-    var ix = margin + col * cellW;
-    var iy = areaY + row * rowH;
-    opts.renderItem(i, ix, iy, cellW);
+  var drawPage = function(p) {
+    return function() {
+      var start = p * perPage;
+      var end = Math.min(start + perPage, count);
+      ctx.clip(0, areaY, env.w, areaH);
+      for (var i = start; i < end; i++) {
+        var pi = i - start;
+        var col = pi % cols;
+        var row = Math.floor(pi / cols);
+        var ix = margin + col * cellW;
+        var iy = areaY + row * rowH;
+        opts.renderItem(i, ix, iy, cellW);
+      }
+      ctx.unclip();
+    };
+  };
+  if (kept) {
+    // Kept pages: each page is an env.layer, replayed while its version (the
+    // widget's opts.version, or opts.version(page)) and the geometry hold;
+    // the pressed zone is part of the current page's version. On VSYNC both
+    // neighbours are drawn ahead, so a live swipe slides cached pixels.
+    var band = { x: 0, y: areaY, w: env.w, h: areaH };
+    var pressed = (env.input && env.input.pressed) || null;
+    if (pressed === '_page_prev' || pressed === '_page_next') pressed = null;  // the indicator's
+    var pageVersion = function(p, pr) {
+      var v = typeof opts.version === 'function' ? opts.version(p) : opts.version;
+      return [v, p, count, perPage, cols, rowH, margin, env.w, areaY, areaH, pr];
+    };
+    env.layer(_pageListLayerKey(key, page), band, pageVersion(page, pressed), drawPage(page));
+    if (layersAnimate(env)) {
+      for (var d = -1; d <= 1; d += 2) {
+        var nb = page + d;
+        if (wrap) nb = ((nb % totalPages) + totalPages) % totalPages;
+        if (nb < 0 || nb >= totalPages || nb === page) continue;
+        env.layer(_pageListLayerKey(key, nb), band, pageVersion(nb, null), drawPage(nb), { prefetch: true });
+      }
+    }
+  } else {
+    drawPage(page)();
   }
-  ctx.unclip();
 
   // Handle page indicator hit zones
   if (!opts.managed) {

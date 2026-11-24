@@ -2,6 +2,7 @@ var smsProvider = require('./sms');
 var contactsProvider = require('./contacts');
 
 var _threads = null;
+var _threadsSig = '';  // what the list rows show, from each load: page version
 var _loading = false;
 var _loadError = null;
 var _dirty = false;
@@ -141,6 +142,7 @@ function loadContacts(env) {
   contactsProvider.list(env, { limit: 1000 }).then(function(c) {
     _contacts = c || [];
     _contactsLoading = false;
+    _threadsSig += '+c';
   })['catch'](function() { _contacts = []; _contactsLoading = false; });
 }
 
@@ -165,6 +167,9 @@ function loadThreads(env) {
 
   smsProvider.threads(env, { limit: 200 }).then(function(threads) {
     _threads = threads;
+    _threadsSig = JSON.stringify((threads || []).map(function(t) {
+      return [t.threadId, t.address, t.lastDate, t.unread, t.lastBody];
+    })) + (_contacts ? '+c' : '');
     _loading = false;
   })['catch'](function(err) {
     _loadError = err;
@@ -310,6 +315,9 @@ module.exports = {
       pageList(ctx, env, {
         items: _threads.length, y: y, h: listH, rowH: rowH, stateKey: 'scrollY',
         managed: true,
+        // Kept pages: the threads, the names, and the hour (a stamp turns from
+        // a clock time into a date after a day).
+        version: [_threadsSig, Math.floor(Date.now() / 3600000), clockUses24h(env)],
         renderItem: function(i, ix, iy, iw) {
           var t = _threads[i];
           var hitId = 'thread_' + i;

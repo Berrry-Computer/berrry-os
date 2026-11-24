@@ -28,7 +28,8 @@ var _polling = false;
 // size and scaled per tile by blitLuma.
 var _icons = {};
 var _ICON_S = 96;
-var _iconWorkPending = false;  // recomputed each render from visible tiles
+var _iconGen = 0;     // bumped as each icon lands: part of the page version
+var _appsGen = 0;     // bumped by each scan result
 
 function iconFor(env, pkg) {
   if (!pkg) return null;
@@ -39,24 +40,30 @@ function iconFor(env, pkg) {
     _icons[pkg] = 'pending';
     android.appIconLuma(env, pkg, _ICON_S, function (err, luma) {
       _icons[pkg] = (err || !luma) ? 'fail' : luma;   // module var: jni-cb safe
+      _iconGen++;
     });
   }
-  _iconWorkPending = true;   // undefined (just kicked) or 'pending'
   return null;
+}
+
+function iconsPending() {
+  for (var k in _icons) if (_icons[k] === 'pending') return true;
+  return false;
 }
 
 function iosCatalog(env) { return !!(env.apps && env.apps.list); }
 function canLaunch(env) { return hasJni(env) || iosCatalog(env); }
 
 function startScan(env) {
-  if (iosCatalog(env)) { _apps = env.apps.list() || []; return; }
+  if (iosCatalog(env)) { _apps = env.apps.list() || []; _appsGen++; return; }
   if (_loading || !hasJni(env)) return;
   _loading = true;
   _error = null;
   android.listApps(env, function(err, apps) {
     _loading = false;
-    if (err) { _error = String(err); _apps = _apps || []; return; }
+    if (err) { _error = String(err); _apps = _apps || []; _appsGen++; return; }
     _apps = apps || [];
+    _appsGen++;
   });
 }
 
@@ -122,10 +129,6 @@ module.exports = {
       return;
     }
 
-    // renderItem flips this true for any visible tile whose icon isn't ready,
-    // which keeps a repaint timer alive until every icon has rasterized.
-    _iconWorkPending = false;
-
     // Grid matching the home launcher's _renderGrid geometry (icon square +
     // centered label + per-cell hitZone). Each tile is the app's real launcher
     // icon (grayscale, dithered); a monogram covers the load/failure case.
@@ -150,6 +153,9 @@ module.exports = {
       wrap: false,
       indicator: false,
       managed: true,
+      // Pages are kept layers: redrawn when the list or a landed icon changes
+      // them (a page drawn ahead kicks its icons' loads too).
+      version: [_appsGen, _iconGen],
       renderItem: function (i, x, iy, w) {
         var a = _apps[i];
         var ix = x + Math.floor((w - iconSize) / 2);
@@ -194,9 +200,10 @@ module.exports = {
     drawPageIndicator(ctx, env, res.page, res.totalPages,
       PAD, env.h - GAP - pagerH, env.w - PAD * 2, pagerH);
 
-    // Keep repainting while any visible icon is still rasterizing; stop once
-    // the page's icons have all landed (e-ink: no idle refresh).
-    if (_iconWorkPending && !_polling) { env.timer(300); _polling = true; }
-    else if (!_iconWorkPending && _polling) { env.cancelTimers(); _polling = false; }
+    // Keep repainting while any icon is still rasterizing; stop once they
+    // have all landed (e-ink: no idle refresh).
+    var pending = iconsPending();
+    if (pending && !_polling) { env.timer(300); _polling = true; }
+    else if (!pending && _polling) { env.cancelTimers(); _polling = false; }
   }
 };

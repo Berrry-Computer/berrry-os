@@ -2,6 +2,7 @@ var calllog = require('./calllog');
 var android = require('./_android.js');
 
 var _callLog = null;
+var _callLogGen = 0;   // bumped by each load: part of the page version
 var _loadingLog = false;
 
 // Hosts that only hand a dialled number to the system (iOS) have no call log.
@@ -14,9 +15,11 @@ function loadCallLog(env) {
   _loadingLog = true;
   calllog.list(env, { limit: 30 }).then(function(calls) {
     _callLog = calls;
+    _callLogGen++;
     _loadingLog = false;
   })['catch'](function() {
     _callLog = [];
+    _callLogGen++;
     _loadingLog = false;
   });
 }
@@ -239,6 +242,7 @@ function renderRecent(ctx, env, s, W, H, y) {
   pageList(ctx, env, {
     items: _callLog.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scrollY',
     managed: true,
+    version: [_callLogGen, clockUses24h(env)],   // kept pages
     renderItem: function(i, ix, iy, iw) {
       var entry = _callLog[i];
       var hitId = 'log_' + i;

@@ -367,6 +367,7 @@ module.exports = {
 
     pageList(ctx, env, {
       items: totalPages, y: y, h: textAreaH, rowH: textAreaH, managed: true, stateKey: 'page',
+      version: [_wrapCache.key, linesPerPage, lineH],   // kept pages: the tale's wrap
       renderItem: function (pageIdx, ix, iy) {
         ctx.setFont(fontSize);
         ctx.setColor('#000000');
