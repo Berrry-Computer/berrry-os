@@ -270,8 +270,8 @@ function drawFooter(ctx, env, s, chrome, loading) {
 }
 
 function drawTabsOverview(ctx, env, s, chrome, tabs) {
-    env.web.hide();
-    ctx.clear('#ffffff');
+    ctx.setColor('#ffffff');
+    ctx.fillRect(0, 0, env.w, env.h);
     ctx.setColor('#000000');
 
     var iconSz = uiIconSize(env, 44, { min: 34, max: 58 });
@@ -315,6 +315,83 @@ function drawTabsOverview(ctx, env, s, chrome, tabs) {
         ctx.fillRect(PAD, y + rowH - RULE, env.w - PAD * 2, RULE);
         y += rowH;
     }
+}
+
+// Once per frame, before the tree is built: the Java chrome taps (tab / back
+// / forward over the WebView), the live url, the overlay rect and the poll.
+// Chrome taps, url-bar typing and web key forwarding live in onInput.
+function browserTick(env) {
+    var s = env.state;
+    var chrome = browserChrome(env);
+    var chromeAction = env.web.consumeChromeAction ? env.web.consumeChromeAction() : 0;
+    if (chromeAction === 1 && s.mode !== 'tabs') {
+        s.mode = 'tabs';
+        s.typing = false;
+        env.hideKeyboard();
+    } else if (s.mode !== 'tabs' && chromeAction === 2) {
+        s.typing = false;
+        env.hideKeyboard();
+        env.web.back();
+    } else if (s.mode !== 'tabs' && chromeAction === 3) {
+        s.typing = false;
+        env.hideKeyboard();
+        env.web.forward();
+    }
+    if (s.mode === 'tabs') {
+        env.web.hide();
+        syncChromeTouchRects(env, chrome, false);
+        return { chrome: chrome, tabs: tabList(env) };
+    }
+    var ready = env.web.ready();
+    var loading = env.web.loading();
+    var liveUrl = env.web.url();
+    if (!s.typing && liveUrl && s._loaded_url && liveUrl !== s.url) {
+        s.url = liveUrl;
+        s._loaded_url = liveUrl;
+    }
+    syncOverlay(env, s, chrome);
+    syncChromeTouchRects(env, chrome, !!s.url);
+    if (s.url) env.timer(700);
+    return { chrome: chrome, tabs: tabList(env), ready: ready, loading: loading,
+             title: s.url ? (loading ? 'Loading...' : (env.web.title() || env.web.url())) : '' };
+}
+
+function browserTree(env, f) {
+    var s = env.state, chrome = f.chrome, W = env.w, H = env.h;
+    var pr = env.input.pressed || null;  // lint-render-input: allow
+    function card(key, y, h, deps, draw) {
+        return ui.canvas({
+            key: key, x: 0, y: y, w: W, h: Math.max(1, h), origin: 'widget', zones: true,
+            deps: [W, H, y, h, pr].concat(deps), transition: _UI_CUT,
+            draw: function (ctx) {
+                ctx.setColor('#ffffff'); ctx.fillRect(0, y, W, h);   // opaque card
+                draw(ctx);
+            }
+        }).enter({ opacity: 1, scale: 1 });
+    }
+    if (s.mode === 'tabs') {
+        var tabs = f.tabs, active = activeTabId(env);
+        return ui.zstack({ key: 'browser' }, [
+            card('tabs', 0, H, [active, tabs.map(function (t) { return [t.id, t.title, t.url]; })],
+                 function (ctx) { drawTabsOverview(ctx, env, s, chrome, tabs); })
+        ]);
+    }
+    var kids = [
+        card('hdr', 0, chrome.contentY, [s.typing, s.typing ? s.input_text : '', s.cursor, s.url,
+                                          Math.max(1, f.tabs.length || 1)],
+             function (ctx) { drawHeader(ctx, env, s, chrome); }),
+        card('ftr', chrome.footerY, H - chrome.footerY, [!!s.url, f.loading, f.title],
+             function (ctx) { drawFooter(ctx, env, s, chrome, f.loading); })
+    ];
+    if (!s.url) {
+        kids.push(card('start', chrome.contentY, chrome.footerY - chrome.contentY,
+                       [s.bookmarks.map(function (b) { return b.label; })],
+                       function (ctx) { drawStartPage(ctx, env, s, chrome); }));
+    } else if (!f.ready && f.loading) {
+        kids.push(card('loading', chrome.contentY, chrome.footerY - chrome.contentY, [],
+                       function (ctx) { drawLoadingHint(ctx, env, chrome); }));
+    }
+    return ui.zstack({ key: 'browser' }, kids);
 }
 
 module.exports = {
@@ -474,67 +551,25 @@ init(env) {
     env.state.mode = 'browser';
 },
 
+// Retained tree (uiTreeMode): the header and the footer are cards, the
+// start page / loading hint a third; the content band under a loaded page
+// has no card at all -- the Android WebView overlay covers it. The 700 ms
+// poll then repaints a card only when its url, title, loading state or
+// typing changed. Without a layer engine render() paints the same tree.
+layout(env) {
+    if (!webAvailable(env) || !uiTreeMode(env)) return null;
+    return browserTree(env, browserTick(env));
+},
+
 render(ctx, env) {
-    var s = env.state;
     if (!webAvailable(env)) {
         drawUnavailable(ctx, env, 'Browser',
             'The browser needs the Android WebView, which this device does not provide.');
         return;
     }
-    var chrome = browserChrome(env);
-    var tabs = tabList(env);
-    var chromeAction = env.web.consumeChromeAction ? env.web.consumeChromeAction() : 0;
-
     ctx.clear('#ffffff');
-
-    if (s.mode === 'tabs') {
-        syncChromeTouchRects(env, chrome, false);
-        drawTabsOverview(ctx, env, s, chrome, tabs);
-        return;
-    }
-
-    if (chromeAction === 1) {
-        s.mode = 'tabs';
-        s.typing = false;
-        env.hideKeyboard();
-        env.web.hide();
-        syncChromeTouchRects(env, chrome, false);
-        drawTabsOverview(ctx, env, s, chrome, tabList(env));
-        return;
-    } else if (chromeAction === 2) {
-        s.typing = false;
-        env.hideKeyboard();
-        env.web.back();
-    } else if (chromeAction === 3) {
-        s.typing = false;
-        env.hideKeyboard();
-        env.web.forward();
-    }
-
-    // Back is handled in onInput above -- it is the only place a claim counts.
-
-    var ready = env.web.ready();
-    var loading = env.web.loading();
-    var liveUrl = env.web.url();
-    if (!s.typing && liveUrl && s._loaded_url && liveUrl !== s.url) {
-        s.url = liveUrl;
-        s._loaded_url = liveUrl;
-    }
-
-    // Chrome taps, url-bar typing and web key forwarding all live in onInput.
-
-    syncOverlay(env, s, chrome);
-    syncChromeTouchRects(env, chrome, !!s.url);
-
-    drawHeader(ctx, env, s, chrome);
-    if (!s.url) {
-        drawStartPage(ctx, env, s, chrome);
-    } else if (!ready && loading) {
-        drawLoadingHint(ctx, env, chrome);
-    }
-    drawFooter(ctx, env, s, chrome, loading);
-
-    if (s.url) env.timer(700);
+    if (uiTreeMode(env)) return;
+    uiPaintTree(ctx, env, browserTree(env, browserTick(env)));
 },
 
 destroy(env) {

@@ -16,7 +16,8 @@ set -eu
 # The widget dir is relative to vibe/android/eink/minimal_phone. STATE seeds
 # each run with a fresh copy of that state file; other args go to the runner
 # (--hit-seq, --fakes, --data-root, --params, ...); PATCHJS appends a test
-# override to both stdlibs. PNGs and the diff images
+# override to both stdlibs (tools/kindle/fixtures/fake-web.js fakes env.web
+# for the browser). PNGs and the diff images
 # land in OUT (default build/retained-diff/<name>).
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
