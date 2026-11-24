@@ -172,6 +172,27 @@ void set_route_id(JSContext *ctx, JSValueConst env_obj, const char *spec,
     free(id);
 }
 
+/* A child's identity on the shared env while it runs: env.spec is its own spec
+ * and env.instanceId its params (JSON; absent for a singleton), so per-instance
+ * JS state keyed on them (lib/_stdlib.js _uiOwner: short keys, actions, the
+ * ui cache scope) does not land on the parent's. */
+static JSValue child_instance_value(JSContext *ctx, JSValueConst params) {
+    if (!JS_IsObject(params)) return JS_UNDEFINED;
+    JSPropertyEnum *props = NULL;
+    uint32_t n = 0;
+    if (JS_GetOwnPropertyNames(ctx, &props, &n, params, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0)
+        return JS_UNDEFINED;
+    for (uint32_t i = 0; i < n; i++) JS_FreeAtom(ctx, props[i].atom);
+    js_free(ctx, props);
+    if (!n) return JS_UNDEFINED;
+    JSValue json = JS_JSONStringify(ctx, params, JS_UNDEFINED, JS_UNDEFINED);
+    if (JS_IsException(json)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_UNDEFINED;
+    }
+    return json;
+}
+
 static char *child_instance_id(JSContext *ctx, JSValueConst env_obj, const char *state_key,
                                int persistent) {
     char *route = persistent ? js_object_string_prop(ctx, env_obj, "_routeId") : NULL;
@@ -457,6 +478,8 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     JSValue old_embedded = JS_GetPropertyStr(ctx, this_val, "embedded");
     JSValue old_retained = JS_GetPropertyStr(ctx, this_val, "retained");
     JSValue old_layer_parent = JS_GetPropertyStr(ctx, this_val, "layerParent");
+    JSValue old_spec = JS_GetPropertyStr(ctx, this_val, "spec");
+    JSValue old_instance = JS_GetPropertyStr(ctx, this_val, "instanceId");
     /* parent: a layer key of the caller's, parentX/Y the caller-local top-left
      * of that layer's rect. A retained child hangs its root cards under it
      * (env.layerParent: key, owner, and x/y = that top-left on screen, which
@@ -485,6 +508,8 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     JS_SetPropertyStr(ctx, (JSValue)this_val, "embedded", JS_NewBool(ctx, embedded));
     JS_SetPropertyStr(ctx, (JSValue)this_val, "retained", JS_NewBool(ctx, retained));
     JS_SetPropertyStr(ctx, (JSValue)this_val, "layerParent", new_layer_parent);
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "spec", JS_NewString(ctx, spec ? spec : ""));
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "instanceId", child_instance_value(ctx, params));
 
     int old_clip_enabled = r->clip_enabled;
     int old_clip_x = r->clip_x;
@@ -712,6 +737,8 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     JS_SetPropertyStr(ctx, (JSValue)this_val, "embedded", old_embedded);
     JS_SetPropertyStr(ctx, (JSValue)this_val, "retained", old_retained);
     JS_SetPropertyStr(ctx, (JSValue)this_val, "layerParent", old_layer_parent);
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "spec", old_spec);
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "instanceId", old_instance);
 
     JS_FreeValue(ctx, child_state);
     JS_FreeValue(ctx, state_store);
@@ -777,6 +804,10 @@ static void call_child_destroy(JSContext *ctx, JSValueConst env_obj, const char 
     JSValue old_params = JS_GetPropertyStr(ctx, env_obj, "params");
     JSValue old_state = JS_GetPropertyStr(ctx, env_obj, "state");
     JSValue old_embedded = JS_GetPropertyStr(ctx, env_obj, "embedded");
+    JSValue old_spec = JS_GetPropertyStr(ctx, env_obj, "spec");
+    JSValue old_instance = JS_GetPropertyStr(ctx, env_obj, "instanceId");
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "spec", JS_NewString(ctx, spec));
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "instanceId", child_instance_value(ctx, params));
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "params", JS_DupValue(ctx, params));
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "state",
                       JS_IsObject(child_state) ? JS_DupValue(ctx, child_state) : JS_NewObject(ctx));
@@ -787,6 +818,8 @@ static void call_child_destroy(JSContext *ctx, JSValueConst env_obj, const char 
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "params", old_params);
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "state", old_state);
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "embedded", old_embedded);
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "spec", old_spec);
+    JS_SetPropertyStr(ctx, (JSValue)env_obj, "instanceId", old_instance);
     JS_FreeValue(ctx, child);
 }
 

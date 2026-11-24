@@ -403,7 +403,7 @@ handoff       share openUrl appLaunch appList deepLink
 
 On Android every key above is effectively true except where the hardware or a runtime permission says otherwise — which is why it ships unset. Some keys are computed, not hardcoded (`network` = a usable `curl`; `framebuffer` = `/dev/fb0` actually opened); advertise what you verified. The home launcher gates tiles with a per-app `requires: ['telephony']` and hides what isn't available. When you add an app that needs a platform feature, add the `requires` entry — otherwise it ships as a broken tile on the Kindle. Full contract: `docs/porting.md`.
 
-**Identity:** `env.spec` — the widget's spec string. `env.instanceId` — params hash (set when rendered with params, absent for singletons). `env.embedded` — `true` when the parent passed `embedded: true` to `env.render()`, otherwise absent. Use via the `isEmbedded(env)` stdlib helper, which falls back to a size heuristic for parents that haven't opted in.
+**Identity:** `env.spec` — the widget's spec string. `env.instanceId` — the params of a child rendered with params (JSON; absent for singletons and the nav top). While a child runs (`env.render`/`ui.widget`, its init/onInput/layout/render/destroy) both are the child's own. `env.embedded` — `true` when the parent passed `embedded: true` to `env.render()`, otherwise absent. Use via the `isEmbedded(env)` stdlib helper, which falls back to a size heuristic for parents that haven't opted in.
 
 **State (see State management above):** `env.state` (disk-persisted), `env.cache(key, [val])` (process-lifetime, survives hot reload, per-widget), `env.cacheShared(key, [val])` (same lifetime, cross-widget namespace), `env.scratch(key, [val])` (transient, dies on hot reload).
 
