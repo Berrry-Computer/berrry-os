@@ -14,6 +14,7 @@ node tools/ios/prepare-command-resources.mjs
 if [[ ! -f tools/kindle/artifacts/quickjs-2026-06-04/quickjs.c ]]; then
   bash tools/kindle/build-berrry-js-runner.sh host
 fi
+sh tools/kindle/patch-quickjs.sh tools/kindle/artifacts/quickjs-2026-06-04
 mkdir -p build/ios-resources/widgets build/ios-resources/fonts
 # Bundle source only. Never copy personal data, caches, credentials or state.
 rsync -a --delete --include='*/' --include='*.js' --include='link-params' --exclude='*' \

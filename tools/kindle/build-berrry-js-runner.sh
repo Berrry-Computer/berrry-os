@@ -54,6 +54,7 @@ fi
 if [ ! -d "$QJS_DIR" ]; then
   tar -xf "$QJS_TARBALL" -C "$ARTIFACT_DIR"
 fi
+sh "$ROOT/tools/kindle/patch-quickjs.sh" "$QJS_DIR"
 
 QJS_SRCS="
 $QJS_DIR/quickjs.c

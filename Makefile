@@ -107,6 +107,7 @@ NDK_OBJ := $(OUT)/obj-quickjs
 BERRRY_WINE ?= 0
 
 ndk: $(NDK_DEPS)
+	sh tools/kindle/patch-quickjs.sh $(QJS_DIR)
 	rm -f $(OUT)/libs/arm64-v8a/libvibe.so
 	@if [ "$(BERRRY_WINE)" = "1" ]; then QJS_DIR=$(CURDIR)/$(QJS_DIR) WINE_GEN_ONLY=1 tools/wine/build-wine.sh >/dev/null; fi
 	$(NDK_BUILD) BERRRY_WINE=$(BERRRY_WINE) \

@@ -59,6 +59,7 @@ if [ ! -d "$QJS_DIR" ]; then
     [ -f "$QJS_TARBALL" ] || curl -fL "$QJS_URL" -o "$QJS_TARBALL"
     tar -xf "$QJS_TARBALL" -C "$ARTIFACT_DIR"
 fi
+sh "$PROJECT_DIR/tools/kindle/patch-quickjs.sh" "$QJS_DIR"
 
 # Same source list as tools/kindle/build-berrry-js-runner.sh.
 SRC="
