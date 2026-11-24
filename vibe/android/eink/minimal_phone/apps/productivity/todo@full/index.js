@@ -10,6 +10,11 @@ var STARTERS = [
   'Delete these starters'
 ];
 
+// The tree is the full-screen view only: embedded (a modal, the home page)
+// this app draws its compact view by hand, even when the parent would let a
+// child reconcile its own tree (env.retained).
+function fullTree(env) { return uiTreeMode(env) && !isEmbedded(env); }
+
 function seedStarters(env) {
   var s = env.state;
   if (s.starterSeeded || (s.items && s.items.length)) { s.starterSeeded = true; return; }
@@ -112,10 +117,10 @@ module.exports = {
   // Retained tree (uiTreeMode, full screen only): header, the add field (its
   // own card: it changes on every keystroke) and the rows. An embedded card
   // is never in tree mode and keeps the immediate draw below.
-  layout(env) { return uiTreeMode(env) ? todoTree(env) : null; },
+  layout(env) { return fullTree(env) ? todoTree(env) : null; },
 
   render(ctx, env) {
-    if (!uiTreeMode(env)) {
+    if (!fullTree(env)) {
       if (isEmbedded(env)) { this._renderImmediate(ctx, env); return; }
       ctx.clear('#FFFFFF');
       uiPaintTree(ctx, env, todoTree(env));

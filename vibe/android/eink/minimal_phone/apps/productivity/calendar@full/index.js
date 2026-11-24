@@ -27,6 +27,11 @@ var _generation = 0;
 var _observer = null;       // null=not tried, -1=unsupported, >=0 live handle
 var _loadSeq = 0;           // bumped whenever _events changes (page layer versions)
 
+// The tree is the full-screen view only: embedded (a modal, the home page)
+// this app draws its compact view by hand, even when the parent would let a
+// child reconcile its own tree (env.retained).
+function fullTree(env) { return uiTreeMode(env) && !isEmbedded(env); }
+
 function scheduleRerender(env) {
   if (env && env.timer) env.timer(50);
 }
@@ -395,7 +400,7 @@ module.exports = {
   // kept canvas per page. Embedded (home) and hosts without the tree keep the
   // immediate render below, env.layer pages and all.
   layout(env) {
-    if (!calProvider.available(env) || !uiTreeMode(env)) return null;
+    if (!calProvider.available(env) || !fullTree(env)) return null;
     calFrame(env, this);
     return calTree(env, this);
   },
@@ -406,7 +411,7 @@ module.exports = {
                       'Calendar is unavailable on this device.');
       return;
     }
-    if (uiTreeMode(env)) { ctx.clear('#FFFFFF'); return; }
+    if (fullTree(env)) { ctx.clear('#FFFFFF'); return; }
     if (calProvider.storeManaged(env)) {
       var revision = calProvider.revision(env);
       if (revision !== _storeRevision) {
@@ -474,7 +479,7 @@ module.exports = {
 
     // VSYNC: the page follows the finger and settles (null on e-ink, where
     // the swipe below turns it in one refresh).
-    var live = uiTreeMode(env) ? this._treeSwipe(env) : this._liveSwipe(env);
+    var live = fullTree(env) ? this._treeSwipe(env) : this._liveSwipe(env);
     if (live) return { handled: live.handled, repaint: live.repaint };
 
     var changed = false;

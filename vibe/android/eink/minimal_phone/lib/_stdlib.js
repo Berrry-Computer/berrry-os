@@ -584,6 +584,7 @@ function _uiRenderWidgets(env) {
     if(o.params) r.params=o.params;
     if(o.embedded!==false) r.embedded=true;
     if(o.focus) r.focus=true;
+    if(o.retained) r.retained=true;
     env.render(o.spec,r);
   }
 }
@@ -1073,11 +1074,13 @@ ui.pageList = function(env, opts) {
 
 // uiTreeMode(env) -> true where layout() trees are reconciled into layers
 // (every host with a layer engine); elsewhere render() paints the same tree
-// with uiPaintTree. The retained-app skeleton:
+// with uiPaintTree. An embedded child paints unless its parent rendered it
+// with retained: true (env.retained): then its cards sit over the parent's
+// frame at the child's rect, owned and hit-routed by the child. The retained-app skeleton:
 //   layout(env) { return uiTreeMode(env) ? tree(env) : null; },
 //   render(ctx, env) { ctx.clear('#FFFFFF'); if (!uiTreeMode(env)) uiPaintTree(ctx, env, tree(env)); }
 function uiTreeMode(env) {
-  return !!(env && env.layers && env.layers.paint && env.layers.useTexture && !isEmbedded(env));
+  return !!(env && env.layers && env.layers.paint && env.layers.useTexture && (!isEmbedded(env) || env.retained));
 }
 
 // ---- uiPaintTree --------------------------------------------------------------

@@ -124,7 +124,10 @@ module.exports = {
     // focus:true -- one child, and it owns the keyboard from the moment the
     // modal opens, without the user having to tap it first. It only SEEDS: the
     // runtime keeps focus after that, so a tap elsewhere still moves it.
-    env.render(spec, { x: 0, y: y, w: env.w, h: env.h - y, embedded: true, focus: true, params: cp });
+    // retained:true -- a layout() child reconciles its own tree into layers
+    // over our frame (we draw nothing under its rect), as it does full screen.
+    env.render(spec, { x: 0, y: y, w: env.w, h: env.h - y, embedded: true, retained: true,
+                       focus: true, params: cp });
     var result = takeEmbedResult(env, embedId);
     if (result) {
       var value = result && result.value != null ? result.value : result;

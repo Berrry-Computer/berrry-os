@@ -346,6 +346,7 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     int w = r->width;
     int h = r->height;
     int embedded = 0;
+    int retained = 0;
     int want_focus = 0;
     int persistent = 1;
     if (argc >= 2 && JS_IsObject(argv[1])) {
@@ -356,6 +357,11 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
         JSValue e = JS_GetPropertyStr(ctx, argv[1], "embedded");
         embedded = JS_ToBool(ctx, e);
         JS_FreeValue(ctx, e);
+        /* retained: the child may reconcile its own layout() tree into
+         * layers over the parent (uiTreeMode in _stdlib.js); else it paints. */
+        JSValue rt = JS_GetPropertyStr(ctx, argv[1], "retained");
+        retained = JS_ToBool(ctx, rt);
+        JS_FreeValue(ctx, rt);
         JSValue fo = JS_GetPropertyStr(ctx, argv[1], "focus");
         want_focus = JS_ToBool(ctx, fo);
         JS_FreeValue(ctx, fo);
@@ -448,12 +454,14 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     JSValue old_params = JS_GetPropertyStr(ctx, this_val, "params");
     JSValue old_state = JS_GetPropertyStr(ctx, this_val, "state");
     JSValue old_embedded = JS_GetPropertyStr(ctx, this_val, "embedded");
+    JSValue old_retained = JS_GetPropertyStr(ctx, this_val, "retained");
 
     JS_SetPropertyStr(ctx, (JSValue)this_val, "w", JS_NewInt32(ctx, w));
     JS_SetPropertyStr(ctx, (JSValue)this_val, "h", JS_NewInt32(ctx, h));
     JS_SetPropertyStr(ctx, (JSValue)this_val, "params", JS_DupValue(ctx, params));
     JS_SetPropertyStr(ctx, (JSValue)this_val, "state", JS_DupValue(ctx, child_state));
     JS_SetPropertyStr(ctx, (JSValue)this_val, "embedded", JS_NewBool(ctx, embedded));
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "retained", JS_NewBool(ctx, retained));
 
     int old_clip_enabled = r->clip_enabled;
     int old_clip_x = r->clip_x;
@@ -674,6 +682,7 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     JS_SetPropertyStr(ctx, (JSValue)this_val, "params", old_params);
     JS_SetPropertyStr(ctx, (JSValue)this_val, "state", old_state);
     JS_SetPropertyStr(ctx, (JSValue)this_val, "embedded", old_embedded);
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "retained", old_retained);
 
     JS_FreeValue(ctx, child_state);
     JS_FreeValue(ctx, state_store);

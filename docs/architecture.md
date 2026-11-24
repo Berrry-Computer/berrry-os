@@ -269,6 +269,14 @@ Rules:
   `tree()`; `layout()` runs every frame before `render()`.
 - Child widgets: `ui.widget(spec, {x, y, w, h, params})`, not `env.render`
   inside a canvas (a canvas that renders a child is never replayed).
+- An embedded child paints its tree (`uiPaintTree`) unless the parent passes
+  `retained: true` (to `env.render` or `ui.widget`): then `env.retained` is
+  set and the child reconciles its own tree into layers over the parent's
+  frame at its rect, owned and hit-routed by the child. Only a parent that
+  draws nothing over the child's rect may pass it (`modal_host` does; the
+  terminal's inline rows, pick previews and pager slides do not). A child
+  whose embedded view is a different screen gates its tree to full screen
+  (`uiTreeMode(env) && !isEmbedded(env)`: calendar, todo, digest).
 - Not for the tree: WebView/camera overlays, the terminal's PTY grid, wine.
 - Check: `tools/kindle/retained-diff.sh <app dir>` renders HEAD and the
   working tree at 600x800, 1084x2412 and 1236x1648 on INK and VSYNC; a port

@@ -32,6 +32,11 @@ var DOW3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
               'July', 'August', 'September', 'October', 'November', 'December'];
 
+// The tree is the full-screen view only: embedded (a modal, the home page)
+// this app draws its compact view by hand, even when the parent would let a
+// child reconcile its own tree (env.retained).
+function fullTree(env) { return uiTreeMode(env) && !isEmbedded(env); }
+
 function scheduleRerender(env) { if (env && env.timer) env.timer(50); }
 
 // All-day events are stored at UTC midnight, timed ones are absolute — the
@@ -246,13 +251,13 @@ module.exports = {
   // for the date and both sections. Embedded on the home screen the widget
   // stays immediate (uiTreeMode is false there).
   layout(env) {
-    if (!uiTreeMode(env)) return null;
+    if (!fullTree(env)) return null;
     digestFrame(env);
     return digestTree(env, this);
   },
 
   render(ctx, env) {
-    if (uiTreeMode(env)) { ctx.clear('#FFFFFF'); return; }
+    if (fullTree(env)) { ctx.clear('#FFFFFF'); return; }
     var compact = isEmbedded(env);
     digestFrame(env);
     if (!compact) { ctx.clear('#FFFFFF'); uiPaintTree(ctx, env, digestTree(env, this)); return; }
