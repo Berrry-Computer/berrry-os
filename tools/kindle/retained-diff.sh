@@ -17,7 +17,8 @@ set -eu
 # each run with a fresh copy of that state file; other args go to the runner
 # (--hit-seq, --fakes, --data-root, --params, ...); PATCHJS appends a test
 # override to both stdlibs (tools/kindle/fixtures/fake-web.js fakes env.web
-# for the browser). PNGs and the diff images
+# for the browser); LIBFIX="_camera.js=tools/kindle/fixtures/fake-camera.js"
+# replaces lib modules on both sides (space-separated pairs). PNGs and the diff images
 # land in OUT (default build/retained-diff/<name>).
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -46,6 +47,7 @@ for side in old new; do
   cp -R "$JS/lib" "$T/lib"
   if [ "$side" = new ]; then rm -rf "${T:?}/$DIR"; cp -R "$JS/$DIR" "$T/$DIR"; fi
   [ -z "${PATCHJS:-}" ] || cat "$PATCHJS" >> "$T/lib/_stdlib.js"
+  for fix in ${LIBFIX:-}; do cp "$ROOT/${fix#*=}" "$T/lib/${fix%%=*}"; done
 done
 [ -f "$OUT/old/vibe/android/eink/minimal_phone/$DIR/index.js" ] || { echo "$DIR is not in $REF" >&2; exit 2; }
 
