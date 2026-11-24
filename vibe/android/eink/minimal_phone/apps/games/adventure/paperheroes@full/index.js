@@ -1898,15 +1898,31 @@ var _pan = null; // live drag offset while a finger pans the map (VSYNC hosts)
 
 function drawMapScreen(ctx, env, s, W, H) {
   var y = statHeader(ctx, env, 'Paper Heroes', mapStats(s));
+  var L = prepareMap(env, s, y);
+  env.hitZone(0, L.top, W, L.h, 'mgrid');
+  ctx.clip(0, L.top, W, L.h);
+  drawMapGround(ctx, env, s, W, L);
+  var hp = cellXY(L, s, s.hero.c, s.hero.r, _pan ? _pan.dx : 0, _pan ? _pan.dy : 0);
+  drawHeroAt(ctx, s, hp.x, hp.y, L);
+  drawMapMarks(ctx, env, s, L);
+  ctx.unclip();
+  drawMapBar(ctx, env, s, W, L);
+}
+
+// Map geometry under a header ending at y, with the camera kept on it.
+function prepareMap(env, s, y) {
   s.mapHdrY = y;
-  var h = s.hero;
   var L = mapLayout(env, y);
   if (s.needFollow) { followHero(s, L); s.needFollow = false; }
   clampCam(s, L);
+  return L;
+}
+
+// Terrain, landmarks, roads, grid, shores, keeps, objects and region names:
+// the map under the hero.
+function drawMapGround(ctx, env, s, W, L) {
   var hw = L.hexW, hh = L.hexH, sz = Math.min(hw, hh);
   var pdx = _pan ? _pan.dx : 0, pdy = _pan ? _pan.dy : 0;
-  env.hitZone(0, L.top, W, L.h, 'mgrid');
-  ctx.clip(0, L.top, W, L.h);
   var r0 = s.cam.r - 2, r1 = s.cam.r + L.visR + 1, c0 = s.cam.c - 2, c1 = s.cam.c + L.visC + 1;
   if (_pan) { r0 -= Math.ceil(Math.abs(pdy) / L.vrow); r1 += Math.ceil(Math.abs(pdy) / L.vrow); c0 -= Math.ceil(Math.abs(pdx) / hw); c1 += Math.ceil(Math.abs(pdx) / hw); }
   function each(fn) {
@@ -2015,11 +2031,6 @@ function drawMapScreen(ctx, env, s, W, H) {
     if (bp.x + hw < -W / 2 || bp.x > W * 1.5 || bp.y > L.top + L.h || bp.y + hh < L.top) continue;
     art.drawBanner(ctx, RG.name, bp.x + hw / 2, bp.y + hh / 2, FONT.small);
   }
-  // hero (on a white plate so it reads over a keep, mine or road)
-  var hp2 = cellXY(L, s, h.c, h.r, pdx, pdy), hx = hp2.x + hw / 2, hy = hp2.y + hh / 2;
-  if (objAt(s, h.c, h.r) >= 0 || (h.c === hk.c && h.r === hk.r) || s.road[idx(h.c, h.r)]) {
-    ctx.setColor('#FFFFFF'); ctx.fillPolygon(hexPtsWH(hp2.x + 3, hp2.y + 3, hw - 6, hh - 6));
-  }
   // your other heroes: smaller, on a white plate, with an initial
   for (var oh2 = 0; s.heroes && oh2 < s.heroes.length; oh2++) {
     var OH = s.heroes[oh2], ohp = cellXY(L, s, OH.c, OH.r, pdx, pdy);
@@ -2028,7 +2039,24 @@ function drawMapScreen(ctx, env, s, W, H) {
     art.drawHero(ctx, ohp.x + hw / 2, ohp.y + hh / 2, sz * 0.62);
     badge(ctx, ohp.x + hw * 0.74, ohp.y + hh * 0.58, OH.name.charAt(0), false);
   }
-  art.drawHero(ctx, hx, hy, sz * 0.8);
+}
+
+// Does the hero stand on a white plate (so it reads over a keep, mine or road)?
+function heroPlate(s) {
+  var h = s.hero, hk = s.home;
+  return objAt(s, h.c, h.r) >= 0 || (h.c === hk.c && h.r === hk.r) || !!s.road[idx(h.c, h.r)];
+}
+
+// The hero in the hex whose box is at (x, y).
+function drawHeroAt(ctx, s, x, y, L) {
+  var hw = L.hexW, hh = L.hexH, sz = Math.min(hw, hh);
+  if (heroPlate(s)) { ctx.setColor('#FFFFFF'); ctx.fillPolygon(hexPtsWH(x + 3, y + 3, hw - 6, hh - 6)); }
+  art.drawHero(ctx, x + hw / 2, y + hh / 2, sz * 0.8);
+}
+
+// Over the hero: the hexes it can step to, a planned route, a pending choice.
+function drawMapMarks(ctx, env, s, L) {
+  var h = s.hero, hw = L.hexW, hh = L.hexH, sz = Math.min(hw, hh);
   if (h.mp > 0 && !_pan) {
     var nb = hNeighbors(h.c, h.r);
     ctx.setColor('#000000');
@@ -2051,7 +2079,10 @@ function drawMapScreen(ctx, env, s, W, H) {
     strokeHexWH(ctx, fp.x + 2, fp.y + 2, hw - 4, hh - 4, 4);
   }
   if (s.pending && s.pending.opts) drawChoice(ctx, env, s, L);
-  ctx.unclip();
+}
+
+// Under the map: the rule, the message line and the day's buttons.
+function drawMapBar(ctx, env, s, W, L) {
   ctx.setColor('#000000'); ctx.fillRect(0, L.top + L.h, W, RULE);
 
   ctx.setFont(FONT.small);
@@ -2353,7 +2384,7 @@ function wrapLines(ctx, text, w, n) {
   return lines;
 }
 
-function drawBattleScreen(ctx, env, s, W, H) {
+function drawBattleScreen(ctx, env, s, W, H, skipStacks) {
   var b = s.battle;
   var cur = curStack(b);
   var pC = 0, eC = 0, pa = aliveStacks(b, 0), ea = aliveStacks(b, 1);
@@ -2398,15 +2429,11 @@ function drawBattleScreen(ctx, env, s, W, H) {
       }
     }
   }
-  for (var k = 0; k < b.stacks.length; k++) {
+  if (!skipStacks) for (var k = 0; k < b.stacks.length; k++) {
     var st = b.stacks[k];
     if (st.count > 0) drawStack(ctx, L, st, st === cur, k === b.sel);
   }
-  if (cur && cur.side === 0) { // pointer above the active stack
-    var tlc = topLeft(L, cur.col, cur.row), ax = tlc.x + L.hexW / 2;
-    ctx.setColor('#000000');
-    ctx.fillPolygon([ax, tlc.y - 1, ax - 7, tlc.y - 11, ax + 7, tlc.y - 11]);
-  }
+  if (!skipStacks) drawBattlePointer(ctx, cur, L);
 
   // log (2 lines)
   ctx.setColor('#000000'); ctx.setFont(FONT.small);
@@ -2421,7 +2448,122 @@ function drawBattleScreen(ctx, env, s, W, H) {
   drawButton(ctx, env, 'Auto', PAD + (bw + GAP) * 2, L.barY, bw, barH(), 'b_auto', { size: FONT.body });
   drawButton(ctx, env, b.casting ? 'Cancel' : 'Spells', PAD + (bw + GAP) * 3, L.barY, bw, barH(), 'b_cast',
              { filled: b.casting || canCast, ghost: !canCast && !b.casting, size: FONT.body });
-  if (b.sheet) drawSpellSheet(ctx, env, s, L);
+  if (b.sheet && !skipStacks) drawSpellSheet(ctx, env, s, L);
+  return L;
+}
+
+// Everything in a battle but the stacks and what sits over them.
+function drawBattleField(ctx, env, s, W, H) {
+  return drawBattleScreen(ctx, env, s, W, H, true);
+}
+
+// Over the stacks: the pointer above the active one, the spell sheet.
+function drawBattleTop(ctx, env, s, cur, L) {
+  drawBattlePointer(ctx, cur, L);
+  if (s.battle.sheet) drawSpellSheet(ctx, env, s, L);
+}
+
+function drawBattlePointer(ctx, cur, L) {
+  if (cur && cur.side === 0) { // pointer above the active stack
+    var tlc = topLeft(L, cur.col, cur.row), ax = tlc.x + L.hexW / 2;
+    ctx.setColor('#000000');
+    ctx.fillPolygon([ax, tlc.y - 1, ax - 7, tlc.y - 11, ax + 7, tlc.y - 11]);
+  }
+}
+
+// ── Retained map and battle screens ───────────────────────────────────
+// With a layer engine the map and battle screens are trees: what does not
+// move is one canvas (repainted each frame, as render() did), and each
+// figure that moves -- the hero on the map, every stack in a battle -- is a
+// card of its own. A figure that changes hex glides there on VSYNC (a stack
+// that dies fades out); INK lands it in one frame. On the map the hero hangs
+// under a body group that carries the camera and a live pan, so moving the
+// camera moves the hero with the map instead of gliding it.
+var PH_VIEW = 'root/ph/view', PH_BODY = 'root/ph/body';
+var FIGURE_GLIDE = { duration: 240, ease: 'ease', enterScale: 1, exitScale: 1 };
+var _phFrame = 0;
+
+function phTreeMode(env, s) {
+  return uiTreeMode(env) && (s.screen === 'map' || (s.screen === 'battle' && !!s.battle));
+}
+
+function phHeaderY(env) {
+  return isEmbedded(env) ? PAD + FONT.body + GAP : uiHeaderHeight(env);
+}
+
+function phTree(env, s) {
+  var frame = ++_phFrame;
+  return s.screen === 'battle' ? battleTree(env, s, frame) : mapTree(env, s, frame);
+}
+
+function mapTree(env, s, frame) {
+  var W = env.w, H = env.h;
+  var L = prepareMap(env, s, phHeaderY(env));
+  var hw = L.hexW, hh = L.hexH, pad = Math.round(Math.min(hw, hh) / 2);
+  var pdx = _pan ? _pan.dx : 0, pdy = _pan ? _pan.dy : 0;
+  var nodes = [];
+  nodes.push(ui.canvas({
+    key: 'ground', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true, deps: [frame], transition: _UI_CUT,
+    draw: function (c) {
+      statHeader(c, env, 'Paper Heroes', mapStats(s));
+      c.clip(0, L.top, W, L.h);
+      drawMapGround(c, env, s, W, L);
+      c.unclip();
+      drawMapBar(c, env, s, W, L);
+    }
+  }).enter({ opacity: 1, scale: 1 }));
+  nodes.push(ui.group({ key: 'view', x: 0, y: L.top, w: W, h: L.h,
+                        clip: { x: 0, y: 0, w: W, h: L.h }, transition: _UI_CUT }, [])
+             .enter({ opacity: 1, scale: 1 }));
+  // Body space is world space: cell (c, r) sits at c * hexW (+ the odd-row
+  // half) and r * vrow, whatever the camera.
+  nodes.push(ui.group({ key: 'body', parent: PH_VIEW, x: L.gx - s.cam.c * hw + pdx, y: L.gy - L.top - s.cam.r * L.vrow + pdy,
+                        w: (WCOLS + 1) * hw, h: (WROWS + 1) * L.vrow + hh, transition: _UI_CUT }, [])
+             .enter({ opacity: 1, scale: 1 }));
+  var h = s.hero, plate = heroPlate(s);
+  nodes.push(ui.canvas({
+    key: 'hero:' + (h.name || ''), parent: PH_BODY, x: h.c * hw + ((h.r & 1) ? Math.floor(hw / 2) : 0) - pad, y: h.r * L.vrow - pad,
+    w: hw + pad * 2, h: hh + pad * 2, deps: [hw, hh, plate], transition: FIGURE_GLIDE,
+    draw: function (c) { drawHeroAt(c, s, pad, pad, L); }
+  }).enter({ opacity: 1, scale: 1 }));
+  nodes.push(ui.canvas({
+    key: 'marks', x: 0, y: L.top, w: W, h: L.h, z: 1, origin: 'widget', zones: true, deps: [frame], transition: _UI_CUT,
+    draw: function (c) {
+      env.hitZone(0, L.top, W, L.h, 'mgrid');
+      drawMapMarks(c, env, s, L);
+    }
+  }).enter({ opacity: 1, scale: 1 }));
+  return ui.zstack({ key: 'ph' }, nodes);
+}
+
+function battleTree(env, s, frame) {
+  var W = env.w, H = env.h, b = s.battle;
+  var L = battleLayout(env, phHeaderY(env));
+  var cur = curStack(b), pad = Math.round(Math.min(L.hexW, L.hexH) / 4);
+  var nodes = [];
+  nodes.push(ui.canvas({
+    key: 'field', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true, deps: [frame], transition: _UI_CUT,
+    draw: function (c) { drawBattleField(c, env, s, W, H); }
+  }).enter({ opacity: 1, scale: 1 }));
+  for (var k = 0; k < b.stacks.length; k++) {
+    var st = b.stacks[k];
+    if (st.count > 0) nodes.push(stackCard(L, st, k, st === cur, k === b.sel, pad));
+  }
+  nodes.push(ui.canvas({
+    key: 'top', x: 0, y: 0, w: W, h: H, z: 1, origin: 'widget', zones: true, deps: [frame], transition: _UI_CUT,
+    draw: function (c) { drawBattleTop(c, env, s, cur, L); }
+  }).enter({ opacity: 1, scale: 1 }));
+  return ui.zstack({ key: 'ph' }, nodes);
+}
+
+function stackCard(L, st, k, isCur, isSel, pad) {
+  var tl = topLeft(L, st.col, st.row);
+  return ui.canvas({
+    key: 'st' + k, x: tl.x - pad, y: tl.y - pad, w: L.hexW + pad * 2, h: L.hexH + pad * 2, origin: 'widget',
+    deps: [st.cid, st.count, st.side, !!st.shield, !!st.haste, !!st.defend, isCur, isSel, L.hexW, L.hexH, STYLE],
+    transition: FIGURE_GLIDE,
+    draw: function (c) { drawStack(c, L, st, isCur, isSel); }
+  }).enter({ opacity: 1, scale: 1 });
 }
 
 // ── Game over ─────────────────────────────────────────────────────────
@@ -2727,11 +2869,18 @@ module.exports = {
     });
   },
 
+  layout(env) {
+    var s = env.state;
+    applySize(s);
+    return phTreeMode(env, s) ? phTree(env, s) : null;
+  },
+
   render(ctx, env) {
     var s = env.state;
     var W = env.w, H = env.h;
     applySize(s);
     ctx.clear('#FFFFFF');
+    if (phTreeMode(env, s)) return;
     ctx.setColor('#000000');
     if (s.screen === 'setup') drawSetupScreen(ctx, env, s, W, H);
     else if (s.screen === 'title') drawTitleScreen(ctx, env, s, W, H);
