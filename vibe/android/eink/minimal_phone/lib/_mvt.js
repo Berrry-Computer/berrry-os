@@ -1,17 +1,30 @@
-// Mapbox Vector Tile (MVT 2.1) decoder: protobuf bytes -> plain objects.
+// Mapbox Vector Tile (MVT 2.1) decoder: protobuf bytes -> packed layers.
 //
 //   var mvt = require('./_mvt.js');
 //   var tile = mvt.decode(bytes);   // bytes: Uint8Array (already gunzipped)
-//   var tile = mvt.decode(bytes, {water: 1, transportation: 1});  // only these layers
+//   var tile = mvt.decode(bytes, {water: 1, poi: {props: ['name', 'class'], need: 'name'}});
 //   var d = mvt.decoder(bytes, only); d.step(Date.now() + 8)      // the same, in slices
-//   tile.water.features[0] -> { type: 3, props: {class: 'ocean'}, rings: [Int16Array [x,y,x,y,...], ...],
-//                                x0, y0, x1, y1,    // bounding box, for culling
-//                                holes }            // polygons: Uint8Array, 1 = ring i is a hole; null when none
 //
-// type is 1 point, 2 line, 3 polygon. Coordinates are tile-local, 0..extent
-// (usually 4096) plus the tile's buffer, kept as Int16Array: a downtown tile
-// holds ~70k points, which as plain number arrays outgrew a 16MB heap. Points come back as one ring holding every point. Pure JS,
-// no TextDecoder (QuickJS lacks it), so it runs on every host and in node.
+// `only` picks the layers to decode. 1 keeps every property; {props, need}
+// keeps just those keys and drops features that lack `need` before their
+// geometry is read. A layer comes back packed, with no object per feature:
+//
+//   l = { name, extent, n,                   // n features
+//         type:  Uint8Array(n),              // 1 point, 2 line, 3 polygon
+//         box:   Int16Array(4n),             // x0, y0, x1, y1 per feature, for culling
+//         rings: Uint32Array(n + 1),         // feature i owns rings rings[i] .. rings[i+1]-1
+//         at:    Uint32Array(R + 1),         // ring j is pts[at[j] .. at[j+1]] (x,y pairs)
+//         hole:  Uint8Array(R) | null,       // 1 = polygon ring j is a hole
+//         pts:   Int16Array,                 // every coordinate of the layer
+//         props: { key: Array(n) } }         // l.props.name[i]
+//   mvt.ring(l, j) -> Int16Array view of ring j
+//
+// Coordinates are tile-local, 0..extent (usually 4096) plus the tile's
+// buffer. A downtown z14 tile holds ~70k points in ~15k rings and ~10k
+// features: one object per feature and an Int16Array per ring took ~12MB of
+// QuickJS heap for ~0.3MB of points, so a 4-tile view outgrew the Kindle's
+// 16MB. Points come back as one ring per point. Pure JS, no TextDecoder
+// (QuickJS lacks it), so it runs on every host and in node.
 
 function Reader(buf) { this.buf = buf; this.pos = 0; }
 
@@ -78,59 +91,116 @@ function readValue(r, end) {
   return v;
 }
 
-function readGeometry(r, end) {
-  var rings = [], ring = null, x = 0, y = 0;
+// Growable typed array: the decoder appends a layer's coordinates and ring
+// offsets here, then copies them out at the exact size.
+function Grow(Type, n) { this.T = Type; this.a = new Type(n); this.n = 0; }
+Grow.prototype.push = function (v) {
+  if (this.n === this.a.length) { var b = new this.T(this.a.length * 2); b.set(this.a); this.a = b; }
+  this.a[this.n++] = v;
+};
+Grow.prototype.done = function () { return this.a.slice(0, this.n); };
+
+// Appends the geometry at r.pos..end to the layer under construction `b`:
+// points to b.pts, a ring start to b.at per ring. Returns the ring count.
+function readGeometry(r, end, b) {
+  var pts = b.pts, x = 0, y = 0, rings = 0, ring0 = -1;
   while (r.pos < end) {
     var cmd = r.varint(), id = cmd & 7, count = cmd >> 3;
-    if (id === 7) { if (ring && ring.length >= 2) ring.push(ring[0], ring[1]); continue; }
+    if (id === 7) {
+      if (ring0 >= 0 && pts.n - ring0 >= 2) { var a = pts.a; pts.push(a[ring0]); pts.push(a[ring0 + 1]); }
+      continue;
+    }
     for (var i = 0; i < count; i++) {
       x += r.zigzag(); y += r.zigzag();
-      if (id === 1 && (!ring || ring.length)) { ring = []; rings.push(ring); }
-      ring.push(x, y);
+      if (id === 1) { ring0 = pts.n; b.at.push(ring0); rings++; }
+      pts.push(x); pts.push(y);
     }
   }
-  // new Int16Array(array) is ~2x Int16Array.from(array) in QuickJS.
-  for (var r = 0; r < rings.length; r++) rings[r] = new Int16Array(rings[r]);
   return rings;
 }
 
-function readFeature(r, end, keys, values) {
-  var f = { type: 0, props: {}, rings: null, x0: 0, y0: 0, x1: 0, y1: 0, holes: null }, tags = null, geomStart = -1, geomEnd = -1;
+// Decodes one feature onto the layer under construction `b`. A feature
+// without geometry, or without b.need, adds nothing.
+function readFeature(r, end, keys, values, b) {
+  var type = 0, tags = null, geomStart = -1, geomEnd = -1;
   while (r.pos < end) {
     var key = r.varint(), field = key >> 3, wire = key & 7;
     if (field === 2) {
       var tend = r.varint() + r.pos;
       tags = [];
       while (r.pos < tend) tags.push(r.varint());
-    } else if (field === 3) f.type = r.varint();
+    } else if (field === 3) type = r.varint();
     else if (field === 4) {
       // Values may follow geometry, so remember where it is and decode last.
       geomEnd = r.varint() + r.pos; geomStart = r.pos; r.pos = geomEnd;
     } else r.skip(wire);
   }
-  if (tags) for (var t = 0; t + 1 < tags.length; t += 2) f.props[keys[tags[t]]] = values[tags[t + 1]];
-  if (geomStart >= 0) {
-    var save = r.pos;
-    r.pos = geomStart;
-    f.rings = readGeometry(r, geomEnd);
-    r.pos = save;
-    var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, poly = f.type === 3;
-    for (var i = 0; i < f.rings.length; i++) {
-      var ring = f.rings[i], a = 0, n = ring.length;
-      for (var j = 0; j < n; j += 2) {
-        if (ring[j] < x0) x0 = ring[j];
-        if (ring[j] > x1) x1 = ring[j];
-        if (ring[j + 1] < y0) y0 = ring[j + 1];
-        if (ring[j + 1] > y1) y1 = ring[j + 1];
-        if (poly && j + 3 < n) a += ring[j] * ring[j + 3] - ring[j + 2] * ring[j + 1];
-      }
-      // Polygon rings with negative area are holes (MVT 2.1 winding order).
-      if (poly && !(a > 0)) { if (!f.holes) f.holes = new Uint8Array(f.rings.length); f.holes[i] = 1; }
-    }
-    f.x0 = x0; f.y0 = y0; f.x1 = x1; f.y1 = y1;
+  if (geomStart < 0) return;
+  var want = b.want, got = null;
+  if (tags) for (var t = 0; t + 1 < tags.length; t += 2) {
+    var k = keys[tags[t]];
+    if (want && !want[k]) continue;
+    (got || (got = {}))[k] = values[tags[t + 1]];
   }
-  return f;
+  if (b.need && (!got || got[b.need] == null)) return;
+  var save = r.pos, at0 = b.at.n;
+  r.pos = geomStart;
+  var nr = readGeometry(r, geomEnd, b);
+  r.pos = save;
+  if (!nr) return;
+  var idx = b.n++, pts = b.pts.a, at = b.at.a, end1 = b.pts.n, poly = type === 3;
+  var x0 = 32767, y0 = 32767, x1 = -32768, y1 = -32768;
+  for (var j = at0; j < at0 + nr; j++) {
+    var s = at[j], e = j + 1 < at0 + nr ? at[j + 1] : end1, area = 0;
+    for (var q = s; q < e; q += 2) {
+      var px = pts[q], py = pts[q + 1];
+      if (px < x0) x0 = px;
+      if (px > x1) x1 = px;
+      if (py < y0) y0 = py;
+      if (py > y1) y1 = py;
+      if (poly && q + 3 < e) area += px * pts[q + 3] - pts[q + 2] * py;
+    }
+    // Polygon rings with negative area are holes (MVT 2.1 winding order).
+    b.hole.push(poly && !(area > 0) ? 1 : 0);
+    if (poly && !(area > 0)) b.holes = true;
+  }
+  b.type.push(type);
+  b.box.push(x0); b.box.push(y0); b.box.push(x1); b.box.push(y1);
+  b.rings.push(b.at.n);
+  var props = b.props;
+  if (b.want) {
+    // Picked keys: a few dense columns, undefined where a feature lacks one.
+    for (var pk in props) props[pk].push(got && got[pk] !== undefined ? got[pk] : undefined);
+  } else if (got) {
+    // Every key (a POI has ~80 name:xx): sparse columns, set where present.
+    for (var gk in got) (props[gk] || (props[gk] = []))[idx] = got[gk];
+  }
 }
+
+function newLayer(spec) {
+  var b = { n: 0, type: new Grow(Uint8Array, 64), box: new Grow(Int16Array, 256),
+            rings: new Grow(Uint32Array, 64), at: new Grow(Uint32Array, 64),
+            hole: new Grow(Uint8Array, 64), holes: false,
+            pts: new Grow(Int16Array, 1024), props: {}, want: null, need: null };
+  b.rings.push(0);
+  if (spec && typeof spec === 'object') {
+    if (spec.props) {
+      b.want = {};
+      for (var i = 0; i < spec.props.length; i++) { b.want[spec.props[i]] = 1; b.props[spec.props[i]] = []; }
+    }
+    b.need = spec.need || null;
+  }
+  return b;
+}
+
+function finishLayer(l, b) {
+  b.at.push(b.pts.n);
+  return { name: l.name, extent: l.extent, n: b.n, type: b.type.done(), box: b.box.done(),
+           rings: b.rings.done(), at: b.at.done(), hole: b.holes ? b.hole.done() : null,
+           pts: b.pts.done(), props: b.props };
+}
+
+function ring(l, j) { return l.pts.subarray(l.at[j], l.at[j + 1]); }
 
 // Scans a layer's header into `l` ({pos, end}): name, extent, keys, values
 // and where each feature is. Features decode only after the whole layer is
@@ -163,7 +233,7 @@ function scanLayer(r, l, only, until) {
 // epoch ms; Infinity = all of it) and returns the tile once it is done, null
 // before that. Each slice is at least one feature.
 function decoder(bytes, only) {
-  var r = new Reader(bytes), tile = {}, ranges = null, li = 0, layer = null, out = null, fi = 0;
+  var r = new Reader(bytes), tile = {}, ranges = null, li = 0, layer = null, b = null, fi = 0;
   return { step: function (until) {
     if (!ranges) {
       ranges = [];
@@ -181,17 +251,17 @@ function decoder(bytes, only) {
         if (ok === null) return null;
         if (!ok) { layer = null; li += 2; continue; }
         layer.scanned = true;
-        out = tile[layer.name] = { name: layer.name, extent: layer.extent, features: [] };
+        b = newLayer(only && only[layer.name]);
         fi = 0;
       }
       while (fi < layer.spans.length) {
         r.pos = layer.spans[fi];
-        var f = readFeature(r, layer.spans[fi + 1], layer.keys, layer.values);
+        readFeature(r, layer.spans[fi + 1], layer.keys, layer.values, b);
         fi += 2;
-        if (f.rings && f.rings.length) out.features.push(f);
         if ((++n & 31) === 0 && Date.now() >= until) return null;
       }
-      layer = null; li += 2;
+      if (b.n) tile[layer.name] = finishLayer(layer, b);
+      layer = null; b = null; li += 2;
     }
     return tile;
   } };
@@ -201,4 +271,4 @@ function decode(bytes, only) {
   return decoder(bytes, only).step(Infinity);
 }
 
-module.exports = { decode: decode, decoder: decoder };
+module.exports = { decode: decode, decoder: decoder, ring: ring };

@@ -303,7 +303,7 @@ function drawTiles(ctx, env, s, W, mapH, mapTop, labelBottom, boxes) {
   maptiles.reserve((tx1 - tx0 + 1) * (ty1 - ty0 + 1));
   for (var ty = ty0; ty <= ty1; ty++) {
     for (var tx = tx0; tx <= tx1; tx++) {
-      var t = maptiles.get(env, dz, tx, ty, budget, s.zoom >= 16);
+      var t = maptiles.get(env, dz, tx, ty, budget, s.zoom >= 17 ? 2 : s.zoom >= 16 ? 1 : 0);
       if (t) list.push({ tile: t, ox: Math.round(tx * size - x0), oy: Math.round(ty * size - y0) + mapTop, size: size });
       else missing++;
     }

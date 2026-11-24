@@ -1,8 +1,9 @@
 // Map renderer comparison: OpenMapTiles-schema vector tiles drawn with ctx.
 //
 // Reads data/mapcompare/<scene>.json: { zoom, tiles: [{ox, oy, size, layers}] }
-// where layers are lib/_mvt.js output and ox/oy/size place the tile on screen.
-// The fixture is built off-device (fetch + gunzip + _mvt.decode); a real map
+// where layers are {features: [{type, props, rings}]} (lib/_mvt.js's shape
+// before it packed layers) and ox/oy/size place the tile on screen.
+// The fixture is built off-device (fetch + gunzip + decode); a real map
 // needs a binary fetch first. params: scene street|city, style toner|casing|lines.
 
 var STYLES = {

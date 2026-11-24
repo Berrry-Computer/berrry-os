@@ -1,7 +1,7 @@
 // Vector map tiles: source, disk cache, decoded-tile cache.
 //
 //   var tiles = require('./_maptiles.js');
-//   var t = tiles.get(env, z, x, y, budget, near);   // decoded tile (lib/_mvt.js shape) or null
+//   var t = tiles.get(env, z, x, y, budget, detail); // decoded tile (lib/_mvt.js packed layers) or null
 //   budget = { until: Date.now() + ms }               // how long this frame may decode
 //   tiles.status(env)                  // { loading, error, attribution, maxzoom }
 //   tiles.reserve(n)                   // keep at least n decoded (tiles in the view)
@@ -30,13 +30,26 @@ var MAX_DECODED = 8;                        // a 600x800 view needs 1-6 tiles; r
 var MAX_DISK_BYTES = 64 * 1024 * 1024;
 var UA = 'Berrry-Map/1.0 (+https://github.com/Berrry-Computer/berrry-os)';
 
-// Layers the renderer draws; the rest (housenumber, boundary, ...) are
-// skipped by the decoder, which is the expensive part on device. Buildings
-// and POIs (most of a downtown tile's decode time) only for close zooms.
-var LAYERS = { water: 1, waterway: 1, park: 1, landcover: 1, transportation: 1,
-               transportation_name: 1, place: 1, water_name: 1 };
-var LAYERS_NEAR = { water: 1, waterway: 1, park: 1, landcover: 1, transportation: 1,
-                    transportation_name: 1, place: 1, water_name: 1, building: 1, poi: 1 };
+// Layers lib/_maprender.js draws, each with only the properties it reads;
+// `need` drops a feature (before its geometry is read) when that key is
+// missing. Everything else (housenumber, boundary, waterway, the ~80 name:xx
+// translations on a POI) is skipped by the decoder: a downtown z14 tile
+// decoded whole took ~12MB of JS heap, ~6MB of it POIs. By detail level:
+// 0 below z16, 1 adds buildings (z16), 2 adds POIs (z17+, where they draw).
+var LAYERS = { water: 1, park: { props: ['class'] }, landcover: { props: ['class'] },
+               transportation: { props: ['class', 'subclass', 'brunnel'] },
+               transportation_name: { props: ['class', 'name'], need: 'name' },
+               place: { props: ['class', 'name'], need: 'name' },
+               water_name: { props: ['name'], need: 'name' } };
+var LAYERS_BY_DETAIL = [LAYERS, withLayers({ building: { props: [] } }),
+                        withLayers({ building: { props: [] }, poi: { props: ['class', 'name', 'rank'], need: 'name' } })];
+
+function withLayers(extra) {
+  var o = {}, k;
+  for (k in LAYERS) o[k] = LAYERS[k];
+  for (k in extra) o[k] = extra[k];
+  return o;
+}
 
 var _src = null;            // { template, minzoom, maxzoom, attribution }
 var _srcLoading = false;
@@ -147,9 +160,11 @@ function fetchTile(env, src, z, x, y, key) {
       delete _failed[key];
       _lastError = null;
       env.fs.writeBytes(tilePath(key), res.bytes);
-      delete _decoded[key];   // a refetch replaces a stale decode
-      delete _decoded[key + '+'];
-      delete _jobs[key]; delete _jobs[key + '+'];
+      // A refetch replaces a stale decode, at every detail level.
+      for (var d = 0; d < LAYERS_BY_DETAIL.length; d++) {
+        var dk = d ? key + '+' + d : key;
+        delete _decoded[dk]; delete _jobs[dk];
+      }
       if (++_writes % 20 === 0) evictDisk(env);
       return;
     }
@@ -167,13 +182,15 @@ function fetchTile(env, src, z, x, y, key) {
 // decodes in slices (lib/_mvt.js decoder) across frames, so the JS thread is
 // back for input within a few ms; get() then sets budget.deferred and the
 // caller repaints later for the rest. No budget decodes in one go.
-// near: also decode buildings and POIs.
-function get(env, z, x, y, budget, near) {
+// detail: 0 base layers, 1 + buildings (z16), 2 + POIs (z17+). A tile is
+// cached per detail level.
+function get(env, z, x, y, budget, detail) {
+  detail = detail > 2 ? 2 : detail > 0 ? detail | 0 : 0;
   var n = 1 << z;
   if (y < 0 || y >= n) return null;
   x = ((x % n) + n) % n;
   var key = tileKey(z, x, y);
-  var dkey = near ? key + '+' : key;
+  var dkey = detail ? key + '+' + detail : key;
   if (_decoded[dkey]) { remember(dkey, _decoded[dkey]); return _decoded[dkey]; }
   var src = source(env);
   var job = _jobs[dkey];
@@ -187,7 +204,7 @@ function get(env, z, x, y, budget, near) {
     if (budget && now() >= budget.until) { budget.deferred = true; return null; }
     var bytes = env.fs.readBytes(tilePath(key));
     if (!bytes) { if (src) fetchTile(env, src, z, x, y, key); return null; }
-    job = _jobs[dkey] = { dec: mvt.decoder(bytes, near ? LAYERS_NEAR : LAYERS), key: key };
+    job = _jobs[dkey] = { dec: mvt.decoder(bytes, LAYERS_BY_DETAIL[detail]), key: key };
   }
   job.frame = _frame;
   if (budget && now() >= budget.until) { budget.deferred = true; return null; }
