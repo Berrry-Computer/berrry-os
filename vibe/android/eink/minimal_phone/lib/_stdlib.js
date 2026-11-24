@@ -879,6 +879,27 @@ ui.pagerIndicator = function(env, opts) {
   var total = Math.max(1, opts.count | 0), page = opts.page | 0;
   var g = _pagerIndicatorGeom(env, page, total, opts.x, opts.y, opts.w, opts.h, { wrap: opts.wrap });
   var z = opts.z != null ? opts.z : 30, prevId = opts.prevId || '_page_prev', nextId = opts.nextId || '_page_next';
+  var geom = { prevId: prevId, nextId: nextId,
+               prevHit: g.hasPrev ? g.prevHit : null, nextHit: g.hasNext ? g.nextHit : null };
+  // Painted, not reconciled (embedded, no layer engine): drawPageIndicator
+  // itself, so the result is the immediate indicator pixel for pixel (its
+  // own retained arrows and marker on VSYNC included). It registers
+  // _page_prev/_page_next; custom ids go on top of those.
+  if (!uiTreeMode(env)) {
+    var flat = ui.canvas({
+      key: opts.key || 'ind', origin: 'widget', x: 0, y: 0, w: env.w, h: env.h, z: z,
+      transition: _UI_CUT,
+      draw: function(c) {
+        drawPageIndicator(c, env, page, total, opts.x, opts.y, opts.w, opts.h, { wrap: opts.wrap });
+        if (geom.prevHit && prevId !== '_page_prev')
+          env.hitZone(geom.prevHit.x, geom.prevHit.y, geom.prevHit.w, geom.prevHit.h, prevId);
+        if (geom.nextHit && nextId !== '_page_next')
+          env.hitZone(geom.nextHit.x, geom.nextHit.y, geom.nextHit.w, geom.nextHit.h, nextId);
+      }
+    }).enter({ opacity: 1, scale: 1 });
+    flat._geom = geom;
+    return flat;
+  }
   var kids = [], slide = layersAnimate(env);
   var fade = { duration: slide ? 180 : 0, ease: 'ease', enterScale: 1, exitScale: 1 };
   // VSYNC: the legacy retained arrows (engine icon cards, a rounded black
@@ -955,8 +976,7 @@ ui.pagerIndicator = function(env, opts) {
     }).enter({ opacity: 1, scale: 1 }));
   }
   var node = ui.zstack({ key: opts.key || 'ind' }, kids);
-  node._geom = { prevId: prevId, nextId: nextId,
-                 prevHit: g.hasPrev ? g.prevHit : null, nextHit: g.hasNext ? g.nextHit : null };
+  node._geom = geom;
   return node;
 };
 

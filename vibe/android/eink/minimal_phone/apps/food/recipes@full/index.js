@@ -470,22 +470,6 @@ function listTree(env, recipes) {
     }
   }).enter({ opacity: 1, scale: 1 }));
 
-  // Painted (no layer engine): the indicator exactly as pageList drew it.
-  var tree = uiTreeMode(env);
-  if (!tree) {
-    var perPage = Math.max(1, Math.floor(listH / rowH));
-    var total = Math.max(1, Math.ceil(recipes.length / perPage));
-    var page = Math.max(0, Math.min(total - 1, env.state.listScroll | 0));
-    var ipr = env.input.pressed || null;  // lint-render-input: allow
-    kids.push(ui.canvas({
-      key: 'ind', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
-      deps: [W, H, bandTop, page, total, ipr], transition: _UI_CUT,
-      draw: function (ctx) {
-        drawPageIndicator(ctx, env, page, total, PAD, bandTop, W - PAD * 2, uiPagerHeight(env));
-      }
-    }).enter({ opacity: 1, scale: 1 }));
-  }
-
   // drawHeader already rules the top edge; rows only carry their own.
   kids.push(ui.pageList(env, {
     items: recipes,
@@ -494,7 +478,7 @@ function listTree(env, recipes) {
     rowH: rowH,
     cols: 1,
     stateKey: 'listScroll',
-    indicator: tree,
+    indicator: true,
     version: [W, rowH, ruleH, recipes.map(function (r) {
       return [r.slug, r.title, r.servings, r.steps ? r.steps.length : null];
     })],

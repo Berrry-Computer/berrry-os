@@ -67,23 +67,7 @@ function auditTree(env) {
 
   var rowH = Math.max(40, Math.round(FONT.body * 1.6) + GAP * 2);
   var listH = H - top - GAP - uiPagerHeight(env);
-  // Painted (embedded, the usual case) the indicator is drawPageIndicator in
-  // a card spanning the screen (untransformed, transparent above the band),
-  // exactly as pageList drew it; ui.pagerIndicator painted by uiPaintTree
-  // draws its chevrons a little differently on VSYNC hosts.
-  var tree = uiTreeMode(env), kids = [ui.header(env, 'App Audit')];
-  if (!tree) {
-    var total = Math.max(1, Math.ceil(ROWS.length / Math.max(1, Math.floor(listH / rowH))));
-    var page = Math.max(0, Math.min(total - 1, env.state.auditPage | 0));
-    var pr = env.input.pressed || null;  // lint-render-input: allow
-    kids.push(ui.canvas({
-      key: 'ind', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
-      deps: [W, H, top + listH, page, total, pr], transition: _UI_CUT,
-      draw: function (ctx) {
-        drawPageIndicator(ctx, env, page, total, PAD, top + listH, W - PAD * 2, uiPagerHeight(env));
-      }
-    }).enter({ opacity: 1, scale: 1 }));
-  }
+  var kids = [ui.header(env, 'App Audit')];
   kids.push(ui.pageList(env, {
     items: ROWS,
     y: top,
@@ -91,7 +75,7 @@ function auditTree(env) {
     rowH: rowH,
     cols: 1,
     stateKey: 'auditPage',
-    indicator: tree,
+    indicator: true,
     version: [ROWS.length, W],
     renderItem: function (i, x, y, w, ctx) {
       var r = ROWS[i];
