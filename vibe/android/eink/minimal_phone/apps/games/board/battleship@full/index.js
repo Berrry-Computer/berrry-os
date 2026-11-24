@@ -403,8 +403,10 @@ function drawMissMark(ctx, sx, sy, w, h, c, r) {
   ctx.setLineWidth(2);
   var rad = Math.max(3, Math.round(w * 0.22));
   var amp = Math.max(1, Math.round(w * 0.05));
-  ctx.drawCircle(sx + Math.round(w / 2) + jit(c,r,17,amp),
-                 sy + Math.round(h / 2) + jit(c,r,18,amp), rad);
+  // Floored: the frame truncated these fractional centers, a layer texture
+  // (drawn under a transform) would round them.
+  ctx.drawCircle(Math.floor(sx + Math.round(w / 2) + jit(c,r,17,amp)),
+                 Math.floor(sy + Math.round(h / 2) + jit(c,r,18,amp)), rad);
   ctx.setLineWidth(1);
 }
 
@@ -522,6 +524,175 @@ function drawMiniGrid(ctx, x, y, cell, viewGrid, shipGrid, kind) {
         ctx.fillCircle(sx + Math.floor(cell / 2), sy + Math.floor(cell / 2), Math.max(1, Math.floor(cell / 6)));
       }
     }
+  }
+}
+
+// ── Retained tree ─────────────────────────────────────────────────────────────
+// Press feedback dep: drawButton inverts from where the finger landed, so a
+// card with buttons repaints when a press lands inside it.
+function downIn(env, x, y, w, h) {
+  var t = env.input && env.input.touch;  // lint-render-input: allow
+  return t && t.down && t.downX >= x && t.downX < x + w && t.downY >= y && t.downY < y + h
+    ? [t.downX, t.downY] : null;
+}
+
+function seaCard(key, x, y, w, h, deps, draw) {
+  return ui.canvas({
+    key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true,
+    deps: deps, transition: _UI_CUT,
+    // Opaque paper under the old draw code, so glyph edges blend as they did
+    // in the frame.
+    draw: function(ctx) { ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h); ctx.setColor('#000000'); draw(ctx); }
+  }).enter({ opacity: 1, scale: 1 });
+}
+
+function seaTree(env) {
+  var s = env.state;
+  var W = env.w, H = env.h;
+
+  var hdr = ui.header(env, 'Sea Battle');
+  var headerY = uiHeaderHeight(env);
+  // Published for onInput: the only render-derived number tap resolution needs.
+  s._headerY = headerY;
+
+  // Footer height reserved below the big board (depends on phase)
+  var footerH = footerHeight(env, s);
+  sizeButtons(env);
+  computeBigCell(W, H, headerY, footerH);
+
+  var gox = gridOriginX();
+  var goy = gridOriginY(headerY);
+  var bigGridH = ROW_LABEL + ROWS * CELL_H;
+  var footerY = goy + bigGridH + 8;
+
+  var isOver = s.phase === 'over';
+  var bigIsTarget = s.phase === 'place' ? false : (s.bigView !== 'fleet');
+  var geom = [W, H, headerY, footerH, CELL_W, BOARD_X0, BOARD_X1, BOARD_YOFF, ROW_LABEL, COL_LABEL, TOP_GAP, BTN_H];
+
+  // ── Big board ────────────────────────────────────────────────────────────────
+  var boardDeps = geom.concat([s.phase, bigIsTarget,
+    bigIsTarget ? s.enemyView.join('') : s.playerHits.join(''),
+    bigIsTarget ? (isOver ? s.enemyGrid.join('') : '') : s.playerGrid.join(''),
+    bigIsTarget ? s.enemyShipsSer.join(',') : s.playerShipsSer.join(','),
+    s.phase === 'place' ? [s.placeIdx, s.placeHoriz, s.placePreviewC, s.placePreviewR] : null]);
+  var board = seaCard('board', 0, headerY, W, footerY - headerY, boardDeps, function(ctx) {
+    if (bigIsTarget) {
+      var eShips = deserializeShips(s.enemyShipsSer);
+      drawGrid(ctx, gox, goy, s.enemyView,
+               isOver ? s.enemyGrid : null,
+               (s.phase === 'battle' || isOver) ? eShips : null,
+               isOver, isOver ? 'Enemy fleet — revealed' : 'Enemy ocean — tap to fire', env);
+    } else {
+      var pShips = deserializeShips(s.playerShipsSer);
+      var plabel = s.phase === 'place' ? 'Your fleet — tap to place' : 'Your fleet';
+      drawGrid(ctx, gox, goy, s.playerHits, s.playerGrid, pShips, true, plabel, env);
+      if (s.phase === 'place' && s.placeIdx < SHIPS.length) {
+        var nextSz = SHIPS[s.placeIdx].size;
+        var valid = canPlace(s.playerGrid, s.placePreviewC, s.placePreviewR, nextSz, s.placeHoriz);
+        drawPlacementPreview(ctx, gox, goy, s.placePreviewC, s.placePreviewR, nextSz, s.placeHoriz, valid);
+      }
+    }
+  });
+
+  // ── Footer ───────────────────────────────────────────────────────────────────
+  var footDeps = geom.concat([s.phase, bigIsTarget, s.placeIdx, s.placeHoriz,
+    s.playerHits.join(''), s.playerGrid.join(''), s.enemyView.join(''), isOver ? s.enemyGrid.join('') : '',
+    s.enemyShipsSer.join(','), s.playerShipsSer.join(','),
+    s.coordInput, s.coordMsg, s.shots, s.hits, s.winner, downIn(env, 0, footerY, W, H - footerY)]);
+  var foot = seaCard('foot', 0, footerY, W, H - footerY, footDeps, function(ctx) {
+    seaFooter(ctx, env, s, footerH, footerY, bigIsTarget, isOver);
+  });
+
+  return ui.zstack({ key: 'sea' }, [hdr, board, foot]);
+}
+
+function seaFooter(ctx, env, s, footerH, footerY, bigIsTarget, isOver) {
+  // ── Footer ──────────────────────────────────────────────────────────────────
+  ctx.setColor('#000000');
+
+  if (s.phase === 'place') {
+    var py = footerY;
+    if (s.placeIdx < SHIPS.length) {
+      var ps = SHIPS[s.placeIdx];
+      // Ellipsize: at 2.6x the full hint ran off the right edge.
+      ctx.setFont(FONT.body);
+      var hint = 'Place ' + ps.name + ' (' + ps.size + ')  ·  ' +
+                 (s.placeHoriz ? 'Horizontal' : 'Vertical') + '  [R] rotate';
+      py = textLine(ctx, truncateText(ctx, hint, BOARD_X1 - BOARD_X0), BOARD_X0, py + 14, FONT.body);
+    }
+    ctx.setFont(FONT.body);
+    fitButton(ctx, env, 'Auto-place', BOARD_X0, py, 'auto_place');
+    fitButton(ctx, env, 'New game', BOARD_X1, py, 'new_game', {}, 'right');
+    return;
+  }
+
+  // battle / over footer: minimap on left, controls on right
+  var MINI = miniCell(env, footerH);
+  var miniW = COLS * MINI;
+  var miniLabel = bigIsTarget ? 'Your fleet' : 'Enemy ocean';
+  boardLabel(ctx, env, miniLabel, BOARD_X0, footerY);
+  var miniY = footerY + FONT.label + GAP;
+  if (bigIsTarget) {
+    drawMiniGrid(ctx, BOARD_X0, miniY, MINI, s.playerHits, s.playerGrid, 'fleet');
+  } else {
+    drawMiniGrid(ctx, BOARD_X0, miniY, MINI, s.enemyView, isOver ? s.enemyGrid : null, isOver ? 'fleet' : 'ocean');
+  }
+
+  var rx = BOARD_X0 + miniW + GAP * 2;     // right column x
+  var ry = footerY;
+  var colW = Math.max(BTN_H, BOARD_X1 - rx);
+
+  // Controls are laid out from measured label widths: the [Target]/[Fleet]
+  // view tabs on the left of the column, [New Game] right-anchored beside
+  // them when it fits and wrapped to a second row when it does not. It used
+  // to be drawn at W-PAD on the tab row unconditionally, so on a scaled
+  // display it landed on top of [Fleet].
+  ctx.setFont(FONT.body);
+  var wT = buttonWidth(ctx, 'Target') + GAP;
+  var wF = buttonWidth(ctx, 'Fleet') + GAP;
+  var wN = Math.min(buttonWidth(ctx, 'New game') + GAP, colW);
+  drawButton(ctx, env, 'Target', rx, ry, wT, BTN_H, 'view_target', { filled: bigIsTarget });
+  drawButton(ctx, env, 'Fleet', rx + wT + GAP, ry, wF, BTN_H, 'view_fleet', { filled: !bigIsTarget });
+  var tabsRight = rx + wT + GAP + wF;
+  var newX = rx + colW - wN;
+  ry += BTN_H + GAP;
+  if (newX >= tabsRight + GAP * 2) {
+    drawButton(ctx, env, 'New game', newX, footerY, wN, BTN_H, 'new_game', {});
+  } else {
+    drawButton(ctx, env, 'New game', rx, ry, wN, BTN_H, 'new_game', {});
+    ry += BTN_H + GAP;
+  }
+
+  if (isOver) {
+    ry = textLine(ctx, s.winner === 'player' ? 'You win!' : 'You lose', rx, ry, FONT.title, true);
+    var acc = s.shots > 0 ? '  ' + Math.round(s.hits * 100 / s.shots) + '%' : '';
+    textLine(ctx, 'Shots ' + s.shots + '  Hits ' + s.hits + acc, rx, ry, FONT.small);
+    return;
+  }
+
+  // battle controls
+  var eFlags = sunkFlags(deserializeShips(s.enemyShipsSer), s.enemyView);
+  var pFlags = sunkFlags(deserializeShips(s.playerShipsSer), s.playerHits);
+  ry = textLine(ctx, 'Enemy sunk ' + countSunk(eFlags) + '/5    You ' + countSunk(pFlags) + '/5',
+                rx, ry, FONT.small);
+
+  if (bigIsTarget) {
+    // coord input box (height tied to body font) + message
+    ctx.setFont(FONT.body);
+    var ibH = Math.round(ctx.measureText('M').height) + GAP;
+    var ibW = buttonWidth(ctx, 'A10_') + GAP;
+    ctx.setLineWidth(uiLine(env, 2));
+    ctx.strokeRect(rx, ry, ibW, ibH);
+    ctx.setLineWidth(1);
+    var disp = s.coordInput.length > 0 ? s.coordInput + '_' : 'A1';
+    var dm = ctx.measureText(disp);
+    ctx.fillText(disp, rx + Math.floor((ibW - dm.width) / 2), ry + Math.floor((ibH - dm.height) / 2));
+    if (s.coordMsg) ctx.fillText(s.coordMsg, rx + ibW + GAP, ry + Math.floor((ibH - dm.height) / 2));
+    textLine(ctx, 'Tap board or type coord + Enter', rx, ry + ibH + GAP, FONT.small);
+  } else {
+    if (s.coordMsg) ry = textLine(ctx, s.coordMsg, rx, ry, FONT.body);
+    ry = textLine(ctx, 'Incoming enemy shots shown here.', rx, ry, FONT.small);
+    textLine(ctx, 'Tap [Target] to fire back.', rx, ry, FONT.small);
   }
 }
 
@@ -690,134 +861,14 @@ module.exports = {
     return true;
   },
 
+  // Retained tree (uiTreeMode): header card, the big board card and the
+  // footer card (minimap, controls, coordinate entry). Without a layer engine
+  // render() paints the same tree.
+  layout(env) { return uiTreeMode(env) ? seaTree(env) : null; },
+
   render(ctx, env) {
-    var s = env.state;
-    var W = env.w, H = env.h;
-
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-    var headerY = drawHeader(ctx, env, 'Sea Battle');
-    // Published for onInput: the only render-derived number tap resolution needs.
-    s._headerY = headerY;
-
-    // Footer height reserved below the big board (depends on phase)
-    var footerH = footerHeight(env, s);
-    sizeButtons(env);
-    computeBigCell(W, H, headerY, footerH);
-
-    var gox = gridOriginX();
-    var goy = gridOriginY(headerY);
-    var bigGridH = ROW_LABEL + ROWS * CELL_H;
-    var footerY = goy + bigGridH + 8;
-
-    var isOver = s.phase === 'over';
-    var bigIsTarget = s.phase === 'place' ? false : (s.bigView !== 'fleet');
-
-    // ── Draw big board ──────────────────────────────────────────────────────────
-    if (bigIsTarget) {
-      var eShips = deserializeShips(s.enemyShipsSer);
-      drawGrid(ctx, gox, goy, s.enemyView,
-               isOver ? s.enemyGrid : null,
-               (s.phase === 'battle' || isOver) ? eShips : null,
-               isOver, isOver ? 'Enemy fleet — revealed' : 'Enemy ocean — tap to fire', env);
-    } else {
-      var pShips = deserializeShips(s.playerShipsSer);
-      var plabel = s.phase === 'place' ? 'Your fleet — tap to place' : 'Your fleet';
-      drawGrid(ctx, gox, goy, s.playerHits, s.playerGrid, pShips, true, plabel, env);
-      if (s.phase === 'place' && s.placeIdx < SHIPS.length) {
-        var nextSz = SHIPS[s.placeIdx].size;
-        var valid = canPlace(s.playerGrid, s.placePreviewC, s.placePreviewR, nextSz, s.placeHoriz);
-        drawPlacementPreview(ctx, gox, goy, s.placePreviewC, s.placePreviewR, nextSz, s.placeHoriz, valid);
-      }
-    }
-
-    // ── Footer ──────────────────────────────────────────────────────────────────
-    ctx.setColor('#000000');
-
-    if (s.phase === 'place') {
-      var py = footerY;
-      if (s.placeIdx < SHIPS.length) {
-        var ps = SHIPS[s.placeIdx];
-        // Ellipsize: at 2.6x the full hint ran off the right edge.
-        ctx.setFont(FONT.body);
-        var hint = 'Place ' + ps.name + ' (' + ps.size + ')  ·  ' +
-                   (s.placeHoriz ? 'Horizontal' : 'Vertical') + '  [R] rotate';
-        py = textLine(ctx, truncateText(ctx, hint, BOARD_X1 - BOARD_X0), BOARD_X0, py + 14, FONT.body);
-      }
-      ctx.setFont(FONT.body);
-      fitButton(ctx, env, 'Auto-place', BOARD_X0, py, 'auto_place');
-      fitButton(ctx, env, 'New game', BOARD_X1, py, 'new_game', {}, 'right');
-      return;
-    }
-
-    // battle / over footer: minimap on left, controls on right
-    var MINI = miniCell(env, footerH);
-    var miniW = COLS * MINI;
-    var miniLabel = bigIsTarget ? 'Your fleet' : 'Enemy ocean';
-    boardLabel(ctx, env, miniLabel, BOARD_X0, footerY);
-    var miniY = footerY + FONT.label + GAP;
-    if (bigIsTarget) {
-      drawMiniGrid(ctx, BOARD_X0, miniY, MINI, s.playerHits, s.playerGrid, 'fleet');
-    } else {
-      drawMiniGrid(ctx, BOARD_X0, miniY, MINI, s.enemyView, isOver ? s.enemyGrid : null, isOver ? 'fleet' : 'ocean');
-    }
-
-    var rx = BOARD_X0 + miniW + GAP * 2;     // right column x
-    var ry = footerY;
-    var colW = Math.max(BTN_H, BOARD_X1 - rx);
-
-    // Controls are laid out from measured label widths: the [Target]/[Fleet]
-    // view tabs on the left of the column, [New Game] right-anchored beside
-    // them when it fits and wrapped to a second row when it does not. It used
-    // to be drawn at W-PAD on the tab row unconditionally, so on a scaled
-    // display it landed on top of [Fleet].
-    ctx.setFont(FONT.body);
-    var wT = buttonWidth(ctx, 'Target') + GAP;
-    var wF = buttonWidth(ctx, 'Fleet') + GAP;
-    var wN = Math.min(buttonWidth(ctx, 'New game') + GAP, colW);
-    drawButton(ctx, env, 'Target', rx, ry, wT, BTN_H, 'view_target', { filled: bigIsTarget });
-    drawButton(ctx, env, 'Fleet', rx + wT + GAP, ry, wF, BTN_H, 'view_fleet', { filled: !bigIsTarget });
-    var tabsRight = rx + wT + GAP + wF;
-    var newX = rx + colW - wN;
-    ry += BTN_H + GAP;
-    if (newX >= tabsRight + GAP * 2) {
-      drawButton(ctx, env, 'New game', newX, footerY, wN, BTN_H, 'new_game', {});
-    } else {
-      drawButton(ctx, env, 'New game', rx, ry, wN, BTN_H, 'new_game', {});
-      ry += BTN_H + GAP;
-    }
-
-    if (isOver) {
-      ry = textLine(ctx, s.winner === 'player' ? 'You win!' : 'You lose', rx, ry, FONT.title, true);
-      var acc = s.shots > 0 ? '  ' + Math.round(s.hits * 100 / s.shots) + '%' : '';
-      textLine(ctx, 'Shots ' + s.shots + '  Hits ' + s.hits + acc, rx, ry, FONT.small);
-      return;
-    }
-
-    // battle controls
-    var eFlags = sunkFlags(deserializeShips(s.enemyShipsSer), s.enemyView);
-    var pFlags = sunkFlags(deserializeShips(s.playerShipsSer), s.playerHits);
-    ry = textLine(ctx, 'Enemy sunk ' + countSunk(eFlags) + '/5    You ' + countSunk(pFlags) + '/5',
-                  rx, ry, FONT.small);
-
-    if (bigIsTarget) {
-      // coord input box (height tied to body font) + message
-      ctx.setFont(FONT.body);
-      var ibH = Math.round(ctx.measureText('M').height) + GAP;
-      var ibW = buttonWidth(ctx, 'A10_') + GAP;
-      ctx.setLineWidth(uiLine(env, 2));
-      ctx.strokeRect(rx, ry, ibW, ibH);
-      ctx.setLineWidth(1);
-      var disp = s.coordInput.length > 0 ? s.coordInput + '_' : 'A1';
-      var dm = ctx.measureText(disp);
-      ctx.fillText(disp, rx + Math.floor((ibW - dm.width) / 2), ry + Math.floor((ibH - dm.height) / 2));
-      if (s.coordMsg) ctx.fillText(s.coordMsg, rx + ibW + GAP, ry + Math.floor((ibH - dm.height) / 2));
-      textLine(ctx, 'Tap board or type coord + Enter', rx, ry + ibH + GAP, FONT.small);
-    } else {
-      if (s.coordMsg) ry = textLine(ctx, s.coordMsg, rx, ry, FONT.body);
-      ry = textLine(ctx, 'Incoming enemy shots shown here.', rx, ry, FONT.small);
-      textLine(ctx, 'Tap [Target] to fire back.', rx, ry, FONT.small);
-    }
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, seaTree(env));
   },
 
   destroy(env) {}

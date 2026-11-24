@@ -128,7 +128,7 @@ function markBackEdges(g) {
 }
 
 // ---- layered layout (longest-path ranks) ----
-function layout(g, ctx, fontSize) {
+function layoutGraph(g, ctx, fontSize) {
   var ids = g.order, rank = {};
   markBackEdges(g);
   ids.forEach(function (id) { rank[id] = 0; });
@@ -247,140 +247,170 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode, i.e. standalone, not in modal_host): the
+  // graph as one full-screen card (repaints on pan/zoom) and the controls as
+  // a card over it. Embedded (modal_host) and without a layer engine render()
+  // paints the same tree.
+  layout: function (env) { return uiTreeMode(env) ? dotTree(env) : null; },
+
   render: function (ctx, env) {
-    var s = env.state, w = env.w, h = env.h;
-    var top = 0; // modal_host draws the header; we own the full embedded area
-
-    if (s._dot == null) {
-      var src = env.params && env.params.src;
-      var inline = env.params && env.params.dot;
-      var txt = src ? env.fs.read(src) : (inline || null);
-      s._dot = txt || DEFAULT_DOT;
-    }
-
-    var g = parseDot(s._dot);
-    if (env.cacheShared) env.cacheShared('_modalHdr', { title: 'DOT Graph' });
-
-    var fontSize = 14;
-    var lay = layout(g, ctx, fontSize);
-
-    var avail = w - 2 * PAD, availH = h - top - 2 * PAD;
-    // "Fit" = whole graph visible (width AND height), never upscaled past 1:1.
-    var fitScale = Math.min(avail / Math.max(1, lay.w), availH / Math.max(1, lay.h));
-    if (!isFinite(fitScale) || fitScale <= 0) fitScale = 1;
-    fitScale = Math.min(fitScale, 1);
-    if (s.zoom == null) s.zoom = 1;
-    var scale = fitScale * s.zoom;
-
-    // Publish the fit scale for onInput's zoom math (it cannot lay out).
-    if (env.cache) env.cache('_dotFitScale', fitScale);
-
-    // The modal header's action is cacheShared traffic, not input, so it stays
-    // here (same split as app.pick@full).
-    if (env.cacheShared && env.cacheShared('_modalActionFired')) {
-      env.cacheShared('_modalActionFired', null);
-      fitView(s); scale = fitScale;
-    }
-
-    // initial centering (also after Fit)
-    if (s.panX == null) {
-      s.panX = (w - lay.w * scale) / 2;
-      s.panY = top + Math.max(PAD, (availH - lay.h * scale) / 2);
-    }
-
-    function TX(x) { return x * scale + s.panX; }
-    function TY(y) { return y * scale + s.panY; }
-
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-    ctx.clip(0, top, w, h - top);
-
-    // edges first (under boxes)
-    g.edges.forEach(function (e) {
-      var a = lay.pos[e.from], b = lay.pos[e.to];
-      if (!a || !b) return;
-      var x1, y1, x2, y2, mx, my;
-      if (e.back) {
-        // route along the right side so it doesn't slice through boxes
-        var off = 26 * scale;
-        if (g.rankdir === 'LR') {
-          x1 = TX(a.x + a.w / 2); y1 = TY(a.y); x2 = TX(b.x + b.w / 2); y2 = TY(b.y);
-          var ya = TY(Math.min(a.y, b.y)) - off;
-          ctx.setLineWidth(2);
-          ctx.drawLine(x1, y1, x1, ya); ctx.drawLine(x1, ya, x2, ya);
-          drawArrow(ctx, x2, ya, x2, y2);
-          mx = (x1 + x2) / 2; my = ya;
-        } else {
-          x1 = TX(a.x + a.w); y1 = TY(a.y + a.h / 2); x2 = TX(b.x + b.w); y2 = TY(b.y + b.h / 2);
-          var xr = TX(Math.max(a.x + a.w, b.x + b.w)) + off;
-          ctx.setLineWidth(2);
-          ctx.drawLine(x1, y1, xr, y1); ctx.drawLine(xr, y1, xr, y2);
-          drawArrow(ctx, xr, y2, x2, y2);
-          mx = xr; my = (y1 + y2) / 2;
-        }
-        if (!e.label) return;
-        ctx.setFont(Math.max(10, 12 * scale), '');
-        var bm = ctx.measureText(e.label);
-        ctx.setColor('#FFFFFF'); ctx.fillRect(mx - bm.width / 2 - 2, my - bm.height / 2 - 1, bm.width + 4, bm.height + 2);
-        ctx.setColor('#000000'); ctx.fillText(e.label, mx - bm.width / 2, my - bm.height / 2);
-        return;
-      }
-      if (g.rankdir === 'LR') {
-        x1 = TX(a.x + a.w); y1 = TY(a.y + a.h / 2);
-        x2 = TX(b.x); y2 = TY(b.y + b.h / 2);
-      } else {
-        x1 = TX(a.x + a.w / 2); y1 = TY(a.y + a.h);
-        x2 = TX(b.x + b.w / 2); y2 = TY(b.y);
-      }
-      drawArrow(ctx, x1, y1, x2, y2);
-      if (e.label) {
-        mx = (x1 + x2) / 2; my = (y1 + y2) / 2;
-        ctx.setFont(Math.max(10, 12 * scale), '');
-        var m = ctx.measureText(e.label);
-        ctx.setColor('#FFFFFF'); ctx.fillRect(mx - m.width / 2 - 2, my - m.height / 2 - 1, m.width + 4, m.height + 2);
-        ctx.setColor('#000000'); ctx.fillText(e.label, mx - m.width / 2, my - m.height / 2);
-      }
-    });
-
-    // nodes
-    var fs = Math.max(10, fontSize * scale);
-    g.order.forEach(function (id) {
-      var nd = lay.pos[id]; if (!nd) return;
-      var x = TX(nd.x), y = TY(nd.y), bw = nd.w * scale, bh = nd.h * scale;
-      ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, bw, bh);   // square corners
-      ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(x, y, bw, bh);
-      ctx.setFont(fs, '');
-      var lbl = g.nodes[id].label, m = ctx.measureText(lbl);
-      ctx.fillText(lbl, x + (bw - m.width) / 2, y + (bh - fs) / 2);
-    });
-
-    ctx.unclip();
-
-    // Control cluster (always shown, embedded or not): [-] [+] [Fit].
-    // Big touch targets on an OPAQUE panel — drawButton only strokes an outline,
-    // so without a solid backing the graph lines bleed through and the glyphs
-    // vanish on e-ink.
-    // Round 4: joined plain keys (one shared 2px edge), natural size on tall
-    // screens, on an opaque backing with no frame of its own.
-    var bh2 = Math.max(48, uiPx(env, 60)), zw = uiPx(env, 72), ipad = GAP;
-    var clusterW = zw * 3;
-    var ox = w - PAD - clusterW;
-    var cy0 = h - PAD - bh2;
-
-    ctx.setColor('#FFFFFF');
-    ctx.fillRect(ox - ipad, cy0 - ipad, clusterW + ipad * 2, bh2 + ipad * 2);
-    ctx.setColor('#000000');
-    drawSegmented(ctx, env, ['−', '+', 'Fit'], ox, cy0, clusterW, bh2, -1,
-                  ['zoom_out', 'zoom_in', 'fit_btn'], { size: FONT.body });
-
-    // zoom % readout on its own opaque chip
-    ctx.setFont(FONT.small, '');
-    var zt = Math.round(s.zoom * 100) + '%';
-    var zm = ctx.measureText(zt);
-    var zry = cy0 + (bh2 - FONT.small) / 2;
-    ctx.setColor('#FFFFFF'); ctx.fillRect(PAD - 4, zry - 4, zm.width + 8, FONT.small + 8);
-    ctx.setColor('#000000'); ctx.fillText(zt, PAD, zry);
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, dotTree(env));
   },
 
   destroy: function () {}
 };
+
+function dotTree(env) {
+  var s = env.state, w = env.w, h = env.h;
+  var top = 0; // modal_host draws the header; we own the full embedded area
+
+  if (s._dot == null) {
+    var src = env.params && env.params.src;
+    var inline = env.params && env.params.dot;
+    var txt = src ? env.fs.read(src) : (inline || null);
+    s._dot = txt || DEFAULT_DOT;
+  }
+
+  var g = parseDot(s._dot);
+  if (env.cacheShared) env.cacheShared('_modalHdr', { title: 'DOT Graph' });
+
+  var fontSize = 14;
+  var mc = env._ctx;
+  mc.save();
+  var lay = layoutGraph(g, mc, fontSize);
+  mc.restore();
+
+  var avail = w - 2 * PAD, availH = h - top - 2 * PAD;
+  // "Fit" = whole graph visible (width AND height), never upscaled past 1:1.
+  var fitScale = Math.min(avail / Math.max(1, lay.w), availH / Math.max(1, lay.h));
+  if (!isFinite(fitScale) || fitScale <= 0) fitScale = 1;
+  fitScale = Math.min(fitScale, 1);
+  if (s.zoom == null) s.zoom = 1;
+  var scale = fitScale * s.zoom;
+
+  // Publish the fit scale for onInput's zoom math (it cannot lay out).
+  if (env.cache) env.cache('_dotFitScale', fitScale);
+
+  // The modal header's action is cacheShared traffic, not input, so it stays
+  // here (same split as app.pick@full).
+  if (env.cacheShared && env.cacheShared('_modalActionFired')) {
+    env.cacheShared('_modalActionFired', null);
+    fitView(s); scale = fitScale;
+  }
+
+  // initial centering (also after Fit)
+  if (s.panX == null) {
+    s.panX = (w - lay.w * scale) / 2;
+    s.panY = top + Math.max(PAD, (availH - lay.h * scale) / 2);
+  }
+  var panX = s.panX, panY = s.panY;
+  var graphCard = ui.canvas({
+    key: 'graph', x: 0, y: 0, w: w, h: h, origin: 'widget',
+    deps: [w, h, s._dot, scale, panX, panY], transition: _UI_CUT,
+    draw: function (ctx) {
+      function TX(x) { return x * scale + s.panX; }
+      function TY(y) { return y * scale + s.panY; }
+
+      ctx.setColor('#FFFFFF');
+      ctx.fillRect(0, 0, w, h);
+      ctx.setColor('#000000');
+      ctx.clip(0, top, w, h - top);
+
+      // edges first (under boxes)
+      g.edges.forEach(function (e) {
+        var a = lay.pos[e.from], b = lay.pos[e.to];
+        if (!a || !b) return;
+        var x1, y1, x2, y2, mx, my;
+        if (e.back) {
+          // route along the right side so it doesn't slice through boxes
+          var off = 26 * scale;
+          if (g.rankdir === 'LR') {
+            x1 = TX(a.x + a.w / 2); y1 = TY(a.y); x2 = TX(b.x + b.w / 2); y2 = TY(b.y);
+            var ya = TY(Math.min(a.y, b.y)) - off;
+            ctx.setLineWidth(2);
+            ctx.drawLine(x1, y1, x1, ya); ctx.drawLine(x1, ya, x2, ya);
+            drawArrow(ctx, x2, ya, x2, y2);
+            mx = (x1 + x2) / 2; my = ya;
+          } else {
+            x1 = TX(a.x + a.w); y1 = TY(a.y + a.h / 2); x2 = TX(b.x + b.w); y2 = TY(b.y + b.h / 2);
+            var xr = TX(Math.max(a.x + a.w, b.x + b.w)) + off;
+            ctx.setLineWidth(2);
+            ctx.drawLine(x1, y1, xr, y1); ctx.drawLine(xr, y1, xr, y2);
+            drawArrow(ctx, xr, y2, x2, y2);
+            mx = xr; my = (y1 + y2) / 2;
+          }
+          if (!e.label) return;
+          ctx.setFont(Math.max(10, 12 * scale), '');
+          var bm = ctx.measureText(e.label);
+          ctx.setColor('#FFFFFF'); ctx.fillRect(mx - bm.width / 2 - 2, my - bm.height / 2 - 1, bm.width + 4, bm.height + 2);
+          ctx.setColor('#000000'); ctx.fillText(e.label, mx - bm.width / 2, my - bm.height / 2);
+          return;
+        }
+        if (g.rankdir === 'LR') {
+          x1 = TX(a.x + a.w); y1 = TY(a.y + a.h / 2);
+          x2 = TX(b.x); y2 = TY(b.y + b.h / 2);
+        } else {
+          x1 = TX(a.x + a.w / 2); y1 = TY(a.y + a.h);
+          x2 = TX(b.x + b.w / 2); y2 = TY(b.y);
+        }
+        drawArrow(ctx, x1, y1, x2, y2);
+        if (e.label) {
+          mx = (x1 + x2) / 2; my = (y1 + y2) / 2;
+          ctx.setFont(Math.max(10, 12 * scale), '');
+          var m = ctx.measureText(e.label);
+          ctx.setColor('#FFFFFF'); ctx.fillRect(mx - m.width / 2 - 2, my - m.height / 2 - 1, m.width + 4, m.height + 2);
+          ctx.setColor('#000000'); ctx.fillText(e.label, mx - m.width / 2, my - m.height / 2);
+        }
+      });
+
+      // nodes
+      var fs = Math.max(10, fontSize * scale);
+      g.order.forEach(function (id) {
+        var nd = lay.pos[id]; if (!nd) return;
+        var x = TX(nd.x), y = TY(nd.y), bw = nd.w * scale, bh = nd.h * scale;
+        ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, bw, bh);   // square corners
+        ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(x, y, bw, bh);
+        ctx.setFont(fs, '');
+        var lbl = g.nodes[id].label, m = ctx.measureText(lbl);
+        ctx.fillText(lbl, x + (bw - m.width) / 2, y + (bh - fs) / 2);
+      });
+
+      ctx.unclip();
+
+    }
+  }).enter({ opacity: 1, scale: 1 });
+
+  // Control cluster (always shown, embedded or not): [-] [+] [Fit].
+  // Big touch targets on an OPAQUE panel — drawButton only strokes an outline,
+  // so without a solid backing the graph lines bleed through and the glyphs
+  // vanish on e-ink.
+  // Round 4: joined plain keys (one shared 2px edge), natural size on tall
+  // screens, on an opaque backing with no frame of its own.
+  var bh2 = Math.max(48, uiPx(env, 60)), zw = uiPx(env, 72), ipad = GAP;
+  var clusterW = zw * 3;
+  var ox = w - PAD - clusterW;
+  var cy0 = h - PAD - bh2;
+
+  var cardY = cy0 - ipad - 4;
+  var controls = ui.canvas({
+    key: 'controls', x: 0, y: cardY, w: w, h: h - cardY, origin: 'widget', zones: true,
+    deps: [w, h, Math.round(s.zoom * 100), bh2, zw], transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF');
+      ctx.fillRect(ox - ipad, cy0 - ipad, clusterW + ipad * 2, bh2 + ipad * 2);
+      ctx.setColor('#000000');
+      drawSegmented(ctx, env, ['−', '+', 'Fit'], ox, cy0, clusterW, bh2, -1,
+                    ['zoom_out', 'zoom_in', 'fit_btn'], { size: FONT.body });
+
+      // zoom % readout on its own opaque chip
+      ctx.setFont(FONT.small, '');
+      var zt = Math.round(s.zoom * 100) + '%';
+      var zm = ctx.measureText(zt);
+      var zry = Math.floor(cy0 + (bh2 - FONT.small) / 2);
+      ctx.setColor('#FFFFFF'); ctx.fillRect(PAD - 4, zry - 4, zm.width + 8, FONT.small + 8);
+      ctx.setColor('#000000'); ctx.fillText(zt, PAD, zry);
+    }
+  }).enter({ opacity: 1, scale: 1 });
+  return ui.zstack({ key: 'dot' }, [graphCard, controls]);
+}

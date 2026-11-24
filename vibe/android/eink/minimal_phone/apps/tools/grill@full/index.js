@@ -168,131 +168,14 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header card, the doneness table card (changes
+  // with the meat) and the metronome card (repaints each second while it
+  // runs). Without a layer engine render() paints the same tree.
+  layout(env) { return uiTreeMode(env) ? grillTree(env) : null; },
+
   render(ctx, env) {
-    var W = env.w, H = env.h, s = env.state;
-
-    var meat = MEATS[s.meat] ? s.meat : 'beef';
-
-    // --- continuous count-up + metronome ticks ---
-    // Double tick every `flipSec` seconds (the cue to flip); single tick each
-    // minute in between as a progress beat. When a flip lands on a minute the
-    // double wins. Never stops on its own — it's a metronome, not a timer.
-    var elapsed = s.accum + (s.running ? Date.now() - s.startedAt : 0);
-    if (s.running) {
-      var flips = Math.floor(elapsed / (s.flipSec * 1000));
-      var mins = Math.floor(elapsed / 60000);
-      if (flips > s.lastFlip) { if (s.sound) playTicks(env, 2); }
-      else if (mins > s.lastMin) { if (s.sound) playTicks(env, 1); }
-      s.lastFlip = flips;
-      s.lastMin = mins;
-      env.timer(1000);
-    }
-
-    // ---------------- draw ----------------
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-    // Where there is no tick output (Kindle) the toggle only ever promised a
-    // sound that could not play, so drop it and say so — the timer itself
-    // still works as a visual metronome.
-    var caps = env.capabilities || {};
-    var hasAudio = caps.audio !== false;
-    var y = drawHeader(ctx, env, 'Grill', hasAudio
-      ? { action: { label: s.sound ? 'Sound on' : 'Muted', id: 'sound', filled: s.sound } }
-      : { action: { label: 'Silent', id: null } });
-
-    // meat tabs: joined keys, the current one on (round 4 drawSegmented)
-    var tabH = grillButtonH(env);
-    drawSegmented(ctx, env, ['Beef', 'Pork'], PAD, y, W - PAD * 2, tabH,
-                  meat === 'pork' ? 1 : 0, ['tab:beef', 'tab:pork']);
-    y += tabH + GAP;
-
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.small);
-    ctx.fillText(truncateText(ctx, MEATS[meat].label + ' - target internal temp', W - PAD * 2), PAD, y);
-    y += FONT.small + GAP;
-
-    // Lay the timer block out from the bottom up using the shared safe-area
-    // helpers. The current rounded display needs a larger bottom inset, while
-    // 600x800 e-ink still gets compact rows.
-    var footerInset = uiFooterHorizontalInset(env);
-    var footerW = Math.max(1, W - footerInset * 2);
-    var bh = grillButtonH(env);
-    var srTop = H - grillBottomPad(env) - bh; // Start/Stop + Reset row
-    var adjTop = srTop - GAP - bh;            // Flip -/+ row
-    var infoTop = adjTop - GAP - FONT.small; // "flip every / next flip" line
-    var heroTop = infoTop - 4 - FONT.hero;   // elapsed count-up
-    var timerRuleY = heroTop - GAP;          // separator above the block
-
-    var noteMaxW = W - PAD * 2;
-    ctx.setFont(FONT.label);
-    var noteLines = wrapText(ctx, MEATS[meat].note, noteMaxW);
-    if (noteLines.length > 2) noteLines = [noteLines[0], truncateText(ctx, noteLines.slice(1).join(' '), noteMaxW)];
-    var noteH = noteLines.length * (FONT.label + 2);
-    var tableBottom = timerRuleY - noteH - GAP * 2;
-
-    var tempW = uiTouchSize(env, 90, { min: 72, max: 116 });
-    var tableCols = layoutX(PAD, W - PAD * 2).split([-1, tempW, tempW], GAP);
-    // Column heads: a caps section label, the units as plain captions; no
-    // extra rule (round 4: the header's is the one rule).
-    y += GAP;
-    sectionLabel(ctx, env, 'Doneness', y);
-    ctx.setFont(FONT.small);
-    centerInSpan(ctx, '°F', tableCols[1], y);
-    centerInSpan(ctx, '°C', tableCols[2], y);
-    y += FONT.label + GAP;
-
-    var rows = MEATS[meat].rows;
-    var rowH = Math.max(48, Math.floor((tableBottom - y - GAP) / rows.length));
-    for (var i = 0; i < rows.length; i++) {
-      var ry = y + i * rowH;
-      var mid = ry + Math.floor((rowH - FONT.section) / 2);
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.body);
-      ctx.fillText(truncateText(ctx, rows[i].name, tableCols[0].w), tableCols[0].x, mid + (FONT.section - FONT.body) / 2);
-      ctx.setFont(FONT.section, 'bold');   // the row's key numbers
-      centerInSpan(ctx, '' + rows[i].f, tableCols[1], mid);
-      centerInSpan(ctx, '' + cFromF(rows[i].f), tableCols[2], mid);
-      ctx.setColor('#CCCCCC');
-      ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
-    }
-
-    // note
-    var ny = tableBottom + GAP;
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.label);
-    for (var ni = 0; ni < noteLines.length; ni++) {
-      ctx.fillText(noteLines[ni], PAD, ny + ni * (FONT.label + 2));
-    }
-
-    // timer block (anchored bottom-up above) — continuous flip metronome
-    ctx.setColor('#000000');
-    ctx.fillRect(PAD, timerRuleY, W - PAD * 2, RULE);
-
-    // elapsed count-up
-    ctx.setFont(FONT.hero, 'bold');
-    centerText(ctx, fmtTimer(elapsed), heroTop, W);
-
-    // flip status: interval + time until the next flip cue
-    var flipMs = s.flipSec * 1000;
-    var nextFlipMs = (Math.floor(elapsed / flipMs) + 1) * flipMs - elapsed;
-    ctx.setFont(FONT.small);
-    var info = 'Flip every ' + fmtTimer(flipMs) +
-      (s.running ? '  ·  next flip in ' + fmtTimer(nextFlipMs) : '');
-    centerText(ctx, info, infoTop, W);
-
-    // flip-interval adjust (30-second steps)
-    var sideW = Math.min(uiTouchSize(env, 132, { min: 96, max: 172 }), Math.floor((footerW - GAP * 2) * 0.3));
-    var adjustCols = layoutX(footerInset, footerW).split([sideW, -1, sideW], GAP);
-    drawButton(ctx, env, '−', adjustCols[0].x, adjTop, adjustCols[0].w, bh, 'flip-', { size: FONT.title });
-    ctx.setFont(FONT.body);
-    var lbl = 'Flip ' + fmtTimer(flipMs);
-    ctx.setColor('#000000');
-    centerInSpan(ctx, lbl, adjustCols[1], adjTop + Math.floor((bh - FONT.body) / 2));
-    drawButton(ctx, env, '+', adjustCols[2].x, adjTop, adjustCols[2].w, bh, 'flip+', { size: FONT.title });
-
-    var actionCols = layoutX(footerInset, footerW).cols(2, GAP);
-    drawButton(ctx, env, s.running ? 'Stop' : 'Start', actionCols[0].x, srTop, actionCols[0].w, bh, 'startstop', { filled: !s.running, size: FONT.body });
-    drawButton(ctx, env, 'Reset', actionCols[1].x, srTop, actionCols[1].w, bh, 'reset', { size: FONT.body });
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, grillTree(env));
   },
 
   destroy(env) {
@@ -300,3 +183,149 @@ module.exports = {
     audioStop(env);
   }
 };
+
+function grillTree(env) {
+  var W = env.w, H = env.h, s = env.state;
+
+  var meat = MEATS[s.meat] ? s.meat : 'beef';
+
+  // --- continuous count-up + metronome ticks ---
+  // Double tick every `flipSec` seconds (the cue to flip); single tick each
+  // minute in between as a progress beat. When a flip lands on a minute the
+  // double wins. Never stops on its own — it's a metronome, not a timer.
+  var elapsed = s.accum + (s.running ? Date.now() - s.startedAt : 0);
+  if (s.running) {
+    var flips = Math.floor(elapsed / (s.flipSec * 1000));
+    var mins = Math.floor(elapsed / 60000);
+    if (flips > s.lastFlip) { if (s.sound) playTicks(env, 2); }
+    else if (mins > s.lastMin) { if (s.sound) playTicks(env, 1); }
+    s.lastFlip = flips;
+    s.lastMin = mins;
+    env.timer(1000);
+  }
+
+  // Where there is no tick output (Kindle) the toggle only ever promised a
+  // sound that could not play, so drop it and say so — the timer itself
+  // still works as a visual metronome.
+  var caps = env.capabilities || {};
+  var hasAudio = caps.audio !== false;
+  var hopts = hasAudio
+    ? { action: { label: s.sound ? 'Sound on' : 'Muted', id: 'sound', filled: s.sound } }
+    : { action: { label: 'Silent', id: null } };
+  var top = uiHeaderSlots(env, 'Grill', hopts).top;
+
+  // Lay the timer block out from the bottom up using the shared safe-area
+  // helpers. The current rounded display needs a larger bottom inset, while
+  // 600x800 e-ink still gets compact rows.
+  var footerInset = uiFooterHorizontalInset(env);
+  var footerW = Math.max(1, W - footerInset * 2);
+  var bh = grillButtonH(env);
+  var srTop = H - grillBottomPad(env) - bh; // Start/Stop + Reset row
+  var adjTop = srTop - GAP - bh;            // Flip -/+ row
+  var infoTop = adjTop - GAP - FONT.small; // "flip every / next flip" line
+  var heroTop = infoTop - 4 - FONT.hero;   // elapsed count-up
+  var timerRuleY = heroTop - GAP;          // separator above the block
+
+  var table = ui.canvas({
+    key: 'table', x: 0, y: top, w: W, h: timerRuleY - top, origin: 'widget', zones: true,
+    deps: [W, H, meat], transition: _UI_CUT,
+    draw: function(ctx) {
+      ctx.setColor('#FFFFFF');
+      ctx.fillRect(0, top, W, timerRuleY - top);
+      ctx.setColor('#000000');
+      var y = top;
+      // meat tabs: joined keys, the current one on (round 4 drawSegmented)
+      var tabH = grillButtonH(env);
+      drawSegmented(ctx, env, ['Beef', 'Pork'], PAD, y, W - PAD * 2, tabH,
+                    meat === 'pork' ? 1 : 0, ['tab:beef', 'tab:pork']);
+      y += tabH + GAP;
+
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.small);
+      ctx.fillText(truncateText(ctx, MEATS[meat].label + ' - target internal temp', W - PAD * 2), PAD, y);
+      y += FONT.small + GAP;
+
+      var noteMaxW = W - PAD * 2;
+      ctx.setFont(FONT.label);
+      var noteLines = wrapText(ctx, MEATS[meat].note, noteMaxW);
+      if (noteLines.length > 2) noteLines = [noteLines[0], truncateText(ctx, noteLines.slice(1).join(' '), noteMaxW)];
+      var noteH = noteLines.length * (FONT.label + 2);
+      var tableBottom = timerRuleY - noteH - GAP * 2;
+
+      var tempW = uiTouchSize(env, 90, { min: 72, max: 116 });
+      var tableCols = layoutX(PAD, W - PAD * 2).split([-1, tempW, tempW], GAP);
+      // Column heads: a caps section label, the units as plain captions; no
+      // extra rule (round 4: the header's is the one rule).
+      y += GAP;
+      sectionLabel(ctx, env, 'Doneness', y);
+      ctx.setFont(FONT.small);
+      centerInSpan(ctx, '°F', tableCols[1], y);
+      centerInSpan(ctx, '°C', tableCols[2], y);
+      y += FONT.label + GAP;
+
+      var rows = MEATS[meat].rows;
+      var rowH = Math.max(48, Math.floor((tableBottom - y - GAP) / rows.length));
+      for (var i = 0; i < rows.length; i++) {
+        var ry = y + i * rowH;
+        var mid = ry + Math.floor((rowH - FONT.section) / 2);
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.body);
+        ctx.fillText(truncateText(ctx, rows[i].name, tableCols[0].w), tableCols[0].x, mid + (FONT.section - FONT.body) / 2);
+        ctx.setFont(FONT.section, 'bold');   // the row's key numbers
+        centerInSpan(ctx, '' + rows[i].f, tableCols[1], mid);
+        centerInSpan(ctx, '' + cFromF(rows[i].f), tableCols[2], mid);
+        ctx.setColor('#CCCCCC');
+        ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
+      }
+
+      // note
+      var ny = tableBottom + GAP;
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.label);
+      for (var ni = 0; ni < noteLines.length; ni++) {
+        ctx.fillText(noteLines[ni], PAD, ny + ni * (FONT.label + 2));
+      }
+    }
+  }).enter({ opacity: 1, scale: 1 });
+
+  // timer block (anchored bottom-up above) — continuous flip metronome
+  var flipMs = s.flipSec * 1000;
+  var nextFlipMs = (Math.floor(elapsed / flipMs) + 1) * flipMs - elapsed;
+  var info = 'Flip every ' + fmtTimer(flipMs) +
+    (s.running ? '  ·  next flip in ' + fmtTimer(nextFlipMs) : '');
+  var elapsedText = fmtTimer(elapsed);
+  var timer = ui.canvas({
+    key: 'timer', x: 0, y: timerRuleY, w: W, h: H - timerRuleY, origin: 'widget', zones: true,
+    deps: [W, H, elapsedText, info, !!s.running, s.flipSec], transition: _UI_CUT,
+    draw: function(ctx) {
+      ctx.setColor('#FFFFFF');
+      ctx.fillRect(0, timerRuleY, W, H - timerRuleY);
+      ctx.setColor('#000000');
+      ctx.fillRect(PAD, timerRuleY, W - PAD * 2, RULE);
+
+      // elapsed count-up
+      ctx.setFont(FONT.hero, 'bold');
+      centerText(ctx, elapsedText, heroTop, W);
+
+      // flip status: interval + time until the next flip cue
+      ctx.setFont(FONT.small);
+      centerText(ctx, info, infoTop, W);
+
+      // flip-interval adjust (30-second steps)
+      var sideW = Math.min(uiTouchSize(env, 132, { min: 96, max: 172 }), Math.floor((footerW - GAP * 2) * 0.3));
+      var adjustCols = layoutX(footerInset, footerW).split([sideW, -1, sideW], GAP);
+      drawButton(ctx, env, '−', adjustCols[0].x, adjTop, adjustCols[0].w, bh, 'flip-', { size: FONT.title });
+      ctx.setFont(FONT.body);
+      var lbl = 'Flip ' + fmtTimer(flipMs);
+      ctx.setColor('#000000');
+      centerInSpan(ctx, lbl, adjustCols[1], adjTop + Math.floor((bh - FONT.body) / 2));
+      drawButton(ctx, env, '+', adjustCols[2].x, adjTop, adjustCols[2].w, bh, 'flip+', { size: FONT.title });
+
+      var actionCols = layoutX(footerInset, footerW).cols(2, GAP);
+      drawButton(ctx, env, s.running ? 'Stop' : 'Start', actionCols[0].x, srTop, actionCols[0].w, bh, 'startstop', { filled: !s.running, size: FONT.body });
+      drawButton(ctx, env, 'Reset', actionCols[1].x, srTop, actionCols[1].w, bh, 'reset', { size: FONT.body });
+    }
+  }).enter({ opacity: 1, scale: 1 });
+
+  return ui.zstack({ key: 'grill' }, [ui.header(env, 'Grill', hopts), table, timer]);
+}

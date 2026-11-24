@@ -161,68 +161,111 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header card, the page (body, buttons, link)
+  // as one card, and the pager. Without a layer engine render() paints the
+  // same tree.
+  layout(env) { return uiTreeMode(env) ? welcomeTree(env) : null; },
+
   render(ctx, env) {
-    var W = env.w, H = env.h, s = env.state;
-    var page = Math.max(0, Math.min(s.page || 0, PAGE_COUNT - 1));
-    s.page = page;
-
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-    var top = drawHeader(ctx, env, 'Welcome', { action: { label: 'Skip', id: 'skip' } });
-
-    // One centred column; wide panels get a readable measure, not edge-to-edge.
-    var colW = Math.min(W - PAD * 2, uiSize(560, env, { min: 280 }));
-    var x = Math.floor((W - colW) / 2);
-
-    // Footer, bottom up: pager, then the page's buttons.
-    var pagerH = uiPagerHeight(env);
-    var pagerY = H - pagerH;
-    var btnH = uiTouchSize(env, 56, { min: 56, max: 104 });
-    var by = pagerY - GAP * 2 - btnH;
-    ctx.setFont(FONT.body, 'bold');
-    if (page < PAGE_COUNT - 1) {
-      drawButton(ctx, env, page === 0 ? 'Get started' : 'Next', x, by, colW, btnH, 'next', { filled: true });
-    } else if (hasTerminal(env)) {
-      var half = Math.floor((colW - GAP) / 2);
-      drawButton(ctx, env, 'Open Terminal', x, by, half, btnH, 'open_terminal', { filled: true });
-      ctx.setFont(FONT.body);
-      drawButton(ctx, env, 'Maybe later', x + half + GAP, by, colW - half - GAP, btnH, 'done');
-    } else {
-      drawButton(ctx, env, 'Done', x, by, colW, btnH, 'done', { filled: true });
-    }
-
-    // Last page: the way to the limits page, as a plain link row.
-    var bodyBottom = by - GAP * 2;
-    if (page === PAGE_COUNT - 1) {
-      var linkH = uiTouchSize(env, 56);
-      var ly = by - GAP - linkH;
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.body);
-      ctx.fillText("What Berrry can't do", x, midTextY(ctx, ly, linkH));
-      var chs = uiPx(env, 24);
-      drawIcon(ctx, 'chevron_right', x + colW - chs, ly + Math.floor((linkH - chs) / 2), chs, chs);
-      env.hitZone(x, ly, colW, linkH, 'open_limits');
-      bodyBottom = ly - GAP;
-    }
-
-    ctx.clip(0, top, W, Math.max(0, bodyBottom - top));
-    ctx.setColor('#000000');
-    var y = top + PAD;
-    if (page === 0) {
-      // The greeting sits a third of the way down instead of hugging the rule.
-      ctx.setFont(FONT.hero, 'bold');
-      var blockH = textHeight(ctx) + PAD;
-      ctx.setFont(FONT.body);
-      blockH += wrapText(ctx, welcomeText(env), colW).length * (textHeight(ctx) + GAP);
-      y = Math.max(y, top + Math.floor((bodyBottom - top - blockH) / 3));
-      drawWelcome(ctx, env, x, y, colW);
-    }
-    else if (page === 1) drawMove(ctx, env, x, y, colW);
-    else drawAgent(ctx, env, x, y, colW);
-    ctx.unclip();
-
-    drawPageIndicator(ctx, env, page, PAGE_COUNT, PAD, pagerY, W - PAD * 2, pagerH);
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, welcomeTree(env));
   },
 
   destroy(env) {}
 };
+
+function welcomeTree(env) {
+  var W = env.w, H = env.h, s = env.state;
+  var page = Math.max(0, Math.min(s.page || 0, PAGE_COUNT - 1));
+  s.page = page;
+  var hopts = { action: { label: 'Skip', id: 'skip' } };
+  var top = uiHeaderHeight(env, hopts);
+  var pagerH = uiPagerHeight(env);
+  var pagerY = H - pagerH;
+  var pr = env.input.pressed || null;  // lint-render-input: allow
+  if (pr === '_page_prev' || pr === '_page_next' || pr === 'back_btn' || pr === 'skip') pr = null;
+
+  // The page card spans from the top (the header covers it there) so its
+  // chevron draws untransformed, as it did straight into the frame.
+  var kids = [ui.header(env, 'Welcome', hopts), ui.canvas({
+    key: 'page', x: 0, y: 0, w: W, h: pagerY, origin: 'widget', zones: true,
+    deps: [W, H, top, page, pr, hasTerminal(env), hasKeyboard(env)], transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, pagerY - top);   // opaque card
+      ctx.setColor('#000000');
+      drawWelcomePage(ctx, env, page, top, pagerY);
+    }
+  }).enter({ opacity: 1, scale: 1 })];
+
+  // In a layer tree the pager is ui.pagerIndicator (drawPageIndicator makes
+  // engine cards of its own on VSYNC); painted, drawPageIndicator as before,
+  // in a card spanning the screen so the chevrons draw untransformed.
+  if (uiTreeMode(env)) {
+    kids.push(ui.pagerIndicator(env, { key: 'ind', page: page, count: PAGE_COUNT,
+                                       x: PAD, y: pagerY, w: W - PAD * 2, h: pagerH }));
+  } else {
+    var ipr = env.input.pressed || null;  // lint-render-input: allow
+    kids.push(ui.canvas({
+      key: 'ind', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+      deps: [W, H, page, ipr], transition: _UI_CUT,
+      draw: function (ctx) {
+        ctx.setColor('#000000');
+        drawPageIndicator(ctx, env, page, PAGE_COUNT, PAD, pagerY, W - PAD * 2, pagerH);
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+  }
+  return ui.zstack({ key: 'welcome' }, kids);
+}
+
+function drawWelcomePage(ctx, env, page, top, pagerY) {
+  var W = env.w;
+
+  // One centred column; wide panels get a readable measure, not edge-to-edge.
+  var colW = Math.min(W - PAD * 2, uiSize(560, env, { min: 280 }));
+  var x = Math.floor((W - colW) / 2);
+
+  // Footer, bottom up: pager, then the page's buttons.
+  var btnH = uiTouchSize(env, 56, { min: 56, max: 104 });
+  var by = pagerY - GAP * 2 - btnH;
+  ctx.setFont(FONT.body, 'bold');
+  if (page < PAGE_COUNT - 1) {
+    drawButton(ctx, env, page === 0 ? 'Get started' : 'Next', x, by, colW, btnH, 'next', { filled: true });
+  } else if (hasTerminal(env)) {
+    var half = Math.floor((colW - GAP) / 2);
+    drawButton(ctx, env, 'Open Terminal', x, by, half, btnH, 'open_terminal', { filled: true });
+    ctx.setFont(FONT.body);
+    drawButton(ctx, env, 'Maybe later', x + half + GAP, by, colW - half - GAP, btnH, 'done');
+  } else {
+    drawButton(ctx, env, 'Done', x, by, colW, btnH, 'done', { filled: true });
+  }
+
+  // Last page: the way to the limits page, as a plain link row.
+  var bodyBottom = by - GAP * 2;
+  if (page === PAGE_COUNT - 1) {
+    var linkH = uiTouchSize(env, 56);
+    var ly = by - GAP - linkH;
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.body);
+    ctx.fillText("What Berrry can't do", x, midTextY(ctx, ly, linkH));
+    var chs = uiPx(env, 24);
+    drawIcon(ctx, 'chevron_right', x + colW - chs, ly + Math.floor((linkH - chs) / 2), chs, chs);
+    env.hitZone(x, ly, colW, linkH, 'open_limits');
+    bodyBottom = ly - GAP;
+  }
+
+  ctx.clip(0, top, W, Math.max(0, bodyBottom - top));
+  ctx.setColor('#000000');
+  var y = top + PAD;
+  if (page === 0) {
+    // The greeting sits a third of the way down instead of hugging the rule.
+    ctx.setFont(FONT.hero, 'bold');
+    var blockH = textHeight(ctx) + PAD;
+    ctx.setFont(FONT.body);
+    blockH += wrapText(ctx, welcomeText(env), colW).length * (textHeight(ctx) + GAP);
+    y = Math.max(y, top + Math.floor((bodyBottom - top - blockH) / 3));
+    drawWelcome(ctx, env, x, y, colW);
+  }
+  else if (page === 1) drawMove(ctx, env, x, y, colW);
+  else drawAgent(ctx, env, x, y, colW);
+  ctx.unclip();
+}

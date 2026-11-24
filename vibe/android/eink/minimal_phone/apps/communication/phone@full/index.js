@@ -58,35 +58,49 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header, the Dialer/Recent keys, then the
+  // dialer (number card + keypad card) or the call log (ui.pageList). Without
+  // a layer engine render() paints the same tree.
+  layout(env) { return uiTreeMode(env) ? phoneTree(env) : null; },
+
   render(ctx, env) {
-    var W = env.w, H = env.h;
-    var s = env.state;
-
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    var y = drawHeader(ctx, env, 'Phone');
-
-    if (!hasCallLog(env)) {
-      renderDialer(ctx, env, s, W, H, y);
-      return;
-    }
-
-    // Round 4: Dialer/Recent as joined plain keys, the current one on.
-    var tabH = uiPx(env, 44);
-    drawSegmented(ctx, env, ['Dialer', 'Recent'], PAD, y, W - PAD * 2, tabH,
-                  s.mode === 'dialer' ? 0 : 1, ['tab_dialer', 'tab_recent']);
-    y += tabH + GAP * 2;
-
-    if (s.mode === 'dialer') {
-      renderDialer(ctx, env, s, W, H, y);
-    } else {
-      renderRecent(ctx, env, s, W, H, y);
-    }
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, phoneTree(env));
   },
 
   destroy(env) { env.cancelTimers(); }
 };
+
+// One retained block: the old immediate draw code in widget coordinates, its
+// hit zones kept as layer hits, repainted only when deps change.
+function card(key, x, y, w, h, deps, draw) {
+  return ui.canvas({ key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true,
+                     deps: deps, transition: _UI_CUT, draw: draw }).enter({ opacity: 1, scale: 1 });
+}
+
+function phoneTree(env) {
+  var W = env.w, H = env.h;
+  var s = env.state;
+  var kids = [ui.header(env, 'Phone')];
+  var y = uiHeaderHeight(env);
+
+  if (!hasCallLog(env)) {
+    return ui.zstack({ key: 'phone' }, kids.concat(dialerNodes(env, s, W, H, y)));
+  }
+
+  // Round 4: Dialer/Recent as joined plain keys, the current one on.
+  var tabH = uiPx(env, 44), tabY = y, sel = s.mode === 'dialer' ? 0 : 1;
+  kids.push(card('tabs', PAD, tabY, W - PAD * 2, tabH,
+    [sel, W, tabY, tabH, env.input.pressed], function(ctx) {  // lint-render-input: allow
+      ctx.setColor('#000000');
+      drawSegmented(ctx, env, ['Dialer', 'Recent'], PAD, tabY, W - PAD * 2, tabH,
+                    sel, ['tab_dialer', 'tab_recent']);
+    }));
+  y += tabH + GAP * 2;
+
+  kids = kids.concat(s.mode === 'dialer' ? dialerNodes(env, s, W, H, y) : recentNodes(env, s, W, H, y));
+  return ui.zstack({ key: 'phone' }, kids);
+}
 
 // Dialer input: hardware keys plus the on-screen keypad zones ('key_<digit>').
 function dialerInput(env, s) {
@@ -126,7 +140,7 @@ function recentInput(env, s) {
   return pageListInput(env, { stateKey: 'scrollY' });
 }
 
-function renderDialer(ctx, env, s, W, H, y) {
+function dialerNodes(env, s, W, H, y) {
   // Dialpad
   var padKeys = [
     ['1','2','3'],
@@ -148,8 +162,11 @@ function renderDialer(ctx, env, s, W, H, y) {
   var cellW = Math.floor((inner - GAP * 2) / 3);
   var keyH = uiKeyHeight(env, cellW, { max: 88 });
   var hasHint = hasKeys(env);
-  ctx.setFont(FONT.small);
-  var hintH = hasHint ? textHeight(ctx) + GAP : 0;
+  var mc = env._ctx;
+  mc.save();
+  mc.setFont(FONT.small);
+  var hintH = hasHint ? textHeight(mc) + GAP : 0;
+  mc.restore();
   var bottom = H - PAD - hintH;
   var callY = bottom - keyH;
   var padY = callY - GAP - (keyH * 4 + GAP * 3);
@@ -158,57 +175,65 @@ function renderDialer(ctx, env, s, W, H, y) {
   // Number display: bold, centred in whatever room the pad leaves, with the
   // display's rule on its baseline so an empty number is not just a void.
   var numDisplay = s.number || '';
-  if (numDisplay) {
-    var numFont = FONT.jumbo;
-    ctx.setFont(numFont, 'bold');
-    while (numFont > FONT.body && (ctx.measureText(numDisplay).width > inner ||
-                                   textHeight(ctx) > numH - GAP * 2)) {
-      numFont -= 2;
+  var number = card('number', 0, numTop, W, numH, [numDisplay, W, numTop, numH], function(ctx) {
+    ctx.setColor('#000000');
+    if (numDisplay) {
+      var numFont = FONT.jumbo;
       ctx.setFont(numFont, 'bold');
+      while (numFont > FONT.body && (ctx.measureText(numDisplay).width > inner ||
+                                     textHeight(ctx) > numH - GAP * 2)) {
+        numFont -= 2;
+        ctx.setFont(numFont, 'bold');
+      }
+      var nm = ctx.measureText(numDisplay);
+      ctx.fillText(numDisplay, Math.floor((W - nm.width) / 2), midTextY(ctx, numTop, numH - RULE));
     }
-    var nm = ctx.measureText(numDisplay);
-    ctx.fillText(numDisplay, Math.floor((W - nm.width) / 2), midTextY(ctx, numTop, numH - RULE));
-  }
-  drawRule(ctx, env, numTop + numH - RULE);
+    drawRule(ctx, env, numTop + numH - RULE);
+  });
 
-  ctx.setFont(FONT.small);
-  var subH = textHeight(ctx);
-  ctx.setFont(FONT.key);
-  var digitH = textHeight(ctx);
-
-  for (var row = 0; row < padKeys.length; row++) {
-    for (var col = 0; col < 3; col++) {
-      var cx = PAD + col * (cellW + GAP);
-      var cy = padY + row * (keyH + GAP);
-      var digit = padKeys[row][col];
-      var sub = padSub[row][col];
-      (function(digit, sub) {
-        drawKey(ctx, env, null, cx, cy, cellW, keyH, 'key_' + digit, {
-          draw: function(x0, y0, w0, h0) {
-            var gap = sub ? Math.floor(GAP / 2) : 0;
-            var stackH = digitH + (sub ? subH + gap : 0);
-            var top = y0 + Math.floor((h0 - stackH) / 2);
-            ctx.setFont(FONT.key);
-            var dm = ctx.measureText(digit);
-            ctx.fillText(digit, x0 + Math.floor((w0 - dm.width) / 2), top);
-            if (sub) {
-              ctx.setFont(FONT.small);
-              var sm = ctx.measureText(sub);
-              ctx.fillText(sub, x0 + Math.floor((w0 - sm.width) / 2), top + digitH + gap);
-            }
-          }
-        });
-      })(digit, sub);
-    }
-  }
-
-  // Call: the primary action, the one key that is on.
-  drawKey(ctx, env, 'Call', PAD, callY, inner, keyH, 'call_btn', { on: true, size: FONT.title });
-
-  if (hasHint) {
+  var keypad = card('keypad', 0, padY, W, H - padY,
+    [W, H, padY, cellW, keyH, hasHint, env.input.pressed], function(ctx) {  // lint-render-input: allow
+    ctx.setColor('#000000');
     ctx.setFont(FONT.small);
-    centerText(ctx, 'Backspace to delete, Enter to call', callY + keyH + GAP, W);
-  }
+    var subH = textHeight(ctx);
+    ctx.setFont(FONT.key);
+    var digitH = textHeight(ctx);
+
+    for (var row = 0; row < padKeys.length; row++) {
+      for (var col = 0; col < 3; col++) {
+        var cx = PAD + col * (cellW + GAP);
+        var cy = padY + row * (keyH + GAP);
+        var digit = padKeys[row][col];
+        var sub = padSub[row][col];
+        (function(digit, sub) {
+          drawKey(ctx, env, null, cx, cy, cellW, keyH, 'key_' + digit, {
+            draw: function(x0, y0, w0, h0) {
+              var gap = sub ? Math.floor(GAP / 2) : 0;
+              var stackH = digitH + (sub ? subH + gap : 0);
+              var top = y0 + Math.floor((h0 - stackH) / 2);
+              ctx.setFont(FONT.key);
+              var dm = ctx.measureText(digit);
+              ctx.fillText(digit, x0 + Math.floor((w0 - dm.width) / 2), top);
+              if (sub) {
+                ctx.setFont(FONT.small);
+                var sm = ctx.measureText(sub);
+                ctx.fillText(sub, x0 + Math.floor((w0 - sm.width) / 2), top + digitH + gap);
+              }
+            }
+          });
+        })(digit, sub);
+      }
+    }
+
+    // Call: the primary action, the one key that is on.
+    drawKey(ctx, env, 'Call', PAD, callY, inner, keyH, 'call_btn', { on: true, size: FONT.title });
+
+    if (hasHint) {
+      ctx.setFont(FONT.small);
+      centerText(ctx, 'Backspace to delete, Enter to call', callY + keyH + GAP, W);
+    }
+  });
+  return [number, keypad];
 }
 
 // Physical keys? env.system.hardwareKeyboard when the host reports it (Android,
@@ -219,34 +244,33 @@ function hasKeys(env) {
   return !(env.capabilities && env.capabilities.hardwareKeyboard === false);
 }
 
-function renderRecent(ctx, env, s, W, H, y) {
-  if (_loadingLog) {
-    ctx.setFont(FONT.body);
-    centerText(ctx, 'Loading call log...', y + 40, W);
-    env.timer(300);
-    return;
-  }
-
-  if (!_callLog || _callLog.length === 0) {
-    ctx.setFont(FONT.body);
-    centerText(ctx, 'No recent calls', y + 40, W);
-    return;
+function recentNodes(env, s, W, H, y) {
+  if (_loadingLog || !_callLog || _callLog.length === 0) {
+    var msg = _loadingLog ? 'Loading call log...' : 'No recent calls';
+    if (_loadingLog) env.timer(300);
+    return [card('msg', 0, y, W, H - y, [msg, W, y], function(ctx) {
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.body);
+      centerText(ctx, msg, y + 40, W);
+    })];
   }
 
   // Round 4: name (bold when missed) over a plain caption; time on the right.
-  ctx.setFont(FONT.body);
-  var nameLH = textHeight(ctx);
-  ctx.setFont(FONT.small);
-  var capLH = textHeight(ctx);
+  var mc = env._ctx;
+  mc.save();
+  mc.setFont(FONT.body);
+  var nameLH = textHeight(mc);
+  mc.setFont(FONT.small);
+  var capLH = textHeight(mc);
+  mc.restore();
   var rowH = Math.max(nameLH + capLH + GAP * 4, uiPx(env, 64), uiMinTouchPx(env));
-  pageList(ctx, env, {
+  return [ui.pageList(env, {
     items: _callLog.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scrollY',
-    managed: true,
-    version: [_callLogGen, clockUses24h(env)],   // kept pages
-    renderItem: function(i, ix, iy, iw) {
+    version: [_callLogGen, clockUses24h(env), nameLH, capLH],   // kept pages
+    renderItem: function(i, ix, iy, iw, ctx) {
       var entry = _callLog[i];
       var hitId = 'log_' + i;
-      var pressed = env.input.pressed === hitId;
+      var pressed = env.input.pressed === hitId;  // lint-render-input: allow
       if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
 
       var missed = entry.type === calllog.TYPE_MISSED;
@@ -272,5 +296,5 @@ function renderRecent(ctx, env, s, W, H, y) {
       ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
       env.hitZone(ix, iy, iw, rowH, hitId);
     }
-  });
+  })];
 }

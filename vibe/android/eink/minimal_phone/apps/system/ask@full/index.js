@@ -79,104 +79,171 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): question, choices and the field + Send row
+  // as three cards. Embedded (terminal inline / modal, the usual case),
+  // hosts without a layer engine and a screen under the overlay keyboard
+  // paint the same tree from render().
+  layout: function (env) { return _askTreeOn(env) ? askTree(env) : null; },
+
   render: function (ctx, env) {
-    var p = env.params || {};
-    var opts = choices(p);
-    var multi = p.multi === '1' || p.multi === 'true';
-    var showField = p.free !== '0' && p.free !== 'false';
-    if (env.state.draft == null) env.state.draft = '';
-    if (env.state.sel == null) env.state.sel = {};
-
-    // Draw the caret only when the keyboard actually points here. The runtime
-    // decides that -- an inline instance takes focus when the user taps it --
-    // and it will not deliver a key to an unfocused widget, so this is purely
-    // about what the field looks like. Taps work regardless of focus.
-    var focused = hasFocus(env);
-
-    var W = env.w, H = env.h, pad = GAP;
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    // --- question (wrapped) ---
-    // The question is this screen's title: bold body (round 4).
-    ctx.setFont(FONT.body, 'bold');
-    var qlines = wrapText(ctx, p.q || 'Choose:', W - pad * 2);
-    var lineH = FONT.body + 6, qy = pad;
-    for (var i = 0; i < qlines.length; i++) ctx.fillText(qlines[i], pad, qy + i * lineH);
-    var top = qy + qlines.length * lineH + GAP;
-
-    // --- bottom: free-text field + Send (Send also needed for multi) ---
-    var ih = uiTouchSize(env, 52, { min: 52, max: 88 });
-    var bottomTop = H;
-    if (showField || multi) {
-      bottomTop = H - pad - ih;
-      ctx.setFont(FONT.body);
-      var sw = Math.max(uiTouchSize(env, 96, { min: 96, max: 160 }), buttonWidth(ctx, 'Send'));
-      var fw = W - pad * 2 - (showField ? GAP + sw : 0);
-      if (showField) {
-        inputField(ctx, env, env.state, 'draft', {
-          id: 'fld',
-          managed: true,
-          x: pad,
-          y: bottomTop,
-          w: fw,
-          h: ih,
-          focused: focused,
-          placeholder: p.placeholder || 'Other...'
-        });
-      }
-      var bx = showField ? pad + fw + GAP : pad;
-      var bwSend = showField ? sw : W - pad * 2;
-      drawButton(ctx, env, 'Send', bx, bottomTop, bwSend, ih, 'send', { filled: true });
-    }
-
-    // --- choices grid (fills the gap between question and field) ---
-    if (opts.length) {
-      var gridBottom = bottomTop - (showField || multi ? GAP : 0);
-      // Two columns by default, but drop to a single full-width column when any
-      // label is too long for a half-width button — full width fits most
-      // answers without ellipsizing (uses the space instead of cutting text).
-      ctx.setFont(FONT.body);
-      var halfBw = Math.floor((W - pad * 2 - GAP) / 2);
-      var anyLong = false;
-      for (var li = 0; li < opts.length; li++) {
-        var lbl = (multi ? '[x] ' : '') + opts[li];
-        if (ctx.measureText(lbl).width > halfBw - GAP * 2) { anyLong = true; break; }
-      }
-      var cols = anyLong ? 1 : 2, rows = Math.ceil(opts.length / cols);
-      var bw = Math.floor((W - pad * 2 - GAP * (cols - 1)) / cols);
-      // Fit the grid into the band between question and field, but CAP the
-      // button height so a tall (fullscreen modal) instance doesn't blow the
-      // choices up into giant slabs. Shrink below 48 only when the box is short
-      // so the grid can't overflow into the field/Send and overlap it.
-      var fit = Math.floor((gridBottom - top - GAP * (rows - 1)) / rows);
-      var bh = Math.max(1, Math.min(fit, Math.max(64, uiPx(env, 64))));
-      for (var n = 0; n < opts.length; n++) {
-        var c = n % cols, r = Math.floor(n / cols);
-        var x = pad + c * (bw + GAP), y = top + r * (bh + GAP);
-        var sel = multi && env.state.sel[n];
-        // Clip the label to the button so a shrunk (cramped) button can never
-        // bleed its text over the neighbouring row / field.
-        ctx.clip(x, y, bw, bh);
-        if (multi) {
-          // Round 4: a real checkbox at the left of the key, label after it.
-          drawButton(ctx, env, '', x, y, bw, bh, 'opt:' + n);
-          var pr = pressing(env, x, y, bw, bh);
-          ctx.setColor(pr ? '#FFFFFF' : '#000000');
-          ctx.setFont(FONT.body);
-          var cs = Math.min(uiPx(env, 24), bh - GAP);
-          var cx = x + GAP * 2;
-          if (pr && !sel) { ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(cx, y + Math.floor((bh - cs) / 2), cs, cs); ctx.setLineWidth(1); }
-          else drawCheckbox(ctx, env, cx, y + Math.floor((bh - cs) / 2), cs, sel);
-          ctx.setColor(pr ? '#FFFFFF' : '#000000');
-          var tx = cx + cs + GAP * 2;
-          ctx.fillText(truncateText(ctx, opts[n], x + bw - GAP - tx), tx, midTextY(ctx, y, bh));
-          ctx.setColor('#000000');
-        } else {
-          drawButton(ctx, env, opts[n], x, y, bw, bh, 'opt:' + n);
-        }
-        ctx.unclip();
-      }
-    }
+    if (!_askTreeOn(env)) uiPaintTree(ctx, env, askTree(env));
   }
 };
+
+// The overlay keyboard (Kindle) is drawn into the frame, under layer cards:
+// while the field has focus the screen paints immediately (the cards are not
+// declared, so the engine drops them).
+function _askTreeOn(env) {
+  if (!uiTreeMode(env)) return false;
+  var p = env.params || {};
+  var showField = p.free !== '0' && p.free !== 'false';
+  return !(env.capabilities && env.capabilities.overlayKeyboard && showField && hasFocus(env));
+}
+
+function askTree(env) {
+  var p = env.params || {};
+  var opts = choices(p);
+  var multi = p.multi === '1' || p.multi === 'true';
+  var showField = p.free !== '0' && p.free !== 'false';
+  if (env.state.draft == null) env.state.draft = '';
+  if (env.state.sel == null) env.state.sel = {};
+
+  // Draw the caret only when the keyboard actually points here. The runtime
+  // decides that -- an inline instance takes focus when the user taps it --
+  // and it will not deliver a key to an unfocused widget, so this is purely
+  // about what the field looks like. Taps work regardless of focus.
+  var focused = hasFocus(env);
+
+  var W = env.w, H = env.h, pad = GAP;
+  var pr = env.input.pressed || null;  // lint-render-input: allow
+  var mc = env._ctx;
+  mc.save();
+
+  // --- question (wrapped) ---
+  // The question is this screen's title: bold body (round 4).
+  mc.setFont(FONT.body, 'bold');
+  var qlines = wrapText(mc, p.q || 'Choose:', W - pad * 2);
+  var lineH = FONT.body + 6, qy = pad;
+  var top = qy + qlines.length * lineH + GAP;
+
+  // --- bottom: free-text field + Send (Send also needed for multi) ---
+  var ih = uiTouchSize(env, 52, { min: 52, max: 88 });
+  var bottomTop = H, sw = 0, fw = 0;
+  if (showField || multi) {
+    bottomTop = H - pad - ih;
+    mc.setFont(FONT.body);
+    sw = Math.max(uiTouchSize(env, 96, { min: 96, max: 160 }), buttonWidth(mc, 'Send'));
+    fw = W - pad * 2 - (showField ? GAP + sw : 0);
+  }
+
+  // Two columns by default, but drop to a single full-width column when any
+  // label is too long for a half-width button — full width fits most
+  // answers without ellipsizing (uses the space instead of cutting text).
+  mc.setFont(FONT.body);
+  var halfBw = Math.floor((W - pad * 2 - GAP) / 2);
+  var anyLong = false;
+  for (var li = 0; li < opts.length; li++) {
+    var lbl = (multi ? '[x] ' : '') + opts[li];
+    if (mc.measureText(lbl).width > halfBw - GAP * 2) { anyLong = true; break; }
+  }
+  mc.restore();
+
+  var kids = [ui.canvas({
+    key: 'q', x: 0, y: 0, w: W, h: Math.min(H, top), origin: 'widget', zones: true,
+    deps: [W, qlines], transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF'); ctx.fillRect(0, 0, W, top);   // opaque card
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.body, 'bold');
+      for (var i = 0; i < qlines.length; i++) ctx.fillText(qlines[i], pad, qy + i * lineH);
+    }
+  }).enter({ opacity: 1, scale: 1 })];
+
+  if (showField || multi) {
+    var fieldId = 'fld';
+    // Keyboard visibility is a per-frame assertion (inputField makes it while
+    // drawing); a retained card does not draw every frame, so make it here.
+    if (showField && focused && env.showKeyboard) env.showKeyboard('text');
+    kids.push(ui.canvas({
+      key: 'field', x: 0, y: bottomTop, w: W, h: H - bottomTop, origin: 'widget', zones: true,
+      deps: [W, H, bottomTop, ih, sw, fw, showField, env.state.draft, focused, p.placeholder || '',
+             JSON.stringify(env.cache('_fieldCursor:' + fieldId) || null),
+             JSON.stringify(env.cache('_fieldSelection:' + fieldId) || null),
+             pr === fieldId || pr === 'send' ? pr : null],
+      transition: _UI_CUT,
+      draw: function (ctx) {
+        ctx.setColor('#FFFFFF'); ctx.fillRect(0, bottomTop, W, H - bottomTop);   // opaque card
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.body);
+        if (showField) {
+          inputField(ctx, env, env.state, 'draft', {
+            id: fieldId,
+            managed: true,
+            x: pad,
+            y: bottomTop,
+            w: fw,
+            h: ih,
+            focused: focused,
+            placeholder: p.placeholder || 'Other...'
+          });
+        }
+        var bx = showField ? pad + fw + GAP : pad;
+        var bwSend = showField ? sw : W - pad * 2;
+        drawButton(ctx, env, 'Send', bx, bottomTop, bwSend, ih, 'send', { filled: true });
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+  }
+
+  // --- choices grid (fills the gap between question and field) ---
+  if (opts.length) {
+    var gridBottom = bottomTop - (showField || multi ? GAP : 0);
+    var cols = anyLong ? 1 : 2, rows = Math.ceil(opts.length / cols);
+    var bw = Math.floor((W - pad * 2 - GAP * (cols - 1)) / cols);
+    // Fit the grid into the band between question and field, but CAP the
+    // button height so a tall (fullscreen modal) instance doesn't blow the
+    // choices up into giant slabs. Shrink below 48 only when the box is short
+    // so the grid can't overflow into the field/Send and overlap it.
+    var fit = Math.floor((gridBottom - top - GAP * (rows - 1)) / rows);
+    var bh = Math.max(1, Math.min(fit, Math.max(64, uiPx(env, 64))));
+    var gridH = Math.max(1, rows * bh + (rows - 1) * GAP);
+    kids.push(ui.canvas({
+      key: 'grid', x: 0, y: top, w: W, h: gridH, origin: 'widget', zones: true,
+      deps: [W, top, opts, multi, cols, bw, bh, multi ? JSON.stringify(env.state.sel) : null,
+             pr && pr.indexOf('opt:') === 0 ? pr : null],
+      transition: _UI_CUT,
+      draw: function (ctx) {
+        ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, gridH);   // opaque card
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.body);
+        for (var n = 0; n < opts.length; n++) {
+          var c = n % cols, r = Math.floor(n / cols);
+          var x = pad + c * (bw + GAP), y = top + r * (bh + GAP);
+          var sel = multi && env.state.sel[n];
+          // Clip the label to the button so a shrunk (cramped) button can never
+          // bleed its text over the neighbouring row / field.
+          ctx.clip(x, y, bw, bh);
+          if (multi) {
+            // Round 4: a real checkbox at the left of the key, label after it.
+            drawButton(ctx, env, '', x, y, bw, bh, 'opt:' + n);
+            var prs = pressing(env, x, y, bw, bh);
+            ctx.setColor(prs ? '#FFFFFF' : '#000000');
+            ctx.setFont(FONT.body);
+            var cs = Math.min(uiPx(env, 24), bh - GAP);
+            var cx = x + GAP * 2;
+            if (prs && !sel) { ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(cx, y + Math.floor((bh - cs) / 2), cs, cs); ctx.setLineWidth(1); }
+            else drawCheckbox(ctx, env, cx, y + Math.floor((bh - cs) / 2), cs, sel);
+            ctx.setColor(prs ? '#FFFFFF' : '#000000');
+            var tx = cx + cs + GAP * 2;
+            ctx.fillText(truncateText(ctx, opts[n], x + bw - GAP - tx), tx, midTextY(ctx, y, bh));
+            ctx.setColor('#000000');
+          } else {
+            drawButton(ctx, env, opts[n], x, y, bw, bh, 'opt:' + n);
+          }
+          ctx.unclip();
+        }
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+  }
+  return ui.zstack({ key: 'ask' }, kids);
+}

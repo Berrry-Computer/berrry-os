@@ -90,92 +90,14 @@ module.exports = {
 
   destroy: function () { _d = null; },
 
+  // Retained tree (uiTreeMode): header, then one canvas for the detail and
+  // its action buttons (or the empty state). Without a layer engine render()
+  // paints the same tree.
+  layout: function (env) { return uiTreeMode(env) ? eventTree(env) : null; },
+
   render: function (ctx, env) {
     ctx.clear('#ffffff');
-
-    // Always re-read the handoff: this widget is a singleton, so navigating
-    // here again (a different tapped block) reuses the instance without a fresh
-    // init(). load() reads the latest cacheShared('_eventDetail') each render,
-    // so the view tracks the most recently tapped event instead of the first.
-    var d = load(env);
-    var W = env.w, H = env.h;
-    var act = (d && d.act) || 'Event';
-    var y = drawHeader(ctx, env, truncateText(ctx, act, W - 2 * PAD - 60));
-
-    if (!d) {
-      drawEmptyState(ctx, env, y, {
-        title: 'No event selected',
-        body: 'Open Schedule or Bay Events and tap an event to see its details here.'
-      });
-      return;
-    }
-
-    var x = PAD, w = W - 2 * PAD;
-
-    // Act (large)
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.title, 'bold');
-    y = wrap(ctx, act, x, y, w, FONT.title, 2) + GAP;
-
-    // Venue · hood
-    if (d.venue) {
-      ctx.setFont(FONT.body);
-      ctx.fillText(truncateText(ctx, d.venue, w), x, y); y += FONT.body + GAP / 2;
-    }
-    if (d.loc) {
-      ctx.setFont(FONT.small);
-      ctx.fillText(truncateText(ctx, d.loc, w), x, y); y += FONT.small;
-    }
-
-    // Rule
-    y += GAP;
-    y = drawRule(ctx, env, y) + GAP * 2;
-
-    // When (this block's set window) + doors
-    ctx.setFont(FONT.body, 'bold');
-    var when = dayLabel(d.date) + ' · ' + fmtHour(env, d.start) +
-      (d.end != null ? '–' + fmtHour(env, d.end) : '');
-    ctx.fillText(when, x, y); y += FONT.body + GAP;
-
-    ctx.setFont(FONT.small);
-    if (d.doors) {
-      ctx.fillText(truncateText(ctx, 'Doors ' + d.doors, w), x, y);
-      y += FONT.small + 4;
-    }
-
-    // Genre + price/age
-    if (d.genre) { ctx.fillText(truncateText(ctx, d.genre, w), x, y); y += FONT.small + 4; }
-    if (d.priceAge) { ctx.fillText(truncateText(ctx, d.priceAge, w), x, y); y += FONT.small + 4; }
-
-    // --- action buttons, stacked and pinned toward the bottom ---
-    var bh = uiPx(env, 56), gap = GAP;
-    var hasTix = !!(d.url && d.url.indexOf('http') === 0);
-    var nBtn = hasTix ? 3 : 2;
-    var fpad = uiFooterBottomPad(env);
-    var by = H - fpad - (bh * nBtn + gap * (nBtn - 1));
-
-    // Description blurb — fills the gap between the meta and the buttons,
-    // wrapped to width and clipped so it never collides with the buttons.
-    if (d.desc) {
-      y += GAP;
-      ctx.setColor('#000000');
-      y = drawRule(ctx, env, y) + GAP * 2;
-      ctx.setFont(FONT.small);
-      wrapClip(ctx, d.desc, x, y, w, FONT.small + 4, by - GAP);
-    }
-
-    ctx.setColor('#000000');
-    drawButton(ctx, env, 'Directions', x, by, w, bh, 'ev_dir', { filled: true, size: FONT.body });
-    var cy = by + bh + gap;
-    drawButton(ctx, env, 'Add to calendar', x, cy, w, bh, 'ev_cal', { size: FONT.body });
-    var ty = cy + bh + gap;
-    if (hasTix) drawButton(ctx, env, 'Tickets', x, ty, w, bh, 'ev_tix', { size: FONT.body });
-
-    env.cache('evActions', {
-      ev_dir: directionsUrl(d),
-      ev_cal: calendarUrl(d),
-      ev_tix: hasTix ? d.url : ''
-    });
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, eventTree(env));
   },
 
   // Input is handled here; render() is draw-only. The URLs are built from the
@@ -225,4 +147,115 @@ function wrapClip(ctx, text, x, y, w, lineH, maxY) {
     } else { line = t; }
   }
   if (line && y + lineH <= maxY + lineH) ctx.fillText(truncateText(ctx, line, w), x, y);
+}
+
+function eventTree(env) {
+  // Always re-read the handoff: this widget is a singleton, so navigating
+  // here again (a different tapped block) reuses the instance without a fresh
+  // init(). load() reads the latest cacheShared('_eventDetail') each frame,
+  // so the view tracks the most recently tapped event instead of the first.
+  var d = load(env);
+  var W = env.w, H = env.h;
+  var act = (d && d.act) || 'Event';
+  var mc = env._ctx;
+  mc.save();
+  mc.setFont(FONT.body);
+  var title = truncateText(mc, act, W - 2 * PAD - 60);
+  mc.restore();
+  var hdr = ui.header(env, title);
+  var top = uiHeaderHeight(env);
+
+  if (!d) {
+    return ui.zstack({ key: 'event' }, [hdr, ui.canvas({
+      key: 'empty', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+      deps: [W, H, top, (env.input || {}).pressed || null], transition: _UI_CUT,
+      draw: function (ctx) {
+        ctx.setColor('#ffffff');
+        ctx.fillRect(0, 0, W, H);
+        ctx.setColor('#000000');
+        drawEmptyState(ctx, env, top, {
+          title: 'No event selected',
+          body: 'Open Schedule or Bay Events and tap an event to see its details here.'
+        });
+      }
+    }).enter({ opacity: 1, scale: 1 })]);
+  }
+
+  var hasTix = !!(d.url && d.url.indexOf('http') === 0);
+  // onInput opens these; the URLs are built from the loaded detail.
+  env.cache('evActions', {
+    ev_dir: directionsUrl(d),
+    ev_cal: calendarUrl(d),
+    ev_tix: hasTix ? d.url : ''
+  });
+
+  return ui.zstack({ key: 'event' }, [hdr, ui.canvas({
+    key: 'body', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+    deps: [W, H, top, JSON.stringify(d), clockUses24h(env), (env.input || {}).pressed || null],
+    transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#ffffff');   // opaque card: text antialiases onto white
+      ctx.fillRect(0, 0, W, H);
+      var y = top;
+      var x = PAD, w = W - 2 * PAD;
+
+      // Act (large)
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.title, 'bold');
+      y = wrap(ctx, act, x, y, w, FONT.title, 2) + GAP;
+
+      // Venue · hood
+      if (d.venue) {
+        ctx.setFont(FONT.body);
+        ctx.fillText(truncateText(ctx, d.venue, w), x, y); y += FONT.body + GAP / 2;
+      }
+      if (d.loc) {
+        ctx.setFont(FONT.small);
+        ctx.fillText(truncateText(ctx, d.loc, w), x, y); y += FONT.small;
+      }
+
+      // Rule
+      y += GAP;
+      y = drawRule(ctx, env, y) + GAP * 2;
+
+      // When (this block's set window) + doors
+      ctx.setFont(FONT.body, 'bold');
+      var when = dayLabel(d.date) + ' · ' + fmtHour(env, d.start) +
+        (d.end != null ? '–' + fmtHour(env, d.end) : '');
+      ctx.fillText(when, x, y); y += FONT.body + GAP;
+
+      ctx.setFont(FONT.small);
+      if (d.doors) {
+        ctx.fillText(truncateText(ctx, 'Doors ' + d.doors, w), x, y);
+        y += FONT.small + 4;
+      }
+
+      // Genre + price/age
+      if (d.genre) { ctx.fillText(truncateText(ctx, d.genre, w), x, y); y += FONT.small + 4; }
+      if (d.priceAge) { ctx.fillText(truncateText(ctx, d.priceAge, w), x, y); y += FONT.small + 4; }
+
+      // --- action buttons, stacked and pinned toward the bottom ---
+      var bh = uiPx(env, 56), gap = GAP;
+      var nBtn = hasTix ? 3 : 2;
+      var fpad = uiFooterBottomPad(env);
+      var by = H - fpad - (bh * nBtn + gap * (nBtn - 1));
+
+      // Description blurb — fills the gap between the meta and the buttons,
+      // wrapped to width and clipped so it never collides with the buttons.
+      if (d.desc) {
+        y += GAP;
+        ctx.setColor('#000000');
+        y = drawRule(ctx, env, y) + GAP * 2;
+        ctx.setFont(FONT.small);
+        wrapClip(ctx, d.desc, x, y, w, FONT.small + 4, by - GAP);
+      }
+
+      ctx.setColor('#000000');
+      drawButton(ctx, env, 'Directions', x, by, w, bh, 'ev_dir', { filled: true, size: FONT.body });
+      var cy = by + bh + gap;
+      drawButton(ctx, env, 'Add to calendar', x, cy, w, bh, 'ev_cal', { size: FONT.body });
+      var ty = cy + bh + gap;
+      if (hasTix) drawButton(ctx, env, 'Tickets', x, ty, w, bh, 'ev_tix', { size: FONT.body });
+    }
+  }).enter({ opacity: 1, scale: 1 })]);
 }

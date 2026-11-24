@@ -994,6 +994,72 @@ ui.header = function(env, title, opts) {
   }).enter({ opacity: 1, scale: 1 })]);
 };
 
+// ---- ui.pageList ------------------------------------------------------------
+// ui.pageList(env, opts) -> node: pageList as a ui.pager, one kept canvas per
+// page. opts as pageList's (items, y, h, rowH, cols, margin, stateKey, wrap,
+// indicator: false | true | {x,y,w,h}) plus
+//   renderItem(i, x, y, w, ctx)  draws item i, in widget coordinates, with
+//                                the page canvas's ctx (shadow the closure's)
+//   version   what the rows show besides their indexes (value, or
+//             function(page) -> value); the page repaints when it changes,
+//             or when a press lands on a zone it registered
+//   key       pager key (default: stateKey), so pageListInput(env,
+//             {stateKey}) and uiPagerInput(env, key) both drive it
+//   bg        page fill (default '#FFFFFF'; null = none)
+// Arrow keys Left/Right and Up/Down turn the page, as with pageList.
+ui.pageList = function(env, opts) {
+  opts = opts || {};
+  var items = opts.items, count = typeof items === 'number' ? items : (items || []).length;
+  var margin = opts.margin != null ? opts.margin : PAD, cols = Math.max(1, opts.cols || 1);
+  var rowH = Math.max(1, opts.rowH | 0), y = opts.y | 0, h = Math.max(1, opts.h | 0);
+  var cellW = Math.floor((env.w - margin * 2) / cols);
+  var perPage = Math.max(1, Math.floor(h / rowH)) * cols;
+  var total = Math.max(1, Math.ceil(count / perPage));
+  var sk = opts.stateKey || 'page', key = String(opts.key || sk);
+  var bg = opts.bg === undefined ? '#FFFFFF' : opts.bg, W = env.w;
+  var pressed = (env.input && env.input.pressed) || null;
+  if (pressed === '_page_prev' || pressed === '_page_next') pressed = null;
+  // The ids each page registered at its last paint, so a press repaints only
+  // the page it landed on.
+  var zk = '_ui.pageListZones:' + key, zoneIds = (env.cache && env.cache(zk)) || {};
+  var ind = opts.indicator === false ? false : (opts.indicator && opts.indicator !== true ? opts.indicator : true);
+  return ui.pager(env, { key: key, stateKey: sk, count: total, wrap: !!opts.wrap, keys: 'all',
+                         x: 0, y: y, w: W, h: h, indicator: ind }, function(p) {
+    var v = typeof opts.version === 'function' ? opts.version(p) : opts.version;
+    var ids = zoneIds[p] || [], pr = pressed && ids.indexOf(pressed) >= 0 ? pressed : null;
+    return ui.canvas({
+      key: 'page', x: 0, y: y, w: W, h: h, origin: 'widget', zones: true,
+      deps: [v === undefined ? null : v, p, count, perPage, cols, rowH, margin, W, y, h, bg, pr],
+      draw: function(c) {
+        if (bg) { c.setColor(bg); c.fillRect(0, y, W, h); }
+        var seen = [], hz = env.hitZone;
+        env.hitZone = function(zx, zy, zw, zh, id) { if (id != null) seen.push(String(id)); return hz.apply(env, arguments); };
+        try {
+          for (var i = p * perPage, end = Math.min(count, (p + 1) * perPage); i < end; i++) {
+            var pi = i - p * perPage;
+            c.setColor('#000000');
+            opts.renderItem(i, margin + (pi % cols) * cellW, y + Math.floor(pi / cols) * rowH, cellW, c);
+          }
+        } finally { env.hitZone = hz; }
+        if (env.cache) {
+          var all = env.cache(zk) || {};
+          all[p] = seen;
+          env.cache(zk, all);
+        }
+      }
+    });
+  });
+};
+
+// uiTreeMode(env) -> true where layout() trees are reconciled into layers
+// (every host with a layer engine); elsewhere render() paints the same tree
+// with uiPaintTree. The retained-app skeleton:
+//   layout(env) { return uiTreeMode(env) ? tree(env) : null; },
+//   render(ctx, env) { ctx.clear('#FFFFFF'); if (!uiTreeMode(env)) uiPaintTree(ctx, env, tree(env)); }
+function uiTreeMode(env) {
+  return !!(env && env.layers && env.layers.paint && env.layers.useTexture && !isEmbedded(env));
+}
+
 // ---- uiPaintTree --------------------------------------------------------------
 // uiPaintTree(ctx, env, root): draw a ui tree straight into the frame, for a
 // host or a path with no layer engine (or an embedded widget): nodes in z
@@ -3552,6 +3618,9 @@ function pageSwipeInput(env, opts) {
 function pageListInput(env, opts) {
   opts = opts || {};
   var key = opts.stateKey || 'page';
+  // A ui.pageList laid out under this key: its pager takes the input.
+  var tree = env && env.cache && env.cache(_uiPagerKey(env, key)) ? uiPagerInput(env, key, opts) : null;
+  if (tree) return tree;
   var s = env.state;
   var meta = (env.cache && env.cache('_pageList:' + key)) || {};
   var total = Math.max(1, opts.totalPages || meta.totalPages || 1);

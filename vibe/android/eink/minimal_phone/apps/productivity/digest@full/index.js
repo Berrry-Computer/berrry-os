@@ -242,31 +242,27 @@ module.exports = {
     return false;
   },
 
+  // Retained tree (uiTreeMode, full screen only): the header plus one card
+  // for the date and both sections. Embedded on the home screen the widget
+  // stays immediate (uiTreeMode is false there).
+  layout(env) {
+    if (!uiTreeMode(env)) return null;
+    digestFrame(env);
+    return digestTree(env, this);
+  },
+
   render(ctx, env) {
-    var W = env.w, H = env.h;
+    if (uiTreeMode(env)) { ctx.clear('#FFFFFF'); return; }
     var compact = isEmbedded(env);
-    var now = env.system && env.system.time ? env.system.time : new Date();
-
-    if (!compact) ctx.clear('#FFFFFF');
+    digestFrame(env);
+    if (!compact) { ctx.clear('#FFFFFF'); uiPaintTree(ctx, env, digestTree(env, this)); return; }
     ctx.setColor('#000000');
+    this._drawBody(ctx, env, digestNow(env), 0, env.h);
+  },
 
-    var y = compact ? 0 : drawHeader(ctx, env, 'Daily Digest');
-    var bottom = H - (compact ? 0 : PAD);
-
-    if (hasJni(env, 'calendarProvider')) {
-      var dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-      ensureSync(env, dayStart, dayStart + WINDOW_DAYS * 86400000);
-    }
-
-    if (!compact) {
-      // Full screen owns the date line; on the home screen the status strip
-      // above already carries the date, so it would just be printed twice.
-      ctx.setFont(FONT.title);
-      y += GAP;
-      ctx.fillText(DOW[now.getDay()] + ', ' + MONTHS[now.getMonth()] + ' ' + now.getDate(), PAD, y);
-      y += FONT.title + GAP * 2;
-    }
-
+  // Today + Tasks from y down to bottom (the date line, when shown, is above).
+  _drawBody: function(ctx, env, now, y, bottom) {
+    var W = env.w;
     var agenda = todayAgenda(env, now);
     var tasks = readTasks(env);
 
@@ -299,13 +295,6 @@ module.exports = {
     y = sectionHead(ctx, env, 'Tasks', tasks.length ? tasks.length + ' open' : '', y);
     y = this._drawTasks(ctx, env, tasks, y, taskRows, rowH);
     env.hitZone(0, taskTop, W, Math.max(rowH, y - taskTop), 'dg_todo');
-
-    // A sync in flight is the only thing that needs its own pulse; the home
-    // screen drives repaints otherwise. Embedded, never cancel: the runner has
-    // one timer slot, and cancelling it from the launcher's page kills the
-    // launcher's clock and a focused prompt's caret blink on the same frame.
-    if (_syncing || _permState === 'unknown') env.timer(500);
-    else if (!isEmbedded(env)) env.cancelTimers();
   },
 
   _drawEvents: function(ctx, env, agenda, now, y, maxRows, rowH) {
@@ -391,3 +380,54 @@ module.exports = {
 
   destroy(env) { env.cancelTimers(); }
 };
+
+function digestNow(env) { return env.system && env.system.time ? env.system.time : new Date(); }
+
+// Per-frame bookkeeping, once a frame (layout() in tree mode, else render()).
+function digestFrame(env) {
+  var now = digestNow(env);
+  if (hasJni(env, 'calendarProvider')) {
+    var dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    ensureSync(env, dayStart, dayStart + WINDOW_DAYS * 86400000);
+  }
+  // A sync in flight is the only thing that needs its own pulse; the home
+  // screen drives repaints otherwise. Embedded, never cancel: the runner has
+  // one timer slot, and cancelling it from the launcher's page kills the
+  // launcher's clock and a focused prompt's caret blink on the same frame.
+  if (_syncing || _permState === 'unknown') env.timer(500);
+  else if (!isEmbedded(env)) env.cancelTimers();
+}
+
+function digestTree(env, self) {
+  var W = env.w, H = env.h;
+  var now = digestNow(env);
+  var kids = [ui.header(env, 'Daily Digest')];
+  var top = uiHeaderSlots(env, 'Daily Digest').top;
+  var bottom = H - PAD;
+  var agenda = todayAgenda(env, now);
+  var evKey = function(ev) { return [ev.id, ev.title, ev.start, ev.end, !!ev.allDay]; };
+  var deps = [
+    W, H, top, localKey(now), agenda.all.map(evKey), agenda.left.length,
+    agenda.left.length ? null : nextUp(env, now),
+    readTasks(env), readSharedSettings(env).clockFormat || null,
+    hasJni(env, 'calendarProvider'), _permState, _syncing, !!_syncError
+  ];
+  kids.push(ui.canvas({
+    key: 'body', x: 0, y: top, w: W, h: H - top, origin: 'widget', zones: true, deps: deps,
+    transition: _UI_CUT,
+    draw: function(ctx) {
+      ctx.setColor('#FFFFFF');
+      ctx.fillRect(0, top, W, H - top);
+      ctx.setColor('#000000');
+      var y = top;
+      // Full screen owns the date line; on the home screen the status strip
+      // above already carries the date, so it would just be printed twice.
+      ctx.setFont(FONT.title);
+      y += GAP;
+      ctx.fillText(DOW[now.getDay()] + ', ' + MONTHS[now.getMonth()] + ' ' + now.getDate(), PAD, y);
+      y += FONT.title + GAP * 2;
+      self._drawBody(ctx, env, now, y, bottom);
+    }
+  }).enter({ opacity: 1, scale: 1 }));
+  return ui.zstack({ key: 'digest' }, kids);
+}

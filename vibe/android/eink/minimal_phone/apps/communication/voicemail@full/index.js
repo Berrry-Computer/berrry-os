@@ -138,29 +138,44 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header, the page's child widget as a
+  // ui.widget and the page indicator. Without a layer engine render() paints
+  // the same tree (the indicator then drawn as before).
+  layout: function(env) { return uiTreeMode(env) ? voicemailTree(env) : null; },
+
   render: function(ctx, env) {
-    var s = env.state;
-    if (s.page == null) s.page = 0;
-    if (s.page < 0) s.page = 0;
-    if (s.page >= PAGES.length) s.page = PAGES.length - 1;
-
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'Voicemail plan');
-    var pagerH = uiCompactPagerHeight(env);
-    var contentH = env.h - y - GAP - pagerH;
-    var page = PAGES[s.page];
-    var child = widgetForPage(page);
-    child.params._pageKey = page.title || String(s.page);
-
-    env.render(child.spec, {
-      x: 0,
-      y: y,
-      w: env.w,
-      h: contentH,
-      embedded: true,
-      params: child.params
-    });
-    drawPageIndicator(ctx, env, s.page, PAGES.length, PAD, env.h - GAP - pagerH, env.w - PAD * 2, pagerH);
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, voicemailTree(env));
   }
 };
+
+function voicemailTree(env) {
+  var s = env.state;
+  if (s.page == null) s.page = 0;
+  if (s.page < 0) s.page = 0;
+  if (s.page >= PAGES.length) s.page = PAGES.length - 1;
+
+  var W = env.w, H = env.h, tree = uiTreeMode(env);
+  var y = uiHeaderHeight(env);
+  var pagerH = uiCompactPagerHeight(env);
+  var contentH = H - y - GAP - pagerH;
+  var pagerY = H - GAP - pagerH;
+  var page = PAGES[s.page], cur = s.page;
+  var child = widgetForPage(page);
+  child.params._pageKey = page.title || String(s.page);
+
+  var kids = [ui.header(env, 'Voicemail plan'),
+              ui.widget(child.spec, { x: 0, y: y, w: W, h: contentH, params: child.params })];
+  if (tree) {
+    kids.push(ui.pagerIndicator(env, { key: 'ind', page: cur, count: PAGES.length,
+                                       x: PAD, y: pagerY, w: W - PAD * 2, h: pagerH }));
+  } else {
+    kids.push(ui.canvas({ key: 'ind', x: 0, y: pagerY, w: W, h: H - pagerY, origin: 'widget', zones: true,
+      deps: [cur, W, H, pagerY, pagerH], transition: _UI_CUT,
+      draw: function(ctx) {
+        ctx.setColor('#000000');
+        drawPageIndicator(ctx, env, cur, PAGES.length, PAD, pagerY, W - PAD * 2, pagerH);
+      } }).enter({ opacity: 1, scale: 1 }));
+  }
+  return ui.zstack({ key: 'voicemail' }, kids);
+}

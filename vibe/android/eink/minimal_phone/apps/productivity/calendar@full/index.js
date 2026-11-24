@@ -390,12 +390,23 @@ module.exports = {
     env.state.selectedDay = now.getDate();
   },
 
+  // Retained tree (uiTreeMode, full screen): the header, the nav band and the
+  // page content as a ui.pager whose page index is the view's (pageIdx), one
+  // kept canvas per page. Embedded (home) and hosts without the tree keep the
+  // immediate render below, env.layer pages and all.
+  layout(env) {
+    if (!calProvider.available(env) || !uiTreeMode(env)) return null;
+    calFrame(env, this);
+    return calTree(env, this);
+  },
+
   render(ctx, env) {
     if (!calProvider.available(env)) {
       drawUnavailable(ctx, env, 'Calendar',
                       'Calendar is unavailable on this device.');
       return;
     }
+    if (uiTreeMode(env)) { ctx.clear('#FFFFFF'); return; }
     if (calProvider.storeManaged(env)) {
       var revision = calProvider.revision(env);
       if (revision !== _storeRevision) {
@@ -463,7 +474,7 @@ module.exports = {
 
     // VSYNC: the page follows the finger and settles (null on e-ink, where
     // the swipe below turns it in one refresh).
-    var live = this._liveSwipe(env);
+    var live = uiTreeMode(env) ? this._treeSwipe(env) : this._liveSwipe(env);
     if (live) return { handled: live.handled, repaint: live.repaint };
 
     var changed = false;
@@ -667,6 +678,31 @@ module.exports = {
         setView(st, from && from.idx === after ? from : viewAt(st, mode, after - before));
       }
     }
+    return live;
+  },
+
+  // The tree's pager (calTree): the same view mapping as _liveSwipe, for
+  // the live drag on VSYNC and a fling / slow drag on INK. Arrow keys and the
+  // chevrons stay in _handleInput. null when the pager did nothing.
+  _treeSwipe: function(env) {
+    var st = env.state, mode = st.viewMode || 'month';
+    var before = pageIdx(st, mode);
+    st.calPage = before;
+    var live = uiPagerInput(env, 'cal_' + mode, { keys: false });
+    if (!live) return null;
+    var after = st.calPage;
+    if (after !== before) {
+      if (live.changed) {
+        env.cache('_calSwipeFrom', { viewYear: st.viewYear, viewMonth: st.viewMonth,
+                                     selectedDay: st.selectedDay, idx: before });
+        setView(st, viewAt(st, mode, after - before));
+      } else {
+        var from = env.cache('_calSwipeFrom');
+        setView(st, from && from.idx === after ? from : viewAt(st, mode, after - before));
+      }
+    }
+    st.calPage = pageIdx(st, mode);
+    if (!live.handled && !live.changed && !live.repaint) return null;
     return live;
   },
 
@@ -1226,3 +1262,103 @@ module.exports = {
     _observer = null;  // re-register on next open
   }
 };
+
+// Per-frame bookkeeping in tree mode (layout()); render() keeps its own copy
+// for the immediate path.
+function calFrame(env, self) {
+  if (calProvider.storeManaged(env)) {
+    var revision = calProvider.revision(env);
+    if (revision !== _storeRevision) {
+      _storeRevision = revision; _cals = []; _calsLoaded = false; _writeCal = null; reloadCurrent(env);
+    }
+  }
+  var st = env.state;
+  if (!st.viewMode) st.viewMode = 'month';
+  // Reload after the compose widget reported a write.
+  if (env.cacheShared('calDirty')) {
+    env.cacheShared('calDirty', null);
+    reloadCurrent(env);
+  }
+  if (layersAnimate(env)) {
+    // Both neighbours are drawn ahead, so fetch their events as well.
+    ensureSync(env, self._range(env, viewAt(st, st.viewMode, -1)).start,
+               self._range(env, viewAt(st, st.viewMode, 1)).end);
+  } else {
+    var range = self._range(env);
+    ensureSync(env, range.start, range.end);
+  }
+  self._tickTimers(env);
+}
+
+// A retained card in widget coordinates: white under the old draw code (so
+// text blends onto paper exactly as it did in the frame), its hit zones kept.
+function calCard(key, x, y, w, h, deps, draw) {
+  return ui.canvas({
+    key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true, deps: deps,
+    transition: _UI_CUT,
+    draw: function(c) {
+      c.setColor('#FFFFFF');
+      c.fillRect(x, y, w, h);
+      c.setColor('#000000');
+      draw(c);
+    }
+  }).enter({ opacity: 1, scale: 1 });
+}
+
+// Page indices are absolute (months since year 0, days / weeks since 1970),
+// so the pager just needs a count above any of them.
+var CAL_PAGES = 100000000;
+
+function calTree(env, self) {
+  var st = env.state, W = env.w, H = env.h;
+  var mode = st.viewMode || 'month';
+  var now = env.system.time;
+  var range = self._range(env);
+  var hopts = { action: { label: 'Today', id: 'cal_today' } };
+  var kids = [ui.header(env, range.title, hopts)];
+  var y = uiHeaderSlots(env, range.title, hopts).top;
+
+  // Nav band: prev/next chevrons flanking the Day|Week|Month control.
+  var bandH = uiTouchSize(env, 48, { min: 48, max: 72 });
+  var chev = uiTouchSize(env, 44, { min: 44, max: 64 });
+  var navY = y;
+  y += bandH + GAP * 2;
+  kids.push(calCard('nav', 0, navY, W, y - navY, [mode, W, navY, bandH, chev], function(ctx) {
+    var navCols = layoutX(PAD, W - PAD * 2).split([chev, -1, chev], GAP);
+    drawIconButton(ctx, env, 'chevron_left', navCols[0].x, navY, navCols[0].w, bandH, 'cal_prev', { ghost: true });
+    drawIconButton(ctx, env, 'chevron_right', navCols[2].x, navY, navCols[2].w, bandH, 'cal_next', { ghost: true });
+    var segModes = ['day', 'week', 'month'];
+    drawSegmented(ctx, env, ['Day', 'Week', 'Month'], navCols[1].x, navY, navCols[1].w, bandH,
+      segModes.indexOf(mode), ['vm_day', 'vm_week', 'vm_month']);
+  }));
+
+  // Page content.
+  var top = y, bandHgt = H - y;
+  env.cache('_calBand', { y: top, h: bandHgt });
+  // What a page shows besides its date: the loaded events, the access and
+  // sync state, today, the clock format, the scroll offsets.
+  var base = [mode, W, H, top, _loadSeq, _permState, _syncing, _syncError,
+              _calsLoaded, !!_writeCal, localKey(now.getFullYear(), now.getMonth(), now.getDate()),
+              clockUses24h(env)];
+  if (mode === 'day') base.push(st.dayScrollPx, Math.floor(now.getTime() / 60000));
+  if (mode === 'week') base.push(st.weekAgendaScroll);
+  var cur = pageIdx(st, mode);
+  st.calPage = cur;
+  var draw = function(ctx) {
+    if (mode === 'day') self._renderDay(ctx, env, top, now);
+    else if (mode === 'week') self._renderWeek(ctx, env, top, now);
+    else self._renderMonth(ctx, env, top, now);
+  };
+  kids.push(ui.pager(env, {
+    key: 'cal_' + mode, stateKey: 'calPage', count: CAL_PAGES, keys: false,
+    x: 0, y: top, w: W, h: bandHgt, prewarm: layersAnimate(env)
+  }, function(i) {
+    var v = i === cur ? st : viewAt(st, mode, i - cur);
+    return calCard('page', 0, top, W, bandHgt, base.concat([v.viewYear, v.viewMonth, v.selectedDay]), function(ctx) {
+      // A drawn-ahead neighbour must not move the real view (withView).
+      if (i === cur) draw(ctx);
+      else withView(env, v, function() { draw(ctx); });
+    });
+  }));
+  return ui.zstack({ key: 'calendar' }, kids);
+}

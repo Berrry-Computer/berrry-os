@@ -115,9 +115,19 @@ module.exports = {
           var c = filteredContacts(s)[parseInt(inp.hit.slice(8), 10)];
           if (c) env.navigate('view.contact@full()', {name:c.name, phone:c.phone, email:c.email || '', rawId:c.rawId});
         }
+        // The list is the tree's ui.pageList (render-time paging is gone).
+        else pageListInput(env, { stateKey: 'page' });
       }
       return true;
     });
+  },
+
+  // Retained tree (uiTreeMode) for the list: header, search field (its own
+  // card: text, focus, caret), the + key, a status card and the contact list
+  // (ui.pageList). The New contact form stays immediate (three fields).
+  layout(env) {
+    if (!contactsProvider.available(env) || env.state.mode === 'add' || !uiTreeMode(env)) return null;
+    return listTree(env);
   },
 
   render(ctx, env) {
@@ -131,6 +141,12 @@ module.exports = {
 
     var s = env.state;
 
+    if (s.mode !== 'add') {
+      ctx.clear('#FFFFFF');
+      if (!uiTreeMode(env)) uiPaintTree(ctx, env, listTree(env));
+      return;
+    }
+
     if (_firstRender) {
       _firstRender = false;
       ensureSync(env);
@@ -139,13 +155,8 @@ module.exports = {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
 
-    var y = drawHeader(ctx, env, s.mode === 'add' ? 'New contact' : 'Contacts');
-
-    if (s.mode === 'add') {
-      renderAdd(ctx, env, s, W, H, y);
-    } else {
-      renderList(ctx, env, s, W, H, y);
-    }
+    var y = drawHeader(ctx, env, 'New contact');
+    renderAdd(ctx, env, s, W, H, y);
   },
 
   destroy(env) {
@@ -155,83 +166,126 @@ module.exports = {
   }
 };
 
-function renderList(ctx, env, s, W, H, y) {
+// One retained block: the old immediate draw code in widget coordinates, its
+// hit zones kept as layer hits, repainted only when deps change.
+function card(key, x, y, w, h, deps, draw) {
+  return ui.canvas({ key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true,
+                     deps: deps, transition: _UI_CUT, draw: draw }).enter({ opacity: 1, scale: 1 });
+}
+
+function listTree(env) {
+  var W = env.w, H = env.h, s = env.state;
+  if (_firstRender) {
+    _firstRender = false;
+    ensureSync(env);
+  }
+  var kids = [ui.header(env, 'Contacts')];
+  var y = uiHeaderHeight(env);
+
   // Round 4: the search field and a plain 2px "+" key share one row.
-  ctx.setFont(FONT.body);
   var searchBoxH = Math.max(uiPx(env, 44), uiMinTouchPx(env) - GAP);
   var addBtnW = searchBoxH;
   var fieldW = W - PAD * 2 - addBtnW - GAP;
-  inputField(ctx, env, s, 'searchBuf', {
-    managed: true,
-    id: 'search',
-    focusKey: 'searchFocus',
-    focusValue: 'search',
-    x: PAD,
-    y: y,
-    w: fieldW,
-    h: searchBoxH,
-    placeholder: 'Search...'
-  });
-  drawKey(ctx, env, null, PAD + fieldW + GAP, y, addBtnW, searchBoxH, 'add_new', {
-    draw: function(x0, y0, w0, h0) {
-      var m = Math.floor(w0 * 0.25);
-      drawIcon(ctx, 'plus', x0 + m, y0 + m, w0 - m * 2, h0 - m * 2);
-    }
-  });
+  var sy = y;
+  var focused = s.searchFocus === 'search';
+  // inputField asserts the keyboard every frame it draws; the card only
+  // draws on a change, so keep the assertion here.
+  if (focused && env.showKeyboard) env.showKeyboard('text');
+  kids.push(card('search', PAD, sy, fieldW, searchBoxH,
+    [String(s.searchBuf || ''), focused, hasFocus(env), env.cache('_fieldCursor:search') || null,
+     env.cache('_fieldSelection:search') || null, pressing(env, PAD, sy, fieldW, searchBoxH),
+     W, sy, fieldW, searchBoxH], function(ctx) {
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.body);
+      inputField(ctx, env, s, 'searchBuf', {
+        managed: true,
+        id: 'search',
+        focusKey: 'searchFocus',
+        focusValue: 'search',
+        x: PAD,
+        y: sy,
+        w: fieldW,
+        h: searchBoxH,
+        placeholder: 'Search...'
+      });
+    }));
+  kids.push(card('add', PAD + fieldW + GAP, sy, addBtnW, searchBoxH,
+    [W, sy, addBtnW, pressing(env, PAD + fieldW + GAP, sy, addBtnW, searchBoxH)], function(ctx) {
+      ctx.setColor('#000000');
+      drawKey(ctx, env, null, PAD + fieldW + GAP, sy, addBtnW, searchBoxH, 'add_new', {
+        draw: function(x0, y0, w0, h0) {
+          var m = Math.floor(w0 * 0.25);
+          drawIcon(ctx, 'plus', x0 + m, y0 + m, w0 - m * 2, h0 - m * 2);
+        }
+      });
+    }));
   y += searchBoxH + GAP * 2;
 
+  var my = y;
+  function message(text, font, dy) {
+    kids.push(card('msg', 0, my, W, H - my, [text, font, dy, W, my], function(ctx) {
+      ctx.setColor('#000000');
+      ctx.setFont(font);
+      centerText(ctx, text, my + dy, W);
+    }));
+    return ui.zstack({ key: 'contacts' }, kids);
+  }
+
   if (_permState !== 'granted') {
-    ctx.setFont(FONT.body);
-    centerText(ctx, _permState === 'asked'
-      ? 'Waiting for contacts permission...'
-      : 'Requesting contacts permission...', y + 80, W);
     env.timer(400);
     ensureSync(env);
-    return;
+    return message(_permState === 'asked'
+      ? 'Waiting for contacts permission...'
+      : 'Requesting contacts permission...', FONT.body, 80);
   }
 
   if (_syncing && _contacts.length === 0) {
-    ctx.setFont(FONT.body);
-    centerText(ctx, 'Loading contacts...', y + 80, W);
     env.timer(200);
-    return;
+    return message('Loading contacts...', FONT.body, 80);
   }
   if (!_syncing) env.cancelTimers();
 
   if (_syncError) {
-    ctx.setFont(FONT.small);
-    ctx.fillText('Sync error: ' + _syncError, PAD, y);
-    y += FONT.small + GAP;
-    var retryH = uiPx(env, 44);
-    drawButton(ctx, env, 'Retry', PAD, y, uiPx(env, 140), retryH, 'retry', { size: FONT.body });
-    y += Math.max(48, retryH) + GAP;
+    var retryH = uiPx(env, 44), ey = y, err = _syncError;
+    var errH = FONT.small + GAP + Math.max(48, retryH) + GAP;
+    kids.push(card('err', 0, ey, W, errH,
+      [err, W, ey, retryH, pressing(env, PAD, ey + FONT.small + GAP, uiPx(env, 140), retryH)], function(ctx) {
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.small);
+        ctx.fillText('Sync error: ' + err, PAD, ey);
+        drawButton(ctx, env, 'Retry', PAD, ey + FONT.small + GAP, uiPx(env, 140), retryH, 'retry', { size: FONT.body });
+      }));
+    y += errH;
+    my = y;
   }
 
   var filtered = filteredContacts(s);
 
-  ctx.setFont(FONT.body);
-  var nameMetrics = ctx.measureText('Mg');
-  ctx.setFont(FONT.small);
-  var phoneMetrics = ctx.measureText('Mg');
+  var mc = env._ctx;
+  mc.save();
+  mc.setFont(FONT.body);
+  var nameMetrics = mc.measureText('Mg');
+  mc.setFont(FONT.small);
+  var phoneMetrics = mc.measureText('Mg');
+  mc.restore();
   var avSize = nameMetrics.height + phoneMetrics.height + GAP;
   var rowH = Math.max(avSize + GAP * 3, uiPx(env, 56), uiMinTouchPx(env));
 
   if (filtered.length === 0) {
-    ctx.setFont(FONT.small);
-    centerText(ctx,
-      _syncError ? 'Unable to load contacts' : (_contacts.length === 0 ? 'No contacts yet' : 'No matches'),
-      y + 60, W);
-    return;
+    return message(_syncError ? 'Unable to load contacts' : (_contacts.length === 0 ? 'No contacts yet' : 'No matches'),
+                   FONT.small, 60);
   }
 
   var pagerH = uiPagerHeight(env);
   var listH = H - y - GAP - pagerH;
-  var pager = pageList(ctx, env, {
-    items: filtered, y: y, h: listH, rowH: rowH,
-    renderItem: function(i, ix, iy, iw) {
+  kids.push(ui.pageList(env, {
+    items: filtered, y: y, h: listH, rowH: rowH, stateKey: 'page',
+    // Rows show the filtered contacts' names and numbers.
+    version: [filtered.map(function(c) { return [c.name, c.phone]; }), avSize, nameMetrics.height],
+    renderItem: function(i, ix, iy, iw, ctx) {
       var c = filtered[i];
       var contactId = 'contact:' + i;
-      var rowPressed = env.input.pressed === contactId;
+      var rowPressed = env.input.pressed === contactId;  // lint-render-input: allow
 
       if (rowPressed) {
         ctx.fillRect(0, iy, W, rowH);
@@ -258,14 +312,32 @@ function renderList(ctx, env, s, W, H, y) {
       ctx.fillRect(PAD, iy + rowH - RULE, W - PAD * 2, RULE);
       env.hitZone(0, iy, W, rowH, contactId);
     }
-  });
+  }));
   // The stdlib pager hides the arrow you cannot use, which left a lone chevron
   // in one bottom corner on the first and last page -- it reads as a broken
   // control rather than an end stop. Ghost the disabled one back in so the
   // pager stays symmetric.
-  drawDisabledPagerArrow(ctx, env, pager.page, pager.totalPages,
-                         PAD, y + listH, W - PAD * 2, pagerH);
-
+  var perPage = Math.max(1, Math.floor(listH / rowH));
+  var total = Math.max(1, Math.ceil(filtered.length / perPage));
+  var page = Math.max(0, Math.min(total - 1, s.page || 0));
+  var ghost = disabledArrowRects(env, page, total, PAD, y + listH, W - PAD * 2, pagerH);
+  for (var gi = 0; gi < ghost.length; gi++) {
+    (function(g) {
+      kids.push(ui.canvas({ key: 'ghost_' + g.icon, x: g.x, y: g.y, w: g.w, h: g.h, z: 31, origin: 'widget',
+        deps: [g.icon, g.x, g.y, g.w, g.h], transition: _UI_CUT,
+        draw: function(ctx) {
+          // Opaque white under it: a 0.3 ink blended into a clear texture
+          // rounds one level off the same ink blended onto the page.
+          ctx.setColor('#FFFFFF');
+          ctx.fillRect(g.x, g.y, g.w, g.h);
+          ctx.setColor('#000000');
+          ctx.setAlpha(0.3);
+          drawIcon(ctx, g.icon, g.x, g.y, g.w, g.h);
+          ctx.setAlpha(1);
+        } }).enter({ opacity: 1, scale: 1 }));
+    })(ghost[gi]);
+  }
+  return ui.zstack({ key: 'contacts' }, kids);
 }
 
 function filteredContacts(s) {
@@ -287,8 +359,9 @@ function filteredContacts(s) {
 // Ghost of the arrow drawPageIndicator omits at the ends of a clamped pager.
 // Geometry mirrors drawPageIndicator so the ghost lands on the live arrow's
 // baseline; decorative gray only, the live chrome stays pure black.
-function drawDisabledPagerArrow(ctx, env, page, total, x, y, w, h) {
-  if (total <= 1) return;
+// -> [{icon, x, y, w, h}] for the arrows to ghost.
+function disabledArrowRects(env, page, total, x, y, w, h) {
+  if (total <= 1) return [];
   if (y + h >= env.h - uiFooterBottomPad(env)) {
     var safeX = uiFooterHorizontalInset(env);
     x = safeX;
@@ -301,11 +374,10 @@ function drawDisabledPagerArrow(ctx, env, page, total, x, y, w, h) {
   var arrowW = uiIconSize(env, 44, { min: 36, max: 56, gain: 0.6 });
   var arrowH = Math.min(innerH, arrowW);
   var arrowY = innerY + Math.floor(innerH / 2) - Math.floor(arrowH / 2);
-  ctx.setColor('#000000');
-  ctx.setAlpha(0.3);
-  if (page <= 0) drawIcon(ctx, 'chevron_left', x, arrowY, arrowW, arrowH);
-  if (page >= total - 1) drawIcon(ctx, 'chevron_right', x + w - arrowW, arrowY, arrowW, arrowH);
-  ctx.setAlpha(1);
+  var out = [];
+  if (page <= 0) out.push({ icon: 'chevron_left', x: x, y: arrowY, w: arrowW, h: arrowH });
+  if (page >= total - 1) out.push({ icon: 'chevron_right', x: x + w - arrowW, y: arrowY, w: arrowW, h: arrowH });
+  return out;
 }
 
 function renderAdd(ctx, env, s, W, H, y) {

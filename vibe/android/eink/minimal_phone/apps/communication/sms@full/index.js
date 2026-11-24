@@ -239,124 +239,23 @@ module.exports = {
     });
   },
 
-  render(ctx, env) {
-    var W = env.w, H = env.h;
-    var s = env.state;
+  // Retained tree (uiTreeMode): header, default-app banner, the thread list
+  // (ui.pageList, one kept canvas per page) or a message card, and the New
+  // key. The compose screen (iOS: text fields) stays immediate.
+  layout(env) {
+    if (composeOnly(env) || !smsAvailable(env) || !uiTreeMode(env)) return null;
+    return listTree(env);
+  },
 
+  render(ctx, env) {
     if (composeOnly(env)) { renderCompose(ctx, env); return; }
     if (!smsAvailable(env)) {
       drawUnavailable(ctx, env, 'Messages',
         'Messages need the Android SMS content provider, which this device does not provide.');
       return;
     }
-
-    // Refresh after returning from a conversation / compose so newly sent or
-    // received messages show up without a process restart.
-    if (_dirty && !_loading) { _dirty = false; loadThreads(env); }
-
-    // Live refresh. Prefer the SMS-store ContentObserver (no e-ink churn);
-    // loadThreads keeps the current list visible (the loading screen only
-    // shows when _threads is null). Fall back to interval polling on -1.
-    ensureObserver(env);
-    if (!_useObserver) {
-      var nowMs = Date.now();
-      if (!_loading && nowMs - _lastListPoll >= LIST_POLL_MS) {
-        _lastListPoll = nowMs;
-        loadThreads(env);
-      }
-    }
-
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    var y = drawHeader(ctx, env, 'Messages');
-
-    // Re-check default-app status while unknown/not-default (cheap JNI call,
-    // throttled). Once we're default, sent rows persist + mark-read works.
-    var nowD = Date.now();
-    if (_isDefault !== true && nowD - _lastDefChk > 2000) {
-      _lastDefChk = nowD;
-      smsProvider.isDefault(env).then(function(v) { _isDefault = v; });
-    }
-    if (_isDefault === false) {
-      var bnH = uiTouchSize(env, 48, { min: 48, max: 84 });
-      drawButton(ctx, env, 'Set Berrry as default SMS app', PAD, y, W - PAD * 2, bnH, 'set_default', { size: FONT.body });
-      y += bnH + GAP * 2;
-    }
-
-    // Empty and loading states sit in the optical centre of the list area
-    // instead of hanging off the bottom of the default-app button.
-    // Round 4: the New message key keeps its natural height at the bottom.
-    var newH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
-    var newY = H - newH - PAD;
-    var emptyMid = y + Math.floor((newY - y) / 2);
-
-    if (_loading && !_threads) {
-      ctx.setFont(FONT.body);
-      centerText(ctx, 'Loading messages...', emptyMid, W);
-      env.timer(300);
-      return;
-    }
-
-    if (!_threads || _threads.length === 0) {
-      ctx.setFont(FONT.body);
-      var emptyY = centerLines(ctx, ['No messages'], emptyMid - FONT.body, W);
-      ctx.setFont(FONT.small);
-      centerLines(ctx, _isDefault === false
-        ? 'Berrry can only read the inbox once it is the default SMS app.'
-        : 'New conversations show up here.', emptyY + GAP, W, { maxW: W - PAD * 4 });
-    } else {
-      ctx.setFont(FONT.body);
-      var nameLH = textHeight(ctx);
-      ctx.setFont(FONT.small);
-      var capLH = textHeight(ctx);
-      var rowH = Math.max(nameLH + capLH + GAP * 4, uiPx(env, 64), uiMinTouchPx(env));
-      var listH = newY - GAP - y - uiPagerHeight(env);
-      pageList(ctx, env, {
-        items: _threads.length, y: y, h: listH, rowH: rowH, stateKey: 'scrollY',
-        managed: true,
-        // Kept pages: the threads, the names, and the hour (a stamp turns from
-        // a clock time into a date after a day).
-        version: [_threadsSig, Math.floor(Date.now() / 3600000), clockUses24h(env)],
-        renderItem: function(i, ix, iy, iw) {
-          var t = _threads[i];
-          var hitId = 'thread_' + i;
-          var pressed = env.input.pressed === hitId;
-          if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
-
-          // Round 4: name over a plain caption (the last message), time on the
-          // right. Unread = bold name plus a dot in the left gutter.
-          var top = iy + Math.floor((rowH - nameLH - capLH - GAP) / 2);
-          var dotR = Math.max(3, Math.round(FONT.small * 0.28));
-          if (t.unread > 0) ctx.fillCircle(ix - Math.floor(PAD / 2), top + Math.floor(nameLH / 2), dotR);
-
-          var stamp = formatTime(t.lastDate, env);
-          ctx.setFont(FONT.small);
-          var stampW = ctx.measureText(stamp).width + GAP * 2;
-          rightText(ctx, stamp, top + Math.floor((nameLH - capLH) / 2), ix + iw);
-
-          var name = resolveName(t.address) || t.address;
-          ctx.setFont(FONT.body, t.unread > 0 ? 'bold' : undefined);
-          ctx.fillText(truncateText(ctx, name, iw - stampW), ix, top);
-
-          ctx.setFont(FONT.small);
-          ctx.fillText(truncateText(ctx, t.lastBody, iw), ix, top + nameLH + GAP);
-
-          if (pressed) {
-            ctx.setColor('#000000');
-          } else {
-            ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
-          }
-          env.hitZone(ix, iy, iw, rowH, hitId);
-        }
-      });
-    }
-
-    var newLabel = hasKeys(env) ? 'New message (N)' : 'New message';
-    drawButton(ctx, env, newLabel, PAD, newY, W - PAD * 2, newH, 'new_btn', { filled: true, size: FONT.body });
-
-    // Observer wakes us on change; keep only a slow safety timer when it's live.
-    env.timer(_useObserver ? IDLE_TIMER_MS : LIST_POLL_MS);
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, listTree(env));
   },
 
   destroy(env) {
@@ -364,3 +263,142 @@ module.exports = {
     env.cancelTimers();
   }
 };
+
+// One retained block: the old immediate draw code in widget coordinates, its
+// hit zones kept as layer hits, repainted only when deps change.
+function card(key, x, y, w, h, deps, draw) {
+  return ui.canvas({ key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true,
+                     deps: deps, transition: _UI_CUT, draw: draw }).enter({ opacity: 1, scale: 1 });
+}
+
+// The thread list screen. Runs once per frame (layout, or render without a
+// layer engine), so the refresh side effects live here.
+function listTree(env) {
+  var W = env.w, H = env.h;
+
+  // Refresh after returning from a conversation / compose so newly sent or
+  // received messages show up without a process restart.
+  if (_dirty && !_loading) { _dirty = false; loadThreads(env); }
+
+  // Live refresh. Prefer the SMS-store ContentObserver (no e-ink churn);
+  // loadThreads keeps the current list visible (the loading screen only
+  // shows when _threads is null). Fall back to interval polling on -1.
+  ensureObserver(env);
+  if (!_useObserver) {
+    var nowMs = Date.now();
+    if (!_loading && nowMs - _lastListPoll >= LIST_POLL_MS) {
+      _lastListPoll = nowMs;
+      loadThreads(env);
+    }
+  }
+
+  // Re-check default-app status while unknown/not-default (cheap JNI call,
+  // throttled). Once we're default, sent rows persist + mark-read works.
+  var nowD = Date.now();
+  if (_isDefault !== true && nowD - _lastDefChk > 2000) {
+    _lastDefChk = nowD;
+    smsProvider.isDefault(env).then(function(v) { _isDefault = v; });
+  }
+
+  var kids = [ui.header(env, 'Messages')];
+  var y = uiHeaderHeight(env);
+
+  if (_isDefault === false) {
+    var bnH = uiTouchSize(env, 48, { min: 48, max: 84 });
+    var bnY = y;
+    kids.push(card('banner', PAD, bnY, W - PAD * 2, bnH,
+      [W, bnY, bnH, pressing(env, PAD, bnY, W - PAD * 2, bnH)], function(ctx) {
+        ctx.setColor('#000000');
+        drawButton(ctx, env, 'Set Berrry as default SMS app', PAD, bnY, W - PAD * 2, bnH, 'set_default', { size: FONT.body });
+      }));
+    y += bnH + GAP * 2;
+  }
+
+  // Empty and loading states sit in the optical centre of the list area
+  // instead of hanging off the bottom of the default-app button.
+  // Round 4: the New message key keeps its natural height at the bottom.
+  var newH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
+  var newY = H - newH - PAD;
+  var emptyMid = y + Math.floor((newY - y) / 2);
+  var listY = y;
+
+  if (_loading && !_threads) {
+    env.timer(300);
+    kids.push(card('msg', 0, listY, W, newY - listY, ['loading', W, listY, emptyMid], function(ctx) {
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.body);
+      centerText(ctx, 'Loading messages...', emptyMid, W);
+    }));
+    return ui.zstack({ key: 'sms' }, kids);
+  }
+
+  if (!_threads || _threads.length === 0) {
+    var def = _isDefault === false;
+    kids.push(card('msg', 0, listY, W, newY - listY, ['empty', def, W, listY, emptyMid], function(ctx) {
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.body);
+      var emptyY = centerLines(ctx, ['No messages'], emptyMid - FONT.body, W);
+      ctx.setFont(FONT.small);
+      centerLines(ctx, def
+        ? 'Berrry can only read the inbox once it is the default SMS app.'
+        : 'New conversations show up here.', emptyY + GAP, W, { maxW: W - PAD * 4 });
+    }));
+  } else {
+    var mc = env._ctx;
+    mc.save();
+    mc.setFont(FONT.body);
+    var nameLH = textHeight(mc);
+    mc.setFont(FONT.small);
+    var capLH = textHeight(mc);
+    mc.restore();
+    var rowH = Math.max(nameLH + capLH + GAP * 4, uiPx(env, 64), uiMinTouchPx(env));
+    var listH = newY - GAP - y - uiPagerHeight(env);
+    kids.push(ui.pageList(env, {
+      items: _threads.length, y: y, h: listH, rowH: rowH, stateKey: 'scrollY',
+      // Kept pages: the threads, the names, and the hour (a stamp turns from
+      // a clock time into a date after a day).
+      version: [_threadsSig, Math.floor(Date.now() / 3600000), clockUses24h(env), nameLH, capLH],
+      renderItem: function(i, ix, iy, iw, ctx) {
+        var t = _threads[i];
+        var hitId = 'thread_' + i;
+        var pressed = env.input.pressed === hitId;  // lint-render-input: allow
+        if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
+
+        // Round 4: name over a plain caption (the last message), time on the
+        // right. Unread = bold name plus a dot in the left gutter.
+        var top = iy + Math.floor((rowH - nameLH - capLH - GAP) / 2);
+        var dotR = Math.max(3, Math.round(FONT.small * 0.28));
+        if (t.unread > 0) ctx.fillCircle(ix - Math.floor(PAD / 2), top + Math.floor(nameLH / 2), dotR);
+
+        var stamp = formatTime(t.lastDate, env);
+        ctx.setFont(FONT.small);
+        var stampW = ctx.measureText(stamp).width + GAP * 2;
+        rightText(ctx, stamp, top + Math.floor((nameLH - capLH) / 2), ix + iw);
+
+        var name = resolveName(t.address) || t.address;
+        ctx.setFont(FONT.body, t.unread > 0 ? 'bold' : undefined);
+        ctx.fillText(truncateText(ctx, name, iw - stampW), ix, top);
+
+        ctx.setFont(FONT.small);
+        ctx.fillText(truncateText(ctx, t.lastBody, iw), ix, top + nameLH + GAP);
+
+        if (pressed) {
+          ctx.setColor('#000000');
+        } else {
+          ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
+        }
+        env.hitZone(ix, iy, iw, rowH, hitId);
+      }
+    }));
+  }
+
+  var newLabel = hasKeys(env) ? 'New message (N)' : 'New message';
+  kids.push(card('new', PAD, newY, W - PAD * 2, newH,
+    [newLabel, W, newY, newH, pressing(env, PAD, newY, W - PAD * 2, newH)], function(ctx) {
+      drawButton(ctx, env, newLabel, PAD, newY, W - PAD * 2, newH, 'new_btn', { filled: true, size: FONT.body });
+    }));
+
+  // Observer wakes us on change; keep only a slow safety timer when it's live.
+  env.timer(_useObserver ? IDLE_TIMER_MS : LIST_POLL_MS);
+  return ui.zstack({ key: 'sms' }, kids);
+}

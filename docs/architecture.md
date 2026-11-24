@@ -227,6 +227,53 @@ the settle. Chrome cards outside the swipe band (the pager's retained arrows)
 ride on top of the swipe scene for an external presenter; a card inside the
 band keeps that frame on the software path.
 
+### Retained apps (layout())
+
+The target shape for every full-screen app: `layout(env)` returns the whole
+screen as an `env.ui` tree, the stdlib reconciles it into layers, and
+`render()` only paints the same tree where there is no layer engine.
+`apps/system/appdrawer@full` is the reference port.
+
+```
+layout(env)      { return uiTreeMode(env) ? tree(env) : null; }
+render(ctx, env) { ctx.clear('#FFFFFF'); if (!uiTreeMode(env)) uiPaintTree(ctx, env, tree(env)); }
+onInput          unchanged: ids, pageListInput(env, {stateKey}) and
+                 eachInputEvent work as before
+
+tree(env) = ui.zstack({key}, [
+  ui.header(env, title, opts),             drawHeader as a card, same ids
+  ui.canvas({key, x, y, w, h,              any immediate-mode block: the old
+             origin: 'widget',             draw code, unchanged (widget
+             zones: true,                  coordinates; env.hitZone calls
+             deps: [...],                  become layer hits); repainted only
+             transition: _UI_CUT,          when deps change; a cut, not a
+             draw: function(c) {...}})     fade, unless the app wants motion
+    .enter({opacity: 1, scale: 1}),
+  ui.pageList(env, {...pageList opts,      pageList as a ui.pager: one kept
+             version, renderItem(i, x, y,  canvas per page; renderItem gets
+             w, ctx)}),                    the page's ctx as its 5th arg
+])
+```
+
+Rules:
+
+- `deps` must cover everything `draw` reads: state fields, module data (use
+  a generation counter bumped where the data changes), geometry, the clock
+  when time is shown (`Math.floor(Date.now() / 60000)`), and the pressed id
+  for press feedback (`env.input.pressed === id`). A dep that is missing is a
+  stale card; a needless one only costs a repaint.
+- Measure text in `layout()` with `env._ctx` (`save`/`restore` around it).
+- Split cards by how often they change: a ticking clock gets its own card, so
+  the rest is not repainted every minute.
+- Timers, loads and other side effects stay where they were or move into
+  `tree()`; `layout()` runs every frame before `render()`.
+- Child widgets: `ui.widget(spec, {x, y, w, h, params})`, not `env.render`
+  inside a canvas (a canvas that renders a child is never replayed).
+- Not for the tree: WebView/camera overlays, the terminal's PTY grid, wine.
+- Check: `tools/kindle/retained-diff.sh <app dir>` renders HEAD and the
+  working tree at 600x800, 1084x2412 and 1236x1648 on INK and VSYNC; a port
+  is pixel-identical (`STATE=` seeds both, extra args drive input).
+
 ## The host contract
 
 `engine/berrry_host.h`. A host fills one `BerrryHost` and calls

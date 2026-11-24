@@ -23,6 +23,7 @@ function firstInSeason() {
 }
 
 var _inflight = {};
+var _gen = 0;   // bumped wherever s.data changes (tree deps)
 var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 function dateKey(d) {
@@ -130,6 +131,7 @@ function fetchLeague(env, force) {
     off.errorDetail = '';
     off.fetchedAt = now;
     s.data[lg] = off;
+    _gen++;
     return;
   }
   _inflight[lg] = true;
@@ -155,11 +157,13 @@ function fetchLeague(env, force) {
       prev.errorDetail = raw;
       prev.fetchedAt = now;
       s.data[lg] = prev;
+      _gen++;
       return;
     }
     var parsed = parseMatches(res.json);
     var cur = s.data[lg] || {};
     s.data[lg] = { matches: sortMatches(parsed.matches), pastMatches: cur.pastMatches || [], hasLive: parsed.hasLive, fetchedAt: Date.now(), error: null, errorDetail: null };
+    _gen++;
   });
 
   env.http(url + '?dates=' + recentDates(), {}, function(res) {
@@ -173,6 +177,7 @@ function fetchLeague(env, force) {
     var cur = s.data[lg] || {};
     cur.pastMatches = past;
     s.data[lg] = cur;
+    _gen++;
   });
 }
 
@@ -225,134 +230,178 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header, the league tabs, then a message
+  // card or the paged match list (ui.pageList) with an optional stale-data
+  // line. Without a layer engine render() paints the same tree.
+  layout: function(env) { return uiTreeMode(env) ? soccerTree(env) : null; },
+
   render: function(ctx, env) {
-    var s = env.state;
-    var w = env.w, h = env.h;
     ctx.clear('#ffffff');
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, soccerTree(env));
+  },
 
-    var y = drawHeader(ctx, env, 'Soccer');
+  destroy: function(env) { env.cancelTimers(); }
+};
 
-    // League tabs: one joined segmented row (round 4), ids tab0..tabN.
-    var tabsY = y;
-    var tabH = uiTouchSize(env, 44, { min: 40, max: 72 });
-    var labels = [];
-    for (var i = 0; i < LEAGUES.length; i++) labels.push(LEAGUES[i].label);
-    drawSegmented(ctx, env, labels, PAD, tabsY, w - PAD * 2, tabH, s.tab, 'tab', { size: FONT.small });
-
-    var lg = LEAGUES[s.tab].id;
-    var d = s.data[lg];
-    var listY = tabsY + tabH + GAP * 2;
-
-    if (!d) {
-      ctx.setColor('#000000'); ctx.setFont(FONT.body);
-      ctx.fillText('Loading...', PAD, listY);
-      fetchLeague(env, false);
-      return;
+// A card from y 0 under the header (untranslated, so fractional geometry
+// rounds as render() always did), filled white from `top` down so text
+// antialiases onto paper.
+function soccerCard(key, top, w, h, deps, draw) {
+  return ui.canvas({
+    key: key, x: 0, y: 0, w: w, h: h, origin: 'widget', zones: true, deps: deps,
+    transition: _UI_CUT,
+    draw: function(c) {
+      c.setColor('#ffffff');
+      c.fillRect(0, Math.floor(top), w, h - Math.floor(top));
+      c.setColor('#000000');
+      draw(c);
     }
-    // An error with nothing cached is the whole screen; with cached matches it
-    // is one line above them (drawn below, after the list geometry is known).
-    if (d.error && !(d.matches && d.matches.length)) {
-      ctx.setColor('#000000'); ctx.setFont(FONT.body);
+  }).enter({ opacity: 1, scale: 1 });
+}
+
+function soccerTree(env) {
+  var s = env.state;
+  var w = env.w, h = env.h;
+  var hdr = ui.header(env, 'Soccer');
+  var y = uiHeaderHeight(env);
+  var pressed = (env.input || {}).pressed || null;
+
+  // League tabs: one joined segmented row (round 4), ids tab0..tabN.
+  var tabsY = y;
+  var tabH = uiTouchSize(env, 44, { min: 40, max: 72 });
+  var labels = [];
+  for (var i = 0; i < LEAGUES.length; i++) labels.push(LEAGUES[i].label);
+  var tabs = soccerCard('tabs', tabsY, w, Math.ceil(tabsY + tabH), [w, tabsY, tabH, s.tab, pressed], function(ctx) {
+    drawSegmented(ctx, env, labels, PAD, tabsY, w - PAD * 2, tabH, s.tab, 'tab', { size: FONT.small });
+  });
+
+  var lg = LEAGUES[s.tab].id;
+  var d = s.data[lg];
+  var listY = tabsY + tabH + GAP * 2;
+  var kids = [hdr, tabs];
+  // Body cards sit above the tabs card (they overlap it from y 0).
+  function msg(draw) {
+    kids.push(soccerCard('msg', tabsY + tabH, w, h, [w, h, listY, lg, _gen], draw));
+    return ui.zstack({ key: 'soccer' }, kids);
+  }
+
+  if (!d) {
+    fetchLeague(env, false);
+    return msg(function(ctx) {
+      ctx.setFont(FONT.body);
+      ctx.fillText('Loading...', PAD, listY);
+    });
+  }
+  // An error with nothing cached is the whole screen; with cached matches it
+  // is one line above them.
+  if (d.error && !(d.matches && d.matches.length)) {
+    return msg(function(ctx) {
+      ctx.setFont(FONT.body);
       ctx.fillText(d.error, PAD, listY);
       if (d.errorDetail) {
         ctx.setFont(FONT.small);
         ctx.fillText(truncateText(ctx, d.errorDetail, w - PAD * 2), PAD, listY + FONT.body + GAP);
       }
-      return;
-    }
-    if (d.error) {
-      ctx.setColor('#000000'); ctx.setFont(FONT.small);
-      ctx.fillText(d.error + ' - showing last update', PAD, listY);
-      listY += ctx.measureText('M').height + GAP;
-    }
-    var rowH = uiTouchSize(env, 74, { min: 72, max: 128 });
-    var listH = h - listY - GAP;
-    var visibleRows = Math.max(1, Math.floor(listH / rowH));
-    var matches = fillWithPast(d, visibleRows);
-    if (matches.length === 0) {
-      ctx.setColor('#000000'); ctx.setFont(FONT.body);
-      ctx.fillText('No matches in the last 3 weeks or next 6.', PAD, listY);
-      return;
-    }
-
-    // trigger refresh check each render tick
-    fetchLeague(env, false);
-
-    var matchTargets = {};
-    pageList(ctx, env, {
-      items: matches,
-      y: listY,
-      h: listH,
-      rowH: rowH,
-      stateKey: 'scroll_' + lg,
-      managed: true,
-      renderItem: function(idx, x, ry, iw) {
-        var m = matches[idx];
-        var rowId = 'match_' + idx;
-        env.hitZone(x, ry, iw, rowH, rowId);
-        if (m.id) {
-          matchTargets[String(idx)] = {
-            league: lg,
-            event: m.id,
-            title: lg === 'fifa.world'
-              ? ((m.home ? m.home.abbr : '') + ' vs ' + (m.away ? m.away.abbr : ''))
-              : ((m.away ? m.away.abbr : '') + ' at ' + (m.home ? m.home.abbr : ''))
-          };
-        }
-        // status badge column (left). Its width was a fixed 104px, so at Kindle
-        // scale the kickoff time ran straight into the team names; measure the
-        // widest thing the column can hold instead.
-        var live = m.state === 'in';
-        ctx.setFont(FONT.small);
-        ctx.setColor('#000000');
-        var badgeH = ctx.measureText('Mg').height;
-        var badgeW = Math.max(ctx.measureText('Mmm 00').width, ctx.measureText('00:00pm').width);
-        if (m.state === 'pre') {
-          ctx.fillText(shortDate(m.date), x, ry + Math.floor(rowH / 2) - badgeH - 2);
-          ctx.fillText(kickoff(m.date, env), x, ry + Math.floor(rowH / 2) + 2);
-        } else {
-          var badge = live ? (m.detail || 'Live') : shortDate(m.date);
-          var dotR = uiPx(env, 4);
-          if (live) ctx.fillCircle(x + dotR, ry + rowH / 2, dotR);
-          var badgeX = x + (live ? dotR * 2 + GAP : 0);
-          ctx.fillText(badge, badgeX, ry + Math.floor((rowH - badgeH) / 2));
-        }
-
-        var colX = x + badgeW + GAP * 2;
-        var scoreX = x + iw;
-        // home row
-        ctx.setFont(FONT.body);
-        var homeName = m.home ? m.home.name : '?';
-        var awayName = m.away ? m.away.name : '?';
-        var hs = m.home ? String(m.home.score) : '';
-        var as = m.away ? String(m.away.score) : '';
-        var lineH = textHeight(ctx);
-        var pairH = lineH * 2 + GAP;
-        var y1 = ry + Math.floor((rowH - pairH) / 2), y2 = y1 + lineH + GAP;
-        ctx.setFont(FONT.title, 'bold');
-        var nameMaxW = scoreX - colX - ctx.measureText('00').width - GAP * 2;
-        ctx.setFont(FONT.body);
-        ctx.setColor('#000000');
-        ctx.fillText(truncateText(ctx, homeName, nameMaxW), colX, y1);
-        ctx.fillText(truncateText(ctx, awayName, nameMaxW), colX, y2);
-        // scores (only for in/post): bold, the row's key number
-        if (m.state !== 'pre') {
-          ctx.setFont(FONT.title, 'bold');
-          var dy = Math.floor((textHeight(ctx) - lineH) / 2);
-          var hw = ctx.measureText(hs).width;
-          var aw = ctx.measureText(as).width;
-          ctx.fillText(hs, scoreX - hw, y1 - dy);
-          ctx.fillText(as, scoreX - aw, y2 - dy);
-        }
-        // separator: a light hairline between rows (decoration only)
-        ctx.setColor('#cccccc');
-        ctx.fillRect(x, ry + rowH - uiLine(env, 1), iw, uiLine(env, 1));
-        ctx.setColor('#000000');
-      }
     });
-    // onInput cannot rebuild the fetched match list, so hand it the targets.
-    env.cache('matchTargets', matchTargets);
-  },
+  }
+  if (d.error) {
+    var errY = listY;
+    kids.push(soccerCard('err', errY, w, Math.ceil(errY + FONT.small * 2), [w, errY, d.error], function(ctx) {
+      ctx.setFont(FONT.small);
+      ctx.fillText(d.error + ' - showing last update', PAD, errY);
+    }));
+    listY += uiMeasureText(env, 'M', FONT.small).height + GAP;
+  }
+  var rowH = uiTouchSize(env, 74, { min: 72, max: 128 });
+  var listH = h - listY - GAP;
+  var visibleRows = Math.max(1, Math.floor(listH / rowH));
+  var matches = fillWithPast(d, visibleRows);
+  if (matches.length === 0) {
+    return msg(function(ctx) {
+      ctx.setFont(FONT.body);
+      ctx.fillText('No matches in the last 3 weeks or next 6.', PAD, listY);
+    });
+  }
 
-  destroy: function(env) { env.cancelTimers(); }
-};
+  // trigger refresh check each frame
+  fetchLeague(env, false);
+
+  // onInput cannot rebuild the fetched match list, so hand it the targets.
+  var matchTargets = {};
+  for (var mi = 0; mi < matches.length; mi++) {
+    var mt = matches[mi];
+    if (!mt.id) continue;
+    matchTargets[String(mi)] = {
+      league: lg,
+      event: mt.id,
+      title: lg === 'fifa.world'
+        ? ((mt.home ? mt.home.abbr : '') + ' vs ' + (mt.away ? mt.away.abbr : ''))
+        : ((mt.away ? mt.away.abbr : '') + ' at ' + (mt.home ? mt.home.abbr : ''))
+    };
+  }
+  env.cache('matchTargets', matchTargets);
+
+  kids.push(ui.pageList(env, {
+    items: matches,
+    y: listY,
+    h: listH,
+    rowH: rowH,
+    stateKey: 'scroll_' + lg,
+    version: [_gen, lg, clockUses24h(env)],
+    renderItem: function(idx, x, ry, iw, ctx) {
+      var m = matches[idx];
+      var rowId = 'match_' + idx;
+      env.hitZone(x, ry, iw, rowH, rowId);
+      // status badge column (left). Its width was a fixed 104px, so at Kindle
+      // scale the kickoff time ran straight into the team names; measure the
+      // widest thing the column can hold instead.
+      var live = m.state === 'in';
+      ctx.setFont(FONT.small);
+      ctx.setColor('#000000');
+      var badgeH = ctx.measureText('Mg').height;
+      var badgeW = Math.max(ctx.measureText('Mmm 00').width, ctx.measureText('00:00pm').width);
+      if (m.state === 'pre') {
+        ctx.fillText(shortDate(m.date), x, ry + Math.floor(rowH / 2) - badgeH - 2);
+        ctx.fillText(kickoff(m.date, env), x, ry + Math.floor(rowH / 2) + 2);
+      } else {
+        var badge = live ? (m.detail || 'Live') : shortDate(m.date);
+        var dotR = uiPx(env, 4);
+        if (live) ctx.fillCircle(x + dotR, ry + rowH / 2, dotR);
+        var badgeX = x + (live ? dotR * 2 + GAP : 0);
+        ctx.fillText(badge, badgeX, ry + Math.floor((rowH - badgeH) / 2));
+      }
+
+      var colX = x + badgeW + GAP * 2;
+      var scoreX = x + iw;
+      // home row
+      ctx.setFont(FONT.body);
+      var homeName = m.home ? m.home.name : '?';
+      var awayName = m.away ? m.away.name : '?';
+      var hs = m.home ? String(m.home.score) : '';
+      var as = m.away ? String(m.away.score) : '';
+      var lineH = textHeight(ctx);
+      var pairH = lineH * 2 + GAP;
+      var y1 = ry + Math.floor((rowH - pairH) / 2), y2 = y1 + lineH + GAP;
+      ctx.setFont(FONT.title, 'bold');
+      var nameMaxW = scoreX - colX - ctx.measureText('00').width - GAP * 2;
+      ctx.setFont(FONT.body);
+      ctx.setColor('#000000');
+      ctx.fillText(truncateText(ctx, homeName, nameMaxW), colX, y1);
+      ctx.fillText(truncateText(ctx, awayName, nameMaxW), colX, y2);
+      // scores (only for in/post): bold, the row's key number
+      if (m.state !== 'pre') {
+        ctx.setFont(FONT.title, 'bold');
+        var dy = Math.floor((textHeight(ctx) - lineH) / 2);
+        var hw = ctx.measureText(hs).width;
+        var aw = ctx.measureText(as).width;
+        ctx.fillText(hs, scoreX - hw, y1 - dy);
+        ctx.fillText(as, scoreX - aw, y2 - dy);
+      }
+      // separator: a light hairline between rows (decoration only)
+      ctx.setColor('#cccccc');
+      ctx.fillRect(x, ry + rowH - uiLine(env, 1), iw, uiLine(env, 1));
+      ctx.setColor('#000000');
+    }
+  }));
+  return ui.zstack({ key: 'soccer' }, kids);
+}

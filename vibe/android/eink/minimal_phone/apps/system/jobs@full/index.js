@@ -209,51 +209,108 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header, keepalive footer, the page of job
+  // blocks (or the empty state) as cards, and the pager. Without a layer
+  // engine render() paints the same tree.
+  layout(env) { return uiTreeMode(env) ? jobsTree(env) : null; },
+
   render(ctx, env) {
-    var W = env.w, H = env.h, s = env.state;
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    var y = drawHeader(ctx, env, 'Jobs');
-    var all = jobs.list(env);
-
-    // Footer: keepalive line docked above the rounded-corner safe area.
-    ctx.setFont(FONT.small);
-    var footH = ctx.measureText('Mg').height;
-    var footY = H - uiFooterBottomPad(env) - footH;
-    centerText(ctx, keepaliveLine(env), footY, W);
-    ctx.fillRect(PAD, footY - GAP, W - PAD * 2, RULE);
-
-    if (!all.length) {
-      env.cancelTimers();
-      drawEmptyState(ctx, env, y, {
-        title: 'Nothing running',
-        body: 'Music, radio, downloads, agent tabs and a countdown timer show up here while they work in the background.'
-      });
-      return;
-    }
-
-    var m = metrics(ctx, env);
-    var pagerH = uiPagerHeight(env);
-    var listY = y + GAP;
-    var listBottom = footY - GAP * 2 - pagerH;
-    var pages = paginate(env, m, all, Math.max(1, listBottom - listY));
-    var total = pages.length;
-    if (env.cache) env.cache('_pageList:page', { totalPages: total, perPage: 1, wrap: false });
-    if (s.page == null || s.page < 0) s.page = 0;
-    if (s.page >= total) s.page = total - 1;
-
-    var blocks = pages[s.page];
-    var by = listY;
-    for (var i = 0; i < blocks.length; i++) {
-      if (blocks[i].section) by = drawSectionBlock(ctx, env, m, blocks[i].section, by);
-      else by = drawJobBlock(ctx, env, m, blocks[i].job, by);
-    }
-    if (total > 1) drawPageIndicator(ctx, env, s.page, total, PAD, listBottom, W - PAD * 2, pagerH, {});
-
-    // Positions, countdowns and agent ages move every second.
-    if (jobs.active(env).length) env.timer(1000); else env.cancelTimers();
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, jobsTree(env));
   },
 
   destroy(env) { env.cancelTimers(); }
 };
+
+function jobsTree(env) {
+  var W = env.w, H = env.h, s = env.state;
+  var y = uiHeaderHeight(env);
+  var all = jobs.list(env);
+
+  // Footer: keepalive line docked above the rounded-corner safe area.
+  var mc = env._ctx;
+  mc.save();
+  mc.setFont(FONT.small);
+  var footH = mc.measureText('Mg').height;
+  var m = metrics(mc, env);
+  mc.restore();
+  var footY = H - uiFooterBottomPad(env) - footH;
+  var keep = keepaliveLine(env);
+  var kids = [ui.header(env, 'Jobs'), ui.canvas({
+    key: 'foot', x: 0, y: footY - GAP, w: W, h: H - (footY - GAP), origin: 'widget', zones: true,
+    deps: [W, H, footY, keep], transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF'); ctx.fillRect(0, footY - GAP, W, H - (footY - GAP));   // opaque card
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.small);
+      centerText(ctx, keep, footY, W);
+      ctx.fillRect(PAD, footY - GAP, W - PAD * 2, RULE);
+    }
+  }).enter({ opacity: 1, scale: 1 })];
+
+  if (!all.length) {
+    env.cancelTimers();
+    kids.push(ui.canvas({
+      key: 'empty', x: 0, y: y, w: W, h: Math.max(1, footY - GAP - y), origin: 'widget', zones: true,
+      deps: [W, H, y, footY], transition: _UI_CUT,
+      draw: function (ctx) {
+        ctx.setColor('#FFFFFF'); ctx.fillRect(0, y, W, footY - GAP - y);   // opaque card
+        ctx.setColor('#000000');
+        drawEmptyState(ctx, env, y, {
+          title: 'Nothing running',
+          body: 'Music, radio, downloads, agent tabs and a countdown timer show up here while they work in the background.'
+        });
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+    return ui.zstack({ key: 'jobs' }, kids);
+  }
+
+  var pagerH = uiPagerHeight(env);
+  var listY = y + GAP;
+  var listBottom = footY - GAP * 2 - pagerH;
+  var pages = paginate(env, m, all, Math.max(1, listBottom - listY));
+  var total = pages.length;
+  if (env.cache) env.cache('_pageList:page', { totalPages: total, perPage: 1, wrap: false });
+  if (s.page == null || s.page < 0) s.page = 0;
+  if (s.page >= total) s.page = total - 1;
+  var page = s.page;
+
+  var blocks = pages[page];
+  var pr = env.input.pressed || null;  // lint-render-input: allow
+  kids.push(ui.canvas({
+    key: 'list', x: 0, y: y, w: W, h: Math.max(1, listBottom - y), origin: 'widget', zones: true,
+    deps: [W, H, y, listBottom, page, total, JSON.stringify(blocks), pr && pr.indexOf('act:') === 0 ? pr : null],
+    transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF'); ctx.fillRect(0, y, W, listBottom - y);   // opaque card
+      var by = listY;
+      for (var i = 0; i < blocks.length; i++) {
+        if (blocks[i].section) by = drawSectionBlock(ctx, env, m, blocks[i].section, by);
+        else by = drawJobBlock(ctx, env, m, blocks[i].job, by);
+      }
+    }
+  }).enter({ opacity: 1, scale: 1 }));
+
+  // In a layer tree the pager is ui.pagerIndicator (drawPageIndicator makes
+  // engine cards of its own on VSYNC); painted, drawPageIndicator as before,
+  // in a card spanning the screen so the chevrons draw untransformed.
+  if (total > 1) {
+    if (uiTreeMode(env)) {
+      kids.push(ui.pagerIndicator(env, { key: 'ind', page: page, count: total,
+                                         x: PAD, y: listBottom, w: W - PAD * 2, h: pagerH }));
+    } else {
+      kids.push(ui.canvas({
+        key: 'ind', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+        deps: [W, H, page, total, listBottom, pr], transition: _UI_CUT,
+        draw: function (ctx) {
+          ctx.setColor('#000000');
+          drawPageIndicator(ctx, env, page, total, PAD, listBottom, W - PAD * 2, pagerH, {});
+        }
+      }).enter({ opacity: 1, scale: 1 }));
+    }
+  }
+
+  // Positions, countdowns and agent ages move every second.
+  if (jobs.active(env).length) env.timer(1000); else env.cancelTimers();
+  return ui.zstack({ key: 'jobs' }, kids);
+}

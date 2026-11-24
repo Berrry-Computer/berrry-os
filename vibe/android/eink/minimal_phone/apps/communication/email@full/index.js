@@ -282,19 +282,36 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode) for the inbox and the reader; the setup form
+  // and compose (text fields, a blinking caret) stay immediate.
+  layout(env) {
+    var v = env.state.view;
+    if (v === 'setup' || v === 'compose' || !uiTreeMode(env)) return null;
+    return this._tree(env);
+  },
+
   render(ctx, env) {
     var s = env.state;
     if (!s.emails) s.emails = [];
 
     if (s.view === 'setup') {
       this._renderSetup(ctx, env);
-    } else if (s.view === 'read') {
-      this._renderRead(ctx, env);
     } else if (s.view === 'compose') {
       this._renderCompose(ctx, env);
     } else {
-      this._renderInbox(ctx, env);
+      ctx.clear('#FFFFFF');
+      if (!uiTreeMode(env)) uiPaintTree(ctx, env, this._tree(env));
     }
+  },
+
+  _tree: function(env) {
+    var s = env.state;
+    if (!s.emails) s.emails = [];
+    if (s.view === 'read') {
+      var t = this._readTree(env);
+      if (t) return t;
+    }
+    return this._inboxTree(env);
   },
 
   _renderSetup: function(ctx, env) {
@@ -357,35 +374,32 @@ module.exports = {
     drawButton(ctx, env, 'Save', PAD, ly.y, W - PAD * 2, setupBtnH, 'save_btn', { filled: true, size: FONT.body });
   },
 
-  _renderInbox: function(ctx, env) {
+  _inboxTree: function(env) {
     var W = env.w, H = env.h;
     var s = env.state;
 
     // Folder tabs, Compose, Setup, Sync and the row taps are handled in onInput.
-
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
 
     // Setup (+ Sync when connected) as header actions, so they stay inside the
     // header band and clear the rule (were hand-drawn 48px tall and straddled
     // it). actions[0] is rightmost, so Setup sits at the far right.
     var acts = [{ label: 'Setup', id: 'setup_btn' }];
     if (s.serverUrl) acts.push({ label: _fetching ? '...' : 'Sync', id: 'refresh_btn' });
-    var ly = layoutY(drawHeader(ctx, env, 'Email', { actions: acts }));
-
-    var y = ly.y;
+    var hopts = { actions: acts };
+    var kids = [ui.header(env, 'Email', hopts)];
+    var y = uiHeaderHeight(env, hopts);
 
     // Status bar
-    if (s.serverUrl) {
+    var statusText = s.serverUrl
+      ? (_fetching ? 'Syncing...' : (_fetchError ? 'Error: ' + _fetchError : 'Connected'))
+      : 'Local mode - tap Setup to connect';
+    var stY = y;
+    kids.push(card('status', 0, stY, W, FONT.small + GAP, [statusText, W, stY], function(ctx) {
+      ctx.setColor('#000000');
       ctx.setFont(FONT.small);
-      var statusText = _fetching ? 'Syncing...' : (_fetchError ? 'Error: ' + _fetchError : 'Connected');
-      ctx.fillText(statusText, PAD, y);
-      y += FONT.small + GAP;
-    } else {
-      ctx.setFont(FONT.small);
-      ctx.fillText('Local mode - tap Setup to connect', PAD, y);
-      y += FONT.small + GAP;
-    }
+      ctx.fillText(statusText, PAD, stY);
+    }));
+    y += FONT.small + GAP;
 
     // Folder tabs: joined plain keys, the open folder on (round 4).
     y += GAP;
@@ -395,8 +409,13 @@ module.exports = {
       if (s.emails[i].folder === 'inbox' && !s.emails[i].read) inboxCount++;
     }
     var inboxLabel = 'Inbox' + (inboxCount > 0 ? ' (' + inboxCount + ')' : '');
-    drawSegmented(ctx, env, [inboxLabel, 'Sent'], PAD, y, W - PAD * 2, tabH,
-                  s.folder === 'sent' ? 1 : 0, ['tab_inbox', 'tab_sent']);
+    var tabY = y, sel = s.folder === 'sent' ? 1 : 0;
+    kids.push(card('tabs', PAD, tabY, W - PAD * 2, tabH,
+      [inboxLabel, sel, W, tabY, tabH, env.input.pressed], function(ctx) {  // lint-render-input: allow
+        ctx.setColor('#000000');
+        drawSegmented(ctx, env, [inboxLabel, 'Sent'], PAD, tabY, W - PAD * 2, tabH,
+                      sel, ['tab_inbox', 'tab_sent']);
+      }));
     y += tabH + GAP * 2;
 
     var emails = [];
@@ -409,27 +428,43 @@ module.exports = {
     var btnH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
     var btnY = H - btnH - PAD;
     var composeLabel = hasKeys(env) ? 'Compose (N)' : 'Compose';
-    drawButton(ctx, env, composeLabel, PAD, btnY, W - PAD * 2, btnH, 'compose_btn', { filled: true, size: FONT.body });
+    kids.push(card('compose', PAD, btnY, W - PAD * 2, btnH,
+      [composeLabel, W, btnY, btnH, pressing(env, PAD, btnY, W - PAD * 2, btnH)], function(ctx) {
+        drawButton(ctx, env, composeLabel, PAD, btnY, W - PAD * 2, btnH, 'compose_btn', { filled: true, size: FONT.body });
+      }));
 
     var listH = btnY - y - GAP - uiPagerHeight(env);
     // Round 4: sender (bold when unread) + date caption, subject, a plain
     // first-line caption; line heights measured so the row scales.
-    ctx.setFont(FONT.body);
-    var lineB = textHeight(ctx);
-    ctx.setFont(FONT.small);
-    var lineS = textHeight(ctx);
+    var mc = env._ctx;
+    mc.save();
+    mc.setFont(FONT.body);
+    var lineB = textHeight(mc);
+    mc.setFont(FONT.small);
+    var lineS = textHeight(mc);
+    mc.restore();
     var rowH = Math.max(lineB * 2 + lineS + GAP * 4, uiMinTouchPx(env));
 
     if (emails.length === 0) {
-      ctx.setFont(FONT.body);
-      centerText(ctx, 'No emails', y + 40, W);
+      var ey = y;
+      kids.push(card('empty', 0, ey, W, btnY - ey, [W, ey], function(ctx) {
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.body);
+        centerText(ctx, 'No emails', ey + 40, W);
+      }));
     } else {
-      pageList(ctx, env, {
-        items: emails, y: y, h: listH, rowH: rowH, managed: true,
-        renderItem: function(i, x, iy, w) {
+      var folder = s.folder;
+      kids.push(ui.pageList(env, {
+        items: emails, y: y, h: listH, rowH: rowH, stateKey: 'page',
+        // The rows' emails, and the hour (a stamp turns from a clock time into
+        // a date after a day).
+        version: [folder, emails.map(function(e) {
+          return [e.id, e.read, e.from, e.to, e.subject, (e.body || '').split('\n')[0], e.date];
+        }), Math.floor(Date.now() / 3600000), lineB, lineS],
+        renderItem: function(i, x, iy, w, ctx) {
           var email = emails[i];
           var hitId = 'email_' + email.id;
-          var pressed = env.input.pressed === hitId;
+          var pressed = env.input.pressed === hitId;  // lint-render-input: allow
           if (pressed) { ctx.fillRect(x - PAD, iy, w + PAD * 2, rowH); ctx.setColor('#FFFFFF'); }
 
           var top = iy + GAP + Math.floor(GAP / 2);
@@ -439,7 +474,7 @@ module.exports = {
           var dm = ctx.measureText(dateStr);
           ctx.fillText(dateStr, x + w - dm.width, top + Math.floor((lineB - lineS) / 2));
           ctx.setFont(FONT.body, email.read ? undefined : 'bold');
-          var sender = s.folder === 'sent' ? 'To: ' + email.to : email.from;
+          var sender = folder === 'sent' ? 'To: ' + email.to : email.from;
           ctx.fillText(truncateText(ctx, sender, w - dm.width - GAP * 2), x, top);
           ctx.setFont(FONT.body);
           ctx.fillText(truncateText(ctx, email.subject, w), x, top + lineB + Math.floor(GAP / 2));
@@ -449,70 +484,89 @@ module.exports = {
           ctx.fillRect(x, iy + rowH - RULE, w, RULE);
           env.hitZone(x - PAD, iy, w + PAD * 2, rowH, hitId);
         }
-      });
+      }));
     }
 
     if (_fetching) env.timer(300);
+    return ui.zstack({ key: 'inbox' }, kids);
   },
 
-  _renderRead: function(ctx, env) {
+  _readTree: function(env) {
     var W = env.w, H = env.h;
     var s = env.state;
     var email = null;
     for (var i = 0; i < s.emails.length; i++) {
       if (s.emails[i].id === s.readId) { email = s.emails[i]; break; }
     }
-    if (!email) { s.view = 'inbox'; return; }
+    if (!email) { s.view = 'inbox'; return null; }
 
     // Back, Reply, Del and body scrolling are handled in onInput.
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
     // Round 4: Reply and Delete are header actions (they used to be 48px keys
     // hand-drawn over the header band, truncating to "Re...").
-    var ly = layoutY(drawHeader(ctx, env, 'Email', {
-      actions: [{ label: 'Delete', id: 'del_btn' }, { label: 'Reply', id: 'reply_btn' }]
-    }));
+    var hopts = { actions: [{ label: 'Delete', id: 'del_btn' }, { label: 'Reply', id: 'reply_btn' }] };
+    var top = uiHeaderHeight(env, hopts);
+    var self = this;
 
-    ctx.setFont(FONT.title, 'bold');
-    var subjLines = this._wrapText(ctx, email.subject, W - PAD * 2);
-    for (var i = 0; i < subjLines.length; i++) {
-      ctx.fillText(subjLines[i], PAD, ly.y);
-      ly.advance(textHeight(ctx) + uiPx(env, 4));
-    }
-    ly.gap();
-
-    ctx.setFont(FONT.small);
-    var metaLH = textHeight(ctx) + GAP;
-    ctx.fillText('From: ' + email.from, PAD, ly.y); ly.advance(metaLH);
-    ctx.fillText('To: ' + email.to, PAD, ly.y); ly.advance(metaLH);
-    ctx.fillText(_formatDate(email.date), PAD, ly.y); ly.advance(metaLH);
-    ly.rule(ctx, W - PAD * 2, PAD);
-    ly.gap();
-
-    var bodyTop = ly.y;
-    var bodyH = H - bodyTop - PAD;
-    ctx.setFont(FONT.body);
-    var bodyLines = [];
+    // Measure first so readScroll is clamped before it becomes a dep.
+    var mc = env._ctx;
+    mc.save();
+    mc.setFont(FONT.title, 'bold');
+    var bodyTop = top + this._wrapText(mc, email.subject, W - PAD * 2).length * (textHeight(mc) + uiPx(env, 4)) + GAP;
+    mc.setFont(FONT.small);
+    bodyTop += (textHeight(mc) + GAP) * 3 + RULE + GAP + GAP;
+    mc.setFont(FONT.body);
+    var nLines = 0;
     var rawLines = (email.body || '').split('\n');
-    for (var i = 0; i < rawLines.length; i++) {
-      var wrapped = this._wrapText(ctx, rawLines[i], W - PAD * 2);
-      for (var j = 0; j < wrapped.length; j++) bodyLines.push(wrapped[j]);
-    }
-    var lm = ctx.measureText('Mg');
-    var lineH = lm.height + 6;
-    var visibleLines = Math.floor(bodyH / lineH);
-    var maxScroll = Math.max(0, bodyLines.length - visibleLines);
-    if (s.readScroll == null) s.readScroll = 0;
-    if (s.readScroll < 0) s.readScroll = 0;
+    for (var r = 0; r < rawLines.length; r++) nLines += this._wrapText(mc, rawLines[r], W - PAD * 2).length;
+    var visible = Math.floor((H - bodyTop - PAD) / (mc.measureText('Mg').height + 6));
+    mc.restore();
+    var maxScroll = Math.max(0, nLines - visible);
+    if (s.readScroll == null || s.readScroll < 0) s.readScroll = 0;
     if (s.readScroll > maxScroll) s.readScroll = maxScroll;
 
-    ctx.clip(0, bodyTop, W, bodyH);
-    for (var i = s.readScroll; i < bodyLines.length && i < s.readScroll + visibleLines + 1; i++) {
-      ctx.fillText(bodyLines[i], PAD, bodyTop + (i - s.readScroll) * lineH);
-    }
-    ctx.unclip();
+    var body = card('body', 0, top, W, H - top,
+      [email.id, email.subject, email.from, email.to, email.date, email.body || '', s.readScroll,
+       Math.floor(Date.now() / 3600000), W, H, top], function(ctx) {
+      ctx.setColor('#000000');
+      var ly = layoutY(top);
+
+      ctx.setFont(FONT.title, 'bold');
+      var subjLines = self._wrapText(ctx, email.subject, W - PAD * 2);
+      for (var i = 0; i < subjLines.length; i++) {
+        ctx.fillText(subjLines[i], PAD, ly.y);
+        ly.advance(textHeight(ctx) + uiPx(env, 4));
+      }
+      ly.gap();
+
+      ctx.setFont(FONT.small);
+      var metaLH = textHeight(ctx) + GAP;
+      ctx.fillText('From: ' + email.from, PAD, ly.y); ly.advance(metaLH);
+      ctx.fillText('To: ' + email.to, PAD, ly.y); ly.advance(metaLH);
+      ctx.fillText(_formatDate(email.date), PAD, ly.y); ly.advance(metaLH);
+      ly.rule(ctx, W - PAD * 2, PAD);
+      ly.gap();
+
+      var bodyTop = ly.y;
+      var bodyH = H - bodyTop - PAD;
+      ctx.setFont(FONT.body);
+      var bodyLines = [];
+      var rawLines = (email.body || '').split('\n');
+      for (var i = 0; i < rawLines.length; i++) {
+        var wrapped = self._wrapText(ctx, rawLines[i], W - PAD * 2);
+        for (var j = 0; j < wrapped.length; j++) bodyLines.push(wrapped[j]);
+      }
+      var lm = ctx.measureText('Mg');
+      var lineH = lm.height + 6;
+      var visibleLines = Math.floor(bodyH / lineH);
+
+      ctx.clip(0, bodyTop, W, bodyH);
+      for (var i = s.readScroll; i < bodyLines.length && i < s.readScroll + visibleLines + 1; i++) {
+        ctx.fillText(bodyLines[i], PAD, bodyTop + (i - s.readScroll) * lineH);
+      }
+      ctx.unclip();
+    });
+    return ui.zstack({ key: 'read' }, [ui.header(env, 'Email', hopts), body]);
   },
 
   _renderCompose: function(ctx, env) {
@@ -655,4 +709,11 @@ function mergeEmails(s, incoming) {
       s.emails.push(e);
     }
   }
+}
+
+// One retained block: the old immediate draw code in widget coordinates, its
+// hit zones kept as layer hits, repainted only when deps change.
+function card(key, x, y, w, h, deps, draw) {
+  return ui.canvas({ key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true,
+                     deps: deps, transition: _UI_CUT, draw: draw }).enter({ opacity: 1, scale: 1 });
 }

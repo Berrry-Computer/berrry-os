@@ -134,66 +134,87 @@ module.exports = {
     return pk + GAP + RULE;
   },
 
+  // Retained tree (uiTreeMode): header, then the add form (one card) or the
+  // section row and the paged alarm list. Without a layer engine render()
+  // paints the same tree.
+  layout(env) { return uiTreeMode(env) ? this._tree(env) : null; },
+
   render(ctx, env) {
+    ctx.clear('#FFFFFF');
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, this._tree(env));
+  },
+
+  _tree: function(env) {
+    var self = this;
     var W = env.w;
     var H = env.h;
     var s = env.state;
+    var pressed = env.input.pressed;  // lint-render-input: allow
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    var y = drawHeader(ctx, env, 'Alarms');
+    var kids = [ui.header(env, 'Alarms')];
+    var y = uiHeaderHeight(env);
 
     if (s.adding) {
       // New alarm: two digit keys (the focused one on), a plain caption hint,
       // Cancel / Save keys (Save is the primary, black).
-      y = sectionLabel(ctx, env, 'New alarm', y);
-      y += GAP * 2;
+      var formY = y;
+      kids.push(alarmCard('form', 0, formY, W, H - formY,
+        [s.editHour, s.editMinute, s.editField, W, H, formY, pressed], function(ctx) {
+        var y = formY;
+        y = sectionLabel(ctx, env, 'New alarm', y);
+        y += GAP * 2;
 
-      ctx.setFont(FONT.jumbo, 'bold');
-      var digitM = ctx.measureText('88');
-      var digitW = digitM.width + PAD * 2;
-      var digitH = digitM.height + PAD * 2;
-      var colonW = ctx.measureText(':').width + GAP * 2;
-      var totalW = digitW * 2 + colonW;
-      var startX = Math.floor((W - totalW) / 2);
-      var minX = startX + digitW + colonW;
+        ctx.setFont(FONT.jumbo, 'bold');
+        var digitM = ctx.measureText('88');
+        var digitW = digitM.width + PAD * 2;
+        var digitH = digitM.height + PAD * 2;
+        var colonW = ctx.measureText(':').width + GAP * 2;
+        var totalW = digitW * 2 + colonW;
+        var startX = Math.floor((W - totalW) / 2);
+        var minX = startX + digitW + colonW;
 
-      drawKey(ctx, env, s.editHour, startX, y, digitW, digitH, null,
-              { on: s.editField === 'hour', size: FONT.jumbo, bold: true });
-      env.hitZone(startX, y, digitW, digitH, 'field_hour');
-      ctx.setFont(FONT.jumbo, 'bold');
-      var cm = ctx.measureText(':');
-      ctx.fillText(':', startX + digitW + Math.floor((colonW - cm.width) / 2), midTextY(ctx, y, digitH));
-      drawKey(ctx, env, s.editMinute, minX, y, digitW, digitH, null,
-              { on: s.editField === 'minute', size: FONT.jumbo, bold: true });
-      env.hitZone(minX, y, digitW, digitH, 'field_minute');
-      y += digitH + GAP * 2;
+        drawKey(ctx, env, s.editHour, startX, y, digitW, digitH, null,
+                { on: s.editField === 'hour', size: FONT.jumbo, bold: true });
+        env.hitZone(startX, y, digitW, digitH, 'field_hour');
+        ctx.setFont(FONT.jumbo, 'bold');
+        var cm = ctx.measureText(':');
+        ctx.fillText(':', startX + digitW + Math.floor((colonW - cm.width) / 2), midTextY(ctx, y, digitH));
+        drawKey(ctx, env, s.editMinute, minX, y, digitW, digitH, null,
+                { on: s.editField === 'minute', size: FONT.jumbo, bold: true });
+        env.hitZone(minX, y, digitW, digitH, 'field_minute');
+        y += digitH + GAP * 2;
 
-      ctx.setFont(FONT.small);
-      var hint = truncateText(ctx, 'Up/Down to adjust, Tab to switch, digits to type', W - PAD * 2);
-      centerText(ctx, hint, y, W);
-      y += textHeight(ctx) + GAP * 4;
+        ctx.setFont(FONT.small);
+        var hint = truncateText(ctx, 'Up/Down to adjust, Tab to switch, digits to type', W - PAD * 2);
+        centerText(ctx, hint, y, W);
+        y += textHeight(ctx) + GAP * 4;
 
-      var btnW = Math.floor((W - PAD * 2 - GAP * 2) / 2);
-      var btnH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
-      drawButton(ctx, env, 'Cancel', PAD, y, btnW, btnH, 'cancel_add', { size: FONT.body });
-      drawButton(ctx, env, 'Save', W - PAD - btnW, y, btnW, btnH, 'save_add', { filled: true, size: FONT.body });
-      return;
+        var btnW = Math.floor((W - PAD * 2 - GAP * 2) / 2);
+        var btnH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
+        drawButton(ctx, env, 'Cancel', PAD, y, btnW, btnH, 'cancel_add', { size: FONT.body });
+        drawButton(ctx, env, 'Save', W - PAD - btnW, y, btnW, btnH, 'save_add', { filled: true, size: FONT.body });
+      }));
+      return ui.zstack({ key: 'alarm' }, kids);
     }
 
     var onCount = 0;
     for (var oi = 0; oi < s.alarms.length; oi++) if (s.alarms[oi].enabled) onCount++;
-    y += this._sectionRow(ctx, env, 'Alarms', s.alarms.length ? onCount + ' on' : null, 'add_alarm', y);
+    var rowY = y;
+    var pk = uiPx(env, 44);
+    y += pk + GAP + RULE;   // _sectionRow
     y += GAP;
-
-    if (s.alarms.length === 0) {
-      ctx.setFont(FONT.body);
-      centerText(ctx, 'No alarms set', y + GAP * 3, W);
-      ctx.setFont(FONT.small);
-      centerText(ctx, 'Tap + to add one', y + GAP * 4 + FONT.body + GAP, W);
-      return;
-    }
+    var empty = s.alarms.length === 0;
+    kids.push(alarmCard('section', 0, rowY, W, (empty ? H : y) - rowY,
+      [s.alarms.length, onCount, empty, W, H, rowY, pressed], function(ctx) {
+      self._sectionRow(ctx, env, 'Alarms', s.alarms.length ? onCount + ' on' : null, 'add_alarm', rowY);
+      if (empty) {
+        ctx.setFont(FONT.body);
+        centerText(ctx, 'No alarms set', y + GAP * 3, W);
+        ctx.setFont(FONT.small);
+        centerText(ctx, 'Tap + to add one', y + GAP * 4 + FONT.body + GAP, W);
+      }
+    }));
+    if (empty) return ui.zstack({ key: 'alarm' }, kids);
 
     // Rows: bold time on the left, an On/Off key (on = black), X on the right
     // margin. Rows keep a natural height; extra screen goes to more rows.
@@ -201,9 +222,10 @@ module.exports = {
     var togW = uiPx(env, 72);
     var togH = uiPx(env, 40);
     var closeLane = Math.max(uiPx(env, 28) + PAD, uiMinTouchPx(env));
-    pageList(ctx, env, {
-      items: s.alarms, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scrollY', managed: true,
-      renderItem: function(j, ix, iy, iw) {
+    kids.push(ui.pageList(env, {
+      items: s.alarms.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scrollY',
+      version: [s.alarms],
+      renderItem: function(j, ix, iy, iw, ctx) {
         var alarm = s.alarms[j];
 
         ctx.setFont(FONT.heading, 'bold');
@@ -220,10 +242,26 @@ module.exports = {
 
         ctx.fillRect(ix, iy + rowH - RULE, W - PAD * 2, RULE);
       }
-    });
+    }));
+    return ui.zstack({ key: 'alarm' }, kids);
   },
 
   destroy(env) {
     env.cancelTimers();
   }
 };
+
+// A retained card in widget coordinates: white under the old draw code (so
+// text blends onto paper exactly as it did in the frame), its hit zones kept.
+function alarmCard(key, x, y, w, h, deps, draw) {
+  return ui.canvas({
+    key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true, deps: deps,
+    transition: _UI_CUT,
+    draw: function(c) {
+      c.setColor('#FFFFFF');
+      c.fillRect(x, y, w, h);
+      c.setColor('#000000');
+      draw(c);
+    }
+  }).enter({ opacity: 1, scale: 1 });
+}

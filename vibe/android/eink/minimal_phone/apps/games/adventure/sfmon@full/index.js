@@ -197,21 +197,49 @@ module.exports = {
     });
   },
 
-  render: function (ctx, env) {
-    var s = env.state;
-    var W = env.w, H = env.h, pad = PAD;
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
+  // Retained tree (uiTreeMode): the header card over one screen card (the
+  // fighter grid, the battle or the end screen) that repaints when the game
+  // or a press changes it. Without a layer engine render() paints the same
+  // tree.
+  layout: function (env) { return uiTreeMode(env) ? this.tree(env) : null; },
 
-    if (s.screen === 'select') return this.renderSelect(ctx, env);
-    if (s.screen === 'win') return this.renderEnd(ctx, env, true);
-    if (s.screen === 'lose') return this.renderEnd(ctx, env, false);
-    return this.renderBattle(ctx, env);
+  render: function (ctx, env) {
+    ctx.clear('#FFFFFF');
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, this.tree(env));
   },
 
-  renderSelect: function (ctx, env) {
+  tree: function (env) {
+    var self = this, s = env.state;
+    var W = env.w, H = env.h;
+    var title = s.screen === 'select' ? 'SF-mon'
+      : s.screen === 'win' ? 'Victory'
+      : s.screen === 'lose' ? 'Defeat'
+      : 'Gym ' + (s.stage + 1) + '/' + GAUNTLET.length;
+    var y = uiHeaderHeight(env);
+    var t = env.input && env.input.touch;  // lint-render-input: allow
+    // The card spans the whole screen (under the header card) so its pixels
+    // land exactly as the frame drew them: the drawing here is full of
+    // fractional coordinates, which a layer at a nonzero offset rounds.
+    var screen = ui.canvas({
+      key: 'screen', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+      deps: [W, H, y, s.screen, s.pick, s.stage, s.pHP, s.eHP, s.log, t && t.down ? [t.downX, t.downY] : null],
+      transition: _UI_CUT,
+      draw: function (ctx) {
+        ctx.setColor('#FFFFFF');
+        ctx.fillRect(0, 0, W, H);
+        ctx.setColor('#000000');
+        if (s.screen === 'select') self.renderSelect(ctx, env, y);
+        else if (s.screen === 'win') self.renderEnd(ctx, env, true, y);
+        else if (s.screen === 'lose') self.renderEnd(ctx, env, false, y);
+        else self.renderBattle(ctx, env, y);
+      }
+    }).enter({ opacity: 1, scale: 1 });
+    return ui.zstack({ key: 'sfmon' }, [ui.header(env, title), screen]);
+  },
+
+  renderSelect: function (ctx, env, headerY) {
     var W = env.w, H = env.h, pad = PAD;
-    var top = sectionLabel(ctx, env, 'Choose your fighter', drawHeader(ctx, env, 'SF-mon'));
+    var top = sectionLabel(ctx, env, 'Choose your fighter', headerY);
 
     // 2-column grid via layoutX; rows sized to fill remaining height.
     var COLS = 2, rows = Math.ceil(ROSTER.length / COLS);
@@ -252,12 +280,11 @@ module.exports = {
     env.cache('_pickRects', rects);
   },
 
-  renderBattle: function (ctx, env) {
+  renderBattle: function (ctx, env, y) {
     var s = env.state;
     var W = env.w, H = env.h, pad = PAD;
     var me = ROSTER[s.pick], foe = GAUNTLET[s.stage];
 
-    var y = drawHeader(ctx, env, 'Gym ' + (s.stage + 1) + '/' + GAUNTLET.length);
     ctx.setColor('#000000');
 
     // Enemy panel (top): name + hp left, sprite right
@@ -347,9 +374,8 @@ module.exports = {
     s.log = msg;
   },
 
-  renderEnd: function (ctx, env, won) {
+  renderEnd: function (ctx, env, won, y) {
     var W = env.w, H = env.h, pad = PAD;
-    var y = drawHeader(ctx, env, won ? 'Victory' : 'Defeat');
     ctx.setColor('#000000');
     ctx.setFont(FONT.title, 'bold');
     centerText(ctx, won ? 'You dominated the round.' : 'You got acqui-hired.', H * 0.33, W);

@@ -65,68 +65,108 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): the caption card, the rule + pager, and the
+  // option preview as a ui.widget child. Embedded (the modal, the usual case)
+  // and hosts without a layer engine paint the same tree from render().
+  layout: function (env) { return uiTreeMode(env) ? pickTree(env) : null; },
+
   render: function (ctx, env) {
-    var p = env.params || {};
-    var opts = options(p);
-
-    var W = env.w, H = env.h;
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-    if (!opts.length) { ctx.setFont(FONT.body); centerText(ctx, 'No options given', GAP * 2, W); return; }
-
-    if (env.state.page == null) env.state.page = 0;
-    var n = opts.length;
-    var page = Math.max(0, Math.min(env.state.page | 0, n - 1));
-
-    // Publish the modal header: title + the Pick right-action. The terminal
-    // modal draws these beside Back and fires _modalActionFired on tap.
-    if (env.cacheShared) {
-      env.cacheShared('_modalHdr', { title: p.q || 'Pick one', action: 'Pick' });
-      if (env.cacheShared('_modalActionFired')) {
-        env.cacheShared('_modalActionFired', null);
-        reply(env, opts[page].label);
-        return;  // modal is closing; nothing more to draw
-      }
-    }
-
-    env.state.page = page;
-
-    // --- option label + page count (small caption) ---
-    // Round 4: the option name in bold body on the left, the count as a plain
-    // caption on the right margin.
-    var y = GAP;
-    var cap = (page + 1) + ' of ' + n;
-    ctx.setFont(FONT.small);
-    var capW = ctx.measureText(cap).width;
-    ctx.setFont(FONT.body, 'bold');
-    var lh = textHeight(ctx);
-    ctx.fillText(truncateText(ctx, opts[page].label, W - PAD * 2 - capW - GAP * 2), PAD, y);
-    ctx.setFont(FONT.small);
-    ctx.fillText(cap, W - PAD - capW, y + lh - textHeight(ctx));
-    y += lh + GAP * 2;
-
-    // --- pager pinned flush to the bottom; a rule strip sits above it ---
-    var pagerH = 48;
-    var pagerY = H - pagerH;
-    var bandTop = pagerY - GAP - RULE;
-
-    // Draw the pager + separator rule FIRST, while our draw offset is still
-    // correct. env.render() zeroes the bridge draw offset on return (it does not
-    // restore the parent's), so anything drawn AFTER a child render lands at the
-    // wrong y. Rendering the (clipped) option preview LAST sidesteps that — its
-    // own offset is set correctly during its render, and the clip keeps it from
-    // overdrawing the pager.
-    ctx.setColor('#000000');
-    ctx.fillRect(PAD, bandTop, W - PAD * 2, RULE);
-    drawPageIndicator(ctx, env, page, n, PAD, pagerY, W - PAD * 2, pagerH);
-
-    // --- option preview: fills the space above the rule, no border/chrome ---
-    var cTop = y, cH = bandTop - GAP - cTop;
-    if (cH > 32) {
-      var spec = opts[page].spec.indexOf('(') >= 0 ? opts[page].spec : opts[page].spec + '()';
-      ctx.clip(PAD, cTop, W - PAD * 2, cH);
-      env.render(spec, { x: PAD, y: cTop, w: W - PAD * 2, h: cH, embedded: true });
-      ctx.unclip();
-    }
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, pickTree(env));
   }
 };
+
+function pickTree(env) {
+  var p = env.params || {};
+  var opts = options(p);
+
+  var W = env.w, H = env.h;
+  if (!opts.length) {
+    return ui.zstack({ key: 'pick' }, [ui.canvas({
+      key: 'none', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+      deps: [W, H], transition: _UI_CUT,
+      draw: function (ctx) {
+        ctx.setColor('#FFFFFF'); ctx.fillRect(0, 0, W, H);
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.body); centerText(ctx, 'No options given', GAP * 2, W);
+      }
+    }).enter({ opacity: 1, scale: 1 })]);
+  }
+
+  if (env.state.page == null) env.state.page = 0;
+  var n = opts.length;
+  var page = Math.max(0, Math.min(env.state.page | 0, n - 1));
+
+  // Publish the modal header: title + the Pick right-action. The terminal
+  // modal draws these beside Back and fires _modalActionFired on tap.
+  if (env.cacheShared) {
+    env.cacheShared('_modalHdr', { title: p.q || 'Pick one', action: 'Pick' });
+    if (env.cacheShared('_modalActionFired')) {
+      env.cacheShared('_modalActionFired', null);
+      reply(env, opts[page].label);
+      return ui.zstack({ key: 'pick' }, []);  // modal is closing; nothing more to draw
+    }
+  }
+
+  env.state.page = page;
+
+  // --- option label + page count (small caption) ---
+  // Round 4: the option name in bold body on the left, the count as a plain
+  // caption on the right margin.
+  var y = GAP;
+  var mc = env._ctx;
+  mc.save();
+  mc.setFont(FONT.body, 'bold');
+  var lh = textHeight(mc);
+  mc.restore();
+  var capTop = y, capH = lh + GAP * 2;
+  y += lh + GAP * 2;
+
+  // --- pager pinned flush to the bottom; a rule strip sits above it ---
+  var pagerH = 48;
+  var pagerY = H - pagerH;
+  var bandTop = pagerY - GAP - RULE;
+  var label = opts[page].label;
+  var pr = env.input.pressed || null;  // lint-render-input: allow
+
+  // Cards around the preview (a ui.widget draws on the base, under the
+  // cards). In a layer tree the pager is ui.pagerIndicator (drawPageIndicator
+  // makes engine cards of its own on VSYNC); painted, the card draws
+  // drawPageIndicator as before. That card spans the screen, transparent
+  // above the band, so the chevrons draw untransformed.
+  var tree = uiTreeMode(env);
+  var kids = [ui.canvas({
+    key: 'cap', x: 0, y: 0, w: W, h: capTop + capH, origin: 'widget', zones: true,
+    deps: [W, page, n, label], transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF'); ctx.fillRect(0, 0, W, capTop + capH);
+      ctx.setColor('#000000');
+      var cap = (page + 1) + ' of ' + n;
+      ctx.setFont(FONT.small);
+      var capW = ctx.measureText(cap).width;
+      ctx.setFont(FONT.body, 'bold');
+      ctx.fillText(truncateText(ctx, label, W - PAD * 2 - capW - GAP * 2), PAD, capTop);
+      ctx.setFont(FONT.small);
+      ctx.fillText(cap, W - PAD - capW, capTop + lh - textHeight(ctx));
+    }
+  }).enter({ opacity: 1, scale: 1 }), ui.canvas({
+    key: 'pager', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+    deps: [W, H, page, n, tree, tree ? null : pr], transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF'); ctx.fillRect(0, bandTop, W, H - bandTop);
+      ctx.setColor('#000000');
+      ctx.fillRect(PAD, bandTop, W - PAD * 2, RULE);
+      if (!tree) drawPageIndicator(ctx, env, page, n, PAD, pagerY, W - PAD * 2, pagerH);
+    }
+  }).enter({ opacity: 1, scale: 1 })];
+  if (tree) kids.push(ui.pagerIndicator(env, { key: 'ind', page: page, count: n,
+                                               x: PAD, y: pagerY, w: W - PAD * 2, h: pagerH }));
+
+  // --- option preview: fills the space above the rule, no border/chrome ---
+  var cTop = y, cH = bandTop - GAP - cTop;
+  if (cH > 32) {
+    var spec = opts[page].spec.indexOf('(') >= 0 ? opts[page].spec : opts[page].spec + '()';
+    kids.push(ui.widget(spec, { x: PAD, y: cTop, w: W - PAD * 2, h: cH }));
+  }
+  return ui.zstack({ key: 'pick' }, kids);
+}

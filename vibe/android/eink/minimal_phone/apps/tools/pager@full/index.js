@@ -72,7 +72,9 @@ function controlsEnabled(p) {
   return !(v === false || v === 0 || v === '0' || v === 'false' || v === 'swipe');
 }
 
-function drawSlide(ctx, env, slide, x, y, w, h) {
+// onChild(rect) gets the embedded child's rect (slide.spec) when it fits; the
+// tree renders it as a ui.widget, so drawing never renders a child itself.
+function drawSlide(ctx, env, slide, x, y, w, h, onChild) {
   slide = slide || {};
   ctx.setColor('#000000');
 
@@ -132,15 +134,8 @@ function drawSlide(ctx, env, slide, x, y, w, h) {
   if (slide.spec) {
     var childTop = cy + GAP;
     var childBottom = bottom - footerH;
-    if (childBottom - childTop > uiTouchSize(env, 96, { min: 80, max: 180 })) {
-      env.render(slide.spec, {
-        x: cx,
-        y: childTop,
-        w: cw,
-        h: childBottom - childTop,
-        embedded: true,
-        params: slide.params || slide.props || {}
-      });
+    if (childBottom - childTop > uiTouchSize(env, 96, { min: 80, max: 180 }) && onChild) {
+      onChild({ x: cx, y: childTop, w: cw, h: childBottom - childTop });
     }
   }
 
@@ -180,64 +175,99 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode, i.e. standalone): the pages as a ui.pager --
+  // a widget page is a ui.widget, a slide is a card with its embedded child
+  // as a ui.widget in the hole it leaves -- and the indicator. Embedded (the
+  // usual case: structure, mermaid, modal_host) and without a layer engine
+  // render() paints the same tree, children last.
+  layout: function(env) { return uiTreeMode(env) ? pagerTree(env) : null; },
+
   render: function(ctx, env) {
-    var pages = pagesFor(env), s = env.state, p = env.params || {};
-    if (s.page >= pages.length) s.page = 0;
-    if (s.page < 0) s.page = 0;
-    if (env.cacheShared) env.cacheShared('_modalHdr', { title: pageTitle(pages[s.page], s.page, pages.length) });
     ctx.clear('#FFFFFF');
-
-    var showControls = controlsEnabled(p);
-    var pagerH = showControls ? uiCompactPagerHeight(env) : 0;
-    var contentH = showControls ? (env.h - pagerH - GAP * 3) : env.h;
-    var areaH = contentH;
-    var res = pageList(ctx, env, {
-      items: pages.length,
-      y: 0,
-      h: contentH,
-      rowH: contentH,
-      cols: 1,
-      margin: p.margin != null ? p.margin : PAD,
-      stateKey: 'page',
-      wrap: false,
-      indicator: false,
-      // onInput already turned the page. Without this, pageList's own
-      // render-time input handling turns it a SECOND time -- one swipe jumped
-      // from page 1 to page 3.
-      managed: true,
-      renderItem: function(i, x, y, w) {
-        var child = widgetForPage(pages[i]);
-        if (child.slide) {
-          drawSlide(ctx, env, child.params, x, y, w, contentH);
-          return;
-        }
-        child.params = child.params || {};
-        child.params._pageKey = pages[i].id || pages[i].title || String(i);
-        var embedId = null;
-        if (env.params && env.params._embedId) {
-          embedId = env.params._embedId + ':page:' + i;
-          child.params._embedId = embedId;
-        }
-        env.render(child.spec, {
-          x: x,
-          y: y,
-          w: w,
-          h: contentH,
-          embedded: true,
-          params: child.params
-        });
-        if (embedId) {
-          var result = takeEmbedResult(env, embedId);
-          if (result) emitEmbedResult(env, result);
-        }
-      }
-    });
-
-    if (env.cacheShared) {
-      env.cacheShared('_modalHdr', { title: pageTitle(pages[res.page], res.page, pages.length) });
-    }
-    if (showControls) {
-      drawPageIndicator(ctx, env, res.page, res.totalPages, PAD, env.h - GAP - pagerH, env.w - PAD * 2, pagerH);
+    if (uiTreeMode(env)) return;
+    uiPaintTree(ctx, env, pagerTree(env));
+    // Immediate (embedded): the indicator as drawPageIndicator draws it.
+    var ind = env.cache('pagerIndicator');
+    if (ind) drawPageIndicator(ctx, env, env.state.page || 0, ind.total, ind.x, ind.y, ind.w, ind.h);
+    // The children have rendered: forward what they reported.
+    var ids = env.cache('pagerEmbedIds') || [];
+    for (var i = 0; i < ids.length; i++) {
+      var result = takeEmbedResult(env, ids[i]);
+      if (result) emitEmbedResult(env, result);
     }
   }
 };
+
+// A ctx that measures but draws nothing: lays a slide out to find its child.
+function measureCtx(mc) {
+  return {
+    setFont: function(size, face) { mc.setFont(size, face); },
+    measureText: function(t) { return mc.measureText(t); },
+    setColor: function() {}, fillText: function() {}, fillRect: function() {}
+  };
+}
+
+function pagerTree(env) {
+  var pages = pagesFor(env), s = env.state, p = env.params || {};
+  if (s.page >= pages.length) s.page = 0;
+  if (s.page < 0) s.page = 0;
+  if (env.cacheShared) env.cacheShared('_modalHdr', { title: pageTitle(pages[s.page], s.page, pages.length) });
+
+  var W = env.w, H = env.h;
+  var showControls = controlsEnabled(p);
+  var pagerH = showControls ? uiCompactPagerHeight(env) : 0;
+  var contentH = showControls ? (H - pagerH - GAP * 3) : H;
+  var margin = p.margin != null ? p.margin : PAD;
+  var cellW = Math.floor(W - margin * 2);
+  var embedIds = [];
+  var retained = uiTreeMode(env);
+  var indRect = { x: PAD, y: H - GAP - pagerH, w: W - PAD * 2, h: pagerH };
+  env.cache('pagerIndicator', showControls && !retained ?
+    { total: pages.length, x: indRect.x, y: indRect.y, w: indRect.w, h: indRect.h } : null);
+
+  var pager = ui.pager(env, {
+    key: 'page', stateKey: 'page', count: pages.length, wrap: false,
+    x: 0, y: 0, w: W, h: contentH,
+    indicator: showControls && retained ? indRect : false
+  }, function(i) {
+    var child = widgetForPage(pages[i]);
+    if (child.slide) return slideNode(env, child.params, margin, cellW, W, contentH);
+    child.params = child.params || {};
+    child.params._pageKey = pages[i].id || pages[i].title || String(i);
+    if (env.params && env.params._embedId) {
+      child.params._embedId = env.params._embedId + ':page:' + i;
+      embedIds.push(child.params._embedId);
+    }
+    return ui.widget(child.spec, { key: 'child', x: margin, y: 0, w: cellW, h: contentH,
+                                   params: child.params });
+  });
+  env.cache('pagerEmbedIds', embedIds);
+  return ui.zstack({ key: 'pager' }, [pager]);
+}
+
+// A slide page: the text as a card, the embedded child (slide.spec) as a
+// ui.widget in a hole the card leaves unpainted (cards sit over children).
+function slideNode(env, slide, x, w, W, h) {
+  var mc = env._ctx, hole = null;
+  mc.save();
+  drawSlide(measureCtx(mc), env, slide, x, 0, w, h, function(r) { hole = r; });
+  mc.restore();
+  var kids = [ui.canvas({
+    key: 'slide', x: 0, y: 0, w: W, h: h, origin: 'widget', zones: true,
+    deps: [JSON.stringify(slide), x, w, W, h, hole], transition: _UI_CUT,
+    draw: function(ctx) {
+      ctx.setColor('#FFFFFF');
+      if (!hole) ctx.fillRect(0, 0, W, h);
+      else {
+        ctx.fillRect(0, 0, W, hole.y);
+        ctx.fillRect(0, hole.y + hole.h, W, h - hole.y - hole.h);
+        ctx.fillRect(0, hole.y, hole.x, hole.h);
+        ctx.fillRect(hole.x + hole.w, hole.y, W - hole.x - hole.w, hole.h);
+      }
+      drawSlide(ctx, env, slide, x, 0, w, h, null);
+    }
+  }).enter({ opacity: 1, scale: 1 })];
+  if (hole) kids.push(ui.widget(slide.spec, { key: 'child', x: hole.x, y: hole.y, w: hole.w, h: hole.h,
+                                              params: slide.params || slide.props || {} }));
+  return ui.zstack({ key: 'slide' }, kids);
+}

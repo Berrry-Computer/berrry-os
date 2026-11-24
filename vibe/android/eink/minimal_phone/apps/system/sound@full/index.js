@@ -130,102 +130,129 @@ module.exports = {
     });
   },
 
-  render(ctx, env) {
-    var W = env.w, H = env.h;
-    var s = env.state;
+  // Retained tree (uiTreeMode): header and one card for the sliders and the
+  // ringer keys. The iOS read-only status screen stays immediate. Without a
+  // layer engine render() paints the same tree.
+  layout(env) {
+    if (volumeOnly(env) || !audioAvailable(env) || !uiTreeMode(env)) return null;
+    return soundTree(env);
+  },
 
+  render(ctx, env) {
     if (volumeOnly(env)) { renderVolumeStatus(ctx, env); return; }
     if (!audioAvailable(env)) {
       drawUnavailable(ctx, env, 'Sound',
         'Volume and ringer control need Android audio services, which this device does not provide.');
       return;
     }
-
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    var y = drawHeader(ctx, env, 'Sound');
-
-    if (!_loaded) {
-      ctx.setFont(FONT.body);
-      centerText(ctx, 'Loading audio settings...', H / 2, W);
-      env.timer(300);
-      return;
-    }
-
-    // Volume sliders.
-    // Row metrics are measured, not literal: PAD/GAP/FONT are scaled by the
-    // native layer (dpi/160), so the old fixed 52px row and 120px label column
-    // were shorter than one line of text on the 420dpi phone -- rows drew on
-    // top of each other and the sliders sat across the labels.
-    ctx.setFont(FONT.body);
-    var lineH = ctx.measureText('Mg').height;
-    var rowH = Math.max(52, lineH + GAP * 3);
-    var labelW = 0;
-    for (var li = 0; li < STREAMS.length; li++) {
-      var lw = ctx.measureText(STREAMS[li].name).width;
-      if (lw > labelW) labelW = lw;
-    }
-    labelW += GAP * 2;
-    ctx.setFont(FONT.small);
-    var pctW = ctx.measureText('100%').width + GAP;
-
-    for (var i = 0; i < STREAMS.length; i++) {
-      var stream = STREAMS[i];
-      var vol = _volumes ? (_volumes[stream.stream] || 0) : 0;
-      var maxVol = _maxVolumes ? (_maxVolumes[stream.stream] || 15) : 15;
-      var pct = Math.round(vol / maxVol * 100);
-      var isSelected = i === s.selected;
-
-      if (isSelected) {
-        ctx.fillRect(0, y - GAP, W, rowH);
-        ctx.setColor('#FFFFFF');
-      }
-
-      ctx.setFont(FONT.body);
-      ctx.fillText(stream.name, PAD, y);
-
-      // Bar
-      var barX = PAD + labelW;
-      var barW = W - barX - PAD - pctW;
-      var barH = Math.max(12, Math.round(lineH / 2));
-      var barY = y + Math.floor((lineH - barH) / 2);
-      ctx.setLineWidth(uiLine(env, 2));
-      ctx.strokeRect(barX, barY, barW, barH);
-      ctx.setLineWidth(1);
-      var fillW = Math.floor(barW * vol / maxVol);
-      if (fillW > 0) ctx.fillRect(barX, barY, fillW, barH);
-
-      // Percentage
-      ctx.setFont(FONT.small);
-      ctx.fillText(pct + '%', barX + barW + GAP, y + 2);
-
-      if (isSelected) ctx.setColor('#000000');
-
-      // Hit zones for +/-
-      env.hitZone(barX, y - GAP, barW, rowH, 'vol_' + i);
-
-      y += rowH;
-      ctx.fillRect(PAD, y - RULE, W - PAD * 2, RULE);
-    }
-
-    y += GAP * 3;
-
-    // Ringer mode: a caps section label over joined keys, the current one on.
-    y = sectionLabel(ctx, env, 'Ringer mode', y);
-    var modes = RINGER_MODES, cur = -1;
-    for (var mi = 0; mi < modes.length; mi++) if (_ringerMode === modes[mi].mode) cur = mi;
-    var modeH = Math.max(48, uiPx(env, 56));
-    drawSegmented(ctx, env, modes.map(function (m) { return m.label; }),
-                  PAD, y, W - PAD * 2, modeH, cur, 'mode_');
-    y += modeH + GAP * 3;
-
-    // Instructions
-    ctx.setFont(FONT.small);
-    centerText(ctx, 'Up/Down: select stream', y, W);
-    y += FONT.small + GAP;
-    centerText(ctx, 'Left/Right: adjust volume', y, W);
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, soundTree(env));
   },
 
   destroy(env) { env.cancelTimers(); }
 };
+
+function soundTree(env) {
+  var W = env.w, H = env.h;
+  var s = env.state;
+  var top = uiHeaderHeight(env);
+  var hdr = ui.header(env, 'Sound');
+
+  if (!_loaded) {
+    env.timer(300);
+    return ui.zstack({ key: 'sound' }, [hdr, ui.canvas({
+      key: 'body', x: 0, y: top, w: W, h: H - top, origin: 'widget', zones: true,
+      deps: ['loading', W, H], transition: _UI_CUT,
+      draw: function(ctx) {
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.body);
+        centerText(ctx, 'Loading audio settings...', H / 2, W);
+      }
+    }).enter({ opacity: 1, scale: 1 })]);
+  }
+
+  // The selected row's band starts GAP above the first row: the card does too.
+  // z 21: it overlaps the header's blank band and was drawn after it.
+  var bodyY = top - GAP;
+  return ui.zstack({ key: 'sound' }, [hdr, ui.canvas({
+    key: 'body', x: 0, y: bodyY, w: W, h: H - bodyY, z: 21, origin: 'widget', zones: true,
+    deps: [_volumes, _maxVolumes, _ringerMode, s.selected, env.input.pressed, W, H, top],  // lint-render-input: allow
+    transition: _UI_CUT,
+    draw: function(ctx) {
+      ctx.setColor('#000000');
+      var y = top;
+      // Volume sliders.
+      // Row metrics are measured, not literal: PAD/GAP/FONT are scaled by the
+      // native layer (dpi/160), so the old fixed 52px row and 120px label column
+      // were shorter than one line of text on the 420dpi phone -- rows drew on
+      // top of each other and the sliders sat across the labels.
+      ctx.setFont(FONT.body);
+      var lineH = ctx.measureText('Mg').height;
+      var rowH = Math.max(52, lineH + GAP * 3);
+      var labelW = 0;
+      for (var li = 0; li < STREAMS.length; li++) {
+        var lw = ctx.measureText(STREAMS[li].name).width;
+        if (lw > labelW) labelW = lw;
+      }
+      labelW += GAP * 2;
+      ctx.setFont(FONT.small);
+      var pctW = ctx.measureText('100%').width + GAP;
+
+      for (var i = 0; i < STREAMS.length; i++) {
+        var stream = STREAMS[i];
+        var vol = _volumes ? (_volumes[stream.stream] || 0) : 0;
+        var maxVol = _maxVolumes ? (_maxVolumes[stream.stream] || 15) : 15;
+        var pct = Math.round(vol / maxVol * 100);
+        var isSelected = i === s.selected;
+
+        if (isSelected) {
+          ctx.fillRect(0, y - GAP, W, rowH);
+          ctx.setColor('#FFFFFF');
+        }
+
+        ctx.setFont(FONT.body);
+        ctx.fillText(stream.name, PAD, y);
+
+        // Bar
+        var barX = PAD + labelW;
+        var barW = W - barX - PAD - pctW;
+        var barH = Math.max(12, Math.round(lineH / 2));
+        var barY = y + Math.floor((lineH - barH) / 2);
+        ctx.setLineWidth(uiLine(env, 2));
+        ctx.strokeRect(barX, barY, barW, barH);
+        ctx.setLineWidth(1);
+        var fillW = Math.floor(barW * vol / maxVol);
+        if (fillW > 0) ctx.fillRect(barX, barY, fillW, barH);
+
+        // Percentage
+        ctx.setFont(FONT.small);
+        ctx.fillText(pct + '%', barX + barW + GAP, y + 2);
+
+        if (isSelected) ctx.setColor('#000000');
+
+        // Hit zones for +/-
+        env.hitZone(barX, y - GAP, barW, rowH, 'vol_' + i);
+
+        y += rowH;
+        ctx.fillRect(PAD, y - RULE, W - PAD * 2, RULE);
+      }
+
+      y += GAP * 3;
+
+      // Ringer mode: a caps section label over joined keys, the current one on.
+      y = sectionLabel(ctx, env, 'Ringer mode', y);
+      var modes = RINGER_MODES, cur = -1;
+      for (var mi = 0; mi < modes.length; mi++) if (_ringerMode === modes[mi].mode) cur = mi;
+      var modeH = Math.max(48, uiPx(env, 56));
+      drawSegmented(ctx, env, modes.map(function (m) { return m.label; }),
+                    PAD, y, W - PAD * 2, modeH, cur, 'mode_');
+      y += modeH + GAP * 3;
+
+      // Instructions
+      ctx.setFont(FONT.small);
+      centerText(ctx, 'Up/Down: select stream', y, W);
+      y += FONT.small + GAP;
+      centerText(ctx, 'Left/Right: adjust volume', y, W);
+    }
+  }).enter({ opacity: 1, scale: 1 })]);
+}

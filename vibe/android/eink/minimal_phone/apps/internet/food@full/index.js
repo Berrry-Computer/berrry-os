@@ -10,6 +10,7 @@ var _food = null;
 var _foodFile = null;
 var _foodMtime = 0;
 var _menu = null;
+var _gen = 0;   // bumped on every (re)load (tree deps)
 
 function dateKey(env) {
   var t = env.system && env.system.time;
@@ -85,6 +86,7 @@ function foodFile(env) {
 }
 
 function loadFood(env) {
+  _gen++;
   var file = foodFile(env);
   _foodFile = file;
   _menu = null;
@@ -267,79 +269,86 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header (subtitle carries refresh progress),
+  // then the cards as a ui.pageList, or the empty state. Without a layer
+  // engine (and embedded in modal_host) render() paints the same tree.
+  layout: function(env) { return uiTreeMode(env) ? foodTree(env) : null; },
+
   render: function(ctx, env) {
     ctx.clear('#ffffff');
-
-    var food = freshFood(env);
-    var rs = refreshStatus(env);
-    if (rs && env.timer) env.timer(2500);
-    else if (env.cancelTimers) env.cancelTimers();
-
-    var subtitle = food && food.subtitle;
-    if (rs) subtitle = (subtitle ? subtitle + ' · ' : '') + 'updating ' + rs.done + '/' + rs.total;
-    if (env.embedded && env.cacheShared) {
-      env.cacheShared('_modalHdr', { title: (food && food.title) || 'Food', subtitle: subtitle || '', action: 'Map' });
-      if (env.cacheShared('_modalActionFired')) {
-        env.cacheShared('_modalActionFired', null);
-        openMap(env);
-        return;
-      }
-    }
-    var y = drawHeader(ctx, env, (food && food.title) || 'Food', subtitle ? { subtitle: subtitle } : null);
-
-    var W = env.w, H = env.h;
-    var items = visibleItems((food && food.items) || []);
-    if (!items.length) {
-      // No summary on disk yet. Say where the data comes from (the agent
-      // writes it) and offer the Terminal, instead of a bare "No food data".
-      drawEmptyState(ctx, env, y, {
-        title: 'Nothing to eat yet',
-        body: 'Food shows places to eat that the agent looked up for you. Ask in the Terminal, e.g. "where should I eat near here tonight?", and the list appears here with a map.',
-        action: hostSupports(env, 'pty') ? { label: 'Open Terminal', id: 'empty_action' } : null
-      });
-      return;
-    }
-
-    var fpad = uiFooterBottomPad(env);
-    var footTop = H - fpad;
-    // A row holds the name, the status badge, and two small detail lines;
-    // at the default 84px the last line landed on the bottom border. Size the
-    // row from the metrics drawFoodRow() actually uses.
-    ctx.setFont(FONT.small);
-    var smallH = ctx.measureText('Mg').height;
-    var rowPad = uiSize(12, env, { min: 12, max: 22 });
-    var rowNeed = rowPad * 2 + (smallH + GAP) + GAP + smallH + Math.floor(GAP / 2) + smallH;
-    var rowH = Math.max(uiTouchSize(env, 84, { min: 82, max: 148 }), rowNeed);
-    var gap = GAP;
-
-    // Rows that fit with no pager vs. with a pager row reserved at the bottom.
-    // Tapping a row opens the map, so there's no separate map button.
-    var pagerH = uiCompactPagerHeight(env);
-    var fitNoPager = Math.max(1, Math.floor((footTop - y) / (rowH + gap)));
-    var multiPage = items.length > fitNoPager;
-    var listBottom = multiPage ? (footTop - pagerH - GAP) : footTop;
-    var rowsPerPage = Math.max(1, Math.floor((listBottom - y) / (rowH + gap)));
-    var totalPages = Math.max(1, Math.ceil(items.length / rowsPerPage));
-
-    // Page state + input (swipe, arrow keys, indicator taps).
-    var s = env.state;
-    if (s.page == null) s.page = 0;
-    // onInput cannot recompute how many rows fit, so publish the page count.
-    env.cache('_pageList:page', { totalPages: totalPages });
-    if (s.page < 0) s.page = 0;
-    if (s.page >= totalPages) s.page = totalPages - 1;
-    var page = s.page;
-
-    var start = page * rowsPerPage;
-    var end = Math.min(start + rowsPerPage, items.length);
-    for (var i = start; i < end; i++) {
-      var ry = y + (i - start) * (rowH + gap);
-      if (drawFoodRow(ctx, env, items[i], i, PAD, ry, W - PAD * 2, rowH)) return;
-    }
-
-    ctx.setColor('#000000');
-    if (totalPages > 1) {
-      drawPageIndicator(ctx, env, page, totalPages, PAD, footTop - pagerH, W - PAD * 2, pagerH);
-    }
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, foodTree(env));
   }
 };
+
+function foodTree(env) {
+  var food = freshFood(env);
+  var rs = refreshStatus(env);
+  if (rs && env.timer) env.timer(2500);
+  else if (env.cancelTimers) env.cancelTimers();
+
+  var subtitle = food && food.subtitle;
+  if (rs) subtitle = (subtitle ? subtitle + ' · ' : '') + 'updating ' + rs.done + '/' + rs.total;
+  if (env.embedded && env.cacheShared) {
+    env.cacheShared('_modalHdr', { title: (food && food.title) || 'Food', subtitle: subtitle || '', action: 'Map' });
+    if (env.cacheShared('_modalActionFired')) {
+      env.cacheShared('_modalActionFired', null);
+      openMap(env);
+      return null;
+    }
+  }
+  var hopts = subtitle ? { subtitle: subtitle } : null;
+  var hdr = ui.header(env, (food && food.title) || 'Food', hopts);
+  var y = uiHeaderHeight(env, hopts);
+
+  var W = env.w, H = env.h;
+  var items = visibleItems((food && food.items) || []);
+  if (!items.length) {
+    // No summary on disk yet. Say where the data comes from (the agent
+    // writes it) and offer the Terminal, instead of a bare "No food data".
+    // A card from y 0 under the header: untranslated, white from y down.
+    var pty = hostSupports(env, 'pty');
+    return ui.zstack({ key: 'food' }, [hdr, ui.canvas({
+      key: 'empty', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+      deps: [W, H, y, pty, (env.input || {}).pressed || null], transition: _UI_CUT,
+      draw: function(ctx) {
+        ctx.setColor('#ffffff');
+        ctx.fillRect(0, Math.floor(y), W, H - Math.floor(y));
+        ctx.setColor('#000000');
+        drawEmptyState(ctx, env, y, {
+          title: 'Nothing to eat yet',
+          body: 'Food shows places to eat that the agent looked up for you. Ask in the Terminal, e.g. "where should I eat near here tonight?", and the list appears here with a map.',
+          action: pty ? { label: 'Open Terminal', id: 'empty_action' } : null
+        });
+      }
+    }).enter({ opacity: 1, scale: 1 })]);
+  }
+
+  var fpad = uiFooterBottomPad(env);
+  var footTop = H - fpad;
+  // A row holds the name, the status badge, and two small detail lines;
+  // at the default 84px the last line landed on the bottom border. Size the
+  // row from the metrics drawFoodRow() actually uses.
+  var smallH = uiMeasureText(env, 'Mg', FONT.small).height;
+  var rowPad = uiSize(12, env, { min: 12, max: 22 });
+  var rowNeed = rowPad * 2 + (smallH + GAP) + GAP + smallH + Math.floor(GAP / 2) + smallH;
+  var rowH = Math.max(uiTouchSize(env, 84, { min: 82, max: 148 }), rowNeed);
+  var gap = GAP;
+
+  // Rows that fit with no pager vs. with a pager row reserved at the bottom.
+  // Tapping a row opens the map, so there's no separate map button.
+  var pagerH = uiCompactPagerHeight(env);
+  var fitNoPager = Math.max(1, Math.floor((footTop - y) / (rowH + gap)));
+  var multiPage = items.length > fitNoPager;
+  var listBottom = multiPage ? (footTop - pagerH - GAP) : footTop;
+
+  // Paged as a ui.pageList: a row is a card plus the gap under it.
+  return ui.zstack({ key: 'food' }, [hdr, ui.pageList(env, {
+    items: items, y: y, h: listBottom - y, rowH: rowH + gap, stateKey: 'page',
+    indicator: { x: PAD, y: footTop - pagerH, w: W - PAD * 2, h: pagerH },
+    version: _gen,
+    renderItem: function(i, x, ry, w, ctx) {
+      ctx.setFont(FONT.small);   // drawFoodRow measures its badge before setting a font
+      drawFoodRow(ctx, env, items[i], i, x, ry, w, rowH);
+    }
+  })]);
+}

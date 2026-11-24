@@ -305,32 +305,69 @@ function availableZones(s) {
   return out;
 }
 
+// Retained helpers. measure(): run fn with the widget's ctx for text metrics
+// in layout() (save/restore, so render starts from the state it expects).
+function measure(env, fn) {
+  var c = env._ctx;
+  c.save();
+  try { return fn(c); } finally { c.restore(); }
+}
+
+// A retained card in widget coordinates: white under the old draw code (so
+// text blends onto paper exactly as it did in the frame), its hit zones kept.
+function clockCard(key, x, y, w, h, deps, draw) {
+  return ui.canvas({
+    key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true, deps: deps,
+    transition: _UI_CUT,
+    draw: function(c) {
+      c.setColor('#FFFFFF');
+      c.fillRect(x, y, w, h);
+      c.setColor('#000000');
+      draw(c);
+    }
+  }).enter({ opacity: 1, scale: 1 });
+}
+
+// What a managed text field draws besides its text: the caret and selection
+// the stdlib keeps in env.cache.
+function fieldDeps(env, id) {
+  return [env.cache('_fieldSelection:' + id) || null, env.cache('_fieldCursor:' + id) || null];
+}
+
+function minuteKey() { return Math.floor(Date.now() / 60000); }
+
 // Dedicated full-screen city picker: its own compact title, and each city shows
 // the time there NOW (more useful than a raw UTC offset). The tab-bar chevron
-// cancels it (handled in render()).
-function renderZonePicker(ctx, env, y) {
+// cancels it (handled in onInput).
+function zonePickerTree(env, y, kids) {
   var W = env.w, H = env.h, s = env.state;
   var now = env.system.time;
-
-  ctx.setColor('#000000');
-  ctx.setFont(FONT.section);
-  centerText(ctx, 'Add a city', y, W);
-  y += FONT.section + GAP;
-  ctx.fillRect(PAD, y, W - PAD * 2, RULE);
-  y += RULE + GAP;
-
   var available = availableZones(s);
-  if (available.length === 0) {
-    ctx.setFont(FONT.body);
-    centerText(ctx, 'All cities added', y + GAP * 3, W);
-    return;
-  }
+  var top = y;
+  y += FONT.section + GAP;
+  y += RULE + GAP;
+  var empty = available.length === 0;
+  kids.push(clockCard('pickTitle', 0, top, W, (empty ? H : y) - top, [W, H, top, empty], function(ctx) {
+    var y = top;
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.section);
+    centerText(ctx, 'Add a city', y, W);
+    y += FONT.section + GAP;
+    ctx.fillRect(PAD, y, W - PAD * 2, RULE);
+    y += RULE + GAP;
+    if (empty) {
+      ctx.setFont(FONT.body);
+      centerText(ctx, 'All cities added', y + GAP * 3, W);
+    }
+  }));
+  if (empty) return;
 
   var pickerRowH = Math.max(uiTouchSize(env, 64, { min: 64, max: 88 }),
-                            fontHeight(ctx, FONT.body, 'Pago Pago') + GAP * 3);
-  pageList(ctx, env, {
-    items: available, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: pickerRowH, stateKey: 'zoneScroll',
-    renderItem: function(idx, ix, iy, iw) {
+                            measure(env, function(c) { return fontHeight(c, FONT.body, 'Pago Pago'); }) + GAP * 3);
+  kids.push(ui.pageList(env, {
+    items: available.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: pickerRowH, stateKey: 'zoneScroll',
+    version: [available, minuteKey(), hour24Pref],
+    renderItem: function(idx, ix, iy, iw, ctx) {
       var z = available[idx];
       var t = cityTime(now, z.offset);
       ctx.setColor('#000000');
@@ -342,15 +379,14 @@ function renderZonePicker(ctx, env, y) {
       env.hitZone(ix, iy, W - PAD * 2, pickerRowH, 'addzone_' + idx);
       ctx.fillRect(ix, iy + pickerRowH - RULE, W - PAD * 2, RULE);
     }
-  });
-
+  }));
 }
 
 // ── Clock tab ──
-function renderClock(ctx, env, y) {
+function clockTabTree(env, y, kids) {
   var W = env.w, H = env.h, s = env.state;
 
-  if (s.addingZone) { renderZonePicker(ctx, env, y); return; }
+  if (s.addingZone) { zonePickerTree(env, y, kids); return; }
 
   var now = env.system.time;
   var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
@@ -374,44 +410,57 @@ function renderClock(ctx, env, y) {
   var band = tall ? Math.round((H - y) * 0.36) : 0;
   var heroMax = tall ? Math.max(FONT.jumbo, Math.min(FONT.jumbo * 2.4, Math.round(band * 0.42))) : FONT.jumbo;
   var dateMax = tall ? Math.round(FONT.body * 1.4) : FONT.body;
-  var heroSize = fitFont(ctx, display, heroMax, FONT.heading, W - PAD * (tall ? 4 : 2));
-  ctx.setFont(heroSize, 'bold');
-  var tm = ctx.measureText(display);
-  var dateSize = fitFont(ctx, dateStr, dateMax, FONT.small, W - PAD * 2);
-  var dateH = textHeight(ctx);
+  var m = measure(env, function(ctx) {
+    var heroSize = fitFont(ctx, display, heroMax, FONT.heading, W - PAD * (tall ? 4 : 2));
+    ctx.setFont(heroSize, 'bold');
+    var tm = ctx.measureText(display);
+    var dateSize = fitFont(ctx, dateStr, dateMax, FONT.small, W - PAD * 2);
+    return { heroSize: heroSize, tm: tm, dateSize: dateSize, dateH: textHeight(ctx),
+             zoneRowH: fontHeight(ctx, FONT.body, 'Denver') };
+  });
+  var heroSize = m.heroSize, tm = m.tm, dateSize = m.dateSize, dateH = m.dateH;
   var faceH = tm.height + GAP * 2 + dateH;
   var bandTop = y;
   y += tall ? Math.max(GAP * 3, Math.floor((band - faceH) / 2)) : GAP * 3;
-  ctx.setFont(heroSize, 'bold');
-  ctx.fillText(display, Math.floor((W - tm.width) / 2), y);
+  var heroY = y;
   y += tm.height + GAP * 2;
-
-  // Date. The 12/24h choice lives in Settings (Clock format).
-  ctx.setFont(dateSize);
-  centerText(ctx, dateStr, y, W);
+  var dateY = y;
   y += dateH + GAP * 5;
   if (tall) y = Math.max(y, bandTop + band);
 
+  // The face: its own card, repainted once a minute.
+  kids.push(clockCard('face', 0, bandTop, W, y - bandTop,
+    [display, dateStr, heroSize, dateSize, W, bandTop, heroY, dateY, y], function(ctx) {
+    ctx.setFont(heroSize, 'bold');
+    ctx.fillText(display, Math.floor((W - tm.width) / 2), heroY);
+    // Date. The 12/24h choice lives in Settings (Clock format).
+    ctx.setFont(dateSize);
+    centerText(ctx, dateStr, dateY, W);
+  }));
+
   // "Cities" section header (its own rule is the only separator — no second rule
   // boxing the label in) with the add-key at the right.
-  y += drawSectionHeader(ctx, env, 'Cities', 'add_zone', y);
-
-
-  if (s.zones.length === 0) {
-    drawEmptyState(ctx, env, y - PAD * 2, {
-      title: 'No cities yet',
-      body: 'Add a city to see its time next to yours.',
-      action: { label: 'Add city', id: 'add_zone' }
-    });
-    return;
-  }
+  var secY = y;
+  y += uiPx(env, 44) + GAP + RULE;   // drawSectionHeader
+  var empty = s.zones.length === 0;
+  kids.push(clockCard('cities', 0, secY, W, (empty ? H : y) - secY, [W, H, secY, empty], function(ctx) {
+    var y = secY + drawSectionHeader(ctx, env, 'Cities', 'add_zone', secY);
+    if (empty) {
+      drawEmptyState(ctx, env, y - PAD * 2, {
+        title: 'No cities yet',
+        body: 'Add a city to see its time next to yours.',
+        action: { label: 'Add city', id: 'add_zone' }
+      });
+    }
+  }));
+  if (empty) return;
 
   // Zone list
-  var zoneRowH = Math.max(uiPx(env, 64), uiMinTouchPx(env),
-                          fontHeight(ctx, FONT.body, 'Denver') + GAP * 3);
-  pageList(ctx, env, {
-    items: s.zones, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: zoneRowH, stateKey: 'zoneListScroll',
-    renderItem: function(idx, ix, iy, iw) {
+  var zoneRowH = Math.max(uiPx(env, 64), uiMinTouchPx(env), m.zoneRowH + GAP * 3);
+  kids.push(ui.pageList(env, {
+    items: s.zones.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: zoneRowH, stateKey: 'zoneListScroll',
+    version: [s.zones, minuteKey(), hour24Pref],
+    renderItem: function(idx, ix, iy, iw, ctx) {
       var z = s.zones[idx];
       var t = cityTime(now, z.offset);
       var zoneHours = t.h, zoneMins = t.m, dayDelta = t.dayDelta;
@@ -439,8 +488,7 @@ function renderClock(ctx, env, y) {
 
       ctx.fillRect(ix, iy + zoneRowH - RULE, W - PAD * 2, RULE);
     }
-  });
-
+  }));
 }
 
 // ── Alarm tab ──
@@ -451,85 +499,95 @@ function clockKeyH(env, base) {
   return Math.max(uiPx(env, base || 56), uiMinTouchPx(env));
 }
 
-function renderAlarm(ctx, env, y) {
+// Edit alarm sub-screen: a caps section label, two digit keys (the focused
+// one on), -/+ steppers, the label field, the repeat choice as joined keys,
+// then Cancel / Save (Save is primary, black). One card: every control on it
+// changes together.
+function drawAlarmForm(ctx, env, y) {
+  var W = env.w, H = env.h, s = env.state;
+  y = sectionLabel(ctx, env, 'New alarm', y);
+  y += GAP;
+
+  var colonW = uiPx(env, 46);
+  var digitW = Math.floor((W - PAD * 2 - colonW) / 2);
+  var startX = PAD;
+  var minX = startX + digitW + colonW;
+  var digitFont = fitFont(ctx, '00', FONT.jumbo, FONT.heading, digitW - GAP * 3);
+  ctx.setFont(digitFont, 'bold');
+  var digitH = Math.max(uiPx(env, 104), textHeight(ctx) + PAD * 2);
+
+  drawKey(ctx, env, s.alarmEditH, startX, y, digitW, digitH, null,
+          { on: s.alarmEditField === 'hour', size: digitFont, bold: true });
+  env.hitZone(startX, y, digitW, digitH, 'afield_hour');
+  ctx.setFont(digitFont, 'bold');
+  var cm = ctx.measureText(':');
+  ctx.fillText(':', startX + digitW + Math.floor((colonW - cm.width) / 2), midTextY(ctx, y, digitH));
+  drawKey(ctx, env, s.alarmEditM, minX, y, digitW, digitH, null,
+          { on: s.alarmEditField === 'min', size: digitFont, bold: true });
+  env.hitZone(minX, y, digitW, digitH, 'afield_min');
+  y += digitH + GAP;
+
+  // In 12h mode, show the resulting time so AM/PM is unambiguous.
+  if (!hour24Pref) {
+    ctx.setFont(FONT.small);
+    centerText(ctx, fmtHM(parseInt(s.alarmEditH, 10), parseInt(s.alarmEditM, 10), false), y, W);
+    y += textHeight(ctx) + GAP;
+  }
+
+  var stepH = clockKeyH(env, 52);
+  var stepW = Math.floor((digitW - GAP) / 2);
+  drawKey(ctx, env, '−', startX, y, stepW, stepH, 'ahour_down', { size: FONT.key });
+  drawKey(ctx, env, '+', startX + digitW - stepW, y, stepW, stepH, 'ahour_up', { size: FONT.key });
+  drawKey(ctx, env, '−', minX, y, stepW, stepH, 'amin_down', { size: FONT.key });
+  drawKey(ctx, env, '+', minX + digitW - stepW, y, stepW, stepH, 'amin_up', { size: FONT.key });
+  y += stepH + GAP * 3;
+
+  // Label field (reset font: the digit keys left it at jumbo)
+  var lblH = clockKeyH(env, 52);
+  ctx.setFont(FONT.body);
+  inputField(ctx, env, s, 'alarmLabel', {
+    id: 'afield_label',
+    focusKey: 'alarmEditField',
+    focusValue: 'label',
+    managed: true,
+    x: PAD,
+    y: y,
+    w: W - PAD * 2,
+    h: lblH,
+    maxLen: 24,
+    placeholder: 'Label (optional)'
+  });
+  y += lblH + GAP * 3;
+
+  // Repeat: joined keys, the current choice on.
+  y = sectionLabel(ctx, env, 'Repeat', y);
+  var chipH = clockKeyH(env, 52);
+  var repSel = 0, repIds = [], repLabels = [];
+  for (var c = 0; c < REPEAT_OPTS.length; c++) {
+    repLabels.push(REPEAT_OPTS[c].label);
+    repIds.push('arep_' + REPEAT_OPTS[c].key);
+    if ((s.alarmRepeat || 'daily') === REPEAT_OPTS[c].key) repSel = c;
+  }
+  drawSegmented(ctx, env, repLabels, PAD, y, W - PAD * 2, chipH, repSel, repIds);
+  y += chipH + GAP * 4;
+
+  var btnW = Math.floor((W - PAD * 2 - GAP * 2) / 2);
+  var btnH = clockKeyH(env, 56);
+  // Sit right under the form; on a short screen keep clear of the bottom.
+  var btnY = Math.min(y, H - btnH - PAD);
+  drawKey(ctx, env, 'Cancel', PAD, btnY, btnW, btnH, 'alarm_cancel', { size: FONT.body });
+  drawKey(ctx, env, 'Save', W - PAD - btnW, btnY, btnW, btnH, 'alarm_save', { on: true, size: FONT.body });
+}
+
+function alarmTabTree(env, y, kids) {
   var W = env.w, H = env.h, s = env.state;
 
   if (s.alarmAdding) {
-    // Edit alarm sub-screen: a caps section label, two digit keys (the
-    // focused one on), -/+ steppers, the label field, the repeat choice as
-    // joined keys, then Cancel / Save (Save is primary, black).
-    y = sectionLabel(ctx, env, 'New alarm', y);
-    y += GAP;
-
-    var colonW = uiPx(env, 46);
-    var digitW = Math.floor((W - PAD * 2 - colonW) / 2);
-    var startX = PAD;
-    var minX = startX + digitW + colonW;
-    var digitFont = fitFont(ctx, '00', FONT.jumbo, FONT.heading, digitW - GAP * 3);
-    ctx.setFont(digitFont, 'bold');
-    var digitH = Math.max(uiPx(env, 104), textHeight(ctx) + PAD * 2);
-
-    drawKey(ctx, env, s.alarmEditH, startX, y, digitW, digitH, null,
-            { on: s.alarmEditField === 'hour', size: digitFont, bold: true });
-    env.hitZone(startX, y, digitW, digitH, 'afield_hour');
-    ctx.setFont(digitFont, 'bold');
-    var cm = ctx.measureText(':');
-    ctx.fillText(':', startX + digitW + Math.floor((colonW - cm.width) / 2), midTextY(ctx, y, digitH));
-    drawKey(ctx, env, s.alarmEditM, minX, y, digitW, digitH, null,
-            { on: s.alarmEditField === 'min', size: digitFont, bold: true });
-    env.hitZone(minX, y, digitW, digitH, 'afield_min');
-    y += digitH + GAP;
-
-    // In 12h mode, show the resulting time so AM/PM is unambiguous.
-    if (!hour24Pref) {
-      ctx.setFont(FONT.small);
-      centerText(ctx, fmtHM(parseInt(s.alarmEditH, 10), parseInt(s.alarmEditM, 10), false), y, W);
-      y += textHeight(ctx) + GAP;
-    }
-
-    var stepH = clockKeyH(env, 52);
-    var stepW = Math.floor((digitW - GAP) / 2);
-    drawKey(ctx, env, '−', startX, y, stepW, stepH, 'ahour_down', { size: FONT.key });
-    drawKey(ctx, env, '+', startX + digitW - stepW, y, stepW, stepH, 'ahour_up', { size: FONT.key });
-    drawKey(ctx, env, '−', minX, y, stepW, stepH, 'amin_down', { size: FONT.key });
-    drawKey(ctx, env, '+', minX + digitW - stepW, y, stepW, stepH, 'amin_up', { size: FONT.key });
-    y += stepH + GAP * 3;
-
-    // Label field (reset font: the digit keys left it at jumbo)
-    var lblH = clockKeyH(env, 52);
-    ctx.setFont(FONT.body);
-    inputField(ctx, env, s, 'alarmLabel', {
-      id: 'afield_label',
-      focusKey: 'alarmEditField',
-      focusValue: 'label',
-      managed: true,
-      x: PAD,
-      y: y,
-      w: W - PAD * 2,
-      h: lblH,
-      maxLen: 24,
-      placeholder: 'Label (optional)'
-    });
-    y += lblH + GAP * 3;
-
-    // Repeat: joined keys, the current choice on.
-    y = sectionLabel(ctx, env, 'Repeat', y);
-    var chipH = clockKeyH(env, 52);
-    var repSel = 0, repIds = [], repLabels = [];
-    for (var c = 0; c < REPEAT_OPTS.length; c++) {
-      repLabels.push(REPEAT_OPTS[c].label);
-      repIds.push('arep_' + REPEAT_OPTS[c].key);
-      if ((s.alarmRepeat || 'daily') === REPEAT_OPTS[c].key) repSel = c;
-    }
-    drawSegmented(ctx, env, repLabels, PAD, y, W - PAD * 2, chipH, repSel, repIds);
-    y += chipH + GAP * 4;
-
-    var btnW = Math.floor((W - PAD * 2 - GAP * 2) / 2);
-    var btnH = clockKeyH(env, 56);
-    // Sit right under the form; on a short screen keep clear of the bottom.
-    var btnY = Math.min(y, H - btnH - PAD);
-    drawKey(ctx, env, 'Cancel', PAD, btnY, btnW, btnH, 'alarm_cancel', { size: FONT.body });
-    drawKey(ctx, env, 'Save', W - PAD - btnW, btnY, btnW, btnH, 'alarm_save', { on: true, size: FONT.body });
+    var formY = y;
+    kids.push(clockCard('alarmForm', 0, formY, W, H - formY,
+      [s.alarmEditH, s.alarmEditM, s.alarmEditField, s.alarmLabel, s.alarmRepeat, hour24Pref,
+       W, H, formY, fieldDeps(env, 'afield_label'), env.input.pressed],  // lint-render-input: allow
+      function(ctx) { drawAlarmForm(ctx, env, formY); }));
     return;
   }
 
@@ -544,27 +602,35 @@ function renderAlarm(ctx, env, y) {
   }
   var caption = nextMs !== null ? 'Next ' + fmtUntil(nextMs)
     : (s.alarms.length ? 'All off' : null);
-  y += drawSectionHeader(ctx, env, 'Alarms', 'add_alarm', y, caption);
+  var secY = y;
+  y += uiPx(env, 44) + GAP + RULE;   // drawSectionHeader
+  var empty = s.alarms.length === 0;
+  kids.push(clockCard('alarmsHdr', 0, secY, W, (empty ? H : y) - secY, [caption, W, H, secY, empty], function(ctx) {
+    var y = secY + drawSectionHeader(ctx, env, 'Alarms', 'add_alarm', secY, caption);
+    if (empty) {
+      var cy0 = y + Math.floor((H - y) / 2) - FONT.body;
+      ctx.setFont(FONT.body);
+      centerText(ctx, 'No alarms yet', cy0, W);
+      ctx.setFont(FONT.small);
+      centerText(ctx, 'Tap + to add one', cy0 + FONT.body + GAP, W);
+    }
+  }));
+  if (empty) return;
 
-  if (s.alarms.length === 0) {
-    var cy0 = y + Math.floor((H - y) / 2) - FONT.body;
-    ctx.setFont(FONT.body);
-    centerText(ctx, 'No alarms yet', cy0, W);
+  var lh = measure(env, function(ctx) {
+    ctx.setFont(FONT.heading, 'bold');
+    var t = textHeight(ctx);
     ctx.setFont(FONT.small);
-    centerText(ctx, 'Tap + to add one', cy0 + FONT.body + GAP, W);
-    return;
-  }
-
-  ctx.setFont(FONT.heading, 'bold');
-  var timeLineH = textHeight(ctx);
-  ctx.setFont(FONT.small);
-  var subLineH = textHeight(ctx);
+    return [t, textHeight(ctx)];
+  });
+  var timeLineH = lh[0], subLineH = lh[1];
   var rowH = Math.max(uiPx(env, 84), uiMinTouchPx(env), timeLineH + subLineH + GAP * 4);
   var togW = uiPx(env, 72), togH = uiPx(env, 40);
   var closeLane = Math.max(uiPx(env, 28) + PAD, uiMinTouchPx(env));
-  pageList(ctx, env, {
-    items: s.alarms, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'alarmScroll',
-    renderItem: function(j, ix, iy, iw) {
+  kids.push(ui.pageList(env, {
+    items: s.alarms.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'alarmScroll',
+    version: [s.alarms, hour24Pref],
+    renderItem: function(j, ix, iy, iw, ctx) {
       var alarm = s.alarms[j];
       ctx.setColor('#000000');
 
@@ -591,15 +657,14 @@ function renderAlarm(ctx, env, y) {
 
       ctx.fillRect(ix, iy + rowH - RULE, W - PAD * 2, RULE);
     }
-  });
+  }));
 }
 
 // ── Timer (countdown + focus presets; Pomodoro folded in) ──
-function renderTimer(ctx, env, y) {
+// The body above the Start/Reset row: the running/paused display, or the
+// microwave entry with presets and keypad.
+function drawTimerBody(ctx, env, y, btnY) {
   var W = env.w, H = env.h, s = env.state;
-
-  var btnH = clockKeyH(env, 64);
-  var btnY = H - btnH - Math.max(PAD * 2, uiFooterBottomPad(env) + PAD);
 
   if (s.timerRunning || s.timerRemaining > 0) {
     // Running/paused display: the bold hero, a square progress bar.
@@ -700,54 +765,91 @@ function renderTimer(ctx, env, y) {
       centerText(ctx, s.sessionsDone + ' done today', pipsY + pipS + GAP, W);
     }
   }
+}
+
+// Body and the Start/Reset row are separate cards: a running countdown
+// repaints the body each second, the keys only when their state changes.
+function timerTabTree(env, y, kids) {
+  var W = env.w, H = env.h, s = env.state;
+  var pressed = env.input.pressed;  // lint-render-input: allow
+
+  var btnH = clockKeyH(env, 64);
+  var btnY = H - btnH - Math.max(PAD * 2, uiFooterBottomPad(env) + PAD);
+  var bodyY = y;
+  kids.push(clockCard('timerBody', 0, bodyY, W, btnY - bodyY,
+    [s.timerRunning, s.timerRemaining, s.timerTotal, s.timerDigits, s.sessionsDone, W, H, bodyY, btnY, pressed],
+    function(ctx) { drawTimerBody(ctx, env, bodyY, btnY); }));
 
   // Start is primary (black) only when there's a time to start; otherwise a
   // plain key, so the screen doesn't promise an action that no-ops.
   var btnW = Math.floor((W - PAD * 2 - GAP * 2) / 2);
   var startLabel = s.timerRunning ? 'Pause' : 'Start';
   var canStart = s.timerRunning || s.timerRemaining > 0 || timerDigitsToSecs(s.timerDigits) > 0;
-  drawKey(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'timer_start', { on: !!canStart, size: FONT.body });
-  drawKey(ctx, env, 'Reset', W - PAD - btnW, btnY, btnW, btnH, 'timer_reset', { size: FONT.body });
+  kids.push(clockCard('timerKeys', 0, btnY, W, btnH, [startLabel, !!canStart, W, btnY, btnH, pressed], function(ctx) {
+    drawKey(ctx, env, startLabel, PAD, btnY, btnW, btnH, 'timer_start', { on: !!canStart, size: FONT.body });
+    drawKey(ctx, env, 'Reset', W - PAD - btnW, btnY, btnW, btnH, 'timer_reset', { size: FONT.body });
+  }));
 }
 
 // Stopwatch: hero time, Lap/Reset + Start/Stop keys, laps paged below.
 // Elapsed is wall-clock (startedAt), so it keeps counting while the app is
-// in the background; the 1s render tick is armed in render().
-function renderStopwatch(ctx, env, y) {
+// in the background; the 1s render tick is armed in the frame prelude. The
+// time is its own card, so a tick repaints only it.
+function stopwatchTabTree(env, y, kids) {
   var W = env.w, H = env.h, s = env.state;
   var elapsed = s.swElapsed + (s.swRunning ? Date.now() - s.swStartedAt : 0);
   var small = H < 360;
   y += small ? GAP : GAP * 4;
 
   var timeStr = formatHMS(elapsed);
-  ctx.setFont(fitFont(ctx, timeStr, FONT.jumbo, FONT.heading, W - PAD * 2), 'bold');
-  centerText(ctx, timeStr, y, W);
-  y += textHeight(ctx) + (small ? GAP : GAP * 4);
+  var tf = measure(env, function(ctx) {
+    var f = fitFont(ctx, timeStr, FONT.jumbo, FONT.heading, W - PAD * 2);
+    ctx.setFont(f, 'bold');
+    return [f, textHeight(ctx)];
+  });
+  var timeY = y;
+  y += tf[1] + (small ? GAP : GAP * 4);
+  kids.push(clockCard('swTime', 0, timeY, W, y - timeY, [timeStr, tf[0], W, timeY, y], function(ctx) {
+    ctx.setFont(tf[0], 'bold');
+    centerText(ctx, timeStr, timeY, W);
+  }));
 
   var btnH = clockKeyH(env, 64);
   var btnW = Math.floor((W - PAD * 2 - GAP * 2) / 2);
-  drawKey(ctx, env, s.swRunning ? 'Lap' : 'Reset', PAD, y, btnW, btnH,
-          s.swRunning ? 'sw_lap' : 'sw_reset', { size: FONT.body });
-  drawKey(ctx, env, s.swRunning ? 'Stop' : 'Start', W - PAD - btnW, y, btnW, btnH,
-          'sw_startstop', { on: !s.swRunning, size: FONT.body });
+  var keysY = y;
   y += btnH + GAP;
-  if (!small && env.system && env.system.hardwareKeyboard) {
-    ctx.setFont(FONT.small);
-    centerText(ctx, s.swRunning ? 'L to lap, Enter to stop' : 'Enter to start, R to reset', y, W);
-    y += textHeight(ctx);
-  }
+  var hint = !small && env.system && env.system.hardwareKeyboard;
+  if (hint) y += measure(env, function(ctx) { ctx.setFont(FONT.small); return textHeight(ctx); });
   y += GAP * 3;
+  kids.push(clockCard('swKeys', 0, keysY, W, y - keysY,
+    [s.swRunning, !!hint, W, keysY, y, env.input.pressed], function(ctx) {  // lint-render-input: allow
+    var y = keysY;
+    drawKey(ctx, env, s.swRunning ? 'Lap' : 'Reset', PAD, y, btnW, btnH,
+            s.swRunning ? 'sw_lap' : 'sw_reset', { size: FONT.body });
+    drawKey(ctx, env, s.swRunning ? 'Stop' : 'Start', W - PAD - btnW, y, btnW, btnH,
+            'sw_startstop', { on: !s.swRunning, size: FONT.body });
+    y += btnH + GAP;
+    if (hint) {
+      ctx.setFont(FONT.small);
+      centerText(ctx, s.swRunning ? 'L to lap, Enter to stop' : 'Enter to start, R to reset', y, W);
+    }
+  }));
 
   var laps = s.swLaps || [];
   if (!laps.length || H - y < 60) return;
-  y = sectionLabel(ctx, env, 'Laps', y, { right: laps.length + (laps.length === 1 ? ' lap' : ' laps') });
-  y = drawRule(ctx, env, y) + GAP;
-  ctx.setFont(FONT.body);
-  var rowH = Math.max(uiPx(env, 56), textHeight(ctx) + GAP * 3);
-  pageList(ctx, env, {
-    items: laps.slice().reverse(), y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH,
-    stateKey: 'swLapScroll', managed: true,
-    renderItem: function(i, ix, iy, iw) {
+  var labelY = y;
+  y = labelY + FONT.label + GAP;   // sectionLabel
+  y = y + RULE + GAP;              // drawRule
+  kids.push(clockCard('swLapsHdr', 0, labelY, W, y - labelY, [laps.length, W, labelY], function(ctx) {
+    var ly = sectionLabel(ctx, env, 'Laps', labelY, { right: laps.length + (laps.length === 1 ? ' lap' : ' laps') });
+    drawRule(ctx, env, ly);
+  }));
+  var rowH = Math.max(uiPx(env, 56),
+                      measure(env, function(ctx) { ctx.setFont(FONT.body); return textHeight(ctx); }) + GAP * 3);
+  kids.push(ui.pageList(env, {
+    items: laps.length, y: y, h: H - y - GAP - uiPagerHeight(env), rowH: rowH,
+    stateKey: 'swLapScroll', version: [laps],
+    renderItem: function(i, ix, iy, iw, ctx) {
       var real = laps.length - 1 - i;
       ctx.setColor('#000000');
       ctx.setFont(FONT.body);
@@ -766,7 +868,43 @@ function renderStopwatch(ctx, env, y) {
       }
       ctx.fillRect(ix, iy + rowH - RULE, iw, RULE);
     }
-  });
+  }));
+}
+
+// A host that draws its keyboard over the frame (Kindle) draws it under the
+// layers: while the alarm label field is focused there, the screen stays
+// immediate (layout() null, render() paints the tree).
+function clockKbdOverlay(env) {
+  var s = env.state, caps = env.capabilities;
+  return !!(caps && caps.overlayKeyboard && s.tab === 1 && s.alarmAdding && s.alarmEditField === 'label');
+}
+
+// The whole screen (not the ring overlay, which stays immediate): the tab
+// bar header, the iOS alarm notice, the current tab.
+function clockTree(env) {
+  var s = env.state;
+  var items = TABS.slice();
+  if (s.timerRunning) items[2] = TABS[2] + ' •';
+  if (s.swRunning) items[3] = TABS[3] + ' •';
+  var hopts = { tabs: { items: items, selected: s.tab, idPrefix: 'tab_' } };
+  var kids = [ui.header(env, null, hopts)];
+  var y = uiHeaderSlots(env, null, hopts).top;
+  if (env.alarms && ((s.tab === 1 || s.tab === 2) || s.nativeAlarmError)) {
+    var imported = s.alarms.some(function(a) { return a.imported; });
+    var notice = s.nativeAlarmError || (nativeAlarmBusy ? 'Saving/loading alarms...' : imported ? 'Imported alarms are off; enable to schedule' : 'Alerts follow iOS notification settings');
+    var ny = y;
+    y += FONT.small + GAP * 2;
+    kids.push(clockCard('notice', 0, ny, env.w, y - ny, [notice, env.w, ny], function(ctx) {
+      ctx.setFont(FONT.small);
+      centerText(ctx, truncateText(ctx, notice, env.w - PAD*2), ny+GAP, env.w);
+    }));
+  }
+
+  if (s.tab === 0) clockTabTree(env, y, kids);
+  else if (s.tab === 1) alarmTabTree(env, y, kids);
+  else if (s.tab === 3) stopwatchTabTree(env, y, kids);
+  else timerTabTree(env, y, kids);
+  return ui.zstack({ key: 'clock' }, kids);
 }
 
 // ── Alarm firing (foreground only — the OS has no background scheduler) ──
@@ -962,7 +1100,7 @@ module.exports = {
   _zonePickerInput: function(env) {
     var s = env.state;
     var hit = env.input.hit;
-    if (!hit || hit.indexOf('addzone_') !== 0) return false;
+    if (!hit || hit.indexOf('addzone_') !== 0) return pageListInput(env, { stateKey: 'zoneScroll' });
     var available = availableZones(s);
     var k = parseInt(hit.slice(8), 10);
     if (!available[k]) return false;
@@ -979,7 +1117,7 @@ module.exports = {
       var d = parseInt(hit.slice(8), 10);
       if (s.zones[d]) { s.zones.splice(d, 1); return true; }
     }
-    return false;
+    return pageListInput(env, { stateKey: 'zoneListScroll' });
   },
 
   _alarmInput: function(env) {
@@ -1084,7 +1222,7 @@ module.exports = {
       s.alarms.splice(di, 1);
       return true;
     }
-    return false;
+    return pageListInput(env, { stateKey: 'alarmScroll' });
   },
 
   _stopwatchInput: function(env) {
@@ -1202,7 +1340,9 @@ module.exports = {
     return false;
   },
 
-  render(ctx, env) {
+  // Per-frame bookkeeping (runs once a frame, from layout() in tree mode or
+  // render() without one): settings, OS handoffs, timers, alarm checks.
+  _frame: function(env) {
     var s = env.state;
     hour24Pref = clockUses24h(env);
     var notification = env.alarms && env.alarms.consumeNotification && env.alarms.consumeNotification();
@@ -1252,24 +1392,28 @@ module.exports = {
 
     // Alarm check + ring overlay take precedence over everything else
     checkAlarms(env);
+  },
+
+  // Retained tree (uiTreeMode): the tab bar header and the current tab as
+  // cards and paged lists. The ring overlay stays immediate (layout() is null
+  // while it shows). Without a layer engine render() paints the same tree.
+  layout(env) {
+    if (!uiTreeMode(env)) return null;
+    this._frame(env);
+    return env.state.alarmRinging || clockKbdOverlay(env) ? null : clockTree(env);
+  },
+
+  render(ctx, env) {
+    var s = env.state;
+    var tree = uiTreeMode(env);
+    if (!tree) this._frame(env);
     if (s.alarmRinging) { renderAlarmRing(ctx, env); return; }
-
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    var y = drawTabBar(ctx, env, s.tab, s.timerRunning, s.swRunning);
-    if (env.alarms && ((s.tab === 1 || s.tab === 2) || s.nativeAlarmError)) {
-      ctx.setFont(FONT.small);
-      var imported = s.alarms.some(function(a) { return a.imported; });
-      var notice = s.nativeAlarmError || (nativeAlarmBusy ? 'Saving/loading alarms...' : imported ? 'Imported alarms are off; enable to schedule' : 'Alerts follow iOS notification settings');
-      centerText(ctx, truncateText(ctx, notice, env.w - PAD*2), y+GAP, env.w);
-      y += FONT.small + GAP*2;
-    }
-
-    if (s.tab === 0) renderClock(ctx, env, y);
-    else if (s.tab === 1) renderAlarm(ctx, env, y);
-    else if (s.tab === 3) renderStopwatch(ctx, env, y);
-    else renderTimer(ctx, env, y);
+    if (!tree || clockKbdOverlay(env)) { uiPaintTree(ctx, env, clockTree(env)); return; }
+    // The alarm label field asserts the soft keyboard every frame (inputField
+    // does it while drawing; a kept card is not drawn every frame, and the
+    // frame resets the request before render, after layout).
+    if (s.tab === 1 && s.alarmAdding && s.alarmEditField === 'label' && env.showKeyboard) env.showKeyboard('text');
   },
 
   destroy(env) {

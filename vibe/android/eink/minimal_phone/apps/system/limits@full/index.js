@@ -109,50 +109,70 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header and a ui.pager over the packed
+  // pages (one kept canvas each); pageListInput(env, {stateKey: 'page'})
+  // drives it. Without a layer engine render() paints the same tree.
+  layout(env) { return uiTreeMode(env) ? limitsTree(env) : null; },
+
   render(ctx, env) {
-    var W = env.w, H = env.h, s = env.state;
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-    var top = drawHeader(ctx, env, "What Berrry can't do");
-
-    var colW = Math.min(W - PAD * 2, uiSize(640, env, { min: 280 }));
-    var x = Math.floor((W - colW) / 2);
-    var items = limitsFor(env);
-    var spacing = PAD;
-
-    // Pack items into pages by measured height; the pager is reserved only
-    // when they do not all fit.
-    var heights = items.map(function (it) { return itemBlock(ctx, it, x, 0, colW, false); });
-    function pack(room) {
-      var pages = [[]], used = 0;
-      for (var i = 0; i < items.length; i++) {
-        var need = heights[i] + (pages[pages.length - 1].length ? spacing : 0);
-        if (used + need > room && pages[pages.length - 1].length) { pages.push([]); used = 0; need = heights[i]; }
-        pages[pages.length - 1].push(i);
-        used += need;
-      }
-      return pages;
-    }
-    var pagerH = uiPagerHeight(env);
-    var room = H - top - PAD * 2;
-    var pages = pack(room);
-    if (pages.length > 1) pages = pack(room - pagerH);
-    if (env.cache) env.cache('_pageList:page', { totalPages: pages.length, wrap: false });
-    var page = Math.max(0, Math.min(s.page || 0, pages.length - 1));
-    s.page = page;
-
-    var y = top + PAD;
-    var list = pages[page];
-    for (var k = 0; k < list.length; k++) {
-      if (k > 0) y += spacing;
-      ctx.setColor('#000000');
-      y += itemBlock(ctx, items[list[k]], x, y, colW, true);
-    }
-
-    if (pages.length > 1) {
-      drawPageIndicator(ctx, env, page, pages.length, PAD, H - pagerH, W - PAD * 2, pagerH);
-    }
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, limitsTree(env));
   },
 
   destroy(env) {}
 };
+
+function limitsTree(env) {
+  var W = env.w, H = env.h, s = env.state;
+  var top = uiHeaderHeight(env);
+
+  var colW = Math.min(W - PAD * 2, uiSize(640, env, { min: 280 }));
+  var x = Math.floor((W - colW) / 2);
+  var items = limitsFor(env);
+  var spacing = PAD;
+
+  // Pack items into pages by measured height; the pager is reserved only
+  // when they do not all fit.
+  var mc = env._ctx;
+  mc.save();
+  var heights = items.map(function (it) { return itemBlock(mc, it, x, 0, colW, false); });
+  mc.restore();
+  function pack(room) {
+    var pages = [[]], used = 0;
+    for (var i = 0; i < items.length; i++) {
+      var need = heights[i] + (pages[pages.length - 1].length ? spacing : 0);
+      if (used + need > room && pages[pages.length - 1].length) { pages.push([]); used = 0; need = heights[i]; }
+      pages[pages.length - 1].push(i);
+      used += need;
+    }
+    return pages;
+  }
+  var pagerH = uiPagerHeight(env);
+  var room = H - top - PAD * 2;
+  var pages = pack(room);
+  if (pages.length > 1) pages = pack(room - pagerH);
+  var bandH = H - top - (pages.length > 1 ? pagerH : 0);
+
+  return ui.zstack({ key: 'limits' }, [
+    ui.header(env, "What Berrry can't do"),
+    ui.pager(env, { key: 'page', stateKey: 'page', count: pages.length, wrap: false, keys: 'all',
+                    x: 0, y: top, w: W, h: bandH,
+                    indicator: { x: PAD, y: H - pagerH, w: W - PAD * 2, h: pagerH } }, function (p) {
+      var list = pages[p] || [];
+      return ui.canvas({
+        key: 'page', x: 0, y: top, w: W, h: bandH, origin: 'widget',
+        deps: [p, list.map(function (i) { return items[i]; }), W, H, top, bandH, colW],
+        draw: function (ctx) {
+          ctx.setColor('#FFFFFF');
+          ctx.fillRect(0, top, W, bandH);
+          var y = top + PAD;
+          for (var k = 0; k < list.length; k++) {
+            if (k > 0) y += spacing;
+            ctx.setColor('#000000');
+            y += itemBlock(ctx, items[list[k]], x, y, colW, true);
+          }
+        }
+      });
+    })
+  ]);
+}

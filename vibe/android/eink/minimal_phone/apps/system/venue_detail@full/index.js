@@ -23,60 +23,13 @@ function wrapLines(ctx, text, maxW) {
 module.exports = {
   name: 'app.venue_detail',
 
+  // Retained tree (uiTreeMode): one canvas for the detail and its button.
+  // Embedded in modal_host (the usual case) render() paints the same tree.
+  layout: function (env) { return uiTreeMode(env) ? venueTree(env) : null; },
+
   render: function (ctx, env) {
-    var p = env.params || {};
-    var W = env.w;
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    // Drive the modal header title (falls back to the spec name otherwise).
-    if (env.cacheShared) env.cacheShared('_modalHdr', { title: p.name || 'Venue' });
-
-    var lat = parseFloat(p.lat), lon = parseFloat(p.lon);
-    var dist = (p.dist_km != null && p.dist_km !== '') ? parseFloat(p.dist_km) : null;
-
-    var x = PAD, maxW = W - 2 * PAD, y = GAP;
-
-    // Name (title, wrapped, real bold)
-    ctx.setFont(FONT.title, 'bold');
-    var titleH = Math.ceil(FONT.title * 1.16);
-    var nameLines = wrapLines(ctx, p.name || 'Venue', maxW);
-    for (var i = 0; i < nameLines.length; i++) {
-      ctx.fillText(nameLines[i], x, y);
-      y += titleH;
-    }
-    y += GAP;
-
-    // Act / time (body, wrapped)
-    if (p.label) {
-      ctx.setFont(FONT.body);
-      var bodyH = Math.ceil(FONT.body * 1.16);
-      var lines = wrapLines(ctx, p.label, maxW);
-      for (var j = 0; j < lines.length; j++) { ctx.fillText(lines[j], x, y); y += bodyH; }
-      y += GAP;
-    }
-
-    // Distance from the user's fix
-    if (dist != null && !isNaN(dist)) {
-      ctx.setFont(FONT.body);
-      ctx.fillText((dist * 0.621).toFixed(1) + ' mi from you', x, y);
-      y += Math.ceil(FONT.body * 1.16) + 2;
-    }
-
-    // Coordinates + source (small)
-    ctx.setFont(FONT.small);
-    var smH = Math.ceil(FONT.small * 1.16);
-    if (!isNaN(lat) && !isNaN(lon)) { ctx.fillText(lat.toFixed(4) + ', ' + lon.toFixed(4), x, y); y += smH; }
-    if (p.src) { ctx.fillText(truncateText(ctx, p.src, maxW), x, y); y += smH; }
-
-    // "Show on map" -> recenter the map + pop the modal.
-    if (!isNaN(lat) && !isNaN(lon)) {
-      var bw = Math.min(maxW, uiTouchSize(env, 260, { min: 260, max: 420 }));
-      var bh = uiTouchSize(env, 56, { min: 56, max: 96 });
-      var by = y + GAP * 2;
-      drawButton(ctx, env, 'Show on map', x, by, bw, bh, 'vd_center', { filled: true, size: FONT.body });
-      env.cache('vdGoto', { lat: lat, lon: lon, name: p.name || '' });
-    }
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, venueTree(env));
   },
 
   // Input is handled here; render() is draw-only. The coordinates come from the
@@ -93,3 +46,67 @@ module.exports = {
     });
   }
 };
+
+function venueTree(env) {
+  var p = env.params || {};
+  var W = env.w, H = env.h;
+
+  // Drive the modal header title (falls back to the spec name otherwise).
+  if (env.cacheShared) env.cacheShared('_modalHdr', { title: p.name || 'Venue' });
+
+  var lat = parseFloat(p.lat), lon = parseFloat(p.lon);
+  var dist = (p.dist_km != null && p.dist_km !== '') ? parseFloat(p.dist_km) : null;
+  // onInput reads the coordinates back from here.
+  if (!isNaN(lat) && !isNaN(lon)) env.cache('vdGoto', { lat: lat, lon: lon, name: p.name || '' });
+
+  return ui.zstack({ key: 'venue' }, [ui.canvas({
+    key: 'body', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+    deps: [W, H, p.name || '', p.label || '', p.lat || '', p.lon || '', p.src || '',
+           p.dist_km == null ? '' : String(p.dist_km), (env.input || {}).pressed || null],
+    transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#000000');
+      var x = PAD, maxW = W - 2 * PAD, y = GAP;
+
+      // Name (title, wrapped, real bold)
+      ctx.setFont(FONT.title, 'bold');
+      var titleH = Math.ceil(FONT.title * 1.16);
+      var nameLines = wrapLines(ctx, p.name || 'Venue', maxW);
+      for (var i = 0; i < nameLines.length; i++) {
+        ctx.fillText(nameLines[i], x, y);
+        y += titleH;
+      }
+      y += GAP;
+
+      // Act / time (body, wrapped)
+      if (p.label) {
+        ctx.setFont(FONT.body);
+        var bodyH = Math.ceil(FONT.body * 1.16);
+        var lines = wrapLines(ctx, p.label, maxW);
+        for (var j = 0; j < lines.length; j++) { ctx.fillText(lines[j], x, y); y += bodyH; }
+        y += GAP;
+      }
+
+      // Distance from the user's fix
+      if (dist != null && !isNaN(dist)) {
+        ctx.setFont(FONT.body);
+        ctx.fillText((dist * 0.621).toFixed(1) + ' mi from you', x, y);
+        y += Math.ceil(FONT.body * 1.16) + 2;
+      }
+
+      // Coordinates + source (small)
+      ctx.setFont(FONT.small);
+      var smH = Math.ceil(FONT.small * 1.16);
+      if (!isNaN(lat) && !isNaN(lon)) { ctx.fillText(lat.toFixed(4) + ', ' + lon.toFixed(4), x, y); y += smH; }
+      if (p.src) { ctx.fillText(truncateText(ctx, p.src, maxW), x, y); y += smH; }
+
+      // "Show on map" -> recenter the map + pop the modal.
+      if (!isNaN(lat) && !isNaN(lon)) {
+        var bw = Math.min(maxW, uiTouchSize(env, 260, { min: 260, max: 420 }));
+        var bh = uiTouchSize(env, 56, { min: 56, max: 96 });
+        var by = y + GAP * 2;
+        drawButton(ctx, env, 'Show on map', x, by, bw, bh, 'vd_center', { filled: true, size: FONT.body });
+      }
+    }
+  }).enter({ opacity: 1, scale: 1 })]);
+}
