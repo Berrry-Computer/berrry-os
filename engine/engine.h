@@ -533,8 +533,14 @@ typedef struct Runner {
 static inline double ctx_tf_x(const Runner *r, double x) { return r->draw_offset_x + r->tf.tx + x * r->tf.sx; }
 static inline double ctx_tf_y(const Runner *r, double y) { return r->draw_offset_y + r->tf.ty + y * r->tf.sy; }
 
+/* Unit scale and a whole-pixel translation (identity included): integer
+ * args stay exact, so fractional ones truncate as an untransformed frame
+ * does. A retained canvas draws under translate(-x, -y) and must match the
+ * frame it replaces pixel for pixel. */
 static inline int ctx_tf_identity(const Runner *r) {
-    return r->tf.sx == 1.0 && r->tf.sy == 1.0 && r->tf.tx == 0.0 && r->tf.ty == 0.0;
+    return r->tf.sx == 1.0 && r->tf.sy == 1.0 &&
+           r->tf.tx == floor(r->tf.tx) && r->tf.ty == floor(r->tf.ty) &&
+           fabs(r->tf.tx) < 1e9 && fabs(r->tf.ty) < 1e9;
 }
 
 /* Truncate toward zero like JS ToInt32 (what the int-taking ops always did
@@ -543,13 +549,14 @@ static inline int ctx_trunc(double v) {
     return v > -2147483648.0 && v < 2147483648.0 ? (int)v : 0;
 }
 
-/* A widget-local rect in absolute pixels. Under the identity transform the
- * args truncate as before; otherwise edges round, so rects that share an
+/* A widget-local rect in absolute pixels. Under identity or a whole-pixel
+ * translation the args truncate as before; otherwise edges round, so rects that share an
  * edge before the transform still share it after. */
 static inline void ctx_tf_rect(const Runner *r, double x, double y, double w, double h,
                                int *ox, int *oy, int *ow, int *oh) {
     if (ctx_tf_identity(r)) {
-        *ox = r->draw_offset_x + ctx_trunc(x); *oy = r->draw_offset_y + ctx_trunc(y);
+        *ox = r->draw_offset_x + (int)r->tf.tx + ctx_trunc(x);
+        *oy = r->draw_offset_y + (int)r->tf.ty + ctx_trunc(y);
         *ow = ctx_trunc(w); *oh = ctx_trunc(h);
         return;
     }

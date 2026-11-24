@@ -354,7 +354,7 @@ When sending this in a live agent response, omit the code fence and put a blank 
 - `ctx.save()` / `ctx.restore()` — push/pop transform, clip, color, alpha, line width, font, antialias and the stroke/text/image style above (32 deep; an unmatched `restore` is a no-op)
 - `ctx.translate(x, y)`, `ctx.scale(s)` / `ctx.scale(sx, sy)` — compose with the current transform
 - `ctx.setTransform(a, b, c, d, e, f)` (b and c must be 0: no rotation or skew, so rects, circles and the clip stay axis-aligned), `ctx.resetTransform()`, `ctx.getTransform()` → `{a, b, c, d, e, f}`
-- Applies to every draw call, `ctx.clip`, `env.hitZone` (a tap lands on what was drawn) and `blitLuma`/`env.image`. Scale moves and sizes geometry (coords, rect sizes, radii) but not line width or font size. Each widget render starts at identity and default style with its own save stack; `env.render`/`env.layer`/`env.layers.*` rects are not transformed. Untransformed fractional args truncate as they always did; under a transform, edges round
+- Applies to every draw call, `ctx.clip`, `env.hitZone` (a tap lands on what was drawn) and `blitLuma`/`env.image`. Scale moves and sizes geometry (coords, rect sizes, radii) but not line width or font size. Each widget render starts at identity and default style with its own save stack; `env.render`/`env.layer`/`env.layers.*` rects are not transformed. Fractional args truncate as they always did under identity or a whole-pixel `translate` (so a retained canvas drawn under `translate(-x,-y)` matches the frame it replaces); under a scale or a fractional translate, edges round
 
 All coordinates are widget-local; the bridge applies offsets automatically. `app.canvas@full` (`apps/tools/canvas@full`) demos every call above, one page per group.
 
