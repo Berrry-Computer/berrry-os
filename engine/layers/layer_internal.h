@@ -114,6 +114,7 @@ typedef struct {
     int active_index;
     int map_index;
     int parent_slot;
+    int child_count;        /* layers whose parent_slot is this one */
     int clip_enabled;
     float clip_x, clip_y, clip_w, clip_h;
     /* What this layer looked like on the last frame damage was collected for:

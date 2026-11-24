@@ -527,6 +527,18 @@ static void release_layer_slot(LayerEngine* e, int slot) {
     if (active_i < 0 || active_i >= e->count || e->active_slots[active_i] != slot)
         return;
     layer_map_remove(e, l);
+    /* A freed parent must not keep children: its slot is reused, and they
+     * would follow whatever layer lands there. They go back to top level
+     * (screen space). Only scanned when the layer has children. */
+    if (l->parent_slot >= 0 && l->parent_slot < MAX_LAYERS)
+        e->layers[l->parent_slot].child_count--;
+    if (l->child_count > 0) {
+        for (int i = 0; i < e->count; i++) {
+            Layer* c = &e->layers[e->active_slots[i]];
+            if (c->parent_slot == slot) { c->parent_slot = -1; c->damage_force = 1; }
+        }
+        e->dirty = 1;
+    }
     /* Drop this slot's animations through the field index, not by scanning the
      * whole record array: releasing a 16K-layer scene while tens of thousands
      * of field animations are live is O(layers x anims) that way, which is
@@ -869,12 +881,17 @@ int layer_engine_configure_node(LayerEngine* e, const char* owner,
     Layer* l = &e->layers[slot];
     int parent = -1;
     if (c->parent_key && c->parent_key[0]) {
-        parent = find_layer(e, owner ? owner : "", c->parent_key);
+        const char* po = c->parent_owner ? c->parent_owner : (owner ? owner : "");
+        parent = find_layer(e, po, c->parent_key);
         if (parent == slot) return 0;
         for (int p = parent, depth = 0; p >= 0 && depth < 64; depth++) {
             if (p == slot) return 0;
             p = e->layers[p].parent_slot;
         }
+    }
+    if (l->parent_slot != parent) {
+        if (l->parent_slot >= 0) e->layers[l->parent_slot].child_count--;
+        if (parent >= 0) e->layers[parent].child_count++;
     }
     l->parent_slot = parent;
     SOA(e->model_fields, LAYER_FIELD_ANCHOR_X, slot) =

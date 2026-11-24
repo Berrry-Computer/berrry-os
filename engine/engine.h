@@ -394,6 +394,9 @@ typedef struct Runner {
     int clip_w;
     int clip_h;
     int draw_offset_x;
+    /* Screen origin of the layer a retained child's cards hang under (0 at
+     * top level); layers_env.c LAYER_OX. Set per child by env.render. */
+    int layer_origin_x, layer_origin_y;
     int draw_offset_y;
     CtxTransform tf;        /* identity at each widget render; see ctx_tf_* */
     CtxSave ctx_saves[CTX_SAVE_MAX];

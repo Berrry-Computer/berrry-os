@@ -398,9 +398,15 @@ function _reconcileLayerTree(root, env) {
   uiScope(env);
   var actionOwner=_uiOwner(env), actionBucket={};
   var flat={_ordinal:0};
+  // env.layerParent: the host hung this tree under one of its layers
+  // (env.render {retained, parent}). The engine already converts this
+  // widget's coordinates into that layer's space; root cards only need it
+  // as their parent to ride its matrix and clip.
+  var lp=_uiLayerParent(env);
   _layoutUiNode(root,{x:0,y:0,w:env.w,h:env.h},'root',flat);
   delete flat._ordinal;
   _uiWidgetFrame[actionOwner]=flat._widgets||[];
+  _uiWidgetFrame[actionOwner].flat=flat;
   delete flat._widgets;
   var pagers=flat._pagers||null;
   delete flat._pagers;
@@ -495,8 +501,10 @@ function _reconcileLayerTree(root, env) {
       env.layers.to(key,to);
     }
     if(env.layers.configure && (item.opts.matrix || item.opts.clip ||
-       item.opts.anchorX!=null || item.opts.anchorY!=null || item.opts.parent)) {
-      env.layers.configure(key,{parent:item.opts.parent||'',matrix:item.opts.matrix,
+       item.opts.anchorX!=null || item.opts.anchorY!=null || item.opts.parent || lp)) {
+      var own=!item.opts.parent&&lp;
+      env.layers.configure(key,{parent:own?lp.key:item.opts.parent||'',
+        parentOwner:own?lp.owner:undefined,matrix:item.opts.matrix,
         clip:item.opts.clip,anchorX:item.opts.anchorX==null?0.5:item.opts.anchorX,
         anchorY:item.opts.anchorY==null?0.5:item.opts.anchorY});
     }
@@ -575,6 +583,14 @@ function _reconcileLayerTree(root, env) {
 }
 
 // Called by the engine after a layout() widget's render (modules.c).
+function _uiLayerParent(env) {
+  var lp=env.retained&&env.layerParent;
+  return lp&&lp.key?lp:null;
+}
+
+// opts.parent on a retained ui.widget: a node of this tree (short or full
+// key, normally a ui.group) the child's cards hang under, so moving its matrix
+// moves the child with no repaint (the terminal's scrolling body).
 function _uiRenderWidgets(env) {
   var owner=_uiOwner(env), list=_uiWidgetFrame[owner];
   if(!list) return;
@@ -585,6 +601,18 @@ function _uiRenderWidgets(env) {
     if(o.embedded!==false) r.embedded=true;
     if(o.focus) r.focus=true;
     if(o.retained) r.retained=true;
+    if(o.retained&&o.parent&&list.flat) {
+      // a node's x/y are in its own parent's space: sum up to the widget's
+      var full=(_uiShortKeys[owner]||{})[o.parent]||o.parent, g=list.flat[full];
+      if(g) {
+        r.parent=full; r.parentX=0; r.parentY=0;
+        for(var d=0;g&&d<64;d++) {
+          r.parentX+=g.x; r.parentY+=g.y;
+          var up=g.opts&&g.opts.parent;
+          g=up?list.flat[(_uiShortKeys[owner]||{})[up]||up]:null;
+        }
+      }
+    }
     env.render(o.spec,r);
   }
 }

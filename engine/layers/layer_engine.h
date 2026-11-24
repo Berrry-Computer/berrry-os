@@ -50,6 +50,10 @@ typedef struct {
 
 typedef struct {
     const char* parent_key;
+    /* Owner of the parent layer; NULL = the configuring owner ("" is a real
+     * owner: the nav-top widget's). A retained child widget hangs its cards
+     * off its host's group this way. */
+    const char* parent_owner;
     float anchor_x, anchor_y;
     float matrix[16];
     int has_matrix;

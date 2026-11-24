@@ -748,6 +748,76 @@ static void scene_swipe_cached(void) {
     layer_engine_destroy(fresh.e); free(fresh.fb.pixels);
 }
 
+/* ---- a parent owned by another widget (a host's scroll group) ---- */
+
+static void owned_card(LayerEngine* e, const char* owner, const char* key, int w, int h,
+                       uint32_t fill, const char* hit, float cx, float cy) {
+    LayerCardSpec spec;
+    memset(&spec, 0, sizeof(spec));
+    spec.w = w; spec.h = h; spec.z = 1;
+    spec.fill = spec.border = fill;
+    spec.label = ""; spec.hit = hit; spec.route_owner = owner;
+    LayerTarget init;
+    memset(&init, 0, sizeof(init));
+    init.cx = cx; init.cy = cy; init.scale = 1; init.opacity = 1;
+    init.mask = init.seed_mask = LAYER_CX | LAYER_CY | LAYER_SCALE | LAYER_OPACITY;
+    layer_engine_card(e, owner, key, &spec, &init);
+}
+
+static void parent_to(LayerEngine* e, const char* owner, const char* key,
+                      const char* parent, const char* parent_owner, float ty) {
+    LayerNodeConfig c;
+    memset(&c, 0, sizeof(c));
+    c.parent_key = parent; c.parent_owner = parent_owner;
+    c.anchor_x = c.anchor_y = .5f;
+    c.has_matrix = 1;
+    c.matrix[0] = c.matrix[5] = c.matrix[10] = c.matrix[15] = 1;
+    c.matrix[13] = ty;
+    layer_engine_configure_node(e, owner, key, &c);
+}
+
+static void parent_across_owners(void) {
+    Rig r;
+    rig_init(&r, 1, LAYER_CADENCE_VSYNC);
+    char hit[64] = "", owner[64] = "";
+    /* host group: 40x40, top-left (20,20); kid card 10x10 at (10,10) in it */
+    for (int i = 0; i < W * H; i++) r.fb.pixels[i] = WHITE;
+    layer_engine_begin_render(r.e);
+    owned_card(r.e, "host", "grp", 40, 40, 0, "", 40, 40);
+    parent_to(r.e, "host", "grp", "", NULL, 0);
+    owned_card(r.e, "kid", "c", 10, 10, RED, "kh", 10, 10);
+    parent_to(r.e, "kid", "c", "grp", "host", 0);
+    layer_engine_end_render(r.e);
+    layer_engine_capture_and_composite(r.e, 1000);
+    check("parent: kid card sits in the host group's space", px(&r.fb, 30, 30) == RED);
+    check("parent: and is hit there, routed to the kid",
+          layer_engine_hit_test(r.e, 30, 30, hit, sizeof hit, owner, sizeof owner) &&
+          !strcmp(hit, "kh") && !strcmp(owner, "kid"));
+    /* the host moves its group: the kid card and its hit follow */
+    parent_to(r.e, "host", "grp", "", NULL, 15);
+    layer_engine_animate_and_composite(r.e, 1016);
+    check("parent: group matrix moves the kid card", px(&r.fb, 30, 45) == RED && px(&r.fb, 30, 30) == WHITE);
+    check("parent: hit follows the moved group",
+          layer_engine_hit_test(r.e, 30, 45, hit, sizeof hit, owner, sizeof owner) && !strcmp(hit, "kh"));
+    /* without parentOwner the name is looked up among the kid's own layers */
+    parent_to(r.e, "kid", "c", "grp", NULL, 0);
+    layer_engine_animate_and_composite(r.e, 1032);
+    check("parent: same-owner lookup leaves the card top level", px(&r.fb, 10, 10) == RED);
+    /* the host drops its group: the kid must not ride whatever reuses the slot */
+    parent_to(r.e, "kid", "c", "grp", "host", 0);
+    layer_engine_begin_render(r.e);
+    owned_card(r.e, "kid", "c", 10, 10, RED, "kh", 10, 10);
+    layer_engine_end_render(r.e);
+    layer_engine_begin_render(r.e);
+    owned_card(r.e, "kid", "c", 10, 10, RED, "kh", 10, 10);
+    owned_card(r.e, "host", "other", 20, 20, 0, "", 70, 70);
+    parent_to(r.e, "host", "other", "", NULL, 0);
+    layer_engine_end_render(r.e);
+    layer_engine_animate_and_composite(r.e, 1048);
+    check("parent: freeing the parent returns the kid to top level", px(&r.fb, 10, 10) == RED);
+    layer_engine_destroy(r.e); free(r.fb.pixels);
+}
+
 int main(void) {
     FrameBuffer fb;
     memset(&fb, 0, sizeof(fb));
@@ -827,6 +897,7 @@ int main(void) {
     zero_layer_swipe(LAYER_CADENCE_VSYNC);
     zero_layer_swipe(LAYER_CADENCE_INK);
     scene_equivalence();
+    parent_across_owners();
     scene_swipe();
     scene_nav_cards();
     scene_swipe_cached();

@@ -151,6 +151,12 @@ int berrry_layers_cadence(Runner *r) {
 
 /* Who declares: the widget whose render is on the C stack (the nav top is
  * ""), the same token its hit zones carry, so a layer's hit routes to it. */
+/* Widget-local -> layer space. Top level that is the screen (the draw offset);
+ * a retained child hung under its host's layer (env.render {parent}) declares
+ * in that layer's space, whose origin is r->layer_origin on screen. */
+#define LAYER_OX(r) ((r)->draw_offset_x - (r)->layer_origin_x)
+#define LAYER_OY(r) ((r)->draw_offset_y - (r)->layer_origin_y)
+
 static const char *layer_owner(Runner *r) {
     return r->widget_depth > 0 ? r->widget_stack[r->widget_depth - 1] : "";
 }
@@ -720,9 +726,11 @@ LAYERS_FN(js_layers_configure) {
     char *key = arg_str(ctx, argc, argv, 0);
     JSValueConst o = argv[1];
     char *parent = obj_str(ctx, o, "parent");
+    char *parent_owner = obj_str(ctx, o, "parentOwner");
     LayerNodeConfig c;
     memset(&c, 0, sizeof(c));
     c.parent_key = parent;
+    c.parent_owner = parent_owner;
     c.anchor_x = (float)obj_num(ctx, o, "anchorX", .5, NULL);
     c.anchor_y = (float)obj_num(ctx, o, "anchorY", .5, NULL);
     JSValue mv = JS_GetPropertyStr(ctx, o, "matrix");
@@ -748,6 +756,7 @@ LAYERS_FN(js_layers_configure) {
     JS_FreeValue(ctx, cv);
     int ok = key ? layer_engine_configure_node(e, layer_owner(r), key, &c) : 0;
     free(parent);
+    free(parent_owner);
     free(key);
     return JS_NewBool(ctx, ok);
 }
@@ -997,8 +1006,8 @@ LAYERS_FN(js_layers_card) {
     LayerTarget initial;
     memset(&initial, 0, sizeof(initial));
     int has_cx = 0, has_cy = 0, has_scale = 0, has_rot = 0, has_op = 0;
-    initial.cx = (float)obj_num(ctx, o, "cx", card.w * .5, &has_cx) + r->draw_offset_x;
-    initial.cy = (float)obj_num(ctx, o, "cy", card.h * .5, &has_cy) + r->draw_offset_y;
+    initial.cx = (float)obj_num(ctx, o, "cx", card.w * .5, &has_cx) + LAYER_OX(r);
+    initial.cy = (float)obj_num(ctx, o, "cy", card.h * .5, &has_cy) + LAYER_OY(r);
     initial.scale = (float)obj_num(ctx, o, "scale", 1, &has_scale);
     initial.rotation = (float)obj_num(ctx, o, "rotation", 0, &has_rot);
     initial.opacity = (float)obj_num(ctx, o, "opacity", 1, &has_op);
@@ -1040,8 +1049,8 @@ LAYERS_FN(js_layers_grid) {
     initial.opacity = (float)obj_num(ctx, o, "opacity", 1, NULL);
     initial.mask = LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
     int columns = (int)obj_num(ctx, o, "columns", 1, NULL);
-    float x = (float)obj_num(ctx, o, "x", 0, NULL) + r->draw_offset_x;
-    float y = (float)obj_num(ctx, o, "y", 0, NULL) + r->draw_offset_y;
+    float x = (float)obj_num(ctx, o, "x", 0, NULL) + LAYER_OX(r);
+    float y = (float)obj_num(ctx, o, "y", 0, NULL) + LAYER_OY(r);
     float cw = (float)obj_num(ctx, o, "cellW", card.w, NULL);
     float ch = (float)obj_num(ctx, o, "cellH", card.h, NULL);
     int made = prefix ? layer_engine_card_grid(e, layer_owner(r), prefix, hit, count,
@@ -1058,9 +1067,9 @@ LAYERS_FN(js_layers_to) {
     LayerTarget target;
     memset(&target, 0, sizeof(target));
     int has = 0;
-    target.cx = (float)obj_num(ctx, o, "cx", 0, &has) + r->draw_offset_x;
+    target.cx = (float)obj_num(ctx, o, "cx", 0, &has) + LAYER_OX(r);
     if (has) target.mask |= LAYER_CX;
-    target.cy = (float)obj_num(ctx, o, "cy", 0, &has) + r->draw_offset_y;
+    target.cy = (float)obj_num(ctx, o, "cy", 0, &has) + LAYER_OY(r);
     if (has) target.mask |= LAYER_CY;
     target.scale = (float)obj_num(ctx, o, "scale", 1, &has);
     if (has) target.mask |= LAYER_SCALE;
@@ -1089,8 +1098,8 @@ LAYERS_FN(js_layers_present) {
     free(key);
     if (!ok) return JS_NULL;
     JSValue out = JS_NewObject(ctx);
-    set_num(ctx, out, "cx", p.cx - r->draw_offset_x);
-    set_num(ctx, out, "cy", p.cy - r->draw_offset_y);
+    set_num(ctx, out, "cx", p.cx - LAYER_OX(r));
+    set_num(ctx, out, "cy", p.cy - LAYER_OY(r));
     set_num(ctx, out, "scale", p.scale);
     set_num(ctx, out, "rotation", p.rotation);
     set_num(ctx, out, "opacity", p.opacity);
@@ -1199,10 +1208,10 @@ LAYERS_FN(js_layers_swipe_move) {
     LAYERS_ENGINE();
     if (!e || argc < 5) return JS_NewBool(ctx, 0);
     char *key = arg_str(ctx, argc, argv, 0);
-    float from_cx = (float)arg_num(ctx, argc, argv, 1, 0) + r->draw_offset_x;
-    float from_cy = (float)arg_num(ctx, argc, argv, 2, 0) + r->draw_offset_y;
-    float to_cx = (float)arg_num(ctx, argc, argv, 3, 0) + r->draw_offset_x;
-    float to_cy = (float)arg_num(ctx, argc, argv, 4, 0) + r->draw_offset_y;
+    float from_cx = (float)arg_num(ctx, argc, argv, 1, 0) + LAYER_OX(r);
+    float from_cy = (float)arg_num(ctx, argc, argv, 2, 0) + LAYER_OY(r);
+    float to_cx = (float)arg_num(ctx, argc, argv, 3, 0) + LAYER_OX(r);
+    float to_cy = (float)arg_num(ctx, argc, argv, 4, 0) + LAYER_OY(r);
     float from_op = (float)arg_num(ctx, argc, argv, 5, 1);
     float to_op = (float)arg_num(ctx, argc, argv, 6, 1);
     float from_scale = (float)arg_num(ctx, argc, argv, 7, 1);

@@ -362,6 +362,7 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
         JSValue rt = JS_GetPropertyStr(ctx, argv[1], "retained");
         retained = JS_ToBool(ctx, rt);
         JS_FreeValue(ctx, rt);
+
         JSValue fo = JS_GetPropertyStr(ctx, argv[1], "focus");
         want_focus = JS_ToBool(ctx, fo);
         JS_FreeValue(ctx, fo);
@@ -455,6 +456,27 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     JSValue old_state = JS_GetPropertyStr(ctx, this_val, "state");
     JSValue old_embedded = JS_GetPropertyStr(ctx, this_val, "embedded");
     JSValue old_retained = JS_GetPropertyStr(ctx, this_val, "retained");
+    JSValue old_layer_parent = JS_GetPropertyStr(ctx, this_val, "layerParent");
+    /* parent: a layer key of the caller's, parentX/Y the caller-local top-left
+     * of that layer's rect. A retained child hangs its root cards under it
+     * (env.layerParent: key, owner, and x/y = that top-left on screen, which
+     * is the child's origin in the parent's space), so they ride its matrix
+     * and clip. The owner is the caller's: the child is not on the stack yet. */
+    JSValue new_layer_parent = JS_UNDEFINED;
+    int origin_x = 0, origin_y = 0;
+    if (retained && argc >= 2 && JS_IsObject(argv[1])) {
+        JSValue lp = JS_GetPropertyStr(ctx, argv[1], "parent");
+        if (JS_IsString(lp)) {
+            new_layer_parent = JS_NewObject(ctx);
+            JS_SetPropertyStr(ctx, new_layer_parent, "key", lp);
+            JS_SetPropertyStr(ctx, new_layer_parent, "owner", JS_NewString(ctx,
+                r->widget_depth > 0 ? r->widget_stack[r->widget_depth - 1] : ""));
+            /* parentX/Y are caller-local; the child's layer space is that
+             * layer's, measured from its top-left (draw-offset space). */
+            origin_x = r->draw_offset_x + js_object_int_prop(ctx, argv[1], "parentX", 0);
+            origin_y = r->draw_offset_y + js_object_int_prop(ctx, argv[1], "parentY", 0);
+        } else JS_FreeValue(ctx, lp);
+    }
 
     JS_SetPropertyStr(ctx, (JSValue)this_val, "w", JS_NewInt32(ctx, w));
     JS_SetPropertyStr(ctx, (JSValue)this_val, "h", JS_NewInt32(ctx, h));
@@ -462,6 +484,7 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     JS_SetPropertyStr(ctx, (JSValue)this_val, "state", JS_DupValue(ctx, child_state));
     JS_SetPropertyStr(ctx, (JSValue)this_val, "embedded", JS_NewBool(ctx, embedded));
     JS_SetPropertyStr(ctx, (JSValue)this_val, "retained", JS_NewBool(ctx, retained));
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "layerParent", new_layer_parent);
 
     int old_clip_enabled = r->clip_enabled;
     int old_clip_x = r->clip_x;
@@ -498,6 +521,9 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     r->clip_h = clip_h;
     r->draw_offset_x = old_draw_offset_x + x;
     r->draw_offset_y = old_draw_offset_y + y;
+    int old_layer_origin_x = r->layer_origin_x, old_layer_origin_y = r->layer_origin_y;
+    r->layer_origin_x = origin_x;
+    r->layer_origin_y = origin_y;
 
     JSValue input_obj = JS_GetPropertyStr(ctx, this_val, "input");
     JSValue touch_obj = JS_IsObject(input_obj) ? JS_GetPropertyStr(ctx, input_obj, "touch") : JS_UNDEFINED;
@@ -671,6 +697,8 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     r->clip_y = old_clip_y;
     r->clip_w = old_clip_w;
     r->clip_h = old_clip_h;
+    r->layer_origin_x = old_layer_origin_x;
+    r->layer_origin_y = old_layer_origin_y;
     r->draw_offset_x = old_draw_offset_x;
     r->draw_offset_y = old_draw_offset_y;
     r->antialias = old_antialias;
@@ -683,6 +711,7 @@ JSValue js_env_render(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     JS_SetPropertyStr(ctx, (JSValue)this_val, "state", old_state);
     JS_SetPropertyStr(ctx, (JSValue)this_val, "embedded", old_embedded);
     JS_SetPropertyStr(ctx, (JSValue)this_val, "retained", old_retained);
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "layerParent", old_layer_parent);
 
     JS_FreeValue(ctx, child_state);
     JS_FreeValue(ctx, state_store);

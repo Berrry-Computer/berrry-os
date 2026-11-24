@@ -277,6 +277,17 @@ Rules:
   terminal's inline rows, pick previews and pager slides do not). A child
   whose embedded view is a different screen gates its tree to full screen
   (`uiTreeMode(env) && !isEmbedded(env)`: calendar, todo, digest).
+- A retained child can hang under one of the parent's layers:
+  `ui.widget(spec, {..., retained: true, parent: 'body'})` (a short or full
+  key of a node in the parent's tree; on `env.render` it is the full key plus
+  `parentX/parentY`, that node's top-left). The engine then converts the
+  child's coordinates into that layer's space (`Runner.layer_origin`) and its
+  root cards are configured with `{parent, parentOwner}`, so moving the
+  parent's matrix moves the child with no repaint and taps still route to the
+  child. A clip lives in its own layer's space and moves with its matrix: a
+  scrolling viewport is a still, clipped outer group with a moving inner one
+  (`dev/layerparent@full`, checked by `tools/kindle/layer-test.sh`). A freed
+  parent drops its children back to top level.
 - Not for the tree: WebView/camera overlays, the terminal's PTY grid, wine.
 - Check: `tools/kindle/retained-diff.sh <app dir>` renders HEAD and the
   working tree at 600x800, 1084x2412 and 1236x1648 on INK and VSYNC; a port
