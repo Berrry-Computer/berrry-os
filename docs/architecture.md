@@ -273,8 +273,11 @@ Rules:
   `retained: true` (to `env.render` or `ui.widget`): then `env.retained` is
   set and the child reconciles its own tree into layers over the parent's
   frame at its rect, owned and hit-routed by the child. Only a parent that
-  draws nothing over the child's rect may pass it (`modal_host` does; the
-  terminal's inline rows, pick previews and pager slides do not). A child
+  draws nothing over the child's rect may pass it (`modal_host` and the
+  terminal's inline rows do; pick previews and pager slides do not). While a
+  child runs, `env.spec` is its spec and `env.instanceId` its params (JSON,
+  absent with no params): the ui tree's per-owner state (short keys for
+  `ui.to`, actions, the cache scope) is keyed on them. A child
   whose embedded view is a different screen gates its tree to full screen
   (`uiTreeMode(env) && !isEmbedded(env)`: calendar, todo, digest).
 - A retained child can hang under one of the parent's layers:
@@ -288,7 +291,12 @@ Rules:
   scrolling viewport is a still, clipped outer group with a moving inner one
   (`dev/layerparent@full`, checked by `tools/kindle/layer-test.sh`). A freed
   parent drops its children back to top level.
-- Not for the tree: WebView/camera overlays, the terminal's PTY grid, wine.
+- The terminal is a tree (`apps/system/terminal@full`): a card per non-blank
+  row inside a clipped `view` group and a `body` group that a scroll drag
+  moves with `ui.to` (rows above/below are probed into extra cards first),
+  inline widgets as retained children hung under `body`, modal chips as
+  cards. A release scrolls the PTY and settles the body back to rest.
+- Not for the tree: WebView/camera overlays, wine.
 - Check: `tools/kindle/retained-diff.sh <app dir>` renders HEAD and the
   working tree at 600x800, 1084x2412 and 1236x1648 on INK and VSYNC; a port
   is pixel-identical (`STATE=` seeds both, extra args drive input).

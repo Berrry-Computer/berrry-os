@@ -247,30 +247,44 @@ function renderModalChips(ctx, env, lines, geom) {
     for (var pi = 0; pi < places.length; pi++) {
         var p = places[pi];
         if (!p.modal) continue;
-        var wy = geom.y + p.row * geom.cellH;
-        if (wy >= geom.y + geom.h) continue;
-        var rows = p.rows ? p.rows : 3;  // box footprint, or 3 for the url modal flag
-        var wh = rows * geom.cellH;
-        if (wy + wh > geom.y + geom.h) wh = geom.y + geom.h - wy;
-        if (wh < geom.cellH) continue;
-
-        var id = 'berrry_modal_' + p.row;
-        var down = (env.input.pressed === id);
-
-        ctx.clip(geom.x, wy, geom.w, wh); ctx.clear('#FFFFFF'); ctx.unclip();
-        ctx.setColor('#000000');
-        ctx.setLineWidth(uiLine(env, 2));
-        if (down) ctx.fillRect(geom.x, wy, geom.w, wh);
-        else ctx.strokeRect(geom.x, wy, geom.w, wh);
-        ctx.setLineWidth(1);
-
-        ctx.setColor(down ? '#FFFFFF' : '#000000');
-        ctx.setFont(FONT.body);
-        var label = '>> open ' + shortSpec(p.spec);
-        ctx.fillText(label, geom.x + 14, wy + Math.floor((wh - FONT.body) / 2));
-
-        env.hitZone(geom.x, wy, geom.w, wh, id);
+        var r = placeRect(p, geom);
+        if (!r) continue;
+        ctx.clip(geom.x, r.y, geom.w, r.h); ctx.clear('#FFFFFF'); ctx.unclip();
+        drawModalChip(ctx, env, p, geom.x, r.y, geom.w, r.h);
     }
+}
+
+// Where a placement sits in the body: {y, h} clamped to the area, or null
+// when less than a row of it shows. A modal reserves its box footprint (3
+// rows for the url flag); an inline widget exactly its reserved rows.
+function placeRect(p, geom) {
+    var wy = geom.y + p.row * geom.cellH;
+    if (wy >= geom.y + geom.h) return null;
+    var rows = p.modal ? (p.rows ? p.rows : 3) : p.rows;
+    var wh = rows * geom.cellH;
+    if (wy + wh > geom.y + geom.h) wh = geom.y + geom.h - wy;
+    if (wh < geom.cellH) return null;
+    return { y: wy, h: wh };
+}
+
+// The launch chip at (x, y, w, h): outline (filled while pressed), label,
+// and its 'berrry_modal_<row>' zone. The terminal's retained tree paints it
+// into a card of its own (x = y = 0).
+function drawModalChip(ctx, env, p, x, y, w, h) {
+    var id = 'berrry_modal_' + p.row;
+    var down = (env.input.pressed === id);
+    ctx.setColor('#000000');
+    ctx.setLineWidth(uiLine(env, 2));
+    if (down) ctx.fillRect(x, y, w, h);
+    else ctx.strokeRect(x, y, w, h);
+    ctx.setLineWidth(1);
+
+    ctx.setColor(down ? '#FFFFFF' : '#000000');
+    ctx.setFont(FONT.body);
+    var label = '>> open ' + shortSpec(p.spec);
+    ctx.fillText(label, x + 14, y + Math.floor((h - FONT.body) / 2));
+
+    env.hitZone(x, y, w, h, id);
 }
 
 module.exports = {
@@ -279,5 +293,7 @@ module.exports = {
     scanWidgets: scanWidgets,
     shortSpec: shortSpec,
     renderInlineWidgets: renderInlineWidgets,
-    renderModalChips: renderModalChips
+    renderModalChips: renderModalChips,
+    placeRect: placeRect,
+    drawModalChip: drawModalChip
 };
