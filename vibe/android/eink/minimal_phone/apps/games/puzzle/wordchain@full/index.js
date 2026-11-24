@@ -187,8 +187,6 @@ function keyboardInset(env) {
 }
 
 // The typing view: the guess row holds focus (a keyboard is up).
-function typingView(env) { return !!(env.state.guessFocus && !env.state.won); }
-
 // Caret blink phase for this frame, set by _tree before the body paints.
 var _caretOn = false;
 
@@ -293,17 +291,14 @@ module.exports = {
 
   // Retained tree (uiTreeMode): header card and one body card (tabs, goal,
   // chain, guess row, controls) repainted when the game, the caret blink or a
-  // press changes it. Null while the guess row is focused: the engine's
-  // overlay keyboard draws into the frame, under the layers, so that view
-  // stays immediate (render() paints the same tree straight into the frame).
-  // Without a layer engine render() always paints it.
+  // press changes it. Without a layer engine render() paints it.
   layout: function(env) {
-    return uiTreeMode(env) && !typingView(env) ? this._tree(env) : null;
+    return uiTreeMode(env) ? this._tree(env) : null;
   },
 
   render: function(ctx, env) {
     ctx.clear('#FFFFFF');
-    if (!uiTreeMode(env) || typingView(env)) uiPaintTree(ctx, env, this._tree(env));
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, this._tree(env));
   },
 
   _tree: function(env) {

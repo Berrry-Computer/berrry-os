@@ -526,6 +526,11 @@ typedef struct Runner {
     /* env.render() calls so far: env.layer() tells a page that holds child
      * widgets (whose repaints it can't see) from one it may replay. */
     unsigned child_renders;
+    /* The overlay keyboard's rect this frame (render_keyboard_overlay): its
+     * pixels are lifted above the retained cards, and a tap inside it goes to
+     * its kbd: zones, never to a layer hit underneath. */
+    int kbd_overlay_valid;
+    int kbd_overlay[4];
 } Runner;
 
 /* Widget-local point -> absolute pixel coords: ctx transform, then the
@@ -1206,6 +1211,9 @@ void layers_frame_begin(Runner *r);
 void layers_frame_end(Runner *r);
 /* Is a top-of-stack layer under (x, y)? Its hit id and route owner. */
 int layers_hit(Runner *r, int x, int y, const char **hit, const char **owner);
+/* Show the base's rect (x, y, w, h) as a card above every retained layer
+ * this frame: the overlay keyboard. No-op without retained layers. */
+void layers_lift_base_rect(Runner *r, int x, int y, int w, int h);
 /* Drop every layer (JS context reload) / free the engine (shutdown). */
 void layers_reset(Runner *r);
 void layers_shutdown(Runner *r);

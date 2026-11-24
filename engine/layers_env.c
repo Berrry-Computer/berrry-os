@@ -1610,7 +1610,48 @@ int berrry_layers_frame(Runner *r) {
     return drew;
 }
 
+/* The overlay keyboard (render_keyboard_overlay) draws into the base like any
+ * widget, which would leave it under every retained card. Each frame it shows,
+ * its rect is copied into one texture and declared as a card on top; a frame
+ * that does not declare it lets the card lapse like any other. */
+void layers_lift_base_rect(Runner *r, int x, int y, int w, int h) {
+    static int tex_id;
+    if (!r || !r->base || w <= 0 || h <= 0 || x < 0 || y < 0 ||
+        x + w > r->width || y + h > r->height)
+        return;
+    layers_lock();
+    LayerEngine *e = r->layers;
+    /* Nothing retained: the base is the whole frame and already on top. */
+    if (!e || layer_engine_count(e) == 0) { layers_unlock(); return; }
+    uint32_t *px = (uint32_t *)malloc((size_t)w * h * sizeof(uint32_t));
+    if (!px) { layers_unlock(); return; }
+    copy_rect_out(r, px, x, y, w, h);
+    size_t bytes = (size_t)w * h * 4;
+    tex_id = tex_id && layer_engine_texture_valid(e, tex_id)
+           ? layer_engine_texture_update_rgba(e, tex_id, w, h, px, bytes)
+           : layer_engine_texture_rgba(e, w, h, px, bytes);
+    free(px);
+    LayerCardSpec card;
+    memset(&card, 0, sizeof(card));
+    card.w = w; card.h = h;
+    card.z = 1 << 20;
+    card.fill = card.border = 0xFFFFFFFFu;
+    card.route_owner = "";
+    LayerTarget at;
+    memset(&at, 0, sizeof(at));
+    at.cx = x + w * .5f; at.cy = y + h * .5f;
+    at.scale = 1; at.opacity = 1;
+    at.mask = at.seed_mask = LAYER_CX | LAYER_CY | LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
+    if (tex_id && layer_engine_card(e, "#keyboard", "kbd", &card, &at))
+        layer_engine_set_texture(e, "#keyboard", "kbd", tex_id);
+    layers_unlock();
+}
+
 int layers_hit(Runner *r, int x, int y, const char **hit, const char **owner) {
+    /* The keyboard sits above every layer: its own zones answer there. */
+    if (r && r->kbd_overlay_valid && x >= r->kbd_overlay[0] && y >= r->kbd_overlay[1] &&
+        x < r->kbd_overlay[0] + r->kbd_overlay[2] && y < r->kbd_overlay[1] + r->kbd_overlay[3])
+        return 0;
     layers_lock();
     int found = hit_held(r, x, y, hit, owner);
     layers_unlock();

@@ -84,14 +84,12 @@ module.exports = {
   // Retained tree (uiTreeMode). Search: header, the query field as its own
   // card, the Recent list as a ui.pageList. Result: header + one card for the
   // definition page and its indicator. Without a layer engine render() paints
-  // the same tree. While the field is focused on a host whose keyboard is the
-  // engine's overlay (Kindle) the search screen stays immediate: the overlay
-  // is drawn on the base, under cards.
-  layout(env) { return dictRetained(env) ? dictTree(env) : null; },
+  // the same tree.
+  layout(env) { return uiTreeMode(env) ? dictTree(env) : null; },
 
   render(ctx, env) {
     ctx.clear('#FFFFFF');
-    if (!dictRetained(env)) uiPaintTree(ctx, env, dictTree(env));
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, dictTree(env));
   },
 
   destroy(env) {
@@ -99,13 +97,6 @@ module.exports = {
     env.hideKeyboard();
   }
 };
-
-function dictRetained(env) {
-  var s = env.state, caps = env.capabilities;
-  var searching = !(s.view === 'result' && s.word);
-  var overlay = searching && !!(caps && caps.overlayKeyboard) && s.searchFocus === 'search';
-  return uiTreeMode(env) && !overlay;
-}
 
 function dictTree(env) {
   return env.state.view === 'result' && env.state.word ? resultTree(env) : searchTree(env);

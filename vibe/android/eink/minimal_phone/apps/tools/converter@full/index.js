@@ -98,14 +98,12 @@ module.exports = {
 
   // Retained tree (uiTreeMode): header card, the keys + result card and the
   // value field in a card of its own (it repaints per keystroke and caret).
-  // Without a layer engine render() paints the same tree. While the field is
-  // focused on a host whose keyboard is the engine's overlay (Kindle), the
-  // screen stays immediate: the overlay is drawn on the base, under the cards.
-  layout(env) { return convRetained(env) ? convTree(env) : null; },
+  // Without a layer engine render() paints the same tree.
+  layout(env) { return uiTreeMode(env) ? convTree(env) : null; },
 
   render(ctx, env) {
     ctx.clear('#FFFFFF');
-    if (!convRetained(env)) uiPaintTree(ctx, env, convTree(env));
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, convTree(env));
   },
 
   destroy(env) {
@@ -113,12 +111,6 @@ module.exports = {
     env.cancelTimers();
   }
 };
-
-function convRetained(env) {
-  var caps = env.capabilities;
-  var overlay = !!(caps && caps.overlayKeyboard) && env.state.focus === 'value_input';
-  return uiTreeMode(env) && !overlay;
-}
 
 // Round 4 (design mock "convert"): category keys, a VALUE field with the
 // unit inside it, FROM and TO unit key grids, one rule, then the result as

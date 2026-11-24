@@ -80,26 +80,15 @@ module.exports = {
   },
 
   // Retained tree (uiTreeMode): question, choices and the field + Send row
-  // as three cards. Embedded (terminal inline / modal, the usual case),
-  // hosts without a layer engine and a screen under the overlay keyboard
-  // paint the same tree from render().
-  layout: function (env) { return _askTreeOn(env) ? askTree(env) : null; },
+  // as three cards. Embedded (terminal inline / modal, the usual case) and
+  // hosts without a layer engine paint the same tree from render().
+  layout: function (env) { return uiTreeMode(env) ? askTree(env) : null; },
 
   render: function (ctx, env) {
     ctx.clear('#FFFFFF');
-    if (!_askTreeOn(env)) uiPaintTree(ctx, env, askTree(env));
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, askTree(env));
   }
 };
-
-// The overlay keyboard (Kindle) is drawn into the frame, under layer cards:
-// while the field has focus the screen paints immediately (the cards are not
-// declared, so the engine drops them).
-function _askTreeOn(env) {
-  if (!uiTreeMode(env)) return false;
-  var p = env.params || {};
-  var showField = p.free !== '0' && p.free !== 'false';
-  return !(env.capabilities && env.capabilities.overlayKeyboard && showField && hasFocus(env));
-}
 
 function askTree(env) {
   var p = env.params || {};

@@ -170,26 +170,18 @@ module.exports = {
   // Retained tree (uiTreeMode): header card, the location/buttons card, the
   // path field as its own card (keystrokes, caret) and the listing as a
   // ui.pageList (one kept canvas per page) with its indicator. Without a
-  // layer engine render() paints the same tree. While the path field is
-  // focused on a host whose keyboard is the engine's overlay (Kindle) the
-  // screen stays immediate: the overlay is drawn on the base, under cards.
-  layout(env) { return filesRetained(env) ? filesTree(env) : null; },
+  // layer engine render() paints the same tree.
+  layout(env) { return uiTreeMode(env) ? filesTree(env) : null; },
 
   render(ctx, env) {
     ctx.clear('#FFFFFF');
-    if (!filesRetained(env)) uiPaintTree(ctx, env, filesTree(env));
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, filesTree(env));
   },
 
   destroy(env) {
     env.cancelTimers();
   }
 };
-
-function filesRetained(env) {
-  var caps = env.capabilities;
-  var overlay = !!(caps && caps.overlayKeyboard) && env.state.inputFocus === 'path_input';
-  return uiTreeMode(env) && !overlay;
-}
 
 // Rows of the current directory: '..' first (unless at the root), then
 // directories, then files; a chain of single subdirectories collapses.

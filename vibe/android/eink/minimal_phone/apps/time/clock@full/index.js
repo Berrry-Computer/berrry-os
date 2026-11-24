@@ -871,14 +871,6 @@ function stopwatchTabTree(env, y, kids) {
   }));
 }
 
-// A host that draws its keyboard over the frame (Kindle) draws it under the
-// layers: while the alarm label field is focused there, the screen stays
-// immediate (layout() null, render() paints the tree).
-function clockKbdOverlay(env) {
-  var s = env.state, caps = env.capabilities;
-  return !!(caps && caps.overlayKeyboard && s.tab === 1 && s.alarmAdding && s.alarmEditField === 'label');
-}
-
 // The whole screen (not the ring overlay, which stays immediate): the tab
 // bar header, the iOS alarm notice, the current tab.
 function clockTree(env) {
@@ -1400,7 +1392,7 @@ module.exports = {
   layout(env) {
     if (!uiTreeMode(env)) return null;
     this._frame(env);
-    return env.state.alarmRinging || clockKbdOverlay(env) ? null : clockTree(env);
+    return env.state.alarmRinging ? null : clockTree(env);
   },
 
   render(ctx, env) {
@@ -1409,7 +1401,7 @@ module.exports = {
     if (!tree) this._frame(env);
     if (s.alarmRinging) { renderAlarmRing(ctx, env); return; }
     ctx.clear('#FFFFFF');
-    if (!tree || clockKbdOverlay(env)) { uiPaintTree(ctx, env, clockTree(env)); return; }
+    if (!tree) { uiPaintTree(ctx, env, clockTree(env)); return; }
     // The alarm label field asserts the soft keyboard every frame (inputField
     // does it while drawing; a kept card is not drawn every frame, and the
     // frame resets the request before render, after layout).

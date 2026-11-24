@@ -387,27 +387,18 @@ module.exports = {
     env.navigate('app.terminal@full()');
   },
 
-  // Retained tree (_agentTreeOn): header, hint, prompt row and session list
-  // as cards. Embedded (home page -1), hosts without a layer engine and a
-  // screen under the overlay keyboard paint the same tree from render().
-  layout(env) { return _agentTreeOn(env) ? agentTree(this, env) : null; },
+  // Retained tree (uiTreeMode): header, hint, prompt row and session list
+  // as cards. Embedded (home page -1) and hosts without a layer engine paint
+  // the same tree from render().
+  layout(env) { return uiTreeMode(env) ? agentTree(this, env) : null; },
 
   render(ctx, env) {
     ctx.clear('#FFFFFF');
-    if (!_agentTreeOn(env)) uiPaintTree(ctx, env, agentTree(this, env));
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, agentTree(this, env));
   },
 
   destroy(env) { env.cancelTimers(); }
 };
-
-// The overlay keyboard (Kindle) is drawn into the frame, under layer cards:
-// while the tapped-in field has it up, the screen paints immediately (the
-// cards are not declared, so the engine drops them).
-function _agentTreeOn(env) {
-  if (!uiTreeMode(env)) return false;
-  var overlay = env.capabilities && env.capabilities.overlayKeyboard;
-  return !(overlay && (_autoFocus(env) || env.state.focus === 'search'));
-}
 
 // Press feedback dep: where the finger landed, while it is down inside the
 // rect (pressing() reads the same held-finger state).

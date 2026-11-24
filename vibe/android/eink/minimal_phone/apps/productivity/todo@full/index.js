@@ -112,12 +112,10 @@ module.exports = {
   // Retained tree (uiTreeMode, full screen only): header, the add field (its
   // own card: it changes on every keystroke) and the rows. An embedded card
   // is never in tree mode and keeps the immediate draw below.
-  // A host that draws its keyboard over the frame (Kindle) draws it under the
-  // layers, so while the field is focused there the screen stays immediate.
-  layout(env) { return uiTreeMode(env) && !todoKbdOverlay(env) ? todoTree(env) : null; },
+  layout(env) { return uiTreeMode(env) ? todoTree(env) : null; },
 
   render(ctx, env) {
-    if (!uiTreeMode(env) || todoKbdOverlay(env)) {
+    if (!uiTreeMode(env)) {
       if (isEmbedded(env)) { this._renderImmediate(ctx, env); return; }
       ctx.clear('#FFFFFF');
       uiPaintTree(ctx, env, todoTree(env));
@@ -254,11 +252,6 @@ module.exports = {
 
   destroy(env) { env.cancelTimers(); }
 };
-
-function todoKbdOverlay(env) {
-  var caps = env.capabilities;
-  return !!(caps && caps.overlayKeyboard && todoFieldFocused(env));
-}
 
 function todoFieldFocused(env) {
   return fieldFocusOpt(env) === true || env.state.focus === 'todo_input';

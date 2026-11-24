@@ -220,20 +220,18 @@ module.exports = {
   },
 
   // Retained tree (uiTreeMode): header, the date + title field (its own
-  // card: it changes on every keystroke) and the rest of the form. While the
-  // title is focused on a host that draws its keyboard over the frame (Kindle)
-  // the screen stays immediate: that keyboard would land under the layers.
+  // card: it changes on every keystroke) and the rest of the form.
   layout(env) {
     if (!uiTreeMode(env)) return null;
     editFrame(env);
-    return editKbdOverlay(env) ? null : editTree(env);
+    return editTree(env);
   },
 
   render(ctx, env) {
     ctx.clear('#FFFFFF');
     var tree = uiTreeMode(env);
     if (!tree) editFrame(env);
-    if (!tree || editKbdOverlay(env)) { uiPaintTree(ctx, env, editTree(env)); return; }
+    if (!tree) { uiPaintTree(ctx, env, editTree(env)); return; }
     // The field asserts the soft keyboard every frame while focused
     // (inputField does it while drawing; a kept card is not drawn every frame).
     if (env.state.titleFocus === 'title' && env.showKeyboard) env.showKeyboard('text');
@@ -251,11 +249,6 @@ function editFrame(env) {
   if (env.state._seedTok !== pl._token) seedFromPayload(env);
   loadCals(env);
   if (_loading || _saving) env.timer(50); else env.cancelTimers();
-}
-
-function editKbdOverlay(env) {
-  var caps = env.capabilities;
-  return !!(caps && caps.overlayKeyboard && env.state.titleFocus === 'title');
 }
 
 // A retained card in widget coordinates: white under the old draw code (so

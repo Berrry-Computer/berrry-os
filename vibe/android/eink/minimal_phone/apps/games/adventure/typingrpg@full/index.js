@@ -661,11 +661,6 @@ function renderDead(ctx, env, headerY) {
 
 // ── Retained tree ─────────────────────────────────────────────────────
 
-// The battle on a host whose keyboard the engine overlays into the frame.
-function typeImmediate(env) {
-  return env.state.screen === 'combat' && softKeyboardHost(env);
-}
-
 function typeCard(key, x, y, w, h, deps, draw) {
   return ui.canvas({
     key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true,
@@ -934,16 +929,14 @@ module.exports = {
   // Retained tree (uiTreeMode): header card plus one body card on the title,
   // shop and death screens; the battle is one card (it redraws every second
   // by design: the attack timer) whose deps carry the visible timer values.
-  // Null for the battle on a soft-keyboard host: the engine's overlay
-  // keyboard draws into the frame, under the layers, so that view stays
-  // immediate. Without a layer engine render() paints the same tree.
+  // Without a layer engine render() paints the same tree.
   layout: function(env) {
-    return uiTreeMode(env) && !typeImmediate(env) ? typeTree(env) : null;
+    return uiTreeMode(env) ? typeTree(env) : null;
   },
 
   render: function(ctx, env) {
     ctx.clear('#FFFFFF');
-    if (!uiTreeMode(env) || typeImmediate(env)) uiPaintTree(ctx, env, typeTree(env));
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, typeTree(env));
   },
 
   destroy: function(env) {

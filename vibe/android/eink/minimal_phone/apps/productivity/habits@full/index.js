@@ -89,14 +89,12 @@ module.exports = {
   },
 
   // Retained tree (uiTreeMode): header, the day letters, the habit rows and
-  // the add row (its own card: it changes on every keystroke). While the field
-  // is focused on a host that draws its keyboard over the frame (Kindle) the
-  // screen stays immediate: that keyboard would land under the layers.
-  layout(env) { return uiTreeMode(env) && !habitsKbdOverlay(env) ? habitsTree(env) : null; },
+  // the add row (its own card: it changes on every keystroke).
+  layout(env) { return uiTreeMode(env) ? habitsTree(env) : null; },
 
   render(ctx, env) {
     ctx.clear('#FFFFFF');
-    if (!uiTreeMode(env) || habitsKbdOverlay(env)) { uiPaintTree(ctx, env, habitsTree(env)); return; }
+    if (!uiTreeMode(env)) { uiPaintTree(ctx, env, habitsTree(env)); return; }
     // The field asserts the soft keyboard every frame while focused
     // (inputField does it while drawing; a kept card is not drawn every frame).
     if (habitsFieldFocused(env) && env.showKeyboard) env.showKeyboard('text');
@@ -108,11 +106,6 @@ module.exports = {
 };
 
 function habitsFieldFocused(env) { return env.state.inputFocus === 'input_field'; }
-
-function habitsKbdOverlay(env) {
-  var caps = env.capabilities;
-  return !!(caps && caps.overlayKeyboard && habitsFieldFocused(env));
-}
 
 // A retained card in widget coordinates: white under the old draw code (so
 // text blends onto paper exactly as it did in the frame), its hit zones kept.

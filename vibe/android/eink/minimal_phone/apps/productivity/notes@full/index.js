@@ -171,12 +171,11 @@ module.exports = {
   // Retained tree (uiTreeMode) for the list: header, the search/create field
   // (its own card) and the rows. The note editor (a child widget that reads
   // input while it renders, with the keyboard up) stays immediate: layout()
-  // is null while a note is open. So is the list while the search field has
-  // a keyboard drawn over the frame (Kindle), which would land under layers.
+  // is null while a note is open.
   layout(env) {
     if (!uiTreeMode(env)) return null
     this._consumeAddRequest(env)
-    if (env.state.activeId !== null || notesKbdOverlay(env)) return null
+    if (env.state.activeId !== null) return null
     return this._listTree(env)
   },
 
@@ -189,7 +188,7 @@ module.exports = {
       this._renderEdit(ctx, env)
     } else {
       ctx.clear('#FFFFFF')
-      if (!uiTreeMode(env) || notesKbdOverlay(env)) uiPaintTree(ctx, env, this._listTree(env))
+      if (!uiTreeMode(env)) uiPaintTree(ctx, env, this._listTree(env))
       else if (notesFieldFocused(env) && env.showKeyboard) env.showKeyboard('text')
     }
   },
@@ -365,11 +364,6 @@ module.exports = {
 
 function notesFieldFocused(env) {
   return fieldFocusOpt(env) === true || env.state.focus === 'search'
-}
-
-function notesKbdOverlay(env) {
-  var caps = env.capabilities
-  return !!(caps && caps.overlayKeyboard && notesFieldFocused(env))
 }
 
 // A retained card in widget coordinates: white under the old draw code (so
