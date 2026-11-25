@@ -211,7 +211,13 @@ function pagerTree(env) {
   var pages = pagesFor(env), s = env.state, p = env.params || {};
   if (s.page >= pages.length) s.page = 0;
   if (s.page < 0) s.page = 0;
-  if (env.cacheShared) env.cacheShared('_modalHdr', { title: pageTitle(pages[s.page], s.page, pages.length) });
+  if (env.cacheShared) {
+    // A retained child renders after its host has drawn its header, so a new
+    // title asks for one more frame for the host to show it (app.structure).
+    var title = pageTitle(pages[s.page], s.page, pages.length), was = env.cacheShared('_modalHdr');
+    if (env.retained && (!was || was.title !== title)) env.timeout(1);
+    env.cacheShared('_modalHdr', { title: title });
+  }
 
   var W = env.w, H = env.h;
   var showControls = controlsEnabled(p);

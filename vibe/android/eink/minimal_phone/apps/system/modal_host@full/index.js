@@ -52,6 +52,48 @@ function chromelessFor(env, hdr, data) {
   return !!map[spec];
 }
 
+// The payload the terminal stashed for us: cacheShared under params.k, or the
+// inline copy on the navigate params when that read comes back empty.
+function modalData(env) {
+  var k = env.params && env.params.k;
+  var data = (k && env.cacheShared) ? env.cacheShared(k) : null;
+  if ((!data || !data.spec) && env.params && env.params.spec) {
+    data = { spec: env.params.spec, params: env.params.params || {}, tab: env.params.tab };
+  }
+  return data;
+}
+
+// Tree mode: the header as a card (nothing when chromeless) and the empty
+// state; the child itself is still rendered from render(), retained, so it
+// publishes its header in the same frame and render() can tell whether the
+// card needs another frame. hdrSig is what this tree's header shows.
+function hostTree(env) {
+  var data = modalData(env);
+  var hdr = env.cacheShared && env.cacheShared('_modalHdr');
+  var bare = chromelessFor(env, hdr, data);
+  var title = titleFor(hdr, data), opts = optsFor(hdr);
+  env.scratch('hdrSig', headerSig(hdr, data, bare));
+  var nodes = [];
+  if (!bare) nodes.push(ui.header(env, title, opts || undefined));
+  if (!data || !data.spec) {
+    var y = bare ? 0 : uiHeaderSlots(env, title, opts || undefined).top, W = env.w;
+    nodes.push(ui.canvas({
+      key: 'empty', x: 0, y: y, w: W, h: FONT.body * 3 + 40, origin: 'widget', deps: [W, y],
+      transition: _UI_CUT,
+      draw: function (c) {
+        c.setColor('#000000');
+        c.setFont(FONT.body);
+        centerText(c, 'No modal data', y + 40, W);
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+  }
+  return ui.zstack({ key: 'modal' }, nodes);
+}
+
+function headerSig(hdr, data, bare) {
+  return JSON.stringify([bare, titleFor(hdr, data), optsFor(hdr)]);
+}
+
 function cleanupKeys(env, k) {
   if (k) env.cacheShared(k, null);
   env.cacheShared('_modalHdr', null);
@@ -77,14 +119,14 @@ module.exports = {
     });
   },
 
+  layout: function (env) {
+    return uiTreeMode(env) ? hostTree(env) : null;
+  },
+
   render: function (ctx, env) {
     var k = env.params && env.params.k;
-    var data = (k && env.cacheShared) ? env.cacheShared(k) : null;
-    // Fallback: the terminal also passes {spec, params, tab} inline on the
-    // navigate params, so recover from there if the cacheShared read is empty.
-    if ((!data || !data.spec) && env.params && env.params.spec) {
-      data = { spec: env.params.spec, params: env.params.params || {}, tab: env.params.tab };
-    }
+    var data = modalData(env);
+    var tree = uiTreeMode(env);
 
     function cleanup() { cleanupKeys(env, k); }
 
@@ -99,11 +141,12 @@ module.exports = {
     // during its render, and Back clears _modalHdr before the pop, so the
     // live flag alone would flash our header in on open and on Back.
     var bare = chromelessFor(env, hdr, data);
-    var y = bare ? 0 : drawHeader(ctx, env, title, opts);
+    var y = bare ? 0 : tree ? uiHeaderSlots(env, title, opts || undefined).top : drawHeader(ctx, env, title, opts);
 
     // No payload? Show a state (NOT env.back — that could loop with the chip
     // re-firing) and let Back get out.
     if (!data || !data.spec) {
+      if (tree) return;
       ctx.setFont(FONT.body);
       centerText(ctx, 'No modal data', y + 40, env.w);
       return;
@@ -150,6 +193,12 @@ module.exports = {
     // The child just asked for the whole screen (it publishes during render):
     // repaint once so it gets it, rather than one frame under our header.
     if (chromelessFor(env, hdr2, data) !== bare) { env.timeout(1); return; }
+    // Tree mode: the header card was built before the child published; one
+    // more frame rebuilds it when what it shows has changed.
+    if (tree) {
+      if (hdr2 && headerSig(hdr2, data, bare) !== env.scratch('hdrSig')) env.timeout(1);
+      return;
+    }
     if (y === 0) return;
     if (hdr2 && (title2 !== title || sub2 !== sub1)) {
       ctx.setColor('#FFFFFF');

@@ -67,6 +67,13 @@ var PAGES = [
   }
 ];
 
+var PAGER_PARAMS = {
+  demoVersion: 'project-structure-v3',
+  controls: true,
+  margin: PAD,
+  pages: PAGES
+};
+
 module.exports = {
   name: 'app.structure',
   params: {},
@@ -76,17 +83,24 @@ module.exports = {
   // No Back (so only the Escape key left the screen, and the Kindle has no
   // keyboard), no page indicator, and no hint that 3 more pages existed behind
   // an undiscoverable swipe. A full-screen app gets the standard skeleton.
+  //
+  // Tree mode: the header card over the pager as a retained child. The pager
+  // publishes the current page's name via '_modalHdr' when it lays out (after
+  // us) and asks for one more frame when it changes, which redraws the header.
+  layout: function(env) {
+    return uiTreeMode(env) ? structureTree(env) : null;
+  },
+
   render: function(ctx, env) {
-    setAppTask(env, 'Structure');
     ctx.clear('#FFFFFF');
+    if (uiTreeMode(env)) return;
+    setAppTask(env, 'Structure');
     ctx.setColor('#000000');
 
-    // Title comes from the pager, which publishes the current page's name via
-    // '_modalHdr' while it renders -- i.e. after we need it. Draw last frame's,
-    // then repaint the band if this frame's differs, the same two-pass
-    // modal_host uses. Header height is constant, so nothing below reflows.
-    var hdr = env.cacheShared && env.cacheShared('_modalHdr');
-    var title = (hdr && hdr.title) || 'Structure';
+    // Painted: draw last frame's title, then repaint the band if this frame's
+    // differs, the same two-pass modal_host uses. Header height is constant,
+    // so nothing below reflows.
+    var title = structureTitle(env);
     var y = drawHeader(ctx, env, title);
 
     env.render('app.pager@full()', {
@@ -95,16 +109,10 @@ module.exports = {
       w: env.w,
       h: env.h - y,
       embedded: true,
-      params: {
-        demoVersion: 'project-structure-v3',
-        controls: true,
-        margin: PAD,
-        pages: PAGES
-      }
+      params: PAGER_PARAMS
     });
 
-    var hdr2 = env.cacheShared && env.cacheShared('_modalHdr');
-    var title2 = (hdr2 && hdr2.title) || 'Structure';
+    var title2 = structureTitle(env);
     if (title2 !== title) {
       ctx.setColor('#FFFFFF');
       ctx.fillRect(0, 0, env.w, y);
@@ -113,3 +121,17 @@ module.exports = {
     }
   }
 };
+
+function structureTitle(env) {
+  var hdr = env.cacheShared && env.cacheShared('_modalHdr');
+  return (hdr && hdr.title) || 'Structure';
+}
+
+function structureTree(env) {
+  var y = uiHeaderHeight(env);
+  return ui.zstack({ key: 'structure' }, [
+    ui.header(env, structureTitle(env)),
+    ui.widget('app.pager@full()', { key: 'pager', x: 0, y: y, w: env.w, h: env.h - y,
+                                    retained: true, params: PAGER_PARAMS })
+  ]);
+}

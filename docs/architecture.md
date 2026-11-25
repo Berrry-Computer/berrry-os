@@ -301,7 +301,13 @@ Rules:
   only), the tiles canvas under it (drawn with a margin on VSYNC, deps = the
   view and how many tiles are decoded) and the floating controls as one
   canvas above. The tiles are redrawn once, when the gesture lands.
-- Not for the tree: WebView/camera overlays, wine.
+- Not for the tree: WebView/camera overlays, wine. Every other app under
+  `apps/` has a `layout()` (November 2026).
+- A host that shows a retained child's published title (`_modalHdr`) builds
+  its header before the child lays out: `modal_host` renders the child from
+  `render()` and asks for one more frame (`env.timeout(1)`) when the header
+  it built is stale; `app.structure` takes the pager as a `ui.widget`, and
+  the pager itself asks for the frame when its title changes while retained.
 - Check: `tools/kindle/retained-diff.sh <app dir>` renders HEAD and the
   working tree at 600x800, 1084x2412 and 1236x1648 on INK and VSYNC; a port
   is pixel-identical (`STATE=` seeds both, extra args drive input).
