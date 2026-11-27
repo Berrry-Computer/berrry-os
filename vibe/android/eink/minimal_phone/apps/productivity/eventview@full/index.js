@@ -14,7 +14,7 @@ var intents = require('./_intents.js');
 var DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 var MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
-var _links = [];   // urls behind this frame's link_N zones
+var _links = [];   // {url, place} behind this frame's link_N zones
 var _busy = false;
 var _err = null;
 
@@ -83,10 +83,6 @@ function findUrls(text) {
   return out;
 }
 
-function mapsUrl(place) {
-  return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(place);
-}
-
 function setRowFont(ctx, font, bold) {
   if (bold) ctx.setFont(font, 'bold'); else ctx.setFont(font);
 }
@@ -109,7 +105,7 @@ function buildRows(ctx, env, ev, w) {
       if (links && ln) {
         for (var k = 0; k < links.length; k++) {
           var a = Math.max(links[k].s, at), b = Math.min(links[k].e, at + ln.length);
-          if (a < b) (row.links = row.links || []).push({ a: a - at, b: b - at, url: links[k].url });
+          if (a < b) (row.links = row.links || []).push({ a: a - at, b: b - at, url: links[k].url, place: links[k].place });
         }
       }
       rows.push(row);
@@ -126,13 +122,14 @@ function buildRows(ctx, env, ev, w) {
   rows.push({ kind: 'gap' });
   var wl = whenLines(env, ev);
   for (var i = 0; i < wl.length; i++) text(wl[i], FONT.body, false);
-  var linkable = intents.canOpenUrl(env);
-  // A location is a link itself (a meeting URL) or a place to look up on a map.
+  var linkable = intents.canOpenLink(env);
+  // A location is a link itself (a meeting URL) or a place to look up on a
+  // map; `place` links go through intents.openPlace instead of openLink.
   var loc = String(ev.location || '').trim();
   var locLinks = null;
   if (loc && linkable) {
     locLinks = findUrls(loc);
-    if (!locLinks.length) locLinks = [{ s: 0, e: loc.length, url: mapsUrl(loc) }];
+    if (!locLinks.length) locLinks = [{ s: 0, e: loc.length, url: loc, place: true }];
   }
   section('Location', loc, locLinks);
   section('Calendar', ev.calName || '');
@@ -176,7 +173,7 @@ function drawLinks(ctx, env, r, x, y, h) {
     var lw = ctx.measureText(r.text.slice(l.a, l.b)).width;
     ctx.fillRect(x0, y + th + 1, lw, RULE);
     var id = 'link_' + _links.length;
-    _links.push(l.url);
+    _links.push(l);
     env.hitZone(x0, y - Math.floor((h - th) / 2), lw, h, id);
   }
 }
@@ -225,8 +222,9 @@ module.exports = {
       if (backPressed(env)) return true;   // unclaimed: the runtime pops
       var hit = env.input.hit;
       if (hit && hit.indexOf('link_') === 0) {
-        var url = _links[parseInt(hit.slice(5), 10)];
-        if (url && !intents.openUrl(env, url)) env.log('eventview: no handler for ' + url);
+        var l = _links[parseInt(hit.slice(5), 10)];
+        var ok = l && (l.place ? intents.openPlace(env, l.url) : intents.openLink(env, l.url));
+        if (l && !ok) env.log('eventview: no handler for ' + l.url);
         st.confirmDel = false;
         return true;
       }

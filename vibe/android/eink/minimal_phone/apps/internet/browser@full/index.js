@@ -323,6 +323,19 @@ function drawTabsOverview(ctx, env, s, chrome, tabs) {
 function browserTick(env) {
     var s = env.state;
     var chrome = browserChrome(env);
+    // A link tapped in another app (lib/_intents.js openLink).
+    var handed = env.cacheShared && env.cacheShared('_browserOpenUrl');
+    if (handed) {
+        env.cacheShared('_browserOpenUrl', null);
+        // Its own tab, so the page you were reading stays put.
+        var htabs = tabsApi(env);
+        if (htabs && s.url) {
+            switchToTab(env, s, htabs.create(''));
+            s.url = '';
+        }
+        s.mode = 'browser';
+        startUrl(env, s, handed);
+    }
     var chromeAction = env.web.consumeChromeAction ? env.web.consumeChromeAction() : 0;
     if (chromeAction === 1 && s.mode !== 'tabs') {
         s.mode = 'tabs';

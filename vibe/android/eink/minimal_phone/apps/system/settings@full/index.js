@@ -58,6 +58,7 @@ module.exports = {
     }
     // Added later than the block above; older saved states lack it. Default off.
     if (s.settings.devTools == null) s.settings.devTools = 'off';
+    if (s.settings.openLinks == null) s.settings.openLinks = readSharedSettings(env).openLinks || 'berrry';
     initState(env, { selected: -1, page: 0 });
   },
 
@@ -137,6 +138,9 @@ function settingsTree(env) {
     { key: 'fontSize', label: 'Font size', options: ['small', 'medium', 'large'] },
     { key: 'devTools', label: 'Developer tools', options: ['off', 'on'] },
   ];
+  // Where tapped links/addresses go: Berrry's Browser + Map, or Android's
+  // default apps (lib/_intents.js openLink/openPlace). Android only.
+  if (hostSupports(env, 'androidJni')) items.push({ key: 'openLinks', label: 'Open links', options: ['berrry', 'android'] });
   // Refresh modes mean nothing on an LCD host (iOS, colour phones).
   if (!isEinkSlow(env) && env.capabilities && env.capabilities.eink === false) {
     items = items.filter(function (item) { return item.key !== 'refreshRate'; });

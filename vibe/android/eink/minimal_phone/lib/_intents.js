@@ -12,6 +12,13 @@
 //                                       OAuth link spotted in terminal output).
 //                                       Android only: on iOS a handoff leaves
 //                                       the app, which must stay a user choice.
+//   canOpenLink(env)           -> bool  openLink has somewhere to go
+//   openLink(env, url)         -> bool  a link the user tapped: Berrry's own
+//                                       Browser, or the OS handler when
+//                                       Settings > Open links = Android (or
+//                                       there is no Berrry browser here)
+//   openPlace(env, query)      -> bool  same, for an address: Berrry's Map
+//                                       (search pre-filled) or a maps URL
 //   canDial(env)               -> bool
 //   dial(env, number)          -> bool  place a call (Android ACTION_CALL,
 //                                       iOS tel: URL)
@@ -45,6 +52,46 @@ function autoOpenUrl(env, url) {
   if (!url || nativeUrl(env) || !jni(env)) return false;
   android.openUrl(env, url);
   return true;
+}
+
+// Settings > "Open links": 'berrry' (default) or 'android'.
+function linkHandler(env) {
+  var v = typeof readSharedSettings === 'function' ? readSharedSettings(env).openLinks : null;
+  return v === 'android' ? 'android' : 'berrry';
+}
+
+function berrryBrowser(env) {
+  return !!(env && env.web && typeof env.web.load === 'function') &&
+         (typeof hostSupports !== 'function' || hostSupports(env, 'browser'));
+}
+
+function canOpenLink(env) {
+  return berrryBrowser(env) || canOpenUrl(env);
+}
+
+function openLink(env, url) {
+  if (!url) return false;
+  if (linkHandler(env) === 'berrry' && berrryBrowser(env)) {
+    // app.browser takes the url on its next frame (singleton, may be covered).
+    env.cacheShared('_browserOpenUrl', url);
+    env.navigate('app.browser@full()');
+    return true;
+  }
+  return openUrl(env, url);
+}
+
+function openPlace(env, query) {
+  if (!query) return false;
+  // The map needs network for tiles + Nominatim; that is the Berrry path.
+  if (linkHandler(env) === 'berrry' && (typeof hostSupports !== 'function' || hostSupports(env, 'network'))) {
+    // Push the map, then its search screen with the query pre-run; a picked
+    // result comes back to the map through the 'mapGoto' result token.
+    env.cacheShared('_mapsearchQuery', query);
+    env.navigate('app.map@full()');
+    navigateForResult(env, 'app.mapsearch@full', null, 'mapGoto');
+    return true;
+  }
+  return openUrl(env, 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(query));
 }
 
 function telDigits(number) {
@@ -81,6 +128,9 @@ module.exports = {
   canOpenUrl: canOpenUrl,
   openUrl: openUrl,
   autoOpenUrl: autoOpenUrl,
+  canOpenLink: canOpenLink,
+  openLink: openLink,
+  openPlace: openPlace,
   canDial: canDial,
   dial: dial,
   composeSms: composeSms

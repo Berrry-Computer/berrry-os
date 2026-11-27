@@ -21,12 +21,28 @@ function runSearch(env, q) {
   });
 }
 
+// A query handed over by lib/_intents.js openPlace (a tapped address): fill
+// the field, search right away and go back to the map on the top hit (a
+// tapped address names one place; Nominatim's near-duplicates add nothing).
+// No hit leaves the search open with the query to edit.
+var _autoPick = false;
+function takeQuery(env) {
+  var q = env.cacheShared && env.cacheShared('_mapsearchQuery');
+  if (!q) return;
+  env.cacheShared('_mapsearchQuery', null);
+  env.state.q = String(q);
+  _autoPick = true;
+  runSearch(env, env.state.q);
+}
+
 module.exports = {
   name: 'app.mapsearch',
 
   init: function (env) {
     initState(env, { q: '' });
     _results = null; _searching = false; _error = null; _gen++;
+    _autoPick = false;
+    takeQuery(env);
   },
 
   // Input is handled here; render() is draw-only. Result rows index the
@@ -58,15 +74,30 @@ module.exports = {
   // Retained tree (uiTreeMode): header, the search row (field + Go), then a
   // message card or the paged results (ui.pageList). Without a layer engine
   // render() paints the same tree.
-  layout: function (env) { return uiTreeMode(env) ? searchTree(env) : null; },
+  layout: function (env) { autoTick(env); return uiTreeMode(env) ? searchTree(env) : null; },
 
   render: function (ctx, env) {
+    autoTick(env);
     ctx.clear('#FFFFFF');
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, searchTree(env));
   },
 
   destroy: function (env) { _results = null; }
 };
+
+function autoTick(env) {
+  takeQuery(env);
+  if (_autoPick && !_searching && _results) {
+    _autoPick = false;
+    if (_results.length) {
+      var r = _results[0];
+      returnResult(env, env.params && env.params._resultToken, {
+        lat: parseFloat(r.lat), lon: parseFloat(r.lon),
+        label: (r.display_name || '').split(',')[0]
+      });
+    }
+  }
+}
 
 function searchTree(env) {
   var W = env.w, H = env.h, s = env.state;
