@@ -25,6 +25,7 @@ var _deviceTz = null;       // device IANA zone, fetched once for writes
 var _storeRevision = null;
 var _generation = 0;
 var _observer = null;       // null=not tried, -1=unsupported, >=0 live handle
+var _upcoming = [];         // compact Up Next rows, for onInput taps
 var _loadSeq = 0;           // bumped whenever _events changes (page layer versions)
 
 // The tree is the full-screen view only: embedded (a modal, the home page)
@@ -465,7 +466,15 @@ module.exports = {
 
   _handleInput: function(env) {
     if (!calProvider.available(env)) return false;
-    if (isEmbedded(env)) return false;
+    if (isEmbedded(env)) {
+      // Up Next rows (compact view) open the details screen.
+      var uh = env.input && env.input.hit;
+      if (uh && uh.indexOf('up_') === 0) {
+        var ue = _upcoming[parseInt(uh.slice(3), 10)];
+        if (ue) { openView(env, ue); return true; }
+      }
+      return false;
+    }
 
     var st = env.state;
     var input = env.input || {};
@@ -1225,6 +1234,7 @@ module.exports = {
     var bodyH = ctx.measureText('Mg').height;
     rowH = Math.max(dateH + bodyH + GAP + uiSize(8, env, { min: 8, max: 12 }), uiTouchSize(env, 44, { min: 44, max: 68 }));
     var maxRows = Math.max(1, Math.floor(availH / rowH));
+    _upcoming = upcoming.map(function(u) { return u.ev; });
 
     for (var i = 0; i < upcoming.length && i < maxRows; i++) {
       var u = upcoming[i];
@@ -1248,6 +1258,7 @@ module.exports = {
       ctx.setFont(FONT.body);
       var trunc = truncateText(ctx, text, W - PAD * 2);
       row.text(ctx, trunc, { x: PAD });
+      env.hitZone(0, iy, W, rowH, 'up_' + i);
     }
 
     if (upcoming.length > maxRows) {
