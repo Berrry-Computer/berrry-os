@@ -14,7 +14,7 @@
 //   cal.listCalendars(env)
 //     -> Promise<[{id, name, account, color, tz, writable, visible}]>
 //   cal.listEvents(env, {start, end})        // epoch ms range
-//     -> Promise<[{id, eventId, calId, title, start, end, allDay, location}]>
+//     -> Promise<[{id, eventId, calId, title, start, end, allDay, location, desc}]>
 //   cal.addEvent(env, {calId, title, start, end, allDay, location, tz, desc})
 //     -> Promise<eventId>
 //   cal.removeEvent(env, eventId)
@@ -84,7 +84,7 @@ var CAL_ACCESS_CONTRIBUTOR = 500;
 // CalendarContract.Instances column names (Instances inherits Events cols
 // plus begin/end/event_id).
 var INST_COLS = ['event_id', 'begin', 'end', 'title', 'allDay',
-                 'eventLocation', 'calendar_id'];
+                 'eventLocation', 'calendar_id', 'description'];
 
 function n(v) { var x = parseInt(v, 10); return isNaN(x) ? null : x; }
 
@@ -133,7 +133,8 @@ function listEvents(env, opts) {
           start: n(r[1]),
           end: n(r[2]),
           allDay: r[4] === '1' || r[4] === 1,
-          location: r[5] || ''
+          location: r[5] || '',
+          desc: r[7] || ''
         });
       }
       return out;

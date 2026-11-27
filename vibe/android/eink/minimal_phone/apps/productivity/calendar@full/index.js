@@ -308,20 +308,20 @@ function openNew(env) {
   });
 }
 
-function openEdit(env, ev) {
-  var d = new Date(ev.start);
-  navCompose(env, {
-    mode: 'edit',
-    eventId: ev.id,
-    calId: ev.calId,
-    title: ev.title,
-    allDay: ev.allDay,
-    start: ev.start,
-    end: ev.end,
-    date: ev.allDay
-      ? { y: d.getUTCFullYear(), m: d.getUTCMonth(), d: d.getUTCDate() }
-      : { y: d.getFullYear(), m: d.getMonth(), d: d.getDate() }
+// Row tap opens the read-only details screen (rows truncate; it wraps and
+// shows location + notes). Edit/Delete live there.
+function openView(env, ev) {
+  var cal = null;
+  for (var i = 0; i < _cals.length; i++) if (_cals[i].id === ev.calId) { cal = _cals[i]; break; }
+  var tok = (env.cacheShared('calViewSeq') || 0) + 1;
+  env.cacheShared('calViewSeq', tok);
+  env.cacheShared('calView', {
+    _token: tok, id: ev.id, calId: ev.calId, title: ev.title,
+    start: ev.start, end: ev.end, allDay: ev.allDay,
+    location: ev.location || '', desc: ev.desc || '',
+    calName: cal ? cal.name : '', writable: cal ? !!cal.writable : !!_writeCal
   });
+  env.navigate('app.eventview@full()');
 }
 
 // --- Swipe pages (env.layer) ------------------------------------------------
@@ -556,7 +556,7 @@ module.exports = {
       }
       if (evRef) {
         if (hit.indexOf('del_') === 0) deleteEvent(env, evRef);
-        else openEdit(env, evRef);
+        else openView(env, evRef);
         return true;
       }
     }
