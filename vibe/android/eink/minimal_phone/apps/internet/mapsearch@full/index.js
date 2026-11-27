@@ -8,17 +8,66 @@ var _searching = false;
 var _error = null;
 var _gen = 0;           // bumped whenever the three above change (tree deps)
 
+// Nominatim is strict: calendar locations like "3535 Lake Tahoe Blvd, South
+// Lake Tahoe, CA 96150, USA, South Lake Tahoe, CA, 96150, US" (Google repeats
+// the tail) or "Redwood room, 4th floor, 123 Market St, SF" find nothing.
+// Try simpler forms in turn, then Photon (fuzzier, also OSM) as a last resort.
+function queryVariants(q) {
+  var out = [];
+  function add(v) { v = v.trim(); if (v && out.indexOf(v) < 0) out.push(v); }
+  add(q);
+  var parts = q.split(',').map(function(p) { return p.trim(); }).filter(Boolean);
+  // Cut at the first part that repeats an earlier one.
+  var seen = {}, cut = [];
+  for (var i = 0; i < parts.length; i++) {
+    var k = parts[i].toLowerCase();
+    if (seen[k]) break;
+    seen[k] = true; cut.push(parts[i]);
+  }
+  add(cut.join(', '));
+  // Drop floor/room/suite parts, then leading parts (venue names) one at a time.
+  var plain = cut.filter(function(p) {
+    return !/\b(floor|fl\.?|room|rm\.?|suite|ste\.?|unit|apt\.?|building|bldg)\b|^#/i.test(p);
+  });
+  add(plain.join(', '));
+  // Never past the street line (it starts with the house number).
+  for (var d = 1; d < plain.length - 1 && !/^\d/.test(plain[d - 1]); d++) add(plain.slice(d).join(', '));
+  return out;
+}
+
 function runSearch(env, q) {
   if (!q || _searching) return;
   _searching = true; _results = null; _error = null; _gen++;
-  var url = 'https://nominatim.openstreetmap.org/search?q=' +
-            encodeURIComponent(q) + '&format=json&limit=8';
-  env.http(url, { headers: { 'User-Agent': 'VibeOS-Map/1.0' } }, function(res) {
+  var variants = queryVariants(q), vi = 0, netErr = null;
+  function done(list, err) {
     _searching = false;
-    if (res.json && res.json.length) _results = res.json;
-    else { _results = []; _error = 'No results'; }
+    _results = list || [];
+    if (!_results.length) _error = err || 'No results';
     _gen++;
-  });
+  }
+  function photon() {
+    var url = 'https://photon.komoot.io/api/?limit=8&q=' + encodeURIComponent(q);
+    env.http(url, { headers: { 'User-Agent': 'VibeOS-Map/1.0' } }, function(res) {
+      var f = (res.json && res.json.features) || [];
+      done(f.map(function(x) {
+        var p = x.properties || {}, c = (x.geometry && x.geometry.coordinates) || [];
+        var street = [p.housenumber, p.street].filter(Boolean).join(' ');
+        return { lat: c[1], lon: c[0],
+                 display_name: [p.name, street, p.city, p.state, p.country].filter(Boolean).join(', ') };
+      }), netErr);
+    });
+  }
+  function next() {
+    if (vi >= variants.length) { photon(); return; }
+    var url = 'https://nominatim.openstreetmap.org/search?q=' +
+              encodeURIComponent(variants[vi++]) + '&format=json&limit=8';
+    env.http(url, { headers: { 'User-Agent': 'VibeOS-Map/1.0' } }, function(res) {
+      if (res.json && res.json.length) { done(res.json); return; }
+      if (isNetError(res)) { done([], netErrorText(res, env)); return; }
+      next();
+    });
+  }
+  next();
 }
 
 // A query handed over by lib/_intents.js openPlace (a tapped address): fill
