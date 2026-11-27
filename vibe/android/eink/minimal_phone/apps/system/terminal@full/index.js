@@ -298,6 +298,8 @@ function fxAgentArguments(h) {
 function buildAgentCommand(h) {
     var provider = h.provider || 'claude';
     var action = h.action || 'resume';
+    // A plain command in a fresh tab (Settings > GitHub sign-in).
+    if (provider === 'shell') return h.command || '';
     var id = h.sessionId || '';
     var prompt = h.prompt || '';
     var cwd = h.cwd || '';
@@ -519,6 +521,7 @@ function readAgentHandoff(env) {
         h.action = h.action || 'resume';
         h.sessionId = h.sessionId || '';
         h.prompt = h.prompt || '';
+        h.command = typeof h.command === 'string' ? h.command : '';
         return h;
     } catch (e) {
         env.log('bad agent handoff json: ' + e);

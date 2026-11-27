@@ -1918,6 +1918,12 @@ a subset, and output formats differ in places.
 - Config files: the global config is `$HOME/Documents/.gitconfig`. That is a
   fork default; on the app it is the user-visible Documents folder. Repo
   config is `.git/config` as usual.
+- Identity: at launch the app adds `user.name = Berrry OS (<device>)` and
+  `user.email = device@berrry.app` to that global config when it has none
+  (`berrry_ensure_git_identity`, `engine/util.c`; Android does the same in
+  `$HOME/.gitconfig` when a terminal starts). Without it `git stash` and
+  `git commit` fail with "Unable to get signature". A name or email already
+  set is never changed.
 - Tests (`app/ios/NativeTests/Lg2CommandTests.m`):
   - A typed terminal workflow: init, add, commit with `-c` identity and then
     with `git config` identity, status, log, diff, diff HEAD, diff --cached,

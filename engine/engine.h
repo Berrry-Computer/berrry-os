@@ -812,6 +812,7 @@ char *xstrdup(const char *s);
 char *dirname_dup(const char *path);
 char *join_path(const char *a, const char *b);
 char *realpath_or_dup(const char *path);
+int berrry_ensure_git_identity(const char *config_path, const char *device_label);
 double clamp_double(double v, double lo, double hi);
 int clamp_int(int v, int lo, int hi);
 int round_double(double v);

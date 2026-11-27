@@ -2,6 +2,9 @@
 #import "Runtime.h"
 #import "NativeServices.h"
 #import "VirtualPaths.h"
+#import "CommandJob.h"
+// engine/util.c; engine.h is not for a UIKit file.
+int berrry_ensure_git_identity(const char *config_path, const char *device_label);
 #import "CommandJS.h"
 #import "CommandWasi.h"
 #import "CommandRipgrep.h"
@@ -614,6 +617,12 @@ static void main_watchdog_start(void) {
     self.window.rootViewController = [BerrryController new];
     [self.window makeKeyAndVisible];
     main_watchdog_start();
+    // git (lg2) refuses to stash or commit without an identity: a fresh
+    // install gets "Berrry OS (<device>)" <device@berrry.app> in the global
+    // config, which lg2 reads from $HOME/Documents/.gitconfig. iOS 16+ names
+    // every device by its model ("iPad"). Never replaces one already set.
+    NSString *gitconfig = [BerrryUserHome() stringByAppendingPathComponent:@"Documents/.gitconfig"];
+    berrry_ensure_git_identity(gitconfig.fileSystemRepresentation, UIDevice.currentDevice.name.UTF8String);
     return YES;
 }
 - (BOOL)application:(UIApplication *)application openURL:(NSURL *)url options:(NSDictionary *)options {

@@ -69,6 +69,14 @@ module.exports = {
       if (hit === 'open_jobs') { env.navigate('app.jobs@full()'); return true; }
       if (hit === 'open_einktune') { env.navigate('app.einktune@full()'); return true; }
       if (hit === 'open_limits') { env.navigate('app.limits@full()'); return true; }
+      if (hit === 'gh_login') {
+        // The terminal runs it in a fresh tab (provider 'shell' handoff).
+        env.fs.write('.agent-handoff.json', JSON.stringify({
+          provider: 'shell', action: 'new', command: GH_LOGIN, ts: Date.now()
+        }));
+        env.navigate('app.terminal@full()');
+        return true;
+      }
       if (hit === 'software_update') {
         var u = updaterState(env);
         if (u && u.pending && u.pending.url) {
@@ -174,6 +182,8 @@ function settingsTree(env) {
   blocks.push(linkBlock('Jobs', 'open_jobs'));
   // E-ink Tune flips Android system settings over JNI; nowhere else.
   if (hostSupports(env, 'androidJni')) blocks.push(linkBlock('E-ink tune', 'open_einktune'));
+  // gh ships in the Android bootstrap only (not iOS or the Kindle yet).
+  if (hostSupports(env, 'androidJni') && hostSupports(env, 'terminal')) blocks.push(linkBlock('GitHub sign-in', 'gh_login'));
 
   // About section: one caps label, no rules around it, then the facts.
   var batLvl = batteryLevel(env);  // null until JNI read lands -> shows N/A
@@ -247,6 +257,14 @@ function settingsTree(env) {
 // versionName/versionCode, the iOS bundle version, the Kindle runner's git
 // describe). Release builds carry the commit count as `code`; dev builds
 // (code 1 or none) show only their name.
+// GitHub sign-in: gh's device flow (a code to enter at github.com/login/device),
+// git over HTTPS through gh, then the GitHub name and email (the noreply
+// address when the email is private) replace the default Berrry OS identity.
+var GH_LOGIN = "gh auth login -h github.com -p https -w && gh auth setup-git" +
+  " && git config --global user.name \"$(gh api user --jq '.name // .login')\"" +
+  " && git config --global user.email \"$(gh api user --jq '.email // \"\\(.id)+\\(.login)@users.noreply.github.com\"')\"" +
+  " && echo \"Signed in: $(git config --global user.name) <$(git config --global user.email)>\"";
+
 var PLATFORM_NAMES = { android: 'Android', ios: 'iOS', kindle: 'Kindle' };
 function versionLine(env) {
   var sys = env.system || {};

@@ -11,6 +11,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <android/log.h>
+#include <sys/system_properties.h>
+#include "engine.h"
 
 #define TAG "VibeTerminal"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
@@ -71,6 +73,11 @@ void pty_android_exec_shell(const char* shell) {
     const char* home_buf = "/sdcard/berry-os";
     setenv("HOME", home_buf, 1);
 
+    /* gh keeps its token in plain hosts.yml (no keyring here): put it on
+       private ext4, not /sdcard. A login made before this stays where it is. */
+    if (access("/sdcard/berry-os/.config/gh/hosts.yml", F_OK) != 0)
+        setenv("GH_CONFIG_DIR", "/data/data/com.vibe.os/files/home/.config/gh", 0);
+
     char tmp_buf[256];
     snprintf(tmp_buf, sizeof(tmp_buf), "%s/tmp", prefix);
     setenv("TMPDIR", tmp_buf, 1);
@@ -84,6 +91,17 @@ void pty_android_exec_shell(const char* shell) {
     /* Try to chdir to home */
     if (chdir(home_buf) != 0) {
         chdir("/sdcard");
+    }
+
+    /* git refuses to stash or commit without an identity: a fresh device
+       gets "Berrry OS (<model>)" <device@berrry.app> in $HOME/.gitconfig
+       (git-ignored in the checkout HOME is), never over one already set. */
+    {
+        char model[PROP_VALUE_MAX] = "";
+        char gitconfig[512];
+        __system_property_get("ro.product.model", model);
+        snprintf(gitconfig, sizeof(gitconfig), "%s/.gitconfig", home_buf);
+        berrry_ensure_git_identity(gitconfig, model);
     }
 
     /* Restore shell wrappers for on-device agents. Keep these in native

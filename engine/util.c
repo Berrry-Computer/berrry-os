@@ -147,6 +147,54 @@ char *realpath_or_dup(const char *path) {
     return resolved ? resolved : xstrdup(path);
 }
 
+/* A default git identity for a device nobody has set one on: without it git
+ * (stash, commit, the agents' commits) refuses to sign. Appends whichever of
+ * user.name / user.email the global config at config_path lacks, as
+ * "Berrry OS (<device_label>)" <device@berrry.app>; a name or email already
+ * set, in any [user] section, is never changed. Returns 1 when it wrote, 0
+ * when nothing was missing, -1 when the file could not be written. */
+int berrry_ensure_git_identity(const char *config_path, const char *device_label) {
+    int has_name = 0, has_email = 0, in_user = 0, ends_nl = 1;
+    char line[1024];
+    FILE *f = fopen(config_path, "r");
+    if (f) {
+        while (fgets(line, sizeof line, f)) {
+            size_t n = strlen(line);
+            ends_nl = n > 0 && line[n - 1] == '\n';
+            char *p = line;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p == '[') {
+                p++;
+                while (*p == ' ') p++;
+                /* [user] only: [user "x"] is a subsection, user.x.name */
+                in_user = strncasecmp(p, "user", 4) == 0;
+                for (p += 4; in_user && *p == ' '; p++) {}
+                in_user = in_user && *p == ']';
+            } else if (in_user) {
+                size_t k = strcspn(p, " \t=\r\n");
+                if (k == 4 && strncasecmp(p, "name", 4) == 0) has_name = 1;
+                if (k == 5 && strncasecmp(p, "email", 5) == 0) has_email = 1;
+            }
+        }
+        fclose(f);
+    }
+    if (has_name && has_email) return 0;
+    char *dir = dirname_dup(config_path);
+    for (char *s = dir ? strchr(dir + 1, '/') : NULL; s; s = strchr(s + 1, '/')) {
+        *s = 0; mkdir(dir, 0700); *s = '/';
+    }
+    if (dir) { mkdir(dir, 0700); free(dir); }
+    f = fopen(config_path, "a");
+    if (!f) return -1;
+    fprintf(f, "%s[user]\n", ends_nl ? "" : "\n");
+    if (!has_name) {
+        if (device_label && *device_label) fprintf(f, "\tname = Berrry OS (%s)\n", device_label);
+        else fprintf(f, "\tname = Berrry OS\n");
+    }
+    if (!has_email) fprintf(f, "\temail = device@berrry.app\n");
+    return fclose(f) == 0 ? 1 : -1;
+}
+
 double clamp_double(double v, double lo, double hi) {
     if (v < lo) return lo;
     if (v > hi) return hi;

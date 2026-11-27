@@ -779,12 +779,30 @@
             return;
         }
     }
+    // The checkout's identity, before anything below commits (a stash does).
+    if ([env[@"BERRRY_WORKDIR_NAME"] length])
+        [self status:@[@"git", @"-C", repo, @"config", @"user.name", env[@"BERRRY_WORKDIR_NAME"]] cwd:repo home:home output:nil];
+    if ([env[@"BERRRY_WORKDIR_EMAIL"] length])
+        [self status:@[@"git", @"-C", repo, @"config", @"user.email", env[@"BERRRY_WORKDIR_EMAIL"]] cwd:repo home:home output:nil];
     // TEST_RUNNER_BERRRY_WORKDIR_PULL=1 also brings an existing checkout up
     // to date: a pull, and only when no tracked file has changes.
     // TEST_RUNNER_BERRRY_WORKDIR_DISCARD=1 instead throws local changes away
     // (fetch, then reset --hard to the branch's remote): for a checkout whose
     // edits were only copies of work since pushed. Untracked files stay.
-    if ([env[@"BERRRY_WORKDIR_DISCARD"] length]) {
+    // TEST_RUNNER_BERRRY_WORKDIR_STASH=1 keeps them: stash, pull, stash pop.
+    // A pop that conflicts leaves the stash in place (`git stash list`).
+    if ([env[@"BERRRY_WORKDIR_STASH"] length]) {
+        int status = [self status:@[@"git", @"stash", @"push"] cwd:repo home:home output:&output];
+        NSLog(@"workdir stash: %@", output);
+        XCTAssertEqual(status, 0, @"%@", output);
+        if (status) return;
+        status = [self status:@[@"git", @"pull"] cwd:repo home:home output:&output];
+        NSLog(@"workdir pull: %@", output);
+        XCTAssertEqual(status, 0, @"%@", output);
+        status = [self status:@[@"git", @"stash", @"pop"] cwd:repo home:home output:&output];
+        NSLog(@"workdir stash pop: %@", output);
+        XCTAssertEqual(status, 0, @"%@", output);
+    } else if ([env[@"BERRRY_WORKDIR_DISCARD"] length]) {
         NSString *head = [NSString stringWithContentsOfFile:[repo stringByAppendingPathComponent:@".git/HEAD"]
                                                    encoding:NSUTF8StringEncoding error:nil];
         NSString *branch = [[head stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
@@ -806,10 +824,6 @@
         NSLog(@"workdir pull: %@", output);
         XCTAssertEqual(status, 0, @"%@", output);
     }
-    if ([env[@"BERRRY_WORKDIR_NAME"] length])
-        [self status:@[@"git", @"-C", repo, @"config", @"user.name", env[@"BERRRY_WORKDIR_NAME"]] cwd:repo home:home output:nil];
-    if ([env[@"BERRRY_WORKDIR_EMAIL"] length])
-        [self status:@[@"git", @"-C", repo, @"config", @"user.email", env[@"BERRRY_WORKDIR_EMAIL"]] cwd:repo home:home output:nil];
     XCTAssertEqual(([self status:@[@"git", @"-C", repo, @"log", @"--oneline", @"-n", @"1"] cwd:repo home:home output:&output]), 0, @"%@", output);
     XCTAssertEqual(([self status:@[@"git", @"-C", repo, @"status", @"--short"] cwd:repo home:home output:&output]), 0, @"%@", output);
 }
