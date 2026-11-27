@@ -9,10 +9,12 @@
 // the event, sets cacheShared('calDirty') and pops back to the calendar.
 
 var calProvider = require('./calendar');
+var intents = require('./_intents.js');
 
 var DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 var MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
+var _links = [];   // urls behind this frame's link_N zones
 var _busy = false;
 var _err = null;
 
@@ -54,37 +56,88 @@ function plainText(s) {
        .replace(/<\s*\/\s*(p|div|li|h\d)\s*>/gi, '\n')
        .replace(/<\s*\/?\s*(ul|ol)[^>]*>/gi, '\n')
        .replace(/<\s*li[^>]*>/gi, '• ')
+       // <a href=u>label</a> -> "label (u)", so the target stays visible and
+       // tappable once the tags are gone.
+       .replace(/<\s*a\s[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\s*\/\s*a\s*>/gi,
+                function(m, href, label) {
+                  var t = label.replace(/<[^>]*>/g, '').trim();
+                  return (!t || t === href || href.indexOf(t) >= 0) ? href : t + ' (' + href + ')';
+                })
        .replace(/<[^>]*>/g, '')
        .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
        .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
   return s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+// [{s, e, url}] char ranges of the web links in `text`.
+var URL_RE = /(?:https?:\/\/|www\.)[^\s<>"']+/gi;
+function findUrls(text) {
+  var out = [], m;
+  URL_RE.lastIndex = 0;
+  while ((m = URL_RE.exec(text))) {
+    var u = m[0].replace(/[.,;:!?)\]}]+$/, '');
+    if (u.length < 5) continue;
+    out.push({ s: m.index, e: m.index + u.length,
+               url: /^www\./i.test(u) ? 'https://' + u : u });
+  }
+  return out;
+}
+
+function mapsUrl(place) {
+  return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(place);
+}
+
 function setRowFont(ctx, font, bold) {
   if (bold) ctx.setFont(font, 'bold'); else ctx.setFont(font);
 }
 
-// Flatten the event into drawable rows: {kind:'text'|'label'|'gap', text, font, bold}.
+// Flatten the event into drawable rows: {kind:'text'|'label'|'gap', text,
+// font, bold, links}. `links` ([{a, b, url}], char offsets in the row) marks
+// the tappable runs; a link wrapped over two rows gets a run on each.
 function buildRows(ctx, env, ev, w) {
   var rows = [];
-  function text(str, font, bold) {
+  function text(str, font, bold, links) {
     setRowFont(ctx, font, bold);
     var lines = wrapText(ctx, str, w);
-    for (var i = 0; i < lines.length; i++) rows.push({ kind: 'text', text: lines[i], font: font, bold: bold });
+    // wrapText keeps every row a verbatim slice of a paragraph, so walk the
+    // source with a cursor to place each row and clip the link ranges to it.
+    var cur = 0;
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i], at = str.indexOf(ln, cur);
+      if (at < 0) at = cur;
+      var row = { kind: 'text', text: ln, font: font, bold: bold };
+      if (links && ln) {
+        for (var k = 0; k < links.length; k++) {
+          var a = Math.max(links[k].s, at), b = Math.min(links[k].e, at + ln.length);
+          if (a < b) (row.links = row.links || []).push({ a: a - at, b: b - at, url: links[k].url });
+        }
+      }
+      rows.push(row);
+      cur = at + ln.length;
+    }
   }
-  function section(label, body) {
+  function section(label, body, links) {
     if (!body) return;
     rows.push({ kind: 'gap' });
     rows.push({ kind: 'label', text: label });
-    text(body, FONT.body, false);
+    text(body, FONT.body, false, links);
   }
   text(ev.title || '(no title)', FONT.title, true);
   rows.push({ kind: 'gap' });
   var wl = whenLines(env, ev);
   for (var i = 0; i < wl.length; i++) text(wl[i], FONT.body, false);
-  section('Location', String(ev.location || '').trim());
+  var linkable = intents.canOpenUrl(env);
+  // A location is a link itself (a meeting URL) or a place to look up on a map.
+  var loc = String(ev.location || '').trim();
+  var locLinks = null;
+  if (loc && linkable) {
+    locLinks = findUrls(loc);
+    if (!locLinks.length) locLinks = [{ s: 0, e: loc.length, url: mapsUrl(loc) }];
+  }
+  section('Location', loc, locLinks);
   section('Calendar', ev.calName || '');
-  section('Notes', plainText(ev.desc));
+  var notes = plainText(ev.desc);
+  section('Notes', notes, linkable ? findUrls(notes) : null);
   return rows;
 }
 
@@ -111,6 +164,21 @@ function paginate(ctx, rows, areaH) {
     used += h;
   }
   return pages;
+}
+
+// Underline each link run (RULE thick, e-ink safe) and make the run plus the
+// row's full height tappable.
+function drawLinks(ctx, env, r, x, y, h) {
+  var th = ctx.measureText('Mg').height;
+  for (var i = 0; i < r.links.length; i++) {
+    var l = r.links[i];
+    var x0 = x + ctx.measureText(r.text.slice(0, l.a)).width;
+    var lw = ctx.measureText(r.text.slice(l.a, l.b)).width;
+    ctx.fillRect(x0, y + th + 1, lw, RULE);
+    var id = 'link_' + _links.length;
+    _links.push(l.url);
+    env.hitZone(x0, y - Math.floor((h - th) / 2), lw, h, id);
+  }
 }
 
 function payload(env) { return env.cacheShared('calView') || {}; }
@@ -156,6 +224,12 @@ module.exports = {
       var st = env.state, ev = payload(env);
       if (backPressed(env)) return true;   // unclaimed: the runtime pops
       var hit = env.input.hit;
+      if (hit && hit.indexOf('link_') === 0) {
+        var url = _links[parseInt(hit.slice(5), 10)];
+        if (url && !intents.openUrl(env, url)) env.log('eventview: no handler for ' + url);
+        st.confirmDel = false;
+        return true;
+      }
       if (ev.writable && hit === 'ev_edit') { openEdit(env, ev); return claimed(); }
       if (ev.writable && hit === 'ev_delete') {
         if (st.confirmDel) { st.confirmDel = false; remove(env, ev); }
@@ -201,6 +275,7 @@ module.exports = {
     var page = Math.max(0, Math.min(st.page || 0, pages.length - 1));
     st.page = page;
 
+    _links = [];
     var cy = top, list = pages[page];
     for (var i = 0; i < list.length; i++) {
       var r = list[i], h = rowHeight(ctx, r);
@@ -209,6 +284,7 @@ module.exports = {
       else if (r.kind === 'text') {
         setRowFont(ctx, r.font, r.bold);
         ctx.fillText(r.text, PAD, cy);
+        if (r.links) drawLinks(ctx, env, r, PAD, cy, h);
       }
       cy += h;
     }
