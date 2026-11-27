@@ -17,8 +17,12 @@
 //                                       Browser, or the OS handler when
 //                                       Settings > Open links = Android (or
 //                                       there is no Berrry browser here)
-//   openPlace(env, query)      -> bool  same, for an address: Berrry's Map
-//                                       (search pre-filled) or a maps URL
+//   openPlace(env, query, pin) -> bool  same, for an address: Berrry's Map
+//                                       (search pre-filled) or a maps URL.
+//                                       pin {name, label, open:{spec, key,
+//                                       payload}} labels the dropped pin; a
+//                                       tap on it puts payload in
+//                                       cacheShared(key) and navigates to spec
 //   canDial(env)               -> bool
 //   dial(env, number)          -> bool  place a call (Android ACTION_CALL,
 //                                       iOS tel: URL)
@@ -80,13 +84,14 @@ function openLink(env, url) {
   return openUrl(env, url);
 }
 
-function openPlace(env, query) {
+function openPlace(env, query, pin) {
   if (!query) return false;
   // The map needs network for tiles + Nominatim; that is the Berrry path.
   if (linkHandler(env) === 'berrry' && (typeof hostSupports !== 'function' || hostSupports(env, 'network'))) {
     // Push the map, then its search screen with the query pre-run; a picked
     // result comes back to the map through the 'mapGoto' result token.
     env.cacheShared('_mapsearchQuery', query);
+    env.cacheShared('_mapPlacePin', pin || { name: query });
     env.navigate('app.map@full()');
     navigateForResult(env, 'app.mapsearch@full', null, 'mapGoto');
     return true;

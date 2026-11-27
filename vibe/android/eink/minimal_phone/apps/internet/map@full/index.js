@@ -103,6 +103,13 @@ var _gpsFetching = false;
 //   fallback     -> flat map-pins.json, then latefood.json
 // Shape: { items: [{name, lat, lon, star, src, verified}] }.
 var _pins = null;
+// A place handed over with details (lib/_intents.js openPlace: an event's
+// address): one starred pin, kept until the next one replaces it.
+var _placePin = null;
+function allPins() {
+  var list = _pins || [];
+  return _placePin ? list.concat([_placePin]) : list;
+}
 
 // Local date key (YYYY-MM-DD) from the device clock; keys the day's query folder.
 function pinsDateKey(env) {
@@ -393,6 +400,15 @@ function handleMapInput(env, ev) {
   // A tap on any pin marker or its label (registered as 'pin#<name>') opens a
   // real venue-detail modal on the nav stack (app.venue_detail via modal_host),
   // matching how the schedule/terminal show modals.
+  if (inp.hit && inp.hit.indexOf('pin#') === 0 && _placePin && inp.hit.slice(4) === _placePin.name) {
+    // The place pin opens what handed it over (the event's details).
+    var op = _placePin.open;
+    if (op && op.spec) {
+      if (op.key) env.cacheShared(op.key, op.payload);
+      env.navigate(op.spec);
+    } else openVenueModal(env, _placePin);
+    return true;
+  }
   if (inp.hit && inp.hit.indexOf('pin#') === 0 && _pins) {
     var tapName = inp.hit.slice(4);
     for (var tp = 0; tp < _pins.length; tp++) {
@@ -562,7 +578,7 @@ module.exports = {
     // still down.
     if (typeof env.layer === 'function') {
       env.layer('mapview', { x: 0, y: L.mapTop, w: W, h: L.mapH },
-                [s.zoom, s.cx, s.cy, W, L.mapTop, L.mapH, _pinsKey, _areaRev,
+                [s.zoom, s.cx, s.cy, W, L.mapTop, L.mapH, _pinsKey, _placePin, _areaRev,
                  _gps.valid ? [_gps.lat, _gps.lon] : 0, s.bookmarks.length], paintArea);
     } else {
       paintArea();
@@ -597,14 +613,22 @@ function mapFrameStart(env) {
   // A search screen (app.mapsearch) we pushed may have returned a place to
   // recenter on. Search/results are now their own nav-stack widgets, not an
   // in-widget mode, so there's no modal-Back handshake to maintain here.
+  // Pins first: framing a newly seen pins file must not undo the goto.
+  ensurePins(env, false);
   var goto_ = takeResult(env, 'mapGoto');
   if (goto_ && typeof goto_.lat === 'number' && typeof goto_.lon === 'number') {
     s.lat = goto_.lat; s.lon = goto_.lon;
+    var place = env.cacheShared && env.cacheShared('_mapPlacePin');
+    if (place) {
+      env.cacheShared('_mapPlacePin', null);
+      _placePin = { name: String(place.name || goto_.label || ''), label: String(place.label || ''),
+                    lat: goto_.lat, lon: goto_.lon, star: true, open: place.open || null };
+      s.zoom = Math.max(s.zoom, 16);
+      s._gpsLocked = true;
+    }
     s.cx = lon2x(s.lon, s.zoom);
     s.cy = lat2y(s.lat, s.zoom);
   }
-
-  ensurePins(env, false);
   // Inside app.modal_host: drop its header too, the floating Back covers it.
   if (isEmbedded(env) && env.cacheShared) {
     var mh = env.cacheShared('_modalHdr');
@@ -647,7 +671,7 @@ function mapTree(env) {
   // or another tile became ready, and draws only what is ready now.
   if (!(_gest || _holdUntil) || !_tilesDeps) {
     _lastMissing = drawTiles(null, env, s, texW, texH, 0, 0, null);
-    _tilesDeps = [s.zoom, s.cx, s.cy, texW, texH, L.mapTop, texLabelBottom, _pinsKey,
+    _tilesDeps = [s.zoom, s.cx, s.cy, texW, texH, L.mapTop, texLabelBottom, _pinsKey, _placePin,
                   _frameTiles.ready, _lastMissing, _gps.valid ? [_gps.lat, _gps.lon] : 0,
                   s.bookmarks.length];
   }
@@ -880,8 +904,9 @@ function drawPinMarker(ctx, x, y) {
 // label lands on a neighbouring pin, then labels (starred pins first).
 function layoutPins(ctx, s, w, h, top, labelBottom) {
   var out = { placed: [], boxes: [] };
-  if (!_pins || !_pins.length) return out;
-  var ordered = _pins.slice().sort(function(a, b) {
+  var all = allPins();
+  if (!all.length) return out;
+  var ordered = all.slice().sort(function(a, b) {
     return (b.star ? 1 : 0) - (a.star ? 1 : 0);
   });
   for (var i = 0; i < ordered.length; i++) {

@@ -223,7 +223,13 @@ module.exports = {
       var hit = env.input.hit;
       if (hit && hit.indexOf('link_') === 0) {
         var l = _links[parseInt(hit.slice(5), 10)];
-        var ok = l && (l.place ? intents.openPlace(env, l.url) : intents.openLink(env, l.url));
+        var ok = l && (l.place
+          ? intents.openPlace(env, l.url, {
+              name: ev.title || l.url,
+              label: whenLines(env, ev).join(' '),
+              open: { spec: 'app.eventview@full()', key: 'calView', payload: ev }
+            })
+          : intents.openLink(env, l.url));
         if (l && !ok) env.log('eventview: no handler for ' + l.url);
         st.confirmDel = false;
         return true;
