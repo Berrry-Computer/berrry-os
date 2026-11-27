@@ -194,8 +194,8 @@ module.exports = {
     // the checkbox size and the delete column keeps its own >= 72px lane so the
     // two never share a tap.
     // Round 4: 56dp rows (the 56 is a natural size: never stretched).
-    var rowH = compact ? uiTouchSize(env, 60, { min: 56, max: 84 })
-                       : Math.max(uiPx(env, 56), uiMinTouchPx(env));
+    var rowH = compact ? uiTouchSize(env, 72, { min: 64, max: 96 })
+                       : Math.max(uiPx(env, 88), uiMinTouchPx(env) + GAP * 2);
     var availH = H - ly.y - (compact ? PAD : PAD * 2);
     var maxRows = Math.max(1, Math.floor(availH / rowH));
     var listCount = Math.min(items.length, maxRows);
@@ -218,6 +218,8 @@ module.exports = {
       var it = items[vi + scroll];
       var iy = ly.y + vi * rowH;
       var midY = iy + Math.floor(rowH / 2);
+
+      drawPaperCard(ctx, it, iy, W, rowH);
 
       // Checkbox
       var checkX = PAD;
@@ -257,6 +259,27 @@ module.exports = {
 
   destroy(env) { env.cancelTimers(); }
 };
+
+// A row as a cream paper card with a drop shadow; a few faint, fixed flecks
+// (seeded by the item id) suggest paper without obscuring the text.
+function drawPaperCard(ctx, it, iy, W, rowH) {
+  var cardX = PAD / 2;
+  var cardY = iy + GAP / 2;
+  var cardW = W - PAD;
+  var cardH = rowH - GAP;
+  ctx.setColor('#d9d4bb');
+  ctx.fillRect(cardX + 3, cardY + 3, cardW, cardH);
+  ctx.setColor('#fff9d9');
+  ctx.fillRect(cardX, cardY, cardW, cardH);
+  ctx.setColor('#eee7c5');
+  for (var f = 0; f < 18; f++) {
+    var fx = cardX + 4 + ((f * 97 + it.id * 37) % Math.max(1, cardW - 8));
+    var fy = cardY + 4 + ((f * 41 + it.id * 13) % Math.max(1, cardH - 8));
+    ctx.fillRect(fx, fy, 2, 1);
+  }
+  ctx.setColor('#000000');
+  ctx.strokeRect(cardX, cardY, cardW, cardH);
+}
 
 function todoFieldFocused(env) {
   return fieldFocusOpt(env) === true || env.state.focus === 'todo_input';
@@ -327,8 +350,7 @@ function todoTree(env) {
   // Full-screen rows are a touch target, not a text line: the row height sets
   // the checkbox size and the delete column keeps its own >= 72px lane so the
   // two never share a tap.
-  // Round 4: 56dp rows (the 56 is a natural size: never stretched).
-  var rowH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
+  var rowH = Math.max(uiPx(env, 88), uiMinTouchPx(env) + GAP * 2);
   var availH = H - y - PAD * 2;
   var maxRows = Math.max(1, Math.floor(availH / rowH));
   var listCount = Math.min(items.length, maxRows);
@@ -347,6 +369,7 @@ function todoTree(env) {
       var it = items[vi + scroll];
       var iy = listY + vi * rowH;
       var midY = iy + Math.floor(rowH / 2);
+      drawPaperCard(ctx, it, iy, W, rowH);
 
       // Checkbox
       var checkX = PAD;
