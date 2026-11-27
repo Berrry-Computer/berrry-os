@@ -13,7 +13,7 @@
 // canvas being drawn (default the screen): a texture wider than the screen
 // must pass its own, or everything past env.w is culled.
 
-var BG = '#FFFFFF', WATER = '#B8B8B8', PARK = '#E4E4E4', BLOCK = '#D0D0D0', INK = '#000000';
+var BG = '#FFFFFF', WATER = '#B8B8B8', PARK = '#E4E4E4', BLOCK = '#D0D0D0', EDGE = '#808080', INK = '#000000';
 
 // px at zoom 17; other zooms scale by ZOOM_SCALE.
 var ROAD_W = { motorway: 12, trunk: 10, primary: 10, secondary: 8, tertiary: 7, minor: 6,
@@ -289,7 +289,14 @@ function draw(ctx, env, tiles, o) {
     var c = prop(l, 'class', f);
     if (c === 'grass' || c === 'wood') fillArea(ctx, env, t, l, f, e, PARK);
   });
-  if (z >= 16) forFeatures(tiles, 'building', function (t, l, f, e) { fillArea(ctx, env, t, l, f, e, BLOCK); });
+  if (z >= 16) {
+    forFeatures(tiles, 'building', function (t, l, f, e) { fillArea(ctx, env, t, l, f, e, BLOCK); });
+    // Outlines, or touching buildings melt into one gray block (the fill
+    // alone barely survives the panel's dithering). Mid gray at z16 where a
+    // block holds dozens of them, ink from z17 where each house reads alone.
+    setColor(ctx, z >= 17 ? INK : EDGE);
+    forFeatures(tiles, 'building', function (t, l, f, e) { strokeRings(ctx, env, t, l, f, e, 1, true); });
+  }
   // Edges that cross the pixel grid get AA (16 gray levels on the panel).
   aa(true);
   forFeatures(tiles, 'water', function (t, l, f, e) {
