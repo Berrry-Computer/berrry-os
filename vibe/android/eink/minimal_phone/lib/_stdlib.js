@@ -1552,19 +1552,18 @@ function drawIcon(ctx, name, x, y, w, h) {
   function _mirX(p, ax) { return [2 * ax - p[0], p[1], 2 * ax - p[2], p[3], 2 * ax - p[4], p[5], 2 * ax - p[6], p[7]]; }
 
   if (name === 'back' || name === 'chevron_left' || name === 'chevron_right') {
-    // Chevron: build the canonical LEFT arm once, then mirror — across cy for
-    // the two halves, and across cx for the right-pointing variant — so left
-    // and right are pixel-identical (recomputing the right arm from opposite-
-    // sign directions rounded it 2px thinner).
+    // Chevron: ONE mitered outline, not two arm quads + a round cap. The
+    // quads overlapped at the apex and the cap stuck out past them, leaving
+    // a lopsided blob on the point. The apex sits on a pixel-row centre
+    // (cy + 0.5) so the centre-sampled fill is exactly symmetric top/bottom.
     var vy = Math.floor(r * 0.8), hx = Math.floor(r * 0.45);
-    var q = _seg(cx + hx, cy - vy, cx - hx, cy);
-    if (name === 'chevron_right') {
-      ctx.fillPolygon(_mirX(q, cx)); ctx.fillPolygon(_mirX(_mirY(q, cy), cx));
-      ctx.fillCircle(cx + hx, cy, ihw);
-    } else {
-      ctx.fillPolygon(q); ctx.fillPolygon(_mirY(q, cy));
-      ctx.fillCircle(cx - hx, cy, ihw);
-    }
+    var ay = cy + 0.5, L = Math.sqrt(4 * hx * hx + vy * vy) || 1;
+    var nx = vy / L * ihw, ny = 2 * hx / L * ihw;   // arm normal * half width
+    var m = ihw * L / vy;                            // miter: apex x offset
+    var d = name === 'chevron_right' ? -1 : 1;       // +1 points left
+    var tx = cx + d * hx, px = cx - d * hx;
+    ctx.fillPolygon([tx - d * nx, ay - vy - ny, px - d * m, ay, tx - d * nx, ay + vy + ny,
+                     tx + d * nx, ay + vy - ny, px + d * m, ay, tx + d * nx, ay - vy + ny]);
   } else if (name === 'close' || name === 'delete') {
     // X cross
     var d = Math.floor(r * 0.5);
