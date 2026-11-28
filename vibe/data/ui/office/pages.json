@@ -1,0 +1,99 @@
+{
+  "pages": [
+    {
+      "type": "slide",
+      "title": "Office",
+      "heading": "Office, AI first",
+      "body": "Docs, sheets and decks where the first move is saying what you want. Typing by hand still works; the AI is the default way in, not a sidebar.",
+      "bullets": [
+        "One ask bar at the bottom of every screen.",
+        "The AI never writes on its own: every change is a proposal you Accept.",
+        "Plain files: Markdown, CSV, and decks are pager pages.json."
+      ],
+      "footer": "Swipe for screens, then how it works"
+    },
+    { "title": "1 Home", "spec": "app.offhome@full()" },
+    { "title": "2 Doc: a proposal", "spec": "app.offdoc@full()" },
+    { "title": "3 Sheet: ask-formula", "spec": "app.offsheet@full()" },
+    { "title": "4 Deck", "spec": "app.offdeck@full()" },
+    { "title": "5 Ask sheet", "spec": "app.offask@full()" },
+    {
+      "type": "slide",
+      "title": "Proposals",
+      "heading": "The one rule: proposals",
+      "body": "The model returns edit ops, not a new file. The editor shows them in place and only Accept writes.",
+      "bullets": [
+        "Doc: replace a range, insert after a block. Struck = removed, gray band = added.",
+        "Sheet: set cells, or write an ask-formula and fill its column.",
+        "Deck: insert, edit or move a page.",
+        "Accept one, Skip one, or Accept all. Each Accept is one undo step.",
+        "The star mark means AI: on proposals, on the ask bar, on drafted slides."
+      ]
+    },
+    {
+      "title": "Ask to file",
+      "type": "mermaid",
+      "mermaid": "flowchart TD\n  A[\"Ask bar / Ask key\"] --> C[\"Context: scope chips\"]\n  C --> M[\"lib/_ai.js ask()\"]\n  M --> P[\"Plan + ops JSON\"]\n  P --> V[\"Preview in place\"]\n  V -->|Accept| F[\"Write file + undo\"]\n  V -->|Skip| P\n",
+      "text": "Runs as a job: leave the screen and the answer still lands."
+    },
+    {
+      "type": "slide",
+      "title": "Engine",
+      "heading": "lib/_ai.js",
+      "bullets": [
+        "ask(env, {prompt, context, schema}, cb): one call for all three apps.",
+        "Backend 1: Claude API over env.http, key in data/ai.conf. Fast, no PTY.",
+        "Backend 2: headless claude -p, the CLI already on the phone (_agents.js).",
+        "Each request is a lib/_jobs.js 'agent' job: shows in app.jobs, survives Back.",
+        "No network (Kindle, offline): no ask bar; the editors still work by hand."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Files",
+      "heading": "Files on disk",
+      "bullets": [
+        "Doc: vibe/data/office/<name>.md. Headings and lists, nothing fancier.",
+        "Sheet: <name>.csv for values, <name>.sheet.json for formulas + ask cache.",
+        "ask() cells cache by hash(prompt, inputs): recalc is free and works offline.",
+        "Deck: <name>/pages.json. Present = app.pager(path=office/<name>/pages.json).",
+        "So this deck is the format: what you swipe now is what Office writes."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "E-ink",
+      "heading": "E-ink rules",
+      "bullets": [
+        "No token streaming: one 'working' frame, then one repaint when the plan lands.",
+        "Accept repaints only the changed block (layer damage), not the page.",
+        "Docs page, never scroll; long sheets page by 8 rows.",
+        "Gray is only the proposed background; all text stays black.",
+        "Keys: Ask opens the sheet; Enter = Accept, Esc = Skip while a proposal is up."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Build order",
+      "heading": "Build order",
+      "bullets": [
+        "1. lib/_ai.js + the ops format + preview/accept (shared).",
+        "2. app.doc: Markdown editor with proposals.",
+        "3. app.sheet: grid, plain formulas, then ask().",
+        "4. app.deck: edit pages.json, Present via app.pager.",
+        "5. app.office home: recent files, ask-to-create, cross-file scope."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Open questions",
+      "heading": "Open questions",
+      "bullets": [
+        "API key in data/ai.conf, or always go through claude -p?",
+        "One app.office with three modes, or three apps on home?",
+        "Sheet size cap on e-ink (a few hundred rows?).",
+        "Export: .docx / .xlsx / PDF now, or later?"
+      ]
+    }
+  ]
+}
