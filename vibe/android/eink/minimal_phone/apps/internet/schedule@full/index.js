@@ -51,6 +51,12 @@ function soleSubdir(env, dir) {
 }
 
 // Sibling file in the same query folder (map.json next to schedule.json).
+// The plan's sibling map.json on app.map (the header's Map action).
+function openMap(env) {
+  var mapPath = (env.params && env.params.mapPath) || siblingPath(planFile(env), 'map.json');
+  env.navigate('app.map@full()', { path: mapPath });
+}
+
 function siblingPath(file, name) {
   var i = file.lastIndexOf('/');
   return i < 0 ? name : file.substring(0, i + 1) + name;
@@ -509,11 +515,7 @@ module.exports = {
         return true;
       }
 
-      if (hit === 'open_map') {
-        var mapPath = (env.params && env.params.mapPath) || siblingPath(planFile(env), 'map.json');
-        env.navigate('app.map@full()', { path: mapPath });
-        return true;
-      }
+      if (hit === 'open_map') { openMap(env); return true; }
 
       var before = clampPage(env), page = before;
       var key = input.key;
@@ -575,8 +577,17 @@ function scheduleTree(env) {
   }
   // Embedded: the host owns the header bar (modal_host draws Back + title).
   // Hand it our real title/subtitle; the timeline starts at top.
-  if (embedded && env.cacheShared) env.cacheShared('_modalHdr', { title: title, subtitle: subtitle || undefined });
-  var hopts = subtitle ? { subtitle: subtitle } : null;
+  // Map lives in the header (ours, or modal_host's action), not a bottom button.
+  var hasMap = !!(plan && plan.tracks && plan.tracks.length && !plan.hideMapButton);
+  if (embedded && env.cacheShared) {
+    env.cacheShared('_modalHdr', { title: title, subtitle: subtitle || undefined, action: hasMap ? 'Map' : undefined });
+    if (hasMap && env.cacheShared('_modalActionFired')) {
+      env.cacheShared('_modalActionFired', null);
+      openMap(env);
+    }
+  }
+  var mapAction = hasMap ? { label: 'Map', id: 'open_map', filled: true } : null;
+  var hopts = subtitle || mapAction ? { subtitle: subtitle || undefined, action: mapAction } : null;
   var y = embedded ? PAD : uiHeaderHeight(env, hopts);
   var kids = [];
 
@@ -619,15 +630,13 @@ function scheduleTree(env) {
   var hdrY = y;
   var hdrH = plan.packed ? 0 : uiMeasureText(env, 'Mg', FONT.small, 'bold').height + GAP;
 
-  // Footer: standard bottom page indicator + optional Open map button above it.
+  // Footer: standard bottom page indicator (Map is a header action).
   var fpad = uiFooterBottomPad(env);
   var pagerH = pageCount > 1 ? uiCompactPagerHeight(env) : 0;
   // Embedded too (the modal is how the terminal opens it); only a short inline
   // embed has no room for it.
-  var mapH = (plan.hideMapButton || (embedded && H < 500)) ? 0 : uiPx(env, 48);
   var pagerTop = H - fpad - pagerH;
-  var mapY = mapH ? (pagerH ? pagerTop - GAP - mapH : H - fpad - mapH) : 0;
-  var bandBottom = mapH ? mapY : pagerTop;
+  var bandBottom = pagerTop;
   var g = {
     perPage: perPage, areaX: areaX, areaW: areaW, gutterW: gutterW, trackGap: trackGap,
     planStart: plan.start != null ? plan.start : 19, planEnd: plan.end != null ? plan.end : 28,
@@ -647,17 +656,17 @@ function scheduleTree(env) {
   if (multiDay) {
     var pageSub = fmtDay(cur.pageDate) + (subtitle ? ' - ' + subtitle : '');
     if (embedded) {
-      if (env.cacheShared) env.cacheShared('_modalHdr', { title: title, subtitle: pageSub });
+      if (env.cacheShared) env.cacheShared('_modalHdr', { title: title, subtitle: pageSub, action: hasMap ? 'Map' : undefined });
     } else {
-      kids.push(ui.header(env, title, { subtitle: pageSub }));
+      kids.push(ui.header(env, title, { subtitle: pageSub, action: mapAction }));
     }
   } else if (!embedded) {
     kids.push(ui.header(env, title, hopts));
   } else if (env.cacheShared) {
     // In app.modal_host: the host draws the header, so hand it our title.
     var mh = env.cacheShared('_modalHdr');
-    if (!mh || mh.title !== title || mh.subtitle !== (subtitle || undefined))
-      env.cacheShared('_modalHdr', { title: title, subtitle: subtitle || undefined });
+    if (!mh || mh.title !== title || mh.subtitle !== (subtitle || undefined) || mh.action !== (hasMap ? 'Map' : undefined))
+      env.cacheShared('_modalHdr', { title: title, subtitle: subtitle || undefined, action: hasMap ? 'Map' : undefined });
   }
 
   // A page canvas spans the screen (untranslated: whole-pixel edges as the
@@ -682,19 +691,6 @@ function scheduleTree(env) {
     });
   }));
 
-  if (mapH) {
-    var bw = Math.max(uiPx(env, 160), Math.ceil(uiMeasureText(env, 'Open map', FONT.body, 'bold').width) + GAP * 4);
-    var bx2 = Math.floor((W - bw) / 2);
-    kids.push(ui.canvas({
-      key: 'map', x: 0, y: 0, w: W, h: Math.ceil(mapY + mapH), origin: 'widget', zones: true,
-      deps: [W, mapY, mapH, bw, pressed], transition: _UI_CUT,
-      draw: function (ctx) {
-        ctx.setColor('#000000');
-        ctx.setFont(FONT.body, 'bold');
-        drawButton(ctx, env, 'Open map', bx2, mapY, bw, mapH, 'open_map', { filled: true, size: FONT.body });
-      }
-    }).enter({ opacity: 1, scale: 1 }));
-  }
   if (pagerH && pageCount <= 6) {
     kids.push(ui.canvas({
       key: 'dots', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
