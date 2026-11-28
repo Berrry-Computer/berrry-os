@@ -4,7 +4,7 @@
       "type": "slide",
       "title": "Directions",
       "heading": "Directions in app.map",
-      "body": "Today Directions only centres the map on the venue. Goal: a real route (walk, bike or car) on our own e-ink map, with two modes.",
+      "body": "Built: a real route (walk, bike or car) on our own e-ink map, in two modes. Try it: an event's Directions, or tap a map pin > Directions.",
       "bullets": [
         "Overview: the whole route, pick a mode, read the steps, Start.",
         "Navigate: turn by turn. GPS moves you along, or step by hand.",
@@ -57,15 +57,13 @@
     {
       "type": "slide",
       "title": "Data source",
-      "heading": "Data source: OSRM",
-      "body": "routing.openstreetmap.de (run by FOSSGIS): free, no key, foot / bike / car. Fair use, so send a User-Agent and keep requests low. Checked from the phone.",
+      "heading": "Data source: Valhalla",
+      "body": "valhalla1.openstreetmap.de (run by FOSSGIS): free, no key, pedestrian / bicycle / auto. Fair use: we send a User-Agent and fetch only on a tap or a reroute.",
       "bullets": [
-        "Valhalla (valhalla1.openstreetmap.de) gives ready-made text but is just as noisy.",
-        "Union Sq -> The Chapel, raw steps:",
-        "  Walk: OSRM 21, Valhalla 21",
-        "  Bike: OSRM 17, Valhalla 14",
-        "  Car:  OSRM 13, Valhalla 11",
-        "Both need the same clean-up, so one source: OSRM."
+        "OSRM (routing.openstreetmap.de) was first. Same step counts, but for walking it leaves sidewalk legs unnamed: 'turn left', 1.7 km.",
+        "Valhalla names them (Market Street), and each maneuver points into the route line (begin_shape_index).",
+        "Union Sq -> The Chapel, raw maneuvers -> merged steps:",
+        "  Walk 21 -> 5   Bike 14 -> 8   Car 11 -> 10"
       ]
     },
     {
@@ -73,12 +71,11 @@
       "title": "lib/_route.js",
       "heading": "lib/_route.js",
       "bullets": [
-        "route(env, from, to, mode, cb): env.http to OSRM; 'foot', 'bike', 'car'.",
-        "steps=true, overview=full, polyline6; decoded to a Float64Array of lon/lat.",
-        "merge(steps): the one rule; 21 raw walk steps -> ~8.",
-        "snap(route, lat, lon): nearest segment -> step, metres to the turn, metres off.",
-        "summary(env, from, to, mode, cb): steps=false for the chip times.",
-        "Pure JS, no env.jni; node-testable against a saved OSRM reply."
+        "route(env, from, to, mode, cb): memory, then data/routes/ disk, then Valhalla.",
+        "summary(): directions_type none, for the mode chip times.",
+        "merge(): unnamed legs < 150 m and same-street carry-ons fold into the step before.",
+        "snap(route, lat, lon): nearest segment, metres along, metres off. nextStep(): the turn ahead.",
+        "Pure JS. scripts/test-route.js: 87 checks on saved replies."
       ]
     },
     {
@@ -86,12 +83,11 @@
       "title": "Simpler, same features",
       "heading": "Simpler, nothing cut",
       "bullets": [
-        "Live = Stepped + a GPS fix that sets the step. One screen, one code path.",
+        "Live = Stepped + a fix that sets the step. One screen.",
         "Reroute = the same route() call from the fix.",
-        "Disk cache = the env.cache JSON also written to data/routes/.",
-        "Mode times: two extra fetches with steps=false and overview=false (tiny replies).",
-        "One merge rule: fold a step under 30 m, unnamed, walkway or crosswalk into the next.",
-        "Text = template from type + modifier + name, e.g. 'Turn right onto Market St'."
+        "Disk cache = the trip JSON, slimmed, in data/routes/.",
+        "Mode times = directions_type none (tiny replies).",
+        "Text = turn type + street, e.g. 'Turn right onto Market St'."
       ]
     },
     {
@@ -142,17 +138,16 @@
     {
       "type": "slide",
       "title": "Build order",
-      "heading": "Build order (all v1)",
+      "heading": "Status",
       "bullets": [
-        "1. lib/_route.js + node test on the saved OSRM replies.",
-        "2. Route line + Overview plates in app.map; chip times.",
-        "3. Steps sheet.",
-        "4. Navigate stepped (< >, banner, Then).",
-        "5. Live: location watch -> snap -> step; Recenter.",
-        "6. Off route 40 m twice -> reroute; Arrived.",
-        "7. data/routes cache; entry points: event, venue, long-press."
+        "Done: lib/_route.js + node test.",
+        "Done: route line, Overview, chip times, swap, Steps sheet.",
+        "Done: Navigate stepped and live; reroute; Arrived.",
+        "Done: data/routes cache; event + venue detail entry points.",
+        "Testbed: --fakes location drives Live offscreen.",
+        "Next: a map long-press as an entry; a real walk on the phone."
       ],
-      "footer": "Mockups: dev/dirsheet, dirover, dirsplit, dirnav, dirflow, dirstate"
+      "footer": "Mockups: dev/dir*; real: apps/internet/map@full/_directions.js"
     }
   ]
 }
