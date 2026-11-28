@@ -1,6 +1,7 @@
-// Shared drawing for the AI office suite design previews (dev.offhome,
-// dev.offdoc, dev.offsheet, dev.offdeck, dev.offask). Black on white; gray
-// only marks "AI is proposing this" (a background, never the text itself).
+// Shared drawing for the agent-driven office design previews (dev.offhome,
+// dev.offdoc, dev.offsheet, dev.offdeck, dev.offterm, dev.offsel). No AI in
+// the apps: an agent edits the files, the apps show what changed. Black on
+// white; gray only marks "changed since you looked" (a background, never text).
 
 var K = 64;           // key height
 var PROPOSED = '#E4E4E4';
@@ -55,33 +56,26 @@ function key(ctx, label, x, y, w, h, filled) {
   ctx.setColor('#000000');
 }
 
-// The ask bar: one line at the bottom of every screen. Returns its top y.
-function askBar(ctx, env, text, typed) {
-  var W = env.w, y = env.h - K - GAP;
-  rule(ctx, 0, y - GAP, W);
-  ctx.setColor('#FFFFFF'); ctx.fillRect(0, y - GAP + RULE, W, env.h - y + GAP);
-  ctx.setColor('#000000'); ctx.setLineWidth(RULE);
-  ctx.beginPath(); ctx.roundRect(PAD, y, W - PAD * 2, K - GAP, 24); ctx.stroke();
-  ctx.setLineWidth(1);
-  aiText(ctx, text, PAD + 18, y + (K - GAP - FONT.body) / 2, FONT.body, W - PAD * 2 - 36, typed);
-  return y - GAP;
+// The agent strip: who changed this file from outside, and when, with the
+// two answers a person gives (Undo / Seen). Bottom of the screen; returns its
+// top y. Without keys it is a live status line ("Claude is writing ...").
+function agentBar(ctx, env, title, sub, keys) {
+  var W = env.w, h = keys ? 120 : 76, y = env.h - h;
+  ctx.setColor('#000000'); ctx.fillRect(0, y, W, 4);
+  ctx.setColor('#FFFFFF'); ctx.fillRect(0, y + 4, W, h - 4);
+  aiText(ctx, title, PAD, y + 16, FONT.body, W - PAD * 2, true);
+  ctx.setFont(FONT.small); ctx.fillText(sub, PAD, y + 44, W - PAD * 2);
+  if (keys) {
+    var kw = 150;
+    key(ctx, keys[0], W - PAD - kw * 2 - GAP, y + h - 12 - 48, kw, 48);
+    key(ctx, keys[1], W - PAD - kw, y + h - 12 - 48, kw, 48, true);
+  }
+  return y;
 }
 
-// A proposal plate: what the AI wants to change + Reject / Accept.
-function proposal(ctx, env, y, title, sub, no, yes) {
-  var W = env.w, h = 120;
-  ctx.setColor('#000000');
-  ctx.fillRect(PAD, y, W - PAD * 2, h);
-  ctx.setColor('#FFFFFF');
-  ctx.fillRect(PAD + RULE * 2, y + RULE * 2, W - PAD * 2 - RULE * 4, h - RULE * 4);
-  ctx.setColor('#000000');
-  aiText(ctx, title, PAD + 16, y + 12, FONT.body, W - PAD * 2 - 32, true);
-  ctx.setFont(FONT.small);
-  ctx.fillText(sub, PAD + 16, y + 38, W - PAD * 2 - 32);
-  var kw = 150;
-  key(ctx, no, W - PAD - 16 - kw * 2 - GAP, y + h - 16 - 48, kw, 48);
-  key(ctx, yes, W - PAD - 16 - kw, y + h - 16 - 48, kw, 48, true);
-  return y + h;
+// Change bar in the left margin: this block changed since you last looked.
+function changeBar(ctx, y, h) {
+  ctx.setColor('#000000'); ctx.fillRect(6, y, 5, h);
 }
 
 // Word-wrap `text` into width w; returns the y after the last line.
@@ -122,4 +116,4 @@ function chip(ctx, label, x, y, on) {
 }
 
 module.exports = { K: K, mark: mark, aiText: aiText, PROPOSED: PROPOSED, rule: rule, header: header, key: key,
-                   askBar: askBar, proposal: proposal, para: para, chip: chip };
+                   agentBar: agentBar, changeBar: changeBar, para: para, chip: chip };

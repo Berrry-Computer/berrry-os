@@ -3,73 +3,75 @@
     {
       "type": "slide",
       "title": "Office",
-      "heading": "Office, AI first",
-      "body": "Docs, sheets and decks where the first move is saying what you want. Typing by hand still works; the AI is the default way in, not a sidebar.",
+      "heading": "Office, agent first",
+      "body": "No AI inside the apps. Claude, Codex or anything else that can edit files drives Office from the terminal; the apps are good editors and honest viewers.",
       "bullets": [
-        "One ask bar at the bottom of every screen.",
-        "The AI never writes on its own: every change is a proposal you Accept.",
-        "Plain files: Markdown, CSV, and decks are pager pages.json."
+        "Plain files: .md docs, .csv sheets, decks are pager pages.json.",
+        "vibe-data office: see and steer the app (what's open, selection, go to, present).",
+        "Apps reload on change and show what the agent changed, with Undo."
       ],
-      "footer": "Swipe for screens, then how it works"
+      "footer": "Swipe for screens, then the agent interface"
     },
-    { "title": "1 Home", "spec": "app.offhome@full()" },
-    { "title": "2 Doc: a proposal", "spec": "app.offdoc@full()" },
-    { "title": "3 Sheet: ask-formula", "spec": "app.offsheet@full()" },
+    { "title": "1 Agent at work", "spec": "app.offterm@full()" },
+    { "title": "2 Doc after an edit", "spec": "app.offdoc@full()" },
+    { "title": "3 Sheet after an edit", "spec": "app.offsheet@full()" },
     { "title": "4 Deck", "spec": "app.offdeck@full()" },
-    { "title": "5 Ask sheet", "spec": "app.offask@full()" },
-    {
-      "type": "slide",
-      "title": "Proposals",
-      "heading": "The one rule: proposals",
-      "body": "The model returns edit ops, not a new file. The editor shows them in place and only Accept writes.",
-      "bullets": [
-        "Doc: replace a range, insert after a block. Struck = removed, gray band = added.",
-        "Sheet: set cells, or write an ask-formula and fill its column.",
-        "Deck: insert, edit or move a page.",
-        "Accept one, Skip one, or Accept all. Each Accept is one undo step.",
-        "The star mark means AI: on proposals, on the ask bar, on drafted slides."
-      ]
-    },
-    {
-      "title": "Ask to file",
-      "type": "mermaid",
-      "mermaid": "flowchart TD\n  A[\"Ask bar / Ask key\"] --> C[\"Context: scope chips\"]\n  C --> M[\"lib/_ai.js ask()\"]\n  M --> P[\"Plan + ops JSON\"]\n  P --> V[\"Preview in place\"]\n  V -->|Accept| F[\"Write file + undo\"]\n  V -->|Skip| P\n",
-      "text": "Runs as a job: leave the screen and the answer still lands."
-    },
-    {
-      "type": "slide",
-      "title": "Engine",
-      "heading": "lib/_ai.js",
-      "bullets": [
-        "ask(env, {prompt, context, schema}, cb): one call for all three apps.",
-        "Backend 1: Claude API over env.http, key in data/ai.conf. Fast, no PTY.",
-        "Backend 2: headless claude -p, the CLI already on the phone (_agents.js).",
-        "Each request is a lib/_jobs.js 'agent' job: shows in app.jobs, survives Back.",
-        "No network (Kindle, offline): no ask bar; the editors still work by hand."
-      ]
-    },
+    { "title": "5 Selection to agent", "spec": "app.offsel@full()" },
+    { "title": "6 Home", "spec": "app.offhome@full()" },
     {
       "type": "slide",
       "title": "Files",
-      "heading": "Files on disk",
+      "heading": "Interface 1: files",
+      "body": "Everything lives in vibe/data/office/. An agent needs no API to do real work, just cat, sed and its own Edit tool.",
       "bullets": [
-        "Doc: vibe/data/office/<name>.md. Headings and lists, nothing fancier.",
-        "Sheet: <name>.csv for values, <name>.sheet.json for formulas + ask cache.",
-        "ask() cells cache by hash(prompt, inputs): recalc is free and works offline.",
-        "Deck: <name>/pages.json. Present = app.pager(path=office/<name>/pages.json).",
-        "So this deck is the format: what you swipe now is what Office writes."
+        "Doc: <name>.md. Headings, lists, tables, links. No hidden markup.",
+        "Sheet: <name>.csv; a cell starting with = is a formula. Nothing else.",
+        "Deck: <name>/pages.json, the format of this deck. Images sit beside it.",
+        "docs/office.md is the spec, short enough for an agent to read once.",
+        "Works from the Mac too: git, scp, or vibe-data --host."
       ]
     },
     {
       "type": "slide",
-      "title": "E-ink",
-      "heading": "E-ink rules",
+      "title": "Bridge",
+      "heading": "Interface 2: vibe-data office",
+      "body": "A provider on the claude_bridge for what files can't say: what the person is looking at.",
       "bullets": [
-        "No token streaming: one 'working' frame, then one repaint when the plan lands.",
-        "Accept repaints only the changed block (layer damage), not the page.",
-        "Docs page, never scroll; long sheets page by 8 rows.",
-        "Gray is only the proposed background; all text stays black.",
-        "Keys: Ask opens the sheet; Enter = Accept, Esc = Skip while a proposal is up."
+        "state: open file, page, cursor, selection (file:line or A1:C4).",
+        "open <file> [--line N | --cell B4 | --page 4]: show it on screen.",
+        "present <deck> [--page N], next, prev: drive a talk.",
+        "shot: PNG of the screen, so the agent checks its own layout.",
+        "recalc <sheet>: evaluate formulas, return values as CSV."
+      ]
+    },
+    {
+      "title": "One edit",
+      "type": "mermaid",
+      "mermaid": "sequenceDiagram\n  participant A as agent\n  participant F as office files\n  participant O as Office app\n  A->>O: vibe-data office state\n  O-->>A: q4-plan.md, sel 7-9\n  A->>F: edit q4-plan.md\n  F-->>O: mtime changed\n  O->>O: snapshot, diff, mark\n  A->>O: office open q4-plan\n",
+      "text": "The app snapshots before reloading, so Undo works whoever wrote."
+    },
+    {
+      "type": "slide",
+      "title": "Changes",
+      "heading": "Showing agent changes",
+      "bullets": [
+        "Open file: the app polls its mtime (env.fs.stat) and reloads on change.",
+        "It keeps the last version you saw: margin bar + gray band on the diff.",
+        "Undo puts that version back; Seen makes the current one the baseline.",
+        "Who: the agent says it via office open --by claude; otherwise 'changed outside'.",
+        "Your unsaved typing wins: the reload waits until you stop or save."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Handoff",
+      "heading": "Person to agent",
+      "bullets": [
+        "Ask Claude / Ask Codex on a selection types @office/file:lines into that tab.",
+        "Uses the terminal handoff (.agent-handoff.json), provider-scoped tabs.",
+        "No tab running: starts one in office/ with the reference as the prompt.",
+        "Agent to person: end with a berrry modal box that opens the file.",
+        "Present a deck: modal app.pager(path=office/<deck>/pages.json)."
       ]
     },
     {
@@ -77,11 +79,11 @@
       "title": "Build order",
       "heading": "Build order",
       "bullets": [
-        "1. lib/_ai.js + the ops format + preview/accept (shared).",
-        "2. app.doc: Markdown editor with proposals.",
-        "3. app.sheet: grid, plain formulas, then ask().",
-        "4. app.deck: edit pages.json, Present via app.pager.",
-        "5. app.office home: recent files, ask-to-create, cross-file scope."
+        "1. docs/office.md (formats) + data/providers/office (state, open, shot).",
+        "2. app.doc: Markdown editor, reload on change, diff marks, Undo / Seen.",
+        "3. app.sheet: CSV grid + formulas, same change marks, recalc.",
+        "4. app.deck: thumbnails + notes; Present via app.pager.",
+        "5. app.office home, plus Ask Claude on a selection."
       ]
     },
     {
@@ -89,10 +91,10 @@
       "title": "Open questions",
       "heading": "Open questions",
       "bullets": [
-        "API key in data/ai.conf, or always go through claude -p?",
-        "One app.office with three modes, or three apps on home?",
-        "Sheet size cap on e-ink (a few hundred rows?).",
-        "Export: .docx / .xlsx / PDF now, or later?"
+        "Formulas: a small spreadsheet subset (SUM, refs, math), or more?",
+        "Make office/ its own git repo, so history covers every agent edit?",
+        "Live agent editing with the file open: lock the editor, or merge?",
+        "Export (.docx / .xlsx / PDF) as an agent job, via pandoc on device?"
       ]
     }
   ]
