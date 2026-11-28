@@ -242,6 +242,9 @@ against the venue/event page where possible.
   Bay) catch different misses; run both. `--date` refreshes only those days.
   Lake Tahoe: `visitlaketahoe.com` + `moonshineink.com` (tribe REST) and
   `tahoemusic.live` (the small South Shore rooms); `build-schedule-day --preset lake-tahoe`.
+- `build-schedule-day ... --now` keeps only sets that haven't ended yet (Pacific
+  clock; asked after midnight for yesterday's date, the night runs on). Write it
+  to its own combo, e.g. `<place>__live-music__time-now`.
 - **Tonight's run, in order:** `--fill <month> --stale-days 1` → read its REGRESSED
   list (handlers that broke; check those rooms on their own sites) →
   `--aggregator offbeatsf.com <month>` + `--aggregator dothebay.com <month> --date <day>` → `build-schedule-day ... --write`. The

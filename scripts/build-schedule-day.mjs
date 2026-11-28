@@ -274,6 +274,20 @@ for (const agg of fs.existsSync(AGG) ? fs.readdirSync(AGG) : []) {
 }
 playing.sort((a, b) => regionRank(a) - regionRank(b) || (a.start ?? 99) - (b.start ?? 99) || placeKey(a).localeCompare(placeKey(b)));
 
+// --now: only what's still on (today, by the device clock in Pacific time):
+// drop sets that already ended. After midnight the night runs on (hours 24+).
+if (args.includes("--now")) {
+  const p = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(new Date());
+  const g = (t) => p.find((x) => x.type === t).value;
+  const today = `${g("year")}-${g("month")}-${g("day")}`;
+  let nowH = Number(g("hour")) % 24 + Number(g("minute")) / 60;
+  if (today !== date) nowH += 24;   // the date asked for is yesterday: its night is still going
+  for (let i = playing.length - 1; i >= 0; i--) {
+    const e = playing[i], s0 = e.start ?? 20;
+    let end = e.end ?? s0 + 2; if (end < s0) end += 24;
+    if (end <= nowH) playing.splice(i, 1);
+  }
+}
 console.log(`# ${date} (${dow}) — ${playing.length} events from cache`);
 for (const e of playing)
   console.log(`  ${String(e.start ?? "?").padStart(5)} ${e.name.slice(0, 24).padEnd(24)} ${(e.act || "").slice(0, 30)}`);
