@@ -42,6 +42,7 @@
       "heading": "Interface 1: files",
       "body": "Everything lives in vibe/data/office/. An agent needs no API to do real work, just cat, sed and its own Edit tool.",
       "bullets": [
+        "+ Doc / + Sheet / + Deck make .md / .csv / pages.json. Asking for a .docx (or an agent told to) is the only way to get a new Office file.",
         "Native Office files (.docx .xlsx .pptx, old .doc .xls .ppt) sit here too.",
         "Doc: <name>.md. Headings, lists, tables, links. No hidden markup.",
         "Sheet: <name>.csv; a cell starting with = is a formula. Nothing else.",
@@ -101,7 +102,8 @@
       "bullets": [
         "XML (2007+): .docx .xlsx .pptx open and save in place.",
         "Old binary (97-2003): .doc .xls .ppt open read-only; editing saves a modern copy beside the original.",
-        "Whatever we can't draw is kept byte for byte and listed, never dropped."
+        "Whatever we can't draw is kept byte for byte and listed, never dropped.",
+        "New files are simple: .md, .csv, pages.json. Office formats only when asked."
       ]
     },
     {
@@ -161,7 +163,8 @@
         "Easy: office/.view/<file>.md / .csv with stable ids (<!-- p12 -->); the app maps edits back.",
         "Full control: python3 with python-docx / openpyxl / python-pptx edits the file; the app reloads it.",
         "vibe-data office convert <file> --to docx|xlsx|pptx|md|csv|pdf.",
-        "docs/office.md lists all three, so any agent picks the right one."
+        "docs/office.md lists all three, so any agent picks the right one.",
+        "New file from an agent: simple format unless the person names .docx/.xlsx/.pptx."
       ]
     },
     {
@@ -205,7 +208,6 @@
       "title": "Open questions",
       "heading": "Open questions",
       "bullets": [
-        "New files: default to .docx/.xlsx, or .md/.csv unless asked?",
         "Formulas: which Excel functions go in v1 (SUM, IF, VLOOKUP...)?",
         "Old binary: is read + Save as enough, or do people need .xls written back?",
         "Ship python-docx/openpyxl in the bootstrap for agents?",
