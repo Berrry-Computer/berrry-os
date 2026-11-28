@@ -448,6 +448,12 @@ artifacts. The data is © OpenStreetMap contributors, ODbL 1.0
 "© OpenStreetMap · OpenMapTiles" on the map. Search uses the OSM Nominatim API.
 A different tile host is set in `vibe/data/map/tiles.json`.
 
+Directions (`lib/_route.js`) ask the public Valhalla server run by FOSSGIS
+(https://valhalla1.openstreetmap.de, fair-use, no key) for walk / bike / car
+routes and cache them under `vibe/data/routes/`. Routes are computed from
+OpenStreetMap data, © OpenStreetMap contributors, ODbL 1.0. The test replies in
+`app/testbed/fixtures/route/` are three such routes, kept under the same terms.
+
 `third_party/wpe/` holds an unused experiment with the WPE WebKit port
 (BSD/LGPL). It is gitignored and not linked into any current build.
 
