@@ -231,6 +231,14 @@ fetchQueue.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1]));
 // listed below for own-site verification + backfill (docs/source-registry/README.md).
 // A covered slot whose act is a placeholder ("act varies") takes the lead's act name.
 const AGG = path.join(ROOT, "vibe/data/sources/aggregator");
+// Points for aggregator-only venues (scripts/venue-geo.mjs), keyed by normName;
+// "Co." / "Company" / "Inc" tails don't count (feeds disagree on them).
+const VGEO_FILE = path.join(ROOT, "docs/source-registry/venue-geo.json");
+const VGEO = fs.existsSync(VGEO_FILE) ? JSON.parse(fs.readFileSync(VGEO_FILE, "utf8")) : {};
+const geoKey = (k) => k.replace(/(company|co|inc|llc)$/, "");
+const VGEO_LOOSE = {};
+for (const [k, v] of Object.entries(VGEO)) if (v) VGEO_LOOSE[geoKey(k)] = v;
+const venueGeo = (name) => { const k = normName(name); return VGEO[k] || VGEO_LOOSE[geoKey(k)] || null; };
 const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
 const slugCity = (c) => String(c || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
 const normName = (n) => decodeEntities(n).toLowerCase().replace(/^the\s+/, "").replace(/[^a-z0-9]+/g, "");
@@ -262,6 +270,7 @@ for (const agg of fs.existsSync(AGG) ? fs.readdirSync(AGG) : []) {
     const vague = near.find((e) => /varies|tba|tbd|see calendar/i.test(e.act || ""));
     if (vague) { vague.act = a.act; vague.note = `act via ${label}`; continue; }
     if (near.length) continue;
+    if (typeof a.lat !== "number") { const vg = venueGeo(a.venue); if (vg) { a.lat = vg.lat; a.lon = vg.lon; } }
     const ev = { host: host || "lead:" + normName(a.venue), name: entry ? entry.name : a.venue, city, hood: entry && entry.hood,
       act: a.act, genre: `via ${label}`, start: a.start, end: a.end, price: a.price, url: a.url, lead: agg, registered: !!host,
       // Unregistered venue: the aggregator's own venue geo pins it (map item marked verified:false).
@@ -354,6 +363,8 @@ if (doWrite && combo) {
     return a.slice(-1) === b.slice(-1) ? `${a.slice(0, -1)}–${b}` : `${a}–${b}`;
   };
   const shortAct = (e) => {
+    // A listing whose "act" is just the room's own name (Peek Nightclub's nightly entry).
+    if (normName(e.act || "") === normName(e.name || "")) return /night ?club|club/i.test(e.name) ? "Club night" : "Open";
     let a = decodeEntities(e.act || "").replace(/\s+(at|@)\s+.*$/i, "").trim();
     return a || decodeEntities(e.act || "");
   };
@@ -373,6 +384,29 @@ if (doWrite && combo) {
       verified: !!e.geo_verified
     });
   }
+  // Rooms in one building share a point (Tessie's and the piano bar are both
+  // Caesars Republic, 18 US-50): stacked pins hide each other's labels, so
+  // merge them into one pin named for the building, one line per room's sets.
+  const byPoint = new Map();
+  for (const pin of pinByHost.values()) {
+    const k = pin.lat.toFixed(4) + "," + pin.lon.toFixed(4);
+    (byPoint.get(k) || byPoint.set(k, []).get(k)).push(pin);
+  }
+  const merged = [];
+  for (const group of byPoint.values()) {
+    if (group.length === 1) { merged.push(group[0]); continue; }
+    const names = group.map((g) => g.name);
+    // The building: a name the others are "inside"/"at", else the shortest.
+    const host = names.map((n) => (n.match(/\b(?:inside|at)\s+(.+)$/i) || [])[1]).find(Boolean);
+    const short = (n) => n.replace(/\s+(?:inside|at)\s+.+$/i, "").replace(/\s*\(.*\)\s*$/, "").trim();
+    const building = host ? short(host) : names.slice().sort((a, b) => a.length - b.length)[0];
+    merged.push({ ...group[0], name: building,
+      // The building's own listing needs no room prefix.
+      label: group.map((g) => g.label.split("\n").map((l) => short(g.name).startsWith(building) ? l : `${short(g.name)}: ${l}`).join("\n")).join("\n"),
+      star: group.some((g) => g.star) });
+  }
+  pinByHost.clear();
+  merged.forEach((m, i) => pinByHost.set("pin" + i, m));
   if (pinByHost.size) {
     const items = [...pinByHost.values()];
     fs.writeFileSync(path.join(outdir, "map.json"), JSON.stringify({

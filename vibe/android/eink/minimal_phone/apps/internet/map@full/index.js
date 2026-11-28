@@ -884,6 +884,11 @@ function pickLabelRect(x, cy, r, tm, W, boxes, bottom) {
     { x: x + r + 2, y: cy + 10, w: w, h: h },
     { x: x - r - 2 - w, y: cy + 10, w: w, h: h }
   ];
+  // A pin near the screen edge: the same above/below spots slid sideways onto
+  // the screen (and one row further down), so its label still finds a place.
+  var cx = Math.max(4, Math.min(W - w - 4, x - Math.floor(w / 2)));
+  candidates.push({ x: cx, y: cy + 14, w: w, h: h }, { x: cx, y: cy - r - h - 2, w: w, h: h },
+                  { x: cx, y: cy + 14 + h + 4, w: w, h: h });
   for (var i = 0; i < candidates.length; i++) {
     if (rectFits(candidates[i], W, bottom) && rectIsFree(candidates[i], boxes)) return candidates[i];
   }
