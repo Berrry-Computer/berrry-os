@@ -8,7 +8,8 @@
  * provider/permission widgets (calendar, contacts, ...) render hermetically
  * against globalThis.__tbFakes. Fixture shape:
  *   { perm: {"<permString>"|"*": "granted"},
- *     content: { calendars:[{col:val,...}], instances:[...], events:[...] } }
+ *     content: { calendars:[{col:val,...}], instances:[...], events:[...] },
+ *     location: {lat, lng, acc} | [fix, ...] }   (see __tbMakeLocation below)
  * Rows are column-keyed objects; query() reassembles them in the column order
  * the provider requested, so it's provider-agnostic.
  *
@@ -71,6 +72,25 @@ static const char* FAKE_JNI_PRELUDE =
 "      observe: function(uri, cb){ return -1; },\n"
 "      unobserve: function(){}\n"
 "    }\n"
+"  };\n"
+"};\n"
+/* globalThis.__tbMakeLocation: a fake env.location (the shape iOS has, which
+ * data/providers/location prefers over env.jni) from fixture `location`:
+ * one fix {lat, lng, acc, age} or a track [fix, ...] that advances one fix
+ * per get()/request() and then stays on the last. No `location`: no fake. */
+"globalThis.__tbMakeLocation = function(env){\n"
+"  var F = globalThis.__tbFakes || {};\n"
+"  if (!F.location) return undefined;\n"
+"  var track = Array.isArray(F.location) ? F.location : [F.location];\n"
+"  var i = 0;\n"
+"  function next(){\n"
+"    var f = track[Math.min(i, track.length - 1)]; i++;\n"
+"    return { lat: f.lat, lng: f.lng != null ? f.lng : f.lon, acc: f.acc != null ? f.acc : 10,\n"
+"             age: f.age || 0, time: Date.now() - (f.age || 0), src: 'fake', provider: 'fake' };\n"
+"  }\n"
+"  return {\n"
+"    get: function(){ return { data: next() }; },\n"
+"    request: function(){ return Promise.resolve(next()); }\n"
 "  };\n"
 "};\n";
 

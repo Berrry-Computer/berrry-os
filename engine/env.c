@@ -507,6 +507,7 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
      * "everything is fine, you have no contacts" screen. */
     install_fake_env_prop(ctx, env, "__tbMakeJni", "jni");
     install_fake_env_prop(ctx, env, "__tbMakeWeb", "web");
+    install_fake_env_prop(ctx, env, "__tbMakeLocation", "location");
     /* The fixture stands in for the providers, so advertise them: hasJni()
      * checks capabilities, and without this every provider app renders its
      * "Needs Android" screen under --fakes. */

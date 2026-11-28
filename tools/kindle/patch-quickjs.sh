@@ -11,10 +11,11 @@ for p in "$HERE"/quickjs-*.patch; do
   [ -f "$p" ] || continue
   stamp="$QJS_DIR/.applied-$(basename "$p" .patch)"
   [ -f "$stamp" ] && continue
-  if patch -d "$QJS_DIR" -p1 -R --dry-run -s -f < "$p" >/dev/null 2>&1; then
+  # Only flags toybox patch (the on-device one) has too: no -N / -f.
+  if patch -d "$QJS_DIR" -p1 -R --dry-run -s < "$p" >/dev/null 2>&1; then
     : # already in the tree
   else
-    patch -d "$QJS_DIR" -p1 -N -s < "$p"
+    patch -d "$QJS_DIR" -p1 -s < "$p"
   fi
   : > "$stamp"
 done
