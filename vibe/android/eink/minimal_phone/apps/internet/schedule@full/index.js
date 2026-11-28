@@ -622,7 +622,9 @@ function scheduleTree(env) {
   // Footer: standard bottom page indicator + optional Open map button above it.
   var fpad = uiFooterBottomPad(env);
   var pagerH = pageCount > 1 ? uiCompactPagerHeight(env) : 0;
-  var mapH = (embedded || plan.hideMapButton) ? 0 : uiPx(env, 48);
+  // Embedded too (the modal is how the terminal opens it); only a short inline
+  // embed has no room for it.
+  var mapH = (plan.hideMapButton || (embedded && H < 500)) ? 0 : uiPx(env, 48);
   var pagerTop = H - fpad - pagerH;
   var mapY = mapH ? (pagerH ? pagerTop - GAP - mapH : H - fpad - mapH) : 0;
   var bandBottom = mapH ? mapY : pagerTop;
@@ -651,6 +653,11 @@ function scheduleTree(env) {
     }
   } else if (!embedded) {
     kids.push(ui.header(env, title, hopts));
+  } else if (env.cacheShared) {
+    // In app.modal_host: the host draws the header, so hand it our title.
+    var mh = env.cacheShared('_modalHdr');
+    if (!mh || mh.title !== title || mh.subtitle !== (subtitle || undefined))
+      env.cacheShared('_modalHdr', { title: title, subtitle: subtitle || undefined });
   }
 
   // A page canvas spans the screen (untranslated: whole-pixel edges as the
