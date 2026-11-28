@@ -240,6 +240,8 @@ against the venue/event page where possible.
   merged into venue caches. OffbeatSF (tribe REST, SF small rooms, no-cover jazz/blues)
   and DoTheBay (`/events/music/Y/M/D` microdata, Bay-wide ticketed shows incl. East
   Bay) catch different misses; run both. `--date` refreshes only those days.
+  Lake Tahoe: `visitlaketahoe.com` + `moonshineink.com` (tribe REST) and
+  `tahoemusic.live` (the small South Shore rooms); `build-schedule-day --preset lake-tahoe`.
 - **Tonight's run, in order:** `--fill <month> --stale-days 1` → read its REGRESSED
   list (handlers that broke; check those rooms on their own sites) →
   `--aggregator offbeatsf.com <month>` + `--aggregator dothebay.com <month> --date <day>` → `build-schedule-day ... --write`. The

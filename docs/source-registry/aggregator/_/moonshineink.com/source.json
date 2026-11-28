@@ -1,0 +1,10 @@
+{
+  "host": "moonshineink.com",
+  "type": "aggregator",
+  "name": "Moonshine Ink",
+  "city": "lake-tahoe",
+  "hood": "_",
+  "url": "https://www.moonshineink.com/events/",
+  "access": "js-api",
+  "recipe": "North Shore / Truckee calendar, tribe REST; thin (~45/month)."
+}

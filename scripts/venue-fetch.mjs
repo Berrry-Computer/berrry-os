@@ -1843,8 +1843,55 @@ async function fetchDoStuff(base, month, days) {
   }
   return out;
 }
+// tahoemusic.live (keeptahoe.live redirects here): Drupal view of local gigs,
+// 20 per ?page=N in date order. Each li.TMRowClass holds "7:00PM - 10:30PM",
+// "Fri. November 27", the act and "@Venue". Rows carry no town; the venue
+// name says it (Palisades / Northstar), otherwise South Shore.
+async function fetchTahoeMusic(month) {
+  const out = [], y0 = Number(month.slice(0, 4));
+  const cityOf = (v) => /palisades|olympic/i.test(v) ? "Olympic Valley" : /northstar/i.test(v) ? "Truckee"
+    : /noel|tessie|caesars|harrah|harvey|nugget|bally|stateline/i.test(v) ? "Stateline" : "South Lake Tahoe";
+  // These rooms have no site of their own (no registry host to key them by);
+  // Nominatim-checked points (Nov 2026) so the leads still pin on the map.
+  const GEO = {
+    "Noel's Coffee and Apothecary": [38.9609041, -119.9406977, "31 US-50 Ste 102, Stateline, NV"],
+    "Base Camp Pizza": [38.9561889, -119.9425892, "Heavenly Village Way, South Lake Tahoe, CA"],
+    "Heavenly Corner Stage": [38.9553331, -119.9426636, "Heavenly Village Way & US-50, South Lake Tahoe, CA"],
+    "Social House": [38.9553331, -119.9426636, "Heavenly Village, South Lake Tahoe, CA"],
+  };
+  for (let page = 0; page < 15; page++) {
+    const r = await get(`https://tahoemusic.live/?page=${page}`, BROWSER);
+    const rows = (r.text || "").split(/<li class="TMRowClass">/).slice(1);
+    if (!rows.length) break;
+    let past = false;
+    for (const row of rows) {
+      const pick = (cls) => stripTags(decodeEntities((row.match(new RegExp('class="[^"]*' + cls + '[^"]*">([\\s\\S]*?)</div>\\s*(?:</div>)?')) || [])[1] || ""));
+      const day = pick("TMStartTime").match(/([A-Za-z]{3,9})\s+(\d{1,2})/);
+      if (!day) continue;
+      const mo = MONTHS[day[1].slice(0, 3).toLowerCase()]; if (!mo) continue;
+      const yr = (Number(mo) < Number(month.slice(5, 7)) - 6) ? y0 + 1 : y0;
+      const date = `${yr}-${mo}-${day[2].padStart(2, "0")}`;
+      if (date.slice(0, 7) > month) { past = true; break; }
+      if (!date.startsWith(month)) continue;
+      const [a, b] = pick("TMTimeDescription").split(/\s+-\s+/);
+      const venue = pick("TMGigVenueNameClass").replace(/^@\s*/, "");
+      const g = GEO[venue] || null;
+      out.push({ date, act: pick("TMGigBandNameClass").slice(0, 120), start: parseTime(a), end: parseTime(b), venue, address: g ? g[2] : "",
+        city: cityOf(venue), lat: g ? g[0] : null, lon: g ? g[1] : null, website: "", price: "", cats: ["Live Music"], url: "https://tahoemusic.live/" });
+    }
+    if (past) break;
+  }
+  return out;
+}
+
 async function fetchAggregator(entry, month) {
   const dir = path.join(ROOT, "vibe/data/sources/aggregator", entry.host), file = path.join(dir, month + ".json");
+  if (entry.host === "tahoemusic.live") {
+    const ev = await fetchTahoeMusic(month);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ host: entry.host, month, fetched: new Date().toISOString().slice(0, 10), events: ev }, null, 1) + "\n");
+    return ev.length;
+  }
   if (AGG_DOSTUFF[entry.host]) {
     // --date YYYY-MM-DD[,..] refreshes only those days, keeping the rest of the month's cache.
     const days = opt("--date", null) ? String(opt("--date", null)).split(",") : null;
