@@ -101,6 +101,9 @@ function scheduleEvent(e) {
     start: evStart(e),
     end: evEnd(e),
     star: e.star || undefined,
+    // Event detail's Directions opens app.map on this point (lib/_intents.js openPlace).
+    lat: typeof e.lat === "number" ? e.lat : undefined,
+    lon: typeof e.lon === "number" ? e.lon : undefined,
     url: e.url || undefined,
     doors: Number.isFinite(Number(e.doors)) ? fmtHour(e.doors) : undefined,
     priceAge: priceAge(e),

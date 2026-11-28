@@ -85,17 +85,26 @@ function openLink(env, url) {
 }
 
 function openPlace(env, query, pin) {
-  if (!query) return false;
+  var at = pin && typeof pin.lat === 'number' && typeof pin.lon === 'number';
+  if (!query && !at) return false;
   // The map needs network for tiles + Nominatim; that is the Berrry path.
   if (linkHandler(env) === 'berrry' && (typeof hostSupports !== 'function' || hostSupports(env, 'network'))) {
+    env.cacheShared('_mapPlacePin', pin || { name: query });
+    if (at) {
+      // Known point (a schedule venue): hand the map its 'mapGoto' result up
+      // front, so it opens centred on the starred pin with no search step.
+      env.cacheShared('_result:mapGoto', { v: { lat: pin.lat, lon: pin.lon, label: pin.name || query } });
+      env.navigate('app.map@full()');
+      return true;
+    }
     // Push the map, then its search screen with the query pre-run; a picked
     // result comes back to the map through the 'mapGoto' result token.
     env.cacheShared('_mapsearchQuery', query);
-    env.cacheShared('_mapPlacePin', pin || { name: query });
     env.navigate('app.map@full()');
     navigateForResult(env, 'app.mapsearch@full', null, 'mapGoto');
     return true;
   }
+  if (at) return openUrl(env, 'https://www.google.com/maps/dir/?api=1&destination=' + pin.lat + ',' + pin.lon);
   return openUrl(env, 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(query));
 }
 

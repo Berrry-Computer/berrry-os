@@ -5,7 +5,8 @@
 //
 // Actions (all via lib/_intents.js openUrl: Android ACTION_VIEW, no extra
 // permissions; iOS openURL):
-//   Directions        -> Google Maps directions to the venue lat/lon
+//   Directions        -> app.map on the venue (lib/_intents.js openPlace: our map
+//                        unless Settings sends links to Android, then Google Maps)
 //   Add to calendar   -> Google Calendar TEMPLATE prefilled with the show
 //   Tickets           -> the event's source/ticket URL (only if present)
 //
@@ -62,13 +63,13 @@ function load(env) {
   return _d;
 }
 
-function directionsUrl(d) {
-  if (d.lat != null && d.lon != null) {
-    return 'https://www.google.com/maps/dir/?api=1&destination=' +
-      d.lat + ',' + d.lon;
-  }
-  var q = encodeURIComponent((d.venue || '') + ' ' + (d.loc || ''));
-  return 'https://www.google.com/maps/search/?api=1&query=' + q;
+// Directions target: the venue pin (lat/lon when the schedule has it) plus a
+// search query for the no-coordinates case. loc is a "city/hood" slug pair.
+function directionsPlace(d) {
+  var city = String(d.loc || '').split('/')[0].replace(/-/g, ' ');
+  var pin = { name: d.venue || d.act || '', label: d.act || '' };
+  if (typeof d.lat === 'number' && typeof d.lon === 'number') { pin.lat = d.lat; pin.lon = d.lon; }
+  return { query: ((d.venue || '') + (city ? ', ' + city : '')).trim(), pin: pin };
 }
 
 function calendarUrl(d) {
@@ -107,6 +108,10 @@ module.exports = {
       if (handleBack(env)) return true;
       var hit = (env.input || {}).hit;
       if (!hit || hit.indexOf('ev_') !== 0) return false;
+      if (hit === 'ev_dir') {
+        var dp = _d ? directionsPlace(_d) : null;
+        return !!(dp && intents.openPlace(env, dp.query, dp.pin));
+      }
       var urls = env.cache('evActions') || {};
       var url = urls[hit];
       if (!url) return false;
@@ -184,7 +189,7 @@ function eventTree(env) {
   var hasTix = !!(d.url && d.url.indexOf('http') === 0);
   // onInput opens these; the URLs are built from the loaded detail.
   env.cache('evActions', {
-    ev_dir: directionsUrl(d),
+    ev_dir: '',
     ev_cal: calendarUrl(d),
     ev_tix: hasTix ? d.url : ''
   });
