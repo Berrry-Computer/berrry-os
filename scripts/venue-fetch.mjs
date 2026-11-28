@@ -1555,6 +1555,13 @@ async function hIcal(entry, month) {
     const um = ve.match(/[\r\n]URL:([^\r\n]*)/);
     const dsc = ve.match(/[\r\n]DESCRIPTION:([^\r\n]*)/);
     const ev = { date: st.date, act, genre: "", start: st.start, end: null, url: um ? um[1].trim() : entry.url };
+    // End time (same night; past midnight reads as 24+), and the room for a
+    // feed that covers several (Alibi: Truckee + Incline Public House).
+    const em = ve.match(/[\r\n]DTEND([^\r\n]*)/);
+    const en = em ? icalStart(em[1]) : null;
+    if (en && en.start != null) ev.end = en.date === st.date ? en.start : (en.start < st.start ? en.start + 24 : null);
+    const lm = ve.match(/[\r\n]LOCATION:([^\r\n]*)/);
+    if (lm) { const loc = icalDecode(lm[1]).split(/,\s*\d/)[0].trim(); if (loc) ev.note = loc; }
     if (dsc) { const pm = icalDecode(dsc[1]).match(/\$\d[\d.]*/); if (pm) ev.price = pm[0]; }
     out.push(ev);
   }
