@@ -330,14 +330,30 @@ if (doWrite && combo) {
   const titleTopic = includeNonMusic ? "Nightlife" : "Live music";
   const sched = { title: `${titleTopic} · ${dow[0].toUpperCase() + dow.slice(1)}`, subtitle: placeSubtitle, start: 16, end: 26, packed: true, tracks };
   fs.writeFileSync(path.join(outdir, "schedule.json"), JSON.stringify(sched, null, 2) + "\n");
+  // One pin per venue; its label lists every set as "8–11p Act", one per line
+  // (app.map wraps each line). Aggregator titles repeat the venue ("Live Music
+  // at McP's Taphouse Tahoe"): the "at <venue>" tail is dropped.
+  const fmtRange = (e) => {
+    let end = evEnd(e);
+    if (end % 24 >= 23.9) end = Math.ceil(end);   // "11:59p" listings end at midnight
+    const a = fmtHour(evStart(e)), b = fmtHour(end >= 24 ? end - 24 : end);
+    return a.slice(-1) === b.slice(-1) ? `${a.slice(0, -1)}–${b}` : `${a}–${b}`;
+  };
+  const shortAct = (e) => {
+    let a = decodeEntities(e.act || "").replace(/\s+(at|@)\s+.*$/i, "").trim();
+    return a || decodeEntities(e.act || "");
+  };
   const pinByHost = new Map();
-  for (const e of playing) {
-    if (!(e.geo_verified || e.geo_agg) || typeof e.lat !== "number" || typeof e.lon !== "number" || pinByHost.has(e.host)) continue;
+  for (const e of [...playing].sort((x, y) => evStart(x) - evStart(y))) {
+    if (!(e.geo_verified || e.geo_agg) || typeof e.lat !== "number" || typeof e.lon !== "number") continue;
+    const line = `${fmtRange(e)} ${shortAct(e)}`.trim();
+    const pin = pinByHost.get(e.host);
+    if (pin) { if (!pin.label.split("\n").includes(line)) pin.label += "\n" + line; continue; }
     pinByHost.set(e.host, {
       name: decodeEntities(e.name),
       lat: e.lat,
       lon: e.lon,
-      label: `${fmtHour(e.start)} ${decodeEntities(e.act || "")}`.trim(),
+      label: line,
       star: !!e.star,
       src: e.host,
       verified: !!e.geo_verified

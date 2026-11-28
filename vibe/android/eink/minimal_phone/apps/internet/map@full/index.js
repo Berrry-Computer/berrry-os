@@ -924,44 +924,44 @@ function layoutPins(ctx, s, w, h, top, labelBottom) {
 }
 
 // Label box for the pin whose tip is (x, y), pushed onto labelBoxes, or null.
-// A crowded pin drops its detail line before its name.
+// Name and detail word-wrap instead of truncating (a schedule pin's detail is
+// one "8–11p Act" line per set). A crowded pin tries less text before giving
+// up: everything, then the name + first set, then the name alone.
 function layoutPinLabel(ctx, x, y, pin, W, labelBoxes, labelBottom) {
   var r = 7, cy = y - 12;
+  var maxLabelW = Math.min(240, Math.max(96, W - 24));
+  ctx.setFont(FONT.small, pin.star ? 'bold' : undefined);
+  var nameLines = wrapText(ctx, pin.name || '', maxLabelW).slice(0, 2);
   ctx.setFont(FONT.small);
-  var name = pin.name || '';
-  var detail = pin.label || '';
-  var maxLabelW = Math.min(210, Math.max(96, W - 24));
-  if (pin.star) ctx.setFont(FONT.small, 'bold');
-  var nameLine = truncateText(ctx, name, maxLabelW);
-  var nameM = ctx.measureText(nameLine);
-  ctx.setFont(FONT.small);
-  var detailLine = detail ? truncateText(ctx, detail, maxLabelW) : '';
-  var detailM = detailLine ? ctx.measureText(detailLine) : { width: 0 };
+  var detailAll = pin.label ? wrapText(ctx, String(pin.label), maxLabelW) : [];
+  var firstSet = pin.label ? wrapText(ctx, String(pin.label).split('\n')[0], maxLabelW) : [];
   var lineH = mapLineH(FONT.small);
-  var tm = {
-    width: Math.max(nameM.width, detailM.width),
-    height: detailLine ? lineH * 2 : lineH
-  };
-  var rect = pickLabelRect(x, cy, r, tm, W, labelBoxes, labelBottom || 720);
-  if (!rect && detailLine) {
-    detailLine = '';
-    tm = { width: nameM.width, height: lineH };
-    rect = pickLabelRect(x, cy, r, tm, W, labelBoxes, labelBottom || 720);
+  var tries = [detailAll.slice(0, 8), firstSet.slice(0, 2), []];
+  for (var t = 0; t < tries.length; t++) {
+    if (t > 0 && tries[t].length >= tries[t - 1].length && tries[t].length) continue;
+    var det = tries[t], width = 0;
+    ctx.setFont(FONT.small, pin.star ? 'bold' : undefined);
+    for (var i = 0; i < nameLines.length; i++) width = Math.max(width, ctx.measureText(nameLines[i]).width);
+    ctx.setFont(FONT.small);
+    for (var j = 0; j < det.length; j++) width = Math.max(width, ctx.measureText(det[j]).width);
+    var tm = { width: width, height: lineH * (nameLines.length + det.length) };
+    var rect = pickLabelRect(x, cy, r, tm, W, labelBoxes, labelBottom || 720);
+    if (!rect) continue;
+    labelBoxes.push(rect);
+    return { x: rect.x, y: rect.y, w: rect.w, h: rect.h, nameLines: nameLines, detailLines: det, star: !!pin.star };
   }
-  if (!rect) return null;
-  labelBoxes.push(rect);
-  return { x: rect.x, y: rect.y, w: rect.w, h: rect.h, name: nameLine, detail: detailLine, star: !!pin.star };
+  return null;
 }
 
 function paintPinLabel(ctx, L) {
-  var lineH = mapLineH(FONT.small);
+  var lineH = mapLineH(FONT.small), ty = L.y + 2;
   ctx.setColor('#FFFFFF');
   ctx.fillRect(L.x, L.y, L.w, L.h);
   ctx.setColor('#000000');
   ctx.setFont(FONT.small, L.star ? 'bold' : undefined);
-  ctx.fillText(L.name, L.x + 3, L.y + 2);
+  for (var i = 0; i < L.nameLines.length; i++) { ctx.fillText(L.nameLines[i], L.x + 3, ty); ty += lineH; }
   ctx.setFont(FONT.small);
-  if (L.detail) ctx.fillText(L.detail, L.x + 3, L.y + 2 + lineH);
+  for (var j = 0; j < L.detailLines.length; j++) { ctx.fillText(L.detailLines[j], L.x + 3, ty); ty += lineH; }
 }
 
 // Open the venue-detail modal for a tapped pin: stash the pin in cacheShared
