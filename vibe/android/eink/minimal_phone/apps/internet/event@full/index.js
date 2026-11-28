@@ -5,8 +5,9 @@
 //
 // Actions (all via lib/_intents.js openUrl: Android ACTION_VIEW, no extra
 // permissions; iOS openURL):
-//   Directions        -> app.map on the venue (lib/_intents.js openPlace: our map
-//                        unless Settings sends links to Android, then Google Maps)
+//   Directions        -> app.map directions to the venue (lib/_intents.js
+//                        openDirections; openPlace's search when it has no
+//                        lat/lon). Settings 'open links in Android': Google Maps.
 //   Add to calendar   -> Google Calendar TEMPLATE prefilled with the show
 //   Tickets           -> the event's source/ticket URL (only if present)
 //
@@ -72,6 +73,19 @@ function directionsPlace(d) {
   return { query: ((d.venue || '') + (city ? ', ' + city : '')).trim(), pin: pin };
 }
 
+// Source links: the event's own page and the venue's page, by hostname.
+function sourceLinks(d) {
+  var out = [], seen = {};
+  [d.url, d.src].forEach(function (u) {
+    if (!u || String(u).indexOf('http') !== 0) return;
+    var host = String(u).replace(/^https?:\/\//, '').replace(/^www\./, '').split(/[\/?#]/)[0];
+    if (!host || seen[host]) return;
+    seen[host] = true;
+    out.push({ id: 'ev_src' + out.length, url: u, host: host });
+  });
+  return out;
+}
+
 function calendarUrl(d) {
   var s = atHour(d.date, d.start);
   var e = atHour(d.date, d.end != null ? d.end : d.start + 1);
@@ -108,8 +122,13 @@ module.exports = {
       if (handleBack(env)) return true;
       var hit = (env.input || {}).hit;
       if (!hit || hit.indexOf('ev_') !== 0) return false;
+      if (hit.indexOf('ev_src') === 0) {
+        var src = (env.cache('evActions') || {})[hit];
+        return !!(src && intents.openLink(env, src));
+      }
       if (hit === 'ev_dir') {
         var dp = _d ? directionsPlace(_d) : null;
+        if (dp && typeof dp.pin.lat === 'number') return !!intents.openDirections(env, dp.pin);
         return !!(dp && intents.openPlace(env, dp.query, dp.pin));
       }
       var urls = env.cache('evActions') || {};
@@ -186,13 +205,17 @@ function eventTree(env) {
     }).enter({ opacity: 1, scale: 1 })]);
   }
 
-  var hasTix = !!(d.url && d.url.indexOf('http') === 0);
+  // Tickets only for a ticket seller's page; any other event page is a source link.
+  var hasTix = !!(d.url && /^https?:\/\/([^\/]*\.)?(ticketweb|ticketmaster|eventbrite|dice|seetickets|tixr|etix|axs|ticketfly|showclix|prekindle|universe|tockify|humanitix)\./i.test(d.url));
   // onInput opens these; the URLs are built from the loaded detail.
-  env.cache('evActions', {
+  var srcs = sourceLinks(d);
+  var actions = {
     ev_dir: '',
     ev_cal: calendarUrl(d),
     ev_tix: hasTix ? d.url : ''
-  });
+  };
+  for (var si = 0; si < srcs.length; si++) actions[srcs[si].id] = srcs[si].url;
+  env.cache('evActions', actions);
 
   return ui.zstack({ key: 'event' }, [hdr, ui.canvas({
     key: 'body', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
@@ -238,6 +261,26 @@ function eventTree(env) {
       // Genre + price/age
       if (d.genre) { ctx.fillText(truncateText(ctx, d.genre, w), x, y); y += FONT.small + 4; }
       if (d.priceAge) { ctx.fillText(truncateText(ctx, d.priceAge, w), x, y); y += FONT.small + 4; }
+
+      // Source: each host underlined and tappable (opens in the browser).
+      if (srcs.length) {
+        var rowH = uiPx(env, 44);
+        ctx.setFont(FONT.small, 'bold');
+        var lx = x + ctx.measureText('Source ').width;
+        ctx.fillText('Source', x, y + (rowH - FONT.small) / 2);
+        ctx.setFont(FONT.small);
+        for (var li = 0; li < srcs.length; li++) {
+          var label = srcs[li].host + ' ↗';
+          var lw = Math.min(ctx.measureText(label).width, x + w - lx);
+          if (lw <= 0) break;
+          var ty0 = y + (rowH - FONT.small) / 2;
+          ctx.fillText(truncateText(ctx, label, lw + 1), lx, ty0);
+          ctx.fillRect(lx, ty0 + FONT.small + 2, lw, 2);
+          env.hitZone(lx - 6, y, lw + 12, rowH, srcs[li].id);
+          lx += lw + GAP * 3;
+        }
+        y += rowH;
+      }
 
       // --- action buttons, stacked and pinned toward the bottom ---
       var bh = uiPx(env, 56), gap = GAP;

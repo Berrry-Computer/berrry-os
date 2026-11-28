@@ -91,6 +91,7 @@ function eventDetail(env, ev, trk) {
     date: ev.date || (trk && trk.date) || planDate(env),
     lat: ev.lat, lon: ev.lon,
     url: ev.url || '',
+    src: ev.src || '',
     doors: ev.doors || '',
     priceAge: ev.priceAge || '',
     desc: ev.desc || ''

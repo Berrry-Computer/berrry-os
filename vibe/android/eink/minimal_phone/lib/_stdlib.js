@@ -864,11 +864,19 @@ function uiPagerInput(env, key, opts) {
                        repaint: live.repaint || pressChanged, handled: live.handled };
   }
   var handled = false, sw = input.swipe, dr = input.drag;
-  var inBand = function(y) { return y == null || (y >= m.y && y < m.y + m.h); };
+  // The band runs down through the indicator row (a swipe over the dots pages too).
+  var bandBottom = m.y + m.h;
+  if (m.prev) bandBottom = Math.max(bandBottom, m.prev.y + m.prev.h);
+  if (m.next) bandBottom = Math.max(bandBottom, m.next.y + m.next.h);
+  var inBand = function(y) { return y == null || (y >= m.y && y < bandBottom); };
+  // Where the finger started: the swipe's own start. input.drag is always
+  // present and keeps a stale start (startY -123 once no drag is live), so it
+  // only counts while that drag is the live one -- testing it rejected every
+  // swipe on the phone.
+  var swY = sw && sw.startY != null ? sw.startY : (dr && (dr.active || dr.ended) ? dr.startY : null);
   if (sw && sw.active && gestureSpent(env)) {
     handled = true;  // this finger already turned the page
-  } else if (sw && sw.active && (sw.dir === 'left' || sw.dir === 'right') &&
-             (!dr || inBand(dr.startY))) {
+  } else if (sw && sw.active && (sw.dir === 'left' || sw.dir === 'right') && inBand(swY)) {
     page += sw.dir === 'left' ? 1 : -1;
     handled = true;
     spendGesture(env);

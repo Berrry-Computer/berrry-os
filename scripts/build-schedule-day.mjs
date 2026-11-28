@@ -105,6 +105,8 @@ function scheduleEvent(e) {
     lat: typeof e.lat === "number" ? e.lat : undefined,
     lon: typeof e.lon === "number" ? e.lon : undefined,
     url: e.url || undefined,
+    // The venue's own page, shown beside the event page as a source link.
+    src: e.srcUrl && e.srcUrl !== e.url ? e.srcUrl : undefined,
     doors: Number.isFinite(Number(e.doors)) ? fmtHour(e.doors) : undefined,
     priceAge: priceAge(e),
     desc: shortDesc(e.desc || "")
@@ -200,6 +202,7 @@ for (const host of hosts) {
         lat: entry && entry.geo_verified === true ? entry.lat : undefined,
         lon: entry && entry.geo_verified === true ? entry.lon : undefined,
         geo_verified: entry && entry.geo_verified === true,
+        srcUrl: entry && entry.url,
         ...ev
       });
     }
@@ -265,6 +268,7 @@ for (const agg of fs.existsSync(AGG) ? fs.readdirSync(AGG) : []) {
       lat: entry && entry.geo_verified === true ? entry.lat : (typeof a.lat === "number" ? a.lat : undefined),
       lon: entry && entry.geo_verified === true ? entry.lon : (typeof a.lon === "number" ? a.lon : undefined),
       geo_verified: !!(entry && entry.geo_verified === true), geo_agg: !(entry && entry.geo_verified === true) && typeof a.lat === "number" };
+    if (entry && entry.url) ev.srcUrl = entry.url;
     playing.push(ev); leads.push(ev);
   }
 }
