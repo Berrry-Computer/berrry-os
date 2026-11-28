@@ -184,11 +184,42 @@
       "title": "Engine",
       "heading": "What the engine needs",
       "bullets": [
-        "env.zlib.inflateRaw / deflateRaw: stb zlib is already in engine/raster.c.",
-        "That puts ZIP in JS on every host, the Kindle included; CRC32 in JS.",
+        "ZIP: fflate in JS for v1; env.zlib (stb, already in raster.c) only if it is too slow.",
+        "Pure JS, so ZIP works on every host, the Kindle included.",
         "Text: UTF-16LE and cp1252 decoders for the old formats.",
         "A streaming XML tokenizer in JS (offsets, no DOM); big sheets load by row range.",
-        "Vendor nothing to start; anything added later goes in NOTICE.md."
+        "Vendored: fflate, SSF, cfb (+ SheetJS for import), each in NOTICE.md."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Which functions",
+      "heading": "Which functions matter",
+      "body": "Studies of real spreadsheets: in the Enron corpus 76% of files use the same 15 functions, and only 134 of Excel's 300+ appear at all. SUM, IF and VLOOKUP lead.",
+      "bullets": [
+        "So v1 is about 40 functions, chosen by use, not by category.",
+        "A function we lack still shows the value Excel saved in the file.",
+        "Sources: Hermans & Murphy-Hill, Enron's Spreadsheets (2015); financial-department study, arXiv 1111.6866."
+      ]
+    },
+    {
+      "title": "Functions",
+      "spec": "app.offfx@full()"
+    },
+    {
+      "title": "JS libraries",
+      "spec": "app.offlibs@full()"
+    },
+    {
+      "type": "slide",
+      "title": "Library plan",
+      "heading": "Vendor small, write the core",
+      "bullets": [
+        "Vendor: fflate (zip), SSF (number formats), cfb (OLE2). ~90 KB, all permissive.",
+        "Write: formula parser + dependency graph (~500 lines), the v1 functions, the XML tokenizer with byte offsets.",
+        "SheetJS only for reading .xls and Save as .xlsx; its free build drops styles, so never for in-place saves.",
+        "fflate removes the need for env.zlib in v1; add it only if big .xlsx files load slowly.",
+        "Before vendoring: a QuickJS probe through vibe-testbed; each library goes in NOTICE.md."
       ]
     },
     {
@@ -208,7 +239,6 @@
       "title": "Open questions",
       "heading": "Open questions",
       "bullets": [
-        "Formulas: which Excel functions go in v1 (SUM, IF, VLOOKUP...)?",
         "Old binary: is read + Save as enough, or do people need .xls written back?",
         "Ship python-docx/openpyxl in the bootstrap for agents?",
         "Is LibreOffice on a Box OK as the fallback for full fidelity?"
