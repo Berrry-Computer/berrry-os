@@ -12,18 +12,37 @@
       ],
       "footer": "Swipe for screens, then the agent interface"
     },
-    { "title": "1 Agent at work", "spec": "app.offterm@full()" },
-    { "title": "2 Doc after an edit", "spec": "app.offdoc@full()" },
-    { "title": "3 Sheet after an edit", "spec": "app.offsheet@full()" },
-    { "title": "4 Deck", "spec": "app.offdeck@full()" },
-    { "title": "5 Selection to agent", "spec": "app.offsel@full()" },
-    { "title": "6 Home", "spec": "app.offhome@full()" },
+    {
+      "title": "1 Agent at work",
+      "spec": "app.offterm@full()"
+    },
+    {
+      "title": "2 Doc after an edit",
+      "spec": "app.offdoc@full()"
+    },
+    {
+      "title": "3 Sheet after an edit",
+      "spec": "app.offsheet@full()"
+    },
+    {
+      "title": "4 Deck",
+      "spec": "app.offdeck@full()"
+    },
+    {
+      "title": "5 Selection to agent",
+      "spec": "app.offsel@full()"
+    },
+    {
+      "title": "6 Home",
+      "spec": "app.offhome@full()"
+    },
     {
       "type": "slide",
       "title": "Files",
       "heading": "Interface 1: files",
       "body": "Everything lives in vibe/data/office/. An agent needs no API to do real work, just cat, sed and its own Edit tool.",
       "bullets": [
+        "Native Office files (.docx .xlsx .pptx, old .doc .xls .ppt) sit here too.",
         "Doc: <name>.md. Headings, lists, tables, links. No hidden markup.",
         "Sheet: <name>.csv; a cell starting with = is a formula. Nothing else.",
         "Deck: <name>/pages.json, the format of this deck. Images sit beside it.",
@@ -76,14 +95,109 @@
     },
     {
       "type": "slide",
+      "title": "Compatible",
+      "heading": "Office files, both generations",
+      "body": "The file you were sent is the file you send back. The native file is the source of truth; we never convert it and throw the original away.",
+      "bullets": [
+        "XML (2007+): .docx .xlsx .pptx open and save in place.",
+        "Old binary (97-2003): .doc .xls .ppt open read-only; editing saves a modern copy beside the original.",
+        "Whatever we can't draw is kept byte for byte and listed, never dropped."
+      ]
+    },
+    {
+      "title": "Formats",
+      "spec": "app.offfmt@full()"
+    },
+    {
+      "title": "Old file opened",
+      "spec": "app.offlegacy@full()"
+    },
+    {
+      "title": "Three layers",
+      "type": "mermaid",
+      "mermaid": "flowchart TD\n  Z[\"ZIP: docx xlsx pptx odt\"] --> X[\"XML parts\"]\n  C[\"CFB/OLE2: doc xls ppt\"] --> B[\"Binary streams\"]\n  X --> M[\"Model + kept parts\"]\n  B --> M\n  M --> V[\"Editors + agent view\"]\n  V -->|save| X\n",
+      "text": "Containers, then format models, then views. Binary only reads into the model."
+    },
+    {
+      "type": "slide",
+      "title": "Splice",
+      "heading": "Splice, don't serialize",
+      "bullets": [
+        "Parse XML into nodes that remember their byte range in the part.",
+        "An edit rewrites only the changed ranges; every other byte stays the same.",
+        "Untouched ZIP entries are copied raw, compressed bytes and all.",
+        "Unknown elements and parts (customXml, VBA, charts) ride along untouched.",
+        "Round-trip test: open + save with no edit gives the same files back."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Per format",
+      "heading": "What edit means per format",
+      "bullets": [
+        ".docx: paragraphs/runs in document.xml; styles by reference; tables, lists, images.",
+        ".xlsx: sheetN.xml cells + sharedStrings; formulas stay text. After an edit, drop calcChain and set fullCalcOnLoad.",
+        ".pptx: text in existing shapes; a new slide clones a layout. Render is approximate.",
+        "ODF (odt/ods/odp): same ZIP + content.xml path, second."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Revisions",
+      "heading": "Agent edits = Word revisions",
+      "body": "In a .docx an agent's change is written as a tracked change (w:ins / w:del, author Claude). The diff marks are just how we draw revisions.",
+      "bullets": [
+        "Undo = reject the revision, Seen = accept it.",
+        "Someone opening it in Word sees the same changes, signed by the agent.",
+        "Their tracked changes and comments show up here the same way.",
+        ".xlsx/.pptx have no revisions: the snapshot before the reload covers Undo."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Agent paths",
+      "heading": "How agents edit native files",
+      "bullets": [
+        "Easy: office/.view/<file>.md / .csv with stable ids (<!-- p12 -->); the app maps edits back.",
+        "Full control: python3 with python-docx / openpyxl / python-pptx edits the file; the app reloads it.",
+        "vibe-data office convert <file> --to docx|xlsx|pptx|md|csv|pdf.",
+        "docs/office.md lists all three, so any agent picks the right one."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Old binary",
+      "heading": "Old binary formats",
+      "bullets": [
+        "CFB/OLE2 reader in JS: header, FAT chains, directory, streams.",
+        ".doc: FIB, then piece table, then text; bold/italic/headings from CHPX/PAPX.",
+        ".xls BIFF8: SST, LABELSST/NUMBER/RK/FORMULA records, codepage.",
+        ".ppt: text atoms per slide, enough to read and convert.",
+        "Need full fidelity? LibreOffice soffice --convert-to as a job on the Mac or a Box."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Engine",
+      "heading": "What the engine needs",
+      "bullets": [
+        "env.zlib.inflateRaw / deflateRaw: stb zlib is already in engine/raster.c.",
+        "That puts ZIP in JS on every host, the Kindle included; CRC32 in JS.",
+        "Text: UTF-16LE and cp1252 decoders for the old formats.",
+        "A streaming XML tokenizer in JS (offsets, no DOM); big sheets load by row range.",
+        "Vendor nothing to start; anything added later goes in NOTICE.md."
+      ]
+    },
+    {
+      "type": "slide",
       "title": "Build order",
       "heading": "Build order",
       "bullets": [
-        "1. docs/office.md (formats) + data/providers/office (state, open, shot).",
-        "2. app.doc: Markdown editor, reload on change, diff marks, Undo / Seen.",
-        "3. app.sheet: CSV grid + formulas, same change marks, recalc.",
-        "4. app.deck: thumbnails + notes; Present via app.pager.",
-        "5. app.office home, plus Ask Claude on a selection."
+        "1. docs/office.md + data/providers/office (state, open, shot).",
+        "2. env.zlib + ZIP + XML tokenizer; .docx read, then splice-save.",
+        "3. app.doc on .md and .docx (revisions as change marks).",
+        "4. app.sheet on .csv and .xlsx; then app.deck on pages.json and .pptx.",
+        "5. CFB + .xls/.doc/.ppt readers, Save as modern; then ODF."
       ]
     },
     {
@@ -91,10 +205,11 @@
       "title": "Open questions",
       "heading": "Open questions",
       "bullets": [
-        "Formulas: a small spreadsheet subset (SUM, refs, math), or more?",
-        "Make office/ its own git repo, so history covers every agent edit?",
-        "Live agent editing with the file open: lock the editor, or merge?",
-        "Export (.docx / .xlsx / PDF) as an agent job, via pandoc on device?"
+        "New files: default to .docx/.xlsx, or .md/.csv unless asked?",
+        "Formulas: which Excel functions go in v1 (SUM, IF, VLOOKUP...)?",
+        "Old binary: is read + Save as enough, or do people need .xls written back?",
+        "Ship python-docx/openpyxl in the bootstrap for agents?",
+        "Is LibreOffice on a Box OK as the fallback for full fidelity?"
       ]
     }
   ]
