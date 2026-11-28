@@ -56,14 +56,42 @@
     },
     {
       "type": "slide",
+      "title": "Data source",
+      "heading": "Data source: OSRM",
+      "body": "routing.openstreetmap.de (run by FOSSGIS): free, no key, foot / bike / car. Fair use, so send a User-Agent and keep requests low. Checked from the phone.",
+      "bullets": [
+        "Valhalla (valhalla1.openstreetmap.de) gives ready-made text but is just as noisy.",
+        "Union Sq -> The Chapel, raw steps:",
+        "  Walk: OSRM 21, Valhalla 21",
+        "  Bike: OSRM 17, Valhalla 14",
+        "  Car:  OSRM 13, Valhalla 11",
+        "Both need the same clean-up, so one source: OSRM."
+      ]
+    },
+    {
+      "type": "slide",
       "title": "lib/_route.js",
       "heading": "lib/_route.js",
       "bullets": [
-        "route(env, from, to, mode, cb): env.http to routing.openstreetmap.de, keyless; foot, bike and car profiles.",
-        "steps=true, polyline6; decoded to a Float64Array of lon/lat.",
-        "Merge steps: drop unnamed kinks under 25 m, fold 'new name'. A real test route has 21 raw steps; the mockups show it hand-merged to 8.",
-        "snap(route, lat, lon): nearest segment, distance along, off-route metres.",
-        "Pure JS, no env.jni: runs on every host."
+        "route(env, from, to, mode, cb): env.http to OSRM; 'foot', 'bike', 'car'.",
+        "steps=true, overview=full, polyline6; decoded to a Float64Array of lon/lat.",
+        "merge(steps): the one rule; 21 raw walk steps -> ~8.",
+        "snap(route, lat, lon): nearest segment -> step, metres to the turn, metres off.",
+        "summary(env, from, to, mode, cb): steps=false for the chip times.",
+        "Pure JS, no env.jni; node-testable against a saved OSRM reply."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Simpler, same features",
+      "heading": "Simpler, nothing cut",
+      "bullets": [
+        "Live = Stepped + a GPS fix that sets the step. One screen, one code path.",
+        "Reroute = the same route() call from the fix.",
+        "Disk cache = the env.cache JSON also written to data/routes/.",
+        "Mode times: two extra fetches with steps=false and overview=false (tiny replies).",
+        "One merge rule: fold a step under 30 m, unnamed, walkway or crosswalk into the next.",
+        "Text = template from type + modifier + name, e.g. 'Turn right onto Market St'."
       ]
     },
     {
@@ -114,16 +142,17 @@
     {
       "type": "slide",
       "title": "Build order",
-      "heading": "Build order",
+      "heading": "Build order (all v1)",
       "bullets": [
-        "1. lib/_route.js + node test against the real OSRM reply.",
-        "2. Route line + Overview plates in app.map.",
+        "1. lib/_route.js + node test on the saved OSRM replies.",
+        "2. Route line + Overview plates in app.map; chip times.",
         "3. Steps sheet.",
-        "4. Navigate stepped (no GPS needed, testbed-able).",
-        "5. Live: location watch, snap, reroute.",
-        "6. Entry points: event, venue detail, map long-press."
+        "4. Navigate stepped (< >, banner, Then).",
+        "5. Live: location watch -> snap -> step; Recenter.",
+        "6. Off route 40 m twice -> reroute; Arrived.",
+        "7. data/routes cache; entry points: event, venue, long-press."
       ],
-      "footer": "Mockups: dev/dirsheet, dirover, dirsplit, dirnav"
+      "footer": "Mockups: dev/dirsheet, dirover, dirsplit, dirnav, dirflow, dirstate"
     }
   ]
 }
