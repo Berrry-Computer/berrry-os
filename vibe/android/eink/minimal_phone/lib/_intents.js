@@ -108,6 +108,19 @@ function openPlace(env, query, pin) {
   return openUrl(env, 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(query));
 }
 
+// Directions to a known point: app.map opens its Overview on the route (or
+// Google Maps directions when links go to Android). place: {lat, lon, name,
+// label, open}; open is what tapping the destination pin brings back.
+function openDirections(env, place) {
+  if (!place || typeof place.lat !== 'number' || typeof place.lon !== 'number') return false;
+  if (linkHandler(env) === 'berrry' && (typeof hostSupports !== 'function' || hostSupports(env, 'network'))) {
+    env.cacheShared('_mapDirections', place);
+    env.navigate('app.map@full()');
+    return true;
+  }
+  return openUrl(env, 'https://www.google.com/maps/dir/?api=1&destination=' + place.lat + ',' + place.lon);
+}
+
 function telDigits(number) {
   return String(number || '').replace(/[^0-9+]/g, '');
 }
@@ -145,6 +158,7 @@ module.exports = {
   canOpenLink: canOpenLink,
   openLink: openLink,
   openPlace: openPlace,
+  openDirections: openDirections,
   canDial: canDial,
   dial: dial,
   composeSms: composeSms

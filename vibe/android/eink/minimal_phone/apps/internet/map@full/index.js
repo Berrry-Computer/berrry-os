@@ -5,6 +5,7 @@
 
 var maptiles = require('./_maptiles.js');
 var maprender = require('./_maprender.js');
+var directions = require('./_directions.js');
 
 var TILE_SIZE = 256;   // world px per tile at s.zoom; vector tiles draw at 2x this
 var MIN_ZOOM = 12;
@@ -31,6 +32,7 @@ var _lastMissing = 0;
 var _areaRev = 0;        // bumped while the raster map area is incomplete
 var _tilesDeps = null;   // what the tiles canvas shows; kept while a gesture holds it
 var _bodyRest = null, _bodyOff = false;
+var _L = null;           // the last frame's mapLayout, for directions
 
 // The body follows the finger: VSYNC, full screen.
 function mapLive(env) {
@@ -208,14 +210,23 @@ function ensurePins(env, force) {
   // dot: the user opened the map to see the places. Lock out the late-GPS
   // auto-recenter so the fix arriving a beat later can't yank the view away
   // (Locate still recenters on demand).
+  // Directions frame their own route instead.
   if (_pins && _pins.length && s._fitKey !== key) {
     s._gpsLocked = true;
-    fitPinsView(env);
+    if (!directions.active(env)) fitPinsView(env);
     s._fitKey = key;
   }
 }
 
 var _gpsFreshAsked = false;
+
+// A provider reply as the map keeps it; acc (m) and t (when the fix was taken)
+// tell directions whether it is good enough to navigate by.
+function gpsFix(r) {
+  var age = typeof r.age === 'number' ? r.age : 0;
+  return { valid: true, lat: r.lat, lon: r.lng, acc: typeof r.acc === 'number' ? r.acc : null,
+           t: Date.now() - age };
+}
 var _gpsLiveRevision = 0;
 
 function requestLocation(env) {
@@ -228,7 +239,7 @@ function requestLocation(env) {
   Promise.resolve().then(function() { return prov.get(env); }).then(function(r) {
     _gpsFetching = false;
     if (revision === _gpsLiveRevision && r && typeof r.lat === 'number' && typeof r.lng === 'number') {
-      _gps = { valid: true, lat: r.lat, lon: r.lng };
+      _gps = gpsFix(r);
     }
   }, function() { _gpsFetching = false; });
 
@@ -240,7 +251,7 @@ function requestLocation(env) {
       _gpsFreshAsked = false;
       if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
         _gpsLiveRevision++;
-        _gps = { valid: true, lat: r.lat, lon: r.lng };
+        _gps = gpsFix(r);
       }
     }, function() { _gpsFreshAsked = false; });
   }
@@ -347,12 +358,23 @@ function fitPinsView(env) {
     if (p.lon < minLon) minLon = p.lon;
     if (p.lon > maxLon) maxLon = p.lon;
   }
-  var cLat = (minLat + maxLat) / 2, cLon = (minLon + maxLon) / 2;
   // Fit into the band the floating keys leave free: Back/zoom on top, the
   // control row plus status/credit lines below.
-  var W = env.w, H = getMapH(env), pad = 48, b = mapButtonSize(env);
+  var H = getMapH(env), b = mapButtonSize(env);
   var padTop = b + GAP * 2 + 24;
   var padBot = b + uiFooterBottomPad(env) + mapLineH(FONT.small) * 2 + GAP * 3 + 8;
+  fitBox(env, { minLat: minLat, maxLat: maxLat, minLon: minLon, maxLon: maxLon },
+         uiHeaderTopInset(env) + padTop, uiHeaderTopInset(env) + H - padBot, 48);
+  return true;
+}
+
+// Center on a lat/lon box at the closest zoom where it fits between screen
+// rows top..bottom with `pad` px at the sides (pins, a route).
+function fitBox(env, box, top, bottom, pad) {
+  var s = env.state, W = env.w, mapTop = uiHeaderTopInset(env), H = getMapH(env);
+  var minLat = box.minLat, maxLat = box.maxLat, minLon = box.minLon, maxLon = box.maxLon;
+  var cLat = (minLat + maxLat) / 2, cLon = (minLon + maxLon) / 2;
+  var padTop = top - mapTop, padBot = mapTop + H - bottom;
   var z = FIT_MAX_ZOOM;
   for (; z > MIN_ZOOM; z--) {
     var spanX = lon2x(maxLon, z) - lon2x(minLon, z);
@@ -365,7 +387,6 @@ function fitPinsView(env) {
   // The band's middle sits (padTop - padBot) / 2 below the map's middle.
   s.cy = lat2y(cLat, z) - (padTop - padBot) / 2;
   s.lat = y2lat(s.cy, z);
-  return true;
 }
 
 function fitPins(env) {
@@ -374,6 +395,8 @@ function fitPins(env) {
 
 function handleMapInput(env, ev) {
   var s = env.state, inp = env.input || {};
+  var dr = directions.input(env, ev);
+  if (dr !== undefined) return dr;
   var layered = mapLive(env) && !!_mapRect;
   if (ev && ev.kind === 'pinch' && ev.pinch) return mapPinch(env, ev.pinch, layered);
   var drag = inp.drag;
@@ -536,12 +559,12 @@ module.exports = {
     ensurePins(env, true);
     // Tiles load from render (disk cache first); the timer retries failed
     // ones and moves the location dot.
-    env.timer(5000);
+    env.timer(directions.isNav(env) ? 2000 : 5000);
   },
 
   onInput(events, env) {
     return eachInputEvent(env, events, function (env, ev) {
-      if (backPressed(env)) return true;
+      if (backPressed(env)) return directions.active(env) ? directions.back(env) : true;
       return handleMapInput(env, ev);
     });
   },
@@ -561,6 +584,7 @@ module.exports = {
     // more at once.
     _frameTiles = { until: Date.now() + 250, deferred: false, ready: 0 };
     var L = mapLayout(ctx, env, drawMapHeader(ctx, env, s));
+    _L = L;
     _mapRect = { top: L.mapTop, h: L.mapH };
     var tileStatus = maptiles.status(env);
     var paintArea = function () {
@@ -579,7 +603,7 @@ module.exports = {
     if (typeof env.layer === 'function') {
       env.layer('mapview', { x: 0, y: L.mapTop, w: W, h: L.mapH },
                 [s.zoom, s.cx, s.cy, W, L.mapTop, L.mapH, _pinsKey, _placePin, _areaRev,
-                 _gps.valid ? [_gps.lat, _gps.lon] : 0, s.bookmarks.length], paintArea);
+                 _gps.valid ? [_gps.lat, _gps.lon] : 0, s.bookmarks.length, directions.lineDeps(env)], paintArea);
     } else {
       paintArea();
     }
@@ -629,6 +653,21 @@ function mapFrameStart(env) {
     s.cx = lon2x(s.lon, s.zoom);
     s.cy = lat2y(s.lat, s.zoom);
   }
+  // Directions handed over (lib/_intents.js openDirections): the destination
+  // becomes the starred place pin and Overview opens on it.
+  var dirTo = env.cacheShared && env.cacheShared('_mapDirections');
+  if (dirTo && typeof dirTo.lat === 'number' && typeof dirTo.lon === 'number') {
+    env.cacheShared('_mapDirections', null);
+    _placePin = { name: String(dirTo.name || 'Destination'), label: String(dirTo.label || ''),
+                  lat: dirTo.lat, lon: dirTo.lon, star: true, open: dirTo.open || null };
+    s._gpsLocked = true;
+    directions.start(env, dirTo);
+  }
+  // Resumed from saved state: the destination pin comes back with it.
+  var dt = directions.to(env);
+  if (dt && !_placePin) _placePin = { name: dt.name, label: '', lat: dt.lat, lon: dt.lon, star: true, open: null };
+  directions.frame(env);
+
   // Inside app.modal_host: drop its header too, the floating Back covers it.
   if (isEmbedded(env) && env.cacheShared) {
     var mh = env.cacheShared('_modalHdr');
@@ -660,6 +699,7 @@ function mapTree(env) {
   mc.save();
   var L = mapLayout(mc, env, drawMapHeader(mc, env, s));
   mc.restore();
+  _L = L;
   _mapRect = { top: L.mapTop, h: L.mapH };
   var tileStatus = maptiles.status(env);
 
@@ -673,7 +713,7 @@ function mapTree(env) {
     _lastMissing = drawTiles(null, env, s, texW, texH, 0, 0, null);
     _tilesDeps = [s.zoom, s.cx, s.cy, texW, texH, L.mapTop, texLabelBottom, _pinsKey, _placePin,
                   _frameTiles.ready, _lastMissing, _gps.valid ? [_gps.lat, _gps.lon] : 0,
-                  s.bookmarks.length];
+                  s.bookmarks.length, directions.lineDeps(env)];
   }
   // The rest of a deferred decode, soon: input runs in between.
   if (_frameTiles.deferred) env.timeout(live ? 16 : 50);
@@ -711,7 +751,8 @@ function mapTree(env) {
   nodes.push(ui.canvas({
     key: 'ui', x: 0, y: 0, w: W, h: env.h, z: 1, origin: 'widget', zones: true,
     deps: [s.zoom, s.cx, s.cy, _lastMissing ? 1 : 0, tileStatus.error || '', tileStatus.attribution,
-           _gps.valid, !!(_pins && _pins.length), W, env.h, L.mapTop, L.controlY, L.btnSz, L.locateW],
+           _gps.valid, !!(_pins && _pins.length), W, env.h, L.mapTop, L.controlY, L.btnSz, L.locateW,
+           directions.uiDeps(env)],
     transition: _UI_CUT,
     draw: function (c) { drawMapOverlays(c, env, s, L, _lastMissing, tileStatus); }
   }).enter({ opacity: 1, scale: 1 }));
@@ -768,8 +809,9 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones) {
   var pinLayout = layoutPins(ctx, s, w, h, top, labelBottom);
   var pinBoxes = pinLayout.boxes.slice();
   var missing = drawTiles(ctx, env, s, w, h, top, labelBottom, pinBoxes);
+  directions.drawLine(ctx, env, s, w, h, top);
 
-  if (_gps.valid) {
+  if (_gps.valid && !directions.isNav(env)) {
     var gp = toScreen(_gps.lat, _gps.lon, s.cx, s.cy, s.zoom, w, h);
     if (gp.x > -20 && gp.x < w + 20 && gp.y > -20 && gp.y < h + 20) {
       var gpY = gp.y + top;
@@ -811,6 +853,7 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones) {
 // Center crosshair, coordinates/status, credit and the floating buttons.
 function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   var W = env.w;
+  if (directions.overlays(ctx, env, s, L)) return;
   drawMapTopControls(ctx, env, s, L);
   ctx.setColor('#000000');
   var crossY = L.mapTop + Math.floor(L.mapH / 2);
@@ -985,3 +1028,22 @@ function openVenueModal(env, pin) {
   env.cacheShared('_venueModal', { spec: 'app.venue_detail@full', params: params });
   env.navigate('app.modal_host@full()', { k: '_venueModal' });
 }
+
+directions.bind({
+  gps: function () { return _gps; },
+  requestLocation: requestLocation,
+  layout: function () { return _L; },
+  lon2x: function (lon, z) { return lon2x(lon, z); },
+  lat2y: function (lat, z) { return lat2y(lat, z); },
+  sync: syncLatLon,
+  fitBox: fitBox,
+  pinGlyph: drawPinMarker,
+  floatIcon: function (ctx, env, icon, x, y, w, h, id, opts) {
+    mapFloatingPlate(ctx, env, x, y, w, h);
+    drawIconButton(ctx, env, icon, x, y, w, h, id, opts);
+  },
+  floatBtn: function (ctx, env, label, x, y, w, h, id, opts) {
+    mapFloatingPlate(ctx, env, x, y, w, h);
+    drawButton(ctx, env, label, x, y, w, h, id, { size: FONT.body, filled: !!(opts && opts.filled) });
+  }
+});

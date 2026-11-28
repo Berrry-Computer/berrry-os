@@ -1,0 +1,578 @@
+// Directions for app.map (design deck: data/ui/directions/pages.json).
+//   Overview  the whole route fitted, a time per mode, Steps, Start
+//   Navigate  live: GPS fixes move you along, rerouting when off route;
+//             stepped: < > page the turns by hand (no fix, or you chose a step)
+// Routes come from lib/_route.js. Everything floats over the full-bleed map;
+// the line is drawn into the map area by drawLine (tiles canvas / raster).
+//
+// env.state.dir = { to, from, mode, phase: 'overview'|'nav', step, sheet,
+//   page, manual, follow, fitted }. The route itself lives in _route.js's
+// memory + disk cache, keyed by (from, to, mode).
+
+var R = require('./_route.js');
+
+var POLL_MS = 2000;          // GPS poll while navigating
+var LIVE_ACC_M = 60;         // a fix this good (and fresh) drives Live
+var LIVE_AGE_MS = 30000;
+var OFF_ROUTE_M = 40;        // off by this much on two fixes in a row: reroute
+var REROUTE_GAP_MS = 20000;
+var ARRIVE_M = 25;
+var MODE_LABEL = { walk: 'Walk', bike: 'Bike', car: 'Car' };
+
+var A = null;                // the map's helpers (bind)
+var _route = null, _routeKey = '', _loading = '', _err = '';
+var _times = {}, _timesAsked = {};
+var _snap = null, _offN = 0, _lastReroute = 0, _lastPoll = 0, _rev = 0;
+
+function bind(api) { A = api; }
+function dir(env) { return env.state && env.state.dir || null; }
+function active(env) { return !!dir(env); }
+function bump() { _rev++; }
+function to(env) { var d = dir(env); return d ? d.to : null; }
+
+function start(env, to) {
+  var s = env.state;
+  s.dir = { to: { lat: to.lat, lon: to.lon, name: String(to.name || 'Destination') },
+            from: null, mode: s.dirMode || 'walk', phase: 'overview', step: 1,
+            sheet: false, page: 0, manual: false, follow: true, fitted: false };
+  _route = null; _routeKey = ''; _err = ''; _snap = null; _offN = 0;
+  A.requestLocation(env);
+  bump();
+}
+
+function stop(env) {
+  delete env.state.dir;
+  _route = null; _routeKey = ''; _snap = null;
+  env.timer(5000);
+  bump();
+}
+
+function gpsGood() {
+  var g = A.gps();
+  return g.valid && g.acc != null && g.acc <= LIVE_ACC_M && Date.now() - (g.t || 0) < LIVE_AGE_MS;
+}
+
+function isLive(d) { return d.phase === 'nav' && !d.manual && gpsGood(); }
+
+// Ask for a route when (from, to, mode) has none; the reply repaints.
+function ensureRoute(env, d) {
+  var k = R.key(d.from, d.to, d.mode);
+  if (_routeKey === k || _loading === k) return;
+  _loading = k; _err = '';
+  R.route(env, d.from, d.to, d.mode, function (err, r) {
+    if (_loading === k) _loading = '';
+    var cur = dir(env);
+    if (!cur || R.key(cur.from, cur.to, cur.mode) !== k) return;
+    if (err) { _err = String(err); _route = null; _routeKey = ''; }
+    else { _route = r; _routeKey = k; _snap = null; }
+    bump();
+    env.timeout(1);
+  });
+}
+
+function ensureTimes(env, d) {
+  for (var i = 0; i < R.MODES.length; i++) {
+    var m = R.MODES[i], k = R.key(d.from, d.to, m);
+    // The shown mode's time comes with its route.
+    if (m === d.mode || _times[k] || _timesAsked[k]) continue;
+    _timesAsked[k] = true;
+    (function (m, k) {
+      R.summary(env, d.from, d.to, m, function (err, t) {
+        if (!err) { _times[k] = t; bump(); env.timeout(1); }
+      });
+    })(m, k);
+  }
+}
+
+// Per frame, before layout: origin, route, chip times, and Navigate's tracking.
+function frame(env) {
+  var d = dir(env);
+  if (!d) return;
+  var s = env.state, g = A.gps();
+  if (!d.from) {
+    if (!g.valid) { A.requestLocation(env); env.timeout(1000); return; }
+    d.from = { lat: g.lat, lon: g.lon, name: 'My location' };
+  }
+  ensureRoute(env, d);
+  if (d.phase === 'overview') ensureTimes(env, d);
+  if (!_route) return;
+
+  if (d.phase === 'overview' && !d.fitted) d.fitted = fit(env);
+  if (d.phase !== 'nav') return;
+
+  if (Date.now() - _lastPoll >= POLL_MS) { _lastPoll = Date.now(); A.requestLocation(env); }
+  if (!isLive(d)) {
+    _snap = null;
+    return;
+  }
+  var sn = R.snap(_route, g.lat, g.lon, _snap ? _snap.seg : null);
+  sn.fixLat = g.lat; sn.fixLon = g.lon;
+  _snap = sn;
+  // Off route twice in a row: route again from here.
+  if (sn.off > Math.max(OFF_ROUTE_M, g.acc || 0)) _offN++; else _offN = 0;
+  if (_offN >= 2 && Date.now() - _lastReroute > REROUTE_GAP_MS && !_loading) {
+    _lastReroute = Date.now(); _offN = 0;
+    d.from = { lat: g.lat, lon: g.lon, name: 'My location' };
+    ensureRoute(env, d);
+  }
+  d.step = R.nextStep(_route, sn.along);
+  if (d.follow) followYou(env, sn);
+}
+
+// Keep you in the free band between the banner and the bottom row; move the
+// map only when you drift ~40 px, so most fixes repaint nothing.
+function followYou(env, sn) {
+  var s = env.state, L = A.layout();
+  if (!L) return;
+  var tx = A.lon2x(sn.lon, s.zoom), ty = A.lat2y(sn.lat, s.zoom);
+  var wantCy = ty - bandOffset(env);
+  if (Math.abs(s.cx - tx) > 40 || Math.abs(s.cy - wantCy) > 40) {
+    s.cx = tx; s.cy = wantCy;
+    A.sync(s);
+  }
+}
+
+function frameStep(env) {
+  var d = dir(env), s = env.state;
+  if (!_route || !d) return;
+  var st = _route.steps[Math.max(0, Math.min(d.step, _route.steps.length - 1))];
+  s.zoom = Math.max(s.zoom, 17);
+  s.cx = A.lon2x(st.lon, s.zoom);
+  s.cy = A.lat2y(st.lat, s.zoom) - bandOffset(env);
+  A.sync(s);
+}
+
+// How far the free band's middle (between the banner and the bottom row)
+// sits below the map's middle; centring a point there keeps it in view.
+function bandOffset(env) {
+  var L = A.layout();
+  if (!L) return 0;
+  return (bannerBottom(env, L) + L.controlY) / 2 - (L.mapTop + L.mapH / 2);
+}
+
+// Fit the whole route into the band the Overview plates leave free.
+function fit(env) {
+  if (!_route) return false;
+  var b = _route.bbox, L = A.layout();
+  if (!L) return false;   // first frame: no layout yet, try again next frame
+  var K = L.btnSz;
+  var top = L.mapTop + GAP + K + GAP + chipH(env) + PAD * 2;
+  var bot = L.controlY - K - GAP - PAD;
+  A.fitBox(env, b, top, bot, 40);
+  return true;
+}
+
+function chipH(env) { return Math.max(56, Math.round(mapBtn(env) * 0.75)); }
+function mapBtn(env) { var L = A.layout(); return L ? L.btnSz : 72; }
+
+// ---- drawing -----------------------------------------------------------
+
+// The route in the map area: white casing, ink ahead, gray behind you.
+function drawLine(ctx, env, s, w, h, top) {
+  var d = dir(env);
+  if (!d || !_route) return;
+  var line = _route.line, n = line.length / 2;
+  var pts = new Float32Array(n * 2);
+  var ox = s.cx - w / 2, oy = s.cy - h / 2 - top;
+  for (var i = 0; i < n; i++) {
+    pts[2 * i] = A.lon2x(line[2 * i + 1], s.zoom) - ox;
+    pts[2 * i + 1] = A.lat2y(line[2 * i], s.zoom) - oy;
+  }
+  ctx.save();
+  ctx.setLineJoin('round'); ctx.setLineCap('round');
+  var cut = _snap ? _snap.seg + 1 : 0;
+  // Thick enough to read over a dense downtown basemap.
+  ctx.setColor('#FFFFFF'); ctx.setLineWidth(16); ctx.strokePolyline(pts, false);
+  if (cut > 0) {
+    ctx.setColor('#9A9A9A'); ctx.setLineWidth(8);
+    ctx.strokePolyline(pts.subarray(0, Math.min(n, cut + 1) * 2), false);
+  }
+  ctx.setColor('#000000'); ctx.setLineWidth(10);
+  var ahead = pts.subarray(Math.max(0, cut - 1) * 2);
+  if (_snap && cut > 0) {
+    ahead = new Float32Array(ahead);
+    ahead[0] = A.lon2x(_snap.lon, s.zoom) - ox; ahead[1] = A.lat2y(_snap.lat, s.zoom) - oy;
+  }
+  if (ahead.length >= 4) ctx.strokePolyline(ahead, false);
+  // Stepped: ring the turn being shown.
+  if (d.phase === 'nav' && !isLive(d)) {
+    var st = _route.steps[d.step];
+    if (st) {
+      ctx.setLineWidth(4);
+      ctx.drawCircle(A.lon2x(st.lon, s.zoom) - ox, A.lat2y(st.lat, s.zoom) - oy, 20);
+    }
+  }
+  // Origin dot (Overview) or you (Live).
+  if (_snap) {
+    drawYou(ctx, A.lon2x(_snap.lon, s.zoom) - ox, A.lat2y(_snap.lat, s.zoom) - oy, heading(_snap));
+  } else if (d.phase === 'overview') {
+    var x0 = pts[0], y0 = pts[1];
+    ctx.setColor('#000000'); ctx.fillCircle(x0, y0, 11);
+    ctx.setColor('#FFFFFF'); ctx.fillCircle(x0, y0, 7);
+    ctx.setColor('#000000'); ctx.fillCircle(x0, y0, 4);
+  }
+  ctx.restore();
+}
+
+function heading(sn) {
+  var L = _route.line, i = sn.seg;
+  return Math.atan2(-(L[2 * i + 2] - L[2 * i]), (L[2 * i + 3] - L[2 * i + 1]) * Math.cos(L[2 * i] * Math.PI / 180));
+}
+
+function drawYou(ctx, x, y, th) {
+  var s = 16;
+  function pt(r, a) { return [x + Math.cos(th + a) * r, y + Math.sin(th + a) * r]; }
+  ctx.setColor('#FFFFFF'); ctx.fillCircle(x, y, s + 5);
+  ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.drawCircle(x, y, s + 5); ctx.setLineWidth(1);
+  var t = pt(s, 0), l = pt(s, 2.5), m = pt(s * 0.35, Math.PI), r = pt(s, -2.5);
+  ctx.fillPolygon([t[0], t[1], l[0], l[1], m[0], m[1], r[0], r[1]]);
+}
+
+// Maneuver arrow in an s x s box at (x, y), in `color`.
+function arrow(ctx, turn, x, y, s, color) {
+  var cx = x + s / 2, lw = Math.max(3, Math.round(s / 8)), hd = s * 0.22;
+  ctx.save();
+  ctx.setColor(color);
+  ctx.setLineCap('butt'); ctx.setLineJoin('miter');
+  ctx.setLineWidth(lw);
+  if (turn === 'arrive') {
+    var cy = y + s * 0.4;
+    ctx.fillCircle(cx, cy, s * 0.22);
+    ctx.fillPolygon([cx - s * 0.17, cy + s * 0.12, cx + s * 0.17, cy + s * 0.12, cx, y + s * 0.92]);
+    ctx.setColor(color === '#000000' ? '#FFFFFF' : '#000000');
+    ctx.fillCircle(cx, cy, s * 0.08);
+  } else if (turn === 'start' || turn === 'straight') {
+    ctx.drawLine(cx, y + s * 0.92, cx, y + s * 0.3);
+    ctx.fillPolygon([cx - hd, y + s * 0.32, cx + hd, y + s * 0.32, cx, y + s * 0.08]);
+  } else if (turn === 'uturn' || turn === 'roundabout') {
+    var r = s * 0.2, bx = cx + r, top = y + s * 0.38;
+    ctx.drawLine(bx, y + s * 0.92, bx, top);
+    ctx.strokePolyline(turn === 'uturn'
+      ? [bx, top, bx - r * 0.3, top - r * 0.8, cx - r * 0.7, top - r, cx - r, top]
+      : [bx, top, cx, top - r * 1.1, cx - r * 1.2, top, cx, top + r * 1.1, bx, top], false);
+    var hx = turn === 'uturn' ? cx - r : bx;
+    ctx.fillPolygon([hx - hd, top, hx + hd, top, hx, top + hd * 1.3]);
+  } else {
+    var dir_ = turn.indexOf('left') >= 0 ? -1 : 1, slight = turn.indexOf('slight') === 0;
+    var sharp = turn.indexOf('sharp') === 0;
+    var sx = cx - dir_ * s * 0.14, sy = y + s * 0.5;
+    ctx.drawLine(sx, y + s * 0.95, sx, sy);
+    if (slight || sharp) {
+      var ux = dir_ * 0.69, uy = slight ? -0.72 : 0.72;
+      var ex = sx + ux * s * 0.36, ey = sy + uy * s * 0.36;
+      ctx.drawLine(sx, sy + (slight ? lw / 2 : -lw / 2), ex, ey);
+      ctx.fillPolygon([ex + ux * hd * 1.3, ey + uy * hd * 1.3,
+                       ex - uy * hd, ey + ux * hd, ex + uy * hd, ey - ux * hd]);
+    } else {
+      var tx = sx + dir_ * s * 0.3;
+      ctx.drawLine(sx - dir_ * lw / 2, sy, tx, sy);
+      ctx.fillPolygon([tx, sy - hd, tx, sy + hd, tx + dir_ * hd * 1.2, sy]);
+    }
+  }
+  ctx.restore();
+}
+
+function plate(ctx, x, y, w, h) {
+  ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
+  ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
+}
+
+function twoLines(ctx, x, y, w, h, big, small) {
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.title, 'bold');
+  var bm = ctx.measureText('Ag');
+  ctx.setFont(FONT.small);
+  var sm = ctx.measureText('Ag');
+  var ty = y + Math.round((h - bm.height - sm.height - 4) / 2);
+  ctx.setFont(FONT.title, 'bold');
+  ctx.fillText(big, x + GAP * 2, ty, w - GAP * 3);
+  ctx.setFont(FONT.small);
+  if (small) ctx.fillText(small, x + GAP * 2, ty + bm.height + 4, w - GAP * 3);
+}
+
+function clock(ms) {
+  var t = new Date(ms), h = t.getHours(), m = ('0' + t.getMinutes()).slice(-2);
+  return ((h + 11) % 12 + 1) + ':' + m + (h < 12 ? ' AM' : ' PM');
+}
+
+function remaining() {
+  if (!_route) return { time: 0, dist: 0 };
+  var along = _snap ? _snap.along : 0;
+  var left = Math.max(0, _route.dist - along);
+  return { dist: left, time: _route.time * (_route.dist ? left / _route.dist : 0) };
+}
+
+// Distance to the turn, coarsened so a fix only repaints when the number a
+// glance would read changes.
+function toTurn(d) {
+  if (!_snap || !_route) return null;
+  var m = _route.steps[d.step].along - _snap.along;
+  var q = m >= 1000 ? 100 : m >= 200 ? 50 : 10;
+  return Math.max(0, Math.round(m / q) * q);
+}
+
+function overlays(ctx, env, s, L) {
+  var d = dir(env);
+  if (!d) return false;
+  if (d.sheet) { drawSheet(ctx, env, d, L); return true; }
+  if (d.phase === 'nav' && _route) drawNav(ctx, env, d, L);
+  else drawOverview(ctx, env, d, L);
+  return true;
+}
+
+function drawOverview(ctx, env, d, L) {
+  var W = env.w, K = L.btnSz, I = L.inset, y = L.mapTop + GAP;
+  A.floatIcon(ctx, env, 'back', I, y, K, K, 'dir_exit');
+  // From / To, with a swap key on its right.
+  var fx = I + K + GAP, fw = W - I - fx, sw = Math.round(K * 0.8), rowH = K / 2;
+  plate(ctx, fx, y, fw, K);
+  ctx.fillRect(fx + 40, y + rowH - 1, fw - 40 - sw, RULE);
+  ctx.fillRect(fx + fw - sw, y, RULE, K);
+  ctx.fillCircle(fx + 20, y + rowH / 2, 8);
+  ctx.setColor('#FFFFFF'); ctx.fillCircle(fx + 20, y + rowH / 2, 4); ctx.setColor('#000000');
+  A.pinGlyph(ctx, fx + 20, y + rowH * 1.5 + 10);
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.body);
+  var tw = fw - 48 - sw - GAP;
+  ctx.fillText(d.from ? d.from.name : 'Finding you...', fx + 40, y + (rowH - 20) / 2, tw);
+  ctx.setFont(FONT.body, 'bold');
+  ctx.fillText(d.to.name, fx + 40, y + rowH + (rowH - 20) / 2, tw);
+  var scx = fx + fw - sw / 2, scy = y + K / 2, a = 13, hd = 7;
+  ctx.setLineWidth(3);
+  ctx.drawLine(scx - 7, scy + a, scx - 7, scy - a + 4);
+  ctx.fillPolygon([scx - 7 - hd, scy - a + 6, scx - 7 + hd, scy - a + 6, scx - 7, scy - a - 4]);
+  ctx.drawLine(scx + 7, scy - a, scx + 7, scy + a - 4);
+  ctx.fillPolygon([scx + 7 - hd, scy + a - 6, scx + 7 + hd, scy + a - 6, scx + 7, scy + a + 4]);
+  ctx.setLineWidth(1);
+  if (d.from) registerHitZone(env, fx + fw - sw, y, sw, K, 'dir_swap');
+  y += K + GAP;
+
+  // Mode chips, each with its time.
+  var ch = chipH(env), n = R.MODES.length, cw = Math.floor((W - 2 * I - GAP * (n - 1)) / n);
+  for (var i = 0; i < n; i++) {
+    var m = R.MODES[i], on = m === d.mode, cx = I + i * (cw + GAP);
+    var t = on ? _route : d.from && _times[R.key(d.from, d.to, m)];
+    ctx.setColor(on ? '#000000' : '#FFFFFF'); ctx.fillRect(cx, y, cw, ch);
+    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(cx, y, cw, ch); ctx.setLineWidth(1);
+    ctx.setColor(on ? '#FFFFFF' : '#000000');
+    ctx.setFont(FONT.small);
+    var lm = ctx.measureText(MODE_LABEL[m]);
+    var tt = t ? R.fmtTime(t.time) : '...';
+    ctx.setFont(FONT.body, 'bold');
+    var tm = ctx.measureText(tt);
+    var ty = y + (ch - lm.height - tm.height - 2) / 2;
+    ctx.setFont(FONT.small); ctx.fillText(MODE_LABEL[m], cx + (cw - lm.width) / 2, ty);
+    ctx.setFont(FONT.body, 'bold'); ctx.fillText(tt, cx + (cw - tm.width) / 2, ty + lm.height + 2);
+    ctx.setColor('#000000');
+    registerHitZone(env, cx, y, cw, ch, 'dir_mode_' + m);
+  }
+
+  // Bottom: summary + Start, Steps above Start.
+  var by = L.controlY, stw = Math.max(Math.round(K * 2), 150), pw = W - 2 * I - stw - GAP;
+  plate(ctx, I, by, pw, K);
+  var big, small;
+  if (_route) {
+    big = R.fmtTime(_route.time) + '  ·  ' + R.fmtDist(_route.dist);
+    small = 'arrive ' + clock(Date.now() + _route.time * 1000) + via();
+  } else if (_err) { big = 'No route'; small = _err; }
+  else { big = d.from ? 'Finding route...' : 'Finding you...'; small = ''; }
+  twoLines(ctx, I, by, pw, K, big, small);
+  A.floatBtn(ctx, env, 'Start', W - I - stw, by, stw, K, _route ? 'dir_start' : null, { filled: !!_route });
+  if (_route) A.floatIcon(ctx, env, 'menu', W - I - K, by - GAP - K, K, K, 'dir_steps');
+}
+
+// "via <longest street>": what tells two routes apart.
+function via() {
+  var best = null;
+  for (var i = 0; i < _route.steps.length; i++) {
+    var st = _route.steps[i];
+    if (st.street && st.turn !== 'arrive' && (!best || st.dist > best.dist)) best = st;
+  }
+  return best ? ' · via ' + best.street : '';
+}
+
+function banner(ctx, env, d, L) {
+  var W = env.w, I = L.inset, x = I, y = L.mapTop + GAP, w = W - 2 * I;
+  var steps = _route.steps, st = steps[d.step], live = isLive(d);
+  var arrived = live && d.step === steps.length - 1 && toTurn(d) <= ARRIVE_M;
+  var bh = 104, nx = steps[d.step + 1], th = nx && !arrived ? 44 : 0;
+  ctx.setColor('#000000'); ctx.fillRect(x, y, w, bh);
+  arrow(ctx, arrived ? 'arrive' : st.turn, x + GAP, y + 10, 84, '#FFFFFF');
+  var tx = x + GAP + 84 + PAD, tw = x + w - tx - GAP;
+  var dist = arrived ? 'Arrived' : live ? R.fmtDist(toTurn(d)) : R.fmtDist(steps[d.step - 1] ? steps[d.step - 1].dist : 0);
+  ctx.setColor('#FFFFFF');
+  ctx.setFont(34, 'bold'); ctx.fillText(dist, tx, y + 8, tw);
+  ctx.setFont(FONT.small); ctx.fillText(arrived ? 'at' : st.verb, tx, y + 50, tw);
+  ctx.setFont(FONT.title, 'bold'); ctx.fillText(arrived ? d.to.name : (st.street || ' '), tx, y + 70, tw);
+  if (th) {
+    ctx.setColor('#FFFFFF'); ctx.fillRect(x, y + bh, w, th);
+    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(x, y, w, bh + th); ctx.setLineWidth(1);
+    ctx.setFont(FONT.body); ctx.fillText('Then', x + GAP * 2, y + bh + 11);
+    arrow(ctx, nx.turn, x + GAP * 2 + 50, y + bh + 6, 32, '#000000');
+    ctx.setFont(FONT.body, 'bold');
+    var nt = nx.turn === 'arrive' ? d.to.name : (nx.street || nx.verb);
+    ctx.fillText(nt + (nx.dist ? '  ·  ' + R.fmtDist(nx.dist) : ''), x + GAP * 2 + 94, y + bh + 11, w - 110);
+  }
+  ctx.setColor('#000000');
+  return y + bh + th;
+}
+
+function bannerBottom(env, L) { return L.mapTop + GAP + 104 + 44; }
+
+function drawNav(ctx, env, d, L) {
+  var W = env.w, K = L.btnSz, I = L.inset, by = L.controlY;
+  banner(ctx, env, d, L);
+  var live = isLive(d), n = _route.steps.length;
+  if (live) {
+    var left = remaining();
+    var pw = W - 2 * I - 2 * (K + GAP);
+    plate(ctx, I, by, pw, K);
+    twoLines(ctx, I, by, pw, K, R.fmtTime(left.time) + ' · ' + R.fmtDist(left.dist),
+             'arrive ' + clock(Date.now() + left.time * 1000));
+    registerHitZone(env, I, by, pw, K, 'dir_steps');
+    A.floatIcon(ctx, env, 'menu', W - I - 2 * K - GAP, by, K, K, 'dir_steps');
+    A.floatIcon(ctx, env, 'close', W - I - K, by, K, K, 'dir_end', { filled: true });
+    if (!d.follow) A.floatBtn(ctx, env, 'Locate', W - I - L.locateW, by - GAP - K, L.locateW, K, 'dir_recenter');
+    return;
+  }
+  var px = I + K + GAP, pw2 = W - 2 * I - 3 * (K + GAP);
+  A.floatIcon(ctx, env, 'chevron_left', I, by, K, K, d.step > 1 ? 'dir_prev' : null);
+  plate(ctx, px, by, pw2, K);
+  var why = d.manual && gpsGood() ? 'Locate to follow GPS'
+          : (A.gps().valid ? 'GPS too rough' : 'No GPS') + ' · ▶ next turn';
+  twoLines(ctx, px, by, pw2, K, 'Step ' + d.step + ' of ' + (n - 1), why);
+  registerHitZone(env, px, by, pw2, K, 'dir_steps');
+  A.floatIcon(ctx, env, 'chevron_right', px + pw2 + GAP, by, K, K, d.step < n - 1 ? 'dir_next' : null);
+  A.floatIcon(ctx, env, 'close', W - I - K, by, K, K, 'dir_end', { filled: true });
+  if (d.manual && gpsGood()) A.floatBtn(ctx, env, 'Locate', W - I - L.locateW, by - GAP - K, L.locateW, K, 'dir_recenter');
+}
+
+// The steps as a paged sheet over the lower map. Tapping a row shows that
+// turn in Navigate (stepped).
+function sheetRows(env, L) {
+  var sheetY = Math.round(env.h * 0.38), K = L.btnSz;
+  var listY = sheetY + 22 + 34 + RULE, footY = L.controlY;
+  return { sheetY: sheetY, listY: listY, rowH: 60, per: Math.max(1, Math.floor((footY - GAP - listY) / 60)) };
+}
+
+function drawSheet(ctx, env, d, L) {
+  var W = env.w, H = env.h, K = L.btnSz, I = L.inset;
+  var g = sheetRows(env, L), steps = _route ? _route.steps : [];
+  A.floatIcon(ctx, env, 'back', I, L.mapTop + GAP, K, K, 'dir_sheet_close');
+  ctx.setColor('#FFFFFF'); ctx.fillRect(0, g.sheetY, W, H - g.sheetY);
+  ctx.setColor('#000000'); ctx.fillRect(0, g.sheetY, W, RULE);
+  ctx.fillRect(W / 2 - 30, g.sheetY + 8, 60, 5);
+  var x = PAD, w = W - PAD * 2;
+  ctx.setFont(FONT.title, 'bold');
+  ctx.fillText(_route ? MODE_LABEL[d.mode] + ' ' + R.fmtTime(_route.time) + ' · ' + R.fmtDist(_route.dist) : 'No route',
+               x, g.sheetY + 22, w);
+  ctx.fillRect(x, g.listY - RULE, w, RULE);
+  var pages = Math.max(1, Math.ceil(steps.length / g.per));
+  var page = Math.min(d.page, pages - 1);
+  for (var r = 0; r < g.per; r++) {
+    var i = page * g.per + r, st = steps[i];
+    if (!st) break;
+    var ry = g.listY + r * g.rowH;
+    arrow(ctx, st.turn, x, ry + 9, 42, '#000000');
+    ctx.setFont(FONT.small);
+    ctx.fillText(st.turn === 'arrive' ? 'Arrive at' : st.verb, x + 58, ry + 7, w - 140);
+    ctx.setFont(FONT.body, 'bold');
+    ctx.fillText(st.turn === 'arrive' ? d.to.name : (st.street || ' '), x + 58, ry + 27, w - 140);
+    ctx.setFont(FONT.body);
+    if (st.dist) { var dm = ctx.measureText(R.fmtDist(st.dist)).width; ctx.fillText(R.fmtDist(st.dist), x + w - dm, ry + 19); }
+    if (d.phase === 'nav' && i === d.step) ctx.fillRect(x - GAP, ry + 6, 4, g.rowH - 12);
+    ctx.fillRect(x + 58, ry + g.rowH - RULE, w - 58, RULE);
+    if (i > 0) registerHitZone(env, 0, ry, W, g.rowH, 'dir_row_' + i);
+  }
+  var fy = L.controlY;
+  A.floatIcon(ctx, env, 'chevron_left', I, fy, K, K, page > 0 ? 'dir_sheet_prev' : null);
+  ctx.setFont(FONT.body, 'bold');
+  var pg = (page + 1) + '/' + pages, pm = ctx.measureText(pg).width, gapW = 96;
+  ctx.fillText(pg, I + K + (gapW - pm) / 2, fy + (K - 22) / 2);
+  A.floatIcon(ctx, env, 'chevron_right', I + K + gapW, fy, K, K, page < pages - 1 ? 'dir_sheet_next' : null);
+  var bx = I + 2 * K + gapW + GAP;
+  if (d.phase === 'overview') A.floatBtn(ctx, env, 'Start', bx, fy, W - I - bx, K, _route ? 'dir_start' : null, { filled: !!_route });
+  else A.floatBtn(ctx, env, 'Close', bx, fy, W - I - bx, K, 'dir_sheet_close');
+}
+
+// ---- input ---------------------------------------------------------------
+
+// Back: sheet -> its screen, Navigate -> Overview, Overview -> plain map.
+function back(env) {
+  var d = dir(env);
+  if (d.sheet) d.sheet = false;
+  else if (d.phase === 'nav') { d.phase = 'overview'; d.fitted = false; _snap = null; env.timer(5000); }
+  else stop(env);
+  bump();
+  return claimed();
+}
+
+// Returns undefined when directions has nothing to say about this event.
+function input(env, ev) {
+  var d = dir(env), s = env.state, inp = env.input || {}, hit = inp.hit;
+  if (!d) return undefined;
+  if (hit === 'dir_exit' || hit === 'dir_sheet_close') return back(env);
+  if (hit === 'dir_end') { stop(env); return true; }
+  if (hit === 'dir_swap' && d.from) {
+    var f = d.from; d.from = d.to; d.to = f; d.fitted = false; bump(); return true;
+  }
+  if (hit && hit.indexOf('dir_mode_') === 0) {
+    d.mode = hit.slice(9); s.dirMode = d.mode; d.fitted = false; d.page = 0; bump(); return true;
+  }
+  if (hit === 'dir_start' && _route) {
+    d.phase = 'nav'; d.sheet = false; d.step = 1; d.follow = true; d.manual = false; _offN = 0;
+    _lastPoll = 0;
+    s.zoom = Math.max(s.zoom, 17);
+    env.timer(POLL_MS);
+    A.requestLocation(env);
+    if (!gpsGood()) frameStep(env);
+    bump(); return true;
+  }
+  if (hit === 'dir_steps') { d.sheet = true; d.page = d.phase === 'nav' ? Math.floor(d.step / sheetRows(env, A.layout()).per) : 0; bump(); return true; }
+  if (hit === 'dir_sheet_prev') { d.page = Math.max(0, d.page - 1); bump(); return true; }
+  if (hit === 'dir_sheet_next') { d.page++; bump(); return true; }
+  if (hit && hit.indexOf('dir_row_') === 0 && _route) {
+    d.step = Math.max(1, Math.min(_route.steps.length - 1, +hit.slice(8)));
+    d.phase = 'nav'; d.manual = true; d.sheet = false;
+    env.timer(POLL_MS);
+    frameStep(env); bump(); return true;
+  }
+  if ((hit === 'dir_prev' || hit === 'dir_next') && _route) {
+    d.step = Math.max(1, Math.min(_route.steps.length - 1, d.step + (hit === 'dir_next' ? 1 : -1)));
+    if (gpsGood()) d.manual = true;
+    frameStep(env); bump(); return true;
+  }
+  if (hit === 'dir_recenter') {
+    d.manual = false; d.follow = true;
+    if (_snap) followYou(env, _snap);
+    bump(); return true;
+  }
+  // Sheet open: the map under it does nothing.
+  if (d.sheet && hit) return true;
+  // Panning in Live stops following until Locate.
+  if (d.phase === 'nav' && ev && (ev.kind === 'drag' || ev.kind === 'dragend' || ev.kind === 'pinch')) {
+    if (d.follow) { d.follow = false; bump(); }
+  }
+  return undefined;
+}
+
+// What the map's canvases depend on.
+function lineDeps(env) {
+  var d = dir(env);
+  return d ? [_rev, _routeKey, d.phase, d.step, d.manual, _snap ? _snap.seg : -1,
+              _snap ? Math.round(_snap.along / 10) : 0] : 0;
+}
+
+function uiDeps(env) {
+  var d = dir(env);
+  if (!d) return 0;
+  return [_rev, _routeKey, _err, d.phase, d.mode, d.sheet, d.page, d.step, d.manual, d.follow,
+          isLive(d), toTurn(d), _snap ? Math.round(remaining().time / 60) : 0, !!d.from,
+          Math.floor(Date.now() / 60000)];
+}
+
+module.exports = {
+  bind: bind, active: active, to: to, start: start, stop: stop, frame: frame, fit: fit,
+  drawLine: drawLine, overlays: overlays, input: input, back: back,
+  lineDeps: lineDeps, uiDeps: uiDeps, isNav: function (env) { var d = dir(env); return !!d && d.phase === 'nav'; }
+};

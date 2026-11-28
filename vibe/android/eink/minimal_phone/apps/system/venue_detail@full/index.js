@@ -7,6 +7,8 @@
 //
 // "Show on map" publishes cacheShared('_venueGoto', {lat, lon}) and emits an
 // embed result so modal_host pops back to the map, which then recenters.
+// "Directions" publishes '_mapDirections' the same way: the map opens its
+// route Overview on the venue.
 
 function wrapLines(ctx, text, maxW) {
   var words = (text || '').split(/\s+/);
@@ -37,10 +39,13 @@ module.exports = {
   onInput: function(events, env) {
     return eachInputEvent(env, events, function(env) {
       if (handleBack(env)) return true;
-      if ((env.input || {}).hit !== 'vd_center') return false;
+      var hit = (env.input || {}).hit;
+      if (hit !== 'vd_center' && hit !== 'vd_dir') return false;
       var g = env.cache('vdGoto');
-      if (!g) return false;
-      if (env.cacheShared) env.cacheShared('_venueGoto', { lat: g.lat, lon: g.lon });
+      if (!g || !env.cacheShared) return false;
+      // Directions: the map under this modal opens its Overview on the venue.
+      if (hit === 'vd_dir') env.cacheShared('_mapDirections', { lat: g.lat, lon: g.lon, name: g.name });
+      else env.cacheShared('_venueGoto', { lat: g.lat, lon: g.lon });
       emitEmbedResult(env, { type: 'goto', value: g.name });
       return true;
     });
@@ -105,7 +110,8 @@ function venueTree(env) {
         var bw = Math.min(maxW, uiTouchSize(env, 260, { min: 260, max: 420 }));
         var bh = uiTouchSize(env, 56, { min: 56, max: 96 });
         var by = y + GAP * 2;
-        drawButton(ctx, env, 'Show on map', x, by, bw, bh, 'vd_center', { filled: true, size: FONT.body });
+        drawButton(ctx, env, 'Directions', x, by, bw, bh, 'vd_dir', { filled: true, size: FONT.body });
+        drawButton(ctx, env, 'Show on map', x, by + bh + GAP, bw, bh, 'vd_center', { size: FONT.body });
       }
     }
   }).enter({ opacity: 1, scale: 1 })]);
