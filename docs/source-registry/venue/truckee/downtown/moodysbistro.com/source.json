@@ -1,0 +1,19 @@
+{
+  "host": "moodysbistro.com",
+  "type": "venue",
+  "name": "Moody's Bistro Bar & Beats",
+  "city": "truckee",
+  "hood": "downtown",
+  "address": "10007 Bridge St, Truckee, CA",
+  "url": "https://www.moodysbistro.com/",
+  "access": "js-api",
+  "genre": "jazz / blues / funk",
+  "active": true,
+  "notes": "Seeded Nov 2026 (tahoe-venue-seed.mjs); backend from detect-backend.",
+  "backend": {
+    "kind": "the-events-calendar"
+  },
+  "lat": 39.3285081,
+  "lon": -120.1838366,
+  "geo_verified": true
+}

@@ -1,0 +1,16 @@
+{
+  "host": "goldennugget.com",
+  "type": "venue",
+  "name": "Golden Nugget Lake Tahoe",
+  "city": "stateline",
+  "hood": "casino-core",
+  "address": "50 US-50, Stateline, NV",
+  "url": "https://www.goldennugget.com/lake-tahoe/",
+  "access": "direct",
+  "genre": "touring / casino",
+  "active": true,
+  "notes": "Seeded Nov 2026 (tahoe-venue-seed.mjs); backend from detect-backend.",
+  "lat": 38.9634700,
+  "lon": -119.9406500,
+  "geo_verified": true
+}

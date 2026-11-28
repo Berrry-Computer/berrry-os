@@ -1,0 +1,16 @@
+{
+  "host": "truckeetavern.com",
+  "type": "venue",
+  "name": "Truckee Tavern & Grill",
+  "city": "truckee",
+  "hood": "downtown",
+  "address": "10009 Bridge St, Truckee, CA",
+  "url": "https://www.truckeetavern.com/",
+  "access": "js-api",
+  "genre": "acoustic / local",
+  "active": true,
+  "notes": "Seeded Nov 2026 (tahoe-venue-seed.mjs); backend from detect-backend.",
+  "backend": {
+    "kind": "squarespace"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "host": "cottonwoodrestaurant.com",
+  "type": "venue",
+  "name": "Cottonwood Restaurant",
+  "city": "truckee",
+  "hood": "hilltop",
+  "address": "10142 Rue Hilltop, Truckee, CA",
+  "url": "https://www.cottonwoodrestaurant.com/",
+  "access": "js-api",
+  "genre": "jazz / acoustic / dinner",
+  "active": true,
+  "notes": "Seeded Nov 2026 (tahoe-venue-seed.mjs); backend from detect-backend.",
+  "backend": {
+    "kind": "squarespace"
+  }
+}

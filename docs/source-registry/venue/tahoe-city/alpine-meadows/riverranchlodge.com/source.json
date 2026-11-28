@@ -1,0 +1,13 @@
+{
+  "host": "riverranchlodge.com",
+  "type": "venue",
+  "name": "River Ranch Lodge",
+  "city": "tahoe-city",
+  "hood": "alpine-meadows",
+  "address": "2285 River Rd, Tahoe City, CA",
+  "url": "https://www.riverranchlodge.com/",
+  "access": "direct",
+  "genre": "local / patio",
+  "active": true,
+  "notes": "Seeded Nov 2026 (tahoe-venue-seed.mjs); backend from detect-backend."
+}

@@ -51,7 +51,7 @@ function priority(entry, dow) {
 // specials, trivia/karaoke, screenings) and date-only stubs. Curation drops
 // them here so the schedule stays live-music. Blocklist (music genres are too
 // varied to allowlist); default = keep.
-const NONMUSIC = /\b(pilates|yoga|aikido|zumba|tai ?chi|meditation|spin class|class|lesson|workshop|seminar|lecture|\bcamp\b|trivia|bingo|quiz night|(?<!live[- ]band )karaoke|sketch|figure drawing|keep the pint|meetup|mix (&|&amp;|&#0?38;|and) mingle|speed dating|poet(ry)?|a reading|happy hour|brunch|farmers?.market|wine tasting|tasting room|watch party|watch [a-z. ]+ vs|big screen|viewing party|world cup|\bvs\.?\b|screening|\bfilm\b|movie|book club|story ?time|meeting|comedy|stand[- ]?up|taco tuesday|game night|mah ?jong|singo|milonga|tango|line danc(e|ing)|plant swap|paint|kids|toddler|worship|sunday service|networking|private event|industry night|case of the mondays|\bgala\b|fundraiser gala|author (talk|event)|speaker series|redesigning the stories|the musical|\bbroadway\b|\bimprov\b|youth theat|children'?s theat|\bPYTC\b)\b/i;
+const NONMUSIC = /\b(pilates|yoga|aikido|zumba|tai ?chi|meditation|spin class|class|lesson|workshop|seminar|lecture|\bcamp\b|trivia|bingo|quiz night|(?<!live[- ]band )karaoke|sketch|figure drawing|keep the pint|tree lighting|magic (show|fusion)|\bmagician|nightclub|hockey|meetup|mix (&|&amp;|&#0?38;|and) mingle|speed dating|poet(ry)?|a reading|happy hour|brunch|farmers?.market|wine tasting|tasting room|watch party|watch [a-z. ]+ vs|big screen|viewing party|world cup|\bvs\.?\b|screening|\bfilm\b|movie|book club|story ?time|meeting|comedy|stand[- ]?up|taco tuesday|game night|mah ?jong|singo|milonga|tango|line danc(e|ing)|plant swap|paint|kids|toddler|worship|sunday service|networking|private event|industry night|case of the mondays|\bgala\b|fundraiser gala|author (talk|event)|speaker series|redesigning the stories|the musical|\bbroadway\b|\bimprov\b|youth theat|children'?s theat|\bPYTC\b)\b/i;
 // Feed category (schema.org @type via venue-fetch) is authoritative when present: a
 // ComedyEvent/ScreeningEvent/etc. drops regardless of title, catching the name-only
 // noise (a bare comedian name, an untitled musical) a text blocklist can't. Music /
@@ -143,6 +143,9 @@ const combo = opt("--combo", null);
 const doWrite = args.includes("--write");
 const cityPresets = {
   "sf-east-bay": ["san-francisco", "oakland", "berkeley", "albany"],
+  // Both shores + Truckee; aggregator leads carry their own city (Stateline, Zephyr Cove, ...).
+  "lake-tahoe": ["south-lake-tahoe", "stateline", "zephyr-cove", "meyers", "truckee", "tahoe-city", "olympic-valley",
+    "kings-beach", "carnelian-bay", "tahoe-vista", "crystal-bay", "incline-village", "homewood", "tahoma", "glenbrook"],
   "east-bay": [
     "alameda", "albany", "antioch", "berkeley", "concord", "danville",
     "dublin", "el-cerrito", "emeryville", "fremont", "hayward",
@@ -200,6 +203,9 @@ for (const host of hosts) {
   }
   else if (prio < 9) fetchQueue.push([prio, host, name, c ? "stale" : "missing"]);
 }
+// No music room starts a set at 4-8am: that's an am/pm slip in the source (AleWorX's
+// 5:00 "Sidewalk Sound Waves" is 5pm the next day). Flip it and say so.
+for (const e of playing) if (e.start != null && e.start >= 4 && e.start < 8) { e.start += 12; e.note = [e.note, "time read as pm (source says am)"].filter(Boolean).join("; "); }
 const seenPlaying = new Set();
 const deduped = [];
 for (const e of playing) {
@@ -230,9 +236,11 @@ for (const agg of fs.existsSync(AGG) ? fs.readdirSync(AGG) : []) {
   const label = (reg[agg] && reg[agg].name) || agg;
   for (const a of JSON.parse(fs.readFileSync(f, "utf8")).events || []) {
     if (a.date !== date) continue;
-    if (!includeNonMusic && !(a.cats || []).some((c) => /music|concert|jazz|blues/i.test(c)) && !isMusic(a.act)) continue;
+    // Categorised feeds (Visit Lake Tahoe tags magic shows and hockey 'Attractions'): no music category = not music.
+    if (!includeNonMusic && (a.cats || []).length && !(a.cats || []).some((c) => /music|concert|jazz|blues/i.test(c))) continue;
     if (!includeNonMusic && !isMusic(a.act)) continue;
-    if (/^\s*(untitled|tba|tbd|private event)\s*$/i.test(a.act || "")) continue;   // placeholder listing, no act
+    if (/^\s*(untitled|tba|tbd|private event)\s*$/i.test(a.act || "")) continue;
+    if (a.start === 0 && (a.end == null || a.end >= 23.5)) continue;   // all-day listing (a festival), not a set   // placeholder listing, no act
     const wh = hostOf(a.website), an = normName(a.venue);
     const social = /(^|\.)(instagram|facebook|linktr|eventbrite|yelp|google|tiktok|x|twitter)\.(com|ee)$/.test(wh);
     // "Royal Cuckoo Organ Lounge" ~ registry "The Royal Cuckoo": name prefix match (>= 6 chars).
@@ -250,8 +258,10 @@ for (const agg of fs.existsSync(AGG) ? fs.readdirSync(AGG) : []) {
     if (near.length) continue;
     const ev = { host: host || "lead:" + normName(a.venue), name: entry ? entry.name : a.venue, city, hood: entry && entry.hood,
       act: a.act, genre: `via ${label}`, start: a.start, end: a.end, price: a.price, url: a.url, lead: agg, registered: !!host,
-      lat: entry && entry.geo_verified === true ? entry.lat : undefined, lon: entry && entry.geo_verified === true ? entry.lon : undefined,
-      geo_verified: !!(entry && entry.geo_verified === true) };
+      // Unregistered venue: the aggregator's own venue geo pins it (map item marked verified:false).
+      lat: entry && entry.geo_verified === true ? entry.lat : (typeof a.lat === "number" ? a.lat : undefined),
+      lon: entry && entry.geo_verified === true ? entry.lon : (typeof a.lon === "number" ? a.lon : undefined),
+      geo_verified: !!(entry && entry.geo_verified === true), geo_agg: !(entry && entry.geo_verified === true) && typeof a.lat === "number" };
     playing.push(ev); leads.push(ev);
   }
 }
@@ -315,7 +325,7 @@ if (doWrite && combo) {
   fs.writeFileSync(path.join(outdir, "schedule.json"), JSON.stringify(sched, null, 2) + "\n");
   const pinByHost = new Map();
   for (const e of playing) {
-    if (!e.geo_verified || typeof e.lat !== "number" || typeof e.lon !== "number" || pinByHost.has(e.host)) continue;
+    if (!(e.geo_verified || e.geo_agg) || typeof e.lat !== "number" || typeof e.lon !== "number" || pinByHost.has(e.host)) continue;
     pinByHost.set(e.host, {
       name: decodeEntities(e.name),
       lat: e.lat,
@@ -323,7 +333,7 @@ if (doWrite && combo) {
       label: `${fmtHour(e.start)} ${decodeEntities(e.act || "")}`.trim(),
       star: !!e.star,
       src: e.host,
-      verified: true
+      verified: !!e.geo_verified
     });
   }
   if (pinByHost.size) {

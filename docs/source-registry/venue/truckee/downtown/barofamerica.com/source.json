@@ -1,0 +1,16 @@
+{
+  "host": "barofamerica.com",
+  "type": "venue",
+  "name": "Bar of America",
+  "city": "truckee",
+  "hood": "downtown",
+  "address": "10040 Donner Pass Rd, Truckee, CA",
+  "url": "https://www.barofamerica.com/",
+  "access": "direct",
+  "genre": "rock / cover / dance",
+  "active": true,
+  "notes": "Seeded Nov 2026 (tahoe-venue-seed.mjs); backend from detect-backend.",
+  "lat": 39.3282867,
+  "lon": -120.1843172,
+  "geo_verified": true
+}

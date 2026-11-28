@@ -683,6 +683,31 @@ async function hYoshis(entry, month) {
   return out;
 }
 
+// Elementor event grids (Crystal Bay Casino): each event is an <h3> date link
+// ("Nov 27") and an <h2> title link to the same /event/ URL; the time ("8:00 pm")
+// and room ("Crown Room") follow in the post-info list.
+async function hElementorEvents(entry, month) {
+  const b = entry.backend || {};
+  const r = await getPage(entry.host, b.url || entry.url, BROWSER);
+  if (!r.text) return null;
+  const t = r.text, year = month.slice(0, 4), out = [], seen = new Set();
+  const heads = [...t.matchAll(/elementor-heading-title[^>]*>\s*<a href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)].map((m) => ({ href: m[1], text: stripTags(decodeEntities(m[2])), at: m.index }));
+  for (let i = 0; i < heads.length; i++) {
+    const d = heads[i].text.match(/^([A-Za-z]{3,9})\.?\s+(\d{1,2})$/); if (!d) continue;
+    const mo = MONTHS[d[1].slice(0, 3).toLowerCase()]; if (!mo) continue;
+    const date = `${year}-${mo}-${d[2].padStart(2, "0")}`;
+    if (!date.startsWith(month)) continue;
+    const title = heads.slice(i + 1, i + 4).find((h) => h.href === heads[i].href && !/^[A-Za-z]{3,9}\.?\s+\d{1,2}$/.test(h.text));
+    if (!title || seen.has(heads[i].href)) continue;
+    seen.add(heads[i].href);
+    const tail = stripTags(t.slice(title.at, title.at + 4000));
+    const room = (tail.match(/\b(Crown Room|Red Room|Showroom|Lounge|Ballroom)\b/) || [])[1];
+    const age = (tail.match(/\b(21\+|18\+|All Ages)/i) || [])[1];
+    out.push({ date, act: title.text.slice(0, 120), genre: "", start: parseTime(tail), end: null, ...(room ? { note: room } : {}), ...(age ? { age } : {}), url: heads[i].href });
+  }
+  return out;
+}
+
 async function hEtix(entry, month) {
   const r = await getPage(entry.host, entry.url || ("https://www." + entry.host), BROWSER);
   if (!r.text) return null;
@@ -1616,7 +1641,7 @@ const HANDLERS = {
   "simple-events-calendar": hSimpleEventsCalendar,
   "tupelo-calendar": hTupeloCalendar,
   "cornerstone-webflow": hCornerstoneWebflow,
-  "html-list": hHtmlList, "json-map": hJsonMap, "weebly-blog": hWeeblyBlog, "yoshis": hYoshis,   // semi-universal, selector-configured
+  "html-list": hHtmlList, "json-map": hJsonMap, "weebly-blog": hWeeblyBlog, "yoshis": hYoshis, "elementor-events": hElementorEvents,   // semi-universal, selector-configured
   etix: hEtix, seetickets: hSeetickets, ticketweb: hTicketweb,
   wix: hWix, "wix-events": hWix,
   axs: hAxs, aeg: hAxs,
@@ -1787,7 +1812,7 @@ function pastDated(host, month) {
 
 // Aggregators with a tribe (The Events Calendar) REST feed carry venue name, website
 // and geo per event, which is enough to match them to registry hosts.
-const AGG_TRIBE = { "offbeatsf.com": "https://offbeatsf.com" };
+const AGG_TRIBE = { "offbeatsf.com": "https://offbeatsf.com", "visitlaketahoe.com": "https://visitlaketahoe.com", "moonshineink.com": "https://www.moonshineink.com" };
 // DoStuff network (dothebay.com): /events/music/YYYY/M/D page 1 holds that day's
 // whole music list as schema.org microdata cards (name, venue, locality, geo, startDate).
 const AGG_DOSTUFF = { "dothebay.com": "https://dothebay.com" };
