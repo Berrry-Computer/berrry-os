@@ -15,7 +15,8 @@ var HANDOFF = '.agent-handoff.json';
 
 function uuid() {
   var h = '0123456789abcdef', s = '';
-  for (var i = 0; i < 36; i++) s += i === 8 || i === 13 || i === 18 || i === 23 ? '-' : i === 14 ? '4' : h[Math.floor(Math.random() * 16)];
+  // RFC 4122 v4: version nibble 4, variant 8-b.
+  for (var i = 0; i < 36; i++) s += i === 8 || i === 13 || i === 18 || i === 23 ? '-' : i === 14 ? '4' : i === 19 ? '89ab'[Math.floor(Math.random() * 4)] : h[Math.floor(Math.random() * 16)];
   return s;
 }
 
