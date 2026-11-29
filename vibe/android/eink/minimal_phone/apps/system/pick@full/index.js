@@ -18,6 +18,11 @@
 //   +----------------+
 //
 // Params: q (header title), o1..o8 (option specs), l1..l8 (labels; the reply).
+//
+// Or f=<file> under vibe/data/ (an agent writes pick/<name>.json):
+//   {"q": "What next?", "options": [{"spec": "app.x@full", "label": "X"}, ...]}
+// so the box is three rows (@ spec, ? f=...) instead of one per param. An
+// agent puts a blank line between box rows, so a long box overflows the screen.
 
 function reply(env, text) {
   if (!emitEmbedResult(env, { type: 'submit', value: text })) {
@@ -27,6 +32,37 @@ function reply(env, text) {
 
 // Option list from params. Shared by render and onInput so the two cannot drift
 // on how o1..o8 / l1..l8 are interpreted.
+var _file = null;   // {f, mtime, data}: the parsed f= file
+
+// The f= file's {q, options}, re-read when it changes; null without f.
+function fileParams(env, p) {
+  if (!p.f || !env.fs) return null;
+  var st = env.fs.stat(p.f);
+  var mtime = st ? st.mtime : 0;
+  if (!_file || _file.f !== p.f || _file.mtime !== mtime) {
+    var data = null;
+    try { data = JSON.parse(env.fs.read(p.f) || 'null'); } catch (e) { env.log('pick: bad ' + p.f); }
+    _file = { f: p.f, mtime: mtime, data: data };
+  }
+  return _file.data;
+}
+
+// The params with an f= file folded in: its q and options as q, o<i>, l<i>.
+function effective(env) {
+  var p = env.params || {};
+  var d = fileParams(env, p);
+  if (!d) return p;
+  var out = {};
+  for (var k in p) out[k] = p[k];
+  if (d.q && !out.q) out.q = d.q;
+  var list = Array.isArray(d.options) ? d.options : [];
+  for (var i = 0; i < list.length && i < 8; i++) {
+    out['o' + (i + 1)] = list[i].spec;
+    out['l' + (i + 1)] = list[i].label;
+  }
+  return out;
+}
+
 function options(p) {
   var out = [];
   for (var i = 1; i <= 8; i++) {
@@ -43,7 +79,7 @@ module.exports = {
   onInput: function (events, env) {
     return eachInputEvent(env, events, function (env) {
       if (handleBack(env)) return true;
-      var p = env.params || {};
+      var p = effective(env);
       var opts = options(p);
       var n = opts.length;
       if (!n) return false;
@@ -77,7 +113,7 @@ module.exports = {
 };
 
 function pickTree(env) {
-  var p = env.params || {};
+  var p = effective(env);
   var opts = options(p);
 
   var W = env.w, H = env.h;

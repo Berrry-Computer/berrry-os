@@ -291,7 +291,7 @@ function drawModalChip(ctx, env, p, x, y, w, h) {
     ctx.fillText(label, x + 14, y + Math.floor((chipH - FONT.body) / 2), w - 28);
     ctx.setColor('#000000');
 
-    var lines = chipSummary(p.params);
+    var lines = chipSummary(p.params, env);
     ctx.setFont(FONT.body);
     var lh = FONT.body + 10, ly = y + chipH + 10;
     for (var i = 0; i < lines.length && ly + FONT.body <= y + h; i++, ly += lh) {
@@ -303,9 +303,20 @@ function drawModalChip(ctx, env, p, x, y, w, h) {
 
 // What a modal widget asks, from its params: q first, then the choice labels
 // (app.pick's l1..l8, app.ask's a..f), numbered. Specs and _keys are left out.
-function chipSummary(params) {
+function chipSummary(params, env) {
     var out = [];
     if (!params) return out;
+    // app.pick's f= file (data-relative JSON {q, options: [{spec, label}]}).
+    if (params.f && env && env.fs) {
+        var d = null;
+        try { d = JSON.parse(env.fs.read(params.f) || 'null'); } catch (e) {}
+        if (d) {
+            if (d.q) out.push(String(d.q));
+            var list = Array.isArray(d.options) ? d.options : [];
+            for (var fi = 0; fi < list.length; fi++) out.push((fi + 1) + '  ' + list[fi].label);
+            return out;
+        }
+    }
     if (params.q) out.push(String(params.q));
     var n = 0;
     for (var i = 1; i <= 8; i++) if (params['l' + i] != null) out.push(++n + '  ' + params['l' + i]);

@@ -567,6 +567,8 @@ read -r REPLY               # blocks until the user taps/submits; widget termWri
 +----------------+
 ```
 
+**Keep modal boxes short.** A box emitted from an agent turn has a blank line between every row, so each `?` param costs two screen rows and an 8-option picker overflows the terminal. For more than two options, write them to `vibe/data/pick/<name>.json` (`{"q": "...", "options": [{"spec": "...", "label": "..."}]}`) and pass `? f=pick/<name>.json`: the box is `@ app.pick@full` + one `?` row. The terminal's launch chip lists the question and choices from the same file.
+
 Note: a brand-new widget directory won't appear until something forces a reload — see "New widget directories don't hot-reload" under Hot reload. Rewriting `lib/_stdlib.js` is the usual way.
 
 ## Key Implementation Details

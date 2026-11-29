@@ -22,20 +22,13 @@ var FAKE_LINES = [
   '| ? c=NYC             |',
   '+---------------------+',
   '$ show all glyphs',
-  // A modal box as an agent emits it: a blank line between every row.
+  // A modal box as an agent emits it: a blank line between every row, its
+  // options in a data file (app.pick f=) so it stays short.
   '+- berrry modal ----------+',
   '',
   '| @ app.pick@full         |',
   '',
-  '| ? q=What next?          |',
-  '',
-  '| ? o1=app.next_a@full    |',
-  '',
-  '| ? l1=Enter opens top app |',
-  '',
-  '| ? o2=app.next_b@full    |',
-  '',
-  '| ? l2=Search everything  |',
+  '| ? f=pick/next.json      |',
   '',
   '+-------------------------+',
   '$ pick again',
