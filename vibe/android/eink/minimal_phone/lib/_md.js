@@ -7,7 +7,7 @@
 //     type: 'h' {level, text} | 'p' {text} | 'li' {ordered, n, check, indent, text}
 //           | 'quote' {text} | 'code' {lang, text} | 'hr' | 'table' {rows}
 //     line0/line1: 0-based first/last source line
-//   runs(text) -> [{ t, b, code, link }]    **bold**, __bold__, `code`, [text](url)
+//   runs(text) -> [{ t, b, code, link, strike }]  **bold**, __bold__, `code`, [text](url), ~~gone~~
 //   replace(text, block, src) -> text       swap a block's lines (src '' deletes)
 //   append(text, src) -> text
 //   diff(oldBlocks, newBlocks) -> { added: {newIndex: true}, removed: [{before: newIndex, block}] }
@@ -61,14 +61,15 @@ function blocks(text) {
 }
 
 function runs(text) {
-  var out = [], re = /\*\*([^*]+)\*\*|__([^_]+)__|`([^`]+)`|\[([^\]]+)\]\(([^)]*)\)|\*([^*\s][^*]*)\*/g, last = 0, m;
+  var out = [], re = /\*\*([^*]+)\*\*|__([^_]+)__|`([^`]+)`|\[([^\]]+)\]\(([^)]*)\)|~~([^~]+)~~|\*([^*\s][^*]*)\*/g, last = 0, m;
   text = String(text);
   while ((m = re.exec(text))) {
     if (m.index > last) out.push({ t: text.slice(last, m.index) });
     if (m[1] != null || m[2] != null) out.push({ t: m[1] != null ? m[1] : m[2], b: true });
     else if (m[3] != null) out.push({ t: m[3], code: true });
     else if (m[4] != null) out.push({ t: m[4], link: m[5] });
-    else out.push({ t: m[6] });          // *italic*: no italic face; drop the stars
+    else if (m[6] != null) out.push({ t: m[6], strike: true });
+    else out.push({ t: m[7] });          // *italic*: no italic face; drop the stars
     last = re.lastIndex;
   }
   if (last < text.length) out.push({ t: text.slice(last) });

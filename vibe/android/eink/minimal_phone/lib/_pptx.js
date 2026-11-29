@@ -1,10 +1,18 @@
-// _pptx.js -- PowerPoint .pptx -> deck pages for app.pager / app.deck,
-// read-only (docs/office.md). Title placeholder -> heading, body
-// placeholder paragraphs -> bullets (indented by level), subtitle and text
-// boxes -> body, tables -> bullet rows, speaker notes -> notes. Pictures,
-// charts and media are counted in `kept`.
+// _pptx.js -- PowerPoint .pptx <-> deck pages for app.pager / app.deck
+// (docs/office.md). Title placeholder -> heading, body placeholder
+// paragraphs -> bullets (indented by level), subtitle and text boxes ->
+// body, tables -> bullet rows, speaker notes -> notes. Pictures, charts and
+// media are counted in `kept`.
 //
-//   read(u8) -> { pages: [{ type: 'slide', title, heading, body, bullets, notes }], kept }
+//   read(u8) -> { pages: [{ type: 'slide', title, heading, body, bullets, notes, _slide, _src }], kept }
+//     _slide: the slide part the page came from; _src: which shape each
+//     field came from (so a write knows where it goes back)
+//   write(u8, oldPages, newPages) -> { bytes, dropped: [...] }
+//     in place: changed text goes into the same shapes (paragraph and run
+//     formatting of the first paragraph kept), slides reorder / delete in
+//     the presentation's slide list, a page without _slide clones the slide
+//     before it. Every other part keeps its bytes. `dropped` names edits
+//     with nowhere to go (a heading on a slide with no title box).
 
 var Z = require('_fflate');
 var X = require('_xml');
@@ -57,7 +65,7 @@ function shapes(xml) {
         if (u.local === 'ph' && !u.close) { var a = u.attrs(); ph = a.type || (a.idx != null ? 'body' : 'body'); }
         if (u.local === 'txBody' && !u.close && !u.self) { body = X.element(xml, u); return false; }
       }, el.inner[0]);
-      if (body) out.push({ ph: ph, paras: paragraphs(xml, body) });
+      if (body) out.push({ ph: ph, paras: paragraphs(xml, body), body: body });
     } else if (t.local === 'tbl') {
       var tb = X.element(xml, t), rows = [];
       X.tags(xml, function (u) {
@@ -90,15 +98,15 @@ function read(u8) {
     if (!xml) return;
     pics += (xml.match(/<p:pic\b/g) || []).length;
     charts += (xml.match(/\/chart"/g) || []).length;
-    var heading = '', body = [], bullets = [], notes = '';
+    var heading = '', body = [], bullets = [], notes = '', src = {};
     shapes(xml).forEach(function (s) {
-      if (s.table) { s.table.forEach(function (r) { bullets.push(r.join(' | ')); }); return; }
+      if (s.table) { s.table.forEach(function (r) { bullets.push(r.join(' | ')); }); src.bullets = 'table'; return; }
       var text = s.paras.map(function (p) { return p.text; });
-      if (s.ph === 'title' || s.ph === 'ctrTitle') { if (!heading) heading = text.join(' '); else body.push(text.join(' ')); }
-      else if (s.ph === 'subTitle') body.push(text.join(' '));
+      if (s.ph === 'title' || s.ph === 'ctrTitle') { if (!heading) { heading = text.join(' '); src.heading = 'title'; } else { body.push(text.join(' ')); src.body = 'mixed'; } }
+      else if (s.ph === 'subTitle') { body.push(text.join(' ')); src.body = src.body ? 'mixed' : 'sub'; }
       else if (s.ph === 'dt' || s.ph === 'ftr' || s.ph === 'sldNum' || s.ph === 'hdr') return;
-      else if (s.ph) s.paras.forEach(function (p) { bullets.push(new Array(Math.min(p.lvl, 4) + 1).join('  ') + p.text); });
-      else body.push(text.join(' '));
+      else if (s.ph) { s.paras.forEach(function (p) { bullets.push(new Array(Math.min(p.lvl, 4) + 1).join('  ') + p.text); }); src.bullets = src.bullets ? 'mixed' : 'body'; }
+      else { body.push(text.join(' ')); src.body = src.body ? 'mixed' : 'text'; }
     });
     var r = rels(files, part);
     Object.keys(r).forEach(function (k) {
@@ -109,12 +117,11 @@ function read(u8) {
       }
       if (/\/(audio|video|media)$/.test(r[k].type)) media++;
     });
-    var page = { type: 'slide', title: heading || 'Slide ' + (n + 1) };
+    var page = { type: 'slide', title: heading || 'Slide ' + (n + 1), _slide: part, _src: src };
     if (heading) page.heading = heading;
     if (body.length) page.body = body.join('\n');
     if (bullets.length) page.bullets = bullets;
     if (notes) page.notes = notes;
-    if (!heading && !body.length && !bullets.length) page.body = '(no text on this slide)';
     pages.push(page);
   });
   var kept = [];
@@ -125,4 +132,142 @@ function read(u8) {
   return { pages: pages, kept: kept };
 }
 
-module.exports = { read: read };
+// ---- writing --------------------------------------------------------------
+
+function u(s) { return Z.strToU8(s); }
+
+// Replace a txBody's paragraphs, keeping bodyPr/lstStyle and the first
+// paragraph's pPr / run rPr as the template.
+function setParas(xml, body, paras) {
+  var inner = xml.slice(body.inner[0], body.inner[1]);
+  var head = (/^\s*(<a:bodyPr\b[^>]*\/>|<a:bodyPr\b[\s\S]*?<\/a:bodyPr>)?\s*(<a:lstStyle\b[^>]*\/>|<a:lstStyle\b[\s\S]*?<\/a:lstStyle>)?/.exec(inner) || [''])[0];
+  var p0 = /<a:p\b[\s\S]*?<\/a:p>/.exec(inner), pPr = '', rPr = '<a:rPr lang="en-US" dirty="0"/>';
+  if (p0) {
+    var m1 = /<a:pPr\b[^>]*\/>|<a:pPr\b[\s\S]*?<\/a:pPr>/.exec(p0[0]);
+    if (m1) pPr = m1[0].replace(/\s+lvl="\d+"/, '');
+    var m2 = /<a:rPr\b[^>]*\/>|<a:rPr\b[\s\S]*?<\/a:rPr>/.exec(p0[0]);
+    if (m2) rPr = m2[0];
+  }
+  var ps = paras.length ? paras.map(function (p) {
+    var pp = pPr ? pPr.replace(/^<a:pPr\b/, '<a:pPr' + (p.lvl ? ' lvl="' + p.lvl + '"' : '')) : (p.lvl ? '<a:pPr lvl="' + p.lvl + '"/>' : '');
+    return '<a:p>' + pp + (p.text ? '<a:r>' + rPr + '<a:t>' + X.encode(p.text) + '</a:t></a:r>' : '') + '</a:p>';
+  }).join('') : '<a:p/>';
+  return xml.slice(0, body.inner[0]) + head + ps + xml.slice(body.inner[1]);
+}
+
+function bulletParas(list) {
+  return (list || []).map(function (b) {
+    var m = /^(\s*)([\s\S]*)$/.exec(String(b));
+    return { text: m[2], lvl: Math.min(8, Math.floor(m[1].length / 2)) };
+  });
+}
+
+function lines(text) { return text ? String(text).split('\n').map(function (t) { return { text: t, lvl: 0 }; }) : []; }
+
+// Patch one slide part's text from page `p` (only fields that differ from `old`).
+function patchSlide(xml, old, p, dropped, label) {
+  function target(kind) {
+    var sh = shapes(xml).filter(function (s) {
+      if (!s.body) return false;
+      if (kind === 'heading') return s.ph === 'title' || s.ph === 'ctrTitle';
+      if (kind === 'bullets') return s.ph && ['title', 'ctrTitle', 'subTitle', 'dt', 'ftr', 'sldNum', 'hdr'].indexOf(s.ph) < 0;
+      return s.ph === 'subTitle' || !s.ph;
+    });
+    return sh[0] || null;
+  }
+  [['heading', function () { return [{ text: p.heading || '', lvl: 0 }]; }],
+   ['bullets', function () { return bulletParas(p.bullets); }],
+   ['body', function () { return lines(p.body); }]].forEach(function (f) {
+    var k = f[0];
+    if (JSON.stringify(old ? old[k] || null : null) === JSON.stringify(p[k] || null)) return;
+    var src = old && old._src && old._src[k];
+    if (src === 'table' || src === 'mixed') { dropped.push(label + ': ' + k + ' (comes from a table or several boxes)'); return; }
+    var t = target(k);
+    if (!t) { if (p[k] && (!Array.isArray(p[k]) || p[k].length)) dropped.push(label + ': ' + k + ' (no ' + (k === 'heading' ? 'title' : k === 'bullets' ? 'body' : 'text') + ' box on this slide)'); return; }
+    xml = setParas(xml, t.body, f[1]());
+  });
+  return xml;
+}
+
+function relsPath(part) { var i = part.lastIndexOf('/'); return part.slice(0, i + 1) + '_rels/' + part.slice(i + 1) + '.rels'; }
+
+function write(u8, oldPages, newPages) {
+  var files = Z.unzipSync(u8), out = {}, k, dropped = [];
+  for (k in files) out[k] = files[k];
+  var pres = 'ppt/presentation.xml', px = str(files, pres), prRels = relsPath(pres), prx = str(files, prRels);
+  var ct = str(files, '[Content_Types].xml');
+  var rel = rels(files, pres), byPart = {};
+  Object.keys(rel).forEach(function (id) { byPart[rel[id].target] = id; });
+  var oldBy = {};
+  (oldPages || []).forEach(function (p) { if (p._slide) oldBy[p._slide] = p; });
+  // sldId tags as written, by r:id.
+  var tagsByRid = {}, maxId = 255;
+  X.tags(px, function (t) {
+    if (t.local !== 'sldId' || t.close) return;
+    var a = t.attrs(), rid = a['r:id'] || a[Object.keys(a).filter(function (q) { return /:id$/.test(q); })[0]];
+    tagsByRid[rid] = px.slice(t.start, t.end);
+    if (+a.id > maxId) maxId = +a.id;
+  });
+  var maxRid = 0, maxSlide = 0;
+  Object.keys(rel).forEach(function (id) { var n = +(/\d+/.exec(id) || [0])[0]; if (n > maxRid) maxRid = n; });
+  Object.keys(files).forEach(function (f) { var m = /^ppt\/slides\/slide(\d+)\.xml$/.exec(f); if (m && +m[1] > maxSlide) maxSlide = +m[1]; });
+
+  var order = [], used = {};
+  newPages.forEach(function (p, i) {
+    var label = 'slide ' + (i + 1);
+    if (p.spec || p.mermaid) { dropped.push(label + ': widget/diagram pages cannot go into a .pptx'); return; }
+    var part = p._slide && files[p._slide] && !used[p._slide] ? p._slide : null, old = part ? oldBy[part] : null;
+    if (!part) {
+      // Clone the slide before it (or the first) as the starting point.
+      var base = (order.length ? order[order.length - 1].part : null) || (newPages.filter(function (q) { return q._slide && files[q._slide]; })[0] || {})._slide;
+      if (!base) { dropped.push(label + ': nothing to copy a new slide from'); return; }
+      part = 'ppt/slides/slide' + (++maxSlide) + '.xml';
+      out[part] = out[base] || files[base];
+      var br = str(files, relsPath(base));
+      if (br) out[relsPath(part)] = u(br.replace(/<Relationship\b[^>]*notesSlide"[^>]*\/>/g, ''));
+      ct = ct.replace('</Types>', '<Override PartName="/' + part + '" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>');
+      var rid = 'rId' + (++maxRid);
+      prx = prx.replace('</Relationships>', '<Relationship Id="' + rid + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/' + part.split('/').pop() + '"/></Relationships>');
+      tagsByRid[rid] = '<p:sldId id="' + (++maxId) + '" r:id="' + rid + '"/>';
+      byPart[part] = rid;
+      old = oldBy[base];
+    }
+    used[part] = true;
+    order.push({ part: part });
+    var xml = Z.strFromU8(out[part]), nx = patchSlide(xml, old, p, dropped, label);
+    if (nx !== xml) out[part] = u(nx);
+    // Notes: only an existing notes slide is patched.
+    if (((old && old.notes) || '') !== (p.notes || '')) {
+      var r2 = rels(files, part), np = null;
+      Object.keys(r2).forEach(function (q) { if (/notesSlide$/.test(r2[q].type)) np = r2[q].target; });
+      if (np && files[np] && (old && old._slide === part)) {
+        var nxml = str(files, np), nb = shapes(nxml).filter(function (s) { return s.ph === 'body' && s.body; })[0];
+        if (nb) out[np] = u(setParas(nxml, nb.body, lines(p.notes || '')));
+      } else if (p.notes) dropped.push(label + ': notes (no notes page to put them on)');
+    }
+  });
+  // Slides that are gone: out of the list, their parts removed.
+  Object.keys(oldBy).forEach(function (part) {
+    if (used[part]) return;
+    var rid = byPart[part];
+    if (rid) { prx = prx.replace(new RegExp('<Relationship\\b[^>]*Id="' + rid + '"[^>]*/>'), ''); delete tagsByRid[rid]; }
+    var r3 = rels(files, part);
+    Object.keys(r3).forEach(function (q) {
+      if (/notesSlide$/.test(r3[q].type)) {
+        delete out[r3[q].target]; delete out[relsPath(r3[q].target)];
+        ct = ct.replace(new RegExp('<Override\\b[^>]*PartName="/' + r3[q].target.replace(/[.\/]/g, '\\$&') + '"[^>]*/>'), '');
+      }
+    });
+    delete out[part]; delete out[relsPath(part)];
+    ct = ct.replace(new RegExp('<Override\\b[^>]*PartName="/' + part.replace(/[.\/]/g, '\\$&') + '"[^>]*/>'), '');
+  });
+  // The slide list in the new order.
+  var list = order.map(function (o) { return tagsByRid[byPart[o.part]]; }).join('');
+  px = px.replace(/(<p:sldIdLst\b[^>]*>)[\s\S]*?(<\/p:sldIdLst>)/, function (m, a, b) { return a + list + b; });
+  out[pres] = u(px); out[prRels] = u(prx); out['[Content_Types].xml'] = u(ct);
+  // Untouched parts: the original bytes (no re-encode).
+  for (k in out) if (files[k] && out[k] !== files[k] && Z.strFromU8(out[k]) === Z.strFromU8(files[k])) out[k] = files[k];
+  return { bytes: Z.zipSync(out, { level: 6 }), dropped: dropped };
+}
+
+module.exports = { read: read, write: write };
