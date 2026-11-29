@@ -24,6 +24,11 @@ function choices(p) {
   return out;
 }
 
+// Instances whose box was too short for the free-text field (askTree hid it),
+// keyed per instance, so onInput does not type into a field nobody can see.
+var _noField = {};
+function instKey(env) { return env.spec + '|' + JSON.stringify(env.instanceId || null); }
+
 function reply(env, text) {
   env.state.draft = '';
   env.state.sel = {};
@@ -44,7 +49,7 @@ module.exports = {
       var p = env.params || {};
       var opts = choices(p);
       var multi = p.multi === '1' || p.multi === 'true';
-      var showField = p.free !== '0' && p.free !== 'false';
+      var showField = p.free !== '0' && p.free !== 'false' && !_noField[instKey(env)];
       var focused = hasFocus(env);
       var s = env.state;
       if (s.draft == null) s.draft = '';
@@ -118,6 +123,18 @@ function askTree(env) {
 
   // --- bottom: free-text field + Send (Send also needed for multi) ---
   var ih = uiTouchSize(env, 52, { min: 52, max: 88 });
+  // Cramped box (a script's 7-line box is ~140px): a choice row shorter than
+  // one line of text would clip its label away. Give the choices the room:
+  // drop the free-text field (multi keeps a short Send), and if that is still
+  // not enough, draw them as one wrapped line of chips.
+  var minBh = FONT.body + 14;
+  var rowsNeed = Math.max(1, Math.ceil(opts.length / 2));
+  var gridNeed = rowsNeed * minBh + (rowsNeed - 1) * GAP;
+  if (opts.length && (showField || multi) && H - pad - ih - GAP - top < gridNeed) {
+    if (multi) ih = minBh;
+    showField = false;
+  }
+  _noField[instKey(env)] = (p.free !== '0' && p.free !== 'false') && !showField || undefined;
   var bottomTop = H, sw = 0, fw = 0;
   if (showField || multi) {
     bottomTop = H - pad - ih;
@@ -196,6 +213,10 @@ function askTree(env) {
     var fit = Math.floor((gridBottom - top - GAP * (rows - 1)) / rows);
     var bh = Math.max(1, Math.min(fit, Math.max(64, uiPx(env, 64))));
     var gridH = Math.max(1, rows * bh + (rows - 1) * GAP);
+    if (fit < minBh) {
+      kids.push(chipsCard(env, opts, multi, top, Math.max(1, gridBottom - top), pad, pr));
+      return ui.zstack({ key: 'ask' }, kids);
+    }
     kids.push(ui.canvas({
       key: 'grid', x: 0, y: top, w: W, h: gridH, origin: 'widget', zones: true,
       deps: [W, top, opts, multi, cols, bw, bh, multi ? JSON.stringify(env.state.sel) : null,
@@ -235,4 +256,37 @@ function askTree(env) {
     }).enter({ opacity: 1, scale: 1 }));
   }
   return ui.zstack({ key: 'ask' }, kids);
+}
+
+// Choices as wrapped chips (label + padding wide, one text line tall) for a
+// box too short for the button grid. Same 'opt:<n>' zones as the grid.
+function chipsCard(env, opts, multi, top, h, pad, pr) {
+  var W = env.w, ch = FONT.body + 10;
+  return ui.canvas({
+    key: 'chips', x: 0, y: top, w: W, h: h, origin: 'widget', zones: true,
+    deps: [W, top, h, opts, multi, multi ? JSON.stringify(env.state.sel) : null,
+           pr && pr.indexOf('opt:') === 0 ? pr : null],
+    transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, h);   // opaque card
+      ctx.clip(0, top, W, h);
+      ctx.setFont(FONT.body);
+      var x = pad, y = top;
+      for (var n = 0; n < opts.length; n++) {
+        var label = (multi && env.state.sel[n] ? '✓ ' : '') + opts[n];
+        var cw = Math.min(W - pad * 2, ctx.measureText(label).width + GAP * 3);
+        if (x > pad && x + cw > W - pad) { x = pad; y += ch + GAP / 2; }
+        var on = pressing(env, x, y, cw, ch) || (multi && env.state.sel[n]);
+        ctx.setColor('#000000');
+        if (on) ctx.fillRect(x, y, cw, ch);
+        else { ctx.setLineWidth(RULE); ctx.strokeRect(x, y, cw, ch); ctx.setLineWidth(1); }
+        ctx.setColor(on ? '#FFFFFF' : '#000000');
+        ctx.fillText(truncateText(ctx, label, cw - GAP * 2), x + GAP * 3 / 2, y + 5);
+        env.hitZone(x, y, cw, ch, 'opt:' + n);
+        x += cw + GAP;
+      }
+      ctx.setColor('#000000');
+      ctx.unclip();
+    }
+  }).enter({ opacity: 1, scale: 1 });
 }
