@@ -27,6 +27,7 @@
 //   vibe-data office convert --path office/memo.docx          (.doc/.docx -> .md)
 //   vibe-data office convert --path office/plan.md --to docx   (.md -> new .docx, on request)
 //   vibe-data office convert --path office/talk.pptx          (.ppt/.pptx -> office/talk/pages.json)
+//   vibe-data office convert --path "office/Talk/pages.json" --to pptx   (deck -> new .pptx, on request)
 //
 // Paths are relative to vibe/data (office/...). set/convert never touch an
 // .xls in place: it is read-only, convert makes the .xlsx beside it.
@@ -257,6 +258,15 @@ module.exports = {
 
   convert: function (env, args) {
     var path = need(args, 'path');
+    if (/(^|\/)pages\.json$/i.test(path) && String(args.to || '').toLowerCase() === 'pptx') {
+      var dk0 = DK.open(env, path);
+      if (!dk0) throw new Error('cannot read ' + path);
+      var bp = DIR + '/' + DK.name(path), outp = bp + '.pptx', kp = 2;
+      while (env.fs.stat(outp)) outp = bp + ' ' + kp++ + '.pptx';
+      var res = require('_pptx').create(dk0.pages);
+      if (env.fs.writeBytes(outp, res.bytes) < 0) throw new Error('write failed: ' + outp);
+      return { from: path, to: outp, slides: dk0.pages.length, notCarried: res.dropped };
+    }
     if (isDoc(path) && String(args.to || '').toLowerCase() === 'docx') {
       var mdx = env.fs.read(path);
       if (mdx == null) throw new Error('cannot read ' + path);

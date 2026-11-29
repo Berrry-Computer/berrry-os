@@ -255,8 +255,8 @@ function write(u8, oldPages, newPages) {
     if (p.spec || p.mermaid) { dropped.push(label + ': widget/diagram pages cannot go into a .pptx'); return; }
     var part = p._slide && files[p._slide] && !used[p._slide] ? p._slide : null, old = part ? oldBy[part] : null;
     if (!part) {
-      // Clone the slide before it (or the first) as the starting point.
-      var base = (order.length ? order[order.length - 1].part : null) || (newPages.filter(function (q) { return q._slide && files[q._slide]; })[0] || {})._slide;
+      // Clone p._clone if given (export), else the slide before it (or the first).
+      var base = (p._clone && files[p._clone] ? p._clone : null) || (order.length ? order[order.length - 1].part : null) || (newPages.filter(function (q) { return q._slide && files[q._slide]; })[0] || {})._slide;
       if (!base) { dropped.push(label + ': nothing to copy a new slide from'); return; }
       part = 'ppt/slides/slide' + (++maxSlide) + '.xml';
       out[part] = out[base] || files[base];
@@ -307,6 +307,40 @@ function write(u8, oldPages, newPages) {
   return { bytes: Z.zipSync(out, { level: 6 }), dropped: dropped };
 }
 
+// ---- export ---------------------------------------------------------------
+
+function b64(s) {
+  var A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/', map = {};
+  for (var i = 0; i < 64; i++) map[A[i]] = i;
+  s = s.replace(/=+$/, '');
+  var out = new Uint8Array(Math.floor(s.length * 3 / 4)), o = 0, buf = 0, bits = 0;
+  for (var j = 0; j < s.length; j++) {
+    buf = (buf << 6) | map[s[j]]; bits += 6;
+    if (bits >= 8) { bits -= 8; out[o++] = (buf >> bits) & 255; }
+  }
+  return out;
+}
+
+// A new .pptx from deck pages: each page clones the template's title slide
+// (no bullets) or its title-and-content slide (bullets), then gets its text.
+function create(pages) {
+  var tpl = b64(require('_pptxtemplate')), t = read(tpl);
+  var title = t.pages[0]._slide, content = t.pages[1]._slide, dropped = [];
+  var want = pages.map(function (p, i) {
+    var q = {};
+    for (var k in p) if (k.charAt(0) !== '_' && k !== 'image') q[k] = p[k];
+    if (p.image) dropped.push('slide ' + (i + 1) + ': picture');
+    q._clone = p.bullets && p.bullets.length ? content : title;
+    if (q.notes) { dropped.push('slide ' + (i + 1) + ': notes'); delete q.notes; }
+    if (q.footer) { dropped.push('slide ' + (i + 1) + ': footer'); delete q.footer; }
+    if (p.spec || p.mermaid) dropped.push('slide ' + (i + 1) + ': widget/diagram page');
+    return q;
+  });
+  // Template text the new pages do not set must not leak through.
+  var res = write(tpl, t.pages.map(function (p) { var q = {}; for (var k in p) q[k] = p[k]; return q; }), want);
+  return { bytes: res.bytes, dropped: dropped.concat(res.dropped) };
+}
+
 function part(u8, name) { var f = Z.unzipSync(u8, { filter: function (x) { return x.name === name; } }); return f[name] || null; }
 
-module.exports = { read: read, write: write, part: part };
+module.exports = { read: read, write: write, part: part, create: create };

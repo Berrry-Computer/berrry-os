@@ -91,6 +91,11 @@ way.
   a deck page `image` relative to the deck's folder (`app.pager` draws it
   too). PNG/JPEG/GIF/BMP only; EMF/WMF/SVG show a labelled frame. Pictures
   are not editable.
+- **Exports, only on request.** `.md` -> `.docx` is written from scratch
+  (Heading styles, real list numbering, tables). A deck -> `.pptx` starts
+  from a real PowerPoint file (`lib/_pptxtemplate.js`): each slide clones its
+  title slide or its title-and-content slide and gets the page's text;
+  pictures, notes, footers and widget pages are listed as not carried.
 - **Docs are edited by block.** A tap opens one block's Markdown source (a
   paragraph, list item, heading, table); Save replaces exactly those lines,
   so the rest of the file, an agent's formatting included, is untouched.
@@ -131,6 +136,7 @@ node scripts/vibe-data office slide --path office/talk.pptx --add --text '# Than
 node scripts/vibe-data office convert --path office/memo.doc     # -> office/memo.md
 node scripts/vibe-data office convert --path office/plan.md --to docx   # new .docx, when someone asks for one
 node scripts/vibe-data office convert --path office/talk.ppt     # -> office/talk/pages.json
+node scripts/vibe-data office convert --path "office/Talk/pages.json" --to pptx   # new .pptx, when someone asks for one
 ```
 
 Docs are plain Markdown: edit the file with your own tools, then `office open`
@@ -157,6 +163,7 @@ for `app.sheet@full`, `app.doc@full` or `app.deck@full` with `? path=office/<fil
 | `lib/_docx.js` | `.docx` <-> Markdown blocks: read, edit/insert in place, tracked changes, accept/reject |
 | `lib/_doc.js` | old `.doc` reader -> Markdown (`_cfb.js`, piece table + PAPX) |
 | `lib/_pptx.js` | `.pptx` <-> deck pages: read, write in place (text, order, delete, clone) |
+| `lib/_pptxtemplate.js` | the .pptx export's starting package (POI sample, Apache-2.0) |
 | `lib/_ppt.js` | old `.ppt` reader -> deck pages (record walk) |
 | `lib/_officeimg.js` | pictures: resolve `docx:`/`pptx:` parts and relative paths to a drawable file, draw or label |
 | `lib/_deck.js` | deck model: open any of the three, save, slide <-> text, slide diff |
