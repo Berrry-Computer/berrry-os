@@ -145,7 +145,8 @@ function ensureTimes(env, d) {
     (function (m, k) {
       R.summary(env, d.from, d.to, m, function (err, t) {
         // A refusal (Valhalla caps walk/bike distance) shows as a dash.
-        _times[k] = err ? { none: true } : t;
+        // Valhalla caps walk/bike at 100 km ('exceeds the max distance').
+        _times[k] = err ? { none: /distance|exceed/i.test(String(err)) ? 'too far' : 'no route' } : t;
         _lastTimes[m] = _times[k];
         bump(); env.timeout(1);
       });
@@ -535,7 +536,7 @@ function drawOverview(ctx, env, d, L) {
     ctx.setColor(on ? '#FFFFFF' : '#000000');
     ctx.setFont(FONT.small);
     var lm = ctx.measureText(MODE_LABEL[m]);
-    var tt = !t ? '...' : t.none ? '—' : R.fmtTime(t.time);
+    var tt = !t ? '...' : t.none ? t.none : R.fmtTime(t.time);
     ctx.setFont(FONT.body, 'bold');
     var tm = ctx.measureText(tt);
     var ty = y + (ch - lm.height - tm.height - 2) / 2;
@@ -659,14 +660,15 @@ function drawNav(ctx, env, d, L) {
   compass(ctx, env, W - I - K, bb + GAP, K, rotation(env));
   var live = isLive(d), n = _route.steps.length;
   if (live) {
+    // No End key next to Steps (one stray tap ended the trip): End trip
+    // lives in the Steps sheet, Back goes to Overview.
     var left = remaining();
-    var pw = W - 2 * I - 2 * (K + GAP);
+    var pw = W - 2 * I - (K + GAP);
     plate(ctx, I, by, pw, K);
     twoLines(ctx, I, by, pw, K, R.fmtTime(left.time) + ' · ' + R.fmtDist(left.dist),
              'arrive ' + clock(Date.now() + left.time * 1000));
     registerHitZone(env, I, by, pw, K, 'dir_steps');
-    A.floatIcon(ctx, env, 'menu', W - I - 2 * K - GAP, by, K, K, 'dir_steps');
-    A.floatIcon(ctx, env, 'close', W - I - K, by, K, K, 'dir_end', { filled: true });
+    A.floatIcon(ctx, env, 'menu', W - I - K, by, K, K, 'dir_steps');
     if (!d.follow) A.floatBtn(ctx, env, 'Locate', W - I - L.locateW, by - GAP - K, L.locateW, K, 'dir_recenter');
     return;
   }
@@ -678,7 +680,7 @@ function drawNav(ctx, env, d, L) {
   twoLines(ctx, px, by, pw2, K, 'Step ' + d.step + ' of ' + (n - 1), why);
   registerHitZone(env, px, by, pw2, K, 'dir_steps');
   A.floatIcon(ctx, env, 'chevron_right', px + pw2 + GAP, by, K, K, d.step < n - 1 ? 'dir_next' : null);
-  A.floatIcon(ctx, env, 'close', W - I - K, by, K, K, 'dir_end', { filled: true });
+  A.floatIcon(ctx, env, 'menu', W - I - K, by, K, K, 'dir_steps');
   if (d.manual && gpsGood()) A.floatBtn(ctx, env, 'Locate', W - I - L.locateW, by - GAP - K, L.locateW, K, 'dir_recenter');
 }
 
@@ -727,7 +729,7 @@ function drawSheet(ctx, env, d, L) {
   A.floatIcon(ctx, env, 'chevron_right', I + K + gapW, fy, K, K, page < pages - 1 ? 'dir_sheet_next' : null);
   var bx = I + 2 * K + gapW + GAP;
   if (d.phase === 'overview') A.floatBtn(ctx, env, 'Start', bx, fy, W - I - bx, K, _route ? 'dir_start' : null, { filled: !!_route });
-  else A.floatBtn(ctx, env, 'Close', bx, fy, W - I - bx, K, 'dir_sheet_close');
+  else A.floatBtn(ctx, env, 'End trip', bx, fy, W - I - bx, K, 'dir_end');
 }
 
 // ---- input ---------------------------------------------------------------

@@ -99,3 +99,5 @@ app/ios/Info.plist
 # Local scratch: agent coordination notes and logs
 messageboard.txt
 log.txt
+# vibe-testbed resolves the data dir to the module tree: its route cache lands here
+vibe/android/eink/minimal_phone/data/routes/
