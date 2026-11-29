@@ -17,6 +17,10 @@
 //   vibe-data office edit --path office/memo.docx --block 3 --text 'New words' [--by claude] [--plain]
 //       one block (index from `read`); .docx: a tracked change by --by unless --plain;
 //       --after N inserts after block N (-1 = end), --delete removes; also works on .md
+//   vibe-data office rows --path office/trip.xlsx --insert 4 [--count 2] [--sheet S]   (--delete 4)
+//   vibe-data office cols --path office/trip.xlsx --insert C [--count 1]               (--delete C)
+//       formulas on every sheet follow; an .xlsx sheet with merged cells, conditional
+//       formats, validation, tables, filters, hyperlinks or named ranges is refused
 //   vibe-data office review --path office/memo.docx --accept | --reject   all tracked changes
 //   vibe-data office slide --path office/talk.pptx --slide 2 --text '# Title\n- point' [--by claude]
 //       replace slide N (1-based); --add [--after N] inserts, --delete removes; .pptx or pages.json
@@ -65,6 +69,19 @@ function sheetIdx(wb, s) {
 
 function by(env, args, path) {
   if (args.by && env.cacheShared) env.cacheShared('office_by', { path: path, by: String(args.by), ts: Date.now() });
+}
+
+function shiftIt(env, args, axis) {
+  var path = need(args, 'path'), wb = openBook(env, path), si = sheetIdx(wb, args.sheet);
+  if (wb.readOnly) throw new Error(path + ' is read-only: office convert first');
+  var del = args['delete'] != null, raw = String(del ? args['delete'] : need(args, 'insert')).toUpperCase();
+  var at = axis === 'row' ? parseInt(raw, 10) - 1 : (/^[A-Z]+$/.test(raw) ? F.colIndex(raw) : parseInt(raw, 10) - 1);
+  if (!(at >= 0)) throw new Error('bad ' + (axis === 'row' ? 'row number' : 'column letter') + ': ' + raw);
+  var count = Math.max(1, parseInt(args.count || '1', 10));
+  SH.shift(wb, si, axis, at, del ? -count : count);
+  by(env, args, path);
+  if (!SH.save(env, wb)) throw new Error('write failed: ' + path);
+  return { path: path, sheet: wb.sheets[si].name, done: (del ? 'deleted ' : 'inserted ') + count + ' ' + axis + (count > 1 ? 's' : '') + ' at ' + (axis === 'row' ? at + 1 : F.colName(at)) };
 }
 
 module.exports = {
@@ -201,6 +218,9 @@ module.exports = {
     if (env.fs.write(path, md) === false) throw new Error('write failed: ' + path);
     return { path: path, blocks: MD.blocks(md).length };
   },
+
+  rows: function (env, args) { return shiftIt(env, args, 'row'); },
+  cols: function (env, args) { return shiftIt(env, args, 'col'); },
 
   review: function (env, args) {
     var path = need(args, 'path');

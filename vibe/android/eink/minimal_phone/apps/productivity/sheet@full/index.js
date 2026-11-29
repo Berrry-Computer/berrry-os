@@ -178,6 +178,7 @@ function drawGrid(ctx, env, b, s, L) {
     var name = F.colName(col.c), m = ctx.measureText(name);
     if (col.c === p.c) { ctx.fillRect(col.x, top, col.w, HEAD_H - RULE); ctx.setColor('#FFFFFF'); }
     ctx.fillText(name, col.x + (col.w - m.width) / 2, top + (HEAD_H - FONT.small) / 2);
+    env.hitZone(col.x, top, col.w, HEAD_H, 'colhdr:' + col.c);
     ctx.setColor('#000000');
     ctx.fillRect(col.x, top, 1, gridH);
   });
@@ -187,6 +188,7 @@ function drawGrid(ctx, env, b, s, L) {
     ctx.setFont(FONT.small, 'bold');
     if (r === p.r) { ctx.fillRect(0, y, NUM_W, ROW_H); ctx.setColor('#FFFFFF'); }
     ctx.fillText(label, NUM_W - 8 - ctx.measureText(label).width, y + (ROW_H - FONT.small) / 2);
+    env.hitZone(0, y, NUM_W, ROW_H, 'rowhdr:' + r);
     ctx.setColor('#000000');
     for (var k = 0; k < L.cols.length; k++) {
       var col = L.cols[k], a = F.addr(r, col.c), cell = sh.cells[a];
@@ -236,6 +238,7 @@ function drawBar(ctx, env, b, s, y) {
 // Footer: the change strip, or sheet tabs (several sheets) over the shared
 // compact pager, which pages rows. Columns page with a sideways swipe.
 function footerH(env, b) {
+  if (b.menu) return KEY_H;
   if (changedCount(b)) return KEY_H;
   return (b.wb.sheets.length > 1 ? TAB_H : 0) + uiCompactPagerHeight(env) + GAP;
 }
@@ -247,6 +250,17 @@ function rowPages(b, s, L) {
 }
 
 function drawFooter(ctx, env, b, s, y) {
+  if (b.menu) {
+    // Row / column strip: insert before or after, delete; a note replaces the label on refusal.
+    var M = b.menu, W0 = env.w, row = M.axis === 'row';
+    ctx.setColor('#000000'); ctx.fillRect(0, y, W0, 4);
+    ctx.setFont(FONT.body, 'bold');
+    var keys = [[row ? '+ Above' : '+ Left', 'm_before'], [row ? '+ Below' : '+ Right', 'm_after'], ['Delete', 'm_delete'], ['×', 'm_close']];
+    var kws = [u(110), u(110), u(100), u(56)], kx = W0 - PAD - kws.reduce(function (a, c) { return a + c; }, 0) - GAP * 3;
+    ctx.fillText(M.note || (row ? 'Row ' + (M.i + 1) : 'Column ' + F.colName(M.i)), PAD, y + (KEY_H - FONT.body) / 2, kx - PAD - GAP);
+    keys.forEach(function (k, j) { drawButton(ctx, env, k[0], kx, y + u(8), kws[j], KEY_H - u(14), k[1]); kx += kws[j] + GAP; });
+    return;
+  }
   var W = env.w, n = changedCount(b), kw;
   ctx.setColor('#000000');
   if (n) {
@@ -324,6 +338,23 @@ function onSheetInput(env, b, s) {
     return claimed();
   }
   if (hit === 'seen') { b.changed = null; b.prev = null; return claimed(); }
+  if (hit && (hit.indexOf('rowhdr:') === 0 || hit.indexOf('colhdr:') === 0)) {
+    if (b.wb.readOnly) return claimed(false);
+    var ax = hit.charAt(0) === 'r' ? 'row' : 'col', idx = +hit.slice(7);
+    b.menu = { axis: ax, i: idx };
+    if (ax === 'row') sel(s).r = idx; else sel(s).c = idx;
+    return claimed();
+  }
+  if (b.menu && (hit === 'm_close' || key === 'Escape')) { b.menu = null; return claimed(); }
+  if (b.menu && (hit === 'm_before' || hit === 'm_after' || hit === 'm_delete')) {
+    var M = b.menu, at = hit === 'm_after' ? M.i + 1 : M.i;
+    try {
+      SH.shift(b.wb, sel(s).si, M.axis, at, hit === 'm_delete' ? -1 : 1);
+      persist(env, b);
+      b.menu = null;
+    } catch (e) { M.note = String(e && e.message || e); }
+    return claimed();
+  }
   if (hit === 'ask') {
     var ap = sel(s), ash = curSheet(b, s);
     require('_askagent').ask(env, '"vibe/data/' + b.path + '"' + (b.wb.sheets.length > 1 ? ' sheet ' + ash.name + ',' : '') + ' cell ' + F.addr(ap.r, ap.c));

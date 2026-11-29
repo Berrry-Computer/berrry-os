@@ -778,6 +778,55 @@ var V2 = {
 for (var v2 in V2) FN[v2] = V2[v2];
 FN['STDEV.S'] = FN.STDEV; FN['STDEV.P'] = FN.STDEVP; FN['VAR.S'] = FN.VAR; FN['VAR.P'] = FN.VARP; FN['RANK.EQ'] = FN.RANK;
 
+// Rewrite the references in formula text `f` (on sheet `own`) after rows or
+// columns of sheet `target` were inserted (n > 0, at `at`) or deleted
+// (n < 0: rows at .. at-n-1). Like Excel: refs past the point move, ranges
+// grow/shrink, a deleted single ref becomes #REF!. $ refs move too.
+function shiftRefs(f, own, target, axis, at, n) {
+  var out = '', i = 0, re = /^((?:'(?:[^']|'')+'|[A-Za-z_][\w.]*)!)?(\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?\d+:\$?\d+)(?![\w(])/;
+  function mv(v) {           // one coordinate; returns null when deleted
+    if (n > 0) return v >= at ? v + n : v;
+    if (v >= at && v < at - n) return null;
+    return v >= at - n ? v + n : v;
+  }
+  while (i < f.length) {
+    if (f[i] === '"') { var j = f.indexOf('"', i + 1); while (j >= 0 && f[j + 1] === '"') j = f.indexOf('"', j + 2); j = j < 0 ? f.length : j + 1; out += f.slice(i, j); i = j; continue; }
+    var rest = f.slice(i), m = re.exec(rest), prev = i ? f[i - 1] : '';
+    if (m && !/[A-Za-z0-9_.$]/.test(prev)) {
+      var sheet = m[1] ? m[1].slice(0, -1).replace(/^'|'$/g, '').replace(/''/g, "'") : own;
+      if (sheet == null || target == null || sheet.toLowerCase() !== String(target).toLowerCase()) { out += m[0]; i += m[0].length; continue; }
+      var parts = m[2].split(':'), pre = m[1] || '';
+      var pt = parts.map(function (x) {
+        var mm = /^(\$?)([A-Za-z]{0,3})(\$?)(\d*)$/.exec(x);
+        return { cd: mm[1], c: mm[2] ? colIndex(mm[2].toUpperCase()) : null, rd: mm[3], r: mm[4] ? +mm[4] - 1 : null };
+      });
+      var key = axis === 'row' ? 'r' : 'c', bad = false;
+      if (pt.length === 1) {
+        if (pt[0][key] != null) { var nv = mv(pt[0][key]); if (nv == null) bad = true; else pt[0][key] = nv; }
+      } else if (pt[0][key] != null) {
+        var a = pt[0][key], b = pt[1][key];
+        if (n > 0) { a = mv(a); b = mv(b); }
+        else {
+          var lo = at, hi = at - n - 1;
+          var na = a >= lo && a <= hi ? at : mv(a), nb = b >= lo && b <= hi ? at - 1 : mv(b);
+          if (b > hi && b >= lo) nb = b + n;
+          if (a < lo) na = a;
+          a = na; b = nb;
+          if (b < a) bad = true;
+        }
+        pt[0][key] = a; pt[1][key] = b;
+      }
+      if (bad) out += pre + '#REF!';
+      else out += pre + pt.map(function (q) { return (q.c != null ? q.cd + colName(q.c) : '') + (q.r != null ? q.rd + (q.r + 1) : ''); }).join(':');
+      i += m[0].length; continue;
+    }
+    var w = /^[A-Za-z_][\w.]*/.exec(rest);
+    if (w) { out += w[0]; i += w[0].length; continue; }
+    out += f[i++];
+  }
+  return out;
+}
+
 function supported(name) { return ['IF', 'IFERROR', 'IFNA', 'IFS', 'SWITCH', 'CHOOSE', 'ISERR'].indexOf(name) >= 0 || !!FN[name]; }
 
 // Every function name an AST calls (for "needs Excel" detection).
@@ -792,7 +841,7 @@ function functions(ast, out) {
 }
 
 module.exports = {
-  parse: parse, evaluate: evaluate, supported: supported, functions: functions,
+  parse: parse, evaluate: evaluate, supported: supported, functions: functions, shiftRefs: shiftRefs,
   addr: addr, parseAddr: parseAddr, colName: colName, colIndex: colIndex,
   serial: serial, fromSerial: fromSerial, dateSerial: dateSerial,
   general: general, isErr: isErr, cmp: cmp, FN: FN

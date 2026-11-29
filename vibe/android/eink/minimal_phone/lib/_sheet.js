@@ -21,6 +21,10 @@
 //   show(cell) -> string             the cell as displayed
 //   input(cell) -> string            the cell as typed ('=SUM(A1:A3)' / '12.5')
 //   csvValues(wb, si) -> rows        displayed values, for `vibe-data office recalc`
+//   shift(wb, si, 'row'|'col', at, n) insert n (> 0) or delete -n rows/columns at
+//                                    `at` (0-based); formulas on every sheet follow.
+//                                    Throws when an .xlsx sheet has parts we cannot
+//                                    move (merged cells, conditional formats, ...)
 
 var F = require('_formula');
 var NF = require('_numfmt');
@@ -252,8 +256,55 @@ function csvValues(wb, si) {
   return out;
 }
 
+// What a cell-level save cannot move along with the cells.
+function unmovable(wb, sh) {
+  if (wb.kind !== 'xlsx' || !wb.pkg || !sh.part) return null;
+  var Z = require('_fflate'), xml = Z.strFromU8(wb.pkg.files[sh.part] || new Uint8Array(0));
+  var m = /<(?:\w+:)?(mergeCells|conditionalFormatting|dataValidations|tableParts|hyperlinks|autoFilter)\b/.exec(xml);
+  if (m) return { mergeCells: 'merged cells', conditionalFormatting: 'conditional formatting', dataValidations: 'data validation',
+                  tableParts: 'a table', hyperlinks: 'hyperlinks', autoFilter: 'a filter' }[m[1]];
+  var wbx = Z.strFromU8(wb.pkg.files[wb.pkg.wbPart]);
+  if (/<(?:\w+:)?definedName\b/.test(wbx)) return 'named ranges';
+  return null;
+}
+
+function shift(wb, si, axis, at, n) {
+  if (wb.readOnly) throw new Error('read-only file');
+  var sh = wb.sheets[si], why = unmovable(wb, sh);
+  if (why) throw new Error('this sheet has ' + why + ', which would not move with the cells: edit rows/columns in Excel');
+  var moved = {};
+  Object.keys(sh.cells).forEach(function (a) {
+    var r = F.parseAddr(a), v = axis === 'row' ? r.r : r.c, nv = v;
+    if (n > 0 && v >= at) nv = v + n;
+    if (n < 0 && v >= at) nv = v < at - n ? null : v + n;
+    var cell = sh.cells[a];
+    if (nv === v) { moved[a] = cell; return; }
+    sh.dirty[a] = true;                                  // old address: rewritten/cleared
+    if (nv == null) return;
+    var na = axis === 'row' ? F.addr(nv, r.c) : F.addr(r.r, nv);
+    moved[na] = cell; sh.dirty[na] = true;
+  });
+  sh.cells = moved;
+  // Formulas on every sheet that point at this one.
+  wb.sheets.forEach(function (other) {
+    for (var a in other.cells) {
+      var c = other.cells[a];
+      if (!c.f) continue;
+      var nf = F.shiftRefs(c.f, other.name, sh.name, axis, at, n);
+      if (nf !== c.f) { c.f = nf; other.dirty[a] = true; }
+    }
+  });
+  if (axis === 'row') sh.rows = Math.max(0, sh.rows + n); else sh.cols = Math.max(0, sh.cols + n);
+  var used = Object.keys(sh.cells).map(F.parseAddr);
+  sh.rows = used.reduce(function (m, q) { return Math.max(m, q.r + 1); }, 0);
+  sh.cols = used.reduce(function (m, q) { return Math.max(m, q.c + 1); }, 0);
+  // Shared-formula groups refer to old addresses: the writer rewrites them as plain formulas.
+  for (var g in sh.shared || {}) sh.shared[g].forEach(function (a) { sh.dirty[a] = true; });
+  recalc(wb, [[si, 'A1']]);
+}
+
 module.exports = {
   open: open, fromBytes: fromBytes, toBytes: toBytes, save: save, saveAs: saveAs,
   setCell: setCell, recalc: recalc, show: show, input: input, csvValues: csvValues,
-  kindOf: kindOf, parseInput: parseInput, toCsv: toCsv
+  kindOf: kindOf, parseInput: parseInput, toCsv: toCsv, shift: shift
 };

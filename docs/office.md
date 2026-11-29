@@ -49,6 +49,13 @@ way.
   A formula calling anything else keeps the value Excel saved and is marked
   stale once an input changes; touching formulas sets `fullCalcOnLoad` and
   drops `calcChain.xml`, so Excel recalculates on open.
+- **Rows and columns.** Tap a row number or column letter for + Above /
+  + Below / Delete (+ Left / + Right for columns), or `office rows|cols`.
+  Formulas on every sheet follow, Excel style: ranges grow and shrink, a
+  deleted single reference becomes `#REF!`. In an `.xlsx`, a sheet with
+  merged cells, conditional formats, validation, tables, filters,
+  hyperlinks or named ranges is refused (the cell-level save cannot move
+  those); column widths do not move.
 - **Outside edits are shown, not hidden.** The open app polls the file's
   mtime; on a change it reloads and marks what changed since you last
   looked (sheets: gray cells; docs: new blocks on a gray band with a margin
@@ -101,6 +108,7 @@ node scripts/vibe-data office state                    # open file, selected cel
 node scripts/vibe-data office read --path office/trip.xlsx [--sheet Notes] [--range A1:D10]
 node scripts/vibe-data office set --path office/trip.xlsx --cell C5 --value '=SUM(C2:C4)' --by claude
 node scripts/vibe-data office recalc --path office/trip.xlsx   # shown values as rows
+node scripts/vibe-data office rows --path office/trip.xlsx --insert 4 --count 2   # or --delete 4; cols takes C
 node scripts/vibe-data office convert --path office/old.xls     # -> office/old.xlsx
 node scripts/vibe-data office open --path office/trip.xlsx --cell D6 --by claude
 node scripts/vibe-data office read --path office/plan.md        # blocks with line ranges
