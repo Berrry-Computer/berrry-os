@@ -1,5 +1,5 @@
 var calllog = require('./calllog');
-var android = require('./_android.js');
+var intents = require('./_intents.js');
 
 var _callLog = null;
 var _callLogGen = 0;   // bumped by each load: part of the page version
@@ -24,9 +24,10 @@ function loadCallLog(env) {
   });
 }
 
+// Places the call (ACTION_CALL); until CALL_PHONE is granted, the system
+// dialer opens prefilled and the grant is asked for (lib/_intents.js dial).
 function makeCall(env, number) {
-  var uri = 'tel:' + number.replace(/[^0-9+*#]/g, '');
-  android.openUrl(env, uri);
+  intents.dial(env, number.replace(/[^0-9+*#]/g, ''));
 }
 
 module.exports = {
@@ -81,6 +82,13 @@ function card(key, x, y, w, h, deps, draw) {
 function phoneTree(env) {
   var W = env.w, H = env.h;
   var s = env.state;
+  // A number handed over by lib/_intents.js openPhone (Messages' Call).
+  var handed = env.cacheShared && env.cacheShared('_phoneNumber');
+  if (handed) {
+    env.cacheShared('_phoneNumber', null);
+    s.number = String(handed).replace(/[^0-9+*#]/g, '');
+    s.mode = 'dialer';
+  }
   var kids = [ui.header(env, 'Phone')];
   var y = uiHeaderHeight(env);
 
