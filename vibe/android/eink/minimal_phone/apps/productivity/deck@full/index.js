@@ -85,6 +85,8 @@ function wrapLines(ctx, text, w) {
 }
 
 // A slide drawn into rect r at preview size.
+var deckPath = '';   // the open deck, for resolving slide pictures
+
 function drawSlide(ctx, env, page, r, small) {
   ctx.save();
   ctx.clip(r.x, r.y, r.w, r.h);
@@ -119,6 +121,11 @@ function drawSlide(ctx, env, page, r, small) {
       y += lh;
     });
   });
+  if (page.image) {
+    var IMG = require('_officeimg'), ip = IMG.resolve(env, deckPath, page.image);
+    var top = y + u(small ? 4 : 10), bot = r.y + r.h - (page.footer && !small ? u(14) + FONT.small : u(small ? 6 : 12));
+    if (bot - top > u(small ? 20 : 48)) IMG.draw(ctx, env, ip, x, top, w, bot - top, '');
+  }
   if (page.footer && !small) { ctx.setFont(FONT.small); ctx.fillText(page.footer, x, r.y + r.h - u(10) - FONT.small, w); }
   ctx.restore();
 }
@@ -254,7 +261,13 @@ function onDeckInput(env, d, s) {
   if (hit === 'seen') { d.base = d.pages; d.changes = null; d.prev = null; return claimed(); }
   if (hit === 'present') {
     // The pager reads pages.json itself; a .pptx/.ppt hands it the pages.
-    var params = d.kind === 'deck' ? { path: d.path, start: s.sel } : { pages: d.pages, start: s.sel };
+    var IMGp = require('_officeimg');
+    var params = d.kind === 'deck' ? { path: d.path, start: s.sel } : { pages: d.pages.map(function (p) {
+      if (!p.image) return p;
+      var q = {}; for (var k in p) q[k] = p[k];
+      q.image = IMGp.resolve(env, d.path, p.image) || undefined;     // the pager draws data-relative files
+      return q;
+    }), start: s.sel };
     env.navigate('app.pager@full()', params);
     return claimed();
   }
@@ -338,6 +351,7 @@ module.exports = {
     scale();
     if (!pathOf(env)) { drawList(ctx, env); return; }
     var s = env.state, d = deck(env), W = env.w;
+    deckPath = pathOf(env) || '';
     ctx.clear('#FFFFFF');
     var nm = DK.name(pathOf(env));
     var acts = d && !d.err ? (d.readOnly ? [{ label: 'Present', id: 'present' }, { label: 'Save as deck', id: 'saveas', filled: true }]

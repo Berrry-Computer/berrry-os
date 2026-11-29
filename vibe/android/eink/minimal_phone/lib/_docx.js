@@ -88,7 +88,7 @@ function readNumbering(xml) {
 // One <w:p>: style, list info and Markdown-ish inline text.
 function paragraph(xml, el, counts, opts) {
   opts = opts || {};
-  var p = { style: null, numId: null, ilvl: 0, outline: null, text: '', rev: false };
+  var p = { style: null, numId: null, ilvl: 0, outline: null, text: '', rev: false, pics: [] };
   var inDel = 0, inRun = false, inRPr = false, bold = false, out = [], inInstr = 0;
   X.tags(xml, function (t) {
     if (t.start >= el.inner[1]) return false;
@@ -120,6 +120,8 @@ function paragraph(xml, el, counts, opts) {
     else if ((L === 'tab') && inRun && !t.close) out.push({ t: ' ', b: false });
     else if ((L === 'br' || L === 'cr') && inRun && !t.close) out.push({ t: ' ', b: false });
     else if ((L === 'drawing' || L === 'pict') && !t.close && !t.self) counts.images++;
+    else if ((L === 'blip' || L === 'imagedata') && !t.close) { var at = t.attrs(), rid = at['r:embed'] || at['r:id']; if (rid) p.pics.push({ rid: rid }); }
+    else if (L === 'extent' && !t.close && p.pics.length === 0) { var ex = t.attrs(); p.ext = { cx: +ex.cx, cy: +ex.cy }; }
     else if (L === 'commentReference' && !t.close) counts.comments++;
     else if (L === 'footnoteReference' && !t.close) counts.notes++;
   }, el.inner[0]);
@@ -181,7 +183,13 @@ function read(u8, opts) {
   var styles = readStyles(str(files, 'word/styles.xml'));
   var listKind = readNumbering(str(files, 'word/numbering.xml'));
   var counts = { images: 0, comments: 0, changes: 0, notes: 0, authors: [] };
-  var blocks = [], counters = {}, prevList = false;
+  var blocks = [], counters = {}, prevList = false, rels = {};
+  var rx = str(files, 'word/_rels/document.xml.rels');
+  if (rx) X.tags(rx, function (t) {
+    if (t.local !== 'Relationship' || t.close) return;
+    var a = t.attrs();
+    if (/\/image$/.test(a.Type || '') && a.TargetMode !== 'External') rels[a.Id] = 'word/' + a.Target.replace(/^\.\//, '').replace(/^\/word\//, '');
+  });
   children(doc, body, function (t, e) {
     if (t.local === 'tbl') {
       var tb = table(doc, e, counts, opts);
@@ -190,6 +198,14 @@ function read(u8, opts) {
     }
     if (t.local !== 'p') return;
     var p = paragraph(doc, e, counts, opts);
+    if (!p.text && p.pics.length && rels[p.pics[0].rid]) {
+      // A picture-only paragraph is an image block (docx: = a part in this package).
+      var tg = rels[p.pics[0].rid];
+      blocks.push({ s: '![' + (p.ext && p.ext.cx ? Math.round(p.ext.cx / 9525) + 'x' + Math.round(p.ext.cy / 9525) : 'picture') + '](docx:' + tg + ')', type: 'img', start: e.start, end: e.end, rev: p.rev });
+      counts.images -= p.pics.length;
+      prevList = false;
+      return;
+    }
     if (!p.text) { prevList = false; return; }
     var b = { type: 'p', start: e.start, end: e.end, rev: p.rev };
     var st = styles[p.style] || {}, level = st.level || (p.outline != null && p.outline < 6 ? p.outline + 1 : 0);
@@ -215,7 +231,7 @@ function read(u8, opts) {
     md += b.s;
   });
   var kept = [];
-  if (counts.images) kept.push(counts.images + (counts.images === 1 ? ' image' : ' images'));
+  if (counts.images > 0) kept.push(counts.images + (counts.images === 1 ? ' inline image' : ' inline images'));
   if (counts.comments) kept.push(counts.comments + (counts.comments === 1 ? ' comment' : ' comments'));
   if (counts.changes && !opts.revisions) kept.push(counts.changes + ' tracked ' + (counts.changes === 1 ? 'change' : 'changes') + ' (shown accepted)');
   if (counts.notes) kept.push(counts.notes + ' footnotes');
@@ -382,6 +398,7 @@ function editTable(k, md, opts) {
 function edit(u8, i, md, opts) {
   opts = opts || {};
   var k = block(u8, i), doc = k.o.doc, p = k.xml, out;
+  if (k.b.type === 'img') throw new Error('pictures are not editable here');
   if (k.b.type === 'table') {
     if (k.b.rev) throw new Error('this table has tracked changes: accept or reject them first');
     if (!String(md).trim()) {
@@ -551,4 +568,7 @@ function create(md) {
   return Z.zipSync(bin, { level: 6 });
 }
 
-module.exports = { read: read, edit: edit, insert: insert, accept: accept, reject: reject, create: create };
+// Bytes of a part (a picture) inside the package.
+function part(u8, name) { var f = Z.unzipSync(u8, { filter: function (x) { return x.name === name; } }); return f[name] || null; }
+
+module.exports = { read: read, edit: edit, insert: insert, accept: accept, reject: reject, create: create, part: part };

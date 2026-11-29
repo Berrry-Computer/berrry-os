@@ -84,6 +84,13 @@ way.
   slide with no title box, text that came from several boxes) are listed, not
   lost silently. A table on a slide reads as `a | b | c` bullet rows and
   writes back the same way (cells by position, rows added/removed at the end).
+- **Pictures.** A picture-only paragraph in a `.docx` reads as an image block
+  (`![WxH](docx:word/media/x.png)`), a slide's first picture as the page's
+  `image`; both are extracted once to `office/.cache/` and drawn (dithered
+  on e-ink). A `.md` doc can use `![alt](path)` relative to its folder, and
+  a deck page `image` relative to the deck's folder (`app.pager` draws it
+  too). PNG/JPEG/GIF/BMP only; EMF/WMF/SVG show a labelled frame. Pictures
+  are not editable.
 - **Docs are edited by block.** A tap opens one block's Markdown source (a
   paragraph, list item, heading, table); Save replaces exactly those lines,
   so the rest of the file, an agent's formatting included, is untouched.
@@ -151,6 +158,7 @@ for `app.sheet@full`, `app.doc@full` or `app.deck@full` with `? path=office/<fil
 | `lib/_doc.js` | old `.doc` reader -> Markdown (`_cfb.js`, piece table + PAPX) |
 | `lib/_pptx.js` | `.pptx` <-> deck pages: read, write in place (text, order, delete, clone) |
 | `lib/_ppt.js` | old `.ppt` reader -> deck pages (record walk) |
+| `lib/_officeimg.js` | pictures: resolve `docx:`/`pptx:` parts and relative paths to a drawable file, draw or label |
 | `lib/_deck.js` | deck model: open any of the three, save, slide <-> text, slide diff |
 | `apps/productivity/{sheet,doc,deck}@full/` | the apps |
 | `data/providers/office/` | the bridge provider |

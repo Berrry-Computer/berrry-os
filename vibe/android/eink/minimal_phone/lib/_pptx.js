@@ -99,6 +99,7 @@ function read(u8) {
     pics += (xml.match(/<p:pic\b/g) || []).length;
     charts += (xml.match(/\/chart"/g) || []).length;
     var heading = '', body = [], bullets = [], notes = '', src = {};
+    var page = { type: 'slide', title: 'Slide ' + (n + 1), _slide: part, _src: src };
     shapes(xml).forEach(function (s) {
       if (s.table) { s.table.forEach(function (r) { bullets.push(r.join(' | ')); }); src.bullets = 'table'; return; }
       var text = s.paras.map(function (p) { return p.text; });
@@ -109,6 +110,8 @@ function read(u8) {
       else { body.push(text.join(' ')); src.body = src.body ? 'mixed' : 'text'; }
     });
     var r = rels(files, part);
+    var blip = /<a:blip\b[^>]*r:embed="([^"]+)"/.exec(xml);
+    if (blip && r[blip[1]] && files[r[blip[1]].target]) { page.image = 'pptx:' + r[blip[1]].target; page._src = page._src || {}; }
     Object.keys(r).forEach(function (k) {
       if (/notesSlide$/.test(r[k].type) && files[r[k].target]) {
         var nx = str(files, r[k].target);
@@ -117,8 +120,7 @@ function read(u8) {
       }
       if (/\/(audio|video|media)$/.test(r[k].type)) media++;
     });
-    var page = { type: 'slide', title: heading || 'Slide ' + (n + 1), _slide: part, _src: src };
-    if (heading) page.heading = heading;
+    if (heading) { page.heading = heading; page.title = heading; }
     if (body.length) page.body = body.join('\n');
     if (bullets.length) page.bullets = bullets;
     if (notes) page.notes = notes;
@@ -305,4 +307,6 @@ function write(u8, oldPages, newPages) {
   return { bytes: Z.zipSync(out, { level: 6 }), dropped: dropped };
 }
 
-module.exports = { read: read, write: write };
+function part(u8, name) { var f = Z.unzipSync(u8, { filter: function (x) { return x.name === name; } }); return f[name] || null; }
+
+module.exports = { read: read, write: write, part: part };

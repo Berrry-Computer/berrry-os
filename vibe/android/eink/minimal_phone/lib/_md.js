@@ -6,6 +6,7 @@
 //   blocks(text) -> [{ type, src, line0, line1, ... }]
 //     type: 'h' {level, text} | 'p' {text} | 'li' {ordered, n, check, indent, text}
 //           | 'quote' {text} | 'code' {lang, text} | 'hr' | 'table' {rows}
+//           | 'img' {alt, url}   (a line that is only ![alt](url))
 //     line0/line1: 0-based first/last source line
 //   runs(text) -> [{ t, b, code, link, strike }]  **bold**, __bold__, `code`, [text](url), ~~gone~~
 //   replace(text, block, src) -> text       swap a block's lines (src '' deletes)
@@ -26,6 +27,7 @@ function blocks(text) {
       push({ type: 'code', lang: m[2], text: body.join('\n') }, i, Math.min(j, lines.length - 1));
       i = j + 1; continue;
     }
+    if ((m = /^\s*!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$/.exec(L))) { push({ type: 'img', alt: m[1], url: m[2] }, i, i); i++; continue; }
     if ((m = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(L))) { push({ type: 'h', level: m[1].length, text: m[2] }, i, i); i++; continue; }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(L)) { push({ type: 'hr' }, i, i); i++; continue; }
     if ((m = /^(\s*)([-*+]|(\d+)[.)])\s+(\[([ xX])\]\s+)?(.*)$/.exec(L))) {
@@ -52,7 +54,7 @@ function blocks(text) {
       i = t; continue;
     }
     var p = i, pt = [];
-    while (p < lines.length && !/^\s*$/.test(lines[p]) && !/^(#{1,6}\s|`{3,}|~{3,}|\s*>|\s*([-*+]|\d+[.)])\s)/.test(lines[p])) pt.push(lines[p++].trim());
+    while (p < lines.length && !/^\s*$/.test(lines[p]) && !/^(#{1,6}\s|`{3,}|~{3,}|\s*>|\s*([-*+]|\d+[.)])\s|\s*!\[[^\]]*\]\([^)]*\)\s*$)/.test(lines[p])) pt.push(lines[p++].trim());
     if (!pt.length) { pt.push(L.trim()); p = i + 1; }
     push({ type: 'p', text: pt.join(' ') }, i, p - 1);
     i = p;

@@ -113,7 +113,7 @@ function write(env, d, text) {
 var STYLE = {
   h1: { size: 26, bold: true, gap: 14 }, h2: { size: 22, bold: true, gap: 12 }, h3: { size: 18, bold: true, gap: 10 },
   p: { size: 18, gap: 10 }, li: { size: 18, gap: 4 }, quote: { size: 18, gap: 10 }, code: { size: 16, gap: 10 },
-  table: { size: 16, gap: 10 }, hr: { size: 18, gap: 10 }
+  table: { size: 16, gap: 10 }, hr: { size: 18, gap: 10 }, img: { size: 18, gap: 10 }
 };
 
 function styleOf(b) {
@@ -162,6 +162,13 @@ function layoutDoc(ctx, env, d) {
       rows.push(r); first = false;
     }
     if (b.type === 'hr') { row(st.gap * 2 + RULE, { kind: 'hr' }); return; }
+    if (b.type === 'img') {
+      // Height from the size in the alt text (docx writes WxH) or a 4:3 guess.
+      var dm = /^(\d+)x(\d+)$/.exec(b.alt || ''), ar = dm && +dm[1] ? +dm[2] / +dm[1] : 0.75;
+      var ih = Math.max(u(60), Math.min(Math.round(w * ar), Math.round(env.h * 0.45)));
+      row(ih + st.gap, { kind: 'img', top: st.gap, url: b.url, alt: b.alt });
+      return;
+    }
     if (b.type === 'code') {
       b.text.split('\n').forEach(function (t, i, all) { row(Math.round(st.size * 1.4) + (i === 0 ? st.gap : 0) + (i === all.length - 1 ? 6 : 0), { kind: 'code', t: t, top: i === 0 ? st.gap : 0 }); });
       return;
@@ -182,7 +189,7 @@ function layoutDoc(ctx, env, d) {
   });
   (removedAt[bl.length] || []).forEach(function (rb) { addBlock(rb, -1, { removed: true }); });
   if (!d.readOnly) rows.push({ h: u(64), kind: 'add', bi: -2 });
-  return { rows: rows, blocks: bl, x0: x0, w: w };
+  return { rows: rows, blocks: bl, x0: x0, w: w, path: d.path };
 }
 
 function paginate(rows, h) {
@@ -222,6 +229,12 @@ function drawRow(ctx, env, r, y, L) {
   ctx.setColor('#000000');
   if (r.bi >= 0) env.hitZone(0, y, W, r.h, 'blk:' + r.bi);
   if (r.kind === 'hr') { ctx.fillRect(L.x0, y + Math.floor(r.h / 2), L.w, RULE); return; }
+  if (r.kind === 'img') {
+    var IMG = require('_officeimg');
+    IMG.draw(ctx, env, IMG.resolve(env, L.path, r.url), L.x0, y + r.top, L.w, r.h - r.top, /^\d+x\d+$/.test(r.alt || '') ? '' : r.alt);
+    if (r.removed) ctx.fillRect(L.x0, y + r.top + (r.h - r.top) / 2, L.w, 2);
+    return;
+  }
   if (r.kind === 'code') {
     ctx.setColor('#EBEBEB'); ctx.fillRect(L.x0, y + top, L.w, hh); ctx.setColor('#000000');
     ctx.setFont(r.st.size, 'mono');
@@ -411,6 +424,7 @@ function onDocInput(env, d, s) {
   if (hit && hit.indexOf('blk:') === 0 && !d.readOnly) {
     var i = +hit.slice(4), bl = MD.blocks(d.text)[i];
     if (!bl) return false;
+    if (bl.type === 'img') { d.note = 'Pictures are not editable here.'; return claimed(); }
     if (d.docx && d.docx.blocks[i] && d.docx.blocks[i].rev) { d.note = 'This paragraph has tracked changes: Accept or Reject them first.'; return claimed(); }
     s.edit = { i: i }; s.draft = bl.src.replace(/^\u200B/, ''); s.focus = 'blk';
     return claimed();

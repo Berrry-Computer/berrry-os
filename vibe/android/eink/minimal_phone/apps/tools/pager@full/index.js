@@ -131,6 +131,17 @@ function drawSlide(ctx, env, slide, x, y, w, h, onChild) {
     }
   }
 
+  // slide.image: a picture under the text (path relative to the deck's
+  // folder, or data-relative; app.deck resolves .pptx pictures before Present).
+  if (slide.image && env.image) {
+    var imgTop = cy + GAP, imgBottom = bottom - footerH;
+    if (imgBottom - imgTop > uiTouchSize(env, 64, { min: 48, max: 160 })) {
+      var dir = env.params && env.params.path ? String(env.params.path).replace(/[^\/]*$/, '') : '';
+      var src = String(slide.image), ip = /^(\/|office\/|ui\/)/.test(src) ? src : dir + src;
+      env.image(ip, cx, imgTop, cw, imgBottom - imgTop, env.screen && env.screen.eink ? { dither: 'atkinson' } : undefined);
+    }
+  }
+
   if (slide.spec) {
     var childTop = cy + GAP;
     var childBottom = bottom - footerH;
