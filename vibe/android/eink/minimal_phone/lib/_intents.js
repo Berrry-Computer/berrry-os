@@ -142,14 +142,22 @@ function canDial(env) {
 // grant, so the next tap calls straight away.
 var CALL_PERM = 'android.permission.CALL_PHONE';
 
+// Same shape as _android.js openUrl: newObject takes a findClass handle, not
+// a class name.
 function startIntent(env, action, uri) {
   env.jni.callStatic('android/net/Uri', 'parse', '(Ljava/lang/String;)Landroid/net/Uri;', [uri], function(err, uriHandle) {
     if (err || !uriHandle) { env.log('dial: Uri.parse failed ' + err); return; }
-    env.jni.newObject('android/content/Intent', '(Ljava/lang/String;Landroid/net/Uri;)V', [action, uriHandle], function(err2, intent) {
-      if (err2 || !intent) { env.log('dial: Intent failed ' + err2); return; }
-      var activity = env.jni.getActivity();
-      env.jni.call(activity, 'startActivity', '(Landroid/content/Intent;)V', [intent], function(err3) {
-        if (err3) env.log('dial: startActivity ' + action + ' failed ' + err3);
+    env.jni.findClass('android/content/Intent', function(errC, intentCls) {
+      if (errC) { env.jni.release(uriHandle); env.log('dial: findClass failed ' + errC); return; }
+      env.jni.newObject(intentCls, '(Ljava/lang/String;Landroid/net/Uri;)V', [action, uriHandle], function(err2, intent) {
+        env.jni.release(intentCls);
+        env.jni.release(uriHandle);
+        if (err2 || !intent) { env.log('dial: Intent failed ' + err2); return; }
+        var activity = env.jni.getActivity();
+        env.jni.call(activity, 'startActivity', '(Landroid/content/Intent;)V', [intent], function(err3) {
+          env.jni.release(intent);
+          if (err3) env.log('dial: startActivity ' + action + ' failed ' + err3);
+        });
       });
     });
   });
