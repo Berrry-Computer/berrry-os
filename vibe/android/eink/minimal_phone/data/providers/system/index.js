@@ -23,8 +23,54 @@ function info(env) {
   });
 }
 
+// ApplicationExitInfo.REASON_* (API 30+)
+var EXIT_REASONS = ['unknown', 'exit_self', 'signaled', 'low_memory', 'crash',
+  'crash_native', 'anr', 'initialization_failure', 'permission_change',
+  'excessive_resource_usage', 'user_requested', 'user_stopped',
+  'dependency_died', 'other', 'freezer', 'package_state_change',
+  'package_updated'];
+
+// exits(env, {limit}) → why this app's past processes died (newest first),
+// from ActivityManager.getHistoricalProcessExitReasons. Silent kills (lmkd,
+// signals, native crashes with no logcat line) show up here.
+function exits(env, args) {
+  if (!env.jni) return Promise.reject(new Error('needs Android JNI'));
+  var limit = (args && args.limit) || 10;
+  return new Promise(function(resolve, reject) {
+    env.jni.getService('activity', function(err, am) {
+      if (err || am == null) return reject(new Error('no ActivityManager: ' + err));
+      try {
+        var list = env.jni.callSync(am, 'getHistoricalProcessExitReasons',
+          '(Ljava/lang/String;II)Ljava/util/List;', [null, 0, limit]);
+        var n = env.jni.callSync(list, 'size', '()I', []);
+        var out = [];
+        for (var i = 0; i < n; i++) {
+          var e = env.jni.callSync(list, 'get', '(I)Ljava/lang/Object;', [i]);
+          var c = function(m, sig) { return env.jni.callSync(e, m, sig, []); };
+          var reason = c('getReason', '()I');
+          var ts = c('getTimestamp', '()J');
+          out.push({
+            time: new Date(ts).toISOString(),
+            pid: c('getPid', '()I'),
+            reason: EXIT_REASONS[reason] || reason,
+            status: c('getStatus', '()I'),
+            importance: c('getImportance', '()I'),
+            pssKb: c('getPss', '()J'),
+            rssKb: c('getRss', '()J'),
+            description: c('getDescription', '()Ljava/lang/String;')
+          });
+          if (env.jni.release) env.jni.release(e);
+        }
+        if (env.jni.release) { env.jni.release(list); env.jni.release(am); }
+        resolve(out);
+      } catch (ex) { reject(ex); }
+    });
+  });
+}
+
 module.exports = {
   info: info,
+  exits: exits,
   time: function(env) {
     return info(env).then(function(d) { return d.time; });
   },

@@ -98,8 +98,15 @@ function pollDownloads(env, job, now) {
   }
 }
 
+// The terminal refreshes agent jobs from its render, which stops when the
+// window goes away (screen off, another app on top). Dropping the job then
+// stopped the keepalive, the process fell to cached, and ActivityManager
+// killed it for the agent's CPU use ("excessive cpu ... caused by child
+// process"). So staleness only counts once the agent's PTY is gone too.
 function pollAgent(env, job, now) {
   if (now - (job.updatedAt || 0) > AGENT_STALE_MS) {
+    var tab = job.meta && job.meta.tab;
+    if (tab != null && env.termAlive && env.termAlive(tab)) return;
     env.log('jobs: agent ' + job.id + ' stale, dropping');
     jobs.remove(env, job.id);
   }
