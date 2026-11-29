@@ -232,8 +232,8 @@ function drawList(ctx, env) {
 function drawFooter(ctx, env, d, s, page, total) {
   var W = env.w, y = env.h - KEY_H, n = changeCount(d);
   ctx.setColor('#000000');
-  ctx.fillRect(0, y, W, n ? 4 : RULE);
   if (n) {
+    ctx.fillRect(0, y, W, 4);
     var by = env.cacheShared && env.cacheShared('office_by');
     var who = by && by.path === d.path && Date.now() - by.ts < 3600000 ? by.by : null;
     ctx.setFont(FONT.body, 'bold');
@@ -244,12 +244,12 @@ function drawFooter(ctx, env, d, s, page, total) {
     drawButton(ctx, env, 'Seen', W - PAD - kw, y + 8, kw, KEY_H - 14, 'seen', { filled: true });
     return;
   }
-  ctx.setFont(FONT.small);
-  ctx.fillText('Page ' + (page + 1) + ' of ' + total, PAD, y + (KEY_H - FONT.small) / 2);
-  var bw = 72;
-  drawButton(ctx, env, '◀', W - PAD - bw * 2 - GAP, y + 8, bw, KEY_H - 14, 'prev');
-  drawButton(ctx, env, '▶', W - PAD - bw, y + 8, bw, KEY_H - 14, 'next');
+  var ph = uiCompactPagerHeight(env);
+  drawPageIndicator(ctx, env, page, total, PAD, env.h - GAP - ph, W - PAD * 2, ph);
 }
+
+// Height the footer takes: the change strip, or the shared compact pager.
+function footerH(env, d) { return changeCount(d) ? KEY_H : uiCompactPagerHeight(env) + GAP; }
 
 function drawEditor(ctx, env, d, s) {
   // The sheet sits above the soft / overlay keyboard, sized to its lines.
@@ -308,12 +308,12 @@ function onDocInput(env, d, s) {
     s.edit = { i: i }; s.draft = bl.src; s.focus = 'blk';
     return claimed();
   }
-  var sw = inp.swipe && inp.swipe.dir;
-  if (hit === 'next' || sw === 'left' || sw === 'up' || key === 'ArrowRight' || key === 'ArrowDown' || key === ' ') {
+  var sw = inp.swipe && inp.swipe.active && inp.swipe.dir;
+  if (hit === '_page_next' || sw === 'left' || key === 'ArrowRight' || key === 'ArrowDown' || key === ' ') {
     if ((s.page || 0) < P.total - 1) { s.page = (s.page || 0) + 1; return claimed(); }
     return claimed(false);
   }
-  if (hit === 'prev' || sw === 'right' || sw === 'down' || key === 'ArrowLeft' || key === 'ArrowUp') {
+  if (hit === '_page_prev' || sw === 'right' || key === 'ArrowLeft' || key === 'ArrowUp') {
     if ((s.page || 0) > 0) { s.page--; return claimed(); }
     return claimed(false);
   }
@@ -370,7 +370,7 @@ module.exports = {
     var y = drawHeader(ctx, env, name);
     if (!d) { drawEmptyState(ctx, env, y + PAD, { title: 'Cannot open ' + name, body: 'The file is missing.' }); return; }
     var L = layoutDoc(ctx, env, d);
-    var pages = paginate(L.rows, env.h - KEY_H - y - GAP);
+    var pages = paginate(L.rows, env.h - footerH(env, d) - y - GAP);
     if (s.gotoLine) {
       for (var pi = 0; pi < pages.length; pi++) if (pages[pi].some(function (r) { return r.b && r.bi >= 0 && r.b.line0 + 1 <= s.gotoLine && r.b.line1 + 1 >= s.gotoLine; })) { s.page = pi; break; }
       s.gotoLine = null;

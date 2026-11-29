@@ -11,7 +11,7 @@ var SH = require('_sheet');
 var F = require('_formula');
 
 var DIR = 'office';
-var ROW_H = 44, HEAD_H = 32, NUM_W = 44, BAR_H = 56, KEY_H = 60;
+var ROW_H = 44, HEAD_H = 32, NUM_W = 44, BAR_H = 56, KEY_H = 60;  // KEY_H: the change strip
 
 // Open workbooks by path (module scope: survives renders, not reloads).
 var books = {};
@@ -222,11 +222,26 @@ function drawBar(ctx, env, b, s, y) {
   return y + BAR_H;
 }
 
+var TAB_H = 52;
+
+// Footer: the change strip, or sheet tabs (several sheets) over the shared
+// compact pager, which pages rows. Columns page with a sideways swipe.
+function footerH(env, b) {
+  if (changedCount(b)) return KEY_H;
+  return (b.wb.sheets.length > 1 ? TAB_H : 0) + uiCompactPagerHeight(env) + GAP;
+}
+
+function rowPages(b, s, L) {
+  var sh = curSheet(b, s);
+  // One blank page past the data: there is always room to add rows.
+  return Math.max(Math.ceil(sh.rows / L.rows) + 1, Math.floor(L.r0 / L.rows) + 1);
+}
+
 function drawFooter(ctx, env, b, s, y) {
   var W = env.w, n = changedCount(b), kw;
   ctx.setColor('#000000');
-  ctx.fillRect(0, y, W, n ? 4 : RULE);
   if (n) {
+    ctx.fillRect(0, y, W, 4);
     var by = env.cacheShared && env.cacheShared('office_by');
     var who = by && by.path === b.path && Date.now() - by.ts < 3600000 ? by.by : null;
     ctx.setFont(FONT.body, 'bold');
@@ -243,26 +258,19 @@ function drawFooter(ctx, env, b, s, y) {
     for (var i = 0; i < sheets.length && x < W - PAD; i++) {
       var nm = sheets[i].name, tw = Math.min(160, ctx.measureText(nm).width + 24);
       var on = i === sel(s).si;
-      if (on) ctx.fillRect(x, y + 10, tw, KEY_H - 20);
-      else { ctx.setLineWidth(RULE); ctx.strokeRect(x, y + 10, tw, KEY_H - 20); ctx.setLineWidth(1); }
+      if (on) ctx.fillRect(x, y + 8, tw, TAB_H - 12);
+      else { ctx.setLineWidth(RULE); ctx.strokeRect(x, y + 8, tw, TAB_H - 12); ctx.setLineWidth(1); }
       ctx.setColor(on ? '#FFFFFF' : '#000000');
-      ctx.fillText(nm, x + 12, y + (KEY_H - FONT.small) / 2, tw - 20);
+      ctx.fillText(nm, x + 12, y + 8 + (TAB_H - 12 - FONT.small) / 2, tw - 20);
       ctx.setColor('#000000');
-      env.hitZone(x, y + 4, tw, KEY_H - 8, 'tab:' + i);
+      env.hitZone(x, y + 4, tw, TAB_H - 4, 'tab:' + i);
       x += tw + GAP;
     }
-    return;
   }
-  var L = lastLayout[b.path], sh = curSheet(b, s);
+  var L = lastLayout[b.path];
   if (!L) return;
-  var info = 'Rows ' + (L.r0 + 1) + '-' + (L.r0 + L.rows) + ' of ' + Math.max(sh.rows, 1);
-  ctx.setFont(FONT.small);
-  ctx.fillText(info, PAD, y + (KEY_H - FONT.small) / 2);
-  kw = 64;
-  var x0 = W - PAD - kw * 4 - GAP * 3;
-  ['◀', '▲', '▼', '▶'].forEach(function (lab, k) {
-    drawKey(ctx, env, lab, x0 + k * (kw + GAP), y + 6, kw, KEY_H - 10, ['pl', 'pu', 'pd', 'pr'][k]);
-  });
+  var ph = uiCompactPagerHeight(env);
+  drawPageIndicator(ctx, env, Math.floor(L.r0 / L.rows), rowPages(b, s, L), PAD, env.h - GAP - ph, W - PAD * 2, ph);
 }
 
 // ---- input --------------------------------------------------------------
@@ -329,11 +337,9 @@ function onSheetInput(env, b, s) {
     return claimed();
   }
   if (hit === 'bar' && !b.wb.readOnly) { startEdit(s, sh); return claimed(); }
-  if (hit === 'pu') { pageBy(s, L, -1, 0); return claimed(); }
-  if (hit === 'pd') { pageBy(s, L, 1, 0); return claimed(); }
-  if (hit === 'pl') { pageBy(s, L, 0, -1); return claimed(); }
-  if (hit === 'pr') { pageBy(s, L, 0, 1); return claimed(); }
-  var sw = inp.swipe && inp.swipe.dir;
+  if (hit === '_page_prev') { pageBy(s, L, -1, 0); return claimed(); }
+  if (hit === '_page_next') { pageBy(s, L, 1, 0); return claimed(); }
+  var sw = inp.swipe && inp.swipe.active && inp.swipe.dir;
   if (sw === 'up') { pageBy(s, L, 1, 0); return claimed(); }
   if (sw === 'down') { pageBy(s, L, -1, 0); return claimed(); }
   if (sw === 'left') { pageBy(s, L, 0, 1); return claimed(); }
@@ -412,7 +418,7 @@ module.exports = {
       y += 64;
     }
     y = drawBar(ctx, env, b, s, y);
-    var bottom = env.h - KEY_H;
+    var bottom = env.h - footerH(env, b);
     var L = layout(ctx, env, b, s, y, bottom);
     follow(s, L);
     L = layout(ctx, env, b, s, y, bottom);
