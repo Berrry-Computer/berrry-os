@@ -53,9 +53,10 @@ way.
   last saw) / Seen.
 - **Readers say what they leave out.** `.docx`: headings, lists, bold,
   tables, links; tracked changes read as accepted. `.doc`: text, tables,
-  fields (results), built-in headings, lists as bullets; no bold or fonts.
-  `.pptx`/`.ppt`: titles, body, bullets, tables, notes (pptx); no layout or
-  pictures. Each lists what it did not carry, on screen and in `convert`.
+  fields (results), built-in headings, bold, lists as bullets (levels kept,
+  numbering not read).
+  `.pptx`/`.ppt`: titles, body, bullets with levels, tables, notes (pptx); no
+  layout or pictures. Each lists what it did not carry, on screen and in `convert`.
 - **`.docx` in place.** A block edit rewrites only that `<w:p>` (its
   `pPr` style/numbering kept, runs rebuilt with the first run's formatting);
   every other part of the package keeps its bytes. A table block edits as a

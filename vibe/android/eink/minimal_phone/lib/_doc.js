@@ -3,7 +3,8 @@
 // order), keeps paragraphs and tables, shows field results (not codes).
 // Paragraph properties come from the PAPX FKPs: built-in Heading 1-9 styles
 // become # headings, list paragraphs become bullets (with their level).
-// Character formatting (bold, fonts) is not read; `kept` says so.
+// Bold comes from the CHPX FKPs (direct formatting, not character styles).
+// Fonts and list numbering are not read; `kept` says so.
 //
 //   read(u8) -> { md, kept }
 
@@ -76,6 +77,39 @@ function paragraphProps(word, table, fcPlc, lcbPlc) {
   };
 }
 
+// Bold by file offset, from the CHPX FKPs (sprmCFBold 0x0835).
+function charProps(word, table, fcPlc, lcbPlc) {
+  var runs = [], last = 0;
+  if (!lcbPlc) return function () { return false; };
+  var tv = new DataView(table.buffer, table.byteOffset, table.byteLength);
+  var wv = new DataView(word.buffer, word.byteOffset, word.byteLength);
+  var n = (lcbPlc - 4) / 8;
+  for (var i = 0; i < n; i++) {
+    var pn = tv.getUint32(fcPlc + (n + 1) * 4 + i * 4, true) & 0x3FFFFF, off = pn * 512;
+    if (off + 512 > word.length) continue;
+    var crun = word[off + 511];
+    for (var k = 0; k < crun; k++) {
+      var fc0 = wv.getUint32(off + k * 4, true), fc1 = wv.getUint32(off + (k + 1) * 4, true);
+      var bo = word[off + (crun + 1) * 4 + k] * 2, bold = false;
+      if (bo) {
+        var q = off + bo, end = q + 1 + word[q];
+        q++;
+        while (q + 2 <= end) {
+          var sprm = wv.getUint16(q, true); q += 2;
+          if (sprm === 0x0835) bold = word[q] === 1 || word[q] === 0x81;
+          q += sprmLen(sprm, word, q);
+        }
+      }
+      if (bold) runs.push({ fc0: fc0, fc1: fc1 });
+    }
+  }
+  return function (fc) {
+    if (runs[last] && fc >= runs[last].fc0 && fc < runs[last].fc1) return true;
+    for (var j = 0; j < runs.length; j++) if (fc >= runs[j].fc0 && fc < runs[j].fc1) { last = j; return true; }
+    return false;
+  };
+}
+
 function text(word, ps, limit) {
   var s = '', dv = new DataView(word.buffer, word.byteOffset, word.byteLength);
   for (var i = 0; i < ps.length && s.length < limit; i++) {
@@ -91,8 +125,9 @@ function text(word, ps, limit) {
 }
 
 // Raw Word text -> blocks: paragraphs (\r), table cells (\x07), fields.
-function toMarkdown(raw, counts, props) {
-  var blocks = [], buf = '', row = [], rows = [], cellEnd = false, fields = [];
+function toMarkdown(raw, counts, props, isBold) {
+  var blocks = [], buf = '', row = [], rows = [], cellEnd = false, fields = [], bold = false;
+  function closeBold() { if (bold) { buf += '**'; bold = false; } }
   function emitTable() {
     if (!rows.length) return;
     var n = Math.max.apply(null, rows.map(function (r) { return r.length; }));
@@ -110,11 +145,13 @@ function toMarkdown(raw, counts, props) {
     if (code === 0x15) { fields.pop(); continue; }
     if (fields.some(function (f) { return f === 'code'; })) continue;
     if (code === 0x07) {
+      closeBold();
       if (cellEnd && buf === '') { rows.push(row); row = []; cellEnd = false; }
       else { row.push(clean(buf).replace(/\|/g, '\\|')); buf = ''; cellEnd = true; }
       continue;
     }
     if (code === 0x0D || code === 0x0C) {
+      closeBold();
       if (row.length) { buf += ' '; cellEnd = false; continue; }
       emitTable();
       var t = clean(buf);
@@ -133,6 +170,11 @@ function toMarkdown(raw, counts, props) {
     if (code === 0x0B || code === 0x09 || code === 0xA0) { buf += ' '; continue; }
     if (code === 0x1E) { buf += '-'; continue; }
     if (code === 0x1F || code < 0x20) continue;
+    if (isBold) {
+      var b = ch !== ' ' && isBold(i);
+      if (b && !bold) { buf += '**'; bold = true; }
+      else if (!b && bold && ch !== ' ') { buf = buf.replace(/(\s*)$/, '**$1'); bold = false; }
+    }
     buf += ch;
   }
   if (row.length) rows.push(row);
@@ -167,6 +209,15 @@ function read(u8) {
   var ps = pieces(table, fcClx, lcbClx);
   var raw = text(word, ps, ccpText);
   var pap = paragraphProps(word, table, dv.getUint32(p + 13 * 8, true), dv.getUint32(p + 13 * 8 + 4, true));
+  var chp = charProps(word, table, dv.getUint32(p + 12 * 8, true), dv.getUint32(p + 12 * 8 + 4, true));
+  function fcOf(cp) {
+    for (var k = 0; k < ps.length; k++) {
+      var pc = ps[k];
+      if (cp >= pc.cp0 && cp < pc.cp1) return pc.fc + (cp - pc.cp0) * (pc.compressed ? 1 : 2);
+    }
+    return -1;
+  }
+  function isBold(cp) { var f = fcOf(cp); return f >= 0 && chp(f); }
   function props(cp) {
     for (var k = 0; k < ps.length; k++) {
       var pc = ps[k];
@@ -175,8 +226,8 @@ function read(u8) {
     return null;
   }
   var counts = { images: 0, comments: 0, notes: 0 };
-  var md = toMarkdown(raw, counts, props);
-  var kept = ['bold, fonts and list numbering (lists show as bullets)'];
+  var md = toMarkdown(raw, counts, props, isBold);
+  var kept = ['fonts and list numbering (lists show as bullets)'];
   if (counts.images) kept.push(counts.images + (counts.images === 1 ? ' picture' : ' pictures'));
   if (counts.comments) kept.push(counts.comments + ' comments');
   if (counts.notes) kept.push(counts.notes + ' footnotes');
