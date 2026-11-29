@@ -63,8 +63,8 @@ way.
   last saw) / Seen.
 - **Readers say what they leave out.** `.docx`: headings, lists, bold,
   tables, links; tracked changes read as accepted. `.doc`: text, tables,
-  fields (results), built-in headings, bold, lists as bullets (levels kept,
-  numbering not read).
+  fields (results), built-in headings, bold, bullet and numbered lists
+  (levels and numbering from the list tables).
   `.pptx`/`.ppt`: titles, body, bullets with levels, tables, notes (pptx); no
   layout or pictures. Each lists what it did not carry, on screen and in `convert`.
 - **`.docx` in place.** A block edit rewrites only that `<w:p>` (its

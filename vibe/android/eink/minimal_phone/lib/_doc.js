@@ -4,7 +4,9 @@
 // Paragraph properties come from the PAPX FKPs: built-in Heading 1-9 styles
 // become # headings, list paragraphs become bullets (with their level).
 // Bold comes from the CHPX FKPs (direct formatting, not character styles).
-// Fonts and list numbering are not read; `kept` says so.
+// List numbering: the LST/LFO tables say per list and level whether it is
+// numbered or bulleted; numbered items count per list and level. Fonts are
+// not read; `kept` says so.
 //
 //   read(u8) -> { md, kept }
 
@@ -110,6 +112,37 @@ function charProps(word, table, fcPlc, lcbPlc) {
   };
 }
 
+// ilfo (1-based) -> function(ilvl) -> true if that level is numbered.
+function listFormats(table, fcLst, lcbLst, fcLfo, lcbLfo) {
+  var byLsid = {}, lfo = [];
+  try {
+    if (lcbLst) {
+      var dv = new DataView(table.buffer, table.byteOffset, table.byteLength);
+      var n = dv.getUint16(fcLst, true), p = fcLst + 2, lsts = [];
+      for (var i = 0; i < n; i++, p += 28) lsts.push({ lsid: dv.getInt32(p, true), simple: table[p + 26] & 1 });
+      lsts.forEach(function (l) {
+        var nfc = [];
+        for (var k = 0; k < (l.simple ? 1 : 9); k++) {
+          nfc.push(table[p + 4]);
+          var cbChpx = table[p + 24], cbPapx = table[p + 25];
+          p += 28 + cbPapx + cbChpx;
+          p += 2 + dv.getUint16(p, true) * 2;          // xst: the number text
+        }
+        byLsid[l.lsid] = nfc;
+      });
+    }
+    if (lcbLfo) {
+      var dv2 = new DataView(table.buffer, table.byteOffset, table.byteLength), m = dv2.getUint32(fcLfo, true);
+      for (var j = 0; j < m; j++) lfo.push(dv2.getInt32(fcLfo + 4 + j * 16, true));
+    }
+  } catch (e) {}
+  return function (ilfo, ilvl) {
+    var nfc = byLsid[lfo[ilfo - 1]];
+    var f = nfc ? (nfc[Math.min(ilvl, nfc.length - 1)]) : 23;
+    return f !== 23 && f !== 255;
+  };
+}
+
 function text(word, ps, limit) {
   var s = '', dv = new DataView(word.buffer, word.byteOffset, word.byteLength);
   for (var i = 0; i < ps.length && s.length < limit; i++) {
@@ -125,8 +158,8 @@ function text(word, ps, limit) {
 }
 
 // Raw Word text -> blocks: paragraphs (\r), table cells (\x07), fields.
-function toMarkdown(raw, counts, props, isBold) {
-  var blocks = [], buf = '', row = [], rows = [], cellEnd = false, fields = [], bold = false;
+function toMarkdown(raw, counts, props, isBold, numbered) {
+  var blocks = [], buf = '', row = [], rows = [], cellEnd = false, fields = [], bold = false, nums = {}, lastLfo = 0;
   function closeBold() { if (bold) { buf += '**'; bold = false; } }
   function emitTable() {
     if (!rows.length) return;
@@ -158,8 +191,18 @@ function toMarkdown(raw, counts, props, isBold) {
       if (t) {
         var pp = props ? props(i) : null;
         if (pp && pp.istd >= 1 && pp.istd <= 9) blocks.push(new Array(Math.min(pp.istd, 6) + 1).join('#') + ' ' + t);
-        else if (pp && pp.ilfo) blocks.push({ li: new Array(Math.min(pp.ilvl, 8) + 1).join('  ') + '- ' + t });
-        else blocks.push(/^[-*+] |^\d+[.)] |^#|^>/.test(t) ? '\\' + t : t);
+        else if (pp && pp.ilfo) {
+          // Counters per list and level; deeper levels restart when a shallower one advances.
+          if (pp.ilfo !== lastLfo) { nums = {}; lastLfo = pp.ilfo; }
+          var mark = '- ';
+          if (numbered && numbered(pp.ilfo, pp.ilvl)) {
+            nums[pp.ilvl] = (nums[pp.ilvl] || 0) + 1;
+            for (var dl = pp.ilvl + 1; dl < 9; dl++) delete nums[dl];
+            mark = nums[pp.ilvl] + '. ';
+          } else for (var dl2 = pp.ilvl + 1; dl2 < 9; dl2++) delete nums[dl2];
+          blocks.push({ li: new Array(Math.min(pp.ilvl, 8) + 1).join('  ') + mark + t });
+        }
+        else { lastLfo = 0; blocks.push(/^[-*+] |^\d+[.)] |^#|^>/.test(t) ? '\\' + t : t); }
       }
       buf = ''; cellEnd = false;
       continue;
@@ -226,8 +269,10 @@ function read(u8) {
     return null;
   }
   var counts = { images: 0, comments: 0, notes: 0 };
-  var md = toMarkdown(raw, counts, props, isBold);
-  var kept = ['fonts and list numbering (lists show as bullets)'];
+  var numbered = listFormats(table, dv.getUint32(p + 73 * 8, true), dv.getUint32(p + 73 * 8 + 4, true),
+                                     dv.getUint32(p + 74 * 8, true), dv.getUint32(p + 74 * 8 + 4, true));
+  var md = toMarkdown(raw, counts, props, isBold, numbered);
+  var kept = ['fonts and character styles'];
   if (counts.images) kept.push(counts.images + (counts.images === 1 ? ' picture' : ' pictures'));
   if (counts.comments) kept.push(counts.comments + ' comments');
   if (counts.notes) kept.push(counts.notes + ' footnotes');
