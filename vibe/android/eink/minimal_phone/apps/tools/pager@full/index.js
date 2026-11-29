@@ -157,6 +157,10 @@ module.exports = {
 
   init: function(env) {
     initState(env, { page: 0 });
+    // params.start: open on that page (0-based), e.g. app.deck presenting
+    // from the selected slide.
+    var st = env.params && env.params.start;
+    if (st != null && isFinite(+st)) env.state.page = Math.max(0, +st);
   },
 
   // Paging moved out of render. pageList() still lays the page out, but the
