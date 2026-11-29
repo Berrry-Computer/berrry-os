@@ -620,6 +620,35 @@ module.exports = {
   }
 };
 
+// Directions from params, so a message can call them with no handoff code:
+// app.map@full(to=37.77,-122.42 | to=<address>, name=..., mode=walk|bike|car)
+// (a berrry modal box from an agent reply, a geo: link in SMS). Applied once
+// per instance: Stop sticks, and a reopened instance resumes from its state.
+var _paramGeo = '';
+function paramDirections(env) {
+  var p = env.params || {}, s = env.state;
+  var q = p.to != null ? String(p.to).trim() : '';
+  if (!q || s._dirParam === q) return;
+  if (p.mode === 'walk' || p.mode === 'bike' || p.mode === 'car') s.dirMode = p.mode;
+  var go = function(lat, lon, label) {
+    s._dirParam = q;
+    var to = { lat: lat, lon: lon, name: String(p.name || label || 'Destination') };
+    _placePin = { name: to.name, label: '', lat: lat, lon: lon, star: true, open: null };
+    s._gpsLocked = true;
+    directions.start(env, to);
+  };
+  var m = /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.exec(q);
+  if (m) { go(+m[1], +m[2]); return; }
+  if (_paramGeo === q || typeof env.http !== 'function') return;
+  _paramGeo = q;
+  env.http('https://nominatim.openstreetmap.org/search?q=' + encodeURIComponent(q) + '&format=json&limit=1',
+           { headers: { 'User-Agent': 'VibeOS-Map/1.0' } }, function(res) {
+    var r = res.json && res.json[0];
+    if (!r) { _paramGeo = ''; s._dirParam = q; env.log('map: no place for to=' + q); return; }
+    go(+r.lat, +r.lon, String(r.display_name || q).split(',')[0]);
+  });
+}
+
 // Per-frame bookkeeping before the map is laid out or painted: a place handed
 // back by venue detail or search, the pins file, the modal chrome, GPS.
 function mapFrameStart(env) {
@@ -663,6 +692,7 @@ function mapFrameStart(env) {
     s._gpsLocked = true;
     directions.start(env, dirTo);
   }
+  paramDirections(env);
   // Resumed from saved state: the destination pin comes back with it.
   var dt = directions.to(env);
   if (dt && !_placePin) _placePin = { name: dt.name, label: '', lat: dt.lat, lon: dt.lon, star: true, open: null };
