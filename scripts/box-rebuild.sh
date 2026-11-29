@@ -73,6 +73,8 @@ INFO=$(curl -sS "$API/boxes/$BOX_BUILD_ID" "${AUTH[@]}")
 STATE=$(printf '%s' "$INFO" | node "$BOX_FIELD" state)
 IP=$(printf '%s' "$INFO" | node "$BOX_FIELD" ip)
 echo "state=$STATE  ip=$IP"
+# rsync/scp "host:path" needs an IPv6 address in brackets (new boxes are v6).
+RHOST="$IP"; case "$IP" in *:*) RHOST="[$IP]" ;; esac
 
 case "$STATE" in
   idle|running) ;;
@@ -120,7 +122,7 @@ fi
 # box-local signing key. Excluded paths are left alone by --delete.
 "${RSYNC_SRC[@]}" --delete \
   --exclude=/tools/kindle/artifacts/ --exclude=/release.keystore \
-  "$SRC_TMP"/ "user@$IP:work/berry-os/"
+  "$SRC_TMP"/ "user@$RHOST:work/berry-os/"
 
 # Ship the pinned QuickJS tarball if we have it, so the box build does not
 # depend on reaching bellard.org (make ndk falls back to curl otherwise).
@@ -128,14 +130,14 @@ for t in "$REPO_DIR"/tools/kindle/artifacts/quickjs-*.tar.xz; do
   [ -f "$t" ] || continue
   log "rsync $(basename "$t")"
   $SSH "user@$IP" 'mkdir -p ~/work/berry-os/tools/kindle/artifacts'
-  "${RSYNC_SRC[@]}" "$t" "user@$IP:work/berry-os/tools/kindle/artifacts/"
+  "${RSYNC_SRC[@]}" "$t" "user@$RHOST:work/berry-os/tools/kindle/artifacts/"
 done
 
 # 3. push keystore if we have one (so the APK signature matches the
 #    currently-installed Vibe and updates don't trigger an uninstall)
 if [ -n "$KEYSTORE" ] && [ -f "$KEYSTORE" ]; then
   log "rsync keystore"
-  "${RSYNC[@]}" "$KEYSTORE" "user@$IP:work/berry-os/release.keystore"
+  "${RSYNC[@]}" "$KEYSTORE" "user@$RHOST:work/berry-os/release.keystore"
   SIGN_VARS="KEYSTORE_PATH=\$HOME/work/berry-os/release.keystore \
 KEYSTORE_PASS=$KEYSTORE_PASS \
 KEY_ALIAS=$KEY_ALIAS \
@@ -177,7 +179,7 @@ $SSH "user@$IP" "
 # 5. pull APK to phone
 log "rsync APK -> $APK_DEST"
 mkdir -p "$(dirname "$APK_DEST")"
-"${RSYNC_SRC[@]}" "user@$IP:work/berry-os/build/vibe-os.apk" "$APK_DEST"
+"${RSYNC_SRC[@]}" "user@$RHOST:work/berry-os/build/vibe-os.apk" "$APK_DEST"
 ls -la "$APK_DEST"
 sha256sum "$APK_DEST" 2>/dev/null | head -c 80; echo
 
