@@ -6,6 +6,9 @@
 // looked: new or changed blocks on a gray band with a margin bar, removed
 // ones struck through. Undo puts that version back; Seen accepts it.
 //
+// Word files (.docx, old .doc) open read-only as Markdown (lib/_docx.js,
+// lib/_doc.js); Save as .md makes an editable copy beside them.
+//
 // Params: path (data-relative, e.g. office/plan.md), line (jump to the page
 // holding that 1-based source line). No path: the file list.
 
@@ -19,10 +22,26 @@ var lastPages = {};     // path -> page layout from the last render, for onInput
 function pathOf(env) { return (env.params && env.params.path) || null; }
 function mtime(env, p) { var st = env.fs.stat ? env.fs.stat(p) : null; return st ? st.mtime : 0; }
 
+function isWord(path) { return /\.docx?$/i.test(path); }
+
+// Text of a doc: the file itself, or a Word file read as Markdown.
+function readText(env, path, d) {
+  if (!isWord(path)) return env.fs.read(path);
+  var bytes = env.fs.readBytes(path);
+  if (!bytes) return null;
+  var r = require(/x$/i.test(path) ? '_docx' : '_doc').read(bytes);
+  if (d) d.kept = r.kept;
+  return r.md;
+}
+
 function load(env, path) {
-  var text = env.fs.read(path);
+  var d = { path: path, readOnly: isWord(path), kept: [], prev: null, changes: null };
+  var text;
+  try { text = readText(env, path, d); } catch (e) { d.err = String(e && e.message || e); text = ''; }
   if (text == null) return null;
-  return { path: path, text: text, base: text, prev: null, mtime: mtime(env, path), changes: null };
+  d.text = d.base = text;
+  d.mtime = mtime(env, path);
+  return d;
 }
 
 function doc(env) {
@@ -32,9 +51,10 @@ function doc(env) {
   if (!d) return (docs[path] = load(env, path));
   var m = mtime(env, path);
   if (m && m !== d.mtime) {
-    var text = env.fs.read(path);
+    var text = null;
+    try { text = readText(env, path, d); } catch (e) { text = null; }
     if (text != null && text !== d.text) {
-      if (!d.prev) d.prev = d.text;              // what Undo restores
+      if (!d.prev) d.prev = d.text;              // what Undo restores (Markdown only)
       d.text = text;
       d.changes = MD.diff(MD.blocks(d.base), MD.blocks(text));
       if (!Object.keys(d.changes.added).length && !d.changes.removed.length) { d.changes = null; d.prev = null; d.base = text; }
@@ -126,7 +146,7 @@ function layoutDoc(ctx, env, d) {
     addBlock(b, i, { added: ch && ch.added[i] });
   });
   (removedAt[bl.length] || []).forEach(function (rb) { addBlock(rb, -1, { removed: true }); });
-  rows.push({ h: 64, kind: 'add', bi: -2 });
+  if (!d.readOnly) rows.push({ h: 64, kind: 'add', bi: -2 });
   return { rows: rows, blocks: bl, x0: x0, w: w };
 }
 
@@ -212,7 +232,7 @@ function drawList(ctx, env) {
   ctx.clear('#FFFFFF');
   var y = drawHeader(ctx, env, 'Docs', { actions: [{ label: '+ New', id: 'new' }] });
   var files = (env.fs.readDirStat ? env.fs.readDirStat(DIR) : null) || [];
-  files = files.filter(function (f) { return !f.isDir && /\.(md|markdown|txt)$/i.test(f.name); })
+  files = files.filter(function (f) { return !f.isDir && /\.(md|markdown|txt|docx?)$/i.test(f.name); })
                .sort(function (a, b) { return b.mtime - a.mtime; });
   if (!files.length) {
     drawEmptyState(ctx, env, y + PAD, {
@@ -230,8 +250,8 @@ function drawList(ctx, env) {
     ctx.setFont(FONT.body, 'bold');
     ctx.fillText(f.name.replace(/\.[^.]+$/, ''), PAD, ry + 12, W - PAD * 2);
     ctx.setFont(FONT.small);
-    var head = env.fs.readHead ? (env.fs.readHead(DIR + '/' + f.name, 200) || '') : '';
-    var first = head.split('\n').filter(function (l) { return /\S/.test(l) && !/^#/.test(l); })[0] || '';
+    var head = isWord(f.name) ? '(' + f.name.split('.').pop().toLowerCase() + ', read only)' : env.fs.readHead ? (env.fs.readHead(DIR + '/' + f.name, 200) || '') : '';
+    var first = isWord(f.name) ? head : head.split('\n').filter(function (l) { return /\S/.test(l) && !/^#/.test(l); })[0] || '';
     var when = new Date(f.mtime), now = new Date();
     var ds = when.toDateString() === now.toDateString() ? pad2(when.getHours()) + ':' + pad2(when.getMinutes())
            : (when.getMonth() + 1) + '/' + when.getDate();
@@ -251,7 +271,7 @@ function drawFooter(ctx, env, d, s, page, total) {
     var lbl = (who ? who.charAt(0).toUpperCase() + who.slice(1) + ' changed ' : 'Changed outside: ') + n + (n === 1 ? ' block' : ' blocks');
     ctx.fillText(lbl, PAD, y + (KEY_H - FONT.body) / 2, W - PAD * 2 - 260);
     var kw = 120;
-    drawButton(ctx, env, 'Undo', W - PAD - kw * 2 - GAP, y + 8, kw, KEY_H - 14, 'undo');
+    if (!d.readOnly) drawButton(ctx, env, 'Undo', W - PAD - kw * 2 - GAP, y + 8, kw, KEY_H - 14, 'undo');
     drawButton(ctx, env, 'Seen', W - PAD - kw, y + 8, kw, KEY_H - 14, 'seen', { filled: true });
     return;
   }
@@ -306,14 +326,22 @@ function onDocInput(env, d, s) {
     var f = fieldInput(env, s, 'draft', { id: 'blk', focused: true, multiline: true });
     return f.changed ? claimed() : (hit ? claimed(false) : false);
   }
-  if (hit === 'undo' && d.prev != null) {
+  if (hit === 'saveas') {
+    var base = d.path.replace(/\.docx?$/i, ''), to = base + '.md', k = 2;
+    while (env.fs.stat(to)) to = base + ' ' + k++ + '.md';
+    if (env.fs.write(to, d.text) !== false) { env.back(); env.navigate('app.doc@full()', { path: to }); }
+    return claimed();
+  }
+  if (hit === 'undo' && d.prev != null && !d.readOnly) {
     env.fs.write(d.path, d.prev);
     docs[d.path] = load(env, d.path);
     return claimed();
   }
   if (hit === 'seen') { d.base = d.text; d.changes = null; d.prev = null; return claimed(); }
-  if (hit === 'add') { s.edit = { i: -1 }; s.draft = ''; s.focus = 'blk'; return claimed(); }
-  if (hit && hit.indexOf('blk:') === 0) {
+  if (d.readOnly) {
+    if (hit === 'seen' || hit === 'undo') { d.base = d.text; d.changes = null; d.prev = null; return claimed(); }
+  } else if (hit === 'add') { s.edit = { i: -1 }; s.draft = ''; s.focus = 'blk'; return claimed(); }
+  if (hit && hit.indexOf('blk:') === 0 && !d.readOnly) {
     var i = +hit.slice(4), bl = MD.blocks(d.text)[i];
     if (!bl) return false;
     s.edit = { i: i }; s.draft = bl.src; s.focus = 'blk';
@@ -328,7 +356,7 @@ function onDocInput(env, d, s) {
     if ((s.page || 0) > 0) { s.page--; return claimed(); }
     return claimed(false);
   }
-  if (key === 'Enter') { s.edit = { i: -1 }; s.draft = ''; s.focus = 'blk'; return claimed(); }
+  if (key === 'Enter' && !d.readOnly) { s.edit = { i: -1 }; s.draft = ''; s.focus = 'blk'; return claimed(); }
   return false;
 }
 
@@ -376,10 +404,18 @@ module.exports = {
 
   render: function (ctx, env) {
     if (!pathOf(env)) { drawList(ctx, env); return; }
-    var s = env.state, d = doc(env), name = pathOf(env).split('/').pop().replace(/\.(md|markdown|txt)$/i, '');
+    var s = env.state, d = doc(env), name = pathOf(env).split('/').pop().replace(/\.(md|markdown|txt|docx?)$/i, '');
     ctx.clear('#FFFFFF');
-    var y = drawHeader(ctx, env, name);
-    if (!d) { drawEmptyState(ctx, env, y + PAD, { title: 'Cannot open ' + name, body: 'The file is missing.' }); return; }
+    var y = drawHeader(ctx, env, name, d && d.readOnly && !d.err ? { actions: [{ label: 'Save as .md', id: 'saveas', filled: true }] } : undefined);
+    if (!d || d.err) { drawEmptyState(ctx, env, y + PAD, { title: 'Cannot open ' + name, body: d && d.err ? d.err : 'The file is missing.' }); return; }
+    if (d.readOnly) {
+      ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, env.w, 56); ctx.setColor('#000000');
+      ctx.setFont(FONT.small, 'bold');
+      ctx.fillText('Word file: read only. Save as .md to edit.', PAD, y + 8, env.w - PAD * 2);
+      ctx.setFont(FONT.small);
+      ctx.fillText(d.kept.length ? 'Not shown, kept in the file: ' + d.kept.join(', ') : 'The original is never changed.', PAD, y + 30, env.w - PAD * 2);
+      y += 56;
+    }
     var L = layoutDoc(ctx, env, d);
     var pages = paginate(L.rows, env.h - footerH(env, d) - y - GAP);
     if (s.gotoLine) {

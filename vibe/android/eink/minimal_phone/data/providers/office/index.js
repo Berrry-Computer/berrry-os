@@ -7,22 +7,35 @@
 //   vibe-data office state                          what's open, selected cell
 //   vibe-data office open --path office/trip.xlsx [--cell B4] [--sheet Notes] [--by claude]
 //   vibe-data office open --path office/plan.md [--line 12] [--by claude]   docs open in app.doc
+//   vibe-data office open --path "office/Board update/pages.json" [--slide 3]  decks open in app.deck
 //   vibe-data office read --path P [--sheet S] [--range A1:D10]   inputs + shown values
-//                                                   (.md: the blocks with their line ranges)
+//                                                   (.md: the blocks with their line ranges;
+//                                                    .docx/.doc: Markdown; decks/.pptx/.ppt: pages)
 //   vibe-data office recalc --path P [--sheet S]    shown values as CSV rows
 //   vibe-data office set --path P --cell B4 --value '=SUM(B2:B3)' [--sheet S] [--by claude]
 //   vibe-data office convert --path office/old.xls [--to xlsx|csv]
+//   vibe-data office convert --path office/memo.docx          (.doc/.docx -> .md)
+//   vibe-data office convert --path office/talk.pptx          (.ppt/.pptx -> office/talk/pages.json)
 //
 // Paths are relative to vibe/data (office/...). set/convert never touch an
 // .xls in place: it is read-only, convert makes the .xlsx beside it.
 
 var SH = require('_sheet');
 var MD = require('_md');
+var DK = require('_deck');
 var F = require('_formula');
 
 var DIR = 'office';
 
 function isDoc(p) { return /\.(md|markdown|txt)$/i.test(p); }
+function isWord(p) { return /\.docx?$/i.test(p); }
+function isDeck(p) { return /\.pptx?$/i.test(p) || /(^|\/)pages\.json$/i.test(p); }
+
+function wordMd(env, path) {
+  var bytes = env.fs.readBytes(path);
+  if (!bytes) throw new Error('cannot read ' + path);
+  return require(/x$/i.test(path) ? '_docx' : '_doc').read(bytes);
+}
 
 function need(args, key) {
   if (!args || args[key] == null || args[key] === '') throw new Error('missing --' + key);
@@ -49,10 +62,20 @@ function by(env, args, path) {
 
 module.exports = {
   list: function (env) {
-    var files = (env.fs.readDirStat ? env.fs.readDirStat(DIR) : null) || [];
-    return files.filter(function (f) { return !f.isDir && /\.(csv|xlsx|xlsm|xls|md|markdown|txt)$/i.test(f.name); })
-      .sort(function (a, b) { return b.mtime - a.mtime; })
-      .map(function (f) { return { path: DIR + '/' + f.name, size: f.size, mtime: f.mtime, readOnly: /\.xls$/i.test(f.name) }; });
+    var files = (env.fs.readDirStat ? env.fs.readDirStat(DIR) : null) || [], out = [];
+    files.forEach(function (f) {
+      if (f.isDir) {
+        var p = DIR + '/' + f.name + '/pages.json', st = env.fs.stat(p);
+        if (st) out.push({ path: p, kind: 'deck', size: st.size, mtime: st.mtime, readOnly: false });
+        return;
+      }
+      var m = /\.(csv|xlsx|xlsm|xls|md|markdown|txt|docx|doc|pptx|ppt)$/i.exec(f.name);
+      if (!m) return;
+      var e = m[1].toLowerCase();
+      out.push({ path: DIR + '/' + f.name, kind: /^(csv|xls)/.test(e) ? 'sheet' : /^(md|markdown|txt|doc)/.test(e) ? 'doc' : 'deck',
+                 size: f.size, mtime: f.mtime, readOnly: /^(xls|doc|docx|ppt|pptx)$/.test(e) });
+    });
+    return out.sort(function (a, b) { return b.mtime - a.mtime; });
   },
 
   state: function (env) {
@@ -61,7 +84,13 @@ module.exports = {
 
   open: function (env, args) {
     var path = need(args, 'path'), p = { path: path };
-    if (isDoc(path)) {
+    if (isDeck(path)) {
+      if (args.slide) p.slide = +args.slide;
+      by(env, args, path);
+      env.navigate('app.deck@full()', p);
+      return { opened: path, slide: p.slide || null };
+    }
+    if (isDoc(path) || isWord(path)) {
       if (args.line) p.line = +args.line;
       by(env, args, path);
       env.navigate('app.doc@full()', p);
@@ -75,6 +104,13 @@ module.exports = {
   },
 
   read: function (env, args) {
+    var ap = args && args.path ? String(args.path) : '';
+    if (isWord(ap)) { var w = wordMd(env, ap); return { path: ap, readOnly: true, kept: w.kept, markdown: w.md }; }
+    if (isDeck(ap)) {
+      var dk = DK.open(env, ap);
+      if (!dk) throw new Error('cannot read ' + ap);
+      return { path: ap, readOnly: dk.readOnly, kept: dk.kept, slides: dk.pages.length, pages: dk.pages };
+    }
     if (isDoc(args && args.path)) {
       var text = env.fs.read(String(args.path));
       if (text == null) throw new Error('cannot read ' + args.path);
@@ -110,7 +146,7 @@ module.exports = {
 
   set: function (env, args) {
     var path = need(args, 'path'), wb = openBook(env, path);
-    if (isDoc(path)) throw new Error('docs are plain Markdown: edit the file');
+    if (isDoc(path) || isWord(path) || isDeck(path)) throw new Error('set is for sheet cells; edit .md / pages.json directly (Word and PowerPoint files are read-only: convert them)');
     if (wb.readOnly) throw new Error(path + ' is an old .xls (read-only): office convert --path ' + path + ' first');
     var si = sheetIdx(wb, args.sheet), cell = need(args, 'cell').toUpperCase();
     if (!F.parseAddr(cell)) throw new Error('bad --cell ' + cell);
@@ -122,7 +158,21 @@ module.exports = {
   },
 
   convert: function (env, args) {
-    var path = need(args, 'path'), to = String(args.to || 'xlsx').toLowerCase();
+    var path = need(args, 'path');
+    if (isWord(path)) {
+      var w = wordMd(env, path), base = path.replace(/\.docx?$/i, ''), out = base + '.md', k = 2;
+      while (env.fs.stat(out)) out = base + ' ' + k++ + '.md';
+      if (env.fs.write(out, w.md) === false) throw new Error('write failed: ' + out);
+      return { from: path, to: out, notCarried: w.kept };
+    }
+    if (/\.pptx?$/i.test(path)) {
+      var dk = DK.open(env, path), nm = DK.name(path), dir = nm, j = 2;
+      while (env.fs.stat(DIR + '/' + dir + '/pages.json')) dir = nm + ' ' + j++;
+      var to2 = DK.saveAs(env, dk, dir);
+      if (!to2) throw new Error('write failed');
+      return { from: path, to: to2, slides: dk.pages.length, notCarried: dk.kept };
+    }
+    var to = String(args.to || 'xlsx').toLowerCase();
     if (to !== 'xlsx' && to !== 'csv') throw new Error('--to xlsx or csv');
     var wb = openBook(env, path), out = path.replace(/\.[^.\/]+$/, '') + '.' + to;
     if (out === path) throw new Error('already .' + to);
