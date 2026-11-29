@@ -6,13 +6,12 @@
       "heading": "Done: Sheets, Docs, Decks",
       "body": "Agent-first apps on home: Sheets, Docs, Decks. Files in vibe/data/office.",
       "bullets": [
-        "Sheets: .csv new, .xlsx in place, old .xls read-only.",
-        "Docs: Markdown, paged, tap a block to edit just its lines.",
-        "Decks: pages.json, edit a slide as text, Present = app.pager.",
-        "Readers + in place: .xlsx .docx .pptx edited in place; old .xls .doc .ppt read-only.",
-        "Agent .docx edits are Word tracked changes; Accept / Reject.",
-        "Outside edits marked with Undo / Seen in all three.",
-        "vibe-data office: list, state, read, set, recalc, convert, open."
+        "Sheets, Docs, Decks; .xlsx .docx .pptx edited in place, tables too.",
+        "Old .xls .doc .ppt read-only (bold, headings, bullet levels), Save as.",
+        "Agent .docx edits = Word tracked changes; Accept / Reject.",
+        "Ask key hands a block, slide or cell to the agent tab.",
+        "~100 formulas; .md -> .docx export on request.",
+        "Same layout on phone and Kindle (scaled by type size)."
       ],
       "footer": "Full design: ui/office/pages.json"
     },
@@ -42,11 +41,11 @@
       "title": "TL;DR next",
       "heading": "Next",
       "bullets": [
-        "1. Ask Claude on a block or slide (types @office/file:lines).",
-        "2. .docx tables and .pptx tables editable.",
-        "3. .doc: bold and list numbering; .ppt: bullet levels.",
-        "4. More formulas (WEEKDAY, IFS...).",
-        "5. Export: .md -> .docx, deck -> .pptx when asked."
+        "1. Try Ask and tracked changes on the phone.",
+        "2. Deck -> .pptx export (needs a theme/master template).",
+        "3. .doc numbered lists (LST/LFO tables).",
+        "4. Sheet: insert/delete rows and columns.",
+        "5. Pictures: show images in docs and slides."
       ]
     },
     {
