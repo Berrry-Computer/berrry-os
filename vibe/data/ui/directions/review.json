@@ -1,0 +1,71 @@
+{
+  "pages": [
+    {
+      "type": "slide", "title": "GPS", "heading": "What is with GPS",
+      "body": "The phone has a 3 m GPS fix, but the map never gets it. Navigate stays in 'stepped' mode ('GPS too rough').",
+      "bullets": [
+        "getFresh() asks gps + network and takes the FIRST fix. Network always answers first: 3 of 3 tries gave ±500 m.",
+        "get() returns the NEWEST cached fix: network ±177 m (64 s old) beats GPS ±3 m (94 s old).",
+        "Live needs ±60 m and < 30 s, so it never turns on.",
+        "Each poll turns GPS on and off again: one-shot requests, never a warm lock.",
+        "Overview's 'My location' can be the ±500 m guess, frozen as the route start."
+      ]
+    },
+    {
+      "type": "slide", "title": "GPS fix", "heading": "GPS fix (proposed)",
+      "bullets": [
+        "location.watch(env, onFix) -> stop: a continuous listener on gps + network, removed when you End or leave the map.",
+        "The map keeps the best fix, not the newest: a gps fix under 10 s old wins over any network fix.",
+        "Overview: the origin refines while it improves (moved > 50 m before Start = new route).",
+        "Show the fix: 'My location ±500 m' until GPS locks.",
+        "Navigate: 'Waiting for GPS...' instead of 'GPS too rough'; Live takes over by itself when it locks.",
+        "Testbed: the location fake gets watch() too (its fix track)."
+      ]
+    },
+    {
+      "type": "slide", "title": "Flow", "heading": "The flow today",
+      "bullets": [
+        "In: event, venue detail, SMS place, a link (to=...). Not from map search or a long-press.",
+        "Overview: route + 3 mode chips + Start. Back = plain map.",
+        "Start: Live with a good fix, else stepped < >.",
+        "Navigate: Back = Overview, X = end, list = Steps.",
+        "Arrived: banner says so, nothing else happens."
+      ]
+    },
+    {
+      "type": "slide", "title": "Issues", "heading": "UX issues, worst first",
+      "bullets": [
+        "1. GPS (previous pages): Live never runs.",
+        "2. Units: km/m, but venue detail says 'mi'. US phone: use mi/ft.",
+        "3. No way in from the map: search result and pin need a Directions key.",
+        "4. Car follows at zoom 17: on a highway the next turn is far off-screen. Zoom by mode: walk 17, bike 16, car 15 (14 on highways).",
+        "5. Reroute and route loading are silent: say 'Rerouting...'.",
+        "6. Arrived: offer Done (back to the map / the event) instead of waiting for X.",
+        "7. X sits next to Steps: one stray tap ends navigation. Make Back the only way out, or ask.",
+        "8. Walk/Bike '—' on long trips: say 'too far'."
+      ]
+    },
+    {
+      "type": "slide", "title": "Works", "heading": "What already works",
+      "bullets": [
+        "Real routes on our map: SF walk 5 steps, Placerville -> Berkeley drive 2 h 02.",
+        "Full-bleed map, floating plates, e-ink repaints only on change.",
+        "Steps sheet; tap a step to see it on the map.",
+        "Reroute after 40 m off route twice (tested with a fake track).",
+        "Route cache in data/routes/; resumes after a restart."
+      ]
+    },
+    {
+      "type": "slide", "title": "Plan", "heading": "Proposed order",
+      "bullets": [
+        "1. GPS watch + best-fix + origin refine + accuracy shown.",
+        "2. mi/ft.",
+        "3. Zoom by mode/speed.",
+        "4. Directions from map search + pins.",
+        "5. Rerouting / Arrived / End polish.",
+        "Then: a real walk with the phone."
+      ],
+      "footer": "Say go (or pick numbers)"
+    }
+  ]
+}
