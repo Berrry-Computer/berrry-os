@@ -33,6 +33,32 @@
         "4. app.deck on pages.json, Present via app.pager; then .pptx.",
         "5. Old .doc / .ppt readers; more formulas (WEEKDAY, IFS...)."
       ]
+    },
+    {
+      "type": "slide",
+      "title": "SheetJS: pros",
+      "heading": "SheetJS: pros",
+      "bullets": [
+        "Battle-tested on odd files we have never seen.",
+        "Reads formats we don't: .xlsb, .ods, Numbers, Excel 95 and older.",
+        "Can write .xls if we ever need it.",
+        "Dates, 1904 mode and number formats are proven.",
+        "Less code for us to maintain."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "SheetJS: cons",
+      "heading": "SheetJS: cons",
+      "bullets": [
+        "Free version re-saves the whole workbook: styles, charts, comments lost.",
+        "No formula calculation: we'd still write our own engine.",
+        "1.3 MB minified (fflate 32 KB), reloaded on every hot reload.",
+        "Whole-workbook object model: heavy for big sheets on a phone or Kindle.",
+        "Full rewrite = huge diffs for agents and git; ours changes only edited cells.",
+        "Not on npm any more (CDN tarballs), pinned by hand."
+      ],
+      "footer": "Middle ground: lazy-load it only to import .xlsb / .ods / Excel 95"
     }
   ]
 }
