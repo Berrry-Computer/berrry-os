@@ -126,6 +126,11 @@ function placeOf(body) {
   return _placeMemo[body];
 }
 
+// Call is offered for a dialable address (not a short code or an email).
+function callable(env, addr) {
+  return intents.canDial(env) && digitsOf(addr).length >= 7;
+}
+
 function dirKeyH(env) { return uiTouchSize(env, 48, { min: 48, max: 72 }); }
 
 // Measure one message into a wrapped bubble. Returns {lines, w, h, place}.
@@ -222,6 +227,11 @@ module.exports = {
       }
       if (field.changed) return true;
 
+      if (input.hit === 'call_btn') {
+        if (callable(env, s.address)) intents.dial(env, s.address);
+        return true;
+      }
+
       var ph = typeof input.hit === 'string' && /^place_(\d+)$/.exec(input.hit);
       if (ph) {
         var pm = (_conversation || [])[+ph[1]];
@@ -265,7 +275,8 @@ module.exports = {
     ctx.setColor('#000000');
 
     var title = s.name || resolveName(s.address) || s.address;
-    var y = drawHeader(ctx, env, title);
+    var y = drawHeader(ctx, env, title,
+      callable(env, s.address) ? { action: { label: 'Call', id: 'call_btn' } } : undefined);
     y += GAP;
 
     if (_loadingConvo) {
