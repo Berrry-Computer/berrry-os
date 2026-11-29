@@ -13,28 +13,7 @@
         "~100 formulas; .md -> .docx export on request.",
         "Same layout on phone and Kindle (scaled by type size)."
       ],
-      "footer": "Full design: ui/office/pages.json"
-    },
-    {
-      "title": "Live: Trip budget",
-      "spec": "app.sheet@full()",
-      "params": {
-        "path": "office/Trip budget.xlsx"
-      }
-    },
-    {
-      "title": "Live: Office guide",
-      "spec": "app.doc@full()",
-      "params": {
-        "path": "office/Office guide.md"
-      }
-    },
-    {
-      "title": "Live: Office update",
-      "spec": "app.deck@full()",
-      "params": {
-        "path": "office/Office update/pages.json"
-      }
+      "footer": "Open the apps from home: Sheets, Docs, Decks"
     },
     {
       "type": "slide",
