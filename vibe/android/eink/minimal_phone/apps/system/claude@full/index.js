@@ -144,6 +144,17 @@ module.exports = {
   // fieldInput; render() paints it with managed:true so it does not re-apply the
   // same keys. Taps resolve against the hit zones the previous render registered.
   onInput(events, env) {
+    var before = env.state.query || '';
+    var r = this._onInput(events, env);
+    // Tell the launcher the search emptied (it returns a type-anywhere jump
+    // to the page it came from).
+    if (before && !(env.state.query || '') && isEmbedded(env) && env.cacheShared) {
+      env.cacheShared('agentQueryCleared', true);
+    }
+    return r;
+  },
+
+  _onInput(events, env) {
     var self = this;
     var s = env.state;
     // Embedded (home page -1), env.render still dispatches our onInput, but the
@@ -167,6 +178,12 @@ module.exports = {
           (env.input.key === 'Escape' || env.input.key === 'Back')) {
         s.focus = null;
         if (env.hideKeyboard) env.hideKeyboard();
+        return claimed();
+      }
+      // Embedded search: Escape / Back clears a typed query first.
+      if (isEmbedded(env) && s.query && env.input &&
+          (env.input.key === 'Escape' || env.input.key === 'Back')) {
+        s.query = ''; s.scroll = 0;
         return claimed();
       }
       // Back: header tap / Escape / hardware back.
@@ -443,14 +460,6 @@ function agentTree(self, env) {
   if (compact && !env.hasFocus) {
     var hq = env.cacheShared('agentQuery');
     fs = { query: typeof hq === 'string' ? hq : '' };
-  }
-  // Type anywhere: the launcher jumped here on a key; start the query with it.
-  var seed = compact ? env.cacheShared('agentSeedText') : null;
-  if (seed) {
-    env.cacheShared('agentSeedText', null);
-    s.query = (s.query || '') + seed;
-    s.scroll = 0;
-    if (fs !== s) fs = { query: s.query };
   }
   // The launcher left page -1: drop the tapped-in focus with it.
   if (compact && env.cacheShared('agentPanelBlur')) {

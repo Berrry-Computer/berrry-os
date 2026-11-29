@@ -768,9 +768,14 @@ module.exports = {
     }
 
     // Type anywhere: a printable key on the dashboard or an app grid jumps to
-    // the search page (-1) with that character already typed.
+    // the search page (-1). The panel renders in this same frame and, with
+    // nothing focused, the kernel hands it this key too, so it types the
+    // character itself (seeding it here as well typed it twice). Legacy hosts
+    // keep the query here. Clearing the query returns to s.searchFrom.
     if ((s.page || 0) !== -1 && _searchChar(input)) {
-      env.cacheShared('agentSeedText', input.text);
+      s.searchFrom = s.page || 0;
+      if (!env.hasFocus) s.agentQuery = (s.agentQuery || '') + input.text;
+      env.cacheShared('agentQueryCleared', null);
       s.page = -1;
       return true;
     }
@@ -833,6 +838,7 @@ module.exports = {
     if (page < minPage) page = minPage;
     if (page > maxPage) page = maxPage;
     if (page === s.page) return false;
+    s.searchFrom = null;   // paged by hand: no type-anywhere return trip
     // Leaving the agent page drops its prompt focus, so coming back does not
     // reopen a soft/overlay keyboard the user never asked for.
     if (s.page === -1) env.cacheShared('agentPanelBlur', true);
@@ -874,7 +880,20 @@ module.exports = {
   // the agent panel's cacheShared hand-off. The page swipe stays imperative
   // (onInput -> pageSwipeInput); a swipe renders the neighbor while the finger
   // is down and the reconcile seeds its cards at rest (settling()).
+  // A type-anywhere search whose query was cleared (Backspace to empty,
+  // Escape, or a result opened) goes back to the page it jumped from.
+  _searchReturn(env) {
+    var s = env.state;
+    if (!env.cacheShared || !env.cacheShared('agentQueryCleared')) return;
+    env.cacheShared('agentQueryCleared', null);
+    if (s.page !== -1 || s.searchFrom == null) return;
+    s.page = s.searchFrom;
+    s.searchFrom = null;
+    env.cacheShared('agentPanelBlur', true);
+  },
+
   layout(env) {
+    this._searchReturn(env);
     if (!this._treeMode(env)) return null;
     var c = env._ctx;
     c.save();
@@ -1251,6 +1270,7 @@ module.exports = {
   },
 
   render(ctx, env) {
+    this._searchReturn(env);
     var s = env.state;
 
     if (isEmbedded(env) && env.params && env.params.modal === 'box_tracks') {
