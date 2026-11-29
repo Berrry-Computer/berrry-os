@@ -1984,7 +1984,7 @@ function termInline(env, screen, tab, W, headerY, termH, cellH, covered, nodes, 
             (function (p, h) {
                 bodyNodes.push(ui.canvas({
                     key: 'chip' + p.row, parent: TERM_BODY, x: GAP, y: by, w: geom.w, h: h, zones: true,
-                    deps: [p.spec, p.row, geom.w, h], transition: _UI_CUT,
+                    deps: [p.spec, p.row, geom.w, h, JSON.stringify(p.params || {})], transition: _UI_CUT,
                     draw: function (c) { inlineW.drawModalChip(c, env, p, 0, 0, geom.w, h); }
                 }).enter({ opacity: 1, scale: 1 }));
             })(p, r.h);

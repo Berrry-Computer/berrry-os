@@ -267,24 +267,53 @@ function placeRect(p, geom) {
     return { y: wy, h: wh };
 }
 
-// The launch chip at (x, y, w, h): outline (filled while pressed), label,
-// and its 'berrry_modal_<row>' zone. The terminal's retained tree paints it
-// into a card of its own (x = y = 0).
+// The launch chip in a modal box's footprint (x, y, w, h): a compact
+// tappable key at the top (filled while pressed) and, in the rows the box
+// text took below it (an agent puts a blank line between every row, so the
+// footprint runs tall), a plain summary of what the widget asks: the
+// question, then the choices. The whole footprint is the 'berrry_modal_<row>'
+// zone. The terminal's retained tree paints it into a card of its own
+// (x = y = 0).
 function drawModalChip(ctx, env, p, x, y, w, h) {
     var id = 'berrry_modal_' + p.row;
     var down = (env.input.pressed === id);
+    var chipH = Math.min(h, Math.max(48, FONT.body + PAD * 2));
+    ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
     ctx.setColor('#000000');
     ctx.setLineWidth(uiLine(env, 2));
-    if (down) ctx.fillRect(x, y, w, h);
-    else ctx.strokeRect(x, y, w, h);
+    if (down) ctx.fillRect(x, y, w, chipH);
+    else ctx.strokeRect(x, y, w, chipH);
     ctx.setLineWidth(1);
 
     ctx.setColor(down ? '#FFFFFF' : '#000000');
-    ctx.setFont(FONT.body);
+    ctx.setFont(FONT.body, 'bold');
     var label = '>> open ' + shortSpec(p.spec);
-    ctx.fillText(label, x + 14, y + Math.floor((h - FONT.body) / 2));
+    ctx.fillText(label, x + 14, y + Math.floor((chipH - FONT.body) / 2), w - 28);
+    ctx.setColor('#000000');
+
+    var lines = chipSummary(p.params);
+    ctx.setFont(FONT.body);
+    var lh = FONT.body + 10, ly = y + chipH + 10;
+    for (var i = 0; i < lines.length && ly + FONT.body <= y + h; i++, ly += lh) {
+        ctx.fillText(lines[i], x + 14, ly, w - 28);
+    }
 
     env.hitZone(x, y, w, h, id);
+}
+
+// What a modal widget asks, from its params: q first, then the choice labels
+// (app.pick's l1..l8, app.ask's a..f), numbered. Specs and _keys are left out.
+function chipSummary(params) {
+    var out = [];
+    if (!params) return out;
+    if (params.q) out.push(String(params.q));
+    var n = 0;
+    for (var i = 1; i <= 8; i++) if (params['l' + i] != null) out.push(++n + '  ' + params['l' + i]);
+    if (!n) {
+        var keys = 'abcdef';
+        for (var k = 0; k < keys.length; k++) if (params[keys[k]] != null) out.push(++n + '  ' + params[keys[k]]);
+    }
+    return out;
 }
 
 module.exports = {

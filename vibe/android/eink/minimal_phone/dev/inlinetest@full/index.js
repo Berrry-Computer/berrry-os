@@ -4,7 +4,7 @@
 // without a live PTY. Render via:
 //   echo '{"spec":"app.inlinetest@full()","output":"/sdcard/berry-os/vibe/inlinetest.png"}' \
 //     > /sdcard/berry-os/vibe/testbed.json
-var inlineW = require('./_inline_widgets.js');
+var inlineW = require('../../apps/system/terminal@full/_inline_widgets.js');
 
 // A fake terminal screen exercising all three forms:
 //  - a self-reserving berrry box (its line count IS the height),
@@ -22,9 +22,22 @@ var FAKE_LINES = [
   '| ? c=NYC             |',
   '+---------------------+',
   '$ show all glyphs',
-  '+- berrry modal ------+',
-  '| @ app.buttonsheet@full |',
-  '+---------------------+',
+  // A modal box as an agent emits it: a blank line between every row.
+  '+- berrry modal ----------+',
+  '',
+  '| @ app.pick@full         |',
+  '',
+  '| ? q=What next?          |',
+  '',
+  '| ? o1=app.next_a@full    |',
+  '',
+  '| ? l1=Enter opens top app |',
+  '',
+  '| ? o2=app.next_b@full    |',
+  '',
+  '| ? l2=Search everything  |',
+  '',
+  '+-------------------------+',
   '$ pick again',
   'vibe://app.citypick@full',
   '',
