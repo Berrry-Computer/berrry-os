@@ -29,8 +29,9 @@
 //   dial(env, number)          -> bool  place a call (Android ACTION_CALL,
 //                                       or the prefilled dialer until
 //                                       CALL_PHONE is granted; iOS tel: URL)
-//   openPhone(env, number)     -> bool  Berrry's Phone app, number in the
-//                                       dialer (the user presses Call)
+//   openPhone(env, number, name) -> bool Berrry's Phone app on a call
+//                                       screen for that number (the user
+//                                       presses Call; Keypad edits it)
 //   composeSms(env, number)    -> bool  open the SYSTEM message composer.
 //                                       False on Android, which has its own
 //                                       app.sms; the caller navigates there.
@@ -193,9 +194,9 @@ function dial(env, number) {
 
 // Berrry's own Phone app with the number typed into its dialer; the user
 // presses Call there. app.phone takes '_phoneNumber' on its next frame.
-function openPhone(env, number) {
+function openPhone(env, number, name) {
   if (!number || !canDial(env)) return false;
-  env.cacheShared('_phoneNumber', String(number));
+  env.cacheShared('_phoneNumber', { number: String(number), name: name ? String(name) : '' });
   env.navigate('app.phone@full()');
   return true;
 }

@@ -228,7 +228,7 @@ module.exports = {
       if (field.changed) return true;
 
       if (input.hit === 'call_btn') {
-        if (callable(env, s.address)) intents.openPhone(env, s.address);
+        if (callable(env, s.address)) intents.openPhone(env, s.address, s.name || resolveName(s.address));
         return true;
       }
 

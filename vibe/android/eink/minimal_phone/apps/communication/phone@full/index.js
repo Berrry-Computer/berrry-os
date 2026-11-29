@@ -5,6 +5,19 @@ var _callLog = null;
 var _callLogGen = 0;   // bumped by each load: part of the page version
 var _loadingLog = false;
 
+// A number handed over by lib/_intents.js openPhone (Messages' Call): shown as
+// a call screen (who, number, Call) instead of the keypad. Transient, so the
+// Phone app opened from home is the plain dialer again.
+var _contact = null;
+function takeHandoff(env) {
+  var h = env.cacheShared && env.cacheShared('_phoneNumber');
+  if (!h) return;
+  env.cacheShared('_phoneNumber', null);
+  if (typeof h === 'string') h = { number: h };
+  var n = String(h.number || '').replace(/[^0-9+*#]/g, '');
+  if (n) _contact = { number: n, name: String(h.name || '') };
+}
+
 // Hosts that only hand a dialled number to the system (iOS) have no call log.
 function hasCallLog(env) {
   return !env.capabilities || !!env.capabilities.telephony;
@@ -47,10 +60,16 @@ module.exports = {
   onInput(events, env) {
     return eachInputEvent(env, events, function(env) {
       var s = env.state;
-      if (handleBack(env)) return true;
+      takeHandoff(env);
+      if (handleBack(env)) { _contact = null; return true; }
 
       var input = env.input || {};
       var hit = input.hit;
+      if (_contact) {
+        if (hit === 'call_btn' || input.key === 'Enter') { makeCall(env, _contact.number); return true; }
+        if (hit === 'show_keypad') { s.number = _contact.number; s.mode = 'dialer'; _contact = null; return true; }
+        return false;
+      }
       if (hit === 'tab_dialer') { s.mode = 'dialer'; return true; }
       if (hit === 'tab_recent' && hasCallLog(env)) { s.mode = 'recent'; if (!_callLog) loadCallLog(env); return true; }
 
@@ -69,7 +88,7 @@ module.exports = {
     if (!uiTreeMode(env)) uiPaintTree(ctx, env, phoneTree(env));
   },
 
-  destroy(env) { env.cancelTimers(); }
+  destroy(env) { env.cancelTimers(); _contact = null; }
 };
 
 // One retained block: the old immediate draw code in widget coordinates, its
@@ -82,15 +101,10 @@ function card(key, x, y, w, h, deps, draw) {
 function phoneTree(env) {
   var W = env.w, H = env.h;
   var s = env.state;
-  // A number handed over by lib/_intents.js openPhone (Messages' Call).
-  var handed = env.cacheShared && env.cacheShared('_phoneNumber');
-  if (handed) {
-    env.cacheShared('_phoneNumber', null);
-    s.number = String(handed).replace(/[^0-9+*#]/g, '');
-    s.mode = 'dialer';
-  }
+  takeHandoff(env);
   var kids = [ui.header(env, 'Phone')];
   var y = uiHeaderHeight(env);
+  if (_contact) return ui.zstack({ key: 'phone' }, kids.concat(contactNodes(env, W, H, y)));
 
   if (!hasCallLog(env)) {
     return ui.zstack({ key: 'phone' }, kids.concat(dialerNodes(env, s, W, H, y)));
@@ -146,6 +160,41 @@ function recentInput(env, s) {
     return true;
   }
   return pageListInput(env, { stateKey: 'scrollY' });
+}
+
+// The call screen for a handed-over number: name (if any) and number in the
+// middle, Call as the one black key at the bottom where the dialer has it,
+// Keypad above it to edit the number first.
+function contactNodes(env, W, H, y) {
+  var c = _contact, inner = W - PAD * 2;
+  var keyH = Math.max(uiPx(env, 64), uiMinTouchPx(env));
+  var callY = H - PAD - keyH, padKeyY = callY - GAP - keyH;
+  var infoH = padKeyY - GAP * 2 - y;
+  var info = card('who', 0, y, W, infoH, [c.name, c.number, W, y, infoH], function(ctx) {
+    ctx.setColor('#000000');
+    var lines = [];
+    if (c.name && c.name !== c.number) lines.push({ t: c.name, f: FONT.hero, b: 'bold' });
+    lines.push({ t: c.number, f: lines.length ? FONT.heading : FONT.hero, b: lines.length ? undefined : 'bold' });
+    var hs = [], total = 0;
+    for (var i = 0; i < lines.length; i++) {
+      var L = lines[i];
+      ctx.setFont(L.f, L.b);
+      while (L.f > FONT.body && ctx.measureText(L.t).width > inner) { L.f -= 2; ctx.setFont(L.f, L.b); }
+      hs.push(textHeight(ctx)); total += hs[i] + (i ? GAP * 2 : 0);
+    }
+    var ty = y + Math.floor((infoH - total) / 2);
+    for (var j = 0; j < lines.length; j++) {
+      ctx.setFont(lines[j].f, lines[j].b);
+      ctx.fillText(truncateText(ctx, lines[j].t, inner), PAD + Math.floor((inner - Math.min(inner, ctx.measureText(lines[j].t).width)) / 2), ty);
+      ty += hs[j] + GAP * 2;
+    }
+  });
+  var keys = card('callkeys', 0, padKeyY, W, H - padKeyY,
+    [W, H, padKeyY, keyH, env.input.pressed], function(ctx) {  // lint-render-input: allow
+    drawButton(ctx, env, 'Keypad', PAD, padKeyY, inner, keyH, 'show_keypad', { size: FONT.body });
+    drawButton(ctx, env, 'Call', PAD, callY, inner, keyH, 'call_btn', { filled: true, size: FONT.body });
+  });
+  return [info, keys];
 }
 
 function dialerNodes(env, s, W, H, y) {
