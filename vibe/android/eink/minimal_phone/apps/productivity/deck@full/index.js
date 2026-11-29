@@ -14,7 +14,13 @@
 var DK = require('_deck');
 
 var DIR = 'office';
+// Pixel sizes below are for the 600x800 phone; U scales them with the
+// stdlib type size (FONT.body), so the Kindle's 1236x1648 panel gets the same
+// layout at its own DPI.
+var U = 1;
+function u(n) { return Math.round(n * U); }
 var KEY_H = 60, TOOL_H = 56;
+function scale() { U = Math.max(1, FONT.body / 18); KEY_H = u(60); TOOL_H = u(56); }
 var decks = {};          // path -> open deck state (module scope)
 var lastGrid = {};       // path -> { perPage, total } for onInput
 
@@ -83,37 +89,37 @@ function drawSlide(ctx, env, page, r, small) {
   ctx.save();
   ctx.clip(r.x, r.y, r.w, r.h);
   ctx.setColor('#000000');
-  var x = r.x + (small ? 8 : 20), w = r.w - (small ? 16 : 40), y = r.y + (small ? 8 : 18);
-  var hs = small ? 14 : 24, bs = small ? 14 : 16, lh = Math.round(bs * 1.45);
+  var x = r.x + u(small ? 8 : 20), w = r.w - u(small ? 16 : 40), y = r.y + u(small ? 8 : 18);
+  var hs = u(small ? 14 : 24), bs = u(small ? 14 : 16), lh = Math.round(bs * 1.45);
   if (!DK.isSlide(page)) {
-    ctx.setFont(small ? 14 : FONT.body, 'bold');
+    ctx.setFont(small ? u(14) : FONT.body, 'bold');
     ctx.fillText(page.spec ? 'Widget page' : 'Diagram', x, y, w);
-    ctx.setFont(small ? 14 : FONT.small);
-    ctx.fillText(page.spec || String(page.mermaid || '').split('\n')[0], x, y + (small ? 20 : 30), w);
+    ctx.setFont(small ? u(14) : FONT.small);
+    ctx.fillText(page.spec || String(page.mermaid || '').split('\n')[0], x, y + u(small ? 20 : 30), w);
     ctx.restore();
     return;
   }
   if (page.heading) {
     ctx.setFont(hs, 'bold');
     wrapLines(ctx, page.heading, w).slice(0, small ? 2 : 3).forEach(function (l) { ctx.fillText(l, x, y, w); y += Math.round(hs * 1.35); });
-    if (!small) { ctx.fillRect(x, y + 4, 60, RULE); y += 18; } else y += 4;
+    if (!small) { ctx.fillRect(x, y + u(4), u(60), RULE); y += u(18); } else y += u(4);
   }
   ctx.setFont(bs);
   if (page.body) wrapLines(ctx, page.body, w).forEach(function (l) { if (y < r.y + r.h - lh) { ctx.fillText(l, x, y, w); y += lh; } });
   (page.bullets || []).forEach(function (b) {
-    var m = /^(\s*)([\s\S]*)$/.exec(String(b)), ind = Math.floor(m[1].length / 2) * (small ? 8 : 20);
+    var m = /^(\s*)([\s\S]*)$/.exec(String(b)), ind = Math.floor(m[1].length / 2) * u(small ? 8 : 20);
     if (small) {
-      if (y < r.y + r.h - 10) { ctx.fillRect(x + ind, y + 5, Math.min(w - ind, ctx.measureText(m[2]).width * 0.6), 3); y += 10; }
+      if (y < r.y + r.h - u(10)) { ctx.fillRect(x + ind, y + u(5), Math.min(w - ind, ctx.measureText(m[2]).width * 0.6), u(3)); y += u(10); }
       return;
     }
-    wrapLines(ctx, m[2], w - ind - 18).forEach(function (l, i) {
+    wrapLines(ctx, m[2], w - ind - u(18)).forEach(function (l, i) {
       if (y >= r.y + r.h - lh) return;
       if (!i) ctx.fillText('•', x + ind, y);
-      ctx.fillText(l, x + ind + 18, y, w - ind - 18);
+      ctx.fillText(l, x + ind + u(18), y, w - ind - u(18));
       y += lh;
     });
   });
-  if (page.footer && !small) { ctx.setFont(FONT.small); ctx.fillText(page.footer, x, r.y + r.h - 26, w); }
+  if (page.footer && !small) { ctx.setFont(FONT.small); ctx.fillText(page.footer, x, r.y + r.h - u(10) - FONT.small, w); }
   ctx.restore();
 }
 
@@ -136,17 +142,17 @@ function drawList(ctx, env) {
     });
     return;
   }
-  var rowH = 72, W = env.w;
+  var rowH = u(72), W = env.w;
   items.slice(0, Math.floor((env.h - y - PAD) / rowH)).forEach(function (it, i) {
     var ry = y + i * rowH;
     env.hitZone(0, ry, W, rowH, 'file:' + it.path);
     ctx.setColor('#000000');
     ctx.setFont(FONT.body, 'bold');
-    ctx.fillText(it.name, PAD, ry + 12, W - PAD * 2);
+    ctx.fillText(it.name, PAD, ry + u(12), W - PAD * 2);
     ctx.setFont(FONT.small);
     var when = new Date(it.mtime), now = new Date();
     var ds = when.toDateString() === now.toDateString() ? pad2(when.getHours()) + ':' + pad2(when.getMinutes()) : (when.getMonth() + 1) + '/' + when.getDate();
-    ctx.fillText((it.kind === 'deck' ? 'deck' : '.' + it.kind + ' (read only)') + '  ·  ' + ds, PAD, ry + 42, W - PAD * 2);
+    ctx.fillText((it.kind === 'deck' ? 'deck' : '.' + it.kind + ' (read only)') + '  ·  ' + ds, PAD, ry + u(42), W - PAD * 2);
     ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
   });
 }
@@ -180,17 +186,17 @@ function drawFooter(ctx, env, d, s, grid) {
     var by = env.cacheShared && env.cacheShared('office_by');
     var who = by && by.path === d.path && Date.now() - by.ts < 3600000 ? by.by : null;
     ctx.setFont(FONT.body, 'bold');
-    ctx.fillText((who ? who.charAt(0).toUpperCase() + who.slice(1) + ' changed ' : 'Changed outside: ') + n + (n === 1 ? ' slide' : ' slides'), PAD, y + (KEY_H - FONT.body) / 2, W - PAD * 2 - 260);
-    var kw = 120;
-    drawButton(ctx, env, 'Undo', W - PAD - kw * 2 - GAP, y + 8, kw, KEY_H - 14, 'undo');
-    drawButton(ctx, env, 'Seen', W - PAD - kw, y + 8, kw, KEY_H - 14, 'seen', { filled: true });
+    ctx.fillText((who ? who.charAt(0).toUpperCase() + who.slice(1) + ' changed ' : 'Changed outside: ') + n + (n === 1 ? ' slide' : ' slides'), PAD, y + (KEY_H - FONT.body) / 2, W - PAD * 2 - u(260));
+    var kw = u(120);
+    drawButton(ctx, env, 'Undo', W - PAD - kw * 2 - GAP, y + u(8), kw, KEY_H - u(14), 'undo');
+    drawButton(ctx, env, 'Seen', W - PAD - kw, y + u(8), kw, KEY_H - u(14), 'seen', { filled: true });
     return;
   }
   var ph = uiCompactPagerHeight(env);
   if (!d.readOnly) {
     var ty = env.h - GAP - ph - TOOL_H, labels = [['+ Slide', 'add'], ['Edit', 'edit'], ['Ask', 'ask'], ['Delete', 'del']];
-    var widths = [130, 110, 100, 120], total = widths.reduce(function (a, b) { return a + b; }, 0) + GAP * 4, x = Math.max(PAD, (W - total) / 2);
-    labels.forEach(function (l, i) { drawButton(ctx, env, l[0], x, ty + 4, widths[i], TOOL_H - 10, l[1]); x += widths[i] + GAP; });
+    var widths = [u(130), u(110), u(100), u(120)], total = widths.reduce(function (a, b) { return a + b; }, 0) + GAP * 4, x = Math.max(PAD, (W - total) / 2);
+    labels.forEach(function (l, i) { drawButton(ctx, env, l[0], x, ty + u(4), widths[i], TOOL_H - u(10), l[1]); x += widths[i] + GAP; });
   }
   drawPageIndicator(ctx, env, s.tpage || 0, grid.total, PAD, env.h - GAP - ph, W - PAD * 2, ph);
 }
@@ -314,6 +320,7 @@ module.exports = {
   },
 
   onInput: function (events, env) {
+    scale();
     return eachInputEvent(env, events, function (env) {
       var hit = (env.input || {}).hit;
       if (!pathOf(env)) {
@@ -328,6 +335,7 @@ module.exports = {
   },
 
   render: function (ctx, env) {
+    scale();
     if (!pathOf(env)) { drawList(ctx, env); return; }
     var s = env.state, d = deck(env), W = env.w;
     ctx.clear('#FFFFFF');
@@ -339,26 +347,26 @@ module.exports = {
     var n = d.pages.length;
     s.sel = Math.max(0, Math.min(s.sel || 0, n - 1));
     if (d.readOnly) {
-      ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, W, 56); ctx.setColor('#000000');
+      ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, W, u(56)); ctx.setColor('#000000');
       ctx.setFont(FONT.small, 'bold');
-      ctx.fillText('Old PowerPoint file: read only. Save as deck to edit.', PAD, y + 8, W - PAD * 2);
+      ctx.fillText('Old PowerPoint file: read only. Save as deck to edit.', PAD, y + u(8), W - PAD * 2);
       ctx.setFont(FONT.small);
-      ctx.fillText('Not shown, kept in the file: ' + d.kept.join(', '), PAD, y + 30, W - PAD * 2);
-      y += 56;
+      ctx.fillText('Not shown, kept in the file: ' + d.kept.join(', '), PAD, y + u(30), W - PAD * 2);
+      y += u(56);
     }
     // Preview of the selected slide.
-    var pw = W - PAD * 2, phh = Math.round(pw * 0.48), pr = { x: PAD, y: y + 10, w: pw, h: phh };
+    var pw = W - PAD * 2, phh = Math.round(pw * 0.48), pr = { x: PAD, y: y + u(10), w: pw, h: phh };
     ctx.setLineWidth(RULE); ctx.strokeRect(pr.x, pr.y, pr.w, pr.h); ctx.setLineWidth(1);
     if (n) drawSlide(ctx, env, d.pages[s.sel], pr, false);
     env.hitZone(pr.x, pr.y, pr.w, pr.h, 'preview');
-    y = pr.y + pr.h + 6;
+    y = pr.y + pr.h + u(6);
     ctx.setFont(FONT.small);
     var cur = d.pages[s.sel];
     if (d.dropped && d.dropped.length) { ctx.setFont(FONT.small, 'bold'); ctx.fillText('Not saved into the .pptx: ' + d.dropped.join('; '), PAD, y, W - PAD * 2); }
     else ctx.fillText(n ? 'Slide ' + (s.sel + 1) + ' of ' + n + (cur && cur.notes ? '  ·  Notes: ' + cur.notes : '') : 'No slides', PAD, y, W - PAD * 2);
-    y += 26;
+    y += FONT.small + u(12);
     // Thumbnail grid, paged with the shared pager.
-    var cols = 3, gap = GAP, tw = Math.floor((W - PAD * 2 - gap * (cols - 1)) / cols), th = Math.round(tw * 0.56) + 22;
+    var cols = 3, gap = GAP, tw = Math.floor((W - PAD * 2 - gap * (cols - 1)) / cols), th = Math.round(tw * 0.56) + u(22);
     var areaH = env.h - footerH(env, d) - y - GAP;
     var rows = Math.max(1, Math.floor((areaH + gap) / (th + gap))), per = rows * cols;
     var total = Math.max(1, Math.ceil(n / per));
@@ -368,12 +376,12 @@ module.exports = {
     for (var k = 0; k < per; k++) {
       var i = s.tpage * per + k;
       if (i >= n) break;
-      var tx = PAD + (k % cols) * (tw + gap), ty = y + Math.floor(k / cols) * (th + gap), box = { x: tx, y: ty, w: tw, h: th - 22 };
-      if (added[i]) { ctx.setColor('#E0E0E0'); ctx.fillRect(box.x, box.y, box.w, box.h); ctx.setColor('#000000'); ctx.fillRect(box.x - 6, box.y, 4, box.h); }
+      var tx = PAD + (k % cols) * (tw + gap), ty = y + Math.floor(k / cols) * (th + gap), box = { x: tx, y: ty, w: tw, h: th - u(22) };
+      if (added[i]) { ctx.setColor('#E0E0E0'); ctx.fillRect(box.x, box.y, box.w, box.h); ctx.setColor('#000000'); ctx.fillRect(box.x - u(6), box.y, u(4), box.h); }
       ctx.setLineWidth(i === s.sel ? 4 : RULE); ctx.strokeRect(box.x, box.y, box.w, box.h); ctx.setLineWidth(1);
       drawSlide(ctx, env, d.pages[i], box, true);
       ctx.setFont(FONT.small, i === s.sel ? 'bold' : null);
-      ctx.fillText(String(i + 1), tx + tw / 2 - 4, ty + th - 20);
+      ctx.fillText(String(i + 1), tx + tw / 2 - u(4), ty + th - u(20));
       env.hitZone(tx, ty, tw, th, 'thumb:' + i);
     }
     drawFooter(ctx, env, d, s, { total: total });

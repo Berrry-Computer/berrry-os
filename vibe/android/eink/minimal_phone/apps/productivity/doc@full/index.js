@@ -17,7 +17,13 @@
 var MD = require('_md');
 
 var DIR = 'office';
+// Pixel sizes below are for the 600x800 phone; U scales them with the
+// stdlib type size (FONT.body), so the Kindle's 1236x1648 panel gets the same
+// layout at its own DPI.
+var U = 1;
+function u(n) { return Math.round(n * U); }
 var KEY_H = 60;
+function scale() { U = Math.max(1, FONT.body / 18); KEY_H = u(60); }
 var docs = {};          // path -> open document (module scope)
 var lastPages = {};     // path -> page layout from the last render, for onInput
 
@@ -110,7 +116,10 @@ var STYLE = {
   table: { size: 16, gap: 10 }, hr: { size: 18, gap: 10 }
 };
 
-function styleOf(b) { return b.type === 'h' ? STYLE['h' + Math.min(3, b.level)] : STYLE[b.type]; }
+function styleOf(b) {
+  var st = b.type === 'h' ? STYLE['h' + Math.min(3, b.level)] : STYLE[b.type];
+  return { size: u(st.size), gap: u(st.gap), bold: st.bold };
+}
 
 function setRunFont(ctx, size, run, bold) {
   ctx.setFont(size, run.code ? 'mono' : (bold || run.b ? 'bold' : null));
@@ -158,10 +167,10 @@ function layoutDoc(ctx, env, d) {
       return;
     }
     if (b.type === 'table') {
-      b.rows.forEach(function (cells, i) { row(36 + (i === 0 ? st.gap : 0), { kind: 'trow', cells: cells, head: i === 0, ncol: b.rows[0].length, top: i === 0 ? st.gap : 0 }); });
+      b.rows.forEach(function (cells, i) { row(u(36) + (i === 0 ? st.gap : 0), { kind: 'trow', cells: cells, head: i === 0, ncol: b.rows[0].length, top: i === 0 ? st.gap : 0 }); });
       return;
     }
-    var indent = b.type === 'li' ? 28 + b.indent * 24 : b.type === 'quote' ? 20 : 0;
+    var indent = b.type === 'li' ? u(28) + b.indent * u(24) : b.type === 'quote' ? u(20) : 0;
     var lines = wrapRuns(ctx, MD.runs(b.text), w - indent, st.size, st.bold);
     lines.forEach(function (segs, i) {
       row(lh + (i === 0 ? st.gap : 0), { kind: 'text', segs: segs, x: x0 + indent, top: i === 0 ? st.gap : 0, lineIdx: i });
@@ -172,7 +181,7 @@ function layoutDoc(ctx, env, d) {
     addBlock(b, i, { added: ch && ch.added[i] });
   });
   (removedAt[bl.length] || []).forEach(function (rb) { addBlock(rb, -1, { removed: true }); });
-  if (!d.readOnly) rows.push({ h: 64, kind: 'add', bi: -2 });
+  if (!d.readOnly) rows.push({ h: u(64), kind: 'add', bi: -2 });
   return { rows: rows, blocks: bl, x0: x0, w: w };
 }
 
@@ -204,12 +213,12 @@ function drawRunsLine(ctx, text, x, y, maxW, size, bold) {
 function drawRow(ctx, env, r, y, L) {
   var W = env.w, b = r.b;
   if (r.kind === 'add') {
-    drawButton(ctx, env, '+ Add', PAD, y + 8, 140, 48, 'add');
+    drawButton(ctx, env, '+ Add', PAD, y + u(8), u(140), u(48), 'add');
     return;
   }
   var top = r.top || 0, hh = r.h - top;
   if (r.added) { ctx.setColor('#E0E0E0'); ctx.fillRect(L.x0 - 4, y + top - 2, W - PAD - L.x0 + 8, hh + 2); }
-  if (r.added || r.removed) { ctx.setColor('#000000'); ctx.fillRect(4, y + top, 5, hh); }
+  if (r.added || r.removed) { ctx.setColor('#000000'); ctx.fillRect(u(4), y + top, u(5), hh); }
   ctx.setColor('#000000');
   if (r.bi >= 0) env.hitZone(0, y, W, r.h, 'blk:' + r.bi);
   if (r.kind === 'hr') { ctx.fillRect(L.x0, y + Math.floor(r.h / 2), L.w, RULE); return; }
@@ -234,7 +243,7 @@ function drawRow(ctx, env, r, y, L) {
   if (r.lineIdx === 0) {
     ctx.setFont(r.st.size, 'bold');
     if (b.type === 'li') {
-      var mx = r.x - 26;
+      var mx = r.x - u(26);
       if (b.check != null) {
         var bs = r.st.size - 2;
         ctx.setLineWidth(RULE); ctx.strokeRect(mx, ty + 2, bs, bs); ctx.setLineWidth(1);
@@ -242,7 +251,7 @@ function drawRow(ctx, env, r, y, L) {
       } else ctx.fillText(b.ordered ? b.n + '.' : '•', mx + (b.ordered ? -4 : 2), ty);
     }
   }
-  if (b.type === 'quote') ctx.fillRect(r.x - 16, y + top, 4, hh);
+  if (b.type === 'quote') ctx.fillRect(r.x - u(16), y + top, u(4), hh);
   var endX = r.x;
   r.segs.forEach(function (s) {
     setRunFont(ctx, r.st.size, s.run, r.st.bold);
@@ -269,20 +278,20 @@ function drawList(ctx, env) {
     });
     return;
   }
-  var rowH = 72, W = env.w;
+  var rowH = u(72), W = env.w;
   files.slice(0, Math.floor((env.h - y - PAD) / rowH)).forEach(function (f, i) {
     var ry = y + i * rowH;
     env.hitZone(0, ry, W, rowH, 'file:' + f.name);
     ctx.setColor('#000000');
     ctx.setFont(FONT.body, 'bold');
-    ctx.fillText(f.name.replace(/\.[^.]+$/, ''), PAD, ry + 12, W - PAD * 2);
+    ctx.fillText(f.name.replace(/\.[^.]+$/, ''), PAD, ry + u(12), W - PAD * 2);
     ctx.setFont(FONT.small);
     var head = isWord(f.name) ? '(' + f.name.split('.').pop().toLowerCase() + ', read only)' : env.fs.readHead ? (env.fs.readHead(DIR + '/' + f.name, 200) || '') : '';
     var first = isWord(f.name) ? head : head.split('\n').filter(function (l) { return /\S/.test(l) && !/^#/.test(l); })[0] || '';
     var when = new Date(f.mtime), now = new Date();
     var ds = when.toDateString() === now.toDateString() ? pad2(when.getHours()) + ':' + pad2(when.getMinutes())
            : (when.getMonth() + 1) + '/' + when.getDate();
-    ctx.fillText(ds + (first ? '  ·  ' + first.replace(/[*_`#>]/g, '') : ''), PAD, ry + 42, W - PAD * 2);
+    ctx.fillText(ds + (first ? '  ·  ' + first.replace(/[*_`#>]/g, '') : ''), PAD, ry + u(42), W - PAD * 2);
     ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
   });
 }
@@ -294,9 +303,9 @@ function drawFooter(ctx, env, d, s, page, total) {
     ctx.fillRect(0, y, W, 4);
     var au = d.docx.rev.authors.join(', ') || 'Someone';
     ctx.setFont(FONT.body, 'bold');
-    ctx.fillText(au + ': ' + n + (n === 1 ? ' tracked change' : ' tracked changes'), PAD, y + (KEY_H - FONT.body) / 2, W - PAD * 2 - 260);
-    drawButton(ctx, env, 'Reject', W - PAD - 240 - GAP, y + 8, 120, KEY_H - 14, 'reject');
-    drawButton(ctx, env, 'Accept', W - PAD - 120, y + 8, 120, KEY_H - 14, 'accept', { filled: true });
+    ctx.fillText(au + ': ' + n + (n === 1 ? ' tracked change' : ' tracked changes'), PAD, y + (KEY_H - FONT.body) / 2, W - PAD * 2 - u(260));
+    drawButton(ctx, env, 'Reject', W - PAD - u(240) - GAP, y + u(8), u(120), KEY_H - u(14), 'reject');
+    drawButton(ctx, env, 'Accept', W - PAD - u(120), y + u(8), u(120), KEY_H - u(14), 'accept', { filled: true });
     return;
   }
   if (n) {
@@ -305,8 +314,8 @@ function drawFooter(ctx, env, d, s, page, total) {
     var who = by && by.path === d.path && Date.now() - by.ts < 3600000 ? by.by : null;
     ctx.setFont(FONT.body, 'bold');
     var lbl = (who ? who.charAt(0).toUpperCase() + who.slice(1) + ' changed ' : 'Changed outside: ') + n + (n === 1 ? ' block' : ' blocks');
-    ctx.fillText(lbl, PAD, y + (KEY_H - FONT.body) / 2, W - PAD * 2 - 260);
-    var kw = 120;
+    ctx.fillText(lbl, PAD, y + (KEY_H - FONT.body) / 2, W - PAD * 2 - u(260));
+    var kw = u(120);
     if (!d.readOnly) drawButton(ctx, env, 'Undo', W - PAD - kw * 2 - GAP, y + 8, kw, KEY_H - 14, 'undo');
     drawButton(ctx, env, 'Seen', W - PAD - kw, y + 8, kw, KEY_H - 14, 'seen', { filled: true });
     return;
@@ -447,6 +456,7 @@ module.exports = {
   },
 
   onInput: function (events, env) {
+    scale();
     return eachInputEvent(env, events, function (env) {
       var hit = (env.input || {}).hit;
       if (!pathOf(env)) {
@@ -461,23 +471,24 @@ module.exports = {
   },
 
   render: function (ctx, env) {
+    scale();
     if (!pathOf(env)) { drawList(ctx, env); return; }
     var s = env.state, d = doc(env), name = pathOf(env).split('/').pop().replace(/\.(md|markdown|txt|docx?)$/i, '');
     ctx.clear('#FFFFFF');
     var y = drawHeader(ctx, env, name, d && d.readOnly && !d.docx && !d.err ? { actions: [{ label: 'Save as .md', id: 'saveas', filled: true }] } : undefined);
     if (!d || d.err) { drawEmptyState(ctx, env, y + PAD, { title: 'Cannot open ' + name, body: d && d.err ? d.err : 'The file is missing.' }); return; }
     if (d.readOnly) {
-      ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, env.w, 56); ctx.setColor('#000000');
+      ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, env.w, u(56)); ctx.setColor('#000000');
       ctx.setFont(FONT.small, 'bold');
-      ctx.fillText(d.docx ? 'Word file: shown read only (its layout does not map to blocks).' : 'Old Word file: read only. Save as .md to edit.', PAD, y + 8, env.w - PAD * 2);
+      ctx.fillText(d.docx ? 'Word file: shown read only (its layout does not map to blocks).' : 'Old Word file: read only. Save as .md to edit.', PAD, y + u(8), env.w - PAD * 2);
       ctx.setFont(FONT.small);
-      ctx.fillText(d.kept.length ? 'Not shown, kept in the file: ' + d.kept.join(', ') : 'The original is never changed.', PAD, y + 30, env.w - PAD * 2);
-      y += 56;
+      ctx.fillText(d.kept.length ? 'Not shown, kept in the file: ' + d.kept.join(', ') : 'The original is never changed.', PAD, y + u(30), env.w - PAD * 2);
+      y += u(56);
     }
     if (d.note) {
-      ctx.setColor('#000000'); ctx.fillRect(0, y, env.w, 40); ctx.setColor('#FFFFFF');
-      ctx.setFont(FONT.small, 'bold'); ctx.fillText(d.note, PAD, y + 12, env.w - PAD * 2); ctx.setColor('#000000');
-      y += 40;
+      ctx.setColor('#000000'); ctx.fillRect(0, y, env.w, u(40)); ctx.setColor('#FFFFFF');
+      ctx.setFont(FONT.small, 'bold'); ctx.fillText(d.note, PAD, y + u(12), env.w - PAD * 2); ctx.setColor('#000000');
+      y += u(40);
     }
     var L = layoutDoc(ctx, env, d);
     var pages = paginate(L.rows, env.h - footerH(env, d) - y - GAP);

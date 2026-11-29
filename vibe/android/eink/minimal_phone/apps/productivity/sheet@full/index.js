@@ -11,7 +11,17 @@ var SH = require('_sheet');
 var F = require('_formula');
 
 var DIR = 'office';
-var ROW_H = 44, HEAD_H = 32, NUM_W = 44, BAR_H = 56, KEY_H = 60;  // KEY_H: the change strip
+// Pixel sizes below are for the 600x800 phone; U scales them with the
+// stdlib type size (FONT.body), so the Kindle's 1236x1648 panel gets the same
+// layout at its own DPI.
+var U = 1;
+function u(n) { return Math.round(n * U); }
+var ROW_H, HEAD_H, NUM_W, BAR_H, KEY_H, TAB_H;  // KEY_H: the change strip
+function scale() {
+  U = Math.max(1, FONT.body / 18);
+  ROW_H = u(44); HEAD_H = u(32); NUM_W = u(44); BAR_H = u(56); KEY_H = u(60); TAB_H = u(52);
+}
+scale();
 
 // Open workbooks by path (module scope: survives renders, not reloads).
 var books = {};
@@ -96,10 +106,10 @@ function layout(ctx, env, b, s, top, bottom) {
   var r0 = page.r0, c0 = page.c0, cols = [], x = NUM_W;
   ctx.setFont(FONT.body);
   for (var c = c0; x < W; c++) {
-    var w = 72;
+    var w = u(72);
     for (var r = r0; r < r0 + rowsFit; r++) {
       var t = SH.show(sh.cells[F.addr(r, c)]);
-      if (t) w = Math.max(w, Math.min(220, ctx.measureText(t).width + 16));
+      if (t) w = Math.max(w, Math.min(u(220), ctx.measureText(t).width + u(16)));
     }
     if (x + w > W && cols.length) break;
     cols.push({ c: c, x: x, w: Math.min(w, W - x) });
@@ -139,19 +149,19 @@ function drawList(ctx, env) {
     });
     return;
   }
-  var rowH = 72, W = env.w;
+  var rowH = u(72), W = env.w;
   files.slice(0, Math.floor((env.h - y - PAD) / rowH)).forEach(function (f, i) {
     var ry = y + i * rowH;
     env.hitZone(0, ry, W, rowH, 'file:' + f.name);
     ctx.setColor('#000000');
     ctx.setFont(FONT.body, 'bold');
-    ctx.fillText(f.name.replace(/\.[^.]+$/, ''), PAD, ry + 12, W - PAD * 2);
+    ctx.fillText(f.name.replace(/\.[^.]+$/, ''), PAD, ry + u(12), W - PAD * 2);
     ctx.setFont(FONT.small);
     var ext = f.name.split('.').pop().toLowerCase();
     var when = new Date(f.mtime), now = new Date();
     var ds = when.toDateString() === now.toDateString() ? pad2(when.getHours()) + ':' + pad2(when.getMinutes())
            : (when.getMonth() + 1) + '/' + when.getDate();
-    ctx.fillText('.' + ext + (ext === 'xls' ? ' (old, read only)' : '') + '  ·  ' + ds, PAD, ry + 42, W - PAD * 2);
+    ctx.fillText('.' + ext + (ext === 'xls' ? ' (old, read only)' : '') + '  ·  ' + ds, PAD, ry + u(42), W - PAD * 2);
     ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
   });
 }
@@ -208,7 +218,7 @@ function drawBar(ctx, env, b, s, y) {
   ctx.setColor('#000000');
   ctx.setFont(FONT.body, 'bold');
   ctx.fillText(a, PAD, y + (BAR_H - FONT.body) / 2);
-  var fx = PAD + 64, fw = W - fx - PAD;
+  var fx = PAD + u(64), fw = W - fx - PAD;
   if (s.editing) {
     inputField(ctx, env, s, 'draft', { id: 'cell', x: fx, y: y + 6, w: fw, h: BAR_H - 12, focused: true, managed: true });
   } else {
@@ -222,7 +232,6 @@ function drawBar(ctx, env, b, s, y) {
   return y + BAR_H;
 }
 
-var TAB_H = 52;
 
 // Footer: the change strip, or sheet tabs (several sheets) over the shared
 // compact pager, which pages rows. Columns page with a sideways swipe.
@@ -245,8 +254,8 @@ function drawFooter(ctx, env, b, s, y) {
     var by = env.cacheShared && env.cacheShared('office_by');
     var who = by && by.path === b.path && Date.now() - by.ts < 3600000 ? by.by : null;
     ctx.setFont(FONT.body, 'bold');
-    ctx.fillText((who ? who.charAt(0).toUpperCase() + who.slice(1) + ' changed ' : 'Changed outside: ') + n + (n === 1 ? ' cell' : ' cells'), PAD, y + 12, W - PAD * 2 - 260);
-    kw = 120;
+    ctx.fillText((who ? who.charAt(0).toUpperCase() + who.slice(1) + ' changed ' : 'Changed outside: ') + n + (n === 1 ? ' cell' : ' cells'), PAD, y + 12, W - PAD * 2 - u(260));
+    kw = u(120);
     drawKey(ctx, env, 'Undo', W - PAD - kw * 2 - GAP, y + 8, kw, KEY_H - 12, 'undo');
     drawKey(ctx, env, 'Seen', W - PAD - kw, y + 8, kw, KEY_H - 12, 'seen', true);
     return;
@@ -256,12 +265,12 @@ function drawFooter(ctx, env, b, s, y) {
     var x = PAD;
     ctx.setFont(FONT.small, 'bold');
     for (var i = 0; i < sheets.length && x < W - PAD; i++) {
-      var nm = sheets[i].name, tw = Math.min(160, ctx.measureText(nm).width + 24);
+      var nm = sheets[i].name, tw = Math.min(u(160), ctx.measureText(nm).width + u(24));
       var on = i === sel(s).si;
       if (on) ctx.fillRect(x, y + 8, tw, TAB_H - 12);
       else { ctx.setLineWidth(RULE); ctx.strokeRect(x, y + 8, tw, TAB_H - 12); ctx.setLineWidth(1); }
       ctx.setColor(on ? '#FFFFFF' : '#000000');
-      ctx.fillText(nm, x + 12, y + 8 + (TAB_H - 12 - FONT.small) / 2, tw - 20);
+      ctx.fillText(nm, x + u(12), y + 8 + (TAB_H - 12 - FONT.small) / 2, tw - 20);
       ctx.setColor('#000000');
       env.hitZone(x, y + 4, tw, TAB_H - 4, 'tab:' + i);
       x += tw + GAP;
@@ -388,6 +397,7 @@ module.exports = {
   },
 
   onInput: function (events, env) {
+    scale();
     return eachInputEvent(env, events, function (env) {
       var hit = (env.input || {}).hit;
       if (!pathOf(env)) {
@@ -402,6 +412,7 @@ module.exports = {
   },
 
   render: function (ctx, env) {
+    scale();
     if (!pathOf(env)) { drawList(ctx, env); return; }
     var s = env.state, b = book(env);
     ctx.clear('#FFFFFF');
@@ -415,13 +426,13 @@ module.exports = {
       return;
     }
     if (ro) {
-      ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, env.w, 64); ctx.setColor('#000000');
+      ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, env.w, u(64)); ctx.setColor('#000000');
       ctx.setFont(FONT.small, 'bold');
-      ctx.fillText('Old Excel file: read only. Save as .xlsx to edit.', PAD, y + 10, env.w - PAD * 2);
+      ctx.fillText('Old Excel file: read only. Save as .xlsx to edit.', PAD, y + u(10), env.w - PAD * 2);
       ctx.setFont(FONT.small);
       var notes = b.wb.kept.concat(b.wb.lost);
-      ctx.fillText(notes.length ? 'Not shown, kept in the .xls: ' + notes.join(', ') : 'The original is never changed.', PAD, y + 36, env.w - PAD * 2);
-      y += 64;
+      ctx.fillText(notes.length ? 'Not shown, kept in the .xls: ' + notes.join(', ') : 'The original is never changed.', PAD, y + u(36), env.w - PAD * 2);
+      y += u(64);
     }
     y = drawBar(ctx, env, b, s, y);
     var bottom = env.h - footerH(env, b);
