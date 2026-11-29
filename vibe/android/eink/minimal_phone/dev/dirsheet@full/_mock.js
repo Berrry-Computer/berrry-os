@@ -73,6 +73,7 @@ function drawMap(ctx, r, opts) {
   label(ctx, 'Mission St', r.x + r.w * 0.04, r.y + r.h * 0.55);
 
   var last = ROUTE.length - 1, p = opts.progress != null ? opts.progress : opts.done;
+  if (opts.noRoute) { var e = px(r, ROUTE[last]); pin(ctx, e[0], e[1]); ctx.restore(); return; }
   ctx.setLineJoin('round'); ctx.setLineCap('round');
   if (p != null) {
     var done = routePts(r, 0, p);

@@ -1,0 +1,84 @@
+{
+  "pages": [
+    {
+      "type": "slide", "title": "Directions v2", "heading": "Directions v2: proposal",
+      "body": "A review of the whole flow (entry, Overview, Navigate, off route, arrival, GPS) and the changes it suggests, with mockups.",
+      "bullets": [
+        "Biggest: the map turns with you (heading-up).",
+        "Then: miles, zoom by speed, Rerouting / Arrived states, a way in from the map.",
+        "And: keep the screen on, a buzz before turns, GPS off when done."
+      ],
+      "footer": "Swipe: flow, review, screens, how, plan"
+    },
+    { "title": "Flow v2", "spec": "app.dirflow2@full()" },
+    {
+      "type": "slide", "title": "Review", "heading": "Review: what is wrong now",
+      "bullets": [
+        "Entry: only from an event, SMS or link. Map pins and search can't start directions.",
+        "Overview: km/m on a US phone, while venue detail says mi. Walk/Bike '—' doesn't say why.",
+        "Navigate: north-up, so walking south the turn arrow and the map disagree.",
+        "Navigate: zoom 17 in a car, so the next freeway exit is off-screen.",
+        "Off route: nothing on screen says so until the new route lands.",
+        "Arrival: a banner, nothing else. GPS stays on until X.",
+        "The phone sleeps after its timeout: the app pauses, the panel keeps a stale map.",
+        "X (end) sits next to the Steps key; Back from Overview in a modal used to strand you (fixed)."
+      ]
+    },
+    { "title": "Entry: map card", "spec": "app.direntry@full()" },
+    { "title": "Overview v2", "spec": "app.dirover2@full()" },
+    { "title": "Navigate: heading-up", "spec": "app.dirhead@full()" },
+    {
+      "type": "slide", "title": "Heading-up: how", "heading": "Heading-up: how it works",
+      "bullets": [
+        "Heading = the bearing of the route segment you are snapped to. No compass needed, and it doesn't jitter.",
+        "Rounded to 15°: the map turns (and the e-ink panel repaints) only when that changes, or at a turn.",
+        "lib/_maprender.js rotates every point about you (one place: screenRing / the typed fillPolygon path) into a reused buffer. Labels stay upright.",
+        "Tiles: fetch a circle around you, not the screen rect (corners show when turned).",
+        "You sit at 2/3 down, arrow straight up; the route line and pins use the same rotation.",
+        "Compass key: N points to north; tap = north-up, tap again = heading-up."
+      ]
+    },
+    { "title": "Navigate: driving", "spec": "app.dircar@full()" },
+    {
+      "type": "slide", "title": "Zoom + units", "heading": "Zoom by speed, US units",
+      "bullets": [
+        "Zoom from speed (fix to fix): walk 17, bike 16, car 15, over 45 mph 14.",
+        "Zoom changes only between those steps, never per fix.",
+        "ft under 0.1 mi, then mi (0.1 steps, whole miles past 10).",
+        "Overview, Steps and banner all use mi; venue detail already does."
+      ]
+    },
+    { "title": "Off route", "spec": "app.dirreroute@full()" },
+    { "title": "Arrived", "spec": "app.dirarrive@full()" },
+    {
+      "type": "slide", "title": "Phone + e-ink", "heading": "Phone and e-ink",
+      "bullets": [
+        "Keep the screen on while navigating (window flag via a lib/_android.js function); off again at End/Arrived.",
+        "Buzz before a turn: short at 500 ft, double at the turn (lib/_android.js vibrate exists).",
+        "GPS listener stops at Arrived, End, or leaving directions.",
+        "Repaint only on: step, heading bucket, zoom step, 40 px drift, distance digits. Most fixes paint nothing."
+      ]
+    },
+    {
+      "type": "slide", "title": "Small fixes", "heading": "Small fixes",
+      "bullets": [
+        "Chips: 'too far' instead of '—'.",
+        "End moves into the Steps sheet ('End trip'); the bottom row keeps Steps only.",
+        "Steps sheet: highlight the current step; tap = preview it (stepped).",
+        "Done on Arrived returns to where the trip started (event, SMS), else the map."
+      ]
+    },
+    {
+      "type": "slide", "title": "Build order", "heading": "Build order",
+      "bullets": [
+        "1. Heading-up: rotation in _maprender + map overlays + compass key.",
+        "2. mi/ft + zoom by speed.",
+        "3. Rerouting and Arrived states; GPS off when done.",
+        "4. Keep screen on + turn buzz.",
+        "5. Map pin / search card with Directions.",
+        "6. Small fixes."
+      ],
+      "footer": "Say go, or pick numbers"
+    }
+  ]
+}
