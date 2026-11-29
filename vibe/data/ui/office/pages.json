@@ -227,11 +227,11 @@
       "title": "Build order",
       "heading": "Build order",
       "bullets": [
-        "1. Sheets: DONE. app.sheet, lib/_sheet.js, vibe-data office.",
-        "2. app.doc: DONE. Markdown, block edits, change marks, Undo / Seen.",
-        "3. .docx: splice-save, agent edits as tracked changes.",
-        "4. app.deck on pages.json; Present via app.pager; then .pptx.",
-        "5. Old .doc/.ppt readers on lib/_cfb.js; ODF."
+        "1. Sheets: DONE.",
+        "2. Docs (Markdown): DONE.",
+        "3. Decks (pages.json, Present via pager): DONE.",
+        "4. Readers .docx .doc .pptx .ppt: DONE (read-only, Save as).",
+        "5. Next: .docx/.pptx edited in place, tracked changes."
       ]
     },
     {

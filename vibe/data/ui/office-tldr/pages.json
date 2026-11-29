@@ -3,15 +3,15 @@
     {
       "type": "slide",
       "title": "TL;DR done",
-      "heading": "Done: Sheets + Docs",
-      "body": "Agent-first apps on home: Sheets (app.sheet) and Docs (app.doc). Files in vibe/data/office.",
+      "heading": "Done: Sheets, Docs, Decks",
+      "body": "Agent-first apps on home: Sheets, Docs, Decks. Files in vibe/data/office.",
       "bullets": [
-        "Sheets: .csv new, .xlsx in place, old .xls read-only + Save as .xlsx.",
-        "~45 formulas, Excel number formats, live recalc.",
-        "Docs: Markdown, paged; tap a block to edit just its lines.",
-        "Outside edits marked (gray / struck) with Undo / Seen, in both.",
-        "vibe-data office: list, state, read, set, recalc, convert, open.",
-        "One small dep (fflate). Tested on real files, under QuickJS and the live bridge."
+        "Sheets: .csv new, .xlsx in place, old .xls read-only.",
+        "Docs: Markdown, paged, tap a block to edit just its lines.",
+        "Decks: pages.json, edit a slide as text, Present = app.pager.",
+        "Readers: .docx .doc .pptx .ppt open read-only, Save as simple format.",
+        "Outside edits marked with Undo / Seen in all three.",
+        "vibe-data office: list, state, read, set, recalc, convert, open."
       ],
       "footer": "Full design: ui/office/pages.json"
     },
@@ -30,15 +30,22 @@
       }
     },
     {
+      "title": "Live: Office update",
+      "spec": "app.deck@full()",
+      "params": {
+        "path": "office/Office update/pages.json"
+      }
+    },
+    {
       "type": "slide",
       "title": "TL;DR next",
       "heading": "Next",
       "bullets": [
         "1. See the Undo / Seen strip live on the phone after an agent edit.",
-        "2. .docx in place; agent edits as tracked changes.",
-        "3. app.deck on pages.json, Present via app.pager; then .pptx.",
-        "4. Doc: Ask Claude on a block (types @office/file:lines into the agent tab).",
-        "5. Old .doc / .ppt readers; more formulas (WEEKDAY, IFS...)."
+        "2. .docx and .pptx edited in place (splice-save, tracked changes).",
+        "3. Ask Claude on a block or slide (types @office/file:lines).",
+        "4. .doc: bold and list numbering; .ppt: bullet levels.",
+        "5. More formulas (WEEKDAY, IFS...)."
       ]
     },
     {
