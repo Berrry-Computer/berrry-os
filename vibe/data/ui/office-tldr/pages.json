@@ -23,10 +23,10 @@
       }
     },
     {
-      "title": "Live: Q4 plan",
+      "title": "Live: Office guide",
       "spec": "app.doc@full()",
       "params": {
-        "path": "office/Q4 plan.md"
+        "path": "office/Office guide.md"
       }
     },
     {
