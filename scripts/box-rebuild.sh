@@ -29,6 +29,9 @@
 #   SOURCE_REF         — git ref to build. default HEAD
 #   INCLUDE_WORKTREE_DIFF — set to 1 to apply local tracked changes on top
 #                        of SOURCE_REF before rsyncing to the box
+#   BOX_TARGET         — make target: apk (default) or loader-apk (the
+#                        hot-.so loader; lands at APK_DEST, default
+#                        /sdcard/Download/vibe-os-loader.apk)
 #   BOX_KEEP_RUNNING   — 1 = leave the box up after the build. Default: a
 #                        stopped box is resumed for the build (1 h TTL as a
 #                        backstop) and stopped again when it ends. A stop keeps
@@ -48,7 +51,13 @@ done
 : "${BOX_API_KEY:?must set BOX_API_KEY (or write ~/.box-env)}"
 : "${BOX_BUILD_ID:?must set BOX_BUILD_ID (or write ~/.box-scratch/box-ids)}"
 BOX_SSH_KEY="${BOX_SSH_KEY:-/data/data/com.vibe.os/files/home/.ssh/id_ed25519}"
-APK_DEST="${APK_DEST:-/sdcard/Download/vibe-os.apk}"
+BOX_TARGET="${BOX_TARGET:-apk}"
+case "$BOX_TARGET" in
+  apk) APK_FILE=vibe-os.apk ;;
+  loader-apk) APK_FILE=vibe-os-loader.apk ;;
+  *) echo "BOX_TARGET must be apk or loader-apk" >&2; exit 2 ;;
+esac
+APK_DEST="${APK_DEST:-/sdcard/Download/$APK_FILE}"
 REPO_DIR="${REPO_DIR:-/sdcard/berry-os}"
 SOURCE_REF="${SOURCE_REF:-HEAD}"
 INCLUDE_WORKTREE_DIFF="${INCLUDE_WORKTREE_DIFF:-0}"
@@ -188,7 +197,7 @@ else
 fi
 
 # 4. build
-log "make apk on box (versionCode=$VERSION_CODE, versionName=$VERSION_NAME)"
+log "make $BOX_TARGET on box (versionCode=$VERSION_CODE, versionName=$VERSION_NAME)"
 $SSH "user@$IP" "
   set -e
   cd ~/work/berry-os
@@ -197,19 +206,19 @@ $SSH "user@$IP" "
     $SIGN_VARS \
     VERSION_CODE=$VERSION_CODE \
     VERSION_NAME=$VERSION_NAME \
-    apk 2>&1 | tail -25
+    $BOX_TARGET 2>&1 | tail -25
   echo
-  ls -la build/vibe-os.apk
+  ls -la build/$APK_FILE
 "
 
 # 5. pull APK to phone
 log "rsync APK -> $APK_DEST"
 mkdir -p "$(dirname "$APK_DEST")"
-"${RSYNC_SRC[@]}" "user@$RHOST:work/berry-os/build/vibe-os.apk" "$APK_DEST"
+"${RSYNC_SRC[@]}" "user@$RHOST:work/berry-os/build/$APK_FILE" "$APK_DEST"
 ls -la "$APK_DEST"
 sha256sum "$APK_DEST" 2>/dev/null | head -c 80; echo
 
 log "done. install:"
-echo "  open Google Files app -> Downloads -> tap vibe-os.apk"
+echo "  open Google Files app -> Downloads -> tap $APK_FILE"
 echo "  (am start ACTION_VIEW with file:// is blocked on Android Q+;"
 echo "   pm install can't read /sdcard fuse from non-shell UID)"
