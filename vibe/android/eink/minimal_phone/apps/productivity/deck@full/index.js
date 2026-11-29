@@ -1,7 +1,8 @@
 // app.deck@full -- slide decks, agent first (docs/office.md). A deck is
 // office/<name>/pages.json, the format app.pager presents, so Present is
 // just the pager. Tap a slide to edit it as text (# heading, body lines,
-// - bullets, > footer, Notes: ...); + Slide, Delete, and move < >.
+// - bullets, > footer, Notes: ...); + Slide, Delete; Earlier / Later in the
+// editor move a slide. The only < > on screen are the pager's.
 // .pptx and old .ppt open read-only; Save as deck makes an editable copy.
 // An agent edits pages.json itself; the open app notices, marks the slides
 // that changed and offers Undo / Seen.
@@ -162,9 +163,10 @@ function drawEditor(ctx, env, s) {
   ctx.fillText(s.edit.i >= 0 ? 'SLIDE ' + (s.edit.i + 1) + '  ·  # heading, - bullet, > footer, Notes:' : 'NEW SLIDE  ·  # heading, - bullet', PAD, top + 14, W - PAD * 2);
   inputField(ctx, env, s, 'draft', { id: 'slide', x: PAD, y: top + 40, w: W - PAD * 2, h: fh, focused: true, managed: true,
                                      multiline: true, maxLines: maxLines });
-  var ky = bottom - KEY_H + 4, kw = (W - PAD * 2 - GAP) / 2;
-  drawButton(ctx, env, 'Cancel', PAD, ky, kw, KEY_H - 12, 'cancel');
-  drawButton(ctx, env, 'Save', PAD + kw + GAP, ky, kw, KEY_H - 12, 'save', { filled: true });
+  // Existing slide: Earlier / Later move it (and keep the edit open).
+  var keys = s.edit.i >= 0 ? [['Cancel', 'cancel'], ['Earlier', 'left'], ['Later', 'right'], ['Save', 'save']] : [['Cancel', 'cancel'], ['Save', 'save']];
+  var ky = bottom - KEY_H + 4, kw = (W - PAD * 2 - GAP * (keys.length - 1)) / keys.length;
+  keys.forEach(function (k, i) { drawButton(ctx, env, k[0], PAD + i * (kw + GAP), ky, kw, KEY_H - 12, k[1], { filled: k[1] === 'save' }); });
   if (s.editErr) { ctx.setFont(FONT.small, 'bold'); ctx.fillText(s.editErr, PAD, top + 40 + fh + 2, W - PAD * 2); }
 }
 
@@ -185,8 +187,8 @@ function drawFooter(ctx, env, d, s, grid) {
   }
   var ph = uiCompactPagerHeight(env);
   if (!d.readOnly) {
-    var ty = env.h - GAP - ph - TOOL_H, labels = [['+ Slide', 'add'], ['Edit', 'edit'], ['Delete', 'del'], ['◀', 'left'], ['▶', 'right']];
-    var widths = [130, 100, 110, 64, 64], total = widths.reduce(function (a, b) { return a + b; }, 0) + GAP * 4, x = Math.max(PAD, (W - total) / 2);
+    var ty = env.h - GAP - ph - TOOL_H, labels = [['+ Slide', 'add'], ['Edit', 'edit'], ['Delete', 'del']];
+    var widths = [150, 130, 130], total = widths.reduce(function (a, b) { return a + b; }, 0) + GAP * 4, x = Math.max(PAD, (W - total) / 2);
     labels.forEach(function (l, i) { drawButton(ctx, env, l[0], x, ty + 4, widths[i], TOOL_H - 10, l[1]); x += widths[i] + GAP; });
   }
   drawPageIndicator(ctx, env, s.tpage || 0, grid.total, PAD, env.h - GAP - ph, W - PAD * 2, ph);
@@ -225,6 +227,15 @@ function onDeckInput(env, d, s) {
   if (s.edit) {
     if (hit === 'cancel' || key === 'Escape') { finishEdit(env, d, s, false); return claimed(); }
     if (hit === 'save') { finishEdit(env, d, s, true); return claimed(); }
+    if ((hit === 'left' || hit === 'right') && s.edit.i >= 0) {
+      var at = s.edit.i, to = at + (hit === 'left' ? -1 : 1);
+      if (to < 0 || to >= n) return claimed(false);
+      var pm = d.pages.slice(), tm = pm[at];
+      pm[at] = pm[to]; pm[to] = tm; d.pages = pm;
+      s.edit.i = to; s.sel = to; s.tpage = Math.floor(to / G.perPage);
+      write(env, d);
+      return claimed();
+    }
     var f = fieldInput(env, s, 'draft', { id: 'slide', focused: true, multiline: true });
     return f.changed ? claimed() : (hit ? claimed(false) : false);
   }
@@ -264,13 +275,6 @@ function onDeckInput(env, d, s) {
   if (hit === 'del' && n) {
     var pages = d.pages.slice(); pages.splice(s.sel, 1); d.pages = pages;
     s.sel = Math.max(0, Math.min(s.sel, pages.length - 1));
-    write(env, d);
-    return claimed();
-  }
-  if ((hit === 'left' && s.sel > 0) || (hit === 'right' && s.sel < n - 1)) {
-    var to2 = s.sel + (hit === 'left' ? -1 : 1), pg = d.pages.slice(), tmp = pg[s.sel];
-    pg[s.sel] = pg[to2]; pg[to2] = tmp; d.pages = pg; s.sel = to2;
-    s.tpage = Math.floor(s.sel / G.perPage);
     write(env, d);
     return claimed();
   }
