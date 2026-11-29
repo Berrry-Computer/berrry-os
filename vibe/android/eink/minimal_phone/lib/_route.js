@@ -257,6 +257,23 @@ function nextStep(r, along) {
   return r.steps.length - 1;
 }
 
+// The point `m` metres along the route (clamped to its ends).
+function pointAt(r, m) {
+  var cum = r.cum, L = r.line, n = cum.length;
+  if (m <= 0) return { lat: L[0], lon: L[1] };
+  if (m >= cum[n - 1]) return { lat: L[2 * n - 2], lon: L[2 * n - 1] };
+  var lo = 0, hi = n - 1;
+  while (hi - lo > 1) { var mid = (lo + hi) >> 1; if (cum[mid] <= m) lo = mid; else hi = mid; }
+  var f = (m - cum[lo]) / ((cum[hi] - cum[lo]) || 1);
+  return { lat: L[2 * lo] + (L[2 * hi] - L[2 * lo]) * f, lon: L[2 * lo + 1] + (L[2 * hi + 1] - L[2 * lo + 1]) * f };
+}
+
+// Bearing from a to b in radians, clockwise from north.
+function bearing(a, b) {
+  var k = Math.PI / 180;
+  return Math.atan2((b.lon - a.lon) * Math.cos((a.lat + b.lat) / 2 * k), b.lat - a.lat);
+}
+
 function fmtDist(m) {
   if (m >= 1000) return (m / 1000).toFixed(m >= 10000 ? 0 : 1) + ' km';
   if (m >= 100) return Math.round(m / 10) * 10 + ' m';
@@ -271,6 +288,6 @@ function fmtTime(s) {
 
 module.exports = {
   MODES: ['walk', 'bike', 'car'], route: route, summary: summary, parse: parse, merge: merge,
-  decodeLine: decodeLine, snap: snap, nextStep: nextStep, metres: metres,
+  decodeLine: decodeLine, snap: snap, nextStep: nextStep, metres: metres, pointAt: pointAt, bearing: bearing,
   fmtDist: fmtDist, fmtTime: fmtTime, key: key
 };

@@ -81,8 +81,9 @@ function mapPinch(env, p, layered) {
   g.k = Math.pow(2, n);
   var c = gestureCardCenter(env, g);
   var R = _mapRect;
-  s.cx = g.k * s.cx + env.w / 2 - c.x;
-  s.cy = g.k * s.cy + R.top + R.h / 2 - c.y;
+  var pd = worldDelta(env.w / 2 - c.x, R.top + R.h / 2 - c.y);
+  s.cx = g.k * s.cx + pd[0];
+  s.cy = g.k * s.cy + pd[1];
   s.zoom += n;
   syncLatLon(s);
   if (!layered) return true;
@@ -321,10 +322,26 @@ function y2lat(y, zoom) {
 }
 
 // Convert lat/lon to screen pixel
+// Heading-up (directions): the map turns by -_viewRot about the middle of the
+// map area. Set once per frame (mapFrameStart) from directions.rotation; 0 is
+// north up. toScreen, the tiles (lib/_maprender.js o.rot) and panning
+// (worldDelta) all use it, so pins, the route and taps land together.
+var _viewRot = 0;
+
 function toScreen(lat, lon, cx, cy, zoom, W, H) {
-  var px = lon2x(lon, zoom) - cx + W / 2;
-  var py = lat2y(lat, zoom) - cy + H / 2;
-  return { x: px, y: py };
+  var px = lon2x(lon, zoom) - cx, py = lat2y(lat, zoom) - cy;
+  if (_viewRot) {
+    var c = Math.cos(-_viewRot), sn = Math.sin(-_viewRot), x = px;
+    px = x * c - py * sn; py = x * sn + py * c;
+  }
+  return { x: px + W / 2, y: py + H / 2 };
+}
+
+// A screen-space move (a drag) as a move of the map's world centre.
+function worldDelta(dx, dy) {
+  if (!_viewRot) return [dx, dy];
+  var c = Math.cos(_viewRot), sn = Math.sin(_viewRot);
+  return [dx * c - dy * sn, dx * sn + dy * c];
 }
 
 // Vector tiles covering the view, drawn by lib/_maprender.js. Tile servers
@@ -340,8 +357,10 @@ function drawTiles(ctx, env, s, W, mapH, mapTop, labelBottom, boxes) {
   var x0 = s.cx - W / 2, y0 = s.cy - mapH / 2;
   var budget = _frameTiles || { until: Date.now() + 250 };
   var list = [], missing = 0;
-  var tx0 = Math.floor(x0 / size), tx1 = Math.floor((x0 + W - 1) / size);
-  var ty0 = Math.floor(y0 / size), ty1 = Math.floor((y0 + mapH - 1) / size);
+  // Turned, the screen's corners reach a disc around the centre: cover it.
+  var rr = _viewRot ? Math.ceil(Math.sqrt(W * W + mapH * mapH) / 2) : 0;
+  var tx0 = Math.floor((rr ? s.cx - rr : x0) / size), tx1 = Math.floor((rr ? s.cx + rr : x0 + W - 1) / size);
+  var ty0 = Math.floor((rr ? s.cy - rr : y0) / size), ty1 = Math.floor((rr ? s.cy + rr : y0 + mapH - 1) / size);
   maptiles.reserve((tx1 - tx0 + 1) * (ty1 - ty0 + 1));
   for (var ty = ty0; ty <= ty1; ty++) {
     for (var tx = tx0; tx <= tx1; tx++) {
@@ -352,7 +371,8 @@ function drawTiles(ctx, env, s, W, mapH, mapTop, labelBottom, boxes) {
   }
   budget.ready = list.length;
   if (ctx && list.length) maprender.draw(ctx, env, list, { zoom: s.zoom, top: mapTop, bottom: labelBottom, boxes: boxes,
-                                            w: W, h: mapTop + mapH });
+                                            w: W, h: mapTop + mapH,
+                                            rot: _viewRot, px: W / 2, py: mapTop + mapH / 2 });
   return missing;
 }
 
@@ -434,7 +454,8 @@ function handleMapInput(env, ev) {
       return false;
     }
     _gest = null;
-    s.cx -= dx; s.cy -= dy;
+    var wd = worldDelta(dx, dy);
+    s.cx -= wd[0]; s.cy -= wd[1];
     syncLatLon(s);
     return true;
   }
@@ -517,8 +538,9 @@ function handleMapInput(env, ev) {
   // Pan with the finger. A fling arrives as a swipe instead of a drag end;
   // both move the view by what the finger moved.
   if (inp.swipe && inp.swipe.active && inp.swipe.x != null) {
-    s.cx -= inp.swipe.x - inp.swipe.startX;
-    s.cy -= inp.swipe.y - inp.swipe.startY;
+    var sd = worldDelta(inp.swipe.x - inp.swipe.startX, inp.swipe.y - inp.swipe.startY);
+    s.cx -= sd[0];
+    s.cy -= sd[1];
     syncLatLon(s);
     _gest = null;
   }
@@ -631,7 +653,7 @@ module.exports = {
     if (typeof env.layer === 'function') {
       env.layer('mapview', { x: 0, y: L.mapTop, w: W, h: L.mapH },
                 [s.zoom, s.cx, s.cy, W, L.mapTop, L.mapH, _pinsKey, _placePin, _areaRev,
-                 _gps.valid ? [_gps.lat, _gps.lon] : 0, s.bookmarks.length, directions.lineDeps(env)], paintArea);
+                 _gps.valid ? [_gps.lat, _gps.lon] : 0, s.bookmarks.length, directions.lineDeps(env), _viewRot], paintArea);
     } else {
       paintArea();
     }
@@ -747,6 +769,7 @@ function mapFrameStart(env) {
   var dt = directions.to(env);
   if (dt && !_placePin) _placePin = { name: dt.name, label: '', lat: dt.lat, lon: dt.lon, star: true, open: null };
   directions.frame(env);
+  _viewRot = directions.rotation(env);
 
   // Inside app.modal_host: drop its header too, the floating Back covers it.
   if (isEmbedded(env) && env.cacheShared) {
@@ -793,7 +816,7 @@ function mapTree(env) {
     _lastMissing = drawTiles(null, env, s, texW, texH, 0, 0, null);
     _tilesDeps = [s.zoom, s.cx, s.cy, texW, texH, L.mapTop, texLabelBottom, _pinsKey, _placePin,
                   _frameTiles.ready, _lastMissing, _gps.valid ? [_gps.lat, _gps.lon] : 0,
-                  s.bookmarks.length, directions.lineDeps(env)];
+                  s.bookmarks.length, directions.lineDeps(env), _viewRot];
   }
   // The rest of a deferred decode, soon: input runs in between.
   if (_frameTiles.deferred) env.timeout(live ? 16 : 50);
@@ -1117,6 +1140,7 @@ directions.bind({
   lon2x: function (lon, z) { return lon2x(lon, z); },
   lat2y: function (lat, z) { return lat2y(lat, z); },
   sync: syncLatLon,
+  toScreen: function (lat, lon, s, w, h) { return toScreen(lat, lon, s.cx, s.cy, s.zoom, w, h); },
   fitBox: fitBox,
   pinGlyph: drawPinMarker,
   floatIcon: function (ctx, env, icon, x, y, w, h, id, opts) {

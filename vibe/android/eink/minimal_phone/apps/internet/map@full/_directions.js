@@ -145,6 +145,7 @@ function frame(env) {
   if (!watching && Date.now() - _lastPoll >= POLL_MS) { _lastPoll = Date.now(); A.requestLocation(env); }
   if (!isLive(d)) {
     _snap = null;
+    updateRotation(env);
     return;
   }
   var sn = R.snap(_route, g.lat, g.lon, _snap ? _snap.seg : null);
@@ -158,6 +159,7 @@ function frame(env) {
     ensureRoute(env, d);
   }
   d.step = R.nextStep(_route, sn.along);
+  updateRotation(env);
   if (d.follow) followYou(env, sn);
 }
 
@@ -166,12 +168,47 @@ function frame(env) {
 function followYou(env, sn) {
   var s = env.state, L = A.layout();
   if (!L) return;
-  var tx = A.lon2x(sn.lon, s.zoom), ty = A.lat2y(sn.lat, s.zoom);
-  var wantCy = ty - bandOffset(env);
-  if (Math.abs(s.cx - tx) > 40 || Math.abs(s.cy - wantCy) > 40) {
-    s.cx = tx; s.cy = wantCy;
+  // Heading-up: you sit low, the road ahead fills the screen above you.
+  var c = centreFor(env, sn.lat, sn.lon, rotation(env) ? 0.72 : 0.5);
+  if (Math.abs(s.cx - c[0]) > 40 || Math.abs(s.cy - c[1]) > 40) {
+    s.cx = c[0]; s.cy = c[1];
     A.sync(s);
   }
+}
+
+// The map centre (world px) that puts lat/lon at `at` (0 top .. 1 bottom) of
+// the free band between the banner and the bottom row, in the turned view.
+function centreFor(env, lat, lon, at) {
+  var s = env.state, L = A.layout(), r = rotation(env);
+  var tx = A.lon2x(lon, s.zoom), ty = A.lat2y(lat, s.zoom);
+  if (!L) return [tx, ty];
+  var top = bannerBottom(env, L);
+  var d = top + (L.controlY - top) * at - (L.mapTop + L.mapH / 2);
+  return [tx + d * Math.sin(r), ty - d * Math.cos(r)];
+}
+
+// Heading-up: the map turns so the way you are going points up. The heading
+// is your direction over the next 30 m of route (stepped: the last 30 m into
+// the turn shown), in 15° steps with a 10° dead band so a wobbling fix or a
+// slightly bent street does not repaint the whole e-ink map.
+var ROT_STEP = Math.PI / 12, ROT_HOLD = Math.PI / 18;
+var _rotNow = 0;
+function updateRotation(env) {
+  var d = dir(env);
+  if (!d || d.phase !== 'nav' || !_route || env.state.dirNorthUp) { _rotNow = 0; return; }
+  var h;
+  if (_snap) h = R.bearing(R.pointAt(_route, _snap.along - 5), R.pointAt(_route, _snap.along + 30));
+  else {
+    var at = _route.steps[Math.max(1, Math.min(d.step, _route.steps.length - 1))].along;
+    h = R.bearing(R.pointAt(_route, at - 30), R.pointAt(_route, at));
+  }
+  var q = Math.round(h / ROT_STEP) * ROT_STEP;
+  var diff = Math.abs(((h - _rotNow) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI);
+  if (diff > ROT_HOLD) _rotNow = q;
+}
+function rotation(env) {
+  var d = dir(env);
+  return d && d.phase === 'nav' && _route && !env.state.dirNorthUp ? _rotNow : 0;
 }
 
 function frameStep(env) {
@@ -179,18 +216,15 @@ function frameStep(env) {
   if (!_route || !d) return;
   var st = _route.steps[Math.max(0, Math.min(d.step, _route.steps.length - 1))];
   s.zoom = Math.max(s.zoom, 17);
-  s.cx = A.lon2x(st.lon, s.zoom);
-  s.cy = A.lat2y(st.lat, s.zoom) - bandOffset(env);
+  updateRotation(env);
+  var c = centreFor(env, st.lat, st.lon, 0.5);
+  s.cx = c[0]; s.cy = c[1];
   A.sync(s);
 }
 
 // How far the free band's middle (between the banner and the bottom row)
 // sits below the map's middle; centring a point there keeps it in view.
-function bandOffset(env) {
-  var L = A.layout();
-  if (!L) return 0;
-  return (bannerBottom(env, L) + L.controlY) / 2 - (L.mapTop + L.mapH / 2);
-}
+
 
 // Fit the whole route into the band the Overview plates leave free.
 function fit(env) {
@@ -215,10 +249,11 @@ function drawLine(ctx, env, s, w, h, top) {
   if (!d || !_route) return;
   var line = _route.line, n = line.length / 2;
   var pts = new Float32Array(n * 2);
-  var ox = s.cx - w / 2, oy = s.cy - h / 2 - top;
+  // Through the map's toScreen: turned with the tiles when heading-up.
+  function P(lat, lon) { var p = A.toScreen(lat, lon, s, w, h); return [p.x, p.y + top]; }
   for (var i = 0; i < n; i++) {
-    pts[2 * i] = A.lon2x(line[2 * i + 1], s.zoom) - ox;
-    pts[2 * i + 1] = A.lat2y(line[2 * i], s.zoom) - oy;
+    var q = P(line[2 * i], line[2 * i + 1]);
+    pts[2 * i] = q[0]; pts[2 * i + 1] = q[1];
   }
   ctx.save();
   ctx.setLineJoin('round'); ctx.setLineCap('round');
@@ -233,7 +268,8 @@ function drawLine(ctx, env, s, w, h, top) {
   var ahead = pts.subarray(Math.max(0, cut - 1) * 2);
   if (_snap && cut > 0) {
     ahead = new Float32Array(ahead);
-    ahead[0] = A.lon2x(_snap.lon, s.zoom) - ox; ahead[1] = A.lat2y(_snap.lat, s.zoom) - oy;
+    var sp = P(_snap.lat, _snap.lon);
+    ahead[0] = sp[0]; ahead[1] = sp[1];
   }
   if (ahead.length >= 4) ctx.strokePolyline(ahead, false);
   // Stepped: ring the turn being shown.
@@ -241,12 +277,15 @@ function drawLine(ctx, env, s, w, h, top) {
     var st = _route.steps[d.step];
     if (st) {
       ctx.setLineWidth(4);
-      ctx.drawCircle(A.lon2x(st.lon, s.zoom) - ox, A.lat2y(st.lat, s.zoom) - oy, 20);
+      var sq = P(st.lat, st.lon);
+      ctx.drawCircle(sq[0], sq[1], 20);
     }
   }
   // Origin dot (Overview) or you (Live).
   if (_snap) {
-    drawYou(ctx, A.lon2x(_snap.lon, s.zoom) - ox, A.lat2y(_snap.lat, s.zoom) - oy, heading(_snap));
+    // The arrow points where the route goes next, as drawn (turned or not).
+    var y0p = P(_snap.lat, _snap.lon), ah = R.pointAt(_route, _snap.along + 15), y1p = P(ah.lat, ah.lon);
+    drawYou(ctx, y0p[0], y0p[1], Math.atan2(y1p[1] - y0p[1], y1p[0] - y0p[0]));
   } else if (d.phase === 'overview') {
     var x0 = pts[0], y0 = pts[1];
     ctx.setColor('#000000'); ctx.fillCircle(x0, y0, 11);
@@ -256,10 +295,6 @@ function drawLine(ctx, env, s, w, h, top) {
   ctx.restore();
 }
 
-function heading(sn) {
-  var L = _route.line, i = sn.seg;
-  return Math.atan2(-(L[2 * i + 2] - L[2 * i]), (L[2 * i + 3] - L[2 * i + 1]) * Math.cos(L[2 * i] * Math.PI / 180));
-}
 
 function drawYou(ctx, x, y, th) {
   var s = 16;
@@ -459,11 +494,31 @@ function banner(ctx, env, d, L) {
   return y + bh + th;
 }
 
+// Compass key: a needle pointing to north as the map is drawn. Tap: north
+// up / heading-up (env.state.dirNorthUp, kept across trips).
+function compass(ctx, env, x, y, s, rot) {
+  plate(ctx, x, y, s, s);
+  var cx = x + s / 2, cy = y + s / 2 + 4, r = s * 0.3, a = -rot - Math.PI / 2;
+  var tip = [cx + Math.cos(a) * r, cy + Math.sin(a) * r], tail = [cx - Math.cos(a) * r, cy - Math.sin(a) * r];
+  var w = [Math.cos(a + Math.PI / 2) * 7, Math.sin(a + Math.PI / 2) * 7];
+  ctx.setColor('#000000');
+  ctx.fillPolygon([tip[0], tip[1], cx + w[0], cy + w[1], cx - w[0], cy - w[1]]);
+  ctx.setLineWidth(2);
+  ctx.strokePolyline([tail[0], tail[1], cx + w[0], cy + w[1], cx - w[0], cy - w[1], tail[0], tail[1]], true);
+  ctx.setLineWidth(1);
+  ctx.setFont(FONT.small, 'bold');
+  var nx = cx + Math.cos(a) * (r + 6), ny = cy + Math.sin(a) * (r + 6), tm = ctx.measureText('N');
+  ctx.setColor('#FFFFFF'); ctx.fillCircle(nx, ny, 9);
+  ctx.setColor('#000000'); ctx.fillText('N', nx - tm.width / 2, ny - tm.height / 2);
+  registerHitZone(env, x, y, s, s, 'dir_compass');
+}
+
 function bannerBottom(env, L) { return L.mapTop + GAP + 104 + 44; }
 
 function drawNav(ctx, env, d, L) {
   var W = env.w, K = L.btnSz, I = L.inset, by = L.controlY;
-  banner(ctx, env, d, L);
+  var bb = banner(ctx, env, d, L);
+  compass(ctx, env, W - I - K, bb + GAP, K, rotation(env));
   var live = isLive(d), n = _route.steps.length;
   if (live) {
     var left = remaining();
@@ -589,6 +644,13 @@ function input(env, ev) {
     if (gpsGood()) d.manual = true;
     frameStep(env); bump(); return true;
   }
+  if (hit === 'dir_compass') {
+    s.dirNorthUp = !s.dirNorthUp;
+    updateRotation(env);
+    if (_snap && d.follow) { var c0 = centreFor(env, _snap.lat, _snap.lon, rotation(env) ? 0.72 : 0.5); s.cx = c0[0]; s.cy = c0[1]; A.sync(s); }
+    else if (!_snap) frameStep(env);
+    bump(); return true;
+  }
   if (hit === 'dir_recenter') {
     d.manual = false; d.follow = true;
     if (_snap) followYou(env, _snap);
@@ -615,13 +677,13 @@ function lineDeps(env) {
 function uiDeps(env) {
   var d = dir(env);
   if (!d) return 0;
-  return [_rev, _routeKey, _err, d.phase, d.mode, d.sheet, d.page, d.step, d.manual, d.follow,
+  return [_rev, _routeKey, _err, rotation(env), d.phase, d.mode, d.sheet, d.page, d.step, d.manual, d.follow,
           isLive(d), toTurn(d), d.from ? fromLabel(d) : '', d.phase === 'nav' && !isLive(d) && A.gps().valid ? Math.round((A.gps().acc || 0) / 10) : -1, _snap ? Math.round(remaining().time / 60) : 0, !!d.from,
           Math.floor(Date.now() / 60000)];
 }
 
 module.exports = {
-  bind: bind, active: active, to: to, start: start, stop: stop, frame: frame, fit: fit,
+  bind: bind, active: active, to: to, rotation: rotation, start: start, stop: stop, frame: frame, fit: fit,
   drawLine: drawLine, overlays: overlays, input: input, back: back,
   lineDeps: lineDeps, uiDeps: uiDeps, isNav: function (env) { var d = dir(env); return !!d && d.phase === 'nav'; }
 };

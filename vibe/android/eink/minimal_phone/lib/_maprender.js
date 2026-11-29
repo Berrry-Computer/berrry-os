@@ -74,16 +74,45 @@ function prop(l, key, i) { var c = l.props[key]; return c ? c[i] : undefined; }
 // Ring r of a layer as an Int16Array view (no copy).
 function ringOf(l, r) { return l.pts.subarray(l.at[r], l.at[r + 1]); }
 
+// Heading-up (o.rot): every screen point turns about the pivot o.px, o.py by
+// -o.rot, here and nowhere else (firstPoint, screenRing, fillArea); labels
+// are placed at the turned point and stay upright. null when north is up.
+var _rot = null;
+var _rotBuf = new Float32Array(4096);
+
+function turn(x, y) {
+  var r = _rot, dx = x - r.px, dy = y - r.py;
+  return [r.px + dx * r.c - dy * r.s, r.py + dx * r.s + dy * r.c];
+}
+
 // The first point of feature i (points and labels have one).
 function firstPoint(t, l, i, extent) {
   var k = t.size / extent, q = l.at[l.rings[i]];
-  return [t.ox + l.pts[q] * k, t.oy + l.pts[q + 1] * k];
+  var x = t.ox + l.pts[q] * k, y = t.oy + l.pts[q + 1] * k;
+  return _rot ? turn(x, y) : [x, y];
 }
 
 function screenRing(t, ring, extent) {
-  var k = t.size / extent, out = new Array(ring.length);
-  for (var i = 0; i < ring.length; i += 2) { out[i] = t.ox + ring[i] * k; out[i + 1] = t.oy + ring[i + 1] * k; }
+  var k = t.size / extent, out = new Array(ring.length), r = _rot;
+  for (var i = 0; i < ring.length; i += 2) {
+    var x = t.ox + ring[i] * k, y = t.oy + ring[i + 1] * k;
+    if (r) { var dx = x - r.px, dy = y - r.py; x = r.px + dx * r.c - dy * r.s; y = r.py + dx * r.s + dy * r.c; }
+    out[i] = x; out[i + 1] = y;
+  }
   return out;
+}
+
+// A turned ring in a reused buffer, for the typed fillPolygon (no allocation
+// per building on a heading-up frame).
+function turnedRing(t, src, extent) {
+  var k = t.size / extent, r = _rot, n = src.length;
+  if (_rotBuf.length < n) _rotBuf = new Float32Array(n * 2);
+  for (var i = 0; i < n; i += 2) {
+    var dx = t.ox + src[i] * k - r.px, dy = t.oy + src[i + 1] * k - r.py;
+    _rotBuf[i] = r.px + dx * r.c - dy * r.s;
+    _rotBuf[i + 1] = r.py + dx * r.s + dy * r.c;
+  }
+  return _rotBuf.subarray(0, n);
 }
 
 function onScreen(r, W, H) {
@@ -109,7 +138,10 @@ function fillArea(ctx, env, t, l, f, extent, color) {
     if (l.at[i + 1] - l.at[i] < 6) continue;
     var src = ringOf(l, i);
     setColor(ctx, holes && holes[i] ? BG : color);
-    if (typed) ctx.fillPolygon(src, k, t.ox, t.oy);
+    if (_rot) {
+      if (typed) ctx.fillPolygon(turnedRing(t, src, extent), 1, 0, 0);
+      else ctx.fillPolygon(screenRing(t, src, extent));
+    } else if (typed) ctx.fillPolygon(src, k, t.ox, t.oy);
     else ctx.fillPolygon(screenRing(t, src, extent));
   }
 }
@@ -273,10 +305,15 @@ function draw(ctx, env, tiles, o) {
   o.boxes = o.boxes || [];
   o.top = o.top || 0;
   o.bottom = o.bottom || env.h;
-  // The view in 4096-unit tile space, with a margin for road casings.
+  _rot = o.rot ? { c: Math.cos(-o.rot), s: Math.sin(-o.rot), px: o.px, py: o.py } : null;
+  // The view in 4096-unit tile space, with a margin for road casings. Turned,
+  // what lands on screen is the disc around the pivot that covers it.
+  var R = _rot ? Math.sqrt(Math.pow(Math.max(o.px, env.w - o.px), 2) + Math.pow(Math.max(o.py - o.top, o.bottom - o.py), 2)) : 0;
   for (var i = 0; i < tiles.length; i++) {
     var t = tiles[i], k = 4096 / t.size, m = 24 * k;
-    t.view = { x0: -t.ox * k - m, y0: (o.top - t.oy) * k - m, x1: (env.w - t.ox) * k + m, y1: (o.bottom - t.oy) * k + m };
+    t.view = _rot
+      ? { x0: (o.px - R - t.ox) * k - m, y0: (o.py - R - t.oy) * k - m, x1: (o.px + R - t.ox) * k + m, y1: (o.py + R - t.oy) * k + m }
+      : { x0: -t.ox * k - m, y0: (o.top - t.oy) * k - m, x1: (env.w - t.ox) * k + m, y1: (o.bottom - t.oy) * k + m };
   }
   // Area fills stay aliased: AA leaves light seams where blocks touch.
   var aa = function (on) { if (ctx.setAntialias) ctx.setAntialias(on); };

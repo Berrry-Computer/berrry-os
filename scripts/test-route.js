@@ -66,6 +66,12 @@ ok(R.nextStep(walk, 0) === 1, 'nextStep at 0 -> 1');
 ok(R.nextStep(walk, walk.steps[2].along + 10) === 3, 'nextStep just past step 2 -> 3');
 ok(R.nextStep(walk, walk.dist + 50) === walk.steps.length - 1, 'nextStep past the end -> arrive');
 
+// pointAt / bearing: halfway along a leg lies on it; Powell runs ~south.
+var pa = R.pointAt(walk, walk.steps[1].along + 50), sp = R.snap(walk, pa.lat, pa.lon);
+ok(sp.off < 0.5 && Math.abs(sp.along - (walk.steps[1].along + 50)) < 0.5, 'pointAt lies on the line');
+var b = R.bearing(R.pointAt(walk, walk.steps[1].along + 20), R.pointAt(walk, walk.steps[1].along + 120));
+ok(Math.abs(Math.abs(b) - Math.PI) < 0.35, 'Powell St heads south (' + (b * 180 / Math.PI).toFixed(0) + ' deg)');
+
 ok(R.fmtDist(183) === '180 m' && R.fmtDist(1698) === '1.7 km' && R.fmtDist(42) === '40 m', 'fmtDist');
 ok(R.fmtTime(2940) === '49 min' && R.fmtTime(3900) === '1 h 05', 'fmtTime');
 
