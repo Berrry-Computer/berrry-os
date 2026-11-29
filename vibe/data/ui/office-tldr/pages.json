@@ -1,0 +1,38 @@
+{
+  "pages": [
+    {
+      "type": "slide",
+      "title": "TL;DR done",
+      "heading": "Done: Sheets",
+      "body": "Agent-first spreadsheets ship as app.sheet (Sheets on home). Files in vibe/data/office.",
+      "bullets": [
+        ".csv new; .xlsx edited in place, only changed cells rewritten.",
+        "Old .xls: read-only, Save as .xlsx beside it.",
+        "~45 formulas, Excel number formats, live recalc.",
+        "Outside edits: gray cells + Undo / Seen.",
+        "vibe-data office: list, state, read, set, recalc, convert, open.",
+        "One small dep (fflate). Tested on real xls/xlsx, under QuickJS and the live bridge."
+      ],
+      "footer": "Full design: ui/office/pages.json"
+    },
+    {
+      "title": "Live: Trip budget",
+      "spec": "app.sheet@full()",
+      "params": {
+        "path": "office/Trip budget.xlsx"
+      }
+    },
+    {
+      "type": "slide",
+      "title": "TL;DR next",
+      "heading": "Next",
+      "bullets": [
+        "1. See the Undo / Seen strip live on the phone after an agent edit.",
+        "2. app.doc: Markdown editor, same change marks.",
+        "3. .docx in place; agent edits as tracked changes.",
+        "4. app.deck on pages.json, Present via app.pager; then .pptx.",
+        "5. Old .doc / .ppt readers; more formulas (WEEKDAY, IFS...)."
+      ]
+    }
+  ]
+}
