@@ -1,7 +1,9 @@
 {
   "pages": [
     {
-      "type": "slide", "title": "GPS", "heading": "What is with GPS",
+      "type": "slide",
+      "title": "GPS",
+      "heading": "What is with GPS",
       "body": "The phone has a 3 m GPS fix, but the map never gets it. Navigate stays in 'stepped' mode ('GPS too rough').",
       "bullets": [
         "getFresh() asks gps + network and takes the FIRST fix. Network always answers first: 3 of 3 tries gave ±500 m.",
@@ -12,7 +14,9 @@
       ]
     },
     {
-      "type": "slide", "title": "GPS fix", "heading": "GPS fix (proposed)",
+      "type": "slide",
+      "title": "GPS fix",
+      "heading": "GPS fix (proposed)",
       "bullets": [
         "location.watch(env, onFix) -> stop: a continuous listener on gps + network, removed when you End or leave the map.",
         "The map keeps the best fix, not the newest: a gps fix under 10 s old wins over any network fix.",
@@ -23,7 +27,9 @@
       ]
     },
     {
-      "type": "slide", "title": "Flow", "heading": "The flow today",
+      "type": "slide",
+      "title": "Flow",
+      "heading": "The flow today",
       "bullets": [
         "In: event, venue detail, SMS place, a link (to=...). Not from map search or a long-press.",
         "Overview: route + 3 mode chips + Start. Back = plain map.",
@@ -33,7 +39,9 @@
       ]
     },
     {
-      "type": "slide", "title": "Issues", "heading": "UX issues, worst first",
+      "type": "slide",
+      "title": "Issues",
+      "heading": "UX issues, worst first",
       "bullets": [
         "1. GPS (previous pages): Live never runs.",
         "2. Units: km/m, but venue detail says 'mi'. US phone: use mi/ft.",
@@ -46,7 +54,9 @@
       ]
     },
     {
-      "type": "slide", "title": "Works", "heading": "What already works",
+      "type": "slide",
+      "title": "Works",
+      "heading": "What already works",
       "bullets": [
         "Real routes on our map: SF walk 5 steps, Placerville -> Berkeley drive 2 h 02.",
         "Full-bleed map, floating plates, e-ink repaints only on change.",
@@ -56,9 +66,11 @@
       ]
     },
     {
-      "type": "slide", "title": "Plan", "heading": "Proposed order",
+      "type": "slide",
+      "title": "Plan",
+      "heading": "Proposed order",
       "bullets": [
-        "1. GPS watch + best-fix + origin refine + accuracy shown.",
+        "1. Done: GPS watch + best fix + origin refine + accuracy shown. On the phone: GPS ±5 m 5 s after start, then every second.",
         "2. mi/ft.",
         "3. Zoom by mode/speed.",
         "4. Directions from map search + pins.",

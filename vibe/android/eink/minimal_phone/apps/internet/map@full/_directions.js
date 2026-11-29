@@ -42,6 +42,7 @@ function start(env, to) {
 
 function stop(env) {
   delete env.state.dir;
+  A.watchGps(env, false);
   _route = null; _routeKey = ''; _snap = null;
   env.timer(5000);
   bump();
@@ -50,6 +51,15 @@ function stop(env) {
 function gpsGood() {
   var g = A.gps();
   return g.valid && g.acc != null && g.acc <= LIVE_ACC_M && Date.now() - (g.t || 0) < LIVE_AGE_MS;
+}
+
+// The route start when it is you: me marks it as following the fix.
+function me(g) { return { lat: g.lat, lon: g.lon, name: 'My location', me: true, acc: g.acc }; }
+
+function fromLabel(d) {
+  if (!d.from) return 'Finding you...';
+  if (d.from.me && d.from.acc > 25) return d.from.name + ' ±' + R.fmtDist(d.from.acc);
+  return d.from.name;
 }
 
 function isLive(d) { return d.phase === 'nav' && !d.manual && gpsGood(); }
@@ -91,9 +101,24 @@ function frame(env) {
   var d = dir(env);
   if (!d) return;
   var s = env.state, g = A.gps();
+  // GPS stays on while directions are open; hosts without a listener poll.
+  var watching = A.watchGps(env, true);
   if (!d.from) {
     if (!g.valid) { A.requestLocation(env); env.timeout(1000); return; }
-    d.from = { lat: g.lat, lon: g.lon, name: 'My location' };
+    d.from = me(g);
+  }
+  // Before Start, "My location" follows the fix as it improves: the first one
+  // is often network at ±500 m. A move beyond the fix's own error re-routes.
+  if (d.phase === 'overview' && d.from.me && g.valid && g.acc != null) {
+    var moved = R.metres(d.from.lat, d.from.lon, g.lat, g.lon);
+    if ((d.from.acc == null || g.acc <= d.from.acc) && moved > Math.max(50, g.acc)) {
+      d.from = me(g); d.fitted = false; bump();
+    } else if (d.from.acc == null || g.acc < d.from.acc) {
+      d.from.acc = g.acc; bump();
+    }
+  }
+  if (!watching && d.from.me && d.phase === 'overview' && Date.now() - _lastPoll >= POLL_MS) {
+    _lastPoll = Date.now(); A.requestLocation(env);
   }
   ensureRoute(env, d);
   if (d.phase === 'overview') ensureTimes(env, d);
@@ -102,7 +127,7 @@ function frame(env) {
   if (d.phase === 'overview' && !d.fitted) d.fitted = fit(env);
   if (d.phase !== 'nav') return;
 
-  if (Date.now() - _lastPoll >= POLL_MS) { _lastPoll = Date.now(); A.requestLocation(env); }
+  if (!watching && Date.now() - _lastPoll >= POLL_MS) { _lastPoll = Date.now(); A.requestLocation(env); }
   if (!isLive(d)) {
     _snap = null;
     return;
@@ -114,7 +139,7 @@ function frame(env) {
   if (sn.off > Math.max(OFF_ROUTE_M, g.acc || 0)) _offN++; else _offN = 0;
   if (_offN >= 2 && Date.now() - _lastReroute > REROUTE_GAP_MS && !_loading) {
     _lastReroute = Date.now(); _offN = 0;
-    d.from = { lat: g.lat, lon: g.lon, name: 'My location' };
+    d.from = me(g);
     ensureRoute(env, d);
   }
   d.step = R.nextStep(_route, sn.along);
@@ -336,7 +361,7 @@ function drawOverview(ctx, env, d, L) {
   ctx.setColor('#000000');
   ctx.setFont(FONT.body);
   var tw = fw - 48 - sw - GAP;
-  ctx.fillText(d.from ? d.from.name : 'Finding you...', fx + 40, y + (rowH - 20) / 2, tw);
+  ctx.fillText(fromLabel(d), fx + 40, y + (rowH - 20) / 2, tw);
   ctx.setFont(FONT.body, 'bold');
   ctx.fillText(d.to.name, fx + 40, y + rowH + (rowH - 20) / 2, tw);
   var scx = fx + fw - sw / 2, scy = y + K / 2, a = 13, hd = 7;
@@ -441,7 +466,7 @@ function drawNav(ctx, env, d, L) {
   A.floatIcon(ctx, env, 'chevron_left', I, by, K, K, d.step > 1 ? 'dir_prev' : null);
   plate(ctx, px, by, pw2, K);
   var why = d.manual && gpsGood() ? 'Locate to follow GPS'
-          : (A.gps().valid ? 'GPS too rough' : 'No GPS') + ' · ▶ next turn';
+          : (A.gps().valid ? 'GPS ±' + R.fmtDist(A.gps().acc || 0) + ', waiting' : 'Waiting for GPS') + ' · ▶ next turn';
   twoLines(ctx, px, by, pw2, K, 'Step ' + d.step + ' of ' + (n - 1), why);
   registerHitZone(env, px, by, pw2, K, 'dir_steps');
   A.floatIcon(ctx, env, 'chevron_right', px + pw2 + GAP, by, K, K, d.step < n - 1 ? 'dir_next' : null);
@@ -569,7 +594,7 @@ function uiDeps(env) {
   var d = dir(env);
   if (!d) return 0;
   return [_rev, _routeKey, _err, d.phase, d.mode, d.sheet, d.page, d.step, d.manual, d.follow,
-          isLive(d), toTurn(d), _snap ? Math.round(remaining().time / 60) : 0, !!d.from,
+          isLive(d), toTurn(d), d.from ? fromLabel(d) : '', A.gps().valid ? Math.round((A.gps().acc || 0) / 10) : -1, _snap ? Math.round(remaining().time / 60) : 0, !!d.from,
           Math.floor(Date.now() / 60000)];
 }
 

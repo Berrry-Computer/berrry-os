@@ -229,6 +229,34 @@ function gpsFix(r) {
 }
 var _gpsLiveRevision = 0;
 
+// Keep the best fix, not just the newest: network answers first and often at
+// ±500 m, so a newer rough fix must not replace a precise one still under
+// 15 s old. An older fix only wins when it is more accurate too.
+function acceptFix(r) {
+  if (!r || typeof r.lat !== 'number' || typeof r.lng !== 'number') return;
+  var f = gpsFix(r), g = _gps, now = Date.now();
+  if (g.valid && g.acc != null && f.acc != null) {
+    if (now - g.t < 15000 && f.acc > Math.max(g.acc * 2, g.acc + 20)) return;
+    if (f.t < g.t && f.acc >= g.acc) return;
+  }
+  _gps = f;
+}
+
+// A listener kept on while directions need it (location.watch); null when
+// off, 'poll' on a host without one (requestLocation is polled instead).
+var _watch = null;
+function watchGps(env, on) {
+  if (on && !_watch) {
+    var prov;
+    try { prov = require('location'); } catch (e) { prov = null; }
+    _watch = (prov && prov.watch && prov.watch(env, acceptFix)) || 'poll';
+  } else if (!on && _watch) {
+    if (_watch !== 'poll') _watch.stop();
+    _watch = null;
+  }
+  return !!_watch && _watch !== 'poll';
+}
+
 function requestLocation(env) {
   if (_gpsFetching) return;
   var prov;
@@ -238,9 +266,7 @@ function requestLocation(env) {
   var revision = _gpsLiveRevision;
   Promise.resolve().then(function() { return prov.get(env); }).then(function(r) {
     _gpsFetching = false;
-    if (revision === _gpsLiveRevision && r && typeof r.lat === 'number' && typeof r.lng === 'number') {
-      _gps = gpsFix(r);
-    }
+    if (revision === _gpsLiveRevision) acceptFix(r);
   }, function() { _gpsFetching = false; });
 
   // Polling get() only ever replays the OS cache; fire a one-shot live request so
@@ -251,7 +277,7 @@ function requestLocation(env) {
       _gpsFreshAsked = false;
       if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
         _gpsLiveRevision++;
-        _gps = gpsFix(r);
+        acceptFix(r);
       }
     }, function() { _gpsFreshAsked = false; });
   }
@@ -617,6 +643,7 @@ module.exports = {
     _tilesDeps = null; _bodyRest = null; _bodyOff = false;
     maptiles.trim();
     _pins = null; _pinsKey = null;
+    watchGps(env, false);
   }
 };
 
@@ -1076,6 +1103,7 @@ function openVenueModal(env, pin) {
 directions.bind({
   gps: function () { return _gps; },
   requestLocation: requestLocation,
+  watchGps: watchGps,
   layout: function () { return _L; },
   lon2x: function (lon, z) { return lon2x(lon, z); },
   lat2y: function (lat, z) { return lat2y(lat, z); },
