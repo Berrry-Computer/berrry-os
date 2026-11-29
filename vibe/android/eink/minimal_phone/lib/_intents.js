@@ -130,8 +130,9 @@ function openDirections(env, place) {
                  (at ? place.lat + ',' + place.lon : encodeURIComponent(place.query)));
 }
 
+// Keeps * and # for service codes (*#06#); # must be escaped in a tel: URI.
 function telDigits(number) {
-  return String(number || '').replace(/[^0-9+]/g, '');
+  return String(number || '').replace(/[^0-9+*#]/g, '').replace(/#/g, '%23');
 }
 
 function canDial(env) {
