@@ -385,7 +385,6 @@ module.exports = {
     if (!p.path) return;
     s.edit = null; s.focus = null;
     if (p.line) s.gotoLine = +p.line;
-    env.timer(2000);   // notice outside edits; an unchanged frame is not redrawn on e-ink
   },
 
   onInput: function (events, env) {
@@ -435,5 +434,8 @@ module.exports = {
     drawFooter(ctx, env, d, s, s.page, pages.length);
     if (s.edit) drawEditor(ctx, env, d, s);
     publish(env, d, s, pages[s.page] || []);
+    // Re-armed every frame (the engine keeps one timer per screen): poll the
+    // file's mtime for outside edits. An unchanged frame is not redrawn on e-ink.
+    env.timer(2000);
   }
 };

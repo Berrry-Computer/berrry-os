@@ -304,7 +304,6 @@ module.exports = {
     s.edit = null; s.focus = null;
     if (s.sel == null) s.sel = 0;
     if (env.params.slide) s.sel = Math.max(0, +env.params.slide - 1);
-    env.timer(2000);   // notice outside edits; an unchanged frame is not redrawn on e-ink
   },
 
   onInput: function (events, env) {
@@ -372,5 +371,8 @@ module.exports = {
     drawFooter(ctx, env, d, s, { total: total });
     if (s.edit) drawEditor(ctx, env, s);
     publish(env, d, s);
+    // Re-armed every frame (the engine keeps one timer per screen): poll the
+    // file's mtime for outside edits. An unchanged frame is not redrawn on e-ink.
+    env.timer(2000);
   }
 };

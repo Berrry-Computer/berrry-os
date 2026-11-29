@@ -380,7 +380,6 @@ module.exports = {
       sel(s).si = idx >= 0 ? idx : Math.min(+p.sheet || 0, b.wb.sheets.length - 1);
     }
     if (p.cell) { var a = F.parseAddr(String(p.cell)); if (a) { sel(s).r = a.r; sel(s).c = a.c; } }
-    env.timer(2000);   // notice outside edits; an unchanged frame is not redrawn on e-ink
   },
 
   onInput: function (events, env) {
@@ -426,5 +425,8 @@ module.exports = {
     drawGrid(ctx, env, b, s, L);
     drawFooter(ctx, env, b, s, bottom);
     publish(env, b, s);
+    // Re-armed every frame (the engine keeps one timer per screen): poll the
+    // file's mtime for outside edits. An unchanged frame is not redrawn on e-ink.
+    env.timer(2000);
   }
 };
