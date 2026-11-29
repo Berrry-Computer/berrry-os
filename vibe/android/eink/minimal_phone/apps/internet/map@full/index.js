@@ -667,7 +667,7 @@ module.exports = {
     _tilesDeps = null; _bodyRest = null; _bodyOff = false;
     maptiles.trim();
     _pins = null; _pinsKey = null;
-    watchGps(env, false);
+    directions.leave(env);
   }
 };
 

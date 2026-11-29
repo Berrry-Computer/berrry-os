@@ -56,6 +56,50 @@ function vibratePattern(env, pattern) {
   });
 }
 
+// --- Screen ---
+
+// android.keepScreenOn(env, on) — hold the screen on (navigation), or let it
+// sleep again. A SCREEN_DIM wake lock through PowerManager: it can be taken
+// from the JS thread, where the window flag (FLAG_KEEP_SCREEN_ON) would need
+// the UI thread and a Java change. The pinned lock is parked in
+// cacheShared('_screenWake') so it survives a hot reload and anyone can let
+// it go; it lapses by itself after 4 h. Returns false with no Android.
+var SCREEN_DIM_WAKE_LOCK = 6, SCREEN_WAKE_MAX_MS = 4 * 3600 * 1000;
+var _wakePending = false, _wakeOff = false;
+function keepScreenOn(env, on) {
+  if (!env || !env.jni || !env.jni.getService || !env.jni.pin || !env.cacheShared) return false;
+  var held = env.cacheShared('_screenWake');
+  if (!on) {
+    if (_wakePending) _wakeOff = true;
+    if (held) {
+      env.cacheShared('_screenWake', null);
+      env.jni.call(held, 'release', '()V', [], function() { env.jni.release(held); });
+    }
+    return true;
+  }
+  _wakeOff = false;
+  if (held || _wakePending) return true;
+  _wakePending = true;
+  env.jni.getService('power', function(err, pm) {
+    if (err || !pm || pm < 1) { _wakePending = false; return; }
+    env.jni.call(pm, 'newWakeLock', '(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;',
+      [SCREEN_DIM_WAKE_LOCK, 'vibe:screen'], function(e2, wl) {
+        env.jni.release(pm);
+        if (e2 || !wl || wl < 1) { _wakePending = false; return; }
+        var n = env.jni.pin(wl);
+        env.jni.call(n, 'setReferenceCounted', '(Z)V', [false], function() {
+          env.jni.call(n, 'acquire', '(J)V', [SCREEN_WAKE_MAX_MS], function() {
+            _wakePending = false;
+            // Let go while we were acquiring: release now.
+            if (_wakeOff) { _wakeOff = false; env.jni.call(n, 'release', '()V', [], function() { env.jni.release(n); }); }
+            else env.cacheShared('_screenWake', n);
+          });
+        });
+      });
+  });
+  return true;
+}
+
 // --- Intents ---
 
 // android.openUrl(env, url) — open URL in default browser
@@ -1075,6 +1119,7 @@ function requestStoragePermission(env, cb) {
 module.exports = {
   vibrate: vibrate,
   vibratePattern: vibratePattern,
+  keepScreenOn: keepScreenOn,
   scheduleAlarm: scheduleAlarm,
   cancelAlarm: cancelAlarm,
   scheduleAlarmAt: scheduleAlarmAt,

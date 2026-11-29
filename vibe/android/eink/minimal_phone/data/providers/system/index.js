@@ -68,7 +68,28 @@ function exits(env, args) {
   });
 }
 
+// screen(env, {on}) -> {held}: the navigation screen lock (lib/_android.js
+// keepScreenOn), set when `on` is given, and whether it is held now. For
+// checking from a shell: node scripts/vibe-data --raw '{"provider":"system",
+// "method":"screen","args":{"on":true}}'
+function screen(env, args) {
+  var android = require('../../../lib/_android.js');
+  if (args && args.on != null) android.keepScreenOn(env, !!args.on);
+  return new Promise(function(resolve) {
+    var tries = 0;
+    (function look() {
+      var n = env.cacheShared('_screenWake');
+      var want = args && args.on != null ? !!args.on : null;
+      // Taking the lock is a few async calls: wait for it to settle.
+      if (want === true && !n && tries++ < 50) { env.jni.call(env.jni.getActivity(), 'hashCode', '()I', [], look); return; }
+      if (!n) { resolve({ held: false }); return; }
+      env.jni.call(n, 'isHeld', '()Z', [], function(err, held) { resolve({ held: !err && !!held, handle: n }); });
+    })();
+  });
+}
+
 module.exports = {
+  screen: screen,
   info: info,
   exits: exits,
   time: function(env) {

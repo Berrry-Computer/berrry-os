@@ -10,6 +10,7 @@
 // memory + disk cache, keyed by (from, to, mode).
 
 var R = require('./_route.js');
+var android = require('./_android.js');
 
 var POLL_MS = 2000;          // GPS poll while navigating
 var LIVE_ACC_M = 60;         // a fix this good (and fresh) drives Live
@@ -46,6 +47,33 @@ function start(env, to, opts) {
   bump();
 }
 
+// The screen stays on while navigating (the phone sleeping mid-trip pauses
+// the app and leaves a stale map on the panel); off in every other phase.
+var _awake = false;
+function awake(env, on) {
+  if (on === _awake) return;
+  _awake = on;
+  android.keepScreenOn(env, on);
+}
+
+// Leaving the map (destroy): GPS and the screen lock go, directions stay in
+// state for the next open.
+function leave(env) {
+  A.watchGps(env, false);
+  awake(env, false);
+}
+
+// A buzz before each turn: short at FAR_M, double at the turn, long on
+// arrival. Farther out for faster modes. Once per step.
+var BUZZ = { walk: [150, 20], bike: [250, 40], car: [600, 80] };
+var _buzzStep = -1, _buzzFar = false, _buzzNear = false;
+function buzz(env, d, toTurnM) {
+  var b = BUZZ[d.mode] || BUZZ.walk;
+  if (d.step !== _buzzStep) { _buzzStep = d.step; _buzzFar = toTurnM <= b[0]; _buzzNear = toTurnM <= b[1]; return; }
+  if (!_buzzNear && toTurnM <= b[1]) { _buzzNear = _buzzFar = true; android.vibratePattern(env, [0, 90, 120, 90]); }
+  else if (!_buzzFar && toTurnM <= b[0]) { _buzzFar = true; android.vibrate(env, 90); }
+}
+
 function stop(env) {
   var d = dir(env), s = env.state;
   // Leave the map on the destination (its pin stays), not wherever it was.
@@ -56,6 +84,7 @@ function stop(env) {
   }
   delete env.state.dir;
   A.watchGps(env, false);
+  awake(env, false);
   _route = null; _routeKey = ''; _snap = null;
   env.timer(5000);
   bump();
@@ -131,6 +160,7 @@ function frame(env) {
   var s = env.state, g = A.gps();
   // GPS stays on while directions are open; hosts without a listener poll.
   var watching = A.watchGps(env, d.phase !== 'arrived');
+  awake(env, d.phase === 'nav');
   if (!d.from) {
     if (!g.valid) { A.requestLocation(env); env.timeout(1000); return; }
     d.from = me(g);
@@ -200,6 +230,8 @@ function frame(env) {
   if (d.step === _route.steps.length - 1 && _route.steps[d.step].along - sn.along <= ARRIVE_M) {
     d.phase = 'arrived'; d.sheet = false;
     A.watchGps(env, false);
+    awake(env, false);
+    android.vibrate(env, 300);
     env.timer(5000);
     // North up again, the destination in the space above the card.
     var L0 = A.layout();
@@ -210,6 +242,7 @@ function frame(env) {
     bump();
     return;
   }
+  if (newFix) buzz(env, d, _route.steps[d.step].along - sn.along);
   updateRotation(env);
   var want = navZoom(d);
   if (d.follow && s.zoom !== want) { s.zoom = want; followYou(env, sn, true); }
@@ -796,7 +829,7 @@ function uiDeps(env) {
 }
 
 module.exports = {
-  bind: bind, active: active, to: to, rotation: rotation, start: start, stop: stop, frame: frame, fit: fit,
+  bind: bind, active: active, to: to, rotation: rotation, leave: leave, start: start, stop: stop, frame: frame, fit: fit,
   drawLine: drawLine, overlays: overlays, input: input, back: back,
   lineDeps: lineDeps, uiDeps: uiDeps, isNav: function (env) { var d = dir(env); return !!d && d.phase === 'nav'; }
 };
