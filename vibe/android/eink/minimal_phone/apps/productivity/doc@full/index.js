@@ -143,6 +143,18 @@ function paginate(rows, h) {
 
 // ---- drawing ------------------------------------------------------------
 
+// Inline runs on one line, cut with an ellipsis at maxW (table cells).
+function drawRunsLine(ctx, text, x, y, maxW, size, bold) {
+  var cx = x, rs = MD.runs(text);
+  for (var i = 0; i < rs.length; i++) {
+    setRunFont(ctx, size, rs[i], bold);
+    var t = rs[i].t, tw = ctx.measureText(t).width;
+    if (cx + tw > x + maxW) { ctx.fillText(t, cx, y, x + maxW - cx); return; }
+    ctx.fillText(t, cx, y);
+    cx += tw;
+  }
+}
+
 function drawRow(ctx, env, r, y, L) {
   var W = env.w, b = r.b;
   if (r.kind === 'add') {
@@ -164,9 +176,8 @@ function drawRow(ctx, env, r, y, L) {
   }
   if (r.kind === 'trow') {
     var cw = L.w / r.ncol;
-    ctx.setFont(r.st.size, r.head ? 'bold' : null);
     for (var c = 0; c < r.ncol; c++) {
-      ctx.fillText(r.cells[c] || '', L.x0 + c * cw + 6, y + top + (hh - r.st.size) / 2, cw - 12);
+      drawRunsLine(ctx, r.cells[c] || '', L.x0 + c * cw + 6, y + top + (hh - r.st.size) / 2, cw - 12, r.st.size, r.head);
       if (c) ctx.fillRect(L.x0 + c * cw, y + top, 1, hh);
     }
     ctx.fillRect(L.x0, y + r.h - (r.head ? RULE : 1), L.w, r.head ? RULE : 1);
