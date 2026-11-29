@@ -594,6 +594,7 @@ module.exports = {
       { spec: 'app.qrscan@full()', label: 'QR Scan', section: 'More', requires: ['camera'] },
       { spec: 'app.converter@full()', label: 'Converter', section: 'More' },
       { spec: 'app.files@full()', label: 'Files', section: 'More' },
+      { spec: 'app.sheet@full()', label: 'Sheets', section: 'More' },
       { spec: 'app.grill@full()', label: 'Grill', section: 'More' },
       { spec: 'app.habits@full()', label: 'Habits', section: 'More' },
       { spec: 'app.wifi@full()', label: 'Connectivity', section: 'More', requires: ['networkStatus'] },

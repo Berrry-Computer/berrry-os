@@ -37,7 +37,8 @@ var providers = {
   venues:   'venues',
   clipboard: 'clipboard',
   food:     'food',
-  wine:     'wine'
+  wine:     'wine',
+  office:   'office'
 };
 
 // No local cache — require() at the bridge level already memoizes, and
