@@ -11,6 +11,7 @@
 //                                               position; rows added/removed at the end)
 //   insert(u8, after, md, {track, author}) -> u8   new paragraph after block `after` (-1: at the end)
 //   accept(u8) / reject(u8) -> u8               every tracked change in the body
+//   create(md) -> u8                             a new .docx from Markdown (export)
 // Only word/document.xml changes, and in it only the paragraph touched:
 // pPr (style, numbering) is kept, runs are rebuilt from the Markdown with
 // the first run's formatting. track: true writes a real Word revision
@@ -476,4 +477,78 @@ function reject(u8) {
   return save(o, doc);
 }
 
-module.exports = { read: read, edit: edit, insert: insert, accept: accept, reject: reject };
+// ---- export: a new package from Markdown ---------------------------------
+
+var W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+
+function create(md) {
+  var MD = require('_md'), body = '', head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  MD.blocks(md).forEach(function (b) {
+    if (b.type === 'h') { body += '<w:p><w:pPr><w:pStyle w:val="Heading' + Math.min(b.level, 3) + '"/></w:pPr>' + runsXml(b.text, '') + '</w:p>'; return; }
+    if (b.type === 'li') {
+      var num = b.ordered ? 2 : 1, lvl = Math.min(b.indent, 8);
+      body += '<w:p><w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="' + lvl + '"/><w:numId w:val="' + num + '"/></w:numPr></w:pPr>' +
+              runsXml((b.check != null ? (b.check ? '☑ ' : '☐ ') : '') + b.text, '') + '</w:p>';
+      return;
+    }
+    if (b.type === 'table') {
+      var n = b.rows.reduce(function (m, r) { return Math.max(m, r.length); }, 0);
+      body += '<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid>' +
+              new Array(n + 1).join('<w:gridCol/>') + '</w:tblGrid>' + b.rows.map(function (r, ri) {
+        var cells = '';
+        for (var c = 0; c < n; c++) cells += '<w:tc><w:p>' + runsXml(ri === 0 ? '**' + (r[c] || '') + '**' : (r[c] || ''), '') + '</w:p></w:tc>';
+        return '<w:tr>' + cells + '</w:tr>';
+      }).join('') + '</w:tbl><w:p/>';
+      return;
+    }
+    if (b.type === 'code') { b.text.split('\n').forEach(function (l) { body += '<w:p><w:pPr><w:pStyle w:val="Code"/></w:pPr><w:r><w:t xml:space="preserve">' + X.encode(l) + '</w:t></w:r></w:p>'; }); return; }
+    if (b.type === 'quote') { body += '<w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr>' + runsXml(b.text, '') + '</w:p>'; return; }
+    if (b.type === 'hr') { body += '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="8" w:space="1" w:color="auto"/></w:pBdr></w:pPr></w:p>'; return; }
+    body += '<w:p>' + runsXml(b.text.replace(/^​/, ''), '') + '</w:p>';
+  });
+  var style = function (id, name, ppr, rpr, extra) {
+    return '<w:style w:type="paragraph" w:styleId="' + id + '"><w:name w:val="' + name + '"/><w:basedOn w:val="Normal"/>' + (extra || '') +
+           '<w:qFormat/>' + (ppr ? '<w:pPr>' + ppr + '</w:pPr>' : '') + (rpr ? '<w:rPr>' + rpr + '</w:rPr>' : '') + '</w:style>';
+  };
+  var styles = head + '<w:styles ' + W_NS + '><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault>' +
+    '<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>' +
+    style('Heading1', 'heading 1', '<w:keepNext/><w:spacing w:before="240"/><w:outlineLvl w:val="0"/>', '<w:b/><w:sz w:val="32"/>') +
+    style('Heading2', 'heading 2', '<w:keepNext/><w:spacing w:before="200"/><w:outlineLvl w:val="1"/>', '<w:b/><w:sz w:val="28"/>') +
+    style('Heading3', 'heading 3', '<w:keepNext/><w:spacing w:before="160"/><w:outlineLvl w:val="2"/>', '<w:b/><w:sz w:val="24"/>') +
+    style('ListParagraph', 'List Paragraph', '<w:ind w:left="720"/><w:contextualSpacing/>', '') +
+    style('Quote', 'Quote', '<w:ind w:left="720"/>', '<w:i/>') +
+    style('Code', 'Code', '<w:spacing w:after="0"/>', '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:sz w:val="20"/>') +
+    '<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:tblPr><w:tblBorders>' +
+    ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(function (e) { return '<w:' + e + ' w:val="single" w:sz="4" w:space="0" w:color="auto"/>'; }).join('') +
+    '</w:tblBorders></w:tblPr></w:style></w:styles>';
+  var lvls = function (fmt) {
+    var out = '';
+    for (var i = 0; i < 9; i++) {
+      out += '<w:lvl w:ilvl="' + i + '"><w:start w:val="1"/><w:numFmt w:val="' + fmt + '"/><w:lvlText w:val="' + (fmt === 'bullet' ? '•' : '%' + (i + 1) + '.') + '"/>' +
+             '<w:lvlJc w:val="left"/><w:pPr><w:ind w:left="' + (720 * (i + 1)) + '" w:hanging="360"/></w:pPr></w:lvl>';
+    }
+    return out;
+  };
+  var numbering = head + '<w:numbering ' + W_NS + '><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>' + lvls('bullet') + '</w:abstractNum>' +
+    '<w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="hybridMultilevel"/>' + lvls('decimal') + '</w:abstractNum>' +
+    '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+  var R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+  var files = {
+    '[Content_Types].xml': head + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+      '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
+      '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>',
+    '_rels/.rels': head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + R + 'officeDocument" Target="word/document.xml"/></Relationships>',
+    'word/_rels/document.xml.rels': head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + R + 'styles" Target="styles.xml"/><Relationship Id="rId2" Type="' + R + 'numbering" Target="numbering.xml"/></Relationships>',
+    'word/document.xml': head + '<w:document ' + W_NS + '><w:body>' + body +
+      '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>',
+    'word/styles.xml': styles,
+    'word/numbering.xml': numbering
+  };
+  var bin = {};
+  for (var k in files) bin[k] = Z.strToU8(files[k]);
+  return Z.zipSync(bin, { level: 6 });
+}
+
+module.exports = { read: read, edit: edit, insert: insert, accept: accept, reject: reject, create: create };

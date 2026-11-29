@@ -21,6 +21,7 @@
 //   vibe-data office slide --path office/talk.pptx --slide 2 --text '# Title\n- point' [--by claude]
 //       replace slide N (1-based); --add [--after N] inserts, --delete removes; .pptx or pages.json
 //   vibe-data office convert --path office/memo.docx          (.doc/.docx -> .md)
+//   vibe-data office convert --path office/plan.md --to docx   (.md -> new .docx, on request)
 //   vibe-data office convert --path office/talk.pptx          (.ppt/.pptx -> office/talk/pages.json)
 //
 // Paths are relative to vibe/data (office/...). set/convert never touch an
@@ -236,6 +237,14 @@ module.exports = {
 
   convert: function (env, args) {
     var path = need(args, 'path');
+    if (isDoc(path) && String(args.to || '').toLowerCase() === 'docx') {
+      var mdx = env.fs.read(path);
+      if (mdx == null) throw new Error('cannot read ' + path);
+      var bx = path.replace(/\.(md|markdown|txt)$/i, ''), outx = bx + '.docx', kx = 2;
+      while (env.fs.stat(outx)) outx = bx + ' ' + kx++ + '.docx';
+      if (env.fs.writeBytes(outx, require('_docx').create(mdx)) < 0) throw new Error('write failed: ' + outx);
+      return { from: path, to: outx };
+    }
     if (isWord(path)) {
       var w = wordMd(env, path), base = path.replace(/\.docx?$/i, ''), out = base + '.md', k = 2;
       while (env.fs.stat(out)) out = base + ' ' + k++ + '.md';

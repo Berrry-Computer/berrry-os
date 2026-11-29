@@ -114,6 +114,7 @@ node scripts/vibe-data office review --path office/memo.docx --accept    # or --
 node scripts/vibe-data office slide --path office/talk.pptx --slide 2 --text '# Plan\n- Ship\n- Review'
 node scripts/vibe-data office slide --path office/talk.pptx --add --text '# Thanks'
 node scripts/vibe-data office convert --path office/memo.doc     # -> office/memo.md
+node scripts/vibe-data office convert --path office/plan.md --to docx   # new .docx, when someone asks for one
 node scripts/vibe-data office convert --path office/talk.ppt     # -> office/talk/pages.json
 ```
 
