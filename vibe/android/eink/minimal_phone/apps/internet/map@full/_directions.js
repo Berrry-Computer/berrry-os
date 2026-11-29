@@ -41,6 +41,13 @@ function start(env, to) {
 }
 
 function stop(env) {
+  var d = dir(env), s = env.state;
+  // Leave the map on the destination (its pin stays), not wherever it was.
+  if (d && d.to) {
+    s.zoom = Math.max(Math.min(s.zoom, 16), 14);
+    s.cx = A.lon2x(d.to.lon, s.zoom); s.cy = A.lat2y(d.to.lat, s.zoom);
+    A.sync(s);
+  }
   delete env.state.dir;
   A.watchGps(env, false);
   _route = null; _routeKey = ''; _snap = null;
@@ -525,11 +532,13 @@ function drawSheet(ctx, env, d, L) {
 // ---- input ---------------------------------------------------------------
 
 // Back: sheet -> its screen, Navigate -> Overview, Overview -> plain map.
+// Embedded (a modal opened for directions), Back from Overview closes the
+// modal too: a bare map left behind there is a dead end.
 function back(env) {
   var d = dir(env);
   if (d.sheet) d.sheet = false;
   else if (d.phase === 'nav') { d.phase = 'overview'; d.fitted = false; _snap = null; env.timer(5000); }
-  else stop(env);
+  else { stop(env); if (isEmbedded(env)) return true; }
   bump();
   return claimed();
 }
@@ -538,6 +547,9 @@ function back(env) {
 function input(env, ev) {
   var d = dir(env), s = env.state, inp = env.input || {}, hit = inp.hit;
   if (!d) return undefined;
+  if (hit === 'dir_exit' && d.phase === 'overview' && !d.sheet && isEmbedded(env)) {
+    stop(env); env.back(); return true;
+  }
   if (hit === 'dir_exit' || hit === 'dir_sheet_close') return back(env);
   if (hit === 'dir_end') { stop(env); return true; }
   if (hit === 'dir_swap' && d.from) {

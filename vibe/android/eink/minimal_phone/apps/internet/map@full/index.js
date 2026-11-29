@@ -555,6 +555,8 @@ module.exports = {
       _locateRequested: false // locate-me button pressed, waiting for fix
     });
     var s = env.state;
+    // A new instance applies its to= params again (paramDirections).
+    delete s._dirParam;
 
     // Clean up stale keys from old code that stored transient data in state
     delete s._mapData;
@@ -649,12 +651,19 @@ module.exports = {
 
 // Directions from params, so a message can call them with no handoff code:
 // app.map@full(to=37.77,-122.42 | to=<address>, name=..., mode=walk|bike|car)
-// (a berrry modal box from an agent reply). Applied once per instance: Stop
-// sticks, and a reopened instance resumes from its state.
+// (a berrry modal box from an agent reply). Applied once per opening: Stop
+// sticks while the map stays on screen. A modal's child outlives the modal
+// in the widget pool (no init on reopen), so an instance that was off screen
+// for REOPEN_MS counts as reopened; init clears the flag for a new instance.
+var REOPEN_MS = 5000;
+var _seenAt = {};
 function paramDirections(env) {
   var p = env.params || {}, s = env.state;
   var q = p.to != null ? String(p.to).trim() : '';
-  if (!q || s._dirParam === q) return;
+  var id = String(env.instanceId || ''), now = Date.now(), last = _seenAt[id];
+  _seenAt[id] = now;
+  var reopened = last != null && now - last > REOPEN_MS && !directions.active(env);
+  if (!q || (s._dirParam === q && !reopened)) return;
   s._dirParam = q;
   if (p.mode === 'walk' || p.mode === 'bike' || p.mode === 'car') s.dirMode = p.mode;
   directionsTo(env, q, p.name);
