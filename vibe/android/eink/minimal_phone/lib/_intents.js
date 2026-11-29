@@ -27,7 +27,8 @@
 //                                       address {query}
 //   canDial(env)               -> bool
 //   dial(env, number)          -> bool  place a call (Android ACTION_CALL,
-//                                       iOS tel: URL)
+//                                       or the prefilled dialer until
+//                                       CALL_PHONE is granted; iOS tel: URL)
 //   composeSms(env, number)    -> bool  open the SYSTEM message composer.
 //                                       False on Android, which has its own
 //                                       app.sms; the caller navigates there.
@@ -135,18 +136,46 @@ function canDial(env) {
   return nativeUrl(env) || jni(env);
 }
 
+// ACTION_CALL needs the CALL_PHONE runtime grant; without it startActivity
+// throws and nothing happens. So: granted -> call; not yet -> open the dialer
+// with the number in it (ACTION_DIAL needs no permission) and ask for the
+// grant, so the next tap calls straight away.
+var CALL_PERM = 'android.permission.CALL_PHONE';
+
+function startIntent(env, action, uri) {
+  env.jni.callStatic('android/net/Uri', 'parse', '(Ljava/lang/String;)Landroid/net/Uri;', [uri], function(err, uriHandle) {
+    if (err || !uriHandle) { env.log('dial: Uri.parse failed ' + err); return; }
+    env.jni.newObject('android/content/Intent', '(Ljava/lang/String;Landroid/net/Uri;)V', [action, uriHandle], function(err2, intent) {
+      if (err2 || !intent) { env.log('dial: Intent failed ' + err2); return; }
+      var activity = env.jni.getActivity();
+      env.jni.call(activity, 'startActivity', '(Landroid/content/Intent;)V', [intent], function(err3) {
+        if (err3) env.log('dial: startActivity ' + action + ' failed ' + err3);
+      });
+    });
+  });
+}
+
+function requestCallPermission(env, activity) {
+  env.jni.newArray('java/lang/String', 1, function(err, perms) {
+    if (err || !perms) return;
+    env.jni.setElement(perms, 0, CALL_PERM, function() {
+      env.jni.call(activity, 'requestPermissions', '([Ljava/lang/String;I)V', [perms, 7], function() {
+        env.jni.release(perms);
+      });
+    });
+  });
+}
+
 function dial(env, number) {
   if (!number) return false;
   var uri = 'tel:' + telDigits(number);
   if (nativeUrl(env)) { env.openUrl(uri); return true; }
   if (!jni(env)) return false;
-  env.jni.callStatic('android/net/Uri', 'parse', '(Ljava/lang/String;)Landroid/net/Uri;', [uri], function(err, uriHandle) {
-    if (err || !uriHandle) return;
-    env.jni.newObject('android/content/Intent', '(Ljava/lang/String;Landroid/net/Uri;)V', ['android.intent.action.CALL', uriHandle], function(err2, intent) {
-      if (err2 || !intent) return;
-      var activity = env.jni.getActivity();
-      env.jni.call(activity, 'startActivity', '(Landroid/content/Intent;)V', [intent], function() {});
-    });
+  var activity = env.jni.getActivity();
+  env.jni.call(activity, 'checkSelfPermission', '(Ljava/lang/String;)I', [CALL_PERM], function(err, res) {
+    if (!err && res === 0) { startIntent(env, 'android.intent.action.CALL', uri); return; }
+    startIntent(env, 'android.intent.action.DIAL', uri);
+    requestCallPermission(env, activity);
   });
   return true;
 }
