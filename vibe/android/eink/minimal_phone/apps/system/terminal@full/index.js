@@ -354,7 +354,7 @@ function handleAgentHandoff(env, s, frame) {
             if (slot < 0) slot = s.activeTab;  // all full -> use current
             if (!frameTermAlive(frame, env, slot)) {
                 frameTermStart(frame, env, getShell(s, env), slot);
-                if (slot + 1 > s.tabCount) s.tabCount = slot + 1;
+                s.tabCount = tabCount(env, frame);
             }
             setActiveTab(s, slot);
             tab = slot;
@@ -981,13 +981,52 @@ function rescueBlankShell(env, s, tabId, screen, frame) {
     return false;
 }
 
-// Count how many tabs are open (alive)
-function tabCount(env, frame) {
-    var n = 0;
+// Slots with a live PTY, in order. Slots are PTY ids and never renumber, so a
+// closed (or exited) middle tab leaves a gap; the title, pager, swipe and
+// RS+digit all count positions in this list, not slot numbers.
+function aliveTabs(env, frame) {
+    var list = [];
     for (var i = 0; i < MAX_TABS; i++) {
-        if (frameTermAlive(frame, env, i)) n = i + 1;
+        if (frameTermAlive(frame, env, i)) list.push(i);
     }
-    return Math.max(n, 1);
+    return list;
+}
+
+function tabCount(env, frame) {
+    return Math.max(aliveTabs(env, frame).length, 1);
+}
+
+// Position of the active tab among the live ones (0 when none is live yet).
+function tabPos(env, s, frame) {
+    var i = aliveTabs(env, frame).indexOf(s.activeTab);
+    return i < 0 ? 0 : i;
+}
+
+// Step to the live tab `delta` positions away; false at either end.
+function stepTab(env, s, frame, delta) {
+    var list = aliveTabs(env, frame);
+    var next = list[list.indexOf(s.activeTab) + delta];
+    if (next == null) return false;
+    setActiveTab(s, next);
+    return true;
+}
+
+// Kill the active tab and land on its right neighbour (else the left one).
+// The last tab is not closed: the screen would just respawn a shell.
+function closeActiveTab(env, s, frame) {
+    var list = aliveTabs(env, frame);
+    if (list.length < 2) return false;
+    var tab = s.activeTab;
+    var i = list.indexOf(tab);
+    frameTermKill(frame, env, tab);
+    var sessionTabs = env.cacheShared('sessionTabs');
+    if (sessionTabs) {
+        for (var k in sessionTabs) if (sessionTabs[k] === tab) delete sessionTabs[k];
+        env.cacheShared('sessionTabs', sessionTabs);
+    }
+    setActiveTab(s, i + 1 < list.length ? list[i + 1] : list[Math.max(0, i - 1)]);
+    s.tabCount = list.length - 1;
+    return true;
 }
 
 function setActiveTab(s, tab) {
@@ -1027,6 +1066,7 @@ function headerActions(env, s) {
     var acts = [];
     if (s.linkUrl && intents.canOpenUrl(env)) acts.push({ label: 'Open link', id: 'open_link' });
     if (s.tabCount < MAX_TABS) acts.push({ label: 'New tab', id: 'new_tab' });
+    if (s.tabCount > 1) acts.push({ label: 'Close tab', id: 'close_tab' });
     acts.push({ label: 'Keyboard', id: 'keyboard_btn' });
     if (!isKindleTerminal(env) && fileExists(env, BOOTSTRAP_SD)) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
     acts.push({ label: 'Info', id: 'info_btn' });
@@ -1533,13 +1573,19 @@ function handleTerminalKeyInput(env, s, tab, frame) {
             frameTermWrite(frame, env, '\x1b', tab);
         } else if (mod && keyCode) {
             if (keyCode >= KEYCODE.DIGIT_1 && keyCode <= KEYCODE.DIGIT_4) {
-                var newTab = keyCode - KEYCODE.DIGIT_1;
-                if (newTab < s.tabCount) {
-                    setActiveTab(s, newTab);
-                } else if (newTab === s.tabCount && s.tabCount < MAX_TABS) {
-                    frameTermStart(frame, env, getShell(s, env), newTab);
-                    setActiveTab(s, newTab);
-                    s.tabCount = newTab + 1;
+                var nth = keyCode - KEYCODE.DIGIT_1;
+                var live = aliveTabs(env, frame);
+                if (nth < live.length) {
+                    setActiveTab(s, live[nth]);
+                } else if (nth === live.length && live.length < MAX_TABS) {
+                    for (var fi = 0; fi < MAX_TABS; fi++) {
+                        if (live.indexOf(fi) < 0) {
+                            frameTermStart(frame, env, getShell(s, env), fi);
+                            setActiveTab(s, fi);
+                            s.tabCount = live.length + 1;
+                            break;
+                        }
+                    }
                 }
             } else if (keyCode === KEYCODE.V) {
                 var lower = resolveShortcutKey(key);
@@ -1666,21 +1712,23 @@ function handleTerminalInput(env, frame, ev) {
             if (!frameTermAlive(frame, env, i)) {
                 frameTermStart(frame, env, getShell(s, env), i);
                 setActiveTab(s, i);
-                if (i + 1 > s.tabCount) s.tabCount = i + 1;
+                s.tabCount = tabCount(env, frame);
                 break;
             }
         }
         changed = true;
     }
+    if (hit === 'close_tab') {
+        s.menuOpen = false;
+        if (_sb) sbDiscard(env);
+        closeActiveTab(env, s, frame);
+        changed = true;
+    }
 
     var sw = env.input.swipe;
     if (sw && sw.active) {
-        if (sw.dir === 'left' && tab < s.tabCount - 1) {
-            setActiveTab(s, tab + 1);
-            changed = true;
-        } else if (sw.dir === 'right' && tab > 0) {
-            setActiveTab(s, tab - 1);
-            changed = true;
+        if (sw.dir === 'left' || sw.dir === 'right') {
+            if (stepTab(env, s, frame, sw.dir === 'left' ? 1 : -1)) changed = true;
         } else if (sw.dir === 'down' || sw.dir === 'up') {
             // A fling: at least SB_FLING_LINES, more if the finger went further.
             var flingDy = sw.y != null && sw.startY != null ? Math.abs(sw.y - sw.startY) : 0;
@@ -1693,8 +1741,8 @@ function handleTerminalInput(env, frame, ev) {
     }
 
     if (showTerminalPager(env, s)) {
-        if (hit === '_page_next' && tab < s.tabCount - 1) { setActiveTab(s, tab + 1); changed = true; }
-        if (hit === '_page_prev' && tab > 0) { setActiveTab(s, tab - 1); changed = true; }
+        if (hit === '_page_next' && stepTab(env, s, frame, 1)) changed = true;
+        if (hit === '_page_prev' && stepTab(env, s, frame, -1)) changed = true;
     }
     tab = syncTabs(env, s, frame);
     var selection = env.cache && env.cache('_terminalSelection');
@@ -1850,7 +1898,8 @@ function termTree(env, t) {
     // Header: the same decision and pixels as render() (drawTerminalHeader).
     var profile = terminalProfile(env);
     var titleBase = profile === 'codex' ? 'Codex' : (profile === 'claude' ? 'Claude' : (profile === 'fx' ? 'Fx' : 'Terminal'));
-    var title = s.tabCount > 1 ? titleBase + ' ' + (tab + 1) + '/' + s.tabCount : titleBase;
+    var pos = tabPos(env, s, frame);
+    var title = s.tabCount > 1 ? titleBase + ' ' + (pos + 1) + '/' + s.tabCount : titleBase;
     var acts = headerActions(env, s);
     var mc = env._ctx;
     mc.save();
@@ -1950,9 +1999,9 @@ function termTree(env, t) {
         var py = usableH - GAP - pagerIndicatorH;
         nodes.push(ui.canvas({
             key: 'pager', x: PAD, y: py, w: W - PAD * 2, h: pagerIndicatorH, z: 100,
-            origin: 'widget', zones: true, deps: [tab, s.tabCount, W],
+            origin: 'widget', zones: true, deps: [pos, s.tabCount, W],
             transition: _UI_CUT,
-            draw: function (c) { drawPageIndicator(c, env, tab, s.tabCount, PAD, py, W - PAD * 2, pagerIndicatorH); }
+            draw: function (c) { drawPageIndicator(c, env, pos, s.tabCount, PAD, py, W - PAD * 2, pagerIndicatorH); }
         }).enter({ opacity: 1, scale: 1 }));
     }
 
@@ -2045,13 +2094,13 @@ module.exports = {
         for (var i = 0; i < MAX_TABS; i++) {
             if (frameTermAlive(frame, env, i)) {
                 anyAlive = true;
-                aliveCount = i + 1;
+                aliveCount++;
             }
         }
         if (anyAlive) {
             // Hot reload — preserve state
             env.state.started = true;
-            if (env.state.activeTab >= aliveCount) env.state.activeTab = 0;
+            // syncTabs moves a dead activeTab onto the first live slot.
             env.state.tabCount = aliveCount;
         } else {
             env.state.started = false;
@@ -2108,7 +2157,8 @@ module.exports = {
         // that opens an overflow dropdown (drawn last, below).
         var profile = terminalProfile(env);
         var titleBase = profile === 'codex' ? 'Codex' : (profile === 'claude' ? 'Claude' : (profile === 'fx' ? 'Fx' : 'Terminal'));
-        var title = s.tabCount > 1 ? titleBase + ' ' + (tab + 1) + '/' + s.tabCount : titleBase;
+        var pos = tabPos(env, s, frame);
+        var title = s.tabCount > 1 ? titleBase + ' ' + (pos + 1) + '/' + s.tabCount : titleBase;
         var acts = headerActions(env, s);
         var overflow = !headerActionsFit(ctx, env, title, acts);
         if (!overflow) s.menuOpen = false;
@@ -2155,7 +2205,7 @@ module.exports = {
         // Tab pager: short screens keep the rows for terminal output; swipe and
         // RS+1..4 still switch tabs.
         if (showPager) {
-            drawPageIndicator(ctx, env, tab, s.tabCount, PAD, usableH - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH);
+            drawPageIndicator(ctx, env, pos, s.tabCount, PAD, usableH - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH);
         }
 
         // Overflow menu overlay — drawn last so it sits above terminal + pager.
