@@ -290,13 +290,18 @@ JSValue js_env_render_icon(JSContext *ctx, JSValueConst this_val, int argc, JSVa
                 int old_draw_offset_x = r->draw_offset_x;
                 int old_draw_offset_y = r->draw_offset_y;
 
-                /* r->clip_* is absolute (ctx.clip adds the draw offset);
-                 * so must the icon rect, or an embedded child's icon is
-                 * clipped to its local position. */
-                int clip_x = old_draw_offset_x + x;
-                int clip_y = old_draw_offset_y + y;
-                int clip_w = w;
-                int clip_h = h;
+                /* The icon rect goes through the caller's transform and draw
+                 * offset like any ctx rect (ctx_tf_rect): r->clip_* is
+                 * absolute, and the icon itself draws under a reset transform
+                 * (ctx_scope_enter), so it gets the mapped origin and size.
+                 * Without this an embedded child's icon was clipped to its
+                 * local position, and translate/scale moved nothing. */
+                int ax, ay, aw, ah;
+                ctx_tf_rect(r, x, y, w, h, &ax, &ay, &aw, &ah);
+                int clip_x = ax;
+                int clip_y = ay;
+                int clip_w = aw;
+                int clip_h = ah;
                 if (old_clip_enabled) {
                     int x0 = clip_x > old_clip_x ? clip_x : old_clip_x;
                     int y0 = clip_y > old_clip_y ? clip_y : old_clip_y;
@@ -313,14 +318,14 @@ JSValue js_env_render_icon(JSContext *ctx, JSValueConst this_val, int argc, JSVa
                 r->clip_y = clip_y;
                 r->clip_w = clip_w;
                 r->clip_h = clip_h;
-                r->draw_offset_x = old_draw_offset_x + x;
-                r->draw_offset_y = old_draw_offset_y + y;
+                r->draw_offset_x = ax;
+                r->draw_offset_y = ay;
 
                 CtxScope ctx_scope;
                 ctx_scope_enter(r, &ctx_scope);
                 JSValue icon_env = JS_NewObject(ctx);
-                JS_SetPropertyStr(ctx, icon_env, "w", JS_NewInt32(ctx, w));
-                JS_SetPropertyStr(ctx, icon_env, "h", JS_NewInt32(ctx, h));
+                JS_SetPropertyStr(ctx, icon_env, "w", JS_NewInt32(ctx, aw));
+                JS_SetPropertyStr(ctx, icon_env, "h", JS_NewInt32(ctx, ah));
                 JSValue args[2] = { ctx_obj, icon_env };
                 JSValue ret = JS_Call(ctx, icon, JS_UNDEFINED, 2, args);
                 if (JS_IsException(ret)) {
