@@ -676,6 +676,8 @@ module.exports = {
         return true;
       }
       _pushRecent(s, launchApp.spec);
+      // Launched from the page -1 search: clear the panel's query with it.
+      if ((s.page || 0) === -1) { s.agentPanelAction = 'clear_query'; s.agentQuery = ''; }
       env.navigate(launchApp.spec);
       return true;
     }
@@ -936,6 +938,16 @@ module.exports = {
     var gridBodyH = contentH - (FONT.label + GAP * 3);  // minus the section label
     var rowsPerGridPage = Math.max(1, Math.floor(gridBodyH / gridRowH));
     var pages = _gridPages(visibleApps, cols * rowsPerGridPage);
+    // Page -1's search bar matches apps too: hand it the visible tiles, keyed
+    // by their s.apps index so a tap lands on the launcher's own app:<i> path.
+    if (s.page === -1 && env.cacheShared) {
+      var searchApps = [];
+      for (var ai = 0; ai < visibleApps.length; ai++) {
+        var sai = s.apps.indexOf(visibleApps[ai]);
+        if (sai >= 0) searchApps.push({ i: sai, label: visibleApps[ai].label, spec: visibleApps[ai].spec });
+      }
+      env.cacheShared('homeSearchApps', searchApps);
+    }
     var minPage = -1;
     var maxPage = pages.length;  // page 0 = dashboard, pages 1..N = grids
     // onInput cannot measure the grid, so publish the bound it needs to clamp.

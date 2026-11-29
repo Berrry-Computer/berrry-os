@@ -154,7 +154,8 @@ module.exports = {
       if (!env.hasFocus) return false;
       events = (events || []).filter(function(ev) {
         var h = ev.hit;
-        return !(h === 'new_agent' || (typeof h === 'string' && h.indexOf('sess:') === 0));
+        return !(h === 'new_agent' || (typeof h === 'string' &&
+          (h.indexOf('sess:') === 0 || h.indexOf('app:') === 0)));
       });
       if (!events.length) return false;
     }
@@ -172,11 +173,24 @@ module.exports = {
 
       var input = env.input || {};
 
+      // The launcher opened an app match from our search.
+      if (input.hit === 'clear_query') { s.query = ''; s.scroll = 0; s.focus = null; return true; }
+
       // + New button.
       if (input.hit === 'new_agent') {
         var p = s.query; s.query = ''; s.scroll = 0;
         self._launchSession(env, s.fxSessionId || '', p, AGENTS.defaultProvider(env));
         return true;
+      }
+
+      // App match row (full app; embedded, the launcher opens it).
+      if (typeof input.hit === 'string' && input.hit.indexOf('app:') === 0) {
+        var apps = env.cacheShared('homeSearchApps') || [];
+        var ai = parseInt(input.hit.slice(4), 10);
+        for (var aj = 0; aj < apps.length; aj++) {
+          if (apps[aj].i === ai) { s.query = ''; env.navigate(apps[aj].spec); return true; }
+        }
+        return false;
       }
 
       // Existing session row -> resume that provider's session.
@@ -193,7 +207,7 @@ module.exports = {
       var before = s.query;
       var res = fieldInput(env, s, 'query', {
         id: 'search', focused: _autoFocus(env), multiline: true, submitOnEnter: true,
-        placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search'
+        placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Search apps, or prompt + Enter'
       });
       if (res.submitted) {
         var p2 = s.query; s.query = ''; s.scroll = 0;
@@ -440,25 +454,24 @@ function agentTree(self, env) {
   var mc = env._ctx;
   mc.save();
 
-  // Header: the "Agent" title (embedded: the launcher owns no Back, so a
-  // plain bold title) and one line saying what the page is for.
-  var ly, titleY = 0;
+  // Header + hint (full app only). Embedded on home page -1 it is a plain
+  // search bar: no title, the field sits at the top.
+  var ly;
   if (compact) {
     ly = layoutY(GAP * 2);
-    titleY = ly.y;
-    mc.setFont(FONT.title, 'bold');
-    ly.gap(textHeight(mc) + GAP);
   } else {
     ly = layoutY(uiHeaderHeight(env));
     ly.gap();
   }
-  var hintTop = compact ? 0 : uiHeaderHeight(env);
+  var hintTop = uiHeaderHeight(env);
   mc.setFont(FONT.small);
-  var hintLines = wrapText(mc, HINT, W - PAD * 2).slice(0, 2);
+  var hintLines = compact ? [] : wrapText(mc, HINT, W - PAD * 2).slice(0, 2);
   var hintLH = textHeight(mc) + 4;
   var hintY = ly.y;
-  ly.gap(hintLH * hintLines.length);
-  ly.gap(GAP);
+  if (!compact) {
+    ly.gap(hintLH * hintLines.length);
+    ly.gap(GAP);
+  }
 
   // Prompt field + new-session button share one row. Typing filters the
   // list; Enter (or tapping + New) kicks off a session, using the query as
@@ -473,7 +486,7 @@ function agentTree(self, env) {
   mc.setFont(FONT.body);
   var fieldX = row[0].x, fieldW = row[0].w;
   var autoFocus = _autoFocus(env);
-  var placeholder = s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search';
+  var placeholder = s.fxSessionId ? 'Continuation prompt + Enter' : 'Search apps, or prompt + Enter';
   var fieldOpts = { focused: autoFocus, multiline: true, maxLines: maxLines, placeholder: placeholder };
   // One line of field == the New key's height, so the pair reads as one
   // bar; extra wrapped lines grow the field downward only.
@@ -490,10 +503,12 @@ function agentTree(self, env) {
   var err = sessions.length === 0 ? (claudeErr || codexErr) : null;
   var probe = env.scratch('codexProbe');
   var q = (fs.query || '').toLowerCase();
-  var filtered = sessions.filter(function(it) {
+  var sessFiltered = sessions.filter(function(it) {
     if (!q) return true;
     return it.hay.indexOf(q) >= 0;
   });
+  // Apps matching the query lead the list (label prefix first, then substring).
+  var filtered = _matchApps(env, q).concat(sessFiltered);
 
   // Session rows should meet the physical touch target on high-density LCDs,
   // but keep the established compact sizes on the 600x800 baseline.
@@ -526,16 +541,12 @@ function agentTree(self, env) {
 
   var kids = [];
   if (!compact) kids.push(ui.header(env, 'Agent'));
-  kids.push(ui.canvas({
+  if (!compact) kids.push(ui.canvas({
     key: 'hint', x: 0, y: hintTop, w: W, h: Math.max(1, fieldY - hintTop), origin: 'widget', zones: true,
-    deps: [W, compact, hintTop, titleY, hintY, fieldY, hintLines], transition: _UI_CUT,
+    deps: [W, hintTop, hintY, fieldY, hintLines], transition: _UI_CUT,
     draw: function(ctx) {
       ctx.setColor('#FFFFFF'); ctx.fillRect(0, hintTop, W, fieldY - hintTop);   // opaque card
       ctx.setColor('#000000');
-      if (compact) {
-        ctx.setFont(FONT.title, 'bold');
-        ctx.fillText('Agent', PAD, titleY);
-      }
       ctx.setFont(FONT.small);
       for (var hi = 0; hi < hintLines.length; hi++) ctx.fillText(hintLines[hi], PAD, hintY + hi * hintLH);
     }
@@ -570,7 +581,7 @@ function agentTree(self, env) {
   }).enter({ opacity: 1, scale: 1 }));
 
   var rowSig = visible.map(function(it) {
-    var rowKey = it.provider + ':' + it.id;
+    var rowKey = it.app ? 'app:' + it.app : it.provider + ':' + it.id;
     return [rowKey, it.title, _formatAge(it.mtime, now.getTime()), !!(live && live[rowKey])];
   });
   kids.push(ui.canvas({
@@ -589,6 +600,28 @@ function agentTree(self, env) {
     }
   }).enter({ opacity: 1, scale: 1 }));
   return ui.zstack({ key: 'agent' }, kids);
+}
+
+// Search matches among the home launcher's visible tiles (published as
+// cacheShared('homeSearchApps')). Rows carry app = the launcher's s.apps index.
+var APP_MATCH_MAX = 4;
+function _matchApps(env, q) {
+  if (!q) return [];
+  var apps = env.cacheShared && env.cacheShared('homeSearchApps');
+  if (!Array.isArray(apps)) return [];
+  var pre = [], sub = [];
+  for (var i = 0; i < apps.length; i++) {
+    var a = apps[i], lab = String(a.label || '').toLowerCase();
+    var at = lab.indexOf(q);
+    if (at < 0) continue;
+    var row = { app: String(a.i), title: a.label, spec: a.spec, mtime: 0 };
+    (at === 0 ? pre : sub).push(row);
+  }
+  return pre.concat(sub).slice(0, APP_MATCH_MAX);
+}
+
+function _rowKind(it) {
+  return it.app ? 'App' : (PROVIDER_LABEL[it.provider] || 'Claude');
 }
 
 function drawSessionList(ctx, env, o) {
@@ -631,7 +664,7 @@ function drawSessionList(ctx, env, o) {
 
   // RECENT: a round-4 section label (bold caps, the only capitals).
   ctx.setFont(FONT.small);
-  sectionLabel(ctx, env, 'Recent', o.listTop);
+  sectionLabel(ctx, env, o.query ? 'Results' : 'Recent', o.listTop);
 
   var maxRows = o.maxRows, scroll = o.scroll, sessionRowH = o.sessionRowH;
   var rowsTop = o.rowsTop, availH = o.availH, now = o.now, live = o.live;
@@ -642,7 +675,7 @@ function drawSessionList(ctx, env, o) {
   var modelColW = 0, dateColW = 0;
   for (var ci = 0; ci < maxRows && ci + scroll < filtered.length; ci++) {
     var cit = filtered[ci + scroll];
-    modelColW = Math.max(modelColW, ctx.measureText(PROVIDER_LABEL[cit.provider] || 'Claude').width);
+    modelColW = Math.max(modelColW, ctx.measureText(_rowKind(cit)).width);
     var cds = _formatAge(cit.mtime, now.getTime());
     if (cds) dateColW = Math.max(dateColW, ctx.measureText(cds).width);
   }
@@ -654,7 +687,7 @@ function drawSessionList(ctx, env, o) {
   for (var vi = 0; vi < maxRows && vi + scroll < filtered.length; vi++) {
     var it = filtered[vi + scroll];
     var iy = rowsTop + vi * sessionRowH;
-    var rowKey = it.provider + ':' + it.id;
+    var rowKey = it.app ? null : it.provider + ':' + it.id;
     // pressing() reads the held-finger state (touch.down + local downX/downY),
     // which survives the input reset before render; env.input.pressed is a
     // per-event pulse that onInput already consumed, so it would never light.
@@ -671,7 +704,7 @@ function drawSessionList(ctx, env, o) {
     var tm = ctx.measureText('Mg');
     var titleY = iy + Math.floor((sessionRowH - tm.height) / 2);
 
-    var model = PROVIDER_LABEL[it.provider] || 'Claude';
+    var model = _rowKind(it);
 
     if (isLive) {
       ctx.fillCircle(PAD / 2, iy + Math.floor(sessionRowH / 2), 3);
@@ -689,7 +722,7 @@ function drawSessionList(ctx, env, o) {
     if (dateStr) rightText(ctx, dateStr, metaY, W);
 
     if (isPressed) ctx.setColor('#000000');
-    env.hitZone(0, iy, W, sessionRowH, 'sess:' + rowKey);
+    env.hitZone(0, iy, W, sessionRowH, it.app ? 'app:' + it.app : 'sess:' + rowKey);
   }
   ctx.unclip();
 }
