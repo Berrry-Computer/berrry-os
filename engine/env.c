@@ -514,7 +514,8 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JSValue fake_jni = JS_GetPropertyStr(ctx, env, "jni");
     if (JS_IsObject(fake_jni)) {
         static const char *const keys[] = {
-            "androidJni", "contentProvider", "contactsProvider", "calendarProvider", NULL
+            "androidJni", "contentProvider", "contactsProvider", "calendarProvider",
+            "sms", "telephony", NULL
         };
         JSValue c = JS_GetPropertyStr(ctx, env, "capabilities");
         if (JS_IsObject(c)) {
