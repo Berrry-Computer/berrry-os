@@ -274,10 +274,23 @@ function bearing(a, b) {
   return Math.atan2((b.lon - a.lon) * Math.cos((a.lat + b.lat) / 2 * k), b.lat - a.lat);
 }
 
+// US units by default (the phone is used in the US; venue detail already
+// says mi): ft under 0.1 mi, then mi with one decimal, whole past 10.
+// setUnits('metric') switches to m / km.
+var _units = 'imperial';
+function setUnits(u) { _units = u === 'metric' ? 'metric' : 'imperial'; }
+
 function fmtDist(m) {
-  if (m >= 1000) return (m / 1000).toFixed(m >= 10000 ? 0 : 1) + ' km';
-  if (m >= 100) return Math.round(m / 10) * 10 + ' m';
-  return Math.max(0, Math.round(m / 5) * 5) + ' m';
+  if (_units === 'metric') {
+    if (m >= 1000) return (m / 1000).toFixed(m >= 10000 ? 0 : 1) + ' km';
+    if (m >= 100) return Math.round(m / 10) * 10 + ' m';
+    return Math.max(0, Math.round(m / 5) * 5) + ' m';
+  }
+  var mi = m / 1609.344, ft = m * 3.28084;
+  if (mi >= 10) return Math.round(mi) + ' mi';
+  if (mi >= 0.1) return mi.toFixed(1) + ' mi';
+  if (ft >= 100) return Math.round(ft / 50) * 50 + ' ft';
+  return Math.max(0, Math.round(ft / 10) * 10) + ' ft';
 }
 
 function fmtTime(s) {
@@ -289,5 +302,5 @@ function fmtTime(s) {
 module.exports = {
   MODES: ['walk', 'bike', 'car'], route: route, summary: summary, parse: parse, merge: merge,
   decodeLine: decodeLine, snap: snap, nextStep: nextStep, metres: metres, pointAt: pointAt, bearing: bearing,
-  fmtDist: fmtDist, fmtTime: fmtTime, key: key
+  fmtDist: fmtDist, fmtTime: fmtTime, setUnits: setUnits, key: key
 };

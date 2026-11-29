@@ -72,7 +72,11 @@ ok(sp.off < 0.5 && Math.abs(sp.along - (walk.steps[1].along + 50)) < 0.5, 'point
 var b = R.bearing(R.pointAt(walk, walk.steps[1].along + 20), R.pointAt(walk, walk.steps[1].along + 120));
 ok(Math.abs(Math.abs(b) - Math.PI) < 0.35, 'Powell St heads south (' + (b * 180 / Math.PI).toFixed(0) + ' deg)');
 
-ok(R.fmtDist(183) === '180 m' && R.fmtDist(1698) === '1.7 km' && R.fmtDist(42) === '40 m', 'fmtDist');
+ok(R.fmtDist(183) === '0.1 mi' && R.fmtDist(1698) === '1.1 mi' && R.fmtDist(42) === '150 ft' &&
+   R.fmtDist(120) === '400 ft' && R.fmtDist(20000) === '12 mi', 'fmtDist (US): ' + [R.fmtDist(183), R.fmtDist(1698), R.fmtDist(42), R.fmtDist(120), R.fmtDist(20000)]);
+R.setUnits('metric');
+ok(R.fmtDist(183) === '180 m' && R.fmtDist(1698) === '1.7 km' && R.fmtDist(42) === '40 m', 'fmtDist (metric)');
+R.setUnits('imperial');
 ok(R.fmtTime(2940) === '49 min' && R.fmtTime(3900) === '1 h 05', 'fmtTime');
 
 // route(): one request for two callers, written to disk, then served from memory.

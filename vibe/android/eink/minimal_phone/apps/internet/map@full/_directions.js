@@ -151,8 +151,19 @@ function frame(env) {
   var sn = R.snap(_route, g.lat, g.lon, _snap ? _snap.seg : null);
   sn.fixLat = g.lat; sn.fixLon = g.lon;
   _snap = sn;
+  // Per new fix (a frame can come without one): speed along the route,
+  // and the off-route count.
+  var newFix = g.t !== _lastFixT;
+  if (newFix) {
+    var dt = (g.t - _lastFixT) / 1000;
+    if (_prevAlong != null && dt > 0.3 && dt < 30) {
+      var v = (sn.along - _prevAlong) / dt;
+      if (v >= 0 && v < 80) _speed = _speed == null ? v : _speed * 0.6 + v * 0.4;
+    }
+    _prevAlong = sn.along; _lastFixT = g.t;
+  }
   // Off route twice in a row: route again from here.
-  if (sn.off > Math.max(OFF_ROUTE_M, g.acc || 0)) _offN++; else _offN = 0;
+  if (newFix) { if (sn.off > Math.max(OFF_ROUTE_M, g.acc || 0)) _offN++; else _offN = 0; }
   if (_offN >= 2 && Date.now() - _lastReroute > REROUTE_GAP_MS && !_loading) {
     _lastReroute = Date.now(); _offN = 0;
     d.from = me(g);
@@ -160,17 +171,33 @@ function frame(env) {
   }
   d.step = R.nextStep(_route, sn.along);
   updateRotation(env);
-  if (d.follow) followYou(env, sn);
+  var want = navZoom(d);
+  if (d.follow && s.zoom !== want) { s.zoom = want; followYou(env, sn, true); }
+  else if (d.follow) followYou(env, sn);
+}
+
+// Zoom by mode, and further out on a freeway: walk 17, bike 16, car 15,
+// car over 45 mph 14 (back under 34 mph). Only ever one of these steps, so a
+// speed wobble does not repaint the map.
+var MODE_ZOOM = { walk: 17, bike: 16, car: 15 }, FAST_MS = 20, SLOW_MS = 15;
+var _speed = null, _fast = false, _lastFixT = 0, _prevAlong = null;
+function navZoom(d) {
+  var base = MODE_ZOOM[d.mode] || 17;
+  if (d.mode === 'car' && _speed != null) {
+    _fast = _fast ? _speed > SLOW_MS : _speed > FAST_MS;
+    if (_fast) return 14;
+  }
+  return base;
 }
 
 // Keep you in the free band between the banner and the bottom row; move the
 // map only when you drift ~40 px, so most fixes repaint nothing.
-function followYou(env, sn) {
+function followYou(env, sn, force) {
   var s = env.state, L = A.layout();
   if (!L) return;
   // Heading-up: you sit low, the road ahead fills the screen above you.
   var c = centreFor(env, sn.lat, sn.lon, rotation(env) ? 0.72 : 0.5);
-  if (Math.abs(s.cx - c[0]) > 40 || Math.abs(s.cy - c[1]) > 40) {
+  if (force || Math.abs(s.cx - c[0]) > 40 || Math.abs(s.cy - c[1]) > 40) {
     s.cx = c[0]; s.cy = c[1];
     A.sync(s);
   }
@@ -215,7 +242,7 @@ function frameStep(env) {
   var d = dir(env), s = env.state;
   if (!_route || !d) return;
   var st = _route.steps[Math.max(0, Math.min(d.step, _route.steps.length - 1))];
-  s.zoom = Math.max(s.zoom, 17);
+  s.zoom = MODE_ZOOM[d.mode] || 17;
   updateRotation(env);
   var c = centreFor(env, st.lat, st.lon, 0.5);
   s.cx = c[0]; s.cy = c[1];
@@ -624,7 +651,8 @@ function input(env, ev) {
   if (hit === 'dir_start' && _route) {
     d.phase = 'nav'; d.sheet = false; d.step = 1; d.follow = true; d.manual = false; _offN = 0;
     _lastPoll = 0;
-    s.zoom = Math.max(s.zoom, 17);
+    _speed = null; _fast = false; _prevAlong = null; _lastFixT = 0;
+    s.zoom = navZoom(d);
     env.timer(POLL_MS);
     A.requestLocation(env);
     if (!gpsGood()) frameStep(env);
@@ -678,7 +706,7 @@ function uiDeps(env) {
   var d = dir(env);
   if (!d) return 0;
   return [_rev, _routeKey, _err, rotation(env), d.phase, d.mode, d.sheet, d.page, d.step, d.manual, d.follow,
-          isLive(d), toTurn(d), d.from ? fromLabel(d) : '', d.phase === 'nav' && !isLive(d) && A.gps().valid ? Math.round((A.gps().acc || 0) / 10) : -1, _snap ? Math.round(remaining().time / 60) : 0, !!d.from,
+          isLive(d), _snap ? R.fmtDist(toTurn(d)) : '', d.from ? fromLabel(d) : '', d.phase === 'nav' && !isLive(d) && A.gps().valid ? Math.round((A.gps().acc || 0) / 10) : -1, _snap ? Math.round(remaining().time / 60) : 0, !!d.from,
           Math.floor(Date.now() / 60000)];
 }
 
