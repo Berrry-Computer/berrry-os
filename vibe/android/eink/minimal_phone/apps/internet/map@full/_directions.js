@@ -78,7 +78,9 @@ function ensureTimes(env, d) {
     _timesAsked[k] = true;
     (function (m, k) {
       R.summary(env, d.from, d.to, m, function (err, t) {
-        if (!err) { _times[k] = t; bump(); env.timeout(1); }
+        // A refusal (Valhalla caps walk/bike distance) shows as a dash.
+        _times[k] = err ? { none: true } : t;
+        bump(); env.timeout(1);
       });
     })(m, k);
   }
@@ -357,7 +359,7 @@ function drawOverview(ctx, env, d, L) {
     ctx.setColor(on ? '#FFFFFF' : '#000000');
     ctx.setFont(FONT.small);
     var lm = ctx.measureText(MODE_LABEL[m]);
-    var tt = t ? R.fmtTime(t.time) : '...';
+    var tt = !t ? '...' : t.none ? '—' : R.fmtTime(t.time);
     ctx.setFont(FONT.body, 'bold');
     var tm = ctx.measureText(tt);
     var ty = y + (ch - lm.height - tm.height - 2) / 2;

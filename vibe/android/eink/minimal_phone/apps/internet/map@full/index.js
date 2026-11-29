@@ -8,7 +8,7 @@ var maprender = require('./_maprender.js');
 var directions = require('./_directions.js');
 
 var TILE_SIZE = 256;   // world px per tile at s.zoom; vector tiles draw at 2x this
-var MIN_ZOOM = 12;
+var MIN_ZOOM = 6;        // a city-to-city route fits (~600 km across)
 var MAX_ZOOM = 19;       // tiles stop at z14 and overzoom from there; z19 is ~70m across
 var FIT_MAX_ZOOM = 18;   // fitting pins never opens closer than this
 var PAN_PX = 80;
