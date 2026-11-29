@@ -213,13 +213,13 @@
     {
       "type": "slide",
       "title": "Library plan",
-      "heading": "Vendor small, write the core",
+      "heading": "Built: one small dep",
       "bullets": [
-        "Vendor: fflate (zip), SSF (number formats), cfb (OLE2). ~90 KB, all permissive.",
-        "Write: formula parser + dependency graph (~500 lines), the v1 functions, the XML tokenizer with byte offsets.",
-        "SheetJS only for reading .xls and Save as .xlsx; its free build drops styles, so never for in-place saves.",
-        "fflate removes the need for env.zlib in v1; add it only if big .xlsx files load slowly.",
-        "Before vendoring: a QuickJS probe through vibe-testbed; each library goes in NOTICE.md."
+        "Vendored: fflate only (32 KB, MIT) for ZIP.",
+        "Written: formula engine + ~45 functions, number formats, XML tokenizer, CFB + BIFF8 .xls reader, .xlsx splice-save.",
+        "No SheetJS, SSF, cfb or LibreOffice: an .xls is read here and saved as .xlsx.",
+        "Checked: .xls from xlwt, .xlsx from openpyxl, edits re-read by openpyxl; untouched parts byte-identical.",
+        "Runs in QuickJS (vibe-testbed): open, tap, type, save."
       ]
     },
     {
@@ -227,11 +227,11 @@
       "title": "Build order",
       "heading": "Build order",
       "bullets": [
-        "1. docs/office.md + data/providers/office (state, open, shot).",
-        "2. env.zlib + ZIP + XML tokenizer; .docx read, then splice-save.",
-        "3. app.doc on .md and .docx (revisions as change marks).",
-        "4. app.sheet on .csv and .xlsx; then app.deck on pages.json and .pptx.",
-        "5. CFB + .xls/.doc/.ppt readers, Save as modern; then ODF."
+        "1. Sheets: DONE. app.sheet, lib/_sheet.js, vibe-data office.",
+        "2. app.doc: Markdown editor, reload on change, change marks, Undo / Seen.",
+        "3. .docx: splice-save, agent edits as tracked changes.",
+        "4. app.deck on pages.json; Present via app.pager; then .pptx.",
+        "5. Old .doc/.ppt readers on lib/_cfb.js; ODF."
       ]
     },
     {

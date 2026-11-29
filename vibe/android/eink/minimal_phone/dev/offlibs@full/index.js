@@ -4,11 +4,11 @@ var M = require('../offhome@full/_mock.js');
 
 var LIBS = [
   ['fflate', 32, 'MIT', 'USE', 'zip + deflate'],
-  ['SSF', 24, 'Apache', 'USE', 'Excel number formats'],
-  ['cfb', 32, 'Apache', 'USE', 'old .doc/.xls/.ppt box'],
+  ['SSF', 24, 'Apache', 'OWN', '_numfmt.js instead'],
+  ['cfb', 32, 'Apache', 'OWN', '_cfb.js instead'],
   ['papaparse', 19, 'MIT', 'MAYBE', 'CSV edge cases'],
   ['formulajs', 141, 'MIT', 'REFERENCE', 'v2 functions'],
-  ['SheetJS', 1317, 'Apache', 'IMPORT', '.xls read, Save as'],
+  ['SheetJS', 1317, 'Apache', 'NO', 'own .xls reader'],
   ['saxes', 28, 'ISC', 'NO', 'no raw byte ranges'],
   ['mammoth', 322, 'BSD', 'NO', 'own .docx model'],
   ['fast-formula', 327, 'MIT', 'NO', 'too big'],
@@ -39,6 +39,6 @@ module.exports = {
       ctx.fillRect(x, ry + rh - 1, w, 1);
     }
     y += LIBS.length * rh + 8;
-    M.para(ctx, 'Bar: size, log scale. Not yet run under QuickJS.', x, y, w, FONT.small);
+    M.para(ctx, 'Bar: size, log scale. fflate runs in QuickJS (app.sheet).', x, y, w, FONT.small);
   }
 };
