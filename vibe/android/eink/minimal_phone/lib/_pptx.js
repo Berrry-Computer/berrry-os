@@ -181,12 +181,47 @@ function patchSlide(xml, old, p, dropped, label) {
     var k = f[0];
     if (JSON.stringify(old ? old[k] || null : null) === JSON.stringify(p[k] || null)) return;
     var src = old && old._src && old._src[k];
+    if (src === 'table' && k === 'bullets') {
+      var tx = setTable(xml, p.bullets || []);
+      if (tx == null) dropped.push(label + ': table (rows need the same number of cells, separated by |)');
+      else xml = tx;
+      return;
+    }
     if (src === 'table' || src === 'mixed') { dropped.push(label + ': ' + k + ' (comes from a table or several boxes)'); return; }
     var t = target(k);
     if (!t) { if (p[k] && (!Array.isArray(p[k]) || p[k].length)) dropped.push(label + ': ' + k + ' (no ' + (k === 'heading' ? 'title' : k === 'bullets' ? 'body' : 'text') + ' box on this slide)'); return; }
     xml = setParas(xml, t.body, f[1]());
   });
   return xml;
+}
+
+// One table cell's text (its txBody paragraphs replaced, formatting kept).
+function setCell(tc, text) {
+  var body = null;
+  X.tags(tc, function (t) { if (t.local === 'txBody' && !t.close && !t.self) { body = X.element(tc, t); return false; } });
+  if (!body) return tc;
+  return setParas(tc, body, [{ text: text, lvl: 0 }]);
+}
+
+// The slide's first table from rows 'a | b | c': cells by position, rows
+// added (copies of the last) or removed at the end. null if a row's cell
+// count does not match.
+function setTable(xml, rows) {
+  var m = /<a:tbl>[\s\S]*?<\/a:tbl>/.exec(xml);
+  if (!m) return null;
+  var tbl = m[0], trs = tbl.match(/<a:tr\b[\s\S]*?<\/a:tr>/g) || [];
+  if (!trs.length) return null;
+  var want = rows.map(function (r) { return String(r).split('|').map(function (c) { return c.trim(); }); });
+  var ncell = (trs[0].match(/<a:tc\b/g) || []).length;
+  if (want.some(function (r) { return r.length > ncell; })) return null;
+  var out = [];
+  for (var i = 0; i < want.length; i++) {
+    var tr = trs[Math.min(i, trs.length - 1)], ci = 0;
+    tr = tr.replace(/<a:tc\b[\s\S]*?<\/a:tc>/g, function (tc) { return setCell(tc, want[i][ci++] || ''); });
+    out.push(tr);
+  }
+  var nt = tbl.replace(/<a:tr\b[\s\S]*<\/a:tr>/, out.join(''));
+  return xml.slice(0, m.index) + nt + xml.slice(m.index + tbl.length);
 }
 
 function relsPath(part) { var i = part.lastIndexOf('/'); return part.slice(0, i + 1) + '_rels/' + part.slice(i + 1) + '.rels'; }

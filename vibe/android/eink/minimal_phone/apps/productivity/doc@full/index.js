@@ -403,7 +403,6 @@ function onDocInput(env, d, s) {
     var i = +hit.slice(4), bl = MD.blocks(d.text)[i];
     if (!bl) return false;
     if (d.docx && d.docx.blocks[i] && d.docx.blocks[i].rev) { d.note = 'This paragraph has tracked changes: Accept or Reject them first.'; return claimed(); }
-    if (d.docx && d.docx.blocks[i] && d.docx.blocks[i].type === 'table') { d.note = 'Tables in .docx are not editable here yet.'; return claimed(); }
     s.edit = { i: i }; s.draft = bl.src.replace(/^\u200B/, ''); s.focus = 'blk';
     return claimed();
   }

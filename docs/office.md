@@ -58,8 +58,10 @@ way.
   pictures. Each lists what it did not carry, on screen and in `convert`.
 - **`.docx` in place.** A block edit rewrites only that `<w:p>` (its
   `pPr` style/numbering kept, runs rebuilt with the first run's formatting);
-  every other part of the package keeps its bytes. Tables are not editable
-  yet. Agent edits through `office edit` are real Word tracked changes
+  every other part of the package keeps its bytes. A table block edits as a
+  Markdown table: changed cells are rewritten (cell and paragraph format
+  kept), rows are added (copies of the last) or removed at the end; columns
+  cannot be added. Agent edits through `office edit` are real Word tracked changes
   (`w:del`/`w:ins`, author = `--by`): Docs shows them as gray blocks with
   deletions struck, and Accept / Reject (or `office review`) applies them to
   the file. Your own edits in the app are plain edits.
@@ -68,8 +70,9 @@ way.
   keeping the first paragraph's formatting. Reorder and delete edit the
   presentation's slide list (a deleted slide's part and notes go too); a new
   slide clones the one before it. Edits with nowhere to go (a heading on a
-  slide with no title box, text that came from a table) are listed, not lost
-  silently.
+  slide with no title box, text that came from several boxes) are listed, not
+  lost silently. A table on a slide reads as `a | b | c` bullet rows and
+  writes back the same way (cells by position, rows added/removed at the end).
 - **Docs are edited by block.** A tap opens one block's Markdown source (a
   paragraph, list item, heading, table); Save replaces exactly those lines,
   so the rest of the file, an agent's formatting included, is untouched.

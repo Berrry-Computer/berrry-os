@@ -6,7 +6,9 @@
 //   read(u8, {revisions}) -> { md, kept, blocks: [{type, start, end, rev}], revisions: {count, authors} }
 //     one Markdown block per body paragraph/table, in order. revisions: true
 //     shows tracked deletions as ~~struck~~ (else read as accepted).
-//   edit(u8, i, md, {track, author}) -> u8     replace block i ('' deletes it)
+//   edit(u8, i, md, {track, author}) -> u8     replace block i ('' deletes it); a table
+//                                               block takes a Markdown table (cells by
+//                                               position; rows added/removed at the end)
 //   insert(u8, after, md, {track, author}) -> u8   new paragraph after block `after` (-1: at the end)
 //   accept(u8) / reject(u8) -> u8               every tracked change in the body
 // Only word/document.xml changes, and in it only the paragraph touched:
@@ -137,21 +139,21 @@ function paragraph(xml, el, counts, opts) {
   return p;
 }
 
-function cellText(xml, el, counts) {
+function cellText(xml, el, counts, opts) {
   var parts = [];
   children(xml, el, function (t, e) {
-    if (t.local === 'p') { var p = paragraph(xml, e, counts); if (p.text) parts.push(p.text); }
+    if (t.local === 'p') { var p = paragraph(xml, e, counts, opts); if (p.text) parts.push(p.text); }
     else if (t.local === 'tbl') parts.push('(table)');
   });
   return parts.join(' ').replace(/\|/g, '\\|');
 }
 
-function table(xml, el, counts) {
+function table(xml, el, counts, opts) {
   var rows = [];
   children(xml, el, function (t, e) {
     if (t.local !== 'tr') return;
     var cells = [];
-    children(xml, e, function (u, ce) { if (u.local === 'tc') cells.push(cellText(xml, ce, counts)); });
+    children(xml, e, function (u, ce) { if (u.local === 'tc') cells.push(cellText(xml, ce, counts, opts)); });
     rows.push(cells);
   });
   if (!rows.length) return '';
@@ -181,7 +183,7 @@ function read(u8, opts) {
   var blocks = [], counters = {}, prevList = false;
   children(doc, body, function (t, e) {
     if (t.local === 'tbl') {
-      var tb = table(doc, e, counts);
+      var tb = table(doc, e, counts, opts);
       if (tb) { blocks.push({ s: tb, type: 'table', start: e.start, end: e.end, rev: /<w:(ins|del)\b/.test(doc.slice(e.start, e.end)) }); prevList = false; }
       return;
     }
@@ -288,10 +290,105 @@ function block(u8, i) {
   return { o: o, b: b, xml: o.doc.slice(b.start, b.end) };
 }
 
+// Direct children of the root element of a standalone XML string.
+function kids(xml, local) {
+  var root = null, out = [];
+  X.tags(xml, function (t) { if (!t.close) { root = t; return false; } });
+  if (!root || root.self) return out;
+  children(xml, X.element(xml, root), function (t, e) { if (!local || t.local === local) out.push({ start: e.start, end: e.end, xml: xml.slice(e.start, e.end) }); });
+  return out;
+}
+
+function mdRows(md) {
+  return String(md).split('\n').filter(function (l) { return /^\s*\|/.test(l) && !/^\s*\|?\s*:?-{2,}/.test(l.replace(/^\s*\|/, '')); })
+    .map(function (l) {
+      return l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(function (c) { return c.trim().replace(/\\\|/g, '|'); });
+    });
+}
+
+// A cell with new text: tcPr kept, first paragraph's pPr / run format reused.
+function cellXml(tc, text, opts, id, rowIns) {
+  var open0 = /^<w:tc\b[^>]*>/.exec(tc)[0], tcPr = (/<w:tcPr\b[^>]*\/>|<w:tcPr\b[\s\S]*?<\/w:tcPr>/.exec(tc) || [''])[0];
+  var ps = kids(tc, 'p'), p0 = ps.length ? ps[0].xml : '<w:p></w:p>', pPr = pPrOf(p0), rpr = baseRPr(p0);
+  var runs = runsXml(text, rpr);
+  if (!opts.track) return open0 + tcPr + '<w:p>' + pPr + runs + '</w:p></w:tc>';
+  var body = ps.map(function (p, j) {
+    var old = runsOf(p.xml), o = /^<w:p\b[^>]*>/.exec(p.xml)[0] + pPrOf(p.xml);
+    var del = old.length && !rowIns ? '<w:del' + revAttrs(id.n++, opts) + '>' + toDel(old) + '</w:del>' : '';
+    return o + del + (j === 0 && text ? '<w:ins' + revAttrs(id.n++, opts) + '>' + runs + '</w:ins>' : '') + '</w:p>';
+  }).join('') || '<w:p>' + pPr + (text ? '<w:ins' + revAttrs(id.n++, opts) + '>' + runs + '</w:ins>' : '') + '</w:p>';
+  return open0 + tcPr + body + '</w:tc>';
+}
+
+// Mark a whole row inserted/deleted (w:trPr) for a tracked change.
+function markRow(tr, kind, opts, id) {
+  var mark = '<w:' + kind + revAttrs(id.n++, opts) + '/>';
+  if (/<w:trPr\b[^>]*\/>/.test(tr)) return tr.replace(/<w:trPr\b[^>]*\/>/, '<w:trPr>' + mark + '</w:trPr>');
+  if (/<w:trPr\b/.test(tr)) return tr.replace(/<\/w:trPr>/, mark + '</w:trPr>');
+  return tr.replace(/^(<w:tr\b[^>]*>)/, '$1<w:trPr>' + mark + '</w:trPr>');
+}
+
+function editTable(k, md, opts) {
+  var tbl = k.xml, rows = kids(tbl, 'tr'), want = mdRows(md), counts = { images: 0, comments: 0, changes: 0, notes: 0 };
+  if (!want.length) throw new Error('not a Markdown table');
+  var id = { n: nextId(k.o.doc) }, edits = [];
+  function cellsOf(tr) { return kids(tr, 'tc'); }
+  function textOf2(tc) {
+    return kids(tc, 'p').map(function (p) { return paragraph(p.xml, { inner: [0, p.xml.length] }, counts).text; }).filter(Boolean).join(' ');
+  }
+  rows.forEach(function (row, r) {
+    var tr = row.xml, cells = cellsOf(tr);
+    if (r >= want.length) {
+      // Row removed.
+      var gone = opts.track ? markRow(tr, 'del', opts, id).replace(/<w:r\b[^>]*>[\s\S]*?<\/w:r>/g, function (run) { return '<w:del' + revAttrs(id.n++, opts) + '>' + toDel([run]) + '</w:del>'; }) : '';
+      edits.push({ start: row.start, end: row.end, xml: gone });
+      return;
+    }
+    if (want[r].length > cells.length) throw new Error('row ' + (r + 1) + ' has ' + want[r].length + ' cells, the table ' + cells.length + ': columns cannot be added here');
+    var out = tr, shift = 0;
+    cells.forEach(function (c, ci) {
+      var nt = want[r][ci] != null ? want[r][ci] : '';
+      if (nt === textOf2(c.xml)) return;
+      var nx = cellXml(c.xml, nt, opts, id, false);
+      out = out.slice(0, c.start + shift) + nx + out.slice(c.end + shift);
+      shift += nx.length - (c.end - c.start);
+    });
+    if (out !== tr) edits.push({ start: row.start, end: row.end, xml: out });
+  });
+  // Rows added: copies of the last row with the new text.
+  if (want.length > rows.length && rows.length) {
+    var last = rows[rows.length - 1], add = '';
+    for (var r2 = rows.length; r2 < want.length; r2++) {
+      var tr2 = last.xml, cells2 = cellsOf(tr2), out2 = tr2, sh2 = 0;
+      cells2.forEach(function (c, ci) {
+        var nx = cellXml(c.xml, want[r2][ci] || '', opts, id, true);
+        if (!opts.track) nx = cellXml(c.xml, want[r2][ci] || '', { track: false }, id, true);
+        out2 = out2.slice(0, c.start + sh2) + nx + out2.slice(c.end + sh2);
+        sh2 += nx.length - (c.end - c.start);
+      });
+      out2 = out2.replace(/<w:(ins|del)\b[^>]*\/>/g, '');
+      add += opts.track ? markRow(out2, 'ins', opts, id) : out2;
+    }
+    edits.push({ start: last.end, end: last.end, xml: add });
+  }
+  edits.sort(function (a, b) { return b.start - a.start; });
+  var t = tbl;
+  edits.forEach(function (e) { t = t.slice(0, e.start) + e.xml + t.slice(e.end); });
+  var doc = k.o.doc;
+  return save(k.o, doc.slice(0, k.b.start) + t + doc.slice(k.b.end));
+}
+
 function edit(u8, i, md, opts) {
   opts = opts || {};
   var k = block(u8, i), doc = k.o.doc, p = k.xml, out;
-  if (k.b.type === 'table') throw new Error('tables in .docx are not editable here yet');
+  if (k.b.type === 'table') {
+    if (k.b.rev) throw new Error('this table has tracked changes: accept or reject them first');
+    if (!String(md).trim()) {
+      if (opts.track) throw new Error('deleting a whole table as a tracked change is not supported; edit its rows');
+      return save(k.o, doc.slice(0, k.b.start) + doc.slice(k.b.end));
+    }
+    return editTable(k, md, opts);
+  }
   if (k.b.rev) throw new Error('this paragraph has tracked changes: accept or reject them first');
   var text = textOf(md), id = nextId(doc);
   var open0 = /^<w:p\b[^>]*>/.exec(p)[0], pPr = pPrOf(p), runs = runsOf(p), rpr = baseRPr(p);
@@ -348,8 +445,16 @@ function dropEmptyMarked(doc, which) {
 function openTag(names) { return '<w:(' + names + ')(?:\\s[^>]*[^\\/>])?>'; }
 function markTag(names) { return new RegExp('<w:(' + names + ')(?:\\s[^>]*)?\\/>', 'g'); }
 
+// Table rows whose trPr carries an ins/del mark.
+function dropMarkedRows(doc, which) {
+  return doc.replace(/<w:tr\b[^>]*>(?:(?!<\/w:tr>)[\s\S])*?<\/w:tr>/g, function (tr) {
+    var pr = /<w:trPr>[\s\S]*?<\/w:trPr>/.exec(tr);
+    return pr && new RegExp('<w:' + which + '(?:\\s[^>]*)?\\/>').test(pr[0]) ? '' : tr;
+  });
+}
+
 function accept(u8) {
-  var o = open(u8), doc = o.doc;
+  var o = open(u8), doc = dropMarkedRows(open(u8).doc, 'del');
   doc = doc.replace(new RegExp(openTag('del|moveFrom') + '[\\s\\S]*?<\\/w:\\1>', 'g'), '');
   doc = dropEmptyMarked(doc, 'del');
   doc = doc.replace(new RegExp(openTag('ins|moveTo'), 'g'), '').replace(/<\/w:(ins|moveTo)>/g, '');
@@ -359,7 +464,7 @@ function accept(u8) {
 }
 
 function reject(u8) {
-  var o = open(u8), doc = o.doc;
+  var o = open(u8), doc = dropMarkedRows(open(u8).doc, 'ins');
   doc = doc.replace(new RegExp(openTag('ins|moveTo') + '[\\s\\S]*?<\\/w:\\1>', 'g'), '');
   doc = dropEmptyMarked(doc, 'ins');
   doc = doc.replace(new RegExp(openTag('del|moveFrom') + '([\\s\\S]*?)<\\/w:\\1>', 'g'), function (m, n, inner) {
