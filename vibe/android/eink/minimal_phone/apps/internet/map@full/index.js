@@ -700,7 +700,7 @@ function directionsTo(env, q, name) {
     var to = { lat: lat, lon: lon, name: String(name || label || 'Destination') };
     _placePin = { name: to.name, label: '', lat: lat, lon: lon, star: true, open: null };
     s._gpsLocked = true;
-    directions.start(env, to);
+    directions.start(env, to, { back: true });
   };
   var m = /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.exec(q);
   if (m) { go(+m[1], +m[2]); return; }
@@ -762,7 +762,7 @@ function mapFrameStart(env) {
     _placePin = { name: String(dirTo.name || 'Destination'), label: String(dirTo.label || ''),
                   lat: dirTo.lat, lon: dirTo.lon, star: true, open: dirTo.open || null };
     s._gpsLocked = true;
-    directions.start(env, dirTo);
+    directions.start(env, dirTo, { back: true });
   }
   paramDirections(env);
   // Resumed from saved state: the destination pin comes back with it.

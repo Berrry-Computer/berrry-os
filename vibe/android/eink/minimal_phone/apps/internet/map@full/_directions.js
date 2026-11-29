@@ -32,11 +32,15 @@ function active(env) { return !!dir(env); }
 function bump() { _rev++; }
 function to(env) { var d = dir(env); return d ? d.to : null; }
 
-function start(env, to) {
+// opts.back: the trip came from another screen (an event, an SMS, a link),
+// so Done on arrival goes back there.
+function start(env, to, opts) {
   var s = env.state;
   s.dir = { to: { lat: to.lat, lon: to.lon, name: String(to.name || 'Destination') },
             from: null, mode: s.dirMode || 'walk', phase: 'overview', step: 1,
-            sheet: false, page: 0, manual: false, follow: true, fitted: false };
+            sheet: false, page: 0, manual: false, follow: true, fitted: false,
+            back: !!(opts && opts.back) };
+  _rerouting = false; _failKey = '';
   _route = null; _routeKey = ''; _err = ''; _snap = null; _offN = 0; _lastTimes = {};
   A.requestLocation(env);
   bump();
@@ -74,16 +78,30 @@ function fromLabel(d) {
 function isLive(d) { return d.phase === 'nav' && !d.manual && gpsGood(); }
 
 // Ask for a route when (from, to, mode) has none; the reply repaints.
+// A failed key is not asked again for RETRY_MS: the error repaint would
+// otherwise ask again at once, a request loop while offline.
+var RETRY_MS = 30000;
+var _failKey = '', _failAt = 0, _rerouting = false;
 function ensureRoute(env, d) {
   var k = R.key(d.from, d.to, d.mode);
   if (_routeKey === k || _loading === k) return;
-  _loading = k; _err = '';
+  if (_failKey === k && Date.now() - _failAt < RETRY_MS) return;
+  _loading = k;
+  if (!_rerouting) _err = '';
   R.route(env, d.from, d.to, d.mode, function (err, r) {
     if (_loading === k) _loading = '';
     var cur = dir(env);
     if (!cur || R.key(cur.from, cur.to, cur.mode) !== k) return;
-    if (err) { _err = String(err); _route = null; _routeKey = ''; }
-    else { _route = r; _routeKey = k; _snap = null; _lastTimes[cur.mode] = { time: r.time, dist: r.dist }; }
+    if (err) {
+      _failKey = k; _failAt = Date.now(); _err = String(err);
+      // A failed reroute keeps the old line: better than no route mid-trip.
+      if (!(_rerouting && _route)) { _route = null; _routeKey = ''; }
+    } else {
+      _route = r; _routeKey = k; _snap = null; _err = '';
+      if (cur.phase === 'nav') cur.step = 1;   // a new route: its own step numbers
+      _lastTimes[cur.mode] = { time: r.time, dist: r.dist };
+    }
+    _rerouting = false;
     bump();
     env.timeout(1);
   });
@@ -112,7 +130,7 @@ function frame(env) {
   if (!d) return;
   var s = env.state, g = A.gps();
   // GPS stays on while directions are open; hosts without a listener poll.
-  var watching = A.watchGps(env, true);
+  var watching = A.watchGps(env, d.phase !== 'arrived');
   if (!d.from) {
     if (!g.valid) { A.requestLocation(env); env.timeout(1000); return; }
     d.from = me(g);
@@ -167,9 +185,31 @@ function frame(env) {
   if (_offN >= 2 && Date.now() - _lastReroute > REROUTE_GAP_MS && !_loading) {
     _lastReroute = Date.now(); _offN = 0;
     d.from = me(g);
+    _rerouting = true; bump();
     ensureRoute(env, d);
+    // The new route may land right here (disk/memory cache, called back in
+    // ensureRoute): sn is a position on the old one, so snap again on it.
+    if (_snap !== sn && _route) {
+      sn = R.snap(_route, g.lat, g.lon, null);
+      sn.fixLat = g.lat; sn.fixLon = g.lon;
+      _snap = sn; _prevAlong = sn.along;
+    }
   }
   d.step = R.nextStep(_route, sn.along);
+  // Arrived: GPS off, the map goes north-up and a card says so.
+  if (d.step === _route.steps.length - 1 && _route.steps[d.step].along - sn.along <= ARRIVE_M) {
+    d.phase = 'arrived'; d.sheet = false;
+    A.watchGps(env, false);
+    env.timer(5000);
+    // North up again, the destination in the space above the card.
+    var L0 = A.layout();
+    s.zoom = Math.max(s.zoom, 17);
+    s.cx = A.lon2x(d.to.lon, s.zoom);
+    s.cy = A.lat2y(d.to.lat, s.zoom) + (L0 ? (L0.controlY + L0.btnSz - (L0.btnSz + 150)) / 2 - (L0.mapTop + L0.mapH / 2) : 0) * -1;
+    A.sync(s);
+    bump();
+    return;
+  }
   updateRotation(env);
   var want = navZoom(d);
   if (d.follow && s.zoom !== want) { s.zoom = want; followYou(env, sn, true); }
@@ -419,7 +459,8 @@ function overlays(ctx, env, s, L) {
   var d = dir(env);
   if (!d) return false;
   if (d.sheet) { drawSheet(ctx, env, d, L); return true; }
-  if (d.phase === 'nav' && _route) drawNav(ctx, env, d, L);
+  if (d.phase === 'arrived') drawArrived(ctx, env, d, L);
+  else if (d.phase === 'nav' && _route) drawNav(ctx, env, d, L);
   else drawOverview(ctx, env, d, L);
   return true;
 }
@@ -497,8 +538,19 @@ function via() {
 
 function banner(ctx, env, d, L) {
   var W = env.w, I = L.inset, x = I, y = L.mapTop + GAP, w = W - 2 * I;
+  if (_rerouting || (_err && d.phase === 'nav')) {
+    // Off route: say so while the new route loads (the old line stays).
+    ctx.setColor('#000000'); ctx.fillRect(x, y, w, 104);
+    ctx.setColor('#FFFFFF');
+    ctx.setFont(30, 'bold'); ctx.fillText(_rerouting ? 'Rerouting...' : 'Can\'t reroute', x + PAD, y + 20, w - PAD * 2);
+    ctx.setFont(FONT.body);
+    ctx.fillText(_rerouting ? 'You left the route' : _err, x + PAD, y + 62, w - PAD * 2);
+    ctx.setColor('#000000');
+    return y + 104;
+  }
   var steps = _route.steps, st = steps[d.step], live = isLive(d);
-  var arrived = live && d.step === steps.length - 1 && toTurn(d) <= ARRIVE_M;
+  var tt = toTurn(d);   // null in the frame a new route lands (no snap yet)
+  var arrived = live && tt != null && d.step === steps.length - 1 && tt <= ARRIVE_M;
   var bh = 104, nx = steps[d.step + 1], th = nx && !arrived ? 44 : 0;
   ctx.setColor('#000000'); ctx.fillRect(x, y, w, bh);
   arrow(ctx, arrived ? 'arrive' : st.turn, x + GAP, y + 10, 84, '#FFFFFF');
@@ -538,6 +590,32 @@ function compass(ctx, env, x, y, s, rot) {
   ctx.setColor('#FFFFFF'); ctx.fillCircle(nx, ny, 9);
   ctx.setColor('#000000'); ctx.fillText('N', nx - tm.width / 2, ny - tm.height / 2);
   registerHitZone(env, x, y, s, s, 'dir_compass');
+}
+
+// Arrived: a card over the lower map. Done ends the trip; when it came from
+// another screen (d.back) it goes back there too. Map keeps the map.
+function drawArrived(ctx, env, d, L) {
+  var W = env.w, H = env.h, K = L.btnSz, I = L.inset, cardH = K + 150;
+  var y = L.controlY + K - cardH;
+  ctx.setColor('#FFFFFF'); ctx.fillRect(0, y, W, H - y);
+  ctx.setColor('#000000'); ctx.fillRect(0, y, W, RULE);
+  arrow(ctx, 'arrive', PAD, y + PAD, 56, '#000000');
+  var tx = PAD + 72, tw = W - tx - PAD;
+  ctx.setFont(26, 'bold'); ctx.fillText('You have arrived', tx, y + PAD, tw);
+  ctx.setFont(FONT.body); ctx.fillText(d.to.name, tx, y + PAD + 36, tw);
+  var last = _route && _route.steps[_route.steps.length - 1];
+  if (_route) {
+    ctx.setFont(FONT.small);
+    ctx.fillText(R.fmtDist(_route.dist) + ' · ' + R.fmtTime(_route.time) + (last && last.street ? ' · ' + last.street : ''), tx, y + PAD + 62, tw);
+  }
+  var by = L.controlY;
+  if (d.back) {
+    var bw = Math.floor((W - 2 * I - GAP) / 2);
+    A.floatBtn(ctx, env, 'Map', I, by, bw, K, 'dir_arrived_map');
+    A.floatBtn(ctx, env, 'Done', I + bw + GAP, by, W - 2 * I - bw - GAP, K, 'dir_done', { filled: true });
+  } else {
+    A.floatBtn(ctx, env, 'Done', I, by, W - 2 * I, K, 'dir_done', { filled: true });
+  }
 }
 
 function bannerBottom(env, L) { return L.mapTop + GAP + 104 + 44; }
@@ -627,6 +705,7 @@ function drawSheet(ctx, env, d, L) {
 function back(env) {
   var d = dir(env);
   if (d.sheet) d.sheet = false;
+  else if (d.phase === 'arrived') { stop(env); if (d.back || isEmbedded(env)) return true; }
   else if (d.phase === 'nav') { d.phase = 'overview'; d.fitted = false; _snap = null; env.timer(5000); }
   else { stop(env); if (isEmbedded(env)) return true; }
   bump();
@@ -641,7 +720,13 @@ function input(env, ev) {
     stop(env); env.back(); return true;
   }
   if (hit === 'dir_exit' || hit === 'dir_sheet_close') return back(env);
-  if (hit === 'dir_end') { stop(env); return true; }
+  if (hit === 'dir_end' || hit === 'dir_arrived_map') { stop(env); return true; }
+  if (hit === 'dir_done') {
+    var goBack = d.back || isEmbedded(env);
+    stop(env);
+    if (goBack) env.back();
+    return true;
+  }
   if (hit === 'dir_swap' && d.from) {
     var f = d.from; d.from = d.to; d.to = f; d.fitted = false; bump(); return true;
   }
@@ -705,7 +790,7 @@ function lineDeps(env) {
 function uiDeps(env) {
   var d = dir(env);
   if (!d) return 0;
-  return [_rev, _routeKey, _err, rotation(env), d.phase, d.mode, d.sheet, d.page, d.step, d.manual, d.follow,
+  return [_rev, _routeKey, _err, _rerouting, rotation(env), d.phase, d.mode, d.sheet, d.page, d.step, d.manual, d.follow,
           isLive(d), _snap ? R.fmtDist(toTurn(d)) : '', d.from ? fromLabel(d) : '', d.phase === 'nav' && !isLive(d) && A.gps().valid ? Math.round((A.gps().acc || 0) / 10) : -1, _snap ? Math.round(remaining().time / 60) : 0, !!d.from,
           Math.floor(Date.now() / 60000)];
 }
