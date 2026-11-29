@@ -9,7 +9,8 @@
         "Sheets: .csv new, .xlsx in place, old .xls read-only.",
         "Docs: Markdown, paged, tap a block to edit just its lines.",
         "Decks: pages.json, edit a slide as text, Present = app.pager.",
-        "Readers: .docx .doc .pptx .ppt open read-only, Save as simple format.",
+        "Readers + in place: .xlsx .docx .pptx edited in place; old .xls .doc .ppt read-only.",
+        "Agent .docx edits are Word tracked changes; Accept / Reject.",
         "Outside edits marked with Undo / Seen in all three.",
         "vibe-data office: list, state, read, set, recalc, convert, open."
       ],
@@ -41,11 +42,11 @@
       "title": "TL;DR next",
       "heading": "Next",
       "bullets": [
-        "1. See the Undo / Seen strip live on the phone after an agent edit.",
-        "2. .docx and .pptx edited in place (splice-save, tracked changes).",
-        "3. Ask Claude on a block or slide (types @office/file:lines).",
-        "4. .doc: bold and list numbering; .ppt: bullet levels.",
-        "5. More formulas (WEEKDAY, IFS...)."
+        "1. Ask Claude on a block or slide (types @office/file:lines).",
+        "2. .docx tables and .pptx tables editable.",
+        "3. .doc: bold and list numbering; .ppt: bullet levels.",
+        "4. More formulas (WEEKDAY, IFS...).",
+        "5. Export: .md -> .docx, deck -> .pptx when asked."
       ]
     },
     {

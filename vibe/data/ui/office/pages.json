@@ -231,7 +231,7 @@
         "2. Docs (Markdown): DONE.",
         "3. Decks (pages.json, Present via pager): DONE.",
         "4. Readers .docx .doc .pptx .ppt: DONE (read-only, Save as).",
-        "5. Next: .docx/.pptx edited in place, tracked changes."
+        "5. .docx/.pptx in place + tracked changes: DONE."
       ]
     },
     {
