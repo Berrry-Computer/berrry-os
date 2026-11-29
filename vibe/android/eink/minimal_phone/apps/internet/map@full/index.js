@@ -6,6 +6,7 @@
 var maptiles = require('./_maptiles.js');
 var maprender = require('./_maprender.js');
 var directions = require('./_directions.js');
+var route = require('./_route.js');
 
 var TILE_SIZE = 256;   // world px per tile at s.zoom; vector tiles draw at 2x this
 var MIN_ZOOM = 6;        // a city-to-city route fits (~600 km across)
@@ -33,6 +34,7 @@ var _areaRev = 0;        // bumped while the raster map area is incomplete
 var _tilesDeps = null;   // what the tiles canvas shows; kept while a gesture holds it
 var _bodyRest = null, _bodyOff = false;
 var _L = null;           // the last frame's mapLayout, for directions
+var _card = null;        // the place whose card is up (a tapped pin, a search result)
 
 // The body follows the finger: VSYNC, full screen.
 function mapLive(env) {
@@ -467,22 +469,32 @@ function handleMapInput(env, ev) {
     env.timeout(250);
     return false;
   }
-  // A tap on any pin marker or its label (registered as 'pin#<name>') opens a
-  // real venue-detail modal on the nav stack (app.venue_detail via modal_host),
-  // matching how the schedule/terminal show modals.
-  if (inp.hit && inp.hit.indexOf('pin#') === 0 && _placePin && inp.hit.slice(4) === _placePin.name) {
-    // The place pin opens what handed it over (the event's details).
-    var op = _placePin.open;
-    if (op && op.spec) {
-      if (op.key) env.cacheShared(op.key, op.payload);
-      env.navigate(op.spec);
-    } else openVenueModal(env, _placePin);
+  // The place card (a tapped pin, a search result): Details opens what the
+  // pin came with (an event's details) or the venue-detail modal; Directions
+  // starts directions to it here on the map.
+  if (_card && inp.hit === 'card_info') {
+    var c = _card;
+    _card = null;
+    openPlaceDetails(env, c);
     return true;
   }
-  if (inp.hit && inp.hit.indexOf('pin#') === 0 && _pins) {
-    var tapName = inp.hit.slice(4);
-    for (var tp = 0; tp < _pins.length; tp++) {
-      if (_pins[tp].name === tapName) { openVenueModal(env, _pins[tp]); return true; }
+  if (_card && inp.hit === 'card_dir') {
+    var to = _card;
+    _card = null;
+    s._gpsLocked = true;
+    directions.start(env, to);
+    return true;
+  }
+  // A tap on any pin marker or its label (registered as 'pin#<name>') opens
+  // its card.
+  if (inp.hit && inp.hit.indexOf('pin#') === 0) {
+    var tapName = inp.hit.slice(4), all = allPins();
+    for (var tp = 0; tp < all.length; tp++) {
+      if (all[tp].name !== tapName) continue;
+      // Directions own the screen: no card there, straight to the details.
+      if (directions.active(env)) openPlaceDetails(env, all[tp]);
+      else _card = all[tp];
+      return true;
     }
   }
 
@@ -614,7 +626,10 @@ module.exports = {
 
   onInput(events, env) {
     return eachInputEvent(env, events, function (env, ev) {
-      if (backPressed(env)) return directions.active(env) ? directions.back(env) : true;
+      if (backPressed(env)) {
+        if (_card) { _card = null; return claimed(); }
+        return directions.active(env) ? directions.back(env) : true;
+      }
       return handleMapInput(env, ev);
     });
   },
@@ -747,7 +762,12 @@ function mapFrameStart(env) {
                     lat: goto_.lat, lon: goto_.lon, star: true, open: place.open || null };
       s.zoom = Math.max(s.zoom, 16);
       s._gpsLocked = true;
+    } else if (goto_.label) {
+      // A search result: pinned, with its card.
+      _placePin = { name: String(goto_.label), label: '', lat: goto_.lat, lon: goto_.lon, star: true, open: null };
+      s._gpsLocked = true;
     }
+    if (_placePin && _placePin.lat === goto_.lat && _placePin.lon === goto_.lon && !directions.active(env)) _card = _placePin;
     s.cx = lon2x(s.lon, s.zoom);
     s.cy = lat2y(s.lat, s.zoom);
   }
@@ -855,7 +875,7 @@ function mapTree(env) {
     key: 'ui', x: 0, y: 0, w: W, h: env.h, z: 1, origin: 'widget', zones: true,
     deps: [s.zoom, s.cx, s.cy, _lastMissing ? 1 : 0, tileStatus.error || '', tileStatus.attribution,
            _gps.valid, !!(_pins && _pins.length), W, env.h, L.mapTop, L.controlY, L.btnSz, L.locateW,
-           directions.uiDeps(env)],
+           directions.uiDeps(env), _card ? _card.name : 0],
     transition: _UI_CUT,
     draw: function (c) { drawMapOverlays(c, env, s, L, _lastMissing, tileStatus); }
   }).enter({ opacity: 1, scale: 1 }));
@@ -957,6 +977,7 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones) {
 function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   var W = env.w;
   if (directions.overlays(ctx, env, s, L)) return;
+  if (_card) { drawMapTopControls(ctx, env, s, L); drawPlaceCard(ctx, env, _card, L); return; }
   drawMapTopControls(ctx, env, s, L);
   ctx.setColor('#000000');
   var crossY = L.mapTop + Math.floor(L.mapH / 2);
@@ -999,6 +1020,42 @@ function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   }
   drawMapFloatingButton(ctx, env, 'Locate', L.rightControlX, L.controlY, L.locateW, b, 'locate_btn');
   drawMapFloatingIconButton(ctx, env, 'search', L.rightControlX + L.locateW + gap, L.controlY, b, b, 'search_btn');
+}
+
+// What a place's Details shows: what handed the pin over (an event's
+// details), else the venue-detail modal.
+function openPlaceDetails(env, p) {
+  var op = p.open;
+  if (op && op.spec) {
+    if (op.key) env.cacheShared(op.key, op.payload);
+    env.navigate(op.spec);
+  } else openVenueModal(env, p);
+}
+
+// The place card over the bottom of the map: name, what it is, how far,
+// then Details and Directions.
+function drawPlaceCard(ctx, env, p, L) {
+  var W = env.w, H = env.h, K = L.btnSz, I = L.inset, x = PAD, w = W - PAD * 2;
+  var top = L.controlY - GAP - 96;
+  ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, H - top);
+  ctx.setColor('#000000'); ctx.fillRect(0, top, W, RULE);
+  ctx.setFont(24, 'bold'); ctx.fillText(p.name || 'Place', x, top + 14, w);
+  ctx.setFont(FONT.body);
+  var line = p.label || '';
+  if (_gps.valid) {
+    var dm = metresBetween(_gps.lat, _gps.lon, p.lat, p.lon);
+    line = route.fmtDist(dm) + (line ? ' · ' + line : '');
+  }
+  if (line) ctx.fillText(line, x, top + 50, w);
+  var bw = Math.floor((W - 2 * I - GAP) / 2);
+  drawMapFloatingButton(ctx, env, 'Details', I, L.controlY, bw, K, 'card_info');
+  mapFloatingPlate(ctx, env, I + bw + GAP, L.controlY, W - 2 * I - bw - GAP, K);
+  drawButton(ctx, env, 'Directions', I + bw + GAP, L.controlY, W - 2 * I - bw - GAP, K, 'card_dir', { size: FONT.body, filled: true });
+}
+
+function metresBetween(a1, o1, a2, o2) {
+  var k = Math.PI / 180, x = (o2 - o1) * k * Math.cos((a1 + a2) / 2 * k), y = (a2 - a1) * k;
+  return Math.sqrt(x * x + y * y) * 6371008;
 }
 
 function rectsOverlap(a, b) {
