@@ -74,6 +74,16 @@ way.
   paragraph, list item, heading, table); Save replaces exactly those lines,
   so the rest of the file, an agent's formatting included, is untouched.
 
+## Ask
+
+Every app has an **Ask** key (Docs: in the block editor; Decks: toolbar;
+Sheets: header, for the selected cell). It hands what you are looking at to
+an agent (`lib/_askagent.js`): if a Claude/Codex tab is running, the
+reference (`"vibe/data/office/Q4 plan.md" lines 3-5`, `... slide 2`,
+`... cell C5`) is typed into its prompt without Enter and the terminal comes
+to that tab, so you finish the question; otherwise a new session starts with
+the reference and waits for your question.
+
 ## Agent interface
 
 Edit the files directly, or:

@@ -315,6 +315,11 @@ function onSheetInput(env, b, s) {
     return claimed();
   }
   if (hit === 'seen') { b.changed = null; b.prev = null; return claimed(); }
+  if (hit === 'ask') {
+    var ap = sel(s), ash = curSheet(b, s);
+    require('_askagent').ask(env, '"vibe/data/' + b.path + '"' + (b.wb.sheets.length > 1 ? ' sheet ' + ash.name + ',' : '') + ' cell ' + F.addr(ap.r, ap.c));
+    return claimed();
+  }
   if (hit === 'saveas') {
     var to = b.path.replace(/\.xls$/i, '.xlsx');
     var nwb = SH.saveAs(env, b.wb, to);
@@ -402,7 +407,9 @@ module.exports = {
     ctx.clear('#FFFFFF');
     var name = pathOf(env).split('/').pop();
     var ro = b && b.wb && b.wb.readOnly;
-    var y = drawHeader(ctx, env, name, ro ? { actions: [{ label: 'Save as .xlsx', id: 'saveas', filled: true }] } : undefined);
+    var acts = [{ label: 'Ask', id: 'ask' }];
+    if (ro) acts.unshift({ label: 'Save as .xlsx', id: 'saveas', filled: true });
+    var y = drawHeader(ctx, env, name, b && b.wb ? { actions: acts } : undefined);
     if (!b || !b.wb) {
       drawEmptyState(ctx, env, y + PAD, { title: 'Cannot open ' + name, body: b && b.err ? b.err : 'The file is missing.' });
       return;

@@ -188,8 +188,8 @@ function drawFooter(ctx, env, d, s, grid) {
   }
   var ph = uiCompactPagerHeight(env);
   if (!d.readOnly) {
-    var ty = env.h - GAP - ph - TOOL_H, labels = [['+ Slide', 'add'], ['Edit', 'edit'], ['Delete', 'del']];
-    var widths = [150, 130, 130], total = widths.reduce(function (a, b) { return a + b; }, 0) + GAP * 4, x = Math.max(PAD, (W - total) / 2);
+    var ty = env.h - GAP - ph - TOOL_H, labels = [['+ Slide', 'add'], ['Edit', 'edit'], ['Ask', 'ask'], ['Delete', 'del']];
+    var widths = [130, 110, 100, 120], total = widths.reduce(function (a, b) { return a + b; }, 0) + GAP * 4, x = Math.max(PAD, (W - total) / 2);
     labels.forEach(function (l, i) { drawButton(ctx, env, l[0], x, ty + 4, widths[i], TOOL_H - 10, l[1]); x += widths[i] + GAP; });
   }
   drawPageIndicator(ctx, env, s.tpage || 0, grid.total, PAD, env.h - GAP - ph, W - PAD * 2, ph);
@@ -275,6 +275,7 @@ function onDeckInput(env, d, s) {
   }
   if (key === 'ArrowRight' || key === 'ArrowDown') { s.sel = Math.min(n - 1, s.sel + 1); s.tpage = Math.floor(s.sel / G.perPage); return claimed(); }
   if (key === 'ArrowLeft' || key === 'ArrowUp') { s.sel = Math.max(0, s.sel - 1); s.tpage = Math.floor(s.sel / G.perPage); return claimed(); }
+  if (hit === 'ask' && n) { require('_askagent').ask(env, '"vibe/data/' + d.path + '" slide ' + (s.sel + 1)); return claimed(); }
   if (d.readOnly) return false;
   if (hit === 'add') { startEdit(s, d, -1); return claimed(); }
   if ((hit === 'edit' || key === 'Enter') && n) { startEdit(s, d, s.sel); return claimed(); }

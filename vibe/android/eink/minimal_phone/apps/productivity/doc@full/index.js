@@ -334,10 +334,10 @@ function drawEditor(ctx, env, d, s) {
   inputField(ctx, env, s, 'draft', { id: 'blk', x: PAD, y: top + 40, w: W - PAD * 2, h: fh, focused: true, managed: true,
                                      multiline: true, maxLines: maxLines });
   H = bottom;
-  var ky = H - KEY_H + 4, kw = (W - PAD * 2 - GAP * 2) / 3;
-  drawButton(ctx, env, 'Cancel', PAD, ky, kw, KEY_H - 12, 'cancel');
-  if (bl) drawButton(ctx, env, 'Delete', PAD + kw + GAP, ky, kw, KEY_H - 12, 'delete');
-  drawButton(ctx, env, 'Save', PAD + (kw + GAP) * 2, ky, kw, KEY_H - 12, 'save', { filled: true });
+  // Ask hands this block to an agent (lib/_askagent.js).
+  var keys = bl ? [['Cancel', 'cancel'], ['Ask', 'ask'], ['Delete', 'delete'], ['Save', 'save']] : [['Cancel', 'cancel'], ['Save', 'save']];
+  var ky = H - KEY_H + 4, kw = (W - PAD * 2 - GAP * (keys.length - 1)) / keys.length;
+  keys.forEach(function (k, i) { drawButton(ctx, env, k[0], PAD + i * (kw + GAP), ky, kw, KEY_H - 12, k[1], { filled: k[1] === 'save' }); });
 }
 
 // ---- input --------------------------------------------------------------
@@ -368,6 +368,13 @@ function onDocInput(env, d, s) {
     if (hit === 'cancel' || key === 'Escape') { finishEdit(env, d, s, 'cancel'); return claimed(); }
     if (hit === 'save') { finishEdit(env, d, s, 'save'); return claimed(); }
     if (hit === 'delete') { finishEdit(env, d, s, 'delete'); return claimed(); }
+    if (hit === 'ask' && s.edit.i >= 0) {
+      var ab = MD.blocks(d.text)[s.edit.i];
+      var ref = '"vibe/data/' + d.path + '" ' + (d.docx ? 'block ' + s.edit.i + ' (vibe-data office read lists blocks)' : 'lines ' + (ab.line0 + 1) + '-' + (ab.line1 + 1));
+      finishEdit(env, d, s, 'cancel');
+      require('_askagent').ask(env, ref);
+      return claimed();
+    }
     var f = fieldInput(env, s, 'draft', { id: 'blk', focused: true, multiline: true });
     return f.changed ? claimed() : (hit ? claimed(false) : false);
   }
