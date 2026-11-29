@@ -327,6 +327,28 @@ function ev(n, ctx) {
           return n.args[1] ? ev(n.args[1], ctx) : 0;
         }
       }
+      // Error tests see the error as a value instead of propagating it.
+      if (name === 'ISERROR' || name === 'ISNA' || name === 'ISERR') {
+        var tv;
+        try { tv = scalar(ev(n.args[0], ctx)); } catch (e) { if (!isErr(e)) throw e; tv = e; }
+        if (!isErr(tv)) return false;
+        return name === 'ISERROR' || (name === 'ISNA' ? tv.err === '#N/A' : tv.err !== '#N/A');
+      }
+      if (name === 'IFS') {
+        for (var q = 0; q + 1 < n.args.length; q += 2) if (bool(scalar(ev(n.args[q], ctx)))) return ev(n.args[q + 1], ctx);
+        throw E('#N/A');
+      }
+      if (name === 'SWITCH') {
+        var sv = scalar(ev(n.args[0], ctx)), q2;
+        for (q2 = 1; q2 + 1 < n.args.length; q2 += 2) if (cmp(scalar(ev(n.args[q2], ctx)), sv) === 0) return ev(n.args[q2 + 1], ctx);
+        if (q2 < n.args.length) return ev(n.args[q2], ctx);   // default
+        throw E('#N/A');
+      }
+      if (name === 'CHOOSE') {
+        var ci = Math.floor(num(scalar(ev(n.args[0], ctx))));
+        if (ci < 1 || ci >= n.args.length) throw E('#VALUE!');
+        return ev(n.args[ci], ctx);
+      }
       var f = FN[name];
       if (!f) throw E('#NAME?');
       var args = [];
@@ -587,7 +609,176 @@ var FN = {
 };
 FN.CONCATENATE = FN.CONCAT;
 
-function supported(name) { return name === 'IF' || name === 'IFERROR' || name === 'IFNA' || !!FN[name]; }
+// ---- v2: the next tier by real-sheet usage --------------------------------
+
+function sum(a) { return a.reduce(function (x, y) { return x + y; }, 0); }
+function sorted(a) { return a.slice().sort(function (x, y) { return x - y; }); }
+function variance(a, pop) {
+  if (a.length < (pop ? 1 : 2)) throw E('#DIV/0!');
+  var m = sum(a) / a.length;
+  return sum(a.map(function (x) { return (x - m) * (x - m); })) / (a.length - (pop ? 0 : 1));
+}
+function ifsNums(a, start) {
+  var pairs = [];
+  for (var i = start; i + 1 < a.length; i += 2) pairs.push([a[i], a[i + 1]]);
+  return ifs(a[0], pairs).filter(function (v) { if (isErr(v)) throw v; return typeof v === 'number'; });
+}
+function days(a) { return Math.floor(num(scalar(a))); }
+function weekday(n) { return fromSerial(n).wd; }     // 0 = Sunday
+function addMonths(n, m) { var t = fromSerial(n), y = t.y, mo = t.m - 1 + m; y += Math.floor(mo / 12); mo = ((mo % 12) + 12) % 12; return { y: y, m: mo + 1, d: t.d }; }
+function holidays(a) { var h = {}; if (a != null) asRange(a).each(function (v) { if (typeof v === 'number') h[Math.floor(v)] = true; }); return h; }
+
+var V2 = {
+  // math
+  PRODUCT: function (a) { return nums(a).reduce(function (x, y) { return x * y; }, 1); },
+  POWER: function (a) { return Math.pow(argN(a, 0), argN(a, 1)); },
+  SQRT: function (a) { var x = argN(a, 0); if (x < 0) throw E('#NUM!'); return Math.sqrt(x); },
+  SIGN: function (a) { var x = argN(a, 0); return x > 0 ? 1 : x < 0 ? -1 : 0; },
+  TRUNC: function (a) { var x = argN(a, 0), p = Math.pow(10, argN(a, 1, 0)); return (x < 0 ? Math.ceil(x * p) : Math.floor(x * p)) / p; },
+  CEILING: function (a) { var x = argN(a, 0), m = argN(a, 1, 1); return m ? Math.ceil(x / m) * m : 0; },
+  FLOOR: function (a) { var x = argN(a, 0), m = argN(a, 1, 1); if (!m) throw E('#DIV/0!'); return Math.floor(x / m) * m; },
+  EXP: function (a) { return Math.exp(argN(a, 0)); },
+  LN: function (a) { var x = argN(a, 0); if (x <= 0) throw E('#NUM!'); return Math.log(x); },
+  LOG10: function (a) { var x = argN(a, 0); if (x <= 0) throw E('#NUM!'); return Math.log(x) / Math.LN10; },
+  LOG: function (a) { var x = argN(a, 0), b = argN(a, 1, 10); if (x <= 0 || b <= 0 || b === 1) throw E('#NUM!'); return Math.log(x) / Math.log(b); },
+  PI: function () { return Math.PI; },
+  RAND: function () { return Math.random(); },
+  SUMPRODUCT: function (a) {
+    var rs = a.map(asRange), h = rs[0].h(), w = rs[0].w(), t = 0;
+    rs.forEach(function (r) { if (r.h() !== h || r.w() !== w) throw E('#VALUE!'); });
+    for (var i = 0; i < h; i++) for (var j = 0; j < w; j++) {
+      var p = 1;
+      for (var k = 0; k < rs.length; k++) { var v = rs[k].rows[i][j]; if (isErr(v)) throw v; p *= typeof v === 'number' ? v : 0; }
+      t += p;
+    }
+    return t;
+  },
+  // statistics
+  MEDIAN: function (a) { var x = sorted(nums(a)), n = x.length; if (!n) throw E('#NUM!'); return n % 2 ? x[(n - 1) / 2] : (x[n / 2 - 1] + x[n / 2]) / 2; },
+  LARGE: function (a) { var x = sorted(nums([a[0]])), k = argN(a, 1); if (k < 1 || k > x.length) throw E('#NUM!'); return x[x.length - k]; },
+  SMALL: function (a) { var x = sorted(nums([a[0]])), k = argN(a, 1); if (k < 1 || k > x.length) throw E('#NUM!'); return x[k - 1]; },
+  RANK: function (a) {
+    var v = argN(a, 0), x = nums([a[1]]), asc = a[2] != null && argN(a, 2) !== 0;
+    if (x.indexOf(v) < 0) throw E('#N/A');
+    return 1 + x.filter(function (y) { return asc ? y < v : y > v; }).length;
+  },
+  STDEV: function (a) { return Math.sqrt(variance(nums(a))); },
+  STDEVP: function (a) { return Math.sqrt(variance(nums(a), true)); },
+  VAR: function (a) { return variance(nums(a)); },
+  VARP: function (a) { return variance(nums(a), true); },
+  AVERAGEIFS: function (a) { var v = ifsNums(a, 1); if (!v.length) throw E('#DIV/0!'); return sum(v) / v.length; },
+  MAXIFS: function (a) { var v = ifsNums(a, 1); return v.length ? Math.max.apply(null, v) : 0; },
+  MINIFS: function (a) { var v = ifsNums(a, 1); return v.length ? Math.min.apply(null, v) : 0; },
+  // logic / info
+  ISBLANK: function (a) { var v = scalar(a[0]); return v == null || v === ''; },
+  ISNUMBER: function (a) { return typeof scalar(a[0]) === 'number'; },
+  ISTEXT: function (a) { return typeof scalar(a[0]) === 'string'; },
+  ISERROR: function (a) { return isErr(scalar(a[0])); },
+  ISNA: function (a) { var v = scalar(a[0]); return isErr(v) && v.err === '#N/A'; },
+  NA: function () { throw E('#N/A'); },
+  ROWS: function (a) { return asRange(a[0]).h(); },
+  COLUMNS: function (a) { return asRange(a[0]).w(); },
+  // text
+  SUBSTITUTE: function (a) {
+    var s = argS(a, 0), f = argS(a, 1), r = argS(a, 2), k = a[3] != null ? argN(a, 3) : 0;
+    if (!f) return s;
+    if (!k) return s.split(f).join(r);
+    var i = -1;
+    for (var c = 0; c < k; c++) { i = s.indexOf(f, i + 1); if (i < 0) return s; }
+    return s.slice(0, i) + r + s.slice(i + f.length);
+  },
+  FIND: function (a) { var f = argS(a, 0), s = argS(a, 1), st = argN(a, 2, 1), i = s.indexOf(f, st - 1); if (i < 0) throw E('#VALUE!'); return i + 1; },
+  SEARCH: function (a) {
+    var f = argS(a, 0), s = argS(a, 1), st = argN(a, 2, 1);
+    var re = new RegExp(f.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[\\s\\S]*').replace(/\?/g, '[\\s\\S]'), 'i');
+    var m = re.exec(s.slice(st - 1));
+    if (!m) throw E('#VALUE!');
+    return m.index + st;
+  },
+  TEXTJOIN: function (a) {
+    var d = argS(a, 0), skip = bool(scalar(a[1])), out = [];
+    a.slice(2).forEach(function (x) {
+      (x instanceof Range ? x.flat() : [x]).forEach(function (v) { if (isErr(v)) throw v; var t = general(v); if (!(skip && t === '')) out.push(t); });
+    });
+    return out.join(d);
+  },
+  PROPER: function (a) { return argS(a, 0).toLowerCase().replace(/(^|[^a-zÀ-ɏ])([a-zÀ-ɏ])/g, function (m, p, c) { return p + c.toUpperCase(); }); },
+  REPT: function (a) { var n = argN(a, 1); if (n < 0) throw E('#VALUE!'); return new Array(Math.floor(n) + 1).join(argS(a, 0)); },
+  EXACT: function (a) { return argS(a, 0) === argS(a, 1); },
+  // dates
+  WEEKDAY: function (a) {
+    var wd = weekday(days(a[0])), t = a[1] != null ? argN(a, 1) : 1;
+    if (t === 1) return wd + 1;
+    if (t === 2) return wd === 0 ? 7 : wd;
+    if (t === 3) return wd === 0 ? 6 : wd - 1;
+    throw E('#NUM!');
+  },
+  EDATE: function (a) { var t = addMonths(argN(a, 0), argN(a, 1)), last = new Date(Date.UTC(t.y, t.m, 0)).getUTCDate(); return dateSerial(t.y, t.m, Math.min(t.d, last)); },
+  EOMONTH: function (a) { var t = addMonths(argN(a, 0), argN(a, 1)); return dateSerial(t.y, t.m + 1, 0); },
+  TIME: function (a) { return ((argN(a, 0) * 3600 + argN(a, 1) * 60 + argN(a, 2)) % 86400) / 86400; },
+  HOUR: function (a) { return fromSerial(argN(a, 0)).H; },
+  MINUTE: function (a) { return fromSerial(argN(a, 0)).M; },
+  SECOND: function (a) { return fromSerial(argN(a, 0)).S; },
+  DAYS: function (a) { return days(a[0]) - days(a[1]); },
+  NETWORKDAYS: function (a) {
+    var s = days(a[0]), e = days(a[1]), h = holidays(a[2]), sg = 1, n = 0;
+    if (s > e) { var t0 = s; s = e; e = t0; sg = -1; }
+    for (var d = s; d <= e; d++) { var w = weekday(d); if (w !== 0 && w !== 6 && !h[d]) n++; }
+    return sg * n;
+  },
+  DATEDIF: function (a) {
+    var s = days(a[0]), e = days(a[1]), u = argS(a, 2).toUpperCase();
+    if (s > e) throw E('#NUM!');
+    var x = fromSerial(s), y = fromSerial(e);
+    var months = (y.y - x.y) * 12 + (y.m - x.m) - (y.d < x.d ? 1 : 0);
+    if (u === 'D') return e - s;
+    if (u === 'M') return months;
+    if (u === 'Y') return Math.floor(months / 12);
+    if (u === 'YM') return months % 12;
+    if (u === 'MD') { var back = addMonths(s, months); return e - dateSerial(back.y, back.m, back.d); }
+    if (u === 'YD') { var yy = addMonths(s, Math.floor(months / 12) * 12); return e - dateSerial(yy.y, yy.m, yy.d); }
+    throw E('#NUM!');
+  },
+  // finance (Excel sign convention: money paid out is negative)
+  PMT: function (a) {
+    var r = argN(a, 0), n = argN(a, 1), pv = argN(a, 2), fv = argN(a, 3, 0), t = argN(a, 4, 0);
+    if (!r) return -(pv + fv) / n;
+    var f = Math.pow(1 + r, n);
+    return -(r * (pv * f + fv)) / ((1 + r * t) * (f - 1));
+  },
+  FV: function (a) {
+    var r = argN(a, 0), n = argN(a, 1), pmt = argN(a, 2), pv = argN(a, 3, 0), t = argN(a, 4, 0);
+    if (!r) return -(pv + pmt * n);
+    var f = Math.pow(1 + r, n);
+    return -(pv * f + pmt * (1 + r * t) * (f - 1) / r);
+  },
+  PV: function (a) {
+    var r = argN(a, 0), n = argN(a, 1), pmt = argN(a, 2), fv = argN(a, 3, 0), t = argN(a, 4, 0);
+    if (!r) return -(fv + pmt * n);
+    var f = Math.pow(1 + r, n);
+    return -(fv + pmt * (1 + r * t) * (f - 1) / r) / f;
+  },
+  NPV: function (a) {
+    var r = argN(a, 0), v = nums(a.slice(1)), t = 0;
+    for (var i = 0; i < v.length; i++) t += v[i] / Math.pow(1 + r, i + 1);
+    return t;
+  },
+  IRR: function (a) {
+    var v = nums([a[0]]), r = a[1] != null ? argN(a, 1) : 0.1;
+    for (var it = 0; it < 100; it++) {
+      var f = 0, df = 0;
+      for (var i = 0; i < v.length; i++) { f += v[i] / Math.pow(1 + r, i); df -= i * v[i] / Math.pow(1 + r, i + 1); }
+      if (Math.abs(f) < 1e-10) return r;
+      if (!df) break;
+      r -= f / df;
+    }
+    throw E('#NUM!');
+  }
+};
+for (var v2 in V2) FN[v2] = V2[v2];
+FN['STDEV.S'] = FN.STDEV; FN['STDEV.P'] = FN.STDEVP; FN['VAR.S'] = FN.VAR; FN['VAR.P'] = FN.VARP; FN['RANK.EQ'] = FN.RANK;
+
+function supported(name) { return ['IF', 'IFERROR', 'IFNA', 'IFS', 'SWITCH', 'CHOOSE', 'ISERR'].indexOf(name) >= 0 || !!FN[name]; }
 
 // Every function name an AST calls (for "needs Excel" detection).
 function functions(ast, out) {

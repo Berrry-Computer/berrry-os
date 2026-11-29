@@ -42,7 +42,10 @@ way.
   (or `office convert`) writes an `.xlsx` beside it. What the copy cannot
   carry (charts, VBA, formulas we could not decode) is listed, never dropped
   silently.
-- **Formulas:** the ~40 functions real sheets use (`lib/_formula.js`, `FN`).
+- **Formulas:** ~100 functions (`lib/_formula.js`, `FN`): the ~45 most real
+  sheets use, plus the next tier (IFS, SWITCH, SUMPRODUCT, MEDIAN, RANK,
+  TEXTJOIN, SUBSTITUTE, WEEKDAY, EOMONTH, NETWORKDAYS, DATEDIF, PMT, NPV, IRR...).
+  No array literals or spilling.
   A formula calling anything else keeps the value Excel saved and is marked
   stale once an input changes; touching formulas sets `fullCalcOnLoad` and
   drops `calcChain.xml`, so Excel recalculates on open.
