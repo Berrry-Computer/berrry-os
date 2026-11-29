@@ -622,29 +622,40 @@ module.exports = {
 
 // Directions from params, so a message can call them with no handoff code:
 // app.map@full(to=37.77,-122.42 | to=<address>, name=..., mode=walk|bike|car)
-// (a berrry modal box from an agent reply, a geo: link in SMS). Applied once
-// per instance: Stop sticks, and a reopened instance resumes from its state.
-var _paramGeo = '';
+// (a berrry modal box from an agent reply). Applied once per instance: Stop
+// sticks, and a reopened instance resumes from its state.
 function paramDirections(env) {
   var p = env.params || {}, s = env.state;
   var q = p.to != null ? String(p.to).trim() : '';
   if (!q || s._dirParam === q) return;
+  s._dirParam = q;
   if (p.mode === 'walk' || p.mode === 'bike' || p.mode === 'car') s.dirMode = p.mode;
+  directionsTo(env, q, p.name);
+}
+
+// Start directions to "lat,lon" or an address (Nominatim, biased to where
+// the map is). A point opens Overview now; an address once it resolves.
+var _geoAsk = '';
+function directionsTo(env, q, name) {
+  var s = env.state;
   var go = function(lat, lon, label) {
-    s._dirParam = q;
-    var to = { lat: lat, lon: lon, name: String(p.name || label || 'Destination') };
+    var to = { lat: lat, lon: lon, name: String(name || label || 'Destination') };
     _placePin = { name: to.name, label: '', lat: lat, lon: lon, star: true, open: null };
     s._gpsLocked = true;
     directions.start(env, to);
   };
   var m = /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.exec(q);
   if (m) { go(+m[1], +m[2]); return; }
-  if (_paramGeo === q || typeof env.http !== 'function') return;
-  _paramGeo = q;
-  env.http('https://nominatim.openstreetmap.org/search?q=' + encodeURIComponent(q) + '&format=json&limit=1',
+  if (_geoAsk === q || typeof env.http !== 'function') return;
+  _geoAsk = q;
+  var c = _gps.valid ? _gps : s;
+  var box = typeof c.lat === 'number'
+    ? '&viewbox=' + (c.lon - 0.5) + ',' + (c.lat + 0.5) + ',' + (c.lon + 0.5) + ',' + (c.lat - 0.5) : '';
+  env.http('https://nominatim.openstreetmap.org/search?q=' + encodeURIComponent(q) + '&format=json&limit=1' + box,
            { headers: { 'User-Agent': 'VibeOS-Map/1.0' } }, function(res) {
+    _geoAsk = '';
     var r = res.json && res.json[0];
-    if (!r) { _paramGeo = ''; s._dirParam = q; env.log('map: no place for to=' + q); return; }
+    if (!r) { env.log('map: no place for ' + q); return; }
     go(+r.lat, +r.lon, String(r.display_name || q).split(',')[0]);
   });
 }
@@ -685,7 +696,10 @@ function mapFrameStart(env) {
   // Directions handed over (lib/_intents.js openDirections): the destination
   // becomes the starred place pin and Overview opens on it.
   var dirTo = env.cacheShared && env.cacheShared('_mapDirections');
-  if (dirTo && typeof dirTo.lat === 'number' && typeof dirTo.lon === 'number') {
+  if (dirTo && dirTo.query && typeof dirTo.lat !== 'number') {
+    env.cacheShared('_mapDirections', null);
+    directionsTo(env, String(dirTo.query), dirTo.name);
+  } else if (dirTo && typeof dirTo.lat === 'number' && typeof dirTo.lon === 'number') {
     env.cacheShared('_mapDirections', null);
     _placePin = { name: String(dirTo.name || 'Destination'), label: String(dirTo.label || ''),
                   lat: dirTo.lat, lon: dirTo.lon, star: true, open: dirTo.open || null };

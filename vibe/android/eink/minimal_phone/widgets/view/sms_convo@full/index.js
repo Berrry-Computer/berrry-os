@@ -1,5 +1,7 @@
 var smsProvider = require('./sms');
 var contactsProvider = require('./contacts');
+var intents = require('./_intents.js');
+var placetext = require('./_placetext.js');
 
 var _conversation = null;
 var _loadingConvo = false;
@@ -115,10 +117,22 @@ var BUB_TOP = GAP;
 var BUB_BOT = 6;
 var BUB_GAP = GAP;
 
-// Measure one message into a wrapped bubble. Returns {lines, w, h}.
+// A place in a message (address, maps link, geo:) gets a Directions key in
+// its bubble. Memoised per body: render and onInput both ask.
+var _placeMemo = {};
+function placeOf(body) {
+  body = String(body || '');
+  if (!(body in _placeMemo)) _placeMemo[body] = placetext.findPlace(body);
+  return _placeMemo[body];
+}
+
+function dirKeyH(env) { return uiTouchSize(env, 48, { min: 48, max: 72 }); }
+
+// Measure one message into a wrapped bubble. Returns {lines, w, h, place}.
 // timeStr is included in the width so the timestamp never spills out of a
-// bubble whose body is narrower than the time label.
-function layoutBubble(ctx, body, timeStr, maxW) {
+// bubble whose body is narrower than the time label. A bubble with a place
+// runs full width so its Directions key is a real touch target.
+function layoutBubble(ctx, env, body, timeStr, maxW) {
   ctx.setFont(FONT.body);
   var wrapW = maxW - BUB_PADX * 2;
   var lines = wrapText(ctx, body || '', wrapW);
@@ -131,9 +145,10 @@ function layoutBubble(ctx, body, timeStr, maxW) {
   ctx.setFont(FONT.small);
   var timeW = ctx.measureText(timeStr).width;
   var timeBlock = FONT.small + 4;
-  var w = Math.min(maxW, Math.max(longest, timeW) + BUB_PADX * 2);
-  var h = BUB_TOP + lines.length * LINE_H + timeBlock + BUB_BOT;
-  return { lines: lines, w: w, h: h };
+  var place = placeOf(body);
+  var w = place ? maxW : Math.min(maxW, Math.max(longest, timeW) + BUB_PADX * 2);
+  var h = BUB_TOP + lines.length * LINE_H + (place ? GAP + dirKeyH(env) : 0) + timeBlock + BUB_BOT;
+  return { lines: lines, w: w, h: h, place: place };
 }
 
 // Send is a side effect, so it lives outside render and is only ever called
@@ -207,6 +222,14 @@ module.exports = {
       }
       if (field.changed) return true;
 
+      var ph = typeof input.hit === 'string' && /^place_(\d+)$/.exec(input.hit);
+      if (ph) {
+        var pm = (_conversation || [])[+ph[1]];
+        var place = pm && placeOf(pm.body);
+        if (place) intents.openDirections(env, { lat: place.lat, lon: place.lon, query: place.query, name: place.label });
+        return true;
+      }
+
       var metrics = (env.cache && env.cache('_convoMetrics')) || { listH: 0, maxScroll: 0 };
       var listH = metrics.listH || 0;
       var maxScroll = metrics.maxScroll || 0;
@@ -268,7 +291,7 @@ module.exports = {
     var layout = [];
     var contentH = 0;
     for (var i = 0; i < msgs.length; i++) {
-      var b = layoutBubble(ctx, msgs[i].body, formatTime(msgs[i].date, env), maxBubW);
+      var b = layoutBubble(ctx, env, msgs[i].body, formatTime(msgs[i].date, env), maxBubW);
       layout.push({ top: contentH, lay: b });
       contentH += b.h + BUB_GAP;
     }
@@ -326,6 +349,22 @@ module.exports = {
         ctx.setFont(FONT.body);
         for (var k = 0; k < lines.length; k++) {
           ctx.fillText(lines[k], bx + BUB_PADX, bubTop + BUB_TOP + k * LINE_H);
+        }
+
+        if (lo.lay.place) {
+          var kx = bx + BUB_PADX, kw = bw - BUB_PADX * 2, kh = dirKeyH(env);
+          var ky = bubTop + BUB_TOP + lines.length * LINE_H + GAP;
+          var kid = 'place_' + j;
+          // Inverse of the bubble; a press flips it back.
+          var keyDark = !isSent !== (env.input.pressed === kid);  // lint-render-input: allow
+          ctx.setColor(keyDark ? '#000000' : '#FFFFFF');
+          ctx.fillRect(kx, ky, kw, kh);
+          ctx.setColor(keyDark ? '#FFFFFF' : '#000000');
+          ctx.setFont(FONT.body, 'bold');
+          ctx.fillText(truncateText(ctx, 'Directions \u2192 ' + lo.lay.place.label, kw - BUB_PADX * 2),
+                       kx + BUB_PADX, ky + Math.floor((kh - FONT.body) / 2));
+          ctx.setColor(isSent ? '#FFFFFF' : '#000000');
+          if (ky >= listTop && ky + kh <= listBottom) env.hitZone(kx, ky, kw, kh, kid);
         }
 
         ctx.setFont(FONT.small);

@@ -23,6 +23,8 @@
 //                                       payload}} labels the dropped pin; a
 //                                       tap on it puts payload in
 //                                       cacheShared(key) and navigates to spec
+//   openDirections(env, place) -> bool  route overview to {lat, lon} or an
+//                                       address {query}
 //   canDial(env)               -> bool
 //   dial(env, number)          -> bool  place a call (Android ACTION_CALL,
 //                                       iOS tel: URL)
@@ -108,17 +110,21 @@ function openPlace(env, query, pin) {
   return openUrl(env, 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(query));
 }
 
-// Directions to a known point: app.map opens its Overview on the route (or
-// Google Maps directions when links go to Android). place: {lat, lon, name,
-// label, open}; open is what tapping the destination pin brings back.
+// Directions: app.map opens its Overview on the route (or Google Maps
+// directions when links go to Android). place: {lat, lon, name, label, open}
+// for a known point (open is what tapping the destination pin brings back),
+// or {query, name} for an address the map geocodes (a place found in text,
+// lib/_placetext.js).
 function openDirections(env, place) {
-  if (!place || typeof place.lat !== 'number' || typeof place.lon !== 'number') return false;
+  var at = place && typeof place.lat === 'number' && typeof place.lon === 'number';
+  if (!at && !(place && place.query)) return false;
   if (linkHandler(env) === 'berrry' && (typeof hostSupports !== 'function' || hostSupports(env, 'network'))) {
     env.cacheShared('_mapDirections', place);
     env.navigate('app.map@full()');
     return true;
   }
-  return openUrl(env, 'https://www.google.com/maps/dir/?api=1&destination=' + place.lat + ',' + place.lon);
+  return openUrl(env, 'https://www.google.com/maps/dir/?api=1&destination=' +
+                 (at ? place.lat + ',' + place.lon : encodeURIComponent(place.query)));
 }
 
 function telDigits(number) {
