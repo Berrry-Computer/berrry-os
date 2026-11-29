@@ -6,8 +6,10 @@
 // looked: new or changed blocks on a gray band with a margin bar, removed
 // ones struck through. Undo puts that version back; Seen accepts it.
 //
-// Word files (.docx, old .doc) open read-only as Markdown (lib/_docx.js,
-// lib/_doc.js); Save as .md makes an editable copy beside them.
+// .docx is edited in place (lib/_docx.js): a block edit rewrites just that
+// paragraph, and tracked changes (an agent's, Word's) show as gray blocks
+// with deletions struck, with Accept / Reject for the whole file. Old .doc
+// opens read-only (lib/_doc.js); Save as .md makes an editable copy.
 //
 // Params: path (data-relative, e.g. office/plan.md), line (jump to the page
 // holding that 1-based source line). No path: the file list.
@@ -34,14 +36,37 @@ function readText(env, path, d) {
   return r.md;
 }
 
+function isDocx(path) { return /\.docx$/i.test(path); }
+
+// .docx: Markdown plus the paragraph ranges it came from; blocks holding
+// tracked changes are the "changed" ones.
+function loadDocx(env, path, d) {
+  var bytes = env.fs.readBytes(path);
+  if (!bytes) return null;
+  var r = require('_docx').read(bytes, { revisions: true });
+  d.docx = { bytes: bytes, blocks: r.blocks, rev: r.revisions };
+  d.kept = r.kept;
+  // Edits map block i to paragraph i; if the two ever disagree, stay read-only.
+  d.readOnly = MD.blocks(r.md).length !== r.blocks.length;
+  var added = {}, n = 0;
+  r.blocks.forEach(function (b, i) { if (b.rev) { added[i] = true; n++; } });
+  d.changes = n ? { added: added, removed: [] } : null;
+  return r.md;
+}
+
 function load(env, path) {
   var d = { path: path, readOnly: isWord(path), kept: [], prev: null, changes: null };
   var text;
-  try { text = readText(env, path, d); } catch (e) { d.err = String(e && e.message || e); text = ''; }
+  try { text = isDocx(path) ? loadDocx(env, path, d) : readText(env, path, d); } catch (e) { d.err = String(e && e.message || e); text = ''; }
   if (text == null) return null;
   d.text = d.base = text;
   d.mtime = mtime(env, path);
   return d;
+}
+
+function writeDocx(env, d, bytes) {
+  env.fs.writeBytes(d.path, bytes);
+  docs[d.path] = load(env, d.path);
 }
 
 function doc(env) {
@@ -50,6 +75,7 @@ function doc(env) {
   var d = docs[path];
   if (!d) return (docs[path] = load(env, path));
   var m = mtime(env, path);
+  if (m && m !== d.mtime && d.docx) return (docs[path] = load(env, path) || d);
   if (m && m !== d.mtime) {
     var text = null;
     try { text = readText(env, path, d); } catch (e) { text = null; }
@@ -223,6 +249,7 @@ function drawRow(ctx, env, r, y, L) {
     ctx.fillText(s.t, r.x + s.x, ty);
     var sw = ctx.measureText(s.t).width;
     if (s.run.link) ctx.fillRect(r.x + s.x, ty + r.st.size + 2, sw, 1);
+    if (s.run.strike) ctx.fillRect(r.x + s.x, ty + Math.round(r.st.size * 0.55), sw, 2);
     endX = r.x + s.x + sw;
   });
   if (r.removed) ctx.fillRect(r.x, ty + Math.round(r.st.size * 0.55), endX - r.x, 2);
@@ -263,6 +290,15 @@ function drawList(ctx, env) {
 function drawFooter(ctx, env, d, s, page, total) {
   var W = env.w, y = env.h - KEY_H, n = changeCount(d);
   ctx.setColor('#000000');
+  if (n && d.docx) {
+    ctx.fillRect(0, y, W, 4);
+    var au = d.docx.rev.authors.join(', ') || 'Someone';
+    ctx.setFont(FONT.body, 'bold');
+    ctx.fillText(au + ': ' + n + (n === 1 ? ' tracked change' : ' tracked changes'), PAD, y + (KEY_H - FONT.body) / 2, W - PAD * 2 - 260);
+    drawButton(ctx, env, 'Reject', W - PAD - 240 - GAP, y + 8, 120, KEY_H - 14, 'reject');
+    drawButton(ctx, env, 'Accept', W - PAD - 120, y + 8, 120, KEY_H - 14, 'accept', { filled: true });
+    return;
+  }
   if (n) {
     ctx.fillRect(0, y, W, 4);
     var by = env.cacheShared && env.cacheShared('office_by');
@@ -308,6 +344,15 @@ function drawEditor(ctx, env, d, s) {
 
 function finishEdit(env, d, s, mode) {
   var e = s.edit;
+  if (mode !== 'cancel' && d.docx) {
+    var DX = require('_docx'), src0 = mode === 'delete' ? '' : String(s.draft || ''), old = e.i >= 0 ? MD.blocks(d.text)[e.i] : null;
+    try {
+      if (old && old.src.replace(/^\u200B/, '') !== src0) writeDocx(env, d, DX.edit(d.docx.bytes, e.i, src0));
+      else if (!old && src0.replace(/\s/g, '')) writeDocx(env, d, DX.insert(d.docx.bytes, d.docx.blocks.length - 1, src0));
+    } catch (err) { d.note = String(err && err.message || err); }
+    s.edit = null; s.draft = ''; s.focus = null;
+    return;
+  }
   if (mode !== 'cancel') {
     var bl = e.i >= 0 ? MD.blocks(d.text)[e.i] : null, src = mode === 'delete' ? '' : String(s.draft || '');
     if (bl && bl.src !== src) write(env, d, MD.replace(d.text, bl, src));
@@ -325,6 +370,12 @@ function onDocInput(env, d, s) {
     if (hit === 'delete') { finishEdit(env, d, s, 'delete'); return claimed(); }
     var f = fieldInput(env, s, 'draft', { id: 'blk', focused: true, multiline: true });
     return f.changed ? claimed() : (hit ? claimed(false) : false);
+  }
+  d.note = null;
+  if (d.docx && (hit === 'accept' || hit === 'reject')) {
+    var DXr = require('_docx');
+    writeDocx(env, d, hit === 'accept' ? DXr.accept(d.docx.bytes) : DXr.reject(d.docx.bytes));
+    return claimed();
   }
   if (hit === 'saveas') {
     var base = d.path.replace(/\.docx?$/i, ''), to = base + '.md', k = 2;
@@ -344,7 +395,9 @@ function onDocInput(env, d, s) {
   if (hit && hit.indexOf('blk:') === 0 && !d.readOnly) {
     var i = +hit.slice(4), bl = MD.blocks(d.text)[i];
     if (!bl) return false;
-    s.edit = { i: i }; s.draft = bl.src; s.focus = 'blk';
+    if (d.docx && d.docx.blocks[i] && d.docx.blocks[i].rev) { d.note = 'This paragraph has tracked changes: Accept or Reject them first.'; return claimed(); }
+    if (d.docx && d.docx.blocks[i] && d.docx.blocks[i].type === 'table') { d.note = 'Tables in .docx are not editable here yet.'; return claimed(); }
+    s.edit = { i: i }; s.draft = bl.src.replace(/^\u200B/, ''); s.focus = 'blk';
     return claimed();
   }
   var sw = inp.swipe && inp.swipe.active && inp.swipe.dir;
@@ -376,7 +429,7 @@ function publish(env, d, s, pageRows) {
   env.cacheShared('office_state', { app: 'doc', path: d.path, page: (s.page || 0) + 1,
     lines: lines.length ? [lines[0].b.line0 + 1, lines[lines.length - 1].b.line1 + 1] : null,
     editing: e ? (bl ? { lines: [bl.line0 + 1, bl.line1 + 1] } : { new: true }) : null,
-    changed: changeCount(d), ts: Date.now() });
+    changed: changeCount(d), tracked: d.docx ? d.docx.rev.count : undefined, ts: Date.now() });
 }
 
 module.exports = {
@@ -405,15 +458,20 @@ module.exports = {
     if (!pathOf(env)) { drawList(ctx, env); return; }
     var s = env.state, d = doc(env), name = pathOf(env).split('/').pop().replace(/\.(md|markdown|txt|docx?)$/i, '');
     ctx.clear('#FFFFFF');
-    var y = drawHeader(ctx, env, name, d && d.readOnly && !d.err ? { actions: [{ label: 'Save as .md', id: 'saveas', filled: true }] } : undefined);
+    var y = drawHeader(ctx, env, name, d && d.readOnly && !d.docx && !d.err ? { actions: [{ label: 'Save as .md', id: 'saveas', filled: true }] } : undefined);
     if (!d || d.err) { drawEmptyState(ctx, env, y + PAD, { title: 'Cannot open ' + name, body: d && d.err ? d.err : 'The file is missing.' }); return; }
     if (d.readOnly) {
       ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, env.w, 56); ctx.setColor('#000000');
       ctx.setFont(FONT.small, 'bold');
-      ctx.fillText('Word file: read only. Save as .md to edit.', PAD, y + 8, env.w - PAD * 2);
+      ctx.fillText(d.docx ? 'Word file: shown read only (its layout does not map to blocks).' : 'Old Word file: read only. Save as .md to edit.', PAD, y + 8, env.w - PAD * 2);
       ctx.setFont(FONT.small);
       ctx.fillText(d.kept.length ? 'Not shown, kept in the file: ' + d.kept.join(', ') : 'The original is never changed.', PAD, y + 30, env.w - PAD * 2);
       y += 56;
+    }
+    if (d.note) {
+      ctx.setColor('#000000'); ctx.fillRect(0, y, env.w, 40); ctx.setColor('#FFFFFF');
+      ctx.setFont(FONT.small, 'bold'); ctx.fillText(d.note, PAD, y + 12, env.w - PAD * 2); ctx.setColor('#000000');
+      y += 40;
     }
     var L = layoutDoc(ctx, env, d);
     var pages = paginate(L.rows, env.h - footerH(env, d) - y - GAP);

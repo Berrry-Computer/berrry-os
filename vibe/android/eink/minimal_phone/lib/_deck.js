@@ -1,10 +1,14 @@
 // _deck.js -- decks for app.deck and the office bridge (docs/office.md).
 // A deck is office/<name>/pages.json: the same pages app.pager presents
 // ({type:'slide', title, heading, body, bullets, footer, notes}, or widget /
-// mermaid pages). .pptx and old .ppt open read-only; saveAs makes a deck.
+// mermaid pages). .pptx is edited in place through lib/_pptx.js (only the
+// slides and parts that changed); old .ppt opens read-only; saveAs makes a
+// deck from either.
 //
 //   open(env, path) -> { path, pages, readOnly, kept, kind: 'deck'|'pptx'|'ppt' }
-//   save(env, deck) -> bool              pages.json, pretty-printed
+//   save(env, deck) -> bool              pages.json pretty-printed, or the
+//                                        .pptx rewritten; deck.dropped lists
+//                                        edits a .pptx slide had no box for
 //   saveAs(env, deck, dir) -> path        office/<dir>/pages.json (never overwrites)
 //   toText(page) / fromText(text, old)    a slide as editable text:
 //       # Heading / body lines / - bullet (indent kept) / > footer / Notes: ...
@@ -30,7 +34,8 @@ function open(env, path) {
     var bytes = env.fs.readBytes(path);
     if (!bytes) return null;
     var r = require(k === 'pptx' ? '_pptx' : '_ppt').read(bytes);
-    return { path: path, kind: k, pages: r.pages, readOnly: true, kept: r.kept };
+    return { path: path, kind: k, pages: r.pages, readOnly: k === 'ppt', kept: r.kept,
+             bytes: k === 'pptx' ? bytes : null, orig: k === 'pptx' ? JSON.parse(JSON.stringify(r.pages)) : null };
   }
   var raw = env.fs.read(path);
   if (raw == null) return null;
@@ -47,13 +52,25 @@ function serialize(deck) {
 
 function save(env, deck) {
   if (deck.readOnly) return false;
+  if (deck.kind === 'pptx') {
+    var PX = require('_pptx'), res = PX.write(deck.bytes, deck.orig, deck.pages);
+    var w = env.fs.writeBytes(deck.path, res.bytes);
+    if (typeof w === 'number' ? w < 0 : w === false) return false;
+    // Re-read: new slides now have their parts (_slide), and this is the new baseline.
+    var r = PX.read(res.bytes);
+    deck.bytes = res.bytes; deck.pages = r.pages; deck.orig = JSON.parse(JSON.stringify(r.pages));
+    deck.dropped = res.dropped;
+    return true;
+  }
   return env.fs.write(deck.path, serialize(deck)) !== false;
 }
 
 function saveAs(env, deck, dir) {
   var path = 'office/' + dir + '/pages.json';
   if (env.fs.stat && env.fs.stat(path)) return null;
-  var copy = { path: path, pages: deck.pages, extra: null };
+  var copy = { path: path, pages: deck.pages.map(function (p) {
+    var q = {}; for (var k in p) if (k.charAt(0) !== '_') q[k] = p[k]; return q;   // drop _slide/_src
+  }), extra: null };
   return env.fs.write(path, serialize(copy)) !== false ? path : null;
 }
 

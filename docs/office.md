@@ -7,9 +7,8 @@ are editors that show what changed. The design deck:
 `app.pager@full(path=ui/office/pages.json)` (`vibe/data/ui/office/`).
 
 Status: **sheets** (`app.sheet@full`), **docs** (`app.doc@full`, Markdown) and
-**decks** (`app.deck@full`) ship. Word and PowerPoint files, old and new, open
-read-only with Save as to the simple format. Editing `.docx`/`.pptx` in place
-is designed, not built.
+**decks** (`app.deck@full`) ship. `.xlsx`, `.docx` and `.pptx` are edited in
+place; the old binary `.xls`, `.doc` and `.ppt` open read-only with Save as.
 
 ## Files
 
@@ -18,8 +17,8 @@ Everything lives in `vibe/data/office/`.
 | Kind | New files | Opened files |
 | --- | --- | --- |
 | Sheet | `.csv` | `.xlsx`/`.xlsm` edited in place; old `.xls` read-only |
-| Doc | `.md` | `.md`/`.txt` edited; `.docx` and old `.doc` read-only, Save as `.md` |
-| Deck | `<name>/pages.json` (what `app.pager` presents) | that; `.pptx` and old `.ppt` read-only, Save as deck |
+| Doc | `.md` | `.md`/`.txt` and `.docx` edited in place; old `.doc` read-only, Save as `.md` |
+| Deck | `<name>/pages.json` (what `app.pager` presents) | that and `.pptx` edited in place; old `.ppt` read-only, Save as deck |
 
 A deck page is `{type:'slide', title, heading, body, bullets, footer, notes}`
 (or any `app.pager` page: a widget `spec`, a `mermaid` diagram). In the app a
@@ -57,6 +56,20 @@ way.
   fields (results), built-in headings, lists as bullets; no bold or fonts.
   `.pptx`/`.ppt`: titles, body, bullets, tables, notes (pptx); no layout or
   pictures. Each lists what it did not carry, on screen and in `convert`.
+- **`.docx` in place.** A block edit rewrites only that `<w:p>` (its
+  `pPr` style/numbering kept, runs rebuilt with the first run's formatting);
+  every other part of the package keeps its bytes. Tables are not editable
+  yet. Agent edits through `office edit` are real Word tracked changes
+  (`w:del`/`w:ins`, author = `--by`): Docs shows them as gray blocks with
+  deletions struck, and Accept / Reject (or `office review`) applies them to
+  the file. Your own edits in the app are plain edits.
+- **`.pptx` in place.** A slide edit replaces the paragraphs of the shape the
+  field came from (title, body placeholder, subtitle/text box, notes page),
+  keeping the first paragraph's formatting. Reorder and delete edit the
+  presentation's slide list (a deleted slide's part and notes go too); a new
+  slide clones the one before it. Edits with nowhere to go (a heading on a
+  slide with no title box, text that came from a table) are listed, not lost
+  silently.
 - **Docs are edited by block.** A tap opens one block's Markdown source (a
   paragraph, list item, heading, table); Save replaces exactly those lines,
   so the rest of the file, an agent's formatting included, is untouched.
@@ -78,6 +91,11 @@ node scripts/vibe-data office open --path office/plan.md --line 12 --by claude
 node scripts/vibe-data office open --path "office/Board update/pages.json" --slide 3
 node scripts/vibe-data office read --path office/memo.docx       # Markdown (also .doc)
 node scripts/vibe-data office read --path office/talk.pptx       # deck pages (also .ppt, pages.json)
+node scripts/vibe-data office edit --path office/memo.docx --block 2 --text 'New words' --by claude   # tracked change
+node scripts/vibe-data office edit --path office/memo.docx --after -1 --text 'Last paragraph' --by claude
+node scripts/vibe-data office review --path office/memo.docx --accept    # or --reject
+node scripts/vibe-data office slide --path office/talk.pptx --slide 2 --text '# Plan\n- Ship\n- Review'
+node scripts/vibe-data office slide --path office/talk.pptx --add --text '# Thanks'
 node scripts/vibe-data office convert --path office/memo.doc     # -> office/memo.md
 node scripts/vibe-data office convert --path office/talk.ppt     # -> office/talk/pages.json
 ```
@@ -103,8 +121,10 @@ for `app.sheet@full`, `app.doc@full` or `app.deck@full` with `? path=office/<fil
 | `lib/_xml.js`, `lib/_csv.js` | offset-keeping XML tokenizer; RFC 4180 CSV |
 | `lib/_fflate.js` | vendored fflate (ZIP), see NOTICE.md |
 | `lib/_md.js` | Markdown blocks with line ranges, inline runs, block diff |
-| `lib/_docx.js`, `lib/_doc.js` | Word readers -> Markdown (`.doc` on `_cfb.js`, piece table + PAPX) |
-| `lib/_pptx.js`, `lib/_ppt.js` | PowerPoint readers -> deck pages (`.ppt` record walk) |
+| `lib/_docx.js` | `.docx` <-> Markdown blocks: read, edit/insert in place, tracked changes, accept/reject |
+| `lib/_doc.js` | old `.doc` reader -> Markdown (`_cfb.js`, piece table + PAPX) |
+| `lib/_pptx.js` | `.pptx` <-> deck pages: read, write in place (text, order, delete, clone) |
+| `lib/_ppt.js` | old `.ppt` reader -> deck pages (record walk) |
 | `lib/_deck.js` | deck model: open any of the three, save, slide <-> text, slide diff |
 | `apps/productivity/{sheet,doc,deck}@full/` | the apps |
 | `data/providers/office/` | the bridge provider |

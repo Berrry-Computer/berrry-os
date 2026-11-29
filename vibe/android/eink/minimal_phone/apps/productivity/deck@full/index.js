@@ -3,7 +3,8 @@
 // just the pager. Tap a slide to edit it as text (# heading, body lines,
 // - bullets, > footer, Notes: ...); + Slide, Delete; Earlier / Later in the
 // editor move a slide. The only < > on screen are the pager's.
-// .pptx and old .ppt open read-only; Save as deck makes an editable copy.
+// .pptx is edited in place (lib/_pptx.js: only the slides that changed);
+// old .ppt opens read-only, Save as deck makes an editable copy.
 // An agent edits pages.json itself; the open app notices, marks the slides
 // that changed and offers Undo / Seen.
 //
@@ -41,7 +42,7 @@ function deck(env) {
   if (m && m !== d.mtime && !d.err) {
     var nd = load(env, path);
     if (nd && !nd.err) {
-      nd.prev = d.prev != null ? d.prev : d.raw;
+      nd.prev = d.prev != null ? d.prev : (d.kind === 'pptx' ? d.bytes : d.raw);
       nd.base = d.base;
       var ch = DK.diff(d.base, nd.pages);
       nd.changes = Object.keys(ch.added).length || ch.removed ? ch : null;
@@ -56,7 +57,7 @@ function changeCount(d) { return d && d.changes ? Object.keys(d.changes.added).l
 
 function write(env, d) {
   if (!DK.save(env, d)) { d.err = 'Could not save'; return; }
-  d.raw = env.fs.read(d.path);
+  d.raw = d.kind === 'pptx' ? null : env.fs.read(d.path);
   d.mtime = mtime(env, d.path);
   if (!d.changes) d.base = d.pages;
   else { var ch = DK.diff(d.base, d.pages); d.changes = Object.keys(ch.added).length || ch.removed ? ch : null; }
@@ -239,10 +240,15 @@ function onDeckInput(env, d, s) {
     var f = fieldInput(env, s, 'draft', { id: 'slide', focused: true, multiline: true });
     return f.changed ? claimed() : (hit ? claimed(false) : false);
   }
-  if (hit === 'undo' && d.prev != null) { env.fs.write(d.path, d.prev); decks[d.path] = load(env, d.path); return claimed(); }
+  if (hit === 'undo' && d.prev != null) {
+    if (typeof d.prev === 'string') env.fs.write(d.path, d.prev); else env.fs.writeBytes(d.path, d.prev);
+    decks[d.path] = load(env, d.path);
+    return claimed();
+  }
   if (hit === 'seen') { d.base = d.pages; d.changes = null; d.prev = null; return claimed(); }
   if (hit === 'present') {
-    var params = d.readOnly ? { pages: d.pages, start: s.sel } : { path: d.path, start: s.sel };
+    // The pager reads pages.json itself; a .pptx/.ppt hands it the pages.
+    var params = d.kind === 'deck' ? { path: d.path, start: s.sel } : { pages: d.pages, start: s.sel };
     env.navigate('app.pager@full()', params);
     return claimed();
   }
@@ -334,7 +340,7 @@ module.exports = {
     if (d.readOnly) {
       ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, W, 56); ctx.setColor('#000000');
       ctx.setFont(FONT.small, 'bold');
-      ctx.fillText('PowerPoint file: read only. Save as deck to edit.', PAD, y + 8, W - PAD * 2);
+      ctx.fillText('Old PowerPoint file: read only. Save as deck to edit.', PAD, y + 8, W - PAD * 2);
       ctx.setFont(FONT.small);
       ctx.fillText('Not shown, kept in the file: ' + d.kept.join(', '), PAD, y + 30, W - PAD * 2);
       y += 56;
@@ -347,7 +353,8 @@ module.exports = {
     y = pr.y + pr.h + 6;
     ctx.setFont(FONT.small);
     var cur = d.pages[s.sel];
-    ctx.fillText(n ? 'Slide ' + (s.sel + 1) + ' of ' + n + (cur && cur.notes ? '  ·  Notes: ' + cur.notes : '') : 'No slides', PAD, y, W - PAD * 2);
+    if (d.dropped && d.dropped.length) { ctx.setFont(FONT.small, 'bold'); ctx.fillText('Not saved into the .pptx: ' + d.dropped.join('; '), PAD, y, W - PAD * 2); }
+    else ctx.fillText(n ? 'Slide ' + (s.sel + 1) + ' of ' + n + (cur && cur.notes ? '  ·  Notes: ' + cur.notes : '') : 'No slides', PAD, y, W - PAD * 2);
     y += 26;
     // Thumbnail grid, paged with the shared pager.
     var cols = 3, gap = GAP, tw = Math.floor((W - PAD * 2 - gap * (cols - 1)) / cols), th = Math.round(tw * 0.56) + 22;

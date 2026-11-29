@@ -14,6 +14,12 @@
 //   vibe-data office recalc --path P [--sheet S]    shown values as CSV rows
 //   vibe-data office set --path P --cell B4 --value '=SUM(B2:B3)' [--sheet S] [--by claude]
 //   vibe-data office convert --path office/old.xls [--to xlsx|csv]
+//   vibe-data office edit --path office/memo.docx --block 3 --text 'New words' [--by claude] [--plain]
+//       one block (index from `read`); .docx: a tracked change by --by unless --plain;
+//       --after N inserts after block N (-1 = end), --delete removes; also works on .md
+//   vibe-data office review --path office/memo.docx --accept | --reject   all tracked changes
+//   vibe-data office slide --path office/talk.pptx --slide 2 --text '# Title\n- point' [--by claude]
+//       replace slide N (1-based); --add [--after N] inserts, --delete removes; .pptx or pages.json
 //   vibe-data office convert --path office/memo.docx          (.doc/.docx -> .md)
 //   vibe-data office convert --path office/talk.pptx          (.ppt/.pptx -> office/talk/pages.json)
 //
@@ -105,17 +111,25 @@ module.exports = {
 
   read: function (env, args) {
     var ap = args && args.path ? String(args.path) : '';
+    if (/\.docx$/i.test(ap)) {
+      var bx = env.fs.readBytes(ap);
+      if (!bx) throw new Error('cannot read ' + ap);
+      var rx = require('_docx').read(bx, { revisions: true });
+      return { path: ap, readOnly: false, kept: rx.kept, tracked: rx.revisions, markdown: rx.md,
+               blocks: MD.blocks(rx.md).map(function (b, i) { return { block: i, type: rx.blocks[i] ? rx.blocks[i].type : b.type, tracked: !!(rx.blocks[i] && rx.blocks[i].rev), text: b.src.replace(/^\u200B/, '') }; }) };
+    }
     if (isWord(ap)) { var w = wordMd(env, ap); return { path: ap, readOnly: true, kept: w.kept, markdown: w.md }; }
     if (isDeck(ap)) {
       var dk = DK.open(env, ap);
       if (!dk) throw new Error('cannot read ' + ap);
-      return { path: ap, readOnly: dk.readOnly, kept: dk.kept, slides: dk.pages.length, pages: dk.pages };
+      return { path: ap, readOnly: dk.readOnly, kept: dk.kept, slides: dk.pages.length,
+               pages: dk.pages.map(function (p) { var q = {}; for (var k in p) if (k.charAt(0) !== '_') q[k] = p[k]; return q; }) };
     }
     if (isDoc(args && args.path)) {
       var text = env.fs.read(String(args.path));
       if (text == null) throw new Error('cannot read ' + args.path);
-      return { path: String(args.path), blocks: MD.blocks(text).map(function (b) {
-        return { type: b.type, lines: [b.line0 + 1, b.line1 + 1], text: b.text != null ? b.text : undefined };
+      return { path: String(args.path), blocks: MD.blocks(text).map(function (b, i) {
+        return { block: i, type: b.type, lines: [b.line0 + 1, b.line1 + 1], text: b.src };
       }) };
     }
     var path = need(args, 'path'), wb = openBook(env, path), si = sheetIdx(wb, args.sheet), sh = wb.sheets[si];
@@ -155,6 +169,69 @@ module.exports = {
     if (!SH.save(env, wb)) throw new Error('write failed: ' + path);
     var c = wb.sheets[si].cells[cell];
     return { path: path, cell: cell, input: SH.input(c), shown: SH.show(c) };
+  },
+
+  edit: function (env, args) {
+    var path = need(args, 'path'), del = args['delete'] != null, after = args.after != null ? +args.after : null;
+    var text = del ? '' : String(args.text == null ? '' : args.text).replace(/\\n/g, '\n');
+    if (!del && after == null && args.block == null) throw new Error('--block N (or --after N to insert)');
+    if (!del && !text) throw new Error('--text (or --delete)');
+    var i = args.block != null ? +args.block : null;
+    by(env, args, path);
+    if (/\.docx$/i.test(path)) {
+      var DX = require('_docx'), bytes = env.fs.readBytes(path);
+      if (!bytes) throw new Error('cannot read ' + path);
+      var opts = { track: args.plain == null, author: args.by ? String(args.by).charAt(0).toUpperCase() + String(args.by).slice(1) : 'Agent' };
+      var out = after != null ? DX.insert(bytes, after, text, opts) : DX.edit(bytes, i, text, opts);
+      if (env.fs.writeBytes(path, out) < 0) throw new Error('write failed: ' + path);
+      return { path: path, tracked: opts.track, author: opts.track ? opts.author : null };
+    }
+    if (!isDoc(path)) throw new Error('edit is for docs (.md, .docx); sheets use set, decks use slide');
+    var md = env.fs.read(path);
+    if (md == null) throw new Error('cannot read ' + path);
+    var bl = MD.blocks(md);
+    if (after != null) {
+      var anchor = after >= 0 ? bl[after] : null;
+      md = anchor ? MD.replace(md, anchor, anchor.src + '\n\n' + text) : MD.append(md, text);
+    } else {
+      if (!bl[i]) throw new Error('no block ' + i + ' (have ' + bl.length + ')');
+      md = MD.replace(md, bl[i], text);
+    }
+    if (env.fs.write(path, md) === false) throw new Error('write failed: ' + path);
+    return { path: path, blocks: MD.blocks(md).length };
+  },
+
+  review: function (env, args) {
+    var path = need(args, 'path');
+    if (!/\.docx$/i.test(path)) throw new Error('review is for .docx tracked changes');
+    if ((args.accept == null) === (args.reject == null)) throw new Error('--accept or --reject');
+    var DX = require('_docx'), bytes = env.fs.readBytes(path);
+    if (!bytes) throw new Error('cannot read ' + path);
+    var n = DX.read(bytes, { revisions: true }).revisions.count;
+    if (env.fs.writeBytes(path, args.accept != null ? DX.accept(bytes) : DX.reject(bytes)) < 0) throw new Error('write failed');
+    return { path: path, changes: n, done: args.accept != null ? 'accepted' : 'rejected' };
+  },
+
+  slide: function (env, args) {
+    var path = need(args, 'path'), dk = DK.open(env, path);
+    if (!dk) throw new Error('cannot read ' + path);
+    if (dk.readOnly) throw new Error(path + ' is an old .ppt (read-only): office convert --path ' + path + ' first');
+    var pages = dk.pages.slice(), n = args.slide != null ? +args.slide - 1 : null;
+    var text = String(args.text == null ? '' : args.text).replace(/\\n/g, '\n');
+    if (args['delete'] != null) {
+      if (!pages[n]) throw new Error('no slide ' + (n + 1));
+      pages.splice(n, 1);
+    } else if (args.add != null) {
+      var at = args.after != null ? +args.after : pages.length;
+      pages.splice(at, 0, DK.fromText(text, null));
+    } else {
+      if (!pages[n]) throw new Error('--slide N (1-' + pages.length + ')');
+      pages[n] = DK.fromText(text, pages[n]);
+    }
+    dk.pages = pages;
+    by(env, args, path);
+    if (!DK.save(env, dk)) throw new Error('write failed: ' + path);
+    return { path: path, slides: dk.pages.length, dropped: dk.dropped || [] };
   },
 
   convert: function (env, args) {
