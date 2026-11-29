@@ -19,7 +19,8 @@
  * class -- ContactsContract$CommonDataKinds$Phone -> "phone". Without that,
  * every provider that addresses its table the documented way (contacts, sms,
  * calllog) queries `null` and reads back an empty result that looks exactly
- * like a device with no data on it. */
+ * like a device with no data on it. A bare authority (content://sms) names
+ * the table itself. */
 static const char* FAKE_JNI_PRELUDE =
 "globalThis.__tbMakeJni = function(env){\n"
 "  var F = globalThis.__tbFakes || {};\n"
@@ -31,8 +32,8 @@ static const char* FAKE_JNI_PRELUDE =
 "    if (/calendars/.test(uri)) return 'calendars';\n"
 "    if (/instances/.test(uri)) return 'instances';\n"
 "    if (/events/.test(uri))    return 'events';\n"
-"    var m = uri.match(/content:\\/\\/[^/]+\\/([a-zA-Z_]+)/);\n"
-"    return m ? m[1] : null;\n"
+"    var m = uri.match(/content:\\/\\/([^/]+)(?:\\/([a-zA-Z_]+))?/);\n"
+"    return m ? (m[2] || m[1]) : null;\n"
 "  }\n"
 "  function rowsFor(uri, columns){\n"
 "    var key = tableFor(uri);\n"
