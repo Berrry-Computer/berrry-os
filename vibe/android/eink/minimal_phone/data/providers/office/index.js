@@ -6,7 +6,9 @@
 //   vibe-data office list
 //   vibe-data office state                          what's open, selected cell
 //   vibe-data office open --path office/trip.xlsx [--cell B4] [--sheet Notes] [--by claude]
+//   vibe-data office open --path office/plan.md [--line 12] [--by claude]   docs open in app.doc
 //   vibe-data office read --path P [--sheet S] [--range A1:D10]   inputs + shown values
+//                                                   (.md: the blocks with their line ranges)
 //   vibe-data office recalc --path P [--sheet S]    shown values as CSV rows
 //   vibe-data office set --path P --cell B4 --value '=SUM(B2:B3)' [--sheet S] [--by claude]
 //   vibe-data office convert --path office/old.xls [--to xlsx|csv]
@@ -15,9 +17,12 @@
 // .xls in place: it is read-only, convert makes the .xlsx beside it.
 
 var SH = require('_sheet');
+var MD = require('_md');
 var F = require('_formula');
 
 var DIR = 'office';
+
+function isDoc(p) { return /\.(md|markdown|txt)$/i.test(p); }
 
 function need(args, key) {
   if (!args || args[key] == null || args[key] === '') throw new Error('missing --' + key);
@@ -45,7 +50,7 @@ function by(env, args, path) {
 module.exports = {
   list: function (env) {
     var files = (env.fs.readDirStat ? env.fs.readDirStat(DIR) : null) || [];
-    return files.filter(function (f) { return !f.isDir && /\.(csv|xlsx|xlsm|xls)$/i.test(f.name); })
+    return files.filter(function (f) { return !f.isDir && /\.(csv|xlsx|xlsm|xls|md|markdown|txt)$/i.test(f.name); })
       .sort(function (a, b) { return b.mtime - a.mtime; })
       .map(function (f) { return { path: DIR + '/' + f.name, size: f.size, mtime: f.mtime, readOnly: /\.xls$/i.test(f.name) }; });
   },
@@ -56,6 +61,12 @@ module.exports = {
 
   open: function (env, args) {
     var path = need(args, 'path'), p = { path: path };
+    if (isDoc(path)) {
+      if (args.line) p.line = +args.line;
+      by(env, args, path);
+      env.navigate('app.doc@full()', p);
+      return { opened: path, line: p.line || null };
+    }
     if (args.cell) p.cell = String(args.cell);
     if (args.sheet != null) p.sheet = String(args.sheet);
     by(env, args, path);
@@ -64,6 +75,13 @@ module.exports = {
   },
 
   read: function (env, args) {
+    if (isDoc(args && args.path)) {
+      var text = env.fs.read(String(args.path));
+      if (text == null) throw new Error('cannot read ' + args.path);
+      return { path: String(args.path), blocks: MD.blocks(text).map(function (b) {
+        return { type: b.type, lines: [b.line0 + 1, b.line1 + 1], text: b.text != null ? b.text : undefined };
+      }) };
+    }
     var path = need(args, 'path'), wb = openBook(env, path), si = sheetIdx(wb, args.sheet), sh = wb.sheets[si];
     var r0 = 0, c0 = 0, r1 = sh.rows - 1, c1 = sh.cols - 1;
     if (args.range) {
@@ -92,6 +110,7 @@ module.exports = {
 
   set: function (env, args) {
     var path = need(args, 'path'), wb = openBook(env, path);
+    if (isDoc(path)) throw new Error('docs are plain Markdown: edit the file');
     if (wb.readOnly) throw new Error(path + ' is an old .xls (read-only): office convert --path ' + path + ' first');
     var si = sheetIdx(wb, args.sheet), cell = need(args, 'cell').toUpperCase();
     if (!F.parseAddr(cell)) throw new Error('bad --cell ' + cell);

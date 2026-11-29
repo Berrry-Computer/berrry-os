@@ -1,0 +1,392 @@
+// app.doc@full -- Markdown documents on e-ink, agent first (docs/office.md).
+// Files live in vibe/data/office/*.md. The page is paged, never scrolled.
+// Tap a block to edit its source (one block = one paragraph, list item,
+// heading, table...), + Add appends one. An agent edits the file itself; this
+// app notices the new mtime, reloads, and marks what changed since you last
+// looked: new or changed blocks on a gray band with a margin bar, removed
+// ones struck through. Undo puts that version back; Seen accepts it.
+//
+// Params: path (data-relative, e.g. office/plan.md), line (jump to the page
+// holding that 1-based source line). No path: the file list.
+
+var MD = require('_md');
+
+var DIR = 'office';
+var KEY_H = 60;
+var docs = {};          // path -> open document (module scope)
+var lastPages = {};     // path -> page layout from the last render, for onInput
+
+function pathOf(env) { return (env.params && env.params.path) || null; }
+function mtime(env, p) { var st = env.fs.stat ? env.fs.stat(p) : null; return st ? st.mtime : 0; }
+
+function load(env, path) {
+  var text = env.fs.read(path);
+  if (text == null) return null;
+  return { path: path, text: text, base: text, prev: null, mtime: mtime(env, path), changes: null };
+}
+
+function doc(env) {
+  var path = pathOf(env);
+  if (!path) return null;
+  var d = docs[path];
+  if (!d) return (docs[path] = load(env, path));
+  var m = mtime(env, path);
+  if (m && m !== d.mtime) {
+    var text = env.fs.read(path);
+    if (text != null && text !== d.text) {
+      if (!d.prev) d.prev = d.text;              // what Undo restores
+      d.text = text;
+      d.changes = MD.diff(MD.blocks(d.base), MD.blocks(text));
+      if (!Object.keys(d.changes.added).length && !d.changes.removed.length) { d.changes = null; d.prev = null; d.base = text; }
+    }
+    d.mtime = m;
+  }
+  return d;
+}
+
+function changeCount(d) {
+  return d && d.changes ? Object.keys(d.changes.added).length + d.changes.removed.length : 0;
+}
+
+function write(env, d, text) {
+  d.text = text;
+  if (!d.changes) d.base = text;
+  else d.changes = MD.diff(MD.blocks(d.base), MD.blocks(text));
+  env.fs.write(d.path, text);
+  d.mtime = mtime(env, d.path);
+}
+
+// ---- layout -------------------------------------------------------------
+
+var STYLE = {
+  h1: { size: 26, bold: true, gap: 14 }, h2: { size: 22, bold: true, gap: 12 }, h3: { size: 18, bold: true, gap: 10 },
+  p: { size: 18, gap: 10 }, li: { size: 18, gap: 4 }, quote: { size: 18, gap: 10 }, code: { size: 16, gap: 10 },
+  table: { size: 16, gap: 10 }, hr: { size: 18, gap: 10 }
+};
+
+function styleOf(b) { return b.type === 'h' ? STYLE['h' + Math.min(3, b.level)] : STYLE[b.type]; }
+
+function setRunFont(ctx, size, run, bold) {
+  ctx.setFont(size, run.code ? 'mono' : (bold || run.b ? 'bold' : null));
+}
+
+// Word-wrap inline runs into lines of segments [{x, t, run}].
+function wrapRuns(ctx, runs, w, size, bold) {
+  var lines = [], line = [], x = 0;
+  runs.forEach(function (run) {
+    setRunFont(ctx, size, run, bold);
+    var parts = run.t.split(/(\s+)/);
+    parts.forEach(function (p) {
+      if (!p) return;
+      var pw = ctx.measureText(p).width;
+      if (/^\s+$/.test(p)) { if (x > 0) { line.push({ x: x, t: ' ', run: run }); x += ctx.measureText(' ').width; } return; }
+      if (x + pw > w && x > 0) {
+        while (line.length && line[line.length - 1].t === ' ') line.pop();
+        lines.push(line); line = []; x = 0;
+      }
+      line.push({ x: x, t: p, run: run });
+      x += pw;
+    });
+  });
+  if (line.length) lines.push(line);
+  return lines.length ? lines : [[]];
+}
+
+// One document -> rows [{h, bi, kind, ...}] that the pager packs into pages.
+// Removed blocks (outside edit) are interleaved as rows with removed: true.
+function layoutDoc(ctx, env, d) {
+  var W = env.w, x0 = PAD + 10, w = W - x0 - PAD, rows = [];
+  var bl = MD.blocks(d.text), ch = d.changes;
+  var removedAt = {};
+  if (ch) ch.removed.forEach(function (r) { (removedAt[r.before] = removedAt[r.before] || []).push(r.block); });
+  function addBlock(b, bi, flags) {
+    var st = styleOf(b), lh = Math.round(st.size * 1.45), first = true;
+    function row(h, extra) {
+      var r = { h: h, bi: bi, b: b, st: st, first: first, added: flags.added, removed: flags.removed };
+      for (var k in extra) r[k] = extra[k];
+      rows.push(r); first = false;
+    }
+    if (b.type === 'hr') { row(st.gap * 2 + RULE, { kind: 'hr' }); return; }
+    if (b.type === 'code') {
+      b.text.split('\n').forEach(function (t, i, all) { row(Math.round(st.size * 1.4) + (i === 0 ? st.gap : 0) + (i === all.length - 1 ? 6 : 0), { kind: 'code', t: t, top: i === 0 ? st.gap : 0 }); });
+      return;
+    }
+    if (b.type === 'table') {
+      b.rows.forEach(function (cells, i) { row(36 + (i === 0 ? st.gap : 0), { kind: 'trow', cells: cells, head: i === 0, ncol: b.rows[0].length, top: i === 0 ? st.gap : 0 }); });
+      return;
+    }
+    var indent = b.type === 'li' ? 28 + b.indent * 24 : b.type === 'quote' ? 20 : 0;
+    var lines = wrapRuns(ctx, MD.runs(b.text), w - indent, st.size, st.bold);
+    lines.forEach(function (segs, i) {
+      row(lh + (i === 0 ? st.gap : 0), { kind: 'text', segs: segs, x: x0 + indent, top: i === 0 ? st.gap : 0, lineIdx: i });
+    });
+  }
+  bl.forEach(function (b, i) {
+    (removedAt[i] || []).forEach(function (rb) { addBlock(rb, -1, { removed: true }); });
+    addBlock(b, i, { added: ch && ch.added[i] });
+  });
+  (removedAt[bl.length] || []).forEach(function (rb) { addBlock(rb, -1, { removed: true }); });
+  rows.push({ h: 64, kind: 'add', bi: -2 });
+  return { rows: rows, blocks: bl, x0: x0, w: w };
+}
+
+function paginate(rows, h) {
+  var pages = [], cur = [], used = 0;
+  rows.forEach(function (r) {
+    var rh = r.first || !cur.length ? r.h : r.h;
+    if (used + rh > h && cur.length) { pages.push(cur); cur = []; used = 0; }
+    cur.push(r); used += rh;
+  });
+  if (cur.length) pages.push(cur);
+  return pages;
+}
+
+// ---- drawing ------------------------------------------------------------
+
+function drawRow(ctx, env, r, y, L) {
+  var W = env.w, b = r.b;
+  if (r.kind === 'add') {
+    drawButton(ctx, env, '+ Add', PAD, y + 8, 140, 48, 'add');
+    return;
+  }
+  var top = r.top || 0, hh = r.h - top;
+  if (r.added) { ctx.setColor('#E0E0E0'); ctx.fillRect(L.x0 - 4, y + top - 2, W - PAD - L.x0 + 8, hh + 2); }
+  if (r.added || r.removed) { ctx.setColor('#000000'); ctx.fillRect(4, y + top, 5, hh); }
+  ctx.setColor('#000000');
+  if (r.bi >= 0) env.hitZone(0, y, W, r.h, 'blk:' + r.bi);
+  if (r.kind === 'hr') { ctx.fillRect(L.x0, y + Math.floor(r.h / 2), L.w, RULE); return; }
+  if (r.kind === 'code') {
+    ctx.setColor('#EBEBEB'); ctx.fillRect(L.x0, y + top, L.w, hh); ctx.setColor('#000000');
+    ctx.setFont(r.st.size, 'mono');
+    ctx.fillText(r.t, L.x0 + 8, y + top + 3, L.w - 16);
+    if (r.removed) ctx.fillRect(L.x0 + 8, y + top + Math.round(r.st.size * 0.6), Math.min(L.w - 16, ctx.measureText(r.t).width), 2);
+    return;
+  }
+  if (r.kind === 'trow') {
+    var cw = L.w / r.ncol;
+    ctx.setFont(r.st.size, r.head ? 'bold' : null);
+    for (var c = 0; c < r.ncol; c++) {
+      ctx.fillText(r.cells[c] || '', L.x0 + c * cw + 6, y + top + (hh - r.st.size) / 2, cw - 12);
+      if (c) ctx.fillRect(L.x0 + c * cw, y + top, 1, hh);
+    }
+    ctx.fillRect(L.x0, y + r.h - (r.head ? RULE : 1), L.w, r.head ? RULE : 1);
+    if (r.removed) ctx.fillRect(L.x0, y + top + hh / 2, L.w, 2);
+    return;
+  }
+  var ty = y + top + 2;
+  if (r.lineIdx === 0) {
+    ctx.setFont(r.st.size, 'bold');
+    if (b.type === 'li') {
+      var mx = r.x - 26;
+      if (b.check != null) {
+        var bs = r.st.size - 2;
+        ctx.setLineWidth(RULE); ctx.strokeRect(mx, ty + 2, bs, bs); ctx.setLineWidth(1);
+        if (b.check) ctx.fillRect(mx + 4, ty + 6, bs - 8, bs - 8);
+      } else ctx.fillText(b.ordered ? b.n + '.' : '•', mx + (b.ordered ? -4 : 2), ty);
+    }
+  }
+  if (b.type === 'quote') ctx.fillRect(r.x - 16, y + top, 4, hh);
+  var endX = r.x;
+  r.segs.forEach(function (s) {
+    setRunFont(ctx, r.st.size, s.run, r.st.bold);
+    ctx.fillText(s.t, r.x + s.x, ty);
+    var sw = ctx.measureText(s.t).width;
+    if (s.run.link) ctx.fillRect(r.x + s.x, ty + r.st.size + 2, sw, 1);
+    endX = r.x + s.x + sw;
+  });
+  if (r.removed) ctx.fillRect(r.x, ty + Math.round(r.st.size * 0.55), endX - r.x, 2);
+}
+
+function drawList(ctx, env) {
+  ctx.clear('#FFFFFF');
+  var y = drawHeader(ctx, env, 'Docs', { actions: [{ label: '+ New', id: 'new' }] });
+  var files = (env.fs.readDirStat ? env.fs.readDirStat(DIR) : null) || [];
+  files = files.filter(function (f) { return !f.isDir && /\.(md|markdown|txt)$/i.test(f.name); })
+               .sort(function (a, b) { return b.mtime - a.mtime; });
+  if (!files.length) {
+    drawEmptyState(ctx, env, y + PAD, {
+      title: 'No docs yet',
+      body: 'Documents are Markdown files in vibe/data/office. Start one here, or ask an agent to write one.',
+      action: { label: '+ New doc', id: 'new' }
+    });
+    return;
+  }
+  var rowH = 72, W = env.w;
+  files.slice(0, Math.floor((env.h - y - PAD) / rowH)).forEach(function (f, i) {
+    var ry = y + i * rowH;
+    env.hitZone(0, ry, W, rowH, 'file:' + f.name);
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.body, 'bold');
+    ctx.fillText(f.name.replace(/\.[^.]+$/, ''), PAD, ry + 12, W - PAD * 2);
+    ctx.setFont(FONT.small);
+    var head = env.fs.readHead ? (env.fs.readHead(DIR + '/' + f.name, 200) || '') : '';
+    var first = head.split('\n').filter(function (l) { return /\S/.test(l) && !/^#/.test(l); })[0] || '';
+    var when = new Date(f.mtime), now = new Date();
+    var ds = when.toDateString() === now.toDateString() ? pad2(when.getHours()) + ':' + pad2(when.getMinutes())
+           : (when.getMonth() + 1) + '/' + when.getDate();
+    ctx.fillText(ds + (first ? '  ·  ' + first.replace(/[*_`#>]/g, '') : ''), PAD, ry + 42, W - PAD * 2);
+    ctx.fillRect(PAD, ry + rowH - 1, W - PAD * 2, 1);
+  });
+}
+
+function drawFooter(ctx, env, d, s, page, total) {
+  var W = env.w, y = env.h - KEY_H, n = changeCount(d);
+  ctx.setColor('#000000');
+  ctx.fillRect(0, y, W, n ? 4 : RULE);
+  if (n) {
+    var by = env.cacheShared && env.cacheShared('office_by');
+    var who = by && by.path === d.path && Date.now() - by.ts < 3600000 ? by.by : null;
+    ctx.setFont(FONT.body, 'bold');
+    var lbl = (who ? who.charAt(0).toUpperCase() + who.slice(1) + ' changed ' : 'Changed outside: ') + n + (n === 1 ? ' block' : ' blocks');
+    ctx.fillText(lbl, PAD, y + (KEY_H - FONT.body) / 2, W - PAD * 2 - 260);
+    var kw = 120;
+    drawButton(ctx, env, 'Undo', W - PAD - kw * 2 - GAP, y + 8, kw, KEY_H - 14, 'undo');
+    drawButton(ctx, env, 'Seen', W - PAD - kw, y + 8, kw, KEY_H - 14, 'seen', { filled: true });
+    return;
+  }
+  ctx.setFont(FONT.small);
+  ctx.fillText('Page ' + (page + 1) + ' of ' + total, PAD, y + (KEY_H - FONT.small) / 2);
+  var bw = 72;
+  drawButton(ctx, env, '◀', W - PAD - bw * 2 - GAP, y + 8, bw, KEY_H - 14, 'prev');
+  drawButton(ctx, env, '▶', W - PAD - bw, y + 8, bw, KEY_H - 14, 'next');
+}
+
+function drawEditor(ctx, env, d, s) {
+  // The sheet sits above the soft / overlay keyboard, sized to its lines.
+  if (env.showKeyboard) env.showKeyboard('text');   // sets keyboardInset for this frame
+  var W = env.w, H = env.h, inset = (env.system && env.system.keyboardInset) || 0;
+  var bottom = H - inset, lineH = FONT.body + 8;
+  var maxLines = Math.max(2, Math.min(8, Math.floor((bottom - KEY_H - 40 - 90) / lineH)));
+  var fh = maxLines * lineH + 16, top = bottom - KEY_H - fh - 48;
+  ctx.setColor('#000000'); ctx.fillRect(0, top, W, 4);
+  ctx.setColor('#FFFFFF'); ctx.fillRect(0, top + 4, W, bottom - top - 4);
+  ctx.setColor('#000000');
+  var e = s.edit, bl = e.i >= 0 ? MD.blocks(d.text)[e.i] : null;
+  ctx.setFont(FONT.small, 'bold');
+  ctx.fillText(bl ? 'EDIT  ·  lines ' + (bl.line0 + 1) + '-' + (bl.line1 + 1) : 'NEW BLOCK', PAD, top + 14);
+  inputField(ctx, env, s, 'draft', { id: 'blk', x: PAD, y: top + 40, w: W - PAD * 2, h: fh, focused: true, managed: true,
+                                     multiline: true, maxLines: maxLines });
+  H = bottom;
+  var ky = H - KEY_H + 4, kw = (W - PAD * 2 - GAP * 2) / 3;
+  drawButton(ctx, env, 'Cancel', PAD, ky, kw, KEY_H - 12, 'cancel');
+  if (bl) drawButton(ctx, env, 'Delete', PAD + kw + GAP, ky, kw, KEY_H - 12, 'delete');
+  drawButton(ctx, env, 'Save', PAD + (kw + GAP) * 2, ky, kw, KEY_H - 12, 'save', { filled: true });
+}
+
+// ---- input --------------------------------------------------------------
+
+function finishEdit(env, d, s, mode) {
+  var e = s.edit;
+  if (mode !== 'cancel') {
+    var bl = e.i >= 0 ? MD.blocks(d.text)[e.i] : null, src = mode === 'delete' ? '' : String(s.draft || '');
+    if (bl && bl.src !== src) write(env, d, MD.replace(d.text, bl, src));
+    else if (!bl && src.replace(/\s/g, '')) write(env, d, MD.append(d.text, src));
+  }
+  s.edit = null; s.draft = ''; s.focus = null;
+}
+
+function onDocInput(env, d, s) {
+  var inp = env.input || {}, hit = inp.hit, key = inp.key;
+  var P = lastPages[d.path] || { total: 1 };
+  if (s.edit) {
+    if (hit === 'cancel' || key === 'Escape') { finishEdit(env, d, s, 'cancel'); return claimed(); }
+    if (hit === 'save') { finishEdit(env, d, s, 'save'); return claimed(); }
+    if (hit === 'delete') { finishEdit(env, d, s, 'delete'); return claimed(); }
+    var f = fieldInput(env, s, 'draft', { id: 'blk', focused: true, multiline: true });
+    return f.changed ? claimed() : (hit ? claimed(false) : false);
+  }
+  if (hit === 'undo' && d.prev != null) {
+    env.fs.write(d.path, d.prev);
+    docs[d.path] = load(env, d.path);
+    return claimed();
+  }
+  if (hit === 'seen') { d.base = d.text; d.changes = null; d.prev = null; return claimed(); }
+  if (hit === 'add') { s.edit = { i: -1 }; s.draft = ''; s.focus = 'blk'; return claimed(); }
+  if (hit && hit.indexOf('blk:') === 0) {
+    var i = +hit.slice(4), bl = MD.blocks(d.text)[i];
+    if (!bl) return false;
+    s.edit = { i: i }; s.draft = bl.src; s.focus = 'blk';
+    return claimed();
+  }
+  var sw = inp.swipe && inp.swipe.dir;
+  if (hit === 'next' || sw === 'left' || sw === 'up' || key === 'ArrowRight' || key === 'ArrowDown' || key === ' ') {
+    if ((s.page || 0) < P.total - 1) { s.page = (s.page || 0) + 1; return claimed(); }
+    return claimed(false);
+  }
+  if (hit === 'prev' || sw === 'right' || sw === 'down' || key === 'ArrowLeft' || key === 'ArrowUp') {
+    if ((s.page || 0) > 0) { s.page--; return claimed(); }
+    return claimed(false);
+  }
+  if (key === 'Enter') { s.edit = { i: -1 }; s.draft = ''; s.focus = 'blk'; return claimed(); }
+  return false;
+}
+
+function newDoc(env) {
+  var names = (env.fs.readDir && env.fs.readDir(DIR)) || [];
+  var n = 1;
+  while (names.indexOf('Doc ' + n + '.md') >= 0) n++;
+  var path = DIR + '/Doc ' + n + '.md';
+  env.fs.write(path, '# Doc ' + n + '\n');
+  env.navigate('app.doc@full()', { path: path });
+}
+
+function publish(env, d, s, pageRows) {
+  if (!env.cacheShared) return;
+  var lines = pageRows.filter(function (r) { return r.b && r.bi >= 0; });
+  var e = s.edit, bl = e && e.i >= 0 ? MD.blocks(d.text)[e.i] : null;
+  env.cacheShared('office_state', { app: 'doc', path: d.path, page: (s.page || 0) + 1,
+    lines: lines.length ? [lines[0].b.line0 + 1, lines[lines.length - 1].b.line1 + 1] : null,
+    editing: e ? (bl ? { lines: [bl.line0 + 1, bl.line1 + 1] } : { new: true }) : null,
+    changed: changeCount(d), ts: Date.now() });
+}
+
+module.exports = {
+  init: function (env) {
+    var p = env.params || {}, s = env.state;
+    if (!p.path) return;
+    s.edit = null; s.focus = null;
+    if (p.line) s.gotoLine = +p.line;
+    env.timer(2000);   // notice outside edits; an unchanged frame is not redrawn on e-ink
+  },
+
+  onInput: function (events, env) {
+    return eachInputEvent(env, events, function (env) {
+      var hit = (env.input || {}).hit;
+      if (!pathOf(env)) {
+        if (hit === 'new') { newDoc(env); return claimed(); }
+        if (hit && hit.indexOf('file:') === 0) { env.navigate('app.doc@full()', { path: DIR + '/' + hit.slice(5) }); return claimed(); }
+        return false;
+      }
+      var d = doc(env);
+      if (!d) return false;
+      return onDocInput(env, d, env.state);
+    });
+  },
+
+  render: function (ctx, env) {
+    if (!pathOf(env)) { drawList(ctx, env); return; }
+    var s = env.state, d = doc(env), name = pathOf(env).split('/').pop().replace(/\.(md|markdown|txt)$/i, '');
+    ctx.clear('#FFFFFF');
+    var y = drawHeader(ctx, env, name);
+    if (!d) { drawEmptyState(ctx, env, y + PAD, { title: 'Cannot open ' + name, body: 'The file is missing.' }); return; }
+    var L = layoutDoc(ctx, env, d);
+    var pages = paginate(L.rows, env.h - KEY_H - y - GAP);
+    if (s.gotoLine) {
+      for (var pi = 0; pi < pages.length; pi++) if (pages[pi].some(function (r) { return r.b && r.bi >= 0 && r.b.line0 + 1 <= s.gotoLine && r.b.line1 + 1 >= s.gotoLine; })) { s.page = pi; break; }
+      s.gotoLine = null;
+    }
+    // After an outside edit, jump to the first change once.
+    if (d.changes && !d.jumped) {
+      d.jumped = true;
+      for (var pj = 0; pj < pages.length; pj++) if (pages[pj].some(function (r) { return r.added || r.removed; })) { s.page = pj; break; }
+    }
+    if (!d.changes) d.jumped = false;
+    s.page = Math.max(0, Math.min(s.page || 0, pages.length - 1));
+    lastPages[d.path] = { total: pages.length };
+    var ry = y;
+    (pages[s.page] || []).forEach(function (r) { drawRow(ctx, env, r, ry, L); ry += r.h; });
+    drawFooter(ctx, env, d, s, s.page, pages.length);
+    if (s.edit) drawEditor(ctx, env, d, s);
+    publish(env, d, s, pages[s.page] || []);
+  }
+};

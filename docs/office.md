@@ -6,8 +6,8 @@ does the work through plain files and the `vibe-data office` bridge; the apps
 are editors that show what changed. The design deck:
 `app.pager@full(path=ui/office/pages.json)` (`vibe/data/ui/office/`).
 
-Status: **sheets** ship (`app.sheet@full`). Docs and decks are designed, not
-built.
+Status: **sheets** (`app.sheet@full`) and **docs** (`app.doc@full`, Markdown)
+ship. `.docx` and decks are designed, not built.
 
 ## Files
 
@@ -16,7 +16,7 @@ Everything lives in `vibe/data/office/`.
 | Kind | New files | Opened files |
 | --- | --- | --- |
 | Sheet | `.csv` | `.xlsx`/`.xlsm` edited in place; old `.xls` read-only |
-| Doc | `.md` (planned) | `.docx` (planned), `.doc` read-only (planned) |
+| Doc | `.md` | `.md`/`.txt`; `.docx` (planned), `.doc` read-only (planned) |
 | Deck | `<name>/pages.json` for `app.pager` (planned) | `.pptx` (planned) |
 
 New files use the simple format. An Office format (`.xlsx`, `.docx`,
@@ -41,8 +41,13 @@ way.
   stale once an input changes; touching formulas sets `fullCalcOnLoad` and
   drops `calcChain.xml`, so Excel recalculates on open.
 - **Outside edits are shown, not hidden.** The open app polls the file's
-  mtime; on a change it reloads, grays the changed cells and offers Undo (put
-  back the version you last saw) / Seen.
+  mtime; on a change it reloads and marks what changed since you last
+  looked (sheets: gray cells; docs: new blocks on a gray band with a margin
+  bar, removed ones struck through), with Undo (put back the version you
+  last saw) / Seen.
+- **Docs are edited by block.** A tap opens one block's Markdown source (a
+  paragraph, list item, heading, table); Save replaces exactly those lines,
+  so the rest of the file, an agent's formatting included, is untouched.
 
 ## Agent interface
 
@@ -56,12 +61,18 @@ node scripts/vibe-data office set --path office/trip.xlsx --cell C5 --value '=SU
 node scripts/vibe-data office recalc --path office/trip.xlsx   # shown values as rows
 node scripts/vibe-data office convert --path office/old.xls     # -> office/old.xlsx
 node scripts/vibe-data office open --path office/trip.xlsx --cell D6 --by claude
+node scripts/vibe-data office read --path office/plan.md        # blocks with line ranges
+node scripts/vibe-data office open --path office/plan.md --line 12 --by claude
 ```
+
+Docs are plain Markdown: edit the file with your own tools, then `office open`
+to show it. `state` tells which lines are on screen and which block is being
+edited.
 
 `set` is the safe way to edit an `.xlsx` without an XML toolchain: it goes
 through the same splice-save as the app. `--by` names the agent in the app's
 "changed" strip. To show the result, end the reply with a `berrry modal` box
-for `app.sheet@full` with `? path=office/<file>`.
+for `app.sheet@full` (or `app.doc@full`) with `? path=office/<file>`.
 
 ## Code
 
@@ -74,7 +85,8 @@ for `app.sheet@full` with `? path=office/<file>`.
 | `lib/_xls.js` + `lib/_cfb.js` | BIFF8 `.xls` reader on an OLE2 container reader |
 | `lib/_xml.js`, `lib/_csv.js` | offset-keeping XML tokenizer; RFC 4180 CSV |
 | `lib/_fflate.js` | vendored fflate (ZIP), see NOTICE.md |
-| `apps/productivity/sheet@full/` | the app |
+| `lib/_md.js` | Markdown blocks with line ranges, inline runs, block diff |
+| `apps/productivity/sheet@full/`, `apps/productivity/doc@full/` | the apps |
 | `data/providers/office/` | the bridge provider |
 
 No large dependencies: no LibreOffice, no SheetJS. Everything is pure JS on
