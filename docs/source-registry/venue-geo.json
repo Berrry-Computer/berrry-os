@@ -12,6 +12,17 @@
   "src": "moonshineink.com",
   "checked": "2026-11-28"
  },
+ "amelie": {
+  "name": "Amelie",
+  "lat": 37.793128,
+  "lon": -122.420933,
+  "address": "1754 Polk St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "1750;1754;1760, Polk Street, Polk Gulch, Nob Hill, San Francisco, California, 94109, Unite",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
  "ballyslaketahoe": {
   "name": "Bally's Lake Tahoe",
   "lat": 38.961672,
@@ -44,6 +55,50 @@
   "src": "moonshineink.com",
   "checked": "2026-11-28"
  },
+ "birdbeckett": {
+  "name": "Bird & Beckett",
+  "lat": 37.734398,
+  "lon": -122.432982,
+  "address": "653 Cheney St",
+  "town": "San Francisco",
+  "how": "name",
+  "match": "Bird and Beckett, 653, Chenery Street, Glen Park, San Francisco, California, 94112, United",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "biscuitsblues": {
+  "name": "Biscuits & Blues",
+  "lat": 37.787315,
+  "lon": -122.410057,
+  "address": "401 Mason Street",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Biscuits & Blues, 401, Mason Street, Union Square, Tenderloin, San Francisco, California, ",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "blackcatjazzsupperclub": {
+  "name": "Black Cat Jazz Supper Club",
+  "lat": 37.783911,
+  "lon": -122.414451,
+  "address": "400 Eddy St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Black cat, 400, Eddy Street, Tenderloin, San Francisco, California, 94102, United States",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "blondiesbar": {
+  "name": "Blondie's Bar",
+  "lat": 37.764215,
+  "lon": -122.422104,
+  "address": "540 Valencia Street",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "540;542, Valencia Street, Mission, San Francisco, California, 94143, United States",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
  "bobboldricktheatre": {
   "name": "Bob Boldrick Theatre",
   "lat": 39.169616,
@@ -54,6 +109,28 @@
   "match": "Carson City Community Center, 851, East William Street, Carson City, Nevada, 89701, United",
   "src": "moonshineink.com",
   "checked": "2026-11-28"
+ },
+ "boomboomroom": {
+  "name": "Boom Boom Room",
+  "lat": 37.784602,
+  "lon": -122.433137,
+  "address": "1601 Fillmore St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Boom Boom Room, 1601, Fillmore Street, Fillmore District, Western Addition, San Francisco,",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "brendasfrenchsoulfood": {
+  "name": "Brenda’s French Soul Food",
+  "lat": 37.782906,
+  "lon": -122.418897,
+  "address": "652 Polk Street",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Brenda's French Soul Food, 652, Polk Street, Civic Center, San Francisco, California, 9410",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
  },
  "brooksbardeckatedgewoodtahoegolfcourse": {
   "name": "Brooks Bar & Deck at Edgewood Tahoe Golf Course",
@@ -110,6 +187,17 @@
   "src": "visitlaketahoe.com",
   "checked": "2026-11-28"
  },
+ "casementsbar": {
+  "name": "Casements Bar",
+  "lat": 37.7592,
+  "lon": -122.418866,
+  "address": "2351 Mission St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "El Capitan Theatre, 2351;2359;2361;2363;2365;2367;2369;2379, Mission Street, Mission, San ",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
  "caseys": {
   "name": "Casey's",
   "lat": 38.989085,
@@ -133,6 +221,28 @@
   "checked": "2026-11-28"
  },
  "chickadeeartcollective": null,
+ "choquets": {
+  "name": "Choquet’s",
+  "lat": 37.791707,
+  "lon": -122.434603,
+  "address": "2500 Washington St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Chouquet's, 2500, Washington Street, Pacific Heights, San Francisco, California, 94115, Un",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "coittower": {
+  "name": "Coit Tower",
+  "lat": 37.802917,
+  "lon": -122.406051,
+  "address": "1 Telegraph Hill Blvd",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Telegraph Hill Boulevard, Telegraph Hill, North Beach, San Francisco, California, 94113, U",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
  "cottonwood": {
   "name": "cottonwood",
   "lat": 39.325116,
@@ -155,8 +265,41 @@
   "src": "moonshineink.com",
   "checked": "2026-11-28"
  },
+ "dawnclub": {
+  "name": "Dawn Club",
+  "lat": 37.787883,
+  "lon": -122.402773,
+  "address": "10 Annie St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "10, Annie Street, South of Market, Financial District, San Francisco, California, 94105, U",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "decodancebar": {
+  "name": "DecoDance Bar",
+  "lat": 37.787505,
+  "lon": -122.419945,
+  "address": "1160 Polk St.",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "1160, Polk Street, Polk Gulch, Tenderloin, San Francisco, California, 94109, United States",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "deluxe": {
+  "name": "The Deluxe",
+  "lat": 37.769769,
+  "lon": -122.447295,
+  "address": "1511 Haight Street",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "1511;1515;1519, Haight Street, Cole Valley, Haight-Ashbury, San Francisco, California, 941",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
  "dewbeymuwepark": {
-  "name": "Dewbey\u00famuwe\u0294 Park",
+  "name": "Dewbeyúmuweʔ Park",
   "lat": 39.32587,
   "lon": -120.18822,
   "address": "10257 West River Street",
@@ -199,6 +342,28 @@
   "src": "visitlaketahoe.com",
   "checked": "2026-11-28"
  },
+ "elchato": {
+  "name": "El Chato",
+  "lat": 37.757512,
+  "lon": -122.409439,
+  "address": "2301 Bryant St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "El Chato, 2301, Bryant Street, Potrero Hill, Mission, San Francisco, California, 94110, Un",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "etceterawinebar": {
+  "name": "Etcetera Wine Bar",
+  "lat": 37.760289,
+  "lon": -122.421319,
+  "address": "795 Valencia St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Etcetera Wine Bar, 795, Valencia Street, Mission, San Francisco, California, 94143, United",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
  "goldennuggetlaketahoe": {
   "name": "Golden Nugget Lake Tahoe",
   "lat": 38.96347,
@@ -220,6 +385,17 @@
   "match": "725, Granlibakken Road, Comstock Acres, Tahoe City, Placer County, California, 96145, Unit",
   "src": "moonshineink.com",
   "checked": "2026-11-28"
+ },
+ "grove": {
+  "name": "The Grove",
+  "lat": 37.786522,
+  "lon": -122.401973,
+  "address": "690 Mission St",
+  "town": "San Francisco",
+  "how": "name",
+  "match": "The Grove, 690, Mission Street, South of Market, Financial District, San Francisco, Califo",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
  },
  "groveatcamprichardsonresort": {
   "name": "The Grove at Camp Richardson Resort",
@@ -243,6 +419,17 @@
   "src": "visitlaketahoe.com",
   "checked": "2026-11-28"
  },
+ "harlanrecords": {
+  "name": "Harlan Records",
+  "lat": 37.790251,
+  "lon": -122.404942,
+  "address": "18 Harlan Pl",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Harlan Records, 18, Harlan Place, Union Square, Financial District, San Francisco, Califor",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
  "heavenlycornerstage": {
   "name": "Heavenly Corner Stage",
   "lat": 38.9553331,
@@ -263,6 +450,17 @@
   "match": "1447, Courthouse Alley, Gardnerville, Douglas County, Nevada, 89410, United States",
   "src": "visitlaketahoe.com",
   "checked": "2026-11-28"
+ },
+ "hiloclub": {
+  "name": "Hi-Lo Club",
+  "lat": 37.789933,
+  "lon": -122.420836,
+  "address": "1423 Polk St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "1411;1415;1419;1423;1425;1429;1431, Polk Street, Polk Gulch, Nob Hill, San Francisco, Cali",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
  },
  "laketahoealeworxatthey": {
   "name": "Lake Tahoe AleWorX at the Y",
@@ -287,6 +485,28 @@
   "checked": "2026-11-28"
  },
  "laketahoeepiccurlingclub": null,
+ "lionsden": {
+  "name": "Lion's Den",
+  "lat": 37.795738,
+  "lon": -122.406253,
+  "address": "57 Wentworth Pl",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Lion's Den Bar & Lounge, 57, Wentworth Place, Chinatown, San Francisco, California, 94108,",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "localedition": {
+  "name": "Local Edition",
+  "lat": 37.787575,
+  "lon": -122.403201,
+  "address": "691 Market St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Local Edition, 691, Market Street, South of Market, Financial District, San Francisco, Cal",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
  "lodgerestaurantpub": {
   "name": "The Lodge Restaurant & Pub",
   "lat": 39.351841,
@@ -297,6 +517,40 @@
   "match": "Northwoods Boulevard, Tahoe Donner, Truckee, Nevada County, California, 95161, United Stat",
   "src": "moonshineink.com",
   "checked": "2026-11-28"
+ },
+ "lostchurch": {
+  "name": "The Lost Church",
+  "lat": 37.803423,
+  "lon": -122.414373,
+  "address": "988 Columbus Ave",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "The Lost Church, 988, Columbus Avenue, Russian Hill, North Beach, San Francisco, Californi",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "luckyhorseshoe": null,
+ "maggiemacs": {
+  "name": "Maggie & Mac's",
+  "lat": 37.763504,
+  "lon": -122.466066,
+  "address": "1326 9th Avenue",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Maggie & Mac's, 1326, 9th Avenue, Inner Sunset, Richmond District, San Francisco, Californ",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "muddywaters": {
+  "name": "Muddy Waters",
+  "lat": 37.764512,
+  "lon": -122.421618,
+  "address": "521 Valencia Street",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "519;521, Valencia Street, Mission, San Francisco, California, 94143, United States",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
  },
  "multiplelaketahoelocations": null,
  "noelscoffeeandapothecary": {
@@ -309,6 +563,28 @@
   "src": "tahoemusic.live",
   "checked": "2026-11-27"
  },
+ "northbeachrestaurant": {
+  "name": "North Beach Restaurant",
+  "lat": 37.7998,
+  "lon": -122.40881,
+  "address": "1512 Stockton St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "1510;1512;1514, Stockton Street, Telegraph Hill, North Beach, San Francisco, California, 9",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "novela": {
+  "name": "Novela",
+  "lat": 37.787099,
+  "lon": -122.401366,
+  "address": "662 Mission Street",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "660, 662, Mission Street, South of Market, Financial District, San Francisco, California, ",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
  "paddlehousebrews": {
   "name": "Paddle House Brews",
   "lat": 38.941838,
@@ -320,6 +596,28 @@
   "src": "visitlaketahoe.com",
   "checked": "2026-11-28"
  },
+ "panamesf": {
+  "name": "Paname SF",
+  "lat": 37.797828,
+  "lon": -122.405942,
+  "address": "523 Broadway",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Paname, 523, Broadway, Telegraph Hill, North Beach, San Francisco, California, 94113, Unit",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "peapachamama": {
+  "name": "Peña Pachamama",
+  "lat": 37.799764,
+  "lon": -122.410528,
+  "address": "1630 Powell St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "1626;1630, Powell Street, North Beach, San Francisco, California, 94133, United States",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
  "peeknightclubinsideharrahslaketahoe": {
   "name": "Peek Nightclub inside Harrah's Lake Tahoe",
   "lat": 38.959747,
@@ -330,6 +628,72 @@
   "match": "Forest Buffet, 15, Trooper Gary Gifford Highway, Stateline, Douglas County, Nevada, 89449,",
   "src": "visitlaketahoe.com",
   "checked": "2026-11-28"
+ },
+ "persona": {
+  "name": "Persona",
+  "lat": 37.788664,
+  "lon": -122.411511,
+  "address": "685 Sutter St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "683;685, Sutter Street, Lower Nob Hill, Tenderloin, San Francisco, California, 94108, Unit",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "pier23": {
+  "name": "Pier 23",
+  "lat": 37.786576,
+  "lon": -122.38815,
+  "address": "23 The Embarcadero",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "23, The Embarcadero, Rincon Hill, Financial District, San Francisco, California, 94107, Un",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "ramp": {
+  "name": "The Ramp",
+  "lat": 37.764218,
+  "lon": -122.386768,
+  "address": "855 Terry A Francois Blvd",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "The Ramp, 855, Terry A. Francois Boulevard, Mission Bay, San Francisco, California, 94158,",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "redwoodroom": {
+  "name": "Redwood Room",
+  "lat": 37.786768,
+  "lon": -122.411145,
+  "address": "495 Geary St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "The Clift Royal Sonesta San Francisco, 495, Geary Street, Union Square, Tenderloin, San Fr",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "riptide": {
+  "name": "The Riptide",
+  "lat": 37.741827,
+  "lon": -122.505061,
+  "address": "3636 Taraval St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "3636, Taraval Street, Sunset District, San Francisco, California, 94116, United States",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "royalcuckooorganlounge": {
+  "name": "Royal Cuckoo Organ Lounge",
+  "lat": 37.745392,
+  "lon": -122.420315,
+  "address": "3202 Mission St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "3202;3204;3206, Mission Street, Bernal Heights, Mission, San Francisco, California, 94110,",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
  },
  "sacramentoelkslodge": {
   "name": "Sacramento Elks Lodge",
@@ -352,6 +716,28 @@
   "match": "6446, Riverside Boulevard, Pocket, Sacramento, Sacramento County, California, 95831, Unite",
   "src": "moonshineink.com",
   "checked": "2026-11-28"
+ },
+ "scopodivino": {
+  "name": "Scopo Divino",
+  "lat": 37.788177,
+  "lon": -122.440619,
+  "address": "2800 California St #101",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Cumaica Coffee, 2800, California Street, Lower Pacific Heights, Pacific Heights, San Franc",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "shebapianolounge": {
+  "name": "Sheba Piano Lounge",
+  "lat": 37.782919,
+  "lon": -122.432775,
+  "address": "1419 Fillmore St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Sheba Piano Lounge, 1419, Fillmore Street, Fillmore District, Western Addition, San Franci",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
  },
  "shopsatheavenlyvillage": {
   "name": "The Shops at Heavenly Village",
@@ -431,6 +817,28 @@
   "src": "visitlaketahoe.com",
   "checked": "2026-11-28"
  },
+ "stookeysblueroom": {
+  "name": "Stookey’s Blue Room",
+  "lat": 37.789654,
+  "lon": -122.411874,
+  "address": "891 Bush St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "The Blue Room, 891, Bush Street, Lower Nob Hill, Nob Hill, San Francisco, California, 9410",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
+ "swig": {
+  "name": "Swig",
+  "lat": 37.786617,
+  "lon": -122.412451,
+  "address": "561 Geary St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "549;553;555;561, Geary Street, Lower Nob Hill, Tenderloin, San Francisco, California, 9410",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
+ },
  "tahoeadventurecompany": null,
  "tahoeblueeventcenter": {
   "name": "Tahoe Blue Event Center",
@@ -453,6 +861,17 @@
   "match": "19 Kitchen Bar, 18 US-50, Stateline Avenue, Lakeside Park, Stateline, Bijou, South Lake Ta",
   "src": "visitlaketahoe.com",
   "checked": "2026-11-28"
+ },
+ "tipiacera": {
+  "name": "Ti Piacera",
+  "lat": 37.790779,
+  "lon": -122.420879,
+  "address": "1507 Polk St",
+  "town": "San Francisco",
+  "how": "addr",
+  "match": "Ti Piacera, 1507, Polk Street, Polk Gulch, Nob Hill, San Francisco, California, 94109, Uni",
+  "src": "offbeatsf.com",
+  "checked": "2026-11-29"
  },
  "tipsyputttahoe": {
   "name": "Tipsy Putt Tahoe",

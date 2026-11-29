@@ -231,6 +231,7 @@ fetchQueue.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1]));
 // listed below for own-site verification + backfill (docs/source-registry/README.md).
 // A covered slot whose act is a placeholder ("act varies") takes the lead's act name.
 const AGG = path.join(ROOT, "vibe/data/sources/aggregator");
+const AGG_HOME = { "offbeatsf.com": "San Francisco", "visitlaketahoe.com": "South Lake Tahoe", "tahoemusic.live": "South Lake Tahoe", "moonshineink.com": "Truckee" };
 // Points for aggregator-only venues (scripts/venue-geo.mjs), keyed by normName;
 // "Co." / "Company" / "Inc" tails don't count (feeds disagree on them).
 const VGEO_FILE = path.join(ROOT, "docs/source-registry/venue-geo.json");
@@ -252,6 +253,9 @@ for (const agg of fs.existsSync(AGG) ? fs.readdirSync(AGG) : []) {
     if (a.date !== date) continue;
     // Categorised feeds (Visit Lake Tahoe tags magic shows and hockey 'Attractions'): no music category = not music.
     if (!includeNonMusic && (a.cats || []).length && !(a.cats || []).some((c) => /music|concert|jazz|blues/i.test(c))) continue;
+    // Nightlife keeps clubs/comedy/karaoke but not the family attractions
+    // (hockey, magic shows, mini golf) a tourism feed files beside them.
+    if (includeNonMusic && (a.cats || []).length && !(a.cats || []).some((c) => /nightlife|music|concert|dance|comedy|jazz|blues/i.test(c))) continue;
     if (!includeNonMusic && !isMusic(a.act)) continue;
     if (/^\s*(untitled|tba|tbd|private event)\s*$/i.test(a.act || "")) continue;
     if (a.start === 0 && (a.end == null || a.end >= 23.5)) continue;   // all-day listing (a festival), not a set   // placeholder listing, no act
@@ -261,7 +265,9 @@ for (const agg of fs.existsSync(AGG) ? fs.readdirSync(AGG) : []) {
     const host = (wh && !social && reg[wh] ? wh : null) || regByName[an] ||
       Object.entries(regByName).find(([n]) => n.length >= 6 && an.length >= 6 && (an.startsWith(n) || n.startsWith(an)))?.[1] || null;
     const entry = host ? reg[host] : null;
-    const city = entry ? entry.city : slugCity(a.city);
+    // A region-wide listing ("Lake Tahoe CA & NV") has no town: count it in the
+    // feed's home town so a city/preset filter keeps it.
+    const city = entry ? entry.city : slugCity(a.city || AGG_HOME[agg] || "");
     if (targetCities.size && !targetCities.has(String(city).toLowerCase())) continue;
     if (targetHoods.size && !(entry && targetHoods.has(String(entry.hood || "").toLowerCase()))) continue;
     if (entry && entry.active === false) continue;
