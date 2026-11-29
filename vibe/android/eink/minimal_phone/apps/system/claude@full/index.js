@@ -2,6 +2,7 @@
 // Kept as app.claude for launcher compatibility.
 var AGENTS = require('_agents');
 var CODEX_TITLES = require('_codex_titles');
+var SEARCH = require('./_search.js');
 var PROVIDER_LABEL = { claude: 'Claude', codex: 'Codex', fx: 'Fx' };
 var AGENT_HANDOFF = '.agent-handoff.json';
 
@@ -155,7 +156,7 @@ module.exports = {
       events = (events || []).filter(function(ev) {
         var h = ev.hit;
         return !(h === 'new_agent' || (typeof h === 'string' &&
-          (h.indexOf('sess:') === 0 || h.indexOf('app:') === 0)));
+          (h.indexOf('sess:') === 0 || h.indexOf('app:') === 0 || h.indexOf('sr:') === 0)));
       });
       if (!events.length) return false;
     }
@@ -180,6 +181,12 @@ module.exports = {
       if (input.hit === 'new_agent') {
         var p = s.query; s.query = ''; s.scroll = 0;
         self._launchSession(env, s.fxSessionId || '', p, AGENTS.defaultProvider(env));
+        return true;
+      }
+
+      // Search result (Android app, contact, note).
+      if (typeof input.hit === 'string' && input.hit.indexOf('sr:') === 0) {
+        if (SEARCH.open(env, input.hit)) { s.query = ''; s.scroll = 0; s.focus = null; }
         return true;
       }
 
@@ -437,6 +444,14 @@ function agentTree(self, env) {
     var hq = env.cacheShared('agentQuery');
     fs = { query: typeof hq === 'string' ? hq : '' };
   }
+  // Type anywhere: the launcher jumped here on a key; start the query with it.
+  var seed = compact ? env.cacheShared('agentSeedText') : null;
+  if (seed) {
+    env.cacheShared('agentSeedText', null);
+    s.query = (s.query || '') + seed;
+    s.scroll = 0;
+    if (fs !== s) fs = { query: s.query };
+  }
   // The launcher left page -1: drop the tapped-in focus with it.
   if (compact && env.cacheShared('agentPanelBlur')) {
     env.cacheShared('agentPanelBlur', null);
@@ -496,18 +511,28 @@ function agentTree(self, env) {
   var rowH = Math.max(fieldH, keyH);
   ly.gap(GAP * 2);
 
-  // App matches: an icon strip like the dashboard's recents, then a rule.
+  // Search results: matching apps (Berrry, then Android) as an icon strip
+  // like the dashboard's recents, then contact / note groups, then sessions.
   var q = (fs.query || '').toLowerCase();
-  var appMatches = _matchApps(env, q);
+  var found = SEARCH.results(env, q);
+  var appMatches = found.strip;
   var stripY = ly.y, stripH = 0, iconSize = 0, slotW = 0;
   if (appMatches.length) {
-    iconSize = appMatches.iconSize;
-    slotW = Math.floor((W - PAD * 2) / APP_MATCH_MAX);
+    iconSize = found.iconSize;
+    slotW = Math.floor((W - PAD * 2) / SEARCH.STRIP_MAX);
     mc.setFont(FONT.small);
     stripH = iconSize + GAP + textHeight(mc) + GAP + RULE;
     ly.gap(stripH);
     ly.gap(GAP * 2);
   }
+  var groupsY = ly.y, groupsH = 0;
+  var resRowH = Math.max(52, Math.min(80, uiMinTouchPx(env)));
+  mc.setFont(FONT.small);
+  var labelH = textHeight(mc) + GAP;
+  for (var gi = 0; gi < found.groups.length; gi++) groupsH += labelH + found.groups[gi].rows.length * resRowH + GAP;
+  if (groupsH) { groupsH += RULE; ly.gap(groupsH); ly.gap(GAP * 2); }
+  // Android lists, contacts and icons land asynchronously: tick until done.
+  if (q && SEARCH.pending()) env.timer(400);
   var listTop = ly.y;
 
   var sessions = self._sessions(env);
@@ -591,7 +616,9 @@ function agentTree(self, env) {
   }).enter({ opacity: 1, scale: 1 }));
 
   if (appMatches.length) {
-    var appSig = appMatches.map(function(a) { return a.app; });
+    var appSig = appMatches.map(function(a) {
+      return [a.hit, a.pkg ? !!SEARCH.droidIcon(env, a.pkg) : 1];
+    });
     kids.push(ui.canvas({
       key: 'apps', x: 0, y: stripY, w: W, h: stripH, origin: 'widget', zones: true,
       deps: [W, stripY, stripH, iconSize, slotW, appSig, _pressSig(env, 0, stripY, W, stripH)],
@@ -605,14 +632,50 @@ function agentTree(self, env) {
             var pp = Math.max(2, Math.floor(iconSize / 12));
             ctx.setColor('#d0d0d0'); ctx.fillRect(ix - pp, stripY - pp, iconSize + pp * 2, iconSize + pp * 2);
           }
-          env.renderIcon(a.spec, { x: ix, y: stripY, w: iconSize, h: iconSize });
+          if (a.spec) env.renderIcon(a.spec, { x: ix, y: stripY, w: iconSize, h: iconSize });
+          else _droidTile(ctx, env, a, ix, stripY, iconSize);
           ctx.setColor('#000000');
           ctx.setFont(FONT.small);
           var lab = truncateText(ctx, a.title, slotW - GAP);
           ctx.fillText(lab, sx + Math.floor((slotW - ctx.measureText(lab).width) / 2), stripY + iconSize + GAP);
-          env.hitZone(sx, stripY, slotW, stripH - RULE, 'app:' + a.app);
+          env.hitZone(sx, stripY, slotW, stripH - RULE, a.hit);
         }
         ctx.fillRect(PAD, stripY + stripH - RULE, W - PAD * 2, RULE);
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+  }
+
+  if (groupsH) {
+    var groups = found.groups;
+    kids.push(ui.canvas({
+      key: 'results', x: 0, y: groupsY, w: W, h: groupsH, origin: 'widget', zones: true,
+      deps: [W, groupsY, groupsH, resRowH, JSON.stringify(groups), _pressSig(env, 0, groupsY, W, groupsH)],
+      transition: _UI_CUT,
+      draw: function(ctx) {
+        ctx.setColor('#FFFFFF'); ctx.fillRect(0, groupsY, W, groupsH);   // opaque card
+        ctx.setColor('#000000');
+        var gy = groupsY;
+        for (var g = 0; g < groups.length; g++) {
+          ctx.setFont(FONT.small);
+          sectionLabel(ctx, env, groups[g].label, gy);
+          gy += labelH;
+          for (var r = 0; r < groups[g].rows.length; r++) {
+            var row = groups[g].rows[r];
+            var down = pressing(env, 0, gy, W, resRowH);
+            if (down) { ctx.fillRect(0, gy, W, resRowH); ctx.setColor('#FFFFFF'); }
+            ctx.setFont(FONT.small);
+            var metaW = row.meta ? ctx.measureText(row.meta).width : 0;
+            if (row.meta) rightText(ctx, row.meta, gy + Math.floor((resRowH - FONT.small) / 2), W);
+            ctx.setFont(FONT.body);
+            ctx.fillText(truncateText(ctx, row.title, W - PAD * 2 - metaW - GAP * 2), PAD,
+                         gy + Math.floor((resRowH - FONT.body) / 2));
+            if (down) ctx.setColor('#000000');
+            env.hitZone(0, gy, W, resRowH, row.hit);
+            gy += resRowH;
+          }
+          gy += GAP;
+        }
+        ctx.fillRect(PAD, groupsY + groupsH - RULE, W - PAD * 2, RULE);
       }
     }).enter({ opacity: 1, scale: 1 }));
   }
@@ -639,27 +702,19 @@ function agentTree(self, env) {
   return ui.zstack({ key: 'agent' }, kids);
 }
 
-// Search matches among the home launcher's visible tiles (published as
-// cacheShared('homeSearchApps')), one strip's worth. app = the launcher's
-// s.apps index; the array carries the launcher's iconSize.
-var APP_MATCH_MAX = 5;
-function _matchApps(env, q) {
-  var none = [];
-  if (!q) return none;
-  var pub = env.cacheShared && env.cacheShared('homeSearchApps');
-  var apps = pub && pub.apps;
-  if (!Array.isArray(apps)) return none;
-  var pre = [], sub = [];
-  for (var i = 0; i < apps.length; i++) {
-    var a = apps[i], lab = String(a.label || '').toLowerCase();
-    var at = lab.indexOf(q);
-    if (at < 0) continue;
-    var row = { app: String(a.i), title: a.label, spec: a.spec };
-    (at === 0 ? pre : sub).push(row);
+// An Android app in the search strip: its launcher icon as dithered luma,
+// or a monogram while it loads (or if it can't be rasterized).
+function _droidTile(ctx, env, a, x, y, size) {
+  var luma = SEARCH.droidIcon(env, a.pkg);
+  if (luma) {
+    ctx.blitLuma(luma, SEARCH.ICON_S, SEARCH.ICON_S, x, y, size, size, { dither: 'bayer', levels: 4 });
+    return;
   }
-  var out = pre.concat(sub).slice(0, APP_MATCH_MAX);
-  out.iconSize = pub.iconSize || 72;
-  return out;
+  ctx.setColor('#000000');
+  ctx.setLineWidth(RULE); ctx.strokeRect(x, y, size, size); ctx.setLineWidth(1);
+  ctx.setFont(FONT.title, 'bold');
+  var ch = String(a.title || '?').charAt(0).toUpperCase();
+  ctx.fillText(ch, x + Math.floor((size - ctx.measureText(ch).width) / 2), y + Math.floor((size - FONT.title) / 2));
 }
 
 function drawSessionList(ctx, env, o) {

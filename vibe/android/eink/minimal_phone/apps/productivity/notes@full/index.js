@@ -172,7 +172,20 @@ module.exports = {
   // (its own card) and the rows. The note editor (a child widget that reads
   // input while it renders, with the keyboard up) stays immediate: layout()
   // is null while a note is open.
+  // Home search opened a note: cacheShared('notesOpen') = its id.
+  _takeOpenRequest(env) {
+    var id = env.cacheShared && env.cacheShared('notesOpen')
+    if (id == null) return
+    env.cacheShared('notesOpen', null)
+    var s = env.state
+    if (!this._findNote(s.notes, id)) return
+    s.activeId = id
+    s.keyboardOpen = !softKeyboardHost(env)
+    s.focus = null
+  },
+
   layout(env) {
+    this._takeOpenRequest(env)
     if (!uiTreeMode(env)) return null
     this._consumeAddRequest(env)
     if (env.state.activeId !== null) return null
@@ -180,6 +193,7 @@ module.exports = {
   },
 
   render(ctx, env) {
+    this._takeOpenRequest(env)
     var s = env.state
 
     this._consumeAddRequest(env)

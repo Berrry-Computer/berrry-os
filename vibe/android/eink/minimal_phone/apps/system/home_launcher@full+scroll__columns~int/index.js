@@ -221,6 +221,13 @@ function _drawPressed(ctx, x, y, size) {
   ctx.setLineWidth(1);
 }
 
+// A key that should start a home search: one printable character, no Ctrl.
+function _searchChar(input) {
+  var ch = input && input.text;
+  if (!ch || ch.length !== 1 || input.ctrl || input.command) return false;
+  return /[0-9A-Za-z\u00C0-\uFFFF]/.test(ch);
+}
+
 function _launcherIconSize(env, cols) {
   cols = cols || 4;
   var colW = Math.floor((env.w - PAD * 2) / cols);
@@ -734,7 +741,7 @@ module.exports = {
     // Deliver the action with the next child render instead of launching with
     // the legacy parent query (which is empty on focus-aware hosts).
     if (input.hit === 'new_agent' || input.hit === 'agent_setup' ||
-        (input.hit && input.hit.indexOf('sess:') === 0)) {
+        (input.hit && (input.hit.indexOf('sess:') === 0 || input.hit.indexOf('sr:') === 0))) {
       s.agentPanelAction = input.hit;
       return true;
     }
@@ -758,6 +765,14 @@ module.exports = {
       }
       if ((s.agentQuery || '') !== beforeQ || res.repaint) return true;
       if (input.key === 'ArrowUp' || input.key === 'ArrowDown' || input.key === 'ArrowLeft' || input.key === 'ArrowRight') return true;
+    }
+
+    // Type anywhere: a printable key on the dashboard or an app grid jumps to
+    // the search page (-1) with that character already typed.
+    if ((s.page || 0) !== -1 && _searchChar(input)) {
+      env.cacheShared('agentSeedText', input.text);
+      s.page = -1;
+      return true;
     }
 
     // System Back / Escape at the nav root: background the task like a normal
