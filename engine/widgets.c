@@ -290,8 +290,11 @@ JSValue js_env_render_icon(JSContext *ctx, JSValueConst this_val, int argc, JSVa
                 int old_draw_offset_x = r->draw_offset_x;
                 int old_draw_offset_y = r->draw_offset_y;
 
-                int clip_x = x;
-                int clip_y = y;
+                /* r->clip_* is absolute (ctx.clip adds the draw offset);
+                 * so must the icon rect, or an embedded child's icon is
+                 * clipped to its local position. */
+                int clip_x = old_draw_offset_x + x;
+                int clip_y = old_draw_offset_y + y;
                 int clip_w = w;
                 int clip_h = h;
                 if (old_clip_enabled) {

@@ -185,7 +185,7 @@ module.exports = {
 
       // App match row (full app; embedded, the launcher opens it).
       if (typeof input.hit === 'string' && input.hit.indexOf('app:') === 0) {
-        var apps = env.cacheShared('homeSearchApps') || [];
+        var apps = (env.cacheShared('homeSearchApps') || {}).apps || [];
         var ai = parseInt(input.hit.slice(4), 10);
         for (var aj = 0; aj < apps.length; aj++) {
           if (apps[aj].i === ai) { s.query = ''; env.navigate(apps[aj].spec); return true; }
@@ -495,6 +495,19 @@ function agentTree(self, env) {
   var fieldY = ly.reserve(fieldH);
   var rowH = Math.max(fieldH, keyH);
   ly.gap(GAP * 2);
+
+  // App matches: an icon strip like the dashboard's recents, then a rule.
+  var q = (fs.query || '').toLowerCase();
+  var appMatches = _matchApps(env, q);
+  var stripY = ly.y, stripH = 0, iconSize = 0, slotW = 0;
+  if (appMatches.length) {
+    iconSize = appMatches.iconSize;
+    slotW = Math.floor((W - PAD * 2) / APP_MATCH_MAX);
+    mc.setFont(FONT.small);
+    stripH = iconSize + GAP + textHeight(mc) + GAP + RULE;
+    ly.gap(stripH);
+    ly.gap(GAP * 2);
+  }
   var listTop = ly.y;
 
   var sessions = self._sessions(env);
@@ -502,13 +515,10 @@ function agentTree(self, env) {
   var codexErr = env.scratch('codexSessionsError');
   var err = sessions.length === 0 ? (claudeErr || codexErr) : null;
   var probe = env.scratch('codexProbe');
-  var q = (fs.query || '').toLowerCase();
-  var sessFiltered = sessions.filter(function(it) {
+  var filtered = sessions.filter(function(it) {
     if (!q) return true;
     return it.hay.indexOf(q) >= 0;
   });
-  // Apps matching the query lead the list (label prefix first, then substring).
-  var filtered = _matchApps(env, q).concat(sessFiltered);
 
   // Session rows should meet the physical touch target on high-density LCDs,
   // but keep the established compact sizes on the 600x800 baseline.
@@ -580,8 +590,35 @@ function agentTree(self, env) {
     }
   }).enter({ opacity: 1, scale: 1 }));
 
+  if (appMatches.length) {
+    var appSig = appMatches.map(function(a) { return a.app; });
+    kids.push(ui.canvas({
+      key: 'apps', x: 0, y: stripY, w: W, h: stripH, origin: 'widget', zones: true,
+      deps: [W, stripY, stripH, iconSize, slotW, appSig, _pressSig(env, 0, stripY, W, stripH)],
+      transition: _UI_CUT,
+      draw: function(ctx) {
+        ctx.setColor('#FFFFFF'); ctx.fillRect(0, stripY, W, stripH);   // opaque card
+        for (var ai = 0; ai < appMatches.length; ai++) {
+          var a = appMatches[ai], sx = PAD + ai * slotW;
+          var ix = sx + Math.floor((slotW - iconSize) / 2);
+          if (pressing(env, sx, stripY, slotW, stripH - RULE)) {
+            var pp = Math.max(2, Math.floor(iconSize / 12));
+            ctx.setColor('#d0d0d0'); ctx.fillRect(ix - pp, stripY - pp, iconSize + pp * 2, iconSize + pp * 2);
+          }
+          env.renderIcon(a.spec, { x: ix, y: stripY, w: iconSize, h: iconSize });
+          ctx.setColor('#000000');
+          ctx.setFont(FONT.small);
+          var lab = truncateText(ctx, a.title, slotW - GAP);
+          ctx.fillText(lab, sx + Math.floor((slotW - ctx.measureText(lab).width) / 2), stripY + iconSize + GAP);
+          env.hitZone(sx, stripY, slotW, stripH - RULE, 'app:' + a.app);
+        }
+        ctx.fillRect(PAD, stripY + stripH - RULE, W - PAD * 2, RULE);
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+  }
+
   var rowSig = visible.map(function(it) {
-    var rowKey = it.app ? 'app:' + it.app : it.provider + ':' + it.id;
+    var rowKey = it.provider + ':' + it.id;
     return [rowKey, it.title, _formatAge(it.mtime, now.getTime()), !!(live && live[rowKey])];
   });
   kids.push(ui.canvas({
@@ -603,25 +640,26 @@ function agentTree(self, env) {
 }
 
 // Search matches among the home launcher's visible tiles (published as
-// cacheShared('homeSearchApps')). Rows carry app = the launcher's s.apps index.
-var APP_MATCH_MAX = 4;
+// cacheShared('homeSearchApps')), one strip's worth. app = the launcher's
+// s.apps index; the array carries the launcher's iconSize.
+var APP_MATCH_MAX = 5;
 function _matchApps(env, q) {
-  if (!q) return [];
-  var apps = env.cacheShared && env.cacheShared('homeSearchApps');
-  if (!Array.isArray(apps)) return [];
+  var none = [];
+  if (!q) return none;
+  var pub = env.cacheShared && env.cacheShared('homeSearchApps');
+  var apps = pub && pub.apps;
+  if (!Array.isArray(apps)) return none;
   var pre = [], sub = [];
   for (var i = 0; i < apps.length; i++) {
     var a = apps[i], lab = String(a.label || '').toLowerCase();
     var at = lab.indexOf(q);
     if (at < 0) continue;
-    var row = { app: String(a.i), title: a.label, spec: a.spec, mtime: 0 };
+    var row = { app: String(a.i), title: a.label, spec: a.spec };
     (at === 0 ? pre : sub).push(row);
   }
-  return pre.concat(sub).slice(0, APP_MATCH_MAX);
-}
-
-function _rowKind(it) {
-  return it.app ? 'App' : (PROVIDER_LABEL[it.provider] || 'Claude');
+  var out = pre.concat(sub).slice(0, APP_MATCH_MAX);
+  out.iconSize = pub.iconSize || 72;
+  return out;
 }
 
 function drawSessionList(ctx, env, o) {
@@ -664,7 +702,7 @@ function drawSessionList(ctx, env, o) {
 
   // RECENT: a round-4 section label (bold caps, the only capitals).
   ctx.setFont(FONT.small);
-  sectionLabel(ctx, env, o.query ? 'Results' : 'Recent', o.listTop);
+  sectionLabel(ctx, env, 'Recent', o.listTop);
 
   var maxRows = o.maxRows, scroll = o.scroll, sessionRowH = o.sessionRowH;
   var rowsTop = o.rowsTop, availH = o.availH, now = o.now, live = o.live;
@@ -675,7 +713,7 @@ function drawSessionList(ctx, env, o) {
   var modelColW = 0, dateColW = 0;
   for (var ci = 0; ci < maxRows && ci + scroll < filtered.length; ci++) {
     var cit = filtered[ci + scroll];
-    modelColW = Math.max(modelColW, ctx.measureText(_rowKind(cit)).width);
+    modelColW = Math.max(modelColW, ctx.measureText(PROVIDER_LABEL[cit.provider] || 'Claude').width);
     var cds = _formatAge(cit.mtime, now.getTime());
     if (cds) dateColW = Math.max(dateColW, ctx.measureText(cds).width);
   }
@@ -687,7 +725,7 @@ function drawSessionList(ctx, env, o) {
   for (var vi = 0; vi < maxRows && vi + scroll < filtered.length; vi++) {
     var it = filtered[vi + scroll];
     var iy = rowsTop + vi * sessionRowH;
-    var rowKey = it.app ? null : it.provider + ':' + it.id;
+    var rowKey = it.provider + ':' + it.id;
     // pressing() reads the held-finger state (touch.down + local downX/downY),
     // which survives the input reset before render; env.input.pressed is a
     // per-event pulse that onInput already consumed, so it would never light.
@@ -704,7 +742,7 @@ function drawSessionList(ctx, env, o) {
     var tm = ctx.measureText('Mg');
     var titleY = iy + Math.floor((sessionRowH - tm.height) / 2);
 
-    var model = _rowKind(it);
+    var model = PROVIDER_LABEL[it.provider] || 'Claude';
 
     if (isLive) {
       ctx.fillCircle(PAD / 2, iy + Math.floor(sessionRowH / 2), 3);
@@ -722,7 +760,7 @@ function drawSessionList(ctx, env, o) {
     if (dateStr) rightText(ctx, dateStr, metaY, W);
 
     if (isPressed) ctx.setColor('#000000');
-    env.hitZone(0, iy, W, sessionRowH, it.app ? 'app:' + it.app : 'sess:' + rowKey);
+    env.hitZone(0, iy, W, sessionRowH, 'sess:' + rowKey);
   }
   ctx.unclip();
 }

@@ -946,7 +946,7 @@ module.exports = {
         var sai = s.apps.indexOf(visibleApps[ai]);
         if (sai >= 0) searchApps.push({ i: sai, label: visibleApps[ai].label, spec: visibleApps[ai].spec });
       }
-      env.cacheShared('homeSearchApps', searchApps);
+      env.cacheShared('homeSearchApps', { iconSize: iconSize, apps: searchApps });
     }
     var minPage = -1;
     var maxPage = pages.length;  // page 0 = dashboard, pages 1..N = grids
