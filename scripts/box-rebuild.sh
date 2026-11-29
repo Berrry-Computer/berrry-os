@@ -3,9 +3,8 @@
 #
 # Pushes committed HEAD, runs `make apk`, pulls the APK to
 # /sdcard/Download. Assumes you've already bootstrapped the toolchain on the
-# box once (see scripts/box-bootstrap.sh + docs/ascii-box-builds.md) and that
-# you have NOT /stop'd the box (archive eats the disk content — keep it
-# running between builds).
+# box once (see scripts/box-bootstrap.sh + docs/ascii-box-builds.md). A
+# stopped box is resumed for the build and stopped again (BOX_KEEP_RUNNING).
 #
 # Env vars (with sensible defaults):
 #   BOX_API_KEY        — required, set in ~/.box-env
@@ -30,6 +29,11 @@
 #   SOURCE_REF         — git ref to build. default HEAD
 #   INCLUDE_WORKTREE_DIFF — set to 1 to apply local tracked changes on top
 #                        of SOURCE_REF before rsyncing to the box
+#   BOX_KEEP_RUNNING   — 1 = leave the box up after the build. Default: a
+#                        stopped box is resumed for the build (1 h TTL as a
+#                        backstop) and stopped again when it ends. A stop keeps
+#                        the disk >= 14 days; the toolchain is also frozen in
+#                        the saved snapshot berrry-apk-build (no expiry).
 
 set -euo pipefail
 
@@ -67,25 +71,48 @@ AUTH=(-H "Authorization: Bearer $BOX_API_KEY")
 
 log() { printf '%s\n' "=== $* ==="; }
 
-# 1. resolve current IP (changes across stop/resume)
+# 1. resolve current IP (changes across stop/resume). A stopped box shows as
+#    archived with its disk in a snapshot: resume it, stop it again at the end.
+box_info() { INFO=$(curl -sS "$API/boxes/$BOX_BUILD_ID" "${AUTH[@]}"); \
+  STATE=$(printf '%s' "$INFO" | node "$BOX_FIELD" state); \
+  IP=$(printf '%s' "$INFO" | node "$BOX_FIELD" ip); }
 log "looking up $BOX_BUILD_ID"
-INFO=$(curl -sS "$API/boxes/$BOX_BUILD_ID" "${AUTH[@]}")
-STATE=$(printf '%s' "$INFO" | node "$BOX_FIELD" state)
-IP=$(printf '%s' "$INFO" | node "$BOX_FIELD" ip)
+box_info
 echo "state=$STATE  ip=$IP"
-# rsync/scp "host:path" needs an IPv6 address in brackets (new boxes are v6).
-RHOST="$IP"; case "$IP" in *:*) RHOST="[$IP]" ;; esac
-
+RESUMED=0
 case "$STATE" in
   idle|running) ;;
-  archived|archiving)
-    echo "box is $STATE — disk contents are gone (Ascii bug)."
-    echo "to keep boxes alive: pass ttlSeconds:null on create"
-    echo "(0 is invalid; null disables auto-stop — verified 2026-06-01)."
-    echo "for now: create a fresh box, re-bootstrap, update BOX_BUILD_ID."
-    exit 2 ;;
+  archived|archiving|stopped)
+    if [ "$(printf '%s' "$INFO" | node "$BOX_FIELD" snapshotAvailable)" != True ]; then
+      echo "box is $STATE with no snapshot (data expired?)."
+      echo "restore: create a box from saved snapshot berrry-apk-build"
+      echo "  (boat new --from berrry-apk-build), then update BOX_BUILD_ID."
+      exit 2
+    fi
+    log "resuming $BOX_BUILD_ID from its snapshot"
+    curl -sS -X POST "$API/boxes/$BOX_BUILD_ID/resume" "${AUTH[@]}" \
+      -H "Content-Type: application/json" -d '{"ttlSeconds":3600}' >/dev/null
+    RESUMED=1
+    for _ in $(seq 1 100); do
+      sleep 3; box_info
+      case "$STATE" in idle|running) [ "$IP" != None ] && [ -n "$IP" ] && break ;; esac
+    done
+    echo "state=$STATE  ip=$IP"
+    case "$STATE" in idle|running) ;; *) echo "resume failed"; exit 2 ;; esac ;;
   *) echo "unexpected state $STATE; aborting"; exit 2 ;;
 esac
+STOP_BOX=0
+[ "$RESUMED" = 1 ] && [ "${BOX_KEEP_RUNNING:-0}" != 1 ] && STOP_BOX=1
+on_exit() {
+  [ -n "${SRC_TMP:-}" ] && rm -rf "$SRC_TMP"
+  if [ "$STOP_BOX" = 1 ]; then
+    log "stopping $BOX_BUILD_ID (disk kept in its snapshot)"
+    curl -sS -X POST "$API/boxes/$BOX_BUILD_ID/stop" "${AUTH[@]}" >/dev/null || true
+  fi
+}
+trap on_exit EXIT
+# rsync/scp "host:path" needs an IPv6 address in brackets (new boxes are v6).
+RHOST="$IP"; case "$IP" in *:*) RHOST="[$IP]" ;; esac
 
 # known_hosts must live on a writable fs. $HOME is /sdcard (fuse) on-device and
 # can't create the file ("Failed to add the host..."), so anchor it next to the
@@ -111,7 +138,6 @@ cd "$REPO_DIR"
 SRC_TMP="${TMPDIR:-/data/data/com.vibe.os/files/usr/tmp}/box-rebuild-src.$$"
 rm -rf "$SRC_TMP"
 mkdir -p "$SRC_TMP"
-trap 'rm -rf "$SRC_TMP"' EXIT
 git archive --format=tar "$SOURCE_REF" | tar -C "$SRC_TMP" -xf -
 if [ "$INCLUDE_WORKTREE_DIFF" = "1" ]; then
   log "applying local tracked diff on top of $SOURCE_REF"
