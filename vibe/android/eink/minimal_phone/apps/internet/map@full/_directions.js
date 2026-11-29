@@ -17,11 +17,13 @@ var LIVE_AGE_MS = 30000;
 var OFF_ROUTE_M = 40;        // off by this much on two fixes in a row: reroute
 var REROUTE_GAP_MS = 20000;
 var ARRIVE_M = 25;
+var GOOD_FIX_M = 30;         // a start this precise is not refined any more
 var MODE_LABEL = { walk: 'Walk', bike: 'Bike', car: 'Car' };
 
 var A = null;                // the map's helpers (bind)
 var _route = null, _routeKey = '', _loading = '', _err = '';
 var _times = {}, _timesAsked = {};
+var _lastTimes = {};         // mode -> last time shown, kept while a new one loads
 var _snap = null, _offN = 0, _lastReroute = 0, _lastPoll = 0, _rev = 0;
 
 function bind(api) { A = api; }
@@ -35,7 +37,7 @@ function start(env, to) {
   s.dir = { to: { lat: to.lat, lon: to.lon, name: String(to.name || 'Destination') },
             from: null, mode: s.dirMode || 'walk', phase: 'overview', step: 1,
             sheet: false, page: 0, manual: false, follow: true, fitted: false };
-  _route = null; _routeKey = ''; _err = ''; _snap = null; _offN = 0;
+  _route = null; _routeKey = ''; _err = ''; _snap = null; _offN = 0; _lastTimes = {};
   A.requestLocation(env);
   bump();
 }
@@ -81,7 +83,7 @@ function ensureRoute(env, d) {
     var cur = dir(env);
     if (!cur || R.key(cur.from, cur.to, cur.mode) !== k) return;
     if (err) { _err = String(err); _route = null; _routeKey = ''; }
-    else { _route = r; _routeKey = k; _snap = null; }
+    else { _route = r; _routeKey = k; _snap = null; _lastTimes[cur.mode] = { time: r.time, dist: r.dist }; }
     bump();
     env.timeout(1);
   });
@@ -97,6 +99,7 @@ function ensureTimes(env, d) {
       R.summary(env, d.from, d.to, m, function (err, t) {
         // A refusal (Valhalla caps walk/bike distance) shows as a dash.
         _times[k] = err ? { none: true } : t;
+        _lastTimes[m] = _times[k];
         bump(); env.timeout(1);
       });
     })(m, k);
@@ -116,12 +119,17 @@ function frame(env) {
   }
   // Before Start, "My location" follows the fix as it improves: the first one
   // is often network at ±500 m. A move beyond the fix's own error re-routes.
-  if (d.phase === 'overview' && d.from.me && g.valid && g.acc != null) {
+  // Once one fix is good (GOOD_FIX_M) the start stays put: every later fix
+  // moving it re-fetched the route and all three chip times (they blinked
+  // with each GPS fix, and in a moving car never settled).
+  if (d.phase === 'overview' && d.from.me && g.valid && g.acc != null && !(d.from.acc <= GOOD_FIX_M)) {
     var moved = R.metres(d.from.lat, d.from.lon, g.lat, g.lon);
-    if ((d.from.acc == null || g.acc <= d.from.acc) && moved > Math.max(50, g.acc)) {
+    var was = fromLabel(d);
+    if (g.acc <= d.from.acc / 2 && moved > Math.max(50, g.acc)) {
       d.from = me(g); d.fitted = false; bump();
-    } else if (d.from.acc == null || g.acc < d.from.acc) {
-      d.from.acc = g.acc; bump();
+    } else if (g.acc < d.from.acc) {
+      d.from.acc = g.acc;
+      if (fromLabel(d) !== was) bump();
     }
   }
   if (!watching && d.from.me && d.phase === 'overview' && Date.now() - _lastPoll >= POLL_MS) {
@@ -385,7 +393,7 @@ function drawOverview(ctx, env, d, L) {
   var ch = chipH(env), n = R.MODES.length, cw = Math.floor((W - 2 * I - GAP * (n - 1)) / n);
   for (var i = 0; i < n; i++) {
     var m = R.MODES[i], on = m === d.mode, cx = I + i * (cw + GAP);
-    var t = on ? _route : d.from && _times[R.key(d.from, d.to, m)];
+    var t = on ? (_route || _lastTimes[m]) : (d.from && _times[R.key(d.from, d.to, m)]) || _lastTimes[m];
     ctx.setColor(on ? '#000000' : '#FFFFFF'); ctx.fillRect(cx, y, cw, ch);
     ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(cx, y, cw, ch); ctx.setLineWidth(1);
     ctx.setColor(on ? '#FFFFFF' : '#000000');
@@ -598,15 +606,17 @@ function input(env, ev) {
 // What the map's canvases depend on.
 function lineDeps(env) {
   var d = dir(env);
-  return d ? [_rev, _routeKey, d.phase, d.step, d.manual, _snap ? _snap.seg : -1,
-              _snap ? Math.round(_snap.along / 10) : 0] : 0;
+  // Only what the line shows: the route, the stepped turn ring, where the
+  // gray part ends. UI-only changes (_rev) must not repaint the whole map.
+  return d ? [_routeKey, d.phase, d.step, d.manual, _snap ? _snap.seg : -1,
+              _snap ? Math.round(_snap.along / 25) : 0] : 0;
 }
 
 function uiDeps(env) {
   var d = dir(env);
   if (!d) return 0;
   return [_rev, _routeKey, _err, d.phase, d.mode, d.sheet, d.page, d.step, d.manual, d.follow,
-          isLive(d), toTurn(d), d.from ? fromLabel(d) : '', A.gps().valid ? Math.round((A.gps().acc || 0) / 10) : -1, _snap ? Math.round(remaining().time / 60) : 0, !!d.from,
+          isLive(d), toTurn(d), d.from ? fromLabel(d) : '', d.phase === 'nav' && !isLive(d) && A.gps().valid ? Math.round((A.gps().acc || 0) / 10) : -1, _snap ? Math.round(remaining().time / 60) : 0, !!d.from,
           Math.floor(Date.now() / 60000)];
 }
 
