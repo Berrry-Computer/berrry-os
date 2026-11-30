@@ -19,6 +19,7 @@ var LIVE_AGE_MS = 30000;
 var OFF_ROUTE_M = 40;        // off by this much on two fixes in a row: reroute
 var REROUTE_GAP_MS = 20000;
 var ARRIVE_M = 25;
+var AWAY_M = 300;            // a fixed start farther than this from you: stepped, not live
 var GOOD_FIX_M = 30;         // a start this precise is not refined any more
 var MODE_LABEL = { walk: 'Walk', bike: 'Bike', car: 'Car' };
 
@@ -849,7 +850,13 @@ function input(env, ev) {
     s.zoom = navZoom(d);
     env.timer(POLL_MS);
     A.requestLocation(env);
-    if (!gpsGood()) frameStep(env);
+    // A trip that starts somewhere else (from= param, a sample): GPS would see
+    // you off route and re-route from where you are. Step through it instead.
+    var g0 = A.gps();
+    if (d.from && !d.from.me && !(gpsGood() && R.metres(g0.lat, g0.lon, d.from.lat, d.from.lon) < AWAY_M)) {
+      d.manual = true;
+    }
+    if (!gpsGood() || d.manual) frameStep(env);
     bump(); return true;
   }
   if (hit === 'dir_steps') { d.sheet = true; d.page = d.phase === 'nav' ? Math.floor(d.step / sheetRows(env, A.layout()).per) : 0; bump(); return true; }
