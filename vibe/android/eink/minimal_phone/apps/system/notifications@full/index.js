@@ -318,9 +318,10 @@ function drawFirstRun(ctx, env, bound) {
   var tl = wrapText(ctx, title, W - PAD * 2);
   ctx.setFont(FONT.body);
   var bl = wrapText(ctx, body, W - PAD * 2);
-  var bh = c ? 52 : 60;
+  var bh = uiTouchSize(env, c ? 52 : 60, { min: c ? 52 : 56, max: 104 });
+  var hintH = (ctx.setFont(FONT.small), ctx.measureText('Mg').height);
   var blockH = artH + (c ? 18 : 32) + tl.length * (FONT.heading + 6) + 10 +
-               bl.length * (FONT.body + 8) + (bound ? 0 : (c ? 16 : 28) + bh + 14 + FONT.small);
+               bl.length * (FONT.body + 8) + (bound ? 0 : (c ? 16 : 28) + bh + 14 + hintH);
   var y = top + Math.max(c ? 10 : 20, (env.h - top - blockH) / 2);
 
   for (var i = 2; i >= 0; i--) {
@@ -340,7 +341,8 @@ function drawFirstRun(ctx, env, bound) {
   for (var b = 0; b < bl.length; b++) { centerText(ctx, bl[b], y, env.w); y += FONT.body + 8; }
   if (bound) return;
   y += c ? 16 : 28;
-  var bw = Math.min(W, 300);
+  ctx.setFont(FONT.body);
+  var bw = Math.min(W, Math.max(buttonWidth(ctx, 'Turn on access') + PAD * 2, uiTouchSize(env, 300, { min: 220, max: 600 })));
   drawButton(ctx, env, 'Turn on access', cx - bw / 2, y, bw, bh, 'enable', { filled: true, size: FONT.body });
   y += bh + 14;
   ctx.setFont(FONT.small);
