@@ -1859,6 +1859,7 @@ static void* array_worker(void* arg) {
             (*env)->DeleteLocalRef(env, arr);
             int h = handle_alloc_global(gref, HANDLE_OBJECT);
             if (h < 0) (*env)->DeleteGlobalRef(env, gref);
+            else handle_set_origin(h, task->class_name, "newArray");
             r.type = RESULT_HANDLE;
             r.value.handle = h;
         }
@@ -2597,7 +2598,7 @@ static int create_proxy_handle(JNIEnv* env, const char* iface,
         jobject gref = (*env)->NewGlobalRef(env, proxy);
         handle = handle_alloc_global(gref, HANDLE_OBJECT);
         if (handle < 0) (*env)->DeleteGlobalRef(env, gref);
-        else g_handles[handle].proxy_id = pid;
+        else { g_handles[handle].proxy_id = pid; handle_set_origin(handle, iface, "proxy"); }
         (*env)->DeleteLocalRef(env, proxy);
     }
     if (handler) (*env)->DeleteLocalRef(env, handler);
@@ -2789,6 +2790,10 @@ static int drain_proxy_queue(void) {
                         if (h < 0) {
                             if (!env) env = jni_bridge_get_env(&env_attached);
                             if (env) (*env)->DeleteGlobalRef(env, pa->obj);
+                        } else {
+                            /* Unlabeled proxy args were most of a full table
+                             * (242 of 256 "?"): name them for the histogram. */
+                            handle_set_origin(h, inv.method, "arg");
                         }
                         jsargs[i] = JS_NewInt32(ctx, h);
                         pa->obj = NULL; /* ownership transferred to handle table */
