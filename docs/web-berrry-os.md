@@ -5,7 +5,11 @@ Status: design only, nothing built. November 2026.
 Goal: a URL that shows a live, interactive Berrry app (`app.orrery@full`,
 `app.lantern@full`, `app.weather@full`) in a browser. Uses: sharing a
 preview, docs, PR review, and later a whole-OS demo. Previews are published
-on berrry.app (see "Publishing on berrry.app").
+on berrry.app (section 5).
+
+The companion doc [web-conformance.md](web-conformance.md) is the other half
+of this design: how the web host is kept from drifting from the C engine.
+Without it this plan repeats the JavaScriptCore stack.
 
 Claims are tagged **[verified]** (measured or read in this repo or on the
 berrry.io docs, November 2026) or **[inferred]** (reasoning, not tested).
@@ -13,322 +17,340 @@ berrry.io docs, November 2026) or **[inferred]** (reasoning, not tested).
 ## TL;DR
 
 ```
-  runtime     engine/*.c + QuickJS compiled to wasm (emscripten),
-              one new host file engine/hosts/web.c + a small JS host.
-              NOT a JS re-implementation of ctx/env.
-  GL layers   engine/layers/gles/layer_app_gl.c as-is on WebGL2
-              (emscripten maps GLES to WebGL); app GLSL runs on the GPU.
-  thread      wasm runs in a Web Worker, drawing to an OffscreenCanvas
-              (the "JS off main" rule); main thread only forwards input.
-  files       a per-app closure (app dir + required lib/providers +
-              stdlib/runtime + fonts + seeded state) in a small file set.
-  publish     scripts/publish-berrry.mjs pushes that file set to
-              <name>.berrry.app through the berrry.io NOMCP API.
-  dev         scripts/web-serve.mjs: serves the module root live, file
-              watch -> reload in the browser, same as on-device hot reload.
+  runtime     widget JS runs natively in the browser (V8 / JSC / SM).
+              A JS web host implements ctx on Canvas2D and env (state,
+              cache, scratch, timers, hit zones, child render, nav, fs),
+              the CommonJS loader and env.layers.
+              lib/_stdlib.js and lib/_runtime.js run unchanged.
+  text        the same TTFs as the engine, loaded as webfonts, at the
+              engine's size rule. measureText matches the C engine
+              exactly in Chrome (115 of 115 samples) [verified].
+  layers      one <canvas> per card, moved with CSS transforms (like the
+              iOS host compositor); the JS layer model is authoritative.
+  GL          env.layers.gl executes on WebGL2; app GLSL runs on the GPU.
+  drift       a differential conformance harness against the C engine
+              (web-conformance.md) gates every change. Built first.
+  later       "exact mode": engine/*.c + QuickJS as wasm, pixel-identical.
+  publish     scripts/publish-berrry.mjs -> <name>.berrry.app (NOMCP API).
 ```
 
-## 1. Runtime: wasm engine, not a JS re-implementation
+## 1. Runtime: a JS web host over Canvas2D
 
-Options:
+**Recommendation: run widget JS in the browser's own JS engine, with a JS
+implementation of the host and engine API.** Wasm becomes an optional later
+"exact mode" (end of this section).
 
-```
-  (A) wasm      engine/*.c + QuickJS -> wasm, blit r->base to a canvas
-  (B) JS        widget JS runs in the browser's JS engine, ctx/env
-                re-written over Canvas2D/WebGL
-  (C) hybrid    (A) for everything, but the host side (http, fs, GL,
-                input, audio) uses browser APIs directly
-```
+Why this over a wasm build of the engine:
 
-**Recommendation: (A), built the (C) way.** The engine stays the one engine;
-the web is one more `BerrryHost`. Browser APIs (fetch, WebGL2, IndexedDB,
-pointer events) live behind the existing host hooks, not in a second ctx/env.
+- **Layout matches without the C raster.** A layout depends on
+  `measureText`, not on how a glyph is antialiased. Loaded with the same
+  Inter / symbol TTFs and the engine's size rule (below), Chrome 158's
+  `measureText` returned the engine's width for all 75 Latin samples
+  (5 sizes x 15 strings) and all 40 accent/symbol/fallback samples
+  (✓ × → ★ ♫ ☀ ≤ ½, 4 sizes) [verified: host runner vs headless Chrome,
+  scratchpad experiment]. Chrome shapes with HarfBuzz like the engine
+  [inferred reason]. Same widths mean the same ctx calls, so the same
+  layout, hit zones and line breaks.
+- **Size and startup.** No wasm, no QuickJS: a host bundle of an estimated
+  5-7k lines of JS, ~60-90 KB brotli [inferred], plus fonts. The browser
+  JIT runs widget JS faster than QuickJS.
+- **GL is native.** `env.layers.gl` commands go straight to WebGL2. The C
+  executor is 248 lines of GLES2-level calls (`layer_app_gl.c`) [verified];
+  its JS port is about the same size.
+- **Debuggable.** Widget code is visible in devtools with source maps per
+  module.
+- **The old testbed is the starting point, and a warning.**
+  `testbed/index.html` (476 lines) implements 13 of the engine's 52 ctx
+  functions, imports widgets as ES modules (`mod.default`) though they are
+  CommonJS, draws `env.render` children as placeholder boxes, has no input
+  kernel, and loads `../vibe/apps/_stdlib.js`, a path that no longer
+  exists. `testbed/cli/testbed.js` (990 lines, node-canvas) has 16 ctx
+  functions, a `require` shim, a stub layer stage and Proxy stubs for the
+  rest [verified]. Both drifted silently because nothing compared them with
+  the engine. Reuse their loader and fixture ideas (`testbed/cli/fixtures.js`),
+  not their API code.
 
-Why not (B):
-
-- **Fidelity.** Text is stb_truetype + HarfBuzz + engine/bidi.c. Canvas2D
-  text has different metrics, hinting and line breaks, so a layout that fits
-  on the phone can overflow in the preview. A preview that lies is worse than
-  none. With (A) the software raster is the same C, so a web frame should be
-  pixel-identical to the host runner's PNG [inferred; milestone W7 tests it].
-- **Drift.** The native surface is large: 95 `JS_NewCFunction*` sites in
-  engine/*.c (env.c 51, canvas.c 27, midi.c 9, ...) [verified], plus
-  `canvas_ext.c` (paths, dashes, images, 1201 lines), the layer engine
-  (`layer_model.c` 2086 + `layers_env.c` 1766 lines), input dispatch
-  (`input.c` 1825), the route stack (`widgets.c`) and `env.state` layout.
-  A JS copy is a fourth implementation that drifts the day it ships. The
-  repo deleted its second stack (JSC, October 2026) for exactly this reason.
-- **E-ink look.** Gray reduction (`raster_color = 0`), the INK cadence and
-  damage tracking are engine code. (A) gets them for free.
-- **What (B) would win:** no wasm download, native JS speed, browser fonts
-  (CJK for free). Speed does not matter for these apps; fonts are handled
-  below.
-
-The GL layer is not a reason for (B). `layer_app_gl.c` (248 lines) uses only
-GLES2-level calls: shaders, programs, buffers, `glTexImage2D`,
-framebuffers, `glDrawArrays`, `glUniform{1,2,4}fv` [verified, grep of the
-file]. Emscripten translates those to WebGL calls, so the same executor runs
-the apps' GLSL ES 1.00 shaders on the browser GPU [inferred; standard
-emscripten GLES2 emulation, WebGL2 context also accepts ES 1.00 shaders].
-
-### Toolchain and size
-
-- `emcc` is not installed; Apple clang has no wasm32 target; Homebrew has
-  `binaryen` (`wasm-opt`), `brotli`, `pyftsubset` (fonttools 4.62)
-  [verified]. Nothing was installed for this design. W0 needs emsdk
-  (`brew install emscripten` or the emsdk git checkout).
-- What gets compiled: the `SRC` list of `tools/kindle/build-berrry-js-runner.sh`
-  minus `hosts/kindle.c` and `bridge_net.c`, plus `layers/gles/layer_app_gl.c`,
-  QuickJS (5 files), HarfBuzz (one amalgamated unit), midi.c.
-- Portability of that list: outside `bridge_net.c` (sockets, signals,
-  `pthread_create`) and the hosts, engine/*.c includes no `sys/*`, pty,
-  signal or dlfcn headers [verified]. The only thread use left is
-  `pthread_mutex_*` in runtime.c, layers_env.c, layer_model.c, midi.c, which
-  emscripten stubs in a non-pthread build [inferred]. No engine edit needed
-  to compile: `bridge_net.c` is just left out of the source list, and no
-  engine file calls into it [verified: only the hosts call
-  `berrry_bridge_net_*`].
-- Size estimate. The same sources as a native binary: macOS arm64 host
-  runner 1.84 MB file, 1.22 MB `__text` + 0.16 MB const; 826 KB gzip,
-  662 KB brotli. armv7 static Kindle runner (with libc) 1.49 MB. HarfBuzz
-  alone is 0.30 MB text + 0.09 MB const [verified]. Expect the wasm at
-  **1.3-1.8 MB raw, ~0.5-0.7 MB brotli** after `-Oz` + `wasm-opt`
-  [inferred from those]. Plus ~20 KB of emscripten JS glue.
-- JS payload: `_stdlib.js` + `_runtime.js` = 226 KB, 61 KB brotli
-  [verified]. An app dir is 40-65 KB (orrery 44 K, lantern 56 K, weather
-  64 K) [verified].
-
-### Fonts
-
-Measured [verified], raw / gzip -9:
+What it costs, and the answer to each:
 
 ```
-  Inter-Regular.ttf + Inter-Bold.ttf     0.82 MB / 0.39 MB   always
-  Hack-Regular.ttf + Hack-Bold.ttf       0.63 MB / 0.30 MB   mono: only if used
-  NotoSansSymbols.ttf                    0.37 MB / 0.21 MB   symbols chain
-  NotoSansSymbols2-Regular.ttf           1.23 MB / 0.54 MB   symbols chain
-  NotoEmoji.ttf                          1.98 MB / 1.23 MB   symbols chain
-  NotoSansCJKsc-Regular.otf             16.44 MB / 13.59 MB  CJK
-  Inter subset to Latin+punct+arrows    0.12 MB / 0.06 MB
+  cost                                     answer
+  ---------------------------------------  ------------------------------
+  a second implementation of the API       web-conformance.md: manifest,
+                                           call-trace and scene diffs vs
+                                           the C engine, gating
+  pixels are not identical (text AA,       compare semantics, not pixels;
+  path AA: engine is aliased by default,   pixels are a reported tier
+  Canvas2D always antialiases paths)       with a tolerance
+  e-ink look is an approximation           gray at setColor + luma images
+                                           ported from the engine; INK
+                                           cadence is exact (JS model)
+  other browsers' text may differ          Chrome is the gate; Safari /
+                                           Firefox are reported only
 ```
 
-Policy:
+### What the web host implements
 
-1. Inter always. Hack only when the closure draws `"mono"` (static grep of
-   the closure for `setFont(` with `'mono'`).
-2. The symbol chain ships subset to the codepoints the closure's JS string
-   literals contain, plus a fixed "common symbols" set (arrows, math,
-   ✓ × ÷ → ★, box drawing). Typical: tens of KB [inferred].
-3. CJK is not shipped by default. `--fonts cjk` adds it **split by Unicode
-   block into files under 2 MB**: `fallback.conf` already takes a chain of
-   font paths, so N small CJK files work with no engine change [verified:
-   raster.c reads one path per line].
-4. A later option: a `BerrryHost.glyph_missing(codepoint)` hook (NULL
-   default) so the web host can fetch a fallback font on demand and repaint.
-   Not needed for the first milestones.
+The C engine policy that is not in `_runtime.js` has to exist in JS. From
+`engine/` [verified line counts]:
 
-The engine opens fonts with `fopen`, so the host puts them in the emscripten
-in-memory FS and points the runner's fonts dir at them.
+```
+  web/host/ module     ports                                C lines
+  -------------------  -----------------------------------  -------
+  modules.js           spec <-> path, name fixups, CommonJS   781
+                       wrapper, require() rules, stdlib
+                       density rewrite (apply_stdlib_scale)
+  ctx.js               ctx on Canvas2D: state stack, clip,    1906
+                       transform, paths, dashes, images,     (canvas.c +
+                       text align/baseline/ellipsis, gray     canvas_ext.c)
+                       reduction, setPaper
+  text.js              size rule, fallback list, cut with …   (raster.c
+                                                              text part)
+  env.js               env object, system, screen, metrics,    549
+                       timers, keyboard flags, capabilities
+  input.js             hit zones, gesture targets, event      1825
+                       batches, dispatch, overlay keyboard
+  widgets.js           env.render/renderIcon/navigate/back/   1480
+                       close, instances by (spec, params),
+                       route stack
+  state.js, fs.js      env.state JSON, sidecars, env.fs        1140
+                       sandbox, env.cache/scratch/cacheShared
+  layers.js            the layer model: scene, clock,         2086 +
+                       animation, hit test, damage, cadence,  1766
+                       env.layers API, env.layer page cache
+  compositor-dom.js    one canvas per card, CSS transforms    (iOS
+                                                              presenter)
+  gl.js                env.layers.gl executor on WebGL2        248
+  http.js, boot.js     fetch, fixtures, the tick loop
+```
+
+About 12k lines of C, much of it memory management and bindings, so the
+JS is smaller [inferred]. Not ported: terminal.c (no PTY), bidi.c and
+shape.c (the browser shapes), midi.c (later, with audio), raster.c pixel
+code (Canvas2D draws).
+
+The layer model is the riskiest port: interpolation, settle, hit test and
+INK rules are subtle and `scripts/test-layer-model.sh` fuzzes them in C.
+web-conformance.md ports that fuzz as a differential test (same random ops
+into both models, compare scenes). If that cannot be made to pass, the
+fallback is to compile just `engine/layers/layer_model.c` (+ geom headers,
+no JS bindings, no Android headers) to a small wasm and keep one model
+[inferred: it is portable C, built on the Mac by test-layer-model.sh today].
+
+### Text and fonts
+
+The engine's rule [verified, `engine/raster.c`]: `setFont(N)` makes the
+primary face's line height (hhea ascent - descent) N px
+(`stbtt_ScaleForPixelHeight`); fallback faces draw at the primary's em size;
+`measureText().width` is the shaped width rounded half up; `ascent` is
+`trunc(hhea.ascent * scale)`; `height` is N.
+
+Canvas2D `font` is an em size, so the web host sets
+
+```
+  em_px = N * unitsPerEm / (hhea.ascent - hhea.descent)
+  Inter: 2048 / (1984 + 494) = 0.8265 x N   [verified, fontTools]
+  ctx.font = em_px + 'px BInter, BSym, BSym2, BEmoji'
+  width    = Math.floor(m.width + 0.5)
+```
+
+CSS already draws fallback faces at the same em size, which is the engine's
+fallback rule. The ratio is read per face from the font file at load
+(Inter-Bold and Hack have their own).
+
+Fonts are the engine's own files, loaded with `FontFace` before the first
+frame (`document.fonts.load` for each face). A frame drawn before they load
+measures with a system font and lays out wrong, so the host waits.
+
+```
+  file                           raw / gzip -9          when
+  Inter-Regular + Inter-Bold     0.82 MB / 0.39 MB      always
+  Hack-Regular + Hack-Bold       0.63 MB / 0.30 MB      app uses "mono"
+  NotoSansSymbols                0.37 MB / 0.21 MB      symbol chain
+  NotoSansSymbols2-Regular       1.23 MB / 0.54 MB      symbol chain
+  NotoEmoji                      1.98 MB / 1.23 MB      symbol chain
+  NotoSansCJKsc-Regular         16.44 MB / 13.59 MB     --fonts cjk only
+  Inter subset Latin+punct       0.12 MB / 0.06 MB brotli
+                                                        [all verified]
+```
+
+Exports may subset each face to the codepoints the closure's string
+literals use plus a fixed common set (pyftsubset keeps kerning). A glyph
+missing from a subset falls through to the next face, then the browser's
+system font, which can change widths, so conformance runs use full fonts.
+CJK: without `--fonts cjk` the browser's system CJK font draws it (widths
+may differ from the device; acceptable for previews). With it, the font is
+split by Unicode block into files under 2 MB, listed in order in the
+font-family list.
+
+### Threading
+
+Widget JS runs on the page's main thread in v1, because the compositor is
+DOM (cards are elements). This departs from `docs/threading.md` ("JS never
+on main"): a runaway widget freezes its tab, and there is no
+`js_interrupt`. Acceptable for previews. Later: widget JS in a Worker, each
+card an OffscreenCanvas, the main thread only moving elements
+[inferred feasible; not needed to ship].
+
+### Later: exact mode (wasm)
+
+The full engine (engine/*.c + QuickJS + HarfBuzz) built with emscripten, as
+one more `BerrryHost` (`engine/hosts/web.c`, shaped like the iOS tick API),
+drawing `r->base` into a canvas. Pixel-identical to the device by
+construction. Estimate: 1.3-1.8 MB wasm raw, ~0.5-0.7 MB brotli (the same
+sources as the macOS host runner are 1.84 MB, 662 KB brotli) [verified
+inputs, inferred result]. Outside `bridge_net.c` and the hosts, engine/*.c
+uses no sys/pty/signal headers [verified], so it should compile as is.
+`emcc` is not installed here [verified]. Uses: pixel review of e-ink
+dithering, and a second oracle for the conformance harness that runs in
+the same browser. Not on the critical path.
 
 ## 2. The web host contract
 
-New file `engine/hosts/web.c` (C, fills `BerrryHost`, exports
-`berrry_web_*` functions with `EMSCRIPTEN_KEEPALIVE`) plus `web/host.js`
-(the worker side) and `web/page.js` (main thread). The model is the iOS host,
-not the Kindle one: iOS is already tick-driven with a small entry API
-(`berrry_start / tick / touch / pinch / key / resize / save`,
-`app/ios/Runtime.m`) [verified]. The Kindle host owns a blocking `main()`
-loop, which a browser cannot have.
+The JS host fills the same roles a `BerrryHost` does, plus the engine's.
+It is written to the documented contract (CLAUDE.md, architecture.md),
+and web-conformance.md checks it against the C engine.
 
 ```
-   main thread (page.js)                  worker (host.js + engine.wasm)
-   ---------------------                  ------------------------------
-   pointer/key/wheel events  --post-->    berrry_web_touch/key/pinch
-   resize, dpr, visibility   --post-->    berrry_web_resize / foreground
-   device frame, toolbar                  tick loop (rAF in worker)
-   <canvas> (transferred) ===========>    OffscreenCanvas: 2D putImageData
-                                          of r->base, WebGL2 for app GL
-   fetch? no: worker fetches  <-------    env.http -> fetch()
-   IndexedDB state  <------------------>  MEMFS /state, synced on save
-```
-
-Entry API (C, exported):
-
-```
-  berrry_web_start(root, spec, params_json, w, h, scale, flags)
-  berrry_web_tick()            -> ms until it wants the next tick, -1 idle
-  berrry_web_touch(phase, x, y), berrry_web_pinch(phase, scale, x, y)
-  berrry_web_key(key, text, mods)
-  berrry_web_resize(w, h, scale)
-  berrry_web_http_done(req_id, status, body_ptr, len, err)
-  berrry_web_reload()          after the dev server replaced files
-  berrry_web_save()            pagehide / visibilitychange
-  berrry_web_frame(&pixels, &w, &h, &serial)
-```
-
-These call the same engine entry points iOS uses: `initialize_runner`,
-`load_js_app`, `render_frame`, `set_env_input`, `handle_pending_navigation`,
-`drain_jobs`, `services_tick`, `berrry_layers_frame`, `reload_js_app`,
-`persist_state_if_due` [verified: names in Runtime.m and engine/*.c]. Some
-of the touch helpers (`dispatch_touch_drag`, `dispatch_synthetic_press`) and
-the iOS `touch_impl` state machine are host code today; the web host copies
-the iOS logic first and the two get merged into an engine helper once both
-exist (the rule: no `#ifdef` in engine, shared code moves down).
-
-Hook by hook:
-
-```
-  hook                 web
-  -------------------  ------------------------------------------------
-  name                 "web"
-  display_open         NULL: engine allocates w x h RAM raster
-  present              NULL: host.js reads r->base after a frame whose
-                       serial changed, putImageData on the OffscreenCanvas
-                       (damage rect only when available)
-  raster_color         1 (color), 0 in e-ink preview mode
-  env_layers           1
-  layer_cadence        VSYNC; INK in e-ink preview mode (toolbar toggle,
-                       = BERRRY_LAYER_CADENCE)
-  layers_present       NULL first (CPU compositor, same as Kindle);
-                       later optional WebGL compositor, not needed
-  app_gl_ready/kick/   WebGL2 context on the OffscreenCanvas (or a second
-  read, gl_worker_post one for app surfaces); kick sets a flag, the tick
-                       drains the batch with the context current; read =
-                       glReadPixels for swipe snapshots
-  describe             caps below; system.hardwareKeyboard from
-                       matchMedia('(pointer: fine)') + seen keydowns
-  keyboard_inset       -1 on touch browsers: the engine draws its own
-                       overlay keyboard (same as Kindle, no IME fights);
-                       0 + real keys on desktop
-  gestures             thresholds scaled by ui_scale (as iOS does)
-  touches              pointer map from the main thread (game pads)
-  http                 fetch() in the worker, answer via http_done
-  fs_resolve           NULL: engine maps paths onto the module root in
-                       MEMFS; writes under /data and /state
-  state_file           NULL: engine layout (one file per route + sidecars)
-  js_memory_limit      64 MB
-  js_interrupt         a flag the page sets on "stop" (runaway widget)
-  on_main_thread       NULL (JS is in the worker by construction)
-  term_* pcm_* keepalive  NULL in v1 (no pty; audio later)
+   page (main thread)
+   ------------------------------------------------------------------
+   pointer / key / wheel events -> input.js -> _runtime.js kernel
+   tick loop (rAF / setTimeout) -> timers, http callbacks, nav, render
+   base canvas (Canvas2D)          the immediate-mode frame
+   card canvases + CSS transforms  env.layers (layers.js model)
+   WebGL2 canvases                 env.layers.gl surfaces
+   IndexedDB                       env.state / env.fs writes
 ```
 
 ### Input
 
-- Pointer events (one code path for mouse, pen, touch) -> phases 0/1/2/3
-  (down/move/up/cancel) in raster px: `(clientX - canvasLeft) * w / cssWidth`.
-  `touch-action: none` on the canvas. Two active pointers -> pinch
-  (distance ratio, midpoint), unless a widget called `env.touches()` in the
-  last second (same rule as the host hook comment).
-- Gestures are not recognized here: the kernel (`lib/_runtime.js`) does tap,
-  hold, drag, swipe, fling, as on every host.
-- Wheel -> a drag sequence (down, moves, up) so `pageList` pages on a
-  trackpad. Wheel at rest for 150 ms ends it [inferred threshold].
+- Pointer events (mouse, pen, touch) -> down/move/up/cancel in raster px:
+  `(clientX - left) * w / cssWidth`. `touch-action: none` on the stage.
+  Two pointers -> pinch (scale, midpoint), unless a widget called
+  `env.touches()` in the last second (the engine's rule).
+- Gesture meaning stays in `lib/_runtime.js`, with thresholds set through
+  its `configure()` scaled by `ui_scale` (as iOS does).
+- Wheel -> a drag (down, moves, up after 150 ms idle) so `pageList` pages on
+  a trackpad [inferred threshold].
 - Keys: `keydown` -> engine names (`Enter`, `Backspace`, `Escape`, arrows,
-  `Tab`, letters) and `text` from `event.key` when it is one character.
-  Ctrl/Meta+C/V go to the browser (clipboard). Escape and the browser Back
-  button both mean Back: the host pushes a `history` entry per nav push and
-  maps `popstate` to `env.back()`.
-- Focus: the canvas has `tabindex=0`; keys only when it has focus, so an
-  embedded preview never steals keys from the docs page around it.
+  `Tab`, letters), `text` from `event.key` when one character. Ctrl/Meta+C/V
+  stay with the browser. Escape and the browser Back button mean Back (one
+  `history` entry per nav push, `popstate` -> `env.back()`).
+- Touch browsers get the engine's overlay keyboard, ported in input.js
+  (`keyboardInset` < 0), as on the Kindle. Desktop: hardware keys.
+- The stage has `tabindex=0` and takes keys only when focused, so an
+  embedded preview never steals keys from the page around it.
 
 ### Timers and frames
 
-`berrry_web_tick()` returns how long until it wants to run again: 0 while
-layers animate (`berrry_layers_wait_ms` = 0) or a render is pending, the
-next timer deadline otherwise, -1 when idle. host.js runs the next tick on
-`requestAnimationFrame` (worker rAF exists with OffscreenCanvas) when 0,
-`setTimeout` otherwise. A hidden tab gets no rAF; timers keep a 1 s beat.
-INK mode keeps `ink_frame_ms` throttling, so a preview of the e-ink cadence
-shows the same single-frame settles as the MP01.
+One tick loop. A tick drains due timers, http callbacks and nav requests,
+runs `onInput`/`render` when a render is pending, then steps the layer
+model. Next tick: `requestAnimationFrame` while layers animate (VSYNC) or a
+render is pending, `setTimeout` to the next timer deadline otherwise, none
+when idle. INK cadence keeps the engine's rules (moves land in one frame,
+C-made frames throttled to `ink_frame_ms`). A hidden tab gets no rAF;
+timers keep a 1 s beat.
 
 ### Network: env.http is fetch, CORS applies
 
-- `env.http(url, {method, body, headers, binary})` -> `fetch`. `binary`
-  -> `arrayBuffer` into `res.bytes`. Errors -> `{status: 0, error}` so the
-  existing `netErrorText` copy shows ("Offline - no network").
-- CORS is the real limit. Weather calls `api.open-meteo.com`,
-  `geocoding-api.open-meteo.com`, `nominatim.openstreetmap.org` and
-  `http://ip-api.com` [verified, grep]. The first three are listed as
-  CORS-friendly by berrry.io's external-apis doc [verified]; `http://` from
-  an `https://` page is blocked as mixed content [inferred, standard browser
-  rule], so the IP-location fallback fails and the app must use its other
-  location path or a fixture.
-- berrry.io documents no CORS/fetch proxy for hosted apps [verified: absent
-  from skill.md, backend, external-apis docs]. So: `network` is advertised
-  true, and the exporter warns for every literal host in the closure that is
-  `http://` or not on a known-CORS list. `--fixtures` swaps in canned
-  responses (below). The dev server adds a `/proxy?url=` for local use only.
+- `env.http(url, {method, body, headers, binary}, cb)` -> `fetch`;
+  `binary` -> `res.bytes` (`Uint8Array`); failures -> `{status: 0, error}`
+  so `netErrorText` shows "Offline - no network".
+- Weather calls `api.open-meteo.com`, `geocoding-api.open-meteo.com`,
+  `nominatim.openstreetmap.org` and `http://ip-api.com` [verified, grep].
+  berrry.io's external-apis doc lists the first three as CORS-friendly
+  [verified]. `http://` from an `https://` page is blocked as mixed content
+  [inferred], so that fallback fails and the app uses another path or a
+  fixture.
+- berrry.io documents no CORS/fetch proxy [verified: absent from its docs].
+  The exporter warns for every literal `http://` host and every host not on
+  a known-CORS list. HTTP fixtures (section 3) answer first when present.
+  The dev server adds `/proxy?url=` for local use only.
 
 ### fs and state
 
-- The closure is mounted read-only in MEMFS at the module root
-  (`/berrry/...` with `lib/`, `apps/...`, `data/`, `fonts/`).
-- Writes (`env.fs.write`, `env.state`) land in MEMFS under `/berrry/data`
-  and `/berrry/state`. After each persist the host copies changed files to
-  IndexedDB, keyed by preview id + path; on start it restores them over the
-  seeded files. A "Reset" button in the toolbar clears that preview's keys.
-  `localStorage` is too small for map tiles and too slow for binary
-  [inferred].
-- `env.cache` / `env.scratch` are engine memory tables: they just work.
-- Optional later: back `env.state` with berrry.app's per-user
-  `/api/data/:key` store when the viewer is signed in, so state follows the
-  user across devices [verified that the endpoint exists; the wiring is
-  inferred].
+- The closure is a read-only virtual tree (a `Map` path -> bytes, fetched
+  from the export or lazily from the dev server), mounted at the module
+  root so `VIBE_ROOT`/`VIBE_DATA` paths resolve the engine's way.
+- Writes (`env.fs.write`, `env.state`, `env.close` deletes) go to an
+  overlay persisted in IndexedDB per preview id. State saves keep the
+  kernel's policy (`stateDirty`/`stateDue`, ~2 s debounce, save before
+  destroy), plus a save on `pagehide`. A toolbar Reset clears the overlay.
+- `env.cache` / `env.scratch` / `env.cacheShared`: in-memory, JSON-only,
+  same semantics (cache survives a hot reload, scratch does not).
+- Later, optional: back `env.state` with berrry.app's per-user
+  `/api/data/:key` when the viewer is signed in [verified the endpoint
+  exists; wiring inferred].
 
 ### Capabilities
 
-`describe` sets, at start (computed, not assumed):
+`env.capabilities` is set (the web is not the Android reference runtime),
+computed at start:
 
 ```
-  true    web (new identity key; add it to the vocabulary in porting.md),
-          fsRead fsWrite timers childRender routeStack, layers, touch
-          (navigator.maxTouchPoints > 0 or any pointer), overlayKeyboard,
-          network (navigator.onLine at start), openUrl (window.open),
-          share (navigator.share exists), appGl (WebGL2 context came up)
-  mode    eink (true only in e-ink preview mode), hardwareKeyboard
-  false   everything else: androidJni contentProvider ... telephony sms
-          pty terminal webview camera gps audio (v1) framebuffer
+  true    web (new identity key; add it to porting.md), fsRead fsWrite
+          timers childRender routeStack layers touch overlayKeyboard
+          network (navigator.onLine) openUrl (window.open)
+          share (navigator.share exists) appGl (WebGL2 came up)
+  mode    eink (e-ink preview mode), hardwareKeyboard
+  false   androidJni contentProvider ... telephony sms pty terminal
+          webview camera gps audio (v1) framebuffer
 ```
 
-`audio`, `audioCapture`, `camera`, `gps` are possible on the web later
-(WebAudio, getUserMedia, Geolocation) but need web backends in the layer-4
-libs (`_tone.js`, `_mic.js`, `_camera.js`, `data/providers/location`), e.g.
-over an `env.webdev` object `install_env` attaches. Not v1.
+A capability is true only when web-conformance.md's honesty check sees
+its API on the web objects. `audio`, `audioCapture`, `camera`, `gps` are
+possible later (WebAudio, getUserMedia, Geolocation) through web backends in
+the layer-4 libs (`_tone.js`, `_mic.js`, `_camera.js`,
+`data/providers/location`).
 
-### Resize, devicePixelRatio, device frames
+### Layers: the DOM compositor
 
-Two sizing modes:
+- layers.js is the model (scene, matrices, opacity, clip, parent, clock,
+  hit test, damage, cadence). It is the only source of truth: hit tests,
+  `env.layers.stats()` and conformance scene dumps read it, never the DOM.
+- compositor-dom.js mirrors the scene each frame: one `<canvas>` per card
+  (its texture: painted once, replayed while `version` is unchanged),
+  `transform: matrix(...)`, `opacity`, clip via a wrapper with
+  `overflow: hidden`, z order by DOM order. No CSS transitions: on VSYNC
+  the model interpolates and the compositor writes each step; on INK it
+  writes the settled value once.
+- The base frame (immediate-mode ctx) is the bottom canvas; damage-limited
+  redraws are a later optimization.
+- `env.layers.gl`: a WebGL2 canvas per GL surface, the command stream
+  replayed by gl.js (shaders, buffers, uniforms, framebuffers, draws). The
+  swipe snapshot of a GL page uses `drawImage` of the GL canvas.
+
+### Resize, devicePixelRatio, frames, e-ink mode
 
 ```
-  device  fixed raster (600x800, 1084x2412, ...), drawn in a CSS frame,
-          scaled to fit with image-rendering: pixelated when the scale
-          is >= 1 and smooth below. Shows exactly what the phone shows.
-  fluid   raster = CSS size x devicePixelRatio, ui_scale = dpr (the iOS
-          berrry_start scale arg). The app reflows like on a real host.
+  device  fixed raster (600x800, 1084x2412, ...); every canvas's backing
+          store is raster px, CSS-scaled to fit (pixelated when >= 1x)
+  fluid   raster = CSS size x devicePixelRatio, ui_scale = dpr; the app
+          reflows as on a real host
 ```
 
 Frame presets (`--frame`), shared with the Mac export:
 
 ```
-  mp01     600x800,   e-ink mode on (gray, INK), bezel + QWERTY strip art
+  mp01     600x800, e-ink mode, bezel + keyboard strip art
   a142     1084x2412, dpi 420, VSYNC, color, rounded corners + safe area
   ipad     1640x2360, VSYNC, color
-  kindle   1236x1648, dpi 300, e-ink mode on
-  none     bare canvas (embeds, fluid mode)
+  kindle   1236x1648, dpi 300, e-ink mode
+  none     bare stage (embeds, fluid)
 ```
 
-E-ink preview mode = `raster_color 0` + INK cadence + optional refresh
-flash (the host inverts the damage rect for one frame on a full refresh;
-toggleable, off by default). That is the honest "how does this look on the
-MP01" view; color + VSYNC is the honest A142/iPad view.
+E-ink mode ports the engine's gray path: `setColor`/`clear` reduce to gray
+when set, images draw as luma, `blitLuma` dither options as in raster.c,
+INK cadence, `capabilities.eink` true. An optional refresh flash (invert the
+damage rect for one frame) is a toolbar toggle, off by default. Color mode
+adds the paper palette (`setPaper`) for LCD hosts, as the engine does.
 
 ## 3. Packaging one preview
 
 ### File closure
 
-A tool shared with the Mac export (`docs/mac-berrry-os.md` does a
-single-app `.app` and needs the same list): **`scripts/app-closure.mjs
-<spec> [--fixture name] [--state f.json]` -> `closure.json`**:
+Shared with the Mac export (`docs/mac-berrry-os.md` bundles the same list
+into a `.app`): **`scripts/app-closure.mjs <spec> [--fixture name]
+[--state f.json]` -> `closure.json`**:
 
 ```
   {
@@ -344,25 +366,22 @@ single-app `.app` and needs the same list): **`scripts/app-closure.mjs
   }
 ```
 
-How it is computed, in two passes:
+Two passes:
 
-1. **Static.** The app dir (everything in it: `index.js`, `icon.js`,
-   `_*.js`, `link-params`, assets), then `require('...')` string literals,
-   resolved with the engine's own rules (`resolve_module_path` in
-   `engine/modules.c`: relative, then module root, then `lib/`, then
-   `data/providers/`, `_android` special case) [verified], recursively.
-   Plus stdlib, runtime, the fonts policy above.
-2. **Dynamic.** Run the host runner (`tools/kindle/render-app-host.sh`
-   path, `--settle`) and parse its `required X -> path` lines (the engine
-   already prints them, `modules.c:510`) [verified]. This catches computed
-   `require` names. A small engine addition, host-neutral: an env var
-   `BERRRY_TRACE_FILES=1` making `fs.c` print every `env.fs` read / image
-   load, so data files and images join the closure too. One run covers the
-   first screen; `--hit-seq` runs can be added for deeper screens.
+1. **Static.** The app dir (`index.js`, `icon.js`, `_*.js`, `link-params`,
+   assets), then `require('...')` literals resolved with the engine's rules
+   (`resolve_module_path` in `engine/modules.c`: relative, module root,
+   `lib/`, `data/providers/`, the `_android` special case) [verified],
+   recursively. Plus stdlib, runtime, fonts.
+2. **Dynamic.** Run the host runner (`--settle-ms`) and parse its
+   `required X -> path` lines (`modules.c:510`) [verified]. Catches
+   computed names and `env.render` children. A small host-neutral engine
+   addition, `BERRRY_TRACE_FILES=1`, makes `fs.c` print every `env.fs` read
+   and image load so data files join too. `--hit-seq` runs reach deeper
+   screens. The web host can log the same thing, and the two lists are
+   compared in conformance.
 
-Child widgets rendered with `env.render(spec)` and icons via
-`env.renderIcon` are found by pass 2 (the runner loads them). The home
-launcher closure = the union of its tiles' closures, filtered by
+The home launcher closure is the union of its tiles' closures, filtered by
 `requires`.
 
 ### Output
@@ -374,57 +393,51 @@ launcher closure = the union of its tiles' closures, filtered by
   dir/
     index.html          page shell: frame, toolbar (Reset, E-ink, Fit),
                         a "Remix on Berrry" footer link (berrry.app rule)
-    berrry.js           page.js + host.js (one file, worker via Blob URL)
-    engine.wasm         shared by every preview, content-hashed
-    engine.js           emscripten glue
+    berrry-web.<hash>.js  the web host, shared by every preview
     bundle.json         {spec, params, frame, caps overrides, files[]}
     app/...             the closure, same relative paths as the module root
-    fonts/...           subset fonts + fallback.conf
+    fonts/...           faces (subset or full) + their metrics
     state/...           seeded state (from --state or the fixture)
 ```
 
-The closure is shipped as plain files (not one archive) so a republish only
-changes what changed and the berrry.app version diff stays readable.
-`--single-file` inlines everything as base64 into `index.html` for mailing
-or attaching; ~1.33x size, fine for a single app without CJK (~3-5 MB)
-[inferred].
+Plain files, not one archive, so a republish changes only what changed.
+`--single-file` inlines all of it (base64 for binaries) into `index.html`
+for mailing; a single app without CJK is ~1-2 MB [inferred].
 
 ### Seeding state and fixtures
 
-- `--state f.json`: copied to the instance's state path, exactly what the
-  host runner's `--state` does (and with its `--no-restore` gotcha: no
-  stale route file in the bundle).
+- `--state f.json`: the instance's state, as the host runner's `--state`
+  (and no stale route file, the `--no-restore` gotcha).
 - `--fixture name`: a dir under `tools/kindle/fixtures/` (food, recipes,
-  roadtrip, schedule, sfevents today [verified]) becomes the preview's
-  `data/`. Same flag, same dirs as `render-app-host.sh --fixture`.
-- `--fakes fx.json` (the testbed provider fakes, `app/testbed/fake_jni_prelude.h`)
-  works unchanged: it is a JS prelude the engine loads (`engine/runtime.c`,
-  per CLAUDE.md) [inferred from the docs, not traced].
-- HTTP fixtures, new: `fixtures/<name>/http/<host>/<path>.json`; the web
-  host answers a matching `env.http` from it before calling `fetch`. The
-  host runner can use the same files later, which gives deterministic
-  weather renders for review too.
+  roadtrip, schedule, sfevents today [verified]) becomes `data/`. Same flag
+  and dirs as `render-app-host.sh --fixture`.
+- `--fakes fx.json`: the testbed provider fakes. The engine loads them as a
+  JS prelude (`app/testbed/fake_jni_prelude.h`, per CLAUDE.md); the web
+  host loads the same prelude source [inferred, not traced].
+- HTTP fixtures, new: `fixtures/<name>/http/<host>/<path>.json`, answered
+  before `fetch`. The host runner reads the same files, which also makes
+  conformance runs of network apps deterministic.
 
-All three are the same format for the Mac export.
+Same formats for the Mac export and for web-conformance.md timelines.
 
 ## 4. Where it is used
 
 ```
   local dev     scripts/web-serve.mjs [spec]   (node, no deps)
-                serves vibe/android/eink/minimal_phone/ live, engine.wasm
-                from build/web/, fs.watch -> SSE -> host reloads changed
-                files into MEMFS -> berrry_web_reload() (engine's
-                reload_js_app: state, nav stack, env.cache survive, same as
-                on-device). Files are fetched lazily, so no closure step
-                in dev. Adds /proxy?url= for CORS in dev only.
-  PR review     CI or an agent runs export-web.sh + publish for the apps a
-                PR touches; the PR comment links the preview page.
-  docs          <iframe src="https://<name>.berrry.app/#app.orrery@full">
-                with --frame none; keys only when the canvas has focus.
-  OS demo       spec = app.home.launcher@full..., closure = every app whose
-                requires the web meets. One more preset, no new mechanism.
-  thumbnails    still the host runner PNG (icon.js render for favicon and
-                og:image). Shared with the Mac .app icon.
+                serves vibe/android/eink/minimal_phone/ and web/ live;
+                files are fetched lazily (no closure step); fs.watch ->
+                server-sent event -> the host reloads changed files and
+                re-evaluates stdlib, kernel and widgets, keeping env.state,
+                the nav stack and env.cache (the device's hot reload
+                contract). /proxy?url= for CORS, dev only.
+  PR review     an agent runs export-web.sh + publish-berrry.mjs for the
+                apps a PR touches and links the preview in the PR.
+  docs          <iframe src="https://<name>.berrry.app/#p/orrery"> with
+                --frame none; keys only when the stage has focus.
+  OS demo       spec = the home launcher, closure = every app whose
+                requires the web meets. One more preset.
+  thumbnails    still the host runner PNG (icon.js for favicon/og:image),
+                shared with the Mac .app icon.
 ```
 
 ## 5. Publishing on berrry.app
@@ -458,32 +471,28 @@ What berrry.io documents (from `https://berrry.io/about-agents` and
 - Hosted apps get a same-origin REST store `/api/data/:key` (per user,
   private by default, JSON or raw binary) and `/api/auth/user`.
 
-Not documented anywhere I read: CSP, whether WebAssembly may be
-instantiated, the MIME type served for `.wasm` (`application/wasm` is
-needed for `instantiateStreaming`), COOP/COEP headers (needed only for
-wasm threads, which this design avoids), a fetch proxy. **W4 starts by
-publishing a 10-line wasm hello to verify these.** If `.wasm` gets a wrong
-MIME type, the host falls back to `fetch` + `WebAssembly.instantiate`
-(works with any type) [inferred]. If wasm is blocked outright, berrry.app
-is out for this design and previews go to static hosting (GitHub Pages)
-instead; nothing else changes.
+berrry.app serves `.wasm` and other binary files (confirmed by the
+berrry.app owner, 2026-11-29), so fonts, images and (in exact mode)
+engine.wasm are ordinary app files. Still unchecked: the exact MIME type for
+`.wasm` (`application/wasm` is needed for `instantiateStreaming`; otherwise
+the host uses `fetch` + `WebAssembly.instantiate`, which works with any
+type) and a fetch proxy. COOP/COEP headers are needed only for wasm threads,
+which this design avoids.
 
 What that means for the design:
 
-- **The 2 MB cap shapes the file set.** engine.wasm at an estimated
-  1.3-1.8 MB fits, but with little margin: the build checks it, and the
-  first things to cut are midi.c (33 KB text) and `-Oz`. Fonts: every file
-  in the default set is under 2 MB (NotoEmoji is 1,982,596 B, the largest)
-  [verified]; CJK only as block-split files (section 1). The closure stays
-  plain files, never one big archive.
+- **The 2 MB cap.** The host bundle is far under it. Every default font
+  file is under it (NotoEmoji, the largest, is 1,982,596 B) [verified]; CJK
+  only as block-split files. Exact mode's wasm (est. 1.3-1.8 MB) fits with
+  little margin, so its build checks the size.
 - **App count is the scarce resource**, not bytes: 10 apps on Free and 30
-  creations per hour. So not one berrry.app app per preview. Instead:
+  creations per hour. So one gallery app, not one app per preview:
 
 ```
   berrry-previews.berrry.app          one gallery app (create once)
     index.html                        picks a preview from the URL hash
-    engine.wasm, engine.js, berrry.js shared by all previews
-    fonts/...                         shared, union of subsets
+    berrry-web.<hash>.js              shared host
+    fonts/...                         shared faces
     p/orrery/bundle.json + app files  one dir per preview
     p/weather/...
   https://berrry-previews.berrry.app/#p/orrery
@@ -494,11 +503,11 @@ What that means for the design:
   `message: "PR #n: app.orrery"`; the berrry.app version history is the
   preview history, and `activate: false` stages a version without
   switching the live one. A second app (`berrry-os-demo`) holds the
-  whole-OS demo. Old PR dirs are removed with a full-file `PUT` that drops
-  them [inferred: the docs describe replacements, not deletes; verify].
+  whole-OS demo. Old PR dirs are dropped with a full-file `PUT` [inferred:
+  the docs describe replacements, not deletes; verify].
 - **The publisher.** `scripts/publish-berrry.mjs <export-dir> --app
-  berrry-previews --as p/orrery [--stage] [--message ...]` (node, no
-  deps; Ed25519 via `node:crypto`):
+  berrry-previews --as p/orrery [--stage] [--message ...]` (node, no deps;
+  Ed25519 via `node:crypto`):
 
 ```
   1. read key from BERRRY_KEY_FILE (default build/berrry/.env.berrry,
@@ -513,80 +522,87 @@ What that means for the design:
   Registration (the puzzle) is a one-time manual step an agent does with a
   person watching, not part of the script. The key never goes into the
   repo, a log, or a published file.
-- **Agents.** The flow for an agent (Claude/Codex on the Mac or on-device):
-  `export-web.sh app.foo@full --out build/web/foo` ->
+- **Agents.** `export-web.sh app.foo@full --out build/web/foo` ->
   `publish-berrry.mjs build/web/foo --as p/foo` -> paste the URL. On-device
-  the same two commands run under bionic node (no wasm build needed there:
-  `engine.wasm` is fetched from the gallery's current version instead of
-  being rebuilt). Agents never hand-edit the published `index.html`; it is
-  generated.
+  the same two commands run under bionic node (no native build involved).
+  Agents never hand-edit the published `index.html`; it is generated.
 - **Remix.** The page shell carries the "Remix on Berrry" link. A remix
-  copies plain files that run without our tooling, because the export is
-  self-contained.
+  copies plain files that run without our tooling.
 
 ## 6. Effort ladder
 
+The conformance harness comes first, before most API work, so every API
+lands already checked against the C engine.
+
 ```
-  W0  toolchain + static frame                              ~1-2 days
-      emsdk, build engine.wasm from the SRC list, a page that loads
-      app.clock@full from a hand-copied dir and putImageData's one frame.
-      Proves: it compiles, the real size, fonts via MEMFS.
-  W1  any app, one frame, from a closure                     ~2 days
-      app-closure.mjs pass 1, export-web.sh --static. Proves the closure
-      rules on 10 apps (weather, notes, orrery).
-  W2  interactive                                            ~3-4 days
-      engine/hosts/web.c tick API, pointer/keys/wheel, timers, nav,
-      history Back, IndexedDB state, e-ink/INK toggle, frame presets.
-      Proves: tap, page swipe, typing, state across reloads.
-  W3  layers + app GL on WebGL2                              ~3 days
-      layer_app_gl.c on a WebGL2 context, app_gl_read for swipes. Proves
-      orrery, lantern, tidepool, lavalamp, synthwave shaders in a browser.
-  W4  berrry.app publishing                                  ~2 days
-      wasm hello on berrry.app (CSP/MIME/size), publish-berrry.mjs,
-      gallery app, PR-preview naming. Proves an agent can post a link.
-  W5  dev server with hot reload                             ~1-2 days
-      web-serve.mjs, lazy fetch FS, SSE reload, /proxy.
-  W6  network + fixtures                                     ~2 days
-      env.http over fetch, http fixtures, CORS warnings in the exporter,
-      closure pass 2 + BERRRY_TRACE_FILES. Proves weather live and offline.
-  W7  parity sweep                                           ~2-3 days
-      headless browser renders every portable app; pixel-diff against the
-      host runner PNG at the same size. Same engine, so diff should be 0
-      outside GL; anything else is a host bug. Hides apps that fail.
-  W8  later                                                  open
-      audio (WebAudio pcm_* + _tone),
-      geolocation provider, berrry.app /api/data state, whole-OS demo,
-      glyph_missing hook, docs embeds.
+  W0  harness + skeleton                                      ~4 days
+      dev/apidump@full, docs/api/manifest.json, timeline format,
+      tools/conform/run-c.sh + run-web.mjs + diff.mjs,
+      BERRRY_TRACE_CALLS in the engine, the determinism prelude.
+      web/host renders app.clock@full one frame.
+      Proves: the loop runs end to end; the API gap is a list, not a guess.
+  W1  ctx + text                                              ~4 days
+      all 52 ctx functions, size rule, fallback faces, ellipsis,
+      align/baseline, gray path. Gate: dev/conform_text, app.canvas@full
+      pages trace-equal.
+  W2  env core                                                ~5 days
+      modules, state/cache/scratch, timers, fs, child render + instances,
+      route stack, nav. Gate: micro-fixtures + 10 apps trace-equal at
+      600x800 INK.
+  W3  input                                                   ~3 days
+      input.js dispatch + overlay keyboard under _runtime.js. Gate:
+      gesturetest timeline (one finger = one page change), focus tests.
+  W4  layers                                                  ~5 days
+      layers.js model + DOM compositor + differential fuzz. Gate:
+      layertest, layerparent, uipager, uitree scene-equal.
+  W5  GL                                                      ~2 days
+      gl.js on WebGL2. Gate: orrery, lantern, tidepool, lavalamp, synthwave
+      scene-equal; pixels reported.
+  W6  packaging + berrry.app                                  ~3 days
+      app-closure.mjs, export-web.sh, publish-berrry.mjs, gallery app.
+  W7  dev server                                              ~1-2 days
+      web-serve.mjs, lazy files, reload, /proxy.
+  W8  full corpus + CI                                        ~3 days
+      every portable app x 3 geometries x INK/VSYNC, HTML report,
+      workflow file, pre-commit hook.
+  W9  later                                                   open
+      audio, geolocation, worker mode, whole-OS demo, exact mode (wasm),
+      Safari/Firefox text reports.
 ```
 
-Total to "interactive previews of every portable app, published": about
-4-5 weeks of focused work [inferred]. W0-W2 is the go/no-go: if the wasm is
-far above 2 MB or the frame differs from the host runner, revisit.
+Total to "interactive previews of every portable app, published, under a
+gating conformance suite": about 6-7 weeks of focused work [inferred].
+W0-W2 is the go/no-go: if 10 ordinary apps cannot be made trace-equal,
+switch the plan to exact mode.
 
-Portable set to expect: at least the ~34 apps the Kindle runs (same
-capability gates), plus the network and layer/GL apps the Kindle cannot run
-(weather, map tiles via CORS-friendly servers, the five shader demos). Not:
-terminal, agent apps, wine, anything on content providers or telephony
-[inferred from the capability table].
+Portable set: at least the ~34 apps the Kindle runs (same capability gates),
+plus network and layer/GL apps the Kindle cannot run (weather, map tiles
+from CORS-friendly servers, the five shader demos). Not: terminal, agent
+apps, wine, content providers, telephony [inferred from the capability
+table].
 
 ## Overlap with the Mac design (docs/mac-berrry-os.md)
 
 Share, do not duplicate:
 
-- `scripts/app-closure.mjs` and `closure.json` (both exports need the file
-  list; the `.app` bundles the same files into Resources).
-- Fixture and state seeding: `--state`, `--fixture`, `--fakes`, the new
-  http fixtures. Same flags, same dirs.
-- Icon rendering: `icon.js` -> PNG via the host runner, used for the
-  `.app` icon there and favicon/og:image here.
-- Frame presets and the capability overrides per preset.
-- `BERRRY_TRACE_FILES` in `engine/fs.c` (the one engine change both want).
+- `scripts/app-closure.mjs` and `closure.json`.
+- Seeding: `--state`, `--fixture`, `--fakes`, HTTP fixtures; and the
+  timeline format of web-conformance.md, which a Mac host can run as well.
+- Icon rendering: `icon.js` -> PNG via the host runner (Mac `.app` icon,
+  web favicon/og:image).
+- Frame presets and per-preset capability overrides.
+- Engine debug switches both want: `BERRRY_TRACE_FILES`, `BERRRY_TRACE_CALLS`.
 
 ## Open questions
 
-1. Does berrry.app serve and allow WebAssembly (CSP, MIME)? W4 step 1.
+1. `.wasm` MIME type on berrry.app (exact mode only).
 2. Is the 2 MB file cap 2,000,000 or 2,097,152 bytes, and can a plan raise
-   it? Decides engine.wasm headroom.
-3. Can a `PUT` delete files, or only replace? Decides PR-preview cleanup.
+   it?
+3. Can a `PUT` delete files, or only replace them? Decides PR-preview
+   cleanup.
 4. Should previews ever use the viewer's berrry.app account (state in
    `/api/data`), or stay anonymous with IndexedDB? Default: anonymous.
+5. Microtask timing: the browser drains promise jobs after every host
+   callback, the engine at its `drain_jobs` points. If conformance shows
+   async-heavy apps diverging, align the engine's drain points (web-conformance.md,
+   "Known sources of divergence").
