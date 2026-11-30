@@ -80,6 +80,7 @@ function readLocation(env, h) {
 }
 
 function get(env, opts) {
+  sweepFresh();
   opts = opts || {};
   if (env.location && env.location.get) return nativeLocation(env, opts, false);
   var sources = opts.src ? [opts.src] : DEFAULT_TRY;
@@ -169,6 +170,7 @@ function sweepFresh() {
 }
 
 function getFresh(env, opts) {
+  sweepFresh();
   opts = opts || {};
   if (env.location && env.location.request) return nativeLocation(env, opts, true);
   var sources = opts.src ? [opts.src] : (opts.sources || FRESH_TRY);
@@ -185,6 +187,10 @@ function getFresh(env, opts) {
         reject('timeout');
       } };
       _fresh.push(entry);
+      // Any settle (fix, error, timeout) takes it off the sweep list.
+      var res0 = resolve, rej0 = reject;
+      resolve = function(v) { dropFresh(entry); res0(v); };
+      reject = function(e) { dropFresh(entry); rej0(e); };
 
       // env.jni.call resolves handle args on the worker thread when the call
       // runs, while release() frees the slot right now. Releasing a handle
@@ -213,7 +219,6 @@ function getFresh(env, opts) {
             return;
           }
           function deliver(loc) {
-            dropFresh(entry);
             loc.src = loc.provider || sources.join('+');
             loc.fresh = true;
             cleanup();
@@ -295,6 +300,7 @@ function unwatchParked(env) {
 }
 
 function watch(env, onFix, opts) {
+  sweepFresh();
   opts = opts || {};
   if (!env.jni || !env.jni.getService || !env.jni.createProxy || !env.jni.pin) return null;
   unwatchParked(env);
