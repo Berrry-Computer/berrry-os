@@ -781,15 +781,20 @@ fs.mkdirSync = function (p, o) {
   p = posix.resolve(P(p));
   var mode = typeof o === 'number' ? o : (o && o.mode) || 0o777;
   if (o && o.recursive) {
-    var first;
-    var parts = p.split('/').filter(Boolean), cur = '';
-    for (var i = 0; i < parts.length; i++) {
-      cur += '/' + parts[i];
+    // Up from p to the nearest existing directory, as Node does: only the
+    // missing tail is created. Going down from / would mkdir /home, the
+    // parent of the virtual /home/berrry, which iOS refuses (EPERM).
+    var missing = [], cur = p;
+    while (cur !== '/') {
       var st = H.stat(cur, true, false);
-      if (st) { if ((st[2] & C.S_IFMT) !== C.S_IFDIR) { throw G.__hostErrno(20, 'ENOTDIR', 'Not a directory', 'mkdir', p); } continue; }
-      try { H.mkdir(cur, mode); if (!first) first = cur; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+      if (st) { if ((st[2] & C.S_IFMT) !== C.S_IFDIR) { throw G.__hostErrno(20, 'ENOTDIR', 'Not a directory', 'mkdir', p); } break; }
+      missing.unshift(cur);
+      cur = posix.dirname(cur);
     }
-    return first;
+    for (var i = 0; i < missing.length; i++) {
+      try { H.mkdir(missing[i], mode); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    }
+    return missing[0];
   }
   H.mkdir(p, mode);
 };
