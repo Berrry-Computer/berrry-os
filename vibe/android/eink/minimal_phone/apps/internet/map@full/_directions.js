@@ -39,7 +39,8 @@ function to(env) { var d = dir(env); return d ? d.to : null; }
 function start(env, to, opts) {
   var s = env.state;
   s.dir = { to: { lat: to.lat, lon: to.lon, name: String(to.name || 'Destination') },
-            from: null, mode: s.dirMode || 'walk', phase: 'overview', step: 1,
+            from: opts && opts.from ? { lat: opts.from.lat, lon: opts.from.lon, name: opts.from.name } : null,
+            mode: s.dirMode || 'walk', phase: 'overview', step: 1,
             sheet: false, page: 0, manual: false, follow: true, fitted: false,
             back: !!(opts && opts.back) };
   _rerouting = false; _failKey = '';

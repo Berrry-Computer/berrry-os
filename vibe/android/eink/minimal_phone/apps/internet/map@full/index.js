@@ -752,22 +752,26 @@ function paramDirections(env) {
   var id = String(env.instanceId || ''), now = Date.now(), last = _seenAt[id];
   _seenAt[id] = now;
   var reopened = last != null && now - last > REOPEN_MS && !directions.active(env);
-  if (!q || (s._dirParam === q && !reopened)) return;
-  s._dirParam = q;
+  // from=lat,lon (+ fromName): start there instead of at the GPS fix, for a
+  // sample trip somewhere you are not.
+  var key = q + '|' + (p.from || '');
+  if (!q || (s._dirParam === key && !reopened)) return;
+  s._dirParam = key;
   if (p.mode === 'walk' || p.mode === 'bike' || p.mode === 'car') s.dirMode = p.mode;
-  directionsTo(env, q, p.name);
+  var fm = p.from != null && /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.exec(String(p.from));
+  directionsTo(env, q, p.name, fm ? { lat: +fm[1], lon: +fm[2], name: String(p.fromName || 'Start') } : null);
 }
 
 // Start directions to "lat,lon" or an address (Nominatim, biased to where
 // the map is). A point opens Overview now; an address once it resolves.
 var _geoAsk = '';
-function directionsTo(env, q, name) {
+function directionsTo(env, q, name, from) {
   var s = env.state;
   var go = function(lat, lon, label) {
     var to = { lat: lat, lon: lon, name: String(name || label || 'Destination') };
     _placePin = { name: to.name, label: '', lat: lat, lon: lon, star: true, open: null };
     s._gpsLocked = true;
-    directions.start(env, to, { back: true });
+    directions.start(env, to, { back: true, from: from });
   };
   var m = /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.exec(q);
   if (m) { go(+m[1], +m[2]); return; }
