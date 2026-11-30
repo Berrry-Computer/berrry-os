@@ -1,5 +1,7 @@
-// Live resource monitor as sweep graphs, two pages: CPU / memory / Berrry's
-// own process, then battery / network / disk. Android sandboxes most of /proc (stat, loadavg, net/dev and thermal
+// Live resource monitor as sweep graphs, three pages: CPU / memory / Berrry's
+// own process; battery / network / disk; temperature / load / top processes.
+// The third page and exact CPU need scripts/adb-self.sh sysmon: a helper
+// running as the adb shell user that dumps what the app cannot read. Android sandboxes most of /proc (stat, loadavg, net/dev and thermal
 // are SELinux-denied for apps), so CPU load comes from what an app may read:
 // /proc/stat where it is open (Kindle, root hosts), otherwise per-core cpuidle
 // residency. /proc files report size 0, so they go through readHead, not
@@ -8,7 +10,7 @@ var INTERVALS = [1000, 2000, 5000];
 var CAP = 120;                          // slots per graph
 var SWEEP_GAP = 3;                      // blank slots ahead of the write head
 var CPU_DIR = '/sys/devices/system/cpu';
-var PAGES = 2;
+var PAGES = 3;
 var stats = require('./_sysstats.js');
 
 var hist = newHist();
@@ -90,7 +92,7 @@ module.exports = {
       panel('Berrry process', c.app == null ? '' : pct(c.app) +
         (c.rss ? '  ·  ' + Math.round(c.rss / 1024) + ' MB' : '') +
         (c.threads ? '  ·  ' + c.threads + ' thr' : ''), hist.app, { missing: c.app == null });
-    } else {
+    } else if (page === 1) {
       var b = c.bat || {};
       panel('Battery', [b.level != null ? b.level + '%' : '',
         b.currentMa != null ? Math.round(b.currentMa) + ' mA' : '',
@@ -102,7 +104,21 @@ module.exports = {
         hist.net, { scale: 'B/s', missing: c.rx == null });
       y += gapH;
       panel('Disk', c.disk ? gb(c.disk.total - c.disk.free) + ' of ' + gb(c.disk.total) +
-        ' GB used' : '', hist.io, { scale: 'B/s', caption: 'Berrry I/O', missing: c.io == null });
+        ' GB used' : '', hist.io, { scale: 'B/s', caption: c.ioAll ? 'all disks' : 'Berrry I/O',
+        missing: c.io == null });
+    } else {
+      var need = 'Needs the shell helper: adb-self.sh sysmon';
+      panel('Temperature', c.tempC == null ? '' : Math.round(c.tempC) + '°C' +
+        (c.bat && c.bat.tempC != null ? '  ·  battery ' + c.bat.tempC.toFixed(1) + '°C' : ''),
+        hist.temp, { scale: '°C', missing: c.tempC == null, none: need });
+      y += gapH;
+      panel('Load', c.load ? c.load.map(function(v) { return v.toFixed(2); }).join('  ') : '',
+        hist.load, { scale: 'load', missing: !c.load, none: need });
+      y += gapH;
+      sectionLabel(ctx, env, 'Top processes', y, { right: c.top ? '% of one core' : '' });
+      y += labelH;
+      topList(ctx, env, x, y, w, gh, c.top, need);
+      y += gh;
     }
 
     drawPageIndicator(ctx, env, page, PAGES, PAD, env.h - GAP - pagerH, w, pagerH);
@@ -126,7 +142,7 @@ function readText(env, path) {
 // write head instead of the whole graph shifting (and ghosting) every tick.
 function newHist() {
   var h = {};
-  ['cpu', 'mem', 'app', 'bat', 'net', 'io'].forEach(function(k) { h[k] = { v: [], n: 0 }; });
+  ['cpu', 'mem', 'app', 'bat', 'net', 'io', 'temp', 'load'].forEach(function(k) { h[k] = { v: [], n: 0 }; });
   return h;
 }
 
@@ -160,9 +176,8 @@ function probeCores(env) {
   return { cores: cores };
 }
 
-// /proc/stat: aggregate + per-core jiffies. null when SELinux denies it.
-function readProcStat(env) {
-  var s = readText(env, '/proc/stat');
+// /proc/stat text (ours, or the shell helper's): aggregate + per-core jiffies.
+function parseStat(s) {
   if (!s) return null;
   var out = { total: null, cores: {} };
   s.split('\n').forEach(function(line) {
@@ -194,10 +209,13 @@ function sample(env) {
   var next = { cores: [] };
 
   // CPU
-  var ps = readProcStat(env);
+  var sh = stats.shellStats(env);
+  next.shell = !!sh;
+  var ps = parseStat(readText(env, '/proc/stat'));
+  if (ps) next.src = '/proc/stat';
+  else if (sh && sh.stat) { ps = parseStat(sh.stat); next.src = 'shell'; }
   if (ps) {
     raw.stat = ps;
-    next.src = '/proc/stat';
   } else if (probe.cores.length && probe.cores[0].states.length) {
     probe.cores.forEach(function(c) { raw.cores[c.id] = idleUs(env, c); });
     next.src = 'cpuidle';
@@ -268,9 +286,13 @@ function sample(env) {
 
   // Battery, network (TrafficStats on Android), disk usage + our own I/O.
   next.bat = stats.battery(env);
+  if (sh && sh.battery) {
+    for (var bk in sh.battery) if (next.bat[bk] == null) next.bat[bk] = sh.battery[bk];
+    next.bat.tempC = sh.battery.tempC;
+  }
   if (next.bat.currentMa != null) push(hist.bat, next.bat.currentMa);
   var dts = last ? (t - last.t) / 1000 : 0;
-  var nb = stats.netBytes(env);
+  var nb = stats.netBytes(env) || (sh && sh.net) || null;
   if (nb) {
     raw.net = nb;
     if (last && last.net && dts > 0) {
@@ -281,7 +303,16 @@ function sample(env) {
   }
   next.disk = stats.disk(env);
   var io = readText(env, '/proc/self/io');
-  if (io) {
+  if (sh && sh.diskBytes != null) {
+    // System-wide disk I/O from /proc/diskstats beats our own process's.
+    raw.io = sh.diskBytes;
+    next.ioAll = true;
+    if (last && last.ioAll && last.io != null && dts > 0) {
+      next.io = Math.max(0, (raw.io - last.io) / dts);
+      push(hist.io, next.io);
+    }
+    raw.ioAll = true;
+  } else if (io) {
     var rb = /read_bytes:\s+(\d+)/.exec(io), wb = /write_bytes:\s+(\d+)/.exec(io);
     raw.io = (rb ? +rb[1] : 0) + (wb ? +wb[1] : 0);
     if (last && last.io != null && dts > 0) {
@@ -289,6 +320,16 @@ function sample(env) {
       push(hist.io, next.io);
     }
   }
+
+  // Shell-only: temperatures, load average, top processes.
+  if (sh && sh.thermal && sh.thermal.length) {
+    var hot = sh.thermal.filter(function(z) { return /cpu|soc|tsens|ap|cluster|big|little/i.test(z.type); });
+    if (!hot.length) hot = sh.thermal;
+    next.tempC = Math.max.apply(null, hot.map(function(z) { return z.c; }));
+    push(hist.temp, next.tempC);
+  }
+  if (sh && sh.load) { next.load = sh.load; push(hist.load, sh.load[0]); }
+  if (sh && sh.top) next.top = sh.top;
 
   if (next.cpu != null) push(hist.cpu, next.cpu);
   if (next.mem != null) push(hist.mem, next.mem);
@@ -326,7 +367,8 @@ function niceMax(series, bytes) {
 function graph(ctx, env, x, y, w, h, data, opts) {
   opts = opts || {};
   var max = opts.scale ? niceMax(data, opts.scale === 'B/s') : 1;
-  var top = !opts.scale ? '100%' : opts.scale === 'B/s' ? rate(max) : max + ' ' + opts.scale;
+  var top = !opts.scale ? '100%' : opts.scale === 'B/s' ? rate(max) :
+    max + (opts.scale === '°C' ? '°C' : opts.scale === 'load' ? '' : ' ' + opts.scale);
   if (opts.caption) top += '  ·  ' + opts.caption;
   var lw = uiLine(env, 2);
   ctx.setColor('#000000');
@@ -376,6 +418,34 @@ function graph(ctx, env, x, y, w, h, data, opts) {
   ctx.setLineWidth(1);
   ctx.setFont(FONT.tiny);
   ctx.fillText(top, ix + GAP / 2, iy + GAP / 2);
+}
+
+// Top processes from the shell helper's `top`, one row each, in a frame the
+// size of a graph so the page keeps its rhythm.
+function topList(ctx, env, x, y, w, h, rows, need) {
+  var lw = uiLine(env, 2);
+  ctx.setColor('#000000');
+  ctx.setLineWidth(lw);
+  ctx.strokeRect(x, y, w, h);
+  ctx.setLineWidth(1);
+  ctx.setFont(FONT.small);
+  if (!rows || !rows.length) {
+    var msg = rows ? 'Nothing running' : need;
+    var mw = ctx.measureText(msg).width;
+    ctx.fillText(msg, x + Math.floor((w - mw) / 2), y + Math.floor((h - FONT.small) / 2));
+    return;
+  }
+  var rowH = Math.floor((h - GAP * 2) / Math.max(rows.length, 5));
+  var colCpu = 64, colRes = 72;
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    var ry = y + GAP + i * rowH + Math.floor((rowH - FONT.small) / 2);
+    if (ry + FONT.small > y + h - GAP) break;
+    var name = r.name.replace(/^.*\//, '');
+    ctx.fillText(name, x + GAP * 2, ry, w - colCpu - colRes - GAP * 5);
+    rightText(ctx, r.res, ry, x + w - colCpu - GAP * 2);
+    rightText(ctx, r.cpu.toFixed(1) + '%', ry, x + w - GAP * 2);
+  }
 }
 
 // One column per core, filled to its load, numbered underneath.
