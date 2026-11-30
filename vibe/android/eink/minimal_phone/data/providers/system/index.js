@@ -145,7 +145,19 @@ function defaults(env) {
   return Promise.resolve({ sms: ask('isDefaultSms'), phone: ask('isDefaultDialer') });
 }
 
+// hit(env, {id, x, y}) -> {layers}: each layer carrying hit id `id` and
+// whether a tap at screen (x, y) reaches it (opacity, clip, local point,
+// size). For a button that draws but does not answer: vibe-data system hit
+// --id back_btn --x 47 --y 43. Needs env.layers.debugHit (native).
+function hit(env, args) {
+  args = args || {};
+  if (!env.layers || !env.layers.debugHit) return Promise.reject('no env.layers.debugHit: old .so');
+  var out = env.layers.debugHit(String(args.id || 'back_btn'), +args.x || 0, +args.y || 0);
+  return Promise.resolve({ layers: out ? out.trim().split('\n') : [] });
+}
+
 module.exports = {
+  hit: hit,
   screen: screen,
   defaults: defaults,
   jni: jni,
