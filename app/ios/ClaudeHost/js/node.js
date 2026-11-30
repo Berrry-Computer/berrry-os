@@ -452,11 +452,19 @@ proc.env = new Proxy(env, {
   defineProperty: function (t, k, d) { t[k] = String(d.value); return true; },
 });
 var hostArgv = H.argv || ['claude'];
-proc.argv = ['/usr/local/bin/node', H.scriptPath].concat(hostArgv.slice(1));
-proc.argv0 = 'claude';
+if (H.nodeMode) {
+  // The `node` command: argv as node builds it, execPath the command itself.
+  proc.argv = [H.execPath].concat(hostArgv);
+  proc.argv0 = 'node';
+  proc.execPath = H.execPath;
+  proc.title = 'node';
+} else {
+  proc.argv = ['/usr/local/bin/node', H.scriptPath].concat(hostArgv.slice(1));
+  proc.argv0 = 'claude';
+  proc.execPath = H.scriptPath;
+  proc.title = 'claude';
+}
 proc.execArgv = [];
-proc.execPath = H.scriptPath;
-proc.title = 'claude';
 proc.pid = H.pid(); proc.ppid = 1;
 proc.platform = env.BERRRY_CLAUDE_PLATFORM || 'linux';
 proc.arch = 'arm64';

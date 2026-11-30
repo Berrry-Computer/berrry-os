@@ -127,5 +127,80 @@
     var f = v[Symbol.asyncDispose || '@@asyncDispose'] || v[Symbol.dispose || '@@dispose'];
     if (typeof f === 'function') await f.call(v);
   };
-  root.__ccTransform = { lowerUsing: lowerUsing };
+  // ES module source -> a CommonJS body, for the `node` command's .mjs (JSC
+  // as embedded here has no module loader we can feed). Statement level, at
+  // line starts or after a ';': static import/export forms, import.meta, dynamic import().
+  // Exports become getters defined first, so they stay live. Code that uses
+  // await outside a function runs inside an async function (top-level
+  // await); a rejection there is an uncaught error. Not handled: import
+  // attributes, `export default function f` binding f, import/export text
+  // inside template literals at a line start, ESM-only cyclic imports.
+  function esmToCjs(src, filename) {
+    var head = [], n = 0;
+    function fromModule(spec) { return 'require(' + spec + ')'; }
+    function bindings(list, mod) {
+      return list.split(',').map(function (part) {
+        part = part.trim();
+        if (!part) return null;
+        var m = /^([\w$]+|"[^"]*"|'[^']*')(?:\s+as\s+([\w$]+))?$/.exec(part);
+        if (!m) throw new SyntaxError('cannot lower import { ' + part + ' } in ' + filename);
+        var key = m[1].replace(/^['"]|['"]$/g, ''), local = m[2] || key;
+        return local + ' = ' + (key === 'default' ? '__esmDefault(' + mod + ')' : mod + '[' + JSON.stringify(key) + ']');
+      }).filter(Boolean);
+    }
+    function exportGetter(name, expr) {
+      head.push('Object.defineProperty(exports, ' + JSON.stringify(name) + ', { enumerable: true, configurable: true, get: function () { return ' + expr + '; } });');
+    }
+    src = src.replace(/(^[ \t]*|;[ \t]*)import\s+([\w$]+\s*,\s*)?(\*\s*as\s+[\w$]+|\{[\s\S]*?\}|[\w$]+)?\s*(?:from\s*)?(['"][^'"\n]+['"])\s*(?:(?:with|assert)\s*\{[^}]*\})?\s*;?/gm,
+      function (all, indent, def, rest, spec) {
+        var mod = '__esm' + (n++), out = ['const ' + mod + ' = ' + fromModule(spec)];
+        if (def) out.push(def.replace(/[\s,]/g, '') + ' = __esmDefault(' + mod + ')');
+        if (rest) {
+          if (rest[0] === '*') out.push(rest.replace(/^\*\s*as\s+/, '') + ' = ' + mod);
+          else if (rest[0] === '{') out = out.concat(bindings(rest.slice(1, -1), mod));
+          else out.push(rest + ' = __esmDefault(' + mod + ')');
+        }
+        return indent + (out.length > 1 ? out[0] + ', ' + out.slice(1).join(', ') : out[0]) + ';';
+      });
+    src = src.replace(/(^[ \t]*|;[ \t]*)export\s*\*\s*(?:as\s+([\w$]+)\s*)?from\s*(['"][^'"\n]+['"])\s*;?/gm, function (all, indent, as, spec) {
+      var mod = '__esm' + (n++);
+      if (as) { exportGetter(as, mod); return indent + 'const ' + mod + ' = ' + fromModule(spec) + ';'; }
+      return indent + 'const ' + mod + ' = ' + fromModule(spec) + '; Object.keys(' + mod + ').forEach(function (k) { if (k !== "default" && !(k in exports)) Object.defineProperty(exports, k, { enumerable: true, get: function () { return ' + mod + '[k]; } }); });';
+    });
+    src = src.replace(/(^[ \t]*|;[ \t]*)export\s*\{([\s\S]*?)\}\s*(?:from\s*(['"][^'"\n]+['"]))?\s*;?/gm, function (all, indent, list, spec) {
+      var mod = spec ? '__esm' + (n++) : null;
+      list.split(',').forEach(function (part) {
+        part = part.trim();
+        if (!part) return;
+        var m = /^([\w$]+)(?:\s+as\s+([\w$]+|"[^"]*"|'[^']*'))?$/.exec(part);
+        if (!m) throw new SyntaxError('cannot lower export { ' + part + ' } in ' + filename);
+        var name = (m[2] || m[1]).replace(/^['"]|['"]$/g, '');
+        exportGetter(name, mod ? (m[1] === 'default' ? '__esmDefault(' + mod + ')' : mod + '.' + m[1]) : m[1]);
+      });
+      return mod ? indent + 'const ' + mod + ' = ' + fromModule(spec) + ';' : indent;
+    });
+    src = src.replace(/(^[ \t]*|;[ \t]*)export\s+default\s+/gm, '$1exports.default = ');
+    src = src.replace(/(^[ \t]*|;[ \t]*)export\s+((?:async\s+)?function\s*\*?\s*([\w$]+)|class\s+([\w$]+)|(?:const|let|var)\s+([\w$]+))/gm,
+      function (all, indent, decl, fn, cls, v) { var name = fn || cls || v; exportGetter(name, name); return indent + decl; });
+    src = src.replace(/(^[ \t]*|;[ \t]*)export\s+(?:const|let|var)\s+\{/gm, function () {
+      throw new SyntaxError('cannot lower a destructuring export in ' + filename);
+    });
+    src = src.replace(/\bimport\.meta\.url\b/g, 'require("url").pathToFileURL(__filename).href')
+             .replace(/\bimport\.meta\.filename\b/g, '__filename')
+             .replace(/\bimport\.meta\.dirname\b/g, '__dirname')
+             .replace(/\bimport\.meta\.resolve\(/g, '__esmResolve(')
+             .replace(/\bimport\.meta\b/g, '({ url: require("url").pathToFileURL(__filename).href, filename: __filename, dirname: __dirname })')
+             .replace(/(^|[^.\w$])import\s*\(/g, '$1__esmImport(');
+    var prelude = '"use strict"; Object.defineProperty(exports, "__esModule", { value: true });' +
+      'var __esmDefault = function (m) { return m && m.__esModule ? m["default"] : m; };' +
+      'var __esmImport = function (s) { return new Promise(function (ok) { ok(require(String(s))); }); };' +
+      'var __esmResolve = function (s) { return require("url").pathToFileURL(require.resolve(s)).href; };';
+    // The export getters sit in the scope of the declarations they read.
+    if (/\bawait\b/.test(src)) {
+      return prelude + '(async function () {' + head.join('') + '\n' + src + '\n})().catch(function (e) { globalThis.__hostUncaught(e); });';
+    }
+    return prelude + head.join('') + src;
+  }
+
+  root.__ccTransform = { lowerUsing: lowerUsing, esmToCjs: esmToCjs };
 })(globalThis);

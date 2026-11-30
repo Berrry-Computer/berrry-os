@@ -8,10 +8,19 @@
 /* ---- host table (berrry_host.h) ---- */
 
 static const BerrryHost g_no_host;
-static const BerrryHost *g_host = &g_no_host;
+static const BerrryHost *g_process_host = &g_no_host;
+/* A second, headless runner inside a host's process (the iOS vibe-testbed
+ * command) runs on its own thread with its own table, leaving the process
+ * host to the live runner. */
+static __thread const BerrryHost *g_thread_host;
+#define g_host (g_thread_host ? g_thread_host : g_process_host)
 
 void berrry_engine_set_host(const BerrryHost *host) {
-    g_host = host ? host : &g_no_host;
+    g_process_host = host ? host : &g_no_host;
+}
+
+void berrry_engine_set_thread_host(const BerrryHost *host) {
+    g_thread_host = host;
 }
 
 const BerrryHost *berrry_engine_host(void) {

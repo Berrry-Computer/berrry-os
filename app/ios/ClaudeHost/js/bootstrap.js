@@ -157,6 +157,8 @@
       else {
         // Like node, a #! line is a comment (blanked to keep line numbers).
         var src = H.readFileUtf8(filename).replace(/^#!.*/, '');
+        // `node` runs ES modules lowered to CommonJS (transform.js esmToCjs).
+        if (H.nodeMode && (/\.mjs$/.test(filename) || (!/\.cjs$/.test(filename) && looksLikeEsm(src)))) src = esmBody(src, filename);
         var fn = H.compile(src, filename);
         fn.call(m.exports, m.exports, makeRequire(m), m, filename, dirname(filename));
       }
@@ -435,6 +437,7 @@
     loadHostFile('js/web.js');
     loadHostFile('js/node.js');     // defines builtins, process, Buffer
     report('runtime ready');
+    if (H.nodeMode) { runNode(); return; }
     // Bun shim (ours, shared with Android): vibe/claude-node/bun-shim.js.
     var shimDir = HOST_DIR + '/bun';
     loadFile(shimDir + '/bun-shim.js', null);
@@ -485,6 +488,54 @@
     if (env.CLAUDE_HOST_TRACE) mainRequire = traceRequire(mainRequire);
     fn.call(mainModule.exports, mainModule.exports, mainRequire, mainModule, script, dirname(script));
     report('cli.js top level done');
+  }
+
+  // The `node` command: a script file (CJS, or ESM lowered by
+  // __ccTransform.esmToCjs), or -e/-p/stdin source run as [eval]/[stdin].
+  function runNode() {
+    var env = G.process.env;
+    if (H.evalSource != null) {
+      var name = H.cwd() + '/' + H.evalName;
+      var src = String(H.evalSource);
+      if (H.evalName === '[stdin]' && looksLikeEsm(src)) src = esmBody(src, name);
+      var m = new Module(name, null);
+      m.loaded = true;
+      fileCache[name] = m;
+      var req = makeRequire(m);
+      if (H.evalPrint) {
+        // -p: the value of the last expression, printed like console.log.
+        var value = (0, eval)('(function (exports, require, module, __filename, __dirname) { return eval(' + JSON.stringify(src) + '); })')
+          .call(m.exports, m.exports, req, m, name, H.cwd());
+        if (value && typeof value.then === 'function') value.then(function (v) { G.console.log(v); }, reportUncaught);
+        else G.console.log(value);
+        return;
+      }
+      var fn = H.compile(src, name);
+      fn.call(m.exports, m.exports, req, m, name, H.cwd());
+      return;
+    }
+    var script = H.scriptPath;
+    if (!H.stat(script, true, false)) {
+      var err = new Error("Cannot find module '" + script + "'");
+      err.code = 'MODULE_NOT_FOUND';
+      throw err;
+    }
+    mainModule = new Module(script, null);
+    G.process.mainModule = mainModule;
+    fileCache[script] = mainModule;
+    var body = H.readFileUtf8(script).replace(/^#!.*/, '');
+    if (/\.mjs$/.test(script) || (!/\.cjs$/.test(script) && looksLikeEsm(body))) body = esmBody(body, script);
+    var main = H.compile(body, script);
+    body = null;
+    mainModule.loaded = true;
+    main.call(mainModule.exports, mainModule.exports, makeRequire(mainModule), mainModule, script, dirname(script));
+  }
+  function looksLikeEsm(src) {
+    return /^\s*(import\s*[\w{*'"]|export\s+(default|const|let|var|function|async|class|\{|\*))/m.test(src);
+  }
+  function esmBody(src, filename) {
+    if (!G.__ccTransform || !G.__ccTransform.esmToCjs) loadHostFile('js/transform.js');
+    return G.__ccTransform.esmToCjs(src, filename);
   }
 
   var FLAT_MARKER = '// berrry-claude-ios-flat ';

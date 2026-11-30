@@ -79,6 +79,10 @@ targets:
         # (docs/berrry-wine.md).
         excludes: ["hosts/**", "layers/tests/**", "tests/**", "vendor/**", "wine/**"]
         compilerFlags: -O2
+      # The Kindle host's scripted runner as a function (BERRRY_RUNNER_LIBRARY)
+      # behind the `vibe-testbed` command (CommandTestbed.m).
+      - path: ../../engine/hosts/kindle.c
+        compilerFlags: -O2 -DBERRRY_RUNNER_LIBRARY
       # Text shaping (engine/shape.c): HarfBuzz as one amalgamated unit with
       # its lean config (vendor/harfbuzz/config-override.h). Same flags as
       # tools/kindle/build-berrry-js-runner.sh. Bidi is engine/bidi.c.
@@ -102,6 +106,10 @@ targets:
       - CommandRipgrep.m
       - CommandGh.h
       - CommandGh.m
+      - CommandTestbed.h
+      - CommandTestbed.m
+      - CommandNode.h
+      - CommandNode.m
       - CommandMixed.h
       - CommandMixed.m
       - CommandJob.h

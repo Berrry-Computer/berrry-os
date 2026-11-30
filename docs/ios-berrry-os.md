@@ -1912,6 +1912,71 @@ which also fetches a private Go 1.27.4 toolchain into `build/go-1.27.4`
       -only-testing:BerrryNativeTests/GhCommandTests
     ```
 
+### vibe-testbed and node as in-process commands (2026-11-30)
+
+Claude Code in the iOS terminal can check its widget work with the same
+commands it has on Android: `vibe-testbed` and `node`.
+
+**`vibe-testbed`** (`app/ios/CommandTestbed.m`) uses the CLI of
+`scripts/vibe-testbed`:
+
+    vibe-testbed SPEC [--out F.png] [--w W --h H] [--all-sizes] [--params JSON]
+                      [--state F] [--fakes F] [--hit ID]... [runner flags...]
+
+- SPEC is a spec (`app.clock@full`, `app.weather@full()`, `display.clock@small`) or a path to an `index.js`.
+- The default output is `<vibe>/testbed-output.png`. `--all-sizes` writes `<out>-600x800.png`, `-1084x2412.png` and `-1236x1648.png`. 1084x2412 gets `--dpi 420` unless `--dpi`/`--scale` is given.
+- One `--hit` is a tap; several become `--hit-seq`.
+- stdout carries `render ok`, `hit_zones ...`, `png=` and `log=`. JS exceptions from render or onInput go to stderr.
+- Exit codes: 0 ok, 1 render failed or the widget threw, 2 usage error or unknown spec.
+- Paths are virtual (`/Documents/...`) or relative to the cwd. `vibe-testbed app.clock@full --out /Documents/berry-os/x.png` works.
+- `<vibe>` is `Documents/berry-os/vibe` when the workdir checkout is there; its widgets are rendered, like the live app's. Otherwise it is `Documents`, with the bundled widgets.
+- Each render gets a fresh state sandbox at `<vibe>/state-testbed/<spec>-WxH/`. The runner's log is there too.
+
+How it works:
+
+- The command runs the Kindle host's scripted runner (`engine/hosts/kindle.c`), compiled into the app a second time with `-DBERRRY_RUNNER_LIBRARY`. In that mode `main()` becomes `berrry_runner_library_main(argc, argv, out, err, cancelled)`. `exit()` in option parsing longjmps back, and stdout/stderr go to the FILE*s it was handed.
+- The render runs on its own 8 MiB thread, with its own Runner and QuickJS runtime. It installs the runner's host table as that thread's host (`berrry_engine_set_thread_host`, engine/runtime.c); every other thread keeps the app's `ios_host`.
+- Engine changes this needed, with no host `#ifdef`:
+  - the page-layer cache is per Runner (`Runner.page_store`, engine/layers_env.c), not a process global;
+  - the new `BerrryHost.report_error` hook sends JS exceptions to the command's stderr. When it is NULL they go to stderr as before.
+- What the library runner turns off:
+  - the layer engine (one per process, and the app owns it);
+  - PTYs;
+  - interactive, `--input`, `--timeline` and `--hot-reload-*` runs, which are refused with exit 2.
+- Renders are serialized. Ctrl-C interrupts the JS through `js_interrupt`.
+- Never touched: the live screen, the nav stack and `Documents/state`.
+
+Gaps compared with Android:
+
+- No `env.http`, because the runner forks `curl` and iOS cannot fork. Seed with `--state`/`--fakes`.
+- No `env.layers` and no wine.
+- `env.capabilities` is the Kindle runner's set, not the iOS app's, so a widget gated on an iOS-only capability renders its unavailable state.
+
+**`node`** (`app/ios/CommandNode.m`) is the JavaScriptCore Node host that runs Claude Code (`ClaudeHost/`), started in node mode. Node mode skips the Bun shim, and `process.argv` is `[execPath, ...]` as node builds it.
+
+    node script.js args...      node -e 'code' args...     node -p 'expr'
+    node - args... < script     cmd | node -e '...'        node --version
+
+- `fs.readSync(0)` and `readFileSync(0)` read the command's stdin.
+- `tools/lint-render-input.sh` (a `node - dirs <<'EOF'` heredoc using `fs.opendirSync`/`statSync`/`readFileSync`) prints exactly what real node prints.
+- `.mjs` files, and `.js` files that look like ES modules, are lowered to CommonJS by `ClaudeHost/js/transform.js` `esmToCjs`. This handles static import/export, `import.meta`, `import()` and top-level await, which runs inside an async wrapper.
+- Not lowered:
+  - import attributes;
+  - destructuring exports;
+  - import/export text at a line start inside a template literal;
+  - ESM-only import cycles.
+- Not there: a REPL (`node` with no script reads one from stdin until EOF, Ctrl-D when typed), `-r`/`--import`/`--loader`, `--inspect` and `--test`. The version string is the host's (v22.12.0). Children started through `child_process` are the app's commands, with the stub directory on PATH.
+- The Mac harness runs the same mode: `build/claude-host-mac/claude-host --host-dir <staged> --node [node args]`.
+
+Tests: `NativeTests/VibeTestbedCommandTests.m` and `NativeTests/NodeCommandTests.m`.
+2026-11-30, iPad Air 5: 8/8 passed (4 vibe-testbed, 4 node), and ClaudeCommandTests
+still passes (9 passed, 2 skipped):
+
+    xcodebuild test -project app/ios/Berrry.xcodeproj -scheme BerrryNative -sdk iphoneos \
+      -derivedDataPath build/ios -destination id=<ipad> \
+      "BERRRY_WINE_LDFLAGS=-force_load $PWD/build/wine/ios-iphoneos/libberrry_wine.a" \
+      -only-testing:BerrryNativeTests/VibeTestbedCommandTests -only-testing:BerrryNativeTests/NodeCommandTests
+
 ### git (lg2) as an in-process command (2026-10-19)
 
 `git` and `lg2` run in the terminal, and in children spawned by the Claude host

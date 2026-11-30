@@ -54,18 +54,39 @@ int main(int argc, char **argv) {
         NSString *cli = NSProcessInfo.processInfo.environment[@"CLAUDE_CLI_JS"];
         NSString *hostDir = nil;
         NSMutableArray *args = [NSMutableArray arrayWithObject:@"claude"];
-        BOOL timing = NO, rest = NO;
+        BOOL timing = NO, rest = NO, node = NO;
         for (int i = 1; i < argc; i++) {
             NSString *a = @(argv[i]);
             if (rest) { [args addObject:a]; continue; }
+            // --node: the app's `node` command; what follows is node's argv.
+            if ([a isEqual:@"--node"]) { node = rest = YES; args = [NSMutableArray arrayWithObject:@"node"]; continue; }
             if ([a isEqual:@"--cli"] && i + 1 < argc) cli = @(argv[++i]);
             else if ([a isEqual:@"--host-dir"] && i + 1 < argc) hostDir = @(argv[++i]);
             else if ([a isEqual:@"--timing"]) timing = YES;
             else if ([a isEqual:@"--"]) rest = YES;
             else { rest = YES; [args addObject:a]; }
         }
-        if (!cli || !hostDir) { fprintf(stderr, "usage: claude-host --host-dir DIR --cli cli.js [--timing] -- args\n"); return 2; }
         char cwd[PATH_MAX]; getcwd(cwd, sizeof cwd);
+        NSString *evalSource = nil, *evalName = nil;
+        BOOL evalPrint = NO;
+        if (node && hostDir) {
+            NSString *script; NSArray *nodeArgv; BOOL fromStdin;
+            NSString *problem = [BerrryClaudeHost parseNodeArguments:args script:&script argv:&nodeArgv eval:&evalSource print:&evalPrint stdin:&fromStdin];
+            if ([problem isEqual:@"version"]) { printf("v22.12.0\n"); return 0; }
+            if (problem) { fprintf(stderr, "node: %s\n", problem.UTF8String); return 9; }
+            if (fromStdin) {
+                NSData *source = [[NSFileHandle fileHandleWithStandardInput] readDataToEndOfFile];
+                evalSource = [[NSString alloc] initWithData:source encoding:NSUTF8StringEncoding] ?: @"";
+                evalName = @"[stdin]";
+            } else if (evalSource) evalName = @"[eval]";
+            if (script) {
+                cli = script.isAbsolutePath ? script : [@(cwd) stringByAppendingPathComponent:script];
+                NSMutableArray *a = [nodeArgv mutableCopy]; a[0] = cli; nodeArgv = a;
+            } else cli = [@(cwd) stringByAppendingPathComponent:evalName];
+            args = [nodeArgv mutableCopy];
+        }
+        if (!cli || !hostDir) { fprintf(stderr, "usage: claude-host --host-dir DIR --cli cli.js [--timing] -- args\n"
+                                                "       claude-host --host-dir DIR --node [node args]\n"); return 2; }
         // BERRRY_VFS_CONTAINER=DIR: DIR plays the iOS data container, so the
         // host runs in the virtual namespace like the app (tools/ios/vfs).
         NSDictionary<NSString *, NSString *> *environment = NSProcessInfo.processInfo.environment;
@@ -106,6 +127,13 @@ int main(int argc, char **argv) {
             objc_setAssociatedObject(host, "winch", winch, OBJC_ASSOCIATION_RETAIN);
         }
         host.reportTiming = timing;
+        if (node) {
+            host.nodeMode = YES;
+            host.execPath = @"/usr/local/bin/node";
+            host.evalSource = evalSource; host.evalName = evalName; host.evalPrint = evalPrint;
+            host.interactive = isatty(1) != 0;
+            host.setRawMode = nil;
+        }
         __block int status = 0;
         // The app runs the host on an 8 MiB embedded-command thread; match it.
         NSThread *t = [[NSThread alloc] initWithBlock:^{ status = [host run]; exit(status); }];

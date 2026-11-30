@@ -490,6 +490,29 @@ From the Mac, the same runner cross-builds with `sh tools/kindle/build-berrry-js
 
 Builds on-device with the bootstrap clang (takes a minute; fetches the QuickJS tarball into `tools/kindle/artifacts/` on first run). No shared libs needed: the binary is self-contained.
 
+### Verifying a widget (every host)
+
+Same loop on every device, same flags (`scripts/vibe-testbed` is the one CLI; each host installs it with its own paths):
+
+```bash
+vibe-testbed SPEC --w 600 --h 800 --out a.png      # Minimal Phone
+vibe-testbed SPEC --w 1084 --h 2412 --out b.png    # A142 (DPI 420 applied automatically)
+vibe-testbed SPEC --w 1236 --h 1648 --out c.png    # Kindle PW5
+vibe-testbed SPEC --all-sizes --out x.png          # all three -> x-600x800.png, x-1084x2412.png, x-1236x1648.png
+# Read the PNGs yourself -> bash tools/lint-render-input.sh -> commit
+```
+
+Flags: `SPEC [--out F.png] [--w W --h H] [--all-sizes] [--params JSON] [--state F] [--fakes F] [--hit ID]...` (repeated `--hit` = a tap sequence; other runner flags such as `--settle-ms`, `--swipe`, `--dump-zones` pass through). Default out `<vibe>/testbed-output.png`; state is sandboxed per render under `<vibe>/state-testbed/<spec>-WxH/` (never the real `state/`). stdout `render ok`/`hit_zones`/`png=`/`log=`; JS exceptions on stderr; exit 0 ok, 1 render failed or the widget threw (also inside onInput/children), 2 usage/unknown spec.
+
+| Host | `vibe-testbed` | `node` / `curl` |
+| --- | --- | --- |
+| Mac | `scripts/vibe-testbed` (host runner, rebuilt when `engine/` changes) | system |
+| Android | `$PREFIX/bin/vibe-testbed` from `bash scripts/build-testbed.sh` (rerun after the script changes) | bootstrap |
+| iOS | built-in app command | `node` built in; `pkg install curl` |
+| Kindle | `sh /mnt/us/extensions/berrry-os/bin/vibe-testbed` (extension build) | none (no network on Kindle) |
+
+The runner is the Kindle host, so a typing widget shows the overlay keyboard on every size; judge layout, not the keyboard.
+
 ## CLI Bridge (`vibe-data`)
 
 File-trigger RPC into the running app. Use this to read system data (location, contacts, sms, calllog, fs, system info, updater) from the shell without writing a widget.

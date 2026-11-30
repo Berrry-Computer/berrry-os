@@ -32,6 +32,24 @@
 @property(nonatomic, copy) void (^setRawMode)(BOOL raw);
 // Optional: launch timing and memory, written to errors when set.
 @property(nonatomic) BOOL reportTiming;
+// Node mode (the `node` command): run a plain Node script instead of Claude
+// Code. No Bun shim; process.argv is [execPath].concat(arguments), so pass
+// arguments as node would see them after its own options ([script, ...] or
+// ["-", ...] or, for -e, just the user's args). evalSource: the code of
+// -e/-p or of a script read from stdin, run as module evalName ("[eval]",
+// "[stdin]") in the cwd; evalPrint prints its value (-p). Set before -run.
+@property(nonatomic) BOOL nodeMode;
+@property(nonatomic, copy) NSString *execPath;
+@property(nonatomic, copy) NSString *evalSource;
+@property(nonatomic, copy) NSString *evalName;
+@property(nonatomic) BOOL evalPrint;
+// node's command line. Returns nil when it is runnable, @"version"/@"help"
+// for those flags, or an error message. script: the script operand (nil for
+// -e/-p and stdin); argv: what follows node's options, the arguments for
+// -arguments above; fromStdin: read the script from stdin ("-" or nothing).
++ (NSString *)parseNodeArguments:(NSArray<NSString *> *)arguments script:(NSString **)script
+                            argv:(NSArray<NSString *> **)argv eval:(NSString **)eval print:(BOOL *)print
+                           stdin:(BOOL *)fromStdin;
 - (int)run;
 // Thread-safe. Wakes the loop and ends it with status 130.
 - (void)cancel;

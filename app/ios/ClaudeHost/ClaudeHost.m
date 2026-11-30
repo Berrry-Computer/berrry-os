@@ -293,6 +293,48 @@ static NSArray *statArray(const struct stat *st) {
     return self;
 }
 
++ (NSString *)parseNodeArguments:(NSArray<NSString *> *)arguments script:(NSString **)script
+                            argv:(NSArray<NSString *> **)argv eval:(NSString **)eval print:(BOOL *)print
+                           stdin:(BOOL *)fromStdin {
+    *script = nil; *eval = nil; *print = NO; *fromStdin = NO;
+    NSMutableArray<NSString *> *rest = [NSMutableArray array];
+    NSUInteger i = 1, count = arguments.count;
+    for (; i < count; i++) {
+        NSString *a = arguments[i];
+        if ([a isEqual:@"--"]) { i++; break; }
+        if ([a isEqual:@"-"] || ![a hasPrefix:@"-"]) break;
+        if ([a isEqual:@"-v"] || [a isEqual:@"--version"]) return @"version";
+        if ([a isEqual:@"-h"] || [a isEqual:@"--help"]) return @"help";
+        BOOL isEval = [a isEqual:@"-e"] || [a isEqual:@"--eval"], isPrint = [a isEqual:@"-p"] || [a isEqual:@"--print"];
+        if (isEval || isPrint || [a hasPrefix:@"--eval="] || [a hasPrefix:@"--print="]) {
+            NSRange eq = [a rangeOfString:@"="];
+            if (eq.location != NSNotFound) *eval = [a substringFromIndex:eq.location + 1];
+            else if (i + 1 < count) *eval = arguments[++i];
+            else return [NSString stringWithFormat:@"%@ requires an argument", a];
+            *print = isPrint || [a hasPrefix:@"--print"];
+            continue;
+        }
+        if ([a isEqual:@"-pe"]) {
+            if (i + 1 >= count) return @"-pe requires an argument";
+            *eval = arguments[++i]; *print = YES; continue;
+        }
+        // Loaders and the REPL are not here; other flags (--no-warnings,
+        // --experimental-*, --max-old-space-size=...) change nothing here.
+        for (NSString *refused in @[@"-r", @"--require", @"--import", @"--loader", @"--experimental-loader", @"-i", @"--interactive", @"--inspect", @"--inspect-brk", @"--test"])
+            if ([a isEqual:refused] || [a hasPrefix:[refused stringByAppendingString:@"="]])
+                return [NSString stringWithFormat:@"%@ is not supported by this node", a];
+    }
+    if (*eval) {
+        *argv = [arguments subarrayWithRange:NSMakeRange(i, count - i)];
+        return nil;
+    }
+    if (i < count && ![arguments[i] isEqual:@"-"]) *script = arguments[i];
+    else *fromStdin = YES;
+    *argv = [arguments subarrayWithRange:NSMakeRange(i, count - i)];
+    if (*fromStdin && !(*argv).count) *argv = @[@"-"];
+    return nil;
+}
+
 #pragma mark loop plumbing
 
 - (void)post:(void (^)(void))block {
@@ -470,6 +512,8 @@ static NSArray *statArray(const struct stat *st) {
         return [JSValue valueWithInt32:copy inContext:JSContext.currentContext];
     };
     host[@"read"] = ^JSValue *(int fd, JSValue *buffer, double offset, double length, double position) {
+        // fs.readSync(0) / readFileSync(0): the run's stdin, not the app's fd 0.
+        if (fd == 0) { BerrryClaudeHost *s = weakSelf; if (s) fd = s->_input; }
         size_t cap; uint8_t *p = mutableBytesOf(buffer, &cap);
         if (!p || offset < 0 || offset + length > cap) { throwErrno(EINVAL, @"read", nil); return nil; }
         ssize_t n;
@@ -1410,6 +1454,16 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
         [self installWatch:host];
         [self installLoader:host];
         host[@"argv"] = _arguments;
+        if (_nodeMode) {
+            // `node`: a plain script, process.argv = [execPath].concat(argv).
+            host[@"nodeMode"] = @YES;
+            host[@"execPath"] = _execPath ?: @"/usr/local/bin/node";
+            if (_evalSource) {
+                host[@"evalSource"] = _evalSource;
+                host[@"evalName"] = _evalName ?: @"[eval]";
+                host[@"evalPrint"] = @(_evalPrint);
+            }
+        }
         host[@"env"] = BerrryVirtualEnvironment(_environment);
         _ctx[@"__host"] = host;
         NSString *bootPath = [_hostDirectory stringByAppendingPathComponent:@"js/bootstrap.js"];
