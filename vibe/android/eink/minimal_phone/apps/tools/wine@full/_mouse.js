@@ -340,17 +340,24 @@ function guestHidden(guest) {
 // The cursor sprite at the guest's cursor. `onGame`: a finger is on the
 // game surface now (the sprite is shown only then while the pad is up).
 function draw(ctx, env, guest, cfg, v, padUp, onGame) {
-  if (!v || cfg.hideCursor || guestHidden(guest)) return;
-  if (padUp && !onGame) return;
+  var sp = spot(guest, cfg, v, padUp, onGame);
+  if (sp) Cursors.draw(ctx, sp.cur, sp.x, sp.y, sp.u);
+}
+// Where draw() puts the sprite: {cur, x, y (hotspot on screen), u} or null
+// (a retained host gives the cursor its own layer and draws it with drawAt).
+function spot(guest, cfg, v, padUp, onGame) {
+  if (!v || cfg.hideCursor || guestHidden(guest)) return null;
+  if (padUp && !onGame) return null;
   var mx = guest.mouseX | 0, my = guest.mouseY | 0, b = v.src;
-  if (mx < b.x || my < b.y || mx >= b.x + b.w || my >= b.y + b.h) return;
+  if (mx < b.x || my < b.y || mx >= b.x + b.w || my >= b.y + b.h) return null;
   var cur = guest.cursorImage ? guest.cursorImage() : { shape: 'default' };
-  if (!cur) return;
-  Cursors.draw(ctx, cur, v.x + (mx - b.x) * v.s, v.y + (my - b.y) * v.s, Math.max(1, v.s));
+  if (!cur) return null;
+  return { cur: cur, x: v.x + (mx - b.x) * v.s, y: v.y + (my - b.y) * v.s, u: Math.max(1, v.s) };
 }
 
 module.exports = {
   cfgOf: cfgOf, pick: pick, tick: tick, observe: observe, input: input, draw: draw, reset: reset,
+  spot: spot, drawAt: function (ctx, cur, x, y, u) { Cursors.draw(ctx, cur, x, y, u); },
   holding: holding, guestHidden: guestHidden, _state: M,
   TAP_SLOP: TAP_SLOP, DRAG_TAP_MS: DRAG_TAP_MS, LONG_PRESS_MS: LONG_PRESS_MS, TWO_TAP_MS: TWO_TAP_MS,
 };

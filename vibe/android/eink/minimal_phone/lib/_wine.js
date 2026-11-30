@@ -90,13 +90,25 @@ function create(opts) {
     guestMs: 0,
     screenW: opts.screenW || SCREEN_W,
     screenH: opts.screenH || SCREEN_H,
-    frame: null, frameVersion: 0, dirty: true, batch: 20000,
+    frameVersion: 0, picVersion: 0, dirty: true, batch: 20000,
     files: {},            // upper-case path -> {bytes, attrs, path, ct/at/wt}
     deleted: {},          // upper-case full path -> 1: DeleteFile'd, hides the app's copy
     dirs: {},             // upper-case full path -> 1: CreateDirectory'd (and Win98's own)
     handles: {}, nextHandle: 0x100,
     stats: { runs: 0, blocks: 0, ms: 0 },
   };
+  // The composed RGBA frame. A layered host never calls compose(); a reader
+  // of the frame (vibe-data wine shot/status) then gets one composed on
+  // demand from what the layers last showed.
+  var frameObj = null;
+  Object.defineProperty(self, 'frame', {
+    enumerable: true,
+    get: function () {
+      if (self.frameStale && frameObj && !self.composing) { self.dirty = true; self.compose(); }
+      return frameObj;
+    },
+    set: function (f) { frameObj = f; },
+  });
 
   function mem() {
     // The wasm memory is fixed-size (initial === maximum), so views never
@@ -160,6 +172,54 @@ function create(opts) {
 
   // ---- windows ----------------------------------------------------------
   function win(h) { return self.windows[h | 0]; }
+
+  // ---- what changed, per top-level window (layered hosts) ----------------
+  // self.dirty stays the one "something changed" flag compose() and the
+  // slice loop read. A layered host (apps/tools/wine@full layout(): a layer
+  // per top-level window, as wine-assembly lib/renderer.js keeps a back
+  // canvas per window) also needs to know WHICH window: each top-level
+  // window carries a generation `gen` bumped when its pixels may have
+  // changed, and self.allGen is bumped where we cannot tell (pointer work
+  // inside WAT menus / caption buttons), which repaints every window: no
+  // worse than one compose. Moves, z-order and resizes are not content: the
+  // host moves the layer (a resize gets a new picture anyway). Requests made
+  // while a picture is being built (the menu-bar paint calls back into
+  // paint_end / gdi_surface_upload) are dropped, as the web's repaint()
+  // drops its mid-paint requests: the picture being built already has them.
+  function topOf(h) {
+    var w = win(h), e = self.exports, n = 0;
+    while (w && w.child && n++ < 32) {
+      var p = w.parent || (e && e.wnd_get_parent ? e.wnd_get_parent(w.hwnd) >>> 0 : 0);
+      w = p ? win(p) : null;
+    }
+    return w && !w.child ? w : null;
+  }
+  function touchAll() {
+    self.dirty = true;
+    if (!self.composing) self.allGen = (self.allGen | 0) + 1;
+  }
+  function touchWin(h) {
+    self.dirty = true;
+    if (self.composing) return;
+    var t = topOf(h);
+    if (t) t.gen = (t.gen | 0) + 1;
+    else if (win(h)) self.allGen = (self.allGen | 0) + 1;   // a child we cannot place
+  }
+  // A surface changed: the window(s) showing it, the desktop, or the menu
+  // overlay. An off-screen surface (a memory DC, a DirectDraw back buffer)
+  // is shown by nothing, so only the old flag is set.
+  function touchSurface(id) {
+    self.dirty = true;
+    if (self.composing || !id) return;
+    if (id === self.desktopSurface) { self.deskGen = (self.deskGen | 0) + 1; return; }
+    if (id === self.overlaySurface) { self.ovGen = (self.ovGen | 0) + 1; return; }
+    var s = self.surfaces[id];
+    if (s && s.hwnd && win(s.hwnd)) { touchWin(s.hwnd); return; }
+    for (var k in self.windows) {
+      var w = self.windows[k];
+      if (w.surface === id || w.ddSurface === id) touchWin(w.hwnd);
+    }
+  }
   function useDefault(v) { return v === -2147483648; }
 
   var imports = {
@@ -230,7 +290,7 @@ function create(opts) {
         visible: !!(style & 0x10000000), child: !top, z: self.nextZ++, surface: 0,
       };
       self.windows[hwnd] = w;
-      self.dirty = true;
+      touchWin(hwnd);
       log('[wine] CreateWindow 0x' + (hwnd >>> 0).toString(16) + ' "' + w.title + '" ' +
         w.x + ',' + w.y + ' ' + w.w + 'x' + w.h + (top ? '' : ' child'));
       return hwnd;
@@ -249,7 +309,7 @@ function create(opts) {
         w.x = w.restore.x; w.y = w.restore.y; w.w = w.restore.w; w.h = w.restore.h; w.restore = null;
       }
       if (w.visible) w.z = self.nextZ++;
-      self.dirty = true;
+      touchWin(hwnd);
       // The guest takes its client size from this answer (src/01-header.wat:
       // "packed client size (w | h<<16) after resize"). It was 0, so a
       // maximised window kept the client it was created with: Heroes II makes
@@ -273,7 +333,7 @@ function create(opts) {
     },
     destroy_window: function (hwnd) {
       if (self.exports.wnd_lookup_retire) self.exports.wnd_lookup_retire(hwnd);
-      delete self.windows[hwnd | 0]; self.dirty = true;
+      touchWin(hwnd); delete self.windows[hwnd | 0];
       if (G) G.gpsForget(hwnd >>> 0);   // its GPU frame goes with it
       return 1;
     },
@@ -389,9 +449,9 @@ function create(opts) {
       for (var k in self.windows) { var w = self.windows[k]; if (!w.child && w.visible && (!best || w.z > best.z)) best = w; }
       return best ? best.hwnd : 0;
     },
-    invalidate: function () { self.dirty = true; },
-    invalidate_frame: function () { self.dirty = true; },
-    paint_begin: function () {}, paint_end: function () { self.dirty = true; },
+    invalidate: function (hwnd) { touchWin(hwnd); },
+    invalidate_frame: function (hwnd) { touchWin(hwnd); },
+    paint_begin: function () {}, paint_end: function (hwnd) { touchWin(hwnd); },
     // The guest's cursor (wine-assembly lib/host-window.js set_cursor /
     // set_cursor_image): the handle SetCursor (or DefWindowProc's
     // WM_SETCURSOR) last selected, and the pixels of the cursors the guest
@@ -414,7 +474,7 @@ function create(opts) {
     // says which window has one and asks for the bar to be painted.
     set_menu: function (hwnd, id) {
       var w = win(hwnd); if (!w) return;
-      w.menuId = id >>> 0; w.menuLoaded = false; self.dirty = true;
+      w.menuId = id >>> 0; w.menuLoaded = false; touchWin(hwnd);
     },
     // The class name GetClassName answers (wine-assembly lib/host-window.js);
     // VBRUN100 checks its own form windows' class this way.
@@ -441,7 +501,7 @@ function create(opts) {
       // Calculator is a dialog, and the phone header showed "dialog".
       if (!w.title && e.dlg_get_title_wa) w.title = readStr(e.dlg_get_title_wa(hwnd) >>> 0, 256);
       w.isDialog = true; w.owner = parent | 0;
-      self.dirty = true;
+      touchWin(hwnd);
     },
     // A dialog the WAT builds itself (MessageBox, the common dialogs, a
     // DialogBox frame): no create_window comes for it, only this. Cascaded
@@ -461,7 +521,7 @@ function create(opts) {
       w.x = px + 40; w.y = py + 40; w.w = cw; w.h = ch;
       w.visible = !popup; w.child = false; w.isDialog = !popup; w.owner = owner | 0;
       w.z = self.nextZ++ + (popup ? 1000000 : 0);
-      self.dirty = true;
+      touchWin(hwnd);
       log('[wine] dialog 0x' + (hwnd >>> 0).toString(16) + ' "' + w.title + '" ' + cw + 'x' + ch);
     },
     // DefWindowProc's SC_MINIMIZE / SC_MAXIMIZE / SC_RESTORE arm reports the
@@ -519,31 +579,32 @@ function create(opts) {
         u32.fill(0xFFC0C0C0);
       }
       self.surfaces[id] = s;
-      self.dirty = true;
+      touchSurface(id);
       return 1;
     },
     gdi_surface_upload: function (id) {
       var s = self.surfaces[id >>> 0]; if (!s) return 0;
       if (s.hwnd) { var w = win(s.hwnd); if (w) attach(w, s); }
-      self.dirty = true; return 1;
+      touchSurface(id >>> 0); return 1;
     },
     gdi_surface_attach: function (id, hwnd) {
       var s = self.surfaces[id >>> 0]; if (!s) return 0;
-      if ((hwnd | 0) === -1) { self.desktopSurface = s.id; self.dirty = true; return 1; }
-      if (!hwnd) { self.overlaySurface = s.id; self.dirty = true; return 1; }
+      if ((hwnd | 0) === -1) { self.desktopSurface = s.id; touchSurface(s.id); return 1; }
+      if (!hwnd) { self.overlaySurface = s.id; touchSurface(s.id); return 1; }
       var w = win(hwnd); if (!w) return 0;
-      s.hwnd = hwnd; attach(w, s); self.dirty = true;
+      s.hwnd = hwnd; attach(w, s); touchWin(hwnd);
       return 1;
     },
     gdi_surface_delete: function (id) {
       id >>>= 0;
+      touchSurface(id);
       for (var k in self.windows) {
         var w = self.windows[k];
         if (w.surface === id) w.surface = 0;
         if (w.ddSurface === id) w.ddSurface = 0;
       }
       if (self.overlaySurface === id) self.overlaySurface = 0;
-      delete self.surfaces[id]; self.dirty = true; return 1;
+      delete self.surfaces[id]; return 1;
     },
     gdi_screen_readback: function () { return 1; },
     gdi_set_region_bands: function () { return 1; },
@@ -1473,13 +1534,18 @@ function create(opts) {
   self.menuRects = function () { var m = dropdownRects(); return m ? m.rects : []; };
 
   self.compose = function () {
+    if (self.composing) return frameObj;
+    self.composing = true;
+    try { return composeFrame(); } finally { self.composing = false; }
+  };
+  function composeFrame() {
     var W = self.screenW, H = self.screenH;
-    if (!self.frame) self.frame = { width: W, height: H, data: new Uint8Array(W * H * 4), format: 'rgba' };
+    if (!frameObj) frameObj = { width: W, height: H, data: new Uint8Array(W * H * 4), format: 'rgba' };
     if (G) {
       var gser = G.gpsSerial();
       if (gser !== self.gpsSerial) { self.gpsSerial = gser; self.dirty = true; }
     }
-    if (!self.dirty) return self.frame;
+    if (!self.dirty) return frameObj;
     // The menu exports draw through WAT's GDI, whose DrawText decodes into
     // one shared text scratch: run while thread 0 is parked inside its own
     // DrawText (waiting on an import), they turned Calculator's "C", "MC"
@@ -1499,7 +1565,7 @@ function create(opts) {
         self.exports.menu_paint_dropdown(menu.hwnd, menu.top, menu.dx, menu.dy, menu.hover);
       }
     } else { self.menuPaintKey = null; menu = null; }
-    var d = self.frame.data;
+    var d = frameObj.data;
     var desk = self.desktopSurface && self.surfaces[self.desktopSurface];
     if (opts.fill) opts.fill(d, W, H, DESKTOP[0], DESKTOP[1], DESKTOP[2]);
     else for (var i = 0; i < d.length; i += 4) { d[i] = DESKTOP[0]; d[i + 1] = DESKTOP[1]; d[i + 2] = DESKTOP[2]; d[i + 3] = 255; }
@@ -1549,8 +1615,200 @@ function create(opts) {
     self.dirty = !settled;   // paint the bar next time
     if (!settled) self.stats.unsettled = (self.stats.unsettled | 0) + 1;
     self.frameVersion++;
-    self.frame.version = self.frameVersion;
-    return self.frame;
+    self.picVersion++;
+    self.frameStale = false;
+    frameObj.version = self.frameVersion;
+    return frameObj;
+  }
+
+  // ---- layers: one picture per top-level window ---------------------------
+  // What a layered host shows instead of compose()'s one frame (wine-assembly
+  // lib/renderer.js keeps a back canvas per window and composites them on the
+  // GPU): the visible top-level windows bottom to top, each with an RGBA
+  // picture of its own rect (its surface, then its GPU-stream and Glide
+  // frames over its client area) that is rebuilt only when that window's
+  // generation moved (touchWin / touchAll above). The picture's `n` changes
+  // exactly when its pixels do: a host keys its layer's repaint on it, and a
+  // moved window is the same picture somewhere else.
+  //   opts.desk: also the guest desktop (colour + desktop surface) as a
+  //   screen-sized picture, for a host that shows the guest's own desktop.
+  // -> {windows: [{hwnd, x, y, w, h, z, pic, title, dd, caption, dialog,
+  //     exclusive}], menu: {x, y, w, h, pic} | null, screen: pic | null
+  //     (GPU frames with no window: over everything at the origin),
+  //     desk: pic | null, changed: bool}
+  function newPic(w, h) { return { width: w, height: h, data: new Uint8Array(w * h * 4), format: 'rgba', n: 0 }; }
+  self.layers = function (lopts) {
+    if (self.composing) return self.lastLayers || null;
+    self.composing = true;
+    try { return buildLayers(lopts || {}); } finally { self.composing = false; }
+  };
+  function buildLayers(lopts) {
+    var W = self.screenW, H = self.screenH, e = self.exports;
+    var blit = opts.blit || blitSurfaceJS, changed = false;
+    var list = [];
+    for (var k in self.windows) {
+      var w = self.windows[k];
+      if (w.visible && !w.child && w.w > 0 && w.h > 0) list.push(w);
+    }
+    list.sort(function (a, b) { return a.z - b.z; });
+    // GPU stream frames, by the window they land on (compose()'s rule).
+    var gpsOf = {}, orphan = [];
+    if (G) {
+      var gser = G.gpsSerial();
+      if (gser !== self.gpsSerial) self.gpsSerial = gser;
+      if (self.gpsSerial) {
+        var gf = G.gpsFrames();
+        for (var g = 0; g < gf.length; g++) {
+          var f = gf[g], fw = win(f.surface);
+          if (!fw && !f.surface && e && e.get_dx_present_hwnd) fw = win(e.get_dx_present_hwnd());
+          if (fw && fw.child) fw = topOf(fw.hwnd);
+          if (fw && !fw.visible) continue;
+          if (!fw) { orphan.push(f); continue; }
+          (gpsOf[fw.hwnd] = gpsOf[fw.hwnd] || []).push(f);
+        }
+      }
+    }
+    var gs = self.glideHwnd && self.glide.surface();
+    var glideWin = gs && self.glideHwnd > 0 ? win(self.glideHwnd) : null;
+    if (glideWin && glideWin.child) glideWin = topOf(glideWin.hwnd);
+    // The open menu's owner shows it in its bar (the open item pressed).
+    var openHwnd = e.menu_open_hwnd ? e.menu_open_hwnd() | 0 : 0;
+    var openSig = openHwnd ? openHwnd + ':' + (e.menu_open_top() | 0) : '';
+    if (openSig !== (self.menuOpenSig || '')) {
+      var was = self.menuOpenSig ? win(+self.menuOpenSig.split(':')[0]) : null;
+      if (was) was.gen = (was.gen | 0) + 1;
+      if (openHwnd && win(openHwnd)) win(openHwnd).gen = (win(openHwnd).gen | 0) + 1;
+      self.menuOpenSig = openSig;
+    }
+    function gpsSig(w) {
+      var a = gpsOf[w.hwnd]; if (!a) return '';
+      return a.map(function (f) { return f.serial + '@' + f.x + ',' + f.y; }).join(' ');
+    }
+    function stale(w) {
+      var p = w.pic;
+      return !p || p.width !== w.w || p.height !== w.h || w.picGen !== (w.gen | 0) || w.picAll !== (self.allGen | 0) ||
+        w.picSurf !== ((w.ddSurface || 0) + ':' + (w.surface || 0)) || w.picGps !== gpsSig(w) ||
+        (glideWin === w) !== !!w.picGlide || (glideWin === w && w.picGlideN !== (self.glideN | 0));
+    }
+    var todo = list.filter(stale);
+    // Menu bars are painted before their window's picture is taken; WAT's
+    // shared DrawText scratch must be idle for it (see compose()).
+    var menus = !!openHwnd;
+    for (var t = 0; t < todo.length; t++) if (todo[t].menuId) menus = true;
+    var settled = !menus || !N || !N.settle || N.settle(2);
+    for (t = 0; t < todo.length; t++) {
+      var tw = todo[t], ww = Math.min(tw.w, 4 * W), wh = Math.min(tw.h, 4 * H);
+      if (settled) paintMenuBar(tw);
+      var pic = tw.pic && tw.pic.width === ww && tw.pic.height === wh ? tw.pic : newPic(ww, wh);
+      var s = (tw.ddSurface && self.surfaces[tw.ddSurface]) || (tw.surface && self.surfaces[tw.surface]);
+      var ox = 0, oy = 0, cx = tw.client ? tw.client.x : 0, cy = tw.client ? tw.client.y : 0;
+      if (s && s.dd && tw.client && s.w <= tw.client.w + 1) { ox = cx; oy = cy; }
+      // Where the surface does not reach, compose() shows the desktop colour.
+      if (!s || ox > 0 || oy > 0 || s.w < ww || s.h < wh) {
+        if (opts.fill) opts.fill(pic.data, ww, wh, DESKTOP[0], DESKTOP[1], DESKTOP[2]);
+        else for (var i = 0; i < pic.data.length; i += 4) { pic.data[i] = DESKTOP[0]; pic.data[i + 1] = DESKTOP[1]; pic.data[i + 2] = DESKTOP[2]; pic.data[i + 3] = 255; }
+      }
+      if (s) blit(pic.data, ww, wh, s, ox, oy);
+      var fl = gpsOf[tw.hwnd] || [];
+      for (var q = 0; q < fl.length; q++) G.gpsBlit(pic.data, ww, wh, fl[q].surface, cx + fl[q].x, cy + fl[q].y);
+      if (glideWin === tw) blit(pic.data, ww, wh, gs, cx, cy);
+      pic.n = (self.picSeq = (self.picSeq | 0) + 1);
+      tw.pic = pic;
+      // Not settled: the bar is still owed, so the picture stays stale.
+      tw.picGen = settled || !tw.menuId ? (tw.gen | 0) : -1;
+      tw.picAll = self.allGen | 0;
+      tw.picSurf = (tw.ddSurface || 0) + ':' + (tw.surface || 0);
+      tw.picGps = gpsSig(tw);
+      tw.picGlide = glideWin === tw;
+      tw.picGlideN = glideWin === tw ? (self.glideN | 0) : 0;
+      changed = true;
+    }
+    // The open dropdown: the overlay's menu rects, one picture over their
+    // bounding box (transparent between them).
+    var menu = dropdownRects(), mout = null;
+    if (menu && !settled && self.menuPaintKey === menu.key) { /* the overlay still holds it */ }
+    else if (menu && settled && e.menu_prepare_overlay && e.menu_prepare_overlay()) {
+      if (self.menuPaintKey !== menu.key) {
+        self.menuPaintKey = menu.key;
+        e.menu_paint_dropdown(menu.hwnd, menu.top, menu.dx, menu.dy, menu.hover);
+        self.ovGen = (self.ovGen | 0) + 1;
+      }
+    } else { self.menuPaintKey = null; menu = null; }
+    var ov = menu && self.overlaySurface && self.surfaces[self.overlaySurface];
+    if (ov && menu.rects.length) {
+      var x0 = W, y0 = H, x1 = 0, y1 = 0;
+      menu.rects.forEach(function (r) {
+        x0 = Math.min(x0, Math.max(0, r.x)); y0 = Math.min(y0, Math.max(0, r.y));
+        x1 = Math.max(x1, Math.min(W, r.x + r.w)); y1 = Math.max(y1, Math.min(H, r.y + r.h));
+      });
+      if (x1 > x0 && y1 > y0) {
+        var msig = [menu.key, self.ovGen | 0, x0, y0, x1, y1].join(':'), mp = self.menuPic;
+        if (!mp || self.menuPicSig !== msig) {
+          mp = self.menuPic = newPic(x1 - x0, y1 - y0);
+          for (var r = 0; r < menu.rects.length; r++) {
+            var mr = menu.rects[r];
+            blitSurfaceJS(mp.data, mp.width, mp.height, ov, -x0, -y0, { x: mr.x - x0, y: mr.y - y0, w: mr.w, h: mr.h });
+          }
+          mp.n = (self.picSeq = (self.picSeq | 0) + 1);
+          self.menuPicSig = msig;
+          changed = true;
+        }
+        mout = { x: x0, y: y0, w: x1 - x0, h: y1 - y0, pic: mp };
+      }
+    }
+    if (!mout && self.menuPic) { self.menuPic = null; self.menuPicSig = null; changed = true; }
+    // GPU / Glide frames no window claims: over everything, at the origin.
+    var scr = null;
+    var orphanGlide = gs && !glideWin;
+    if (orphan.length || orphanGlide) {
+      var ssig = orphan.map(function (f) { return f.surface + ':' + f.serial + '@' + f.x + ',' + f.y; }).join(' ') +
+        (orphanGlide ? ' glide:' + (self.glideN | 0) : '');
+      scr = self.screenPic && self.screenPic.width === W && self.screenPic.height === H ? self.screenPic : null;
+      if (!scr || self.screenPicSig !== ssig) {
+        scr = self.screenPic = newPic(W, H);
+        for (var o = 0; o < orphan.length; o++) G.gpsBlit(scr.data, W, H, orphan[o].surface, orphan[o].x, orphan[o].y);
+        if (orphanGlide) blit(scr.data, W, H, gs, 0, 0);
+        scr.n = (self.picSeq = (self.picSeq | 0) + 1);
+        self.screenPicSig = ssig;
+        changed = true;
+      }
+    } else if (self.screenPic) { self.screenPic = null; changed = true; }
+    var desk = null;
+    if (lopts.desk) {
+      var dsurf = self.desktopSurface && self.surfaces[self.desktopSurface];
+      desk = self.deskPic && self.deskPic.width === W && self.deskPic.height === H ? self.deskPic : null;
+      var dsig = (self.deskGen | 0) + ':' + (self.allGen | 0) + ':' + (self.desktopSurface | 0);
+      if (!desk || self.deskPicSig !== dsig) {
+        desk = self.deskPic = newPic(W, H);
+        if (opts.fill) opts.fill(desk.data, W, H, DESKTOP[0], DESKTOP[1], DESKTOP[2]);
+        else for (var di2 = 0; di2 < desk.data.length; di2 += 4) { desk.data[di2] = DESKTOP[0]; desk.data[di2 + 1] = DESKTOP[1]; desk.data[di2 + 2] = DESKTOP[2]; desk.data[di2 + 3] = 255; }
+        if (dsurf) blit(desk.data, W, H, dsurf, 0, 0);
+        desk.n = (self.picSeq = (self.picSeq | 0) + 1);
+        self.deskPicSig = dsig;
+        changed = true;
+      }
+    }
+    // Drop pictures of windows that are gone or hidden (memory).
+    for (var k2 in self.windows) {
+      var hw = self.windows[k2];
+      if (hw.pic && (!hw.visible || hw.child)) hw.pic = null;
+    }
+    var exHwnd = e && e.get_dx_exclusive_hwnd ? e.get_dx_exclusive_hwnd() >>> 0 : 0, dm = displayMode();
+    var out = list.map(function (w) {
+      return { hwnd: w.hwnd, x: w.x, y: w.y, w: w.w, h: w.h, z: w.z, pic: w.pic, title: w.title || '',
+        dd: !!w.ddSurface, caption: (w.style & 0x00C00000) === 0x00C00000, dialog: !!w.isDialog,
+        exclusive: exHwnd !== 0 && (w.hwnd >>> 0) === exHwnd || modeWindow(w, dm) };
+    });
+    self.dirty = !settled;
+    if (changed) { self.picVersion++; self.frameStale = true; }
+    self.lastLayers = { windows: out, menu: mout, screen: scr, desk: desk, changed: changed };
+    return self.lastLayers;
+  }
+  // The window a caption drag is moving now (hwnd), or 0.
+  // -> {hwnd, x0, y0} (where it was when the drag began) or null.
+  self.dragging = function () {
+    var d = ptr.drag;
+    return d && d.kind === 'move' ? { hwnd: d.w.hwnd, x0: d.x0, y0: d.y0 } : null;
   };
 
   // The part of the desktop worth showing: the union of the visible top-level
@@ -1973,7 +2231,7 @@ function create(opts) {
     var was = !!(self.mouseButtons & mask);
     setButtons(mask, true);
     if (!was) diButton(mask, true);
-    self.dirty = true;
+    touchAll();
     var now = Date.now(), l = ptr.last;
     var dbl = !right && l && now - l.t < 500 && Math.abs(l.x - x) <= 4 && Math.abs(l.y - y) <= 4;
     ptr.last = dbl ? null : { x: x, y: y, t: now };
@@ -2027,10 +2285,10 @@ function create(opts) {
     if (x === self.mouseX && y === self.mouseY && self.mouseButtons) return;
     self.mouseX = x; self.mouseY = y;
     if (self.menuOpen()) {
-      if (e.menu_hover_from_point) { e.menu_hover_from_point(x, y); self.dirty = true; }
+      if (e.menu_hover_from_point) { e.menu_hover_from_point(x, y); touchAll(); }
       return;
     }
-    if (d && d.kind === 'sys') { if (e.nc_sysbutton_move(x, y)) self.dirty = true; return; }
+    if (d && d.kind === 'sys') { if (e.nc_sysbutton_move(x, y)) touchAll(); return; }
     if (d && d.kind === 'move') {
       d.w.x = x - d.ox; d.w.y = y - d.oy; self.dirty = true; return;
     }
@@ -2040,7 +2298,7 @@ function create(opts) {
       var co = origin(cap), lp = lp16(x - co.x, y - co.y);
       if (e.ctrl_get_class && (e.ctrl_get_class(cap) | 0) && e.send_message) e.send_message(cap, 0x200, self.mouseButtons, lp);
       else post(cap, 0x200, self.mouseButtons, lp, x, y);
-      self.dirty = true;
+      touchAll();
       return;
     }
     if (d && d.kind === 'direct') { post(d.target, 0x200, self.mouseButtons, lp16(x - d.ox, y - d.oy), x, y); return; }
@@ -2060,7 +2318,7 @@ function create(opts) {
     setButtons(mask, false);
     if (was) diButton(mask, false);
     ptr.drag = null;
-    self.dirty = true;
+    touchAll();
     var up = right ? 0x205 : 0x202;
     if (d && d.kind === 'move') {
       var nx = x - d.ox, ny = y - d.oy;
@@ -2096,7 +2354,7 @@ function create(opts) {
     // control's scroll (Notepad stayed put).
     if (e.send_message) e.send_message(target, 0x020A, wp, lp);
     else post(target, 0x020A, wp, lp);
-    self.dirty = true;
+    touchAll();
     return true;
   };
   // Old one-call form: buttons is the new button mask.
@@ -2340,9 +2598,9 @@ function create(opts) {
     onPresent: function (f) {
       var h = f.hwnd >>> 0, e = self.exports;
       if (!h && e && e.get_dx_present_hwnd) h = e.get_dx_present_hwnd() >>> 0;
-      self.glideHwnd = h || -1; self.dirty = true;
+      self.glideHwnd = h || -1; self.glideN = (self.glideN | 0) + 1; if (h) touchWin(h); else touchAll();
     },
-    onClose: function () { self.glideHwnd = 0; self.dirty = true; },
+    onClose: function () { self.glideHwnd = 0; touchAll(); },
   });
   imports.glide_submit = self.glide.submit;
 

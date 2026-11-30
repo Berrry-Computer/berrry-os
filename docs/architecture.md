@@ -301,7 +301,18 @@ Rules:
   only), the tiles canvas under it (drawn with a margin on VSYNC, deps = the
   view and how many tiles are decoded) and the floating controls as one
   canvas above. The tiles are redrawn once, when the gesture lands.
-- Not for the tree: WebView/camera overlays, wine. Every other app under
+- Wine is a tree too (`apps/tools/wine@full`, `wineTree`): one canvas per
+  top-level guest window (`win:<hwnd>`), like wine-assembly's back canvas
+  per window. `lib/_wine.js` keeps a version per window (a dirty site with
+  no hwnd bumps them all) and `guest.layers()` hands each visible window's
+  picture with a counter `n` that moves only when its pixels did; `n`, the
+  cut and the scale are the canvas's deps. A window drag moves its layer
+  and repaints nothing (on INK it stays put until the finger lifts); a busy
+  window repaints its own layer, not the desktop or its neighbours. Our
+  desktop, the guest's open menu, the cursor, the pad, the taskbar and
+  dialogs are their own canvases. `layers=0` (or a host without layers)
+  keeps the painted path (`compose()` into one frame).
+- Not for the tree: WebView/camera overlays. Every other app under
   `apps/` has a `layout()` (November 2026).
 - A host that shows a retained child's published title (`_modalHdr`) builds
   its header before the child lays out: `modal_host` renders the child from
