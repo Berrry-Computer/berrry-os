@@ -10,8 +10,10 @@ keyboard types.
 
 Everything new is Zig (0.17.0, `x86-freestanding-none`, i386,
 `-mcpu pentium`: i586, x87 only, no CMOV/SSE; see DOSBox-X below). The
-only C is the shared engine and QuickJS, compiled from the tree by
-`build.zig`. There is no
+only C is the shared engine, QuickJS, the vendored lwIP TCP/IP stack
+(`vendor/lwip/`) and one glue file (`src/http_js.c`, which builds the
+`env.http` reply objects: QuickJS's value refcounting is static inline,
+so Zig cannot call it), compiled from the tree by `build.zig`. There is no
 `host_baremetal.c`, and no `.S` files: the small amount of assembly is Zig
 global/inline asm.
 
@@ -28,8 +30,13 @@ QEMU / DOSBox-X / a PC BIOS
       vfs.zig     ramfs: ustar module mounted at /, writes kept in RAM
       fmt.zig     printf/scanf engines over C varargs
       libc.zig    the libc the C engine links against (musl ABI)
+      pci.zig     PCI config mechanism #1, bus scan
+      ne2k.zig    NE2000 (ISA + PCI 10ec:8029): remote DMA, RX ring
+      net.zig     lwIP glue: netif, DHCP, sys_now, rand
+      http.zig    HTTP/1.1 client on lwIP raw TCP (env.http)
       host.zig    BerrryHost table + main loop (touch, keys, timers, nav, layers)
     engine/*.c + QuickJS (C, ReleaseSmall static lib)
+    lwIP 2.2.1 (C, ReleaseSmall static lib, NO_SYS=1)
 ```
 
 ## Build and run
@@ -45,10 +52,13 @@ sh tools/baremetal/mk-image.sh --boot 'app.clock@full()'  # boot straight into a
 sh tools/baremetal/run-qemu.sh                       # build + boot in a window
 sh tools/baremetal/run-qemu.sh --bg --headless       # detached; serial -> build/baremetal/serial.log
 sh tools/baremetal/run-qemu.sh --shot out.png --after 15   # boot, wait, screendump, quit
+sh tools/baremetal/run-qemu.sh --net ne2k-isa        # NIC: ne2k-pci (default), ne2k-isa, e1000, none
+sh tools/baremetal/run-qemu.sh --net-dump net.pcap   # also write every frame to a pcap
 sh tools/baremetal/qmon.sh "mouse_move 350 -267" "mouse_button 1" "mouse_button 0"
 sh tools/baremetal/qmon.sh "sendkey shift-h" "sendkey esc" "screendump $PWD/x.png -f png"
 
-sh tools/baremetal/run-dosbox.sh [--no-build] [--core dynamic|full|normal|simple] [--fbdump SEC]
+sh tools/baremetal/run-dosbox.sh [--no-build] [--core dynamic|full|normal|simple] [--fbdump SEC] [--net slirp|none]
+sh tools/baremetal/vendor-lwip.sh                    # check vendor/lwip against the signed release
 python3 -I tools/baremetal/e9-frame.py DOSBOX_OUTPUT.log frame.png   # stdout of run-dosbox.sh
 ```
 
@@ -65,6 +75,8 @@ python3 -I tools/baremetal/e9-frame.py DOSBOX_OUTPUT.log frame.png   # stdout of
 | `--fresh-data` | start the data partition empty (by default it is copied over from the previous `disk.img`) |
 | `--no-accel` | pointer 1:1 (`/vibe/mouse.conf` `gain=1,1`), for monitor-driven QEMU scripts |
 | `--fbdump SEC` | SEC seconds after boot, dump the panel (400x300) to port 0xE9 once |
+| `--net-test URL` | repeatable; writes `/vibe/nettest`, the URL list `app.nettest@full` fetches (a line `POST URL BODY` posts) |
+| `--net-conf LINE` | writes `/vibe/net.conf`: `off`, or `ne2k=0x300,9` to skip the probe |
 
 The first `mk-image.sh` fetches Limine's v8.x binary release into
 `build/baremetal/limine/` and builds its `limine` host tool. Nothing fetched
@@ -198,6 +210,77 @@ HarfBuzz is C++, so it is not linked. `getenv("BERRRY_SHAPING")` returns
 symbols are inert Zig stubs that keep `shape.c` linkable. Complex scripts
 (Arabic shaping, Indic) therefore render unshaped.
 
+## Networking (pci.zig, ne2k.zig, net.zig, http.zig)
+
+- **PCI.** Configuration mechanism #1 (0xCF8/0xCFC), every bus/slot/
+  function, one serial line per device
+  (`pci 00:03.0 10ec:8029 class 020000 network bar0=io:c000 irq=11 pin=A`).
+  4-7 ms for 5-6 functions in QEMU, 16 ms for 2 in DOSBox-X.
+- **NE2000 (DP8390).** PCI 10ec:8029 first (BAR0 I/O, interrupt line from
+  config space), else ISA at 0x300/0x280/0x320/0x340/0x360. Reset is
+  write-0x1f-read-0x1f, then CR=0x21 must read back (QEMU does not set
+  ISR.RST). The MAC comes from the PROM (word mode, so every byte is
+  doubled; bytes 28/30 must be 'W'). 16-bit remote DMA; card memory
+  pages 0x40-0x45 hold one TX frame, 0x46-0x7f the RX ring. An ISA card's
+  IRQ is found by autoprobe: mask the line, trigger a remote-DMA-complete
+  and read the PICs' IRR (3, 5, 9, 10, 11 tried; QEMU's 9 and DOSBox-X's
+  10 both found). The IRQ handler only acks the card and counts; the
+  main loop drains the ring (two-part copy across the wrap, ring reset on
+  a bad header, overflow recovery per the datasheet). `/vibe/net.conf`
+  `off` disables it, `ne2k=IO,IRQ` pins an ISA card.
+- **lwIP 2.2.1**, vendored in `vendor/lwip/` (92 files, 41,731 lines:
+  core, IPv4, DHCP, DNS, ARP, Ethernet, headers; unmodified, checked by
+  `tools/baremetal/vendor-lwip.sh`). Configuration in
+  `src/lwip/lwipopts.h`: `NO_SYS=1` with the raw API only, lwIP's
+  `mem_malloc`/`memp` on our heap, TCP MSS 1460 and an 8 x MSS window.
+  `sys_now` is `millis()`. `LWIP_RAND` and the TCP initial sequence
+  number come from `io.randomSecure` (the entropy pool's ChaCha). The
+  main loop calls `net.poll()` every pass: drain the NIC, then
+  `sys_check_timeouts`. DHCP starts at boot; serial logs
+  `net: dhcp bound in N ms: ip ... gw ... dns ...`.
+- **env.http (http.zig + http_js.c).** The `BerrryHost.http` hook. Plain
+  `http://` only: HTTP/1.1 GET/POST/PUT/DELETE with the widget's
+  headers and body, `Connection: close`, a Content-Length, chunked or
+  close-delimited body, up to 5 redirects, 8 MiB cap, 30 s timeout, 8
+  requests at once. The callback gets `{status, body, json, error}`
+  (`json` only when the body looks like JSON; `binary: true` gives
+  `bytes`). `https://` fails at once with `https needs TLS, not available
+  on bare metal yet (plain http only)` (step 7 below). With no lease the
+  error is `network is down (no DHCP lease)`; a refused port gives
+  `connection refused or reset`, an unknown name `could not resolve host`.
+  Each request logs `http: GET url -> 200 body=N B; dns, connect, first
+  byte, total ms, KB/s`.
+- **Capability.** `network` is false at boot and turns true when DHCP
+  binds (the host then repaints, so a widget waiting on it re-renders).
+  It does not go through the `io.zig` `net*` slots yet; env.http talks to
+  lwIP's raw TCP API directly.
+- **Test widget.** `dev/nettest@full` (`app.nettest@full`) waits for
+  `network`, fetches the `/vibe/nettest` URLs one after another and shows
+  status, bytes, ms and KB/s per URL (serial: `nettest: ...`).
+
+Measured (QEMU 10.2.2 TCG, `-cpu pentium3`, user-mode networking; the
+server is `python3 -m http.server` on the Mac's 127.0.0.1, which the
+guest reaches as 10.0.2.2):
+
+| | ne2k-pci | ne2k-isa (irq 9) | DOSBox-X ne2000 + slirp (irq 10) |
+| --- | --- | --- | --- |
+| NIC up | 1 ms | 3 ms | 5 ms |
+| DHCP bound (10.0.2.15) | 3-5 ms | 4 ms | 2 ms |
+| GET 26 B JSON, total | 14-20 ms | 19 ms | 49 ms |
+| GET 1 MiB, total | 49-65 ms | 67 ms | 514 ms |
+| 1 MiB throughput | 15,753-20,897 KB/s | 15,283 KB/s | 1,992 KB/s |
+| same, seen by the widget (`env.http` call to callback) | 14,629-18,963 KB/s | 14,027 KB/s | 1,775 KB/s |
+
+- DNS: `example.com` resolved through slirp's 10.0.2.3 in 24 ms, then one
+  `GET http://example.com/` returned 200, 577 B, 60 ms total.
+  `no-such-host.invalid` fails in 26-88 ms.
+- Framing against a test server: chunked body, 302 redirect, a
+  close-delimited 17,000 B body, 404 with a JSON body, POST with a 22 B
+  body and a custom header all come back right.
+- `--net none`: `net: no supported network card (NE2000 ISA/PCI)`,
+  `network` stays false, the app shows its waiting state.
+- 1 MiB: 743 frames in, 380 out, 0 ring overruns.
+
 ## The host (host.zig)
 
 `@cImport("engine.h")` gives the Zig side `Runner`, `Options`,
@@ -212,7 +295,8 @@ symbols are inert Zig stubs that keep `shape.c` linkable. Complex scripts
 Capabilities:
 
 - Present: `baremetal`, `framebuffer`, `touch`, `hardwareKeyboard`.
-- Off: `overlayKeyboard`, `network`, `pty`, `terminal`, `audio`,
+- `network`: true once DHCP binds (see Networking).
+- Off: `overlayKeyboard`, `pty`, `terminal`, `audio`,
   `webview`, `androidJni`.
 
 The boot sequence follows the Android host:
@@ -229,9 +313,11 @@ The main loop, on every pass:
 
 1. Polls the keyboard and mouse.
 2. Runs `services_tick`, `drain_jobs` and `handle_pending_navigation`.
-3. Renders when `pending_render` is set or the widget timer is due;
+3. Runs `netPoll`: NIC drain, lwIP timers, HTTP timeouts, and the
+   `env.http` callbacks of finished requests.
+4. Renders when `pending_render` is set or the widget timer is due;
    otherwise composes a layer frame or saves state when due.
-4. When idle, `sti; hlt` until the next interrupt (the PIT wakes it every
+5. When idle, `sti; hlt` until the next interrupt (the PIT wakes it every
    millisecond).
 
 Touch takes the Kindle host's path through the input kernel:
@@ -259,6 +345,7 @@ and a `kbd:<lowercased name>` hit through `dispatch_hit_input`.
 | M4 mouse as touch, launcher, app, Back | done | `m4-*.png`: welcome, Skip, page to the grid, Notes, type "Hi zig", Enter, Escape, Back button |
 | M5 boots into the launcher; DOSBox-X | done | `m5-home.png` (default boot, no `/vibe/boot`); DOSBox-X: `dosbox-frame.png` from `--fbdump`, below |
 | M6 state and notes survive a reboot (ATA + FAT32) | done | `persist-sheet.png`: write a note, quit QEMU, boot again; `persist: loaded 16 files`, the nav stack and the note come back; `mtype ::/state/app-notes-full.json` on the host shows it |
+| M7 NE2000 + lwIP DHCP/DNS/TCP, `env.http` (plain HTTP) | done | `app.nettest@full` in QEMU (ne2k-pci, ne2k-isa) and DOSBox-X: numbers under Networking |
 
 ### DOSBox-X
 
@@ -305,8 +392,15 @@ surface output both segfault, so runs use `SDL_VIDEODRIVER=dummy`), so
 on port 0xE9 and `tools/baremetal/e9-frame.py` turns them into a PNG
 (`build/baremetal/dosbox-frame.png`).
 
+Networking: `run-dosbox.sh` enables DOSBox-X's NE2000 (`nicbase=300
+nicirq=10`) on its built-in slirp backend (libslirp 4.9.1, the same
+10.0.2.x layout as QEMU, host loopback reachable as 10.0.2.2). The ISA
+probe finds it, the IRQ autoprobe finds 10, DHCP binds and env.http works
+(numbers in the Networking table); `--net none` turns it off.
+
 Still rough: DOSBox-X sometimes segfaults at start (exit 139; rerunning
-works), `-time-limit` is not enforced, and the `normal` core segfaults
+works; in one session 3 of 4 starts crashed before the kernel
+ran, with and without the NE2000, so it is not the NIC), `-time-limit` is not enforced, and the `normal` core segfaults
 inside Limine.
 
 ## Limits and next steps
@@ -317,7 +411,8 @@ inside Limine.
   ramfs is read-only from the image, and a write outside `/vibe/state`
   and `/vibe/data` is lost at power-off. No fsck: a power cut during a
   flush can leave lost clusters (FSInfo free counts are marked unknown).
-- No network, audio, PTY or threads. Capability-gated apps hide or show
+- No HTTPS (step 7), no e1000, no IPv6, no audio, PTY or threads.
+  Network RX is polled from the main loop; a busy render delays it. Capability-gated apps hide or show
   their unavailable state.
 - No HarfBuzz (see above).
 - Hot reload doesn't apply here; rebuild the image.
@@ -342,7 +437,7 @@ behavior (unsupported, network down, no entropy). Order:
 | 3 | `random`, `randomSecure` | entropy pool -> ChaCha (above) | done |
 | 4 | `async`, `concurrent`, `await`, `cancel` | cooperative fibers driven by the main loop. `std/Io/fiber.zig` covers only aarch64/riscv64/x86_64, so we need an i386 context switch and reuse the rest of its design. We stay i386 because DOSBox-X has no 64-bit CPU. Audio and NIC RX stay IRQ-driven. | |
 | 5 | (audio) | SB16 (DOSBox-X and QEMU) and a mixer fed by `env.midi` (TinySoundFont) and the tone/player libs; AC97 later | |
-| 6 | `net*` | lwIP 2.2.1 (C, BSD-3, `NO_SYS=1`; about 37k lines for core + ipv4 + dhcp + dns + ethernet + api), fetched by a pinned, sha256-checked script; NE2000 first, then e1000 | |
+| 6 | `net*` | lwIP 2.2.1 (C, BSD-3, `NO_SYS=1`), vendored (92 files, 41,731 lines, checked against the signed release by `vendor-lwip.sh`); NE2000 ISA + PCI | done for `env.http` over NE2000 (raw lwIP API); the `net*` slots and e1000 are next |
 | 7 | (HTTPS) | `std.http.Client` + `std.crypto.tls.Client` (TLS 1.2 and 1.3) on `BerrryIo`, with the 118 Mozilla roots embedded and loaded through `Certificate.Bundle.parseCert`. No BearSSL or mbedTLS. | |
 | 8 | | e1000, AC97 | |
 
