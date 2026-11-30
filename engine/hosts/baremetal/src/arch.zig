@@ -276,6 +276,15 @@ pub fn millis() u64 {
 
 // ---- x87 FPU ----------------------------------------------------------------
 
+/// x87 control word: all exceptions masked, round to nearest, and precision
+/// control = 53-bit double (0x027f), not fninit's 64-bit extended (0x037f).
+/// Every double op then rounds like an SSE2 machine. Without it the
+/// compiler_rt/musl libm tricks that round through `x + 0x1p52 - 0x1p52`
+/// (floor, ceil, round, trunc, rint) keep 11 stray fraction bits:
+/// JS Math.floor(6/5) came back 0.2001953125, and the launcher grid drifted.
+const FPU_CW: u16 = 0x027f;
+var fpu_cw: u16 = FPU_CW;
+
 fn fpuInit() void {
     asm volatile (
         \\mov %%cr0, %%eax
@@ -283,7 +292,11 @@ fn fpuInit() void {
         \\or $0x22, %%eax
         \\mov %%eax, %%cr0
         \\fninit
-        ::: "eax", "memory");
+        \\fldcw (%[cw])
+        :
+        : [cw] "r" (&fpu_cw),
+        : "eax", "memory"
+    );
 }
 
 // ---- CMOS RTC -----------------------------------------------------------------

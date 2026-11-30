@@ -179,6 +179,33 @@ fn renderFrame() void {
     c.drain_jobs(ctx);
 }
 
+// libm as the C engine links it (libc.zig or compiler_rt).
+extern fn floor(f64) f64;
+extern fn ceil(f64) f64;
+extern fn round(f64) f64;
+extern fn fmod(f64, f64) f64;
+extern fn lrint(f64) c_long;
+extern fn trunc(f64) f64;
+
+/// Boot-time check of the float paths widgets lean on, printed to COM1.
+fn mathSelfTest() void {
+    serial.print("selftest C: floor(1.2)={d} ceil(1.2)={d} round(2.5)={d} round(-2.5)={d} fmod(7,5)={d} fmod(-7,5)={d} lrint(2.5)={d} trunc(-1.7)={d}\n", .{ floor(1.2), ceil(1.2), round(2.5), round(-2.5), fmod(7, 5), fmod(-7, 5), lrint(2.5), trunc(-1.7) });
+    const src =
+        \\[Math.floor(6/5), Math.round(2.5), Math.round(-2.5), 7%5, 7.5%5, -7%5, 1.2|0, (6/5)>>0, 2.7>>>0,
+        \\ Math.ceil(1.2), Math.trunc(-1.7), parseInt('42px'), parseFloat('3.25'), (1.005).toFixed(2), (123.456).toFixed(1),
+        \\ (0.1+0.2).toString(), String(1/3), Math.sqrt(2), Math.sin(1), Math.pow(2,0.5), Math.max(3,7), JSON.stringify({a:1.5}),
+        \\ [0,1,2,3,4,5,6,7,8,9,10,11].map(function(i){return Math.floor(i/5)+':'+(i%5)+':'+Math.round(i*112.4)}).join(' ')].join(' ')
+    ;
+    const v = c.JS_Eval(ctx, src, src.len, "<selftest>", c.JS_EVAL_TYPE_GLOBAL);
+    const str = c.JS_ToCString(ctx, v);
+    if (str != null) {
+        serial.print("selftest JS: {s}\n", .{std.mem.span(str)});
+        c.JS_FreeCString(ctx, str);
+    } else serial.write("selftest JS: threw\n");
+    // v (a string) is left for the GC: QuickJS's inline JS_FreeValue does not
+    // translate on 32-bit NaN-boxing (translate-c isize/usize mismatch).
+}
+
 fn startEngine() bool {
     overlay_keyboard = vfs.lookup(VIBE ++ "/overlay-keyboard") != null;
     serial.print("keyboard: {s}\n", .{if (overlay_keyboard) "overlay (touch-only)" else "hardware (PS/2), no overlay"});
@@ -225,6 +252,7 @@ fn startEngine() bool {
         serial.write("engine: create_js_context failed\n");
         return false;
     }
+    mathSelfTest();
     const t0 = arch.millis();
     if (c.load_js_app(ctx, &r, &opts, &mod, &ctx_obj, &env_obj, &state_path, &active_spec, &widget_path, &routes) != 0) {
         serial.write("engine: load_js_app failed\n");
