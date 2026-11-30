@@ -1,0 +1,104 @@
+//! Berrry OS on bare x86: kernel entry. A multiboot1 loader (Limine) drops
+//! us in 32-bit protected mode with a linear framebuffer, a memory map and
+//! the widget tree as a tar module. No OS underneath: these files are the
+//! drivers, the libc the engine links against, and the BerrryHost.
+const std = @import("std");
+const builtin = @import("builtin");
+const arch = @import("arch.zig");
+const serial = @import("serial.zig");
+const fb = @import("fb.zig");
+const boot = @import("boot.zig");
+const build_options = @import("build_options");
+
+comptime {
+    if (!build_options.demo) _ = @import("libc.zig");
+}
+
+// ---- multiboot1 header ------------------------------------------------------
+
+const MB_MAGIC: u32 = 0x1badb002;
+const MB_FLAGS: u32 = (1 << 0) | (1 << 1) | (1 << 2); // align modules, mem info, video mode
+
+const MbHeader = extern struct {
+    magic: u32,
+    flags: u32,
+    checksum: u32,
+    header_addr: u32 = 0,
+    load_addr: u32 = 0,
+    load_end_addr: u32 = 0,
+    bss_end_addr: u32 = 0,
+    entry_addr: u32 = 0,
+    mode_type: u32, // 0 = linear graphics
+    width: u32,
+    height: u32,
+    depth: u32,
+};
+
+export const multiboot_header: MbHeader align(4) linksection(".multiboot") = .{
+    .magic = MB_MAGIC,
+    .flags = MB_FLAGS,
+    .checksum = @bitCast(-%@as(i32, @bitCast(MB_MAGIC +% MB_FLAGS))),
+    .mode_type = 0,
+    .width = 800,
+    .height = 600,
+    .depth = 32,
+};
+
+// ---- entry --------------------------------------------------------------------
+
+comptime {
+    asm (
+        \\.section .bss
+        \\.align 16
+        \\stack_bottom:
+        \\.skip 8388608
+        \\.global stack_top
+        \\stack_top:
+        \\.section .text
+        \\.global _start
+        \\.type _start, @function
+        \\_start:
+        \\  cli
+        \\  mov $stack_top, %esp
+        \\  xor %ebp, %ebp
+        \\  push %ebx
+        \\  push %eax
+        \\  call kmain
+        \\1:
+        \\  cli
+        \\  hlt
+        \\  jmp 1b
+    );
+}
+
+export fn kmain(magic: u32, info_addr: u32) callconv(.C) noreturn {
+    serial.init();
+    serial.write("\nberrry\n");
+    if (magic != 0x2badb002) {
+        serial.print("not booted by a multiboot1 loader (eax={x})\n", .{magic});
+        arch.halt();
+    }
+    boot.parse(info_addr);
+    arch.init();
+    arch.sti();
+    serial.print("arch: GDT/IDT/PIC/PIT up, ms={d}\n", .{arch.millis()});
+    if (build_options.demo) {
+        @import("demo.zig").run();
+    } else {
+        @import("host.zig").run();
+    }
+    arch.halt();
+}
+
+pub fn panic(msg: []const u8, _: ?*std.builtin.StackTrace, ret_addr: ?usize) noreturn {
+    arch.cli();
+    serial.print("\n*** KERNEL PANIC: {s} (ret={x})\n", .{ msg, ret_addr orelse 0 });
+    var it = std.debug.StackIterator.init(null, @frameAddress());
+    var n: u32 = 0;
+    while (it.next()) |a| : (n += 1) {
+        if (n > 16) break;
+        serial.print("    at {x}\n", .{a});
+    }
+    if (fb.ok) fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
+    arch.halt();
+}

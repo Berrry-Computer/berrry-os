@@ -1,0 +1,45 @@
+//! COM1 (0x3F8) at 115200 8N1: the log, the panic channel, and stdout/stderr
+//! of the C engine. QEMU: -serial stdio. Polled, never interrupt driven.
+const std = @import("std");
+const arch = @import("arch.zig");
+
+const COM1: u16 = 0x3f8;
+var ready = false;
+
+pub fn init() void {
+    arch.outb(COM1 + 1, 0x00); // no interrupts
+    arch.outb(COM1 + 3, 0x80); // DLAB
+    arch.outb(COM1 + 0, 0x01); // divisor 1 = 115200
+    arch.outb(COM1 + 1, 0x00);
+    arch.outb(COM1 + 3, 0x03); // 8N1
+    arch.outb(COM1 + 2, 0xc7); // FIFO on, cleared
+    arch.outb(COM1 + 4, 0x0b);
+    ready = true;
+}
+
+pub fn putc(c: u8) void {
+    if (!ready) return;
+    var spins: u32 = 0;
+    while (arch.inb(COM1 + 5) & 0x20 == 0) : (spins += 1) {
+        if (spins > 100000) return; // no UART: don't hang
+    }
+    arch.outb(COM1, c);
+}
+
+pub fn write(bytes: []const u8) void {
+    for (bytes) |c| {
+        if (c == '\n') putc('\r');
+        putc(c);
+    }
+}
+
+fn writeFn(_: void, bytes: []const u8) error{}!usize {
+    write(bytes);
+    return bytes.len;
+}
+pub const Writer = std.io.Writer(void, error{}, writeFn);
+pub const writer: Writer = .{ .context = {} };
+
+pub fn print(comptime fmt: []const u8, args: anytype) void {
+    writer.print(fmt, args) catch {};
+}

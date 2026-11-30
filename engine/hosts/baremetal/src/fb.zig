@@ -1,0 +1,147 @@
+//! Linear framebuffer the loader set up (multiboot VBE info). The engine
+//! renders into its own RGBA32 raster (bytes R,G,B,A); present() converts
+//! rects of it into the panel's pixel layout. Also owns the mouse cursor,
+//! drawn straight onto the panel and erased by re-presenting from the raster.
+const std = @import("std");
+
+pub var addr: [*]volatile u8 = undefined;
+pub var pitch: u32 = 0;
+pub var width: u32 = 0;
+pub var height: u32 = 0;
+pub var bpp: u8 = 0;
+var rpos: u5 = 16;
+var gpos: u5 = 8;
+var bpos: u5 = 0;
+pub var ok = false;
+
+pub fn setup(a: u32, p: u32, w: u32, h: u32, b: u8, rp: u8, gp: u8, bp: u8) void {
+    addr = @ptrFromInt(a);
+    pitch = p;
+    width = w;
+    height = h;
+    bpp = b;
+    rpos = @intCast(rp);
+    gpos = @intCast(gp);
+    bpos = @intCast(bp);
+    ok = (b == 32 or b == 24) and w > 0 and h > 0;
+}
+
+inline fn pack(r: u32, g: u32, b: u32) u32 {
+    return (r << rpos) | (g << gpos) | (b << bpos);
+}
+
+inline fn putPixel(x: u32, y: u32, v: u32) void {
+    const off = y * pitch + x * (bpp / 8);
+    if (bpp == 32) {
+        @as(*volatile u32, @ptrCast(@alignCast(addr + off))).* = v;
+    } else {
+        addr[off] = @truncate(v);
+        addr[off + 1] = @truncate(v >> 8);
+        addr[off + 2] = @truncate(v >> 16);
+    }
+}
+
+pub fn fill(r: u8, g: u8, b: u8) void {
+    fillRect(0, 0, width, height, r, g, b);
+}
+
+pub fn fillRect(x0: u32, y0: u32, w: u32, h: u32, r: u8, g: u8, b: u8) void {
+    if (!ok) return;
+    const v = pack(r, g, b);
+    var y = y0;
+    while (y < @min(y0 + h, height)) : (y += 1) {
+        var x = x0;
+        while (x < @min(x0 + w, width)) : (x += 1) putPixel(x, y, v);
+    }
+}
+
+/// Copy rect (x, y, w, h) of an RGBA32 raster (rw pixels per row) to the panel.
+pub fn present(raster: [*]const u32, rw: u32, rh: u32, x: u32, y: u32, w: u32, h: u32) void {
+    if (!ok) return;
+    const x1 = @min(@min(x + w, rw), width);
+    const y1 = @min(@min(y + h, rh), height);
+    var yy = y;
+    const fast = bpp == 32 and rpos == 16 and gpos == 8 and bpos == 0;
+    while (yy < y1) : (yy += 1) {
+        const src = raster + yy * rw;
+        if (fast) {
+            const dst: [*]volatile u32 = @ptrCast(@alignCast(addr + yy * pitch));
+            var xx = x;
+            while (xx < x1) : (xx += 1) {
+                const p = src[xx];
+                // RGBA bytes (0xAABBGGRR) -> 0x00RRGGBB
+                dst[xx] = ((p & 0xff) << 16) | (p & 0xff00) | ((p >> 16) & 0xff);
+            }
+        } else {
+            var xx = x;
+            while (xx < x1) : (xx += 1) {
+                const p = src[xx];
+                putPixel(xx, yy, pack(p & 0xff, (p >> 8) & 0xff, (p >> 16) & 0xff));
+            }
+        }
+    }
+}
+
+// ---- cursor -----------------------------------------------------------------
+
+const cursor_w = 12;
+const cursor_h = 19;
+// 'X' outline (black), '.' fill (white), ' ' transparent.
+const cursor_bits = [cursor_h][]const u8{
+    "X           ",
+    "XX          ",
+    "X.X         ",
+    "X..X        ",
+    "X...X       ",
+    "X....X      ",
+    "X.....X     ",
+    "X......X    ",
+    "X.......X   ",
+    "X........X  ",
+    "X.........X ",
+    "X......XXXXX",
+    "X...X..X    ",
+    "X..XX..X    ",
+    "X.X  X..X   ",
+    "XX   X..X   ",
+    "X     X..X  ",
+    "      X..X  ",
+    "       XX   ",
+};
+
+pub var cursor_x: i32 = -1;
+pub var cursor_y: i32 = -1;
+
+pub fn drawCursor(x: i32, y: i32) void {
+    if (!ok) return;
+    cursor_x = x;
+    cursor_y = y;
+    const black = pack(0, 0, 0);
+    const white = pack(255, 255, 255);
+    for (cursor_bits, 0..) |row, dy| {
+        for (row, 0..) |c, dx| {
+            if (c == ' ') continue;
+            const px = x + @as(i32, @intCast(dx));
+            const py = y + @as(i32, @intCast(dy));
+            if (px < 0 or py < 0 or px >= width or py >= height) continue;
+            putPixel(@intCast(px), @intCast(py), if (c == 'X') black else white);
+        }
+    }
+}
+
+/// Erase the cursor by re-presenting what the raster has under it.
+pub fn eraseCursor(raster: [*]const u32, rw: u32, rh: u32) void {
+    if (cursor_x < -cursor_w or cursor_y < -cursor_h) return;
+    const x0: u32 = @intCast(@max(cursor_x, 0));
+    const y0: u32 = @intCast(@max(cursor_y, 0));
+    present(raster, rw, rh, x0, y0, cursor_w, cursor_h);
+    cursor_x = -100;
+    cursor_y = -100;
+}
+
+pub fn cursorOverlaps(x: u32, y: u32, w: u32, h: u32) bool {
+    if (cursor_x < -cursor_w) return false;
+    const cx: i64 = cursor_x;
+    const cy: i64 = cursor_y;
+    return cx < @as(i64, x) + w and cx + cursor_w > x and cy < @as(i64, y) + h and cy + cursor_h > y;
+}

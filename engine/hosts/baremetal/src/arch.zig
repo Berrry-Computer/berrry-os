@@ -1,0 +1,349 @@
+//! i386 CPU plumbing: port I/O, GDT, IDT + interrupt stubs, 8259 PIC,
+//! 8253/8254 PIT (the millisecond clock), x87 FPU init and the CMOS RTC.
+//! Everything runs in ring 0 with flat segments and paging off.
+const std = @import("std");
+const serial = @import("serial.zig");
+
+// ---- port I/O -------------------------------------------------------------
+
+pub inline fn outb(port: u16, v: u8) void {
+    asm volatile ("outb %[v], %[p]"
+        :
+        : [v] "{al}" (v),
+          [p] "{dx}" (port),
+    );
+}
+pub inline fn inb(port: u16) u8 {
+    return asm volatile ("inb %[p], %[v]"
+        : [v] "={al}" (-> u8),
+        : [p] "{dx}" (port),
+    );
+}
+pub inline fn outw(port: u16, v: u16) void {
+    asm volatile ("outw %[v], %[p]"
+        :
+        : [v] "{ax}" (v),
+          [p] "{dx}" (port),
+    );
+}
+pub inline fn ioWait() void {
+    outb(0x80, 0);
+}
+pub inline fn cli() void {
+    asm volatile ("cli");
+}
+pub inline fn sti() void {
+    asm volatile ("sti");
+}
+pub inline fn hlt() void {
+    asm volatile ("hlt");
+}
+/// Atomically enable interrupts and halt: an IRQ that arrives between the
+/// check and the halt still wakes us (sti's one-instruction shadow).
+pub inline fn stiHlt() void {
+    asm volatile ("sti; hlt");
+}
+
+// ---- GDT --------------------------------------------------------------------
+
+const GdtEntry = packed struct(u64) {
+    limit_lo: u16,
+    base_lo: u24,
+    access: u8,
+    limit_hi: u4,
+    flags: u4,
+    base_hi: u8,
+};
+fn gdtEntry(access: u8, flags: u4) GdtEntry {
+    return .{ .limit_lo = 0xffff, .base_lo = 0, .access = access, .limit_hi = 0xf, .flags = flags, .base_hi = 0 };
+}
+var gdt: [3]GdtEntry align(8) = undefined;
+const DescPtr = packed struct(u48) { limit: u16, base: u32 };
+var gdt_ptr: DescPtr = undefined;
+
+fn gdtInit() void {
+    gdt[0] = @bitCast(@as(u64, 0));
+    gdt[1] = gdtEntry(0x9a, 0xc); // ring-0 code, 4 GiB, 32-bit
+    gdt[2] = gdtEntry(0x92, 0xc); // ring-0 data
+    gdt_ptr = .{ .limit = @sizeOf(@TypeOf(gdt)) - 1, .base = @intFromPtr(&gdt) };
+    asm volatile (
+        \\lgdt (%[p])
+        \\ljmp $0x08, $1f
+        \\1:
+        \\mov $0x10, %%ax
+        \\mov %%ax, %%ds
+        \\mov %%ax, %%es
+        \\mov %%ax, %%fs
+        \\mov %%ax, %%gs
+        \\mov %%ax, %%ss
+        :
+        : [p] "r" (&gdt_ptr),
+        : "eax", "memory"
+    );
+}
+
+// ---- IDT + stubs ----------------------------------------------------------
+
+/// What the common stub pushes, lowest address first.
+pub const Frame = extern struct {
+    edi: u32,
+    esi: u32,
+    ebp: u32,
+    esp0: u32,
+    ebx: u32,
+    edx: u32,
+    ecx: u32,
+    eax: u32,
+    vec: u32,
+    err: u32,
+    eip: u32,
+    cs: u32,
+    eflags: u32,
+};
+
+const NVEC = 48;
+
+fn hasErrCode(v: usize) bool {
+    return switch (v) {
+        8, 10, 11, 12, 13, 14, 17, 21, 29, 30 => true,
+        else => false,
+    };
+}
+
+// One tiny entry stub per vector (exceptions 0-31, IRQs 32-47), a common
+// save/restore path, and a table of the stub addresses. Global asm: there is
+// no .S file in the build.
+comptime {
+    var s: []const u8 =
+        \\.section .text
+        \\.global isr_common
+        \\isr_common:
+        \\  pusha
+        \\  cld
+        \\  push %esp
+        \\  call isr_dispatch
+        \\  add $4, %esp
+        \\  popa
+        \\  add $8, %esp
+        \\  iret
+        \\
+    ;
+    for (0..NVEC) |v| {
+        s = s ++ std.fmt.comptimePrint(
+            \\isr_stub_{d}:
+            \\{s}  push ${d}
+            \\  jmp isr_common
+            \\
+        , .{ v, if (hasErrCode(v)) "" else "  push $0\n", v });
+    }
+    s = s ++ ".section .rodata\n.global isr_table\n.align 4\nisr_table:\n";
+    for (0..NVEC) |v| s = s ++ std.fmt.comptimePrint("  .long isr_stub_{d}\n", .{v});
+    asm (s);
+}
+extern const isr_table: [NVEC]u32;
+
+const IdtEntry = packed struct(u64) {
+    off_lo: u16,
+    sel: u16,
+    zero: u8,
+    type_attr: u8,
+    off_hi: u16,
+};
+var idt: [256]IdtEntry align(8) = undefined;
+var idt_ptr: DescPtr = undefined;
+
+pub const IrqHandler = *const fn () void;
+var irq_handlers: [16]?IrqHandler = [_]?IrqHandler{null} ** 16;
+
+pub fn setIrqHandler(irq: u4, h: IrqHandler) void {
+    irq_handlers[irq] = h;
+    picUnmask(irq);
+}
+
+const exc_names = [_][]const u8{
+    "divide error",       "debug",             "NMI",                  "breakpoint",
+    "overflow",           "bound range",       "invalid opcode",       "device not available",
+    "double fault",       "coproc overrun",    "invalid TSS",          "segment not present",
+    "stack fault",        "general protection", "page fault",          "reserved",
+    "x87 FP error",       "alignment check",   "machine check",        "SIMD FP error",
+};
+
+export fn isr_dispatch(f: *Frame) callconv(.C) void {
+    if (f.vec < 32) {
+        const name = if (f.vec < exc_names.len) exc_names[f.vec] else "exception";
+        serial.print("\n*** CPU EXCEPTION {d} ({s}) err={x} eip={x} eflags={x}\n", .{ f.vec, name, f.err, f.eip, f.eflags });
+        serial.print("    eax={x} ebx={x} ecx={x} edx={x} esi={x} edi={x} ebp={x} esp={x}\n", .{ f.eax, f.ebx, f.ecx, f.edx, f.esi, f.edi, f.ebp, f.esp0 });
+        if (f.vec == 14) serial.print("    cr2={x}\n", .{readCr2()});
+        halt();
+    }
+    const irq: u8 = @intCast(f.vec - 32);
+    // Spurious IRQ7/15: no EOI (15 still needs the master's).
+    if (irq == 7 and (picIsr() & 0x80) == 0) return;
+    if (irq == 15 and (picIsr() & 0x8000) == 0) {
+        outb(PIC1, 0x20);
+        return;
+    }
+    if (irq_handlers[irq]) |h| h();
+    if (irq >= 8) outb(PIC2, 0x20);
+    outb(PIC1, 0x20);
+}
+
+fn readCr2() u32 {
+    return asm volatile ("mov %%cr2, %[r]"
+        : [r] "=r" (-> u32),
+    );
+}
+
+fn idtInit() void {
+    for (&idt) |*e| e.* = @bitCast(@as(u64, 0));
+    for (0..NVEC) |v| {
+        const a = isr_table[v];
+        idt[v] = .{ .off_lo = @truncate(a), .sel = 0x08, .zero = 0, .type_attr = 0x8e, .off_hi = @truncate(a >> 16) };
+    }
+    idt_ptr = .{ .limit = @sizeOf(@TypeOf(idt)) - 1, .base = @intFromPtr(&idt) };
+    asm volatile ("lidt (%[p])"
+        :
+        : [p] "r" (&idt_ptr),
+        : "memory"
+    );
+}
+
+// ---- 8259 PIC ---------------------------------------------------------------
+
+const PIC1: u16 = 0x20;
+const PIC2: u16 = 0xa0;
+
+fn picRemap() void {
+    outb(PIC1, 0x11);
+    ioWait();
+    outb(PIC2, 0x11);
+    ioWait();
+    outb(PIC1 + 1, 32); // master vectors 32-39
+    ioWait();
+    outb(PIC2 + 1, 40); // slave vectors 40-47
+    ioWait();
+    outb(PIC1 + 1, 4); // slave on IRQ2
+    ioWait();
+    outb(PIC2 + 1, 2);
+    ioWait();
+    outb(PIC1 + 1, 1); // 8086 mode
+    ioWait();
+    outb(PIC2 + 1, 1);
+    ioWait();
+    outb(PIC1 + 1, 0xff & ~@as(u8, 1 << 2)); // all masked but the cascade
+    outb(PIC2 + 1, 0xff);
+}
+
+fn picUnmask(irq: u4) void {
+    if (irq < 8) {
+        outb(PIC1 + 1, inb(PIC1 + 1) & ~(@as(u8, 1) << @intCast(irq)));
+    } else {
+        outb(PIC2 + 1, inb(PIC2 + 1) & ~(@as(u8, 1) << @intCast(irq - 8)));
+    }
+}
+
+fn picIsr() u16 {
+    outb(PIC1, 0x0b);
+    outb(PIC2, 0x0b);
+    return @as(u16, inb(PIC1)) | (@as(u16, inb(PIC2)) << 8);
+}
+
+// ---- PIT: 1 kHz tick ----------------------------------------------------------
+
+var ticks_ms: u64 = 0;
+
+fn pitIrq() void {
+    ticks_ms += 1;
+}
+
+fn pitInit() void {
+    const div: u16 = 1193; // 1193182 Hz / 1000
+    outb(0x43, 0x36); // channel 0, lobyte/hibyte, mode 3
+    outb(0x40, @truncate(div));
+    outb(0x40, @truncate(div >> 8));
+    setIrqHandler(0, pitIrq);
+}
+
+/// Milliseconds since boot. The IRQ writes a u64 in two halves, so read
+/// until two reads agree.
+pub fn millis() u64 {
+    while (true) {
+        const a = @as(*volatile u64, &ticks_ms).*;
+        const b = @as(*volatile u64, &ticks_ms).*;
+        if (a == b) return a;
+    }
+}
+
+// ---- x87 FPU ----------------------------------------------------------------
+
+fn fpuInit() void {
+    asm volatile (
+        \\mov %%cr0, %%eax
+        \\and $0xfffffffb, %%eax
+        \\or $0x22, %%eax
+        \\mov %%eax, %%cr0
+        \\fninit
+        ::: "eax", "memory");
+}
+
+// ---- CMOS RTC -----------------------------------------------------------------
+
+fn cmos(reg: u8) u8 {
+    outb(0x70, reg);
+    return inb(0x71);
+}
+
+/// Wall-clock seconds since the Unix epoch, read once at boot (UTC as the
+/// RTC holds it; QEMU and DOSBox-X keep it in UTC/local respectively).
+pub fn rtcEpochSeconds() i64 {
+    while (cmos(0x0a) & 0x80 != 0) {}
+    var sec = cmos(0x00);
+    var min = cmos(0x02);
+    var hour = cmos(0x04);
+    var day = cmos(0x07);
+    var mon = cmos(0x08);
+    var year = cmos(0x09);
+    const regb = cmos(0x0b);
+    if (regb & 0x04 == 0) {
+        const bcd = struct {
+            fn f(v: u8) u8 {
+                return (v & 0x0f) + (v >> 4) * 10;
+            }
+        }.f;
+        sec = bcd(sec);
+        min = bcd(min);
+        hour = bcd(hour & 0x7f) | (hour & 0x80);
+        day = bcd(day);
+        mon = bcd(mon);
+        year = bcd(year);
+    }
+    if (regb & 0x02 == 0 and hour & 0x80 != 0) hour = ((hour & 0x7f) + 12) % 24;
+    const y: i64 = 2000 + @as(i64, year);
+    // days from civil (Howard Hinnant)
+    const yy = if (mon <= 2) y - 1 else y;
+    const era = @divFloor(yy, 400);
+    const yoe = yy - era * 400;
+    const m: i64 = mon;
+    const mp = if (m > 2) m - 3 else m + 9;
+    const doy = @divFloor(153 * mp + 2, 5) + @as(i64, day) - 1;
+    const doe = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
+    const days = era * 146097 + doe - 719468;
+    return days * 86400 + @as(i64, hour) * 3600 + @as(i64, min) * 60 + sec;
+}
+
+// ---- bring-up -----------------------------------------------------------------
+
+pub fn init() void {
+    gdtInit();
+    idtInit();
+    picRemap();
+    fpuInit();
+    pitInit();
+}
+
+pub fn halt() noreturn {
+    while (true) {
+        cli();
+        hlt();
+    }
+}
