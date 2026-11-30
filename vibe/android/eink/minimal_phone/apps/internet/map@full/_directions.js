@@ -180,7 +180,11 @@ function frame(env) {
   if (!d) return;
   var s = env.state, g = A.gps();
   // GPS stays on while directions are open; hosts without a listener poll.
-  var watching = A.watchGps(env, d.phase !== 'arrived');
+  // GPS on only while it is needed: Navigate, or Overview until the start
+  // point is one good fix (then the route stays put anyway).
+  var needGps = d.phase === 'nav' ||
+    (d.phase === 'overview' && (!d.from || (d.from.me && !(d.from.acc <= GOOD_FIX_M))));
+  var watching = A.watchGps(env, needGps);
   awake(env, d.phase === 'nav');
   if (!d.from) {
     if (!g.valid) { A.requestLocation(env); env.timeout(1000); return; }
@@ -201,7 +205,7 @@ function frame(env) {
       if (fromLabel(d) !== was) bump();
     }
   }
-  if (!watching && d.from.me && d.phase === 'overview' && Date.now() - _lastPoll >= POLL_MS) {
+  if (needGps && !watching && d.from.me && d.phase === 'overview' && Date.now() - _lastPoll >= POLL_MS) {
     _lastPoll = Date.now(); A.requestLocation(env);
   }
   ensureRoute(env, d);
@@ -323,9 +327,13 @@ function updateRotation(env) {
     var at = _route.steps[Math.max(1, Math.min(d.step, _route.steps.length - 1))].along;
     h = R.bearing(R.pointAt(_route, at - 30), R.pointAt(_route, at));
   }
-  var q = Math.round(h / ROT_STEP) * ROT_STEP;
+  // Driving faster than ~30 mph, 30° steps: a bendy road would otherwise
+  // turn (and fully repaint) the e-ink map on every curve.
+  var fast = d.mode === 'car' && _speed != null && _speed > 13;
+  var step = fast ? ROT_STEP * 2 : ROT_STEP, hold = fast ? ROT_HOLD * 2 : ROT_HOLD;
+  var q = Math.round(h / step) * step;
   var diff = Math.abs(((h - _rotNow) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI);
-  if (diff > ROT_HOLD) _rotNow = q;
+  if (diff > hold) _rotNow = q;
 }
 function rotation(env) {
   var d = dir(env);

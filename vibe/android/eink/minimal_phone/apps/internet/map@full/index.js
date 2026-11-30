@@ -259,11 +259,18 @@ function acceptFix(r) {
 // A listener kept on while directions need it (location.watch); null when
 // off, 'poll' on a host without one (requestLocation is polled instead).
 var _watch = null;
+// The map draws no frame while another screen covers it, and the runtime
+// does not say so; the listener still gets fixes. A fix arriving with no map
+// frame for COVERED_MS turns GPS off, unless a trip is being navigated.
+var COVERED_MS = 15000, _frameAt = 0;
 function watchGps(env, on) {
   if (on && !_watch) {
     var prov;
     try { prov = require('location'); } catch (e) { prov = null; }
-    _watch = (prov && prov.watch && prov.watch(env, acceptFix)) || 'poll';
+    _watch = (prov && prov.watch && prov.watch(env, function (r) {
+      acceptFix(r);
+      if (Date.now() - _frameAt > COVERED_MS && !directions.isNav(env)) watchGps(env, false);
+    })) || 'poll';
   } else if (!on && _watch) {
     if (_watch !== 'poll') _watch.stop();
     _watch = null;
@@ -767,6 +774,7 @@ function directionsTo(env, q, name) {
 // back by venue detail or search, the pins file, the modal chrome, GPS.
 function mapFrameStart(env) {
   var s = env.state;
+  _frameAt = Date.now();
   // Returning from that modal via "Show on map": recenter on the chosen venue.
   if (env.cacheShared) {
     var vgoto = env.cacheShared('_venueGoto');

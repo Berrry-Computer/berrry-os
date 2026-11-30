@@ -232,7 +232,7 @@ function route(env, from, to, mode, cb) {
       var r;
       try { r = parse(json, mode); } catch (e) { done(String(e.message || e)); return; }
       _mem[k] = r;
-      try { env.fs.write(DIR + '/' + k + '.json', JSON.stringify(slim(json))); } catch (e) {}
+      try { env.fs.write(DIR + '/' + k + '.json', JSON.stringify(slim(json))); evict(env); } catch (e) {}
       done(null, r);
     });
   }, cb);
@@ -282,6 +282,15 @@ function routeSafe(env, from, to, mode, opts, cb) {
 }
 
 function shallow(r) { var o = {}; for (var f in r) o[f] = r[f]; return o; }
+
+// Each start point (every reroute) is a new file: keep the newest KEEP.
+var KEEP = 50;
+function evict(env) {
+  var list = env.fs && env.fs.readDirStat && env.fs.readDirStat(DIR);
+  if (!list || list.length <= KEEP) return;
+  list = list.filter(function (e) { return !e.isDir; }).sort(function (a, b) { return b.mtime - a.mtime; });
+  for (var i = KEEP; i < list.length; i++) env.fs.unlink(DIR + '/' + list[i].name);
+}
 
 function summary(env, from, to, mode, cb) {
   var full = _mem[key(from, to, mode)];

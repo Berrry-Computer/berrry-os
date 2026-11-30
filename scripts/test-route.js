@@ -109,5 +109,21 @@ ok(!!files[k] && files[k].length < 8000, 'route: slim disk copy (' + (files[k] |
 var back = R.parse(JSON.parse(files[k]), 'walk');
 ok(back.steps.length === walk.steps.length && back.line.length === walk.line.length, 'route: disk copy parses the same');
 
+// The disk cache keeps the newest 50 files.
+var many = {}, t0 = 1000;
+for (var q = 0; q < 55; q++) many['routes/old' + q + '.json'] = { mtime: t0 + q };
+var env2 = {
+  http: function (url, opts, cb) { cb({ status: 200, json: fixture('walk') }); },
+  fs: {
+    read: function () { return null; },
+    write: function (p) { many[p] = { mtime: 1e9 }; return true; },
+    readDirStat: function () { return Object.keys(many).map(function (k) { return { name: k.slice(7), mtime: many[k].mtime, isDir: false }; }); },
+    unlink: function (p) { delete many[p]; return true; }
+  }
+};
+R.route(env2, { lat: 37.7, lon: -122.4 }, TO, 'walk', function () {});
+ok(Object.keys(many).length === 50 && many['routes/old54.json'] && !many['routes/old0.json'],
+   'cache keeps the newest 50 (' + Object.keys(many).length + ')');
+
 console.log((failed ? 'FAILED ' : 'ok ') + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
