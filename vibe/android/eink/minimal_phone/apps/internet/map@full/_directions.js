@@ -370,6 +370,14 @@ function fit(env) {
   return true;
 }
 
+// Overview with the steps sheet up: fit the route into the map band above it
+// (the plain fit put most of it under the sheet).
+function fitAboveSheet(env, d) {
+  var L = A.layout();
+  if (!_route || !L || d.phase !== 'overview') return;
+  A.fitBox(env, _route.bbox, L.mapTop + GAP + L.btnSz + GAP, sheetRows(env, L).sheetY - GAP, 30);
+}
+
 function chipH(env) { return Math.max(56, Math.round(mapBtn(env) * 0.75)); }
 function mapBtn(env) { var L = A.layout(); return L ? L.btnSz : 72; }
 
@@ -787,7 +795,7 @@ function drawNav(ctx, env, d, L) {
 // turn in Navigate (stepped).
 function sheetRows(env, L) {
   var sheetY = Math.round(env.h * 0.38), K = L.btnSz;
-  var listY = sheetY + 22 + 34 + RULE, footY = L.controlY;
+  var listY = sheetY + 76 + RULE, footY = L.controlY;
   return { sheetY: sheetY, listY: listY, rowH: 60, per: Math.max(1, Math.floor((footY - GAP - listY) / 60)) };
 }
 
@@ -799,9 +807,13 @@ function drawSheet(ctx, env, d, L) {
   ctx.setColor('#000000'); ctx.fillRect(0, g.sheetY, W, RULE);
   ctx.fillRect(W / 2 - 30, g.sheetY + 8, 60, 5);
   var x = PAD, w = W - PAD * 2;
+  // A labelled way back to the map: the drag bar alone did not read as one,
+  // and the floating Back looked like it would leave the map.
+  var mw = 104, mh = 56, my = g.sheetY + 12;
+  A.floatBtn(ctx, env, 'Map', W - I - mw, my, mw, mh, 'dir_sheet_close');
   ctx.setFont(FONT.title, 'bold');
   ctx.fillText(_route ? MODE_LABEL[d.mode] + ' ' + R.fmtTime(_route.time) + ' · ' + R.fmtDist(_route.dist) : 'No route',
-               x, g.sheetY + 22, w);
+               x, my + (mh - FONT.title) / 2, W - I - mw - GAP - x);
   ctx.fillRect(x, g.listY - RULE, w, RULE);
   var pages = Math.max(1, Math.ceil(steps.length / g.per));
   var page = Math.min(d.page, pages - 1);
@@ -839,7 +851,7 @@ function drawSheet(ctx, env, d, L) {
 // modal too: a bare map left behind there is a dead end.
 function back(env) {
   var d = dir(env);
-  if (d.sheet) d.sheet = false;
+  if (d.sheet) { d.sheet = false; if (d.phase === 'overview') d.fitted = false; }
   else if (d.phase === 'arrived') { stop(env); if (d.back || isEmbedded(env)) return true; }
   else if (d.phase === 'nav') { d.phase = 'overview'; d.fitted = false; _snap = null; env.timer(5000); }
   // Overview: a trip opened from another screen (event, SMS, a box) leaves
@@ -899,7 +911,11 @@ function input(env, ev) {
   // (press feedback goes by the held finger's zone id).
   if (hit === 'dir_plate') hit = 'dir_steps';
   if (hit === 'dir_steps' && !_route) return true;
-  if (hit === 'dir_steps') { d.sheet = true; d.page = d.phase === 'nav' ? Math.floor(d.step / sheetRows(env, A.layout()).per) : 0; bump(); return true; }
+  if (hit === 'dir_steps') {
+    d.sheet = true; d.page = d.phase === 'nav' ? Math.floor(d.step / sheetRows(env, A.layout()).per) : 0;
+    fitAboveSheet(env, d);
+    bump(); return true;
+  }
   if (hit === 'dir_sheet_prev') { d.page = Math.max(0, d.page - 1); bump(); return true; }
   if (hit === 'dir_sheet_next') { d.page++; bump(); return true; }
   if (hit && hit.indexOf('dir_row_') === 0 && _route) {
