@@ -1,0 +1,27 @@
+{
+  "pages": [
+    { "title": "Map: states", "spec": "app.mapstates@full()" },
+    { "title": "Map: widgets", "spec": "app.mapwidgets@full()" },
+    {
+      "type": "slide", "title": "Handoffs", "heading": "Handoffs (cacheShared keys)",
+      "bullets": [
+        "_mapDirections {lat, lon, name} or {query}: Directions from event, SMS, venue detail -> Overview.",
+        "_mapPlacePin + _result:mapGoto: openPlace (a place link) -> a starred pin, then its card.",
+        "_mapsearchQuery: openPlace with only an address -> app.mapsearch runs it.",
+        "_venueModal: map -> modal_host -> venue_detail; back with _venueGoto (Show on map) or _mapDirections.",
+        "params to= / name= / mode=: terminal box (a modal) -> Overview; reopening re-applies.",
+        "params path= / pins=: food, schedule, sfevents -> curated pins file.",
+        "_locWatch, _screenWake: the GPS listener and screen lock, parked so a hot reload can release them."
+      ]
+    },
+    {
+      "type": "slide", "title": "State held", "heading": "Where the map keeps things",
+      "bullets": [
+        "env.state: view (lat, lon, zoom), dir {to, from, mode, phase, step, back}, dirMode, dirNorthUp.",
+        "data/routes/<key>.json: routes (slim Valhalla trip); data/cache/maptiles: tiles.",
+        "module vars: route in memory, snap, speed, the place card, heading.",
+        "Phases: overview, nav, arrived (in dir.phase); sheet and card are overlays."
+      ]
+    }
+  ]
+}
