@@ -1165,10 +1165,15 @@ function drawRisk(ctx, env, s, w, h, top) {
     var c = cells[i], la0 = c.i * g.dLat, lo0 = c.j * g.dLon;
     var q = [P(la0, lo0), P(la0, lo0 + g.dLon), P(la0 + g.dLat, lo0 + g.dLon), P(la0 + g.dLat, lo0)];
     if (c.mark === 'ok') { outlineQuad(ctx, q); continue; }
+    // Pattern spacing follows the cell's size on screen: at the zoom a route
+    // overview fits (13-14) a cell is ~10-20px, and 14px hatching left one
+    // stray line per cell, which read as no shading at all.
+    var side = Math.max(Math.abs(q[1].x - q[0].x) + Math.abs(q[1].y - q[0].y),
+                        Math.abs(q[3].x - q[0].x) + Math.abs(q[3].y - q[0].y));
     if (c.s >= risk.AVOID) {
-      hatchQuad(ctx, q, 14);
+      hatchQuad(ctx, q, Math.max(5, Math.min(14, Math.round(side / 3))));
       if (c.mark === 'avoid') outlineQuad(ctx, q);
-    } else dotQuad(ctx, q, 16);
+    } else dotQuad(ctx, q, Math.max(6, Math.min(16, Math.round(side / 3))));
   }
   ctx.restore();
 }
