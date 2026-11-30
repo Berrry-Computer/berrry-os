@@ -75,6 +75,7 @@ comptime {
 }
 
 export fn kmain(magic: u32, info_addr: u32) callconv(.C) noreturn {
+    arch.earlyInit();
     serial.init();
     serial.write("\nberrry\n");
     if (magic != 0x2badb002) {

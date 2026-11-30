@@ -5,7 +5,10 @@
 #     /boot/berrry.elf              the Zig kernel + engine (multiboot1)
 #     /boot/root.tar                ramfs: the widget tree + fonts
 #
-#   tools/baremetal/mk-image.sh [--demo] [--boot SPEC] [--overlay-keyboard]
+#   tools/baremetal/mk-image.sh [--demo] [--boot SPEC] [--overlay-keyboard] [--tiny]
+#
+# --tiny leaves the widget tree out of the ramfs (fonts only): a fast-loading
+# image for debugging the boot path in slow emulators (DOSBox-X int13).
 #
 # Limine's binary release is fetched once into build/baremetal/limine
 # (NOTICE.md); nothing fetched is committed. Needs zig 0.13, mtools, curl, cc.
@@ -17,11 +20,13 @@ LIMINE_URL="https://github.com/limine-bootloader/limine/archive/refs/heads/v8.x-
 DEMO=false
 BOOT_SPEC=""
 OVERLAY_KBD=false
+TINY=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) DEMO=true ;;
     --boot) BOOT_SPEC="$2"; shift ;;
     --overlay-keyboard) OVERLAY_KBD=true ;;
+    --tiny) TINY=true ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -57,7 +62,9 @@ rm -rf "${STAGE:?}"
 mkdir -p "$STAGE/vibe/fonts" "$STAGE/vibe/data" "$STAGE/vibe/state"
 PLAT="$ROOT/vibe/android/eink/minimal_phone"
 # Copy the tree without dev-only / heavy data (the ramfs lives in RAM).
-( cd "$ROOT/vibe/android/eink" && tar -cf - --exclude '.DS_Store' minimal_phone ) | ( mkdir -p "$STAGE/vibe/android/eink" && cd "$STAGE/vibe/android/eink" && tar -xf - )
+if [ "$TINY" = false ]; then
+  ( cd "$ROOT/vibe/android/eink" && tar -cf - --exclude '.DS_Store' minimal_phone ) | ( mkdir -p "$STAGE/vibe/android/eink" && cd "$STAGE/vibe/android/eink" && tar -xf - )
+fi
 # Fonts: the tracked testbed set (Inter + mono); fallback faces are optional.
 for f in Inter-Regular.ttf Inter-Bold.ttf DroidSansMono.ttf default.ttf; do
   [ -f "$ROOT/testbed/fonts/$f" ] && cp "$ROOT/testbed/fonts/$f" "$STAGE/vibe/fonts/"

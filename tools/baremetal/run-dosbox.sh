@@ -38,6 +38,7 @@ machine=svga_s3
 memsize=512
 fastbioslogo=true
 startbanner=false
+bochs debug port e9=true
 [cpu]
 core=dynamic
 cputype=pentium_iii

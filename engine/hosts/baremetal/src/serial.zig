@@ -5,6 +5,11 @@ const arch = @import("arch.zig");
 
 const COM1: u16 = 0x3f8;
 var ready = false;
+/// Mirror every byte to the 0xE9 debug port: Bochs, QEMU -debugcon, and
+/// DOSBox-X's `bochs debug port e9` (run-dosbox.sh turns it on; its log is
+/// instant, while DOSBox's UART is paced at the baud rate and can wedge).
+/// An unused port on real hardware.
+pub var mirror_e9 = true;
 
 pub fn init() void {
     arch.outb(COM1 + 1, 0x00); // no interrupts
@@ -20,6 +25,7 @@ pub fn init() void {
 }
 
 pub fn putc(c: u8) void {
+    if (mirror_e9) arch.outb(0xe9, c);
     if (!ready) return;
     var spins: u32 = 0;
     while (arch.inb(COM1 + 5) & 0x20 == 0) : (spins += 1) {

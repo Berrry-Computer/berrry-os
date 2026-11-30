@@ -171,7 +171,12 @@ const exc_names = [_][]const u8{
 export fn isr_dispatch(f: *Frame) callconv(.C) void {
     if (f.vec < 32) {
         const name = if (f.vec < exc_names.len) exc_names[f.vec] else "exception";
-        serial.print("\n*** CPU EXCEPTION {d} ({s}) err={x} eip={x} eflags={x}\n", .{ f.vec, name, f.err, f.eip, f.eflags });
+        serial.mirror_e9 = true;
+        serial.print("\n*** CPU EXCEPTION {d} ({s}) err={x} cs={x} eip={x} eflags={x}\n", .{ f.vec, name, f.err, f.cs, f.eip, f.eflags });
+        if (f.eip >= 0x1000) {
+            const code: [*]const u8 = @ptrFromInt(f.eip);
+            serial.print("    code @eip: {}\n", .{std.fmt.fmtSliceHexLower(code[0..16])});
+        }
         serial.print("    eax={x} ebx={x} ecx={x} edx={x} esi={x} edi={x} ebp={x} esp={x}\n", .{ f.eax, f.ebx, f.ecx, f.edx, f.esi, f.edi, f.ebp, f.esp0 });
         if (f.vec == 14) serial.print("    cr2={x}\n", .{readCr2()});
         halt();
@@ -346,9 +351,14 @@ pub fn rtcEpochSeconds() i64 {
 
 // ---- bring-up -----------------------------------------------------------------
 
-pub fn init() void {
+/// GDT + IDT only, first thing at entry: a fault anywhere after this is
+/// reported on COM1/0xE9 instead of going through the loader's tables.
+pub fn earlyInit() void {
     gdtInit();
     idtInit();
+}
+
+pub fn init() void {
     picRemap();
     fpuInit();
     pitInit();
