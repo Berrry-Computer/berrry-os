@@ -13,7 +13,7 @@
 INTERVAL="${1:-2}"
 OUT="${2:-/sdcard/berry-os/vibe/data/sysmon-shell.txt}"
 PIDF=/data/local/tmp/berrry-sysmon.pid
-TOP_EVERY=5          # top costs ~1s of sampling; run it every Nth tick
+TOP_EVERY=5          # top (~1s) and dumpsys thermalservice: every Nth tick
 
 if [ -f "$PIDF" ]; then
   old=$(cat "$PIDF" 2>/dev/null)
@@ -24,22 +24,22 @@ echo $$ > "$PIDF"
 PS=/sys/class/power_supply/battery
 n=0
 top_out=""
+thermal_out=""
 while :; do
   if [ $((n % TOP_EVERY)) -eq 0 ]; then
     # Second frame of two: the first one's %CPU covers time since boot.
-    top_out=$(top -b -q -n 2 -d 1 -m 6 -o %CPU,RES,NAME 2>/dev/null | tail -n 6)
+    # -s 1: sort by the first -o column (%CPU); drop top itself.
+    top_out=$(top -b -q -n 2 -d 1 -m 7 -s 1 -o %CPU,RES,NAME 2>/dev/null | tail -n 7 | grep -v ' top$' | head -n 6)
+    # Thermal zones are SELinux-denied even to shell; the thermal HAL is not.
+    thermal_out=$(dumpsys thermalservice 2>/dev/null | sed -n '/Current temperatures from HAL/,/^[A-Z]/s/.*mValue=\([-0-9.]*\).*mName=\([^,]*\).*/\2 \1/p')
   fi
   n=$((n + 1))
   {
     echo "@@ stat";    cat /proc/stat 2>/dev/null | grep '^cpu'
     echo "@@ load";    cat /proc/loadavg 2>/dev/null
     echo "@@ net";     cat /proc/net/dev 2>/dev/null
-    echo "@@ disk";    cat /proc/diskstats 2>/dev/null
-    echo "@@ thermal"
-    for z in /sys/class/thermal/thermal_zone*; do
-      t=$(cat "$z/temp" 2>/dev/null) || continue
-      echo "$(cat "$z/type" 2>/dev/null) $t"
-    done
+    echo "@@ disk";    cat /proc/diskstats 2>/dev/null   # denied on Android 14
+    echo "@@ thermal"; echo "$thermal_out"
     echo "@@ battery"
     for f in capacity status temp voltage_now current_now; do
       echo "$f $(cat "$PS/$f" 2>/dev/null)"

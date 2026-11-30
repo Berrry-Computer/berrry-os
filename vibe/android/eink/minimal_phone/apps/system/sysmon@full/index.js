@@ -441,7 +441,7 @@ function topList(ctx, env, x, y, w, h, rows, need) {
     var r = rows[i];
     var ry = y + GAP + i * rowH + Math.floor((rowH - FONT.small) / 2);
     if (ry + FONT.small > y + h - GAP) break;
-    var name = r.name.replace(/^.*\//, '');
+    var name = r.name.charAt(0) === '[' ? r.name : r.name.replace(/^.*\//, '');   // keep [kworker/..]
     ctx.fillText(name, x + GAP * 2, ry, w - colCpu - colRes - GAP * 5);
     rightText(ctx, r.res, ry, x + w - colCpu - GAP * 2);
     rightText(ctx, r.cpu.toFixed(1) + '%', ry, x + w - GAP * 2);

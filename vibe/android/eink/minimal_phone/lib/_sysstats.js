@@ -135,10 +135,10 @@ function shellStats(env) {
   if (sec.thermal) {
     out.thermal = [];
     sec.thermal.split('\n').forEach(function(line) {
-      var m = /^(\S+)\s+(-?\d+)$/.exec(line.trim());
+      var m = /^(\S+)\s+(-?[\d.]+)$/.exec(line.trim());
       if (!m) return;
       var v = +m[2];
-      var c = Math.abs(v) >= 1000 ? v / 1000 : v;    // millidegrees on most kernels
+      var c = Math.abs(v) >= 1000 ? v / 1000 : v;    // sysfs millidegrees, or HAL °C
       if (c > 0 && c < 150) out.thermal.push({ type: m[1], c: c });
     });
   }

@@ -46,6 +46,32 @@ root. (Root, and the vendor e-ink refresh service, stay out of reach:
    trusts the key in `/data/data/com.vibe.os/files/home/.android/` (the
    private home: `/sdcard` can't hold a `0600` key and any app with storage
    access could read it there).
+
+   The catch: the popup's code and pairing port die the moment the popup
+   closes, and switching to the terminal closes it. Pair without leaving
+   Settings:
+   - **From a computer over USB (what worked on MP01, Nov 2026):** the
+     phone's own adb server (app uid, `127.0.0.1:5037`) does the pairing, so
+     forward to it and send it the pair request while the popup is up:
+     `adb forward tcp:15037 tcp:5037`, open the popup, then
+     `adb -H 127.0.0.1 -P 15037 pair 127.0.0.1:PAIRPORT CODE` and
+     `adb -H 127.0.0.1 -P 15037 connect 127.0.0.1:CONNPORT`. Start that
+     server from the terminal first (`adb start-server`), so it runs with
+     the private key.
+   - **Alone on the phone:** split screen (Settings + terminal), or
+     `adb-self.sh pair-wait` in the background and write `PORT CODE` (or
+     just `CODE`; the pairing port is found by a loopback port scan, this
+     adb has no mDNS) to
+     `vibe/data/adb-pair.req`. Don't start it from a Claude Code `!`/Bash
+     call: Claude kills the background job when the call ends.
+
+   android-tools adb 37 reads its key dir only from `$HOME/.android`
+   (`ANDROID_USER_HOME`/`ANDROID_SDK_HOME` are ignored), and the terminal's
+   `$HOME` is `/sdcard/berry-os`. So `$PREFIX/bin/adb` (the hand-made
+   wrapper, see Install) and `adb-self.sh` both set
+   `HOME=/data/data/com.vibe.os/files/home`. A bootstrap rebuild that drops
+   the wrapper must keep that line, or a bare `adb` writes a fresh key to
+   `/sdcard/berry-os/.android/` again.
 2. **Connect** after each reboot or Wi-Fi change:
    `adb-self.sh connect PORT` (the port on the Wireless debugging screen;
    remembered in `.android/berrry-self-port`).
