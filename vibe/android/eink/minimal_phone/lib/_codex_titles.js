@@ -26,7 +26,8 @@ function extract(data) {
 
 module.exports = {
   title: function(env, path, mtime, cached) {
-    if (cached && (cached.found || cached.mtime === mtime)) return cached;
+    // Pre-reader caches lack `found`; reparse them even if mtime is unchanged.
+    if (cached && typeof cached.found === 'boolean' && (cached.found || cached.mtime === mtime)) return cached;
     var title = null;
     var stat = env.fs.stat(path);
     for (var limit = 65536; limit <= 1048576; limit *= 2) {
