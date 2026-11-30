@@ -48,7 +48,7 @@
         "Sheet: <name>.csv; a cell starting with = is a formula. Nothing else.",
         "Deck: <name>/pages.json, the format of this deck. Images sit beside it.",
         "docs/office.md is the spec, short enough for an agent to read once.",
-        "Works from the Mac too: git, scp, or vibe-data --host."
+        "Works from the Mac too: scp or vibe-data --host."
       ]
     },
     {
