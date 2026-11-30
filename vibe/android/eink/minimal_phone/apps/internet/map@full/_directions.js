@@ -45,7 +45,7 @@ function start(env, to, opts) {
             sheet: false, page: 0, manual: false, follow: true, fitted: false,
             back: !!(opts && opts.back) };
   _rerouting = false; _failKey = '';
-  _route = null; _routeKey = ''; _err = ''; _snap = null; _offN = 0; _lastTimes = {};
+  _route = null; _routeKey = ''; _err = ''; _snap = null; _offN = 0; _lastTimes = {}; _startWhenReady = false;
   A.requestLocation(env);
   bump();
 }
@@ -147,6 +147,7 @@ function ensureRoute(env, d) {
       if (!(_rerouting && _route)) { _route = null; _routeKey = ''; }
     } else {
       _route = r; _routeKey = k; _snap = null; _err = '';
+      if (_startWhenReady && cur.phase === 'overview') startNav(env, cur);
       if (cur.phase === 'nav') cur.step = 1;   // a new route: its own step numbers
       _lastTimes[cur.mode] = { time: r.time, dist: r.dist };
     }
@@ -586,8 +587,12 @@ function drawOverview(ctx, env, d, L) {
   } else if (_err) { big = 'No route'; small = _err; }
   else { big = d.from ? 'Finding route...' : 'Finding you...'; small = ''; }
   twoLines(ctx, I, by, pw, K, big, small);
-  A.floatBtn(ctx, env, 'Start', W - I - stw, by, stw, K, _route ? 'dir_start' : null, { filled: !!_route });
-  if (_route) A.floatIcon(ctx, env, 'menu', W - I - K, by - GAP - K, K, K, 'dir_steps');
+  // Start and Steps register their zones from the first frame, route or not
+  // (their handlers wait for the route): a zone layer a canvas adds on a
+  // later redraw was not tappable on the phone, so Start never answered when
+  // the route arrived after the first draw (a link / modal box opening).
+  A.floatBtn(ctx, env, _startWhenReady ? 'Starting...' : 'Start', W - I - stw, by, stw, K, 'dir_start', { filled: !!_route });
+  A.floatIcon(ctx, env, 'menu', W - I - K, by - GAP - K, K, K, 'dir_steps');
 }
 
 // What the risk layer did to this route, or '' when it changed nothing.
@@ -822,6 +827,28 @@ function back(env) {
   return claimed();
 }
 
+// Overview -> Navigate (the Start key, or the route landing after Start was
+// pressed while it loaded).
+var _startWhenReady = false;
+function startNav(env, d) {
+  var s = env.state;
+  _startWhenReady = false;
+  d.phase = 'nav'; d.sheet = false; d.step = 1; d.follow = true; d.manual = false; _offN = 0;
+  _lastPoll = 0;
+  _speed = null; _fast = false; _prevAlong = null; _lastFixT = 0;
+  s.zoom = navZoom(d);
+  env.timer(POLL_MS);
+  A.requestLocation(env);
+  // A trip that starts somewhere else (from= param, a sample): GPS would see
+  // you off route and re-route from where you are. Step through it instead.
+  var g0 = A.gps();
+  if (d.from && !d.from.me && !(gpsGood() && R.metres(g0.lat, g0.lon, d.from.lat, d.from.lon) < AWAY_M)) {
+    d.manual = true;
+  }
+  if (!gpsGood() || d.manual) frameStep(env);
+  bump();
+}
+
 // Returns undefined when directions has nothing to say about this event.
 function input(env, ev) {
   var d = dir(env), s = env.state, inp = env.input || {}, hit = inp.hit;
@@ -843,22 +870,10 @@ function input(env, ev) {
   if (hit && hit.indexOf('dir_mode_') === 0) {
     d.mode = hit.slice(9); s.dirMode = d.mode; d.fitted = false; d.page = 0; bump(); return true;
   }
-  if (hit === 'dir_start' && _route) {
-    d.phase = 'nav'; d.sheet = false; d.step = 1; d.follow = true; d.manual = false; _offN = 0;
-    _lastPoll = 0;
-    _speed = null; _fast = false; _prevAlong = null; _lastFixT = 0;
-    s.zoom = navZoom(d);
-    env.timer(POLL_MS);
-    A.requestLocation(env);
-    // A trip that starts somewhere else (from= param, a sample): GPS would see
-    // you off route and re-route from where you are. Step through it instead.
-    var g0 = A.gps();
-    if (d.from && !d.from.me && !(gpsGood() && R.metres(g0.lat, g0.lon, d.from.lat, d.from.lon) < AWAY_M)) {
-      d.manual = true;
-    }
-    if (!gpsGood() || d.manual) frameStep(env);
-    bump(); return true;
-  }
+  // Start while the route is still loading: start as soon as it lands.
+  if (hit === 'dir_start' && !_route) { _startWhenReady = true; bump(); return true; }
+  if (hit === 'dir_start') { startNav(env, d); return true; }
+  if (hit === 'dir_steps' && !_route) return true;
   if (hit === 'dir_steps') { d.sheet = true; d.page = d.phase === 'nav' ? Math.floor(d.step / sheetRows(env, A.layout()).per) : 0; bump(); return true; }
   if (hit === 'dir_sheet_prev') { d.page = Math.max(0, d.page - 1); bump(); return true; }
   if (hit === 'dir_sheet_next') { d.page++; bump(); return true; }
