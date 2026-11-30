@@ -615,6 +615,11 @@ module.exports = {
       { spec: 'app.wine@full()', label: 'Windows', section: 'More', requires: ['wine'] },
       { spec: 'app.soccer@full()', label: 'Soccer', section: 'More', requires: ['network'] },
       { spec: 'app.sfevents@full()', label: 'Bay Events', section: 'More' },
+      // Layers + app GLSL demos (shader on LCD hosts, 1-bit on e-ink, CPU on Kindle).
+      { spec: 'app.tidepool@full()', label: 'Tide Pool', section: 'More' },
+      { spec: 'app.orrery@full()', label: 'Orrery', section: 'More' },
+      { spec: 'app.lantern@full()', label: 'Lantern', section: 'More' },
+      { spec: 'app.lavalamp@full()', label: 'Lava Lamp', section: 'More' },
       // Games
       { spec: 'app.solitaire@full()', label: 'Solitaire', section: 'Games' },
       { spec: 'app.chess@full()', label: 'Chess', section: 'Games' },
@@ -627,6 +632,7 @@ module.exports = {
       { spec: 'app.paperciv@full()', label: 'PaperCiv', section: 'Games' },
       { spec: 'app.paperheroes@full()', label: 'Paper Heroes', section: 'Games' },
       { spec: 'app.inkas@full()', label: 'Inkas', section: 'Games' },
+      { spec: 'app.synthwave@full()', label: 'Synthwave', section: 'Games' },
       // Dev -- hidden unless Settings > Developer tools is on (see _withoutDevApps).
       // Hidden for release, code kept: Voicemail (a design doc, not an app),
       // Email (needs a self-hosted proxy), Digest (same content as home page 0),
