@@ -6,11 +6,14 @@
 //!   now           real = RTC epoch + PIT millis; awake/boot = PIT millis
 //!   random        entropy.fill (ChaCha, never fails)
 //!   randomSecure  entropy.fillSecure (fails until 128 bits are credited)
+//!   async, concurrent, await, cancel, group*, sleep, futex*, cancel
+//!   protection: cooperative fibers (fiber.zig), driven by the main loop
 //! std code that takes an `Io` (std.crypto.tls, std.http) runs on `io`.
 const std = @import("std");
 const arch = @import("arch.zig");
 const libc = @import("libc.zig");
 const entropy = @import("entropy.zig");
+const fiber = @import("fiber.zig");
 const Io = std.Io;
 
 const vtable: Io.VTable = blk: {
@@ -18,6 +21,21 @@ const vtable: Io.VTable = blk: {
     v.now = now;
     v.random = random;
     v.randomSecure = randomSecure;
+    v.async = fiber.async;
+    v.concurrent = fiber.concurrent;
+    v.await = fiber.await;
+    v.cancel = fiber.cancel;
+    v.groupAsync = fiber.groupAsync;
+    v.groupConcurrent = fiber.groupConcurrent;
+    v.groupAwait = fiber.groupAwait;
+    v.groupCancel = fiber.groupCancel;
+    v.recancel = fiber.recancel;
+    v.swapCancelProtection = fiber.swapCancelProtection;
+    v.checkCancel = fiber.checkCancel;
+    v.sleep = fiber.sleep;
+    v.futexWait = fiber.futexWait;
+    v.futexWaitUncancelable = fiber.futexWaitUncancelable;
+    v.futexWake = fiber.futexWake;
     break :blk v;
 };
 

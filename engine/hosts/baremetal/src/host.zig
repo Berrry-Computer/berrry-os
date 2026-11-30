@@ -19,6 +19,8 @@ const persist = @import("persist.zig");
 const fat32 = @import("fat32.zig");
 const entropy = @import("entropy.zig");
 const berrry_io = @import("io.zig");
+const fiber = @import("fiber.zig");
+const fiber_selftest = @import("fiber_selftest.zig");
 
 /// engine.h, translated by build.zig (addTranslateC; @cImport is gone in 0.17).
 pub const c = @import("engine_c");
@@ -76,6 +78,7 @@ pub fn initSystem() void {
     loadClockConf();
     entropy.init(std.mem.asBytes(&boot.heap_end));
     randomSelftest();
+    fiber_selftest.run(berrry_io.io);
     fat32.now_fn = vfsNow;
     persist.init();
 }
@@ -522,6 +525,7 @@ pub fn run() void {
     var last_report: u64 = 0;
     while (true) {
         pollInput();
+        fiber.runReady();
         if (c.services_tick(ctx) != 0) r.pending_render = 1;
         c.drain_jobs(ctx);
         if (c.handle_pending_navigation(ctx, &r, &mod, ctx_obj, env_obj, &opts, &state_path, &active_spec, &widget_path, &routes) > 0) {
@@ -549,7 +553,7 @@ pub fn run() void {
         if (ms - last_report >= 10000) {
             last_report = ms;
             const st = heap.stats();
-            serial.print("alive ms={d} frames={d} heap live={d}K peak={d}K\n", .{ ms, frames, st.live / 1024, st.peak / 1024 });
+            serial.print("alive ms={d} frames={d} heap live={d}K peak={d}K fibers={d} switches={d} heartbeat={d}\n", .{ ms, frames, st.live / 1024, st.peak / 1024, fiber.stats.live, fiber.stats.switches, fiber_selftest.heartbeats });
         }
         if (r.pending_render == 0) arch.stiHlt();
     }

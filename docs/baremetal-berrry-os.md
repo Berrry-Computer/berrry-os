@@ -117,9 +117,30 @@ the screen center (400,300).
   of output (195 and 253 on two QEMU boots; 255 expected).
 - **BerrryIo (io.zig).** The kernel's `std.Io`. Its vtable is a copy of
   `std.Io.failing` (every slot unsupported) with overrides for the slots
-  our drivers back: so far `now` (real = RTC + PIT, monotonic = PIT),
-  `random` and `randomSecure`. The std code that takes an `Io`
+  our drivers back: `now` (real = RTC + PIT, monotonic = PIT), `random`,
+  `randomSecure`, and the fiber slots below. The std code that takes an `Io`
   (`std.crypto.tls`, `std.http`) will run on it.
+- **Fibers (fiber.zig).** Cooperative tasks behind BerrryIo's `async`,
+  `concurrent`, `await`, `cancel`, `group*`, `sleep`, `futex*`,
+  `checkCancel`, `recancel` and `swapCancelProtection`. The context switch
+  is std's x86_64 one in i386 registers: esp, ebp and eip are saved and
+  every other register is a clobber. std's `fiber.zig` covers only
+  aarch64/riscv64/x86_64. Each fiber gets a 64 KiB heap stack. Fibers
+  only switch to and from the main context (a star). The kernel main loop
+  calls `runReady` every pass; it repeats passes while fibers wake each
+  other, up to 64. A blocking Io call made from the main context pumps
+  the fibers and halts until the next IRQ. IRQ handlers never touch
+  fibers. Boot selftest in QEMU:
+  - three concurrent tickers (10/20/30 ms x 3) interleave `aabacbcbc` in
+    91 ms, not 180;
+  - a futex ping-pong of 2000 handoffs takes 15 ms (about 7.5 us per
+    switch under TCG);
+  - a fiber sleeping 30 s and canceled after 20 ms returns `Canceled`;
+  - a group of 4 sums to 10 and frees itself.
+
+  A heartbeat fiber then ticks once a second for the life of the kernel
+  (`alive ... fibers=1 switches=... heartbeat=19` at 20 s), and the
+  launcher/Notes drive is unchanged.
 - **x87.** `arch.zig` loads control word 0x027f (double precision, all
   exceptions masked). Limine leaves extended precision on, which made
   JS doubles round differently from every other host (the launcher grid
@@ -340,7 +361,7 @@ behavior (unsupported, network down, no entropy). Order:
 | 1 | `now` | CMOS RTC + PIT; `realtime` also feeds TLS certificate dates | done |
 | 2 | (engine fs) | ATA PIO + our FAT32/LFN (`persist.zig`); `dir*`/`file*` adapters next, AHCI later | done for `env.state`/`env.fs` |
 | 3 | `random`, `randomSecure` | entropy pool -> ChaCha (above) | done |
-| 4 | `async`, `concurrent`, `await`, `cancel` | cooperative fibers driven by the main loop. `std/Io/fiber.zig` covers only aarch64/riscv64/x86_64, so we need an i386 context switch and reuse the rest of its design. We stay i386 because DOSBox-X has no 64-bit CPU. Audio and NIC RX stay IRQ-driven. | |
+| 4 | `async`, `concurrent`, `await`, `cancel` | cooperative fibers driven by the main loop (`fiber.zig`, i386 context switch). We stay i386 because DOSBox-X has no 64-bit CPU. Audio and NIC RX stay IRQ-driven. | done |
 | 5 | (audio) | SB16 (DOSBox-X and QEMU) and a mixer fed by `env.midi` (TinySoundFont) and the tone/player libs; AC97 later | |
 | 6 | `net*` | lwIP 2.2.1 (C, BSD-3, `NO_SYS=1`; about 37k lines for core + ipv4 + dhcp + dns + ethernet + api), fetched by a pinned, sha256-checked script; NE2000 first, then e1000 | |
 | 7 | (HTTPS) | `std.http.Client` + `std.crypto.tls.Client` (TLS 1.2 and 1.3) on `BerrryIo`, with the 118 Mozilla roots embedded and loaded through `Certificate.Bundle.parseCert`. No BearSSL or mbedTLS. | |
