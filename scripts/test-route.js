@@ -66,6 +66,20 @@ ok(R.nextStep(walk, 0) === 1, 'nextStep at 0 -> 1');
 ok(R.nextStep(walk, walk.steps[2].along + 10) === 3, 'nextStep just past step 2 -> 3');
 ok(R.nextStep(walk, walk.dist + 50) === walk.steps.length - 1, 'nextStep past the end -> arrive');
 
+// Ramps and exits read as such, not as two 'Bear right's; an unnamed keep
+// right after an exit folds into it.
+var fw = R.merge([
+  { type: 1, street_names: ['University Avenue'], length: 2.2, begin_shape_index: 0, instruction: 'Drive west on University Avenue.' },
+  { type: 18, street_names: ['I 80 East'], length: 2.1, begin_shape_index: 5, instruction: 'Take the I 80 East ramp toward Richmond/Sacramento.' },
+  { type: 20, length: 0.5, begin_shape_index: 9, instruction: 'Take exit 69 toward Kidwell Road.' },
+  { type: 23, length: 0.2, begin_shape_index: 11, instruction: 'Keep right toward Kidwell Road.' },
+  { type: 15, street_names: ['Kidwell Road'], length: 0.4, begin_shape_index: 12, instruction: 'Turn left onto Kidwell Road.' },
+  { type: 4, length: 0, begin_shape_index: 14, instruction: 'You have arrived.' }
+]);
+var fwText = fw.map(function (s) { return (s.verb + ' ' + s.street).trim(); });
+ok(fwText[1] === 'Take ramp onto I 80 East' && fwText[2] === 'Take exit 69 toward Kidwell Rd' &&
+   fwText[3] === 'Turn left onto Kidwell Rd' && fw.length === 5, 'ramp/exit wording: ' + fwText.join(' | '));
+
 // pointAt / bearing: halfway along a leg lies on it; Powell runs ~south.
 var pa = R.pointAt(walk, walk.steps[1].along + 50), sp = R.snap(walk, pa.lat, pa.lon);
 ok(sp.off < 0.5 && Math.abs(sp.along - (walk.steps[1].along + 50)) < 0.5, 'pointAt lies on the line');
