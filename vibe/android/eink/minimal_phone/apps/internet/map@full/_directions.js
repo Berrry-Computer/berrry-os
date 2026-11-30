@@ -762,10 +762,10 @@ function drawNav(ctx, env, d, L) {
     var left = remaining();
     var pw = W - 2 * I - (K + GAP);
     plate(ctx, I, by, pw, K);
-    if (held(env, I, by, pw, K, 'dir_steps')) { ctx.setColor(PRESS_FILL); ctx.fillRect(I + RULE, by + RULE, pw - 2 * RULE, K - 2 * RULE); }
+    if (held(env, I, by, pw, K, 'dir_plate')) { ctx.setColor(PRESS_FILL); ctx.fillRect(I + RULE, by + RULE, pw - 2 * RULE, K - 2 * RULE); }
     twoLines(ctx, I, by, pw, K, R.fmtTime(left.time) + ' · ' + R.fmtDist(left.dist),
              'arrive ' + clock(Date.now() + left.time * 1000));
-    registerHitZone(env, I, by, pw, K, 'dir_steps');
+    registerHitZone(env, I, by, pw, K, 'dir_plate');
     A.floatIcon(ctx, env, 'menu', W - I - K, by, K, K, 'dir_steps');
     if (!d.follow) A.floatBtn(ctx, env, 'Locate', W - I - L.locateW, by - GAP - K, L.locateW, K, 'dir_recenter');
     return;
@@ -773,11 +773,11 @@ function drawNav(ctx, env, d, L) {
   var px = I + K + GAP, pw2 = W - 2 * I - 3 * (K + GAP);
   A.floatIcon(ctx, env, 'chevron_left', I, by, K, K, d.step > 1 ? 'dir_prev' : null);
   plate(ctx, px, by, pw2, K);
-  if (held(env, px, by, pw2, K, 'dir_steps')) { ctx.setColor(PRESS_FILL); ctx.fillRect(px + RULE, by + RULE, pw2 - 2 * RULE, K - 2 * RULE); }
+  if (held(env, px, by, pw2, K, 'dir_plate')) { ctx.setColor(PRESS_FILL); ctx.fillRect(px + RULE, by + RULE, pw2 - 2 * RULE, K - 2 * RULE); }
   var why = d.manual && gpsGood() ? 'Locate to follow GPS'
           : (A.gps().valid ? 'GPS ±' + R.fmtDist(A.gps().acc || 0) + ', waiting' : 'Waiting for GPS') + ' · ▶ next turn';
   twoLines(ctx, px, by, pw2, K, 'Step ' + d.step + ' of ' + (n - 1), why);
-  registerHitZone(env, px, by, pw2, K, 'dir_steps');
+  registerHitZone(env, px, by, pw2, K, 'dir_plate');
   A.floatIcon(ctx, env, 'chevron_right', px + pw2 + GAP, by, K, K, d.step < n - 1 ? 'dir_next' : null);
   A.floatIcon(ctx, env, 'menu', W - I - K, by, K, K, 'dir_steps');
   if (d.manual && gpsGood()) A.floatBtn(ctx, env, 'Locate', W - I - L.locateW, by - GAP - K, L.locateW, K, 'dir_recenter');
@@ -895,6 +895,9 @@ function input(env, ev) {
   // Start while the route is still loading: start as soon as it lands.
   if (hit === 'dir_start' && !_route) { _startWhenReady = true; bump(); return true; }
   if (hit === 'dir_start') { startNav(env, d); return true; }
+  // The trip plate opens Steps too; its own id so a press lights only it
+  // (press feedback goes by the held finger's zone id).
+  if (hit === 'dir_plate') hit = 'dir_steps';
   if (hit === 'dir_steps' && !_route) return true;
   if (hit === 'dir_steps') { d.sheet = true; d.page = d.phase === 'nav' ? Math.floor(d.step / sheetRows(env, A.layout()).per) : 0; bump(); return true; }
   if (hit === 'dir_sheet_prev') { d.page = Math.max(0, d.page - 1); bump(); return true; }
