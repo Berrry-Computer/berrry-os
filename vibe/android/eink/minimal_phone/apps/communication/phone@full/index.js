@@ -225,6 +225,12 @@ function dialerNodes(env, s, W, H, y) {
   var hintH = hasHint ? textHeight(mc) + GAP : 0;
   mc.restore();
   var bottom = H - PAD - hintH;
+  // Five rows of keys (pad + Call) must leave the number a line of room: a
+  // short host (the modal popup, a dense screen) shrinks the keys instead of
+  // running the pad up under the tabs.
+  var minNumH = uiPx(env, 56);
+  var fitH = Math.floor((bottom - y - GAP * 2 - minNumH - GAP * 4) / 5);
+  if (keyH > fitH) keyH = Math.max(uiMinTouchPx(env), fitH);
   var callY = bottom - keyH;
   var padY = callY - GAP - (keyH * 4 + GAP * 3);
   var numTop = y, numH = padY - GAP * 2 - numTop;
