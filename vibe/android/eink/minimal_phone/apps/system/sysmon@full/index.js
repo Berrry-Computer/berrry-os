@@ -36,7 +36,16 @@ module.exports = {
       if (hit && hit.indexOf('m:') === 0) { s.detail = hit.slice(2); return true; }
       if (s.layout === 'pages' && !s.detail) {
         var page = s.page || 0, before = page;
-        if (inp.swipe && inp.swipe.active) page += inp.swipe.dir === 'left' ? 1 : inp.swipe.dir === 'right' ? -1 : 0;
+        // A fling is a swipe; the slower e-ink stroke only reports a drag end
+        // (app.pick's rule). One finger, one page.
+        var step = 0, dr = inp.drag;
+        if (inp.swipe && inp.swipe.active) step = inp.swipe.dir === 'left' ? 1 : inp.swipe.dir === 'right' ? -1 : 0;
+        else if (dr && dr.ended) {
+          var dx = (dr.x || 0) - (dr.startX || 0), dy = (dr.y || 0) - (dr.startY || 0);
+          if (Math.abs(dx) >= Math.max(72, Math.round(env.w * 0.16)) && Math.abs(dx) > Math.abs(dy) * 1.15)
+            step = dx < 0 ? 1 : -1;
+        }
+        if (step && !gestureSpent(env)) { spendGesture(env); page += step; }
         if (inp.key === 'ArrowRight' || hit === '_page_next') page++;
         if (inp.key === 'ArrowLeft' || hit === '_page_prev') page--;
         page = clamp(page, 0, PAGES - 1);
@@ -70,8 +79,12 @@ module.exports = {
 
   // Layout previews for app.pick (dev/sysmon_{a,b,c}@full): the real drawing
   // code over a synthetic history, so a preview never touches live state.
+  // It registers no hit zones: a preview inside app.pick that owned the zone
+  // under the finger would swallow the swipe meant for the picker.
   _preview: function(ctx, env, layout, detail) {
-    draw(ctx, env, demoData(), layout, detail);
+    var penv = Object.create(env);
+    penv.hitZone = function() {};
+    draw(ctx, penv, demoData(), layout, detail);
   }
 };
 
