@@ -10,6 +10,7 @@ var _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'O
 var _agents = require('_agents');
 var _codexTitles = require('_codex_titles');
 var jobs = require('./_jobs.js');
+var notif = require('./_notif.js');
 var _boxTmuxPath = 'agent-track/box-tmux.json';
 var _terminalRunnerPath = 'agent-track/terminal-runner.json';
 var _metaPrefixes = [
@@ -381,6 +382,67 @@ function _jobsStripHeight(env, rows) {
   return n * uiTouchSize(env, 40) + RULE + GAP;
 }
 
+// Notification strip under the jobs strip: what is waiting from other apps
+// (lib/_notif.js, kept current by service.notif), newest first, sender in
+// bold. Hidden until the listener is bound and something is waiting.
+var NOTIF_STRIP_MAX_ROWS = 2;
+
+function _notifStripRows(env) {
+  if (!notif.connected(env)) return { items: [], more: 0 };
+  var all = notif.list(env).filter(function(n) { return n.clearable && !n.ongoing; });
+  var shown = all.slice(0, NOTIF_STRIP_MAX_ROWS);
+  return { items: shown, more: all.length - shown.length };
+}
+
+function _notifStripHeight(env, rows) {
+  var n = rows.items.length + (rows.more ? 1 : 0);
+  return n ? n * uiTouchSize(env, 40) + RULE + GAP : 0;
+}
+
+function _notifAgo(t) {
+  var d = Date.now() - (t || 0);
+  if (d < 60000) return 'now';
+  if (d < 3600000) return Math.floor(d / 60000) + 'm';
+  if (d < 86400000) return Math.floor(d / 3600000) + 'h';
+  return Math.floor(d / 86400000) + 'd';
+}
+
+function _notifStripNodes(env, rows, y, out) {
+  var W = env.w;
+  var rowH = uiTouchSize(env, 40);
+  var n = rows.items.length + (rows.more ? 1 : 0);
+  for (var i = 0; i < n; i++) {
+    var it = i < rows.items.length ? rows.items[i] : null;
+    var head = it ? notif.headline(it) : '+' + rows.more + ' more';
+    var body = it ? notif.bodyText(it).replace(/\s+/g, ' ') : '';
+    var ago = it ? _notifAgo(it.when) : '';
+    out.push({
+      key: 'notif:' + i, x: 0, y: y + i * rowH, w: W, h: rowH, z: 10,
+      hit: 'notif_open',
+      deps: [W, rowH, head, body, ago],
+      draw: (function(head, body, ago) {
+        return function(ctx, ox, oy) {
+          ctx.setColor('#000000');
+          ctx.setFont(FONT.body);
+          var ty = oy + Math.floor((rowH - ctx.measureText('Mg').height) / 2);
+          ctx.setFont(FONT.small);
+          var agoW = ago ? ctx.measureText(ago).width : 0;
+          if (ago) ctx.fillText(ago, ox + W - PAD - agoW, ty + 2);
+          ctx.setFont(FONT.body, body ? 'bold' : undefined);
+          var hx = ox + PAD, maxW = W - PAD * 2 - agoW - GAP * 2;
+          var h = truncateText(ctx, head, Math.floor(maxW * 0.45));
+          ctx.fillText(h, hx, ty);
+          if (!body) return;
+          var hw = ctx.measureText(h).width + GAP + 4;
+          ctx.setFont(FONT.body);
+          ctx.fillText(truncateText(ctx, body, maxW - hw), hx + hw, ty);
+        };
+      })(head, body, ago)
+    });
+  }
+  out.push(_ruleNode('notifrule', PAD, y + n * rowH, W - PAD * 2, RULE));
+}
+
 // ── Retained-tree nodes ──
 // A node is { key, x, y, w, h, z, hit, deps, draw(ctx, ox, oy), bg } or, for a
 // child widget, { key, widget, x, y, w, h, focus }. In tree mode each becomes
@@ -565,6 +627,7 @@ module.exports = {
       // Essentials
       { spec: 'app.phone@full()', label: 'Phone', section: 'Essentials', requires: ['callHandoff'] },
       { spec: 'app.sms@full()', label: 'Messages', section: 'Essentials', requires: ['messageHandoff'] },
+      { spec: 'app.notifications@full()', label: 'Notifications', section: 'Essentials', requires: ['androidJni'] },
       { spec: 'app.contacts@full()', label: 'Contacts', section: 'Essentials', requires: ['contactsProvider'] },
       { spec: 'app.calendar@full()', label: 'Calendar', section: 'Essentials', requires: ['calendarProvider'] },
       { spec: 'app.clock@full()', label: 'Clock', section: 'Essentials' },
@@ -708,6 +771,10 @@ module.exports = {
       return false;
     }
 
+    if (input.hit === 'notif_open') {
+      env.navigate('app.notifications@full()');
+      return true;
+    }
     if (input.hit === 'job_more') {
       env.navigate('app.jobs@full()');
       return true;
@@ -969,6 +1036,10 @@ module.exports = {
     var jobsStripH = _jobsStripHeight(env, jobRows);
     var jobsStripY = contentY;
     contentY += jobsStripH;
+    var notifRows = _notifStripRows(env);
+    var notifStripH = _notifStripHeight(env, notifRows);
+    var notifStripY = contentY;
+    contentY += notifStripH;
     var navTop = H - NAV_BOTTOM_PAD - STRIP_H;
     var contentH = Math.max(1, navTop - contentY);
     // The band a live page drag slides (onInput -> pageSwipeInput).
@@ -1003,6 +1074,7 @@ module.exports = {
       W: W, H: H, visibleApps: visibleApps, SECTION: SECTION, STRIP_H: STRIP_H,
       iconSize: iconSize, cols: cols, statusH: statusH, statusRuleY: statusRuleY,
       jobRows: jobRows, jobsStripH: jobsStripH, jobsStripY: jobsStripY,
+      notifRows: notifRows, notifStripH: notifStripH, notifStripY: notifStripY,
       contentY: contentY, contentH: contentH, navTop: navTop, gridLabelH: gridLabelH,
       pages: pages, gridPages: pages.length, minPage: minPage, maxPage: maxPage,
       now: now, status: this._statusGeom(env, ctx, now, SECTION, statusH, statusRuleY)
@@ -1089,6 +1161,7 @@ module.exports = {
       }
     }];
     if (m.jobsStripH) _jobsStripNodes(env, m.jobRows, m.jobsStripY, nodes);
+    if (m.notifStripH) _notifStripNodes(env, m.notifRows, m.notifStripY, nodes);
     return nodes;
   },
 

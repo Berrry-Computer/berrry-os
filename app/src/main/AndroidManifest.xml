@@ -117,6 +117,18 @@
             </intent-filter>
         </service>
 
+        <!-- Notification access (special access, user-enabled in Settings):
+             the system binds this listener and app.notifications@full shows
+             what it sees. See docs/notification-access.md. -->
+        <service
+            android:name="com.vibe.os.VibeNotificationListenerService"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <activity
             android:name="com.vibe.os.VibeNativeActivity"
             android:configChanges="orientation|keyboardHidden|screenSize"

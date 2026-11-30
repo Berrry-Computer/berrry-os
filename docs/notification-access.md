@@ -10,8 +10,11 @@ Companion to `accessibility-automation.md`: a11y scrapes the screen, a
 `NotificationListenerService` hands over **structured** data the system already
 parsed. Use the listener for data, a11y only for apps that suppress it.
 
-Status: design, reviewed November 2026 against the shipped in-call and shake
-paths. Nothing is built yet.
+Status: built November 2026 (steps 1-5 of the plan below; the agent
+provider, step 6, waits on R1). Code: `app/java/com/vibe/os/VibeNotificationListenerService.java`,
+`lib/_notif.js`, `services/notif/`, `apps/system/notifications@full/`, the
+strip in the home launcher. Needs an APK with the service; an older APK shows
+"Needs Android" in the app and no strip.
 
 ## Review changes (November 2026)
 
@@ -143,9 +146,15 @@ action(env, key, idx)     -> bool  non-text action (PendingIntent.send)
 reply(env, key, idx, text)-> bool  RemoteInput reply, assembled in Java
 ```
 
-Capability key `notifications` (Android only; iOS and Kindle report false, the
-lib returns empty/false and the app calls `drawUnavailable`). The home tile gets
-`requires: ['notifications']`.
+No capability key of its own: the lib probes the Java class (as `_calls.js`
+does) and reports unavailable without `env.jni` or with an APK older than the
+service; the app then calls `drawUnavailable`. The home tile gets
+`requires: ['androidJni']`, which iOS and Kindle report false.
+
+Testbed: the app and the strip read only `cacheShared('notif')`, so
+`vibe-testbed 'app.notifications@full()' --cache-shared fixture.json` renders
+every view (list, open via `--hit n:<key>`, reply, first run with
+`connected: false`).
 
 `open()` launching another app is a background-activity start on Android 10+;
 it is allowed because the user tapped inside Berrry's visible window.
