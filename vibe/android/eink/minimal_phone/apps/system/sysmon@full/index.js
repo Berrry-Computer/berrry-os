@@ -143,31 +143,66 @@ function draw(ctx, env, d, layout, detail) {
 }
 
 // Big number, then the secondary line under it, left-aligned at x.
-function bigValue(ctx, env, m, x, y, w, size, noLabel) {
+// Heights are measured, never taken from the size numbers: setFont scales
+// text by the host's DPI (x1.31 on the MP01), so FONT.label is not the
+// height of a FONT.label line.
+function fontH(ctx, size, weight) { ctx.setFont(size, weight); return textHeight(ctx); }
+var LINE_GAP = 3;
+
+function blockH(ctx, size, withLabel, withSub) {
+  return (withLabel ? fontH(ctx, FONT.label, 'bold') + LINE_GAP : 0) + fontH(ctx, size, 'bold') +
+    (withSub ? LINE_GAP + fontH(ctx, FONT.small) : 0);
+}
+
+// Largest number size (max..FONT.body) whose block fits in avail; the sub
+// line goes when even the smallest does not.
+function fitBlock(ctx, m, avail, max, withLabel) {
+  for (var sz = max; sz >= FONT.body; sz--) {
+    if (blockH(ctx, sz, withLabel, !!m.sub) <= avail) return { size: sz, sub: !!m.sub };
+  }
+  return { size: FONT.body, sub: false };
+}
+
+// inline: the sub line sits right of the number, bottom-aligned, instead of
+// under it (two lines instead of three for the dense overviews).
+function bigValue(ctx, env, m, x, y, w, size, noLabel, noSub, inline) {
   if (!noLabel) {
     drawCaps(ctx, env, m.label, x, y);
-    y += FONT.label + GAP / 2;
+    y += fontH(ctx, FONT.label, 'bold') + LINE_GAP;
   }
   ctx.setColor('#000000');
-  ctx.setFont(size, 'bold');
+  var bh = fontH(ctx, size, 'bold');
   ctx.fillText(m.value, x, y, w);
-  y += size + GAP / 2;
-  if (m.sub) {
-    ctx.setFont(FONT.small);
-    ctx.fillText(m.sub, x, y, w);
+  if (inline) {
+    var vw = ctx.measureText(m.value).width;
+    if (m.sub && w - vw - GAP * 2 > 40) {
+      var ih = fontH(ctx, FONT.small);
+      ctx.fillText(m.sub, x + vw + GAP * 2, y + bh - ih, w - vw - GAP * 2);
+    }
+    return y + bh;
   }
-  return y + FONT.small;
+  y += bh;
+  if (m.sub && !noSub) {
+    y += LINE_GAP;
+    var sh = fontH(ctx, FONT.small);
+    ctx.fillText(m.sub, x, y, w);
+    y += sh;
+  }
+  return y;
 }
 
 // A: one row per metric, number left, sparkline right; tap for detail.
 function drawRows(ctx, env, ms, b) {
   var rowH = Math.floor(b.h / ms.length);
-  var colW = Math.floor(b.w * 0.38);
-  var big = clamp(Math.floor(rowH * 0.32), FONT.body, Math.round(FONT.title * 1.4));
+  var colW = Math.floor(b.w * 0.5);
+  var maxBig = Math.round(FONT.title * 1.4);
   for (var i = 0; i < ms.length; i++) {
     var m = ms[i], y = b.y + i * rowH;
-    var block = FONT.label + big + FONT.small + GAP;
-    bigValue(ctx, env, m, b.x, y + Math.max(0, Math.floor((rowH - block) / 2)), colW - GAP, big);
+    var avail = rowH - RULE - GAP;
+    var fit = fitBlock(ctx, { sub: '' }, avail, maxBig, true);
+    var block = blockH(ctx, fit.size, true, false);
+    bigValue(ctx, env, m, b.x, y + Math.floor((rowH - RULE - block) / 2), colW - GAP * 2, fit.size,
+             false, false, true);
     var gx = b.x + colW, gw = b.w - colW;
     // The row rule doubles as the sparkline's baseline: no second line above it.
     var o = mini(m); o.noBase = true;
@@ -181,7 +216,6 @@ function drawRows(ctx, env, ms, b) {
 function drawTiles(ctx, env, ms, b) {
   var cols = 2, rows = Math.ceil(ms.length / cols), gap = GAP * 2;
   var tw = Math.floor((b.w - gap) / cols), th = Math.floor((b.h - gap * (rows - 1)) / rows);
-  var big = clamp(Math.floor(th * 0.2), FONT.body, Math.round(FONT.title * 1.4));
   for (var i = 0; i < ms.length; i++) {
     var m = ms[i];
     var x = b.x + (i % cols) * (tw + gap), y = b.y + Math.floor(i / cols) * (th + gap);
@@ -189,7 +223,9 @@ function drawTiles(ctx, env, ms, b) {
     ctx.setLineWidth(uiLine(env, 2));
     ctx.strokeRect(x, y, tw, th);
     ctx.setLineWidth(1);
-    var ty = bigValue(ctx, env, m, x + GAP * 1.5, y + GAP * 1.5, tw - GAP * 3, big);
+    // The text may take up to 55% of the tile; the graph keeps the rest.
+    var fit = fitBlock(ctx, { sub: '' }, Math.floor(th * 0.5) - GAP * 1.5, Math.round(FONT.title * 1.4), true);
+    var ty = bigValue(ctx, env, m, x + GAP * 1.5, y + GAP * 1.5, tw - GAP * 3, fit.size, false, false, true);
     graph(ctx, env, x + GAP, ty + GAP / 2, tw - GAP * 2, y + th - GAP - ty - GAP / 2, m.series, mini(m));
     env.hitZone(x, y, tw, th, 'm:' + m.key);
   }
@@ -206,20 +242,21 @@ function drawPages(ctx, env, d, ms, b) {
     var y = b.y + i * slotH;
     if (k === 'top') {
       drawCaps(ctx, env, 'Top processes', b.x, y);
-      topList(ctx, env, b.x, y + FONT.label + GAP, b.w, slotH - FONT.label - GAP * 3, d.cur.top, NEED_SHELL);
+      var lh = fontH(ctx, FONT.label, 'bold') + GAP;
+      topList(ctx, env, b.x, y + lh, b.w, slotH - lh - GAP * 2, d.cur.top, NEED_SHELL);
       return;
     }
     var m = ms.filter(function(x) { return x.key === k; })[0];
     // Number and sub-line share one band: value left, sub right of it.
     drawCaps(ctx, env, m.label, b.x, y);
-    ctx.setFont(big, 'bold');
+    var vy = y + fontH(ctx, FONT.label, 'bold') + LINE_GAP;
+    var bh = fontH(ctx, big, 'bold');
     ctx.setColor('#000000');
-    var vy = y + FONT.label + GAP / 2;
     ctx.fillText(m.value, b.x, vy);
     var vw = ctx.measureText(m.value).width;
-    ctx.setFont(FONT.small);
-    ctx.fillText(m.sub, b.x + vw + GAP * 2, vy + big - FONT.small - 2, b.w - vw - GAP * 2);
-    var gy = vy + big + GAP;
+    var sh = fontH(ctx, FONT.small);
+    ctx.fillText(m.sub, b.x + vw + GAP * 2, vy + bh - sh, b.w - vw - GAP * 2);
+    var gy = vy + bh + GAP;
     graph(ctx, env, b.x, gy, b.w, y + slotH - GAP * 2 - gy, m.series, m.opts);
   });
   drawPageIndicator(ctx, env, page, PAGES, b.x, env.h - GAP - pagerH, b.w, pagerH);
@@ -241,7 +278,8 @@ function drawDetail(ctx, env, d, m, b) {
       rest = b.y + b.h - y;
     }
     drawCaps(ctx, env, 'Top processes', b.x, y);
-    topList(ctx, env, b.x, y + FONT.label + GAP, b.w, rest - FONT.label - GAP, c.top, NEED_SHELL);
+    var lh = fontH(ctx, FONT.label, 'bold') + GAP;
+    topList(ctx, env, b.x, y + lh, b.w, rest - lh, c.top, NEED_SHELL);
   } else if (m.key === 'temp' && c.sensors) {
     statRows(ctx, env, b.x, y, b.w, c.sensors.map(function(z) { return [z.type, z.c.toFixed(1) + '°C']; }));
   } else {
@@ -261,7 +299,7 @@ function drawDetail(ctx, env, d, m, b) {
 }
 
 function statRows(ctx, env, x, y, w, rows) {
-  var rh = FONT.body + GAP * 2;
+  var rh = fontH(ctx, FONT.body) + GAP * 2;
   ctx.setColor('#000000');
   rows.forEach(function(r, i) {
     ctx.setFont(FONT.small);
@@ -518,7 +556,7 @@ function sample(env) {
 // ---- drawing --------------------------------------------------------------
 
 function pct(v) { return Math.round(v * 100) + '%'; }
-function gb(bytes) { return (bytes / 1073741824).toFixed(1); }
+function gb(bytes) { var g = bytes / 1073741824; return g >= 10 ? String(Math.round(g)) : g.toFixed(1); }
 function rate(bps) {
   if (bps < 1024) return Math.round(bps) + ' B/s';
   if (bps < 1048576) return +(bps / 1024).toFixed(bps < 10240 ? 1 : 0) + ' KB/s';
@@ -562,7 +600,7 @@ function graph(ctx, env, x, y, w, h, data, opts) {
     ctx.drawLine(ix, iy + Math.floor(ih / 2), ix + iw, iy + Math.floor(ih / 2));
     ctx.setLineDash([]);
     // Headroom for the axis label: a peak at the top never runs under it.
-    var band = FONT.tiny + GAP;
+    var band = fontH(ctx, FONT.tiny) + GAP;
     iy += band; ih -= band;
   }
 
@@ -572,7 +610,7 @@ function graph(ctx, env, x, y, w, h, data, opts) {
     ctx.setColor('#000000');
     var msg = samples < 2 ? 'Sampling...' : (opts.none || 'Not readable on this device');
     var mw = ctx.measureText(msg).width;
-    ctx.fillText(msg, x + Math.floor((w - mw) / 2), y + Math.floor((h - FONT.small) / 2));
+    ctx.fillText(msg, x + Math.floor((w - mw) / 2), midTextY(ctx, y, h));
     ctx.setLineWidth(1);
     return;
   }
@@ -622,16 +660,17 @@ function topList(ctx, env, x, y, w, h, rows, need) {
   if (!rows || !rows.length) {
     var msg = rows ? 'Nothing running' : need;
     var mw = ctx.measureText(msg).width;
-    ctx.fillText(msg, x + Math.floor((w - mw) / 2), y + Math.floor((h - FONT.small) / 2));
+    ctx.fillText(msg, x + Math.floor((w - mw) / 2), midTextY(ctx, y, h));
     return;
   }
-  var rowH = Math.min(Math.floor((h - GAP * 2) / rows.length), FONT.small + GAP * 3);
+  var th = textHeight(ctx);
+  var rowH = Math.min(Math.floor((h - GAP * 2) / rows.length), th + GAP * 3);
   var colCpu = Math.ceil(ctx.measureText('100.0%').width) + GAP * 2;
   var colRes = Math.ceil(ctx.measureText('9999M').width) + GAP * 2;
   for (var i = 0; i < rows.length; i++) {
     var r = rows[i];
-    var ry = y + GAP + i * rowH + Math.floor((rowH - FONT.small) / 2);
-    if (ry + FONT.small > y + h - GAP) break;
+    var ry = y + GAP + i * rowH + Math.floor((rowH - th) / 2);
+    if (ry + th > y + h - GAP) break;
     var name = r.name.charAt(0) === '[' ? r.name : r.name.replace(/^.*\//, '');   // keep [kworker/..]
     ctx.fillText(name, x + GAP * 2, ry, w - colCpu - colRes - GAP * 3);
     rAlign(ctx, r.res, x + w - GAP * 2 - colCpu, ry);
@@ -642,7 +681,7 @@ function topList(ctx, env, x, y, w, h, rows, need) {
 // One column per core, filled to its load, numbered underneath.
 function coreBars(ctx, env, x, y, w, h, cores) {
   var n = cores.length;
-  var labelH = FONT.tiny + 2;
+  var labelH = fontH(ctx, FONT.tiny) + 2;
   var bh = h - labelH;
   var gap = Math.max(4, Math.floor(GAP / 2));
   var bw = Math.floor((w - gap * (n - 1)) / n);
