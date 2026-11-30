@@ -480,19 +480,34 @@ function play(env, opts) {
           // One of onPrepared / onError / the prepareAsync error settles the
           // chain; the listeners are freed then (a late invocation of a freed
           // proxy is dropped by the bridge).
-          var settle = function(args) {
-            if (args && args[0]) env.jni.release(args[0]);   // the MediaPlayer arg
+          var settle = function() {
             if (pend.dropped || pend.settled) return false;
             pend.settled = true;
             releaseProxies(env, pend);
             if (_pending === pend) _pending = null;
             return true;
           };
+          // A native bridge without per-generation proxy ids hands a freed
+          // proxy's late callback (an old player's onPrepared) to whoever got
+          // its slot next: start() then hit this player mid-prepare (-38) and
+          // poll() re-tuned in a loop. Act only when the callback's player
+          // is ours.
+          var ours = function(args, then) {
+            var who = args && args[0];
+            if (!(who > 0)) { then(); return; }
+            env.jni.call(mp, 'equals', '(Ljava/lang/Object;)Z', [who], function(e, same) {
+              env.jni.release(who);
+              if (e || same) then();
+              else if (env.log) env.log('player: dropped a stale listener callback seq=' + seq);
+            });
+          };
           var onPrepared = env.jni.createProxy('android/media/MediaPlayer$OnPreparedListener',
-            function(method, args) { if (settle(args)) prepared(); });
+            function(method, args) { ours(args, function() { if (settle()) prepared(); }); });
           var onError = env.jni.createProxy('android/media/MediaPlayer$OnErrorListener',
             function(method, args) {
-              if (settle(args)) fail('stream error ' + args[1] + '/' + args[2], mp);
+              ours(args, function() {
+                if (settle()) fail('stream error ' + args[1] + '/' + args[2], mp);
+              });
             });
           pend.proxies = [onPrepared, onError];
           if (!(onPrepared > 0) || !(onError > 0)) {
