@@ -1689,6 +1689,32 @@ static JSValue js_jni_pin(JSContext* ctx, JSValueConst thisObject,
     return JS_NewInt32(ctx, h > 0 ? h : 0);
 }
 
+/* env.jni.stats() -> {used, max, origins: {origin: n}}: how full the handle
+ * table is, by provenance, so a leak shows up long before "table full"
+ * (vibe-data system jni). A snapshot without the lock: diagnostics only. */
+static JSValue js_jni_stats(JSContext* ctx, JSValueConst thisObject,
+        int argc, JSValueConst* args) {
+    (void)thisObject; (void)argc; (void)args;
+    JSValue out = JS_NewObject(ctx), origins = JS_NewObject(ctx);
+    int used = 0;
+    for (int i = 1; i < JNI_BRIDGE_MAX_HANDLES; i++) {
+        if (g_handles[i].type == HANDLE_NONE) continue;
+        used++;
+        char o[sizeof g_handles[i].origin];
+        memcpy(o, g_handles[i].origin, sizeof o);
+        o[sizeof o - 1] = '\0';
+        const char* key = o[0] ? o : "?";
+        JSValue cur = JS_GetPropertyStr(ctx, origins, key);
+        int n = JS_IsNumber(cur) ? (int)js_to_number(ctx, cur) : 0;
+        JS_FreeValue(ctx, cur);
+        JS_SetPropertyStr(ctx, origins, key, JS_NewInt32(ctx, n + 1));
+    }
+    JS_SetPropertyStr(ctx, out, "used", JS_NewInt32(ctx, used));
+    JS_SetPropertyStr(ctx, out, "max", JS_NewInt32(ctx, JNI_BRIDGE_MAX_HANDLES - 1));
+    JS_SetPropertyStr(ctx, out, "origins", origins);
+    return out;
+}
+
 static JSValue js_jni_release(JSContext* ctx, JSValueConst thisObject,
         int argc, JSValueConst* args) {
     if (argc < 1) return JS_UNDEFINED;
@@ -4605,6 +4631,7 @@ void jni_bridge_register(JSContext* ctx, JSValueConst env) {
     reg_func(ctx, jni, "getStaticField", js_jni_getStaticField);
     reg_func(ctx, jni, "release", js_jni_release);
     reg_func(ctx, jni, "pin", js_jni_pin);
+    reg_func(ctx, jni, "stats", js_jni_stats);
     reg_func(ctx, jni, "getActivity", js_jni_getActivity);
     reg_func(ctx, jni, "getService", js_jni_getService);
     reg_func(ctx, jni, "newArray", js_jni_newArray);

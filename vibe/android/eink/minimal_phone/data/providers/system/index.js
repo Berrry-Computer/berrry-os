@@ -123,8 +123,23 @@ function jniFree(env) {
   });
 }
 
+// jni(env) -> {used, max, free, origins}: the handle table by provenance
+// (env.jni.stats, native), sorted biggest first; falls back to jniFree on an
+// older .so. node scripts/vibe-data system jni.
+function jni(env) {
+  if (!env.jni) return Promise.reject('no env.jni on this host');
+  if (!env.jni.stats) return jniFree(env).then(function(r) { r.note = 'no env.jni.stats: old .so'; return r; });
+  var st = env.jni.stats(), list = [];
+  for (var k in st.origins) list.push([k, st.origins[k]]);
+  list.sort(function(a, b) { return b[1] - a[1]; });
+  var origins = {};
+  for (var i = 0; i < list.length; i++) origins[list[i][0]] = list[i][1];
+  return Promise.resolve({ used: st.used, max: st.max, free: st.max - st.used, origins: origins });
+}
+
 module.exports = {
   screen: screen,
+  jni: jni,
   jniFree: jniFree,
   permission: permission,
   info: info,
