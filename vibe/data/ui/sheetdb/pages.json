@@ -82,10 +82,48 @@
       ]
     },
     {
-      "title": "Sync",
+      "type": "slide",
+      "title": "Change events",
+      "heading": "Change events",
+      "body": "Every writer announces a change; every cache listens. lib/_filechange.js on the existing __bus:",
+      "bullets": [
+        "changed(path, by): emits 'file_changed' { path, by, ts } after a write.",
+        "Writers: _sheet.save (Sheets, sheet apps, _sheetdb), _deck.save, app.doc, the office bridge.",
+        "Listeners: _sheetdb copies, and the Sheets / Docs / Decks / Sheet apps caches.",
+        "A cache keeps the event count it has seen; a new one = reload, like a new mtime.",
+        "Writes re-read first, so nothing saves over an edit it has not seen."
+      ],
+      "footer": "Next pages: the five cases as sequence diagrams"
+    },
+    {
+      "title": "1 Today: polling",
       "type": "mermaid",
-      "mermaid": "sequenceDiagram\n  participant A as Widget A\n  participant D as _sheetdb copy\n  participant B as Widget B\n  participant F as file\n  participant G as Agent\n  A->>D: add / update\n  D->>F: splice-save\n  D-->>B: version bumped, next render shows it\n  G->>F: edit the file\n  B->>D: fresh() in render\n  D->>F: stat: changed, reload\n",
-      "text": "Inside the process: instant. From outside: on the next render's fresh()."
+      "mermaid": "sequenceDiagram\n  participant W as Widget\n  participant T as env.timer 2s\n  participant D as _sheetdb\n  participant F as file\n  T->>W: render\n  W->>D: fresh()\n  D->>F: stat\n  F-->>D: same mtime\n  T->>W: render (2s later)\n  W->>D: fresh()\n  D->>F: stat\n  F-->>D: new mtime: reload\n",
+      "text": "Works for any writer, but costs a wake-up every 2 s and misses same-second writes (mtime granularity)."
+    },
+    {
+      "title": "2 A widget writes",
+      "type": "mermaid",
+      "mermaid": "sequenceDiagram\n  participant A as Habit grid\n  participant D as _sheetdb\n  participant F as file\n  participant B as bus\n  participant S as Sheets cache\n  A->>D: add(row)\n  D->>F: splice-save\n  D->>B: file_changed (by sheetdb)\n  B-->>S: stale++\n  Note over S: next render reloads, marks the row\n",
+      "text": "Same process: synchronous. Widgets sharing the copy see it at once."
+    },
+    {
+      "title": "3 Agent via bridge",
+      "type": "mermaid",
+      "mermaid": "sequenceDiagram\n  participant G as Agent\n  participant H as host\n  participant O as office provider\n  participant B as bus\n  participant W as open widget\n  G->>H: vibe-data office row --add\n  H->>O: claude_query + render request\n  O->>O: write the file\n  O->>B: file_changed (by claude)\n  B-->>W: copy stale\n  H->>W: render: reloads, shows the row\n",
+      "text": "No polling: the bridge query itself wakes the screen. Same-second writes are not missed."
+    },
+    {
+      "title": "4 Agent edits the file",
+      "type": "mermaid",
+      "mermaid": "sequenceDiagram\n  participant G as Agent file tool\n  participant F as file\n  participant X as fs watch (later)\n  participant B as bus\n  participant W as open widget\n  G->>F: write office/Habits.csv\n  Note over X: not built yet: today the 2s poll catches it\n  X->>B: file_changed (by fs)\n  X->>W: render request\n  W->>W: reload, show\n",
+      "text": "The one case with no event today. The fs layer (inotify on vibe/data/office) closes it; then polling goes."
+    },
+    {
+      "title": "5 No lost update",
+      "type": "mermaid",
+      "mermaid": "sequenceDiagram\n  participant G as Agent\n  participant F as file\n  participant D as _sheetdb\n  participant A as widget\n  G->>F: add row Stretch\n  A->>D: add row Water\n  D->>F: re-read first (event or mtime)\n  D->>D: apply Water to the fresh rows\n  D->>F: save: Stretch and Water\n",
+      "text": "Checked: an unseen outside row survives the widget's write."
     },
     {
       "type": "slide",
@@ -93,7 +131,7 @@
       "heading": "Rules and limits",
       "bullets": [
         "One header row; field names are what it says (case-insensitive lookups).",
-        "Last write wins: no locking between the app and an outside editor.",
+        "Last write wins between two outside editors; inside the app writes re-read first.",
         "Old .xls is read-only; .xlsx sheets with Excel tables refuse row deletes.",
         "Big sheets: every read walks the rows; fine for thousands, not millions.",
         "No history yet: undo across files waits for the fs layer."
@@ -106,7 +144,7 @@
       "bullets": [
         "Templates an agent starts from (habits, expenses, workouts, reading).",
         "Links: a column naming a row in another sheet.",
-        "A change event, so a widget repaints without polling.",
+        "fs-layer watch: file_changed for direct file edits, then no polling.",
         "office widget --sheet: an agent scaffolds a widget for a sheet."
       ]
     }
