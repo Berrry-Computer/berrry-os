@@ -11,6 +11,7 @@
 
 var R = require('./_route.js');
 var android = require('./_android.js');
+var risk = require('./_risk.js');
 
 var POLL_MS = 2000;          // GPS poll while navigating
 var LIVE_ACC_M = 60;         // a fix this good (and fresh) drives Live
@@ -111,16 +112,33 @@ function isLive(d) { return d.phase === 'nav' && !d.manual && gpsGood(); }
 // otherwise ask again at once, a request loop while offline.
 var RETRY_MS = 30000;
 var _failKey = '', _failAt = 0, _rerouting = false;
+// Risk on (the map's Risk toggle, on by default) and data for this area: the
+// route comes from routeSafe, scored for this mode and time of day.
+function safeOpts(env, d) {
+  if (env.state.riskOn === false || !risk.hasData(env)) return null;
+  var night = risk.isNight();
+  return {
+    tag: (night ? 'n' : 'd') + risk.version(env), night: night,
+    score: function (r) { return risk.routeScore(env, r, d.mode, night); }
+  };
+}
+
+function routeKey(env, d) {
+  var o = safeOpts(env, d);
+  return R.key(d.from, d.to, d.mode) + (o ? '|' + o.tag : '');
+}
+
 function ensureRoute(env, d) {
-  var k = R.key(d.from, d.to, d.mode);
+  var k = routeKey(env, d), opts = safeOpts(env, d);
   if (_routeKey === k || _loading === k) return;
   if (_failKey === k && Date.now() - _failAt < RETRY_MS) return;
   _loading = k;
   if (!_rerouting) _err = '';
-  R.route(env, d.from, d.to, d.mode, function (err, r) {
+  if (opts) opts.exclude = risk.excludes(env, d.from, d.to, d.mode, opts.night);
+  var got = function (err, r) {
     if (_loading === k) _loading = '';
     var cur = dir(env);
-    if (!cur || R.key(cur.from, cur.to, cur.mode) !== k) return;
+    if (!cur || routeKey(env, cur) !== k) return;
     if (err) {
       _failKey = k; _failAt = Date.now(); _err = String(err);
       // A failed reroute keeps the old line: better than no route mid-trip.
@@ -133,7 +151,9 @@ function ensureRoute(env, d) {
     _rerouting = false;
     bump();
     env.timeout(1);
-  });
+  };
+  if (opts) R.routeSafe(env, d.from, d.to, d.mode, opts, got);
+  else R.route(env, d.from, d.to, d.mode, got);
 }
 
 function ensureTimes(env, d) {
@@ -552,12 +572,23 @@ function drawOverview(ctx, env, d, L) {
   var big, small;
   if (_route) {
     big = R.fmtTime(_route.time) + '  ·  ' + R.fmtDist(_route.dist);
-    small = 'arrive ' + clock(Date.now() + _route.time * 1000) + via();
+    small = safetyLine() || 'arrive ' + clock(Date.now() + _route.time * 1000) + via();
   } else if (_err) { big = 'No route'; small = _err; }
   else { big = d.from ? 'Finding route...' : 'Finding you...'; small = ''; }
   twoLines(ctx, I, by, pw, K, big, small);
   A.floatBtn(ctx, env, 'Start', W - I - stw, by, stw, K, _route ? 'dir_start' : null, { filled: !!_route });
   if (_route) A.floatIcon(ctx, env, 'menu', W - I - K, by - GAP - K, K, K, 'dir_steps');
+}
+
+// What the risk layer did to this route, or '' when it changed nothing.
+function safetyLine() {
+  var sf = _route && _route.safety;
+  if (!sf) return '';
+  var f = sf.fastest;
+  if (!sf.isFastest) {
+    return 'Safer · fastest ' + R.fmtTime(f.time) + (f.hot ? ', ' + f.hot + ' hotspot' + (f.hot > 1 ? 's' : '') : '');
+  }
+  return sf.hot ? '⚠ ' + sf.hot + ' hotspot' + (sf.hot > 1 ? 's' : '') + ' on route' + via() : '';
 }
 
 // "via <longest street>": what tells two routes apart.
@@ -652,12 +683,44 @@ function drawArrived(ctx, env, d, L) {
   }
 }
 
+// The leg to the shown turn crosses a hot cell: say so under the banner,
+// with the street the route keeps to. Cached per route + step.
+var _caution = { k: '', hit: '' };
+function legCaution(env, d) {
+  var k = _routeKey + '#' + d.step;
+  if (_caution.k === k) return _caution.hit;
+  _caution.k = k; _caution.hit = '';
+  if (env.state.riskOn === false || !risk.hasData(env) || !_route.steps[d.step]) return '';
+  var night = risk.isNight(), a = _route.steps[d.step - 1] ? _route.steps[d.step - 1].along : 0;
+  var b = _route.steps[d.step].along;
+  for (var m = a; m <= b; m += 30) {
+    var p = R.pointAt(_route, m), c = risk.keyAt(env, p.lat, p.lon).key;
+    if (risk.score(env, c, d.mode, night) >= risk.AVOID) {
+      var on = _route.steps[d.step - 1] && _route.steps[d.step - 1].street;
+      _caution.hit = '⚠ Busy area ahead' + (on ? ' · stay on ' + on : '');
+      break;
+    }
+  }
+  return _caution.hit;
+}
+
+function cautionNote(ctx, env, d, x, y, w) {
+  var t = legCaution(env, d);
+  if (!t) return;
+  ctx.setFont(FONT.body, 'bold');
+  var h = FONT.body + GAP * 2, tw = Math.min(w, ctx.measureText(t).width + PAD * 2);
+  plate(ctx, x, y, tw, h);
+  ctx.setColor('#000000');
+  ctx.fillText(t, x + PAD, y + GAP, tw - PAD * 2);
+}
+
 function bannerBottom(env, L) { return L.mapTop + GAP + 104 + 44; }
 
 function drawNav(ctx, env, d, L) {
   var W = env.w, K = L.btnSz, I = L.inset, by = L.controlY;
   var bb = banner(ctx, env, d, L);
   compass(ctx, env, W - I - K, bb + GAP, K, rotation(env));
+  cautionNote(ctx, env, d, I, bb + GAP, W - 2 * I - K - GAP);
   var live = isLive(d), n = _route.steps.length;
   if (live) {
     // No End key next to Steps (one stray tap ended the trip): End trip

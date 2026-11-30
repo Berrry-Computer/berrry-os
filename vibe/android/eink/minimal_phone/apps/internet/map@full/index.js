@@ -7,6 +7,7 @@ var maptiles = require('./_maptiles.js');
 var maprender = require('./_maprender.js');
 var directions = require('./_directions.js');
 var route = require('./_route.js');
+var risk = require('./_risk.js');
 
 var TILE_SIZE = 256;   // world px per tile at s.zoom; vector tiles draw at 2x this
 var MIN_ZOOM = 6;        // a city-to-city route fits (~600 km across)
@@ -35,6 +36,7 @@ var _tilesDeps = null;   // what the tiles canvas shows; kept while a gesture ho
 var _bodyRest = null, _bodyOff = false;
 var _L = null;           // the last frame's mapLayout, for directions
 var _card = null;        // the place whose card is up (a tapped pin, a search result)
+var _riskCard = null;    // a tapped risk cell: {key, i, j, lat, lon}
 
 // The body follows the finger: VSYNC, full screen.
 function mapLive(env) {
@@ -485,6 +487,24 @@ function handleMapInput(env, ev) {
     directions.start(env, to);
     return true;
   }
+  // Risk: the toggle, the card's marks, and a tap on a shaded cell.
+  if (inp.hit === 'risk_toggle') {
+    s.riskOn = s.riskOn === false;
+    _riskCard = null;
+    return true;
+  }
+  if (_riskCard && inp.hit && inp.hit.indexOf('risk_mark_') === 0) {
+    var what = inp.hit.slice(10);
+    if (what !== 'close') risk.mark(env, _riskCard.key, what === 'clear' ? null : what);
+    _riskCard = null;
+    return true;
+  }
+  if (ev && ev.kind === 'tap' && !inp.hit && inp.touch && _L && !directions.active(env)) {
+    if (_riskCard) { _riskCard = null; return true; }
+    var rc = riskCellAtScreen(env, s, inp.touch.x, inp.touch.y);
+    if (rc) { _card = null; _riskCard = rc; return true; }
+  }
+
   // A tap on any pin marker or its label (registered as 'pin#<name>') opens
   // its card.
   if (inp.hit && inp.hit.indexOf('pin#') === 0) {
@@ -628,6 +648,7 @@ module.exports = {
     return eachInputEvent(env, events, function (env, ev) {
       if (backPressed(env)) {
         if (_card) { _card = null; return claimed(); }
+        if (_riskCard) { _riskCard = null; return claimed(); }
         return directions.active(env) ? directions.back(env) : true;
       }
       return handleMapInput(env, ev);
@@ -668,7 +689,7 @@ module.exports = {
     if (typeof env.layer === 'function') {
       env.layer('mapview', { x: 0, y: L.mapTop, w: W, h: L.mapH },
                 [s.zoom, s.cx, s.cy, W, L.mapTop, L.mapH, _pinsKey, _placePin, _areaRev,
-                 _gps.valid ? [_gps.lat, _gps.lon] : 0, s.bookmarks.length, directions.lineDeps(env), _viewRot], paintArea);
+                 _gps.valid ? [_gps.lat, _gps.lon] : 0, s.bookmarks.length, directions.lineDeps(env), _viewRot, riskDeps(env)], paintArea);
     } else {
       paintArea();
     }
@@ -836,7 +857,7 @@ function mapTree(env) {
     _lastMissing = drawTiles(null, env, s, texW, texH, 0, 0, null);
     _tilesDeps = [s.zoom, s.cx, s.cy, texW, texH, L.mapTop, texLabelBottom, _pinsKey, _placePin,
                   _frameTiles.ready, _lastMissing, _gps.valid ? [_gps.lat, _gps.lon] : 0,
-                  s.bookmarks.length, directions.lineDeps(env), _viewRot];
+                  s.bookmarks.length, directions.lineDeps(env), _viewRot, riskDeps(env)];
   }
   // The rest of a deferred decode, soon: input runs in between.
   if (_frameTiles.deferred) env.timeout(live ? 16 : 50);
@@ -875,7 +896,7 @@ function mapTree(env) {
     key: 'ui', x: 0, y: 0, w: W, h: env.h, z: 1, origin: 'widget', zones: true,
     deps: [s.zoom, s.cx, s.cy, _lastMissing ? 1 : 0, tileStatus.error || '', tileStatus.attribution,
            _gps.valid, !!(_pins && _pins.length), W, env.h, L.mapTop, L.controlY, L.btnSz, L.locateW,
-           directions.uiDeps(env), _card ? _card.name : 0],
+           directions.uiDeps(env), _card ? _card.name : 0, riskUiDeps(env)],
     transition: _UI_CUT,
     draw: function (c) { drawMapOverlays(c, env, s, L, _lastMissing, tileStatus); }
   }).enter({ opacity: 1, scale: 1 }));
@@ -906,6 +927,18 @@ function drawMapTopControls(ctx, env, s, L) {
   ctx.setLineWidth(1);
   if (_gps.valid) ctx.fillCircle(px + GAP + 4, y + Math.floor(ph / 2), 4);
   ctx.fillText(zoomText, px + GAP + dot, y + Math.floor((ph - zm.height) / 2));
+  // Risk toggle under the zoom plate, only where there is risk data.
+  if (risk.hasData(env)) {
+    var on = s.riskOn !== false, rt = on ? 'Risk on' : 'Risk off';
+    var rw = Math.max(pw, ctx.measureText(rt).width + GAP * 2), ry = y + ph + GAP, rx = W - L.inset - rw;
+    mapFloatingPlate(ctx, env, rx, ry, rw, ph);
+    if (on) { ctx.setColor('#000000'); ctx.fillRect(rx, ry, rw, ph); ctx.setColor('#FFFFFF'); }
+    ctx.setLineWidth(RULE); ctx.strokeRect(rx, ry, rw, ph); ctx.setLineWidth(1);
+    ctx.fillText(rt, rx + Math.floor((rw - ctx.measureText(rt).width) / 2), ry + Math.floor((ph - zm.height) / 2));
+    ctx.setColor('#000000');
+    // A taller zone than the plate: a 72px target.
+    env.hitZone(rx - GAP, ry - GAP, rw + GAP, Math.max(72, ph + GAP * 2), 'risk_toggle');
+  }
 }
 
 function mapLayout(ctx, env, hdrY) {
@@ -932,6 +965,7 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones) {
   var pinLayout = layoutPins(ctx, s, w, h, top, labelBottom);
   var pinBoxes = pinLayout.boxes.slice();
   var missing = drawTiles(ctx, env, s, w, h, top, labelBottom, pinBoxes);
+  drawRisk(ctx, env, s, w, h, top);
   directions.drawLine(ctx, env, s, w, h, top);
 
   if (_gps.valid && !directions.isNav(env)) {
@@ -978,6 +1012,7 @@ function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   var W = env.w;
   if (directions.overlays(ctx, env, s, L)) return;
   if (_card) { drawMapTopControls(ctx, env, s, L); drawPlaceCard(ctx, env, _card, L); return; }
+  if (_riskCard) { drawMapTopControls(ctx, env, s, L); drawRiskCard(ctx, env, _riskCard, L); return; }
   drawMapTopControls(ctx, env, s, L);
   ctx.setColor('#000000');
   var crossY = L.mapTop + Math.floor(L.mapH / 2);
@@ -1034,6 +1069,149 @@ function openPlaceDetails(env, p) {
 
 // The place card over the bottom of the map: name, what it is, how far,
 // then Details and Directions.
+// ---- risk layer (lib/_risk.js, docs/safe-routing.md) --------------------
+// Hatched = avoid (score 8-9 or your avoid mark), dotted = caution (5-7),
+// for the directions mode (walk by default) and the time of day. Patterns,
+// not gray: gray dithers into mud on e-ink. From zoom 13 in.
+
+var RISK_MIN_ZOOM = 13;
+
+function riskMode(env) {
+  var d = env.state.dir;
+  return d && d.mode ? d.mode : 'walk';
+}
+
+function riskShown(env, s) {
+  return s.riskOn !== false && s.zoom >= RISK_MIN_ZOOM && risk.hasData(env);
+}
+
+function riskDeps(env) {
+  var s = env.state;
+  return riskShown(env, s) ? [risk.version(env), riskMode(env), risk.isNight()] : 0;
+}
+
+function riskUiDeps(env) {
+  return [env.state.riskOn !== false, _riskCard ? _riskCard.key + risk.markOf(env, _riskCard.key) : 0];
+}
+
+// Screen point (widget coords) -> lat/lon, the inverse of toScreen.
+function fromScreen(s, x, y, W, H, top) {
+  var px = x - W / 2, py = y - top - H / 2;
+  if (_viewRot) {
+    var c = Math.cos(_viewRot), sn = Math.sin(_viewRot), x0 = px;
+    px = x0 * c - py * sn; py = x0 * sn + py * c;
+  }
+  return { lat: y2lat(s.cy + py, s.zoom), lon: x2lon(s.cx + px, s.zoom) };
+}
+
+function riskCellAtScreen(env, s, x, y) {
+  if (!riskShown(env, s) || y < _L.mapTop || y > _L.mapTop + _L.mapH) return null;
+  var p = fromScreen(s, x, y, env.w, _L.mapH, _L.mapTop), c = risk.keyAt(env, p.lat, p.lon);
+  var sc = risk.score(env, c.key, riskMode(env), risk.isNight());
+  if (sc < risk.CAUTION && !risk.markOf(env, c.key)) return null;
+  c.lat = p.lat; c.lon = p.lon;
+  return c;
+}
+
+function drawRisk(ctx, env, s, w, h, top) {
+  if (!riskShown(env, s)) return;
+  var r = Math.sqrt(w * w + h * h) / 2 + 8;
+  var b = { minLat: y2lat(s.cy + r, s.zoom), maxLat: y2lat(s.cy - r, s.zoom),
+            minLon: x2lon(s.cx - r, s.zoom), maxLon: x2lon(s.cx + r, s.zoom) };
+  var g = risk.grid(env), mode = riskMode(env), night = risk.isNight();
+  var cells = risk.cellsIn(env, b, mode, night, risk.CAUTION);
+  function P(la, lo) { var p = toScreen(la, lo, s.cx, s.cy, s.zoom, w, h); p.y += top; return p; }
+  ctx.save();
+  ctx.setColor('#000000');
+  for (var i = 0; i < cells.length; i++) {
+    var c = cells[i], la0 = c.i * g.dLat, lo0 = c.j * g.dLon;
+    var q = [P(la0, lo0), P(la0, lo0 + g.dLon), P(la0 + g.dLat, lo0 + g.dLon), P(la0 + g.dLat, lo0)];
+    if (c.mark === 'ok') { outlineQuad(ctx, q); continue; }
+    if (c.s >= risk.AVOID) {
+      hatchQuad(ctx, q, 14);
+      if (c.mark === 'avoid') outlineQuad(ctx, q);
+    } else dotQuad(ctx, q, 16);
+  }
+  ctx.restore();
+}
+
+function outlineQuad(ctx, q) {
+  ctx.setLineWidth(RULE);
+  ctx.strokePolyline([q[0].x, q[0].y, q[1].x, q[1].y, q[2].x, q[2].y, q[3].x, q[3].y], true);
+  ctx.setLineWidth(1);
+}
+
+// Is (x, y) inside the convex quad? Same side of all four edges.
+function inQuad(q, x, y) {
+  var sign = 0;
+  for (var k = 0; k < 4; k++) {
+    var a = q[k], b = q[(k + 1) % 4];
+    var cr = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+    if (cr === 0) continue;
+    var sg = cr > 0 ? 1 : -1;
+    if (sign && sg !== sign) return false;
+    sign = sg;
+  }
+  return true;
+}
+
+// 45° lines x - y = c on a screen-fixed lattice, clipped to the quad, so
+// neighbouring cells join into one hatched area.
+function hatchQuad(ctx, q, step) {
+  var minC = Infinity, maxC = -Infinity;
+  for (var k = 0; k < 4; k++) { var v = q[k].x - q[k].y; if (v < minC) minC = v; if (v > maxC) maxC = v; }
+  ctx.setLineWidth(2);
+  for (var c = Math.ceil(minC / step) * step; c <= maxC; c += step) {
+    // Points (t + c, t); keep the t inside every edge's half-plane.
+    var t0 = -1e9, t1 = 1e9, ok = true;
+    for (var e = 0; e < 4 && ok; e++) {
+      var a = q[e], b = q[(e + 1) % 4], m = q[(e + 2) % 4];
+      var nx = -(b.y - a.y), ny = b.x - a.x;
+      if ((m.x - a.x) * nx + (m.y - a.y) * ny < 0) { nx = -nx; ny = -ny; }
+      var k0 = (c - a.x) * nx - a.y * ny, k1 = nx + ny;   // (p - a)·n = k0 + t*k1
+      if (k1 === 0) { if (k0 < 0) ok = false; continue; }
+      var tt = -k0 / k1;
+      if (k1 > 0) { if (tt > t0) t0 = tt; } else if (tt < t1) t1 = tt;
+    }
+    if (ok && t1 > t0) ctx.drawLine(t0 + c, t0, t1 + c, t1);
+  }
+  ctx.setLineWidth(1);
+}
+
+function dotQuad(ctx, q, step) {
+  var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (var k = 0; k < 4; k++) {
+    x0 = Math.min(x0, q[k].x); x1 = Math.max(x1, q[k].x); y0 = Math.min(y0, q[k].y); y1 = Math.max(y1, q[k].y);
+  }
+  for (var y = Math.ceil(y0 / step) * step; y <= y1; y += step) {
+    var off = Math.round(y / step) % 2 ? step / 2 : 0;
+    for (var x = Math.ceil((x0 - off) / step) * step + off; x <= x1; x += step) {
+      if (inQuad(q, x, y)) ctx.fillRect(x - 1, y - 1, 3, 3);
+    }
+  }
+}
+
+// A tapped cell: its score, why, and the user's marks.
+function drawRiskCard(ctx, env, rc, L) {
+  var W = env.w, H = env.h, K = L.btnSz, I = L.inset, x = PAD, w = W - PAD * 2;
+  var mode = riskMode(env), night = risk.isNight();
+  var sc = risk.score(env, rc.key, mode, night), mk = risk.markOf(env, rc.key);
+  var top = L.controlY - GAP - 116;
+  ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, H - top);
+  ctx.setColor('#000000'); ctx.fillRect(0, top, W, RULE);
+  var title = mk === 'ok' ? 'Marked ok' : sc >= risk.AVOID ? 'Avoid' : 'Caution';
+  ctx.setFont(24, 'bold');
+  ctx.fillText(title + ' · ' + sc + '/9 ' + (mode === 'car' ? 'driving' : 'walking') + (night ? ', night' : ', day'), x, top + 14, w);
+  ctx.setFont(FONT.body);
+  var lines = wrapText(ctx, risk.why(env, rc.key, mode) || 'No incidents of this kind here', w);
+  for (var i = 0; i < lines.length && i < 2; i++) ctx.fillText(lines[i], x, top + 52 + i * (FONT.body + 6), w);
+  var bw = Math.floor((W - 2 * I - 2 * GAP) / 3), by = L.controlY;
+  drawMapFloatingButton(ctx, env, 'Avoid', I, by, bw, K, 'risk_mark_avoid');
+  drawMapFloatingButton(ctx, env, 'OK here', I + bw + GAP, by, bw, K, 'risk_mark_ok');
+  drawMapFloatingButton(ctx, env, mk ? 'Clear' : 'Close', I + 2 * (bw + GAP), by, W - 2 * I - 2 * (bw + GAP), K,
+                        mk ? 'risk_mark_clear' : 'risk_mark_close');
+}
+
 function drawPlaceCard(ctx, env, p, L) {
   var W = env.w, H = env.h, K = L.btnSz, I = L.inset, x = PAD, w = W - PAD * 2;
   var top = L.controlY - GAP - 96;

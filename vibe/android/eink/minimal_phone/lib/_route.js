@@ -6,6 +6,9 @@
 //
 //   route(env, from, to, mode, cb)    cb(err, route); memory, then disk, then net
 //   summary(env, from, to, mode, cb)  cb(err, {time, dist}); the mode chips
+//   routeSafe(env, from, to, mode, opts, cb)  the fastest route vs Valhalla's
+//                                     alternates with opts.exclude polygons,
+//                                     the lowest opts.score(route).cost wins
 //   parse(json, mode) -> route        pure: decode + merge (node-testable)
 //   snap(route, lat, lon, hint)       -> {along, off, seg, lat, lon}
 //   nextStep(route, along)            -> index of the next maneuver ahead
@@ -235,6 +238,51 @@ function route(env, from, to, mode, cb) {
   }, cb);
 }
 
+// Safer routing (docs/safe-routing.md, option A): Valhalla can only avoid
+// areas outright (exclude_polygons), so ask for up to 2 alternates around the
+// worst cells and let opts.score(route) -> {cost, hot} pick among those and
+// the plain fastest route. opts.tag names the risk data + time of day for the
+// cache. The pick gets .safety = {fastest: {time, dist, hot}, hot, fastest:
+// bool}. A request the exclusions make impossible is asked again without them.
+function routeSafe(env, from, to, mode, opts, cb) {
+  var k = key(from, to, mode, 'x' + (opts.tag || ''));
+  if (_mem[k]) { cb(null, _mem[k]); return; }
+  once(k, function (done) {
+    route(env, from, to, mode, function (err, fast) {
+      if (err) { done(err); return; }
+      var body = request(from, to, mode, true);
+      body.alternates = 2;
+      if (opts.exclude && opts.exclude.length) body.exclude_polygons = opts.exclude;
+      fetchJson(env, body, function (err2, json) {
+        if (err2 && body.exclude_polygons) {
+          delete body.exclude_polygons;
+          fetchJson(env, body, function (err3, json3) { finish(err3 ? null : json3); });
+          return;
+        }
+        finish(err2 ? null : json);
+      });
+      function finish(json) {
+        var cands = [fast], trips = json ? [json].concat(json.alternates || []) : [];
+        for (var i = 0; i < trips.length; i++) {
+          try { cands.push(parse(trips[i], mode)); } catch (e) {}
+        }
+        var best = null, bestS = null, fastS = opts.score(fast);
+        for (var c = 0; c < cands.length; c++) {
+          var sc = c ? opts.score(cands[c]) : fastS;
+          if (!best || sc.cost < bestS.cost - 1) { best = cands[c]; bestS = sc; }
+        }
+        var pick = best === fast ? shallow(fast) : best;
+        pick.safety = { fastest: { time: fast.time, dist: fast.dist, hot: fastS.hot }, hot: bestS.hot,
+                        isFastest: best === fast, hotKeys: bestS.hotKeys || [] };
+        _mem[k] = pick;
+        done(null, pick);
+      }
+    });
+  }, cb);
+}
+
+function shallow(r) { var o = {}; for (var f in r) o[f] = r[f]; return o; }
+
 function summary(env, from, to, mode, cb) {
   var full = _mem[key(from, to, mode)];
   if (full) { cb(null, { time: full.time, dist: full.dist }); return; }
@@ -321,7 +369,7 @@ function fmtTime(s) {
 }
 
 module.exports = {
-  MODES: ['walk', 'bike', 'car'], route: route, summary: summary, parse: parse, merge: merge,
+  MODES: ['walk', 'bike', 'car'], route: route, routeSafe: routeSafe, summary: summary, parse: parse, merge: merge,
   decodeLine: decodeLine, snap: snap, nextStep: nextStep, metres: metres, pointAt: pointAt, bearing: bearing,
   fmtDist: fmtDist, fmtTime: fmtTime, setUnits: setUnits, key: key
 };
