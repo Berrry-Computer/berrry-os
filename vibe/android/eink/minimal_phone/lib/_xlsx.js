@@ -461,6 +461,10 @@ function save(wb) {
     files[pkg.wbPart] = s2u(wx);
   }
   wb.sheets.forEach(function (sh) { sh.dirty = {}; });
+  // What was just written is the base for the next save in this session.
+  // (Splicing the next edits into the package as first loaded dropped every
+  // earlier edit from the file.)
+  pkg.files = files;
   return Z.zipSync(files, { level: 6 });
 }
 
