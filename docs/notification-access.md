@@ -1,141 +1,215 @@
 # Notification Access
 
-Reads every posted Android notification into Vibe's own e-ink UI — title, text,
-app, timestamp, actions — and lets widgets dismiss or act on them. Companion to
-`accessibility-automation.md`: where a11y *scrapes* the shade pixel-by-pixel, a
-`NotificationListenerService` hands us **structured** notification data the system
-already parsed. Use the listener for data; fall back to a11y only for apps that
-suppress it.
+Reads every posted Android notification into Berrry's own e-ink UI (title,
+text, app, time, actions) and lets the user open, dismiss or reply to them.
+This is the surface that replaces the stock pull-down shade: Berrry is the
+launcher, so it should own where events land. It is also the first thing an
+agent can watch and act on (`docs/ai-phone-gaps.md`, build order step 1).
 
-Forcing function: an e-ink notification list that replaces the stock pull-down
-shade — Vibe is the launcher, so it should own this surface.
+Companion to `accessibility-automation.md`: a11y scrapes the screen, a
+`NotificationListenerService` hands over **structured** data the system already
+parsed. Use the listener for data, a11y only for apps that suppress it.
+
+Status: design, reviewed November 2026 against the shipped in-call and shake
+paths. Nothing is built yet.
+
+## Review changes (November 2026)
+
+The first draft predated the layer-4 rule and leaned on the unbuilt a11y design.
+What changed and why:
+
+```
+was                                  now
+env.notif.* namespace                lib/_notif.js (env, ...) functions, like
+                                     _calls.js; widgets never touch env.jni
+JS watcher handed to Java            Java keeps rev + activeJson(); one
+(registerWatcher(long proxyId)),     Runnable proxy pings "changed", JS pulls.
+per-event JSON over the proxy        Proxy cb has no active widget, so it only
+                                     writes cacheShared + emits on __bus
+every widget calls watch()           one headless service.notif owns the
+                                     listener; widgets read cacheShared
+no way to open a notification        open(key) fires contentIntent
+icons skipped                        app icon via existing appIconLuma(pkg)
+"same gate as a11y" (a11y unbuilt)   no per-widget gate (all widget code is
+                                     repo code); the real exposure is the
+                                     agent bridge, gated there (below)
+POST_NOTIFICATIONS in manifest       dropped: API 33 permission, we target 28
+"process stays unfrozen" (claimed)   to verify on MP01 + A142, see Risks
+reply(key, idx) vs reply(key,idx,s)  one signature: reply(env, key, idx, text)
+available() mixed grant + bind       granted() vs connected(), requestRebind
+Berrry's own notifications listed    own package filtered (AgentRunnerService
+                                     keepalive is not news)
+```
 
 ## Grant
 
-Special access (Tier 2, see `system-grants.md`). The service declares
-`BIND_NOTIFICATION_LISTENER_SERVICE`; the user flips Vibe on under Settings >
-Notification access. No dialog, no programmatic grant — fire the intent, poll to
-detect.
+Special access (Tier 2, `system-grants.md`). The user flips Berrry on under
+Settings > Notification access. No dialog, no programmatic grant.
 
 ```
-request:  Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
-check:    Secure.ENABLED_NOTIFICATION_LISTENERS contains our component, or
-          getInstance() != null once connected
+request:   Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+granted:   Secure "enabled_notification_listeners" contains our component
+           (true even before the system binds us)
+connected: sInstance != null (onListenerConnected ran)
+granted && !connected after a process restart:
+           NotificationListenerService.requestRebind(component)  (API 24)
 ```
 
-**No build wrinkle.** Unlike the a11y service, a notification listener needs no
-`res/xml` config — just the manifest `<service>`. So this surface is strictly
-cheaper to land than a11y.
+No `res/xml` needed, just the manifest `<service>`, so this lands cheaper than
+the a11y service.
 
 ## Architecture
 
-Same shape as a11y: a system-bound Java service is the engine; events ride
-`createProxy` + `jni_bridge_pump`; queries/actions ride `callStaticSync`. Because
-the service is bound by `system_server`, the process stays unfrozen and the pump
-keeps delivering even while Vibe is backgrounded (see the "enabling fact" in
-`accessibility-automation.md`).
+Same shape as the shipped in-call path (`VibeInCallService` + `lib/_calls.js`):
+a system-bound Java service keeps the truth and a revision counter; JS reads a
+JSON snapshot with `callStaticSync`. The one addition is a push ping, so the
+list updates without polling, using the same `createProxy` listener mechanism
+`lib/_shake.js` ships.
 
 ```
-VibeNotificationListenerService (Java)
-   onNotificationPosted(sbn)   ─┐
-   onNotificationRemoved(sbn)  ─┤ serialize sbn → JSON, push via JsProxyHandler
-   onListenerConnected()        │
-        │                       ▼
-        │  static facade   jni_bridge_pump → env.notif.watch cb (JS thread)
-        ▼
-   activeJson()  cancel(key)  action(key, idx)  reply(key, text)
-        ▲
-        │ callStaticSync
-   lib/_notif.js  →  env.notif.*
+VibeNotificationListenerService (Java, system-bound)
+  onNotificationPosted/Removed -> sRev++, ping listener
+  static: rev() activeJson() cancel() cancelAll() open() action() reply()
+          granted() connected() setListener(Runnable)
+        |  ping (Runnable proxy, no payload)
+        v
+service.notif (headless, JS thread)
+  on ping or tick: if rev changed -> activeJson() -> cacheShared('notif')
+                   + 'notif_rev', __bus.emit('notif_changed')
+        |
+        v
+lib/_notif.js  <- app.notifications@full, home status strip,
+                  data/providers/notif (vibe-data, agents)
 ```
 
-The `StatusBarNotification` → JSON serialization happens **in Java**: reading
-`Notification.extras` (a `Bundle`) field-by-field from JS would be a JNI hop per
-field across dozens of notifications. Java extracts the useful keys in one pass
-and returns a JSON array.
+Why pull instead of pushing each event's JSON:
+
+- The proxy callback runs with no widget active, so `env.cache`/`env.state`
+  no-op there and timers land on the wrong widget. Writing `cacheShared` and
+  emitting on `__bus` is all it may do.
+- A burst (a group chat, 20 posts) collapses into one snapshot: the callback
+  compares `rev()` with the last one it read and skips if unchanged.
+- `rev` gives every reader a cheap "did anything change" check, as `jobs_rev`
+  does in `lib/_jobs.js`.
+
+The service keeps the proxy handle alive with `env.jni.pin()` (a dropped
+wrapper is GC'd and the listener goes silent) and releases it in `destroy`.
+
+Serialization stays **in Java**: reading `Notification.extras` field by field
+from JS is a JNI hop per field. Java extracts the keys in one pass, caps the
+list (newest 100 by `when`) and returns one JSON string.
 
 ## Notification model
 
 ```
-{ key:   "0|com.whatsapp|1|null|10123",   // SBN key, stable id for cancel/act
+{ key:   "0|com.whatsapp|1|null|10123",   // SBN key: id for cancel/open/act
   pkg:   "com.whatsapp",
-  app:   "WhatsApp",                       // resolved label, optional
+  app:   "WhatsApp",                       // PackageManager label, in Java
   when:  1748370000000,
-  title: "Mom",                            // EXTRA_TITLE
-  text:  "on my way?",                     // EXTRA_TEXT
-  sub:   null,                             // EXTRA_SUB_TEXT
-  big:   null,                             // EXTRA_BIG_TEXT (expanded body)
-  ongoing:  false,                         // music players, downloads
-  clearable: true,                         // can the user dismiss it
-  group: "com.whatsapp.MESSAGE",           // groupKey; summaries collapse
+  title: "Mom", text: "on my way?",        // EXTRA_TITLE / EXTRA_TEXT
+  sub:   null, big: null,                  // EXTRA_SUB_TEXT / EXTRA_BIG_TEXT
+  lines: null,                             // EXTRA_TEXT_LINES (inbox style)
+  ongoing: false, clearable: true,
+  group: "com.whatsapp.MESSAGE",           // groupKey
+  summary: false,                          // FLAG_GROUP_SUMMARY
+  canOpen: true,                           // contentIntent != null
   actions: [ { idx:0, label:"Reply", remoteInput:true },
              { idx:1, label:"Mark read", remoteInput:false } ] }
 ```
 
-Icons are skipped in v1 — small/large icons are `Icon`/`Bitmap` objects, awkward
-to push to e-ink and rarely worth it on a 1-bit display. If wanted later, render
-the small icon to a luma buffer and `ctx.blitLuma` it (the camera path).
+Grouping happens in JS (old Q2, settled): hide a `summary` whose group has
+children in the list, show it when it stands alone.
 
-## JS surface (`env.notif`)
+Icons: `appIconLuma(env, pkg, size, cb)` in `lib/_android.js` already
+rasterizes launcher icons for the app drawer; reuse it per `pkg`, cached. The
+notification's own small icon (an `Icon` object) stays out of v1.
 
-```
-env.notif.available()        -> bool       listener enabled?
-env.notif.requestEnable()    -> void       opens Notification-access settings
-env.notif.list()             -> [notif]    sync snapshot of active notifications
-env.notif.watch(cb)          -> void       cb(event, notif); event ∈ posted|removed
-env.notif.unwatch()          -> void
-
-env.notif.cancel(key)        -> bool       dismiss one
-env.notif.cancelAll()        -> bool       dismiss all clearable
-env.notif.action(key, idx)   -> bool       fire a non-text action (PendingIntent.send)
-env.notif.reply(key, idx, s) -> bool       inline reply via RemoteInput
-```
-
-`list()` is a sync snapshot built from `getActiveNotifications()`; `watch` keeps
-it live. A messaging-ish widget can show the unread list and, with the role from
-`default-apps.md`, reply inline.
-
-## Actions
+## JS surface (`lib/_notif.js`)
 
 ```
-cancel(key)      cancelNotification(key)             system dismisses it
-action(key, idx) sbn.getNotification().actions[idx].actionIntent.send()
-reply(key, idx)  build a RemoteInput Bundle, set on the action's intent, send().
-                 This is how "reply from the notification" works without opening
-                 the app. Java assembles the RemoteInput/Bundle; JS passes text.
+available(env)            -> bool  this host + APK has the service
+granted(env)              -> bool  user flipped the toggle
+connected(env)            -> bool  system bound us (list is live)
+requestEnable(env)                 open Notification-access settings
+list(env)                 -> [notif]  from cacheShared, newest first, own pkg
+                                     filtered, summaries collapsed
+rev(env)                  -> int   bumps on every change
+count(env)                -> int   clearable, non-ongoing (the badge)
+
+open(env, key)            -> bool  contentIntent.send(); honours autoCancel
+cancel(env, key)          -> bool
+cancelAll(env)            -> bool  clearable only
+action(env, key, idx)     -> bool  non-text action (PendingIntent.send)
+reply(env, key, idx, text)-> bool  RemoteInput reply, assembled in Java
 ```
 
-`reply` is the one non-trivial bit: `RemoteInput.addResultsToIntent` needs a
-`Bundle` keyed by the action's `RemoteInput.getResultKey()`. Done in Java, driven
-by a string from JS.
+Capability key `notifications` (Android only; iOS and Kindle report false, the
+lib returns empty/false and the app calls `drawUnavailable`). The home tile gets
+`requires: ['notifications']`.
+
+`open()` launching another app is a background-activity start on Android 10+;
+it is allowed because the user tapped inside Berrry's visible window.
+
+## Surfaces
+
+```
+app.notifications@full   the shade: paged list (pageList), tap to expand,
+                         Open / Dismiss / action buttons, Reply field
+                         (drawTextField). Header action: Clear all.
+home status strip        one line "3 new: Mom, Calendar, +1" next to the
+                         jobs line; tap -> app.notifications@full
+vibe-data notif list|open|cancel|reply   for agents (gated, below)
+```
+
+## Agent bridge gate
+
+Notifications carry OTP codes and private messages. Widget code is all repo
+code, so a per-widget path gate buys nothing. The exposure is the agent bridge,
+and `bridge_net` serves it over clear HTTP on Wi-Fi.
+
+- The `notif` provider answers the file bridge (on-device agents, adb).
+- It refuses requests arriving through `bridge_net` unless a setting turns it
+  on. If the bridge can't yet tell the transport, the provider stays out of the
+  `claude_bridge` map until it can.
+- `text`/`big` from packages on a deny list (banks, 2FA apps) are redacted for
+  agents, never in the user's own shade.
+
+Android 15 already redacts OTP content to ordinary listeners; plan for `text`
+being masked on the A142 and not on older builds.
 
 ## The Java service
 
 ```java
-// app/java/com/vibe/os/VibeNotificationListenerService.java  (~180 lines)
+// app/java/com/vibe/os/VibeNotificationListenerService.java  (~200 lines)
 public class VibeNotificationListenerService extends NotificationListenerService {
     private static volatile VibeNotificationListenerService sInstance;
-    private JsProxyHandler watcher;
+    private static volatile Runnable sListener;     // JS proxy, from setListener
+    private static volatile int sRev;
 
-    @Override public void onListenerConnected() { sInstance = this; }
-    @Override public void onListenerDisconnected() { sInstance = null; }
-    @Override public void onNotificationPosted(StatusBarNotification sbn)  { dispatch("posted", sbn); }
-    @Override public void onNotificationRemoved(StatusBarNotification sbn) { dispatch("removed", sbn); }
+    @Override public void onListenerConnected()    { sInstance = this; bump(); }
+    @Override public void onListenerDisconnected() { sInstance = null; bump(); }
+    @Override public void onNotificationPosted(StatusBarNotification s)  { bump(); }
+    @Override public void onNotificationRemoved(StatusBarNotification s) { bump(); }
+    private static void bump() { sRev++; Runnable r = sListener; if (r != null) r.run(); }
 
-    // static facade (callStaticSync)
-    public static boolean isAvailable()            { return sInstance != null; }
-    public static String  activeJson()             { ... getActiveNotifications() → JSON ... }
-    public static boolean cancel(String key)       { sInstance.cancelNotification(key); ... }
-    public static boolean cancelAll()              { ... only clearable ... }
-    public static boolean fireAction(String key, int idx)            { ... PendingIntent.send ... }
-    public static boolean reply(String key, int idx, String text)   { ... RemoteInput ... }
-    public static void    registerWatcher(long proxyId)             { ... }
-    private void dispatch(String evt, StatusBarNotification sbn)     { /* serialize + watcher.dispatch */ }
+    public static int     rev()                      { return sRev; }
+    public static boolean granted(Context c)         { /* Secure setting */ }
+    public static boolean connected()                { return sInstance != null; }
+    public static String  activeJson()               { /* cap 100, newest first */ }
+    public static boolean open(String key)           { /* contentIntent.send() */ }
+    public static boolean cancel(String key)         { /* cancelNotification */ }
+    public static boolean cancelAll()                { /* clearable only */ }
+    public static boolean action(String key, int idx)              { ... }
+    public static boolean reply(String key, int idx, String text)  { /* RemoteInput */ }
+    public static void    setListener(Runnable r)    { sListener = r; }
 }
 ```
 
+`run()` on a `createProxy` handle only enqueues; `jni_bridge_pump` calls the JS
+function on the JS thread (<16 ms later), so `bump()` from the service's thread
+is safe.
+
 ```xml
-<!-- AndroidManifest.xml -->
 <service
     android:name="com.vibe.os.VibeNotificationListenerService"
     android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
@@ -150,53 +224,53 @@ public class VibeNotificationListenerService extends NotificationListenerService
 
 ```
 - Needs the special-access toggle; can't be granted programmatically.
-- Group summaries duplicate child content; collapse by groupKey when listing.
-- Ongoing notifications (media, navigation) aren't clearable — surface them
-  but don't offer dismiss.
-- RemoteInput reply only exists if the app provides a reply action; otherwise
-  fall back to opening the app (a11y automation) or the default-SMS path.
-- Icons skipped in v1 (e-ink + Bitmap/Icon marshalling cost).
-- Snapshot can be large on a busy phone; cap and sort by `when` desc in Java.
-- Event return values are fire-and-forget (createProxy v1); fine — events are
-  "list changed", and every query/action uses callStaticSync with a real return.
+- Ongoing notifications (media, navigation) aren't clearable: show, no Dismiss.
+- Reply exists only if the app ships a RemoteInput action; otherwise Open.
+- Live-only (old Q3, settled): the list is getActiveNotifications(), no
+  history file. A dismissed notification is gone, as in the stock shade.
+- Small notification icons skipped; app icons only.
+```
+
+## Risks to check on device
+
+```
+R1 Delivery while backgrounded: does the JS thread keep pumping when another
+   app is foreground and the screen is off? The listener binding and the HOME
+   role both raise process priority, but nobody has measured the pump.
+   Test: post from adb (cmd notification post) with Maps foreground, return,
+   check notif_rev moved without a reopen.
+R2 Rebind after process death: does the system rebind on its own, or do we
+   need requestRebind from init?
+R3 OTP redaction on A142 (Android 15) vs MP01.
 ```
 
 ## Implementation plan
 
 ```
-1. Java: VibeNotificationListenerService — serialize, cancel, action, reply,
-   watcher registration.                                     ~180 lines
-2. Manifest: <service> + (POST_NOTIFICATIONS for our own posts — see
-   system-grants).                                             ~9 lines
-3. JS: lib/_notif.js — env.notif.* wrappers over callStaticSync + createProxy. ~150 lines
-4. JS: apps/system/notifications@full — e-ink notification list,
-   tap to expand / dismiss / reply.                          ~260 lines
-
-Estimated diff:
-  app/java/com/vibe/os/         +180
-  AndroidManifest.xml            +9
-  vibe/.../lib/_notif.js         +150
-  vibe/.../apps/system/notif     +260
-                                 ~600 lines
-
-No res/ change — cheaper than the a11y service.
+1. Java service + manifest <service>             ~210 lines
+2. lib/_notif.js + capability key                ~140
+3. services/notif (ping -> snapshot -> cache)     ~60
+4. apps/system/notifications@full + icon.js      ~280
+5. home status strip + tile                       ~30
+6. data/providers/notif + bridge gate             ~60
+                                                 ~780 lines
+Ship 1-5 first; 6 after R1 holds.
 ```
 
 ## Open questions
 
 ```
-Q1. Grant gating: should env.notif be available to all widgets or gated to
-    trusted paths like env.a11y? Notifications can contain OTP codes and private
-    text — lean toward the same trusted-path gate as a11y (see a11y doc Q1).
-Q2. Dedup model: collapse group summaries in Java (cleaner JS) or expose raw and
-    let JS group (more flexible)? Proposal: expose raw + a groupKey, group in JS.
-Q3. Persist a notification history to disk (env.fs) so the list survives the
-    process dying, or always live-only from getActiveNotifications? Live-only v1.
+Q1. Agent deny list: hand-picked packages, or anything a 2FA heuristic
+    flags? Start hand-picked.
+Q2. Wake the e-ink panel on a new notification, or only update the strip
+    the next time it's drawn? Start with the strip (no wake), add per-app
+    wake for messages later.
 ```
 
 ## See also
 
-- `docs/accessibility-automation.md` — the sibling surface; shares the bound-
-  service + pump architecture, and is the fallback when listener data is absent.
-- `docs/system-grants.md` — Tier-2 notification-access grant flow.
-- `app/java/com/vibe/os/JsProxyHandler.java` — event delivery path.
+- `lib/_calls.js` + `VibeInCallService.java`: the snapshot + rev pattern copied here.
+- `lib/_shake.js`: the `createProxy` listener and its no-active-widget rule.
+- `lib/_jobs.js`: the cacheShared + rev + `__bus` registry shape.
+- `docs/accessibility-automation.md`: the fallback when listener data is absent.
+- `docs/system-grants.md`: the Tier-2 grant flow.
