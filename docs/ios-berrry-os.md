@@ -2845,6 +2845,41 @@ front of the queue.
     `testWaitingNativeCommandCancelsAtOnce` (uses the tests-only
     `BerrryCommandJobHoldNativeStarts`).
 
+#### Second `claude -p` hung (2026-11-30)
+
+On the iPad, the first `claude -p` in an app process worked and every later
+one hung for good, flat and split bundle alike. The last trace line was the
+startup `git ls-files --error-unmatch -- ':(icase).claude/settings.local.json'`
+(a `spawnSync` with a 2 s timeout).
+- ios_system ran every file command (rg, git, ...) inside
+  `NSFileCoordinator coordinateWritingItemAtURL:<process cwd>` for its whole
+  run. Every job shares that cwd, so file commands across the app ran one
+  at a time. The previous run's background `rg --files --hidden /tmp` never
+  stopped and held the coordination; the next `git` queued behind it.
+- The host's `spawnSync` then cancelled at its timeout and waited for the
+  exit with no limit, on a job that had not even started.
+- Fixes:
+  - `tools/ios/patches/ios-system-no-file-coordinator.patch` (applied by
+    `build-command-frameworks.sh` after the VFS patch): no file coordinator.
+  - `ClaudeHost.m` `spawnSync`: the timeout covers streams and exit; after
+    cancel it waits 1 s more, then returns node's shape (`status: null`,
+    `signal: 'SIGTERM'`, `error.code: 'ETIMEDOUT'`, in `node.js`) and the
+    job is reaped in the background.
+  - When Claude exits, its children are cancelled with 1 s to stop;
+    `CLAUDE_HOST_TRACE=1` prints `[claude-host] child still running 1 s
+    after cancel: <argv>` for any that don't.
+  - `bun-extra.js` answers that startup `ls-files` check itself (status 1,
+    git's "did not match" text) when the directory has no
+    `.claude/settings.local.json`, so git doesn't run at all.
+- iPad (2026-11-30), one app process: 10 `-p` in a row pass, flat
+  2823 ms and split 2776 ms median (n=5 each); before, run 2 onward hung
+  180 s. Benches: `ClaudeCommandTests/testClaudeStartupBench` (`--version`,
+  `-p`) and `testClaudeTuiStartupBench` (bare `claude` to its `❯`, then
+  double Ctrl-C), opt-in with `TEST_RUNNER_BERRRY_CLAUDE_BENCH=1`,
+  `TEST_RUNNER_BERRRY_CLAUDE_BENCH_URL=<mock>`; they time
+  `Documents/claude/cli.js` and `Documents/claude/split/core.js` when present.
+- Not known: why that `rg` ignored its cancel.
+
 ### Apps merged from main, QR Scan on iOS (2026-10-17)
 
 After merging main (inkas, qrscan, einktune, refreshlab, appdrawer, view

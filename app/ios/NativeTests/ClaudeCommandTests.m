@@ -176,6 +176,74 @@ static NSString *Plain(NSString *text) {
     }
 }
 
+// Interactive start, as typed in the terminal: bare `claude` until its ❯
+// prompt box is drawn, then Claude's own double Ctrl-C. A seeded config
+// (onboarding done, cwd trusted, the bench key approved) skips every dialog.
+// Same opt-in and bundles as testClaudeStartupBench; needs the mock URL.
+- (void)testClaudeTuiStartupBench {
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    if (![env[@"BERRRY_CLAUDE_BENCH"] isEqual:@"1"]) { XCTSkip(@"opt in with TEST_RUNNER_BERRRY_CLAUDE_BENCH=1"); }
+    NSString *mock = env[@"BERRRY_CLAUDE_BENCH_URL"];
+    if (!mock.length) { XCTSkip(@"needs TEST_RUNNER_BERRRY_CLAUDE_BENCH_URL"); }
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSMutableArray<NSString *> *bundles = [NSMutableArray array];
+    for (NSString *rel in @[@"claude/cli.js", @"claude/split/core.js"]) {
+        NSString *p = [documents stringByAppendingPathComponent:rel];
+        if ([NSFileManager.defaultManager fileExistsAtPath:p]) [bundles addObject:p];
+    }
+    if (!bundles.count) { XCTSkip(@"no bundle in Documents/claude"); }
+    int runs = MAX(1, [env[@"BERRRY_CLAUDE_BENCH_RUNS"] intValue] ?: 5);
+    NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:@"claude-tui-bench"];
+    NSString *config = [root stringByAppendingPathComponent:@"config"], *work = [root stringByAppendingPathComponent:@"work"];
+    [NSFileManager.defaultManager removeItemAtPath:root error:nil];
+    [NSFileManager.defaultManager createDirectoryAtPath:config withIntermediateDirectories:YES attributes:nil error:nil];
+    [NSFileManager.defaultManager createDirectoryAtPath:work withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *key = @"sk-ant-bench-not-a-real-key";
+    NSDictionary *trusted = @{@"hasTrustDialogAccepted": @YES, @"hasCompletedProjectOnboarding": @YES};
+    NSMutableDictionary *projects = [NSMutableDictionary dictionary];
+    projects[work] = trusted; projects[work.stringByResolvingSymlinksInPath] = trusted;
+    if ([work hasPrefix:@"/var/"]) projects[[@"/private" stringByAppendingString:work]] = trusted;
+    NSDictionary *seed = @{@"hasCompletedOnboarding": @YES, @"theme": @"dark", @"numStartups": @5, @"projects": projects,
+                           @"customApiKeyResponses": @{@"approved": @[[key substringFromIndex:key.length - 20]], @"rejected": @[]}};
+    [[NSJSONSerialization dataWithJSONObject:seed options:0 error:nil] writeToFile:[config stringByAppendingPathComponent:@".claude.json"] atomically:YES];
+
+    BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:work];
+    BerrryTestScreen *screen = [[BerrryTestScreen alloc] initWithSession:terminal columns:90 rows:28];
+    XCTAssertNotNil([screen waitFor:@"$" seconds:5]);
+    for (NSString *line in @[[@"export CLAUDE_CONFIG_DIR=" stringByAppendingString:config], [@"export ANTHROPIC_BASE_URL=" stringByAppendingString:mock],
+                             [@"export ANTHROPIC_API_KEY=" stringByAppendingString:key], @"export DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1",
+                             @"export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_ERROR_REPORTING=1"]) {
+        NSUInteger mark = screen.transcript.length;
+        [screen type:[line stringByAppendingString:@"\r"]];
+        XCTAssertTrue([screen waitForPromptAfter:mark seconds:10], @"%@", line);
+    }
+    for (int i = 0; i <= runs; i++) {  // run 0 warms the file cache
+        for (NSString *bundle in bundles) {
+            NSString *name = [bundle substringFromIndex:documents.length + 1];
+            // The terminal runs `claude` itself only when the line starts with
+            // it (a `VAR=x claude` prefix goes to the shell, which has none).
+            NSUInteger mark = screen.transcript.length;
+            [screen type:[NSString stringWithFormat:@"export BERRRY_CLAUDE_CLI=%@\r", bundle]];
+            XCTAssertTrue([screen waitForPromptAfter:mark seconds:10], @"%@", name);
+            mark = screen.transcript.length;
+            [screen type:@"claude\r"];
+            CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
+            NSString *ready = [screen waitForOutput:@"❯" after:mark seconds:180];
+            double ms = (CFAbsoluteTimeGetCurrent() - t) * 1000;
+            XCTAssertNotNil(ready, @"%@: %@", name, screen.text);
+            if (!ready) { [screen saveTranscript:@"claude-tui-bench"]; break; }
+            if (i) NSLog(@"bench %@ claude tui %.0f", name, ms);
+            [screen pumpFor:2]; // Ink turns raw mode on after its first frame
+            mark = screen.transcript.length;
+            t = CFAbsoluteTimeGetCurrent();
+            [screen type:@"\x03"]; [screen pumpFor:0.3]; [screen type:@"\x03"];
+            XCTAssertTrue([screen waitForPromptAfter:mark seconds:30], @"%@ exit: %@", name, screen.text);
+            if (i) NSLog(@"bench %@ claude tui-exit %.0f", name, (CFAbsoluteTimeGetCurrent() - t) * 1000);
+        }
+    }
+    [terminal stop]; close(terminal.clientFD);
+}
+
 - (void)testClaudeJobVersionAndHelpExit {
     if (!self.haveBundle) { XCTSkip(@"no Claude Code cli.js available"); }
     int status = -1;

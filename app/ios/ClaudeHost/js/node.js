@@ -1344,7 +1344,7 @@ define('crypto', function () {
 define('child_process', function () {
   var seq = 0;
   function sysErr(errno, syscall, path, spawnargs) {
-    var names = { 2: 'ENOENT', 13: 'EACCES', 78: 'ENOSYS', 45: 'ENOTSUP', 7: 'E2BIG', 22: 'EINVAL' };
+    var names = { 2: 'ENOENT', 13: 'EACCES', 78: 'ENOSYS', 45: 'ENOTSUP', 7: 'E2BIG', 22: 'EINVAL', 60: 'ETIMEDOUT' };
     var code = names[errno] || ('E' + errno);
     var e = new Error(syscall + ' ' + path + ' ' + code);
     e.errno = -errno; e.code = code; e.syscall = syscall; e.path = path; e.spawnargs = spawnargs;
@@ -1576,6 +1576,13 @@ define('child_process', function () {
     }
     var so = Buffer.from(r[1]), se = Buffer.from(r[2]);
     if (enc && enc !== 'buffer') { so = so.toString(enc); se = se.toString(enc); }
+    // Past its timeout: node's shape (killed, ETIMEDOUT). "abandoned" = the
+    // command did not even stop when cancelled; it is reaped later.
+    if (r[3] === 'timeout' || r[3] === 'abandoned') {
+      if (env.CLAUDE_HOST_TRACE) H.write(2, '[trace] spawnSync ' + r[3] + ' ' + JSON.stringify(n.argv).slice(0, 120) + '\n', -1);
+      var te = sysErr(60, 'spawnSync ' + n.argv[0], n.argv[0], n.argv.slice(1));
+      return { pid: 0, output: [null, so, se], stdout: so, stderr: se, status: null, signal: 'SIGTERM', error: te };
+    }
     return { pid: 0, output: [null, so, se], stdout: so, stderr: se, status: r[0], signal: null };
   }
   function execFileSync(file, args, opts) {

@@ -1,0 +1,14 @@
+--- a/ios_system.m
++++ b/ios_system.m
+@@ -4228,6 +4228,11 @@
+                                                params->isPipeOut || params->isPipeErr);
+                 NSString* currentPath = [NSFileManager.defaultManager currentDirectoryPath];
+                 commandOperatesOnFiles &= (currentPath != nil);
++                // Berrry: no NSFileCoordinator. It coordinates a write on the
++                // process cwd (shared by every job) for the command's whole
++                // run, so one long file command blocked all the others, and
++                // a job stuck in it could not be cancelled.
++                commandOperatesOnFiles = false;
+                 if (commandOperatesOnFiles && currentSession->nestingDepth == 0) {
+                     // Send a signal to the system that we're going to change the current directory:
+                     NSURL* currentURL = [NSURL fileURLWithPath:currentPath];
