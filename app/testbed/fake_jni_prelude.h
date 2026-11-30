@@ -9,7 +9,9 @@
  * against globalThis.__tbFakes. Fixture shape:
  *   { perm: {"<permString>"|"*": "granted"},
  *     content: { calendars:[{col:val,...}], instances:[...], events:[...] },
- *     location: {lat, lng, acc} | [fix, ...] }   (see __tbMakeLocation below)
+ *     location: {lat, lng, acc} | [fix, ...],   (see __tbMakeLocation below)
+ *     statics: {"com/vibe/os/Cls.method": value},  callStaticSync returns
+ *     sync: {"method": value} }                    callSync returns
  * Rows are column-keyed objects; query() reassembles them in the column order
  * the provider requested, so it's provider-agnostic.
  *
@@ -59,8 +61,9 @@ static const char* FAKE_JNI_PRELUDE =
 "    setElement: function(){ var cb=arguments[arguments.length-1]; cb(null); },\n"
 "    getField: noop, getStaticField: noop,\n"
 "    getArrayLength: function(){ return 0; },\n"
-"    callStatic: noop, callStaticSync: function(){ return null; },\n"
-"    callSync: function(){ return 0; },\n"
+"    callStatic: noop,\n"
+"    callStaticSync: function(cls, name){ var t = F.statics || {}, k = cls + '.' + name; return k in t ? t[k] : null; },\n"
+"    callSync: function(h, name){ var t = F.sync || {}; return name in t ? t[name] : 0; },\n"
 "    call: function(handle, method, sig, args, cb){\n"
 "      if (method === 'checkSelfPermission') { cb(null, permResult(args && args[0])); return; }\n"
 "      if (typeof cb === 'function') cb(null, null);\n"
