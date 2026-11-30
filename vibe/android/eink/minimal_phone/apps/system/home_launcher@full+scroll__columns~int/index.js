@@ -610,6 +610,7 @@ module.exports = {
       { spec: 'app.wifi@full()', label: 'Connectivity', section: 'More', requires: ['networkStatus'] },
       { spec: 'app.sound@full()', label: 'Sound', section: 'More', requires: ['volumeStatus'] },
       { spec: 'app.sysinfo@full()', label: 'System', section: 'More' },
+      { spec: 'app.sysmon@full()', label: 'Monitor', section: 'More' },
       // Windows programs (docs/berrry-wine.md); only hosts built with the guest.
       { spec: 'app.wine@full()', label: 'Windows', section: 'More', requires: ['wine'] },
       { spec: 'app.soccer@full()', label: 'Soccer', section: 'More', requires: ['network'] },
