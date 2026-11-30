@@ -1,5 +1,6 @@
 var calllog = require('./calllog');
 var intents = require('./_intents.js');
+var phoneCalls = require('./_calls.js');
 
 var _callLog = null;
 var _callLogGen = 0;   // bumped by each load: part of the page version
@@ -11,11 +12,25 @@ var _loadingLog = false;
 var _contact = null;
 function takeHandoff(env) {
   var h = env.cacheShared && env.cacheShared('_phoneNumber');
+  // A tel: link that opened us while Berrry is the phone app.
+  if (!h) { var tel = phoneCalls.takePendingDial(env); if (tel) h = { number: tel }; }
   if (!h) return;
   env.cacheShared('_phoneNumber', null);
   if (typeof h === 'string') h = { number: h };
   var n = String(h.number || '').replace(/[^0-9+*#]/g, '');
   if (n) _contact = { number: n, name: String(h.name || '') };
+}
+
+// The bar under the header: a live call to return to, or the offer to be the
+// phone app (then calls show in Berrry's own app.incall, not the system UI).
+// isDefault is a JNI round trip: re-asked every few seconds, not per frame.
+var _isDefault = null, _defAsked = 0;
+function topBar(env) {
+  if (!phoneCalls.available(env)) return null;
+  var st = phoneCalls.state(env);
+  if (st && st.calls && st.calls.length) return { id: 'return_call', label: 'Return to call', filled: true };
+  if (Date.now() - _defAsked > 5000) { _defAsked = Date.now(); _isDefault = phoneCalls.isDefault(env); }
+  return _isDefault ? null : { id: 'make_default', label: 'Use Berrry for calls' };
 }
 
 // Hosts that only hand a dialled number to the system (iOS) have no call log.
@@ -65,6 +80,8 @@ module.exports = {
 
       var input = env.input || {};
       var hit = input.hit;
+      if (hit === 'return_call') { env.navigate('app.incall@full()'); return true; }
+      if (hit === 'make_default') { phoneCalls.requestDefault(env); _defAsked = 0; return true; }
       if (_contact) {
         if (hit === 'call_btn' || input.key === 'Enter') { makeCall(env, _contact.number); return true; }
         if (hit === 'show_keypad') { s.number = _contact.number; s.mode = 'dialer'; _contact = null; return true; }
@@ -104,6 +121,15 @@ function phoneTree(env) {
   takeHandoff(env);
   var kids = [ui.header(env, 'Phone')];
   var y = uiHeaderHeight(env);
+  var bar = topBar(env);
+  if (bar) {
+    var barH = Math.max(uiPx(env, 48), uiMinTouchPx(env)), barY = y + GAP;
+    kids.push(card('bar', PAD, barY, W - PAD * 2, barH,
+      [bar.id, W, barY, barH, env.input.pressed], function(ctx) {  // lint-render-input: allow
+        drawButton(ctx, env, bar.label, PAD, barY, W - PAD * 2, barH, bar.id, { filled: !!bar.filled, size: FONT.body });
+      }));
+    y = barY + barH + GAP;
+  }
   if (_contact) return ui.zstack({ key: 'phone' }, kids.concat(contactNodes(env, W, H, y)));
 
   if (!hasCallLog(env)) {

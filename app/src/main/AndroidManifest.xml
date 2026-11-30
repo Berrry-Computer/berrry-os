@@ -100,6 +100,23 @@
             </intent-filter>
         </service>
 
+        <!-- Default-phone-app (ROLE_DIALER) components: this in-call UI service
+             plus the DIAL filters on the activity. Telecom binds the service for
+             every call while Berrry holds the role; it opens app.incall@full.
+             Without IN_CALL_SERVICE_RINGING the system still plays the ringtone.
+             See docs/phone-default-dialer.md. -->
+        <service
+            android:name="com.vibe.os.VibeInCallService"
+            android:permission="android.permission.BIND_INCALL_SERVICE"
+            android:exported="true">
+            <meta-data
+                android:name="android.telecom.IN_CALL_SERVICE_UI"
+                android:value="true" />
+            <intent-filter>
+                <action android:name="android.telecom.InCallService" />
+            </intent-filter>
+        </service>
+
         <activity
             android:name="com.vibe.os.VibeNativeActivity"
             android:configChanges="orientation|keyboardHidden|screenSize"
@@ -137,6 +154,20 @@
                 <data android:scheme="smsto" />
                 <data android:scheme="mms" />
                 <data android:scheme="mmsto" />
+            </intent-filter>
+
+            <!-- DIAL / tel: — required for default-phone-app eligibility; a
+                 tel: link opens app.phone with the number (takeDialIntent). -->
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tel" />
             </intent-filter>
 
             <!-- HOME intent — claims default-launcher role. Only meaningful on
