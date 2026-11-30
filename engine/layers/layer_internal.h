@@ -45,7 +45,7 @@ typedef struct {
     uint16_t slot;
     uint16_t field;
     float from, to;
-    double start_ms;
+    _Alignas(8) double start_ms; /* 8 on every ABI (i386 aligns double to 4) */
     float duration_ms;
     uint8_t ease;
     uint8_t _pad[3];

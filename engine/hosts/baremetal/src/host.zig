@@ -1,0 +1,614 @@
+//! The BerrryHost for bare x86, in Zig: fills the engine's host table
+//! (engine/berrry_host.h) with callconv(.c) hooks and runs the main loop.
+//! Display = the loader's linear framebuffer, touch = the PS/2 mouse (left
+//! button down/move/up through the input kernel's gesture classifier, the
+//! same path the Kindle and Android hosts take), keys = the PS/2 keyboard
+//! as "kbd:<name>" hits with a full BerrryKeyEvent (Android keycodes).
+//! Files = the ramfs. Audio = SB16 (sb16.zig) or AC97 (ac97.zig) through the
+//! mixer (audio.zig), as env.pcm (pcm_js.zig) and BerrryHost.pcm_*. No
+//! network, PTY or threads.
+const std = @import("std");
+const arch = @import("arch.zig");
+const serial = @import("serial.zig");
+const boot = @import("boot.zig");
+const heap = @import("heap.zig");
+const vfs = @import("vfs.zig");
+const libc = @import("libc.zig");
+const fb = @import("fb.zig");
+const kbd = @import("kbd.zig");
+const mouse = @import("mouse.zig");
+const persist = @import("persist.zig");
+const fat32 = @import("fat32.zig");
+const entropy = @import("entropy.zig");
+const berrry_io = @import("io.zig");
+const fiber = @import("fiber.zig");
+const fiber_selftest = @import("fiber_selftest.zig");
+const audio = @import("audio.zig");
+const sb16 = @import("sb16.zig");
+const ac97 = @import("ac97.zig");
+const pcm_js = @import("pcm_js.zig");
+const net = @import("net.zig");
+const http = @import("http.zig");
+// http_js.c: env.http's JS side (the request itself is http.zig on lwIP).
+extern fn bm_js_http(?*c.JSContext, c_int, [*c]c.JSValueConst) callconv(.c) c.JSValue;
+extern fn bm_http_pump(?*c.JSContext) callconv(.c) c_int;
+extern fn bm_net_set_caps(?*c.JSContext, c.JSValue, c_int) callconv(.c) void;
+
+/// engine.h, translated by build.zig (addTranslateC; @cImport is gone in 0.17).
+pub const c = @import("engine_c");
+
+const VIBE = "/vibe";
+const PLATFORM = VIBE ++ "/android/eink/minimal_phone";
+const DEFAULT_BOOT = "app.home.launcher@full+scroll(columns~int)";
+
+// ---- system bring-up --------------------------------------------------------------
+
+/// Boot check of BerrryIo random/randomSecure: 16 bytes in hex (differ
+/// every boot) and a chi-square over 64 KiB of output (255 degrees of
+/// freedom: about 255, and between 190 and 330 for 99.9% of good runs).
+fn randomSelftest() void {
+    const io = berrry_io.io;
+    var b: [16]u8 = undefined;
+    io.randomSecure(&b) catch |e| {
+        serial.print("random: randomSecure: {s} ({d} bits credited)\n", .{ @errorName(e), entropy.creditedBits() });
+        io.random(&b);
+    };
+    var big: [4096]u8 = undefined;
+    var counts: [256]u32 = @splat(0);
+    for (0..16) |_| {
+        io.random(&big);
+        for (big) |x| counts[x] += 1;
+    }
+    var chi: u64 = 0;
+    for (counts) |n| {
+        const d: i64 = @as(i64, n) - 256;
+        chi += @intCast(d * d);
+    }
+    const t0 = std.Io.Timestamp.now(io, .real);
+    serial.print("random: {x} chi2(64 KiB)={d} now={d}s\n", .{ b, chi / 256, @divFloor(t0.nanoseconds, std.time.ns_per_s) });
+}
+
+fn vfsNow() i64 {
+    return @divFloor(libc.realtimeMs(), 1000);
+}
+
+pub fn initSystem() void {
+    heap.init(boot.heap_start, boot.heap_end);
+    libc.epoch_at_boot = arch.rtcEpochSeconds() - @as(i64, @intCast(arch.millis() / 1000));
+    vfs.init(libc.epoch_at_boot);
+    vfs.now_fn = vfsNow;
+    var i: usize = 0;
+    while (i < boot.module_count) : (i += 1) {
+        const m = boot.modules[i];
+        const img = @as([*]const u8, @ptrFromInt(m.start))[0 .. m.end - m.start];
+        const n = vfs.mountTar(img);
+        serial.print("ramfs: mounted {s}: {d} files\n", .{ std.mem.sliceTo(&m.name, 0), n });
+    }
+    // writable dirs the engine expects
+    _ = vfs.mkdirP(VIBE ++ "/state") catch {};
+    _ = vfs.mkdirP(VIBE ++ "/data") catch {};
+    loadClockConf();
+    entropy.init(std.mem.asBytes(&boot.heap_end));
+    randomSelftest();
+    fiber_selftest.run(berrry_io.io);
+    fat32.now_fn = vfsNow;
+    persist.init();
+}
+
+/// /vibe/clock.conf (written by mk-image.sh): `tz=+0100` (offset from UTC
+/// as in `date +%z`) and `rtc=utc|local`. A PC that dual-boots Windows, and
+/// DOSBox-X, keep the RTC in local time; QEMU keeps UTC. Without the file:
+/// UTC RTC, UTC display.
+fn loadClockConf() void {
+    var rtc_local = false;
+    if (vfs.lookup(VIBE ++ "/clock.conf")) |n| {
+        var it = std.mem.tokenizeAny(u8, n.data, "\r\n");
+        while (it.next()) |line| {
+            if (std.mem.startsWith(u8, line, "tz=")) {
+                libc.tz_offset = parseTz(line[3..]) orelse 0;
+            } else if (std.mem.eql(u8, line, "rtc=local")) {
+                rtc_local = true;
+            }
+        }
+    }
+    if (rtc_local) libc.epoch_at_boot -= libc.tz_offset;
+    serial.print("clock: rtc={s} tz_offset={d}s epoch={d}\n", .{ if (rtc_local) "local" else "utc", libc.tz_offset, @divFloor(libc.realtimeMs(), 1000) });
+}
+
+/// "+HHMM" / "-HHMM" -> seconds east of UTC.
+fn parseTz(s: []const u8) ?i64 {
+    if (s.len != 5 or (s[0] != '+' and s[0] != '-')) return null;
+    const hh = std.fmt.parseInt(i64, s[1..3], 10) catch return null;
+    const mm = std.fmt.parseInt(i64, s[3..5], 10) catch return null;
+    const v = hh * 3600 + mm * 60;
+    return if (s[0] == '-') -v else v;
+}
+
+// ---- host hooks -----------------------------------------------------------------------
+
+var mouse_x: i32 = 0;
+var mouse_y: i32 = 0;
+
+/// Pointer acceleration, per packet on max(|dx|, |dy|) in counts (8/mm at
+/// 200 Hz, mouse.init): small moves stay 1:1 so a tap lands where aimed,
+/// faster ones go x2 above accel_t1 and x3 above accel_t2.
+/// Overridable by /vibe/mouse.conf: "accel=T1,T2" (thresholds) and
+/// "gain=G1,G2" (multipliers).
+var accel_t1: i32 = 3;
+var accel_t2: i32 = 8;
+var accel_g1: i32 = 2;
+var accel_g2: i32 = 3;
+
+fn accelGain(dx: i16, dy: i16) i32 {
+    const m = @max(@abs(@as(i32, dx)), @abs(@as(i32, dy)));
+    if (m > accel_t2) return accel_g2;
+    if (m > accel_t1) return accel_g1;
+    return 1;
+}
+
+fn loadMouseConf() void {
+    defer serial.print("mouse: accel >{d} x{d}, >{d} x{d}\n", .{ accel_t1, accel_g1, accel_t2, accel_g2 });
+    const n = vfs.lookup(VIBE ++ "/mouse.conf") orelse return;
+    var lines = std.mem.tokenizeAny(u8, n.data, "\r\n");
+    while (lines.next()) |line| {
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        var it = std.mem.tokenizeScalar(u8, line[eq + 1 ..], ',');
+        const a = std.fmt.parseInt(i32, std.mem.trim(u8, it.next() orelse continue, " "), 10) catch continue;
+        const b = std.fmt.parseInt(i32, std.mem.trim(u8, it.next() orelse continue, " "), 10) catch continue;
+        const key = std.mem.trim(u8, line[0..eq], " ");
+        if (std.mem.eql(u8, key, "accel")) {
+            accel_t1 = a;
+            accel_t2 = b;
+        } else if (std.mem.eql(u8, key, "gain")) {
+            accel_g1 = a;
+            accel_g2 = b;
+        }
+    }
+}
+var next_tick: i64 = 0;
+var fbdump_at: u64 = 0;
+var frames: u32 = 0;
+
+fn hostDisplayOpen(rp: ?*c.Runner, _: c_int, _: c_int) callconv(.c) c_int {
+    if (!fb.ok) return 0;
+    const rr = rp.?;
+    rr.width = @intCast(fb.width);
+    rr.height = @intCast(fb.height);
+    rr.has_fb = 1;
+    return 1;
+}
+
+fn presentAll(rr: *c.Runner) void {
+    const w: u32 = @intCast(rr.width);
+    const h: u32 = @intCast(rr.height);
+    fb.present(@ptrCast(rr.base), w, h, 0, 0, w, h);
+    fb.drawCursor(mouse_x, mouse_y);
+}
+
+fn hostPresent(rp: ?*c.Runner) callconv(.c) void {
+    const rr = rp.?;
+    presentAll(rr);
+    frames += 1;
+}
+
+fn hostFrameEnd(rp: ?*c.Runner) callconv(.c) void {
+    const rr = rp.?;
+    const now: i64 = @intCast(arch.millis());
+    next_tick = if (rr.timer_ms > 0) now + rr.timer_ms else 0;
+    if (rr.timer_once != 0 and rr.timer_due_ms > 0) next_tick = rr.timer_due_ms;
+}
+
+fn setBool(jc: ?*c.JSContext, obj: c.JSValue, name: [*:0]const u8, v: bool) void {
+    _ = c.JS_SetPropertyStr(jc, obj, name, c.JS_NewBool(jc, @intFromBool(v)));
+}
+
+/// A PC has a real keyboard, so the engine's overlay keyboard stays off:
+/// keyboard_inset() >= 0 tells the engine "the host keyboard is native"
+/// (0 px of screen). A touch-only machine opts back in with a file
+/// /vibe/overlay-keyboard in the ramfs (mk-image.sh --overlay-keyboard).
+var overlay_keyboard = false;
+
+fn hostKeyboardInset() callconv(.c) c_int {
+    return if (overlay_keyboard) -1 else 0;
+}
+
+fn hostKeyboardRequest(_: c_int, _: [*c]const u8) callconv(.c) void {}
+
+fn hostDescribe(jc: ?*c.JSContext, _: ?*c.Runner, system: c.JSValue, caps: c.JSValue) callconv(.c) void {
+    _ = c.JS_SetPropertyStr(jc, system, "platform", c.JS_NewString(jc, "baremetal"));
+    setBool(jc, system, "hardwareKeyboard", !overlay_keyboard);
+    setBool(jc, caps, "baremetal", true);
+    setBool(jc, caps, "framebuffer", true);
+    setBool(jc, caps, "touch", true);
+    setBool(jc, caps, "hardwareKeyboard", !overlay_keyboard);
+    setBool(jc, caps, "overlayKeyboard", overlay_keyboard);
+    setBool(jc, caps, "eink", false);
+    setBool(jc, caps, "network", net.up()); // netPoll flips it on once DHCP binds
+    setBool(jc, caps, "pty", false);
+    setBool(jc, caps, "terminal", false);
+    setBool(jc, caps, "audio", audio.driver != null);
+    setBool(jc, caps, "webview", false);
+    setBool(jc, caps, "androidJni", false);
+}
+
+fn hostBattery() callconv(.c) c_int {
+    return 100;
+}
+
+var host_table: c.BerrryHost = undefined;
+
+fn makeHost() void {
+    host_table = std.mem.zeroes(c.BerrryHost);
+    host_table.name = "baremetal";
+    host_table.display_open = hostDisplayOpen;
+    host_table.present = hostPresent;
+    host_table.frame_end = hostFrameEnd;
+    host_table.describe = hostDescribe;
+    host_table.battery_percent = hostBattery;
+    host_table.keyboard_inset = hostKeyboardInset;
+    host_table.keyboard_request = hostKeyboardRequest;
+    host_table.install_env = pcm_js.install;
+    host_table.pcm_open = audio.nativeOpen;
+    host_table.pcm_write = audio.nativeWrite;
+    host_table.pcm_status = audio.nativeStatus;
+    host_table.pcm_close = audio.nativeClose;
+    host_table.http = bm_js_http;
+    host_table.raster_color = 1;
+    host_table.env_layers = 1;
+    host_table.layer_cadence = c.LAYER_CADENCE_VSYNC;
+    c.berrry_engine_set_host(&host_table);
+}
+
+// ---- engine state -------------------------------------------------------------------
+
+var opts: c.Options = undefined;
+var r: c.Runner = undefined;
+var ctx: ?*c.JSContext = null;
+var rt: ?*c.JSRuntime = null;
+var mod: c.JSValue = undefined;
+var ctx_obj: c.JSValue = undefined;
+var env_obj: c.JSValue = undefined;
+var state_path: [*c]u8 = null;
+var active_spec: [*c]u8 = null;
+var widget_path: [*c]u8 = null;
+var routes: c.RouteStack = undefined;
+
+var widget_buf: [512:0]u8 = undefined;
+var state_buf: [512:0]u8 = undefined;
+
+fn copyZ(dst: []u8, src: []const u8) [*:0]const u8 {
+    const n = @min(src.len, dst.len - 1);
+    @memcpy(dst[0..n], src[0..n]);
+    dst[n] = 0;
+    return @ptrCast(dst.ptr);
+}
+
+fn bootSpec(buf: []u8) []const u8 {
+    if (vfs.lookup(VIBE ++ "/boot")) |n| {
+        const t = std.mem.trim(u8, n.bytes(), " \t\r\n");
+        if (t.len > 0 and t.len < buf.len) {
+            @memcpy(buf[0..t.len], t);
+            return buf[0..t.len];
+        }
+    }
+    return DEFAULT_BOOT;
+}
+
+fn renderFrame() void {
+    c.set_env_input(ctx, env_obj, null, 0, 0, 0);
+    _ = c.render_persist_frame_to_state_report(ctx, &r, mod, ctx_obj, env_obj, &opts, state_path, 0, active_spec, &routes);
+    c.drain_jobs(ctx);
+}
+
+// libm as the C engine links it (libc.zig or compiler_rt).
+extern fn floor(f64) f64;
+extern fn ceil(f64) f64;
+extern fn round(f64) f64;
+extern fn fmod(f64, f64) f64;
+extern fn lrint(f64) c_long;
+extern fn trunc(f64) f64;
+
+/// Boot-time check of the float paths widgets lean on, printed to COM1.
+fn mathSelfTest() void {
+    serial.print("selftest C: floor(1.2)={d} ceil(1.2)={d} round(2.5)={d} round(-2.5)={d} fmod(7,5)={d} fmod(-7,5)={d} lrint(2.5)={d} trunc(-1.7)={d}\n", .{ floor(1.2), ceil(1.2), round(2.5), round(-2.5), fmod(7, 5), fmod(-7, 5), lrint(2.5), trunc(-1.7) });
+    const src =
+        \\[Math.floor(6/5), Math.round(2.5), Math.round(-2.5), 7%5, 7.5%5, -7%5, 1.2|0, (6/5)>>0, 2.7>>>0,
+        \\ Math.ceil(1.2), Math.trunc(-1.7), parseInt('42px'), parseFloat('3.25'), (1.005).toFixed(2), (123.456).toFixed(1),
+        \\ (0.1+0.2).toString(), String(1/3), Math.sqrt(2), Math.sin(1), Math.pow(2,0.5), Math.max(3,7), JSON.stringify({a:1.5}),
+        \\ [0,1,2,3,4,5,6,7,8,9,10,11].map(function(i){return Math.floor(i/5)+':'+(i%5)+':'+Math.round(i*112.4)}).join(' ')].join(' ')
+    ;
+    const v = c.JS_Eval(ctx, src, src.len, "<selftest>", c.JS_EVAL_TYPE_GLOBAL);
+    const str = c.JS_ToCString(ctx, v);
+    if (str != null) {
+        serial.print("selftest JS: {s}\n", .{std.mem.span(str)});
+        c.JS_FreeCString(ctx, str);
+    } else serial.write("selftest JS: threw\n");
+    // v (a string) is left for the GC: QuickJS's inline JS_FreeValue does not
+    // translate on 32-bit NaN-boxing (translate-c isize/usize mismatch).
+}
+
+fn startEngine() bool {
+    overlay_keyboard = vfs.lookup(VIBE ++ "/overlay-keyboard") != null;
+    // /vibe/fbdump (mk-image.sh --fbdump SEC): dump the panel to port 0xE9
+    // once, SEC seconds after boot.
+    if (vfs.lookup(VIBE ++ "/fbdump")) |n| {
+        const sec = std.fmt.parseInt(u64, std.mem.trim(u8, n.data, " \r\n"), 10) catch 0;
+        if (sec > 0) fbdump_at = sec * 1000;
+    }
+    serial.print("keyboard: {s}\n", .{if (overlay_keyboard) "overlay (touch-only)" else "hardware (PS/2), no overlay"});
+    makeHost();
+    opts = std.mem.zeroes(c.Options);
+    opts.module_root_path = PLATFORM;
+    opts.stdlib_path = PLATFORM ++ "/lib/_stdlib.js";
+    opts.font_path = VIBE ++ "/fonts/Inter-Regular.ttf";
+    opts.fonts_dir = VIBE ++ "/fonts";
+    opts.data_root_path = VIBE ++ "/data";
+    opts.interactive = 1;
+    opts.refresh_mode = c.REFRESH_NONE;
+    opts.fallback_w = 800;
+    opts.fallback_h = 600;
+    opts.widget_path = copyZ(&widget_buf, PLATFORM ++ "/apps/system/home_launcher@full+scroll__columns~int/index.js");
+    opts.state_path = copyZ(&state_buf, VIBE ++ "/state/home.json");
+
+    if (c.initialize_runner(&r, &opts) != 0) {
+        serial.write("engine: initialize_runner failed\n");
+        return false;
+    }
+    serial.print("engine: {d}x{d} dpi={d} scale={d:.2} font={s}\n", .{ r.width, r.height, r.screen_dpi, r.ui_scale, if (r.font.loaded != 0) "ttf" else "bitmap" });
+
+    var sbuf: [256]u8 = undefined;
+    const spec = bootSpec(&sbuf);
+    var specz: [257]u8 = undefined;
+    const spec_z = copyZ(&specz, spec);
+    if (c.find_index_path_for_spec(&r, spec_z)) |p| {
+        _ = copyZ(&widget_buf, std.mem.span(p));
+        c.free(p);
+    } else {
+        serial.print("engine: boot spec {s} not found, using the launcher\n", .{spec});
+    }
+    const resolved = c.spec_for_widget_path(&r, opts.widget_path);
+    if (c.state_path_for_route(VIBE ++ "/state/home.json", if (resolved != null) resolved else spec_z, null)) |sp| {
+        _ = copyZ(&state_buf, std.mem.span(sp));
+        c.free(sp);
+    }
+    serial.print("engine: boot {s} ({s}) state {s}\n", .{ if (resolved != null) std.mem.span(resolved) else spec, std.mem.span(opts.widget_path), std.mem.span(opts.state_path) });
+    if (resolved != null) c.free(resolved);
+
+    routes = std.mem.zeroes(c.RouteStack);
+    if (c.create_js_context(&r, &rt, &ctx) != 0) {
+        serial.write("engine: create_js_context failed\n");
+        return false;
+    }
+    mathSelfTest();
+    const t0 = arch.millis();
+    if (c.load_js_app(ctx, &r, &opts, &mod, &ctx_obj, &env_obj, &state_path, &active_spec, &widget_path, &routes) != 0) {
+        serial.write("engine: load_js_app failed\n");
+        return false;
+    }
+    serial.print("engine: app loaded in {d} ms\n", .{arch.millis() - t0});
+    c.services_start(ctx, env_obj, r.module_root, VIBE ++ "/state");
+    const t1 = arch.millis();
+    renderFrame();
+    serial.print("engine: first frame in {d} ms, hit_zones={d}\n", .{ arch.millis() - t1, r.hit_zone_count });
+    return true;
+}
+
+// ---- input ------------------------------------------------------------------------------
+
+var touching = false;
+var touch_sx: c_int = 0;
+var touch_sy: c_int = 0;
+var touch_target: c.GestureTarget = undefined;
+var counter: c_int = 0;
+
+fn hitOrNull(t: *const c.GestureTarget) [*c]const u8 {
+    return if (t.hit[0] != 0) @ptrCast(&t.hit) else null;
+}
+
+fn touchDown(x: c_int, y: c_int) void {
+    touching = true;
+    touch_sx = x;
+    touch_sy = y;
+    c.gesture_target_at(&r, x, y, &touch_target);
+    const hit = hitOrNull(&touch_target);
+    serial.print("touch down {d},{d} hit={s}\n", .{ x, y, if (hit != null) std.mem.span(hit) else "(none)" });
+    _ = c.kernel_touch(ctx, 0, x, y, @intCast(arch.millis()), hit);
+    c.begin_input_dispatch(ctx, &r, hit, 1, x, y, &touch_target, "press");
+    c.set_env_press_feedback_input(ctx, env_obj, x, y, hit);
+    var a: c_longlong = 0;
+    var b: c_longlong = 0;
+    _ = c.render_feedback_frame(ctx, &r, mod, ctx_obj, env_obj, 0, &a, &b);
+}
+
+fn touchMove(x: c_int, y: c_int) void {
+    const bits = c.kernel_touch(ctx, 1, x, y, @intCast(arch.millis()), null);
+    if (bits & c.KERNEL_MOVE_DRAG != 0) {
+        _ = c.dispatch_touch_drag(ctx, &r, &mod, ctx_obj, env_obj, &opts, &state_path, &active_spec, &widget_path, &routes, touch_sx, touch_sy, x, y, 0, null, &touch_target);
+    }
+}
+
+fn touchUp(x: c_int, y: c_int) void {
+    touching = false;
+    const g = c.kernel_touch(ctx, 2, x, y, @intCast(arch.millis()), null);
+    const code = g & 15;
+    const kind: [*:0]const u8 = if (code == c.KERNEL_GESTURE_HOLD) "hold" else "tap";
+    if (code == c.KERNEL_GESTURE_SWIPE) {
+        const dir = c.kernel_swipe_dir(g);
+        serial.print("touch swipe {s}\n", .{std.mem.span(dir)});
+        _ = c.dispatch_touch_swipe(ctx, &r, &mod, ctx_obj, env_obj, &opts, &state_path, &active_spec, &widget_path, &routes, dir, touch_sx, touch_sy, x, y, &counter, &touch_target);
+    } else if (code == c.KERNEL_GESTURE_DRAGEND) {
+        _ = c.dispatch_touch_drag(ctx, &r, &mod, ctx_obj, env_obj, &opts, &state_path, &active_spec, &widget_path, &routes, touch_sx, touch_sy, x, y, 1, &counter, &touch_target);
+        r.pending_render = 1;
+    } else if (code == c.KERNEL_GESTURE_TAP or code == c.KERNEL_GESTURE_HOLD) {
+        var target = touch_target;
+        var hit = hitOrNull(&touch_target);
+        if (g & c.KERNEL_GESTURE_CHECK_TARGET != 0) {
+            var now: c.GestureTarget = undefined;
+            c.gesture_target_at(&r, touch_sx, touch_sy, &now);
+            if (c.touch_target_changed(&touch_target, &now) != 0) {
+                serial.write("touch cancel (target changed)\n");
+                _ = c.dispatch_hit_input_kind(ctx, &r, &mod, ctx_obj, env_obj, &opts, &state_path, &active_spec, &widget_path, &routes, null, 0, touch_sx, touch_sy, &touch_target, "cancel", 0);
+                return;
+            }
+            target = now;
+            hit = hitOrNull(&target);
+        }
+        serial.print("touch {s} {d},{d} hit={s}\n", .{ std.mem.span(kind), touch_sx, touch_sy, if (hit != null) std.mem.span(hit) else "(none)" });
+        _ = c.dispatch_hit_input_kind(ctx, &r, &mod, ctx_obj, env_obj, &opts, &state_path, &active_spec, &widget_path, &routes, hit, 1, touch_sx, touch_sy, &touch_target, kind, 0);
+    } else {
+        _ = c.kernel_touch(ctx, 3, x, y, @intCast(arch.millis()), null);
+        r.pending_render = 1;
+    }
+}
+
+fn keyDispatch(k: *const kbd.Key) void {
+    var ev = std.mem.zeroes(c.BerrryKeyEvent);
+    const name = k.nameSlice();
+    const text = k.textSlice();
+    @memcpy(ev.key[0..name.len], name);
+    @memcpy(ev.text[0..text.len], text);
+    ev.key_code = k.code;
+    ev.raw_key_code = k.code;
+    ev.alt = @intFromBool(k.alt);
+    ev.ctrl = @intFromBool(k.ctrl);
+    var hit: [64]u8 = undefined;
+    var n: usize = 0;
+    for ("kbd:") |ch| {
+        hit[n] = ch;
+        n += 1;
+    }
+    if (std.mem.eql(u8, name, " ")) {
+        for ("space") |ch| {
+            hit[n] = ch;
+            n += 1;
+        }
+    } else {
+        for (name) |ch| {
+            if (n >= hit.len - 1) break;
+            hit[n] = std.ascii.toLower(ch);
+            n += 1;
+        }
+    }
+    hit[n] = 0;
+    serial.print("key {s}\n", .{hit[0..n]});
+    c.runner_set_key_event(&r, &ev);
+    _ = c.dispatch_hit_input(ctx, &r, &mod, ctx_obj, env_obj, &opts, &state_path, &active_spec, &widget_path, &routes, @ptrCast(&hit), 0, 0, 0);
+    c.runner_set_key_event(&r, null);
+}
+
+fn pollInput() void {
+    while (kbd.poll()) |k| {
+        if (k.name_len == 0) continue;
+        keyDispatch(&k);
+        c.drain_jobs(ctx);
+    }
+    var moved = false;
+    const W: i32 = @intCast(fb.width);
+    const H: i32 = @intCast(fb.height);
+    while (mouse.poll()) |p| {
+        const g = accelGain(p.dx, p.dy);
+        mouse_x = std.math.clamp(mouse_x + @as(i32, p.dx) * g, 0, W - 1);
+        mouse_y = std.math.clamp(mouse_y + @as(i32, p.dy) * g, 0, H - 1);
+        const down = p.buttons & 1 != 0;
+        if (down and !touching) {
+            touchDown(mouse_x, mouse_y);
+        } else if (down and touching) {
+            touchMove(mouse_x, mouse_y);
+        } else if (!down and touching) {
+            touchMove(mouse_x, mouse_y);
+            touchUp(mouse_x, mouse_y);
+        }
+        c.drain_jobs(ctx);
+        moved = true;
+    }
+    if (moved) {
+        fb.eraseCursor(@ptrCast(r.base), @intCast(r.width), @intCast(r.height));
+        fb.drawCursor(mouse_x, mouse_y);
+    }
+}
+
+/// /vibe/audiotest (mk-image.sh --audiotest): "tone HZ MS" plays a sine
+/// from the kernel through the mixer, "js HZ MS" / "stream HZ MS" through
+/// env.pcm (pcm_js.selftest).
+fn audioTest() void {
+    const n = vfs.lookup(VIBE ++ "/audiotest") orelse return;
+    var it = std.mem.tokenizeAny(u8, n.data, " \r\n");
+    const mode = it.next() orelse return;
+    const hz = std.fmt.parseInt(u32, it.next() orelse "440", 10) catch 440;
+    const ms = std.fmt.parseInt(u32, it.next() orelse "1000", 10) catch 1000;
+    if (std.mem.eql(u8, mode, "tone")) {
+        audio.playTone(hz, ms);
+    } else if (std.mem.eql(u8, mode, "js") or std.mem.eql(u8, mode, "stream")) {
+        pcm_js.selftest(ctx, env_obj, mode[0] == 's', hz, ms);
+        c.drain_jobs(ctx);
+    }
+}
+
+// ---- main loop --------------------------------------------------------------------------
+
+/// NIC -> lwIP, request timeouts, finished env.http callbacks, and the
+/// `network` capability once DHCP has bound an address.
+fn netPoll() void {
+    net.poll();
+    http.tick();
+    if (bm_http_pump(ctx) > 0) r.pending_render = 1;
+    if (net.takeBoundEvent()) {
+        bm_net_set_caps(ctx, env_obj, 1);
+        r.pending_render = 1;
+    }
+}
+
+pub fn run() void {
+    initSystem();
+    kbd.init();
+    mouse.init();
+    loadMouseConf();
+    mouse_x = @intCast(fb.width / 2);
+    mouse_y = @intCast(fb.height / 2);
+    const card = sb16.init() or ac97.init();
+    if (!startEngine()) {
+        fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
+        return;
+    }
+    if (card) audioTest();
+    net.init();
+    var last_report: u64 = 0;
+    while (true) {
+        pollInput();
+        netPoll();
+        fiber.runReady();
+        audio.tick();
+        if (pcm_js.pump() > 0) c.drain_jobs(ctx);
+        if (c.services_tick(ctx) != 0) r.pending_render = 1;
+        c.drain_jobs(ctx);
+        if (c.handle_pending_navigation(ctx, &r, &mod, ctx_obj, env_obj, &opts, &state_path, &active_spec, &widget_path, &routes) > 0) {
+            serial.print("nav -> {s} (depth {d})\n", .{ if (active_spec != null) std.mem.span(active_spec) else "?", routes.count });
+            touching = false;
+            r.pending_render = 1;
+        }
+        const now: i64 = @intCast(arch.millis());
+        if (next_tick > 0 and now >= next_tick) r.pending_render = 1;
+        if (r.pending_render != 0) {
+            r.pending_render = 0;
+            renderFrame();
+        } else {
+            const lw = c.berrry_layers_wait_ms(&r);
+            if (lw == 0 and c.berrry_layers_frame(&r) != 0) presentAll(&r);
+            _ = c.persist_state_if_due(ctx, env_obj, &opts, state_path, active_spec, &routes);
+            persist.flush(1000);
+        }
+        const ms = arch.millis();
+        if (fbdump_at > 0 and ms >= fbdump_at) {
+            fbdump_at = 0;
+            serial.print("fbdump: panel -> port 0xE9\n", .{});
+            fb.dumpE9(2);
+        }
+        if (ms - last_report >= 10000) {
+            last_report = ms;
+            const st = heap.stats();
+            serial.print("alive ms={d} frames={d} heap live={d}K peak={d}K fibers={d} switches={d} heartbeat={d}\n", .{ ms, frames, st.live / 1024, st.peak / 1024, fiber.stats.live, fiber.stats.switches, fiber_selftest.heartbeats });
+            net.logStats();
+        }
+        if (r.pending_render == 0) arch.stiHlt();
+    }
+}

@@ -1,0 +1,391 @@
+//! Cooperative fibers for BerrryIo's async/concurrent/await/cancel, groups,
+//! sleep and futex slots. One CPU, no preemption: a fiber runs until it
+//! blocks in an Io call (sleep, futexWait, await, groupAwait) and then
+//! switches back to the scheduler, which is the kernel main loop
+//! (`runReady`, once per pass) or a blocking Io call made from the main
+//! context (it pumps the fibers and halts until the next IRQ).
+//!
+//! The context switch is std/Io/fiber.zig's x86_64 one in i386 registers
+//! (std only covers aarch64/riscv64/x86_64): save esp/ebp/eip of the old
+//! context, load the new, every other register is a clobber. Topology is a
+//! star: fibers only ever switch to and from the main context.
+//!
+//! IRQ handlers never touch fibers; a fiber waiting on hardware polls or is
+//! woken by the main loop.
+const std = @import("std");
+const Io = std.Io;
+const arch = @import("arch.zig");
+const heap = @import("heap.zig");
+
+pub const stack_size = 64 * 1024;
+
+const Context = extern struct { esp: u32 = 0, ebp: u32 = 0, eip: u32 = 0 };
+const Switch = extern struct { old: *Context, new: *Context };
+
+inline fn contextSwitch(s: *const Switch) *const Switch {
+    return asm volatile (
+        \\ movl 0(%%esi), %%eax
+        \\ movl 4(%%esi), %%ecx
+        \\ movl $0f, %%edx
+        \\ movl %%esp, 0(%%eax)
+        \\ movl %%ebp, 4(%%eax)
+        \\ movl %%edx, 8(%%eax)
+        \\ movl 0(%%ecx), %%esp
+        \\ movl 4(%%ecx), %%ebp
+        \\ jmpl *8(%%ecx)
+        \\0:
+        : [received] "={esi}" (-> *const Switch),
+        : [send] "{esi}" (s),
+        : .{ .eax = true, .ecx = true, .edx = true, .ebx = true, .esi = true, .edi = true, .st0 = true, .st1 = true, .st2 = true, .st3 = true, .st4 = true, .st5 = true, .st6 = true, .st7 = true, .fpsr = true, .eflags = true, .dirflag = true, .memory = true });
+}
+
+const State = enum { ready, waiting, done };
+
+pub const Fiber = struct {
+    ctx: Context = .{},
+    stack: []u8,
+    state: State = .ready,
+    start: ?*const fn (*const anyopaque, *anyopaque) void = null,
+    group_start: ?*const fn (*const anyopaque) void = null,
+    arg: []u8,
+    result: []u8,
+    arg_align: std.mem.Alignment,
+    result_align: std.mem.Alignment,
+    // Blocking: woken at wake_at (ms, 0 = never), by futexWake on wait_ptr,
+    // by its future/group finishing, or by a cancel request.
+    wake_at: u64 = 0,
+    wait_ptr: ?*const u32 = null,
+    woken: bool = false,
+    cancel_pending: bool = false,
+    protection: Io.CancelProtection = .unblocked,
+    group: ?*Io.Group = null,
+    awaiter: ?*Fiber = null, // fiber blocked in await on us (null: main or nobody)
+};
+
+var fibers: std.ArrayList(*Fiber) = .empty;
+var current: ?*Fiber = null; // null = the main context
+var main_ctx: Context = .{};
+var main_cancel_pending = false;
+var main_protection: Io.CancelProtection = .unblocked;
+
+pub var stats: struct { spawned: u32 = 0, switches: u64 = 0, live: u32 = 0 } = .{};
+
+const gpa = heap.allocator;
+
+// ---- creation ---------------------------------------------------------------
+
+fn create(arg: []const u8, arg_align: std.mem.Alignment, result_len: usize, result_align: std.mem.Alignment) ?*Fiber {
+    const f = gpa.create(Fiber) catch return null;
+    // The heap aligns to 8; the stack top is rounded down to 16 below.
+    const stack = gpa.alloc(u8, stack_size) catch {
+        gpa.destroy(f);
+        return null;
+    };
+    const a = gpa.rawAlloc(@max(arg.len, 1), arg_align, @returnAddress()) orelse {
+        gpa.free(stack);
+        gpa.destroy(f);
+        return null;
+    };
+    const r = gpa.rawAlloc(@max(result_len, 1), result_align, @returnAddress()) orelse {
+        gpa.rawFree(a[0..@max(arg.len, 1)], arg_align, @returnAddress());
+        gpa.free(stack);
+        gpa.destroy(f);
+        return null;
+    };
+    @memcpy(a[0..arg.len], arg);
+    f.* = .{ .stack = stack, .arg = a[0..arg.len], .result = r[0..result_len], .arg_align = arg_align, .result_align = result_align };
+    // First switch "returns" into entry with esp at the stack top (16-aligned)
+    // and ebp 0 (ends frame-pointer walks).
+    f.ctx = .{ .esp = (@intFromPtr(stack.ptr) + stack_size - 16) & ~@as(u32, 15), .ebp = 0, .eip = @intFromPtr(&entry) };
+    fibers.append(gpa, f) catch {
+        destroy(f);
+        return null;
+    };
+    stats.spawned += 1;
+    stats.live += 1;
+    return f;
+}
+
+fn destroy(f: *Fiber) void {
+    gpa.rawFree(f.arg.ptr[0..@max(f.arg.len, 1)], f.arg_align, @returnAddress());
+    gpa.rawFree(f.result.ptr[0..@max(f.result.len, 1)], f.result_align, @returnAddress());
+    gpa.free(f.stack);
+    for (fibers.items, 0..) |g, i| if (g == f) {
+        _ = fibers.swapRemove(i);
+        break;
+    };
+    gpa.destroy(f);
+    stats.live -= 1;
+}
+
+fn entry() callconv(.naked) noreturn {
+    asm volatile ("call berrry_fiber_main");
+}
+
+export fn berrry_fiber_main() callconv(.c) noreturn {
+    const f = current.?;
+    if (f.start) |s| s(f.arg.ptr, f.result.ptr) else if (f.group_start) |s| s(f.arg.ptr);
+    f.state = .done;
+    if (f.awaiter) |w| wake(w);
+    if (f.group) |g| {
+        g.state -= 1;
+        if (g.state == 0) wakeGroupWaiters(g);
+    }
+    yieldToMain();
+    unreachable;
+}
+
+// ---- switching ----------------------------------------------------------------
+
+fn switchTo(f: *Fiber) void {
+    const prev = current;
+    current = f;
+    stats.switches += 1;
+    const s: Switch = .{ .old = &main_ctx, .new = &f.ctx };
+    _ = contextSwitch(&s);
+    current = prev;
+}
+
+fn yieldToMain() void {
+    const f = current.?;
+    const s: Switch = .{ .old = &f.ctx, .new = &main_ctx };
+    _ = contextSwitch(&s);
+}
+
+fn wake(f: *Fiber) void {
+    if (f.state == .waiting) {
+        f.woken = true;
+        f.state = .ready;
+    }
+}
+
+fn wakeGroupWaiters(g: *Io.Group) void {
+    for (fibers.items) |f| if (f.state == .waiting and f.wait_ptr == groupWord(g)) wake(f);
+}
+
+fn groupWord(g: *Io.Group) *const u32 {
+    return @ptrCast(&g.state);
+}
+
+/// Run every runnable fiber once. Called by the main loop each pass and by
+/// blocking calls made from the main context. Frees finished group tasks.
+/// Passes repeat while a fiber woke another (up to max_passes, so the main
+/// loop still gets its turn when fibers keep each other busy).
+pub const max_passes = 64;
+
+pub fn runReady() void {
+    if (current != null) return;
+    var pass: u32 = 0;
+    while (pass < max_passes) : (pass += 1) {
+        const now = arch.millis();
+        var ran = false;
+        var i: usize = 0;
+        while (i < fibers.items.len) : (i += 1) {
+            const f = fibers.items[i];
+            if (f.state == .waiting and f.wake_at != 0 and now >= f.wake_at) f.state = .ready;
+            if (f.state == .ready) {
+                switchTo(f);
+                ran = true;
+            }
+        }
+        if (!ran) break;
+    }
+    var i: usize = 0;
+    // Group tasks free themselves when they finish (std.Io.Group's contract).
+    while (i < fibers.items.len) {
+        const f = fibers.items[i];
+        if (f.state == .done and f.group != null) {
+            destroy(f);
+        } else i += 1;
+    }
+}
+
+pub fn pending() bool {
+    for (fibers.items) |f| if (f.state != .done) return true;
+    return false;
+}
+
+/// Block the current context until `done()` or the timeout or a cancel.
+/// In a fiber: park and switch to main. In main: pump fibers and hlt.
+fn block(ctx: anytype, comptime done: fn (@TypeOf(ctx)) bool, deadline: u64, wait_ptr: ?*const u32, cancelable: bool) Io.Cancelable!void {
+    while (!done(ctx)) {
+        if (cancelable) try checkCancelNow();
+        if (deadline != 0 and arch.millis() >= deadline) return;
+        if (current) |f| {
+            f.state = .waiting;
+            f.wake_at = deadline;
+            f.wait_ptr = wait_ptr;
+            f.woken = false;
+            yieldToMain();
+            f.wait_ptr = null;
+            if (wait_ptr != null and f.woken) return; // futex: woken counts as done
+        } else {
+            runReady();
+            if (!done(ctx)) arch.stiHlt();
+        }
+    }
+}
+
+// ---- cancelation --------------------------------------------------------------
+
+fn checkCancelNow() Io.Cancelable!void {
+    if (current) |f| {
+        if (f.cancel_pending and f.protection == .unblocked) {
+            f.cancel_pending = false;
+            return error.Canceled;
+        }
+    } else if (main_cancel_pending and main_protection == .unblocked) {
+        main_cancel_pending = false;
+        return error.Canceled;
+    }
+}
+
+fn requestCancel(f: *Fiber) void {
+    f.cancel_pending = true;
+    wake(f);
+}
+
+// ---- std.Io vtable slots -------------------------------------------------------
+
+fn deadlineMs(t: Io.Timeout) u64 {
+    return switch (t) {
+        .none => 0,
+        .duration => |d| arch.millis() + nsToMs(d.raw.nanoseconds),
+        .deadline => |d| blk: {
+            const now: i96 = switch (d.clock) {
+                .real => @as(i96, @import("libc.zig").realtimeMs()) * std.time.ns_per_ms,
+                else => @as(i96, arch.millis()) * std.time.ns_per_ms,
+            };
+            break :blk arch.millis() + nsToMs(d.raw.nanoseconds - now);
+        },
+    };
+}
+
+fn nsToMs(ns: i96) u64 {
+    if (ns <= 0) return 1; // already due: wake on the next pass
+    return @intCast(@max(1, @divFloor(ns + std.time.ns_per_ms - 1, std.time.ns_per_ms)));
+}
+
+pub fn async(_: ?*anyopaque, result: []u8, result_alignment: std.mem.Alignment, context: []const u8, context_alignment: std.mem.Alignment, start: *const fn (*const anyopaque, *anyopaque) void) ?*Io.AnyFuture {
+    const f = create(context, context_alignment, result.len, result_alignment) orelse {
+        start(context.ptr, result.ptr); // no memory: run it now (allowed by async)
+        return null;
+    };
+    f.start = start;
+    return @ptrCast(f);
+}
+
+pub fn concurrent(_: ?*anyopaque, result_len: usize, result_alignment: std.mem.Alignment, context: []const u8, context_alignment: std.mem.Alignment, start: *const fn (*const anyopaque, *anyopaque) void) Io.ConcurrentError!*Io.AnyFuture {
+    const f = create(context, context_alignment, result_len, result_alignment) orelse return error.ConcurrencyUnavailable;
+    f.start = start;
+    return @ptrCast(f);
+}
+
+fn isDone(f: *Fiber) bool {
+    return f.state == .done;
+}
+
+pub fn await(_: ?*anyopaque, any_future: *Io.AnyFuture, result: []u8, result_alignment: std.mem.Alignment) void {
+    const f: *Fiber = @ptrCast(@alignCast(any_future));
+    if (current) |me| f.awaiter = me;
+    block(f, isDone, 0, null, false) catch unreachable;
+    @memcpy(result, f.result[0..result.len]);
+    _ = result_alignment;
+    destroy(f);
+}
+
+pub fn cancel(ud: ?*anyopaque, any_future: *Io.AnyFuture, result: []u8, result_alignment: std.mem.Alignment) void {
+    const f: *Fiber = @ptrCast(@alignCast(any_future));
+    if (f.state != .done) requestCancel(f);
+    await(ud, any_future, result, result_alignment);
+}
+
+const group_token: u8 = 0;
+
+fn groupSpawn(g: *Io.Group, context: []const u8, context_alignment: std.mem.Alignment, start: *const fn (*const anyopaque) void) ?*Fiber {
+    const f = create(context, context_alignment, 0, .@"1") orelse return null;
+    f.group_start = start;
+    f.group = g;
+    g.state += 1;
+    g.token.store(@constCast(@ptrCast(&group_token)), .release);
+    return f;
+}
+
+pub fn groupAsync(_: ?*anyopaque, g: *Io.Group, context: []const u8, context_alignment: std.mem.Alignment, start: *const fn (*const anyopaque) void) void {
+    if (groupSpawn(g, context, context_alignment, start) == null) start(context.ptr);
+}
+
+pub fn groupConcurrent(_: ?*anyopaque, g: *Io.Group, context: []const u8, context_alignment: std.mem.Alignment, start: *const fn (*const anyopaque) void) Io.ConcurrentError!void {
+    _ = groupSpawn(g, context, context_alignment, start) orelse return error.ConcurrencyUnavailable;
+}
+
+fn groupIdle(g: *Io.Group) bool {
+    return g.state == 0;
+}
+
+pub fn groupAwait(_: ?*anyopaque, g: *Io.Group, _: *anyopaque) Io.Cancelable!void {
+    var canceled = false;
+    while (!groupIdle(g)) {
+        block(g, groupIdle, 0, groupWord(g), true) catch {
+            // Propagate to the members, keep waiting, report at the end.
+            canceled = true;
+            for (fibers.items) |f| if (f.group == g and f.state != .done) requestCancel(f);
+        };
+    }
+    g.token.store(null, .release);
+    if (canceled) return error.Canceled;
+}
+
+pub fn groupCancel(_: ?*anyopaque, g: *Io.Group, _: *anyopaque) void {
+    for (fibers.items) |f| if (f.group == g and f.state != .done) requestCancel(f);
+    while (!groupIdle(g)) block(g, groupIdle, 0, groupWord(g), false) catch unreachable;
+    g.token.store(null, .release);
+}
+
+pub fn recancel(_: ?*anyopaque) void {
+    if (current) |f| f.cancel_pending = true else main_cancel_pending = true;
+}
+
+pub fn swapCancelProtection(_: ?*anyopaque, new: Io.CancelProtection) Io.CancelProtection {
+    const p = if (current) |f| &f.protection else &main_protection;
+    const old = p.*;
+    p.* = new;
+    return old;
+}
+
+pub fn checkCancel(_: ?*anyopaque) Io.Cancelable!void {
+    return checkCancelNow();
+}
+
+fn never(_: void) bool {
+    return false;
+}
+
+pub fn sleep(_: ?*anyopaque, t: Io.Timeout) Io.Cancelable!void {
+    const d = deadlineMs(t);
+    try block({}, never, if (d == 0) std.math.maxInt(u64) else d, null, true);
+}
+
+const FutexWait = struct { ptr: *const u32, expected: u32 };
+fn futexChanged(w: FutexWait) bool {
+    return @as(*const volatile u32, w.ptr).* != w.expected;
+}
+
+pub fn futexWait(_: ?*anyopaque, ptr: *const u32, expected: u32, t: Io.Timeout) Io.Cancelable!void {
+    try block(FutexWait{ .ptr = ptr, .expected = expected }, futexChanged, deadlineMs(t), ptr, true);
+}
+
+pub fn futexWaitUncancelable(_: ?*anyopaque, ptr: *const u32, expected: u32) void {
+    block(FutexWait{ .ptr = ptr, .expected = expected }, futexChanged, 0, ptr, false) catch unreachable;
+}
+
+pub fn futexWake(_: ?*anyopaque, ptr: *const u32, max_waiters: u32) void {
+    var n: u32 = 0;
+    for (fibers.items) |f| {
+        if (n >= max_waiters) break;
+        if (f.state == .waiting and f.wait_ptr == ptr) {
+            wake(f);
+            n += 1;
+        }
+    }
+}
