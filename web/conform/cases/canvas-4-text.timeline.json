@@ -1,0 +1,31 @@
+{
+  "v": 1,
+  "spec": "app.canvas@full",
+  "about": "app.canvas@full page 4 (Text): every ctx call of that group",
+  "geometry": {
+    "w": 600,
+    "h": 800,
+    "dpi": 160
+  },
+  "cadence": "ink",
+  "caps": "web",
+  "seed": 1,
+  "clock": {
+    "start": 1780000000000,
+    "dt": 16
+  },
+  "state": {
+    "page": 4
+  },
+  "events": [
+    {
+      "t": 0
+    },
+    {
+      "t": 200,
+      "settle": true
+    }
+  ],
+  "compare": [ "api", "calls", "zones", "scene", "state", "errors", "pixels" ],
+  "frames": "last"
+}

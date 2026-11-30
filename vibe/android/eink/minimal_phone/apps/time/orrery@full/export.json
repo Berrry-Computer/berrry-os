@@ -1,0 +1,8 @@
+{
+  "name": "Orrery",
+  "bundleId": "com.berrry.app.orrery",
+  "version": "1.0",
+  "root": "app.orrery@full()",
+  "category": "public.app-category.education",
+  "window": { "w": 600, "h": 800, "minW": 360, "minH": 480 }
+}

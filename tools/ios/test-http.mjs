@@ -10,15 +10,14 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const qjs = join(root, 'tools/kindle/artifacts/quickjs-2026-06-04');
 const out = join(root, 'build/ios-http-smoke');
+// The engine as one library (app/mac/build-engine.sh, shared with the Mac
+// host); the UIKit/AV/GLES parts Runtime.m calls are stubbed (AppleHostStubs.m).
+const engine = execFileSync('bash', [join(root, 'app/mac/build-engine.sh')],
+  { stdio: ['ignore', 'pipe', 'inherit'] }).toString().trim();
 execFileSync('xcrun', ['clang', '-fobjc-arc', '-fblocks', '-fwrapv', '-D_GNU_SOURCE',
-  '-DCONFIG_VERSION="2026-06-04"', '-I' + qjs, '-I' + join(root, 'engine'),
-  '-I' + join(root, 'app/jni'), join(root, 'tools/ios/http-smoke.m'),
-  ...['util', 'modules', 'raster', 'canvas', 'canvas_ext', 'terminal',
-    'input', 'env', 'fs', 'widgets', 'state', 'runtime',
-    'layers_env'].map((f) => join(root, 'engine', f + '.c')),
-  ...['layer_model', 'layer_cpu', 'layer_gpu_none',
-    'layer_scene'].map((f) => join(root, 'engine/layers', f + '.c')),
-  ...['quickjs.c', 'libregexp.c', 'libunicode.c', 'cutils.c', 'dtoa.c'].map((f) => join(qjs, f)),
+  '-DCONFIG_VERSION="2026-06-04"', '-target', 'arm64-apple-macos14', '-iquote', qjs,
+  '-I' + join(root, 'engine'), '-I' + join(root, 'app/jni'),
+  join(root, 'tools/ios/http-smoke.m'), join(root, 'app/mac/AppleHostStubs.m'), engine,
   '-framework', 'Foundation', '-o', out], { stdio: 'inherit' });
 
 // Echo the POST body and the test header back as JSON.

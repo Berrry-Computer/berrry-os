@@ -713,6 +713,14 @@ typedef struct {
      * while covering nothing. Fixtures live in app/testbed/fixtures/; the
      * prelude is app/testbed/fake_jni_prelude.h. */
     const char *fakes_path;
+    /* --caps file.json: env.capabilities is exactly this object (a
+     * conformance profile, web/conform/caps/), replacing what the host's
+     * describe() computed. env.system is left alone. */
+    const char *caps_path;
+    /* --timeline file.json: a conformance timeline (web/conform/README.md)
+     * the host runner plays on the virtual clock. Hosts without a timeline
+     * loop ignore it. */
+    const char *timeline_path;
     int duration_ms;
     int report_each_frame;
     int refresh_mode;
@@ -1321,5 +1329,29 @@ void term_init_grid(BerrryTerminal *t, int cols, int rows);
 void term_feed_byte(BerrryTerminal *t, unsigned char ch);
 void term_resize(BerrryTerminal *t, int cols, int rows);
 int host_keyboard_inset(void);
+
+/* engine/trace.c: conformance switches (docs/web-conformance.md). Every one
+ * is an env var read once (berrry_trace_init); off, each hook is one branch.
+ * The virtual clock is on only while a host's timeline loop drives it:
+ * monotonic_ms() then returns g_berrry_vclock_ms. */
+extern volatile long long g_berrry_vclock_ms;
+void berrry_vclock_start(void);
+void berrry_vclock_set(long long rel_ms);
+long long berrry_vclock_rel(void);
+void berrry_trace_init(void);
+void berrry_trace_close(void);
+/* BERRRY_CONFORM: the determinism prelude; BERRRY_TRACE_CALLS: the trace
+ * line formatter. Called before the stdlib is evaluated. */
+int berrry_conform_install(JSContext *ctx);
+/* BERRRY_TRACE_CALLS: wrap the functions of ctx and env (after make_env). */
+void berrry_trace_wrap(JSContext *ctx, JSValueConst ctx_obj, JSValueConst env_obj);
+void berrry_trace_frame_begin(Runner *r);
+void berrry_trace_frame_end(JSContext *ctx, Runner *r);
+int berrry_trace_frame(void);
+/* Calls made while suspended are not traced (the engine's overlay keyboard). */
+void berrry_trace_suspend(int on);
+void berrry_trace_mark(const char *label);
+/* BERRRY_TRACE_FILES: op "read"/"write", the widget's argument, the host path. */
+void berrry_trace_file(const char *op, const char *arg, const char *path);
 
 #endif /* BERRRY_ENGINE_H */

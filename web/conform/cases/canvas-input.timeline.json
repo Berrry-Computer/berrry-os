@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "spec": "app.canvas@full",
+  "about": "input: tap the antialias toggle on Shapes, swipe to Strokes, arrow key to Paths",
+  "geometry": {"w": 600, "h": 800, "dpi": 160},
+  "cadence": "ink",
+  "caps": "web",
+  "seed": 1,
+  "clock": {"start": 1780000000000, "dt": 16},
+  "events": [
+    {"t": 0},
+    {"t": 100, "tap": "aa"},
+    {"t": 400, "swipe": "left"},
+    {"t": 800, "settle": true},
+    {"t": 1000, "key": "ArrowRight"},
+    {"t": 1400, "drag": [450, 500, 150, 500], "steps": 6, "dragEnd": true},
+    {"t": 2000, "settle": true}
+  ],
+  "compare": ["api", "calls", "zones", "scene", "state", "errors", "pixels"],
+  "frames": "each"
+}

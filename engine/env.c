@@ -416,6 +416,22 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, caps, "bgTimer", JS_NewBool(ctx, 0));
     /* The host flips what it actually has (identity, display, network, pty). */
     if (host->describe) host->describe(ctx, r, system, caps);
+    /* --caps: one capability profile on every host of a conformance run
+     * (docs/web-conformance.md), so apps branch the same way. */
+    if (opts->caps_path && *opts->caps_path) {
+        size_t clen = 0;
+        char *cjson = read_file(opts->caps_path, &clen);
+        JSValue forced = cjson ? JS_ParseJSON(ctx, cjson, clen, opts->caps_path) : JS_UNDEFINED;
+        free(cjson);
+        if (JS_IsObject(forced)) {
+            JS_FreeValue(ctx, caps);
+            caps = forced;
+        } else {
+            if (JS_IsException(forced)) { JSValue ex = JS_GetException(ctx); JS_FreeValue(ctx, ex); }
+            JS_FreeValue(ctx, forced);
+            fprintf(stderr, "warn: --caps %s: not a JSON object, host caps kept\n", opts->caps_path);
+        }
+    }
     if (host->omit_capabilities) {
         /* Absent = the Android reference runtime (docs/porting.md). */
         JS_FreeValue(ctx, caps);

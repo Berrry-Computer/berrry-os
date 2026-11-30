@@ -6,7 +6,8 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const destination = join(root, 'build/ios-resources/fonts');
+// argv[2]: another destination (scripts/build-mac.sh stages the Mac app's fonts).
+const destination = process.argv[2] ? resolve(process.argv[2]) : join(root, 'build/ios-resources/fonts');
 const sources = {
   'default.ttf': join(root, 'testbed/fonts/default.ttf'),
   'DroidSansMono.ttf': join(root, 'testbed/fonts/DroidSansMono.ttf'),
@@ -41,4 +42,4 @@ for (const [name, source] of Object.entries(sources)) {
   utimesSync(target, info.atime, info.mtime);
 }
 appendFileSync(join(destination, 'fallback.conf'), '\n# CJK outline fallback (SC regional glyph shapes).\nNotoSansCJKsc-Regular.otf\n');
-console.log('Staged Inter, default, mono, symbol, monochrome emoji and CJK faces for iOS');
+console.log('Staged Inter, default, mono, symbol, monochrome emoji and CJK faces in ' + relative(root, destination));

@@ -4,6 +4,8 @@
 
 static int path_has_parent_ref(const char *path);
 static char *resolve_env_fs_write_path(Runner *r, const char *arg);
+static char *resolve_env_fs_path_impl(Runner *r, const char *arg, int prefer_existing);
+static char *resolve_env_fs_write_path_impl(Runner *r, const char *arg);
 static void ensure_parent_dir(const char *path);
 static int fsync_parent_dir(const char *path);
 static size_t utf8_trim_end(const unsigned char *buf, size_t len);
@@ -13,7 +15,21 @@ int str_starts_with(const char *s, const char *prefix) {
     return s && strncmp(s, prefix, n) == 0;
 }
 
+/* Every env.fs / image path goes through these two; BERRRY_TRACE_FILES
+ * (engine/trace.c) records what was asked for and where it landed. */
 char *resolve_env_fs_path(Runner *r, const char *arg, int prefer_existing) {
+    char *path = resolve_env_fs_path_impl(r, arg, prefer_existing);
+    berrry_trace_file("read", arg, path);
+    return path;
+}
+
+static char *resolve_env_fs_write_path(Runner *r, const char *arg) {
+    char *path = resolve_env_fs_write_path_impl(r, arg);
+    berrry_trace_file("write", arg, path);
+    return path;
+}
+
+static char *resolve_env_fs_path_impl(Runner *r, const char *arg, int prefer_existing) {
     if (!arg || !*arg) {
         return NULL;
     }
@@ -109,7 +125,7 @@ static int path_has_parent_ref(const char *path) {
     return 0;
 }
 
-static char *resolve_env_fs_write_path(Runner *r, const char *arg) {
+static char *resolve_env_fs_write_path_impl(Runner *r, const char *arg) {
     if (!arg || !*arg) {
         return NULL;
     }

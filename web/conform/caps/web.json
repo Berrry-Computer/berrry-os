@@ -1,0 +1,15 @@
+{
+  "web": true,
+  "fsRead": true, "fsWrite": true, "timers": true, "childRender": true, "routeStack": true,
+  "layers": true, "touch": true, "overlayKeyboard": true,
+  "hardwareKeyboard": false, "eink": false, "framebuffer": false, "opengl": false, "appGl": false,
+  "network": false, "openUrl": false, "share": false, "appLaunch": false, "appList": false, "deepLink": false,
+  "android": false, "kindle": false, "ios": false, "androidJni": false, "contentProvider": false,
+  "contactsProvider": false, "calendarProvider": false, "localContentDb": false,
+  "webview": false, "browser": false, "maps": false, "telephony": false, "sms": false,
+  "emailAccount": false, "wifiControl": false, "bluetoothControl": false,
+  "audio": false, "audioCapture": false, "bluetoothAudio": false, "camera": false,
+  "flashlight": false, "gps": false, "haptics": false, "midiSynth": false,
+  "pty": false, "terminal": false,
+  "bgAgent": false, "bgDownload": false, "bgTimer": false
+}

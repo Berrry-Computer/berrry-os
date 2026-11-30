@@ -1,6 +1,10 @@
 # Web host conformance (design)
 
-Status: design only, nothing built. November 2026. Companion to
+Status: W0's C side is built (November 2026): the engine switches
+(`engine/trace.c`), the host runner's `--timeline`/`--caps`, `run-c.sh`,
+`diff.mjs`, `dev/apidump@full`, `docs/api/manifest.json`. The formats are
+pinned in [web/conform/README.md](../web/conform/README.md); where this doc
+and that file differ, the README wins. Companion to
 [web-berrry-os.md](web-berrry-os.md).
 
 The web host reimplements the engine's ctx/env API in JS. The last time the
@@ -13,6 +17,31 @@ web host is kept equal to the C engine, mechanically, on every change.
 
 Tags: **[verified]** = measured here, November 2026; **[inferred]** =
 reasoning, not tested.
+
+## TL;DR
+
+```
+          timeline.json (state, fixtures, input, virtual clock, seeded random)
+                 |                                 |
+     run-c.sh: C engine = oracle         run-web.mjs: JS host in headless Chrome
+     (regenerated every run,             (no deps, drives the installed Chrome)
+      no conformance goldens in git)
+                 +------------> diff.mjs <---------+
+                                   |  first divergence + HTML contact sheet
+   +-------------------------------+--------------------------------------+
+   | T0 API manifest   docs/api/manifest.json vs the web host      GATE   |
+   | T1 call trace     ctx/env calls, args + returns, normalized   GATE   |
+   | T2 hit zones      ids + rects                                 GATE   |
+   | T3 layer scene    cards, z, opacity, targets after settle     GATE   |
+   | T4 state          env.state, route stack, files written       GATE   |
+   | T5 JS errors      none allowed                                GATE   |
+   | T6 pixels         tolerance; fails only above 5% / missing    report |
+   +----------------------------------------------------------------------+
+   corpus   portable apps x 600x800 / 1084x2412 / 1236x1648 x INK / VSYNC (~300 runs)
+   fuzz     test-layer-model.sh random ops replayed on the JS layer model
+   rule     engine API change -> web host or not-on-web.json in the same commit
+            (check-api-touch.sh); known diffs need a reason and an expiry date
+```
 
 ## The principle: differential testing, the C engine is the oracle
 
@@ -110,7 +139,11 @@ How it is generated: by introspecting the live objects, not by grepping C.
 A portable widget, `dev/apidump@full`, walks `ctx` and `env` with
 `Object.getOwnPropertyNames` (depth 3) and prints one JSON line. Prototyped
 in the scratchpad and run on the host runner: **52 ctx functions, 200 env
-functions, 349 env leaves** [verified]. Introspection sees what the widget
+functions, 349 env leaves** [verified]. As built (`dev/apidump@full`, `_` members and
+the data objects state/params/input left out): 237 paths, 52 ctx and 113
+env functions at 600x800 [verified, `docs/api/manifest.json`]. The
+manifest's `hooks` lists what only the static scan sees (`env.touches`,
+`env.termExecute`, `env.keepalive`, Android `pcm.*`, iOS `text.*`). Introspection sees what the widget
 sees, including members installed by `_stdlib.js` and `_runtime.js`, and
 the same widget runs unchanged on the web host, Android and iOS (via
 `vibe-data`), so it doubles as a host-drift matrix across all four.
@@ -193,7 +226,7 @@ with `tap`/`tapAt`/`swipe`/`key`/`drag`/`gesture`) [verified, header of
 that widget]:
 
 ```
-  tools/conform/cases/weather-tap-day.timeline.json
+  web/conform/cases/weather-tap-day.timeline.json
   {
     "v": 1,
     "spec": "app.weather@full",
@@ -223,16 +256,25 @@ flags (`--state`, `--params`, `--cache-shared`, `--data-root`, `--fakes`,
 `--hit`, `--hit-seq`, `--tap`, `--swipe`, `--drag`, `--drag-steps`,
 `--hold`, `--press`, `--after-ms`, `--step-ms`, `--settle-ms`,
 `--dump-zones`, `--w/--h/--dpi/--scale`, `--out-png`) [verified, option
-list in `engine/hosts/kindle.c`]. W0 translates timelines to those flags in
-`run-c.sh`; later a single `--timeline file.json` flag in the host replaces
-the translation (one parser in C instead of a shell mapping).
+list in `engine/hosts/kindle.c`]. Built: the setup fields (geometry,
+caps, state, params, fixture, cacheShared, seed, clock.start) become those
+flags and env vars in `run-c.sh`, and the events are played by one
+`--timeline file.json` flag in the host runner on the virtual clock
+(mixed taps, keys, drags and timer waits in one run cannot be expressed as
+the one-input-per-run flags). Added in implementation: `tapAt: [x,y]`,
+`settleMax`, `widget` (a directory instead of a spec), `caps` as a profile
+name, an inline object or `"host"`, and per-event marks in every stream
+(`{"f":N,"mark":"e<i>"}`). Exact play order: web/conform/README.md, "How a
+run is played".
 
 ## The two runners
 
 ### C: `tools/conform/run-c.sh <case|dir> --out out/c`
 
-Builds `tools/kindle/artifacts/berrry-js-runner-host` if stale (as
-`render-app-host.sh` does), then per case runs it with
+Builds `tools/kindle/artifacts/berrry-js-runner-host` if any engine source
+is newer (and regenerates `engine/conform_js.h` if stale), then per case
+runs `dev/apidump@full` at the case's geometry/caps (api.json) and the
+timeline with
 `BERRRY_CONFORM=1 BERRRY_TRACE_CALLS=out/c/<case>/calls.jsonl
 BERRRY_LAYER_CADENCE=<ink|vsync>`, the mapped flags, `--dump-zones`, a scene
 dump and `--out-png`.
@@ -250,9 +292,24 @@ engine, NULL/off by default):
   BERRRY_DUMP_SCENE=path    after each frame, write the layer scene from
                             the LayerEngine (cards, rects, matrix, z,
                             opacity, clip, parent, texture version) as JSON
+  BERRRY_DUMP_ZONES=path    after each frame, hit zones + focus as JSON
+                            (added: --dump-zones only prints text)
   BERRRY_TRACE_FILES=1      log env.fs reads/writes and image loads (shared
-                            with the closure tool, web-berrry-os.md)
+                            with the closure tool, web-berrry-os.md);
+                            =path writes the JSONL there
 ```
+
+As built: all in `engine/trace.c` (~500 lines with the scene/zone writers),
+read once per process, each hook one branch when off; hooks in
+`render_frame`, `load_js_app` and the two `fs.c` path resolvers. The
+virtual clock is `g_berrry_vclock_ms` in `util.c` (`monotonic_ms()` returns
+it while set); only a timeline turns it on, so `BERRRY_CONFORM=1` alone
+never freezes a wall-clock wait. Traced functions are those present on ctx
+and env when the engine builds them, which is every `fn/*` manifest path
+except `env.ui.*` (stdlib JS). The output dir also has `errors.json`
+(tier 5's input) and, with `"frames": "each"`, `frames/eNNN.png`.
+`tools/conform/test-diff.sh` checks determinism (two runs byte-identical)
+and that a perturbation of each tier fails at that tier.
 
 ### Web: `tools/conform/run-web.mjs <case|dir> --out out/web`
 
@@ -367,7 +424,7 @@ Every portable app x 3 geometries x 2 cadences:
               from the launcher's s.apps + requires, not a hand list;
               games one level deeper (apps/games/<sub>/<name>@full)
   timeline    per app: open, settle, then the app's own
-              tools/conform/cases/<app>.timeline.json if present (taps
+              web/conform/cases/<app>.timeline.json if present (taps
               that reach its main screens), else a generic one: open,
               tap each of the first 3 zones, Back, settle
 ```
@@ -384,7 +441,8 @@ so `--full` is a few minutes [inferred]. Two sizes of run:
 Goldens and git: conformance stores none (the C side is regenerated per
 run). Outputs go to `build/conform/` (gitignored). The only committed
 artifacts are text: `docs/api/manifest.json` (a few hundred lines),
-timelines, fixtures, `not-on-web.json`, `known-diffs.json`. For "did the C
+timelines (`web/conform/cases/`), fixtures, `not-on-web.json`,
+`known-diffs.json`. For "did the C
 engine itself change?" a run can be compared with the previous run's
 `build/conform/out/c` (`diff.mjs --against build/conform/prev/c`); keep the
 last one locally, or as a CI artifact, never in git.

@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "spec": "app.layertest@full",
+  "about": "dev/layertest@full: two retained cards + a painted texture, stepped by taps and hit through the layer hit test",
+  "geometry": {"w": 600, "h": 800, "dpi": 160},
+  "cadence": "ink",
+  "caps": "web",
+  "seed": 1,
+  "clock": {"start": 1780000000000, "dt": 16},
+  "events": [
+    {"t": 0},
+    {"t": 100, "tap": "lt_step"},
+    {"t": 600, "tap": "lt_step"},
+    {"t": 1100, "tap": "lt_card_0"},
+    {"t": 1600, "settle": true}
+  ],
+  "compare": ["api", "calls", "zones", "scene", "state", "errors", "pixels"],
+  "frames": "each"
+}

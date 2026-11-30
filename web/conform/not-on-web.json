@@ -1,0 +1,23 @@
+{
+  "$about": "Manifest paths (docs/api/manifest.json) the web host does not implement, each tied to the capability that says so (cap) or a reason. A path covers its sub-paths. diff.mjs T0 exempts these from 'missing in B'; api-check (W1) also fails an entry the web DOES implement (stale) or whose cap the web reports true (honesty). Seed list, W0; the web host agent owns it from W1.",
+  "env.termStart":        {"cap": "pty"},
+  "env.termWrite":        {"cap": "pty"},
+  "env.termPaste":        {"cap": "pty"},
+  "env.termKey":          {"cap": "pty"},
+  "env.termCtrl":         {"cap": "pty"},
+  "env.termGetLines":     {"cap": "pty"},
+  "env.termResize":       {"cap": "pty"},
+  "env.termAlive":        {"cap": "pty"},
+  "env.termKill":         {"cap": "pty"},
+  "env.termScroll":       {"cap": "pty"},
+  "env.termConsumeOpenUrl": {"cap": "pty"},
+  "env.termConsumeBell":  {"cap": "pty"},
+  "env.termExecute":      {"cap": "pty", "note": "hook-only (manifest.hooks)"},
+  "env.jni":              {"cap": "androidJni", "note": "Android host only; not in the host-runner manifest"},
+  "env.touches":          {"cap": "touch", "note": "hook-only on Android/iOS; the web may add it with multi-touch (W3)", "until": "W3 gestures"},
+  "env.keepalive":        {"cap": "bgTimer", "note": "hook-only (background jobs)"},
+  "env.midi":             {"cap": "midiSynth", "until": "W9 audio"},
+  "env.layers.gl":        {"cap": "appGl", "until": "W6 WebGL2", "reason": "GLSL app layers need the WebGL2 backend"},
+  "env.layers.upload":    {"reason": "GLES worker texture path; the web uses paint", "issue": "web-berrry-os.md, Layers"},
+  "env.inkTune":          {"cap": "eink", "reason": "panel gray / dither tuning of a physical e-ink raster; the web e-ink preview is CSS"}
+}

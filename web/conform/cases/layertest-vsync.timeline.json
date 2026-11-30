@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "spec": "app.layertest@full",
+  "about": "dev/layertest@full on VSYNC: seeded state.from makes the first frame animate the cards (300 ms spring) on the virtual clock",
+  "geometry": {"w": 600, "h": 800, "dpi": 160},
+  "cadence": "vsync",
+  "caps": "web",
+  "seed": 1,
+  "clock": {"start": 1780000000000, "dt": 16},
+  "state": {"step": 2, "from": 0},
+  "events": [
+    {"t": 0},
+    {"t": 100},
+    {"t": 200},
+    {"t": 600, "settle": true}
+  ],
+  "compare": ["api", "calls", "zones", "scene", "state", "errors", "pixels"],
+  "frames": "each"
+}

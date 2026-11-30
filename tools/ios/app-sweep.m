@@ -25,7 +25,14 @@ int main(int argc, char **argv) {
             completion(@{@"error": @"unavailable in host sweep"});
         });
         berrry_enable_native_keyboard();
-        if (berrry_start(argv[1], argv[2], w, h, scale) != 0) { fprintf(stderr, "SWEEP start failed\n"); return 1; }
+        // One thread: the sweep pokes the kernel (kernel_nav_request) from main.
+        setenv("BERRRY_JS_THREAD", "0", 1);
+        // A settled frame, not one caught mid nav slide.
+        setenv("BERRRY_NAV_SLIDE", "0", 1);
+        __block int started = -1;
+        berrry_start(argv[1], argv[2], w, h, scale, ^(int ok) { started = ok; });
+        while (started < 0) [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        if (!started) { fprintf(stderr, "SWEEP start failed\n"); return 1; }
         kernel_nav_request(context, "push", argv[3], "{}");
         for (int i = 0; i < 20; i++) {
             berrry_tick();
@@ -39,7 +46,7 @@ int main(int argc, char **argv) {
         for (int y = 0; y < engine.height; y++)
             for (int x = 0; x < engine.width; x++) fputc(berrry_pixel_gray(x, y), out);
         fclose(out);
-        berrry_save();
+        berrry_save(NULL);
     }
     return 0;
 }

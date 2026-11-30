@@ -9,11 +9,12 @@ out=${1:-$root/build/ios-app-sweep}; shift || true
 qjs=$root/tools/kindle/artifacts/quickjs-2026-06-04
 bin=$root/build/ios-app-sweep-bin
 mkdir -p "$out"
+# The engine as one library (app/mac/build-engine.sh, shared with the Mac
+# host); the UIKit/AV/GLES parts Runtime.m calls are stubbed (AppleHostStubs.m).
+engine=$(bash "$root/app/mac/build-engine.sh")
 xcrun clang -fobjc-arc -fblocks -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION='"2026-06-04"' \
-  -I"$qjs" -I"$root/engine" -I"$root/app/jni" "$root/tools/ios/app-sweep.m" \
-  "$root"/engine/{util,modules,raster,canvas,canvas_ext,terminal,input,env,fs,widgets,state,runtime,layers_env}.c \
-  "$root"/engine/layers/{layer_model,layer_cpu,layer_gpu_none,layer_scene}.c \
-  "$qjs"/{quickjs.c,libregexp.c,libunicode.c,cutils.c,dtoa.c} \
+  -target arm64-apple-macos14 -iquote "$qjs" -I"$root/engine" -I"$root/app/jni" \
+  "$root/tools/ios/app-sweep.m" "$root/app/mac/AppleHostStubs.m" "$engine" \
   -framework Foundation -o "$bin"
 
 apps=$root/vibe/android/eink/minimal_phone/apps

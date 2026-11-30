@@ -358,7 +358,11 @@ static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JS
         r->profile_phase = RENDER_PHASE_KEYBOARD;
         phase_started_us = monotonic_us();
     }
+    /* The overlay keyboard is the engine's, not the widget's: its calls stay
+     * out of the conformance trace (BERRRY_TRACE_CALLS). */
+    berrry_trace_suspend(1);
     int rc = render_keyboard_overlay(ctx, r, env_obj);
+    berrry_trace_suspend(0);
     if (r->profile_render) {
         keyboard_us = monotonic_us() - phase_started_us;
         r->profile_phase = -1;
@@ -414,6 +418,7 @@ int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_o
                         JSValueConst env_obj) {
     const BerrryHost *host = berrry_engine_host();
     if (host->frame_begin) host->frame_begin(r);
+    berrry_trace_frame_begin(r);
     /* A due env.timeout is spent by this frame; render may arm another. */
     if (r->timer_once && monotonic_ms() >= r->timer_due_ms - 4) {
         r->timer_ms = 0;
@@ -424,6 +429,7 @@ int render_frame(JSContext *ctx, Runner *r, JSValueConst mod, JSValueConst ctx_o
     layers_frame_begin(r);
     int result = render_frame_contents(ctx, r, mod, ctx_obj, env_obj);
     layers_frame_end(r);
+    berrry_trace_frame_end(ctx, r);
     if (host->frame_end) host->frame_end(r);
     /* A render may have changed env.state (Android marks dirty after every
      * init/render/onInput the same way); when it is written is the kernel's
@@ -724,6 +730,10 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
     if (install_fake_clock(ctx) != 0) {
         goto fail;
     }
+    /* BERRRY_CONFORM / BERRRY_TRACE_CALLS (engine/trace.c). */
+    if (berrry_conform_install(ctx) != 0) {
+        goto fail;
+    }
     if (opts->fakes_path) {
         install_fake_jni(ctx, opts->fakes_path);  /* warn-only: a bad fixture
                                                    * should read as "the widget
@@ -770,6 +780,7 @@ int load_js_app(JSContext *ctx, Runner *r, const Options *opts,
     env_obj = make_env(ctx, r, opts);
     JS_SetPropertyStr(ctx, env_obj, "_ctx", JS_DupValue(ctx, ctx_obj));
     layers_bind_ctx(ctx, env_obj, ctx_obj);
+    berrry_trace_wrap(ctx, ctx_obj, env_obj);
     active_state_path = xstrdup(opts->state_path ? opts->state_path : "");
     active_widget_path = realpath_or_dup(opts->widget_path);
     active_spec = spec_for_widget_path(r, opts->widget_path);
@@ -956,6 +967,7 @@ static void set_global_console(JSContext *ctx) {
 }
 
 int initialize_runner(Runner *r, const Options *opts) {
+    berrry_trace_init();
     if (open_framebuffer(r, opts->fallback_w, opts->fallback_h) != 0) {
         return -1;
     }

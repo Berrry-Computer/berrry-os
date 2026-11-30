@@ -16,6 +16,10 @@ void berrry_set_frame_handler(void (^handler)(void));
 void berrry_save(void (^done)(void));
 #endif
 void berrry_resize(int width, int height, double scale);
+/* Before berrry_start: run the widgets from this tree (hot reload on) instead
+ * of the Documents checkout or the bundled copy. The Mac host points it at
+ * the repo's vibe/android/eink/minimal_phone. NULL = the default. */
+void berrry_set_widget_root(const char *path);
 /* The committed frame, RGBA32 rows packed (bytes R,G,B,A, alpha 0xff). Hold
  * the lock only while drawing it; 0 = nothing committed yet. */
 int berrry_frame_lock(const uint32_t **pixels, int *width, int *height);

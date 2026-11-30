@@ -3,7 +3,12 @@
 #include "Runtime.h"
 /* The iOS host of the shared widget engine (engine/, docs/architecture.md).
  * The engine sources are compiled separately; this file fills the engine's
- * BerrryHost table (ios_host() at the bottom) and drives it from UIKit. */
+ * BerrryHost table (ios_host() at the bottom) and drives it from UIKit.
+ * It is Foundation-only, so the Mac host (app/mac/, docs/mac-berrry-os.md)
+ * runs it too: the few places the two differ (identity, capabilities,
+ * terminal, pointer thresholds) are #if BERRRY_MAC, which only the Mac app
+ * build sets (scripts/build-mac.sh). Not TARGET_OS_OSX: tools/ios/app-sweep
+ * and http-smoke compile this file for macOS to run the iOS flavor. */
 #include "../../engine/engine.h"
 #import "LayerPresenter.h"
 #import "LayerGL.h"
@@ -141,6 +146,7 @@ static id call_native(NSString *operation, NSArray *arguments) {
     STALL_END("js.native-sync", operation.UTF8String);
     return result;
 }
+#if !BERRRY_MAC   // the Mac terminal (forkpty) is M2
 /* Terminal sessions (TerminalSession.m: line discipline, command-line
  * parsing, job start, output pumping) touch no UIKit, so they run on their
  * own serial queue, never on main: a flood of output or a long command line
@@ -196,6 +202,7 @@ static void berrry_ios_term_control(int fd, unsigned char byte) {
 static void berrry_ios_term_resize(int fd, int columns, int rows) {
     if (native_handler) call_terminal(@"terminal.resize", @[@(fd), @(columns), @(rows)]);
 }
+#endif
 
 static Runner engine;
 static Options options;
@@ -308,6 +315,11 @@ static int touch_impl(int phase, int x, int y);
 static char *bridge_query_path;   // Documents/data/claude-query.json (bridge_poll)
 static JsTreeStamp hot_reload_stamp;
 static long long hot_reload_at; // 0: widgets are the bundled copy, no hot reload
+static char *widget_root_override;
+void berrry_set_widget_root(const char *path) {
+    free(widget_root_override);
+    widget_root_override = path && *path ? strdup(path) : NULL;
+}
 static void set_widget_root(char *root) {
     free((char *)options.module_root_path); free((char *)options.stdlib_path); free((char *)options.widget_path);
     options.module_root_path = root;
@@ -334,7 +346,9 @@ static int start_impl(const char *resources, const char *documents, int width, i
     // Widgets come from the workdir checkout when there is one (Android runs
     // /sdcard/berry-os/vibe/... the same way), so edits there hot-reload; the
     // bundled copy is the fallback. BERRRY_BUNDLED_WIDGETS=1 forces it.
-    char *checkout = join_path(documents, "berry-os/vibe/android/eink/minimal_phone");
+    // berrry_set_widget_root (the Mac host: the repo checkout) wins.
+    char *checkout = widget_root_override ? strdup(widget_root_override)
+                                          : join_path(documents, "berry-os/vibe/android/eink/minimal_phone");
     char *checkout_stdlib = join_path(checkout, "lib/_stdlib.js");
     int from_checkout = !getenv("BERRRY_BUNDLED_WIDGETS") && access(checkout_stdlib, R_OK) == 0;
     free(checkout_stdlib);
@@ -480,7 +494,9 @@ static int tick_impl(void) {
     if (!context) return 0;
     maybe_hot_reload();
     if (atomic_exchange(&native_dirty, 0)) engine.pending_render = 1;
+#if !BERRRY_MAC
     if (native_handler) call_terminal(@"terminal.poll", @[]);
+#endif
     if (drain_terminal_output(&engine)) engine.pending_render = 1;
     drain_jobs(context);
     if (services_tick(context)) engine.pending_render = 1;
@@ -1179,6 +1195,22 @@ void berrry_ios_install_services(JSContext *ctx, JSValue env) {
     JS_SetPropertyStr(ctx, text, "repeatDrag", JS_NewCFunction(ctx, text_repeat_drag, "repeatDrag", 1));
     JS_SetPropertyStr(ctx, text, "wordRange", JS_NewCFunction(ctx, text_word_range, "wordRange", 2));
     JS_SetPropertyStr(ctx, env, "text", text);
+#if BERRRY_MAC
+    {   // The Mac host (app/mac/MacServices.m) backs only these so far. The
+        // libs detect a service by its env object (lib/_camera.js ...), so
+        // the rest are not installed at all; capabilities stay as describe
+        // left them (docs/mac-berrry-os.md, "Capabilities on the Mac").
+        JSValue clipboard = JS_NewObject(ctx);
+        native_method(ctx, clipboard, "get", @"clipboard.get");
+        native_method(ctx, clipboard, "set", @"clipboard.set");
+        JS_SetPropertyStr(ctx, env, "clipboard", clipboard);
+        native_method(ctx, env, "openUrl", @"openUrl");
+        JSValue caps = JS_GetPropertyStr(ctx, env, "capabilities");
+        JS_SetPropertyStr(ctx, caps, "openUrl", JS_TRUE);
+        JS_FreeValue(ctx, caps);
+        return;
+    }
+#endif
     JSValue agents = JS_NewObject(ctx);
     native_method(ctx, agents, "configure", @"agents.configure");
     JS_SetPropertyStr(ctx, env, "agents", agents);
@@ -1309,6 +1341,18 @@ static void ios_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
     NSString *name = info[@"CFBundleShortVersionString"];
     berrry_set_version(ctx, system, name.UTF8String, [info[@"CFBundleVersion"] longLongValue]);
+#if BERRRY_MAC
+    // M1 of docs/mac-berrry-os.md: a window, mouse and keys, http. No PTY,
+    // no app GL, no Core Animation presenter, no AV/location services yet.
+    JS_SetPropertyStr(ctx, caps, "mac", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "framebuffer", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "network", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "maps", JS_NewBool(ctx, 1));   // tiles over env.http
+    JS_SetPropertyStr(ctx, caps, "hardwareKeyboard", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, caps, "overlayKeyboard", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, system, "hardwareKeyboard", JS_NewBool(ctx, 1));
+    return;
+#endif
     JS_SetPropertyStr(ctx, caps, "ios", JS_NewBool(ctx, 1));
     // UIKit shows the engine's buffer as an image; there is no e-ink panel.
     JS_SetPropertyStr(ctx, caps, "framebuffer", JS_NewBool(ctx, 1));
@@ -1326,6 +1370,17 @@ static void ios_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps
 // moves for a still finger either, so holds are decided at release.
 static void ios_gestures(Runner *r, JSContext *ctx, JSValue cfg) {
     double s = r->ui_scale > 0 ? r->ui_scale : 1;
+#if BERRRY_MAC
+    // A mouse does not wobble: a drag starts after a few pixels, not 24.
+    JS_SetPropertyStr(ctx, cfg, "dragStart", JS_NewInt32(ctx, (int)(4 * s)));
+    JS_SetPropertyStr(ctx, cfg, "dragStep", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, cfg, "tapSlop", JS_NewInt32(ctx, (int)(4 * s) + 1));
+    JS_SetPropertyStr(ctx, cfg, "keySlop", JS_NewInt32(ctx, (int)(KEYBOARD_TAP_DISPLACEMENT_PX * s)));
+    JS_SetPropertyStr(ctx, cfg, "swipeMin", JS_NewInt32(ctx, (int)(60 * s) + 1));
+    JS_SetPropertyStr(ctx, cfg, "flingMs", JS_NewInt32(ctx, 500));
+    JS_SetPropertyStr(ctx, cfg, "holdMs", JS_NewInt32(ctx, 500));
+    return;
+#endif
     JS_SetPropertyStr(ctx, cfg, "dragStart", JS_NewInt32(ctx, (int)(24 * s)));
     JS_SetPropertyStr(ctx, cfg, "dragStep", JS_NewInt32(ctx, 0));
     JS_SetPropertyStr(ctx, cfg, "tapSlop", JS_NewInt32(ctx, (int)(24 * s) + 1));
@@ -1334,6 +1389,7 @@ static void ios_gestures(Runner *r, JSContext *ctx, JSValue cfg) {
     JS_SetPropertyStr(ctx, cfg, "flingMs", JS_NewInt32(ctx, 500));
     JS_SetPropertyStr(ctx, cfg, "holdMs", JS_NewInt32(ctx, 500));
 }
+#if !BERRRY_MAC
 // Terminals are ios_system jobs behind a pipe fd; the engine reads master_fd.
 static int ios_term_start(BerrryTerminal *t, const char *shell) {
     (void)shell;
@@ -1366,6 +1422,7 @@ static void ios_term_resize(BerrryTerminal *t, int cols, int rows) {
 static int ios_term_execute(BerrryTerminal *t, const char *argv_json) {
     return berrry_ios_term_execute(t->master_fd, argv_json);
 }
+#endif
 /* Threaded (the default), JS belongs on berrry.js; BERRRY_JS_THREAD=0 puts
  * it on main on purpose, so there is nothing to check. */
 static int ios_on_main_thread(void) { return js_loop && pthread_main_np(); }
@@ -1403,7 +1460,11 @@ static int ios_touches(BerrryTouch *out, int max) {
 
 static const BerrryHost *ios_host(void) {
     static const BerrryHost host = {
+#if BERRRY_MAC
+        .name = "mac",
+#else
         .name = "ios",
+#endif
         .frame_begin = ios_frame_begin,
         .frame_end = ios_frame_end,
         .describe = ios_describe,
@@ -1411,7 +1472,9 @@ static const BerrryHost *ios_host(void) {
         .install_env = berrry_ios_install_services,
         .env_layers = 1, // retained layers: Core Animation, software fallback
         .layer_cadence = LAYER_CADENCE_VSYNC, // an LCD: animate at the display link
+#if !BERRRY_MAC   // M1 on the Mac: the engine composites layers in software
         .layers_present = ios_layers_present,
+#endif
         .app_gl_ready = ios_app_gl_ready, // ES3 on its own thread, IOSurface contents
         .app_gl_kick = ios_app_gl_kick,
         .app_gl_read = berrry_gl_read, // a shader page's last frame, for a swipe snapshot
@@ -1429,6 +1492,7 @@ static const BerrryHost *ios_host(void) {
         .touches = ios_touches,
         .keyboard_request = berrry_ios_keyboard_request,
         .http = berrry_ios_http,
+#if !BERRRY_MAC   // the Mac's forkpty terminal is M2 (docs/mac-berrry-os.md)
         .term_start = ios_term_start,
         .term_alive = ios_term_alive,
         .term_stop = ios_term_stop,
@@ -1439,6 +1503,7 @@ static const BerrryHost *ios_host(void) {
         .term_resize = ios_term_resize,
         .term_execute = ios_term_execute,
         .term_write_returns_status = 1,
+#endif
         .on_main_thread = ios_on_main_thread,
         .bridge_wake = berrry_tick,
     };

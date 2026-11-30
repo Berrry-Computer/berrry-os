@@ -1955,7 +1955,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--out-ppm path] [--out-png path] [--color] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--batch-hit id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2 [--drag-steps n --step-ms n --after-ms n]|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
+            "Usage: %s [--stdlib path] [--module-root path] [--data-root path] [--params json] [--out-pgm path] [--out-ppm path] [--out-png path] [--color] [--font path] [--state path] [--scale n|--dpi n] [--hit id|--hit-seq id,id|--batch-hit id,id|--hit-seq 'x,y;id'|--press x,y|--tap x,y|--hold x,y|--swipe dir|--drag x1,y1:x2,y2 [--drag-steps n --step-ms n --after-ms n]|--interactive] [--hold-ms n] [--input /dev/input/eventN] [--trace-input] [--dump-zones] [--settle-ms n] [--cache-shared json|file.json] [--caps file.json] [--timeline file.json] [--duration-ms n] [--no-frame-report] [--hot-reload-ms n|--hot-reload-poll|--no-hot-reload] [--refresh bare|partial|full|none] [--full-refresh-first] [--full-refresh-every n] [--w px] [--h px] [--format 12h|24h|long|short] widget.js\n",
             argv0);
 }
 
@@ -2033,6 +2033,296 @@ static int stepped_drag(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst c
     return render_persist_frame_to_state_report(ctx, r, *modp, ctx_obj, env_obj, opts,
                                                 *state_pathp, opts->report_each_frame,
                                                 active_specp ? *active_specp : NULL, route_stack);
+}
+
+/* ---- --timeline: a conformance timeline on the virtual clock -------------
+ * web/conform/README.md pins the format; docs/web-conformance.md the why.
+ * The runner plays `events` in order. Before each one the virtual clock
+ * steps (clock.dt, default 16 ms) up to the event's `t`, and every step
+ * runs what the interactive loop would: jobs, http, services, a due
+ * env.timer/env.timeout, a pending render, a layer frame. Nothing here
+ * waits on the wall clock, so a run is the same every time.
+ *   {"t": ms}                          advance only
+ *   {"t": ms, "tap": "zone_id"}        a tap on a hit zone id
+ *   {"t": ms, "tapAt": [x, y]}         a tap at a point
+ *   {"t": ms, "key": "Escape"}         a key (DOM key names, or one char)
+ *   {"t": ms, "swipe": "left"}         a quarter-screen swipe
+ *   {"t": ms, "drag": [x1,y1,x2,y2], "steps": 8, "dragEnd": true}
+ *                                      a finger moving in `steps` samples,
+ *                                      one clock step apart, then lifting
+ *   {"t": ms, "settle": true}          step until nothing is pending
+ *                                      (layers idle, no render queued), at
+ *                                      most `settleMax` ms (default 5000)
+ * Each event's records start with a {"mark":"e<i>"} line in every trace
+ * stream ("open" before the first frame, "end" after the last event). */
+typedef struct {
+    JSContext *ctx;
+    Runner *r;
+    JSValue *modp;
+    JSValueConst ctx_obj, env_obj;
+    const Options *opts;
+    char **state_pathp, **active_specp, **active_widget_pathp;
+    RouteStack *route_stack;
+    int dt;
+    long long next_timer;
+} Timeline;
+
+static int tl_int(JSContext *ctx, JSValueConst obj, const char *name, int def) {
+    JSValue v = JS_GetPropertyStr(ctx, obj, name);
+    int out = def;
+    if (JS_IsNumber(v)) JS_ToInt32(ctx, &out, v);
+    JS_FreeValue(ctx, v);
+    return out;
+}
+
+static void tl_arm_timer(Timeline *t) {
+    t->next_timer = t->r->timer_ms > 0 ? monotonic_ms() + t->r->timer_ms : 0;
+}
+
+static int tl_render(Timeline *t) {
+    set_env_input(t->ctx, t->env_obj, NULL, 0, 0, 0);
+    int rc = render_persist_frame_to_state_report(t->ctx, t->r, *t->modp, t->ctx_obj, t->env_obj,
+                                                  t->opts, *t->state_pathp, 0,
+                                                  *t->active_specp, t->route_stack);
+    tl_arm_timer(t);
+    return rc;
+}
+
+/* One clock step's worth of host work. */
+static int tl_tick(Timeline *t) {
+    Runner *r = t->r;
+    drain_jobs(t->ctx);
+    http_pump(t->ctx, r);
+    if (services_tick(t->ctx)) r->pending_render = 1;
+    if (t->next_timer > 0 && monotonic_ms() >= t->next_timer) r->pending_render = 1;
+    int wait = berrry_layers_wait_ms(r);
+    if (r->pending_render) {
+        r->pending_render = 0;
+        if (tl_render(t) != 0) return -1;
+        wait = berrry_layers_wait_ms(r);
+    }
+    if (wait == 0 && berrry_layers_frame(r)) refresh_display(r);
+    return 0;
+}
+
+static int tl_advance_to(Timeline *t, long long target) {
+    long long now = berrry_vclock_rel();
+    while (now < target) {
+        now = now + t->dt < target ? now + t->dt : target;
+        berrry_vclock_set(now);
+        if (tl_tick(t) != 0) return -1;
+    }
+    return 0;
+}
+
+static int tl_step(Timeline *t) {
+    berrry_vclock_set(berrry_vclock_rel() + t->dt);
+    return tl_tick(t);
+}
+
+static void tl_key_hit(const char *key, char *out, size_t n) {
+    static const char *const map[][2] = {
+        {"Escape", "escape"}, {"Enter", "enter"}, {"Backspace", "backspace"},
+        {"ArrowLeft", "left"}, {"ArrowRight", "right"}, {"ArrowUp", "up"},
+        {"ArrowDown", "down"}, {"Tab", "tab"}, {"BackTab", "backtab"},
+        {"PageUp", "pageup"}, {"PageDown", "pagedown"}, {"Home", "home"},
+        {"End", "end"}, {"Delete", "delete"}, {"Back", "back"}, {" ", "space"},
+        {"Space", "space"}, {NULL, NULL}
+    };
+    for (int i = 0; map[i][0]; i++) {
+        if (strcmp(key, map[i][0]) == 0) { snprintf(out, n, "kbd:%s", map[i][1]); return; }
+    }
+    snprintf(out, n, "kbd:%s", key);
+}
+
+static int tl_drag(Timeline *t, int sx, int sy, int ex, int ey, int n, int end) {
+    GestureTarget target;
+    gesture_target_at(t->r, sx, sy, &target);
+    if (n < 1) n = 1;
+    for (int i = 1; i <= n; i++) {
+        int x = sx + (ex - sx) * i / n, y = sy + (ey - sy) * i / n;
+        if (dispatch_touch_drag(t->ctx, t->r, t->modp, t->ctx_obj, t->env_obj, t->opts,
+                                t->state_pathp, t->active_specp, t->active_widget_pathp,
+                                t->route_stack, sx, sy, x, y, 0, NULL, &target) != 0)
+            return -1;
+        if (tl_step(t) != 0) return -1;
+    }
+    if (!end) return 0;
+    int count = 0;
+    return dispatch_touch_drag(t->ctx, t->r, t->modp, t->ctx_obj, t->env_obj, t->opts,
+                               t->state_pathp, t->active_specp, t->active_widget_pathp,
+                               t->route_stack, sx, sy, ex, ey, 1, &count, &target);
+}
+
+static int tl_event(Timeline *t, JSValueConst ev) {
+    JSContext *ctx = t->ctx;
+    int rc = 0;
+    JSValue v;
+    if (!JS_IsUndefined(v = JS_GetPropertyStr(ctx, ev, "tap"))) {
+        const char *id = JS_ToCString(ctx, v);
+        if (id) {
+            rc = dispatch_hit_sequence(ctx, t->r, t->modp, t->ctx_obj, t->env_obj, t->opts,
+                                       t->state_pathp, t->active_specp, t->active_widget_pathp,
+                                       t->route_stack, id);
+            JS_FreeCString(ctx, id);
+        }
+    } else if (JS_FreeValue(ctx, v), !JS_IsUndefined(v = JS_GetPropertyStr(ctx, ev, "tapAt"))) {
+        char step[64];
+        snprintf(step, sizeof(step), "%d,%d;", tl_int(ctx, v, "0", 0), tl_int(ctx, v, "1", 0));
+        rc = dispatch_hit_sequence(ctx, t->r, t->modp, t->ctx_obj, t->env_obj, t->opts,
+                                   t->state_pathp, t->active_specp, t->active_widget_pathp,
+                                   t->route_stack, step);
+    } else if (JS_FreeValue(ctx, v), !JS_IsUndefined(v = JS_GetPropertyStr(ctx, ev, "key"))) {
+        const char *key = JS_ToCString(ctx, v);
+        if (key) {
+            char hit[96];
+            tl_key_hit(key, hit, sizeof(hit));
+            /* dispatch_hit_sequence splits on ',' or ';': a ';' terminator
+             * keeps a ',' key whole. */
+            char step[100];
+            snprintf(step, sizeof(step), "%s;", hit);
+            rc = dispatch_hit_sequence(ctx, t->r, t->modp, t->ctx_obj, t->env_obj, t->opts,
+                                       t->state_pathp, t->active_specp, t->active_widget_pathp,
+                                       t->route_stack, step);
+            JS_FreeCString(ctx, key);
+        }
+    } else if (JS_FreeValue(ctx, v), !JS_IsUndefined(v = JS_GetPropertyStr(ctx, ev, "swipe"))) {
+        const char *dir = JS_ToCString(ctx, v);
+        if (dir) {
+            rc = dispatch_synthetic_swipe(ctx, t->r, t->modp, t->ctx_obj, t->env_obj, t->opts,
+                                          t->state_pathp, t->active_specp, t->active_widget_pathp,
+                                          t->route_stack, dir);
+            JS_FreeCString(ctx, dir);
+        }
+    } else if (JS_FreeValue(ctx, v), !JS_IsUndefined(v = JS_GetPropertyStr(ctx, ev, "drag"))) {
+        JSValue end = JS_GetPropertyStr(ctx, ev, "dragEnd");
+        int lift = JS_IsUndefined(end) ? 1 : JS_ToBool(ctx, end);
+        JS_FreeValue(ctx, end);
+        rc = tl_drag(t, tl_int(ctx, v, "0", 0), tl_int(ctx, v, "1", 0),
+                     tl_int(ctx, v, "2", 0), tl_int(ctx, v, "3", 0),
+                     tl_int(ctx, ev, "steps", 8), lift);
+    } else if (JS_FreeValue(ctx, v), !JS_IsUndefined(v = JS_GetPropertyStr(ctx, ev, "settle"))) {
+        long long until = berrry_vclock_rel() + tl_int(ctx, ev, "settleMax", 5000);
+        while (berrry_vclock_rel() < until && rc == 0) {
+            rc = tl_step(t);
+            if (!t->r->pending_render && berrry_layers_wait_ms(t->r) < 0) break;
+        }
+    } else {
+        JS_FreeValue(ctx, v);
+        v = JS_UNDEFINED;
+    }
+    JS_FreeValue(ctx, v);
+    tl_arm_timer(t);
+    /* Whatever the event queued lands in this same step. */
+    if (rc == 0) rc = tl_tick(t);
+    return rc;
+}
+
+/* state.json's engine half: the route top's env.state, every embedded
+ * child's state, cacheShared and the route stack (run-c.sh adds the files
+ * written). */
+static int tl_dump_state(Timeline *t, const char *path) {
+    JSContext *ctx = t->ctx;
+    if (save_route_session(ctx, t->env_obj, t->opts, *t->active_specp, t->route_stack) != 0)
+        return -1;
+    JSValue out = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, out, "state", JS_GetPropertyStr(ctx, t->env_obj, "state"));
+    JSValue kids = JS_GetPropertyStr(ctx, t->env_obj, "_embeddedState");
+    JSValue clean = JS_NewObject(ctx);
+    JSPropertyEnum *props = NULL;
+    uint32_t count = 0;
+    if (JS_IsObject(kids) &&
+        JS_GetOwnPropertyNames(ctx, &props, &count, kids, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
+        for (uint32_t i = 0; i < count; i++) {
+            const char *key = JS_AtomToCString(ctx, props[i].atom);
+            /* The overlay keyboard is the engine's, not the app's. */
+            if (key && strncmp(key, "input.keyboard@", 15) != 0)
+                JS_SetProperty(ctx, clean, JS_DupAtom(ctx, props[i].atom),
+                               JS_GetProperty(ctx, kids, props[i].atom));
+            if (key) JS_FreeCString(ctx, key);
+            JS_FreeAtom(ctx, props[i].atom);
+        }
+        js_free(ctx, props);
+    }
+    JS_FreeValue(ctx, kids);
+    JS_SetPropertyStr(ctx, out, "children", clean);
+    JS_SetPropertyStr(ctx, out, "cacheShared", JS_GetPropertyStr(ctx, t->env_obj, "_cacheShared"));
+    JSValue route = JS_NULL;
+    if (t->opts->state_path) {
+        char *rp = route_session_path_for_state(t->opts->state_path);
+        size_t len = 0;
+        char *json = rp ? read_file(rp, &len) : NULL;
+        if (json) route = JS_ParseJSON(ctx, json, len, rp);
+        if (JS_IsException(route)) { JSValue ex = JS_GetException(ctx); JS_FreeValue(ctx, ex); route = JS_NULL; }
+        free(json);
+        free(rp);
+    }
+    JS_SetPropertyStr(ctx, out, "route", route);
+    int rc = save_json_value(ctx, out, path, "timeline state");
+    JS_FreeValue(ctx, out);
+    return rc;
+}
+
+static int run_timeline(JSContext *ctx, Runner *r, JSValue *modp, JSValueConst ctx_obj,
+                        JSValueConst env_obj, const Options *opts, char **state_pathp,
+                        char **active_specp, char **active_widget_pathp,
+                        RouteStack *route_stack) {
+    size_t len = 0;
+    char *json = read_file(opts->timeline_path, &len);
+    if (!json) { fprintf(stderr, "timeline: cannot read %s\n", opts->timeline_path); return -1; }
+    JSValue tl = JS_ParseJSON(ctx, json, len, opts->timeline_path);
+    free(json);
+    if (!JS_IsObject(tl)) {
+        dump_exception(ctx);
+        fprintf(stderr, "timeline: %s is not a JSON object\n", opts->timeline_path);
+        JS_FreeValue(ctx, tl);
+        return -1;
+    }
+    Timeline t = { ctx, r, modp, ctx_obj, env_obj, opts, state_pathp, active_specp,
+                   active_widget_pathp, route_stack, 16, 0 };
+    JSValue clock = JS_GetPropertyStr(ctx, tl, "clock");
+    if (JS_IsObject(clock)) t.dt = tl_int(ctx, clock, "dt", 16);
+    JS_FreeValue(ctx, clock);
+    if (t.dt < 1) t.dt = 1;
+    JSValue fm = JS_GetPropertyStr(ctx, tl, "frames");
+    const char *fms = JS_IsString(fm) ? JS_ToCString(ctx, fm) : NULL;
+    int each = fms && strcmp(fms, "each") == 0;
+    if (fms) JS_FreeCString(ctx, fms);
+    JS_FreeValue(ctx, fm);
+    const char *frames_dir = getenv("BERRRY_TIMELINE_FRAMES");
+
+    int rc = 0;
+    berrry_trace_mark("open");
+    rc = tl_render(&t);
+    if (rc == 0) rc = tl_tick(&t);
+    JSValue events = JS_GetPropertyStr(ctx, tl, "events");
+    int n = tl_int(ctx, events, "length", 0);
+    for (int i = 0; i < n && rc == 0; i++) {
+        JSValue ev = JS_GetPropertyUint32(ctx, events, (uint32_t)i);
+        rc = tl_advance_to(&t, tl_int(ctx, ev, "t", (int)berrry_vclock_rel()));
+        char label[32];
+        snprintf(label, sizeof(label), "e%d", i);
+        berrry_trace_mark(label);
+        if (rc == 0) rc = tl_event(&t, ev);
+        JS_FreeValue(ctx, ev);
+        printf("timeline_event=%d t=%lld frame=%d hit_zones=%d\n", i, berrry_vclock_rel(),
+               berrry_trace_frame(), r->hit_zone_count);
+        if (rc == 0 && each && frames_dir && *frames_dir) {
+            char path[1024];
+            snprintf(path, sizeof(path), "%s/e%03d.png", frames_dir, i);
+            write_png(r, path);
+        }
+    }
+    JS_FreeValue(ctx, events);
+    JS_FreeValue(ctx, tl);
+    if (rc != 0) return rc;
+    berrry_trace_mark("end");
+    if (opts->out_png_path) write_png(r, opts->out_png_path);
+    if (opts->out_pgm_path) write_pgm(r, opts->out_pgm_path);
+    const char *state_out = getenv("BERRRY_TIMELINE_STATE");
+    if (state_out && *state_out && tl_dump_state(&t, state_out) != 0) return -1;
+    printf("timeline_done events=%d t=%lld frames=%d\n", n, berrry_vclock_rel(), berrry_trace_frame());
+    return 0;
 }
 
 static int parse_drag_arg(const char *s, int *start_x, int *start_y, int *end_x, int *end_y) {
@@ -2182,6 +2472,10 @@ static Options parse_options(int argc, char **argv) {
             opts.cache_shared_json = argv[++i];
         } else if (strcmp(argv[i], "--fakes") == 0 && i + 1 < argc) {
             opts.fakes_path = argv[++i];
+        } else if (strcmp(argv[i], "--caps") == 0 && i + 1 < argc) {
+            opts.caps_path = argv[++i];
+        } else if (strcmp(argv[i], "--timeline") == 0 && i + 1 < argc) {
+            opts.timeline_path = argv[++i];
         } else if (strcmp(argv[i], "--duration-ms") == 0 && i + 1 < argc) {
             opts.duration_ms = atoi(argv[++i]);
             if (opts.duration_ms < 0) {
@@ -2687,12 +2981,21 @@ static int runner_main(int argc, char **argv) {
     RouteStack route_stack;
     memset(&route_stack, 0, sizeof(route_stack));
 
+    /* A timeline runs on the virtual clock from before the first line of JS. */
+    if (opts.timeline_path) berrry_vclock_start();
     if (create_js_context(&r, &rt, &ctx) != 0) {
         goto done;
     }
     if (load_js_app(ctx, &r, &opts, &mod, &ctx_obj, &env_obj,
                     &active_state_path, &active_spec, &active_widget_path,
                     &route_stack) != 0) {
+        goto done;
+    }
+
+    if (opts.timeline_path) {
+        if (run_timeline(ctx, &r, &mod, ctx_obj, env_obj, &opts, &active_state_path,
+                         &active_spec, &active_widget_path, &route_stack) == 0)
+            status = 0;
         goto done;
     }
 

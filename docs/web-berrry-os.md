@@ -17,6 +17,26 @@ berrry.io docs, November 2026) or **[inferred]** (reasoning, not tested).
 ## TL;DR
 
 ```
+ browser tab (main thread, v1)                         publish
+ +--------------------------------------------+        scripts/publish-berrry.mjs
+ | app index.js        runs in V8 as-is       |  --->  <name>.berrry.app
+ | lib/_stdlib.js  lib/_runtime.js  (reused)  |        (wasm + binary files OK)
+ | ---- web host (new JS) ------------------- |
+ | ctx     -> Canvas2D (near 1:1)             |
+ | env     -> state, timers, hit zones, nav   |  <---  pointer / keys / resize
+ | layers  -> one <canvas> per card + CSS     |
+ | gl      -> WebGL2, app GLSL as-is          |
+ | fonts   -> same TTFs as webfonts           |
+ +--------------------------------------------+
+        ^ kept equal to the C engine by web-conformance.md (built first)
+
+ W0 conformance harness -> W1 one app -> W2 10 apps trace-equal (go/no-go)
+ -> layers, GL, publish, hot reload, corpus      ~6-7 weeks
+ no-go -> "exact mode": engine/*.c + QuickJS as wasm
+```
+
+
+```
   runtime     widget JS runs natively in the browser (V8 / JSC / SM).
               A JS web host implements ctx on Canvas2D and env (state,
               cache, scratch, timers, hit zones, child render, nav, fs),

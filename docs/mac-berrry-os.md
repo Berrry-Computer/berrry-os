@@ -1,6 +1,42 @@
 # Berrry OS on macOS (design)
 
-Status: design, nothing built yet. Written 2026-11-29.
+Status: M0 and M1 built (2026-11-29). M2 onward is design. Written 2026-11-29.
+
+**Built so far:**
+
+- **M0.** `app/ios/LayerPresenter.h` no longer imports UIKit: it typedefs
+  `BerrryLayerHostView` to UIView or NSView. `tools/ios/app-sweep.sh` and
+  `tools/ios/test-http.mjs` build and run on the Mac again. They link the
+  engine from `app/mac/build-engine.sh` plus the weak stubs in
+  `app/mac/AppleHostStubs.m`, and run with `BERRRY_JS_THREAD=0`.
+  - Known: `test-http` still stops at its pager-dot pixel assertion. The
+    assertion predates the `drawPageIndicator` redesign. HTTP and fonts pass.
+- **M1.** `scripts/build-mac.sh` builds `build/mac/Berrry.app` with plain
+  clang, no Xcode project. The engine is the static lib from
+  `app/mac/build-engine.sh`, and the Apple runtime is `app/ios/Runtime.m`
+  itself, compiled with `-DBERRRY_MAC=1`.
+  - **Why `BERRRY_MAC`, not `TARGET_OS_OSX`:** the macOS-built tools still run
+    the iOS flavor.
+  - **Shell files:** `app/mac/{MacMain,BerrryMacView,MacServices,AppleHostStubs}.m`.
+  - **Display and input:** the view shows the committed frame as its layer's
+    contents and ticks from `NSView.displayLink`. Mouse is one finger, trackpad
+    magnify is pinch, keys go through `berrry_key`, Retina comes from
+    `backingScaleFactor`, and live resize goes through `berrry_resize`.
+  - **Layers:** composited in software, because `.layers_present` is off
+    under `BERRRY_MAC`.
+  - **Capabilities:** `mac`, `hardwareKeyboard`, `network`, `maps`,
+    `openUrl`, clipboard. No `pty`, no `appGl`, no `ios`. The terminal hooks
+    are compiled out.
+  - **Paths:** widgets run in place from the repo's
+    `vibe/android/eink/minimal_phone` with hot reload. Data and state live in
+    `build/mac/home/`. `BERRRY_WIDGET_ROOT`, `BERRRY_DOCUMENTS` and
+    `BERRRY_WINDOW=WxH` override them.
+  - **Verified on this Mac:** welcome screen, then launcher; a click opens
+    Calculator; typed `12*3` + Enter gives 36; Escape goes Back. Resizing to
+    1000x640 relays out the app and the launcher grid. Cmd-Q saves state and
+    the route.
+  - **Not yet (M2):** CA presenter, PTY/terminal, scroll-to-drag, share and
+    apps.list, hover cursor.
 
 Two goals:
 
@@ -21,6 +57,27 @@ renderer and the export manifest. See "Shared with the Web port" at the end.
 ---
 
 ## TL;DR
+
+```
+ Berrry.app (whole OS in a window)          export-mac-app.sh <spec> --dev|--devid|--appstore
+ +---------------------------+              +---------------------------------------------+
+ | app/mac  AppKit shell     |              | prebuilt universal player binary            |
+ |  +- app/ios/Runtime.m     |   same  ->   | + app JS closure + lib + fonts              |
+ |     (Foundation only)     |   engine     | + icon.js -> .icns + berrry-app.json        |
+ |  +- engine/*.c + QuickJS  |              | -> sign -> notarize | App Store build        |
+ | real PTY: git claude codex|              +---------------------------------------------+
+ | GL shaders via ANGLE (M5) |                       |
+ +---------------------------+                       v
+                                   Orrery.app -> /Applications   or   Mac App Store
+
+ Berrry Agent.app (Developer ID only)
+   sessions (app.claude@full, no Back) -> terminal (real PTY) -> the user's own claude / codex
+   real ~/.claude and CODEX_HOME, project picker, one process per project window
+
+ M0 fix   M1 window  M2 term  M3 Orrery.app  M4 notarize  M4a Agent.app  M5 GL   M6 Store
+ 1/2 d    2-3 d      2-3 d    2-3 d          1-2 d        3-4 d          3-5 d   2-3 d + review
+```
+
 
 ```
 Host          native AppKit shell (app/mac/) around the existing iOS
@@ -859,13 +916,15 @@ Web packager.
 ## Files this design touches (when implemented)
 
 ```
-new     app/mac/{project.yml, MacMain.m, BerrryMacView.m, MacServices.m,
-                 LayerGLAngle.m, Info.plist, devid.entitlements, store.entitlements}
+new     app/mac/{MacMain.m, BerrryMacView.m, MacServices.m, AppleHostStubs.m,
+                 build-engine.sh}                                   (M1, built)
+new     app/mac/{LayerGLAngle.m, devid.entitlements, store.entitlements} (later)
 new     engine/hosts/pty_posix.c        (forkpty hooks out of kindle.c)
 new     tools/export/{app-closure.mjs, render-icon.sh}
 new     scripts/export-mac-app.sh, scripts/build-mac.sh
 edit    app/ios/LayerPresenter.{h,m}    (CALayer, not UIView)
-edit    app/ios/Runtime.m               (root spec param; TARGET_OS_OSX describe/term)
+edit    app/ios/Runtime.m               (M1: BERRRY_MAC describe/caps/gestures, no term;
+                                         berrry_set_widget_root. Later: root spec param)
 edit    app/ios/{PCMPlayer,AudioCapture,AudioPlayer,LocationProvider,CalendarProvider}.m (guards)
 edit    engine/layers/gles/layer_gles.h (ANGLE header path)
 edit    lib/_runtime.js                 (scroll -> drag, later 'wheel'; right-click hold)

@@ -211,13 +211,20 @@ int round_double(double v) {
     return (int)(v >= 0.0 ? v + 0.5 : v - 0.5);
 }
 
+/* The virtual clock of a conformance run (engine/trace.c, docs/web-conformance.md):
+ * -1 = off (the real monotonic clock); otherwise the ms every engine clock
+ * read returns, moved only by the host's timeline loop (berrry_vclock_set). */
+volatile long long g_berrry_vclock_ms = -1;
+
 long long monotonic_ms(void) {
+    if (g_berrry_vclock_ms >= 0) return g_berrry_vclock_ms;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
 }
 
 long long monotonic_us(void) {
+    if (g_berrry_vclock_ms >= 0) return g_berrry_vclock_ms * 1000LL;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000LL;

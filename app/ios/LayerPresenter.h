@@ -12,13 +12,23 @@
  * swipe, a perspective matrix) the engine composites in software instead and
  * this presenter takes its layers down for that frame. */
 #import <QuartzCore/QuartzCore.h>
-#import <UIKit/UIKit.h>
+#import <TargetConditionals.h>
+/* Platform-neutral: Runtime.m includes this on every Apple host (iOS, and the
+ * Mac host and tools that build Runtime.m for macOS), so it names the view
+ * class without importing UIKit/AppKit. LayerPresenter.m brings in UIKit. */
+#if TARGET_OS_IPHONE
+@class UIView;
+typedef UIView BerrryLayerHostView;
+#else
+@class NSView;
+typedef NSView BerrryLayerHostView;
+#endif
 #include "../../engine/layers/layer_engine.h"
 
 @interface BerrryLayerPresenter : NSObject
 /* Layers go into a container at the bottom of `view`'s layer, under any
  * native subviews. `view` must be the canvas showing the engine's raster. */
-- (instancetype)initWithView:(UIView *)view;
+- (instancetype)initWithView:(BerrryLayerHostView *)view;
 /* How many raster pixels one point holds (the screen scale). */
 @property(nonatomic) CGFloat pixelsPerPoint;
 /* Counters for tests: contents uploads and frames presented so far. */

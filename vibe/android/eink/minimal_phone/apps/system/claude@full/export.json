@@ -1,0 +1,22 @@
+{
+  "name": "Berrry Agent",
+  "bundleId": "com.berrry.agent",
+  "version": "0.1",
+  "root": "app.claude@full()",
+  "nav": ["app.terminal@full()", "app.modal_host@full()"],
+  "inline": ["app.ask@full", "app.pick@full", "app.citypick@full"],
+  "exclude": [
+    "data/providers/contacts",
+    "lib/_android.js",
+    "view.contact@full()",
+    "app.notes@full()",
+    "app.browser@full()",
+    "app.map@full()",
+    "app.phone@full()"
+  ],
+  "capabilities": ["pty", "terminal"],
+  "fonts": ["mono", "symbols"],
+  "runtime": "diy",
+  "category": "public.app-category.developer-tools",
+  "window": { "w": 900, "h": 1000, "minW": 480, "minH": 600 }
+}

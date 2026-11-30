@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "spec": "app.clock@full",
+  "about": "a plain app on a timer: open at 20:26:40 UTC (clock.start 1780000000000), let the minute timer fire twice on virtual time",
+  "geometry": {"w": 600, "h": 800, "dpi": 160},
+  "cadence": "ink",
+  "caps": "web",
+  "seed": 1,
+  "clock": {"start": 1780000000000, "dt": 16},
+  "events": [
+    {"t": 0},
+    {"t": 25000},
+    {"t": 85000},
+    {"t": 85200, "settle": true}
+  ],
+  "compare": ["api", "calls", "zones", "scene", "state", "errors", "pixels"],
+  "frames": "each"
+}

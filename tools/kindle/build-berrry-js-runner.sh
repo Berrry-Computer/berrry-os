@@ -27,6 +27,7 @@ $ENGINE_DIR/state.c
 $ENGINE_DIR/runtime.c
 $ENGINE_DIR/bridge_net.c
 $ENGINE_DIR/services.c
+$ENGINE_DIR/trace.c
 $ENGINE_DIR/layers_env.c
 $ENGINE_DIR/layers/layer_model.c
 $ENGINE_DIR/layers/layer_cpu.c

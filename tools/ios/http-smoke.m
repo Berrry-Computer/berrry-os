@@ -4,6 +4,26 @@
 #include "../../app/ios/Runtime.m"
 #import "../../app/ios/TerminalSession.h"
 extern JSValue berrry_ios_http(JSContext *, int, JSValueConst *);
+/* The runtime now runs JS on its own thread and publishes a committed copy
+ * of the frame (Runtime.h). This test drives the engine directly from main
+ * (BERRRY_JS_THREAD=0, set in main) and reads the raster it just drew, so it
+ * keeps the synchronous shapes it was written against. */
+static int test_gray(int x, int y) {
+    return engine.base && x >= 0 && y >= 0 && x < engine.width && y < engine.height
+         ? raster_gray(engine.base[(size_t)y * engine.width + x]) : -1;
+}
+#define berrry_pixel_gray test_gray
+static int test_resize(int width, int height, double scale) {
+    int result = resize_impl(width, height, scale);
+    if (result == 0) publish(1);
+    return result;
+}
+static int test_start(const char *resources, const char *documents, int width, int height, double scale) {
+    __block int started = -1;
+    berrry_start(resources, documents, width, height, scale, ^(int ok) { started = ok; });
+    while (started < 0) [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    return started ? 0 : -1;
+}
 
 static JSValue evaluate(JSContext *ctx, const char *source) {
     JSValue value = JS_Eval(ctx, source, strlen(source), "http-smoke", JS_EVAL_TYPE_GLOBAL);
@@ -53,7 +73,10 @@ int main(int argc, char **argv) {
         assert(JS_ToBool(ctx, ok)); JS_FreeValue(ctx, ok);
         JS_FreeContext(ctx); JS_FreeRuntime(rt);
         puts("PASS: native HTTP POST, headers, body, JSON, and invalid-URL callback");
-        assert(berrry_start(argv[2], argv[3], 1640, 2280, 2) == 0);
+        setenv("BERRRY_JS_THREAD", "0", 1);
+        setenv("BERRRY_NAV_SLIDE", "0", 1);
+        setenv("BERRRY_PAPER", "0", 1);   // pixel checks expect pure black/white
+        assert(test_start(argv[2], argv[3], 1640, 2280, 2) == 0);
         // Exercise the real pager against the host's advertised capabilities.
         JSValue global = JS_GetGlobalObject(context);
         JS_SetPropertyStr(context, global, "testDrawing", JS_DupValue(context, drawing));
@@ -94,7 +117,7 @@ int main(int argc, char **argv) {
         tap("Next page"); tap("Notes"); tap("note:1");
         berrry_key("a", "a"); berrry_key("b", "b");
         tap("kbd:c"); tap("kbd:d");
-        berrry_save();
+        berrry_save(NULL);
         NSString *path = [[NSString stringWithUTF8String:argv[3]] stringByAppendingPathComponent:@"data/notes/1.txt"];
         NSString *saved = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
         assert([saved hasPrefix:@"abcd# Welcome to Berrry OS"]);
@@ -106,14 +129,14 @@ int main(int argc, char **argv) {
             berrry_touch(3, x+w/2, y+h/2);
             break;
         }
-        berrry_save();
+        berrry_save(NULL);
         assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] isEqualToString:saved]);
         puts("PASS: hardware and overlay typing, cursor position, Documents writes, cancelled touch");
         NSString *route = [NSString stringWithUTF8String:berrry_route()];
         // Resize while a keyboard touch is down; releasing old coordinates
         // afterward must not enter a key in the new layout.
         tap("kbd:e");
-        berrry_save();
+        berrry_save(NULL);
         saved = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
         for (int i = 0; i < berrry_zone_count(); i++) {
             int x, y, w, h;
@@ -123,7 +146,7 @@ int main(int argc, char **argv) {
         }
         for (int i = 0; i < 6; i++) {
             int width = i % 2 ? 800 : 2280, height = i % 2 ? 1600 : 1640;
-            assert(berrry_resize(width, height, 2) == 0);
+            assert(test_resize(width, height, 2) == 0);
             assert(engine.width == width && engine.height == height && engine.base && engine.shadow);
             JSValue size = JS_GetPropertyStr(context, environment, "w");
             int value; JS_ToInt32(context, &value, size); JS_FreeValue(context, size);
@@ -134,12 +157,12 @@ int main(int argc, char **argv) {
             assert(value == height);
             assert([[NSString stringWithUTF8String:berrry_route()] isEqualToString:route]);
         }
-        berrry_touch(2, 1, 1); berrry_save();
+        berrry_touch(2, 1, 1); berrry_save(NULL);
         assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] isEqualToString:saved]);
-        assert(berrry_resize(0, 1600, 2) == -1);
-        assert(berrry_resize(800, 1600, NAN) == -1);
+        assert(test_resize(0, 1600, 2) == -1);
+        assert(test_resize(800, 1600, NAN) == -1);
         assert(engine.width == 800 && engine.height == 1600);
-        tap("kbd:f"); berrry_save();
+        tap("kbd:f"); berrry_save(NULL);
         assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] hasPrefix:@"abcdef# Welcome"]);
         puts("PASS: landscape/narrow reflow, retained route/editor, cancelled gesture, new keyboard hit zones");
         berrry_set_native_handler(^id(NSString *operation, NSArray *arguments) { return nil; });
@@ -154,14 +177,14 @@ int main(int argc, char **argv) {
         NSString *unicodeBaseline = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
         for (NSString *cluster in @[@"👩🏽‍💻", @"é", @"🇺🇦", @"👍🏽"]) {
             berrry_key(cluster.UTF8String, cluster.UTF8String);
-            berrry_save();
+            berrry_save(NULL);
             NSString *inserted = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
             assert([inserted containsString:cluster]);
             berrry_key("ArrowLeft", ""); berrry_key("ArrowRight", "");
-            berrry_key("Backspace", ""); berrry_save();
+            berrry_key("Backspace", ""); berrry_save(NULL);
             assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] isEqualToString:unicodeBaseline]);
             berrry_key(cluster.UTF8String, cluster.UTF8String);
-            berrry_key("ArrowLeft", ""); berrry_key("delete", ""); berrry_save();
+            berrry_key("ArrowLeft", ""); berrry_key("delete", ""); berrry_save(NULL);
             assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] isEqualToString:unicodeBaseline]);
         }
         puts("PASS: actual Notes Unicode insertion, cursor movement and both delete directions preserve saved bytes");
@@ -173,18 +196,18 @@ int main(int argc, char **argv) {
         });
         berrry_key("selectall", ""); berrry_key("copy", "");
         assert([clipboardFixture isEqualToString:unicodeBaseline]);
-        berrry_key("cut", ""); berrry_save();
+        berrry_key("cut", ""); berrry_save(NULL);
         assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] isEqualToString:@""]);
-        berrry_key("paste", ""); berrry_save();
+        berrry_key("paste", ""); berrry_save(NULL);
         assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] isEqualToString:unicodeBaseline]);
         puts("PASS: actual Notes select-all/copy/cut/paste round trip restores identical file bytes");
-        berrry_key("undo", ""); berrry_save();
+        berrry_key("undo", ""); berrry_save(NULL);
         assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] isEqualToString:@""]);
-        berrry_key("undo", ""); berrry_save();
+        berrry_key("undo", ""); berrry_save(NULL);
         assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] isEqualToString:unicodeBaseline]);
-        berrry_key("redo", ""); berrry_save();
+        berrry_key("redo", ""); berrry_save(NULL);
         assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] isEqualToString:@""]);
-        berrry_key("redo", ""); berrry_save();
+        berrry_key("redo", ""); berrry_save(NULL);
         assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] isEqualToString:unicodeBaseline]);
         puts("PASS: actual Notes undo/redo through native key decoding and QuickJS cache restores identical file bytes");
         for (int mode = 0; mode < 2; mode++) {
