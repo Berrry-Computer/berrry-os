@@ -115,6 +115,30 @@ way.
   paragraph, list item, heading, table); Save replaces exactly those lines,
   so the rest of the file, an agent's formatting included, is untouched.
 
+## Sheet apps
+
+Little apps backed by a spreadsheet (`app.sheetapp@full`, `lib/_sheetapp.js`;
+design deck `app.pager@full(path=ui/sheetapps/pages.json)`). The header row
+names the fields, each row is a record; types come from the cells (number,
+date, TRUE/FALSE, a few repeating values = a choice, a formula column =
+computed). An optional `office/<name>/app.json` shapes it:
+
+```json
+{ "title": "Home stock", "sheet": "Home stock.xlsx#Items", "key": "Name",
+  "list": { "title": "{Name}", "sub": "{Where}", "right": "{Qty} {Unit}",
+            "group": "Category", "sort": "Qty", "flag": "Qty<Min" },
+  "actions": [ { "label": "Bought", "set": { "Qty": "=Qty+5", "Last bought": "=TODAY()" } } ],
+  "form": ["Name", "Category", "Qty"], "board": "Category" }
+```
+
+Views: List (cards, grouped/sorted, All/Flagged), Detail (fields + actions),
+Form (add/edit a row; a new row copies the row above's formulas and
+formats), Board (columns of the choice field, arrows move a card).
+Expressions are formulas with column names as variables (`{Last bought}`
+for names with spaces). Every write is `lib/_sheet.js`, so the file stays a
+normal `.xlsx`/`.csv`. Sheets' **App** key opens any sheet this way; home has
+a Sheet apps tile listing `office/*/app.json`.
+
 ## Ask
 
 Every app has an **Ask** key (Docs: in the block editor; Decks: toolbar;
@@ -146,6 +170,9 @@ node scripts/vibe-data office read --path office/talk.pptx       # deck pages (a
 node scripts/vibe-data office edit --path office/memo.docx --block 2 --text 'New words' --by claude   # tracked change
 node scripts/vibe-data office edit --path office/memo.docx --after -1 --text 'Last paragraph' --by claude
 node scripts/vibe-data office review --path office/memo.docx --accept    # or --reject
+node scripts/vibe-data office app --sheet "office/Home stock/Home stock.xlsx"        # writes office/<name>/app.json
+node scripts/vibe-data office row --path "office/Home stock/app.json" --key "Olive oil" --set '{"Qty":"=Qty+1"}'
+node scripts/vibe-data office row --path "office/Home stock/app.json" --add --values '{"Name":"Tea","Qty":3}'
 node scripts/vibe-data office comment --path office/memo.docx --block 2 --text 'Is this date fixed?' --by claude
 node scripts/vibe-data office slide --path office/talk.pptx --slide 2 --text '# Plan\n- Ship\n- Review'
 node scripts/vibe-data office slide --path office/talk.pptx --add --text '# Thanks'
@@ -171,6 +198,7 @@ for `app.sheet@full`, `app.doc@full` or `app.deck@full` with `? path=office/<fil
 | `lib/_sheet.js` | the model every format loads into; open/save/saveAs, typed input, recalc |
 | `lib/_formula.js` | parser, evaluator, v1 functions, A1 + date helpers |
 | `lib/_numfmt.js` | Excel number formats (display and `TEXT()`) |
+| `lib/_sheetapp.js` | sheet apps: fields/types, records, `{Field}` templates, column-name formulas, row writes |
 | `lib/_chart.js` | chart data from the sheet model, e-ink bar/line/pie drawing |
 | `lib/_xlsx.js` | `.xlsx` read, splice-save, create |
 | `lib/_xls.js` + `lib/_cfb.js` | BIFF8 `.xls` reader on an OLE2 container reader |
@@ -184,7 +212,7 @@ for `app.sheet@full`, `app.doc@full` or `app.deck@full` with `? path=office/<fil
 | `lib/_ppt.js` | old `.ppt` reader -> deck pages (record walk) |
 | `lib/_officeimg.js` | pictures: resolve `docx:`/`pptx:` parts and relative paths to a drawable file, draw or label |
 | `lib/_deck.js` | deck model: open any of the three, save, slide <-> text, slide diff |
-| `apps/productivity/{sheet,doc,deck}@full/` | the apps |
+| `apps/productivity/{sheet,doc,deck,sheetapp}@full/` | the apps |
 | `data/providers/office/` | the bridge provider |
 
 No large dependencies: no LibreOffice, no SheetJS. Everything is pure JS on

@@ -604,6 +604,7 @@ module.exports = {
       { spec: 'app.doc@full()', label: 'Docs', section: 'More' },
       { spec: 'app.sheet@full()', label: 'Sheets', section: 'More' },
       { spec: 'app.deck@full()', label: 'Decks', section: 'More' },
+      { spec: 'app.sheetapp@full()', label: 'Sheet apps', section: 'More' },
       { spec: 'app.grill@full()', label: 'Grill', section: 'More' },
       { spec: 'app.habits@full()', label: 'Habits', section: 'More' },
       { spec: 'app.wifi@full()', label: 'Connectivity', section: 'More', requires: ['networkStatus'] },

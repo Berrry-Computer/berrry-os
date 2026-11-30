@@ -368,6 +368,12 @@ function onSheetInput(env, b, s) {
     } catch (e) { M.note = String(e && e.message || e); }
     return claimed();
   }
+  if (hit === 'asapp') {
+    // The sheet as a little app: its folder's app.json if there is one, else inferred.
+    var dir0 = b.path.replace(/[^\/]*$/, ''), aj = dir0 + 'app.json';
+    env.navigate('app.sheetapp@full()', { path: env.fs.stat(aj) ? aj : b.path });
+    return claimed();
+  }
   if (hit === 'charts') { s.view = s.view === 'charts' ? null : 'charts'; s.chart = 0; return claimed(); }
   if (s.view === 'charts') {
     var nch = (curSheet(b, s).charts || []).length, sw0 = inp.swipe && inp.swipe.active && inp.swipe.dir;
@@ -470,7 +476,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     var name = pathOf(env).split('/').pop();
     var ro = b && b.wb && b.wb.readOnly;
-    var acts = [{ label: 'Ask', id: 'ask' }];
+    var acts = [{ label: 'Ask', id: 'ask' }, { label: 'App', id: 'asapp' }];
     var charts = b && b.wb ? (curSheet(b, s).charts || []) : [];
     if (charts.length) acts.push({ label: s.view === 'charts' ? 'Grid' : 'Charts', id: 'charts' });
     else s.view = null;

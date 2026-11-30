@@ -23,6 +23,11 @@
 //       formats, validation, tables, filters, hyperlinks or named ranges is refused
 //   vibe-data office comment --path office/memo.docx --block 2 --text 'Is this date fixed?' [--by claude]
 //       a Word comment anchored on the block (read lists comments with their blocks)
+//   vibe-data office app --sheet "office/Home stock/Home stock.xlsx" [--name "Home stock"]
+//       write office/<name>/app.json for a sheet (inferred list/form/board); open
+//       it with: office open --path office/<name>/app.json
+//   vibe-data office row --path <sheet or app.json> --add --values '{"Name":"Tea","Qty":3}'
+//   vibe-data office row --path ... --key Tea --set '{"Qty":"=Qty+1"}'   (--delete)
 //   vibe-data office review --path office/memo.docx --accept | --reject   all tracked changes
 //   vibe-data office slide --path office/talk.pptx --slide 2 --text '# Title\n- point' [--by claude]
 //       replace slide N (1-based); --add [--after N] inserts, --delete removes; .pptx or pages.json
@@ -111,6 +116,11 @@ module.exports = {
 
   open: function (env, args) {
     var path = need(args, 'path'), p = { path: path };
+    if (/(^|\/)app\.json$/i.test(path)) {
+      by(env, args, path);
+      env.navigate('app.sheetapp@full()', p);
+      return { opened: path };
+    }
     if (isDeck(path)) {
       if (args.slide) p.slide = +args.slide;
       by(env, args, path);
@@ -239,6 +249,40 @@ module.exports = {
     if (env.fs.writeBytes(path, out) < 0) throw new Error('write failed: ' + path);
     by(env, args, path);
     return { path: path, block: +args.block, author: by0, comments: require('_docx').read(out).comments.length };
+  },
+
+  app: function (env, args) {
+    var sheet = need(args, 'sheet'), A = require('_sheetapp'), app = A.open(env, sheet);
+    var name = String(args.name || app.title), dir = DIR + '/' + name, rel = sheet.indexOf(dir + '/') === 0 ? sheet.slice(dir.length + 1) : null;
+    var cfg = { title: name, sheet: (rel || sheet.replace(/^office\//, '../')) + (app.wb.sheets.length > 1 ? '#' + app.wb.sheets[app.si].name : ''),
+                key: app.key, list: { title: app.list.title, sub: app.list.sub, right: app.list.right },
+                form: app.form.map(function (f) { return f.name; }) };
+    if (app.board) cfg.board = app.board.name;
+    if (env.fs.stat(dir + '/app.json') && args.force == null) throw new Error(dir + '/app.json exists (--force to replace)');
+    if (env.fs.write(dir + '/app.json', JSON.stringify(cfg, null, 2) + '\n') === false) throw new Error('write failed');
+    return { app: dir + '/app.json', config: cfg, fields: app.fields.map(function (f) { return f.name + ':' + f.type; }) };
+  },
+
+  row: function (env, args) {
+    var A = require('_sheetapp'), app = A.open(env, need(args, 'path')), recs = A.records(app);
+    var parse = function (v) { return typeof v === 'string' ? JSON.parse(v) : v; };
+    if (args.add != null) {
+      var row = A.setFields(env, app, null, parse(need(args, 'values')));
+      return { added: row + 1, rows: recs.length + 1 };
+    }
+    var kf = A.field(app, args.keyField || app.key), want = String(need(args, 'key')).toLowerCase();
+    var rec = recs.filter(function (r) { return kf && A.shown(app, r, kf.name).toLowerCase() === want; })[0];
+    if (!rec) throw new Error('no row with ' + (kf ? kf.name : 'key') + ' = ' + args.key);
+    if (args['delete'] != null) {
+      require('_sheet').shift(app.wb, app.si, 'row', rec.row, -1);
+      if (!require('_sheet').save(env, app.wb)) throw new Error('write failed');
+      return { deleted: rec.row + 1 };
+    }
+    A.act(env, app, rec, { set: parse(need(args, 'set')) });
+    var after = A.records(A.open(env, args.path)).filter(function (r) { return r.row === rec.row; })[0];
+    var out = {};
+    app.fields.forEach(function (f) { out[f.name] = A.shown(app, after, f.name); });
+    return { row: rec.row + 1, values: out };
   },
 
   review: function (env, args) {
