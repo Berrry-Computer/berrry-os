@@ -4,6 +4,7 @@
 #   tools/baremetal/run-qemu.sh [--demo] [--no-build] [--boot SPEC] [--headless]
 #                               [--bg] [--shot OUT.png --after SEC]
 #                               [--audio OUT.wav|none|coreaudio] [--ac97]
+#                               [--net ne2k-pci|ne2k-isa|e1000|none] [--net-dump F.pcap]
 #
 # Foreground (default): QEMU window, serial on this terminal (-serial stdio).
 # --bg: run detached; serial -> build/baremetal/serial.log, pid ->
@@ -16,6 +17,9 @@
 #   card without a recording. --ac97: the card is an AC97 (PCI) instead.
 #   Build the image first for a boot test tone:
 #   mk-image.sh --audiotest 'tone 440 1000'; run-qemu.sh --no-build --audio x.wav
+# --net: the NIC, on QEMU user-mode networking (slirp: guest 10.0.2.15, the
+#   host's 127.0.0.1 is 10.0.2.2, DNS 10.0.2.3). Default ne2k-pci (RTL8029);
+#   ne2k-isa is an NE2000 at 0x300 IRQ 9. --net-dump writes a pcap.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 OUT="$ROOT/build/baremetal"
@@ -27,6 +31,8 @@ AFTER=8
 MKARGS=""
 AUDIO=""
 CARD=sb16
+NET=ne2k-pci
+NET_DUMP=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) MKARGS="$MKARGS --demo" ;;
@@ -38,6 +44,8 @@ while [ $# -gt 0 ]; do
     --after) AFTER="$2"; shift ;;
     --audio) AUDIO="$2"; shift ;;
     --ac97) CARD=AC97 ;;
+    --net) NET="$2"; shift ;;
+    --net-dump) NET_DUMP="$2"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -58,6 +66,22 @@ case "$AUDIO" in
   *) case "$AUDIO" in /*) ;; *) AUDIO="$PWD/$AUDIO" ;; esac
      QEMU_ARGS="$QEMU_ARGS -audiodev wav,id=snd,path=$AUDIO -device $CARD,audiodev=snd" ;;
 esac
+case "$NET" in
+  ne2k-pci) NIC="-device ne2k_pci,netdev=n0" ;;
+  ne2k-isa) NIC="-device ne2k_isa,iobase=0x300,irq=9,netdev=n0" ;;
+  e1000) NIC="-device e1000,netdev=n0" ;;
+  none) NIC="" ;;
+  *) echo "unknown --net $NET" >&2; exit 2 ;;
+esac
+if [ -n "$NIC" ]; then
+  QEMU_ARGS="$QEMU_ARGS -netdev user,id=n0 $NIC"
+  if [ -n "$NET_DUMP" ]; then
+    case "$NET_DUMP" in /*) ;; *) NET_DUMP="$PWD/$NET_DUMP" ;; esac
+    QEMU_ARGS="$QEMU_ARGS -object filter-dump,id=d0,netdev=n0,file=$NET_DUMP"
+  fi
+else
+  QEMU_ARGS="$QEMU_ARGS -nic none"
+fi
 
 if [ "$BG" = 0 ]; then
   # shellcheck disable=SC2086

@@ -6,9 +6,15 @@
 #                                 [--core dynamic|full|normal|simple] [--fbdump SEC]
 #                                 [--audiotest 'tone|js|stream HZ MS'] [--sb 'IRQ DMA HDMA']
 #                                 [--audio-out FILE.raw] [--sbtype sb16|sbpro2|sb2]
+#                                 [--net slirp|none]
 #
 # No window here: proof of a frame is --fbdump (a panel dump on port 0xE9,
 # logged by DOSBox-X's Bochs port) and tools/baremetal/e9-frame.py.
+#
+# --net slirp (default): DOSBox-X's NE2000 at 0x300 IRQ 10 on its built-in
+# libslirp NAT, the same layout as QEMU user networking (guest 10.0.2.15,
+# the host's 127.0.0.1 as 10.0.2.2, DNS 10.0.2.3). IRQ 10, not the default
+# 3, which is COM2's. --net none: no card.
 #
 # DOSBox-X boots a copy (build/baremetal/dosbox-disk.img), so a rebuild
 # can run while it does.
@@ -29,6 +35,7 @@ OUT="$ROOT/build/baremetal"
 BUILD=1
 LIMIT=0
 CORE=dynamic
+NET=slirp
 MKARGS="--rtc-local"  # DOSBox-X keeps the host's local time in the RTC
 AUDIOTEST=""
 SB_IRQ=7
@@ -50,6 +57,7 @@ EOS
       shift ;;
     --audio-out) AUDIO_OUT="$2"; shift ;;
     --sbtype) SBTYPE="$2"; shift ;;
+    --net) NET="$2"; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -100,6 +108,15 @@ irq=$SB_IRQ
 dma=$SB_DMA
 hdma=$SB_HDMA
 oplmode=none
+[ne2000]
+ne2000=$( [ "$NET" = slirp ] && echo true || echo false )
+nicbase=300
+nicirq=10
+macaddr=AC:DE:48:88:99:AA
+backend=slirp
+[ethernet, slirp]
+restricted=false
+disable_host_loopback=false
 [autoexec]
 imgmount 2 "$OUT/dosbox-disk.img" -t hdd -fs none
 boot c:

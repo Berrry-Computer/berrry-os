@@ -171,15 +171,42 @@ var idt: [256]IdtEntry align(8) = undefined;
 var idt_ptr: DescPtr = undefined;
 
 pub const IrqHandler = *const fn () void;
-var irq_handlers: [16]?IrqHandler = @splat(null);
+/// Up to 4 handlers per line: PCI devices share one (QEMU puts AC'97 and
+/// the NE2000 on IRQ 11). Each handler checks its own device's status.
+const IRQ_SHARE = 4;
+var irq_handlers: [16][IRQ_SHARE]?IrqHandler = @splat(@splat(null));
 
+/// The line's only handler (ISA: an edge-triggered line can't be shared).
 pub fn setIrqHandler(irq: u4, h: IrqHandler) void {
-    irq_handlers[irq] = h;
+    irq_handlers[irq] = @splat(null);
+    irq_handlers[irq][0] = h;
     picUnmask(irq);
 }
 
+/// Add a handler to a PCI line (level-triggered, so the PIC goes on raising
+/// it while any device on it still asserts). False when the line is full.
+pub fn shareIrqHandler(irq: u4, h: IrqHandler) bool {
+    for (&irq_handlers[irq]) |*slot| {
+        if (slot.* == null) {
+            slot.* = h;
+            setLevelTriggered(irq);
+            picUnmask(irq);
+            return true;
+        }
+    }
+    return false;
+}
+
+/// ELCR (ports 0x4d0/0x4d1): level mode for one line. 0-2, 8 and 13 stay edge.
+fn setLevelTriggered(irq: u4) void {
+    if (irq < 3 or irq == 8 or irq == 13) return;
+    const port: u16 = if (irq < 8) 0x4d0 else 0x4d1;
+    const bit: u3 = @intCast(irq & 7);
+    outb(port, inb(port) | (@as(u8, 1) << bit));
+}
+
 pub fn irqInUse(irq: u4) bool {
-    return irq_handlers[irq] != null;
+    return irq_handlers[irq][0] != null;
 }
 
 /// Mask the line and drop its handler (sb16.zig probes IRQ lines).
@@ -191,7 +218,7 @@ pub fn clearIrqHandler(irq: u4) void {
     } else {
         outb(PIC2 + 1, inb(PIC2 + 1) | (@as(u8, 1) << @intCast(irq - 8)));
     }
-    irq_handlers[irq] = null;
+    irq_handlers[irq] = @splat(null);
 }
 
 const exc_names = [_][]const u8{
@@ -223,7 +250,7 @@ export fn isr_dispatch(f: *Frame) callconv(.c) void {
         return;
     }
     entropy.irqEvent(irq);
-    if (irq_handlers[irq]) |h| h();
+    for (irq_handlers[irq]) |slot| if (slot) |h| h();
     if (irq >= 8) outb(PIC2, 0x20);
     outb(PIC1, 0x20);
 }
@@ -285,6 +312,14 @@ fn picUnmask(irq: u4) void {
 fn picIsr() u16 {
     outb(PIC1, 0x0b);
     outb(PIC2, 0x0b);
+    return @as(u16, inb(PIC1)) | (@as(u16, inb(PIC2)) << 8);
+}
+
+/// Interrupt request register (lines asserted, masked or not), slave in
+/// the high byte: drivers probe which ISA line a card raises.
+pub fn picIrr() u16 {
+    outb(PIC1, 0x0a);
+    outb(PIC2, 0x0a);
     return @as(u16, inb(PIC1)) | (@as(u16, inb(PIC2)) << 8);
 }
 

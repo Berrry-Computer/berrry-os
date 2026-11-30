@@ -15,6 +15,11 @@
 #                               [--tz +HHMM] [--rtc-local] [--cpu pentium|pentiumpro]
 #                               [--fbdump SEC] [--fresh-data] [--no-accel]
 #                               [--audiotest 'tone|js HZ MS'] [--blaster 'A220 I5 D1 H5']
+#                               [--net-test URL]... [--net-conf LINE]...
+#
+# --net-test URL: list URL in /vibe/nettest for app.nettest@full (dev/),
+# which fetches each with env.http once DHCP is up and logs the results.
+# --net-conf LINE: a line of /vibe/net.conf (`off`, `ne2k=0x300,9`).
 #
 # --no-accel: pointer moves 1:1 (/vibe/mouse.conf gain=1,1). For scripts
 # that drive QEMU's monitor: `mouse_move` arrives as one big packet, which
@@ -53,6 +58,8 @@ FBDUMP=""
 NO_ACCEL=false
 AUDIOTEST=""
 BLASTER=""
+NET_TEST=""
+NET_CONF=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) DEMO=true ;;
@@ -67,6 +74,10 @@ while [ $# -gt 0 ]; do
     --no-accel) NO_ACCEL=true ;;
     --audiotest) AUDIOTEST="$2"; shift ;;
     --blaster) BLASTER="$2"; shift ;;
+    --net-test) NET_TEST="$NET_TEST$2
+"; shift ;;
+    --net-conf) NET_CONF="$NET_CONF$2
+"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -120,6 +131,8 @@ if [ -n "$FBDUMP" ]; then printf '%s\n' "$FBDUMP" > "$STAGE/vibe/fbdump"; fi
 if [ "$NO_ACCEL" = true ]; then printf 'gain=1,1\n' > "$STAGE/vibe/mouse.conf"; fi
 if [ -n "$AUDIOTEST" ]; then printf '%s\n' "$AUDIOTEST" > "$STAGE/vibe/audiotest"; fi
 if [ -n "$BLASTER" ]; then printf '%s\n' "$BLASTER" > "$STAGE/vibe/sb16.conf"; fi
+if [ -n "$NET_TEST" ]; then printf '%s' "$NET_TEST" > "$STAGE/vibe/nettest"; fi
+if [ -n "$NET_CONF" ]; then printf '%s' "$NET_CONF" > "$STAGE/vibe/net.conf"; fi
 ROOTTAR="$OUT/root.tar"
 rm -f "$ROOTTAR"
 ( cd "$STAGE" && COPYFILE_DISABLE=1 tar --format ustar --no-xattrs --no-mac-metadata -cf "$ROOTTAR" vibe )

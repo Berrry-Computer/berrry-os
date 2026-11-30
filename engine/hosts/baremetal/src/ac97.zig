@@ -153,11 +153,10 @@ pub fn init() bool {
         serial.print("ac97: codec runs at {d} Hz, not 44100 (no VRA)\n", .{rate});
         return false;
     }
-    if (irq == 0 or irq > 15 or arch.irqInUse(irq)) {
+    if (irq == 0 or irq > 15 or !arch.shareIrqHandler(@intCast(irq), irqHandler)) {
         serial.print("ac97: IRQ {d} unusable\n", .{irq});
         return false;
     }
-    arch.setIrqHandler(irq, irqHandler);
     serial.print("ac97: {d}:{d} NAM {x} NABM {x} IRQ {d}, codec 44100 Hz (VRA)\n", .{ b, d, nam, nabm, irq });
     audio.driver = &drv;
     return true;

@@ -27,6 +27,12 @@ const audio = @import("audio.zig");
 const sb16 = @import("sb16.zig");
 const ac97 = @import("ac97.zig");
 const pcm_js = @import("pcm_js.zig");
+const net = @import("net.zig");
+const http = @import("http.zig");
+// http_js.c: env.http's JS side (the request itself is http.zig on lwIP).
+extern fn bm_js_http(?*c.JSContext, c_int, [*c]c.JSValueConst) callconv(.c) c.JSValue;
+extern fn bm_http_pump(?*c.JSContext) callconv(.c) c_int;
+extern fn bm_net_set_caps(?*c.JSContext, c.JSValue, c_int) callconv(.c) void;
 
 /// engine.h, translated by build.zig (addTranslateC; @cImport is gone in 0.17).
 pub const c = @import("engine_c");
@@ -217,7 +223,7 @@ fn hostDescribe(jc: ?*c.JSContext, _: ?*c.Runner, system: c.JSValue, caps: c.JSV
     setBool(jc, caps, "hardwareKeyboard", !overlay_keyboard);
     setBool(jc, caps, "overlayKeyboard", overlay_keyboard);
     setBool(jc, caps, "eink", false);
-    setBool(jc, caps, "network", false);
+    setBool(jc, caps, "network", net.up()); // netPoll flips it on once DHCP binds
     setBool(jc, caps, "pty", false);
     setBool(jc, caps, "terminal", false);
     setBool(jc, caps, "audio", audio.driver != null);
@@ -246,6 +252,7 @@ fn makeHost() void {
     host_table.pcm_write = audio.nativeWrite;
     host_table.pcm_status = audio.nativeStatus;
     host_table.pcm_close = audio.nativeClose;
+    host_table.http = bm_js_http;
     host_table.raster_color = 1;
     host_table.env_layers = 1;
     host_table.layer_cadence = c.LAYER_CADENCE_VSYNC;
@@ -539,6 +546,18 @@ fn audioTest() void {
 
 // ---- main loop --------------------------------------------------------------------------
 
+/// NIC -> lwIP, request timeouts, finished env.http callbacks, and the
+/// `network` capability once DHCP has bound an address.
+fn netPoll() void {
+    net.poll();
+    http.tick();
+    if (bm_http_pump(ctx) > 0) r.pending_render = 1;
+    if (net.takeBoundEvent()) {
+        bm_net_set_caps(ctx, env_obj, 1);
+        r.pending_render = 1;
+    }
+}
+
 pub fn run() void {
     initSystem();
     kbd.init();
@@ -552,9 +571,11 @@ pub fn run() void {
         return;
     }
     if (card) audioTest();
+    net.init();
     var last_report: u64 = 0;
     while (true) {
         pollInput();
+        netPoll();
         fiber.runReady();
         audio.tick();
         if (pcm_js.pump() > 0) c.drain_jobs(ctx);
@@ -586,6 +607,7 @@ pub fn run() void {
             last_report = ms;
             const st = heap.stats();
             serial.print("alive ms={d} frames={d} heap live={d}K peak={d}K fibers={d} switches={d} heartbeat={d}\n", .{ ms, frames, st.live / 1024, st.peak / 1024, fiber.stats.live, fiber.stats.switches, fiber_selftest.heartbeats });
+            net.logStats();
         }
         if (r.pending_render == 0) arch.stiHlt();
     }
