@@ -386,6 +386,11 @@ static int start_impl(const char *resources, const char *documents, int width, i
         hot_reload_stamp = js_tree_stamp_for(&options, &engine);
         hot_reload_at = monotonic_ms() + HOT_RELOAD_POLL_MS;
     }
+    // services/* (service.jobs ...), state next to the widgets' state files;
+    // reload_js_app restarts them in a new context.
+    char *state_dir = dirname_dup(options.state_path);
+    services_start(context, environment, engine.module_root, state_dir);
+    free(state_dir);
     return repaint();
 }
 
@@ -469,6 +474,7 @@ static void save_impl(void) {
     if (!context) return;
     save_state(context, environment, state_path);
     save_route_session(context, environment, &options, spec, &routes);
+    services_save_all(context);
 }
 static int tick_impl(void) {
     if (!context) return 0;
@@ -477,6 +483,12 @@ static int tick_impl(void) {
     if (native_handler) call_terminal(@"terminal.poll", @[]);
     if (drain_terminal_output(&engine)) engine.pending_render = 1;
     drain_jobs(context);
+    if (services_tick(context)) engine.pending_render = 1;
+    {   // a service's env.state, at most once a second (Android does the same)
+        static long long last_svc_save;
+        long long now = monotonic_ms();
+        if (now - last_svc_save > 1000) { last_svc_save = now; services_save_all(context); }
+    }
     bridge_poll();
     // Links come from any app or page: an app this build lacks is ignored,
     // not routed to the unsupported screen. Checked here, once the engine
@@ -838,6 +850,9 @@ void berrry_resize(int width, int height, double scale) {
  * until main is back. Off in the background (berrry_set_foreground). */
 static CFRunLoopTimerRef tick_watchdog;
 static atomic_int app_foreground = 1;
+/* service.jobs has a job running (env.keepalive): keep ticking in the
+ * background for as long as Main.m keeps the process awake. */
+static atomic_int keep_running;
 static double stall_last_tick;
 static void run_tick(int watchdog, double posted) {
     // Armed from the tick's start: a stall leaves at most ~40 ms between two.
@@ -857,15 +872,28 @@ static void tick_watchdog_start(void) {
     tick_watchdog = CFRunLoopTimerCreateWithHandler(NULL, CFAbsoluteTimeGetCurrent() + 0.040, 0.040, 0, 0,
         ^(CFRunLoopTimerRef timer) {
             (void)timer;
-            if (!engine_ready || !atomic_load(&app_foreground)) {
+            int background = !atomic_load(&app_foreground);
+            if (!engine_ready || (background && !atomic_load(&keep_running))) {
                 CFRunLoopTimerSetNextFireDate(tick_watchdog, CFAbsoluteTimeGetCurrent() + 3600);
                 return;
             }
             @autoreleasepool { run_tick(1, 0); }
+            // A job keeps running with no display link: its beat is >= 1 s.
+            if (background) CFRunLoopTimerSetNextFireDate(tick_watchdog, CFAbsoluteTimeGetCurrent() + 0.25);
         });
     CFRunLoopAddTimer(CFRunLoopGetCurrent(), tick_watchdog, kCFRunLoopCommonModes);
 }
 void berrry_set_foreground(int foreground) { atomic_store(&app_foreground, foreground != 0); }
+int berrry_keepalive_wanted(void) { return atomic_load(&keep_running); }
+/* BerrryHost.keepalive, on the JS thread (service.jobs tick). */
+static void ios_keepalive(int foreground, int wake, const char *status) {
+    (void)status;
+    int keep = foreground || wake;
+    if (atomic_exchange(&keep_running, keep) == keep) return;
+    // Already in the background: wake the watchdog now, not in an hour.
+    if (keep && tick_watchdog) CFRunLoopTimerSetNextFireDate(tick_watchdog, CFAbsoluteTimeGetCurrent());
+    dispatch_async(dispatch_get_main_queue(), ^{ berrry_keepalive_changed(keep); });
+}
 void berrry_tick(void) {
     if (atomic_exchange(&tick_queued, 1)) return;   /* one queued tick is enough */
     double posted = berrry_stall_ms() ? stall_now() : 0;
@@ -1285,6 +1313,13 @@ static void ios_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps
     // UIKit shows the engine's buffer as an image; there is no e-ink panel.
     JS_SetPropertyStr(ctx, caps, "framebuffer", JS_NewBool(ctx, 1));
     JS_SetPropertyStr(ctx, caps, "network", JS_NewBool(ctx, 1));
+    // Background (docs/background-jobs.md): a timer is a local notification
+    // (env.alarms); a running agent keeps the process up with silent audio,
+    // which the App Store build (BERRRY_STORE) leaves out.
+    JS_SetPropertyStr(ctx, caps, "bgTimer", JS_NewBool(ctx, 1));
+#ifndef BERRRY_STORE
+    JS_SetPropertyStr(ctx, caps, "bgAgent", JS_NewBool(ctx, 1));
+#endif
 }
 // UIKit points times ui_scale, and a finger on glass: a wider fling window
 // than the e-ink hosts, every move reported while dragging. UIKit sends no
@@ -1372,6 +1407,7 @@ static const BerrryHost *ios_host(void) {
         .frame_begin = ios_frame_begin,
         .frame_end = ios_frame_end,
         .describe = ios_describe,
+        .keepalive = ios_keepalive,
         .install_env = berrry_ios_install_services,
         .env_layers = 1, // retained layers: Core Animation, software fallback
         .layer_cadence = LAYER_CADENCE_VSYNC, // an LCD: animate at the display link

@@ -37,6 +37,7 @@ var providers = {
   venues:   'venues',
   clipboard: 'clipboard',
   food:     'food',
+  jobs:     'jobs',
   wine:     'wine',
   office:   'office',
   calls:    'calls'

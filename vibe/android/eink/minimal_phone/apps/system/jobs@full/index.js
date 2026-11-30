@@ -81,12 +81,18 @@ function runAction(env, action, j) {
 // "Keepalive: ON (wake lock)" -- the same rule service.jobs applies.
 function keepaliveLine(env) {
   var act = jobs.active(env);
-  var foreground = false, wake = false;
+  var foreground = false, wake = false, paused = '';
   for (var i = 0; i < act.length; i++) {
-    if (act[i].kind === 'media' || act[i].kind === 'download' || act[i].kind === 'agent') foreground = true;
+    var k = act[i].kind;
+    if (k === 'media' || k === 'download' || k === 'agent') foreground = true;
     if (act[i].wake) wake = true;
+    // Say so when this host cannot keep a running kind going in the background
+    // (env.capabilities.bg*; absent = Android, which keeps everything).
+    if (k === 'agent' && !hostSupports(env, 'bgAgent')) paused = 'agents';
+    else if (k === 'download' && !hostSupports(env, 'bgDownload') && !paused) paused = 'downloads';
   }
   if (!foreground) return 'Keepalive: off';
+  if (paused) return 'Keepalive: ' + paused + ' pause in background';
   return wake ? 'Keepalive: on (wake lock)' : 'Keepalive: on';
 }
 

@@ -253,6 +253,15 @@ typedef struct BerrryHost {
      * checks it wherever JS starts and from the interrupt poll, so script
      * code on main is caught (berrry_check_off_main). NULL: no check. */
     int (*on_main_thread)(void);
+    /* Background keepalive (docs/background-jobs.md). service.jobs calls
+     * env.keepalive(foreground, wake, status) when what is running changes
+     * and every 30 s while something is: foreground = a media, download or
+     * agent job is active, wake = one wants the CPU awake. The host keeps
+     * the app (Kindle: the device) running that long. A host that keeps
+     * something running in the background reports what in
+     * capabilities.bgAgent / bgDownload / bgTimer. NULL: env.keepalive is
+     * undefined (Android keeps its own JNI path in lib/_android.js). */
+    void (*keepalive)(int foreground, int wake, const char *status);
 } BerrryHost;
 
 /* Install the host table. The pointer must stay valid for the engine's

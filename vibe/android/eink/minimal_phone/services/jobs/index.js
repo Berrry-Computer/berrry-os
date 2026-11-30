@@ -128,8 +128,12 @@ function pollTimer(env, job, now) {
 
 // ---- keepalive ---------------------------------------------------------------
 
+// Android: the JNI foreground service (lib/_android.js). Other hosts expose
+// env.keepalive(foreground, wake, status) when they can keep anything running
+// (Kindle: powerd's screensaver off; iPad: see capabilities.bg*).
 function syncKeepalive(env, now) {
-  if (!android.activityHooks(env)) return;
+  var host = typeof env.keepalive === 'function';
+  if (!host && !android.activityHooks(env)) return;
   var act = jobs.active(env);
   var foreground = false, wake = false;
   for (var i = 0; i < act.length; i++) {
@@ -144,7 +148,9 @@ function syncKeepalive(env, now) {
   var changed = key !== lastKey || (foreground && status !== env.cache('_kaStatus'));
   if (!changed && (key === 'off' || now - lastAt < KEEPALIVE_HEARTBEAT_MS)) return;
 
-  if (foreground) {
+  if (host) {
+    if (foreground || (lastKey && lastKey !== 'off')) env.keepalive(foreground, wake, status || 'Berrry OS');
+  } else if (foreground) {
     android.keepaliveSync(env, wake, status || 'Berrry OS');
   } else if (lastKey && lastKey !== 'off') {
     android.keepaliveStop(env);

@@ -101,11 +101,38 @@ It syncs on change and every 30 s (the Java side has a 90 s watchdog), and
 stops the service when nothing is active. Media needs no wake lock: MediaPlayer
 holds its own while decoding.
 
+That is Android (the JNI foreground service in `lib/_android.js`). A host with
+a `BerrryHost.keepalive` hook gets `env.keepalive(foreground, wake, status)`
+instead, called on the same schedule (and once with `false` when the last job
+ends). What each host keeps running is in `env.capabilities`:
+
+```
+            bgTimer   bgAgent   bgDownload   how
+Android     (unset = yes)                    foreground service + wake lock
+iPad DIY    yes       yes       no           timer: local notification (env.alarms)
+                                             agent: background task + looped
+                                             silent audio (Main.m keepalive_apply)
+iPad Store  yes       no        no           background task only (~30 s);
+                                             BERRRY_STORE=1 scripts/build-ios.sh
+Kindle      yes       yes       no           berrry-os-kual.sh holds powerd's
+                                             preventScreenSaver for the whole run
+```
+
+The iPad keeps ticking JS in the background only while a job runs: the
+display link stops, and the tick watchdog (`Runtime.m`) beats every 250 ms
+instead of sleeping. Not done yet: BGContinuedProcessingTask for the Store
+agent (iOS 26 SDK), a background URLSession for downloads, and a Live
+Activity showing the status line.
+
 ## Native
 
-`services_tick` in `app/jni/host_android.c` (originally `jsc_check_timers` in
-the deleted JSC runtime) calls `tick(env)` on a `service.*` widget whose timer
-fired.
+`engine/services.c` (moved from `app/jni/host_android.c`; originally
+`jsc_check_timers` in the deleted JSC runtime) runs the `service.*` widgets on
+every host: the host calls `services_start` after loading the app,
+`services_tick` from its loop (waking by `services_next_due_ms`),
+`services_save_all` with its saves and `services_stop` before freeing the
+context; `reload_js_app` restarts them in the new context. `services_tick`
+calls `tick(env)` on a service whose timer fired.
 Before this, a service timer only repainted the nav top and the service itself
 never ran. `VibeNativeActivity` gained `downloadStart/downloadQuery/
 downloadCancel` over the system DownloadManager.

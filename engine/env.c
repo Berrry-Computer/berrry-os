@@ -8,6 +8,7 @@ static int keyboard_overlay_inset(Runner *r);
 static JSValue js_env_show_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_env_hide_keyboard(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_env_false(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+static JSValue js_env_keepalive(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_env_clipboard_set(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_env_clipboard_get(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static void install_fake_env_prop(JSContext *ctx, JSValue env,
@@ -409,6 +410,10 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, caps, "appLaunch", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, caps, "appList", JS_NewBool(ctx, 0));
     JS_SetPropertyStr(ctx, caps, "deepLink", JS_NewBool(ctx, 0));
+    /* What keeps running with the app in the background (docs/background-jobs.md). */
+    JS_SetPropertyStr(ctx, caps, "bgAgent", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "bgDownload", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, caps, "bgTimer", JS_NewBool(ctx, 0));
     /* The host flips what it actually has (identity, display, network, pty). */
     if (host->describe) host->describe(ctx, r, system, caps);
     if (host->omit_capabilities) {
@@ -524,6 +529,21 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
         JS_FreeValue(ctx, c);
     }
     JS_FreeValue(ctx, fake_jni);
+    if (host->keepalive)
+        JS_SetPropertyStr(ctx, env, "keepalive", JS_NewCFunction(ctx, js_env_keepalive, "keepalive", 3));
     if (host->install_env) host->install_env(ctx, env);
     return env;
+}
+
+/* env.keepalive(foreground, wake, status): only on a host with the hook. */
+static JSValue js_env_keepalive(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    const BerrryHost *host = berrry_engine_host();
+    if (!host->keepalive) return JS_UNDEFINED;
+    int fg = argc > 0 && JS_ToBool(ctx, argv[0]);
+    int wake = argc > 1 && JS_ToBool(ctx, argv[1]);
+    const char *status = argc > 2 && JS_IsString(argv[2]) ? JS_ToCString(ctx, argv[2]) : NULL;
+    host->keepalive(fg, wake, status ? status : "");
+    if (status) JS_FreeCString(ctx, status);
+    return JS_UNDEFINED;
 }

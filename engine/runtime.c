@@ -921,6 +921,10 @@ int reload_js_app(JSRuntime **rtp, JSContext **ctxp, Runner *r,
             (void)call_optional(old_ctx, *modp, "destroy", *env_objp);
         }
     }
+    /* Services hold values of the old context: stop them (destroy + save)
+     * and start them again in the new one. */
+    int services = old_ctx && services_configured();
+    if (services) services_stop(old_ctx, 1);
 
     free_js_context(r, rtp, ctxp, modp, ctx_objp, env_objp);
     /* The layers belonged to the old context's widgets (and its typed-array
@@ -937,6 +941,7 @@ int reload_js_app(JSRuntime **rtp, JSContext **ctxp, Runner *r,
                     route_stack) != 0) {
         return -1;
     }
+    if (services) services_restart(*ctxp, *env_objp);
     return 0;
 }
 

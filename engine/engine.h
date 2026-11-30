@@ -800,6 +800,15 @@ int persist_state_if_due(JSContext *ctx, JSValueConst env_obj, const Options *op
                          const char *state_path, const char *active_spec,
                          const RouteStack *route_stack);
 
+/* services.c */
+void services_start(JSContext *ctx, JSValueConst env_proto, const char *module_root, const char *state_dir);
+int services_tick(JSContext *ctx);
+long long services_next_due_ms(void);
+int services_configured(void);
+void services_restart(JSContext *ctx, JSValueConst env_proto);
+void services_save_all(JSContext *ctx);
+void services_stop(JSContext *ctx, int run_js);
+
 /* util.c */
 void die(const char *fmt, ...);
 char *read_file(const char *path, size_t *len_out);

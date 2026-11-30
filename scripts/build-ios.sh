@@ -39,6 +39,12 @@ if [[ "${BERRRY_WINE:-0}" == 1 ]]; then
   wine_lib="$(bash tools/wine/build-wine-ios.sh "$sdk" | tail -1)"
   wine_args=("BERRRY_WINE_LDFLAGS=-force_load $wine_lib")
 fi
+# BERRRY_STORE=1: the App Store flavor. It leaves out what review rejects
+# (the silent-audio background keepalive, Main.m); the default is the full DIY
+# build installed with developer mode. A settings level the project leaves
+# unset, so it adds to the project's defines instead of replacing them.
+store_args=()
+[[ "${BERRRY_STORE:-0}" == 1 ]] && store_args=("GCC_PREPROCESSOR_DEFINITIONS_NOT_USED_IN_PRECOMPS=BERRRY_STORE=1")
 xcodegen generate --spec app/ios/project.yml
 # The command frameworks are built arm64-only for the simulator; without this a
 # generic simulator build also links x86_64 and fails on missing ios_system symbols.
@@ -47,4 +53,5 @@ arch_args=()
 xcodebuild -project app/ios/Berrry.xcodeproj -scheme Berrry -configuration Debug \
   -sdk "$sdk" -derivedDataPath build/ios ${arch_args[@]+"${arch_args[@]}"} \
   ${wine_args[@]+"${wine_args[@]}"} \
+  ${store_args[@]+"${store_args[@]}"} \
   CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD 2>/dev/null || echo 1)" "$@" build
