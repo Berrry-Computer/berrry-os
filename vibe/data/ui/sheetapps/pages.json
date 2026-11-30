@@ -12,11 +12,26 @@
       ],
       "footer": "Swipe for screens, then how it works"
     },
-    { "title": "1 Home", "spec": "app.sapphome@full()" },
-    { "title": "2 List", "spec": "app.sapplist@full()" },
-    { "title": "3 Detail + actions", "spec": "app.sappdetail@full()" },
-    { "title": "4 Form", "spec": "app.sappform@full()" },
-    { "title": "5 Board", "spec": "app.sappboard@full()" },
+    {
+      "title": "1 Home",
+      "spec": "app.sapphome@full()"
+    },
+    {
+      "title": "2 List",
+      "spec": "app.sapplist@full()"
+    },
+    {
+      "title": "3 Detail + actions",
+      "spec": "app.sappdetail@full()"
+    },
+    {
+      "title": "4 Form",
+      "spec": "app.sappform@full()"
+    },
+    {
+      "title": "5 Board",
+      "spec": "app.sappboard@full()"
+    },
     {
       "type": "slide",
       "title": "Data model",
@@ -85,11 +100,11 @@
       "title": "Build order",
       "heading": "Build order",
       "bullets": [
-        "1. app.sapp@full(path): inferred List / Detail / Form from any sheet.",
-        "2. app.json: list template, group / sort / flag, form fields.",
-        "3. Actions (formula writes) and Board by a choice column.",
-        "4. Home: a Sheet apps section from office/*/app.json.",
-        "5. office app / office row on the bridge."
+        "1. Inferred List / Detail / Form from any sheet: DONE (app.sheetapp).",
+        "2. app.json: list template, group / sort / flag, form fields: DONE.",
+        "3. Formula actions and Board by a choice column: DONE.",
+        "4. Home: Sheet apps tile listing office/*/app.json; Sheets App key: DONE.",
+        "5. office app / office row on the bridge: DONE. Next: templates, links between sheets."
       ]
     },
     {
