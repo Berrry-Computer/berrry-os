@@ -134,6 +134,14 @@ function bestCached(found) {
   return best;
 }
 
+// Object args a LocationListener method hands JS, which JS must release.
+// Only these: an int arg (onStatusChanged's status, onFlushComplete's code)
+// is also a number, and releasing it as a handle frees someone else's slot.
+// onLocationChanged is handled where it is read.
+function releaseObjectArgs(env, method, args) {
+  if (method === 'onStatusChanged' && args && args[2] > 0) env.jni.release(args[2]);
+}
+
 // getFresh(env, {src|sources}) → Promise<{lat, lng, acc, time, age, src, provider, fresh}>
 //
 // Actively requests a *live* fix via requestLocationUpdates instead of replaying
@@ -148,6 +156,18 @@ function bestCached(found) {
 // treat a getFresh result as an upgrade when it lands.
 var FRESH_TRY = ['gps', 'network'];
 
+var FRESH_TIMEOUT_MS = 30000;
+var _fresh = [];   // pending getFresh requests: {until, abort}
+
+function dropFresh(e) { var i = _fresh.indexOf(e); if (i >= 0) _fresh.splice(i, 1); }
+
+function sweepFresh() {
+  var now = Date.now();
+  for (var i = _fresh.length - 1; i >= 0; i--) {
+    if (_fresh[i].until <= now) { var e = _fresh[i]; _fresh.splice(i, 1); e.abort(); }
+  }
+}
+
 function getFresh(env, opts) {
   opts = opts || {};
   if (env.location && env.location.request) return nativeLocation(env, opts, true);
@@ -155,6 +175,16 @@ function getFresh(env, opts) {
   return getService(env, 'location').then(function(lm) {
     return new Promise(function(resolve, reject) {
       var done = false, cb = -1;
+      // No fix (indoors, GPS off) used to leave the listener and its
+      // handles registered forever, and the caller waiting with it. There
+      // is no setTimeout here: the next get/getFresh/watch sweeps it.
+      var entry = { until: Date.now() + (opts.timeoutMs || FRESH_TIMEOUT_MS), abort: function() {
+        if (done) return;
+        done = true;
+        cleanup();
+        reject('timeout');
+      } };
+      _fresh.push(entry);
 
       // env.jni.call resolves handle args on the worker thread when the call
       // runs, while release() frees the slot right now. Releasing a handle
@@ -183,6 +213,7 @@ function getFresh(env, opts) {
             return;
           }
           function deliver(loc) {
+            dropFresh(entry);
             loc.src = loc.provider || sources.join('+');
             loc.fresh = true;
             cleanup();
@@ -212,10 +243,7 @@ function getFresh(env, opts) {
                     readLocation(env, h).then(deliver, function(e) { cleanup(); reject(e); });
                   }
                 });
-              } else if (args) {
-                for (var k = 0; k < args.length; k++)
-                  if (typeof args[k] === 'number' && args[k] > 0) env.jni.release(args[k]);
-              }
+              } else releaseObjectArgs(env, method, args);
             });
           if (cb < 0) {
             env.jni.release(looper);
@@ -303,10 +331,7 @@ function watch(env, onFix, opts) {
               readLocation(env, h).then(emit, function() {});
             }
           });
-        } else if (args) {
-          for (var k = 0; k < args.length; k++)
-            if (typeof args[k] === 'number' && args[k] > 0) env.jni.release(args[k]);
-        }
+        } else releaseObjectArgs(env, method, args);
       });
       if (cb < 0) { env.jni.release(looper); env.jni.release(lm); return; }
       w.lm = env.jni.pin(lm);

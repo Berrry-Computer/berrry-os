@@ -102,8 +102,30 @@ function permission(env, args) {
   });
 }
 
+// jniFree(env) -> {free}: free JNI handle slots, counted by taking handles
+// (getService) until the table refuses, then giving them all back. For leak
+// hunting: compare before and after an action (node scripts/vibe-data --raw
+// '{"provider":"system","method":"jniFree"}').
+function jniFree(env) {
+  return new Promise(function(resolve) {
+    var got = [];
+    (function take() {
+      env.jni.getService('power', function(err, h) {
+        if (err || !h || h < 1 || got.length >= 300) {
+          for (var i = 0; i < got.length; i++) env.jni.release(got[i]);
+          resolve({ free: got.length });
+          return;
+        }
+        got.push(env.jni.pin(h));
+        take();
+      });
+    })();
+  });
+}
+
 module.exports = {
   screen: screen,
+  jniFree: jniFree,
   permission: permission,
   info: info,
   exits: exits,
