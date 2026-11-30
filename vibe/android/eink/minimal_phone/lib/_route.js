@@ -101,6 +101,24 @@ function wording(m, turn, street) {
   if (turn === 'roundabout') {
     return { verb: String(m.instruction || 'Roundabout').replace(/\.$/, ''), street: '' };
   }
+  // Ramps and exits: worded as such, with Valhalla's exit number and
+  // 'toward' from its instruction. As plain slight turns they read 'Bear
+  // right onto I 80 East' then 'Bear right' (a ramp, then an exit).
+  var ins = String(m.instruction || '');
+  var toward = /toward ([^.]+)\.?$/.exec(ins);
+  toward = toward ? shortName(toward[1].split('/')[0].trim()) : '';
+  if (m.type >= 17 && m.type <= 19) {
+    if (street) return { verb: 'Take ramp onto', street: street };
+    return { verb: 'Take ramp', street: toward ? 'toward ' + toward : '' };
+  }
+  if (m.type === 20 || m.type === 21) {
+    var ex = /exit (\w+)/i.exec(ins), num = ex && ex[1] !== 'toward' && ex[1] !== 'onto' ? ex[1] : '';
+    return { verb: 'Take exit' + (num ? ' ' + num : ''), street: toward ? 'toward ' + toward : street };
+  }
+  // Unnamed but kept (a long path): Valhalla's sentence says more than 'Bear right'.
+  if (!street && ins && !/the walkway|the crosswalk/.test(ins)) {
+    return { verb: ins.replace(/\.$/, ''), street: '' };
+  }
   return { verb: VERB[turn] + (street ? (turn === 'straight' ? ' on' : ' onto') : ''), street: street };
 }
 
@@ -117,6 +135,9 @@ function merge(mans) {
     var prev = out[out.length - 1];
     if (prev && turn !== 'start' && turn !== 'arrive') {
       var kink = !name && len < FOLD_UNNAMED_M;
+      // An unnamed keep-left/right right after a ramp or exit is still that
+      // exit ('Take exit 11' then 'Keep right toward University Avenue').
+      if (!name && CARRY_ON[m.type] && prev.type >= 17 && prev.type <= 21) kink = true;
       var same = name && name === prev.name && CARRY_ON[m.type];
       if (kink || same) { prev.dist += len; continue; }
     }
