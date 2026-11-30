@@ -1,0 +1,107 @@
+{
+  "pages": [
+    {
+      "type": "slide",
+      "title": "Sheet apps",
+      "heading": "Sheet apps: little apps on a spreadsheet",
+      "body": "A sheet is the database. Its header row names the fields, each row is a record. A small app.json turns it into a phone app: a list, a detail page, a form, a board.",
+      "bullets": [
+        "Taps write cells through the same in-place save: the file stays a normal .xlsx / .csv.",
+        "Open it in Excel, or let an agent edit it: the app shows what changed.",
+        "No app.json? Any sheet still opens as an app, inferred from its columns."
+      ],
+      "footer": "Swipe for screens, then how it works"
+    },
+    { "title": "1 Home", "spec": "app.sapphome@full()" },
+    { "title": "2 List", "spec": "app.sapplist@full()" },
+    { "title": "3 Detail + actions", "spec": "app.sappdetail@full()" },
+    { "title": "4 Form", "spec": "app.sappform@full()" },
+    { "title": "5 Board", "spec": "app.sappboard@full()" },
+    {
+      "type": "slide",
+      "title": "Data model",
+      "heading": "The sheet is the schema",
+      "bullets": [
+        "Header row = field names; one row = one record.",
+        "Types from the cells: numbers, dates, TRUE/FALSE (a toggle), text.",
+        "A data-validation list becomes choice chips (and Board columns).",
+        "A formula column is computed: shown, never in the form.",
+        "key: a column that names a row (Name, ID), so an action finds it even after rows move."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "app.json",
+      "heading": "app.json (optional)",
+      "body": "office/Home stock/app.json, next to its sheet or pointing at it:",
+      "bullets": [
+        "\"sheet\": \"Home stock.xlsx#Items\", \"key\": \"Name\"",
+        "\"list\": { \"title\": \"{Name}\", \"sub\": \"{Where}\", \"right\": \"{Qty} {Unit}\",",
+        "          \"group\": \"Category\", \"sort\": \"Qty\", \"flag\": \"Qty<Min\" }",
+        "\"actions\": [ { \"label\": \"+1\", \"set\": { \"Qty\": \"=Qty+1\" } },",
+        "  { \"label\": \"Bought\", \"set\": { \"Qty\": \"=Qty+5\", \"Last bought\": \"=TODAY()\" } } ]",
+        "\"form\": [\"Name\", \"Category\", \"Qty\", \"Min\"], \"views\": [\"list\", \"board:Status\"]"
+      ],
+      "footer": "Expressions are spreadsheet formulas with column names as variables"
+    },
+    {
+      "type": "slide",
+      "title": "Views",
+      "heading": "Views",
+      "bullets": [
+        "List: cards (title / sub / right / flag), grouped, sorted, filter chips; paged.",
+        "Detail: every field, formula fields read-only, actions as big keys.",
+        "Form: + adds a row; Edit rewrites one; field kind from the column.",
+        "Board: columns of a choice field; an arrow moves the card (writes the cell).",
+        "Tally / Chart: sums per group, drawn with lib/_chart.js. Calendar later."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Writes",
+      "heading": "Writes and sync",
+      "bullets": [
+        "Every tap is a cell write or a row append through lib/_sheet.js.",
+        ".xlsx: the splice-save (styles, charts, other sheets untouched); .csv: plain text.",
+        "Formulas recalc after each write; Excel recalculates on open too.",
+        "Outside edits (Excel, an agent) are noticed by mtime and marked in the list.",
+        "Old .xls opens read-only: Save as .xlsx first."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Agents",
+      "heading": "Agents make the apps",
+      "bullets": [
+        "\"Make me a habit tracker\": the agent writes Habits.csv + app.json, ends with a modal box.",
+        "office app --sheet office/x.xlsx: infer an app.json to start from.",
+        "office row --path P --add --values '{\"Name\":\"Tea\",\"Qty\":3}', --set / --delete by key.",
+        "Ask on a card hands the row to the agent (file, sheet, key).",
+        "The same files work on the Kindle and iOS: pure JS on the shared engine."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Build order",
+      "heading": "Build order",
+      "bullets": [
+        "1. app.sapp@full(path): inferred List / Detail / Form from any sheet.",
+        "2. app.json: list template, group / sort / flag, form fields.",
+        "3. Actions (formula writes) and Board by a choice column.",
+        "4. Home: a Sheet apps section from office/*/app.json.",
+        "5. office app / office row on the bridge."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Open questions",
+      "heading": "Open questions",
+      "bullets": [
+        "Home: own section, or mixed with the other tiles?",
+        "Links between sheets (a lookup column opens the other row)?",
+        "Row history and undo: with the fs-layer history, later.",
+        "Templates to start from (habits, stock, expenses, reading list)?"
+      ]
+    }
+  ]
+}
