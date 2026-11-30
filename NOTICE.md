@@ -329,7 +329,8 @@ Upstream: https://github.com/ios-control/ios-deploy
 The on-device Linux userland (`$PREFIX` bootstrap tarball, built by
 `scripts/box-build-bootstrap.sh` from `vibe-packages/`, which is gitignored)
 packages Debian/Termux-derived binaries — bash, coreutils, git, clang, node,
-ripgrep, fd, jq, tmux, gh, and others. Each keeps its upstream license
+ripgrep, fd, jq, tmux, gh, android-tools (adb, Apache-2.0, with its abseil-cpp,
+protobuf, fmt and pcre2 deps), and others. Each keeps its upstream license
 (predominantly GPL-2.0/GPL-3.0, MIT, and Apache-2.0). If you redistribute the
 bootstrap tarball, ship the corresponding source offer required by the GPL
 components. The tarball is not part of this repository.
