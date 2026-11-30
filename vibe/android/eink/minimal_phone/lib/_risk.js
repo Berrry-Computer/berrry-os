@@ -14,6 +14,7 @@
 //   cellsIn(env, bbox, mode, night, min) -> [{i, j, s}] for drawing
 //   mark(env, key, 'avoid'|'ok'|null), markOf(env, key)
 //   version(env)                     -> changes when data or marks change
+//   hasData(env), covers(env, lat, lon)
 
 var MARKS = 'risk/marks.json';
 var CAUTION = 5, AVOID = 8, EXCLUDE = 9;
@@ -218,11 +219,14 @@ function version(env) {
 
 function hasData(env) { return load(env).length > 0; }
 
+// Is there data for the area around (lat, lon)?
+function covers(env, lat, lon) { return !!setFor(env, lat, lon); }
+
 // Data was rebuilt: drop the loaded copy.
 function reload() { _sets = null; _marks = null; _marksRev++; }
 
 module.exports = {
   CAUTION: CAUTION, AVOID: AVOID, cellAt: cellAt, keyAt: keyAt, grid: grid, score: score, why: why,
   isNight: isNight, routeScore: routeScore, excludes: excludes, cellsIn: cellsIn,
-  mark: mark, markOf: markOf, version: version, hasData: hasData, reload: reload
+  mark: mark, markOf: markOf, version: version, hasData: hasData, covers: covers, reload: reload
 };

@@ -177,14 +177,23 @@ function drawMapFloatingIconButton(ctx, env, icon, x, y, w, h, id) {
   drawIconButton(ctx, env, icon, x, y, w, h, id);
 }
 
+var LEGACY_PINS_MS = 24 * 3600 * 1000;
+function freshLegacy(env, name) {
+  var st = env.fs && env.fs.stat ? env.fs.stat(name) : null;
+  if (!st || Date.now() - st.mtime > LEGACY_PINS_MS) return null;
+  return env.fs.read(name);
+}
+
 function loadPins(env) {
   _pins = [];
   try {
     var file = pinsFile(env);
     var raw = file && env.fs && env.fs.read(file);
-    // Legacy fallback when no query folder resolved (or it was empty).
-    if (!raw) raw = env.fs && env.fs.read('map-pins.json');
-    if (!raw) raw = env.fs && env.fs.read('latefood.json');
+    // Legacy fallback when no query folder resolved (or it was empty), only
+    // while fresh: a months-old map-pins.json opened every map on last
+    // summer's Brooklyn pins instead of where you are.
+    if (!raw) raw = freshLegacy(env, 'map-pins.json');
+    if (!raw) raw = freshLegacy(env, 'latefood.json');
     if (!raw) return;
     var data = JSON.parse(raw);
     var items = (data && data.items) || [];
@@ -928,7 +937,7 @@ function drawMapTopControls(ctx, env, s, L) {
   if (_gps.valid) ctx.fillCircle(px + GAP + 4, y + Math.floor(ph / 2), 4);
   ctx.fillText(zoomText, px + GAP + dot, y + Math.floor((ph - zm.height) / 2));
   // Risk toggle under the zoom plate, only where there is risk data.
-  if (risk.hasData(env)) {
+  if (risk.covers(env, y2lat(s.cy, s.zoom), x2lon(s.cx, s.zoom))) {
     var on = s.riskOn !== false, rt = on ? 'Risk on' : 'Risk off';
     var rw = Math.max(pw, ctx.measureText(rt).width + GAP * 2), ry = y + ph + GAP, rx = W - L.inset - rw;
     mapFloatingPlate(ctx, env, rx, ry, rw, ph);
