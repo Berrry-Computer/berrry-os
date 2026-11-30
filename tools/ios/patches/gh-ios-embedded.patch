@@ -1,0 +1,40 @@
+diff --git a/internal/ghcmd/berrry_embedded.go b/internal/ghcmd/berrry_embedded.go
+new file mode 100644
+index 0000000..8dd5d7a
+--- /dev/null
++++ b/internal/ghcmd/berrry_embedded.go
+@@ -0,0 +1,8 @@
++package ghcmd
++
++import "context"
++
++// BaseContext is the context every command runs under. The Berrry iOS build
++// (tools/ios/gh-embedded) runs gh in-process and replaces it with one that is
++// cancelled on Ctrl-C; elsewhere it is context.Background.
++var BaseContext = context.Background
+diff --git a/internal/ghcmd/cmd.go b/internal/ghcmd/cmd.go
+index 8c5acd5..e054b54 100644
+--- a/internal/ghcmd/cmd.go
++++ b/internal/ghcmd/cmd.go
+@@ -142,7 +142,7 @@ func Main() exitCode {
+ 
+ 	cmdFactory := factory.New(buildVersion, string(invokingAgent), cfgFunc, ioStreams, ghExecutablePath, telemetryService)
+ 
+-	ctx := context.Background()
++	ctx := BaseContext()
+ 	updateCtx, updateCancel := context.WithCancel(ctx)
+ 	defer updateCancel()
+ 	updateMessageChan := make(chan *update.ReleaseInfo)
+diff --git a/pkg/cmd/root/berrry_embedded.go b/pkg/cmd/root/berrry_embedded.go
+new file mode 100644
+index 0000000..ff0ace5
+--- /dev/null
++++ b/pkg/cmd/root/berrry_embedded.go
+@@ -0,0 +1,7 @@
++package root
++
++// ResetForEmbeddedRun clears what HasFailed reports. The Berrry iOS build
++// (tools/ios/gh-embedded) runs gh many times in one process.
++func ResetForEmbeddedRun() {
++	hasFailed = false
++}

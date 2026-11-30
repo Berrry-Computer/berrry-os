@@ -9,6 +9,7 @@ bash tools/ios/build-fx-framework.sh "$sdk"
 bash tools/ios/build-codex-framework.sh "$sdk"
 [[ "${BERRRY_RG:-1}" == 0 ]] || bash tools/ios/build-ripgrep-framework.sh "$sdk"
 [[ "${BERRRY_LG2:-1}" == 0 ]] || bash tools/ios/build-lg2-framework.sh "$sdk"
+[[ "${BERRRY_GH:-1}" == 0 ]] || bash tools/ios/build-gh-framework.sh "$sdk"
 node tools/ios/prepare-command-resources.mjs
 # Download/build the existing, pinned engine dependency if absent.
 if [[ ! -f tools/kindle/artifacts/quickjs-2026-06-04/quickjs.c ]]; then
