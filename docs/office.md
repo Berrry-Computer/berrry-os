@@ -101,8 +101,10 @@ way.
 - **Exports, only on request.** `.md` -> `.docx` is written from scratch
   (Heading styles, real list numbering, tables). A deck -> `.pptx` starts
   from a real PowerPoint file (`lib/_pptxtemplate.js`): each slide clones its
-  title slide or its title-and-content slide and gets the page's text;
-  pictures, notes, footers and widget pages are listed as not carried.
+  title slide or its title-and-content slide and gets the page's text and
+  picture (under the title, or in the right half beside bullets); notes,
+  footers and widget pages are listed as not carried. `.md` image lines
+  become inline Word pictures (at most 6 inches wide).
 - **Comments (.docx).** Word comments read from `comments.xml` onto the
   block they anchor (a count badge in the margin); the header **Comments**
   key lists them (author, date, the passage, text) and a tap jumps to the

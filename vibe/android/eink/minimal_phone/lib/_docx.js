@@ -11,7 +11,8 @@
 //                                               position; rows added/removed at the end)
 //   insert(u8, after, md, {track, author}) -> u8   new paragraph after block `after` (-1: at the end)
 //   accept(u8) / reject(u8) -> u8               every tracked change in the body
-//   create(md) -> u8                             a new .docx from Markdown (export)
+//   create(md, {image(url) -> bytes}) -> u8      a new .docx from Markdown (export);
+//                                                image blocks become inline pictures
 //   comment(u8, i, text, {author}) -> u8         a Word comment anchored on block i
 //   read(...).comments: [{id, author, date, text, block}]
 // Only word/document.xml changes, and in it only the paragraph touched:
@@ -524,9 +525,25 @@ function reject(u8) {
 
 var W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
 
-function create(md) {
+function create(md, opts) {
+  opts = opts || {};
   var MD = require('_md'), body = '', head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  var media = [], dropped = [];
   MD.blocks(md).forEach(function (b) {
+    if (b.type === 'img') {
+      var bytes = opts.image ? opts.image(b.url) : null, sz = bytes ? require('_officeimg').size(bytes) : null;
+      if (!sz) { dropped.push('picture ' + b.url); return; }
+      var n = media.length + 1, maxW = 5486400, cx = sz.w * 9525, cy = sz.h * 9525;      // 6 inches wide at most
+      if (cx > maxW) { cy = Math.round(cy * maxW / cx); cx = maxW; }
+      media.push({ name: 'image' + n + '.' + sz.ext, bytes: bytes, ext: sz.ext, mime: sz.mime });
+      body += '<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="' + cx + '" cy="' + cy + '"/>' +
+        '<wp:docPr id="' + n + '" name="Picture ' + n + '" descr="' + X.encodeAttr(b.alt || '') + '"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        '<pic:nvPicPr><pic:cNvPr id="' + n + '" name="image' + n + '.' + sz.ext + '"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdImg' + n + '"/>' +
+        '<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm>' +
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+      return;
+    }
     if (b.type === 'h') { body += '<w:p><w:pPr><w:pStyle w:val="Heading' + Math.min(b.level, 3) + '"/></w:pPr>' + runsXml(b.text, '') + '</w:p>'; return; }
     if (b.type === 'li') {
       var num = b.ordered ? 2 : 1, lvl = Math.min(b.indent, 8);
@@ -579,19 +596,25 @@ function create(md) {
   var R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
   var files = {
     '[Content_Types].xml': head + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+      media.map(function (m) { return m.ext; }).filter(function (e, i, a) { return a.indexOf(e) === i; }).map(function (e) {
+        return '<Default Extension="' + e + '" ContentType="image/' + e + '"/>'; }).join('') +
       '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
       '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
       '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>',
     '_rels/.rels': head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + R + 'officeDocument" Target="word/document.xml"/></Relationships>',
-    'word/_rels/document.xml.rels': head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + R + 'styles" Target="styles.xml"/><Relationship Id="rId2" Type="' + R + 'numbering" Target="numbering.xml"/></Relationships>',
-    'word/document.xml': head + '<w:document ' + W_NS + '><w:body>' + body +
+    'word/_rels/document.xml.rels': head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + R + 'styles" Target="styles.xml"/><Relationship Id="rId2" Type="' + R + 'numbering" Target="numbering.xml"/>' +
+      media.map(function (m, i) { return '<Relationship Id="rIdImg' + (i + 1) + '" Type="' + R + 'image" Target="media/' + m.name + '"/>'; }).join('') + '</Relationships>',
+    'word/document.xml': head + '<w:document ' + W_NS + ' xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>' + body +
       '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>',
     'word/styles.xml': styles,
     'word/numbering.xml': numbering
   };
   var bin = {};
   for (var k in files) bin[k] = Z.strToU8(files[k]);
-  return Z.zipSync(bin, { level: 6 });
+  media.forEach(function (m) { bin['word/media/' + m.name] = m.bytes; });
+  var out = Z.zipSync(bin, { level: 6 });
+  out.dropped = dropped;
+  return out;
 }
 
 // A comment from `author` on block i: comments.xml (created with its rel and

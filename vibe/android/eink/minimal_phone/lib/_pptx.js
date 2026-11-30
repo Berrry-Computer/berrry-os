@@ -323,13 +323,32 @@ function b64(s) {
 
 // A new .pptx from deck pages: each page clones the template's title slide
 // (no bullets) or its title-and-content slide (bullets), then gets its text.
-function create(pages) {
+// Add a picture to a slide part: media part, slide rel, a p:pic in the free
+// area (right half when the slide has bullets, else under the title).
+function addPicture(files, ct, part, bytes, sz, n, hasText, slideW, slideH) {
+  var name = 'ppt/media/export' + n + '.' + sz.ext, rid = 'rIdPic' + n;
+  files[name] = bytes;
+  if (ct.indexOf('Extension="' + sz.ext + '"') < 0) ct = ct.replace('<Default ', '<Default Extension="' + sz.ext + '" ContentType="' + sz.mime + '"/><Default ');
+  var rp = relsPath(part), rx = files[rp] ? Z.strFromU8(files[rp]) : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
+  files[rp] = u(rx.replace('</Relationships>', '<Relationship Id="' + rid + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/' + name.split('/').pop() + '"/></Relationships>'));
+  var bx = hasText ? slideW * 0.55 : slideW * 0.1, by = slideH * 0.3, bw = hasText ? slideW * 0.4 : slideW * 0.8, bh = slideH * 0.62;
+  var sc = Math.min(bw / sz.w, bh / sz.h), w = Math.round(sz.w * sc), h = Math.round(sz.h * sc);
+  var x = Math.round(bx + (bw - w) / 2), y = Math.round(by + (bh - h) / 2);
+  var pic = '<p:pic><p:nvPicPr><p:cNvPr id="' + (9000 + n) + '" name="Picture ' + n + '"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>' +
+            '<p:blipFill><a:blip r:embed="' + rid + '"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="' + x + '" y="' + y + '"/>' +
+            '<a:ext cx="' + w + '" cy="' + h + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>';
+  files[part] = u(Z.strFromU8(files[part]).replace(/<\/p:spTree>/, pic + '</p:spTree>'));
+  return ct;
+}
+
+function create(pages, opts) {
+  opts = opts || {};
   var tpl = b64(require('_pptxtemplate')), t = read(tpl);
   var title = t.pages[0]._slide, content = t.pages[1]._slide, dropped = [];
   var want = pages.map(function (p, i) {
     var q = {};
     for (var k in p) if (k.charAt(0) !== '_' && k !== 'image') q[k] = p[k];
-    if (p.image) dropped.push('slide ' + (i + 1) + ': picture');
+    if (p.image && !opts.image) dropped.push('slide ' + (i + 1) + ': picture');
     q._clone = p.bullets && p.bullets.length ? content : title;
     if (q.notes) { dropped.push('slide ' + (i + 1) + ': notes'); delete q.notes; }
     if (q.footer) { dropped.push('slide ' + (i + 1) + ': footer'); delete q.footer; }
@@ -338,6 +357,20 @@ function create(pages) {
   });
   // Template text the new pages do not set must not leak through.
   var res = write(tpl, t.pages.map(function (p) { var q = {}; for (var k in p) q[k] = p[k]; return q; }), want);
+  if (opts.image && pages.some(function (p) { return p.image; })) {
+    // Pictures go in after the text: the written slides, in order.
+    var files = Z.unzipSync(res.bytes), back = read(res.bytes), ct = Z.strFromU8(files['[Content_Types].xml']);
+    var px = Z.strFromU8(files['ppt/presentation.xml']), sz0 = /<p:sldSz\b[^>]*cx="(\d+)"[^>]*cy="(\d+)"/.exec(px);
+    var W = sz0 ? +sz0[1] : 9144000, H = sz0 ? +sz0[2] : 6858000;
+    pages.forEach(function (p, i) {
+      if (!p.image || !back.pages[i]) return;
+      var bytes = opts.image(p.image), sz = bytes ? require('_officeimg').size(bytes) : null;
+      if (!sz) { dropped.push('slide ' + (i + 1) + ': picture ' + p.image); return; }
+      ct = addPicture(files, ct, back.pages[i]._slide, bytes, sz, i + 1, !!((p.bullets && p.bullets.length) || p.body), W, H);
+    });
+    files['[Content_Types].xml'] = u(ct);
+    return { bytes: Z.zipSync(files, { level: 6 }), dropped: dropped.concat(res.dropped) };
+  }
   return { bytes: res.bytes, dropped: dropped.concat(res.dropped) };
 }
 

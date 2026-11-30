@@ -281,7 +281,8 @@ module.exports = {
       if (!dk0) throw new Error('cannot read ' + path);
       var bp = DIR + '/' + DK.name(path), outp = bp + '.pptx', kp = 2;
       while (env.fs.stat(outp)) outp = bp + ' ' + kp++ + '.pptx';
-      var res = require('_pptx').create(dk0.pages);
+      var IMGp = require('_officeimg');
+      var res = require('_pptx').create(dk0.pages, { image: function (url) { var rp = IMGp.resolve(env, path, url); return rp ? env.fs.readBytes(rp) : null; } });
       if (env.fs.writeBytes(outp, res.bytes) < 0) throw new Error('write failed: ' + outp);
       return { from: path, to: outp, slides: dk0.pages.length, notCarried: res.dropped };
     }
@@ -290,8 +291,10 @@ module.exports = {
       if (mdx == null) throw new Error('cannot read ' + path);
       var bx = path.replace(/\.(md|markdown|txt)$/i, ''), outx = bx + '.docx', kx = 2;
       while (env.fs.stat(outx)) outx = bx + ' ' + kx++ + '.docx';
-      if (env.fs.writeBytes(outx, require('_docx').create(mdx)) < 0) throw new Error('write failed: ' + outx);
-      return { from: path, to: outx };
+      var IMGx = require('_officeimg');
+      var bytesx = require('_docx').create(mdx, { image: function (url) { var rp = IMGx.resolve(env, path, url); return rp ? env.fs.readBytes(rp) : null; } });
+      if (env.fs.writeBytes(outx, bytesx) < 0) throw new Error('write failed: ' + outx);
+      return { from: path, to: outx, notCarried: bytesx.dropped || [] };
     }
     if (isWord(path)) {
       var w = wordMd(env, path), base = path.replace(/\.docx?$/i, ''), out = base + '.md', k = 2;
