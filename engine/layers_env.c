@@ -29,6 +29,12 @@ struct FontRenderer {
 static Runner *g_layers_runner;
 /* Inside render_frame(): an engine created mid-frame joins this generation. */
 static int g_layers_in_frame;
+/* Perf instrumentation: a host that sets berrry_layers_perf_clock gets the
+ * software compositor's time summed into berrry_layers_perf_us. */
+long long (*berrry_layers_perf_clock)(void);
+long long berrry_layers_perf_us;
+#define PERF_T0() long long perf_t0_ = berrry_layers_perf_clock ? berrry_layers_perf_clock() : 0
+#define PERF_T1() do { if (berrry_layers_perf_clock) berrry_layers_perf_us += berrry_layers_perf_clock() - perf_t0_; } while (0)
 
 /* Threaded hosts (iOS: JS on its own thread, the layer clock and Core
  * Animation on main; docs/threading.md). One recursive lock guards the engine
@@ -1478,7 +1484,7 @@ static void frame_begin_held(Runner *r) {
     /* Software frames baked the layers into base: start JS from the
      * layer-free copy, so a widget that does not repaint everything never
      * leaves an old layer's pixels behind (Android: restore_base). */
-    if (!r->layers_external && !layers_native(r)) layer_engine_restore_base(e);
+    if (!r->layers_external && !layers_native(r)) { PERF_T0(); layer_engine_restore_base(e); PERF_T1(); }
     layer_engine_begin_render(e);
 }
 
@@ -1505,7 +1511,9 @@ static void frame_end_held(Runner *r) {
         if (present_external(r)) return;
         external_off(r);
     }
+    PERF_T0();
     layer_engine_capture_and_composite(e, now);
+    PERF_T1();
 }
 
 struct LayerEngine *berrry_layers_engine(Runner *r) { return layers_get(r); }
@@ -1531,6 +1539,7 @@ static void nav_transition_held(Runner *r, int direction) {
         layers_sync_fb(r);
         layer_engine_capture_and_composite(e, now);
     }
+    PERF_T0();
     if (layer_engine_swipe(e, 0, 0, r->height, now, 0, now)) {
         if (r->layers_external ? layer_engine_swipe_reveal_composited(e, direction)
                                : layer_engine_swipe_reveal(e, direction))
@@ -1538,6 +1547,7 @@ static void nav_transition_held(Runner *r, int direction) {
         else
             layer_engine_swipe_end(e, 0, now);
     }
+    PERF_T1();
     if (locked) layer_engine_app_unlock(e);
 }
 
@@ -1584,7 +1594,10 @@ static int frame_held(Runner *r) {
         }
         external_off(r);
     }
-    if (!layer_engine_animate_and_composite(e, now)) return 0;
+    PERF_T0();
+    int composed = layer_engine_animate_and_composite(e, now);
+    PERF_T1();
+    if (!composed) return 0;
     int d[4];
     if (layer_engine_damage(e, d)) {
         int x1 = d[0] + d[2], y1 = d[1] + d[3];
