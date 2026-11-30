@@ -88,8 +88,23 @@ function screen(env, args) {
   });
 }
 
+// permission --name CALL_PHONE -> {name, granted}: the app's runtime grant
+// (checkSelfPermission). A bare name gets the android.permission. prefix.
+function permission(env, args) {
+  if (!env.jni) return Promise.reject(new Error('needs Android JNI'));
+  var name = String((args && args.name) || '');
+  if (!name) return Promise.reject(new Error('--name required'));
+  if (name.indexOf('.') < 0) name = 'android.permission.' + name;
+  return new Promise(function(resolve, reject) {
+    env.jni.call(env.jni.getActivity(), 'checkSelfPermission', '(Ljava/lang/String;)I', [name], function(err, r) {
+      if (err) reject(new Error(String(err))); else resolve({ name: name, granted: r === 0 });
+    });
+  });
+}
+
 module.exports = {
   screen: screen,
+  permission: permission,
   info: info,
   exits: exits,
   time: function(env) {
