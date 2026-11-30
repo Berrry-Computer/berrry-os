@@ -23,8 +23,8 @@
 //   csvValues(wb, si) -> rows        displayed values, for `vibe-data office recalc`
 //   shift(wb, si, 'row'|'col', at, n) insert n (> 0) or delete -n rows/columns at
 //                                    `at` (0-based); formulas on every sheet follow.
-//                                    Throws when an .xlsx sheet has parts we cannot
-//                                    move (merged cells, conditional formats, ...)
+//                                    Throws when an .xlsx sheet has an Excel table or
+//                                    the book has pivot tables
 
 var F = require('_formula');
 var NF = require('_numfmt');
@@ -260,11 +260,11 @@ function csvValues(wb, si) {
 function unmovable(wb, sh) {
   if (wb.kind !== 'xlsx' || !wb.pkg || !sh.part) return null;
   var Z = require('_fflate'), xml = Z.strFromU8(wb.pkg.files[sh.part] || new Uint8Array(0));
-  var m = /<(?:\w+:)?(mergeCells|conditionalFormatting|dataValidations|tableParts|hyperlinks|autoFilter)\b/.exec(xml);
-  if (m) return { mergeCells: 'merged cells', conditionalFormatting: 'conditional formatting', dataValidations: 'data validation',
-                  tableParts: 'a table', hyperlinks: 'hyperlinks', autoFilter: 'a filter' }[m[1]];
-  var wbx = Z.strFromU8(wb.pkg.files[wb.pkg.wbPart]);
-  if (/<(?:\w+:)?definedName\b/.test(wbx)) return 'named ranges';
+  // Merged cells, conditional formats, validation, hyperlinks, filters, column
+  // widths and named ranges are shifted by _xlsx.save; Excel tables (own parts,
+  // column metadata) and pivot tables are not.
+  if (/<(?:\w+:)?tableParts\b/.test(xml)) return 'an Excel table';
+  if (Object.keys(wb.pkg.files).some(function (k) { return /pivotTable/.test(k); })) return 'pivot tables';
   return null;
 }
 
@@ -285,6 +285,9 @@ function shift(wb, si, axis, at, n) {
     moved[na] = cell; sh.dirty[na] = true;
   });
   sh.cells = moved;
+  (sh.shifts = sh.shifts || []).push({ axis: axis, at: at, n: n });
+  if (sh.merges) sh.merges = sh.merges.map(function (r) { return F.shiftRefs(r, sh.name, sh.name, axis, at, n); })
+    .filter(function (r) { var q = r.split(':'); return !/#REF!/.test(r) && q.length === 2 && q[0] !== q[1]; });
   // Formulas on every sheet that point at this one.
   wb.sheets.forEach(function (other) {
     for (var a in other.cells) {

@@ -170,6 +170,8 @@ function read(u8) {
       if (ref.c + 1 > sh.cols) sh.cols = ref.c + 1;
     });
     if (/<drawing\b/.test(xml)) sh.drawing = true;
+    sh.merges = [];
+    X.tags(xml, function (t) { if (t.local === 'mergeCell' && !t.close) { var rf = t.attrs().ref; if (rf) sh.merges.push(rf); } });
     wb.sheets.push(sh);
   });
   wb.date1904 = date1904;
@@ -327,10 +329,77 @@ function addStyles(files, pkg, wb) {
   });
 }
 
+// Rows/columns inserted or deleted (sheet.shifts, from _sheet.shift): move
+// everything in the sheet part that names cells -- merged ranges, conditional
+// format ranges and rule formulas, validations, hyperlinks, the autofilter,
+// column widths -- and named ranges in the workbook.
+function shiftRange(r, sheet, sh) {
+  var out = F.shiftRefs(r, sheet, sheet, sh.axis, sh.at, sh.n);
+  return /#REF!/.test(out) ? null : out;
+}
+function shiftList(list, sheet, sh) {
+  return list.split(/\s+/).map(function (r) { return shiftRange(r, sheet, sh); }).filter(Boolean).join(' ');
+}
+function applyShifts(xml, sheetName, shifts) {
+  shifts.forEach(function (sh) {
+    // Merged cells: a merge whose range is gone (or collapses to one cell) goes.
+    xml = xml.replace(/<((?:\w+:)?mergeCell)\b([^>]*?)ref="([^"]+)"([^>]*)\/>/g, function (m, tag, a, ref, b) {
+      var nr = shiftRange(ref, sheetName, sh);
+      return nr && nr.indexOf(':') > 0 && nr.split(':')[0] !== nr.split(':')[1] ? '<' + tag + a + 'ref="' + nr + '"' + b + '/>' : '';
+    });
+    xml = xml.replace(/(<(?:\w+:)?mergeCells\b[^>]*count=")\d+(")([\s\S]*?<\/(?:\w+:)?mergeCells>)/, function (m, a, b, rest) {
+      var n = (rest.match(/<(?:\w+:)?mergeCell\b/g) || []).length;
+      return n ? a + n + b + rest : '';
+    });
+    xml = xml.replace(/<(?:\w+:)?mergeCells\b[^>]*>\s*<\/(?:\w+:)?mergeCells>/, '');
+    // sqref lists (conditional formats, validations) and single refs.
+    xml = xml.replace(/(<(?:\w+:)?(?:conditionalFormatting|dataValidation|selection)\b[^>]*?sqref=")([^"]*)(")/g, function (m, a, list, b) {
+      return a + shiftList(list, sheetName, sh) + b;
+    });
+    xml = xml.replace(/(<(?:\w+:)?(?:hyperlink|autoFilter)\b[^>]*?ref=")([^"]*)(")/g, function (m, a, ref, b) {
+      return a + (shiftRange(ref, sheetName, sh) || ref) + b;
+    });
+    // Rule and validation formulas.
+    xml = xml.replace(/(<(?:\w+:)?(formula|formula1|formula2)>)([\s\S]*?)(<\/(?:\w+:)?\2>)/g, function (m, a, t, f, b) {
+      return a + X.encode(F.shiftRefs(X.decode(f), sheetName, sheetName, sh.axis, sh.at, sh.n)) + b;
+    });
+    // Column widths move with their columns (1-based min/max).
+    if (sh.axis === 'col') {
+      xml = xml.replace(/<((?:\w+:)?col)\b([^>]*?)min="(\d+)"([^>]*?)max="(\d+)"([^>]*)\/>/g, function (m, tag, a, mn, b, mx, c) {
+        var lo = +mn - 1, hi = +mx - 1, at = sh.at, n = sh.n;
+        if (n > 0) { if (lo >= at) lo += n; if (hi >= at) hi += n; }
+        else {
+          var dlo = at, dhi = at - n - 1;
+          if (lo >= dlo && hi <= dhi) return '';
+          if (lo > dhi) lo += n; else if (lo >= dlo) lo = dlo;
+          if (hi > dhi) hi += n; else if (hi >= dlo) hi = dlo - 1;
+        }
+        return '<' + tag + a + 'min="' + (lo + 1) + '"' + b + 'max="' + (hi + 1) + '"' + c + '/>';
+      });
+    }
+  });
+  return xml;
+}
+
 function save(wb) {
   var pkg = wb.pkg, files = {}, k, formulas = false;
   for (k in pkg.files) files[k] = pkg.files[k];
   addStyles(files, pkg, wb);
+  var wbShift = null;
+  wb.sheets.forEach(function (sh) {
+    if (!sh.shifts || !sh.shifts.length || !sh.part) return;
+    files[sh.part] = s2u(applyShifts(u8s(files[sh.part]), sh.name, sh.shifts));
+    // Named ranges in the workbook that point at this sheet.
+    var wx0 = wbShift != null ? wbShift : u8s(files[pkg.wbPart]);
+    sh.shifts.forEach(function (t) {
+      wx0 = wx0.replace(/(<(?:\w+:)?definedName\b[^>]*>)([\s\S]*?)(<\/(?:\w+:)?definedName>)/g, function (m, a, f, b) {
+        return a + X.encode(F.shiftRefs(X.decode(f), null, sh.name, t.axis, t.at, t.n)) + b;
+      });
+    });
+    wbShift = wx0;
+    sh.shifts = [];
+  });
+  if (wbShift != null) files[pkg.wbPart] = s2u(wbShift);
   wb.sheets.forEach(function (sh) {
     var d = Object.keys(sh.dirty || {});
     if (!d.length || !sh.part) return;

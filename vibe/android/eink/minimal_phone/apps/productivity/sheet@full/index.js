@@ -206,6 +206,19 @@ function drawGrid(ctx, env, b, s, L) {
     ctx.fillRect(0, y + ROW_H - 1, W, 1);
   }
   ctx.fillRect(NUM_W, top, RULE, gridH);
+  // Merged ranges: one white box over the inner grid lines, the top-left text across it.
+  (sh.merges || []).forEach(function (ref) {
+    var q = ref.split(':'), a = F.parseAddr(q[0]), z = F.parseAddr(q[1]);
+    if (!a || !z) return;
+    var cs = L.cols.filter(function (c) { return c.c >= a.c && c.c <= z.c; });
+    var r0 = Math.max(a.r, L.r0), r1 = Math.min(z.r, L.r0 + L.rows - 1);
+    if (!cs.length || r1 < r0) return;
+    var mx = cs[0].x + 1, mw = cs[cs.length - 1].x + cs[cs.length - 1].w - mx;
+    var my = top + HEAD_H + (r0 - L.r0) * ROW_H, mh = (r1 - r0 + 1) * ROW_H - 1;
+    ctx.setColor(ch[q[0]] ? '#E0E0E0' : '#FFFFFF'); ctx.fillRect(mx, my, mw, mh); ctx.setColor('#000000');
+    var cell = sh.cells[q[0]], t = cell ? SH.show(cell) : '';
+    if (t && a.r >= L.r0 && cs[0].c === a.c) { ctx.setFont(FONT.body); ctx.fillText(t, mx + u(6), my + (Math.min(mh, ROW_H) - FONT.body) / 2, mw - u(10)); }
+  });
   // Selected cell
   var sc = L.cols.filter(function (c) { return c.c === p.c; })[0];
   if (sc && p.r >= L.r0 && p.r < L.r0 + L.rows) {

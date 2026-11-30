@@ -52,10 +52,11 @@ way.
 - **Rows and columns.** Tap a row number or column letter for + Above /
   + Below / Delete (+ Left / + Right for columns), or `office rows|cols`.
   Formulas on every sheet follow, Excel style: ranges grow and shrink, a
-  deleted single reference becomes `#REF!`. In an `.xlsx`, a sheet with
-  merged cells, conditional formats, validation, tables, filters,
-  hyperlinks or named ranges is refused (the cell-level save cannot move
-  those); column widths do not move.
+  deleted single reference becomes `#REF!`. In an `.xlsx` the save also
+  moves merged ranges, conditional formats (ranges and rule formulas),
+  validations, hyperlinks, the autofilter, column widths and named ranges;
+  a sheet with an Excel table, or a book with pivot tables, is refused.
+  Merged ranges draw as one cell.
 - **Outside edits are shown, not hidden.** The open app polls the file's
   mtime; on a change it reloads and marks what changed since you last
   looked (sheets: gray cells; docs: new blocks on a gray band with a margin
