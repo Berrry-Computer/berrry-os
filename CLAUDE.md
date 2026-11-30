@@ -414,6 +414,7 @@ On Android every key above is effectively true except where the hardware or a ru
 - `keyCode` / `rawKeyCode` — Android keycodes
 - `alt`, `sym`, `command`, `ctrl` — modifier flags. `ctrl` is true while right-shift is held (left-shift still capitalizes; right-shift was remapped to Ctrl because the SYM key cannot reach NativeActivity — see `docs/sym-key-investigation.md`)
 - `hit` — tapped hitZone id, `pressed` — held hitZone id
+- `held` — the zone a long press (event kind `'hold'`, ~500ms) landed on. A hold is its own gesture for context menus, never a tap: it leaves `hit` empty, so `hit === id` checks and Back ignore it (keyboard keys keep their `hit`). `ui` nodes take an optional `hold` action
 - `touch.x/y/type/active` — raw touch data. `touch.downX/downY` are where the finger landed; `touch.gestureId` increments on every DOWN (every host) and is the only reliable "same gesture?" test (two swipes made the same way share their down coordinates)
 - `swipe.dir/active` — detected swipe direction (`"up"`, `"down"`, `"left"`, `"right"`)
 - `drag.startX/startY/x/y/active/ended` — drag gesture state
