@@ -272,6 +272,14 @@ fn picIsr() u16 {
     return @as(u16, inb(PIC1)) | (@as(u16, inb(PIC2)) << 8);
 }
 
+/// Interrupt request register (lines asserted, masked or not), slave in
+/// the high byte: drivers probe which ISA line a card raises.
+pub fn picIrr() u16 {
+    outb(PIC1, 0x0a);
+    outb(PIC2, 0x0a);
+    return @as(u16, inb(PIC1)) | (@as(u16, inb(PIC2)) << 8);
+}
+
 // ---- PIT: 1 kHz tick ----------------------------------------------------------
 
 var ticks_ms: u64 = 0;

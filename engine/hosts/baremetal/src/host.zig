@@ -19,6 +19,12 @@ const persist = @import("persist.zig");
 const fat32 = @import("fat32.zig");
 const entropy = @import("entropy.zig");
 const berrry_io = @import("io.zig");
+const net = @import("net.zig");
+const http = @import("http.zig");
+// http_js.c: env.http's JS side (the request itself is http.zig on lwIP).
+extern fn bm_js_http(?*c.JSContext, c_int, [*c]c.JSValueConst) callconv(.c) c.JSValue;
+extern fn bm_http_pump(?*c.JSContext) callconv(.c) c_int;
+extern fn bm_net_set_caps(?*c.JSContext, c.JSValue, c_int) callconv(.c) void;
 
 /// engine.h, translated by build.zig (addTranslateC; @cImport is gone in 0.17).
 pub const c = @import("engine_c");
@@ -208,7 +214,7 @@ fn hostDescribe(jc: ?*c.JSContext, _: ?*c.Runner, system: c.JSValue, caps: c.JSV
     setBool(jc, caps, "hardwareKeyboard", !overlay_keyboard);
     setBool(jc, caps, "overlayKeyboard", overlay_keyboard);
     setBool(jc, caps, "eink", false);
-    setBool(jc, caps, "network", false);
+    setBool(jc, caps, "network", net.up()); // netPoll flips it on once DHCP binds
     setBool(jc, caps, "pty", false);
     setBool(jc, caps, "terminal", false);
     setBool(jc, caps, "audio", false);
@@ -232,6 +238,7 @@ fn makeHost() void {
     host_table.battery_percent = hostBattery;
     host_table.keyboard_inset = hostKeyboardInset;
     host_table.keyboard_request = hostKeyboardRequest;
+    host_table.http = bm_js_http;
     host_table.raster_color = 1;
     host_table.env_layers = 1;
     host_table.layer_cadence = c.LAYER_CADENCE_VSYNC;
@@ -508,6 +515,18 @@ fn pollInput() void {
 
 // ---- main loop --------------------------------------------------------------------------
 
+/// NIC -> lwIP, request timeouts, finished env.http callbacks, and the
+/// `network` capability once DHCP has bound an address.
+fn netPoll() void {
+    net.poll();
+    http.tick();
+    if (bm_http_pump(ctx) > 0) r.pending_render = 1;
+    if (net.takeBoundEvent()) {
+        bm_net_set_caps(ctx, env_obj, 1);
+        r.pending_render = 1;
+    }
+}
+
 pub fn run() void {
     initSystem();
     kbd.init();
@@ -519,9 +538,11 @@ pub fn run() void {
         fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
         return;
     }
+    net.init();
     var last_report: u64 = 0;
     while (true) {
         pollInput();
+        netPoll();
         if (c.services_tick(ctx) != 0) r.pending_render = 1;
         c.drain_jobs(ctx);
         if (c.handle_pending_navigation(ctx, &r, &mod, ctx_obj, env_obj, &opts, &state_path, &active_spec, &widget_path, &routes) > 0) {
@@ -550,6 +571,7 @@ pub fn run() void {
             last_report = ms;
             const st = heap.stats();
             serial.print("alive ms={d} frames={d} heap live={d}K peak={d}K\n", .{ ms, frames, st.live / 1024, st.peak / 1024 });
+            net.logStats();
         }
         if (r.pending_render == 0) arch.stiHlt();
     }

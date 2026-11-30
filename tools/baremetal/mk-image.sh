@@ -14,6 +14,11 @@
 #   tools/baremetal/mk-image.sh [--demo] [--boot SPEC] [--overlay-keyboard] [--tiny]
 #                               [--tz +HHMM] [--rtc-local] [--cpu pentium|pentiumpro]
 #                               [--fbdump SEC] [--fresh-data] [--no-accel]
+#                               [--net-test URL]... [--net-conf LINE]...
+#
+# --net-test URL: list URL in /vibe/nettest for app.nettest@full (dev/),
+# which fetches each with env.http once DHCP is up and logs the results.
+# --net-conf LINE: a line of /vibe/net.conf (`off`, `ne2k=0x300,9`).
 #
 # --no-accel: pointer moves 1:1 (/vibe/mouse.conf gain=1,1). For scripts
 # that drive QEMU's monitor: `mouse_move` arrives as one big packet, which
@@ -45,6 +50,8 @@ CPU=pentium  # i586: DOSBox-X cannot run CMOV (build.zig)
 FRESH_DATA=false
 FBDUMP=""
 NO_ACCEL=false
+NET_TEST=""
+NET_CONF=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) DEMO=true ;;
@@ -57,6 +64,10 @@ while [ $# -gt 0 ]; do
     --fresh-data) FRESH_DATA=true ;;
     --fbdump) FBDUMP="$2"; shift ;;
     --no-accel) NO_ACCEL=true ;;
+    --net-test) NET_TEST="$NET_TEST$2
+"; shift ;;
+    --net-conf) NET_CONF="$NET_CONF$2
+"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -108,6 +119,8 @@ if [ "$OVERLAY_KBD" = true ]; then : > "$STAGE/vibe/overlay-keyboard"; fi
 printf 'tz=%s\nrtc=%s\n' "$TZ_OFF" "$RTC" > "$STAGE/vibe/clock.conf"
 if [ -n "$FBDUMP" ]; then printf '%s\n' "$FBDUMP" > "$STAGE/vibe/fbdump"; fi
 if [ "$NO_ACCEL" = true ]; then printf 'gain=1,1\n' > "$STAGE/vibe/mouse.conf"; fi
+if [ -n "$NET_TEST" ]; then printf '%s' "$NET_TEST" > "$STAGE/vibe/nettest"; fi
+if [ -n "$NET_CONF" ]; then printf '%s' "$NET_CONF" > "$STAGE/vibe/net.conf"; fi
 ROOTTAR="$OUT/root.tar"
 rm -f "$ROOTTAR"
 ( cd "$STAGE" && COPYFILE_DISABLE=1 tar --format ustar --no-xattrs --no-mac-metadata -cf "$ROOTTAR" vibe )
