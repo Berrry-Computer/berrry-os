@@ -63,6 +63,7 @@ python3 -I tools/baremetal/e9-frame.py DOSBOX_OUTPUT.log frame.png   # stdout of
 | `--cpu pentium\|pentiumpro` | i586 (default) or i686 kernel |
 | `--tiny` | fonts-only ramfs (1.1 MiB instead of 7 MiB), for slow int13 loaders |
 | `--fresh-data` | start the data partition empty (by default it is copied over from the previous `disk.img`) |
+| `--no-accel` | pointer 1:1 (`/vibe/mouse.conf` `gain=1,1`), for monitor-driven QEMU scripts |
 | `--fbdump SEC` | SEC seconds after boot, dump the panel (400x300) to port 0xE9 once |
 
 The first `mk-image.sh` fetches Limine's v8.x binary release into
@@ -75,8 +76,9 @@ partition 2 (128 MiB FAT32, type 0x0C, 130,040 clusters of 1 KiB) holds
 `/state` and `/data`.
 
 `qmon.sh` talks to the QEMU monitor socket (`/tmp/berrry-qemu-$UID.sock`).
-`mouse_move` is relative. The kernel starts the pointer at the screen
-center (400,300).
+`mouse_move` is relative and arrives as one packet, so build the image
+with `--no-accel` for scripted clicks. The kernel starts the pointer at
+the screen center (400,300).
 
 ## Drivers and the pieces under the engine
 
@@ -124,6 +126,12 @@ center (400,300).
   drifted). `host.zig` logs a C and a JS math selftest at boot
   (`selftest JS: ... 0.30000000000000004 ...`) whose output must match
   the other hosts.
+- **Pointer.** The mouse runs at 8 counts/mm and 200 samples/s (PS/2
+  defaults are 4 and 100). The host accelerates per packet on
+  max(|dx|, |dy|): 1:1 up to 3 counts, x2 above 3, x3 above 8, so small
+  aiming moves stay exact. `/vibe/mouse.conf` overrides the thresholds
+  (`accel=3,8`) and gains (`gain=2,3`). Checked in QEMU: ten +2 packets
+  move 20 px, one +5 packet 10 px, one +20 packet 60 px.
 - **PS/2.** Limine leaves the 8042 with IRQ1 off and translation off, so
   the keyboard sends nothing, or sends set 2 codes. `mouse.zig` rewrites
   the config byte (`|= 0x43`, `&= ~0x30`): both IRQs on, translation on,

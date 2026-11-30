@@ -113,6 +113,43 @@ fn parseTz(s: []const u8) ?i64 {
 
 var mouse_x: i32 = 0;
 var mouse_y: i32 = 0;
+
+/// Pointer acceleration, per packet on max(|dx|, |dy|) in counts (8/mm at
+/// 200 Hz, mouse.init): small moves stay 1:1 so a tap lands where aimed,
+/// faster ones go x2 above accel_t1 and x3 above accel_t2.
+/// Overridable by /vibe/mouse.conf: "accel=T1,T2" (thresholds) and
+/// "gain=G1,G2" (multipliers).
+var accel_t1: i32 = 3;
+var accel_t2: i32 = 8;
+var accel_g1: i32 = 2;
+var accel_g2: i32 = 3;
+
+fn accelGain(dx: i16, dy: i16) i32 {
+    const m = @max(@abs(@as(i32, dx)), @abs(@as(i32, dy)));
+    if (m > accel_t2) return accel_g2;
+    if (m > accel_t1) return accel_g1;
+    return 1;
+}
+
+fn loadMouseConf() void {
+    defer serial.print("mouse: accel >{d} x{d}, >{d} x{d}\n", .{ accel_t1, accel_g1, accel_t2, accel_g2 });
+    const n = vfs.lookup(VIBE ++ "/mouse.conf") orelse return;
+    var lines = std.mem.tokenizeAny(u8, n.data, "\r\n");
+    while (lines.next()) |line| {
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        var it = std.mem.tokenizeScalar(u8, line[eq + 1 ..], ',');
+        const a = std.fmt.parseInt(i32, std.mem.trim(u8, it.next() orelse continue, " "), 10) catch continue;
+        const b = std.fmt.parseInt(i32, std.mem.trim(u8, it.next() orelse continue, " "), 10) catch continue;
+        const key = std.mem.trim(u8, line[0..eq], " ");
+        if (std.mem.eql(u8, key, "accel")) {
+            accel_t1 = a;
+            accel_t2 = b;
+        } else if (std.mem.eql(u8, key, "gain")) {
+            accel_g1 = a;
+            accel_g2 = b;
+        }
+    }
+}
 var next_tick: i64 = 0;
 var fbdump_at: u64 = 0;
 var frames: u32 = 0;
@@ -448,8 +485,9 @@ fn pollInput() void {
     const W: i32 = @intCast(fb.width);
     const H: i32 = @intCast(fb.height);
     while (mouse.poll()) |p| {
-        mouse_x = std.math.clamp(mouse_x + p.dx, 0, W - 1);
-        mouse_y = std.math.clamp(mouse_y + p.dy, 0, H - 1);
+        const g = accelGain(p.dx, p.dy);
+        mouse_x = std.math.clamp(mouse_x + @as(i32, p.dx) * g, 0, W - 1);
+        mouse_y = std.math.clamp(mouse_y + @as(i32, p.dy) * g, 0, H - 1);
         const down = p.buttons & 1 != 0;
         if (down and !touching) {
             touchDown(mouse_x, mouse_y);
@@ -474,6 +512,7 @@ pub fn run() void {
     initSystem();
     kbd.init();
     mouse.init();
+    loadMouseConf();
     mouse_x = @intCast(fb.width / 2);
     mouse_y = @intCast(fb.height / 2);
     if (!startEngine()) {

@@ -70,9 +70,15 @@ pub fn init() void {
     cmd(0x60);
     waitWrite();
     arch.outb(0x60, cfg);
-    const a = auxWrite(0xf6); // defaults
+    const a = auxWrite(0xf6); // defaults: 4 counts/mm, 100 samples/s
+    // 8 counts/mm and 200 samples/s: twice the counts per hand movement and
+    // smaller, more frequent packets (the defaults felt slow in DOSBox-X).
+    const r0 = auxWrite(0xe8);
+    const r1 = auxWrite(0x03);
+    const s0 = auxWrite(0xf3);
+    const s1 = auxWrite(200);
     const b = auxWrite(0xf4); // streaming on
-    serial.print("mouse: ack {x} {x}\n", .{ a, b });
+    serial.print("mouse: ack {x} res {x} {x} rate {x} {x} stream {x}\n", .{ a, r0, r1, s0, s1, b });
     arch.setIrqHandler(12, irq);
     arch.setIrqHandler(2, struct {
         fn f() void {}

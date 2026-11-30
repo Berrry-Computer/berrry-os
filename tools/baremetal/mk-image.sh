@@ -13,7 +13,11 @@
 #
 #   tools/baremetal/mk-image.sh [--demo] [--boot SPEC] [--overlay-keyboard] [--tiny]
 #                               [--tz +HHMM] [--rtc-local] [--cpu pentium|pentiumpro]
-#                               [--fbdump SEC] [--fresh-data]
+#                               [--fbdump SEC] [--fresh-data] [--no-accel]
+#
+# --no-accel: pointer moves 1:1 (/vibe/mouse.conf gain=1,1). For scripts
+# that drive QEMU's monitor: `mouse_move` arrives as one big packet, which
+# the default acceleration would multiply.
 #
 # --fbdump SEC: SEC seconds after boot the kernel dumps the panel (half
 # size) to port 0xE9 once; tools/baremetal/e9-frame.py makes a PNG of it.
@@ -40,6 +44,7 @@ RTC=utc
 CPU=pentium  # i586: DOSBox-X cannot run CMOV (build.zig)
 FRESH_DATA=false
 FBDUMP=""
+NO_ACCEL=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) DEMO=true ;;
@@ -51,6 +56,7 @@ while [ $# -gt 0 ]; do
     --cpu) CPU="$2"; shift ;;
     --fresh-data) FRESH_DATA=true ;;
     --fbdump) FBDUMP="$2"; shift ;;
+    --no-accel) NO_ACCEL=true ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -101,6 +107,7 @@ if [ -n "$BOOT_SPEC" ]; then printf '%s\n' "$BOOT_SPEC" > "$STAGE/vibe/boot"; fi
 if [ "$OVERLAY_KBD" = true ]; then : > "$STAGE/vibe/overlay-keyboard"; fi
 printf 'tz=%s\nrtc=%s\n' "$TZ_OFF" "$RTC" > "$STAGE/vibe/clock.conf"
 if [ -n "$FBDUMP" ]; then printf '%s\n' "$FBDUMP" > "$STAGE/vibe/fbdump"; fi
+if [ "$NO_ACCEL" = true ]; then printf 'gain=1,1\n' > "$STAGE/vibe/mouse.conf"; fi
 ROOTTAR="$OUT/root.tar"
 rm -f "$ROOTTAR"
 ( cd "$STAGE" && COPYFILE_DISABLE=1 tar --format ustar --no-xattrs --no-mac-metadata -cf "$ROOTTAR" vibe )
