@@ -124,6 +124,58 @@ static NSString *Plain(NSString *text) {
     return text;
 }
 
+// Startup A/B of Claude bundles on the device, interleaved (opt in with
+// TEST_RUNNER_BERRRY_CLAUDE_BENCH=1). Bundles: Documents/claude/cli.js and,
+// when present, Documents/claude/split/core.js (the core + lazy groups layout).
+// `-p` runs too when TEST_RUNNER_BERRRY_CLAUDE_BENCH_URL names a mock Messages
+// API (never the real one). Logs "bench <bundle> <args> <ms>" lines and one
+// CLAUDE_CODE_PROFILE_STARTUP profile per bundle.
+- (void)testClaudeStartupBench {
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    if (![env[@"BERRRY_CLAUDE_BENCH"] isEqual:@"1"]) { XCTSkip(@"opt in with TEST_RUNNER_BERRRY_CLAUDE_BENCH=1"); }
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSMutableDictionary<NSString *, NSString *> *bundles = [NSMutableDictionary dictionary];
+    for (NSString *rel in @[@"claude/cli.js", @"claude/split/core.js"]) {
+        NSString *p = [documents stringByAppendingPathComponent:rel];
+        if ([NSFileManager.defaultManager fileExistsAtPath:p]) bundles[rel] = p;
+    }
+    if (!bundles.count) { XCTSkip(@"no bundle in Documents/claude"); }
+    NSMutableArray<NSArray<NSString *> *> *scenarios = [NSMutableArray arrayWithObject:@[@"claude", @"--version"]];
+    NSString *mock = env[@"BERRRY_CLAUDE_BENCH_URL"];
+    if (mock.length) [scenarios addObject:@[@"claude", @"-p", @"say ok"]];
+    int runs = MAX(1, [env[@"BERRRY_CLAUDE_BENCH_RUNS"] intValue] ?: 5);
+    NSString *config = [NSTemporaryDirectory() stringByAppendingPathComponent:@"claude-bench-config"];
+    [NSFileManager.defaultManager createDirectoryAtPath:config withIntermediateDirectories:YES attributes:nil error:nil];
+    NSMutableDictionary *extra = [@{@"CLAUDE_CONFIG_DIR": config, @"DISABLE_AUTOUPDATER": @"1", @"DISABLE_TELEMETRY": @"1",
+                                    @"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": @"1", @"DISABLE_ERROR_REPORTING": @"1"} mutableCopy];
+    if (mock.length) { extra[@"ANTHROPIC_BASE_URL"] = mock; extra[@"ANTHROPIC_API_KEY"] = @"sk-ant-bench-not-a-real-key"; }
+    for (NSArray<NSString *> *args in scenarios) {
+        for (int i = 0; i <= runs; i++) {  // run 0 warms the file cache
+            for (NSString *name in [bundles.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+                NSMutableDictionary *e = [extra mutableCopy];
+                e[@"BERRRY_CLAUDE_CLI"] = bundles[name];
+                BOOL profile = i == runs && args.count > 2;
+                if (profile) e[@"CLAUDE_CODE_PROFILE_STARTUP"] = @"1";
+                int status = -1;
+                CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
+                NSString *out = [self runJob:args environment:e status:&status seconds:180];
+                double ms = (CFAbsoluteTimeGetCurrent() - t) * 1000;
+                XCTAssertEqual(status, 0, @"%@ %@: %@", name, args, out);
+                if (i) NSLog(@"bench %@ %@ %.0f", name, [args componentsJoinedByString:@" "], ms);
+                if (profile) {
+                    NSString *dir = [config stringByAppendingPathComponent:@"startup-perf"];
+                    for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+                        if (![f hasSuffix:@".txt"]) continue;
+                        NSString *p = [dir stringByAppendingPathComponent:f];
+                        NSLog(@"bench profile %@:\n%@", name, [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil]);
+                        [NSFileManager.defaultManager removeItemAtPath:p error:nil];
+                    }
+                }
+            }
+        }
+    }
+}
+
 - (void)testClaudeJobVersionAndHelpExit {
     if (!self.haveBundle) { XCTSkip(@"no Claude Code cli.js available"); }
     int status = -1;

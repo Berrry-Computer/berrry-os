@@ -9,6 +9,9 @@ dflt('USE_BUILTIN_RIPGREP', '0');
 // Skip telemetry/metrics side traffic (it goes through axios/http).
 dflt('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', '1');
 dflt('SHELL', '/bin/sh');
+// Plain TUI, not fullscreen: the alternate screen fights the Berrry
+// terminal's own scrollback, and skips the boot-canary ~/.claude.json write.
+dflt('CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN', '1');
 // JSContext has no WebAssembly. Keep `typeof WebAssembly` checks working and
 // make instantiation fail as a normal exception (callers fall back to JS).
 if (typeof G.WebAssembly === 'undefined') {
