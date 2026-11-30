@@ -1,6 +1,6 @@
 # Berrry OS on the web (design)
 
-Status: design only, nothing built. November 2026.
+Status: W1 built (November 2026). `web/host/` (engine.js, ctx.js, modules.js, vfs.js, fonts.js, boot.js) + `web/index.html` + `tools/web/serve.mjs` + `tools/conform/run-web.mjs` render clock, canvas, calculator, notes and the home launcher in headless Chrome with no JS errors. Deviation: ctx draws into a JS framebuffer (raster.c port), text via Canvas2D coverage masks, one putImageData per frame. Not yet: `env.layers` (caps report `layers: false`, so the stdlib takes the immediate-mode path and T0-T3 diverge from C), image decode, `env.http`, PTY, MIDI. Conformance vs run-c.sh on clock + canvas-*: T4 state, T5 errors, T6 pixels pass (canvas-4-text reports 1.1% text-AA drift).
 
 Goal: a URL that shows a live, interactive Berrry app (`app.orrery@full`,
 `app.lantern@full`, `app.weather@full`) in a browser. Uses: sharing a
