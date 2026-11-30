@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.telecom.Call;
 import android.telecom.CallAudioState;
+import android.telecom.DisconnectCause;
 import android.telecom.InCallService;
 import android.telecom.VideoProfile;
 import android.util.Log;
@@ -27,11 +28,16 @@ public class VibeInCallService extends InCallService {
     private static VibeInCallService sInstance;
     private static final List<Call> sCalls = new ArrayList<>();
     private static int sRev = 0;
+    /* Why the last call ended, for the "Call ended" screen and the log:
+     * {"number":..,"code":n,"label":..,"description":..,"reason":..}. */
+    private static String sLastEnded = "null";
 
     private final Call.Callback callback = new Call.Callback() {
         @Override public void onStateChanged(Call call, int state) {
             synchronized (sCalls) { sRev++; }
+            Log.i(TAG, "state " + stateName(state) + " " + handleOf(call));
             if (state == Call.STATE_DISCONNECTED) {
+                noteEnded(call);
                 synchronized (sCalls) { sCalls.remove(call); }
                 call.unregisterCallback(this);
             }
@@ -44,15 +50,35 @@ public class VibeInCallService extends InCallService {
     @Override public void onCreate() { super.onCreate(); sInstance = this; }
     @Override public void onDestroy() { if (sInstance == this) sInstance = null; super.onDestroy(); }
 
+    private static String handleOf(Call call) {
+        Call.Details d = call.getDetails();
+        Uri h = d != null ? d.getHandle() : null;
+        return h != null ? h.getSchemeSpecificPart() : "";
+    }
+
+    private static void noteEnded(Call call) {
+        Call.Details d = call.getDetails();
+        DisconnectCause dc = d != null ? d.getDisconnectCause() : null;
+        String j = "{\"number\":\"" + esc(handleOf(call)) + "\""
+            + ",\"code\":" + (dc != null ? dc.getCode() : -1)
+            + ",\"label\":\"" + esc(dc != null && dc.getLabel() != null ? dc.getLabel().toString() : "") + "\""
+            + ",\"description\":\"" + esc(dc != null && dc.getDescription() != null ? dc.getDescription().toString() : "") + "\""
+            + ",\"reason\":\"" + esc(dc != null ? dc.getReason() : "") + "\"}";
+        synchronized (sCalls) { sLastEnded = j; sRev++; }
+        Log.i(TAG, "ended " + j);
+    }
+
     @Override
     public void onCallAdded(Call call) {
         synchronized (sCalls) { sCalls.add(call); sRev++; }
+        Log.i(TAG, "added " + stateName(call.getState()) + " " + handleOf(call));
         call.registerCallback(callback);
         showUi(this, call.getState() == Call.STATE_RINGING);
     }
 
     @Override
     public void onCallRemoved(Call call) {
+        if (call.getState() == Call.STATE_DISCONNECTED) noteEnded(call);
         call.unregisterCallback(callback);
         synchronized (sCalls) { sCalls.remove(call); sRev++; }
     }
@@ -122,6 +148,7 @@ public class VibeInCallService extends InCallService {
              .append(",\"rev\":").append(sRev)
              .append(",\"muted\":").append(a != null && a.isMuted())
              .append(",\"speaker\":").append(a != null && a.getRoute() == CallAudioState.ROUTE_SPEAKER)
+             .append(",\"lastEnded\":").append(sLastEnded)
              .append(",\"calls\":[");
             for (int i = 0; i < sCalls.size(); i++) {
                 Call c = sCalls.get(i);

@@ -102,9 +102,19 @@ module.exports = {
 
     if (c) { _hadCall = true; _endedAt = 0; }
     if (!c || c.state === 'ended' || c.state === 'disconnecting') {
+      // Why it ended (Telecom's DisconnectCause). A failed call (ERROR, BUSY,
+      // RESTRICTED, OTHER) stays up with the reason; a plain hang-up goes back.
+      var le = st && st.lastEnded, failed = le && [1, 7, 8, 9].indexOf(le.code) >= 0;
+      var why = le ? (le.description || le.label || (failed ? le.reason : '')) : '';
+      var midY = y + Math.floor((H - y) / 2) - FONT.heading;
       ctx.setFont(FONT.heading, 'bold');
-      centerText(ctx, _hadCall ? 'Call ended' : 'No call', y + Math.floor((H - y) / 2) - FONT.heading, W);
-      if (!_endedAt) { _endedAt = Date.now(); finish(env); }
+      centerText(ctx, failed ? 'Call failed' : _hadCall || le ? 'Call ended' : 'No call', midY, W);
+      if (why) {
+        ctx.setFont(FONT.body);
+        centerLines(ctx, String(why), midY + FONT.heading + GAP * 3, W, { maxW: W - PAD * 4 });
+      }
+      if (!_endedAt) { _endedAt = Date.now(); finish(env); env.log('incall: ended ' + JSON.stringify(le)); }
+      if (failed) return;
       if (Date.now() - _endedAt > 1500) { env.back(); return; }
       env.timeout(1600);
       return;
