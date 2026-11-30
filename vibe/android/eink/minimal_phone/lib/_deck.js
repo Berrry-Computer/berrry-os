@@ -60,9 +60,12 @@ function save(env, deck) {
     var r = PX.read(res.bytes);
     deck.bytes = res.bytes; deck.pages = r.pages; deck.orig = JSON.parse(JSON.stringify(r.pages));
     deck.dropped = res.dropped;
+    require('_filechange').changed(deck.path, 'deck');
     return true;
   }
-  return env.fs.write(deck.path, serialize(deck)) !== false;
+  var ok = env.fs.write(deck.path, serialize(deck)) !== false;
+  if (ok) require('_filechange').changed(deck.path, 'deck');
+  return ok;
 }
 
 function saveAs(env, deck, dir) {

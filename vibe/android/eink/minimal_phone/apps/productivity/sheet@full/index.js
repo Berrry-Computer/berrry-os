@@ -8,6 +8,7 @@
 // the file list.
 
 var SH = require('_sheet');
+var FC = require('_filechange');
 var F = require('_formula');
 
 var DIR = 'office';
@@ -33,7 +34,7 @@ function stat(env, path) { var st = env.fs.stat ? env.fs.stat(path) : null; retu
 function load(env, path) {
   var bytes = env.fs.readBytes(path);
   if (!bytes) return null;
-  var b = { path: path, wb: null, err: null, mtime: stat(env, path), seen: bytes, prev: null, changed: null };
+  var b = { path: path, wb: null, err: null, mtime: stat(env, path), seen: bytes, prev: null, changed: null, ev: FC.stale(path) };
   try { b.wb = SH.fromBytes(bytes, path); } catch (e) { b.err = String(e && e.message || e); }
   return b;
 }
@@ -44,14 +45,16 @@ function book(env) {
   var b = books[path];
   if (!b) { b = books[path] = load(env, path); return b; }
   // Changed on disk by someone else (an agent, a sync): reload, diff, mark.
+  // Changed by another writer (an event from _sheetdb / the office bridge) or behind our back (mtime).
   var m = stat(env, path);
-  if (m && m !== b.mtime) {
+  if ((m && m !== b.mtime) || FC.stale(path) !== b.ev) {
     var nb = load(env, path);
     if (nb && nb.wb && b.wb) {
       nb.prev = b.prev || b.seen;
       nb.changed = diff(b.wb, nb.wb, b.changed);
     }
     if (nb) b = books[path] = nb;
+    b.ev = FC.stale(path);
   }
   return b;
 }
@@ -81,6 +84,7 @@ function persist(env, b) {
   if (!SH.save(env, b.wb)) { b.err = 'Could not save'; return; }
   b.mtime = stat(env, b.path);
   b.seen = env.fs.readBytes(b.path);
+  b.ev = FC.stale(b.path);           // our own write's event is not an outside change
 }
 
 function sel(s) { if (!s.sel) s.sel = { si: 0, r: 0, c: 0 }; return s.sel; }

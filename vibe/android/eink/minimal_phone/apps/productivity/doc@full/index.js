@@ -15,6 +15,7 @@
 // holding that 1-based source line). No path: the file list.
 
 var MD = require('_md');
+var FC = require('_filechange');
 
 var DIR = 'office';
 // Pixel sizes below are for the 600x800 phone; U scales them with the
@@ -67,11 +68,13 @@ function load(env, path) {
   if (text == null) return null;
   d.text = d.base = text;
   d.mtime = mtime(env, path);
+  d.ev = FC.stale(path);
   return d;
 }
 
 function writeDocx(env, d, bytes) {
   env.fs.writeBytes(d.path, bytes);
+  FC.changed(d.path, 'app.doc');
   docs[d.path] = load(env, d.path);
 }
 
@@ -80,7 +83,9 @@ function doc(env) {
   if (!path) return null;
   var d = docs[path];
   if (!d) return (docs[path] = load(env, path));
-  var m = mtime(env, path);
+  var m = mtime(env, path), ev = FC.stale(path);
+  if (ev !== d.ev && m === d.mtime) m = d.mtime + 1;   // an announced change: treat like a new mtime
+  d.ev = ev;
   if (m && m !== d.mtime && d.docx) return (docs[path] = load(env, path) || d);
   if (m && m !== d.mtime) {
     var text = null;
@@ -105,7 +110,9 @@ function write(env, d, text) {
   if (!d.changes) d.base = text;
   else d.changes = MD.diff(MD.blocks(d.base), MD.blocks(text));
   env.fs.write(d.path, text);
+  FC.changed(d.path, 'app.doc');
   d.mtime = mtime(env, d.path);
+  d.ev = FC.stale(d.path);
 }
 
 // ---- layout -------------------------------------------------------------

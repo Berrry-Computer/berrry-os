@@ -6,6 +6,7 @@
 // the file stays a normal spreadsheet; outside edits reload it.
 
 var A = require('_sheetapp');
+var FC = require('_filechange');
 var F = require('_formula');
 
 var U = 1;
@@ -20,15 +21,15 @@ function mtime(env, p) { var st = env.fs.stat ? env.fs.stat(p) : null; return st
 
 function get(env) {
   var p = pathOf(env), e = apps[p];
-  if (e && !e.err && mtime(env, e.app.sheetPath) !== e.mtime) e = null;   // changed outside: reload
+  if (e && !e.err && (mtime(env, e.app.sheetPath) !== e.mtime || FC.stale(e.app.sheetPath) !== e.ev)) e = null;   // changed: reload
   if (!e) {
-    try { var app = A.open(env, p); e = apps[p] = { app: app, mtime: mtime(env, app.sheetPath) }; }
+    try { var app = A.open(env, p); e = apps[p] = { app: app, mtime: mtime(env, app.sheetPath), ev: FC.stale(app.sheetPath) }; }
     catch (err) { e = apps[p] = { err: String(err && err.message || err) }; }
   }
   return e;
 }
 
-function wrote(env, e) { e.mtime = mtime(env, e.app.sheetPath); }
+function wrote(env, e) { e.mtime = mtime(env, e.app.sheetPath); e.ev = FC.stale(e.app.sheetPath); }
 
 function recByRow(app, row) { return A.records(app).filter(function (r) { return r.row === row; })[0] || null; }
 

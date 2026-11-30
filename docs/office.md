@@ -163,6 +163,20 @@ point at another file; a Sheet apps `app.json` with `"widget":
 generic views. `app.habitgrid@full` (a week grid over `office/Habits.csv`)
 is the example.
 
+## Change events
+
+`lib/_filechange.js`: every writer announces `__bus 'file_changed' {path, by,
+ts}` after writing (`_sheet.save` -- so Sheets, sheet apps and `_sheetdb` --,
+`_deck.save`, `app.doc`, and every writing `office` bridge method); every
+cache (`_sheetdb` copies, the Sheets/Docs/Decks/Sheet apps caches) keeps
+the event count it has seen and reloads on a new one, as on a new mtime.
+`_sheetdb` writes re-read first, so they never save over an unseen edit. A
+bridge write already wakes the screen (the host requests a render with the
+query), so it shows at once, even inside the same mtime second. Direct file
+edits (an agent's own file tools, a sync) have no event yet: the apps keep
+the 2 s mtime check until the fs layer watches `vibe/data`. Sequence
+diagrams: `app.pager@full(path=ui/sheetdb/pages.json)`.
+
 ## Ask
 
 Every app has an **Ask** key (Docs: in the block editor; Decks: toolbar;
@@ -222,6 +236,7 @@ for `app.sheet@full`, `app.doc@full` or `app.deck@full` with `? path=office/<fil
 | `lib/_sheet.js` | the model every format loads into; open/save/saveAs, typed input, recalc |
 | `lib/_formula.js` | parser, evaluator, v1 functions, A1 + date helpers |
 | `lib/_numfmt.js` | Excel number formats (display and `TEXT()`) |
+| `lib/_filechange.js` | change events: `changed(path, by)`, `watch`, `stale` counts |
 | `lib/_sheetdb.js` | a sheet as a widget's data store: rows as objects, add/update/remove, shared per file |
 | `lib/_sheetapp.js` | sheet apps: fields/types, records, `{Field}` templates, column-name formulas, row writes |
 | `lib/_chart.js` | chart data from the sheet model, e-ink bar/line/pie drawing |

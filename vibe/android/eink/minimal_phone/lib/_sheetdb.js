@@ -14,8 +14,9 @@
 //   db.update(where, values)   values: { Col: value | '=formula' } -> number updated
 //   db.remove(where)      delete matching rows -> number removed
 //   db.sum(col, [where]), db.count([where]), db.group(col) -> { value: [rows] }
-//   db.fresh()            reload if the file changed outside (an agent, Excel); true if it did.
-//                         Call it from render; it is a stat, not a read.
+//   db.fresh()            reload if another writer announced a change (lib/_filechange)
+//                         or the file's mtime moved; true if it did. Call it from render.
+//                         Writes call it first, so they never save over an unseen edit.
 //   db.version            bumps on every change (yours, another widget's, outside)
 //
 // Values: numbers, strings, booleans, null; date columns as 'yyyy-mm-dd'.
@@ -27,7 +28,9 @@ var SH = require('_sheet');
 var F = require('_formula');
 var NF = require('_numfmt');
 
-var open_ = {};          // spec -> shared entry { app, mtime, version }
+var FC = require('_filechange');
+
+var open_ = {};          // spec -> shared entry { app, mtime, version, seen }
 
 function mtime(env, p) { var st = env.fs.stat ? env.fs.stat(p) : null; return st ? st.mtime : 0; }
 
@@ -48,7 +51,7 @@ function open(env, spec, opts) {
       env.fs.write(file, require('_csv').stringify([opts.columns]));
     }
     var app = SA.open(env, spec);
-    e = open_[spec] = { app: app, mtime: mtime(env, app.sheetPath), version: 1 };
+    e = open_[spec] = { app: app, mtime: mtime(env, app.sheetPath), version: 1, seen: FC.stale(app.sheetPath) };
   }
   return api(env, spec, e);
 }
@@ -78,12 +81,24 @@ function api(env, spec, e) {
     if (typeof v === 'string') return v;                       // as typed: '=Qty+1', '$4', '2026-11-30'
     return SA.asInput(f, v);
   }
-  function wrote() { e.mtime = mtime(env, e.app.sheetPath); e.version++; }
+  // Announce our write; remember the event count so it is not taken as someone else's.
+  function wrote() {
+    e.mtime = mtime(env, e.app.sheetPath); e.version++;
+    FC.changed(e.app.sheetPath, 'sheetdb');
+    e.seen = FC.stale(e.app.sheetPath);
+  }
+  // Before reading or writing: another writer's event, or the file's mtime.
+  function sync() {
+    var st = FC.stale(e.app.sheetPath), m = mtime(env, e.app.sheetPath);
+    if (st === e.seen && m === e.mtime) return false;
+    e.app = SA.open(env, spec); e.mtime = m; e.seen = st; e.version++;
+    return true;
+  }
   var db = {
     get columns() { return e.app.fields.map(function (f) { return { name: f.name, type: f.type }; }); },
     get version() { return e.version; },
     get path() { return e.app.sheetPath; },
-    rows: function (where) { var m = match(where); return recs().map(obj).filter(function (o) { return m(o); }); },
+    rows: function (where) { if (FC.stale(e.app.sheetPath) !== e.seen) sync(); var m = match(where); return recs().map(obj).filter(function (o) { return m(o); }); },
     find: function (where) { return db.rows(where)[0] || null; },
     count: function (where) { return db.rows(where).length; },
     sum: function (col, where) { return db.rows(where).reduce(function (s, o) { return s + (typeof o[col] === 'number' ? o[col] : 0); }, 0); },
@@ -93,6 +108,7 @@ function api(env, spec, e) {
       return g;
     },
     add: function (values) {
+      sync();                     // never write over an edit we have not seen
       var vals = {};
       Object.keys(values).forEach(function (k) { vals[k] = input(k, values[k]); });
       var row = SA.setFields(env, e.app, null, vals);
@@ -100,6 +116,7 @@ function api(env, spec, e) {
       return db.rows(function (o) { return o.$row === row; })[0] || null;
     },
     update: function (where, values) {
+      sync();
       var m = match(where), n = 0;
       recs().forEach(function (r) {
         if (!m(obj(r))) return;
@@ -112,6 +129,7 @@ function api(env, spec, e) {
       return n;
     },
     remove: function (where) {
+      sync();
       var m = match(where), rows = recs().filter(function (r) { return m(obj(r)); }).map(function (r) { return r.row; });
       rows.sort(function (a, b) { return b - a; }).forEach(function (row) { SH.shift(e.app.wb, e.app.si, 'row', row, -1); });
       if (rows.length) {
@@ -120,13 +138,7 @@ function api(env, spec, e) {
       }
       return rows.length;
     },
-    fresh: function () {
-      var m = mtime(env, e.app.sheetPath);
-      if (m === e.mtime) return false;
-      e.app = SA.open(env, spec);
-      e.mtime = m; e.version++;
-      return true;
-    }
+    fresh: function () { return sync(); }
   };
   return db;
 }

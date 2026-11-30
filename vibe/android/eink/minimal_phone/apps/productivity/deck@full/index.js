@@ -12,6 +12,7 @@
 // No path: the list.
 
 var DK = require('_deck');
+var FC = require('_filechange');
 
 var DIR = 'office';
 // Pixel sizes below are for the 600x800 phone; U scales them with the
@@ -36,6 +37,7 @@ function load(env, path) {
   d.base = d.pages;
   d.changes = null;
   d.prev = null;
+  d.ev = FC.stale(path);
   return d;
 }
 
@@ -45,6 +47,7 @@ function deck(env) {
   var d = decks[path];
   if (!d) return (decks[path] = load(env, path));
   var m = mtime(env, path);
+  if (!d.err && FC.stale(path) !== d.ev && m === d.mtime) m = d.mtime + 1;   // announced by another writer
   if (m && m !== d.mtime && !d.err) {
     var nd = load(env, path);
     if (nd && !nd.err) {
@@ -64,6 +67,7 @@ function changeCount(d) { return d && d.changes ? Object.keys(d.changes.added).l
 function write(env, d) {
   if (!DK.save(env, d)) { d.err = 'Could not save'; return; }
   d.raw = d.kind === 'pptx' ? null : env.fs.read(d.path);
+  d.ev = FC.stale(d.path);
   d.mtime = mtime(env, d.path);
   if (!d.changes) d.base = d.pages;
   else { var ch = DK.diff(d.base, d.pages); d.changes = Object.keys(ch.added).length || ch.removed ? ch : null; }

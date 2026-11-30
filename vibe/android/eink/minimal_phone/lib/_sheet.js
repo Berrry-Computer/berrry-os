@@ -140,7 +140,7 @@ function wrote(r) { return typeof r === 'number' ? r >= 0 : r !== false && r != 
 
 function save(env, wb) {
   var ok = wrote(env.fs.writeBytes(wb.path, toBytes(wb)));
-  if (ok) wb.sheets.forEach(function (sh) { sh.dirty = {}; });
+  if (ok) { wb.sheets.forEach(function (sh) { sh.dirty = {}; }); require('_filechange').changed(wb.path, 'sheet'); }
   return ok;
 }
 

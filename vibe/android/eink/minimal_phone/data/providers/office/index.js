@@ -75,6 +75,8 @@ function sheetIdx(wb, s) {
   throw new Error('no sheet ' + s + ' (have: ' + wb.sheets.map(function (x) { return x.name; }).join(', ') + ')');
 }
 
+var FC = require('_filechange');
+
 function by(env, args, path) {
   if (args.by && env.cacheShared) env.cacheShared('office_by', { path: path, by: String(args.by), ts: Date.now() });
 }
@@ -92,7 +94,7 @@ function shiftIt(env, args, axis) {
   return { path: path, sheet: wb.sheets[si].name, done: (del ? 'deleted ' : 'inserted ') + count + ' ' + axis + (count > 1 ? 's' : '') + ' at ' + (axis === 'row' ? at + 1 : F.colName(at)) };
 }
 
-module.exports = {
+var api = {
   list: function (env) {
     var files = (env.fs.readDirStat ? env.fs.readDirStat(DIR) : null) || [], out = [];
     files.forEach(function (f) {
@@ -363,3 +365,23 @@ module.exports = {
              notCarried: wb.kept.concat(wb.lost).concat(to === 'csv' && wb.sheets.length > 1 ? ['sheets after the first'] : []) };
   }
 };
+
+// Every method that writes announces the files it touched (lib/_filechange),
+// so open apps and widgets reload them on the render this query triggers.
+['set', 'edit', 'review', 'slide', 'comment', 'rows', 'cols', 'row', 'convert', 'app'].forEach(function (name) {
+  var fn = api[name];
+  api[name] = function (env, args) {
+    var out = fn(env, args), touched = [];
+    if (args && args.path) touched.push(String(args.path));
+    if (args && args.sheet) touched.push(String(args.sheet).split('#')[0]);
+    if (out && out.to) touched.push(out.to);
+    if (out && out.app) touched.push(out.app);
+    touched.forEach(function (p) {
+      if (/\.json$/i.test(p) && name === 'row') { try { p = require('_sheetapp').open(env, p).sheetPath; } catch (e) {} }
+      FC.changed(p, args && args.by ? String(args.by) : 'office');
+    });
+    return out;
+  };
+});
+
+module.exports = api;
