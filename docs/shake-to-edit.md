@@ -73,5 +73,7 @@ then `env.navigate('app.terminal@full()')`. Provider comes from
 ## Not done / later
 
 - A setting to turn it off (Settings toggle -> `env.state.enabled`).
+- Screen off: while a wake lock holds the CPU (agent keepalive) events keep
+  coming, so a shake in a pocket could fire. Gate on screen state.
 - A Kindle/iOS equivalent (iOS has `motionEnded`, would need a host hook).
 - Prompt picker ("what to change?") before launching, via `app.ask@full`.
