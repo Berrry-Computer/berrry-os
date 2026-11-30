@@ -97,6 +97,23 @@
     },
     {
       "type": "slide",
+      "title": "Custom widgets",
+      "heading": "Any widget on a sheet",
+      "body": "The generic views are one client. A custom JS widget can keep its data in a sheet too, with lib/_sheetdb.js:",
+      "bullets": [
+        "db = require('_sheetdb').open(env, 'office/Habits.csv', {columns: [...]})",
+        "db.rows(where), find, add, update(where, {Qty: '=Qty-1'}), remove, sum, group",
+        "Rows are plain objects; dates 'yyyy-mm-dd'; formulas computed.",
+        "One shared copy per file; db.fresh() in render picks up outside edits.",
+        "app.json \"widget\": \"app.habitgrid@full()\" opens it from Sheet apps on params.sheet."
+      ]
+    },
+    {
+      "title": "Example: habit grid",
+      "spec": "app.habitgrid@full()"
+    },
+    {
+      "type": "slide",
       "title": "Build order",
       "heading": "Build order",
       "bullets": [
