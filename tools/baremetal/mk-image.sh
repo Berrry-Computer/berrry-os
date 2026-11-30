@@ -5,7 +5,7 @@
 #     /boot/berrry.elf              the Zig kernel + engine (multiboot1)
 #     /boot/root.tar                ramfs: the widget tree + fonts
 #
-#   tools/baremetal/mk-image.sh [--demo] [--boot SPEC]
+#   tools/baremetal/mk-image.sh [--demo] [--boot SPEC] [--overlay-keyboard]
 #
 # Limine's binary release is fetched once into build/baremetal/limine
 # (NOTICE.md); nothing fetched is committed. Needs zig 0.13, mtools, curl, cc.
@@ -16,10 +16,12 @@ LIMINE_DIR="$OUT/limine"
 LIMINE_URL="https://github.com/limine-bootloader/limine/archive/refs/heads/v8.x-binary.tar.gz"
 DEMO=false
 BOOT_SPEC=""
+OVERLAY_KBD=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) DEMO=true ;;
     --boot) BOOT_SPEC="$2"; shift ;;
+    --overlay-keyboard) OVERLAY_KBD=true ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -62,6 +64,7 @@ for f in Inter-Regular.ttf Inter-Bold.ttf DroidSansMono.ttf default.ttf; do
 done
 cp "$STAGE/vibe/fonts/DroidSansMono.ttf" "$STAGE/vibe/fonts/Hack-Regular.ttf" 2>/dev/null || true
 if [ -n "$BOOT_SPEC" ]; then printf '%s\n' "$BOOT_SPEC" > "$STAGE/vibe/boot"; fi
+if [ "$OVERLAY_KBD" = true ]; then : > "$STAGE/vibe/overlay-keyboard"; fi
 ROOTTAR="$OUT/root.tar"
 rm -f "$ROOTTAR"
 ( cd "$STAGE" && COPYFILE_DISABLE=1 tar --format ustar --no-xattrs --no-mac-metadata -cf "$ROOTTAR" vibe )

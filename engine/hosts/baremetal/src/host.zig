@@ -87,14 +87,26 @@ fn setBool(jc: ?*c.JSContext, obj: c.JSValue, name: [*:0]const u8, v: bool) void
     _ = c.JS_SetPropertyStr(jc, obj, name, c.JS_NewBool(jc, @intFromBool(v)));
 }
 
+/// A PC has a real keyboard, so the engine's overlay keyboard stays off:
+/// keyboard_inset() >= 0 tells the engine "the host keyboard is native"
+/// (0 px of screen). A touch-only machine opts back in with a file
+/// /vibe/overlay-keyboard in the ramfs (mk-image.sh --overlay-keyboard).
+var overlay_keyboard = false;
+
+fn hostKeyboardInset() callconv(.C) c_int {
+    return if (overlay_keyboard) -1 else 0;
+}
+
+fn hostKeyboardRequest(_: c_int, _: [*c]const u8) callconv(.C) void {}
+
 fn hostDescribe(jc: ?*c.JSContext, _: ?*c.Runner, system: c.JSValue, caps: c.JSValue) callconv(.C) void {
     _ = c.JS_SetPropertyStr(jc, system, "platform", c.JS_NewString(jc, "baremetal"));
-    setBool(jc, system, "hardwareKeyboard", true);
+    setBool(jc, system, "hardwareKeyboard", !overlay_keyboard);
     setBool(jc, caps, "baremetal", true);
     setBool(jc, caps, "framebuffer", true);
     setBool(jc, caps, "touch", true);
-    setBool(jc, caps, "hardwareKeyboard", true);
-    setBool(jc, caps, "overlayKeyboard", false); // PS/2 keyboard: no on-screen one
+    setBool(jc, caps, "hardwareKeyboard", !overlay_keyboard);
+    setBool(jc, caps, "overlayKeyboard", overlay_keyboard);
     setBool(jc, caps, "eink", false);
     setBool(jc, caps, "network", false);
     setBool(jc, caps, "pty", false);
@@ -118,6 +130,8 @@ fn makeHost() void {
     host_table.frame_end = hostFrameEnd;
     host_table.describe = hostDescribe;
     host_table.battery_percent = hostBattery;
+    host_table.keyboard_inset = hostKeyboardInset;
+    host_table.keyboard_request = hostKeyboardRequest;
     host_table.raster_color = 1;
     host_table.env_layers = 1;
     host_table.layer_cadence = c.LAYER_CADENCE_VSYNC;
@@ -166,6 +180,8 @@ fn renderFrame() void {
 }
 
 fn startEngine() bool {
+    overlay_keyboard = vfs.lookup(VIBE ++ "/overlay-keyboard") != null;
+    serial.print("keyboard: {s}\n", .{if (overlay_keyboard) "overlay (touch-only)" else "hardware (PS/2), no overlay"});
     makeHost();
     opts = std.mem.zeroes(c.Options);
     opts.module_root_path = PLATFORM;
