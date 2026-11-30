@@ -43,6 +43,7 @@ CONF="$OUT/dosbox-x.conf"
 cat > "$CONF" <<EOF
 [sdl]
 autolock=true
+priority=highest,highest
 output=surface
 [dosbox]
 machine=svga_s3

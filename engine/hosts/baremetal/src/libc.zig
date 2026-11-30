@@ -13,6 +13,7 @@ const serial = @import("serial.zig");
 const vfs = @import("vfs.zig");
 const fmt = @import("fmt.zig");
 const arch = @import("arch.zig");
+const entropy = @import("entropy.zig");
 const math = std.math;
 
 // ---- errno --------------------------------------------------------------------
@@ -483,6 +484,28 @@ export fn rand() c_int {
 var rng_state: u32 = 1;
 export fn srand(seed: c_uint) void {
     rng_state = seed;
+}
+
+// getrandom(2) semantics: GRND_RANDOM (2) asks for the secure pool and gets
+// EAGAIN until it is seeded; otherwise the ChaCha stream, which never fails.
+export fn getrandom(buf: [*]u8, len: usize, flags: c_uint) isize {
+    if (flags & 2 != 0) {
+        entropy.fillSecure(buf[0..len]) catch return fail(E.AGAIN);
+    } else entropy.fill(buf[0..len]);
+    return @intCast(len);
+}
+export fn getentropy(buf: [*]u8, len: usize) c_int {
+    if (len > 256) return fail(E.INVAL);
+    entropy.fill(buf[0..len]);
+    return 0;
+}
+export fn arc4random_buf(buf: [*]u8, len: usize) void {
+    entropy.fill(buf[0..len]);
+}
+export fn arc4random() u32 {
+    var v: u32 = undefined;
+    entropy.fill(std.mem.asBytes(&v));
+    return v;
 }
 
 export fn realpath(path: [*:0]const u8, resolved: ?[*]u8) ?[*:0]u8 {

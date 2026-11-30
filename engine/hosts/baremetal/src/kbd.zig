@@ -5,6 +5,7 @@
 //! keycodes, so widgets that look at keyCode behave as on the phone.
 const std = @import("std");
 const arch = @import("arch.zig");
+const entropy = @import("entropy.zig");
 
 pub const Key = struct {
     name: [24]u8 = @splat(0),
@@ -30,6 +31,7 @@ var tail: u8 = 0;
 
 fn irq() void {
     const sc = arch.inb(0x60);
+    entropy.mixByte(sc);
     const h = @as(*volatile u8, &head).*;
     if (h +% 1 != tail) {
         ring[h] = sc;

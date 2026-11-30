@@ -3,6 +3,7 @@
 //! Everything runs in ring 0 with flat segments and paging off.
 const std = @import("std");
 const serial = @import("serial.zig");
+const entropy = @import("entropy.zig");
 
 // ---- port I/O -------------------------------------------------------------
 
@@ -43,6 +44,17 @@ pub inline fn sti() void {
 }
 pub inline fn hlt() void {
     asm volatile ("hlt");
+}
+/// cli, returning whether interrupts were on (for irqRestore).
+pub inline fn irqSave() bool {
+    const fl = asm volatile ("pushfl; popl %[f]; cli"
+        : [f] "=r" (-> u32),
+        :
+        : .{ .memory = true });
+    return fl & 0x200 != 0;
+}
+pub inline fn irqRestore(was_on: bool) void {
+    if (was_on) sti();
 }
 /// Atomically enable interrupts and halt: an IRQ that arrives between the
 /// check and the halt still wakes us (sti's one-instruction shadow).
@@ -194,6 +206,7 @@ export fn isr_dispatch(f: *Frame) callconv(.c) void {
         outb(PIC1, 0x20);
         return;
     }
+    entropy.irqEvent(irq);
     if (irq_handlers[irq]) |h| h();
     if (irq >= 8) outb(PIC2, 0x20);
     outb(PIC1, 0x20);

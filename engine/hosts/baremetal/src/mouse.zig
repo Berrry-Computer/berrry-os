@@ -3,6 +3,7 @@
 //! position and the left button into one finger (down / move / up).
 const std = @import("std");
 const arch = @import("arch.zig");
+const entropy = @import("entropy.zig");
 const serial = @import("serial.zig");
 
 pub const Packet = struct { dx: i16, dy: i16, buttons: u8 };
@@ -39,6 +40,7 @@ fn irq() void {
     const status = arch.inb(0x64);
     if (status & 1 == 0) return;
     const b = arch.inb(0x60);
+    entropy.mixByte(b);
     if (idx == 0 and b & 0x08 == 0) return; // out of sync: wait for a first byte
     buf[idx] = b;
     idx += 1;

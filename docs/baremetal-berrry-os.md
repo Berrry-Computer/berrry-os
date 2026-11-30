@@ -95,6 +95,29 @@ center (400,300).
   `env.system.time` renders local) and `rtc=utc|local`; with `local` the
   boot epoch is shifted by the offset. Serial logs
   `clock: rtc=utc tz_offset=-28800s epoch=...`.
+- **Entropy (entropy.zig).** No RDRAND on a pentium3 or in DOSBox-X, so
+  the pool is timing. At boot: CMOS RTC registers, the TSC, the heap
+  bounds, and 4096 TSC deltas around a PIT latch + port 0x61 read. That
+  boot sample is credited by a most-common-value min-entropy estimate,
+  divided by 4: in QEMU TCG the most common low byte appears 2829-2894
+  times out of 4096 (0.50-0.53 bits/sample), so 513-546 bits are
+  credited. After boot every IRQ XORs the TSC and IRQ number into a
+  64-word ring (no hashing in IRQ context), and the keyboard and mouse
+  also mix in their data bytes. Keyboard, mouse and disk IRQs credit 1
+  bit each; the 1 kHz timer credits none. The main thread folds the ring
+  into a BLAKE2s-256 pool. Output is ChaCha (`std.Random.DefaultCsprng`)
+  keyed from the pool, and every secure request first re-keys from fresh
+  pool input. `randomSecure` fails with `EntropyUnavailable` until 128
+  bits are credited; `random` never fails. libc exports `getrandom`
+  (`GRND_RANDOM` means the secure path, which returns `EAGAIN` until it
+  is seeded), `getentropy`, `arc4random` and `arc4random_buf`. Boot logs
+  16 secure bytes (different on every boot) and a chi-square over 64 KiB
+  of output (195 and 253 on two QEMU boots; 255 expected).
+- **BerrryIo (io.zig).** The kernel's `std.Io`. Its vtable is a copy of
+  `std.Io.failing` (every slot unsupported) with overrides for the slots
+  our drivers back: so far `now` (real = RTC + PIT, monotonic = PIT),
+  `random` and `randomSecure`. The std code that takes an `Io`
+  (`std.crypto.tls`, `std.http`) will run on it.
 - **x87.** `arch.zig` loads control word 0x027f (double precision, all
   exceptions masked). Limine leaves extended precision on, which made
   JS doubles round differently from every other host (the launcher grid
@@ -294,3 +317,27 @@ inside Limine.
   than faulting. Identity paging with guard pages would catch those
   writes.
 - A PS/2 wheel (IntelliMouse) could map to swipes.
+
+### Plan: std.Io on our drivers
+
+Zig 0.17's `std.Io` is one vtable of 110 function pointers: `dir*`/`file*`
+(about 60), `net*` (13), `now`/`sleep`/`clockResolution`,
+`random`/`randomSecure`, `async`/`concurrent`/`await`/`cancel`/group
+calls, and `futex*`. `BerrryIo` (`io.zig`) is one implementation of it,
+backed by our drivers. Any slot we don't back keeps `std.Io.failing`'s
+behavior (unsupported, network down, no entropy). Order:
+
+| Step | Slots | Backed by | State |
+| --- | --- | --- | --- |
+| 1 | `now` | CMOS RTC + PIT; `realtime` also feeds TLS certificate dates | done |
+| 2 | (engine fs) | ATA PIO + our FAT32/LFN (`persist.zig`); `dir*`/`file*` adapters next, AHCI later | done for `env.state`/`env.fs` |
+| 3 | `random`, `randomSecure` | entropy pool -> ChaCha (above) | done |
+| 4 | `async`, `concurrent`, `await`, `cancel` | cooperative fibers driven by the main loop. `std/Io/fiber.zig` covers only aarch64/riscv64/x86_64, so we need an i386 context switch and reuse the rest of its design. We stay i386 because DOSBox-X has no 64-bit CPU. Audio and NIC RX stay IRQ-driven. | |
+| 5 | (audio) | SB16 (DOSBox-X and QEMU) and a mixer fed by `env.midi` (TinySoundFont) and the tone/player libs; AC97 later | |
+| 6 | `net*` | lwIP 2.2.1 (C, BSD-3, `NO_SYS=1`; about 37k lines for core + ipv4 + dhcp + dns + ethernet + api), fetched by a pinned, sha256-checked script; NE2000 first, then e1000 | |
+| 7 | (HTTPS) | `std.http.Client` + `std.crypto.tls.Client` (TLS 1.2 and 1.3) on `BerrryIo`, with the 118 Mozilla roots embedded and loaded through `Certificate.Bundle.parseCert`. No BearSSL or mbedTLS. | |
+| 8 | | e1000, AC97 | |
+
+Other std pieces worth using: `std.compress` (flate, zstd), `std.tar` for
+`root.tar`, `heap.DebugAllocator` in debug builds, and `std.debug.Dwarf`
+for symbolized fault traces.

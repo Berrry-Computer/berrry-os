@@ -17,6 +17,8 @@ const kbd = @import("kbd.zig");
 const mouse = @import("mouse.zig");
 const persist = @import("persist.zig");
 const fat32 = @import("fat32.zig");
+const entropy = @import("entropy.zig");
+const berrry_io = @import("io.zig");
 
 /// engine.h, translated by build.zig (addTranslateC; @cImport is gone in 0.17).
 pub const c = @import("engine_c");
@@ -26,6 +28,31 @@ const PLATFORM = VIBE ++ "/android/eink/minimal_phone";
 const DEFAULT_BOOT = "app.home.launcher@full+scroll(columns~int)";
 
 // ---- system bring-up --------------------------------------------------------------
+
+/// Boot check of BerrryIo random/randomSecure: 16 bytes in hex (differ
+/// every boot) and a chi-square over 64 KiB of output (255 degrees of
+/// freedom: about 255, and between 190 and 330 for 99.9% of good runs).
+fn randomSelftest() void {
+    const io = berrry_io.io;
+    var b: [16]u8 = undefined;
+    io.randomSecure(&b) catch |e| {
+        serial.print("random: randomSecure: {s} ({d} bits credited)\n", .{ @errorName(e), entropy.creditedBits() });
+        io.random(&b);
+    };
+    var big: [4096]u8 = undefined;
+    var counts: [256]u32 = @splat(0);
+    for (0..16) |_| {
+        io.random(&big);
+        for (big) |x| counts[x] += 1;
+    }
+    var chi: u64 = 0;
+    for (counts) |n| {
+        const d: i64 = @as(i64, n) - 256;
+        chi += @intCast(d * d);
+    }
+    const t0 = std.Io.Timestamp.now(io, .real);
+    serial.print("random: {x} chi2(64 KiB)={d} now={d}s\n", .{ b, chi / 256, @divFloor(t0.nanoseconds, std.time.ns_per_s) });
+}
 
 fn vfsNow() i64 {
     return @divFloor(libc.realtimeMs(), 1000);
@@ -47,6 +74,8 @@ pub fn initSystem() void {
     _ = vfs.mkdirP(VIBE ++ "/state") catch {};
     _ = vfs.mkdirP(VIBE ++ "/data") catch {};
     loadClockConf();
+    entropy.init(std.mem.asBytes(&boot.heap_end));
+    randomSelftest();
     fat32.now_fn = vfsNow;
     persist.init();
 }
