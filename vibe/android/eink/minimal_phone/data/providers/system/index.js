@@ -105,7 +105,9 @@ function permission(env, args) {
 // jniFree(env) -> {free}: free JNI handle slots, counted by taking handles
 // (getService) until the table refuses, then giving them all back. For leak
 // hunting: compare before and after an action (node scripts/vibe-data --raw
-// '{"provider":"system","method":"jniFree"}').
+// '{"provider":"system","method":"jniFree"}'). While it runs (~1 s) the table
+// is full on purpose: other JNI calls fail and logcat says 'Handle table
+// full!'. Don't poll it.
 function jniFree(env) {
   return new Promise(function(resolve) {
     var got = [];
