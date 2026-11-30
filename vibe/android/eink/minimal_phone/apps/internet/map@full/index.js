@@ -278,6 +278,11 @@ function watchGps(env, on) {
   return !!_watch && _watch !== 'poll';
 }
 
+// What Locate says while it waits or after it failed: a dead request
+// otherwise looks like a dead button. _gpsErr keeps the provider's reason.
+var _locMsg = '', _locMsgUntil = 0, _gpsErr = '';
+function locMsg(text, ms) { _locMsg = text; _locMsgUntil = text ? Date.now() + ms : 0; }
+
 function requestLocation(env) {
   if (_gpsFetching) return;
   var prov;
@@ -287,8 +292,13 @@ function requestLocation(env) {
   var revision = _gpsLiveRevision;
   Promise.resolve().then(function() { return prov.get(env); }).then(function(r) {
     _gpsFetching = false;
+    _gpsErr = '';
     if (revision === _gpsLiveRevision) acceptFix(r);
-  }, function() { _gpsFetching = false; });
+  }, function(e) {
+    _gpsFetching = false;
+    _gpsErr = String(e || 'no fix');
+    env.log('map: location failed: ' + _gpsErr);
+  });
 
   // Polling get() only ever replays the OS cache; fire a one-shot live request so
   // the cache actually refreshes (and upgrade to it when it lands).
@@ -300,7 +310,7 @@ function requestLocation(env) {
         _gpsLiveRevision++;
         acceptFix(r);
       }
-    }, function() { _gpsFreshAsked = false; });
+    }, function(e) { _gpsFreshAsked = false; if (!_gpsErr) _gpsErr = String(e || 'no fix'); });
   }
 }
 
@@ -309,7 +319,11 @@ function requestLocation(env) {
 function finishLocate(s) {
   if (!s._locateRequested || _gpsFetching || _gpsFreshAsked) return false;
   s._locateRequested = false;
-  if (!_gps.valid) return false;
+  if (!_gps.valid) {
+    locMsg(/permission|denied/i.test(_gpsErr) ? 'Location permission off' : 'Location unavailable', 8000);
+    return false;
+  }
+  locMsg('', 0);
   centerOnLocation(s, _gps);
   return true;
 }
@@ -597,6 +611,7 @@ function handleMapInput(env, ev) {
   if (inp.hit === 'locate_btn' || inp.key === 'l') {
     requestLocation(env);
     s._locateRequested = true;
+    if (!_gps.valid) locMsg('Locating...', 60000);
     // Also use a cached fix immediately if we already have one
     if (_gps.valid) {
       centerOnLocation(s, _gps);
@@ -913,7 +928,8 @@ function mapTree(env) {
     key: 'ui', x: 0, y: 0, w: W, h: env.h, z: 1, origin: 'widget', zones: true,
     deps: [s.zoom, s.cx, s.cy, _lastMissing ? 1 : 0, tileStatus.error || '', tileStatus.attribution,
            _gps.valid, !!(_pins && _pins.length), W, env.h, L.mapTop, L.controlY, L.btnSz, L.locateW,
-           directions.uiDeps(env), _card ? _card.name : 0, riskUiDeps(env)],
+           directions.uiDeps(env), _card ? _card.name : 0, riskUiDeps(env),
+           Date.now() < _locMsgUntil ? _locMsg : ''],
     transition: _UI_CUT,
     draw: function (c) { drawMapOverlays(c, env, s, L, _lastMissing, tileStatus); }
   }).enter({ opacity: 1, scale: 1 }));
@@ -1043,7 +1059,8 @@ function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   var overlayY = Math.max(L.mapTop + GAP, L.controlY - lineH * 2 - GAP - Math.floor(GAP / 2));
   var coords = y2lat(s.cy, s.zoom).toFixed(4) + ', ' + x2lon(s.cx, s.zoom).toFixed(4);
   var status = null;
-  if (missingTiles && tileStatus.error) status = tileStatus.error;
+  if (_locMsg && Date.now() < _locMsgUntil) status = _locMsg;
+  else if (missingTiles && tileStatus.error) status = tileStatus.error;
   else if (missingTiles) status = 'Loading...';
   var coordsW = ctx.measureText(coords).width;
   if (status) status = truncateText(ctx, status, W - PAD * 2 - coordsW - GAP * 2);
