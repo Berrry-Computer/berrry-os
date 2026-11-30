@@ -676,7 +676,15 @@ function _uiTexSig(env, item, depsNow, prior, noPress) {
 
 function _uiPressedZone(env, item, zones) {
   var input=env&&env.input||{}, t=input.touch;
-  if(!zones||!t||!t.down||(input.drag&&input.drag.active)) return '';
+  if(!zones||(input.drag&&input.drag.active)) return '';
+  // The host's press pulse is gone by the frame (see pressedId): fall back
+  // to the kernel's held finger, by the zone id it landed on.
+  if(!t||!t.down) {
+    var f=typeof __runtime!=='undefined'&&__runtime.finger?__runtime.finger():null;
+    if(!f||!f.hit) return '';
+    for(var k=0;k<zones.length;k++) if(zones[k][4]===f.hit) return f.hit;
+    return '';
+  }
   var x=t.downX-item.x, y=t.downY-item.y;
   for(var i=zones.length-1;i>=0;i--) {
     var z=zones[i];
@@ -1715,9 +1723,21 @@ function pressing(env, x, y, w, h) {
   return t.downX >= x && t.downX < x + w && t.downY >= y && t.downY < y + h;
 }
 
+// pressedId(env, id): the finger still down landed on zone `id`. The press
+// pulse pressing() reads is cleared by the Android host before the frame it
+// should show up in (js_render resets env.input), so a held button never
+// inverted there; the input kernel's finger is the reliable "still held"
+// signal, and its zone id needs no widget-to-screen offset.
+function pressedId(env, id) {
+  if (!id || typeof __runtime === 'undefined' || !__runtime.finger) return false;
+  var f = __runtime.finger(), inp = env && env.input;
+  if (!f || f.hit !== id) return false;
+  return !(inp && inp.drag && inp.drag.active);
+}
+
 // drawIconButton: like drawButton but with a vector icon instead of text
 function drawIconButton(ctx, env, icon, x, y, w, h, id, opts) {
-  var isPressed = pressing(env, x, y, w, h);
+  var isPressed = pressing(env, x, y, w, h) || pressedId(env, id);
   var filled = opts && opts.filled;
   var show = filled ? !isPressed : isPressed;
 
@@ -2389,7 +2409,7 @@ function batteryLevel(env) {
 function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   var minH = opts && opts.compact ? Math.max(30, FONT.small + GAP) : 48;
   h = Math.max(minH, opts && opts.compact ? FONT.small + GAP : FONT.body + PAD, h);
-  var isPressed = opts && opts.pressed != null ? !!opts.pressed : pressing(env, x, y, w, h);
+  var isPressed = opts && opts.pressed != null ? !!opts.pressed : (pressing(env, x, y, w, h) || pressedId(env, id));
   var filled = opts && (opts.filled || opts.on);
   if (opts && opts.size) ctx.setFont(opts.size, (filled || opts.bold) ? 'bold' : undefined);
   // Invert on press: filled becomes stroked, stroked becomes filled
@@ -2665,7 +2685,7 @@ function _caretTick(env) {
 
 function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   var focused = opts && opts.focused;
-  var isPressed = pressing(env, x, y, w, h);
+  var isPressed = pressing(env, x, y, w, h) || pressedId(env, id);
 
   if (isPressed) {
     ctx.fillRect(x, y, w, h);
