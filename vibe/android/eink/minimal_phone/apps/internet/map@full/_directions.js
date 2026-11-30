@@ -481,6 +481,13 @@ function arrow(ctx, turn, x, y, s, color) {
   ctx.restore();
 }
 
+// The finger is down on this rect: draw it pressed (stdlib buttons invert
+// by themselves; these hand-drawn hit areas must do it too).
+function held(env, x, y, w, h) {
+  return typeof pressing === 'function' && pressing(env, x, y, w, h);
+}
+var PRESS_FILL = '#C8C8C8';   // pressed rows and plates: decoration, text stays ink
+
 function plate(ctx, x, y, w, h) {
   ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
   ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
@@ -548,20 +555,24 @@ function drawOverview(ctx, env, d, L) {
   ctx.setFont(FONT.body, 'bold');
   ctx.fillText(d.to.name, fx + 40, y + rowH + (rowH - 20) / 2, tw);
   var scx = fx + fw - sw / 2, scy = y + K / 2, a = 13, hd = 7;
+  var swapHeld = d.from && held(env, fx + fw - sw, y, sw, K);
+  if (swapHeld) { ctx.fillRect(fx + fw - sw, y, sw, K); ctx.setColor('#FFFFFF'); }
   ctx.setLineWidth(3);
   ctx.drawLine(scx - 7, scy + a, scx - 7, scy - a + 4);
   ctx.fillPolygon([scx - 7 - hd, scy - a + 6, scx - 7 + hd, scy - a + 6, scx - 7, scy - a - 4]);
   ctx.drawLine(scx + 7, scy - a, scx + 7, scy + a - 4);
   ctx.fillPolygon([scx + 7 - hd, scy + a - 6, scx + 7 + hd, scy + a - 6, scx + 7, scy + a + 4]);
   ctx.setLineWidth(1);
+  ctx.setColor('#000000');
   if (d.from) registerHitZone(env, fx + fw - sw, y, sw, K, 'dir_swap');
   y += K + GAP;
 
   // Mode chips, each with its time.
   var ch = chipH(env), n = R.MODES.length, cw = Math.floor((W - 2 * I - GAP * (n - 1)) / n);
   for (var i = 0; i < n; i++) {
-    var m = R.MODES[i], on = m === d.mode, cx = I + i * (cw + GAP);
-    var t = on ? (_route || _lastTimes[m]) : (d.from && _times[R.key(d.from, d.to, m)]) || _lastTimes[m];
+    var m = R.MODES[i], cx = I + i * (cw + GAP), active = m === d.mode;
+    var on = active !== held(env, cx, y, cw, ch);   // drawn inverted (selected xor pressed)
+    var t = active ? (_route || _lastTimes[m]) : (d.from && _times[R.key(d.from, d.to, m)]) || _lastTimes[m];
     ctx.setColor(on ? '#000000' : '#FFFFFF'); ctx.fillRect(cx, y, cw, ch);
     ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(cx, y, cw, ch); ctx.setLineWidth(1);
     ctx.setColor(on ? '#FFFFFF' : '#000000');
@@ -659,18 +670,21 @@ function banner(ctx, env, d, L) {
 // up / heading-up (env.state.dirNorthUp, kept across trips).
 function compass(ctx, env, x, y, s, rot) {
   plate(ctx, x, y, s, s);
+  var inv = held(env, x, y, s, s), ink = inv ? '#FFFFFF' : '#000000', paper = inv ? '#000000' : '#FFFFFF';
+  if (inv) ctx.fillRect(x, y, s, s);
   var cx = x + s / 2, cy = y + s / 2 + 4, r = s * 0.3, a = -rot - Math.PI / 2;
   var tip = [cx + Math.cos(a) * r, cy + Math.sin(a) * r], tail = [cx - Math.cos(a) * r, cy - Math.sin(a) * r];
   var w = [Math.cos(a + Math.PI / 2) * 7, Math.sin(a + Math.PI / 2) * 7];
-  ctx.setColor('#000000');
+  ctx.setColor(ink);
   ctx.fillPolygon([tip[0], tip[1], cx + w[0], cy + w[1], cx - w[0], cy - w[1]]);
   ctx.setLineWidth(2);
   ctx.strokePolyline([tail[0], tail[1], cx + w[0], cy + w[1], cx - w[0], cy - w[1], tail[0], tail[1]], true);
   ctx.setLineWidth(1);
   ctx.setFont(FONT.small, 'bold');
   var nx = cx + Math.cos(a) * (r + 6), ny = cy + Math.sin(a) * (r + 6), tm = ctx.measureText('N');
-  ctx.setColor('#FFFFFF'); ctx.fillCircle(nx, ny, 9);
-  ctx.setColor('#000000'); ctx.fillText('N', nx - tm.width / 2, ny - tm.height / 2);
+  ctx.setColor(paper); ctx.fillCircle(nx, ny, 9);
+  ctx.setColor(ink); ctx.fillText('N', nx - tm.width / 2, ny - tm.height / 2);
+  ctx.setColor('#000000');
   registerHitZone(env, x, y, s, s, 'dir_compass');
 }
 
@@ -745,6 +759,7 @@ function drawNav(ctx, env, d, L) {
     var left = remaining();
     var pw = W - 2 * I - (K + GAP);
     plate(ctx, I, by, pw, K);
+    if (held(env, I, by, pw, K)) { ctx.setColor(PRESS_FILL); ctx.fillRect(I + RULE, by + RULE, pw - 2 * RULE, K - 2 * RULE); }
     twoLines(ctx, I, by, pw, K, R.fmtTime(left.time) + ' · ' + R.fmtDist(left.dist),
              'arrive ' + clock(Date.now() + left.time * 1000));
     registerHitZone(env, I, by, pw, K, 'dir_steps');
@@ -755,6 +770,7 @@ function drawNav(ctx, env, d, L) {
   var px = I + K + GAP, pw2 = W - 2 * I - 3 * (K + GAP);
   A.floatIcon(ctx, env, 'chevron_left', I, by, K, K, d.step > 1 ? 'dir_prev' : null);
   plate(ctx, px, by, pw2, K);
+  if (held(env, px, by, pw2, K)) { ctx.setColor(PRESS_FILL); ctx.fillRect(px + RULE, by + RULE, pw2 - 2 * RULE, K - 2 * RULE); }
   var why = d.manual && gpsGood() ? 'Locate to follow GPS'
           : (A.gps().valid ? 'GPS ±' + R.fmtDist(A.gps().acc || 0) + ', waiting' : 'Waiting for GPS') + ' · ▶ next turn';
   twoLines(ctx, px, by, pw2, K, 'Step ' + d.step + ' of ' + (n - 1), why);
@@ -790,6 +806,7 @@ function drawSheet(ctx, env, d, L) {
     var i = page * g.per + r, st = steps[i];
     if (!st) break;
     var ry = g.listY + r * g.rowH;
+    if (i > 0 && held(env, 0, ry, W, g.rowH)) { ctx.setColor(PRESS_FILL); ctx.fillRect(0, ry, W, g.rowH - RULE); ctx.setColor('#000000'); }
     arrow(ctx, st.turn, x, ry + 9, 42, '#000000');
     ctx.setFont(FONT.small);
     ctx.fillText(st.turn === 'arrive' ? 'Arrive at' : st.verb, x + 58, ry + 7, w - 140);
