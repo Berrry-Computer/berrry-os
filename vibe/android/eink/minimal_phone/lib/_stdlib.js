@@ -200,10 +200,12 @@ var ui = {
     return full&&env.layers&&env.layers.to?env.layers.to(full,target):false;
   },
   dispatch: function(env) {
-    var input=env&&env.input||{}, hit=input.hit||'';
+    var input=env&&env.input||{}, hit=input.hit||input.held||'';
     var actions=_uiActions[_uiOwner(env)]||{}, action=actions[hit];
-    if(action&&typeof action.tap==='function'&&input.touch&&
-       (input.touch.type==='tap'||input.touch.type==='hold'))
+    // A long press runs the node's hold action (a context menu) if it has one,
+    // and never its tap.
+    if(action&&input.held) return typeof action.hold==='function'?action.hold(env,input):false;
+    if(action&&typeof action.tap==='function'&&input.touch&&input.touch.type==='tap')
       return action.tap(env,input);
     if(action&&typeof action.swipe==='function'&&input.swipe&&input.swipe.active)
       return action.swipe(env,input.swipe);
@@ -1712,7 +1714,7 @@ function registerHitZone(env, x, y, w, h, id, opts) {
 // tapped(env, x, y, w, h) — true if a tap landed inside this rect this frame
 function tapped(env, x, y, w, h) {
   var t = env.input.touch;
-  if (!t.active || (t.type !== 'tap' && t.type !== 'hold')) return false;
+  if (!t.active || t.type !== 'tap') return false;   // a long press is not a tap
   return t.x >= x && t.x < x + w && t.y >= y && t.y < y + h;
 }
 
@@ -4228,6 +4230,16 @@ function applyInputEvent(env, ev) {
     'timeMs', 'prevTimeMs', 'active', 'ended'
   ]);
   input.pinch = ev.pinch || null;
+  // A long press is its own gesture (a context menu), never a tap: the zone it
+  // was held on is input.held and input.hit stays empty, so every
+  // `input.hit === id` check (Back included) ignores it. Keyboard keys keep
+  // their hit: holding a key still types it.
+  input.kind = ev.kind || null;
+  input.held = null;
+  if (ev.kind === 'hold' && input.hit && String(input.hit).indexOf('kbd:') !== 0) {
+    input.held = input.hit;
+    input.hit = null;
+  }
   env.input = input;
   return env.input;
 }

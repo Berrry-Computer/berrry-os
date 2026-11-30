@@ -1332,7 +1332,7 @@ module.exports = {
     var s = ui;
     return eachInputEvent(env, events, function (env, ev) {
       var input = env.input || {};
-      var hit = input.hit || '';
+      var hit = input.hit || input.held || '';   // held: a long press (taskbar menu, right click)
       var kind = ev.kind || input.kind;
       var isBackEv = input.key === 'Escape' || input.key === 'Back' || hit === 'back_btn' ||
         hit === '_nav_back' || hit === 'kbd:escape' || hit === 'kbd:back';
