@@ -44,6 +44,36 @@ pub fn initSystem() void {
     // writable dirs the engine expects
     _ = vfs.mkdirP(VIBE ++ "/state") catch {};
     _ = vfs.mkdirP(VIBE ++ "/data") catch {};
+    loadClockConf();
+}
+
+/// /vibe/clock.conf (written by mk-image.sh): `tz=+0100` (offset from UTC
+/// as in `date +%z`) and `rtc=utc|local`. A PC that dual-boots Windows, and
+/// DOSBox-X, keep the RTC in local time; QEMU keeps UTC. Without the file:
+/// UTC RTC, UTC display.
+fn loadClockConf() void {
+    var rtc_local = false;
+    if (vfs.lookup(VIBE ++ "/clock.conf")) |n| {
+        var it = std.mem.tokenizeAny(u8, n.data, "\r\n");
+        while (it.next()) |line| {
+            if (std.mem.startsWith(u8, line, "tz=")) {
+                libc.tz_offset = parseTz(line[3..]) orelse 0;
+            } else if (std.mem.eql(u8, line, "rtc=local")) {
+                rtc_local = true;
+            }
+        }
+    }
+    if (rtc_local) libc.epoch_at_boot -= libc.tz_offset;
+    serial.print("clock: rtc={s} tz_offset={d}s epoch={d}\n", .{ if (rtc_local) "local" else "utc", libc.tz_offset, @divFloor(libc.realtimeMs(), 1000) });
+}
+
+/// "+HHMM" / "-HHMM" -> seconds east of UTC.
+fn parseTz(s: []const u8) ?i64 {
+    if (s.len != 5 or (s[0] != '+' and s[0] != '-')) return null;
+    const hh = std.fmt.parseInt(i64, s[1..3], 10) catch return null;
+    const mm = std.fmt.parseInt(i64, s[3..5], 10) catch return null;
+    const v = hh * 3600 + mm * 60;
+    return if (s[0] == '-') -v else v;
 }
 
 // ---- host hooks -----------------------------------------------------------------------
@@ -51,6 +81,7 @@ pub fn initSystem() void {
 var mouse_x: i32 = 0;
 var mouse_y: i32 = 0;
 var next_tick: i64 = 0;
+var fbdump_at: u64 = 0;
 var frames: u32 = 0;
 
 fn hostDisplayOpen(rp: ?*c.Runner, _: c_int, _: c_int) callconv(.c) c_int {
@@ -207,6 +238,12 @@ fn mathSelfTest() void {
 
 fn startEngine() bool {
     overlay_keyboard = vfs.lookup(VIBE ++ "/overlay-keyboard") != null;
+    // /vibe/fbdump (mk-image.sh --fbdump SEC): dump the panel to port 0xE9
+    // once, SEC seconds after boot.
+    if (vfs.lookup(VIBE ++ "/fbdump")) |n| {
+        const sec = std.fmt.parseInt(u64, std.mem.trim(u8, n.data, " \r\n"), 10) catch 0;
+        if (sec > 0) fbdump_at = sec * 1000;
+    }
     serial.print("keyboard: {s}\n", .{if (overlay_keyboard) "overlay (touch-only)" else "hardware (PS/2), no overlay"});
     makeHost();
     opts = std.mem.zeroes(c.Options);
@@ -431,6 +468,11 @@ pub fn run() void {
             _ = c.persist_state_if_due(ctx, env_obj, &opts, state_path, active_spec, &routes);
         }
         const ms = arch.millis();
+        if (fbdump_at > 0 and ms >= fbdump_at) {
+            fbdump_at = 0;
+            serial.print("fbdump: panel -> port 0xE9\n", .{});
+            fb.dumpE9(2);
+        }
         if (ms - last_report >= 10000) {
             last_report = ms;
             const st = heap.stats();

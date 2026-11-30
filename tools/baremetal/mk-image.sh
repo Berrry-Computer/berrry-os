@@ -6,7 +6,15 @@
 #     /boot/root.tar                ramfs: the widget tree + fonts
 #
 #   tools/baremetal/mk-image.sh [--demo] [--boot SPEC] [--overlay-keyboard] [--tiny]
+#                               [--tz +HHMM] [--rtc-local] [--cpu pentium|pentiumpro]
+#                               [--fbdump SEC]
 #
+# --fbdump SEC: SEC seconds after boot the kernel dumps the panel (half
+# size) to port 0xE9 once; tools/baremetal/e9-frame.py makes a PNG of it.
+#
+# --tz: the display timezone written to /vibe/clock.conf (default: this
+# host's `date +%z`). --rtc-local: the machine's RTC keeps local time
+# (DOSBox-X, a PC that dual-boots Windows); default UTC (QEMU).
 # --tiny leaves the widget tree out of the ramfs (fonts only): a fast-loading
 # image for debugging the boot path in slow emulators (DOSBox-X int13).
 #
@@ -21,12 +29,20 @@ DEMO=false
 BOOT_SPEC=""
 OVERLAY_KBD=false
 TINY=false
+TZ_OFF="$(date +%z)"
+RTC=utc
+CPU=pentium  # i586: DOSBox-X cannot run CMOV (build.zig)
+FBDUMP=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) DEMO=true ;;
     --boot) BOOT_SPEC="$2"; shift ;;
     --overlay-keyboard) OVERLAY_KBD=true ;;
     --tiny) TINY=true ;;
+    --tz) TZ_OFF="$2"; shift ;;
+    --rtc-local) RTC=local ;;
+    --cpu) CPU="$2"; shift ;;
+    --fbdump) FBDUMP="$2"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -56,7 +72,7 @@ sh "$ROOT/tools/kindle/patch-quickjs.sh" "$QJS_DIR"
 . "$ROOT/tools/baremetal/zig.sh"
 bm_ensure_zig
 echo "zig: $ZIG ($("$ZIG" version))"
-( cd "$ROOT/engine/hosts/baremetal" && "$ZIG" build -Ddemo="$DEMO" -p "$OUT/zig-out" )
+( cd "$ROOT/engine/hosts/baremetal" && "$ZIG" build -Ddemo="$DEMO" -Dcpu="$CPU" -p "$OUT/zig-out" )
 KERNEL="$OUT/zig-out/bin/berrry.elf"
 
 # ---- ramfs: the widget tree + fonts as one ustar ------------------------------------
@@ -75,6 +91,8 @@ done
 cp "$STAGE/vibe/fonts/DroidSansMono.ttf" "$STAGE/vibe/fonts/Hack-Regular.ttf" 2>/dev/null || true
 if [ -n "$BOOT_SPEC" ]; then printf '%s\n' "$BOOT_SPEC" > "$STAGE/vibe/boot"; fi
 if [ "$OVERLAY_KBD" = true ]; then : > "$STAGE/vibe/overlay-keyboard"; fi
+printf 'tz=%s\nrtc=%s\n' "$TZ_OFF" "$RTC" > "$STAGE/vibe/clock.conf"
+if [ -n "$FBDUMP" ]; then printf '%s\n' "$FBDUMP" > "$STAGE/vibe/fbdump"; fi
 ROOTTAR="$OUT/root.tar"
 rm -f "$ROOTTAR"
 ( cd "$STAGE" && COPYFILE_DISABLE=1 tar --format ustar --no-xattrs --no-mac-metadata -cf "$ROOTTAR" vibe )

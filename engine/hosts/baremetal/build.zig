@@ -33,12 +33,16 @@ fn zigLib(sub: []const u8) std.Build.LazyPath {
 }
 
 pub fn build(b: *std.Build) void {
+    const cpu_name = b.option([]const u8, "cpu", "pentium (default, i586) or pentiumpro (i686: CMOV)") orelse "pentium";
     const target = b.resolveTargetQuery(.{
         .cpu_arch = .x86,
         .os_tag = .freestanding,
         .abi = .none,
-        // i686 without MMX/SSE: x87 floats only, so DOSBox-X's CPU cores run it.
-        .cpu_model = .{ .explicit = &std.Target.x86.cpu.pentiumpro },
+        // i586 + x87, no CMOV/MMX/SSE. DOSBox-X's cores do not run CMOV
+        // (normal/full: "Unhandled opcode 34d"; dynamic: mis-executes it,
+        // the kernel looped in its first formatted print), and LLVM emits
+        // it all over for i686. -Dcpu=pentiumpro for an i686 build.
+        .cpu_model = .{ .explicit = if (std.mem.eql(u8, cpu_name, "pentiumpro")) &std.Target.x86.cpu.pentiumpro else &std.Target.x86.cpu.pentium },
     });
     const optimize = b.option(std.builtin.Optimize, "optimize", "Zig code optimize mode") orelse .safe;
     const demo = b.option(bool, "demo", "Driver bring-up screen without the engine") orelse false;

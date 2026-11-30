@@ -9,8 +9,9 @@ shared engine (`engine/*.c` + QuickJS). The home launcher comes up on an
 keyboard types.
 
 Everything new is Zig (0.17.0, `x86-freestanding-none`, i386,
-`-mcpu pentiumpro`: x87 only, no SSE). The only C is the shared engine and
-QuickJS, compiled from the tree by `build.zig`. There is no
+`-mcpu pentium`: i586, x87 only, no CMOV/SSE; see DOSBox-X below). The
+only C is the shared engine and QuickJS, compiled from the tree by
+`build.zig`. There is no
 `host_baremetal.c`, and no `.S` files: the small amount of assembly is Zig
 global/inline asm.
 
@@ -47,8 +48,21 @@ sh tools/baremetal/run-qemu.sh --shot out.png --after 15   # boot, wait, screend
 sh tools/baremetal/qmon.sh "mouse_move 350 -267" "mouse_button 1" "mouse_button 0"
 sh tools/baremetal/qmon.sh "sendkey shift-h" "sendkey esc" "screendump $PWD/x.png -f png"
 
-sh tools/baremetal/run-dosbox.sh [--no-build] [--time-limit SEC]
+sh tools/baremetal/run-dosbox.sh [--no-build] [--core dynamic|full|normal|simple] [--fbdump SEC]
+python3 -I tools/baremetal/e9-frame.py DOSBOX_OUTPUT.log frame.png   # stdout of run-dosbox.sh
 ```
+
+`mk-image.sh` options:
+
+| Option | Effect |
+| --- | --- |
+| `--boot SPEC` | boot straight into SPEC (`/vibe/boot`) |
+| `--overlay-keyboard` | show the on-screen keyboard (default off: a PC has a keyboard) |
+| `--tz +HHMM` | display timezone in `/vibe/clock.conf` (default: the build host's `date +%z`) |
+| `--rtc-local` | the RTC keeps local time (DOSBox-X, a PC that dual-boots Windows); default UTC (QEMU) |
+| `--cpu pentium\|pentiumpro` | i586 (default) or i686 kernel |
+| `--tiny` | fonts-only ramfs (1.1 MiB instead of 7 MiB), for slow int13 loaders |
+| `--fbdump SEC` | SEC seconds after boot, dump the panel (400x300) to port 0xE9 once |
 
 The first `mk-image.sh` fetches Limine's v8.x binary release into
 `build/baremetal/limine/` and builds its `limine` host tool. Nothing fetched
@@ -72,7 +86,18 @@ center (400,300).
   global asm. Exceptions print the vector, error code, eip and cr2 on
   serial, then halt. The PIC is remapped to 32-47. The PIT runs at 1 kHz
   and backs `millis()`, which is the engine's monotonic clock. The CMOS RTC
-  is read once at boot, and CLOCK_REALTIME is that epoch plus millis.
+  is read once at boot (until two reads agree, century from register
+  0x32), and CLOCK_REALTIME is that epoch plus millis. `/vibe/clock.conf`
+  holds `tz=+HHMM` (the offset `localtime` applies, so
+  `env.system.time` renders local) and `rtc=utc|local`; with `local` the
+  boot epoch is shifted by the offset. Serial logs
+  `clock: rtc=utc tz_offset=-28800s epoch=...`.
+- **x87.** `arch.zig` loads control word 0x027f (double precision, all
+  exceptions masked). Limine leaves extended precision on, which made
+  JS doubles round differently from every other host (the launcher grid
+  drifted). `host.zig` logs a C and a JS math selftest at boot
+  (`selftest JS: ... 0.30000000000000004 ...`) whose output must match
+  the other hosts.
 - **PS/2.** Limine leaves the 8042 with IRQ1 off and translation off, so
   the keyboard sends nothing, or sends set 2 codes. `mouse.zig` rewrites
   the config byte (`|= 0x43`, `&= ~0x30`): both IRQs on, translation on,
@@ -186,53 +211,56 @@ and a `kbd:<lowercased name>` hit through `dispatch_hit_input`.
 | M2 heap + libc + ramfs, QuickJS `1+1` | done | serial: `ramfs: mounted root.tar: 433 files`, `quickjs: 1+1 = 2` |
 | M3 engine renders `app.clock@full` | done | `m3.png` (first frame ~105 ms in QEMU TCG) |
 | M4 mouse as touch, launcher, app, Back | done | `m4-*.png`: welcome, Skip, page to the grid, Notes, type "Hi zig", Enter, Escape, Back button |
-| M5 boots into the launcher; DOSBox-X | QEMU done; DOSBox-X partial | `m5-home.png` (default boot, no `/vibe/boot`); DOSBox-X below |
+| M5 boots into the launcher; DOSBox-X | done | `m5-home.png` (default boot, no `/vibe/boot`); DOSBox-X: `dosbox-frame.png` from `--fbdump`, below |
 
-### DOSBox-X (partial)
+### DOSBox-X
 
-`run-dosbox.sh` writes a conf and boots the disk with
-`imgmount 2 disk.img -t hdd -fs none` then `boot c:`. The `-l` option is
-ignored by this DOSBox-X (2026.01.02), so `boot -l c` does nothing. The
-machine is `svga_s3` with 512 MB, a `pentium_iii` CPU, and the dynamic
-core.
+`run-dosbox.sh` writes a conf and boots a copy of the disk
+(`dosbox-disk.img`, so a rebuild can run meanwhile) with
+`imgmount 2 dosbox-disk.img -t hdd -fs none` then `boot c:`. The machine
+is `svga_s3` with 512 MB, a `pentium_iii` CPU, the dynamic core, and
+`bochs debug port e9=true`: the kernel mirrors every serial line to port
+0xE9, which DOSBox-X logs immediately as `LOG: Bochs port E9h: ...` (the
+paced UART takes minutes). DOSBox-X 2026.01.02 on macOS.
 
-What works:
+Result: the kernel boots to the home launcher and keeps rendering. One
+run (full image, i586 kernel):
 
-- The DOSBox BIOS loads Limine from the MBR.
-- Limine sets VESA mode 0x115 (800x600x32).
-- Limine enters the kernel: `berrry` appears on COM1
-  (`build/baremetal/dosbox-serial.log`).
+- Limine 8.7.0 loads 9.5 MiB of kernel and a 7 MiB ramfs through int13.
+- `ramfs: mounted root.tar: 433 files`.
+- The C and JS math selftests print the same lines as QEMU.
+- `engine: app loaded in 585 ms`, `first frame in 103 ms`; then
+  ~2 frames/s (render 37 ms + present 66 ms per frame), heap 20.4 MiB
+  live after 180 s, no faults.
 
-What does not:
+The root cause of the earlier failures was **CMOV**. LLVM emits it all
+over an i686 (`pentiumpro`) build, and DOSBox-X's cores do not run it:
 
-- Within a millisecond of kernel entry, DOSBox-X stops with
-  `E_Exit: Illegal descriptor type C for int D`. That is a #GP delivered
-  through the loader's IDT, because ours is not installed yet.
-- Bisecting with `cli; hlt` placed right after the banner gives no fault,
-  so the fault comes from the kernel's next instructions, while
-  `serial.putc` polls the UART's LSR.
-- Masking both PICs at `_start` changes nothing, so it is not a stray
-  IRQ.
-- The `normal` core segfaults DOSBox-X itself inside Limine.
-- Limine reads the 9 MB of kernel and ramfs through BIOS int13. That takes
-  minutes under DOSBox, and some runs never got past it within 9 minutes.
-- No window is available in this environment: SDL/OpenGL and the surface
-  output both segfault, so runs used `SDL_VIDEODRIVER=dummy` and there is
-  no screenshot.
+- `core=normal`/`full` stop with `CPU:LOAD:Unhandled code 0 opcode 34d`
+  (DOSBox numbers 0F-prefixed 32-bit opcodes from 0x300; 0x34d is
+  0F 4D, CMOVGE), and then `E_Exit: Illegal descriptor type C for int D`
+  as the #UD is delivered through a broken IDT.
+- `core=dynamic` mis-executes it instead of faulting: the kernel ran
+  (memory map and early prints matched QEMU) and then looped forever
+  printing `multiboot: flags=`, the first `std.fmt` integer print.
 
-Next things to try:
+Fix: the kernel is built for `pentium` (i586: no CMOV) by default;
+`--cpu pentiumpro` gives the i686 build back. The i586 kernel is 4.6%
+larger (.text 1,017,631 B against 973,307 B) and renders the QEMU launcher pages pixel for
+pixel apart from the clock. Smaller fixes made on the way: an early
+GDT/IDT before the first print (`arch.earlyInit`), so faults report an
+eip and 16 code bytes; `cld` at `_start`; both PICs masked at `_start`;
+UART detection by scratch register and pacing at the real baud rate.
 
-- Install the IDT before the first serial write, so the #GP is reported
-  with its eip.
-- Turn the UART FIFO off.
-- Try `cputype=ppro_slow` or `core=full`.
+Proof of a frame: there is no usable window here (SDL/OpenGL and the
+surface output both segfault, so runs use `SDL_VIDEODRIVER=dummy`), so
+`--fbdump SEC` makes the kernel dump the panel at half size as hex lines
+on port 0xE9 and `tools/baremetal/e9-frame.py` turns them into a PNG
+(`build/baremetal/dosbox-frame.png`).
 
-Two DOSBox fixes went into the kernel along the way:
-
-- **Serial pacing.** The UART is paced at the real baud rate, so
-  `serial.putc` waits up to 50M polls rather than 100k. Detection is now
-  the UART scratch register.
-- **PIC masking.** Both PICs are masked at `_start`.
+Still rough: DOSBox-X sometimes segfaults at start (exit 139; rerunning
+works), `-time-limit` is not enforced, and the `normal` core segfaults
+inside Limine.
 
 ## Limits and next steps
 

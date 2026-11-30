@@ -40,7 +40,7 @@ IMG="$OUT/disk.img"
 SOCK="${QEMU_SOCK:-/tmp/berrry-qemu-$(id -u).sock}"
 DISPLAY_ARG=""
 [ "$HEADLESS" = 1 ] && DISPLAY_ARG="-display none"
-# -cpu pentium3: no SSE2 promises; the kernel is i686 + x87 only.
+# -cpu pentium3: no SSE2 promises; the kernel is i586 + x87 only.
 QEMU_ARGS="-machine pc -cpu pentium3 -m 512 -drive file=$IMG,format=raw,if=ide -vga std -no-reboot"
 
 if [ "$BG" = 0 ]; then

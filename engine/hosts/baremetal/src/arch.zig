@@ -311,16 +311,35 @@ fn cmos(reg: u8) u8 {
     return inb(0x71);
 }
 
-/// Wall-clock seconds since the Unix epoch, read once at boot (UTC as the
-/// RTC holds it; QEMU and DOSBox-X keep it in UTC/local respectively).
+const RtcRaw = struct { sec: u8, min: u8, hour: u8, day: u8, mon: u8, year: u8, cent: u8 };
+
+fn rtcRead() RtcRaw {
+    while (cmos(0x0a) & 0x80 != 0) {} // update in progress
+    return .{
+        .sec = cmos(0x00), .min = cmos(0x02), .hour = cmos(0x04), .day = cmos(0x07),
+        .mon = cmos(0x08), .year = cmos(0x09), .cent = cmos(0x32),
+    };
+}
+
+/// The RTC's date and time as seconds since the Unix epoch, taken as if the
+/// RTC were UTC (the caller corrects a local-time RTC: DOSBox-X keeps host
+/// local time, QEMU defaults to UTC). Read until two reads agree, so a
+/// rollover between registers can't produce e.g. 12:59 -> 12:00.
 pub fn rtcEpochSeconds() i64 {
-    while (cmos(0x0a) & 0x80 != 0) {}
-    var sec = cmos(0x00);
-    var min = cmos(0x02);
-    var hour = cmos(0x04);
-    var day = cmos(0x07);
-    var mon = cmos(0x08);
-    var year = cmos(0x09);
+    var r = rtcRead();
+    var tries: u32 = 0;
+    while (tries < 8) : (tries += 1) {
+        const r2 = rtcRead();
+        if (std.meta.eql(r, r2)) break;
+        r = r2;
+    }
+    var sec = r.sec;
+    var min = r.min;
+    var hour = r.hour;
+    var day = r.day;
+    var mon = r.mon;
+    var year = r.year;
+    var cent = r.cent;
     const regb = cmos(0x0b);
     if (regb & 0x04 == 0) {
         const bcd = struct {
@@ -334,9 +353,12 @@ pub fn rtcEpochSeconds() i64 {
         day = bcd(day);
         mon = bcd(mon);
         year = bcd(year);
+        cent = bcd(cent);
     }
     if (regb & 0x02 == 0 and hour & 0x80 != 0) hour = ((hour & 0x7f) + 12) % 24;
-    const y: i64 = 2000 + @as(i64, year);
+    // Century register 0x32 (ACPI default; QEMU and DOSBox-X fill it). A
+    // machine without one reads 0 or junk: assume 20xx then.
+    const y: i64 = @as(i64, if (cent >= 19 and cent <= 21) cent else 20) * 100 + @as(i64, year);
     // days from civil (Howard Hinnant)
     const yy = if (mon <= 2) y - 1 else y;
     const era = @divFloor(yy, 400);

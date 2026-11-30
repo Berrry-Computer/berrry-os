@@ -3,6 +3,7 @@
 //! rects of it into the panel's pixel layout. Also owns the mouse cursor,
 //! drawn straight onto the panel and erased by re-presenting from the raster.
 const std = @import("std");
+const arch = @import("arch.zig");
 
 pub var addr: [*]volatile u8 = undefined;
 pub var pitch: u32 = 0;
@@ -53,6 +54,45 @@ pub fn fillRect(x0: u32, y0: u32, w: u32, h: u32, r: u8, g: u8, b: u8) void {
         var x = x0;
         while (x < @min(x0 + w, width)) : (x += 1) putPixel(x, y, v);
     }
+}
+
+/// Dump what is on the panel, every `step`th pixel, as hex RGB lines on
+/// port 0xE9 only (instant in Bochs/DOSBox-X/QEMU -debugcon; the UART would
+/// take a minute): "FB <w> <h>", then "F<y>,<x>:<rrggbb...>" in 40-pixel
+/// chunks, then "FB end". tools/baremetal/e9-frame.py turns it into a PNG.
+/// For emulators with no usable screenshot path (DOSBox-X headless).
+pub fn dumpE9(step: u32) void {
+    if (!ok or bpp != 32) return;
+    const out = struct {
+        fn s(bytes: []const u8) void {
+            for (bytes) |ch| arch.outb(0xe9, ch);
+        }
+    }.s;
+    const ow = width / step;
+    const oh = height / step;
+    var line: [256]u8 = undefined;
+    out(std.fmt.bufPrint(&line, "FB {d} {d}\n", .{ ow, oh }) catch return);
+    var oy: u32 = 0;
+    while (oy < oh) : (oy += 1) {
+        const row: [*]const volatile u32 = @ptrCast(@alignCast(addr + oy * step * pitch));
+        var ox: u32 = 0;
+        while (ox < ow) {
+            const n = @min(40, ow - ox);
+            var w: usize = (std.fmt.bufPrint(&line, "F{d},{d}:", .{ oy, ox }) catch return).len;
+            for (0..n) |i| {
+                const p = row[(ox + @as(u32, @intCast(i))) * step];
+                const hex = "0123456789abcdef";
+                inline for ([_]u5{ 20, 16, 12, 8, 4, 0 }) |sh| {
+                    line[w] = hex[(p >> sh) & 15];
+                    w += 1;
+                }
+            }
+            line[w] = '\n';
+            out(line[0 .. w + 1]);
+            ox += n;
+        }
+    }
+    out("FB end\n");
 }
 
 /// Copy rect (x, y, w, h) of an RGBA32 raster (rw pixels per row) to the panel.
