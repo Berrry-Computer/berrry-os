@@ -539,7 +539,9 @@ function overlays(ctx, env, s, L) {
 
 function drawOverview(ctx, env, d, L) {
   var W = env.w, K = L.btnSz, I = L.inset, y = L.mapTop + GAP;
-  A.floatIcon(ctx, env, 'back', I, y, K, K, 'dir_exit');
+  // The stdlib Back id: the runtime's Back path (backPressed -> back()),
+  // so it acts at once like Back anywhere else.
+  A.floatIcon(ctx, env, 'back', I, y, K, K, 'back_btn');
   // From / To, with a swap key on its right.
   var fx = I + K + GAP, fw = W - I - fx, sw = Math.round(K * 0.8), rowH = K / 2;
   plate(ctx, fx, y, fw, K);
@@ -791,7 +793,7 @@ function sheetRows(env, L) {
 function drawSheet(ctx, env, d, L) {
   var W = env.w, H = env.h, K = L.btnSz, I = L.inset;
   var g = sheetRows(env, L), steps = _route ? _route.steps : [];
-  A.floatIcon(ctx, env, 'back', I, L.mapTop + GAP, K, K, 'dir_sheet_close');
+  A.floatIcon(ctx, env, 'back', I, L.mapTop + GAP, K, K, 'back_btn');
   ctx.setColor('#FFFFFF'); ctx.fillRect(0, g.sheetY, W, H - g.sheetY);
   ctx.setColor('#000000'); ctx.fillRect(0, g.sheetY, W, RULE);
   ctx.fillRect(W / 2 - 30, g.sheetY + 8, 60, 5);
@@ -839,7 +841,9 @@ function back(env) {
   if (d.sheet) d.sheet = false;
   else if (d.phase === 'arrived') { stop(env); if (d.back || isEmbedded(env)) return true; }
   else if (d.phase === 'nav') { d.phase = 'overview'; d.fitted = false; _snap = null; env.timer(5000); }
-  else { stop(env); if (isEmbedded(env)) return true; }
+  // Overview: a trip opened from another screen (event, SMS, a box) leaves
+  // with Back, like any screen; one started here on the map stops and stays.
+  else { var out = d.back || isEmbedded(env); stop(env); if (out) return true; }
   bump();
   return claimed();
 }

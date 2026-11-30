@@ -36,6 +36,7 @@ var _tilesDeps = null;   // what the tiles canvas shows; kept while a gesture ho
 var _bodyRest = null, _bodyOff = false;
 var _L = null;           // the last frame's mapLayout, for directions
 var _card = null;        // the place whose card is up (a tapped pin, a search result)
+var _backGesture = null; // touch gesture that already did a Back
 var _riskCard = null;    // a tapped risk cell: {key, i, j, lat, lon}
 
 // The body follows the finger: VSYNC, full screen.
@@ -678,6 +679,12 @@ module.exports = {
   onInput(events, env) {
     return eachInputEvent(env, events, function (env, ev) {
       if (backPressed(env)) {
+        // One Back per finger: a held press reports both 'hold' and 'tap',
+        // and directions handle Back in steps (Navigate -> Overview -> out),
+        // so the second report took one more step. Keys have no gesture.
+        var bi = env.input || {}, gid = bi.key ? null : (bi.touch && bi.touch.gestureId);
+        if (gid != null && gid === _backGesture) return claimed(false);
+        _backGesture = gid;
         if (_card) { _card = null; return claimed(); }
         if (_riskCard) { _riskCard = null; return claimed(); }
         return directions.active(env) ? directions.back(env) : true;
