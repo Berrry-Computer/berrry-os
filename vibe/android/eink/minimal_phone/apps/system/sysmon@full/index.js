@@ -5,10 +5,11 @@
 // residency. /proc files report size 0, so they go through readHead, not
 // readAbs (which sizes the read from the file length and gets nothing).
 var INTERVALS = [1000, 2000, 5000];
-var CAP = 120;                          // samples kept per series
+var CAP = 120;                          // slots per graph
+var SWEEP_GAP = 3;                      // blank slots ahead of the write head
 var CPU_DIR = '/sys/devices/system/cpu';
 
-var hist = { cpu: [], mem: [], app: [] };
+var hist = newHist();
 var last = null;                        // previous raw counters
 var cur = null;                         // latest derived values
 var probe = null;                       // per-core paths, found once
@@ -33,7 +34,7 @@ module.exports = {
         return true;
       }
       if (ev.hit === 'clear') {
-        hist = { cpu: [], mem: [], app: [] };
+        hist = newHist();
         return true;
       }
       return handleBack(env);
@@ -108,9 +109,19 @@ function readText(env, path) {
   return s ? s : null;
 }
 
-function push(arr, v) {
-  arr.push(v);
-  if (arr.length > CAP) arr.shift();
+// Each series is a sweep, not a scroll: slot n % CAP takes the sample, left to
+// right, and after the right edge it wraps and overwrites the oldest column in
+// place. Old pixels never move, so an e-ink frame only changes a sliver at the
+// write head instead of the whole graph shifting (and ghosting) every tick.
+function newHist() {
+  return { cpu: { v: [], n: 0 }, mem: { v: [], n: 0 }, app: { v: [], n: 0 } };
+}
+
+function push(series, v) {
+  var at = series.n % CAP;
+  series.v[at] = v;
+  for (var k = 1; k <= SWEEP_GAP; k++) series.v[(at + k) % CAP] = null;
+  series.n++;
 }
 
 function parseRange(s) {
@@ -255,7 +266,7 @@ function sample(env) {
 function pct(v) { return Math.round(v * 100) + '%'; }
 function gb(kb) { return (kb / 1048576).toFixed(1); }
 
-// Rolling area graph, newest sample at the right edge. Black frame and line
+// Sweep area graph (see push): fills left to right, then wraps. Black frame and line
 // carry the data; the light fill and the 50% dash are decoration only.
 function graph(ctx, env, x, y, w, h, data, missing) {
   var lw = uiLine(env, 2);
@@ -270,11 +281,7 @@ function graph(ctx, env, x, y, w, h, data, missing) {
   ctx.drawLine(ix, iy + Math.floor(ih / 2), ix + iw, iy + Math.floor(ih / 2));
   ctx.setLineDash([]);
 
-  ctx.setFont(FONT.tiny);
-  ctx.setColor('#000000');
-  ctx.fillText('100', ix + GAP / 2, iy + GAP / 2);
-
-  if (missing && data.length < 2) {
+  if (missing && data.n < 2) {
     ctx.setFont(FONT.small);
     var msg = samples < 2 ? 'Sampling...' : 'Not readable on this device';
     var mw = ctx.measureText(msg).width;
@@ -282,24 +289,33 @@ function graph(ctx, env, x, y, w, h, data, missing) {
     ctx.setLineWidth(1);
     return;
   }
-  if (data.length < 2) { ctx.setLineWidth(1); return; }
-
+  // Runs of filled slots; the gap ahead of the head splits the wrapped line.
   var step = iw / (CAP - 1);
-  var x0 = ix + iw - step * (data.length - 1);
-  var pts = [];
-  for (var i = 0; i < data.length; i++) {
-    pts.push(Math.round(x0 + i * step), Math.round(iy + ih - clamp(data[i], 0, 1) * ih));
+  var runs = [], run = [];
+  for (var i = 0; i < CAP; i++) {
+    var v = data.v[i];
+    if (v == null) { if (run.length) runs.push(run); run = []; continue; }
+    run.push(Math.round(ix + i * step), Math.round(iy + ih - clamp(v, 0, 1) * ih));
   }
-  var poly = pts.slice();
-  poly.push(Math.round(ix + iw), iy + ih, Math.round(x0), iy + ih);
-  ctx.setColor('#DDDDDD');
-  ctx.fillPolygon(poly);
+  if (run.length) runs.push(run);
 
+  runs.forEach(function(pts) {
+    if (pts.length < 4) return;
+    var poly = pts.slice();
+    poly.push(pts[pts.length - 2], iy + ih, pts[0], iy + ih);
+    ctx.setColor('#DDDDDD');
+    ctx.fillPolygon(poly);
+  });
   ctx.setColor('#000000');
   ctx.setLineWidth(uiLine(env, 3));
   ctx.setLineJoin('round');
-  ctx.strokePolyline(pts, false);
+  runs.forEach(function(pts) {
+    if (pts.length >= 4) ctx.strokePolyline(pts, false);
+    else ctx.fillRect(pts[0] - 1, pts[1] - 1, 3, 3);
+  });
   ctx.setLineWidth(1);
+  ctx.setFont(FONT.tiny);
+  ctx.fillText('100', ix + GAP / 2, iy + GAP / 2);
 }
 
 // One column per core, filled to its load, numbered underneath.
