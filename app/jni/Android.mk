@@ -58,7 +58,7 @@ LOCAL_SRC_FILES := \
 	../../engine/env.c ../../engine/fs.c ../../engine/widgets.c \
 	../../engine/state.c ../../engine/runtime.c ../../engine/bridge_net.c ../../engine/layers_env.c \
 	../../engine/layers/layer_model.c ../../engine/layers/layer_cpu.c \
-	../../engine/layers/layer_scene.c ../../engine/midi.c
+	../../engine/layers/layer_scene.c ../../engine/midi.c ../../engine/services.c
 # ...the QuickJS interpreter...
 LOCAL_SRC_FILES += \
 	$(QJS_DIR)/quickjs.c $(QJS_DIR)/libregexp.c $(QJS_DIR)/libunicode.c \

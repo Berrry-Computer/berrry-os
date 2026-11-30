@@ -2,6 +2,7 @@
 // Kept as app.claude for launcher compatibility.
 var AGENTS = require('_agents');
 var CODEX_TITLES = require('_codex_titles');
+var SEARCH = require('./_search.js');
 var PROVIDER_LABEL = { claude: 'Claude', codex: 'Codex', fx: 'Fx' };
 var AGENT_HANDOFF = '.agent-handoff.json';
 
@@ -143,6 +144,17 @@ module.exports = {
   // fieldInput; render() paints it with managed:true so it does not re-apply the
   // same keys. Taps resolve against the hit zones the previous render registered.
   onInput(events, env) {
+    var before = env.state.query || '';
+    var r = this._onInput(events, env);
+    // Tell the launcher the search emptied (it returns a type-anywhere jump
+    // to the page it came from).
+    if (before && !(env.state.query || '') && isEmbedded(env) && env.cacheShared) {
+      env.cacheShared('agentQueryCleared', true);
+    }
+    return r;
+  },
+
+  _onInput(events, env) {
     var self = this;
     var s = env.state;
     // Embedded (home page -1), env.render still dispatches our onInput, but the
@@ -154,7 +166,8 @@ module.exports = {
       if (!env.hasFocus) return false;
       events = (events || []).filter(function(ev) {
         var h = ev.hit;
-        return !(h === 'new_agent' || (typeof h === 'string' && h.indexOf('sess:') === 0));
+        return !(h === 'new_agent' || (typeof h === 'string' &&
+          (h.indexOf('sess:') === 0 || h.indexOf('app:') === 0 || h.indexOf('sr:') === 0)));
       });
       if (!events.length) return false;
     }
@@ -167,16 +180,41 @@ module.exports = {
         if (env.hideKeyboard) env.hideKeyboard();
         return claimed();
       }
+      // Embedded search: Escape / Back clears a typed query first.
+      if (isEmbedded(env) && s.query && env.input &&
+          (env.input.key === 'Escape' || env.input.key === 'Back')) {
+        s.query = ''; s.scroll = 0;
+        return claimed();
+      }
       // Back: header tap / Escape / hardware back.
       if (handleBack(env)) return true;
 
       var input = env.input || {};
+
+      // The launcher opened an app match from our search.
+      if (input.hit === 'clear_query') { s.query = ''; s.scroll = 0; s.focus = null; return true; }
 
       // + New button.
       if (input.hit === 'new_agent') {
         var p = s.query; s.query = ''; s.scroll = 0;
         self._launchSession(env, s.fxSessionId || '', p, AGENTS.defaultProvider(env));
         return true;
+      }
+
+      // Search result (Android app, contact, note).
+      if (typeof input.hit === 'string' && input.hit.indexOf('sr:') === 0) {
+        if (SEARCH.open(env, input.hit)) { s.query = ''; s.scroll = 0; s.focus = null; }
+        return true;
+      }
+
+      // App match row (full app; embedded, the launcher opens it).
+      if (typeof input.hit === 'string' && input.hit.indexOf('app:') === 0) {
+        var apps = (env.cacheShared('homeSearchApps') || {}).apps || [];
+        var ai = parseInt(input.hit.slice(4), 10);
+        for (var aj = 0; aj < apps.length; aj++) {
+          if (apps[aj].i === ai) { s.query = ''; env.navigate(apps[aj].spec); return true; }
+        }
+        return false;
       }
 
       // Existing session row -> resume that provider's session.
@@ -193,7 +231,7 @@ module.exports = {
       var before = s.query;
       var res = fieldInput(env, s, 'query', {
         id: 'search', focused: _autoFocus(env), multiline: true, submitOnEnter: true,
-        placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search'
+        placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Search apps, or prompt + Enter'
       });
       if (res.submitted) {
         var p2 = s.query; s.query = ''; s.scroll = 0;
@@ -387,224 +425,406 @@ module.exports = {
     env.navigate('app.terminal@full()');
   },
 
+  // Retained tree (uiTreeMode): header, hint, prompt row and session list
+  // as cards. Embedded (home page -1) and hosts without a layer engine paint
+  // the same tree from render().
+  layout(env) { return uiTreeMode(env) ? agentTree(this, env) : null; },
+
   render(ctx, env) {
-    var s = env.state;
-    var W = env.w, H = env.h;
-    var compact = isEmbedded(env);
-
-    // Embedded (home page -1). Focus-aware hosts deliver keys to this panel, so
-    // the prompt lives in our state. Legacy hosts (no env.hasFocus) leave input
-    // to the launcher, which publishes its query as cacheShared('agentQuery');
-    // read it into a view object, since the embedded panel and the full app are
-    // the same singleton. Panel taps the launcher received arrive through
-    // cacheShared('agentPanelAction') and run through our onInput.
-    var fs = s;
-    if (compact && !env.hasFocus) {
-      var hq = env.cacheShared('agentQuery');
-      fs = { query: typeof hq === 'string' ? hq : '' };
-    }
-    // The launcher left page -1: drop the tapped-in focus with it.
-    if (compact && env.cacheShared('agentPanelBlur')) {
-      env.cacheShared('agentPanelBlur', null);
-      s.focus = null;
-    }
-    var panelAction = compact ? env.cacheShared('agentPanelAction') : null;
-    if (panelAction) {
-      env.cacheShared('agentPanelAction', null);
-      if (fs !== s && panelAction === 'new_agent') s.query = fs.query;
-      var forwarded = [{ hit: panelAction }];
-      forwarded.forwarded = true;
-      this.onInput(forwarded, env);
-    }
-
-
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    // Header: the "Agent" title (embedded: the launcher owns no Back, so a
-    // plain bold title) and one line saying what the page is for.
-    var ly;
-    if (compact) {
-      ly = layoutY(GAP * 2);
-      ctx.setFont(FONT.title, 'bold');
-      ctx.fillText('Agent', PAD, ly.y);
-      ly.gap(textHeight(ctx) + GAP);
-    } else {
-      ly = layoutY(drawHeader(ctx, env, 'Agent'));
-      ly.gap();
-    }
-    ctx.setFont(FONT.small);
-    var hintLines = wrapText(ctx, HINT, W - PAD * 2);
-    var hintLH = textHeight(ctx) + 4;
-    for (var hi = 0; hi < hintLines.length && hi < 2; hi++) {
-      ctx.fillText(hintLines[hi], PAD, ly.y);
-      ly.gap(hintLH);
-    }
-    ly.gap(GAP);
-
-    // Prompt field + new-session button share one row. Typing filters the
-    // list; Enter (or tapping + New) kicks off a session, using the query as
-    // the initial prompt (empty query = plain shell start). The field
-    // auto-expands as a long prompt wraps; the button stays anchored top-right.
-    ctx.setFont(FONT.body);
-    var maxLines = compact ? 3 : 5;
-    // Field flexes; new sessions default to Claude. Existing session rows keep
-    // their own provider, so Claude resumes still go through Claude.
-    var newLabel = s.fxSessionId ? 'Resume' : 'New';
-    ctx.setFont(FONT.body, 'bold');   // the New key's label is bold (filled)
-    var row = layoutX(PAD, W - PAD * 2).split([-1, buttonWidth(ctx, newLabel)], GAP);
-    ctx.setFont(FONT.body);
-    var fieldX = row[0].x, fieldW = row[0].w;
-    var autoFocus = _autoFocus(env);
-    var fieldOpts = { focused: autoFocus, multiline: true, maxLines: maxLines,
-      placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search' };
-    // One line of field == the New key's height, so the pair reads as one
-    // bar; extra wrapped lines grow the field downward only.
-    var keyH = Math.max(48, FONT.body + PAD);
-    var fieldH = Math.max(keyH, textFieldHeight(ctx, fs.query, fieldW, fieldOpts));
-
-    var ry = ly.reserve(fieldH);
-    var fieldY = ry;
-    inputField(ctx, env, fs, 'query', {
-      id: 'search',
-      x: fieldX,
-      y: fieldY,
-      w: fieldW,
-      h: fieldH,
-      focused: autoFocus,
-      multiline: true,
-      maxLines: maxLines,
-      managed: true,
-      placeholder: s.fxSessionId ? 'Continuation prompt + Enter' : 'Type prompt + Enter, or search'
-    });
-    drawButton(ctx, env, newLabel, row[1].x, ry, row[1].w, keyH, 'new_agent', { filled: true, size: FONT.body });
-    ly.gap(GAP * 2);
-
-    var sessions = this._sessions(env);
-    var claudeErr = env.scratch('claudeSessionsError');
-    var codexErr = env.scratch('codexSessionsError');
-    var err = sessions.length === 0 ? (claudeErr || codexErr) : null;
-    var q = (fs.query || '').toLowerCase();
-    var filtered = sessions.filter(function(it) {
-      if (!q) return true;
-      return it.hay.indexOf(q) >= 0;
-    });
-
-    if (err) {
-      ctx.setFont(FONT.small);
-      ctx.fillText(err, PAD, ly.y);
-      var probe = env.scratch('codexProbe');
-      if (probe) ctx.fillText(truncateText(ctx, probe, W - PAD * 2), PAD, ly.y + FONT.small + 6);
-      return;
-    }
-
-    if (filtered.length === 0) {
-      ctx.setFont(FONT.small);
-      var msg = sessions.length === 0
-        ? 'No sessions yet. Your agent conversations will show up here.'
-        : 'No matches for "' + fs.query + '".';
-      var maxW = W - PAD * 2;
-      var words = msg.split(' ');
-      var line = '';
-      var yy = ly.y;
-      var lineH = FONT.small + 4;
-      for (var wi = 0; wi < words.length; wi++) {
-        var probe = line ? line + ' ' + words[wi] : words[wi];
-        if (ctx.measureText(probe).width > maxW && line) {
-          ctx.fillText(line, PAD, yy);
-          yy += lineH;
-          line = words[wi];
-        } else {
-          line = probe;
-        }
-      }
-      if (line) ctx.fillText(line, PAD, yy);
-      var probe = env.scratch('codexProbe');
-      if (sessions.length === 0 && probe) ctx.fillText(truncateText(ctx, probe, W - PAD * 2), PAD, yy + lineH);
-      return;
-    }
-
-    // RECENT: a round-4 section label (bold caps, the only capitals).
-    ctx.setFont(FONT.small);
-    sectionLabel(ctx, env, 'Recent', ly.y);
-    ly.gap(GAP + 4);
-
-    // Session rows should meet the physical touch target on high-density LCDs,
-    // but keep the established compact sizes on the 600x800 baseline.
-    var baseRowH = compact ? 56 : 72;
-    var lcdRowH = compact ? 92 : 112;
-    var minRowH = Math.max(baseRowH, Math.min(lcdRowH, uiMinTouchPx(env)));
-    var availH = H - ly.y - PAD;
-    var maxRows = Math.max(1, Math.floor(availH / minRowH));
-    // expand rows to fill the full vertical space when the list is full
-    var sessionRowH = filtered.length >= maxRows ? Math.floor(availH / maxRows) : minRowH;
-
-    if (!compact) s.scroll = clampScroll(s.scroll, filtered.length, maxRows);
-    var scroll = compact ? 0 : s.scroll;
-
-    var now = env.system && env.system.time
-      ? (env.system.time instanceof Date ? env.system.time : new Date(env.system.time))
-      : new Date();
-
-    var live = _liveSessions(env);
-
-    // Provider and age sit in fixed columns sized to the widest visible
-    // value, so they line up row to row instead of trailing each title.
-    ctx.setFont(FONT.small);
-    var modelColW = 0, dateColW = 0;
-    for (var ci = 0; ci < maxRows && ci + scroll < filtered.length; ci++) {
-      var cit = filtered[ci + scroll];
-      modelColW = Math.max(modelColW, ctx.measureText(PROVIDER_LABEL[cit.provider] || 'Claude').width);
-      var cds = _formatAge(cit.mtime, now.getTime());
-      if (cds) dateColW = Math.max(dateColW, ctx.measureText(cds).width);
-    }
-    var dateColX = W - PAD - dateColW;
-    var modelColX = dateColX - (dateColW ? GAP * 2 : 0) - modelColW;
-    var titleMaxW = modelColX - GAP * 2 - PAD;
-
-    ctx.clip(0, ly.y, W, availH);
-    for (var vi = 0; vi < maxRows && vi + scroll < filtered.length; vi++) {
-      var it = filtered[vi + scroll];
-      var iy = ly.y + vi * sessionRowH;
-      var rowKey = it.provider + ':' + it.id;
-      // pressing() reads the held-finger state (touch.down + local downX/downY),
-      // which survives the input reset before render; env.input.pressed is a
-      // per-event pulse that onInput already consumed, so it would never light.
-      var isPressed = pressing(env, 0, iy, W, sessionRowH);
-      var isLive = !!(live && live[rowKey]);
-
-      if (isPressed) {
-        ctx.fillRect(0, iy, W, sessionRowH);
-        ctx.setColor('#FFFFFF');
-      }
-
-      var dateStr = _formatAge(it.mtime, now.getTime());
-      ctx.setFont(compact ? FONT.small : FONT.body);
-      var tm = ctx.measureText('Mg');
-      var titleY = iy + Math.floor((sessionRowH - tm.height) / 2);
-
-      var model = PROVIDER_LABEL[it.provider] || 'Claude';
-
-      if (isLive) {
-        ctx.fillCircle(PAD / 2, iy + Math.floor(sessionRowH / 2), 3);
-      }
-
-      ctx.setFont(compact ? FONT.small : FONT.body);
-      var title = truncateText(ctx, it.title, titleMaxW);
-      ctx.fillText(title, PAD, titleY);
-
-      // Small meta text shares the title's baseline.
-      var titleAsc = ctx.measureText('Mg').ascent;
-      ctx.setFont(FONT.small);
-      var metaY = titleY + Math.round(titleAsc - ctx.measureText('Mg').ascent);
-      ctx.fillText(model, modelColX, metaY);
-      if (dateStr) rightText(ctx, dateStr, metaY, W);
-
-      if (isPressed) ctx.setColor('#000000');
-      env.hitZone(0, iy, W, sessionRowH, 'sess:' + rowKey);
-    }
-    ctx.unclip();
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, agentTree(this, env));
   },
 
   destroy(env) { env.cancelTimers(); }
 };
+
+// Press feedback dep: where the finger landed, while it is down inside the
+// rect (pressing() reads the same held-finger state).
+function _pressSig(env, x, y, w, h) {
+  var t = env.input && env.input.touch;
+  return t && pressing(env, x, y, w, h) ? t.downX + ',' + t.downY : null;
+}
+
+function agentTree(self, env) {
+  var s = env.state;
+  var W = env.w, H = env.h;
+  var compact = isEmbedded(env);
+
+  // Embedded (home page -1). Focus-aware hosts deliver keys to this panel, so
+  // the prompt lives in our state. Legacy hosts (no env.hasFocus) leave input
+  // to the launcher, which publishes its query as cacheShared('agentQuery');
+  // read it into a view object, since the embedded panel and the full app are
+  // the same singleton. Panel taps the launcher received arrive through
+  // cacheShared('agentPanelAction') and run through our onInput.
+  var fs = s;
+  if (compact && !env.hasFocus) {
+    var hq = env.cacheShared('agentQuery');
+    fs = { query: typeof hq === 'string' ? hq : '' };
+  }
+  // The launcher left page -1: drop the tapped-in focus with it.
+  if (compact && env.cacheShared('agentPanelBlur')) {
+    env.cacheShared('agentPanelBlur', null);
+    s.focus = null;
+  }
+  var panelAction = compact ? env.cacheShared('agentPanelAction') : null;
+  if (panelAction) {
+    env.cacheShared('agentPanelAction', null);
+    if (fs !== s && panelAction === 'new_agent') s.query = fs.query;
+    var forwarded = [{ hit: panelAction }];
+    forwarded.forwarded = true;
+    self.onInput(forwarded, env);
+  }
+
+  var mc = env._ctx;
+  mc.save();
+
+  // Header + hint (full app only). Embedded on home page -1 it is a plain
+  // search bar: no title, the field sits at the top.
+  var ly;
+  if (compact) {
+    ly = layoutY(GAP * 2);
+  } else {
+    ly = layoutY(uiHeaderHeight(env));
+    ly.gap();
+  }
+  var hintTop = uiHeaderHeight(env);
+  mc.setFont(FONT.small);
+  var hintLines = compact ? [] : wrapText(mc, HINT, W - PAD * 2).slice(0, 2);
+  var hintLH = textHeight(mc) + 4;
+  var hintY = ly.y;
+  if (!compact) {
+    ly.gap(hintLH * hintLines.length);
+    ly.gap(GAP);
+  }
+
+  // Prompt field + new-session button share one row. Typing filters the
+  // list; Enter (or tapping + New) kicks off a session, using the query as
+  // the initial prompt (empty query = plain shell start). The field
+  // auto-expands as a long prompt wraps; the button stays anchored top-right.
+  var maxLines = compact ? 3 : 5;
+  // Field flexes; new sessions default to Claude. Existing session rows keep
+  // their own provider, so Claude resumes still go through Claude.
+  var newLabel = s.fxSessionId ? 'Resume' : 'New';
+  mc.setFont(FONT.body, 'bold');   // the New key's label is bold (filled)
+  var row = layoutX(PAD, W - PAD * 2).split([-1, buttonWidth(mc, newLabel)], GAP);
+  mc.setFont(FONT.body);
+  var fieldX = row[0].x, fieldW = row[0].w;
+  var autoFocus = _autoFocus(env);
+  var placeholder = s.fxSessionId ? 'Continuation prompt + Enter' : 'Search apps, or prompt + Enter';
+  var fieldOpts = { focused: autoFocus, multiline: true, maxLines: maxLines, placeholder: placeholder };
+  // One line of field == the New key's height, so the pair reads as one
+  // bar; extra wrapped lines grow the field downward only.
+  var keyH = Math.max(48, FONT.body + PAD);
+  var fieldH = Math.max(keyH, textFieldHeight(mc, fs.query, fieldW, fieldOpts));
+  var fieldY = ly.reserve(fieldH);
+  var rowH = Math.max(fieldH, keyH);
+  ly.gap(GAP * 2);
+
+  // Search results: matching apps (Berrry, then Android) as an icon strip
+  // like the dashboard's recents, then contact / note groups, then sessions.
+  var q = (fs.query || '').toLowerCase();
+  var found = SEARCH.results(env, q);
+  var appMatches = found.strip;
+  var stripY = ly.y, stripH = 0, iconSize = 0, slotW = 0;
+  if (appMatches.length) {
+    iconSize = found.iconSize;
+    slotW = Math.floor((W - PAD * 2) / SEARCH.STRIP_MAX);
+    mc.setFont(FONT.small);
+    stripH = iconSize + GAP + textHeight(mc) + GAP + RULE;
+    ly.gap(stripH);
+    ly.gap(GAP * 2);
+  }
+  var groupsY = ly.y, groupsH = 0;
+  var resRowH = Math.max(52, Math.min(80, uiMinTouchPx(env)));
+  mc.setFont(FONT.small);
+  var labelH = textHeight(mc) + GAP;
+  for (var gi = 0; gi < found.groups.length; gi++) groupsH += labelH + found.groups[gi].rows.length * resRowH + GAP;
+  if (groupsH) { groupsH += RULE; ly.gap(groupsH); ly.gap(GAP * 2); }
+  // Android lists, contacts and icons land asynchronously: tick until done.
+  if (q && SEARCH.pending()) env.timer(400);
+  var listTop = ly.y;
+
+  var sessions = self._sessions(env);
+  var claudeErr = env.scratch('claudeSessionsError');
+  var codexErr = env.scratch('codexSessionsError');
+  var err = sessions.length === 0 ? (claudeErr || codexErr) : null;
+  var probe = env.scratch('codexProbe');
+  var filtered = sessions.filter(function(it) {
+    if (!q) return true;
+    return it.hay.indexOf(q) >= 0;
+  });
+
+  // Session rows should meet the physical touch target on high-density LCDs,
+  // but keep the established compact sizes on the 600x800 baseline.
+  // Rows start one gap below the top of the Recent label (as before: its
+  // height is not added).
+  var rowsTop = listTop + GAP + 4;
+  var baseRowH = compact ? 56 : 72;
+  var lcdRowH = compact ? 92 : 112;
+  var minRowH = Math.max(baseRowH, Math.min(lcdRowH, uiMinTouchPx(env)));
+  var availH = H - rowsTop - PAD;
+  var maxRows = Math.max(1, Math.floor(availH / minRowH));
+  // expand rows to fill the full vertical space when the list is full
+  var sessionRowH = filtered.length >= maxRows ? Math.floor(availH / maxRows) : minRowH;
+
+  var showList = !err && filtered.length > 0;
+  if (showList && !compact) s.scroll = clampScroll(s.scroll, filtered.length, maxRows);
+  var scroll = compact ? 0 : s.scroll;
+
+  var now = env.system && env.system.time
+    ? (env.system.time instanceof Date ? env.system.time : new Date(env.system.time))
+    : new Date();
+  var live = _liveSessions(env);
+  var visible = showList ? filtered.slice(scroll, scroll + maxRows) : [];
+  mc.restore();
+
+  // A tapped-in field asserts the keyboard every frame (inputField does it
+  // while drawing; a retained card does not draw every frame).
+  var focused = autoFocus || fs.focus === 'search';
+  if (focused && env.showKeyboard) env.showKeyboard('text');
+
+  var kids = [];
+  if (!compact) kids.push(ui.header(env, 'Agent'));
+  if (!compact) kids.push(ui.canvas({
+    key: 'hint', x: 0, y: hintTop, w: W, h: Math.max(1, fieldY - hintTop), origin: 'widget', zones: true,
+    deps: [W, hintTop, hintY, fieldY, hintLines], transition: _UI_CUT,
+    draw: function(ctx) {
+      ctx.setColor('#FFFFFF'); ctx.fillRect(0, hintTop, W, fieldY - hintTop);   // opaque card
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.small);
+      for (var hi = 0; hi < hintLines.length; hi++) ctx.fillText(hintLines[hi], PAD, hintY + hi * hintLH);
+    }
+  }).enter({ opacity: 1, scale: 1 }));
+
+  kids.push(ui.canvas({
+    key: 'prompt', x: 0, y: fieldY, w: W, h: rowH, origin: 'widget', zones: true,
+    deps: [W, fieldY, fieldX, fieldW, fieldH, keyH, row[1].x, row[1].w, newLabel, fs.query, focused,
+           placeholder, maxLines,
+           JSON.stringify(env.cache('_fieldCursor:search') || null),
+           JSON.stringify(env.cache('_fieldSelection:search') || null),
+           _pressSig(env, 0, fieldY, W, rowH)],
+    transition: _UI_CUT,
+    draw: function(ctx) {
+      ctx.setColor('#FFFFFF'); ctx.fillRect(0, fieldY, W, rowH);   // opaque card
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.body);
+      inputField(ctx, env, fs, 'query', {
+        id: 'search',
+        x: fieldX,
+        y: fieldY,
+        w: fieldW,
+        h: fieldH,
+        focused: autoFocus,
+        multiline: true,
+        maxLines: maxLines,
+        managed: true,
+        placeholder: placeholder
+      });
+      drawButton(ctx, env, newLabel, row[1].x, fieldY, row[1].w, keyH, 'new_agent', { filled: true, size: FONT.body });
+    }
+  }).enter({ opacity: 1, scale: 1 }));
+
+  if (appMatches.length) {
+    var appSig = appMatches.map(function(a) {
+      return [a.hit, a.pkg ? !!SEARCH.droidIcon(env, a.pkg) : 1];
+    });
+    kids.push(ui.canvas({
+      key: 'apps', x: 0, y: stripY, w: W, h: stripH, origin: 'widget', zones: true,
+      deps: [W, stripY, stripH, iconSize, slotW, appSig, _pressSig(env, 0, stripY, W, stripH)],
+      transition: _UI_CUT,
+      draw: function(ctx) {
+        ctx.setColor('#FFFFFF'); ctx.fillRect(0, stripY, W, stripH);   // opaque card
+        for (var ai = 0; ai < appMatches.length; ai++) {
+          var a = appMatches[ai], sx = PAD + ai * slotW;
+          var ix = sx + Math.floor((slotW - iconSize) / 2);
+          if (pressing(env, sx, stripY, slotW, stripH - RULE)) {
+            var pp = Math.max(2, Math.floor(iconSize / 12));
+            ctx.setColor('#d0d0d0'); ctx.fillRect(ix - pp, stripY - pp, iconSize + pp * 2, iconSize + pp * 2);
+          }
+          if (a.spec) env.renderIcon(a.spec, { x: ix, y: stripY, w: iconSize, h: iconSize });
+          else _droidTile(ctx, env, a, ix, stripY, iconSize);
+          ctx.setColor('#000000');
+          ctx.setFont(FONT.small);
+          var lab = truncateText(ctx, a.title, slotW - GAP);
+          ctx.fillText(lab, sx + Math.floor((slotW - ctx.measureText(lab).width) / 2), stripY + iconSize + GAP);
+          env.hitZone(sx, stripY, slotW, stripH - RULE, a.hit);
+        }
+        ctx.fillRect(PAD, stripY + stripH - RULE, W - PAD * 2, RULE);
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+  }
+
+  if (groupsH) {
+    var groups = found.groups;
+    kids.push(ui.canvas({
+      key: 'results', x: 0, y: groupsY, w: W, h: groupsH, origin: 'widget', zones: true,
+      deps: [W, groupsY, groupsH, resRowH, JSON.stringify(groups), _pressSig(env, 0, groupsY, W, groupsH)],
+      transition: _UI_CUT,
+      draw: function(ctx) {
+        ctx.setColor('#FFFFFF'); ctx.fillRect(0, groupsY, W, groupsH);   // opaque card
+        ctx.setColor('#000000');
+        var gy = groupsY;
+        for (var g = 0; g < groups.length; g++) {
+          ctx.setFont(FONT.small);
+          sectionLabel(ctx, env, groups[g].label, gy);
+          gy += labelH;
+          for (var r = 0; r < groups[g].rows.length; r++) {
+            var row = groups[g].rows[r];
+            var down = pressing(env, 0, gy, W, resRowH);
+            if (down) { ctx.fillRect(0, gy, W, resRowH); ctx.setColor('#FFFFFF'); }
+            ctx.setFont(FONT.small);
+            var metaW = row.meta ? ctx.measureText(row.meta).width : 0;
+            if (row.meta) rightText(ctx, row.meta, gy + Math.floor((resRowH - FONT.small) / 2), W);
+            ctx.setFont(FONT.body);
+            ctx.fillText(truncateText(ctx, row.title, W - PAD * 2 - metaW - GAP * 2), PAD,
+                         gy + Math.floor((resRowH - FONT.body) / 2));
+            if (down) ctx.setColor('#000000');
+            env.hitZone(0, gy, W, resRowH, row.hit);
+            gy += resRowH;
+          }
+          gy += GAP;
+        }
+        ctx.fillRect(PAD, groupsY + groupsH - RULE, W - PAD * 2, RULE);
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+  }
+
+  var rowSig = visible.map(function(it) {
+    var rowKey = it.provider + ':' + it.id;
+    return [rowKey, it.title, _formatAge(it.mtime, now.getTime()), !!(live && live[rowKey])];
+  });
+  kids.push(ui.canvas({
+    key: 'list', x: 0, y: listTop, w: W, h: Math.max(1, H - listTop), origin: 'widget', zones: true,
+    deps: [W, H, listTop, compact, err, probe, sessions.length, filtered.length, fs.query, scroll,
+           sessionRowH, maxRows, rowSig, _pressSig(env, 0, rowsTop, W, availH)],
+    transition: _UI_CUT,
+    draw: function(ctx) {
+      ctx.setColor('#FFFFFF'); ctx.fillRect(0, listTop, W, H - listTop);   // opaque card
+      ctx.setColor('#000000');
+      drawSessionList(ctx, env, {
+        compact: compact, err: err, probe: probe, sessions: sessions, filtered: filtered,
+        query: fs.query, listTop: listTop, rowsTop: rowsTop, availH: availH, maxRows: maxRows,
+        sessionRowH: sessionRowH, scroll: scroll, now: now, live: live
+      });
+    }
+  }).enter({ opacity: 1, scale: 1 }));
+  return ui.zstack({ key: 'agent' }, kids);
+}
+
+// An Android app in the search strip: its launcher icon as dithered luma,
+// or a monogram while it loads (or if it can't be rasterized).
+function _droidTile(ctx, env, a, x, y, size) {
+  var luma = SEARCH.droidIcon(env, a.pkg);
+  if (luma) {
+    ctx.blitLuma(luma, SEARCH.ICON_S, SEARCH.ICON_S, x, y, size, size, { dither: 'bayer', levels: 4 });
+    return;
+  }
+  ctx.setColor('#000000');
+  ctx.setLineWidth(RULE); ctx.strokeRect(x, y, size, size); ctx.setLineWidth(1);
+  ctx.setFont(FONT.title, 'bold');
+  var ch = String(a.title || '?').charAt(0).toUpperCase();
+  ctx.fillText(ch, x + Math.floor((size - ctx.measureText(ch).width) / 2), y + Math.floor((size - FONT.title) / 2));
+}
+
+function drawSessionList(ctx, env, o) {
+  var W = env.w;
+  var compact = o.compact, err = o.err, sessions = o.sessions, filtered = o.filtered;
+  var probe;
+  if (err) {
+    ctx.setFont(FONT.small);
+    ctx.fillText(err, PAD, o.listTop);
+    probe = o.probe;
+    if (probe) ctx.fillText(truncateText(ctx, probe, W - PAD * 2), PAD, o.listTop + FONT.small + 6);
+    return;
+  }
+
+  if (filtered.length === 0) {
+    ctx.setFont(FONT.small);
+    var msg = sessions.length === 0
+      ? 'No sessions yet. Your agent conversations will show up here.'
+      : 'No matches for "' + o.query + '".';
+    var maxW = W - PAD * 2;
+    var words = msg.split(' ');
+    var line = '';
+    var yy = o.listTop;
+    var lineH = FONT.small + 4;
+    for (var wi = 0; wi < words.length; wi++) {
+      probe = line ? line + ' ' + words[wi] : words[wi];
+      if (ctx.measureText(probe).width > maxW && line) {
+        ctx.fillText(line, PAD, yy);
+        yy += lineH;
+        line = words[wi];
+      } else {
+        line = probe;
+      }
+    }
+    if (line) ctx.fillText(line, PAD, yy);
+    probe = o.probe;
+    if (sessions.length === 0 && probe) ctx.fillText(truncateText(ctx, probe, W - PAD * 2), PAD, yy + lineH);
+    return;
+  }
+
+  // RECENT: a round-4 section label (bold caps, the only capitals).
+  ctx.setFont(FONT.small);
+  sectionLabel(ctx, env, 'Recent', o.listTop);
+
+  var maxRows = o.maxRows, scroll = o.scroll, sessionRowH = o.sessionRowH;
+  var rowsTop = o.rowsTop, availH = o.availH, now = o.now, live = o.live;
+
+  // Provider and age sit in fixed columns sized to the widest visible
+  // value, so they line up row to row instead of trailing each title.
+  ctx.setFont(FONT.small);
+  var modelColW = 0, dateColW = 0;
+  for (var ci = 0; ci < maxRows && ci + scroll < filtered.length; ci++) {
+    var cit = filtered[ci + scroll];
+    modelColW = Math.max(modelColW, ctx.measureText(PROVIDER_LABEL[cit.provider] || 'Claude').width);
+    var cds = _formatAge(cit.mtime, now.getTime());
+    if (cds) dateColW = Math.max(dateColW, ctx.measureText(cds).width);
+  }
+  var dateColX = W - PAD - dateColW;
+  var modelColX = dateColX - (dateColW ? GAP * 2 : 0) - modelColW;
+  var titleMaxW = modelColX - GAP * 2 - PAD;
+
+  ctx.clip(0, rowsTop, W, availH);
+  for (var vi = 0; vi < maxRows && vi + scroll < filtered.length; vi++) {
+    var it = filtered[vi + scroll];
+    var iy = rowsTop + vi * sessionRowH;
+    var rowKey = it.provider + ':' + it.id;
+    // pressing() reads the held-finger state (touch.down + local downX/downY),
+    // which survives the input reset before render; env.input.pressed is a
+    // per-event pulse that onInput already consumed, so it would never light.
+    var isPressed = pressing(env, 0, iy, W, sessionRowH);
+    var isLive = !!(live && live[rowKey]);
+
+    if (isPressed) {
+      ctx.fillRect(0, iy, W, sessionRowH);
+      ctx.setColor('#FFFFFF');
+    }
+
+    var dateStr = _formatAge(it.mtime, now.getTime());
+    ctx.setFont(compact ? FONT.small : FONT.body);
+    var tm = ctx.measureText('Mg');
+    var titleY = iy + Math.floor((sessionRowH - tm.height) / 2);
+
+    var model = PROVIDER_LABEL[it.provider] || 'Claude';
+
+    if (isLive) {
+      ctx.fillCircle(PAD / 2, iy + Math.floor(sessionRowH / 2), 3);
+    }
+
+    ctx.setFont(compact ? FONT.small : FONT.body);
+    var title = truncateText(ctx, it.title, titleMaxW);
+    ctx.fillText(title, PAD, titleY);
+
+    // Small meta text shares the title's baseline.
+    var titleAsc = ctx.measureText('Mg').ascent;
+    ctx.setFont(FONT.small);
+    var metaY = titleY + Math.round(titleAsc - ctx.measureText('Mg').ascent);
+    ctx.fillText(model, modelColX, metaY);
+    if (dateStr) rightText(ctx, dateStr, metaY, W);
+
+    if (isPressed) ctx.setColor('#000000');
+    env.hitZone(0, iy, W, sessionRowH, 'sess:' + rowKey);
+  }
+  ctx.unclip();
+}

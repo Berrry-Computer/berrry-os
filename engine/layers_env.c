@@ -151,6 +151,12 @@ int berrry_layers_cadence(Runner *r) {
 
 /* Who declares: the widget whose render is on the C stack (the nav top is
  * ""), the same token its hit zones carry, so a layer's hit routes to it. */
+/* Widget-local -> layer space. Top level that is the screen (the draw offset);
+ * a retained child hung under its host's layer (env.render {parent}) declares
+ * in that layer's space, whose origin is r->layer_origin on screen. */
+#define LAYER_OX(r) ((r)->draw_offset_x - (r)->layer_origin_x)
+#define LAYER_OY(r) ((r)->draw_offset_y - (r)->layer_origin_y)
+
 static const char *layer_owner(Runner *r) {
     return r->widget_depth > 0 ? r->widget_stack[r->widget_depth - 1] : "";
 }
@@ -720,9 +726,11 @@ LAYERS_FN(js_layers_configure) {
     char *key = arg_str(ctx, argc, argv, 0);
     JSValueConst o = argv[1];
     char *parent = obj_str(ctx, o, "parent");
+    char *parent_owner = obj_str(ctx, o, "parentOwner");
     LayerNodeConfig c;
     memset(&c, 0, sizeof(c));
     c.parent_key = parent;
+    c.parent_owner = parent_owner;
     c.anchor_x = (float)obj_num(ctx, o, "anchorX", .5, NULL);
     c.anchor_y = (float)obj_num(ctx, o, "anchorY", .5, NULL);
     JSValue mv = JS_GetPropertyStr(ctx, o, "matrix");
@@ -748,6 +756,7 @@ LAYERS_FN(js_layers_configure) {
     JS_FreeValue(ctx, cv);
     int ok = key ? layer_engine_configure_node(e, layer_owner(r), key, &c) : 0;
     free(parent);
+    free(parent_owner);
     free(key);
     return JS_NewBool(ctx, ok);
 }
@@ -811,6 +820,9 @@ LAYERS_FN(js_layers_paint) {
     JSValue draw = JS_GetPropertyStr(ctx, this_val, "_ctx");
     uint32_t saved_color = r->color;
     int saved_line = r->line_width, saved_size = r->font_size;
+    /* fn's ctx.setAntialias / setPaper stay its own, as a child's do: the
+     * next texture or the frame goes on with the caller's. */
+    int saved_aa = r->antialias, saved_paper = r->paper;
     TtfFont *saved_font = r->active_font;
     int saved_ox = r->draw_offset_x, saved_oy = r->draw_offset_y;
     RasterTarget t;
@@ -826,6 +838,7 @@ LAYERS_FN(js_layers_paint) {
     r->draw_offset_x = saved_ox; r->draw_offset_y = saved_oy;
     r->color = saved_color; r->line_width = saved_line;
     r->font_size = saved_size; r->active_font = saved_font;
+    r->antialias = saved_aa; r->paper = saved_paper;
     JS_FreeValue(ctx, draw);
     layers_lock();
     e = r->layers;   /* a reload inside fn can have replaced the engine */
@@ -997,8 +1010,8 @@ LAYERS_FN(js_layers_card) {
     LayerTarget initial;
     memset(&initial, 0, sizeof(initial));
     int has_cx = 0, has_cy = 0, has_scale = 0, has_rot = 0, has_op = 0;
-    initial.cx = (float)obj_num(ctx, o, "cx", card.w * .5, &has_cx) + r->draw_offset_x;
-    initial.cy = (float)obj_num(ctx, o, "cy", card.h * .5, &has_cy) + r->draw_offset_y;
+    initial.cx = (float)obj_num(ctx, o, "cx", card.w * .5, &has_cx) + LAYER_OX(r);
+    initial.cy = (float)obj_num(ctx, o, "cy", card.h * .5, &has_cy) + LAYER_OY(r);
     initial.scale = (float)obj_num(ctx, o, "scale", 1, &has_scale);
     initial.rotation = (float)obj_num(ctx, o, "rotation", 0, &has_rot);
     initial.opacity = (float)obj_num(ctx, o, "opacity", 1, &has_op);
@@ -1040,8 +1053,8 @@ LAYERS_FN(js_layers_grid) {
     initial.opacity = (float)obj_num(ctx, o, "opacity", 1, NULL);
     initial.mask = LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
     int columns = (int)obj_num(ctx, o, "columns", 1, NULL);
-    float x = (float)obj_num(ctx, o, "x", 0, NULL) + r->draw_offset_x;
-    float y = (float)obj_num(ctx, o, "y", 0, NULL) + r->draw_offset_y;
+    float x = (float)obj_num(ctx, o, "x", 0, NULL) + LAYER_OX(r);
+    float y = (float)obj_num(ctx, o, "y", 0, NULL) + LAYER_OY(r);
     float cw = (float)obj_num(ctx, o, "cellW", card.w, NULL);
     float ch = (float)obj_num(ctx, o, "cellH", card.h, NULL);
     int made = prefix ? layer_engine_card_grid(e, layer_owner(r), prefix, hit, count,
@@ -1058,9 +1071,9 @@ LAYERS_FN(js_layers_to) {
     LayerTarget target;
     memset(&target, 0, sizeof(target));
     int has = 0;
-    target.cx = (float)obj_num(ctx, o, "cx", 0, &has) + r->draw_offset_x;
+    target.cx = (float)obj_num(ctx, o, "cx", 0, &has) + LAYER_OX(r);
     if (has) target.mask |= LAYER_CX;
-    target.cy = (float)obj_num(ctx, o, "cy", 0, &has) + r->draw_offset_y;
+    target.cy = (float)obj_num(ctx, o, "cy", 0, &has) + LAYER_OY(r);
     if (has) target.mask |= LAYER_CY;
     target.scale = (float)obj_num(ctx, o, "scale", 1, &has);
     if (has) target.mask |= LAYER_SCALE;
@@ -1079,6 +1092,21 @@ LAYERS_FN(js_layers_to) {
     return JS_NewBool(ctx, ok);
 }
 
+/* env.layers.debugHit(hitId, x, y) -> string: each layer carrying that hit
+ * id and whether a tap at screen (x, y) reaches it. Diagnostics only. */
+LAYERS_FN(js_layers_debug_hit) {
+    LAYERS_ENGINE();
+    if (!e || argc < 3) return JS_NULL;
+    char *hit = arg_str(ctx, argc, argv, 0);
+    double x = 0, y = 0;
+    JS_ToFloat64(ctx, &x, argv[1]);
+    JS_ToFloat64(ctx, &y, argv[2]);
+    static char buf[2048];
+    layer_engine_debug_hit(e, hit ? hit : "", (int)x, (int)y, buf, sizeof buf);
+    free(hit);
+    return JS_NewString(ctx, buf);
+}
+
 LAYERS_FN(js_layers_present) {
     LAYERS_ENGINE();
     if (!e || argc < 1) return JS_NULL;
@@ -1089,8 +1117,8 @@ LAYERS_FN(js_layers_present) {
     free(key);
     if (!ok) return JS_NULL;
     JSValue out = JS_NewObject(ctx);
-    set_num(ctx, out, "cx", p.cx - r->draw_offset_x);
-    set_num(ctx, out, "cy", p.cy - r->draw_offset_y);
+    set_num(ctx, out, "cx", p.cx - LAYER_OX(r));
+    set_num(ctx, out, "cy", p.cy - LAYER_OY(r));
     set_num(ctx, out, "scale", p.scale);
     set_num(ctx, out, "rotation", p.rotation);
     set_num(ctx, out, "opacity", p.opacity);
@@ -1199,10 +1227,10 @@ LAYERS_FN(js_layers_swipe_move) {
     LAYERS_ENGINE();
     if (!e || argc < 5) return JS_NewBool(ctx, 0);
     char *key = arg_str(ctx, argc, argv, 0);
-    float from_cx = (float)arg_num(ctx, argc, argv, 1, 0) + r->draw_offset_x;
-    float from_cy = (float)arg_num(ctx, argc, argv, 2, 0) + r->draw_offset_y;
-    float to_cx = (float)arg_num(ctx, argc, argv, 3, 0) + r->draw_offset_x;
-    float to_cy = (float)arg_num(ctx, argc, argv, 4, 0) + r->draw_offset_y;
+    float from_cx = (float)arg_num(ctx, argc, argv, 1, 0) + LAYER_OX(r);
+    float from_cy = (float)arg_num(ctx, argc, argv, 2, 0) + LAYER_OY(r);
+    float to_cx = (float)arg_num(ctx, argc, argv, 3, 0) + LAYER_OX(r);
+    float to_cy = (float)arg_num(ctx, argc, argv, 4, 0) + LAYER_OY(r);
     float from_op = (float)arg_num(ctx, argc, argv, 5, 1);
     float to_op = (float)arg_num(ctx, argc, argv, 6, 1);
     float from_scale = (float)arg_num(ctx, argc, argv, 7, 1);
@@ -1357,6 +1385,7 @@ void install_env_layers(JSContext *ctx, Runner *r, JSValue env) {
     put_fn(ctx, layers, "keep", js_layers_keep, 1);
     put_fn(ctx, layers, "clear", js_layers_clear, 0);
     put_fn(ctx, layers, "stats", js_layers_stats, 0);
+    put_fn(ctx, layers, "debugHit", js_layers_debug_hit, 3);
     put_fn(ctx, layers, "cadence", js_layers_cadence, 0);
     put_fn(ctx, layers, "settling", js_layers_settling, 0);
     put_fn(ctx, layers, "whenIdle", js_layers_when_idle, 0);
@@ -1610,7 +1639,48 @@ int berrry_layers_frame(Runner *r) {
     return drew;
 }
 
+/* The overlay keyboard (render_keyboard_overlay) draws into the base like any
+ * widget, which would leave it under every retained card. Each frame it shows,
+ * its rect is copied into one texture and declared as a card on top; a frame
+ * that does not declare it lets the card lapse like any other. */
+void layers_lift_base_rect(Runner *r, int x, int y, int w, int h) {
+    static int tex_id;
+    if (!r || !r->base || w <= 0 || h <= 0 || x < 0 || y < 0 ||
+        x + w > r->width || y + h > r->height)
+        return;
+    layers_lock();
+    LayerEngine *e = r->layers;
+    /* Nothing retained: the base is the whole frame and already on top. */
+    if (!e || layer_engine_count(e) == 0) { layers_unlock(); return; }
+    uint32_t *px = (uint32_t *)malloc((size_t)w * h * sizeof(uint32_t));
+    if (!px) { layers_unlock(); return; }
+    copy_rect_out(r, px, x, y, w, h);
+    size_t bytes = (size_t)w * h * 4;
+    tex_id = tex_id && layer_engine_texture_valid(e, tex_id)
+           ? layer_engine_texture_update_rgba(e, tex_id, w, h, px, bytes)
+           : layer_engine_texture_rgba(e, w, h, px, bytes);
+    free(px);
+    LayerCardSpec card;
+    memset(&card, 0, sizeof(card));
+    card.w = w; card.h = h;
+    card.z = 1 << 20;
+    card.fill = card.border = 0xFFFFFFFFu;
+    card.route_owner = "";
+    LayerTarget at;
+    memset(&at, 0, sizeof(at));
+    at.cx = x + w * .5f; at.cy = y + h * .5f;
+    at.scale = 1; at.opacity = 1;
+    at.mask = at.seed_mask = LAYER_CX | LAYER_CY | LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
+    if (tex_id && layer_engine_card(e, "#keyboard", "kbd", &card, &at))
+        layer_engine_set_texture(e, "#keyboard", "kbd", tex_id);
+    layers_unlock();
+}
+
 int layers_hit(Runner *r, int x, int y, const char **hit, const char **owner) {
+    /* The keyboard sits above every layer: its own zones answer there. */
+    if (r && r->kbd_overlay_valid && x >= r->kbd_overlay[0] && y >= r->kbd_overlay[1] &&
+        x < r->kbd_overlay[0] + r->kbd_overlay[2] && y < r->kbd_overlay[1] + r->kbd_overlay[3])
+        return 0;
     layers_lock();
     int found = hit_held(r, x, y, hit, owner);
     layers_unlock();

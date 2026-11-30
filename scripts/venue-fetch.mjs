@@ -683,6 +683,31 @@ async function hYoshis(entry, month) {
   return out;
 }
 
+// Elementor event grids (Crystal Bay Casino): each event is an <h3> date link
+// ("Nov 27") and an <h2> title link to the same /event/ URL; the time ("8:00 pm")
+// and room ("Crown Room") follow in the post-info list.
+async function hElementorEvents(entry, month) {
+  const b = entry.backend || {};
+  const r = await getPage(entry.host, b.url || entry.url, BROWSER);
+  if (!r.text) return null;
+  const t = r.text, year = month.slice(0, 4), out = [], seen = new Set();
+  const heads = [...t.matchAll(/elementor-heading-title[^>]*>\s*<a href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)].map((m) => ({ href: m[1], text: stripTags(decodeEntities(m[2])), at: m.index }));
+  for (let i = 0; i < heads.length; i++) {
+    const d = heads[i].text.match(/^([A-Za-z]{3,9})\.?\s+(\d{1,2})$/); if (!d) continue;
+    const mo = MONTHS[d[1].slice(0, 3).toLowerCase()]; if (!mo) continue;
+    const date = `${year}-${mo}-${d[2].padStart(2, "0")}`;
+    if (!date.startsWith(month)) continue;
+    const title = heads.slice(i + 1, i + 4).find((h) => h.href === heads[i].href && !/^[A-Za-z]{3,9}\.?\s+\d{1,2}$/.test(h.text));
+    if (!title || seen.has(heads[i].href)) continue;
+    seen.add(heads[i].href);
+    const tail = stripTags(t.slice(title.at, title.at + 4000));
+    const room = (tail.match(/\b(Crown Room|Red Room|Showroom|Lounge|Ballroom)\b/) || [])[1];
+    const age = (tail.match(/\b(21\+|18\+|All Ages)/i) || [])[1];
+    out.push({ date, act: title.text.slice(0, 120), genre: "", start: parseTime(tail), end: null, ...(room ? { note: room } : {}), ...(age ? { age } : {}), url: heads[i].href });
+  }
+  return out;
+}
+
 async function hEtix(entry, month) {
   const r = await getPage(entry.host, entry.url || ("https://www." + entry.host), BROWSER);
   if (!r.text) return null;
@@ -1530,6 +1555,13 @@ async function hIcal(entry, month) {
     const um = ve.match(/[\r\n]URL:([^\r\n]*)/);
     const dsc = ve.match(/[\r\n]DESCRIPTION:([^\r\n]*)/);
     const ev = { date: st.date, act, genre: "", start: st.start, end: null, url: um ? um[1].trim() : entry.url };
+    // End time (same night; past midnight reads as 24+), and the room for a
+    // feed that covers several (Alibi: Truckee + Incline Public House).
+    const em = ve.match(/[\r\n]DTEND([^\r\n]*)/);
+    const en = em ? icalStart(em[1]) : null;
+    if (en && en.start != null) ev.end = en.date === st.date ? en.start : (en.start < st.start ? en.start + 24 : null);
+    const lm = ve.match(/[\r\n]LOCATION:([^\r\n]*)/);
+    if (lm) { const loc = icalDecode(lm[1]).split(/,\s*\d/)[0].trim(); if (loc) ev.note = loc; }
     if (dsc) { const pm = icalDecode(dsc[1]).match(/\$\d[\d.]*/); if (pm) ev.price = pm[0]; }
     out.push(ev);
   }
@@ -1616,7 +1648,7 @@ const HANDLERS = {
   "simple-events-calendar": hSimpleEventsCalendar,
   "tupelo-calendar": hTupeloCalendar,
   "cornerstone-webflow": hCornerstoneWebflow,
-  "html-list": hHtmlList, "json-map": hJsonMap, "weebly-blog": hWeeblyBlog, "yoshis": hYoshis,   // semi-universal, selector-configured
+  "html-list": hHtmlList, "json-map": hJsonMap, "weebly-blog": hWeeblyBlog, "yoshis": hYoshis, "elementor-events": hElementorEvents,   // semi-universal, selector-configured
   etix: hEtix, seetickets: hSeetickets, ticketweb: hTicketweb,
   wix: hWix, "wix-events": hWix,
   axs: hAxs, aeg: hAxs,
@@ -1787,7 +1819,7 @@ function pastDated(host, month) {
 
 // Aggregators with a tribe (The Events Calendar) REST feed carry venue name, website
 // and geo per event, which is enough to match them to registry hosts.
-const AGG_TRIBE = { "offbeatsf.com": "https://offbeatsf.com" };
+const AGG_TRIBE = { "offbeatsf.com": "https://offbeatsf.com", "visitlaketahoe.com": "https://visitlaketahoe.com", "moonshineink.com": "https://www.moonshineink.com" };
 // DoStuff network (dothebay.com): /events/music/YYYY/M/D page 1 holds that day's
 // whole music list as schema.org microdata cards (name, venue, locality, geo, startDate).
 const AGG_DOSTUFF = { "dothebay.com": "https://dothebay.com" };
@@ -1818,8 +1850,47 @@ async function fetchDoStuff(base, month, days) {
   }
   return out;
 }
+// tahoemusic.live (keeptahoe.live redirects here): Drupal view of local gigs,
+// 20 per ?page=N in date order. Each li.TMRowClass holds "7:00PM - 10:30PM",
+// "Fri. November 27", the act and "@Venue". Rows carry no town; the venue
+// name says it (Palisades / Northstar), otherwise South Shore.
+async function fetchTahoeMusic(month) {
+  const out = [], y0 = Number(month.slice(0, 4));
+  const cityOf = (v) => /palisades|olympic/i.test(v) ? "Olympic Valley" : /northstar/i.test(v) ? "Truckee"
+    : /noel|tessie|caesars|harrah|harvey|nugget|bally|stateline/i.test(v) ? "Stateline" : "South Lake Tahoe";
+  for (let page = 0; page < 15; page++) {
+    const r = await get(`https://tahoemusic.live/?page=${page}`, BROWSER);
+    const rows = (r.text || "").split(/<li class="TMRowClass">/).slice(1);
+    if (!rows.length) break;
+    let past = false;
+    for (const row of rows) {
+      const pick = (cls) => stripTags(decodeEntities((row.match(new RegExp('class="[^"]*' + cls + '[^"]*">([\\s\\S]*?)</div>\\s*(?:</div>)?')) || [])[1] || ""));
+      const day = pick("TMStartTime").match(/([A-Za-z]{3,9})\s+(\d{1,2})/);
+      if (!day) continue;
+      const mo = MONTHS[day[1].slice(0, 3).toLowerCase()]; if (!mo) continue;
+      const yr = (Number(mo) < Number(month.slice(5, 7)) - 6) ? y0 + 1 : y0;
+      const date = `${yr}-${mo}-${day[2].padStart(2, "0")}`;
+      if (date.slice(0, 7) > month) { past = true; break; }
+      if (!date.startsWith(month)) continue;
+      const [a, b] = pick("TMTimeDescription").split(/\s+-\s+/);
+      const venue = pick("TMGigVenueNameClass").replace(/^@\s*/, "");
+      // No address or geo in the feed: scripts/venue-geo.mjs points these rooms.
+      out.push({ date, act: pick("TMGigBandNameClass").slice(0, 120), start: parseTime(a), end: parseTime(b), venue, address: "",
+        city: cityOf(venue), lat: null, lon: null, website: "", price: "", cats: ["Live Music"], url: "https://tahoemusic.live/" });
+    }
+    if (past) break;
+  }
+  return out;
+}
+
 async function fetchAggregator(entry, month) {
   const dir = path.join(ROOT, "vibe/data/sources/aggregator", entry.host), file = path.join(dir, month + ".json");
+  if (entry.host === "tahoemusic.live") {
+    const ev = await fetchTahoeMusic(month);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ host: entry.host, month, fetched: new Date().toISOString().slice(0, 10), events: ev }, null, 1) + "\n");
+    return ev.length;
+  }
   if (AGG_DOSTUFF[entry.host]) {
     // --date YYYY-MM-DD[,..] refreshes only those days, keeping the rest of the month's cache.
     const days = opt("--date", null) ? String(opt("--date", null)).split(",") : null;

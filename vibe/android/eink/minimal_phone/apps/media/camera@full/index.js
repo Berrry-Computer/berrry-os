@@ -21,6 +21,7 @@ var _lastShot = null;    // path of newest photo for the corner thumbnail
 var _lastSavedMsg = '';  // de-dupes the post-save thumbnail rescan
 var _focusAt = null;        // {x,y,until} tap-to-focus reticle
 var _savedToastUntil = 0;   // epoch ms to keep the "Saved" chip visible until
+var _frameN = 0;            // preview frames pulled; the preview card's deps
 
 function nativeUi(env) { return Camera.backend(env) === 'native'; }
 function camera2(env) { return Camera.backend(env) === 'camera2'; }
@@ -160,26 +161,36 @@ function fittedChipWidths(ctx, env, labels, preferred, available, gap) {
   return fitted;
 }
 
-function render(ctx, env) {
-  if (nativeUi(env)) return require('./_native_camera.js').render(ctx, env);
-  if (!camera2(env)) {
-    drawUnavailable(ctx, env, 'Camera', 'This device has no camera.');
-    return;
-  }
-  // Re-open after a Back teardown: the singleton slot survives navigation,
-  // so init() won't run again — render is the only re-entry point.
-  _cam.ensureOpen(env);
+// Control geometry (chips float over the image). Laid out from env.w/env.h
+// (the canvas is ~755 tall, not 800) so the bottom bar never falls under the
+// screen inset.
+function camGeom(env) {
+  var LW = env.w, LH = env.h;
+  var g = { LW: LW, LH: LH, edge: PAD };
+  g.chipH = Math.min(uiTouchSize(env, 64, { min: 64, max: 88 }), Math.max(54, Math.floor(LH * 0.085)));
+  g.topY = uiSize(20, env, { min: 20, max: 34 });
+  g.controlGap = Math.min(uiSize(14, env, { min: 14, max: 24 }), Math.max(8, Math.floor(LW * 0.025)));
+  g.sr = Math.floor(Math.min(uiTouchSize(env, 112, { min: 112, max: 148 }), Math.max(90, Math.floor(Math.min(LW, LH) * 0.22))) / 2);
+  var shutterPad = uiSize(20, env, { min: 20, max: 30 });
+  var bottomPad = Math.max(uiFooterBottomPad(env), uiSize(40, env, { min: 36, max: 64 }));
+  g.scx = Math.floor(LW / 2);
+  g.scy = LH - bottomPad - g.sr;                  // shutter
+  g.setY = g.scy - g.sr - shutterPad - g.chipH;   // settings row sits above it
+  return g;
+}
 
-  var s = env.state;
+// Once per frame, before anything is drawn: the session, the newest preview
+// frame, the self-timer and the timed overlays. Returns what the cards draw.
+function cameraTick(env) {
+  // Re-open after a Back teardown: the singleton slot survives navigation,
+  // so init() won't run again -- this is the only re-entry point.
+  _cam.ensureOpen(env);
   var now = Date.now();
   _cam.tick(env, now);
-  // Lay out from env.w/env.h (the canvas is ~755 tall, not 800) so the bottom
-  // bar never falls under the screen inset.
   var LW = env.w, LH = env.h;
 
-  // ---- full-bleed preview (cover: fill the screen, crop the overflow) ----
+  // Full-bleed preview (cover: fill the screen, crop the overflow).
   // fb_blit_luma clips to the framebuffer, so an oversized dst rect is safe.
-  ctx.clear('#ffffff');
   var fsz = _cam.frameSize();
   var sw = fsz[0], sh = fsz[1];
   var aspect = sw / sh;
@@ -193,36 +204,61 @@ function render(ctx, env) {
   env.cache('_previewRect', [draw_x, draw_y, draw_w, draw_h]);
 
   // pullFrame keeps the last good frame, so the preview doesn't flicker to
-  // status text between pulls.
-  _cam.pullFrame(env);
+  // status text between pulls. A new frame bumps _frameN: the preview card's
+  // only reason to repaint while live.
+  if (_cam.pullFrame(env)) _frameN++;
   var preview = _cam.preview();
   var camState = _cam.state();
-  var live = camState === 'live' && preview;
-  if (live) {
-    ctx.blitLuma(preview, sw, sh, draw_x, draw_y, draw_w, draw_h, { dither: 'bayer', levels: 16 });
+  var f = { live: !!(camState === 'live' && preview), camState: camState, preview: preview,
+            sw: sw, sh: sh, rect: [draw_x, draw_y, draw_w, draw_h], frameN: _frameN,
+            countdown: 0, focus: null, toast: false, flash: false };
+
+  // Self-timer: fire at zero, else show the seconds left.
+  if (_countdownEnd) {
+    if (now >= _countdownEnd) { _countdownEnd = 0; fireCapture(env); }
+    else f.countdown = Math.ceil((_countdownEnd - now) / 1000);
+  }
+  if (_focusAt) {
+    if (now < _focusAt.until) { f.focus = _focusAt; env.timeout(80); }
+    else _focusAt = null;
+  }
+  if (_savedToastUntil) {
+    if (now < _savedToastUntil) { f.toast = true; env.timeout(150); }
+    else _savedToastUntil = 0;
+  }
+  if (_flashUntil) {
+    if (now < _flashUntil) { f.flash = true; env.timeout(60); }
+    else _flashUntil = 0;
+  }
+
+  // Refresh the thumbnail exactly once per successful save (the toast shows
+  // from the next frame).
+  var statusMsg = _cam.statusMsg();
+  if (statusMsg.indexOf('saved') === 0 && statusMsg !== _lastSavedMsg) {
+    _lastSavedMsg = statusMsg;
+    _savedToastUntil = Date.now() + 1200;
+    scanThumb(env);
+  }
+  return f;
+}
+
+function drawPreview(ctx, env, g, f) {
+  ctx.setColor('#ffffff'); ctx.fillRect(0, 0, g.LW, g.LH);
+  if (f.live) {
+    ctx.blitLuma(f.preview, f.sw, f.sh, f.rect[0], f.rect[1], f.rect[2], f.rect[3], { dither: 'bayer', levels: 16 });
+    // Tap-to-focus zone: only the central band between the top and bottom
+    // controls, so chip taps never get swallowed by it.
+    var fzTop = g.topY + g.chipH + 8, fzBot = g.setY - 8;
+    env.hitZone(0, fzTop, g.LW, fzBot - fzTop, 'focus_preview');
   } else {
     ctx.setColor('#000000'); ctx.setFont(FONT.body);
-    centerText(ctx, _cam.statusMsg() || camState, LH / 2, LW);
+    centerText(ctx, _cam.statusMsg() || f.camState, g.LH / 2, g.LW);
   }
+}
 
-  // Control geometry (chips float over the image).
-  var edge = PAD;
-  var chipH = Math.min(uiTouchSize(env, 64, { min: 64, max: 88 }), Math.max(54, Math.floor(LH * 0.085)));
-  var topY = uiSize(20, env, { min: 20, max: 34 });
-  var controlGap = Math.min(uiSize(14, env, { min: 14, max: 24 }), Math.max(8, Math.floor(LW * 0.025)));
-  var sr = Math.floor(Math.min(uiTouchSize(env, 112, { min: 112, max: 148 }), Math.max(90, Math.floor(Math.min(LW, LH) * 0.22))) / 2);
-  var shutterPad = uiSize(20, env, { min: 20, max: 30 });
-  var bottomPad = Math.max(uiFooterBottomPad(env), uiSize(40, env, { min: 36, max: 64 }));
-  var scx = Math.floor(LW / 2);
-  var scy = LH - bottomPad - sr;                  // shutter
-  var setY = scy - sr - shutterPad - chipH;       // settings row sits above it
-
-  // Tap-to-focus zone: only the central band between the top and bottom
-  // controls, so chip taps never get swallowed by it.
-  if (live) {
-    var fzTop = topY + chipH + 8, fzBot = setY - 8;
-    env.hitZone(0, fzTop, LW, fzBot - fzTop, 'focus_preview');
-  }
+function drawControls(ctx, env, g) {
+  var s = env.state, LW = g.LW, edge = g.edge, chipH = g.chipH, topY = g.topY;
+  var controlGap = g.controlGap, setY = g.setY;
 
   // ---- top floating chips: Back (left); Flip + Torch (right) ----
   var backW = chipWidth(ctx, env, 'Back', 104);
@@ -272,6 +308,7 @@ function render(ctx, env) {
   chip(ctx, env, 'B&W', rightCols[1].x, setY, rightCols[1].w, chipH, 'bw', !!s.bw);
 
   // ---- thumbnail (left) -> Gallery ----
+  var scx = g.scx, scy = g.scy, sr = g.sr;
   var th = uiTouchSize(env, 76, { min: 76, max: 112 });
   var tx = edge, ty = Math.floor(scy - th / 2);
   ctx.setColor('#ffffff'); ctx.fillRect(tx - 3, ty - 3, th + 6, th + 6);
@@ -289,61 +326,76 @@ function render(ctx, env) {
   ctx.setColor('#ffffff'); ctx.fillCircle(scx, scy, sr - 6);
   ctx.setColor('#000000'); ctx.fillCircle(scx, scy, sr - 13);
   env.hitZone(scx - sr - 6, scy - sr - 6, (sr + 6) * 2, (sr + 6) * 2, 'shutter');
+}
 
-  // ---- overlays ----
-  // Self-timer countdown: big number over screen center; fire at zero.
-  if (_countdownEnd) {
-    if (now >= _countdownEnd) { _countdownEnd = 0; fireCapture(env); }
-    else {
-      var countdownFont = uiSize(96, env, { min: 96, max: 140 });
-      ctx.setColor('#000000'); ctx.setFont(countdownFont);
-      centerText(ctx, '' + Math.ceil((_countdownEnd - now) / 1000), LH / 2 - countdownFont / 2, LW);
-    }
+function drawOverlays(ctx, env, g, f) {
+  var LW = g.LW, LH = g.LH;
+  // Self-timer countdown: big number over screen center.
+  if (f.countdown) {
+    var countdownFont = uiSize(96, env, { min: 96, max: 140 });
+    ctx.setColor('#000000'); ctx.setFont(countdownFont);
+    centerText(ctx, '' + f.countdown, LH / 2 - countdownFont / 2, LW);
   }
-
   // Tap-to-focus reticle at the tap point.
-  if (_focusAt) {
-    if (now < _focusAt.until) {
-      ctx.setColor('#000000'); ctx.setLineWidth(RULE);
-      var fr = uiSize(26, env, { min: 26, max: 42 });
-      ctx.strokeRect(_focusAt.x - fr, _focusAt.y - fr, fr * 2, fr * 2);
-      env.timeout(80);
-    } else { _focusAt = null; }
+  if (f.focus) {
+    ctx.setColor('#000000'); ctx.setLineWidth(RULE);
+    var fr = uiSize(26, env, { min: 26, max: 42 });
+    ctx.strokeRect(f.focus.x - fr, f.focus.y - fr, fr * 2, fr * 2);
+    ctx.setLineWidth(1);
   }
-
   // "Saved" confirmation chip near the top-center (the thumbnail swap is easy
   // to miss on a full-bleed preview).
-  if (_savedToastUntil) {
-    if (now < _savedToastUntil) {
-      ctx.setFont(FONT.body, 'bold');
-      var savedM = ctx.measureText('Saved');
-      var pw = savedM.width + uiSize(28, env, { min: 28, max: 44 });
-      var ph = uiTouchSize(env, 36, { min: 36, max: 52 });
-      var px = (LW - pw) / 2, py = topY + chipH + 14;
-      ctx.setColor('#000000'); ctx.fillRect(px, py, pw, ph);
-      ctx.setColor('#ffffff'); ctx.fillText('Saved', px + Math.floor((pw - savedM.width) / 2), py + Math.floor((ph - savedM.height) / 2));
-      ctx.setColor('#000000');
-      env.timeout(150);
-    } else { _savedToastUntil = 0; }
+  if (f.toast) {
+    ctx.setFont(FONT.body, 'bold');
+    var savedM = ctx.measureText('Saved');
+    var pw = savedM.width + uiSize(28, env, { min: 28, max: 44 });
+    var ph = uiTouchSize(env, 36, { min: 36, max: 52 });
+    var px = (LW - pw) / 2, py = g.topY + g.chipH + 14;
+    ctx.setColor('#000000'); ctx.fillRect(px, py, pw, ph);
+    ctx.setColor('#ffffff'); ctx.fillText('Saved', px + Math.floor((pw - savedM.width) / 2), py + Math.floor((ph - savedM.height) / 2));
+    ctx.setColor('#000000');
   }
-
   // Shutter feedback: brief full-screen dark blink, self-clearing. Drawn last
   // so it flashes over everything.
-  if (_flashUntil) {
-    if (now < _flashUntil) {
-      ctx.setColor('#000000'); ctx.fillRect(0, 0, LW, LH);
-      env.timeout(60);
-    } else { _flashUntil = 0; }
-  }
+  if (f.flash) { ctx.setColor('#000000'); ctx.fillRect(0, 0, LW, LH); }
+}
 
-  // Refresh the thumbnail exactly once per successful save.
-  var statusMsg = _cam.statusMsg();
-  if (statusMsg.indexOf('saved') === 0 && statusMsg !== _lastSavedMsg) {
-    _lastSavedMsg = statusMsg;
-    _savedToastUntil = Date.now() + 1200;
-    scanThumb(env);
+// Retained tree: the preview, the controls and the overlays are three cards.
+// A new preview frame repaints only the preview card; a chip tap only the
+// controls. On INK the frame cadence is unchanged, but the damage is.
+function cameraTree(env, f) {
+  var s = env.state, g = camGeom(env), W = env.w, H = env.h;
+  var pr = env.input.pressed || null;  // lint-render-input: allow
+  function card(key, z, deps, draw) {
+    return ui.canvas({
+      key: key, x: 0, y: 0, w: W, h: H, z: z, origin: 'widget', zones: true,
+      deps: [W, H].concat(deps), transition: _UI_CUT, draw: draw
+    }).enter({ opacity: 1, scale: 1 });
   }
+  return ui.zstack({ key: 'camera' }, [
+    card('preview', 10, [f.live, f.live ? f.frameN : (_cam.statusMsg() || f.camState), f.rect],
+         function (ctx) { drawPreview(ctx, env, g, f); }),
+    card('controls', 20, [pr, s.lens, s.timerSec, !!s.bw, s.ev, _flashOn, _cam.camCount(), _lastShot],
+         function (ctx) { drawControls(ctx, env, g); }),
+    card('overlay', 30, [f.countdown, f.focus && [f.focus.x, f.focus.y], f.toast, f.flash],
+         function (ctx) { drawOverlays(ctx, env, g, f); })
+  ]);
+}
 
+function layout(env) {
+  if (nativeUi(env) || !camera2(env) || !uiTreeMode(env)) return null;
+  return cameraTree(env, cameraTick(env));
+}
+
+function render(ctx, env) {
+  if (nativeUi(env)) return require('./_native_camera.js').render(ctx, env);
+  if (!camera2(env)) {
+    drawUnavailable(ctx, env, 'Camera', 'This device has no camera.');
+    return;
+  }
+  ctx.clear('#ffffff');
+  if (uiTreeMode(env)) return;
+  uiPaintTree(ctx, env, cameraTree(env, cameraTick(env)));
 }
 
 function onInput(events, env) {
@@ -399,4 +451,4 @@ function onInput(events, env) {
   });
 }
 
-module.exports = { init: init, onInput: onInput, render: render, destroy: destroy };
+module.exports = { init: init, onInput: onInput, layout: layout, render: render, destroy: destroy };

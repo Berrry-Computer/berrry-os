@@ -1840,6 +1840,78 @@ dlopened the same way as Fx.
   must stay unlocked or Xcode waits forever at "Unlock ... to Continue".
   - Crate licenses are not yet collected.
 
+### GitHub CLI (gh) as an in-process command (2026-11-27)
+
+`gh` runs in the terminal, typed and in pipelines (it is an ios_system command
+like `rg`, so process-API children should get it too; not tested).
+It is the GitHub CLI 2.106.0 (Go), pinned by sha256 in `tools/ios/fetch-gh.sh`,
+which also fetches a private Go 1.27.4 toolchain into `build/go-1.27.4`
+(Homebrew's go is left alone).
+
+- Build: `tools/ios/build-gh-framework.sh iphoneos|iphonesimulator` copies
+  `tools/ios/gh-embedded/main.go` into the source as `cmd/gh-ios`, builds it
+  with `GOOS=ios -buildmode=c-archive`, and links the archive into a dylib
+  with `tools/ios/gh-embedded/gh-embedded.c` and the vfs shim
+  (`tools/ios/vfs/berrry_vfs_libc.c`): `build/ios-gh-products/Debug-<sdk>/GhEmbedded.framework`,
+  about 38 MB (stripped, no debug info). `scripts/build-ios.sh` calls it after
+  lg2; `BERRRY_GH=0` skips it. Opt-out: delete the framework entry in
+  `app/ios/project.yml`; without the framework `gh` is not registered.
+- The patch (`tools/ios/patches/gh-ios-embedded.patch`) only adds hooks: the
+  base context of every command (`ghcmd.BaseContext`) and
+  `root.ResetForEmbeddedRun` (gh's sticky `hasFailed`).
+- App side (`app/ios/CommandGh.m`): an ios_system command like `rg`. The first
+  `gh` dlopens the framework, which starts the Go runtime (one per process,
+  never torn down). Runs are serialized. Each run gets dups of the job's
+  streams as `os.Stdin/Stdout/Stderr`, its argv and a complete environment
+  (Go's copy only: `runtime._cgo_setenv` is nil'd so `os.Setenv` never touches
+  the app's environment), and the cached go-gh config is dropped, so HOME and
+  hosts.yml are re-read every run.
+- Defaults the app adds when unset: `GH_PAGER=cat`, `GH_TELEMETRY=false` (the
+  sender is a child process), `GH_NO_UPDATE_NOTIFIER=1`, `HOME`, `PWD`.
+- Terminal: the shim defines a hidden `ioctl` that the Go runtime's libc calls
+  bind to. For streams the job says are the human terminal, `TIOCGETA`/
+  `TIOCSETA*` keep a termios stand-in (raw mode goes to
+  `job.rawTerminalInput`) and `TIOCGWINSZ` reports the job's size, so gh's
+  survey prompts (`gh auth login` with no flags) work without a PTY.
+- `exit()` is hidden too: an `os.Exit` inside a run (gh has a few) ends the run
+  with that status and parks that thread for good instead of killing the app.
+  The run happens on its own thread for that reason.
+- Ctrl-C cancels the run's context, and every gh HTTP client is built on
+  `http.DefaultTransport`, which main.go wraps so requests end too: the
+  device-code login polls with `context.TODO()` and stops within one poll
+  interval (about 6 s).
+- Config and tokens: `$HOME/.config/gh` = `/home/berrry/.config/gh`
+  (`Library/Application Support/home`, not Documents). There is no keyring:
+  `gh auth login` stores the token in plain `hosts.yml` there.
+- Login: `gh auth login` (interactive), or `gh auth login --web -h github.com
+  -p https` prints the one-time code and `https://github.com/login/device` and
+  polls; finish it in any browser. The browser and clipboard (`pbcopy`)
+  cannot be launched (no child processes); gh says so and prints the URL.
+  `echo TOKEN | gh auth login --with-token` also works.
+- Limits: no child processes, so anything gh runs (git for `gh repo clone`,
+  `gh auth setup-git`, the pager, extensions, `gh copilot`, an editor) fails;
+  answer No when the interactive login offers to authenticate Git. The process
+  cwd is not the job's for Go's threads (only `PWD` is set). A Go fatal error
+  inside a run parks like `os.Exit` and leaves gh unusable until the app
+  restarts.
+- Tests (`app/ios/NativeTests/GhCommandTests.m`, typed into a terminal with
+  HOME in a temp dir): `--version` twice and piped; `auth status` logged out;
+  `config set/get` writes `$HOME/.config/gh/config.yml`; unauthenticated
+  `gh api` says to log in; a bogus `GH_TOKEN` reaches api.github.com and gets
+  "Bad credentials (HTTP 401)"; `--with-token` with a bogus token fails
+  validation and stores nothing; the interactive login prompt renders and
+  Ctrl-C cancels it; a failed run does not make the next one fail. Opt-in
+  (`TEST_RUNNER_BERRRY_GH_NETWORK_TEST=1`): `--web` prints a code and the URL,
+  Ctrl-C stops the poll in 6 s, no token is stored. 2026-11-27 on the iPad Air 5
+  (iPadOS 16.5.1): 6/6 passed (`build/gh-ios-test-4.log`).
+
+    ```
+    TEST_RUNNER_BERRRY_GH_NETWORK_TEST=1 xcodebuild test -project app/ios/Berrry.xcodeproj \
+      -scheme BerrryNative -sdk iphoneos -derivedDataPath build/ios -destination id=<ipad> \
+      "BERRRY_WINE_LDFLAGS=-force_load $PWD/build/wine/ios-iphoneos/libberrry_wine.a" \
+      -only-testing:BerrryNativeTests/GhCommandTests
+    ```
+
 ### git (lg2) as an in-process command (2026-10-19)
 
 `git` and `lg2` run in the terminal, and in children spawned by the Claude host
@@ -1918,6 +1990,12 @@ a subset, and output formats differ in places.
 - Config files: the global config is `$HOME/Documents/.gitconfig`. That is a
   fork default; on the app it is the user-visible Documents folder. Repo
   config is `.git/config` as usual.
+- Identity: at launch the app adds `user.name = Berrry OS (<device>)` and
+  `user.email = device@berrry.app` to that global config when it has none
+  (`berrry_ensure_git_identity`, `engine/util.c`; Android does the same in
+  `$HOME/.gitconfig` when a terminal starts). Without it `git stash` and
+  `git commit` fail with "Unable to get signature". A name or email already
+  set is never changed.
 - Tests (`app/ios/NativeTests/Lg2CommandTests.m`):
   - A typed terminal workflow: init, add, commit with `-c` identity and then
     with `git config` identity, status, log, diff, diff HEAD, diff --cached,

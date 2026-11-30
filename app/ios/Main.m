@@ -1,10 +1,15 @@
 #import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import "Runtime.h"
 #import "NativeServices.h"
 #import "VirtualPaths.h"
+#import "CommandJob.h"
+// engine/util.c; engine.h is not for a UIKit file.
+int berrry_ensure_git_identity(const char *config_path, const char *device_label);
 #import "CommandJS.h"
 #import "CommandWasi.h"
 #import "CommandRipgrep.h"
+#import "CommandGh.h"
 #import "MapTestFixture.h"
 #import "KeyboardInput.h"
 #import "LayerPresenter.h"
@@ -236,6 +241,7 @@ static void trace_step(int kind, double ms) {
     BerrryRegisterJSCommand();
     BerrryRegisterWasiCommands();
     BerrryRegisterRipgrepCommand();
+    BerrryRegisterGhCommand();
     BerrryInstallMapTestFixture();
     self.nativeServices = [[BerrryNativeServices alloc] initWithCanvas:self];
     __weak BerrryNativeServices *services = self.nativeServices;
@@ -608,20 +614,83 @@ static void main_watchdog_start(void) {
 @interface BerrryDelegate : UIResponder <UIApplicationDelegate>
 @property(nonatomic,strong) UIWindow *window;
 @end
+/* Background keepalive (docs/background-jobs.md): while service.jobs has a
+ * job running and the app is in the background, hold a background task
+ * (store-safe, ~30 s) and, in the DIY build, play silence so iOS keeps the
+ * process (and the JS thread's ticks) running until the job ends. The App
+ * Store build (BERRRY_STORE) has no audio trick: its agents pause after the
+ * background task runs out. */
+static int keep_wanted, keep_background;
+static UIBackgroundTaskIdentifier keep_task;
+static int keep_task_held;
+#ifndef BERRRY_STORE
+static AVAudioEngine *keep_audio;
+static void keep_audio_set(int on) {
+    if (on == (keep_audio != nil)) return;
+    if (!on) { [keep_audio stop]; keep_audio = nil; return; }
+    AVAudioSession *session = AVAudioSession.sharedInstance;
+    NSError *error = nil;
+    // Mixes with whatever else plays, and never takes the route from it.
+    if (![session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault
+                      options:AVAudioSessionCategoryOptionMixWithOthers error:&error] ||
+        ![session setActive:YES error:&error]) {
+        NSLog(@"berrry: keepalive audio session: %@", error); return;
+    }
+    AVAudioEngine *engine = [AVAudioEngine new];
+    AVAudioPlayerNode *node = [AVAudioPlayerNode new];
+    AVAudioFormat *format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:44100 channels:1];
+    AVAudioPCMBuffer *silence = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:44100];
+    silence.frameLength = 44100;   // zeroed: one second of silence, looped
+    [engine attachNode:node];
+    [engine connect:node to:engine.mainMixerNode format:format];
+    if (![engine startAndReturnError:&error]) { NSLog(@"berrry: keepalive audio: %@", error); return; }
+    [node scheduleBuffer:silence atTime:nil options:AVAudioPlayerNodeBufferLoops completionHandler:nil];
+    [node play];
+    keep_audio = engine;
+}
+#endif
+static void keepalive_apply(void) {
+    int on = keep_wanted && keep_background;
+    UIApplication *app = UIApplication.sharedApplication;
+    if (on && !keep_task_held) {
+        keep_task_held = 1;
+        keep_task = [app beginBackgroundTaskWithName:@"berrry.jobs" expirationHandler:^{
+            if (keep_task_held) { keep_task_held = 0; [app endBackgroundTask:keep_task]; }
+        }];
+    } else if (!on && keep_task_held) {
+        keep_task_held = 0; [app endBackgroundTask:keep_task];
+    }
+#ifndef BERRRY_STORE
+    keep_audio_set(on);
+#endif
+    if (on) NSLog(@"berrry: keepalive on (background job running)");
+}
+void berrry_keepalive_changed(int keep) { keep_wanted = keep; keepalive_apply(); }
+
 @implementation BerrryDelegate
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.rootViewController = [BerrryController new];
     [self.window makeKeyAndVisible];
     main_watchdog_start();
+    // git (lg2) refuses to stash or commit without an identity: a fresh
+    // install gets "Berrry OS (<device>)" <device@berrry.app> in the global
+    // config, which lg2 reads from $HOME/Documents/.gitconfig. iOS 16+ names
+    // every device by its model ("iPad"). Never replaces one already set.
+    NSString *gitconfig = [BerrryUserHome() stringByAppendingPathComponent:@"Documents/.gitconfig"];
+    berrry_ensure_git_identity(gitconfig.fileSystemRepresentation, UIDevice.currentDevice.name.UTF8String);
     return YES;
 }
 - (BOOL)application:(UIApplication *)application openURL:(NSURL *)url options:(NSDictionary *)options {
     return berrry_open_link(url.absoluteString.UTF8String) != 0;
 }
-- (void)applicationWillEnterForeground:(UIApplication *)application { berrry_set_foreground(1); }
+- (void)applicationWillEnterForeground:(UIApplication *)application {
+    berrry_set_foreground(1);
+    keep_background = 0; keepalive_apply();
+}
 - (void)applicationDidEnterBackground:(UIApplication *)application {
     berrry_set_foreground(0);
+    keep_background = 1; keepalive_apply();
     // The save runs on the JS thread; keep the process alive until it lands.
     __block UIBackgroundTaskIdentifier task = [application beginBackgroundTaskWithExpirationHandler:^{
         [application endBackgroundTask:task]; task = UIBackgroundTaskInvalid;

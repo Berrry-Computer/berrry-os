@@ -776,6 +776,58 @@ First things to check on hardware:
   program (downloading it first if needed), `exe=SOL.EXE` a staged one
   (`link-params` lists `app`, `exe` and `stats`; params are opt-in per app).
 
+
+### The retained screen: one layer per window
+
+Where the host has the layer engine (`uiTreeMode`), `wine@full` builds its
+screen as a layer tree in `layout()` (`wineTree`), as wine-assembly's web
+renderer keeps a back canvas per window; `layers=0` (and any host without
+layers) keeps the painted path, everything flattened by `compose()`.
+
+- `lib/_wine.js` keeps a version per top-level window (`gen`): a dirty site
+  that names an hwnd (invalidate, paint_end, a surface upload, show,
+  create, destroy, set_menu, a Glide present) bumps that window's top-level
+  ancestor; one that does not (pointer, wheel, menu hover, capture move)
+  bumps them all (`allGen`). The desktop and overlay surfaces have their own.
+  Requests made while a picture is being built (the menu bar and dropdown
+  paint call back into `paint_end`/`gdi_surface_upload`) are dropped, as
+  `compose()` always did.
+- `guest.layers()` returns the visible top-level windows in z order, each
+  with a picture of its own size (its surface, DirectDraw surface at the
+  client offset, GPU-stream frames and Glide read back into it), rebuilt
+  only when its inputs changed; `pic.n` moves only then. Also the open
+  dropdown (one picture over its rects), GPU frames no window claims, and
+  the guest's desktop for a fitted view. `guest.frame` still works (a
+  shot or `status`): it recomposes on demand.
+- Layers, by z: our desktop/header (one canvas, its icon zones above it),
+  the guest's desktop behind a fitted view, `win:<hwnd>` per window (deps
+  = `pic.n`, the cut and the scale; hit `wine_win`), unclaimed GPU frames,
+  the dropdown, the cursor (its own small card: moving the pointer moves a
+  card), the pad (`lightAt` reads the window pictures under each key, since
+  a layer has nothing under it), the chips/Start/task menus, the taskbar,
+  dialogs. All cut, no transitions.
+- A window drag changes its card's position only. On INK the dragged
+  window stays where it was until the finger lifts (one refresh for the
+  move); on VSYNC it follows the finger.
+- A/B (`tools/kindle/retained-diff.sh apps/tools/wine@full` with
+  `BERRRY_RUNNER=tools/kindle/artifacts/berrry-js-runner-host-wine --color
+  --data-root build/wine/data --params '{"exe":"NOTEPAD.EXE","bootMs":"2500"}'`):
+  0 px at 1640x2360 and 1084x2412 on both clocks, idle, with the File menu
+  open, and after a window drag. At 600x800 the fitted view's scale is
+  fractional and nearest-neighbour sampling from a window's own picture
+  picks a different texel on a few columns or rows than sampling the whole
+  frame (Notepad 74 px idle, 205 with a menu open; Minesweeper with the pad
+  up at 1084x2412 ~2900 px, whole rows one texel off; no visible change).
+  The pad's antialiased edges differ by at most 2 levels (drawn on a
+  transparent layer, then blended). A translucent edge
+  of the Start menu differs by 1 in one channel (21 px).
+- Cost per frame outside the guest slice, Mac host runner, 1640x2360
+  (painted -> layers): idle Notepad 6.6 -> 1.1 ms, dragging Notepad 7.2 ->
+  2.3 ms (its picture is never rebuilt during the drag), SkiFree running
+  beside the idle desktop 9.4 -> 6.1 ms, DDEX1 7.6 -> 3.9 ms. One window
+  filling a 600x800 phone gains nothing (9.6 -> 10.2 ms): the window is the
+  screen.
+
 ## Game controls
 
 A touch screen with no hardware keyboard (the iPad, a touch-only phone)

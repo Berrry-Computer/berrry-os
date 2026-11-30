@@ -50,6 +50,10 @@ typedef struct {
 
 typedef struct {
     const char* parent_key;
+    /* Owner of the parent layer; NULL = the configuring owner ("" is a real
+     * owner: the nav-top widget's). A retained child widget hangs its cards
+     * off its host's group this way. */
+    const char* parent_owner;
     float anchor_x, anchor_y;
     float matrix[16];
     int has_matrix;
@@ -142,6 +146,8 @@ int layer_engine_animate_and_composite(LayerEngine* engine, int64_t now_ms);
 int layer_engine_hit_test(LayerEngine* engine, int x, int y,
                           char* hit, size_t hit_size,
                           char* owner, size_t owner_size);
+int layer_engine_debug_hit(LayerEngine* engine, const char* hit, int x, int y,
+                           char* out, size_t n);
 int layer_engine_present(LayerEngine* engine, const char* owner, const char* key,
                          LayerTarget* out);
 /* Interactive paging inside a clipped viewport. swipe() tracks a horizontal

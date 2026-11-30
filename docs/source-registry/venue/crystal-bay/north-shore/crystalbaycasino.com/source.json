@@ -1,0 +1,18 @@
+{
+  "host": "crystalbaycasino.com",
+  "type": "venue",
+  "name": "Crystal Bay Casino (Crown Room / Red Room)",
+  "city": "crystal-bay",
+  "hood": "north-shore",
+  "address": "14 NV-28, Crystal Bay, NV",
+  "url": "https://www.crystalbaycasino.com/",
+  "access": "js-api",
+  "genre": "rock / jam / touring",
+  "active": true,
+  "notes": "Seeded Nov 2026 (tahoe-venue-seed.mjs); backend from detect-backend.",
+  "backend": {
+    "kind": "elementor-events",
+    "url": "https://www.crystalbaycasino.com/events/",
+    "note": "tickets on tixr (bot-walled); own /events/ page is server-rendered Elementor"
+  }
+}

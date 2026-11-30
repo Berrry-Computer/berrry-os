@@ -227,6 +227,102 @@ the settle. Chrome cards outside the swipe band (the pager's retained arrows)
 ride on top of the swipe scene for an external presenter; a card inside the
 band keeps that frame on the software path.
 
+### Retained apps (layout())
+
+The target shape for every full-screen app: `layout(env)` returns the whole
+screen as an `env.ui` tree, the stdlib reconciles it into layers, and
+`render()` only paints the same tree where there is no layer engine.
+`apps/system/appdrawer@full` is the reference port.
+
+```
+layout(env)      { return uiTreeMode(env) ? tree(env) : null; }
+render(ctx, env) { ctx.clear('#FFFFFF'); if (!uiTreeMode(env)) uiPaintTree(ctx, env, tree(env)); }
+onInput          unchanged: ids, pageListInput(env, {stateKey}) and
+                 eachInputEvent work as before
+
+tree(env) = ui.zstack({key}, [
+  ui.header(env, title, opts),             drawHeader as a card, same ids
+  ui.canvas({key, x, y, w, h,              any immediate-mode block: the old
+             origin: 'widget',             draw code, unchanged (widget
+             zones: true,                  coordinates; env.hitZone calls
+             deps: [...],                  become layer hits); repainted only
+             transition: _UI_CUT,          when deps change; a cut, not a
+             draw: function(c) {...}})     fade, unless the app wants motion
+    .enter({opacity: 1, scale: 1}),
+  ui.pageList(env, {...pageList opts,      pageList as a ui.pager: one kept
+             version, renderItem(i, x, y,  canvas per page; renderItem gets
+             w, ctx)}),                    the page's ctx as its 5th arg
+])
+```
+
+Rules:
+
+- `deps` must cover everything `draw` reads: state fields, module data (use
+  a generation counter bumped where the data changes), geometry, the clock
+  when time is shown (`Math.floor(Date.now() / 60000)`), and the pressed id
+  for press feedback (`env.input.pressed === id`). A dep that is missing is a
+  stale card; a needless one only costs a repaint.
+- Measure text in `layout()` with `env._ctx` (`save`/`restore` around it).
+- Split cards by how often they change: a ticking clock gets its own card, so
+  the rest is not repainted every minute.
+- Timers, loads and other side effects stay where they were or move into
+  `tree()`; `layout()` runs every frame before `render()`.
+- Child widgets: `ui.widget(spec, {x, y, w, h, params})`, not `env.render`
+  inside a canvas (a canvas that renders a child is never replayed).
+- An embedded child paints its tree (`uiPaintTree`) unless the parent passes
+  `retained: true` (to `env.render` or `ui.widget`): then `env.retained` is
+  set and the child reconciles its own tree into layers over the parent's
+  frame at its rect, owned and hit-routed by the child. Only a parent that
+  draws nothing over the child's rect may pass it (`modal_host` and the
+  terminal's inline rows do; pick previews and pager slides do not). While a
+  child runs, `env.spec` is its spec and `env.instanceId` its params (JSON,
+  absent with no params): the ui tree's per-owner state (short keys for
+  `ui.to`, actions, the cache scope) is keyed on them. A child
+  whose embedded view is a different screen gates its tree to full screen
+  (`uiTreeMode(env) && !isEmbedded(env)`: calendar, todo, digest).
+- A retained child can hang under one of the parent's layers:
+  `ui.widget(spec, {..., retained: true, parent: 'body'})` (a short or full
+  key of a node in the parent's tree; on `env.render` it is the full key plus
+  `parentX/parentY`, that node's top-left). The engine then converts the
+  child's coordinates into that layer's space (`Runner.layer_origin`) and its
+  root cards are configured with `{parent, parentOwner}`, so moving the
+  parent's matrix moves the child with no repaint and taps still route to the
+  child. A clip lives in its own layer's space and moves with its matrix: a
+  scrolling viewport is a still, clipped outer group with a moving inner one
+  (`dev/layerparent@full`, checked by `tools/kindle/layer-test.sh`). A freed
+  parent drops its children back to top level.
+- The terminal is a tree (`apps/system/terminal@full`): a card per non-blank
+  row inside a clipped `view` group and a `body` group that a scroll drag
+  moves with `ui.to` (rows above/below are probed into extra cards first),
+  inline widgets as retained children hung under `body`, modal chips as
+  cards. A release scrolls the PTY and settles the body back to rest.
+- The map is a tree too (`apps/internet/map@full`): a clipped `view` group,
+  a `body` group a drag or pinch moves with `ui.to` (cx, cy, scale; VSYNC
+  only), the tiles canvas under it (drawn with a margin on VSYNC, deps = the
+  view and how many tiles are decoded) and the floating controls as one
+  canvas above. The tiles are redrawn once, when the gesture lands.
+- Wine is a tree too (`apps/tools/wine@full`, `wineTree`): one canvas per
+  top-level guest window (`win:<hwnd>`), like wine-assembly's back canvas
+  per window. `lib/_wine.js` keeps a version per window (a dirty site with
+  no hwnd bumps them all) and `guest.layers()` hands each visible window's
+  picture with a counter `n` that moves only when its pixels did; `n`, the
+  cut and the scale are the canvas's deps. A window drag moves its layer
+  and repaints nothing (on INK it stays put until the finger lifts); a busy
+  window repaints its own layer, not the desktop or its neighbours. Our
+  desktop, the guest's open menu, the cursor, the pad, the taskbar and
+  dialogs are their own canvases. `layers=0` (or a host without layers)
+  keeps the painted path (`compose()` into one frame).
+- Not for the tree: WebView/camera overlays. Every other app under
+  `apps/` has a `layout()` (November 2026).
+- A host that shows a retained child's published title (`_modalHdr`) builds
+  its header before the child lays out: `modal_host` renders the child from
+  `render()` and asks for one more frame (`env.timeout(1)`) when the header
+  it built is stale; `app.structure` takes the pager as a `ui.widget`, and
+  the pager itself asks for the frame when its title changes while retained.
+- Check: `tools/kindle/retained-diff.sh <app dir>` renders HEAD and the
+  working tree at 600x800, 1084x2412 and 1236x1648 on INK and VSYNC; a port
+  is pixel-identical (`STATE=` seeds both, extra args drive input).
+
 ## The host contract
 
 `engine/berrry_host.h`. A host fills one `BerrryHost` and calls

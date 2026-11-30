@@ -955,6 +955,10 @@ function cellH() {
 // dw = fret-grid width, gridH = fret-grid height (both scale to fit).
 // `name` keys the fingered shape; `semi` shifts the printed name + notes to
 // concert pitch (capo), leaving the shape untouched.
+// Pixel edges, truncated as the untransformed path does: a page canvas is
+// translated, and there fractional edges round instead.
+function fl(v) { return Math.floor(v); }
+
 function drawChordCell(ctx, name, x, y, dw, gridH, semi, activeStrings) {
   var shape = SHAPES[name];
   var label = transposeChord(name, semi || 0);
@@ -989,7 +993,7 @@ function drawChordCell(ctx, name, x, y, dw, gridH, semi, activeStrings) {
       if (!activeStrings[hs]) continue;
       var hx = x + hs * colW;
       ctx.drawLine(hx, gridY, hx, gridY + gridH);
-      ctx.fillCircle(hx, gridY - Math.max(5, colW * 0.15), Math.max(3, colW * 0.10));
+      ctx.fillCircle(fl(hx), fl(gridY - Math.max(5, colW * 0.15)), fl(Math.max(3, colW * 0.10)));
     }
     ctx.setLineWidth(RULE);
   }
@@ -1002,12 +1006,12 @@ function drawChordCell(ctx, name, x, y, dw, gridH, semi, activeStrings) {
     var cx = x + i * colW;
     if (fret < 0) {
       var xm = ctx.measureText('x');
-      ctx.fillText('x', cx - xm.width / 2, y);
+      ctx.fillText('x', fl(cx - xm.width / 2), fl(y));
     } else if (fret === 0) {
       var om = ctx.measureText('o');
-      ctx.fillText('o', cx - om.width / 2, y);
+      ctx.fillText('o', fl(cx - om.width / 2), fl(y));
     } else if (fret <= frets) {
-      ctx.fillCircle(cx, gridY + (fret - 0.5) * rowH, dotR);
+      ctx.fillCircle(fl(cx), fl(gridY + (fret - 0.5) * rowH), fl(dotR));
     }
   }
 
@@ -1015,13 +1019,13 @@ function drawChordCell(ctx, name, x, y, dw, gridH, semi, activeStrings) {
   var ny = gridY + gridH + 4;
   var nameFS = fitFont(ctx, label, dw, NAME_FS, FONT.title, 'bold');
   var lm = ctx.measureText(label);
-  ctx.fillText(label, x + (dw - lm.width) / 2, ny);
+  ctx.fillText(label, fl(x + (dw - lm.width) / 2), fl(ny));
 
   var keys = transposeNotes(KEYS[name] || '', semi || 0);
   if (keys) {
     var keysFS = fitFont(ctx, keys, dw, KEYS_FS, FONT.small);
     var kw = ctx.measureText(keys).width;
-    ctx.fillText(keys, x + (dw - kw) / 2, ny + cellNameH());
+    ctx.fillText(keys, fl(x + (dw - kw) / 2), fl(ny + cellNameH()));
   }
 }
 
@@ -1132,11 +1136,11 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
   var badgeH = uiTouchSize(env, 100, { min: 88, max: 128 });
   var bx = x, by = y;
   if (playing) {
-    ctx.fillRect(bx, by, badgeW, badgeH);
+    ctx.fillRect(fl(bx), fl(by), fl(badgeW), fl(badgeH));
     ctx.setColor('#FFFFFF');
   } else {
     ctx.setLineWidth(uiLine(env, 2));
-    ctx.strokeRect(bx, by, badgeW, badgeH);
+    ctx.strokeRect(fl(bx), fl(by), fl(badgeW), fl(badgeH));
     ctx.setLineWidth(1);
   }
   env.hitZone(bx, by, badgeW, badgeH, 'strum');
@@ -1146,7 +1150,7 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
   var keyH = measureFont(ctx, keyFS, keyDisp);
   ctx.setFont(keyFS, 'bold');
   var km = ctx.measureText(keyDisp);
-  ctx.fillText(keyDisp, bx + (badgeW - km.width) / 2, by + (badgeH - keyH) / 2);
+  ctx.fillText(keyDisp, fl(bx + (badgeW - km.width) / 2), fl(by + (badgeH - keyH) / 2));
   ctx.setColor('#000000');
 
   // Right of the badge: name / chord sequence / notes as one block,
@@ -1167,30 +1171,30 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
   var ty = by + Math.max(0, (badgeH - blockH) / 2);
 
   ctx.setFont(nameFS, 'bold');
-  ctx.fillText(truncateText(ctx, p.name, tw), tx, ty);
+  ctx.fillText(truncateText(ctx, p.name, tw), fl(tx), fl(ty));
   ty += nH + g;
   // Chord sequence drawn token-by-token so the sounding chord can invert.
   ctx.setFont(FONT.body);
-  ctx.clip(tx, ty - 2, tw, cH + 4);
+  ctx.clip(fl(tx), fl(ty - 2), fl(tw), fl(cH + 4));
   var sx = tx, sep = '  -  ', sepW = ctx.measureText(sep).width;
   for (var si = 0; si < p.chords.length; si++) {
     var tok = transposeChord(p.chords[si], capo);
     var tokW = ctx.measureText(tok).width;
     if (si === hlIdx) {
       ctx.setColor('#000000');
-      ctx.fillRect(sx - 3, ty - 2, tokW + 6, cH + 2);
-      ctx.setColor('#FFFFFF'); ctx.fillText(tok, sx, ty); ctx.setColor('#000000');
+      ctx.fillRect(fl(sx - 3), fl(ty - 2), fl(tokW + 6), fl(cH + 2));
+      ctx.setColor('#FFFFFF'); ctx.fillText(tok, fl(sx), fl(ty)); ctx.setColor('#000000');
     } else {
-      ctx.fillText(tok, sx, ty);
+      ctx.fillText(tok, fl(sx), fl(ty));
     }
     sx += tokW;
-    if (si < p.chords.length - 1) { ctx.fillText(sep, sx, ty); sx += sepW; }
+    if (si < p.chords.length - 1) { ctx.fillText(sep, fl(sx), fl(ty)); sx += sepW; }
   }
   ctx.unclip();
   ty += cH + g;
   ctx.setFont(FONT.small);
   for (var nl = 0; nl < noteLines.length; nl++) {
-    ctx.fillText(noteLines[nl], tx, ty);
+    ctx.fillText(noteLines[nl], fl(tx), fl(ty));
     ty += noH + 2;
   }
 
@@ -1225,7 +1229,7 @@ function drawProgPage(ctx, env, p, x, y, w, availH, hlChord, hlIdx, playing, act
     if (hlChord && uniq[c] === hlChord) {
       ctx.setColor('#000000');
       ctx.setLineWidth(uiLine(env, 3));
-      ctx.strokeRect(cellX - GAP, cellTop - GAP, dw + GAP * 2, cellFullH + GAP * 2);
+      ctx.strokeRect(fl(cellX - GAP), fl(cellTop - GAP), fl(dw + GAP * 2), fl(cellFullH + GAP * 2));
       ctx.setLineWidth(1);
     }
     drawChordCell(ctx, uniq[c], cellX, cellTop, dw, gridH, capo,
@@ -1256,8 +1260,8 @@ function drawControls(ctx, env, s, topY) {
   var ch = pad * 2 + rowH * 4 + GAP * 3;
   var cx = w - PAD - cw, cy = topY;
 
-  ctx.setColor('#FFFFFF'); ctx.fillRect(cx, cy, cw, ch);
-  ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(cx, cy, cw, ch); ctx.setLineWidth(1);
+  ctx.setColor('#FFFFFF'); ctx.fillRect(fl(cx), fl(cy), fl(cw), fl(ch));
+  ctx.setColor('#000000'); ctx.setLineWidth(uiLine(env, 2)); ctx.strokeRect(fl(cx), fl(cy), fl(cw), fl(ch)); ctx.setLineWidth(1);
 
   var ix = cx + pad, iw = cw - pad * 2;
   var ry = cy + pad;
@@ -1265,7 +1269,7 @@ function drawControls(ctx, env, s, topY) {
   // Stepper row: label left, [-] value [+] right.
   function stepperRow(label, value, downId, upId) {
     ctx.setColor('#000000'); ctx.setFont(FONT.body);
-    ctx.fillText(label, ix, midTextY(ctx, ry, rowH));
+    ctx.fillText(label, fl(ix), fl(midTextY(ctx, ry, rowH)));
     var vw = Math.max(1, Math.min(valueW, iw - labelW - GAP * 2 - bw * 2));
     var px = ix + iw - bw, vx = px - vw, mx = vx - bw;
     drawKey(ctx, env, '−', mx, ry, bw, rowH, downId, { size: FONT.heading });
@@ -1273,7 +1277,7 @@ function drawControls(ctx, env, s, topY) {
     ctx.setColor('#000000');
     var vFS = fitFont(ctx, value, vw - 4, FONT.heading, FONT.small, 'bold');
     var vm = ctx.measureText(value);
-    ctx.fillText(value, vx + (vw - vm.width) / 2, midTextY(ctx, ry, rowH));
+    ctx.fillText(value, fl(vx + (vw - vm.width) / 2), fl(midTextY(ctx, ry, rowH)));
     ry += rowH + GAP;
   }
 
@@ -1401,108 +1405,14 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header, the "visual only" notice, one
+  // progression per page as a ui.pageList, and the controls dropdown on top.
+  // Without a layer engine render() paints the same tree.
+  layout: function(env) { return uiTreeMode(env) ? chordsTree(env) : null; },
+
   render: function(ctx, env) {
-    var w = env.w, h = env.h, s = env.state;
-    var canAudio = audioAvailable(env);
-    var pcmStatus = _out.status(env);
-    if (pcmStatus) {
-      if (_synth && !pcmStatus.playing) {
-        _playToken++; _synth = null; s.progOn = false; s.metroOn = false; s.playUntil = 0;
-      }
-    }
-
-    // Hot reload keeps env.state but resets module audio vars. If playback was
-    // persisted as "on", the UI can otherwise stop a nonexistent synth instead
-    // of starting a fresh one.
-    if (s.progOn && !_synth) {
-      s.progOn = false;
-      s.streamIdx = null;
-      s.playUntil = 0;
-    }
-    if (s.metroOn && !_synth && !s.progOn) {
-      s.metroOn = false;
-    }
-
-    var nowMs = clockMs(env);
-
-    // Which chord/string should be visible when the e-ink refresh lands?
-    // Progressions use AudioTrack playback-head prediction; one-shots fall back
-    // to the older wall-clock segment estimate because they are pre-rendered.
-    var activeChord = null, activeIdx = -1, activeStringsByChord = null;
-    var vis = progressionVisualState(s, nowMs);
-    if (vis) {
-      activeIdx = vis.idx;
-      activeChord = vis.chord;
-      activeStringsByChord = vis.strings;
-      s.streamIdx = activeIdx;
-      env.timeout(45);
-    } else if (s.playUntil && nowMs < s.playUntil && s.playSeq && s.playBounds) {
-      var el = Math.max(0, nowMs - s.playStart), idx = 0;
-      while (idx < s.playBounds.length && el >= s.playBounds[idx]) idx++;
-      if (idx < s.playSeq.length) { activeChord = s.playSeq[idx]; activeIdx = idx; }
-      var nextB = s.playStart + (s.playBounds[idx] || (s.playUntil - s.playStart));
-      env.timeout(Math.max(20, Math.min(nextB, s.playUntil) - nowMs + 5));
-    } else if (s.playUntil) {
-      s.playUntil = 0; s.playSeq = null;
-    }
-
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-    // All settings live behind the header menu (filled while metronome runs).
-    var y = drawHeader(ctx, env, 'Chords',
-      { actions: [{ id: 'menu', icon: 'menu', filled: !!s.metroOn }, { id: 'flow', label: 'Flow' }] });
-    var hdrY = y;
-    if (s.audioNoticeUntil && nowMs < s.audioNoticeUntil) {
-      ctx.setFont(FONT.small);
-      centerText(ctx, 'Visual only on Kindle', y, w);
-      y += FONT.small + GAP * 2;
-      if (env.timeout) env.timeout(Math.min(800, s.audioNoticeUntil - nowMs + 20));
-    }
-
-    // One progression per page; the page control is the same compact footer
-    // pager the home screen and terminal use, so the body above is free for
-    // big diagrams.
-    var pagerIndicatorH = uiCompactPagerHeight(env);
-    var pagerH = pagerIndicatorH + GAP;
-    var areaY = y;
-    var areaH = h - areaY - pagerH;
-
-    var res = pageList(ctx, env, {
-      items: PROGS.length,
-      y: areaY,
-      h: areaH,
-      rowH: areaH,           // one progression fills the page
-      cols: 1,
-      stateKey: 'page',
-      wrap: false,
-      managed: true,         // pageListInput above already consumed the input
-      indicator: false,      // draw the matching compact pager ourselves
-      renderItem: function(i, ix, iy, cw) {
-        var onPage = (i === s.playingPage);
-        var hl = onPage ? activeChord : null;
-        var hlIdx = (onPage && s.progOn) ? activeIdx : -1;  // sequence highlight
-        drawProgPage(ctx, env, PROGS[i], ix + 4, iy + GAP, cw - 8, areaH - GAP * 2,
-                     hl, hlIdx, onPage && s.progOn, onPage ? activeStringsByChord : null);
-      }
-    });
-
-    drawPageIndicator(ctx, env, res.page, res.totalPages, PAD,
-                      h - GAP - pagerIndicatorH, w - PAD * 2, pagerIndicatorH);
-
-    // Selecting a progression adopts its natural tempo (until manually changed).
-    if (s.lastPage !== res.page) {
-      s.lastPage = res.page;
-      var np = PROGS[res.page];
-      var nb = np.bpm;
-      if (nb && nb !== s.bpm) {
-        s.bpm = nb;
-      }
-      if (s.progOn) startProgression(env, s, np, res.page);
-      else if (s.metroOn) metroSetTempo(env, s, s.bpm || nb || 90);   // keep the click in step
-    }
-
-    // Controls dropdown on top of everything, anchored under the header.
-    if (s.menuOpen) drawControls(ctx, env, s, hdrY - GAP);
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, chordsTree(env));
   },
 
   destroy: function(env) {
@@ -1510,3 +1420,130 @@ module.exports = {
     env.cancelTimers();
   }
 };
+
+function chordsTree(env) {
+  var w = env.w, h = env.h, s = env.state;
+  var pcmStatus = _out.status(env);
+  if (pcmStatus) {
+    if (_synth && !pcmStatus.playing) {
+      _playToken++; _synth = null; s.progOn = false; s.metroOn = false; s.playUntil = 0;
+    }
+  }
+
+  // Hot reload keeps env.state but resets module audio vars. If playback was
+  // persisted as "on", the UI can otherwise stop a nonexistent synth instead
+  // of starting a fresh one.
+  if (s.progOn && !_synth) {
+    s.progOn = false;
+    s.streamIdx = null;
+    s.playUntil = 0;
+  }
+  if (s.metroOn && !_synth && !s.progOn) {
+    s.metroOn = false;
+  }
+
+  var nowMs = clockMs(env);
+
+  // Which chord/string should be visible when the e-ink refresh lands?
+  // Progressions use AudioTrack playback-head prediction; one-shots fall back
+  // to the older wall-clock segment estimate because they are pre-rendered.
+  var activeChord = null, activeIdx = -1, activeStringsByChord = null;
+  var vis = progressionVisualState(s, nowMs);
+  if (vis) {
+    activeIdx = vis.idx;
+    activeChord = vis.chord;
+    activeStringsByChord = vis.strings;
+    s.streamIdx = activeIdx;
+    env.timeout(45);
+  } else if (s.playUntil && nowMs < s.playUntil && s.playSeq && s.playBounds) {
+    var el = Math.max(0, nowMs - s.playStart), idx = 0;
+    while (idx < s.playBounds.length && el >= s.playBounds[idx]) idx++;
+    if (idx < s.playSeq.length) { activeChord = s.playSeq[idx]; activeIdx = idx; }
+    var nextB = s.playStart + (s.playBounds[idx] || (s.playUntil - s.playStart));
+    env.timeout(Math.max(20, Math.min(nextB, s.playUntil) - nowMs + 5));
+  } else if (s.playUntil) {
+    s.playUntil = 0; s.playSeq = null;
+  }
+
+  // All settings live behind the header menu (filled while metronome runs).
+  var hdr = ui.header(env, 'Chords',
+    { actions: [{ id: 'menu', icon: 'menu', filled: !!s.metroOn }, { id: 'flow', label: 'Flow' }] });
+  var y = uiHeaderHeight(env);
+  var hdrY = y;
+  var nodes = [hdr];
+  if (s.audioNoticeUntil && nowMs < s.audioNoticeUntil) {
+    var noticeY = y;
+    nodes.push(ui.canvas({
+      key: 'notice', x: 0, y: noticeY, w: w, h: FONT.small + GAP * 2,
+      origin: 'widget', zones: true, transition: _UI_CUT, deps: [w, noticeY],
+      draw: function(ctx) {
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.small);
+        centerText(ctx, 'Visual only on Kindle', noticeY, w);
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+    y += FONT.small + GAP * 2;
+    if (env.timeout) env.timeout(Math.min(800, s.audioNoticeUntil - nowMs + 20));
+  }
+
+  // One progression per page; the page control is the same compact footer
+  // pager the home screen and terminal use, so the body above is free for
+  // big diagrams.
+  var pagerIndicatorH = uiCompactPagerHeight(env);
+  var pagerH = pagerIndicatorH + GAP;
+  var areaY = y;
+  var areaH = h - areaY - pagerH;
+
+  var page = Math.max(0, Math.min(PROGS.length - 1, s.page || 0));
+  s.page = page;
+  // Selecting a progression adopts its natural tempo (until manually changed).
+  if (s.lastPage !== page) {
+    s.lastPage = page;
+    var np = PROGS[page];
+    var nb = np.bpm;
+    if (nb && nb !== s.bpm) {
+      s.bpm = nb;
+    }
+    if (s.progOn) startProgression(env, s, np, page);
+    else if (s.metroOn) metroSetTempo(env, s, s.bpm || nb || 90);   // keep the click in step
+  }
+
+  var capo = s.capo || 0;
+  nodes.push(ui.pageList(env, {
+    items: PROGS.length,
+    y: areaY,
+    h: areaH,
+    rowH: areaH,           // one progression fills the page
+    cols: 1,
+    stateKey: 'page',
+    wrap: false,
+    // The compact footer pager, where render() drew it.
+    indicator: { x: PAD, y: h - GAP - pagerIndicatorH, w: w - PAD * 2, h: pagerIndicatorH },
+    // The sounding page repaints with the highlight; every page with the capo.
+    version: function(p) {
+      var onPage = (p === s.playingPage);
+      return [capo, onPage ? [activeChord, s.progOn ? activeIdx : -1, !!s.progOn,
+                              activeStringsByChord ? JSON.stringify(activeStringsByChord) : null] : null];
+    },
+    renderItem: function(i, ix, iy, cw, ctx) {
+      var onPage = (i === s.playingPage);
+      var hl = onPage ? activeChord : null;
+      var hlIdx = (onPage && s.progOn) ? activeIdx : -1;  // sequence highlight
+      drawProgPage(ctx, env, PROGS[i], ix + 4, iy + GAP, cw - 8, areaH - GAP * 2,
+                   hl, hlIdx, onPage && s.progOn, onPage ? activeStringsByChord : null);
+    }
+  }));
+
+  // Controls dropdown on top of everything, anchored under the header. It
+  // spans the screen: its scrim zone closes it on an outside tap.
+  if (s.menuOpen) {
+    var pressed = env.input.pressed || null;  // lint-render-input: allow
+    nodes.push(ui.canvas({
+      key: 'menu', x: 0, y: 0, w: w, h: h, z: 30,
+      origin: 'widget', zones: true, transition: _UI_CUT,
+      deps: [w, h, hdrY, capo, s.bpm || 90, !!s.metroOn, !!s.progOn, pressed],
+      draw: function(ctx) { drawControls(ctx, env, s, hdrY - GAP); }
+    }).enter({ opacity: 1, scale: 1 }));
+  }
+  return ui.zstack({ key: 'chords' }, nodes);
+}

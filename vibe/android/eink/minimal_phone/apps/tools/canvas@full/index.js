@@ -453,7 +453,6 @@ function pageColor(ctx, env, f) {
 
 var DRAW = [pageShapes, pageStrokes, pagePaths, pageTransform, pageText, pageImages, pageColor];
 
-function pageKey(n) { return n >= 0 && n < PAGES.length ? 'page:' + n : null; }
 
 // Everything a page's pixels depend on.
 function pageVersion(env, n, f) {
@@ -473,36 +472,63 @@ module.exports = {
       if (hit === 'aa') { s.aa = !s.aa; return claimed(); }
       if (hit === 'tap') { s.taps = (s.taps || 0) + 1; return claimed(); }
       if (hit === 'dash') { s.dashOff = ((s.dashOff || 0) + 6) % 26; return claimed(); }
-      // On an LCD the page band follows the finger, sliding the neighbour's
-      // kept layer in (the home launcher's pattern); on e-ink this is null.
-      var band = env.cache('pageBand');
-      var live = band && pageSwipeInput(env, { stateKey: 'page', total: PAGES.length,
-                                               y: band.y, h: band.h, layerKey: pageKey });
-      if (live) return { handled: live.handled, repaint: live.repaint };
+      // The tree's ui.pager: on an LCD the band follows the finger and the
+      // neighbour's kept page slides in; on e-ink a swipe turns on release.
+      var r = uiPagerInput(env, 'page');
+      if (r) return { handled: r.handled, repaint: r.repaint };
       return pageListInput(env, { totalPages: PAGES.length, stateKey: 'page', wrap: false });
     });
   },
 
+  // Retained tree (uiTreeMode): header card, the pages as a ui.pager (one
+  // kept card per page, the neighbours prewarmed so a swipe starts from their
+  // pixels) and its indicator. Without a layer engine render() paints the
+  // same tree.
+  layout: function (env) { return uiTreeMode(env) ? canvasTree(env) : null; },
+
   render: function (ctx, env) {
-    var s = env.state;
-    if (!(s.page >= 0 && s.page < PAGES.length)) s.page = 0;
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-    var top = drawHeader(ctx, env, 'Canvas: ' + PAGES[s.page]);
-    if (!supported(ctx)) {
-      ctx.setFont(FONT.body);
-      centerText(ctx, 'This engine is older than the canvas API.', top + PAD * 2, env.w);
-      centerText(ctx, 'Update the app to see the demo.', top + PAD * 2 + FONT.body + GAP, env.w);
-      return;
-    }
-    var pagerH = uiCompactPagerHeight(env);
-    var bottom = env.h - pagerH - GAP * 2;
-    var f = fit(env, top + GAP, bottom);
-    var band = { x: 0, y: top, w: env.w, h: bottom + GAP - top };
-    env.cache('pageBand', { y: band.y, h: band.h });
-    function drawPage(n) {
-      return function () {
-        // A prefetch draws over the page already in the band.
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, canvasTree(env));
+  }
+};
+
+function canvasTree(env) {
+  var s = env.state;
+  if (!(s.page >= 0 && s.page < PAGES.length)) s.page = 0;
+  var W = env.w, H = env.h;
+  var title = 'Canvas: ' + PAGES[s.page];
+  var top = uiHeaderSlots(env, title).top;
+  var header = ui.header(env, title);
+  if (!supported(env._ctx)) {
+    return ui.zstack({ key: 'canvas' }, [header, ui.canvas({
+      key: 'old', x: 0, y: top, w: W, h: H - top, origin: 'widget', deps: [W, H], transition: _UI_CUT,
+      draw: function (ctx) {
+        ctx.setColor('#FFFFFF');
+        ctx.fillRect(0, top, W, H - top);
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.body);
+        centerText(ctx, 'This engine is older than the canvas API.', top + PAD * 2, W);
+        centerText(ctx, 'Update the app to see the demo.', top + PAD * 2 + FONT.body + GAP, W);
+      }
+    }).enter({ opacity: 1, scale: 1 })]);
+  }
+  var pagerH = uiCompactPagerHeight(env);
+  var bottom = H - pagerH - GAP * 2;
+  var f = fit(env, top + GAP, bottom);
+  var band = { x: 0, y: top, w: W, h: bottom + GAP - top };
+  var pager = ui.pager(env, {
+    key: 'page', stateKey: 'page', count: PAGES.length, wrap: false,
+    x: band.x, y: band.y, w: band.w, h: band.h,
+    indicator: { x: PAD, y: H - GAP - pagerH, w: W - PAD * 2, h: pagerH }
+  }, function (n) {
+    // Each card spans from the widget's top (transparent above the band,
+    // under the header card): its texture then starts where the widget does,
+    // so get/putImageData's widget-local pixels and the transform's rounding
+    // are the same as drawing straight into the frame.
+    return ui.canvas({
+      key: 'page', x: 0, y: 0, w: band.w, h: band.y + band.h, origin: 'widget', zones: true,
+      deps: pageVersion(env, n, f),
+      draw: function (ctx) {
         ctx.setColor('#FFFFFF');
         ctx.fillRect(band.x, band.y, band.w, band.h);
         ctx.save();
@@ -510,17 +536,8 @@ module.exports = {
         ctx.scale(f.k);
         DRAW[n](ctx, env, f);
         ctx.restore();
-      };
-    }
-    // Each page is a kept layer; the neighbours are drawn off screen so a
-    // swipe starts from their pixels with no render under the finger.
-    var animate = layersAnimate(env);
-    for (var n = 0; n < PAGES.length; n++) {
-      var near = Math.abs(n - s.page) === 1;
-      if (n !== s.page && !(animate && near)) continue;
-      env.layer(pageKey(n), band, pageVersion(env, n, f), drawPage(n),
-                n === s.page ? undefined : { prefetch: true });
-    }
-    drawPageIndicator(ctx, env, s.page, PAGES.length, PAD, env.h - GAP - pagerH, env.w - PAD * 2, pagerH);
-  }
-};
+      }
+    });
+  });
+  return ui.zstack({ key: 'canvas' }, [header, pager]);
+}

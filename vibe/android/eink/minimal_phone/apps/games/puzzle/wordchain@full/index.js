@@ -186,6 +186,10 @@ function keyboardInset(env) {
   return Math.max(0, Math.min(Math.round(env.h * 0.5), inset));
 }
 
+// The typing view: the guess row holds focus (a keyboard is up).
+// Caret blink phase for this frame, set by _tree before the body paints.
+var _caretOn = false;
+
 module.exports = {
   name: 'app.wordchain',
   params: {},
@@ -285,7 +289,20 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header card and one body card (tabs, goal,
+  // chain, guess row, controls) repainted when the game, the caret blink or a
+  // press changes it. Without a layer engine render() paints it.
+  layout: function(env) {
+    return uiTreeMode(env) ? this._tree(env) : null;
+  },
+
   render: function(ctx, env) {
+    ctx.clear('#FFFFFF');
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, this._tree(env));
+  },
+
+  _tree: function(env) {
+    var self = this;
     var s = env.state;
     var W = env.w;
     var H = env.h;
@@ -295,11 +312,51 @@ module.exports = {
     // the overlay keyboard vanishes on the very next render.
     if (s.guessFocus && !s.won && env.showKeyboard) env.showKeyboard('text');
 
-    ctx.clear('#FFFFFF');
-
     // Header
     var title = 'Words';
-    var y = drawHeader(ctx, env, title);
+    var hdr = ui.header(env, title);
+    var y = uiHeaderHeight(env);
+
+    // The invalid flash counts frames: shown while > 0, one tick per frame.
+    var flash = s.invalidFlash > 0;
+    if (flash) s.invalidFlash--;
+
+    // Caret blink (focused guess row with room left): the phase is a dep, the
+    // timer wakes the next flip.
+    var blink = null;
+    if (s.guessFocus && !s.won && (s.inputBuf || '').length < s.chain[0].length) {
+      blink = Math.floor(Date.now() / 500) % 2 === 0;
+      if (blink) env.timer(500 - (Date.now() % 500) + 10);
+    }
+    _caretOn = !!blink;
+
+    var t = env.input && env.input.touch;  // lint-render-input: allow
+    var down = t && t.down ? [t.downX, t.downY] : null;
+    var puzzleCount = s.difficulty === 3 ? PUZZLES3.length : PUZZLES4.length;
+    var best = s.bestScores[s.difficulty + ':' + (s.puzzleIndex % puzzleCount)];
+    var deps = [W, H, y, s.difficulty, s.puzzleIndex, s.target, s.chain.join(','), s.cursor, s.won,
+                best == null ? null : best, s.scroll, flash, s.inputBuf || '', !!s.guessFocus, blink,
+                keyboardInset(env), down];
+
+    var body = ui.canvas({
+      key: 'body', x: 0, y: y, w: W, h: H - y, origin: 'widget', zones: true,
+      deps: deps, transition: _UI_CUT,
+      draw: function(ctx) {
+        // Opaque paper, so glyph edges blend as they did in the frame.
+        ctx.setColor('#FFFFFF');
+        ctx.fillRect(0, y, W, H - y);
+        ctx.setColor('#000000');
+        self._drawBody(ctx, env, y, flash);
+      }
+    }).enter({ opacity: 1, scale: 1 });
+
+    return ui.zstack({ key: 'words' }, [hdr, body]);
+  },
+
+  _drawBody: function(ctx, env, y, flash) {
+    var s = env.state;
+    var W = env.w;
+    var H = env.h;
 
     // Difficulty tabs, sized to their labels -- a flat 120px clipped
     // 'Easy (3)' to 'Ea...' at Kindle font size.
@@ -394,7 +451,7 @@ module.exports = {
 
       var isEditRow = (i === s.chain.length - 1 && !s.won);
       this._drawWord(ctx, env, s.chain[i], chainX, rowY, s.chain[i].length,
-                     isEditRow ? s.cursor : -1, isEditRow && s.invalidFlash > 0, '#000000');
+                     isEditRow ? s.cursor : -1, isEditRow && flash, '#000000');
 
       if (s.won && i === s.chain.length - 1) {
         ctx.setColor('#000000');
@@ -448,10 +505,9 @@ module.exports = {
       ctx.setFont(FONT.title, 'bold');
       ctx.setColor('#000000');
       rightText(ctx, moves <= par ? 'Perfect!' : (moves <= par + 1 ? 'Great!' : 'Solved!'), movesY, W);
-    } else if (s.invalidFlash > 0) {
+    } else if (flash) {
       ctx.setFont(FONT.small);
       rightText(ctx, 'Not a valid word', movesY, W);
-      s.invalidFlash--;
       var flashShown = true;
     }
 
@@ -547,10 +603,10 @@ module.exports = {
       ctx.strokeRect(chainX - GAP, y - Math.floor(GAP / 2),
                      wordWidth(env, len) - m.gap + GAP * 2, m.cellH + GAP);
       ctx.setLineWidth(1);
-      if (caret >= 0 && Math.floor(Date.now() / 500) % 2 === 0) {
+      // Blink phase and its timer come from _tree (the phase is a dep).
+      if (caret >= 0 && _caretOn) {
         var cx = chainX + caret * (m.cellW + m.gap) + Math.floor(m.cellW / 2);
         ctx.fillRect(cx - 1, y + Math.floor(m.cellH * 0.2), RULE, Math.round(m.cellH * 0.6));
-        env.timer(500 - (Date.now() % 500) + 10);
       }
     }
   },

@@ -527,6 +527,18 @@ static void release_layer_slot(LayerEngine* e, int slot) {
     if (active_i < 0 || active_i >= e->count || e->active_slots[active_i] != slot)
         return;
     layer_map_remove(e, l);
+    /* A freed parent must not keep children: its slot is reused, and they
+     * would follow whatever layer lands there. They go back to top level
+     * (screen space). Only scanned when the layer has children. */
+    if (l->parent_slot >= 0 && l->parent_slot < MAX_LAYERS)
+        e->layers[l->parent_slot].child_count--;
+    if (l->child_count > 0) {
+        for (int i = 0; i < e->count; i++) {
+            Layer* c = &e->layers[e->active_slots[i]];
+            if (c->parent_slot == slot) { c->parent_slot = -1; c->damage_force = 1; }
+        }
+        e->dirty = 1;
+    }
     /* Drop this slot's animations through the field index, not by scanning the
      * whole record array: releasing a 16K-layer scene while tens of thousands
      * of field animations are live is O(layers x anims) that way, which is
@@ -869,12 +881,17 @@ int layer_engine_configure_node(LayerEngine* e, const char* owner,
     Layer* l = &e->layers[slot];
     int parent = -1;
     if (c->parent_key && c->parent_key[0]) {
-        parent = find_layer(e, owner ? owner : "", c->parent_key);
+        const char* po = c->parent_owner ? c->parent_owner : (owner ? owner : "");
+        parent = find_layer(e, po, c->parent_key);
         if (parent == slot) return 0;
         for (int p = parent, depth = 0; p >= 0 && depth < 64; depth++) {
             if (p == slot) return 0;
             p = e->layers[p].parent_slot;
         }
+    }
+    if (l->parent_slot != parent) {
+        if (l->parent_slot >= 0) e->layers[l->parent_slot].child_count--;
+        if (parent >= 0) e->layers[parent].child_count++;
     }
     l->parent_slot = parent;
     SOA(e->model_fields, LAYER_FIELD_ANCHOR_X, slot) =
@@ -1352,6 +1369,32 @@ static int point_in_layer(const LayerEngine* e, const Layer* l, int x, int y) {
     float lx, ly;
     if (!unproject_layer_point(e, slot, x, y, &lx, &ly)) return 0;
     return lx >= 0 && lx < l->w && ly >= 0 && ly < l->h;
+}
+
+/* Debug: every layer whose hit id is `hit`, and why a tap at (x, y) does or
+ * does not land on it: "owner|key opacity=.. clip=0/1 local=lx,ly size=wxh"
+ * per line. Finds a zone that is there but unreachable (env.layers.debugHit). */
+int layer_engine_debug_hit(LayerEngine* e, const char* hit, int x, int y, char* out, size_t n) {
+    if (!e || !out || n == 0) return 0;
+    out[0] = '\0';
+    layer_engine_app_lock(e);
+    int count = layer_order(e), found = 0;
+    size_t len = 0;
+    for (int i = count - 1; i >= 0 && len + 1 < n; i--) {
+        int slot = e->order[i];
+        Layer* l = &e->layers[slot];
+        if (strcmp(l->hit, hit) != 0) continue;
+        float lx = -1, ly = -1;
+        int un = unproject_layer_point(e, slot, x, y, &lx, &ly);
+        int w = snprintf(out + len, n - len, "%s|%s order=%d opacity=%.2f clip=%d local=%s%.0f,%.0f size=%.0fx%.0f\n",
+                         l->owner, l->key, i, SOA(e->present_fields, LAYER_FIELD_OPACITY, slot),
+                         point_inside_clips(e, slot, x, y), un ? "" : "(no)", lx, ly, (double)l->w, (double)l->h);
+        if (w < 0) break;
+        len += (size_t)w < n - len ? (size_t)w : n - len - 1;
+        found++;
+    }
+    layer_engine_app_unlock(e);
+    return found;
 }
 
 int layer_engine_hit_test(LayerEngine* e, int x, int y, char* hit, size_t hit_size,

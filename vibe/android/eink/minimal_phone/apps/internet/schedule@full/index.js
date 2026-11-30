@@ -18,11 +18,11 @@
 var _plan = null;
 var _planFile = null;
 var _planMtime = 0;
-var _page = 0;
-// Render -> onInput hand-off. Module vars, not env.cache: env.cache is one
+var _gen = 0;          // bumped on every (re)load (tree deps)
+// Tree -> onInput hand-off. Module vars, not env.cache: env.cache is one
 // fixed-size process table with no eviction, and once it fills a new key is
 // silently dropped -- pages and event taps then died only on a long-running
-// device, never in the testbed.
+// device, never in the testbed. The page itself is env.state.page (ui.pager).
 var _pageCount = 1;
 var _evTargets = {};   // current track page (paginate wide track sets so captions fit)
 
@@ -51,6 +51,12 @@ function soleSubdir(env, dir) {
 }
 
 // Sibling file in the same query folder (map.json next to schedule.json).
+// The plan's sibling map.json on app.map (the header's Map action).
+function openMap(env) {
+  var mapPath = (env.params && env.params.mapPath) || siblingPath(planFile(env), 'map.json');
+  env.navigate('app.map@full()', { path: mapPath });
+}
+
 function siblingPath(file, name) {
   var i = file.lastIndexOf('/');
   return i < 0 ? name : file.substring(0, i + 1) + name;
@@ -91,6 +97,7 @@ function eventDetail(env, ev, trk) {
     date: ev.date || (trk && trk.date) || planDate(env),
     lat: ev.lat, lon: ev.lon,
     url: ev.url || '',
+    src: ev.src || '',
     doors: ev.doors || '',
     priceAge: ev.priceAge || '',
     desc: ev.desc || ''
@@ -113,6 +120,7 @@ function planFile(env) {
 }
 
 function loadPlan(env) {
+  _gen++;
   var file = planFile(env);
   var raw = env.fs && env.fs.read(file);
   _planFile = file;
@@ -308,17 +316,16 @@ function pageTimeRange(tracks, fallbackStart, fallbackEnd, pageScale) {
   return { start: start, end: end };
 }
 
-function drawSchedulePageIndicator(ctx, env, page, total, x, y, w, h) {
-  drawPageIndicator(ctx, env, page, total, x, y, w, h);
+// The dot hit zones drawSchedulePageIndicator adds on top of the stdlib
+// indicator (ui.pager draws the indicator itself), at the same geometry.
+function schedulePageDots(env, total, x, y, w, h) {
   if (!env || total <= 1 || total > 6) return;
-
   if (env.h && env.w && y + h > env.h - uiFooterBottomPad(env)) {
     var safeX = uiFooterHorizontalInset(env);
     x = safeX;
     w = env.w - safeX * 2;
     y = env.h - uiFooterBottomPad(env) - h;
   }
-
   var arrowW = uiIconSize(env, 44, { min: 36, max: 56, gain: 0.6 });
   var centerW = w - arrowW * 2;
   var centerX = x + arrowW;
@@ -329,9 +336,151 @@ function drawSchedulePageIndicator(ctx, env, page, total, x, y, w, h) {
   }
 }
 
+function clampPage(env) {
+  var pg = (env.state.page | 0);
+  pg = Math.max(0, Math.min(pg, _pageCount - 1));
+  env.state.page = pg;
+  return pg;
+}
+
+// Hours on the now-line scale (past midnight = 24..28) when page `pageDate`
+// is today, else null.
+function nowHours(env, pageDate) {
+  var nt = env.system && env.system.time;
+  var nd = (nt instanceof Date) ? nt : (typeof nt === 'number' ? new Date(nt) : null);
+  if (!nd || pageDate !== dateKey(env)) return null;
+  var nowH = nd.getHours() + nd.getMinutes() / 60;
+  if (nowH < 12) nowH += 24;
+  return nowH;
+}
+
+// One page's geometry: its tracks, hour range, and the event boxes. Shared by
+// the tree (event tap targets) and the page canvas (drawing).
+function pageLayout(env, plan, pg, g) {
+  var tracks = plan.tracks.slice(pg * g.perPage, pg * g.perPage + g.perPage);
+  var n = tracks.length;
+  var trackW = (g.areaW - g.trackGap * (n - 1)) / n;
+  var packed = !!plan.packed;
+  var range = pageTimeRange(tracks, g.planStart, g.planEnd, packed || plan.pageScale);
+  var start = range.start, end = range.end;
+  var topY = g.topY, bottomY = g.bottomY;
+  var pxH = (bottomY - topY) / (end - start);
+  // Short items get a two-line minimum height and are pushed below the
+  // previous block in their track. If that pushes a track past the bottom,
+  // shrink the hour scale for the blocks and retry.
+  var MIN_BH = FONT.small * 2 + 16;
+  function layoutTrack(evs, scale) {
+    var out = [], lastBottom = -1;
+    for (var i = 0; i < evs.length; i++) {
+      var a0 = topY + (evs[i].start - start) * scale;
+      var a1 = topY + (evs[i].end - start) * scale;
+      if (a0 < lastBottom) a0 = lastBottom;
+      if (a1 - a0 < MIN_BH) a1 = a0 + MIN_BH;
+      lastBottom = a1;
+      out.push([a0, a1]);
+    }
+    return { boxes: out, bottom: lastBottom };
+  }
+  var blockPxH = pxH;
+  for (var pass = 0; pass < 4; pass++) {
+    var worst = topY;
+    for (var tj = 0; tj < n; tj++) {
+      var lb = layoutTrack(tracks[tj].events || [], blockPxH).bottom;
+      if (lb > worst) worst = lb;
+    }
+    if (worst <= bottomY) break;
+    blockPxH *= (bottomY - topY) / (worst - topY);
+  }
+  var boxes = [];
+  for (var ti = 0; ti < n; ti++) boxes.push(layoutTrack(tracks[ti].events || [], blockPxH).boxes);
+  var pageDate = tracks[0] && tracks[0].date ? tracks[0].date : planDate(env);
+  return { tracks: tracks, n: n, trackW: trackW, start: start, end: end, pxH: pxH,
+           boxes: boxes, pageDate: pageDate };
+}
+
+// One track page: headers, hour grid, weather, event blocks, now line.
+function drawSchedulePage(ctx, env, plan, L, g, nowH) {
+  var areaX = g.areaX, areaW = g.areaW, topY = g.topY, bottomY = g.bottomY;
+  var tracks = L.tracks, n = L.n, trackW = L.trackW, start = L.start, end = L.end, pxH = L.pxH;
+
+  // --- track headers (black bar, white text) ---
+  if (!plan.packed) {
+    ctx.setFont(FONT.small, 'bold');
+    for (var t = 0; t < n; t++) {
+      var tx = areaX + t * (trackW + g.trackGap);
+      drawTrackHeader(ctx, tracks[t], tx, g.hdrY, trackW, g.hdrH);
+    }
+  }
+
+  // --- hour grid + labels ---
+  ctx.setFont(FONT.small);
+  for (var h = Math.ceil(start); h <= end; h++) {
+    var gy = topY + (h - start) * pxH;
+    ctx.setColor('#cccccc');
+    ctx.setLineWidth(1);
+    ctx.drawLine(areaX, gy, areaX + areaW, gy);
+    ctx.setColor('#000000');
+    ctx.fillText(fmtHour(h), PAD, gy - FONT.small / 2);
+  }
+
+  drawHourlyWeather(ctx, plan, tracks, PAD, g.gutterW, topY, start, end, pxH);
+
+  // Claim the timeline area first (later zones win on overlap), so a swipe
+  // that starts between blocks is owned by us, not by a host like modal_host.
+  env.hitZone(areaX, topY, areaW, bottomY - topY, 'sched_bg');
+  for (var ti = 0; ti < n; ti++) {
+    var trk = tracks[ti];
+    var bx = areaX + ti * (trackW + g.trackGap);
+    var evs = trk.events || [];
+    var boxes = L.boxes[ti];
+    for (var ei = 0; ei < evs.length; ei++) {
+      var ev = evs[ei];
+      var y0 = boxes[ei][0];
+      var y1 = boxes[ei][1];
+      var bh = y1 - y0;
+
+      // Tappable: push the event detail view (directions / add to calendar).
+      env.hitZone(bx + 2, y0 + 1, trackW - 4, bh - 2, 'ev_' + ti + '_' + ei);
+
+      // block: white fill, black border
+      ctx.setColor('#ffffff');
+      ctx.fillRect(bx + 2, y0 + 1, trackW - 4, bh - 2);
+      ctx.setColor('#000000');
+      ctx.setLineWidth(uiLine(env, 2));
+      ctx.strokeRect(bx + 2, y0 + 1, trackW - 4, bh - 2);
+      ctx.setLineWidth(1);
+
+      // star = solid black left bar
+      var inset = GAP;
+      if (ev.star) {
+        var starW = uiPx(env, 6);
+        ctx.fillRect(bx + 2, y0 + 1, starW, bh - 2);
+        inset = starW + GAP;
+      }
+      drawEventLabel(ctx, ev, bx + inset, y0, y1, trackW - inset - 6);
+    }
+  }
+
+  // --- NOW line (live marker at device time) ---
+  // Only meaningful on TODAY's schedule — a future/past day has no "now" on its
+  // timeline, so don't draw the marker when viewing another date.
+  if (nowH != null && nowH >= start && nowH <= end) {
+    var ny = topY + (nowH - start) * pxH;
+    ctx.setColor('#000000');
+    ctx.setLineWidth(RULE);
+    ctx.drawLine(areaX, ny, areaX + areaW, ny);
+    ctx.setFont(FONT.small);
+    var tag = 'Now ' + fmtHour(nowH);
+    var tw = ctx.measureText(tag).width;
+    ctx.fillRect(areaX + areaW - tw - 10, ny - FONT.small - 5, tw + 10, FONT.small + 5);
+    ctx.setColor('#ffffff');
+    ctx.fillText(tag, areaX + areaW - tw - 5, ny - FONT.small - 2);
+  }
+}
+
 module.exports = {
   init: function (env) {
-    _page = env.params && env.params.page != null ? Number(env.params.page) || 0 : 0;
+    env.state.page = env.params && env.params.page != null ? Number(env.params.page) || 0 : 0;
     loadPlan(env);
   },
 
@@ -339,8 +488,8 @@ module.exports = {
     _plan = null;
   },
 
-  // Input is handled here; render() is draw-only. Event blocks are laid out
-  // from the plan and the page geometry, so render publishes their detail
+  // Input is handled here; the tree is draw-only. Event blocks are laid out
+  // from the plan and the page geometry, so the tree publishes their detail
   // payloads and the page count through module vars.
   onInput: function (events, env) {
     return eachInputEvent(env, events, function (env) {
@@ -366,262 +515,188 @@ module.exports = {
         return true;
       }
 
-      if (hit === 'open_map') {
-        var mapPath = (env.params && env.params.mapPath) || siblingPath(planFile(env), 'map.json');
-        env.navigate('app.map@full()', { path: mapPath });
-        return true;
-      }
+      if (hit === 'open_map') { openMap(env); return true; }
 
-      var pageCount = _pageCount;
-      var before = _page;
-      var sw = input.swipe;
+      var before = clampPage(env), page = before;
       var key = input.key;
-      if (key === 'ArrowRight' || key === 'DpadRight' || key === 'n') _page++;
-      if (key === 'ArrowLeft' || key === 'DpadLeft' || key === 'p') _page--;
-      if (sw && sw.active) {
-        if (sw.dir === 'left') _page++;
-        else if (sw.dir === 'right') _page--;
-      }
-      if (hit === '_page_next') _page++;
-      if (hit === '_page_prev') _page--;
+      // n/p and the D-pad on top of the pager's own arrows/swipes; dot taps.
+      if (key === 'DpadRight' || key === 'n') page++;
+      if (key === 'DpadLeft' || key === 'p') page--;
       var dotHit = /^_page_dot_(\d+)$/.exec(hit || '');
-      if (dotHit) _page = Number(dotHit[1]) || 0;
-      _page = Math.max(0, Math.min(_page, pageCount - 1));
-      return _page !== before;
+      if (dotHit) page = Number(dotHit[1]) || 0;
+      if (page !== before) {
+        env.state.page = Math.max(0, Math.min(page, _pageCount - 1));
+        return env.state.page !== before;
+      }
+      var r = uiPagerInput(env, 'sched');
+      if (r) return r.changed ? true : (r.repaint ? true : (r.handled ? claimed() : false));
+      // No tree laid out yet: the old swipe/arrow paging.
+      var sw = input.swipe;
+      if (key === 'ArrowRight') page++;
+      if (key === 'ArrowLeft') page--;
+      if (sw && sw.active) {
+        if (sw.dir === 'left') page++;
+        else if (sw.dir === 'right') page--;
+      }
+      if (hit === '_page_next') page++;
+      if (hit === '_page_prev') page--;
+      env.state.page = Math.max(0, Math.min(page, _pageCount - 1));
+      return env.state.page !== before;
     });
   },
 
+  // Retained tree (uiTreeMode): header (per-page day subtitle on multi-day
+  // plans), the track pages as a ui.pager (one kept canvas per page) with the
+  // stdlib indicator + dot taps, and the Open map button. Embedded (modal_host)
+  // and without a layer engine, render() paints the same tree.
+  layout: function (env) { return uiTreeMode(env) ? scheduleTree(env) : null; },
+
   render: function (ctx, env) {
     ctx.clear('#ffffff');
-
-
-    var plan = freshPlan(env);
-    var W = env.w, H = env.h;
-    var embedded = isEmbedded(env);
-    var title = (plan && plan.title) || 'Schedule';
-
-    var subtitle = plan && plan.subtitle;
-    // Progressive fill: while a background sweep runs, show "updating N/M" and
-    // re-poll (freshPlan reloads the summary each time --fill republishes it).
-    // Pure read/display surface: show live progress when a sweep is running (the AGENT
-    // kicks refresh in the background — the widget never triggers a fetch itself), and
-    // re-poll while it runs so freshPlan reloads the summary as it republishes.
-    var rs = refreshStatus(env);
-    if (rs) {
-      subtitle = (subtitle ? subtitle + ' · ' : '') + 'updating ' + rs.done + '/' + rs.total;
-      if (env.timer) env.timer(2500);
-    } else if (env.cancelTimers) {
-      env.cancelTimers();
-    }
-    var y;
-    if (embedded) {
-      // The host owns the header bar (modal_host draws Back + title). Hand it our
-      // real data title/subtitle so it doesn't fall back to the spec name
-      // ("schedule"), and don't redraw the title here — the timeline starts at top.
-      if (env.cacheShared) {
-        env.cacheShared('_modalHdr', { title: title, subtitle: subtitle || undefined });
-      }
-      y = PAD;
-    } else {
-      // Title + subtitle live in one compact header band (no separate row below
-      // the rule), so the timeline reclaims that vertical space.
-      y = drawHeader(ctx, env, title, subtitle ? { subtitle: subtitle } : null);
-    }
-
-    if (!plan || !plan.tracks || !plan.tracks.length) {
-      // No plan on disk yet. Say what fills this screen and offer the way in.
-      drawEmptyState(ctx, env, y, {
-        title: 'No plan yet',
-        body: 'Schedule lays out a day the agent planned for you as side-by-side timelines. Ask in the Terminal, e.g. "plan my Saturday in the Mission", and it shows up here.',
-        action: embedded ? null : (hostSupports(env, 'pty') ? { label: 'Open Terminal', id: 'empty_action' } : null)
-      });
-      return;
-    }
-
-    var planStart = plan.start != null ? plan.start : 19;
-    var planEnd = plan.end != null ? plan.end : 28;
-    var gutterW = (plan.weather && plan.weather.hourly) ? 64 : 42;
-    var trackGap = 6;
-    var areaX = PAD + gutterW;
-    var areaW = W - PAD - areaX;
-
-    // --- paginate tracks so each column stays wide enough for full captions ---
-    var allTracks = plan.tracks;
-    var total = allTracks.length;
-    var MIN_TRACK_W = 200;
-    var perPage = plan.tracksPerPage || Math.max(1, Math.floor((areaW + trackGap) / (MIN_TRACK_W + trackGap)));
-    if (perPage > total) perPage = total;
-    var pageCount = Math.ceil(total / perPage);
-
-    // onInput cannot recompute how many tracks fit per page, so publish it.
-    _pageCount = pageCount;
-    if (_page < 0) _page = 0;
-    if (_page > pageCount - 1) _page = pageCount - 1;
-
-    var evTargets = {};
-    var startIdx = _page * perPage;
-    var tracks = allTracks.slice(startIdx, startIdx + perPage);
-    var n = tracks.length;
-    var trackW = (areaW - trackGap * (n - 1)) / n;
-    var packed = !!plan.packed;
-    var range = pageTimeRange(tracks, planStart, planEnd, packed || plan.pageScale);
-    var start = range.start;
-    var end = range.end;
-    var nt = env.system && env.system.time;
-    var nd = (nt instanceof Date) ? nt : (typeof nt === 'number' ? new Date(nt) : null);
-    var nowH = null;
-    var currentPageDate = tracks[0] && tracks[0].date ? tracks[0].date : planDate(env);
-    if (planIsMultiDay(plan)) {
-      var dayTag = fmtDay(currentPageDate);
-      var pageSub = dayTag + (subtitle ? ' - ' + subtitle : '');
-      if (embedded) {
-        if (env.cacheShared) env.cacheShared('_modalHdr', { title: title, subtitle: pageSub });
-      } else {
-        // Header was drawn before the page was known; repaint it with the day.
-        ctx.setColor('#ffffff');
-        ctx.fillRect(0, 0, W, y);
-        ctx.setColor('#000000');
-        drawHeader(ctx, env, title, { subtitle: pageSub });
-      }
-    }
-    if (nd && currentPageDate === dateKey(env)) {
-      nowH = nd.getHours() + nd.getMinutes() / 60;
-      if (nowH < 12) nowH += 24; // past-midnight maps onto the 24..28 scale
-    }
-
-    // --- track headers (black bar, white text) ---
-    // Packed plans lane-pack multiple venues per column, so a header can't name
-    // one venue — the venue leads each block's label instead. Hide the bar then.
-    var hdrY = y;
-    ctx.setFont(FONT.small, 'bold');
-    var hdrH = packed ? 0 : textHeight(ctx) + GAP;
-    if (!packed) {
-      for (var t = 0; t < n; t++) {
-        var tx = areaX + t * (trackW + trackGap);
-        drawTrackHeader(ctx, tracks[t], tx, hdrY, trackW, hdrH);
-      }
-    }
-
-    // Footer: standard bottom page indicator + optional Open map button above it.
-    var fpad = uiFooterBottomPad(env);
-    var pagerH = pageCount > 1 ? uiCompactPagerHeight(env) : 0;
-    var mapH = (embedded || plan.hideMapButton) ? 0 : uiPx(env, 48);
-    var pagerTop = H - fpad - pagerH;
-    var mapY = mapH ? (pagerH ? pagerTop - GAP - mapH : H - fpad - mapH) : 0;
-    var topY = hdrY + hdrH + GAP;
-    var bottomY = (mapH ? mapY : pagerTop) - GAP;
-    var span = end - start;
-    var pxH = (bottomY - topY) / span;
-
-    // --- hour grid + labels ---
-    ctx.setFont(FONT.small);
-    for (var h = Math.ceil(start); h <= end; h++) {
-      var gy = topY + (h - start) * pxH;
-      ctx.setColor('#cccccc');
-      ctx.setLineWidth(1);
-      ctx.drawLine(areaX, gy, areaX + areaW, gy);
-      ctx.setColor('#000000');
-      ctx.fillText(fmtHour(h), PAD, gy - FONT.small / 2);
-    }
-
-    drawHourlyWeather(ctx, plan, tracks, PAD, gutterW, topY, start, end, pxH);
-
-    // --- event blocks ---
-    // Short items get a two-line minimum height and are pushed below the
-    // previous block in their track. If that pushes a track past the bottom,
-    // shrink the hour scale for the blocks and retry.
-    var MIN_BH = FONT.small * 2 + 16;
-    function layoutTrack(evs, scale) {
-      var out = [], lastBottom = -1;
-      for (var i = 0; i < evs.length; i++) {
-        var a0 = topY + (evs[i].start - start) * scale;
-        var a1 = topY + (evs[i].end - start) * scale;
-        if (a0 < lastBottom) a0 = lastBottom;
-        if (a1 - a0 < MIN_BH) a1 = a0 + MIN_BH;
-        lastBottom = a1;
-        out.push([a0, a1]);
-      }
-      return { boxes: out, bottom: lastBottom };
-    }
-    // Claim the timeline area first (later zones win on overlap), so a swipe
-    // that starts between blocks is owned by us, not by a host like modal_host.
-    env.hitZone(areaX, topY, areaW, bottomY - topY, 'sched_bg');
-    var blockPxH = pxH;
-    for (var pass = 0; pass < 4; pass++) {
-      var worst = topY;
-      for (var tj = 0; tj < n; tj++) {
-        var lb = layoutTrack(tracks[tj].events || [], blockPxH).bottom;
-        if (lb > worst) worst = lb;
-      }
-      if (worst <= bottomY) break;
-      blockPxH *= (bottomY - topY) / (worst - topY);
-    }
-    for (var ti = 0; ti < n; ti++) {
-      var trk = tracks[ti];
-      var bx = areaX + ti * (trackW + trackGap);
-      var evs = trk.events || [];
-      var boxes = layoutTrack(evs, blockPxH).boxes;
-      for (var ei = 0; ei < evs.length; ei++) {
-        var ev = evs[ei];
-        var y0 = boxes[ei][0];
-        var y1 = boxes[ei][1];
-        var bh = y1 - y0;
-
-        // Tappable: push the event detail view (directions / add to calendar).
-        var evId = 'ev_' + ti + '_' + ei;
-        env.hitZone(bx + 2, y0 + 1, trackW - 4, bh - 2, evId);
-        evTargets[evId] = eventDetail(env, ev, trk);
-
-        // block: white fill, black border
-        ctx.setColor('#ffffff');
-        ctx.fillRect(bx + 2, y0 + 1, trackW - 4, bh - 2);
-        ctx.setColor('#000000');
-        ctx.setLineWidth(uiLine(env, 2));
-        ctx.strokeRect(bx + 2, y0 + 1, trackW - 4, bh - 2);
-        ctx.setLineWidth(1);
-
-        // star = solid black left bar
-        var inset = GAP;
-        if (ev.star) {
-          var starW = uiPx(env, 6);
-          ctx.fillRect(bx + 2, y0 + 1, starW, bh - 2);
-          inset = starW + GAP;
-        }
-
-        var innerX = bx + inset;
-        var innerW = trackW - inset - 6;
-        drawEventLabel(ctx, ev, innerX, y0, y1, innerW);
-      }
-    }
-
-    // --- NOW line (live marker at device time) ---
-    // Only meaningful on TODAY's schedule — a future/past day has no "now" on its
-    // timeline, so don't draw the marker when viewing another date.
-    if (nowH != null) {
-      if (nowH >= start && nowH <= end) {
-        var ny = topY + (nowH - start) * pxH;
-        ctx.setColor('#000000');
-        ctx.setLineWidth(RULE);
-        ctx.drawLine(areaX, ny, areaX + areaW, ny);
-        ctx.setFont(FONT.small);
-        var tag = 'Now ' + fmtHour(nowH);
-        var tw = ctx.measureText(tag).width;
-        ctx.fillRect(areaX + areaW - tw - 10, ny - FONT.small - 5, tw + 10, FONT.small + 5);
-        ctx.setColor('#ffffff');
-        ctx.fillText(tag, areaX + areaW - tw - 5, ny - FONT.small - 2);
-      }
-    }
-
-    // --- footer: Open map button (above) + standard page indicator (bottom) ---
-    // Reset to black — the NOW-line block leaves the draw color white, and
-    // drawButton/drawPageIndicator fill with the ambient color.
-    ctx.setColor('#000000');
-    if (mapH) {
-      ctx.setFont(FONT.body, 'bold');
-      var bw = Math.max(uiPx(env, 160), buttonWidth(ctx, 'Open map') + GAP * 2), bx2 = Math.floor((W - bw) / 2);
-      drawButton(ctx, env, 'Open map', bx2, mapY, bw, mapH, 'open_map', { filled: true, size: FONT.body });
-    }
-    _evTargets = evTargets;
-    drawSchedulePageIndicator(ctx, env, _page, pageCount, PAD, pagerTop, W - 2 * PAD, pagerH);
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, scheduleTree(env));
   }
 };
+
+function scheduleTree(env) {
+  var plan = freshPlan(env);
+  var W = env.w, H = env.h;
+  var embedded = isEmbedded(env);
+  var title = (plan && plan.title) || 'Schedule';
+  var pressed = (env.input || {}).pressed || null;
+
+  var subtitle = plan && plan.subtitle;
+  // Progressive fill: while a background sweep runs, show "updating N/M" and
+  // re-poll (freshPlan reloads the summary each time --fill republishes it).
+  // The AGENT kicks refresh in the background — the widget never fetches.
+  var rs = refreshStatus(env);
+  if (rs) {
+    subtitle = (subtitle ? subtitle + ' · ' : '') + 'updating ' + rs.done + '/' + rs.total;
+    if (env.timer) env.timer(2500);
+  } else if (env.cancelTimers) {
+    env.cancelTimers();
+  }
+  // Embedded: the host owns the header bar (modal_host draws Back + title).
+  // Hand it our real title/subtitle; the timeline starts at top.
+  // Map lives in the header (ours, or modal_host's action), not a bottom button.
+  var hasMap = !!(plan && plan.tracks && plan.tracks.length && !plan.hideMapButton);
+  if (embedded && env.cacheShared) {
+    env.cacheShared('_modalHdr', { title: title, subtitle: subtitle || undefined, action: hasMap ? 'Map' : undefined });
+    if (hasMap && env.cacheShared('_modalActionFired')) {
+      env.cacheShared('_modalActionFired', null);
+      openMap(env);
+    }
+  }
+  var mapAction = hasMap ? { label: 'Map', id: 'open_map', filled: true } : null;
+  var hopts = subtitle || mapAction ? { subtitle: subtitle || undefined, action: mapAction } : null;
+  var y = embedded ? PAD : uiHeaderHeight(env, hopts);
+  var kids = [];
+
+  if (!plan || !plan.tracks || !plan.tracks.length) {
+    // No plan on disk yet. Say what fills this screen and offer the way in.
+    if (!embedded) kids.push(ui.header(env, title, hopts));
+    var action = embedded ? null : (hostSupports(env, 'pty') ? { label: 'Open Terminal', id: 'empty_action' } : null);
+    kids.push(ui.canvas({
+      key: 'empty', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+      deps: [W, H, y, !!action, pressed], transition: _UI_CUT,
+      draw: function (ctx) {
+        ctx.setColor('#ffffff');
+        ctx.fillRect(0, Math.floor(y), W, H - Math.floor(y));
+        ctx.setColor('#000000');
+        drawEmptyState(ctx, env, y, {
+          title: 'No plan yet',
+          body: 'Schedule lays out a day the agent planned for you as side-by-side timelines. Ask in the Terminal, e.g. "plan my Saturday in the Mission", and it shows up here.',
+          action: action
+        });
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+    return ui.zstack({ key: 'sched' }, kids);
+  }
+
+  var gutterW = (plan.weather && plan.weather.hourly) ? 64 : 42;
+  var trackGap = 6;
+  var areaX = PAD + gutterW;
+  var areaW = W - PAD - areaX;
+  // --- paginate tracks so each column stays wide enough for full captions ---
+  var total = plan.tracks.length;
+  var MIN_TRACK_W = 200;
+  var perPage = plan.tracksPerPage || Math.max(1, Math.floor((areaW + trackGap) / (MIN_TRACK_W + trackGap)));
+  if (perPage > total) perPage = total;
+  var pageCount = Math.ceil(total / perPage);
+  _pageCount = pageCount;   // onInput cannot recompute how many tracks fit
+  var page = clampPage(env);
+
+  // Packed plans lane-pack multiple venues per column, so a header can't name
+  // one venue — the venue leads each block's label instead. Hide the bar then.
+  var hdrY = y;
+  var hdrH = plan.packed ? 0 : uiMeasureText(env, 'Mg', FONT.small, 'bold').height + GAP;
+
+  // Footer: standard bottom page indicator (Map is a header action).
+  var fpad = uiFooterBottomPad(env);
+  var pagerH = pageCount > 1 ? uiCompactPagerHeight(env) : 0;
+  // Embedded too (the modal is how the terminal opens it); only a short inline
+  // embed has no room for it.
+  var pagerTop = H - fpad - pagerH;
+  var bandBottom = pagerTop;
+  var g = {
+    perPage: perPage, areaX: areaX, areaW: areaW, gutterW: gutterW, trackGap: trackGap,
+    planStart: plan.start != null ? plan.start : 19, planEnd: plan.end != null ? plan.end : 28,
+    hdrY: hdrY, hdrH: hdrH, topY: hdrY + hdrH + GAP, bottomY: bandBottom - GAP
+  };
+
+  var multiDay = planIsMultiDay(plan);
+  var cur = pageLayout(env, plan, page, g);
+  // Event tap targets for the page on screen (onInput reads them).
+  var evTargets = {};
+  for (var ti = 0; ti < cur.n; ti++) {
+    var evs = cur.tracks[ti].events || [];
+    for (var ei = 0; ei < evs.length; ei++) evTargets['ev_' + ti + '_' + ei] = eventDetail(env, evs[ei], cur.tracks[ti]);
+  }
+  _evTargets = evTargets;
+
+  if (multiDay) {
+    var pageSub = fmtDay(cur.pageDate) + (subtitle ? ' - ' + subtitle : '');
+    if (embedded) {
+      if (env.cacheShared) env.cacheShared('_modalHdr', { title: title, subtitle: pageSub, action: hasMap ? 'Map' : undefined });
+    } else {
+      kids.push(ui.header(env, title, { subtitle: pageSub, action: mapAction }));
+    }
+  } else if (!embedded) {
+    kids.push(ui.header(env, title, hopts));
+  } else if (env.cacheShared) {
+    // In app.modal_host: the host draws the header, so hand it our title.
+    var mh = env.cacheShared('_modalHdr');
+    if (!mh || mh.title !== title || mh.subtitle !== (subtitle || undefined) || mh.action !== (hasMap ? 'Map' : undefined))
+      env.cacheShared('_modalHdr', { title: title, subtitle: subtitle || undefined, action: hasMap ? 'Map' : undefined });
+  }
+
+  // A page canvas spans the screen (untranslated: whole-pixel edges as the
+  // old immediate draw; the last weather label hangs below the band) and is
+  // white only over the band, under the header and the map button.
+  kids.push(ui.pager(env, {
+    key: 'sched', stateKey: 'page', count: pageCount, keys: true,
+    x: 0, y: hdrY, w: W, h: bandBottom - hdrY,
+    indicator: pagerH ? { x: PAD, y: pagerTop, w: W - 2 * PAD, h: pagerH } : null
+  }, function (pg) {
+    var L = pg === page ? cur : pageLayout(env, plan, pg, g);
+    var nowH = nowHours(env, L.pageDate);
+    var nowMin = nowH != null && nowH >= L.start && nowH <= L.end ? Math.floor(nowH * 60) : null;
+    return ui.canvas({
+      key: 'tracks', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+      deps: [_gen, pg, W, H, JSON.stringify(g), nowMin],
+      draw: function (ctx) {
+        ctx.setColor('#ffffff');
+        ctx.fillRect(0, Math.floor(hdrY), W, Math.ceil(bandBottom) - Math.floor(hdrY));
+        drawSchedulePage(ctx, env, plan, L, g, nowH);
+      }
+    });
+  }));
+
+  if (pagerH && pageCount <= 6) {
+    kids.push(ui.canvas({
+      key: 'dots', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+      deps: [W, H, pageCount, pagerTop, pagerH], transition: _UI_CUT,
+      draw: function () { schedulePageDots(env, pageCount, PAD, pagerTop, W - 2 * PAD, pagerH); }
+    }).enter({ opacity: 1, scale: 1 }));
+  }
+  return ui.zstack({ key: 'sched' }, kids);
+}

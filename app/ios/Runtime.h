@@ -27,6 +27,11 @@ int berrry_pixel_gray(int x, int y);
 void berrry_tick(void);
 /* Main's app state: the JS thread's tick watchdog idles in the background. */
 void berrry_set_foreground(int foreground);
+/* A job wants the app running in the background (service.jobs ->
+ * env.keepalive). Any thread. Main.m implements berrry_keepalive_changed,
+ * called on main whenever that flips, and keeps the process awake. */
+int berrry_keepalive_wanted(void);
+void berrry_keepalive_changed(int keep);
 int berrry_stall_ms(void);
 void berrry_stall_log(const char *what, double ms, const char *detail);
 /* Display link, main: advance the layer clock and present through Core

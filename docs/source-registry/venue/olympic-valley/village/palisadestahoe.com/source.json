@@ -1,0 +1,13 @@
+{
+  "host": "palisadestahoe.com",
+  "type": "venue",
+  "name": "Palisades Tahoe",
+  "city": "olympic-valley",
+  "hood": "village",
+  "address": "1960 Olympic Valley Rd, Olympic Valley, CA",
+  "url": "https://www.palisadestahoe.com/",
+  "access": "direct",
+  "genre": "apres / festival",
+  "active": true,
+  "notes": "Seeded Nov 2026 (tahoe-venue-seed.mjs); backend from detect-backend."
+}

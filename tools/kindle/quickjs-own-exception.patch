@@ -1,0 +1,37 @@
+QuickJS 2026-06-04: build_backtrace() decorates rt->current_exception through
+a borrowed reference. If it runs out of memory while building the stack
+string, JS_ThrowOutOfMemory throws a fresh InternalError, JS_Throw frees the
+error being decorated, and build_backtrace then defines `stack` on the freed
+object (SEGV in JS_DefineProperty). Seen with the map's tile decode at the
+Kindle runner's 16MB heap. Both callers now hold their own reference.
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -20547,8 +20547,12 @@
+         /* add the backtrace information now (it is not done
+            before if the exception happens in a bytecode
+            operation */
++        /* Own a reference: running out of memory while building the
++           backtrace throws a new error, which frees this one. */
++        JSValue exc = JS_DupValue(ctx, rt->current_exception);
+         sf->cur_pc = pc;
+-        build_backtrace(ctx, rt->current_exception, NULL, 0, 0, 0);
++        build_backtrace(ctx, exc, NULL, 0, 0, 0);
++        JS_FreeValue(ctx, exc);
+     }
+     if (!rt->current_exception_is_uncatchable) {
+         while (sp > stack_buf) {
+@@ -22221,9 +22225,11 @@
+     JSContext *ctx = s->ctx;
+     int line_num, col_num;
+     line_num = get_line_col(&col_num, s->buf_start, ptr - s->buf_start);
++    JSValue exc;
+     JS_ThrowError2(ctx, JS_SYNTAX_ERROR, fmt, ap, FALSE);
+-    build_backtrace(ctx, ctx->rt->current_exception, s->filename,
+-                    line_num + 1, col_num + 1, 0);
++    exc = JS_DupValue(ctx, ctx->rt->current_exception);
++    build_backtrace(ctx, exc, s->filename, line_num + 1, col_num + 1, 0);
++    JS_FreeValue(ctx, exc);
+     return -1;
+ }
+ 

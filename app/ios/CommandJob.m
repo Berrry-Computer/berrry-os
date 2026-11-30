@@ -1,6 +1,7 @@
 #import "CommandJob.h"
 #import "CommandJS.h"
 #import "CommandRipgrep.h"
+#import "CommandGh.h"
 #import "CommandWasi.h"
 #import "ThreadDirectory.h"
 #import "VirtualPaths.h"
@@ -86,6 +87,7 @@ static void registerNativeCommands(void) {
         BerrryRegisterJSCommand();
         BerrryRegisterWasiCommands();
         BerrryRegisterRipgrepCommand();
+        BerrryRegisterGhCommand();
         runningNativeJobs = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality
                                                   valueOptions:NSPointerFunctionsStrongMemory];
     });

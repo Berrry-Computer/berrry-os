@@ -44,6 +44,7 @@ if [ ! -d "$QJS_DIR" ]; then
         -o "$QJS_DIR.tar.xz"
     tar -xf "$QJS_DIR.tar.xz" -C "$(dirname "$QJS_DIR")"
 fi
+sh "$PROJECT_DIR/tools/kindle/patch-quickjs.sh" "$QJS_DIR"
 # engine/input.c and app/jni/input.c share a basename: name objects by path.
 obj_name() { local p="${1#$PROJECT_DIR/}"; p="${p%.c}"; printf "%s.o" "${p//\//_}"; }
 SRC_FILES="
@@ -51,7 +52,7 @@ $ENGINE/util.c $ENGINE/modules.c $ENGINE/raster.c $ENGINE/canvas.c $ENGINE/canva
 $ENGINE/terminal.c $ENGINE/input.c $ENGINE/env.c $ENGINE/fs.c
 $ENGINE/widgets.c $ENGINE/state.c $ENGINE/runtime.c $ENGINE/bridge_net.c $ENGINE/layers_env.c
 $ENGINE/layers/layer_model.c $ENGINE/layers/layer_cpu.c
-$ENGINE/layers/layer_scene.c $ENGINE/shape.c $ENGINE/bidi.c $ENGINE/midi.c
+$ENGINE/layers/layer_scene.c $ENGINE/shape.c $ENGINE/bidi.c $ENGINE/midi.c $ENGINE/services.c
 $ENGINE/vendor/harfbuzz/src/harfbuzz.cc
 $QJS_DIR/quickjs.c $QJS_DIR/libregexp.c $QJS_DIR/libunicode.c
 $QJS_DIR/cutils.c $QJS_DIR/dtoa.c

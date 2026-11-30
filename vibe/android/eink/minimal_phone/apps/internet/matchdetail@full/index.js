@@ -298,7 +298,9 @@ function drawTimelineEvent(ctx, ev, x, y, w, rowH) {
   ctx.setFont(FONT.small, 'bold');
   var badgeW = ctx.measureText("90+9'").width + GAP;
   var badgeH = textHeight(ctx) + GAP;
-  ctx.fillRect(midX - badgeW / 2, cy - Math.floor(badgeH / 2), badgeW, badgeH);
+  // Whole pixels: the row is painted into a page canvas, whose transform
+  // rounds fractional edges where a plain frame truncated them.
+  ctx.fillRect(Math.floor(midX - badgeW / 2), cy - Math.floor(badgeH / 2), Math.floor(badgeW), Math.floor(badgeH));
   ctx.setColor('#FFFFFF');
   var min = ev.minute || '--';
   var mm = ctx.measureText(min);
@@ -306,7 +308,7 @@ function drawTimelineEvent(ctx, ev, x, y, w, rowH) {
 
   ctx.setColor('#000000');
   var leftX = x;
-  var rightX = midX + badgeW / 2 + GAP;
+  var rightX = Math.floor(midX + badgeW / 2 + GAP);
   var colW = Math.floor((w - badgeW - GAP * 2) / 2);
   var lbl = labelText(ev.label);
   var text = ev.player ? (lbl + '  ' + ev.player) : lbl;
@@ -354,18 +356,10 @@ function drawTimeline(ctx, env, events, home, away, x, y, w, h, live) {
   var listH = Math.max(rowH, h - (y - topY));
   ctx.drawLine(midX, y, midX, y + listH);
   var displayEvents = live ? listEvents.slice().reverse() : listEvents;
-  pageList(ctx, env, {
-    items: displayEvents,
-    y: y,
-    h: listH,
-    rowH: rowH,
-    stateKey: 'timelineScroll',
-    managed: true,
-    renderItem: function(idx, rx, ry, rw) {
-      var real = live ? (listEvents.length - 1 - idx) : idx;
-      drawTimelineEvent(ctx, listEvents[real], x, ry, w, rowH);
-    }
-  });
+  // The paged list itself is a ui.pageList in the tree (matchTree); its
+  // first row on each page draws the centre line down the band.
+  return { y: y, h: listH, rowH: rowH, midX: midX, x: x, w: w, live: live,
+           listEvents: listEvents, displayEvents: displayEvents };
 }
 
 function boxTeams(box) {
@@ -527,111 +521,173 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header, one card for the match summary and
+  // the timeline head (or a message), and the timeline as a ui.pageList.
+  // Without a layer engine render() paints the same tree.
+  layout: function(env) { return uiTreeMode(env) ? matchTree(env) : null; },
+
   render: function(ctx, env) {
-    var p = env.params || {};
-    var league = p.league || 'fifa.world';
-    var eventId = p.event || p.eventId || p.id || '';
-    var W = env.w, H = env.h;
     ctx.clear('#FFFFFF');
-
-    fetchDetail(env, league, eventId);
-    var key = league + ':' + eventId;
-    var box = env.cache(key);
-    var title = p.title || 'Match';
-    var y = drawHeader(ctx, env, title);
-
-    if (!eventId) {
-      ctx.setColor('#000000'); ctx.setFont(FONT.body);
-      centerText(ctx, 'No match selected', y + GAP * 2, W);
-      return;
-    }
-    if (!box || (!box.json && !box.error)) {
-      ctx.setColor('#000000'); ctx.setFont(FONT.body);
-      centerText(ctx, 'Loading match...', y + GAP * 2, W);
-      return;
-    }
-    if (box.error) {
-      ctx.setColor('#000000'); ctx.setFont(FONT.body);
-      centerText(ctx, 'Error: ' + box.error, y + GAP * 2, W);
-      return;
-    }
-
-    var d = summaryData(box.json);
-    var x = PAD, w = W - PAD * 2;
-    var home = d.home, away = d.away;
-    var status = d.status || kickoff(d.date);
-
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.small);
-    centerText(ctx, d.league || league, y, W);
-    y += FONT.small + GAP;
-
-    ctx.setFont(FONT.hero, 'bold');
-    var sc = score(home) + ' - ' + score(away);
-    if (d.state === 'pre') sc = 'vs';
-    centerText(ctx, sc, y, W);
-    var scoreH = ctx.measureText(sc).height;
-
-    ctx.setFont(FONT.body);
-    var hy = y + Math.floor((scoreH - FONT.body) / 2);
-    ctx.fillText(truncateText(ctx, teamAbbr(home) || teamName(home), 120), x, hy);
-    var aw = ctx.measureText(teamAbbr(away) || teamName(away)).width;
-    ctx.fillText(truncateText(ctx, teamAbbr(away) || teamName(away), 120), W - PAD - Math.min(120, aw), hy);
-    y += scoreH + GAP;
-
-    ctx.setFont(FONT.title, 'bold');
-    var names = matchupName(home, away, league);
-    centerText(ctx, truncateText(ctx, names, w), y, W);
-    y += FONT.title + GAP;
-
-    var events = timelineEvents(d.keyEvents, home, away);
-    var compactMatch = d.state === 'in' || (league === 'fifa.world' && events.length);
-    y = ruleAt(ctx, x, y, w);
-
-    if (compactMatch) {
-      y = drawCompactInfo(ctx, d, x, y, w);
-      y = drawCompactStats(ctx, d.boxscore, home, away, x, y, w);
-    } else {
-      y = drawLineText(ctx, 'Status', status, x, y, w);
-      y = drawLineText(ctx, 'Kickoff', kickoff(d.date), x, y, w);
-      if (d.venue) {
-        var loc = d.venue.fullName || d.venue.shortName || '';
-        var city = d.venue.address && d.venue.address.city;
-        if (city) loc += '  ' + city;
-        y = drawLineText(ctx, 'Venue', loc, x, y, w);
-      }
-      y = drawLineText(ctx, 'TV', broadcastText(d.broadcasts), x, y, w);
-      if (d.note) y = drawLineText(ctx, 'Note', d.note, x, y, w);
-      for (var ni = 0; ni < d.notes.length && ni < 2; ni++) {
-        y = drawLineText(ctx, 'Note', d.notes[ni].headline || d.notes[ni].text, x, y, w);
-      }
-
-      y = ruleAt(ctx, x, y, w);
-
-      y = drawStats(ctx, env, d.boxscore, home, away, x, y, w);
-    }
-
-    if (events.length || d.state === 'in') {
-      drawTimeline(ctx, env, events, home, away, x, y, w, H - y - PAD, d.state === 'in');
-    } else {
-      y = sectionLabel(ctx, env, 'Top players', y, { x: x, w: w });
-      ctx.setFont(FONT.small);
-      for (var li = 0; li < d.leaders.length && y < H - PAD; li++) {
-        var t = d.leaders[li].team && d.leaders[li].team.abbreviation || '';
-        var leaders = d.leaders[li].leaders || [];
-        for (var lj = 0; lj < leaders.length && y < H - PAD; lj++) {
-          var top = leaders[lj].leaders && leaders[lj].leaders[0];
-          if (!top || !top.athlete) continue;
-          var stat = top.mainStat ? (top.mainStat.value + ' ' + top.mainStat.label) : top.displayValue;
-          ctx.fillText(truncateText(ctx, t + '  ' + leaders[lj].displayName + ': ' + top.athlete.shortName + '  ' + stat, w), x, y);
-          y += FONT.small + GAP;
-          break;
-        }
-      }
-    }
-
-    if (d.state === 'in') env.timer(15000);
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, matchTree(env));
   },
 
   destroy: function(env) { env.cancelTimers(); }
 };
+
+// A ctx that measures and draws nothing: matchTree runs drawMatch through it
+// to learn where the timeline list lands before any card is painted.
+var _DRAW_NOOPS = ['setColor', 'setAlpha', 'setLineWidth', 'fillText', 'fillRect', 'strokeRect',
+                   'fillRoundRect', 'drawLine', 'fillCircle', 'drawCircle', 'clip', 'unclip',
+                   'fillPolygon', 'save', 'restore', 'translate'];
+function dryCtx(mc) {
+  var o = {};
+  for (var i = 0; i < _DRAW_NOOPS.length; i++) o[_DRAW_NOOPS[i]] = function() {};
+  o.setFont = function(size, face) { mc.setFont(size, face); };
+  o.measureText = function(t) { return mc.measureText(t); };
+  return o;
+}
+
+// The match summary, from y down: score block, info lines or compact info,
+// stats, then the timeline head or the top players. -> the timeline list
+// geometry (drawTimeline's), or null when there is no list.
+function drawMatch(ctx, env, d, league, y) {
+  var W = env.w, H = env.h;
+  var x = PAD, w = W - PAD * 2;
+  var home = d.home, away = d.away;
+  var status = d.status || kickoff(d.date);
+
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+  centerText(ctx, d.league || league, y, W);
+  y += FONT.small + GAP;
+
+  ctx.setFont(FONT.hero, 'bold');
+  var sc = score(home) + ' - ' + score(away);
+  if (d.state === 'pre') sc = 'vs';
+  centerText(ctx, sc, y, W);
+  var scoreH = ctx.measureText(sc).height;
+
+  ctx.setFont(FONT.body);
+  var hy = y + Math.floor((scoreH - FONT.body) / 2);
+  ctx.fillText(truncateText(ctx, teamAbbr(home) || teamName(home), 120), x, hy);
+  var aw = ctx.measureText(teamAbbr(away) || teamName(away)).width;
+  ctx.fillText(truncateText(ctx, teamAbbr(away) || teamName(away), 120), W - PAD - Math.min(120, aw), hy);
+  y += scoreH + GAP;
+
+  ctx.setFont(FONT.title, 'bold');
+  var names = matchupName(home, away, league);
+  centerText(ctx, truncateText(ctx, names, w), y, W);
+  y += FONT.title + GAP;
+
+  var events = timelineEvents(d.keyEvents, home, away);
+  var compactMatch = d.state === 'in' || (league === 'fifa.world' && events.length);
+  y = ruleAt(ctx, x, y, w);
+
+  if (compactMatch) {
+    y = drawCompactInfo(ctx, d, x, y, w);
+    y = drawCompactStats(ctx, d.boxscore, home, away, x, y, w);
+  } else {
+    y = drawLineText(ctx, 'Status', status, x, y, w);
+    y = drawLineText(ctx, 'Kickoff', kickoff(d.date), x, y, w);
+    if (d.venue) {
+      var loc = d.venue.fullName || d.venue.shortName || '';
+      var city = d.venue.address && d.venue.address.city;
+      if (city) loc += '  ' + city;
+      y = drawLineText(ctx, 'Venue', loc, x, y, w);
+    }
+    y = drawLineText(ctx, 'TV', broadcastText(d.broadcasts), x, y, w);
+    if (d.note) y = drawLineText(ctx, 'Note', d.note, x, y, w);
+    for (var ni = 0; ni < d.notes.length && ni < 2; ni++) {
+      y = drawLineText(ctx, 'Note', d.notes[ni].headline || d.notes[ni].text, x, y, w);
+    }
+
+    y = ruleAt(ctx, x, y, w);
+
+    y = drawStats(ctx, env, d.boxscore, home, away, x, y, w);
+  }
+
+  if (events.length || d.state === 'in') {
+    return drawTimeline(ctx, env, events, home, away, x, y, w, H - y - PAD, d.state === 'in') || null;
+  }
+  y = sectionLabel(ctx, env, 'Top players', y, { x: x, w: w });
+  ctx.setFont(FONT.small);
+  for (var li = 0; li < d.leaders.length && y < H - PAD; li++) {
+    var t = d.leaders[li].team && d.leaders[li].team.abbreviation || '';
+    var leaders = d.leaders[li].leaders || [];
+    for (var lj = 0; lj < leaders.length && y < H - PAD; lj++) {
+      var top = leaders[lj].leaders && leaders[lj].leaders[0];
+      if (!top || !top.athlete) continue;
+      var stat = top.mainStat ? (top.mainStat.value + ' ' + top.mainStat.label) : top.displayValue;
+      ctx.fillText(truncateText(ctx, t + '  ' + leaders[lj].displayName + ': ' + top.athlete.shortName + '  ' + stat, w), x, y);
+      y += FONT.small + GAP;
+      break;
+    }
+  }
+  return null;
+}
+
+function matchTree(env) {
+  var p = env.params || {};
+  var league = p.league || 'fifa.world';
+  var eventId = p.event || p.eventId || p.id || '';
+  var W = env.w, H = env.h;
+
+  fetchDetail(env, league, eventId);
+  var key = league + ':' + eventId;
+  var box = env.cache(key);
+  var title = p.title || 'Match';
+  var hdr = ui.header(env, title);
+  var y = uiHeaderHeight(env);
+
+  // Cards start at y 0 under the header (untranslated, so fractional
+  // geometry rounds as render() always did) and are white from y down.
+  function card(k, deps, draw) {
+    return ui.canvas({
+      key: k, x: 0, y: 0, w: W, h: H, origin: 'widget', deps: deps, transition: _UI_CUT,
+      draw: function(c) {
+        c.setColor('#FFFFFF');
+        c.fillRect(0, Math.floor(y), W, H - Math.floor(y));
+        c.setColor('#000000');
+        draw(c);
+      }
+    }).enter({ opacity: 1, scale: 1 });
+  }
+
+  var msg = !eventId ? 'No match selected'
+          : !box || (!box.json && !box.error) ? 'Loading match...'
+          : box.error ? 'Error: ' + box.error : null;
+  if (msg) {
+    return ui.zstack({ key: 'match' }, [hdr, card('msg', [W, H, y, msg], function(c) {
+      c.setFont(FONT.body);
+      centerText(c, msg, y + GAP * 2, W);
+    })]);
+  }
+
+  var d = summaryData(box.json);
+  var mc = env._ctx;
+  mc.save();
+  var list = drawMatch(dryCtx(mc), env, d, league, y);
+  mc.restore();
+  if (d.state === 'in') env.timer(15000);
+
+  var gen = [key, box.fetchedAt || 0];
+  var kids = [hdr, card('summary', [W, H, y, gen], function(c) { drawMatch(c, env, d, league, y); })];
+  if (list) {
+    var perPage = Math.max(1, Math.floor(list.h / list.rowH));
+    kids.push(ui.pageList(env, {
+      items: list.displayEvents,
+      y: list.y,
+      h: list.h,
+      rowH: list.rowH,
+      stateKey: 'timelineScroll',
+      version: gen,
+      renderItem: function(idx, rx, ry, rw, ctx) {
+        // The centre line runs down the whole band, under the rows.
+        if (idx % perPage === 0) ctx.drawLine(list.midX, Math.floor(list.y), list.midX, Math.floor(list.y + list.h));
+        var real = list.live ? (list.listEvents.length - 1 - idx) : idx;
+        drawTimelineEvent(ctx, list.listEvents[real], list.x, ry, list.w, list.rowH);
+      }
+    }));
+  }
+  return ui.zstack({ key: 'match' }, kids);
+}

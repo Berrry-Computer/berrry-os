@@ -221,6 +221,13 @@ function _drawPressed(ctx, x, y, size) {
   ctx.setLineWidth(1);
 }
 
+// A key that should start a home search: one printable character, no Ctrl.
+function _searchChar(input) {
+  var ch = input && input.text;
+  if (!ch || ch.length !== 1 || input.ctrl || input.command) return false;
+  return /[0-9A-Za-z\u00C0-\uFFFF]/.test(ch);
+}
+
 function _launcherIconSize(env, cols) {
   cols = cols || 4;
   var colW = Math.floor((env.w - PAD * 2) / cols);
@@ -594,15 +601,25 @@ module.exports = {
       { spec: 'app.qrscan@full()', label: 'QR Scan', section: 'More', requires: ['camera'] },
       { spec: 'app.converter@full()', label: 'Converter', section: 'More' },
       { spec: 'app.files@full()', label: 'Files', section: 'More' },
+      { spec: 'app.doc@full()', label: 'Docs', section: 'More' },
+      { spec: 'app.sheet@full()', label: 'Sheets', section: 'More' },
+      { spec: 'app.deck@full()', label: 'Decks', section: 'More' },
+      { spec: 'app.sheetapp@full()', label: 'Sheet apps', section: 'More' },
       { spec: 'app.grill@full()', label: 'Grill', section: 'More' },
       { spec: 'app.habits@full()', label: 'Habits', section: 'More' },
       { spec: 'app.wifi@full()', label: 'Connectivity', section: 'More', requires: ['networkStatus'] },
       { spec: 'app.sound@full()', label: 'Sound', section: 'More', requires: ['volumeStatus'] },
       { spec: 'app.sysinfo@full()', label: 'System', section: 'More' },
+      { spec: 'app.sysmon@full()', label: 'Monitor', section: 'More' },
       // Windows programs (docs/berrry-wine.md); only hosts built with the guest.
       { spec: 'app.wine@full()', label: 'Windows', section: 'More', requires: ['wine'] },
       { spec: 'app.soccer@full()', label: 'Soccer', section: 'More', requires: ['network'] },
       { spec: 'app.sfevents@full()', label: 'Bay Events', section: 'More' },
+      // Layers + app GLSL demos (shader on LCD hosts, 1-bit on e-ink, CPU on Kindle).
+      { spec: 'app.tidepool@full()', label: 'Tide Pool', section: 'More' },
+      { spec: 'app.orrery@full()', label: 'Orrery', section: 'More' },
+      { spec: 'app.lantern@full()', label: 'Lantern', section: 'More' },
+      { spec: 'app.lavalamp@full()', label: 'Lava Lamp', section: 'More' },
       // Games
       { spec: 'app.solitaire@full()', label: 'Solitaire', section: 'Games' },
       { spec: 'app.chess@full()', label: 'Chess', section: 'Games' },
@@ -615,6 +632,7 @@ module.exports = {
       { spec: 'app.paperciv@full()', label: 'PaperCiv', section: 'Games' },
       { spec: 'app.paperheroes@full()', label: 'Paper Heroes', section: 'Games' },
       { spec: 'app.inkas@full()', label: 'Inkas', section: 'Games' },
+      { spec: 'app.synthwave@full()', label: 'Synthwave', section: 'Games' },
       // Dev -- hidden unless Settings > Developer tools is on (see _withoutDevApps).
       // Hidden for release, code kept: Voicemail (a design doc, not an app),
       // Email (needs a self-hosted proxy), Digest (same content as home page 0),
@@ -674,6 +692,8 @@ module.exports = {
         return true;
       }
       _pushRecent(s, launchApp.spec);
+      // Launched from the page -1 search: clear the panel's query with it.
+      if ((s.page || 0) === -1) { s.agentPanelAction = 'clear_query'; s.agentQuery = ''; }
       env.navigate(launchApp.spec);
       return true;
     }
@@ -729,7 +749,7 @@ module.exports = {
     // Deliver the action with the next child render instead of launching with
     // the legacy parent query (which is empty on focus-aware hosts).
     if (input.hit === 'new_agent' || input.hit === 'agent_setup' ||
-        (input.hit && input.hit.indexOf('sess:') === 0)) {
+        (input.hit && (input.hit.indexOf('sess:') === 0 || input.hit.indexOf('sr:') === 0))) {
       s.agentPanelAction = input.hit;
       return true;
     }
@@ -753,6 +773,19 @@ module.exports = {
       }
       if ((s.agentQuery || '') !== beforeQ || res.repaint) return true;
       if (input.key === 'ArrowUp' || input.key === 'ArrowDown' || input.key === 'ArrowLeft' || input.key === 'ArrowRight') return true;
+    }
+
+    // Type anywhere: a printable key on the dashboard or an app grid jumps to
+    // the search page (-1). The panel renders in this same frame and, with
+    // nothing focused, the kernel hands it this key too, so it types the
+    // character itself (seeding it here as well typed it twice). Legacy hosts
+    // keep the query here. Clearing the query returns to s.searchFrom.
+    if ((s.page || 0) !== -1 && _searchChar(input)) {
+      s.searchFrom = s.page || 0;
+      if (!env.hasFocus) s.agentQuery = (s.agentQuery || '') + input.text;
+      env.cacheShared('agentQueryCleared', null);
+      s.page = -1;
+      return true;
     }
 
     // System Back / Escape at the nav root: background the task like a normal
@@ -813,6 +846,7 @@ module.exports = {
     if (page < minPage) page = minPage;
     if (page > maxPage) page = maxPage;
     if (page === s.page) return false;
+    s.searchFrom = null;   // paged by hand: no type-anywhere return trip
     // Leaving the agent page drops its prompt focus, so coming back does not
     // reopen a soft/overlay keyboard the user never asked for.
     if (s.page === -1) env.cacheShared('agentPanelBlur', true);
@@ -854,7 +888,20 @@ module.exports = {
   // the agent panel's cacheShared hand-off. The page swipe stays imperative
   // (onInput -> pageSwipeInput); a swipe renders the neighbor while the finger
   // is down and the reconcile seeds its cards at rest (settling()).
+  // A type-anywhere search whose query was cleared (Backspace to empty,
+  // Escape, or a result opened) goes back to the page it jumped from.
+  _searchReturn(env) {
+    var s = env.state;
+    if (!env.cacheShared || !env.cacheShared('agentQueryCleared')) return;
+    env.cacheShared('agentQueryCleared', null);
+    if (s.page !== -1 || s.searchFrom == null) return;
+    s.page = s.searchFrom;
+    s.searchFrom = null;
+    env.cacheShared('agentPanelBlur', true);
+  },
+
   layout(env) {
+    this._searchReturn(env);
     if (!this._treeMode(env)) return null;
     var c = env._ctx;
     c.save();
@@ -934,6 +981,16 @@ module.exports = {
     var gridBodyH = contentH - (FONT.label + GAP * 3);  // minus the section label
     var rowsPerGridPage = Math.max(1, Math.floor(gridBodyH / gridRowH));
     var pages = _gridPages(visibleApps, cols * rowsPerGridPage);
+    // Page -1's search bar matches apps too: hand it the visible tiles, keyed
+    // by their s.apps index so a tap lands on the launcher's own app:<i> path.
+    if (s.page === -1 && env.cacheShared) {
+      var searchApps = [];
+      for (var ai = 0; ai < visibleApps.length; ai++) {
+        var sai = s.apps.indexOf(visibleApps[ai]);
+        if (sai >= 0) searchApps.push({ i: sai, label: visibleApps[ai].label, spec: visibleApps[ai].spec });
+      }
+      env.cacheShared('homeSearchApps', { iconSize: iconSize, apps: searchApps });
+    }
     var minPage = -1;
     var maxPage = pages.length;  // page 0 = dashboard, pages 1..N = grids
     // onInput cannot measure the grid, so publish the bound it needs to clamp.
@@ -1221,6 +1278,7 @@ module.exports = {
   },
 
   render(ctx, env) {
+    this._searchReturn(env);
     var s = env.state;
 
     if (isEmbedded(env) && env.params && env.params.modal === 'box_tracks') {

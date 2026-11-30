@@ -1339,6 +1339,14 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
     long long next_timer = r->timer_ms > 0 ? start + r->timer_ms : 0;
     InputEventBatch input_batch;
     input_batch_reset(&input_batch);
+    /* services/* (service.jobs ...) on the device; reload_js_app restarts
+     * them after a hot reload. Their state sits next to the widgets'. */
+    if (opts->state_path && *opts->state_path) {
+        char *state_dir = dirname_dup(opts->state_path);
+        services_start(ctx, env_obj, r->module_root, state_dir);
+        free(state_dir);
+    }
+    long long last_svc_save = start;
 
     for (;;) {
         if (g_stop_requested) {
@@ -1353,6 +1361,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
             berrry_layers_frame(r);
             layer_wait = berrry_layers_wait_ms(r);
         }
+        if (services_tick(ctx)) r->pending_render = 1;
         /* A layer settle asked for a JS repaint (whenIdle). */
         if (r->pending_render && !touch_started && input_batch.count == 0) {
             r->pending_render = 0;
@@ -1403,7 +1412,13 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
         if (deadline > 0 && now >= deadline) {
             break;
         }
+        if (now - last_svc_save > 1000) { last_svc_save = now; services_save_all(ctx); }
         int timeout = 250;
+        long long svc_due = services_next_due_ms();
+        if (svc_due > 0) {
+            long long remain = svc_due - now;
+            if (remain < timeout) timeout = remain > 0 ? (int)remain : 0;
+        }
         if (deadline > 0) {
             long long remain = deadline - now;
             if (remain < timeout) {
@@ -1906,6 +1921,7 @@ static int interactive_loop(JSRuntime **rtp, JSContext **ctxp, Runner *r, JSValu
     }
 
     close_input_fd(fd, grabbed);
+    services_save_all(ctx);
     /* Persist on the way out. Every other path writes state as part of its
      * render/dispatch cycle, but interactive mode just falls out of its loop --
      * so a device run reported its results only in the log, and any fixture
@@ -2291,6 +2307,7 @@ static void kindle_display_close(Runner *r) {
 
 /* ---- BerrryHost: identity + capabilities ------------------------------ */
 
+#define KINDLE_LIPC_SET "/usr/bin/lipc-set-prop"
 static void kindle_describe(JSContext *ctx, Runner *r, JSValue system, JSValue caps) {
 #ifdef BERRRY_VERSION_NAME
     /* git describe + commit count, baked in by build-berrry-js-runner.sh. */
@@ -2304,6 +2321,12 @@ static void kindle_describe(JSContext *ctx, Runner *r, JSValue system, JSValue c
     JS_SetPropertyStr(ctx, caps, "network", JS_NewBool(ctx, access(resolve_curl(), X_OK) == 0));
     JS_SetPropertyStr(ctx, caps, "pty", JS_NewBool(ctx, BERRRY_HAVE_PTY ? 1 : 0));
     JS_SetPropertyStr(ctx, caps, "terminal", JS_NewBool(ctx, BERRRY_HAVE_PTY ? 1 : 0));
+    /* Plain Linux: nothing suspends the runner while powerd keeps the
+     * screensaver off, which berrry-os-kual.sh does for the whole run (and
+     * restores after), so agents and timers keep going with the screen idle. */
+    int lipc = access(KINDLE_LIPC_SET, X_OK) == 0;
+    JS_SetPropertyStr(ctx, caps, "bgAgent", JS_NewBool(ctx, lipc));
+    JS_SetPropertyStr(ctx, caps, "bgTimer", JS_NewBool(ctx, lipc));
 }
 
 /* ---- BerrryHost: terminals (forkpty) ---------------------------------- */

@@ -1,0 +1,13 @@
+{
+  "host": "tahoeblueeventcenter.com",
+  "type": "venue",
+  "name": "Tahoe Blue Event Center",
+  "city": "stateline",
+  "hood": "casino-core",
+  "address": "Stateline, NV",
+  "url": "https://www.tahoeblueeventcenter.com/",
+  "access": "direct",
+  "genre": "arena / touring",
+  "active": true,
+  "notes": "Seeded Nov 2026 (tahoe-venue-seed.mjs); backend from detect-backend."
+}

@@ -168,51 +168,83 @@ module.exports = {
     return true
   },
 
-  render(ctx, env) {
+  // Retained tree (uiTreeMode) for the list: header, the search/create field
+  // (its own card) and the rows. The note editor (a child widget that reads
+  // input while it renders, with the keyboard up) stays immediate: layout()
+  // is null while a note is open.
+  // Home search opened a note: cacheShared('notesOpen') = its id.
+  _takeOpenRequest(env) {
+    var id = env.cacheShared && env.cacheShared('notesOpen')
+    if (id == null) return
+    env.cacheShared('notesOpen', null)
     var s = env.state
-    var W = env.w, H = env.h
+    if (!this._findNote(s.notes, id)) return
+    s.activeId = id
+    s.keyboardOpen = !softKeyboardHost(env)
+    s.focus = null
+  },
+
+  layout(env) {
+    this._takeOpenRequest(env)
+    if (!uiTreeMode(env)) return null
+    this._consumeAddRequest(env)
+    if (env.state.activeId !== null) return null
+    return this._listTree(env)
+  },
+
+  render(ctx, env) {
+    this._takeOpenRequest(env)
+    var s = env.state
 
     this._consumeAddRequest(env)
 
     if (s.activeId !== null) {
       this._renderEdit(ctx, env)
     } else {
-      this._renderList(ctx, env)
+      ctx.clear('#FFFFFF')
+      if (!uiTreeMode(env)) uiPaintTree(ctx, env, this._listTree(env))
+      else if (notesFieldFocused(env) && env.showKeyboard) env.showKeyboard('text')
     }
   },
 
-  _renderList: function(ctx, env) {
+  _listTree: function(env) {
+    var self = this
     var s = env.state
     var W = env.w, H = env.h
-
-    ctx.clear('#FFFFFF')
-    ctx.setColor('#000000')
-
-    var ly = layoutY(drawHeader(ctx, env, 'Notes'))
+    var kids = [ui.header(env, 'Notes')]
+    var y = uiHeaderSlots(env, 'Notes').top
 
     // Search/create field (round 4: the todo field's natural height)
     var fieldH = Math.max(uiPx(env, 44), uiMinTouchPx(env) - GAP)
-    var fy = ly.reserve(fieldH)
-    inputField(ctx, env, s, 'query', {
-      id: 'search',
-      x: PAD,
-      y: fy,
-      w: W - PAD * 2,
-      h: fieldH,
-      focused: fieldFocusOpt(env),
-      managed: true,
-      placeholder: 'New note or search...'
-    })
+    var fy = y
+    y += fieldH
+    var hint = !s.query && (!softKeyboardHost(env) || s.focus === 'search')
+    kids.push(notesCard('field', 0, fy, W, fieldH, [s.query, notesFieldFocused(env), hint, W, fy, fieldH,
+        env.cache('_fieldSelection:search') || null, env.cache('_fieldCursor:search') || null,
+        env.input.pressed], function(ctx) {  // lint-render-input: allow
+      // The field draws in the font drawHeader left set (title, bold).
+      ctx.setFont(FONT.title, 'bold')
+      inputField(ctx, env, s, 'query', {
+        id: 'search',
+        x: PAD,
+        y: fy,
+        w: W - PAD * 2,
+        h: fieldH,
+        focused: fieldFocusOpt(env),
+        managed: true,
+        placeholder: 'New note or search...'
+      })
 
-    // drawTextField only paints its placeholder while unfocused -- so an empty
-    // focused field showed as a bare box. Draw the hint here, clear of the
-    // caret (an unfocused field already shows the placeholder).
-    if (!s.query && (!softKeyboardHost(env) || s.focus === 'search')) {
-      // Same gray hint the stdlib field draws.
-      drawFieldPlaceholder(ctx, 'New note or search...', PAD + GAP * 2, fy, W - PAD * 2 - GAP * 3, fieldH, { env: env })
-    }
+      // drawTextField only paints its placeholder while unfocused -- so an empty
+      // focused field showed as a bare box. Draw the hint here, clear of the
+      // caret (an unfocused field already shows the placeholder).
+      if (hint) {
+        // Same gray hint the stdlib field draws.
+        drawFieldPlaceholder(ctx, 'New note or search...', PAD + GAP * 2, fy, W - PAD * 2 - GAP * 3, fieldH, { env: env })
+      }
+    }))
 
-    ly.gap(GAP * 2)
+    y += GAP * 2
 
     // Filter and sort
     var filtered = this._filter(s.notes, s.query)
@@ -221,55 +253,57 @@ module.exports = {
     // Draw note list. Round 4: 56dp rows (a natural size, never stretched),
     // the title truncated clear of a plain date caption on the right margin.
     var itemH = Math.max(uiPx(env, 56), uiMinTouchPx(env))
-    var maxVisible = Math.floor((H - ly.y) / itemH)
+    var maxVisible = Math.floor((H - y) / itemH)
     var scroll = Math.min(s.listScroll, Math.max(0, filtered.length - maxVisible))
     s.listScroll = scroll
+    var listY = y
 
-    ctx.clip(0, ly.y, W, H - ly.y)
-
-    if (filtered.length === 0 && s.query.length > 0) {
-      ctx.setFont(FONT.body)
-      centerText(ctx, 'Enter to create "' + s.query + '"', ly.y + PAD, W)
-    } else if (filtered.length === 0) {
-      drawEmptyState(ctx, env, ly.y, {
-        title: 'No notes yet',
-        body: 'Type a title in the field above and press Enter to start a note. Notes are saved as plain text files.'
-      })
-    }
-
-    var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
-    for (var i = scroll; i < filtered.length && i < scroll + maxVisible + 1; i++) {
-      var note = filtered[i]
-      var iy = ly.y + (i - scroll) * itemH
-      var isPressed = pressing(env, 0, iy, W, itemH)
-
-      if (isPressed) {
-        ctx.fillRect(0, iy, W, itemH)
-        ctx.setColor('#FFFFFF')
+    kids.push(notesCard('rows', 0, listY, W, H - listY,
+      [filtered, s.query, scroll, W, H, listY, env.input.pressed], function(ctx) {  // lint-render-input: allow
+      if (filtered.length === 0 && s.query.length > 0) {
+        ctx.setFont(FONT.body)
+        centerText(ctx, 'Enter to create "' + s.query + '"', listY + PAD, W)
+      } else if (filtered.length === 0) {
+        drawEmptyState(ctx, env, listY, {
+          title: 'No notes yet',
+          body: 'Type a title in the field above and press Enter to start a note. Notes are saved as plain text files.'
+        })
       }
 
-      var d = new Date(note.modified)
-      var dateStr = months[d.getMonth()] + ' ' + d.getDate()
-      ctx.setFont(FONT.small)
-      var dateW = ctx.measureText(dateStr).width
-      ctx.fillText(dateStr, W - PAD - dateW, midTextY(ctx, iy, itemH - RULE))
+      var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
+      for (var i = scroll; i < filtered.length && i < scroll + maxVisible + 1; i++) {
+        var note = filtered[i]
+        var iy = listY + (i - scroll) * itemH
+        var isPressed = pressing(env, 0, iy, W, itemH)
 
-      ctx.setFont(FONT.body)
-      ctx.fillText(truncateText(ctx, note.title || 'Untitled', W - PAD * 2 - dateW - GAP * 3), PAD,
-                   midTextY(ctx, iy, itemH - RULE))
+        if (isPressed) {
+          ctx.fillRect(0, iy, W, itemH)
+          ctx.setColor('#FFFFFF')
+        }
 
-      if (isPressed) ctx.setColor('#000000')
+        var d = new Date(note.modified)
+        var dateStr = months[d.getMonth()] + ' ' + d.getDate()
+        ctx.setFont(FONT.small)
+        var dateW = ctx.measureText(dateStr).width
+        ctx.fillText(dateStr, W - PAD - dateW, midTextY(ctx, iy, itemH - RULE))
 
-      ctx.fillRect(PAD, iy + itemH - RULE, W - PAD * 2, RULE)
+        ctx.setFont(FONT.body)
+        ctx.fillText(truncateText(ctx, note.title || 'Untitled', W - PAD * 2 - dateW - GAP * 3), PAD,
+                     midTextY(ctx, iy, itemH - RULE))
 
-      env.hitZone(0, iy, W, itemH, 'note:' + note.id)
-    }
+        if (isPressed) ctx.setColor('#000000')
 
-    ctx.unclip()
+        ctx.fillRect(PAD, iy + itemH - RULE, W - PAD * 2, RULE)
+
+        env.hitZone(0, iy, W, itemH, 'note:' + note.id)
+      }
+    }))
+
     // The 2Hz tick only drives the text cursor blink. On the Kindle a full
     // repaint twice a second is visible flicker and pointless battery drain,
     // so blink only where the panel can keep up.
     if (!isEinkSlow(env)) env.timer(500 - (Date.now() % 500) + 10)
+    return ui.zstack({ key: 'notes' }, kids)
   },
 
   _renderEdit: function(ctx, env) {
@@ -340,4 +374,23 @@ module.exports = {
   },
 
   destroy(env) { env.cancelTimers() }
+}
+
+function notesFieldFocused(env) {
+  return fieldFocusOpt(env) === true || env.state.focus === 'search'
+}
+
+// A retained card in widget coordinates: white under the old draw code (so
+// text blends onto paper exactly as it did in the frame), its hit zones kept.
+function notesCard(key, x, y, w, h, deps, draw) {
+  return ui.canvas({
+    key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true, deps: deps,
+    transition: _UI_CUT,
+    draw: function(c) {
+      c.setColor('#FFFFFF')
+      c.fillRect(x, y, w, h)
+      c.setColor('#000000')
+      draw(c)
+    }
+  }).enter({ opacity: 1, scale: 1 })
 }

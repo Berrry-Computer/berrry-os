@@ -59,6 +59,7 @@ if [ ! -d "$QJS_DIR" ]; then
     [ -f "$QJS_TARBALL" ] || curl -fL "$QJS_URL" -o "$QJS_TARBALL"
     tar -xf "$QJS_TARBALL" -C "$ARTIFACT_DIR"
 fi
+sh "$PROJECT_DIR/tools/kindle/patch-quickjs.sh" "$QJS_DIR"
 
 # Same source list as tools/kindle/build-berrry-js-runner.sh.
 SRC="
@@ -68,7 +69,7 @@ $ENGINE/terminal.c $ENGINE/input.c $ENGINE/env.c $ENGINE/fs.c
 $ENGINE/widgets.c $ENGINE/state.c $ENGINE/runtime.c $ENGINE/bridge_net.c $ENGINE/layers_env.c
 $ENGINE/layers/layer_model.c $ENGINE/layers/layer_cpu.c
 $ENGINE/layers/layer_gpu_none.c $ENGINE/layers/layer_scene.c $ENGINE/shape.c $ENGINE/bidi.c
-$ENGINE/midi.c
+$ENGINE/midi.c $ENGINE/services.c
 $QJS_DIR/quickjs.c $QJS_DIR/libregexp.c $QJS_DIR/libunicode.c
 $QJS_DIR/cutils.c $QJS_DIR/dtoa.c
 "

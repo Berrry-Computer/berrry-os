@@ -224,7 +224,22 @@ engine, and `make ndk` fetches the pinned QuickJS tarball into
 `tools/kindle/artifacts/` on first build (the box needs `curl`). The old
 `scripts/setup-jsc.sh` / `libjsc.so` step is gone from APK builds.
 
-### 5. Persistence — keep the box alive
+### 5. Persistence — stop between builds, keep a saved snapshot
+
+Current practice (2026-11-29): the build box is **stopped** between builds.
+Stop now snapshots the disk reliably (`snapshotAvailable: true`,
+`lastSnapshotStatus: completed`) and keeps it for at least 14 days;
+`scripts/box-rebuild.sh` resumes the box, builds, and stops it again
+(`BOX_KEEP_RUNNING=1` to leave it up). Past 14 days the stopped disk can be
+deleted (`snapshot_data_expired`; bx_ujqnxrxr was lost that way in Oct 2026),
+so the bootstrapped toolchain is also frozen as the saved snapshot
+`berrry-apk-build` (`POST https://boat.dev/api/v1/saved-snapshots`
+`{sandboxId, name}`; no expiry). Restore: `boat new --from berrry-apk-build`,
+then point `BOX_BUILD_ID` at the new box. New boxes have IPv6 addresses;
+`box-rebuild.sh` brackets them for rsync.
+
+The notes below are the June 2026 history:
+
 
 `/stop` *should* snapshot the disk and `/resume` *should* restore it (per
 [long-running-tasks](https://docs.ascii.dev/box/long-running-tasks.md)),

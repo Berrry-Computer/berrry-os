@@ -142,6 +142,7 @@ function appIcon(env, a) {
         env.fs.writeBytes(path, res.bytes);
         delete icons[a.id];
       } else iconFetch.failed[a.id] = true;
+      iconGen++;
     });
   }
   return false;
@@ -162,6 +163,7 @@ function exeIcon(env, a) {
     try { got = WineIcons.extract(bytes); } catch (e) { env.log('[wine] icon ' + a.id + ': ' + e); }
     env.fs.writeBytes(path, WineIcons.pack(got, ver));
     icons[a.id] = got || false;
+    iconGen++;
   }
   if (WineApps.installed(env, a)) {
     var bytes = env.fs.readBytes(f.path);
@@ -177,6 +179,7 @@ function exeIcon(env, a) {
     iconFetch.busy = false;
     if (res && res.status === 200 && res.bytes && res.bytes.length === f.n) keep(res.bytes);
     else iconFetch.failed[a.id] = true;
+    iconGen++;
   });
   return false;
 }
@@ -1207,7 +1210,7 @@ function runGuest(env) {
 function account(env, t0) {
   var p = guest.perf, now = Date.now(), ms = now - t0;
   p.frames++; p.drawMs += ms; p.maxMs = Math.max(p.maxMs, ms);
-  var ver = guest.frame ? guest.frame.version : 0;
+  var ver = guest.picVersion;
   if (ver !== p.lastVersion) { p.versions++; p.lastVersion = ver; }
   var span = now - p.t0;
   if (span >= 2000) {
@@ -1320,7 +1323,7 @@ module.exports = {
   // and data/providers/wine (the vibe-data remote: exe/error, and later()
   // for a key or button released a while after the press).
   _test: { guest: function () { return guest; }, ui: ui, layout: layout, icon: icon, windowTitle: windowTitle,
-    forgetIcon: function (id) { delete icons[id]; delete shadowedIcons[id]; },
+    forgetIcon: function (id) { delete icons[id]; delete shadowedIcons[id]; iconGen++; },
     exe: function () { return guestExe; }, error: function () { return guestErr; },
     later: function (ms, fn) { later.push({ at: Date.now() + (ms | 0), fn: fn }); } },
 
@@ -1395,148 +1398,408 @@ module.exports = {
     });
   },
 
+  // Retained (uiTreeMode): the guest's slice runs here, and the screen is a
+  // tree of layers -- our desktop, one layer per top-level guest window
+  // (moving a window moves its layer; its pixels are redrawn only when the
+  // guest changed them), the open menu, the cursor, the pad, the taskbar and
+  // dialogs (wineTree below). render() then only finishes the frame.
+  layout(env) {
+    if (!treeOn(env)) { ui.frame = null; return null; }
+    var F = step(env);
+    ui.frame = F;
+    return wineTree(env, F);
+  },
+
   render(ctx, env) {
     if (!env.wine) {
       drawUnavailable(ctx, env, 'Wine', 'Windows programs need a host built with the wine guest (BERRRY_WINE=1).');
       return;
     }
-    var t0 = Date.now();
-    var s = ui;
-    var L = layout(env);
-    // The controls as last drawn: what the finger is on now.
-    var band = guest && padShown(env) ? s.padBand : null;
-    var prof = guest && guest.prof, PH = JsProf.PH;
-    function mk(ph, leave) { if (prof) prof.mark(ph, leave); }
+    var F = ui.frame;
+    ui.frame = null;
+    if (F && treeOn(env)) { statZones(env); finish(env, F); return; }
+    // The painted frame (no layer engine, or layers=0): everything into the
+    // framebuffer, the guest's windows flattened by compose().
+    F = step(env);
+    var s = ui, L = F.L;
+    paintUnder(ctx, env, F);
     if (guest) {
-      if (guest.service) guest.service();
-      runLater(env);
-      mk(PH.TICK, 0);
-      // Keys the pad holds, repeats or lets go reach the guest before its slice.
-      Pad.tick(guest, padSpec() || Pad.DEFAULT, band, band ? padFingers(env, band) : null);
-      observeMouse(env);
-      Mouse.tick(guest, mouseCfg(env), guest.view, padFinger(env), env.scale || 1);
-      mk(PH.TICK, 1);
-      runGuest(env);
-      mk(PH.WIN, 0);
-      // A new window opens above the controls when there is room.
-      guest.placeWindows(L.phone ? 0 : 80, band ? Math.floor(band.top / L.z) : 0);
-      // Closing the program (ExitProcess), or its last window going away
-      // (destroyed, not minimised), brings the desktop back.
-      if (guest.mainWindow()) guest.seenWindow = Date.now();
-      var gone = guest.exited || (guest.seenWindow && Date.now() - guest.seenWindow > 1500);
-      if (gone && !guest.fatal) endProgram(env);
-      else if (s.closing && Date.now() - s.closing > CLOSE_GRACE_MS) {
-        endProgram(env, label(guestExe) + ' did not close; ended it');
-      }
-      mk(PH.WIN, 1);
-    }
-    // env.showKeyboard is immediate-mode: the engine clears keyboardVisible
-    // at the start of every frame (engine/runtime.c), so it is asked for on
-    // each frame it should stay up, and simply not asked for to hide it.
-    // The user can also put the keyboard away with the iPad's own key: a
-    // docked keyboard that was up (inset > 0) and is gone turns the toggle
-    // off, so the next tap brings it back instead of doing nothing.
-    var kbInset = env.system && env.system.keyboardInset || 0;
-    if (s.kbd && kbInset > 0) s.kbdSeen = true;
-    else if (s.kbd && s.kbdSeen && !kbInset) s.kbd = s.kbdSeen = false;
-    if (s.kbd && env.showKeyboard) env.showKeyboard('text');
-
-    var single = L.phone && guest, full = false;
-    var top = 0;
-    // Windows keeps its own grays (3D faces, the teal desktop), not paper; the
-    // phone's Berrry header around a program stays paper like every app.
-    var paper = function (on) { if (ctx.setPaper) ctx.setPaper(on); };
-    paper(!!single);
-    mk(PH.CHROME, 0);
-    if (single) {
-      ctx.clear('#FFFFFF');
-      ctx.setColor('#000000');
-      top = drawHeader(ctx, env, windowTitle() || label(guestExe), {
-        actions: [{ label: s.kbd ? 'Kbd ✓' : 'Kbd', id: 'wine_kbd' },
-          { label: s.rclick ? 'Right ✓' : 'Right', id: 'wine_rclick' },
-          { label: padShown(env) ? 'Pad ✓' : 'Pad', id: 'wine_pad' }],
-      });
-    } else {
-      drawDesktop(ctx, env, L);
-    }
-    mk(PH.CHROME, 1);
-    if (guest) {
-      // While a finger holds the mouse the mapping stays put: a fitted view
-      // (phone) refits around a window as it moves, so the window ran away
-      // from a title-bar drag.
-      var v = Mouse.holding() && guest.view ? guest.view : viewRect(env, L, top, s.padBand);
-      guest.view = v;
-      full = !v.desktop && !single;
-      var area = { x: 0, y: top, w: env.w, h: (single || full ? env.h : L.tbY) - top };
-      if (full) { ctx.setColor('#000000'); ctx.fillRect(0, 0, env.w, env.h); }
-      var mcfg = mouseCfg(env);
-      paper(false);
-      drawGuest(ctx, env, L, v, !v.desktop && Mouse.pick(guest, mcfg, v) === 'trackpad' ? area : null);
+      guestView(env, F);
+      if (F.full) { ctx.setColor('#000000'); ctx.fillRect(0, 0, env.w, env.h); }
+      paper(ctx, false);
+      drawGuest(ctx, env, L, F.v, F.trackpad ? F.area : null);
       // Between the phases of a frame the JS mixer is fed and guest
       // threads' imports are answered (lib/_wine.js service): the frame's
       // chrome and controls took 30-50 ms on the A142 (jsprof=1), and with
       // one pump / serve per slice that was the wait.
       if (guest.service) guest.service();
-      paper(!!single);
-      mk(PH.CTRL, 0);
+      paper(ctx, !!F.single);
+      mark(F, JsProf.PH.CTRL, 0);
       // The controls float over the game, translucent, in its empty margins
       // where they fit (the web's touch-controls).
-      band = padBand(ctx, env, area, padPicture(v));
-      var finger = padFinger(env);
-      if (hostSupports(env, 'touch') || (env.params && env.params.cursor === '1')) {
-        Mouse.draw(ctx, env, guest, mcfg, v, !!band, !!(finger && finger.hit === 'wine_win'));
-      }
-      if (band) Pad.draw(ctx, env, padSpec() || Pad.DEFAULT, band);
-      if (full) drawFullChips(ctx, env, finger, s);
-      mk(PH.CTRL, 1);
-      // stats=1: the perf line as a 1 px zone a UI test reads (any layout).
-      if (guest.perf.stat && env.params && env.params.stats) env.hitZone(0, 0, 1, 1, guest.perf.stat.slice(0, 127));
-      if (guest.prof && env.params && env.params.stats) {
-        env.hitZone(1, 0, 1, 1, ('wine_jsprof:' + guest.prof.summary() + ' st=' + (guest.stalls | 0)).slice(0, 127));
-      }
-      if (guest.perf.gpsZone && env.params && env.params.stats) env.hitZone(2, 0, 1, 1, guest.perf.gpsZone.slice(0, 127));
-      var mw = guest.mainWindow();
-      if (single && mw && mw.minimized) {
-        // No taskbar on a phone: the minimised program waits behind a button.
-        ctx.setFont(FONT.body); ctx.setColor('#000000');
-        drawButton(ctx, env, 'Restore ' + (mw.title || label(guestExe)), PAD, top + PAD, env.w - PAD * 2, 72, 'wine_task');
-      }
-      if (guest.fatal) {
-        ctx.setFont(FONT.small); ctx.setColor('#FFFFFF');
-        ctx.fillText('Stopped: ' + guest.fatal, PAD, (single || full ? env.h : L.tbY) - FONT.small - GAP, env.w - PAD * 2);
-      }
+      F.band = padBand(ctx, env, F.area, padPicture(F.v));
+      F.finger = padFinger(env);
+      paintCursor(ctx, env, F);
+      if (F.band) Pad.draw(ctx, env, padSpec() || Pad.DEFAULT, F.band);
+      mark(F, JsProf.PH.CTRL, 1);
+      statZones(env);
     }
-    if (!single && !full) {
-      if ((guestErr || s.note) && !guest) {
-        ctx.setFont(FONT.small); ctx.setColor('#FFFFFF');
-        ctx.fillText(guestErr ? 'Could not start: ' + guestErr : s.note, PAD, L.tbY - FONT.small - GAP, env.w - PAD * 2);
-      }
-      if (s.startOpen) drawStartMenu(ctx, env, L);
-      if (s.taskMenu) drawTaskMenu(ctx, env, L, s);
-      drawTaskbar(ctx, env, L, s);
-    }
+    paintTop(ctx, env, F);
+    if (!F.single && !F.full) drawTaskbar(ctx, env, L, s);
     if (s.dialog) drawDialog(ctx, env, L);
-    s.padBand = guest ? band : null;
-    if (guest) {
-      mk(PH.ACCT, 0);
-      account(env, t0);
-      mk(PH.ACCT, 1);
-      var drawMs = Date.now() - t0 - (guest.sliceMs || 0);
-      guest.drawEma = guest.drawEma == null ? drawMs : guest.drawEma * 0.9 + drawMs * 0.1;
-      // While the program draws, aim at a 16 ms frame, not 16 ms after one:
-      // the timer counts from the end of render, and SkiFree's 32 ms renders
-      // on the A142 came every 54 ms. Idle programs keep the plain 16.
-      var fv = guest.frame ? guest.frame.version : 0, moving = fv !== guest.timedVersion;
-      guest.timedVersion = fv;
-      guest.moving = moving;
-      if (!guest.fatal) env.timer(isInk(env) ? 1000 : moving ? Math.max(1, 16 - (Date.now() - t0)) : 16);
-    } else if (s.job) {
-      env.timer(isInk(env) ? 1000 : 250);      // download progress
-    } else {
-      env.timer(isInk(env) ? 60000 : 15000);   // the clock
-    }
+    finish(env, F);
   },
 };
+
+// ---- one frame, in phases ----------------------------------------------------
+// The painted render is step, paintUnder, the guest picture, the controls,
+// paintTop, taskbar, dialog, finish. layout() runs step and builds the same
+// screen as layers (wineTree); render() then runs finish.
+function treeOn(env) {
+  return !!env.wine && !!env._ctx && uiTreeMode(env) && !(env.params && String(env.params.layers) === '0');
+}
+function mark(F, ph, leave) { if (F.prof) F.prof.mark(ph, leave); }
+function paper(ctx, on) { if (ctx.setPaper) ctx.setPaper(on); }
+
+// The guest's slice and everything that is not drawing.
+function step(env) {
+  var s = ui, L = layout(env);
+  var F = { t0: Date.now(), L: L, prof: guest && guest.prof, top: 0, full: false, single: !!(L.phone && guest) };
+  // The controls as last drawn: what the finger is on now.
+  var band = guest && padShown(env) ? s.padBand : null;
+  F.prevBand = band;
+  if (guest) {
+    if (guest.service) guest.service();
+    runLater(env);
+    mark(F, JsProf.PH.TICK, 0);
+    // Keys the pad holds, repeats or lets go reach the guest before its slice.
+    Pad.tick(guest, padSpec() || Pad.DEFAULT, band, band ? padFingers(env, band) : null);
+    observeMouse(env);
+    Mouse.tick(guest, mouseCfg(env), guest.view, padFinger(env), env.scale || 1);
+    mark(F, JsProf.PH.TICK, 1);
+    runGuest(env);
+    mark(F, JsProf.PH.WIN, 0);
+    // A new window opens above the controls when there is room.
+    guest.placeWindows(L.phone ? 0 : 80, band ? Math.floor(band.top / L.z) : 0);
+    // Closing the program (ExitProcess), or its last window going away
+    // (destroyed, not minimised), brings the desktop back.
+    if (guest.mainWindow()) guest.seenWindow = Date.now();
+    var gone = guest.exited || (guest.seenWindow && Date.now() - guest.seenWindow > 1500);
+    if (gone && !guest.fatal) endProgram(env);
+    else if (s.closing && Date.now() - s.closing > CLOSE_GRACE_MS) {
+      endProgram(env, label(guestExe) + ' did not close; ended it');
+    }
+    mark(F, JsProf.PH.WIN, 1);
+  }
+  F.single = !!(L.phone && guest);
+  // env.showKeyboard is immediate-mode: the engine clears keyboardVisible
+  // at the start of every frame (engine/runtime.c), so it is asked for on
+  // each frame it should stay up, and simply not asked for to hide it.
+  // The user can also put the keyboard away with the iPad's own key: a
+  // docked keyboard that was up (inset > 0) and is gone turns the toggle
+  // off, so the next tap brings it back instead of doing nothing.
+  var kbInset = env.system && env.system.keyboardInset || 0;
+  if (s.kbd && kbInset > 0) s.kbdSeen = true;
+  else if (s.kbd && s.kbdSeen && !kbInset) s.kbd = s.kbdSeen = false;
+  if (s.kbd && env.showKeyboard) env.showKeyboard('text');
+  return F;
+}
+
+// Under the guest: the phone's Berrry header around a program, or our
+// desktop (and a full-screen game's black). Windows keeps its own grays
+// (3D faces, the teal desktop), not paper; the header stays paper.
+function paintUnder(ctx, env, F) {
+  var s = ui;
+  paper(ctx, !!F.single);
+  mark(F, JsProf.PH.CHROME, 0);
+  if (F.single) {
+    ctx.clear('#FFFFFF');
+    ctx.setColor('#000000');
+    F.top = s.headerTop = drawHeader(ctx, env, windowTitle() || label(guestExe), {
+      actions: [{ label: s.kbd ? 'Kbd ✓' : 'Kbd', id: 'wine_kbd' },
+        { label: s.rclick ? 'Right ✓' : 'Right', id: 'wine_rclick' },
+        { label: padShown(env) ? 'Pad ✓' : 'Pad', id: 'wine_pad' }],
+    });
+  } else {
+    drawDesktop(ctx, env, F.L);
+  }
+  mark(F, JsProf.PH.CHROME, 1);
+}
+
+// What part of the guest screen shows where (viewRect), once per frame.
+function guestView(env, F) {
+  var L = F.L;
+  // While a finger holds the mouse the mapping stays put: a fitted view
+  // (phone) refits around a window as it moves, so the window ran away
+  // from a title-bar drag.
+  var v = Mouse.holding() && guest.view ? guest.view : viewRect(env, L, F.top, ui.padBand);
+  guest.view = v;
+  F.v = v;
+  F.full = !v.desktop && !F.single;
+  F.area = { x: 0, y: F.top, w: env.w, h: (F.single || F.full ? env.h : L.tbY) - F.top };
+  F.mcfg = mouseCfg(env);
+  // As a trackpad the whole screen around the picture is the pad (the
+  // web's canvas covers it).
+  F.trackpad = !v.desktop && Mouse.pick(guest, F.mcfg, v) === 'trackpad';
+}
+
+function paintCursor(ctx, env, F) {
+  if (hostSupports(env, 'touch') || (env.params && env.params.cursor === '1')) {
+    Mouse.draw(ctx, env, guest, F.mcfg, F.v, !!F.band, !!(F.finger && F.finger.hit === 'wine_win'));
+  }
+}
+
+// stats=1: the perf line as a 1 px zone a UI test reads (any layout).
+function statZones(env) {
+  if (!guest || !(env.params && env.params.stats)) return;
+  if (guest.perf.stat) env.hitZone(0, 0, 1, 1, guest.perf.stat.slice(0, 127));
+  if (guest.prof) env.hitZone(1, 0, 1, 1, ('wine_jsprof:' + guest.prof.summary() + ' st=' + (guest.stalls | 0)).slice(0, 127));
+  if (guest.perf.gpsZone) env.hitZone(2, 0, 1, 1, guest.perf.gpsZone.slice(0, 127));
+}
+
+// Over the guest, under the taskbar: the full-screen chips, the phone's
+// Restore button, a stopped program's reason, the boot note, the Start and
+// task menus.
+function paintTop(ctx, env, F) {
+  var s = ui, L = F.L, single = F.single, full = F.full;
+  if (guest) {
+    if (full) drawFullChips(ctx, env, F.finger, s);
+    var mw = guest.mainWindow();
+    if (single && mw && mw.minimized) {
+      // No taskbar on a phone: the minimised program waits behind a button.
+      ctx.setFont(FONT.body); ctx.setColor('#000000');
+      drawButton(ctx, env, 'Restore ' + (mw.title || label(guestExe)), PAD, F.top + PAD, env.w - PAD * 2, 72, 'wine_task');
+    }
+    if (guest.fatal) {
+      ctx.setFont(FONT.small); ctx.setColor('#FFFFFF');
+      ctx.fillText('Stopped: ' + guest.fatal, PAD, (single || full ? env.h : L.tbY) - FONT.small - GAP, env.w - PAD * 2);
+    }
+  }
+  if (!single && !full) {
+    if ((guestErr || s.note) && !guest) {
+      ctx.setFont(FONT.small); ctx.setColor('#FFFFFF');
+      ctx.fillText(guestErr ? 'Could not start: ' + guestErr : s.note, PAD, L.tbY - FONT.small - GAP, env.w - PAD * 2);
+    }
+    if (s.startOpen) drawStartMenu(ctx, env, L);
+    if (s.taskMenu) drawTaskMenu(ctx, env, L, s);
+  }
+}
+function topShown(F) {
+  var s = ui;
+  if (guest && (F.full || guest.fatal)) return true;
+  var mw = guest && guest.mainWindow();
+  if (F.single && mw && mw.minimized) return true;
+  return !F.single && !F.full && (((guestErr || s.note) && !guest) || s.startOpen || s.taskMenu);
+}
+
+function finish(env, F) {
+  var s = ui;
+  s.padBand = guest ? F.band || null : null;
+  if (guest) {
+    mark(F, JsProf.PH.ACCT, 0);
+    account(env, F.t0);
+    mark(F, JsProf.PH.ACCT, 1);
+    var drawMs = Date.now() - F.t0 - (guest.sliceMs || 0);
+    guest.drawEma = guest.drawEma == null ? drawMs : guest.drawEma * 0.9 + drawMs * 0.1;
+    // While the program draws, aim at a 16 ms frame, not 16 ms after one:
+    // the timer counts from the end of render, and SkiFree's 32 ms renders
+    // on the A142 came every 54 ms. Idle programs keep the plain 16.
+    var fv = guest.picVersion, moving = fv !== guest.timedVersion;
+    guest.timedVersion = fv;
+    guest.moving = moving;
+    if (!guest.fatal) env.timer(isInk(env) ? 1000 : moving ? Math.max(1, 16 - (Date.now() - F.t0)) : 16);
+  } else if (s.job) {
+    env.timer(isInk(env) ? 1000 : 250);      // download progress
+  } else {
+    env.timer(isInk(env) ? 60000 : 15000);   // the clock
+  }
+}
+
+// ---- the retained screen ----------------------------------------------------
+// One layer per top-level guest window, like wine-assembly's renderer keeps a
+// back canvas per window: guest.layers() hands each visible window's picture
+// with a counter `n` that moves only when its pixels did, and that counter
+// (plus how the picture is cut and scaled) is the canvas's deps. A window
+// drag changes the layer's x/y and nothing else; a busy window repaints its
+// own layer, not the desktop or its neighbours. On INK a window being
+// dragged by its caption stays where it was until the finger lifts (one
+// e-ink refresh for the move); on VSYNC it follows the finger.
+// z bands: our desktop 0 (its icon zones above it), the guest desktop 950,
+// windows 1000 + 2 * order, unclaimed GPU frames 40000, the open menu
+// 50000, cursor 60000, pad 61000, top chrome 62000, taskbar 63000, dialog
+// 64000 (each canvas's captured zones sit just above it).
+// The stdlib's env.ui tree builders (this file's own `ui` is the shell's state).
+var T = null;
+var WIN_CUT = { duration: 0, ease: 'linear', enterScale: 1, exitScale: 1 };
+var iconGen = 0;
+function cut(node) { return node.enter({ opacity: 1, scale: 1 }).exit({ duration: 0 }); }
+
+// Guest rect -> screen rect through the view (floats), clamped to what the
+// view shows; null when nothing of it shows.
+function viewPart(v, x, y, w, h) {
+  var b = v.src;
+  var x0 = Math.max(x, b.x), y0 = Math.max(y, b.y), x1 = Math.min(x + w, b.x + b.w), y1 = Math.min(y + h, b.y + b.h);
+  if (x1 <= x0 || y1 <= y0) return null;
+  return { gx: x0, gy: y0, gw: x1 - x0, gh: y1 - y0,
+    sx: v.x + (x0 - b.x) * v.s, sy: v.y + (y0 - b.y) * v.s, sw: (x1 - x0) * v.s, sh: (y1 - y0) * v.s };
+}
+// A canvas showing guest picture `pic` (whose top-left is guest (px, py))
+// for the part of guest rect (x, y, w, h) the view shows.
+function picNode(key, v, pic, px, py, x, y, w, h, z, hit) {
+  var p = viewPart(v, x, y, w, h);
+  if (!p || !pic) return null;
+  var cx = Math.floor(p.sx), cy = Math.floor(p.sy);
+  var cw = Math.max(1, Math.ceil(p.sx + p.sw) - cx), ch = Math.max(1, Math.ceil(p.sy + p.sh) - cy);
+  var sx = p.gx - px, sy = p.gy - py, smooth = v.s < 1;
+  return cut(T.canvas({ key: key, x: cx, y: cy, w: cw, h: ch, z: z, hit: hit || '', transition: WIN_CUT,
+    deps: [pic.n, sx, sy, p.gw, p.gh, p.sx - cx, p.sy - cy, p.sw, p.sh, cw, ch],
+    draw: function (c) {
+      paper(c, false);
+      c.setImageSmoothing(smooth);
+      c.drawImage(pic, sx, sy, p.gw, p.gh, p.sx - cx, p.sy - cy, p.sw, p.sh);
+    } }));
+}
+
+// The pixel under screen point (x, y) as the layers show it: for the pad's
+// keys, which pick a dark or light face by what they sit on (lightAt reads
+// the frame in the painted path; a layer has nothing under it to read).
+function underPixel(F, x, y) {
+  var v = F.v, Ls = F.layers;
+  function at(pic, ox, oy, gx, gy) {
+    if (!pic) return null;
+    var px = gx - ox, py = gy - oy;
+    if (px < 0 || py < 0 || px >= pic.width || py >= pic.height) return null;
+    var o = (py * pic.width + px) * 4, d = pic.data;
+    return d[o + 3] ? [d[o], d[o + 1], d[o + 2], 255] : null;
+  }
+  if (v && Ls && x >= v.x && y >= v.y && x < v.x + v.w && y < v.y + v.h) {
+    var g = toGuest(v, x, y), p = null;
+    if (Ls.menu) p = at(Ls.menu.pic, Ls.menu.x, Ls.menu.y, g.x, g.y);
+    if (!p && Ls.screen) p = at(Ls.screen, 0, 0, g.x, g.y);
+    for (var i = Ls.windows.length - 1; !p && i >= 0; i--) {
+      var w = Ls.windows[i];
+      if (g.x >= w.x && g.y >= w.y && g.x < w.x + w.w && g.y < w.y + w.h) p = at(w.pic, w.x, w.y, g.x, g.y);
+    }
+    if (!p && Ls.desk && !v.desktop) p = at(Ls.desk, 0, 0, g.x, g.y);
+    if (p) return p;
+  }
+  if (F.full) return [0, 0, 0, 255];
+  if (F.single) return [255, 255, 255, 255];
+  return [0, 128, 128, 255];
+}
+// Which of the pad's keys sit on a light backdrop (Pad's lightAt points).
+function padLight(F, band) {
+  var bits = '';
+  function lit(x, y) {
+    var p = underPixel(F, Math.max(0, Math.round(x)), Math.max(0, Math.round(y)));
+    bits += (p[0] * 0.3 + p[1] * 0.59 + p[2] * 0.11) > 160 ? '1' : '0';
+  }
+  (band.captions || []).forEach(function (c) { lit(c.x, c.y); });
+  if (band.dpad && !band.dpad.joystick) {
+    [[1, 0], [0, 1], [2, 1], [1, 2]].forEach(function (c) { lit(band.dpad.x + c[0] * band.k + 2, band.dpad.y + c[1] * band.k + 2); });
+  }
+  band.items.forEach(function (b) { lit(b.x + b.w / 2, b.y + 1); });
+  return bits;
+}
+
+function wineTree(env, F) {
+  T = env.ui || T;
+  var s = ui, L = F.L, W = env.w, H = env.h, nodes = [];
+  var minute = Math.floor(Date.now() / 60000);
+  var title = guest ? windowTitle() || label(guestExe) : '';
+  var mw = guest && guest.mainWindow(), minimized = !!(mw && mw.minimized);
+  if (F.single) F.top = s.headerTop != null ? s.headerTop : uiHeaderHeight(env);
+  if (guest) {
+    guestView(env, F);
+    var prof = F.prof;
+    if (prof) prof.mark(JsProf.PH.COMPOSE, 0);
+    F.layers = guest.layers({ desk: !F.v.desktop });
+    if (prof) prof.mark(JsProf.PH.COMPOSE, 1);
+    if (guest.service) guest.service();
+    var mc = env._ctx;
+    mc.save();
+    F.band = padBand(mc, env, F.area, padPicture(F.v));
+    mc.restore();
+    F.finger = padFinger(env);
+  }
+  // Our desktop / the phone header / a full-screen game's black.
+  var scr = env.screen || {};
+  nodes.push(cut(T.canvas({ key: 'under', x: 0, y: 0, w: W, h: H, z: 0, origin: 'widget', zones: true, transition: WIN_CUT,
+    deps: [W, H, L.tbY, L.tbH, L.z, env.scale || 1, F.single, F.full, F.top, title, s.kbd, s.rclick, padShown(env),
+      s.sel, s.deskPage || 0, iconGen, desktopIcons(env).length, scr.safeInsetLeft || 0, scr.safeInsetTop || 0, scr.safeInsetRight || 0],
+    draw: function (c) {
+      paintUnder(c, env, F);
+      if (F.full) { c.setColor('#000000'); c.fillRect(0, 0, W, H); }
+    } })));
+  if (guest) {
+    var v = F.v, Ls = F.layers, drag = layersAnimate(env) ? null : guest.dragging();
+    if (!v.desktop) {
+      // The guest's own desktop behind a fitted view.
+      var bg = picNode('gdesk', v, Ls.desk, 0, 0, v.src.x, v.src.y, v.src.w, v.src.h, 950, F.trackpad ? '' : 'wine_win');
+      if (bg) nodes.push(bg);
+      if (F.trackpad) {
+        nodes.push(cut(T.group({ key: 'pad_area', x: F.area.x, y: F.area.y, w: F.area.w, h: F.area.h, z: 960,
+          hit: 'wine_win', transition: WIN_CUT }, [])));
+      }
+    }
+    for (var i = 0; i < Ls.windows.length; i++) {
+      var w = Ls.windows[i], wx = w.x, wy = w.y;
+      // INK: the dragged window stays put until the finger lifts.
+      if (drag && drag.hwnd === w.hwnd) { wx = drag.x0; wy = drag.y0; }
+      var n = picNode('win:' + (w.hwnd >>> 0).toString(16), v, w.pic, wx, wy, wx, wy, w.w, w.h, 1000 + 2 * i, v.desktop ? 'wine_win' : '');
+      if (n) nodes.push(n);
+    }
+    if (Ls.screen) {
+      var sn = picNode('gscreen', v, Ls.screen, 0, 0, v.src.x, v.src.y, v.src.w, v.src.h, 40000, '');
+      if (sn) nodes.push(sn);
+    }
+    if (Ls.menu) {
+      var m = Ls.menu, mn = picNode('menu', v, m.pic, m.x, m.y, m.x, m.y, m.w, m.h, 50000, v.desktop ? 'wine_win' : '');
+      if (mn) nodes.push(mn);
+    }
+    var sp = (hostSupports(env, 'touch') || (env.params && env.params.cursor === '1')) ?
+      Mouse.spot(guest, F.mcfg, v, !!F.band, !!(F.finger && F.finger.hit === 'wine_win')) : null;
+    if (sp) {
+      var img = sp.cur.image, R = Math.ceil(sp.u * Math.max(48, img ? Math.max(img.width, img.height) + 4 : 0));
+      var kx = Math.floor(sp.x) - R, ky = Math.floor(sp.y) - R;
+      var ckey = img ? 'i' + (guest.cursorHandle >>> 0) : sp.cur.shape;
+      nodes.push(cut(T.canvas({ key: 'cursor', x: kx, y: ky, w: 2 * R, h: 2 * R, z: 60000, transition: WIN_CUT,
+        deps: [ckey, sp.u, sp.x - Math.floor(sp.x), sp.y - Math.floor(sp.y), R],
+        draw: function (c) { paper(c, !!F.single); Mouse.drawAt(c, sp.cur, sp.x - kx, sp.y - ky, sp.u); } })));
+    }
+    if (F.band) {
+      var band = F.band, spec = padSpec() || Pad.DEFAULT;
+      nodes.push(cut(T.canvas({ key: 'pad', x: 0, y: 0, w: W, h: H, z: 61000, origin: 'widget', zones: true, transition: WIN_CUT,
+        deps: [guestExe || '', JSON.stringify(band), JSON.stringify(Pad._state.f), padLight(F, band)],
+        draw: function (c) {
+          paper(c, !!F.single);
+          var read = c.getImageData;
+          // lightAt asks what is under a key: the layers below, not this one.
+          try { c.getImageData = function (x, y) { return { data: underPixel(F, x, y) }; }; } catch (e) { /* read-only ctx */ }
+          try { Pad.draw(c, env, spec, band); } finally { try { c.getImageData = read; } catch (e2) { /* ignore */ } }
+        } })));
+    }
+  }
+  if (topShown(F)) {
+    nodes.push(cut(T.canvas({ key: 'top', x: 0, y: 0, w: W, h: H, z: 62000, origin: 'widget', zones: true, transition: WIN_CUT,
+      deps: [W, H, L.tbY, L.z, F.single, F.full, F.top, minimized, title, guest ? guest.fatal || '' : '', guestErr || '', s.note || '',
+        !!guest, s.startOpen, s.taskMenu, s.kbd, padShown(env), F.finger ? F.finger.hit || '' : '', startItems(env).length, iconGen,
+        JSON.stringify(s.taskRect || null), mw ? mw.hwnd : 0],
+      draw: function (c) { paper(c, !!F.single); paintTop(c, env, F); } })));
+  }
+  if (!F.single && !F.full) {
+    nodes.push(cut(T.canvas({ key: 'taskbar', x: 0, y: L.tbY, w: W, h: L.tbH, z: 63000, origin: 'widget', zones: true, transition: WIN_CUT,
+      deps: [W, L.tbY, L.tbH, L.z, s.startOpen, s.kbd, s.rclick, guestExe || '', padShown(env), s.showFps,
+        guest ? guest.perf.fps : null, guest ? guest.perf.avgMs : null, minute, title, minimized, iconGen],
+      draw: function (c) { paper(c, false); drawTaskbar(c, env, L, s); } })));
+  }
+  if (s.dialog) {
+    nodes.push(cut(T.canvas({ key: 'dialog', x: 0, y: 0, w: W, h: H, z: 64000, origin: 'widget', zones: true, transition: WIN_CUT,
+      deps: [W, H, L.tbY, L.z, JSON.stringify(dialogContent(s.dialog))],
+      draw: function (c) { paper(c, !!F.single); drawDialog(c, env, L); } })));
+  }
+  return T.zstack({ key: 'wine' }, nodes);
+}
 
 // Guest thread 0 may run on its own pthread (env.wine.threads): JS holds its
 // instance lock from the first export call of a render or input batch, so

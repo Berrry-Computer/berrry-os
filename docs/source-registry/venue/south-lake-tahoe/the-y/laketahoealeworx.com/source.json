@@ -1,0 +1,19 @@
+{
+  "host": "laketahoealeworx.com",
+  "type": "venue",
+  "name": "Lake Tahoe AleWorX",
+  "city": "south-lake-tahoe",
+  "hood": "the-y",
+  "address": "2050 Lake Tahoe Blvd, South Lake Tahoe, CA",
+  "url": "https://laketahoealeworx.com/",
+  "access": "js-api",
+  "genre": "local / free nightly",
+  "active": true,
+  "notes": "Seeded Nov 2026 (tahoe-venue-seed.mjs); backend from detect-backend.",
+  "backend": {
+    "kind": "the-events-calendar"
+  },
+  "lat": 38.9148202,
+  "lon": -120.0022355,
+  "geo_verified": true
+}

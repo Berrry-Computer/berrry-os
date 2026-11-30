@@ -111,6 +111,167 @@ function minesLayout(ctx, env, s, topY) {
   };
 }
 
+// Press feedback dep: drawButton inverts from where the finger landed, so a
+// card with buttons repaints when a press lands inside it.
+function downIn(env, x, y, w, h) {
+  var t = env.input && env.input.touch;  // lint-render-input: allow
+  return t && t.down && t.downX >= x && t.downX < x + w && t.downY >= y && t.downY < y + h
+    ? [t.downX, t.downY] : null;
+}
+
+// The board as a string: what the grid card shows.
+function boardKey(s) {
+  var out = '';
+  for (var r = 0; r < s.rows; r++)
+    for (var c = 0; c < s.cols; c++) {
+      var cell = s.board[r][c];
+      out += cell.state + (cell.mine ? 'm' : '') + cell.adj;
+    }
+  return out;
+}
+
+function minesCard(key, x, y, w, h, deps, draw) {
+  return ui.canvas({
+    key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true,
+    deps: deps, transition: _UI_CUT,
+    // Opaque white under the old draw code, so glyph edges blend onto paper
+    // as they did in the frame (overlapping glyphs like 'ff' differ on a
+    // transparent texture).
+    draw: function(ctx) { ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h); draw(ctx); }
+  }).enter({ opacity: 1, scale: 1 });
+}
+
+function minesTree(env, self) {
+  var s = env.state;
+  var W = env.w, H = env.h;
+  var y = uiHeaderHeight(env);
+  var hdr = ui.header(env, 'Mines');
+
+  if (!s.board) {
+    // Menu screen
+    return ui.zstack({ key: 'mines' }, [hdr, minesCard('menu', 0, y, W, H - y,
+      [W, H, y, downIn(env, 0, y, W, H - y)],
+      function(ctx) { ctx.setColor('#000000'); self._drawMenu(ctx, env, y); })]);
+  }
+
+  // Timer
+  if (s.started && !s.gameOver && !s.won) {
+    s.time = Math.floor((Date.now() - s.startTime) / 1000);
+    env.timer(1000);
+  }
+
+  var layout = minesLayout(null, env, s, y);
+
+  var cellSz = layout.cellSz;
+  var ox = layout.ox;
+  var oy = layout.oy;
+  var totalW = layout.totalW;
+  var totalH = layout.totalH;
+
+  // Store grid geometry for input handling
+  s._ox = ox; s._oy = oy; s._cellSz = cellSz;
+
+  var flags = countFlags(s.board, s.rows, s.cols);
+  var stats = minesCard('stats', 0, layout.statsY, W, layout.statsH,
+    [W, layout.statsY, layout.statsH, flags, s.mines, s.time],
+    function(ctx) {
+      // Info bar
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.body);
+      var infoLeft = '\u2691 ' + flags + '/' + s.mines;
+      var infoRight = '\u23F1 ' + formatSec(s.time);
+      var infoY = layout.statsY + Math.floor((layout.statsH - FONT.body) / 2);
+      ctx.fillText(infoLeft, PAD, infoY);
+      rightText(ctx, infoRight, infoY, W);
+    });
+
+  var grid = minesCard('grid', ox, oy, totalW, totalH,
+    [ox, oy, cellSz, s.rows, s.cols, boardKey(s), !!s.gameOver, !!s.won],
+    function(ctx) {
+      ctx.setColor('#000000');
+      // Single hitZone for entire grid instead of per-cell
+      if (!s.gameOver && !s.won) {
+        env.hitZone(ox, oy, totalW, totalH, 'grid');
+      }
+
+      for (var r = 0; r < s.rows; r++) {
+        for (var c = 0; c < s.cols; c++) {
+          var cell = s.board[r][c];
+          var cx = ox + c * cellSz;
+          var cy = oy + r * cellSz;
+
+          if (cell.state === CELL_REVEALED) {
+            ctx.setColor('#FFFFFF');
+            ctx.fillRect(cx, cy, cellSz, cellSz);
+            ctx.setColor('#000000');
+            ctx.strokeRect(cx, cy, cellSz, cellSz);
+            if (cell.mine) {
+              ctx.fillCircle(cx + Math.floor(cellSz / 2), cy + Math.floor(cellSz / 2), Math.max(3, Math.floor(cellSz * 0.22)));
+            } else if (cell.adj > 0) {
+              ctx.setFont(clamp(Math.floor(cellSz * 0.62), FONT.small, FONT.jumbo));
+              var numStr = '' + cell.adj;
+              var tm = ctx.measureText(numStr);
+              ctx.fillText(numStr, cx + Math.floor((cellSz - tm.width) / 2), cy + Math.floor((cellSz - tm.height) / 2));
+            }
+          } else if (cell.state === CELL_FLAGGED) {
+            ctx.setColor('#000000');
+            ctx.fillRect(cx, cy, cellSz, cellSz);
+            ctx.setColor('#FFFFFF');
+            ctx.setFont(clamp(Math.floor(cellSz * 0.62), FONT.small, FONT.jumbo));
+            var ftm = ctx.measureText('\u2691');
+            ctx.fillText('\u2691', cx + Math.floor((cellSz - ftm.width) / 2), cy + Math.floor((cellSz - ftm.height) / 2));
+            ctx.setColor('#000000');
+          } else {
+            // Unrevealed: stippled fill with black border
+            ctx.setColor('#FFFFFF');
+            ctx.fillRect(cx, cy, cellSz, cellSz);
+            ctx.setColor('#000000');
+            fillStipple(ctx, cx + 1, cy + 1, cellSz - 2, cellSz - 2);
+            ctx.strokeRect(cx, cy, cellSz, cellSz);
+          }
+
+          if (s.gameOver && cell.mine && cell.state !== CELL_REVEALED) {
+            ctx.setColor('#000000');
+            ctx.fillCircle(cx + Math.floor(cellSz / 2), cy + Math.floor(cellSz / 2), Math.max(3, Math.floor(cellSz * 0.22)));
+          }
+        }
+      }
+    });
+
+  // Bottom area: status line + footer buttons
+  var footY = layout.gridBottom;
+  var foot = minesCard('foot', 0, footY, W, H - footY,
+    [W, H, footY, layout.statusY, layout.footerY, layout.footerH, layout.footerInset,
+     !!s.gameOver, !!s.won, !!s.flagMode, downIn(env, 0, footY, W, H - footY)],
+    function(ctx) {
+      ctx.setColor('#000000');
+      if (s.gameOver) {
+        ctx.setFont(FONT.title, 'bold');
+        centerText(ctx, 'Game over', layout.statusY, W);
+      } else if (s.won) {
+        ctx.setFont(FONT.title, 'bold');
+        centerText(ctx, 'You win!', layout.statusY, W);
+      }
+
+      ctx.setFont(FONT.body);
+      var btnH = layout.footerH;
+      var footerW = Math.max(1, W - layout.footerInset * 2);
+      var colGap = GAP;
+      var modeW = Math.min(uiTouchSize(env, 170, { min: 132, max: 220 }), Math.floor(footerW * 0.34));
+      var sideW = Math.floor((footerW - modeW - colGap * 2) / 2);
+      if (sideW < 84) {
+        colGap = Math.max(2, Math.floor(GAP / 2));
+        sideW = Math.floor((footerW - modeW - colGap * 2) / 2);
+      }
+      var fx = layout.footerInset;
+      drawButton(ctx, env, 'Menu', fx, layout.footerY, sideW, btnH, 'menu', {});
+      drawButton(ctx, env, s.flagMode ? 'Flag' : 'Reveal', fx + sideW + colGap, layout.footerY, modeW, btnH, 'flag_toggle', s.flagMode ? {filled: true, size: FONT.body} : {size: FONT.body});
+      drawButton(ctx, env, 'New', fx + sideW + colGap + modeW + colGap, layout.footerY, sideW, btnH, 'newgame', {});
+    });
+
+  return ui.zstack({ key: 'mines' }, [hdr, stats, grid, foot]);
+}
+
 module.exports = {
   name: 'app.minesweeper',
   params: {},
@@ -158,117 +319,14 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header card, then the menu card or the stats
+  // (ticking clock), grid and footer cards. Without a layer engine render()
+  // paints the same tree.
+  layout: function(env) { return uiTreeMode(env) ? minesTree(env, this) : null; },
+
   render: function(ctx, env) {
-    var s = env.state;
-    var W = env.w, H = env.h;
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    var y = drawHeader(ctx, env, 'Mines');
-
-    if (!s.board) {
-      // Menu screen
-      this._drawMenu(ctx, env, y);
-      return;
-    }
-
-    // Timer
-    if (s.started && !s.gameOver && !s.won) {
-      s.time = Math.floor((Date.now() - s.startTime) / 1000);
-      env.timer(1000);
-    }
-
-    var layout = minesLayout(ctx, env, s, y);
-
-    // Info bar
-    ctx.setFont(FONT.body);
-    var flags = countFlags(s.board, s.rows, s.cols);
-    var infoLeft = '\u2691 ' + flags + '/' + s.mines;
-    var infoRight = '\u23F1 ' + formatSec(s.time);
-    var infoY = layout.statsY + Math.floor((layout.statsH - FONT.body) / 2);
-    ctx.fillText(infoLeft, PAD, infoY);
-    rightText(ctx, infoRight, infoY, W);
-
-    var cellSz = layout.cellSz;
-    var ox = layout.ox;
-    var oy = layout.oy;
-    var totalW = layout.totalW;
-    var totalH = layout.totalH;
-
-    // Store grid geometry for input handling
-    s._ox = ox; s._oy = oy; s._cellSz = cellSz;
-
-    // Single hitZone for entire grid instead of per-cell
-    if (!s.gameOver && !s.won) {
-      env.hitZone(ox, oy, totalW, totalH, 'grid');
-    }
-
-    for (var r = 0; r < s.rows; r++) {
-      for (var c = 0; c < s.cols; c++) {
-        var cell = s.board[r][c];
-        var cx = ox + c * cellSz;
-        var cy = oy + r * cellSz;
-
-        if (cell.state === CELL_REVEALED) {
-          ctx.setColor('#FFFFFF');
-          ctx.fillRect(cx, cy, cellSz, cellSz);
-          ctx.setColor('#000000');
-          ctx.strokeRect(cx, cy, cellSz, cellSz);
-          if (cell.mine) {
-            ctx.fillCircle(cx + Math.floor(cellSz / 2), cy + Math.floor(cellSz / 2), Math.max(3, Math.floor(cellSz * 0.22)));
-          } else if (cell.adj > 0) {
-            ctx.setFont(clamp(Math.floor(cellSz * 0.62), FONT.small, FONT.jumbo));
-            var numStr = '' + cell.adj;
-            var tm = ctx.measureText(numStr);
-            ctx.fillText(numStr, cx + Math.floor((cellSz - tm.width) / 2), cy + Math.floor((cellSz - tm.height) / 2));
-          }
-        } else if (cell.state === CELL_FLAGGED) {
-          ctx.setColor('#000000');
-          ctx.fillRect(cx, cy, cellSz, cellSz);
-          ctx.setColor('#FFFFFF');
-          ctx.setFont(clamp(Math.floor(cellSz * 0.62), FONT.small, FONT.jumbo));
-          var ftm = ctx.measureText('\u2691');
-          ctx.fillText('\u2691', cx + Math.floor((cellSz - ftm.width) / 2), cy + Math.floor((cellSz - ftm.height) / 2));
-          ctx.setColor('#000000');
-        } else {
-          // Unrevealed: stippled fill with black border
-          ctx.setColor('#FFFFFF');
-          ctx.fillRect(cx, cy, cellSz, cellSz);
-          ctx.setColor('#000000');
-          fillStipple(ctx, cx + 1, cy + 1, cellSz - 2, cellSz - 2);
-          ctx.strokeRect(cx, cy, cellSz, cellSz);
-        }
-
-        if (s.gameOver && cell.mine && cell.state !== CELL_REVEALED) {
-          ctx.setColor('#000000');
-          ctx.fillCircle(cx + Math.floor(cellSz / 2), cy + Math.floor(cellSz / 2), Math.max(3, Math.floor(cellSz * 0.22)));
-        }
-      }
-    }
-
-    // Bottom area
-    if (s.gameOver) {
-      ctx.setFont(FONT.title, 'bold');
-      centerText(ctx, 'Game over', layout.statusY, W);
-    } else if (s.won) {
-      ctx.setFont(FONT.title, 'bold');
-      centerText(ctx, 'You win!', layout.statusY, W);
-    }
-
-    ctx.setFont(FONT.body);
-    var btnH = layout.footerH;
-    var footerW = Math.max(1, W - layout.footerInset * 2);
-    var colGap = GAP;
-    var modeW = Math.min(uiTouchSize(env, 170, { min: 132, max: 220 }), Math.floor(footerW * 0.34));
-    var sideW = Math.floor((footerW - modeW - colGap * 2) / 2);
-    if (sideW < 84) {
-      colGap = Math.max(2, Math.floor(GAP / 2));
-      sideW = Math.floor((footerW - modeW - colGap * 2) / 2);
-    }
-    var fx = layout.footerInset;
-    drawButton(ctx, env, 'Menu', fx, layout.footerY, sideW, btnH, 'menu', {});
-    drawButton(ctx, env, s.flagMode ? 'Flag' : 'Reveal', fx + sideW + colGap, layout.footerY, modeW, btnH, 'flag_toggle', s.flagMode ? {filled: true, size: FONT.body} : {size: FONT.body});
-    drawButton(ctx, env, 'New', fx + sideW + colGap + modeW + colGap, layout.footerY, sideW, btnH, 'newgame', {});
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, minesTree(env, this));
   },
 
   _drawMenu: function(ctx, env, y) {

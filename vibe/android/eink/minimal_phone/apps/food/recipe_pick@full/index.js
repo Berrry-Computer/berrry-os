@@ -39,44 +39,74 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): one card for the caption, rule and pager,
+  // the preview as a ui.widget child. Embedded (modal_host, the usual case)
+  // and hosts without a layer engine paint the same tree from render().
+  layout: function (env) { return uiTreeMode(env) ? pickTree(env) : null; },
+
   render: function (ctx, env) {
-    var W = env.w, H = env.h, n = OPTS.length;
-    ctx.clear('#FFFFFF'); ctx.setColor('#000000');
-    if (env.state.page == null) env.state.page = 0;
-    var page = Math.max(0, Math.min(env.state.page | 0, n - 1));
-
-    // Modal header: title + a "Pick" right-action; fire -> reply the label.
-    if (env.cacheShared) {
-      env.cacheShared('_modalHdr', { title: 'Recipe layout', action: 'Pick' });
-      if (env.cacheShared('_modalActionFired')) {
-        env.cacheShared('_modalActionFired', null);
-        // Persist the choice so app.recipes can adopt it, and reply the label.
-        env.cacheShared('_recipeLayout', OPTS[page].label);
-        emitEmbedResult(env, { type: 'submit', value: OPTS[page].label });
-        return;
-      }
-    }
-
-    env.state.page = page;
-
-    // Caption (round 4): the option name as a caps section label, a plain
-    // "N of M" caption on the right margin.
-    var y = sectionLabel(ctx, env, OPTS[page].label, GAP, { right: (page + 1) + ' of ' + n });
-
-    // Pager pinned to the bottom, one rule above it — drawn BEFORE the child
-    // render (env.render zeroes the draw offset on return).
-    var pagerH = uiPagerHeight(env), pagerY = H - pagerH, bandTop = pagerY - GAP - RULE;
-    ctx.setColor('#000000');
-    drawRule(ctx, env, bandTop);
-    drawPageIndicator(ctx, env, page, n, PAD, pagerY, W - PAD * 2, pagerH);
-
-    // Preview fills the space above the rule.
-    var cTop = y, cH = bandTop - GAP - cTop;
-    if (cH > 32) {
-      var spec = OPTS[page].spec + '()';
-      ctx.clip(PAD, cTop, W - PAD * 2, cH);
-      env.render(spec, { x: PAD, y: cTop, w: W - PAD * 2, h: cH, embedded: true });
-      ctx.unclip();
-    }
+    ctx.clear('#FFFFFF');
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, pickTree(env));
   }
 };
+
+function pickTree(env) {
+  var W = env.w, H = env.h, n = OPTS.length;
+  if (env.state.page == null) env.state.page = 0;
+  var page = Math.max(0, Math.min(env.state.page | 0, n - 1));
+
+  // Modal header: title + a "Pick" right-action; fire -> reply the label.
+  if (env.cacheShared) {
+    env.cacheShared('_modalHdr', { title: 'Recipe layout', action: 'Pick' });
+    if (env.cacheShared('_modalActionFired')) {
+      env.cacheShared('_modalActionFired', null);
+      // Persist the choice so app.recipes can adopt it, and reply the label.
+      env.cacheShared('_recipeLayout', OPTS[page].label);
+      emitEmbedResult(env, { type: 'submit', value: OPTS[page].label });
+      return ui.zstack({ key: 'rpick' }, []);
+    }
+  }
+
+  env.state.page = page;
+
+  // Caption (round 4): the option name as a caps section label, a plain
+  // "N of M" caption on the right margin; sectionLabel's height, for layout.
+  var y = GAP + FONT.label + GAP;
+
+  // Pager pinned to the bottom, one rule above it.
+  var pagerH = uiPagerHeight(env), pagerY = H - pagerH, bandTop = pagerY - GAP - RULE;
+  var pr = env.input.pressed || null;  // lint-render-input: allow
+  // Cards around the preview (a ui.widget draws on the base, under the
+  // cards): the caption, and the rule + pager. In a layer tree the pager is
+  // ui.pagerIndicator (drawPageIndicator makes engine cards of its own on
+  // VSYNC); painted, the card draws drawPageIndicator as before. That card
+  // spans the screen, transparent above the band, so the chevrons draw
+  // untransformed (a texture offset rounds their edges differently).
+  var tree = uiTreeMode(env);
+  var kids = [ui.canvas({
+    key: 'cap', x: 0, y: 0, w: W, h: y, origin: 'widget', zones: true,
+    deps: [W, page], transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF'); ctx.fillRect(0, 0, W, y);
+      sectionLabel(ctx, env, OPTS[page].label, GAP, { right: (page + 1) + ' of ' + n });
+    }
+  }).enter({ opacity: 1, scale: 1 }), ui.canvas({
+    key: 'pager', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+    deps: [W, H, page, tree, tree ? null : pr], transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF'); ctx.fillRect(0, bandTop, W, H - bandTop);
+      ctx.setColor('#000000');
+      drawRule(ctx, env, bandTop);
+      if (!tree) drawPageIndicator(ctx, env, page, n, PAD, pagerY, W - PAD * 2, pagerH);
+    }
+  }).enter({ opacity: 1, scale: 1 })];
+  if (tree) kids.push(ui.pagerIndicator(env, { key: 'ind', page: page, count: n,
+                                               x: PAD, y: pagerY, w: W - PAD * 2, h: pagerH }));
+
+  // Preview fills the space above the rule.
+  var cTop = y, cH = bandTop - GAP - cTop;
+  if (cH > 32) {
+    kids.push(ui.widget(OPTS[page].spec + '()', { x: PAD, y: cTop, w: W - PAD * 2, h: cH }));
+  }
+  return ui.zstack({ key: 'rpick' }, kids);
+}

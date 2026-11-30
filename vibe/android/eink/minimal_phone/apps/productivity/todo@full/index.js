@@ -10,6 +10,11 @@ var STARTERS = [
   'Delete these starters'
 ];
 
+// The tree is the full-screen view only: embedded (a modal, the home page)
+// this app draws its compact view by hand, even when the parent would let a
+// child reconcile its own tree (env.retained).
+function fullTree(env) { return uiTreeMode(env) && !isEmbedded(env); }
+
 function seedStarters(env) {
   var s = env.state;
   if (s.starterSeeded || (s.items && s.items.length)) { s.starterSeeded = true; return; }
@@ -109,7 +114,27 @@ module.exports = {
     return s.scroll !== before;
   },
 
+  // Retained tree (uiTreeMode, full screen only): header, the add field (its
+  // own card: it changes on every keystroke) and the rows. An embedded card
+  // is never in tree mode and keeps the immediate draw below.
+  layout(env) { return fullTree(env) ? todoTree(env) : null; },
+
   render(ctx, env) {
+    if (!fullTree(env)) {
+      if (isEmbedded(env)) { this._renderImmediate(ctx, env); return; }
+      ctx.clear('#FFFFFF');
+      uiPaintTree(ctx, env, todoTree(env));
+      return;
+    }
+    ctx.clear('#FFFFFF');
+    // The field asserts the soft keyboard every frame while focused
+    // (inputField does it while drawing; a kept card is not drawn every frame).
+    if (todoFieldFocused(env) && env.showKeyboard) env.showKeyboard('text');
+  },
+
+  // The embedded (compact) card and the full screen without a layer engine
+  // keep the immediate draw; the full screen on a layer host is the tree.
+  _renderImmediate: function(ctx, env) {
     var s = env.state;
     var W = env.w, H = env.h;
     var compact = isEmbedded(env);
@@ -169,8 +194,8 @@ module.exports = {
     // the checkbox size and the delete column keeps its own >= 72px lane so the
     // two never share a tap.
     // Round 4: 56dp rows (the 56 is a natural size: never stretched).
-    var rowH = compact ? uiTouchSize(env, 60, { min: 56, max: 84 })
-                       : Math.max(uiPx(env, 56), uiMinTouchPx(env));
+    var rowH = compact ? uiTouchSize(env, 72, { min: 64, max: 96 })
+                       : Math.max(uiPx(env, 88), uiMinTouchPx(env) + GAP * 2);
     var availH = H - ly.y - (compact ? PAD : PAD * 2);
     var maxRows = Math.max(1, Math.floor(availH / rowH));
     var listCount = Math.min(items.length, maxRows);
@@ -193,6 +218,8 @@ module.exports = {
       var it = items[vi + scroll];
       var iy = ly.y + vi * rowH;
       var midY = iy + Math.floor(rowH / 2);
+
+      drawPaperCard(ctx, it, iy, W, rowH);
 
       // Checkbox
       var checkX = PAD;
@@ -232,3 +259,141 @@ module.exports = {
 
   destroy(env) { env.cancelTimers(); }
 };
+
+// A row as a cream paper card with a drop shadow; a few faint, fixed flecks
+// (seeded by the item id) suggest paper without obscuring the text.
+function drawPaperCard(ctx, it, iy, W, rowH) {
+  var cardX = PAD / 2;
+  var cardY = iy + GAP / 2;
+  var cardW = W - PAD;
+  var cardH = rowH - GAP;
+  ctx.setColor('#d9d4bb');
+  ctx.fillRect(cardX + 3, cardY + 3, cardW, cardH);
+  ctx.setColor('#fff9d9');
+  ctx.fillRect(cardX, cardY, cardW, cardH);
+  ctx.setColor('#eee7c5');
+  for (var f = 0; f < 18; f++) {
+    var fx = cardX + 4 + ((f * 97 + it.id * 37) % Math.max(1, cardW - 8));
+    var fy = cardY + 4 + ((f * 41 + it.id * 13) % Math.max(1, cardH - 8));
+    ctx.fillRect(fx, fy, 2, 1);
+  }
+  ctx.setColor('#000000');
+  ctx.strokeRect(cardX, cardY, cardW, cardH);
+}
+
+function todoFieldFocused(env) {
+  return fieldFocusOpt(env) === true || env.state.focus === 'todo_input';
+}
+
+// A retained card in widget coordinates: white under the old draw code (so
+// text blends onto paper exactly as it did in the frame), its hit zones kept.
+function todoCard(key, x, y, w, h, deps, draw) {
+  return ui.canvas({
+    key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true, deps: deps,
+    transition: _UI_CUT,
+    draw: function(c) {
+      c.setColor('#FFFFFF');
+      c.fillRect(x, y, w, h);
+      c.setColor('#000000');
+      draw(c);
+    }
+  }).enter({ opacity: 1, scale: 1 });
+}
+
+// The full screen as a tree: same geometry as _renderImmediate's full mode.
+function todoTree(env) {
+  var s = env.state;
+  var W = env.w, H = env.h;
+  var kids = [ui.header(env, 'Todo')];
+  var y = uiHeaderSlots(env, 'Todo').top;
+
+  // Input field
+  var fieldH = Math.max(uiPx(env, 44), uiMinTouchPx(env) - GAP);
+  var fy = y;
+  y += fieldH + GAP * 2;
+  var placeholder = softKeyboardHost(env) ? 'Tap to add a task...' : 'Type then Enter to add...';
+  kids.push(todoCard('field', 0, fy, W, fieldH, [s.query, todoFieldFocused(env), placeholder, W, fy, fieldH,
+      env.cache('_fieldSelection:todo_input') || null, env.cache('_fieldCursor:todo_input') || null,
+      env.input.pressed], function(ctx) {  // lint-render-input: allow
+    // The field draws in the font drawHeader left set (title, bold).
+    ctx.setFont(FONT.title, 'bold');
+    inputField(ctx, env, s, 'query', {
+      id: 'todo_input',
+      x: PAD,
+      y: fy,
+      w: W - PAD * 2,
+      h: fieldH,
+      focused: fieldFocusOpt(env),
+      managed: true,
+      placeholder: placeholder
+    });
+  }));
+
+  // Sort: undone first, then by recency
+  var items = s.items.slice();
+  items.sort(function(a, b) {
+    if (a.done !== b.done) return a.done ? 1 : -1;
+    return b.created - a.created;
+  });
+
+  if (items.length === 0) {
+    var ey = y;
+    kids.push(todoCard('empty', 0, ey, W, H - ey, [W, H, ey], function(ctx) {
+      drawEmptyState(ctx, env, ey, {
+        title: 'All clear',
+        body: 'Type a task in the field above and press Enter to add it. Tap a row to check it off, tap the x to delete it.'
+      });
+    }));
+    return ui.zstack({ key: 'todo' }, kids);
+  }
+
+  // Full-screen rows are a touch target, not a text line: the row height sets
+  // the checkbox size and the delete column keeps its own >= 72px lane so the
+  // two never share a tap.
+  var rowH = Math.max(uiPx(env, 88), uiMinTouchPx(env) + GAP * 2);
+  var availH = H - y - PAD * 2;
+  var maxRows = Math.max(1, Math.floor(availH / rowH));
+  var listCount = Math.min(items.length, maxRows);
+  s.scroll = clampScroll(s.scroll, items.length, maxRows);
+  var scroll = s.scroll;
+
+  var checkSize = uiPx(env, 32);
+  // Delete lane: the X glyph sits on the right margin (drawRowClose); its
+  // tap lane is a full touch target wide.
+  var delW = Math.max(uiPx(env, 28) + PAD, uiMinTouchPx(env));
+  var delX = W - delW;
+  var listY = y;
+
+  kids.push(todoCard('rows', 0, listY, W, availH, [s.items, scroll, W, listY, availH, rowH], function(ctx) {
+    for (var vi = 0; vi < listCount && vi + scroll < items.length; vi++) {
+      var it = items[vi + scroll];
+      var iy = listY + vi * rowH;
+      var midY = iy + Math.floor(rowH / 2);
+      drawPaperCard(ctx, it, iy, W, rowH);
+
+      // Checkbox
+      var checkX = PAD;
+      var checkY = midY - Math.floor(checkSize / 2);
+      ctx.setColor('#000000');
+      drawCheckbox(ctx, env, checkX, checkY, checkSize, !!it.done);
+      env.hitZone(0, iy, delX, rowH, 'toggle:' + it.id);
+
+      // Text
+      ctx.setFont(FONT.body);
+      var tm = ctx.measureText('Mg');
+      var textX = checkX + checkSize + GAP + uiPx(env, 4);
+      var textRight = delX - GAP;
+      var label = truncateText(ctx, it.text, textRight - textX);
+      ctx.fillText(label, textX, midY - Math.floor(tm.height / 2));
+      // Strikethrough when done
+      if (it.done) {
+        var sm = ctx.measureText(label);
+        ctx.fillRect(textX, midY, sm.width, uiLine(env, 2));
+      }
+
+      // Delete
+      drawRowClose(ctx, env, iy, rowH, 'del:' + it.id);
+    }
+  }));
+  return ui.zstack({ key: 'todo' }, kids);
+}

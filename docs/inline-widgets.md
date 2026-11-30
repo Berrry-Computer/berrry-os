@@ -111,6 +111,11 @@ this (each line a standalone paragraph):
 
     +---------------------+
 
+Don't make the box the reply's first line: Claude Code prefixes that line with
+a `⏺` bullet. `trim()` strips `•`/`●`/`⏺` now, but a parser that predates this
+change still misses the top marker. Lead with a line of prose. The on-device
+terminal is only about 42 columns wide, so keep box rows under 40.
+
 Why it parses despite the gaps: `parseWidgetBox` treats an empty inner line as
 filler and `continue`s, so blank rows between the real rows are skipped — top
 marker, `@`-spec, any `?`-params, and the bottom rule just need to appear in

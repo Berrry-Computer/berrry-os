@@ -381,6 +381,13 @@ function renderDetail(ctx, env, recipes, slug) {
   drawPageIndicator(ctx, env, page, total, PAD, H - GAP - pagerH, innerW, pagerH);
 }
 
+// Top level is a retained tree (uiTreeMode): header + cards, the list as a
+// ui.pageList. Embedded (the compact preview, or a slug's detail in
+// modal_host) stays immediate: layout returns null there.
+function layout(env) {
+  return uiTreeMode(env) ? recipesTree(env) : null;
+}
+
 function render(ctx, env) {
   var recipes = loadRecipes(env);
   var pslug = env.params && env.params.slug;
@@ -395,13 +402,167 @@ function render(ctx, env) {
   }
 
   ctx.clear('#FFFFFF');
+  if (!uiTreeMode(env)) uiPaintTree(ctx, env, recipesTree(env, recipes));
+}
+
+function recipesTree(env, recipes) {
+  recipes = recipes || loadRecipes(env);
+  var pslug = env.params && env.params.slug;
   // Opened full-screen with a slug param (e.g. navigate) -> jump to detail once.
   if (pslug && !env.scratch('paramApplied')) {
     env.state.view = 'detail'; env.state.slug = pslug; env.scratch('paramApplied', 1);
   }
+  if (env.state.view === 'detail') {
+    var r = findRecipe(recipes, env.state.slug);
+    if (r) return detailTree(env, r);
+    env.state.view = 'list';
+  }
+  return listTree(env, recipes);
+}
 
-  if (env.state.view === 'detail') renderDetail(ctx, env, recipes);
-  else renderList(ctx, env, recipes);
+function findRecipe(recipes, slug) {
+  for (var i = 0; i < recipes.length; i++) if (recipes[i].slug === slug) return recipes[i];
+  return recipes[0] || null;
+}
+
+function listTree(env, recipes) {
+  var W = env.w, H = env.h;
+  var top = uiHeaderHeight(env);
+  var kids = [ui.header(env, 'Recipes')];
+
+  if (!recipes.length) {
+    var pty = hostSupports(env, 'pty');
+    var t = env.input && env.input.touch;
+    var pr = t && t.down ? t.downX + ',' + t.downY : null;   // lint-render-input: allow
+    kids.push(ui.canvas({
+      key: 'empty', x: 0, y: top, w: W, h: Math.max(1, H - top), origin: 'widget', zones: true,
+      deps: [W, H, top, pty, listHint(env), pr], transition: _UI_CUT,
+      draw: function (ctx) {
+        ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, H - top);   // opaque card
+        ctx.setColor('#000000');
+        drawEmptyState(ctx, env, top, {
+          title: 'No recipes yet',
+          body: 'Recipes are cards captured from a photo or a web page. Ask the agent in the Terminal to save one, or drop a .json file into the recipes folder.',
+          action: pty ? { label: 'Open Terminal', id: 'empty_action' } : null,
+          hint: listHint(env)
+        });
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+    return ui.zstack({ key: 'recipes' }, kids);
+  }
+
+  var hintH = FONT.small + GAP * 2;
+  var hintY = H - PAD - FONT.small;
+  var rowH = uiTouchSize(env, 56, { min: 56, max: 96 });
+  var ruleH = uiLine(env, 2);
+  var listY = top;
+  var listH = H - listY - hintH - uiPagerHeight(env);
+  var bandTop = listY + listH;
+
+  // The hint band below the list (the pager draws over it).
+  kids.push(ui.canvas({
+    key: 'hint', x: 0, y: bandTop, w: W, h: Math.max(1, H - bandTop), origin: 'widget', zones: true,
+    deps: [W, H, bandTop, hintY, listHint(env)], transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF'); ctx.fillRect(0, bandTop, W, H - bandTop);   // opaque card
+      ctx.setColor('#000000');
+      drawHint(ctx, env, W, hintY);
+    }
+  }).enter({ opacity: 1, scale: 1 }));
+
+  // drawHeader already rules the top edge; rows only carry their own.
+  kids.push(ui.pageList(env, {
+    items: recipes,
+    y: listY,
+    h: listH,
+    rowH: rowH,
+    cols: 1,
+    stateKey: 'listScroll',
+    indicator: true,
+    version: [W, rowH, ruleH, recipes.map(function (r) {
+      return [r.slug, r.title, r.servings, r.steps ? r.steps.length : null];
+    })],
+    renderItem: function (i, x, ry, w, ctx) {
+      var r = recipes[i];
+      var id = 'open:' + r.slug;
+      var pressed = env.input.pressed === id;  // lint-render-input: allow
+      if (pressed) { ctx.fillRect(x, ry, w, rowH - ruleH); ctx.setColor('#FFFFFF'); }
+
+      // Title left, meta right, both on the one line the row height allows.
+      // Round 4: the title is the row's key text; meta is a plain caption on
+      // the right margin.
+      ctx.setFont(FONT.small);
+      var meta = [];
+      if (r.servings) meta.push(r.servings);
+      if (r.steps) meta.push(r.steps.length + ' steps');
+      var metaTxt = meta.join('  •  ');
+      var metaTW = metaTxt ? ctx.measureText(metaTxt).width : 0;
+      var metaW = metaTxt ? metaTW + GAP * 2 : 0;
+      if (metaTxt) {
+        ctx.fillText(metaTxt, x + w - metaTW, midTextY(ctx, ry, rowH - ruleH));
+      }
+
+      ctx.setFont(FONT.body);
+      ctx.fillText(truncateText(ctx, r.title || 'Recipe', w - metaW),
+                   x, midTextY(ctx, ry, rowH - ruleH));
+
+      if (pressed) ctx.setColor('#000000');
+      ctx.fillRect(x, ry + rowH - ruleH, w, ruleH);
+      env.hitZone(x, ry, w, rowH, id);
+    }
+  }));
+  return ui.zstack({ key: 'recipes' }, kids);
+}
+
+// Detail as cards: header, the page's blocks, and the pager. Pagination is
+// measured here (with the layout ctx) so the page count reaches onInput.
+function detailTree(env, r) {
+  var W = env.w, H = env.h, innerW = W - PAD * 2;
+  var top = uiHeaderHeight(env);
+  var pagerH = uiCompactPagerHeight(env);
+  var contentTop = top;
+  var contentH = H - contentTop - pagerH - GAP;
+
+  var mc = env._ctx;
+  mc.save();
+  var total = detailPages(mc, env, r, innerW, contentH).length;
+  mc.restore();
+
+  var page = env.scratch('detPage') || 0;
+  if (page < 0) page = 0; if (page > total - 1) page = total - 1;
+  env.scratch('detPage', page);
+  env.cache('detTotalPages', total);
+
+  var tree = uiTreeMode(env);
+  var pagerY = H - GAP - pagerH;
+  var kids = [ui.header(env, r.title || 'Recipe')];
+  kids.push(ui.canvas({
+    key: 'detail', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+    deps: [W, H, contentTop, contentH, page, total, JSON.stringify(r),
+           tree ? null : (env.input.pressed || null)],  // lint-render-input: allow
+    transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF'); ctx.fillRect(0, contentTop, W, H - contentTop);   // opaque below the header
+      ctx.setColor('#000000');
+      var pages = detailPages(ctx, env, r, innerW, contentH);
+      ctx.clip(0, contentTop, W, contentH);
+      var y = contentTop, blks = pages[page] || [];
+      for (var j = 0; j < blks.length; j++) { blks[j].draw(PAD, y); y += blks[j].h; }
+      ctx.unclip();
+      if (!tree) drawPageIndicator(ctx, env, page, total, PAD, pagerY, innerW, pagerH);
+    }
+  }).enter({ opacity: 1, scale: 1 }));
+  if (tree) kids.push(ui.pagerIndicator(env, { key: 'ind', page: page, count: total,
+                                               x: PAD, y: pagerY, w: innerW, h: pagerH }));
+  return ui.zstack({ key: 'recipe' }, kids);
+}
+
+// Build pages: matrix (its own page) then paginated method.
+function detailPages(ctx, env, r, innerW, contentH) {
+  var pages = [ matrixPageBlocks(ctx, env, r, innerW) ];
+  var mPages = packPages(methodBlocks(ctx, env, r, innerW), contentH);
+  for (var p = 0; p < mPages.length; p++) pages.push(mPages[p]);
+  return pages;
 }
 
 // Input is handled here; render() is draw-only. Row ids carry the recipe slug,
@@ -438,4 +599,4 @@ function onInput(events, env) {
   });
 }
 
-module.exports = { init: init, render: render, onInput: onInput };
+module.exports = { init: init, layout: layout, render: render, onInput: onInput };

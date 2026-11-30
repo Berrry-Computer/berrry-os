@@ -6,6 +6,7 @@
 // Methods:
 //   get(env, {src})        → Promise<{lat, lng, acc, time, age, src, provider}>
 //                            src: 'gps' | 'network' | 'passive' | 'fused' (default: try gps→network)
+//   watch(env, onFix)      → {stop()} | null: a listener kept on until stop()
 //   providers(env)         → Promise<[provider names]>
 //   available(env)         → bool: this host has a location backend
 //
@@ -79,6 +80,7 @@ function readLocation(env, h) {
 }
 
 function get(env, opts) {
+  sweepFresh();
   opts = opts || {};
   if (env.location && env.location.get) return nativeLocation(env, opts, false);
   var sources = opts.src ? [opts.src] : DEFAULT_TRY;
@@ -93,8 +95,7 @@ function get(env, opts) {
       if (i >= sources.length) {
         env.jni.release(lm);
         if (!found.length) return Promise.reject('no fix from ' + sources.join(','));
-        found.sort(function(a, b) { return (b.time || 0) - (a.time || 0); });
-        return found[0];
+        return bestCached(found);
       }
       var src = sources[i];
       return new Promise(function(resolve, reject) {
@@ -120,6 +121,28 @@ function get(env, opts) {
   });
 }
 
+// The freshest fix, unless one almost as fresh (within RECENT_MS of it) is
+// more accurate: a 94 s old GPS fix at ±3 m beats a 64 s old network one at
+// ±177 m, but an hours-old GPS fix never beats a recent network one.
+var RECENT_MS = 120000;
+function bestCached(found) {
+  found.sort(function(a, b) { return (b.time || 0) - (a.time || 0); });
+  var best = found[0];
+  for (var i = 1; i < found.length; i++) {
+    var f = found[i];
+    if ((best.time || 0) - (f.time || 0) <= RECENT_MS && f.acc < best.acc) best = f;
+  }
+  return best;
+}
+
+// Object args a LocationListener method hands JS, which JS must release.
+// Only these: an int arg (onStatusChanged's status, onFlushComplete's code)
+// is also a number, and releasing it as a handle frees someone else's slot.
+// onLocationChanged is handled where it is read.
+function releaseObjectArgs(env, method, args) {
+  if (method === 'onStatusChanged' && args && args[2] > 0) env.jni.release(args[2]);
+}
+
 // getFresh(env, {src|sources}) → Promise<{lat, lng, acc, time, age, src, provider, fresh}>
 //
 // Actively requests a *live* fix via requestLocationUpdates instead of replaying
@@ -134,13 +157,40 @@ function get(env, opts) {
 // treat a getFresh result as an upgrade when it lands.
 var FRESH_TRY = ['gps', 'network'];
 
+var FRESH_TIMEOUT_MS = 30000;
+var _fresh = [];   // pending getFresh requests: {until, abort}
+
+function dropFresh(e) { var i = _fresh.indexOf(e); if (i >= 0) _fresh.splice(i, 1); }
+
+function sweepFresh() {
+  var now = Date.now();
+  for (var i = _fresh.length - 1; i >= 0; i--) {
+    if (_fresh[i].until <= now) { var e = _fresh[i]; _fresh.splice(i, 1); e.abort(); }
+  }
+}
+
 function getFresh(env, opts) {
+  sweepFresh();
   opts = opts || {};
   if (env.location && env.location.request) return nativeLocation(env, opts, true);
   var sources = opts.src ? [opts.src] : (opts.sources || FRESH_TRY);
   return getService(env, 'location').then(function(lm) {
     return new Promise(function(resolve, reject) {
       var done = false, cb = -1;
+      // No fix (indoors, GPS off) used to leave the listener and its
+      // handles registered forever, and the caller waiting with it. There
+      // is no setTimeout here: the next get/getFresh/watch sweeps it.
+      var entry = { until: Date.now() + (opts.timeoutMs || FRESH_TIMEOUT_MS), abort: function() {
+        if (done) return;
+        done = true;
+        cleanup();
+        reject('timeout');
+      } };
+      _fresh.push(entry);
+      // Any settle (fix, error, timeout) takes it off the sweep list.
+      var res0 = resolve, rej0 = reject;
+      resolve = function(v) { dropFresh(entry); res0(v); };
+      reject = function(e) { dropFresh(entry); rej0(e); };
 
       // env.jni.call resolves handle args on the worker thread when the call
       // runs, while release() frees the slot right now. Releasing a handle
@@ -198,10 +248,7 @@ function getFresh(env, opts) {
                     readLocation(env, h).then(deliver, function(e) { cleanup(); reject(e); });
                   }
                 });
-              } else if (args) {
-                for (var k = 0; k < args.length; k++)
-                  if (typeof args[k] === 'number' && args[k] > 0) env.jni.release(args[k]);
-              }
+              } else releaseObjectArgs(env, method, args);
             });
           if (cb < 0) {
             env.jni.release(looper);
@@ -225,6 +272,117 @@ function getFresh(env, opts) {
           }
         });
     });
+  });
+}
+
+// watch(env, onFix, {sources, minMs}) -> {stop()} | null
+//
+// Keeps one listener on gps + network until stop(): what navigation needs. A
+// getFresh() per poll turns GPS on and off again and resolves with whichever
+// provider answers first, which is network (±500 m) every time. onFix gets
+// every fix ({lat, lng, acc, time, age, src}) from a JNI callback, where there
+// is no active widget: keep it in plain variables. null on a host without a
+// JNI LocationManager (iOS/testbed env.location): poll getFresh there.
+//
+// The Java listener outlives a hot reload (only its JS callback is dropped),
+// so its handles are parked in cacheShared('_locWatch') and the next watch()
+// removes a leftover one before registering.
+var WATCH_KEY = '_locWatch';
+
+function unwatchParked(env) {
+  var w = env.cacheShared && env.cacheShared(WATCH_KEY);
+  if (!w || !w.lm) return;
+  env.cacheShared(WATCH_KEY, null);
+  env.jni.call(w.lm, 'removeUpdates', '(Landroid/location/LocationListener;)V', [w.cb], function() {
+    env.jni.release(w.cb);
+    env.jni.release(w.lm);
+  });
+}
+
+function watch(env, onFix, opts) {
+  sweepFresh();
+  opts = opts || {};
+  if (!env.jni || !env.jni.getService || !env.jni.createProxy || !env.jni.pin) return null;
+  unwatchParked(env);
+  var sources = opts.sources || ['gps', 'network'];
+  var minMs = opts.minMs || 1000;
+  var w = { stopped: false, lm: 0, cb: 0 };
+
+  function emit(loc) {
+    if (w.stopped) return;
+    loc.src = loc.provider || '';
+    try { onFix(loc); } catch (e) {}
+  }
+
+  getService(env, 'location').then(function(lm) {
+    if (w.stopped) { env.jni.release(lm); return; }
+    env.jni.callStatic('android/os/Looper', 'getMainLooper', '()Landroid/os/Looper;', [], function(le, looper) {
+      if (le || !looper || looper < 0 || w.stopped) {
+        if (looper > 0) env.jni.release(looper);
+        env.jni.release(lm);
+        return;
+      }
+      var cb = env.jni.createProxy('android/location/LocationListener', function(method, args) {
+        if (method === 'onLocationChanged' && args && args[0] > 0) {
+          var h = args[0];
+          if (w.stopped) { env.jni.release(h); return; }
+          // A batch (List<Location>) on newer Android, one Location on older.
+          env.jni.call(h, 'size', '()I', [], function(serr, n) {
+            if (!serr && typeof n === 'number') {
+              env.jni.call(h, 'get', '(I)Ljava/lang/Object;', [n > 0 ? n - 1 : 0], function(gerr, locH) {
+                env.jni.release(h);
+                if (!gerr && locH > 0) readLocation(env, locH).then(emit, function() {});
+              });
+            } else {
+              readLocation(env, h).then(emit, function() {});
+            }
+          });
+        } else releaseObjectArgs(env, method, args);
+      });
+      if (cb < 0) { env.jni.release(looper); env.jni.release(lm); return; }
+      w.lm = env.jni.pin(lm);
+      w.cb = env.jni.pin(cb);
+      env.cacheShared(WATCH_KEY, { lm: w.lm, cb: w.cb });
+      var pending = sources.length;
+      for (var i = 0; i < sources.length; i++) {
+        env.jni.call(w.lm, 'requestLocationUpdates',
+          '(Ljava/lang/String;JFLandroid/location/LocationListener;Landroid/os/Looper;)V',
+          [sources[i], minMs, 0, w.cb, looper], function() {
+            // A disabled provider throws; the others still deliver.
+            if (--pending === 0) env.jni.release(looper);
+          });
+      }
+    });
+  }, function() {});
+
+  return {
+    stop: function() {
+      if (w.stopped) return;
+      w.stopped = true;
+      if (!w.lm) return;   // not registered yet: the setup above sees stopped
+      var parked = env.cacheShared && env.cacheShared(WATCH_KEY);
+      if (parked && parked.cb === w.cb) env.cacheShared(WATCH_KEY, null);
+      var lm = w.lm, cb = w.cb;
+      env.jni.call(lm, 'removeUpdates', '(Landroid/location/LocationListener;)V', [cb], function() {
+        env.jni.release(cb);
+        env.jni.release(lm);
+      });
+    }
+  };
+}
+
+// sample(env, {n, ms}) -> Promise<[fix, ...]>: run watch() until n fixes (5)
+// or ms (20000) have passed, checked as fixes arrive. For checking the
+// listener from a shell: node scripts/vibe-data location sample.
+function sample(env, opts) {
+  opts = opts || {};
+  var n = opts.n || 5, ms = opts.ms || 20000, t0 = Date.now(), out = [];
+  return new Promise(function(resolve, reject) {
+    var w = watch(env, function(loc) {
+      out.push({ src: loc.src, acc: Math.round(loc.acc), age: loc.age, dt: Date.now() - t0 });
+      if (out.length >= n || Date.now() - t0 >= ms) { w.stop(); resolve(out); }
+    });
+    if (!w) reject('no location listener on this host');
   });
 }
 
@@ -273,5 +431,7 @@ module.exports = {
   available: available,
   get: get,
   getFresh: getFresh,
+  watch: watch,
+  sample: sample,
   providers: providers
 };

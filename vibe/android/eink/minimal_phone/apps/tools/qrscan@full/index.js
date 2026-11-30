@@ -32,6 +32,7 @@ var _viewW = 0, _viewH = 0;
 var _view = null;        // rotated + contrast-stretched viewfinder
 var _lastDecodeMs = 0;
 var _nDec = 0;
+var _viewN = 0;          // viewfinder frames built; the viewfinder card's deps
 
 function canScan(env) { return Camera.available(env); }
 function ensureOpen(env) { _scan.start(env); }
@@ -48,6 +49,7 @@ function buildView(hf) {
   var sw = hf.w, sh = hf.h, src = hf.data, n = sw * sh;
   if (!_view || _view.length !== n) _view = new Uint8Array(n);
   _viewW = sh; _viewH = sw;
+  _viewN++;
   var hist = new Uint32Array(256);
   for (var i = 0; i < n; i++) hist[src[i]]++;
   var lo = 0, hi = 255, acc = 0;
@@ -163,21 +165,27 @@ function drawBrackets(ctx, x, y, w, h, len, t) {
   }
 }
 
-function renderScan(ctx, env, y0) {
+function scanGeom(env, y0) {
   var W = env.w, H = env.h;
   var bottomH = uiTouchSize(env, 72, { min: 72, max: 110 });
   var footY = H - uiFooterBottomPad(env) - bottomH - GAP;
   var areaH = footY - GAP - y0;
   var side = Math.min(W - PAD * 2, areaH);
-  var vx = Math.floor((W - side) / 2), vy = y0 + Math.floor((areaH - side) / 2);
+  return { bottomH: bottomH, footY: footY, side: side,
+           vx: Math.floor((W - side) / 2), vy: y0 + Math.floor((areaH - side) / 2) };
+}
 
+// Scan mode, once per frame before drawing: hand the native host its rect or
+// grab + decode a frame. A hit switches to the result screen (mode changes).
+function scanTick(env, y0) {
+  var g = scanGeom(env, y0);
   var nativePreview = _scan.nativePreview(env);
   if (nativePreview) {
     var qr = _scan.syncNative(env);
-    if (qr) { showResult(env, qr, true); return renderResult(ctx, env, y0); }
+    if (qr) { showResult(env, qr, true); return; }
     // The host composites the preview over this rect; there is no frame here
     // to draw, so 'live' paints only the box and hit zone below.
-    _scan.setRect(env, vx, vy, side, side);
+    _scan.setRect(env, g.vx, g.vy, g.side, g.side);
     env.timer(OPEN_POLL_MS);
   }
 
@@ -195,13 +203,15 @@ function renderScan(ctx, env, y0) {
       var hf = QR.half(fr.data, fr.w, fr.h);
       buildView(hf);
       var hit = decode(env, hf);
-      if (hit) { showResult(env, hit, true); return renderResult(ctx, env, y0); }
+      if (hit) { showResult(env, hit, true); return; }
       if (now - _scan.lastAfAt() > AF_EVERY_MS) _scan.focus(env);
     }
   }
-  var camState = _scan.state();
-  env.timer(camState === 'live' ? SCAN_MS : OPEN_POLL_MS);
+  env.timer(_scan.state() === 'live' ? SCAN_MS : OPEN_POLL_MS);
+}
 
+function drawViewfinder(ctx, env, g, camState, nativePreview) {
+  var W = env.w, vx = g.vx, vy = g.vy, side = g.side;
   ctx.setColor('#000000');
   ctx.setLineWidth(uiLine(env, 2));   // round 4: plain 2px edge
   if (camState === 'live' && nativePreview) {
@@ -230,8 +240,12 @@ function renderScan(ctx, env, y0) {
     if (camState === 'no_perm' || camState === 'error')
       env.hitZone(vx, vy, side, side, 'retry');
   }
+  ctx.setLineWidth(1);
+}
 
-  // Footer: hint + History
+// Footer: hint + History
+function drawScanFooter(ctx, env, g, camState) {
+  var W = env.w, footY = g.footY, bottomH = g.bottomH;
   var histW = Math.floor((W - PAD * 2 - GAP) * 0.38);
   ctx.setFont(FONT.body);
   ctx.setColor('#000000');
@@ -287,44 +301,103 @@ function renderResult(ctx, env, y0) {
              PAD, againY, W - PAD * 2, btnH, fromHist ? 'history' : 'again', { size: FONT.body });
 }
 
-function renderHistory(ctx, env, y0) {
+function historyGeom(env, y0) {
   var W = env.w, H = env.h;
-  var h = env.state.history || [];
-  if (!h.length) {
-    drawEmptyState(ctx, env, y0, {
-      title: 'No scans yet',
-      body: 'Codes you scan show up here so you can open or copy them later.',
-      action: { label: 'Scan a code', id: 'again' }
-    });
-    return;
-  }
   var pagerH = uiCompactPagerHeight(env);
   var clearH = uiTouchSize(env, 56, { min: 56, max: 80 });
   var listH = H - y0 - pagerH - clearH - GAP * 3 - uiFooterBottomPad(env);
-  var rowH = uiTouchSize(env, 84, { min: 76, max: 120 });
-  var res = pageList(ctx, env, {
-    items: h.length, y: y0, h: listH, rowH: rowH, stateKey: 'histPage',
-    managed: true, indicator: false,
-    renderItem: function(i, x, y, w) {
-      var e = h[i];
-      var c = classify(e.text);
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.small);
-      var meta = c.kind + '  ' + fmtAgo(e.t, env);
-      ctx.fillText(meta, x, y + GAP);
-      ctx.setFont(FONT.body);
-      ctx.fillText(truncateText(ctx, (c.body || e.text).split('\n')[0], w), x, y + GAP + FONT.small + 6);
-      ctx.fillRect(x, y + rowH - RULE, w, RULE);
-      env.hitZone(x, y, w, rowH, 'h' + i);
-    }
-  });
   var py = y0 + listH + GAP;
-  drawPageIndicator(ctx, env, res.page, res.totalPages, PAD, py, W - PAD * 2, pagerH);
-  var cy = py + pagerH + GAP;
-  var half = Math.floor((W - PAD * 2 - GAP) / 2);
-  drawButton(ctx, env, 'Scan', PAD, cy, half, clearH, 'again', { filled: true });
+  return { pagerH: pagerH, clearH: clearH, listH: listH, py: py, cy: py + pagerH + GAP,
+           rowH: uiTouchSize(env, 84, { min: 76, max: 120 }) };
+}
+
+function drawHistoryRow(ctx, env, e, x, y, w, rowH, id) {
+  var c = classify(e.text);
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+  var meta = c.kind + '  ' + fmtAgo(e.t, env);
+  ctx.fillText(meta, x, y + GAP);
+  ctx.setFont(FONT.body);
+  ctx.fillText(truncateText(ctx, (c.body || e.text).split('\n')[0], w), x, y + GAP + FONT.small + 6);
+  ctx.fillRect(x, y + rowH - RULE, w, RULE);
+  env.hitZone(x, y, w, rowH, id);
+}
+
+function drawHistoryBar(ctx, env, hg) {
+  var W = env.w, half = Math.floor((W - PAD * 2 - GAP) / 2);
+  ctx.setFont(FONT.body);   // drawButton sizes its label in the current font
+  drawButton(ctx, env, 'Scan', PAD, hg.cy, half, hg.clearH, 'again', { filled: true });
   drawButton(ctx, env, env.state.confirmClear ? 'Really clear?' : 'Clear all',
-             PAD + half + GAP, cy, half, clearH, 'clear');
+             PAD + half + GAP, hg.cy, half, hg.clearH, 'clear');
+}
+
+function drawHistoryEmpty(ctx, env, y0) {
+  drawEmptyState(ctx, env, y0, {
+    title: 'No scans yet',
+    body: 'Codes you scan show up here so you can open or copy them later.',
+    action: { label: 'Scan a code', id: 'again' }
+  });
+}
+
+// ---- retained tree ----------------------------------------------------------
+// Header, then per mode: scan = viewfinder + footer cards (a new frame
+// repaints only the viewfinder), result = one card, history = a ui.pageList
+// plus the button bar. Without a layer engine render() paints the same tree.
+
+function qrTree(env) {
+  var s = env.state, W = env.w, H = env.h;
+  var titles = { scan: 'QR Scan', result: 'Scanned', history: 'History' };
+  var y0 = uiHeaderHeight(env);
+  // Re-navigation reuses the singleton without init(); reopen from here.
+  if (s.mode === 'scan') {
+    ensureOpen(env);
+    pollPermission(env, Date.now());
+    scanTick(env, y0);
+  }
+  var pr = env.input.pressed || null;  // lint-render-input: allow
+  function card(key, y, h, deps, draw) {
+    return ui.canvas({
+      key: key, x: 0, y: y, w: W, h: Math.max(1, h), origin: 'widget', zones: true,
+      deps: [W, H, y, h, pr].concat(deps), transition: _UI_CUT,
+      draw: function (ctx) {
+        ctx.setColor('#ffffff'); ctx.fillRect(0, y, W, h);   // opaque card
+        ctx.setColor('#000000');
+        draw(ctx);
+      }
+    }).enter({ opacity: 1, scale: 1 });
+  }
+  var kids = [ui.header(env, titles[s.mode] || 'QR Scan')];
+  if (s.mode === 'scan') {
+    var g = scanGeom(env, y0), camState = _scan.state(), nat = _scan.nativePreview(env);
+    var live = camState === 'live';
+    // From y = 0, under the header: the texture's origin is the frame's, so
+    // the viewfinder's Bayer dither lands on the same phase as a painted frame.
+    kids.push(card('view', 0, g.footY,
+                   [camState, nat, live && !nat ? _viewN : _scan.statusMsg()],
+                   function (ctx) { drawViewfinder(ctx, env, g, camState, nat); }));
+    kids.push(card('foot', g.footY, H - g.footY, [camState, (s.history || []).length],
+                   function (ctx) { drawScanFooter(ctx, env, g, camState); }));
+  } else if (s.mode === 'result') {
+    kids.push(card('result', y0, H - y0,
+                   [s.result || '', s.toast || '', s.resultFrom, hasJni(env) || !!env.share],
+                   function (ctx) { renderResult(ctx, env, y0); }));
+  } else {
+    var h = s.history || [];
+    if (!h.length) {
+      kids.push(card('empty', y0, H - y0, [], function (ctx) { drawHistoryEmpty(ctx, env, y0); }));
+    } else {
+      var hg = historyGeom(env, y0);
+      kids.push(card('hbar', hg.py, H - hg.py, [!!s.confirmClear],
+                     function (ctx) { drawHistoryBar(ctx, env, hg); }));
+      kids.push(ui.pageList(env, {
+        items: h.length, y: y0, h: hg.listH, rowH: hg.rowH, stateKey: 'histPage',
+        indicator: { x: PAD, y: hg.py, w: W - PAD * 2, h: hg.pagerH },
+        version: [hg.rowH, h.map(function (e) { return [e.text, e.t]; })],
+        renderItem: function (i, x, y, w, c) { drawHistoryRow(c, env, h[i], x, y, w, hg.rowH, 'h' + i); }
+      }));
+    }
+  }
+  return ui.zstack({ key: 'qrscan' }, kids);
 }
 
 // ---- widget surface ---------------------------------------------------------
@@ -340,25 +413,19 @@ function destroy(env) {
   teardown(env);
 }
 
+function layout(env) {
+  if (!canScan(env) || !uiTreeMode(env)) return null;
+  return qrTree(env);
+}
+
 function render(ctx, env) {
   ctx.clear('#ffffff');
   if (!canScan(env)) {
     drawUnavailable(ctx, env, 'QR Scan', 'Scanning needs a camera.');
     return;
   }
-  var s = env.state;
-  var titles = { scan: 'QR Scan', result: 'Scanned', history: 'History' };
-  var y0 = drawHeader(ctx, env, titles[s.mode] || 'QR Scan');
-  // Re-navigation reuses the singleton without init(); reopen from here.
-  if (s.mode === 'scan') {
-    ensureOpen(env);
-    pollPermission(env, Date.now());
-    renderScan(ctx, env, y0);
-  } else if (s.mode === 'result') {
-    renderResult(ctx, env, y0);
-  } else {
-    renderHistory(ctx, env, y0);
-  }
+  if (uiTreeMode(env)) return;
+  uiPaintTree(ctx, env, qrTree(env));
 }
 
 function onInput(events, env) {
@@ -419,4 +486,4 @@ function onInput(events, env) {
   });
 }
 
-module.exports = { init: init, onInput: onInput, render: render, destroy: destroy };
+module.exports = { init: init, onInput: onInput, layout: layout, render: render, destroy: destroy };

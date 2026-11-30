@@ -107,6 +107,7 @@ NDK_OBJ := $(OUT)/obj-quickjs
 BERRRY_WINE ?= 0
 
 ndk: $(NDK_DEPS)
+	sh tools/kindle/patch-quickjs.sh $(QJS_DIR)
 	rm -f $(OUT)/libs/arm64-v8a/libvibe.so
 	@if [ "$(BERRRY_WINE)" = "1" ]; then QJS_DIR=$(CURDIR)/$(QJS_DIR) WINE_GEN_ONLY=1 tools/wine/build-wine.sh >/dev/null; fi
 	$(NDK_BUILD) BERRRY_WINE=$(BERRRY_WINE) \
@@ -236,7 +237,8 @@ loader-apk: ndk dex loader-manifest
 	cp $(OUT)/classes.dex $(OUT)/loader_contents/
 	cd $(OUT)/loader_contents && zip -r ../loader/base.apk lib/ classes.dex
 	$(ZIPALIGN) -f 4 $(OUT)/loader/base.apk $(OUT)/loader/aligned.apk
-	@if [ ! -f $(KEYSTORE) ]; then \
+	# Same key as `apk` (KEYSTORE_PATH), or the loader can't install over it.
+	@if [ ! -f $(KEYSTORE_PATH) ] && [ "$(KEYSTORE_PATH)" = "$(KEYSTORE)" ]; then \
 		keytool -genkey -v \
 			-keystore $(KEYSTORE) \
 			-storepass android \
@@ -246,10 +248,10 @@ loader-apk: ndk dex loader-manifest
 			-dname "CN=Debug,O=Debug,C=US"; \
 	fi
 	$(APKSIGNER) sign \
-		--ks $(KEYSTORE) \
-		--ks-pass pass:android \
-		--ks-key-alias androiddebugkey \
-		--key-pass pass:android \
+		--ks $(KEYSTORE_PATH) \
+		--ks-pass pass:$(KEYSTORE_PASS) \
+		--ks-key-alias $(KEY_ALIAS) \
+		--key-pass pass:$(KEY_PASS) \
 		--out $(OUT)/$(LOADER_APK) \
 		$(OUT)/loader/aligned.apk
 	@echo "\n✓ Built $(OUT)/$(LOADER_APK)"

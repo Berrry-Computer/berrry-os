@@ -38,37 +38,56 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header card + one card for the status line
+  // and the grid. Without a layer engine render() paints the same tree.
+  layout: function (env) { return uiTreeMode(env) ? bingoTree(env) : null; },
+
   render: function (ctx, env) {
-    var s = env.state;
-    var W = env.w, H = env.h;
-    ctx.clear('#FFFFFF'); ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'WC Bingo', { action: { label: 'Reset', id: 'reset' } });
-
-    var won = LINES.some(function (l) { return l.every(function (i) { return s.marks[i]; }); });
-
-    // Status line (round 4): a bold "Bingo!" when a line is complete,
-    // otherwise a plain sentence-case caption with the count.
-    var count = s.marks.filter(Boolean).length;
-    if (won) ctx.setFont(FONT.title, 'bold'); else ctx.setFont(FONT.small);
-    var lineH = textHeight(ctx);
-    centerW(ctx, won ? 'Bingo!' : 'Tap squares as they happen (' + count + '/9)', y, W);
-    y += lineH + GAP * 2;
-
-    // 3x3 grid of plain keys (black = marked). The squares keep a natural
-    // size (about square, a little taller at most): a tall screen leaves air
-    // under the grid instead of stretching nine towers.
-    var gx = PAD, gw = W - PAD * 2;
-    var gh = H - y - PAD;
-    var cell = Math.floor((gw - GAP * 2) / 3);
-    var cellH = Math.min(Math.floor((gh - GAP * 2) / 3), Math.round(cell * 1.15));
-    for (var i = 0; i < 9; i++) {
-      var col = i % 3, row = Math.floor(i / 3);
-      var x = gx + col * (cell + GAP), cy = y + row * (cellH + GAP);
-      var marked = s.marks[i];
-      drawButton(ctx, env, SQUARES[i], x, cy, cell, cellH, 'sq' + i, { filled: marked, size: FONT.body });
-    }
+    ctx.clear('#FFFFFF');
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, bingoTree(env));
   },
 };
+
+function bingoTree(env) {
+  var s = env.state;
+  var W = env.w, H = env.h;
+  var y = uiHeaderHeight(env);
+  var hopts = { action: { label: 'Reset', id: 'reset' } };
+  var pr = env.input.pressed;  // lint-render-input: allow
+  if (!(pr && pr.indexOf('sq') === 0)) pr = null;
+  return ui.zstack({ key: 'bingo' }, [ui.header(env, 'WC Bingo', hopts), ui.canvas({
+    key: 'grid', x: 0, y: y, w: W, h: H - y, origin: 'widget', zones: true,
+    deps: [W, H, y, s.marks.join(','), pr], transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF');
+      ctx.fillRect(0, y, W, H - y);   // opaque card: AA text blends on white
+      ctx.setColor('#000000');
+      var won = LINES.some(function (l) { return l.every(function (i) { return s.marks[i]; }); });
+
+      // Status line (round 4): a bold "Bingo!" when a line is complete,
+      // otherwise a plain sentence-case caption with the count.
+      var count = s.marks.filter(Boolean).length;
+      if (won) ctx.setFont(FONT.title, 'bold'); else ctx.setFont(FONT.small);
+      var lineH = textHeight(ctx);
+      centerW(ctx, won ? 'Bingo!' : 'Tap squares as they happen (' + count + '/9)', y, W);
+      var gy = y + lineH + GAP * 2;
+
+      // 3x3 grid of plain keys (black = marked). The squares keep a natural
+      // size (about square, a little taller at most): a tall screen leaves air
+      // under the grid instead of stretching nine towers.
+      var gx = PAD, gw = W - PAD * 2;
+      var gh = H - gy - PAD;
+      var cell = Math.floor((gw - GAP * 2) / 3);
+      var cellH = Math.min(Math.floor((gh - GAP * 2) / 3), Math.round(cell * 1.15));
+      for (var i = 0; i < 9; i++) {
+        var col = i % 3, row = Math.floor(i / 3);
+        var x = gx + col * (cell + GAP), cy = gy + row * (cellH + GAP);
+        var marked = s.marks[i];
+        drawButton(ctx, env, SQUARES[i], x, cy, cell, cellH, 'sq' + i, { filled: marked, size: FONT.body });
+      }
+    }
+  }).enter({ opacity: 1, scale: 1 })]);
+}
 
 function centerW(ctx, t, y, w) {
   var m = ctx.measureText(t);

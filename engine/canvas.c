@@ -122,7 +122,8 @@ static double num_arg(JSContext *ctx, JSValueConst *argv, int idx) {
 }
 
 /* Arguments in widget-local coords -> absolute pixels through the ctx
- * transform. Integers under the identity transform come out unchanged. */
+ * transform. Under identity or a whole-pixel translation the args truncate
+ * like an untransformed frame. */
 static void rect_arg(JSContext *ctx, Runner *r, JSValueConst *argv, int *x, int *y, int *w, int *h) {
     ctx_tf_rect(r, num_arg(ctx, argv, 0), num_arg(ctx, argv, 1),
                 num_arg(ctx, argv, 2), num_arg(ctx, argv, 3), x, y, w, h);
@@ -130,13 +131,13 @@ static void rect_arg(JSContext *ctx, Runner *r, JSValueConst *argv, int *x, int 
 
 static int point_x(JSContext *ctx, Runner *r, JSValueConst *argv, int idx) {
     double v = num_arg(ctx, argv, idx);
-    if (ctx_tf_identity(r)) return r->draw_offset_x + ctx_trunc(v);
+    if (ctx_tf_identity(r)) return r->draw_offset_x + (int)r->tf.tx + ctx_trunc(v);
     return (int)floor(ctx_tf_x(r, v) + 0.5);
 }
 
 static int point_y(JSContext *ctx, Runner *r, JSValueConst *argv, int idx) {
     double v = num_arg(ctx, argv, idx);
-    if (ctx_tf_identity(r)) return r->draw_offset_y + ctx_trunc(v);
+    if (ctx_tf_identity(r)) return r->draw_offset_y + (int)r->tf.ty + ctx_trunc(v);
     return (int)floor(ctx_tf_y(r, v) + 0.5);
 }
 

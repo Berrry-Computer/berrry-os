@@ -1,0 +1,16 @@
+{
+  "host": "mcpstaphousetahoe.com",
+  "type": "venue",
+  "name": "McP's Taphouse Grill",
+  "city": "south-lake-tahoe",
+  "hood": "stateline-area",
+  "address": "4125 Lake Tahoe Blvd, South Lake Tahoe, CA",
+  "url": "https://mcpstaphousetahoe.com/",
+  "access": "direct",
+  "genre": "rock / blues / nightly",
+  "active": true,
+  "notes": "Seeded Nov 2026 (tahoe-venue-seed.mjs); backend from detect-backend.",
+  "lat": 38.9581056,
+  "lon": -119.9432378,
+  "geo_verified": true
+}

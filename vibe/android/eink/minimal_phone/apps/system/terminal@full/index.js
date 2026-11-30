@@ -298,6 +298,8 @@ function fxAgentArguments(h) {
 function buildAgentCommand(h) {
     var provider = h.provider || 'claude';
     var action = h.action || 'resume';
+    // A plain command in a fresh tab (Settings > GitHub sign-in).
+    if (provider === 'shell') return h.command || '';
     var id = h.sessionId || '';
     var prompt = h.prompt || '';
     var cwd = h.cwd || '';
@@ -352,7 +354,7 @@ function handleAgentHandoff(env, s, frame) {
             if (slot < 0) slot = s.activeTab;  // all full -> use current
             if (!frameTermAlive(frame, env, slot)) {
                 frameTermStart(frame, env, getShell(s, env), slot);
-                if (slot + 1 > s.tabCount) s.tabCount = slot + 1;
+                s.tabCount = tabCount(env, frame);
             }
             setActiveTab(s, slot);
             tab = slot;
@@ -519,6 +521,7 @@ function readAgentHandoff(env) {
         h.action = h.action || 'resume';
         h.sessionId = h.sessionId || '';
         h.prompt = h.prompt || '';
+        h.command = typeof h.command === 'string' ? h.command : '';
         return h;
     } catch (e) {
         env.log('bad agent handoff json: ' + e);
@@ -586,52 +589,35 @@ function drawTermRow(ctx, text, rowAttrs, x, ly, cols, cellW, cellH, selected, c
 // A vertical drag on the terminal body scrolls the scrollback by whole lines.
 // What the finger moves depends on the layer cadence:
 //
-//   VSYNC (Android GL, iOS)   the first drag event asks for one render, which
-//                             draws the screen as usual and then builds two
-//                             retained cards: SB_BODY, a texture of the body
-//                             pixels with up to SB_MAX_TEX px of scrollback
-//                             above and below (rows read by probing termScroll
-//                             and put back), and SB_CHROME on top, the header
-//                             and bottom strip copied from the frame with the
-//                             body left transparent (cards have no clip). Every
-//                             further drag event only moves SB_BODY with
-//                             layers.to() -- no JS render. On release the PTY
-//                             view scrolls by the nearest whole line, the card
-//                             settles onto that line boundary, and one render
-//                             after the settle draws the real screen and stops
-//                             declaring the cards (render liveness frees them).
+//   VSYNC (Android GL, iOS)   the first drag event asks for one render; its
+//                             layout() probes up to a screen of scrollback
+//                             above and below (termScroll and back) and adds
+//                             those rows as cards above/below the live ones
+//                             in the body group (termTree). Every further
+//                             drag event only moves the body group's cy with
+//                             ui.to() -- no JS render; the still view group
+//                             clips it under the header. On release the PTY
+//                             view scrolls by the nearest whole line, the
+//                             body settles onto that line boundary, and the
+//                             layout after the settle shows the scrolled
+//                             screen with the body back at rest, in one frame.
 //   INK (Kindle, Minimal)     nothing is drawn while the finger is down; the
 //                             release scrolls by the lines dragged and repaints
-//                             once. Damage is the engine's pixel diff, so only
-//                             the rows that changed refresh.
+//                             once. Only the rows that changed get new cards.
 //
 // A fling (kernel 'swipe') scrolls by what the finger moved, at least the old
 // 12 lines, and cuts (no settle).
 // Drags that start on a zone (header, keyboard, joystick, an inline widget)
 // or run horizontally are left to the existing handlers.
-var SB_BODY = 'term:sb:body';
-var SB_CHROME = 'term:sb:chrome';
-var SB_PREFIX = 'term:sb:';
-var SB_MAX_TEX = 4096;      // tallest texture we ask a GPU for
 var SB_SETTLE_MS = 140;
 var SB_FLING_LINES = 12;
 var _termRect = null;       // body geometry from the last render
 var _sb = null;             // live drag-scroll gesture
-var _sbTex = 0, _sbChromeTex = 0;
-var _sbShrink = false;      // textures to give back after a gesture
 
 function sbLayered(env) {
     var L = env.layers;
-    return !!(L && typeof L.paint === 'function' && typeof L.card === 'function' &&
-              typeof L.useTexture === 'function' && typeof L.to === 'function' &&
-              typeof L.keep === 'function' && !isEmbedded(env) && layersAnimate(env));
-}
-
-function sbPaint(env, w, h, fn, prior) {
-    var id = env.layers.paint(w, h, fn, prior || 0);
-    // A new layer engine (reload) does not know the old id.
-    if (!id && prior) id = env.layers.paint(w, h, fn, 0);
-    return id;
+    return !!(L && typeof L.to === 'function' && uiTreeMode(env) &&
+              !isEmbedded(env) && layersAnimate(env));
 }
 
 // How far termScroll(k) really moved the view: the largest j <= |k| for which
@@ -682,90 +668,28 @@ function sbProbe(env, tab, orig, dir, limit) {
 
 function sbDiscard(env) {
     _sb = null;
-    if (_sbTex || _sbChromeTex) _sbShrink = true;
-    if (env.layers && env.layers.discard) env.layers.discard(SB_PREFIX);
 }
 
-// The engine has no texture free: once the cards are gone, shrink the
-// screen-sized buffers to a pixel so an idle terminal does not hold them (the
-// ids are reused by the next gesture). Render only: paint draws.
-function sbShrink(env) {
-    if (!_sbShrink) return;
-    _sbShrink = false;
-    if (!env.layers || !env.layers.paint) return;
-    var none = function () {};
-    if (_sbTex) _sbTex = env.layers.paint(1, 1, none, _sbTex);
-    if (_sbChromeTex) _sbChromeTex = env.layers.paint(1, 1, none, _sbChromeTex);
-}
-
-// Render side, after the screen is drawn: build the cards for a pending drag,
-// keep them while it lasts or settles, let them go after.
-function sbRender(ctx, env, tab, screen) {
+// layout() side: the live gesture for this tab, its scrollback probed on the
+// first frame of the drag; a settle that has run out ends it here, so the
+// scrolled screen and the body back at rest land in the same frame.
+function sbTreeGesture(env, tab, screen) {
     var g = _sb;
-    if (!g) { sbShrink(env); return; }
-    if (!g.layered) return;
-    var R = _termRect;
-    if (!R || g.tab !== tab || !screen || !sbLayered(env)) { sbDiscard(env); sbShrink(env); return; }
-    if (g.settleUntil) {
-        if (Date.now() >= g.settleUntil) { sbDiscard(env); sbShrink(env); return; }
-        env.layers.keep(SB_PREFIX);
-        return;
-    }
-    if (g.built) { env.layers.keep(SB_PREFIX); return; }
-    if (!g.pending) return;
+    if (!g || !g.layered) return null;
+    if (g.tab !== tab || !sbLayered(env)) { sbDiscard(env); return null; }
+    if (g.settleUntil && Date.now() >= g.settleUntil) { sbDiscard(env); return null; }
+    if (g.built || !g.pending) return g;
     g.pending = false;
-
-    var W = env.w, H = env.h, cellH = R.cellH;
-    var margin = Math.min(screen.rows, Math.floor((SB_MAX_TEX - R.h) / 2 / cellH));
-    // No room for a texture, or nothing to scroll to: the gesture goes on
-    // unlayered (scrolls on release, like INK).
-    if (margin < 1 || !screen.lines) { g.layered = false; return; }
-    var above = sbProbe(env, tab, screen, 1, margin);
-    var below = screen.scrolled ? sbProbe(env, tab, screen, -1, margin) : { lines: [], attrs: [] };
-    var A = above.lines.length, B = below.lines.length;
-    if (!A && !B) { g.layered = false; return; }
-
-    var bodyImg = ctx.getImageData(0, R.y, W, R.h);
-    var topImg = R.y > 0 ? ctx.getImageData(0, 0, W, R.y) : null;
-    // The chrome starts under the last whole row: the strip below it (less
-    // than a row) is blank on screen, so rows sliding in must stay under it
-    // or the settled card and the real frame differ there.
-    var botY = R.y + R.rows * cellH;
-    var botImg = H > botY ? ctx.getImageData(0, botY, W, H - botY) : null;
-    var texH = R.h + (A + B) * cellH;
-    var rowsY = A * cellH;           // where the current view starts in the texture
-    var belowY = rowsY + R.rows * cellH;
-    _sbTex = sbPaint(env, W, texH, function (c) {
-        c.setColor('#FFFFFF');
-        c.fillRect(0, 0, W, texH);
-        c.putImageData(bodyImg, 0, rowsY);
-        c.setColor('#FFFFFF');
-        if (B) c.fillRect(0, belowY, W, texH - belowY);
-        c.setFont(TERM_FONT, 'mono');
-        c.setColor('#000000');
-        var i;
-        for (i = 0; i < A; i++)
-            drawTermRow(c, above.lines[i], above.attrs[i], R.x, i * cellH, R.cols, R.cellW, cellH, false, -1);
-        for (i = 0; i < B; i++)
-            drawTermRow(c, below.lines[i], below.attrs[i], R.x, belowY + i * cellH, R.cols, R.cellW, cellH, false, -1);
-    }, _sbTex);
-    _sbChromeTex = sbPaint(env, W, H, function (c) {
-        if (topImg) c.putImageData(topImg, 0, 0);
-        if (botImg) c.putImageData(botImg, 0, botY);
-    }, _sbChromeTex);
-    if (!_sbTex || !_sbChromeTex) { sbDiscard(env); sbShrink(env); return; }
-
-    g.A = A; g.B = B; g.cellH = cellH;
-    g.cx = W / 2;
-    g.cy0 = R.y - rowsY + texH / 2;
-    env.layers.card(SB_BODY, { w: W, h: texH, cx: g.cx, cy: g.cy0, radius: 0, z: 0,
-                               fill: '#ffffff', border: '#ffffff' });
-    env.layers.useTexture(SB_BODY, _sbTex);
-    env.layers.card(SB_CHROME, { w: W, h: H, cx: W / 2, cy: H / 2, radius: 0, z: 1,
-                                 fill: '#ffffff', border: '#ffffff' });
-    env.layers.useTexture(SB_CHROME, _sbChromeTex);
+    var R = _termRect;
+    var above = sbProbe(env, tab, screen, 1, screen.rows);
+    var below = screen.scrolled ? sbProbe(env, tab, screen, -1, screen.rows) : { lines: [], attrs: [] };
+    g.A = above.lines.length; g.B = below.lines.length;
+    // Nothing to scroll to: the gesture goes on unlayered (scrolls on release).
+    if (!g.A && !g.B) { g.layered = false; return null; }
+    g.above = above; g.below = below; g.screen = screen; g.cellH = R.cellH;
     g.built = true;
     sbMove(env, 0);
+    return g;
 }
 
 function sbClampDy(g, dy) {
@@ -775,9 +699,10 @@ function sbClampDy(g, dy) {
 
 function sbMove(env, duration) {
     var g = _sb;
-    if (!g || !g.built) return;
+    if (!g || !g.built || _bodyRest === null) return;
     var dy = g.lines != null ? g.lines * g.cellH : sbClampDy(g, g.dy);
-    env.layers.to(SB_BODY, { cx: g.cx, cy: g.cy0 + dy, duration: duration });
+    _bodyDy = dy;
+    ui.to(env, 'body', { cy: _bodyRest + dy, duration: duration });
 }
 
 // onInput side. Returns undefined when the event is not a drag scroll.
@@ -1056,13 +981,52 @@ function rescueBlankShell(env, s, tabId, screen, frame) {
     return false;
 }
 
-// Count how many tabs are open (alive)
-function tabCount(env, frame) {
-    var n = 0;
+// Slots with a live PTY, in order. Slots are PTY ids and never renumber, so a
+// closed (or exited) middle tab leaves a gap; the title, pager, swipe and
+// RS+digit all count positions in this list, not slot numbers.
+function aliveTabs(env, frame) {
+    var list = [];
     for (var i = 0; i < MAX_TABS; i++) {
-        if (frameTermAlive(frame, env, i)) n = i + 1;
+        if (frameTermAlive(frame, env, i)) list.push(i);
     }
-    return Math.max(n, 1);
+    return list;
+}
+
+function tabCount(env, frame) {
+    return Math.max(aliveTabs(env, frame).length, 1);
+}
+
+// Position of the active tab among the live ones (0 when none is live yet).
+function tabPos(env, s, frame) {
+    var i = aliveTabs(env, frame).indexOf(s.activeTab);
+    return i < 0 ? 0 : i;
+}
+
+// Step to the live tab `delta` positions away; false at either end.
+function stepTab(env, s, frame, delta) {
+    var list = aliveTabs(env, frame);
+    var next = list[list.indexOf(s.activeTab) + delta];
+    if (next == null) return false;
+    setActiveTab(s, next);
+    return true;
+}
+
+// Kill the active tab and land on its right neighbour (else the left one).
+// The last tab is not closed: the screen would just respawn a shell.
+function closeActiveTab(env, s, frame) {
+    var list = aliveTabs(env, frame);
+    if (list.length < 2) return false;
+    var tab = s.activeTab;
+    var i = list.indexOf(tab);
+    frameTermKill(frame, env, tab);
+    var sessionTabs = env.cacheShared('sessionTabs');
+    if (sessionTabs) {
+        for (var k in sessionTabs) if (sessionTabs[k] === tab) delete sessionTabs[k];
+        env.cacheShared('sessionTabs', sessionTabs);
+    }
+    setActiveTab(s, i + 1 < list.length ? list[i + 1] : list[Math.max(0, i - 1)]);
+    s.tabCount = list.length - 1;
+    return true;
 }
 
 function setActiveTab(s, tab) {
@@ -1102,6 +1066,7 @@ function headerActions(env, s) {
     var acts = [];
     if (s.linkUrl && intents.canOpenUrl(env)) acts.push({ label: 'Open link', id: 'open_link' });
     if (s.tabCount < MAX_TABS) acts.push({ label: 'New tab', id: 'new_tab' });
+    if (s.tabCount > 1) acts.push({ label: 'Close tab', id: 'close_tab' });
     acts.push({ label: 'Keyboard', id: 'keyboard_btn' });
     if (!isKindleTerminal(env) && fileExists(env, BOOTSTRAP_SD)) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
     acts.push({ label: 'Info', id: 'info_btn' });
@@ -1608,13 +1573,19 @@ function handleTerminalKeyInput(env, s, tab, frame) {
             frameTermWrite(frame, env, '\x1b', tab);
         } else if (mod && keyCode) {
             if (keyCode >= KEYCODE.DIGIT_1 && keyCode <= KEYCODE.DIGIT_4) {
-                var newTab = keyCode - KEYCODE.DIGIT_1;
-                if (newTab < s.tabCount) {
-                    setActiveTab(s, newTab);
-                } else if (newTab === s.tabCount && s.tabCount < MAX_TABS) {
-                    frameTermStart(frame, env, getShell(s, env), newTab);
-                    setActiveTab(s, newTab);
-                    s.tabCount = newTab + 1;
+                var nth = keyCode - KEYCODE.DIGIT_1;
+                var live = aliveTabs(env, frame);
+                if (nth < live.length) {
+                    setActiveTab(s, live[nth]);
+                } else if (nth === live.length && live.length < MAX_TABS) {
+                    for (var fi = 0; fi < MAX_TABS; fi++) {
+                        if (live.indexOf(fi) < 0) {
+                            frameTermStart(frame, env, getShell(s, env), fi);
+                            setActiveTab(s, fi);
+                            s.tabCount = live.length + 1;
+                            break;
+                        }
+                    }
                 }
             } else if (keyCode === KEYCODE.V) {
                 var lower = resolveShortcutKey(key);
@@ -1741,21 +1712,23 @@ function handleTerminalInput(env, frame, ev) {
             if (!frameTermAlive(frame, env, i)) {
                 frameTermStart(frame, env, getShell(s, env), i);
                 setActiveTab(s, i);
-                if (i + 1 > s.tabCount) s.tabCount = i + 1;
+                s.tabCount = tabCount(env, frame);
                 break;
             }
         }
         changed = true;
     }
+    if (hit === 'close_tab') {
+        s.menuOpen = false;
+        if (_sb) sbDiscard(env);
+        closeActiveTab(env, s, frame);
+        changed = true;
+    }
 
     var sw = env.input.swipe;
     if (sw && sw.active) {
-        if (sw.dir === 'left' && tab < s.tabCount - 1) {
-            setActiveTab(s, tab + 1);
-            changed = true;
-        } else if (sw.dir === 'right' && tab > 0) {
-            setActiveTab(s, tab - 1);
-            changed = true;
+        if (sw.dir === 'left' || sw.dir === 'right') {
+            if (stepTab(env, s, frame, sw.dir === 'left' ? 1 : -1)) changed = true;
         } else if (sw.dir === 'down' || sw.dir === 'up') {
             // A fling: at least SB_FLING_LINES, more if the finger went further.
             var flingDy = sw.y != null && sw.startY != null ? Math.abs(sw.y - sw.startY) : 0;
@@ -1768,8 +1741,8 @@ function handleTerminalInput(env, frame, ev) {
     }
 
     if (showTerminalPager(env, s)) {
-        if (hit === '_page_next' && tab < s.tabCount - 1) { setActiveTab(s, tab + 1); changed = true; }
-        if (hit === '_page_prev' && tab > 0) { setActiveTab(s, tab - 1); changed = true; }
+        if (hit === '_page_next' && stepTab(env, s, frame, 1)) changed = true;
+        if (hit === '_page_prev' && stepTab(env, s, frame, -1)) changed = true;
     }
     tab = syncTabs(env, s, frame);
     var selection = env.cache && env.cache('_terminalSelection');
@@ -1812,6 +1785,285 @@ function handleTerminalInput(env, frame, ev) {
     return changed;
 }
 
+// Which screen shows: 'setup' / 'extracting' (bootstrap), 'info', or 'term'.
+function termMode(env) {
+    var s = env.state;
+    if (s.setupMode === null) {
+        s.setupMode = (isKindleTerminal(env) || hasLocalCommands(env)) ? 'done' : (fileExists(env, BASH_PATH) ? 'done' : 'setup');
+    }
+    if (s.setupMode === 'setup' || s.setupMode === 'extracting') return s.setupMode;
+    return s.showInfo ? 'info' : 'term';
+}
+
+// Per-frame side effects of the terminal screen, before anything is drawn
+// (layout() on the retained path, render() on the painted one): tabs, the
+// PTY of tab 0, remote paste, agent handoff/status, the soft keyboard.
+function termTick(env) {
+    var s = env.state;
+    var frame = makeTermFrame();
+    var tab = syncTabs(env, s, frame);
+
+    // Start terminal in tab 0 if no live PTY (covers first render and post-hot-reload)
+    if (!frameTermAlive(frame, env, 0)) {
+        frameTermStart(frame, env, getShell(s, env), 0);
+        s.started = true;
+        if (!s.tabCount || s.tabCount < 1) s.tabCount = 1;
+        tab = syncTabs(env, s, frame);
+        if (!isKindleTerminal(env)) env.timer(100);
+    }
+
+    // --- Remote paste (shell-driven) ---
+    // The clipboard provider publishes {text, ts}; pasting this way avoids
+    // the key-by-key path entirely, which matters for long strings a
+    // program is waiting on (an OAuth code) typed from outside the app.
+    var pasteReq = env.cacheShared ? env.cacheShared('_pasteReq') : null;
+    if (pasteReq && pasteReq.text && pasteReq.ts !== s.lastPasteTs) {
+        s.lastPasteTs = pasteReq.ts;
+        // raw:true writes the bytes straight through, so control characters
+        // (Ctrl-U to clear a line, Enter) act instead of arriving as literal
+        // text inside a bracketed-paste wrapper.
+        if (pasteReq.raw) frameTermWrite(frame, env, pasteReq.text, tab);
+        else frameTermPaste(frame, env, normalizeClipboardPaste(pasteReq.text), tab);
+        env.cacheShared('_pasteReq', null);
+    }
+
+    tab = handleAgentHandoff(env, s, frame);
+    resolvePendingAgentSession(env, s, frame);
+    publishTerminalAgentStatus(env, s, tab, frame);
+
+    if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('terminal');
+    return { frame: frame, tab: tab };
+}
+
+// URL detection -- auto-open OAuth. After the screen is read.
+function termUrls(env, s, tab, screen) {
+    var pendingOpenUrl = env.termConsumeOpenUrl ? env.termConsumeOpenUrl(tab) : null;
+    if (pendingOpenUrl && pendingOpenUrl !== s.lastOpenedUrl && pendingOpenUrl !== s.linkUrl) {
+        if (openUrl(env, pendingOpenUrl)) s.lastOpenedUrl = pendingOpenUrl;
+        else s.linkUrl = pendingOpenUrl;
+        s.lastUrl = pendingOpenUrl;
+    }
+
+    var urls = findUrls(screen);
+    if (urls.length > 0) {
+        var lastUrl = urls[urls.length - 1];
+        if (lastUrl !== s.lastOpenedUrl && lastUrl !== s.linkUrl &&
+            (lastUrl.indexOf('/oauth') >= 0 || lastUrl.indexOf('/login') >= 0 ||
+             lastUrl.indexOf('/authorize') >= 0 || lastUrl.indexOf('/auth') >= 0)) {
+            if (openUrl(env, lastUrl)) s.lastOpenedUrl = lastUrl;
+            else s.linkUrl = lastUrl;
+        }
+        s.lastUrl = lastUrl;
+    }
+}
+
+// --- Retained tree ------------------------------------------------------------
+//
+//   z 100  chrome (header + agent banner), pager     fixed
+//   z 200  overflow menu                              fixed, while open
+//   view   still group under the header, clips the body to termH
+//    body  group inside it; a drag moves its cy (sbMove), nothing repaints
+//     z 0  one card per non-blank row ('r'+n), scrollback rows while a drag
+//          lasts ('sa'+i above, 'sb'+i below), modal chips
+//     *    inline widgets: retained children hung under body (their own
+//          cards), a border card above each (z 50)
+//
+// Blank rows get no card: render() clears the base white, and that is what
+// shows through the body wherever nothing is declared.
+var TERM_VIEW = 'root/term/view';
+var TERM_BODY = 'root/term/body';
+var _bodyDy = 0, _bodyRest = null;
+
+function termRowNode(key, y, W, line, attrs, cursorCol, selected, R) {
+    var text = line || '';
+    var inverse = false;
+    if (attrs && !selected) for (var c = 0; c < R.cols && !inverse; c++) inverse = !!(attrs[c] & ATTR_INVERSE);
+    if (cursorCol < 0 && !inverse && !(selected && text.length) && !/\S/.test(text)) return null;
+    return ui.canvas({
+        key: key, parent: TERM_BODY, x: 0, y: y, w: W, h: R.cellH,
+        deps: [text, attrs ? Array.prototype.join.call(attrs, ',') : '', cursorCol, selected, R.cols, R.cellW, R.cellH],
+        transition: _UI_CUT,
+        draw: function (c) {
+            c.setFont(TERM_FONT, 'mono');
+            c.setColor('#000000');
+            drawTermRow(c, text, attrs, GAP, 0, R.cols, R.cellW, R.cellH, selected, cursorCol);
+        }
+    }).enter({ opacity: 1, scale: 1 });
+}
+
+function termTree(env, t) {
+    var s = env.state, W = env.w, frame = t.frame, tab = t.tab;
+    var nodes = [];
+
+    // Header: the same decision and pixels as render() (drawTerminalHeader).
+    var profile = terminalProfile(env);
+    var titleBase = profile === 'codex' ? 'Codex' : (profile === 'claude' ? 'Claude' : (profile === 'fx' ? 'Fx' : 'Terminal'));
+    var pos = tabPos(env, s, frame);
+    var title = s.tabCount > 1 ? titleBase + ' ' + (pos + 1) + '/' + s.tabCount : titleBase;
+    var acts = headerActions(env, s);
+    var mc = env._ctx;
+    mc.save();
+    var overflow = !headerActionsFit(mc, env, title, acts);
+    mc.setFont(TERM_FONT, 'mono');
+    var cellM = mc.measureText('M');
+    mc.restore();
+    if (!overflow) s.menuOpen = false;
+    var failures = s.failedAgentLaunches ? s.failedAgentLaunches.length : 0;
+    var headerY = uiHeaderHeight(env);
+    var chromeY = headerY;
+    if (failures) headerY += FONT.small + GAP * 2 + Math.max(48, uiMinTouchPx(env)) + GAP;
+    s._headerY = headerY;
+    var shown = overflow ? [{ icon: 'menu', id: 'hdr_menu' }] : acts;
+    nodes.push(ui.canvas({
+        key: 'chrome', x: 0, y: 0, w: W, h: headerY, z: 100, zones: true,
+        deps: [title, JSON.stringify(shown), failures, W],
+        transition: _UI_CUT,
+        draw: function (c) {
+            drawTerminalHeader(c, env, title, shown);
+            drawAgentLaunchFailure(c, env, s, chromeY);
+        }
+    }).enter({ opacity: 1, scale: 1 }));
+
+    var keyboardInset = env.system && env.system.keyboardInset ? env.system.keyboardInset : 0;
+    keyboardInset = Math.max(0, Math.min(env.h - headerY, keyboardInset));
+    var usableH = env.h - keyboardInset;
+    var pagerIndicatorH = uiCompactPagerHeight(env);
+    var showPager = showTerminalPager(env, s);
+    var pagerH = showPager ? (pagerIndicatorH + GAP) : 0;
+    var termH = Math.max(0, usableH - headerY - pagerH);
+    var cellW = cellM.width, cellH = cellM.height + TERM_CELL_LEAD;
+    s._termCellH = cellH;
+
+    var screen = frameTermAlive(frame, env, tab) ? frameTermScreen(frame, env, tab) : null;
+    var msg = null;
+    var bodyNodes = [];
+    if (screen) {
+        // drawTermLines' resize, then draw what the screen has now
+        var cols = Math.max(1, Math.floor((W - GAP * 2) / cellW));
+        var rows = Math.max(1, Math.floor(termH / cellH));
+        if (cols !== screen.cols || rows !== screen.rows) {
+            frameTermResize(frame, env, cols, rows, tab);
+            cols = Math.min(cols, screen.cols);
+            rows = Math.min(rows, screen.rows);
+        }
+        _termRect = { x: GAP, y: headerY, w: W - GAP * 2, h: termH, tab: tab,
+                      cellW: cellW, cellH: cellH, cols: cols, rows: rows };
+        if (rescueBlankShell(env, s, tab, screen, frame) || termLooksNewborn(screen)) msg = 'Starting shell...';
+
+        var g = sbTreeGesture(env, tab, screen);
+        var shot = g && g.built ? g.screen : screen;   // a drag shows the screen it started on
+        var selected = !!terminalSelection(env, tab);
+        var covered = {};
+        if (!selected) termInline(env, shot, tab, W, headerY, termH, cellH, covered, nodes, bodyNodes);
+        var drawRows = Math.min(shot.rows, rows);
+        for (var r = 0; r < drawRows; r++) {
+            if (covered[r]) continue;
+            var isCursorRow = !selected && shot.cursorVisible && shot.cursorRow === r && !shot.scrolled;
+            bodyNodes.push(termRowNode('r' + r, r * cellH, W, shot.lines[r], shot.attrs[r],
+                                       isCursorRow ? shot.cursorCol : -1, selected, _termRect));
+        }
+        if (g && g.built) {
+            var i;
+            for (i = 0; i < g.A; i++)
+                bodyNodes.push(termRowNode('sa' + i, (i - g.A) * cellH, W, g.above.lines[i], g.above.attrs[i], -1, false, _termRect));
+            for (i = 0; i < g.B; i++)
+                bodyNodes.push(termRowNode('sb' + i, (rows + i) * cellH, W, g.below.lines[i], g.below.attrs[i], -1, false, _termRect));
+        }
+    } else {
+        _termRect = null;
+        msg = 'Press Enter to start shell';
+    }
+
+    nodes.push(ui.group({ key: 'view', x: 0, y: headerY, w: W, h: Math.max(1, termH),
+                          clip: { x: 0, y: 0, w: W, h: Math.max(1, termH) }, transition: _UI_CUT }, [])
+               .enter({ opacity: 1, scale: 1 }));
+    var rest = Math.max(1, termH) / 2;
+    nodes.push(ui.group({ key: 'body', parent: TERM_VIEW, x: 0, y: 0, w: W, h: Math.max(1, termH),
+                          driven: 'cy', transition: _UI_CUT }, []).enter({ opacity: 1, scale: 1 }));
+    // The body sits at rest unless a drag holds it (sbMove); a moved rest
+    // (keyboard, banner) or a drag that ended goes straight back.
+    if (!_sb && (_bodyDy || _bodyRest !== rest)) {
+        if (_bodyRest !== null) ui.to(env, 'body', { cy: rest, duration: 0 });
+        _bodyDy = 0;
+    }
+    _bodyRest = rest;
+    for (var b = 0; b < bodyNodes.length; b++) if (bodyNodes[b]) nodes.push(bodyNodes[b]);
+
+    if (msg) nodes.push(ui.canvas({
+        key: 'msg', x: 0, y: headerY + 40, w: W, h: FONT.body * 2, z: 10, deps: [msg, W],
+        transition: _UI_CUT,
+        draw: function (c) { c.setFont(FONT.body); c.setColor('#000000'); centerText(c, msg, 0, W); }
+    }).enter({ opacity: 1, scale: 1 }));
+
+    if (showPager) {
+        var py = usableH - GAP - pagerIndicatorH;
+        nodes.push(ui.canvas({
+            key: 'pager', x: PAD, y: py, w: W - PAD * 2, h: pagerIndicatorH, z: 100,
+            origin: 'widget', zones: true, deps: [pos, s.tabCount, W],
+            transition: _UI_CUT,
+            draw: function (c) { drawPageIndicator(c, env, pos, s.tabCount, PAD, py, W - PAD * 2, pagerIndicatorH); }
+        }).enter({ opacity: 1, scale: 1 }));
+    }
+
+    if (overflow && s.menuOpen) nodes.push(ui.canvas({
+        key: 'menu', x: 0, y: 0, w: W, h: env.h, z: 200, zones: true,
+        deps: [JSON.stringify(acts), headerY, W, env.h],
+        transition: _UI_CUT,
+        draw: function (c) { drawHeaderMenu(c, env, acts, headerY); }
+    }).enter({ opacity: 1, scale: 1 }));
+
+    termUrls(env, s, tab, screen);
+    return ui.zstack({ key: 'term' }, nodes);
+}
+
+// Inline widgets and modal chips of the screen, as body nodes. Marks the rows
+// they cover (no row cards there) and hands each widget's submitted result to
+// its PTY, as renderInlineWidgets does on the painted path.
+function termInline(env, screen, tab, W, headerY, termH, cellH, covered, nodes, bodyNodes) {
+    var places = inlineW.scanWidgets(screen.lines);
+    var geom = { x: GAP, y: headerY, w: W - GAP * 2, h: termH, cellH: cellH, tab: tab };
+    var line = uiLine(env, 2);
+    for (var pi = 0; pi < places.length; pi++) {
+        var p = places[pi];
+        var r = inlineW.placeRect(p, geom);
+        if (!r) continue;
+        for (var cr = p.row; cr * cellH < r.y - headerY + r.h; cr++) covered[cr] = true;
+        var by = r.y - headerY;
+        if (p.modal) {
+            (function (p, h) {
+                bodyNodes.push(ui.canvas({
+                    key: 'chip' + p.row, parent: TERM_BODY, x: GAP, y: by, w: geom.w, h: h, zones: true,
+                    deps: [p.spec, p.row, geom.w, h, JSON.stringify(p.params || {})], transition: _UI_CUT,
+                    draw: function (c) { inlineW.drawModalChip(c, env, p, 0, 0, geom.w, h); }
+                }).enter({ opacity: 1, scale: 1 }));
+            })(p, r.h);
+            continue;
+        }
+        var params = {};
+        for (var k in p.params) params[k] = p.params[k];
+        var embedId = 'terminal:inline:' + tab + ':' + p.row + ':' + p.spec;
+        params._embedId = embedId;
+        var result = takeEmbedResult(env, embedId);
+        if (result && env.termWrite) {
+            var value = result && result.value != null ? result.value : result;
+            env.termWrite(String(value) + '\r', tab);
+        }
+        var renderSpec = p.spec.indexOf('(') >= 0 ? p.spec : p.spec + '()';
+        nodes.push(ui.widget(renderSpec, { x: geom.x, y: r.y, w: geom.w, h: r.h, params: params,
+                                           retained: true, parent: TERM_BODY }));
+        (function (h) {
+            bodyNodes.push(ui.canvas({
+                key: 'wb' + p.row, parent: TERM_BODY, x: GAP, y: by, w: geom.w, h: h, z: 50,
+                deps: [geom.w, h, line], transition: _UI_CUT,
+                draw: function (c) {
+                    c.setColor('#000000'); c.setLineWidth(line);
+                    c.strokeRect(0, 0, geom.w, h); c.setLineWidth(1);
+                }
+            }).enter({ opacity: 1, scale: 1 }));
+        })(r.h);
+    }
+}
+
 module.exports = {
     init(env) {
         initState(env, {
@@ -1842,13 +2094,13 @@ module.exports = {
         for (var i = 0; i < MAX_TABS; i++) {
             if (frameTermAlive(frame, env, i)) {
                 anyAlive = true;
-                aliveCount = i + 1;
+                aliveCount++;
             }
         }
         if (anyAlive) {
             // Hot reload — preserve state
             env.state.started = true;
-            if (env.state.activeTab >= aliveCount) env.state.activeTab = 0;
+            // syncTabs moves a dead activeTab onto the first live slot.
             env.state.tabCount = aliveCount;
         } else {
             env.state.started = false;
@@ -1878,54 +2130,23 @@ module.exports = {
         });
     },
 
+    // Retained tree (uiTreeMode) for the terminal screen: header, rows,
+    // inline widgets and chips are cards (termTree). Setup, extraction and
+    // the info pages stay painted by render().
+    layout(env) {
+        if (!uiTreeMode(env) || termMode(env) !== 'term') return null;
+        return termTree(env, termTick(env));
+    },
+
     render(ctx, env) {
         var s = env.state;
+        var mode = termMode(env);
+        if (mode === 'setup') { drawSetupScreen(ctx, env); return; }
+        if (mode === 'extracting') { drawExtractingScreen(ctx, env); return; }
+        if (mode === 'info') { drawInfoScreen(ctx, env); return; }
+        if (uiTreeMode(env)) { ctx.clear('#FFFFFF'); return; }
 
-        // --- Bootstrap detection ---
-        if (s.setupMode === null) {
-            s.setupMode = (isKindleTerminal(env) || hasLocalCommands(env)) ? 'done' : (fileExists(env, BASH_PATH) ? 'done' : 'setup');
-        }
-
-        if (s.setupMode === 'setup') { drawSetupScreen(ctx, env); return; }
-        if (s.setupMode === 'extracting') { drawExtractingScreen(ctx, env); return; }
-
-        if (s.showInfo) {
-            drawInfoScreen(ctx, env);
-            return;
-        }
-
-        var frame = makeTermFrame();
-        var tab = syncTabs(env, s, frame);
-
-        // Start terminal in tab 0 if no live PTY (covers first render and post-hot-reload)
-        if (!frameTermAlive(frame, env, 0)) {
-            frameTermStart(frame, env, getShell(s, env), 0);
-            s.started = true;
-            if (!s.tabCount || s.tabCount < 1) s.tabCount = 1;
-            tab = syncTabs(env, s, frame);
-            if (!isKindleTerminal(env)) env.timer(100);
-        }
-
-        // --- Remote paste (shell-driven) ---
-        // The clipboard provider publishes {text, ts}; pasting this way avoids
-        // the key-by-key path entirely, which matters for long strings a
-        // program is waiting on (an OAuth code) typed from outside the app.
-        var pasteReq = env.cacheShared ? env.cacheShared('_pasteReq') : null;
-        if (pasteReq && pasteReq.text && pasteReq.ts !== s.lastPasteTs) {
-            s.lastPasteTs = pasteReq.ts;
-            // raw:true writes the bytes straight through, so control characters
-            // (Ctrl-U to clear a line, Enter) act instead of arriving as literal
-            // text inside a bracketed-paste wrapper.
-            if (pasteReq.raw) frameTermWrite(frame, env, pasteReq.text, tab);
-            else frameTermPaste(frame, env, normalizeClipboardPaste(pasteReq.text), tab);
-            env.cacheShared('_pasteReq', null);
-        }
-
-        tab = handleAgentHandoff(env, s, frame);
-        resolvePendingAgentSession(env, s, frame);
-        publishTerminalAgentStatus(env, s, tab, frame);
-
-        if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('terminal');
+        var t = termTick(env), frame = t.frame, tab = t.tab;
 
         // --- Render ---
         ctx.clear('#FFFFFF');
@@ -1936,7 +2157,8 @@ module.exports = {
         // that opens an overflow dropdown (drawn last, below).
         var profile = terminalProfile(env);
         var titleBase = profile === 'codex' ? 'Codex' : (profile === 'claude' ? 'Claude' : (profile === 'fx' ? 'Fx' : 'Terminal'));
-        var title = s.tabCount > 1 ? titleBase + ' ' + (tab + 1) + '/' + s.tabCount : titleBase;
+        var pos = tabPos(env, s, frame);
+        var title = s.tabCount > 1 ? titleBase + ' ' + (pos + 1) + '/' + s.tabCount : titleBase;
         var acts = headerActions(env, s);
         var overflow = !headerActionsFit(ctx, env, title, acts);
         if (!overflow) s.menuOpen = false;
@@ -1983,34 +2205,13 @@ module.exports = {
         // Tab pager: short screens keep the rows for terminal output; swipe and
         // RS+1..4 still switch tabs.
         if (showPager) {
-            drawPageIndicator(ctx, env, tab, s.tabCount, PAD, usableH - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH);
+            drawPageIndicator(ctx, env, pos, s.tabCount, PAD, usableH - GAP - pagerIndicatorH, env.w - PAD * 2, pagerIndicatorH);
         }
 
         // Overflow menu overlay — drawn last so it sits above terminal + pager.
         if (overflow && s.menuOpen) drawHeaderMenu(ctx, env, acts, headerY);
 
-        // Drag scrolling: build / keep / drop the retained scrollback cards.
-        if (_sb || _sbShrink) sbRender(ctx, env, tab, screen);
-
-        // URL detection — auto-open OAuth
-        var pendingOpenUrl = env.termConsumeOpenUrl ? env.termConsumeOpenUrl(tab) : null;
-        if (pendingOpenUrl && pendingOpenUrl !== s.lastOpenedUrl && pendingOpenUrl !== s.linkUrl) {
-            if (openUrl(env, pendingOpenUrl)) s.lastOpenedUrl = pendingOpenUrl;
-            else s.linkUrl = pendingOpenUrl;
-            s.lastUrl = pendingOpenUrl;
-        }
-
-        var urls = findUrls(screen);
-        if (urls.length > 0) {
-            var lastUrl = urls[urls.length - 1];
-            if (lastUrl !== s.lastOpenedUrl && lastUrl !== s.linkUrl &&
-                (lastUrl.indexOf('/oauth') >= 0 || lastUrl.indexOf('/login') >= 0 ||
-                 lastUrl.indexOf('/authorize') >= 0 || lastUrl.indexOf('/auth') >= 0)) {
-                if (openUrl(env, lastUrl)) s.lastOpenedUrl = lastUrl;
-                else s.linkUrl = lastUrl;
-            }
-            s.lastUrl = lastUrl;
-        }
+        termUrls(env, s, tab, screen);
     },
 
     destroy(env) {

@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Telephony;
+import android.telecom.TelecomManager;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Selection;
@@ -172,7 +173,8 @@ public class VibeNativeActivity extends NativeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent != null && intent.hasExtra("alarm")) enterAlarmMode();
+        if (intent != null && (intent.hasExtra("alarm") || intent.hasExtra("call"))) enterAlarmMode();
+        takeDialIntent(intent);
         nativeOnNewIntent();
     }
 
@@ -186,7 +188,8 @@ public class VibeNativeActivity extends NativeActivity {
         /* A cold-start launch from an alarm PendingIntent must show over the
          * keyguard and wake the screen, or the ring only appears once the user
          * unlocks. Detect the alarm extra before native reads it. */
-        if (getIntent() != null && getIntent().hasExtra("alarm")) enterAlarmMode();
+        if (getIntent() != null && (getIntent().hasExtra("alarm") || getIntent().hasExtra("call"))) enterAlarmMode();
+        takeDialIntent(getIntent());
 
         ViewGroup root = (ViewGroup) getWindow().getDecorView();
 
@@ -561,6 +564,66 @@ public class VibeNativeActivity extends NativeActivity {
     }
 
     private static final int REQ_DEFAULT_SMS = 4242;
+    private static final int REQ_DEFAULT_DIALER = 4243;
+
+    /* A DIAL / VIEW tel: intent (a tel: link, another app's "call" button).
+     * As the default phone app those come to us: open app.phone and hold the
+     * number for it to take (takePendingDial). */
+    private static volatile String sPendingDial = null;
+
+    private void takeDialIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        Uri data = intent.getData();
+        if (!Intent.ACTION_DIAL.equals(action) && !(Intent.ACTION_VIEW.equals(action)
+                && data != null && "tel".equals(data.getScheme()))) return;
+        sPendingDial = data != null && "tel".equals(data.getScheme()) ? data.getSchemeSpecificPart() : "";
+        if (intent.getStringExtra("navigate") == null) intent.putExtra("navigate", "app.phone@full()");
+    }
+
+    /** JS (app.phone): the number from the last DIAL intent, once. */
+    public static String takePendingDial() {
+        String n = sPendingDial;
+        sPendingDial = null;
+        return n;
+    }
+
+    /** JS: does Berrry hold the default-phone-app role (calls show in app.incall)? */
+    public boolean isDefaultDialer() {
+        try {
+            TelecomManager tm = (TelecomManager) getSystemService(Context.TELECOM_SERVICE);
+            return tm != null && getPackageName().equals(tm.getDefaultDialerPackage());
+        } catch (Throwable t) {
+            Log.w(TAG, "isDefaultDialer failed", t);
+            return false;
+        }
+    }
+
+    /** JS: the system "default phone app" prompt. RoleManager on Q+, else
+     * TelecomManager's change-default-dialer intent. No-op if already held. */
+    public void requestDefaultDialer() {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (isDefaultDialer()) return;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        RoleManager rm = (RoleManager) getSystemService(Context.ROLE_SERVICE);
+                        if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_DIALER)
+                                && !rm.isRoleHeld(RoleManager.ROLE_DIALER)) {
+                            startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_DIALER),
+                                                   REQ_DEFAULT_DIALER);
+                            return;
+                        }
+                    }
+                    Intent i = new Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER);
+                    i.putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, getPackageName());
+                    startActivity(i);
+                } catch (Throwable t) {
+                    Log.w(TAG, "requestDefaultDialer failed", t);
+                }
+            }
+        });
+    }
 
     /**
      * Called from JS via env.jni.call(getActivity(), "isDefaultSms", "()Z", ...).

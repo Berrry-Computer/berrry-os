@@ -3,10 +3,10 @@
 // routes that instance here. Moved from view.reader.book, which it replaces.
 //
 // Page turns:
-//   drag / swipe   on a VSYNC host the page follows the finger: every page is
-//                  an env.layer ('rp:<n>') and both neighbors are drawn ahead
-//                  off screen, so the turn slides two cached bitmaps
-//                  (pageSwipeInput with layerKey) and settles on release with
+//   drag / swipe   on a VSYNC host the page follows the finger: the pages
+//                  are a ui.pager ('bkPage', one kept canvas per page) and
+//                  both neighbors are painted ahead, so the turn slides two
+//                  cached textures (uiPagerInput) and settles on release with
 //                  no JS render during the gesture. On INK nothing moves while
 //                  the finger is down; the page turns in one refresh on release.
 //   tap            left third = back a page, right third = forward a page (one
@@ -200,35 +200,31 @@ function bookInit(env) {
   }
 }
 
-function pageKey(p) { return 'rp:' + p; }
-
 function bookInput(env, ev) {
   if (handleBack(env)) return true;
   var s = env.state;
-  var meta = env.cache('_pageList:bkPage') || {};
-  var total = Math.max(1, meta.totalPages || 1);
   var input = env.input || {};
   if (ev && ev.kind === 'tap' && (input.hit === 'turn_prev' || input.hit === 'turn_next')) {
+    var total = Math.max(1, env.cache('_bookPages') || 1);
     var before = s.bkPage || 0;
     s.bkPage = Math.max(0, Math.min(total - 1, before + (input.hit === 'turn_next' ? 1 : -1)));
     return { handled: true, repaint: s.bkPage !== before };
   }
-  if (meta.y != null) {
-    var live = pageSwipeInput(env, { stateKey: 'bkPage', total: total, y: meta.y, h: meta.h,
-                                     layerKey: pageKey });
-    if (live) return { handled: live.handled, repaint: live.repaint };
-  }
-  var nav = pageListInput(env, { stateKey: 'bkPage' });
+  // The pages are a ui.pager ('bkPage'): the live drag on VSYNC, a swipe or
+  // slow drag on release, the arrows and the indicator.
+  var nav = uiPagerInput(env, 'bkPage') || pageListInput(env, { stateKey: 'bkPage' });
   return { handled: nav.handled, repaint: nav.repaint };
 }
 
-function bookRender(ctx, env) {
+// Retained tree: the header card and the pages as a ui.pager, one kept
+// canvas per page (the tap-to-turn thirds are its layer hits).
+function bookTree(env) {
   var W = env.w, H = env.h;
   var s = env.state;
+  var mc = env._ctx;
 
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
-  var y = drawHeader(ctx, env, s.bkName);
+  var hdr = ui.header(env, s.bkName);
+  var y = uiHeaderHeight(env);
 
   var marginX = PAD;
   var textW = W - marginX * 2;
@@ -240,55 +236,43 @@ function bookRender(ctx, env) {
   // or the last line of every page runs under the page indicator.
   var linesPerPage = Math.max(1, Math.floor((textAreaH - GAP * 2) / lineH));
 
-  var lines = wrappedLines(ctx, s, textW, fontSize);
+  mc.save();
+  var lines = wrappedLines(mc, s, textW, fontSize);
+  mc.restore();
   var totalPages = Math.max(1, Math.ceil(lines.length / linesPerPage));
   if (!(s.bkPage >= 0)) s.bkPage = 0;
   if (s.bkPage >= totalPages) s.bkPage = totalPages - 1;
-  // pageListInput / pageSwipeInput read the page count and band from here.
   s.bkPos[s.bkPath || ''] = s.bkPage;
-  env.cache('_pageList:bkPage', { totalPages: totalPages, perPage: 1, wrap: false,
-                                y: y, h: textAreaH });
+  env.cache('_bookPages', totalPages);
 
-  var band = { x: 0, y: y, w: W, h: textAreaH };
-  var version = function(p) {
-    return [s.bkPath, s.bkVer, (s.bkContent || '').length, fontSize, textW, lineH,
-            linesPerPage, p];
-  };
-  var drawPage = function(p) {
-    return function() {
-      ctx.setColor('#FFFFFF');
-      ctx.fillRect(0, y, W, textAreaH);
-      ctx.setFont(fontSize);
-      ctx.setColor('#000000');
-      var end = Math.min((p + 1) * linesPerPage, lines.length);
-      var ty = y + GAP;
-      for (var i = p * linesPerPage; i < end; i++) {
-        if (lines[i].length > 0) ctx.fillText(lines[i], marginX, ty);
-        ty += lineH;
-      }
-    };
-  };
-  if (env.layer) {
-    env.layer(pageKey(s.bkPage), band, version(s.bkPage), drawPage(s.bkPage));
-    if (layersAnimate(env)) {
-      for (var nb = s.bkPage - 1; nb <= s.bkPage + 1; nb += 2) {
-        if (nb >= 0 && nb < totalPages)
-          env.layer(pageKey(nb), band, version(nb), drawPage(nb), { prefetch: true });
-      }
-    }
-  } else {
-    drawPage(s.bkPage)();
-  }
-
-  // Tap the left / right third of the page to turn it.
   var third = Math.floor(W / 3);
-  if (s.bkPage > 0) env.hitZone(0, y, third, textAreaH, 'turn_prev');
-  if (s.bkPage < totalPages - 1) env.hitZone(W - third, y, third, textAreaH, 'turn_next');
-
-  ctx.setColor('#000000');
-  drawPageIndicator(ctx, env, s.bkPage, totalPages, PAD, y + textAreaH, W - PAD * 2, indicatorH);
+  return ui.zstack({ key: 'book' }, [hdr, ui.pager(env, {
+    key: 'bkPage', stateKey: 'bkPage', count: totalPages, keys: 'all',
+    x: 0, y: y, w: W, h: textAreaH, indicator: true
+  }, function(p) {
+    return ui.canvas({
+      key: 'page', x: 0, y: y, w: W, h: textAreaH, origin: 'widget', zones: true,
+      deps: [s.bkPath, s.bkVer, (s.bkContent || '').length, fontSize, textW, lineH,
+             linesPerPage, p, totalPages, W, y, textAreaH],
+      draw: function(ctx) {
+        ctx.setColor('#FFFFFF');
+        ctx.fillRect(0, y, W, textAreaH);
+        ctx.setFont(fontSize);
+        ctx.setColor('#000000');
+        var end = Math.min((p + 1) * linesPerPage, lines.length);
+        var ty = y + GAP;
+        for (var i = p * linesPerPage; i < end; i++) {
+          if (lines[i].length > 0) ctx.fillText(lines[i], marginX, ty);
+          ty += lineH;
+        }
+        // Tap the left / right third of the page to turn it.
+        if (p > 0) env.hitZone(0, y, third, textAreaH, 'turn_prev');
+        if (p < totalPages - 1) env.hitZone(W - third, y, third, textAreaH, 'turn_next');
+      }
+    });
+  })]);
 }
 
 function bookDestroy(env) { _wrapCache = null; }
 
-module.exports = { init: bookInit, onInput: bookInput, render: bookRender, destroy: bookDestroy };
+module.exports = { init: bookInit, onInput: bookInput, tree: bookTree, destroy: bookDestroy };

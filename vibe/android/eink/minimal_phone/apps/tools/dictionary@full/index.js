@@ -81,11 +81,15 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode). Search: header, the query field as its own
+  // card, the Recent list as a ui.pageList. Result: header + one card for the
+  // definition page and its indicator. Without a layer engine render() paints
+  // the same tree.
+  layout(env) { return uiTreeMode(env) ? dictTree(env) : null; },
+
   render(ctx, env) {
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-    if (env.state.view === 'result' && env.state.word) renderResult(ctx, env);
-    else renderSearch(ctx, env);
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, dictTree(env));
   },
 
   destroy(env) {
@@ -94,42 +98,46 @@ module.exports = {
   }
 };
 
+function dictTree(env) {
+  return env.state.view === 'result' && env.state.word ? resultTree(env) : searchTree(env);
+}
+
 // ── search screen ──────────────────────────────────────────────────────────
-function renderSearch(ctx, env) {
+function searchTree(env) {
   var w = env.w;
   var h = env.h;
   var s = env.state;
 
-  var y = drawHeader(ctx, env, 'Dictionary');
-
+  var top = uiHeaderSlots(env, 'Dictionary').top;
+  var y = top;
   var fieldH = uiTouchSize(env, 64, { min: 60, max: 82 });
-  inputField(ctx, env, s, 'query', {
-    id: 'search',
-    focusKey: 'searchFocus',
-    managed: true,
-    x: PAD,
-    y: y,
-    w: w - PAD * 2,
-    h: fieldH,
-    lineWidth: uiControlStroke(env),
-    focusLineWidth: uiSize(RULE, env, { min: RULE, max: RULE + 2 }),
-    hideOnSubmit: true,
-    placeholder: 'Type word, press Enter...'
-  });
+  var fieldY = y;
   y += fieldH + GAP * 2;
+  var kids = [ui.header(env, 'Dictionary'), searchField(env, s, PAD, fieldY, w - PAD * 2, fieldH)];
 
   if (s.history && s.history.length > 0) {
-    y = sectionLabel(ctx, env, 'Recent', y);
+    var labelY = y;
+    y = labelY + FONT.label + GAP;  // sectionLabel's return
+    var listY = y;
+    kids.push(ui.canvas({
+      key: 'label', x: 0, y: labelY, w: w, h: listY - labelY, origin: 'widget',
+      deps: [w, labelY], transition: _UI_CUT,
+      draw: function(ctx) {
+        ctx.setColor('#FFFFFF');
+        ctx.fillRect(0, labelY, w, listY - labelY);
+        sectionLabel(ctx, env, 'Recent', labelY);
+      }
+    }).enter({ opacity: 1, scale: 1 }));
     var ruleH = uiControlStroke(env);
-
     var rowH = uiTouchSize(env, 64, { min: 60, max: 84 });
-    pageList(ctx, env, {
-      items: s.history.length, y: y, h: h - y - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scroll',
-      managed: true,
-      renderItem: function(i, ix, iy, iw) {
-        var word = s.history[i];
+    var hist = s.history;
+    kids.push(ui.pageList(env, {
+      items: hist.length, y: listY, h: h - listY - GAP - uiPagerHeight(env), rowH: rowH, stateKey: 'scroll',
+      version: hist.join('\n'),
+      renderItem: function(i, ix, iy, iw, ctx) {
+        var word = hist[i];
         var wid = 'hist_' + i;
-        var pressed = env.input.pressed === wid;
+        var pressed = env.input.pressed === wid;  // lint-render-input: allow
         if (pressed) { ctx.fillRect(ix, iy, iw, rowH); ctx.setColor('#FFFFFF'); }
         ctx.setFont(FONT.body);
         var tm = ctx.measureText(word);
@@ -138,67 +146,147 @@ function renderSearch(ctx, env) {
         env.hitZone(ix, iy, iw, rowH, wid);
         ctx.fillRect(ix, iy + rowH - ruleH, iw, ruleH);
       }
-    });
+    }));
   } else {
-    ctx.setFont(FONT.body);
-    centerText(ctx, 'Type a word and press Enter', y + uiSize(60, env, { min: 60, max: 120 }), w);
+    var hintY = y + uiSize(60, env, { min: 60, max: 120 });
+    kids.push(ui.canvas({
+      key: 'hint', x: 0, y: y, w: w, h: h - y, origin: 'widget',
+      deps: [w, h, y, hintY], transition: _UI_CUT,
+      draw: function(ctx) {
+        ctx.setColor('#FFFFFF');
+        ctx.fillRect(0, y, w, h - y);
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.body);
+        centerText(ctx, 'Type a word and press Enter', hintY, w);
+      }
+    }).enter({ opacity: 1, scale: 1 }));
   }
+  return ui.zstack({ key: 'dict-search' }, kids);
+}
+
+// The query field: its own card, repainted on each keystroke, focus change and
+// caret blink. Keyboard and caret timer are per-frame assertions, made here
+// rather than in draw (which only runs when the card repaints).
+function searchField(env, s, fx, fy, fw, fh) {
+  var id = 'search';
+  var focused = s.searchFocus === id;
+  if (env.cache) env.cache('_fieldRect:' + id, [fx, fy, fw, fh]);
+  if (focused && env.showKeyboard) env.showKeyboard('text');
+  if (focused) _caretTick(env);
+  var r = _touchRect(env, fx, fy, fw, fh);
+  var x0 = Math.min(r.x, fx), y0 = Math.min(r.y, fy);
+  var x1 = Math.max(r.x + r.w, fx + fw), y1 = Math.max(r.y + r.h, fy + fh);
+  return ui.canvas({
+    key: 'field', x: x0, y: y0, w: x1 - x0, h: y1 - y0, origin: 'widget', zones: true,
+    deps: [fx, fy, fw, fh, String(s.query == null ? '' : s.query), focused,
+           focused && _caretVisible(env), env.cache('_fieldCursor:' + id) || null,
+           env.cache('_fieldSelection:' + id) || null],
+    transition: _UI_CUT,
+    draw: function(ctx) {
+      ctx.setColor('#FFFFFF');
+      ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+      ctx.setColor('#000000');
+      // The font drawHeader leaves set, which the field drew with before.
+      ctx.setFont(FONT.title, 'bold');
+      inputField(ctx, env, s, 'query', {
+        id: id,
+        focusKey: 'searchFocus',
+        managed: true,
+        x: fx,
+        y: fy,
+        w: fw,
+        h: fh,
+        lineWidth: uiControlStroke(env),
+        focusLineWidth: uiSize(RULE, env, { min: RULE, max: RULE + 2 }),
+        hideOnSubmit: true,
+        placeholder: 'Type word, press Enter...'
+      });
+    }
+  }).enter({ opacity: 1, scale: 1 });
 }
 
 // ── result screen ──────────────────────────────────────────────────────────
-function renderResult(ctx, env) {
-  var s = env.state;
-  var w = env.w, h = env.h;
-  var word = s.word;
-  var top = drawHeader(ctx, env, word);
-  var innerW = w - PAD * 2;
-  var y = top;
-
-  // Still out? Show progress, and give up after our own deadline so a request
-  // that never calls back cannot leave the screen stuck on "Looking up...".
+// What the result screen shows, with the lookup's side effects (issue the
+// request, poll while it is out, give up after our own deadline so a request
+// that never calls back cannot leave the screen stuck on "Looking up...").
+function resultStatus(env, word) {
   var started = PENDING[word];
   if (started != null) {
     if (Date.now() - started > LOOKUP_TIMEOUT_MS) {
       delete PENDING[word];
       setError(env, word, 'Network timeout', '');
     } else {
-      ctx.setFont(FONT.body);
-      centerText(ctx, 'Looking up "' + word + '"...', y + uiSize(60, env, { min: 60, max: 120 }), w);
       env.timer(250);
-      return;
+      return 'loading';
     }
   }
-
-  if (env.cache('errWord') === word) {
-    env.cancelTimers();
-    drawFailure(ctx, env, y, w, h, env.cache('errText') || 'Lookup failed', env.cache('errDetail') || '');
-    return;
-  }
-
+  if (env.cache('errWord') === word) { env.cancelTimers(); return 'error'; }
   if (env.cache('entryWord') !== word) {
     startLookup(env, word);
-    ctx.setFont(FONT.body);
-    centerText(ctx, 'Looking up "' + word + '"...', y + uiSize(60, env, { min: 60, max: 120 }), w);
     env.timer(250);
-    return;
+    return 'loading';
+  }
+  env.cancelTimers();
+  return 'entry';
+}
+
+function resultTree(env) {
+  var s = env.state;
+  var w = env.w, h = env.h;
+  var word = s.word;
+  var top = uiHeaderSlots(env, word).top;
+  var innerW = w - PAD * 2;
+  var y = top;
+  var status = resultStatus(env, word);
+  var draw, deps, ind = null;
+
+  if (status === 'loading') {
+    deps = ['loading', word];
+    draw = function(ctx) {
+      ctx.setFont(FONT.body);
+      centerText(ctx, 'Looking up "' + word + '"...', y + uiSize(60, env, { min: 60, max: 120 }), w);
+    };
+  } else if (status === 'error') {
+    var msg = env.cache('errText') || 'Lookup failed', detail = env.cache('errDetail') || '';
+    deps = ['error', word, msg, detail];
+    draw = function(ctx) { drawFailure(ctx, env, y, w, h, msg, detail); };
+  } else {
+    var entry = env.cache('entry') || { blocks: [] };
+    var pagerH = uiCompactPagerHeight(env);
+    var contentH = h - y - pagerH - GAP;
+    var mc = env._ctx;
+    mc.save();
+    var pages = packPages(entryBlocks(mc, env, entry, innerW), contentH);
+    mc.restore();
+    var total = pages.length;
+    var page = Math.max(0, Math.min(s.page || 0, total - 1));
+    s.page = page;
+    env.cache('defTotalPages', total);
+    deps = ['entry', word, env.cache('entryWord'), page, total];
+    draw = function(ctx) {
+      ctx.clip(0, y, w, contentH);
+      var cy = y, blks = pages[page];
+      for (var i = 0; i < blks.length; i++) { blks[i].draw(PAD, cy, ctx); cy += blks[i].h; }
+      ctx.unclip();
+    };
+    // The indicator as tree nodes: drawPageIndicator declares its own layers
+    // on a VSYNC host, which a card's draw cannot.
+    if (total > 1) ind = ui.pagerIndicator(env, { key: 'ind', page: page, count: total,
+      x: PAD, y: h - GAP - pagerH, w: innerW, h: pagerH });
   }
 
-  env.cancelTimers();
-  var entry = env.cache('entry') || { blocks: [] };
-  var pagerH = uiCompactPagerHeight(env);
-  var contentH = h - y - pagerH - GAP;
-  var pages = packPages(entryBlocks(ctx, env, entry, innerW), contentH);
-  var total = pages.length;
-  var page = Math.max(0, Math.min(s.page || 0, total - 1));
-  s.page = page;
-  env.cache('defTotalPages', total);
-
-  ctx.clip(0, y, w, contentH);
-  var cy = y, blks = pages[page];
-  for (var i = 0; i < blks.length; i++) { blks[i].draw(PAD, cy); cy += blks[i].h; }
-  ctx.unclip();
-
-  drawPageIndicator(ctx, env, page, total, PAD, h - GAP - pagerH, innerW, pagerH);
+  return ui.zstack({ key: 'dict-result' }, [ui.header(env, word), ui.canvas({
+    // From the top edge, under the header card: at (0, 0) the card draws
+    // untranslated, so the indicator's fractional chevrons truncate as before.
+    key: 'body', x: 0, y: 0, w: w, h: h, origin: 'widget', zones: true,
+    deps: [w, h].concat(deps), transition: _UI_CUT,
+    draw: function(ctx) {
+      ctx.setColor('#FFFFFF');
+      ctx.fillRect(0, top, w, h - top);
+      ctx.setColor('#000000');
+      draw(ctx);
+    }
+  }).enter({ opacity: 1, scale: 1 })].concat(ind ? [ind] : []));
 }
 
 function drawFailure(ctx, env, y, w, h, msg, detail) {
@@ -230,7 +318,7 @@ function entryBlocks(ctx, env, entry, innerW) {
   var blocks = [];
   var blks = entry.blocks || [];
   if (!blks.length) {
-    blocks.push({ h: FONT.body + GAP, draw: function (x, y) {
+    blocks.push({ h: FONT.body + GAP, draw: function (x, y, ctx) {
       ctx.setColor('#000000'); ctx.setFont(FONT.body);
       ctx.fillText('No definition text returned.', x, y);
     }});
@@ -241,7 +329,7 @@ function entryBlocks(ctx, env, entry, innerW) {
   for (var b = 0; b < blks.length; b++) {
     (function (blk) {
       // Part of speech: a round-4 caps section label, no rule of its own.
-      blocks.push({ h: GAP + FONT.label + GAP * 2, draw: function (x, y) {
+      blocks.push({ h: GAP + FONT.label + GAP * 2, draw: function (x, y, ctx) {
         sectionLabel(ctx, env, blk.pos || 'Definition', y + GAP, { x: x, w: innerW });
       }});
 
@@ -255,7 +343,7 @@ function entryBlocks(ctx, env, entry, innerW) {
             exLines = wrapText(ctx, '"' + def.example + '"', innerW - gut - GAP);
           }
           var hh = lines.length * stepLH + (exLines ? exLines.length * (FONT.small + 4) + 4 : 0) + GAP;
-          blocks.push({ h: hh, draw: function (x, y) {
+          blocks.push({ h: hh, draw: function (x, y, ctx) {
             ctx.setColor('#000000'); ctx.setFont(stepF, 'bold');
             ctx.fillText(n + '.', x, y);
             ctx.setFont(stepF);

@@ -45,7 +45,7 @@ var BOX_BOT_RE = /^\+-+\+?$/;                              // bottom rule (trail
 
 function trim(s) {
     return (s || '')
-        .replace(/^\s*\u2022\s+/, '')  // assistant prose bullet before widget boxes
+        .replace(/^\s*[\u2022\u25cf\u23fa]\s+/, '')  // assistant bullet (• ● ⏺) before widget boxes
         .replace(/^\s+|\s+$/g, '');
 }
 
@@ -247,30 +247,84 @@ function renderModalChips(ctx, env, lines, geom) {
     for (var pi = 0; pi < places.length; pi++) {
         var p = places[pi];
         if (!p.modal) continue;
-        var wy = geom.y + p.row * geom.cellH;
-        if (wy >= geom.y + geom.h) continue;
-        var rows = p.rows ? p.rows : 3;  // box footprint, or 3 for the url modal flag
-        var wh = rows * geom.cellH;
-        if (wy + wh > geom.y + geom.h) wh = geom.y + geom.h - wy;
-        if (wh < geom.cellH) continue;
-
-        var id = 'berrry_modal_' + p.row;
-        var down = (env.input.pressed === id);
-
-        ctx.clip(geom.x, wy, geom.w, wh); ctx.clear('#FFFFFF'); ctx.unclip();
-        ctx.setColor('#000000');
-        ctx.setLineWidth(uiLine(env, 2));
-        if (down) ctx.fillRect(geom.x, wy, geom.w, wh);
-        else ctx.strokeRect(geom.x, wy, geom.w, wh);
-        ctx.setLineWidth(1);
-
-        ctx.setColor(down ? '#FFFFFF' : '#000000');
-        ctx.setFont(FONT.body);
-        var label = '>> open ' + shortSpec(p.spec);
-        ctx.fillText(label, geom.x + 14, wy + Math.floor((wh - FONT.body) / 2));
-
-        env.hitZone(geom.x, wy, geom.w, wh, id);
+        var r = placeRect(p, geom);
+        if (!r) continue;
+        ctx.clip(geom.x, r.y, geom.w, r.h); ctx.clear('#FFFFFF'); ctx.unclip();
+        drawModalChip(ctx, env, p, geom.x, r.y, geom.w, r.h);
     }
+}
+
+// Where a placement sits in the body: {y, h} clamped to the area, or null
+// when less than a row of it shows. A modal reserves its box footprint (3
+// rows for the url flag); an inline widget exactly its reserved rows.
+function placeRect(p, geom) {
+    var wy = geom.y + p.row * geom.cellH;
+    if (wy >= geom.y + geom.h) return null;
+    var rows = p.modal ? (p.rows ? p.rows : 3) : p.rows;
+    var wh = rows * geom.cellH;
+    if (wy + wh > geom.y + geom.h) wh = geom.y + geom.h - wy;
+    if (wh < geom.cellH) return null;
+    return { y: wy, h: wh };
+}
+
+// The launch chip in a modal box's footprint (x, y, w, h): a compact
+// tappable key at the top (filled while pressed) and, in the rows the box
+// text took below it (an agent puts a blank line between every row, so the
+// footprint runs tall), a plain summary of what the widget asks: the
+// question, then the choices. The whole footprint is the 'berrry_modal_<row>'
+// zone. The terminal's retained tree paints it into a card of its own
+// (x = y = 0).
+function drawModalChip(ctx, env, p, x, y, w, h) {
+    var id = 'berrry_modal_' + p.row;
+    var down = (env.input.pressed === id);
+    var chipH = Math.min(h, Math.max(48, FONT.body + PAD * 2));
+    ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
+    ctx.setColor('#000000');
+    ctx.setLineWidth(uiLine(env, 2));
+    if (down) ctx.fillRect(x, y, w, chipH);
+    else ctx.strokeRect(x, y, w, chipH);
+    ctx.setLineWidth(1);
+
+    ctx.setColor(down ? '#FFFFFF' : '#000000');
+    ctx.setFont(FONT.body, 'bold');
+    var label = '>> open ' + shortSpec(p.spec);
+    ctx.fillText(label, x + 14, y + Math.floor((chipH - FONT.body) / 2), w - 28);
+    ctx.setColor('#000000');
+
+    var lines = chipSummary(p.params, env);
+    ctx.setFont(FONT.body);
+    var lh = FONT.body + 10, ly = y + chipH + 10;
+    for (var i = 0; i < lines.length && ly + FONT.body <= y + h; i++, ly += lh) {
+        ctx.fillText(lines[i], x + 14, ly, w - 28);
+    }
+
+    env.hitZone(x, y, w, h, id);
+}
+
+// What a modal widget asks, from its params: q first, then the choice labels
+// (app.pick's l1..l8, app.ask's a..f), numbered. Specs and _keys are left out.
+function chipSummary(params, env) {
+    var out = [];
+    if (!params) return out;
+    // app.pick's f= file (data-relative JSON {q, options: [{spec, label}]}).
+    if (params.f && env && env.fs) {
+        var d = null;
+        try { d = JSON.parse(env.fs.read(params.f) || 'null'); } catch (e) {}
+        if (d) {
+            if (d.q) out.push(String(d.q));
+            var list = Array.isArray(d.options) ? d.options : [];
+            for (var fi = 0; fi < list.length; fi++) out.push((fi + 1) + '  ' + list[fi].label);
+            return out;
+        }
+    }
+    if (params.q) out.push(String(params.q));
+    var n = 0;
+    for (var i = 1; i <= 8; i++) if (params['l' + i] != null) out.push(++n + '  ' + params['l' + i]);
+    if (!n) {
+        var keys = 'abcdef';
+        for (var k = 0; k < keys.length; k++) if (params[keys[k]] != null) out.push(++n + '  ' + params[keys[k]]);
+    }
+    return out;
 }
 
 module.exports = {
@@ -279,5 +333,7 @@ module.exports = {
     scanWidgets: scanWidgets,
     shortSpec: shortSpec,
     renderInlineWidgets: renderInlineWidgets,
-    renderModalChips: renderModalChips
+    renderModalChips: renderModalChips,
+    placeRect: placeRect,
+    drawModalChip: drawModalChip
 };

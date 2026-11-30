@@ -75,109 +75,137 @@ module.exports = {
     });
   },
 
-  render(ctx, env) {
-    var W = env.w, H = env.h;
-    var s = env.state;
+  // Retained tree (uiTreeMode): header and one card for the radios (they
+  // change together, on a toggle or a scan). The iOS read-only path screen
+  // stays immediate. Without a layer engine render() paints the same tree.
+  layout(env) {
+    if (pathOnly(env) || !connAvailable(env) || !uiTreeMode(env)) return null;
+    return wifiTree(env);
+  },
 
+  render(ctx, env) {
     if (pathOnly(env)) { renderPathStatus(ctx, env); return; }
     if (!connAvailable(env)) {
       drawUnavailable(ctx, env, 'Connectivity',
         'Wifi and Bluetooth control need Android system services, which this device does not provide.');
       return;
     }
-
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    var ly = layoutY(drawHeader(ctx, env, 'Connectivity') - GAP);
-
-    if (!R.loaded) {
-      ctx.setFont(FONT.body);
-      centerText(ctx, 'Loading...', H / 2, W);
-      env.timer(300);
-      return;
-    }
-
-    ctx.setFont(FONT.body, 'bold');
-    var toggleW = Math.max(uiSize(60, env), buttonWidth(ctx, 'Off') + GAP * 4);
-    var toggleH = uiTouchSize(env, 48);
-    var lx = layoutX(PAD, W - PAD * 2);
-
-    // WiFi section: a caps section label, the toggle a plain key (on = black).
-    var ry = ly.reserve(toggleH);
-    sectionLabel(ctx, env, 'Wi-Fi', ry + Math.floor((toggleH - FONT.label) / 2));
-    drawButton(ctx, env, R.wifiEnabled ? 'On' : 'Off', W - PAD - toggleW, ry, toggleW, toggleH, 'wifi_toggle', { filled: R.wifiEnabled, size: FONT.body });
-
-    ly.rule(ctx, W - PAD * 2, PAD);
-
-    if (R.wifiEnabled) {
-      if (R.ssid) {
-        ctx.setFont(FONT.body);
-        ctx.fillText(R.ssid, PAD + GAP, ly.y);
-        ctx.setFont(FONT.small);
-        rightText(ctx, 'Connected', ly.y, W);
-        ly.advance(FONT.body + GAP);
-      }
-
-      if (R.networks && R.networks.length > 0) {
-        for (var i = 0; i < Math.min(R.networks.length, 6); i++) {
-          var net = R.networks[i];
-          var isConnected = net.ssid === R.ssid;
-          ctx.setFont(FONT.body);
-          ctx.fillText(net.ssid, PAD + GAP, ly.y);
-          if (isConnected) {
-            ctx.setFont(FONT.small);
-            rightText(ctx, 'Connected', ly.y, W);
-          }
-          ly.advance(FONT.body + GAP);
-          ctx.fillRect(PAD + GAP, ly.y, W - PAD * 2 - GAP, RULE);
-          ly.advance(RULE + GAP);
-        }
-      }
-
-      ctx.setFont(FONT.body);
-      var scanBtnW = Math.max(uiSize(120, env), buttonWidth(ctx, 'Scanning...') + GAP * 2);
-      var scanRy = ly.reserve(toggleH);
-      drawButton(ctx, env, R.scanning ? 'Scanning...' : 'Scan', PAD, scanRy, scanBtnW, toggleH, 'wifi_scan');
-      ly.gap();
-    }
-
-    ly.gap(GAP * 2);
-
-    // Bluetooth section
-    var btRy = ly.reserve(toggleH);
-    sectionLabel(ctx, env, 'Bluetooth', btRy + Math.floor((toggleH - FONT.label) / 2));
-    drawButton(ctx, env, R.btEnabled ? 'On' : 'Off', W - PAD - toggleW, btRy, toggleW, toggleH, 'bt_toggle', { filled: R.btEnabled, size: FONT.body });
-
-    ly.rule(ctx, W - PAD * 2, PAD);
-
-    if (R.btEnabled && R.devices && R.devices.length > 0) {
-      for (var i = 0; i < R.devices.length; i++) {
-        ctx.setFont(FONT.body);
-        ctx.fillText(R.devices[i].name, PAD + GAP, ly.y);
-        ctx.setFont(FONT.small);
-        rightText(ctx, 'Paired', ly.y, W);
-        ly.advance(FONT.body + GAP);
-        ctx.fillRect(PAD + GAP, ly.y, W - PAD * 2 - GAP, RULE);
-        ly.advance(RULE + GAP);
-      }
-    } else if (R.btEnabled) {
-      ctx.setFont(FONT.small);
-      ctx.fillText('No paired devices', PAD + GAP, ly.y);
-      ly.advance(FONT.small + GAP);
-    }
-
-    ly.gap(GAP * 2);
-
-    // IP address
-    if (R.ip) {
-      ctx.setFont(FONT.small);
-      ctx.fillText('IP: ' + R.ip, PAD, ly.y);
-      ly.advance(FONT.small + GAP);
-    }
-
-    if (R.scanning) env.timer(500);
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, wifiTree(env));
   },
 
   destroy(env) { env.cancelTimers(); }
 };
+
+function wifiTree(env) {
+  var W = env.w, H = env.h;
+  var top = uiHeaderHeight(env) - GAP;
+  var hdr = ui.header(env, 'Connectivity');
+
+  if (!R.loaded) {
+    env.timer(300);
+    return ui.zstack({ key: 'wifi' }, [hdr, ui.canvas({
+      key: 'body', x: 0, y: top, w: W, h: H - top, origin: 'widget', zones: true,
+      deps: ['loading', W, H], transition: _UI_CUT,
+      draw: function(ctx) {
+        ctx.setColor('#000000');
+        ctx.setFont(FONT.body);
+        centerText(ctx, 'Loading...', H / 2, W);
+      }
+    }).enter({ opacity: 1, scale: 1 })]);
+  }
+
+  if (R.scanning) env.timer(500);
+  // z 21: the body starts inside the header's blank band and was drawn after it.
+  return ui.zstack({ key: 'wifi' }, [hdr, ui.canvas({
+    key: 'body', x: 0, y: top, w: W, h: H - top, z: 21, origin: 'widget', zones: true,
+    deps: [R.wifiEnabled, R.btEnabled, R.ssid || null, R.scanning,
+           (R.networks || []).map(function(n) { return n.ssid; }),
+           (R.devices || []).map(function(d) { return d.name; }), R.ip || null,
+           env.input.pressed, W, H, top],  // lint-render-input: allow
+    transition: _UI_CUT,
+    draw: function(ctx) {
+      ctx.setColor('#000000');
+      var ly = layoutY(top);
+
+      ctx.setFont(FONT.body, 'bold');
+      var toggleW = Math.max(uiSize(60, env), buttonWidth(ctx, 'Off') + GAP * 4);
+      var toggleH = uiTouchSize(env, 48);
+      var lx = layoutX(PAD, W - PAD * 2);
+
+      // WiFi section: a caps section label, the toggle a plain key (on = black).
+      var ry = ly.reserve(toggleH);
+      sectionLabel(ctx, env, 'Wi-Fi', ry + Math.floor((toggleH - FONT.label) / 2));
+      drawButton(ctx, env, R.wifiEnabled ? 'On' : 'Off', W - PAD - toggleW, ry, toggleW, toggleH, 'wifi_toggle', { filled: R.wifiEnabled, size: FONT.body });
+
+      ly.rule(ctx, W - PAD * 2, PAD);
+
+      if (R.wifiEnabled) {
+        if (R.ssid) {
+          ctx.setFont(FONT.body);
+          ctx.fillText(R.ssid, PAD + GAP, ly.y);
+          ctx.setFont(FONT.small);
+          rightText(ctx, 'Connected', ly.y, W);
+          ly.advance(FONT.body + GAP);
+        }
+
+        if (R.networks && R.networks.length > 0) {
+          for (var i = 0; i < Math.min(R.networks.length, 6); i++) {
+            var net = R.networks[i];
+            var isConnected = net.ssid === R.ssid;
+            ctx.setFont(FONT.body);
+            ctx.fillText(net.ssid, PAD + GAP, ly.y);
+            if (isConnected) {
+              ctx.setFont(FONT.small);
+              rightText(ctx, 'Connected', ly.y, W);
+            }
+            ly.advance(FONT.body + GAP);
+            ctx.fillRect(PAD + GAP, ly.y, W - PAD * 2 - GAP, RULE);
+            ly.advance(RULE + GAP);
+          }
+        }
+
+        ctx.setFont(FONT.body);
+        var scanBtnW = Math.max(uiSize(120, env), buttonWidth(ctx, 'Scanning...') + GAP * 2);
+        var scanRy = ly.reserve(toggleH);
+        drawButton(ctx, env, R.scanning ? 'Scanning...' : 'Scan', PAD, scanRy, scanBtnW, toggleH, 'wifi_scan');
+        ly.gap();
+      }
+
+      ly.gap(GAP * 2);
+
+      // Bluetooth section
+      var btRy = ly.reserve(toggleH);
+      sectionLabel(ctx, env, 'Bluetooth', btRy + Math.floor((toggleH - FONT.label) / 2));
+      drawButton(ctx, env, R.btEnabled ? 'On' : 'Off', W - PAD - toggleW, btRy, toggleW, toggleH, 'bt_toggle', { filled: R.btEnabled, size: FONT.body });
+
+      ly.rule(ctx, W - PAD * 2, PAD);
+
+      if (R.btEnabled && R.devices && R.devices.length > 0) {
+        for (var i = 0; i < R.devices.length; i++) {
+          ctx.setFont(FONT.body);
+          ctx.fillText(R.devices[i].name, PAD + GAP, ly.y);
+          ctx.setFont(FONT.small);
+          rightText(ctx, 'Paired', ly.y, W);
+          ly.advance(FONT.body + GAP);
+          ctx.fillRect(PAD + GAP, ly.y, W - PAD * 2 - GAP, RULE);
+          ly.advance(RULE + GAP);
+        }
+      } else if (R.btEnabled) {
+        ctx.setFont(FONT.small);
+        ctx.fillText('No paired devices', PAD + GAP, ly.y);
+        ly.advance(FONT.small + GAP);
+      }
+
+      ly.gap(GAP * 2);
+
+      // IP address
+      if (R.ip) {
+        ctx.setFont(FONT.small);
+        ctx.fillText('IP: ' + R.ip, PAD, ly.y);
+        ly.advance(FONT.small + GAP);
+      }
+
+    }
+  }).enter({ opacity: 1, scale: 1 })]);
+}

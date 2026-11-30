@@ -120,6 +120,7 @@ static void update_env_time(JSContext *ctx, JSValueConst env_obj) {
 }
 
 int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj) {
+    r->kbd_overlay_valid = 0;
     /* A host with a native keyboard draws none here; it gets a request instead. */
     if (host_keyboard_inset() >= 0) {
         const BerrryHost *host = berrry_engine_host();
@@ -229,6 +230,12 @@ int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj) {
         return -1;
     }
     JS_FreeValue(ctx, ret);
+    r->kbd_overlay[0] = pad;
+    r->kbd_overlay[1] = r->height - keyboard_h - pad;
+    r->kbd_overlay[2] = keyboard_w;
+    r->kbd_overlay[3] = keyboard_h;
+    r->kbd_overlay_valid = 1;
+    layers_lift_base_rect(r, pad, r->height - keyboard_h - pad, keyboard_w, keyboard_h);
     JS_SetPropertyStr(ctx, (JSValue)env_obj, "_keyboardRendered", JS_NewBool(ctx, 1));
     return 0;
 }
@@ -914,6 +921,10 @@ int reload_js_app(JSRuntime **rtp, JSContext **ctxp, Runner *r,
             (void)call_optional(old_ctx, *modp, "destroy", *env_objp);
         }
     }
+    /* Services hold values of the old context: stop them (destroy + save)
+     * and start them again in the new one. */
+    int services = old_ctx && services_configured();
+    if (services) services_stop(old_ctx, 1);
 
     free_js_context(r, rtp, ctxp, modp, ctx_objp, env_objp);
     /* The layers belonged to the old context's widgets (and its typed-array
@@ -930,6 +941,7 @@ int reload_js_app(JSRuntime **rtp, JSContext **ctxp, Runner *r,
                     route_stack) != 0) {
         return -1;
     }
+    if (services) services_restart(*ctxp, *env_objp);
     return 0;
 }
 

@@ -24,6 +24,7 @@ KEYCODES=$(ls "$NDK"/toolchains/llvm/prebuilt/*/sysroot/usr/include/android/keyc
 JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home 2>/dev/null || true)}"
 
 [ -f "$QJS/quickjs.c" ] || make -C "$ROOT" "tools/kindle/artifacts/quickjs-$QJS_VERSION/quickjs.c" >/dev/null
+sh "$ROOT/tools/kindle/patch-quickjs.sh" "$QJS"
 [ -n "$KEYCODES" ] || { echo "need the NDK (android/keycodes.h); set NDK=..." >&2; exit 2; }
 [ -f "$JAVA_HOME/include/jni.h" ] || { echo "need a JDK for jni.h; set JAVA_HOME=..." >&2; exit 2; }
 JNI_MD=$(dirname "$(ls "$JAVA_HOME"/include/*/jni_md.h | head -1)")
@@ -41,7 +42,7 @@ ln -sfn "$ROOT/vibe/android" "$VROOT/android"
 E="$ROOT/engine"
 SRC="$E/util.c $E/modules.c $E/raster.c $E/canvas.c $E/canvas_ext.c $E/terminal.c $E/input.c $E/env.c $E/fs.c
      $E/widgets.c $E/state.c $E/runtime.c $E/bridge_net.c $E/layers_env.c $E/layers/layer_model.c
-     $E/layers/layer_cpu.c $E/layers/layer_scene.c $E/layers/layer_gpu_none.c $E/shape.c $E/bidi.c $E/midi.c
+     $E/layers/layer_cpu.c $E/layers/layer_scene.c $E/layers/layer_gpu_none.c $E/shape.c $E/bidi.c $E/midi.c $E/services.c
      $QJS/quickjs.c $QJS/libregexp.c $QJS/libunicode.c $QJS/cutils.c $QJS/dtoa.c
      $ROOT/app/jni/host_android.c $ROOT/app/jni/host_android_keys.c $ROOT/app/jni/input.c
      $ROOT/app/jni/kvcache.c $ROOT/app/jni/pty_android.c

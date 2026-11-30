@@ -5,7 +5,9 @@
 //
 // Actions (all via lib/_intents.js openUrl: Android ACTION_VIEW, no extra
 // permissions; iOS openURL):
-//   Directions        -> Google Maps directions to the venue lat/lon
+//   Directions        -> app.map directions to the venue (lib/_intents.js
+//                        openDirections; openPlace's search when it has no
+//                        lat/lon). Settings 'open links in Android': Google Maps.
 //   Add to calendar   -> Google Calendar TEMPLATE prefilled with the show
 //   Tickets           -> the event's source/ticket URL (only if present)
 //
@@ -62,13 +64,26 @@ function load(env) {
   return _d;
 }
 
-function directionsUrl(d) {
-  if (d.lat != null && d.lon != null) {
-    return 'https://www.google.com/maps/dir/?api=1&destination=' +
-      d.lat + ',' + d.lon;
-  }
-  var q = encodeURIComponent((d.venue || '') + ' ' + (d.loc || ''));
-  return 'https://www.google.com/maps/search/?api=1&query=' + q;
+// Directions target: the venue pin (lat/lon when the schedule has it) plus a
+// search query for the no-coordinates case. loc is a "city/hood" slug pair.
+function directionsPlace(d) {
+  var city = String(d.loc || '').split('/')[0].replace(/-/g, ' ');
+  var pin = { name: d.venue || d.act || '', label: d.act || '' };
+  if (typeof d.lat === 'number' && typeof d.lon === 'number') { pin.lat = d.lat; pin.lon = d.lon; }
+  return { query: ((d.venue || '') + (city ? ', ' + city : '')).trim(), pin: pin };
+}
+
+// Source links: the event's own page and the venue's page, by hostname.
+function sourceLinks(d) {
+  var out = [], seen = {};
+  [d.url, d.src].forEach(function (u) {
+    if (!u || String(u).indexOf('http') !== 0) return;
+    var host = String(u).replace(/^https?:\/\//, '').replace(/^www\./, '').split(/[\/?#]/)[0];
+    if (!host || seen[host]) return;
+    seen[host] = true;
+    out.push({ id: 'ev_src' + out.length, url: u, host: host });
+  });
+  return out;
 }
 
 function calendarUrl(d) {
@@ -90,92 +105,14 @@ module.exports = {
 
   destroy: function () { _d = null; },
 
+  // Retained tree (uiTreeMode): header, then one canvas for the detail and
+  // its action buttons (or the empty state). Without a layer engine render()
+  // paints the same tree.
+  layout: function (env) { return uiTreeMode(env) ? eventTree(env) : null; },
+
   render: function (ctx, env) {
     ctx.clear('#ffffff');
-
-    // Always re-read the handoff: this widget is a singleton, so navigating
-    // here again (a different tapped block) reuses the instance without a fresh
-    // init(). load() reads the latest cacheShared('_eventDetail') each render,
-    // so the view tracks the most recently tapped event instead of the first.
-    var d = load(env);
-    var W = env.w, H = env.h;
-    var act = (d && d.act) || 'Event';
-    var y = drawHeader(ctx, env, truncateText(ctx, act, W - 2 * PAD - 60));
-
-    if (!d) {
-      drawEmptyState(ctx, env, y, {
-        title: 'No event selected',
-        body: 'Open Schedule or Bay Events and tap an event to see its details here.'
-      });
-      return;
-    }
-
-    var x = PAD, w = W - 2 * PAD;
-
-    // Act (large)
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.title, 'bold');
-    y = wrap(ctx, act, x, y, w, FONT.title, 2) + GAP;
-
-    // Venue · hood
-    if (d.venue) {
-      ctx.setFont(FONT.body);
-      ctx.fillText(truncateText(ctx, d.venue, w), x, y); y += FONT.body + GAP / 2;
-    }
-    if (d.loc) {
-      ctx.setFont(FONT.small);
-      ctx.fillText(truncateText(ctx, d.loc, w), x, y); y += FONT.small;
-    }
-
-    // Rule
-    y += GAP;
-    y = drawRule(ctx, env, y) + GAP * 2;
-
-    // When (this block's set window) + doors
-    ctx.setFont(FONT.body, 'bold');
-    var when = dayLabel(d.date) + ' · ' + fmtHour(env, d.start) +
-      (d.end != null ? '–' + fmtHour(env, d.end) : '');
-    ctx.fillText(when, x, y); y += FONT.body + GAP;
-
-    ctx.setFont(FONT.small);
-    if (d.doors) {
-      ctx.fillText(truncateText(ctx, 'Doors ' + d.doors, w), x, y);
-      y += FONT.small + 4;
-    }
-
-    // Genre + price/age
-    if (d.genre) { ctx.fillText(truncateText(ctx, d.genre, w), x, y); y += FONT.small + 4; }
-    if (d.priceAge) { ctx.fillText(truncateText(ctx, d.priceAge, w), x, y); y += FONT.small + 4; }
-
-    // --- action buttons, stacked and pinned toward the bottom ---
-    var bh = uiPx(env, 56), gap = GAP;
-    var hasTix = !!(d.url && d.url.indexOf('http') === 0);
-    var nBtn = hasTix ? 3 : 2;
-    var fpad = uiFooterBottomPad(env);
-    var by = H - fpad - (bh * nBtn + gap * (nBtn - 1));
-
-    // Description blurb — fills the gap between the meta and the buttons,
-    // wrapped to width and clipped so it never collides with the buttons.
-    if (d.desc) {
-      y += GAP;
-      ctx.setColor('#000000');
-      y = drawRule(ctx, env, y) + GAP * 2;
-      ctx.setFont(FONT.small);
-      wrapClip(ctx, d.desc, x, y, w, FONT.small + 4, by - GAP);
-    }
-
-    ctx.setColor('#000000');
-    drawButton(ctx, env, 'Directions', x, by, w, bh, 'ev_dir', { filled: true, size: FONT.body });
-    var cy = by + bh + gap;
-    drawButton(ctx, env, 'Add to calendar', x, cy, w, bh, 'ev_cal', { size: FONT.body });
-    var ty = cy + bh + gap;
-    if (hasTix) drawButton(ctx, env, 'Tickets', x, ty, w, bh, 'ev_tix', { size: FONT.body });
-
-    env.cache('evActions', {
-      ev_dir: directionsUrl(d),
-      ev_cal: calendarUrl(d),
-      ev_tix: hasTix ? d.url : ''
-    });
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, eventTree(env));
   },
 
   // Input is handled here; render() is draw-only. The URLs are built from the
@@ -185,6 +122,15 @@ module.exports = {
       if (handleBack(env)) return true;
       var hit = (env.input || {}).hit;
       if (!hit || hit.indexOf('ev_') !== 0) return false;
+      if (hit.indexOf('ev_src') === 0) {
+        var src = (env.cache('evActions') || {})[hit];
+        return !!(src && intents.openLink(env, src));
+      }
+      if (hit === 'ev_dir') {
+        var dp = _d ? directionsPlace(_d) : null;
+        if (dp && typeof dp.pin.lat === 'number') return !!intents.openDirections(env, dp.pin);
+        return !!(dp && intents.openPlace(env, dp.query, dp.pin));
+      }
       var urls = env.cache('evActions') || {};
       var url = urls[hit];
       if (!url) return false;
@@ -225,4 +171,139 @@ function wrapClip(ctx, text, x, y, w, lineH, maxY) {
     } else { line = t; }
   }
   if (line && y + lineH <= maxY + lineH) ctx.fillText(truncateText(ctx, line, w), x, y);
+}
+
+function eventTree(env) {
+  // Always re-read the handoff: this widget is a singleton, so navigating
+  // here again (a different tapped block) reuses the instance without a fresh
+  // init(). load() reads the latest cacheShared('_eventDetail') each frame,
+  // so the view tracks the most recently tapped event instead of the first.
+  var d = load(env);
+  var W = env.w, H = env.h;
+  var act = (d && d.act) || 'Event';
+  var mc = env._ctx;
+  mc.save();
+  mc.setFont(FONT.body);
+  var title = truncateText(mc, act, W - 2 * PAD - 60);
+  mc.restore();
+  var hdr = ui.header(env, title);
+  var top = uiHeaderHeight(env);
+
+  if (!d) {
+    return ui.zstack({ key: 'event' }, [hdr, ui.canvas({
+      key: 'empty', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+      deps: [W, H, top, (env.input || {}).pressed || null], transition: _UI_CUT,
+      draw: function (ctx) {
+        ctx.setColor('#ffffff');
+        ctx.fillRect(0, 0, W, H);
+        ctx.setColor('#000000');
+        drawEmptyState(ctx, env, top, {
+          title: 'No event selected',
+          body: 'Open Schedule or Bay Events and tap an event to see its details here.'
+        });
+      }
+    }).enter({ opacity: 1, scale: 1 })]);
+  }
+
+  // Tickets only for a ticket seller's page; any other event page is a source link.
+  var hasTix = !!(d.url && /^https?:\/\/([^\/]*\.)?(ticketweb|ticketmaster|eventbrite|dice|seetickets|tixr|etix|axs|ticketfly|showclix|prekindle|universe|tockify|humanitix)\./i.test(d.url));
+  // onInput opens these; the URLs are built from the loaded detail.
+  var srcs = sourceLinks(d);
+  var actions = {
+    ev_dir: '',
+    ev_cal: calendarUrl(d),
+    ev_tix: hasTix ? d.url : ''
+  };
+  for (var si = 0; si < srcs.length; si++) actions[srcs[si].id] = srcs[si].url;
+  env.cache('evActions', actions);
+
+  return ui.zstack({ key: 'event' }, [hdr, ui.canvas({
+    key: 'body', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+    deps: [W, H, top, JSON.stringify(d), clockUses24h(env), (env.input || {}).pressed || null],
+    transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#ffffff');   // opaque card: text antialiases onto white
+      ctx.fillRect(0, 0, W, H);
+      var y = top;
+      var x = PAD, w = W - 2 * PAD;
+
+      // Act (large)
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.title, 'bold');
+      y = wrap(ctx, act, x, y, w, FONT.title, 2) + GAP;
+
+      // Venue · hood
+      if (d.venue) {
+        ctx.setFont(FONT.body);
+        ctx.fillText(truncateText(ctx, d.venue, w), x, y); y += FONT.body + GAP / 2;
+      }
+      if (d.loc) {
+        ctx.setFont(FONT.small);
+        ctx.fillText(truncateText(ctx, d.loc, w), x, y); y += FONT.small;
+      }
+
+      // Rule
+      y += GAP;
+      y = drawRule(ctx, env, y) + GAP * 2;
+
+      // When (this block's set window) + doors
+      ctx.setFont(FONT.body, 'bold');
+      var when = dayLabel(d.date) + ' · ' + fmtHour(env, d.start) +
+        (d.end != null ? '–' + fmtHour(env, d.end) : '');
+      ctx.fillText(when, x, y); y += FONT.body + GAP;
+
+      ctx.setFont(FONT.small);
+      if (d.doors) {
+        ctx.fillText(truncateText(ctx, 'Doors ' + d.doors, w), x, y);
+        y += FONT.small + 4;
+      }
+
+      // Genre + price/age
+      if (d.genre) { ctx.fillText(truncateText(ctx, d.genre, w), x, y); y += FONT.small + 4; }
+      if (d.priceAge) { ctx.fillText(truncateText(ctx, d.priceAge, w), x, y); y += FONT.small + 4; }
+
+      // Source: each host underlined and tappable (opens in the browser).
+      if (srcs.length) {
+        var rowH = uiPx(env, 44);
+        ctx.setFont(FONT.small, 'bold');
+        var lx = x + ctx.measureText('Source ').width;
+        ctx.fillText('Source', x, y + (rowH - FONT.small) / 2);
+        ctx.setFont(FONT.small);
+        for (var li = 0; li < srcs.length; li++) {
+          var label = srcs[li].host + ' ↗';
+          var lw = Math.min(ctx.measureText(label).width, x + w - lx);
+          if (lw <= 0) break;
+          var ty0 = y + (rowH - FONT.small) / 2;
+          ctx.fillText(truncateText(ctx, label, lw + 1), lx, ty0);
+          ctx.fillRect(lx, ty0 + FONT.small + 2, lw, 2);
+          env.hitZone(lx - 6, y, lw + 12, rowH, srcs[li].id);
+          lx += lw + GAP * 3;
+        }
+        y += rowH;
+      }
+
+      // --- action buttons, stacked and pinned toward the bottom ---
+      var bh = uiPx(env, 56), gap = GAP;
+      var nBtn = hasTix ? 3 : 2;
+      var fpad = uiFooterBottomPad(env);
+      var by = H - fpad - (bh * nBtn + gap * (nBtn - 1));
+
+      // Description blurb — fills the gap between the meta and the buttons,
+      // wrapped to width and clipped so it never collides with the buttons.
+      if (d.desc) {
+        y += GAP;
+        ctx.setColor('#000000');
+        y = drawRule(ctx, env, y) + GAP * 2;
+        ctx.setFont(FONT.small);
+        wrapClip(ctx, d.desc, x, y, w, FONT.small + 4, by - GAP);
+      }
+
+      ctx.setColor('#000000');
+      drawButton(ctx, env, 'Directions', x, by, w, bh, 'ev_dir', { filled: true, size: FONT.body });
+      var cy = by + bh + gap;
+      drawButton(ctx, env, 'Add to calendar', x, cy, w, bh, 'ev_cal', { size: FONT.body });
+      var ty = cy + bh + gap;
+      if (hasTix) drawButton(ctx, env, 'Tickets', x, ty, w, bh, 'ev_tix', { size: FONT.body });
+    }
+  }).enter({ opacity: 1, scale: 1 })]);
 }

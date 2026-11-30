@@ -51,7 +51,7 @@ function priority(entry, dow) {
 // specials, trivia/karaoke, screenings) and date-only stubs. Curation drops
 // them here so the schedule stays live-music. Blocklist (music genres are too
 // varied to allowlist); default = keep.
-const NONMUSIC = /\b(pilates|yoga|aikido|zumba|tai ?chi|meditation|spin class|class|lesson|workshop|seminar|lecture|\bcamp\b|trivia|bingo|quiz night|(?<!live[- ]band )karaoke|sketch|figure drawing|keep the pint|meetup|mix (&|&amp;|&#0?38;|and) mingle|speed dating|poet(ry)?|a reading|happy hour|brunch|farmers?.market|wine tasting|tasting room|watch party|watch [a-z. ]+ vs|big screen|viewing party|world cup|\bvs\.?\b|screening|\bfilm\b|movie|book club|story ?time|meeting|comedy|stand[- ]?up|taco tuesday|game night|mah ?jong|singo|milonga|tango|line danc(e|ing)|plant swap|paint|kids|toddler|worship|sunday service|networking|private event|industry night|case of the mondays|\bgala\b|fundraiser gala|author (talk|event)|speaker series|redesigning the stories|the musical|\bbroadway\b|\bimprov\b|youth theat|children'?s theat|\bPYTC\b)\b/i;
+const NONMUSIC = /\b(pilates|yoga|aikido|zumba|tai ?chi|meditation|spin class|class|lesson|workshop|seminar|lecture|\bcamp\b|trivia|bingo|quiz night|(?<!live[- ]band )karaoke|sketch|figure drawing|keep the pint|tree lighting|magic (show|fusion)|\bmagician|nightclub|hockey|meetup|mix (&|&amp;|&#0?38;|and) mingle|speed dating|poet(ry)?|a reading|happy hour|brunch|farmers?.market|wine tasting|tasting room|watch party|watch [a-z. ]+ vs|big screen|viewing party|world cup|\bvs\.?\b|screening|\bfilm\b|movie|book club|story ?time|meeting|comedy|stand[- ]?up|taco tuesday|game night|mah ?jong|singo|milonga|tango|line danc(e|ing)|plant swap|paint|kids|toddler|worship|sunday service|networking|private event|industry night|case of the mondays|\bgala\b|fundraiser gala|author (talk|event)|speaker series|redesigning the stories|the musical|\bbroadway\b|\bimprov\b|youth theat|children'?s theat|\bPYTC\b)\b/i;
 // Feed category (schema.org @type via venue-fetch) is authoritative when present: a
 // ComedyEvent/ScreeningEvent/etc. drops regardless of title, catching the name-only
 // noise (a bare comedian name, an untitled musical) a text blocklist can't. Music /
@@ -101,7 +101,12 @@ function scheduleEvent(e) {
     start: evStart(e),
     end: evEnd(e),
     star: e.star || undefined,
+    // Event detail's Directions opens app.map on this point (lib/_intents.js openPlace).
+    lat: typeof e.lat === "number" ? e.lat : undefined,
+    lon: typeof e.lon === "number" ? e.lon : undefined,
     url: e.url || undefined,
+    // The venue's own page, shown beside the event page as a source link.
+    src: e.srcUrl && e.srcUrl !== e.url ? e.srcUrl : undefined,
     doors: Number.isFinite(Number(e.doors)) ? fmtHour(e.doors) : undefined,
     priceAge: priceAge(e),
     desc: shortDesc(e.desc || "")
@@ -143,6 +148,9 @@ const combo = opt("--combo", null);
 const doWrite = args.includes("--write");
 const cityPresets = {
   "sf-east-bay": ["san-francisco", "oakland", "berkeley", "albany"],
+  // Both shores + Truckee; aggregator leads carry their own city (Stateline, Zephyr Cove, ...).
+  "lake-tahoe": ["south-lake-tahoe", "stateline", "zephyr-cove", "meyers", "truckee", "tahoe-city", "olympic-valley",
+    "kings-beach", "carnelian-bay", "tahoe-vista", "crystal-bay", "incline-village", "homewood", "tahoma", "glenbrook"],
   "east-bay": [
     "alameda", "albany", "antioch", "berkeley", "concord", "danville",
     "dublin", "el-cerrito", "emeryville", "fremont", "hayward",
@@ -194,12 +202,16 @@ for (const host of hosts) {
         lat: entry && entry.geo_verified === true ? entry.lat : undefined,
         lon: entry && entry.geo_verified === true ? entry.lon : undefined,
         geo_verified: entry && entry.geo_verified === true,
+        srcUrl: entry && entry.url,
         ...ev
       });
     }
   }
   else if (prio < 9) fetchQueue.push([prio, host, name, c ? "stale" : "missing"]);
 }
+// No music room starts a set at 4-8am: that's an am/pm slip in the source (AleWorX's
+// 5:00 "Sidewalk Sound Waves" is 5pm the next day). Flip it and say so.
+for (const e of playing) if (e.start != null && e.start >= 4 && e.start < 8) { e.start += 12; e.note = [e.note, "time read as pm (source says am)"].filter(Boolean).join("; "); }
 const seenPlaying = new Set();
 const deduped = [];
 for (const e of playing) {
@@ -219,6 +231,15 @@ fetchQueue.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1]));
 // listed below for own-site verification + backfill (docs/source-registry/README.md).
 // A covered slot whose act is a placeholder ("act varies") takes the lead's act name.
 const AGG = path.join(ROOT, "vibe/data/sources/aggregator");
+const AGG_HOME = { "offbeatsf.com": "San Francisco", "visitlaketahoe.com": "South Lake Tahoe", "tahoemusic.live": "South Lake Tahoe", "moonshineink.com": "Truckee" };
+// Points for aggregator-only venues (scripts/venue-geo.mjs), keyed by normName;
+// "Co." / "Company" / "Inc" tails don't count (feeds disagree on them).
+const VGEO_FILE = path.join(ROOT, "docs/source-registry/venue-geo.json");
+const VGEO = fs.existsSync(VGEO_FILE) ? JSON.parse(fs.readFileSync(VGEO_FILE, "utf8")) : {};
+const geoKey = (k) => k.replace(/(company|co|inc|llc)$/, "");
+const VGEO_LOOSE = {};
+for (const [k, v] of Object.entries(VGEO)) if (v) VGEO_LOOSE[geoKey(k)] = v;
+const venueGeo = (name) => { const k = normName(name); return VGEO[k] || VGEO_LOOSE[geoKey(k)] || null; };
 const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
 const slugCity = (c) => String(c || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
 const normName = (n) => decodeEntities(n).toLowerCase().replace(/^the\s+/, "").replace(/[^a-z0-9]+/g, "");
@@ -230,16 +251,23 @@ for (const agg of fs.existsSync(AGG) ? fs.readdirSync(AGG) : []) {
   const label = (reg[agg] && reg[agg].name) || agg;
   for (const a of JSON.parse(fs.readFileSync(f, "utf8")).events || []) {
     if (a.date !== date) continue;
-    if (!includeNonMusic && !(a.cats || []).some((c) => /music|concert|jazz|blues/i.test(c)) && !isMusic(a.act)) continue;
+    // Categorised feeds (Visit Lake Tahoe tags magic shows and hockey 'Attractions'): no music category = not music.
+    if (!includeNonMusic && (a.cats || []).length && !(a.cats || []).some((c) => /music|concert|jazz|blues/i.test(c))) continue;
+    // Nightlife keeps clubs/comedy/karaoke but not the family attractions
+    // (hockey, magic shows, mini golf) a tourism feed files beside them.
+    if (includeNonMusic && (a.cats || []).length && !(a.cats || []).some((c) => /nightlife|music|concert|dance|comedy|jazz|blues/i.test(c))) continue;
     if (!includeNonMusic && !isMusic(a.act)) continue;
-    if (/^\s*(untitled|tba|tbd|private event)\s*$/i.test(a.act || "")) continue;   // placeholder listing, no act
+    if (/^\s*(untitled|tba|tbd|private event)\s*$/i.test(a.act || "")) continue;
+    if (a.start === 0 && (a.end == null || a.end >= 23.5)) continue;   // all-day listing (a festival), not a set   // placeholder listing, no act
     const wh = hostOf(a.website), an = normName(a.venue);
     const social = /(^|\.)(instagram|facebook|linktr|eventbrite|yelp|google|tiktok|x|twitter)\.(com|ee)$/.test(wh);
     // "Royal Cuckoo Organ Lounge" ~ registry "The Royal Cuckoo": name prefix match (>= 6 chars).
     const host = (wh && !social && reg[wh] ? wh : null) || regByName[an] ||
       Object.entries(regByName).find(([n]) => n.length >= 6 && an.length >= 6 && (an.startsWith(n) || n.startsWith(an)))?.[1] || null;
     const entry = host ? reg[host] : null;
-    const city = entry ? entry.city : slugCity(a.city);
+    // A region-wide listing ("Lake Tahoe CA & NV") has no town: count it in the
+    // feed's home town so a city/preset filter keeps it.
+    const city = entry ? entry.city : slugCity(a.city || AGG_HOME[agg] || "");
     if (targetCities.size && !targetCities.has(String(city).toLowerCase())) continue;
     if (targetHoods.size && !(entry && targetHoods.has(String(entry.hood || "").toLowerCase()))) continue;
     if (entry && entry.active === false) continue;
@@ -248,15 +276,33 @@ for (const agg of fs.existsSync(AGG) ? fs.readdirSync(AGG) : []) {
     const vague = near.find((e) => /varies|tba|tbd|see calendar/i.test(e.act || ""));
     if (vague) { vague.act = a.act; vague.note = `act via ${label}`; continue; }
     if (near.length) continue;
+    if (typeof a.lat !== "number") { const vg = venueGeo(a.venue); if (vg) { a.lat = vg.lat; a.lon = vg.lon; } }
     const ev = { host: host || "lead:" + normName(a.venue), name: entry ? entry.name : a.venue, city, hood: entry && entry.hood,
       act: a.act, genre: `via ${label}`, start: a.start, end: a.end, price: a.price, url: a.url, lead: agg, registered: !!host,
-      lat: entry && entry.geo_verified === true ? entry.lat : undefined, lon: entry && entry.geo_verified === true ? entry.lon : undefined,
-      geo_verified: !!(entry && entry.geo_verified === true) };
+      // Unregistered venue: the aggregator's own venue geo pins it (map item marked verified:false).
+      lat: entry && entry.geo_verified === true ? entry.lat : (typeof a.lat === "number" ? a.lat : undefined),
+      lon: entry && entry.geo_verified === true ? entry.lon : (typeof a.lon === "number" ? a.lon : undefined),
+      geo_verified: !!(entry && entry.geo_verified === true), geo_agg: !(entry && entry.geo_verified === true) && typeof a.lat === "number" };
+    if (entry && entry.url) ev.srcUrl = entry.url;
     playing.push(ev); leads.push(ev);
   }
 }
 playing.sort((a, b) => regionRank(a) - regionRank(b) || (a.start ?? 99) - (b.start ?? 99) || placeKey(a).localeCompare(placeKey(b)));
 
+// --now: only what's still on (today, by the device clock in Pacific time):
+// drop sets that already ended. After midnight the night runs on (hours 24+).
+if (args.includes("--now")) {
+  const p = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(new Date());
+  const g = (t) => p.find((x) => x.type === t).value;
+  const today = `${g("year")}-${g("month")}-${g("day")}`;
+  let nowH = Number(g("hour")) % 24 + Number(g("minute")) / 60;
+  if (today !== date) nowH += 24;   // the date asked for is yesterday: its night is still going
+  for (let i = playing.length - 1; i >= 0; i--) {
+    const e = playing[i], s0 = e.start ?? 20;
+    let end = e.end ?? s0 + 2; if (end < s0) end += 24;
+    if (end <= nowH) playing.splice(i, 1);
+  }
+}
 console.log(`# ${date} (${dow}) — ${playing.length} events from cache`);
 for (const e of playing)
   console.log(`  ${String(e.start ?? "?").padStart(5)} ${e.name.slice(0, 24).padEnd(24)} ${(e.act || "").slice(0, 30)}`);
@@ -313,19 +359,60 @@ if (doWrite && combo) {
   const titleTopic = includeNonMusic ? "Nightlife" : "Live music";
   const sched = { title: `${titleTopic} · ${dow[0].toUpperCase() + dow.slice(1)}`, subtitle: placeSubtitle, start: 16, end: 26, packed: true, tracks };
   fs.writeFileSync(path.join(outdir, "schedule.json"), JSON.stringify(sched, null, 2) + "\n");
+  // One pin per venue; its label lists every set as "8–11p Act", one per line
+  // (app.map wraps each line). Aggregator titles repeat the venue ("Live Music
+  // at McP's Taphouse Tahoe"): the "at <venue>" tail is dropped.
+  const fmtRange = (e) => {
+    let end = evEnd(e);
+    if (end % 24 >= 23.9) end = Math.ceil(end);   // "11:59p" listings end at midnight
+    const a = fmtHour(evStart(e)), b = fmtHour(end >= 24 ? end - 24 : end);
+    return a.slice(-1) === b.slice(-1) ? `${a.slice(0, -1)}–${b}` : `${a}–${b}`;
+  };
+  const shortAct = (e) => {
+    // A listing whose "act" is just the room's own name (Peek Nightclub's nightly entry).
+    if (normName(e.act || "") === normName(e.name || "")) return /night ?club|club/i.test(e.name) ? "Club night" : "Open";
+    let a = decodeEntities(e.act || "").replace(/\s+(at|@)\s+.*$/i, "").trim();
+    return a || decodeEntities(e.act || "");
+  };
   const pinByHost = new Map();
-  for (const e of playing) {
-    if (!e.geo_verified || typeof e.lat !== "number" || typeof e.lon !== "number" || pinByHost.has(e.host)) continue;
+  for (const e of [...playing].sort((x, y) => evStart(x) - evStart(y))) {
+    if (!(e.geo_verified || e.geo_agg) || typeof e.lat !== "number" || typeof e.lon !== "number") continue;
+    const line = `${fmtRange(e)} ${shortAct(e)}`.trim();
+    const pin = pinByHost.get(e.host);
+    if (pin) { if (!pin.label.split("\n").includes(line)) pin.label += "\n" + line; continue; }
     pinByHost.set(e.host, {
       name: decodeEntities(e.name),
       lat: e.lat,
       lon: e.lon,
-      label: `${fmtHour(e.start)} ${decodeEntities(e.act || "")}`.trim(),
+      label: line,
       star: !!e.star,
       src: e.host,
-      verified: true
+      verified: !!e.geo_verified
     });
   }
+  // Rooms in one building share a point (Tessie's and the piano bar are both
+  // Caesars Republic, 18 US-50): stacked pins hide each other's labels, so
+  // merge them into one pin named for the building, one line per room's sets.
+  const byPoint = new Map();
+  for (const pin of pinByHost.values()) {
+    const k = pin.lat.toFixed(4) + "," + pin.lon.toFixed(4);
+    (byPoint.get(k) || byPoint.set(k, []).get(k)).push(pin);
+  }
+  const merged = [];
+  for (const group of byPoint.values()) {
+    if (group.length === 1) { merged.push(group[0]); continue; }
+    const names = group.map((g) => g.name);
+    // The building: a name the others are "inside"/"at", else the shortest.
+    const host = names.map((n) => (n.match(/\b(?:inside|at)\s+(.+)$/i) || [])[1]).find(Boolean);
+    const short = (n) => n.replace(/\s+(?:inside|at)\s+.+$/i, "").replace(/\s*\(.*\)\s*$/, "").trim();
+    const building = host ? short(host) : names.slice().sort((a, b) => a.length - b.length)[0];
+    merged.push({ ...group[0], name: building,
+      // The building's own listing needs no room prefix.
+      label: group.map((g) => g.label.split("\n").map((l) => short(g.name).startsWith(building) ? l : `${short(g.name)}: ${l}`).join("\n")).join("\n"),
+      star: group.some((g) => g.star) });
+  }
+  pinByHost.clear();
+  merged.forEach((m, i) => pinByHost.set("pin" + i, m));
   if (pinByHost.size) {
     const items = [...pinByHost.values()];
     fs.writeFileSync(path.join(outdir, "map.json"), JSON.stringify({

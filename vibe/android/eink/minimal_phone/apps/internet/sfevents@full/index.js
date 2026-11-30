@@ -9,6 +9,7 @@ var _data = null;
 var _mtime = 0;
 var _file = null;   // resolved events.json, relative to the data dir
 var _date = null;   // its summary date folder, "YYYY-MM-DD"
+var _gen = 0;       // bumped on every (re)load (tree deps)
 
 function dirNames(env, rel) {
   try {
@@ -58,6 +59,7 @@ function mapPath() {
 }
 
 function loadData(env) {
+  _gen++;
   var found = findNewest(env);
   _file = found ? found.file : null;
   _date = found ? found.date : null;
@@ -302,60 +304,74 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header (subtitle + mode/map actions), then
+  // the rows as a ui.pageList, or the empty state. Without a layer engine
+  // render() paints the same tree.
+  layout: function(env) { return uiTreeMode(env) ? eventsTree(env) : null; },
+
   render: function(ctx, env) {
     ctx.clear('#ffffff');
-    var s = env.state;
-    var data = freshData(env);
-    var stale = !!(data && _date && isStale(env, _date));
-    var title = 'Bay Events';
-    if (!data || stale) {
-      var ey = drawHeader(ctx, env, title);
-      var openTerm = hostSupports(env, 'pty') ? { label: 'Open Terminal', id: 'empty_action' } : null;
-      drawEmptyState(ctx, env, ey, stale ? {
-        title: 'No recent events',
-        body: 'The last list is from ' + prettyDate(_date) + '. Ask the agent in the Terminal for "free events in SF this week" to refresh it.',
-        action: openTerm
-      } : {
-        title: 'No events yet',
-        body: 'Bay Events lists free things happening around San Francisco, gathered by the agent on request. Ask in the Terminal, e.g. "free events in SF this week", and they appear here with venues and a map.',
-        action: openTerm
-      });
-      return;
-    }
-
-    // The data's own title ("Free in SF") is the subtitle, dated by its folder.
-    var sub = [data.title, _date ? prettyDate(_date) : null].filter(Boolean).join(' · ');
-    var y = drawHeader(ctx, env, title, {
-      subtitle: sub,
-      actions: [
-        { label: s.mode === 'venues' ? 'Events' : 'Venues', id: 'toggle_mode' },
-        { label: 'Map', id: 'open_map' }
-      ]
-    });
-
-    var items = s.mode === 'venues' ? (data.venues || []) : (data.events || []);
-    var H = env.h;
-    var pagerH = uiCompactPagerHeight(env);
-    var bottomPad = uiFooterBottomPad(env);
-    var listY = y;
-    var listH = H - listY - pagerH - bottomPad - GAP;
-    var rowH = uiTouchSize(env, 62, { min: 62, max: 112 });
-    var rowsPerPage = Math.max(1, Math.floor(listH / rowH));
-    var totalPages = Math.max(1, Math.ceil(items.length / rowsPerPage));
-    movePage(env, s, totalPages);
-    // onInput cannot recompute how many rows fit, so publish the page count.
-    env.cache('_pageList:page', { totalPages: totalPages });
-
-    var start = s.page * rowsPerPage;
-    var end = Math.min(items.length, start + rowsPerPage);
-    ctx.clip(0, listY, env.w, listH);
-    for (var i = start; i < end; i++) {
-      var rowY = listY + (i - start) * rowH;
-      if (s.mode === 'venues') drawVenueRow(ctx, env, items[i], PAD, rowY, env.w - PAD * 2, rowH, i);
-      else drawEventRow(ctx, env, items[i], PAD, rowY, env.w - PAD * 2, rowH, i);
-    }
-    ctx.unclip();
-
-    drawPageIndicator(ctx, env, s.page, totalPages, PAD, H - bottomPad - pagerH, env.w - PAD * 2, pagerH);
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, eventsTree(env));
   }
 };
+
+function eventsTree(env) {
+  var s = env.state;
+  var data = freshData(env);
+  var stale = !!(data && _date && isStale(env, _date));
+  var title = 'Bay Events';
+  var W = env.w, H = env.h;
+  if (!data || stale) {
+    var ey = uiHeaderHeight(env);
+    var openTerm = hostSupports(env, 'pty') ? { label: 'Open Terminal', id: 'empty_action' } : null;
+    var empty = stale ? {
+      title: 'No recent events',
+      body: 'The last list is from ' + prettyDate(_date) + '. Ask the agent in the Terminal for "free events in SF this week" to refresh it.',
+      action: openTerm
+    } : {
+      title: 'No events yet',
+      body: 'Bay Events lists free things happening around San Francisco, gathered by the agent on request. Ask in the Terminal, e.g. "free events in SF this week", and they appear here with venues and a map.',
+      action: openTerm
+    };
+    // From y 0 under the header card: untranslated, white from the header down.
+    return ui.zstack({ key: 'events' }, [ui.header(env, title), ui.canvas({
+      key: 'empty', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+      deps: [W, H, ey, empty.title, empty.body, !!openTerm, (env.input || {}).pressed || null],
+      transition: _UI_CUT,
+      draw: function(ctx) {
+        ctx.setColor('#ffffff');
+        ctx.fillRect(0, Math.floor(ey), W, H - Math.floor(ey));
+        ctx.setColor('#000000');
+        drawEmptyState(ctx, env, ey, empty);
+      }
+    }).enter({ opacity: 1, scale: 1 })]);
+  }
+
+  // The data's own title ("Free in SF") is the subtitle, dated by its folder.
+  var sub = [data.title, _date ? prettyDate(_date) : null].filter(Boolean).join(' · ');
+  var hopts = {
+    subtitle: sub,
+    actions: [
+      { label: s.mode === 'venues' ? 'Events' : 'Venues', id: 'toggle_mode' },
+      { label: 'Map', id: 'open_map' }
+    ]
+  };
+  var y = uiHeaderHeight(env, hopts);
+
+  var items = s.mode === 'venues' ? (data.venues || []) : (data.events || []);
+  var pagerH = uiCompactPagerHeight(env);
+  var bottomPad = uiFooterBottomPad(env);
+  var listY = y;
+  var listH = H - listY - pagerH - bottomPad - GAP;
+  var rowH = uiTouchSize(env, 62, { min: 62, max: 112 });
+  var venues = s.mode === 'venues';
+  return ui.zstack({ key: 'events' }, [ui.header(env, title, hopts), ui.pageList(env, {
+    items: items, y: listY, h: listH, rowH: rowH, stateKey: 'page',
+    indicator: { x: PAD, y: H - bottomPad - pagerH, w: W - PAD * 2, h: pagerH },
+    version: [_gen, s.mode],
+    renderItem: function(i, x, rowY, w, ctx) {
+      if (venues) drawVenueRow(ctx, env, items[i], x, rowY, w, rowH, i);
+      else drawEventRow(ctx, env, items[i], x, rowY, w, rowH, i);
+    }
+  })]);
+}

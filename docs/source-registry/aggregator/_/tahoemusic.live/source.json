@@ -1,0 +1,10 @@
+{
+  "host": "tahoemusic.live",
+  "type": "aggregator",
+  "name": "TahoeMusic.Live (keeptahoe.live)",
+  "city": "lake-tahoe",
+  "hood": "_",
+  "url": "https://tahoemusic.live/",
+  "access": "js-api",
+  "recipe": "Tahoe gig list (Drupal view, li.TMRowClass, ?page=N). Best source for South Shore small rooms with no site of their own: Noel's, Base Camp Pizza, Heavenly Corner Stage, South of North, Social House. venue-fetch --aggregator tahoemusic.live <month>."
+}

@@ -459,6 +459,17 @@ function attemptMove(s, dc, dr) {
   }
 }
 
+// ---- Retained tree ----
+function rogueCard(key, x, y, w, h, deps, draw) {
+  return ui.canvas({
+    key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true,
+    deps: deps, transition: _UI_CUT,
+    // Opaque paper under the old draw code, so glyph edges blend as they did
+    // in the frame.
+    draw: function(ctx) { ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h); ctx.setColor('#000000'); draw(ctx); }
+  }).enter({ opacity: 1, scale: 1 });
+}
+
 module.exports = {
   name: 'app.roguelike',
   params: {},
@@ -576,51 +587,62 @@ module.exports = {
     }
   },
 
+  // Retained tree (uiTreeMode): the death card, or the header card plus the
+  // map, message and status cards, each repainted only when what it shows
+  // changes. Without a layer engine render() paints the same tree.
+  layout(env) { return uiTreeMode(env) ? this._tree(env) : null; },
+
   render(ctx, env) {
+    ctx.clear('#FFFFFF');
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, this._tree(env));
+  },
+
+  _tree(env) {
     var s = env.state;
     var W = env.w, H = env.h;
 
     this._ensureMap(s);
 
-    // Message decay is a frame concern, not an input one -- it counts renders.
+    // Message decay is a frame concern, not an input one -- it counts frames.
     if (!s.dead && _msgTimer > 0) _msgTimer--;
 
-    // --- Draw ---
-    ctx.clear('#FFFFFF');
-
     if (s.dead) {
-      // Death screen — centered tombstone panel
-      // Panel sized off the type, not off 600x800 pixel literals.
-      var padY = GAP * 2;
-      var panelH = padY * 2 + FONT.hero + GAP * 2 + RULE
-                 + FONT.body * 2 + GAP * 2 + FONT.title;
-      var panelW = Math.min(W - PAD * 2, Math.round(FONT.body * 18));
-      var panelX = (W - panelW) / 2;
-      var panelY = Math.max(PAD * 2, Math.floor((H - panelH) / 2 - FONT.body * 3));
-      ctx.setColor('#000000');
-      ctx.setLineWidth(RULE);
-      ctx.strokeRect(panelX, panelY, panelW, panelH);
-      ctx.setLineWidth(1);
+      var t = env.input && env.input.touch;  // lint-render-input: allow
+      return ui.zstack({ key: 'rogue' }, [rogueCard('dead', 0, 0, W, H,
+        [W, H, s.dungeon, s.level, s.gold, s.turns, s.score, t && t.down ? [t.downX, t.downY] : null],
+        function(ctx) {
+          // Death screen — centered tombstone panel
+          // Panel sized off the type, not off 600x800 pixel literals.
+          var padY = GAP * 2;
+          var panelH = padY * 2 + FONT.hero + GAP * 2 + RULE
+                     + FONT.body * 2 + GAP * 2 + FONT.title;
+          var panelW = Math.min(W - PAD * 2, Math.round(FONT.body * 18));
+          var panelX = (W - panelW) / 2;
+          var panelY = Math.max(PAD * 2, Math.floor((H - panelH) / 2 - FONT.body * 3));
+          ctx.setColor('#000000');
+          ctx.setLineWidth(RULE);
+          ctx.strokeRect(panelX, panelY, panelW, panelH);
+          ctx.setLineWidth(1);
 
-      var dy = panelY + padY;
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.hero, 'bold');
-      centerText(ctx, 'You died', dy, W);
-      dy += FONT.hero + GAP;
-      ctx.fillRect(panelX + PAD, dy, panelW - PAD * 2, RULE); // divider rule
-      dy += RULE + GAP;
-      ctx.setFont(FONT.body);
-      centerText(ctx, 'Floor ' + s.dungeon + '   Level ' + s.level, dy, W);
-      dy += FONT.body + GAP;
-      centerText(ctx, 'Gold ' + s.gold + '   Turns ' + s.turns, dy, W);
-      dy += FONT.body + GAP;
-      ctx.setFont(FONT.title, 'bold');
-      centerText(ctx, 'Score ' + s.score, dy, W);
-      dy = panelY + panelH + GAP * 3;
-      var nbW = uiTouchSize(env, 160, { min: 160, max: 320 });
-      var nbH = uiTouchSize(env, 48, { min: 48, max: 84 });
-      drawButton(ctx, env, 'New game', (W - nbW) / 2, dy, nbW, nbH, 'newgame_btn', {filled: true, size: FONT.body});
-      return;
+          var dy = panelY + padY;
+          ctx.setColor('#000000');
+          ctx.setFont(FONT.hero, 'bold');
+          centerText(ctx, 'You died', dy, W);
+          dy += FONT.hero + GAP;
+          ctx.fillRect(panelX + PAD, dy, panelW - PAD * 2, RULE); // divider rule
+          dy += RULE + GAP;
+          ctx.setFont(FONT.body);
+          centerText(ctx, 'Floor ' + s.dungeon + '   Level ' + s.level, dy, W);
+          dy += FONT.body + GAP;
+          centerText(ctx, 'Gold ' + s.gold + '   Turns ' + s.turns, dy, W);
+          dy += FONT.body + GAP;
+          ctx.setFont(FONT.title, 'bold');
+          centerText(ctx, 'Score ' + s.score, dy, W);
+          dy = panelY + panelH + GAP * 3;
+          var nbW = uiTouchSize(env, 160, { min: 160, max: 320 });
+          var nbH = uiTouchSize(env, 48, { min: 48, max: 84 });
+          drawButton(ctx, env, 'New game', (W - nbW) / 2, dy, nbW, nbH, 'newgame_btn', {filled: true, size: FONT.body});
+        })]);
     }
 
     // --- Map rendering ---
@@ -630,139 +652,157 @@ module.exports = {
     var barH = Math.max(16, Math.round(FONT.small * 1.15));
     var statusH = GAP * 3 + barH + FONT.small;
     var msgH = FONT.small + GAP + RULE;
-    var headerH = drawHeader(ctx, env, 'Rogue \u00b7 Floor ' + s.dungeon);
+    var hdr = ui.header(env, 'Rogue \u00b7 Floor ' + s.dungeon);
+    var headerH = uiHeaderHeight(env);
     var mapAreaH = H - headerH - msgH - statusH;
     // Inside the page margins like every other screen (the frame used to run
     // to the panel edges).
     var mapAreaW = W - PAD * 2;
 
-    // Size cells to fill the area; mono font keeps the grid aligned.
+    // Size cells to fill the area (and move the camera): once per frame, here.
     var lay = layoutMap(env, PAD, mapAreaW, mapAreaH, headerH, s.pc, s.pr);
-    ctx.setFont(lay.fov, 'mono'); var fovAdv = ctx.measureText('@').width;
-    ctx.setFont(lay.dim, 'mono'); var dimAdv = ctx.measureText('@').width;
 
-    // Draw a glyph centered in its cell at the given font.
-    function glyph(c, r, ch, font, adv) {
-      ctx.setFont(font, 'mono');
-      ctx.fillText(ch, cellX(c) + (_cellW - adv) / 2, cellY(r) + (_cellH - font) / 2);
-    }
+    var mapDeps = [W, H, headerH, mapAreaH, _cellW, _camC, _camR, _viewCols, _viewRows, _mapOffX, _mapOffY,
+                   s.seed, _mapLevel, s.pc, s.pr, packBools(_fov), packBools(_explored),
+                   JSON.stringify(_monsters), JSON.stringify(_items)];
+    // Text coordinates are floored in the cards below: the frame truncated
+    // fractional ones, a layer texture (drawn under a transform) rounds them.
+    var map = rogueCard('map', 0, headerH, W, mapAreaH, mapDeps, function(ctx) {
+      // Size cells to fill the area; mono font keeps the grid aligned.
+      ctx.setFont(lay.fov, 'mono'); var fovAdv = ctx.measureText('@').width;
+      ctx.setFont(lay.dim, 'mono'); var dimAdv = ctx.measureText('@').width;
 
-    // Tap anywhere on the map to step toward the tap (touch movement)
-    env.hitZone(0, headerH, W, mapAreaH, 'map_tap');
-
-    // Frame the dungeon viewport so it reads as a distinct panel
-    ctx.setColor('#000000');
-    ctx.setLineWidth(RULE);
-    ctx.strokeRect(_mapOffX - GAP, _mapOffY - GAP, lay.visW + GAP * 2, lay.visH + GAP * 2);
-    ctx.setLineWidth(1);
-
-    // Draw map tiles. In-FOV = full-size glyph; explored-but-not-visible = a
-    // smaller glyph (no color) to read as "remembered, not seen".
-    ctx.setColor('#000000');
-    for (var r = 0; r < DROWS; r++) {
-      for (var c = 0; c < DCOLS; c++) {
-        var idx = mapIdx(c, r);
-        if (!_explored[idx] || !inView(c, r)) continue;
-        var inFov = _fov[idx];
-        var tile = _map[idx];
-        var ch = ' ';
-        if (tile === T_WALL)  ch = '#';
-        else if (tile === T_FLOOR) ch = '.';
-        else if (tile === T_DOOR)  ch = '+';
-        else if (tile === T_STAIR) ch = '>';
-        glyph(c, r, ch, inFov ? lay.fov : lay.dim, inFov ? fovAdv : dimAdv);
+      // Draw a glyph centered in its cell at the given font.
+      function glyph(c, r, ch, font, adv) {
+        ctx.setFont(font, 'mono');
+        ctx.fillText(ch, Math.floor(cellX(c) + (_cellW - adv) / 2), Math.floor(cellY(r) + (_cellH - font) / 2));
       }
-    }
 
-    // Draw items
-    ctx.setColor('#000000');
-    for (var i = 0; i < _items.length; i++) {
-      var it = _items[i];
-      if (it.taken) continue;
-      var idx = mapIdx(it.c, it.r);
-      if (!_fov[idx] && !_explored[idx]) continue;
-      if (!inView(it.c, it.r)) continue;
-      var iv = _fov[idx];
-      glyph(it.c, it.r, it.glyph, iv ? lay.fov : lay.dim, iv ? fovAdv : dimAdv);
-    }
+      // Tap anywhere on the map to step toward the tap (touch movement)
+      env.hitZone(0, headerH, W, mapAreaH, 'map_tap');
 
-    // Draw monsters (only visible in FOV)
-    for (var i = 0; i < _monsters.length; i++) {
-      var mon = _monsters[i];
-      if (!mon.alive) continue;
-      var idx = mapIdx(mon.c, mon.r);
-      if (!_fov[idx] || !inView(mon.c, mon.r)) continue;
+      // Frame the dungeon viewport so it reads as a distinct panel
       ctx.setColor('#000000');
-      glyph(mon.c, mon.r, mon.glyph, lay.fov, fovAdv);
+      ctx.setLineWidth(RULE);
+      ctx.strokeRect(_mapOffX - GAP, _mapOffY - GAP, lay.visW + GAP * 2, lay.visH + GAP * 2);
+      ctx.setLineWidth(1);
 
-      // HP bar pinned to the top of the cell
-      var inset = Math.max(2, Math.round(_cellW * 0.08));
-      var bw = _cellW - inset * 2;
-      var bh = Math.max(3, Math.round(_cellH * 0.09));
-      var bx = cellX(mon.c) + inset;
-      var by = cellY(mon.r) + 1;
-      ctx.strokeRect(bx, by, bw, bh);
-      var hpFrac = Math.max(0, mon.hp / mon.maxHp);
-      ctx.fillRect(bx, by, Math.round(bw * hpFrac), bh);
-    }
+      // Draw map tiles. In-FOV = full-size glyph; explored-but-not-visible = a
+      // smaller glyph (no color) to read as "remembered, not seen".
+      ctx.setColor('#000000');
+      for (var r = 0; r < DROWS; r++) {
+        for (var c = 0; c < DCOLS; c++) {
+          var idx = mapIdx(c, r);
+          if (!_explored[idx] || !inView(c, r)) continue;
+          var inFov = _fov[idx];
+          var tile = _map[idx];
+          var ch = ' ';
+          if (tile === T_WALL)  ch = '#';
+          else if (tile === T_FLOOR) ch = '.';
+          else if (tile === T_DOOR)  ch = '+';
+          else if (tile === T_STAIR) ch = '>';
+          glyph(c, r, ch, inFov ? lay.fov : lay.dim, inFov ? fovAdv : dimAdv);
+        }
+      }
 
-    // Draw player
-    ctx.setColor('#000000');
-    glyph(s.pc, s.pr, '@', lay.fov, fovAdv);
+      // Draw items
+      ctx.setColor('#000000');
+      for (var i = 0; i < _items.length; i++) {
+        var it = _items[i];
+        if (it.taken) continue;
+        var idx = mapIdx(it.c, it.r);
+        if (!_fov[idx] && !_explored[idx]) continue;
+        if (!inView(it.c, it.r)) continue;
+        var iv = _fov[idx];
+        glyph(it.c, it.r, it.glyph, iv ? lay.fov : lay.dim, iv ? fovAdv : dimAdv);
+      }
 
-    // Message bar — current message centered, falls back to a tap hint
+      // Draw monsters (only visible in FOV)
+      for (var i = 0; i < _monsters.length; i++) {
+        var mon = _monsters[i];
+        if (!mon.alive) continue;
+        var idx = mapIdx(mon.c, mon.r);
+        if (!_fov[idx] || !inView(mon.c, mon.r)) continue;
+        ctx.setColor('#000000');
+        glyph(mon.c, mon.r, mon.glyph, lay.fov, fovAdv);
+
+        // HP bar pinned to the top of the cell
+        var inset = Math.max(2, Math.round(_cellW * 0.08));
+        var bw = _cellW - inset * 2;
+        var bh = Math.max(3, Math.round(_cellH * 0.09));
+        var bx = cellX(mon.c) + inset;
+        var by = cellY(mon.r) + 1;
+        ctx.strokeRect(bx, by, bw, bh);
+        var hpFrac = Math.max(0, mon.hp / mon.maxHp);
+        ctx.fillRect(bx, by, Math.round(bw * hpFrac), bh);
+      }
+
+      // Draw player
+      ctx.setColor('#000000');
+      glyph(s.pc, s.pr, '@', lay.fov, fovAdv);
+    });
+
     var msgY = headerH + mapAreaH;
-    ctx.setColor('#000000');
-    ctx.fillRect(PAD, msgY, W - PAD * 2, RULE);
-    ctx.setFont(FONT.small);
     var msgText = (_msgTimer > 0 && s.msg) ? s.msg : (env.system && env.system.hardwareKeyboard === false ? 'Tap a tile to move' : 'Tap a tile or use WASD to move');
-    centerText(ctx, truncateText(ctx, msgText, W - PAD * 2), msgY + (msgH - FONT.small) / 2 + RULE, W);
+    var msg = rogueCard('msg', 0, msgY, W, msgH, [W, msgY, msgH, msgText], function(ctx) {
+      // Message bar — current message centered, falls back to a tap hint
+      ctx.setColor('#000000');
+      ctx.fillRect(PAD, msgY, W - PAD * 2, RULE);
+      ctx.setFont(FONT.small);
+      centerText(ctx, truncateText(ctx, msgText, W - PAD * 2), Math.floor(msgY + (msgH - FONT.small) / 2 + RULE), W);
+    });
 
-    // Status bar — HP bar row + stat chips row
     var stY = H - statusH;
-    ctx.setColor('#000000');
-    ctx.fillRect(PAD, stY, W - PAD * 2, RULE);
+    var stat = rogueCard('status', 0, stY, W, statusH,
+      [W, H, statusH, barH, s.hp, s.maxHp, s.atk, s.def, s.level, s.xp, s.gold, s.turns],
+      function(ctx) {
+        // Status bar — HP bar row + stat chips row
+        ctx.setColor('#000000');
+        ctx.fillRect(PAD, stY, W - PAD * 2, RULE);
 
-    // Row 1: labelled HP bar with rounded track + fill, value to the right
-    var row1Y = stY + GAP;
-    ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
-    ctx.fillText('HP', PAD, row1Y + (barH - FONT.small) / 2);
-    // 'HP' label width and the track were hardcoded at 28/210px, so the bar
-    // started underneath the label once the font grew.
-    var barX = PAD + ctx.measureText('HP').width + GAP;
-    var barW = Math.min(Math.round(W * 0.35), W - barX - PAD - ctx.measureText('00 / 00').width - GAP);
-    var hpPct = Math.max(0, s.hp / s.maxHp);
-    // Round 4: square track with a 2px edge, solid fill (no gray, no pills).
-    ctx.setColor('#000000');
-    ctx.setLineWidth(uiLine(env, 2));
-    ctx.strokeRect(barX, row1Y, barW, barH);
-    ctx.setLineWidth(1);
-    if (hpPct > 0) ctx.fillRect(barX, row1Y, Math.max(2, Math.round(barW * hpPct)), barH);
-    ctx.fillText(s.hp + ' / ' + s.maxHp, barX + barW + GAP, row1Y + (barH - FONT.small) / 2);
+        // Row 1: labelled HP bar with rounded track + fill, value to the right
+        var row1Y = stY + GAP;
+        ctx.setFont(FONT.small);
+        ctx.setColor('#000000');
+        ctx.fillText('HP', PAD, Math.floor(row1Y + (barH - FONT.small) / 2));
+        // 'HP' label width and the track were hardcoded at 28/210px, so the bar
+        // started underneath the label once the font grew.
+        var barX = PAD + ctx.measureText('HP').width + GAP;
+        var barW = Math.min(Math.round(W * 0.35), W - barX - PAD - ctx.measureText('00 / 00').width - GAP);
+        var hpPct = Math.max(0, s.hp / s.maxHp);
+        // Round 4: square track with a 2px edge, solid fill (no gray, no pills).
+        ctx.setColor('#000000');
+        ctx.setLineWidth(uiLine(env, 2));
+        ctx.strokeRect(barX, row1Y, barW, barH);
+        ctx.setLineWidth(1);
+        if (hpPct > 0) ctx.fillRect(barX, row1Y, Math.max(2, Math.round(barW * hpPct)), barH);
+        ctx.fillText(s.hp + ' / ' + s.maxHp, Math.floor(barX + barW + GAP), Math.floor(row1Y + (barH - FONT.small) / 2));
 
-    // Row 2: stat chips, evenly spread across the width
-    var row2Y = row1Y + barH + GAP;
-    ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
-    var chips = [
-      'ATK ' + s.atk,
-      'DEF ' + s.def,
-      'LVL ' + s.level,
-      'XP ' + s.xp + '/' + xpForLevel(s.level + 1),
-      'G ' + s.gold,
-      'T ' + s.turns
-    ];
-    var chipW = (W - PAD * 2) / chips.length;
-    for (var ci = 0; ci < chips.length; ci++) {
-      var cx = PAD + ci * chipW;
-      var cm = ctx.measureText(chips[ci]);
-      ctx.fillText(chips[ci], cx + (chipW - cm.width) / 2, row2Y);
-    }
+        // Row 2: stat chips, evenly spread across the width
+        var row2Y = row1Y + barH + GAP;
+        ctx.setFont(FONT.small);
+        ctx.setColor('#000000');
+        var chips = [
+          'ATK ' + s.atk,
+          'DEF ' + s.def,
+          'LVL ' + s.level,
+          'XP ' + s.xp + '/' + xpForLevel(s.level + 1),
+          'G ' + s.gold,
+          'T ' + s.turns
+        ];
+        var chipW = (W - PAD * 2) / chips.length;
+        for (var ci = 0; ci < chips.length; ci++) {
+          var cx = PAD + ci * chipW;
+          var cm = ctx.measureText(chips[ci]);
+          ctx.fillText(chips[ci], Math.floor(cx + (chipW - cm.width) / 2), row2Y);
+        }
+      });
 
     // Persist the current floor's mutable state so leaving + reopening the app
     // resumes it instead of regenerating a full, freshly-stocked floor.
     saveFloor(s);
+
+    return ui.zstack({ key: 'rogue' }, [hdr, map, msg, stat]);
   },
 
   destroy(env) {

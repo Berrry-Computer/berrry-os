@@ -4,7 +4,7 @@
 
 var content = require('./_content.js');
 
-var COLUMNS = ['number', 'cached_name', 'type', 'date', 'duration'];
+var COLUMNS = ['number', 'name', 'type', 'date', 'duration'];   // CallLog.Calls.CACHED_NAME is "name"
 
 // Types: 1=incoming, 2=outgoing, 3=missed
 var TYPE_INCOMING = 1;

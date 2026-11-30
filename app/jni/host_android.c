@@ -970,172 +970,7 @@ static JSValue android_http(JSContext *ctx, int argc, JSValueConst *argv) {
     return JS_UNDEFINED;
 }
 
-/* ---- services ------------------------------------------------------------
- * services/<name>/index.js: headless singletons, started with the context
- * and kept through navigation. Each has its own env (prototype: the screen
- * env), env.state in STATE_DIR/service.<name>.json, its own interval/one-shot
- * and a tick(env) beat that repaints only when it returns true. */
-#define MAX_SERVICES 16
-typedef struct {
-    char spec[96];
-    char state_path[512];
-    JSValue mod, env;
-    int timer_ms;
-    long long next_timer;
-    long long timeout_at;
-    char *saved_json;
-    int live;
-} Service;
-static Service g_svc[MAX_SERVICES];
-static int g_svc_count;
-
-static JSValue js_svc_timer(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
-    (void)this_val;
-    if (magic < 0 || magic >= MAX_SERVICES * 4) return JS_UNDEFINED;
-    Service *s = &g_svc[magic / 4];
-    int kind = magic % 4;
-    int ms = js_arg_int(ctx, argc, argv, 0, 0);
-    long long now = monotonic_ms();
-    if (kind == 0) {            /* timer */
-        s->timer_ms = ms > 0 ? ms : 0;
-        s->next_timer = s->timer_ms ? now + s->timer_ms : 0;
-    } else if (kind == 1) {     /* timeout */
-        s->timeout_at = now + (ms > 0 ? ms : 0);
-    } else {                    /* cancelTimers */
-        s->timer_ms = 0;
-        s->next_timer = 0;
-        s->timeout_at = 0;
-    }
-    return JS_UNDEFINED;
-}
-
-static void service_save(Service *s, int force) {
-    if (!g_ctx || !s->live) return;
-    JSValue st = JS_GetPropertyStr(g_ctx, s->env, "state");
-    char *json = json_stringify_or_empty(g_ctx, st);
-    JS_FreeValue(g_ctx, st);
-    if (force || !s->saved_json || strcmp(json, s->saved_json) != 0) {
-        if (write_file_atomic(s->state_path, json, strlen(json), 0) == 0) {
-            free(s->saved_json);
-            s->saved_json = json;
-            return;
-        }
-    }
-    free(json);
-}
-
-static void services_start(void) {
-    g_svc_count = 0;
-    char dir[600];
-    snprintf(dir, sizeof(dir), "%s/services", PLATFORM_DIR);
-    {
-        DIR *d = opendir(dir);
-        if (!d) return;
-        struct dirent *de;
-        char names[MAX_SERVICES][64];
-        int n = 0;
-        while ((de = readdir(d)) != NULL && n < MAX_SERVICES) {
-            if (de->d_name[0] == '.' || strlen(de->d_name) >= sizeof(names[0])) continue;
-            snprintf(names[n++], sizeof(names[0]), "%s", de->d_name);
-        }
-        closedir(d);
-        for (int i = 0; i < n; i++) {
-            char path[800];
-            snprintf(path, sizeof(path), "%s/%s/index.js", dir, names[i]);
-            if (!file_exists(path)) continue;
-            Service *s = &g_svc[g_svc_count];
-            memset(s, 0, sizeof(*s));
-            s->mod = JS_UNDEFINED;
-            s->env = JS_UNDEFINED;
-            snprintf(s->spec, sizeof(s->spec), "service.%s", names[i]);
-            snprintf(s->state_path, sizeof(s->state_path), "%s%s.json", STATE_DIR, s->spec);
-            JSValue mod = load_commonjs(g_ctx, path);
-            if (JS_IsException(mod)) {
-                dump_exception(g_ctx);
-                LOGE("Service %s: load failed", s->spec);
-                continue;
-            }
-            JSValue env = JS_NewObjectProto(g_ctx, g_env);
-            JS_SetPropertyStr(g_ctx, env, "spec", JS_NewString(g_ctx, s->spec));
-            JS_SetPropertyStr(g_ctx, env, "_cacheNs", JS_NewString(g_ctx, s->spec));
-            JS_SetPropertyStr(g_ctx, env, "_routeId", JS_NewString(g_ctx, s->spec));
-            JS_SetPropertyStr(g_ctx, env, "state", load_state(g_ctx, s->state_path));
-            JS_SetPropertyStr(g_ctx, env, "params", JS_NewObject(g_ctx));
-            JS_SetPropertyStr(g_ctx, env, "input", JS_NewObject(g_ctx));
-            int idx = g_svc_count;
-            JS_SetPropertyStr(g_ctx, env, "timer",
-                JS_NewCFunctionMagic(g_ctx, js_svc_timer, "timer", 1, JS_CFUNC_generic_magic, idx * 4 + 0));
-            JS_SetPropertyStr(g_ctx, env, "timeout",
-                JS_NewCFunctionMagic(g_ctx, js_svc_timer, "timeout", 1, JS_CFUNC_generic_magic, idx * 4 + 1));
-            JS_SetPropertyStr(g_ctx, env, "cancelTimers",
-                JS_NewCFunctionMagic(g_ctx, js_svc_timer, "cancelTimers", 0, JS_CFUNC_generic_magic, idx * 4 + 2));
-            s->mod = mod;
-            s->env = env;
-            s->live = 1;
-            g_svc_count++;
-            (void)kernel_instance(g_ctx, s->spec, 1);
-            if (call_optional(g_ctx, mod, "init", env) != 0) {
-                LOGE("Service %s: init threw", s->spec);
-            }
-            kernel_inst_inited(g_ctx, s->spec);
-            service_save(s, 0);
-            LOGI("Service started: %s", s->spec);
-        }
-    }
-    drain_jobs(g_ctx);
-}
-
-/* run_js 0 (activity exit): only drop the C-held values. */
-static void services_stop_ex(int run_js) {
-    for (int i = 0; i < g_svc_count; i++) {
-        Service *s = &g_svc[i];
-        if (!s->live) continue;
-        if (run_js) {
-            (void)call_optional(g_ctx, s->mod, "destroy", s->env);
-            service_save(s, 0);
-        }
-        JS_FreeValue(g_ctx, s->mod);
-        JS_FreeValue(g_ctx, s->env);
-        free(s->saved_json);
-        memset(s, 0, sizeof(*s));
-    }
-    g_svc_count = 0;
-}
-
-static void services_stop(void) { services_stop_ex(1); }
-
-/* Fire due service beats. Returns 1 when one asked for a repaint. */
-static int services_tick(void) {
-    int repaint = 0;
-    long long now = monotonic_ms();
-    for (int i = 0; i < g_svc_count; i++) {
-        Service *s = &g_svc[i];
-        if (!s->live) continue;
-        int fired = 0;
-        if (s->timer_ms > 0 && s->next_timer && now >= s->next_timer) {
-            s->next_timer = now + s->timer_ms;
-            fired = 1;
-        }
-        if (s->timeout_at && now >= s->timeout_at) {
-            s->timeout_at = 0;
-            fired = 1;
-        }
-        if (!fired) continue;
-        JSValue tick = JS_GetPropertyStr(g_ctx, s->mod, "tick");
-        if (JS_IsFunction(g_ctx, tick)) {
-            JSValue ret = JS_Call(g_ctx, tick, s->mod, 1, (JSValueConst *)&s->env);
-            if (JS_IsException(ret)) dump_exception(g_ctx);
-            else if (JS_ToBool(g_ctx, ret)) repaint = 1;
-            JS_FreeValue(g_ctx, ret);
-        }
-        JS_FreeValue(g_ctx, tick);
-    }
-    return repaint;
-}
-
-static void services_save_all(void) {
-    for (int i = 0; i < g_svc_count; i++) service_save(&g_svc[i], 0);
-}
+/* ---- services: engine/services.c --------------------------------------- */
 
 /* ---- BerrryHost hooks ------------------------------------------------------ */
 static int g_battery = 100;
@@ -1875,7 +1710,7 @@ static int start_context(void) {
         return -1;
     }
     apply_geometry(g_ctx, g_env, 1);
-    services_start();
+    services_start(g_ctx, g_env, PLATFORM_DIR, STATE_DIR);
     layers_attach_window();
     g_next_tick = 0;
     engine.pending_render = 1;
@@ -1891,9 +1726,9 @@ static void stop_context_ex(int run_js) {
         save_state(g_ctx, g_env, g_state_path);
         save_route_session(g_ctx, g_env, &options, g_spec, &g_routes);
         (void)call_optional(g_ctx, g_module, "destroy", g_env);
-        services_stop();
+        services_stop(g_ctx, 1);
     } else if (g_ctx && g_loaded) {
-        services_stop_ex(0);
+        services_stop(g_ctx, 0);
     }
     http_forget_all();
     /* env.jni holds JSValues (async callbacks, proxies) against this context. */
@@ -2599,7 +2434,7 @@ static int js_tick(void) {
     if (jni_bridge_pump() > 0) engine.pending_render = 1;
     if (webview_pump() > 0) engine.pending_render = 1;
     drain_jobs(g_ctx);
-    if (services_tick()) engine.pending_render = 1;
+    if (services_tick(g_ctx)) engine.pending_render = 1;
     drain_jobs(g_ctx);
     check_claude_query();
     if (berrry_bridge_net_drain(g_ctx, g_env, PLATFORM_DIR) > 0) engine.pending_render = 1;
@@ -2627,7 +2462,7 @@ static int js_tick(void) {
     if (g_next_tick && now >= g_next_tick) engine.pending_render = 1;
     {
         static long long last_svc_save;
-        if (now - last_svc_save > 1000) { last_svc_save = now; services_save_all(); }
+        if (now - last_svc_save > 1000) { last_svc_save = now; services_save_all(g_ctx); }
     }
     int layers_due = berrry_layers_wait_ms(&engine) == 0;
     if (!engine.pending_render && !layers_due) {
@@ -2654,7 +2489,7 @@ static void js_save_all(void) {
     if (!g_ctx || !g_loaded) return;
     save_state(g_ctx, g_env, g_state_path);
     save_route_session(g_ctx, g_env, &options, g_spec, &g_routes);
-    services_save_all();
+    services_save_all(g_ctx);
 }
 
 static void *js_thread_main(void *arg) {

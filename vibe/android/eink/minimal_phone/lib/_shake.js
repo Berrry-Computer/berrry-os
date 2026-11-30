@@ -1,0 +1,172 @@
+// _shake.js -- accelerometer shake detection (architecture layer 4).
+//
+//   var Shake = require('_shake');
+//   Shake.available(env)          an accelerometer backend exists on this host
+//   var s = Shake.start(env, cb)  cb() once per shake; null when unavailable
+//   Shake.stop(env, s)            unregister the listener
+//   Shake.sourceDir(env, spec)    widget directory for a spec, or null
+//
+// Backends:
+//   Android  SensorManager + a SensorEventListener built by env.jni.createProxy.
+//            Android reuses one SensorEvent (and its values float[]) per sensor
+//            queue, so the array handle is fetched once, pinned, and each
+//            event costs one Arrays.toString round trip.
+//   iOS, Kindle  none: available() is false.
+//
+// Proxy callbacks run with no particular widget active: never call
+// env.timer/env.timeout from cb (docs/shake-to-edit.md).
+
+var SENSOR_ACCELEROMETER = 1;
+var SENSOR_DELAY_UI = 2;      // ~16 Hz
+var GRAVITY = 9.81;
+var SPIKE_G = 2.2;            // |a| / g above this is a spike
+var SPIKES = 3;               // spikes in WINDOW_MS = a shake
+var WINDOW_MS = 800;
+var COOLDOWN_MS = 3000;
+
+function available(env) { return hasJni(env); }
+
+function start(env, cb) {
+  if (!available(env)) return null;
+  var s = { sm: 0, sensor: 0, listener: 0, values: 0, busy: false,
+            spikes: [], last: 0, stopped: false };
+
+  function onValues(str) {
+    var m = String(str || '').match(/-?[\d.]+(?:E-?\d+)?/g);
+    if (!m || m.length < 3) return;
+    var x = +m[0], y = +m[1], z = +m[2];
+    var g = Math.sqrt(x * x + y * y + z * z) / GRAVITY;
+    if (!s.seen) { s.seen = true; env.log('shake: first reading ' + g.toFixed(2) + 'g'); }
+    if (g < SPIKE_G) return;
+    var now = Date.now();
+    s.spikes.push(now);
+    while (s.spikes.length && now - s.spikes[0] > WINDOW_MS) s.spikes.shift();
+    if (s.spikes.length >= SPIKES && now - s.last > COOLDOWN_MS) {
+      s.last = now;
+      s.spikes = [];
+      try { cb(); } catch (e) { env.log('shake: cb threw ' + e); }
+    }
+  }
+
+  function readValues() {
+    s.busy = true;
+    env.jni.callStatic('java/util/Arrays', 'toString', '([F)Ljava/lang/String;',
+      [s.values], function(err, str) {
+        s.busy = false;
+        if (!err && !s.stopped) onValues(str);
+      });
+  }
+
+  function onEvent(method, args) {
+    var ev = args && args[0];
+    if (method !== 'onSensorChanged' || s.stopped || s.busy) {
+      if (ev) env.jni.release(ev);
+      return;
+    }
+    if (s.values) { env.jni.release(ev); readValues(); return; }
+    s.busy = true;
+    env.jni.getField(ev, 'values', '[F', function(err, arr) {
+      env.jni.release(ev);
+      s.busy = false;
+      if (err || !arr || s.stopped) return;
+      s.values = env.jni.pin(arr);
+      readValues();
+    });
+  }
+
+  s.listener = env.jni.createProxy('android/hardware/SensorEventListener', onEvent);
+  if (!(s.listener > 0)) { env.log('shake: createProxy failed'); return null; }
+
+  env.jni.call(env.jni.getActivity(), 'getSystemService',
+    '(Ljava/lang/String;)Ljava/lang/Object;', ['sensor'], function(err, sm) {
+      if (err || !sm || s.stopped) { env.log('shake: no SensorManager ' + err); return; }
+      s.sm = env.jni.pin(sm);
+      env.jni.call(s.sm, 'getDefaultSensor', '(I)Landroid/hardware/Sensor;',
+        [SENSOR_ACCELEROMETER], function(e2, sensor) {
+          if (e2 || !sensor || s.stopped) { env.log('shake: no accelerometer ' + e2); return; }
+          s.sensor = env.jni.pin(sensor);
+          env.jni.call(s.sm, 'registerListener',
+            '(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z',
+            [s.listener, s.sensor, SENSOR_DELAY_UI], function(e3, ok) {
+              env.log('shake: listener ' + (ok ? 'registered' : 'refused ' + e3));
+            });
+        });
+    });
+  return s;
+}
+
+function stop(env, s) {
+  if (!s || s.stopped) return;
+  s.stopped = true;
+  if (s.sm && s.listener > 0) {
+    env.jni.call(s.sm, 'unregisterListener', '(Landroid/hardware/SensorEventListener;)V',
+      [s.listener], function() {
+        env.jni.release(s.listener);
+        if (s.sm) env.jni.release(s.sm);
+        if (s.sensor) env.jni.release(s.sensor);
+        if (s.values) env.jni.release(s.values);
+      });
+  } else if (s.listener > 0) {
+    env.jni.release(s.listener);
+  }
+}
+
+// ---- spec -> source directory ---------------------------------------------
+// Directory names drop the params and features, use '_' for multi-word names,
+// and apps/ + dev/ get the 'app.' prefix; widgets/ + controls/ use their
+// category (CLAUDE.md, "Widget file layout").
+
+function specKey(spec) {
+  var k = String(spec || '').replace(/[+(].*$/, '');
+  var dot = k.indexOf('.');
+  if (dot < 0) return k;
+  return k.slice(0, dot) + '.' + k.slice(dot + 1).replace(/\./g, '_');
+}
+
+function dirKey(prefix, name) {
+  return prefix + '.' + name.replace(/(\+|__).*$/, '');
+}
+
+function walk(env, abs, depth, fn) {
+  var ents = env.fs.readDirStat(abs);
+  if (!ents) return;
+  for (var i = 0; i < ents.length; i++) {
+    var e = ents[i];
+    if (!e.isDir || e.name.charAt(0) === '.') continue;
+    var p = abs + '/' + e.name;
+    if (e.name.indexOf('@') > 0) fn(e.name, p);
+    else if (depth > 0) walk(env, p, depth - 1, fn);
+  }
+}
+
+var _dirs = null;
+function sourceDir(env, spec) {
+  var root = VIBE_ROOT + '/android/eink/minimal_phone';
+  if (!_dirs) {
+    _dirs = {};
+    ['apps', 'dev'].forEach(function(top) {
+      walk(env, root + '/' + top, 3, function(name, p) {
+        var k = dirKey('app', name);
+        if (!_dirs[k]) _dirs[k] = p;
+      });
+    });
+    ['widgets', 'controls'].forEach(function(top) {
+      var cats = env.fs.readDir(root + '/' + top) || [];
+      cats.forEach(function(cat) {
+        walk(env, root + '/' + top + '/' + cat, 0, function(name, p) {
+          var k = dirKey(cat, name);
+          if (!_dirs[k]) _dirs[k] = p;
+        });
+      });
+    });
+  }
+  return _dirs[specKey(spec)] || null;
+}
+
+module.exports = {
+  available: available,
+  start: start,
+  stop: stop,
+  sourceDir: sourceDir,
+  specKey: specKey
+};

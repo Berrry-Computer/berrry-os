@@ -398,9 +398,15 @@ function _reconcileLayerTree(root, env) {
   uiScope(env);
   var actionOwner=_uiOwner(env), actionBucket={};
   var flat={_ordinal:0};
+  // env.layerParent: the host hung this tree under one of its layers
+  // (env.render {retained, parent}). The engine already converts this
+  // widget's coordinates into that layer's space; root cards only need it
+  // as their parent to ride its matrix and clip.
+  var lp=_uiLayerParent(env);
   _layoutUiNode(root,{x:0,y:0,w:env.w,h:env.h},'root',flat);
   delete flat._ordinal;
   _uiWidgetFrame[actionOwner]=flat._widgets||[];
+  _uiWidgetFrame[actionOwner].flat=flat;
   delete flat._widgets;
   var pagers=flat._pagers||null;
   delete flat._pagers;
@@ -495,8 +501,10 @@ function _reconcileLayerTree(root, env) {
       env.layers.to(key,to);
     }
     if(env.layers.configure && (item.opts.matrix || item.opts.clip ||
-       item.opts.anchorX!=null || item.opts.anchorY!=null || item.opts.parent)) {
-      env.layers.configure(key,{parent:item.opts.parent||'',matrix:item.opts.matrix,
+       item.opts.anchorX!=null || item.opts.anchorY!=null || item.opts.parent || lp)) {
+      var own=!item.opts.parent&&lp;
+      env.layers.configure(key,{parent:own?lp.key:item.opts.parent||'',
+        parentOwner:own?lp.owner:undefined,matrix:item.opts.matrix,
         clip:item.opts.clip,anchorX:item.opts.anchorX==null?0.5:item.opts.anchorX,
         anchorY:item.opts.anchorY==null?0.5:item.opts.anchorY});
     }
@@ -575,6 +583,14 @@ function _reconcileLayerTree(root, env) {
 }
 
 // Called by the engine after a layout() widget's render (modules.c).
+function _uiLayerParent(env) {
+  var lp=env.retained&&env.layerParent;
+  return lp&&lp.key?lp:null;
+}
+
+// opts.parent on a retained ui.widget: a node of this tree (short or full
+// key, normally a ui.group) the child's cards hang under, so moving its matrix
+// moves the child with no repaint (the terminal's scrolling body).
 function _uiRenderWidgets(env) {
   var owner=_uiOwner(env), list=_uiWidgetFrame[owner];
   if(!list) return;
@@ -584,6 +600,19 @@ function _uiRenderWidgets(env) {
     if(o.params) r.params=o.params;
     if(o.embedded!==false) r.embedded=true;
     if(o.focus) r.focus=true;
+    if(o.retained) r.retained=true;
+    if(o.retained&&o.parent&&list.flat) {
+      // a node's x/y are in its own parent's space: sum up to the widget's
+      var full=(_uiShortKeys[owner]||{})[o.parent]||o.parent, g=list.flat[full];
+      if(g) {
+        r.parent=full; r.parentX=0; r.parentY=0;
+        for(var d=0;g&&d<64;d++) {
+          r.parentX+=g.x; r.parentY+=g.y;
+          var up=g.opts&&g.opts.parent;
+          g=up?list.flat[(_uiShortKeys[owner]||{})[up]||up]:null;
+        }
+      }
+    }
     env.render(o.spec,r);
   }
 }
@@ -835,11 +864,19 @@ function uiPagerInput(env, key, opts) {
                        repaint: live.repaint || pressChanged, handled: live.handled };
   }
   var handled = false, sw = input.swipe, dr = input.drag;
-  var inBand = function(y) { return y == null || (y >= m.y && y < m.y + m.h); };
+  // The band runs down through the indicator row (a swipe over the dots pages too).
+  var bandBottom = m.y + m.h;
+  if (m.prev) bandBottom = Math.max(bandBottom, m.prev.y + m.prev.h);
+  if (m.next) bandBottom = Math.max(bandBottom, m.next.y + m.next.h);
+  var inBand = function(y) { return y == null || (y >= m.y && y < bandBottom); };
+  // Where the finger started: the swipe's own start. input.drag is always
+  // present and keeps a stale start (startY -123 once no drag is live), so it
+  // only counts while that drag is the live one -- testing it rejected every
+  // swipe on the phone.
+  var swY = sw && sw.startY != null ? sw.startY : (dr && (dr.active || dr.ended) ? dr.startY : null);
   if (sw && sw.active && gestureSpent(env)) {
     handled = true;  // this finger already turned the page
-  } else if (sw && sw.active && (sw.dir === 'left' || sw.dir === 'right') &&
-             (!dr || inBand(dr.startY))) {
+  } else if (sw && sw.active && (sw.dir === 'left' || sw.dir === 'right') && inBand(swY)) {
     page += sw.dir === 'left' ? 1 : -1;
     handled = true;
     spendGesture(env);
@@ -879,6 +916,27 @@ ui.pagerIndicator = function(env, opts) {
   var total = Math.max(1, opts.count | 0), page = opts.page | 0;
   var g = _pagerIndicatorGeom(env, page, total, opts.x, opts.y, opts.w, opts.h, { wrap: opts.wrap });
   var z = opts.z != null ? opts.z : 30, prevId = opts.prevId || '_page_prev', nextId = opts.nextId || '_page_next';
+  var geom = { prevId: prevId, nextId: nextId,
+               prevHit: g.hasPrev ? g.prevHit : null, nextHit: g.hasNext ? g.nextHit : null };
+  // Painted, not reconciled (embedded, no layer engine): drawPageIndicator
+  // itself, so the result is the immediate indicator pixel for pixel (its
+  // own retained arrows and marker on VSYNC included). It registers
+  // _page_prev/_page_next; custom ids go on top of those.
+  if (!uiTreeMode(env)) {
+    var flat = ui.canvas({
+      key: opts.key || 'ind', origin: 'widget', x: 0, y: 0, w: env.w, h: env.h, z: z,
+      transition: _UI_CUT,
+      draw: function(c) {
+        drawPageIndicator(c, env, page, total, opts.x, opts.y, opts.w, opts.h, { wrap: opts.wrap });
+        if (geom.prevHit && prevId !== '_page_prev')
+          env.hitZone(geom.prevHit.x, geom.prevHit.y, geom.prevHit.w, geom.prevHit.h, prevId);
+        if (geom.nextHit && nextId !== '_page_next')
+          env.hitZone(geom.nextHit.x, geom.nextHit.y, geom.nextHit.w, geom.nextHit.h, nextId);
+      }
+    }).enter({ opacity: 1, scale: 1 });
+    flat._geom = geom;
+    return flat;
+  }
   var kids = [], slide = layersAnimate(env);
   var fade = { duration: slide ? 180 : 0, ease: 'ease', enterScale: 1, exitScale: 1 };
   // VSYNC: the legacy retained arrows (engine icon cards, a rounded black
@@ -955,8 +1013,7 @@ ui.pagerIndicator = function(env, opts) {
     }).enter({ opacity: 1, scale: 1 }));
   }
   var node = ui.zstack({ key: opts.key || 'ind' }, kids);
-  node._geom = { prevId: prevId, nextId: nextId,
-                 prevHit: g.hasPrev ? g.prevHit : null, nextHit: g.hasNext ? g.nextHit : null };
+  node._geom = geom;
   return node;
 };
 
@@ -993,6 +1050,74 @@ ui.header = function(env, title, opts) {
     }
   }).enter({ opacity: 1, scale: 1 })]);
 };
+
+// ---- ui.pageList ------------------------------------------------------------
+// ui.pageList(env, opts) -> node: pageList as a ui.pager, one kept canvas per
+// page. opts as pageList's (items, y, h, rowH, cols, margin, stateKey, wrap,
+// indicator: false | true | {x,y,w,h}) plus
+//   renderItem(i, x, y, w, ctx)  draws item i, in widget coordinates, with
+//                                the page canvas's ctx (shadow the closure's)
+//   version   what the rows show besides their indexes (value, or
+//             function(page) -> value); the page repaints when it changes,
+//             or when a press lands on a zone it registered
+//   key       pager key (default: stateKey), so pageListInput(env,
+//             {stateKey}) and uiPagerInput(env, key) both drive it
+//   bg        page fill (default '#FFFFFF'; null = none)
+// Arrow keys Left/Right and Up/Down turn the page, as with pageList.
+ui.pageList = function(env, opts) {
+  opts = opts || {};
+  var items = opts.items, count = typeof items === 'number' ? items : (items || []).length;
+  var margin = opts.margin != null ? opts.margin : PAD, cols = Math.max(1, opts.cols || 1);
+  var rowH = Math.max(1, opts.rowH | 0), y = opts.y | 0, h = Math.max(1, opts.h | 0);
+  var cellW = Math.floor((env.w - margin * 2) / cols);
+  var perPage = Math.max(1, Math.floor(h / rowH)) * cols;
+  var total = Math.max(1, Math.ceil(count / perPage));
+  var sk = opts.stateKey || 'page', key = String(opts.key || sk);
+  var bg = opts.bg === undefined ? '#FFFFFF' : opts.bg, W = env.w;
+  var pressed = (env.input && env.input.pressed) || null;
+  if (pressed === '_page_prev' || pressed === '_page_next') pressed = null;
+  // The ids each page registered at its last paint, so a press repaints only
+  // the page it landed on.
+  var zk = '_ui.pageListZones:' + key, zoneIds = (env.cache && env.cache(zk)) || {};
+  var ind = opts.indicator === false ? false : (opts.indicator && opts.indicator !== true ? opts.indicator : true);
+  return ui.pager(env, { key: key, stateKey: sk, count: total, wrap: !!opts.wrap, keys: 'all',
+                         x: 0, y: y, w: W, h: h, indicator: ind }, function(p) {
+    var v = typeof opts.version === 'function' ? opts.version(p) : opts.version;
+    var ids = zoneIds[p] || [], pr = pressed && ids.indexOf(pressed) >= 0 ? pressed : null;
+    return ui.canvas({
+      key: 'page', x: 0, y: y, w: W, h: h, origin: 'widget', zones: true,
+      deps: [v === undefined ? null : v, p, count, perPage, cols, rowH, margin, W, y, h, bg, pr],
+      draw: function(c) {
+        if (bg) { c.setColor(bg); c.fillRect(0, y, W, h); }
+        var seen = [], hz = env.hitZone;
+        env.hitZone = function(zx, zy, zw, zh, id) { if (id != null) seen.push(String(id)); return hz.apply(env, arguments); };
+        try {
+          for (var i = p * perPage, end = Math.min(count, (p + 1) * perPage); i < end; i++) {
+            var pi = i - p * perPage;
+            c.setColor('#000000');
+            opts.renderItem(i, margin + (pi % cols) * cellW, y + Math.floor(pi / cols) * rowH, cellW, c);
+          }
+        } finally { env.hitZone = hz; }
+        if (env.cache) {
+          var all = env.cache(zk) || {};
+          all[p] = seen;
+          env.cache(zk, all);
+        }
+      }
+    });
+  });
+};
+
+// uiTreeMode(env) -> true where layout() trees are reconciled into layers
+// (every host with a layer engine); elsewhere render() paints the same tree
+// with uiPaintTree. An embedded child paints unless its parent rendered it
+// with retained: true (env.retained): then its cards sit over the parent's
+// frame at the child's rect, owned and hit-routed by the child. The retained-app skeleton:
+//   layout(env) { return uiTreeMode(env) ? tree(env) : null; },
+//   render(ctx, env) { ctx.clear('#FFFFFF'); if (!uiTreeMode(env)) uiPaintTree(ctx, env, tree(env)); }
+function uiTreeMode(env) {
+  return !!(env && env.layers && env.layers.paint && env.layers.useTexture && (!isEmbedded(env) || env.retained));
+}
 
 // ---- uiPaintTree --------------------------------------------------------------
 // uiPaintTree(ctx, env, root): draw a ui tree straight into the frame, for a
@@ -1435,19 +1560,18 @@ function drawIcon(ctx, name, x, y, w, h) {
   function _mirX(p, ax) { return [2 * ax - p[0], p[1], 2 * ax - p[2], p[3], 2 * ax - p[4], p[5], 2 * ax - p[6], p[7]]; }
 
   if (name === 'back' || name === 'chevron_left' || name === 'chevron_right') {
-    // Chevron: build the canonical LEFT arm once, then mirror — across cy for
-    // the two halves, and across cx for the right-pointing variant — so left
-    // and right are pixel-identical (recomputing the right arm from opposite-
-    // sign directions rounded it 2px thinner).
+    // Chevron: ONE mitered outline, not two arm quads + a round cap. The
+    // quads overlapped at the apex and the cap stuck out past them, leaving
+    // a lopsided blob on the point. The apex sits on a pixel-row centre
+    // (cy + 0.5) so the centre-sampled fill is exactly symmetric top/bottom.
     var vy = Math.floor(r * 0.8), hx = Math.floor(r * 0.45);
-    var q = _seg(cx + hx, cy - vy, cx - hx, cy);
-    if (name === 'chevron_right') {
-      ctx.fillPolygon(_mirX(q, cx)); ctx.fillPolygon(_mirX(_mirY(q, cy), cx));
-      ctx.fillCircle(cx + hx, cy, ihw);
-    } else {
-      ctx.fillPolygon(q); ctx.fillPolygon(_mirY(q, cy));
-      ctx.fillCircle(cx - hx, cy, ihw);
-    }
+    var ay = cy + 0.5, L = Math.sqrt(4 * hx * hx + vy * vy) || 1;
+    var nx = vy / L * ihw, ny = 2 * hx / L * ihw;   // arm normal * half width
+    var m = ihw * L / vy;                            // miter: apex x offset
+    var d = name === 'chevron_right' ? -1 : 1;       // +1 points left
+    var tx = cx + d * hx, px = cx - d * hx;
+    ctx.fillPolygon([tx - d * nx, ay - vy - ny, px - d * m, ay, tx - d * nx, ay + vy + ny,
+                     tx + d * nx, ay + vy - ny, px + d * m, ay, tx + d * nx, ay - vy + ny]);
   } else if (name === 'close' || name === 'delete') {
     // X cross
     var d = Math.floor(r * 0.5);
@@ -3552,6 +3676,9 @@ function pageSwipeInput(env, opts) {
 function pageListInput(env, opts) {
   opts = opts || {};
   var key = opts.stateKey || 'page';
+  // A ui.pageList laid out under this key: its pager takes the input.
+  var tree = env && env.cache && env.cache(_uiPagerKey(env, key)) ? uiPagerInput(env, key, opts) : null;
+  if (tree) return tree;
   var s = env.state;
   var meta = (env.cache && env.cache('_pageList:' + key)) || {};
   var total = Math.max(1, opts.totalPages || meta.totalPages || 1);
@@ -3576,7 +3703,8 @@ function pageListInput(env, opts) {
   // calls this without drawing a pageList keeps the plain swipe.
   if (meta.y != null && opts.live !== false) {
     var live = pageSwipeInput(env, { stateKey: key, total: total, wrap: wrap,
-                                     y: meta.y, h: meta.h });
+                                     y: meta.y, h: meta.h,
+                                     layerKey: meta.layer ? function(p) { return _pageListLayerKey(key, p); } : undefined });
     if (live) return { page: live.page, totalPages: total, changed: live.changed,
                        repaint: live.repaint || pressChanged, handled: live.handled };
   }
@@ -3674,8 +3802,15 @@ function scrollList(ctx, env, opts) {
   return { scrollY: scrollY, visibleCount: visibleCount, maxScroll: maxScroll };
 }
 
+function _pageListLayerKey(key, page) { return 'pl:' + key + ':' + page; }
+
 // ── pageList: page-by-page navigation with render loop ──
-// opts: { items, y, h, rowH, renderItem(i,x,y,w), cols, stateKey, wrap, margin }
+// opts: { items, y, h, rowH, renderItem(i,x,y,w), cols, stateKey, wrap, margin,
+//         version }
+// version (opt-in): what the pages show besides their items' indexes, as any
+// JSON value or a function(page) -> value. With it each page is kept as an
+// env.layer and only redrawn when that changes; renderItem must then draw
+// nothing that the version does not cover (a clock, a loading icon).
 function pageList(ctx, env, opts) {
   var items = opts.items;
   var count = typeof items === 'number' ? items : items.length;
@@ -3696,8 +3831,9 @@ function pageList(ctx, env, opts) {
   var totalPages = Math.max(1, Math.ceil(count / perPage));
 
   // Publish what pageListInput needs to clamp against.
+  var kept = opts.version !== undefined && !!env.layer;
   if (env.cache) env.cache('_pageList:' + key, { totalPages: totalPages, perPage: perPage, wrap: wrap,
-                                                 y: areaY, h: areaH });
+                                                 y: areaY, h: areaH, layer: kept });
 
   // Input: swipe left/right, ArrowLeft/Right, Space
   if (!opts.managed) {
@@ -3722,18 +3858,46 @@ function pageList(ctx, env, opts) {
   var page = s[key];
 
   // Render items for current page
-  var start = page * perPage;
-  var end = Math.min(start + perPage, count);
-  ctx.clip(0, areaY, env.w, areaH);
-  for (var i = start; i < end; i++) {
-    var pi = i - start;
-    var col = pi % cols;
-    var row = Math.floor(pi / cols);
-    var ix = margin + col * cellW;
-    var iy = areaY + row * rowH;
-    opts.renderItem(i, ix, iy, cellW);
+  var drawPage = function(p) {
+    return function() {
+      var start = p * perPage;
+      var end = Math.min(start + perPage, count);
+      ctx.clip(0, areaY, env.w, areaH);
+      for (var i = start; i < end; i++) {
+        var pi = i - start;
+        var col = pi % cols;
+        var row = Math.floor(pi / cols);
+        var ix = margin + col * cellW;
+        var iy = areaY + row * rowH;
+        opts.renderItem(i, ix, iy, cellW);
+      }
+      ctx.unclip();
+    };
+  };
+  if (kept) {
+    // Kept pages: each page is an env.layer, replayed while its version (the
+    // widget's opts.version, or opts.version(page)) and the geometry hold;
+    // the pressed zone is part of the current page's version. On VSYNC both
+    // neighbours are drawn ahead, so a live swipe slides cached pixels.
+    var band = { x: 0, y: areaY, w: env.w, h: areaH };
+    var pressed = (env.input && env.input.pressed) || null;
+    if (pressed === '_page_prev' || pressed === '_page_next') pressed = null;  // the indicator's
+    var pageVersion = function(p, pr) {
+      var v = typeof opts.version === 'function' ? opts.version(p) : opts.version;
+      return [v, p, count, perPage, cols, rowH, margin, env.w, areaY, areaH, pr];
+    };
+    env.layer(_pageListLayerKey(key, page), band, pageVersion(page, pressed), drawPage(page));
+    if (layersAnimate(env)) {
+      for (var d = -1; d <= 1; d += 2) {
+        var nb = page + d;
+        if (wrap) nb = ((nb % totalPages) + totalPages) % totalPages;
+        if (nb < 0 || nb >= totalPages || nb === page) continue;
+        env.layer(_pageListLayerKey(key, nb), band, pageVersion(nb, null), drawPage(nb), { prefetch: true });
+      }
+    }
+  } else {
+    drawPage(page)();
   }
-  ctx.unclip();
 
   // Handle page indicator hit zones
   if (!opts.managed) {

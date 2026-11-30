@@ -78,51 +78,77 @@ module.exports = {
     });
   },
 
+  // Retained tree: header + one card for the note and rows. Without JNI the
+  // "Needs Android" screen stays immediate (layout returns null).
+  layout: function (env) {
+    return hasJni(env) && uiTreeMode(env) ? tuneTree(env) : null;
+  },
+
   render: function (ctx, env) {
     ctx.clear('#FFFFFF');
     if (!hasJni(env)) {
       drawUnavailable(ctx, env, 'E-ink Tune', 'It changes Android system display settings.');
       return;
     }
-
-    var W = env.w, H = env.h;
-    var y = drawHeader(ctx, env, 'E-ink Tune');
-
-    // Honest status line.
-    ctx.setColor('#000000');
-    ctx.setFont(FONT.small);
-    var note = wrapText(ctx, 'Direct apply needs WRITE_SECURE_SETTINGS (adb grant). ' +
-      'Until then, Open Settings flips it by hand.', W - PAD * 2);
-    for (var ni = 0; ni < note.length; ni++) { ctx.fillText(note[ni], PAD, y); y += textHeight(ctx) + GAP / 2; }
-    y += GAP * 2;
-
-    // Rows. Buttons keep a natural height; a tall screen leaves air below.
-    var btnH = Math.max(52, uiPx(env, 60));
-    var rowH = FONT.body + GAP + btnH + GAP * 3;
-    for (var i = 0; i < ROWS.length; i++) {
-      var r = ROWS[i];
-      var ry = y + i * rowH;
-      var st = _status[r.key] || 'off';
-
-      // Label + current state (a plain caption; bold when on).
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.body, 'bold');
-      ctx.fillText(r.label, PAD, ry);
-      var tag = st === 'on' ? 'On' : st === 'failed' ? 'Blocked' : 'Off';
-      ctx.setFont(FONT.small, st === 'on' ? 'bold' : undefined);
-      rightText(ctx, tag, ry + Math.floor((FONT.body - FONT.small) / 2), W - PAD);
-
-      // Two buttons: Apply (attempt the write) + Open Settings (deep-link).
-      var by = ry + FONT.body + GAP;
-      var gap = GAP;
-      var halfW = Math.floor((W - PAD * 2 - gap) / 2);
-      drawButton(ctx, env, st === 'on' ? 'Turn off' : 'Apply',
-        PAD, by, halfW, btnH, 'apply:' + r.key, { filled: st !== 'on', size: FONT.body });
-      drawButton(ctx, env, 'Open Settings',
-        PAD + halfW + gap, by, halfW, btnH, 'open:' + r.key, { size: FONT.body });
-    }
-
-    // Idle: stop the repaint timer once no write is pending.
-    if (_busy <= 0) env.cancelTimers();
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, tuneTree(env));
   }
 };
+
+function tuneTree(env) {
+  var W = env.w, H = env.h;
+  var top = uiHeaderHeight(env);
+  // Idle: stop the repaint timer once no write is pending.
+  if (_busy <= 0) env.cancelTimers();
+  var t = env.input && env.input.touch;
+  var pr = t && t.down ? t.downX + ',' + t.downY : null;   // lint-render-input: allow
+  return ui.zstack({ key: 'tune' }, [
+    ui.header(env, 'E-ink Tune'),
+    ui.canvas({
+      key: 'rows', x: 0, y: top, w: W, h: Math.max(1, H - top), origin: 'widget', zones: true,
+      deps: [W, H, top, JSON.stringify(_status), pr], transition: _UI_CUT,
+      draw: function (ctx) {
+        ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, H - top);   // opaque card
+        drawTuneRows(ctx, env, top);
+      }
+    }).enter({ opacity: 1, scale: 1 })
+  ]);
+}
+
+function drawTuneRows(ctx, env, y) {
+  var W = env.w;
+  // Honest status line.
+  ctx.setColor('#000000');
+  ctx.setFont(FONT.small);
+  var note = wrapText(ctx, 'Direct apply needs WRITE_SECURE_SETTINGS (adb grant). ' +
+    'Until then, Open Settings flips it by hand.', W - PAD * 2);
+  // Whole-pixel y: the card draws through a transform, which rounds a
+  // fractional line height where the screen used to truncate it.
+  for (var ni = 0; ni < note.length; ni++) { ctx.fillText(note[ni], PAD, Math.floor(y)); y += textHeight(ctx) + GAP / 2; }
+  y += GAP * 2;
+
+  // Rows. Buttons keep a natural height; a tall screen leaves air below.
+  var btnH = Math.max(52, uiPx(env, 60));
+  var rowH = FONT.body + GAP + btnH + GAP * 3;
+  for (var i = 0; i < ROWS.length; i++) {
+    var r = ROWS[i];
+    var ry = Math.floor(y + i * rowH);
+    var st = _status[r.key] || 'off';
+
+    // Label + current state (a plain caption; bold when on).
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.body, 'bold');
+    ctx.fillText(r.label, PAD, ry);
+    var tag = st === 'on' ? 'On' : st === 'failed' ? 'Blocked' : 'Off';
+    ctx.setFont(FONT.small, st === 'on' ? 'bold' : undefined);
+    rightText(ctx, tag, ry + Math.floor((FONT.body - FONT.small) / 2), W - PAD);
+
+    // Two buttons: Apply (attempt the write) + Open Settings (deep-link).
+    var by = ry + FONT.body + GAP;
+    var gap = GAP;
+    var halfW = Math.floor((W - PAD * 2 - gap) / 2);
+    drawButton(ctx, env, st === 'on' ? 'Turn off' : 'Apply',
+      PAD, by, halfW, btnH, 'apply:' + r.key, { filled: st !== 'on', size: FONT.body });
+    drawButton(ctx, env, 'Open Settings',
+      PAD + halfW + gap, by, halfW, btnH, 'open:' + r.key, { size: FONT.body });
+  }
+}

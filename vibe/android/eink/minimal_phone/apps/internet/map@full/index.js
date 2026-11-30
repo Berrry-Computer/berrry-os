@@ -5,43 +5,46 @@
 
 var maptiles = require('./_maptiles.js');
 var maprender = require('./_maprender.js');
+var directions = require('./_directions.js');
+var route = require('./_route.js');
+var risk = require('./_risk.js');
 
 var TILE_SIZE = 256;   // world px per tile at s.zoom; vector tiles draw at 2x this
-var MIN_ZOOM = 12;
+var MIN_ZOOM = 6;        // a city-to-city route fits (~600 km across)
 var MAX_ZOOM = 19;       // tiles stop at z14 and overzoom from there; z19 is ~70m across
 var FIT_MAX_ZOOM = 18;   // fitting pins never opens closer than this
 var PAN_PX = 80;
 var _lastZoomFactor = 0;   // cached Math.pow(2, zoom) * TILE_SIZE
 var _lastZoom = -1;
 
-// VSYNC hosts draw the map into a layer texture (with a margin around the
-// view) and move or scale that texture with the finger; tiles are redrawn
-// once, when the gesture lands. The header and floating controls ride on a
-// transparent card above it. E-ink keeps the plain raster: one frame per
-// gesture, at release.
-var _mapTex = 0, _uiTex = 0, _hdrTex = 0, _hdrH = 0;
-var _mapRect = null;     // {top, h} of the map area, from the last render
+// With a layer engine the map is a retained tree (mapTree): a still view
+// group clipped to the map area, a body group inside it and the tiles canvas
+// hung under the body, then the floating controls as one canvas above. On
+// VSYNC the tiles canvas is drawn with a margin around the view and a drag or
+// pinch moves the body with ui.to (no JS render); the tiles are redrawn once,
+// when the gesture lands, and the body goes back to rest in that frame. INK
+// draws no margin and moves nothing while the finger is down: one frame per
+// gesture, at release. Without layers render() paints the plain raster.
+var MAP_VIEW = 'root/map/view';
+var MAP_BODY = 'root/map/body';
+var _mapRect = null;     // {top, h} of the map area, from the last frame
 var _gest = null;        // live drag {dx, dy} or pinch {k, f0x, f0y, fx, fy}
 var _holdUntil = 0;      // a pinch is settling onto its whole zoom
 var _lastMissing = 0;
 var _areaRev = 0;        // bumped while the raster map area is incomplete
-var _texView = '', _texReady = 0, _texZones = [], _reuseTex = false;  // what _mapTex shows
+var _tilesDeps = null;   // what the tiles canvas shows; kept while a gesture holds it
+var _bodyRest = null, _bodyOff = false;
+var _L = null;           // the last frame's mapLayout, for directions
+var _card = null;        // the place whose card is up (a tapped pin, a search result)
+var _riskCard = null;    // a tapped risk cell: {key, i, j, lat, lon}
 
-function mapLayered(env) {
-  var L = env.layers;
-  return !!(L && typeof L.paint === 'function' && typeof L.useTexture === 'function' &&
-            typeof L.card === 'function' && !isEmbedded(env) && layersAnimate(env));
+// The body follows the finger: VSYNC, full screen.
+function mapLive(env) {
+  return uiTreeMode(env) && !isEmbedded(env) && layersAnimate(env);
 }
 
 function mapMargin(env) {
   return Math.round(Math.min(env.w, env.h) / 4);
-}
-
-function paintTex(env, w, h, fn, prior) {
-  var id = env.layers.paint(w, h, fn, prior || 0);
-  // A new layer engine (reload) does not know the old id.
-  if (!id && prior) id = env.layers.paint(w, h, fn, 0);
-  return id;
 }
 
 // Where the map texture's center sits on screen for the live gesture.
@@ -51,9 +54,10 @@ function gestureCardCenter(env, g) {
   return { x: vx + g.dx, y: vy + g.dy, k: 1 };
 }
 
-function moveMapCard(env) {
-  var c = gestureCardCenter(env, _gest);
-  env.layers.to('map', { cx: c.x, cy: c.y, scale: c.k, duration: 0 });
+// Put the body's center at screen point c (view-local in ui.to).
+function moveBody(env, c, duration) {
+  _bodyOff = true;
+  ui.to(env, 'body', { cx: c.x, cy: c.y - _mapRect.top, scale: c.k, duration: duration });
 }
 
 function syncLatLon(s) {
@@ -69,7 +73,7 @@ function mapPinch(env, p, layered) {
   if (p.began || !_gest || !_gest.pinch) _gest = { pinch: true, f0x: p.x, f0y: p.y, k: 1, fx: p.x, fy: p.y };
   _gest.k = p.scale; _gest.fx = p.x; _gest.fy = p.y;
   if (!p.ended) {
-    if (layered) moveMapCard(env);
+    if (layered) moveBody(env, gestureCardCenter(env, _gest), 0);
     return false;
   }
   var g = _gest;
@@ -81,12 +85,13 @@ function mapPinch(env, p, layered) {
   g.k = Math.pow(2, n);
   var c = gestureCardCenter(env, g);
   var R = _mapRect;
-  s.cx = g.k * s.cx + env.w / 2 - c.x;
-  s.cy = g.k * s.cy + R.top + R.h / 2 - c.y;
+  var pd = worldDelta(env.w / 2 - c.x, R.top + R.h / 2 - c.y);
+  s.cx = g.k * s.cx + pd[0];
+  s.cy = g.k * s.cy + pd[1];
   s.zoom += n;
   syncLatLon(s);
   if (!layered) return true;
-  env.layers.to('map', { cx: c.x, cy: c.y, scale: g.k, duration: 150 });
+  moveBody(env, c, 150);
   _holdUntil = Date.now() + 160;
   env.timeout(170);
   return false;
@@ -105,6 +110,13 @@ var _gpsFetching = false;
 //   fallback     -> flat map-pins.json, then latefood.json
 // Shape: { items: [{name, lat, lon, star, src, verified}] }.
 var _pins = null;
+// A place handed over with details (lib/_intents.js openPlace: an event's
+// address): one starred pin, kept until the next one replaces it.
+var _placePin = null;
+function allPins() {
+  var list = _pins || [];
+  return _placePin ? list.concat([_placePin]) : list;
+}
 
 // Local date key (YYYY-MM-DD) from the device clock; keys the day's query folder.
 function pinsDateKey(env) {
@@ -165,14 +177,23 @@ function drawMapFloatingIconButton(ctx, env, icon, x, y, w, h, id) {
   drawIconButton(ctx, env, icon, x, y, w, h, id);
 }
 
+var LEGACY_PINS_MS = 24 * 3600 * 1000;
+function freshLegacy(env, name) {
+  var st = env.fs && env.fs.stat ? env.fs.stat(name) : null;
+  if (!st || Date.now() - st.mtime > LEGACY_PINS_MS) return null;
+  return env.fs.read(name);
+}
+
 function loadPins(env) {
   _pins = [];
   try {
     var file = pinsFile(env);
     var raw = file && env.fs && env.fs.read(file);
-    // Legacy fallback when no query folder resolved (or it was empty).
-    if (!raw) raw = env.fs && env.fs.read('map-pins.json');
-    if (!raw) raw = env.fs && env.fs.read('latefood.json');
+    // Legacy fallback when no query folder resolved (or it was empty), only
+    // while fresh: a months-old map-pins.json opened every map on last
+    // summer's Brooklyn pins instead of where you are.
+    if (!raw) raw = freshLegacy(env, 'map-pins.json');
+    if (!raw) raw = freshLegacy(env, 'latefood.json');
     if (!raw) return;
     var data = JSON.parse(raw);
     var items = (data && data.items) || [];
@@ -203,15 +224,64 @@ function ensurePins(env, force) {
   // dot: the user opened the map to see the places. Lock out the late-GPS
   // auto-recenter so the fix arriving a beat later can't yank the view away
   // (Locate still recenters on demand).
+  // Directions frame their own route instead.
   if (_pins && _pins.length && s._fitKey !== key) {
     s._gpsLocked = true;
-    fitPinsView(env);
+    if (!directions.active(env)) fitPinsView(env);
     s._fitKey = key;
   }
 }
 
 var _gpsFreshAsked = false;
+
+// A provider reply as the map keeps it; acc (m) and t (when the fix was taken)
+// tell directions whether it is good enough to navigate by.
+function gpsFix(r) {
+  var age = typeof r.age === 'number' ? r.age : 0;
+  return { valid: true, lat: r.lat, lon: r.lng, acc: typeof r.acc === 'number' ? r.acc : null,
+           t: Date.now() - age };
+}
 var _gpsLiveRevision = 0;
+
+// Keep the best fix, not just the newest: network answers first and often at
+// ±500 m, so a newer rough fix must not replace a precise one still under
+// 15 s old. An older fix only wins when it is more accurate too.
+function acceptFix(r) {
+  if (!r || typeof r.lat !== 'number' || typeof r.lng !== 'number') return;
+  var f = gpsFix(r), g = _gps, now = Date.now();
+  if (g.valid && g.acc != null && f.acc != null) {
+    if (now - g.t < 15000 && f.acc > Math.max(g.acc * 2, g.acc + 20)) return;
+    if (f.t < g.t && f.acc >= g.acc) return;
+  }
+  _gps = f;
+}
+
+// A listener kept on while directions need it (location.watch); null when
+// off, 'poll' on a host without one (requestLocation is polled instead).
+var _watch = null;
+// The map draws no frame while another screen covers it, and the runtime
+// does not say so; the listener still gets fixes. A fix arriving with no map
+// frame for COVERED_MS turns GPS off, unless a trip is being navigated.
+var COVERED_MS = 15000, _frameAt = 0;
+function watchGps(env, on) {
+  if (on && !_watch) {
+    var prov;
+    try { prov = require('location'); } catch (e) { prov = null; }
+    _watch = (prov && prov.watch && prov.watch(env, function (r) {
+      acceptFix(r);
+      if (Date.now() - _frameAt > COVERED_MS && !directions.isNav(env)) watchGps(env, false);
+    })) || 'poll';
+  } else if (!on && _watch) {
+    if (_watch !== 'poll') _watch.stop();
+    _watch = null;
+  }
+  return !!_watch && _watch !== 'poll';
+}
+
+// What Locate says while it waits or after it failed: a dead request
+// otherwise looks like a dead button. _gpsErr keeps the provider's reason.
+var _locMsg = '', _locMsgUntil = 0, _gpsErr = '';
+function locMsg(text, ms) { _locMsg = text; _locMsgUntil = text ? Date.now() + ms : 0; }
 
 function requestLocation(env) {
   if (_gpsFetching) return;
@@ -222,10 +292,13 @@ function requestLocation(env) {
   var revision = _gpsLiveRevision;
   Promise.resolve().then(function() { return prov.get(env); }).then(function(r) {
     _gpsFetching = false;
-    if (revision === _gpsLiveRevision && r && typeof r.lat === 'number' && typeof r.lng === 'number') {
-      _gps = { valid: true, lat: r.lat, lon: r.lng };
-    }
-  }, function() { _gpsFetching = false; });
+    _gpsErr = '';
+    if (revision === _gpsLiveRevision) acceptFix(r);
+  }, function(e) {
+    _gpsFetching = false;
+    _gpsErr = String(e || 'no fix');
+    env.log('map: location failed: ' + _gpsErr);
+  });
 
   // Polling get() only ever replays the OS cache; fire a one-shot live request so
   // the cache actually refreshes (and upgrade to it when it lands).
@@ -235,9 +308,9 @@ function requestLocation(env) {
       _gpsFreshAsked = false;
       if (r && typeof r.lat === 'number' && typeof r.lng === 'number') {
         _gpsLiveRevision++;
-        _gps = { valid: true, lat: r.lat, lon: r.lng };
+        acceptFix(r);
       }
-    }, function() { _gpsFreshAsked = false; });
+    }, function(e) { _gpsFreshAsked = false; if (!_gpsErr) _gpsErr = String(e || 'no fix'); });
   }
 }
 
@@ -246,7 +319,11 @@ function requestLocation(env) {
 function finishLocate(s) {
   if (!s._locateRequested || _gpsFetching || _gpsFreshAsked) return false;
   s._locateRequested = false;
-  if (!_gps.valid) return false;
+  if (!_gps.valid) {
+    locMsg(/permission|denied/i.test(_gpsErr) ? 'Location permission off' : 'Location unavailable', 8000);
+    return false;
+  }
+  locMsg('', 0);
   centerOnLocation(s, _gps);
   return true;
 }
@@ -279,10 +356,26 @@ function y2lat(y, zoom) {
 }
 
 // Convert lat/lon to screen pixel
+// Heading-up (directions): the map turns by -_viewRot about the middle of the
+// map area. Set once per frame (mapFrameStart) from directions.rotation; 0 is
+// north up. toScreen, the tiles (lib/_maprender.js o.rot) and panning
+// (worldDelta) all use it, so pins, the route and taps land together.
+var _viewRot = 0;
+
 function toScreen(lat, lon, cx, cy, zoom, W, H) {
-  var px = lon2x(lon, zoom) - cx + W / 2;
-  var py = lat2y(lat, zoom) - cy + H / 2;
-  return { x: px, y: py };
+  var px = lon2x(lon, zoom) - cx, py = lat2y(lat, zoom) - cy;
+  if (_viewRot) {
+    var c = Math.cos(-_viewRot), sn = Math.sin(-_viewRot), x = px;
+    px = x * c - py * sn; py = x * sn + py * c;
+  }
+  return { x: px + W / 2, y: py + H / 2 };
+}
+
+// A screen-space move (a drag) as a move of the map's world centre.
+function worldDelta(dx, dy) {
+  if (!_viewRot) return [dx, dy];
+  var c = Math.cos(_viewRot), sn = Math.sin(_viewRot);
+  return [dx * c - dy * sn, dx * sn + dy * c];
 }
 
 // Vector tiles covering the view, drawn by lib/_maprender.js. Tile servers
@@ -298,19 +391,22 @@ function drawTiles(ctx, env, s, W, mapH, mapTop, labelBottom, boxes) {
   var x0 = s.cx - W / 2, y0 = s.cy - mapH / 2;
   var budget = _frameTiles || { until: Date.now() + 250 };
   var list = [], missing = 0;
-  var tx0 = Math.floor(x0 / size), tx1 = Math.floor((x0 + W - 1) / size);
-  var ty0 = Math.floor(y0 / size), ty1 = Math.floor((y0 + mapH - 1) / size);
+  // Turned, the screen's corners reach a disc around the centre: cover it.
+  var rr = _viewRot ? Math.ceil(Math.sqrt(W * W + mapH * mapH) / 2) : 0;
+  var tx0 = Math.floor((rr ? s.cx - rr : x0) / size), tx1 = Math.floor((rr ? s.cx + rr : x0 + W - 1) / size);
+  var ty0 = Math.floor((rr ? s.cy - rr : y0) / size), ty1 = Math.floor((rr ? s.cy + rr : y0 + mapH - 1) / size);
   maptiles.reserve((tx1 - tx0 + 1) * (ty1 - ty0 + 1));
   for (var ty = ty0; ty <= ty1; ty++) {
     for (var tx = tx0; tx <= tx1; tx++) {
-      var t = maptiles.get(env, dz, tx, ty, budget, s.zoom >= 16);
+      var t = maptiles.get(env, dz, tx, ty, budget, s.zoom >= 17 ? 2 : s.zoom >= 16 ? 1 : 0);
       if (t) list.push({ tile: t, ox: Math.round(tx * size - x0), oy: Math.round(ty * size - y0) + mapTop, size: size });
       else missing++;
     }
   }
   budget.ready = list.length;
   if (ctx && list.length) maprender.draw(ctx, env, list, { zoom: s.zoom, top: mapTop, bottom: labelBottom, boxes: boxes,
-                                            w: W, h: mapTop + mapH });
+                                            w: W, h: mapTop + mapH,
+                                            rot: _viewRot, px: W / 2, py: mapTop + mapH / 2 });
   return missing;
 }
 
@@ -342,12 +438,23 @@ function fitPinsView(env) {
     if (p.lon < minLon) minLon = p.lon;
     if (p.lon > maxLon) maxLon = p.lon;
   }
-  var cLat = (minLat + maxLat) / 2, cLon = (minLon + maxLon) / 2;
   // Fit into the band the floating keys leave free: Back/zoom on top, the
   // control row plus status/credit lines below.
-  var W = env.w, H = getMapH(env), pad = 48, b = mapButtonSize(env);
+  var H = getMapH(env), b = mapButtonSize(env);
   var padTop = b + GAP * 2 + 24;
   var padBot = b + uiFooterBottomPad(env) + mapLineH(FONT.small) * 2 + GAP * 3 + 8;
+  fitBox(env, { minLat: minLat, maxLat: maxLat, minLon: minLon, maxLon: maxLon },
+         uiHeaderTopInset(env) + padTop, uiHeaderTopInset(env) + H - padBot, 48);
+  return true;
+}
+
+// Center on a lat/lon box at the closest zoom where it fits between screen
+// rows top..bottom with `pad` px at the sides (pins, a route).
+function fitBox(env, box, top, bottom, pad) {
+  var s = env.state, W = env.w, mapTop = uiHeaderTopInset(env), H = getMapH(env);
+  var minLat = box.minLat, maxLat = box.maxLat, minLon = box.minLon, maxLon = box.maxLon;
+  var cLat = (minLat + maxLat) / 2, cLon = (minLon + maxLon) / 2;
+  var padTop = top - mapTop, padBot = mapTop + H - bottom;
   var z = FIT_MAX_ZOOM;
   for (; z > MIN_ZOOM; z--) {
     var spanX = lon2x(maxLon, z) - lon2x(minLon, z);
@@ -360,7 +467,6 @@ function fitPinsView(env) {
   // The band's middle sits (padTop - padBot) / 2 below the map's middle.
   s.cy = lat2y(cLat, z) - (padTop - padBot) / 2;
   s.lat = y2lat(s.cy, z);
-  return true;
 }
 
 function fitPins(env) {
@@ -369,18 +475,21 @@ function fitPins(env) {
 
 function handleMapInput(env, ev) {
   var s = env.state, inp = env.input || {};
-  var layered = mapLayered(env) && !!_mapRect;
+  var dr = directions.input(env, ev);
+  if (dr !== undefined) return dr;
+  var layered = mapLive(env) && !!_mapRect;
   if (ev && ev.kind === 'pinch' && ev.pinch) return mapPinch(env, ev.pinch, layered);
   var drag = inp.drag;
   if (ev && (ev.kind === 'drag' || ev.kind === 'dragend') && drag && !(_gest && _gest.pinch)) {
     var dx = (drag.x || 0) - (drag.startX || 0), dy = (drag.y || 0) - (drag.startY || 0);
     if (ev.kind === 'drag' && drag.active && !drag.ended) {
       _gest = { dx: dx, dy: dy };
-      if (layered) moveMapCard(env);
+      if (layered) moveBody(env, gestureCardCenter(env, _gest), 0);
       return false;
     }
     _gest = null;
-    s.cx -= dx; s.cy -= dy;
+    var wd = worldDelta(dx, dy);
+    s.cx -= wd[0]; s.cy -= wd[1];
     syncLatLon(s);
     return true;
   }
@@ -392,13 +501,50 @@ function handleMapInput(env, ev) {
     env.timeout(250);
     return false;
   }
-  // A tap on any pin marker or its label (registered as 'pin#<name>') opens a
-  // real venue-detail modal on the nav stack (app.venue_detail via modal_host),
-  // matching how the schedule/terminal show modals.
-  if (inp.hit && inp.hit.indexOf('pin#') === 0 && _pins) {
-    var tapName = inp.hit.slice(4);
-    for (var tp = 0; tp < _pins.length; tp++) {
-      if (_pins[tp].name === tapName) { openVenueModal(env, _pins[tp]); return true; }
+  // The place card (a tapped pin, a search result): Details opens what the
+  // pin came with (an event's details) or the venue-detail modal; Directions
+  // starts directions to it here on the map.
+  if (_card && inp.hit === 'card_info') {
+    var c = _card;
+    _card = null;
+    openPlaceDetails(env, c);
+    return true;
+  }
+  if (_card && inp.hit === 'card_dir') {
+    var to = _card;
+    _card = null;
+    s._gpsLocked = true;
+    directions.start(env, to);
+    return true;
+  }
+  // Risk: the toggle, the card's marks, and a tap on a shaded cell.
+  if (inp.hit === 'risk_toggle') {
+    s.riskOn = s.riskOn === false;
+    _riskCard = null;
+    return true;
+  }
+  if (_riskCard && inp.hit && inp.hit.indexOf('risk_mark_') === 0) {
+    var what = inp.hit.slice(10);
+    if (what !== 'close') risk.mark(env, _riskCard.key, what === 'clear' ? null : what);
+    _riskCard = null;
+    return true;
+  }
+  if (ev && ev.kind === 'tap' && !inp.hit && inp.touch && _L && !directions.active(env)) {
+    if (_riskCard) { _riskCard = null; return true; }
+    var rc = riskCellAtScreen(env, s, inp.touch.x, inp.touch.y);
+    if (rc) { _card = null; _riskCard = rc; return true; }
+  }
+
+  // A tap on any pin marker or its label (registered as 'pin#<name>') opens
+  // its card.
+  if (inp.hit && inp.hit.indexOf('pin#') === 0) {
+    var tapName = inp.hit.slice(4), all = allPins();
+    for (var tp = 0; tp < all.length; tp++) {
+      if (all[tp].name !== tapName) continue;
+      // Directions own the screen: no card there, straight to the details.
+      if (directions.active(env)) openPlaceDetails(env, all[tp]);
+      else _card = all[tp];
+      return true;
     }
   }
 
@@ -454,8 +600,9 @@ function handleMapInput(env, ev) {
   // Pan with the finger. A fling arrives as a swipe instead of a drag end;
   // both move the view by what the finger moved.
   if (inp.swipe && inp.swipe.active && inp.swipe.x != null) {
-    s.cx -= inp.swipe.x - inp.swipe.startX;
-    s.cy -= inp.swipe.y - inp.swipe.startY;
+    var sd = worldDelta(inp.swipe.x - inp.swipe.startX, inp.swipe.y - inp.swipe.startY);
+    s.cx -= sd[0];
+    s.cy -= sd[1];
     syncLatLon(s);
     _gest = null;
   }
@@ -464,6 +611,7 @@ function handleMapInput(env, ev) {
   if (inp.hit === 'locate_btn' || inp.key === 'l') {
     requestLocation(env);
     s._locateRequested = true;
+    if (!_gps.valid) locMsg('Locating...', 60000);
     // Also use a cached fix immediately if we already have one
     if (_gps.valid) {
       centerOnLocation(s, _gps);
@@ -492,6 +640,8 @@ module.exports = {
       _locateRequested: false // locate-me button pressed, waiting for fix
     });
     var s = env.state;
+    // A new instance applies its to= params again (paramDirections).
+    delete s._dirParam;
 
     // Clean up stale keys from old code that stored transient data in state
     delete s._mapData;
@@ -522,173 +672,273 @@ module.exports = {
     ensurePins(env, true);
     // Tiles load from render (disk cache first); the timer retries failed
     // ones and moves the location dot.
-    env.timer(5000);
+    env.timer(directions.isNav(env) ? 2000 : 5000);
   },
 
   onInput(events, env) {
     return eachInputEvent(env, events, function (env, ev) {
-      if (backPressed(env)) return true;
+      if (backPressed(env)) {
+        if (_card) { _card = null; return claimed(); }
+        if (_riskCard) { _riskCard = null; return claimed(); }
+        return directions.active(env) ? directions.back(env) : true;
+      }
       return handleMapInput(env, ev);
     });
   },
 
+  layout(env) {
+    return uiTreeMode(env) ? mapTree(env) : null;
+  },
+
   render(ctx, env) {
-    var W = env.w, H = env.h, s = env.state;
-
-    // Returning from that modal via "Show on map": recenter on the chosen venue.
-    if (env.cacheShared) {
-      var vgoto = env.cacheShared('_venueGoto');
-      if (vgoto && typeof vgoto.lat === 'number') {
-        s.lat = vgoto.lat; s.lon = vgoto.lon;
-        s.cx = lon2x(s.lon, s.zoom); s.cy = lat2y(s.lat, s.zoom);
-        env.cacheShared('_venueGoto', null);
-      }
-    }
-
+    var W = env.w, s = env.state;
     ctx.clear('#FFFFFF');
+    if (uiTreeMode(env)) return;
     ctx.setColor('#000000');
+    mapFrameStart(env);
 
-    // A search screen (app.mapsearch) we pushed may have returned a place to
-    // recenter on. Search/results are now their own nav-stack widgets, not an
-    // in-widget mode, so there's no modal-Back handshake to maintain here.
-    var goto_ = takeResult(env, 'mapGoto');
-    if (goto_ && typeof goto_.lat === 'number' && typeof goto_.lon === 'number') {
-      s.lat = goto_.lat; s.lon = goto_.lon;
-      s.cx = lon2x(s.lon, s.zoom);
-      s.cy = lat2y(s.lat, s.zoom);
-    }
-
-    ensurePins(env, false);
-    // Inside app.modal_host: drop its header too, the floating Back covers it.
-    if (isEmbedded(env) && env.cacheShared) {
-      var mh = env.cacheShared('_modalHdr');
-      if (!mh || !mh.chromeless) env.cacheShared('_modalHdr', { chromeless: true });
-    }
-
-    // Auto-center on first GPS fix (handles the init() race)
-    if (!s._gpsLocked && _gps.valid) {
-      centerOnLocation(s, _gps);
-      s._gpsLocked = true;
-    }
-
-    // Handle deferred locate-me (fix arrives a frame or two after request)
-    finishLocate(s);
-
-    var layered = mapLayered(env);
-    // Decoding is the slow part (100ms+ for a downtown tile on a phone). On a
-    // VSYNC host the finger moves the map through onInput, so a frame decodes
-    // for a few ms and the rest continues next frame; e-ink frames are rare
-    // and each one is a full refresh, so they decode more at once.
-    _frameTiles = { until: Date.now() + (layered ? 8 : 250), deferred: false, ready: 0 };
-    var hdrY = 0;
-    if (layered) {
-      // The header gets its own top card, painted first for its height: the
-      // map card's margin reaches up under it, and drawing it twice would
-      // register Back twice.
-      // Its opaque band needs the height the header itself reports, so the
-      // first frame (or a new inset) paints twice.
-      var paintHdr = function (c) {
-        c.setColor('#FFFFFF');
-        c.fillRect(0, 0, W, _hdrH);
-        hdrY = drawMapHeader(c, env, s);
-      };
-      _hdrTex = paintTex(env, W, H, paintHdr, _hdrTex);
-      if (hdrY !== _hdrH) { _hdrH = hdrY; _hdrTex = paintTex(env, W, H, paintHdr, _hdrTex); }
-    } else {
-      hdrY = drawMapHeader(ctx, env, s);
-    }
-    var L = mapLayout(ctx, env, hdrY);
+    // E-ink frames are rare and each one is a full refresh, so they decode
+    // more at once.
+    _frameTiles = { until: Date.now() + 250, deferred: false, ready: 0 };
+    var L = mapLayout(ctx, env, drawMapHeader(ctx, env, s));
+    _L = L;
     _mapRect = { top: L.mapTop, h: L.mapH };
     var tileStatus = maptiles.status(env);
-
-    if (!layered) {
-      var paintArea = function () {
-        ctx.clip(0, L.mapTop, W, L.mapH);
-        var zones = [];
-        _lastMissing = drawMapArea(ctx, env, s, W, L.mapH, L.mapTop, L.labelBottom, zones);
-        ctx.unclip();
-        for (var zi = 0; zi < zones.length; zi++) env.hitZone(zones[zi][0], zones[zi][1], zones[zi][2], zones[zi][3], zones[zi][4]);
-        // Still loading or decoding: the next frame must draw again.
-        if (_lastMissing || _frameTiles.deferred) _areaRev++;
-      };
-      // A full map frame is ~300ms of vector drawing. Keep its pixels (and pin
-      // zones) and replay them while the view is unchanged, so a press frame
-      // only repaints the button and its inversion lands while the finger is
-      // still down.
-      if (typeof env.layer === 'function') {
-        env.layer('mapview', { x: 0, y: L.mapTop, w: W, h: L.mapH },
-                  [s.zoom, s.cx, s.cy, W, L.mapTop, L.mapH, _pinsKey, _areaRev,
-                   _gps.valid ? [_gps.lat, _gps.lon] : 0, s.bookmarks.length], paintArea);
-      } else {
-        paintArea();
-      }
-      if (_frameTiles.deferred) env.timeout(50);
-      drawMapOverlays(ctx, env, s, L, _lastMissing, tileStatus);
-      return;
-    }
-
-    // Layered: the base raster is covered by the two cards below.
-    var m = mapMargin(env), texW = W + 2 * m, texH = L.mapH + 2 * m;
-    var vcx = W / 2, vcy = L.mapTop + L.mapH / 2;
-    if (_holdUntil && Date.now() >= _holdUntil) _holdUntil = 0;
-    env.layers.card('map', { w: texW, h: texH, cx: vcx, cy: vcy, radius: 0, z: 0,
-                             fill: '#ffffff', border: '#ffffff' });
-    var view = s.zoom + ',' + s.cx + ',' + s.cy + ',' + texW + ',' + texH;
-    if (!_gest && !_holdUntil && _mapTex && view === _texView) {
-      // A tile still decoding: unless one finished, the texture already
-      // shows everything there is, and repainting it costs more than a slice.
-      drawTiles(null, env, s, texW, texH, 0, 0, null);
-      if (_frameTiles.deferred && _frameTiles.ready === _texReady) _reuseTex = true;
-    }
-    if (_gest || _holdUntil || _reuseTex) {
-      // Mid-gesture (a timer frame), settling, or decoding: keep the texture.
-      if (_mapTex) env.layers.useTexture('map', _mapTex);
-      if (_reuseTex) {
-        env.layers.to('map', { cx: vcx, cy: vcy, scale: 1, duration: 0 });
-        for (var rz = 0; rz < _texZones.length; rz++) env.hitZone.apply(env, _texZones[rz]);
-      }
+    var paintArea = function () {
+      ctx.clip(0, L.mapTop, W, L.mapH);
+      var zones = [];
+      _lastMissing = drawMapArea(ctx, env, s, W, L.mapH, L.mapTop, L.labelBottom, zones);
+      ctx.unclip();
+      for (var zi = 0; zi < zones.length; zi++) env.hitZone(zones[zi][0], zones[zi][1], zones[zi][2], zones[zi][3], zones[zi][4]);
+      // Still loading or decoding: the next frame must draw again.
+      if (_lastMissing || _frameTiles.deferred) _areaRev++;
+    };
+    // A full map frame is ~300ms of vector drawing. Keep its pixels (and pin
+    // zones) and replay them while the view is unchanged, so a press frame
+    // only repaints the button and its inversion lands while the finger is
+    // still down.
+    if (typeof env.layer === 'function') {
+      env.layer('mapview', { x: 0, y: L.mapTop, w: W, h: L.mapH },
+                [s.zoom, s.cx, s.cy, W, L.mapTop, L.mapH, _pinsKey, _placePin, _areaRev,
+                 _gps.valid ? [_gps.lat, _gps.lon] : 0, s.bookmarks.length, directions.lineDeps(env), _viewRot, riskDeps(env)], paintArea);
     } else {
-      var mapZones = [];
-      var texLabelBottom = L.labelBottom - (L.mapTop - m);
-      _mapTex = paintTex(env, texW, texH, function (c) {
-        c.setColor('#FFFFFF');
-        c.fillRect(0, 0, texW, texH);
-        _lastMissing = drawMapArea(c, env, s, texW, texH, 0, texLabelBottom, mapZones);
-      }, _mapTex);
-      _texView = view; _texReady = _frameTiles.ready;
-      if (_mapTex) env.layers.useTexture('map', _mapTex);
-      env.layers.to('map', { cx: vcx, cy: vcy, scale: 1, duration: 0 });
-      _texZones = [];
-      for (var mz = 0; mz < mapZones.length; mz++) {
-        var zz = mapZones[mz];
-        _texZones.push([zz[0] - m, zz[1] + L.mapTop - m, zz[2], zz[3], zz[4]]);
-        env.hitZone(zz[0] - m, zz[1] + L.mapTop - m, zz[2], zz[3], zz[4]);
-      }
+      paintArea();
     }
-    _reuseTex = false;
-    // The rest of a deferred decode, soon: input runs in between.
-    if (_frameTiles.deferred) env.timeout(16);
-    // Floating controls over the map, transparent elsewhere.
-    _uiTex = paintTex(env, W, H, function (c) {
-      drawMapOverlays(c, env, s, L, _lastMissing, tileStatus);
-    }, _uiTex);
-    env.layers.card('mapui', { w: W, h: H, cx: W / 2, cy: H / 2, radius: 0, z: 1,
-                               fill: '#ffffff', border: '#ffffff' });
-    if (_uiTex) env.layers.useTexture('mapui', _uiTex);
-    env.layers.card('maphdr', { w: W, h: H, cx: W / 2, cy: H / 2, radius: 0, z: 2,
-                                fill: '#ffffff', border: '#ffffff' });
-    if (_hdrTex) env.layers.useTexture('maphdr', _hdrTex);
+    if (_frameTiles.deferred) env.timeout(50);
+    drawMapOverlays(ctx, env, s, L, _lastMissing, tileStatus);
   },
 
   destroy(env) {
     env.cancelTimers();
-    if (env.layers && env.layers.discard) env.layers.discard('map');
-    _mapTex = _uiTex = _hdrTex = 0; _gest = null; _holdUntil = 0; _mapRect = null;
-    _texView = ''; _texZones = [];
+    _gest = null; _holdUntil = 0; _mapRect = null;
+    _tilesDeps = null; _bodyRest = null; _bodyOff = false;
     maptiles.trim();
     _pins = null; _pinsKey = null;
+    directions.leave(env);
   }
 };
+
+// Directions from params, so a message can call them with no handoff code:
+// app.map@full(to=37.77,-122.42 | to=<address>, name=..., mode=walk|bike|car)
+// (a berrry modal box from an agent reply). Applied once per opening: Stop
+// sticks while the map stays on screen. A modal's child outlives the modal
+// in the widget pool (no init on reopen), so an instance that was off screen
+// for REOPEN_MS counts as reopened; init clears the flag for a new instance.
+var REOPEN_MS = 5000;
+var _seenAt = {};
+function paramDirections(env) {
+  var p = env.params || {}, s = env.state;
+  var q = p.to != null ? String(p.to).trim() : '';
+  var id = String(env.instanceId || ''), now = Date.now(), last = _seenAt[id];
+  _seenAt[id] = now;
+  var reopened = last != null && now - last > REOPEN_MS && !directions.active(env);
+  // from=lat,lon (+ fromName): start there instead of at the GPS fix, for a
+  // sample trip somewhere you are not.
+  var key = q + '|' + (p.from || '');
+  if (!q || (s._dirParam === key && !reopened)) return;
+  s._dirParam = key;
+  if (p.mode === 'walk' || p.mode === 'bike' || p.mode === 'car') s.dirMode = p.mode;
+  var fm = p.from != null && /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.exec(String(p.from));
+  directionsTo(env, q, p.name, fm ? { lat: +fm[1], lon: +fm[2], name: String(p.fromName || 'Start') } : null);
+}
+
+// Start directions to "lat,lon" or an address (Nominatim, biased to where
+// the map is). A point opens Overview now; an address once it resolves.
+var _geoAsk = '';
+function directionsTo(env, q, name, from) {
+  var s = env.state;
+  var go = function(lat, lon, label) {
+    var to = { lat: lat, lon: lon, name: String(name || label || 'Destination') };
+    _placePin = { name: to.name, label: '', lat: lat, lon: lon, star: true, open: null };
+    s._gpsLocked = true;
+    directions.start(env, to, { back: true, from: from });
+  };
+  var m = /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.exec(q);
+  if (m) { go(+m[1], +m[2]); return; }
+  if (_geoAsk === q || typeof env.http !== 'function') return;
+  _geoAsk = q;
+  var c = _gps.valid ? _gps : s;
+  var box = typeof c.lat === 'number'
+    ? '&viewbox=' + (c.lon - 0.5) + ',' + (c.lat + 0.5) + ',' + (c.lon + 0.5) + ',' + (c.lat - 0.5) : '';
+  env.http('https://nominatim.openstreetmap.org/search?q=' + encodeURIComponent(q) + '&format=json&limit=1' + box,
+           { headers: { 'User-Agent': 'VibeOS-Map/1.0' } }, function(res) {
+    _geoAsk = '';
+    var r = res.json && res.json[0];
+    if (!r) { env.log('map: no place for ' + q); return; }
+    go(+r.lat, +r.lon, String(r.display_name || q).split(',')[0]);
+  });
+}
+
+// Per-frame bookkeeping before the map is laid out or painted: a place handed
+// back by venue detail or search, the pins file, the modal chrome, GPS.
+function mapFrameStart(env) {
+  var s = env.state;
+  _frameAt = Date.now();
+  // Returning from that modal via "Show on map": recenter on the chosen venue.
+  if (env.cacheShared) {
+    var vgoto = env.cacheShared('_venueGoto');
+    if (vgoto && typeof vgoto.lat === 'number') {
+      s.lat = vgoto.lat; s.lon = vgoto.lon;
+      s.cx = lon2x(s.lon, s.zoom); s.cy = lat2y(s.lat, s.zoom);
+      env.cacheShared('_venueGoto', null);
+    }
+  }
+
+  // A search screen (app.mapsearch) we pushed may have returned a place to
+  // recenter on. Search/results are now their own nav-stack widgets, not an
+  // in-widget mode, so there's no modal-Back handshake to maintain here.
+  // Pins first: framing a newly seen pins file must not undo the goto.
+  ensurePins(env, false);
+  var goto_ = takeResult(env, 'mapGoto');
+  if (goto_ && typeof goto_.lat === 'number' && typeof goto_.lon === 'number') {
+    s.lat = goto_.lat; s.lon = goto_.lon;
+    var place = env.cacheShared && env.cacheShared('_mapPlacePin');
+    if (place) {
+      env.cacheShared('_mapPlacePin', null);
+      _placePin = { name: String(place.name || goto_.label || ''), label: String(place.label || ''),
+                    lat: goto_.lat, lon: goto_.lon, star: true, open: place.open || null };
+      s.zoom = Math.max(s.zoom, 16);
+      s._gpsLocked = true;
+    } else if (goto_.label) {
+      // A search result: pinned, with its card.
+      _placePin = { name: String(goto_.label), label: '', lat: goto_.lat, lon: goto_.lon, star: true, open: null };
+      s._gpsLocked = true;
+    }
+    if (_placePin && _placePin.lat === goto_.lat && _placePin.lon === goto_.lon && !directions.active(env)) _card = _placePin;
+    s.cx = lon2x(s.lon, s.zoom);
+    s.cy = lat2y(s.lat, s.zoom);
+  }
+  // Directions handed over (lib/_intents.js openDirections): the destination
+  // becomes the starred place pin and Overview opens on it.
+  var dirTo = env.cacheShared && env.cacheShared('_mapDirections');
+  if (dirTo && dirTo.query && typeof dirTo.lat !== 'number') {
+    env.cacheShared('_mapDirections', null);
+    directionsTo(env, String(dirTo.query), dirTo.name);
+  } else if (dirTo && typeof dirTo.lat === 'number' && typeof dirTo.lon === 'number') {
+    env.cacheShared('_mapDirections', null);
+    _placePin = { name: String(dirTo.name || 'Destination'), label: String(dirTo.label || ''),
+                  lat: dirTo.lat, lon: dirTo.lon, star: true, open: dirTo.open || null };
+    s._gpsLocked = true;
+    directions.start(env, dirTo, { back: true });
+  }
+  paramDirections(env);
+  // Resumed from saved state: the destination pin comes back with it.
+  var dt = directions.to(env);
+  if (dt && !_placePin) _placePin = { name: dt.name, label: '', lat: dt.lat, lon: dt.lon, star: true, open: null };
+  directions.frame(env);
+  _viewRot = directions.rotation(env);
+
+  // Inside app.modal_host: drop its header too, the floating Back covers it.
+  if (isEmbedded(env) && env.cacheShared) {
+    var mh = env.cacheShared('_modalHdr');
+    if (!mh || !mh.chromeless) env.cacheShared('_modalHdr', { chromeless: true });
+  }
+
+  // Auto-center on first GPS fix (handles the init() race)
+  if (!s._gpsLocked && _gps.valid) {
+    centerOnLocation(s, _gps);
+    s._gpsLocked = true;
+  }
+
+  // Handle deferred locate-me (fix arrives a frame or two after request)
+  finishLocate(s);
+}
+
+// The retained tree: view (still, clipped) > body (moved by a gesture) >
+// tiles, and the floating controls above.
+function mapTree(env) {
+  var W = env.w, s = env.state;
+  mapFrameStart(env);
+  var live = mapLive(env);
+  // Decoding is the slow part (100ms+ for a downtown tile on a phone). On a
+  // VSYNC host the finger moves the map through onInput, so a frame decodes
+  // for a few ms and the rest continues next frame; e-ink frames are rare
+  // and each one is a full refresh, so they decode more at once.
+  _frameTiles = { until: Date.now() + (live ? 8 : 250), deferred: false, ready: 0 };
+  var mc = env._ctx;
+  mc.save();
+  var L = mapLayout(mc, env, drawMapHeader(mc, env, s));
+  mc.restore();
+  _L = L;
+  _mapRect = { top: L.mapTop, h: L.mapH };
+  var tileStatus = maptiles.status(env);
+
+  var m = live ? mapMargin(env) : 0, texW = W + 2 * m, texH = L.mapH + 2 * m;
+  var texLabelBottom = L.labelBottom - (L.mapTop - m);
+  if (_holdUntil && Date.now() >= _holdUntil) _holdUntil = 0;
+  // A finger down or a pinch settling keeps the texture it started on. Else
+  // decode this frame's share first: the canvas repaints when the view moved
+  // or another tile became ready, and draws only what is ready now.
+  if (!(_gest || _holdUntil) || !_tilesDeps) {
+    _lastMissing = drawTiles(null, env, s, texW, texH, 0, 0, null);
+    _tilesDeps = [s.zoom, s.cx, s.cy, texW, texH, L.mapTop, texLabelBottom, _pinsKey, _placePin,
+                  _frameTiles.ready, _lastMissing, _gps.valid ? [_gps.lat, _gps.lon] : 0,
+                  s.bookmarks.length, directions.lineDeps(env), _viewRot, riskDeps(env)];
+  }
+  // The rest of a deferred decode, soon: input runs in between.
+  if (_frameTiles.deferred) env.timeout(live ? 16 : 50);
+
+  var nodes = [];
+  nodes.push(ui.group({ key: 'view', x: 0, y: L.mapTop, w: W, h: L.mapH,
+                        clip: { x: 0, y: 0, w: W, h: L.mapH }, transition: _UI_CUT }, [])
+             .enter({ opacity: 1, scale: 1 }));
+  nodes.push(ui.group({ key: 'body', parent: MAP_VIEW, x: 0, y: 0, w: W, h: L.mapH,
+                        driven: ['cx', 'cy', 'scale'], transition: _UI_CUT }, [])
+             .enter({ opacity: 1, scale: 1 }));
+  // The body sits at rest unless a gesture holds it (moveBody); a gesture
+  // that ended, or a new rest (rotation, inset), goes straight back.
+  var rest = W + ',' + L.mapH;
+  if (!_gest && !_holdUntil && (_bodyOff || _bodyRest !== rest)) {
+    if (_bodyRest !== null) ui.to(env, 'body', { cx: W / 2, cy: L.mapH / 2, scale: 1, duration: 0 });
+    _bodyOff = false;
+  }
+  _bodyRest = rest;
+  nodes.push(ui.canvas({
+    key: 'tiles', parent: MAP_BODY, x: -m, y: -m, w: texW, h: texH, zones: true,
+    deps: _tilesDeps, transition: _UI_CUT,
+    draw: function (c) {
+      c.setColor('#FFFFFF');
+      c.fillRect(0, 0, texW, texH);
+      // Only the tiles decoded above: what the deps say is on it.
+      _frameTiles.until = 0;
+      var zones = [];
+      drawMapArea(c, env, s, texW, texH, 0, texLabelBottom, zones);
+      for (var zi = 0; zi < zones.length; zi++) env.hitZone.apply(env, zones[zi]);
+    }
+  }).enter({ opacity: 1, scale: 1 }));
+
+  // Floating controls over the map, transparent elsewhere.
+  nodes.push(ui.canvas({
+    key: 'ui', x: 0, y: 0, w: W, h: env.h, z: 1, origin: 'widget', zones: true,
+    deps: [s.zoom, s.cx, s.cy, _lastMissing ? 1 : 0, tileStatus.error || '', tileStatus.attribution,
+           _gps.valid, !!(_pins && _pins.length), W, env.h, L.mapTop, L.controlY, L.btnSz, L.locateW,
+           directions.uiDeps(env), _card ? _card.name : 0, riskUiDeps(env),
+           Date.now() < _locMsgUntil ? _locMsg : ''],
+    transition: _UI_CUT,
+    draw: function (c) { drawMapOverlays(c, env, s, L, _lastMissing, tileStatus); }
+  }).enter({ opacity: 1, scale: 1 }));
+  return ui.zstack({ key: 'map' }, nodes);
+}
 
 // Header row: title, back, zoom level and the GPS dot. Returns its bottom.
 function drawMapHeader(ctx, env, s) {
@@ -714,6 +964,18 @@ function drawMapTopControls(ctx, env, s, L) {
   ctx.setLineWidth(1);
   if (_gps.valid) ctx.fillCircle(px + GAP + 4, y + Math.floor(ph / 2), 4);
   ctx.fillText(zoomText, px + GAP + dot, y + Math.floor((ph - zm.height) / 2));
+  // Risk toggle under the zoom plate, only where there is risk data.
+  if (risk.covers(env, y2lat(s.cy, s.zoom), x2lon(s.cx, s.zoom))) {
+    var on = s.riskOn !== false, rt = on ? 'Risk on' : 'Risk off';
+    var rw = Math.max(pw, ctx.measureText(rt).width + GAP * 2), ry = y + ph + GAP, rx = W - L.inset - rw;
+    mapFloatingPlate(ctx, env, rx, ry, rw, ph);
+    if (on) { ctx.setColor('#000000'); ctx.fillRect(rx, ry, rw, ph); ctx.setColor('#FFFFFF'); }
+    ctx.setLineWidth(RULE); ctx.strokeRect(rx, ry, rw, ph); ctx.setLineWidth(1);
+    ctx.fillText(rt, rx + Math.floor((rw - ctx.measureText(rt).width) / 2), ry + Math.floor((ph - zm.height) / 2));
+    ctx.setColor('#000000');
+    // A taller zone than the plate: a 72px target.
+    env.hitZone(rx - GAP, ry - GAP, rw + GAP, Math.max(72, ph + GAP * 2), 'risk_toggle');
+  }
 }
 
 function mapLayout(ctx, env, hdrY) {
@@ -740,8 +1002,10 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones) {
   var pinLayout = layoutPins(ctx, s, w, h, top, labelBottom);
   var pinBoxes = pinLayout.boxes.slice();
   var missing = drawTiles(ctx, env, s, w, h, top, labelBottom, pinBoxes);
+  drawRisk(ctx, env, s, w, h, top);
+  directions.drawLine(ctx, env, s, w, h, top);
 
-  if (_gps.valid) {
+  if (_gps.valid && !directions.isNav(env)) {
     var gp = toScreen(_gps.lat, _gps.lon, s.cx, s.cy, s.zoom, w, h);
     if (gp.x > -20 && gp.x < w + 20 && gp.y > -20 && gp.y < h + 20) {
       var gpY = gp.y + top;
@@ -783,6 +1047,9 @@ function drawMapArea(ctx, env, s, w, h, top, labelBottom, zones) {
 // Center crosshair, coordinates/status, credit and the floating buttons.
 function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   var W = env.w;
+  if (directions.overlays(ctx, env, s, L)) return;
+  if (_card) { drawMapTopControls(ctx, env, s, L); drawPlaceCard(ctx, env, _card, L); return; }
+  if (_riskCard) { drawMapTopControls(ctx, env, s, L); drawRiskCard(ctx, env, _riskCard, L); return; }
   drawMapTopControls(ctx, env, s, L);
   ctx.setColor('#000000');
   var crossY = L.mapTop + Math.floor(L.mapH / 2);
@@ -796,7 +1063,8 @@ function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   var overlayY = Math.max(L.mapTop + GAP, L.controlY - lineH * 2 - GAP - Math.floor(GAP / 2));
   var coords = y2lat(s.cy, s.zoom).toFixed(4) + ', ' + x2lon(s.cx, s.zoom).toFixed(4);
   var status = null;
-  if (missingTiles && tileStatus.error) status = tileStatus.error;
+  if (_locMsg && Date.now() < _locMsgUntil) status = _locMsg;
+  else if (missingTiles && tileStatus.error) status = tileStatus.error;
   else if (missingTiles) status = 'Loading...';
   var coordsW = ctx.measureText(coords).width;
   if (status) status = truncateText(ctx, status, W - PAD * 2 - coordsW - GAP * 2);
@@ -825,6 +1093,185 @@ function drawMapOverlays(ctx, env, s, L, missingTiles, tileStatus) {
   }
   drawMapFloatingButton(ctx, env, 'Locate', L.rightControlX, L.controlY, L.locateW, b, 'locate_btn');
   drawMapFloatingIconButton(ctx, env, 'search', L.rightControlX + L.locateW + gap, L.controlY, b, b, 'search_btn');
+}
+
+// What a place's Details shows: what handed the pin over (an event's
+// details), else the venue-detail modal.
+function openPlaceDetails(env, p) {
+  var op = p.open;
+  if (op && op.spec) {
+    if (op.key) env.cacheShared(op.key, op.payload);
+    env.navigate(op.spec);
+  } else openVenueModal(env, p);
+}
+
+// The place card over the bottom of the map: name, what it is, how far,
+// then Details and Directions.
+// ---- risk layer (lib/_risk.js, docs/safe-routing.md) --------------------
+// Hatched = avoid (score 8-9 or your avoid mark), dotted = caution (5-7),
+// for the directions mode (walk by default) and the time of day. Patterns,
+// not gray: gray dithers into mud on e-ink. From zoom 13 in.
+
+var RISK_MIN_ZOOM = 13;
+
+function riskMode(env) {
+  var d = env.state.dir;
+  return d && d.mode ? d.mode : 'walk';
+}
+
+function riskShown(env, s) {
+  return s.riskOn !== false && s.zoom >= RISK_MIN_ZOOM && risk.hasData(env);
+}
+
+function riskDeps(env) {
+  var s = env.state;
+  return riskShown(env, s) ? [risk.version(env), riskMode(env), risk.isNight()] : 0;
+}
+
+function riskUiDeps(env) {
+  return [env.state.riskOn !== false, _riskCard ? _riskCard.key + risk.markOf(env, _riskCard.key) : 0];
+}
+
+// Screen point (widget coords) -> lat/lon, the inverse of toScreen.
+function fromScreen(s, x, y, W, H, top) {
+  var px = x - W / 2, py = y - top - H / 2;
+  if (_viewRot) {
+    var c = Math.cos(_viewRot), sn = Math.sin(_viewRot), x0 = px;
+    px = x0 * c - py * sn; py = x0 * sn + py * c;
+  }
+  return { lat: y2lat(s.cy + py, s.zoom), lon: x2lon(s.cx + px, s.zoom) };
+}
+
+function riskCellAtScreen(env, s, x, y) {
+  if (!riskShown(env, s) || y < _L.mapTop || y > _L.mapTop + _L.mapH) return null;
+  var p = fromScreen(s, x, y, env.w, _L.mapH, _L.mapTop), c = risk.keyAt(env, p.lat, p.lon);
+  var sc = risk.score(env, c.key, riskMode(env), risk.isNight());
+  if (sc < risk.CAUTION && !risk.markOf(env, c.key)) return null;
+  c.lat = p.lat; c.lon = p.lon;
+  return c;
+}
+
+function drawRisk(ctx, env, s, w, h, top) {
+  if (!riskShown(env, s)) return;
+  var r = Math.sqrt(w * w + h * h) / 2 + 8;
+  var b = { minLat: y2lat(s.cy + r, s.zoom), maxLat: y2lat(s.cy - r, s.zoom),
+            minLon: x2lon(s.cx - r, s.zoom), maxLon: x2lon(s.cx + r, s.zoom) };
+  var g = risk.grid(env), mode = riskMode(env), night = risk.isNight();
+  var cells = risk.cellsIn(env, b, mode, night, risk.CAUTION);
+  function P(la, lo) { var p = toScreen(la, lo, s.cx, s.cy, s.zoom, w, h); p.y += top; return p; }
+  ctx.save();
+  ctx.setColor('#000000');
+  for (var i = 0; i < cells.length; i++) {
+    var c = cells[i], la0 = c.i * g.dLat, lo0 = c.j * g.dLon;
+    var q = [P(la0, lo0), P(la0, lo0 + g.dLon), P(la0 + g.dLat, lo0 + g.dLon), P(la0 + g.dLat, lo0)];
+    if (c.mark === 'ok') { outlineQuad(ctx, q); continue; }
+    if (c.s >= risk.AVOID) {
+      hatchQuad(ctx, q, 14);
+      if (c.mark === 'avoid') outlineQuad(ctx, q);
+    } else dotQuad(ctx, q, 16);
+  }
+  ctx.restore();
+}
+
+function outlineQuad(ctx, q) {
+  ctx.setLineWidth(RULE);
+  ctx.strokePolyline([q[0].x, q[0].y, q[1].x, q[1].y, q[2].x, q[2].y, q[3].x, q[3].y], true);
+  ctx.setLineWidth(1);
+}
+
+// Is (x, y) inside the convex quad? Same side of all four edges.
+function inQuad(q, x, y) {
+  var sign = 0;
+  for (var k = 0; k < 4; k++) {
+    var a = q[k], b = q[(k + 1) % 4];
+    var cr = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+    if (cr === 0) continue;
+    var sg = cr > 0 ? 1 : -1;
+    if (sign && sg !== sign) return false;
+    sign = sg;
+  }
+  return true;
+}
+
+// 45° lines x - y = c on a screen-fixed lattice, clipped to the quad, so
+// neighbouring cells join into one hatched area.
+function hatchQuad(ctx, q, step) {
+  var minC = Infinity, maxC = -Infinity;
+  for (var k = 0; k < 4; k++) { var v = q[k].x - q[k].y; if (v < minC) minC = v; if (v > maxC) maxC = v; }
+  ctx.setLineWidth(2);
+  for (var c = Math.ceil(minC / step) * step; c <= maxC; c += step) {
+    // Points (t + c, t); keep the t inside every edge's half-plane.
+    var t0 = -1e9, t1 = 1e9, ok = true;
+    for (var e = 0; e < 4 && ok; e++) {
+      var a = q[e], b = q[(e + 1) % 4], m = q[(e + 2) % 4];
+      var nx = -(b.y - a.y), ny = b.x - a.x;
+      if ((m.x - a.x) * nx + (m.y - a.y) * ny < 0) { nx = -nx; ny = -ny; }
+      var k0 = (c - a.x) * nx - a.y * ny, k1 = nx + ny;   // (p - a)·n = k0 + t*k1
+      if (k1 === 0) { if (k0 < 0) ok = false; continue; }
+      var tt = -k0 / k1;
+      if (k1 > 0) { if (tt > t0) t0 = tt; } else if (tt < t1) t1 = tt;
+    }
+    if (ok && t1 > t0) ctx.drawLine(t0 + c, t0, t1 + c, t1);
+  }
+  ctx.setLineWidth(1);
+}
+
+function dotQuad(ctx, q, step) {
+  var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (var k = 0; k < 4; k++) {
+    x0 = Math.min(x0, q[k].x); x1 = Math.max(x1, q[k].x); y0 = Math.min(y0, q[k].y); y1 = Math.max(y1, q[k].y);
+  }
+  for (var y = Math.ceil(y0 / step) * step; y <= y1; y += step) {
+    var off = Math.round(y / step) % 2 ? step / 2 : 0;
+    for (var x = Math.ceil((x0 - off) / step) * step + off; x <= x1; x += step) {
+      if (inQuad(q, x, y)) ctx.fillRect(x - 1, y - 1, 3, 3);
+    }
+  }
+}
+
+// A tapped cell: its score, why, and the user's marks.
+function drawRiskCard(ctx, env, rc, L) {
+  var W = env.w, H = env.h, K = L.btnSz, I = L.inset, x = PAD, w = W - PAD * 2;
+  var mode = riskMode(env), night = risk.isNight();
+  var sc = risk.score(env, rc.key, mode, night), mk = risk.markOf(env, rc.key);
+  var top = L.controlY - GAP - 116;
+  ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, H - top);
+  ctx.setColor('#000000'); ctx.fillRect(0, top, W, RULE);
+  var title = mk === 'ok' ? 'Marked ok' : sc >= risk.AVOID ? 'Avoid' : 'Caution';
+  ctx.setFont(24, 'bold');
+  ctx.fillText(title + ' · ' + sc + '/9 ' + (mode === 'car' ? 'driving' : 'walking') + (night ? ', night' : ', day'), x, top + 14, w);
+  ctx.setFont(FONT.body);
+  var lines = wrapText(ctx, risk.why(env, rc.key, mode) || 'No incidents of this kind here', w);
+  for (var i = 0; i < lines.length && i < 2; i++) ctx.fillText(lines[i], x, top + 52 + i * (FONT.body + 6), w);
+  var bw = Math.floor((W - 2 * I - 2 * GAP) / 3), by = L.controlY;
+  drawMapFloatingButton(ctx, env, 'Avoid', I, by, bw, K, 'risk_mark_avoid');
+  drawMapFloatingButton(ctx, env, 'OK here', I + bw + GAP, by, bw, K, 'risk_mark_ok');
+  drawMapFloatingButton(ctx, env, mk ? 'Clear' : 'Close', I + 2 * (bw + GAP), by, W - 2 * I - 2 * (bw + GAP), K,
+                        mk ? 'risk_mark_clear' : 'risk_mark_close');
+}
+
+function drawPlaceCard(ctx, env, p, L) {
+  var W = env.w, H = env.h, K = L.btnSz, I = L.inset, x = PAD, w = W - PAD * 2;
+  var top = L.controlY - GAP - 96;
+  ctx.setColor('#FFFFFF'); ctx.fillRect(0, top, W, H - top);
+  ctx.setColor('#000000'); ctx.fillRect(0, top, W, RULE);
+  ctx.setFont(24, 'bold'); ctx.fillText(p.name || 'Place', x, top + 14, w);
+  ctx.setFont(FONT.body);
+  var line = p.label || '';
+  if (_gps.valid) {
+    var dm = metresBetween(_gps.lat, _gps.lon, p.lat, p.lon);
+    line = route.fmtDist(dm) + (line ? ' · ' + line : '');
+  }
+  if (line) ctx.fillText(line, x, top + 50, w);
+  var bw = Math.floor((W - 2 * I - GAP) / 2);
+  drawMapFloatingButton(ctx, env, 'Details', I, L.controlY, bw, K, 'card_info');
+  mapFloatingPlate(ctx, env, I + bw + GAP, L.controlY, W - 2 * I - bw - GAP, K);
+  drawButton(ctx, env, 'Directions', I + bw + GAP, L.controlY, W - 2 * I - bw - GAP, K, 'card_dir', { size: FONT.body, filled: true });
+}
+
+function metresBetween(a1, o1, a2, o2) {
+  var k = Math.PI / 180, x = (o2 - o1) * k * Math.cos((a1 + a2) / 2 * k), y = (a2 - a1) * k;
+  return Math.sqrt(x * x + y * y) * 6371008;
 }
 
 function rectsOverlap(a, b) {
@@ -856,6 +1303,11 @@ function pickLabelRect(x, cy, r, tm, W, boxes, bottom) {
     { x: x + r + 2, y: cy + 10, w: w, h: h },
     { x: x - r - 2 - w, y: cy + 10, w: w, h: h }
   ];
+  // A pin near the screen edge: the same above/below spots slid sideways onto
+  // the screen (and one row further down), so its label still finds a place.
+  var cx = Math.max(4, Math.min(W - w - 4, x - Math.floor(w / 2)));
+  candidates.push({ x: cx, y: cy + 14, w: w, h: h }, { x: cx, y: cy - r - h - 2, w: w, h: h },
+                  { x: cx, y: cy + 14 + h + 4, w: w, h: h });
   for (var i = 0; i < candidates.length; i++) {
     if (rectFits(candidates[i], W, bottom) && rectIsFree(candidates[i], boxes)) return candidates[i];
   }
@@ -876,8 +1328,9 @@ function drawPinMarker(ctx, x, y) {
 // label lands on a neighbouring pin, then labels (starred pins first).
 function layoutPins(ctx, s, w, h, top, labelBottom) {
   var out = { placed: [], boxes: [] };
-  if (!_pins || !_pins.length) return out;
-  var ordered = _pins.slice().sort(function(a, b) {
+  var all = allPins();
+  if (!all.length) return out;
+  var ordered = all.slice().sort(function(a, b) {
     return (b.star ? 1 : 0) - (a.star ? 1 : 0);
   });
   for (var i = 0; i < ordered.length; i++) {
@@ -895,44 +1348,44 @@ function layoutPins(ctx, s, w, h, top, labelBottom) {
 }
 
 // Label box for the pin whose tip is (x, y), pushed onto labelBoxes, or null.
-// A crowded pin drops its detail line before its name.
+// Name and detail word-wrap instead of truncating (a schedule pin's detail is
+// one "8–11p Act" line per set). A crowded pin tries less text before giving
+// up: everything, then the name + first set, then the name alone.
 function layoutPinLabel(ctx, x, y, pin, W, labelBoxes, labelBottom) {
   var r = 7, cy = y - 12;
+  var maxLabelW = Math.min(240, Math.max(96, W - 24));
+  ctx.setFont(FONT.small, pin.star ? 'bold' : undefined);
+  var nameLines = wrapText(ctx, pin.name || '', maxLabelW).slice(0, 2);
   ctx.setFont(FONT.small);
-  var name = pin.name || '';
-  var detail = pin.label || '';
-  var maxLabelW = Math.min(210, Math.max(96, W - 24));
-  if (pin.star) ctx.setFont(FONT.small, 'bold');
-  var nameLine = truncateText(ctx, name, maxLabelW);
-  var nameM = ctx.measureText(nameLine);
-  ctx.setFont(FONT.small);
-  var detailLine = detail ? truncateText(ctx, detail, maxLabelW) : '';
-  var detailM = detailLine ? ctx.measureText(detailLine) : { width: 0 };
+  var detailAll = pin.label ? wrapText(ctx, String(pin.label), maxLabelW) : [];
+  var firstSet = pin.label ? wrapText(ctx, String(pin.label).split('\n')[0], maxLabelW) : [];
   var lineH = mapLineH(FONT.small);
-  var tm = {
-    width: Math.max(nameM.width, detailM.width),
-    height: detailLine ? lineH * 2 : lineH
-  };
-  var rect = pickLabelRect(x, cy, r, tm, W, labelBoxes, labelBottom || 720);
-  if (!rect && detailLine) {
-    detailLine = '';
-    tm = { width: nameM.width, height: lineH };
-    rect = pickLabelRect(x, cy, r, tm, W, labelBoxes, labelBottom || 720);
+  var tries = [detailAll.slice(0, 8), firstSet.slice(0, 2), []];
+  for (var t = 0; t < tries.length; t++) {
+    if (t > 0 && tries[t].length >= tries[t - 1].length && tries[t].length) continue;
+    var det = tries[t], width = 0;
+    ctx.setFont(FONT.small, pin.star ? 'bold' : undefined);
+    for (var i = 0; i < nameLines.length; i++) width = Math.max(width, ctx.measureText(nameLines[i]).width);
+    ctx.setFont(FONT.small);
+    for (var j = 0; j < det.length; j++) width = Math.max(width, ctx.measureText(det[j]).width);
+    var tm = { width: width, height: lineH * (nameLines.length + det.length) };
+    var rect = pickLabelRect(x, cy, r, tm, W, labelBoxes, labelBottom || 720);
+    if (!rect) continue;
+    labelBoxes.push(rect);
+    return { x: rect.x, y: rect.y, w: rect.w, h: rect.h, nameLines: nameLines, detailLines: det, star: !!pin.star };
   }
-  if (!rect) return null;
-  labelBoxes.push(rect);
-  return { x: rect.x, y: rect.y, w: rect.w, h: rect.h, name: nameLine, detail: detailLine, star: !!pin.star };
+  return null;
 }
 
 function paintPinLabel(ctx, L) {
-  var lineH = mapLineH(FONT.small);
+  var lineH = mapLineH(FONT.small), ty = L.y + 2;
   ctx.setColor('#FFFFFF');
   ctx.fillRect(L.x, L.y, L.w, L.h);
   ctx.setColor('#000000');
   ctx.setFont(FONT.small, L.star ? 'bold' : undefined);
-  ctx.fillText(L.name, L.x + 3, L.y + 2);
+  for (var i = 0; i < L.nameLines.length; i++) { ctx.fillText(L.nameLines[i], L.x + 3, ty); ty += lineH; }
   ctx.setFont(FONT.small);
-  if (L.detail) ctx.fillText(L.detail, L.x + 3, L.y + 2 + lineH);
+  for (var j = 0; j < L.detailLines.length; j++) { ctx.fillText(L.detailLines[j], L.x + 3, ty); ty += lineH; }
 }
 
 // Open the venue-detail modal for a tapped pin: stash the pin in cacheShared
@@ -951,3 +1404,24 @@ function openVenueModal(env, pin) {
   env.cacheShared('_venueModal', { spec: 'app.venue_detail@full', params: params });
   env.navigate('app.modal_host@full()', { k: '_venueModal' });
 }
+
+directions.bind({
+  gps: function () { return _gps; },
+  requestLocation: requestLocation,
+  watchGps: watchGps,
+  layout: function () { return _L; },
+  lon2x: function (lon, z) { return lon2x(lon, z); },
+  lat2y: function (lat, z) { return lat2y(lat, z); },
+  sync: syncLatLon,
+  toScreen: function (lat, lon, s, w, h) { return toScreen(lat, lon, s.cx, s.cy, s.zoom, w, h); },
+  fitBox: fitBox,
+  pinGlyph: drawPinMarker,
+  floatIcon: function (ctx, env, icon, x, y, w, h, id, opts) {
+    mapFloatingPlate(ctx, env, x, y, w, h);
+    drawIconButton(ctx, env, icon, x, y, w, h, id, opts);
+  },
+  floatBtn: function (ctx, env, label, x, y, w, h, id, opts) {
+    mapFloatingPlate(ctx, env, x, y, w, h);
+    drawButton(ctx, env, label, x, y, w, h, id, { size: FONT.body, filled: !!(opts && opts.filled) });
+  }
+});

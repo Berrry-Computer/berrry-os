@@ -155,15 +155,15 @@ function drawScreenLightRow(ctx, env, x, y, w, h) {
   env.hitZone(x, y, w, h, 'screen_toggle');
 }
 
-function renderMain(ctx, env) {
+// The torch screen below the header (the header is its own card).
+function renderMain(ctx, env, top) {
   var w = env.w;
   var h = env.h;
   var s = env.state;
 
-  ctx.clear('#FFFFFF');
+  ctx.setColor('#FFFFFF');
+  ctx.fillRect(0, top, w, h - top);
   ctx.setColor('#000000');
-
-  var top = drawHeader(ctx, env, 'Flashlight');
   var contentTop = top + GAP * 4;
   var contentBottom = h - PAD - GAP;
   var btnH = Math.max(72, FONT.body + PAD * 2);
@@ -253,23 +253,14 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header card + the torch screen as one card,
+  // or the screen light as one full-screen card. Without a layer engine
+  // render() paints the same tree.
+  layout(env) { return uiTreeMode(env) ? flashTree(env) : null; },
+
   render(ctx, env) {
-    ensureKeyboardHidden(env);
-
-    var s = env.state;
-    var st = _torch.status(env);
-    if (st.native) {
-      s.torchOn = st.on;
-      s.torchError = st.error;
-    }
-
-    if (s.screenOn) {
-      applyScreenBrightness(env, s.screenBrightness == null ? 1 : s.screenBrightness);
-      drawScreenLight(ctx, env);
-      return;
-    }
-
-    renderMain(ctx, env);
+    ctx.clear('#FFFFFF');
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, flashTree(env));
   },
 
   destroy(env) {
@@ -278,3 +269,34 @@ module.exports = {
     env.cancelTimers();
   }
 };
+
+function flashTree(env) {
+  ensureKeyboardHidden(env);
+
+  var s = env.state;
+  var st = _torch.status(env);
+  if (st.native) {
+    s.torchOn = st.on;
+    s.torchError = st.error;
+  }
+  var W = env.w, H = env.h;
+
+  if (s.screenOn) {
+    applyScreenBrightness(env, s.screenBrightness == null ? 1 : s.screenBrightness);
+    return ui.zstack({ key: 'flash' }, [ui.canvas({
+      key: 'screen', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+      deps: [W, H, s.screenBrightness == null ? 1 : s.screenBrightness], transition: _UI_CUT,
+      draw: function(ctx) { drawScreenLight(ctx, env); }
+    }).enter({ opacity: 1, scale: 1 })]);
+  }
+
+  var top = uiHeaderSlots(env, 'Flashlight').top;
+  return ui.zstack({ key: 'flash' }, [ui.header(env, 'Flashlight'), ui.canvas({
+    // From the top edge, under the header card: at (0, 0) the card draws
+    // untranslated, so the torch's fractional coordinates truncate as before.
+    key: 'main', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+    deps: [W, H, !!s.torchOn, torchStatusText(env, s), (env.state && env.state.screenBrightness) || 1],
+    transition: _UI_CUT,
+    draw: function(ctx) { renderMain(ctx, env, top); }
+  }).enter({ opacity: 1, scale: 1 })]);
+}

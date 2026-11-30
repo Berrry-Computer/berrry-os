@@ -253,74 +253,106 @@ module.exports = {
     return f.changed || moved;
   },
 
+  // Retained tree (uiTreeMode) for the library and the book: header, the
+  // library's action card and its books as a ui.pageList, or the book's
+  // pages as a ui.pager. Browse (the Gutenberg search) keeps immediate
+  // render: layout() returns null there. Without a layer engine render()
+  // paints the same tree.
+  layout(env) { return uiTreeMode(env) ? readerTree(env) : null; },
+
   render(ctx, env) {
-    if (isBook(env)) { book.render(ctx, env); return; }
     var s = env.state;
     // A download completed (async, outside onInput): open the new book.
-    if (_openAfter) {
+    if (!isBook(env) && _openAfter) {
       var t = _openAfter; _openAfter = null;
       env.navigate('app.reader@full()', { name: t.name, path: t.path });
       return;
     }
-    if (s.view === 'browse') { this._renderBrowse(ctx, env); return; }
-    this._renderLibrary(ctx, env);
+    if (!isBook(env) && s.view === 'browse') { this._renderBrowse(ctx, env); return; }
+    ctx.clear('#FFFFFF');
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, readerTree(env));
   },
 
-  _renderLibrary: function(ctx, env) {
+  _libraryTree: function(env) {
     var W = env.w, H = env.h, s = env.state;
     var books = s.books || [];
+    var mc = env._ctx;
 
-    ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-    var y = drawHeader(ctx, env, 'Reader');
+    var hdr = ui.header(env, 'Reader');
+    var y = uiHeaderHeight(env);
 
     var btnH = uiTouchSize(env, 56, { min: 52, max: 78 });
     // The free-book catalog (Gutenberg) needs the network; without it the
     // library is only what is already on the device, and Rescan gets the row.
     var online = !netUnavailable(env);
-    var rescanW = online ? Math.max(uiTouchSize(env, 96, { min: 88, max: 140 }), buttonWidth(ctx, 'Rescan'))
+    // Rescan's width is measured at the header title's font, as render() did.
+    mc.save();
+    mc.setFont(FONT.title, 'bold');
+    var rescanW = online ? Math.max(uiTouchSize(env, 96, { min: 88, max: 140 }), buttonWidth(mc, 'Rescan'))
                          : W - PAD * 2;
-    if (online) {
-      var browseW = W - PAD * 2 - rescanW - GAP;
-      drawButton(ctx, env, '+ Get free books', PAD, y, browseW, btnH, 'browse_btn', { filled: true, size: FONT.body });
-    }
-    drawButton(ctx, env, 'Rescan', W - PAD - rescanW, y, rescanW, btnH, 'refresh_btn',
-               { filled: env.input.pressed === 'refresh_btn', size: FONT.body });
-    y += btnH + GAP;
-
-    // Where books come from, in words (the raw folder paths meant nothing).
-    ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
-    var where = isKindle(env) ? 'Your Kindle documents and downloaded books'
-                              : (online ? 'Downloaded books' : 'Books on this device');
-    ctx.fillText(truncateText(ctx, where, W - PAD * 2),
-                 PAD, y + Math.floor((FONT.small) / 2));
-    y += FONT.small + GAP;
+    mc.restore();
     var ruleH = uiControlStroke(env);
-    ctx.fillRect(PAD, y, W - PAD * 2, ruleH);
-    y += ruleH + GAP;
+    var topY = y;
+    var pressed = env.input.pressed || null;  // lint-render-input: allow
+    var top = ui.canvas({
+      key: 'actions', x: 0, y: topY, w: W, h: btnH + GAP + FONT.small + GAP + ruleH + GAP,
+      origin: 'widget', zones: true, transition: _UI_CUT,
+      deps: [W, topY, btnH, rescanW, online, isKindle(env), pressed],
+      draw: function(ctx) {
+        var y = topY;
+        ctx.setColor('#000000');
+        if (online) {
+          var browseW = W - PAD * 2 - rescanW - GAP;
+          drawButton(ctx, env, '+ Get free books', PAD, y, browseW, btnH, 'browse_btn', { filled: true, size: FONT.body });
+        }
+        drawButton(ctx, env, 'Rescan', W - PAD - rescanW, y, rescanW, btnH, 'refresh_btn',
+                   { filled: env.input.pressed === 'refresh_btn', size: FONT.body });  // lint-render-input: allow
+        y += btnH + GAP;
+
+        // Where books come from, in words (the raw folder paths meant nothing).
+        ctx.setFont(FONT.small);
+        ctx.setColor('#000000');
+        var where = isKindle(env) ? 'Your Kindle documents and downloaded books'
+                                  : (online ? 'Downloaded books' : 'Books on this device');
+        ctx.fillText(truncateText(ctx, where, W - PAD * 2),
+                     PAD, y + Math.floor((FONT.small) / 2));
+        y += FONT.small + GAP;
+        ctx.fillRect(PAD, y, W - PAD * 2, ruleH);
+      }
+    }).enter({ opacity: 1, scale: 1 });
+    y += btnH + GAP + FONT.small + GAP + ruleH + GAP;
 
     // 48px rows were unreadable at the Kindle's 1.875 scale; size from the text.
-    ctx.setFont(FONT.body);
-    var titleH = ctx.measureText('Mg').height;
-    ctx.setFont(FONT.small);
-    var noteH = ctx.measureText('Mg').height;
+    mc.save();
+    mc.setFont(FONT.body);
+    var titleH = mc.measureText('Mg').height;
+    mc.setFont(FONT.small);
+    var noteH = mc.measureText('Mg').height;
+    mc.restore();
     var rowH = Math.max(uiTouchSize(env, 64, { min: 60, max: 96 }), titleH + noteH + GAP * 3);
 
     var pagerH = uiCompactPagerHeight(env);
     var listH = H - y - GAP - pagerH;
     var delW = uiTouchSize(env, 56, { min: 48, max: 72 });
 
+    // Row targets for onInput, by index (every book, not only the page drawn).
     var targets = {};
-    var res = pageList(ctx, env, {
+    for (var bi = 0; bi < books.length; bi++)
+      targets[String(bi)] = { name: books[bi].name, path: books[bi].path || '' };
+    env.cache('bookTargets', targets);
+
+    return ui.zstack({ key: 'library' }, [hdr, top, ui.pageList(env, {
       items: books.length, y: y, h: listH, rowH: rowH, stateKey: 'page',
-      managed: true, indicator: false,
-      renderItem: function(i, ix, iy, iw) {
+      indicator: { x: PAD, y: H - GAP - pagerH, w: W - PAD * 2, h: pagerH },
+      // A page repaints when the shelf changes.
+      version: [books.map(function(b) { return b.name + '|' + (b.path || '') + '|' + (b.note || ''); }),
+                titleH, noteH, delW, ruleH],
+      renderItem: function(i, ix, iy, iw, ctx) {
         var book = books[i];
         var rowId = 'book:' + i;
         var deletable = !!book.path;
         var textW = iw - (deletable ? delW : 0);
-        var pressed = env.input.pressed === rowId;
+        var pressed = env.input.pressed === rowId;  // lint-render-input: allow
         if (pressed) {
           ctx.setColor('#000000');
           ctx.fillRect(0, iy, W, rowH);
@@ -344,12 +376,8 @@ module.exports = {
         ctx.setColor('#000000');
         ctx.fillRect(PAD, iy + rowH - ruleH, W - PAD * 2, ruleH);
         env.hitZone(0, iy, W - (deletable ? delW : 0), rowH, rowId);
-        targets[String(i)] = { name: book.name, path: book.path || '' };
       }
-    });
-    env.cache('bookTargets', targets);
-
-    drawPageIndicator(ctx, env, res.page, res.totalPages, PAD, H - GAP - pagerH, W - PAD * 2, pagerH);
+    })]);
   },
 
   _renderBrowse: function(ctx, env) {
@@ -471,3 +499,9 @@ module.exports = {
     if (isBook(env)) book.destroy(env);
   }
 };
+
+function readerTree(env) {
+  if (isBook(env)) return book.tree(env);
+  if (env.state.view === 'browse') return null;   // immediate render
+  return module.exports._libraryTree(env);
+}

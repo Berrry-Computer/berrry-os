@@ -394,6 +394,9 @@ typedef struct Runner {
     int clip_w;
     int clip_h;
     int draw_offset_x;
+    /* Screen origin of the layer a retained child's cards hang under (0 at
+     * top level); layers_env.c LAYER_OX. Set per child by env.render. */
+    int layer_origin_x, layer_origin_y;
     int draw_offset_y;
     CtxTransform tf;        /* identity at each widget render; see ctx_tf_* */
     CtxSave ctx_saves[CTX_SAVE_MAX];
@@ -526,6 +529,11 @@ typedef struct Runner {
     /* env.render() calls so far: env.layer() tells a page that holds child
      * widgets (whose repaints it can't see) from one it may replay. */
     unsigned child_renders;
+    /* The overlay keyboard's rect this frame (render_keyboard_overlay): its
+     * pixels are lifted above the retained cards, and a tap inside it goes to
+     * its kbd: zones, never to a layer hit underneath. */
+    int kbd_overlay_valid;
+    int kbd_overlay[4];
 } Runner;
 
 /* Widget-local point -> absolute pixel coords: ctx transform, then the
@@ -533,8 +541,14 @@ typedef struct Runner {
 static inline double ctx_tf_x(const Runner *r, double x) { return r->draw_offset_x + r->tf.tx + x * r->tf.sx; }
 static inline double ctx_tf_y(const Runner *r, double y) { return r->draw_offset_y + r->tf.ty + y * r->tf.sy; }
 
+/* Unit scale and a whole-pixel translation (identity included): integer
+ * args stay exact, so fractional ones truncate as an untransformed frame
+ * does. A retained canvas draws under translate(-x, -y) and must match the
+ * frame it replaces pixel for pixel. */
 static inline int ctx_tf_identity(const Runner *r) {
-    return r->tf.sx == 1.0 && r->tf.sy == 1.0 && r->tf.tx == 0.0 && r->tf.ty == 0.0;
+    return r->tf.sx == 1.0 && r->tf.sy == 1.0 &&
+           r->tf.tx == floor(r->tf.tx) && r->tf.ty == floor(r->tf.ty) &&
+           fabs(r->tf.tx) < 1e9 && fabs(r->tf.ty) < 1e9;
 }
 
 /* Truncate toward zero like JS ToInt32 (what the int-taking ops always did
@@ -543,13 +557,14 @@ static inline int ctx_trunc(double v) {
     return v > -2147483648.0 && v < 2147483648.0 ? (int)v : 0;
 }
 
-/* A widget-local rect in absolute pixels. Under the identity transform the
- * args truncate as before; otherwise edges round, so rects that share an
+/* A widget-local rect in absolute pixels. Under identity or a whole-pixel
+ * translation the args truncate as before; otherwise edges round, so rects that share an
  * edge before the transform still share it after. */
 static inline void ctx_tf_rect(const Runner *r, double x, double y, double w, double h,
                                int *ox, int *oy, int *ow, int *oh) {
     if (ctx_tf_identity(r)) {
-        *ox = r->draw_offset_x + ctx_trunc(x); *oy = r->draw_offset_y + ctx_trunc(y);
+        *ox = r->draw_offset_x + (int)r->tf.tx + ctx_trunc(x);
+        *oy = r->draw_offset_y + (int)r->tf.ty + ctx_trunc(y);
         *ow = ctx_trunc(w); *oh = ctx_trunc(h);
         return;
     }
@@ -785,6 +800,15 @@ int persist_state_if_due(JSContext *ctx, JSValueConst env_obj, const Options *op
                          const char *state_path, const char *active_spec,
                          const RouteStack *route_stack);
 
+/* services.c */
+void services_start(JSContext *ctx, JSValueConst env_proto, const char *module_root, const char *state_dir);
+int services_tick(JSContext *ctx);
+long long services_next_due_ms(void);
+int services_configured(void);
+void services_restart(JSContext *ctx, JSValueConst env_proto);
+void services_save_all(JSContext *ctx);
+void services_stop(JSContext *ctx, int run_js);
+
 /* util.c */
 void die(const char *fmt, ...);
 char *read_file(const char *path, size_t *len_out);
@@ -797,6 +821,7 @@ char *xstrdup(const char *s);
 char *dirname_dup(const char *path);
 char *join_path(const char *a, const char *b);
 char *realpath_or_dup(const char *path);
+int berrry_ensure_git_identity(const char *config_path, const char *device_label);
 double clamp_double(double v, double lo, double hi);
 int clamp_int(int v, int lo, int hi);
 int round_double(double v);
@@ -1199,6 +1224,9 @@ void layers_frame_begin(Runner *r);
 void layers_frame_end(Runner *r);
 /* Is a top-of-stack layer under (x, y)? Its hit id and route owner. */
 int layers_hit(Runner *r, int x, int y, const char **hit, const char **owner);
+/* Show the base's rect (x, y, w, h) as a card above every retained layer
+ * this frame: the overlay keyboard. No-op without retained layers. */
+void layers_lift_base_rect(Runner *r, int x, int y, int w, int h);
 /* Drop every layer (JS context reload) / free the engine (shutdown). */
 void layers_reset(Runner *r);
 void layers_shutdown(Runner *r);

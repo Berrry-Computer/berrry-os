@@ -1,0 +1,13 @@
+{
+  "host": "garwoods.com",
+  "type": "venue",
+  "name": "Gar Woods Grill & Pier",
+  "city": "carnelian-bay",
+  "hood": "north-shore",
+  "address": "5000 N Lake Blvd, Carnelian Bay, CA",
+  "url": "https://www.garwoods.com/",
+  "access": "direct",
+  "genre": "local / dj / apres",
+  "active": true,
+  "notes": "Seeded Nov 2026 (tahoe-venue-seed.mjs); backend from detect-backend."
+}

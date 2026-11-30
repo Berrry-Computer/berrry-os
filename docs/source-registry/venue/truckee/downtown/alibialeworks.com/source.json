@@ -1,0 +1,21 @@
+{
+  "host": "alibialeworks.com",
+  "type": "venue",
+  "name": "Alibi Ale Works",
+  "city": "truckee",
+  "hood": "downtown",
+  "address": "10069 Bridge St, Truckee, CA",
+  "url": "https://alibialeworks.com/",
+  "access": "js-api",
+  "genre": "local / acoustic / bluegrass",
+  "active": true,
+  "notes": "Seeded Nov 2026 (tahoe-venue-seed.mjs); backend from detect-backend.",
+  "backend": {
+    "kind": "ics",
+    "api": "https://alibialeworks.com/events.ics",
+    "note": "Events Manager plugin iCal (keyless). Two rooms: Truckee + Incline Public House (LOCATION per event). Bluegrass Sundays, Country Fridays (line dancing, Incline)."
+  },
+  "lat": 39.3291704,
+  "lon": -120.1843897,
+  "geo_verified": true
+}

@@ -1,0 +1,248 @@
+{
+  "pages": [
+    {
+      "type": "slide",
+      "title": "Office",
+      "heading": "Office, agent first",
+      "body": "No AI inside the apps. Claude, Codex or anything else that can edit files drives Office from the terminal; the apps are good editors and honest viewers.",
+      "bullets": [
+        "Plain files: .md docs, .csv sheets, decks are pager pages.json.",
+        "vibe-data office: see and steer the app (what's open, selection, go to, present).",
+        "Apps reload on change and show what the agent changed, with Undo."
+      ],
+      "footer": "Swipe for screens, then the agent interface"
+    },
+    {
+      "title": "1 Agent at work",
+      "spec": "app.offterm@full()"
+    },
+    {
+      "title": "2 Doc after an edit",
+      "spec": "app.offdoc@full()"
+    },
+    {
+      "title": "3 Sheet after an edit",
+      "spec": "app.offsheet@full()"
+    },
+    {
+      "title": "4 Deck",
+      "spec": "app.offdeck@full()"
+    },
+    {
+      "title": "5 Selection to agent",
+      "spec": "app.offsel@full()"
+    },
+    {
+      "title": "6 Home",
+      "spec": "app.offhome@full()"
+    },
+    {
+      "type": "slide",
+      "title": "Files",
+      "heading": "Interface 1: files",
+      "body": "Everything lives in vibe/data/office/. An agent needs no API to do real work, just cat, sed and its own Edit tool.",
+      "bullets": [
+        "+ Doc / + Sheet / + Deck make .md / .csv / pages.json. Asking for a .docx (or an agent told to) is the only way to get a new Office file.",
+        "Native Office files (.docx .xlsx .pptx, old .doc .xls .ppt) sit here too.",
+        "Doc: <name>.md. Headings, lists, tables, links. No hidden markup.",
+        "Sheet: <name>.csv; a cell starting with = is a formula. Nothing else.",
+        "Deck: <name>/pages.json, the format of this deck. Images sit beside it.",
+        "docs/office.md is the spec, short enough for an agent to read once.",
+        "Works from the Mac too: scp or vibe-data --host."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Bridge",
+      "heading": "Interface 2: vibe-data office",
+      "body": "A provider on the claude_bridge for what files can't say: what the person is looking at.",
+      "bullets": [
+        "state: open file, page, cursor, selection (file:line or A1:C4).",
+        "open <file> [--line N | --cell B4 | --page 4]: show it on screen.",
+        "present <deck> [--page N], next, prev: drive a talk.",
+        "shot: PNG of the screen, so the agent checks its own layout.",
+        "recalc <sheet>: evaluate formulas, return values as CSV."
+      ]
+    },
+    {
+      "title": "One edit",
+      "type": "mermaid",
+      "mermaid": "sequenceDiagram\n  participant A as agent\n  participant F as office files\n  participant O as Office app\n  A->>O: vibe-data office state\n  O-->>A: q4-plan.md, sel 7-9\n  A->>F: edit q4-plan.md\n  F-->>O: mtime changed\n  O->>O: snapshot, diff, mark\n  A->>O: office open q4-plan\n",
+      "text": "The app snapshots before reloading, so Undo works whoever wrote."
+    },
+    {
+      "type": "slide",
+      "title": "Changes",
+      "heading": "Showing agent changes",
+      "bullets": [
+        "Open file: the app polls its mtime (env.fs.stat) and reloads on change.",
+        "It keeps the last version you saw: margin bar + gray band on the diff.",
+        "Undo puts that version back; Seen makes the current one the baseline.",
+        "Who: the agent says it via office open --by claude; otherwise 'changed outside'.",
+        "Your unsaved typing wins: the reload waits until you stop or save."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Handoff",
+      "heading": "Person to agent",
+      "bullets": [
+        "Ask Claude / Ask Codex on a selection types @office/file:lines into that tab.",
+        "Uses the terminal handoff (.agent-handoff.json), provider-scoped tabs.",
+        "No tab running: starts one in office/ with the reference as the prompt.",
+        "Agent to person: end with a berrry modal box that opens the file.",
+        "Present a deck: modal app.pager(path=office/<deck>/pages.json)."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Compatible",
+      "heading": "Office files, both generations",
+      "body": "The file you were sent is the file you send back. The native file is the source of truth; we never convert it and throw the original away.",
+      "bullets": [
+        "XML (2007+): .docx .xlsx .pptx open and save in place.",
+        "Old binary (97-2003): .doc .xls .ppt open read-only; editing saves a modern copy beside the original.",
+        "Whatever we can't draw is kept byte for byte and listed, never dropped.",
+        "New files are simple: .md, .csv, pages.json. Office formats only when asked."
+      ]
+    },
+    {
+      "title": "Formats",
+      "spec": "app.offfmt@full()"
+    },
+    {
+      "title": "Old file opened",
+      "spec": "app.offlegacy@full()"
+    },
+    {
+      "title": "Three layers",
+      "type": "mermaid",
+      "mermaid": "flowchart TD\n  Z[\"ZIP: docx xlsx pptx odt\"] --> X[\"XML parts\"]\n  C[\"CFB/OLE2: doc xls ppt\"] --> B[\"Binary streams\"]\n  X --> M[\"Model + kept parts\"]\n  B --> M\n  M --> V[\"Editors + agent view\"]\n  V -->|save| X\n",
+      "text": "Containers, then format models, then views. Binary only reads into the model."
+    },
+    {
+      "type": "slide",
+      "title": "Splice",
+      "heading": "Splice, don't serialize",
+      "bullets": [
+        "Parse XML into nodes that remember their byte range in the part.",
+        "An edit rewrites only the changed ranges; every other byte stays the same.",
+        "Untouched ZIP entries are copied raw, compressed bytes and all.",
+        "Unknown elements and parts (customXml, VBA, charts) ride along untouched.",
+        "Round-trip test: open + save with no edit gives the same files back."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Per format",
+      "heading": "What edit means per format",
+      "bullets": [
+        ".docx: paragraphs/runs in document.xml; styles by reference; tables, lists, images.",
+        ".xlsx: sheetN.xml cells + sharedStrings; formulas stay text. After an edit, drop calcChain and set fullCalcOnLoad.",
+        ".pptx: text in existing shapes; a new slide clones a layout. Render is approximate.",
+        "ODF (odt/ods/odp): same ZIP + content.xml path, second."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Revisions",
+      "heading": "Agent edits = Word revisions",
+      "body": "In a .docx an agent's change is written as a tracked change (w:ins / w:del, author Claude). The diff marks are just how we draw revisions.",
+      "bullets": [
+        "Undo = reject the revision, Seen = accept it.",
+        "Someone opening it in Word sees the same changes, signed by the agent.",
+        "Their tracked changes and comments show up here the same way.",
+        ".xlsx/.pptx have no revisions: the snapshot before the reload covers Undo."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Agent paths",
+      "heading": "How agents edit native files",
+      "bullets": [
+        "Easy: office/.view/<file>.md / .csv with stable ids (<!-- p12 -->); the app maps edits back.",
+        "Full control: python3 with python-docx / openpyxl / python-pptx edits the file; the app reloads it.",
+        "vibe-data office convert <file> --to docx|xlsx|pptx|md|csv|pdf.",
+        "docs/office.md lists all three, so any agent picks the right one.",
+        "New file from an agent: simple format unless the person names .docx/.xlsx/.pptx."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Old binary",
+      "heading": "Old binary formats",
+      "bullets": [
+        "CFB/OLE2 reader in JS: header, FAT chains, directory, streams.",
+        ".doc: FIB, then piece table, then text; bold/italic/headings from CHPX/PAPX.",
+        ".xls BIFF8: SST, LABELSST/NUMBER/RK/FORMULA records, codepage.",
+        ".ppt: text atoms per slide, enough to read and convert.",
+        "Need full fidelity? LibreOffice soffice --convert-to as a job on the Mac or a Box."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Engine",
+      "heading": "What the engine needs",
+      "bullets": [
+        "ZIP: fflate in JS for v1; env.zlib (stb, already in raster.c) only if it is too slow.",
+        "Pure JS, so ZIP works on every host, the Kindle included.",
+        "Text: UTF-16LE and cp1252 decoders for the old formats.",
+        "A streaming XML tokenizer in JS (offsets, no DOM); big sheets load by row range.",
+        "Vendored: fflate, SSF, cfb (+ SheetJS for import), each in NOTICE.md."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Which functions",
+      "heading": "Which functions matter",
+      "body": "Studies of real spreadsheets: in the Enron corpus 76% of files use the same 15 functions, and only 134 of Excel's 300+ appear at all. SUM, IF and VLOOKUP lead.",
+      "bullets": [
+        "So v1 is about 40 functions, chosen by use, not by category.",
+        "A function we lack still shows the value Excel saved in the file.",
+        "Sources: Hermans & Murphy-Hill, Enron's Spreadsheets (2015); financial-department study, arXiv 1111.6866."
+      ]
+    },
+    {
+      "title": "Functions",
+      "spec": "app.offfx@full()"
+    },
+    {
+      "title": "JS libraries",
+      "spec": "app.offlibs@full()"
+    },
+    {
+      "type": "slide",
+      "title": "Library plan",
+      "heading": "Built: one small dep",
+      "bullets": [
+        "Vendored: fflate only (32 KB, MIT) for ZIP.",
+        "Written: formula engine + ~45 functions, number formats, XML tokenizer, CFB + BIFF8 .xls reader, .xlsx splice-save.",
+        "No SheetJS, SSF, cfb or LibreOffice: an .xls is read here and saved as .xlsx.",
+        "Checked: .xls from xlwt, .xlsx from openpyxl, edits re-read by openpyxl; untouched parts byte-identical.",
+        "Runs in QuickJS (vibe-testbed): open, tap, type, save."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Build order",
+      "heading": "Build order",
+      "bullets": [
+        "1. Sheets: DONE.",
+        "2. Docs (Markdown): DONE.",
+        "3. Decks (pages.json, Present via pager): DONE.",
+        "4. Readers .docx .doc .pptx .ppt: DONE (read-only, Save as).",
+        "5. .docx/.pptx in place + tracked changes: DONE."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Open questions",
+      "heading": "Open questions",
+      "bullets": [
+        "Old binary: is read + Save as enough, or do people need .xls written back?",
+        "Ship python-docx/openpyxl in the bootstrap for agents?",
+        "Is LibreOffice on a Box OK as the fallback for full fidelity?"
+      ]
+    }
+  ]
+}

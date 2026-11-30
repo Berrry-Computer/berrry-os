@@ -1,0 +1,153 @@
+{
+  "pages": [
+    {
+      "type": "slide",
+      "title": "Directions",
+      "heading": "Directions in app.map",
+      "body": "Built: a real route (walk, bike or car) on our own e-ink map, in two modes. Try it: an event's Directions, or tap a map pin > Directions.",
+      "bullets": [
+        "Overview: the whole route, pick a mode, read the steps, Start.",
+        "Navigate: turn by turn. GPS moves you along, or step by hand.",
+        "Map is full screen; every control floats on it."
+      ],
+      "footer": "Swipe for screens, then internals"
+    },
+    {
+      "title": "1 Overview",
+      "spec": "app.dirover@full()"
+    },
+    {
+      "title": "2 Overview > Steps",
+      "spec": "app.dirsplit@full()"
+    },
+    {
+      "title": "3 Navigate: live",
+      "spec": "app.dirsheet@full()"
+    },
+    {
+      "title": "4 Navigate: stepped",
+      "spec": "app.dirnav@full()"
+    },
+    {
+      "type": "slide",
+      "title": "Screens",
+      "heading": "How the screens connect",
+      "bullets": [
+        "Overview: tap a mode = new route. List key = Steps sheet. Swap = reverse.",
+        "Start: Navigate. With a GPS fix it is live; without one it is stepped.",
+        "Live: panning shows Recenter. Stepped: < > page the turns.",
+        "List key in Navigate opens the same Steps sheet.",
+        "X ends: back to the plain map, the destination pin stays."
+      ]
+    },
+    {
+      "title": "Modes",
+      "spec": "app.dirstate@full()"
+    },
+    {
+      "title": "Data flow",
+      "spec": "app.dirflow@full()"
+    },
+    {
+      "title": "One GPS fix",
+      "type": "mermaid",
+      "mermaid": "sequenceDiagram\n  participant L as location\n  participant N as navigate\n  participant R as _route\n  participant S as screen\n  L->>N: fix lat lon acc\n  N->>R: snap to line\n  R-->>N: progress, step, off m\n  N->>N: off 40m twice? reroute\n  N->>S: repaint only if changed\n",
+      "text": "Fixes every ~2 s; most of them do not repaint."
+    },
+    {
+      "type": "slide",
+      "title": "Data source",
+      "heading": "Data source: Valhalla",
+      "body": "valhalla1.openstreetmap.de (run by FOSSGIS): free, no key, pedestrian / bicycle / auto. Fair use: we send a User-Agent and fetch only on a tap or a reroute.",
+      "bullets": [
+        "OSRM (routing.openstreetmap.de) was first. Same step counts, but for walking it leaves sidewalk legs unnamed: 'turn left', 1.7 km.",
+        "Valhalla names them (Market Street), and each maneuver points into the route line (begin_shape_index).",
+        "Union Sq -> The Chapel, raw maneuvers -> merged steps:",
+        "  Walk 21 -> 5   Bike 14 -> 8   Car 11 -> 10"
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "lib/_route.js",
+      "heading": "lib/_route.js",
+      "bullets": [
+        "route(env, from, to, mode, cb): memory, then data/routes/ disk, then Valhalla.",
+        "summary(): directions_type none, for the mode chip times.",
+        "merge(): unnamed legs < 150 m and same-street carry-ons fold into the step before.",
+        "snap(route, lat, lon): nearest segment, metres along, metres off. nextStep(): the turn ahead.",
+        "Pure JS. scripts/test-route.js: 87 checks on saved replies."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Simpler, same features",
+      "heading": "Simpler, nothing cut",
+      "bullets": [
+        "Live = Stepped + a fix that sets the step. One screen.",
+        "Reroute = the same route() call from the fix.",
+        "Disk cache = the trip JSON, slimmed, in data/routes/.",
+        "Mode times = directions_type none (tiny replies).",
+        "Text = turn type + street, e.g. 'Turn right onto Market St'."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Where state lives",
+      "heading": "Where state lives",
+      "bullets": [
+        "env.state.dir: {to, mode, phase, step}. Small; reopening resumes.",
+        "data/routes/<key>.json: the full route. Too big for state; works offline.",
+        "Module var: decoded line + screen projection for this zoom.",
+        "cacheShared _mapPlacePin: how an event hands the map its destination (exists)."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "E-ink cadence",
+      "heading": "When the screen repaints",
+      "bullets": [
+        "Step changes (you passed a turn).",
+        "Distance to the turn crosses 500 / 200 / 100 / 50 m.",
+        "You moved more than ~40 px on screen: recentre the map.",
+        "Reroute arrives, or you tap something.",
+        "Nothing else: no repaint per fix and no animation. On a VSYNC phone the same rules hold."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Drawing",
+      "heading": "Drawing the route",
+      "bullets": [
+        "The route goes into the existing tiles canvas, after roads and before pins; routeRev joins its deps.",
+        "strokePolyline: a white casing, then 8 px ink ahead and gray behind.",
+        "North up: ctx has no rotation. The you-arrow shows heading.",
+        "Overview fits the route between the floating plates, like Fit does for pins."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Hosts",
+      "heading": "Hosts and failure",
+      "bullets": [
+        "No network: a cached route still opens; otherwise the error goes on a plate and the map stays.",
+        "No GPS (Kindle, indoors): stepped mode, with origin = the map centre or a search.",
+        "Android: 'open links in Android' still hands off to Google Maps.",
+        "Fetch error: show the message and keep the map; no blank screen."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Build order",
+      "heading": "Status",
+      "bullets": [
+        "Done: lib/_route.js + node test.",
+        "Done: route line, Overview, chip times, swap, Steps sheet.",
+        "Done: Navigate stepped and live; reroute; Arrived.",
+        "Done: data/routes cache; event + venue detail entry points.",
+        "Testbed: --fakes location drives Live offscreen.",
+        "Next: a map long-press as an entry; a real walk on the phone."
+      ],
+      "footer": "Mockups: dev/dir*; real: apps/internet/map@full/_directions.js"
+    }
+  ]
+}

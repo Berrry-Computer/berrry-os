@@ -1153,6 +1153,30 @@ function askNew(s) {
   if (s.confirmNew) addLog(s, 'Start over? This game will be lost.');
 }
 
+// ── Retained tree ───────────────────────────────────────────────────────────
+var INKAS_HDR = { action: { label: 'New game', id: 'new_hdr' } };
+
+function inkasTree(env) {
+  var s = env.state, W = env.w, H = env.h;
+  var top = uiHeaderHeight(env, INKAS_HDR);
+  var t = env.input && env.input.touch;  // lint-render-input: allow
+  var screen = ui.canvas({
+    key: 'screen', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+    deps: [W, H, top, JSON.stringify(s), t && t.down ? [t.downX, t.downY] : null],
+    transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#ffffff');
+      ctx.fillRect(0, 0, W, H);
+      ctx.setColor('#000000');
+      var L = layout(env, top);
+      if (s.view === 'cards') drawCards(ctx, env, s, L);
+      else { drawBoard(ctx, env, s, L); drawTargets(ctx, env, s, L); }
+      drawPanel(ctx, env, s, L);
+    }
+  }).enter({ opacity: 1, scale: 1 });
+  return ui.zstack({ key: 'inkas' }, [ui.header(env, 'Inkas', INKAS_HDR), screen]);
+}
+
 // ── Widget ──────────────────────────────────────────────────────────────────
 module.exports = {
   name: 'app.inkas',
@@ -1203,6 +1227,14 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): the header card (with New game) over one
+  // screen card -- board and targets or the cards view, plus the panel --
+  // repainted when the game or a press changes it. The card spans the whole
+  // screen so the board's fractional geometry lands exactly as the frame drew
+  // it (a layer at a nonzero offset rounds). Without a layer engine (or
+  // embedded in modal_host) render() paints the same tree.
+  layout(env) { return uiTreeMode(env) ? inkasTree(env) : null; },
+
   render(ctx, env) {
     var s = env.state;
     // Inside modal_host our own header is hidden, so New lives in the host's
@@ -1212,10 +1244,6 @@ module.exports = {
       if (env.cacheShared('_modalActionFired')) { env.cacheShared('_modalActionFired', null); askNew(s); }
     }
     ctx.clear('#ffffff');
-    var top = drawHeader(ctx, env, 'Inkas', { action: { label: 'New game', id: 'new_hdr' } });
-    var L = layout(env, top);
-    if (s.view === 'cards') drawCards(ctx, env, s, L);
-    else { drawBoard(ctx, env, s, L); drawTargets(ctx, env, s, L); }
-    drawPanel(ctx, env, s, L);
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, inkasTree(env));
   }
 };

@@ -23,6 +23,8 @@ Components are grouped by how they reach you:
 | ws (Node WebSocket) | `vibe/claude-node/vendor/ws/`, `tools/bun-shim-experiment/vendor/ws/` | MIT | https://github.com/websockets/ws |
 | netprobe.wasm test fixture (our `tools/ios/wasix/netprobe.c` statically linked with wasix-libc v2026-07-30.1) | `app/ios/NativeTests/Fixtures/netprobe.wasm` (test bundle only, not in the app), rebuilt by `tools/ios/build-wasix-netprobe.sh` | Our code MIT; wasix-libc (a wasi-libc fork) Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, with musl (MIT), cloudlibc (BSD-2-Clause), dlmalloc (CC0) portions | https://github.com/wasix-org/wasix-libc |
 | Node core polyfills for the iOS Claude host: buffer 6.0.3, base64-js 1.5.1, ieee754 1.2.1, events 3.3.0, readable-stream 4.7.0, string_decoder 1.3.0, safe-buffer 5.2.1, web-streams-polyfill 4.1.0 | `app/ios/ClaudeHost/vendor/node_modules/` (bundled into the iOS app with `ws` and the `vibe/claude-node` Bun shim by `tools/ios/stage-claude-host.sh`) | MIT; ieee754 is BSD-3-Clause | https://www.npmjs.com/ (fetched by `tools/ios/vendor-claude-host-deps.sh`) |
+| fflate 0.8.3 (`lib/browser.cjs`, unmodified under a two-line header) | `vibe/android/eink/minimal_phone/lib/_fflate.js` (ZIP read/write for Office files) | MIT | https://github.com/101arrowz/fflate |
+| Apache POI test file `test-data/slideshow/sample.pptx` (thumbnail and author removed; the .pptx export template) | `vibe/android/eink/minimal_phone/lib/_pptxtemplate.js` (base64) | Apache-2.0 | https://github.com/apache/poi |
 | jsQR 1.4.0 (patched: accepts luma input) | `vibe/android/eink/minimal_phone/lib/_jsqr.js` | Apache-2.0 | https://github.com/cozmo/jsQR |
 | HarfBuzz 12.3.2 (text shaping; pruned to the files `harfbuzz.cc` includes under our lean `config-override.h`, otherwise unmodified; tarball sha256 `6f6db164359a2da5a84ef826615b448b33e6306067ad829d85d5b0bf936f1bb8`) | `engine/vendor/harfbuzz/` (linked into the Android `libvibe.so`, the iOS app and every engine runner by `engine/shape.c`) | MIT ("Old MIT", `engine/vendor/harfbuzz/COPYING`) | https://github.com/harfbuzz/harfbuzz |
 | TinySoundFont v0.9 + TinyMidiLoader v0.7 (`tsf.h`, `tml.h`, unmodified; commit `853a0a171759f1ddba0de1442133a75912bbeffa`) | `engine/vendor/tinysoundfont/` (the `env.midi` General MIDI synth, `engine/midi.c`, in the Android `libvibe.so`, the iOS app and every engine runner) | MIT (`engine/vendor/tinysoundfont/LICENSE`; based on SFZero, MIT) | https://github.com/schellingb/TinySoundFont |
@@ -70,7 +72,7 @@ Notes:
 | Component | Fetched by | License | Upstream |
 | --- | --- | --- | --- |
 | JavaScriptCore (`jsc-android` 250231.0.0; benchmarks only, not shipped in any app) | `scripts/setup-jsc.sh` → `third_party/jsc/`, used by `tools/android/js-bench-android.sh` and `app/ios/JSBench` | BSD-2-Clause (package); JavaScriptCore itself is LGPL-2.1 / BSD | https://www.npmjs.com/package/jsc-android |
-| QuickJS 2026-06-04 | `make ndk` (linked into the Android `libvibe.so`), `scripts/build-testbed.sh`, `tools/kindle/build-berrry-js-runner.sh`, `scripts/build-ios.sh` (also linked into the iOS app) | MIT | https://bellard.org/quickjs/ |
+| QuickJS 2026-06-04, plus our `tools/kindle/quickjs-*.patch` (applied by `tools/kindle/patch-quickjs.sh`) | `make ndk` (linked into the Android `libvibe.so`), `scripts/build-testbed.sh`, `tools/kindle/build-berrry-js-runner.sh`, `scripts/build-ios.sh` (also linked into the iOS app) | MIT | https://bellard.org/quickjs/ |
 | Hack Regular / Bold | `scripts/fetch-fonts.sh` → `vibe/fonts/` (license text: `tools/ios/font-licenses/Hack-LICENSE.md`) | MIT + Bitstream Vera License | https://github.com/source-foundry/Hack |
 | Noto Emoji, Noto Sans Symbols, Noto Sans Symbols 2 | `scripts/fetch-fonts.sh` → `vibe/fonts/` | SIL OFL 1.1 | https://github.com/google/fonts |
 | Noto Sans CJK SC Regular 2.004 (`NotoSansCJKsc-Regular.otf`, unmodified; Copyright 2014-2021 Adobe), pinned to noto-cjk revision `f8d157532fbfaeda587e826d4cd5b21a49186f7c`, SHA-256 `2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b` | `scripts/fetch-fonts.sh` → `vibe/fonts/` (license text: `tools/ios/font-licenses/NotoCJK-LICENSE.txt`) | SIL OFL 1.1 | https://github.com/notofonts/noto-cjk |
@@ -87,6 +89,7 @@ Notes:
 | Fx v0.0.14 (Android aarch64-musl cross build, Zig 0.17.0 std proxy patch) | `tools/kindle/build-fx-armv7.sh build-android`, `scripts/install-fx.sh` | Apache-2.0 (Fx), MIT (Zig std) | https://github.com/vercel-labs/fx |
 | ripgrep 15.2.0 (wasm32-wasip1, bundled in the iOS app as `wasi-bin/rg.wasm`; its `grep-cli` 0.1.12 dependency carries `tools/ios/patches/grep-cli-wasi-stdin.patch`) | `tools/ios/build-wasi-tools.sh` (crates.io, `cargo install --locked`) | MIT OR Unlicense, plus crates.io dependencies (MIT/Apache-2.0/Unlicense) | https://github.com/BurntSushi/ripgrep |
 | ripgrep 15.2.0 (native, release tarball, sha256-pinned; built as the iOS `RipgrepEmbedded.framework` with `tools/ios/patches/ripgrep-ios-embedded.patch` and the `tools/ios/ripgrep-embedded.c` shim; the framework carries `LICENSE-MIT`, `UNLICENSE` and `COPYING`) | `tools/ios/fetch-ripgrep.sh`, `tools/ios/build-ripgrep-framework.sh` | MIT OR Unlicense, plus its crates.io dependencies (MIT/Apache-2.0/Unlicense) | https://github.com/BurntSushi/ripgrep |
+| GitHub CLI (gh) 2.106.0 (tag `v2.106.0`, release tarball sha256-pinned; built with Go 1.27.4 (BSD-3-Clause, the Go runtime and standard library are linked in) as a c-archive and linked into the iOS `GhEmbedded.framework` with `tools/ios/patches/gh-ios-embedded.patch`, `tools/ios/gh-embedded/main.go` and the `tools/ios/gh-embedded/gh-embedded.c` shim; the framework carries gh's `LICENSE`) | `tools/ios/fetch-gh.sh`, `tools/ios/build-gh-framework.sh` | MIT (gh), BSD-3-Clause (Go), plus its Go module dependencies (mostly MIT/Apache-2.0/BSD) | https://github.com/cli/cli |
 | just-bash (commit `7a2a7a5`, patched with `tools/just-bash/just-bash-host.patch`: host hooks, streaming output, background jobs, trap, bash-compat fixes; esbuild bundle with its npm dependencies, bundled in the iOS app as `claude-host/just-bash/jb.cjs`) | `tools/just-bash/build.sh` (git clone + `npm install`) | Apache-2.0 (just-bash), plus npm dependencies (mostly MIT/Apache-2.0/BSD) | https://github.com/vercel-labs/just-bash |
 | jaq 1.6.0 (wasm32-wasip1, bundled as `wasi-bin/jaq.wasm`) | `tools/ios/build-wasi-tools.sh` | MIT, plus crates.io dependencies (MIT/Apache-2.0) | https://github.com/01mf02/jaq |
 | sd 1.0.0 (wasm32-wasip1, bundled as `wasi-bin/sd.wasm`) | `tools/ios/build-wasi-tools.sh` | MIT, plus crates.io dependencies (MIT/Apache-2.0) | https://github.com/chmln/sd |
@@ -447,6 +450,12 @@ artifacts. The data is © OpenStreetMap contributors, ODbL 1.0
 (https://openmaptiles.org, CC-BY 4.0); the app shows
 "© OpenStreetMap · OpenMapTiles" on the map. Search uses the OSM Nominatim API.
 A different tile host is set in `vibe/data/map/tiles.json`.
+
+Directions (`lib/_route.js`) ask the public Valhalla server run by FOSSGIS
+(https://valhalla1.openstreetmap.de, fair-use, no key) for walk / bike / car
+routes and cache them under `vibe/data/routes/`. Routes are computed from
+OpenStreetMap data, © OpenStreetMap contributors, ODbL 1.0. The test replies in
+`app/testbed/fixtures/route/` are three such routes, kept under the same terms.
 
 `third_party/wpe/` holds an unused experiment with the WPE WebKit port
 (BSD/LGPL). It is gitignored and not linked into any current build.

@@ -1,0 +1,152 @@
+{
+  "pages": [
+    {
+      "type": "slide",
+      "title": "Sheets as data",
+      "heading": "A spreadsheet as a widget's data",
+      "body": "Any JS widget can keep its records in a sheet instead of env.state: the header row names the fields, each row is a record.",
+      "bullets": [
+        "The data stays a normal .csv / .xlsx: open it in Sheets or Excel.",
+        "Agents read and write it with plain file tools or vibe-data office.",
+        "Several widgets can share one sheet and see each other's writes."
+      ],
+      "footer": "Swipe: why, how, API, example, sync, limits"
+    },
+    {
+      "type": "slide",
+      "title": "Why",
+      "heading": "Why not env.state",
+      "bullets": [
+        "env.state is per widget, hidden in state/*.json: no one else can see or fix it.",
+        "A sheet is visible: you can check, sort, sum and correct it in Sheets.",
+        "Agent-first: \"add my runs from Strava\" is a file edit, not a widget API.",
+        "Portable: copy the file to a laptop, back it up, share it.",
+        "Same engine everywhere: works on the phone, Kindle and iPad."
+      ]
+    },
+    {
+      "title": "How it fits",
+      "spec": "app.sdbflow@full()"
+    },
+    {
+      "type": "slide",
+      "title": "API",
+      "heading": "The API",
+      "bullets": [
+        "db = require('_sheetdb').open(env, 'office/Habits.csv', { columns: [...] })",
+        "db.rows(where) / find(where) / count / sum(col) / group(col)",
+        "db.add({ Date: '2026-11-30', Habit: 'Run', Done: true })",
+        "db.update({ Name: 'Rice' }, { Qty: '=Qty-2' })   formulas use column names",
+        "db.remove(where); db.fresh() in render; db.version, db.columns, db.path"
+      ],
+      "footer": "where: { Col: value } (case-insensitive) or function (row) -> bool"
+    },
+    {
+      "type": "slide",
+      "title": "Values",
+      "heading": "What a row looks like",
+      "bullets": [
+        "Plain object keyed by the header: { $row, Name, Qty, Done, Date }.",
+        "Numbers are numbers, TRUE/FALSE booleans, empty cells null.",
+        "Date columns come back as 'yyyy-mm-dd'; writing one keeps the date format.",
+        "Formula columns are computed; a new row copies the formulas of the row above.",
+        "Errors come back as their text ('#DIV/0!')."
+      ]
+    },
+    {
+      "title": "Example: habit grid",
+      "spec": "app.habitgrid@full()"
+    },
+    {
+      "type": "slide",
+      "title": "Example code",
+      "heading": "The habit grid, in short",
+      "bullets": [
+        "Data: office/Habits.csv, one row per check-in: Date | Habit | Done.",
+        "Grid: db.find({ Habit, Date }) per cell; streaks from the rows.",
+        "Tap: update that row's Done, or db.add a new row.",
+        "+ Habit: db.add({ Date: today, Habit: name, Done: false }).",
+        "~120 lines; nothing in env.state but the open text field."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Binding",
+      "heading": "Which sheet a widget uses",
+      "bullets": [
+        "A param: app.habitgrid@full(sheet=office/Gym.csv): one widget, many sheets.",
+        "A Sheet apps app.json: { \"sheet\": \"../Habits.csv\", \"widget\": \"app.habitgrid@full()\" }",
+        "  -> its tile opens the custom widget instead of the generic views.",
+        "{ columns } creates a .csv with that header on first use.",
+        "An agent can ship the pair: the widget JS and its sheet."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Change events",
+      "heading": "Change events",
+      "body": "Every writer announces a change; every cache listens. lib/_filechange.js on the existing __bus:",
+      "bullets": [
+        "changed(path, by): emits 'file_changed' { path, by, ts } after a write.",
+        "Writers: _sheet.save (Sheets, sheet apps, _sheetdb), _deck.save, app.doc, the office bridge.",
+        "Listeners: _sheetdb copies, and the Sheets / Docs / Decks / Sheet apps caches.",
+        "A cache keeps the event count it has seen; a new one = reload, like a new mtime.",
+        "Writes re-read first, so nothing saves over an edit it has not seen."
+      ],
+      "footer": "Next pages: the five cases as sequence diagrams"
+    },
+    {
+      "title": "1 Today: polling",
+      "type": "mermaid",
+      "mermaid": "sequenceDiagram\n  participant W as Widget\n  participant T as env.timer 2s\n  participant D as _sheetdb\n  participant F as file\n  T->>W: render\n  W->>D: fresh()\n  D->>F: stat\n  F-->>D: same mtime\n  T->>W: render (2s later)\n  W->>D: fresh()\n  D->>F: stat\n  F-->>D: new mtime: reload\n",
+      "text": "Works for any writer, but costs a wake-up every 2 s and misses same-second writes (mtime granularity)."
+    },
+    {
+      "title": "2 A widget writes",
+      "type": "mermaid",
+      "mermaid": "sequenceDiagram\n  participant A as Habit grid\n  participant D as _sheetdb\n  participant F as file\n  participant B as bus\n  participant S as Sheets cache\n  A->>D: add(row)\n  D->>F: splice-save\n  D->>B: file_changed (by sheetdb)\n  B-->>S: stale++\n  Note over S: next render reloads, marks the row\n",
+      "text": "Same process: synchronous. Widgets sharing the copy see it at once."
+    },
+    {
+      "title": "3 Agent via bridge",
+      "type": "mermaid",
+      "mermaid": "sequenceDiagram\n  participant G as Agent\n  participant H as host\n  participant O as office provider\n  participant B as bus\n  participant W as open widget\n  G->>H: vibe-data office row --add\n  H->>O: claude_query + render request\n  O->>O: write the file\n  O->>B: file_changed (by claude)\n  B-->>W: copy stale\n  H->>W: render: reloads, shows the row\n",
+      "text": "No polling: the bridge query itself wakes the screen. Same-second writes are not missed."
+    },
+    {
+      "title": "4 Agent edits the file",
+      "type": "mermaid",
+      "mermaid": "sequenceDiagram\n  participant G as Agent file tool\n  participant F as file\n  participant X as fs watch (later)\n  participant B as bus\n  participant W as open widget\n  G->>F: write office/Habits.csv\n  Note over X: not built yet: today the 2s poll catches it\n  X->>B: file_changed (by fs)\n  X->>W: render request\n  W->>W: reload, show\n",
+      "text": "The one case with no event today. The fs layer (inotify on vibe/data/office) closes it; then polling goes."
+    },
+    {
+      "title": "5 No lost update",
+      "type": "mermaid",
+      "mermaid": "sequenceDiagram\n  participant G as Agent\n  participant F as file\n  participant D as _sheetdb\n  participant A as widget\n  G->>F: add row Stretch\n  A->>D: add row Water\n  D->>F: re-read first (event or mtime)\n  D->>D: apply Water to the fresh rows\n  D->>F: save: Stretch and Water\n",
+      "text": "Checked: an unseen outside row survives the widget's write."
+    },
+    {
+      "type": "slide",
+      "title": "Limits",
+      "heading": "Rules and limits",
+      "bullets": [
+        "One header row; field names are what it says (case-insensitive lookups).",
+        "Last write wins between two outside editors; inside the app writes re-read first.",
+        "Old .xls is read-only; .xlsx sheets with Excel tables refuse row deletes.",
+        "Big sheets: every read walks the rows; fine for thousands, not millions.",
+        "No history yet: undo across files waits for the fs layer."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "Next",
+      "heading": "Next",
+      "bullets": [
+        "Templates an agent starts from (habits, expenses, workouts, reading).",
+        "Links: a column naming a row in another sheet.",
+        "fs-layer watch: file_changed for direct file edits, then no polling.",
+        "office widget --sheet: an agent scaffolds a widget for a sheet."
+      ]
+    }
+  ]
+}

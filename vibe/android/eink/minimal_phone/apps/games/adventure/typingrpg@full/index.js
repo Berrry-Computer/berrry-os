@@ -297,7 +297,7 @@ function drawEnemyArt(ctx, enemy, cx, y) {
   ctx.setColor('#000000');
   for (var i = 0; i < enemy.art.length; i++) {
     var m = ctx.measureText(enemy.art[i]);
-    ctx.fillText(enemy.art[i], cx - m.width / 2, y + i * (FONT.small + 4));
+    ctx.fillText(enemy.art[i], Math.floor(cx - m.width / 2), y + i * (FONT.small + 4));
   }
 }
 
@@ -361,10 +361,9 @@ function keyboardInset(env) {
 
 // ── Screens ─────────────────────────────────────────────────────────
 
-function renderTitle(ctx, env) {
-  ctx.clear('#FFFFFF');
-  ctx.setColor('#000000');
-  var headerY = drawHeader(ctx, env, 'TypeRPG');
+// Text x is floored (cx - width / 2 is fractional): the frame truncated it,
+// a layer texture (drawn under a transform) would round it.
+function renderTitle(ctx, env, headerY) {
   ctx.setColor('#000000');
 
   var cx = env.w / 2;
@@ -377,7 +376,7 @@ function renderTitle(ctx, env) {
   var blockH = m.height + 6 + Math.round(FONT.body * 2.4) + Math.round(FONT.small * 2.2) +
                uiTouchSize(env, 50, { min: 50, max: 88 }) * 2 + GAP * 2;
   var titleY = Math.max(headerY + PAD * 2, Math.round(env.h * 0.12), Math.round((env.h - blockH) * 0.38));
-  ctx.fillText('TypeRPG', cx - m.width / 2, titleY);
+  ctx.fillText('TypeRPG', Math.floor(cx - m.width / 2), titleY);
 
   // Sword underline, drawn as a whole sword (point, blade, crossguard, grip,
   // pommel) so the hilt no longer reads as a stray "+" on a plain rule.
@@ -392,14 +391,14 @@ function renderTitle(ctx, env) {
   ctx.fillPolygon([cx - half, swY + bladeT / 2, cx - half + Math.round(14 * su), swY - Math.round(2 * su),
                    cx - half + Math.round(14 * su), swY + bladeT + Math.round(2 * su)]);
   ctx.fillRect(cx - half + Math.round(14 * su), swY, guardX - (cx - half + Math.round(14 * su)), bladeT);
-  ctx.fillRect(guardX, swY + bladeT / 2 - guardH / 2, guardW, guardH);
-  ctx.fillRect(guardX + guardW, swY + bladeT / 2 - Math.round(3 * su), Math.round(18 * su), Math.round(6 * su));
+  ctx.fillRect(guardX, Math.floor(swY + bladeT / 2 - guardH / 2), guardW, guardH);
+  ctx.fillRect(guardX + guardW, Math.floor(swY + bladeT / 2 - Math.round(3 * su)), Math.round(18 * su), Math.round(6 * su));
   ctx.fillCircle(Math.round(guardX + guardW + Math.round(22 * su)), Math.round(swY + bladeT / 2), Math.max(3, Math.round(5 * su)));
 
   ctx.setFont(FONT.body);
   var sub = 'Type words to battle enemies!';
   var sm = ctx.measureText(sub);
-  ctx.fillText(sub, cx - sm.width / 2, swY + Math.round(guardH / 2) + GAP);
+  ctx.fillText(sub, Math.floor(cx - sm.width / 2), swY + Math.round(guardH / 2) + GAP);
 
   // Stats
   var statsY = swY + Math.round(FONT.body * 2.4);
@@ -408,7 +407,7 @@ function renderTitle(ctx, env) {
     ctx.setFont(FONT.small);
     var hs = 'Best wave ' + env.state.maxWave + '   High score ' + env.state.highScore;
     var hm = ctx.measureText(hs);
-    ctx.fillText(hs, cx - hm.width / 2, statsY);
+    ctx.fillText(hs, Math.floor(cx - hm.width / 2), statsY);
   }
 
   // Buttons were a flat 200x50 at fixed y 340/410 -- at Kindle font size both
@@ -418,24 +417,21 @@ function renderTitle(ctx, env) {
   var tbW = Math.max(200, buttonWidth(ctx, 'Continue run') + GAP * 2);
   var tbH = uiTouchSize(env, 50, { min: 50, max: 88 });
   var tbY = statsY + Math.round(FONT.small * 2.2);
-  drawButton(ctx, env, 'Start game', cx - tbW / 2, tbY, tbW, tbH, 'start', {filled: true, size: FONT.body});
-  drawButton(ctx, env, 'Continue run', cx - tbW / 2, tbY + tbH + GAP * 2, tbW, tbH, 'continue', {size: FONT.body});
+  drawButton(ctx, env, 'Start game', Math.floor(cx - tbW / 2), tbY, tbW, tbH, 'start', {filled: true, size: FONT.body});
+  drawButton(ctx, env, 'Continue run', Math.floor(cx - tbW / 2), tbY + tbH + GAP * 2, tbW, tbH, 'continue', {size: FONT.body});
 
   if (env.state.wave === 0 || env.state.screen === 'title') {
     // dim continue button visually if no run in progress
   }
 }
 
-function renderCombat(ctx, env) {
+function renderCombat(ctx, env, now) {
   ctx.clear('#FFFFFF');
   var cx = env.w / 2;
   var W = env.w;
   var H = env.h;
-  var now = Date.now();
 
-  // Typing is the whole game, so the keyboard is up for as long as the battle
-  // is. Visibility is a per-frame assertion on both hosts, hence every frame.
-  if (softKeyboardHost(env) && env.showKeyboard) env.showKeyboard('text');
+  // (The per-frame keyboard request lives in typeTree.)
   var bottomY = H - keyboardInset(env);
 
   // ── Bottom stats, laid out upward from the first row a keyboard covers.
@@ -509,7 +505,7 @@ function renderCombat(ctx, env) {
   var enemyBarH = Math.max(RULE * 5, Math.round(lineH * 0.9));
   var enemyBarW = Math.min(Math.round(W * 0.5), W - PAD * 2);
   var barY = ly.reserve(enemyBarH);
-  drawHpBar(ctx, env, cx - enemyBarW / 2, barY, enemyBarW, enemyBarH, _enemy.hp, _enemy.maxHp);
+  drawHpBar(ctx, env, Math.floor(cx - enemyBarW / 2), barY, enemyBarW, enemyBarH, _enemy.hp, _enemy.maxHp);
   ly.gap(2);
   ctx.setFont(FONT.small);
   ly.text(ctx, _enemy.hp + '/' + _enemy.maxHp, {center: W});
@@ -523,12 +519,12 @@ function renderCombat(ctx, env) {
   var timerY = ly.reserve(timerH);
   ctx.setColor('#000000');
   ctx.setLineWidth(uiControlStroke(env));
-  ctx.strokeRect(cx - timerW / 2, timerY, timerW, timerH);
+  ctx.strokeRect(Math.floor(cx - timerW / 2), timerY, timerW, timerH);
   ctx.setLineWidth(1);
   if (timerFrac > 0.75) {
-    ctx.fillRect(cx - timerW / 2, timerY, Math.round(timerW * timerFrac), timerH);
+    ctx.fillRect(Math.floor(cx - timerW / 2), timerY, Math.round(timerW * timerFrac), timerH);
   } else {
-    fillStipple(ctx, cx - timerW / 2, timerY, Math.round(timerW * timerFrac), timerH);
+    fillStipple(ctx, Math.floor(cx - timerW / 2), timerY, Math.round(timerW * timerFrac), timerH);
   }
   ly.gap(2);
   ctx.setFont(FONT.small);
@@ -572,22 +568,20 @@ function renderCombat(ctx, env) {
   }
 }
 
-function renderShop(ctx, env) {
-  ctx.clear('#FFFFFF');
-  var y = drawHeader(ctx, env, 'Shop: wave ' + env.state.wave + ' clear');
+function renderShop(ctx, env, y, now) {
   var cx = env.w / 2;
 
   ctx.setFont(FONT.body, 'bold');
   ctx.setColor('#000000');
   var goldStr = 'Gold: ' + env.state.gold;
   var gm = ctx.measureText(goldStr);
-  ctx.fillText(goldStr, cx - gm.width / 2, y + 30);
+  ctx.fillText(goldStr, Math.floor(cx - gm.width / 2), y + 30);
 
-  if (_resultMsg && Date.now() < _resultMs) {
+  if (_resultMsg && now < _resultMs) {
     ctx.setFont(FONT.body);
     ctx.setColor('#000000');
     var rm2 = ctx.measureText(_resultMsg);
-    ctx.fillText(_resultMsg, cx - rm2.width / 2, y + 55);
+    ctx.fillText(_resultMsg, Math.floor(cx - rm2.width / 2), y + 55);
   }
 
   // Rows were a flat 46px tall on a 56px pitch, so at Kindle button height they
@@ -620,13 +614,11 @@ function renderShop(ctx, env) {
   ctx.fillText('HP: ' + env.state.hp + '/' + env.state.maxHp + '  ATK: ' + env.state.atk + '  Lv: ' + env.state.level,
                PAD, env.h - footH + GAP);
   ctx.fillText('WPM: ' + calcWpm() + '  Accuracy: ' + calcAccuracy() + '%',
-               PAD, env.h - footH + GAP + FONT.small + GAP / 2);
+               PAD, Math.floor(env.h - footH + GAP + FONT.small + GAP / 2));
 }
 
-function renderDead(ctx, env) {
-  ctx.clear('#FFFFFF');
+function renderDead(ctx, env, headerY) {
   var cx = env.w / 2;
-  var headerY = drawHeader(ctx, env, 'TypeRPG');
 
   // Measured stack (round 4): the title, one rule, the recap, two keys. It
   // used fixed y's tuned for 600x800, and the rule cut through the title.
@@ -650,7 +642,7 @@ function renderDead(ctx, env) {
   var y = Math.max(headerY + PAD, Math.round((env.h - blockH) * 0.38));
 
   ctx.setColor('#000000');
-  ctx.fillText('You died', cx - dm.width / 2, y);
+  ctx.fillText('You died', Math.floor(cx - dm.width / 2), y);
   y += dm.height + GAP * 2;
   ctx.fillRect(cx - 100, y, 200, RULE);
   y += RULE + GAP * 3;
@@ -658,13 +650,110 @@ function renderDead(ctx, env) {
   ctx.setFont(FONT.body);
   for (var i = 0; i < lines.length; i++) {
     var lm = ctx.measureText(lines[i]);
-    ctx.fillText(lines[i], cx - lm.width / 2, y + i * lineH);
+    ctx.fillText(lines[i], Math.floor(cx - lm.width / 2), y + i * lineH);
   }
   y += lines.length * lineH + GAP * 3;
 
   var bw = Math.max(200, buttonWidth(ctx, 'Title screen') + GAP * 2);
-  drawButton(ctx, env, 'Play again', cx - bw / 2, y, bw, btnH, 'restart', {filled: true, size: FONT.body});
-  drawButton(ctx, env, 'Title screen', cx - bw / 2, y + btnH + GAP * 2, bw, btnH, 'title', {size: FONT.body});
+  drawButton(ctx, env, 'Play again', Math.floor(cx - bw / 2), y, bw, btnH, 'restart', {filled: true, size: FONT.body});
+  drawButton(ctx, env, 'Title screen', Math.floor(cx - bw / 2), y + btnH + GAP * 2, bw, btnH, 'title', {size: FONT.body});
+}
+
+// ── Retained tree ─────────────────────────────────────────────────────
+
+function typeCard(key, x, y, w, h, deps, draw) {
+  return ui.canvas({
+    key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true,
+    deps: deps, transition: _UI_CUT,
+    // Opaque paper under the old draw code, so glyph edges blend as they did
+    // in the frame.
+    draw: function(ctx) { ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h); ctx.setColor('#000000'); draw(ctx); }
+  }).enter({ opacity: 1, scale: 1 });
+}
+
+// Press feedback dep: drawButton inverts from where the finger landed.
+function downDep(env) {
+  var t = env.input && env.input.touch;  // lint-render-input: allow
+  return t && t.down ? [t.downX, t.downY] : null;
+}
+
+// One frame's screen. Game side effects that used to run at the top of
+// render (spawning, the enemy attack, keyboard requests) run here, once.
+function typeTree(env) {
+  var now = Date.now();
+  var st = env.state;
+  var W = env.w, H = env.h;
+
+  // The keyboard belongs to the battle screen only; every other screen is
+  // buttons, and on the Kindle a stale overlay would cover them.
+  if (st.screen !== 'combat' && env.hideKeyboard) env.hideKeyboard();
+
+  if (st.screen === 'shop' && _shopOptions === null) _shopOptions = buildShopOptions(env);
+
+  if (st.screen === 'combat') {
+    if (!_enemy) spawnNextEnemy(env);   // may switch to the shop
+
+    // Enemy attack timer. Stays in the frame: it ticks on env.timer, which
+    // produces no input event, so driving it from onInput would mean the
+    // enemy only attacked while you were typing.
+    if (st.screen === 'combat' && _enemy && now - _lastAttackMs >= ATTACK_INTERVAL) {
+      _lastAttackMs = now;
+      var dmg = _enemy.atk;
+      st.hp -= dmg;
+      showResult('Enemy hits for ' + dmg + '!', 1500);
+      env.vibrate && env.vibrate(100);
+      if (st.hp <= 0) {
+        st.hp = 0;
+        // Update high score
+        var score = st.wave * 100 + st.level * 10;
+        if (score > st.highScore) st.highScore = score;
+        st.screen = 'dead';
+      }
+    }
+  }
+
+  var showMsg = !!(_resultMsg && now < _resultMs);
+  var wpm = calcWpm(), acc = calcAccuracy();
+
+  if (st.screen === 'combat') {
+    // Typing is the whole game, so the keyboard is up for as long as the
+    // battle is. Visibility is a per-frame assertion on both hosts.
+    if (softKeyboardHost(env) && env.showKeyboard) env.showKeyboard('text');
+    // Re-arm timer so enemy attacks tick even without user input
+    env.timer(1000);
+    var elapsed = now - _lastAttackMs;
+    var deps = [W, H, keyboardInset(env), softKeyboardHost(env), st.hp, st.maxHp, st.xp, st.level, st.atk,
+                st.gold, st.wave, wpm, acc, _waveEnemies.length,
+                _enemy ? [_enemy.name, _enemy.hp, _enemy.maxHp] : null, _word, _typed,
+                showMsg ? _resultMsg : '',
+                // the attack timer as drawn: bar fill, solid past 3/4, seconds left
+                Math.min(1, elapsed / ATTACK_INTERVAL) > 0.75,
+                Math.round(Math.min(Math.round(W * 0.4), W - PAD * 2) * Math.min(1, elapsed / ATTACK_INTERVAL)),
+                Math.max(0, Math.ceil((ATTACK_INTERVAL - elapsed) / 1000))];
+    return ui.zstack({ key: 'typerpg' }, [typeCard('combat', 0, 0, W, H, deps, function(ctx) {
+      renderCombat(ctx, env, now);
+    })]);
+  }
+
+  var title = st.screen === 'shop' ? 'Shop: wave ' + st.wave + ' clear' : 'TypeRPG';
+  var hdr = ui.header(env, title);
+  var y = uiHeaderHeight(env);
+  var body;
+  if (st.screen === 'shop') {
+    body = typeCard('shop', 0, y, W, H - y,
+      [W, H, y, st.gold, st.wave, showMsg ? _resultMsg : '', JSON.stringify(_shopOptions),
+       st.hp, st.maxHp, st.atk, st.level, wpm, acc, downDep(env)],
+      function(ctx) { renderShop(ctx, env, y, now); });
+  } else if (st.screen === 'dead') {
+    body = typeCard('dead', 0, y, W, H - y,
+      [W, H, y, st.wave, st.level, st.atk, st.gold, wpm, acc, st.maxWave, st.highScore, downDep(env)],
+      function(ctx) { renderDead(ctx, env, y); });
+  } else {
+    body = typeCard('title', 0, y, W, H - y,
+      [W, H, y, st.maxWave, st.highScore, downDep(env)],
+      function(ctx) { renderTitle(ctx, env, y); });
+  }
+  return ui.zstack({ key: 'typerpg' }, [hdr, body]);
 }
 
 // ── Main export ─────────────────────────────────────────────────────
@@ -837,55 +926,17 @@ module.exports = {
     return false;
   },
 
+  // Retained tree (uiTreeMode): header card plus one body card on the title,
+  // shop and death screens; the battle is one card (it redraws every second
+  // by design: the attack timer) whose deps carry the visible timer values.
+  // Without a layer engine render() paints the same tree.
+  layout: function(env) {
+    return uiTreeMode(env) ? typeTree(env) : null;
+  },
+
   render: function(ctx, env) {
-    var now = Date.now();
-
-    // The keyboard belongs to the battle screen only; every other screen is
-    // buttons, and on the Kindle a stale overlay would cover them.
-    if (env.state.screen !== 'combat' && env.hideKeyboard) env.hideKeyboard();
-
-    if (env.state.screen === 'title') { renderTitle(ctx, env); return; }
-    if (env.state.screen === 'dead')  { renderDead(ctx, env); return; }
-    if (env.state.screen === 'shop') {
-      if (_shopOptions === null) _shopOptions = buildShopOptions(env);
-      renderShop(ctx, env);
-      return;
-    }
-
-    if (env.state.screen === 'combat') {
-      if (!_enemy) {
-        spawnNextEnemy(env);
-        if (env.state.screen !== 'combat') {
-          // switched to shop
-          renderShop(ctx, env);
-          return;
-        }
-      }
-
-      // Enemy attack timer. Stays in render: it ticks on env.timer, which
-      // produces no input event, so driving it from onInput would mean the
-      // enemy only attacked while you were typing.
-      if (_enemy && now - _lastAttackMs >= ATTACK_INTERVAL) {
-        _lastAttackMs = now;
-        var dmg = _enemy.atk;
-        env.state.hp -= dmg;
-        showResult('Enemy hits for ' + dmg + '!', 1500);
-        env.vibrate && env.vibrate(100);
-        if (env.state.hp <= 0) {
-          env.state.hp = 0;
-          // Update high score
-          var score = env.state.wave * 100 + env.state.level * 10;
-          if (score > env.state.highScore) env.state.highScore = score;
-          env.state.screen = 'dead';
-          renderDead(ctx, env);
-          return;
-        }
-      }
-
-      renderCombat(ctx, env);
-      // Re-arm timer so enemy attacks tick even without user input
-      env.timer(1000);
-    }
+    ctx.clear('#FFFFFF');
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, typeTree(env));
   },
 
   destroy: function(env) {

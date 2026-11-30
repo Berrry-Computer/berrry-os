@@ -97,7 +97,7 @@ function card(ctx, env, x, y, w, h) {
     ctx.setColor(pairs[p][0]);
     ctx.fillRect(px0, ty, pw, rh * 2);
     ctx.setColor('#000000');
-    ctx.fillText(pairs[p][1], px0, ty + rh * 2 + GAP / 2, pw);
+    ctx.fillText(pairs[p][1], px0, Math.floor(ty + rh * 2 + GAP / 2), pw);
   }
   return ty + rh * 2 + GAP + line - y;
 }
@@ -108,9 +108,11 @@ function stepper(ctx, env, row, t, x, y, w, h) {
   var bw = Math.max(uiPx(env, 72), h);
   ctx.setFont(FONT.body);
   ctx.setColor('#000000');
-  ctx.fillText(row.label, x, y + (h - FONT.body) / 2);
+  // Whole pixels: a retained card draws under a translate, where a fractional
+  // coordinate rounds instead of truncating.
+  ctx.fillText(row.label, x, Math.floor(y + (h - FONT.body) / 2));
   ctx.setTextAlign('center');
-  ctx.fillText(fmt(t[row.key]), x + w - bw * 1.5 - GAP, y + (h - FONT.body) / 2);
+  ctx.fillText(fmt(t[row.key]), Math.floor(x + w - bw * 1.5 - GAP), Math.floor(y + (h - FONT.body) / 2));
   ctx.setTextAlign('left');
   drawButton(ctx, env, '-', x + w - bw * 3 - GAP * 2, y, bw, h, 'dec_' + row.key);
   drawButton(ctx, env, '+', x + w - bw, y, bw, h, 'inc_' + row.key);
@@ -150,6 +152,11 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header card, the test card (repaints when the
+  // tuning changes) and the controls card. Without a layer engine render()
+  // paints the same tree.
+  layout: function (env) { return env.inkTune && uiTreeMode(env) ? inkTree(env) : null; },
+
   render: function (ctx, env) {
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
@@ -157,35 +164,75 @@ module.exports = {
       drawUnavailable(ctx, env, 'Ink Lab', 'This engine has no env.inkTune. Update the app.');
       return;
     }
-    var s = env.state, t = s.tune;
-    var y = drawHeader(ctx, env, 'Ink Lab') + GAP;
-    var x = PAD, w = env.w - PAD * 2;
-    var rowH = uiPx(env, 64), segH = uiPx(env, 56);
-    var controlsH = (rowH + GAP) * STEPS.length + (segH + GAP) * 3 + FONT.small + GAP * 2;
-    var cardH = env.h - y - controlsH - PAD;
-    y += card(ctx, env, x, y, w, cardH);
-    y = Math.max(y, env.h - controlsH - PAD);
-
-    ctx.setColor('#000000');
-    ctx.fillRect(x, y - GAP, w, RULE);
-    for (var i = 0; i < STEPS.length; i++) {
-      stepper(ctx, env, STEPS[i], t, x, y, w, rowH);
-      y += rowH + GAP;
-    }
-    var lw = Math.floor(w * 0.3);
-    ctx.setFont(FONT.body);
-    ctx.fillText('Color', x, y + (segH - FONT.body) / 2);
-    drawSegmented(ctx, env, ['Luma', 'Hue', 'Pattern'], x + lw, y, w - lw, segH, COLORS.indexOf(t.color), 'color');
-    y += segH + GAP;
-    ctx.setFont(FONT.body);
-    ctx.fillText('Dither', x, y + (segH - FONT.body) / 2);
-    drawSegmented(ctx, env, ['Off', '16 grays'], x + lw, y, w - lw, segH, t.dither ? 1 : 0, 'dither');
-    y += segH + GAP;
-    var bw = Math.floor((w - GAP * 2) / 3);
-    ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'Reset', x, y, bw, segH, 'reset');
-    drawButton(ctx, env, 'Revert', x + bw + GAP, y, bw, segH, 'revert');
-    var saved = savedTune(env);
-    drawButton(ctx, env, saved && same(saved, t) ? 'Saved' : 'Save', x + (bw + GAP) * 2, y, w - (bw + GAP) * 2, segH, 'save', { filled: true });
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, inkTree(env));
   }
 };
+
+// card() only adds up fixed sizes, so a ctx that draws nothing gives its height.
+var _noDraw = { setFont: function () {}, setColor: function () {}, fillText: function () {},
+                fillRect: function () {}, setLineWidth: function () {}, strokeRect: function () {} };
+
+function inkTree(env) {
+  var s = env.state, t = s.tune;
+  var W = env.w, H = env.h;
+  var top = uiHeaderSlots(env, 'Ink Lab').top;
+  var y0 = top + GAP;
+  var x = PAD, w = W - PAD * 2;
+  var rowH = uiPx(env, 64), segH = uiPx(env, 56);
+  var controlsH = (rowH + GAP) * STEPS.length + (segH + GAP) * 3 + FONT.small + GAP * 2;
+  var cardH = H - y0 - controlsH - PAD;
+  var cy = Math.max(y0 + card(_noDraw, env, x, y0, w, cardH), H - controlsH - PAD);
+  var tuneKey = JSON.stringify(t);
+  var saved = savedTune(env);
+  var saveLabel = saved && same(saved, t) ? 'Saved' : 'Save';
+
+  var test = ui.canvas({
+    key: 'card', x: 0, y: top, w: W, h: cy - GAP - top, origin: 'widget', zones: true,
+    deps: [W, H, tuneKey], transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF');
+      ctx.fillRect(0, top, W, cy - GAP - top);
+      card(ctx, env, x, y0, w, cardH);
+    }
+  }).enter({ opacity: 1, scale: 1 });
+
+  var controls = ui.canvas({
+    key: 'controls', x: 0, y: cy - GAP, w: W, h: H - cy + GAP, origin: 'widget', zones: true,
+    deps: [W, H, tuneKey, saveLabel], transition: _UI_CUT,
+    draw: function (ctx) {
+      ctx.setColor('#FFFFFF');
+      ctx.fillRect(0, cy - GAP, W, H - cy + GAP);
+      var y = cy;
+      ctx.setColor('#000000');
+      ctx.fillRect(x, y - GAP, w, RULE);
+      for (var i = 0; i < STEPS.length; i++) {
+        stepper(ctx, env, STEPS[i], t, x, y, w, rowH);
+        y += rowH + GAP;
+      }
+      var lw = Math.floor(w * 0.3);
+      ctx.setFont(FONT.body);
+      ctx.fillText('Color', x, Math.floor(y + (segH - FONT.body) / 2));
+      drawSegmented(ctx, env, ['Luma', 'Hue', 'Pattern'], x + lw, y, w - lw, segH, COLORS.indexOf(t.color), 'color');
+      y += segH + GAP;
+      ctx.setFont(FONT.body);
+      ctx.fillText('Dither', x, Math.floor(y + (segH - FONT.body) / 2));
+      drawSegmented(ctx, env, ['Off', '16 grays'], x + lw, y, w - lw, segH, t.dither ? 1 : 0, 'dither');
+      y += segH + GAP;
+      var bw = Math.floor((w - GAP * 2) / 3);
+      ctx.setFont(FONT.body);
+      drawButton(ctx, env, 'Reset', x, y, bw, segH, 'reset');
+      drawButton(ctx, env, 'Revert', x + bw + GAP, y, bw, segH, 'revert');
+      drawButton(ctx, env, saveLabel, x + (bw + GAP) * 2, y, w - (bw + GAP) * 2, segH, 'save', { filled: true });
+    }
+  }).enter({ opacity: 1, scale: 1 });
+
+  // The tuning applies when pixels are drawn (glyph darkening), so the header
+  // card is keyed by it too: a change repaints every card, like render did.
+  return ui.zstack({ key: 'ink' }, [ui.header(env, 'Ink Lab', { key: 'hdr' + tuneHash(tuneKey) }), test, controls]);
+}
+
+function tuneHash(str) {
+  var h = 0;
+  for (var i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}

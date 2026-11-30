@@ -633,6 +633,35 @@ final class SmokeTests: XCTestCase {
         app.buttons["back_btn"].tap()
         XCTAssertTrue(app.buttons["Music"].waitForExistence(timeout: 5))
     }
+    // Background keepalive (docs/background-jobs.md), driven from the Mac:
+    // the app comes up on the workdir data dir, BG_JOB_READY gives a
+    // TEST_RUNNER_BG_SEED_SECONDS window (default 40) to seed a job over the
+    // bridge (vibe-data --ios jobs set ...), then it sits in the background
+    // for TEST_RUNNER_BG_SECONDS (default 240) while the Mac queries the
+    // bridge; answers past ~30 s mean the process was kept running.
+    func testBackgroundJobKeepsRunning() {
+        let env = ProcessInfo.processInfo.environment
+        let app = XCUIApplication()
+        app.launchEnvironment["BERRRY_TEST_RUN"] = "bg"
+        app.launchEnvironment["BERRRY_BUNDLED_WIDGETS"] = "1"
+        app.launch()
+        print("BG_JOB_READY")
+        Thread.sleep(forTimeInterval: Double(env["BG_SEED_SECONDS"] ?? "40") ?? 40)
+        XCUIDevice.shared.press(.home)
+        print("BG_JOB_HOME")
+        let seconds = Double(env["BG_SECONDS"] ?? "240") ?? 240
+        let away = expectation(description: "Background interval")
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { away.fulfill() }
+        wait(for: [away], timeout: seconds + 30)
+        print("BG_JOB_STATE=\(app.state.rawValue)")
+        app.activate()
+        print("BG_JOB_BACK")
+        Thread.sleep(forTimeInterval: 5)
+        let back = XCTAttachment(screenshot: app.screenshot())
+        back.name = "Back from background"
+        back.lifetime = .keepAlways
+        add(back)
+    }
     func testFilesDocumentPickerAndCancellation() {
         let app = XCUIApplication()
         app.launchEnvironment["BERRRY_TEST_RUN"] = UUID().uuidString

@@ -1,0 +1,10 @@
+{
+  "host": "visitlaketahoe.com",
+  "type": "aggregator",
+  "name": "Visit Lake Tahoe",
+  "city": "lake-tahoe",
+  "hood": "_",
+  "url": "https://visitlaketahoe.com/events/",
+  "access": "js-api",
+  "recipe": "South Shore tourism calendar, tribe REST. Casino lounges (Tessie's, Rush Lounge, Harrah's), McP's. Tags magic shows/hockey as Attractions: builder drops non-music categories."
+}

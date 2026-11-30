@@ -3905,6 +3905,23 @@ function drawBottomPanel(ctx, env, s, selUnit) {
 function drawMapScreen(ctx, env, s, W, H) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
+  var hdrY = drawMapHeader(ctx, env, s);
+  prepareMap(env, s, hdrY);
+  ctx.clip(0, MAP_Y, MAP_PX_W, MAP_PX_H);
+  drawMapBase(ctx, s);
+  var selUnit = selectedUnit(s);
+  for (var j = 0; j < s.units.length; j++) {
+    var u = s.units[j];
+    if (!inView(s, u.r, u.c)) continue;
+    drawUnitOnMap(ctx, u, s, j === s.curUnit && u.owner === 0, tileScreenX(u.c - s.viewC, u.r), tileScreenY(u.r - s.viewR));
+  }
+  drawMapMarks(ctx, env, s, selUnit);
+  ctx.unclip();
+  drawMapChrome(ctx, env, s, W, H, hdrY, selUnit);
+}
+
+// The header row (title, Menu, year/gold/research). Returns the map's top.
+function drawMapHeader(ctx, env, s) {
   var act = s.menu ? 'Close' : 'Menu';
   var hdrY = drawHeader(ctx, env, 'PaperCiv', {
     action: { label: act, id: 'btn_menu', filled: !!s.menu },
@@ -3912,7 +3929,11 @@ function drawMapScreen(ctx, env, s, W, H) {
   });
   drawEmpireHeader(ctx, env, s, act);
   // Map starts right under the rule, not after drawHeader's body gap.
-  hdrY -= GAP * 2;
+  return hdrY - GAP * 2;
+}
+
+// Map geometry for this frame from the map's top, and the view kept on it.
+function prepareMap(env, s, hdrY) {
   s._hdrY = hdrY;
   setMapLayout(env, hdrY);
   if (s._layoutCols !== VIEW_COLS || s._layoutRows !== VIEW_ROWS || s._layoutCell !== CELL) {
@@ -3923,34 +3944,123 @@ function drawMapScreen(ctx, env, s, W, H) {
   } else {
     clampView(s);
   }
+}
 
+function selectedUnit(s) {
+  return (s.curUnit >= 0 && s.curUnit < s.units.length) ? s.units[s.curUnit] : null;
+}
+
+// Terrain, coasts, borders and cities: everything on the map under the units.
+function drawMapBase(ctx, s) {
   var terr = computeTerritory(s);
-  ctx.clip(0, MAP_Y, MAP_PX_W, MAP_PX_H);
   // Top-to-bottom so each hex's white fill cleans bleed from the row above.
   eachViewTile(s, function (r, c, sx, sy) { drawCell(ctx, r, c, s, sx, sy); });
   drawCoastlines(ctx, s);
   drawBorders(ctx, s, terr);
-
   for (var i = 0; i < s.cities.length; i++) {
     var cy = s.cities[i];
     if (!inView(s, cy.r, cy.c)) continue;
     drawCityOnMap(ctx, cy, s, tileScreenX(cy.c - s.viewC, cy.r), tileScreenY(cy.r - s.viewR));
   }
-  var selUnit = (s.curUnit >= 0 && s.curUnit < s.units.length) ? s.units[s.curUnit] : null;
-  for (var j = 0; j < s.units.length; j++) {
-    var u = s.units[j];
-    if (!inView(s, u.r, u.c)) continue;
-    drawUnitOnMap(ctx, u, s, j === s.curUnit && u.owner === 0, tileScreenX(u.c - s.viewC, u.r), tileScreenY(u.r - s.viewR));
-  }
+}
+
+// Over the units: move hints and the cursor, and the map's own tap zone.
+function drawMapMarks(ctx, env, s, selUnit) {
   if (s.phase === 'play') drawUnitHints(ctx, s, selUnit);
   drawCursor(ctx, s);
-  ctx.unclip();
+  if (s.phase === 'play' && !s.menu) env.hitZone(0, MAP_Y, MAP_PX_W, MAP_PX_H, 'map');
+}
 
+// Below and over the map: the end card, or the bottom panel and the menu.
+function drawMapChrome(ctx, env, s, W, H, hdrY, selUnit) {
   if (s.phase !== 'play') { drawEndCard(ctx, env, s, W, H); return; }
-
   drawBottomPanel(ctx, env, s, selUnit);
-  if (!s.menu) env.hitZone(0, MAP_Y, MAP_PX_W, MAP_PX_H, 'map');
   if (s.menu === 'game') drawPaperCivMenu(ctx, env, s, W, hdrY);
+}
+
+// ── Retained map screen ──
+// With a layer engine the map screen is a tree: the base map as one canvas,
+// a card per unit, then hints/cursor, header, bottom panel and the menu or
+// end card. Unit cards hang under a body group that carries the view offset,
+// so scrolling the view moves them all at once (a cut) while a unit that
+// walks to another hex glides there on VSYNC; INK lands it in one frame.
+// The other screens stay painted by render().
+var PC_VIEW = 'root/pc/view', PC_BODY = 'root/pc/body';
+var UNIT_GLIDE = { duration: 240, ease: 'ease', enterScale: 1, exitScale: 1 };
+var _pcFrame = 0;
+
+function pcTreeMode(env, s) {
+  return uiTreeMode(env) && !!s.map && s.screen === 'map';
+}
+
+// Units keep a stable id (saved with them) so each keeps its card.
+function unitIds(s) {
+  if (!s.nextUnitId) s.nextUnitId = 1;
+  for (var i = 0; i < s.units.length; i++) if (!s.units[i].id) s.units[i].id = s.nextUnitId++;
+}
+
+function mapTree(env, s) {
+  var W = env.w, H = env.h, frame = ++_pcFrame;
+  var hdrY = isEmbedded(env) ? PAD - GAP * 2 : pcHeaderY(env);
+  prepareMap(env, s, hdrY);
+  unitIds(s);
+  var selUnit = selectedUnit(s);
+  var nodes = [];
+  var MX = MAP_PX_W, MH = MAP_PX_H;
+  nodes.push(ui.canvas({
+    key: 'base', x: 0, y: MAP_Y, w: MX, h: MH, origin: 'widget', transition: _UI_CUT,
+    deps: [STYLE, ART, CELL, HROW, MAP_X, MAP_Y, MX, MH, VIEW_COLS, VIEW_ROWS, s.viewR, s.viewC,
+           s.fog.join(''), s.map.join(','), JSON.stringify(s.huts || null),
+           s.cities.map(function (c) { return [c.r, c.c, c.name, c.owner, c.pop].join(':'); }).join('|')],
+    draw: function (c) { drawMapBase(c, s); }
+  }).enter({ opacity: 1, scale: 1 }));
+
+  nodes.push(ui.group({ key: 'view', x: 0, y: MAP_Y, w: MX, h: MH,
+                        clip: { x: 0, y: 0, w: MX, h: MH }, transition: _UI_CUT }, [])
+             .enter({ opacity: 1, scale: 1 }));
+  nodes.push(ui.group({ key: 'body', parent: PC_VIEW, x: -s.viewC * CELL, y: -s.viewR * HROW,
+                        w: (MCOLS + 1) * CELL, h: (MROWS + 1) * HROW + CELL, transition: _UI_CUT }, [])
+             .enter({ opacity: 1, scale: 1 }));
+  var pad = Math.round(CELL / 2), over = Math.round(hexOver(CELL));
+  for (var j = 0; j < s.units.length; j++) {
+    var u = s.units[j];
+    var vr = u.r - s.viewR, vc = u.c - s.viewC;
+    if (vr < -2 || vr > VIEW_ROWS + 2 || vc < -3 || vc > VIEW_COLS + 2) continue;
+    if (s.fog[u.r * MCOLS + u.c] < 2 && u.owner !== 0) continue;
+    nodes.push(unitCard(s, u, j === s.curUnit && u.owner === 0, pad, over));
+  }
+
+  nodes.push(ui.canvas({
+    key: 'marks', x: 0, y: MAP_Y, w: MX, h: MH, z: 1, origin: 'widget', zones: true,
+    deps: [frame], transition: _UI_CUT,
+    draw: function (c) { drawMapMarks(c, env, s, selUnit); }
+  }).enter({ opacity: 1, scale: 1 }));
+  nodes.push(ui.canvas({
+    key: 'hdr', x: 0, y: 0, w: W, h: MAP_Y, z: 2, origin: 'widget', zones: true,
+    deps: [frame], transition: _UI_CUT,
+    draw: function (c) { drawMapHeader(c, env, s); }
+  }).enter({ opacity: 1, scale: 1 }));
+  var over2 = s.phase !== 'play' || s.menu === 'game';
+  var by = over2 ? 0 : MAP_Y + MH;
+  nodes.push(ui.canvas({
+    key: over2 ? 'over' : 'panel', x: 0, y: by, w: W, h: H - by, z: 3, origin: 'widget', zones: true,
+    deps: [frame], transition: _UI_CUT,
+    draw: function (c) { drawMapChrome(c, env, s, W, H, hdrY, selUnit); }
+  }).enter({ opacity: 1, scale: 1 }));
+  return ui.zstack({ key: 'pc' }, nodes);
+}
+
+// One unit, drawn about its hex in its own card, placed in body (map) space.
+function unitCard(s, u, selected, pad, over) {
+  var x = MAP_X + u.c * CELL + ((u.r & 1) ? (CELL >> 1) : 0) - pad;
+  var y = over + u.r * HROW - pad;
+  return ui.canvas({
+    key: 'u' + u.id, parent: PC_BODY, x: x, y: y, w: CELL + pad * 2, h: CELL + pad * 2,
+    deps: [u.type, u.owner, u.hp, !!u.fort, !!u.go, !!u.done, u.cargo ? u.cargo.length : 0, selected,
+           cityAt(s, u.r, u.c) >= 0, CELL],
+    transition: UNIT_GLIDE,
+    draw: function (c) { drawUnitOnMap(c, u, s, selected, pad, pad); }
+  }).enter({ opacity: 1, scale: 1 });
 }
 
 function drawEndCard(ctx, env, s, W, H) {
@@ -4371,10 +4481,17 @@ module.exports = {
     });
   },
 
+  layout(env) {
+    var s = env.state;
+    if (s.map) applyDims(s);
+    return pcTreeMode(env, s) ? mapTree(env, s) : null;
+  },
+
   render(ctx, env) {
     var W = env.w, H = env.h;
     var s = env.state;
     if (s.map) applyDims(s);
+    if (pcTreeMode(env, s)) { ctx.clear('#FFFFFF'); return; }
     if (s.screen === 'setup' || !s.map) { if (!s.setup) openSetup(s); drawSetupScreen(ctx, env, s, W, H); return; }
     if (s.screen === 'title') { drawTitleScreen(ctx, env, s, W, H); return; }
     if (s.screen === 'tech') { drawTechScreen(ctx, env, s, W, H); return; }

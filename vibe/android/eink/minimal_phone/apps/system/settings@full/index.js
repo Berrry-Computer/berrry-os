@@ -58,6 +58,7 @@ module.exports = {
     }
     // Added later than the block above; older saved states lack it. Default off.
     if (s.settings.devTools == null) s.settings.devTools = 'off';
+    if (s.settings.openLinks == null) s.settings.openLinks = readSharedSettings(env).openLinks || 'berrry';
     initState(env, { selected: -1, page: 0 });
   },
 
@@ -69,6 +70,14 @@ module.exports = {
       if (hit === 'open_jobs') { env.navigate('app.jobs@full()'); return true; }
       if (hit === 'open_einktune') { env.navigate('app.einktune@full()'); return true; }
       if (hit === 'open_limits') { env.navigate('app.limits@full()'); return true; }
+      if (hit === 'gh_login') {
+        // The terminal runs it in a fresh tab (provider 'shell' handoff).
+        env.fs.write('.agent-handoff.json', JSON.stringify({
+          provider: 'shell', action: 'new', command: GH_LOGIN, ts: Date.now()
+        }));
+        env.navigate('app.terminal@full()');
+        return true;
+      }
       if (hit === 'software_update') {
         var u = updaterState(env);
         if (u && u.pending && u.pending.url) {
@@ -100,120 +109,14 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header and a ui.pager over the packed pages
+  // (one kept canvas each); pageListInput(env, {stateKey: 'page'}) drives
+  // it. Without a layer engine render() paints the same tree.
+  layout(env) { return uiTreeMode(env) ? settingsTree(env) : null; },
+
   render(ctx, env) {
-    var W = env.w;
-    var H = env.h;
-    var s = env.state;
-
     ctx.clear('#FFFFFF');
-    ctx.setColor('#000000');
-
-    var y = drawHeader(ctx, env, 'Settings') - GAP;
-
-    // Settings items
-    var items = [
-      { key: 'clockFormat', label: 'Clock format', options: ['12h', '24h'] },
-      { key: 'refreshRate', label: 'E-ink refresh', options: ['fast', 'normal', 'quality'] },
-      { key: 'fontSize', label: 'Font size', options: ['small', 'medium', 'large'] },
-      { key: 'devTools', label: 'Developer tools', options: ['off', 'on'] },
-    ];
-    // Refresh modes mean nothing on an LCD host (iOS, colour phones).
-    if (!isEinkSlow(env) && env.capabilities && env.capabilities.eink === false) {
-      items = items.filter(function (item) { return item.key !== 'refreshRate'; });
-    }
-
-    // Round 4 rows: label on the left, the options as joined keys on the
-    // right (drawSegmented), the current one on. Keys keep a natural height.
-    function cap1(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
-    var keyH = Math.max(48, uiPx(env, 52));
-    var rowH = keyH + GAP * 3;
-    var linkH = uiTouchSize(env, 56);
-
-    function settingBlock(item) {
-      return { h: rowH, draw: function (ry) {
-        var val = s.settings[item.key];
-        ctx.setColor('#000000');
-        ctx.setFont(FONT.body);
-        ctx.fillText(item.label, PAD, midTextY(ctx, ry, rowH - RULE));
-
-        var labels = [], ids = [], sel = -1, segW = 0;
-        for (var j = 0; j < item.options.length; j++) {
-          labels.push(cap1(item.options[j]));
-          ids.push('set:' + item.key + ':' + item.options[j]);
-          if (item.options[j] === val) sel = j;
-          ctx.setFont(FONT.body, 'bold');
-          segW = Math.max(segW, ctx.measureText(labels[j]).width + GAP * 4);
-        }
-        var totalW = segW * labels.length;
-        drawSegmented(ctx, env, labels, W - PAD - totalW, ry + Math.floor((rowH - RULE - keyH) / 2),
-                      totalW, keyH, sel, ids);
-
-        ctx.setColor('#000000');
-        ctx.fillRect(PAD, ry + rowH - RULE, W - PAD * 2, RULE);
-      } };
-    }
-    function linkBlock(label, id) {
-      return { h: linkH, draw: function (ry) { linkRow(ctx, env, label, ry, linkH, id); } };
-    }
-
-    var blocks = items.map(settingBlock);
-    // Jobs row: what is running in the background (opens app.jobs).
-    blocks.push(linkBlock('Jobs', 'open_jobs'));
-    // E-ink Tune flips Android system settings over JNI; nowhere else.
-    if (hostSupports(env, 'androidJni')) blocks.push(linkBlock('E-ink tune', 'open_einktune'));
-
-    // About section: one caps label, no rules around it, then the facts.
-    ctx.setFont(FONT.body);
-    var batLvl = batteryLevel(env);  // null until JNI read lands -> shows N/A
-    // Report the real panel, not a hardcoded Minimal Phone one — the Kindle is
-    // 1236x1648 @300dpi and used to be described as 600x800.
-    var scr = env.screen || {};
-    var dpi = scr.dpi ? ' @' + scr.dpi + 'dpi' : '';
-    var infoLines = [
-      versionLine(env),
-      // Panel type, not an assumption: Vibe also runs on fast colour phones,
-      // where "e-ink" here was simply a lie.
-      'Display: ' + W + ' x ' + H + dpi + (isEinkSlow(env) ? ' e-ink' : ' LCD'),
-      'Battery: ' + (batLvl != null ? batLvl + '%' : 'N/A'),
-    ];
-    var infoLineH = textHeight(ctx) + GAP;
-    var aboutTop = GAP * 3;
-    blocks.push({ h: aboutTop + FONT.label + GAP + infoLines.length * infoLineH + GAP, draw: function (ry) {
-      var iy = sectionLabel(ctx, env, 'About', ry + aboutTop);
-      ctx.setColor('#000000');
-      ctx.setFont(FONT.body);
-      for (var i = 0; i < infoLines.length; i++) ctx.fillText(infoLines[i], PAD, iy + i * infoLineH);
-    } });
-    // Android only: the release manifest + APK are Android builds.
-    if (!env.capabilities) blocks.push(linkBlock(updateLabel(env), 'software_update'));
-    blocks.push(linkBlock("What Berrry can't do", 'open_limits'));
-    blocks.push(linkBlock('Show welcome again', 'show_welcome'));
-
-    // Pack blocks into pages; reserve the pager only when it is needed.
-    function pack(room) {
-      var pages = [[]], used = 0;
-      for (var b = 0; b < blocks.length; b++) {
-        if (used + blocks[b].h > room && pages[pages.length - 1].length) { pages.push([]); used = 0; }
-        pages[pages.length - 1].push(blocks[b]);
-        used += blocks[b].h;
-      }
-      return pages;
-    }
-    var pagerH = uiPagerHeight(env);
-    var pages = pack(H - y);
-    if (pages.length > 1) pages = pack(H - y - pagerH - GAP);
-    if (env.cache) env.cache('_pageList:page', { totalPages: pages.length, wrap: false });
-    var page = Math.max(0, Math.min(s.page || 0, pages.length - 1));
-    s.page = page;
-
-    var by = y;
-    for (var p = 0; p < pages[page].length; p++) {
-      pages[page][p].draw(by);
-      by += pages[page][p].h;
-    }
-    if (pages.length > 1) {
-      drawPageIndicator(ctx, env, page, pages.length, PAD, H - pagerH, W - PAD * 2, pagerH);
-    }
+    if (!uiTreeMode(env)) uiPaintTree(ctx, env, settingsTree(env));
   },
 
   destroy(env) {
@@ -221,10 +124,151 @@ module.exports = {
   }
 };
 
+function settingsTree(env) {
+  var W = env.w;
+  var H = env.h;
+  var s = env.state;
+
+  var y = uiHeaderHeight(env) - GAP;
+
+  // Settings items
+  var items = [
+    { key: 'clockFormat', label: 'Clock format', options: ['12h', '24h'] },
+    { key: 'refreshRate', label: 'E-ink refresh', options: ['fast', 'normal', 'quality'] },
+    { key: 'fontSize', label: 'Font size', options: ['small', 'medium', 'large'] },
+    { key: 'devTools', label: 'Developer tools', options: ['off', 'on'] },
+  ];
+  // Where tapped links/addresses go: Berrry's Browser + Map, or Android's
+  // default apps (lib/_intents.js openLink/openPlace). Android only.
+  if (hostSupports(env, 'androidJni')) items.push({ key: 'openLinks', label: 'Open links', options: ['berrry', 'android'] });
+  // Refresh modes mean nothing on an LCD host (iOS, colour phones).
+  if (!isEinkSlow(env) && env.capabilities && env.capabilities.eink === false) {
+    items = items.filter(function (item) { return item.key !== 'refreshRate'; });
+  }
+
+  // Round 4 rows: label on the left, the options as joined keys on the
+  // right (drawSegmented), the current one on. Keys keep a natural height.
+  function cap1(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
+  var keyH = Math.max(48, uiPx(env, 52));
+  var rowH = keyH + GAP * 3;
+  var linkH = uiTouchSize(env, 56);
+
+  // Each block is {h, sig, draw(ctx, y)}; sig is what it shows (page deps).
+  function settingBlock(item) {
+    var val = s.settings[item.key];
+    return { h: rowH, sig: [item.key, val], draw: function (ctx, ry) {
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.body);
+      ctx.fillText(item.label, PAD, midTextY(ctx, ry, rowH - RULE));
+
+      var labels = [], ids = [], sel = -1, segW = 0;
+      for (var j = 0; j < item.options.length; j++) {
+        labels.push(cap1(item.options[j]));
+        ids.push('set:' + item.key + ':' + item.options[j]);
+        if (item.options[j] === val) sel = j;
+        ctx.setFont(FONT.body, 'bold');
+        segW = Math.max(segW, ctx.measureText(labels[j]).width + GAP * 4);
+      }
+      var totalW = segW * labels.length;
+      drawSegmented(ctx, env, labels, W - PAD - totalW, ry + Math.floor((rowH - RULE - keyH) / 2),
+                    totalW, keyH, sel, ids);
+
+      ctx.setColor('#000000');
+      ctx.fillRect(PAD, ry + rowH - RULE, W - PAD * 2, RULE);
+    } };
+  }
+  function linkBlock(label, id) {
+    return { h: linkH, sig: [id, label], draw: function (ctx, ry) { linkRow(ctx, env, label, ry, linkH, id); } };
+  }
+
+  var blocks = items.map(settingBlock);
+  // Jobs row: what is running in the background (opens app.jobs).
+  blocks.push(linkBlock('Jobs', 'open_jobs'));
+  // E-ink Tune flips Android system settings over JNI; nowhere else.
+  if (hostSupports(env, 'androidJni')) blocks.push(linkBlock('E-ink tune', 'open_einktune'));
+  // gh ships in the Android bootstrap only (not iOS or the Kindle yet).
+  if (hostSupports(env, 'androidJni') && hostSupports(env, 'terminal')) blocks.push(linkBlock('GitHub sign-in', 'gh_login'));
+
+  // About section: one caps label, no rules around it, then the facts.
+  var batLvl = batteryLevel(env);  // null until JNI read lands -> shows N/A
+  // Report the real panel, not a hardcoded Minimal Phone one — the Kindle is
+  // 1236x1648 @300dpi and used to be described as 600x800.
+  var scr = env.screen || {};
+  var dpi = scr.dpi ? ' @' + scr.dpi + 'dpi' : '';
+  var infoLines = [
+    versionLine(env),
+    // Panel type, not an assumption: Vibe also runs on fast colour phones,
+    // where "e-ink" here was simply a lie.
+    'Display: ' + W + ' x ' + H + dpi + (isEinkSlow(env) ? ' e-ink' : ' LCD'),
+    'Battery: ' + (batLvl != null ? batLvl + '%' : 'N/A'),
+  ];
+  var mc = env._ctx;
+  mc.save();
+  mc.setFont(FONT.body);
+  var infoLineH = textHeight(mc) + GAP;
+  mc.restore();
+  var aboutTop = GAP * 3;
+  blocks.push({ h: aboutTop + FONT.label + GAP + infoLines.length * infoLineH + GAP, sig: infoLines, draw: function (ctx, ry) {
+    var iy = sectionLabel(ctx, env, 'About', ry + aboutTop);
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.body);
+    for (var i = 0; i < infoLines.length; i++) ctx.fillText(infoLines[i], PAD, iy + i * infoLineH);
+  } });
+  // Android only: the release manifest + APK are Android builds.
+  if (!env.capabilities) blocks.push(linkBlock(updateLabel(env), 'software_update'));
+  blocks.push(linkBlock("What Berrry can't do", 'open_limits'));
+  blocks.push(linkBlock('Show welcome again', 'show_welcome'));
+
+  // Pack blocks into pages; reserve the pager only when it is needed.
+  function pack(room) {
+    var pages = [[]], used = 0;
+    for (var b = 0; b < blocks.length; b++) {
+      if (used + blocks[b].h > room && pages[pages.length - 1].length) { pages.push([]); used = 0; }
+      pages[pages.length - 1].push(blocks[b]);
+      used += blocks[b].h;
+    }
+    return pages;
+  }
+  var pagerH = uiPagerHeight(env);
+  var pages = pack(H - y);
+  if (pages.length > 1) pages = pack(H - y - pagerH - GAP);
+  var bandH = H - y - (pages.length > 1 ? pagerH : 0);
+
+  return ui.zstack({ key: 'settings' }, [
+    ui.header(env, 'Settings'),
+    ui.pager(env, { key: 'page', stateKey: 'page', count: pages.length, wrap: false, keys: 'all',
+                    x: 0, y: y, w: W, h: bandH,
+                    indicator: { x: PAD, y: H - pagerH, w: W - PAD * 2, h: pagerH } }, function (p) {
+      var list = pages[p] || [];
+      return ui.canvas({
+        key: 'page', x: 0, y: y, w: W, h: bandH, origin: 'widget', zones: true,
+        deps: [p, list.map(function (bl) { return bl.sig; }), W, H, y, bandH, rowH, linkH, infoLineH],
+        draw: function (ctx) {
+          ctx.setColor('#FFFFFF');
+          ctx.fillRect(0, y, W, bandH);
+          var by = y;
+          for (var i = 0; i < list.length; i++) {
+            list[i].draw(ctx, by);
+            by += list[i].h;
+          }
+        }
+      });
+    })
+  ]);
+}
+
 // The build the user is running, from the host (env.system.version: APK
 // versionName/versionCode, the iOS bundle version, the Kindle runner's git
 // describe). Release builds carry the commit count as `code`; dev builds
 // (code 1 or none) show only their name.
+// GitHub sign-in: gh's device flow (a code to enter at github.com/login/device),
+// git over HTTPS through gh, then the GitHub name and email (the noreply
+// address when the email is private) replace the default Berrry OS identity.
+var GH_LOGIN = "gh auth login -h github.com -p https -w && gh auth setup-git" +
+  " && git config --global user.name \"$(gh api user --jq '.name // .login')\"" +
+  " && git config --global user.email \"$(gh api user --jq '.email // \"\\(.id)+\\(.login)@users.noreply.github.com\"')\"" +
+  " && echo \"Signed in: $(git config --global user.name) <$(git config --global user.email)>\"";
+
 var PLATFORM_NAMES = { android: 'Android', ios: 'iOS', kindle: 'Kindle' };
 function versionLine(env) {
   var sys = env.system || {};

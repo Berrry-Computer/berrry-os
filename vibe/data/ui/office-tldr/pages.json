@@ -1,0 +1,57 @@
+{
+  "pages": [
+    {
+      "type": "slide",
+      "title": "TL;DR done",
+      "heading": "Done: Sheets, Docs, Decks",
+      "body": "Agent-first apps on home: Sheets, Docs, Decks. Files in vibe/data/office.",
+      "bullets": [
+        "Sheets, Docs, Decks: .xlsx .docx .pptx edited in place, tables too.",
+        "Sheets: rows/cols with merges, formats, names following; charts drawn.",
+        "Docs: Word comments (read, badge, list, agent adds); tracked changes.",
+        "Pictures in docs and slides, and in .docx/.pptx exports.",
+        "Old .xls .doc .ppt: bold, headings, numbered lists, bullet levels.",
+        "Sheet apps: list/detail/form/board over any sheet, app.json, agent-made."
+      ],
+      "footer": "Open the apps from home: Sheets, Docs, Decks"
+    },
+    {
+      "type": "slide",
+      "title": "TL;DR next",
+      "heading": "Next",
+      "bullets": [
+        "1. Try it on the phone: Home stock sheet app, comments, charts.",
+        "2. Sheet app templates (habits, expenses, reading list) an agent can start from.",
+        "3. Find in Docs; sort/filter in the Sheets grid.",
+        "4. Show conditional formatting (gray / bold) in Sheets.",
+        "Later: file history at the fs layer (not git), for every app."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "SheetJS: pros",
+      "heading": "SheetJS: pros",
+      "bullets": [
+        "Battle-tested on odd files we have never seen.",
+        "Reads formats we don't: .xlsb, .ods, Numbers, Excel 95 and older.",
+        "Can write .xls if we ever need it.",
+        "Dates, 1904 mode and number formats are proven.",
+        "Less code for us to maintain."
+      ]
+    },
+    {
+      "type": "slide",
+      "title": "SheetJS: cons",
+      "heading": "SheetJS: cons",
+      "bullets": [
+        "Free version re-saves the whole workbook: styles, charts, comments lost.",
+        "No formula calculation: we'd still write our own engine.",
+        "1.3 MB minified (fflate 32 KB), reloaded on every hot reload.",
+        "Whole-workbook object model: heavy for big sheets on a phone or Kindle.",
+        "Full rewrite = huge diffs to review; ours changes only edited cells.",
+        "Not on npm any more (CDN tarballs), pinned by hand."
+      ],
+      "footer": "Middle ground: lazy-load it only to import .xlsb / .ods / Excel 95"
+    }
+  ]
+}

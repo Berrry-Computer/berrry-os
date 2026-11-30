@@ -100,6 +100,8 @@ targets:
       - CommandCodex.m
       - CommandRipgrep.h
       - CommandRipgrep.m
+      - CommandGh.h
+      - CommandGh.m
       - CommandMixed.h
       - CommandMixed.m
       - CommandJob.h
@@ -230,6 +232,11 @@ targets:
       # Optional native ripgrep (tools/ios/build-ripgrep-framework.sh). Delete
       # this entry to ship without it; `rg` is then the wasm3 build.
       - framework: ../../build/ios-rg-products/Debug-$(PLATFORM_NAME)/RipgrepEmbedded.framework
+        embed: true
+        link: false
+      # Optional GitHub CLI `gh` (tools/ios/build-gh-framework.sh). Delete this
+      # entry and build with BERRRY_GH=0 to ship without it.
+      - framework: ../../build/ios-gh-products/Debug-$(PLATFORM_NAME)/GhEmbedded.framework
         embed: true
         link: false
       # Optional lg2 / `git` (tools/ios/build-lg2-framework.sh). Delete this

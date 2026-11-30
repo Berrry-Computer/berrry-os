@@ -18,6 +18,9 @@
 #              on INK; a short drag springs back to the same page
 #   nav        env.navigate slides the new screen in on VSYNC (kernel navSlide),
 #              lands in one refresh on INK
+#   parent     a retained child hung under its host's group (env.render
+#              {retained, parent}, dev/layerparent@full): its card rides the
+#              group's matrix, is cut by the host's clip, and gets its taps
 #
 # The C side of the same contract (random-op fuzz, cadence, swipe) is
 # scripts/test-layer-model.sh; this checks the QuickJS binding and frame loop.
@@ -187,6 +190,15 @@ check "freeTexture: slot reused, new id"       "True"  "$(field ft "s['r']['reus
 check "freeTexture: 20K cycles, no cap"        "True"  "$(field ft "s['r']['cycles']")"
 check "freeTexture: no ids or textures leak"   "0 0"   "$(field ft "s['r']['ids']+' '+s['r']['textures']")"
 check "freeTexture: card still bound shows it" "0"     "$(pixel ft 100 100)"
+
+# -- parent: a retained child under its host's moving group ---------------------
+dark() { [ "$(pixel "$1" "$2" "$3")" -lt 128 ] && echo dark || echo light; }
+(W=dev/layerparent@full/index.js ; run lp0 '{"off":0}' ; run lp60 '{"off":60}'
+ run lp340 '{"off":340}' ; run lptap '{"off":60}' --tap 150,280)
+check "parent: child card in the group's space"  "dark light" "$(dark lp0 150 200) $(dark lp0 150 280)"
+check "parent: group matrix moves the child"     "light dark" "$(dark lp60 150 170) $(dark lp60 150 280)"
+check "parent: host clip cuts the child"         "dark light" "$(dark lp340 150 495) $(dark lp340 150 520)"
+check "parent: a tap on the moved card reaches it" "lp_kid"   "$(field lptap "s['lastHit']")"
 
 # -- geometry: Kindle panel size -------------------------------------------------
 (export LW=1236 LH=1648 ; run big -)

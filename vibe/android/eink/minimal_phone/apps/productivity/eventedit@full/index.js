@@ -219,46 +219,100 @@ module.exports = {
     });
   },
 
+  // Retained tree (uiTreeMode): header, the date + title field (its own
+  // card: it changes on every keystroke) and the rest of the form.
+  layout(env) {
+    if (!uiTreeMode(env)) return null;
+    editFrame(env);
+    return editTree(env);
+  },
+
   render(ctx, env) {
     ctx.clear('#FFFFFF');
-    // This is a navigable singleton — env.back() doesn't destroy it and init()
-    // only runs once, so re-seed when the calendar hands over a fresh payload
-    // (new _token). Token-gated so it never clobbers the user's mid-edit typing.
-    var pl = env.cacheShared('calCompose') || {};
-    if (env.state._seedTok !== pl._token) seedFromPayload(env);
-    loadCals(env);
+    var tree = uiTreeMode(env);
+    if (!tree) editFrame(env);
+    if (!tree) { uiPaintTree(ctx, env, editTree(env)); return; }
+    // The field asserts the soft keyboard every frame while focused
+    // (inputField does it while drawing; a kept card is not drawn every frame).
+    if (env.state.titleFocus === 'title' && env.showKeyboard) env.showKeyboard('text');
+  },
 
-    var W = env.w;
-    var st = env.state;
-    var editing = st.mode === 'edit';
-    var wc = writableCals();
-    // In edit mode, lock to the event's own calendar; in new mode, pick.
-    var cal = editing ? calById(st.calId)
-                      : (wc.length ? wc[clamp(st.calIdx, 0, wc.length - 1)] : null);
+  destroy(env) { _generation++; _saving = false; _loading = false; env.cancelTimers(); }
+};
 
-    var y = drawHeader(ctx, env, editing ? 'Edit event' : 'New event');
-    // Input is handled in onInput -- a claim returned from render is ignored.
+// Per-frame bookkeeping, once a frame (layout() in tree mode, else render()).
+function editFrame(env) {
+  // This is a navigable singleton — env.back() doesn't destroy it and init()
+  // only runs once, so re-seed when the calendar hands over a fresh payload
+  // (new _token). Token-gated so it never clobbers the user's mid-edit typing.
+  var pl = env.cacheShared('calCompose') || {};
+  if (env.state._seedTok !== pl._token) seedFromPayload(env);
+  loadCals(env);
+  if (_loading || _saving) env.timer(50); else env.cancelTimers();
+}
 
-    var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    // Round 4: the date as a section label, fields and keys at their natural
-    // height (tall screens keep them, the rest of the page stays white).
-    y = sectionLabel(ctx, env, months[st.m] + ' ' + st.d + ', ' + st.y, y);
+// A retained card in widget coordinates: white under the old draw code (so
+// text blends onto paper exactly as it did in the frame), its hit zones kept.
+function editCard(key, x, y, w, h, deps, draw) {
+  return ui.canvas({
+    key: key, x: x, y: y, w: w, h: h, origin: 'widget', zones: true, deps: deps,
+    transition: _UI_CUT,
+    draw: function(c) {
+      c.setColor('#FFFFFF');
+      c.fillRect(x, y, w, h);
+      c.setColor('#000000');
+      draw(c);
+    }
+  }).enter({ opacity: 1, scale: 1 });
+}
 
-    var fieldH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
+function editTree(env) {
+  var W = env.w, H = env.h;
+  var st = env.state;
+  var editing = st.mode === 'edit';
+  var wc = writableCals();
+  // In edit mode, lock to the event's own calendar; in new mode, pick.
+  var cal = editing ? calById(st.calId)
+                    : (wc.length ? wc[clamp(st.calIdx, 0, wc.length - 1)] : null);
+  var title = editing ? 'Edit event' : 'New event';
+  var kids = [ui.header(env, title)];
+  var y = uiHeaderSlots(env, title).top;
+  var pressed = env.input.pressed;  // lint-render-input: allow
+
+  var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  // Round 4: the date as a section label, fields and keys at their natural
+  // height (tall screens keep them, the rest of the page stays white).
+  var dateStr = months[st.m] + ' ' + st.d + ', ' + st.y;
+  var fieldH = Math.max(uiPx(env, 56), uiMinTouchPx(env));
+  var topY = y;
+  y += FONT.label + GAP;   // sectionLabel
+  var fieldY = y;
+  y += fieldH;
+  kids.push(editCard('title', 0, topY, W, y - topY, [dateStr, st.title, st.titleFocus, W, topY, fieldH,
+      env.cache('_fieldSelection:title_input') || null, env.cache('_fieldCursor:title_input') || null, pressed],
+    function(ctx) {
+    sectionLabel(ctx, env, dateStr, topY);
     ctx.setFont(FONT.body);
     inputField(ctx, env, st, 'title', {
       id: 'title_input',
       focusKey: 'titleFocus',
       focusValue: 'title',
       x: PAD,
-      y: y,
+      y: fieldY,
       w: W - PAD * 2,
       h: fieldH,
       managed: true,
       placeholder: 'Event title'
     });
-    y += fieldH + GAP * 2;
+  }));
+  y += GAP * 2;
 
+  var formY = y;
+  var calKey = cal ? [cal.id, cal.name, cal.account || ''] : null;
+  kids.push(editCard('form', 0, formY, W, H - formY,
+    [st.composeMode, formatClockTime(env, st.hour, st.min), st.min, st.durMin, editing, calKey, wc.length,
+     !!st.title, _loading, _saving, _err, _cals.length, W, H, formY, fieldH, pressed], function(ctx) {
+    var y = formY;
     var halfW = Math.floor((W - PAD * 2 - GAP) / 2);
     drawSegmented(ctx, env, ['All day', 'Timed'], PAD, y, W - PAD * 2, fieldH,
                   st.composeMode === 'allday' ? 0 : 1, ['mode_allday', 'mode_timed']);
@@ -298,9 +352,6 @@ module.exports = {
       ctx.fillText(truncateText(ctx, 'Error: ' + _err, W - PAD * 2), PAD, y);
       if (!_cals.length) drawButton(ctx, env, 'Retry', PAD, y + FONT.small + GAP, halfW, fieldH, 'retry_calendars');
     }
-
-    if (_loading || _saving) env.timer(50); else env.cancelTimers();
-  },
-
-  destroy(env) { _generation++; _saving = false; _loading = false; env.cancelTimers(); }
-};
+  }));
+  return ui.zstack({ key: 'eventedit' }, kids);
+}

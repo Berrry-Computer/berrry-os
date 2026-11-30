@@ -105,10 +105,20 @@ function compactTags(tags = {}) {
   for (const k of keep) if (tags[k] != null && tags[k] !== "") out[k] = tags[k];
   return out;
 }
-function queryOverpass(lat, lon, radius) {
-  const filters = FOOD_AMENITIES.map((a) => `node["amenity"="${a}"](around:${radius},${lat},${lon});way["amenity"="${a}"](around:${radius},${lat},${lon});`).join("");
+// The main Overpass server sheds load with 502/429 at busy hours: try mirrors.
+const OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
+                  "https://overpass.private.coffee/api/interpreter"];
+async function queryOverpass(lat, lon, radius) {
+  let err;
+  for (const url of OVERPASS) {
+    try { return await queryOverpassAt(url, lat, lon, radius); } catch (e) { err = e; }
+  }
+  throw err;
+}
+function queryOverpassAt(url, lat, lon, radius) {
+  const filters = AMENITIES.map((a) => `node["amenity"="${a}"](around:${radius},${lat},${lon});way["amenity"="${a}"](around:${radius},${lat},${lon});`).join("");
   const q = `[out:json][timeout:25];(${filters});out center tags;`;
-  return fetch("https://overpass-api.de/api/interpreter", {
+  return fetch(url, {
     method: "POST",
     headers: { "User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
     body: new URLSearchParams({ data: q })
@@ -238,6 +248,17 @@ const city = slugify(opt(args, "--city", "san-francisco"));
 const hood = slugify(opt(args, "--hood", "union-square"));
 const slug = slugify(opt(args, "--slug", `${hood}__food-now`), true);
 const doWrite = flag(args, "--write");
+// --amenities bar,pub,nightclub: a drinks list instead of food; --title names it.
+const AMENITIES = opt(args, "--amenities", null) ? String(opt(args, "--amenities")).split(",").map((s) => s.trim()).filter(Boolean) : FOOD_AMENITIES;
+const titleOpt = opt(args, "--title", null);
+// --overlay f.json: facts an agent verified on the web for named places
+// ({"<name>": {hours, note, star, open_now, website}}), merged over OSM's.
+// Keep the overlay under sources/ so the check is part of the capture.
+const overlayPath = opt(args, "--overlay", null);
+const overlay = overlayPath ? JSON.parse(fs.readFileSync(path.resolve(ROOT, overlayPath), "utf8")) : {};
+const ovKey = (n) => String(n || "").toLowerCase().replace(/^the\s+/, "").replace(/[^a-z0-9]+/g, "");
+const OVERLAY = {};
+for (const [k, v] of Object.entries(overlay)) OVERLAY[ovKey(k)] = v;
 
 let origin;
 const latOpt = opt(args, "--lat", null), lonOpt = opt(args, "--lon", opt(args, "--lng", null));
@@ -251,16 +272,38 @@ if (!Number.isFinite(origin.lat) || !Number.isFinite(origin.lon)) throw new Erro
 const raw = await queryOverpass(origin.lat, origin.lon, radius);
 const fetched = isoNow();
 raw.fetched = fetched;
-raw.query = { lat: origin.lat, lon: origin.lon, radius, amenities: FOOD_AMENITIES };
+raw.query = { lat: origin.lat, lon: origin.lon, radius, amenities: AMENITIES };
 
 let items = dedupe((raw.elements || []).map((el) => toItem(el, origin)).filter(Boolean));
-items.sort((a, b) => scoreItem(b) - scoreItem(a) || a.distance_m - b.distance_m);
+// Overlay places OSM doesn't have (Whiskey Dick's, Rojo's): added when the
+// overlay gives a point.
+const have = new Set(items.map((it) => ovKey(it.name)));
+for (const [name, ov] of Object.entries(overlay)) {
+  if (have.has(ovKey(name)) || typeof ov.lat !== "number" || typeof ov.lon !== "number") continue;
+  const d = distanceMeters(origin.lat, origin.lon, ov.lat, ov.lon);
+  items.push({ name, kind: ov.kind || "bar", amenity: ov.amenity || "bar", addr: ov.addr || "", distance_m: Math.round(d),
+    walk: Math.max(1, Math.round(d / 80)) + " min", lat: ov.lat, lon: ov.lon, src: ov.src || "web" });
+}
+for (const it of items) {
+  const ov = OVERLAY[ovKey(it.name)];
+  if (!ov) continue;
+  for (const k of ["hours", "note", "open_now", "website", "kind"]) if (ov[k] != null) it[k] = ov[k];
+  if (ov.hours) it.open_hint = ov.hours;
+  it.verified = true;
+  it.verified_src = ov.src || "web";
+  it._pin = !!ov.star;
+}
+items.sort((a, b) => ((b._pin ? 1 : 0) - (a._pin ? 1 : 0)) || ((b.verified ? 1 : 0) - (a.verified ? 1 : 0)) ||
+  scoreItem(b) - scoreItem(a) || a.distance_m - b.distance_m);
 items = items.slice(0, limit);
-for (let i = 0; i < Math.min(3, items.length); i++) items[i].star = true;
+if (Object.keys(OVERLAY).length) {
+  for (const it of items) { if (it._pin) it.star = true; }
+} else for (let i = 0; i < Math.min(3, items.length); i++) items[i].star = true;
+for (const it of items) delete it._pin;
 
 const titleHood = hood === "_" ? city : hood.split("-").map((s) => s[0]?.toUpperCase() + s.slice(1)).join(" ");
 const food = {
-  title: `Eat now - ${titleHood}`,
+  title: titleOpt || `Eat now - ${titleHood}`,
   subtitle: `${Math.round(radius)}m radius - OSM discovery`,
   origin: { lat: origin.lat, lon: origin.lon },
   items
@@ -276,7 +319,7 @@ const map = {
     label: [it.kind, it.walk].filter(Boolean).join(" - "),
     star: it.star,
     src: it.src,
-    verified: false
+    verified: !!it.verified
   }))
 };
 const meta = {
