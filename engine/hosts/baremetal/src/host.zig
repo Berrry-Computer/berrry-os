@@ -15,6 +15,8 @@ const libc = @import("libc.zig");
 const fb = @import("fb.zig");
 const kbd = @import("kbd.zig");
 const mouse = @import("mouse.zig");
+const persist = @import("persist.zig");
+const fat32 = @import("fat32.zig");
 
 /// engine.h, translated by build.zig (addTranslateC; @cImport is gone in 0.17).
 pub const c = @import("engine_c");
@@ -45,6 +47,8 @@ pub fn initSystem() void {
     _ = vfs.mkdirP(VIBE ++ "/state") catch {};
     _ = vfs.mkdirP(VIBE ++ "/data") catch {};
     loadClockConf();
+    fat32.now_fn = vfsNow;
+    persist.init();
 }
 
 /// /vibe/clock.conf (written by mk-image.sh): `tz=+0100` (offset from UTC
@@ -466,6 +470,7 @@ pub fn run() void {
             const lw = c.berrry_layers_wait_ms(&r);
             if (lw == 0 and c.berrry_layers_frame(&r) != 0) presentAll(&r);
             _ = c.persist_state_if_due(ctx, env_obj, &opts, state_path, active_spec, &routes);
+            persist.flush(1000);
         }
         const ms = arch.millis();
         if (fbdump_at > 0 and ms >= fbdump_at) {

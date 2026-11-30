@@ -1,6 +1,7 @@
 //! ramfs: the boot module is a ustar archive of /vibe (widget tree, fonts);
 //! its files are served in place, read-only. Anything written (env.state,
-//! env.fs.write, mkdir) lives in heap memory and is gone at power-off.
+//! env.fs.write, mkdir) lives in heap memory; `hook` reports each change so
+//! persist.zig can write /vibe/state and /vibe/data through to the disk.
 //! One tree of nodes keyed by absolute, normalized path.
 const std = @import("std");
 const heap = @import("heap.zig");
@@ -24,6 +25,20 @@ pub const Node = struct {
         return self.data;
     }
 };
+
+/// A change to the tree, for write-through.
+pub const Event = union(enum) {
+    /// File created, written or truncated (its path may change by rename
+    /// before anyone looks: read `node.path` at flush time).
+    dirty: *Node,
+    /// A path stopped existing (unlink, or the old name of a rename).
+    removed: []const u8,
+    mkdir: *Node,
+};
+pub var hook: ?*const fn (Event) void = null;
+fn emit(e: Event) void {
+    if (hook) |h| h(e);
+}
 
 var map: std.StringHashMapUnmanaged(*Node) = .{};
 pub var root: *Node = undefined;
@@ -92,7 +107,10 @@ fn ensureDir(path: []const u8) !*Node {
 pub fn mkdirP(path: []const u8) !*Node {
     var buf: [1024]u8 = undefined;
     const p = normalize(path, &buf) orelse return error.NameTooLong;
-    return ensureDir(p);
+    const existed = map.get(p) != null;
+    const n = try ensureDir(p);
+    if (!existed) emit(.{ .mkdir = n });
+    return n;
 }
 
 /// Create (or truncate) a writable file.
@@ -104,6 +122,7 @@ pub fn create(path: []const u8) !*Node {
         n.len = 0;
         n.mtime = now();
         if (n.buf == null) n.data = &.{};
+        emit(.{ .dirty = n });
         return n;
     }
     const slash = std.mem.lastIndexOfScalar(u8, p, '/') orelse 0;
@@ -113,6 +132,7 @@ pub fn create(path: []const u8) !*Node {
     n.parent = parent;
     n.mtime = now();
     try parent.children.append(A, n);
+    emit(.{ .dirty = n });
     return n;
 }
 
@@ -139,12 +159,14 @@ pub fn writeAt(n: *Node, off: usize, src: []const u8) !void {
     @memcpy(b[off .. off + src.len], src);
     if (off + src.len > n.len) n.len = off + src.len;
     n.mtime = now();
+    emit(.{ .dirty = n });
 }
 
 pub fn truncate(n: *Node, len: usize) !void {
     try writable(n, len);
     if (len > n.len) @memset(n.buf.?[n.len..len], 0);
     n.len = len;
+    emit(.{ .dirty = n });
 }
 
 fn detach(n: *Node) void {
@@ -162,6 +184,7 @@ fn detach(n: *Node) void {
 pub fn unlink(path: []const u8) bool {
     const n = lookup(path) orelse return false;
     if (n == root or (n.dir and n.children.items.len > 0)) return false;
+    emit(.{ .removed = n.path });
     detach(n);
     return true;
 }
@@ -177,6 +200,7 @@ pub fn rename(from: []const u8, to: []const u8) !void {
     }
     const slash = std.mem.lastIndexOfScalar(u8, p, '/') orelse 0;
     const parent = map.get(if (slash == 0) "/" else p[0..slash]) orelse return error.NoParent;
+    emit(.{ .removed = n.path });
     detach(n);
     const np = try A.dupe(u8, p);
     n.path = np;
@@ -185,6 +209,7 @@ pub fn rename(from: []const u8, to: []const u8) !void {
     n.mtime = now();
     try map.put(A, np, n);
     try parent.children.append(A, n);
+    emit(.{ .dirty = n });
 }
 
 pub var now_fn: *const fn () i64 = struct {

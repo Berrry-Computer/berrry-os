@@ -26,6 +26,12 @@ pub inline fn outw(port: u16, v: u16) void {
           [p] "{dx}" (port),
     );
 }
+pub inline fn inw(port: u16) u16 {
+    return asm volatile ("inw %[p], %[v]"
+        : [v] "={ax}" (-> u16),
+        : [p] "{dx}" (port),
+    );
+}
 pub inline fn ioWait() void {
     outb(0x80, 0);
 }

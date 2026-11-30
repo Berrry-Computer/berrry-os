@@ -62,14 +62,17 @@ python3 -I tools/baremetal/e9-frame.py DOSBOX_OUTPUT.log frame.png   # stdout of
 | `--rtc-local` | the RTC keeps local time (DOSBox-X, a PC that dual-boots Windows); default UTC (QEMU) |
 | `--cpu pentium\|pentiumpro` | i586 (default) or i686 kernel |
 | `--tiny` | fonts-only ramfs (1.1 MiB instead of 7 MiB), for slow int13 loaders |
+| `--fresh-data` | start the data partition empty (by default it is copied over from the previous `disk.img`) |
 | `--fbdump SEC` | SEC seconds after boot, dump the panel (400x300) to port 0xE9 once |
 
 The first `mk-image.sh` fetches Limine's v8.x binary release into
 `build/baremetal/limine/` and builds its `limine` host tool. Nothing fetched
 is committed (see NOTICE.md). The ramfs is
 `vibe/android/eink/minimal_phone/` (the widget tree), plus fonts from
-`testbed/fonts/` staged into `/vibe/fonts`. The disk is a 64 MiB MBR image
-with one FAT partition.
+`testbed/fonts/` staged into `/vibe/fonts`. The disk is a 192 MiB MBR
+image: partition 1 (63 MiB FAT32) boots and holds the kernel and ramfs;
+partition 2 (128 MiB FAT32, type 0x0C, 130,040 clusters of 1 KiB) holds
+`/state` and `/data`.
 
 `qmon.sh` talks to the QEMU monitor socket (`/tmp/berrry-qemu-$UID.sock`).
 `mouse_move` is relative. The kernel starts the pointer at the screen
@@ -115,7 +118,19 @@ center (400,300).
 - **ramfs.** The tar module is served in place: no copy, read-only bytes.
   A write copies the file into the heap. `mkdir`, `rename` (for the
   engine's atomic state writes), `unlink` and `opendir`/`readdir` work.
-  State lives in `/vibe/state` and is lost at power-off.
+- **Disk (ata.zig, fat32.zig, persist.zig).** ATA PIO on the primary
+  master, polled (nIEN), LBA28, up to 256 sectors per command, FLUSH
+  CACHE after every write. FAT32 with long file names: 8.3 aliases with
+  `~N` tails, LFN checksums, directories that grow, all FAT copies
+  written. The whole FAT is cached (512 KiB for the 128 MiB partition)
+  with a dirty bit per FAT sector. `persist.zig` mounts partition 2 of
+  the MBR, loads `/state` and `/data` into `/vibe/state` and
+  `/vibe/data` at boot (16 files in 11-22 ms in QEMU), then writes
+  through: `vfs.zig` reports every create/write/truncate/unlink/rename/
+  mkdir, and the main loop flushes at most once a second (one note edit:
+  1-2 files, 3-19 ms). A file whose content hash matches what is on disk
+  is skipped, and so is a deleted file that never reached the disk (the
+  engine's atomic-save tmp files), so an idle system writes nothing.
 
 ## The libc (libc.zig, fmt.zig)
 
@@ -212,6 +227,7 @@ and a `kbd:<lowercased name>` hit through `dispatch_hit_input`.
 | M3 engine renders `app.clock@full` | done | `m3.png` (first frame ~105 ms in QEMU TCG) |
 | M4 mouse as touch, launcher, app, Back | done | `m4-*.png`: welcome, Skip, page to the grid, Notes, type "Hi zig", Enter, Escape, Back button |
 | M5 boots into the launcher; DOSBox-X | done | `m5-home.png` (default boot, no `/vibe/boot`); DOSBox-X: `dosbox-frame.png` from `--fbdump`, below |
+| M6 state and notes survive a reboot (ATA + FAT32) | done | `persist-sheet.png`: write a note, quit QEMU, boot again; `persist: loaded 16 files`, the nav stack and the note come back; `mtype ::/state/app-notes-full.json` on the host shows it |
 
 ### DOSBox-X
 
@@ -266,8 +282,10 @@ inside Limine.
 
 - Every present is a full 800x600 copy. The engine's dirty tracking
   (`diff_shadow`/`dirty_regions`) could narrow it.
-- No persistence: state and notes live in RAM. A FAT writer on the boot
-  partition (or a second disk) would keep them.
+- The data partition is the only persistent storage. The rest of the
+  ramfs is read-only from the image, and a write outside `/vibe/state`
+  and `/vibe/data` is lost at power-off. No fsck: a power cut during a
+  flush can leave lost clusters (FSInfo free counts are marked unknown).
 - No network, audio, PTY or threads. Capability-gated apps hide or show
   their unavailable state.
 - No HarfBuzz (see above).

@@ -1,13 +1,19 @@
 #!/bin/sh
 # Build the Berrry OS bare-metal disk image:
-#   build/baremetal/disk.img   64 MiB, MBR, one FAT32 partition, Limine (BIOS)
-#     /boot/limine/limine-bios.sys  /boot/limine/limine.conf
-#     /boot/berrry.elf              the Zig kernel + engine (multiboot1)
-#     /boot/root.tar                ramfs: the widget tree + fonts
+#   build/baremetal/disk.img   192 MiB, MBR, Limine (BIOS)
+#     partition 1: 63 MiB FAT32 boot volume
+#       /boot/limine/limine-bios.sys  /boot/limine/limine.conf
+#       /boot/berrry.elf              the Zig kernel + engine (multiboot1)
+#       /boot/root.tar                ramfs: the widget tree + fonts
+#     partition 2: 128 MiB FAT32 data volume (1 KiB clusters, 130k+ of them)
+#       /state /data                  /vibe/state and /vibe/data, written
+#                                     through by the kernel (persist.zig)
+#   The data partition is carried over from the previous disk.img when there
+#   is one (--fresh-data starts it empty).
 #
 #   tools/baremetal/mk-image.sh [--demo] [--boot SPEC] [--overlay-keyboard] [--tiny]
 #                               [--tz +HHMM] [--rtc-local] [--cpu pentium|pentiumpro]
-#                               [--fbdump SEC]
+#                               [--fbdump SEC] [--fresh-data]
 #
 # --fbdump SEC: SEC seconds after boot the kernel dumps the panel (half
 # size) to port 0xE9 once; tools/baremetal/e9-frame.py makes a PNG of it.
@@ -32,6 +38,7 @@ TINY=false
 TZ_OFF="$(date +%z)"
 RTC=utc
 CPU=pentium  # i586: DOSBox-X cannot run CMOV (build.zig)
+FRESH_DATA=false
 FBDUMP=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -42,6 +49,7 @@ while [ $# -gt 0 ]; do
     --tz) TZ_OFF="$2"; shift ;;
     --rtc-local) RTC=local ;;
     --cpu) CPU="$2"; shift ;;
+    --fresh-data) FRESH_DATA=true ;;
     --fbdump) FBDUMP="$2"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
@@ -99,9 +107,16 @@ rm -f "$ROOTTAR"
 
 # ---- disk image ----------------------------------------------------------------------
 IMG="$OUT/disk.img"
-SECTORS=131072              # 64 MiB
 PSTART=2048
-PSIZE=$((SECTORS - PSTART))
+PSIZE=$((131072 - PSTART))  # boot partition: 1 MiB .. 64 MiB
+DSTART=131072
+DSIZE=262144                # data partition: 128 MiB
+SECTORS=$((DSTART + DSIZE)) # 192 MiB
+OLD_DATA="$OUT/data-part.img"
+rm -f "$OLD_DATA"
+if [ "$FRESH_DATA" = false ] && [ -f "$IMG" ] && [ "$(wc -c < "$IMG" | tr -d ' ')" -eq $((SECTORS * 512)) ]; then
+  dd if="$IMG" of="$OLD_DATA" bs=512 skip=$DSTART count=$DSIZE 2>/dev/null
+fi
 rm -f "$IMG"
 dd if=/dev/zero of="$IMG" bs=512 count=$SECTORS 2>/dev/null
 # One bootable FAT32 (LBA) partition at 1 MiB. Bytes: status, CHS, type,
@@ -109,6 +124,11 @@ dd if=/dev/zero of="$IMG" bs=512 count=$SECTORS 2>/dev/null
 printf '\200\376\377\377\014\376\377\377\000\010\000\000\000\000\000\000' | dd of="$IMG" bs=1 seek=446 conv=notrunc 2>/dev/null
 # the sector count (bytes 458-461), little endian:
 printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $((PSIZE & 255)) $(((PSIZE >> 8) & 255)) $(((PSIZE >> 16) & 255)) $(((PSIZE >> 24) & 255)))" | dd of="$IMG" bs=1 seek=458 conv=notrunc 2>/dev/null
+# Partition 2: FAT32 (LBA), not bootable.
+printf '\000\376\377\377\014\376\377\377' | dd of="$IMG" bs=1 seek=462 conv=notrunc 2>/dev/null
+le32() { printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $(($1 & 255)) $((($1 >> 8) & 255)) $((($1 >> 16) & 255)) $((($1 >> 24) & 255)))"; }
+le32 $DSTART | dd of="$IMG" bs=1 seek=470 conv=notrunc 2>/dev/null
+le32 $DSIZE | dd of="$IMG" bs=1 seek=474 conv=notrunc 2>/dev/null
 printf '\125\252' | dd of="$IMG" bs=1 seek=510 conv=notrunc 2>/dev/null
 export MTOOLS_SKIP_CHECK=1
 P="$IMG@@$((PSTART * 512))"
@@ -128,4 +148,14 @@ EOF
 mcopy -i "$P" "$LIMINE_DIR/limine-bios.sys" "$OUT/limine.conf" ::/boot/limine/
 mcopy -i "$P" "$KERNEL" "$ROOTTAR" ::/boot/
 "$LIMINE_DIR/limine" bios-install "$IMG" >/dev/null
+if [ -f "$OLD_DATA" ]; then
+  dd if="$OLD_DATA" of="$IMG" bs=512 seek=$DSTART conv=notrunc 2>/dev/null
+  rm -f "$OLD_DATA"
+  echo "data partition: kept from the previous image"
+else
+  D="$IMG@@$((DSTART * 512))"
+  mformat -i "$D" -F -c 2 -T $DSIZE -v BDATA ::
+  mmd -i "$D" ::/state ::/data
+  echo "data partition: fresh"
+fi
 echo "image: $IMG ($(du -h "$ROOTTAR" | cut -f1) ramfs, kernel $(du -h "$KERNEL" | cut -f1))"
