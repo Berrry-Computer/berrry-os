@@ -107,6 +107,9 @@ typedef struct {
     /* Fields an explicit to() has taken over; a declaration no longer seeds
      * them (see card_impl). */
     uint8_t moved_mask;
+    /* Origin (child offset) of the last declaration; a change moves the layer. */
+    float origin_x, origin_y;
+    uint8_t has_origin;
     uint32_t soa_owned_mask;
     /* Legacy cx/cy/scale/rotation/opacity + w/h changed outside the animation
      * tick and still owe the SoA arrays a copy. */

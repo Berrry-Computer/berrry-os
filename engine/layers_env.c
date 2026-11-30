@@ -1007,6 +1007,9 @@ LAYERS_FN(js_layers_card) {
     card.label = label;
     card.hit = hit;
     card.route_owner = layer_owner(r);
+    card.origin_x = (float)LAYER_OX(r);
+    card.origin_y = (float)LAYER_OY(r);
+    card.has_origin = 1;
     LayerTarget initial;
     memset(&initial, 0, sizeof(initial));
     int has_cx = 0, has_cy = 0, has_scale = 0, has_rot = 0, has_op = 0;

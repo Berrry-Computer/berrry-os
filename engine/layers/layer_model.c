@@ -659,6 +659,27 @@ static int card_impl(LayerEngine* e, const char* owner, const char* key,
     }
     Layer* l = &e->layers[idx];
     l->seen_generation = e->generation;
+    /* The widget that owns this layer was placed somewhere else since the
+     * last declaration (a retained child whose host dropped its header after
+     * the first frame). Its cx/cy are widget-local, so the layout re-declares
+     * the same values and sends no to(); a layer to() has moved no longer
+     * re-seeds from card(). Without this its hit zone stayed where the child
+     * used to be: app.map's Back in app.modal_host answered 79px below the
+     * button. Root layers only: a child layer rides its parent. */
+    if (c->has_origin) {
+        if (!created && l->has_origin && l->parent_slot < 0 &&
+            (l->origin_x != c->origin_x || l->origin_y != c->origin_y)) {
+            float d[2] = { c->origin_x - l->origin_x, c->origin_y - l->origin_y };
+            for (int f = 0; f < 2; f++) {
+                if (d[f] == 0) continue;
+                l->model[f] += d[f]; l->present[f] += d[f]; l->seed[f] += d[f];
+                l->anim[f].from += d[f]; l->anim[f].to += d[f];
+            }
+            l->legacy_dirty = 1;
+            e->dirty = 1;
+        }
+        l->origin_x = c->origin_x; l->origin_y = c->origin_y; l->has_origin = 1;
+    }
     copy_str(l->hit, sizeof(l->hit), c->hit);
     copy_str(l->route_owner, sizeof(l->route_owner), c->route_owner);
     if (l->z != c->z) e->order_dirty = 1;
