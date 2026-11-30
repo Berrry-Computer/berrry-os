@@ -45,7 +45,7 @@ var BOX_BOT_RE = /^\+-+\+?$/;                              // bottom rule (trail
 
 function trim(s) {
     return (s || '')
-        .replace(/^\s*\u2022\s+/, '')  // assistant prose bullet before widget boxes
+        .replace(/^\s*[\u2022\u25cf\u23fa]\s+/, '')  // assistant bullet (• ● ⏺) before widget boxes
         .replace(/^\s+|\s+$/g, '');
 }
 
