@@ -46,11 +46,14 @@ cycles=max
 vmemsize=8
 [render]
 aspect=false
+[log]
+logfile=$OUT/dosbox-debug.log
+int10=true
 [serial]
 serial1=file file:$OUT/dosbox-serial.log
 [autoexec]
 imgmount 2 "$OUT/disk.img" -t hdd -fs none
-boot -l c
+boot c:
 EOF
 
 set -- -conf "$CONF" -fastlaunch

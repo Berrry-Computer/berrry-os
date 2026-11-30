@@ -14,14 +14,18 @@ pub fn init() void {
     arch.outb(COM1 + 3, 0x03); // 8N1
     arch.outb(COM1 + 2, 0xc7); // FIFO on, cleared
     arch.outb(COM1 + 4, 0x0b);
-    ready = true;
+    // No UART answers with 0xff everywhere: probe the scratch register.
+    arch.outb(COM1 + 7, 0x5a);
+    ready = arch.inb(COM1 + 7) == 0x5a;
 }
 
 pub fn putc(c: u8) void {
     if (!ready) return;
     var spins: u32 = 0;
     while (arch.inb(COM1 + 5) & 0x20 == 0) : (spins += 1) {
-        if (spins > 100000) return; // no UART: don't hang
+        // DOSBox-X paces the UART at the real baud rate: wait it out
+        // (QEMU's is always empty). The bound only guards a wedged port.
+        if (spins > 50_000_000) return;
     }
     arch.outb(COM1, c);
 }

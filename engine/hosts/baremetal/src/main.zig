@@ -63,6 +63,9 @@ comptime {
         \\  xor %ebp, %ebp
         \\  push %ebx
         \\  push %eax
+        \\  mov $0xff, %al
+        \\  outb %al, $0x21
+        \\  outb %al, $0xa1
         \\  call kmain
         \\1:
         \\  cli

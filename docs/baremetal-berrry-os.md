@@ -186,9 +186,53 @@ and a `kbd:<lowercased name>` hit through `dispatch_hit_input`.
 | M2 heap + libc + ramfs, QuickJS `1+1` | done | serial: `ramfs: mounted root.tar: 433 files`, `quickjs: 1+1 = 2` |
 | M3 engine renders `app.clock@full` | done | `m3.png` (first frame ~105 ms in QEMU TCG) |
 | M4 mouse as touch, launcher, app, Back | done | `m4-*.png`: welcome, Skip, page to the grid, Notes, type "Hi zig", Enter, Escape, Back button |
-| M5 boots into the launcher; DOSBox-X | QEMU done; DOSBox-X see below | |
+| M5 boots into the launcher; DOSBox-X | QEMU done; DOSBox-X partial | `m5-home.png` (default boot, no `/vibe/boot`); DOSBox-X below |
 
-DOSBox-X: see "Limits and next steps".
+### DOSBox-X (partial)
+
+`run-dosbox.sh` writes a conf and boots the disk with
+`imgmount 2 disk.img -t hdd -fs none` then `boot c:`. The `-l` option is
+ignored by this DOSBox-X (2026.01.02), so `boot -l c` does nothing. The
+machine is `svga_s3` with 512 MB, a `pentium_iii` CPU, and the dynamic
+core.
+
+What works:
+
+- The DOSBox BIOS loads Limine from the MBR.
+- Limine sets VESA mode 0x115 (800x600x32).
+- Limine enters the kernel: `berrry` appears on COM1
+  (`build/baremetal/dosbox-serial.log`).
+
+What does not:
+
+- Within a millisecond of kernel entry, DOSBox-X stops with
+  `E_Exit: Illegal descriptor type C for int D`. That is a #GP delivered
+  through the loader's IDT, because ours is not installed yet.
+- Bisecting with `cli; hlt` placed right after the banner gives no fault,
+  so the fault comes from the kernel's next instructions, while
+  `serial.putc` polls the UART's LSR.
+- Masking both PICs at `_start` changes nothing, so it is not a stray
+  IRQ.
+- The `normal` core segfaults DOSBox-X itself inside Limine.
+- Limine reads the 9 MB of kernel and ramfs through BIOS int13. That takes
+  minutes under DOSBox, and some runs never got past it within 9 minutes.
+- No window is available in this environment: SDL/OpenGL and the surface
+  output both segfault, so runs used `SDL_VIDEODRIVER=dummy` and there is
+  no screenshot.
+
+Next things to try:
+
+- Install the IDT before the first serial write, so the #GP is reported
+  with its eip.
+- Turn the UART FIFO off.
+- Try `cputype=ppro_slow` or `core=full`.
+
+Two DOSBox fixes went into the kernel along the way:
+
+- **Serial pacing.** The UART is paced at the real baud rate, so
+  `serial.putc` waits up to 50M polls rather than 100k. Detection is now
+  the UART scratch register.
+- **PIC masking.** Both PICs are masked at `_start`.
 
 ## Limits and next steps
 
