@@ -1,9 +1,21 @@
 {
   "pages": [
-    { "title": "Map: states", "spec": "app.mapstates@full()" },
-    { "title": "Map: widgets", "spec": "app.mapwidgets@full()" },
     {
-      "type": "slide", "title": "Handoffs", "heading": "Handoffs (cacheShared keys)",
+      "title": "Map: states",
+      "spec": "app.mapstates@full()"
+    },
+    {
+      "title": "Map: widgets",
+      "spec": "app.mapwidgets@full()"
+    },
+    {
+      "title": "Map: parts",
+      "spec": "app.mapparts@full()"
+    },
+    {
+      "type": "slide",
+      "title": "Handoffs",
+      "heading": "Handoffs (cacheShared keys)",
       "bullets": [
         "_mapDirections {lat, lon, name} or {query}: Directions from event, SMS, venue detail -> Overview.",
         "_mapPlacePin + _result:mapGoto: openPlace (a place link) -> a starred pin, then its card.",
@@ -15,7 +27,9 @@
       ]
     },
     {
-      "type": "slide", "title": "State held", "heading": "Where the map keeps things",
+      "type": "slide",
+      "title": "State held",
+      "heading": "Where the map keeps things",
       "bullets": [
         "env.state: view (lat, lon, zoom), dir {to, from, mode, phase, step, back}, dirMode, dirNorthUp.",
         "data/routes/<key>.json: routes (slim Valhalla trip); data/cache/maptiles: tiles.",
