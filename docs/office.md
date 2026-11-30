@@ -103,6 +103,12 @@ way.
   from a real PowerPoint file (`lib/_pptxtemplate.js`): each slide clones its
   title slide or its title-and-content slide and gets the page's text;
   pictures, notes, footers and widget pages are listed as not carried.
+- **Comments (.docx).** Word comments read from `comments.xml` onto the
+  block they anchor (a count badge in the margin); the header **Comments**
+  key lists them (author, date, the passage, text) and a tap jumps to the
+  block. `office comment --block N --text ... --by claude` adds a real Word
+  comment (creating `comments.xml` if needed). Block edits keep a
+  paragraph's comment anchors.
 - **Docs are edited by block.** A tap opens one block's Markdown source (a
   paragraph, list item, heading, table); Save replaces exactly those lines,
   so the rest of the file, an agent's formatting included, is untouched.
@@ -138,6 +144,7 @@ node scripts/vibe-data office read --path office/talk.pptx       # deck pages (a
 node scripts/vibe-data office edit --path office/memo.docx --block 2 --text 'New words' --by claude   # tracked change
 node scripts/vibe-data office edit --path office/memo.docx --after -1 --text 'Last paragraph' --by claude
 node scripts/vibe-data office review --path office/memo.docx --accept    # or --reject
+node scripts/vibe-data office comment --path office/memo.docx --block 2 --text 'Is this date fixed?' --by claude
 node scripts/vibe-data office slide --path office/talk.pptx --slide 2 --text '# Plan\n- Ship\n- Review'
 node scripts/vibe-data office slide --path office/talk.pptx --add --text '# Thanks'
 node scripts/vibe-data office convert --path office/memo.doc     # -> office/memo.md

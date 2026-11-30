@@ -50,7 +50,7 @@ function loadDocx(env, path, d) {
   var bytes = env.fs.readBytes(path);
   if (!bytes) return null;
   var r = require('_docx').read(bytes, { revisions: true });
-  d.docx = { bytes: bytes, blocks: r.blocks, rev: r.revisions };
+  d.docx = { bytes: bytes, blocks: r.blocks, rev: r.revisions, comments: r.comments || [] };
   d.kept = r.kept;
   // Edits map block i to paragraph i; if the two ever disagree, stay read-only.
   d.readOnly = MD.blocks(r.md).length !== r.blocks.length;
@@ -151,7 +151,8 @@ function wrapRuns(ctx, runs, w, size, bold) {
 // Removed blocks (outside edit) are interleaved as rows with removed: true.
 function layoutDoc(ctx, env, d) {
   var W = env.w, x0 = PAD + 10, w = W - x0 - PAD, rows = [];
-  var bl = MD.blocks(d.text), ch = d.changes;
+  var bl = MD.blocks(d.text), ch = d.changes, cmts = {};
+  if (d.docx) d.docx.comments.forEach(function (c) { if (c.block >= 0) cmts[c.block] = (cmts[c.block] || 0) + 1; });
   var removedAt = {};
   if (ch) ch.removed.forEach(function (r) { (removedAt[r.before] = removedAt[r.before] || []).push(r.block); });
   function addBlock(b, bi, flags) {
@@ -178,9 +179,10 @@ function layoutDoc(ctx, env, d) {
       return;
     }
     var indent = b.type === 'li' ? u(28) + b.indent * u(24) : b.type === 'quote' ? u(20) : 0;
-    var lines = wrapRuns(ctx, MD.runs(b.text), w - indent, st.size, st.bold);
+    var nc = bi >= 0 && cmts[bi] ? cmts[bi] : 0, badge = nc ? u(34) : 0;
+    var lines = wrapRuns(ctx, MD.runs(b.text), w - indent - badge, st.size, st.bold);
     lines.forEach(function (segs, i) {
-      row(lh + (i === 0 ? st.gap : 0), { kind: 'text', segs: segs, x: x0 + indent, top: i === 0 ? st.gap : 0, lineIdx: i });
+      row(lh + (i === 0 ? st.gap : 0), { kind: 'text', segs: segs, x: x0 + indent, top: i === 0 ? st.gap : 0, lineIdx: i, comments: i === 0 ? nc : 0 });
     });
   }
   bl.forEach(function (b, i) {
@@ -275,6 +277,14 @@ function drawRow(ctx, env, r, y, L) {
     endX = r.x + s.x + sw;
   });
   if (r.removed) ctx.fillRect(r.x, ty + Math.round(r.st.size * 0.55), endX - r.x, 2);
+  if (r.comments) {
+    // Comment badge at the right margin: a filled tab with the count.
+    var bw = u(28), bx = env.w - PAD - bw, bh = r.st.size + u(4);
+    ctx.fillRoundRect(bx, ty - u(2), bw, bh, u(4));
+    ctx.setColor('#FFFFFF'); ctx.setFont(FONT.small, 'bold');
+    var ct = String(r.comments); ctx.fillText(ct, bx + (bw - ctx.measureText(ct).width) / 2, ty + (bh - FONT.small) / 2 - u(2));
+    ctx.setColor('#000000');
+  }
 }
 
 function drawList(ctx, env) {
@@ -340,6 +350,37 @@ function drawFooter(ctx, env, d, s, page, total) {
 // Height the footer takes: the change strip, or the shared compact pager.
 function footerH(env, d) { return changeCount(d) ? KEY_H : uiCompactPagerHeight(env) + GAP; }
 
+// Comments: one card each (author, date, the passage, the text), paged.
+function drawComments(ctx, env, d, s, y) {
+  var W = env.w, ph = uiCompactPagerHeight(env), bottom = env.h - GAP - ph - GAP, bl = MD.blocks(d.text);
+  var cards = [], cur = [], cy = y + GAP;
+  d.docx.comments.forEach(function (c, i) {
+    ctx.setFont(FONT.body);
+    var body = wrapText(ctx, c.text || '', W - PAD * 2 - u(16));
+    var on = c.block >= 0 && bl[c.block] ? String(bl[c.block].text || bl[c.block].src || '').replace(/[*~`#>]/g, '') : '(no text it points at)';
+    var h = u(16) + FONT.small + u(8) + FONT.small + u(8) + body.length * (FONT.body + u(6)) + u(12);
+    if (cy + h > bottom && cur.length) { cards.push(cur); cur = []; cy = y + GAP; }
+    cur.push({ c: c, i: i, h: h, body: body, on: on }); cy += h + GAP;
+  });
+  if (cur.length) cards.push(cur);
+  var page = Math.min(s.cpage || 0, Math.max(0, cards.length - 1));
+  cy = y + GAP;
+  (cards[page] || []).forEach(function (k) {
+    ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(PAD, cy, W - PAD * 2, k.h); ctx.setLineWidth(1);
+    env.hitZone(PAD, cy, W - PAD * 2, k.h, 'cmt:' + k.i);
+    var x = PAD + u(8), ty = cy + u(8);
+    ctx.setFont(FONT.small, 'bold'); ctx.fillText((k.c.author || 'Someone') + (k.c.date ? '  ·  ' + k.c.date.slice(0, 10) : ''), x, ty, W - PAD * 2 - u(16));
+    ty += FONT.small + u(8);
+    ctx.setFont(FONT.small); ctx.fillText('On: ' + k.on, x, ty, W - PAD * 2 - u(16));
+    ty += FONT.small + u(8);
+    ctx.setFont(FONT.body);
+    k.body.forEach(function (l) { ctx.fillText(l, x, ty); ty += FONT.body + u(6); });
+    cy += k.h + GAP;
+  });
+  drawPageIndicator(ctx, env, page, cards.length, PAD, env.h - GAP - ph, W - PAD * 2, ph);
+  lastPages[d.path + '#c'] = { total: cards.length };
+}
+
 function drawEditor(ctx, env, d, s) {
   // The sheet sits above the soft / overlay keyboard, sized to its lines.
   if (env.showKeyboard) env.showKeyboard('text');   // sets keyboardInset for this frame
@@ -401,6 +442,20 @@ function onDocInput(env, d, s) {
     return f.changed ? claimed() : (hit ? claimed(false) : false);
   }
   d.note = null;
+  if (hit === 'comments') { s.view = s.view === 'comments' ? null : 'comments'; s.cpage = 0; return claimed(); }
+  if (s.view === 'comments') {
+    var CP = lastPages[d.path + '#c'] || { total: 1 }, csw = inp.swipe && inp.swipe.active && inp.swipe.dir;
+    if (hit === '_page_next' || csw === 'left') { s.cpage = Math.min(CP.total - 1, (s.cpage || 0) + 1); return claimed(); }
+    if (hit === '_page_prev' || csw === 'right') { s.cpage = Math.max(0, (s.cpage || 0) - 1); return claimed(); }
+    if (hit && hit.indexOf('cmt:') === 0) {
+      var cm = d.docx.comments[+hit.slice(4)];
+      s.view = null;
+      if (cm && cm.block >= 0) { var cb = MD.blocks(d.text)[cm.block]; if (cb) s.gotoLine = cb.line0 + 1; }
+      return claimed();
+    }
+    if (key === 'Escape') { s.view = null; return claimed(); }
+    return false;
+  }
   if (d.docx && (hit === 'accept' || hit === 'reject')) {
     var DXr = require('_docx');
     writeDocx(env, d, hit === 'accept' ? DXr.accept(d.docx.bytes) : DXr.reject(d.docx.bytes));
@@ -489,7 +544,11 @@ module.exports = {
     if (!pathOf(env)) { drawList(ctx, env); return; }
     var s = env.state, d = doc(env), name = pathOf(env).split('/').pop().replace(/\.(md|markdown|txt|docx?)$/i, '');
     ctx.clear('#FFFFFF');
-    var y = drawHeader(ctx, env, name, d && d.readOnly && !d.docx && !d.err ? { actions: [{ label: 'Save as .md', id: 'saveas', filled: true }] } : undefined);
+    var nCm = d && d.docx ? d.docx.comments.length : 0;
+    var hdrActs = d && d.readOnly && !d.docx && !d.err ? [{ label: 'Save as .md', id: 'saveas', filled: true }]
+                : nCm ? [{ label: s.view === 'comments' ? 'Text' : 'Comments ' + nCm, id: 'comments' }] : undefined;
+    if (!nCm && s.view === 'comments') s.view = null;
+    var y = drawHeader(ctx, env, name, hdrActs ? { actions: hdrActs } : undefined);
     if (!d || d.err) { drawEmptyState(ctx, env, y + PAD, { title: 'Cannot open ' + name, body: d && d.err ? d.err : 'The file is missing.' }); return; }
     if (d.readOnly) {
       ctx.setColor('#E0E0E0'); ctx.fillRect(0, y, env.w, u(56)); ctx.setColor('#000000');
@@ -504,6 +563,7 @@ module.exports = {
       ctx.setFont(FONT.small, 'bold'); ctx.fillText(d.note, PAD, y + u(12), env.w - PAD * 2); ctx.setColor('#000000');
       y += u(40);
     }
+    if (s.view === 'comments') { drawComments(ctx, env, d, s, y); publish(env, d, s, []); env.timer(2000); return; }
     var L = layoutDoc(ctx, env, d);
     var pages = paginate(L.rows, env.h - footerH(env, d) - y - GAP);
     if (s.gotoLine) {

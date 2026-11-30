@@ -21,6 +21,8 @@
 //   vibe-data office cols --path office/trip.xlsx --insert C [--count 1]               (--delete C)
 //       formulas on every sheet follow; an .xlsx sheet with merged cells, conditional
 //       formats, validation, tables, filters, hyperlinks or named ranges is refused
+//   vibe-data office comment --path office/memo.docx --block 2 --text 'Is this date fixed?' [--by claude]
+//       a Word comment anchored on the block (read lists comments with their blocks)
 //   vibe-data office review --path office/memo.docx --accept | --reject   all tracked changes
 //   vibe-data office slide --path office/talk.pptx --slide 2 --text '# Title\n- point' [--by claude]
 //       replace slide N (1-based); --add [--after N] inserts, --delete removes; .pptx or pages.json
@@ -134,7 +136,7 @@ module.exports = {
       var bx = env.fs.readBytes(ap);
       if (!bx) throw new Error('cannot read ' + ap);
       var rx = require('_docx').read(bx, { revisions: true });
-      return { path: ap, readOnly: false, kept: rx.kept, tracked: rx.revisions, markdown: rx.md,
+      return { path: ap, readOnly: false, kept: rx.kept, tracked: rx.revisions, comments: rx.comments, markdown: rx.md,
                blocks: MD.blocks(rx.md).map(function (b, i) { return { block: i, type: rx.blocks[i] ? rx.blocks[i].type : b.type, tracked: !!(rx.blocks[i] && rx.blocks[i].rev), text: b.src.replace(/^\u200B/, '') }; }) };
     }
     if (isWord(ap)) { var w = wordMd(env, ap); return { path: ap, readOnly: true, kept: w.kept, markdown: w.md }; }
@@ -226,6 +228,18 @@ module.exports = {
 
   rows: function (env, args) { return shiftIt(env, args, 'row'); },
   cols: function (env, args) { return shiftIt(env, args, 'col'); },
+
+  comment: function (env, args) {
+    var path = need(args, 'path');
+    if (!/\.docx$/i.test(path)) throw new Error('comments are for .docx');
+    var bytes = env.fs.readBytes(path);
+    if (!bytes) throw new Error('cannot read ' + path);
+    var by0 = args.by ? String(args.by).charAt(0).toUpperCase() + String(args.by).slice(1) : 'Agent';
+    var out = require('_docx').comment(bytes, +need(args, 'block'), String(need(args, 'text')).replace(/\\n/g, '\n'), { author: by0 });
+    if (env.fs.writeBytes(path, out) < 0) throw new Error('write failed: ' + path);
+    by(env, args, path);
+    return { path: path, block: +args.block, author: by0, comments: require('_docx').read(out).comments.length };
+  },
 
   review: function (env, args) {
     var path = need(args, 'path');

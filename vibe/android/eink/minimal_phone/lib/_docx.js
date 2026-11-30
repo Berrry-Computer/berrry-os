@@ -12,6 +12,8 @@
 //   insert(u8, after, md, {track, author}) -> u8   new paragraph after block `after` (-1: at the end)
 //   accept(u8) / reject(u8) -> u8               every tracked change in the body
 //   create(md) -> u8                             a new .docx from Markdown (export)
+//   comment(u8, i, text, {author}) -> u8         a Word comment anchored on block i
+//   read(...).comments: [{id, author, date, text, block}]
 // Only word/document.xml changes, and in it only the paragraph touched:
 // pPr (style, numbering) is kept, runs are rebuilt from the Markdown with
 // the first run's formatting. track: true writes a real Word revision
@@ -88,7 +90,7 @@ function readNumbering(xml) {
 // One <w:p>: style, list info and Markdown-ish inline text.
 function paragraph(xml, el, counts, opts) {
   opts = opts || {};
-  var p = { style: null, numId: null, ilvl: 0, outline: null, text: '', rev: false, pics: [] };
+  var p = { style: null, numId: null, ilvl: 0, outline: null, text: '', rev: false, pics: [], cids: [] };
   var inDel = 0, inRun = false, inRPr = false, bold = false, out = [], inInstr = 0;
   X.tags(xml, function (t) {
     if (t.start >= el.inner[1]) return false;
@@ -122,7 +124,7 @@ function paragraph(xml, el, counts, opts) {
     else if ((L === 'drawing' || L === 'pict') && !t.close && !t.self) counts.images++;
     else if ((L === 'blip' || L === 'imagedata') && !t.close) { var at = t.attrs(), rid = at['r:embed'] || at['r:id']; if (rid) p.pics.push({ rid: rid }); }
     else if (L === 'extent' && !t.close && p.pics.length === 0) { var ex = t.attrs(); p.ext = { cx: +ex.cx, cy: +ex.cy }; }
-    else if (L === 'commentReference' && !t.close) counts.comments++;
+    else if ((L === 'commentReference' || L === 'commentRangeStart') && !t.close) { var cid = attr(t, 'id'); if (cid != null && p.cids.indexOf(cid) < 0) { p.cids.push(cid); if (L === 'commentReference') counts.comments++; } }
     else if (L === 'footnoteReference' && !t.close) counts.notes++;
   }, el.inner[0]);
   // Merge runs, wrapping bold stretches in ** (spaces kept outside the stars).
@@ -207,7 +209,7 @@ function read(u8, opts) {
       return;
     }
     if (!p.text) { prevList = false; return; }
-    var b = { type: 'p', start: e.start, end: e.end, rev: p.rev };
+    var b = { type: 'p', start: e.start, end: e.end, rev: p.rev, cids: p.cids };
     var st = styles[p.style] || {}, level = st.level || (p.outline != null && p.outline < 6 ? p.outline + 1 : 0);
     if (level) { b.s = new Array(Math.min(level, 6) + 1).join('#') + ' ' + p.text.replace(/\*\*/g, ''); b.type = 'h'; blocks.push(b); prevList = false; return; }
     if (p.numId != null && p.numId !== '0') {
@@ -232,11 +234,24 @@ function read(u8, opts) {
   });
   var kept = [];
   if (counts.images > 0) kept.push(counts.images + (counts.images === 1 ? ' inline image' : ' inline images'));
-  if (counts.comments) kept.push(counts.comments + (counts.comments === 1 ? ' comment' : ' comments'));
+  // Comments: the text from comments.xml, each on the block it is anchored to.
+  var comments = [], cx = str(files, 'word/comments.xml');
+  if (cx) X.tags(cx, function (t) {
+    if (t.local !== 'comment' || t.close || t.self) return;
+    var el = X.element(cx, t), a = t.attrs(), parts = [];
+    X.tags(cx, function (u) {
+      if (u.start >= el.inner[1]) return false;
+      if (u.local === 'p' && !u.close && !u.self) { var pp = paragraph(cx, X.element(cx, u), { images: 0, comments: 0, changes: 0, notes: 0 }); if (pp.text) parts.push(pp.text); }
+    }, el.inner[0]);
+    var id = a['w:id'], bi = -1;
+    blocks.forEach(function (b, k) { if (bi < 0 && b.cids && b.cids.indexOf(id) >= 0) bi = k; });
+    comments.push({ id: id, author: a['w:author'] || '', date: a['w:date'] || '', text: parts.join(' '), block: bi });
+  });
+  if (counts.comments && !comments.length) kept.push(counts.comments + (counts.comments === 1 ? ' comment' : ' comments'));
   if (counts.changes && !opts.revisions) kept.push(counts.changes + ' tracked ' + (counts.changes === 1 ? 'change' : 'changes') + ' (shown accepted)');
   if (counts.notes) kept.push(counts.notes + ' footnotes');
   if (Object.keys(files).some(function (k) { return /^word\/(header|footer)\d*\.xml$/.test(k); })) kept.push('headers and footers');
-  return { md: md + '\n', kept: kept, revisions: { count: counts.changes, authors: counts.authors },
+  return { md: md + '\n', kept: kept, revisions: { count: counts.changes, authors: counts.authors }, comments: comments,
            blocks: blocks.map(function (b) { return { type: b.type, start: b.start, end: b.end, rev: !!b.rev }; }) };
 }
 
@@ -410,15 +425,26 @@ function edit(u8, i, md, opts) {
   if (k.b.rev) throw new Error('this paragraph has tracked changes: accept or reject them first');
   var text = textOf(md), id = nextId(doc);
   var open0 = /^<w:p\b[^>]*>/.exec(p)[0], pPr = pPrOf(p), runs = runsOf(p), rpr = baseRPr(p);
-  if (!opts.track) out = text ? open0 + pPr + runsXml(text, rpr) + '</w:p>' : '';
+  // Comment anchors stay on the paragraph: range marks around the new text,
+  // the reference runs after it (never inside a deletion).
+  var refs = runs.filter(function (r) { return /<w:commentReference\b/.test(r); });
+  runs = runs.filter(function (r) { return !/<w:commentReference\b/.test(r); });
+  var cs = (p.match(/<w:commentRangeStart\b[^>]*\/>/g) || []).join(''), ce = (p.match(/<w:commentRangeEnd\b[^>]*\/>/g) || []).join('');
+  if (refs.length || cs) {
+    pPr = pPr + cs;
+    var tail = ce + refs.join('');
+    var close0 = '</w:p>';
+    var wrap = function (x) { return x ? x.replace(/<\/w:p>$/, tail + close0) : x; };
+  } else var wrap = function (x) { return x; };
+  if (!opts.track) out = text ? wrap(open0 + pPr + runsXml(text, rpr) + '</w:p>') : '';
   else if (!text) {
     // Deleted paragraph: its runs and its paragraph mark.
     var mark = '<w:rPr><w:del' + revAttrs(id + 1, opts) + '/></w:rPr>';
     var pp = pPr ? (/<\/w:pPr>$/.test(pPr) ? pPr.replace(/<w:rPr>[\s\S]*?<\/w:rPr>/, '').replace(/<\/w:pPr>$/, mark + '</w:pPr>') : '<w:pPr>' + mark + '</w:pPr>') : '<w:pPr>' + mark + '</w:pPr>';
     out = open0 + pp + '<w:del' + revAttrs(id, opts) + '>' + toDel(runs) + '</w:del></w:p>';
   } else {
-    out = open0 + pPr + (runs.length ? '<w:del' + revAttrs(id, opts) + '>' + toDel(runs) + '</w:del>' : '') +
-          '<w:ins' + revAttrs(id + 1, opts) + '>' + runsXml(text, rpr) + '</w:ins></w:p>';
+    out = wrap(open0 + pPr + (runs.length ? '<w:del' + revAttrs(id, opts) + '>' + toDel(runs) + '</w:del>' : '') +
+          '<w:ins' + revAttrs(id + 1, opts) + '>' + runsXml(text, rpr) + '</w:ins></w:p>');
   }
   return save(k.o, doc.slice(0, k.b.start) + out + doc.slice(k.b.end));
 }
@@ -568,7 +594,41 @@ function create(md) {
   return Z.zipSync(bin, { level: 6 });
 }
 
+// A comment from `author` on block i: comments.xml (created with its rel and
+// content type if the file has none) plus range marks and a reference run in
+// the paragraph. Word shows it like any other comment.
+function comment(u8, i, text, opts) {
+  opts = opts || {};
+  var o = open(u8), r = read(u8), b = r.blocks[i];
+  if (!b) throw new Error('no block ' + i + ' (have ' + r.blocks.length + ')');
+  if (b.type === 'table') throw new Error('comment on a paragraph, not a table');
+  var files = {}, k;
+  for (k in o.files) files[k] = o.files[k];
+  var cxml = str(files, 'word/comments.xml'), id = 0, m, re = /w:id="(\d+)"/g;
+  if (cxml) while ((m = re.exec(cxml))) id = Math.max(id, +m[1] + 1);
+  var dm, dre = /<w:comment(?:RangeStart|RangeEnd|Reference)\b[^>]*w:id="(\d+)"/g;
+  while ((dm = dre.exec(o.doc))) id = Math.max(id, +dm[1] + 1);
+  var author = opts.author || 'Agent', date = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  var initials = author.split(/\s+/).map(function (w) { return w.charAt(0).toUpperCase(); }).join('').slice(0, 3);
+  var c = '<w:comment w:id="' + id + '" w:author="' + X.encodeAttr(author) + '" w:date="' + date + '" w:initials="' + X.encodeAttr(initials) + '">' +
+          String(text).split(/\n+/).map(function (t) { return '<w:p><w:r><w:t xml:space="preserve">' + X.encode(t) + '</w:t></w:r></w:p>'; }).join('') + '</w:comment>';
+  if (cxml) files['word/comments.xml'] = Z.strToU8(cxml.replace(/<\/w:comments>\s*$/, c + '</w:comments>'));
+  else {
+    files['word/comments.xml'] = Z.strToU8('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:comments ' + W_NS + '>' + c + '</w:comments>');
+    var rp = 'word/_rels/document.xml.rels', rx = str(files, rp) || '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>', n = 1;
+    while (new RegExp('Id="rId' + n + '"').test(rx)) n++;
+    files[rp] = Z.strToU8(rx.replace('</Relationships>', '<Relationship Id="rId' + n + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>'));
+    if (files['[Content_Types].xml']) files['[Content_Types].xml'] = Z.strToU8(str(files, '[Content_Types].xml').replace('</Types>', '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>'));
+  }
+  // Range around the paragraph's runs, then the reference run.
+  var p = o.doc.slice(b.start, b.end), pPr = pPrOf(p), open0 = /^<w:p\b[^>]*>/.exec(p)[0];
+  var head = open0 + pPr, rest = p.slice(head.length, p.length - '</w:p>'.length);
+  var np = head + '<w:commentRangeStart w:id="' + id + '"/>' + rest + '<w:commentRangeEnd w:id="' + id + '"/><w:r><w:commentReference w:id="' + id + '"/></w:r></w:p>';
+  files['word/document.xml'] = Z.strToU8(o.doc.slice(0, b.start) + np + o.doc.slice(b.end));
+  return Z.zipSync(files, { level: 6 });
+}
+
 // Bytes of a part (a picture) inside the package.
 function part(u8, name) { var f = Z.unzipSync(u8, { filter: function (x) { return x.name === name; } }); return f[name] || null; }
 
-module.exports = { read: read, edit: edit, insert: insert, accept: accept, reject: reject, create: create, part: part };
+module.exports = { read: read, edit: edit, insert: insert, accept: accept, reject: reject, create: create, part: part, comment: comment };
