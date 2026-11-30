@@ -1,5 +1,5 @@
-// Live resource monitor: CPU, memory and Berrry's own process, as rolling
-// graphs. Android sandboxes most of /proc (stat, loadavg, net/dev and thermal
+// Live resource monitor as sweep graphs, two pages: CPU / memory / Berrry's
+// own process, then battery / network / disk. Android sandboxes most of /proc (stat, loadavg, net/dev and thermal
 // are SELinux-denied for apps), so CPU load comes from what an app may read:
 // /proc/stat where it is open (Kindle, root hosts), otherwise per-core cpuidle
 // residency. /proc files report size 0, so they go through readHead, not
@@ -8,6 +8,8 @@ var INTERVALS = [1000, 2000, 5000];
 var CAP = 120;                          // slots per graph
 var SWEEP_GAP = 3;                      // blank slots ahead of the write head
 var CPU_DIR = '/sys/devices/system/cpu';
+var PAGES = 2;
+var stats = require('./_sysstats.js');
 
 var hist = newHist();
 var last = null;                        // previous raw counters
@@ -20,20 +22,27 @@ module.exports = {
   params: {},
 
   init(env) {
-    initState(env, { interval: 2000 });
+    initState(env, { interval: 2000, page: 0 });
     sample(env);
   },
 
   onInput(events, env) {
-    return eachInputEvent(env, events, function(ev) {
-      if (ev.hit === 'rate') {
+    return eachInputEvent(env, events, function(env) {
+      var inp = env.input || {}, hit = inp.hit;
+      var page = env.state.page || 0, before = page;
+      if (inp.swipe && inp.swipe.active) page += inp.swipe.dir === 'left' ? 1 : inp.swipe.dir === 'right' ? -1 : 0;
+      if (inp.key === 'ArrowRight' || hit === '_page_next') page++;
+      if (inp.key === 'ArrowLeft' || hit === '_page_prev') page--;
+      page = clamp(page, 0, PAGES - 1);
+      if (page !== before) { env.state.page = page; return true; }
+      if (hit === 'rate') {
         var i = INTERVALS.indexOf(env.state.interval);
         env.state.interval = INTERVALS[(i + 1) % INTERVALS.length];
         env.cancelTimers();
         env.timer(env.state.interval);
         return true;
       }
-      if (ev.hit === 'clear') {
+      if (hit === 'clear') {
         hist = newHist();
         return true;
       }
@@ -47,54 +56,56 @@ module.exports = {
     env.timer(env.state.interval);
 
     ctx.clear('#FFFFFF');
-    var rate = (env.state.interval / 1000) + 's';
-    var y0 = drawHeader(ctx, env, 'Monitor', { actions: [{ label: rate, id: 'rate' }] }) + GAP;
+    var y0 = drawHeader(ctx, env, 'Monitor', { actions: [{ label: 'Clear', id: 'clear' },
+      { label: (env.state.interval / 1000) + 's · ' +
+        Math.round(CAP * env.state.interval / 60000) + 'm', id: 'rate' }] }) + GAP;
 
     var labelH = FONT.label + GAP;
-    var footH = FONT.small + GAP;
-    var cores = cur && cur.cores ? cur.cores : [];
-    var coreH = cores.length ? uiSize(56, env, { min: 48, max: 96 }) : 0;
-    var gapH = GAP * 2;
-    var avail = env.h - y0 - PAD - footH - labelH * 3 - coreH - gapH * 2;
-    var gh = Math.max(60, Math.floor(avail / 3));
+    var pagerH = uiCompactPagerHeight(env);
     var x = PAD, w = env.w - PAD * 2;
     var c = cur || {};
     var y = y0;
+    var gapH = GAP * 2;
+    var page = env.state.page || 0;
+    var cores = page === 0 && c.cores ? c.cores : [];
+    var coreH = cores.length ? uiSize(56, env, { min: 48, max: 96 }) : 0;
+    var avail = env.h - y0 - GAP - pagerH - labelH * 3 - coreH - gapH * 2;
+    var gh = Math.max(60, Math.floor(avail / 3));
 
-    sectionLabel(ctx, env, 'CPU', y, { right: c.cpu == null ? '' :
-      pct(c.cpu) + (c.ghz ? '  ·  ' + c.ghz.toFixed(1) + ' GHz' : '') });
-    y += labelH;
-    graph(ctx, env, x, y, w, gh, hist.cpu, c.cpu == null);
-    y += gh;
-    if (coreH) { coreBars(ctx, env, x, y + GAP, w, coreH - GAP, cores); y += coreH; }
-    y += gapH;
+    function panel(title, right, series, opts) {
+      sectionLabel(ctx, env, title, y, { right: right || '' });
+      y += labelH;
+      graph(ctx, env, x, y, w, gh, series, opts);
+      y += gh;
+    }
 
-    sectionLabel(ctx, env, 'Memory', y, { right: c.memTotal ? gb(c.memUsed) + ' of ' +
-      gb(c.memTotal) + ' GB  ·  ' + pct(c.mem) : '' });
-    y += labelH;
-    graph(ctx, env, x, y, w, gh, hist.mem, c.mem == null);
-    y += gh + gapH;
+    if (page === 0) {
+      panel('CPU', c.cpu == null ? '' : pct(c.cpu) + (c.ghz ? '  ·  ' + c.ghz.toFixed(1) + ' GHz' : ''),
+        hist.cpu, { missing: c.cpu == null, caption: c.src === 'cpuidle' ? 'estimated from idle time' : '' });
+      if (coreH) { coreBars(ctx, env, x, y + GAP, w, coreH - GAP, cores); y += coreH; }
+      y += gapH;
+      panel('Memory', c.memTotal ? gb(c.memUsed * 1024) + ' of ' + gb(c.memTotal * 1024) +
+        ' GB  ·  ' + pct(c.mem) : '', hist.mem, { missing: c.mem == null });
+      y += gapH;
+      panel('Berrry process', c.app == null ? '' : pct(c.app) +
+        (c.rss ? '  ·  ' + Math.round(c.rss / 1024) + ' MB' : '') +
+        (c.threads ? '  ·  ' + c.threads + ' thr' : ''), hist.app, { missing: c.app == null });
+    } else {
+      var b = c.bat || {};
+      panel('Battery', [b.level != null ? b.level + '%' : '',
+        b.currentMa != null ? Math.round(b.currentMa) + ' mA' : '',
+        b.charging == null ? '' : b.charging ? 'charging' : 'on battery'].filter(Boolean).join('  ·  '),
+        hist.bat, { scale: 'mA', missing: c.bat == null || b.currentMa == null,
+                    none: 'Current not reported' });
+      y += gapH;
+      panel('Network', c.rx == null ? '' : '↓ ' + rate(c.rx) + '   ↑ ' + rate(c.tx),
+        hist.net, { scale: 'B/s', missing: c.rx == null });
+      y += gapH;
+      panel('Disk', c.disk ? gb(c.disk.total - c.disk.free) + ' of ' + gb(c.disk.total) +
+        ' GB used' : '', hist.io, { scale: 'B/s', caption: 'Berrry I/O', missing: c.io == null });
+    }
 
-    sectionLabel(ctx, env, 'Berrry process', y, { right: c.app == null ? '' :
-      pct(c.app) + (c.rss ? '  ·  ' + Math.round(c.rss / 1024) + ' MB' : '') +
-      (c.threads ? '  ·  ' + c.threads + ' thr' : '') });
-    y += labelH;
-    graph(ctx, env, x, y, w, gh, hist.app, c.app == null);
-    y += gh;
-
-    // Footer: window span, battery, and a tap target to reset the history.
-    var span = Math.round(CAP * env.state.interval / 60000);
-    var bat = batteryLevel(env);
-    var foot = 'Last ' + span + ' min' + (c.src ? '  ·  ' + c.src : '') +
-      (bat != null ? '  ·  Battery ' + bat + '%' : '');
-    ctx.setFont(FONT.small);
-    ctx.setColor('#000000');
-    var fy = env.h - PAD - FONT.small;
-    ctx.fillText(foot, PAD, fy, w - 80);
-    var clr = 'Clear';
-    var cw = ctx.measureText(clr).width;
-    ctx.fillText(clr, env.w - PAD - cw, fy);
-    env.hitZone(env.w - PAD - cw - GAP * 2, fy - GAP * 2, cw + GAP * 2 + PAD, FONT.small + GAP * 4, 'clear');
+    drawPageIndicator(ctx, env, page, PAGES, PAD, env.h - GAP - pagerH, w, pagerH);
   },
 
   destroy(env) {
@@ -114,7 +125,9 @@ function readText(env, path) {
 // place. Old pixels never move, so an e-ink frame only changes a sliver at the
 // write head instead of the whole graph shifting (and ghosting) every tick.
 function newHist() {
-  return { cpu: { v: [], n: 0 }, mem: { v: [], n: 0 }, app: { v: [], n: 0 } };
+  var h = {};
+  ['cpu', 'mem', 'app', 'bat', 'net', 'io'].forEach(function(k) { h[k] = { v: [], n: 0 }; });
+  return h;
 }
 
 function push(series, v) {
@@ -253,6 +266,30 @@ function sample(env) {
     if (tm) next.threads = +tm[1];
   }
 
+  // Battery, network (TrafficStats on Android), disk usage + our own I/O.
+  next.bat = stats.battery(env);
+  if (next.bat.currentMa != null) push(hist.bat, next.bat.currentMa);
+  var dts = last ? (t - last.t) / 1000 : 0;
+  var nb = stats.netBytes(env);
+  if (nb) {
+    raw.net = nb;
+    if (last && last.net && dts > 0) {
+      next.rx = Math.max(0, (nb.rx - last.net.rx) / dts);
+      next.tx = Math.max(0, (nb.tx - last.net.tx) / dts);
+      push(hist.net, next.rx + next.tx);
+    }
+  }
+  next.disk = stats.disk(env);
+  var io = readText(env, '/proc/self/io');
+  if (io) {
+    var rb = /read_bytes:\s+(\d+)/.exec(io), wb = /write_bytes:\s+(\d+)/.exec(io);
+    raw.io = (rb ? +rb[1] : 0) + (wb ? +wb[1] : 0);
+    if (last && last.io != null && dts > 0) {
+      next.io = Math.max(0, (raw.io - last.io) / dts);
+      push(hist.io, next.io);
+    }
+  }
+
   if (next.cpu != null) push(hist.cpu, next.cpu);
   if (next.mem != null) push(hist.mem, next.mem);
   if (next.app != null) push(hist.app, next.app);
@@ -264,11 +301,33 @@ function sample(env) {
 // ---- drawing --------------------------------------------------------------
 
 function pct(v) { return Math.round(v * 100) + '%'; }
-function gb(kb) { return (kb / 1048576).toFixed(1); }
+function gb(bytes) { return (bytes / 1073741824).toFixed(1); }
+function rate(bps) {
+  if (bps < 1024) return Math.round(bps) + ' B/s';
+  if (bps < 1048576) return +(bps / 1024).toFixed(bps < 10240 ? 1 : 0) + ' KB/s';
+  return +(bps / 1048576).toFixed(1) + ' MB/s';
+}
+// Axis top for an autoscaled series: 1, 2 or 5 x 10^n above the visible peak,
+// rounded in the unit it is shown in (KB/s, MB/s for byte rates).
+function niceMax(series, bytes) {
+  var m = 0;
+  for (var i = 0; i < series.v.length; i++) if (series.v[i] > m) m = series.v[i];
+  if (m <= 0) return bytes ? 1024 : 1;
+  var unit = !bytes || m < 1024 ? 1 : m < 1048576 ? 1024 : 1048576;
+  m /= unit;
+  var p = Math.pow(10, Math.floor(Math.log(m) / Math.LN10));
+  return unit * (m <= p ? p : m <= 2 * p ? 2 * p : m <= 5 * p ? 5 * p : 10 * p);
+}
 
 // Sweep area graph (see push): fills left to right, then wraps. Black frame and line
 // carry the data; the light fill and the 50% dash are decoration only.
-function graph(ctx, env, x, y, w, h, data, missing) {
+// opts: missing (no reading yet / at all), none (message for that), scale
+// (unit: autoscale the axis instead of 0..1), caption (after the axis label).
+function graph(ctx, env, x, y, w, h, data, opts) {
+  opts = opts || {};
+  var max = opts.scale ? niceMax(data, opts.scale === 'B/s') : 1;
+  var top = !opts.scale ? '100%' : opts.scale === 'B/s' ? rate(max) : max + ' ' + opts.scale;
+  if (opts.caption) top += '  ·  ' + opts.caption;
   var lw = uiLine(env, 2);
   ctx.setColor('#000000');
   ctx.setLineWidth(lw);
@@ -281,9 +340,10 @@ function graph(ctx, env, x, y, w, h, data, missing) {
   ctx.drawLine(ix, iy + Math.floor(ih / 2), ix + iw, iy + Math.floor(ih / 2));
   ctx.setLineDash([]);
 
-  if (missing && data.n < 2) {
+  if (opts.missing && data.n < 2) {
     ctx.setFont(FONT.small);
-    var msg = samples < 2 ? 'Sampling...' : 'Not readable on this device';
+    ctx.setColor('#000000');
+    var msg = samples < 2 ? 'Sampling...' : (opts.none || 'Not readable on this device');
     var mw = ctx.measureText(msg).width;
     ctx.fillText(msg, x + Math.floor((w - mw) / 2), y + Math.floor((h - FONT.small) / 2));
     ctx.setLineWidth(1);
@@ -295,7 +355,7 @@ function graph(ctx, env, x, y, w, h, data, missing) {
   for (var i = 0; i < CAP; i++) {
     var v = data.v[i];
     if (v == null) { if (run.length) runs.push(run); run = []; continue; }
-    run.push(Math.round(ix + i * step), Math.round(iy + ih - clamp(v, 0, 1) * ih));
+    run.push(Math.round(ix + i * step), Math.round(iy + ih - clamp(v / max, 0, 1) * ih));
   }
   if (run.length) runs.push(run);
 
@@ -315,7 +375,7 @@ function graph(ctx, env, x, y, w, h, data, missing) {
   });
   ctx.setLineWidth(1);
   ctx.setFont(FONT.tiny);
-  ctx.fillText('100', ix + GAP / 2, iy + GAP / 2);
+  ctx.fillText(top, ix + GAP / 2, iy + GAP / 2);
 }
 
 // One column per core, filled to its load, numbered underneath.
