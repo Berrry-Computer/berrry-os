@@ -196,3 +196,60 @@ F on-phone  yes       yes      yes   no    large
 - Whether to send risk areas from the phone, or keep `risk.json` on
   the server and send only mode + time. The second sends less data,
   but the user's own avoid marks must still come from the phone.
+
+## Status (November 29, 2026)
+
+Option A is built and on the phone:
+
+```
+scripts/build-risk.mjs   DataSF incidents + 311 needles
+  -> data/summary/sf__risk/risk.json  (1,377 cells)
+lib/_risk.js             score, why, routeScore,
+                         excludes, marks
+lib/_route.js routeSafe  fastest vs alternates,
+                         worst cells excluded
+map@full                 hatched = avoid, dotted =
+                         caution, Risk on/off, tap a
+                         cell: why + Avoid / OK
+_directions.js           "Safer: 3 hotspots · fastest
+                         37 min (9)", "⚠ Busy area
+                         ahead · stay on X"
+```
+
+Checked in test renders: Union Square to 16th & Mission on foot takes
+43 min across 3 hotspots instead of 37 min across 9; driving at night
+from Union Square to Civic Center goes around both hot cells. Not yet
+checked on a real walk with GPS, or at night on the phone.
+
+## Remaining work
+
+Routing
+- Detour waypoints (option B): when every candidate still crosses a
+  hot cell, add a waypoint one cell beside it and ask again.
+- At 20:00 and 06:00 the day/night switch changes the route's cache
+  key, so a trip in progress re-routes. Keep the route a trip started
+  with until it ends.
+- When no alternate is safer, the line says "⚠ N hotspots on route"
+  but offers nothing else; B or C is the answer there.
+- Self-hosted GraphHopper (option C), per the recommendation above.
+
+Data
+- Rebuild daily. `build-risk.mjs` is a one-shot script; it needs a
+  background job (`docs/background-jobs.md`) or a Box cron, plus
+  `risk.reload()` in the app when risk.json changes.
+- More cities. The phone is near Walnut Creek, which has no data.
+  Oakland and Berkeley publish incident data; each city needs its own
+  category mapping in the builder.
+- Car break-ins are undercounted: many vehicle-larceny reports have no
+  coordinates and are dropped.
+- 311 has no drug-activity request type, only needle reports, and its
+  time is when the report was filed.
+- No road-rage field exists; road rage is not counted.
+
+Map
+- Hatching is drawn over the street labels; drawing it between the
+  tile fills and the labels needs a hook in lib/_maprender.js.
+- Marks are per cell and stay on this phone (data/risk/marks.json).
+  No drawn shapes yet, and no sharing.
+- The overview fits the whole route, at zoom 13-14 the hatching is
+  light; fine for now, worth a look on the panel.

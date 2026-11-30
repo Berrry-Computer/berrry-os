@@ -594,7 +594,9 @@ function safetyLine() {
   if (!sf) return '';
   var f = sf.fastest;
   if (!sf.isFastest) {
-    return 'Safer · fastest ' + R.fmtTime(f.time) + (f.hot ? ', ' + f.hot + ' hotspot' + (f.hot > 1 ? 's' : '') : '');
+    // The pick's own count first: "Safer: 2 hotspots · fastest 37 min (9)".
+    return 'Safer: ' + (sf.hot ? sf.hot + ' hotspot' + (sf.hot > 1 ? 's' : '') : 'no hotspots') +
+           ' · fastest ' + R.fmtTime(f.time) + (f.hot ? ' (' + f.hot + ')' : '');
   }
   return sf.hot ? '⚠ ' + sf.hot + ' hotspot' + (sf.hot > 1 ? 's' : '') + ' on route' + via() : '';
 }
