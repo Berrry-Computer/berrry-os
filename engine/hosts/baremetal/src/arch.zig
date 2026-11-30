@@ -178,6 +178,22 @@ pub fn setIrqHandler(irq: u4, h: IrqHandler) void {
     picUnmask(irq);
 }
 
+pub fn irqInUse(irq: u4) bool {
+    return irq_handlers[irq] != null;
+}
+
+/// Mask the line and drop its handler (sb16.zig probes IRQ lines).
+pub fn clearIrqHandler(irq: u4) void {
+    if (irq == 2) {
+        // the cascade stays open
+    } else if (irq < 8) {
+        outb(PIC1 + 1, inb(PIC1 + 1) | (@as(u8, 1) << @intCast(irq)));
+    } else {
+        outb(PIC2 + 1, inb(PIC2 + 1) | (@as(u8, 1) << @intCast(irq - 8)));
+    }
+    irq_handlers[irq] = null;
+}
+
 const exc_names = [_][]const u8{
     "divide error",       "debug",             "NMI",                  "breakpoint",
     "overflow",           "bound range",       "invalid opcode",       "device not available",

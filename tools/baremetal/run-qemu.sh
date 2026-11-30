@@ -3,6 +3,7 @@
 #
 #   tools/baremetal/run-qemu.sh [--demo] [--no-build] [--boot SPEC] [--headless]
 #                               [--bg] [--shot OUT.png --after SEC]
+#                               [--audio OUT.wav|none|coreaudio] [--ac97]
 #
 # Foreground (default): QEMU window, serial on this terminal (-serial stdio).
 # --bg: run detached; serial -> build/baremetal/serial.log, pid ->
@@ -10,6 +11,11 @@
 #   with tools/baremetal/qmon.sh: sendkey, mouse_move, screendump).
 # --shot OUT.png --after SEC: headless, wait SEC seconds, screendump to a PNG,
 #   quit, print the serial log.
+# --audio OUT.wav: an SB16 (ISA, 0x220, IRQ 5, DMA 1/5) whose output QEMU
+#   records to OUT.wav (44.1 kHz stereo s16); `none` or `coreaudio` for the
+#   card without a recording. --ac97: the card is an AC97 (PCI) instead.
+#   Build the image first for a boot test tone:
+#   mk-image.sh --audiotest 'tone 440 1000'; run-qemu.sh --no-build --audio x.wav
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 OUT="$ROOT/build/baremetal"
@@ -19,6 +25,8 @@ HEADLESS=0
 SHOT=""
 AFTER=8
 MKARGS=""
+AUDIO=""
+CARD=sb16
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) MKARGS="$MKARGS --demo" ;;
@@ -28,6 +36,8 @@ while [ $# -gt 0 ]; do
     --bg) BG=1 ;;
     --shot) SHOT="$2"; HEADLESS=1; BG=1; shift ;;
     --after) AFTER="$2"; shift ;;
+    --audio) AUDIO="$2"; shift ;;
+    --ac97) CARD=AC97 ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -42,6 +52,12 @@ DISPLAY_ARG=""
 [ "$HEADLESS" = 1 ] && DISPLAY_ARG="-display none"
 # -cpu pentium3: no SSE2 promises; the kernel is i586 + x87 only.
 QEMU_ARGS="-machine pc -cpu pentium3 -m 512 -drive file=$IMG,format=raw,if=ide -vga std -no-reboot"
+case "$AUDIO" in
+  "") ;;
+  none|coreaudio) QEMU_ARGS="$QEMU_ARGS -audiodev $AUDIO,id=snd -device $CARD,audiodev=snd" ;;
+  *) case "$AUDIO" in /*) ;; *) AUDIO="$PWD/$AUDIO" ;; esac
+     QEMU_ARGS="$QEMU_ARGS -audiodev wav,id=snd,path=$AUDIO -device $CARD,audiodev=snd" ;;
+esac
 
 if [ "$BG" = 0 ]; then
   # shellcheck disable=SC2086

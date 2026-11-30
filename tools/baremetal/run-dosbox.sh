@@ -4,12 +4,21 @@
 #
 #   tools/baremetal/run-dosbox.sh [--no-build] [--boot SPEC] [--time-limit SEC]
 #                                 [--core dynamic|full|normal|simple] [--fbdump SEC]
+#                                 [--audiotest 'tone|js|stream HZ MS'] [--sb 'IRQ DMA HDMA']
+#                                 [--audio-out FILE.raw] [--sbtype sb16|sbpro2|sb2]
 #
 # No window here: proof of a frame is --fbdump (a panel dump on port 0xE9,
 # logged by DOSBox-X's Bochs port) and tools/baremetal/e9-frame.py.
 #
 # DOSBox-X boots a copy (build/baremetal/dosbox-disk.img), so a rebuild
 # can run while it does.
+#
+# Sound: an SB16 at 0x220, IRQ 7, DMA 1, HDMA 5 (DOSBox-X's defaults; the
+# kernel finds the IRQ through the SB16 mixer and confirms it with a forced
+# DSP interrupt). --sb '5 1 5' changes them; --sbtype sbpro2 gives a
+# DSP 3.x card (the 8-bit, 22.05 kHz path). --audio-out FILE.raw records
+# the DOSBox-X mixer through SDL's disk audio driver: raw s16le stereo at
+# 44.1 kHz (no window, no audio device needed).
 #
 # Serial (COM1) goes to build/baremetal/dosbox-serial.log. The S3 Trio64
 # (svga_s3) offers the 800x600x32 VESA mode Limine asks for; the CPU is a
@@ -21,6 +30,12 @@ BUILD=1
 LIMIT=0
 CORE=dynamic
 MKARGS="--rtc-local"  # DOSBox-X keeps the host's local time in the RTC
+AUDIOTEST=""
+SB_IRQ=7
+SB_DMA=1
+SB_HDMA=5
+SBTYPE=sb16
+AUDIO_OUT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-build) BUILD=0 ;;
@@ -28,13 +43,24 @@ while [ $# -gt 0 ]; do
     --time-limit) LIMIT="$2"; shift ;;
     --core) CORE="$2"; shift ;;
     --fbdump) MKARGS="$MKARGS --fbdump $2"; shift ;;
+    --audiotest) AUDIOTEST="$2"; shift ;;
+    --sb) read -r SB_IRQ SB_DMA SB_HDMA <<EOS
+$2
+EOS
+      shift ;;
+    --audio-out) AUDIO_OUT="$2"; shift ;;
+    --sbtype) SBTYPE="$2"; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
 if [ "$BUILD" = 1 ]; then
   # shellcheck disable=SC2086
-  sh "$ROOT/tools/baremetal/mk-image.sh" $MKARGS
+  if [ -n "$AUDIOTEST" ]; then
+    sh "$ROOT/tools/baremetal/mk-image.sh" $MKARGS --audiotest "$AUDIOTEST"
+  else
+    sh "$ROOT/tools/baremetal/mk-image.sh" $MKARGS
+  fi
 fi
 command -v dosbox-x >/dev/null || { echo "dosbox-x not found (brew install dosbox-x)" >&2; exit 1; }
 
@@ -64,6 +90,16 @@ logfile=$OUT/dosbox-debug.log
 int10=true
 [serial]
 serial1=file file:$OUT/dosbox-serial.log
+[mixer]
+nosound=false
+rate=44100
+[sblaster]
+sbtype=$SBTYPE
+sbbase=220
+irq=$SB_IRQ
+dma=$SB_DMA
+hdma=$SB_HDMA
+oplmode=none
 [autoexec]
 imgmount 2 "$OUT/dosbox-disk.img" -t hdd -fs none
 boot c:
@@ -72,4 +108,8 @@ EOF
 set -- -conf "$CONF" -fastlaunch
 [ "$LIMIT" -gt 0 ] && set -- "$@" -time-limit "$LIMIT"
 echo "dosbox-x $*"
+if [ -n "$AUDIO_OUT" ]; then
+  case "$AUDIO_OUT" in /*) ;; *) AUDIO_OUT="$PWD/$AUDIO_OUT" ;; esac
+  export SDL_AUDIODRIVER=disk SDL_DISKAUDIOFILE="$AUDIO_OUT"
+fi
 exec dosbox-x "$@"

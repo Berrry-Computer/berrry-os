@@ -4,7 +4,9 @@
 //! button down/move/up through the input kernel's gesture classifier, the
 //! same path the Kindle and Android hosts take), keys = the PS/2 keyboard
 //! as "kbd:<name>" hits with a full BerrryKeyEvent (Android keycodes).
-//! Files = the ramfs. No network, PTY, audio or threads.
+//! Files = the ramfs. Audio = SB16 (sb16.zig) or AC97 (ac97.zig) through the
+//! mixer (audio.zig), as env.pcm (pcm_js.zig) and BerrryHost.pcm_*. No
+//! network, PTY or threads.
 const std = @import("std");
 const arch = @import("arch.zig");
 const serial = @import("serial.zig");
@@ -21,6 +23,10 @@ const entropy = @import("entropy.zig");
 const berrry_io = @import("io.zig");
 const fiber = @import("fiber.zig");
 const fiber_selftest = @import("fiber_selftest.zig");
+const audio = @import("audio.zig");
+const sb16 = @import("sb16.zig");
+const ac97 = @import("ac97.zig");
+const pcm_js = @import("pcm_js.zig");
 
 /// engine.h, translated by build.zig (addTranslateC; @cImport is gone in 0.17).
 pub const c = @import("engine_c");
@@ -214,7 +220,7 @@ fn hostDescribe(jc: ?*c.JSContext, _: ?*c.Runner, system: c.JSValue, caps: c.JSV
     setBool(jc, caps, "network", false);
     setBool(jc, caps, "pty", false);
     setBool(jc, caps, "terminal", false);
-    setBool(jc, caps, "audio", false);
+    setBool(jc, caps, "audio", audio.driver != null);
     setBool(jc, caps, "webview", false);
     setBool(jc, caps, "androidJni", false);
 }
@@ -235,6 +241,11 @@ fn makeHost() void {
     host_table.battery_percent = hostBattery;
     host_table.keyboard_inset = hostKeyboardInset;
     host_table.keyboard_request = hostKeyboardRequest;
+    host_table.install_env = pcm_js.install;
+    host_table.pcm_open = audio.nativeOpen;
+    host_table.pcm_write = audio.nativeWrite;
+    host_table.pcm_status = audio.nativeStatus;
+    host_table.pcm_close = audio.nativeClose;
     host_table.raster_color = 1;
     host_table.env_layers = 1;
     host_table.layer_cadence = c.LAYER_CADENCE_VSYNC;
@@ -509,6 +520,23 @@ fn pollInput() void {
     }
 }
 
+/// /vibe/audiotest (mk-image.sh --audiotest): "tone HZ MS" plays a sine
+/// from the kernel through the mixer, "js HZ MS" / "stream HZ MS" through
+/// env.pcm (pcm_js.selftest).
+fn audioTest() void {
+    const n = vfs.lookup(VIBE ++ "/audiotest") orelse return;
+    var it = std.mem.tokenizeAny(u8, n.data, " \r\n");
+    const mode = it.next() orelse return;
+    const hz = std.fmt.parseInt(u32, it.next() orelse "440", 10) catch 440;
+    const ms = std.fmt.parseInt(u32, it.next() orelse "1000", 10) catch 1000;
+    if (std.mem.eql(u8, mode, "tone")) {
+        audio.playTone(hz, ms);
+    } else if (std.mem.eql(u8, mode, "js") or std.mem.eql(u8, mode, "stream")) {
+        pcm_js.selftest(ctx, env_obj, mode[0] == 's', hz, ms);
+        c.drain_jobs(ctx);
+    }
+}
+
 // ---- main loop --------------------------------------------------------------------------
 
 pub fn run() void {
@@ -518,14 +546,18 @@ pub fn run() void {
     loadMouseConf();
     mouse_x = @intCast(fb.width / 2);
     mouse_y = @intCast(fb.height / 2);
+    const card = sb16.init() or ac97.init();
     if (!startEngine()) {
         fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
         return;
     }
+    if (card) audioTest();
     var last_report: u64 = 0;
     while (true) {
         pollInput();
         fiber.runReady();
+        audio.tick();
+        if (pcm_js.pump() > 0) c.drain_jobs(ctx);
         if (c.services_tick(ctx) != 0) r.pending_render = 1;
         c.drain_jobs(ctx);
         if (c.handle_pending_navigation(ctx, &r, &mod, ctx_obj, env_obj, &opts, &state_path, &active_spec, &widget_path, &routes) > 0) {
