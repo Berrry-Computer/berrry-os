@@ -7,9 +7,9 @@ const std = @import("std");
 const arch = @import("arch.zig");
 
 pub const Key = struct {
-    name: [24]u8 = [_]u8{0} ** 24,
+    name: [24]u8 = @splat(0),
     name_len: u8 = 0,
-    text: [4]u8 = [_]u8{0} ** 4,
+    text: [4]u8 = @splat(0),
     text_len: u8 = 0,
     code: i32 = 0, // Android keycode
     shift: bool = false,
@@ -52,13 +52,13 @@ var caps = false;
 var ext = false;
 
 const lower = blk: {
-    var t = [_]u8{0} ** 0x60;
+    var t: [0x60]u8 = @splat(0);
     const s = "\x00\x1b1234567890-=\x08\tqwertyuiop[]\n\x00asdfghjkl;'`\x00\\zxcvbnm,./\x00*\x00 ";
     for (s, 0..) |c, i| t[i] = c;
     break :blk t;
 };
 const upper = blk: {
-    var t = [_]u8{0} ** 0x60;
+    var t: [0x60]u8 = @splat(0);
     const s = "\x00\x1b!@#$%^&*()_+\x08\tQWERTYUIOP{}\n\x00ASDFGHJKL:\"~\x00|ZXCVBNM<>?\x00*\x00 ";
     for (s, 0..) |c, i| t[i] = c;
     break :blk t;

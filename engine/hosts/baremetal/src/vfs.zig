@@ -17,7 +17,7 @@ pub const Node = struct {
     len: usize = 0,
     mtime: i64 = 0,
     parent: ?*Node = null,
-    children: std.ArrayListUnmanaged(*Node) = .{},
+    children: std.ArrayList(*Node) = .empty,
 
     pub fn bytes(self: *const Node) []const u8 {
         if (self.buf) |b| return b[0..self.len];

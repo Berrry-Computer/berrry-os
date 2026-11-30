@@ -37,7 +37,7 @@ const classes = blk: {
     }
     break :blk list[0..n].*;
 };
-var free_lists = [_]?*FreeNode{null} ** classes.len;
+var free_lists: [classes.len]?*FreeNode = @splat(null);
 const FreeNode = struct { next: ?*FreeNode };
 
 const LargeNode = struct { next: ?*LargeNode, size: usize };
@@ -167,17 +167,17 @@ pub fn stats() struct { live: usize, peak: usize, used: usize, total: usize } {
 
 // ---- std.mem.Allocator over the same heap ----------------------------------
 
-fn zAlloc(_: *anyopaque, len: usize, ptr_align: u8, _: usize) ?[*]u8 {
-    if (@as(usize, 1) << @intCast(ptr_align) > ALIGN) return null;
+fn zAlloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
+    if (alignment.toByteUnits() > ALIGN) return null;
     return alloc(len);
 }
-fn zResize(_: *anyopaque, buf: []u8, _: u8, new_len: usize, _: usize) bool {
+fn zResize(_: *anyopaque, buf: []u8, _: std.mem.Alignment, new_len: usize, _: usize) bool {
     return new_len <= usable(buf.ptr);
 }
-fn zFree(_: *anyopaque, buf: []u8, _: u8, _: usize) void {
+fn zFree(_: *anyopaque, buf: []u8, _: std.mem.Alignment, _: usize) void {
     free(buf.ptr);
 }
 pub const allocator = std.mem.Allocator{
     .ptr = undefined,
-    .vtable = &.{ .alloc = zAlloc, .resize = zResize, .free = zFree },
+    .vtable = &.{ .alloc = zAlloc, .resize = zResize, .remap = std.mem.Allocator.noRemap, .free = zFree },
 };

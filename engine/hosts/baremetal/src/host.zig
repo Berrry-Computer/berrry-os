@@ -1,5 +1,5 @@
 //! The BerrryHost for bare x86, in Zig: fills the engine's host table
-//! (engine/berrry_host.h) with callconv(.C) hooks and runs the main loop.
+//! (engine/berrry_host.h) with callconv(.c) hooks and runs the main loop.
 //! Display = the loader's linear framebuffer, touch = the PS/2 mouse (left
 //! button down/move/up through the input kernel's gesture classifier, the
 //! same path the Kindle and Android hosts take), keys = the PS/2 keyboard
@@ -16,9 +16,8 @@ const fb = @import("fb.zig");
 const kbd = @import("kbd.zig");
 const mouse = @import("mouse.zig");
 
-pub const c = @cImport({
-    @cInclude("engine.h");
-});
+/// engine.h, translated by build.zig (addTranslateC; @cImport is gone in 0.17).
+pub const c = @import("engine_c");
 
 const VIBE = "/vibe";
 const PLATFORM = VIBE ++ "/android/eink/minimal_phone";
@@ -54,7 +53,7 @@ var mouse_y: i32 = 0;
 var next_tick: i64 = 0;
 var frames: u32 = 0;
 
-fn hostDisplayOpen(rp: ?*c.Runner, _: c_int, _: c_int) callconv(.C) c_int {
+fn hostDisplayOpen(rp: ?*c.Runner, _: c_int, _: c_int) callconv(.c) c_int {
     if (!fb.ok) return 0;
     const rr = rp.?;
     rr.width = @intCast(fb.width);
@@ -70,13 +69,13 @@ fn presentAll(rr: *c.Runner) void {
     fb.drawCursor(mouse_x, mouse_y);
 }
 
-fn hostPresent(rp: ?*c.Runner) callconv(.C) void {
+fn hostPresent(rp: ?*c.Runner) callconv(.c) void {
     const rr = rp.?;
     presentAll(rr);
     frames += 1;
 }
 
-fn hostFrameEnd(rp: ?*c.Runner) callconv(.C) void {
+fn hostFrameEnd(rp: ?*c.Runner) callconv(.c) void {
     const rr = rp.?;
     const now: i64 = @intCast(arch.millis());
     next_tick = if (rr.timer_ms > 0) now + rr.timer_ms else 0;
@@ -93,13 +92,13 @@ fn setBool(jc: ?*c.JSContext, obj: c.JSValue, name: [*:0]const u8, v: bool) void
 /// /vibe/overlay-keyboard in the ramfs (mk-image.sh --overlay-keyboard).
 var overlay_keyboard = false;
 
-fn hostKeyboardInset() callconv(.C) c_int {
+fn hostKeyboardInset() callconv(.c) c_int {
     return if (overlay_keyboard) -1 else 0;
 }
 
-fn hostKeyboardRequest(_: c_int, _: [*c]const u8) callconv(.C) void {}
+fn hostKeyboardRequest(_: c_int, _: [*c]const u8) callconv(.c) void {}
 
-fn hostDescribe(jc: ?*c.JSContext, _: ?*c.Runner, system: c.JSValue, caps: c.JSValue) callconv(.C) void {
+fn hostDescribe(jc: ?*c.JSContext, _: ?*c.Runner, system: c.JSValue, caps: c.JSValue) callconv(.c) void {
     _ = c.JS_SetPropertyStr(jc, system, "platform", c.JS_NewString(jc, "baremetal"));
     setBool(jc, system, "hardwareKeyboard", !overlay_keyboard);
     setBool(jc, caps, "baremetal", true);
@@ -116,7 +115,7 @@ fn hostDescribe(jc: ?*c.JSContext, _: ?*c.Runner, system: c.JSValue, caps: c.JSV
     setBool(jc, caps, "androidJni", false);
 }
 
-fn hostBattery() callconv(.C) c_int {
+fn hostBattery() callconv(.c) c_int {
     return 100;
 }
 

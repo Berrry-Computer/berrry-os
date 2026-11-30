@@ -9,7 +9,7 @@ const arch = @import("arch.zig");
 extern const kernel_start: u8;
 extern const kernel_end: u8;
 
-pub const Module = struct { start: u32, end: u32, name: [64]u8 = [_]u8{0} ** 64 };
+pub const Module = struct { start: u32, end: u32, name: [64]u8 = @splat(0) };
 pub var modules: [8]Module = undefined;
 pub var module_count: usize = 0;
 

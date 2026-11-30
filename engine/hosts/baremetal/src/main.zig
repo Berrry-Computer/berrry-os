@@ -74,7 +74,7 @@ comptime {
     );
 }
 
-export fn kmain(magic: u32, info_addr: u32) callconv(.C) noreturn {
+export fn kmain(magic: u32, info_addr: u32) callconv(.c) noreturn {
     arch.earlyInit();
     serial.init();
     serial.write("\nberrry\n");
@@ -97,11 +97,16 @@ export fn kmain(magic: u32, info_addr: u32) callconv(.C) noreturn {
 pub fn panic(msg: []const u8, _: ?*std.builtin.StackTrace, ret_addr: ?usize) noreturn {
     arch.cli();
     serial.print("\n*** KERNEL PANIC: {s} (ret={x})\n", .{ msg, ret_addr orelse 0 });
-    var it = std.debug.StackIterator.init(null, @frameAddress());
+    // Walk the ebp chain (frame pointers are kept): [ebp] = caller's ebp,
+    // [ebp+4] = return address.
+    var fp: usize = @frameAddress();
     var n: u32 = 0;
-    while (it.next()) |a| : (n += 1) {
-        if (n > 16) break;
-        serial.print("    at {x}\n", .{a});
+    while (fp >= 0x1000 and fp % 4 == 0 and n < 16) : (n += 1) {
+        const frame: [*]const usize = @ptrFromInt(fp);
+        if (frame[1] == 0) break;
+        serial.print("    at {x}\n", .{frame[1]});
+        if (frame[0] <= fp) break;
+        fp = frame[0];
     }
     if (fb.ok) fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
     arch.halt();

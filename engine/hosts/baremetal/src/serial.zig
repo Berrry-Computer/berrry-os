@@ -43,12 +43,20 @@ pub fn write(bytes: []const u8) void {
     }
 }
 
-fn writeFn(_: void, bytes: []const u8) error{}!usize {
-    write(bytes);
-    return bytes.len;
+// A std.Io.Writer with no buffer: every drain goes straight to the port.
+fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+    write(w.buffer[0..w.end]);
+    w.end = 0;
+    var n: usize = 0;
+    for (data[0 .. data.len - 1]) |d| {
+        write(d);
+        n += d.len;
+    }
+    const last = data[data.len - 1];
+    for (0..splat) |_| write(last);
+    return n + last.len * splat;
 }
-pub const Writer = std.io.Writer(void, error{}, writeFn);
-pub const writer: Writer = .{ .context = {} };
+var writer: std.Io.Writer = .{ .vtable = &.{ .drain = drain }, .buffer = &.{} };
 
 pub fn print(comptime fmt: []const u8, args: anytype) void {
     writer.print(fmt, args) catch {};

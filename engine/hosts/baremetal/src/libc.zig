@@ -398,7 +398,7 @@ export fn atof(s: [*:0]const u8) f64 {
     return strtod(s, null);
 }
 
-const Cmp = *const fn (?*const anyopaque, ?*const anyopaque) callconv(.C) c_int;
+const Cmp = *const fn (?*const anyopaque, ?*const anyopaque) callconv(.c) c_int;
 fn swapBytes(a: [*]u8, b: [*]u8, n: usize) void {
     for (0..n) |i| {
         const t = a[i];
@@ -456,7 +456,7 @@ export fn getenv(name: [*:0]const u8) ?[*:0]const u8 {
     if (std.mem.eql(u8, n, "HOME")) return "/vibe";
     return null;
 }
-export fn atexit(_: ?*const fn () callconv(.C) void) c_int {
+export fn atexit(_: ?*const fn () callconv(.c) void) c_int {
     return 0;
 }
 export fn exit(code: c_int) noreturn {
@@ -751,7 +751,7 @@ const O_APPEND: c_int = 0o2000;
 const O_DIRECTORY: c_int = 0o200000;
 
 const Fd = struct { node: ?*vfs.Node = null, pos: usize = 0, flags: c_int = 0, used: bool = false };
-var fds: [64]Fd = [_]Fd{.{}} ** 64;
+var fds: [64]Fd = @splat(.{});
 
 fn openNode(path: [*:0]const u8, flags: c_int) c_int {
     const p = std.mem.span(path);
@@ -1274,7 +1274,7 @@ export fn pthread_cond_wait(_: ?*anyopaque, _: ?*anyopaque) c_int {
 export fn __pthread_cond_timedwait_time64(_: ?*anyopaque, _: ?*anyopaque, _: ?*const anyopaque) c_int {
     return E.TIMEDOUT;
 }
-export fn pthread_once(once: *c_int, init: *const fn () callconv(.C) void) c_int {
+export fn pthread_once(once: *c_int, init: *const fn () callconv(.c) void) c_int {
     if (once.* == 0) {
         once.* = 1;
         init();

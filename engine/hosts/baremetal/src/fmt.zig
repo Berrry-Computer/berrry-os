@@ -29,7 +29,7 @@ pub const Sink = struct {
     }
     fn pad(self: *Sink, c: u8, n: usize) void {
         var i: usize = 0;
-        const chunk = [_]u8{c} ** 16;
+        const chunk: [16]u8 = @splat(c);
         while (i < n) {
             const k = @min(16, n - i);
             self.put(chunk[0..k]);
@@ -176,7 +176,7 @@ fn fmtFloat(s: *Sink, sp0: Spec, v: f64, conv: u8) void {
     var body: []const u8 = undefined;
     switch (conv) {
         'f', 'F' => {
-            body = std.fmt.formatFloat(&buf, x, .{ .mode = .decimal, .precision = p }) catch "?";
+            body = std.fmt.float.render(&buf, x, .{ .mode = .decimal, .precision = p }) catch "?";
             if (sp.alt and p == 0) {
                 @memcpy(out[0..body.len], body);
                 out[body.len] = '.';
@@ -184,28 +184,28 @@ fn fmtFloat(s: *Sink, sp0: Spec, v: f64, conv: u8) void {
             }
         },
         'e', 'E' => {
-            const raw = std.fmt.formatFloat(&buf, x, .{ .mode = .scientific, .precision = p }) catch "?";
+            const raw = std.fmt.float.render(&buf, x, .{ .mode = .scientific, .precision = p }) catch "?";
             body = cExponent(raw, &out, upper);
         },
         'g', 'G' => {
             if (p == 0) p = 1;
             var exp: i32 = 0;
             if (x != 0) {
-                const sci = std.fmt.formatFloat(&buf, x, .{ .mode = .scientific, .precision = p - 1 }) catch "0e0";
+                const sci = std.fmt.float.render(&buf, x, .{ .mode = .scientific, .precision = p - 1 }) catch "0e0";
                 const ei = std.mem.indexOfScalar(u8, sci, 'e') orelse sci.len;
                 exp = std.fmt.parseInt(i32, sci[ei + 1 ..], 10) catch 0;
             }
             if (exp < -4 or exp >= @as(i32, @intCast(p))) {
-                const raw = std.fmt.formatFloat(&buf, x, .{ .mode = .scientific, .precision = p - 1 }) catch "?";
+                const raw = std.fmt.float.render(&buf, x, .{ .mode = .scientific, .precision = p - 1 }) catch "?";
                 body = cExponent(raw, &out, upper);
             } else {
                 const fp: usize = @intCast(@as(i32, @intCast(p)) - 1 - exp);
-                body = std.fmt.formatFloat(&buf, x, .{ .mode = .decimal, .precision = fp }) catch "?";
+                body = std.fmt.float.render(&buf, x, .{ .mode = .decimal, .precision = fp }) catch "?";
             }
             if (!sp.alt) body = stripZeros(body);
         },
         else => { // 'a': rare; print as %g
-            body = std.fmt.formatFloat(&buf, x, .{ .mode = .scientific }) catch "?";
+            body = std.fmt.float.render(&buf, x, .{ .mode = .scientific }) catch "?";
         },
     }
     emitPadded(s, sp, prefix, body, true);

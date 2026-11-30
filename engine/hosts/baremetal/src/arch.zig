@@ -78,7 +78,7 @@ fn gdtInit() void {
         \\mov %%ax, %%ss
         :
         : [p] "r" (&gdt_ptr),
-        : "eax", "memory"
+        : .{ .eax = true, .memory = true }
     );
 }
 
@@ -153,7 +153,7 @@ var idt: [256]IdtEntry align(8) = undefined;
 var idt_ptr: DescPtr = undefined;
 
 pub const IrqHandler = *const fn () void;
-var irq_handlers: [16]?IrqHandler = [_]?IrqHandler{null} ** 16;
+var irq_handlers: [16]?IrqHandler = @splat(null);
 
 pub fn setIrqHandler(irq: u4, h: IrqHandler) void {
     irq_handlers[irq] = h;
@@ -168,14 +168,14 @@ const exc_names = [_][]const u8{
     "x87 FP error",       "alignment check",   "machine check",        "SIMD FP error",
 };
 
-export fn isr_dispatch(f: *Frame) callconv(.C) void {
+export fn isr_dispatch(f: *Frame) callconv(.c) void {
     if (f.vec < 32) {
         const name = if (f.vec < exc_names.len) exc_names[f.vec] else "exception";
         serial.mirror_e9 = true;
         serial.print("\n*** CPU EXCEPTION {d} ({s}) err={x} cs={x} eip={x} eflags={x}\n", .{ f.vec, name, f.err, f.cs, f.eip, f.eflags });
         if (f.eip >= 0x1000) {
             const code: [*]const u8 = @ptrFromInt(f.eip);
-            serial.print("    code @eip: {}\n", .{std.fmt.fmtSliceHexLower(code[0..16])});
+            serial.print("    code @eip: {x}\n", .{code[0..16]});
         }
         serial.print("    eax={x} ebx={x} ecx={x} edx={x} esi={x} edi={x} ebp={x} esp={x}\n", .{ f.eax, f.ebx, f.ecx, f.edx, f.esi, f.edi, f.ebp, f.esp0 });
         if (f.vec == 14) serial.print("    cr2={x}\n", .{readCr2()});
@@ -209,7 +209,7 @@ fn idtInit() void {
     asm volatile ("lidt (%[p])"
         :
         : [p] "r" (&idt_ptr),
-        : "memory"
+        : .{ .memory = true }
     );
 }
 
@@ -300,7 +300,7 @@ fn fpuInit() void {
         \\fldcw (%[cw])
         :
         : [cw] "r" (&fpu_cw),
-        : "eax", "memory"
+        : .{ .eax = true, .memory = true }
     );
 }
 

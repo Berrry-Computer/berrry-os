@@ -11,7 +11,7 @@
 # image for debugging the boot path in slow emulators (DOSBox-X int13).
 #
 # Limine's binary release is fetched once into build/baremetal/limine
-# (NOTICE.md); nothing fetched is committed. Needs zig 0.13, mtools, curl, cc.
+# (NOTICE.md); nothing fetched is committed. Needs mtools, curl, cc.
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 OUT="$ROOT/build/baremetal"
@@ -53,7 +53,10 @@ fi
 sh "$ROOT/tools/kindle/patch-quickjs.sh" "$QJS_DIR"
 
 # ---- kernel ----------------------------------------------------------------------
-( cd "$ROOT/engine/hosts/baremetal" && zig build -Ddemo="$DEMO" -p "$OUT/zig-out" )
+. "$ROOT/tools/baremetal/zig.sh"
+bm_ensure_zig
+echo "zig: $ZIG ($("$ZIG" version))"
+( cd "$ROOT/engine/hosts/baremetal" && "$ZIG" build -Ddemo="$DEMO" -p "$OUT/zig-out" )
 KERNEL="$OUT/zig-out/bin/berrry.elf"
 
 # ---- ramfs: the widget tree + fonts as one ustar ------------------------------------

@@ -8,7 +8,7 @@ shared engine (`engine/*.c` + QuickJS). The home launcher comes up on an
 800x600 framebuffer. The PS/2 mouse is the touch screen and the PS/2
 keyboard types.
 
-Everything new is Zig (0.13.0, `x86-freestanding-none`, i386,
+Everything new is Zig (0.17.0, `x86-freestanding-none`, i386,
 `-mcpu pentiumpro`: x87 only, no SSE). The only C is the shared engine and
 QuickJS, compiled from the tree by `build.zig`. There is no
 `host_baremetal.c`, and no `.S` files: the small amount of assembly is Zig
@@ -33,7 +33,7 @@ QEMU / DOSBox-X / a PC BIOS
 
 ## Build and run
 
-Needs: zig 0.13.0, qemu (`qemu-system-i386`), mtools (`mformat`/`mcopy`),
+Needs: Zig 0.17.0 (pinned by `tools/baremetal/zig.sh`: `BAREMETAL_ZIG`, else `tools/kindle/artifacts/zig-<platform>-0.17.0/`, else downloaded and sha256-checked), qemu (`qemu-system-i386`), mtools (`mformat`/`mcopy`),
 curl and cc. DOSBox-X is optional.
 
 ```bash
