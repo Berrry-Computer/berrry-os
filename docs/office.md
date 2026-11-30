@@ -139,6 +139,30 @@ for names with spaces). Every write is `lib/_sheet.js`, so the file stays a
 normal `.xlsx`/`.csv`. Sheets' **App** key opens any sheet this way; home has
 a Sheet apps tile listing `office/*/app.json`.
 
+## Sheets as widget data
+
+Any widget can keep its data in a spreadsheet instead of `env.state`
+(`lib/_sheetdb.js`): rows are plain objects keyed by the header row, writes
+go through `lib/_sheet.js`, so the file stays a normal `.csv`/`.xlsx` that
+Sheets, Excel and agents edit.
+
+```js
+var db = require('_sheetdb').open(env, 'office/Habits.csv', { columns: ['Date', 'Habit', 'Done'] });
+db.rows({ Habit: 'Run' });            // [{ $row, Date: '2026-11-30', Habit: 'Run', Done: true }]
+db.add({ Date: '2026-11-30', Habit: 'Read', Done: true });
+db.update({ Name: 'Rice' }, { Qty: '=Qty-2' });   // a value or a formula with column names
+db.remove({ Done: false }); db.sum('Amount'); db.group('Category');
+db.fresh();                           // in render: reload if the file changed outside
+```
+
+Every widget in the process shares one copy per file, so two widgets on one
+sheet see each other's writes at once; `fresh()` (a stat) picks up agents'
+and Excel's edits. A widget takes the sheet as a param (`sheet=`) so it can
+point at another file; a Sheet apps `app.json` with `"widget":
+"app.habitgrid@full()"` opens that widget on its sheet instead of the
+generic views. `app.habitgrid@full` (a week grid over `office/Habits.csv`)
+is the example.
+
 ## Ask
 
 Every app has an **Ask** key (Docs: in the block editor; Decks: toolbar;
@@ -198,6 +222,7 @@ for `app.sheet@full`, `app.doc@full` or `app.deck@full` with `? path=office/<fil
 | `lib/_sheet.js` | the model every format loads into; open/save/saveAs, typed input, recalc |
 | `lib/_formula.js` | parser, evaluator, v1 functions, A1 + date helpers |
 | `lib/_numfmt.js` | Excel number formats (display and `TEXT()`) |
+| `lib/_sheetdb.js` | a sheet as a widget's data store: rows as objects, add/update/remove, shared per file |
 | `lib/_sheetapp.js` | sheet apps: fields/types, records, `{Field}` templates, column-name formulas, row writes |
 | `lib/_chart.js` | chart data from the sheet model, e-ink bar/line/pie drawing |
 | `lib/_xlsx.js` | `.xlsx` read, splice-save, create |

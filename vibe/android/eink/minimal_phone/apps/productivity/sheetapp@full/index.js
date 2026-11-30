@@ -286,7 +286,16 @@ module.exports = {
     return eachInputEvent(env, events, function (env) {
       if (!pathOf(env)) {
         var h0 = (env.input || {}).hit;
-        if (h0 && h0.indexOf('app:') === 0) { env.navigate('app.sheetapp@full()', { path: h0.slice(4) }); return claimed(); }
+        if (h0 && h0.indexOf('app:') === 0) {
+          // app.json may name a custom widget: it opens on the sheet (params.sheet).
+          var ap = h0.slice(4), cfg = {};
+          try { cfg = JSON.parse(env.fs.read(ap) || '{}'); } catch (err) {}
+          if (cfg.widget) {
+            var dir = ap.replace(/[^\/]*$/, ''), ref = String(cfg.sheet || '');
+            env.navigate(cfg.widget, { sheet: ref.charAt(0) === '/' || /^office\//.test(ref) ? ref : dir + ref });
+          } else env.navigate('app.sheetapp@full()', { path: ap });
+          return claimed();
+        }
         return false;
       }
       var e = get(env);

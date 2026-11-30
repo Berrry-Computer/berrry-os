@@ -57,7 +57,9 @@ function field(app, name) {
 
 function open(env, path) {
   var cfg = {}, sheetPath = path, sheetName = null;
-  if (/\.json$/i.test(path)) {
+  var hash = path.indexOf('#');
+  if (hash >= 0 && !/\.json$/i.test(path)) { sheetPath = path.slice(0, hash); sheetName = path.slice(hash + 1); }
+  else if (/\.json$/i.test(path)) {
     var raw = env.fs.read(path);
     if (raw == null) throw new Error('cannot read ' + path);
     cfg = JSON.parse(raw);
