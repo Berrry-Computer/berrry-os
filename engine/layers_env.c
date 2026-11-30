@@ -1092,6 +1092,21 @@ LAYERS_FN(js_layers_to) {
     return JS_NewBool(ctx, ok);
 }
 
+/* env.layers.debugHit(hitId, x, y) -> string: each layer carrying that hit
+ * id and whether a tap at screen (x, y) reaches it. Diagnostics only. */
+LAYERS_FN(js_layers_debug_hit) {
+    LAYERS_ENGINE();
+    if (!e || argc < 3) return JS_NULL;
+    char *hit = arg_str(ctx, argc, argv, 0);
+    double x = 0, y = 0;
+    JS_ToFloat64(ctx, &x, argv[1]);
+    JS_ToFloat64(ctx, &y, argv[2]);
+    static char buf[2048];
+    layer_engine_debug_hit(e, hit ? hit : "", (int)x, (int)y, buf, sizeof buf);
+    free(hit);
+    return JS_NewString(ctx, buf);
+}
+
 LAYERS_FN(js_layers_present) {
     LAYERS_ENGINE();
     if (!e || argc < 1) return JS_NULL;
@@ -1370,6 +1385,7 @@ void install_env_layers(JSContext *ctx, Runner *r, JSValue env) {
     put_fn(ctx, layers, "keep", js_layers_keep, 1);
     put_fn(ctx, layers, "clear", js_layers_clear, 0);
     put_fn(ctx, layers, "stats", js_layers_stats, 0);
+    put_fn(ctx, layers, "debugHit", js_layers_debug_hit, 3);
     put_fn(ctx, layers, "cadence", js_layers_cadence, 0);
     put_fn(ctx, layers, "settling", js_layers_settling, 0);
     put_fn(ctx, layers, "whenIdle", js_layers_when_idle, 0);

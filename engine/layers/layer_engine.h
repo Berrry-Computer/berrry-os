@@ -146,6 +146,8 @@ int layer_engine_animate_and_composite(LayerEngine* engine, int64_t now_ms);
 int layer_engine_hit_test(LayerEngine* engine, int x, int y,
                           char* hit, size_t hit_size,
                           char* owner, size_t owner_size);
+int layer_engine_debug_hit(LayerEngine* engine, const char* hit, int x, int y,
+                           char* out, size_t n);
 int layer_engine_present(LayerEngine* engine, const char* owner, const char* key,
                          LayerTarget* out);
 /* Interactive paging inside a clipped viewport. swipe() tracks a horizontal

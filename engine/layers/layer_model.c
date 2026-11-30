@@ -1371,6 +1371,32 @@ static int point_in_layer(const LayerEngine* e, const Layer* l, int x, int y) {
     return lx >= 0 && lx < l->w && ly >= 0 && ly < l->h;
 }
 
+/* Debug: every layer whose hit id is `hit`, and why a tap at (x, y) does or
+ * does not land on it: "owner|key opacity=.. clip=0/1 local=lx,ly size=wxh"
+ * per line. Finds a zone that is there but unreachable (env.layers.debugHit). */
+int layer_engine_debug_hit(LayerEngine* e, const char* hit, int x, int y, char* out, size_t n) {
+    if (!e || !out || n == 0) return 0;
+    out[0] = '\0';
+    layer_engine_app_lock(e);
+    int count = layer_order(e), found = 0;
+    size_t len = 0;
+    for (int i = count - 1; i >= 0 && len + 1 < n; i--) {
+        int slot = e->order[i];
+        Layer* l = &e->layers[slot];
+        if (strcmp(l->hit, hit) != 0) continue;
+        float lx = -1, ly = -1;
+        int un = unproject_layer_point(e, slot, x, y, &lx, &ly);
+        int w = snprintf(out + len, n - len, "%s|%s order=%d opacity=%.2f clip=%d local=%s%.0f,%.0f size=%.0fx%.0f\n",
+                         l->owner, l->key, i, SOA(e->present_fields, LAYER_FIELD_OPACITY, slot),
+                         point_inside_clips(e, slot, x, y), un ? "" : "(no)", lx, ly, (double)l->w, (double)l->h);
+        if (w < 0) break;
+        len += (size_t)w < n - len ? (size_t)w : n - len - 1;
+        found++;
+    }
+    layer_engine_app_unlock(e);
+    return found;
+}
+
 int layer_engine_hit_test(LayerEngine* e, int x, int y, char* hit, size_t hit_size,
                           char* owner, size_t owner_size) {
     if (!e) return 0;

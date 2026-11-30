@@ -137,8 +137,17 @@ function jni(env) {
   return Promise.resolve({ used: st.used, max: st.max, free: st.max - st.used, origins: origins });
 }
 
+// defaults -> {sms, phone}: does Berrry hold the default SMS / phone app role.
+function defaults(env) {
+  if (!env.jni) return Promise.reject(new Error('needs Android JNI'));
+  var act = env.jni.getActivity();
+  function ask(m) { try { return env.jni.callSync(act, m, '()Z', []) === true; } catch (e) { return null; } }
+  return Promise.resolve({ sms: ask('isDefaultSms'), phone: ask('isDefaultDialer') });
+}
+
 module.exports = {
   screen: screen,
+  defaults: defaults,
   jni: jni,
   jniFree: jniFree,
   permission: permission,
