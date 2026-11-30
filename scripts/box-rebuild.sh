@@ -31,7 +31,9 @@
 #                        of SOURCE_REF before rsyncing to the box
 #   BOX_TARGET         — make target: apk (default) or loader-apk (the
 #                        hot-.so loader; lands at APK_DEST, default
-#                        /sdcard/Download/vibe-os-loader.apk)
+#                        /sdcard/Download/vibe-os-loader.apk; its
+#                        libvibe.so is staged at SO_DEST, default
+#                        REPO_DIR/vibe/lib/libvibe_real.so)
 #   BOX_KEEP_RUNNING   — 1 = leave the box up after the build. Default: a
 #                        stopped box is resumed for the build (1 h TTL as a
 #                        backstop) and stopped again when it ends. A stop keeps
@@ -217,6 +219,17 @@ mkdir -p "$(dirname "$APK_DEST")"
 "${RSYNC_SRC[@]}" "user@$RHOST:work/berry-os/build/$APK_FILE" "$APK_DEST"
 ls -la "$APK_DEST"
 sha256sum "$APK_DEST" 2>/dev/null | head -c 80; echo
+
+# The loader APK is only the stub: it dlopens the real engine from
+# vibe/lib/libvibe_real.so, copied at process start when the staged file is
+# newer. Stage the .so built alongside it, or the loader runs an old one.
+if [ "$BOX_TARGET" = loader-apk ]; then
+  SO_DEST="${SO_DEST:-$REPO_DIR/vibe/lib/libvibe_real.so}"
+  log "rsync libvibe.so -> $SO_DEST"
+  "${RSYNC_SRC[@]}" "user@$RHOST:work/berry-os/build/libs/arm64-v8a/libvibe.so" "$SO_DEST.new"
+  mv "$SO_DEST.new" "$SO_DEST" && touch "$SO_DEST"
+  ls -la "$SO_DEST"
+fi
 
 log "done. install:"
 echo "  open Google Files app -> Downloads -> tap $APK_FILE"
