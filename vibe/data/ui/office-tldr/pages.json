@@ -7,11 +7,11 @@
       "body": "Agent-first apps on home: Sheets, Docs, Decks. Files in vibe/data/office.",
       "bullets": [
         "Sheets, Docs, Decks: .xlsx .docx .pptx edited in place, tables too.",
-        "Sheets: insert/delete rows and columns; formulas follow (~100 functions).",
-        "Pictures in docs and slides (docx, pptx, Markdown), dithered on e-ink.",
+        "Sheets: rows/cols with merges, formats, names following; charts drawn.",
+        "Docs: Word comments (read, badge, list, agent adds); tracked changes.",
+        "Pictures in docs and slides, and in .docx/.pptx exports.",
         "Old .xls .doc .ppt: bold, headings, numbered lists, bullet levels.",
-        "Agent .docx edits = tracked changes; Ask key hands context to the agent.",
-        "Exports on request: .md -> .docx, deck -> .pptx. Phone + Kindle."
+        "Ask key, ~100 formulas, phone + Kindle layouts."
       ],
       "footer": "Open the apps from home: Sheets, Docs, Decks"
     },
@@ -20,11 +20,11 @@
       "title": "TL;DR next",
       "heading": "Next",
       "bullets": [
-        "1. Try it on the phone: Ask, tracked changes, row insert.",
-        "2. Merged cells and conditional formats (so row insert works on more sheets).",
-        "3. Charts in .xlsx shown as simple e-ink bar/line drawings.",
-        "4. Comments: read Word comments, reply from the agent.",
-        "5. Export pictures into .pptx/.docx."
+        "1. Try it on the phone: comments, charts, row insert, Ask.",
+        "2. Sort and filter in Sheets.",
+        "3. Find in Docs (search across a doc and the office folder).",
+        "4. History: office/ as a git repo, so every agent edit can be rolled back.",
+        "5. Show conditional formatting (gray / bold) in Sheets."
       ]
     },
     {
