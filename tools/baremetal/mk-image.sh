@@ -14,6 +14,7 @@
 #   tools/baremetal/mk-image.sh [--demo] [--boot SPEC] [--overlay-keyboard] [--tiny]
 #                               [--tz +HHMM] [--rtc-local] [--cpu pentium|pentiumpro]
 #                               [--fbdump SEC] [--fresh-data] [--no-accel]
+#                               [--audiotest 'tone|js HZ MS'] [--blaster 'A220 I5 D1 H5']
 #
 # --no-accel: pointer moves 1:1 (/vibe/mouse.conf gain=1,1). For scripts
 # that drive QEMU's monitor: `mouse_move` arrives as one big packet, which
@@ -21,6 +22,11 @@
 #
 # --fbdump SEC: SEC seconds after boot the kernel dumps the panel (half
 # size) to port 0xE9 once; tools/baremetal/e9-frame.py makes a PNG of it.
+#
+# --audiotest 'tone 440 1000': play a 440 Hz sine for 1000 ms at boot, from
+# the kernel straight into the mixer ('tone') or through env.pcm ('js').
+# --blaster: /vibe/sb16.conf, a BLASTER string for the SB16 driver (plus
+# 'bits=8' to force the 8-bit DMA path, 'rate=22050').
 #
 # --tz: the display timezone written to /vibe/clock.conf (default: this
 # host's `date +%z`). --rtc-local: the machine's RTC keeps local time
@@ -45,6 +51,8 @@ CPU=pentium  # i586: DOSBox-X cannot run CMOV (build.zig)
 FRESH_DATA=false
 FBDUMP=""
 NO_ACCEL=false
+AUDIOTEST=""
+BLASTER=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) DEMO=true ;;
@@ -57,6 +65,8 @@ while [ $# -gt 0 ]; do
     --fresh-data) FRESH_DATA=true ;;
     --fbdump) FBDUMP="$2"; shift ;;
     --no-accel) NO_ACCEL=true ;;
+    --audiotest) AUDIOTEST="$2"; shift ;;
+    --blaster) BLASTER="$2"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -108,6 +118,8 @@ if [ "$OVERLAY_KBD" = true ]; then : > "$STAGE/vibe/overlay-keyboard"; fi
 printf 'tz=%s\nrtc=%s\n' "$TZ_OFF" "$RTC" > "$STAGE/vibe/clock.conf"
 if [ -n "$FBDUMP" ]; then printf '%s\n' "$FBDUMP" > "$STAGE/vibe/fbdump"; fi
 if [ "$NO_ACCEL" = true ]; then printf 'gain=1,1\n' > "$STAGE/vibe/mouse.conf"; fi
+if [ -n "$AUDIOTEST" ]; then printf '%s\n' "$AUDIOTEST" > "$STAGE/vibe/audiotest"; fi
+if [ -n "$BLASTER" ]; then printf '%s\n' "$BLASTER" > "$STAGE/vibe/sb16.conf"; fi
 ROOTTAR="$OUT/root.tar"
 rm -f "$ROOTTAR"
 ( cd "$STAGE" && COPYFILE_DISABLE=1 tar --format ustar --no-xattrs --no-mac-metadata -cf "$ROOTTAR" vibe )

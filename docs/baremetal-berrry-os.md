@@ -24,6 +24,10 @@ QEMU / DOSBox-X / a PC BIOS
       fb.zig      linear framebuffer present + mouse cursor
       kbd.zig     PS/2 keyboard IRQ1, scancode set 1 -> key names + Android keycodes
       mouse.zig   PS/2 mouse IRQ12, 3-byte packets
+      sb16.zig    Sound Blaster 16 (and DSP 2/3): ISA DMA, IRQ-fed double buffer
+      ac97.zig    Intel ICH AC'97 (PCI 8086:2415), when there is no SB16
+      audio.zig   mixer: N mono 44.1 kHz sources summed into the DMA block
+      pcm_js.zig  env.pcm (the iOS/Android PCM stream contract) on the mixer
       heap.zig    malloc/free/realloc (size classes + large list) + std.mem.Allocator
       vfs.zig     ramfs: ustar module mounted at /, writes kept in RAM
       fmt.zig     printf/scanf engines over C varargs
@@ -49,6 +53,10 @@ sh tools/baremetal/qmon.sh "mouse_move 350 -267" "mouse_button 1" "mouse_button 
 sh tools/baremetal/qmon.sh "sendkey shift-h" "sendkey esc" "screendump $PWD/x.png -f png"
 
 sh tools/baremetal/run-dosbox.sh [--no-build] [--core dynamic|full|normal|simple] [--fbdump SEC]
+sh tools/baremetal/run-dosbox.sh --audiotest 'tone 440 1000' --audio-out x.raw   # SB16, record (raw s16le 2ch 44.1k)
+
+sh tools/baremetal/mk-image.sh --audiotest 'tone 440 1000'   # or 'js 440 1000', 'stream 440 10000'
+sh tools/baremetal/run-qemu.sh --no-build --headless --audio out.wav      # SB16 -> wav; --ac97 for AC'97
 python3 -I tools/baremetal/e9-frame.py DOSBOX_OUTPUT.log frame.png   # stdout of run-dosbox.sh
 ```
 
@@ -65,6 +73,8 @@ python3 -I tools/baremetal/e9-frame.py DOSBOX_OUTPUT.log frame.png   # stdout of
 | `--fresh-data` | start the data partition empty (by default it is copied over from the previous `disk.img`) |
 | `--no-accel` | pointer 1:1 (`/vibe/mouse.conf` `gain=1,1`), for monitor-driven QEMU scripts |
 | `--fbdump SEC` | SEC seconds after boot, dump the panel (400x300) to port 0xE9 once |
+| `--audiotest 'MODE HZ MS'` | at boot play a sine at half scale (`/vibe/audiotest`): `tone` from the kernel into the mixer, `js` through `env.pcm` in 4 chunks, `stream` through `env.pcm` in 50 ms chunks, 4 in flight |
+| `--blaster 'A220 I5 D1 H5'` | `/vibe/sb16.conf`: a BLASTER string for the SB16 driver, plus `bits=8` (8-bit DMA on an SB16) and `rate=22050` |
 
 The first `mk-image.sh` fetches Limine's v8.x binary release into
 `build/baremetal/limine/` and builds its `limine` host tool. Nothing fetched
@@ -162,6 +172,88 @@ the screen center (400,300).
   1-2 files, 3-19 ms). A file whose content hash matches what is on disk
   is skipped, and so is a deleted file that never reached the disk (the
   engine's atomic-save tmp files), so an idle system writes nothing.
+- **Sound (sb16.zig, ac97.zig, audio.zig, pcm_js.zig).** See "Audio" below.
+
+## Audio
+
+One output stream, 44.1 kHz mono, mixed in the card's IRQ:
+
+```
+env.pcm.write(u8) ─┐  source 0  (2^18-frame ring, 5.9 s; promises settle in the main loop)
+BerrryHost.pcm_*  ─┼─ source 1  (2^16 frames; the native sink a C mixer such as wine's feeds)
+/vibe/audiotest   ─┘  source 2  (the boot test tone)
+        │ IRQ: sum x gain, clamp to s16, into the DMA block that just played
+        v
+SB16: auto-init DMA over 2 blocks of 1024 frames   AC'97: 32 descriptors over 2 blocks
+```
+
+- **Why env.pcm.** It is the PCM contract iOS (`PCMPlayer.m`) and Android
+  (`pcm_android.c`) already export: `start()`, `write(Uint8Array)` ->
+  Promise, `status()` -> `{playing, frames, lead, queued, underruns,
+  error}`, `stop()`. `lib/_tone.js` picks it (kind `'pcm'`), so
+  `app.chords`, synthwave's `env.midi` music (`midiSynth` is on every host:
+  TinySoundFont is in the engine and renders f32 that the app writes to
+  `env.pcm`) and `lib/_wine_audio.js` need no change. `BerrryHost.pcm_*` is
+  wired to source 1 too, for C mixers. `env.pcm` is installed, and
+  `capabilities.audio` is true, only when a card was found. `env.audio`
+  (`lib/_player.js`: files, radio) is not implemented: it needs decoders.
+- **SB16.** DSP reset at 0x220, then 0x240 (or `A` from
+  `/vibe/sb16.conf`); version via 0xE1. IRQ and DMA channels come from the
+  SB16 mixer (0x80, 0x81), else the conf, else 5/1/5; the IRQ is then
+  confirmed with a forced DSP interrupt (0xF2) on each candidate (the
+  guess, 5, 7, 9, 10; lines with a handler are skipped). DSP 4.x: 16-bit
+  signed mono at 44.1 kHz on the 16-bit channel (0x41 rate, 0xB6); `bits=8`
+  uses 8-bit unsigned on the 8-bit channel (0xC6). DSP 2.x/3.x: 8-bit at
+  22.05 kHz (time constant 211 = 22222 Hz, 0.8% sharp; 0x48 + 0x1C); the
+  mixer averages source pairs. The DMA buffer is a static 8 KiB array
+  aligned to 8 KiB (4 KiB used at 16-bit): checked below 16 MiB at boot,
+  and it cannot cross a 64 KiB page.
+- **AC'97.** Used when no SB16 answers. PCI scan for 8086:2415, BAR0
+  (mixer) and BAR1 (bus master), I/O + bus mastering on, cold reset off,
+  wait for codec ready, VRA on and the front DAC at 44100 Hz (refused if
+  the codec cannot). The controller moves 16-bit stereo, so the mono mix
+  goes to both channels. Each IRQ refills the block before CIV and moves
+  LVI behind it, so the engine never stops. PCI interrupt line from config
+  0x3C (11 in QEMU); the handler checks the status register, but
+  `arch.setIrqHandler` holds one handler per line.
+- **Timing.** 1024 frames per block: 23.2 ms, 43.07 IRQs/s at 44.1 kHz
+  (46.4 ms and 21.5/s at 22.05 kHz). Two blocks are mixed ahead, so a
+  write is heard 23-46 ms after the mixer takes it, and a fresh
+  `env.pcm.start()` reports `lead` 2048. Once started, the card keeps
+  running (silence when no source is open). The IRQ code is integer only:
+  the ISR stubs do not save the x87 state.
+- **Counters.** `audio:` on serial every 10 s: blocks, underruns (a started
+  source running dry; a stream left open after its last write counts one,
+  its end), late IRQs (more than 1.5 block periods after the previous one,
+  by the PIT) and the largest IRQ gap.
+
+Measured with `--audiotest` and `tools/baremetal` runs, the WAV analyzed
+in Python (rising zero crossings: frequency, cycle lengths more than 5% off
+the median = glitches, runs of 8+ samples under |200| inside the tone =
+dropouts):
+
+| Run | Card | Tone in the recording | Glitches / dropouts | Kernel counters |
+| --- | --- | --- | --- | --- |
+| QEMU `tone 440 1000` | SB16 16-bit, IRQ 5, DMA 5 | 1000.0 ms, 440.00 Hz | 0 / 0 | underruns 0, late 0 |
+| QEMU `js 440 1000` (env.pcm, 4 chunks) | SB16 16-bit | 1000.0 ms, 440.00 Hz | 0 / 0 | chunks resolved 0.2 s apart |
+| QEMU `stream 440 10000`, boot into the clock | SB16 16-bit | 10000.0 ms, 440.00 Hz | 0 / 0 | underruns 1 (the end), late 0 |
+| QEMU `tone`, `bits=8` | SB16 8-bit, DMA 1 | 1000.0 ms, 440.00 Hz | 0 / 0 | underruns 0 |
+| QEMU `tone` and `stream ... 10000` | AC'97, IRQ 11 | 1000.0 / 10000.0 ms, 440.00 Hz | 0 / 0 | underruns 0 / 1 (the end) |
+| DOSBox-X `tone` | SB16 16-bit, IRQ 7 (from the mixer, probed) | 991.6 ms, 443.75 Hz | 31 / 0 | underruns 0, late 0, 43.06 IRQs/s over 130 s |
+| DOSBox-X `stream ... 10000`, clock | SB16 16-bit | 9702.4 ms | 211 / 0 | underruns 1 (the end), late 0 |
+| DOSBox-X `tone`, `--sbtype sbpro2` | DSP 3.2, 8-bit 22.05 kHz | 975.9 ms, 443.5 Hz (the card plays 22222 Hz) | 0 / 0 | underruns 0 |
+
+QEMU's recordings are bit-exact sines: every cycle 100.227 samples, the
+first sample of the tone 2048 frames (46 ms, the two prefilled blocks)
+after the card starts. DOSBox-X's are short by 0.8-3%: every glitch is a
+cycle 6-19 samples short, the glitches come every 21-23 ms, and at mixer
+`rate=48000` they move to DOSBox-X's own mixer block (1024 frames = 21.3 ms
+there) rather than ours. Those samples are dropped by DOSBox-X's mixer
+between the emulated card and SDL's disk driver: the guest counters show
+no late IRQ and no underrun, and the card's IRQ rate in DOSBox-X matches
+44100/1024 to 4 digits. Under QEMU (TCG) the kernel's PIT clock runs at
+0.77x the audio clock (55.7 blocks per PIT second), with or without the
+sound card: QEMU drops PIT ticks, so `millis()`-based numbers there are low.
 
 ## The libc (libc.zig, fmt.zig)
 
@@ -212,7 +304,8 @@ symbols are inert Zig stubs that keep `shape.c` linkable. Complex scripts
 Capabilities:
 
 - Present: `baremetal`, `framebuffer`, `touch`, `hardwareKeyboard`.
-- Off: `overlayKeyboard`, `network`, `pty`, `terminal`, `audio`,
+- `audio` when a card is detected (and `env.pcm`, above).
+- Off: `overlayKeyboard`, `network`, `pty`, `terminal`,
   `webview`, `androidJni`.
 
 The boot sequence follows the Android host:
@@ -259,6 +352,7 @@ and a `kbd:<lowercased name>` hit through `dispatch_hit_input`.
 | M4 mouse as touch, launcher, app, Back | done | `m4-*.png`: welcome, Skip, page to the grid, Notes, type "Hi zig", Enter, Escape, Back button |
 | M5 boots into the launcher; DOSBox-X | done | `m5-home.png` (default boot, no `/vibe/boot`); DOSBox-X: `dosbox-frame.png` from `--fbdump`, below |
 | M6 state and notes survive a reboot (ATA + FAT32) | done | `persist-sheet.png`: write a note, quit QEMU, boot again; `persist: loaded 16 files`, the nav stack and the note come back; `mtype ::/state/app-notes-full.json` on the host shows it |
+| M7 audio: SB16 + AC'97, env.pcm | done | "Audio" above: 440 Hz test tones recorded from QEMU (SB16, AC'97) and DOSBox-X (SB16, SB Pro 2) |
 
 ### DOSBox-X
 
@@ -317,7 +411,7 @@ inside Limine.
   ramfs is read-only from the image, and a write outside `/vibe/state`
   and `/vibe/data` is lost at power-off. No fsck: a power cut during a
   flush can leave lost clusters (FSInfo free counts are marked unknown).
-- No network, audio, PTY or threads. Capability-gated apps hide or show
+- No network, PTY or threads. Capability-gated apps hide or show
   their unavailable state.
 - No HarfBuzz (see above).
 - Hot reload doesn't apply here; rebuild the image.
@@ -341,10 +435,10 @@ behavior (unsupported, network down, no entropy). Order:
 | 2 | (engine fs) | ATA PIO + our FAT32/LFN (`persist.zig`); `dir*`/`file*` adapters next, AHCI later | done for `env.state`/`env.fs` |
 | 3 | `random`, `randomSecure` | entropy pool -> ChaCha (above) | done |
 | 4 | `async`, `concurrent`, `await`, `cancel` | cooperative fibers driven by the main loop. `std/Io/fiber.zig` covers only aarch64/riscv64/x86_64, so we need an i386 context switch and reuse the rest of its design. We stay i386 because DOSBox-X has no 64-bit CPU. Audio and NIC RX stay IRQ-driven. | |
-| 5 | (audio) | SB16 (DOSBox-X and QEMU) and a mixer fed by `env.midi` (TinySoundFont) and the tone/player libs; AC97 later | |
+| 5 | (audio) | SB16 (DOSBox-X and QEMU) and a mixer fed by `env.midi` (TinySoundFont) and the tone/player libs; AC97 later | done: SB16 + AC'97, `env.pcm` + `BerrryHost.pcm_*` (see Audio); `env.audio` (decoded files) not yet |
 | 6 | `net*` | lwIP 2.2.1 (C, BSD-3, `NO_SYS=1`; about 37k lines for core + ipv4 + dhcp + dns + ethernet + api), fetched by a pinned, sha256-checked script; NE2000 first, then e1000 | |
 | 7 | (HTTPS) | `std.http.Client` + `std.crypto.tls.Client` (TLS 1.2 and 1.3) on `BerrryIo`, with the 118 Mozilla roots embedded and loaded through `Certificate.Bundle.parseCert`. No BearSSL or mbedTLS. | |
-| 8 | | e1000, AC97 | |
+| 8 | | e1000, AC97 | AC97 done (step 5) |
 
 Other std pieces worth using: `std.compress` (flate, zstd), `std.tar` for
 `root.tar`, `heap.DebugAllocator` in debug builds, and `std.debug.Dwarf`
