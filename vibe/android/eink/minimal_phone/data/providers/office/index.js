@@ -167,7 +167,11 @@ module.exports = {
       if (cell.stale) o.stale = true;
       cells[ad] = o;
     }
-    return { path: path, sheet: sh.name, sheets: wb.sheets.map(function (x) { return x.name; }),
+    var charts = (sh.charts || []).map(function (c) {
+      var dd = require('_chart').data(wb, c);
+      return { title: c.title, type: c.type, series: c.series.map(function (q, k) { return { name: dd.series[k].name, values: q.val, categories: q.cat }; }) };
+    });
+    return { path: path, sheet: sh.name, sheets: wb.sheets.map(function (x) { return x.name; }), charts: charts.length ? charts : undefined,
              size: F.addr(Math.max(0, sh.rows - 1), Math.max(0, sh.cols - 1)), readOnly: !!wb.readOnly,
              kept: wb.kept, lost: wb.lost, cells: cells };
   },

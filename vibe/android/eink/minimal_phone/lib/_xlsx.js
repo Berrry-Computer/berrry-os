@@ -170,6 +170,7 @@ function read(u8) {
       if (ref.c + 1 > sh.cols) sh.cols = ref.c + 1;
     });
     if (/<drawing\b/.test(xml)) sh.drawing = true;
+    sh.charts = readCharts(files, sd.part, xml);
     sh.merges = [];
     X.tags(xml, function (t) { if (t.local === 'mergeCell' && !t.close) { var rf = t.attrs().ref; if (rf) sh.merges.push(rf); } });
     wb.sheets.push(sh);
@@ -182,6 +183,40 @@ function read(u8) {
   if (names) wb.kept.push(names + ' defined ' + (names === 1 ? 'name' : 'names'));
   if (Object.keys(files).some(function (p) { return /pivotTable/.test(p); })) wb.kept.push('pivot tables');
   return wb;
+}
+
+// Charts on a sheet: sheet -> drawing part -> chart parts. Each chart keeps
+// its type, title and series as range formulas, so the app draws it from the
+// live cells (lib/_chart.js). Read-only: the chart parts ride along untouched.
+function readCharts(files, part, xml) {
+  var out = [], dm = /<(?:\w+:)?drawing\b[^>]*r:id="([^"]+)"/.exec(xml);
+  if (!dm) return out;
+  var r1 = readRels(files, part)[dm[1]];
+  if (!r1 || !files[r1.target]) return out;
+  var dxml = u8s(files[r1.target]), drels = readRels(files, r1.target);
+  var re = /<(?:\w+:)?chart\b[^>]*r:id="([^"]+)"/g, m;
+  while ((m = re.exec(dxml))) {
+    var cr = drels[m[1]];
+    if (!cr || !files[cr.target]) continue;
+    var cx = u8s(files[cr.target]), ch = { type: null, title: '', series: [], part: cr.target };
+    var tm = /<(?:\w+:)?title\b[\s\S]*?<\/(?:\w+:)?title>/.exec(cx);
+    if (tm) ch.title = (tm[0].match(/<a:t>([^<]*)<\/a:t>/g) || []).map(function (t) { return X.decode(t.replace(/<\/?a:t>/g, '')); }).join('');
+    var ty = /<(?:\w+:)?(bar|bar3D|line|line3D|pie|pie3D|doughnut|area|scatter)Chart\b/.exec(cx);
+    ch.type = ty ? ty[1].replace(/3D$/, '').replace('doughnut', 'pie') : 'bar';
+    var dir = /<(?:\w+:)?barDir\s+val="(\w+)"/.exec(cx);
+    if (dir && dir[1] === 'bar') ch.horizontal = true;
+    var sre = /<(?:\w+:)?ser\b[\s\S]*?<\/(?:\w+:)?ser>/g, sm;
+    while ((sm = sre.exec(cx))) {
+      var sx = sm[0], f = function (tag) {
+        var mm = new RegExp('<(?:\\w+:)?' + tag + '\\b[\\s\\S]*?<(?:\\w+:)?f>([^<]*)<\\/(?:\\w+:)?f>').exec(sx);
+        return mm ? X.decode(mm[1]) : null;
+      };
+      var lit = /<(?:\w+:)?tx\b[\s\S]*?<(?:\w+:)?v>([^<]*)<\/(?:\w+:)?v>/.exec(sx);
+      ch.series.push({ name: f('tx'), nameText: lit ? X.decode(lit[1]) : null, cat: f('cat') || f('xVal'), val: f('val') || f('yVal') });
+    }
+    if (ch.series.length) out.push(ch);
+  }
+  return out;
 }
 
 // ---- writing cells ------------------------------------------------------

@@ -368,6 +368,14 @@ function onSheetInput(env, b, s) {
     } catch (e) { M.note = String(e && e.message || e); }
     return claimed();
   }
+  if (hit === 'charts') { s.view = s.view === 'charts' ? null : 'charts'; s.chart = 0; return claimed(); }
+  if (s.view === 'charts') {
+    var nch = (curSheet(b, s).charts || []).length, sw0 = inp.swipe && inp.swipe.active && inp.swipe.dir;
+    if (hit === '_page_next' || sw0 === 'left') { s.chart = Math.min(nch - 1, (s.chart || 0) + 1); return claimed(); }
+    if (hit === '_page_prev' || sw0 === 'right') { s.chart = Math.max(0, (s.chart || 0) - 1); return claimed(); }
+    if (key === 'Escape') { s.view = null; return claimed(); }
+    return hit === 'ask' ? claimed(false) : false;
+  }
   if (hit === 'ask') {
     var ap = sel(s), ash = curSheet(b, s);
     require('_askagent').ask(env, '"vibe/data/' + b.path + '"' + (b.wb.sheets.length > 1 ? ' sheet ' + ash.name + ',' : '') + ' cell ' + F.addr(ap.r, ap.c));
@@ -463,6 +471,9 @@ module.exports = {
     var name = pathOf(env).split('/').pop();
     var ro = b && b.wb && b.wb.readOnly;
     var acts = [{ label: 'Ask', id: 'ask' }];
+    var charts = b && b.wb ? (curSheet(b, s).charts || []) : [];
+    if (charts.length) acts.push({ label: s.view === 'charts' ? 'Grid' : 'Charts', id: 'charts' });
+    else s.view = null;
     if (ro) acts.unshift({ label: 'Save as .xlsx', id: 'saveas', filled: true });
     var y = drawHeader(ctx, env, name, b && b.wb ? { actions: acts } : undefined);
     if (!b || !b.wb) {
@@ -477,6 +488,15 @@ module.exports = {
       var notes = b.wb.kept.concat(b.wb.lost);
       ctx.fillText(notes.length ? 'Not shown, kept in the .xls: ' + notes.join(', ') : 'The original is never changed.', PAD, y + u(36), env.w - PAD * 2);
       y += u(64);
+    }
+    if (s.view === 'charts') {
+      // Charts on this sheet, one per page, drawn from the live cells.
+      var CH = require('_chart'), ph = uiCompactPagerHeight(env), ci = Math.min(s.chart || 0, charts.length - 1);
+      CH.draw(ctx, env, CH.data(b.wb, charts[ci]), PAD, y + PAD, env.w - PAD * 2, env.h - y - PAD * 2 - ph - GAP);
+      drawPageIndicator(ctx, env, ci, charts.length, PAD, env.h - GAP - ph, env.w - PAD * 2, ph);
+      publish(env, b, s);
+      env.timer(2000);
+      return;
     }
     y = drawBar(ctx, env, b, s, y);
     var bottom = env.h - footerH(env, b);

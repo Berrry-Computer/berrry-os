@@ -57,6 +57,12 @@ way.
   validations, hyperlinks, the autofilter, column widths and named ranges;
   a sheet with an Excel table, or a book with pivot tables, is refused.
   Merged ranges draw as one cell.
+- **Charts.** Bar, line and pie charts in an `.xlsx` (and area/scatter as
+  their nearest) are read from the chart parts and drawn for e-ink from the
+  live cells (`lib/_chart.js`): Sheets' header **Charts** key pages through
+  them, series told apart by black / gray / hatch fills and solid / dashed
+  lines. The chart parts are kept untouched; `office read` lists each
+  chart's type, title and series ranges.
 - **Outside edits are shown, not hidden.** The open app polls the file's
   mtime; on a change it reloads and marks what changed since you last
   looked (sheets: gray cells; docs: new blocks on a gray band with a margin
@@ -156,6 +162,7 @@ for `app.sheet@full`, `app.doc@full` or `app.deck@full` with `? path=office/<fil
 | `lib/_sheet.js` | the model every format loads into; open/save/saveAs, typed input, recalc |
 | `lib/_formula.js` | parser, evaluator, v1 functions, A1 + date helpers |
 | `lib/_numfmt.js` | Excel number formats (display and `TEXT()`) |
+| `lib/_chart.js` | chart data from the sheet model, e-ink bar/line/pie drawing |
 | `lib/_xlsx.js` | `.xlsx` read, splice-save, create |
 | `lib/_xls.js` + `lib/_cfb.js` | BIFF8 `.xls` reader on an OLE2 container reader |
 | `lib/_xml.js`, `lib/_csv.js` | offset-keeping XML tokenizer; RFC 4180 CSV |
