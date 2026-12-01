@@ -86,6 +86,7 @@ BerrryCommandJob *BerrryStartClaudeCommandWithSize(NSArray<NSString *> *argument
     NSObject *lock = [NSObject new];
     return [BerrryCommandJob startConcurrentEmbeddedArguments:arguments directory:directory environment:environment columns:columns rows:rows runner:^int(BerrryCommandJob *job, NSArray<NSString *> *argv, int input, int output, int errors) {
         if (job.cancelled) return 130;
+        double jobStartMs = [NSDate date].timeIntervalSince1970 * 1000;
         // The job's environment is virtual; the host reads the script itself.
         NSString *script = BerrryRealPath(BerrryClaudeScriptPath(job.environment));
         if (![NSFileManager.defaultManager isReadableFileAtPath:script]) {
@@ -97,6 +98,7 @@ BerrryCommandJob *BerrryStartClaudeCommandWithSize(NSArray<NSString *> *argument
             BerrryClaudeRehomeProjects(BerrryRealPath(job.environment[@"HOME"]));
         BerrryProcessAPI api = {claudeStartChild, berrry_process_cancel, berrry_process_wait};
         NSMutableDictionary<NSString *, NSString *> *hostEnvironment = [job.environment mutableCopy];
+        if (hostEnvironment[@"CLAUDE_HOST_PROFILE"].length) hostEnvironment[@"__BERRRY_JOB_START_MS"] = [NSString stringWithFormat:@"%.1f", jobStartMs];
         hostEnvironment[@"TERM"] = @"xterm-256color"; // the terminal's emulation, not the app's inherited TERM
         // Claude Code finds rg with Bun.which (a $PATH scan for a file), then
         // spawns that path: the stub directory makes it the native `rg` command.

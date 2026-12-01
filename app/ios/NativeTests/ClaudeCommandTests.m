@@ -135,7 +135,8 @@ static NSString *Plain(NSString *text) {
     if (![env[@"BERRRY_CLAUDE_BENCH"] isEqual:@"1"]) { XCTSkip(@"opt in with TEST_RUNNER_BERRRY_CLAUDE_BENCH=1"); }
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSMutableDictionary<NSString *, NSString *> *bundles = [NSMutableDictionary dictionary];
-    for (NSString *rel in @[@"claude/cli.js", @"claude/split/core.js"]) {
+    NSArray *rels = [env[@"BERRRY_CLAUDE_BENCH_BUNDLES"] length] ? [env[@"BERRRY_CLAUDE_BENCH_BUNDLES"] componentsSeparatedByString:@","] : @[@"claude/cli.js", @"claude/split/core.js"];
+    for (NSString *rel in rels) {
         NSString *p = [documents stringByAppendingPathComponent:rel];
         if ([NSFileManager.defaultManager fileExistsAtPath:p]) bundles[rel] = p;
     }
@@ -187,7 +188,8 @@ static NSString *Plain(NSString *text) {
     if (!mock.length) { XCTSkip(@"needs TEST_RUNNER_BERRRY_CLAUDE_BENCH_URL"); }
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSMutableArray<NSString *> *bundles = [NSMutableArray array];
-    for (NSString *rel in @[@"claude/cli.js", @"claude/split/core.js"]) {
+    NSArray *rels = [env[@"BERRRY_CLAUDE_BENCH_BUNDLES"] length] ? [env[@"BERRRY_CLAUDE_BENCH_BUNDLES"] componentsSeparatedByString:@","] : @[@"claude/cli.js", @"claude/split/core.js"];
+    for (NSString *rel in rels) {
         NSString *p = [documents stringByAppendingPathComponent:rel];
         if ([NSFileManager.defaultManager fileExistsAtPath:p]) [bundles addObject:p];
     }
@@ -223,13 +225,29 @@ static NSString *Plain(NSString *text) {
             // The terminal runs `claude` itself only when the line starts with
             // it (a `VAR=x claude` prefix goes to the shell, which has none).
             NSUInteger mark = screen.transcript.length;
+            // BERRRY_CLAUDE_BENCH_PROFILE=1: host profile per run (js/profile.js) into Documents/claude/prof-out.
+            NSString *profile = nil;
+            if ([env[@"BERRRY_CLAUDE_BENCH_PROFILE"] isEqual:@"1"]) {
+                NSString *dir = [documents stringByAppendingPathComponent:@"claude/prof-out"];
+                [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+                profile = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%d.json", name.lastPathComponent.stringByDeletingPathExtension, i]];
+                for (NSString *line in @[[@"export CLAUDE_HOST_PROFILE=" stringByAppendingString:profile],
+                                         [@"export CLAUDE_CODE_PROFILE_STARTUP=" stringByAppendingString:env[@"BERRRY_CLAUDE_BENCH_CC_PROFILE"] ?: @"1"]]) {
+                    [screen type:[line stringByAppendingString:@"\r"]];
+                    XCTAssertTrue([screen waitForPromptAfter:mark seconds:10]);
+                    mark = screen.transcript.length;
+                }
+            }
             [screen type:[NSString stringWithFormat:@"export BERRRY_CLAUDE_CLI=%@\r", bundle]];
             XCTAssertTrue([screen waitForPromptAfter:mark seconds:10], @"%@", name);
             mark = screen.transcript.length;
+            double typedEpoch = NSDate.date.timeIntervalSince1970 * 1000;
             [screen type:@"claude\r"];
             CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
             NSString *ready = [screen waitForOutput:@"❯" after:mark seconds:180];
             double ms = (CFAbsoluteTimeGetCurrent() - t) * 1000;
+            if (profile) [[NSJSONSerialization dataWithJSONObject:@{@"typedEpoch": @(typedEpoch), @"seenEpoch": @(typedEpoch + ms), @"ms": @(ms)} options:0 error:nil]
+                             writeToFile:[profile stringByAppendingString:@".test"] atomically:YES];
             XCTAssertNotNil(ready, @"%@: %@", name, screen.text);
             if (!ready) { [screen saveTranscript:@"claude-tui-bench"]; break; }
             if (i) NSLog(@"bench %@ claude tui %.0f", name, ms);

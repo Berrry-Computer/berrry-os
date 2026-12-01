@@ -30,6 +30,18 @@
 #include <zlib.h>
 #include <compression.h>
 #include <dlfcn.h>
+
+// JavaScriptCore SPI (JSScript.h, JSContextPrivate.h; macOS 10.15 / iOS 13+):
+// a script JSC reads straight from a memory-mapped ASCII file. (Its bytecode
+// cache is unusable here: system JSC requires the cache directory to be a
+// rootless "data vault", which an app cannot create.)
+@interface JSScript : NSObject
++ (nullable instancetype)scriptOfType:(int)type memoryMappedFromASCIIFile:(NSURL *)filePath withSourceURL:(NSURL *)sourceURL
+                     andBytecodeCache:(nullable NSURL *)cachePath inVirtualMachine:(JSVirtualMachine *)vm error:(out NSError **)error;
+@end
+@interface JSContext (BerrryPrivate)
+- (JSValue *)evaluateJSScript:(JSScript *)script;
+@end
 #include <stdatomic.h>
 #import "../VirtualPaths.h"
 // Claude sees the virtual namespace (tools/ios/vfs): every file call below
@@ -193,6 +205,9 @@ static NSArray *statArray(const struct stat *st) {
     BerrryProcessAPI _processAPI;
     NSCondition *_condition;
     NSMutableArray *_queue;
+    NSMutableArray *_compileTimes; // profiling: compileFile phases
+    id _bytecodeScript; // the JSScript of a prewrapped bundle (prototype)
+    NSMutableArray *_idleLog; // profiling: [start ms since host start, ms] of each wait >= 1 ms
     int _pending; // native operations that keep the loop alive (under _condition)
     BOOL _exiting, _cancelled;
     double _startMs;
@@ -1424,8 +1439,32 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
     // JSC string (an NSString round trip makes a UTF-16 copy, ~2x the RSS).
     host[@"compileFile"] = ^JSValue *(NSString *path) {
         JSContext *ctx = JSContext.currentContext;
+        BerrryClaudeHost *s = weakSelf;
+        double t0 = nowMs();
         static const char prefix[] = "(function (exports, require, module, __filename, __dirname) {";
         static const char suffix[] = "\n})";
+        // A bundle whose second line opens the wrapper is already `(function (...) {...})`.
+        BOOL prewrapped = NO;
+        {
+            char head[512] = {0};
+            int hfd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+            ssize_t hn = hfd >= 0 ? pread(hfd, head, sizeof head - 1, 0) : -1;
+            if (hfd >= 0) close(hfd);
+            char *nl = hn > 0 ? strchr(head, '\n') : NULL;
+            prewrapped = nl && !strncmp(nl + 1, prefix, sizeof prefix - 1);
+        }
+        if (prewrapped && NSClassFromString(@"JSScript") && [ctx respondsToSelector:@selector(evaluateJSScript:)]) {
+            // Prototype: the file already is `(function (...) {...})`; JSC maps it, no copy.
+            NSError *error = nil;
+            JSScript *script = [NSClassFromString(@"JSScript") scriptOfType:0 memoryMappedFromASCIIFile:[NSURL fileURLWithPath:path] withSourceURL:[NSURL fileURLWithPath:path]
+                                                         andBytecodeCache:nil inVirtualMachine:ctx.virtualMachine error:&error];
+            double t2 = nowMs();
+            if (!script) { throwErrno(EIO, [NSString stringWithFormat:@"%@", error.userInfo], path); return nil; }
+            JSValue *fn = [ctx evaluateJSScript:script];
+            s->_bytecodeScript = script;
+            s->_compileTimes = [@[@0, @(t2 - t0), @(nowMs() - t2), @NO] mutableCopy];
+            return fn;
+        }
         int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
         if (fd < 0) { throwErrno(errno, @"open", path); return nil; }
         struct stat st;
@@ -1442,17 +1481,22 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
             got += n;
         }
         close(fd);
+        double t1 = nowMs();
         if (got != len || memchr(buf + pre, 0, len)) { free(buf); throwErrno(EIO, @"read", path); return nil; }
         memcpy(buf + pre + len, suffix, suf + 1);
         JSStringRef source = JSStringCreateWithUTF8CString(buf);
         free(buf);
+        double t2 = nowMs();
         JSStringRef url = JSStringCreateWithCFString((__bridge CFStringRef)[NSURL fileURLWithPath:path].absoluteString);
         JSValueRef exception = NULL;
         JSValueRef fn = JSEvaluateScript(ctx.JSGlobalContextRef, source, NULL, url, 1, &exception);
         JSStringRelease(source); JSStringRelease(url);
+        s->_compileTimes = [@[@(t1 - t0), @(t2 - t1), @(nowMs() - t2), @NO] mutableCopy];
         if (exception) { ctx.exception = [JSValue valueWithJSValueRef:exception inContext:ctx]; return nil; }
         return [JSValue valueWithJSValueRef:fn inContext:ctx];
     };
+    // Profiling: [read ms, string ms, evaluate ms, used bytecode cache] of the last compileFile.
+    host[@"compileTimes"] = ^NSArray *{ BerrryClaudeHost *s = weakSelf; return s && s->_compileTimes ? s->_compileTimes : @[]; };
     host[@"hostDirectory"] = BerrryVirtualPath(_hostDirectory);
     host[@"scriptPath"] = BerrryVirtualPath(_scriptPath);
     host[@"report"] = ^(NSString *line) {
@@ -1498,6 +1542,11 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
         [self installWatch:host];
         [self installLoader:host];
         host[@"argv"] = _arguments;
+        host[@"startMs"] = @(_startMs);
+        if (_environment[@"CLAUDE_HOST_PROFILE"].length) {
+            _idleLog = [NSMutableArray array];
+            host[@"idleLog"] = ^NSArray *{ BerrryClaudeHost *s = weakSelf; @synchronized (s->_idleLog) { return [s->_idleLog copy]; } };
+        }
         if (_nodeMode) {
             // `node`: a plain script, process.argv = [execPath].concat(argv).
             host[@"nodeMode"] = @YES;
@@ -1558,8 +1607,10 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
             if (_exiting || _cancelled) { [_condition unlock]; return; }
             if (!_queue.count) {
                 if (!alive && _pending <= 0) { _exiting = YES; [_condition unlock]; return; }
+                double w0 = _idleLog ? nowMs() : 0;
                 if (delay < 0) [_condition wait];
                 else if (delay > 0) [_condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:delay / 1000.0]];
+                if (_idleLog && nowMs() - w0 >= 1) @synchronized (_idleLog) { [_idleLog addObject:@[@(round((w0 - _startMs) * 10) / 10), @(round((nowMs() - w0) * 10) / 10)]]; }
             }
             if (_queue.count) { batch = [_queue copy]; [_queue removeAllObjects]; }
             BOOL stop = _exiting || _cancelled;

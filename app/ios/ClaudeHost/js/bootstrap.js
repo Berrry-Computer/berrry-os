@@ -7,6 +7,7 @@
   var G = globalThis;
   var H = G.__host;
   var HOST_DIR = H.hostDirectory;
+  if (H.env && H.env.CLAUDE_HOST_PROFILE) H.compile(H.readFileUtf8(HOST_DIR + '/js/profile.js'), HOST_DIR + '/js/profile.js')();
   G.global = G;
   if (!Symbol.dispose) Symbol.dispose = Symbol('Symbol.dispose');
   if (!Symbol.asyncDispose) Symbol.asyncDispose = Symbol('Symbol.asyncDispose');
@@ -486,6 +487,12 @@
     fileCache[script] = mainModule;
     var mainRequire = makeRequire(mainModule);
     if (env.CLAUDE_HOST_TRACE) mainRequire = traceRequire(mainRequire);
+    // Prototype (CLAUDE_HOST_DEFER_ENTRY=ms): a bundle that ends in
+    // `__ccDeferEntry(entry)` stops after its top level; run the entry later,
+    // as a warm context would when `claude` is typed.
+    if (env.CLAUDE_HOST_DEFER_ENTRY) G.__ccDeferEntry = function (entry) {
+      G.setTimeout(function () { report('entry'); G.__hostEntryMs = H.now(); entry(); }, +env.CLAUDE_HOST_DEFER_ENTRY);
+    };
     fn.call(mainModule.exports, mainModule.exports, mainRequire, mainModule, script, dirname(script));
     report('cli.js top level done');
   }
@@ -580,4 +587,5 @@
     Object.assign(req, inner);
     return req;
   }
+  if (G.__hostProfileInstall) G.__hostProfileInstall();
 })();
