@@ -1821,14 +1821,14 @@ function hasJni(env, key) {
 
 // Full-screen "this host cannot run this app" state. Back keeps working.
 // Call it INSTEAD of the app's normal render, from an early return.
-function drawUnavailable(ctx, env, title, reason) {
+function drawUnavailable(ctx, env, title, reason, heading) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
   var y = drawHeader(ctx, env, title);
   var w = env.w;
   y += Math.max(PAD * 2, Math.floor((env.h - y) * 0.25));
   ctx.setFont(FONT.heading);
-  y = centerLines(ctx, 'Needs Android', y, w);
+  y = centerLines(ctx, heading || 'Needs Android', y, w);
   y += GAP * 2;
   ctx.setFont(FONT.body);
   centerLines(ctx, reason || 'Not available on this device.', y, w,

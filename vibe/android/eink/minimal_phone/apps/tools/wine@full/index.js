@@ -1412,7 +1412,7 @@ module.exports = {
 
   render(ctx, env) {
     if (!env.wine) {
-      drawUnavailable(ctx, env, 'Wine', 'Windows programs need a host built with the wine guest (BERRRY_WINE=1).');
+      drawUnavailable(ctx, env, 'Wine', 'Windows programs need a host built with the wine guest (BERRRY_WINE=1).', 'Not in this build');
       return;
     }
     var F = ui.frame;
