@@ -86,6 +86,7 @@ static void release_texture(LayerEngine* e, LayerTexture* texture) {
             e->gpu_delete_queue[e->gpu_delete_count++] = texture->gpu_texture;
     }
     free(texture->pixels);
+    free(texture->opaque_runs);
     free(texture);
 }
 
@@ -465,6 +466,7 @@ void layer_engine_destroy(LayerEngine* e) {
     while (e->textures) {
         LayerTexture* next = e->textures->next;
         free(e->textures->pixels);
+        free(e->textures->opaque_runs);
         free(e->textures);
         e->textures = next;
     }
