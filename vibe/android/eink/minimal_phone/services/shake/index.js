@@ -2,21 +2,11 @@
 //
 // Spec: service.shake (headless). Holds an accelerometer listener
 // (lib/_shake.js); on a shake it reads the nav top from the engine's route
-// session, maps it to its source directory and hands off to an agent in the
-// terminal, the same way app.claude starts a session. docs/shake-to-edit.md.
+// session, maps it to its source directory and opens app.shakeedit, which
+// asks before handing off to an agent in the terminal. docs/shake-to-edit.md.
 
 var Shake = require('./_shake.js');
-var AGENTS = require('./_agents.js');
-
-var AGENT_HANDOFF = '.agent-handoff.json';
-var SKIP = /^app\.(terminal|claude|agent|modal_host)@/;
-
-function uuid() {
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
-    var r = Math.random() * 16 | 0;
-    return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
-  });
-}
+var SKIP = /^app\.(terminal|claude|agent|modal_host|shakeedit)@/;
 
 // Newest *.routes.json under state/ is the live stack (the root spec comes
 // from vibe/boot, so don't hardcode the launcher).
@@ -42,19 +32,10 @@ function onShake(env) {
   var dir = Shake.sourceDir(env, spec);
   if (!dir) { env.log('shake: no source dir for ' + spec); return; }
 
-  var provider = AGENTS.defaultProvider(env);
   var rel = dir.replace(VIBE_ROOT + '/', 'vibe/');
-  env.fs.write(AGENT_HANDOFF, JSON.stringify({
-    provider: provider,
-    action: 'new',
-    sessionId: provider === 'claude' ? uuid() : '',
-    prompt: 'Edit the Berrry app ' + spec + ' (source: ' + rel + '/). ' +
-            'Read it, then ask me what to change.',
-    cwd: AGENTS.agentCwd(env, provider),
-    ts: Date.now()
-  }));
-  env.log('shake: edit ' + spec + ' -> ' + rel);
-  env.navigate('app.terminal@full()');
+  env.log('shake: confirm ' + spec + ' -> ' + rel);
+  // Ask first: a stray shake must not start a session (app.shakeedit).
+  env.navigate('app.shakeedit@full()', { spec: spec, dir: rel });
 }
 
 var _s = null;

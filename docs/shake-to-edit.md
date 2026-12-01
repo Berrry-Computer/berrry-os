@@ -44,8 +44,14 @@ multi-word names, e.g. `app.home.launcher@full...` -> `home_launcher@full...`),
 then `widgets/`, `controls/`, `dev/`.
 
 Skip list: when the top is `app.terminal@full`, `app.claude@full` or
-`app.modal_host@full`, a shake does nothing (you are already editing, or the
+`app.modal_host@full` or `app.shakeedit@full`, a shake does nothing (you are already editing, or the
 answer would be the host, not the app).
+
+A shake never starts a session by itself: the service pushes
+`app.shakeedit@full()` with params `{spec, dir}`, a confirm screen with an
+optional "what to change?" field, Cancel and Edit. Only Edit writes the
+handoff (the typed text goes into the prompt), pops itself and opens the
+terminal. Cancel or Back drops it.
 
 Handoff written to `vibe/data/.agent-handoff.json`:
 
@@ -55,7 +61,7 @@ Handoff written to `vibe/data/.agent-handoff.json`:
   "cwd": "/storage/emulated/0/berry-os", "ts": 0 }
 ```
 
-then `env.navigate('app.terminal@full()')`. Provider comes from
+then `env.back()` + `env.navigate('app.terminal@full()')` from app.shakeedit. Provider comes from
 `lib/_agents.js` `defaultProvider(env)`, same as the agent app.
 
 ## Rules this has to respect
@@ -76,4 +82,3 @@ then `env.navigate('app.terminal@full()')`. Provider comes from
 - Screen off: while a wake lock holds the CPU (agent keepalive) events keep
   coming, so a shake in a pocket could fire. Gate on screen state.
 - A Kindle/iOS equivalent (iOS has `motionEnded`, would need a host hook).
-- Prompt picker ("what to change?") before launching, via `app.ask@full`.
