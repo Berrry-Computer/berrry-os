@@ -611,16 +611,27 @@ How each one is built:
 runtime for i586 at ReleaseFast with explicit bounds checks; the first
 build takes ~170 s and 2 GB, relinks 27 s. `src/libc_wine.zig` adds what
 the guest needs from libc: setjmp/longjmp (the trap path), signal-mask
-stubs, pthread attributes, C11 `mtx_*`, `nearbyintf`. The 512 MB linear
+stubs, `nearbyintf`; pthreads and C11 `mtx_*` are in `src/threads.zig`. The 512 MB linear
 memory is a calloc from the kernel heap, so QEMU needs `--mem 1536` and
 DOSBox-X `--mem 1024`. `host.zig` installs `env.wine` from
 `install_env` and raises the JS heap to 256 MB.
 
-Threads: `pthread_create` fails, so thread 0 runs inline in `render()`
-(the `WINE_T0_THREAD=0` mode) and `CreateThread` fails for the guest. The
-single-threaded GDI programs do not notice. Mapping guest threads to the
-kernel's fibers needs per-fiber TLS for wasm2c's `_Thread_local` state;
-not done.
+Threads: serial mode (`getenv("WINE_SERIAL")` is "1"), thread 0 inline
+in `render()`. The guest's `pthread_create`/`pthread_join` are renamed
+(`-D`) to `berrry_wine_pthread_create`/`_join` (`src/threads.zig`), which
+run each thread on a cooperative kernel fiber (default stack 1 MB, or the
+attr's size: CreateThread asks for 8 MB). Every `__thread`/`_Thread_local`
+of the guest is compiled into the `.wtls` section (wine_build.zig;
+193 bytes: wasm2c's jmp_buf and stack depth, wine_threads.c's lock depths
+and `t_self`), and `fiber.zig` swaps that block on every switch to a
+fiber that has one. Mutexes and conds are real (futex words on fibers);
+a thread yields at a mutex unlock after 8 ms (serial mode unlocks at
+every slice end), on a cond/sleep/`sched_yield`, and the main loop runs
+ready fibers each pass. With no thread alive a cond wait on main returns
+at once, as the old stubs did. Measured in QEMU: Moorhuhn's CreateThread
+(8 MB) and the native audio mixer thread (1 MB) both start and run
+(`threads: #2 ... 2 live`, fiber time 1.3-2.3 s per 10 s while it loads);
+Pinball starts its mixer thread. Solitaire and Notepad are unchanged.
 
 ```sh
 mk-image.sh --wine --wine-apps 'sol notepad winmine_wep' \
@@ -640,13 +651,26 @@ monitor.
 | Wall clock, QEMU start to first frame | 17.9 s (11.3 s to the kernel; 6.8 s without wine) | |
 | Frame, idle desktop (render / guest) | 46-61 ms / 0.5-0.9 ms | 59-172 ms / 1-12 ms |
 | First guest frame (render / guest) | 648 ms / 462 ms | 2422-5381 ms / 1805-3865 ms |
-| Input | mouse click on the deck deals 3 cards; Notepad takes typed text | scripted click on the deck deals 3 cards |
+| Input | mouse click on the deck deals 3 cards; Notepad takes typed text and Enter; one Minesweeper click opens a region | scripted click on the deck deals 3 cards |
+| Sound (SB16, `--audiotest 'tone 440 1000'` on the wine kernel) | 1000 ms at 439 Hz in the wav, peak 16383 | 993 ms at 442 Hz in `--audio-out`, peak 16370 |
 
-Not yet: Enter in Notepad does not start a new line (letters and space
-work); every frame of the guest under DOSBox-X's x87 is exposed to its
-broken NaN compares (`docs/baremetal-berrry-os.md`), harmless for
-Solitaire so far; no sound (the SB16 DMA buffer is above 16 MB once the
-kernel is 19 MB, see the baremetal doc).
+Enter: `wine@full` sends WM_CHAR 13 for VK_RETURN (the key event's text
+is "\n", which Notepad's edit control ignored).
+
+DOSBox-X: Solitaire's title bar and menu looked garbled in the half-size
+`--fbdump` frame. That was the dump dropping every 2nd pixel column; a
+full-size dump (`SEC fbdump 1` in `--inputtest`) shows them correct, so
+it is not the x87 NaN bug and needs no NaN-safe build. The guest's ~640
+wasm2c float compares (`wa.c`, plain C operators) are still exposed to
+it; the QuickJS side has `-Dx87_nan_safe` on the bm-claude2 branch, and a
+guest fix should reuse that flag.
+
+Not yet: sound from a Windows program. The SB16 path works with the wine
+kernel (table above), but Moorhuhn under TCG had not reached its menu
+(still a black DirectDraw screen, no voices) after 150 s, with thread 0
+getting ~13 ms of each 30-90 ms frame; Pinball showed no window in 60 s.
+Neither was tested before threads, so whether they need more than time
+is open.
 
 First things to check on hardware:
 
