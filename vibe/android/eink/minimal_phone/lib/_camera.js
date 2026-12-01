@@ -123,6 +123,18 @@ function photoSession() {
   var _flashSeq = 'idle'; // 'idle' | 'metering' | 'capturing' — flash-photo state machine
   var _flashDeadline = 0; // epoch ms timeout fallback for AE convergence
   var _started = false;  // guards the one-shot open sequence; reset on teardown
+  // Bumped by every teardown. The open sequence is a chain of async JNI
+  // callbacks; a teardown in the middle of it (app_pause, Back, lens flip)
+  // releases the handles the rest of the chain would use. Each step captures
+  // _gen and a callback from an older generation stops there, instead of
+  // calling into a released handle ("callSync: invalid handle") or wiring a
+  // stale object into the next session.
+  var _gen = 0;
+  function stale(g, env, what) {
+    if (g === _gen) return false;
+    if (env && what) env.log('camera: dropped stale ' + what + ' callback');
+    return true;
+  }
 
   // Full-res capture (best-effort; null/disabled => fall back to preview save).
   var _jpegReader = null;
@@ -203,8 +215,10 @@ function photoSession() {
   }
 
   function open(env) {
+    var g = _gen;
     var activity = env.jni.getActivity();
     Android.hasCameraPermission(env, activity, function(ok) {
+      if (stale(g, env, 'permission')) return;
       if (!ok) {
         _state = 'no_perm';
         setStatus(env, 'requesting permission');
@@ -254,20 +268,26 @@ function photoSession() {
   }
 
   function startBackgroundThread(env, done) {
+    var g = _gen;
     env.jni.findClass('android/os/HandlerThread', function(err, cls) {
+      if (stale(g, env, 'HandlerThread')) { if (cls > 0) env.jni.release(cls); return; }
       if (err || cls < 0) { fail(env, 'HandlerThread cls'); return; }
       env.jni.newObject(cls, '(Ljava/lang/String;)V', ['vibe-cam'], function(e2, ht) {
         env.jni.release(cls);
+        if (stale(g, env, 'HandlerThread ctor')) { if (ht > 0) env.jni.release(ht); return; }
         if (e2 || ht < 0) { fail(env, 'HandlerThread ctor'); return; }
         _bg = ht;
         env.jni.call(_bg, 'start', '()V', [], function() {
+          if (stale(g, env, 'HandlerThread.start')) return;
           var looper = env.jni.callSync(_bg, 'getLooper', '()Landroid/os/Looper;', []);
           if (!looper || looper < 0) { fail(env, 'getLooper'); return; }
           env.jni.findClass('android/os/Handler', function(e4, hcls) {
+            if (stale(g, env, 'Handler')) { env.jni.release(looper); if (hcls > 0) env.jni.release(hcls); return; }
             if (e4 || hcls < 0) { env.jni.release(looper); fail(env, 'Handler cls'); return; }
             env.jni.newObject(hcls, '(Landroid/os/Looper;)V', [looper], function(e5, h) {
               env.jni.release(hcls);
               env.jni.release(looper);
+              if (stale(g, env, 'Handler ctor')) { if (h > 0) env.jni.release(h); return; }
               if (e5 || h < 0) { fail(env, 'Handler ctor'); return; }
               _handler = h;
               done();
@@ -279,13 +299,16 @@ function photoSession() {
   }
 
   function openCamera(env) {
+    var g = _gen;
     env.jni.getService('camera', function(err, cm) {
+      if (stale(g, env, 'CameraManager')) { if (cm > 0) env.jni.release(cm); return; }
       if (err || cm < 0) { fail(env, 'CameraManager'); return; }
       _cm = cm;
       // Count lenses so the header only shows Flip when a 2nd camera exists.
       // We address lenses by index string ("0" back, "1" front) rather than
       // reading the id strings out of the array — a count is all the UI needs.
       env.jni.call(_cm, 'getCameraIdList', '()[Ljava/lang/String;', [], function(eL, arr) {
+        if (stale(g, env, 'getCameraIdList')) { if (arr > 0) env.jni.release(arr); return; }
         if (!eL && arr >= 0) { _camCount = env.jni.getArrayLength(arr) || 1; env.jni.release(arr); }
         var s = env.state || {};
         if (s.lens === undefined || s.lens >= _camCount) s.lens = 0;
@@ -329,9 +352,11 @@ function photoSession() {
   }
 
   function openWithId(env, camId) {
+      var g = _gen;
       env.jni.callStatic('android/media/ImageReader', 'newInstance',
         '(IIII)Landroid/media/ImageReader;', [W, H, YUV_420_888, 2],
         function(e1, reader) {
+          if (stale(g, env, 'ImageReader')) { if (reader > 0) env.jni.release(reader); return; }
           if (e1 || reader < 0) { fail(env, 'newInstance: ' + e1); return; }
           _reader = reader;
 
@@ -345,8 +370,10 @@ function photoSession() {
           env.jni.call(_reader, 'setOnImageAvailableListener',
             '(Landroid/media/ImageReader$OnImageAvailableListener;Landroid/os/Handler;)V',
             [_availCb, _handler], function() {
+              if (stale(g, env, 'setOnImageAvailableListener')) return;
               env.jni.call(_reader, 'getSurface', '()Landroid/view/Surface;', [],
                 function(e2, surface) {
+                  if (stale(g, env, 'getSurface')) { if (surface > 0) env.jni.release(surface); return; }
                   if (e2 || surface < 0) { fail(env, 'getSurface'); return; }
                   _surface = surface;
                   // Best-effort full-res JPEG reader, then open the device.
@@ -359,9 +386,11 @@ function photoSession() {
   // Best-effort full-res JPEG ImageReader. Calls done() regardless — on any
   // failure it leaves _jpegReader null so capture falls back to preview save.
   function createJpegReader(env, done) {
+    var g = _gen;
     env.jni.callStatic('android/media/ImageReader', 'newInstance',
       '(IIII)Landroid/media/ImageReader;', [JPEG_W, JPEG_H, JPEG_FORMAT, 1],
       function(e1, reader) {
+        if (stale(g, env, 'jpeg ImageReader')) { if (reader > 0) env.jni.release(reader); return; }
         if (e1 || reader < 0) { env.log('camera: no jpeg reader (' + e1 + ')'); done(); return; }
         _jpegReader = reader;
         _jpegCb = env.jni.createProxy(
@@ -371,8 +400,10 @@ function photoSession() {
         env.jni.call(_jpegReader, 'setOnImageAvailableListener',
           '(Landroid/media/ImageReader$OnImageAvailableListener;Landroid/os/Handler;)V',
           [_jpegCb, _handler], function() {
+            if (stale(g, env, 'jpeg listener')) return;
             env.jni.call(_jpegReader, 'getSurface', '()Landroid/view/Surface;', [],
               function(e2, surface) {
+                if (stale(g, env, 'jpeg getSurface')) { if (surface > 0) env.jni.release(surface); return; }
                 if (e2 || surface < 0) {
                   _jpegCb = releaseHandle(env, _jpegCb);
                   _jpegReader = releaseHandle(env, _jpegReader);
@@ -387,20 +418,30 @@ function photoSession() {
   }
 
   function openDevice(env, camId) {
-    _stateCb = env.jni.createProxy(
+    var g = _gen;
+    var cb = _stateCb = env.jni.createProxy(
       'android/hardware/camera2/CameraDevice$StateCallback',
-      function(m, a) { onCameraStateEvent(env, m, a); });
+      function(m, a) { onCameraStateEvent(env, m, a, g); });
     if (_stateCb < 0) { fail(env, 'stateCb proxy'); return; }
 
     _state = 'opening';
     env.jni.call(_cm, 'openCamera',
       '(Ljava/lang/String;Landroid/hardware/camera2/CameraDevice$StateCallback;Landroid/os/Handler;)V',
       [camId, _stateCb, _handler], function(e3) {
-        if (e3) fail(env, 'openCamera: ' + e3);
+        if (e3 && _stateCb === cb) fail(env, 'openCamera: ' + e3);
       });
   }
 
-  function onCameraStateEvent(env, method, args) {
+  function onCameraStateEvent(env, method, args, g) {
+    if (stale(g, env, 'CameraDevice ' + method)) {
+      // A device that opened after its session was torn down would hold the
+      // sensor with nothing left to close it.
+      if (method === 'onOpened' && args && args[0] > 0) {
+        try { env.jni.callSync(args[0], 'close', '()V', []); } catch (e) {}
+      }
+      releaseArgs(env, args);
+      return;
+    }
     if (method === 'onOpened') {
       _device = args[0];
       for (var i = 1; i < args.length; i++) releaseArgs(env, [args[i]]);
@@ -419,37 +460,43 @@ function photoSession() {
   function configureSession(env) {
     setStatus(env, 'building preview session');
     _state = 'configuring';
+    var g = _gen;
 
     env.jni.call(_device, 'createCaptureRequest',
       '(I)Landroid/hardware/camera2/CaptureRequest$Builder;',
       [TEMPLATE_PREVIEW], function(e1, builder) {
+        if (stale(g, env, 'createCaptureRequest')) { if (builder > 0) env.jni.release(builder); return; }
         if (e1 || builder < 0) { fail(env, 'createCaptureRequest'); return; }
         _reqBuilder = builder;
 
         env.jni.call(_reqBuilder, 'addTarget', '(Landroid/view/Surface;)V',
           [_surface], function() {
+            if (stale(g, env, 'addTarget')) return;
             // Session surfaces: preview + (full-res JPEG when available). Only
             // the preview surface is a target of the repeating preview request;
             // the JPEG surface is used by the one-shot still capture.
             // newObject needs a class HANDLE (not a name string) — resolve via
             // findClass first, like every other newObject in this file.
             env.jni.findClass('java/util/ArrayList', function(eC, alCls) {
+              if (stale(g, env, 'ArrayList')) { if (alCls > 0) env.jni.release(alCls); return; }
               if (eC || alCls < 0) { fail(env, 'ArrayList cls'); return; }
               env.jni.newObject(alCls, '()V', [], function(eL, list) {
               env.jni.release(alCls);
+              if (stale(g, env, 'ArrayList ctor')) { if (list > 0) env.jni.release(list); return; }
               if (eL || list < 0) { fail(env, 'ArrayList'); return; }
 
               function finish() {
+                if (stale(g, env, 'session list')) { env.jni.release(list); return; }
                 _sessionCb = env.jni.createProxy(
                   'android/hardware/camera2/CameraCaptureSession$StateCallback',
-                  function(m, a) { onSessionStateEvent(env, m, a); });
+                  function(m, a) { onSessionStateEvent(env, m, a, g); });
                 if (_sessionCb < 0) { env.jni.release(list); fail(env, 'sessionCb proxy'); return; }
 
                 env.jni.call(_device, 'createCaptureSession',
                   '(Ljava/util/List;Landroid/hardware/camera2/CameraCaptureSession$StateCallback;Landroid/os/Handler;)V',
                   [list, _sessionCb, _handler], function(e3) {
                     env.jni.release(list);
-                    if (e3) fail(env, 'createCaptureSession: ' + e3);
+                    if (e3 && !stale(g)) fail(env, 'createCaptureSession: ' + e3);
                   });
               }
 
@@ -467,14 +514,23 @@ function photoSession() {
       });
   }
 
-  function onSessionStateEvent(env, method, args) {
+  function onSessionStateEvent(env, method, args, g) {
+    if (stale(g, env, 'session ' + method)) {
+      if (method === 'onConfigured' && args && args[0] > 0) {
+        try { env.jni.callSync(args[0], 'close', '()V', []); } catch (e) {}
+      }
+      releaseArgs(env, args);
+      return;
+    }
     if (method === 'onConfigured') {
       _session = args[0];
       for (var i = 1; i < args.length; i++) releaseArgs(env, [args[i]]);
       // Resolve the AE-state result key + a CaptureCallback so the flash sequence
       // can watch AE convergence, then push EV and start frames.
       ensureFlashWatcher(env, function() {
+        if (stale(g, env, 'AE key')) return;
         applyControls(env, function() {
+          if (stale(g, env, 'first repeating request')) return;
           _state = 'live';
           setStatus(env, 'live');
           schedulePreviewTimer(env);
@@ -1220,6 +1276,7 @@ function photoSession() {
   // Full hardware teardown that keeps the widget (and UI prefs) alive — shared by
   // destroy (on Back) and switchLens (on lens flip).
   function teardown(env) {
+    _gen++;
     // callSync (not async call) so release happens AFTER the JNI call sees
     // the handle. Otherwise we race: release frees the global ref before
     // the worker thread dereferences it → SIGSEGV in do_instance_call.

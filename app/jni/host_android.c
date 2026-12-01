@@ -137,6 +137,13 @@ static pthread_mutex_t g_win_mutex = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_gl_paused;   /* GL stopped between PAUSE and RESUME */
 enum { Q_WINDOW = 1, Q_RESUME = 2, Q_REPAINT = 4, Q_PAUSE = 8, Q_SAVE = 16 };
 static unsigned g_q_cmds;            /* under g_q_mutex */
+/* Which of Q_PAUSE / Q_RESUME was posted last (under g_q_mutex). An
+ * `am start` on the running activity is onPause -> onNewIntent -> onResume in
+ * a few ms, so both bits can land in one batch while JS is busy; the bitmask
+ * alone loses their order, and emitting resume before pause left JS believing
+ * the app was paused (lib/_camera.js tore the camera down mid-open and never
+ * re-opened it: a black preview). */
+static int g_q_resumed_last;
 static int g_q_stop;                 /* glue asks the JS thread to exit */
 static int g_js_idle;                /* JS thread is waiting with nothing due */
 /* phase 0-3: one finger (down/move/up/cancel); 4-7: a pinch's 0-3, with scale. */
@@ -1944,6 +1951,8 @@ static void q_post(unsigned cmds) {
     }
     berrry_host_lock(&g_q_mutex);
     g_q_cmds |= cmds;
+    if (cmds & Q_RESUME) g_q_resumed_last = 1;
+    else if (cmds & Q_PAUSE) g_q_resumed_last = 0;
     pthread_cond_signal(&g_q_cond);
     berrry_host_unlock(&g_q_mutex);
 }
@@ -2521,6 +2530,7 @@ static void *js_thread_main(void *arg) {
         }
         if (g_q_stop) { berrry_host_unlock(&g_q_mutex); break; }
         unsigned cmds = g_q_cmds;
+        int resumed_last = g_q_resumed_last;
         g_q_cmds = 0;
         int n = g_q_touch_n;
         memcpy(touches, g_q_touch, (size_t)n * sizeof(QTouch));
@@ -2528,9 +2538,17 @@ static void *js_thread_main(void *arg) {
         berrry_host_unlock(&g_q_mutex);
 
         if (cmds & Q_WINDOW) window_setup(g_app);
-        if (cmds & Q_RESUME) { gl_resume(); emit_event("app_resume", NULL); }
+        /* Both in one batch: replay them in the order they happened, so JS
+         * ends in the state the activity is actually in. */
+        int pause_first = (cmds & Q_PAUSE) && (cmds & Q_RESUME) && resumed_last;
+        if (pause_first) { emit_event("app_pause", NULL); js_save_all(); }
+        if (cmds & Q_RESUME) {
+            /* Resume then pause: the glue thread already ran gl_pause(). */
+            if (!(cmds & Q_PAUSE) || resumed_last) gl_resume();
+            emit_event("app_resume", NULL);
+        }
         if (cmds & (Q_RESUME | Q_REPAINT)) engine.pending_render = 1;
-        if (cmds & Q_PAUSE) { emit_event("app_pause", NULL); js_save_all(); }
+        if ((cmds & Q_PAUSE) && !pause_first) { emit_event("app_pause", NULL); js_save_all(); }
         if (cmds & Q_SAVE) js_save_all();
         for (int i = 0; i < n; i++) {
             /* Hit zones commit on UP; a hide during the DOWN feedback frame
