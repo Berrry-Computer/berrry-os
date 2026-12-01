@@ -127,6 +127,7 @@ pub fn build(b: *std.Build) void {
         var musl_paths: [musl_inc.len]std.Build.LazyPath = undefined;
         for (musl_inc, 0..) |d, i| musl_paths[i] = zigLib(d);
         @import("net_build.zig").add(b, target, optimize, kmod, cmod, &musl_paths, &common);
+        @import("claude_build.zig").add(b, cmod, &common);
         const clib = b.addLibrary(.{ .name = "berrry-engine", .linkage = .static, .root_module = cmod });
         kmod.linkLibrary(clib);
     }

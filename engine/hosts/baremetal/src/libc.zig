@@ -43,7 +43,7 @@ var errno_val: c_int = 0;
 export fn __errno_location() *c_int {
     return &errno_val;
 }
-fn fail(e: c_int) c_int {
+pub fn fail(e: c_int) c_int {
     errno_val = e;
     return -1;
 }
@@ -801,11 +801,32 @@ const O_TRUNC: c_int = 0o1000;
 const O_APPEND: c_int = 0o2000;
 const O_DIRECTORY: c_int = 0o200000;
 
-const Fd = struct { node: ?*vfs.Node = null, pos: usize = 0, flags: c_int = 0, used: bool = false };
+const Fd = struct { node: ?*vfs.Node = null, pos: usize = 0, flags: c_int = 0, used: bool = false, dev: ?*const Device = null };
 var fds: [64]Fd = @splat(.{});
 
 pub var opendir_count: u32 = 0;
 pub var stat_count: u32 = 0;
+
+/// A character device behind an fd (the terminal master of
+/// claude_term.zig). read returns bytes, 0 at EOF, or -1 for "nothing yet"
+/// (EAGAIN: the engine reads its terminals non-blocking). close is called
+/// once, when the fd is closed.
+pub const Device = struct {
+    ctx: *anyopaque,
+    read: *const fn (ctx: *anyopaque, buf: []u8) isize,
+    write: *const fn (ctx: *anyopaque, buf: []const u8) isize,
+    close: *const fn (ctx: *anyopaque) void,
+};
+
+pub fn openDevice(d: *const Device) c_int {
+    for (&fds, 0..) |*f, i| {
+        if (i < 3 or f.used) continue;
+        f.* = .{ .dev = d, .used = true };
+        return @intCast(i);
+    }
+    return fail(E.MFILE);
+}
+
 fn openNode(path: [*:0]const u8, flags: c_int) c_int {
     const p = std.mem.span(path);
     arch.mark("open {s}", .{if (p.len > 44) p[p.len - 44 ..] else p});
@@ -833,6 +854,7 @@ export fn close(fd: c_int) c_int {
     if (fd < 3) return 0;
     if (fd >= fds.len or !fds[@intCast(fd)].used) return fail(E.BADF);
     fds[@intCast(fd)].used = false;
+    if (fds[@intCast(fd)].dev) |d| d.close(d.ctx);
     return 0;
 }
 fn fdGet(fd: c_int) ?*Fd {
@@ -843,6 +865,10 @@ fn fdGet(fd: c_int) ?*Fd {
 export fn read(fd: c_int, buf: [*]u8, n: usize) isize {
     if (fd == 0) return 0;
     const f = fdGet(fd) orelse return fail(E.BADF);
+    if (f.dev) |d| {
+        const r = d.read(d.ctx, buf[0..n]);
+        return if (r < 0) fail(E.AGAIN) else r;
+    }
     const node = f.node.?;
     if (node.dir) return fail(E.ISDIR);
     const b = node.bytes();
@@ -858,6 +884,7 @@ export fn write(fd: c_int, buf: [*]const u8, n: usize) isize {
         return @intCast(n);
     }
     const f = fdGet(fd) orelse return fail(E.BADF);
+    if (f.dev) |d| return d.write(d.ctx, buf[0..n]);
     const node = f.node.?;
     if (f.flags & O_APPEND != 0) f.pos = node.bytes().len;
     vfs.writeAt(node, f.pos, buf[0..n]) catch return fail(E.NOSPC);
@@ -866,6 +893,7 @@ export fn write(fd: c_int, buf: [*]const u8, n: usize) isize {
 }
 export fn lseek(fd: c_int, off: i64, whence: c_int) i64 {
     const f = fdGet(fd) orelse return fail(E.BADF);
+    if (f.dev != null) return fail(E.SPIPE);
     const size: i64 = @intCast(f.node.?.bytes().len);
     const base: i64 = switch (whence) {
         0 => 0,
@@ -886,6 +914,7 @@ export fn fcntl(fd: c_int, _: c_int, ...) c_int {
 }
 export fn ftruncate(fd: c_int, len: i64) c_int {
     const f = fdGet(fd) orelse return fail(E.BADF);
+    if (f.dev != null) return fail(E.INVAL);
     vfs.truncate(f.node.?, @intCast(len)) catch return fail(E.NOMEM);
     return 0;
 }
@@ -971,6 +1000,10 @@ export fn __lstat_time64(path: [*:0]const u8, st: *Stat) c_int {
 }
 export fn __fstat_time64(fd: c_int, st: *Stat) c_int {
     const f = fdGet(fd) orelse return fail(E.BADF);
+    if (f.dev != null) {
+        st.* = .{ .mode = 0o020620 }; // a character device
+        return 0;
+    }
     fillStat(f.node.?, st);
     return 0;
 }

@@ -1,0 +1,122 @@
+/* Claude host on QuickJS: the `__host` native binding surface of
+ * app/ios/ClaudeHost/ClaudeHost.m, in portable C, so the same JS layer
+ * (app/ios/ClaudeHost/js/*.js + vibe/claude-node/bun-shim.js) runs Claude
+ * Code's bundle on any host that can fill a ClaudePlatform.
+ *
+ * Single-threaded. The host owns one QuickJS runtime and an event queue; the
+ * platform delivers stdin, network and terminal events by calling the
+ * claude_host_on_* functions (from inside platform->wait, or from any code
+ * that runs on the same thread between JS calls). Files go through the C
+ * library (open/read/stat/...): POSIX on the Mac, libc.zig on bare metal.
+ *
+ * Backends: platform_posix.c (macOS/Linux) and the bare-metal kernel
+ * (engine/hosts/baremetal/src/claude_platform.zig). docs/baremetal-claude.md.
+ */
+#ifndef CLAUDE_HOST_H
+#define CLAUDE_HOST_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct ClaudeHost ClaudeHost;
+
+/* Network stream events, claude_host_on_net(kind). */
+enum { CLAUDE_NET_CONNECTED = 1, CLAUDE_NET_DATA = 2, CLAUDE_NET_END = 3, CLAUDE_NET_ERROR = 4 };
+
+typedef struct ClaudePlatform {
+    /* clocks: wall time in epoch ms, monotonic in ns */
+    double (*now_ms)(void);
+    double (*mono_ns)(void);
+    /* entropy for crypto.randomBytes / getRandomValues; 0 ok, -1 not seeded */
+    int (*random)(void *buf, size_t n);
+
+    /* stdio. fd 1 or 2. Returns bytes written or -1. */
+    long (*write_out)(int fd, const void *p, size_t n);
+    int (*isatty)(int fd);
+    void (*term_size)(int *cols, int *rows);
+    void (*set_raw)(int raw);
+    /* Start delivering stdin through claude_host_on_stdin (n == 0: EOF). */
+    void (*stdin_start)(ClaudeHost *h);
+    /* Synchronous stdin read (fs.readSync(0)): bytes read, 0 at EOF, -1 when
+     * nothing is available now (EAGAIN). After stdin_start on a terminal it
+     * must not block: Node's TTY stdin is non-blocking, and Claude Code
+     * drains it with readSync on exit until EAGAIN. */
+    long (*stdin_read)(void *p, size_t n);
+
+    /* Outbound TCP (optionally TLS) streams, identified by the host's sid.
+     * connect is asynchronous: report CONNECTED or ERROR later. */
+    int (*net_connect)(ClaudeHost *h, int sid, const char *host, int port, int tls);
+    long (*net_write)(int sid, const void *p, size_t n);
+    void (*net_close)(int sid);
+
+    /* Wait for events (deliver them with claude_host_on_*), at most
+     * timeout_ms (< 0: until something happens). */
+    void (*wait)(ClaudeHost *h, double timeout_ms);
+    /* Called from QuickJS's interrupt handler (every ~10k JS ops); a
+     * cooperative host yields to its other work here. Nonzero: interrupt
+     * JS (Ctrl-C hard stop). May be NULL. */
+    int (*poll_interrupt)(ClaudeHost *h);
+
+    /* crypto primitives: alg "sha1" "sha256" "sha384" "sha512" "md5".
+     * Return the output length, or -1 for an unknown algorithm. */
+    int (*digest)(const char *alg, const void *p, size_t n, uint8_t out[64]);
+    int (*hmac)(const char *alg, const void *key, size_t klen, const void *p, size_t n, uint8_t out[64]);
+    /* AES-ECB over len bytes (multiple of 16); 0 ok. */
+    int (*aes_ecb)(int encrypt, const uint8_t *key, size_t klen, const uint8_t *in, uint8_t *out, size_t len);
+    int (*pbkdf2)(const char *alg, const void *pass, size_t plen, const void *salt, size_t slen,
+                  unsigned iterations, uint8_t *out, size_t outlen);
+    /* zlib one-shot, kind as ClaudeHost.m (0 inflate .. 6 unzip, 7/8 brotli).
+     * *out is malloc'd. 0 ok, else a zlib error code (negative). */
+    int (*zlib)(int kind, const uint8_t *in, size_t n, uint8_t **out, size_t *outn);
+
+    /* os info */
+    const char *sysname, *nodename, *release, *version, *machine;
+    int cpus;
+    double totalmem;
+    double (*rss)(void);
+} ClaudePlatform;
+
+typedef struct ClaudeHostConfig {
+    const ClaudePlatform *platform;
+    const char *host_dir;     /* staged JS runtime (tools/ios/stage-claude-host.sh) */
+    const char *script;       /* cli.js / .chunks / .qbc, or the node script */
+    int argc;                 /* argv[0] is "claude" (or "node") */
+    const char *const *argv;
+    const char *const *envp;  /* "K=V", NULL-terminated */
+    int interactive;          /* stdin/stdout are a terminal */
+    int report_timing;        /* __host.report lines on stderr */
+    int node_mode;            /* plain node script (no bun shim) */
+    size_t stack_size;        /* QuickJS max stack (bytes), 0 = default */
+    size_t memory_limit;      /* 0 = none */
+    const char *cwd;          /* process.cwd(); NULL = getcwd() */
+    int free_runtime;         /* free the JS heap in claude_host_free (no
+                                 process exit cleans up after a run) */
+} ClaudeHostConfig;
+
+ClaudeHost *claude_host_new(const ClaudeHostConfig *cfg);
+/* Run to completion (event loop until nothing is pending or exit). */
+int claude_host_run(ClaudeHost *h);
+void claude_host_free(ClaudeHost *h);
+/* Ask the run to stop (Ctrl-C from outside): exit status 130. */
+void claude_host_cancel(ClaudeHost *h);
+
+/* Platform -> host event delivery (copies the bytes). */
+void claude_host_on_stdin(ClaudeHost *h, const void *p, size_t n);
+void claude_host_on_net(ClaudeHost *h, int sid, int kind, const void *p, size_t n, const char *error);
+void claude_host_on_resize(ClaudeHost *h);
+/* Nonzero if events are queued (a platform wait can return at once). */
+int claude_host_pending(ClaudeHost *h);
+
+/* Precompile a .chunks bundle (tools/baremetal/claude/split-bundle.mjs) to a
+ * QuickJS bytecode container (.qbc). strip: 0 keep source, 1 strip source
+ * (keep line numbers), 2 strip all debug info. Returns 0 on success. */
+int claude_host_compile_bundle(const char *chunks_path, const char *out_path, int strip, int verbose);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

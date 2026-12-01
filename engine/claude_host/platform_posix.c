@@ -1,0 +1,308 @@
+/* ClaudePlatform for macOS (and other POSIX hosts): poll() event loop over
+ * stdin and nonblocking sockets, CommonCrypto + zlib, the real terminal.
+ * The Mac harness of the bare-metal Claude host (main_posix.c); bare metal
+ * fills the same table in engine/hosts/baremetal/src/claude_platform.zig.
+ * Plain HTTP only: TLS belongs to the bare-metal stack (tls.zig), and the
+ * Mac runs test against a local mock.
+ */
+#include "claude_host.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/utsname.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+#include <zlib.h>
+#ifdef __APPLE__
+#include <CommonCrypto/CommonCryptor.h>
+#include <CommonCrypto/CommonDigest.h>
+#include <CommonCrypto/CommonHMAC.h>
+#include <CommonCrypto/CommonKeyDerivation.h>
+#include <mach/mach.h>
+#endif
+
+#define MAX_SOCK 64
+static struct { int sid, fd, connecting; } socks[MAX_SOCK];
+static int stdin_on, stdin_eof;
+static int winch_pipe[2] = {-1, -1};
+static struct termios saved_tio;
+static int raw_on;
+
+static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec * 1e3 + tv.tv_usec / 1e3; }
+static double mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e9 + t.tv_nsec; }
+static int rnd(void *p, size_t n) { arc4random_buf(p, n); return 0; }
+
+static long write_out(int fd, const void *p, size_t n) {
+    size_t off = 0;
+    while (off < n) {
+        ssize_t w = write(fd, (const char *)p + off, n - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN) { struct pollfd q = {fd, POLLOUT, 0}; poll(&q, 1, 100); continue; }
+            return off ? (long)off : -1;
+        }
+        off += w;
+    }
+    return (long)off;
+}
+static int is_tty(int fd) { return isatty(fd); }
+static void term_size(int *c, int *r) {
+    struct winsize ws;
+    if (!ioctl(1, TIOCGWINSZ, &ws) && ws.ws_col && ws.ws_row) { *c = ws.ws_col; *r = ws.ws_row; }
+}
+static void restore_tty(void) { if (raw_on) tcsetattr(0, TCSADRAIN, &saved_tio); }
+static void set_raw(int on) {
+    static int saved;
+    if (!saved) { tcgetattr(0, &saved_tio); saved = 1; atexit(restore_tty); }
+    struct termios t = saved_tio; /* libuv UV_TTY_MODE_RAW */
+    if (on) {
+        t.c_iflag &= ~(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
+        t.c_oflag |= ONLCR;
+        t.c_cflag |= CS8;
+        t.c_lflag &= ~(ECHO | ICANON | IEXTEN | ISIG);
+        t.c_cc[VMIN] = 1; t.c_cc[VTIME] = 0;
+    }
+    tcsetattr(0, TCSADRAIN, &t);
+    raw_on = on;
+}
+static void stdin_start(ClaudeHost *h) { (void)h; stdin_on = 1; }
+static long stdin_read(void *p, size_t n) {
+    ssize_t r;
+    /* Node's TTY stdin is O_NONBLOCK once it is flowing: Claude Code's exit
+     * path drains it with readSync and stops on EAGAIN. */
+    if (stdin_on && isatty(0)) {
+        struct pollfd q = {0, POLLIN, 0};
+        if (poll(&q, 1, 0) <= 0) return -1;
+    }
+    do r = read(0, p, n); while (r < 0 && errno == EINTR);
+    return r;
+}
+
+static int slot_of(int sid) {
+    for (int i = 0; i < MAX_SOCK; i++) if (socks[i].sid == sid && socks[i].fd > 0) return i;
+    return -1;
+}
+static int net_connect(ClaudeHost *h, int sid, const char *host, int port, int tls) {
+    if (tls) {
+        claude_host_on_net(h, sid, CLAUDE_NET_ERROR, NULL, 0, "TLS is not available in the POSIX backend (use http:// or bare metal)");
+        return 0;
+    }
+    int slot = -1;
+    for (int i = 0; i < MAX_SOCK; i++) if (socks[i].fd <= 0) { slot = i; break; }
+    if (slot < 0) return -1;
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_socktype = SOCK_STREAM;
+    char ps[8];
+    snprintf(ps, sizeof ps, "%d", port);
+    int r = getaddrinfo(host, ps, &hints, &res);
+    if (r || !res) {
+        claude_host_on_net(h, sid, CLAUDE_NET_ERROR, NULL, 0, "getaddrinfo: host not found");
+        return 0;
+    }
+    int fd = socket(res->ai_family, SOCK_STREAM, 0);
+    if (fd < 0) { freeaddrinfo(res); return -1; }
+    int one = 1;
+#ifdef SO_NOSIGPIPE
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    r = connect(fd, res->ai_addr, res->ai_addrlen);
+    freeaddrinfo(res);
+    if (r && errno != EINPROGRESS) {
+        close(fd);
+        claude_host_on_net(h, sid, CLAUDE_NET_ERROR, NULL, 0, errno == ECONNREFUSED ? "connection refused" : strerror(errno));
+        return 0;
+    }
+    socks[slot].sid = sid; socks[slot].fd = fd; socks[slot].connecting = 1;
+    return 0;
+}
+static long net_write(int sid, const void *p, size_t n) {
+    int i = slot_of(sid);
+    if (i < 0) return -1;
+    size_t off = 0;
+    while (off < n) {
+        ssize_t w = write(socks[i].fd, (const char *)p + off, n - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN) { struct pollfd q = {socks[i].fd, POLLOUT, 0}; poll(&q, 1, 1000); continue; }
+            return -1;
+        }
+        off += w;
+    }
+    return (long)n;
+}
+static void net_close(int sid) {
+    int i = slot_of(sid);
+    if (i < 0) return;
+    close(socks[i].fd);
+    socks[i].fd = 0; socks[i].sid = 0;
+}
+
+static void on_winch(int sig) { (void)sig; if (winch_pipe[1] >= 0) { char c = 1; (void)!write(winch_pipe[1], &c, 1); } }
+
+static void wait_events(ClaudeHost *h, double timeout_ms) {
+    struct pollfd fds[MAX_SOCK + 2];
+    int map[MAX_SOCK + 2], n = 0;
+    if (winch_pipe[0] >= 0) { fds[n] = (struct pollfd){winch_pipe[0], POLLIN, 0}; map[n++] = -2; }
+    if (stdin_on && !stdin_eof) { fds[n] = (struct pollfd){0, POLLIN, 0}; map[n++] = -1; }
+    for (int i = 0; i < MAX_SOCK; i++)
+        if (socks[i].fd > 0) { fds[n] = (struct pollfd){socks[i].fd, socks[i].connecting ? POLLOUT : POLLIN, 0}; map[n++] = i; }
+    int to = timeout_ms < 0 ? -1 : (int)(timeout_ms + 0.999);
+    int r = poll(fds, n, to);
+    if (r <= 0) return;
+    static uint8_t buf[65536];
+    for (int k = 0; k < n; k++) {
+        if (!fds[k].revents) continue;
+        if (map[k] == -2) {
+            char c[16];
+            (void)!read(winch_pipe[0], c, sizeof c);
+            claude_host_on_resize(h);
+        } else if (map[k] == -1) {
+            ssize_t m = read(0, buf, sizeof buf);
+            if (m < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (m <= 0) { stdin_eof = 1; claude_host_on_stdin(h, NULL, 0); }
+            else claude_host_on_stdin(h, buf, m);
+        } else {
+            int i = map[k], sid = socks[i].sid;
+            if (socks[i].connecting) {
+                int err = 0;
+                socklen_t el = sizeof err;
+                getsockopt(socks[i].fd, SOL_SOCKET, SO_ERROR, &err, &el);
+                if (err) {
+                    close(socks[i].fd); socks[i].fd = 0; socks[i].sid = 0;
+                    claude_host_on_net(h, sid, CLAUDE_NET_ERROR, NULL, 0, err == ECONNREFUSED ? "connection refused" : strerror(err));
+                } else {
+                    socks[i].connecting = 0;
+                    claude_host_on_net(h, sid, CLAUDE_NET_CONNECTED, NULL, 0, NULL);
+                }
+                continue;
+            }
+            ssize_t m = read(socks[i].fd, buf, sizeof buf);
+            if (m < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (m <= 0) {
+                close(socks[i].fd); socks[i].fd = 0; socks[i].sid = 0;
+                if (m == 0) claude_host_on_net(h, sid, CLAUDE_NET_END, NULL, 0, NULL);
+                else claude_host_on_net(h, sid, CLAUDE_NET_ERROR, NULL, 0, strerror(errno));
+            } else claude_host_on_net(h, sid, CLAUDE_NET_DATA, buf, m, NULL);
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- crypto */
+#ifdef __APPLE__
+static int digest(const char *a, const void *p, size_t n, uint8_t out[64]) {
+    if (!strcmp(a, "sha256")) { CC_SHA256(p, (CC_LONG)n, out); return 32; }
+    if (!strcmp(a, "sha1")) { CC_SHA1(p, (CC_LONG)n, out); return 20; }
+    if (!strcmp(a, "sha512")) { CC_SHA512(p, (CC_LONG)n, out); return 64; }
+    if (!strcmp(a, "sha384")) { CC_SHA384(p, (CC_LONG)n, out); return 48; }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (!strcmp(a, "md5")) { CC_MD5(p, (CC_LONG)n, out); return 16; }
+#pragma clang diagnostic pop
+    return -1;
+}
+static int hmac(const char *a, const void *k, size_t kl, const void *p, size_t n, uint8_t out[64]) {
+    CCHmacAlgorithm alg; int len;
+    if (!strcmp(a, "sha256")) { alg = kCCHmacAlgSHA256; len = 32; }
+    else if (!strcmp(a, "sha1")) { alg = kCCHmacAlgSHA1; len = 20; }
+    else if (!strcmp(a, "sha512")) { alg = kCCHmacAlgSHA512; len = 64; }
+    else if (!strcmp(a, "sha384")) { alg = kCCHmacAlgSHA384; len = 48; }
+    else if (!strcmp(a, "md5")) { alg = kCCHmacAlgMD5; len = 16; }
+    else return -1;
+    CCHmac(alg, k, kl, p, n, out);
+    return len;
+}
+static int aes_ecb(int enc, const uint8_t *key, size_t kl, const uint8_t *in, uint8_t *out, size_t len) {
+    size_t moved = 0;
+    return CCCrypt(enc ? kCCEncrypt : kCCDecrypt, kCCAlgorithmAES, kCCOptionECBMode, key, kl, NULL, in, len, out, len, &moved) == kCCSuccess && moved == len ? 0 : -1;
+}
+static int pbkdf2(const char *a, const void *pass, size_t pl, const void *salt, size_t sl, unsigned it, uint8_t *out, size_t ol) {
+    CCPseudoRandomAlgorithm prf = !strcmp(a, "sha1") ? kCCPRFHmacAlgSHA1 : !strcmp(a, "sha256") ? kCCPRFHmacAlgSHA256 :
+        !strcmp(a, "sha384") ? kCCPRFHmacAlgSHA384 : !strcmp(a, "sha512") ? kCCPRFHmacAlgSHA512 : 0;
+    if (!prf) return -1;
+    return CCKeyDerivationPBKDF(kCCPBKDF2, pass, pl, salt, sl, prf, it, out, ol) == kCCSuccess ? 0 : -1;
+}
+static double rss(void) {
+    struct mach_task_basic_info info; mach_msg_type_number_t n = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &n) != KERN_SUCCESS) return 0;
+    return (double)info.resident_size;
+}
+#endif
+
+/* zlib one-shot: 0 inflate 1 deflate 2 gunzip 3 gzip 4 inflateRaw 5 deflateRaw 6 unzip; no brotli */
+static int zlib_run(int kind, const uint8_t *in, size_t len, uint8_t **outp, size_t *outn) {
+    if (kind > 6) return Z_DATA_ERROR;
+    z_stream z; memset(&z, 0, sizeof z);
+    int wb = kind <= 1 ? 15 : kind <= 3 ? 31 : kind <= 5 ? -15 : 47;
+    int def = kind == 1 || kind == 3 || kind == 5;
+    int r = def ? deflateInit2(&z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, wb, 8, Z_DEFAULT_STRATEGY) : inflateInit2(&z, wb);
+    if (r != Z_OK) return r;
+    size_t cap = len * 2 > 16384 ? len * 2 : 16384;
+    uint8_t *out = malloc(cap);
+    z.next_in = (Bytef *)in; z.avail_in = (uInt)len;
+    for (;;) {
+        if (z.total_out >= cap) { cap *= 2; out = realloc(out, cap); }
+        z.next_out = out + z.total_out; z.avail_out = (uInt)(cap - z.total_out);
+        r = def ? deflate(&z, Z_FINISH) : inflate(&z, Z_FINISH);
+        if (r == Z_STREAM_END) break;
+        if (r == Z_BUF_ERROR && z.avail_in == 0 && !def) { r = Z_DATA_ERROR; break; }
+        if (r != Z_OK && r != Z_BUF_ERROR) break;
+    }
+    size_t n = z.total_out;
+    if (def) deflateEnd(&z); else inflateEnd(&z);
+    if (r != Z_STREAM_END) { free(out); return r; }
+    *outp = out; *outn = n;
+    return 0;
+}
+
+static struct utsname uts;
+
+const ClaudePlatform *claude_platform_posix(void) {
+    static ClaudePlatform pf;
+    if (pf.now_ms) return &pf;
+    uname(&uts);
+    if (pipe(winch_pipe) == 0) {
+        fcntl(winch_pipe[0], F_SETFL, O_NONBLOCK);
+        signal(SIGWINCH, on_winch);
+    }
+    signal(SIGPIPE, SIG_IGN);
+    pf.now_ms = now_ms;
+    pf.mono_ns = mono_ns;
+    pf.random = rnd;
+    pf.write_out = write_out;
+    pf.isatty = is_tty;
+    pf.term_size = term_size;
+    pf.set_raw = set_raw;
+    pf.stdin_start = stdin_start;
+    pf.stdin_read = stdin_read;
+    pf.net_connect = net_connect;
+    pf.net_write = net_write;
+    pf.net_close = net_close;
+    pf.wait = wait_events;
+#ifdef __APPLE__
+    pf.digest = digest;
+    pf.hmac = hmac;
+    pf.aes_ecb = aes_ecb;
+    pf.pbkdf2 = pbkdf2;
+    pf.rss = rss;
+#endif
+    pf.zlib = zlib_run;
+    /* Claude Code sees Linux (proc.platform defaults to linux in node.js) */
+    pf.sysname = "Linux";
+    pf.nodename = uts.nodename;
+    pf.release = "6.0.0-berrry";
+    pf.version = "#1 SMP";
+    pf.machine = "x86_64";
+    pf.cpus = 1;
+    pf.totalmem = 512.0 * 1048576;
+    return &pf;
+}

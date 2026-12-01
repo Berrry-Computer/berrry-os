@@ -29,6 +29,7 @@ const ac97 = @import("ac97.zig");
 const pcm_js = @import("pcm_js.zig");
 const net = @import("net.zig");
 const http = @import("http.zig");
+const claude_term = @import("claude_term.zig");
 // http_js.c: env.http's JS side (the request itself is http.zig on lwIP).
 extern fn bm_js_http(?*c.JSContext, c_int, [*c]c.JSValueConst) callconv(.c) c.JSValue;
 extern fn bm_http_pump(?*c.JSContext) callconv(.c) c_int;
@@ -332,6 +333,10 @@ fn hostDescribe(jc: ?*c.JSContext, _: ?*c.Runner, system: c.JSValue, caps: c.JSV
     setBool(jc, caps, "audio", audio.driver != null);
     setBool(jc, caps, "webview", false);
     setBool(jc, caps, "androidJni", false);
+    // terminal@full: an in-kernel line shell + the claude job (claude_term.zig)
+    setBool(jc, caps, "pty", true);
+    setBool(jc, caps, "terminal", true);
+    setBool(jc, caps, "localCommands", true);
 }
 
 fn hostBattery() callconv(.c) c_int {
@@ -356,6 +361,7 @@ fn makeHost() void {
     host_table.pcm_status = audio.nativeStatus;
     host_table.pcm_close = audio.nativeClose;
     host_table.http = bm_js_http;
+    claude_term.install(&host_table);
     host_table.raster_color = 1;
     host_table.env_layers = 1;
     host_table.layer_cadence = c.LAYER_CADENCE_VSYNC;
@@ -708,6 +714,8 @@ pub fn run() void {
         pollInput();
         netPoll();
         fiber.runReady();
+        claude_term.poll();
+        if (c.drain_terminal_output(&r) > 0) r.pending_render = 1;
         audio.tick();
         if (pcm_js.pump() > 0) c.drain_jobs(ctx);
         if (c.services_tick(ctx) != 0) r.pending_render = 1;
