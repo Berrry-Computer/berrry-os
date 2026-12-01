@@ -5,7 +5,7 @@ var D = require('../dirflow@full/_diag.js');
 module.exports = {
   render: function (ctx, env) {
     var W = env.w, H = env.h;
-    var top = D.title(ctx, env, 'Shake to edit', 'A shake asks first; only Edit starts a session.');
+    var top = D.title(ctx, env, 'Shake to edit', 'Shake shows the app to mark up; only Edit starts a session.');
     var bh = Math.max(60, Math.round(H * 0.085)), span = H - top - bh - PAD;
     function row(f) { return Math.round(top + span * f); }
     var bw = Math.round(W * 0.44), sw = Math.round(W * 0.40);
@@ -14,9 +14,9 @@ module.exports = {
     var shake = D.box(ctx, cx, row(0), bw, bh, 'Shake', '3 spikes, 800 ms');
     var svc = D.box(ctx, lx, row(0.22), sw, bh, 'service.shake', 'app on screen?');
     var ign = D.box(ctx, rx, row(0.22), sw, bh, 'Ignored', 'agent screen / no src');
-    var conf = D.box(ctx, cx, row(0.45), bw, bh, 'app.shakeedit', 'what to change?', { filled: true });
+    var conf = D.box(ctx, cx, row(0.45), bw, bh, 'app.shakeedit', 'mark + say what', { filled: true });
     var back = D.box(ctx, lx, row(0.70), sw, bh, 'Back to app', 'nothing started');
-    var hand = D.box(ctx, rx, row(0.70), sw, bh, 'Handoff', '.agent-handoff.json');
+    var hand = D.box(ctx, rx, row(0.70), sw, bh, 'Handoff', 'prompt + marked PNG');
     var term = D.box(ctx, rx, row(1), sw, bh, 'Terminal', 'agent on the app');
 
     D.arrow(ctx, [shake.x, shake.cy, svc.cx, shake.cy, svc.cx, svc.y]);
