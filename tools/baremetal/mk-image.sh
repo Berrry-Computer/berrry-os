@@ -158,7 +158,52 @@ fi
 for f in Inter-Regular.ttf Inter-Bold.ttf DroidSansMono.ttf default.ttf; do
   [ -f "$ROOT/testbed/fonts/$f" ] && cp "$ROOT/testbed/fonts/$f" "$STAGE/vibe/fonts/"
 done
-cp "$STAGE/vibe/fonts/DroidSansMono.ttf" "$STAGE/vibe/fonts/Hack-Regular.ttf" 2>/dev/null || true
+# The terminal's glyph fallback (Claude Code's TUI: ❯, box drawing, blocks,
+# ⎿ ⏺ ✻ ✢ ✓ ...). Droid Sans Mono has none of them. Real Hack (unmodified)
+# covers box drawing, blocks and ❯; Noto Sans Symbols 1/2, cut to the symbol
+# blocks a TUI uses (pyftsubset when installed, else whole), cover the rest.
+# Taken from vibe/fonts (scripts/fetch-fonts.sh, this or the main checkout)
+# or fetched into build/baremetal/dl/fonts. ~0.55 MB of ramfs subset.
+FONT_DL="$OUT/dl/fonts"
+MAIN_CO="$(cd "$ROOT" && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/.."
+font_src() {  # name url -> path of a local copy, or nothing
+  for d in "$ROOT/vibe/fonts" "$MAIN_CO/vibe/fonts" "$FONT_DL"; do
+    [ -f "$d/$1" ] && { echo "$d/$1"; return; }
+  done
+  mkdir -p "$FONT_DL"
+  curl -fsSL -o "$FONT_DL/$1.part" "$2" && mv "$FONT_DL/$1.part" "$FONT_DL/$1" && echo "$FONT_DL/$1"
+}
+TUI_UNICODES="U+00B7,U+2022,U+2026,U+203B,U+2190-21FF,U+2300-23FF,U+2460-24FF,U+25A0-25FF,U+2600-26FF,U+2700-27BF,U+2B00-2BFF"
+GF=https://github.com/google/fonts/raw/main/ofl
+FALLBACK=""
+if HACK="$(font_src Hack-Regular.ttf https://github.com/source-foundry/Hack/raw/master/build/ttf/Hack-Regular.ttf)" && [ -n "$HACK" ]; then
+  cp "$HACK" "$STAGE/vibe/fonts/Hack-Regular.ttf"
+  FALLBACK="Hack-Regular.ttf"
+else
+  cp "$STAGE/vibe/fonts/DroidSansMono.ttf" "$STAGE/vibe/fonts/Hack-Regular.ttf" 2>/dev/null || true
+fi
+for pair in "NotoSansSymbols.ttf $GF/notosanssymbols/NotoSansSymbols%5Bwght%5D.ttf" \
+            "NotoSansSymbols2-Regular.ttf $GF/notosanssymbols2/NotoSansSymbols2-Regular.ttf"; do
+  name="${pair%% *}"
+  src="$(font_src "$name" "${pair#* }")" || src=""
+  [ -n "$src" ] || continue
+  sub="${name%.ttf}-tui.ttf"
+  if [ ! -f "$FONT_DL/$sub" ] || [ "$src" -nt "$FONT_DL/$sub" ]; then
+    mkdir -p "$FONT_DL"
+    if command -v pyftsubset >/dev/null 2>&1; then
+      pyftsubset "$src" --unicodes="$TUI_UNICODES" --no-hinting --output-file="$FONT_DL/$sub" 2>/dev/null || cp "$src" "$FONT_DL/$sub"
+    else
+      cp "$src" "$FONT_DL/$sub"
+    fi
+  fi
+  cp "$FONT_DL/$sub" "$STAGE/vibe/fonts/$sub"
+  FALLBACK="$FALLBACK $sub"
+done
+if [ -n "$FALLBACK" ]; then
+  printf '%s\n' $FALLBACK > "$STAGE/vibe/fonts/fallback.conf"
+else
+  echo "warning: no fallback fonts (offline?): the terminal draws ? for TUI symbols" >&2
+fi
 if [ -n "$BOOT_SPEC" ]; then printf '%s\n' "$BOOT_SPEC" > "$STAGE/vibe/boot"; fi
 if [ -n "$BOOT_PARAMS" ]; then printf '%s\n' "$BOOT_PARAMS" > "$STAGE/vibe/boot-params"; fi
 if [ "$OVERLAY_KBD" = true ]; then : > "$STAGE/vibe/overlay-keyboard"; fi

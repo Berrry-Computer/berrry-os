@@ -37,8 +37,8 @@ static void term_scroll_up(BerrryTerminal *t, int lines);
 static void term_scroll_down(BerrryTerminal *t, int lines);
 static int term_id_from_args(JSContext *ctx, int argc, JSValueConst *argv, int index);
 static BerrryTerminal *term_from_args(JSContext *ctx, int argc, JSValueConst *argv, int index);
-static uint32_t term_display_codepoint(uint32_t cp);
-static int term_append_utf8(char *buf, int pos, size_t cap, uint32_t cp);
+static uint32_t term_display_codepoint(const TtfFont *mono, uint32_t cp);
+static int term_append_utf8(const TtfFont *mono, char *buf, int pos, size_t cap, uint32_t cp);
 static JSValue term_line_to_js(JSContext *ctx, const TermCell row[TERM_MAX_COLS], int cols, int copy_text);
 static JSValue term_text_to_js(JSContext *ctx, BerrryTerminal *t);
 
@@ -1060,7 +1060,14 @@ JSValue js_env_term_resize(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return JS_UNDEFINED;
 }
 
-static uint32_t term_display_codepoint(uint32_t cp) {
+/* Box drawing and block elements go out as ASCII stand-ins only when the
+ * mono face and its fallback chain cannot draw them (Kindle's stock mono
+ * fonts, a fonts dir without Hack). With a face that has them (Hack on
+ * Android and bare metal) Claude Code's frames and logo draw as themselves. */
+static uint32_t term_display_codepoint(const TtfFont *mono, uint32_t cp) {
+    if (cp >= 0x2500 && cp <= 0x259f && mono && mono->loaded &&
+        ttf_face_for((TtfFont *)mono, (int)cp))
+        return cp;
     if (cp >= 0x2500 && cp <= 0x257f) {
         switch (cp) {
             case 0x2500: case 0x2501: case 0x2550:
@@ -1075,8 +1082,8 @@ static uint32_t term_display_codepoint(uint32_t cp) {
     return cp ? cp : ' ';
 }
 
-static int term_append_utf8(char *buf, int pos, size_t cap, uint32_t cp) {
-    cp = term_display_codepoint(cp);
+static int term_append_utf8(const TtfFont *mono, char *buf, int pos, size_t cap, uint32_t cp) {
+    cp = term_display_codepoint(mono, cp);
     if (cp < 0x80) {
         if ((size_t)pos + 1 >= cap) return pos;
         buf[pos++] = (char)cp;
@@ -1100,13 +1107,15 @@ static int term_append_utf8(char *buf, int pos, size_t cap, uint32_t cp) {
 }
 
 static JSValue term_line_to_js(JSContext *ctx, const TermCell row[TERM_MAX_COLS], int cols, int copy_text) {
+    Runner *r = (Runner *)JS_GetContextOpaque(ctx);
+    const TtfFont *mono = r ? &r->mono_font : NULL;
     char line[TERM_MAX_COLS * 4 + 1];
     int pos = 0;
     int last_non_space = 0;
     for (int c = 0; c < cols; c++) {
         if (copy_text && (row[c].flags & CELL_CONTINUATION)) continue;
         uint32_t cp = row[c].ch ? row[c].ch : ' ';
-        int next = term_append_utf8(line, pos, sizeof(line), cp);
+        int next = term_append_utf8(mono, line, pos, sizeof(line), cp);
         if (next == pos) break;
         pos = next;
         if (cp != ' ') last_non_space = pos;
