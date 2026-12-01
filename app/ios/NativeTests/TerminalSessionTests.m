@@ -4,6 +4,7 @@
 #import "TerminalScreen.h"
 #import "../CommandFx.h"
 #import "../CommandMixed.h"
+#import "../CommandShell.h"
 #import "../Runtime.h"
 #import <UIKit/UIKit.h>
 #include <unistd.h>
@@ -346,7 +347,8 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     XCTAssertTrue([output containsString:@"\r\n0\r\n"], @"%@", output);
     XCTAssertTrue([output containsString:@"0.0.14"], @"%@", output);
     [self send:@"fx --version | cat; echo (sub)\r" terminal:terminal];
-    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"Subshells are not supported"]);
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:BerrryTerminalShellUsesJustBash(nil)
+        ? @"syntax error near unexpected token" : @"Subshells are not supported"]);
     // A pipeline waiting on terminal input is cancelled as a whole.
     [self send:@"export AI_GATEWAY_API_KEY=berrry-terminal-placeholder\r" terminal:terminal];
     [self read:terminal until:@"\r\n$ "];
@@ -373,7 +375,8 @@ int berrry_terminal_query_probe(int argc, char **argv) {
     XCTAssertTrue([output containsString:@"\r\n0\r\n"], @"%@", output);
     XCTAssertTrue([output containsString:@"0.0.14"], @"%@", output);
     [self send:@"fx ask 'unterminated\r" terminal:terminal];
-    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:@"Unclosed quote"]);
+    XCTAssertTrue([[self read:terminal until:@"\r\n$ "] containsString:BerrryTerminalShellUsesJustBash(nil)
+        ? @"unexpected EOF while looking for matching" : @"Unclosed quote"]);
     [self send:@"export AI_GATEWAY_API_KEY=berrry-terminal-placeholder\r" terminal:terminal];
     [self read:terminal until:@"\r\n$ "];
     [self send:@"fx acp\r" terminal:terminal];

@@ -2742,6 +2742,81 @@ host's JS context. There is no process to spawn.
   shell checks. `ClaudeCommandTests/testClaudeLiveBashToolRunsOnJustBash` is
   opt-in (`TEST_RUNNER_BERRRY_CLAUDE_LIVE=1`) and uses the logged-in account.
 
+#### Terminal shell on just-bash (2026-11-30, behind a switch)
+
+`BERRRY_TERMINAL_SHELL=just-bash|legacy` picks what runs a line typed into
+the terminal and Codex's `sh -c`. The default is `legacy` (the hand-written
+parsers in `CommandMixed.m`/`CommandCodex.m`), which fails on `VAR=x claude`,
+`$(...)`, `if`, functions and scripts. The variable is read from the session's
+environment first, then the app's (tests: `TEST_RUNNER_BERRRY_TERMINAL_SHELL`).
+
+Measured on the Mac host (`build/claude-host-mac`) before the design:
+- `jb.cjs` is 6,761,083 bytes and 168,893 lines (6,762,787 bytes with this
+  patch).
+- A fresh JS context plus `echo ok`: 360 ms median of 8 warm, 670 ms cold
+  (30 ms host bootstrap, 248 ms to load `jb.cjs`, 75 ms for the first exec).
+  Later execs in the same context take 0.6 ms. Each context costs about
+  105 MB of RSS (13 MB bare host, 118 MB with `jb.cjs`).
+- just-bash cannot give a child a TTY. stdin is a captured string, and there
+  is no raw mode, size or process group. Ctrl-C is an `AbortSignal`, and `&`
+  runs on a copy of the state.
+
+The design follows from those numbers:
+- One shared JS context (a node-mode `BerrryClaudeHost` running
+  `tools/just-bash/jb-terminal.js` on its own 8 MiB thread) serves every
+  tab. It is prewarmed when a terminal opens.
+- Each tab has one persistent `Bash`. The patch's `persistState` exec option
+  carries variables, exports, cwd, functions, options and jobs from one
+  line to the next.
+- Native code and JS talk in JSON lines: control on the host's stdin
+  (`open`, `run`, `cancel`, `close`), replies on its stdout (`ready`,
+  `done` with status, cwd and exported env). Command output goes straight
+  to the line job's descriptors (`fs.writeSync`).
+- A typed line is one concurrent embedded `BerrryCommandJob`
+  (`CommandShell.m`). `TerminalSession` keeps its line editing, history,
+  prompt and `[exit N]`, and adopts the cwd and env from `done`.
+- Host programs: `hostPath` (patch) resolves every registered native
+  command, plus `claude`, `codex` and `fx` from a second stub directory, by
+  name, whatever PATH holds. Names that run other commands, or that are
+  cheap in JS (`bash sh env xargs timeout time nohup nice which find sleep
+  yes seq true false echo printf test [ pwd command type exec`), stay in
+  just-bash. `setenv` and `unsetenv` are shell functions.
+- The terminal handoff: a foreground command whose output streams and whose
+  stdin is not redirected, piped or a group's gets `terminal: true`
+  (patch). `jb-terminal.js` then adds `BERRRY_SHELL_TTY=1` to its spawn
+  env. `CommandShell.m`'s process API strips the marker and starts the
+  real starter (`BerrryStart{Claude,Codex,FxTerminal,JS}CommandWithSize`
+  or `startArguments`). A relay thread moves bytes between the child job
+  and the line job's descriptors. The child's `rawTerminalInput` mirrors
+  onto the line job (fx full-screen arguments force raw). Resize goes
+  line → child. Ctrl-C cancels the child and sends `cancel` to the shell.
+  Other children are adopted normally (`BerrryProcessAdoptJob`) with the
+  line's terminal size.
+- A pipeline's first stage reads the terminal (`cat | js ...`): when it has
+  no `<`, the patch sets `terminalInput` and `jb-terminal.js` marks stage 0
+  with `BERRRY_SHELL_STDIN=1`. `CommandShell.m` relays the line's input into
+  the adopted child's stdin and gives the shell `/dev/null`. The child job's
+  `keepsTerminalInput` keeps `isatty(0)` true (`BerrryCommandStreamIsTerminal`),
+  so `rg -l x | sort` searches files instead of waiting on stdin.
+- `<` from a FIFO or socket is refused ("only files and devices can be
+  redirected"): on one shared JS thread a blocking read would freeze every
+  tab. `cd` stats only the final directory unless the path has `..`, because
+  iOS hides `/home` but not `/home/berrry`.
+- Ctrl-C in a loop of builtins: `yieldToHost` (patch) lets the event loop
+  run at least every 20 ms, so the `cancel` message gets through. Without
+  it, a `while :` loop starves timers and stdin. A shell that has not
+  answered a cancel within 5 s is abandoned, and the next line starts a
+  new one.
+- Codex `sh -c` runs in a one-line, non-interactive tab
+  (`BerrryStartJustBashScript`).
+- Tests: `ShellTerminalTests` (forces the switch on). It covers shell
+  features across lines, a foreground program owning the terminal, Ctrl-C
+  on a busy program and on a builtin loop, background jobs, Codex's
+  `sh -c`, and a startup bench (`SHELLBENCH` in the log).
+- Not done: background-job output while no line runs is buffered (1024
+  chunks) until the next line. Job control (`fg`, `bg`, Ctrl-Z) does not
+  exist. A builtin that reads stdin (`read`) sees no terminal input.
+
 #### Workdir repo (2026-11-12)
 
 `scripts/ios-setup-device.sh` wraps the steps below (New device checklist).

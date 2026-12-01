@@ -1,4 +1,5 @@
 #import "CommandCodex.h"
+#import "CommandShell.h"
 #import "CommandFx.h"
 #import "CommandJS.h"
 #import "CommandMixed.h"
@@ -132,6 +133,8 @@ BerrryCommandJob *BerrryStartShellScript(NSString *script, NSString *directory,
     NSDictionary<NSString *, NSString *> *environment, int columns, int rows, NSError **error) {
     NSArray<NSDictionary *> *items; NSArray<NSArray<NSString *> *> *stages; NSArray<NSString *> *arguments;
     NSError *refusal;
+    if (BerrryTerminalShellUsesJustBash(environment))
+        return BerrryStartJustBashScript(script, directory, environment, columns, rows, error);
     if (BerrryParseShellCommandList(script, &items, &refusal))
         return items ? BerrryStartCommandList(items, directory, environment, columns, rows, error)
                      : shellRefusal(refusal, directory, environment, columns, rows, error);

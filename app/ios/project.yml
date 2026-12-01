@@ -112,6 +112,8 @@ targets:
       - CommandNode.m
       - CommandMixed.h
       - CommandMixed.m
+      - CommandShell.h
+      - CommandShell.m
       - CommandJob.h
       - CommandJob.m
       # Virtual paths for commands and agents (tools/ios/vfs): the core is

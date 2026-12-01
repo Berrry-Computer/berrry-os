@@ -5,6 +5,7 @@
 #import "CommandMixed.h"
 #import "CommandJS.h"
 #import "CommandClaude.h"
+#import "CommandShell.h"
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -32,6 +33,7 @@ static NSUInteger lineWidth(NSString *text);
     BOOL _previousCR, _finishInput;
     int _escape, _screenInterrupts;
     int _columns, _rows;
+    BerrryShellTab *_shell; // BERRRY_TERMINAL_SHELL=just-bash: this tab's shell
 }
 @property(nonatomic, readwrite) int clientFD;
 @property(nonatomic, readwrite) BOOL closed;
@@ -58,6 +60,7 @@ static NSUInteger lineWidth(NSString *text);
         _queuedInput = [NSMutableArray new]; _pendingUTF8 = [NSMutableData data]; _sequence = [NSMutableString string];
         _history = [NSMutableArray array];
         _inputLine = [NSMutableString string]; _inputUTF8 = [NSMutableData data];
+        if (BerrryTerminalShellUsesJustBash(nil)) BerrryShellPrewarm();
         [self text:@"Berrry local terminal\nNative, JS and WASM commands.\n$ "];
         [self pump];
     }
@@ -89,6 +92,7 @@ static NSUInteger lineWidth(NSString *text);
     self.closed = YES;
     [_queuedInput removeAllObjects]; _queuedOffset = 0; _queuedBytes = 0;
     [_job cancel];
+    [_shell close]; _shell = nil;
     if (_peer >= 0) { close(_peer); _peer = -1; }
 }
 - (void)appendOutput:(NSData *)data {
@@ -239,7 +243,10 @@ static NSUInteger lineWidth(NSString *text);
         _rawJobInput = _screenJob = NO; _screenInterrupts = 0; [self clearInputLine];
         NSArray<NSArray<NSString *> *> *stages;
         NSArray<NSDictionary *> *items;
-        if (BerrryParseCommandList(command, &items, &error)) {
+        if (BerrryTerminalShellUsesJustBash(_environment)) {
+            if (!_shell) _shell = [[BerrryShellTab alloc] initInteractive:YES];
+            _job = [_shell startLine:command directory:_directory environment:_environment columns:_columns rows:_rows error:&error];
+        } else if (BerrryParseCommandList(command, &items, &error)) {
             if (items) _job = BerrryStartCommandList(items, _directory, _environment, _columns, _rows, &error);
         } else if (BerrryParseMixedPipeline(command, &stages, &error)) {
             if (stages) _job = BerrryStartMixedPipeline(stages, _directory, _environment, _columns, _rows, &error);
