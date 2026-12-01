@@ -30,6 +30,7 @@ const pcm_js = @import("pcm_js.zig");
 const net = @import("net.zig");
 const http = @import("http.zig");
 const claude_term = @import("claude_term.zig");
+const build_options = @import("build_options");
 // http_js.c: env.http's JS side (the request itself is http.zig on lwIP).
 extern fn bm_js_http(?*c.JSContext, c_int, [*c]c.JSValueConst) callconv(.c) c.JSValue;
 extern fn bm_http_pump(?*c.JSContext) callconv(.c) c_int;
@@ -345,6 +346,16 @@ fn hostBattery() callconv(.c) c_int {
 
 var host_table: c.BerrryHost = undefined;
 
+/// BerrryHost.install_env: env.pcm/env.audio, and env.wine when the kernel
+/// is built with the guest (-Dwine=true, wine_build.zig).
+fn installEnv(jc: ?*c.JSContext, env: c.JSValue) callconv(.c) void {
+    pcm_js.install(jc, env);
+    if (build_options.wine) {
+        const wine_install = @extern(*const fn (?*c.JSContext, c.JSValue) callconv(.c) void, .{ .name = "berrry_wine_install" });
+        wine_install(jc, env);
+    }
+}
+
 fn makeHost() void {
     host_table = std.mem.zeroes(c.BerrryHost);
     host_table.name = "baremetal";
@@ -355,7 +366,7 @@ fn makeHost() void {
     host_table.battery_percent = hostBattery;
     host_table.keyboard_inset = hostKeyboardInset;
     host_table.keyboard_request = hostKeyboardRequest;
-    host_table.install_env = pcm_js.install;
+    host_table.install_env = installEnv;
     host_table.pcm_open = audio.nativeOpen;
     host_table.pcm_write = audio.nativeWrite;
     host_table.pcm_status = audio.nativeStatus;
@@ -363,6 +374,9 @@ fn makeHost() void {
     host_table.http = bm_js_http;
     claude_term.install(&host_table);
     host_table.raster_color = 1;
+    // A Windows guest's JS side (lib/_wine.js: windows, GDI surfaces, file
+    // buffers) needs more than the 16 MB default, as on the Kindle/Mac runners.
+    if (build_options.wine) host_table.js_memory_limit = 256 << 20;
     host_table.env_layers = 1;
     host_table.layer_cadence = c.LAYER_CADENCE_VSYNC;
     c.berrry_engine_set_host(&host_table);
@@ -384,6 +398,7 @@ var routes: c.RouteStack = undefined;
 
 var widget_buf: [512:0]u8 = undefined;
 var state_buf: [512:0]u8 = undefined;
+var params_buf: [512:0]u8 = undefined;
 
 fn copyZ(dst: []u8, src: []const u8) [*:0]const u8 {
     const n = @min(src.len, dst.len - 1);
@@ -484,7 +499,17 @@ fn startEngine() bool {
         serial.print("engine: boot spec {s} not found, using the launcher\n", .{spec});
     }
     const resolved = c.spec_for_widget_path(&r, opts.widget_path);
-    if (c.state_path_for_route(VIBE ++ "/state/home.json", if (resolved != null) resolved else spec_z, null)) |sp| {
+    // /vibe/boot-params: the boot widget's env.params as JSON (mk-image.sh
+    // --boot-params), e.g. {"app":"sol"} for app.wine@full.
+    var params_z: [*c]const u8 = null;
+    if (vfs.lookup(VIBE ++ "/boot-params")) |n| {
+        const t = std.mem.trim(u8, n.bytes(), " \t\r\n");
+        if (t.len > 0 and t.len < params_buf.len) {
+            params_z = copyZ(&params_buf, t);
+            opts.params_json = params_z;
+        }
+    }
+    if (c.state_path_for_route(VIBE ++ "/state/home.json", if (resolved != null) resolved else spec_z, params_z)) |sp| {
         _ = copyZ(&state_buf, std.mem.span(sp));
         c.free(sp);
     }

@@ -12,6 +12,7 @@ const build_options = @import("build_options");
 
 comptime {
     if (!build_options.demo) _ = @import("libc.zig");
+    if (build_options.wine) _ = @import("libc_wine.zig");
 }
 
 // ---- multiboot1 header ------------------------------------------------------

@@ -46,11 +46,14 @@ pub fn build(b: *std.Build) void {
     });
     const optimize = b.option(std.builtin.Optimize, "optimize", "Zig code optimize mode") orelse .safe;
     const demo = b.option(bool, "demo", "Driver bring-up screen without the engine") orelse false;
+    // -Dwine=true: link the wasm2c Windows guest (env.wine, wine_build.zig).
+    const wine = b.option(bool, "wine", "Link the berrry-wine guest (env.wine)") orelse false;
     const qjs_dir = b.option([]const u8, "quickjs", "QuickJS source dir") orelse
         "../../../tools/kindle/artifacts/quickjs-2026-06-04";
 
     const opts = b.addOptions();
     opts.addOption(bool, "demo", demo);
+    opts.addOption(bool, "wine", wine and !demo);
 
     const inc_dirs = [_][]const u8{ "../..", "../../layers", qjs_dir, "../../../app/jni", "../../vendor/harfbuzz/src" };
 
@@ -128,6 +131,7 @@ pub fn build(b: *std.Build) void {
         for (musl_inc, 0..) |d, i| musl_paths[i] = zigLib(d);
         @import("net_build.zig").add(b, target, optimize, kmod, cmod, &musl_paths, &common);
         @import("claude_build.zig").add(b, cmod, &common);
+        if (wine) @import("wine_build.zig").add(b, target, kmod, &musl_paths, qjs_dir);
         const clib = b.addLibrary(.{ .name = "berrry-engine", .linkage = .static, .root_module = cmod });
         kmod.linkLibrary(clib);
     }
