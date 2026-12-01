@@ -128,7 +128,8 @@ function markBackEdges(g) {
 }
 
 // ---- layered layout (longest-path ranks) ----
-function layoutGraph(g, ctx, fontSize) {
+function layoutGraph(g, ctx, fontSize, k) {
+  k = k || 1;
   var ids = g.order, rank = {};
   markBackEdges(g);
   ids.forEach(function (id) { rank[id] = 0; });
@@ -144,13 +145,13 @@ function layoutGraph(g, ctx, fontSize) {
   ids.forEach(function (id) { var r = rank[id]; (layers[r] = layers[r] || []).push(id); if (r > maxRank) maxRank = r; });
 
   ctx.setFont(fontSize, '');
-  var nodeH = fontSize + 16, box = {};
+  var nodeH = fontSize + Math.round(16 * k), box = {};
   ids.forEach(function (id) {
-    var w = ctx.measureText(g.nodes[id].label).width + 24;
-    box[id] = { w: Math.max(w, 44), h: nodeH };
+    var w = ctx.measureText(g.nodes[id].label).width + Math.round(24 * k);
+    box[id] = { w: Math.max(w, Math.round(44 * k)), h: nodeH };
   });
 
-  var nodeGap = 22, rankGap = 46, lr = (g.rankdir === 'LR');
+  var nodeGap = Math.round(22 * k), rankGap = Math.round(46 * k), lr = (g.rankdir === 'LR');
   var pos = {}, totalW = 0, totalH = 0;
 
   if (!lr) {
@@ -172,7 +173,7 @@ function layoutGraph(g, ctx, fontSize) {
       var b0 = layers[s0] || [], h0 = 0; b0.forEach(function (id) { h0 += box[id].h; });
       h0 += nodeGap * Math.max(0, b0.length - 1); if (h0 > maxLayerH) maxLayerH = h0;
     }
-    var xcur = 0, colGap = 64;
+    var xcur = 0, colGap = Math.round(64 * k);
     for (var s = 0; s <= maxRank; s++) {
       var lr2 = layers[s] || [], colW = 0; lr2.forEach(function (id) { colW = Math.max(colW, box[id].w); });
       var tt = 0; lr2.forEach(function (id) { tt += box[id].h; }); tt += nodeGap * Math.max(0, lr2.length - 1);
@@ -185,11 +186,12 @@ function layoutGraph(g, ctx, fontSize) {
   return { pos: pos, w: totalW, h: totalH, rank: rank };
 }
 
-function drawArrow(ctx, x1, y1, x2, y2) {
-  ctx.setLineWidth(2);
+function drawArrow(ctx, x1, y1, x2, y2, lw) {
+  lw = lw || 2;
+  ctx.setLineWidth(lw);
   ctx.drawLine(x1, y1, x2, y2);
   var dx = x2 - x1, dy = y2 - y1, len = Math.sqrt(dx * dx + dy * dy) || 1;
-  var ux = dx / len, uy = dy / len, sz = 9;
+  var ux = dx / len, uy = dy / len, sz = 4 + lw * 3;
   var bx = x2 - ux * sz, by = y2 - uy * sz, px = -uy, py = ux;
   ctx.fillPolygon([x2, y2, bx + px * sz * 0.55, by + py * sz * 0.55, bx - px * sz * 0.55, by - py * sz * 0.55]);
 }
@@ -209,7 +211,7 @@ module.exports = {
   onInput: function (events, env) {
     return eachInputEvent(env, events, function (env) {
       if (handleBack(env)) return true;
-      var s = env.state, w = env.w, h = env.h, top = 0;
+      var s = env.state, w = env.w, h = env.h, top = dotTop(env);
       var input = env.input || {};
       var hit = input.hit;
       var changed = false, handled = false;
@@ -261,9 +263,12 @@ module.exports = {
   destroy: function () {}
 };
 
+function dotTop(env) { return isEmbedded(env) ? 0 : uiHeaderHeight(env); }
+
 function dotTree(env) {
   var s = env.state, w = env.w, h = env.h;
-  var top = 0; // modal_host draws the header; we own the full embedded area
+  // Standalone: our own Back header. Embedded (modal_host): the host draws it.
+  var top = dotTop(env);
 
   if (s._dot == null) {
     var src = env.params && env.params.src;
@@ -275,17 +280,24 @@ function dotTree(env) {
   var g = parseDot(s._dot);
   if (env.cacheShared) env.cacheShared('_modalHdr', { title: 'DOT Graph' });
 
-  var fontSize = 14;
+  // Base label size at DPI (16 at 600x800, ~2.6x on the A142); layout gaps
+  // scale with it so the graph's proportions are the same on every screen.
+  var k = Math.max(1, uiScale(env));
+  var fontSize = uiPx(env, FONT.small);
+  var minFs = Math.max(14, uiPx(env, 14));
   var mc = env._ctx;
   mc.save();
-  var lay = layoutGraph(g, mc, fontSize);
+  var lay = layoutGraph(g, mc, fontSize, k);
   mc.restore();
 
-  var avail = w - 2 * PAD, availH = h - top - 2 * PAD;
-  // "Fit" = whole graph visible (width AND height), never upscaled past 1:1.
+  // Keep the fitted graph clear of the [-][+][Fit] cluster at the bottom.
+  var ctlH = Math.max(48, uiPx(env, 60)) + 2 * GAP + PAD;
+  var avail = w - 2 * PAD, availH = h - top - PAD - ctlH;
+  // "Fit" = whole graph visible (width AND height), keeping aspect. Small
+  // graphs may grow up to 1.5x so they fill the content rect.
   var fitScale = Math.min(avail / Math.max(1, lay.w), availH / Math.max(1, lay.h));
   if (!isFinite(fitScale) || fitScale <= 0) fitScale = 1;
-  fitScale = Math.min(fitScale, 1);
+  fitScale = Math.min(fitScale, 1.5);
   if (s.zoom == null) s.zoom = 1;
   var scale = fitScale * s.zoom;
 
@@ -302,7 +314,7 @@ function dotTree(env) {
   // initial centering (also after Fit)
   if (s.panX == null) {
     s.panX = (w - lay.w * scale) / 2;
-    s.panY = top + Math.max(PAD, (availH - lay.h * scale) / 2);
+    s.panY = top + PAD + Math.max(0, (availH - lay.h * scale) / 2);
   }
   var panX = s.panX, panY = s.panY;
   var graphCard = ui.canvas({
@@ -311,6 +323,7 @@ function dotTree(env) {
     draw: function (ctx) {
       function TX(x) { return x * scale + s.panX; }
       function TY(y) { return y * scale + s.panY; }
+      var lw = uiLine(env, 2);
 
       ctx.setColor('#FFFFFF');
       ctx.fillRect(0, 0, w, h);
@@ -324,24 +337,24 @@ function dotTree(env) {
         var x1, y1, x2, y2, mx, my;
         if (e.back) {
           // route along the right side so it doesn't slice through boxes
-          var off = 26 * scale;
+          var off = 26 * k * scale;
           if (g.rankdir === 'LR') {
             x1 = TX(a.x + a.w / 2); y1 = TY(a.y); x2 = TX(b.x + b.w / 2); y2 = TY(b.y);
             var ya = TY(Math.min(a.y, b.y)) - off;
-            ctx.setLineWidth(2);
+            ctx.setLineWidth(lw);
             ctx.drawLine(x1, y1, x1, ya); ctx.drawLine(x1, ya, x2, ya);
-            drawArrow(ctx, x2, ya, x2, y2);
+            drawArrow(ctx, x2, ya, x2, y2, lw);
             mx = (x1 + x2) / 2; my = ya;
           } else {
             x1 = TX(a.x + a.w); y1 = TY(a.y + a.h / 2); x2 = TX(b.x + b.w); y2 = TY(b.y + b.h / 2);
             var xr = TX(Math.max(a.x + a.w, b.x + b.w)) + off;
-            ctx.setLineWidth(2);
+            ctx.setLineWidth(lw);
             ctx.drawLine(x1, y1, xr, y1); ctx.drawLine(xr, y1, xr, y2);
-            drawArrow(ctx, xr, y2, x2, y2);
+            drawArrow(ctx, xr, y2, x2, y2, lw);
             mx = xr; my = (y1 + y2) / 2;
           }
           if (!e.label) return;
-          ctx.setFont(Math.max(10, 12 * scale), '');
+          ctx.setFont(Math.max(minFs, uiPx(env, 12) * scale), '');
           var bm = ctx.measureText(e.label);
           ctx.setColor('#FFFFFF'); ctx.fillRect(mx - bm.width / 2 - 2, my - bm.height / 2 - 1, bm.width + 4, bm.height + 2);
           ctx.setColor('#000000'); ctx.fillText(e.label, mx - bm.width / 2, my - bm.height / 2);
@@ -354,10 +367,10 @@ function dotTree(env) {
           x1 = TX(a.x + a.w / 2); y1 = TY(a.y + a.h);
           x2 = TX(b.x + b.w / 2); y2 = TY(b.y);
         }
-        drawArrow(ctx, x1, y1, x2, y2);
+        drawArrow(ctx, x1, y1, x2, y2, lw);
         if (e.label) {
           mx = (x1 + x2) / 2; my = (y1 + y2) / 2;
-          ctx.setFont(Math.max(10, 12 * scale), '');
+          ctx.setFont(Math.max(minFs, uiPx(env, 12) * scale), '');
           var m = ctx.measureText(e.label);
           ctx.setColor('#FFFFFF'); ctx.fillRect(mx - m.width / 2 - 2, my - m.height / 2 - 1, m.width + 4, m.height + 2);
           ctx.setColor('#000000'); ctx.fillText(e.label, mx - m.width / 2, my - m.height / 2);
@@ -365,15 +378,15 @@ function dotTree(env) {
       });
 
       // nodes
-      var fs = Math.max(10, fontSize * scale);
+      var fs = Math.max(minFs, Math.round(fontSize * scale));
       g.order.forEach(function (id) {
         var nd = lay.pos[id]; if (!nd) return;
         var x = TX(nd.x), y = TY(nd.y), bw = nd.w * scale, bh = nd.h * scale;
         ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, bw, bh);   // square corners
-        ctx.setColor('#000000'); ctx.setLineWidth(2); ctx.strokeRect(x, y, bw, bh);
+        ctx.setColor('#000000'); ctx.setLineWidth(lw); ctx.strokeRect(x, y, bw, bh);
         ctx.setFont(fs, '');
         var lbl = g.nodes[id].label, m = ctx.measureText(lbl);
-        ctx.fillText(lbl, x + (bw - m.width) / 2, y + (bh - fs) / 2);
+        ctx.fillText(lbl, x + (bw - m.width) / 2, y + (bh - m.height) / 2);
       });
 
       ctx.unclip();
@@ -412,5 +425,5 @@ function dotTree(env) {
       ctx.setColor('#000000'); ctx.fillText(zt, PAD, zry);
     }
   }).enter({ opacity: 1, scale: 1 });
-  return ui.zstack({ key: 'dot' }, [graphCard, controls]);
+  return ui.zstack({ key: 'dot' }, [graphCard, controls, ui.header(env, 'DOT Graph')]);
 }
