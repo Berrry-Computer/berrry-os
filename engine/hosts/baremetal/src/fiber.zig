@@ -60,6 +60,11 @@ pub const Fiber = struct {
     protection: Io.CancelProtection = .unblocked,
     group: ?*Io.Group = null,
     awaiter: ?*Fiber = null, // fiber blocked in await on us (null: main or nobody)
+    // Per-fiber copy of the .wtls block (threads.zig: the wine guest's
+    // `_Thread_local` variables), swapped in while this fiber runs.
+    tls: ?[]u8 = null,
+    // arch.millis() when it was last switched in (threads.zig's time slice).
+    ran_at: u64 = 0,
 };
 
 var fibers: std.ArrayList(*Fiber) = .empty;
@@ -68,7 +73,7 @@ var main_ctx: Context = .{};
 var main_cancel_pending = false;
 var main_protection: Io.CancelProtection = .unblocked;
 
-pub var stats: struct { spawned: u32 = 0, switches: u64 = 0, live: u32 = 0 } = .{};
+pub var stats: struct { spawned: u32 = 0, switches: u64 = 0, live: u32 = 0, fiber_ms: u64 = 0 } = .{};
 
 const gpa = heap.allocator;
 
@@ -174,13 +179,68 @@ pub fn stackUsed(f: *const Fiber) usize {
 
 // ---- switching ----------------------------------------------------------------
 
+extern var wtls_start: u8;
+extern var wtls_end: u8;
+var main_tls: []u8 = &.{};
+
+/// The .wtls block (linker.ld): every `_Thread_local` of the wine guest,
+/// compiled as a plain global in that section (wine_build.zig). Empty
+/// without wine.
+pub fn tlsBlock() []u8 {
+    const a = @intFromPtr(&wtls_start);
+    const b = @intFromPtr(&wtls_end);
+    return @as([*]u8, @ptrCast(&wtls_start))[0 .. b - a];
+}
+
 fn switchTo(f: *Fiber) void {
     const prev = current;
     current = f;
     stats.switches += 1;
+    const blk = tlsBlock();
+    if (f.tls) |t| {
+        if (main_tls.len != blk.len) main_tls = gpa.alloc(u8, blk.len) catch unreachable;
+        @memcpy(main_tls, blk);
+        @memcpy(blk, t);
+    }
+    f.ran_at = arch.millis();
     const s: Switch = .{ .old = &main_ctx, .new = &f.ctx };
     _ = contextSwitch(&s);
+    stats.fiber_ms += arch.millis() -% f.ran_at;
+    if (f.tls) |t| {
+        @memcpy(t, blk);
+        @memcpy(blk, main_tls);
+    }
     current = prev;
+}
+
+// ---- for threads.zig (pthreads on fibers) -------------------------------------
+
+/// 1 for the main context, else the running fiber's address.
+pub fn currentId() usize {
+    return if (current) |f| @intFromPtr(f) else 1;
+}
+
+pub fn currentFiber() ?*Fiber {
+    return current;
+}
+
+/// Block until *ptr != expected, a wakeWord on ptr, or deadline (ms, 0 =
+/// none). A fiber parks; the main context runs the fibers and halts.
+pub fn waitWord(ptr: *const u32, expected: u32, deadline: u64) void {
+    block(FutexWait{ .ptr = ptr, .expected = expected }, futexChanged, deadline, ptr, false) catch unreachable;
+}
+
+pub fn wakeWord(ptr: *const u32, max_waiters: u32) void {
+    futexWake(null, ptr, max_waiters);
+}
+
+/// Give the other fibers (and the main loop) a turn: a fiber stays ready
+/// and switches to main; the main context runs the ready fibers once.
+pub fn yieldNow() void {
+    if (current) |f| {
+        f.state = .ready;
+        yieldToMain();
+    } else runReady();
 }
 
 fn yieldToMain() void {

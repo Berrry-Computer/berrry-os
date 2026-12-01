@@ -270,8 +270,12 @@ SB16: auto-init DMA over 2 blocks of 1024 frames   AC'97: 32 descriptors over 2 
   uses 8-bit unsigned on the 8-bit channel (0xC6). DSP 2.x/3.x: 8-bit at
   22.05 kHz (time constant 211 = 22222 Hz, 0.8% sharp; 0x48 + 0x1C); the
   mixer averages source pairs. The DMA buffer is a static 8 KiB array
-  aligned to 8 KiB (4 KiB used at 16-bit): checked below 16 MiB at boot,
-  and it cannot cross a 64 KiB page.
+  aligned to 4 KiB (4 KiB used at 16-bit) in the `.lowdma` section, which
+  `linker.ld` places at the start of the image (0x102000), so it stays
+  below 16 MiB however large the kernel grows (the wine kernel is 19 MB).
+  Checked below 16 MiB at boot; it cannot cross a 64 KiB page. Aligning it
+  to 8 KiB raised `.text`'s alignment and pushed the multiboot header out
+  of the ELF's first 8 KiB (Limine: "Invalid magic").
 - **AC'97.** Used when no SB16 answers. PCI scan for 8086:2415, BAR0
   (mixer) and BAR1 (bus master), I/O + bus mastering on, cold reset off,
   wait for codec ready, VRA on and the front DAC at 44100 Hz (refused if
@@ -402,8 +406,12 @@ What it covers:
 - **math:** whatever `compiler_rt` does not already export, from
   `std.math`.
 - **Stubs:**
-  - pthread calls are no-ops; `pthread_create` fails, so callers do the
-    work inline.
+  - pthreads (`src/threads.zig`): mutexes, conds (with clock ids and
+    timeouts), once, attrs are real, over the fibers. `pthread_create`
+    fails for the kernel and engine (callers do the work inline); the wine
+    guest's calls are renamed to `berrry_wine_pthread_create`/`_join`,
+    which run each thread on a fiber (see `docs/berrry-wine.md`, "Bare
+    metal").
   - sockets and `pipe` fail.
   - `poll` sleeps.
   - `getenv` is fixed.
@@ -678,7 +686,8 @@ UART detection by scratch register and pacing at the real baud rate.
 
 Proof of a frame: there is no usable window here (SDL/OpenGL and the
 surface output both segfault, so runs use `SDL_VIDEODRIVER=dummy`), so
-`--fbdump SEC` makes the kernel dump the panel at half size as hex lines
+`--fbdump SEC` makes the kernel dump the panel at half size (every 2nd
+pixel of every 2nd row) as hex lines
 on port 0xE9 and `tools/baremetal/e9-frame.py` turns them into a PNG
 (`build/baremetal/dosbox-frame.png`).
 
@@ -692,7 +701,14 @@ Options added for the Claude runs: `--mem MB` (default 512; 2048
 tested), `--autoexec LINE` (a DOSBox-X command before `boot c:`, e.g.
 `autotype -w 30 -p 10 h i enter`, the only keyboard a windowless run
 has), and `--fbdump 'SEC EVERY'` (dump a frame every EVERY ms after SEC;
-`e9-frame.py LOG 'out-%03d.png'` writes one PNG per dump).
+`e9-frame.py LOG 'out-%03d.png'` writes one PNG per dump). Half size
+drops pixel columns, so 1-pixel text strokes vanish and title bars and
+menus look garbled: for text use `fbdump 1` in an `--inputtest` file
+(full size, `SEC fbdump STEP`).
+
+When DOSBox-X exits 139 at SDL/OpenGL init on every try, run it with
+`SDL_VIDEODRIVER=dummy` (about 1 start in 3 succeeds on 2026-12-01, against
+0 of 18 without it).
 
 DOSBox-X's TSC is cycle-derived, so the boot jitter estimate credits
 11-700 bits from run to run (QEMU: ~360). `install.sh --entropy-seed`
@@ -716,17 +732,19 @@ prints `nan:000000000`. Cost: the boot selftest's `selftest cmp` (1M
 double `<`) is 1398-1720 ms without and 1511-2399 ms with it in QEMU
 (PIT time on a loaded host, 3+6 runs); `BM_X87_NAN_SAFE=false
 mk-image.sh` builds without it. The other ~900 x87 compares in C
-(libm, `Math.max`, sort comparators) are not covered.
+(libm, `Math.max`, sort comparators) are not covered. Solitaire's garbled title and menu in a
+half-size DOSBox-X dump were the dump's decimation, not this
+(`docs/berrry-wine.md`).
 
 Do not plain-`kill` a running DOSBox-X: it opens a "guest system is
 running, quit?" dialog and keeps running (and holding the disk), and the
 next start then sits at the DOS prompt. Use `kill -9` on its PID.
 
 Wine (`mk-image.sh --wine`) needs `--mem 1024` (the guest's 512 MB
-linear memory is a heap allocation). Its kernel is 19 MB in memory, which
-pushes the SB16 DMA buffer above 16 MB (`sb16: DMA buffer ... is not
-ISA-reachable`), so a wine image has no SB16 sound yet. Input for
-scripted runs: `mk-image.sh --inputtest FILE`.
+linear memory is a heap allocation). Its kernel is 19 MB in memory; the SB16 DMA
+buffer sits at 0x102000 regardless (`.lowdma`), and the wine image finds
+the SB16 (`sb16: DSP 4.5 at 220, IRQ 5`). Input for scripted runs:
+`mk-image.sh --inputtest FILE`.
 
 Still rough: DOSBox-X sometimes segfaults at start (exit 139; rerunning
 works; in one session 3 of 4 starts crashed before the kernel

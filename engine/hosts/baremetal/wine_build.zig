@@ -39,8 +39,12 @@ pub fn add(
         "-fwrapv",
         "-ffreestanding",
         "-fno-stack-protector",
-        "-D__thread=",
-        "-D_Thread_local=",
+        // Thread locals as plain globals in .wtls, which fiber.zig swaps
+        // per guest thread (threads.zig: pthreads on fibers).
+        "-D__thread=__attribute__((section(\".wtls\")))",
+        "-D_Thread_local=__attribute__((section(\".wtls\")))",
+        "-Dpthread_create=berrry_wine_pthread_create",
+        "-Dpthread_join=berrry_wine_pthread_join",
         "-DWASM_RT_MEMCHECK_BOUNDS_CHECK=1",
         "-Wno-implicit-function-declaration",
         "-Wno-everything",
