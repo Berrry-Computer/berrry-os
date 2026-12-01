@@ -132,20 +132,64 @@ under load:
 - `cli.js top level done` ~14 s after run (t=14.0 s host clock).
 - Without a seed: `Error: entropy source not ready` at `randomUUID`
   (boot jitter credited 11 bits). Fixed by `install.sh --entropy-seed`.
-- With the seed: `RangeError: "offset" is outside of buffer bounds` in
-  `Buffer.from(ab)` on the first stdin chunk, exit 1, ~21 s after run.
+- With the seed, before the fix: `RangeError: "offset" is outside of
+  buffer bounds` in `Buffer.from(ab)` on the first stdin chunk, exit 1.
   Cause: DOSBox-X's x87 gets NaN compares wrong (`undefined < 0` is
-  true; the kernel selftest prints `nan:111110111`, QEMU `000000000`),
-  so buffer@6's bounds check throws. Same on the `normal` core. Not
-  worked around: every NaN compare in 73 MB of JS is suspect, so the
-  fix belongs in DOSBox-X's FPU (or a soft-float QuickJS build).
-- So no `❯` and no mock round trip under DOSBox-X yet. The NE2000 +
-  slirp path itself works (DHCP, env.http in the launcher).
+  true; selftest `nan:111110111`, QEMU `000000000`), so buffer@6's bounds
+  check threw.
+- Fixed for JS relational operators by the bare-metal QuickJS build
+  (`-Dx87_nan_safe`, see baremetal-berrry-os.md, DOSBox-X): selftest
+  `nan:000000000` under DOSBox-X.
+
+After the fix (2026-12-01, same image plus `--fbdump '120 40'
+--inputtest` typing `hi` + Enter at 240 s, mock on 10.0.2.2:18792):
+
+| | |
+| --- | --- |
+| `cli.qbc` + JS layer from FAT32 | 79,808 KB in 38.5 s |
+| Bytecode read + run, 5 chunks | 38 s to "top level done" (chunk 0: read 21.2 s, run 5.3 s) |
+| Launch to `❯` | 124.3 s (boot+142 s), heap 313 MiB |
+| just-bash on first shell | `jb.cjs.qbc` in 566 ms |
+| Prompt round trip (Enter to end of stream) | 60.7 s: 53 s to connect (request build), 7.4 s stream; the mock got 1 POST, retry=0, and the reply rendered |
+| Heap peak | 391 MiB |
+
+Meanwhile Claude downloaded 10,127,398 B from downloads.claude.ai over
+TLS 1.3 (141.7 s).
+
+Starting DOSBox-X from this shell (no GL context) crashed in
+`OUTPUT_OPENGL_Select` -> `glGetString` 7 of 7 times (exit 139). With
+`SDL_VIDEODRIVER=dummy sh run-dosbox.sh ...` it starts with no window
+(use `--fbdump` to see the screen); 1 of 2 of those starts still crashed
+in `RENDER_EndUpdate` during boot.
+
+## Fixed after the first runs (bm-claude2)
+
+- **17 s freeze after the TUI came up.** The first time Claude spawns a
+  shell, node.js requires just-bash (`jb.cjs`, 6,763,643 B, one minified
+  line) and QuickJS parsed it in 16,943 ms on the Claude fiber. The parser
+  has no interrupt hook, so `poll_interrupt` never ran and the whole kernel
+  (frames, keys, net) stopped. EIP samples: ~70% in `get_line_col_cached`
+  and `resolve_labels` (line/column lookup scans back to the previous
+  newline: quadratic on one line). `install.sh` now precompiles it
+  (`claude-qjs --compile-module`, `--strip 1`, 4.8 MB) to
+  `just-bash/jb.cjs.qbc`, and `H.compile` loads that when its header's
+  length + FNV-1a match the source (else it parses, as before). Load 16,943
+  -> 96 ms; longest frame gap after launch 17.2 -> 2.0 s; launch to `❯`
+  22.7 -> 10.5 s guest. Gaps of 1.6-2.0 s remain (GC, not looked at).
+- **`❯`, box drawing and blocks drew as `?`/`-`/`#`.** `mk-image.sh`
+  copied DroidSansMono as `Hack-Regular.ttf` and shipped no fallback faces;
+  `terminal.c` also replaced U+2500-259F with ASCII on every host. The
+  ramfs now has the real Hack-Regular plus NotoSansSymbols and
+  NotoSansSymbols2 subset to the TUI ranges (pyftsubset; ramfs 7.0 ->
+  7.4 MB), and `terminal.c` keeps a box/block code point when the mono
+  font chain has it.
+- **"Two requests per prompt"** is not a bug: one POST per prompt
+  (`retry=0`). The earlier double was the SDK's retry after a 946 s stall
+  while the Mac slept.
 
 ## Not done / limits
 
 - Bash: no processes. Bash runs in-process on just-bash when `/claude/host/just-bash` is installed; everything else that spawns gets ENOSYS. Not exercised in these runs.
 - One `claude` at a time (a second terminal tab is refused).
-- The terminal font has no `❯`, block or box-drawing glyphs: they show as `?`, `#` and `-`.
 - Disk reads are 4 MB/s; the ATA READ MULTIPLE + `rep insw` prototype measured 15.9 MB/s and would cut the 17 s load to about 5 s.
 - `c to copy` (clipboard) does nothing.

@@ -705,9 +705,18 @@ so a seed is never reused. Without it Claude Code can stop at
 2026.01.02). The JS selftest ends in `nan:` + nine comparisons against
 NaN/undefined that must all be false: QEMU prints `nan:000000000`,
 DOSBox-X `nan:111110111` (`NaN < 0`, `NaN > 0`, `NaN <= 0` ... true;
-only `==` is right). QuickJS compares doubles with x87 `fucom`, so the
-unordered result is mis-flagged. Widgets mostly survive it; Claude Code
-does not (below).
+only `==` is right). DOSBox-X flags an unordered `fucom` as "greater"
+(C3=C2=C0=0), and clang's `seta`/`setae` after `fnstsw; sahf` read that
+as true. Worked around for JS: `build.zig -Dx87_nan_safe` (default on)
+compiles QuickJS with `-DCONFIG_X87_NAN_SAFE`, which
+`tools/kindle/quickjs-x87-nan-safe.patch` uses to test a float64
+operand's bits for NaN in `js_relational_slow` before the FPU compare;
+other hosts build the same source without the define. DOSBox-X then
+prints `nan:000000000`. Cost: the boot selftest's `selftest cmp` (1M
+double `<`) is 1398-1720 ms without and 1511-2399 ms with it in QEMU
+(PIT time on a loaded host, 3+6 runs); `BM_X87_NAN_SAFE=false
+mk-image.sh` builds without it. The other ~900 x87 compares in C
+(libm, `Math.max`, sort comparators) are not covered.
 
 Do not plain-`kill` a running DOSBox-X: it opens a "guest system is
 running, quit?" dialog and keeps running (and holding the disk), and the
@@ -725,6 +734,10 @@ ran, with and without the NE2000, so it is not the NIC; on 2026-12-01
 4 of 8 starts with `--mem 2048` exited 139 within 2 s, at `INT10:Set
 Video Mode 3`, before Limine), `-time-limit` is not enforced, and the `normal` core has segfaulted
 inside Limine (on 2026-12-01 it booted, ~2x slower than dynamic).
+Started from a shell with no GL context, DOSBox-X 2026.01 crashes in
+`OUTPUT_OPENGL_Select` (`glGetString`) every time;
+`SDL_VIDEODRIVER=dummy sh tools/baremetal/run-dosbox.sh ...` runs it
+without a window (read the screen with `--fbdump`).
 
 ## Limits and next steps
 
