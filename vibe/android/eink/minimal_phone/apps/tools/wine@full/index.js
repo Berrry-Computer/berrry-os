@@ -572,6 +572,10 @@ function sendKey(k) {
   // deleted a second character (browsers never send one, so the web host
   // does not either).
   if (!ch && (vk === 0x0D || vk === 0x09 || vk === 0x20)) ch = vk;
+  // Enter types CR whatever text the host gave it: the bare-metal kernel
+  // (kbd.zig, like a terminal) sends "\n", and a WM_CHAR 10 is Ctrl+Enter
+  // to an edit control, which Notepad ignores.
+  if (vk === 0x0D) ch = 0x0D;
   if (vk === 0x08) ch = 0;
   if (!vk && ch) {
     var c = String.fromCharCode(ch).toUpperCase();

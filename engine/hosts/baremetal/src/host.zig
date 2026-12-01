@@ -707,7 +707,8 @@ fn pollInput() void {
 // AUTOTYPE before `boot` stops the boot). One command per line, SEC after
 // boot: "SEC click X Y" (a tap at panel pixels, through the same touch path
 // as the PS/2 mouse), "SEC type TEXT" (one key per character), "SEC key
-// NAME" (Enter, Backspace, Escape, Tab) and "SEC fbdump" (panel to 0xE9).
+// NAME" (Enter, Backspace, Escape, Tab) and "SEC fbdump [STEP]" (panel to
+// 0xE9; STEP 1 = full size, default 2 = half).
 
 var input_script: []const u8 = "";
 var input_pos: usize = 0;
@@ -775,7 +776,8 @@ fn inputScriptStep() void {
             scriptKey(it.next() orelse "", 0);
             r.pending_render = 1;
         } else if (std.mem.eql(u8, cmd, "fbdump")) {
-            fb.dumpE9(2);
+            // "SEC fbdump 1": full size (default half), for reading text
+            fb.dumpE9(std.fmt.parseInt(u32, it.next() orelse "2", 10) catch 2);
         }
     }
 }
