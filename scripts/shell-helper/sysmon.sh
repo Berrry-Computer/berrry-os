@@ -29,7 +29,8 @@ while :; do
   if [ $((n % TOP_EVERY)) -eq 0 ]; then
     # Second frame of two: the first one's %CPU covers time since boot.
     # -s 1: sort by the first -o column (%CPU); drop top itself.
-    top_out=$(top -b -q -n 2 -d 1 -m 7 -s 1 -o %CPU,RES,NAME 2>/dev/null | tail -n 7 | grep -v ' top$' | head -n 6)
+    # 16 candidates: the app drops kernel threads and shows what fits.
+    top_out=$(top -b -q -n 2 -d 1 -m 17 -s 1 -o %CPU,RES,NAME 2>/dev/null | tail -n 17 | grep -v ' top$' | head -n 16)
     # Thermal zones are SELinux-denied even to shell; the thermal HAL is not.
     thermal_out=$(dumpsys thermalservice 2>/dev/null | sed -n '/Current temperatures from HAL/,/^[A-Z]/s/.*mValue=\([-0-9.]*\).*mName=\([^,]*\).*/\2 \1/p')
   fi

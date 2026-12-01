@@ -650,6 +650,15 @@ function rAlign(ctx, text, right, y) {
 
 // Top processes from the shell helper's `top`, one row each, in a frame the
 // size of a graph so the page keeps its rhythm.
+// Display name for a top row: userspace only (kernel threads, [kworker/..]
+// with no memory, are noise here), HAL services without their package and
+// version (android.hardware.graphics.composer@2.3-service -> graphics.composer).
+function procName(name) {
+  return name.replace(/^.*\//, '')
+    .replace(/^(vendor\.[a-z0-9]+\.)?(android\.)?hardware\./, '')
+    .replace(/@[\d.]+(-service)?$/, '');
+}
+
 function topList(ctx, env, x, y, w, h, rows, need) {
   var lw = uiLine(env, 2);
   ctx.setColor('#000000');
@@ -657,24 +666,32 @@ function topList(ctx, env, x, y, w, h, rows, need) {
   ctx.strokeRect(x, y, w, h);
   ctx.setLineWidth(1);
   ctx.setFont(FONT.small);
-  if (!rows || !rows.length) {
-    var msg = rows ? 'Nothing running' : need;
+  var procs = (rows || []).filter(function(r) { return r.name.charAt(0) !== '[' && r.res !== '0'; });
+  if (!procs.length) {
+    var msg = rows ? 'Nothing busy' : need;
     var mw = ctx.measureText(msg).width;
     ctx.fillText(msg, x + Math.floor((w - mw) / 2), midTextY(ctx, y, h));
     return;
   }
   var th = textHeight(ctx);
-  var rowH = Math.min(Math.floor((h - GAP * 2) / rows.length), th + GAP * 3);
+  var rowH = th + GAP * 2;
   var colCpu = Math.ceil(ctx.measureText('100.0%').width) + GAP * 2;
   var colRes = Math.ceil(ctx.measureText('9999M').width) + GAP * 2;
-  for (var i = 0; i < rows.length; i++) {
-    var r = rows[i];
-    var ry = y + GAP + i * rowH + Math.floor((rowH - th) / 2);
-    if (ry + th > y + h - GAP) break;
-    var name = r.name.charAt(0) === '[' ? r.name : r.name.replace(/^.*\//, '');   // keep [kworker/..]
-    ctx.fillText(name, x + GAP * 2, ry, w - colCpu - colRes - GAP * 3);
-    rAlign(ctx, r.res, x + w - GAP * 2 - colCpu, ry);
-    rAlign(ctx, r.cpu.toFixed(1) + '%', x + w - GAP * 2, ry);
+  var right = x + w - GAP * 2;
+  // Column captions in the tiny face, then as many rows as fit.
+  var ty = y + GAP;
+  var tinyH = fontH(ctx, FONT.tiny);   // also leaves the tiny face set
+  rAlign(ctx, 'MEM', right - colCpu, ty);
+  rAlign(ctx, 'CPU', right, ty);
+  ctx.setFont(FONT.small);
+  var top = ty + tinyH + GAP / 2;
+  var fit = Math.max(1, Math.floor((y + h - GAP - top) / rowH));
+  for (var i = 0; i < procs.length && i < fit; i++) {
+    var r = procs[i];
+    var ry = top + i * rowH + Math.floor((rowH - th) / 2);
+    ctx.fillText(procName(r.name), x + GAP * 2, ry, w - colCpu - colRes - GAP * 3);
+    rAlign(ctx, r.res, right - colCpu, ry);
+    rAlign(ctx, r.cpu.toFixed(1) + '%', right, ry);
   }
 }
 
