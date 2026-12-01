@@ -954,6 +954,16 @@ function audioStop(env) {
   _out.release(env);
 }
 
+// Leaving the screen (Back): stop all sound and clear the playing state, so
+// coming back shows Play, not a Stop for a progression that is gone.
+function leaveScreen(env, s) {
+  audioStop(env);
+  s.progOn = false;
+  s.metroOn = false;
+  s.streamIdx = null;
+  s.playUntil = 0;
+}
+
 // Strum a single chord using the selected progression's genre feel.
 function renderChord(name, capo, bpm, pattern, style, beats) {
   var beatFrames = SR * (60 / (bpm || 90));
@@ -1379,9 +1389,14 @@ module.exports = {
       var canAudio = audioAvailable(env);
 
       // Back closes the menu instead of the screen, but only while it is open;
-      // otherwise decline and let the runtime pop the nav stack.
+      // otherwise decline and let the runtime pop the nav stack. A popped app
+      // singleton is kept alive, not destroyed (docs/architecture.md,
+      // "Navigation, instances and state saves"), so destroy() never runs on
+      // Back: silence the progression and the metronome here, or they keep
+      // playing over whatever screen is underneath.
       if (backPressed(env)) {
         if (s.menuOpen) { s.menuOpen = false; return claimed(); }
+        leaveScreen(env, s);
         return false;
       }
 
