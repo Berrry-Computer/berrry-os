@@ -199,6 +199,11 @@ module.exports = {
 
   render: function(ctx, env) {
     ctx.clear('#FFFFFF');
+    // Embedded (modal_host), a swipe that starts on bare space is addressed to
+    // whoever owns the zone under it: with no zone of ours there it goes to the
+    // host and never reaches onInput. Own the whole rect; page zones drawn
+    // later still win.
+    if (env.embedded) env.hitZone(0, 0, env.w, env.h, '_pager_bg');
     if (uiTreeMode(env)) return;
     uiPaintTree(ctx, env, pagerTree(env));
     // Immediate (embedded): the indicator as drawPageIndicator draws it.

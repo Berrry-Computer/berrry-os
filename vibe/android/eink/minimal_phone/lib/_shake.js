@@ -26,8 +26,58 @@ var COOLDOWN_MS = 3000;
 
 function available(env) { return hasJni(env); }
 
+// Pinned handle ids live in cacheShared so they outlive a hot reload: the
+// release callback queued by stop() dies with the old JS context, and every
+// reload used to leak a listener + SensorManager + Sensor + values array until
+// the JNI handle table filled ("createProxy failed").
+//   LIVE   the running listener's handles
+//   DYING  {sm, listener} pairs whose unregister is queued; the callback
+//          drops its entry, so whatever start() still finds there belongs
+//          to a context that died before the callback ran
+var LIVE = '_shakeLive', DYING = '_shakeDying';
+function keep(env, s) {
+  if (!env.cacheShared) return;
+  env.cacheShared(LIVE, s ? { sm: s.sm, sensor: s.sensor, listener: s.listener, values: s.values } : null);
+}
+
+// sm + listener are released in the callback of the call that uses them
+// (never right after queuing it); sensor and values are not in that call.
+function reap(env, h) {
+  if (!h) return;
+  if (h.sensor) env.jni.release(h.sensor);
+  if (h.values) env.jni.release(h.values);
+  if (!(h.sm && h.listener > 0)) {
+    if (h.listener > 0) env.jni.release(h.listener);
+    if (h.sm) env.jni.release(h.sm);
+    return;
+  }
+  var pair = { sm: h.sm, listener: h.listener };
+  var dying = (env.cacheShared && env.cacheShared(DYING)) || [];
+  dying.push(pair);
+  if (env.cacheShared) env.cacheShared(DYING, dying);
+  env.jni.call(h.sm, 'unregisterListener', '(Landroid/hardware/SensorEventListener;)V',
+    [h.listener], function() {
+      env.jni.release(h.listener);
+      env.jni.release(h.sm);
+      if (!env.cacheShared) return;
+      var d = env.cacheShared(DYING) || [];
+      env.cacheShared(DYING, d.filter(function(e) { return e.listener !== pair.listener; }));
+    });
+}
+
+// What earlier contexts left: the live set and unfinished unregisters.
+function reapLeftovers(env) {
+  if (!env.cacheShared) return;
+  var live = env.cacheShared(LIVE), dying = env.cacheShared(DYING) || [];
+  env.cacheShared(LIVE, null);
+  env.cacheShared(DYING, null);
+  for (var i = 0; i < dying.length; i++) reap(env, dying[i]);
+  reap(env, live);
+}
+
 function start(env, cb) {
   if (!available(env)) return null;
+  reapLeftovers(env);
   var s = { sm: 0, sensor: 0, listener: 0, values: 0, busy: false,
             spikes: [], last: 0, stopped: false };
 
@@ -70,21 +120,25 @@ function start(env, cb) {
       s.busy = false;
       if (err || !arr || s.stopped) return;
       s.values = env.jni.pin(arr);
+      keep(env, s);
       readValues();
     });
   }
 
   s.listener = env.jni.createProxy('android/hardware/SensorEventListener', onEvent);
   if (!(s.listener > 0)) { env.log('shake: createProxy failed'); return null; }
+  keep(env, s);
 
   env.jni.call(env.jni.getActivity(), 'getSystemService',
     '(Ljava/lang/String;)Ljava/lang/Object;', ['sensor'], function(err, sm) {
       if (err || !sm || s.stopped) { env.log('shake: no SensorManager ' + err); return; }
       s.sm = env.jni.pin(sm);
+      keep(env, s);
       env.jni.call(s.sm, 'getDefaultSensor', '(I)Landroid/hardware/Sensor;',
         [SENSOR_ACCELEROMETER], function(e2, sensor) {
           if (e2 || !sensor || s.stopped) { env.log('shake: no accelerometer ' + e2); return; }
           s.sensor = env.jni.pin(sensor);
+          keep(env, s);
           env.jni.call(s.sm, 'registerListener',
             '(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z',
             [s.listener, s.sensor, SENSOR_DELAY_UI], function(e3, ok) {
@@ -98,17 +152,8 @@ function start(env, cb) {
 function stop(env, s) {
   if (!s || s.stopped) return;
   s.stopped = true;
-  if (s.sm && s.listener > 0) {
-    env.jni.call(s.sm, 'unregisterListener', '(Landroid/hardware/SensorEventListener;)V',
-      [s.listener], function() {
-        env.jni.release(s.listener);
-        if (s.sm) env.jni.release(s.sm);
-        if (s.sensor) env.jni.release(s.sensor);
-        if (s.values) env.jni.release(s.values);
-      });
-  } else if (s.listener > 0) {
-    env.jni.release(s.listener);
-  }
+  keep(env, null);
+  reap(env, s);
 }
 
 // ---- spec -> source directory ---------------------------------------------
