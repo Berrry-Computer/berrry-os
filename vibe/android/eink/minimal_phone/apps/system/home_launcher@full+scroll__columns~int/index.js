@@ -696,6 +696,7 @@ module.exports = {
       { spec: 'app.paperheroes@full()', label: 'Paper Heroes', section: 'Games' },
       { spec: 'app.inkas@full()', label: 'Inkas', section: 'Games' },
       { spec: 'app.synthwave@full()', label: 'Synthwave', section: 'Games' },
+      { spec: 'app.neonvice@full()', label: 'Neon Vice', section: 'Games' },
       // Dev -- hidden unless Settings > Developer tools is on (see _withoutDevApps).
       // Hidden for release, code kept: Voicemail (a design doc, not an app),
       // Email (needs a self-hosted proxy), Digest (same content as home page 0),
