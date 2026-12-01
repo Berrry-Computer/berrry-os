@@ -776,8 +776,11 @@ const O_DIRECTORY: c_int = 0o200000;
 const Fd = struct { node: ?*vfs.Node = null, pos: usize = 0, flags: c_int = 0, used: bool = false };
 var fds: [64]Fd = @splat(.{});
 
+pub var opendir_count: u32 = 0;
+pub var stat_count: u32 = 0;
 fn openNode(path: [*:0]const u8, flags: c_int) c_int {
     const p = std.mem.span(path);
+    arch.mark("open {s}", .{if (p.len > 44) p[p.len - 44 ..] else p});
     var node = vfs.lookup(p);
     if (node) |n| {
         if (flags & O_CREAT != 0 and flags & O_EXCL != 0) return fail(E.EXIST);
@@ -930,6 +933,7 @@ fn fillStat(n: *vfs.Node, st: *Stat) void {
     };
 }
 export fn __stat_time64(path: [*:0]const u8, st: *Stat) c_int {
+    stat_count += 1;
     const n = vfs.lookup(std.mem.span(path)) orelse return fail(E.NOENT);
     fillStat(n, st);
     return 0;
@@ -955,6 +959,7 @@ const Dirent = extern struct {
 const Dir = struct { node: *vfs.Node, idx: usize, ent: Dirent };
 
 export fn opendir(path: [*:0]const u8) ?*Dir {
+    opendir_count += 1;
     const n = vfs.lookup(std.mem.span(path)) orelse {
         errno_val = E.NOENT;
         return null;

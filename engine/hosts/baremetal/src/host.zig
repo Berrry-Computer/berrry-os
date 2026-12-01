@@ -74,25 +74,33 @@ fn vfsNow() i64 {
 
 pub fn initSystem() void {
     heap.init(boot.heap_start, boot.heap_end);
+    arch.mark("heap.init", .{});
     libc.epoch_at_boot = arch.rtcEpochSeconds() - @as(i64, @intCast(arch.millis() / 1000));
     vfs.init(libc.epoch_at_boot);
     vfs.now_fn = vfsNow;
+    arch.mark("vfs.init", .{});
     var i: usize = 0;
     while (i < boot.module_count) : (i += 1) {
         const m = boot.modules[i];
         const img = @as([*]const u8, @ptrFromInt(m.start))[0 .. m.end - m.start];
         const n = vfs.mountTar(img);
         serial.print("ramfs: mounted {s}: {d} files\n", .{ std.mem.sliceTo(&m.name, 0), n });
+        arch.mark("ramfs mount {d} KB {d} files", .{ img.len / 1024, n });
     }
     // writable dirs the engine expects
     _ = vfs.mkdirP(VIBE ++ "/state") catch {};
     _ = vfs.mkdirP(VIBE ++ "/data") catch {};
     loadClockConf();
+    arch.mark("clock.conf + RTC", .{});
     entropy.init(std.mem.asBytes(&boot.heap_end));
+    arch.mark("entropy.init (4096 PIT jitter samples)", .{});
     randomSelftest();
+    arch.mark("randomSelftest (64 KiB chi2)", .{});
     fiber_selftest.run(berrry_io.io);
+    arch.mark("fiber_selftest", .{});
     fat32.now_fn = vfsNow;
     persist.init();
+    arch.mark("persist.init (ATA + FAT32 load)", .{});
 }
 
 /// /vibe/clock.conf (written by mk-image.sh): `tz=+0100` (offset from UTC
@@ -190,10 +198,64 @@ fn perfClock() callconv(.c) c_longlong {
 }
 
 fn loadPerfConf() void {
-    if (vfs.lookup(VIBE ++ "/perf.conf") == null) return;
+    if (vfs.lookup(VIBE ++ "/perf.conf") == null) {
+        arch.boot_marks_on = false;
+        return;
+    }
     perf_on = true;
     berrry_layers_perf_clock = &perfClock;
     serial.print("perf: on\n", .{});
+}
+
+/// Print the boot marks (perf only): ms since kmain from the TSC, and the
+/// delta from the previous mark.
+fn dumpBootMarks() void {
+    if (!perf_on) return;
+    arch.boot_marks_on = false;
+    const per = arch.tscPerMs();
+    if (per == 0 or arch.boot_mark_count == 0) return;
+    const t0 = arch.boot_marks[0].tsc;
+    var prev = t0;
+    serial.print("bootmark: tsc_per_ms={d} n={d}\n", .{ per, arch.boot_mark_count });
+    for (arch.boot_marks[0..arch.boot_mark_count]) |m| {
+        const at = (m.tsc -% t0) * 1000 / per;
+        const d = (m.tsc -% prev) * 1000 / per;
+        prev = m.tsc;
+        serial.print("bootmark: at_us={d} d_us={d} pit_ms={d} tsc={d} {s}\n", .{ at, d, m.ms, m.tsc -% t0, m.tag[0..m.len] });
+    }
+}
+
+/// Perf only, after the boot marks: what QuickJS bytecode would save. For
+/// each file: compile-only (parse + bytecode gen) time, JS_WriteObject size,
+/// and JS_ReadObject time (what a precompiled image would pay instead). The
+/// values are left to the GC (JS_FreeValue is inline, see mathSelfTest).
+fn bytecodeProbe() void {
+    if (!perf_on) return;
+    const files = [_][]const u8{
+        PLATFORM ++ "/lib/_stdlib.js",
+        PLATFORM ++ "/lib/_runtime.js",
+        PLATFORM ++ "/apps/system/home_launcher@full+scroll__columns~int/index.js",
+        PLATFORM ++ "/lib/_android.js",
+    };
+    for (files) |path| {
+        const n = vfs.lookup(path) orelse continue;
+        const buf: [*]u8 = @ptrCast(c.malloc(n.data.len + 1) orelse return);
+        @memcpy(buf[0..n.data.len], n.data);
+        buf[n.data.len] = 0;
+        const t0 = entropy.rdtsc();
+        const fun = c.JS_Eval(ctx, buf, n.data.len, "<probe>", c.JS_EVAL_TYPE_GLOBAL | c.JS_EVAL_FLAG_COMPILE_ONLY);
+        const t1 = entropy.rdtsc();
+        var bc_len: usize = 0;
+        const bc = c.JS_WriteObject(ctx, &bc_len, fun, c.JS_WRITE_OBJ_BYTECODE);
+        const t2 = entropy.rdtsc();
+        if (bc == null) {
+            serial.print("bcprobe: {s}: JS_WriteObject failed\n", .{path});
+            continue;
+        }
+        _ = c.JS_ReadObject(ctx, bc, bc_len, c.JS_READ_OBJ_BYTECODE);
+        const t3 = entropy.rdtsc();
+        serial.print("bcprobe: src={d} bc={d} compile_tsc={d} write_tsc={d} read_tsc={d} {s}\n", .{ n.data.len, bc_len, t1 - t0, t2 - t1, t3 - t2, path[PLATFORM.len..] });
+    }
 }
 
 /// Time one frame and print `perf: kind=... total_us render_us comp_us present_us`.
@@ -384,6 +446,7 @@ fn startEngine() bool {
     }
     serial.print("keyboard: {s}\n", .{if (overlay_keyboard) "overlay (touch-only)" else "hardware (PS/2), no overlay"});
     makeHost();
+    arch.mark("makeHost", .{});
     opts = std.mem.zeroes(c.Options);
     opts.module_root_path = PLATFORM;
     opts.stdlib_path = PLATFORM ++ "/lib/_stdlib.js";
@@ -401,6 +464,7 @@ fn startEngine() bool {
         serial.write("engine: initialize_runner failed\n");
         return false;
     }
+    arch.mark("initialize_runner (fb, metrics, TTF fonts)", .{});
     serial.print("engine: {d}x{d} dpi={d} scale={d:.2} font={s}\n", .{ r.width, r.height, r.screen_dpi, r.ui_scale, if (r.font.loaded != 0) "ttf" else "bitmap" });
 
     var sbuf: [256]u8 = undefined;
@@ -418,6 +482,7 @@ fn startEngine() bool {
         _ = copyZ(&state_buf, std.mem.span(sp));
         c.free(sp);
     }
+    arch.mark("boot spec resolve (opendir {d} stat {d})", .{ libc.opendir_count, libc.stat_count });
     serial.print("engine: boot {s} ({s}) state {s}\n", .{ if (resolved != null) std.mem.span(resolved) else spec, std.mem.span(opts.widget_path), std.mem.span(opts.state_path) });
     if (resolved != null) c.free(resolved);
 
@@ -426,16 +491,21 @@ fn startEngine() bool {
         serial.write("engine: create_js_context failed\n");
         return false;
     }
+    arch.mark("create_js_context (JS_NewRuntime/Context)", .{});
     mathSelfTest();
+    arch.mark("mathSelfTest", .{});
     const t0 = arch.millis();
     if (c.load_js_app(ctx, &r, &opts, &mod, &ctx_obj, &env_obj, &state_path, &active_spec, &widget_path, &routes) != 0) {
         serial.write("engine: load_js_app failed\n");
         return false;
     }
+    arch.mark("load_js_app (stdlib+kernel+launcher init) opendir {d} stat {d}", .{ libc.opendir_count, libc.stat_count });
     serial.print("engine: app loaded in {d} ms\n", .{arch.millis() - t0});
     c.services_start(ctx, env_obj, r.module_root, VIBE ++ "/state");
+    arch.mark("services_start opendir {d} stat {d}", .{ libc.opendir_count, libc.stat_count });
     const t1 = arch.millis();
     renderFrame();
+    arch.mark("first frame rendered+presented opendir {d} stat {d}", .{ libc.opendir_count, libc.stat_count });
     serial.print("engine: first frame in {d} ms, hit_zones={d}\n", .{ arch.millis() - t1, r.hit_zone_count });
     return true;
 }
@@ -608,20 +678,33 @@ fn netPoll() void {
 pub fn run() void {
     initSystem();
     kbd.init();
+    arch.mark("kbd.init", .{});
     mouse.init();
+    arch.mark("mouse.init", .{});
     loadMouseConf();
     loadPerfConf();
     mouse_x = @intCast(fb.width / 2);
     mouse_y = @intCast(fb.height / 2);
-    const card = sb16.init() or ac97.init();
+    const sb = sb16.init();
+    arch.mark("sb16.init -> {}", .{sb});
+    const card = sb or ac97.init();
+    arch.mark("ac97.init (if no sb16) -> {}", .{card});
     if (!startEngine()) {
         fb.fillRect(0, 0, fb.width, 8, 255, 0, 0);
         return;
     }
     if (card) audioTest();
     net.init();
+    arch.mark("net.init (PCI scan + NE2000 + lwIP + dhcp_start)", .{});
     var last_report: u64 = 0;
+    var first_loop = true;
     while (true) {
+        if (first_loop) {
+            first_loop = false;
+            arch.mark("main loop: ready for input", .{});
+            dumpBootMarks();
+            bytecodeProbe();
+        }
         pollInput();
         netPoll();
         fiber.runReady();

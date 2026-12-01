@@ -485,3 +485,28 @@ pub fn halt() noreturn {
         hlt();
     }
 }
+
+// ---- boot marks (perf instrumentation: printed only with /vibe/perf.conf) ----
+
+/// One boot event: the raw TSC and a short label. Recorded into a fixed
+/// table (no serial I/O, so recording does not perturb the timing) and
+/// printed by host.zig once the launcher is up when perf is on.
+pub const BootMark = struct { tsc: u64, ms: u64, tag: [56]u8, len: u8 };
+pub var boot_marks: [384]BootMark = undefined;
+pub var boot_mark_count: usize = 0;
+pub var boot_marks_on: bool = true;
+
+pub fn mark(comptime f: []const u8, args: anytype) void {
+    if (!boot_marks_on or boot_mark_count >= boot_marks.len) return;
+    const m = &boot_marks[boot_mark_count];
+    m.tsc = entropy.rdtsc();
+    m.ms = ticks_ms;
+    const s = std.fmt.bufPrint(&m.tag, f, args) catch m.tag[0..];
+    m.len = @intCast(s.len);
+    boot_mark_count += 1;
+}
+
+/// TSC ticks per ms as calibrated against the PIT (0 before two ticks).
+pub fn tscPerMs() u64 {
+    return tsc_per_ms;
+}

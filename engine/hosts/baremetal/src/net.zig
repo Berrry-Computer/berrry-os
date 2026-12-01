@@ -127,6 +127,7 @@ fn parseNum(s: []const u8) ?u32 {
 
 pub fn init() void {
     pci.scan();
+    arch.mark("net: pci.scan", .{});
     var isa_io: ?u16 = null;
     var isa_irq: ?u4 = null;
     if (vfs.lookup("/vibe/net.conf")) |f| {
@@ -159,8 +160,10 @@ pub fn init() void {
         return;
     }
     serial.print("net: {s} up in {d} ms\n", .{ @tagName(nic), arch.millis() - t0 });
+    arch.mark("net: ne2k.init", .{});
 
     lw.lwip_init();
+    arch.mark("net: lwip_init", .{});
     var zero: lw.ip4_addr_t = .{ .addr = 0 };
     if (lw.netif_add(&netif, &zero, &zero, &zero, null, netifInit, lw.netif_input) == null) {
         serial.write("net: netif_add failed\n");

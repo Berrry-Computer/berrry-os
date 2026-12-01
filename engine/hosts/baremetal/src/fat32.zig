@@ -11,6 +11,7 @@
 //! lands (a power cut mid-write loses that file, not the volume).
 const std = @import("std");
 const ata = @import("ata.zig");
+const arch = @import("arch.zig");
 const heap = @import("heap.zig");
 const serial = @import("serial.zig");
 
@@ -77,7 +78,9 @@ pub fn mount(lba: u32) Error!void {
     data_lba = fat_lba + nfats * fat_sectors;
     max_clus = @min((total - (rsvd + nfats * fat_sectors)) / spc + 2, fat_sectors * 128);
     fat = try A.alloc(u32, fat_sectors * 128);
+    arch.mark("fat32: alloc FAT {d} KB", .{fat_sectors / 2});
     try ata.read(fat_lba, std.mem.sliceAsBytes(fat));
+    arch.mark("fat32: FAT read", .{});
     fat_dirty = try std.DynamicBitSetUnmanaged.initEmpty(A, fat_sectors);
     // FSInfo's free count goes stale as we allocate: mark it unknown once.
     const fsinfo = rd16(&bs, 48);
@@ -90,6 +93,7 @@ pub fn mount(lba: u32) Error!void {
             try ata.write(lba + fsinfo, &fi);
         }
     }
+    arch.mark("fat32: FSInfo write+flush", .{});
     mounted = true;
     var free: u32 = 0;
     var c: u32 = 2;

@@ -92,6 +92,7 @@ ELF). That is 2.5 MB instead of 50 MB with DWARF (46.8 MB of it
 | `--tiny` | fonts-only ramfs (1.1 MiB instead of 7 MiB), for slow int13 loaders |
 | `--fresh-data` | start the data partition empty (by default it is copied over from the previous `disk.img`) |
 | `--no-accel` | pointer 1:1 (`/vibe/mouse.conf` `gain=1,1`), for monitor-driven QEMU scripts |
+| `--perf` | `/vibe/perf.conf`: one `perf:` serial line per frame (render/composite/present us), and once the main loop starts, the boot marks (`bootmark:` kmain-relative TSC per step and per file opened; under QEMU TCG on an Apple host the TSC counts ns, the PIT loses ~25% of its ticks) plus `bcprobe:` (QuickJS compile vs bytecode-load time for the stdlib, kernel and launcher) |
 | `--fbdump SEC` | SEC seconds after boot, dump the panel (400x300) to port 0xE9 once |
 | `--audiotest 'MODE HZ MS'` | at boot play a sine at half scale (`/vibe/audiotest`): `tone` from the kernel into the mixer, `js` through `env.pcm` in 4 chunks, `stream` through `env.pcm` in 50 ms chunks, 4 in flight |
 | `--blaster 'A220 I5 D1 H5'` | `/vibe/sb16.conf`: a BLASTER string for the SB16 driver, plus `bits=8` (8-bit DMA on an SB16) and `rate=22050` |

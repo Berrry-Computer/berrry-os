@@ -76,16 +76,20 @@ comptime {
 }
 
 export fn kmain(magic: u32, info_addr: u32) callconv(.c) noreturn {
+    arch.mark("kmain", .{});
     arch.earlyInit();
     serial.init();
+    arch.mark("serial.init", .{});
     serial.write("\nberrry\n");
     if (magic != 0x2badb002) {
         serial.print("not booted by a multiboot1 loader (eax={x})\n", .{magic});
         arch.halt();
     }
     boot.parse(info_addr);
+    arch.mark("boot.parse", .{});
     arch.init();
     arch.sti();
+    arch.mark("arch.init (GDT/IDT/PIC/PIT/x87)", .{});
     serial.print("arch: GDT/IDT/PIC/PIT up, ms={d}\n", .{arch.millis()});
     if (build_options.demo) {
         @import("demo.zig").run();

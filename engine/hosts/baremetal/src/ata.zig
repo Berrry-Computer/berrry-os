@@ -30,6 +30,8 @@ pub var present = false;
 /// Drive size in sectors (IDENTIFY words 60-61).
 pub var sectors: u32 = 0;
 pub var model: [40]u8 = @splat(' ');
+/// Sectors per DRQ block for READ MULTIPLE (0 = plain READ SECTORS).
+var mult: u8 = 0;
 
 /// The 400 ns settle after selecting a drive or issuing a command: four
 /// reads of the alternate status register.
@@ -82,7 +84,20 @@ pub fn init() void {
         model[i * 2 + 1] = @truncate(id[27 + i]);
     }
     present = sectors != 0;
-    serial.print("ata: {s}, {d} sectors ({d} MiB)\n", .{ std.mem.trimEnd(u8, &model, " "), sectors, sectors / 2048 });
+    // READ MULTIPLE: one DRQ block per `mult` sectors instead of per sector
+    // (QEMU turns each DRQ block into one async disk read; 16 sectors per
+    // block makes reads ~6x faster there).
+    const max_mult: u8 = @truncate(id[47]);
+    if (present and max_mult > 1) {
+        arch.outb(DRIVE, 0xa0);
+        delay400();
+        arch.outb(COUNT, max_mult);
+        arch.outb(CMD, 0xc6); // SET MULTIPLE MODE
+        delay400();
+        const st = waitNotBusy() catch 0;
+        if (st & ERR == 0) mult = max_mult;
+    }
+    serial.print("ata: {s}, {d} sectors ({d} MiB), multiple {d}\n", .{ std.mem.trimEnd(u8, &model, " "), sectors, sectors / 2048, mult });
 }
 
 fn setup(lba: u32, count: u8) Error!void {
@@ -104,18 +119,23 @@ pub fn read(lba: u32, buf: []u8) Error!void {
     while (done < total) {
         const n: usize = @min(total - done, 256);
         try setup(lba + @as(u32, @intCast(done)), @truncate(n)); // 0 = 256
-        arch.outb(CMD, 0x20); // READ SECTORS
+        arch.outb(CMD, if (mult > 1) 0xc4 else 0x20); // READ MULTIPLE / READ SECTORS
         delay400();
-        for (0..n) |s| {
+        const blk: usize = if (mult > 1) mult else 1;
+        var s: usize = 0;
+        while (s < n) {
             try waitDrq();
-            const sec = buf[(done + s) * 512 ..][0..512];
-            var i: usize = 0;
-            while (i < 512) : (i += 2) {
-                const w = arch.inw(DATA);
-                sec[i] = @truncate(w);
-                sec[i + 1] = @truncate(w >> 8);
-            }
+            const k = @min(blk, n - s);
+            const sec = buf[(done + s) * 512 ..][0 .. k * 512];
+            // `rep insw`: the whole DRQ block straight into the buffer.
+            asm volatile ("rep insw"
+                :
+                : [d] "{edi}" (@intFromPtr(sec.ptr)),
+                  [c] "{ecx}" (k * 256),
+                  [p] "{dx}" (DATA),
+                : .{ .edi = true, .ecx = true, .memory = true });
             delay400();
+            s += k;
         }
         done += n;
     }

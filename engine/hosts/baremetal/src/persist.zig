@@ -100,6 +100,7 @@ var loaded: u32 = 0;
 
 pub fn init() void {
     ata.init();
+    arch.mark("ata.init", .{});
     if (!ata.present) {
         serial.print("persist: no ATA disk, state is RAM-only\n", .{});
         return;
