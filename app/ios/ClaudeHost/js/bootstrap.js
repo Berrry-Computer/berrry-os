@@ -490,8 +490,18 @@
     // Prototype (CLAUDE_HOST_DEFER_ENTRY=ms): a bundle that ends in
     // `__ccDeferEntry(entry)` stops after its top level; run the entry later,
     // as a warm context would when `claude` is typed.
+    // CLAUDE_HOST_DEFER_ENTRY=stdin: say `[berrry-warm]` on stderr and run the
+    // entry on the first stdin read (the keypress that stands in for `claude`).
     if (env.CLAUDE_HOST_DEFER_ENTRY) G.__ccDeferEntry = function (entry) {
-      G.setTimeout(function () { report('entry'); G.__hostEntryMs = H.now(); entry(); }, +env.CLAUDE_HOST_DEFER_ENTRY);
+      function go() { report('entry'); G.__hostEntryMs = H.now(); entry(); }
+      if (env.CLAUDE_HOST_DEFER_ENTRY !== 'stdin') { G.setTimeout(go, +env.CLAUDE_HOST_DEFER_ENTRY); return; }
+      G.setTimeout(function () {
+        G.__hostWarmRss = H.rss ? H.rss() : 0;
+        G.__hostRef(1);
+        handlers.stdin[0] = function () { delete handlers.stdin[0]; G.__hostRef(-1); go(); };
+        H.stdinStart();
+        H.write(2, '[berrry-warm rss=' + Math.round(G.__hostWarmRss / 1048576) + 'MB]\r\n', -1);
+      }, 0);
     };
     fn.call(mainModule.exports, mainModule.exports, mainRequire, mainModule, script, dirname(script));
     report('cli.js top level done');

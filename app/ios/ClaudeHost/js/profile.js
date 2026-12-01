@@ -9,7 +9,7 @@
   'use strict';
   var G = globalThis, H = G.__host, out = H.env.CLAUDE_HOST_PROFILE;
   if (!out) return;
-  var now = H.now, T0 = H.startMs || now(), base = { jobStartMs: +H.env.__BERRRY_JOB_START_MS || 0, hostStartMs: T0, bootMs: now() - T0 };
+  var now = H.now, T0 = H.startMs || now(), base = { jobStartMs: +H.env.__BERRRY_JOB_START_MS || 0, hostStartMs: T0, bootMs: now() - T0, rss0: H.rss ? H.rss() : 0 };
   var stats = Object.create(null), log = [], statPaths = Object.create(null), turns = [], events = [], depth = 0, busy = 0, nativeMs = 0;
   var stdout = { first: 0, bytes: 0, writes: 0, prompt: 0 };
   var ALWAYS = { spawnSync: 1, startChild: 1, spawn: 1, fetch: 1, report: 1, compile: 1, compileFile: 1, readFileUtf8: 1, connect: 1, setRawMode: 1 };
@@ -94,7 +94,7 @@
   var dumped = 0;
   function dump(why) {
     var idle = H.idleLog ? H.idleLog() : [];
-    var r = { why: why, statPaths: statPaths, entryMs: G.__hostEntryMs ? G.__hostEntryMs - T0 : 0, compileTimes: orig.compileTimes ? orig.compileTimes() : null, idle: idle, idleMs: idle.reduce(function (a, x) { return a + x[1]; }, 0), at: now() - T0, base: base, busyMs: busy, nativeMs: nativeMs, stdout: stdout, stats: stats, turns: turns, events: events, marks: marks(), log: log,
+    var r = { why: why, rss: orig.rss ? orig.rss() : 0, warmRss: G.__hostWarmRss || 0, statPaths: statPaths, entryMs: G.__hostEntryMs ? G.__hostEntryMs - T0 : 0, compileTimes: orig.compileTimes ? orig.compileTimes() : null, idle: idle, idleMs: idle.reduce(function (a, x) { return a + x[1]; }, 0), at: now() - T0, base: base, busyMs: busy, nativeMs: nativeMs, stdout: stdout, stats: stats, turns: turns, events: events, marks: marks(), log: log,
       esm: G.__esmProf ? G.__esmProf.list.map(function (e) { return [e[0], Math.round((e[1] - T0) * 10) / 10, Math.round(e[2] * 10) / 10, Math.round(e[3] * 10) / 10, e[4]]; }) : null };
     try { writeFile(out + (dumped++ ? '.end' : ''), JSON.stringify(r), 0x601, 420); } catch (e) {}
   }

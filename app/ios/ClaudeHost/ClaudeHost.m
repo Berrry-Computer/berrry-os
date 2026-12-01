@@ -1456,7 +1456,7 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
         if (prewrapped && NSClassFromString(@"JSScript") && [ctx respondsToSelector:@selector(evaluateJSScript:)]) {
             // Prototype: the file already is `(function (...) {...})`; JSC maps it, no copy.
             NSError *error = nil;
-            JSScript *script = [NSClassFromString(@"JSScript") scriptOfType:0 memoryMappedFromASCIIFile:[NSURL fileURLWithPath:path] withSourceURL:[NSURL fileURLWithPath:path]
+            JSScript *script = [NSClassFromString(@"JSScript") scriptOfType:0 memoryMappedFromASCIIFile:[NSURL fileURLWithPath:BerrryRealPath(path)] withSourceURL:[NSURL fileURLWithPath:path]
                                                          andBytecodeCache:nil inVirtualMachine:ctx.virtualMachine error:&error];
             double t2 = nowMs();
             if (!script) { throwErrno(EIO, [NSString stringWithFormat:@"%@", error.userInfo], path); return nil; }

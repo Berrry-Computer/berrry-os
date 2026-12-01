@@ -214,7 +214,9 @@ static NSString *Plain(NSString *text) {
     XCTAssertNotNil([screen waitFor:@"$" seconds:5]);
     for (NSString *line in @[[@"export CLAUDE_CONFIG_DIR=" stringByAppendingString:config], [@"export ANTHROPIC_BASE_URL=" stringByAppendingString:mock],
                              [@"export ANTHROPIC_API_KEY=" stringByAppendingString:key], @"export DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1",
-                             @"export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_ERROR_REPORTING=1"]) {
+                             @"export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_ERROR_REPORTING=1",
+                             // BERRRY_CLAUDE_BENCH_EXPORT=K=V: one more variable for every run (the shell takes all after `=`).
+                             [env[@"BERRRY_CLAUDE_BENCH_EXPORT"] length] ? [@"export " stringByAppendingString:env[@"BERRRY_CLAUDE_BENCH_EXPORT"]] : @"true"]) {
         NSUInteger mark = screen.transcript.length;
         [screen type:[line stringByAppendingString:@"\r"]];
         XCTAssertTrue([screen waitForPromptAfter:mark seconds:10], @"%@", line);
@@ -244,13 +246,25 @@ static NSString *Plain(NSString *text) {
             double typedEpoch = NSDate.date.timeIntervalSince1970 * 1000;
             [screen type:@"claude\r"];
             CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
+            // BERRRY_CLAUDE_BENCH_WARM=1 (with CLAUDE_HOST_DEFER_ENTRY=stdin): the bundle stops after
+            // its top level; time from the key that starts the entry instead.
+            double warmMs = 0;
+            if ([env[@"BERRRY_CLAUDE_BENCH_WARM"] isEqual:@"1"]) {
+                XCTAssertNotNil([screen waitForOutput:@"[berrry-warm" after:mark seconds:60]);
+                warmMs = (CFAbsoluteTimeGetCurrent() - t) * 1000;
+                [screen pumpFor:1];
+                mark = screen.transcript.length;
+                typedEpoch = NSDate.date.timeIntervalSince1970 * 1000;
+                [screen type:@"\r"];
+                t = CFAbsoluteTimeGetCurrent();
+            }
             NSString *ready = [screen waitForOutput:@"❯" after:mark seconds:180];
             double ms = (CFAbsoluteTimeGetCurrent() - t) * 1000;
-            if (profile) [[NSJSONSerialization dataWithJSONObject:@{@"typedEpoch": @(typedEpoch), @"seenEpoch": @(typedEpoch + ms), @"ms": @(ms)} options:0 error:nil]
+            if (profile) [[NSJSONSerialization dataWithJSONObject:@{@"typedEpoch": @(typedEpoch), @"seenEpoch": @(typedEpoch + ms), @"ms": @(ms), @"warmMs": @(warmMs)} options:0 error:nil]
                              writeToFile:[profile stringByAppendingString:@".test"] atomically:YES];
             XCTAssertNotNil(ready, @"%@: %@", name, screen.text);
             if (!ready) { [screen saveTranscript:@"claude-tui-bench"]; break; }
-            if (i) NSLog(@"bench %@ claude tui %.0f", name, ms);
+            if (i) NSLog(@"bench %@ claude tui %.0f%@", name, ms, warmMs ? [NSString stringWithFormat:@" (warm after %.0f)", warmMs] : @"");
             [screen pumpFor:2]; // Ink turns raw mode on after its first frame
             mark = screen.transcript.length;
             t = CFAbsoluteTimeGetCurrent();
