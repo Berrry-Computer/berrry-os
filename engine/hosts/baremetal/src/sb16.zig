@@ -7,8 +7,10 @@
 //! 44.1 kHz on the 16-bit channel (DSP 4.x); else 8-bit unsigned on the
 //! 8-bit channel, 44.1 kHz on DSP 4.x, 22.05 kHz on DSP 2.x/3.x.
 //!
-//! The DMA buffer is a static 8 KiB array aligned to 8 KiB: below 16 MiB
-//! (checked) and never across a 64 KiB boundary (the 8237's page limit).
+//! The DMA buffer is a static 8 KiB array in .lowdma (8 KiB aligned),
+//! which linker.ld places right after the multiboot header (1 MiB + 8 KiB):
+//! below 16 MiB however big the kernel is (checked; 19 MiB with wine) and
+//! never across a 64 KiB boundary (the 8237's page limit).
 //! Paging is off, so its address is its physical address.
 const std = @import("std");
 const arch = @import("arch.zig");
@@ -18,7 +20,10 @@ const vfs = @import("vfs.zig");
 
 /// Hardware frames per IRQ block: 1024 frames = 23.2 ms at 44.1 kHz.
 const BLOCK: u32 = 1024;
-var dma_buf: [8192]u8 align(8192) = undefined;
+// align(4096), not 8192: an 8 KiB input alignment would raise .text's to
+// 8 KiB and push the multiboot header to file offset 8192, past the first
+// 8 KiB where the loader looks. linker.ld aligns .lowdma to 8 KiB itself.
+var dma_buf: [8192]u8 align(4096) linksection(".lowdma") = undefined;
 
 var base: u16 = 0;
 var irq: u4 = 5;
