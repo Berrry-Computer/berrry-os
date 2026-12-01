@@ -29,19 +29,20 @@ engine/hosts/baremetal/build.zig); every other build is unchanged.
  
  static no_inline int js_relational_slow(JSContext *ctx, JSValue *sp,
                                          OPCodeEnum op)
-@@ -15572,7 +15586,15 @@
-                 d2 = JS_VALUE_GET_FLOAT64(op2);
-             } else {
-                 d2 = JS_VALUE_GET_INT(op2);
-+            }
+@@ -15562,6 +15576,16 @@
+             double d1, d2;
+ 
+         float64_compare:
 +#ifdef CONFIG_X87_NAN_SAFE
 +            /* An x87 that flags an unordered fucom as "greater" (DOSBox-X
-+               2026.01) makes every ordered compare with a NaN true. */
-+            if (x87_isnan(d1) || x87_isnan(d2)) {
++               2026.01) makes every ordered compare with a NaN true. Only a
++               float64 can be NaN; test its bits before it reaches the FPU. */
++            if ((tag1 == JS_TAG_FLOAT64 && x87_isnan(JS_VALUE_GET_FLOAT64(op1))) ||
++                (tag2 == JS_TAG_FLOAT64 && x87_isnan(JS_VALUE_GET_FLOAT64(op2)))) {
 +                res = FALSE;
 +                goto done;
-             }
++            }
 +#endif
-             switch(op) {
-             case OP_lt:
-                 res = (d1 < d2); /* if NaN return false */
+             /* can use floating point comparison */
+             if (tag1 == JS_TAG_FLOAT64) {
+                 d1 = JS_VALUE_GET_FLOAT64(op1);
