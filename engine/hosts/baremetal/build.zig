@@ -121,6 +121,9 @@ pub fn build(b: *std.Build) void {
         };
         cmod.addCSourceFiles(.{ .root = b.path("../.."), .files = &engine_sources, .flags = &common });
         cmod.addCSourceFiles(.{ .root = b.path(qjs_dir), .files = &qjs_sources, .flags = &common });
+        // env.audio (src/player_js.c) with minimp3 (vendor/minimp3/, CC0).
+        cmod.addIncludePath(b.path("vendor/minimp3"));
+        cmod.addCSourceFiles(.{ .root = b.path("src"), .files = &.{"player_js.c"}, .flags = &common });
         var musl_paths: [musl_inc.len]std.Build.LazyPath = undefined;
         for (musl_inc, 0..) |d, i| musl_paths[i] = zigLib(d);
         @import("net_build.zig").add(b, target, optimize, kmod, cmod, &musl_paths, &common);

@@ -530,6 +530,34 @@ export fn getcwd(buf: ?[*]u8, size: usize) ?[*:0]u8 {
 
 // ---- math (what Zig's compiler_rt does not already export) ----------------------
 
+// sin and cos on the x87's own fsin/fcos. compiler_rt exports them weakly
+// as musl's software versions: ~70 x87 operations a call, and under QEMU's
+// TCG every x87 operation is a softfloat helper, so Math.sin cost 4.0 us per
+// call in JS; fsin is one helper there (QEMU calls the host's sin on the
+// double): 1.8 us. On a 387+ it is one instruction; its 66-bit pi leaves an
+// absolute error near 2^-66 * |x|, so a result next to a multiple of pi has
+// fewer correct digits than musl's (fine for drawing and audio). Past 2^62
+// (fsin's limit is 2^63) the long-double sinl/cosl reduce exactly. exp stays
+// musl's: f2xm1 under QEMU saved 12% and lost digits near the overflow edge.
+extern fn sinl(x: f80) f80;
+extern fn cosl(x: f80) f80;
+fn x87trig(x: f64, comptime op: []const u8) f64 {
+    if (!math.isFinite(x)) return math.nan(f64);
+    if (@abs(x) >= 0x1p62) return @floatCast(if (op[1] == 's') sinl(x) else cosl(x));
+    var v = x;
+    asm volatile ("fldl (%[p])\n" ++ op ++ "\nfstpl (%[p])"
+        :
+        : [p] "r" (&v),
+        : .{ .memory = true, .st0 = true });
+    return v;
+}
+export fn sin(x: f64) f64 {
+    return x87trig(x, "fsin");
+}
+export fn cos(x: f64) f64 {
+    return x87trig(x, "fcos");
+}
+
 export fn pow(x: f64, y: f64) f64 {
     return math.pow(f64, x, y);
 }

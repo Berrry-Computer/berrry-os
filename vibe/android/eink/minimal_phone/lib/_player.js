@@ -831,15 +831,17 @@ function adopt(env) {
 }
 
 // ---- host facts + local library (step 3: env.jni out of widgets) ----------
-// available(env)        a player exists: iOS env.audio (AVPlayer) or Android
+// available(env)        a player exists: iOS env.audio (AVPlayer), bare x86
+//                       env.audio (player_js.c: WAV + MP3) or Android
 //                       MediaPlayer over env.jni; Kindle no
 // nativeTransport(env)  the host player runs on its own (iOS): its position is
 //                       reconciled every render; the JNI player is polled
 //                       only while playing
 // scanLibrary(env, cb)  cb([{name, path}]) of audio files on this device: the
-//                       iOS Documents tree, or the Android music folders
-//                       (/sdcard/Music, /sdcard/Download, data/music) listed
-//                       through java.io.File; [] anywhere else
+//                       iOS Documents tree, data/music on a host player
+//                       without one (bare x86: .mp3/.wav), or the Android
+//                       music folders (/sdcard/Music, /sdcard/Download,
+//                       data/music) listed through java.io.File; [] else
 
 function available(env) {
   return !!env.audio || hasJni(env, 'audio');
@@ -850,8 +852,10 @@ function nativeTransport(env) {
 }
 
 function scanLibrary(env, callback) {
-  if (nativeTransport(env) && env.documents) {
-    var found = [], pending = [{path:env.documents.directory(), depth:0}];
+  if (nativeTransport(env)) {
+    var docs = !!env.documents;
+    var types = docs ? /\.(mp3|m4a|aac|wav|aiff|aif|caf|flac)$/i : /\.(mp3|wav)$/i;
+    var found = [], pending = [{path:docs ? env.documents.directory() : VIBE_DATA + '/music', depth:0}];
     while (pending.length) {
       var folder = pending.pop();
       var entries = env.fs.readDirStat(folder.path) || [];
@@ -859,7 +863,7 @@ function scanLibrary(env, callback) {
         var entry = entries[e], path = folder.path + '/' + entry.name;
         if (entry.name[0] === '.') continue;
         if (entry.isDir && folder.depth < 8) pending.push({path:path, depth:folder.depth + 1});
-        else if (!entry.isDir && /\.(mp3|m4a|aac|wav|aiff|aif|caf|flac)$/i.test(entry.name))
+        else if (!entry.isDir && types.test(entry.name))
           found.push({name:entry.name, path:path});
       }
     }

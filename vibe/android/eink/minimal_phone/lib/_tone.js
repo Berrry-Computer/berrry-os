@@ -28,7 +28,7 @@
 // (reused Java byte[] count for write()), tag (log prefix), timing (log a
 // one-shot timing line), mix (true = the sound must mix over other apps'
 // audio, e.g. ticks over the radio: host streams that pause other audio are
-// skipped, which today means 'track' only).
+// skipped, so 'track', or a host env.pcm that sets `mixes` (bare metal)).
 //
 // Backends:
 //   iOS      env.pcm.{start,write,status,stop} (app/ios/PCMPlayer.m)
@@ -37,6 +37,8 @@
 //            STREAM_MUSIC through env.jni (Creating a fresh AudioTrack per
 //            sound leaks them: AudioFlinger caps live tracks (~32), then
 //            every new track is born silent.)
+//   bare x86 env.pcm on the kernel mixer (engine/hosts/baremetal/src/pcm_js.zig);
+//            `mixes` is true there, so `mix` streams use it too
 //   Kindle   none: kind() is null.
 
 var STREAM_MUSIC = 3, CH_MONO = 4, PCM16 = 2, MODE_STREAM = 1;
@@ -45,7 +47,7 @@ function audioOff(env) { return !!(env.capabilities && env.capabilities.audio ==
 
 function kindOf(env, opts) {
   if (!env || audioOff(env)) return null;
-  if (env.pcm && !(opts && opts.mix)) return 'pcm';
+  if (env.pcm && (!(opts && opts.mix) || env.pcm.mixes)) return 'pcm';
   if (env.jni) return 'track';
   return null;
 }

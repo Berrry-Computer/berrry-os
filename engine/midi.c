@@ -13,6 +13,9 @@
  *   reset(id)                all sound off + controllers reset
  *   render(id, out, offset, frames) -> active voices
  *                            ADDS 44100 Hz mono floats into a Float32Array
+ *   voices(out, voices, startFrame, gain) -> voices still sounding
+ *                            a wavetable voice mixer (no SoundFont, no id):
+ *                            ADDS into an Int16Array, see js_midi_voices
  *   gain(id, g)              output multiplier, 1.0 = BASE_LEVEL below
  *   close(id)
  *   parseFile(bytes) -> {ms: Float64Array, msg: Uint32Array, lengthMs}
@@ -323,6 +326,89 @@ static JSValue js_midi_render(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewInt32(ctx, active);
 }
 
+/* voices(out, voices, startFrame, gain) -> voices still sounding after it.
+ * The inner loop of a JS wavetable synth (app.chords), in fixed point: each
+ * voice {start, end, phase, step, env, envMul, attack, table, amp} plays
+ * table (an Int16Array of N+1 samples, t[N] == t[0]) from phase, stepping
+ * `step` samples a frame with linear interpolation, times env (multiplied
+ * by envMul every frame), amp, gain and a linear ramp over the first
+ * `attack` frames. Frames start..end-1 that fall in startFrame +
+ * [0, out.length) are summed, then added into out (an Int16Array) with
+ * saturation; phase and env are written back so the next call continues.
+ * Integer only (Q16 phase, Q30 envelope): on an emulated x87 (bare metal
+ * under QEMU) a voice-frame costs about what an integer add does, against
+ * 6.8 us for the same loop in JS. No synth id, no lock: pure compute. */
+static double obj_num(JSContext *ctx, JSValueConst o, const char *k, double dflt) {
+    JSValue v = JS_GetPropertyStr(ctx, o, k);
+    double d = dflt;
+    if (!JS_IsUndefined(v) && JS_ToFloat64(ctx, &d, v)) d = dflt;
+    JS_FreeValue(ctx, v);
+    return d == d ? d : dflt;
+}
+
+static JSValue js_midi_voices(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    uint8_t *ob = NULL;
+    size_t olen = 0, bpe = 0;
+    double start_d = 0, gain = 1;
+    if (argc < 3 || !typed_bytes(ctx, argv[0], &ob, &olen, &bpe) || bpe != 2 ||
+        JS_ToFloat64(ctx, &start_d, argv[2]) || !JS_IsObject(argv[1]))
+        return JS_NewInt32(ctx, -1);
+    int64_t nv = (int64_t)obj_num(ctx, argv[1], "length", 0);
+    if (argc > 3 && JS_ToFloat64(ctx, &gain, argv[3])) gain = 1;
+    int16_t *out = (int16_t *)ob;
+    int64_t frames = (int64_t)(olen / 2), w0 = (int64_t)start_d, w1 = w0 + frames;
+    if (frames <= 0) return JS_NewInt32(ctx, 0);
+    int32_t *acc = calloc((size_t)frames, sizeof(int32_t));
+    if (!acc) return JS_NewInt32(ctx, -1);
+    int alive = 0;
+    for (int64_t i = 0; i < nv; i++) {
+        JSValue v = JS_GetPropertyUint32(ctx, argv[1], (uint32_t)i);
+        if (!JS_IsObject(v)) { JS_FreeValue(ctx, v); continue; }
+        int64_t vs = (int64_t)obj_num(ctx, v, "start", 0), ve = (int64_t)obj_num(ctx, v, "end", 0);
+        if (ve > w1) alive++;
+        int64_t from = vs > w0 ? vs : w0, to = ve < w1 ? ve : w1;
+        JSValue tv = JS_GetPropertyStr(ctx, v, "table");
+        uint8_t *tb = NULL;
+        size_t tlen = 0, tbpe = 0;
+        int ok = typed_bytes(ctx, tv, &tb, &tlen, &tbpe) && tbpe == 2 && tlen / 2 >= 2 && tlen / 2 <= 65536;
+        JS_FreeValue(ctx, tv);
+        if (!ok || from >= to) { JS_FreeValue(ctx, v); continue; }
+        const int16_t *t = (const int16_t *)tb;
+        uint32_t n = (uint32_t)(tlen / 2 - 1), lim = n << 16;
+        double phase = obj_num(ctx, v, "phase", 0), step = obj_num(ctx, v, "step", 0);
+        double env = obj_num(ctx, v, "env", 1), mul = obj_num(ctx, v, "envMul", 1);
+        double amp = obj_num(ctx, v, "amp", 1) * gain;
+        int64_t attack = (int64_t)obj_num(ctx, v, "attack", 0);
+        if (env < 0) env = 0; else if (env > 1.9) env = 1.9;
+        if (mul < 0) mul = 0; else if (mul > 1) mul = 1;
+        if (phase < 0 || phase >= n) phase = 0;
+        uint32_t ph = (uint32_t)(phase * 65536.0), st = (uint32_t)((uint64_t)(step * 65536.0 + 0.5) % lim);
+        int32_t e = (int32_t)(env * 1073741824.0), m = (int32_t)(mul * 1073741824.0);
+        int64_t a16 = (int64_t)(amp * 65536.0);
+        for (int64_t f = from; f < to; f++) {
+            uint32_t k = ph >> 16;
+            int32_t s0 = t[k], s = s0 + (int32_t)(((int64_t)(t[k + 1] - s0) * (int32_t)(ph & 0xffff)) >> 16);
+            int64_t g = ((int64_t)e * a16) >> 30; /* env * amp * gain, Q16 */
+            int64_t age = f - vs;
+            if (attack > 0 && age < attack) g = g * age / attack;
+            acc[f - w0] += (int32_t)(((int64_t)s * g) >> 16);
+            ph += st;
+            if (ph >= lim) ph -= lim;
+            e = (int32_t)(((int64_t)e * m + (1 << 29)) >> 30);
+        }
+        JS_SetPropertyStr(ctx, v, "phase", JS_NewFloat64(ctx, ph / 65536.0));
+        JS_SetPropertyStr(ctx, v, "env", JS_NewFloat64(ctx, e / 1073741824.0));
+        JS_FreeValue(ctx, v);
+    }
+    for (int64_t f = 0; f < frames; f++) {
+        int32_t s = out[f] + acc[f];
+        out[f] = (int16_t)(s > 32767 ? 32767 : s < -32768 ? -32768 : s);
+    }
+    free(acc);
+    return JS_NewInt32(ctx, alive);
+}
+
 static JSValue js_midi_gain(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     double g = 1.0;
@@ -425,6 +511,7 @@ void install_env_midi(JSContext *ctx, JSValue env) {
     JS_SetPropertyStr(ctx, m, "sysex", JS_NewCFunction(ctx, js_midi_sysex, "sysex", 2));
     JS_SetPropertyStr(ctx, m, "reset", JS_NewCFunction(ctx, js_midi_reset, "reset", 1));
     JS_SetPropertyStr(ctx, m, "render", JS_NewCFunction(ctx, js_midi_render, "render", 4));
+    JS_SetPropertyStr(ctx, m, "voices", JS_NewCFunction(ctx, js_midi_voices, "voices", 4));
     JS_SetPropertyStr(ctx, m, "gain", JS_NewCFunction(ctx, js_midi_gain, "gain", 2));
     JS_SetPropertyStr(ctx, m, "close", JS_NewCFunction(ctx, js_midi_close, "close", 1));
     JS_SetPropertyStr(ctx, m, "parseFile", JS_NewCFunction(ctx, js_midi_parse_file, "parseFile", 1));

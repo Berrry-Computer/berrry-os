@@ -1292,6 +1292,7 @@ and pulls samples into its block accumulator.
 | `gain(id, g)` | Output multiplier, applied at mix time, so it also changes notes that are already sounding. |
 | `close(id)` | Frees the synth. |
 | `parseFile(bytes)` | Takes an SMF (format 0/1) or RIFF RMID and returns `{ms: Float64Array, msg: Uint32Array, lengthMs}`: channel messages only, `status \| d1<<8 \| d2<<16`, time in whole ms with the tempo map applied. Returns null for anything else. |
+| `voices(out, voices, startFrame, gain) -> live` | Not the SoundFont synth: mixes wavetable voices (`{start, end, phase, step, env, envMul, attack, table: Int16Array, amp}`, Q16 phase with linear interpolation, decaying envelope) into the `Int16Array` `out` (its frame 0 = `startFrame`), saturating, and writes `phase`/`env` back. Returns how many voices still sound after `out`. `app.chords` uses it so its synth keeps up on bare x86 under TCG. |
 
 - **Level**: `gain` 1.0 puts a dense GM arrangement (7 parts plus kit, CC7
   100, velocity 96, TimGM6mb) at -17.5 dBFS RMS with peaks at -5.5 dBFS.

@@ -9,6 +9,7 @@
 //!                         full (64 chunks or a full ring) or the stream is stopped
 //!   env.pcm.status()   -> the same object as start()
 //!   env.pcm.stop()
+//!   env.pcm.mixes      true: the stream pauses nothing (see install)
 //!
 //! The stream is audio.zig source 0 (a 2^18-frame ring, 5.9 s). Promises
 //! settle on the main loop (pump), never from the IRQ.
@@ -17,6 +18,7 @@ const c = @import("engine_c");
 const audio = @import("audio.zig");
 const serial = @import("serial.zig");
 const arch = @import("arch.zig");
+const vfs = @import("vfs.zig");
 
 const JSValue = c.JSValue;
 const Ctx = ?*c.JSContext;
@@ -189,6 +191,7 @@ fn jsWrite(ctx: Ctx, _: JSValue, argc: c_int, argv: [*c]JSValue) callconv(.c) JS
 /// Main loop: resolve the writes the mixer has fully taken. Returns how
 /// many settled (the caller drains the job queue after).
 pub fn pump() usize {
+    if (audio.driver != null) bm_player_pump();
     if (npending == 0) return 0;
     const ctx = pctx;
     const rd = @as(*const volatile u32, &audio.sources[audio.SRC_PCM].rd).*;
@@ -220,7 +223,49 @@ pub fn install(ctx: Ctx, env: JSValue) callconv(.c) void {
     setProp(ctx, pcm, "stop", cfunc(ctx, jsStop, "stop", 0));
     setProp(ctx, pcm, "status", cfunc(ctx, jsStatus, "status", 0));
     setProp(ctx, pcm, "write", cfunc(ctx, jsWrite, "write", 1));
+    // Nothing else plays here to pause or duck, so _tone.js may use this
+    // stream for sounds that must mix (app.grill's ticks, `mix: true`).
+    setProp(ctx, pcm, "mixes", c.JS_NewBool(ctx, 1));
     setProp(ctx, env, "pcm", pcm);
+    bm_player_install(ctx, env);
+}
+
+// ---- env.audio (player_js.c): the file player on mixer source 3 ------------------
+
+extern fn bm_player_install(ctx: Ctx, env: JSValue) void;
+extern fn bm_player_pump() void;
+
+export fn bm_player_file(path: [*:0]const u8, data: *[*]const u8, len: *usize) c_int {
+    const n = vfs.lookup(std.mem.span(path)) orelse return 0;
+    if (n.dir) return 0;
+    const b = n.bytes();
+    data.* = b.ptr;
+    len.* = b.len;
+    return 1;
+}
+export fn bm_player_open() c_int {
+    if (!audio.alloc(audio.SRC_PLAYER, 1 << 16)) return 0;
+    return @intFromBool(audio.open(audio.SRC_PLAYER, false));
+}
+export fn bm_player_close() void {
+    audio.close(audio.SRC_PLAYER);
+}
+export fn bm_player_room() u32 {
+    const s = &audio.sources[audio.SRC_PLAYER];
+    return if (s.open) s.room() else 0;
+}
+export fn bm_player_queued() u32 {
+    const s = &audio.sources[audio.SRC_PLAYER];
+    return if (s.open) s.queued() else 0;
+}
+export fn bm_player_write(pcm: [*]const i16, n: usize) usize {
+    return audio.write(audio.SRC_PLAYER, pcm[0..n]);
+}
+export fn bm_player_gain(q8: c_int) void {
+    audio.sources[audio.SRC_PLAYER].gain = q8;
+}
+export fn bm_player_millis() u32 {
+    return @truncate(arch.millis());
 }
 
 /// /vibe/audiotest "js HZ MS": the env.pcm path end to end, a sine at half
