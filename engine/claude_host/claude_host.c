@@ -1345,7 +1345,7 @@ ClaudeHost *claude_host_new(const ClaudeHostConfig *cfg) {
     h->pf = cfg->platform;
     h->pid = 4242;
     char buf[4096];
-    h->cwd = strdup(getcwd(buf, sizeof buf) ? buf : "/");
+    h->cwd = strdup(cfg->cwd ? cfg->cwd : getcwd(buf, sizeof buf) ? buf : "/");
     return h;
 }
 
@@ -1424,7 +1424,9 @@ int claude_host_run(ClaudeHost *h) {
                     if (until < 0) until = 0;
                     if (wait < 0 || until < wait) wait = until;
                 }
-                if (wait != 0) pf->wait(h, wait);
+                /* wait 0 still collects what has arrived: a busy JS loop
+                 * (setImmediate chains) must not starve stdin and network */
+                pf->wait(h, wait);
                 claude_fetch_timeouts(h);
             }
         }
@@ -1458,7 +1460,7 @@ void claude_host_free(ClaudeHost *h) {
         JS_FreeValue(h->ctx, h->rejections);
         /* Freeing a 100+ MB heap object by object costs seconds; the
          * process (or the fiber's arena) is going away anyway. */
-        if (getenv("CLAUDE_HOST_FREE_RUNTIME")) { JS_FreeContext(h->ctx); JS_FreeRuntime(h->rt); }
+        if (h->cfg.free_runtime || getenv("CLAUDE_HOST_FREE_RUNTIME")) { JS_FreeContext(h->ctx); JS_FreeRuntime(h->rt); }
     }
     free(h->cwd);
     free(h);

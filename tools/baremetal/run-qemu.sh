@@ -5,6 +5,7 @@
 #                               [--bg] [--shot OUT.png --after SEC]
 #                               [--audio OUT.wav|none|coreaudio] [--ac97]
 #                               [--net ne2k-pci|ne2k-isa|e1000|none] [--net-dump F.pcap]
+#                               [--mem MB]
 #
 # Foreground (default): QEMU window, serial on this terminal (-serial stdio).
 # --bg: run detached; serial -> build/baremetal/serial.log, pid ->
@@ -20,6 +21,7 @@
 # --net: the NIC, on QEMU user-mode networking (slirp: guest 10.0.2.15, the
 #   host's 127.0.0.1 is 10.0.2.2, DNS 10.0.2.3). Default ne2k-pci (RTL8029);
 #   ne2k-isa is an NE2000 at 0x300 IRQ 9. --net-dump writes a pcap.
+# --mem MB: guest RAM (default 512; Claude Code wants 1536+, docs/baremetal-claude.md).
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 OUT="$ROOT/build/baremetal"
@@ -33,6 +35,7 @@ AUDIO=""
 CARD=sb16
 NET=ne2k-pci
 NET_DUMP=""
+MEM=512
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) MKARGS="$MKARGS --demo" ;;
@@ -46,6 +49,7 @@ while [ $# -gt 0 ]; do
     --ac97) CARD=AC97 ;;
     --net) NET="$2"; shift ;;
     --net-dump) NET_DUMP="$2"; shift ;;
+    --mem) MEM="$2"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -59,7 +63,7 @@ SOCK="${QEMU_SOCK:-/tmp/berrry-qemu-$(id -u).sock}"
 DISPLAY_ARG=""
 [ "$HEADLESS" = 1 ] && DISPLAY_ARG="-display none"
 # -cpu pentium3: no SSE2 promises; the kernel is i586 + x87 only.
-QEMU_ARGS="-machine pc -cpu pentium3 -m 512 -drive file=$IMG,format=raw,if=ide -vga std -no-reboot"
+QEMU_ARGS="-machine pc -cpu pentium3 -m $MEM -drive file=$IMG,format=raw,if=ide -vga std -no-reboot"
 case "$AUDIO" in
   "") ;;
   none|coreaudio) QEMU_ARGS="$QEMU_ARGS -audiodev $AUDIO,id=snd -device $CARD,audiodev=snd" ;;

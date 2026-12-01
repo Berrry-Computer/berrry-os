@@ -92,6 +92,9 @@ typedef struct ClaudeHostConfig {
     int node_mode;            /* plain node script (no bun shim) */
     size_t stack_size;        /* QuickJS max stack (bytes), 0 = default */
     size_t memory_limit;      /* 0 = none */
+    const char *cwd;          /* process.cwd(); NULL = getcwd() */
+    int free_runtime;         /* free the JS heap in claude_host_free (no
+                                 process exit cleans up after a run) */
 } ClaudeHostConfig;
 
 ClaudeHost *claude_host_new(const ClaudeHostConfig *cfg);

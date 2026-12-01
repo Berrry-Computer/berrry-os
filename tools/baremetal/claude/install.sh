@@ -1,0 +1,90 @@
+#!/bin/sh
+# Put Claude Code on the bare-metal image's data partition (FAT32 partition 2
+# of build/baremetal/disk.img), where the kernel's `claude` command loads it:
+#   ::/claude/host/**     the JS runtime (stage-host.sh: js/ shims, bun/,
+#                         vendor/, qjs/ prelude, just-bash/ when built)
+#   ::/claude/cli.qbc     Claude Code's bundle as QuickJS bytecode
+#                         (claude-qjs --compile; not redistributable, never
+#                         committed, never in the boot image)
+#
+#   tools/baremetal/claude/install.sh --qbc CLI.qbc [--no-just-bash]
+#       [--mock URL | --fake-key] [--autorun 'claude ...'] [--clean-test]
+#
+# --mock URL: test setup only. Writes ::/data/claude.env with
+#   ANTHROPIC_BASE_URL=URL and the fake key sk-ant-bench-not-a-real-key,
+#   COM1 mirroring and timing reports, plus a seeded
+#   ::/data/claude-home/.claude.json (onboarding done, the home dir trusted,
+#   the fake key approved). Never real credentials.
+# --fake-key: the same, against the real api.anthropic.com (HTTPS): the
+#   expected answer is a 401 invalid x-api-key.
+# --autorun LINE: the terminal runs LINE when it opens (::/data/claude.autorun).
+# --clean-test: remove claude.env, claude.autorun and the seeded home, so the
+#   next launch is a first run (theme picker, /login).
+#
+# Run mk-image.sh first (it keeps the data partition across rebuilds).
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)"
+OUT="$ROOT/build/baremetal"
+IMG="$OUT/disk.img"
+QBC=""
+JB=1
+MOCK=""
+AUTORUN=""
+CLEAN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --qbc) QBC="$2"; shift ;;
+    --no-just-bash) JB=0 ;;
+    --mock) MOCK="$2"; shift ;;
+    --fake-key) MOCK=api ;;
+    --autorun) AUTORUN="$2"; shift ;;
+    --clean-test) CLEAN=1 ;;
+    *) echo "unknown arg $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+[ -f "$IMG" ] || { echo "no $IMG: run tools/baremetal/mk-image.sh first" >&2; exit 1; }
+export MTOOLS_SKIP_CHECK=1
+D="$IMG@@$((131072 * 512))"
+mdir -i "$D" ::/ >/dev/null || { echo "data partition not FAT32" >&2; exit 1; }
+
+if [ -n "$QBC" ]; then
+  [ -f "$QBC" ] || { echo "no $QBC" >&2; exit 1; }
+  HOST="$(sh "$ROOT/tools/baremetal/claude/stage-host.sh" "$OUT/claude-host")"
+  [ "$JB" = 1 ] || rm -rf "$HOST/just-bash"
+  mdeltree -i "$D" ::/claude >/dev/null 2>&1 || true
+  mmd -i "$D" ::/claude
+  mcopy -i "$D" -s "$HOST" ::/claude/host
+  mcopy -i "$D" "$QBC" ::/claude/cli.qbc
+  echo "installed: host $(du -sh "$HOST" | cut -f1), cli.qbc $(du -h "$QBC" | cut -f1)"
+fi
+
+if [ "$CLEAN" = 1 ]; then
+  mdel -i "$D" ::/data/claude.env ::/data/claude.autorun >/dev/null 2>&1 || true
+  mdeltree -i "$D" ::/data/claude-home >/dev/null 2>&1 || true
+  echo "test setup removed"
+fi
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+if [ -n "$MOCK" ]; then
+  BASE=""
+  [ "$MOCK" = api ] || BASE="ANTHROPIC_BASE_URL=$MOCK"
+  cat > "$TMP/claude.env" <<EOF
+$BASE
+ANTHROPIC_API_KEY=sk-ant-bench-not-a-real-key
+BM_CLAUDE_SERIAL=1
+BM_CLAUDE_TIMING=1
+EOF
+  printf '%s' '{"hasCompletedOnboarding": true, "theme": "dark", "numStartups": 5, "projects": {"/vibe/data/claude-home": {"hasTrustDialogAccepted": true, "hasCompletedProjectOnboarding": true}}, "customApiKeyResponses": {"approved": ["bench-not-a-real-key"], "rejected": []}}' > "$TMP/.claude.json"
+  mcopy -i "$D" -o "$TMP/claude.env" ::/data/claude.env
+  mmd -i "$D" ::/data/claude-home >/dev/null 2>&1 || true
+  mcopy -i "$D" -o "$TMP/.claude.json" ::/data/claude-home/.claude.json
+  echo "test setup: mock $MOCK, fake key"
+fi
+if [ -n "$AUTORUN" ]; then
+  printf '%s\n' "$AUTORUN" > "$TMP/claude.autorun"
+  mcopy -i "$D" -o "$TMP/claude.autorun" ::/data/claude.autorun
+  echo "autorun: $AUTORUN"
+fi
+mdir -i "$D" -/ ::/claude 2>/dev/null | tail -3 || true

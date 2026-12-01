@@ -604,6 +604,38 @@ pub fn remove(path: []const u8) Error!void {
     try flushFat();
 }
 
+/// The whole file at `path`, in a heap buffer the caller owns (A.free).
+/// The buffer is the cluster-rounded read; the file is its first `size`
+/// bytes. Runs of consecutive clusters (a file mcopy'd onto a fresh volume
+/// is one run) go to the drive as one read each, not one per cluster.
+pub fn readFile(path: []const u8) Error!struct { buf: []u8, size: usize } {
+    if (!mounted) return error.NotMounted;
+    const sp = split(path);
+    var d = try Dir.load(try dirCluster(sp.dir, false));
+    defer d.deinit();
+    var e: Entry = .{};
+    if (!d.find(sp.base, &e)) return error.NotFound;
+    if (e.isDir()) return error.IsDir;
+    if (e.size == 0) return .{ .buf = &.{}, .size = 0 };
+    const len = std.mem.alignForward(usize, e.size, cbytes);
+    const buf = try A.alloc(u8, len);
+    errdefer A.free(buf);
+    var off: usize = 0;
+    var c = e.cluster;
+    var guard: u32 = 0;
+    while (!isEnd(c) and off < len) {
+        var run: u32 = 1;
+        while (off + run * cbytes < len and next(c + run - 1) == c + run) run += 1;
+        try ata.read(clusterLba(c), buf[off..][0 .. run * cbytes]);
+        off += run * cbytes;
+        guard += run;
+        if (guard > max_clus) return error.BadVolume;
+        c = next(c + run - 1);
+    }
+    if (off < len) return error.BadVolume;
+    return .{ .buf = buf, .size = e.size };
+}
+
 /// Visit every file and directory under `path`, depth first. `visit` gets
 /// the path relative to the volume root, the entry, and the file bytes
 /// (null for a directory; freed after the call).
