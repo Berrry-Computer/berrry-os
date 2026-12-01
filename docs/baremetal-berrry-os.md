@@ -223,8 +223,9 @@ One output stream, 44.1 kHz mono, mixed in the card's IRQ:
 
 ```
 env.pcm.write(u8) ─┐  source 0  (2^18-frame ring, 5.9 s; promises settle in the main loop)
-BerrryHost.pcm_*  ─┼─ source 1  (2^16 frames; the native sink a C mixer such as wine's feeds)
-/vibe/audiotest   ─┘  source 2  (the boot test tone)
+BerrryHost.pcm_*  ─┤  source 1  (2^16 frames; the native sink a C mixer such as wine's feeds)
+/vibe/audiotest   ─┤  source 2  (the boot test tone)
+env.audio         ─┘  source 3  (2^16 frames; the file player, player_js.c: WAV + MP3)
         │ IRQ: sum x gain, clamp to s16, into the DMA block that just played
         v
 SB16: auto-init DMA over 2 blocks of 1024 frames   AC'97: 32 descriptors over 2 blocks
@@ -238,8 +239,27 @@ SB16: auto-init DMA over 2 blocks of 1024 frames   AC'97: 32 descriptors over 2 
   TinySoundFont is in the engine and renders f32 that the app writes to
   `env.pcm`) and `lib/_wine_audio.js` need no change. `BerrryHost.pcm_*` is
   wired to source 1 too, for C mixers. `env.pcm` is installed, and
-  `capabilities.audio` is true, only when a card was found. `env.audio`
-  (`lib/_player.js`: files, radio) is not implemented: it needs decoders.
+  `capabilities.audio` is true, only when a card was found.
+  `env.pcm.mixes` is true here: a stream plays over the other sources
+  instead of pausing them, so `_tone.js` also takes env.pcm for
+  `{mix: true}` sounds (grill's sizzle under its alerts); on iOS and
+  Android a mixing sound still goes to their native sound pools.
+- **env.audio** (`src/player_js.c`, installed with env.pcm). The file
+  player `lib/_player.js` drives, with iOS `AudioPlayer.m`'s contract:
+  `play(path)`, `queue([{path, stream}], i)`, `pause/resume/stop`,
+  `seek(ms)`, `volume(0..1)`, `status()` -> `{handle, queueOwned, index,
+  playing, buffering, position, duration, ended, error, volume}`. WAV (PCM
+  8/16-bit, mono or stereo, any rate) and MP3 (minimp3, CC0,
+  `vendor/minimp3/`), mixed to mono and resampled to 44.1 kHz (linear).
+  Opening copies the file and walks the MP3 frame headers (duration, and
+  the frame index seek uses). The main loop decodes into the ring, at most
+  30 ms per pass. A queue moves on to the next track at the end and wraps.
+  An http(s) URL is fetched whole through http.zig first (`buffering`,
+  8 MiB cap); a live stream (`stream: true`, the radio) never ends, so it
+  reports "Live streams do not play on this host". `_player.scanLibrary`
+  lists `.mp3`/`.wav` under `VIBE_DATA/music` (the data partition's
+  `/data/music`, copied in with `mcopy`). A track end counts one underrun
+  in the `audio:` line.
 - **SB16.** DSP reset at 0x220, then 0x240 (or `A` from
   `/vibe/sb16.conf`); version via 0xE1. IRQ and DMA channels come from the
   SB16 mixer (0x80, 0x81), else the conf, else 5/1/5; the IRQ is then
@@ -270,6 +290,40 @@ SB16: auto-init DMA over 2 blocks of 1024 frames   AC'97: 32 descriptors over 2 
   its end), late IRQs (more than 1.5 block periods after the previous one,
   by the PIT) and the largest IRQ gap.
 
+### Apps that make sound
+
+| App | API | Bare x86 |
+| --- | --- | --- |
+| `app.chords` | `_tone` -> env.pcm (JS voices, mixed by `env.midi.voices`) | plays (below) |
+| `app.grill` | `_tone` with `mix: true` | env.pcm, through `env.pcm.mixes` |
+| `app.music` | `_player` -> env.audio | WAV and MP3 from `data/music`; public-domain downloads use Android's DownloadManager |
+| radio control | `_player` -> env.audio, `stream: true` | no: live streams never end |
+| synthwave, wine MIDI | `env.midi` + env.pcm | silent until a SoundFont is in the data partition (`synthwave/soundfont.sf2`, `wine/midi/GeneralUser-GS.sf2` or `midi/TimGM6mb.sf2` under `data/`); none ships in the image |
+| wine wave out | `_wine_audio` -> env.pcm / `pcm_*` | yes |
+| recorder, tuner | `_mic` (`audioCapture`) | no capture |
+| sound settings | `_volume` | Android only |
+
+### Real-time synthesis under TCG
+
+QEMU on an M1 emulates i386 in software, and every x87 instruction is a
+softfloat helper. Measured per iteration in QuickJS on bare metal: empty
+loop 570 ns, `Math.sin` 4030 ns, `Math.exp` 3230 ns. The musl `sin`/`cos`
+that compiler_rt brings are polynomial code on doubles. `libc.zig` now
+exports `sin`/`cos` on x87 `fsin`/`fcos` (|x| < 2^62; above that `sinl`/
+`cosl` reduce the argument): `Math.sin` 1810 ns, `Math.cos` 1780 ns. An x87
+`exp` was only 12% faster and lost digits near 709.7, so it stayed musl.
+
+`app.chords` synthesised every voice in JS, one float sample at a time:
+6750 ns per voice-sample, so an 8-second G chord took 8312 ms to render
+and the sound came out about 8 s after the tap. `env.midi.voices(out,
+voices, startFrame, gain)` (engine/midi.c, every host) mixes the same
+voice objects (an Int16 wavetable, Q16 phase with linear interpolation,
+Q30 decay envelope, attack ramp) into an Int16Array and writes `phase` and
+`env` back; chords uses it when `env.midi.voices` exists and keeps the JS
+loop otherwise. The G chord now renders in 78-185 ms and D in 27-29 ms.
+
+### Recordings
+
 Measured with `--audiotest` and `tools/baremetal` runs, the WAV analyzed
 in Python (rising zero crossings: frequency, cycle lengths more than 5% off
 the median = glitches, runs of 8+ samples under |200| inside the tone =
@@ -285,6 +339,31 @@ dropouts):
 | DOSBox-X `tone` | SB16 16-bit, IRQ 7 (from the mixer, probed) | 991.6 ms, 443.75 Hz | 31 / 0 | underruns 0, late 0, 43.06 IRQs/s over 130 s |
 | DOSBox-X `stream ... 10000`, clock | SB16 16-bit | 9702.4 ms | 211 / 0 | underruns 1 (the end), late 0 |
 | DOSBox-X `tone`, `--sbtype sbpro2` | DSP 3.2, 8-bit 22.05 kHz | 975.9 ms, 443.5 Hz (the card plays 22222 Hz) | 0 / 0 | underruns 0 |
+
+App runs, driven by monitor `mouse_move`/`mouse_button`, recorded with
+`-audiodev wav` (or `coreaudio` plus the monitor's `wavcapture`):
+
+| Run | Card | In the recording | Kernel counters |
+| --- | --- | --- | --- |
+| `app.chords`, tap G, then the progression | AC'97 | G 196/248/292 Hz, 2.80 s; the progression 12.2 s with no gap | underruns 2 (the one-shot ends), late 0 |
+| `app.chords`, G | AC'97 on coreaudio + `wavcapture` | 196/248/292/392/588 Hz, 2.80 s, RMS 4572 | stderr: only the input voices |
+| `app.chords`, G | SB16 (DSP 4.5, IRQ 5, DMA 1/5) | same spectrum, 2.80 s | underruns 1, late 0 |
+| `app.music`, tap the first of 2 tracks (5 s 523 Hz WAV at 22.05 kHz stereo, 6 s 660 Hz MP3 at 128 kb/s) | AC'97 | 523.0 Hz for 5.05 s, then 659.5 Hz for 6.05 s, then the queue wraps; RMS 2045 (the source file: 2047.5) | underruns 0 in the first 10 s |
+| same, pause 3 s, resume, seek the MP3 to 76% | AC'97 | 3.05 s of silence, then the rest of the WAV, then the MP3 jumps from 1.9 s to about 4.5 s | underruns 3 (track ends, pause) |
+| same | SB16 | identical to AC'97 | underruns 0, late 0 |
+| same | AC'97 on coreaudio + `wavcapture` | 523 Hz [0.05-5.10 s], 660 Hz from 5.15 s | stderr: only the input voices |
+
+The player's CPU cost (timed in `bm_player_pump`): the 6.06 s MP3 decoded
+and resampled in 1394 ms (23% of real time under TCG), its header walk
+1-3 ms for 97 KB; the 5 s WAV in 8-11 ms.
+
+**coreaudio.** With `-audiodev coreaudio` QEMU 10.2.2 opens the output
+voice (`ac97.po`, or the SB16's) and the guest is heard on the Mac's
+default output. The only messages are `Could not create a backend for voice
+ac97.pi` / `ac97.mc`: the AC'97's line-in and mic inputs, which the
+coreaudio backend does not do. They are harmless. To record what coreaudio
+plays, send `wavcapture <file> snd` to the monitor (deprecated in 10.2, but
+it works).
 
 QEMU's recordings are bit-exact sines: every cycle 100.227 samples, the
 first sample of the tone 2048 frames (46 ms, the two prefilled blocks)
@@ -552,7 +631,7 @@ and a `kbd:<lowercased name>` hit through `dispatch_hit_input`.
 | M4 mouse as touch, launcher, app, Back | done | `m4-*.png`: welcome, Skip, page to the grid, Notes, type "Hi zig", Enter, Escape, Back button |
 | M5 boots into the launcher; DOSBox-X | done | `m5-home.png` (default boot, no `/vibe/boot`); DOSBox-X: `dosbox-frame.png` from `--fbdump`, below |
 | M6 state and notes survive a reboot (ATA + FAT32) | done | `persist-sheet.png`: write a note, quit QEMU, boot again; `persist: loaded 16 files`, the nav stack and the note come back; `mtype ::/state/app-notes-full.json` on the host shows it |
-| M7 audio: SB16 + AC'97, env.pcm | done | "Audio" above: 440 Hz test tones recorded from QEMU (SB16, AC'97) and DOSBox-X (SB16, SB Pro 2) |
+| M7 audio: SB16 + AC'97, env.pcm, env.audio | done | "Audio" above: 440 Hz test tones recorded from QEMU (SB16, AC'97) and DOSBox-X (SB16, SB Pro 2); `app.chords` and `app.music` (WAV + MP3) recorded from QEMU on AC'97, SB16 and coreaudio |
 | M7 NE2000 + lwIP DHCP/DNS/TCP, `env.http` (plain HTTP) | done | `app.nettest@full` in QEMU (ne2k-pci, ne2k-isa) and DOSBox-X: numbers under Networking |
 | M8 HTTPS: `std.crypto.tls.Client`, 118 Mozilla roots | done (QEMU) | `app.nettest@full`: TLS 1.2/1.3 against a test CA, bad host/expired refused, `https://example.com/` 200 on the embedded roots; numbers under HTTPS |
 
@@ -646,7 +725,7 @@ behavior (unsupported, network down, no entropy). Order:
 | 2 | (engine fs) | ATA PIO + our FAT32/LFN (`persist.zig`); `dir*`/`file*` adapters next, AHCI later | done for `env.state`/`env.fs` |
 | 3 | `random`, `randomSecure` | entropy pool -> ChaCha (above) | done |
 | 4 | `async`, `concurrent`, `await`, `cancel` | cooperative fibers driven by the main loop (`fiber.zig`, i386 context switch). We stay i386 because DOSBox-X has no 64-bit CPU. Audio and NIC RX stay IRQ-driven. | done |
-| 5 | (audio) | SB16 (DOSBox-X and QEMU) and a mixer fed by `env.midi` (TinySoundFont) and the tone/player libs; AC97 later | done: SB16 + AC'97, `env.pcm` + `BerrryHost.pcm_*` (see Audio); `env.audio` (decoded files) not yet |
+| 5 | (audio) | SB16 (DOSBox-X and QEMU) and a mixer fed by `env.midi` (TinySoundFont) and the tone/player libs; AC97 later | done: SB16 + AC'97, `env.pcm` + `BerrryHost.pcm_*`, `env.audio` for WAV + MP3 files (see Audio); no live streams |
 | 6 | `net*` | lwIP 2.2.1 (C, BSD-3, `NO_SYS=1`; about 37k lines for core + ipv4 + dhcp + dns + ethernet + api), fetched by a pinned, sha256-checked script; NE2000 first, then e1000 | |
 | 4 | `async`, `concurrent`, `await`, `cancel` | cooperative fibers driven by the main loop. `std/Io/fiber.zig` covers only aarch64/riscv64/x86_64, so we need an i386 context switch and reuse the rest of its design. We stay i386 because DOSBox-X has no 64-bit CPU. Audio and NIC RX stay IRQ-driven. | |
 | 5 | (audio) | SB16 (DOSBox-X and QEMU) and a mixer fed by `env.midi` (TinySoundFont) and the tone/player libs; AC97 later | |

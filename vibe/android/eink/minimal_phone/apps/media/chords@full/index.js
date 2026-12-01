@@ -86,6 +86,11 @@ var AUDIO_PERF_EVERY = 32;
 var _audioPerf = null;
 var WT_SIZE = 2048;
 var _waveTables = null;
+// env.midi.voices (engine/midi.c): the voice loop below in fixed-point C.
+// 6.8 us per voice-frame in JS on bare metal under QEMU, so a strum (6
+// strings, 1.6 s ring) took 8 s to render there; the phone does it in JS
+// fine but takes the native loop too. Set from env in init/onInput.
+var _native = null;
 var _playHeadFrame = 0, _playHeadAtMs = 0;
 
 var Tone = require('_tone');
@@ -219,6 +224,12 @@ function makeWaveTable(h2, h3) {
   return t;
 }
 
+function toInt16Table(t) {
+  var o = new Int16Array(t.length);
+  for (var i = 0; i < t.length; i++) o[i] = Math.round(t[i] * 32767);
+  return o;
+}
+
 function waveTables() {
   if (_waveTables) return _waveTables;
   _waveTables = {
@@ -226,14 +237,25 @@ function waveTables() {
     bright: makeWaveTable(0.32, 0.18),
     muted: makeWaveTable(0.24, 0.10)
   };
+  _waveTables.i16 = {
+    warm: toInt16Table(_waveTables.warm),
+    bright: toInt16Table(_waveTables.bright),
+    muted: toInt16Table(_waveTables.muted)
+  };
   return _waveTables;
 }
 
+function useNativeMix(env) {
+  _native = env && env.midi && typeof env.midi.voices === 'function' ? env.midi : null;
+}
+
+// A voice's table: Float32 for the JS loop, Int16 for env.midi.voices.
 function styleWave(style, muted) {
-  if (muted) return waveTables().muted;
   var ring = styleValue(style, 'ring', 1.6);
   var decay = styleValue(style, 'decay', 3.5);
-  return (ring < 1.0 || decay > 5.5) ? waveTables().bright : waveTables().warm;
+  var name = muted ? 'muted' : (ring < 1.0 || decay > 5.5) ? 'bright' : 'warm';
+  var t = waveTables();
+  return _native ? t.i16[name] : t[name];
 }
 
 function tableSample(table, phase) {
@@ -576,6 +598,39 @@ function mixMetroClick(buf, offset) {
   }
 }
 
+// Native path: voices summed in C straight into PCM16, clicks added first.
+// Same sum as the JS path below (x 0.72, clicks unscaled); it saturates at
+// full scale instead of clamping at 0.98.
+function addMetroClick16(pcm, offset) {
+  var click = Math.round(SR * 0.026);
+  for (var ci = 0; ci < click && offset + ci < pcm.length; ci++) {
+    var ct = ci / SR;
+    var v = (Math.sin(2 * Math.PI * 2400 * ct) * 0.18 +
+             Math.sin(2 * Math.PI * 5200 * ct) * 0.05) * Math.exp(-85 * ct);
+    if (ci < 4) v += 0.10 * (1 - ci / 4);
+    var o = pcm[offset + ci] + Math.round(v * 32767);
+    pcm[offset + ci] = o > 32767 ? 32767 : o < -32768 ? -32768 : o;
+  }
+}
+
+function synthRenderNative(syn, start, end, clickOffsets, reuse) {
+  var frames = end - start;
+  var pcm = reuse && _pcmBuf && _pcmBuf.length === frames * 2 ? _pcmBuf :
+            reuse ? (_pcmBuf = new Uint8Array(frames * 2)) : new Uint8Array(frames * 2);
+  var pcm16 = new Int16Array(pcm.buffer, pcm.byteOffset, frames);
+  pcm16.fill(0);
+  if (clickOffsets) {
+    for (var co = 0; co < clickOffsets.length; co++) addMetroClick16(pcm16, clickOffsets[co]);
+  }
+  _native.voices(pcm16, syn.voices, start, 0.72);
+  var keep = [];
+  for (var vi = 0; vi < syn.voices.length; vi++) {
+    if (syn.voices[vi].end > end) keep.push(syn.voices[vi]);
+  }
+  syn.voices = keep;
+  return pcm;
+}
+
 function synthRenderFrames(syn, frames, reuse) {
   var start = syn.frame, end = start + frames;
   if (!syn.clickOnly) synthScheduleTo(syn, end + Math.round(SR * 0.05));
@@ -591,6 +646,12 @@ function synthRenderFrames(syn, frames, reuse) {
       }
       syn.nextBeat += syn.beatFrames;
     }
+  }
+  if (_native) {
+    var out = synthRenderNative(syn, start, end, clickOffsets, reuse);
+    trimVisualEvents(syn, end);
+    syn.frame = end;
+    return out;
   }
   var keep = [];
   for (var vi = 0; vi < syn.voices.length; vi++) {
@@ -612,14 +673,7 @@ function synthRenderFrames(syn, frames, reuse) {
     if (v.end > end) keep.push(v);
   }
   syn.voices = keep;
-  if (syn.visualEvents && syn.visualEvents.length > 256) {
-    var minFrame = end - Math.round(SR * 2);
-    var evKeep = [];
-    for (var ev = 0; ev < syn.visualEvents.length; ev++) {
-      if (syn.visualEvents[ev].end >= minFrame) evKeep.push(syn.visualEvents[ev]);
-    }
-    syn.visualEvents = evKeep;
-  }
+  trimVisualEvents(syn, end);
   syn.frame = end;
   for (var i = 0; i < buf.length; i++) {
     buf[i] *= 0.72;
@@ -632,6 +686,16 @@ function synthRenderFrames(syn, frames, reuse) {
     else if (buf[ci2] < -0.98) buf[ci2] = -0.98;
   }
   return floatToPcm16(buf, reuse);
+}
+
+function trimVisualEvents(syn, end) {
+  if (!syn.visualEvents || syn.visualEvents.length <= 256) return;
+  var minFrame = end - Math.round(SR * 2);
+  var evKeep = [];
+  for (var ev = 0; ev < syn.visualEvents.length; ev++) {
+    if (syn.visualEvents[ev].end >= minFrame) evKeep.push(syn.visualEvents[ev]);
+  }
+  syn.visualEvents = evKeep;
 }
 
 function synthRenderChunk(syn) {
@@ -1298,6 +1362,7 @@ module.exports = {
 
   init: function(env) {
     initState(env, { page: 0, capo: 0, bpm: 90, metroOn: false, menuOpen: false, progOn: false });
+    useNativeMix(env);
   },
 
   // All input lives here, NOT in render(). render() runs an unbounded number of
@@ -1308,6 +1373,7 @@ module.exports = {
   // called once per event and clears the pulse, so a step is a step.
   onInput: function(events, env) {
     var s = env.state;
+    useNativeMix(env);
     return eachInputEvent(env, events, function(env) {
       var hit = env.input.hit, t = env.input.text;
       var canAudio = audioAvailable(env);

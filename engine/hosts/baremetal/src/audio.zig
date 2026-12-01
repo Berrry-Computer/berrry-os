@@ -14,6 +14,7 @@
 //!   0  env.pcm (pcm_js.zig): the widget PCM stream of iOS/Android
 //!   1  BerrryHost.pcm_* (the native sink a C mixer feeds, e.g. wine)
 //!   2  the boot test tone (/vibe/audiotest)
+//!   3  env.audio, the file player (player_js.c)
 const std = @import("std");
 const arch = @import("arch.zig");
 const serial = @import("serial.zig");
@@ -24,6 +25,7 @@ pub const NSRC = 4;
 pub const SRC_PCM = 0;
 pub const SRC_NATIVE = 1;
 pub const SRC_TONE = 2;
+pub const SRC_PLAYER = 3;
 
 /// What a card driver gives the mixer.
 pub const Driver = struct {
