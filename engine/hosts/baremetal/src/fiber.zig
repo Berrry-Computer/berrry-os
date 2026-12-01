@@ -75,9 +75,13 @@ const gpa = heap.allocator;
 // ---- creation ---------------------------------------------------------------
 
 fn create(arg: []const u8, arg_align: std.mem.Alignment, result_len: usize, result_align: std.mem.Alignment) ?*Fiber {
+    return createSized(stack_size, arg, arg_align, result_len, result_align);
+}
+
+fn createSized(stack_bytes: usize, arg: []const u8, arg_align: std.mem.Alignment, result_len: usize, result_align: std.mem.Alignment) ?*Fiber {
     const f = gpa.create(Fiber) catch return null;
     // The heap aligns to 8; the stack top is rounded down to 16 below.
-    const stack = gpa.alloc(u8, stack_size) catch {
+    const stack = gpa.alloc(u8, stack_bytes) catch {
         gpa.destroy(f);
         return null;
     };
@@ -93,10 +97,11 @@ fn create(arg: []const u8, arg_align: std.mem.Alignment, result_len: usize, resu
         return null;
     };
     @memcpy(a[0..arg.len], arg);
+    @memset(stack, stack_fill); // for stackUsed()
     f.* = .{ .stack = stack, .arg = a[0..arg.len], .result = r[0..result_len], .arg_align = arg_align, .result_align = result_align };
     // First switch "returns" into entry with esp at the stack top (16-aligned)
     // and ebp 0 (ends frame-pointer walks).
-    f.ctx = .{ .esp = (@intFromPtr(stack.ptr) + stack_size - 16) & ~@as(u32, 15), .ebp = 0, .eip = @intFromPtr(&entry) };
+    f.ctx = .{ .esp = (@intFromPtr(stack.ptr) + stack_bytes - 16) & ~@as(u32, 15), .ebp = 0, .eip = @intFromPtr(&entry) };
     fibers.append(gpa, f) catch {
         destroy(f);
         return null;
@@ -133,6 +138,38 @@ export fn berrry_fiber_main() callconv(.c) noreturn {
     }
     yieldToMain();
     unreachable;
+}
+
+// ---- fibers outside std.Io's futures ---------------------------------------------
+
+const stack_fill: u8 = 0xa5;
+
+/// A fiber with its own stack size that nobody awaits: the owner polls
+/// `finished` from the main loop and frees it with `reap`. http.zig runs
+/// each TLS connection on one (std.crypto.tls.Client.init alone keeps two
+/// 16 KiB record buffers on the stack, too much for `stack_size`).
+/// `ctx` is passed to `start` as is.
+pub fn spawn(stack_bytes: usize, start: *const fn (*const anyopaque) void, ctx: *const anyopaque) ?*Fiber {
+    const f = createSized(stack_bytes, std.mem.asBytes(&ctx), .of(*const anyopaque), 0, .@"1") orelse return null;
+    f.group_start = start;
+    return f;
+}
+
+pub fn finished(f: *const Fiber) bool {
+    return f.state == .done;
+}
+
+pub fn reap(f: *Fiber) void {
+    std.debug.assert(f.state == .done);
+    destroy(f);
+}
+
+/// Deepest stack use so far (bytes below the top that no longer hold the
+/// fill pattern).
+pub fn stackUsed(f: *const Fiber) usize {
+    var i: usize = 0;
+    while (i < f.stack.len and f.stack[i] == stack_fill) i += 1;
+    return f.stack.len - i;
 }
 
 // ---- switching ----------------------------------------------------------------

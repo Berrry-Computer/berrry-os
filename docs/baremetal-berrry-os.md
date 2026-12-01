@@ -52,6 +52,7 @@ curl and cc. DOSBox-X is optional.
 sh tools/baremetal/mk-image.sh                       # -> build/baremetal/disk.img
 sh tools/baremetal/mk-image.sh --demo                # M0/M1 driver screen, no engine
 sh tools/baremetal/mk-image.sh --boot 'app.clock@full()'  # boot straight into an app
+sh tools/baremetal/mk-image.sh --extra-ca test-ca.pem  # TEST IMAGES ONLY: trust one more root
 
 sh tools/baremetal/run-qemu.sh                       # build + boot in a window
 sh tools/baremetal/run-qemu.sh --bg --headless       # detached; serial -> build/baremetal/serial.log
@@ -68,14 +69,22 @@ sh tools/baremetal/mk-image.sh --audiotest 'tone 440 1000'   # or 'js 440 1000',
 sh tools/baremetal/run-qemu.sh --no-build --headless --audio out.wav      # SB16 -> wav; --ac97 for AC'97
 sh tools/baremetal/run-dosbox.sh [--no-build] [--core dynamic|full|normal|simple] [--fbdump SEC] [--net slirp|none]
 sh tools/baremetal/vendor-lwip.sh                    # check vendor/lwip against the signed release
+sh tools/baremetal/vendor-cacert.sh                  # check the embedded Mozilla CA bundle (--update after changing DATE/SHA)
 python3 -I tools/baremetal/e9-frame.py DOSBOX_OUTPUT.log frame.png   # stdout of run-dosbox.sh
 ```
+
+The image gets `build/baremetal/zig-out/bin/berrry-boot.elf`: the kernel with only its
+ELF header and `PT_LOAD` segments (`tools/elf_load_only.zig`, run by
+`build.zig`; `zig objcopy --strip-debug` is unimplemented for this
+ELF). That is 2.5 MB instead of 50 MB with DWARF (46.8 MB of it
+`.debug_loc`); `berrry.elf` next to it keeps the symbols for addr2line.
 
 `mk-image.sh` options:
 
 | Option | Effect |
 | --- | --- |
 | `--boot SPEC` | boot straight into SPEC (`/vibe/boot`) |
+| `--extra-ca CA.pem` | trust one more root (`/vibe/ca-extra.pem`) next to the Mozilla roots; test images only, logged as WARNING |
 | `--overlay-keyboard` | show the on-screen keyboard (default off: a PC has a keyboard) |
 | `--tz +HHMM` | display timezone in `/vibe/clock.conf` (default: the build host's `date +%z`) |
 | `--rtc-local` | the RTC keeps local time (DOSBox-X, a PC that dual-boots Windows); default UTC (QEMU) |
@@ -340,7 +349,7 @@ had one 322-sample dropout at 0.62 s (1 underrun).
 A binary body read as text comes back shorter (787,146 characters for
 1 MiB of random bytes); `binary: true` is still unverified.
 
-## Networking (pci.zig, ne2k.zig, net.zig, http.zig)
+## Networking (pci.zig, ne2k.zig, net.zig, http.zig, tls.zig)
 
 - **PCI.** Configuration mechanism #1 (0xCF8/0xCFC), every bus/slot/
   function, one serial line per device
@@ -368,18 +377,17 @@ A binary body read as text comes back shorter (787,146 characters for
   main loop calls `net.poll()` every pass: drain the NIC, then
   `sys_check_timeouts`. DHCP starts at boot; serial logs
   `net: dhcp bound in N ms: ip ... gw ... dns ...`.
-- **env.http (http.zig + http_js.c).** The `BerrryHost.http` hook. Plain
-  `http://` only: HTTP/1.1 GET/POST/PUT/DELETE with the widget's
+- **env.http (http.zig + http_js.c).** The `BerrryHost.http` hook.
+  `http://` and `https://` (HTTPS below): HTTP/1.1 GET/POST/PUT/DELETE with the widget's
   headers and body, `Connection: close`, a Content-Length, chunked or
   close-delimited body, up to 5 redirects, 8 MiB cap, 30 s timeout, 8
   requests at once. The callback gets `{status, body, json, error}`
   (`json` only when the body looks like JSON; `binary: true` gives
-  `bytes`). `https://` fails at once with `https needs TLS, not available
-  on bare metal yet (plain http only)` (step 7 below). With no lease the
+  `bytes`). With no lease the
   error is `network is down (no DHCP lease)`; a refused port gives
   `connection refused or reset`, an unknown name `could not resolve host`.
   Each request logs `http: GET url -> 200 body=N B; dns, connect, first
-  byte, total ms, KB/s`.
+  byte, total ms, KB/s` (plus `TLS 1.3 CIPHER handshake N ms` for https).
 - **Capability.** `network` is false at boot and turns true when DHCP
   binds (the host then repaints, so a widget waiting on it re-renders).
   It does not go through the `io.zig` `net*` slots yet; env.http talks to
@@ -410,6 +418,74 @@ guest reaches as 10.0.2.2):
 - `--net none`: `net: no supported network card (NE2000 ISA/PCI)`,
   `network` stays false, the app shows its waiting state.
 - 1 MiB: 743 frames in, 380 out, 0 ring overruns.
+
+### HTTPS (tls.zig)
+
+`std.crypto.tls.Client` (TLS 1.2 and 1.3) runs over the same lwIP raw TCP
+connection http.zig already uses, so HTTP framing, redirects, caps and
+timeouts are shared with plain http. Chosen over filling `BerrryIo`'s 13
+`net*` slots + `netLookup` and using `std.http.Client` (1,873 lines with
+its own framing, connection pool and CA rescan): about 300 new lines in
+`tls.zig` plus 150 in `http.zig`, against the 465-line http.zig that was
+already tested.
+
+- **Shape.** lwIP calls back on the main loop; `tls.Client` wants
+  blocking `std.Io.Reader`/`Writer`. Each connection gets a fiber
+  (`fiber.spawn`, 384 KiB stack): its Reader takes bytes queued by
+  `tcp_recv` (and acks them with `tcp_recved` as they are consumed) and
+  parks on a futex word when empty; its Writer `tcp_write`s and parks when
+  `snd_buf` is 0. The main loop wakes it on recv, sent, FIN and error.
+  Plaintext goes straight into the request's response buffer. Buffers per
+  connection: TLS record in 16.7 KB + 8 KB, out 16.7 KB, plaintext 8 KB +
+  2 KB, about 58 KB, freed (and zeroed) when the request ends.
+- **Roots.** Mozilla's bundle, curl's `cacert-2026-11-05.pem` (118 roots,
+  200,116 B, sha256 `427c0642...8497285`), is embedded with `@embedFile`
+  and checked by `tools/baremetal/vendor-cacert.sh` (`--update` fetches the
+  dated file named by `DATE`/`SHA` in the script from curl.se).
+  Parsed on the first https request into a `Certificate.Bundle`: 118 of
+  118 in 7-8 ms, 124 KB. Validation is std's: chain to a root, hostname
+  (DNS and IP SANs), validity dates against the RTC (`Io.Clock.real`,
+  step 1). There is no switch to skip it.
+- **Test roots.** `mk-image.sh --extra-ca CA.pem` copies one PEM to
+  `/vibe/ca-extra.pem`, which tls.zig adds next to the Mozilla roots and
+  logs with `WARNING`. Only for test images; the default image has none.
+- **Entropy.** The 240-byte client random/key-share seed comes from
+  `io.randomSecure` (the ChaCha pool, step 3).
+- **Errors** reach the callback's `error`: `TLS: certificate is not for
+  HOST`, `TLS: certificate expired`, `... not yet valid (clock N)`,
+  `... not trusted (no known root)`, `TLS: server alert NAME`, and `TLS
+  connection truncated (no close_notify, body not framed)`.
+
+Measured (QEMU 10.2.2 TCG, `-cpu pentium3`, ne2k-pci; a Python `ssl`
+server on the Mac with a P-384 test CA passed through `--extra-ca`):
+
+| | result |
+| --- | --- |
+| first https request (roots parse + TLS 1.3, RSA-2048 leaf) | handshake 171-180 ms |
+| later TLS 1.3 handshakes, RSA-2048 leaf | 71-77 ms (205 ms in one run) |
+| TLS 1.2, ECDHE-RSA | 71-76 ms |
+| TLS 1.3, ECDSA P-256 leaf | 88 ms |
+| 1 MiB, TLS 1.3 AES-256-GCM | 3,112 KB/s (329 ms) |
+| 1 MiB, TLS 1.2 AES-256-GCM | 3,150 KB/s |
+| 1 MiB, TLS 1.3 / 1.2 ChaCha20-Poly1305 | 4,633 / 4,571 KB/s (221 ms) |
+| 1 MiB, plain http, same run | 18,962 KB/s |
+| fiber stack peak | 257 KB (RSA leaf), 228 KB (EC leaf) of 384 KiB |
+| heap peak after one 1 MiB GET, http vs https | 22,550K vs 23,131K (+581 KB) |
+| kernel `.text`+`.rodata` | 1,375,499 B -> 2,633,691 B (+1,229 KB, of which 195 KB is the PEM) |
+
+- Real site with only the Mozilla roots (no `--extra-ca`): `GET
+  https://example.com/` twice -> 200, 577 B; TLS 1.3
+  CHACHA20_POLY1305_SHA256, handshake 178 and 204 ms, total 268 and 303 ms.
+- Chunked body (5,014 B), 302 redirect, 1 MiB body: right length every time.
+- Wrong hostname -> `TLS: certificate is not for 10.0.2.2`; expired leaf ->
+  `TLS: certificate expired`; a close-delimited body without close_notify ->
+  `TLS connection truncated`.
+- Not covered by std (so not by us): TLS 1.2 with an ECDSA certificate
+  (std's 1.2 has only ECDHE-RSA suites; such a server answers
+  `handshake_failure`), client certificates, session resumption (every
+  request is a full handshake), revocation (no OCSP/CRL).
+- DOSBox-X: not run for HTTPS. Three starts, three segfaults (exit 139)
+  before the kernel ran, the known startup crash below.
 
 ## The host (host.zig)
 
@@ -478,6 +554,7 @@ and a `kbd:<lowercased name>` hit through `dispatch_hit_input`.
 | M6 state and notes survive a reboot (ATA + FAT32) | done | `persist-sheet.png`: write a note, quit QEMU, boot again; `persist: loaded 16 files`, the nav stack and the note come back; `mtype ::/state/app-notes-full.json` on the host shows it |
 | M7 audio: SB16 + AC'97, env.pcm | done | "Audio" above: 440 Hz test tones recorded from QEMU (SB16, AC'97) and DOSBox-X (SB16, SB Pro 2) |
 | M7 NE2000 + lwIP DHCP/DNS/TCP, `env.http` (plain HTTP) | done | `app.nettest@full` in QEMU (ne2k-pci, ne2k-isa) and DOSBox-X: numbers under Networking |
+| M8 HTTPS: `std.crypto.tls.Client`, 118 Mozilla roots | done (QEMU) | `app.nettest@full`: TLS 1.2/1.3 against a test CA, bad host/expired refused, `https://example.com/` 200 on the embedded roots; numbers under HTTPS |
 
 ### DOSBox-X
 
@@ -543,7 +620,8 @@ inside Limine.
   ramfs is read-only from the image, and a write outside `/vibe/state`
   and `/vibe/data` is lost at power-off. No fsck: a power cut during a
   flush can leave lost clusters (FSInfo free counts are marked unknown).
-- No HTTPS (step 7), no e1000, no IPv6, no PTY or threads.
+- No e1000, no IPv6, no PTY or threads. HTTPS limits: see HTTPS
+  (no TLS 1.2 + ECDSA, no resumption, no revocation).
   Network RX is polled from the main loop; a busy render delays it. Capability-gated apps hide or show
   their unavailable state.
 - No HarfBuzz (see above).
@@ -573,7 +651,7 @@ behavior (unsupported, network down, no entropy). Order:
 | 4 | `async`, `concurrent`, `await`, `cancel` | cooperative fibers driven by the main loop. `std/Io/fiber.zig` covers only aarch64/riscv64/x86_64, so we need an i386 context switch and reuse the rest of its design. We stay i386 because DOSBox-X has no 64-bit CPU. Audio and NIC RX stay IRQ-driven. | |
 | 5 | (audio) | SB16 (DOSBox-X and QEMU) and a mixer fed by `env.midi` (TinySoundFont) and the tone/player libs; AC97 later | |
 | 6 | `net*` | lwIP 2.2.1 (C, BSD-3, `NO_SYS=1`), vendored (92 files, 41,731 lines, checked against the signed release by `vendor-lwip.sh`); NE2000 ISA + PCI | done for `env.http` over NE2000 (raw lwIP API); the `net*` slots and e1000 are next |
-| 7 | (HTTPS) | `std.http.Client` + `std.crypto.tls.Client` (TLS 1.2 and 1.3) on `BerrryIo`, with the 118 Mozilla roots embedded and loaded through `Certificate.Bundle.parseCert`. No BearSSL or mbedTLS. | |
+| 7 | (HTTPS) | `std.crypto.tls.Client` (TLS 1.2 and 1.3) over http.zig's lwIP connection, one fiber per connection, with the 118 Mozilla roots embedded and loaded through `Certificate.Bundle.parseCert`. No BearSSL or mbedTLS. | done (`tls.zig`; `std.http.Client` waits for the `net*` slots) |
 | 8 | | e1000, AC97 | AC97 done (step 5) |
 
 Other std pieces worth using: `std.compress` (flate, zstd), `std.tar` for

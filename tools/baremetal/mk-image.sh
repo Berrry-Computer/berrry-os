@@ -16,10 +16,14 @@
 #                               [--fbdump SEC] [--fresh-data] [--no-accel]
 #                               [--audiotest 'tone|js HZ MS'] [--blaster 'A220 I5 D1 H5']
 #                               [--net-test URL]... [--net-conf LINE]...
+#                               [--extra-ca CA.pem]
 #
 # --net-test URL: list URL in /vibe/nettest for app.nettest@full (dev/),
 # which fetches each with env.http once DHCP is up and logs the results.
 # --net-conf LINE: a line of /vibe/net.conf (`off`, `ne2k=0x300,9`).
+# --extra-ca CA.pem: /vibe/ca-extra.pem, roots trusted for HTTPS on top of
+# the embedded Mozilla bundle. For local test servers only; never ship an
+# image built with it.
 #
 # --no-accel: pointer moves 1:1 (/vibe/mouse.conf gain=1,1). For scripts
 # that drive QEMU's monitor: `mouse_move` arrives as one big packet, which
@@ -60,6 +64,7 @@ AUDIOTEST=""
 BLASTER=""
 NET_TEST=""
 NET_CONF=""
+EXTRA_CA=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --demo) DEMO=true ;;
@@ -78,6 +83,7 @@ while [ $# -gt 0 ]; do
 "; shift ;;
     --net-conf) NET_CONF="$NET_CONF$2
 "; shift ;;
+    --extra-ca) EXTRA_CA="$2"; shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -108,7 +114,11 @@ sh "$ROOT/tools/kindle/patch-quickjs.sh" "$QJS_DIR"
 bm_ensure_zig
 echo "zig: $ZIG ($("$ZIG" version))"
 ( cd "$ROOT/engine/hosts/baremetal" && "$ZIG" build -Ddemo="$DEMO" -Dcpu="$CPU" -p "$OUT/zig-out" )
-KERNEL="$OUT/zig-out/bin/berrry.elf"
+# The image gets berrry-boot.elf (loaded segments only, build.zig): the
+# std.crypto code behind HTTPS brings ~45 MB of DWARF, which Limine would
+# read from disk on every boot. zig-out/bin/berrry.elf keeps symbols and
+# DWARF for symbolizing panic addresses (same load addresses).
+KERNEL="$OUT/zig-out/bin/berrry-boot.elf"
 
 # ---- ramfs: the widget tree + fonts as one ustar ------------------------------------
 STAGE="$OUT/ramfs"
@@ -133,6 +143,7 @@ if [ -n "$AUDIOTEST" ]; then printf '%s\n' "$AUDIOTEST" > "$STAGE/vibe/audiotest
 if [ -n "$BLASTER" ]; then printf '%s\n' "$BLASTER" > "$STAGE/vibe/sb16.conf"; fi
 if [ -n "$NET_TEST" ]; then printf '%s' "$NET_TEST" > "$STAGE/vibe/nettest"; fi
 if [ -n "$NET_CONF" ]; then printf '%s' "$NET_CONF" > "$STAGE/vibe/net.conf"; fi
+if [ -n "$EXTRA_CA" ]; then cp "$EXTRA_CA" "$STAGE/vibe/ca-extra.pem"; echo "WARNING: test image: extra HTTPS root $EXTRA_CA"; fi
 ROOTTAR="$OUT/root.tar"
 rm -f "$ROOTTAR"
 ( cd "$STAGE" && COPYFILE_DISABLE=1 tar --format ustar --no-xattrs --no-mac-metadata -cf "$ROOTTAR" vibe )
@@ -178,7 +189,8 @@ verbose: yes
     resolution: 800x600x32
 EOF
 mcopy -i "$P" "$LIMINE_DIR/limine-bios.sys" "$OUT/limine.conf" ::/boot/limine/
-mcopy -i "$P" "$KERNEL" "$ROOTTAR" ::/boot/
+mcopy -i "$P" "$KERNEL" ::/boot/berrry.elf
+mcopy -i "$P" "$ROOTTAR" ::/boot/
 "$LIMINE_DIR/limine" bios-install "$IMG" >/dev/null
 if [ -f "$OLD_DATA" ]; then
   dd if="$OLD_DATA" of="$IMG" bs=512 seek=$DSTART conv=notrunc 2>/dev/null

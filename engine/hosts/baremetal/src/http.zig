@@ -6,13 +6,16 @@
 //! redirects (up to 5, like the curl -L other hosts use). Everything runs
 //! from the main loop (lwIP callbacks fire inside net.poll()).
 //!
-//! https:// fails with a clear error until TLS lands (std.crypto.tls on
-//! BerrryIo, docs/baremetal-berrry-os.md step 7).
+//! https:// is the same request over std.crypto.tls.Client (tls.zig): the
+//! TCP connect is the same; after it, a fiber runs the handshake and the
+//! record layer, and decrypted bytes come back through `tlsPlain` into the
+//! same framing code.
 const std = @import("std");
 const arch = @import("arch.zig");
 const serial = @import("serial.zig");
 const heap = @import("heap.zig");
 const net = @import("net.zig");
+const tls = @import("tls.zig");
 const lw = net.lw;
 
 const gpa = heap.allocator;
@@ -37,6 +40,11 @@ const Req = struct {
     host: [256]u8 = undefined,
     host_len: usize = 0,
     port: u16 = 80,
+    secure: bool = false,
+    tls: ?*tls.Conn = null,
+    t_tls: u64 = 0, // handshake done
+    tls_ver: []const u8 = "",
+    tls_cipher: []const u8 = "",
     path_off: usize = 0,
     ip: lw.ip_addr_t = .{ .addr = 0 },
     pcb: ?*lw.struct_tcp_pcb = null,
@@ -73,6 +81,10 @@ fn fail(r: *Req, comptime f: []const u8, args: anytype) void {
 }
 
 fn closePcb(r: *Req) void {
+    if (r.tls) |t| {
+        t.destroy();
+        r.tls = null;
+    }
     if (r.pcb) |p| {
         lw.tcp_arg(p, null);
         lw.tcp_recv(p, null);
@@ -86,6 +98,10 @@ fn closePcb(r: *Req) void {
 /// From inside an lwIP callback on an error: abort (RST) instead of a
 /// graceful close; the callback must then return ERR_ABRT.
 fn abortPcb(r: *Req) void {
+    if (r.tls) |t| {
+        t.destroy();
+        r.tls = null;
+    }
     if (r.pcb) |p| {
         lw.tcp_arg(p, null);
         lw.tcp_recv(p, null);
@@ -101,7 +117,12 @@ fn finish(r: *Req) void {
     r.state = .done;
     const ms = arch.millis() - r.t0;
     const kbs = if (ms > 0) r.body_len * 1000 / 1024 / ms else 0;
-    serial.print("http: {s} {s} -> {d}{s}{s} body={d} B; dns {d} ms, connect {d} ms, first byte {d} ms, total {d} ms, {d} KB/s\n", .{
+    var tb: [96]u8 = undefined;
+    const tls_note: []const u8 = if (r.t_tls > 0)
+        std.fmt.bufPrint(&tb, ", TLS {s} {s} handshake {d} ms", .{ r.tls_ver, r.tls_cipher, r.t_tls - r.t_conn }) catch ""
+    else
+        "";
+    serial.print("http: {s} {s} -> {d}{s}{s} body={d} B; dns {d} ms, connect {d} ms{s}, first byte {d} ms, total {d} ms, {d} KB/s\n", .{
         r.method[0..r.method_len],
         r.url.items,
         r.status,
@@ -110,6 +131,7 @@ fn finish(r: *Req) void {
         r.body_len,
         if (r.t_dns > 0) r.t_dns - r.t0 else 0,
         if (r.t_conn > 0 and r.t_dns > 0) r.t_conn - r.t_dns else 0,
+        tls_note,
         if (r.t_first > 0) r.t_first - r.t0 else 0,
         ms,
         kbs,
@@ -122,14 +144,14 @@ fn startUrl(r: *Req) void {
     const url = r.url.items;
     const sep = std.mem.indexOf(u8, url, "://") orelse return fail(r, "bad url (no scheme)", .{});
     const scheme = url[0..sep];
-    if (std.ascii.eqlIgnoreCase(scheme, "https"))
-        return fail(r, "https needs TLS, not available on bare metal yet (plain http only)", .{});
-    if (!std.ascii.eqlIgnoreCase(scheme, "http")) return fail(r, "unsupported url scheme", .{});
+    r.secure = std.ascii.eqlIgnoreCase(scheme, "https");
+    if (!r.secure and !std.ascii.eqlIgnoreCase(scheme, "http")) return fail(r, "unsupported url scheme", .{});
+    if (r.secure) tls.ensureRoots() catch |e| return fail(r, "TLS roots failed to load: {s}", .{@errorName(e)});
     const rest = url[sep + 3 ..];
     const auth_end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
     var auth = rest[0..auth_end];
     if (std.mem.lastIndexOfScalar(u8, auth, '@')) |at| auth = auth[at + 1 ..];
-    r.port = 80;
+    r.port = defaultPort(r);
     var host = auth;
     if (std.mem.lastIndexOfScalar(u8, auth, ':')) |colon| {
         host = auth[0..colon];
@@ -189,13 +211,17 @@ fn connect(r: *Req) void {
     if (e != lw.ERR_OK) fail(r, "connect failed (err {d})", .{e});
 }
 
+fn defaultPort(r: *const Req) u16 {
+    return if (r.secure) 443 else 80;
+}
+
 fn buildRequest(r: *Req) !void {
     r.out.clearRetainingCapacity();
     const path = r.url.items[r.path_off..];
     const p = if (path.len == 0 or path[0] != '/') "/" else "";
     const frag = std.mem.indexOfScalar(u8, path, '#') orelse path.len;
     try r.out.print(gpa, "{s} {s}{s} HTTP/1.1\r\nHost: {s}", .{ r.method[0..r.method_len], p, path[0..frag], r.hostSlice() });
-    if (r.port != 80) try r.out.print(gpa, ":{d}", .{r.port});
+    if (r.port != defaultPort(r)) try r.out.print(gpa, ":{d}", .{r.port});
     try r.out.appendSlice(gpa, "\r\nConnection: close\r\nAccept-Encoding: identity\r\n");
     if (std.ascii.findIgnoreCase(r.headers.items, "user-agent:") == null)
         try r.out.appendSlice(gpa, "User-Agent: BerrryOS-baremetal\r\n");
@@ -235,6 +261,16 @@ fn onConnected(arg: ?*anyopaque, _: ?*lw.struct_tcp_pcb, err: lw.err_t) callconv
         fail(r, "out of memory", .{});
         return lw.ERR_ABRT;
     };
+    if (r.secure) {
+        // The request goes out through the TLS fiber once the handshake is done.
+        r.state = .receiving;
+        r.tls = tls.Conn.create(r.pcb.?, r.hostSlice(), r.out.items, .{ .ctx = r, .plain = tlsPlain }) catch {
+            abortPcb(r);
+            fail(r, "out of memory (TLS)", .{});
+            return lw.ERR_ABRT;
+        };
+        return lw.ERR_OK;
+    }
     r.state = .sending;
     pump(r);
     return lw.ERR_OK;
@@ -250,6 +286,16 @@ fn onErr(arg: ?*anyopaque, err: lw.err_t) callconv(.c) void {
     const r: *Req = @ptrCast(@alignCast(arg orelse return));
     r.pcb = null; // already freed by lwIP
     if (r.state == .done or r.state == .free) return;
+    if (r.tls) |t| {
+        // The fiber owns the request until it finishes; tick() reports it.
+        t.abort(switch (err) {
+            lw.ERR_RST => "connection reset",
+            lw.ERR_ABRT => "connection aborted",
+            lw.ERR_TIMEOUT => "connection timed out",
+            else => "connection error",
+        });
+        return;
+    }
     const what: []const u8 = switch (err) {
         lw.ERR_RST => "connection refused or reset",
         lw.ERR_ABRT => "connection aborted",
@@ -272,6 +318,28 @@ fn onRecv(arg: ?*anyopaque, pcb: ?*lw.struct_tcp_pcb, p: ?*lw.struct_pbuf, err: 
         return lw.ERR_OK;
     }));
     _ = err;
+    if (r.tls) |t| {
+        // Ciphertext for the TLS fiber; it acks (tcp_recved) as it reads.
+        const q = p orelse {
+            t.finReceived();
+            return lw.ERR_OK;
+        };
+        if (t.cin.items.len - t.cin_off + q.tot_len > 1024 * 1024) {
+            // A conforming peer cannot get here (the window is 8 x MSS).
+            _ = lw.pbuf_free(q);
+            t.abort("TLS input overrun");
+            abortPcbKeepTls(r);
+            return lw.ERR_ABRT;
+        }
+        t.received(q) catch {
+            _ = lw.pbuf_free(q);
+            t.abort("out of memory");
+            abortPcbKeepTls(r);
+            return lw.ERR_ABRT;
+        };
+        _ = lw.pbuf_free(q);
+        return lw.ERR_OK;
+    }
     const q0 = p orelse {
         // FIN: the server closed; whatever we have is the response.
         complete(r);
@@ -298,15 +366,62 @@ fn onRecv(arg: ?*anyopaque, pcb: ?*lw.struct_tcp_pcb, p: ?*lw.struct_pbuf, err: 
     }
     lw.tcp_recved(pcb, @intCast(total));
     _ = lw.pbuf_free(q0);
-    if (r.hdr_end == null) parseHeaders(r);
-    if (r.hdr_end) |he| {
-        if (r.content_len) |cl| {
-            if (r.resp.items.len >= he + cl) complete(r);
-        } else if (r.chunked and std.mem.endsWith(u8, r.resp.items, "0\r\n\r\n")) {
-            complete(r);
-        }
-    }
+    if (framedComplete(r)) complete(r);
     return lw.ERR_OK;
+}
+
+/// The response so far holds a whole Content-Length or chunked body.
+fn framedComplete(r: *Req) bool {
+    if (r.hdr_end == null) parseHeaders(r);
+    const he = r.hdr_end orelse return false;
+    if (r.content_len) |cl| return r.resp.items.len >= he + cl;
+    return r.chunked and std.mem.endsWith(u8, r.resp.items, "0\r\n\r\n");
+}
+
+/// An error inside an lwIP callback of a TLS request: RST the pcb but keep
+/// the Conn (its fiber is unwinding; tick() frees it and reports).
+fn abortPcbKeepTls(r: *Req) void {
+    const t = r.tls;
+    r.tls = null;
+    abortPcb(r);
+    r.tls = t;
+}
+
+/// Decrypted bytes from the TLS fiber (tls.Sink).
+fn tlsPlain(ctx: *anyopaque, bytes: []const u8) error{ TooLarge, OutOfMemory }!tls.Feed {
+    const r: *Req = @ptrCast(@alignCast(ctx));
+    if (r.t_first == 0) r.t_first = arch.millis();
+    if (r.resp.items.len + bytes.len > MAX_BODY + 64 * 1024) return error.TooLarge;
+    try r.resp.appendSlice(gpa, bytes);
+    return if (framedComplete(r)) .done else .more;
+}
+
+/// A TLS request whose fiber has finished: free it, then complete or fail
+/// the request from the main context.
+fn tlsFinished(r: *Req) void {
+    const t = r.tls.?;
+    r.t_tls = t.t_handshake;
+    r.tls_ver = t.version;
+    r.tls_cipher = t.cipher;
+    const outcome = t.outcome;
+    var msg_buf: [160]u8 = undefined;
+    const msg = msg_buf[0..t.msg.len];
+    @memcpy(msg, t.msg);
+    if (t.t_handshake > 0) serial.print("tls: {s} {s} with {s}, handshake {d} ms, fiber stack peak {d} KB of {d}\n", .{
+        t.version, t.cipher, r.hostSlice(), t.t_handshake - t.t_start, t.stack_used / 1024, tls.fiber_stack / 1024,
+    });
+    t.destroy();
+    r.tls = null;
+    switch (outcome) {
+        .running => unreachable,
+        .failed => fail(r, "{s}", .{msg}),
+        .ok => complete(r),
+        .eof => {
+            // TCP FIN without TLS close_notify: only a body whose framing
+            // proves it is whole counts; a close-delimited one could be cut.
+            if (framedComplete(r)) complete(r) else fail(r, "TLS connection truncated (no close_notify, body not framed)", .{});
+        },
+    }
 }
 
 fn headerValue(head: []const u8, name: []const u8) ?[]const u8 {
@@ -460,6 +575,14 @@ pub fn tick() void {
     const now = arch.millis();
     for (&reqs) |*r| {
         if (r.state == .free or r.state == .done) continue;
+        if (r.tls) |t| {
+            if (t.done()) {
+                tlsFinished(r);
+                continue;
+            }
+            if (now - r.t0 > TIMEOUT_MS) t.abort("timed out");
+            continue;
+        }
         if (now - r.t0 > TIMEOUT_MS) fail(r, "timed out after {d} ms", .{TIMEOUT_MS});
     }
 }
