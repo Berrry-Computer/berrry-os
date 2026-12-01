@@ -48,16 +48,30 @@ Skip list: when the top is `app.terminal@full`, `app.claude@full` or
 answer would be the host, not the app).
 
 A shake never starts a session by itself: the service pushes
-`app.shakeedit@full()` with params `{spec, dir}`, a confirm screen with an
-optional "what to change?" field, Cancel and Edit. Only Edit writes the
-handoff (the typed text goes into the prompt), pops itself and opens the
-terminal. Cancel or Back drops it.
+`app.shakeedit@full()` with params `{spec, dir}`.
+
+1. **Mark.** The app, frozen full size (rendered once `embedded:true` into the
+   frame and kept with `getImageData`: there is no screenshot API, and a
+   `layout()` app would otherwise paint into layers the copy never sees; the
+   picture is the app's body, without its own header). Tools in the bottom
+   bar: Box (drag, or tap for a square), Pen (free drawing), Text (tap, type
+   a note). Every mark is numbered; a new mark or a tap on one opens its
+   comment card (Delete mark / Done). Exit or Back leaves.
+2. **Confirm.** The marked app on top, a sheet below: app card (icon,
+   launcher label, first comment line of `index.js`, source dir, files, last
+   edit), each mark with its comment (tap a row to edit it), "Anything
+   else?", ‹ Marks / Cancel / Edit.
+
+Edit draws the marked screen once more at full size, writes it as a
+grayscale PNG to `vibe/data/shake/<time>.png` (JS encoder, stored deflate)
+and writes the handoff; the prompt lists every mark by number with its
+position and comment, and points the agent at the PNG.
 
 Handoff written to `vibe/data/.agent-handoff.json`:
 
 ```json
 { "provider": "<default>", "action": "new", "sessionId": "<uuid for claude>",
-  "prompt": "Edit the Berrry app app.foo@full() in <dir>. Ask me what to change.",
+  "prompt": "Edit the Berrry app app.foo@full() (source: <dir>/). I marked the screen (<png>, 600x800 ...): 1 box x14 y40 572x104: merge into one line; 2 drawing around ...: add a photo; 3 note at x330 y460: \"...\".",
   "cwd": "/storage/emulated/0/berry-os", "ts": 0 }
 ```
 
@@ -73,6 +87,10 @@ then `env.back()` + `env.navigate('app.terminal@full()')` from app.shakeedit. Pr
   `hasJni(env)`; without it the service does nothing. No `#ifdef`, no C.
 - **Hot reload:** the listener is unregistered in `destroy`; a reload builds a
   fresh one (the old proxy is released with its wrapper).
+- **Handles:** pinned ids live in `cacheShared` (`_shakeLive`, `_shakeDying`)
+  and `start()` reaps what a previous context left. The release callback dies
+  with a hot-reloaded context; before this every reload leaked four handles
+  until the JNI table filled and `createProxy` failed.
 - **Battery:** the accelerometer stays registered while the app runs.
   Unregister when the screen is off if this shows up in battery stats.
 

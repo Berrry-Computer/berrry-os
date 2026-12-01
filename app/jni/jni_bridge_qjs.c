@@ -247,7 +247,10 @@ static void push_result(PendingResult r) {
 /* ---- Handle operations (thread-safe via global refs) ---- */
 
 static int handle_alloc_global(jobject global_ref, HandleType type) {
-    /* Caller must pass a global ref (already created). No JNIEnv needed. */
+    /* Caller must pass a global ref (already created). No JNIEnv needed.
+     * On -1 the caller reports "JNI handle table full" as the error: -1 as a
+     * result is a Java null, so passing it on turned a full table into
+     * "Invalid class handle" one call later. */
     if (!global_ref) return -1;
     for (int i = 1; i < JNI_BRIDGE_MAX_HANDLES; i++) {
         if (g_handles[i].type == HANDLE_NONE) {
@@ -754,6 +757,7 @@ static PendingResult make_result_from_return(JNIEnv* env, char ret_type,
     if (h < 0 && gref) (*env)->DeleteGlobalRef(env, gref);
     r.type = RESULT_HANDLE;
     r.value.handle = h;
+    if (h < 0) r.error = strdup("JNI handle table full");
     return r;
 }
 
@@ -927,6 +931,7 @@ static void run_work_task(WorkTask* task, JNIEnv* env) {
                 if (h < 0) (*env)->DeleteGlobalRef(env, gref);
                 r.type = RESULT_HANDLE;
                 r.value.handle = h;
+                if (h < 0) r.error = strdup("JNI handle table full");
             }
             break;
         }
@@ -961,6 +966,7 @@ static void run_work_task(WorkTask* task, JNIEnv* env) {
                 if (h < 0) (*env)->DeleteGlobalRef(env, gref);
                 r.type = RESULT_HANDLE;
                 r.value.handle = h;
+                if (h < 0) r.error = strdup("JNI handle table full");
             }
             break;
         }
@@ -1114,6 +1120,7 @@ static void run_work_task(WorkTask* task, JNIEnv* env) {
                 if (h < 0) (*env)->DeleteGlobalRef(env, gref);
                 r.type = RESULT_HANDLE;
                 r.value.handle = h;
+                if (h < 0) r.error = strdup("JNI handle table full");
                 r.pin = 1;   /* JS caches service handles by value — don't wrap */
             }
             break;
@@ -1894,6 +1901,7 @@ static void* array_worker(void* arg) {
             else handle_set_origin(h, task->class_name, "newArray");
             r.type = RESULT_HANDLE;
             r.value.handle = h;
+            if (h < 0) r.error = strdup("JNI handle table full");
         }
     }
 

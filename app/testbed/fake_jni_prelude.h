@@ -11,6 +11,7 @@
  *     content: { calendars:[{col:val,...}], instances:[...], events:[...] },
  *     location: {lat, lng, acc} | [fix, ...],   (see __tbMakeLocation below)
  *     statics: {"com/vibe/os/Cls.method": value},  callStaticSync returns
+ *     launcherApps: [{label, pkg}],                LauncherApps.getActivityList
  *     sync: {"method": value} }                    callSync returns
  * Rows are column-keyed objects; query() reassembles them in the column order
  * the provider requested, so it's provider-agnostic.
@@ -61,11 +62,25 @@ static const char* FAKE_JNI_PRELUDE =
 "    setElement: function(){ var cb=arguments[arguments.length-1]; cb(null); },\n"
 "    getField: noop, getStaticField: noop,\n"
 "    getArrayLength: function(){ return 0; },\n"
-"    callStatic: noop,\n"
+"    callStatic: function(cls, name){ var cb = arguments[arguments.length-1];\n"
+"      if (name === 'myUserHandle' && F.launcherApps) { cb(null, 1); return; }\n"
+"      noop.apply(null, arguments); },\n"
 "    callStaticSync: function(cls, name){ var t = F.statics || {}, k = cls + '.' + name; return k in t ? t[k] : null; },\n"
 "    callSync: function(h, name){ var t = F.sync || {}; return name in t ? t[name] : 0; },\n"
 "    call: function(handle, method, sig, args, cb){\n"
 "      if (method === 'checkSelfPermission') { cb(null, permResult(args && args[0])); return; }\n"
+/* LauncherApps.getActivityList chain (lib/_android.js listApps): handles are
+ * tagged objects, labels/packages come back as strings like the real bridge. */
+"      var la = F.launcherApps, h = handle || {};\n"
+"      if (la && typeof cb === 'function') {\n"
+"        if (method === 'getSystemService' && args && args[0] === 'launcherapps') { cb(null, {_la: 1}); return; }\n"
+"        if (h._la && method === 'getActivityList') { cb(null, {_list: 1}); return; }\n"
+"        if (h._list && method === 'size') { cb(null, la.length); return; }\n"
+"        if (h._list && method === 'get') { cb(null, {_app: args[0]}); return; }\n"
+"        if (h._app != null && method === 'getComponentName') { cb(null, {_cn: h._app}); return; }\n"
+"        if (h._app != null && method === 'getLabel') { cb(null, la[h._app].label); return; }\n"
+"        if (h._cn != null && method === 'getPackageName') { cb(null, la[h._cn].pkg); return; }\n"
+"      }\n"
 "      if (typeof cb === 'function') cb(null, null);\n"
 "    },\n"
 "    content: {\n"
