@@ -1,6 +1,7 @@
-// Live resource monitor as sweep graphs, three pages: CPU / memory / Berrry's
-// own process; battery / network / disk; temperature / load / top processes.
-// The third page and exact CPU need scripts/adb-self.sh sysmon: a helper
+// Live resource monitor. One pager: an overview of eight tiles (tap one for
+// its detail), then three pages of sweep graphs: CPU / memory / Berrry's own
+// process; battery / network / disk; temperature / load / top processes.
+// Temperature, load, top and exact CPU need scripts/adb-self.sh sysmon: a helper
 // running as the adb shell user that dumps what the app cannot read.
 // Android sandboxes most of /proc (stat, loadavg, net/dev and thermal are
 // SELinux-denied for apps), so CPU load comes from what an app may read:
@@ -11,7 +12,7 @@ var INTERVALS = [1000, 2000, 5000];
 var CAP = 120;                          // slots per graph
 var SWEEP_GAP = 3;                      // blank slots ahead of the write head
 var CPU_DIR = '/sys/devices/system/cpu';
-var PAGES = 3;
+var PAGES = 4;                          // tiles + three graph pages
 var stats = require('./_sysstats.js');
 
 var hist = newHist();
@@ -25,7 +26,7 @@ module.exports = {
   params: {},
 
   init(env) {
-    initState(env, { interval: 2000, page: 0, layout: 'rows', detail: null });
+    initState(env, { interval: 2000, page: 0, detail: null });
     sample(env);
   },
 
@@ -34,7 +35,7 @@ module.exports = {
       var inp = env.input || {}, hit = inp.hit, s = env.state;
       if (s.detail && backPressed(env)) { s.detail = null; return claimed(); }
       if (hit && hit.indexOf('m:') === 0) { s.detail = hit.slice(2); return true; }
-      if (s.layout === 'pages' && !s.detail) {
+      if (!s.detail) {
         var page = s.page || 0, before = page;
         // A fling is a swipe; the slower e-ink stroke only reports a drag end
         // (app.pick's rule). One finger, one page.
@@ -70,21 +71,11 @@ module.exports = {
     var now = Date.now();
     if (!last || now - last.t >= env.state.interval - 150) sample(env);
     env.timer(env.state.interval);
-    draw(ctx, env, { hist: hist, cur: cur || {} }, env.state.layout, env.state.detail);
+    draw(ctx, env, { hist: hist, cur: cur || {} }, env.state.detail);
   },
 
   destroy(env) {
     env.cancelTimers();
-  },
-
-  // Layout previews for app.pick (dev/sysmon_{a,b,c}@full): the real drawing
-  // code over a synthetic history, so a preview never touches live state.
-  // It registers no hit zones: a preview inside app.pick that owned the zone
-  // under the finger would swallow the swipe meant for the picker.
-  _preview: function(ctx, env, layout, detail) {
-    var penv = Object.create(env);
-    penv.hitZone = function() {};
-    draw(ctx, penv, demoData(), layout, detail);
   }
 };
 
@@ -126,7 +117,7 @@ function metrics(d) {
   ];
 }
 
-function draw(ctx, env, d, layout, detail) {
+function draw(ctx, env, d, detail) {
   ctx.clear('#FFFFFF');
   var ms = metrics(d);
   var m = null;
@@ -136,10 +127,13 @@ function draw(ctx, env, d, layout, detail) {
     { label: (iv / 1000) + 's · ' + Math.round(CAP * iv / 60000) + 'm', id: 'rate' }];
   var y0 = drawHeader(ctx, env, m ? m.label : 'Monitor', { actions: actions }) + GAP;
   var box = { x: PAD, y: y0, w: env.w - PAD * 2, h: env.h - y0 - PAD };
-  if (m) drawDetail(ctx, env, d, m, box);
-  else if (layout === 'tiles') drawTiles(ctx, env, ms, box);
-  else if (layout === 'pages') drawPages(ctx, env, d, ms, box);
-  else drawRows(ctx, env, ms, box);
+  if (m) { drawDetail(ctx, env, d, m, box); return; }
+  var page = clamp(env.state.page || 0, 0, PAGES - 1);
+  var pagerH = uiCompactPagerHeight(env);
+  box.h = env.h - GAP - pagerH - box.y - GAP;
+  if (page === 0) drawTiles(ctx, env, ms, box);
+  else drawPages(ctx, env, d, ms, box, page - 1);
+  drawPageIndicator(ctx, env, page, PAGES, box.x, env.h - GAP - pagerH, box.w, pagerH);
 }
 
 // Big number, then the secondary line under it, left-aligned at x.
@@ -191,28 +185,7 @@ function bigValue(ctx, env, m, x, y, w, size, noLabel, noSub, inline) {
   return y;
 }
 
-// A: one row per metric, number left, sparkline right; tap for detail.
-function drawRows(ctx, env, ms, b) {
-  var rowH = Math.floor(b.h / ms.length);
-  var colW = Math.floor(b.w * 0.5);
-  var maxBig = Math.round(FONT.title * 1.4);
-  for (var i = 0; i < ms.length; i++) {
-    var m = ms[i], y = b.y + i * rowH;
-    var avail = rowH - RULE - GAP;
-    var fit = fitBlock(ctx, { sub: '' }, avail, maxBig, true);
-    var block = blockH(ctx, fit.size, true, false);
-    bigValue(ctx, env, m, b.x, y + Math.floor((rowH - RULE - block) / 2), colW - GAP * 2, fit.size,
-             false, false, true);
-    var gx = b.x + colW, gw = b.w - colW;
-    // The row rule doubles as the sparkline's baseline: no second line above it.
-    var o = mini(m); o.noBase = true;
-    graph(ctx, env, gx, y + GAP, gw, rowH - GAP - RULE, m.series, o);
-    if (i < ms.length - 1) drawRule(ctx, env, y + rowH - RULE, { x: b.x, w: b.w });
-    env.hitZone(b.x, y, b.w, rowH, 'm:' + m.key);
-  }
-}
-
-// B: a 2-column grid of tiles; number on top, graph filling the rest.
+// Overview: a 2-column grid of tiles; number on top, graph filling the rest.
 function drawTiles(ctx, env, ms, b) {
   var cols = 2, rows = Math.ceil(ms.length / cols), gap = GAP * 2;
   var tw = Math.floor((b.w - gap) / cols), th = Math.floor((b.h - gap * (rows - 1)) / rows);
@@ -231,14 +204,12 @@ function drawTiles(ctx, env, ms, b) {
   }
 }
 
-// C: three pages of three framed graphs, each under its big number.
+// Graph pages: three framed graphs each, under their big numbers.
 var PAGE_KEYS = [['cpu', 'mem', 'app'], ['bat', 'net', 'io'], ['temp', 'load', 'top']];
-function drawPages(ctx, env, d, ms, b) {
-  var page = clamp(env.state.page || 0, 0, PAGES - 1);
-  var pagerH = uiCompactPagerHeight(env);
-  var slotH = Math.floor((b.h - pagerH) / 3);
+function drawPages(ctx, env, d, ms, b, gp) {
+  var slotH = Math.floor((b.h + GAP * 2) / 3);
   var big = clamp(Math.floor(slotH * 0.16), FONT.body, Math.round(FONT.title * 1.2));
-  PAGE_KEYS[page].forEach(function(k, i) {
+  PAGE_KEYS[gp].forEach(function(k, i) {
     var y = b.y + i * slotH;
     if (k === 'top') {
       drawCaps(ctx, env, 'Top processes', b.x, y);
@@ -259,7 +230,6 @@ function drawPages(ctx, env, d, ms, b) {
     var gy = vy + bh + GAP;
     graph(ctx, env, b.x, gy, b.w, y + slotH - GAP * 2 - gy, m.series, m.opts);
   });
-  drawPageIndicator(ctx, env, page, PAGES, b.x, env.h - GAP - pagerH, b.w, pagerH);
 }
 
 // Detail: big number, a tall graph, then what else that metric has.
@@ -314,32 +284,6 @@ function mini(m) {
   for (var k in m.opts) o[k] = m.opts[k];
   o.mini = true;
   return o;
-}
-
-// Synthetic history for the layout previews.
-function demoData() {
-  var h = newHist();
-  for (var q = 0; q < 150; q++) {
-    push(h.cpu, 0.25 + 0.2 * Math.sin(q / 6) + (q % 17 === 0 ? 0.35 : 0));
-    push(h.mem, 0.44 + q * 0.0004);
-    push(h.bat, 450 + 250 * Math.abs(Math.sin(q / 9)));
-    push(h.net, q % 23 < 3 ? 380000 : 20000 + 15000 * Math.sin(q / 4));
-    push(h.temp, 40 + 3 * Math.sin(q / 15));
-    push(h.load, 12 + 2 * Math.sin(q / 20));
-    push(h.app, q % 11 < 2 ? 0.12 : 0.02);
-    push(h.io, q % 31 < 2 ? 2.4e6 : 40000);
-  }
-  var cores = [];
-  for (var i = 0; i < 8; i++) cores.push({ id: i, busy: [0.5, 0.3, 0.2, 0.25, 0.15, 0.1, 0.4, 0.8][i] });
-  return { hist: h, cur: {
-    cpu: 0.31, ghz: 1.9, src: 'shell', cores: cores, mem: 0.45, memUsed: 2.5 * 1048576, memTotal: 5.6 * 1048576,
-    app: 0.02, rss: 184320, threads: 41, rx: 12800, tx: 3100, io: 40000, ioAll: false,
-    disk: { total: 116.8e9, free: 72.4e9 }, tempC: 41, load: [13.3, 12.9, 12.8],
-    bat: { level: 89, currentMa: 640, charging: false, tempC: 29 },
-    sensors: [{ type: 'CPU', c: 41.1 }, { type: 'GPU', c: 41.0 }, { type: 'BATTERY', c: 29 }, { type: 'SKIN', c: 36.7 }],
-    top: [{ cpu: 7, res: '6.8M', name: 'composer@2.3-service' }, { cpu: 5, res: '333M', name: 'com.google.android.gms' },
-          { cpu: 3, res: '241M', name: 'com.android.systemui' }, { cpu: 2, res: '184M', name: 'com.vibe.os' }]
-  } };
 }
 
 // ---- sampling -------------------------------------------------------------
