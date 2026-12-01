@@ -46,8 +46,11 @@ dir="$OUT/$version"
 cli="$dir/cli.js"
 mkdir -p "$dir"
 
-if [ -f "$cli" ] && head -c 200 "$cli" | grep -q "berrry-claude-ios-flat 1 version=$version"; then
+if [ -f "$cli" ] && head -c 200 "$cli" | grep -q "berrry-claude-ios-flat 2 version=$version"; then
   echo "up to date: $cli"
+elif [ -f "$cli" ] && head -c 200 "$cli" | grep -q "berrry-claude-ios-flat 1 version=$version"; then
+  # Format 1 (no wrapper): add the wrapper the host memory-maps, no download.
+  node "$ROOT/tools/ios/flatten-claude-bundle.mjs" --rewrap "$cli" "$cli"
 else
   # esbuild, pinned, in a user cache (a Mac build tool; nothing of it ships).
   if [ ! -f "$ESBUILD_DIR/node_modules/esbuild/package.json" ] ||

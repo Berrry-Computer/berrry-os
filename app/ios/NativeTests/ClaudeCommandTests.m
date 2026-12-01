@@ -1,4 +1,5 @@
 #import <XCTest/XCTest.h>
+#include <mach/mach.h>
 #import "../TerminalSession.h"
 #import "../CommandClaude.h"
 #import "TerminalScreen.h"
@@ -181,6 +182,11 @@ static NSString *Plain(NSString *text) {
 // prompt box is drawn, then Claude's own double Ctrl-C. A seeded config
 // (onboarding done, cwd trusted, the bench key approved) skips every dialog.
 // Same opt-in and bundles as testClaudeStartupBench; needs the mock URL.
+static long benchResidentMB(void) {
+    struct mach_task_basic_info info; mach_msg_type_number_t n = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &n) != KERN_SUCCESS) return 0;
+    return (long)(info.resident_size >> 20);
+}
 - (void)testClaudeTuiStartupBench {
     NSDictionary *env = NSProcessInfo.processInfo.environment;
     if (![env[@"BERRRY_CLAUDE_BENCH"] isEqual:@"1"]) { XCTSkip(@"opt in with TEST_RUNNER_BERRRY_CLAUDE_BENCH=1"); }
@@ -208,6 +214,7 @@ static NSString *Plain(NSString *text) {
     NSDictionary *seed = @{@"hasCompletedOnboarding": @YES, @"theme": @"dark", @"numStartups": @5, @"projects": projects,
                            @"customApiKeyResponses": @{@"approved": @[[key substringFromIndex:key.length - 20]], @"rejected": @[]}};
     [[NSJSONSerialization dataWithJSONObject:seed options:0 error:nil] writeToFile:[config stringByAppendingPathComponent:@".claude.json"] atomically:YES];
+    [@"{\"skipDangerousModePermissionPrompt\":true}" writeToFile:[root stringByAppendingPathComponent:@"yolo.json"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
 
     BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:work];
     BerrryTestScreen *screen = [[BerrryTestScreen alloc] initWithSession:terminal columns:90 rows:28];
@@ -216,14 +223,44 @@ static NSString *Plain(NSString *text) {
                              [@"export ANTHROPIC_API_KEY=" stringByAppendingString:key], @"export DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1",
                              @"export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_ERROR_REPORTING=1",
                              // BERRRY_CLAUDE_BENCH_EXPORT=K=V: one more variable for every run (the shell takes all after `=`).
-                             [env[@"BERRRY_CLAUDE_BENCH_EXPORT"] length] ? [@"export " stringByAppendingString:env[@"BERRRY_CLAUDE_BENCH_EXPORT"]] : @"true"]) {
+                             [env[@"BERRRY_CLAUDE_BENCH_EXPORT"] length] ? [@"export " stringByAppendingString:env[@"BERRRY_CLAUDE_BENCH_EXPORT"]] : @"true",
+                             // BERRRY_CLAUDE_BENCH_WARM=2: the real warm context (CommandClaude.h).
+                             [env[@"BERRRY_CLAUDE_BENCH_WARM"] isEqual:@"2"] ? @"export BERRRY_CLAUDE_WARM=1" : @"true"]) {
         NSUInteger mark = screen.transcript.length;
         [screen type:[line stringByAppendingString:@"\r"]];
         XCTAssertTrue([screen waitForPromptAfter:mark seconds:10], @"%@", line);
     }
+    // BERRRY_CLAUDE_BENCH_VARIANTS="label:K=V;K=V|label2:K=V": each run goes
+    // through every variant (interleaved), exporting its variables one per
+    // line before `claude` and unsetting them after. "base:" = none.
+    NSMutableArray<NSArray *> *variants = [NSMutableArray array];
+    for (NSString *v in [env[@"BERRRY_CLAUDE_BENCH_VARIANTS"] length] ? [env[@"BERRRY_CLAUDE_BENCH_VARIANTS"] componentsSeparatedByString:@"|"] : @[@"base:"]) {
+        NSRange colon = [v rangeOfString:@":"];
+        NSString *label = colon.location == NSNotFound ? v : [v substringToIndex:colon.location];
+        NSString *rest = colon.location == NSNotFound ? @"" : [v substringFromIndex:colon.location + 1];
+        NSMutableArray *vars = [NSMutableArray array];
+        NSString *args = @"";
+        // ARGS=...: extra `claude` argv instead of a variable; @ROOT@ = the bench dir
+        // (@ROOT@/yolo.json accepts the bypass-permissions dialog as flag settings).
+        for (NSString *kv in [rest componentsSeparatedByString:@";"]) {
+            if ([kv hasPrefix:@"ARGS="]) args = [@" " stringByAppendingString:[[kv substringFromIndex:5] stringByReplacingOccurrencesOfString:@"@ROOT@" withString:root]];
+            else if ([kv containsString:@"="]) [vars addObject:kv];
+        }
+        [variants addObject:@[label, vars, args]];
+    }
     for (int i = 0; i <= runs; i++) {  // run 0 warms the file cache
+        for (NSArray *variant in variants)
         for (NSString *bundle in bundles) {
+            NSString *vlabel = variant[0];
+            NSArray<NSString *> *vvars = variant[1];
+            NSString *vargs = variant[2];
             NSString *name = [bundle substringFromIndex:documents.length + 1];
+            if (variants.count > 1) name = [name stringByAppendingFormat:@"#%@", vlabel];
+            for (NSString *kv in vvars) {
+                NSUInteger m0 = screen.transcript.length;
+                [screen type:[NSString stringWithFormat:@"export %@\r", kv]];
+                XCTAssertTrue([screen waitForPromptAfter:m0 seconds:10], @"%@", kv);
+            }
             // The terminal runs `claude` itself only when the line starts with
             // it (a `VAR=x claude` prefix goes to the shell, which has none).
             NSUInteger mark = screen.transcript.length;
@@ -232,7 +269,7 @@ static NSString *Plain(NSString *text) {
             if ([env[@"BERRRY_CLAUDE_BENCH_PROFILE"] isEqual:@"1"]) {
                 NSString *dir = [documents stringByAppendingPathComponent:@"claude/prof-out"];
                 [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-                profile = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%d.json", name.lastPathComponent.stringByDeletingPathExtension, i]];
+                profile = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%d.json", [name.lastPathComponent.stringByDeletingPathExtension stringByReplacingOccurrencesOfString:@"#" withString:@"_"], i]];
                 for (NSString *line in @[[@"export CLAUDE_HOST_PROFILE=" stringByAppendingString:profile],
                                          [@"export CLAUDE_CODE_PROFILE_STARTUP=" stringByAppendingString:env[@"BERRRY_CLAUDE_BENCH_CC_PROFILE"] ?: @"1"]]) {
                     [screen type:[line stringByAppendingString:@"\r"]];
@@ -243,8 +280,17 @@ static NSString *Plain(NSString *text) {
             [screen type:[NSString stringWithFormat:@"export BERRRY_CLAUDE_CLI=%@\r", bundle]];
             XCTAssertTrue([screen waitForPromptAfter:mark seconds:10], @"%@", name);
             mark = screen.transcript.length;
+            double prewarmMs = 0;
+            if ([env[@"BERRRY_CLAUDE_BENCH_WARM"] isEqual:@"2"]) {
+                CFAbsoluteTime w0 = CFAbsoluteTimeGetCurrent();
+                while (!terminal.claudeWarmReady && CFAbsoluteTimeGetCurrent() - w0 < 60) [screen pumpFor:0.02];
+                XCTAssertTrue(terminal.claudeWarmReady, @"warm context not ready");
+                prewarmMs = (CFAbsoluteTimeGetCurrent() - w0) * 1000;
+                mark = screen.transcript.length;
+            }
+            long idleRss = benchResidentMB();
             double typedEpoch = NSDate.date.timeIntervalSince1970 * 1000;
-            [screen type:@"claude\r"];
+            [screen type:[NSString stringWithFormat:@"claude%@\r", vargs]];
             CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
             // BERRRY_CLAUDE_BENCH_WARM=1 (with CLAUDE_HOST_DEFER_ENTRY=stdin): the bundle stops after
             // its top level; time from the key that starts the entry instead.
@@ -264,13 +310,19 @@ static NSString *Plain(NSString *text) {
                              writeToFile:[profile stringByAppendingString:@".test"] atomically:YES];
             XCTAssertNotNil(ready, @"%@: %@", name, screen.text);
             if (!ready) { [screen saveTranscript:@"claude-tui-bench"]; break; }
-            if (i) NSLog(@"bench %@ claude tui %.0f%@", name, ms, warmMs ? [NSString stringWithFormat:@" (warm after %.0f)", warmMs] : @"");
+            if (i) NSLog(@"bench %@ claude tui %.0f%@%@ rss idle=%ldMB ready=%ldMB", name, ms, warmMs ? [NSString stringWithFormat:@" (warm after %.0f)", warmMs] : @"",
+                         prewarmMs ? [NSString stringWithFormat:@" (prewarm waited %.0f)", prewarmMs] : @"", idleRss, benchResidentMB());
             [screen pumpFor:2]; // Ink turns raw mode on after its first frame
             mark = screen.transcript.length;
             t = CFAbsoluteTimeGetCurrent();
             [screen type:@"\x03"]; [screen pumpFor:0.3]; [screen type:@"\x03"];
             XCTAssertTrue([screen waitForPromptAfter:mark seconds:30], @"%@ exit: %@", name, screen.text);
             if (i) NSLog(@"bench %@ claude tui-exit %.0f", name, (CFAbsoluteTimeGetCurrent() - t) * 1000);
+            for (NSString *kv in vvars) {
+                NSUInteger m0 = screen.transcript.length;
+                [screen type:[NSString stringWithFormat:@"unset %@\r", [kv componentsSeparatedByString:@"="].firstObject]];
+                XCTAssertTrue([screen waitForPromptAfter:m0 seconds:10], @"unset %@", kv);
+            }
         }
     }
     [terminal stop]; close(terminal.clientFD);

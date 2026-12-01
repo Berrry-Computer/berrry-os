@@ -95,6 +95,7 @@
   function dump(why) {
     var idle = H.idleLog ? H.idleLog() : [];
     var r = { why: why, rss: orig.rss ? orig.rss() : 0, warmRss: G.__hostWarmRss || 0, statPaths: statPaths, entryMs: G.__hostEntryMs ? G.__hostEntryMs - T0 : 0, compileTimes: orig.compileTimes ? orig.compileTimes() : null, idle: idle, idleMs: idle.reduce(function (a, x) { return a + x[1]; }, 0), at: now() - T0, base: base, busyMs: busy, nativeMs: nativeMs, stdout: stdout, stats: stats, turns: turns, events: events, marks: marks(), log: log,
+      coldInits: G.__ccColdInits || null, cold: G.__ccCold || null,
       esm: G.__esmProf ? G.__esmProf.list.map(function (e) { return [e[0], Math.round((e[1] - T0) * 10) / 10, Math.round(e[2] * 10) / 10, Math.round(e[3] * 10) / 10, e[4]]; }) : null };
     try { writeFile(out + (dumped++ ? '.end' : ''), JSON.stringify(r), 0x601, 420); } catch (e) {}
   }

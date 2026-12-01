@@ -13,6 +13,8 @@
 - (void)control:(unsigned char)byte;
 - (void)resizeColumns:(int)columns rows:(int)rows;
 - (void)stop;
+// A pre-run Claude Code context is waiting (BERRRY_CLAUDE_WARM=1).
+@property(nonatomic, readonly) BOOL claudeWarmReady;
 @end
 
 // Cancel an unfinished sequence, leave alternate screen, reset modes without

@@ -34,6 +34,13 @@ static NSUInteger lineWidth(NSString *text);
     int _escape, _screenInterrupts;
     int _columns, _rows;
     BerrryShellTab *_shell; // BERRRY_TERMINAL_SHELL=just-bash: this tab's shell
+#if BERRRY_CLAUDE_HOST
+    // BERRRY_CLAUDE_WARM=1: Claude Code pre-run for this tab while it is idle
+    // (CommandClaude.h), with the directory and environment it was made for.
+    BerrryClaudeWarm *_claudeWarm;
+    NSString *_claudeWarmDirectory;
+    NSDictionary *_claudeWarmEnvironment;
+#endif
 }
 @property(nonatomic, readwrite) int clientFD;
 @property(nonatomic, readwrite) BOOL closed;
@@ -74,7 +81,7 @@ static NSUInteger lineWidth(NSString *text);
     else if ([name isEqual:@"js"]) _job = BerrryStartJSCommandWithSize(arguments, _directory, _environment, _columns, _rows, &error);
     else if ([name isEqual:@"codex"]) _job = BerrryStartCodexCommandWithSize(arguments, _directory, _environment, nil, _columns, _rows, &error);
 #if BERRRY_CLAUDE_HOST
-    else if ([name isEqual:@"claude"]) _job = BerrryStartClaudeCommandWithSize(arguments, _directory, _environment, _columns, _rows, &error);
+    else if ([name isEqual:@"claude"]) _job = BerrryStartClaudeCommandWarm(arguments, _directory, _environment, _columns, _rows, [self takeClaudeWarm], &error);
 #endif
     else _job = [BerrryCommandJob startArguments:arguments directory:_directory environment:_environment columns:_columns rows:_rows error:&error];
     if (!_job) { [self text:[NSString stringWithFormat:@"%@\n$ ", error.localizedDescription ?: @"Unable to start command"]]; return NO; }
@@ -88,8 +95,31 @@ static NSUInteger lineWidth(NSString *text);
 }
 
 - (void)dealloc { [_job cancel]; if (_peer >= 0) close(_peer); }
+#if BERRRY_CLAUDE_HOST
+- (BerrryClaudeWarm *)takeClaudeWarm {
+    BerrryClaudeWarm *warm = _claudeWarm;
+    _claudeWarm = nil; _claudeWarmDirectory = nil; _claudeWarmEnvironment = nil;
+    return warm;
+}
+// At the prompt: keep one warm context for the current directory and
+// environment (a `cd` or `export` replaces it).
+- (void)keepClaudeWarm {
+    if (!BerrryClaudeWarmEnabled(_environment)) { [[self takeClaudeWarm] discard]; return; }
+    if (_claudeWarmDirectory && [_claudeWarmDirectory isEqual:_directory] &&
+        (_claudeWarmEnvironment == _environment || [_claudeWarmEnvironment isEqual:_environment])) return;
+    [[self takeClaudeWarm] discard];
+    _claudeWarm = BerrryClaudePrewarm(_directory, _environment);
+    _claudeWarmDirectory = [_directory copy] ?: @""; _claudeWarmEnvironment = _environment;
+}
+- (BOOL)claudeWarmReady { return _claudeWarm.ready; }
+#else
+- (BOOL)claudeWarmReady { return NO; }
+#endif
 - (void)stop {
     self.closed = YES;
+#if BERRRY_CLAUDE_HOST
+    [[self takeClaudeWarm] discard];
+#endif
     [_queuedInput removeAllObjects]; _queuedOffset = 0; _queuedBytes = 0;
     [_job cancel];
     [_shell close]; _shell = nil;
@@ -260,7 +290,7 @@ static NSUInteger lineWidth(NSString *text);
             if (fxArguments) _job = BerrryStartCodexCommandWithSize(fxArguments, _directory, _environment, nil, _columns, _rows, &error);
 #if BERRRY_CLAUDE_HOST
         } else if (BerrryParseDirectCommand(command, @"claude", &fxArguments, NULL) && fxArguments) {
-            _job = BerrryStartClaudeCommandWithSize(fxArguments, _directory, _environment, _columns, _rows, &error);
+            _job = BerrryStartClaudeCommandWarm(fxArguments, _directory, _environment, _columns, _rows, [self takeClaudeWarm], &error);
 #endif
         } else {
             _job = [BerrryCommandJob startCommand:command directory:_directory environment:_environment columns:_columns rows:_rows error:&error];
@@ -452,6 +482,9 @@ static NSUInteger lineWidth(NSString *text) {
         }
     }
     if (!_job) [self redrawLine];
+#if BERRRY_CLAUDE_HOST
+    if (!_job && !self.closed) [self keepClaudeWarm];
+#endif
     if (_outgoing.length) {
         ssize_t count = write(_peer, _outgoing.bytes, _outgoing.length);
         if (count > 0) [_outgoing replaceBytesInRange:NSMakeRange(0, count) withBytes:NULL length:0];

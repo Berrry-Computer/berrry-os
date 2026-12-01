@@ -94,7 +94,16 @@ G.Buffer = Buffer;
 
 // ---------------------------------------------------------------- path (posix)
 function assertPath(p) { if (typeof p !== 'string') { var e = new TypeError('The "path" argument must be of type string. Received ' + typeof p); e.code = 'ERR_INVALID_ARG_TYPE'; throw e; } }
+// path.resolve/join/normalize run ~1600 times by the prompt, mostly on the
+// same few hundred strings: remember results (pure function; bounded table).
+var nsCache = [Object.create(null), Object.create(null)], nsCount = 0;
 function normalizeString(path, allowAboveRoot) {
+  var t = nsCache[allowAboveRoot ? 1 : 0], r = t[path];
+  if (r !== undefined) return r;
+  if (++nsCount > 4096) { nsCache = [Object.create(null), Object.create(null)]; nsCount = 1; t = nsCache[allowAboveRoot ? 1 : 0]; }
+  return (t[path] = normalizeStringRaw(path, allowAboveRoot));
+}
+function normalizeStringRaw(path, allowAboveRoot) {
   var res = '', lastSegmentLength = 0, lastSlash = -1, dots = 0, code;
   for (var i = 0; i <= path.length; ++i) {
     if (i < path.length) code = path.charCodeAt(i); else if (code === 47) break; else code = 47;
@@ -465,6 +474,17 @@ if (H.nodeMode) {
   proc.title = 'claude';
 }
 proc.execArgv = [];
+// Warm context (bootstrap.js __hostAdopt): the real command's argv and env
+// replace the ones the context was started with. Variables the host started
+// with and the command lacks go; the host's own defaults stay.
+G.__hostRebind = function (argv, newEnv) {
+  proc.argv.length = 2;
+  for (var i = 1; i < argv.length; i++) proc.argv.push(String(argv[i]));
+  Object.keys(hostEnv).forEach(function (k) { if (!(k in newEnv)) delete env[k]; });
+  Object.keys(newEnv).forEach(function (k) { if (hostEnv[k] !== newEnv[k]) env[k] = String(newEnv[k]); });
+  hostEnv = newEnv;
+  if (G.__hostRealpathWindow) G.__hostRealpathWindow();
+};
 proc.pid = H.pid(); proc.ppid = 1;
 proc.platform = env.BERRRY_CLAUDE_PLATFORM || 'linux';
 proc.arch = 'arm64';
@@ -819,6 +839,72 @@ fs.rmSync = function (p, o) {
 };
 fs.unlinkSync = function (p) { H.unlink(P(p)); };
 fs.renameSync = function (a, b) { H.rename(P(a), P(b)); };
+// Startup fs cache. A cold start stats the same absolute paths again and
+// again (Claude Code lstats every ancestor of each path it checks: 780 stats,
+// 250 distinct; 37 readdirs of one missing dir; .claude.json read 8 times) and
+// realpath is the slowest path call (30 calls, 10-18 ms on an iPad,
+// /home/berrry alone 6.7). Results for absolute paths (stat/lstat, realpath,
+// readdir, readFileUtf8; ENOENT/ENOTDIR included) are kept while all of this
+// holds, else the call goes to the native side:
+//   - within CLAUDE_HOST_FS_CACHE_MS (default 4000; 0 = off) of the start (or
+//     of a warm context's adopt) and before the first stdin byte;
+//   - no child process is running (a child could change anything);
+// and every call that can change the file system from this process (writes,
+// opens for writing, writes to fds > 2, mkdir, rename, unlink, links, chmod,
+// utimes, truncate, spawning) empties it first. What it can miss: another
+// process changing a file while the window is open; such a change shows up
+// when the window closes, as a watcher would see it a poll late.
+var fsc = { on: false, until: 0, stat: null, rp: null, dir: null, text: null };
+var FSC_MS = env.CLAUDE_HOST_FS_CACHE_MS != null && env.CLAUDE_HOST_FS_CACHE_MS !== '' ? +env.CLAUDE_HOST_FS_CACHE_MS : 4000;
+function fscClear() { fsc.stat = Object.create(null); fsc.rp = Object.create(null); fsc.dir = Object.create(null); fsc.text = Object.create(null); }
+function fscWindow() { fscClear(); fsc.on = FSC_MS > 0; fsc.until = H.now() + FSC_MS; }
+G.__hostRealpathWindow = fscWindow;
+fscWindow();
+function fscLive(p) {
+  if (!fsc.on || typeof p !== 'string' || p.charCodeAt(0) !== 47) return false;
+  if (H.now() > fsc.until) { fsc.on = false; fscClear(); return false; }
+  for (var k in G.__hostHandlers.child) { fscClear(); return false; } // a child is running
+  return true;
+}
+function fscErr(e) { return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? e : null; }
+function fscThrow(e) { var c = new Error(e.message); c.errno = e.errno; c.code = e.code; c.syscall = e.syscall; if ('path' in e) c.path = e.path; throw c; }
+(function () {
+  var stat = H.stat, realpath = H.realpath, readdir = H.readdir, readText = H.readFileUtf8;
+  H.stat = function (p, follow, throwIfMissing) {
+    if (!fscLive(p)) return stat.apply(H, arguments);
+    var k = (follow ? '1' : '0') + p, r = fsc.stat[k];
+    if (r === undefined) r = fsc.stat[k] = stat(p, follow, false) || null;
+    if (r) return r.slice();
+    return throwIfMissing ? stat(p, follow, true) : r;
+  };
+  H.realpath = function (p) {
+    if (!fscLive(p)) return realpath.apply(H, arguments);
+    var r = fsc.rp[p];
+    return r !== undefined ? r : (fsc.rp[p] = realpath(p));
+  };
+  function cached(table, f) {
+    return function (p) {
+      if (!fscLive(p) || arguments.length > 1) return f.apply(H, arguments);
+      var r = fsc[table][p];
+      if (r === undefined) {
+        try { r = fsc[table][p] = { v: f(p) }; } catch (e) { if (fscErr(e)) fsc[table][p] = { e: e }; throw e; }
+      }
+      if (r.e) fscThrow(r.e);
+      return table === 'dir' ? r.v.slice() : r.v;
+    };
+  }
+  H.readdir = cached('dir', readdir);
+  H.readFileUtf8 = cached('text', readText);
+  function clearing(k, test) {
+    var f = H[k];
+    if (typeof f === 'function') H[k] = function () { if (fsc.on && (!test || test.apply(null, arguments))) fscClear(); return f.apply(this, arguments); };
+  }
+  ['writeFile', 'mkdir', 'mkdtemp', 'rmdir', 'unlink', 'rename', 'symlink', 'copyFile', 'chmod', 'utimes', 'truncate',
+   'ftruncate', 'spawn', 'spawnSync', 'unixListen'].forEach(function (k) { clearing(k); });
+  clearing('open', function (p, flags) { return (flags & (C.O_WRONLY | C.O_RDWR | C.O_CREAT | C.O_TRUNC | C.O_APPEND)) !== 0; });
+  clearing('write', function (fd) { return fd > 2; });
+  G.__hostOnStdin = function () { if (fsc.on) { fsc.on = false; fscClear(); } }; // bootstrap.js __hostEvent
+})();
 fs.realpathSync = function (p, o) { var r = H.realpath(P(p)); return encOf(o) === 'buffer' ? Buffer.from(r) : r; };
 fs.realpathSync.native = fs.realpathSync;
 fs.readlinkSync = function (p) { return H.readlink(P(p)); };

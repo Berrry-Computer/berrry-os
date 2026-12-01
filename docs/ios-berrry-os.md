@@ -2416,17 +2416,114 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
     - It embeds the 246 non-JS assets (skills, templates; zstd ones
       decompressed) as `globalThis.__ccBunfs`.
     - The output is pure ASCII.
-  - The first line is `// berrry-claude-ios-flat 1 version=<v>`. `bootstrap.js`
-    sees it and does the following:
+  - The first line is `// berrry-claude-ios-flat 2 version=<v>`. Line 2 opens
+    the CommonJS wrapper and the file ends with `})`, so `host.compileFile`
+    evaluates it through a memory-mapped `JSScript` (no read, no string copy;
+    about 40ms of a cold start on the iPad). The last statement calls the CLI
+    entry through `globalThis.__ccDeferEntry` when the host sets it (warm
+    context). `prepare-claude-ios.sh` rewraps a format-1 file in place
+    (`flatten-claude-bundle.mjs --rewrap`). `bootstrap.js` sees the marker and
+    does the following:
     - It skips the `using` lowering and its cache. A new bundle has a new
       header and nothing derived from it is cached, so no stale cache can
       survive an upgrade.
-    - It compiles the file with the native `host.compileFile`, which hands the
-      UTF-8 bytes straight to JSC. An ASCII source stays an 8-bit JSC string,
+    - It compiles the file with the native `host.compileFile`, which maps it
+      or hands the UTF-8 bytes straight to JSC. An ASCII source stays an 8-bit JSC string,
       so RSS is 316MB instead of 806MB through an NSString.
     - It serves fs calls under `/$bunfs/root/` (stat, readFile, readdir,
       realpath, open, read-only) from the embedded table.
   - Startup: `--version` takes about 1.6s to compile with the JIT off.
+  - Split bundle (opt-in, `tools/ios/claude-flat-split.mjs`):
+    `node tools/ios/flatten-claude-bundle.mjs --post --split HOT cli.js out/cli.js`
+    (or `--split HOT` on a full flatten; `--bunfs-file` alone moves only the
+    assets). Default output is unchanged.
+    - `out/cli.bunfs.json`: the 6.4MB asset table. The bundle keeps
+      `__ccBunfs = {root, version, get files()}`; the getter reads and parses
+      the side file on first `/$bunfs/root` access and caches it.
+    - `out/cli.cold.js`: every `__esm` chunk not in HOT (2.1.310: 1189 of
+      2536 chunks + 11656 functions, 18.6MB of 56.8MB). Hot keeps a stub per chunk
+      (`__esm({"path"(){return __ccLC("id"),__ccB_chunk_id()}})`) and a `var`
+      for every moved name. The first stub call reads the cold file
+      (`host.readFileAscii`, 8-bit) and evaluates it once with a strict direct
+      eval inside the bundle's scope: bodies become `__ccB_*=function(){...}`,
+      functions `f=function f(){...}`. A cold function named by any hot code
+      stays hot (scope-aware fixpoint; 1 for 2.1.310); `__export` getters of a
+      cold chunk count only if hot code reads its exports object without the
+      `(init_chunk_X(), chunk_X_exports)` guard (none do).
+    - The hot file (32.1MB) stays flat 2, so it is still memory-mapped.
+    - HOT: chunk names, or profile JSONs (`CLAUDE_HOST_PROFILE`) whose `esm`
+      list comes from a `--trace` bundle run to the prompt, or whose
+      `coldInits` lists the cold stubs a split bundle ran. Profile both the
+      start and a short idle after `❯` (2.1.310 cold-loads 12 more chunks
+      there), else the load lands under the user's first keys.
+    - Mac host, JIT off, to `❯` (6 interleaved runs, median; a loaded Mac):
+      flat 2 2163ms / JSC evaluate 864ms / 266MB, + bunfs file 1955ms /
+      821ms / 272MB, + split 1741ms / 559ms / 243MB. The cold load moves to
+      the first prompt or the first cold UI (`/help`): read 50-100ms + eval
+      370-530ms on the Mac.
+    - Cold preload (on by default with a split bundle): the bundle calls
+      `__ccColdReady(path, evaluate)` at its top level; 50ms after the first
+      `❯` reaches stdout, `bootstrap.js` reads `cli.cold.js` off the loop
+      thread (`host.readFileAsciiAsync`) and evaluates it one ~512KB part
+      per loop turn (`//@berrry-cold-part` lines, 32 parts for 2.1.310), so a
+      key typed meanwhile waits for one part at most. A cold init that comes
+      first evaluates the remaining parts synchronously.
+      `CLAUDE_HOST_COLD_PRELOAD=0` turns it off, `=N` waits N ms. An older
+      host ignores both (the call is guarded, the markers are comments).
+      Mac, 5 interleaved runs, first-prompt answer on the mock: 1600 -> 1063ms
+      and 1384 -> 769ms in two rounds; the idle RSS after `❯` grows by about
+      60MB (the cold code it would load at the first prompt anyway).
+  - Flattener passes after `--split` (`tools/ios/claude-flat-split.mjs`):
+    - Hoist (default on, `--no-hoist`): the function expressions in large
+      `__esm` init bodies (2.1.310: 1973 functions, 2.80MB, out of 183
+      bodies) move to top-level `__hiN` declarations, so JSC does not
+      re-lex them when the init runs. The output stays flat 2, wrapped.
+    - `--stubs MANIFEST` (opt-in): applies a lazy-chunk stub manifest
+      (2.1.310: 269/269 items, 20747 edits). It is refused when the manifest
+      version differs from the bundle's.
+    - `--program` (opt-in): drops the CommonJS wrapper. Line 1 ends in
+      ` program`; `bootstrap.js` sets `exports/require/module/__filename/
+      __dirname` as globals and `host.compileFile(path, true)` runs the file
+      as a program, parsing the body once. It is refused when a top-level name
+      would shadow a global or the top level uses `this`/`arguments`. It
+      needs a host with this change: an older one fails on such a file.
+    - `--bench-drop-plugins all|NAME,...|time`: BENCH ONLY, never shipped.
+      It drops the built-in `cc-plugin-*` registrations (line 1 gets
+      ` bench-only`); `time` drops none and writes the load ms per plugin
+      to stderr.
+    - Mac, JIT off, to `❯`, median of 5 interleaved runs (load average
+      8-16, so about +-300ms noise). Each cell is ms to `❯` / first-prompt
+      answer ms / RSS at `❯`:
+      | variant | round 1 | round 2 |
+      | --- | --- | --- |
+      | flat 2 | 4566 / 859 / 234MB | |
+      | split | 3113 / 1384 / 235MB | |
+      | + fs cache | 2422 / 1068 / 239MB | 2512 / 1220 / 236MB |
+      | + preload | 2482 / 769 / 241MB | |
+      | + hoist, no preload | | 2568 / 1600 / 205MB |
+      | + hoist | 2594 / 680 / 242MB | 2440 / 1063 / 215MB |
+      | + stubs | | 2773 / 759 / 232MB |
+      | + program | 2345 / 655 / 249MB | 2688 / 913 / 210MB |
+      | + program + stubs | 1889 / 956 / 246MB | |
+      | + program, no plugins | | 2933 / 816 / 236MB |
+      - Neither stubs nor program beat the noise, so both stay opt-in.
+      - Plugin load (`time`, 3 runs) is 15-25ms for all 12 together:
+        claude-test 5-10ms, you-should-know 2.5-3ms, diff 1-3ms, and under
+        3ms each for the rest.
+      - The functional checks passed on hoist, program and stubs: `--version`,
+        start to `❯`, a mock round trip, `/help`, `-p hi`, `--resume`, and the
+        Read/Edit/Bash round trip, with and without
+        `--dangerously-skip-permissions`.
+  - Startup fs cache (`js/node.js`): for 4s after start
+    (`CLAUDE_HOST_FS_CACHE_MS`, 0 = off), and only until the first stdin
+    byte, `stat`/`lstat`, `realpath`, `readdir` and UTF-8 `readFile` of
+    absolute paths are memoized, ENOENT included. Any write, mkdir, unlink,
+    rename, symlink, chmod, utimes or truncate clears the whole cache, as
+    does an open for writing or a spawn. While a child runs, nothing is
+    cached. Without the cache, startup on the split bundle makes 779 stats
+    (247 unique), 84 readFiles (62 unique) and 56 readdirs (12 unique).
+    `normalizeString` results are memoized (4096 entries, then reset). The
+    `$bunfs` wrapper skips any path whose second character is not `$`.
 - Upload to the iPad: the script prints this command, and `--upload` runs it:
   `ios-deploy --id 00008103-0009313214D0801E --no-wifi --bundle_id
   com.berrry.os --upload build/claude-ios/<version>/cli.js --to

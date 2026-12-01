@@ -117,9 +117,30 @@ Module._load = function (req, parent, ...rest) {
 
 // 'ws' — used for MCP websocket connections. Load the real package from a
 // vendored copy sitting next to this shim. Pure JS, ~130KB, no native deps.
+// Claude requires it at module init (`__toESM(require("ws"))`, 4 chunks) but
+// uses it only for MCP/voice/remote sockets, so hand out a proxy that loads
+// the 14 files on first real use (~19 ms of a cold start on an iPad). The
+// key list is ws 8's exports, so esbuild's __copyProps makes the same getters.
 virtualModule('ws', () => {
   const path = require('path');
-  return require(path.join(__dirname, 'vendor', 'ws'));
+  let real = null;
+  const load = () => real || (real = require(path.join(__dirname, 'vendor', 'ws')));
+  const KEYS = ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED', 'createWebSocketStream', 'Server', 'Receiver', 'Sender', 'WebSocket', 'WebSocketServer'];
+  const target = function WebSocket() {};
+  return new Proxy(target, {
+    get: (t, k) => (k === '__esModule' ? undefined : load()[k]),
+    has: (t, k) => k in t || KEYS.includes(k) || k in load(),
+    ownKeys: (t) => Reflect.ownKeys(t).concat(KEYS),
+    getOwnPropertyDescriptor: (t, k) => {
+      const own = Reflect.getOwnPropertyDescriptor(t, k);
+      if (own) return own;
+      if (KEYS.includes(k)) return { configurable: true, enumerable: true, writable: true, value: undefined };
+      return Reflect.getOwnPropertyDescriptor(load(), k);
+    },
+    construct: (t, args, nt) => Reflect.construct(load(), args, nt === t ? load() : nt),
+    apply: (t, self, args) => Reflect.apply(load(), self, args),
+    set: (t, k, v) => { load()[k] = v; return true; },
+  });
 });
 
 // 'undici' — claude uses for some HTTP calls; node has globalThis.fetch

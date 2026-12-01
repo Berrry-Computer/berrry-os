@@ -50,6 +50,14 @@
 + (NSString *)parseNodeArguments:(NSArray<NSString *> *)arguments script:(NSString **)script
                             argv:(NSArray<NSString *> **)argv eval:(NSString **)eval print:(BOOL *)print
                            stdin:(BOOL *)fromStdin;
+// Warm context (set before -run): a format-2 bundle runs its top level and
+// stops before the CLI entry; warmReady is called on the loop thread then.
+// -adopt... (thread-safe) starts the entry with a real command's argv, env
+// and stdio. cwd and the bundle must be the ones the host started with.
+@property(nonatomic) BOOL warm;
+@property(nonatomic, copy) void (^warmReady)(void);
+- (void)adoptArguments:(NSArray<NSString *> *)arguments environment:(NSDictionary<NSString *, NSString *> *)environment
+                 input:(int)input output:(int)output errors:(int)errors onLoop:(void (^)(void))onLoop;
 - (int)run;
 // Thread-safe. Wakes the loop and ends it with status 130.
 - (void)cancel;

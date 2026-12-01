@@ -359,6 +359,23 @@ static NSArray *statArray(const struct stat *st) {
     [_condition signal];
     [_condition unlock];
 }
+- (void)adoptArguments:(NSArray<NSString *> *)arguments environment:(NSDictionary<NSString *, NSString *> *)environment
+                 input:(int)input output:(int)output errors:(int)errors onLoop:(void (^)(void))onLoop {
+    arguments = [arguments copy]; environment = [environment copy];
+    __weak BerrryClaudeHost *weakSelf = self;
+    [self post:^{
+        BerrryClaudeHost *s = weakSelf;
+        if (!s) return;
+        // On the loop thread, so no native read/write sees half the swap.
+        s->_arguments = arguments; s->_environment = environment;
+        s->_input = input; s->_output = output; s->_errors = errors;
+        s->_startMs = nowMs();
+        if (onLoop) onLoop();
+        JSValue *adopt = s->_ctx[@"__hostAdopt"];
+        if (adopt.isObject) [adopt callWithArguments:@[arguments, BerrryVirtualEnvironment(environment), @(s->_startMs)]];
+        else { dprintf(errors, "claude: warm context not ready\n"); [s->_condition lock]; s->_exiting = YES; s->_exitCode = 70; [s->_condition unlock]; }
+    }];
+}
 - (void)retain_ { [_condition lock]; _pending++; [_condition unlock]; }
 - (void)release_ { [_condition lock]; _pending--; [_condition signal]; [_condition unlock]; }
 - (void)cancel {
@@ -432,6 +449,85 @@ static NSArray *statArray(const struct stat *st) {
         NSString *s = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         if (!s) s = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
         return [JSValue valueWithObject:s inContext:JSContext.currentContext];
+    };
+    // A pure-ASCII file (a split flat bundle's side files) as an 8-bit JS
+    // string: no UTF-16 copy of tens of MB. Non-ASCII -> undefined.
+    host[@"readFileAscii"] = ^JSValue *(NSString *path) {
+        JSContext *ctx = JSContext.currentContext;
+        int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) { throwErrno(errno, @"open", path); return nil; }
+        struct stat st;
+        if (fstat(fd, &st) || S_ISDIR(st.st_mode)) { close(fd); throwErrno(EISDIR, @"read", path); return nil; }
+        size_t len = (size_t)st.st_size, got = 0;
+        char *buf = malloc(len + 1);
+        if (!buf) { close(fd); throwErrno(ENOMEM, @"read", path); return nil; }
+        while (got < len) {
+            ssize_t n = read(fd, buf + got, len - got);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            got += n;
+        }
+        close(fd);
+        buf[got] = 0;
+        BOOL ascii = got == len;
+        for (size_t i = 0; ascii && i < got; i++) if (!buf[i] || (unsigned char)buf[i] > 0x7f) ascii = NO;
+        if (!ascii) { free(buf); return [JSValue valueWithUndefinedInContext:ctx]; }
+        JSStringRef str = JSStringCreateWithUTF8CString(buf);
+        free(buf);
+        JSValueRef v = JSValueMakeString(ctx.JSGlobalContextRef, str);
+        JSStringRelease(str);
+        return [JSValue valueWithJSValueRef:v inContext:ctx];
+    };
+    // readFileAsciiAsync(path, callback): readFileAscii off the loop thread;
+    // callback(text | undefined (not ASCII) | Error) runs on the loop. Does
+    // not keep the loop alive: if the run ends first, the callback never runs.
+    host[@"readFileAsciiAsync"] = ^(NSString *path, JSValue *callback) {
+        BerrryClaudeHost *s = weakSelf;
+        if (!s) return;
+        NSString *fsPath = [path copy];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            int err = 0;
+            char *buf = NULL;
+            size_t got = 0;
+            int fd = open(fsPath.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+            struct stat st;
+            if (fd < 0) err = errno;
+            else if (fstat(fd, &st) || S_ISDIR(st.st_mode)) err = EISDIR;
+            else if (!(buf = malloc((size_t)st.st_size + 1))) err = ENOMEM;
+            else {
+                size_t len = (size_t)st.st_size;
+                while (got < len) {
+                    ssize_t n = read(fd, buf + got, len - got);
+                    if (n < 0 && errno == EINTR) continue;
+                    if (n <= 0) break;
+                    got += n;
+                }
+                if (got != len) err = EIO;
+                buf[got] = 0;
+            }
+            if (fd >= 0) close(fd);
+            BOOL ascii = !err;
+            for (size_t i = 0; ascii && i < got; i++) if (!buf[i] || (unsigned char)buf[i] > 0x7f) ascii = NO;
+            if (err && buf) { free(buf); buf = NULL; }
+            // Freed with the block, so a block the loop never runs frees it too.
+            NSData *data = buf ? [NSData dataWithBytesNoCopy:buf length:got + 1 freeWhenDone:YES] : nil;
+            BerrryClaudeHost *s2 = weakSelf;
+            if (!s2) return;
+            [s2 post:^{
+                JSContext *ctx = callback.context;
+                JSValue *arg;
+                if (err) {
+                    JSValue *make = ctx[@"__hostErrno"];
+                    arg = [make callWithArguments:@[@(err), @(errnoName(err)), @(strerror(err)), @"read", fsPath]];
+                } else if (!ascii) arg = [JSValue valueWithUndefinedInContext:ctx];
+                else {
+                    JSStringRef str = JSStringCreateWithUTF8CString(data.bytes);
+                    arg = [JSValue valueWithJSValueRef:JSValueMakeString(ctx.JSGlobalContextRef, str) inContext:ctx];
+                    JSStringRelease(str);
+                }
+                [callback callWithArguments:@[arg]];
+            }];
+        });
     };
     host[@"writeFile"] = ^(NSString *path, JSValue *data, int flags, int mode) {
         int fd = open(path.fileSystemRepresentation, flags | O_CLOEXEC, mode ?: 0666);
@@ -1437,10 +1533,13 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
     // Same, straight from a file. For the 50+ MB flattened bundle: the bytes
     // go to JSC as one UTF-8 C string, so pure-ASCII source stays an 8-bit
     // JSC string (an NSString round trip makes a UTF-16 copy, ~2x the RSS).
-    host[@"compileFile"] = ^JSValue *(NSString *path) {
+    // compileFile(path, true): the file is a program (flatten --program): it
+    // is evaluated (run) as is, and its completion value is returned.
+    host[@"compileFile"] = ^JSValue *(NSString *path, JSValue *asProgram) {
         JSContext *ctx = JSContext.currentContext;
         BerrryClaudeHost *s = weakSelf;
         double t0 = nowMs();
+        BOOL program = asProgram.isBoolean && asProgram.toBool;
         static const char prefix[] = "(function (exports, require, module, __filename, __dirname) {";
         static const char suffix[] = "\n})";
         // A bundle whose second line opens the wrapper is already `(function (...) {...})`.
@@ -1453,6 +1552,7 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
             char *nl = hn > 0 ? strchr(head, '\n') : NULL;
             prewrapped = nl && !strncmp(nl + 1, prefix, sizeof prefix - 1);
         }
+        if (program) prewrapped = YES; // no wrapper to add
         if (prewrapped && NSClassFromString(@"JSScript") && [ctx respondsToSelector:@selector(evaluateJSScript:)]) {
             // Prototype: the file already is `(function (...) {...})`; JSC maps it, no copy.
             NSError *error = nil;
@@ -1469,7 +1569,8 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
         if (fd < 0) { throwErrno(errno, @"open", path); return nil; }
         struct stat st;
         if (fstat(fd, &st) || st.st_size <= 0) { close(fd); throwErrno(EINVAL, @"read", path); return nil; }
-        size_t len = (size_t)st.st_size, pre = sizeof prefix - 1, suf = sizeof suffix - 1;
+        // A prewrapped bundle already carries the wrapper (no JSScript: evaluate it as is).
+        size_t len = (size_t)st.st_size, pre = prewrapped ? 0 : sizeof prefix - 1, suf = prewrapped ? 0 : sizeof suffix - 1;
         char *buf = malloc(pre + len + suf + 1);
         if (!buf) { close(fd); throwErrno(ENOMEM, @"read", path); return nil; }
         memcpy(buf, prefix, pre);
@@ -1483,7 +1584,7 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
         close(fd);
         double t1 = nowMs();
         if (got != len || memchr(buf + pre, 0, len)) { free(buf); throwErrno(EIO, @"read", path); return nil; }
-        memcpy(buf + pre + len, suffix, suf + 1);
+        if (suf) memcpy(buf + pre + len, suffix, suf + 1); else buf[pre + len] = 0;
         JSStringRef source = JSStringCreateWithUTF8CString(buf);
         free(buf);
         double t2 = nowMs();
@@ -1556,6 +1657,10 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
                 host[@"evalName"] = _evalName ?: @"[eval]";
                 host[@"evalPrint"] = @(_evalPrint);
             }
+        }
+        if (_warm) {
+            host[@"warm"] = @YES;
+            host[@"warmReady"] = ^{ BerrryClaudeHost *s = weakSelf; if (s.warmReady) s.warmReady(); };
         }
         host[@"env"] = BerrryVirtualEnvironment(_environment);
         _ctx[@"__host"] = host;

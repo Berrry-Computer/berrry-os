@@ -47,8 +47,19 @@
     }
     return '/' + out.join('/');
   }
-  function isFile(p) { var st = H.stat(p, true, false); return !!st && (st[2] & 0xF000) === 0x8000; }
-  function isDir(p) { var st = H.stat(p, true, false); return !!st && (st[2] & 0xF000) === 0x4000; }
+  // The host directory is the read-only app bundle: remember its stats, and
+  // keep bare requests from host files inside it (its deps are vendored), so
+  // resolving the runtime's ~60 modules does not probe the same paths and every
+  // ancestor node_modules again (~380 of 600 startup stats on an iPad).
+  var hostStat = Object.create(null), HOST_PREFIX = HOST_DIR + '/';
+  function statOf(p) {
+    if (p.slice(0, HOST_PREFIX.length) !== HOST_PREFIX) return H.stat(p, true, false);
+    var st = hostStat[p];
+    if (st === undefined) st = hostStat[p] = H.stat(p, true, false) || 0;
+    return st || null;
+  }
+  function isFile(p) { var st = statOf(p); return !!st && (st[2] & 0xF000) === 0x8000; }
+  function isDir(p) { var st = statOf(p); return !!st && (st[2] & 0xF000) === 0x4000; }
   function resolveFile(p) {
     if (isFile(p)) return p;
     if (isFile(p + '.js')) return p + '.js';
@@ -69,11 +80,11 @@
     if (request.slice(0, 2) === './' || request.slice(0, 3) === '../' || request === '.' || request === '..')
       return resolveFile(normalize(fromDir + '/' + request));
     var name = request.replace(/\/$/, '');
-    var dir = fromDir;
+    var dir = fromDir, inHost = (fromDir + '/').slice(0, HOST_PREFIX.length) === HOST_PREFIX;
     for (;;) {
       var r = resolveFile(dir + '/node_modules/' + name);
       if (r) return r;
-      if (dir === '/' || !dir) break;
+      if (dir === '/' || !dir || (inHost && dir === HOST_DIR)) break;
       dir = dirname(dir);
     }
     return resolveFile(VENDOR + '/' + name);
@@ -241,9 +252,13 @@
     var size = isDir ? 0 : bunfsBytes(bunfsFiles()[rel]).length;
     return [0, 0, isDir ? 0x41ed : 0x8124, 1, 0, 0, 0, size, 4096, Math.ceil(size / 512), t, t, t, t];
   }
+  // Called for every stat/read/realpath at startup (~850 by the prompt):
+  // anything that is not a string starting with '/$' (every '/$bunfs/root'
+  // path does) goes straight to the native call.
   function wrapNative(name, fn) {
     var orig = H[name];
     H[name] = function (p) {
+      if (typeof p !== 'string' || p.charCodeAt(1) !== 36) return orig.apply(H, arguments);
       var rel = bunfsRel(p);
       if (rel === null || !bunfsFiles()) return orig.apply(H, arguments);
       return fn.apply(null, [rel].concat(Array.prototype.slice.call(arguments)));
@@ -300,6 +315,86 @@
     return (mainModule ? makeRequire(mainModule) : makeRequire(new Module(H.cwd() + '/[eval]', null)))(id);
   };
   G.__ccRequire.resolve = function (id) { return bunfsRel(id) !== null ? id : Module._resolveFilename(id, mainModule); };
+
+  // Side files of a split flat bundle (flatten-claude-bundle.mjs --split /
+  // --bunfs-file): <cli>.bunfs.json, read when /$bunfs is first touched, and
+  // <cli>.cold.js, the chunks no cold start ran, read and evaluated (by the
+  // bundle, in its own scope) on the first call of one of their inits.
+  // readFileAscii keeps the text an 8-bit JSC string (half the memory).
+  G.__ccReadText = function (p) { var s = H.readFileAscii ? H.readFileAscii(p) : undefined; return typeof s === "string" ? s : H.readFileUtf8(p); };
+  // The cold file is cut into ~512 KB parts (COLD_PART lines). The bundle
+  // calls __ccColdReady(path, evaluate) at its top level; once the first `❯`
+  // is on stdout the host reads the file off the loop thread and evaluates it
+  // a part per loop turn (a key typed meanwhile waits for one part at most),
+  // so the first prompt does not pay for it. __ccLoadCold, the bundle's first
+  // call of a cold init, evaluates whatever is left, synchronously.
+  // CLAUDE_HOST_COLD_PRELOAD=0: no preload; =N: start N ms after the prompt
+  // (default 50).
+  var COLD_PART = '//@berrry-cold-part\n';
+  var cold = null;
+  function coldState(p, evaluate) {
+    if (!cold || cold.path !== p) cold = { path: p, evaluate: evaluate, parts: null, next: 0, readMs: 0, evalMs: 0, preloaded: 0, reading: false, done: false };
+    return cold;
+  }
+  function coldParts(text) { var a = text.split(COLD_PART); return a; }
+  G.__ccLoadCold = function (p, evaluate, why) {
+    var c = coldState(p, evaluate), t0 = H.now(), read = 0;
+    if (!c.parts) { c.parts = coldParts(G.__ccReadText(p)); read = H.now() - t0; c.readMs += read; }
+    var t1 = H.now(), left = c.parts.length - c.next;
+    while (c.next < c.parts.length) { var part = c.parts[c.next]; c.parts[c.next++] = null; evaluate(part); }
+    c.done = true;
+    var ms = H.now() - t1;
+    c.evalMs += ms;
+    G.__ccCold = { why: why, at: t0, readMs: c.readMs, evalMs: c.evalMs, syncMs: read + ms, parts: c.parts.length, preloadedParts: c.parts.length - left };
+    report('cold code for ' + why + ': read ' + Math.round(read) + ' ms, eval ' + Math.round(ms) + ' ms (' + left + '/' + c.parts.length + ' parts left by the preload)');
+  };
+  G.__ccColdReady = function (p, evaluate) {
+    var c = coldState(p, evaluate), env = H.env, delay = env.CLAUDE_HOST_COLD_PRELOAD;
+    if (delay === '0') return;
+    delay = delay == null || delay === '' ? 50 : +delay;
+    var write = H.write, armed = true;
+    function hasPrompt(d) {
+      if (typeof d === 'string') return d.indexOf('\u276f') >= 0;
+      if (d && d.byteLength) {
+        var u = d instanceof Uint8Array ? d : new Uint8Array(d.buffer || d, d.byteOffset || 0, d.byteLength);
+        for (var i = 0; i + 2 < u.length; i++) if (u[i] === 0xE2 && u[i + 1] === 0x9D && u[i + 2] === 0xAF) return true;
+      }
+      return false;
+    }
+    function step() {
+      if (c.done) return;
+      if (c.next >= c.parts.length) { c.done = true; c.preloaded = H.now(); report('cold code preloaded: read ' + Math.round(c.readMs) + ' ms, eval ' + Math.round(c.evalMs) + ' ms in ' + c.parts.length + ' parts'); return; }
+      var t = H.now(), part = c.parts[c.next];
+      c.parts[c.next++] = null;
+      c.evaluate(part);
+      c.evalMs += H.now() - t;
+      G.setTimeout(step, 1);
+    }
+    function start() {
+      if (c.parts || c.reading) return;
+      var t = H.now();
+      function got(text) {
+        c.reading = false;
+        if (c.parts) return; // __ccLoadCold got there first
+        if (typeof text !== 'string') return; // unreadable or not ASCII: leave it to __ccLoadCold
+        c.readMs = H.now() - t;
+        c.parts = coldParts(text);
+        G.setTimeout(step, 1);
+      }
+      c.reading = true;
+      if (H.readFileAsciiAsync) H.readFileAsciiAsync(p, function (text) { guard(got, null, [text]); });
+      else got(G.__ccReadText(p));
+    }
+    H.write = function (fd, d) {
+      if (armed && fd === 1 && hasPrompt(d)) {
+        armed = false;
+        if (H.write === hook) H.write = write;
+        G.setTimeout(start, delay);
+      }
+      return write.apply(H, arguments);
+    };
+    var hook = H.write;
+  };
 
   // ---------------------------------------------------------------- timers + loop
   var timers = [];          // sorted by when, then seq
@@ -418,6 +513,7 @@
   var handlers = { fetch: Object.create(null), child: Object.create(null), stdin: Object.create(null), net: Object.create(null), tty: Object.create(null) };
   G.__hostHandlers = handlers;
   G.__hostEvent = function (kind, id, a, b, c, d) {
+    if (kind === 'stdin' && G.__hostOnStdin) G.__hostOnStdin();
     var h = handlers[kind] && handlers[kind][id];
     if (h) guard(h, undefined, [a, b, c, d]);
   };
@@ -453,7 +549,10 @@
       // already one CJS body with `using` lowered by esbuild, so it compiles
       // as-is; there is no transform and nothing to cache.
       if (H.compileFile) {
-        runScript(H.compileFile(script), script, env);
+        // flatten --program: no wrapper; the file runs as a program with the
+        // CommonJS names as globals (runScript), so its body is parsed once.
+        var program = / program\s*$/.test(head.slice(0, head.indexOf('\n')));
+        runScript(program ? null : H.compileFile(script), script, env);
         return;
       }
       body = H.readFileUtf8(script);
@@ -492,7 +591,23 @@
     // as a warm context would when `claude` is typed.
     // CLAUDE_HOST_DEFER_ENTRY=stdin: say `[berrry-warm]` on stderr and run the
     // entry on the first stdin read (the keypress that stands in for `claude`).
-    if (env.CLAUDE_HOST_DEFER_ENTRY) G.__ccDeferEntry = function (entry) {
+    // Warm context (H.warm, ClaudeHost -warm): hold the loop open after the
+    // top level, say so, and run the entry when the native side adopts a
+    // real `claude` command (argv/env rebound, stdio swapped natively).
+    if (H.warm) G.__ccDeferEntry = function (entry) {
+      G.__hostRef(1);
+      G.__hostAdopt = function (argv, newEnv, startMs) {
+        delete G.__hostAdopt;
+        G.__hostWarmRss = H.rss ? H.rss() : 0;
+        if (G.__hostRebind) G.__hostRebind(argv, newEnv);
+        G.__hostRef(-1);
+        report('entry');
+        G.__hostEntryMs = startMs || H.now();
+        entry();
+      };
+      if (H.warmReady) G.setTimeout(function () { H.warmReady(); }, 0);
+    };
+    else if (env.CLAUDE_HOST_DEFER_ENTRY) G.__ccDeferEntry = function (entry) {
       function go() { report('entry'); G.__hostEntryMs = H.now(); entry(); }
       if (env.CLAUDE_HOST_DEFER_ENTRY !== 'stdin') { G.setTimeout(go, +env.CLAUDE_HOST_DEFER_ENTRY); return; }
       G.setTimeout(function () {
@@ -503,7 +618,12 @@
         H.write(2, '[berrry-warm rss=' + Math.round(G.__hostWarmRss / 1048576) + 'MB]\r\n', -1);
       }, 0);
     };
-    fn.call(mainModule.exports, mainModule.exports, mainRequire, mainModule, script, dirname(script));
+    if (fn) fn.call(mainModule.exports, mainModule.exports, mainRequire, mainModule, script, dirname(script));
+    else {
+      G.exports = mainModule.exports; G.require = mainRequire; G.module = mainModule;
+      G.__filename = script; G.__dirname = dirname(script);
+      H.compileFile(script, true);
+    }
     report('cli.js top level done');
   }
 
