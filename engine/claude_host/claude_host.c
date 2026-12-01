@@ -894,6 +894,8 @@ static JSValue f_watchStart(JSContext *ctx, JSValueConst this, int argc, JSValue
 
 /* ------------------------------------------------------------ loader */
 
+static char *slurp(const char *path, size_t *n);
+
 static const char wrap_prefix[] = "(function (exports, require, module, __filename, __dirname) {";
 static const char wrap_suffix[] = "\n})";
 
@@ -908,12 +910,66 @@ static JSValue compile_wrapped(JSContext *ctx, const char *src, size_t n, const 
     free(buf);
     return fn;
 }
+/* Precompiled modules. `claude-qjs --compile-module SRC OUT.qbc` writes the
+ * wrapped module (the function compile_wrapped makes) as QuickJS bytecode
+ * behind a one-line header naming the source it came from:
+ *   // berrry-qjs-module v1 len=<bytes> fnv=<fnv-1a 32 hex> strip=<0|1|2>\n
+ * compile(src, name) uses <name>.qbc when it exists and matches src (same
+ * length and hash), so a stale .qbc is ignored rather than run. Parsing a
+ * multi-megabyte source is the one long step that cannot yield (QuickJS has
+ * no interrupt check in its parser): just-bash's 6.7 MB jb.cjs took 17 s of
+ * guest time on bare metal under QEMU, with the whole kernel stopped. */
+static uint32_t fnv1a(const char *p, size_t n) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) { h ^= (uint8_t)p[i]; h *= 16777619u; }
+    return h;
+}
+
+static JSValue load_module_bytecode(JSContext *ctx, const char *src, size_t n, const char *name) {
+    char path[1024];
+    if (snprintf(path, sizeof path, "%s.qbc", name) >= (int)sizeof path) return JS_UNDEFINED;
+    struct stat st;
+    if (stat(path, &st) != 0) return JS_UNDEFINED;
+    size_t bl;
+    char *b = slurp(path, &bl);
+    if (!b) return JS_UNDEFINED;
+    char *nl = memchr(b, '\n', bl < 256 ? bl : 256);
+    unsigned long len = 0, fnv = 0;
+    if (!nl || strncmp(b, "// berrry-qjs-module v1 ", 24) ||
+        sscanf(b + 24, "len=%lu fnv=%lx", &len, &fnv) != 2 || len != n || (uint32_t)fnv != fnv1a(src, n)) {
+        free(b);
+        return JS_UNDEFINED;
+    }
+    size_t off = (size_t)(nl + 1 - b);
+    JSValue obj = JS_ReadObject(ctx, (const uint8_t *)b + off, bl - off, JS_READ_OBJ_BYTECODE);
+    free(b);
+    if (JS_IsException(obj)) return obj;
+    return JS_EvalFunction(ctx, obj);
+}
+
 static JSValue f_compile(JSContext *ctx, JSValueConst this, int argc, JSValueConst *argv) {
     size_t n;
     const char *src = JS_ToCStringLen(ctx, &n, ARG(0));
     if (!src) return JS_EXCEPTION;
     const char *name = JS_ToCString(ctx, ARG(1));
-    JSValue fn = compile_wrapped(ctx, src, n, name ? name : "<anonymous>");
+    ClaudeHost *h = H_(ctx);
+    double a = h->pf->mono_ns() / 1e6;
+    JSValue fn = JS_UNDEFINED;
+    int from_bc = 0;
+    if (name && n >= 65536) {
+        fn = load_module_bytecode(ctx, src, n, name);
+        from_bc = !JS_IsUndefined(fn);
+    }
+    if (!from_bc) fn = compile_wrapped(ctx, src, n, name ? name : "<anonymous>");
+    double ms = h->pf->mono_ns() / 1e6 - a;
+    if (ms >= 100 || from_bc) {
+        char note[200];
+        snprintf(note, sizeof note, "compile %s: %zu B source, %s %.0f ms", name ? name : "<anonymous>", n,
+                 from_bc ? "bytecode" : "parsed", ms);
+        JSValue s = JS_NewString(ctx, note);
+        f_report(ctx, JS_UNDEFINED, 1, &s);
+        JS_FreeValue(ctx, s);
+    }
     JS_FreeCString(ctx, src);
     if (name) JS_FreeCString(ctx, name);
     return fn;
@@ -1467,6 +1523,50 @@ void claude_host_free(ClaudeHost *h) {
 }
 
 /* ------------------------------------------------------------ bytecode */
+
+int claude_host_compile_module(const char *src_path, const char *name, const char *out_path, int strip) {
+    size_t n;
+    char *src = slurp(src_path, &n);
+    if (!src) { fprintf(stderr, "cannot read %s\n", src_path); return 1; }
+    /* the loader drops a #! line before compile (bootstrap.js loadFile) */
+    if (n >= 2 && src[0] == '#' && src[1] == '!') {
+        size_t e = 0;
+        while (e < n && src[e] != '\n') e++;
+        memmove(src, src + e, n - e + 1);
+        n -= e;
+    }
+    JSRuntime *rt = JS_NewRuntime();
+    JS_SetMaxStackSize(rt, 0);
+    JS_SetStripInfo(rt, strip == 1 ? JS_STRIP_SOURCE : strip > 1 ? JS_STRIP_DEBUG : 0);
+    JSContext *ctx = JS_NewContext(rt);
+    size_t pre = sizeof wrap_prefix - 1, suf = sizeof wrap_suffix - 1;
+    char *buf = malloc(pre + n + suf + 1);
+    memcpy(buf, wrap_prefix, pre);
+    memcpy(buf + pre, src, n);
+    memcpy(buf + pre + n, wrap_suffix, suf + 1);
+    JSValue v = JS_Eval(ctx, buf, pre + n + suf, name, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    free(buf);
+    if (JS_IsException(v)) {
+        JSValue e = JS_GetException(ctx);
+        const char *s = JS_ToCString(ctx, e);
+        fprintf(stderr, "%s: %s\n", src_path, s ? s : "?");
+        return 1;
+    }
+    size_t bl;
+    uint8_t *bc = JS_WriteObject(ctx, &bl, v, JS_WRITE_OBJ_BYTECODE);
+    FILE *out = fopen(out_path, "wb");
+    if (!out) { fprintf(stderr, "cannot write %s\n", out_path); return 1; }
+    fprintf(out, "// berrry-qjs-module v1 len=%zu fnv=%08x strip=%d\n", n, fnv1a(src, n), strip);
+    fwrite(bc, 1, bl, out);
+    fclose(out);
+    fprintf(stderr, "%s: %zu B source -> %zu B bytecode\n", src_path, n, bl);
+    js_free(ctx, bc);
+    JS_FreeValue(ctx, v);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+    free(src);
+    return 0;
+}
 
 int claude_host_compile_bundle(const char *chunks_path, const char *out_path, int strip, int verbose) {
     size_t n;

@@ -115,6 +115,9 @@ int claude_host_pending(ClaudeHost *h);
  * QuickJS bytecode container (.qbc). strip: 0 keep source, 1 strip source
  * (keep line numbers), 2 strip all debug info. Returns 0 on success. */
 int claude_host_compile_bundle(const char *chunks_path, const char *out_path, int strip, int verbose);
+/* One CommonJS module as bytecode for compile(src, name) to pick up from
+ * <name>.qbc (name: the path the host will load it under). */
+int claude_host_compile_module(const char *src_path, const char *name, const char *out_path, int strip);
 
 #ifdef __cplusplus
 }

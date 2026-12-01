@@ -2,6 +2,8 @@
  *
  *   claude-qjs --host-dir DIR --cli cli.chunks|cli.qbc [--timing] [--] args...
  *   claude-qjs --compile cli.chunks cli.qbc [--strip 0|1|2]
+ *   claude-qjs --compile-module mod.cjs NAME mod.cjs.qbc [--strip 0|1|2]
+ *       NAME: the path the host loads it under (/claude/host/just-bash/jb.cjs)
  *
  * tools/baremetal/claude/build-mac.sh builds it; tools/baremetal/claude/
  * stage-host.sh stages DIR. docs/baremetal-claude.md.
@@ -39,6 +41,11 @@ int main(int argc, char **argv) {
             for (int j = i + 3; j + 1 < argc; j++) if (!strcmp(argv[j], "--strip")) strip = atoi(argv[j + 1]);
             return claude_host_compile_bundle(argv[i + 1], argv[i + 2], strip, 1);
         }
+        if (!strcmp(a, "--compile-module") && i + 3 < argc) {
+            int st = 1;
+            for (int j = i + 4; j + 1 < argc; j++) if (!strcmp(argv[j], "--strip")) st = atoi(argv[j + 1]);
+            return claude_host_compile_module(argv[i + 1], argv[i + 2], argv[i + 3], st);
+        }
         if (!strcmp(a, "--host-dir") && i + 1 < argc) host_dir = argv[++i];
         else if (!strcmp(a, "--cli") && i + 1 < argc) cli = argv[++i];
         else if (!strcmp(a, "--timing")) timing = 1;
@@ -47,7 +54,8 @@ int main(int argc, char **argv) {
     }
     if (!host_dir || !cli) {
         fprintf(stderr, "usage: claude-qjs --host-dir DIR --cli cli.chunks|cli.qbc [--timing] -- args\n"
-                        "       claude-qjs --compile cli.chunks cli.qbc [--strip 0|1|2]\n");
+                        "       claude-qjs --compile cli.chunks cli.qbc [--strip 0|1|2]\n"
+                        "       claude-qjs --compile-module mod.cjs NAME mod.cjs.qbc [--strip 0|1|2]\n");
         return 2;
     }
     cfg.platform = claude_platform_posix();

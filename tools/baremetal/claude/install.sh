@@ -3,6 +3,8 @@
 # of build/baremetal/disk.img), where the kernel's `claude` command loads it:
 #   ::/claude/host/**     the JS runtime (stage-host.sh: js/ shims, bun/,
 #                         vendor/, qjs/ prelude, just-bash/ when built)
+#   ::/claude/host/just-bash/jb.cjs.qbc  just-bash precompiled (claude-qjs
+#                         --compile-module; the host checks it matches jb.cjs)
 #   ::/claude/cli.qbc     Claude Code's bundle as QuickJS bytecode
 #                         (claude-qjs --compile; not redistributable, never
 #                         committed, never in the boot image)
@@ -61,6 +63,15 @@ if [ -n "$QBC" ]; then
   [ -f "$QBC" ] || { echo "no $QBC" >&2; exit 1; }
   HOST="$(sh "$ROOT/tools/baremetal/claude/stage-host.sh" "$OUT/claude-host")"
   [ "$JB" = 1 ] || rm -rf "$HOST/just-bash"
+  # just-bash as bytecode (jb.cjs.qbc, next to jb.cjs): the host's compile()
+  # takes it instead of parsing 6.7 MB of JS, which froze the kernel for
+  # 17 s (guest) when Claude Code first spawned a shell after its TUI came up.
+  if [ -f "$HOST/just-bash/jb.cjs" ]; then
+    QJS_BIN="$ROOT/build/claude-qjs/claude-qjs"
+    [ -x "$QJS_BIN" ] || sh "$ROOT/tools/baremetal/claude/build-mac.sh" >/dev/null
+    "$QJS_BIN" --compile-module "$HOST/just-bash/jb.cjs" /claude/host/just-bash/jb.cjs \
+      "$HOST/just-bash/jb.cjs.qbc" --strip 1
+  fi
   mdeltree -i "$D" ::/claude >/dev/null 2>&1 || true
   mmd -i "$D" ::/claude
   mcopy -i "$D" -s "$HOST" ::/claude/host
