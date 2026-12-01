@@ -81,6 +81,9 @@ pub fn build(b: *std.Build) void {
     });
     kmod.addOptions("build_options", opts);
     kmod.addImport("engine_c", tc.createModule());
+    // The Mozilla roots for HTTPS (src/tls.zig), pinned by
+    // tools/baremetal/vendor-cacert.sh.
+    kmod.addAnonymousImport("cacert.pem", .{ .root_source_file = b.path("vendor/cacert/cacert.pem") });
 
     const kernel = b.addExecutable(.{ .name = "berrry.elf", .root_module = kmod });
     kernel.setLinkerScript(b.path("linker.ld"));
@@ -126,4 +129,17 @@ pub fn build(b: *std.Build) void {
     }
 
     b.installArtifact(kernel);
+
+    // berrry-boot.elf: the same kernel with only the loaded segments (no
+    // section table, symbols or DWARF) for the disk image; berrry.elf keeps
+    // everything for symbolizing panic addresses.
+    const strip_tool = b.addExecutable(.{ .name = "elf_load_only", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/elf_load_only.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    }) });
+    const strip_run = b.addRunArtifact(strip_tool);
+    strip_run.addArtifactArg(kernel);
+    const boot_elf = strip_run.addOutputFileArg("berrry-boot.elf");
+    b.getInstallStep().dependOn(&b.addInstallBinFile(boot_elf, "berrry-boot.elf").step);
 }
