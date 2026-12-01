@@ -818,6 +818,111 @@ static void parent_across_owners(void) {
     layer_engine_destroy(r.e); free(r.fb.pixels);
 }
 
+/* ---- rotated textures: fixed-point stepping == per-pixel float ----
+ * Textured cards at 800x600 under random rotation, scale, opacity and
+ * position, with transparent, opaque and translucent texels. The software
+ * compositor's rotated-layer path (composite_affine) must pick exactly the
+ * texels the per-pixel float path picks. */
+/* Blobs of opaque, clear and translucent texels, plus fully opaque rows, so
+ * edges of every kind meet. */
+static void texture_pattern(uint32_t* px, int w, int h, uint32_t* seed) {
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        *seed = *seed * 1103515245u + 12345u;
+        int band = ((x / 7) + (y / 5) + (int)(*seed >> 30)) % 4;
+        uint32_t al = band == 0 ? 0 : band == 3 ? (*seed >> 8) & 0xff : 255;
+        if (y % 9 == 4 || (y % 13 == 2 && x > w / 3)) al = 255;
+        px[y * w + x] = al << 24 | ((*seed >> 4) & 0xffffff);
+    }
+}
+
+static void rotated_texture_equivalence(void) {
+    enum { RW = 800, RH = 600, N = 5 };
+    FrameBuffer fa, fb2;
+    memset(&fa, 0, sizeof(fa)); memset(&fb2, 0, sizeof(fb2));
+    fa.w = fb2.w = RW; fa.h = fb2.h = RH;
+    fa.pixels = (uint32_t*)calloc(RW * RH, 4);
+    fb2.pixels = (uint32_t*)calloc(RW * RH, 4);
+    LayerEngine* a = layer_engine_create(&fa, NULL);
+    LayerEngine* b = layer_engine_create(&fb2, NULL);
+    layer_engine_set_cadence(a, LAYER_CADENCE_VSYNC);
+    layer_engine_set_cadence(b, LAYER_CADENCE_VSYNC);
+    layer_engine_set_cpu_fast_path(b, 0);
+    rng = 4242;
+    static const char* RK[N] = { "t0", "t1", "t2", "t3", "t4" };
+    LayerEngine* es[2] = { a, b };
+    FrameBuffer* fbs[2] = { &fa, &fb2 };
+    int tw[N], th[N];
+    for (int k = 0; k < N; k++) { tw[k] = 9 + rnd(200); th[k] = 9 + rnd(280); }
+    for (int i = 0; i < 2; i++) {
+        for (int q = 0; q < RW * RH; q++) fbs[i]->pixels[q] = 0xff000000u | ((uint32_t)q * 2654435761u >> 8);
+        layer_engine_begin_render(es[i]);
+        for (int k = 0; k < N; k++) {
+            LayerCardSpec spec;
+            memset(&spec, 0, sizeof(spec));
+            spec.w = tw[k]; spec.h = th[k]; spec.z = k;
+            spec.fill = spec.border = 0xff00ff00u;
+            spec.label = ""; spec.hit = ""; spec.route_owner = "r";
+            LayerTarget init;
+            memset(&init, 0, sizeof(init));
+            init.cx = 100.0f + k * 140; init.cy = 300; init.scale = 1; init.opacity = 1;
+            init.mask = init.seed_mask = LAYER_CX | LAYER_CY | LAYER_SCALE | LAYER_OPACITY;
+            layer_engine_card(es[i], "r", RK[k], &spec, &init);
+        }
+        layer_engine_end_render(es[i]);
+    }
+    /* Same texture content in both engines: blobs of opaque, clear and
+     * translucent texels, so edges of every kind meet. */
+    uint32_t seed = 99;
+    int ids[2][N];
+    for (int k = 0; k < N; k++) {
+        uint32_t* px = (uint32_t*)malloc((size_t)tw[k] * th[k] * 4);
+        texture_pattern(px, tw[k], th[k], &seed);
+        for (int i = 0; i < 2; i++) {
+            ids[i][k] = layer_engine_texture_rgba(es[i], tw[k], th[k], px, (size_t)tw[k] * th[k] * 4);
+            layer_engine_set_texture(es[i], "r", RK[k], ids[i][k]);
+        }
+        free(px);
+    }
+    int64_t t = 1000;
+    layer_engine_capture_and_composite(a, t);
+    layer_engine_capture_and_composite(b, t);
+    int mismatches = !!memcmp(fa.pixels, fb2.pixels, RW * RH * 4);
+    for (int step = 0; step < 300; step++) {
+        int k = rnd(N);
+        LayerTarget to;
+        memset(&to, 0, sizeof(to));
+        to.cx = (float)(rnd(RW + 200) - 100) + rnd(1000) / 997.0f;
+        to.cy = (float)(rnd(RH + 200) - 100) + rnd(1000) / 991.0f;
+        int sk = rnd(4);
+        to.scale = sk == 0 ? 1.0f : sk == 1 ? 0.25f + rnd(300) / 100.0f : 1.0f + rnd(7) / 1000.0f;
+        if (step % 23 == 0) {
+            /* Repaint a texture in place: cached per-row data must follow. */
+            uint32_t* px = (uint32_t*)malloc((size_t)tw[k] * th[k] * 4);
+            texture_pattern(px, tw[k], th[k], &seed);
+            for (int i = 0; i < 2; i++)
+                layer_engine_texture_update_rgba(es[i], ids[i][k], tw[k], th[k], px,
+                                                 (size_t)tw[k] * th[k] * 4);
+            free(px);
+        }
+        int rk = rnd(6);
+        to.rotation = rk >= 4 ? 0.0f : rk == 0 ? (float)(rnd(9) * 45) : rk == 1 ? rnd(100) / 1000.0f - .05f
+                    : rk == 2 ? (float)rnd(8) - 4.0f + rnd(1000) / 1000.0f : rnd(36000) / 100.0f;
+        to.opacity = rnd(3) ? 1.0f : rnd(100) / 99.0f;
+        to.mask = LAYER_CX | LAYER_CY | LAYER_SCALE | LAYER_ROTATION | LAYER_OPACITY;
+        to.duration_ms = rnd(2) ? 0 : 50 + rnd(100);
+        layer_engine_to(a, "r", RK[k], &to, t);
+        layer_engine_to(b, "r", RK[k], &to, t);
+        t += 7 + rnd(20);
+        layer_engine_animate_and_composite(a, t);
+        layer_engine_animate_and_composite(b, t);
+        if (memcmp(fa.pixels, fb2.pixels, RW * RH * 4)) mismatches++;
+    }
+    printf("  rotated textures: %d mismatched frames of 301\n", mismatches);
+    check("rotated-layer fast path matches the per-pixel float path", mismatches == 0);
+    layer_engine_destroy(a); layer_engine_destroy(b);
+    free(fa.pixels); free(fb2.pixels);
+}
+
 int main(void) {
     FrameBuffer fb;
     memset(&fb, 0, sizeof(fb));
@@ -897,6 +1002,7 @@ int main(void) {
     zero_layer_swipe(LAYER_CADENCE_VSYNC);
     zero_layer_swipe(LAYER_CADENCE_INK);
     scene_equivalence();
+    rotated_texture_equivalence();
     parent_across_owners();
     scene_swipe();
     scene_nav_cards();

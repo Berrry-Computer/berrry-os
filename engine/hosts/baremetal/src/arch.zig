@@ -327,8 +327,31 @@ pub fn picIrr() u16 {
 
 var ticks_ms: u64 = 0;
 
+var tsc_last: u64 = 0;
+var tsc_per_ms: u64 = 0;
+
 fn pitIrq() void {
     ticks_ms += 1;
+    const t = entropy.rdtsc();
+    if (tsc_last != 0) {
+        const d = t -% tsc_last;
+        tsc_per_ms = if (tsc_per_ms == 0) d else (tsc_per_ms * 15 + d) / 16;
+    }
+    tsc_last = t;
+}
+
+/// Microseconds since boot: the PIT ms plus the TSC's share of the current
+/// tick (perf instrumentation only; ms resolution when the TSC is unusable).
+pub fn micros() u64 {
+    const on = irqSave();
+    const ms = ticks_ms;
+    const last = tsc_last;
+    const per = tsc_per_ms;
+    const now = entropy.rdtsc();
+    irqRestore(on);
+    var frac: u64 = 0;
+    if (per > 0) frac = @min(999, (now -% last) * 1000 / per);
+    return ms * 1000 + frac;
 }
 
 fn pitInit() void {

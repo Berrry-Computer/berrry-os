@@ -83,6 +83,12 @@ typedef struct LayerTexture {
      * freed and reallocated at the same address is never mistaken for the
      * old one. */
     uint32_t serial;
+    /* Software compositor (layer_cpu.c opaque_runs): per row, the longest
+     * run [lo,hi) of fully opaque texels, for these pixels at this version. */
+    int32_t* opaque_runs;
+    const uint32_t* opaque_runs_pixels;
+    uint32_t opaque_runs_version;
+    int opaque_runs_w, opaque_runs_h;
     struct LayerTexture* next;
 } LayerTexture;
 

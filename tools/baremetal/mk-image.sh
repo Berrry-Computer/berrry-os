@@ -13,7 +13,7 @@
 #
 #   tools/baremetal/mk-image.sh [--demo] [--boot SPEC] [--overlay-keyboard] [--tiny]
 #                               [--tz +HHMM] [--rtc-local] [--cpu pentium|pentiumpro]
-#                               [--fbdump SEC] [--fresh-data] [--no-accel]
+#                               [--fbdump SEC] [--fresh-data] [--no-accel] [--perf]
 #                               [--audiotest 'tone|js HZ MS'] [--blaster 'A220 I5 D1 H5']
 #                               [--net-test URL]... [--net-conf LINE]...
 #                               [--extra-ca CA.pem]
@@ -76,6 +76,7 @@ while [ $# -gt 0 ]; do
     --cpu) CPU="$2"; shift ;;
     --fresh-data) FRESH_DATA=true ;;
     --fbdump) FBDUMP="$2"; shift ;;
+    --perf) PERF=1 ;;
     --no-accel) NO_ACCEL=true ;;
     --audiotest) AUDIOTEST="$2"; shift ;;
     --blaster) BLASTER="$2"; shift ;;
@@ -137,6 +138,7 @@ cp "$STAGE/vibe/fonts/DroidSansMono.ttf" "$STAGE/vibe/fonts/Hack-Regular.ttf" 2>
 if [ -n "$BOOT_SPEC" ]; then printf '%s\n' "$BOOT_SPEC" > "$STAGE/vibe/boot"; fi
 if [ "$OVERLAY_KBD" = true ]; then : > "$STAGE/vibe/overlay-keyboard"; fi
 printf 'tz=%s\nrtc=%s\n' "$TZ_OFF" "$RTC" > "$STAGE/vibe/clock.conf"
+if [ -n "${PERF:-}" ]; then echo on > "$STAGE/vibe/perf.conf"; fi
 if [ -n "$FBDUMP" ]; then printf '%s\n' "$FBDUMP" > "$STAGE/vibe/fbdump"; fi
 if [ "$NO_ACCEL" = true ]; then printf 'gain=1,1\n' > "$STAGE/vibe/mouse.conf"; fi
 if [ -n "$AUDIOTEST" ]; then printf '%s\n' "$AUDIOTEST" > "$STAGE/vibe/audiotest"; fi

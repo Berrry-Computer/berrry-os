@@ -178,11 +178,52 @@ fn hostDisplayOpen(rp: ?*c.Runner, _: c_int, _: c_int) callconv(.c) c_int {
     return 1;
 }
 
+// ---- perf instrumentation (/vibe/perf.conf present => one serial line per frame)
+extern var berrry_layers_perf_clock: ?*const fn () callconv(.c) c_longlong;
+extern var berrry_layers_perf_us: c_longlong;
+var perf_on = false;
+var perf_present_us: u64 = 0;
+var perf_presents: u32 = 0;
+
+fn perfClock() callconv(.c) c_longlong {
+    return @intCast(arch.micros());
+}
+
+fn loadPerfConf() void {
+    if (vfs.lookup(VIBE ++ "/perf.conf") == null) return;
+    perf_on = true;
+    berrry_layers_perf_clock = &perfClock;
+    serial.print("perf: on\n", .{});
+}
+
+/// Time one frame and print `perf: kind=... total_us render_us comp_us present_us`.
+fn perfFrame(kind: []const u8, comptime f: anytype) void {
+    if (!perf_on) {
+        f();
+        return;
+    }
+    const t0 = arch.micros();
+    const c0 = berrry_layers_perf_us;
+    perf_present_us = 0;
+    const f0 = perf_presents;
+    f();
+    const total = arch.micros() - t0;
+    const comp: u64 = @intCast(berrry_layers_perf_us - c0);
+    const pres = perf_present_us;
+    const rend = total -| comp -| pres;
+    serial.print("perf: kind={s} ms={d} presented={d} total_us={d} render_us={d} comp_us={d} present_us={d}\n", .{ kind, arch.millis(), perf_presents - f0, total, rend, comp, pres });
+}
+
 fn presentAll(rr: *c.Runner) void {
     const w: u32 = @intCast(rr.width);
     const h: u32 = @intCast(rr.height);
+    const t0 = if (perf_on) arch.micros() else 0;
     fb.present(@ptrCast(rr.base), w, h, 0, 0, w, h);
     fb.drawCursor(mouse_x, mouse_y);
+    if (perf_on) {
+        perf_present_us += arch.micros() - t0;
+        perf_presents += 1;
+    }
 }
 
 fn hostPresent(rp: ?*c.Runner) callconv(.c) void {
@@ -292,6 +333,12 @@ fn bootSpec(buf: []u8) []const u8 {
         }
     }
     return DEFAULT_BOOT;
+}
+
+fn layerFrame() void {
+    if (c.berrry_layers_frame(&r) != 0) {
+        presentAll(&r);
+    }
 }
 
 fn renderFrame() void {
@@ -563,6 +610,7 @@ pub fn run() void {
     kbd.init();
     mouse.init();
     loadMouseConf();
+    loadPerfConf();
     mouse_x = @intCast(fb.width / 2);
     mouse_y = @intCast(fb.height / 2);
     const card = sb16.init() or ac97.init();
@@ -590,10 +638,10 @@ pub fn run() void {
         if (next_tick > 0 and now >= next_tick) r.pending_render = 1;
         if (r.pending_render != 0) {
             r.pending_render = 0;
-            renderFrame();
+            perfFrame("render", renderFrame);
         } else {
             const lw = c.berrry_layers_wait_ms(&r);
-            if (lw == 0 and c.berrry_layers_frame(&r) != 0) presentAll(&r);
+            if (lw == 0) perfFrame("layer", layerFrame);
             _ = c.persist_state_if_due(ctx, env_obj, &opts, state_path, active_spec, &routes);
             persist.flush(1000);
         }

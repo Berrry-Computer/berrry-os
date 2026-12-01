@@ -65,6 +65,39 @@ static int layer_separable(const LayerEngine* e, int slot) {
     return 1;
 }
 
+/* Per texture row, the longest run [lo,hi) of texels with alpha 255 (lo ==
+ * hi: none), cached on the texture. Pixels only change through a new buffer
+ * or texture_update_rgba (version++); a GL surface's pixels are a temporary
+ * read-back (bake_cards), never cached. */
+static const int32_t* opaque_runs(Layer* l) {
+    LayerTexture* t = l->content;
+    if (!t || !t->pixels || t->gl_surface_handle || t->w != l->w || t->h != l->h) return NULL;
+    if (t->opaque_runs && t->opaque_runs_pixels == t->pixels &&
+        t->opaque_runs_version == t->version && t->opaque_runs_w == t->w &&
+        t->opaque_runs_h == t->h)
+        return t->opaque_runs;
+    int32_t* runs = (int32_t*)realloc(t->opaque_runs, (size_t)t->h * 2 * sizeof(int32_t));
+    if (!runs) return NULL;
+    t->opaque_runs = runs;
+    for (int y = 0; y < t->h; y++) {
+        const uint32_t* row = t->pixels + (size_t)y * t->w;
+        int best_lo = 0, best_hi = 0;
+        for (int x = 0; x < t->w;) {
+            if ((row[x] >> 24) != 255) { x++; continue; }
+            int s = x;
+            while (x < t->w && (row[x] >> 24) == 255) x++;
+            if (x - s > best_hi - best_lo) { best_lo = s; best_hi = x; }
+        }
+        runs[2 * y] = best_lo;
+        runs[2 * y + 1] = best_hi;
+    }
+    t->opaque_runs_pixels = t->pixels;
+    t->opaque_runs_version = t->version;
+    t->opaque_runs_w = t->w;
+    t->opaque_runs_h = t->h;
+    return runs;
+}
+
 static int ensure_axis_maps(LayerEngine* e) {
     int need = e->fb->w > e->fb->h ? e->fb->w : e->fb->h;
     if (e->axis_cap >= need) return 1;
@@ -75,6 +108,136 @@ static int ensure_axis_maps(LayerEngine* e) {
     if (!r) return 0;
     e->axis_rows = r;
     e->axis_cap = need;
+    return 1;
+}
+
+/* trunc() of a 32.32 fixed-point value, as (int) truncates a float. */
+static inline int fx_trunc(int64_t v) {
+    return v >= 0 ? (int)(v >> 32) : -(int)((-v) >> 32);
+}
+
+/* Blend one pixel exactly as the per-pixel path of composite_layer does. */
+static inline void put_texel(uint32_t* dst, uint32_t s, float opacity, int opaque) {
+    if (!opaque) { blend(dst, s, opacity); return; }
+    uint32_t a = s >> 24;
+    if (a == 255) *dst = s;
+    else if (a) blend(dst, s, 1.0f);
+}
+
+/* A rotated (or skewed) root layer without perspective or clip: the per-pixel
+ * path, without its floating point on almost every pixel. Each pixel's texel
+ * is the float unproject truncated to int (composite_layer below). That
+ * unproject is an affine map evaluated with rounding; here the same map is
+ * stepped exactly in 32.32 fixed point, and `m` bounds how far apart the two
+ * can be (float rounding of each step, the fixed-point step error, with a
+ * factor of 2 to spare). Where every value within m of the estimate truncates
+ * to the same texel, that is the texel the float path picks; where the
+ * window straddles a texel edge (about 2m of the pixels) or the window holds
+ * any visible texel it is not sure of, the pixel runs the float path itself.
+ * Software x87 (the bare-metal host under QEMU) pays ~60 float ops per pixel
+ * on that path; rotated kelp in app.tidepool was 97% of its frame.
+ * Returns 0 when the layer does not qualify (the caller runs the float
+ * path for every pixel). */
+static int composite_affine(LayerEngine* e, Layer* l, int slot, float opacity,
+                            int x0, int y0, int x1, int y1) {
+    if (l->parent_slot >= 0 || l->clip_enabled) return 0;
+    const float* p = e->present_fields;
+    const float* mat = p + (size_t)LAYER_FIELD_MAT_0 * LAYER_MAX_LAYERS + slot;
+    #define MF(i) ((double)mat[(size_t)(i) * LAYER_MAX_LAYERS])
+    double a = MF(0), b = MF(4), c = MF(12);
+    double d = MF(1), f = MF(5), g = MF(13);
+    double h = MF(3), i = MF(7), j = MF(15);
+    #undef MF
+    if (h != 0 || i != 0) return 0;  /* perspective: qw varies per pixel */
+    /* Cofactors (layer_geom.h) with h = i = 0: qw is the constant I. */
+    double A = f * j, B = -b * j, C = b * g - c * f;
+    double D = -d * j, E = a * j, F = c * d - a * g;
+    double I = a * f - b * d;
+    if (fabs(I) < 1e-4 || fabs(j * I) < 1e-4) return 0;
+    double px = SOA(p, LAYER_FIELD_POS_X, slot), py = SOA(p, LAYER_FIELD_POS_Y, slot);
+    double axw = (double)(SOA(p, LAYER_FIELD_ANCHOR_X, slot) * SOA(p, LAYER_FIELD_BOUNDS_W, slot));
+    double ayh = (double)(SOA(p, LAYER_FIELD_ANCHOR_Y, slot) * SOA(p, LAYER_FIELD_BOUNDS_H, slot));
+    double imag = (fabs(a * f) + fabs(b * d)) / fabs(I);
+    /* Largest magnitudes over the box (the map is affine: at its corners). */
+    double sx_max = 0, sy_max = 0, lx_max = 0, ly_max = 0;
+    for (int k = 0; k < 4; k++) {
+        double x = ((k & 1) ? x1 - .5 : x0 + .5) - px;
+        double y = ((k & 2) ? y1 - .5 : y0 + .5) - py;
+        /* C, F and I are differences: their rounding is relative to the
+         * terms, not the result. */
+        double tx = fabs(A * x) + fabs(B * y) + fabs(b * g) + fabs(c * f);
+        double ty = fabs(D * x) + fabs(E * y) + fabs(c * d) + fabs(a * g);
+        double lx = fabs((A * x + B * y + C) / I) * imag + fabs(axw);
+        double ly = fabs((D * x + E * y + F) / I) * imag + fabs(ayh);
+        double ax = fabs(x) + fabs(y) + fabs(px) + fabs(py) + x1 + y1;
+        tx += (fabs(A) + fabs(B)) * ax;  /* x = sx - pos, rounded */
+        ty += (fabs(D) + fabs(E)) * ax;
+        if (tx > sx_max) sx_max = tx;
+        if (ty > sy_max) sy_max = ty;
+        if (lx > lx_max) lx_max = lx;
+        if (ly > ly_max) ly_max = ly;
+    }
+    if (lx_max > 1e8 || ly_max > 1e8) return 0;
+    /* Each of the ~10 roundings of the float path (cofactors, products, sums,
+     * the division, the anchor) is at most 2^-24 of a term no larger than
+     * these; 32 * 2^-24 covers them twice over. */
+    const double u = 32.0 / 16777216.0;
+    double n = (double)(x1 - x0) + 2;
+    double mx = u * (sx_max / fabs(I) + lx_max) + n / 4294967296.0;
+    double my = u * (sy_max / fabs(I) + ly_max) + n / 4294967296.0;
+    if (mx > .05 || my > .05) return 0;
+    const double ONE = 4294967296.0;
+    int64_t mfx = (int64_t)(mx * ONE) + 1, mfy = (int64_t)(my * ONE) + 1;
+    uint32_t mx32 = (uint32_t)mfx, my32 = (uint32_t)mfy;
+    uint32_t spanx = 0xffffffffu - 2 * mx32, spany = 0xffffffffu - 2 * my32;
+    int64_t stepx =(int64_t)floor(A / I * ONE + .5), stepy = (int64_t)floor(D / I * ONE + .5);
+    const uint32_t* tex = l->content->pixels;
+    int tw = l->w, th = l->h;
+    uint32_t* fbp = e->fb->pixels;
+    int fbw = e->fb->w;
+    int opaque = opacity == 1.0f;
+    for (int y = y0; y < y1; y++) {
+        double yy = y + .5 - py, xx = x0 + .5 - px;
+        int64_t ex = (int64_t)floor(((A * xx + B * yy + C) / I + axw) * ONE + .5);
+        int64_t ey = (int64_t)floor(((D * xx + E * yy + F) / I + ayh) * ONE + .5);
+        uint32_t* row = fbp + (size_t)y * fbw;
+        for (int x = x0; x < x1; x++, ex += stepx, ey += stepy) {
+            /* Common case, 32-bit only: the window sits inside one texel
+             * cell on both axes (its fraction is at least m from an edge),
+             * so floor = the float path's trunc for cells >= 0. */
+            if ((uint32_t)((uint32_t)ex - mx32) <= spanx &&
+                (uint32_t)((uint32_t)ey - my32) <= spany) {
+                int fx = (int)(ex >> 32), fy = (int)(ey >> 32);
+                if (fx >= 0 && fx < tw && fy >= 0 && fy < th) {
+                    put_texel(&row[x], tex[(size_t)fy * tw + fx], opacity, opaque);
+                    continue;
+                }
+                if (fx < -1 || fx >= tw || fy < -1 || fy >= th) continue;
+            }
+            int ux0 = fx_trunc(ex - mfx), ux1 = fx_trunc(ex + mfx);
+            if (ux1 < 0 || ux0 >= tw) continue;
+            int uy0 = fx_trunc(ey - mfy), uy1 = fx_trunc(ey + mfy);
+            if (uy1 < 0 || uy0 >= th) continue;
+            if (ux0 == ux1 && uy0 == uy1) {
+                put_texel(&row[x], tex[(size_t)uy0 * tw + ux0], opacity, opaque);
+                continue;
+            }
+            /* Unsure: the window holds two texels, or a texel and the edge.
+             * Transparent candidates draw nothing whichever one it is. */
+            int cx0 = ux0 < 0 ? 0 : ux0, cx1 = ux1 >= tw ? tw - 1 : ux1;
+            int cy0 = uy0 < 0 ? 0 : uy0, cy1 = uy1 >= th ? th - 1 : uy1;
+            int visible = 0;
+            for (int ty = cy0; ty <= cy1 && !visible; ty++)
+                for (int tx = cx0; tx <= cx1; tx++)
+                    if (tex[(size_t)ty * tw + tx] >> 24) { visible = 1; break; }
+            if (!visible) continue;
+            float lx, ly;
+            if (!unproject_layer_point(e, slot, x + .5f, y + .5f, &lx, &ly)) continue;
+            int sx = (int)lx, sy = (int)ly;
+            if (sx >= 0 && sx < tw && sy >= 0 && sy < th)
+                blend(&row[x], tex[sy * tw + sx], opacity);
+        }
+    }
     return 1;
 }
 
@@ -106,13 +269,40 @@ static void composite_layer(LayerEngine* e, Layer* l, const int rect[4]) {
         while (cx1 > cx0 && cols[cx1 - 1] < 0) cx1--;
         if (cx0 >= cx1) return;
         int opaque = opacity == 1.0f;
+        /* Unscaled columns (texel = first + i): each row's run of opaque
+         * texels is a straight copy, the same stores the loop below makes. */
+        const int32_t* runs = NULL;
+        int c0 = cols[cx0];
+        if (opaque && c0 >= 0) {
+            int contiguous = 1;
+            for (int i = cx0 + 1; i < cx1 && contiguous; i++) contiguous = cols[i] == c0 + (i - cx0);
+            if (contiguous) runs = opaque_runs(l);
+        }
         for (int y = y0; y < y1; y++) {
             int ty = rows[y - y0];
             if (ty < 0) continue;
             const uint32_t* src = tex + (size_t)ty * l->w;
             uint32_t* dst = fbp + (size_t)y * fbw + x0;
             if (opaque) {
-                for (int i = cx0; i < cx1; i++) {
+                int i0 = cx0, i1 = cx1;
+                if (runs) {
+                    /* Screen columns whose texel is in the row's run. */
+                    int a = runs[2 * ty] - c0 + cx0, b = runs[2 * ty + 1] - c0 + cx0;
+                    if (a < cx0) a = cx0;
+                    if (b > cx1) b = cx1;
+                    if (a < b) {
+                        memcpy(dst + a, src + c0 + (a - cx0), (size_t)(b - a) * sizeof(uint32_t));
+                        /* Left of the run here; right of it below. */
+                        for (int i = cx0; i < a; i++) {
+                            uint32_t s = src[cols[i]];
+                            uint32_t al = s >> 24;
+                            if (al == 255) dst[i] = s;
+                            else if (al) blend(&dst[i], s, 1.0f);
+                        }
+                        i0 = b;
+                    }
+                }
+                for (int i = i0; i < i1; i++) {
                     int tx = cols[i];
                     if (tx < 0) continue;
                     uint32_t s = src[tx];
@@ -129,6 +319,7 @@ static void composite_layer(LayerEngine* e, Layer* l, const int rect[4]) {
         }
         return;
     }
+    if (!e->cpu_general_only && composite_affine(e, l, slot, opacity, x0, y0, x1, y1)) return;
     for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
         float lx, ly;
         if (!point_inside_clips(e, slot, x + .5f, y + .5f)) continue;
@@ -273,14 +464,25 @@ static void verify_frame(LayerEngine* e) {
     free(full);
 }
 
+/* One row of pixels equal? A word at a time: a freestanding libc's memcmp
+ * may go a byte at a time (bare metal's does), and this runs over the whole
+ * frame on every JS render. */
+static int row_equal(const uint32_t* a, const uint32_t* b, int w) {
+    int i = 0;
+    for (; i + 4 <= w; i += 4)
+        if ((a[i] ^ b[i]) | (a[i + 1] ^ b[i + 1]) | (a[i + 2] ^ b[i + 2]) | (a[i + 3] ^ b[i + 3]))
+            return 0;
+    for (; i < w; i++) if (a[i] != b[i]) return 0;
+    return 1;
+}
+
 /* The bounding box (x0,y0,x1,y1) of the pixels where a and b differ. */
 static int diff_rect(const uint32_t* a, const uint32_t* b, int w, int h, int out[4]) {
-    size_t row = (size_t)w * sizeof(uint32_t);
     int y0 = 0;
-    while (y0 < h && !memcmp(a + (size_t)y0 * w, b + (size_t)y0 * w, row)) y0++;
+    while (y0 < h && row_equal(a + (size_t)y0 * w, b + (size_t)y0 * w, w)) y0++;
     if (y0 == h) return 0;
     int y1 = h;
-    while (y1 > y0 + 1 && !memcmp(a + (size_t)(y1 - 1) * w, b + (size_t)(y1 - 1) * w, row)) y1--;
+    while (y1 > y0 + 1 && row_equal(a + (size_t)(y1 - 1) * w, b + (size_t)(y1 - 1) * w, w)) y1--;
     int x0 = w, x1 = 0;
     for (int y = y0; y < y1; y++) {
         const uint32_t* ra = a + (size_t)y * w;
