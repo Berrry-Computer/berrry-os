@@ -48,6 +48,7 @@ pub fn build(b: *std.Build) void {
     const demo = b.option(bool, "demo", "Driver bring-up screen without the engine") orelse false;
     // -Dwine=true: link the wasm2c Windows guest (env.wine, wine_build.zig).
     const wine = b.option(bool, "wine", "Link the berrry-wine guest (env.wine)") orelse false;
+    const x87_nan_safe = b.option(bool, "x87_nan_safe", "QuickJS relational ops test for NaN before an x87 compare (DOSBox-X)") orelse true;
     const qjs_dir = b.option([]const u8, "quickjs", "QuickJS source dir") orelse
         "../../../tools/kindle/artifacts/quickjs-2026-06-04";
 
@@ -123,7 +124,12 @@ pub fn build(b: *std.Build) void {
             "-Wno-everything",
         };
         cmod.addCSourceFiles(.{ .root = b.path("../.."), .files = &engine_sources, .flags = &common });
-        cmod.addCSourceFiles(.{ .root = b.path(qjs_dir), .files = &qjs_sources, .flags = &common });
+        // DOSBox-X's x87 flags an unordered fucom as "greater": ordered
+        // compares with NaN come out true. -Dx87_nan_safe (default on) builds
+        // QuickJS's relational operators with a NaN bit test first
+        // (tools/kindle/quickjs-x87-nan-safe.patch).
+        const qjs_flags: []const []const u8 = if (x87_nan_safe) &(common ++ [_][]const u8{"-DCONFIG_X87_NAN_SAFE"}) else &common;
+        cmod.addCSourceFiles(.{ .root = b.path(qjs_dir), .files = &qjs_sources, .flags = qjs_flags });
         // env.audio (src/player_js.c) with minimp3 (vendor/minimp3/, CC0).
         cmod.addIncludePath(b.path("vendor/minimp3"));
         cmod.addCSourceFiles(.{ .root = b.path("src"), .files = &.{"player_js.c"}, .flags = &common });

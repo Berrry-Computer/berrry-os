@@ -43,6 +43,10 @@
 # --blaster: /vibe/sb16.conf, a BLASTER string for the SB16 driver (plus
 # 'bits=8' to force the 8-bit DMA path, 'rate=22050').
 #
+# BM_X87_NAN_SAFE=false (environment): QuickJS without the NaN test before
+# x87 compares (build.zig -Dx87_nan_safe), for A/B timing. Leave it on for
+# DOSBox-X, whose FPU gets NaN compares wrong.
+#
 # --wine: link the Windows guest into the kernel (-Dwine=true; env.wine,
 # app.wine@full) and put the programs named by --wine-apps (catalog ids,
 # default 'sol winmine_wep notepad') plus the Win98 fonts on the data
@@ -138,7 +142,7 @@ echo "zig: $ZIG ($("$ZIG" version))"
 if [ "$WINE" = true ]; then
   WINE_GEN_ONLY=1 QJS_DIR="$QJS_DIR" sh "$ROOT/tools/wine/build-wine.sh" >/dev/null
 fi
-( cd "$ROOT/engine/hosts/baremetal" && "$ZIG" build -Ddemo="$DEMO" -Dcpu="$CPU" -Dwine="$WINE" -p "$OUT/zig-out" )
+( cd "$ROOT/engine/hosts/baremetal" && "$ZIG" build -Ddemo="$DEMO" -Dcpu="$CPU" -Dwine="$WINE" -Dx87_nan_safe="${BM_X87_NAN_SAFE:-true}" -p "$OUT/zig-out" )
 # The image gets berrry-boot.elf (loaded segments only, build.zig): the
 # std.crypto code behind HTTPS brings ~45 MB of DWARF, which Limine would
 # read from disk on every boot. zig-out/bin/berrry.elf keeps symbols and

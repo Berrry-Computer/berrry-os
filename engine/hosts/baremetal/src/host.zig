@@ -471,6 +471,12 @@ fn mathSelfTest() void {
         serial.print("selftest JS: {s}\n", .{std.mem.span(str)});
         c.JS_FreeCString(ctx, str);
     } else serial.write("selftest JS: threw\n");
+    // Cost of double compares (QuickJS's slow relational path; build.zig
+    // -Dx87_nan_safe adds a NaN test there): 1M `<` on doubles.
+    const bench = "(function(){var a=0.5,b=1.5,c=0;for(var i=0;i<1e6;i++){if(a<b)c++;a+=1e-9}return c})()";
+    const t0 = arch.millis();
+    _ = c.JS_Eval(ctx, bench, bench.len, "<selftest>", c.JS_EVAL_TYPE_GLOBAL);
+    serial.print("selftest cmp: 1M double < in {d} ms\n", .{arch.millis() - t0});
     // v (a string) is left for the GC: QuickJS's inline JS_FreeValue does not
     // translate on 32-bit NaN-boxing (translate-c isize/usize mismatch).
 }
