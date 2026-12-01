@@ -183,7 +183,16 @@ function pickTree(env) {
   // drawPageIndicator as before. That card spans the screen, transparent
   // above the band, so the chevrons draw untransformed.
   var tree = uiTreeMode(env);
+  var cTop = y, cH = bandTop - GAP - cTop;
+  // A zone of ours under the preview. Motion goes to the owner of the zone
+  // under the finger; with none there (a display-only preview), a swipe in a
+  // modal went to modal_host alone and the picker never paged. Listed first
+  // so a preview's own zones, registered after it, still win their taps.
   var kids = [ui.canvas({
+    key: 'swipe', x: 0, y: 0, w: W, h: H, origin: 'widget', zones: true,
+    deps: [W, cTop, cH], transition: _UI_CUT,
+    draw: function () { if (cH > 32) env.hitZone(0, cTop, W, cH, 'pick_area'); }
+  }).enter({ opacity: 1, scale: 1 }), ui.canvas({
     key: 'cap', x: 0, y: 0, w: W, h: capTop + capH, origin: 'widget', zones: true,
     deps: [W, page, n, label], transition: _UI_CUT,
     draw: function (ctx) {
@@ -211,7 +220,6 @@ function pickTree(env) {
                                                x: PAD, y: pagerY, w: W - PAD * 2, h: pagerH }));
 
   // --- option preview: fills the space above the rule, no border/chrome ---
-  var cTop = y, cH = bandTop - GAP - cTop;
   if (cH > 32) {
     var spec = opts[page].spec.indexOf('(') >= 0 ? opts[page].spec : opts[page].spec + '()';
     kids.push(ui.widget(spec, { x: PAD, y: cTop, w: W - PAD * 2, h: cH }));
