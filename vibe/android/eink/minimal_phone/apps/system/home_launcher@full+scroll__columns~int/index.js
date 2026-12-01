@@ -816,7 +816,7 @@ module.exports = {
     // Deliver the action with the next child render instead of launching with
     // the legacy parent query (which is empty on focus-aware hosts).
     if (input.hit === 'new_agent' || input.hit === 'agent_setup' ||
-        (input.hit && (input.hit.indexOf('sess:') === 0 || input.hit.indexOf('sr:') === 0))) {
+        (input.hit && (input.hit.indexOf('sess:') === 0 || input.hit.indexOf('sr:') === 0 || input.hit.indexOf('prov:') === 0))) {
       s.agentPanelAction = input.hit;
       return true;
     }

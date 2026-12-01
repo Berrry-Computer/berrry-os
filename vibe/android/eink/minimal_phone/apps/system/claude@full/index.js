@@ -3,7 +3,6 @@
 var AGENTS = require('_agents');
 var CODEX_TITLES = require('_codex_titles');
 var SEARCH = require('./_search.js');
-var PROVIDER_LABEL = { claude: 'Claude', codex: 'Codex', fx: 'Fx' };
 var AGENT_HANDOFF = '.agent-handoff.json';
 
 var META_PREFIXES = [
@@ -123,6 +122,14 @@ function _liveSessions(env) {
   return live;
 }
 
+// The provider a New session starts with: the one picked on this screen if it
+// is still launchable here, else the host default.
+function _newProvider(env) {
+  var p = env.state.provider;
+  if (p && AGENTS.launchable(env).indexOf(p) >= 0) return p;
+  return AGENTS.defaultProvider(env);
+}
+
 module.exports = {
   name: 'app.claude',
   params: {},
@@ -167,7 +174,7 @@ module.exports = {
       events = (events || []).filter(function(ev) {
         var h = ev.hit;
         return !(h === 'new_agent' || (typeof h === 'string' &&
-          (h.indexOf('sess:') === 0 || h.indexOf('app:') === 0 || h.indexOf('sr:') === 0)));
+          (h.indexOf('sess:') === 0 || h.indexOf('app:') === 0 || h.indexOf('sr:') === 0 || h.indexOf('prov:') === 0)));
       });
       if (!events.length) return false;
     }
@@ -194,10 +201,16 @@ module.exports = {
       // The launcher opened an app match from our search.
       if (input.hit === 'clear_query') { s.query = ''; s.scroll = 0; s.focus = null; return true; }
 
+      // Provider picker: which CLI a New session starts with (persisted).
+      if (typeof input.hit === 'string' && input.hit.indexOf('prov:') === 0) {
+        s.provider = input.hit.slice(5);
+        return true;
+      }
+
       // + New button.
       if (input.hit === 'new_agent') {
         var p = s.query; s.query = ''; s.scroll = 0;
-        self._launchSession(env, s.fxSessionId || '', p, AGENTS.defaultProvider(env));
+        self._launchSession(env, s.fxSessionId || '', p, _newProvider(env));
         return true;
       }
 
@@ -235,7 +248,7 @@ module.exports = {
       });
       if (res.submitted) {
         var p2 = s.query; s.query = ''; s.scroll = 0;
-        self._launchSession(env, s.fxSessionId || '', p2, AGENTS.defaultProvider(env));
+        self._launchSession(env, s.fxSessionId || '', p2, _newProvider(env));
         return true;
       }
       if (s.query !== before) { s.scroll = 0; return true; }
@@ -520,6 +533,13 @@ function agentTree(self, env) {
   var rowH = Math.max(fieldH, keyH);
   ly.gap(GAP * 2);
 
+  // Provider picker: one button per installed CLI, the current one filled.
+  var provs = AGENTS.launchable(env);
+  var showProvs = provs.length > 1 && !s.fxSessionId;
+  var curProv = showProvs ? _newProvider(env) : null;
+  var provY = showProvs ? ly.reserve(keyH) : 0;
+  if (showProvs) ly.gap(GAP * 2);
+
   // Search results: matching apps (Berrry, then Android) as an icon strip
   // like the dashboard's recents, then contact / note groups, then sessions.
   var q = (fs.query || '').toLowerCase();
@@ -623,6 +643,23 @@ function agentTree(self, env) {
       drawButton(ctx, env, newLabel, row[1].x, fieldY, row[1].w, keyH, 'new_agent', { filled: true, size: FONT.body });
     }
   }).enter({ opacity: 1, scale: 1 }));
+
+  if (showProvs) {
+    kids.push(ui.canvas({
+      key: 'provs', x: 0, y: provY, w: W, h: keyH, origin: 'widget', zones: true,
+      deps: [W, provY, keyH, provs.join(','), curProv, _pressSig(env, 0, provY, W, keyH)],
+      transition: _UI_CUT,
+      draw: function(ctx) {
+        ctx.setColor('#FFFFFF'); ctx.fillRect(0, provY, W, keyH);   // opaque card
+        ctx.setColor('#000000');
+        var pw = Math.floor((W - PAD * 2 - GAP * (provs.length - 1)) / provs.length);
+        for (var pi = 0; pi < provs.length; pi++) {
+          drawButton(ctx, env, AGENTS.label(provs[pi]), PAD + pi * (pw + GAP), provY, pw, keyH,
+            'prov:' + provs[pi], { filled: provs[pi] === curProv, size: FONT.small });
+        }
+      }
+    }).enter({ opacity: 1, scale: 1 }));
+  }
 
   if (appMatches.length) {
     var appSig = appMatches.map(function(a) {
@@ -777,7 +814,7 @@ function drawSessionList(ctx, env, o) {
   var modelColW = 0, dateColW = 0;
   for (var ci = 0; ci < maxRows && ci + scroll < filtered.length; ci++) {
     var cit = filtered[ci + scroll];
-    modelColW = Math.max(modelColW, ctx.measureText(PROVIDER_LABEL[cit.provider] || 'Claude').width);
+    modelColW = Math.max(modelColW, ctx.measureText(AGENTS.label(cit.provider)).width);
     var cds = _formatAge(cit.mtime, now.getTime());
     if (cds) dateColW = Math.max(dateColW, ctx.measureText(cds).width);
   }
@@ -806,7 +843,7 @@ function drawSessionList(ctx, env, o) {
     var tm = ctx.measureText('Mg');
     var titleY = iy + Math.floor((sessionRowH - tm.height) / 2);
 
-    var model = PROVIDER_LABEL[it.provider] || 'Claude';
+    var model = AGENTS.label(it.provider);
 
     if (isLive) {
       ctx.fillCircle(PAD / 2, iy + Math.floor(sessionRowH / 2), 3);

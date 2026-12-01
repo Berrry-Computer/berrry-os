@@ -18,6 +18,13 @@ var PROVIDERS = {
     codex: {
       sessionsDir: '/data/data/com.vibe.os/files/home/.codex/sessions',
       cwd: '/storage/emulated/0/berry-os'
+    },
+    // Antigravity CLI (`agy`), native android_arm64 build,
+    // installed with `install.sh --dir $PREFIX/bin`.
+    antigravity: {
+      sessionsDir: '/sdcard/berry-os/.gemini/antigravity-cli/conversations',
+      cwd: '/storage/emulated/0/berry-os',
+      bin: '/data/data/com.vibe.os/files/usr/bin/agy'
     }
   },
   kindle: {
@@ -60,9 +67,25 @@ function agentCwd(env, provider) {
   return d ? d.cwd : null;
 }
 
+var LABELS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', fx: 'Fx' };
+
+// Providers a New session can start with on this host. Optional CLIs
+// (installed by hand) show only when their launcher exists.
+function launchable(env) {
+  var all = PROVIDERS[platformOf(env)] || {}, out = [];
+  for (var k in all) {
+    var b = all[k].bin;
+    if (b && !(env.fileExists && env.fileExists(b))) continue;
+    out.push(k);
+  }
+  return out;
+}
+
 module.exports = {
   platformOf: platformOf,
   defaultProvider: function(env) { return platformOf(env) === 'ios' ? 'codex' : 'claude'; },
+  launchable: launchable,
+  label: function(p) { return LABELS[p] || p; },
   descriptor: descriptor,
   sessionsDir: sessionsDir,
   agentCwd: agentCwd

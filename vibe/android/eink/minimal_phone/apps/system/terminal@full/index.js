@@ -81,12 +81,13 @@ function findUrls(screen) {
     if (!screen) return [];
     var full = '';
     var pendingUrl = false;
+    var urlIndent = 0;
     for (var r = 0; r < screen.rows; r++) {
         var line = screen.lines[r] || '';
         var trimmed = line.replace(/\s+$/, '');
 
         if (pendingUrl) {
-            full += trimmed;
+            full += trimmed.replace(/^\s+/, '');
         } else {
             full += trimmed;
         }
@@ -96,21 +97,32 @@ function findUrls(screen) {
         // The next row must be bare URL text: a URL that exactly fills its row
         // and is followed by a newline looks the same, and gluing the next
         // line on ("...state=abcPaste code here") breaks the OAuth state.
+        // TUIs that indent a block (Gemini CLI prints its OAuth URL two
+        // columns in) indent every wrapped row the same, so a continuation may
+        // carry exactly the indent of the row the URL started on.
         var endsWithUrlRun = /https?:\/\/\S*$/.test(trimmed);
+        if (!pendingUrl && endsWithUrlRun) urlIndent = /^ */.exec(trimmed)[0].length;
         var rowWrapped = trimmed.length >= screen.cols - 1;
         var next = (screen.lines[r + 1] || '').replace(/\s+$/, '');
-        pendingUrl = !!trimmed && (pendingUrl || endsWithUrlRun) && rowWrapped &&
-            /^\S+$/.test(next);
+        var contRe = urlIndent > 0 ? new RegExp('^ {' + urlIndent + '}\\S+$') : /^\S+$/;
+        var inUrl = !!trimmed && (pendingUrl || endsWithUrlRun) && rowWrapped;
+        pendingUrl = inUrl && contRe.test(next);
 
+        // A URL that fills its row but whose next row is not a continuation
+        // may be cut off: a paged TUI view (agy with the keyboard up shows
+        // "(1-15 of 38 lines)") or the screen bottom. Mark it with \x01 (which
+        // ends a URL_REGEX match) so callers never auto-open a partial link.
         if (!pendingUrl) {
-            full += ' ';
+            full += inUrl ? '\x01' : ' ';
         }
     }
     var urls = [];
+    urls.cut = [];
     var match;
     URL_REGEX.lastIndex = 0;
     while ((match = URL_REGEX.exec(full)) !== null) {
         urls.push(match[0]);
+        urls.cut.push(full.charAt(match.index + match[0].length) === '\x01');
     }
     return urls;
 }
@@ -320,6 +332,14 @@ function buildAgentCommand(h) {
             return 'codex' + cdArg + promptArg;
         }
         return 'codex' + cdArg + promptArg;
+    }
+
+    if (provider === 'antigravity') {
+        // agy mints its own conversation id; -i runs the prompt and stays interactive.
+        var acd = cwd.length > 0 ? 'cd ' + shellQuote(cwd) + ' && ' : '';
+        var ai = prompt.length > 0 ? ' -i ' + shellQuote(prompt) : '';
+        if (action === 'resume' && id) return acd + 'agy --conversation ' + shellQuote(id) + ai;
+        return acd + 'agy' + ai;
     }
 
     if (action === 'new') {
@@ -1838,22 +1858,52 @@ function termTick(env) {
 // URL detection -- auto-open OAuth. After the screen is read.
 function termUrls(env, s, tab, screen) {
     var pendingOpenUrl = env.termConsumeOpenUrl ? env.termConsumeOpenUrl(tab) : null;
+    var nowMs = Date.now();
+    // A link already opened before this code loaded counts as handled.
+    if (s.authLatch === undefined) s.authLatch = !!s.lastOpenedUrl;
     if (pendingOpenUrl && pendingOpenUrl !== s.lastOpenedUrl && pendingOpenUrl !== s.linkUrl) {
         if (openUrl(env, pendingOpenUrl)) s.lastOpenedUrl = pendingOpenUrl;
         else s.linkUrl = pendingOpenUrl;
         s.lastUrl = pendingOpenUrl;
+        s.programUrlAt = nowMs;
+        s.authLatch = true;
     }
 
+    // Screen-scan fallback for programs that only print their OAuth link.
+    // A TUI draws a long link over several frames, so scanning every frame
+    // opened each partial prefix as its own Chrome tab (agy: three tabs in
+    // 100 ms, the last one cut short). Open only a link that is unchanged
+    // for URL_SETTLE_MS, and never when the program opened one itself
+    // (xdg-open / OSC) moments ago: that copy is exact.
+    var URL_SETTLE_MS = 800;
     var urls = findUrls(screen);
     if (urls.length > 0) {
         var lastUrl = urls[urls.length - 1];
-        if (lastUrl !== s.lastOpenedUrl && lastUrl !== s.linkUrl &&
-            (lastUrl.indexOf('/oauth') >= 0 || lastUrl.indexOf('/login') >= 0 ||
-             lastUrl.indexOf('/authorize') >= 0 || lastUrl.indexOf('/auth') >= 0)) {
-            if (openUrl(env, lastUrl)) s.lastOpenedUrl = lastUrl;
-            else s.linkUrl = lastUrl;
+        var isAuth = lastUrl.indexOf('/oauth') >= 0 || lastUrl.indexOf('/login') >= 0 ||
+             lastUrl.indexOf('/authorize') >= 0 || lastUrl.indexOf('/auth') >= 0;
+        // authLatch: one auto-open per sign-in link on screen. The keyboard
+        // opening (to paste the code) resizes the PTY, the TUI redraws the
+        // link at the new width, and the rescan saw a "new" URL and bounced
+        // the user back to Chrome every time they returned.
+        if (isAuth && !s.authLatch && !urls.cut[urls.length - 1] && lastUrl !== s.lastOpenedUrl && lastUrl !== s.linkUrl) {
+            if (s.scanUrl !== lastUrl) {
+                s.scanUrl = lastUrl;
+                s.scanUrlAt = nowMs;
+                env.timeout(URL_SETTLE_MS + 100);
+            } else if (nowMs - s.scanUrlAt >= URL_SETTLE_MS) {
+                if (openUrl(env, lastUrl)) s.lastOpenedUrl = lastUrl;
+                else s.linkUrl = lastUrl;
+                s.authLatch = true;
+            }
         }
+        if (isAuth) s.noAuthSince = 0;
         s.lastUrl = lastUrl;
+    }
+    // Re-arm only after the sign-in link has been gone a while: a TUI
+    // redraw can blank the screen for a frame or two.
+    if (!(urls.length > 0 && /\/(oauth|login|authorize|auth)/.test(urls[urls.length - 1]))) {
+        if (!s.noAuthSince) s.noAuthSince = nowMs;
+        else if (nowMs - s.noAuthSince > 3000) s.authLatch = false;
     }
 }
 
