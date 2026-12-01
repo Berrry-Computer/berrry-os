@@ -9,6 +9,7 @@
 #
 #   tools/baremetal/claude/install.sh --qbc CLI.qbc [--no-just-bash]
 #       [--mock URL | --fake-key] [--autorun 'claude ...'] [--clean-test]
+#       [--entropy-seed]
 #
 # --mock URL: test setup only. Writes ::/data/claude.env with
 #   ANTHROPIC_BASE_URL=URL and the fake key sk-ant-bench-not-a-real-key,
@@ -18,6 +19,12 @@
 # --fake-key: the same, against the real api.anthropic.com (HTTPS): the
 #   expected answer is a 401 invalid x-api-key.
 # --autorun LINE: the terminal runs LINE when it opens (::/data/claude.autorun).
+# --entropy-seed: write 32 bytes of this host's /dev/urandom to
+#   ::/data/entropy.seed. The kernel credits it at boot and replaces it
+#   (engine/hosts/baremetal/src/entropy.zig). Needed under DOSBox-X, whose
+#   cycle-derived TSC gives the boot jitter estimate ~11 of the 128 bits
+#   that crypto.randomUUID and TLS wait for. Rerun it for each copy of an
+#   image that will boot separately (run-dosbox.sh boots a fresh copy).
 # --clean-test: remove claude.env, claude.autorun and the seeded home, so the
 #   next launch is a first run (theme picker, /login).
 #
@@ -31,6 +38,7 @@ JB=1
 MOCK=""
 AUTORUN=""
 CLEAN=0
+SEED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --qbc) QBC="$2"; shift ;;
@@ -39,6 +47,7 @@ while [ $# -gt 0 ]; do
     --fake-key) MOCK=api ;;
     --autorun) AUTORUN="$2"; shift ;;
     --clean-test) CLEAN=1 ;;
+    --entropy-seed) SEED=1 ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
   shift
@@ -81,6 +90,11 @@ EOF
   mmd -i "$D" ::/data/claude-home >/dev/null 2>&1 || true
   mcopy -i "$D" -o "$TMP/.claude.json" ::/data/claude-home/.claude.json
   echo "test setup: mock $MOCK, fake key"
+fi
+if [ "$SEED" = 1 ]; then
+  head -c 32 /dev/urandom > "$TMP/entropy.seed"
+  mcopy -i "$D" -o "$TMP/entropy.seed" ::/data/entropy.seed
+  echo "entropy seed: 32 bytes"
 fi
 if [ -n "$AUTORUN" ]; then
   printf '%s\n' "$AUTORUN" > "$TMP/claude.autorun"

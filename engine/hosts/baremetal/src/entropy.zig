@@ -8,6 +8,11 @@
 //!            64-word ring (no hashing in IRQ context); keyboard, mouse and
 //!            disk IRQs credit 1 bit each, the 1 kHz timer none
 //!   input    kbd scancodes and mouse bytes go into the same ring
+//!   seed     /vibe/data/entropy.seed (32+ bytes from the installing host's
+//!            CSPRNG, tools/baremetal/claude/install.sh --entropy-seed),
+//!            credited 256 bits and replaced with fresh output at every
+//!            boot. For emulators whose TSC is cycle-derived (DOSBox-X
+//!            credits ~11 jitter bits), where nothing else reaches 128.
 //!
 //! The ring is folded into a BLAKE2s-256 pool from the main thread
 //! (harvest). Output is ChaCha (std.Random.DefaultCsprng) keyed from the
@@ -139,6 +144,17 @@ fn rekey() void {
     }
     std.crypto.secureZero(u8, &key);
     out_count +%= 1;
+}
+
+/// A seed file's contents (see the header). Credits 256 bits for 32+ bytes.
+pub fn addSeed(bytes: []const u8) u32 {
+    add("berrry-entropy-seed");
+    add(bytes);
+    addInt(rdtsc());
+    const c: u32 = if (bytes.len >= 32) 256 else 0;
+    credited = @min(credited + c, 1 << 20);
+    rekey();
+    return c;
 }
 
 pub fn creditedBits() u32 {

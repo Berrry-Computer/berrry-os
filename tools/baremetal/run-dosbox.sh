@@ -6,7 +6,7 @@
 #                                 [--core dynamic|full|normal|simple] [--fbdump SEC]
 #                                 [--audiotest 'tone|js|stream HZ MS'] [--sb 'IRQ DMA HDMA']
 #                                 [--audio-out FILE.raw] [--sbtype sb16|sbpro2|sb2]
-#                                 [--net slirp|none]
+#                                 [--net slirp|none] [--mem MB] [--autoexec LINE]...
 #
 # No window here: proof of a frame is --fbdump (a panel dump on port 0xE9,
 # logged by DOSBox-X's Bochs port) and tools/baremetal/e9-frame.py.
@@ -15,6 +15,15 @@
 # libslirp NAT, the same layout as QEMU user networking (guest 10.0.2.15,
 # the host's 127.0.0.1 as 10.0.2.2, DNS 10.0.2.3). IRQ 10, not the default
 # 3, which is COM2's. --net none: no card.
+#
+# --mem MB: guest RAM (default 512). Claude Code needs 1024+
+# (docs/baremetal-claude.md); 2048 tested (E820 reports RAM to 2 GiB).
+#
+# --autoexec LINE: a DOSBox-X command run before `boot c:`, e.g. AUTOTYPE,
+# whose queued keystrokes arrive after the kernel has booted (tested: -w 30
+# reached a booted Terminal ~60 s in):
+#   --autoexec 'autotype -w 30 -p 10 c l a u d e enter'
+# That is the only input a windowless run has.
 #
 # DOSBox-X boots a copy (build/baremetal/dosbox-disk.img), so a rebuild
 # can run while it does.
@@ -28,7 +37,7 @@
 #
 # Serial (COM1) goes to build/baremetal/dosbox-serial.log. The S3 Trio64
 # (svga_s3) offers the 800x600x32 VESA mode Limine asks for; the CPU is a
-# Pentium III with an x87 FPU (the kernel uses no SSE); 512 MB of RAM.
+# Pentium III with an x87 FPU (the kernel uses no SSE); 512 MB of RAM (--mem).
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT="$ROOT/build/baremetal"
@@ -36,6 +45,8 @@ BUILD=1
 LIMIT=0
 CORE=dynamic
 NET=slirp
+MEM=512
+AUTOEXEC=""
 MKARGS="--rtc-local"  # DOSBox-X keeps the host's local time in the RTC
 AUDIOTEST=""
 SB_IRQ=7
@@ -58,6 +69,9 @@ EOS
     --audio-out) AUDIO_OUT="$2"; shift ;;
     --sbtype) SBTYPE="$2"; shift ;;
     --net) NET="$2"; shift ;;
+    --mem) MEM="$2"; shift ;;
+    --autoexec) AUTOEXEC="$AUTOEXEC$2
+"; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -81,7 +95,7 @@ priority=highest,highest
 output=surface
 [dosbox]
 machine=svga_s3
-memsize=512
+memsize=$MEM
 fastbioslogo=true
 startbanner=false
 bochs debug port e9=true
@@ -118,6 +132,7 @@ backend=slirp
 restricted=false
 disable_host_loopback=false
 [autoexec]
+$AUTOEXEC
 imgmount 2 "$OUT/dosbox-disk.img" -t hdd -fs none
 boot c:
 EOF

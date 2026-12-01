@@ -29,8 +29,9 @@
 # that drive QEMU's monitor: `mouse_move` arrives as one big packet, which
 # the default acceleration would multiply.
 #
-# --fbdump SEC: SEC seconds after boot the kernel dumps the panel (half
-# size) to port 0xE9 once; tools/baremetal/e9-frame.py makes a PNG of it.
+# --fbdump 'SEC [EVERY]': SEC seconds after boot the kernel dumps the panel (half
+# size) to port 0xE9, then every EVERY seconds when given (a slide show
+# of a windowless DOSBox-X run); tools/baremetal/e9-frame.py makes a PNG.
 #
 # --audiotest 'tone 440 1000': play a 440 Hz sine for 1000 ms at boot, from
 # the kernel straight into the mixer ('tone') or through env.pcm ('js').

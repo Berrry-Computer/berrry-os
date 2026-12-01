@@ -120,6 +120,28 @@ time in later runs). Claude Code 2.1.310, bytecode 69,214,796 B (`--strip 1`).
 Also seen: an interactive session downloaded 10,042,620 B over HTTPS from
 downloads.claude.ai (not identified; the auto-updater is off).
 
+## DOSBox-X (2026-12-01, `run-dosbox.sh --mem 2048`)
+
+Image: `mk-image.sh --boot 'app.terminal@full()' --rtc-local --fbdump
+'15 20'`, `install.sh --entropy-seed --autorun claude`. Wall clock, host
+under load:
+
+- 4 of 8 starts exit 139 within 2 s (before Limine); rerun.
+- persist restores 962 files in 13-14 s; first frame ~19 s.
+- `cli.qbc` (75,089 KB) loads from FAT32 in 35-38 s (~2 MB/s, int13).
+- `cli.js top level done` ~14 s after run (t=14.0 s host clock).
+- Without a seed: `Error: entropy source not ready` at `randomUUID`
+  (boot jitter credited 11 bits). Fixed by `install.sh --entropy-seed`.
+- With the seed: `RangeError: "offset" is outside of buffer bounds` in
+  `Buffer.from(ab)` on the first stdin chunk, exit 1, ~21 s after run.
+  Cause: DOSBox-X's x87 gets NaN compares wrong (`undefined < 0` is
+  true; the kernel selftest prints `nan:111110111`, QEMU `000000000`),
+  so buffer@6's bounds check throws. Same on the `normal` core. Not
+  worked around: every NaN compare in 73 MB of JS is suspect, so the
+  fix belongs in DOSBox-X's FPU (or a soft-float QuickJS build).
+- So no `❯` and no mock round trip under DOSBox-X yet. The NE2000 +
+  slirp path itself works (DHCP, env.http in the launcher).
+
 ## Not done / limits
 
 - Bash: no processes. Bash runs in-process on just-bash when `/claude/host/just-bash` is installed; everything else that spawns gets ENOSYS. Not exercised in these runs.

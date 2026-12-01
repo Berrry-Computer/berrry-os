@@ -7,6 +7,8 @@ LOG is anything holding the dump lines, with or without a prefix per line:
 a DOSBox-X log ("LOG: Bochs port E9h: F12,40:..."), a QEMU -debugcon file,
 or a Bochs log. The kernel writes them when /vibe/fbdump is set
 (mk-image.sh --fbdump SEC): "FB <w> <h>", "F<y>,<x>:<rrggbb...>", "FB end".
+With repeated dumps (--fbdump 'SEC EVERY'), an OUT holding a printf
+pattern (frame-%03d.png) gets one PNG per dump; a plain OUT gets the last.
 Uses only the standard library (zlib for the PNG).
 """
 import re
@@ -22,10 +24,14 @@ def main(log, out):
     w = h = None
     px = None
     got = 0
+    n = 0
     with open(log, 'r', errors='replace') as f:
         for line in f:
             m = HEAD.search(line)
             if m:
+                if px is not None and '%' in out:
+                    write(out % n, w, h, px, got)
+                    n += 1
                 w, h = int(m.group(1)), int(m.group(2))
                 px = bytearray(w * h * 3)
                 got = 0
@@ -42,6 +48,10 @@ def main(log, out):
             got += len(data) // 3
     if px is None:
         sys.exit('no "FB w h" header in ' + log)
+    write(out % n if '%' in out else out, w, h, px, got)
+
+
+def write(out, w, h, px, got):
     raw = b''.join(b'\0' + bytes(px[y * w * 3:(y + 1) * w * 3]) for y in range(h))
 
     def chunk(kind, body):

@@ -102,6 +102,20 @@ pub fn initSystem() void {
     fat32.now_fn = vfsNow;
     persist.init();
     arch.mark("persist.init (ATA + FAT32 load)", .{});
+    seedEntropy();
+}
+
+/// /vibe/data/entropy.seed (entropy.zig): mix it in, then overwrite it with
+/// fresh output so the next boot does not reuse it (persist writes it back).
+fn seedEntropy() void {
+    const n = vfs.lookup(VIBE ++ "/data/entropy.seed") orelse return;
+    const credit = entropy.addSeed(n.bytes());
+    var next: [32]u8 = undefined;
+    entropy.fill(&next);
+    vfs.writeAt(n, 0, &next) catch {};
+    vfs.truncate(n, next.len) catch {};
+    std.crypto.secureZero(u8, &next);
+    serial.print("entropy: seed file, credited {d} bits, now {d}\n", .{ credit, entropy.creditedBits() });
 }
 
 /// /vibe/clock.conf (written by mk-image.sh): `tz=+0100` (offset from UTC
@@ -176,6 +190,7 @@ fn loadMouseConf() void {
 }
 var next_tick: i64 = 0;
 var fbdump_at: u64 = 0;
+var fbdump_every: u64 = 0;
 var frames: u32 = 0;
 
 fn hostDisplayOpen(rp: ?*c.Runner, _: c_int, _: c_int) callconv(.c) c_int {
@@ -424,13 +439,16 @@ extern fn lrint(f64) c_long;
 extern fn trunc(f64) f64;
 
 /// Boot-time check of the float paths widgets lean on, printed to COM1.
+/// `nan:000000000` is every NaN comparison false (x87 unordered compares;
+/// an emulator that gets FUCOM/FNSTSW wrong prints 1s there).
 fn mathSelfTest() void {
     serial.print("selftest C: floor(1.2)={d} ceil(1.2)={d} round(2.5)={d} round(-2.5)={d} fmod(7,5)={d} fmod(-7,5)={d} lrint(2.5)={d} trunc(-1.7)={d}\n", .{ floor(1.2), ceil(1.2), round(2.5), round(-2.5), fmod(7, 5), fmod(-7, 5), lrint(2.5), trunc(-1.7) });
     const src =
         \\[Math.floor(6/5), Math.round(2.5), Math.round(-2.5), 7%5, 7.5%5, -7%5, 1.2|0, (6/5)>>0, 2.7>>>0,
         \\ Math.ceil(1.2), Math.trunc(-1.7), parseInt('42px'), parseFloat('3.25'), (1.005).toFixed(2), (123.456).toFixed(1),
         \\ (0.1+0.2).toString(), String(1/3), Math.sqrt(2), Math.sin(1), Math.pow(2,0.5), Math.max(3,7), JSON.stringify({a:1.5}),
-        \\ [0,1,2,3,4,5,6,7,8,9,10,11].map(function(i){return Math.floor(i/5)+':'+(i%5)+':'+Math.round(i*112.4)}).join(' ')].join(' ')
+        \\ [0,1,2,3,4,5,6,7,8,9,10,11].map(function(i){return Math.floor(i/5)+':'+(i%5)+':'+Math.round(i*112.4)}).join(' '),
+        \\ 'nan:' + (function(u,n){return [u<0,n<0,n>0,n<=0,n>=0,n==n,0<n,0>n,u<u].map(Number).join('')})(undefined, NaN)].join(' ')
     ;
     const v = c.JS_Eval(ctx, src, src.len, "<selftest>", c.JS_EVAL_TYPE_GLOBAL);
     const str = c.JS_ToCString(ctx, v);
@@ -444,11 +462,13 @@ fn mathSelfTest() void {
 
 fn startEngine() bool {
     overlay_keyboard = vfs.lookup(VIBE ++ "/overlay-keyboard") != null;
-    // /vibe/fbdump (mk-image.sh --fbdump SEC): dump the panel to port 0xE9
-    // once, SEC seconds after boot.
+    // /vibe/fbdump (mk-image.sh --fbdump 'SEC [EVERY]'): dump the panel to
+    // port 0xE9 SEC seconds after boot, then every EVERY seconds if given.
     if (vfs.lookup(VIBE ++ "/fbdump")) |n| {
-        const sec = std.fmt.parseInt(u64, std.mem.trim(u8, n.data, " \r\n"), 10) catch 0;
+        var it = std.mem.tokenizeAny(u8, n.data, " \t\r\n");
+        const sec = std.fmt.parseInt(u64, it.next() orelse "", 10) catch 0;
         if (sec > 0) fbdump_at = sec * 1000;
+        fbdump_every = (std.fmt.parseInt(u64, it.next() orelse "", 10) catch 0) * 1000;
     }
     serial.print("keyboard: {s}\n", .{if (overlay_keyboard) "overlay (touch-only)" else "hardware (PS/2), no overlay"});
     makeHost();
@@ -738,8 +758,8 @@ pub fn run() void {
         }
         const ms = arch.millis();
         if (fbdump_at > 0 and ms >= fbdump_at) {
-            fbdump_at = 0;
-            serial.print("fbdump: panel -> port 0xE9\n", .{});
+            fbdump_at = if (fbdump_every > 0) ms + fbdump_every else 0;
+            serial.print("fbdump: panel -> port 0xE9 at ms={d}\n", .{ms});
             fb.dumpE9(2);
         }
         if (ms - last_report >= 10000) {

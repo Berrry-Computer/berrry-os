@@ -687,10 +687,37 @@ nicirq=10`) on its built-in slirp backend (libslirp 4.9.1, the same
 probe finds it, the IRQ autoprobe finds 10, DHCP binds and env.http works
 (numbers in the Networking table); `--net none` turns it off.
 
+Options added for the Claude runs: `--mem MB` (default 512; 2048
+tested), `--autoexec LINE` (a DOSBox-X command before `boot c:`, e.g.
+`autotype -w 30 -p 10 h i enter`, the only keyboard a windowless run
+has), and `--fbdump 'SEC EVERY'` (dump a frame every EVERY ms after SEC;
+`e9-frame.py LOG 'out-%03d.png'` writes one PNG per dump).
+
+DOSBox-X's TSC is cycle-derived, so the boot jitter estimate credits
+11-700 bits from run to run (QEMU: ~360). `install.sh --entropy-seed`
+writes 32 random bytes to `/vibe/data/entropy.seed`; the kernel mixes
+them in at boot, credits 256 bits and rewrites the file with fresh output
+so a seed is never reused. Without it Claude Code can stop at
+`randomUUID` with `entropy source not ready`.
+
+**x87 NaN compares are wrong in DOSBox-X** (dynamic and normal core,
+2026.01.02). The JS selftest ends in `nan:` + nine comparisons against
+NaN/undefined that must all be false: QEMU prints `nan:000000000`,
+DOSBox-X `nan:111110111` (`NaN < 0`, `NaN > 0`, `NaN <= 0` ... true;
+only `==` is right). QuickJS compares doubles with x87 `fucom`, so the
+unordered result is mis-flagged. Widgets mostly survive it; Claude Code
+does not (below).
+
+Do not plain-`kill` a running DOSBox-X: it opens a "guest system is
+running, quit?" dialog and keeps running (and holding the disk), and the
+next start then sits at the DOS prompt. Use `kill -9` on its PID.
+
 Still rough: DOSBox-X sometimes segfaults at start (exit 139; rerunning
 works; in one session 3 of 4 starts crashed before the kernel
-ran, with and without the NE2000, so it is not the NIC), `-time-limit` is not enforced, and the `normal` core segfaults
-inside Limine.
+ran, with and without the NE2000, so it is not the NIC; on 2026-12-01
+4 of 8 starts with `--mem 2048` exited 139 within 2 s, at `INT10:Set
+Video Mode 3`, before Limine), `-time-limit` is not enforced, and the `normal` core has segfaulted
+inside Limine (on 2026-12-01 it booted, ~2x slower than dynamic).
 
 ## Limits and next steps
 
