@@ -262,11 +262,22 @@ typedef struct BerrryHost {
      * capabilities.bgAgent / bgDownload / bgTimer. NULL: env.keepalive is
      * undefined (Android keeps its own JNI path in lib/_android.js). */
     void (*keepalive)(int foreground, int wake, const char *status);
+    /* A JS exception report: one call for the message, one for the stack
+     * when there is one (several lines), no trailing newline. NULL: stderr. A headless runner
+     * inside another process sends it to its own command's stderr. */
+    void (*report_error)(const char *line);
 } BerrryHost;
 
 /* Install the host table. The pointer must stay valid for the engine's
  * lifetime. Passing NULL restores the empty default (every hook absent). */
 void berrry_engine_set_host(const BerrryHost *host);
+/* Install a table for the calling thread only (NULL: back to the process
+ * table). For a headless runner sharing a process with a live one (the iOS
+ * vibe-testbed command): its runner, JS and hooks stay on that one thread.
+ * Engine state that is still per process (the retained layer engine, the
+ * services table, the network bridge) is not its to use: such a host leaves
+ * env_layers 0 and runs no services or bridge. */
+void berrry_engine_set_thread_host(const BerrryHost *host);
 const BerrryHost *berrry_engine_host(void);
 
 #endif /* BERRRY_HOST_H */

@@ -72,6 +72,21 @@ function exits(env, args) {
 // keepScreenOn), set when `on` is given, and whether it is held now. For
 // checking from a shell: node scripts/vibe-data --raw '{"provider":"system",
 // "method":"screen","args":{"on":true}}'
+// stats -> {net:{rx,tx}, battery:{level,currentMa,charging}, disk:{total,free}}:
+// the counters app.sysmon graphs (lib/_sysstats.js). Disk and the battery
+// handle are looked up async on first use, so this waits briefly for them.
+function stats(env) {
+  var s = require('../../../lib/_sysstats.js');
+  return new Promise(function(resolve) {
+    var tries = 0;
+    (function look() {
+      var out = { net: s.netBytes(env), battery: s.battery(env), disk: s.disk(env) };
+      if ((out.disk && out.battery.currentMa != null) || tries++ >= 20 || !env.jni) { resolve(out); return; }
+      env.jni.call(env.jni.getActivity(), 'hashCode', '()I', [], look);
+    })();
+  });
+}
+
 function screen(env, args) {
   var android = require('../../../lib/_android.js');
   if (args && args.on != null) android.keepScreenOn(env, !!args.on);
@@ -160,6 +175,7 @@ function hit(env, args) {
 
 module.exports = {
   hit: hit,
+  stats: stats,
   screen: screen,
   defaults: defaults,
   jni: jni,

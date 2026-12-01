@@ -36,6 +36,7 @@ var _tilesDeps = null;   // what the tiles canvas shows; kept while a gesture ho
 var _bodyRest = null, _bodyOff = false;
 var _L = null;           // the last frame's mapLayout, for directions
 var _card = null;        // the place whose card is up (a tapped pin, a search result)
+var _backGesture = null; // touch gesture that already did a Back
 var _riskCard = null;    // a tapped risk cell: {key, i, j, lat, lon}
 
 // The body follows the finger: VSYNC, full screen.
@@ -678,6 +679,12 @@ module.exports = {
   onInput(events, env) {
     return eachInputEvent(env, events, function (env, ev) {
       if (backPressed(env)) {
+        // One Back per finger: a held press reports both 'hold' and 'tap',
+        // and directions handle Back in steps (Navigate -> Overview -> out),
+        // so the second report took one more step. Keys have no gesture.
+        var bi = env.input || {}, gid = bi.key ? null : (bi.touch && bi.touch.gestureId);
+        if (gid != null && gid === _backGesture) return claimed(false);
+        _backGesture = gid;
         if (_card) { _card = null; return claimed(); }
         if (_riskCard) { _riskCard = null; return claimed(); }
         return directions.active(env) ? directions.back(env) : true;
@@ -1165,10 +1172,15 @@ function drawRisk(ctx, env, s, w, h, top) {
     var c = cells[i], la0 = c.i * g.dLat, lo0 = c.j * g.dLon;
     var q = [P(la0, lo0), P(la0, lo0 + g.dLon), P(la0 + g.dLat, lo0 + g.dLon), P(la0 + g.dLat, lo0)];
     if (c.mark === 'ok') { outlineQuad(ctx, q); continue; }
+    // Pattern spacing follows the cell's size on screen: at the zoom a route
+    // overview fits (13-14) a cell is ~10-20px, and 14px hatching left one
+    // stray line per cell, which read as no shading at all.
+    var side = Math.max(Math.abs(q[1].x - q[0].x) + Math.abs(q[1].y - q[0].y),
+                        Math.abs(q[3].x - q[0].x) + Math.abs(q[3].y - q[0].y));
     if (c.s >= risk.AVOID) {
-      hatchQuad(ctx, q, 14);
+      hatchQuad(ctx, q, Math.max(5, Math.min(14, Math.round(side / 3))));
       if (c.mark === 'avoid') outlineQuad(ctx, q);
-    } else dotQuad(ctx, q, 16);
+    } else dotQuad(ctx, q, Math.max(6, Math.min(16, Math.round(side / 3))));
   }
   ctx.restore();
 }

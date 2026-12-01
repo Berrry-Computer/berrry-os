@@ -19,6 +19,7 @@ var LIVE_AGE_MS = 30000;
 var OFF_ROUTE_M = 40;        // off by this much on two fixes in a row: reroute
 var REROUTE_GAP_MS = 20000;
 var ARRIVE_M = 25;
+var AWAY_M = 300;            // a fixed start farther than this from you: stepped, not live
 var GOOD_FIX_M = 30;         // a start this precise is not refined any more
 var MODE_LABEL = { walk: 'Walk', bike: 'Bike', car: 'Car' };
 
@@ -44,7 +45,7 @@ function start(env, to, opts) {
             sheet: false, page: 0, manual: false, follow: true, fitted: false,
             back: !!(opts && opts.back) };
   _rerouting = false; _failKey = '';
-  _route = null; _routeKey = ''; _err = ''; _snap = null; _offN = 0; _lastTimes = {};
+  _route = null; _routeKey = ''; _err = ''; _snap = null; _offN = 0; _lastTimes = {}; _startWhenReady = false;
   A.requestLocation(env);
   bump();
 }
@@ -146,6 +147,7 @@ function ensureRoute(env, d) {
       if (!(_rerouting && _route)) { _route = null; _routeKey = ''; }
     } else {
       _route = r; _routeKey = k; _snap = null; _err = '';
+      if (_startWhenReady && cur.phase === 'overview') startNav(env, cur);
       if (cur.phase === 'nav') cur.step = 1;   // a new route: its own step numbers
       _lastTimes[cur.mode] = { time: r.time, dist: r.dist };
     }
@@ -368,6 +370,14 @@ function fit(env) {
   return true;
 }
 
+// Overview with the steps sheet up: fit the route into the map band above it
+// (the plain fit put most of it under the sheet).
+function fitAboveSheet(env, d) {
+  var L = A.layout();
+  if (!_route || !L || d.phase !== 'overview') return;
+  A.fitBox(env, _route.bbox, L.mapTop + GAP + L.btnSz + GAP, sheetRows(env, L).sheetY - GAP, 30);
+}
+
 function chipH(env) { return Math.max(56, Math.round(mapBtn(env) * 0.75)); }
 function mapBtn(env) { var L = A.layout(); return L ? L.btnSz : 72; }
 
@@ -479,6 +489,14 @@ function arrow(ctx, turn, x, y, s, color) {
   ctx.restore();
 }
 
+// The finger is down on this rect: draw it pressed (stdlib buttons invert
+// by themselves; these hand-drawn hit areas must do it too).
+function held(env, x, y, w, h, id) {
+  return (typeof pressing === 'function' && pressing(env, x, y, w, h)) ||
+         (typeof pressedId === 'function' && pressedId(env, id));
+}
+var PRESS_FILL = '#C8C8C8';   // pressed rows and plates: decoration, text stays ink
+
 function plate(ctx, x, y, w, h) {
   ctx.setColor('#FFFFFF'); ctx.fillRect(x, y, w, h);
   ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(x, y, w, h); ctx.setLineWidth(1);
@@ -530,7 +548,9 @@ function overlays(ctx, env, s, L) {
 
 function drawOverview(ctx, env, d, L) {
   var W = env.w, K = L.btnSz, I = L.inset, y = L.mapTop + GAP;
-  A.floatIcon(ctx, env, 'back', I, y, K, K, 'dir_exit');
+  // The stdlib Back id: the runtime's Back path (backPressed -> back()),
+  // so it acts at once like Back anywhere else.
+  A.floatIcon(ctx, env, 'back', I, y, K, K, 'back_btn');
   // From / To, with a swap key on its right.
   var fx = I + K + GAP, fw = W - I - fx, sw = Math.round(K * 0.8), rowH = K / 2;
   plate(ctx, fx, y, fw, K);
@@ -546,20 +566,24 @@ function drawOverview(ctx, env, d, L) {
   ctx.setFont(FONT.body, 'bold');
   ctx.fillText(d.to.name, fx + 40, y + rowH + (rowH - 20) / 2, tw);
   var scx = fx + fw - sw / 2, scy = y + K / 2, a = 13, hd = 7;
+  var swapHeld = d.from && held(env, fx + fw - sw, y, sw, K, 'dir_swap');
+  if (swapHeld) { ctx.fillRect(fx + fw - sw, y, sw, K); ctx.setColor('#FFFFFF'); }
   ctx.setLineWidth(3);
   ctx.drawLine(scx - 7, scy + a, scx - 7, scy - a + 4);
   ctx.fillPolygon([scx - 7 - hd, scy - a + 6, scx - 7 + hd, scy - a + 6, scx - 7, scy - a - 4]);
   ctx.drawLine(scx + 7, scy - a, scx + 7, scy + a - 4);
   ctx.fillPolygon([scx + 7 - hd, scy + a - 6, scx + 7 + hd, scy + a - 6, scx + 7, scy + a + 4]);
   ctx.setLineWidth(1);
+  ctx.setColor('#000000');
   if (d.from) registerHitZone(env, fx + fw - sw, y, sw, K, 'dir_swap');
   y += K + GAP;
 
   // Mode chips, each with its time.
   var ch = chipH(env), n = R.MODES.length, cw = Math.floor((W - 2 * I - GAP * (n - 1)) / n);
   for (var i = 0; i < n; i++) {
-    var m = R.MODES[i], on = m === d.mode, cx = I + i * (cw + GAP);
-    var t = on ? (_route || _lastTimes[m]) : (d.from && _times[R.key(d.from, d.to, m)]) || _lastTimes[m];
+    var m = R.MODES[i], cx = I + i * (cw + GAP), active = m === d.mode;
+    var on = active !== held(env, cx, y, cw, ch, 'dir_mode_' + m);   // drawn inverted (selected xor pressed)
+    var t = active ? (_route || _lastTimes[m]) : (d.from && _times[R.key(d.from, d.to, m)]) || _lastTimes[m];
     ctx.setColor(on ? '#000000' : '#FFFFFF'); ctx.fillRect(cx, y, cw, ch);
     ctx.setColor('#000000'); ctx.setLineWidth(RULE); ctx.strokeRect(cx, y, cw, ch); ctx.setLineWidth(1);
     ctx.setColor(on ? '#FFFFFF' : '#000000');
@@ -585,8 +609,12 @@ function drawOverview(ctx, env, d, L) {
   } else if (_err) { big = 'No route'; small = _err; }
   else { big = d.from ? 'Finding route...' : 'Finding you...'; small = ''; }
   twoLines(ctx, I, by, pw, K, big, small);
-  A.floatBtn(ctx, env, 'Start', W - I - stw, by, stw, K, _route ? 'dir_start' : null, { filled: !!_route });
-  if (_route) A.floatIcon(ctx, env, 'menu', W - I - K, by - GAP - K, K, K, 'dir_steps');
+  // Start and Steps register their zones from the first frame, route or not
+  // (their handlers wait for the route): a zone layer a canvas adds on a
+  // later redraw was not tappable on the phone, so Start never answered when
+  // the route arrived after the first draw (a link / modal box opening).
+  A.floatBtn(ctx, env, _startWhenReady ? 'Starting...' : 'Start', W - I - stw, by, stw, K, 'dir_start', { filled: !!_route });
+  A.floatIcon(ctx, env, 'menu', W - I - K, by - GAP - K, K, K, 'dir_steps');
 }
 
 // What the risk layer did to this route, or '' when it changed nothing.
@@ -653,18 +681,21 @@ function banner(ctx, env, d, L) {
 // up / heading-up (env.state.dirNorthUp, kept across trips).
 function compass(ctx, env, x, y, s, rot) {
   plate(ctx, x, y, s, s);
+  var inv = held(env, x, y, s, s, 'dir_compass'), ink = inv ? '#FFFFFF' : '#000000', paper = inv ? '#000000' : '#FFFFFF';
+  if (inv) ctx.fillRect(x, y, s, s);
   var cx = x + s / 2, cy = y + s / 2 + 4, r = s * 0.3, a = -rot - Math.PI / 2;
   var tip = [cx + Math.cos(a) * r, cy + Math.sin(a) * r], tail = [cx - Math.cos(a) * r, cy - Math.sin(a) * r];
   var w = [Math.cos(a + Math.PI / 2) * 7, Math.sin(a + Math.PI / 2) * 7];
-  ctx.setColor('#000000');
+  ctx.setColor(ink);
   ctx.fillPolygon([tip[0], tip[1], cx + w[0], cy + w[1], cx - w[0], cy - w[1]]);
   ctx.setLineWidth(2);
   ctx.strokePolyline([tail[0], tail[1], cx + w[0], cy + w[1], cx - w[0], cy - w[1], tail[0], tail[1]], true);
   ctx.setLineWidth(1);
   ctx.setFont(FONT.small, 'bold');
   var nx = cx + Math.cos(a) * (r + 6), ny = cy + Math.sin(a) * (r + 6), tm = ctx.measureText('N');
-  ctx.setColor('#FFFFFF'); ctx.fillCircle(nx, ny, 9);
-  ctx.setColor('#000000'); ctx.fillText('N', nx - tm.width / 2, ny - tm.height / 2);
+  ctx.setColor(paper); ctx.fillCircle(nx, ny, 9);
+  ctx.setColor(ink); ctx.fillText('N', nx - tm.width / 2, ny - tm.height / 2);
+  ctx.setColor('#000000');
   registerHitZone(env, x, y, s, s, 'dir_compass');
 }
 
@@ -739,9 +770,10 @@ function drawNav(ctx, env, d, L) {
     var left = remaining();
     var pw = W - 2 * I - (K + GAP);
     plate(ctx, I, by, pw, K);
+    if (held(env, I, by, pw, K, 'dir_plate')) { ctx.setColor(PRESS_FILL); ctx.fillRect(I + RULE, by + RULE, pw - 2 * RULE, K - 2 * RULE); }
     twoLines(ctx, I, by, pw, K, R.fmtTime(left.time) + ' · ' + R.fmtDist(left.dist),
              'arrive ' + clock(Date.now() + left.time * 1000));
-    registerHitZone(env, I, by, pw, K, 'dir_steps');
+    registerHitZone(env, I, by, pw, K, 'dir_plate');
     A.floatIcon(ctx, env, 'menu', W - I - K, by, K, K, 'dir_steps');
     if (!d.follow) A.floatBtn(ctx, env, 'Locate', W - I - L.locateW, by - GAP - K, L.locateW, K, 'dir_recenter');
     return;
@@ -749,10 +781,11 @@ function drawNav(ctx, env, d, L) {
   var px = I + K + GAP, pw2 = W - 2 * I - 3 * (K + GAP);
   A.floatIcon(ctx, env, 'chevron_left', I, by, K, K, d.step > 1 ? 'dir_prev' : null);
   plate(ctx, px, by, pw2, K);
+  if (held(env, px, by, pw2, K, 'dir_plate')) { ctx.setColor(PRESS_FILL); ctx.fillRect(px + RULE, by + RULE, pw2 - 2 * RULE, K - 2 * RULE); }
   var why = d.manual && gpsGood() ? 'Locate to follow GPS'
           : (A.gps().valid ? 'GPS ±' + R.fmtDist(A.gps().acc || 0) + ', waiting' : 'Waiting for GPS') + ' · ▶ next turn';
   twoLines(ctx, px, by, pw2, K, 'Step ' + d.step + ' of ' + (n - 1), why);
-  registerHitZone(env, px, by, pw2, K, 'dir_steps');
+  registerHitZone(env, px, by, pw2, K, 'dir_plate');
   A.floatIcon(ctx, env, 'chevron_right', px + pw2 + GAP, by, K, K, d.step < n - 1 ? 'dir_next' : null);
   A.floatIcon(ctx, env, 'menu', W - I - K, by, K, K, 'dir_steps');
   if (d.manual && gpsGood()) A.floatBtn(ctx, env, 'Locate', W - I - L.locateW, by - GAP - K, L.locateW, K, 'dir_recenter');
@@ -762,21 +795,25 @@ function drawNav(ctx, env, d, L) {
 // turn in Navigate (stepped).
 function sheetRows(env, L) {
   var sheetY = Math.round(env.h * 0.38), K = L.btnSz;
-  var listY = sheetY + 22 + 34 + RULE, footY = L.controlY;
+  var listY = sheetY + 76 + RULE, footY = L.controlY;
   return { sheetY: sheetY, listY: listY, rowH: 60, per: Math.max(1, Math.floor((footY - GAP - listY) / 60)) };
 }
 
 function drawSheet(ctx, env, d, L) {
   var W = env.w, H = env.h, K = L.btnSz, I = L.inset;
   var g = sheetRows(env, L), steps = _route ? _route.steps : [];
-  A.floatIcon(ctx, env, 'back', I, L.mapTop + GAP, K, K, 'dir_sheet_close');
+  A.floatIcon(ctx, env, 'back', I, L.mapTop + GAP, K, K, 'back_btn');
   ctx.setColor('#FFFFFF'); ctx.fillRect(0, g.sheetY, W, H - g.sheetY);
   ctx.setColor('#000000'); ctx.fillRect(0, g.sheetY, W, RULE);
   ctx.fillRect(W / 2 - 30, g.sheetY + 8, 60, 5);
   var x = PAD, w = W - PAD * 2;
+  // A labelled way back to the map: the drag bar alone did not read as one,
+  // and the floating Back looked like it would leave the map.
+  var mw = 104, mh = 56, my = g.sheetY + 12;
+  A.floatBtn(ctx, env, 'Map', W - I - mw, my, mw, mh, 'dir_sheet_close');
   ctx.setFont(FONT.title, 'bold');
   ctx.fillText(_route ? MODE_LABEL[d.mode] + ' ' + R.fmtTime(_route.time) + ' · ' + R.fmtDist(_route.dist) : 'No route',
-               x, g.sheetY + 22, w);
+               x, my + (mh - FONT.title) / 2, W - I - mw - GAP - x);
   ctx.fillRect(x, g.listY - RULE, w, RULE);
   var pages = Math.max(1, Math.ceil(steps.length / g.per));
   var page = Math.min(d.page, pages - 1);
@@ -784,6 +821,7 @@ function drawSheet(ctx, env, d, L) {
     var i = page * g.per + r, st = steps[i];
     if (!st) break;
     var ry = g.listY + r * g.rowH;
+    if (i > 0 && held(env, 0, ry, W, g.rowH, 'dir_row_' + i)) { ctx.setColor(PRESS_FILL); ctx.fillRect(0, ry, W, g.rowH - RULE); ctx.setColor('#000000'); }
     arrow(ctx, st.turn, x, ry + 9, 42, '#000000');
     ctx.setFont(FONT.small);
     ctx.fillText(st.turn === 'arrive' ? 'Arrive at' : st.verb, x + 58, ry + 7, w - 140);
@@ -813,12 +851,36 @@ function drawSheet(ctx, env, d, L) {
 // modal too: a bare map left behind there is a dead end.
 function back(env) {
   var d = dir(env);
-  if (d.sheet) d.sheet = false;
+  if (d.sheet) { d.sheet = false; if (d.phase === 'overview') d.fitted = false; }
   else if (d.phase === 'arrived') { stop(env); if (d.back || isEmbedded(env)) return true; }
   else if (d.phase === 'nav') { d.phase = 'overview'; d.fitted = false; _snap = null; env.timer(5000); }
-  else { stop(env); if (isEmbedded(env)) return true; }
+  // Overview: a trip opened from another screen (event, SMS, a box) leaves
+  // with Back, like any screen; one started here on the map stops and stays.
+  else { var out = d.back || isEmbedded(env); stop(env); if (out) return true; }
   bump();
   return claimed();
+}
+
+// Overview -> Navigate (the Start key, or the route landing after Start was
+// pressed while it loaded).
+var _startWhenReady = false;
+function startNav(env, d) {
+  var s = env.state;
+  _startWhenReady = false;
+  d.phase = 'nav'; d.sheet = false; d.step = 1; d.follow = true; d.manual = false; _offN = 0;
+  _lastPoll = 0;
+  _speed = null; _fast = false; _prevAlong = null; _lastFixT = 0;
+  s.zoom = navZoom(d);
+  env.timer(POLL_MS);
+  A.requestLocation(env);
+  // A trip that starts somewhere else (from= param, a sample): GPS would see
+  // you off route and re-route from where you are. Step through it instead.
+  var g0 = A.gps();
+  if (d.from && !d.from.me && !(gpsGood() && R.metres(g0.lat, g0.lon, d.from.lat, d.from.lon) < AWAY_M)) {
+    d.manual = true;
+  }
+  if (!gpsGood() || d.manual) frameStep(env);
+  bump();
 }
 
 // Returns undefined when directions has nothing to say about this event.
@@ -842,17 +904,18 @@ function input(env, ev) {
   if (hit && hit.indexOf('dir_mode_') === 0) {
     d.mode = hit.slice(9); s.dirMode = d.mode; d.fitted = false; d.page = 0; bump(); return true;
   }
-  if (hit === 'dir_start' && _route) {
-    d.phase = 'nav'; d.sheet = false; d.step = 1; d.follow = true; d.manual = false; _offN = 0;
-    _lastPoll = 0;
-    _speed = null; _fast = false; _prevAlong = null; _lastFixT = 0;
-    s.zoom = navZoom(d);
-    env.timer(POLL_MS);
-    A.requestLocation(env);
-    if (!gpsGood()) frameStep(env);
+  // Start while the route is still loading: start as soon as it lands.
+  if (hit === 'dir_start' && !_route) { _startWhenReady = true; bump(); return true; }
+  if (hit === 'dir_start') { startNav(env, d); return true; }
+  // The trip plate opens Steps too; its own id so a press lights only it
+  // (press feedback goes by the held finger's zone id).
+  if (hit === 'dir_plate') hit = 'dir_steps';
+  if (hit === 'dir_steps' && !_route) return true;
+  if (hit === 'dir_steps') {
+    d.sheet = true; d.page = d.phase === 'nav' ? Math.floor(d.step / sheetRows(env, A.layout()).per) : 0;
+    fitAboveSheet(env, d);
     bump(); return true;
   }
-  if (hit === 'dir_steps') { d.sheet = true; d.page = d.phase === 'nav' ? Math.floor(d.step / sheetRows(env, A.layout()).per) : 0; bump(); return true; }
   if (hit === 'dir_sheet_prev') { d.page = Math.max(0, d.page - 1); bump(); return true; }
   if (hit === 'dir_sheet_next') { d.page++; bump(); return true; }
   if (hit && hit.indexOf('dir_row_') === 0 && _route) {

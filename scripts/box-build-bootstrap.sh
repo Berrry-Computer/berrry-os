@@ -35,7 +35,7 @@ done
 BOX_SSH_KEY="${BOX_SSH_KEY:-/data/data/com.vibe.os/files/home/.ssh/id_ed25519}"
 TARBALL_DEST="${TARBALL_DEST:-/sdcard/berry-os/vibe/bootstrap-aarch64.tar.gz}"
 REPO_DIR="${REPO_DIR:-/sdcard/berry-os}"
-PACKAGES="${PACKAGES:-jq ripgrep tmux gh fd tree dnsutils netcat-openbsd rsync ugrep}"
+PACKAGES="${PACKAGES:-jq ripgrep tmux gh fd tree dnsutils netcat-openbsd rsync ugrep android-tools}"
 FORCE_FULL="${FORCE_FULL:-0}"
 ATTACH="${ATTACH:-0}"
 STATUS="${STATUS:-0}"

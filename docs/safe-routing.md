@@ -179,9 +179,9 @@ F on-phone  yes       yes      yes   no    large
 
 ## Recommendation
 
-1. Ship B next. It fixes the common case (all alternates cross one hot
-   block) with no server.
-2. Then C for walking in the Bay Area: GraphHopper on a small VM, the
+1. Skip B (decided November 29, 2026): the next step is a different
+   routing server, so waypoint tricks on the public one aren't worth it.
+2. C for walking in the Bay Area: GraphHopper on a small VM, the
    phone sends merged areas. Valhalla stays the fallback when our
    server is down, and stays the router for long drives.
 3. Skip D and E: D can't do walking, E can't do per-request settings.
@@ -224,27 +224,41 @@ checked on a real walk with GPS, or at night on the phone.
 ## Remaining work
 
 Routing
-- Detour waypoints (option B): when every candidate still crosses a
-  hot cell, add a waypoint one cell beside it and ask again.
 - At 20:00 and 06:00 the day/night switch changes the route's cache
   key, so a trip in progress re-routes. Keep the route a trip started
   with until it ends.
 - When no alternate is safer, the line says "⚠ N hotspots on route"
-  but offers nothing else; B or C is the answer there.
+  but offers nothing else; C is the answer there.
 - Self-hosted GraphHopper (option C), per the recommendation above.
 
 Data
 - Rebuild daily. `build-risk.mjs` is a one-shot script; it needs a
   background job (`docs/background-jobs.md`) or a Box cron, plus
   `risk.reload()` in the app when risk.json changes.
-- More cities. The phone is near Walnut Creek, which has no data.
-  Oakland and Berkeley publish incident data; each city needs its own
-  category mapping in the builder.
+- More cities. SF, Oakland and Berkeley are built (below). Walnut
+  Creek and the rest of Contra Costa publish no incident feed found so
+  far. Each new city needs its own category mapping in the builder.
 - Car break-ins are undercounted: many vehicle-larceny reports have no
   coordinates and are dropped.
 - 311 has no drug-activity request type, only needle reports, and its
   time is when the report was filed.
 - No road-rage field exists; road rage is not counted.
+
+East Bay (built November 29, 2026)
+- Oakland: data.oaklandca.gov CrimeWatch, 90 days (Socrata ppgh-7dqv),
+  points included. Classified by description, not crimetype: HOMICIDE
+  holds ~140 "SC UNEXPLAINED DEATH" a quarter (where a body is found),
+  which made a hospital block look like a murder scene. No 311 needle
+  data; about 1 in 6 rows has no location and is dropped.
+- Berkeley: BPD Transparency Hub, Berkeley_PD_Cases_2016_to_Current
+  (ArcGIS). One row per charge (deduped per case + type), block
+  addresses only, geocoded with the US Census batch geocoder (cached in
+  data/sources/geocode/census.json; intersections match too). The
+  "BPD_*" services on services1.arcgis.com/WHM6qC35aMtyAAlN are Boise,
+  not Berkeley.
+- One 0-9 scale for every city built in the same run, so Berkeley's
+  worst blocks reach 6-7 (caution) where SF's Tenderloin is 9. Build
+  the cities together: `node scripts/build-risk.mjs` (all three).
 
 Map
 - Hatching is drawn over the street labels; drawing it between the

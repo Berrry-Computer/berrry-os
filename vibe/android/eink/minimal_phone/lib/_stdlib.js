@@ -200,10 +200,12 @@ var ui = {
     return full&&env.layers&&env.layers.to?env.layers.to(full,target):false;
   },
   dispatch: function(env) {
-    var input=env&&env.input||{}, hit=input.hit||'';
+    var input=env&&env.input||{}, hit=input.hit||input.held||'';
     var actions=_uiActions[_uiOwner(env)]||{}, action=actions[hit];
-    if(action&&typeof action.tap==='function'&&input.touch&&
-       (input.touch.type==='tap'||input.touch.type==='hold'))
+    // A long press runs the node's hold action (a context menu) if it has one,
+    // and never its tap.
+    if(action&&input.held) return typeof action.hold==='function'?action.hold(env,input):false;
+    if(action&&typeof action.tap==='function'&&input.touch&&input.touch.type==='tap')
       return action.tap(env,input);
     if(action&&typeof action.swipe==='function'&&input.swipe&&input.swipe.active)
       return action.swipe(env,input.swipe);
@@ -676,7 +678,15 @@ function _uiTexSig(env, item, depsNow, prior, noPress) {
 
 function _uiPressedZone(env, item, zones) {
   var input=env&&env.input||{}, t=input.touch;
-  if(!zones||!t||!t.down||(input.drag&&input.drag.active)) return '';
+  if(!zones||(input.drag&&input.drag.active)) return '';
+  // The host's press pulse is gone by the frame (see pressedId): fall back
+  // to the kernel's held finger, by the zone id it landed on.
+  if(!t||!t.down) {
+    var f=typeof __runtime!=='undefined'&&__runtime.finger?__runtime.finger():null;
+    if(!f||!f.hit) return '';
+    for(var k=0;k<zones.length;k++) if(zones[k][4]===f.hit) return f.hit;
+    return '';
+  }
   var x=t.downX-item.x, y=t.downY-item.y;
   for(var i=zones.length-1;i>=0;i--) {
     var z=zones[i];
@@ -1704,7 +1714,7 @@ function registerHitZone(env, x, y, w, h, id, opts) {
 // tapped(env, x, y, w, h) — true if a tap landed inside this rect this frame
 function tapped(env, x, y, w, h) {
   var t = env.input.touch;
-  if (!t.active || (t.type !== 'tap' && t.type !== 'hold')) return false;
+  if (!t.active || t.type !== 'tap') return false;   // a long press is not a tap
   return t.x >= x && t.x < x + w && t.y >= y && t.y < y + h;
 }
 
@@ -1715,9 +1725,21 @@ function pressing(env, x, y, w, h) {
   return t.downX >= x && t.downX < x + w && t.downY >= y && t.downY < y + h;
 }
 
+// pressedId(env, id): the finger still down landed on zone `id`. The press
+// pulse pressing() reads is cleared by the Android host before the frame it
+// should show up in (js_render resets env.input), so a held button never
+// inverted there; the input kernel's finger is the reliable "still held"
+// signal, and its zone id needs no widget-to-screen offset.
+function pressedId(env, id) {
+  if (!id || typeof __runtime === 'undefined' || !__runtime.finger) return false;
+  var f = __runtime.finger(), inp = env && env.input;
+  if (!f || f.hit !== id) return false;
+  return !(inp && inp.drag && inp.drag.active);
+}
+
 // drawIconButton: like drawButton but with a vector icon instead of text
 function drawIconButton(ctx, env, icon, x, y, w, h, id, opts) {
-  var isPressed = pressing(env, x, y, w, h);
+  var isPressed = pressing(env, x, y, w, h) || pressedId(env, id);
   var filled = opts && opts.filled;
   var show = filled ? !isPressed : isPressed;
 
@@ -1799,14 +1821,14 @@ function hasJni(env, key) {
 
 // Full-screen "this host cannot run this app" state. Back keeps working.
 // Call it INSTEAD of the app's normal render, from an early return.
-function drawUnavailable(ctx, env, title, reason) {
+function drawUnavailable(ctx, env, title, reason, heading) {
   ctx.clear('#FFFFFF');
   ctx.setColor('#000000');
   var y = drawHeader(ctx, env, title);
   var w = env.w;
   y += Math.max(PAD * 2, Math.floor((env.h - y) * 0.25));
   ctx.setFont(FONT.heading);
-  y = centerLines(ctx, 'Needs Android', y, w);
+  y = centerLines(ctx, heading || 'Needs Android', y, w);
   y += GAP * 2;
   ctx.setFont(FONT.body);
   centerLines(ctx, reason || 'Not available on this device.', y, w,
@@ -2389,7 +2411,7 @@ function batteryLevel(env) {
 function drawButton(ctx, env, label, x, y, w, h, id, opts) {
   var minH = opts && opts.compact ? Math.max(30, FONT.small + GAP) : 48;
   h = Math.max(minH, opts && opts.compact ? FONT.small + GAP : FONT.body + PAD, h);
-  var isPressed = opts && opts.pressed != null ? !!opts.pressed : pressing(env, x, y, w, h);
+  var isPressed = opts && opts.pressed != null ? !!opts.pressed : (pressing(env, x, y, w, h) || pressedId(env, id));
   var filled = opts && (opts.filled || opts.on);
   if (opts && opts.size) ctx.setFont(opts.size, (filled || opts.bold) ? 'bold' : undefined);
   // Invert on press: filled becomes stroked, stroked becomes filled
@@ -2665,7 +2687,7 @@ function _caretTick(env) {
 
 function drawTextField(ctx, env, text, x, y, w, h, id, opts) {
   var focused = opts && opts.focused;
-  var isPressed = pressing(env, x, y, w, h);
+  var isPressed = pressing(env, x, y, w, h) || pressedId(env, id);
 
   if (isPressed) {
     ctx.fillRect(x, y, w, h);
@@ -4208,6 +4230,16 @@ function applyInputEvent(env, ev) {
     'timeMs', 'prevTimeMs', 'active', 'ended'
   ]);
   input.pinch = ev.pinch || null;
+  // A long press is its own gesture (a context menu), never a tap: the zone it
+  // was held on is input.held and input.hit stays empty, so every
+  // `input.hit === id` check (Back included) ignores it. Keyboard keys keep
+  // their hit: holding a key still types it.
+  input.kind = ev.kind || null;
+  input.held = null;
+  if (ev.kind === 'hold' && input.hit && String(input.hit).indexOf('kbd:') !== 0) {
+    input.held = input.hit;
+    input.hit = null;
+  }
   env.input = input;
   return env.input;
 }

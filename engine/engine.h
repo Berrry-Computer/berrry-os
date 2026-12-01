@@ -510,6 +510,8 @@ typedef struct Runner {
      * layers_external: the last frame's layers were drawn by the host's own
      * compositor (BerrryHost.layers_present), so base holds no layer pixels. */
     struct LayerEngine *layers;
+    /* env.layer page cache (layers_env.c), allocated on first use. */
+    struct PageStore *page_store;
     FrameBuffer layer_fb;
     struct FontRenderer *layer_font;
     LayerSceneItem *layer_items;

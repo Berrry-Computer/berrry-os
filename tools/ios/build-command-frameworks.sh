@@ -40,6 +40,10 @@ CONCURRENT_SAVED="$(mktemp -d)"
 for file in $LAST_FILES; do
   mkdir -p "$CONCURRENT_SAVED/$(dirname "$file")"; cp -p "$SOURCE/$file" "$CONCURRENT_SAVED/$file"
 done
+COORDINATOR_PATCH="$ROOT/tools/ios/patches/ios-system-no-file-coordinator.patch"
+if git -C "$SOURCE" apply --reverse --check "$COORDINATOR_PATCH" 2>/dev/null; then
+  git -C "$SOURCE" apply --reverse "$COORDINATOR_PATCH"
+fi
 if git -C "$SOURCE" apply --reverse --check "$VFS_PATCH" 2>/dev/null; then
   git -C "$SOURCE" apply --reverse "$VFS_PATCH"
 fi
@@ -107,6 +111,10 @@ git -C "$SOURCE" apply "$CONCURRENT_PATCH"
 # environment) goes out virtual. Foundation calls map their paths first.
 git -C "$SOURCE" apply --check "$VFS_PATCH"
 git -C "$SOURCE" apply "$VFS_PATCH"
+# No NSFileCoordinator around file commands: it serialized every job's file
+# commands on the shared process cwd, and a stuck one blocked the rest for good.
+git -C "$SOURCE" apply --check "$COORDINATOR_PATCH"
+git -C "$SOURCE" apply "$COORDINATOR_PATCH"
 for file in $LAST_FILES; do
   if [[ -f "$CONCURRENT_SAVED/$file" ]] && cmp -s "$CONCURRENT_SAVED/$file" "$SOURCE/$file"; then
     touch -r "$CONCURRENT_SAVED/$file" "$SOURCE/$file"

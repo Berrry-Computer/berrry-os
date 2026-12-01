@@ -452,11 +452,19 @@ proc.env = new Proxy(env, {
   defineProperty: function (t, k, d) { t[k] = String(d.value); return true; },
 });
 var hostArgv = H.argv || ['claude'];
-proc.argv = ['/usr/local/bin/node', H.scriptPath].concat(hostArgv.slice(1));
-proc.argv0 = 'claude';
+if (H.nodeMode) {
+  // The `node` command: argv as node builds it, execPath the command itself.
+  proc.argv = [H.execPath].concat(hostArgv);
+  proc.argv0 = 'node';
+  proc.execPath = H.execPath;
+  proc.title = 'node';
+} else {
+  proc.argv = ['/usr/local/bin/node', H.scriptPath].concat(hostArgv.slice(1));
+  proc.argv0 = 'claude';
+  proc.execPath = H.scriptPath;
+  proc.title = 'claude';
+}
 proc.execArgv = [];
-proc.execPath = H.scriptPath;
-proc.title = 'claude';
 proc.pid = H.pid(); proc.ppid = 1;
 proc.platform = env.BERRRY_CLAUDE_PLATFORM || 'linux';
 proc.arch = 'arm64';
@@ -781,15 +789,20 @@ fs.mkdirSync = function (p, o) {
   p = posix.resolve(P(p));
   var mode = typeof o === 'number' ? o : (o && o.mode) || 0o777;
   if (o && o.recursive) {
-    var first;
-    var parts = p.split('/').filter(Boolean), cur = '';
-    for (var i = 0; i < parts.length; i++) {
-      cur += '/' + parts[i];
+    // Up from p to the nearest existing directory, as Node does: only the
+    // missing tail is created. Going down from / would mkdir /home, the
+    // parent of the virtual /home/berrry, which iOS refuses (EPERM).
+    var missing = [], cur = p;
+    while (cur !== '/') {
       var st = H.stat(cur, true, false);
-      if (st) { if ((st[2] & C.S_IFMT) !== C.S_IFDIR) { throw G.__hostErrno(20, 'ENOTDIR', 'Not a directory', 'mkdir', p); } continue; }
-      try { H.mkdir(cur, mode); if (!first) first = cur; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+      if (st) { if ((st[2] & C.S_IFMT) !== C.S_IFDIR) { throw G.__hostErrno(20, 'ENOTDIR', 'Not a directory', 'mkdir', p); } break; }
+      missing.unshift(cur);
+      cur = posix.dirname(cur);
     }
-    return first;
+    for (var i = 0; i < missing.length; i++) {
+      try { H.mkdir(missing[i], mode); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    }
+    return missing[0];
   }
   H.mkdir(p, mode);
 };
@@ -1331,7 +1344,7 @@ define('crypto', function () {
 define('child_process', function () {
   var seq = 0;
   function sysErr(errno, syscall, path, spawnargs) {
-    var names = { 2: 'ENOENT', 13: 'EACCES', 78: 'ENOSYS', 45: 'ENOTSUP', 7: 'E2BIG', 22: 'EINVAL' };
+    var names = { 2: 'ENOENT', 13: 'EACCES', 78: 'ENOSYS', 45: 'ENOTSUP', 7: 'E2BIG', 22: 'EINVAL', 60: 'ETIMEDOUT' };
     var code = names[errno] || ('E' + errno);
     var e = new Error(syscall + ' ' + path + ' ' + code);
     e.errno = -errno; e.code = code; e.syscall = syscall; e.path = path; e.spawnargs = spawnargs;
@@ -1563,6 +1576,13 @@ define('child_process', function () {
     }
     var so = Buffer.from(r[1]), se = Buffer.from(r[2]);
     if (enc && enc !== 'buffer') { so = so.toString(enc); se = se.toString(enc); }
+    // Past its timeout: node's shape (killed, ETIMEDOUT). "abandoned" = the
+    // command did not even stop when cancelled; it is reaped later.
+    if (r[3] === 'timeout' || r[3] === 'abandoned') {
+      if (env.CLAUDE_HOST_TRACE) H.write(2, '[trace] spawnSync ' + r[3] + ' ' + JSON.stringify(n.argv).slice(0, 120) + '\n', -1);
+      var te = sysErr(60, 'spawnSync ' + n.argv[0], n.argv[0], n.argv.slice(1));
+      return { pid: 0, output: [null, so, se], stdout: so, stderr: se, status: null, signal: 'SIGTERM', error: te };
+    }
     return { pid: 0, output: [null, so, se], stdout: so, stderr: se, status: r[0], signal: null };
   }
   function execFileSync(file, args, opts) {

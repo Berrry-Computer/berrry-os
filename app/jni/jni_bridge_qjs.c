@@ -119,6 +119,11 @@ struct JsCb {
 };
 
 static JsCb* g_proxy_cb[MAX_PROXIES]; /* boxed + JS_DupValue'd, NULL = free */
+/* Bumped each time a slot is taken. The Java handler carries
+ * (gen << 32 | pid), and the drain drops an invocation whose gen is not the
+ * slot's current one: a freed proxy that Java still holds (a released-late
+ * MediaPlayer's OnPreparedListener) must not run the slot's next owner. */
+static uint32_t g_proxy_gen[MAX_PROXIES];
 
 typedef struct {
     int kind;   /* 0=null, 1=int, 2=long, 3=double, 4=bool, 5=string, 6=object */
@@ -134,6 +139,7 @@ typedef struct {
 
 typedef struct {
     int proxy_id;
+    uint32_t proxy_gen;
     char* method;
     ProxyArg args[MAX_ARGS];
     int arg_count;
@@ -2580,7 +2586,9 @@ static int create_proxy_handle(JNIEnv* env, const char* iface,
         return -1;
     }
     jmethodID hctor = (*env)->GetMethodID(env, handlerC, "<init>", "(J)V");
-    jobject handler = (*env)->NewObject(env, handlerC, hctor, (jlong)pid);
+    uint32_t gen = ++g_proxy_gen[pid];
+    jobject handler = (*env)->NewObject(env, handlerC, hctor,
+                                        (jlong)(((uint64_t)gen << 32) | (uint32_t)pid));
 
     const char* shim = NULL;
     for (int i = 0; i < g_shim_count; i++) {
@@ -2719,7 +2727,8 @@ static void JNICALL native_on_proxy_invoke(JNIEnv* env, jclass cls,
     (void)cls;
     ProxyInvocation inv;
     memset(&inv, 0, sizeof(inv));
-    inv.proxy_id = (int)id;
+    inv.proxy_id = (int)(id & 0xffffffff);
+    inv.proxy_gen = (uint32_t)((uint64_t)id >> 32);
 
     if (method) {
         const char* m = (*env)->GetStringUTFChars(env, method, NULL);
@@ -2796,7 +2805,8 @@ static int drain_proxy_queue(void) {
         g_proxy_q_count--;
         pthread_mutex_unlock(&g_mutex);
 
-        JsCb* cb = (inv.proxy_id >= 0 && inv.proxy_id < MAX_PROXIES)
+        JsCb* cb = (inv.proxy_id >= 0 && inv.proxy_id < MAX_PROXIES &&
+                    inv.proxy_gen == g_proxy_gen[inv.proxy_id])
             ? g_proxy_cb[inv.proxy_id] : NULL;
         if (cb) {
             JSValue jsargs[MAX_ARGS];

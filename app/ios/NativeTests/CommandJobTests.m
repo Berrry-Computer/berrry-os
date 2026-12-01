@@ -1,3 +1,4 @@
+#import "../CommandShell.h"
 #import <XCTest/XCTest.h>
 #import "../CommandJob.h"
 #import "../CommandJS.h"
@@ -1359,6 +1360,11 @@ static NSString *canonicalPath(NSString *path) {
 // failing the spawn only told Codex "Invalid argument (os error 22)".
 - (void)testShellScriptRefusalIsReadable {
     NSArray *r = [self runShellScript:@"ls ~ && echo hi" in:[self scratchDirectory]];
+    if (BerrryTerminalShellUsesJustBash(nil)) { // a real shell: nothing to refuse
+        XCTAssertEqualObjects(r[0], @0, @"%@", r[2]);
+        XCTAssertTrue([r[1] hasSuffix:@"hi\n"], @"%@", r[1]);
+        return;
+    }
     XCTAssertEqualObjects(r[0], @2);
     XCTAssertTrue([r[2] containsString:@"Shell expansion"], @"%@", r[2]);
 }

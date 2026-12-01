@@ -414,6 +414,7 @@ On Android every key above is effectively true except where the hardware or a ru
 - `keyCode` / `rawKeyCode` — Android keycodes
 - `alt`, `sym`, `command`, `ctrl` — modifier flags. `ctrl` is true while right-shift is held (left-shift still capitalizes; right-shift was remapped to Ctrl because the SYM key cannot reach NativeActivity — see `docs/sym-key-investigation.md`)
 - `hit` — tapped hitZone id, `pressed` — held hitZone id
+- `held` — the zone a long press (event kind `'hold'`, ~500ms) landed on. A hold is its own gesture for context menus, never a tap: it leaves `hit` empty, so `hit === id` checks and Back ignore it (keyboard keys keep their `hit`). `ui` nodes take an optional `hold` action
 - `touch.x/y/type/active` — raw touch data. `touch.downX/downY` are where the finger landed; `touch.gestureId` increments on every DOWN (every host) and is the only reliable "same gesture?" test (two swipes made the same way share their down coordinates)
 - `swipe.dir/active` — detected swipe direction (`"up"`, `"down"`, `"left"`, `"right"`)
 - `drag.startX/startY/x/y/active/ended` — drag gesture state
@@ -488,6 +489,29 @@ From the Mac, the same runner cross-builds with `sh tools/kindle/build-berrry-js
 `--fakes fx.json` makes provider/permission-gated widgets (calendar, contacts, sms — anything going through `env.jni.content` / `checkSelfPermission`) render hermetically: the runner installs a JS fake of `env.jni` (`app/testbed/fake_jni_prelude.h`, loaded by `engine/runtime.c`) backed by the fixture. Fixture shape: `{ perm:{"*":"granted"}, content:{ <table>:[ {col:val,...}, ... ] } }` — rows are column-keyed objects, and `content.query` reassembles them in whatever column order the provider asked for, so it's provider-agnostic (table picked from the URI: `calendars`/`instances`/`events`/…). Sample: `app/testbed/fixtures/calendar.json`. Caveat: a widget whose `init()` unconditionally overwrites a state field (e.g. calendar forces `selectedDay=today`) will clobber that injected `--state` field on the first render — fixtures fix *data*, not init-forced state.
 
 Builds on-device with the bootstrap clang (takes a minute; fetches the QuickJS tarball into `tools/kindle/artifacts/` on first run). No shared libs needed: the binary is self-contained.
+
+### Verifying a widget (every host)
+
+Same loop on every device, same flags (`scripts/vibe-testbed` is the one CLI; each host installs it with its own paths):
+
+```bash
+vibe-testbed SPEC --w 600 --h 800 --out a.png      # Minimal Phone
+vibe-testbed SPEC --w 1084 --h 2412 --out b.png    # A142 (DPI 420 applied automatically)
+vibe-testbed SPEC --w 1236 --h 1648 --out c.png    # Kindle PW5
+vibe-testbed SPEC --all-sizes --out x.png          # all three -> x-600x800.png, x-1084x2412.png, x-1236x1648.png
+# Read the PNGs yourself -> bash tools/lint-render-input.sh -> commit
+```
+
+Flags: `SPEC [--out F.png] [--w W --h H] [--all-sizes] [--params JSON] [--state F] [--fakes F] [--hit ID]...` (repeated `--hit` = a tap sequence; other runner flags such as `--settle-ms`, `--swipe`, `--dump-zones` pass through). Default out `<vibe>/testbed-output.png`; state is sandboxed per render under `<vibe>/state-testbed/<spec>-WxH/` (never the real `state/`). stdout `render ok`/`hit_zones`/`png=`/`log=`; JS exceptions on stderr; exit 0 ok, 1 render failed or the widget threw (also inside onInput/children), 2 usage/unknown spec.
+
+| Host | `vibe-testbed` | `node` / `curl` |
+| --- | --- | --- |
+| Mac | `scripts/vibe-testbed` (host runner, rebuilt when `engine/` changes) | system |
+| Android | `$PREFIX/bin/vibe-testbed` from `bash scripts/build-testbed.sh` (rerun after the script changes) | bootstrap |
+| iOS | built-in app command | `node` built in; `pkg install curl` |
+| Kindle | `sh /mnt/us/extensions/berrry-os/bin/vibe-testbed` (extension build) | none (no network on Kindle) |
+
+The runner is the Kindle host, so a typing widget shows the overlay keyboard on every size; judge layout, not the keyboard.
 
 ## CLI Bridge (`vibe-data`)
 

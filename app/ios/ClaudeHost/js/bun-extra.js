@@ -9,6 +9,9 @@ dflt('USE_BUILTIN_RIPGREP', '0');
 // Skip telemetry/metrics side traffic (it goes through axios/http).
 dflt('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', '1');
 dflt('SHELL', '/bin/sh');
+// Plain TUI, not fullscreen: the alternate screen fights the Berrry
+// terminal's own scrollback, and skips the boot-canary ~/.claude.json write.
+dflt('CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN', '1');
 // JSContext has no WebAssembly. Keep `typeof WebAssembly` checks working and
 // make instantiation fail as a normal exception (callers fall back to JS).
 if (typeof G.WebAssembly === 'undefined') {
@@ -23,6 +26,41 @@ if (typeof G.WebAssembly === 'undefined') {
     CompileError: Error, LinkError: Error, RuntimeError: Error,
   };
 }
+
+// Startup asks git whether .claude/settings.local.json is tracked
+// (`git -C <dir> ls-files --error-unmatch -- ':(icase).claude/settings.local.json'`,
+// spawnSync on the JS thread). With no such file in the directory the answer
+// is git's own "did not match" (status 1), so give it without running git: one
+// native command less before the prompt. A tracked file deleted from the
+// working tree reads as untracked; Claude only uses the answer to pick
+// whether to warn about gitignore.
+(function () {
+  var cpm = require('child_process'), fs = require('fs'), path = require('path');
+  var realSpawnSync = cpm.spawnSync, SPEC = ':(icase).claude/settings.local.json';
+  function absent(dir) {
+    var names;
+    try { names = fs.readdirSync(dir); } catch (e) { return false; }
+    var claude = names.filter(function (n) { return n.toLowerCase() === '.claude'; });
+    for (var i = 0; i < claude.length; i++) {
+      try { if (fs.readdirSync(path.join(dir, claude[i])).some(function (n) { return n.toLowerCase() === 'settings.local.json'; })) return false; }
+      catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return false; }
+    }
+    return true;
+  }
+  cpm.spawnSync = function (file, args, opts) {
+    if (Array.isArray(args) && args[args.length - 1] === SPEC && args.indexOf('ls-files') >= 0 &&
+        args.indexOf('--error-unmatch') >= 0 && /(^|\/)git$/.test(String(file))) {
+      var c = args.indexOf('-C'), dir = c >= 0 ? args[c + 1] : (opts && opts.cwd) || G.process.cwd();
+      if (absent(String(dir))) {
+        var err = "error: pathspec '" + SPEC + "' did not match any file(s) known to git\nDid you forget to 'git add'?\n";
+        var text = opts && opts.encoding && opts.encoding !== 'buffer';
+        var so = text ? '' : G.Buffer.alloc(0), se = text ? err : G.Buffer.from(err);
+        return { pid: 0, output: [null, so, se], stdout: so, stderr: se, status: 1, signal: null };
+      }
+    }
+    return realSpawnSync.apply(this, arguments);
+  };
+})();
 
 // Bun.spawn: the shared shim returns child_process streams. Bun's Subprocess
 // streams are ReadableStreams with text()/json()/bytes()/arrayBuffer(), which

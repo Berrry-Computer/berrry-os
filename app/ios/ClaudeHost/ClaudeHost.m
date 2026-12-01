@@ -171,6 +171,7 @@ static NSArray *statArray(const struct stat *st) {
 @property(nonatomic) BerrryProcess process;
 @property(nonatomic) int number;
 @property(atomic) int openStreams;
+@property(nonatomic, copy) NSString *label;
 @end
 @implementation BerrryClaudeChild
 @end
@@ -291,6 +292,48 @@ static NSArray *statArray(const struct stat *st) {
         _pid = 20000 + atomic_fetch_add(&runs, 1) % 10000;
     }
     return self;
+}
+
++ (NSString *)parseNodeArguments:(NSArray<NSString *> *)arguments script:(NSString **)script
+                            argv:(NSArray<NSString *> **)argv eval:(NSString **)eval print:(BOOL *)print
+                           stdin:(BOOL *)fromStdin {
+    *script = nil; *eval = nil; *print = NO; *fromStdin = NO;
+    NSMutableArray<NSString *> *rest = [NSMutableArray array];
+    NSUInteger i = 1, count = arguments.count;
+    for (; i < count; i++) {
+        NSString *a = arguments[i];
+        if ([a isEqual:@"--"]) { i++; break; }
+        if ([a isEqual:@"-"] || ![a hasPrefix:@"-"]) break;
+        if ([a isEqual:@"-v"] || [a isEqual:@"--version"]) return @"version";
+        if ([a isEqual:@"-h"] || [a isEqual:@"--help"]) return @"help";
+        BOOL isEval = [a isEqual:@"-e"] || [a isEqual:@"--eval"], isPrint = [a isEqual:@"-p"] || [a isEqual:@"--print"];
+        if (isEval || isPrint || [a hasPrefix:@"--eval="] || [a hasPrefix:@"--print="]) {
+            NSRange eq = [a rangeOfString:@"="];
+            if (eq.location != NSNotFound) *eval = [a substringFromIndex:eq.location + 1];
+            else if (i + 1 < count) *eval = arguments[++i];
+            else return [NSString stringWithFormat:@"%@ requires an argument", a];
+            *print = isPrint || [a hasPrefix:@"--print"];
+            continue;
+        }
+        if ([a isEqual:@"-pe"]) {
+            if (i + 1 >= count) return @"-pe requires an argument";
+            *eval = arguments[++i]; *print = YES; continue;
+        }
+        // Loaders and the REPL are not here; other flags (--no-warnings,
+        // --experimental-*, --max-old-space-size=...) change nothing here.
+        for (NSString *refused in @[@"-r", @"--require", @"--import", @"--loader", @"--experimental-loader", @"-i", @"--interactive", @"--inspect", @"--inspect-brk", @"--test"])
+            if ([a isEqual:refused] || [a hasPrefix:[refused stringByAppendingString:@"="]])
+                return [NSString stringWithFormat:@"%@ is not supported by this node", a];
+    }
+    if (*eval) {
+        *argv = [arguments subarrayWithRange:NSMakeRange(i, count - i)];
+        return nil;
+    }
+    if (i < count && ![arguments[i] isEqual:@"-"]) *script = arguments[i];
+    else *fromStdin = YES;
+    *argv = [arguments subarrayWithRange:NSMakeRange(i, count - i)];
+    if (*fromStdin && !(*argv).count) *argv = @[@"-"];
+    return nil;
 }
 
 #pragma mark loop plumbing
@@ -470,6 +513,8 @@ static NSArray *statArray(const struct stat *st) {
         return [JSValue valueWithInt32:copy inContext:JSContext.currentContext];
     };
     host[@"read"] = ^JSValue *(int fd, JSValue *buffer, double offset, double length, double position) {
+        // fs.readSync(0) / readFileSync(0): the run's stdin, not the app's fd 0.
+        if (fd == 0) { BerrryClaudeHost *s = weakSelf; if (s) fd = s->_input; }
         size_t cap; uint8_t *p = mutableBytesOf(buffer, &cap);
         if (!p || offset < 0 || offset + length > cap) { throwErrno(EINVAL, @"read", nil); return nil; }
         ssize_t n;
@@ -1004,6 +1049,7 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
         if (r) return r;
         BerrryClaudeChild *child = [BerrryClaudeChild new];
         child.process = p; child.number = number; child.openStreams = 2;
+        child.label = [argv componentsJoinedByString:@" "];
         s->_children[@(number)] = child;
         [s retain_];
         [s readChild:child fd:p.output_fd stream:@"stdout"];
@@ -1067,13 +1113,55 @@ static NSData *zlibRun(int kind, const uint8_t *in, size_t len, int *err) {
             while ((n = read(errFd, buf, sizeof buf)) != 0) { if (n < 0) { if (errno == EINTR) continue; break; } [errData appendBytes:buf length:n]; }
             close(errFd);
         });
-        if (timeoutMs > 0 && dispatch_group_wait(g, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutMs * NSEC_PER_MSEC))))
-            if (s->_processAPI.cancel) s->_processAPI.cancel(p.id);
-        dispatch_group_wait(g, DISPATCH_TIME_FOREVER);
-        int status = 0;
-        s->_processAPI.wait(p.id, &status);
-        return [JSValue valueWithObject:@[@(status), arrayBuffer(ctx, outData.bytes, outData.length), arrayBuffer(ctx, errData.bytes, errData.length)] inContext:ctx];
+        // The timeout covers the streams and the exit, like node. Cancel ends
+        // the streams, but a command can be stuck where it never checks for
+        // it: give it 1 s more, then return like node (ETIMEDOUT, SIGTERM) and
+        // leave the job to be reaped in the background.
+        __block int status = 0;
+        uint64_t jobId = p.id;
+        BerrryProcessAPI api = s->_processAPI;
+        dispatch_semaphore_t reaped = dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_global_queue(0, 0), ^{
+            dispatch_group_wait(g, DISPATCH_TIME_FOREVER);
+            int st = 0; api.wait(jobId, &st); status = st;
+            dispatch_semaphore_signal(reaped);
+        });
+        BOOL timedOut = dispatch_semaphore_wait(reaped, timeoutMs > 0 ? dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutMs * NSEC_PER_MSEC))
+                                                                       : DISPATCH_TIME_FOREVER) != 0;
+        if (timedOut) {
+            if (api.cancel) api.cancel(jobId);
+            if (dispatch_semaphore_wait(reaped, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)))
+                return [JSValue valueWithObject:@[@(-1), arrayBuffer(ctx, NULL, 0), arrayBuffer(ctx, NULL, 0), @"abandoned"] inContext:ctx];
+        }
+        return [JSValue valueWithObject:@[@(status), arrayBuffer(ctx, outData.bytes, outData.length), arrayBuffer(ctx, errData.bytes, errData.length),
+                                          timedOut ? @"timeout" : @""] inContext:ctx];
     };
+}
+
+// When Claude exits its children are cancelled, with 1 s to stop. A command
+// still running after that keeps its resources (with ios_system's
+// file coordinator, every later file command in the app waited for it), so
+// CLAUDE_HOST_TRACE names it.
+- (void)cancelChildren {
+    NSArray<BerrryClaudeChild *> *children = _children.allValues;
+    if (!children.count || !_processAPI.cancel) return;
+    dispatch_group_t stopped = dispatch_group_create();
+    NSMutableSet<NSNumber *> *done = [NSMutableSet set];
+    BerrryProcessAPI api = _processAPI;
+    for (BerrryClaudeChild *c in children) {
+        api.cancel(c.process.id);
+        dispatch_group_async(stopped, dispatch_get_global_queue(0, 0), ^{
+            int status = 0;
+            if (api.wait) api.wait(c.process.id, &status);
+            @synchronized (done) { [done addObject:@(c.number)]; }
+        });
+    }
+    if (dispatch_group_wait(stopped, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) && _environment[@"CLAUDE_HOST_TRACE"].length)
+        for (BerrryClaudeChild *c in children) {
+            BOOL finished;
+            @synchronized (done) { finished = [done containsObject:@(c.number)]; }
+            if (!finished) dprintf(_errors, "[claude-host] child still running 1 s after cancel: %.200s\n", c.label.UTF8String);
+        }
 }
 
 - (void)readChild:(BerrryClaudeChild *)child fd:(int)fd stream:(NSString *)stream {
@@ -1410,6 +1498,16 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
         [self installWatch:host];
         [self installLoader:host];
         host[@"argv"] = _arguments;
+        if (_nodeMode) {
+            // `node`: a plain script, process.argv = [execPath].concat(argv).
+            host[@"nodeMode"] = @YES;
+            host[@"execPath"] = _execPath ?: @"/usr/local/bin/node";
+            if (_evalSource) {
+                host[@"evalSource"] = _evalSource;
+                host[@"evalName"] = _evalName ?: @"[eval]";
+                host[@"evalPrint"] = @(_evalPrint);
+            }
+        }
         host[@"env"] = BerrryVirtualEnvironment(_environment);
         _ctx[@"__host"] = host;
         NSString *bootPath = [_hostDirectory stringByAppendingPathComponent:@"js/bootstrap.js"];
@@ -1434,7 +1532,7 @@ static BOOL unixAddress(NSString *path, struct sockaddr_un *a, socklen_t *len) {
             JSValue *final = [_loop invokeMethod:@"exit" withArguments:@[@(code)]];
             if (final.isNumber) code = final.toInt32;
         }
-        for (BerrryClaudeChild *c in _children.allValues) if (_processAPI.cancel) _processAPI.cancel(c.process.id);
+        [self cancelChildren];
         [self closeAllSockets];
         for (dispatch_source_t w in _watches.allValues) dispatch_source_cancel(w);
         [_watches removeAllObjects];

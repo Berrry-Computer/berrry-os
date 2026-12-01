@@ -46,6 +46,11 @@ typedef struct {
     const char* label;
     const char* hit;
     const char* route_owner;
+    /* card() only: the caller's layer origin (the child offset the cx/cy of
+     * `initial` were made absolute with). When it changes for a live root
+     * layer, the layer shifts by the difference (see card_impl). */
+    float origin_x, origin_y;
+    int has_origin;
 } LayerCardSpec;
 
 typedef struct {

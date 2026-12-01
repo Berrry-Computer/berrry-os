@@ -17,7 +17,8 @@ cp -R "$ROOT/vibe/claude-node/vendor/ws" "$OUT/bun/vendor/ws"
 # tools/just-bash/build.sh, optional (without it there is no shell).
 if [ -f "$ROOT/tools/just-bash/build/jb.cjs" ]; then
   mkdir -p "$OUT/just-bash"
-  cp "$ROOT/tools/just-bash/build/jb.cjs" "$ROOT/tools/just-bash/jb-shell.js" "$OUT/just-bash/"
+  cp "$ROOT/tools/just-bash/build/jb.cjs" "$ROOT/tools/just-bash/jb-shell.js" \
+    "$ROOT/tools/just-bash/jb-terminal.js" "$OUT/just-bash/"
 fi
 test ! -e "$OUT/cli.js"
 echo "$OUT"

@@ -1912,6 +1912,71 @@ which also fetches a private Go 1.27.4 toolchain into `build/go-1.27.4`
       -only-testing:BerrryNativeTests/GhCommandTests
     ```
 
+### vibe-testbed and node as in-process commands (2026-11-30)
+
+Claude Code in the iOS terminal can check its widget work with the same
+commands it has on Android: `vibe-testbed` and `node`.
+
+**`vibe-testbed`** (`app/ios/CommandTestbed.m`) uses the CLI of
+`scripts/vibe-testbed`:
+
+    vibe-testbed SPEC [--out F.png] [--w W --h H] [--all-sizes] [--params JSON]
+                      [--state F] [--fakes F] [--hit ID]... [runner flags...]
+
+- SPEC is a spec (`app.clock@full`, `app.weather@full()`, `display.clock@small`) or a path to an `index.js`.
+- The default output is `<vibe>/testbed-output.png`. `--all-sizes` writes `<out>-600x800.png`, `-1084x2412.png` and `-1236x1648.png`. 1084x2412 gets `--dpi 420` unless `--dpi`/`--scale` is given.
+- One `--hit` is a tap; several become `--hit-seq`.
+- stdout carries `render ok`, `hit_zones ...`, `png=` and `log=`. JS exceptions from render or onInput go to stderr.
+- Exit codes: 0 ok, 1 render failed or the widget threw, 2 usage error or unknown spec.
+- Paths are virtual (`/Documents/...`) or relative to the cwd. `vibe-testbed app.clock@full --out /Documents/berry-os/x.png` works.
+- `<vibe>` is `Documents/berry-os/vibe` when the workdir checkout is there; its widgets are rendered, like the live app's. Otherwise it is `Documents`, with the bundled widgets.
+- Each render gets a fresh state sandbox at `<vibe>/state-testbed/<spec>-WxH/`. The runner's log is there too.
+
+How it works:
+
+- The command runs the Kindle host's scripted runner (`engine/hosts/kindle.c`), compiled into the app a second time with `-DBERRRY_RUNNER_LIBRARY`. In that mode `main()` becomes `berrry_runner_library_main(argc, argv, out, err, cancelled)`. `exit()` in option parsing longjmps back, and stdout/stderr go to the FILE*s it was handed.
+- The render runs on its own 8 MiB thread, with its own Runner and QuickJS runtime. It installs the runner's host table as that thread's host (`berrry_engine_set_thread_host`, engine/runtime.c); every other thread keeps the app's `ios_host`.
+- Engine changes this needed, with no host `#ifdef`:
+  - the page-layer cache is per Runner (`Runner.page_store`, engine/layers_env.c), not a process global;
+  - the new `BerrryHost.report_error` hook sends JS exceptions to the command's stderr. When it is NULL they go to stderr as before.
+- What the library runner turns off:
+  - the layer engine (one per process, and the app owns it);
+  - PTYs;
+  - interactive, `--input`, `--timeline` and `--hot-reload-*` runs, which are refused with exit 2.
+- Renders are serialized. Ctrl-C interrupts the JS through `js_interrupt`.
+- Never touched: the live screen, the nav stack and `Documents/state`.
+
+Gaps compared with Android:
+
+- No `env.http`, because the runner forks `curl` and iOS cannot fork. Seed with `--state`/`--fakes`.
+- No `env.layers` and no wine.
+- `env.capabilities` is the Kindle runner's set, not the iOS app's, so a widget gated on an iOS-only capability renders its unavailable state.
+
+**`node`** (`app/ios/CommandNode.m`) is the JavaScriptCore Node host that runs Claude Code (`ClaudeHost/`), started in node mode. Node mode skips the Bun shim, and `process.argv` is `[execPath, ...]` as node builds it.
+
+    node script.js args...      node -e 'code' args...     node -p 'expr'
+    node - args... < script     cmd | node -e '...'        node --version
+
+- `fs.readSync(0)` and `readFileSync(0)` read the command's stdin.
+- `tools/lint-render-input.sh` (a `node - dirs <<'EOF'` heredoc using `fs.opendirSync`/`statSync`/`readFileSync`) prints exactly what real node prints.
+- `.mjs` files, and `.js` files that look like ES modules, are lowered to CommonJS by `ClaudeHost/js/transform.js` `esmToCjs`. This handles static import/export, `import.meta`, `import()` and top-level await, which runs inside an async wrapper.
+- Not lowered:
+  - import attributes;
+  - destructuring exports;
+  - import/export text at a line start inside a template literal;
+  - ESM-only import cycles.
+- Not there: a REPL (`node` with no script reads one from stdin until EOF, Ctrl-D when typed), `-r`/`--import`/`--loader`, `--inspect` and `--test`. The version string is the host's (v22.12.0). Children started through `child_process` are the app's commands, with the stub directory on PATH.
+- The Mac harness runs the same mode: `build/claude-host-mac/claude-host --host-dir <staged> --node [node args]`.
+
+Tests: `NativeTests/VibeTestbedCommandTests.m` and `NativeTests/NodeCommandTests.m`.
+2026-11-30, iPad Air 5: 8/8 passed (4 vibe-testbed, 4 node), and ClaudeCommandTests
+still passes (9 passed, 2 skipped):
+
+    xcodebuild test -project app/ios/Berrry.xcodeproj -scheme BerrryNative -sdk iphoneos \
+      -derivedDataPath build/ios -destination id=<ipad> \
+      "BERRRY_WINE_LDFLAGS=-force_load $PWD/build/wine/ios-iphoneos/libberrry_wine.a" \
+      -only-testing:BerrryNativeTests/VibeTestbedCommandTests -only-testing:BerrryNativeTests/NodeCommandTests
+
 ### git (lg2) as an in-process command (2026-10-19)
 
 `git` and `lg2` run in the terminal, and in children spawned by the Claude host
@@ -2677,6 +2742,81 @@ host's JS context. There is no process to spawn.
   shell checks. `ClaudeCommandTests/testClaudeLiveBashToolRunsOnJustBash` is
   opt-in (`TEST_RUNNER_BERRRY_CLAUDE_LIVE=1`) and uses the logged-in account.
 
+#### Terminal shell on just-bash (2026-11-30, behind a switch)
+
+`BERRRY_TERMINAL_SHELL=just-bash|legacy` picks what runs a line typed into
+the terminal and Codex's `sh -c`. The default is `legacy` (the hand-written
+parsers in `CommandMixed.m`/`CommandCodex.m`), which fails on `VAR=x claude`,
+`$(...)`, `if`, functions and scripts. The variable is read from the session's
+environment first, then the app's (tests: `TEST_RUNNER_BERRRY_TERMINAL_SHELL`).
+
+Measured on the Mac host (`build/claude-host-mac`) before the design:
+- `jb.cjs` is 6,761,083 bytes and 168,893 lines (6,762,787 bytes with this
+  patch).
+- A fresh JS context plus `echo ok`: 360 ms median of 8 warm, 670 ms cold
+  (30 ms host bootstrap, 248 ms to load `jb.cjs`, 75 ms for the first exec).
+  Later execs in the same context take 0.6 ms. Each context costs about
+  105 MB of RSS (13 MB bare host, 118 MB with `jb.cjs`).
+- just-bash cannot give a child a TTY. stdin is a captured string, and there
+  is no raw mode, size or process group. Ctrl-C is an `AbortSignal`, and `&`
+  runs on a copy of the state.
+
+The design follows from those numbers:
+- One shared JS context (a node-mode `BerrryClaudeHost` running
+  `tools/just-bash/jb-terminal.js` on its own 8 MiB thread) serves every
+  tab. It is prewarmed when a terminal opens.
+- Each tab has one persistent `Bash`. The patch's `persistState` exec option
+  carries variables, exports, cwd, functions, options and jobs from one
+  line to the next.
+- Native code and JS talk in JSON lines: control on the host's stdin
+  (`open`, `run`, `cancel`, `close`), replies on its stdout (`ready`,
+  `done` with status, cwd and exported env). Command output goes straight
+  to the line job's descriptors (`fs.writeSync`).
+- A typed line is one concurrent embedded `BerrryCommandJob`
+  (`CommandShell.m`). `TerminalSession` keeps its line editing, history,
+  prompt and `[exit N]`, and adopts the cwd and env from `done`.
+- Host programs: `hostPath` (patch) resolves every registered native
+  command, plus `claude`, `codex` and `fx` from a second stub directory, by
+  name, whatever PATH holds. Names that run other commands, or that are
+  cheap in JS (`bash sh env xargs timeout time nohup nice which find sleep
+  yes seq true false echo printf test [ pwd command type exec`), stay in
+  just-bash. `setenv` and `unsetenv` are shell functions.
+- The terminal handoff: a foreground command whose output streams and whose
+  stdin is not redirected, piped or a group's gets `terminal: true`
+  (patch). `jb-terminal.js` then adds `BERRRY_SHELL_TTY=1` to its spawn
+  env. `CommandShell.m`'s process API strips the marker and starts the
+  real starter (`BerrryStart{Claude,Codex,FxTerminal,JS}CommandWithSize`
+  or `startArguments`). A relay thread moves bytes between the child job
+  and the line job's descriptors. The child's `rawTerminalInput` mirrors
+  onto the line job (fx full-screen arguments force raw). Resize goes
+  line → child. Ctrl-C cancels the child and sends `cancel` to the shell.
+  Other children are adopted normally (`BerrryProcessAdoptJob`) with the
+  line's terminal size.
+- A pipeline's first stage reads the terminal (`cat | js ...`): when it has
+  no `<`, the patch sets `terminalInput` and `jb-terminal.js` marks stage 0
+  with `BERRRY_SHELL_STDIN=1`. `CommandShell.m` relays the line's input into
+  the adopted child's stdin and gives the shell `/dev/null`. The child job's
+  `keepsTerminalInput` keeps `isatty(0)` true (`BerrryCommandStreamIsTerminal`),
+  so `rg -l x | sort` searches files instead of waiting on stdin.
+- `<` from a FIFO or socket is refused ("only files and devices can be
+  redirected"): on one shared JS thread a blocking read would freeze every
+  tab. `cd` stats only the final directory unless the path has `..`, because
+  iOS hides `/home` but not `/home/berrry`.
+- Ctrl-C in a loop of builtins: `yieldToHost` (patch) lets the event loop
+  run at least every 20 ms, so the `cancel` message gets through. Without
+  it, a `while :` loop starves timers and stdin. A shell that has not
+  answered a cancel within 5 s is abandoned, and the next line starts a
+  new one.
+- Codex `sh -c` runs in a one-line, non-interactive tab
+  (`BerrryStartJustBashScript`).
+- Tests: `ShellTerminalTests` (forces the switch on). It covers shell
+  features across lines, a foreground program owning the terminal, Ctrl-C
+  on a busy program and on a builtin loop, background jobs, Codex's
+  `sh -c`, and a startup bench (`SHELLBENCH` in the log).
+- Not done: background-job output while no line runs is buffered (1024
+  chunks) until the next line. Job control (`fg`, `bg`, Ctrl-Z) does not
+  exist. A builtin that reads stdin (`read`) sees no terminal input.
+
 #### Workdir repo (2026-11-12)
 
 `scripts/ios-setup-device.sh` wraps the steps below (New device checklist).
@@ -2779,6 +2919,41 @@ front of the queue.
     `testExportAndUnsetenvReachTheJobEnvironment`,
     `testWaitingNativeCommandCancelsAtOnce` (uses the tests-only
     `BerrryCommandJobHoldNativeStarts`).
+
+#### Second `claude -p` hung (2026-11-30)
+
+On the iPad, the first `claude -p` in an app process worked and every later
+one hung for good, flat and split bundle alike. The last trace line was the
+startup `git ls-files --error-unmatch -- ':(icase).claude/settings.local.json'`
+(a `spawnSync` with a 2 s timeout).
+- ios_system ran every file command (rg, git, ...) inside
+  `NSFileCoordinator coordinateWritingItemAtURL:<process cwd>` for its whole
+  run. Every job shares that cwd, so file commands across the app ran one
+  at a time. The previous run's background `rg --files --hidden /tmp` never
+  stopped and held the coordination; the next `git` queued behind it.
+- The host's `spawnSync` then cancelled at its timeout and waited for the
+  exit with no limit, on a job that had not even started.
+- Fixes:
+  - `tools/ios/patches/ios-system-no-file-coordinator.patch` (applied by
+    `build-command-frameworks.sh` after the VFS patch): no file coordinator.
+  - `ClaudeHost.m` `spawnSync`: the timeout covers streams and exit; after
+    cancel it waits 1 s more, then returns node's shape (`status: null`,
+    `signal: 'SIGTERM'`, `error.code: 'ETIMEDOUT'`, in `node.js`) and the
+    job is reaped in the background.
+  - When Claude exits, its children are cancelled with 1 s to stop;
+    `CLAUDE_HOST_TRACE=1` prints `[claude-host] child still running 1 s
+    after cancel: <argv>` for any that don't.
+  - `bun-extra.js` answers that startup `ls-files` check itself (status 1,
+    git's "did not match" text) when the directory has no
+    `.claude/settings.local.json`, so git doesn't run at all.
+- iPad (2026-11-30), one app process: 10 `-p` in a row pass, flat
+  2823 ms and split 2776 ms median (n=5 each); before, run 2 onward hung
+  180 s. Benches: `ClaudeCommandTests/testClaudeStartupBench` (`--version`,
+  `-p`) and `testClaudeTuiStartupBench` (bare `claude` to its `❯`, then
+  double Ctrl-C), opt-in with `TEST_RUNNER_BERRRY_CLAUDE_BENCH=1`,
+  `TEST_RUNNER_BERRRY_CLAUDE_BENCH_URL=<mock>`; they time
+  `Documents/claude/cli.js` and `Documents/claude/split/core.js` when present.
+- Not known: why that `rg` ignored its cancel.
 
 ### Apps merged from main, QR Scan on iOS (2026-10-17)
 

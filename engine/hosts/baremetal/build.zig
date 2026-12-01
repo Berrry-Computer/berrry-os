@@ -1,0 +1,145 @@
+//! Berrry OS bare-metal kernel: i386 freestanding, multiboot1. Zig 0.17.0
+//! (pinned by tools/baremetal/zig.sh).
+//!
+//!   zig build                 kernel with the engine (zig-out/bin/berrry.elf)
+//!   zig build -Ddemo=true     driver bring-up screen only, no C linked
+//!
+//! Everything new is Zig (src/): entry, drivers, allocator, libc, ramfs and
+//! the BerrryHost. The only C is the shared engine (engine/*.c) and QuickJS,
+//! compiled here against the musl *headers* that ship with Zig (declarations
+//! only: every libc function they declare that the engine calls is
+//! implemented in src/libc.zig).
+const std = @import("std");
+
+const engine_sources = [_][]const u8{
+    "util.c",          "modules.c",            "raster.c",      "shape.c",
+    "bidi.c",          "canvas.c",             "canvas_ext.c",  "terminal.c",
+    "input.c",         "env.c",                "fs.c",          "widgets.c",
+    "state.c",         "runtime.c",            "bridge_net.c",  "services.c",
+    "trace.c",         "layers_env.c",         "midi.c",        "layers/layer_model.c",
+    "layers/layer_cpu.c", "layers/layer_gpu_none.c", "layers/layer_scene.c",
+};
+const qjs_sources = [_][]const u8{ "quickjs.c", "libregexp.c", "libunicode.c", "cutils.c", "dtoa.c" };
+
+/// Zig's bundled musl headers for i386 (lib/libc/include/...).
+const musl_inc = [_][]const u8{
+    "libc/include/x86-linux-musl",
+    "libc/include/generic-musl",
+    "libc/include/any-linux-any",
+};
+
+fn zigLib(sub: []const u8) std.Build.LazyPath {
+    return .{ .relative = .{ .base = .zig_lib, .sub_path = sub } };
+}
+
+pub fn build(b: *std.Build) void {
+    const cpu_name = b.option([]const u8, "cpu", "pentium (default, i586) or pentiumpro (i686: CMOV)") orelse "pentium";
+    const target = b.resolveTargetQuery(.{
+        .cpu_arch = .x86,
+        .os_tag = .freestanding,
+        .abi = .none,
+        // i586 + x87, no CMOV/MMX/SSE. DOSBox-X's cores do not run CMOV
+        // (normal/full: "Unhandled opcode 34d"; dynamic: mis-executes it,
+        // the kernel looped in its first formatted print), and LLVM emits
+        // it all over for i686. -Dcpu=pentiumpro for an i686 build.
+        .cpu_model = .{ .explicit = if (std.mem.eql(u8, cpu_name, "pentiumpro")) &std.Target.x86.cpu.pentiumpro else &std.Target.x86.cpu.pentium },
+    });
+    const optimize = b.option(std.builtin.Optimize, "optimize", "Zig code optimize mode") orelse .safe;
+    const demo = b.option(bool, "demo", "Driver bring-up screen without the engine") orelse false;
+    const qjs_dir = b.option([]const u8, "quickjs", "QuickJS source dir") orelse
+        "../../../tools/kindle/artifacts/quickjs-2026-06-04";
+
+    const opts = b.addOptions();
+    opts.addOption(bool, "demo", demo);
+
+    const inc_dirs = [_][]const u8{ "../..", "../../layers", qjs_dir, "../../../app/jni", "../../vendor/harfbuzz/src" };
+
+    // engine.h (BerrryHost, Runner, Options) for the Zig side. @cImport is
+    // gone in 0.17: the build translates the header into module "engine_c".
+    const tc = b.addTranslateC(.{
+        .root_source_file = b.path("../../engine.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = false,
+    });
+    for (musl_inc) |d| tc.addSystemIncludePath(zigLib(d));
+    for (inc_dirs) |d| tc.addIncludePath(b.path(d));
+    tc.defineCMacro("_GNU_SOURCE", "1");
+    tc.defineCMacro("__thread", "");
+    tc.defineCMacro("_Thread_local", "");
+
+    const kmod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .single_threaded = true,
+        .strip = false,
+        .stack_protector = false,
+        .unwind_tables = .none, // 0.17 emits .eh_frame by default (~120 KB); we walk ebp
+        .red_zone = false,
+        .omit_frame_pointer = false, // panic stack traces
+    });
+    kmod.addOptions("build_options", opts);
+    kmod.addImport("engine_c", tc.createModule());
+    // The Mozilla roots for HTTPS (src/tls.zig), pinned by
+    // tools/baremetal/vendor-cacert.sh.
+    kmod.addAnonymousImport("cacert.pem", .{ .root_source_file = b.path("vendor/cacert/cacert.pem") });
+
+    const kernel = b.addExecutable(.{ .name = "berrry.elf", .root_module = kmod });
+    kernel.setLinkerScript(b.path("linker.ld"));
+    kernel.entry = .{ .symbol_name = "_start" };
+
+    if (!demo) {
+        // C at ReleaseSmall in its own library: the Zig code keeps its safety
+        // checks, the C gets no UBSan traps (QuickJS relies on -fwrapv etc).
+        const cmod = b.createModule(.{
+            .target = target,
+            .optimize = .small,
+            .single_threaded = true,
+            .stack_protector = false,
+        .unwind_tables = .none, // 0.17 emits .eh_frame by default (~120 KB); we walk ebp
+            .sanitize_c = .off,
+        });
+        for (musl_inc) |d| cmod.addSystemIncludePath(zigLib(d));
+        for (inc_dirs) |d| cmod.addIncludePath(b.path(d));
+        const common = [_][]const u8{
+            "-D_GNU_SOURCE",
+            "-fwrapv",
+            "-ffreestanding",
+            "-fno-stack-protector",
+            // One thread, no TLS segment set up: thread-locals are globals.
+            "-D__thread=",
+            "-D_Thread_local=",
+            "-DBERRRY_VERSION_NAME=\"baremetal\"",
+            "-DBERRRY_VERSION_CODE=0",
+            "-DCONFIG_VERSION=\"2026-06-04\"",
+            // quickjs.c calls malloc_usable_size without its header on
+            // non-glibc; the implicit int-returning declaration is ABI-equal to
+            // size_t on i386.
+            "-Wno-implicit-function-declaration",
+            "-Wno-everything",
+        };
+        cmod.addCSourceFiles(.{ .root = b.path("../.."), .files = &engine_sources, .flags = &common });
+        cmod.addCSourceFiles(.{ .root = b.path(qjs_dir), .files = &qjs_sources, .flags = &common });
+        var musl_paths: [musl_inc.len]std.Build.LazyPath = undefined;
+        for (musl_inc, 0..) |d, i| musl_paths[i] = zigLib(d);
+        @import("net_build.zig").add(b, target, optimize, kmod, cmod, &musl_paths, &common);
+        const clib = b.addLibrary(.{ .name = "berrry-engine", .linkage = .static, .root_module = cmod });
+        kmod.linkLibrary(clib);
+    }
+
+    b.installArtifact(kernel);
+
+    // berrry-boot.elf: the same kernel with only the loaded segments (no
+    // section table, symbols or DWARF) for the disk image; berrry.elf keeps
+    // everything for symbolizing panic addresses.
+    const strip_tool = b.addExecutable(.{ .name = "elf_load_only", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/elf_load_only.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    }) });
+    const strip_run = b.addRunArtifact(strip_tool);
+    strip_run.addArtifactArg(kernel);
+    const boot_elf = strip_run.addOutputFileArg("berrry-boot.elf");
+    b.getInstallStep().dependOn(&b.addInstallBinFile(boot_elf, "berrry-boot.elf").step);
+}

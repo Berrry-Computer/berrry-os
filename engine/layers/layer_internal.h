@@ -45,7 +45,7 @@ typedef struct {
     uint16_t slot;
     uint16_t field;
     float from, to;
-    double start_ms;
+    _Alignas(8) double start_ms; /* 8 on every ABI (i386 aligns double to 4) */
     float duration_ms;
     uint8_t ease;
     uint8_t _pad[3];
@@ -83,6 +83,12 @@ typedef struct LayerTexture {
      * freed and reallocated at the same address is never mistaken for the
      * old one. */
     uint32_t serial;
+    /* Software compositor (layer_cpu.c opaque_runs): per row, the longest
+     * run [lo,hi) of fully opaque texels, for these pixels at this version. */
+    int32_t* opaque_runs;
+    const uint32_t* opaque_runs_pixels;
+    uint32_t opaque_runs_version;
+    int opaque_runs_w, opaque_runs_h;
     struct LayerTexture* next;
 } LayerTexture;
 
@@ -107,6 +113,9 @@ typedef struct {
     /* Fields an explicit to() has taken over; a declaration no longer seeds
      * them (see card_impl). */
     uint8_t moved_mask;
+    /* Origin (child offset) of the last declaration; a change moves the layer. */
+    float origin_x, origin_y;
+    uint8_t has_origin;
     uint32_t soa_owned_mask;
     /* Legacy cx/cy/scale/rotation/opacity + w/h changed outside the animation
      * tick and still owe the SoA arrays a copy. */

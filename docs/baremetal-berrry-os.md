@@ -1,0 +1,659 @@
+# Berrry OS on bare x86
+
+A proof of concept: Berrry OS boots on a PC with no OS underneath. A
+multiboot1 loader (Limine) drops a 32-bit kernel into protected mode, and
+that kernel holds everything else. It has its own drivers, a libc, a
+read-only ramfs holding the widget tree, and a `BerrryHost` that runs the
+shared engine (`engine/*.c` + QuickJS). The home launcher comes up on an
+800x600 framebuffer. The PS/2 mouse is the touch screen and the PS/2
+keyboard types.
+
+Everything new is Zig (0.17.0, `x86-freestanding-none`, i386,
+`-mcpu pentium`: i586, x87 only, no CMOV/SSE; see DOSBox-X below). The
+only C is the shared engine, QuickJS, the vendored lwIP TCP/IP stack
+(`vendor/lwip/`) and one glue file (`src/http_js.c`, which builds the
+`env.http` reply objects: QuickJS's value refcounting is static inline,
+so Zig cannot call it), compiled from the tree by `build.zig`. There is no
+`host_baremetal.c`, and no `.S` files: the small amount of assembly is Zig
+global/inline asm.
+
+```
+QEMU / DOSBox-X / a PC BIOS
+  MBR -> Limine (BIOS) -> multiboot1: berrry.elf + root.tar module, VBE 800x600x32
+    kmain (main.zig)
+      arch.zig    GDT, IDT + ISR stubs, 8259 PIC remap, PIT 1 kHz, x87 init, CMOS RTC
+      serial.zig  COM1 115200 (all logs, panics with stack traces)
+      fb.zig      linear framebuffer present + mouse cursor
+      kbd.zig     PS/2 keyboard IRQ1, scancode set 1 -> key names + Android keycodes
+      mouse.zig   PS/2 mouse IRQ12, 3-byte packets
+      sb16.zig    Sound Blaster 16 (and DSP 2/3): ISA DMA, IRQ-fed double buffer
+      ac97.zig    Intel ICH AC'97 (PCI 8086:2415), when there is no SB16
+      audio.zig   mixer: N mono 44.1 kHz sources summed into the DMA block
+      pcm_js.zig  env.pcm (the iOS/Android PCM stream contract) on the mixer
+      heap.zig    malloc/free/realloc (size classes + large list) + std.mem.Allocator
+      vfs.zig     ramfs: ustar module mounted at /, writes kept in RAM
+      fmt.zig     printf/scanf engines over C varargs
+      libc.zig    the libc the C engine links against (musl ABI)
+      pci.zig     PCI config mechanism #1, bus scan
+      ne2k.zig    NE2000 (ISA + PCI 10ec:8029): remote DMA, RX ring
+      net.zig     lwIP glue: netif, DHCP, sys_now, rand
+      http.zig    HTTP/1.1 client on lwIP raw TCP (env.http)
+      host.zig    BerrryHost table + main loop (touch, keys, timers, nav, layers)
+    engine/*.c + QuickJS (C, ReleaseSmall static lib)
+    lwIP 2.2.1 (C, ReleaseSmall static lib, NO_SYS=1)
+```
+
+## Build and run
+
+Needs: Zig 0.17.0 (pinned by `tools/baremetal/zig.sh`: `BAREMETAL_ZIG`, else `tools/kindle/artifacts/zig-<platform>-0.17.0/`, else downloaded and sha256-checked), qemu (`qemu-system-i386`), mtools (`mformat`/`mcopy`),
+curl and cc. DOSBox-X is optional.
+
+```bash
+sh tools/baremetal/mk-image.sh                       # -> build/baremetal/disk.img
+sh tools/baremetal/mk-image.sh --demo                # M0/M1 driver screen, no engine
+sh tools/baremetal/mk-image.sh --boot 'app.clock@full()'  # boot straight into an app
+sh tools/baremetal/mk-image.sh --extra-ca test-ca.pem  # TEST IMAGES ONLY: trust one more root
+
+sh tools/baremetal/run-qemu.sh                       # build + boot in a window
+sh tools/baremetal/run-qemu.sh --bg --headless       # detached; serial -> build/baremetal/serial.log
+sh tools/baremetal/run-qemu.sh --shot out.png --after 15   # boot, wait, screendump, quit
+sh tools/baremetal/run-qemu.sh --net ne2k-isa        # NIC: ne2k-pci (default), ne2k-isa, e1000, none
+sh tools/baremetal/run-qemu.sh --net-dump net.pcap   # also write every frame to a pcap
+sh tools/baremetal/qmon.sh "mouse_move 350 -267" "mouse_button 1" "mouse_button 0"
+sh tools/baremetal/qmon.sh "sendkey shift-h" "sendkey esc" "screendump $PWD/x.png -f png"
+
+sh tools/baremetal/run-dosbox.sh [--no-build] [--core dynamic|full|normal|simple] [--fbdump SEC]
+sh tools/baremetal/run-dosbox.sh --audiotest 'tone 440 1000' --audio-out x.raw   # SB16, record (raw s16le 2ch 44.1k)
+
+sh tools/baremetal/mk-image.sh --audiotest 'tone 440 1000'   # or 'js 440 1000', 'stream 440 10000'
+sh tools/baremetal/run-qemu.sh --no-build --headless --audio out.wav      # SB16 -> wav; --ac97 for AC'97
+sh tools/baremetal/run-dosbox.sh [--no-build] [--core dynamic|full|normal|simple] [--fbdump SEC] [--net slirp|none]
+sh tools/baremetal/vendor-lwip.sh                    # check vendor/lwip against the signed release
+sh tools/baremetal/vendor-cacert.sh                  # check the embedded Mozilla CA bundle (--update after changing DATE/SHA)
+python3 -I tools/baremetal/e9-frame.py DOSBOX_OUTPUT.log frame.png   # stdout of run-dosbox.sh
+```
+
+The image gets `build/baremetal/zig-out/bin/berrry-boot.elf`: the kernel with only its
+ELF header and `PT_LOAD` segments (`tools/elf_load_only.zig`, run by
+`build.zig`; `zig objcopy --strip-debug` is unimplemented for this
+ELF). That is 2.5 MB instead of 50 MB with DWARF (46.8 MB of it
+`.debug_loc`); `berrry.elf` next to it keeps the symbols for addr2line.
+
+`mk-image.sh` options:
+
+| Option | Effect |
+| --- | --- |
+| `--boot SPEC` | boot straight into SPEC (`/vibe/boot`) |
+| `--extra-ca CA.pem` | trust one more root (`/vibe/ca-extra.pem`) next to the Mozilla roots; test images only, logged as WARNING |
+| `--overlay-keyboard` | show the on-screen keyboard (default off: a PC has a keyboard) |
+| `--tz +HHMM` | display timezone in `/vibe/clock.conf` (default: the build host's `date +%z`) |
+| `--rtc-local` | the RTC keeps local time (DOSBox-X, a PC that dual-boots Windows); default UTC (QEMU) |
+| `--cpu pentium\|pentiumpro` | i586 (default) or i686 kernel |
+| `--tiny` | fonts-only ramfs (1.1 MiB instead of 7 MiB), for slow int13 loaders |
+| `--fresh-data` | start the data partition empty (by default it is copied over from the previous `disk.img`) |
+| `--no-accel` | pointer 1:1 (`/vibe/mouse.conf` `gain=1,1`), for monitor-driven QEMU scripts |
+| `--fbdump SEC` | SEC seconds after boot, dump the panel (400x300) to port 0xE9 once |
+| `--audiotest 'MODE HZ MS'` | at boot play a sine at half scale (`/vibe/audiotest`): `tone` from the kernel into the mixer, `js` through `env.pcm` in 4 chunks, `stream` through `env.pcm` in 50 ms chunks, 4 in flight |
+| `--blaster 'A220 I5 D1 H5'` | `/vibe/sb16.conf`: a BLASTER string for the SB16 driver, plus `bits=8` (8-bit DMA on an SB16) and `rate=22050` |
+| `--net-test URL` | repeatable; writes `/vibe/nettest`, the URL list `app.nettest@full` fetches (a line `POST URL BODY` posts) |
+| `--net-conf LINE` | writes `/vibe/net.conf`: `off`, or `ne2k=0x300,9` to skip the probe |
+
+The first `mk-image.sh` fetches Limine's v8.x binary release into
+`build/baremetal/limine/` and builds its `limine` host tool. Nothing fetched
+is committed (see NOTICE.md). The ramfs is
+`vibe/android/eink/minimal_phone/` (the widget tree), plus fonts from
+`testbed/fonts/` staged into `/vibe/fonts`. The disk is a 192 MiB MBR
+image: partition 1 (63 MiB FAT32) boots and holds the kernel and ramfs;
+partition 2 (128 MiB FAT32, type 0x0C, 130,040 clusters of 1 KiB) holds
+`/state` and `/data`.
+
+`qmon.sh` talks to the QEMU monitor socket (`/tmp/berrry-qemu-$UID.sock`).
+`mouse_move` is relative and arrives as one packet, so build the image
+with `--no-accel` for scripted clicks. The kernel starts the pointer at
+the screen center (400,300).
+
+## Drivers and the pieces under the engine
+
+- **Boot.** Multiboot1 header: video mode 800x600x32; modules are
+  page-aligned. `_start` sets an 8 MiB stack and calls `kmain`. `boot.zig`
+  copies out the modules, framebuffer and memory map. The heap is the
+  largest usable RAM range, minus the kernel and modules (about 494 MiB
+  with `-m 512`).
+- **Interrupts.** A flat GDT and 48 IDT stubs generated at comptime as
+  global asm. Exceptions print the vector, error code, eip and cr2 on
+  serial, then halt. The PIC is remapped to 32-47. The PIT runs at 1 kHz
+  and backs `millis()`, which is the engine's monotonic clock. The CMOS RTC
+  is read once at boot (until two reads agree, century from register
+  0x32), and CLOCK_REALTIME is that epoch plus millis. `/vibe/clock.conf`
+  holds `tz=+HHMM` (the offset `localtime` applies, so
+  `env.system.time` renders local) and `rtc=utc|local`; with `local` the
+  boot epoch is shifted by the offset. Serial logs
+  `clock: rtc=utc tz_offset=-28800s epoch=...`.
+- **Entropy (entropy.zig).** No RDRAND on a pentium3 or in DOSBox-X, so
+  the pool is timing. At boot: CMOS RTC registers, the TSC, the heap
+  bounds, and 4096 TSC deltas around a PIT latch + port 0x61 read. That
+  boot sample is credited by a most-common-value min-entropy estimate,
+  divided by 4: in QEMU TCG the most common low byte appears 2829-2894
+  times out of 4096 (0.50-0.53 bits/sample), so 513-546 bits are
+  credited. After boot every IRQ XORs the TSC and IRQ number into a
+  64-word ring (no hashing in IRQ context), and the keyboard and mouse
+  also mix in their data bytes. Keyboard, mouse and disk IRQs credit 1
+  bit each; the 1 kHz timer credits none. The main thread folds the ring
+  into a BLAKE2s-256 pool. Output is ChaCha (`std.Random.DefaultCsprng`)
+  keyed from the pool, and every secure request first re-keys from fresh
+  pool input. `randomSecure` fails with `EntropyUnavailable` until 128
+  bits are credited; `random` never fails. libc exports `getrandom`
+  (`GRND_RANDOM` means the secure path, which returns `EAGAIN` until it
+  is seeded), `getentropy`, `arc4random` and `arc4random_buf`. Boot logs
+  16 secure bytes (different on every boot) and a chi-square over 64 KiB
+  of output (195 and 253 on two QEMU boots; 255 expected).
+- **BerrryIo (io.zig).** The kernel's `std.Io`. Its vtable is a copy of
+  `std.Io.failing` (every slot unsupported) with overrides for the slots
+  our drivers back: `now` (real = RTC + PIT, monotonic = PIT), `random`,
+  `randomSecure`, and the fiber slots below. The std code that takes an `Io`
+  (`std.crypto.tls`, `std.http`) will run on it.
+- **Fibers (fiber.zig).** Cooperative tasks behind BerrryIo's `async`,
+  `concurrent`, `await`, `cancel`, `group*`, `sleep`, `futex*`,
+  `checkCancel`, `recancel` and `swapCancelProtection`. The context switch
+  is std's x86_64 one in i386 registers: esp, ebp and eip are saved and
+  every other register is a clobber. std's `fiber.zig` covers only
+  aarch64/riscv64/x86_64. Each fiber gets a 64 KiB heap stack. Fibers
+  only switch to and from the main context (a star). The kernel main loop
+  calls `runReady` every pass; it repeats passes while fibers wake each
+  other, up to 64. A blocking Io call made from the main context pumps
+  the fibers and halts until the next IRQ. IRQ handlers never touch
+  fibers. Boot selftest in QEMU:
+  - three concurrent tickers (10/20/30 ms x 3) interleave `aabacbcbc` in
+    91 ms, not 180;
+  - a futex ping-pong of 2000 handoffs takes 15 ms (about 7.5 us per
+    switch under TCG);
+  - a fiber sleeping 30 s and canceled after 20 ms returns `Canceled`;
+  - a group of 4 sums to 10 and frees itself.
+
+  A heartbeat fiber then ticks once a second for the life of the kernel
+  (`alive ... fibers=1 switches=... heartbeat=19` at 20 s), and the
+  launcher/Notes drive is unchanged.
+- **x87.** `arch.zig` loads control word 0x027f (double precision, all
+  exceptions masked). Limine leaves extended precision on, which made
+  JS doubles round differently from every other host (the launcher grid
+  drifted). `host.zig` logs a C and a JS math selftest at boot
+  (`selftest JS: ... 0.30000000000000004 ...`) whose output must match
+  the other hosts.
+- **Pointer.** The mouse runs at 8 counts/mm and 200 samples/s (PS/2
+  defaults are 4 and 100). The host accelerates per packet on
+  max(|dx|, |dy|): 1:1 up to 3 counts, x2 above 3, x3 above 8, so small
+  aiming moves stay exact. `/vibe/mouse.conf` overrides the thresholds
+  (`accel=3,8`) and gains (`gain=2,3`). Checked in QEMU: ten +2 packets
+  move 20 px, one +5 packet 10 px, one +20 packet 60 px.
+- **PS/2.** Limine leaves the 8042 with IRQ1 off and translation off, so
+  the keyboard sends nothing, or sends set 2 codes. `mouse.zig` rewrites
+  the config byte (`|= 0x43`, `&= ~0x30`): both IRQs on, translation on,
+  both clocks on. The keyboard decodes set 1 (with E0 prefixes),
+  shift/ctrl/alt/caps, and the US layout into engine key names
+  (`ArrowUp`, `Escape`, `Enter`, ...) with Android keycodes.
+- **Framebuffer.** The engine draws into its RGBA32 raster. `present()`
+  copies the whole frame to the panel (bytes RGBA to 0x00RRGGBB) and
+  redraws a 12x19 arrow cursor. A cursor move re-presents only the
+  cursor's old rect.
+- **Heap.** About 30 size classes from 16 B to 64 KiB, each with its own
+  free list, plus a page-rounded first-fit list for large blocks. Every
+  block has an 8-byte header, so `free` and `malloc_usable_size` need no
+  lookup. A bad free panics.
+- **ramfs.** The tar module is served in place: no copy, read-only bytes.
+  A write copies the file into the heap. `mkdir`, `rename` (for the
+  engine's atomic state writes), `unlink` and `opendir`/`readdir` work.
+- **Disk (ata.zig, fat32.zig, persist.zig).** ATA PIO on the primary
+  master, polled (nIEN), LBA28, up to 256 sectors per command, FLUSH
+  CACHE after every write. FAT32 with long file names: 8.3 aliases with
+  `~N` tails, LFN checksums, directories that grow, all FAT copies
+  written. The whole FAT is cached (512 KiB for the 128 MiB partition)
+  with a dirty bit per FAT sector. `persist.zig` mounts partition 2 of
+  the MBR, loads `/state` and `/data` into `/vibe/state` and
+  `/vibe/data` at boot (16 files in 11-22 ms in QEMU), then writes
+  through: `vfs.zig` reports every create/write/truncate/unlink/rename/
+  mkdir, and the main loop flushes at most once a second (one note edit:
+  1-2 files, 3-19 ms). A file whose content hash matches what is on disk
+  is skipped, and so is a deleted file that never reached the disk (the
+  engine's atomic-save tmp files), so an idle system writes nothing.
+- **Sound (sb16.zig, ac97.zig, audio.zig, pcm_js.zig).** See "Audio" below.
+
+## Audio
+
+One output stream, 44.1 kHz mono, mixed in the card's IRQ:
+
+```
+env.pcm.write(u8) ─┐  source 0  (2^18-frame ring, 5.9 s; promises settle in the main loop)
+BerrryHost.pcm_*  ─┼─ source 1  (2^16 frames; the native sink a C mixer such as wine's feeds)
+/vibe/audiotest   ─┘  source 2  (the boot test tone)
+        │ IRQ: sum x gain, clamp to s16, into the DMA block that just played
+        v
+SB16: auto-init DMA over 2 blocks of 1024 frames   AC'97: 32 descriptors over 2 blocks
+```
+
+- **Why env.pcm.** It is the PCM contract iOS (`PCMPlayer.m`) and Android
+  (`pcm_android.c`) already export: `start()`, `write(Uint8Array)` ->
+  Promise, `status()` -> `{playing, frames, lead, queued, underruns,
+  error}`, `stop()`. `lib/_tone.js` picks it (kind `'pcm'`), so
+  `app.chords`, synthwave's `env.midi` music (`midiSynth` is on every host:
+  TinySoundFont is in the engine and renders f32 that the app writes to
+  `env.pcm`) and `lib/_wine_audio.js` need no change. `BerrryHost.pcm_*` is
+  wired to source 1 too, for C mixers. `env.pcm` is installed, and
+  `capabilities.audio` is true, only when a card was found. `env.audio`
+  (`lib/_player.js`: files, radio) is not implemented: it needs decoders.
+- **SB16.** DSP reset at 0x220, then 0x240 (or `A` from
+  `/vibe/sb16.conf`); version via 0xE1. IRQ and DMA channels come from the
+  SB16 mixer (0x80, 0x81), else the conf, else 5/1/5; the IRQ is then
+  confirmed with a forced DSP interrupt (0xF2) on each candidate (the
+  guess, 5, 7, 9, 10; lines with a handler are skipped). DSP 4.x: 16-bit
+  signed mono at 44.1 kHz on the 16-bit channel (0x41 rate, 0xB6); `bits=8`
+  uses 8-bit unsigned on the 8-bit channel (0xC6). DSP 2.x/3.x: 8-bit at
+  22.05 kHz (time constant 211 = 22222 Hz, 0.8% sharp; 0x48 + 0x1C); the
+  mixer averages source pairs. The DMA buffer is a static 8 KiB array
+  aligned to 8 KiB (4 KiB used at 16-bit): checked below 16 MiB at boot,
+  and it cannot cross a 64 KiB page.
+- **AC'97.** Used when no SB16 answers. PCI scan for 8086:2415, BAR0
+  (mixer) and BAR1 (bus master), I/O + bus mastering on, cold reset off,
+  wait for codec ready, VRA on and the front DAC at 44100 Hz (refused if
+  the codec cannot). The controller moves 16-bit stereo, so the mono mix
+  goes to both channels. Each IRQ refills the block before CIV and moves
+  LVI behind it, so the engine never stops. PCI interrupt line from config
+  0x3C (11 in QEMU); the handler checks the status register, but
+  `arch.setIrqHandler` holds one handler per line.
+- **Timing.** 1024 frames per block: 23.2 ms, 43.07 IRQs/s at 44.1 kHz
+  (46.4 ms and 21.5/s at 22.05 kHz). Two blocks are mixed ahead, so a
+  write is heard 23-46 ms after the mixer takes it, and a fresh
+  `env.pcm.start()` reports `lead` 2048. Once started, the card keeps
+  running (silence when no source is open). The IRQ code is integer only:
+  the ISR stubs do not save the x87 state.
+- **Counters.** `audio:` on serial every 10 s: blocks, underruns (a started
+  source running dry; a stream left open after its last write counts one,
+  its end), late IRQs (more than 1.5 block periods after the previous one,
+  by the PIT) and the largest IRQ gap.
+
+Measured with `--audiotest` and `tools/baremetal` runs, the WAV analyzed
+in Python (rising zero crossings: frequency, cycle lengths more than 5% off
+the median = glitches, runs of 8+ samples under |200| inside the tone =
+dropouts):
+
+| Run | Card | Tone in the recording | Glitches / dropouts | Kernel counters |
+| --- | --- | --- | --- | --- |
+| QEMU `tone 440 1000` | SB16 16-bit, IRQ 5, DMA 5 | 1000.0 ms, 440.00 Hz | 0 / 0 | underruns 0, late 0 |
+| QEMU `js 440 1000` (env.pcm, 4 chunks) | SB16 16-bit | 1000.0 ms, 440.00 Hz | 0 / 0 | chunks resolved 0.2 s apart |
+| QEMU `stream 440 10000`, boot into the clock | SB16 16-bit | 10000.0 ms, 440.00 Hz | 0 / 0 | underruns 1 (the end), late 0 |
+| QEMU `tone`, `bits=8` | SB16 8-bit, DMA 1 | 1000.0 ms, 440.00 Hz | 0 / 0 | underruns 0 |
+| QEMU `tone` and `stream ... 10000` | AC'97, IRQ 11 | 1000.0 / 10000.0 ms, 440.00 Hz | 0 / 0 | underruns 0 / 1 (the end) |
+| DOSBox-X `tone` | SB16 16-bit, IRQ 7 (from the mixer, probed) | 991.6 ms, 443.75 Hz | 31 / 0 | underruns 0, late 0, 43.06 IRQs/s over 130 s |
+| DOSBox-X `stream ... 10000`, clock | SB16 16-bit | 9702.4 ms | 211 / 0 | underruns 1 (the end), late 0 |
+| DOSBox-X `tone`, `--sbtype sbpro2` | DSP 3.2, 8-bit 22.05 kHz | 975.9 ms, 443.5 Hz (the card plays 22222 Hz) | 0 / 0 | underruns 0 |
+
+QEMU's recordings are bit-exact sines: every cycle 100.227 samples, the
+first sample of the tone 2048 frames (46 ms, the two prefilled blocks)
+after the card starts. DOSBox-X's are short by 0.8-3%: every glitch is a
+cycle 6-19 samples short, the glitches come every 21-23 ms, and at mixer
+`rate=48000` they move to DOSBox-X's own mixer block (1024 frames = 21.3 ms
+there) rather than ours. Those samples are dropped by DOSBox-X's mixer
+between the emulated card and SDL's disk driver: the guest counters show
+no late IRQ and no underrun, and the card's IRQ rate in DOSBox-X matches
+44100/1024 to 4 digits. Under QEMU (TCG) the kernel's PIT clock runs at
+0.77x the audio clock (55.7 blocks per PIT second), with or without the
+sound card: QEMU drops PIT ticks, so `millis()`-based numbers there are low.
+
+## The libc (libc.zig, fmt.zig)
+
+The C side is compiled against Zig's bundled musl headers for
+`x86-linux-musl`, as declarations only. `libc.zig` implements exactly the
+symbols the engine and QuickJS reference, keeping musl's i386 ABI:
+
+- time64 symbol names: `__clock_gettime64`, `__stat_time64`,
+  `__localtime64_r`, ...
+- `struct stat` is 144 bytes. A comptime assert checks the offsets.
+- `__thread` and `_Thread_local` are defined empty: one thread, no TLS
+  segment.
+
+What it covers:
+
+- **Strings and memory:** str*, mem*, ctype, strto*, qsort (heapsort), and
+  the like.
+- **printf/scanf family:** a printf engine with flags, width, precision,
+  `*`, and the length modifiers, covering d i u x X o c s p f e g n. Floats
+  go through `std.fmt.formatFloat`.
+- **stdio:** FILE over a fd table on the ramfs. stdout and stderr go to
+  COM1.
+- **math:** whatever `compiler_rt` does not already export, from
+  `std.math`.
+- **Stubs:**
+  - pthread calls are no-ops; `pthread_create` fails, so callers do the
+    work inline.
+  - sockets and `pipe` fail.
+  - `poll` sleeps.
+  - `getenv` is fixed.
+
+HarfBuzz is C++, so it is not linked. `getenv("BERRRY_SHAPING")` returns
+`"0"`, which selects the engine's stb_truetype layout, and the `hb_*`
+symbols are inert Zig stubs that keep `shape.c` linkable. Complex scripts
+(Arabic shaping, Indic) therefore render unshaped.
+
+### Shared PCI interrupts
+
+QEMU puts AC'97 (00:03.0) and the NE2000 (00:04.0) on IRQ 11. `arch.zig`
+keeps up to 4 handlers per line: `shareIrqHandler` (PCI: AC'97, ne2k-pci)
+appends one and switches the line to level-triggered in the ELCR (ports
+0x4d0/0x4d1); `setIrqHandler` (ISA: SB16, ne2k-isa) owns the line alone.
+Each handler checks its own device's status register first.
+
+Checked 2026-11-30 in QEMU (`--ac97 --net ne2k-pci`, both on IRQ 11): a
+5 s `env.pcm` stream while `env.http` fetched 1 MiB twice. The 1 MiB text
+body arrived complete (1,048,576 bytes, 9,752 KB/s). The AC'97 recording
+was 5000.0 ms at 440.00 Hz with 0 glitches and 0 dropouts. An earlier run
+had one 322-sample dropout at 0.62 s (1 underrun).
+A binary body read as text comes back shorter (787,146 characters for
+1 MiB of random bytes); `binary: true` is still unverified.
+
+## Networking (pci.zig, ne2k.zig, net.zig, http.zig, tls.zig)
+
+- **PCI.** Configuration mechanism #1 (0xCF8/0xCFC), every bus/slot/
+  function, one serial line per device
+  (`pci 00:03.0 10ec:8029 class 020000 network bar0=io:c000 irq=11 pin=A`).
+  4-7 ms for 5-6 functions in QEMU, 16 ms for 2 in DOSBox-X.
+- **NE2000 (DP8390).** PCI 10ec:8029 first (BAR0 I/O, interrupt line from
+  config space), else ISA at 0x300/0x280/0x320/0x340/0x360. Reset is
+  write-0x1f-read-0x1f, then CR=0x21 must read back (QEMU does not set
+  ISR.RST). The MAC comes from the PROM (word mode, so every byte is
+  doubled; bytes 28/30 must be 'W'). 16-bit remote DMA; card memory
+  pages 0x40-0x45 hold one TX frame, 0x46-0x7f the RX ring. An ISA card's
+  IRQ is found by autoprobe: mask the line, trigger a remote-DMA-complete
+  and read the PICs' IRR (3, 5, 9, 10, 11 tried; QEMU's 9 and DOSBox-X's
+  10 both found). The IRQ handler only acks the card and counts; the
+  main loop drains the ring (two-part copy across the wrap, ring reset on
+  a bad header, overflow recovery per the datasheet). `/vibe/net.conf`
+  `off` disables it, `ne2k=IO,IRQ` pins an ISA card.
+- **lwIP 2.2.1**, vendored in `vendor/lwip/` (92 files, 41,731 lines:
+  core, IPv4, DHCP, DNS, ARP, Ethernet, headers; unmodified, checked by
+  `tools/baremetal/vendor-lwip.sh`). Configuration in
+  `src/lwip/lwipopts.h`: `NO_SYS=1` with the raw API only, lwIP's
+  `mem_malloc`/`memp` on our heap, TCP MSS 1460 and an 8 x MSS window.
+  `sys_now` is `millis()`. `LWIP_RAND` and the TCP initial sequence
+  number come from `io.randomSecure` (the entropy pool's ChaCha). The
+  main loop calls `net.poll()` every pass: drain the NIC, then
+  `sys_check_timeouts`. DHCP starts at boot; serial logs
+  `net: dhcp bound in N ms: ip ... gw ... dns ...`.
+- **env.http (http.zig + http_js.c).** The `BerrryHost.http` hook.
+  `http://` and `https://` (HTTPS below): HTTP/1.1 GET/POST/PUT/DELETE with the widget's
+  headers and body, `Connection: close`, a Content-Length, chunked or
+  close-delimited body, up to 5 redirects, 8 MiB cap, 30 s timeout, 8
+  requests at once. The callback gets `{status, body, json, error}`
+  (`json` only when the body looks like JSON; `binary: true` gives
+  `bytes`). With no lease the
+  error is `network is down (no DHCP lease)`; a refused port gives
+  `connection refused or reset`, an unknown name `could not resolve host`.
+  Each request logs `http: GET url -> 200 body=N B; dns, connect, first
+  byte, total ms, KB/s` (plus `TLS 1.3 CIPHER handshake N ms` for https).
+- **Capability.** `network` is false at boot and turns true when DHCP
+  binds (the host then repaints, so a widget waiting on it re-renders).
+  It does not go through the `io.zig` `net*` slots yet; env.http talks to
+  lwIP's raw TCP API directly.
+- **Test widget.** `dev/nettest@full` (`app.nettest@full`) waits for
+  `network`, fetches the `/vibe/nettest` URLs one after another and shows
+  status, bytes, ms and KB/s per URL (serial: `nettest: ...`).
+
+Measured (QEMU 10.2.2 TCG, `-cpu pentium3`, user-mode networking; the
+server is `python3 -m http.server` on the Mac's 127.0.0.1, which the
+guest reaches as 10.0.2.2):
+
+| | ne2k-pci | ne2k-isa (irq 9) | DOSBox-X ne2000 + slirp (irq 10) |
+| --- | --- | --- | --- |
+| NIC up | 1 ms | 3 ms | 5 ms |
+| DHCP bound (10.0.2.15) | 3-5 ms | 4 ms | 2 ms |
+| GET 26 B JSON, total | 14-20 ms | 19 ms | 49 ms |
+| GET 1 MiB, total | 49-65 ms | 67 ms | 514 ms |
+| 1 MiB throughput | 15,753-20,897 KB/s | 15,283 KB/s | 1,992 KB/s |
+| same, seen by the widget (`env.http` call to callback) | 14,629-18,963 KB/s | 14,027 KB/s | 1,775 KB/s |
+
+- DNS: `example.com` resolved through slirp's 10.0.2.3 in 24 ms, then one
+  `GET http://example.com/` returned 200, 577 B, 60 ms total.
+  `no-such-host.invalid` fails in 26-88 ms.
+- Framing against a test server: chunked body, 302 redirect, a
+  close-delimited 17,000 B body, 404 with a JSON body, POST with a 22 B
+  body and a custom header all come back right.
+- `--net none`: `net: no supported network card (NE2000 ISA/PCI)`,
+  `network` stays false, the app shows its waiting state.
+- 1 MiB: 743 frames in, 380 out, 0 ring overruns.
+
+### HTTPS (tls.zig)
+
+`std.crypto.tls.Client` (TLS 1.2 and 1.3) runs over the same lwIP raw TCP
+connection http.zig already uses, so HTTP framing, redirects, caps and
+timeouts are shared with plain http. Chosen over filling `BerrryIo`'s 13
+`net*` slots + `netLookup` and using `std.http.Client` (1,873 lines with
+its own framing, connection pool and CA rescan): about 300 new lines in
+`tls.zig` plus 150 in `http.zig`, against the 465-line http.zig that was
+already tested.
+
+- **Shape.** lwIP calls back on the main loop; `tls.Client` wants
+  blocking `std.Io.Reader`/`Writer`. Each connection gets a fiber
+  (`fiber.spawn`, 384 KiB stack): its Reader takes bytes queued by
+  `tcp_recv` (and acks them with `tcp_recved` as they are consumed) and
+  parks on a futex word when empty; its Writer `tcp_write`s and parks when
+  `snd_buf` is 0. The main loop wakes it on recv, sent, FIN and error.
+  Plaintext goes straight into the request's response buffer. Buffers per
+  connection: TLS record in 16.7 KB + 8 KB, out 16.7 KB, plaintext 8 KB +
+  2 KB, about 58 KB, freed (and zeroed) when the request ends.
+- **Roots.** Mozilla's bundle, curl's `cacert-2026-11-05.pem` (118 roots,
+  200,116 B, sha256 `427c0642...8497285`), is embedded with `@embedFile`
+  and checked by `tools/baremetal/vendor-cacert.sh` (`--update` fetches the
+  dated file named by `DATE`/`SHA` in the script from curl.se).
+  Parsed on the first https request into a `Certificate.Bundle`: 118 of
+  118 in 7-8 ms, 124 KB. Validation is std's: chain to a root, hostname
+  (DNS and IP SANs), validity dates against the RTC (`Io.Clock.real`,
+  step 1). There is no switch to skip it.
+- **Test roots.** `mk-image.sh --extra-ca CA.pem` copies one PEM to
+  `/vibe/ca-extra.pem`, which tls.zig adds next to the Mozilla roots and
+  logs with `WARNING`. Only for test images; the default image has none.
+- **Entropy.** The 240-byte client random/key-share seed comes from
+  `io.randomSecure` (the ChaCha pool, step 3).
+- **Errors** reach the callback's `error`: `TLS: certificate is not for
+  HOST`, `TLS: certificate expired`, `... not yet valid (clock N)`,
+  `... not trusted (no known root)`, `TLS: server alert NAME`, and `TLS
+  connection truncated (no close_notify, body not framed)`.
+
+Measured (QEMU 10.2.2 TCG, `-cpu pentium3`, ne2k-pci; a Python `ssl`
+server on the Mac with a P-384 test CA passed through `--extra-ca`):
+
+| | result |
+| --- | --- |
+| first https request (roots parse + TLS 1.3, RSA-2048 leaf) | handshake 171-180 ms |
+| later TLS 1.3 handshakes, RSA-2048 leaf | 71-77 ms (205 ms in one run) |
+| TLS 1.2, ECDHE-RSA | 71-76 ms |
+| TLS 1.3, ECDSA P-256 leaf | 88 ms |
+| 1 MiB, TLS 1.3 AES-256-GCM | 3,112 KB/s (329 ms) |
+| 1 MiB, TLS 1.2 AES-256-GCM | 3,150 KB/s |
+| 1 MiB, TLS 1.3 / 1.2 ChaCha20-Poly1305 | 4,633 / 4,571 KB/s (221 ms) |
+| 1 MiB, plain http, same run | 18,962 KB/s |
+| fiber stack peak | 257 KB (RSA leaf), 228 KB (EC leaf) of 384 KiB |
+| heap peak after one 1 MiB GET, http vs https | 22,550K vs 23,131K (+581 KB) |
+| kernel `.text`+`.rodata` | 1,375,499 B -> 2,633,691 B (+1,229 KB, of which 195 KB is the PEM) |
+
+- Real site with only the Mozilla roots (no `--extra-ca`): `GET
+  https://example.com/` twice -> 200, 577 B; TLS 1.3
+  CHACHA20_POLY1305_SHA256, handshake 178 and 204 ms, total 268 and 303 ms.
+- Chunked body (5,014 B), 302 redirect, 1 MiB body: right length every time.
+- Wrong hostname -> `TLS: certificate is not for 10.0.2.2`; expired leaf ->
+  `TLS: certificate expired`; a close-delimited body without close_notify ->
+  `TLS connection truncated`.
+- Not covered by std (so not by us): TLS 1.2 with an ECDSA certificate
+  (std's 1.2 has only ECDHE-RSA suites; such a server answers
+  `handshake_failure`), client certificates, session resumption (every
+  request is a full handshake), revocation (no OCSP/CRL).
+- DOSBox-X: not run for HTTPS. Three starts, three segfaults (exit 139)
+  before the kernel ran, the known startup crash below.
+
+## The host (host.zig)
+
+`@cImport("engine.h")` gives the Zig side `Runner`, `Options`,
+`BerrryHost`, `GestureTarget` and `BerrryKeyEvent`. The host table:
+
+- `display_open`: framebuffer size.
+- `present`: whole frame plus cursor.
+- `frame_end`: re-arms the timer.
+- `describe`: capabilities.
+- `battery_percent`, `raster_color=1`, `env_layers=1`, VSYNC cadence.
+
+Capabilities:
+
+- Present: `baremetal`, `framebuffer`, `touch`, `hardwareKeyboard`.
+- `audio` when a card is detected (and `env.pcm`, above).
+- `network`: true once DHCP binds (see Networking).
+- Off: `overlayKeyboard`, `pty`, `terminal`,
+  `webview`, `androidJni`.
+
+The boot sequence follows the Android host:
+
+1. `initialize_runner`
+2. Boot spec: `/vibe/boot` if present, otherwise the home launcher.
+3. `find_index_path_for_spec` and `state_path_for_route`
+4. `create_js_context`
+5. `load_js_app`
+6. `services_start`
+7. First frame.
+
+The main loop, on every pass:
+
+1. Polls the keyboard and mouse.
+2. Runs `services_tick`, `drain_jobs` and `handle_pending_navigation`.
+3. Runs `netPoll`: NIC drain, lwIP timers, HTTP timeouts, and the
+   `env.http` callbacks of finished requests.
+4. Renders when `pending_render` is set or the widget timer is due;
+   otherwise composes a layer frame or saves state when due.
+5. When idle, `sti; hlt` until the next interrupt (the PIT wakes it every
+   millisecond).
+
+Touch takes the Kindle host's path through the input kernel:
+
+- Left button down: `gesture_target_at`, then `kernel_touch(0)`, then a
+  press-feedback frame.
+- Move: `kernel_touch(1)`, plus `dispatch_touch_drag` once it is a drag.
+- Up: `kernel_touch(2)` classifies the gesture:
+  - tap or hold goes to `dispatch_hit_input_kind`, with the target
+    re-checked and a cancel sent if it changed;
+  - swipe goes to `dispatch_touch_swipe`;
+  - drag end goes to `dispatch_touch_drag(ended)`.
+
+Keys take Android's path: a full `BerrryKeyEvent` (`runner_set_key_event`)
+and a `kbd:<lowercased name>` hit through `dispatch_hit_input`.
+
+## Status
+
+| Milestone | State | Evidence |
+| --- | --- | --- |
+| M0 boot, "berrry" on serial, fill fb | done | serial log; `build/baremetal/m1.png` |
+| M1 IDT/PIC/PIT, ticking clock, key echo | done | `m1.png`, `m1-input.png`; `tick ... ms=` and `key name=...` on serial |
+| M2 heap + libc + ramfs, QuickJS `1+1` | done | serial: `ramfs: mounted root.tar: 433 files`, `quickjs: 1+1 = 2` |
+| M3 engine renders `app.clock@full` | done | `m3.png` (first frame ~105 ms in QEMU TCG) |
+| M4 mouse as touch, launcher, app, Back | done | `m4-*.png`: welcome, Skip, page to the grid, Notes, type "Hi zig", Enter, Escape, Back button |
+| M5 boots into the launcher; DOSBox-X | done | `m5-home.png` (default boot, no `/vibe/boot`); DOSBox-X: `dosbox-frame.png` from `--fbdump`, below |
+| M6 state and notes survive a reboot (ATA + FAT32) | done | `persist-sheet.png`: write a note, quit QEMU, boot again; `persist: loaded 16 files`, the nav stack and the note come back; `mtype ::/state/app-notes-full.json` on the host shows it |
+| M7 audio: SB16 + AC'97, env.pcm | done | "Audio" above: 440 Hz test tones recorded from QEMU (SB16, AC'97) and DOSBox-X (SB16, SB Pro 2) |
+| M7 NE2000 + lwIP DHCP/DNS/TCP, `env.http` (plain HTTP) | done | `app.nettest@full` in QEMU (ne2k-pci, ne2k-isa) and DOSBox-X: numbers under Networking |
+| M8 HTTPS: `std.crypto.tls.Client`, 118 Mozilla roots | done (QEMU) | `app.nettest@full`: TLS 1.2/1.3 against a test CA, bad host/expired refused, `https://example.com/` 200 on the embedded roots; numbers under HTTPS |
+
+### DOSBox-X
+
+`run-dosbox.sh` writes a conf and boots a copy of the disk
+(`dosbox-disk.img`, so a rebuild can run meanwhile) with
+`imgmount 2 dosbox-disk.img -t hdd -fs none` then `boot c:`. The machine
+is `svga_s3` with 512 MB, a `pentium_iii` CPU, the dynamic core, and
+`bochs debug port e9=true`: the kernel mirrors every serial line to port
+0xE9, which DOSBox-X logs immediately as `LOG: Bochs port E9h: ...` (the
+paced UART takes minutes). DOSBox-X 2026.01.02 on macOS.
+
+Result: the kernel boots to the home launcher and keeps rendering. One
+run (full image, i586 kernel):
+
+- Limine 8.7.0 loads 9.5 MiB of kernel and a 7 MiB ramfs through int13.
+- `ramfs: mounted root.tar: 433 files`.
+- The C and JS math selftests print the same lines as QEMU.
+- `engine: app loaded in 585 ms`, `first frame in 103 ms`; then
+  ~2 frames/s (render 37 ms + present 66 ms per frame), heap 20.4 MiB
+  live after 180 s, no faults.
+
+The root cause of the earlier failures was **CMOV**. LLVM emits it all
+over an i686 (`pentiumpro`) build, and DOSBox-X's cores do not run it:
+
+- `core=normal`/`full` stop with `CPU:LOAD:Unhandled code 0 opcode 34d`
+  (DOSBox numbers 0F-prefixed 32-bit opcodes from 0x300; 0x34d is
+  0F 4D, CMOVGE), and then `E_Exit: Illegal descriptor type C for int D`
+  as the #UD is delivered through a broken IDT.
+- `core=dynamic` mis-executes it instead of faulting: the kernel ran
+  (memory map and early prints matched QEMU) and then looped forever
+  printing `multiboot: flags=`, the first `std.fmt` integer print.
+
+Fix: the kernel is built for `pentium` (i586: no CMOV) by default;
+`--cpu pentiumpro` gives the i686 build back. The i586 kernel is 4.6%
+larger (.text 1,017,631 B against 973,307 B) and renders the QEMU launcher pages pixel for
+pixel apart from the clock. Smaller fixes made on the way: an early
+GDT/IDT before the first print (`arch.earlyInit`), so faults report an
+eip and 16 code bytes; `cld` at `_start`; both PICs masked at `_start`;
+UART detection by scratch register and pacing at the real baud rate.
+
+Proof of a frame: there is no usable window here (SDL/OpenGL and the
+surface output both segfault, so runs use `SDL_VIDEODRIVER=dummy`), so
+`--fbdump SEC` makes the kernel dump the panel at half size as hex lines
+on port 0xE9 and `tools/baremetal/e9-frame.py` turns them into a PNG
+(`build/baremetal/dosbox-frame.png`).
+
+Networking: `run-dosbox.sh` enables DOSBox-X's NE2000 (`nicbase=300
+nicirq=10`) on its built-in slirp backend (libslirp 4.9.1, the same
+10.0.2.x layout as QEMU, host loopback reachable as 10.0.2.2). The ISA
+probe finds it, the IRQ autoprobe finds 10, DHCP binds and env.http works
+(numbers in the Networking table); `--net none` turns it off.
+
+Still rough: DOSBox-X sometimes segfaults at start (exit 139; rerunning
+works; in one session 3 of 4 starts crashed before the kernel
+ran, with and without the NE2000, so it is not the NIC), `-time-limit` is not enforced, and the `normal` core segfaults
+inside Limine.
+
+## Limits and next steps
+
+- Every present is a full 800x600 copy. The engine's dirty tracking
+  (`diff_shadow`/`dirty_regions`) could narrow it.
+- The data partition is the only persistent storage. The rest of the
+  ramfs is read-only from the image, and a write outside `/vibe/state`
+  and `/vibe/data` is lost at power-off. No fsck: a power cut during a
+  flush can leave lost clusters (FSInfo free counts are marked unknown).
+- No e1000, no IPv6, no PTY or threads. HTTPS limits: see HTTPS
+  (no TLS 1.2 + ECDSA, no resumption, no revocation).
+  Network RX is polled from the main loop; a busy render delays it. Capability-gated apps hide or show
+  their unavailable state.
+- No HarfBuzz (see above).
+- Hot reload doesn't apply here; rebuild the image.
+- Paging is off. A stray pointer write corrupts memory silently rather
+  than faulting. Identity paging with guard pages would catch those
+  writes.
+- A PS/2 wheel (IntelliMouse) could map to swipes.
+
+### Plan: std.Io on our drivers
+
+Zig 0.17's `std.Io` is one vtable of 110 function pointers: `dir*`/`file*`
+(about 60), `net*` (13), `now`/`sleep`/`clockResolution`,
+`random`/`randomSecure`, `async`/`concurrent`/`await`/`cancel`/group
+calls, and `futex*`. `BerrryIo` (`io.zig`) is one implementation of it,
+backed by our drivers. Any slot we don't back keeps `std.Io.failing`'s
+behavior (unsupported, network down, no entropy). Order:
+
+| Step | Slots | Backed by | State |
+| --- | --- | --- | --- |
+| 1 | `now` | CMOS RTC + PIT; `realtime` also feeds TLS certificate dates | done |
+| 2 | (engine fs) | ATA PIO + our FAT32/LFN (`persist.zig`); `dir*`/`file*` adapters next, AHCI later | done for `env.state`/`env.fs` |
+| 3 | `random`, `randomSecure` | entropy pool -> ChaCha (above) | done |
+| 4 | `async`, `concurrent`, `await`, `cancel` | cooperative fibers driven by the main loop (`fiber.zig`, i386 context switch). We stay i386 because DOSBox-X has no 64-bit CPU. Audio and NIC RX stay IRQ-driven. | done |
+| 5 | (audio) | SB16 (DOSBox-X and QEMU) and a mixer fed by `env.midi` (TinySoundFont) and the tone/player libs; AC97 later | done: SB16 + AC'97, `env.pcm` + `BerrryHost.pcm_*` (see Audio); `env.audio` (decoded files) not yet |
+| 6 | `net*` | lwIP 2.2.1 (C, BSD-3, `NO_SYS=1`; about 37k lines for core + ipv4 + dhcp + dns + ethernet + api), fetched by a pinned, sha256-checked script; NE2000 first, then e1000 | |
+| 4 | `async`, `concurrent`, `await`, `cancel` | cooperative fibers driven by the main loop. `std/Io/fiber.zig` covers only aarch64/riscv64/x86_64, so we need an i386 context switch and reuse the rest of its design. We stay i386 because DOSBox-X has no 64-bit CPU. Audio and NIC RX stay IRQ-driven. | |
+| 5 | (audio) | SB16 (DOSBox-X and QEMU) and a mixer fed by `env.midi` (TinySoundFont) and the tone/player libs; AC97 later | |
+| 6 | `net*` | lwIP 2.2.1 (C, BSD-3, `NO_SYS=1`), vendored (92 files, 41,731 lines, checked against the signed release by `vendor-lwip.sh`); NE2000 ISA + PCI | done for `env.http` over NE2000 (raw lwIP API); the `net*` slots and e1000 are next |
+| 7 | (HTTPS) | `std.crypto.tls.Client` (TLS 1.2 and 1.3) over http.zig's lwIP connection, one fiber per connection, with the 118 Mozilla roots embedded and loaded through `Certificate.Bundle.parseCert`. No BearSSL or mbedTLS. | done (`tls.zig`; `std.http.Client` waits for the `net*` slots) |
+| 8 | | e1000, AC97 | AC97 done (step 5) |
+
+Other std pieces worth using: `std.compress` (flate, zstd), `std.tar` for
+`root.tar`, `heap.DebugAllocator` in debug builds, and `std.debug.Dwarf`
+for symbolized fault traces.

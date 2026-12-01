@@ -10,6 +10,8 @@ int berrry_ensure_git_identity(const char *config_path, const char *device_label
 #import "CommandWasi.h"
 #import "CommandRipgrep.h"
 #import "CommandGh.h"
+#import "CommandTestbed.h"
+#import "CommandNode.h"
 #import "MapTestFixture.h"
 #import "KeyboardInput.h"
 #import "LayerPresenter.h"
@@ -242,6 +244,8 @@ static void trace_step(int kind, double ms) {
     BerrryRegisterWasiCommands();
     BerrryRegisterRipgrepCommand();
     BerrryRegisterGhCommand();
+    BerrryRegisterTestbedCommand();
+    BerrryRegisterNodeCommand();
     BerrryInstallMapTestFixture();
     self.nativeServices = [[BerrryNativeServices alloc] initWithCanvas:self];
     __weak BerrryNativeServices *services = self.nativeServices;

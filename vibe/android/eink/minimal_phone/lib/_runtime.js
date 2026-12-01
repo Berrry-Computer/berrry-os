@@ -136,7 +136,10 @@ var __runtime = (function () {
   function event(kind, hit, key, touch, owner) {
     // A cancel names the zone the revoked press started on (press feedback);
     // it is not a press of that zone, so a cancelled press on Back never pops.
-    if (kind !== 'cancel' && isBack(hit, key)) {
+    // A long press on the Back button is not Back: holds are their own
+    // gesture (context menus). A held key (Escape, the overlay keyboard's
+    // Back) still is.
+    if (kind !== 'cancel' && !(kind === 'hold' && !key && !isKeyboardHit(hit)) && isBack(hit, key)) {
       sawBack = true;
       backTapped = hit === 'back_btn' || hit === '_nav_back';
     }

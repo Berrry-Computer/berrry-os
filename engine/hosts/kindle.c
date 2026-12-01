@@ -19,10 +19,35 @@
 #include <util.h>
 #endif
 
-#if defined(__linux__) || defined(__APPLE__)
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(BERRRY_RUNNER_LIBRARY)
 #define BERRRY_HAVE_PTY 1
 #else
 #define BERRRY_HAVE_PTY 0
+#endif
+
+/* BERRRY_RUNNER_LIBRARY: the scripted runner as a function inside another
+ * host's process (the iOS vibe-testbed command, app/ios/CommandTestbed.m),
+ * entered through berrry_runner_library_main() below instead of main(). It
+ * runs on the caller's thread with this table as that thread's host
+ * (berrry_engine_set_thread_host), writes to the streams it is handed, and
+ * an exit() in option parsing returns from the call instead of ending the
+ * app. One run at a time (the file's globals); the caller serializes. */
+#ifdef BERRRY_RUNNER_LIBRARY
+#include <setjmp.h>
+static FILE *g_lib_out, *g_lib_err;
+static jmp_buf g_lib_exit;
+static int g_lib_exit_status;
+static int (*g_lib_cancelled)(void);
+__attribute__((noreturn)) static void lib_exit(int status) {
+    g_lib_exit_status = status;
+    longjmp(g_lib_exit, 1);
+}
+#undef stdout
+#undef stderr
+#define stdout g_lib_out
+#define stderr g_lib_err
+#define printf(...) fprintf(g_lib_out, __VA_ARGS__)
+#define exit(status) lib_exit(status)
 #endif
 
 /* EPDC update, issued straight to /dev/fb0 instead of shelling out to eips.
@@ -2540,6 +2565,9 @@ static int kindle_display_open(Runner *r, int fallback_w, int fallback_h) {
     (void)fallback_w;
     (void)fallback_h;
 #ifdef __linux__
+    /* Offscreen render (vibe-testbed): keep --w/--h and leave the panel alone. */
+    const char *no_fb = getenv("BERRRY_NO_FB");
+    if (no_fb && *no_fb && strcmp(no_fb, "0") != 0) return 0;
     int fd = open("/dev/fb0", O_RDWR);
     if (fd < 0) {
         return 0;
@@ -2879,6 +2907,32 @@ static void *runner_thread(void *arg) {
     return NULL;
 }
 
+#ifdef BERRRY_RUNNER_LIBRARY
+static int lib_js_interrupt(void) { return g_lib_cancelled && g_lib_cancelled(); }
+static void lib_report_error(const char *line) { fprintf(g_lib_err, "%s\n", line); fflush(g_lib_err); }
+
+int berrry_runner_library_main(int argc, char **argv, FILE *out, FILE *err, int (*cancelled)(void));
+int berrry_runner_library_main(int argc, char **argv, FILE *out, FILE *err, int (*cancelled)(void)) {
+    g_lib_out = out; g_lib_err = err; g_lib_cancelled = cancelled;
+    /* Process-wide engine state belongs to the live runner: no retained
+     * layer engine (one per process), no wine guest, no services/bridge
+     * (scripted mode starts neither). Gray raster like every scripted run. */
+    kindle_host.env_layers = 0;
+    kindle_host.install_env = NULL;
+    kindle_host.raster_color = 0;
+    kindle_host.js_interrupt = lib_js_interrupt;
+    kindle_host.report_error = lib_report_error;
+    g_runner_threaded = 0;
+    g_interactive = 0;
+    volatile int status;
+    if (setjmp(g_lib_exit)) status = g_lib_exit_status;
+    else status = runner_main(argc, argv);
+    fflush(out);
+    fflush(err);
+    berrry_engine_set_thread_host(NULL);
+    return status;
+}
+#else
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     /* Blocked here, so blocked on the runner thread too: main takes them. */
@@ -2930,10 +2984,15 @@ int main(int argc, char **argv) {
     pthread_join(runner, NULL);
     return job.status;
 }
+#endif /* BERRRY_RUNNER_LIBRARY */
 
 static int runner_main(int argc, char **argv) {
+#ifdef BERRRY_RUNNER_LIBRARY
+    berrry_engine_set_thread_host(&kindle_host);
+#else
     if (!kindle_host.gl_worker_post) kindle_host.gl_worker_post = berrry_gl_worker_poster();
     berrry_engine_set_host(&kindle_host);
+#endif
     Options opts = parse_options(argc, argv);
 
     Runner r;

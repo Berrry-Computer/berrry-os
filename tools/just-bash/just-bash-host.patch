@@ -1,5 +1,5 @@
 diff --git a/packages/just-bash/src/Bash.ts b/packages/just-bash/src/Bash.ts
-index 6c50384..a015da7 100644
+index 6c50384..8d7d133 100644
 --- a/packages/just-bash/src/Bash.ts
 +++ b/packages/just-bash/src/Bash.ts
 @@ -54,6 +54,7 @@ import {
@@ -19,7 +19,21 @@ index 6c50384..a015da7 100644
    /**
     * Optional logger for execution tracing.
     * When provided, logs exec commands (info), stdout (debug), stderr (info), and exit codes (info).
-@@ -325,6 +328,12 @@ export interface ExecOptions {
+@@ -318,6 +321,13 @@ export interface ExecOptions {
+    * When aborted, the interpreter stops executing at the next statement boundary.
+    */
+   signal?: AbortSignal;
++  /**
++   * Interactive shell: what this exec leaves (variables and their export
++   * attributes, cwd, functions, options, background jobs) becomes the
++   * instance's state, so the next exec continues from it, as the next line
++   * typed into a terminal does. Top-level execs only.
++   */
++  persistState?: boolean;
+   /**
+    * Additional argv entries appended to the first executed command at the interpreter level.
+    * Values bypass shell parsing entirely — no escaping, splitting, or globbing.
+@@ -325,6 +335,12 @@ export interface ExecOptions {
     * positional parameters ($1, $2, "$@", etc.).
     */
    args?: string[];
@@ -32,7 +46,7 @@ index 6c50384..a015da7 100644
  }
  
  export class Bash {
-@@ -339,6 +348,7 @@ export class Bash {
+@@ -339,6 +355,7 @@ export class Bash {
    private defenseInDepthConfig?: DefenseInDepthConfig | boolean;
    private coverageWriter?: FeatureCoverageWriter;
    private jsBootstrapCode?: string;
@@ -40,7 +54,7 @@ index 6c50384..a015da7 100644
    private invokeToolFn?: (
      path: string,
      argsJson: string,
-@@ -545,6 +555,7 @@ export class Bash {
+@@ -545,6 +562,7 @@ export class Bash {
        }
      }
  
@@ -48,7 +62,7 @@ index 6c50384..a015da7 100644
      // Register custom commands (after built-ins so they can override)
      if (options.customCommands) {
        for (const cmd of options.customCommands) {
-@@ -773,7 +784,9 @@ export class Bash {
+@@ -773,7 +791,9 @@ export class Bash {
                  ...(callerState.tempExportedVars ?? []),
                ])
              : new Set(this.state.exportedVars);
@@ -59,7 +73,7 @@ index 6c50384..a015da7 100644
          for (const key of Object.keys(effectiveOptions.env ?? {})) {
            if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key)) {
              exportedVars.add(key);
-@@ -843,6 +856,9 @@ export class Bash {
+@@ -843,6 +863,9 @@ export class Bash {
          signal: effectiveOptions.signal,
          // Extra arguments injected directly into first command's arg list
          extraArgs: effectiveOptions.args,
@@ -69,7 +83,7 @@ index 6c50384..a015da7 100644
        };
  
        // Normalize indented multi-line scripts (unless rawScript is true)
-@@ -906,10 +922,11 @@ export class Bash {
+@@ -906,10 +929,11 @@ export class Bash {
              requireDefenseContext: defenseBox?.isEnabled() === true,
              jsBootstrapCode: this.jsBootstrapCode,
              invokeTool: this.invokeToolFn,
@@ -82,6 +96,50 @@ index 6c50384..a015da7 100644
            // Interpreter always sets env, assert it for type safety
            const execResult = result as BashExecResult;
            if (metadata) {
+@@ -1010,6 +1034,9 @@ export class Bash {
+       } finally {
+         // Always deactivate defense-in-depth box when done
+         defenseHandle?.deactivate();
++        if (effectiveOptions.persistState && !callerState) {
++          this.persistFrom(execState);
++        }
+       }
+     } catch (error) {
+       if (error instanceof ExecutionAbortedError) {
+@@ -1058,6 +1085,33 @@ export class Bash {
+     return mapToRecord(this.state.env);
+   }
+ 
++  /** The variables a child process would get (exported ones). */
++  getExportedEnv(): Record<string, string> {
++    const out: Record<string, string> = Object.create(null);
++    for (const name of this.state.exportedVars ?? []) {
++      const value = this.state.env.get(name);
++      if (value !== undefined) out[name] = value;
++    }
++    return out;
++  }
++
++  /** See ExecOptions.persistState. */
++  private persistFrom(execState: InterpreterState): void {
++    this.state.env = new Map(execState.env);
++    this.state.exportedVars = new Set(execState.exportedVars);
++    this.state.arrays = cloneArrays(execState.arrays);
++    this.state.cwd = execState.cwd;
++    this.state.previousDir = execState.previousDir;
++    this.state.functions = new Map(execState.functions);
++    this.state.options = { ...execState.options };
++    this.state.shoptOptions = { ...execState.shoptOptions };
++    this.state.readonlyVars = new Set(execState.readonlyVars);
++    this.state.hashTable = new Map(execState.hashTable);
++    this.state.jobs = execState.jobs;
++    this.state.lastBackgroundPid = execState.lastBackgroundPid;
++    this.state.lastExitCode = execState.lastExitCode;
++  }
++
+   // biome-ignore lint/suspicious/noExplicitAny: accepts any plugin for untyped API
+   registerTransformPlugin(plugin: TransformPlugin<any>): void {
+     this.transformPlugins.push(plugin);
 diff --git a/packages/just-bash/src/commands/alias/alias.ts b/packages/just-bash/src/commands/alias/alias.ts
 index 3a8f908..0bf1600 100644
 --- a/packages/just-bash/src/commands/alias/alias.ts
@@ -340,7 +398,7 @@ index cc01c6d..0b801f2 100644
    AllCommandName,
    CommandName,
 diff --git a/packages/just-bash/src/interpreter/builtin-dispatch.ts b/packages/just-bash/src/interpreter/builtin-dispatch.ts
-index c8f1bf6..17a4ec0 100644
+index c8f1bf6..0a49692 100644
 --- a/packages/just-bash/src/interpreter/builtin-dispatch.ts
 +++ b/packages/just-bash/src/interpreter/builtin-dispatch.ts
 @@ -5,6 +5,14 @@
@@ -453,7 +511,7 @@ index c8f1bf6..17a4ec0 100644
    );
    if (!resolved) {
      // Check if this is a browser-excluded command for a more helpful error
-@@ -842,6 +907,16 @@ export async function executeExternalCommand(
+@@ -842,6 +907,23 @@ export async function executeExternalCommand(
        }
        ctx.state.hashTable.set(commandName, resolved.path);
      }
@@ -464,13 +522,20 @@ index c8f1bf6..17a4ec0 100644
 +        stdin: stdin || ctx.state.groupStdin || "",
 +        stream: ctx.state.outputSink,
 +        signal: ctx.state.signal,
++        terminal:
++          !!ctx.state.outputSink &&
++          !stdinProvided &&
++          !stdinUnavailable &&
++          !stdin &&
++          !ctx.state.groupStdin &&
++          !ctx.state.background,
 +      });
 +      if (external) return external;
 +    }
      return await executeUserScript(resolved.path, args, stdin);
    }
    const { cmd, path: cmdPath } = resolved;
-@@ -871,6 +946,7 @@ export async function executeExternalCommand(
+@@ -871,6 +953,7 @@ export async function executeExternalCommand(
    // this invocation has not created any extra descriptors yet.
    ctx.state.fileDescriptors ??= new Map();
    const cmdCtx: RuntimeCommandContext = {
@@ -478,6 +543,33 @@ index c8f1bf6..17a4ec0 100644
      fs: ctx.fs,
      fsIdentity: getFileSystemIdentity(ctx.fs),
      cwd: ctx.state.cwd,
+diff --git a/packages/just-bash/src/interpreter/builtins/cd.ts b/packages/just-bash/src/interpreter/builtins/cd.ts
+index 68c4d2f..8aea789 100644
+--- a/packages/just-bash/src/interpreter/builtins/cd.ts
++++ b/packages/just-bash/src/interpreter/builtins/cd.ts
+@@ -91,7 +91,21 @@ export async function handleCd(
+     : `${ctx.state.cwd}/${target}`;
+   const parts = pathToCheck.split("/").filter((p) => p && p !== ".");
+   let currentPath = "";
+-  for (const part of parts) {
++  // Without "..", only the directory itself must exist: a host may map a
++  // directory whose parents are not visible (iOS's /home/berrry).
++  const componentParts = parts.includes("..") ? parts : [];
++  if (!componentParts.length) {
++    currentPath = parts.length ? `/${parts.join("/")}` : "";
++    try {
++      const stat = await ctx.fs.stat(currentPath || "/");
++      if (!stat.isDirectory) {
++        return failure(`bash: cd: ${target}: Not a directory\n`);
++      }
++    } catch {
++      return failure(`bash: cd: ${target}: No such file or directory\n`);
++    }
++  }
++  for (const part of componentParts) {
+     if (part === "..") {
+       // Go up one level
+       currentPath = currentPath.split("/").slice(0, -1).join("/") || "/";
 diff --git a/packages/just-bash/src/interpreter/builtins/compgen.ts b/packages/just-bash/src/interpreter/builtins/compgen.ts
 index aae2ef2..fc8daeb 100644
 --- a/packages/just-bash/src/interpreter/builtins/compgen.ts
@@ -857,7 +949,7 @@ index 0000000..75cf74a
 +  }
 +}
 diff --git a/packages/just-bash/src/interpreter/command-resolution.ts b/packages/just-bash/src/interpreter/command-resolution.ts
-index f90d605..0ad3084 100644
+index f90d605..0d86121 100644
 --- a/packages/just-bash/src/interpreter/command-resolution.ts
 +++ b/packages/just-bash/src/interpreter/command-resolution.ts
 @@ -6,7 +6,7 @@
@@ -885,12 +977,18 @@ index f90d605..0ad3084 100644
  ): Promise<ResolveCommandResult> {
    // If command contains "/", it's a path - resolve directly
    if (commandName.includes("/")) {
-@@ -77,8 +79,15 @@ export async function resolveCommand(
+@@ -77,8 +79,21 @@ export async function resolveCommand(
      }
    }
  
 +  // The host wants this invocation: only a PATH file will do.
 +  const hostWanted = ctx.host?.preferHost?.(commandName, args) ?? false;
++  // A program the host owns by name runs from where the host says, whatever
++  // PATH holds (a terminal's native commands, PATH unset or not).
++  if (hostWanted) {
++    const hostPath = ctx.host?.hostPath?.(commandName);
++    if (hostPath) return { script: true, path: hostPath };
++  }
 +  if (ctx.host?.registryFirst && !hostWanted) {
 +    const cmd = ctx.commands.get(commandName);
 +    if (cmd) return { cmd, path: `/usr/bin/${commandName}` };
@@ -902,7 +1000,7 @@ index f90d605..0ad3084 100644
      const cachedPath = ctx.state.hashTable.get(commandName);
      if (cachedPath) {
        try {
-@@ -119,7 +128,7 @@ export async function resolveCommand(
+@@ -119,7 +134,7 @@ export async function resolveCommand(
          }
          const isExecutable = (stat.mode & 0o111) !== 0;
          // Check for registered command handler
@@ -1076,10 +1174,10 @@ index a847aec..df10572 100644
    switch (operator) {
 diff --git a/packages/just-bash/src/interpreter/host-pipeline.ts b/packages/just-bash/src/interpreter/host-pipeline.ts
 new file mode 100644
-index 0000000..3530ce6
+index 0000000..f2df9b5
 --- /dev/null
 +++ b/packages/just-bash/src/interpreter/host-pipeline.ts
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,136 @@
 +/**
 + * Host pipelines: `python3 serve.py | head -2`, `tail -f log | grep -m1 ready`.
 + *
@@ -1173,7 +1271,8 @@ index 0000000..3530ce6
 +      const words = literal.every((a) => a !== null) ? (literal as string[]) : null;
 +      if (!words || !ctx.host?.preferHost?.(name, words)) return null;
 +    }
-+    const path = await findFirstInPath(ctx, name);
++    const path =
++      ctx.host?.hostPath?.(name) ?? (await findFirstInPath(ctx, name));
 +    if (!path) return null;
 +    commands.push(command);
 +    paths.push(path);
@@ -1197,6 +1296,10 @@ index 0000000..3530ce6
 +    env: env(),
 +    stream: ctx.state.outputSink,
 +    signal: ctx.state.signal,
++    terminalInput:
++      !!ctx.state.outputSink &&
++      !ctx.state.background &&
++      !commands[0].redirections.some((r) => r.operator === "<"),
 +  });
 +
 +  clearArray(ctx, "PIPESTATUS");
@@ -1521,7 +1624,7 @@ index 0000000..1ea41cb
 +  });
 +});
 diff --git a/packages/just-bash/src/interpreter/interpreter.ts b/packages/just-bash/src/interpreter/interpreter.ts
-index c585bc2..f7a9a64 100644
+index c585bc2..a3b1f3d 100644
 --- a/packages/just-bash/src/interpreter/interpreter.ts
 +++ b/packages/just-bash/src/interpreter/interpreter.ts
 @@ -10,6 +10,9 @@
@@ -1645,7 +1748,19 @@ index c585bc2..f7a9a64 100644
    async executeScript(node: ScriptNode): Promise<ExecResult> {
      this.assertDefenseContext("execution");
  
-@@ -449,6 +503,12 @@ export class Interpreter {
+@@ -435,6 +489,11 @@ export class Interpreter {
+     if (this.ctx.state.signal?.aborted) {
+       throw new ExecutionAbortedError();
+     }
++    const yielded = this.options.host?.yieldToHost?.();
++    if (yielded) {
++      await yielded;
++      if (this.ctx.state.signal?.aborted) throw new ExecutionAbortedError();
++    }
+ 
+     // Check for deferred syntax error. This is triggered when execution reaches
+     // a statement that has a syntax error (like standalone `}`), but the error
+@@ -449,6 +508,12 @@ export class Interpreter {
        return OK;
      }
  
@@ -1658,7 +1773,7 @@ index c585bc2..f7a9a64 100644
      // Reset errexitSafe at the start of each statement
      // It will be set by inner compound command executions if needed
      this.ctx.state.errexitSafe = false;
-@@ -479,7 +539,9 @@ export class Interpreter {
+@@ -479,7 +544,9 @@ export class Interpreter {
          if (operator === "&&" && exitCode !== 0) continue;
          if (operator === "||" && exitCode === 0) continue;
  
@@ -1669,7 +1784,7 @@ index c585bc2..f7a9a64 100644
          // Decode each pipeline's stdout to text via its explicit `stdoutKind`
          // before concatenating, so a statement that joins text-shaped and
          // byte-shaped pipelines with && / || does not interleave raw byte and
-@@ -529,7 +591,74 @@ export class Interpreter {
+@@ -529,7 +596,75 @@ export class Interpreter {
      return statementOutput.build(exitCode);
    }
  
@@ -1692,6 +1807,7 @@ index c585bc2..f7a9a64 100644
 +    if (table.jobs.size === 0) table.nextId = 1; // bash numbers from 1 again
 +    Object.assign(state, {
 +      signal: controller.signal,
++      background: true,
 +      bashPid: pid,
 +      traps: undefined,
 +      loopDepth: 0,
@@ -1744,7 +1860,7 @@ index c585bc2..f7a9a64 100644
      return executePipelineHelper(this.ctx, node, (cmd, stdin, stdinOwned) =>
        this.executeCommand(cmd, stdin, stdinOwned),
      );
-@@ -547,26 +676,53 @@ export class Interpreter {
+@@ -547,26 +682,53 @@ export class Interpreter {
      stdinOwned = false,
    ): Promise<ExecResult> {
      const procSubMark = markProcessSubstitutions(this.ctx);
@@ -1800,7 +1916,7 @@ index c585bc2..f7a9a64 100644
      };
    }
  
-@@ -689,7 +845,7 @@ export class Interpreter {
+@@ -689,7 +851,7 @@ export class Interpreter {
        return assignmentResult.error;
      }
      const tempAssignments = assignmentResult.tempAssignments;
@@ -1809,7 +1925,7 @@ index c585bc2..f7a9a64 100644
      const restoreTempAssignments = (): void => {
        for (const [name, value] of tempAssignments) {
          if (value === undefined) this.ctx.state.env.delete(name);
-@@ -948,7 +1104,14 @@ export class Interpreter {
+@@ -948,7 +1110,14 @@ export class Interpreter {
      }
  
      // Generate xtrace output before running the command
@@ -1825,7 +1941,7 @@ index c585bc2..f7a9a64 100644
  
      // Push tempEnvBindings onto the stack so unset can see them
      // This allows `unset v` to reveal the underlying global value when
-@@ -1259,3 +1422,40 @@ export class Interpreter {
+@@ -1259,3 +1428,40 @@ export class Interpreter {
      );
    }
  }
@@ -1950,6 +2066,41 @@ index 9d49469..6ec5536 100644
    } catch (error) {
      // Safety limits always propagate.
      if (error instanceof ExecutionLimitError) throw error;
+diff --git a/packages/just-bash/src/interpreter/redirections.ts b/packages/just-bash/src/interpreter/redirections.ts
+index 211db7c..f364d99 100644
+--- a/packages/just-bash/src/interpreter/redirections.ts
++++ b/packages/just-bash/src/interpreter/redirections.ts
+@@ -309,7 +309,12 @@ async function readInputEntry(
+             device: CHARACTER_DEVICES.has(filePath),
+           },
+         };
+-  } catch {
++  } catch (error) {
++    // A file system may explain a refusal (a FIFO that would block).
++    const shellMessage = (error as { shellMessage?: unknown })?.shellMessage;
++    if (typeof shellMessage === "string") {
++      return { error: makeResult("", `bash: ${target}: ${shellMessage}\n`, 1) };
++    }
+     if (!readwrite) {
+       return {
+         error: makeResult(
+@@ -1061,11 +1066,11 @@ async function prepareRedirectionsWithState(
+           stdinReplaced = true;
+           stdinUnavailable = device;
+         }
+-      } catch {
+-        return fail(
+-          makeResult("", `bash: ${target}: No such file or directory\n`, 1),
+-          index,
+-        );
++      } catch (error) {
++        const shellMessage = (error as { shellMessage?: unknown })?.shellMessage;
++        const reason =
++          typeof shellMessage === "string" ? shellMessage : "No such file or directory";
++        return fail(makeResult("", `bash: ${target}: ${reason}\n`, 1), index);
+       }
+     } else if (redir.operator === "<>") {
+       const opened = await readInputEntry(ctx, target, true);
 diff --git a/packages/just-bash/src/interpreter/subshell-group.ts b/packages/just-bash/src/interpreter/subshell-group.ts
 index 36754e7..0c182f7 100644
 --- a/packages/just-bash/src/interpreter/subshell-group.ts
@@ -2027,10 +2178,10 @@ index 0f060a8..1f21d52 100644
        if (verboseDescribe) {
          stderr += `${name}: not found\n`;
 diff --git a/packages/just-bash/src/interpreter/types.ts b/packages/just-bash/src/interpreter/types.ts
-index 41f2eed..ae1c44e 100644
+index 41f2eed..93afcb4 100644
 --- a/packages/just-bash/src/interpreter/types.ts
 +++ b/packages/just-bash/src/interpreter/types.ts
-@@ -314,6 +314,15 @@ export interface ProcessState {
+@@ -314,6 +314,17 @@ export interface ProcessState {
   * Used for process substitution, here-documents, and compound command stdin.
   */
  export interface IOState {
@@ -2041,12 +2192,14 @@ index 41f2eed..ae1c44e 100644
 +  outputSink?: OutputSink;
 +  /** `trap` actions by signal name ("EXIT", "INT", ...). */
 +  traps?: Map<string, string>;
++  /** Set on the state copy a background job (`cmd &`) runs on. */
++  background?: boolean;
 +  /** Background jobs (`cmd &`); shared with the state copies jobs run on. */
 +  jobs?: import("./builtins/jobs.js").JobTable;
    /** Stdin available for commands in compound commands (groups, subshells, while loops with piped input) */
    groupStdin?: string;
    /** Descriptor that supplied `groupStdin`, when it has a shared position. */
-@@ -468,6 +477,89 @@ export interface ShellArray {
+@@ -468,6 +479,111 @@ export interface ShellArray {
    elements: Map<string, string>;
  }
  
@@ -2079,6 +2232,16 @@ index 41f2eed..ae1c44e 100644
 +   */
 +  preferHost?: (name: string, args: string[]) => boolean;
 +  /**
++   * Where a name preferHost claims lives, bypassing PATH (null: search
++   * PATH as usual).
++   */
++  hostPath?: (name: string) => string | null;
++  /**
++   * Called before each statement. A promise is awaited, letting the host's
++   * event loop run (a cancel arriving while a loop of builtins spins).
++   */
++  yieldToHost?: () => Promise<void> | null;
++  /**
 +   * `cmd &` starts a job that runs while the shell goes on (and may outlive
 +   * exec()), with $!, jobs, wait and kill. Without it `cmd &` runs to
 +   * completion first, which keeps a sandbox's guards around everything the
@@ -2100,6 +2263,12 @@ index 41f2eed..ae1c44e 100644
 +      stream?: OutputSink;
 +      /** Aborted when the command's job is killed: stop the process. */
 +      signal?: AbortSignal;
++      /**
++       * The command owns the shell's terminal: a foreground command whose
++       * output streams (see stream) and whose stdin is not redirected, piped
++       * or a group's.
++       */
++      terminal?: boolean;
 +    },
 +  ) => Promise<ExecResult | null>;
 +  /**
@@ -2118,6 +2287,12 @@ index 41f2eed..ae1c44e 100644
 +          env: Record<string, string>;
 +          stream?: OutputSink;
 +          signal?: AbortSignal;
++          /**
++           * The first stage reads the shell's terminal: a foreground pipeline
++           * whose output streams and whose stdin is not redirected or a
++           * group's.
++           */
++          terminalInput?: boolean;
 +        },
 +      ) => Promise<{ stdout: string; stderr: string; exitCodes: number[] }>)
 +    | null;
@@ -2136,7 +2311,7 @@ index 41f2eed..ae1c44e 100644
  export interface InterpreterContext {
    state: InterpreterState;
    fs: IFileSystem;
-@@ -523,4 +615,6 @@ export interface InterpreterContext {
+@@ -523,4 +639,6 @@ export interface InterpreterContext {
      argsJson: string,
      abortSignal: AbortSignal,
    ) => Promise<string>;

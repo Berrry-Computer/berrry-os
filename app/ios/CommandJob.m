@@ -2,6 +2,8 @@
 #import "CommandJS.h"
 #import "CommandRipgrep.h"
 #import "CommandGh.h"
+#import "CommandTestbed.h"
+#import "CommandNode.h"
 #import "CommandWasi.h"
 #import "ThreadDirectory.h"
 #import "VirtualPaths.h"
@@ -88,6 +90,8 @@ static void registerNativeCommands(void) {
         BerrryRegisterWasiCommands();
         BerrryRegisterRipgrepCommand();
         BerrryRegisterGhCommand();
+        BerrryRegisterTestbedCommand();
+        BerrryRegisterNodeCommand();
         runningNativeJobs = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality
                                                   valueOptions:NSPointerFunctionsStrongMemory];
     });
@@ -624,7 +628,7 @@ BOOL BerrryCommandStreamIsTerminal(int stream, int fd) {
     if (stream < 0 || stream > 2 || fd < 0) return NO;
     @synchronized (BerrryCommandJob.class) {
         BerrryCommandJob *job = nativeJobForContext(ios_context());
-        if (!job || job.descriptorsTaken) return NO;
+        if (!job || (job.descriptorsTaken && !(stream == 0 && job.keepsTerminalInput))) return NO;
         int own = stream == 0 ? job->_input[1] : stream == 1 ? job->_output[1] : job->_errors[1];
         return own >= 0 && fd == own;
     }

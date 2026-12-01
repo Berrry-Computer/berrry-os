@@ -515,15 +515,23 @@ static JSValue js_require_data(JSContext *ctx, JSValueConst this_val, int argc, 
 }
 
 void dump_exception(JSContext *ctx) {
+    void (*report)(const char *) = berrry_engine_host()->report_error;
     JSValue ex = JS_GetException(ctx);
     const char *s = JS_ToCString(ctx, ex);
-    fprintf(stderr, "JS exception: %s\n", s ? s : "(unprintable)");
+    if (report) {
+        char line[1024];
+        snprintf(line, sizeof(line), "JS exception: %s", s ? s : "(unprintable)");
+        report(line);
+    } else {
+        fprintf(stderr, "JS exception: %s\n", s ? s : "(unprintable)");
+    }
     JS_FreeCString(ctx, s);
     JSValue stack = JS_GetPropertyStr(ctx, ex, "stack");
     if (!JS_IsUndefined(stack)) {
         const char *st = JS_ToCString(ctx, stack);
         if (st) {
-            fprintf(stderr, "%s\n", st);
+            if (report) report(st);
+            else fprintf(stderr, "%s\n", st);
             JS_FreeCString(ctx, st);
         }
     }

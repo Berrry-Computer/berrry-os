@@ -54,6 +54,10 @@ void BerrryCommandJobHoldNativeStarts(BOOL hold);
 // Called after resizeColumns:rows: changes this job's size, on the resizing
 // thread and outside any lock (a SIGWINCH stand-in). Must not block.
 @property(atomic, copy) dispatch_block_t resizeHandler;
+// Stdin stays the terminal after takeBlockingStandardDescriptors: (isatty(0)
+// true) for a pipeline's first stage whose input the shell relays from the
+// line it runs in. Set it before taking the descriptors.
+@property(atomic) BOOL keepsTerminalInput;
 // For isolated runners that run children in sequence: publish the cwd/env the
 // next child and, after completion, the caller should continue with.
 - (void)adoptWorkingDirectory:(NSString *)directory environment:(NSDictionary<NSString *, NSString *> *)environment;

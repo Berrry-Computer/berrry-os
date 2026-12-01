@@ -90,9 +90,21 @@ module.exports = {
 
       if (input.hit === 'pick') { reply(env, opts[page].label); return true; }
 
+      // A fling is a swipe; a slower stroke (over the kernel's flingMs, the
+      // usual e-ink finger) only reports a drag end, so page on that too, with
+      // pageListInput's distance rule. One finger, one page.
+      var step = 0, dr = input.drag;
       if (input.swipe && input.swipe.active) {
-        if (input.swipe.dir === 'left' && page < n - 1) page++;
-        else if (input.swipe.dir === 'right' && page > 0) page--;
+        if (input.swipe.dir === 'left') step = 1;
+        else if (input.swipe.dir === 'right') step = -1;
+      } else if (dr && dr.ended) {
+        var dx = (dr.x || 0) - (dr.startX || 0), dy = (dr.y || 0) - (dr.startY || 0);
+        if (Math.abs(dx) >= Math.max(72, Math.round((env.w || 600) * 0.16)) &&
+            Math.abs(dx) > Math.abs(dy) * 1.15) step = dx < 0 ? 1 : -1;
+      }
+      if (step && !gestureSpent(env)) {
+        spendGesture(env);
+        page = Math.max(0, Math.min(n - 1, page + step));
       }
       if (input.hit === '_page_next' && page < n - 1) page++;
       if (input.hit === '_page_prev' && page > 0) page--;

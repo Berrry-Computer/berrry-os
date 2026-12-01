@@ -62,6 +62,10 @@ void pty_android_exec_shell(const char* shell) {
     setenv("TERM", "xterm-256color", 1);
     setenv("COLORTERM", "truecolor", 1);
     setenv("LANG", "en_US.UTF-8", 1);
+    /* The bootstrap git falls back to a Debian-style "pager", which does not
+     * exist; it ships less. -FRX: short output prints and returns. */
+    setenv("PAGER", "less", 0);
+    setenv("LESS", "-FRX", 0);
 
     /* Set up prefix if it exists */
     const char* prefix = "/data/data/com.vibe.os/files/usr";

@@ -32,7 +32,7 @@ SKIP_SEED_BUILD="${SKIP_SEED_BUILD:-0}"
 # existing build server. Don't put bash/coreutils/openssl/etc. here — they're
 # already in the bootstrap and rebuilding them risks tripping the known
 # termux-am/Gradle SDK-license bug for no win.
-SEED_PACKAGES="${SEED_PACKAGES:-jq ripgrep tmux make gh fd tree dnsutils netcat-openbsd rsync}"
+SEED_PACKAGES="${SEED_PACKAGES:-jq ripgrep tmux make gh fd tree dnsutils netcat-openbsd rsync android-tools}"
 
 log() { printf '\n=== %s ===\n' "$*"; }
 

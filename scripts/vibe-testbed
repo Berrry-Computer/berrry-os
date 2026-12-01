@@ -1,0 +1,187 @@
+#!/bin/sh
+# vibe-testbed — render one widget offscreen to a PNG. One CLI on every host.
+#
+#   vibe-testbed SPEC [--out F.png] [--w W --h H] [--all-sizes]
+#                     [--params JSON] [--state F.json] [--fakes F.json]
+#                     [--hit ID]... [other runner flags...]
+#
+# SPEC is a widget spec (app.clock@full, app.weather@full(), display.clock@small)
+# or a path to an index.js. It runs the shared engine runner (engine/*.c +
+# engine/hosts/kindle.c on QuickJS) in its own process with a SANDBOXED state
+# dir, so the live app's screen and saved state are never touched.
+#
+#   --out F.png    PNG to write (default <vibe>/testbed-output.png)
+#   --w/--h        surface size (default 600x800)
+#   --all-sizes    render 600x800, 1084x2412 and 1236x1648 to F-WxH.png
+#   --params JSON  env.params        --state F  seed env.state (copied first)
+#   --fakes F      fixture-backed env.jni (calendar/contacts/sms; see CLAUDE.md)
+#   --hit ID       tap a hit zone after the first frame; repeat for a sequence
+#   anything else  passed to the runner (--settle-ms, --swipe, --dump-zones ...)
+#
+# stdout: render ok / hit_zones / png=... (full runner log: log=...)
+# stderr: JS exceptions.   exit: 0 ok, 1 render failed or the widget threw,
+# 2 usage / unresolved spec.
+#
+# This one file is the CLI everywhere: on the Mac it runs from the repo
+# (scripts/vibe-testbed, host runner in tools/kindle/artifacts/); on Android
+# scripts/build-testbed.sh installs it as $PREFIX/bin/vibe-testbed and on the
+# Kindle tools/kindle/build-berrry-os-extension.sh as bin/vibe-testbed, each
+# with a VT_* header naming that host's runner and directories.
+
+set -u
+
+if [ -z "${VT_JS_ROOT:-}" ]; then
+    # Mac / Linux dev checkout: everything relative to the repo.
+    VT_REPO="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+    VT_JS_ROOT="$VT_REPO/vibe/android/eink/minimal_phone"
+    VT_RUNNER="${VT_RUNNER:-$VT_REPO/tools/kindle/artifacts/berrry-js-runner-host}"
+    VT_DATA="${VT_DATA:-$VT_REPO/vibe/data}"
+    VT_SANDBOX="${VT_SANDBOX:-$VT_REPO/vibe/state-testbed}"
+    VT_OUT="${VT_OUT:-$VT_REPO/vibe/testbed-output.png}"
+    VT_FONTS="${VT_FONTS:-$VT_REPO/testbed/fonts}"
+    # (Re)build the host runner when it is missing or older than the engine.
+    if [ ! -x "$VT_RUNNER" ] || [ -n "$(find "$VT_REPO/engine" "$VT_REPO/app/testbed/fake_jni_prelude.h" \
+            -name '*.[ch]' -newer "$VT_RUNNER" 2>/dev/null | head -1)" ]; then
+        echo "vibe-testbed: building host runner (tools/kindle/build-berrry-js-runner.sh host)..." >&2
+        "$VT_REPO/tools/kindle/build-berrry-js-runner.sh" host >/dev/null || {
+            echo "vibe-testbed: host runner build failed" >&2; exit 1; }
+    fi
+fi
+: "${VT_RUNNER:?}" "${VT_SANDBOX:?}" "${VT_OUT:?}"
+VT_DATA="${VT_DATA:-}"
+VT_FONTS="${VT_FONTS:-}"
+
+usage() {
+    echo "usage: vibe-testbed SPEC [--out F.png] [--w W --h H] [--all-sizes] [--params JSON] [--state F] [--fakes F] [--hit ID]... [runner flags]" >&2
+    exit 2
+}
+
+# find_dir NAME DEPTH DIR...: prefer an exact name@size match over a prefix one.
+find_dir() {
+    nm="$1"; d="$2"; shift 2
+    hit="$(find "$@" -maxdepth "$d" -type d -name "$nm@*" 2>/dev/null | head -1)"
+    [ -n "$hit" ] || hit="$(find "$@" -maxdepth "$d" -type d -name "$nm*" 2>/dev/null | head -1)"
+    printf '%s' "$hit"
+}
+
+resolve_spec() {
+    bare="${1%%(*}"
+    case "$bare" in
+        app.*) dir="$(printf '%s' "${bare#app.}" | tr '.' '_')"
+               found="$(find_dir "$dir" 3 "$VT_JS_ROOT/apps")"
+               [ -n "$found" ] || found="$(find_dir "$dir" 2 "$VT_JS_ROOT/dev")" ;;
+        *.*)   dir="$(printf '%s' "${bare#*.}" | tr '.' '_')"
+               found="$(find_dir "$dir" 3 "$VT_JS_ROOT/widgets" "$VT_JS_ROOT/controls" "$VT_JS_ROOT/dev")" ;;
+        *)     return 1 ;;
+    esac
+    [ -n "$found" ] && [ -f "$found/index.js" ] || return 1
+    printf '%s\n' "$found/index.js"
+}
+
+[ $# -ge 1 ] || usage
+case "$1" in -h|--help) usage ;; esac
+SPEC="$1"; shift
+case "$SPEC" in
+    */*) WIDGET="$SPEC"; [ -f "$WIDGET" ] || { echo "vibe-testbed: no such file: $SPEC" >&2; exit 2; } ;;
+    *)   WIDGET="$(resolve_spec "$SPEC")" || { echo "vibe-testbed: cannot resolve spec: $SPEC" >&2; exit 2; } ;;
+esac
+
+OUT="$VT_OUT"; STATE=""; W=600; H=800; ALL=0; HITS=""; DPI_SET=0
+# Pass-through runner flags are kept in "$@" by rotating the remaining args.
+n=$#
+while [ "$n" -gt 0 ]; do
+    a="$1"; shift; n=$((n - 1))
+    case "$a" in
+        --out|--state|--w|--h|--hit)
+            [ "$n" -gt 0 ] || { echo "vibe-testbed: $a needs a value" >&2; exit 2; }
+            v="$1"; shift; n=$((n - 1))
+            case "$a" in
+                --out)   OUT="$v" ;;
+                --state) STATE="$v"; [ -f "$STATE" ] || { echo "vibe-testbed: no such state file: $STATE" >&2; exit 2; } ;;
+                --w)     W="$v" ;;
+                --h)     H="$v" ;;
+                --hit)   HITS="${HITS:+$HITS,}$v" ;;
+            esac ;;
+        --all-sizes) ALL=1 ;;
+        --dpi|--scale) DPI_SET=1; set -- "$@" "$a" ;;
+        *) set -- "$@" "$a" ;;
+    esac
+done
+# One --hit is a tap; several are a sequence (--hit-seq a,b,c).
+case "$HITS" in
+    "")   ;;
+    *,*)  set -- "$@" --hit-seq "$HITS" ;;
+    *)    set -- "$@" --hit "$HITS" ;;
+esac
+
+case "$SPEC" in
+    */*) NAME="$(basename -- "$(dirname -- "$WIDGET")")" ;;
+    *)   NAME="$SPEC" ;;
+esac
+NAME="${NAME%()}"
+NAME="$(printf '%s' "$NAME" | tr -c 'A-Za-z0-9._@+-' '_')"
+# Offscreen by definition: on a Kindle the runner would otherwise map /dev/fb0,
+# ignore --w/--h and paint the live panel.
+export BERRRY_NO_FB=1
+if [ -n "$VT_FONTS" ]; then
+    export BERRRY_KINDLE_FONTS_DIR="$VT_FONTS"
+    # The runner only finds the mono face through this (or the cwd); the
+    # terminal and code views otherwise render in whatever the cwd offers.
+    for f in mono.ttf DroidSansMono.ttf Hack-Regular.ttf; do
+        if [ -z "${BERRRY_KINDLE_MONO_FONT:-}" ] && [ -f "$VT_FONTS/$f" ]; then
+            export BERRRY_KINDLE_MONO_FONT="$VT_FONTS/$f"
+        fi
+    done
+fi
+
+# render W H PNG: one standalone render in a fresh sandbox dir.
+render() {
+    rw="$1"; rh="$2"; png="$3"; shift 3
+    sb="$VT_SANDBOX/$NAME-${rw}x$rh"
+    rm -rf "${sb:?}"
+    mkdir -p "$sb" "$(dirname -- "$png")" || return 1
+    st="$sb/$NAME.json"
+    [ -n "$STATE" ] && cp "$STATE" "$st"
+    log="$sb/runner.log"; err="$sb/runner.err"
+    rm -f "$png"
+    if [ -n "$VT_DATA" ] && [ -d "$VT_DATA" ]; then set -- --data-root "$VT_DATA" "$@"; fi
+    # The runner guesses DPI from the size (300 at 1084x2412); the A142 is 420.
+    if [ "$DPI_SET" = "0" ] && [ "${rw}x$rh" = "1084x2412" ]; then set -- --dpi 420 "$@"; fi
+    font="${VT_FONT:-$VT_FONTS/Inter-Regular.ttf}"
+    if [ -f "$font" ]; then set -- --font "$font" "$@"; fi
+    "$VT_RUNNER" \
+        --stdlib "$VT_JS_ROOT/lib/_stdlib.js" \
+        --module-root "$VT_JS_ROOT" \
+        --w "$rw" --h "$rh" \
+        --state "$st" \
+        --no-restore \
+        --out-png "$png" \
+        "$@" \
+        "$WIDGET" >"$log" 2>"$err"
+    rc=$?
+    # The runner's banner is noise; keep results and whatever the widget logged.
+    grep -v -E '^(berrry-js-runner$|widget=|stdlib=|module_root=|surface=|screen_geometry=|refresh=|hot_reload=|render_profile=|font=|mono_font=|bold_font=|state=|fakes=|kernel=|route=|required |pgm=|png=)' "$log"
+    cat "$err" >&2
+    if [ "$rc" -ne 0 ]; then
+        echo "vibe-testbed: FAIL $SPEC ${rw}x$rh (runner exit $rc; log=$log)" >&2
+        return 1
+    fi
+    # A throw inside a child or a handler still completes the frame (exit 0).
+    if grep -q 'JS exception' "$err"; then
+        echo "vibe-testbed: FAIL $SPEC ${rw}x$rh: the widget threw (the PNG is not a pass)" >&2
+        echo "png=$png"
+        return 1
+    fi
+    [ -s "$png" ] || { echo "vibe-testbed: FAIL no PNG written: $png" >&2; return 1; }
+    echo "png=$png"
+    echo "log=$log"
+}
+
+if [ "$ALL" = "1" ]; then
+    base="${OUT%.png}"; status=0
+    for g in 600x800 1084x2412 1236x1648; do
+        render "${g%x*}" "${g#*x}" "$base-$g.png" "$@" || status=1
+    done
+    exit $status
+fi
+render "$W" "$H" "$OUT" "$@"

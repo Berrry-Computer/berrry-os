@@ -29,6 +29,12 @@ struct FontRenderer {
 static Runner *g_layers_runner;
 /* Inside render_frame(): an engine created mid-frame joins this generation. */
 static int g_layers_in_frame;
+/* Perf instrumentation: a host that sets berrry_layers_perf_clock gets the
+ * software compositor's time summed into berrry_layers_perf_us. */
+long long (*berrry_layers_perf_clock)(void);
+long long berrry_layers_perf_us;
+#define PERF_T0() long long perf_t0_ = berrry_layers_perf_clock ? berrry_layers_perf_clock() : 0
+#define PERF_T1() do { if (berrry_layers_perf_clock) berrry_layers_perf_us += berrry_layers_perf_clock() - perf_t0_; } while (0)
 
 /* Threaded hosts (iOS: JS on its own thread, the layer clock and Core
  * Animation on main; docs/threading.md). One recursive lock guards the engine
@@ -411,8 +417,18 @@ typedef struct {
     unsigned long long used;
 } PageLayer;
 
-static PageLayer g_pages[MAX_PAGE_LAYERS];
-static unsigned long long g_page_clock;
+/* Per Runner, not per process: a second runner in the same process (the iOS
+ * vibe-testbed command, on its own thread) must neither see nor flush the
+ * live runner's pages. */
+struct PageStore {
+    PageLayer pages[MAX_PAGE_LAYERS];
+    unsigned long long clock;
+};
+
+static struct PageStore *page_store(Runner *r) {
+    if (r && !r->page_store) r->page_store = (struct PageStore *)calloc(1, sizeof(struct PageStore));
+    return r ? r->page_store : NULL;
+}
 
 static void page_free(PageLayer *p) {
     free(p->pixels);
@@ -434,9 +450,11 @@ static void page_owner(JSContext *ctx, Runner *r, JSValueConst env, char *out, s
     free(inst);
 }
 
-static PageLayer *page_find(const char *owner, const char *key) {
+static PageLayer *page_find(Runner *r, const char *owner, const char *key) {
+    struct PageStore *ps = r ? r->page_store : NULL;
+    if (!ps) return NULL;
     for (int i = 0; i < MAX_PAGE_LAYERS; i++) {
-        PageLayer *p = &g_pages[i];
+        PageLayer *p = &ps->pages[i];
         if (p->pixels && !strcmp(p->owner, owner) && !strcmp(p->key, key)) return p;
     }
     return NULL;
@@ -444,14 +462,16 @@ static PageLayer *page_find(const char *owner, const char *key) {
 
 /* A slot for (owner, key) holding w x h pixels, evicting the least recently
  * used pages past the slot count or the byte budget. */
-static PageLayer *page_slot(const char *owner, const char *key, int w, int h) {
-    PageLayer *p = page_find(owner, key);
+static PageLayer *page_slot(Runner *r, const char *owner, const char *key, int w, int h) {
+    struct PageStore *ps = page_store(r);
+    if (!ps) return NULL;
+    PageLayer *p = page_find(r, owner, key);
     size_t want = (size_t)w * h * sizeof(uint32_t);
     for (;;) {
         size_t total = 0;
         PageLayer *free_slot = NULL, *oldest = NULL;
         for (int i = 0; i < MAX_PAGE_LAYERS; i++) {
-            PageLayer *q = &g_pages[i];
+            PageLayer *q = &ps->pages[i];
             if (!q->pixels) { if (!free_slot) free_slot = q; continue; }
             if (q == p) continue;
             total += page_bytes(q);
@@ -476,8 +496,10 @@ static PageLayer *page_slot(const char *owner, const char *key, int w, int h) {
     return p;
 }
 
-void page_layers_flush(void) {
-    for (int i = 0; i < MAX_PAGE_LAYERS; i++) page_free(&g_pages[i]);
+static void page_layers_flush(Runner *r) {
+    struct PageStore *ps = r ? r->page_store : NULL;
+    if (!ps) return;
+    for (int i = 0; i < MAX_PAGE_LAYERS; i++) page_free(&ps->pages[i]);
 }
 
 static void copy_rect_out(const Runner *r, uint32_t *dst, int x, int y, int w, int h) {
@@ -587,20 +609,20 @@ static JSValue js_env_layer(JSContext *ctx, JSValueConst this_val, int argc, JSV
     page_owner(ctx, r, this_val, owner, sizeof(owner));
     int has_version = 0;
     uint32_t version = version_hash(ctx, argv[2], &has_version);
-    PageLayer *p = page_find(owner, key);
+    PageLayer *p = page_find(r, owner, key);
     int fresh = p && has_version && p->has_version && p->version == version &&
                 p->w == w && p->h == h;
 
     if (prefetch) {
         JSValue result = JS_NewBool(ctx, 0);
         if (fresh) {
-            p->used = ++g_page_clock;
+            p->used = ++r->page_store->clock;
         } else if (r->layers && layer_engine_settling(r->layers)) {
             /* Not on a gesture's frames: draw it once the page has landed. */
             layer_engine_render_when_idle(r->layers);
         } else {
             uint32_t *under = (uint32_t *)malloc((size_t)w * h * sizeof(uint32_t));
-            p = under ? page_slot(owner, key, w, h) : NULL;
+            p = under ? page_slot(r, owner, key, w, h) : NULL;
             if (p) {
                 copy_rect_out(r, under, x, y, w, h);
                 int zones = r->hit_zone_count;
@@ -617,7 +639,7 @@ static JSValue js_env_layer(JSContext *ctx, JSValueConst this_val, int argc, JSV
                 p->version = version;
                 p->has_version = has_version;
                 p->has_children = 0;
-                p->used = ++g_page_clock;
+                p->used = ++r->page_store->clock;
                 if (JS_IsException(ret)) { free(under); JS_FreeCString(ctx, key); return ret; }
                 JS_FreeValue(ctx, ret);
                 result = JS_NewBool(ctx, 1);
@@ -634,7 +656,7 @@ static JSValue js_env_layer(JSContext *ctx, JSValueConst this_val, int argc, JSV
         copy_rect_in(r, p->pixels, x, y, w, h);
         for (int i = 0; i < p->zone_count && r->hit_zone_count < MAX_HIT_ZONES; i++)
             r->hit_zones[r->hit_zone_count++] = p->zones[i];
-        p->used = ++g_page_clock;
+        p->used = ++r->page_store->clock;
         JS_FreeCString(ctx, key);
         return JS_NewBool(ctx, 0);
     }
@@ -644,7 +666,7 @@ static JSValue js_env_layer(JSContext *ctx, JSValueConst this_val, int argc, JSV
     JSValue ret = page_draw(ctx, r, argv[3], x, y, w, h);
     if (JS_IsException(ret)) { JS_FreeCString(ctx, key); return ret; }
     JS_FreeValue(ctx, ret);
-    p = page_slot(owner, key, w, h);
+    p = page_slot(r, owner, key, w, h);
     if (p) {
         copy_rect_out(r, p->pixels, x, y, w, h);
         page_keep_zones(r, p, zones);
@@ -653,16 +675,15 @@ static JSValue js_env_layer(JSContext *ctx, JSValueConst this_val, int argc, JSV
         p->version = version;
         p->has_version = has_version;
         p->has_children = r->child_renders != children;
-        p->used = ++g_page_clock;
+        p->used = ++r->page_store->clock;
     }
     JS_FreeCString(ctx, key);
     return JS_NewBool(ctx, 1);
 }
 
 void install_env_layer(JSContext *ctx, Runner *r, JSValue env) {
-    (void)r;
     /* A new context is new code: no page drawn by the old one is valid. */
-    page_layers_flush();
+    page_layers_flush(r);
     JS_SetPropertyStr(ctx, env, "layer", JS_NewCFunction(ctx, js_env_layer, "layer", 5));
 }
 
@@ -1007,6 +1028,9 @@ LAYERS_FN(js_layers_card) {
     card.label = label;
     card.hit = hit;
     card.route_owner = layer_owner(r);
+    card.origin_x = (float)LAYER_OX(r);
+    card.origin_y = (float)LAYER_OY(r);
+    card.has_origin = 1;
     LayerTarget initial;
     memset(&initial, 0, sizeof(initial));
     int has_cx = 0, has_cy = 0, has_scale = 0, has_rot = 0, has_op = 0;
@@ -1179,7 +1203,7 @@ LAYERS_FN(js_layers_swipe_reveal) {
         char owner[256];
         page_owner(ctx, r, env, owner, sizeof(owner));
         JS_FreeValue(ctx, env);
-        PageLayer *p = page_find(owner, key);
+        PageLayer *p = page_find(r, owner, key);
         layers_sync_fb(r);
         if (p && p->x == 0 && p->w == r->width &&
             layer_engine_swipe_reveal_band(e, dir, p->pixels, p->w, p->h))
@@ -1460,7 +1484,7 @@ static void frame_begin_held(Runner *r) {
     /* Software frames baked the layers into base: start JS from the
      * layer-free copy, so a widget that does not repaint everything never
      * leaves an old layer's pixels behind (Android: restore_base). */
-    if (!r->layers_external && !layers_native(r)) layer_engine_restore_base(e);
+    if (!r->layers_external && !layers_native(r)) { PERF_T0(); layer_engine_restore_base(e); PERF_T1(); }
     layer_engine_begin_render(e);
 }
 
@@ -1487,7 +1511,9 @@ static void frame_end_held(Runner *r) {
         if (present_external(r)) return;
         external_off(r);
     }
+    PERF_T0();
     layer_engine_capture_and_composite(e, now);
+    PERF_T1();
 }
 
 struct LayerEngine *berrry_layers_engine(Runner *r) { return layers_get(r); }
@@ -1513,6 +1539,7 @@ static void nav_transition_held(Runner *r, int direction) {
         layers_sync_fb(r);
         layer_engine_capture_and_composite(e, now);
     }
+    PERF_T0();
     if (layer_engine_swipe(e, 0, 0, r->height, now, 0, now)) {
         if (r->layers_external ? layer_engine_swipe_reveal_composited(e, direction)
                                : layer_engine_swipe_reveal(e, direction))
@@ -1520,6 +1547,7 @@ static void nav_transition_held(Runner *r, int direction) {
         else
             layer_engine_swipe_end(e, 0, now);
     }
+    PERF_T1();
     if (locked) layer_engine_app_unlock(e);
 }
 
@@ -1566,7 +1594,10 @@ static int frame_held(Runner *r) {
         }
         external_off(r);
     }
-    if (!layer_engine_animate_and_composite(e, now)) return 0;
+    PERF_T0();
+    int composed = layer_engine_animate_and_composite(e, now);
+    PERF_T1();
+    if (!composed) return 0;
     int d[4];
     if (layer_engine_damage(e, d)) {
         int x1 = d[0] + d[2], y1 = d[1] + d[3];
@@ -1763,4 +1794,7 @@ void layers_shutdown(Runner *r) {
     r->layer_items = NULL;
     r->layer_items_cap = 0;
     if (g_layers_runner == r) g_layers_runner = NULL;
+    page_layers_flush(r);
+    free(r->page_store);
+    r->page_store = NULL;
 }

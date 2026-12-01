@@ -1,0 +1,10 @@
+lwIP 2.2.1, the subset the bare-x86 kernel builds (net_build.zig), copied
+unmodified from https://download.savannah.nongnu.org/releases/lwip/lwip-2.2.1.zip
+(sha256 7b622662dba2383d71f874f2e494b54ae948531559c17acbe75797966d646878,
+signature by Simon Goldschmidt, key 746BEB8E56372EB695EA02E71D6B61C1B84299F5).
+
+License: BSD-3-Clause (COPYING). Our configuration lives outside this tree:
+engine/hosts/baremetal/src/lwip/{lwipopts.h,arch/cc.h}.
+
+tools/baremetal/vendor-lwip.sh checks every file here against the release
+(--update re-copies the same set after a version bump).

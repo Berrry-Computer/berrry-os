@@ -325,7 +325,7 @@ function held(zone) {
 // fingers alone say what is held; the events only add a tap shorter than a
 // frame, which no render saw.
 function input(guest, spec, band, ev, input, finger, multi) {
-  var id = input.hit || ev.pressed || input.pressed || '';
+  var id = input.hit || input.held || ev.pressed || input.pressed || '';
   var kind = ev.kind || input.kind;
   var touch = (ev.touch && ev.touch.gestureId != null ? ev.touch : input.touch) || {};
   var gid = touch.gestureId != null ? touch.gestureId : -2;

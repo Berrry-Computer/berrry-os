@@ -119,15 +119,19 @@ function runEsm() {
   // Bun hands back a partially evaluated namespace for a require() inside an
   // import cycle. Node refuses; give a proxy that forwards to the real
   // namespace once the (already in-flight) import settles. Fine for the usual
-  // `x = require(chunk)` followed by x.fn() later; an immediate property read
-  // sees undefined, same as Bun's partially evaluated module would.
+  // `x = require(chunk)` followed by x.fn() later. An immediate property read
+  // (2.1.31x: `var {getWorkflowCommands: f} = require(chunk)`) gets a function
+  // that forwards once the namespace lands: Bun's partially evaluated module
+  // already has the module's function declarations, so the call works there.
   const cycles = new Map();
   function cycleNamespace(id) {
     if (cycles.has(id)) return cycles.get(id);
     let ns = null;
     import(require('url').pathToFileURL(id).href).then((m) => { ns = m; });
     const proxy = new Proxy({}, {
-      get: (_, k) => (ns ? ns[k] : undefined),
+      get: (_, k) => (ns ? ns[k] : (typeof k === 'string' && k !== 'then'
+        ? (...a) => { if (!ns || typeof ns[k] !== 'function') throw new TypeError(k + ' is not loaded yet'); return ns[k](...a); }
+        : undefined)),
       has: (_, k) => !!ns && k in ns,
       ownKeys: () => (ns ? Reflect.ownKeys(ns) : []),
       getOwnPropertyDescriptor: (_, k) => (ns && k in ns)
@@ -154,6 +158,9 @@ function runEsm() {
   // ~2s of a Kindle start. NODE_EXTRA_CA_CERTS still applies; set
   // CLAUDE_CODE_CERT_STORE=bundled,system to get the OS store back.
   process.env.CLAUDE_CODE_CERT_STORE = process.env.CLAUDE_CODE_CERT_STORE || 'bundled';
+  // Plain TUI, not fullscreen: the alternate screen fights the Berrry
+  // terminal's own scrollback, and skips the boot-canary ~/.claude.json write.
+  process.env.CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN = process.env.CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN || '1';
   fastBundleLoader();
   // V8 code cache for the ~850 chunks an interactive start compiles, in node's
   // default dir (os.tmpdir(): $PREFIX/tmp on Android, the chroot's /tmp on the

@@ -206,10 +206,10 @@ module.exports = function create(jb) {
   // `exec -a NAME` reaches a command as JUST_BASH_EXEC_ARGV0 (multi-call
   // binaries: Claude Code runs itself as ugrep/bfs/rg by argv[0]). With a
   // stream (output not captured) chunks go out as they arrive.
-  function runHost(file, args, c, log) {
+  function runHost(file, args, c, log, extraEnv) {
     return new Promise((resolve) => {
       const name = path.basename(file);
-      const env = { ...c.env };
+      const env = { ...c.env, ...extraEnv?.(c) };
       const argv0 = env.JUST_BASH_EXEC_ARGV0;
       delete env.JUST_BASH_EXEC_ARGV0;
       log?.(`host ${name}${argv0 ? ` (argv0 ${argv0})` : ''}${c.stream ? ' stream' : ''} ${JSON.stringify(args).slice(0, 200)} cwd=${c.cwd}`);
@@ -236,7 +236,7 @@ module.exports = function create(jb) {
   // A pipeline of host programs runs as concurrent processes piped in JS
   // (the iOS host's spawn has no fd passing). A stage that exits closes the
   // pipe: its producer gets SIGPIPE (141), as with a kernel pipe.
-  function runPipeline(paths, args, c, log) {
+  function runPipeline(paths, args, c, log, extraEnv) {
     return new Promise((resolve) => {
       const env = { ...c.env };
       delete env.JUST_BASH_EXEC_ARGV0;
@@ -261,7 +261,7 @@ module.exports = function create(jb) {
       const shellErr = (d) => c.stream ? c.stream.write('stderr', d.toString('utf8')) : err.push(d);
       let open = paths.length;
       const procs = paths.map((file, i) => {
-        const child = start(file, args[i], { cwd: c.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+        const child = start(file, args[i], { cwd: c.cwd, env: { ...env, ...extraEnv?.(c, i) }, stdio: ['pipe', 'pipe', 'pipe'] });
         children.add(child);
         child.stdin.on('error', () => {});
         // stderr: the shell's, merged (2>&1), discarded or a file.
@@ -348,8 +348,81 @@ module.exports = function create(jb) {
     return { exitCode: r.exitCode, stdout: Buffer.from(r.stdout, bytes ? 'latin1' : 'utf8'), stderr: r.stderr };
   }
 
+  /**
+   * A persistent shell (the iOS terminal's, one per tab, see
+   * jb-terminal.js): each exec continues from what the last one left
+   * (variables, exports, cwd, functions, jobs).
+   *   opts: cwd, env (all exported), hostPath(name) -> path|null (programs
+   *   the host runs by name, whatever PATH says), spawnEnv(context) -> extra
+   *   variables for a host process (context.terminal: it owns the terminal),
+   *   log.
+   * exec(script, {onOutput, signal}) -> {exitCode, stdout, stderr}.
+   */
+  function createShell(opts) {
+    const { log } = opts;
+    const stubDirs = (opts.hostDirs || []).filter(Boolean);
+    // Let the host's event loop run between statements now and then: a
+    // cancel must reach a loop of builtins that never awaits anything real.
+    let lastYield = Date.now();
+    const yieldToHost = () => {
+      const now = Date.now();
+      if (now - lastYield < 20) return null;
+      return new Promise((resolve) => setTimeout(() => { lastYield = Date.now(); resolve(); }, 0));
+    };
+    const hostPath = (name) => opts.hostPath?.(name) ?? null;
+    // Reading a FIFO would block the one JS thread every tab shares: refuse
+    // it (`< fifo`), as the old terminal parser did.
+    class TerminalFs extends jb.ReadWriteFs {
+      async readFileBuffer(p) {
+        let st = null;
+        try { st = fs.statSync(p); } catch {}
+        if (st && (st.isFIFO() || st.isSocket())) {
+          const e = new Error(`${p}: only files and devices can be redirected`);
+          e.shellMessage = 'only files and devices can be redirected';
+          throw e;
+        }
+        return super.readFileBuffer(p);
+      }
+    }
+    const bash = new jb.Bash({
+      executionLimits,
+      defenseInDepth: false,
+      fs: new TerminalFs({ root: '/', allowSymlinks: true }),
+      cwd: opts.cwd,
+      env: { ...opts.env },
+      host: {
+        registryFirst: true,
+        preferHost: (name, a) => hostPath(name) !== null || (name === 'tail' && followArgs(a) !== null),
+        hostPath,
+        yieldToHost,
+        backgroundJobs: true,
+        runExternal: async (f, a, c) => shellScript(f, stubDirs) ? null : runHost(f, a, c, log, opts.spawnEnv),
+        runPipeline: (paths) => paths.some((f) => shellScript(f, stubDirs)) ? null
+          : (args, c) => runPipeline(paths, args, c, log, opts.spawnEnv),
+      },
+    });
+    // Everything the caller passed is the environment: exported.
+    const exported = Object.keys(opts.env).filter((k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k)).map((k) => `export ${k}`).join('\n');
+    let ready = exported ? bash.exec(exported, { persistState: true, rawScript: true }) : Promise.resolve();
+    async function exec(script, o = {}) {
+      await ready;
+      log?.(`exec ${JSON.stringify(script).slice(0, 300)}`);
+      const r = await bash.exec(script, {
+        rawScript: true, persistState: true, onOutput: o.onOutput, signal: o.signal, env: o.env,
+      });
+      log?.(`exit ${r.exitCode}`);
+      const bytes = jb.stdoutKind(r) === 'bytes';
+      return { exitCode: r.exitCode, stdout: Buffer.from(r.stdout, bytes ? 'latin1' : 'utf8'), stderr: r.stderr };
+    }
+    return {
+      exec,
+      cwd: () => bash.getCwd(),
+      exportedEnv: () => bash.getExportedEnv(),
+    };
+  }
+
   /** Kill every host process the shell started (the shell itself is dying). */
   function killChildren(sig) { for (const c of children) c.kill(sig); return children.size; }
 
-  return { run, killChildren, parseArgs };
+  return { run, killChildren, parseArgs, createShell };
 };
