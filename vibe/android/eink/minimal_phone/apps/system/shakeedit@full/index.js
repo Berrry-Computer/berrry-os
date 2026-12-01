@@ -44,9 +44,12 @@ module.exports = {
   onInput: function(events, env) {
     return eachInputEvent(env, events, function(env) {
       var hit = (env.input || {}).hit;
+      // Shown as a preview (pager deck, modal): buttons must not pop the host
+      // or start a real session.
+      if (env.embedded && (hit === 'edit' || hit === 'cancel')) return false;
       if (hit === 'edit') { start(env); return true; }
       if (hit === 'cancel') { env.state.draft = ''; env.back(); return true; }
-      var f = fieldInput(env, env.state, 'draft', { id: 'fld', focused: true });
+      var f = fieldInput(env, env.state, 'draft', { id: 'fld', focused: !env.embedded || hasFocus(env) });
       if (f.submitted) { start(env); return true; }
       return f.repaint;
     });
@@ -57,6 +60,12 @@ module.exports = {
     var W = env.w, H = env.h;
     ctx.clear('#FFFFFF');
     var y = drawHeader(ctx, env, 'Edit this app?') + GAP;
+    if (env.embedded) {   // no header chrome: keep the question on screen
+      ctx.setColor('#000000');
+      ctx.setFont(FONT.title, 'bold');
+      ctx.fillText('Edit this app?', PAD, y);
+      y += FONT.title + PAD;
+    }
 
     ctx.setColor('#000000');
     ctx.setFont(FONT.body, 'bold');
@@ -75,7 +84,7 @@ module.exports = {
     var bh = uiTouchSize(env, 56, { min: 56, max: 96 });
     inputField(ctx, env, env.state, 'draft', {
       id: 'fld', managed: true, x: PAD, y: y, w: W - PAD * 2, h: bh,
-      focused: true, placeholder: 'What to change? (optional)'
+      focused: !env.embedded || hasFocus(env), placeholder: 'What to change? (optional)'
     });
     y += bh + PAD;
 
