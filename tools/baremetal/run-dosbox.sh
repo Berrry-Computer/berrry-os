@@ -6,7 +6,7 @@
 #                                 [--core dynamic|full|normal|simple] [--fbdump SEC]
 #                                 [--audiotest 'tone|js|stream HZ MS'] [--sb 'IRQ DMA HDMA']
 #                                 [--audio-out FILE.raw] [--sbtype sb16|sbpro2|sb2]
-#                                 [--net slirp|none]
+#                                 [--net slirp|none] [--memsize MB]
 #
 # No window here: proof of a frame is --fbdump (a panel dump on port 0xE9,
 # logged by DOSBox-X's Bochs port) and tools/baremetal/e9-frame.py.
@@ -26,6 +26,13 @@
 # the DOSBox-X mixer through SDL's disk audio driver: raw s16le stereo at
 # 44.1 kHz (no window, no audio device needed).
 #
+# --memsize MB: guest RAM (default 512). A wine kernel (mk-image.sh --wine)
+# needs 1024: the guest's linear memory alone is 512 MB.
+#
+# Input: DOSBox-X has no monitor to script; mk-image.sh --inputtest FILE
+# has the kernel replay clicks and keys. Stop a run with kill -9: a plain
+# kill opens the quit dialog and the process keeps the disk image.
+#
 # Serial (COM1) goes to build/baremetal/dosbox-serial.log. The S3 Trio64
 # (svga_s3) offers the 800x600x32 VESA mode Limine asks for; the CPU is a
 # Pentium III with an x87 FPU (the kernel uses no SSE); 512 MB of RAM.
@@ -36,6 +43,7 @@ BUILD=1
 LIMIT=0
 CORE=dynamic
 NET=slirp
+MEMSIZE=512
 MKARGS="--rtc-local"  # DOSBox-X keeps the host's local time in the RTC
 AUDIOTEST=""
 SB_IRQ=7
@@ -58,6 +66,7 @@ EOS
     --audio-out) AUDIO_OUT="$2"; shift ;;
     --sbtype) SBTYPE="$2"; shift ;;
     --net) NET="$2"; shift ;;
+    --memsize) MEMSIZE="$2"; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -81,7 +90,7 @@ priority=highest,highest
 output=surface
 [dosbox]
 machine=svga_s3
-memsize=512
+memsize=$MEMSIZE
 fastbioslogo=true
 startbanner=false
 bochs debug port e9=true

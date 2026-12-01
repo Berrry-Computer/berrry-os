@@ -14,6 +14,7 @@
 #   tools/baremetal/mk-image.sh [--demo] [--boot SPEC] [--overlay-keyboard] [--tiny]
 #                               [--tz +HHMM] [--rtc-local] [--cpu pentium|pentiumpro]
 #                               [--fbdump SEC] [--fresh-data] [--no-accel] [--perf]
+#                               [--inputtest FILE]
 #                               [--audiotest 'tone|js HZ MS'] [--blaster 'A220 I5 D1 H5']
 #                               [--net-test URL]... [--net-conf LINE]...
 #                               [--extra-ca CA.pem] [--wine] [--wine-apps 'sol notepad']
@@ -29,6 +30,9 @@
 # --no-accel: pointer moves 1:1 (/vibe/mouse.conf gain=1,1). For scripts
 # that drive QEMU's monitor: `mouse_move` arrives as one big packet, which
 # the default acceleration would multiply.
+#
+# --inputtest FILE: scripted input lines ("SEC click X Y", "SEC type TEXT",
+# "SEC key Enter", "SEC fbdump"), replayed by the kernel (host.zig).
 #
 # --fbdump SEC: SEC seconds after boot the kernel dumps the panel (half
 # size) to port 0xE9 once; tools/baremetal/e9-frame.py makes a PNG of it.
@@ -89,6 +93,7 @@ while [ $# -gt 0 ]; do
     --cpu) CPU="$2"; shift ;;
     --fresh-data) FRESH_DATA=true ;;
     --fbdump) FBDUMP="$2"; shift ;;
+    --inputtest) INPUTTEST="$2"; shift ;;
     --perf) PERF=1 ;;
     --no-accel) NO_ACCEL=true ;;
     --audiotest) AUDIOTEST="$2"; shift ;;
@@ -159,6 +164,7 @@ if [ "$OVERLAY_KBD" = true ]; then : > "$STAGE/vibe/overlay-keyboard"; fi
 printf 'tz=%s\nrtc=%s\n' "$TZ_OFF" "$RTC" > "$STAGE/vibe/clock.conf"
 if [ -n "${PERF:-}" ]; then echo on > "$STAGE/vibe/perf.conf"; fi
 if [ -n "$FBDUMP" ]; then printf '%s\n' "$FBDUMP" > "$STAGE/vibe/fbdump"; fi
+if [ -n "${INPUTTEST:-}" ]; then cp "$INPUTTEST" "$STAGE/vibe/inputtest"; fi
 if [ "$NO_ACCEL" = true ]; then printf 'gain=1,1\n' > "$STAGE/vibe/mouse.conf"; fi
 if [ -n "$AUDIOTEST" ]; then printf '%s\n' "$AUDIOTEST" > "$STAGE/vibe/audiotest"; fi
 if [ -n "$BLASTER" ]; then printf '%s\n' "$BLASTER" > "$STAGE/vibe/sb16.conf"; fi
