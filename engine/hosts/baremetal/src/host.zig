@@ -879,7 +879,7 @@ pub fn run() void {
         if (ms - last_report >= 10000) {
             last_report = ms;
             const st = heap.stats();
-            serial.print("alive ms={d} frames={d} heap live={d}K peak={d}K fibers={d} switches={d} heartbeat={d}\n", .{ ms, frames, st.live / 1024, st.peak / 1024, fiber.stats.live, fiber.stats.switches, fiber_selftest.heartbeats });
+            serial.print("alive ms={d} frames={d} heap live={d}K peak={d}K fibers={d} switches={d} fiber-ms={d} heartbeat={d}\n", .{ ms, frames, st.live / 1024, st.peak / 1024, fiber.stats.live, fiber.stats.switches, fiber.stats.fiber_ms, fiber_selftest.heartbeats });
             net.logStats();
         }
         if (r.pending_render == 0) arch.stiHlt();

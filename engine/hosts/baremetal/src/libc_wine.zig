@@ -1,12 +1,8 @@
 //! libc calls only the wine guest (engine/wine + wasm2c's runtime, built
 //! with -Dwine=true) references, kept out of libc.zig: setjmp/longjmp (the
-//! wasm trap path), signal-mask stubs (there are no signals), pthread
-//! attribute calls, C11 mtx_* (wasm2c's shared-memory lock) and the libm
+//! wasm trap path), signal-mask stubs (there are no signals) and the libm
 //! functions the generated code uses that compiler_rt does not export.
-//!
-//! Threads: one. pthread_create still fails (libc.zig), so env.wine runs
-//! guest thread 0 inline in the widget's render (WINE_T0_THREAD's inline
-//! mode) and CreateThread reports failure to the guest. docs/berrry-wine.md.
+//! Threads (pthreads on fibers, C11 mtx_*) are threads.zig.
 const std = @import("std");
 const math = std.math;
 
@@ -77,40 +73,6 @@ export fn pthread_sigmask(_: c_int, _: ?*const anyopaque, old: ?*[128]u8) c_int 
     if (old) |s| @memset(s, 0);
     return 0;
 }
-
-// ---- threads: attributes and C11 mutexes (one thread) ------------------------------
-
-export fn sched_yield() c_int {
-    return 0;
-}
-export fn pthread_attr_init(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn pthread_attr_destroy(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn pthread_attr_setstacksize(_: ?*anyopaque, _: usize) c_int {
-    return 0;
-}
-export fn pthread_condattr_init(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn pthread_condattr_destroy(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn pthread_condattr_setclock(_: ?*anyopaque, _: c_int) c_int {
-    return 0;
-}
-export fn mtx_init(_: ?*anyopaque, _: c_int) c_int {
-    return 0; // thrd_success
-}
-export fn mtx_lock(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn mtx_unlock(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn mtx_destroy(_: ?*anyopaque) void {}
 
 // ---- libm the guest uses (exp2, log2, tan come from compiler_rt) ------------------------
 

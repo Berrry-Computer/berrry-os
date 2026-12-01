@@ -6,7 +6,7 @@
 //! references is here; a new reference shows up as a link error.
 //!
 //! Files go to the ramfs (vfs.zig); fd 0-2 and stdout/stderr go to COM1.
-//! One thread: pthread calls are no-ops, sockets and pipes fail.
+//! Threads only for the wine guest (threads.zig); sockets and pipes fail.
 const std = @import("std");
 const heap = @import("heap.zig");
 const serial = @import("serial.zig");
@@ -23,6 +23,7 @@ pub const E = struct {
     pub const NOENT = 2;
     pub const BADF = 9;
     pub const AGAIN = 11;
+    pub const BUSY = 16;
     pub const NOMEM = 12;
     pub const ACCES = 13;
     pub const EXIST = 17;
@@ -455,6 +456,10 @@ export fn getenv(name: [*:0]const u8) ?[*:0]const u8 {
     const n = std.mem.span(name);
     if (std.mem.eql(u8, n, "BERRRY_SHAPING")) return "0";
     if (std.mem.eql(u8, n, "HOME")) return "/vibe";
+    // wine (engine/wine/wine_threads.c): one guest thread at a time, thread 0
+    // inline in render; the cooperative fibers (threads.zig) need the
+    // serial lock's hand-offs as yield points.
+    if (std.mem.eql(u8, n, "WINE_SERIAL")) return "1";
     return null;
 }
 export fn atexit(_: ?*const fn () callconv(.c) void) c_int {
@@ -776,6 +781,7 @@ export fn __mktime64(tm: *Tm) i64 {
 }
 
 fn sleepMs(ms: u64) void {
+    if (@import("threads.zig").fiberSleep(ms)) return;
     const until = nowMs() + ms;
     while (nowMs() < until) arch.stiHlt();
 }
@@ -1319,68 +1325,10 @@ export fn inet_pton(_: c_int, _: ?[*:0]const u8, _: ?*anyopaque) c_int {
     return 0;
 }
 
-// ---- pthread: one thread -----------------------------------------------------------------
+// ---- pthread: threads.zig (cooperative fibers) ------------------------------------
 
-export fn pthread_mutex_init(_: ?*anyopaque, _: ?*const anyopaque) c_int {
-    return 0;
-}
-export fn pthread_mutex_destroy(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn pthread_mutex_lock(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn pthread_mutex_trylock(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn pthread_mutex_unlock(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn pthread_mutexattr_init(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn pthread_mutexattr_destroy(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn pthread_mutexattr_settype(_: ?*anyopaque, _: c_int) c_int {
-    return 0;
-}
-export fn pthread_cond_init(_: ?*anyopaque, _: ?*const anyopaque) c_int {
-    return 0;
-}
-export fn pthread_cond_destroy(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn pthread_cond_signal(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn pthread_cond_broadcast(_: ?*anyopaque) c_int {
-    return 0;
-}
-export fn pthread_cond_wait(_: ?*anyopaque, _: ?*anyopaque) c_int {
-    return 0;
-}
-export fn __pthread_cond_timedwait_time64(_: ?*anyopaque, _: ?*anyopaque, _: ?*const anyopaque) c_int {
-    return E.TIMEDOUT;
-}
-export fn pthread_once(once: *c_int, init: *const fn () callconv(.c) void) c_int {
-    if (once.* == 0) {
-        once.* = 1;
-        init();
-    }
-    return 0;
-}
-export fn pthread_create(_: ?*anyopaque, _: ?*const anyopaque, _: ?*const anyopaque, _: ?*anyopaque) c_int {
-    return E.AGAIN; // no threads: callers fall back to doing the work inline
-}
-export fn pthread_join(_: c_ulong, _: ?*?*anyopaque) c_int {
-    return 0;
-}
-export fn pthread_self() c_ulong {
-    return 1;
-}
-export fn pthread_equal(a: c_ulong, b: c_ulong) c_int {
-    return @intFromBool(a == b);
+comptime {
+    _ = @import("threads.zig");
 }
 
 // ---- HarfBuzz: not linked (C++). The engine runs its stbtt layout

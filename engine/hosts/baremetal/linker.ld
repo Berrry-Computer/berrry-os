@@ -27,6 +27,12 @@ SECTIONS
     .data : ALIGN(4K)
     {
         *(.data .data.*)
+        /* The wine guest's thread locals (wine_build.zig), swapped per fiber
+         * by fiber.zig. */
+        . = ALIGN(16);
+        wtls_start = .;
+        KEEP(*(.wtls))
+        wtls_end = .;
     }
 
     .bss : ALIGN(4K)
