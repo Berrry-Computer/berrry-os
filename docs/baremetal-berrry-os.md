@@ -634,6 +634,7 @@ and a `kbd:<lowercased name>` hit through `dispatch_hit_input`.
 | M6 state and notes survive a reboot (ATA + FAT32) | done | `persist-sheet.png`: write a note, quit QEMU, boot again; `persist: loaded 16 files`, the nav stack and the note come back; `mtype ::/state/app-notes-full.json` on the host shows it |
 | M7 audio: SB16 + AC'97, env.pcm, env.audio | done | "Audio" above: 440 Hz test tones recorded from QEMU (SB16, AC'97) and DOSBox-X (SB16, SB Pro 2); `app.chords` and `app.music` (WAV + MP3) recorded from QEMU on AC'97, SB16 and coreaudio |
 | M7 NE2000 + lwIP DHCP/DNS/TCP, `env.http` (plain HTTP) | done | `app.nettest@full` in QEMU (ne2k-pci, ne2k-isa) and DOSBox-X: numbers under Networking |
+| M9 Windows programs: `env.wine` linked in (`mk-image.sh --wine`) | done | Solitaire deals on a click and Notepad takes typing in QEMU; Solitaire deals on a scripted click in DOSBox-X. Numbers and how to run: `docs/berrry-wine.md`, "Bare metal" |
 | M8 HTTPS: `std.crypto.tls.Client`, 118 Mozilla roots | done (QEMU) | `app.nettest@full`: TLS 1.2/1.3 against a test CA, bad host/expired refused, `https://example.com/` 200 on the embedded roots; numbers under HTTPS |
 
 ### DOSBox-X
@@ -711,6 +712,12 @@ does not (below).
 Do not plain-`kill` a running DOSBox-X: it opens a "guest system is
 running, quit?" dialog and keeps running (and holding the disk), and the
 next start then sits at the DOS prompt. Use `kill -9` on its PID.
+
+Wine (`mk-image.sh --wine`) needs `--mem 1024` (the guest's 512 MB
+linear memory is a heap allocation). Its kernel is 19 MB in memory, which
+pushes the SB16 DMA buffer above 16 MB (`sb16: DMA buffer ... is not
+ISA-reachable`), so a wine image has no SB16 sound yet. Input for
+scripted runs: `mk-image.sh --inputtest FILE`.
 
 Still rough: DOSBox-X sometimes segfaults at start (exit 139; rerunning
 works; in one session 3 of 4 starts crashed before the kernel

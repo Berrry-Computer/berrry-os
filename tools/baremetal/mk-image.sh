@@ -14,9 +14,11 @@
 #   tools/baremetal/mk-image.sh [--demo] [--boot SPEC] [--overlay-keyboard] [--tiny]
 #                               [--tz +HHMM] [--rtc-local] [--cpu pentium|pentiumpro]
 #                               [--fbdump SEC] [--fresh-data] [--no-accel] [--perf]
+#                               [--inputtest FILE]
 #                               [--audiotest 'tone|js HZ MS'] [--blaster 'A220 I5 D1 H5']
 #                               [--net-test URL]... [--net-conf LINE]...
-#                               [--extra-ca CA.pem]
+#                               [--extra-ca CA.pem] [--wine] [--wine-apps 'sol notepad']
+#                               [--boot-params JSON]
 #
 # --net-test URL: list URL in /vibe/nettest for app.nettest@full (dev/),
 # which fetches each with env.http once DHCP is up and logs the results.
@@ -29,6 +31,9 @@
 # that drive QEMU's monitor: `mouse_move` arrives as one big packet, which
 # the default acceleration would multiply.
 #
+# --inputtest FILE: scripted input lines ("SEC click X Y", "SEC type TEXT",
+# "SEC key Enter", "SEC fbdump"), replayed by the kernel (host.zig).
+#
 # --fbdump 'SEC [EVERY]': SEC seconds after boot the kernel dumps the panel (half
 # size) to port 0xE9, then every EVERY seconds when given (a slide show
 # of a windowless DOSBox-X run); tools/baremetal/e9-frame.py makes a PNG.
@@ -37,6 +42,12 @@
 # the kernel straight into the mixer ('tone') or through env.pcm ('js').
 # --blaster: /vibe/sb16.conf, a BLASTER string for the SB16 driver (plus
 # 'bits=8' to force the 8-bit DMA path, 'rate=22050').
+#
+# --wine: link the Windows guest into the kernel (-Dwine=true; env.wine,
+# app.wine@full) and put the programs named by --wine-apps (catalog ids,
+# default 'sol winmine_wep notepad') plus the Win98 fonts on the data
+# partition. --boot-params: the boot widget's env.params, e.g.
+# --boot app.wine@full --boot-params '{"app":"sol"}'.
 #
 # --tz: the display timezone written to /vibe/clock.conf (default: this
 # host's `date +%z`). --rtc-local: the machine's RTC keeps local time
@@ -53,6 +64,9 @@ LIMINE_DIR="$OUT/limine"
 LIMINE_URL="https://github.com/limine-bootloader/limine/archive/refs/heads/v8.x-binary.tar.gz"
 DEMO=false
 BOOT_SPEC=""
+BOOT_PARAMS=""
+WINE=false
+WINE_APPS="sol winmine_wep notepad"
 OVERLAY_KBD=false
 TINY=false
 TZ_OFF="$(date +%z)"
@@ -70,6 +84,9 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --demo) DEMO=true ;;
     --boot) BOOT_SPEC="$2"; shift ;;
+    --boot-params) BOOT_PARAMS="$2"; shift ;;
+    --wine) WINE=true ;;
+    --wine-apps) WINE_APPS="$2"; shift ;;
     --overlay-keyboard) OVERLAY_KBD=true ;;
     --tiny) TINY=true ;;
     --tz) TZ_OFF="$2"; shift ;;
@@ -77,6 +94,7 @@ while [ $# -gt 0 ]; do
     --cpu) CPU="$2"; shift ;;
     --fresh-data) FRESH_DATA=true ;;
     --fbdump) FBDUMP="$2"; shift ;;
+    --inputtest) INPUTTEST="$2"; shift ;;
     --perf) PERF=1 ;;
     --no-accel) NO_ACCEL=true ;;
     --audiotest) AUDIOTEST="$2"; shift ;;
@@ -115,7 +133,12 @@ sh "$ROOT/tools/kindle/patch-quickjs.sh" "$QJS_DIR"
 . "$ROOT/tools/baremetal/zig.sh"
 bm_ensure_zig
 echo "zig: $ZIG ($("$ZIG" version))"
-( cd "$ROOT/engine/hosts/baremetal" && "$ZIG" build -Ddemo="$DEMO" -Dcpu="$CPU" -p "$OUT/zig-out" )
+# --wine: the generated guest C first (wasm2c + gen-bind.py, build/wine/),
+# then the kernel with it linked in (wine_build.zig).
+if [ "$WINE" = true ]; then
+  WINE_GEN_ONLY=1 QJS_DIR="$QJS_DIR" sh "$ROOT/tools/wine/build-wine.sh" >/dev/null
+fi
+( cd "$ROOT/engine/hosts/baremetal" && "$ZIG" build -Ddemo="$DEMO" -Dcpu="$CPU" -Dwine="$WINE" -p "$OUT/zig-out" )
 # The image gets berrry-boot.elf (loaded segments only, build.zig): the
 # std.crypto code behind HTTPS brings ~45 MB of DWARF, which Limine would
 # read from disk on every boot. zig-out/bin/berrry.elf keeps symbols and
@@ -137,10 +160,12 @@ for f in Inter-Regular.ttf Inter-Bold.ttf DroidSansMono.ttf default.ttf; do
 done
 cp "$STAGE/vibe/fonts/DroidSansMono.ttf" "$STAGE/vibe/fonts/Hack-Regular.ttf" 2>/dev/null || true
 if [ -n "$BOOT_SPEC" ]; then printf '%s\n' "$BOOT_SPEC" > "$STAGE/vibe/boot"; fi
+if [ -n "$BOOT_PARAMS" ]; then printf '%s\n' "$BOOT_PARAMS" > "$STAGE/vibe/boot-params"; fi
 if [ "$OVERLAY_KBD" = true ]; then : > "$STAGE/vibe/overlay-keyboard"; fi
 printf 'tz=%s\nrtc=%s\n' "$TZ_OFF" "$RTC" > "$STAGE/vibe/clock.conf"
 if [ -n "${PERF:-}" ]; then echo on > "$STAGE/vibe/perf.conf"; fi
 if [ -n "$FBDUMP" ]; then printf '%s\n' "$FBDUMP" > "$STAGE/vibe/fbdump"; fi
+if [ -n "${INPUTTEST:-}" ]; then cp "$INPUTTEST" "$STAGE/vibe/inputtest"; fi
 if [ "$NO_ACCEL" = true ]; then printf 'gain=1,1\n' > "$STAGE/vibe/mouse.conf"; fi
 if [ -n "$AUDIOTEST" ]; then printf '%s\n' "$AUDIOTEST" > "$STAGE/vibe/audiotest"; fi
 if [ -n "$BLASTER" ]; then printf '%s\n' "$BLASTER" > "$STAGE/vibe/sb16.conf"; fi
@@ -204,5 +229,20 @@ else
   mformat -i "$D" -F -c 2 -T $DSIZE -v BDATA ::
   mmd -i "$D" ::/state ::/data
   echo "data partition: fresh"
+fi
+# --wine: the programs (lib/_wine_apps.js layout: wine/apps/<id>/,
+# wine/fonts/) onto the data partition, fetched the way the app would
+# (tools/wine/fetch-apps.js; WINE_DATA=<dir> reuses a filled data root).
+if [ "$WINE" = true ]; then
+  WD="${WINE_DATA:-$ROOT/build/wine/data}"
+  if [ -z "${WINE_DATA:-}" ]; then node "$ROOT/tools/wine/fetch-apps.js" --data "$WD" $WINE_APPS >&2; fi
+  D="$IMG@@$((DSTART * 512))"
+  mmd -i "$D" ::/data/wine ::/data/wine/apps 2>/dev/null || true
+  mcopy -i "$D" -s -o -Q "$WD/wine/fonts" ::/data/wine/
+  for a in $WINE_APPS; do
+    [ -d "$WD/wine/apps/$a" ] || { echo "no $WD/wine/apps/$a" >&2; exit 1; }
+    mcopy -i "$D" -s -o -Q "$WD/wine/apps/$a" ::/data/wine/apps/
+  done
+  echo "wine: $WINE_APPS + fonts on the data partition"
 fi
 echo "image: $IMG ($(du -h "$ROOTTAR" | cut -f1) ramfs, kernel $(du -h "$KERNEL" | cut -f1))"

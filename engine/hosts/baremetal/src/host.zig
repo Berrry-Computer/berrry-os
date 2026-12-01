@@ -30,6 +30,7 @@ const pcm_js = @import("pcm_js.zig");
 const net = @import("net.zig");
 const http = @import("http.zig");
 const claude_term = @import("claude_term.zig");
+const build_options = @import("build_options");
 // http_js.c: env.http's JS side (the request itself is http.zig on lwIP).
 extern fn bm_js_http(?*c.JSContext, c_int, [*c]c.JSValueConst) callconv(.c) c.JSValue;
 extern fn bm_http_pump(?*c.JSContext) callconv(.c) c_int;
@@ -360,6 +361,16 @@ fn hostBattery() callconv(.c) c_int {
 
 var host_table: c.BerrryHost = undefined;
 
+/// BerrryHost.install_env: env.pcm/env.audio, and env.wine when the kernel
+/// is built with the guest (-Dwine=true, wine_build.zig).
+fn installEnv(jc: ?*c.JSContext, env: c.JSValue) callconv(.c) void {
+    pcm_js.install(jc, env);
+    if (build_options.wine) {
+        const wine_install = @extern(*const fn (?*c.JSContext, c.JSValue) callconv(.c) void, .{ .name = "berrry_wine_install" });
+        wine_install(jc, env);
+    }
+}
+
 fn makeHost() void {
     host_table = std.mem.zeroes(c.BerrryHost);
     host_table.name = "baremetal";
@@ -370,7 +381,7 @@ fn makeHost() void {
     host_table.battery_percent = hostBattery;
     host_table.keyboard_inset = hostKeyboardInset;
     host_table.keyboard_request = hostKeyboardRequest;
-    host_table.install_env = pcm_js.install;
+    host_table.install_env = installEnv;
     host_table.pcm_open = audio.nativeOpen;
     host_table.pcm_write = audio.nativeWrite;
     host_table.pcm_status = audio.nativeStatus;
@@ -378,6 +389,9 @@ fn makeHost() void {
     host_table.http = bm_js_http;
     claude_term.install(&host_table);
     host_table.raster_color = 1;
+    // A Windows guest's JS side (lib/_wine.js: windows, GDI surfaces, file
+    // buffers) needs more than the 16 MB default, as on the Kindle/Mac runners.
+    if (build_options.wine) host_table.js_memory_limit = 256 << 20;
     host_table.env_layers = 1;
     host_table.layer_cadence = c.LAYER_CADENCE_VSYNC;
     c.berrry_engine_set_host(&host_table);
@@ -399,6 +413,7 @@ var routes: c.RouteStack = undefined;
 
 var widget_buf: [512:0]u8 = undefined;
 var state_buf: [512:0]u8 = undefined;
+var params_buf: [512:0]u8 = undefined;
 
 fn copyZ(dst: []u8, src: []const u8) [*:0]const u8 {
     const n = @min(src.len, dst.len - 1);
@@ -504,7 +519,17 @@ fn startEngine() bool {
         serial.print("engine: boot spec {s} not found, using the launcher\n", .{spec});
     }
     const resolved = c.spec_for_widget_path(&r, opts.widget_path);
-    if (c.state_path_for_route(VIBE ++ "/state/home.json", if (resolved != null) resolved else spec_z, null)) |sp| {
+    // /vibe/boot-params: the boot widget's env.params as JSON (mk-image.sh
+    // --boot-params), e.g. {"app":"sol"} for app.wine@full.
+    var params_z: [*c]const u8 = null;
+    if (vfs.lookup(VIBE ++ "/boot-params")) |n| {
+        const t = std.mem.trim(u8, n.bytes(), " \t\r\n");
+        if (t.len > 0 and t.len < params_buf.len) {
+            params_z = copyZ(&params_buf, t);
+            opts.params_json = params_z;
+        }
+    }
+    if (c.state_path_for_route(VIBE ++ "/state/home.json", if (resolved != null) resolved else spec_z, params_z)) |sp| {
         _ = copyZ(&state_buf, std.mem.span(sp));
         c.free(sp);
     }
@@ -543,6 +568,13 @@ var touch_sx: c_int = 0;
 var touch_sy: c_int = 0;
 var touch_target: c.GestureTarget = undefined;
 var counter: c_int = 0;
+/// Set by the input script: a scripted click is a tap however long the
+/// press-feedback frame takes (seconds under DOSBox-X, past the hold time).
+var touch_clock: ?u64 = null;
+
+fn touchMs() c_int {
+    return @intCast(touch_clock orelse arch.millis());
+}
 
 fn hitOrNull(t: *const c.GestureTarget) [*c]const u8 {
     return if (t.hit[0] != 0) @ptrCast(&t.hit) else null;
@@ -555,7 +587,7 @@ fn touchDown(x: c_int, y: c_int) void {
     c.gesture_target_at(&r, x, y, &touch_target);
     const hit = hitOrNull(&touch_target);
     serial.print("touch down {d},{d} hit={s}\n", .{ x, y, if (hit != null) std.mem.span(hit) else "(none)" });
-    _ = c.kernel_touch(ctx, 0, x, y, @intCast(arch.millis()), hit);
+    _ = c.kernel_touch(ctx, 0, x, y, touchMs(), hit);
     c.begin_input_dispatch(ctx, &r, hit, 1, x, y, &touch_target, "press");
     c.set_env_press_feedback_input(ctx, env_obj, x, y, hit);
     var a: c_longlong = 0;
@@ -564,7 +596,7 @@ fn touchDown(x: c_int, y: c_int) void {
 }
 
 fn touchMove(x: c_int, y: c_int) void {
-    const bits = c.kernel_touch(ctx, 1, x, y, @intCast(arch.millis()), null);
+    const bits = c.kernel_touch(ctx, 1, x, y, touchMs(), null);
     if (bits & c.KERNEL_MOVE_DRAG != 0) {
         _ = c.dispatch_touch_drag(ctx, &r, &mod, ctx_obj, env_obj, &opts, &state_path, &active_spec, &widget_path, &routes, touch_sx, touch_sy, x, y, 0, null, &touch_target);
     }
@@ -572,7 +604,7 @@ fn touchMove(x: c_int, y: c_int) void {
 
 fn touchUp(x: c_int, y: c_int) void {
     touching = false;
-    const g = c.kernel_touch(ctx, 2, x, y, @intCast(arch.millis()), null);
+    const g = c.kernel_touch(ctx, 2, x, y, touchMs(), null);
     const code = g & 15;
     const kind: [*:0]const u8 = if (code == c.KERNEL_GESTURE_HOLD) "hold" else "tap";
     if (code == c.KERNEL_GESTURE_SWIPE) {
@@ -599,7 +631,7 @@ fn touchUp(x: c_int, y: c_int) void {
         serial.print("touch {s} {d},{d} hit={s}\n", .{ std.mem.span(kind), touch_sx, touch_sy, if (hit != null) std.mem.span(hit) else "(none)" });
         _ = c.dispatch_hit_input_kind(ctx, &r, &mod, ctx_obj, env_obj, &opts, &state_path, &active_spec, &widget_path, &routes, hit, 1, touch_sx, touch_sy, &touch_target, kind, 0);
     } else {
-        _ = c.kernel_touch(ctx, 3, x, y, @intCast(arch.millis()), null);
+        _ = c.kernel_touch(ctx, 3, x, y, touchMs(), null);
         r.pending_render = 1;
     }
 }
@@ -670,6 +702,84 @@ fn pollInput() void {
     }
 }
 
+// ---- scripted input (/vibe/inputtest, mk-image.sh --inputtest FILE) ------------------
+// For emulators with no input channel to script (DOSBox-X: no monitor, and
+// AUTOTYPE before `boot` stops the boot). One command per line, SEC after
+// boot: "SEC click X Y" (a tap at panel pixels, through the same touch path
+// as the PS/2 mouse), "SEC type TEXT" (one key per character), "SEC key
+// NAME" (Enter, Backspace, Escape, Tab) and "SEC fbdump" (panel to 0xE9).
+
+var input_script: []const u8 = "";
+var input_pos: usize = 0;
+
+fn inputScriptInit() void {
+    const n = vfs.lookup(VIBE ++ "/inputtest") orelse return;
+    input_script = n.data;
+    serial.print("inputtest: {d} bytes\n", .{n.data.len});
+}
+
+fn scriptKey(name: []const u8, ch: u8) void {
+    var k = kbd.Key{};
+    const len = @min(name.len, k.name.len);
+    @memcpy(k.name[0..len], name[0..len]);
+    k.name_len = @intCast(len);
+    if (ch != 0) {
+        k.text[0] = ch;
+        k.text_len = 1;
+        k.code = kbd.androidCodeForChar(std.ascii.toLower(ch));
+    } else if (std.mem.eql(u8, name, "Enter")) {
+        k.text[0] = '\n';
+        k.text_len = 1;
+        k.code = 66;
+    } else if (std.mem.eql(u8, name, "Backspace")) {
+        k.code = 67;
+    } else if (std.mem.eql(u8, name, "Escape")) {
+        k.code = 111;
+    } else if (std.mem.eql(u8, name, "Tab")) {
+        k.text[0] = '\t';
+        k.text_len = 1;
+        k.code = 61;
+    }
+    keyDispatch(&k);
+    c.drain_jobs(ctx);
+}
+
+fn inputScriptStep() void {
+    while (input_pos < input_script.len) {
+        const rest = input_script[input_pos..];
+        const eol = std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len;
+        const line = std.mem.trim(u8, rest[0..eol], " \r");
+        var it = std.mem.tokenizeScalar(u8, line, ' ');
+        const sec = std.fmt.parseInt(u64, it.next() orelse "", 10) catch 0;
+        if (line.len > 0 and arch.millis() < sec * 1000) return;
+        input_pos += @min(eol + 1, rest.len);
+        const cmd = it.next() orelse continue;
+        serial.print("inputtest: {s}\n", .{line});
+        if (std.mem.eql(u8, cmd, "click")) {
+            const x = std.fmt.parseInt(i32, it.next() orelse "0", 10) catch 0;
+            const y = std.fmt.parseInt(i32, it.next() orelse "0", 10) catch 0;
+            mouse_x = x;
+            mouse_y = y;
+            touch_clock = arch.millis();
+            touchDown(x, y);
+            touch_clock.? += 80;
+            touchUp(x, y);
+            touch_clock = null;
+            c.drain_jobs(ctx);
+            r.pending_render = 1;
+        } else if (std.mem.eql(u8, cmd, "type")) {
+            const text = std.mem.trimStart(u8, it.rest(), " ");
+            for (text) |ch| scriptKey(&[_]u8{ch}, ch);
+            r.pending_render = 1;
+        } else if (std.mem.eql(u8, cmd, "key")) {
+            scriptKey(it.next() orelse "", 0);
+            r.pending_render = 1;
+        } else if (std.mem.eql(u8, cmd, "fbdump")) {
+            fb.dumpE9(2);
+        }
+    }
+}
+
 /// /vibe/audiotest (mk-image.sh --audiotest): "tone HZ MS" plays a sine
 /// from the kernel through the mixer, "js HZ MS" / "stream HZ MS" through
 /// env.pcm (pcm_js.selftest).
@@ -730,8 +840,10 @@ pub fn run() void {
             arch.mark("main loop: ready for input", .{});
             dumpBootMarks();
             bytecodeProbe();
+            inputScriptInit();
         }
         pollInput();
+        if (input_pos < input_script.len) inputScriptStep();
         netPoll();
         fiber.runReady();
         claude_term.poll();

@@ -72,7 +72,7 @@ fn setName(k: *Key, s: []const u8) void {
     k.name_len = @intCast(n);
 }
 
-fn androidCodeForChar(c: u8) i32 {
+pub fn androidCodeForChar(c: u8) i32 {
     return switch (c) {
         'a'...'z' => 29 + @as(i32, c - 'a'),
         'A'...'Z' => 29 + @as(i32, c - 'A'),

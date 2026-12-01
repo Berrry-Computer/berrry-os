@@ -560,6 +560,7 @@ the same guest (a local build, sha256 `196667d2...`; the lock now pins site v701
 | Android loader APK | yes | `build/vibe-os-loader.apk` | 248 KB both (it carries only the loader; the guest is in the pushed `libvibe_real.so`) | no |
 | iOS iphoneos (Debug) | yes | `build/ios/Build/Products/Debug-iphoneos/Berrry.app`, `build/wine/ios-iphoneos/libberrry_wine.a` (9.8 MB) | `Berrry.debug.dylib` 3.54 MB / 11.40 MB; .app 417 MB / 424 MB | yes: iPad Air 5, iOS 16.5 (the 512 MB reservation is accepted) |
 | Kindle armhf | yes | `tools/kindle/artifacts/berrry-js-runner-wine` (static, stripped) | 1.44 MB / 9.15 MB | no (not copied) |
+| Bare-metal x86 (i586) | yes | `build/baremetal/zig-out/bin/berrry-boot.elf` (`-Dwine=true`) | boot ELF 2.91 MB / 10.79 MB | yes: Solitaire and Notepad in QEMU and DOSBox-X |
 
 The Kindle and Mac runners cap the JS heap at 16 MB unless
 `BERRRY_JS_MEMORY_MB` says otherwise (Android and iOS: 256 MB). That is too
@@ -595,6 +596,57 @@ How each one is built:
   `-U__ARM_FEATURE_CRYPTO`: with crypto on, SIMDe uses `poly128_t`, which
   32-bit `arm_neon.h` lacks. The 30 MB of C is not too big to build, and the
   stripped binary adds 7.7 MB.
+
+- **Bare-metal x86.** `tools/baremetal/mk-image.sh --wine` (below). The
+  guest is linked into the kernel: Limine's int13 load of the 10.79 MB ELF
+  takes QEMU (TCG) 11.3 s from start to the first kernel line, against
+  6.8 s for the 2.91 MB kernel (+4.5 s). A separate blob would go through
+  the same int13 path, so it stays linked in.
+  Details under "Bare metal" below.
+
+### Bare metal (QEMU, DOSBox-X)
+
+`engine/hosts/baremetal/wine_build.zig` compiles `wa.c` (through
+`src/wine_guest.c`), `wine_bind.c`, `engine/wine/*.c` and the wasm2c
+runtime for i586 at ReleaseFast with explicit bounds checks; the first
+build takes ~170 s and 2 GB, relinks 27 s. `src/libc_wine.zig` adds what
+the guest needs from libc: setjmp/longjmp (the trap path), signal-mask
+stubs, pthread attributes, C11 `mtx_*`, `nearbyintf`. The 512 MB linear
+memory is a calloc from the kernel heap, so QEMU needs `--mem 1536` and
+DOSBox-X `--mem 1024`. `host.zig` installs `env.wine` from
+`install_env` and raises the JS heap to 256 MB.
+
+Threads: `pthread_create` fails, so thread 0 runs inline in `render()`
+(the `WINE_T0_THREAD=0` mode) and `CreateThread` fails for the guest. The
+single-threaded GDI programs do not notice. Mapping guest threads to the
+kernel's fibers needs per-fiber TLS for wasm2c's `_Thread_local` state;
+not done.
+
+```sh
+mk-image.sh --wine --wine-apps 'sol notepad winmine_wep' \
+  --boot 'app.wine@full()' --boot-params '{"app":"sol","stats":"1"}'
+run-qemu.sh --no-build --mem 1536
+run-dosbox.sh --no-build --mem 1024   # retry on exit 139; stop with kill -9
+```
+
+`--boot-params` becomes the boot widget's `env.params` (`/vibe/boot-params`).
+`--inputtest FILE` replays "SEC click X Y" / "SEC type TEXT" / "SEC key
+Enter" / "SEC fbdump" lines from the kernel, for DOSBox-X, which has no
+monitor.
+
+| | QEMU 10 TCG (`--no-accel`, `--mem 1536`) | DOSBox-X 2026.01.02 (dynamic, `--mem 1024`) |
+| --- | --- | --- |
+| Solitaire, app loaded / first frame | 1.5-1.7 s / 0.9-1.2 s | 14.1-16.1 s / 2.6-7.0 s |
+| Wall clock, QEMU start to first frame | 17.9 s (11.3 s to the kernel; 6.8 s without wine) | |
+| Frame, idle desktop (render / guest) | 46-61 ms / 0.5-0.9 ms | 59-172 ms / 1-12 ms |
+| First guest frame (render / guest) | 648 ms / 462 ms | 2422-5381 ms / 1805-3865 ms |
+| Input | mouse click on the deck deals 3 cards; Notepad takes typed text | scripted click on the deck deals 3 cards |
+
+Not yet: Enter in Notepad does not start a new line (letters and space
+work); every frame of the guest under DOSBox-X's x87 is exposed to its
+broken NaN compares (`docs/baremetal-berrry-os.md`), harmless for
+Solitaire so far; no sound (the SB16 DMA buffer is above 16 MB once the
+kernel is 19 MB, see the baremetal doc).
 
 First things to check on hardware:
 

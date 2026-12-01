@@ -35,6 +35,13 @@
 # the DOSBox-X mixer through SDL's disk audio driver: raw s16le stereo at
 # 44.1 kHz (no window, no audio device needed).
 #
+# --mem MB (alias --memsize): guest RAM (default 512). A wine kernel
+# (mk-image.sh --wine) needs 1024: the guest's linear memory alone is 512 MB.
+#
+# Input: DOSBox-X has no monitor to script; mk-image.sh --inputtest FILE
+# has the kernel replay clicks and keys. Stop a run with kill -9: a plain
+# kill opens the quit dialog and the process keeps the disk image.
+#
 # Serial (COM1) goes to build/baremetal/dosbox-serial.log. The S3 Trio64
 # (svga_s3) offers the 800x600x32 VESA mode Limine asks for; the CPU is a
 # Pentium III with an x87 FPU (the kernel uses no SSE); 512 MB of RAM (--mem).
@@ -69,7 +76,7 @@ EOS
     --audio-out) AUDIO_OUT="$2"; shift ;;
     --sbtype) SBTYPE="$2"; shift ;;
     --net) NET="$2"; shift ;;
-    --mem) MEM="$2"; shift ;;
+    --mem|--memsize) MEM="$2"; shift ;;
     --autoexec) AUTOEXEC="$AUTOEXEC$2
 "; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
