@@ -67,6 +67,16 @@ int berrry_boot_healthy_ms(void);
  * the 40-hex sha and the repo's top dir. 1 on success. */
 int berrry_git_head(const char *dir, char *sha, size_t sha_len, char *repo, size_t repo_len);
 
+/* ---- build info (hello.build, env.system.build) -------------------------- */
+/* The source the native library was built from: BERRRY_GIT_SHA, a short sha
+ * with "-dirty" when the tree had changes, baked in by the build
+ * (scripts/git-sha.sh); "unknown" when it was not built from a checkout. */
+const char *berrry_build_native(void);
+/* {native, js, mode, platform}: js is the 12-hex HEAD of the checkout
+ * holding code_root (read from .git, no process; null when it is not one),
+ * mode "dev"|"normal", platform the host name (android, ios, kindle, mac). */
+JSValue berrry_build_info(JSContext *ctx, const char *code_root);
+
 /* ---- the last JS error (engine/modules.c dump_exception) ---------------- */
 void berrry_note_error(const char *msg, const char *stack);
 const char *berrry_last_error(void);

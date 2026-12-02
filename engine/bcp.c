@@ -1088,6 +1088,8 @@ static void handle_line(JSContext *ctx, JSValueConst env_proto, const char *modu
         if (berrry_bcp_run_available() && (kind == BCP_UNIX || tcp_local))
             JS_SetPropertyUint32(ctx, hm, 0, JS_NewString(ctx, "terminal.run"));
         JS_SetPropertyStr(ctx, r, "hostMethods", hm);
+        /* hello's build: {native, js, mode, platform} (engine/boot.c). */
+        if (!strcmp(method, "hello")) JS_SetPropertyStr(ctx, r, "build", berrry_build_info(ctx, module_root));
         int n = bus_dispatch(ctx, "bcp_request", r);
         JS_FreeValue(ctx, r);
         if (n <= 0) send_error(ctx, conn, id, "unavailable", "nothing handles bcp_request");

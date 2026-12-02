@@ -320,6 +320,29 @@ int berrry_git_head(const char *dir, char *sha, size_t sha_len, char *repo, size
     }
 }
 
+/* ---- build info ---------------------------------------------------------------- */
+#ifndef BERRRY_GIT_SHA
+#define BERRRY_GIT_SHA "unknown"
+#endif
+
+const char *berrry_build_native(void) {
+    return BERRRY_GIT_SHA[0] ? BERRRY_GIT_SHA : "unknown";
+}
+
+JSValue berrry_build_info(JSContext *ctx, const char *code_root) {
+    const BerrryHost *host = berrry_engine_host();
+    JSValue b = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, b, "native", JS_NewString(ctx, berrry_build_native()));
+    char sha[48] = "";
+    if (code_root && berrry_git_head(code_root, sha, sizeof(sha), NULL, 0))
+        JS_SetPropertyStr(ctx, b, "js", JS_NewStringLen(ctx, sha, strlen(sha) < 12 ? strlen(sha) : 12));
+    else
+        JS_SetPropertyStr(ctx, b, "js", JS_NULL);
+    JS_SetPropertyStr(ctx, b, "mode", JS_NewString(ctx, berrry_host_dev_mode() ? "dev" : "normal"));
+    JS_SetPropertyStr(ctx, b, "platform", JS_NewString(ctx, host && host->name ? host->name : "unknown"));
+    return b;
+}
+
 /* ---- last JS error ------------------------------------------------------------ */
 static char g_last_error[1024];
 
