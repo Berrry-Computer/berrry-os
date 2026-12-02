@@ -69,6 +69,13 @@ self-starts it (`setsid node …`) if the port is idle; `.bashrc` also warms it 
 login. Codex's `reqwest` honors the proxy env vars for both `https://` and the
 `wss://` Responses WebSocket (CONNECT tunnels either).
 
+The proxy has no authentication, so it is locked down: it refuses to listen
+anywhere but loopback (`127.0.0.1`/`::1`; the one exception is
+`tools/kindle/usbnet-proxy.sh`, which binds the Mac's USBNet address and opts
+in with `CODEX_PROXY_ALLOW_USBNET=1`), tunnels `CONNECT` only to port 443, and
+answers plain-HTTP proxy requests with 405. A tool that needs `http://` or
+another port through it will not work.
+
 ### 3. No findable CA store → `SSL_CERT_FILE`
 The static binary can't find Android's CA store (cert dir layout differs from
 what musl/rustls probe), giving

@@ -13,4 +13,4 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 HOST="${KINDLE_PROXY_HOST:-192.168.15.201}"
 PORT="${KINDLE_PROXY_PORT:-8891}"
-exec env CODEX_PROXY_HOST="$HOST" CODEX_PROXY_PORT="$PORT" node "$ROOT/vibe/codex/codex-proxy.js"
+exec env CODEX_PROXY_ALLOW_USBNET=1 CODEX_PROXY_HOST="$HOST" CODEX_PROXY_PORT="$PORT" node "$ROOT/vibe/codex/codex-proxy.js"
