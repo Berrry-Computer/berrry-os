@@ -1,7 +1,7 @@
 #!/bin/bash
 # Android run of the JS engine benchmark (app/ios/JSBench, same sources and
 # workloads as the iPad/Mac runs) for architecture step 6 ("Android on QuickJS?").
-#   tools/android/js-bench-android.sh [serial] [runs]
+#   tools/android/js-bench-android.sh [serial] [runs]   (serial default: $A142_SERIAL, tools/devices.env)
 # Builds one aarch64 CLI (NDK clang, API 28) that links the libjsc.so the APK
 # ships (third_party/jsc) and QuickJS (the pinned tree engine/ compiles) at -O2
 # and -Os, pushes it plus libc++_shared.so and the fixtures to
@@ -15,7 +15,9 @@
 # run's median ms, plus VmHWM (process_peak_kb) in KB.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-SERIAL="${1:-0005214BD000697}"
+. "$ROOT/tools/devices.sh"
+berrry_load_devices "$ROOT"
+SERIAL="${1:-${A142_SERIAL:?pass a serial or set A142_SERIAL in tools/devices.env}}"
 RUNS="${2:-5}"
 NDK="${ANDROID_NDK:-$HOME/Library/Android/sdk/ndk/28.0.13004108}"
 TC="$(echo "$NDK"/toolchains/llvm/prebuilt/*)"

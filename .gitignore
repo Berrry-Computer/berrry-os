@@ -116,3 +116,6 @@ vibe/android/eink/minimal_phone/data/maptime.log
 .codex/sessions/
 vibe/.codex/auth.json
 vibe/.codex/sessions/
+
+# Personal test-device ids (template: tools/devices.env.example)
+tools/devices.env

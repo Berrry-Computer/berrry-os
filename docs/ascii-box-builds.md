@@ -231,7 +231,7 @@ Stop now snapshots the disk reliably (`snapshotAvailable: true`,
 `lastSnapshotStatus: completed`) and keeps it for at least 14 days;
 `scripts/box-rebuild.sh` resumes the box, builds, and stops it again
 (`BOX_KEEP_RUNNING=1` to leave it up). Past 14 days the stopped disk can be
-deleted (`snapshot_data_expired`; bx_ujqnxrxr was lost that way in Oct 2026),
+deleted (`snapshot_data_expired`; one box was lost that way in Oct 2026),
 so the bootstrapped toolchain is also frozen as the saved snapshot
 `berrry-apk-build` (`POST https://boat.dev/api/v1/saved-snapshots`
 `{sandboxId, name}`; no expiry). Restore: `boat new --from berrry-apk-build`,

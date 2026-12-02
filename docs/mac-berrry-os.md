@@ -491,10 +491,10 @@ steps: build or reuse BerrryPlayer (DIY|Store) -> app-closure.mjs ->
 ### Developer ID ("put it in your Applications folder", or give it to a friend)
 
 ```
-codesign --force --timestamp --options runtime --sign "Developer ID Application: … (9532C74ZP2)" \
+codesign --force --timestamp --options runtime --sign "Developer ID Application: … ($APPLE_TEAM)" \
          Contents/Frameworks/*.dylib
 codesign --force --timestamp --options runtime --entitlements devid.entitlements \
-         --sign "Developer ID Application: … (9532C74ZP2)" Orrery.app
+         --sign "Developer ID Application: … ($APPLE_TEAM)" Orrery.app
 ditto -c -k --keepParent Orrery.app Orrery.zip
 xcrun notarytool submit Orrery.zip --keychain-profile berrry-notary --wait
 xcrun stapler staple Orrery.app      # then ship a .dmg (hdiutil) or re-zip
@@ -510,7 +510,7 @@ xcrun stapler staple Orrery.app      # then ship a .dmg (hdiutil) or re-zip
 - One-time setup, outside this repo: a Developer ID Application cert and
   `notarytool store-credentials`. I did not check whether a Developer ID
   certificate exists on this Mac, since that would mean reading the keychain
-  under `~`. The team id `9532C74ZP2` comes from `app/ios/project.yml`.
+  under `~`. The team id is `$APPLE_TEAM` (tools/devices.env), the same one `app/ios/project.yml` signs with.
 - The full DIY OS app ships this way too. Real shell and agents rule out the
   App Store for it.
 
@@ -539,10 +539,10 @@ touches: file timestamps (`env.fs.stat` mtime) and system boot time (the
 monotonic clock) [inferred: exact reason codes to confirm].
 
 ```
-codesign … --entitlements store.entitlements --sign "Apple Distribution: … (9532C74ZP2)" Orrery.app
+codesign … --entitlements store.entitlements --sign "Apple Distribution: … ($APPLE_TEAM)" Orrery.app
   (embedded.provisionprofile for com.berrry.app.orrery copied in first)
 productbuild --component Orrery.app /Applications \
-  --sign "3rd Party Mac Developer Installer: … (9532C74ZP2)" Orrery.pkg
+  --sign "3rd Party Mac Developer Installer: … ($APPLE_TEAM)" Orrery.pkg
 xcrun altool --upload-app -t macos -f Orrery.pkg …   # or Transporter
 ```
 
@@ -754,8 +754,8 @@ sandbox). `_agents.js` gets a `mac` descriptor:
 ```
 claude  sessionsDir = $CLAUDE_CONFIG_DIR || ~/.claude  + /projects/<slug(cwd)>
         slug = cwd with every non-alphanumeric char -> '-'
-        (/Users/vg/Documents/projects/phone/minimal-phone ->
-         -Users-vg-Documents-projects-phone-minimal-phone, which matches the
+        (/Users/me/src/minimal-phone ->
+         -Users-me-src-minimal-phone, which matches the
          dir Claude Code itself uses here)
         cwd = the window's project
 codex   sessionsDir = ($CODEX_HOME || ~/.codex) + /sessions  (y/m/d walk, as now),

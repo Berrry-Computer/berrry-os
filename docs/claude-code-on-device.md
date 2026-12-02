@@ -107,18 +107,18 @@ cd vibe-packages
 sed -i 's/^TERMUX_APP__PACKAGE_NAME="com.termux"/TERMUX_APP__PACKAGE_NAME="com.vibe.os"/' scripts/properties.sh
 ```
 
-`vibe-packages/` is gitignored by berrry-os (it's a large upstream tree, not vendored). The same checkout lives on the build server (`fast-near-9tb-1:~/vibe-packages/`) and is the only place where `./scripts/run-docker.sh ./build-package.sh -a aarch64 <pkg>` will produce debs that extract to `/data/data/com.vibe.os/files/usr/`.
+`vibe-packages/` is gitignored by berrry-os (it's a large upstream tree, not vendored). The same checkout lives on the build server (`$BUILD_HOST:~/vibe-packages/`, any x86_64 Linux machine with Docker) and is the only place where `./scripts/run-docker.sh ./build-package.sh -a aarch64 <pkg>` will produce debs that extract to `/data/data/com.vibe.os/files/usr/`.
 
 The on-device userland under `/data/data/com.vibe.os/files/usr/` is a Termux bootstrap relocated to the `com.vibe.os` prefix. It doesn't ship `proot` by default — the steps below add it plus a Debian rootfs.
 
 ## One-time setup
 
-### 1. Build packages on `fast-near-9tb-1`
+### 1. Build packages on the build server
 
 SSH to the build server and trigger Docker builds in the `build` tmux session:
 
 ```bash
-ssh fast-near-9tb-1
+ssh $BUILD_HOST
 tmux attach -t build
 cd ~/vibe-packages
 ./scripts/run-docker.sh ./build-package.sh -a aarch64 proot
@@ -136,10 +136,10 @@ From a dev machine:
 
 ```bash
 mkdir -p build/proot-extras && cd build/proot-extras
-scp fast-near-9tb-1:vibe-packages/output/proot_*_aarch64.deb .
-scp fast-near-9tb-1:vibe-packages/output/libtalloc_*_aarch64.deb .
-scp fast-near-9tb-1:vibe-packages/output/file_*_aarch64.deb .
-scp fast-near-9tb-1:vibe-packages/output/unzip_*_aarch64.deb .
+scp $BUILD_HOST:vibe-packages/output/proot_*_aarch64.deb .
+scp $BUILD_HOST:vibe-packages/output/libtalloc_*_aarch64.deb .
+scp $BUILD_HOST:vibe-packages/output/file_*_aarch64.deb .
+scp $BUILD_HOST:vibe-packages/output/unzip_*_aarch64.deb .
 for d in *.deb; do tar xf "$d" -C "${d%.deb}-extract"; (cd "${d%.deb}-extract" && tar xf data.tar.xz); done
 ```
 

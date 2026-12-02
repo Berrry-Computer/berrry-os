@@ -11,7 +11,8 @@ options:
     iOS: '16.0'
 settings:
   base:
-    DEVELOPMENT_TEAM: 9532C74ZP2
+    # $APPLE_TEAM from tools/devices.env (tools/ios/js-bench-ios.sh loads it).
+    DEVELOPMENT_TEAM: ${APPLE_TEAM}
     CODE_SIGN_STYLE: Automatic
     TARGETED_DEVICE_FAMILY: '1,2'
     CLANG_ENABLE_OBJC_ARC: YES

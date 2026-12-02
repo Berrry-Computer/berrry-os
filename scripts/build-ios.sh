@@ -2,6 +2,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+# APPLE_TEAM (device signing) from the gitignored tools/devices.env, if any.
+. tools/devices.sh
+berrry_load_devices "$ROOT"
 sdk="${1:-iphonesimulator}"
 shift || true
 bash tools/ios/build-command-frameworks.sh "$sdk"

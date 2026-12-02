@@ -1,15 +1,20 @@
 #!/bin/bash
 # Run the JS engine benchmark (app/ios/JSBench) on an iOS device or simulator.
-#   tools/ios/js-bench-ios.sh device 00008103-0009313214D0801E
-#   tools/ios/js-bench-ios.sh sim    25A97D79-BA0F-4E36-874C-A1500B2733F7
+#   tools/ios/js-bench-ios.sh device "$IPAD_UDID"
+#   tools/ios/js-bench-ios.sh sim    "$IOS_SIM_UDID"
+# The id defaults to $IPAD_UDID / $IOS_SIM_UDID from tools/devices.env, which
+# also supplies APPLE_TEAM for device signing.
 # Runs three QuickJS optimization levels: Debug (-O0, what scripts/build-ios.sh ships),
 # Release (-Os), Release with GCC_OPTIMIZATION_LEVEL=2. Each engine runs in its own
 # test process (one -only-testing per xcodebuild) so footprint numbers are isolated.
 # Results: build/jsbench-ios/<kind>-<cfg>-<engine>.log (grep JSBENCH).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$ROOT/tools/devices.sh"
+berrry_load_devices "$ROOT"
 kind="${1:?device|sim}"
-id="${2:?destination id}"
+if [[ "$kind" == device ]]; then id="${2:-${IPAD_UDID:-}}"; else id="${2:-${IOS_SIM_UDID:-}}"; fi
+[[ -n "$id" ]] || { echo "usage: js-bench-ios.sh device|sim <id> (or set IPAD_UDID / IOS_SIM_UDID in tools/devices.env)" >&2; exit 2; }
 cd "$ROOT"
 bash tools/ios/stage-js-bench.sh >/dev/null
 xcodegen generate --spec app/ios/JSBench/project.yml >/dev/null

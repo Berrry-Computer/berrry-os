@@ -105,9 +105,9 @@ Wi-Fi recovery from shell on 2026-08-04 UTC:
   and the Kindle could scan nearby access points.
 - Added `tools/kindle/connect-wifi-usbnet.sh`, which connects `wlan0` from the
   host over USBNet using `wpa_cli`, then runs `udhcpc` for DHCP.
-- Connected to `Homebrew Club` without using the screen.
-- Confirmed `wlan0` address `192.168.1.196`, default route via
-  `192.168.1.254`, DNS through `192.168.1.254`, public IP ping, DNS lookup, and
+- Connected to the home Wi-Fi network without using the screen.
+- Confirmed a DHCP `wlan0` address on the home LAN, the default route and
+  DNS through the LAN router, public IP ping, DNS lookup, and
   HTTP fetch.
 - Do not record Wi-Fi passwords in this repo.
 
