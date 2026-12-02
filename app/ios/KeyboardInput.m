@@ -443,7 +443,16 @@
     else if ([mode isEqual:@"email"]) type = UIKeyboardTypeEmailAddress;
     else if ([mode isEqual:@"url"]) type = UIKeyboardTypeURL;
     else if ([mode isEqual:@"phone"]) type = UIKeyboardTypePhonePad;
-    if (type != self.keyboardType) { self.keyboardType = type; if (self.isFirstResponder) [self reloadInputViews]; }
+    // "prose" (agent prompt, notes, todo; Android's prose mode, issue #2):
+    // the default keyboard with sentence caps. Dictation is on in every mode
+    // here. Autocorrect stays off: its replacements would rewrite the
+    // composition buffer behind text the widget already received.
+    UITextAutocapitalizationType caps = [mode isEqual:@"prose"]
+        ? UITextAutocapitalizationTypeSentences : UITextAutocapitalizationTypeNone;
+    BOOL reload = NO;
+    if (caps != self.autocapitalizationType) { self.autocapitalizationType = caps; reload = YES; }
+    if (type != self.keyboardType) { self.keyboardType = type; reload = YES; }
+    if (reload && self.isFirstResponder) [self reloadInputViews];
     if (!self.isFirstResponder) [self becomeFirstResponder];
 }
 @end

@@ -12,6 +12,7 @@
   "env.termScroll":       {"cap": "pty"},
   "env.termConsumeOpenUrl": {"cap": "pty"},
   "env.termConsumeBell":  {"cap": "pty"},
+  "env.termConsumeNotify": {"cap": "pty"},
   "env.termExecute":      {"cap": "pty", "note": "hook-only (manifest.hooks)"},
   "env.jni":              {"cap": "androidJni", "note": "Android host only; not in the host-runner manifest"},
   "env.touches":          {"cap": "touch", "note": "hook-only on Android/iOS; the web may add it with multi-touch (W3)", "until": "W3 gestures"},

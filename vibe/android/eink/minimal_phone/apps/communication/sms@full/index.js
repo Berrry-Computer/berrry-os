@@ -38,7 +38,7 @@ function composeOnly(env) {
 
 var COMPOSE_FIELDS = {
   to: { key: 'composeTo', mode: 'email' },
-  body: { key: 'composeBody', multiline: true }
+  body: { key: 'composeBody', multiline: true, mode: 'prose' }
 };
 
 function composeInput(env) {
@@ -82,7 +82,7 @@ function renderCompose(ctx, env) {
   var bodyH = Math.max(fieldH * 3, Math.floor((env.h - y) / 3));
   inputField(ctx, env, s, 'composeBody', {
     id: 'compose_body', focusKey: 'composeFocus', focusValue: 'body', managed: true,
-    multiline: true, x: PAD, y: y, w: W - PAD * 2, h: bodyH, placeholder: 'Message'
+    multiline: true, prose: true, x: PAD, y: y, w: W - PAD * 2, h: bodyH, placeholder: 'Message'
   });
   y += bodyH + GAP * 2;
 

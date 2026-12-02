@@ -74,7 +74,7 @@ module.exports = {
       if (hit === 'send') return submit() || true;
 
       if (showField) {
-        var field = fieldInput(env, s, 'draft', { id: 'fld', focused: focused });
+        var field = fieldInput(env, s, 'draft', { id: 'fld', focused: focused, prose: true });
         if (field.submitted) return submit() || true;
         if (field.changed) return true;
       } else if (focused && (env.input || {}).key === 'Enter') {
@@ -170,7 +170,7 @@ function askTree(env) {
     var fieldId = 'fld';
     // Keyboard visibility is a per-frame assertion (inputField makes it while
     // drawing); a retained card does not draw every frame, so make it here.
-    if (showField && focused && env.showKeyboard) env.showKeyboard('text');
+    if (showField && focused && env.showKeyboard) env.showKeyboard('prose');
     kids.push(ui.canvas({
       key: 'field', x: 0, y: bottomTop, w: W, h: H - bottomTop, origin: 'widget', zones: true,
       deps: [W, H, bottomTop, ih, sw, fw, showField, env.state.draft, focused, p.placeholder || '',
@@ -186,6 +186,7 @@ function askTree(env) {
           inputField(ctx, env, env.state, 'draft', {
             id: fieldId,
             managed: true,
+            prose: true,
             x: pad,
             y: bottomTop,
             w: fw,

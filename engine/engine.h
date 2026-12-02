@@ -245,6 +245,7 @@ typedef struct BerrryTerminal {
     char osc_buf[1024];
     char pending_open_url[1024];
     int bell_pending;
+    char pending_notify[256];   /* OSC 9 / 777 message of the last bell */
 } BerrryTerminal;
 
 typedef struct TtfFont {
@@ -1007,6 +1008,7 @@ JSValue js_env_term_resize(JSContext *ctx, JSValueConst this_val, int argc, JSVa
 JSValue js_env_term_get_lines(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_term_consume_open_url(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 JSValue js_env_term_consume_bell(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+JSValue js_env_term_consume_notify(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 
 /* input.c */
 void reset_hit_zones(Runner *r);

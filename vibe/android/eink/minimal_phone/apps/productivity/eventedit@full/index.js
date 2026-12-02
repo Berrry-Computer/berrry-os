@@ -186,7 +186,7 @@ module.exports = {
 
       // The title field is drawn `managed`; its input half runs here.
       fieldInput(env, st, 'title', {
-        id: 'title_input', focusKey: 'titleFocus', focusValue: 'title'
+        id: 'title_input', focusKey: 'titleFocus', focusValue: 'title', prose: true
       });
 
       var hit = env.input.hit;
@@ -234,7 +234,7 @@ module.exports = {
     if (!tree) { uiPaintTree(ctx, env, editTree(env)); return; }
     // The field asserts the soft keyboard every frame while focused
     // (inputField does it while drawing; a kept card is not drawn every frame).
-    if (env.state.titleFocus === 'title' && env.showKeyboard) env.showKeyboard('text');
+    if (env.state.titleFocus === 'title' && env.showKeyboard) env.showKeyboard('prose');
   },
 
   destroy(env) { _generation++; _saving = false; _loading = false; env.cancelTimers(); }
@@ -295,6 +295,7 @@ function editTree(env) {
     ctx.setFont(FONT.body);
     inputField(ctx, env, st, 'title', {
       id: 'title_input',
+      prose: true,
       focusKey: 'titleFocus',
       focusValue: 'title',
       x: PAD,

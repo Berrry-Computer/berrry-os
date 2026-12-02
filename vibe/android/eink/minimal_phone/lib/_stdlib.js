@@ -3118,7 +3118,7 @@ function fieldInput(env, state, key, opts) {
     }
     state[focusKey] = focusValue;
     focused = true;
-    if (env.showKeyboard) env.showKeyboard(opts.keyboard || opts.mode || 'text');
+    if (env.showKeyboard) env.showKeyboard(fieldKeyboard(opts));
   } else if (!forcedFocus && focused && ((input.hit && !keyboardHit) || outsideTap)) {
     state[focusKey] = null;
     focused = false;
@@ -3126,7 +3126,7 @@ function fieldInput(env, state, key, opts) {
   }
 
   if (focused) {
-    if (env.showKeyboard) env.showKeyboard(opts.keyboard || opts.mode || 'text');
+    if (env.showKeyboard) env.showKeyboard(fieldKeyboard(opts));
     var keyName = input.key;
     var rawInput = input.rawText || input.text || '';
     if (rawInput || (keyName && keyName !== 'ArrowUp' && keyName !== 'ArrowDown' && keyName !== 'SelectUp' && keyName !== 'SelectDown' && keyName !== 'Copy')) verticalX = null;
@@ -3252,6 +3252,16 @@ function fieldInput(env, state, key, opts) {
   };
 }
 
+// Soft-keyboard mode a text field asks the host for: opts.keyboard (or the
+// older opts.mode) wins; opts.prose: true is 'prose', the natural-language
+// mode (Android: dictation, suggestions, sentence caps; issue #2); anything
+// else is 'text', the strict mode that never rewrites what is typed (the
+// terminal, paths, commands, search terms).
+function fieldKeyboard(opts) {
+  if (opts && (opts.keyboard || opts.mode)) return opts.keyboard || opts.mode;
+  return opts && opts.prose ? 'prose' : 'text';
+}
+
 function inputField(ctx, env, state, key, opts) {
   opts = opts || {};
   var id = opts.id || key;
@@ -3273,7 +3283,7 @@ function inputField(ctx, env, state, key, opts) {
   // Keyboard visibility is a per-frame assertion, so the managed (draw-only)
   // path has to keep making it even though it applies no keystrokes.
   if (opts.managed && focused && env.showKeyboard) {
-    env.showKeyboard(opts.keyboard || opts.mode || 'text');
+    env.showKeyboard(fieldKeyboard(opts));
   }
   var submitted = res.submitted;
 

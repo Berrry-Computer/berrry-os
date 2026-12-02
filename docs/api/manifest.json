@@ -187,6 +187,7 @@
   "env.system.version.name": "string",
   "env.termAlive": "fn/1",
   "env.termConsumeBell": "fn/1",
+  "env.termConsumeNotify": "fn/1",
   "env.termConsumeOpenUrl": "fn/1",
   "env.termCtrl": "fn/2",
   "env.termGetLines": "fn/1",

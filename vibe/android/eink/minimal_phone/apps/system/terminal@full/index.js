@@ -5,6 +5,7 @@ var AGENTS = require('_agents');
 var intents = require('./_intents.js');
 var inlineW = require('./_inline_widgets.js');
 var jobs = require('./_jobs.js');
+var bell = require('./_termbell.js');
 
 var KEYCODE = {
     A: 29, C: 31, D: 32, E: 33, G: 35,
@@ -506,6 +507,45 @@ function drawAgentLaunchFailure(ctx, env, s, y) {
     return y + height + GAP;
 }
 
+// "Tab N needs input": the first other live tab an agent rang
+// (service.term_bell, lib/_termbell.js). The active tab's own mark is cleared
+// as it is drawn (termTick), so the banner only ever names a tab you are not
+// looking at. Tap = switch to it.
+function bellTab(env, s, frame) {
+    var m = bell.marks(env), list = aliveTabs(env, frame);
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] !== s.activeTab && m[String(list[i])]) return { tab: list[i], pos: i, mark: m[String(list[i])] };
+    }
+    return null;
+}
+
+function bellBannerText(b) {
+    return bell.MARK + ' Tab ' + (b.pos + 1) + ' needs input' + (b.mark.msg ? ': ' + b.mark.msg : '');
+}
+
+function bellBannerHeight(ctx, env, b) {
+    if (!b) return 0;
+    ctx.save();
+    ctx.setFont(FONT.small, 'bold');
+    var th = ctx.measureText('Mg').height;
+    ctx.restore();
+    return Math.max(uiMinTouchPx(env), th + GAP * 2);
+}
+
+function drawBellBanner(ctx, env, b, y) {
+    if (!b) return y;
+    var h = bellBannerHeight(ctx, env, b);
+    ctx.setColor('#000000');
+    ctx.fillRect(0, y, env.w, h);
+    ctx.setColor('#FFFFFF');
+    ctx.setFont(FONT.small, 'bold');
+    var th = ctx.measureText('Mg').height;
+    ctx.fillText(truncateText(ctx, bellBannerText(b), env.w - PAD * 2), PAD, y + Math.floor((h - th) / 2));
+    ctx.setColor('#000000');
+    env.hitZone(0, y, env.w, h, 'bell_go');
+    return y + h;
+}
+
 function parseCodexRolloutName(fn) {
     var m = /^rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/.exec(fn);
     if (!m) return null;
@@ -955,7 +995,7 @@ function publishAgentJobs(env, tracks, now) {
         var jobId = 'agent:' + t.key;
         seen[jobId] = true;
         var age = agentJobAge(t.lastVisibleChange, now);
-        var detail = t.state + ' ' + age;
+        var detail = bell.jobDetail(env, t.index, t.state + ' ' + age);
         var existing = jobs.get(env, jobId);
         var stale = !existing || now - (existing.updatedAt || 0) >= AGENT_JOB_HEARTBEAT_MS;
         if (!stale && existing.meta && existing.meta.agentState === t.state && existing.detail === detail) continue;
@@ -1180,7 +1220,11 @@ function headerActions(env, s) {
     if (s.tabCount < MAX_TABS) acts.push({ label: 'New tab', id: 'new_tab' });
     if (s.tabCount > 1) acts.push({ label: 'Close tab', id: 'close_tab' });
     acts.push({ label: 'Keyboard', id: 'keyboard_btn' });
-    if (!isKindleTerminal(env) && fileExists(env, BOOTSTRAP_SD)) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
+    // Always there in skip mode: it is the only way back to the full install
+    // (without the archive it opens the setup screen, which says where to
+    // put it).
+    if (!isKindleTerminal(env) && (s.setupMode === 'skip' || fileExists(env, BOOTSTRAP_SD))) acts.push({ label: 'Reinstall', id: 'reinstall_bs' });
+    if (bell.soundSupported(env)) acts.push({ label: bell.soundOn(env) ? 'Mute alerts' : 'Alert sound', id: 'bell_sound' });
     acts.push({ label: 'Info', id: 'info_btn' });
     return acts;
 }
@@ -1301,30 +1345,86 @@ function drawHeaderMenu(ctx, env, acts, headerY) {
     }
 }
 
+// Where the full install comes from, in words a user can act on: the folder
+// as a file manager shows it on the phone's own storage.
+var BOOTSTRAP_NAME = 'bootstrap-aarch64.tar.gz';
+var BOOTSTRAP_FOLDER = 'berry-os/vibe/';
+
+// Setup choices. Every gap is a fraction of the measured line height, so the
+// small hint under a button never runs into the next button on a dense
+// screen (a fixed 28px gap did at DPI 420). Install is drawn disabled, with
+// no hit zone, until the archive is there. s.setupFrom === 'skip' means the
+// user came back here from Reinstall: "Basic shell only" and Back return to
+// the shell they had.
 function drawSetupScreen(ctx, env) {
+    var s = env.state;
     ctx.clear('#FFFFFF');
     ctx.setColor('#000000');
     var y = drawHeader(ctx, env, 'Terminal setup');
     var W = env.w;
     var bw = W - PAD * 2;
+    var ready = fileExists(env, BOOTSTRAP_SD);
 
-    function line(text, fontSize, gap) {
-        ctx.setFont(fontSize);
-        var m = centerText(ctx, text, y, W);
-        y += m.height + (gap == null ? GAP : gap);
+    // Centred, wrapped paragraph; returns nothing, advances y.
+    function para(text, size, bold) {
+        ctx.setFont(size, bold ? 'bold' : undefined);
+        var lh = textHeight(ctx);
+        var lines = wrapText(ctx, text, bw);
+        for (var i = 0; i < lines.length; i++) {
+            centerText(ctx, lines[i], y, W);
+            y += lh + Math.round(lh * 0.3);
+        }
     }
+    function gap(size, k) { ctx.setFont(size); y += Math.round(textHeight(ctx) * k); }
+
+    ctx.setFont(FONT.body);
+    var bh = Math.max(uiTouchSize(env, 64), textHeight(ctx) + PAD * 2);
 
     y += PAD;
-    line('Shell environment not found.', FONT.body, 16);
-    line('Install bash, git, node, and tools.', FONT.body, 12);
-    line(fileExists(env, BOOTSTRAP_SD) ? 'Bootstrap archive ready.' : 'Push bootstrap archive first.', FONT.small, 28);
+    para(s.setupFrom === 'skip' ? 'Basic shell in use.' : 'Shell environment not found.', FONT.body, true);
+    para('The full install adds bash, git, node and the Claude, Codex and other agents.', FONT.body);
+    gap(FONT.body, 0.8);
 
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'Install from SD card', PAD, y, bw, 76, 'btn_sd');
-    y += 76 + 24;
+    if (ready) {
+        drawButton(ctx, env, 'Install full environment', PAD, y, bw, bh, 'btn_sd');
+    } else {
+        // Disabled: dashed frame, no zone. The label stays black (e-ink: no
+        // gray text); the hint below says why it cannot be tapped.
+        // strokeRect ignores the dash; a closed polyline honours it.
+        ctx.setLineWidth(uiLine(env, 2));
+        ctx.setLineDash([uiPx(env, 8), uiPx(env, 6)]);
+        ctx.strokePolyline([PAD, y, PAD + bw, y, PAD + bw, y + bh, PAD, y + bh], true);
+        ctx.setLineDash([]);
+        ctx.setLineWidth(1);
+        var lbl = truncateText(ctx, 'Install full environment', bw - GAP * 2);
+        var lm = ctx.measureText(lbl);
+        ctx.fillText(lbl, PAD + Math.floor((bw - lm.width) / 2), y + Math.floor((bh - lm.height) / 2));
+    }
+    y += bh;
+    gap(FONT.small, 0.5);
+    para(ready ? BOOTSTRAP_NAME + ' found in ' + BOOTSTRAP_FOLDER + '.'
+               : 'Copy ' + BOOTSTRAP_NAME + ' to the ' + BOOTSTRAP_FOLDER + ' folder on the phone storage first.',
+         FONT.small);
+    gap(FONT.body, 0.8);
 
     ctx.setFont(FONT.body);
-    drawButton(ctx, env, 'Use sh without git', PAD, y, bw, 76, 'btn_sh');
+    drawButton(ctx, env, 'Basic shell only', PAD, y, bw, bh, 'btn_sh');
+    y += bh;
+    gap(FONT.small, 0.5);
+    para('No git and no agents. You can install later from the menu at the top right: Reinstall.', FONT.small);
+}
+
+// Back to the setup screen from Reinstall: kill every tab first, so the
+// extraction gets tab 0 to itself.
+function startBootstrapInstall(env, s, frame) {
+    for (var ti = 0; ti < MAX_TABS; ti++) frameTermKill(frame, env, ti);
+    s.setupMode = 'extracting';
+    s.setupFrom = null;
+    s.extractStarted = false;
+    s.started = false;
+    s.menuOpen = false;
+    env.cacheShared('sessionTabs', null);
 }
 
 function drawExtractingScreen(ctx, env) {
@@ -1752,9 +1852,17 @@ function handleTerminalInput(env, frame, ev) {
     var hit = env.input.hit;
 
     if (s.setupMode === 'setup') {
-        if (handleBack(env)) return true;
-        if (hit === 'btn_sd' || key === '1') { s.setupMode = 'extracting'; return true; }
-        if (hit === 'btn_sh' || key === '2') { s.setupMode = 'skip'; return true; }
+        var fromSkip = s.setupFrom === 'skip';
+        // Reached from Reinstall in skip mode: Back returns to the basic
+        // shell (claimed, a sub-view), not out of the terminal.
+        if (fromSkip && backPressed(env)) { s.setupMode = 'skip'; s.setupFrom = null; return claimed(); }
+        if (!fromSkip && handleBack(env)) return true;
+        if ((hit === 'btn_sd' || key === '1') && fileExists(env, BOOTSTRAP_SD)) {
+            if (fromSkip) startBootstrapInstall(env, s, frame);
+            else s.setupMode = 'extracting';
+            return true;
+        }
+        if (hit === 'btn_sh' || key === '2') { s.setupMode = 'skip'; s.setupFrom = null; return true; }
         return false;
     }
     if (s.setupMode === 'extracting') {
@@ -1789,6 +1897,16 @@ function handleTerminalInput(env, frame, ev) {
         if (s.failedAgentLaunches) s.failedAgentLaunches.shift();
         return true;
     }
+    if (hit === 'bell_go') {
+        var rung = bellTab(env, s, frame);
+        if (rung) { setActiveTab(s, rung.tab); bell.viewed(env, rung.tab); }
+        return true;
+    }
+    if (hit === 'bell_sound') {
+        s.menuOpen = false;
+        bell.setSound(env, !bell.soundOn(env));
+        return true;
+    }
     if (hit === 'hdr_menu') { s.menuOpen = !s.menuOpen; return true; }
     if (hit === 'menu_scrim') { s.menuOpen = false; return true; }
     if (s.menuOpen && key === 'Escape') { s.menuOpen = false; return claimed(); }
@@ -1816,12 +1934,15 @@ function handleTerminalInput(env, frame, ev) {
         return true;
     }
     if (hit === 'reinstall_bs') {
-        for (var ti2 = 0; ti2 < MAX_TABS; ti2++) frameTermKill(frame, env, ti2);
-        s.setupMode = 'extracting';
-        s.extractStarted = false;
-        s.started = false;
         s.menuOpen = false;
-        env.cacheShared('sessionTabs', null);
+        if (!fileExists(env, BOOTSTRAP_SD)) {
+            // Skip mode without the archive: the setup screen says where to
+            // put it. The basic shell keeps running underneath.
+            s.setupFrom = 'skip';
+            s.setupMode = 'setup';
+            return true;
+        }
+        startBootstrapInstall(env, s, frame);
         return true;
     }
     if (hit === 'new_tab') {
@@ -1947,6 +2068,8 @@ function termTick(env) {
 
     tab = handleAgentHandoff(env, s, frame);
     resolvePendingAgentSession(env, s, frame);
+    // The tab in front is the one the user sees: its bell mark is read.
+    bell.viewed(env, tab);
     publishTerminalAgentStatus(env, s, tab, frame);
 
     if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('terminal');
@@ -2070,16 +2193,20 @@ function termTree(env, t) {
     if (failures) headerY += FONT.small + GAP * 2 + Math.max(48, uiMinTouchPx(env)) + GAP;
     var linkY = headerY;
     headerY += linkConfirmHeight(mc, env, s);
+    var rung = bellTab(env, s, frame);
+    var bellY = headerY;
+    headerY += bellBannerHeight(mc, env, rung);
     s._headerY = headerY;
     var shown = overflow ? [{ icon: 'menu', id: 'hdr_menu' }] : acts;
     nodes.push(ui.canvas({
         key: 'chrome', x: 0, y: 0, w: W, h: headerY, z: 100, zones: true,
-        deps: [title, JSON.stringify(shown), failures, s.linkUrl || '', W],
+        deps: [title, JSON.stringify(shown), failures, s.linkUrl || '', W, rung ? bellBannerText(rung) : ''],
         transition: _UI_CUT,
         draw: function (c) {
             drawTerminalHeader(c, env, title, shown);
             drawAgentLaunchFailure(c, env, s, chromeY);
             drawLinkConfirm(c, env, s, linkY);
+            drawBellBanner(c, env, rung, bellY);
         }
     }).enter({ opacity: 1, scale: 1 }));
 
@@ -2320,6 +2447,7 @@ module.exports = {
             overflow ? [{ icon: 'menu', id: 'hdr_menu' }] : acts);
         headerY = drawAgentLaunchFailure(ctx, env, s, headerY);
         headerY = drawLinkConfirm(ctx, env, s, headerY);
+        headerY = drawBellBanner(ctx, env, bellTab(env, s, frame), headerY);
         s._headerY = headerY;  // inline-focus tap math (next frame) needs the body top
 
         var keyboardInset = env.system && env.system.keyboardInset ? env.system.keyboardInset : 0;

@@ -829,7 +829,7 @@ module.exports = {
       // overlay keyboard waits for a tap on the field (see app.claude).
       var res = fieldInput(env, s, 'agentQuery', {
         id: 'search', focused: _agentAutoFocus(env), focusKey: 'agentFocus',
-        multiline: true, submitOnEnter: true,
+        multiline: true, submitOnEnter: true, prose: true,
         placeholder: 'Type prompt + Enter, or search'
       });
       if (res.submitted) {

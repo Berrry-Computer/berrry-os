@@ -280,21 +280,14 @@ module.exports = {
     // doesn't accumulate dead closures that re-run old code.
     __bus.off('claude_query');
     __bus.off('bcp_request');
-    __bus.off('terminal_bell');
     __bus.on('claude_query', function(q) { handle(env, q); });
     __bus.on('bcp_request', function(r) { bcp(env, r); });
-    __bus.on('terminal_bell', function() {
-      var v = load('vibrate', env);
-      if (v && typeof v.pulse === 'function') {
-        try { v.pulse(env, { ms: 200 }); }
-        catch (e) { env.log('terminal_bell vibrate failed: ' + e); }
-      }
-    });
+    // terminal_bell (vibrate, tone, tab marks) is service.term_bell's.
     // A reload starts with no BCP subscriptions; forwarders re-register on
     // the next subscribe.
     subs = {};
     forwarding = {};
-    env.log('claude_bridge: subscribed to bcp_request, claude_query, terminal_bell');
+    env.log('claude_bridge: subscribed to bcp_request, claude_query');
   },
 
   // No render in headless mode — but if someone navigates here, show status.

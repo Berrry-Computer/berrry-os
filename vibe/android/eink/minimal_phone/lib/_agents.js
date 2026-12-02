@@ -123,10 +123,67 @@ function clearHandoff(env) {
   if (env.cacheShared) env.cacheShared(HANDOFF_KEY, null);
 }
 
+// ---- "waiting for you" detection (issue #3; lib/_termbell.js) --------------
+//
+// Preferred: the CLI rings the terminal itself. A plain BEL or an OSC 9
+// (`ESC ] 9 ; text BEL`) / OSC 777 (`ESC ] 777 ; notify ; title ; body BEL`)
+// desktop notification reaches service.term_bell as a bell, the OSC text
+// shown on the tab marker (engine/terminal.c, env.termConsumeNotify):
+//   Claude Code   `claude config set --global preferredNotifChannel terminal_bell`
+//                 (BEL when it needs approval or finishes a turn)
+//   Codex         `[tui] notifications = true` in $CODEX_HOME/config.toml
+//                 (OSC 9 from the TUI); or `notify = [...]` there, a program
+//                 run with a JSON argument that can printf an OSC 9 to the tty
+//   Antigravity   TBD: no documented bell / notification setting found yet
+//
+// Fallback for a CLI that rings nothing: an agent tab that printed output, then
+// sat still for IDLE_PROMPT_MS with one of these on its bottom lines, counts as
+// one bell per prompt. Patterns are matched against the last PROMPT_LINES
+// non-blank screen lines, case-insensitive.
+var IDLE_PROMPT_MS = 3000;
+var PROMPT_LINES = 12;
+var PROMPT_COMMON = [/do you want to proceed\?/i, /\(y\/n\)/i, /\[y\/n\]/i, /\byes\/no\b/i];
+var PROMPTS = {
+  claude: [/do you want to (proceed|make this edit|create|allow|run)/i, /\bwould you like to\b/i],
+  codex: [/would you like to (run|make|apply)/i, /allow command\?/i, /\bapprove\b/i],
+  antigravity: [/run this command\?/i, /\ballow\b.*\?/i, /\bapprove\b/i]
+};
+// A tab not opened through the Agent app (`claude` typed at the prompt) is an
+// agent tab when its screen carries one of these.
+var SCREEN_HINTS = {
+  claude: [/\? for shortcuts/i, /Claude Code/],
+  codex: [/OpenAI Codex/, />_ .*codex/i],
+  antigravity: [/Antigravity/]
+};
+
+function screenProvider(text) {
+  for (var p in SCREEN_HINTS) {
+    var h = SCREEN_HINTS[p];
+    for (var i = 0; i < h.length; i++) if (h[i].test(text)) return p;
+  }
+  return null;
+}
+
+// The prompt line on the bottom of `lines` (screen rows), or null.
+function promptLine(provider, lines) {
+  var pats = (PROMPTS[provider] || []).concat(PROMPT_COMMON);
+  var seen = 0;
+  for (var i = lines.length - 1; i >= 0 && seen < PROMPT_LINES; i--) {
+    var line = String(lines[i] || '').replace(/^\s+|\s+$/g, '');
+    if (!line) continue;
+    seen++;
+    for (var k = 0; k < pats.length; k++) if (pats[k].test(line)) return line;
+  }
+  return null;
+}
+
 module.exports = {
   handoff: handoff,
   takeHandoff: takeHandoff,
   clearHandoff: clearHandoff,
+  IDLE_PROMPT_MS: IDLE_PROMPT_MS,
+  screenProvider: screenProvider,
+  promptLine: promptLine,
   platformOf: platformOf,
   defaultProvider: function(env) { return platformOf(env) === 'ios' ? 'codex' : 'claude'; },
   launchable: launchable,

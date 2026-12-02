@@ -77,7 +77,7 @@ module.exports = {
 
     if (handleBack(env)) return true;
 
-    var field = fieldInput(env, s, 'query', { id: 'todo_input', focused: fieldFocusOpt(env) });
+    var field = fieldInput(env, s, 'query', { id: 'todo_input', focused: fieldFocusOpt(env), prose: true });
     if (field.submitted && s.query.length > 0) {
       s.items.unshift({ id: s.nextId++, text: s.query, done: false, created: Date.now() });
       s.query = '';
@@ -129,7 +129,7 @@ module.exports = {
     ctx.clear('#FFFFFF');
     // The field asserts the soft keyboard every frame while focused
     // (inputField does it while drawing; a kept card is not drawn every frame).
-    if (todoFieldFocused(env) && env.showKeyboard) env.showKeyboard('text');
+    if (todoFieldFocused(env) && env.showKeyboard) env.showKeyboard('prose');
   },
 
   // The embedded (compact) card and the full screen without a layer engine
@@ -156,6 +156,7 @@ module.exports = {
       var fy = ly.reserve(fieldH);
       inputField(ctx, env, s, 'query', {
         id: 'todo_input',
+        prose: true,
         x: PAD,
         y: fy,
         w: W - PAD * 2,
@@ -319,6 +320,7 @@ function todoTree(env) {
     ctx.setFont(FONT.title, 'bold');
     inputField(ctx, env, s, 'query', {
       id: 'todo_input',
+      prose: true,
       x: PAD,
       y: fy,
       w: W - PAD * 2,

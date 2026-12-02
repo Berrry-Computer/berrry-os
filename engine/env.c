@@ -574,6 +574,7 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
     JS_SetPropertyStr(ctx, env, "termGetLines", JS_NewCFunction(ctx, js_env_term_get_lines, "termGetLines", 1));
     JS_SetPropertyStr(ctx, env, "termConsumeOpenUrl", JS_NewCFunction(ctx, js_env_term_consume_open_url, "termConsumeOpenUrl", 1));
     JS_SetPropertyStr(ctx, env, "termConsumeBell", JS_NewCFunction(ctx, js_env_term_consume_bell, "termConsumeBell", 1));
+    JS_SetPropertyStr(ctx, env, "termConsumeNotify", JS_NewCFunction(ctx, js_env_term_consume_notify, "termConsumeNotify", 1));
     JS_SetPropertyStr(ctx, env, "termResize", JS_NewCFunction(ctx, js_env_term_resize, "termResize", 3));
     JS_SetPropertyStr(ctx, env, "termAlive", JS_NewCFunction(ctx, js_env_term_alive, "termAlive", 1));
     JS_SetPropertyStr(ctx, env, "termKill", JS_NewCFunction(ctx, js_env_term_kill, "termKill", 1));
