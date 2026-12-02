@@ -37,14 +37,15 @@ that runs real Windows programs, because why not.
 | ![Home launcher](docs/images/home.png) | ![Map](docs/images/map.png) | ![Berrry Wine](docs/images/wine.png) | ![Paper City](docs/images/papercity.png) |
 | Launcher | Vector map (OpenStreetMap) | Berrry Wine: Windows programs | City builder |
 | ![Orrery](docs/images/orrery.png) | ![Diorama](docs/images/diorama.png) | ![Neon Vice](docs/images/neonvice.png) | ![Inkas](docs/images/inkas.png) |
-| Orrery (LCD colors; drag through time) | Diorama: 148 layers, time of day | Neon Vice | Inkas (hex strategy) |
+| Orrery (drag through time) | Diorama: 148 layers, time of day | Neon Vice | Inkas (hex strategy) |
 | ![Chess](docs/images/chess.png) | ![Chords](docs/images/chords.png) | ![Synthwave](docs/images/synthwave.png) | |
-| Chess | Chords | Synthwave (LCD colors) | |
+| Chess | Chords | Synthwave | |
 
-<sub>Rendered at 600x800 from the actual in-tree widget JS via the offscreen
-host runner (`scripts/vibe-testbed SPEC --out x.png`) — same files the
-device runs. Apps that have a color version for LCD screens (iPad, Android
-phones) are shown in color (`vibe-testbed SPEC --panel lcd --color`). The Wine shot uses the runner built with `BERRRY_WINE=1`; its
+<sub>Rendered as a regular Android phone (1084x2412, 420 dpi, LCD, shown at
+half size) from the actual in-tree widget JS via the offscreen host runner
+(`scripts/vibe-testbed SPEC --panel lcd --color --w 1084 --h 2412`) — same
+files the device runs. On the e-ink Minimal Phone the same apps draw in black
+and white. The Wine shot uses the runner built with `BERRRY_WINE=1`; its
 program icons are downloaded from the berrry-wine site at run time and
 belong to their programs' owners (see NOTICE.md); none are in this repo.</sub>
 
