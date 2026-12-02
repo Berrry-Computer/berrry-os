@@ -31,7 +31,12 @@ JNI_MD=$(dirname "$(ls "$JAVA_HOME"/include/*/jni_md.h | head -1)")
 
 WORK="${HARNESS_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/android-host.XXXXXX")}"
 VROOT="$WORK/vibe"
-mkdir -p "$VROOT/state" "$VROOT/data" "$WORK/out"
+# The app-private files dir (paths.h VIBE_PRIVATE_DIR): mode file, boot
+# guard, and Normal mode's home. Starts with no mode file, like an install
+# from before modes existed (docs/security-modes.md).
+PRIV="$WORK/private"
+mkdir -p "$VROOT/state" "$VROOT/data" "$WORK/out" "$PRIV"
+rm -f "${PRIV:?}/mode" "${PRIV:?}/boot-guard"
 # Boot as an existing user: a fresh data dir would send the launcher to the
 # first-run welcome screen instead of home.
 [ -f "$VROOT/data/settings.json" ] || echo '{"onboarded":true}' > "$VROOT/data/settings.json"
@@ -41,10 +46,11 @@ ln -sfn "$ROOT/vibe/android" "$VROOT/android"
 
 E="$ROOT/engine"
 SRC="$E/util.c $E/modules.c $E/raster.c $E/canvas.c $E/canvas_ext.c $E/terminal.c $E/input.c $E/env.c $E/fs.c
-     $E/widgets.c $E/state.c $E/runtime.c $E/bridge_net.c $E/layers_env.c $E/layers/layer_model.c
+     $E/widgets.c $E/state.c $E/runtime.c $E/boot.c $E/bridge_net.c $E/layers_env.c $E/layers/layer_model.c
      $E/layers/layer_cpu.c $E/layers/layer_scene.c $E/layers/layer_gpu_none.c $E/shape.c $E/bidi.c $E/midi.c $E/services.c $E/trace.c
      $QJS/quickjs.c $QJS/libregexp.c $QJS/libunicode.c $QJS/cutils.c $QJS/dtoa.c
-     $ROOT/app/jni/host_android.c $ROOT/app/jni/host_android_keys.c $ROOT/app/jni/input.c
+     $ROOT/app/jni/host_android.c $ROOT/app/jni/host_android_keys.c $ROOT/app/jni/host_android_boot.c
+     $ROOT/app/jni/paths.c $ROOT/app/jni/input.c
      $ROOT/app/jni/kvcache.c $ROOT/app/jni/pty_android.c
      $H/harness.c $H/harness_ime.c"
 BIN="$WORK/android-host-harness"
@@ -64,7 +70,7 @@ fi
 # -include stdio.h: input.c leans on bionic pulling it in transitively.
 cc -std=gnu11 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined \
    -fno-sanitize=function -Wno-everything -fwrapv -D_GNU_SOURCE \
-   -DCONFIG_VERSION="\"$QJS_VERSION\"" -DVIBE_ROOT="\"$VROOT\"" \
+   -DCONFIG_VERSION="\"$QJS_VERSION\"" -DVIBE_ROOT="\"$VROOT\"" -DVIBE_PRIVATE_DIR="\"$PRIV\"" \
    -DNDK_KEYCODES_H="\"$KEYCODES\"" \
    -I"$H/stubs" -I"$E" -I"$E/layers" -I"$QJS" -I"$ROOT/app/jni" \
    -I"$V/harfbuzz/src" \
@@ -81,6 +87,45 @@ HARNESS_LOG="$WORK/logcat.txt" HARNESS_OUT="$WORK/out" BERRRY_ASSERT_OFF_MAIN=1 
   ASAN_OPTIONS="detect_leaks=0:abort_on_error=0" UBSAN_OPTIONS="print_stacktrace=1" \
   "$BIN" 2>"$WORK/stderr.txt"
 rc=$?
+
+# The D1 boot path, one cold start each (HARNESS_PHASE in harness.c):
+#   normal     mode file says normal -> code and state from the private root
+#   crashloop  3 recent unhealthy starts in the guard -> built-in rescue
+#   loadfail   a Normal root whose code throws at load -> rescue
+#   reset      from that rescue, "reset to shipped" untars a git archive
+#              over the broken tree (moved aside) and restarts into it
+#   healthy    BERRRY_BOOT_HEALTHY_MS after a clean load -> guard reset,
+#              last-good commit recorded (the checkout's HEAD)
+NHOME="$PRIV/berry-os"
+mkdir -p "$NHOME/vibe/state" "$NHOME/vibe/data"
+echo '{"onboarded":true}' > "$NHOME/vibe/data/settings.json"
+ln -sfn "$ROOT/vibe/android" "$NHOME/vibe/android"
+[ -d "$ROOT/vibe/fonts" ] && ln -sfn "$ROOT/vibe/fonts" "$NHOME/vibe/fonts"
+phase() {
+  HARNESS_PHASE="$1" HARNESS_LOG="$WORK/logcat-$1.txt" HARNESS_OUT="$WORK/out" \
+    BERRRY_ASSERT_OFF_MAIN=1 BERRRY_BOOT_HEALTHY_MS="${2:-60000}" \
+    ASAN_OPTIONS="detect_leaks=0:abort_on_error=0" UBSAN_OPTIONS="print_stacktrace=1" \
+    "$BIN" 2>"$WORK/stderr-$1.txt" || rc=1
+  cat "$WORK/stderr-$1.txt" >> "$WORK/stderr.txt"
+  cat "$WORK/logcat-$1.txt" >> "$WORK/logcat.txt"
+}
+NOW=$(date +%s)
+echo normal > "$PRIV/mode"
+rm -f "${PRIV:?}/boot-guard"
+phase normal
+printf 'start %s\nstart %s\nstart %s\n' "$NOW" "$NOW" "$NOW" > "$PRIV/boot-guard"
+phase crashloop
+rm -f "${PRIV:?}/boot-guard" "${NHOME:?}/vibe/android"
+mkdir -p "$NHOME/vibe/android/eink/minimal_phone/lib"
+echo 'throw new Error("harness: broken stdlib");' > "$NHOME/vibe/android/eink/minimal_phone/lib/_stdlib.js"
+phase loadfail
+# reset: Rescue's "reset to shipped" from a git archive (the APK's payload.tar)
+git -C "$ROOT" archive --format=tar -o "$WORK/payload.tar" HEAD vibe/android
+rm -f "${PRIV:?}/boot-guard"
+BERRRY_PAYLOAD_TAR="$WORK/payload.tar" phase reset
+echo dev > "$PRIV/mode"
+rm -f "${PRIV:?}/boot-guard"
+phase healthy 400
 set -e
 if grep -qE "JS on the main thread|JS under (the layers|a host) lock|terminal work on the main thread" "$WORK/stderr.txt" "$WORK/logcat.txt" 2>/dev/null; then
   echo "FAIL  JS ran on main or under the layers lock:"

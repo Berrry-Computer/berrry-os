@@ -35,6 +35,8 @@
 #include "hotreload.h"
 #include "net.h"
 #include "paths.h"
+#include "boot.h"
+#include "host_android_boot.h"
 #include "vibe_api.h"
 #include "webview.h"
 #include "quickjs.h"
@@ -252,6 +254,12 @@ int hotreload_check(HotReloader *hr) {
 }
 void hotreload_destroy(HotReloader *hr) { (void)hr; }
 
+/* ---- android/asset_manager.h: no APK here, so no payload.tar asset; the
+ * host falls back to BERRRY_PAYLOAD_TAR. ---- */
+AAsset *AAssetManager_open(AAssetManager *m, const char *f, int mode) { (void)m; (void)f; (void)mode; return NULL; }
+int AAsset_read(AAsset *a, void *b, size_t n) { (void)a; (void)b; (void)n; return -1; }
+void AAsset_close(AAsset *a) { (void)a; }
+
 /* ---- driver ---- */
 static struct android_app g_app;
 static ANativeWindow g_win;
@@ -428,6 +436,95 @@ static void save_window(const char *name) {
     stbi_write_png(path, g_win.w, g_win.h, 4, g_win.px, g_win.w * 4);
 }
 
+/* Does logcat (HARNESS_LOG) have this line fragment? */
+static int log_has(const char *needle) {
+    const char *p = getenv("HARNESS_LOG");
+    char *log = p ? slurp(p) : NULL;
+    int hit = log && strstr(log, needle);
+    free(log);
+    return hit;
+}
+
+static int count_entries(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int n = 0;
+    struct dirent *de;
+    while ((de = readdir(d))) if (de->d_name[0] != '.') n++;
+    closedir(d);
+    return n;
+}
+
+/* HARNESS_PHASE: one cold start against what the script laid out in
+ * VIBE_PRIVATE_DIR (mode file, boot guard, a Normal-mode root), checks for
+ * the D1 boot path (docs/security-modes.md), then exit. */
+static int boot_phase(const char *phase) {
+    int dev_state0 = count_entries(VIBE_ROOT "/state");
+    api = vibe_get_api();
+    static char fake_config;
+    g_app.config = (AConfiguration *)&fake_config;
+    api->startup(&g_app, 0);
+    g_app.window = &g_win;
+    api->handle_cmd(&g_app, APP_CMD_INIT_WINDOW);
+    api->handle_cmd(&g_app, APP_CMD_GAINED_FOCUS);
+    run_for(!strcmp(phase, "healthy") ? 1500 : 800);
+    BerrryBootInfo bi;
+    berrry_boot_read(VIBE_PRIVATE_DIR, &bi);
+    char top[256] = "";
+
+    if (!strcmp(phase, "normal")) {
+        CHECK(berrry_mode_read(VIBE_PRIVATE_DIR) == BERRRY_MODE_NORMAL && !strcmp(vibe_home(), VIBE_NORMAL_HOME),
+              "normal mode: mode file read, home %s", vibe_home());
+        CHECK(g_win.presents > 0 && window_colors() > 1 && !log_has("-> rescue"),
+              "normal mode: home presented from the private root (%d presents)", g_win.presents);
+        int d = route_depth(top, sizeof(top));
+        CHECK(d == 1 && !strncmp(STATE_DIR, VIBE_PRIVATE_DIR, strlen(VIBE_PRIVATE_DIR)),
+              "normal mode: route session saved under %s (depth %d %s)", STATE_DIR, d, top);
+        CHECK(count_entries(VIBE_ROOT "/state") == dev_state0,
+              "normal mode: the /sdcard (dev) state dir untouched (%d entries)", dev_state0);
+    } else if (!strcmp(phase, "crashloop")) {
+        CHECK(log_has("Boot guard: 3 starts"),
+              "crash loop: 3 unhealthy starts within %ds, the next one is rescue (starts %d)", BERRRY_BOOT_WINDOW_S, bi.starts);
+        CHECK(g_win.presents > 0 && window_colors() > 1, "crash loop: rescue screen presented (%d presents)",
+              g_win.presents);
+        save_window("10-rescue.png");
+        CHECK(!log_has("Healthy start"), "crash loop: rescue is not counted as a healthy start");
+    } else if (!strcmp(phase, "loadfail")) {
+        CHECK(log_has("failed to load -> rescue"), "load failure: broken code tree -> rescue");
+        CHECK(g_win.presents > 0 && window_colors() > 1, "load failure: rescue screen presented");
+        save_window("11-load-failed.png");
+    } else if (!strcmp(phase, "reset")) {
+        /* Rescue's "Reset code to shipped version", as its row calls it:
+         * BERRRY_PAYLOAD_TAR is a git archive of this checkout. */
+        char msg[512] = "";
+        int ok = hab_rescue_action("reset", NULL, msg, sizeof(msg));
+        int p0 = g_win.presents;
+        run_for(1200);
+        char stdlib[1024], backup[1024];
+        snprintf(stdlib, sizeof(stdlib), "%s/lib/_stdlib.js", PLATFORM_DIR);
+        snprintf(backup, sizeof(backup), "%s/rescue-backup", vibe_root());
+        char *src = slurp(stdlib);
+        CHECK(ok && src && !strstr(src, "harness: broken") && count_entries(backup) == 1,
+              "reset: shipped tree installed, broken one moved aside (%s)", msg);
+        free(src);
+        int d = route_depth(top, sizeof(top));
+        CHECK(g_win.presents > p0 && d == 1 && strstr(top, "launcher"),
+              "reset: restarted into the code tree (depth %d %s)", d, top);
+        save_window("12-after-reset.png");
+    } else if (!strcmp(phase, "healthy")) {
+        int sha_ok = strlen(bi.last_good) == 40 && strspn(bi.last_good, "0123456789abcdef") == 40;
+        CHECK(log_has("Healthy start") && bi.starts == 0 && sha_ok,
+              "healthy run: guard reset (starts %d), last good %s", bi.starts, bi.last_good[0] ? bi.last_good : "-");
+    } else {
+        CHECK(0, "unknown HARNESS_PHASE %s", phase);
+    }
+    api->handle_cmd(&g_app, APP_CMD_DESTROY);
+    api->shutdown(&g_app, 0);
+    fprintf(g_out, "%d passed, %d failed\n", g_pass, g_fail);
+    free(g_win.px);
+    return g_fail ? 1 : 0;
+}
+
 int main(void) {
     g_out = fdopen(dup(1), "w");
     setvbuf(g_out, NULL, _IOLBF, 0);
@@ -436,6 +533,8 @@ int main(void) {
     g_win.w = getenv("HARNESS_W") ? atoi(getenv("HARNESS_W")) : 600;
     g_win.h = getenv("HARNESS_H") ? atoi(getenv("HARNESS_H")) : 800;
     g_win.px = calloc((size_t)g_win.w * g_win.h, 4);
+    const char *phase = getenv("HARNESS_PHASE");
+    if (phase && *phase) return boot_phase(phase);
     api = vibe_get_api();
     static char fake_config;
     g_app.config = (AConfiguration *)&fake_config;   /* density: HARNESS_DPI */
@@ -453,6 +552,10 @@ int main(void) {
     CHECK(g_win.presents > 0 && window_colors() > 1, "boot: home presented (%d presents, %d+ colors)",
           g_win.presents, window_colors());
     save_window("01-boot.png");
+    /* A data dir with no mode file but a /sdcard tree is an install from
+     * before modes: it stays Dev, silently (docs/security-modes.md). */
+    CHECK(berrry_mode_read(VIBE_PRIVATE_DIR) == BERRRY_MODE_DEV && log_has("existing /sdcard install -> dev"),
+          "mode: existing install recorded as dev in %s/mode", VIBE_PRIVATE_DIR);
     CHECK(harness_ime_attached(), "keys: InputState handed to the IME bridge");
 
     char top[256];
@@ -526,7 +629,9 @@ int main(void) {
         key(AKEYCODE_ENTER);
         save_window("02b-typed.png");
         pause_flush();
-        char *todo = slurp(STATE_DIR "app.todo@full().json");
+        char todo_path[1024];
+        snprintf(todo_path, sizeof(todo_path), "%sapp.todo@full().json", STATE_DIR);
+        char *todo = slurp(todo_path);
         CHECK(todo && strstr(todo, "\"ahi\""), "typing: todo saved \"ahi\" (key + IME, once each)");
         if (todo && !strstr(todo, "\"ahi\"")) fprintf(g_out, "      todo state: %.300s\n", todo);
         free(todo);
