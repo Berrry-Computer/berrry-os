@@ -4,7 +4,6 @@ var AGENTS = require('_agents');
 var CODEX_TITLES = require('_codex_titles');
 var SEARCH = require('./_search.js');
 var PROVIDER_LABEL = { claude: 'Claude', codex: 'Codex', fx: 'Fx' };
-var AGENT_HANDOFF = '.agent-handoff.json';
 
 var META_PREFIXES = [
   '<command-name>', '<command-message>', '<command-args>',
@@ -136,7 +135,7 @@ module.exports = {
     env.state.focus = null;
     _listCache = null;
     // Stale-handoff guard: if a previous nav was abandoned, clear before user can re-enter terminal naked.
-    env.fs.write(AGENT_HANDOFF, '');
+    AGENTS.clearHandoff(env);
   },
 
   // Input runs through onInput so keystrokes arrive on the batch path the runner
@@ -414,14 +413,13 @@ module.exports = {
     env.state.focus = null;
     var action = sessionId ? 'resume' : 'new';
     var id = sessionId || (provider === 'claude' ? _uuid() : '');
-    env.fs.write(AGENT_HANDOFF, JSON.stringify({
+    AGENTS.handoff(env, {
       provider: provider,
       action: action,
       sessionId: id,
       prompt: prompt || '',
-      cwd: AGENTS.agentCwd(env, provider),
-      ts: Date.now()
-    }));
+      cwd: AGENTS.agentCwd(env, provider)
+    });
     env.navigate('app.terminal@full()');
   },
 

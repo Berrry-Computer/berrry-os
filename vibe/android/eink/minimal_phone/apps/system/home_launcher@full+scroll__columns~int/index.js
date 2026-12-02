@@ -19,7 +19,6 @@ var _metaPrefixes = [
   '<environment_context>', '<permissions instructions>', 'Caveat:'
 ];
 
-var _AGENT_HANDOFF = '.agent-handoff.json';
 
 // v4 uuid (Math.random is fine for naming a session).
 function _agentUuid() {
@@ -36,14 +35,13 @@ function _launchAgentSession(env, sessionId, prompt, provider) {
   provider = provider || _agents.defaultProvider(env);
   var action = sessionId ? 'resume' : 'new';
   var id = sessionId || (provider === 'claude' ? _agentUuid() : '');
-  env.fs.write(_AGENT_HANDOFF, JSON.stringify({
+  _agents.handoff(env, {
     provider: provider,
     action: action,
     sessionId: id,
     prompt: prompt || '',
-    cwd: _agents.agentCwd(env, provider),
-    ts: Date.now()
-  }));
+    cwd: _agents.agentCwd(env, provider)
+  });
   env.navigate('app.terminal@full()');
 }
 

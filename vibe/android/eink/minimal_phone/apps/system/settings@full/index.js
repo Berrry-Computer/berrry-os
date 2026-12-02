@@ -72,9 +72,7 @@ module.exports = {
       if (hit === 'open_limits') { env.navigate('app.limits@full()'); return true; }
       if (hit === 'gh_login') {
         // The terminal runs it in a fresh tab (provider 'shell' handoff).
-        env.fs.write('.agent-handoff.json', JSON.stringify({
-          provider: 'shell', action: 'new', command: GH_LOGIN, ts: Date.now()
-        }));
+        require('_agents').handoff(env, { provider: 'shell', action: 'new', command: GH_LOGIN });
         env.navigate('app.terminal@full()');
         return true;
       }
