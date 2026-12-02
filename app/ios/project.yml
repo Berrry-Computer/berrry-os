@@ -185,6 +185,10 @@ targets:
       - path: ../../build/ios-resources/fonts
         type: folder
         buildPhase: resources
+      # LICENSE + NOTICE.md (scripts/build-ios.sh).
+      - path: ../../build/ios-resources/legal
+        type: folder
+        buildPhase: resources
     info:
       path: Info.plist
       properties:

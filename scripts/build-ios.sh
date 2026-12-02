@@ -17,9 +17,14 @@ if [[ ! -f tools/kindle/artifacts/quickjs-2026-06-04/quickjs.c ]]; then
 fi
 sh tools/kindle/patch-quickjs.sh tools/kindle/artifacts/quickjs-2026-06-04
 mkdir -p build/ios-resources/widgets build/ios-resources/fonts
-# Bundle source only. Never copy personal data, caches, credentials or state.
-rsync -a --delete --include='*/' --include='*.js' --include='link-params' --exclude='*' \
+# Bundle source only. Never copy personal data, caches, credentials or state,
+# nor the Windows programs a host run fetched into data/wine/ (app.wine
+# downloads those on the device: docs/berrry-wine.md, "Windows content").
+rsync -a --delete --exclude='data/wine/' --include='*/' --include='*.js' --include='link-params' --exclude='*' \
   vibe/android/eink/minimal_phone/ build/ios-resources/widgets/
+# Our license and the third-party notices, in the bundle under legal/.
+rm -rf build/ios-resources/legal && mkdir -p build/ios-resources/legal
+cp LICENSE NOTICE.md build/ios-resources/legal/
 node tools/ios/prepare-font-resources.mjs
 # WASI tools run by wasm3 as ordinary commands; built once, then reused.
 if [[ ! -d build/wasi-tools/bin ]]; then
