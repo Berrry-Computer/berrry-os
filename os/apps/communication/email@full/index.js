@@ -656,7 +656,7 @@ module.exports = {
     for (var i = scrollY; i < lines.length && i < scrollY + visLines + 1; i++) {
       var curLineY = bodyTop + GAP + (i - scrollY) * lineH;
       ctx.fillText(lines[i], PAD + GAP, curLineY);
-      if (s.composeFocus === 'body' && i === cl && Math.floor(Date.now() / 500) % 2 === 0) {
+      if (s.composeFocus === 'body' && i === cl && (!layersAnimate(env) || Math.floor(Date.now() / 500) % 2 === 0)) {
         var cc2 = Math.min(s.composeCursorCol, lines[i].length);
         ctx.fillRect(PAD + GAP + ctx.measureText(lines[i].slice(0, cc2)).width, curLineY, 2, lm.height);
       }
@@ -671,7 +671,7 @@ module.exports = {
     var sendLabel = s.serverUrl ? 'Send' : 'Save draft';
     drawButton(ctx, env, sendLabel, PAD, sendY, W - PAD * 2, sendBtnH, 'send_btn', { filled: canSend, size: FONT.body });
 
-    env.timer(500 - (Date.now() % 500) + 10);
+    if (layersAnimate(env)) env.timer(500 - (Date.now() % 500) + 10);
   },
 
   _wrapText: function(ctx, text, maxW) {

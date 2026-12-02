@@ -1402,7 +1402,7 @@ module.exports = {
   render: function (ctx, env) {
     var s = env.state;
     if (s.auto && !s.gameOver) {
-      env.timer(500);
+      env.timer(!layersAnimate(env) ? 2500 : 500);
       if (env.system.time - (s.lastAuto || 0) >= 2500) { s.lastAuto = env.system.time; nextYear(s); }
     } else env.cancelTimers();
     render(ctx, env, s);

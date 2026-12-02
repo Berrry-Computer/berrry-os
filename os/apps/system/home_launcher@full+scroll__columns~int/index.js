@@ -125,11 +125,25 @@ function _capReason(missing) {
 // Tiles marked `dev: true` are developer/test tooling; they only show while
 // the "Developer tools" setting (data/settings.json, written by app.settings)
 // is on. Re-read every render so toggling it repaints on return.
+// `devTree: true` tiles open an app under dev/, whose specs resolve only in
+// Dev mode (engine/modules.c): they show whenever the code tree is the Dev one.
 function _withoutDevApps(env, apps) {
-  if (devToolsEnabled(env)) return apps;
+  var tools = devToolsEnabled(env), tree = devMode(env);
   var out = [];
-  for (var i = 0; i < apps.length; i++) if (!apps[i].dev) out.push(apps[i]);
+  for (var i = 0; i < apps.length; i++) {
+    if (apps[i].dev && !tools) continue;
+    if (apps[i].devTree && !tree) continue;
+    out.push(apps[i]);
+  }
   return out;
+}
+
+// Page-0 agent-track tick: 5 s status pulse; while a changed track flashes
+// (1.4 s inverted) a 500 ms tick ends it on time on VSYNC, and on INK one
+// 1.5 s tick lands the un-invert in a single panel refresh.
+function _boxTrackTickMs(env) {
+  if (!env.scratch('boxTrackFlashActive')) return 5000;
+  return layersAnimate(env) ? 500 : 1500;
 }
 
 function _appsForEnv(env, apps) {
@@ -672,6 +686,9 @@ module.exports = {
       { spec: 'app.sound@full()', label: 'Sound', section: 'More', requires: ['volumeStatus'] },
       { spec: 'app.sysinfo@full()', label: 'System', section: 'More' },
       { spec: 'app.sysmon@full()', label: 'Monitor', section: 'More' },
+      // The interactive manual (dev/manual@full): out of Developer tools so it
+      // is findable, but it lives in the Dev-mode tree (devTree).
+      { spec: 'app.manual@full()', label: 'Help', section: 'More', devTree: true },
       // Windows programs (docs/berrry-wine.md); only hosts built with the guest.
       { spec: 'app.wine@full()', label: 'Windows', section: 'More', requires: ['wine'] },
       { spec: 'app.soccer@full()', label: 'Soccer', section: 'More', requires: ['network'] },
@@ -708,7 +725,6 @@ module.exports = {
       { spec: 'app.einktune@full()', label: 'E-ink', section: 'Developer', dev: true, requires: ['androidJni'] },
       { spec: 'app.inklab@full()', label: 'Ink Lab', section: 'Developer', dev: true },
       { spec: 'app.jobs@full()', label: 'Jobs', section: 'Developer', dev: true },
-      { spec: 'app.manual@full()', label: 'Manual', section: 'Developer', dev: true },
       { spec: 'app.keydebug@full()', label: 'KeyDbg', section: 'Developer', dev: true, requires: ['hardwareKeyboard'] },
       // Lab -- test and demo apps, their own page so they are one swipe from
       // each other and not mixed into the tools above (also dev-only).
@@ -745,6 +761,7 @@ module.exports = {
       var launchApp = s.apps[parseInt(input.hit.slice(4))];
       if (!launchApp) return false;
       if (launchApp.dev && !devToolsEnabled(env)) return false;
+      if (launchApp.devTree && !devMode(env)) return false;
       var missing = _missingCaps(env, launchApp);
       if (missing.length) {
         env.navigate('app.kindle.unsupported@full()', {
@@ -1357,7 +1374,7 @@ module.exports = {
       if (env.cacheShared) env.cacheShared('_modalHdr', { title: 'Agent Track Status' });
       ctx.clear('#FFFFFF');
       this._drawAgentTrack(ctx, env, 0, env.h, true);
-      env.timer(env.scratch('boxTrackFlashActive') ? 500 : 5000);
+      env.timer(_boxTrackTickMs(env));
       return;
     }
 
@@ -1378,7 +1395,7 @@ module.exports = {
     // Dashboard agent status needs a live-ish pulse; other pages can tick at minute boundaries.
     var now = m.now;
     if (s.page === 0) {
-      env.timer(env.scratch('boxTrackFlashActive') ? 500 : 5000);
+      env.timer(_boxTrackTickMs(env));
     } else {
       var msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
       env.timer(Math.max(1000, msToNextMin));

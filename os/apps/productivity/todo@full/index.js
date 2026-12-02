@@ -220,7 +220,7 @@ module.exports = {
       var iy = ly.y + vi * rowH;
       var midY = iy + Math.floor(rowH / 2);
 
-      drawPaperCard(ctx, it, iy, W, rowH);
+      drawPaperCard(ctx, it, iy, W, rowH, env);
 
       // Checkbox
       var checkX = PAD;
@@ -263,11 +263,21 @@ module.exports = {
 
 // A row as a cream paper card with a drop shadow; a few faint, fixed flecks
 // (seeded by the item id) suggest paper without obscuring the text.
-function drawPaperCard(ctx, it, iy, W, rowH) {
+function drawPaperCard(ctx, it, iy, W, rowH, env) {
   var cardX = PAD / 2;
   var cardY = iy + GAP / 2;
   var cardW = W - PAD;
   var cardH = rowH - GAP;
+  if (env && !layersAnimate(env)) {
+    // e-ink: plain white card, RULE outline, no shadow or tint
+    ctx.setColor('#ffffff');
+    ctx.fillRect(cardX, cardY, cardW, cardH);
+    ctx.setColor('#000000');
+    ctx.setLineWidth(RULE);
+    ctx.strokeRect(cardX, cardY, cardW, cardH);
+    ctx.setLineWidth(1);
+    return;
+  }
   ctx.setColor('#d9d4bb');
   ctx.fillRect(cardX + 3, cardY + 3, cardW, cardH);
   ctx.setColor('#fff9d9');
@@ -371,7 +381,7 @@ function todoTree(env) {
       var it = items[vi + scroll];
       var iy = listY + vi * rowH;
       var midY = iy + Math.floor(rowH / 2);
-      drawPaperCard(ctx, it, iy, W, rowH);
+      drawPaperCard(ctx, it, iy, W, rowH, env);
 
       // Checkbox
       var checkX = PAD;

@@ -29,10 +29,14 @@ function finish(env) {
   env.back();
 }
 
+// Host copy from env.capabilities (absent = the Android reference phone),
+// never env.system.platform. The vibe-testbed runner IS the Kindle host, so
+// its renders show the Kindle line on every geometry; a phone shows its own.
 function welcomeText(env) {
-  if (isKindle(env)) return 'A calm home for your Kindle. Big text, no feeds, an agent when you need one.';
+  var caps = env.capabilities;
+  if (caps && caps.kindle === true) return 'A calm home for your Kindle. Big text, no feeds, an agent when you need one.';
   if (isEinkSlow(env)) return 'A calm phone for e-ink. Big text, no feeds, an agent when you need one.';
-  if (env.capabilities && env.capabilities.ios === true) return 'A calm, paper-like home. Big text, no feeds, an agent when you need one.';
+  if (caps && caps.ios === true) return 'A calm, paper-like home. Big text, no feeds, an agent when you need one.';
   return 'A calm, paper-like phone. Big text, no feeds, an agent when you need one.';
 }
 

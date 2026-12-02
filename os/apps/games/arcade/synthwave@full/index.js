@@ -665,7 +665,7 @@ function tree(env) {
   }).enter(STILL_ENTER));
 
   if (g.phase !== 'run') {
-    var cr = cardRect(gm);
+    var cr = cardRect(gm, g, best, env);
     nodes.push(ui.canvas({
       key: 'card', x: cr.x, y: cr.y, w: cr.w, h: cr.h, z: 110,
       deps: [g.phase, g.score, best, ink, cr.w, cr.h], transition: CUT,
@@ -695,8 +695,40 @@ function tree(env) {
   return ui.zstack({ key: ROOT }, nodes);
 }
 
-function cardRect(gm) {
-  var w = Math.min(gm.W - PAD * 4, 620), h = FONT.heading + FONT.body * 4 + GAP * 9;
+// The intro / wreck card's words. Sized from measured text (not FONT.* as
+// pixels, not a 620 px cap): on a 420 dpi screen the old fixed card cut every
+// line to "...".
+function cardText(gm, g, best) {
+  var title = g.phase === 'crashed' ? 'WRECKED' : gm.ink ? 'PHOTO FINISH' : 'SYNTHWAVE RACER';
+  var msg;
+  if (g.phase === 'crashed') msg = ['Score ' + g.score + (g.score >= best && g.score > 0 ? '  ·  new best' : '  ·  best ' + best), 'Tap to race again'];
+  else if (gm.ink) msg = ["A paper screen can't show a race,", 'so this one moves when you do:', 'each tap is one step. Dodge the bars.'];
+  else msg = ['Dodge the barriers, grab the diamonds.', 'Tap a side or drag to steer.', 'Tap to start'];
+  return { title: title, msg: msg };
+}
+
+// Lay the card out with measurer M ({font, measure}): wraps each message
+// line to the card width, returns {w, h, titleH, lineH, lines}.
+function cardLayout(M, gm, g, best) {
+  var t = cardText(gm, g, best), maxW = gm.W - PAD * 4;
+  M.font(FONT.heading, 'bold');
+  var tm = M.measure(t.title), titleH = Math.ceil(tm.height);
+  M.font(FONT.body);
+  var widest = tm.width, lineH = Math.ceil(M.measure('Mg').height);
+  for (var i = 0; i < t.msg.length; i++) widest = Math.max(widest, M.measure(t.msg[i]).width);
+  var w = Math.min(maxW, Math.ceil(widest) + PAD * 2);
+  var lines = [];
+  var mc = M.ctx;
+  for (var j = 0; j < t.msg.length; j++) {
+    if (M.measure(t.msg[j]).width <= w - PAD * 2) lines.push(t.msg[j]);
+    else lines = lines.concat(wrapText(mc, t.msg[j], w - PAD * 2));
+  }
+  var h = GAP * 3 + titleH + GAP * 2 + lines.length * (lineH + GAP) + GAP * 3;
+  return { w: w, h: h, title: t.title, titleH: titleH, lineH: lineH, lines: lines };
+}
+
+function cardRect(gm, g, best, env) {
+  var L = cardLayout(_uiMeasurer(env), gm, g, best), w = L.w, h = L.h;
   return { x: Math.round((gm.W - w) / 2), y: Math.round(gm.top + gm.sh * 0.52 - h / 2), w: w, h: h };
 }
 
@@ -742,20 +774,19 @@ function drawCard(c, gm, cr, g, best) {
   c.setLineWidth(RULE * 2);
   c.strokeRect(2, 2, w - 4, h - 4);
   c.setLineWidth(1);
+  var M = { font: function (s, f) { c.setFont(s, f); }, measure: function (t) { return c.measureText(t); } };
+  M.ctx = c;
+  var L = cardLayout(M, gm, g, best);
   var y = GAP * 3, fg = ink ? '#000000' : '#FFFFFF';
   c.setColor(ink ? '#000000' : NEON.sun0);
   c.setFont(FONT.heading, 'bold');
-  centerText(c, g.phase === 'crashed' ? 'WRECKED' : ink ? 'PHOTO FINISH' : 'SYNTHWAVE RACER', y, w);
-  y += FONT.heading + GAP * 2;
+  centerText(c, truncateText(c, L.title, w - PAD * 2), y, w);
+  y += L.titleH + GAP * 2;
   c.setColor(fg);
   c.setFont(FONT.body);
-  var msg;
-  if (g.phase === 'crashed') msg = ['Score ' + g.score + (g.score >= best && g.score > 0 ? '  ·  new best' : '  ·  best ' + best), 'Tap to race again'];
-  else if (ink) msg = ["A paper screen can't show a race,", 'so this one moves when you do:', 'each tap is one step. Dodge the bars.'];
-  else msg = ['Dodge the barriers, grab the diamonds.', 'Tap a side or drag to steer.', 'Tap to start'];
-  for (var i = 0; i < msg.length; i++) {
-    centerText(c, truncateText(c, msg[i], w - PAD * 2), y, w);
-    y += FONT.body + GAP;
+  for (var i = 0; i < L.lines.length; i++) {
+    centerText(c, truncateText(c, L.lines[i], w - PAD * 2), y, w);
+    y += L.lineH + GAP;
   }
 }
 

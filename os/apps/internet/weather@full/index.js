@@ -1043,11 +1043,8 @@ function wxDrawBody(ctx, env, m) {
     ctx.setFont(FONT.body);
     centerText(ctx, c.error || (netUnavailable(env) ? NET_OFFLINE_MSG
       : (c.lat == null ? 'Finding your location...' : 'Loading...')), y + 40, W);
-    if (c.error && c.errorDetail) {
-      ctx.setFont(FONT.small);
-      centerText(ctx, c.errorDetail, y + 40 + uiSize(30, env, { min: 26, max: 52 }), W);
-      ctx.setFont(FONT.body);
-    }
+    // The raw transport text (c.errorDetail, "curl exit 6") goes to env.log
+    // only, where fetchForCity already writes it: the screen keeps one line.
     if (c.error) {
       // A failed fetch is otherwise a dead end on touch-only phones (the
       // only reload was the 'r' key): offer Retry, and retry once a minute

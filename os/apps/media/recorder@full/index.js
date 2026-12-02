@@ -126,7 +126,7 @@ function recorderTree(env) {
     }
   }).enter({ opacity: 1, scale: 1 }));
   y += clockH;
-  if (recording) env.timer(200);
+  if (recording) env.timer(!layersAnimate(env) ? 1000 : 200);
 
   // Controls: Record/Stop, the error line, the rule and the list's label.
   var bigBtnW = Math.max(200, FONT.body * 8);

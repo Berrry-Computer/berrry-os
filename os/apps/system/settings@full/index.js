@@ -76,6 +76,12 @@ module.exports = {
       if (hit === 'open_rescue' && env.system && env.system.rescue) { env.system.rescue('settings'); return true; }
       if (hit === 'open_einktune') { env.navigate('app.einktune@full()'); return true; }
       if (hit === 'open_limits') { env.navigate('app.limits@full()'); return true; }
+      // Shortcuts to the apps behind the settings (gated in settingsTree).
+      if (hit && hit.indexOf('open_app:') === 0) {
+        var link = APP_LINKS[parseInt(hit.slice(9), 10)];
+        if (link && appLinkAvailable(env, link)) { env.navigate(link.spec); return true; }
+        return false;
+      }
       if (hit === 'gh_login') {
         // The terminal runs it in a fresh tab (provider 'shell' handoff).
         require('_agents').handoff(env, { provider: 'shell', action: 'new', command: GH_LOGIN });
@@ -138,8 +144,8 @@ function settingsTree(env) {
   // Settings items
   var items = [
     { key: 'clockFormat', label: 'Clock format', options: ['12h', '24h'] },
-    { key: 'refreshRate', label: 'E-ink refresh', options: ['fast', 'normal', 'quality'] },
-    { key: 'fontSize', label: 'Font size', options: ['small', 'medium', 'large'] },
+    // refreshRate / fontSize stay in the saved state but have no rows: nothing
+    // reads them yet (E-ink tune below is the working refresh control).
     { key: 'devTools', label: 'Developer tools', options: ['off', 'on'] },
   ];
   // Where tapped links/addresses go: Berrry's Browser + Map, or Android's
@@ -149,10 +155,6 @@ function settingsTree(env) {
   var provs = AGENTS.launchable(env);
   if (provs.length > 1) items.push({ key: 'agent', label: 'Agent', options: provs, value: AGENTS.defaultProvider(env),
                                      labels: provs.map(function (p) { return AGENTS.shortLabel(p); }) });
-  // Refresh modes mean nothing on an LCD host (iOS, colour phones).
-  if (!isEinkSlow(env) && env.capabilities && env.capabilities.eink === false) {
-    items = items.filter(function (item) { return item.key !== 'refreshRate'; });
-  }
 
   // Round 4 rows: label on the left, the options as joined keys on the
   // right (drawSegmented), the current one on. Keys keep a natural height.
@@ -196,6 +198,11 @@ function settingsTree(env) {
   if (hostSupports(env, 'androidJni')) blocks.push(linkBlock('E-ink tune', 'open_einktune'));
   // gh ships in the Android bootstrap only (not iOS or the Kindle yet).
   if (hostSupports(env, 'androidJni') && hostSupports(env, 'terminal')) blocks.push(linkBlock('GitHub sign-in', 'gh_login'));
+  // Wi-Fi, Sound, System, Help: the same apps the launcher tiles open, gated
+  // the same way (a host without the capability gets no row).
+  for (var li = 0; li < APP_LINKS.length; li++) {
+    if (appLinkAvailable(env, APP_LINKS[li])) blocks.push(linkBlock(APP_LINKS[li].label, 'open_app:' + li));
+  }
 
   // About section: one caps label, no rules around it, then the facts.
   var batLvl = batteryLevel(env);  // null until JNI read lands -> shows N/A
@@ -203,24 +210,30 @@ function settingsTree(env) {
   // 1236x1648 @300dpi and used to be described as 600x800.
   var scr = env.screen || {};
   var dpi = scr.dpi ? ' @' + scr.dpi + 'dpi' : '';
-  var infoLines = [
+  var infoRaw = [
     versionLine(env),
     // Panel type, not an assumption: Vibe also runs on fast colour phones,
     // where "e-ink" here was simply a lie.
     'Display: ' + W + ' x ' + H + dpi + (isEinkSlow(env) ? ' e-ink' : ' LCD'),
     'Battery: ' + (batLvl != null ? batLvl + '%' : 'N/A'),
   ];
+  // Wrap each fact to the width: a long dev versionName ran off the screen.
   var mc = env._ctx;
   mc.save();
   mc.setFont(FONT.body);
   var infoLineH = textHeight(mc) + GAP;
+  var infoLines = [];
+  for (var ii = 0; ii < infoRaw.length; ii++) {
+    var wl = wrapText(mc, infoRaw[ii], W - PAD * 2);
+    for (var wj = 0; wj < wl.length; wj++) infoLines.push(wl[wj]);
+  }
   mc.restore();
   var aboutTop = GAP * 3;
   blocks.push({ h: aboutTop + FONT.label + GAP + infoLines.length * infoLineH + GAP, sig: infoLines, draw: function (ctx, ry) {
     var iy = sectionLabel(ctx, env, 'About', ry + aboutTop);
     ctx.setColor('#000000');
     ctx.setFont(FONT.body);
-    for (var i = 0; i < infoLines.length; i++) ctx.fillText(infoLines[i], PAD, iy + i * infoLineH);
+    for (var i = 0; i < infoLines.length; i++) ctx.fillText(infoLines[i], PAD, iy + i * infoLineH, W - PAD * 2);
   } });
   // Android only: the release manifest + APK are Android builds.
   if (!env.capabilities) blocks.push(linkBlock(updateLabel(env), 'software_update'));
@@ -280,6 +293,23 @@ var GH_LOGIN = "gh auth login -h github.com -p https -w && gh auth setup-git" +
   " && git config --global user.name \"$(gh api user --jq '.name // .login')\"" +
   " && git config --global user.email \"$(gh api user --jq '.email // \"\\(.id)+\\(.login)@users.noreply.github.com\"')\"" +
   " && echo \"Signed in: $(git config --global user.name) <$(git config --global user.email)>\"";
+
+// Rows that open another app. `requires` matches the launcher tile's (a
+// capability must be advertised; absent capabilities = Android has it);
+// `devTree` = the app lives under dev/, which only resolves in Dev mode.
+var APP_LINKS = [
+  { spec: 'app.wifi@full()', label: 'Wi-Fi & connectivity', requires: ['networkStatus'] },
+  { spec: 'app.sound@full()', label: 'Sound', requires: ['volumeStatus'] },
+  { spec: 'app.sysinfo@full()', label: 'System info' },
+  { spec: 'app.manual@full()', label: 'Help', devTree: true },
+];
+function appLinkAvailable(env, link) {
+  if (link.devTree && !devMode(env)) return false;
+  var caps = env.capabilities;
+  if (!caps || !link.requires) return true;
+  for (var i = 0; i < link.requires.length; i++) if (!caps[link.requires[i]]) return false;
+  return true;
+}
 
 var PLATFORM_NAMES = { android: 'Android', ios: 'iOS', kindle: 'Kindle' };
 function versionLine(env) {

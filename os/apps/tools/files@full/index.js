@@ -255,7 +255,10 @@ function filesTree(env) {
   mc.setFont(FONT.body);
   var fieldH = uiTouchSize(env, 64, { min: 60, max: 82 });
   var topW = Math.max(uiTouchSize(env, 64, { min: 62, max: 90 }), buttonWidth(mc, 'Home'));
-  var goW = Math.max(uiTouchSize(env, 56, { min: 56, max: 78 }), buttonWidth(mc, 'Go'));
+  // Go is drawn filled (bold): measure it bold, with a GAP of slack, or a
+  // 420 dpi screen cuts it to "..." inside its own button.
+  mc.setFont(FONT.body, 'bold');
+  var goW = Math.max(uiTouchSize(env, 56, { min: 56, max: 78 }), buttonWidth(mc, 'Go') + GAP * 2);
   mc.restore();
   var inputCols = layoutX(PAD, W - PAD * 2).split([topW, -1, goW], GAP);
   var fieldY = y;

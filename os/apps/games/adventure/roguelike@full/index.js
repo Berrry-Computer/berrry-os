@@ -331,6 +331,11 @@ function layoutMap(env, mapX, mapW, mapH, originY, pc, pr) {
   // across, or 14 rows down when the panel is wide (landscape).
   var panel = Math.min(Math.floor(innerW / 18), Math.floor(innerH / 14));
   var cell = Math.max(fit, Math.min(Math.max(uiMm(env, 5), panel), Math.floor(innerW / 14)));
+  // A tall phone (1084x2412) ran out of columns long before rows: 14 columns
+  // across left all 20 rows in the top ~2/3 of the frame, tiny glyphs in a big
+  // empty box. There, trade columns (down to 11, the camera follows) for a
+  // bigger cell until the 20 rows fill the height.
+  if (innerH > innerW * 1.6) cell = Math.max(cell, Math.min(Math.floor(innerH / DROWS), Math.floor(innerW / 11)));
   _cellW = cell;
   _cellH = cell;
   _viewCols = Math.min(DCOLS, Math.floor(innerW / cell));

@@ -36,7 +36,7 @@ function groupTree(env) {
   // ── poll ──
   var due = env.cache('groupDue') || 0;
   if (now >= due) { env.cache('groupDue', now + POLL_MS); fetchGroup(env); }
-  env.timer(2000);
+  env.timer(!layersAnimate(env) ? 10000 : 2000);
   var gd = env.cache('group');
   var rows = (gd && gd.ok) ? gd.rows : null;
 

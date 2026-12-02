@@ -1119,7 +1119,14 @@ module.exports = {
 
     // Footer: Prev / page dots / Next.
     var bw = Math.round(uiSize(120, env, { min: 104 })), by = G.footY;
+    // drawButton paints with the current colour and font, which the night
+    // pass (drawNightCPU / drawHiddenCPU) leaves at whatever it drew last, so
+    // Prev and Next came out in that colour (white on e-ink): reset both.
+    ctx.setAlpha(1);
+    ctx.setFont(FONT.body);
+    ctx.setColor(P.text);
     if (p > 0) drawButton(ctx, env, 'Prev', PAD, by, bw, G.btnH, 'prev');
+    ctx.setColor(P.text);
     if (p < PAGES.length - 1) drawButton(ctx, env, 'Next', env.w - PAD - bw, by, bw, G.btnH, 'next', { filled: true });
     var dr = Math.max(6, Math.round(G.k * 0.9)), gap = dr * 4;
     var dx = Math.round(env.w / 2 - (PAGES.length - 1) * gap / 2), dy = by + Math.round(G.btnH / 2);

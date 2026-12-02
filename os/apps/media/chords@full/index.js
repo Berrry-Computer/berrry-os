@@ -1535,7 +1535,7 @@ function chordsTree(env) {
     activeChord = vis.chord;
     activeStringsByChord = vis.strings;
     s.streamIdx = activeIdx;
-    env.timeout(45);
+    env.timeout(!layersAnimate(env) ? 1000 : 45);
   } else if (s.playUntil && nowMs < s.playUntil && s.playSeq && s.playBounds) {
     var el = Math.max(0, nowMs - s.playStart), idx = 0;
     while (idx < s.playBounds.length && el >= s.playBounds[idx]) idx++;

@@ -134,9 +134,9 @@ function drawThumb(ctx, env, path, x, y, w, h) {
   if (info && info.width > 0 && info.height > 0) {
     var cover = Math.max(w / info.width, h / info.height);
     var dw = Math.round(info.width * cover), dh = Math.round(info.height * cover);
-    env.image(path, x + Math.floor((w - dw) / 2), y + Math.floor((h - dh) / 2), dw, dh, { dither: 'bayer', levels: 8 });
+    env.image(path, x + Math.floor((w - dw) / 2), y + Math.floor((h - dh) / 2), dw, dh, (!layersAnimate(env) ? { dither: 'bayer', levels: 8 } : undefined));
   } else {
-    env.image(path, x, y, w, h, { dither: 'bayer', levels: 8 });
+    env.image(path, x, y, w, h, (!layersAnimate(env) ? { dither: 'bayer', levels: 8 } : undefined));
   }
   ctx.unclip();
 }

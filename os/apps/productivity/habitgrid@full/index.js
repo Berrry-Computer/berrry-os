@@ -69,12 +69,15 @@ module.exports = {
     try { d = db(env); d.fresh(); }
     catch (e) { drawEmptyState(ctx, env, y, { title: 'Cannot open the sheet', body: String(e.message || e) }); return; }
     var hs = habits(d), ds = days(), nameW = Math.round(W * 0.3), cw = (W - PAD * 2 - nameW) / 7, rowH = u(64);
-    ctx.setFont(FONT.small, 'bold');
-    ds.forEach(function (dd, i) {
-      var t = 'SMTWTFS'[dd.getDay()] + dd.getDate();
-      ctx.fillText(t, PAD + nameW + i * cw + (cw - ctx.measureText(t).width) / 2, y);
-    });
-    y += FONT.small + GAP * 2;
+    // The day header only over a grid: with no habits it sat on the empty state.
+    if (hs.length) {
+      ctx.setFont(FONT.small, 'bold');
+      ds.forEach(function (dd, i) {
+        var t = 'SMTWTFS'[dd.getDay()] + dd.getDate();
+        ctx.fillText(t, PAD + nameW + i * cw + (cw - ctx.measureText(t).width) / 2, y);
+      });
+      y += FONT.small + GAP * 2;
+    }
     if (!hs.length) drawEmptyState(ctx, env, y, { title: 'No habits yet', body: 'Tap + Habit. Every check-in is a row in ' + sheet(env) + '.', action: { label: '+ Habit', id: 'add' } });
     hs.forEach(function (h) {
       if (y + rowH > env.h - u(60)) return;
@@ -101,6 +104,6 @@ module.exports = {
       drawButton(ctx, env, 'Cancel', PAD, top + u(84), kw, u(52), 'cancel');
       drawButton(ctx, env, 'Add', PAD + kw + GAP, top + u(84), kw, u(52), 'ok', { filled: true });
     }
-    env.timer(2000);   // re-armed each frame: pick up outside edits (d.fresh)
+    env.timer(!layersAnimate(env) ? 10000 : 2000);   // re-armed each frame: pick up outside edits (d.fresh)
   }
 };

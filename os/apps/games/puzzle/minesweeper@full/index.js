@@ -335,11 +335,10 @@ module.exports = {
     var btnW = Math.min(W - PAD * 2, uiTouchSize(env, 560, { min: Math.min(560, W - PAD * 2), max: 760 }));
     var btnH = uiTouchSize(env, 62, { min: 56, max: 84 });
     var gap = uiTouchSize(env, 20, { min: GAP * 2, max: GAP * 4 });
-    var blockH = FONT.title + gap * 2 + btnH * 3 + gap * 2;
-    // Optically centre the block in the free area. 0.24 was tuned for the
-    // 800px phone; on the 1648px Kindle it stranded the buttons in the top
-    // third with ~760px of blank screen underneath.
-    var by = y + Math.max(GAP * 3, Math.floor((env.h - y - blockH) * 0.38));
+    // Anchored under the header like every other menu screen. Centring it in
+    // the free area floated the block ~700 px down a 1084x2412 phone (and
+    // stranded it mid-screen on the Kindle) with nothing above it.
+    var by = y + PAD * 2;
     centerText(ctx, 'Choose difficulty', by, W);
 
     var bx = Math.floor((W - btnW) / 2);

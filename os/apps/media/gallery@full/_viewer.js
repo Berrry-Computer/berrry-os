@@ -94,9 +94,9 @@ function drawPhoto(ctx, env, path, g, z, dx, dy) {
   ctx.fillRect(dx, dy, g.W, g.h);
   if (g.iw > 0 && g.ih > 0) {
     var R = photoRect(g, z);
-    env.image(path, R.x + dx, R.y - g.top + dy, R.w, R.h, { dither: 'bayer', levels: 8 });
+    env.image(path, R.x + dx, R.y - g.top + dy, R.w, R.h, (!layersAnimate(env) ? { dither: 'bayer', levels: 8 } : undefined));
   } else {
-    env.image(path, dx, dy, g.W, g.h, { dither: 'bayer', levels: 8 });
+    env.image(path, dx, dy, g.W, g.h, (!layersAnimate(env) ? { dither: 'bayer', levels: 8 } : undefined));
   }
 }
 
@@ -118,7 +118,7 @@ function ensureCards(env) {
       c.setColor('#FFFFFF');
       c.fillRect(0, 0, tw, th);
       var R = photoRect(g, z);
-      env.image(z.path, R.x + m, R.y - g.top + m, R.w, R.h, { dither: 'bayer', levels: 8 });
+      env.image(z.path, R.x + m, R.y - g.top + m, R.w, R.h, (!layersAnimate(env) ? { dither: 'bayer', levels: 8 } : undefined));
     };
     var id = L.paint(tw, th, paintIt, _tex || 0);
     if (!id && _tex) id = L.paint(tw, th, paintIt, 0);   // a new engine forgot the old id

@@ -259,6 +259,27 @@ function soccerCard(key, top, w, h, deps, draw) {
   }).enter({ opacity: 1, scale: 1 });
 }
 
+// League tabs: joined keys like drawSegmented, but each key as wide as its
+// label (bold, the selected look) plus an even share of the spare width.
+// Equal fifths ran "World Cup" into its key's edges on a 420 dpi phone while
+// "EPL" sat in a wide empty key. Steps the size down from FONT.small only
+// when even the label-sized keys do not fit.
+function drawLeagueTabs(ctx, env, labels, x, y, w, h, selected) {
+  var n = labels.length, lwd = uiLine(env, 2), size = FONT.small, tws = [], sum = 0;
+  for (; ; size--) {
+    ctx.setFont(size, 'bold');
+    tws = []; sum = 0;
+    for (var i = 0; i < n; i++) { tws.push(Math.ceil(ctx.measureText(labels[i]).width) + GAP * 2 + 2); sum += tws[i]; }
+    if (sum <= w || size <= FONT.tiny) break;
+  }
+  var extra = Math.max(0, Math.floor((w - sum) / n)), kx = x;
+  for (var k = 0; k < n; k++) {
+    var kw = k === n - 1 ? (x + w - kx) : tws[k] + extra + lwd;
+    drawKey(ctx, env, labels[k], kx, y, kw, h, 'tab' + k, { on: k === selected, size: size, exact: true });
+    kx += kw - lwd;
+  }
+}
+
 function soccerTree(env) {
   var s = env.state;
   var w = env.w, h = env.h;
@@ -272,7 +293,7 @@ function soccerTree(env) {
   var labels = [];
   for (var i = 0; i < LEAGUES.length; i++) labels.push(LEAGUES[i].label);
   var tabs = soccerCard('tabs', tabsY, w, Math.ceil(tabsY + tabH), [w, tabsY, tabH, s.tab, pressed], function(ctx) {
-    drawSegmented(ctx, env, labels, PAD, tabsY, w - PAD * 2, tabH, s.tab, 'tab', { size: FONT.small });
+    drawLeagueTabs(ctx, env, labels, PAD, tabsY, w - PAD * 2, tabH, s.tab);
   });
 
   var lg = LEAGUES[s.tab].id;
@@ -294,14 +315,13 @@ function soccerTree(env) {
   }
   // An error with nothing cached is the whole screen; with cached matches it
   // is one line above them.
+  // A state saved by an older build may hold the raw "curl exit N" text.
+  if (d.error && /curl exit/.test(d.error)) d = Object.assign({}, d, { error: NET_OFFLINE_MSG });
   if (d.error && !(d.matches && d.matches.length)) {
     return msg(function(ctx) {
       ctx.setFont(FONT.body);
+      // One human line; the raw transport text (d.errorDetail) is env.log only.
       ctx.fillText(d.error, PAD, listY);
-      if (d.errorDetail) {
-        ctx.setFont(FONT.small);
-        ctx.fillText(truncateText(ctx, d.errorDetail, w - PAD * 2), PAD, listY + FONT.body + GAP);
-      }
     });
   }
   if (d.error) {

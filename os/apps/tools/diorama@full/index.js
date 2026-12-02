@@ -128,8 +128,13 @@ function periodOf(theta) {
 
 function geometry(env, top) {
   var W = env.w, H = env.h;
-  var chipH = 72;
-  var hudH = chipH + GAP * 3 + FONT.small + GAP;
+  // HUD sized in dp + measured text, not raw px: at 420 dpi a 72 px chip
+  // row and a FONT.small-px footer cut the arrows and overlap the stats line.
+  var chipH = uiTouchSize(env, 72, { max: uiPx(env, 88) });
+  var M = _uiMeasurer(env);
+  M.font(FONT.small);
+  var footH = Math.ceil(M.measure('Mg').height);
+  var hudH = chipH + GAP * 3 + footH + GAP;
   var sy = top, sh = H - top - hudH;
   var m = Math.min(W, sh);
   var g = {
@@ -803,21 +808,34 @@ module.exports = {
     }
 
     // Base: the day sky under the scene, the HUD under it.
-    ctx.setColor('#bfe3f5');
+    // Blue on a color panel; plain paper on e-ink, where the light tint only
+    // dithers into a gray wash.
+    ctx.setColor(env.screen && env.screen.eink ? '#FFFFFF' : '#bfe3f5');
     ctx.fillRect(0, g.sy, g.W, g.sh);
 
     var hy = g.hudY + GAP;
     ctx.setColor('#000000');
     ctx.fillRect(0, g.hudY, g.W, RULE);
-    var arrowW = 72, gap = GAP, inner = g.W - PAD * 2 - arrowW * 2 - gap * 5;
+    // Arrows just wide enough for the glyph (touch floor still applies via
+    // chipH height); the chips share the rest at a size every label fits.
+    ctx.setFont(FONT.body);
+    var arrowW = Math.min(g.chipH, Math.max(uiMinTouchPx(env), buttonWidth(ctx, '\u25C0') + GAP * 2));
+    var gap = GAP, inner = g.W - PAD * 2 - arrowW * 2 - gap * 5;
     var chipW = Math.floor(inner / CHIPS.length), x = PAD;
+    var chipSize = FONT.body;
+    for (; chipSize > FONT.small; chipSize--) {
+      ctx.setFont(chipSize, 'bold');
+      var widest = 0;
+      for (var ci = 0; ci < CHIPS.length; ci++) widest = Math.max(widest, ctx.measureText(CHIPS[ci].label).width);
+      if (widest <= chipW - GAP * 2) break;
+    }
     ctx.setFont(FONT.body);
     drawButton(ctx, env, '◀', x, hy, arrowW, g.chipH, 'dio_left');
     x += arrowW + gap;
     var period = periodOf(s.theta);
     for (var c = 0; c < CHIPS.length; c++) {
       drawButton(ctx, env, CHIPS[c].label, x, hy, chipW, g.chipH, CHIPS[c].id,
-                 { filled: CHIPS[c].id === period });
+                 { filled: CHIPS[c].id === period, size: chipSize });
       x += chipW + gap;
     }
     drawButton(ctx, env, '▶', g.W - PAD - arrowW, hy, arrowW, g.chipH, 'dio_right');

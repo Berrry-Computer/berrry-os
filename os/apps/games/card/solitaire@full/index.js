@@ -16,7 +16,6 @@
 // suit: 0=spades(black), 1=hearts(red), 2=diamonds(red), 3=clubs(black)
 
 var SUITS = ['S','H','D','C'];
-var SUIT_SYMBOLS = ['\u2660','\u2665','\u2666','\u2663'];
 var RANKS = ['','A','2','3','4','5','6','7','8','9','10','J','Q','K'];
 
 function isRed(suit) { return suit === 1 || suit === 2; }
@@ -171,29 +170,54 @@ function roundRectPath(ctx, x, y, w, h, r, fill) {
   ctx.stroke();
 }
 
-// Draw a suit glyph. Black suits: solid black. Red suits on e-ink: a black
-// glyph whose interior is a diagonal white hatch, which reads as a crisp
-// "gray" on the monochrome panel where a solid mid-gray would dither to mud.
-// On a color host the red suits are simply red.
-function drawSuitGlyph(ctx, ch, x, y, red) {
-  if (!red) {
-    ctx.setColor('#000000');
-    ctx.fillText(ch, x, y);
-    return;
+// Draw a suit as vector shapes in the size x size box at (x, y). Text glyphs
+// (U+2660..2666) came out as '?' on a host whose font chain lacks them, so
+// the suits are circles + polygons, the same on every host. Black suits:
+// solid black. Red suits on e-ink: the black shape with a diagonal white
+// hatch, a crisp "gray" on the monochrome panel where a solid mid-gray would
+// dither to mud. On a color host the red suits are simply red.
+function suitShape(ctx, suit, x, y, s) {
+  function P(px, py) { return [x + px * s, y + py * s]; }
+  function circ(cx, cy, r) { ctx.fillCircle(x + cx * s, y + cy * s, Math.max(1, r * s)); }
+  function poly(pts) {
+    var flat = [];
+    for (var i = 0; i < pts.length; i++) { var q = P(pts[i][0], pts[i][1]); flat.push(q[0], q[1]); }
+    ctx.fillPolygon(flat);
   }
-  if (_color) {
+  if (suit === 0) {          // spade
+    circ(0.29, 0.58, 0.22); circ(0.71, 0.58, 0.22);
+    poly([[0.08, 0.54], [0.5, 0.02], [0.92, 0.54], [0.5, 0.72]]);
+    poly([[0.5, 0.6], [0.32, 0.98], [0.68, 0.98]]);
+  } else if (suit === 1) {   // heart
+    circ(0.28, 0.32, 0.24); circ(0.72, 0.32, 0.24);
+    poly([[0.05, 0.4], [0.5, 0.3], [0.95, 0.4], [0.5, 0.96]]);
+  } else if (suit === 2) {   // diamond
+    poly([[0.5, 0.0], [0.86, 0.5], [0.5, 1.0], [0.14, 0.5]]);
+  } else {                   // club
+    circ(0.5, 0.27, 0.21); circ(0.26, 0.58, 0.21); circ(0.74, 0.58, 0.21);
+    circ(0.5, 0.52, 0.14);
+    poly([[0.5, 0.5], [0.32, 0.98], [0.68, 0.98]]);
+  }
+}
+
+function drawSuitGlyph(ctx, suit, x, y, size, red) {
+  x = Math.round(x); y = Math.round(y); size = Math.max(6, Math.round(size));
+  ctx.setAntialias(true);
+  if (red && _color) {
     ctx.setColor(C_RED);
-    ctx.fillText(ch, x, y);
+    suitShape(ctx, suit, x, y, size);
     ctx.setColor('#000000');
+    ctx.setAntialias(false);
     return;
   }
-  var tm = ctx.measureText(ch);
   ctx.setColor('#000000');
-  ctx.fillText(ch, x, y);
-  ctx.clip(x, y, tm.width, tm.height);
+  suitShape(ctx, suit, x, y, size);
+  ctx.setAntialias(false);
+  if (!red) return;
+  ctx.clip(x, y, size, size);
   ctx.setColor('#FFFFFF');
-  for (var d = -tm.height; d < tm.width; d += 3) {
-    ctx.drawLine(x + d, y, x + d + tm.height, y + tm.height);
+  for (var d = -size; d < size; d += 3) {
+    ctx.drawLine(x + d, y, x + d + size, y + size);
   }
   ctx.unclip();
   ctx.setColor('#000000');
@@ -241,7 +265,6 @@ function drawCard(ctx, env, card, x, y, w, vis, id) {
     ctx.setColor('#000000');
 
     var label = RANKS[card.r];
-    var suitChar = SUIT_SYMBOLS[card.s];
     var red = isRed(card.s);
 
     // Top-left corner: rank + suit stacked tightly. Offsets scale with the
@@ -253,13 +276,13 @@ function drawCard(ctx, env, card, x, y, w, vis, id) {
     ctx.setFont(cornerFont);
     ctx.setColor(red && _color ? C_RED : '#000000');
     ctx.fillText(label, x + inset, y + cornerY);
-    drawSuitGlyph(ctx, suitChar, x + inset, y + cornerY + cornerFont, red);
+    var cornerSuit = Math.round(cornerFont * 0.8);
+    drawSuitGlyph(ctx, card.s, x + inset, y + cornerY + cornerFont + Math.round(cornerFont * 0.15), cornerSuit, red);
 
     // Large center suit: only on a card that shows its face.
     if (vis >= CARD_H_FULL * 0.46) {
-      ctx.setFont(clamp(Math.round(w * 0.46), FONT.heading, FONT.jumbo));
-      var tm = ctx.measureText(suitChar);
-      drawSuitGlyph(ctx, suitChar, x + Math.floor((w - tm.width) / 2), y + Math.floor((h - tm.height) / 2), red);
+      var bigSuit = Math.min(Math.round(w * 0.42), Math.round(h * 0.34));
+      drawSuitGlyph(ctx, card.s, x + Math.floor((w - bigSuit) / 2), y + Math.floor((h - bigSuit) / 2) + Math.round(h * 0.06), bigSuit, red);
     }
   }
   if (id) env.hitZone(x, y, w, vis, id);
@@ -286,14 +309,10 @@ function drawEmptySlot(ctx, x, y, w, h, label) {
 function layoutFor(env, s, hdrY) {
   sizeCards(env);
   var W = env.w, H = env.h;
-  var footerH = uiTouchSize(env, 56, { min: 56, max: 84 }) + GAP * 2;
-  var blockH = CARD_H_FULL + GAP + tallestPile(s.tableau);
-  // Only panels far taller than they are wide (2.2:1, not the phone's 1.33:1)
-  // bias the block toward the centre; on the phone it already fills the screen.
-  // When a column grows the block re-centres: every card and the pile
-  // outlines get a new y, which the reconciler animates -- nothing repaints.
-  var tallPanel = H / W > 1.6;
-  var topY = hdrY + 2 + (tallPanel ? Math.max(0, Math.floor((H - hdrY - footerH - blockH) * 0.35)) : 0);
+  // Anchored under the header on every panel: biasing the block toward the
+  // middle of a tall panel floated it ~650 px down a 1084x2412 phone, under
+  // empty paper, and re-centred it (moving every card) as columns grew.
+  var topY = hdrY + 2;
   var colW = Math.floor((W - PAD * 2) / 7);
   return {
     hdrY: hdrY, topY: topY, tabY: topY + CARD_H_FULL + GAP,

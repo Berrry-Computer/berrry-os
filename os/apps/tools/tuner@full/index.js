@@ -178,7 +178,7 @@ function tunerTree(env) {
   if (!micAvailable(env)) return null;
   _mic.tick(env);
   pumpAudio(env);
-  env.timer(150);
+  env.timer(!layersAnimate(env) ? 1000 : 150);
 
   var w = env.w, h = env.h, s = env.state;
   var pressed = env.input.pressed || null;  // lint-render-input: allow

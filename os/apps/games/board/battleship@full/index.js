@@ -612,16 +612,20 @@ function seaFooter(ctx, env, s, footerH, footerY, bigIsTarget, isOver) {
 
   if (s.phase === 'place') {
     var py = footerY;
+    // No keyboard (touch-only phone): a Rotate button instead of the [R] hint.
+    var touchOnly = !!(env.system && env.system.hardwareKeyboard === false);
     if (s.placeIdx < SHIPS.length) {
       var ps = SHIPS[s.placeIdx];
       // Ellipsize: at 2.6x the full hint ran off the right edge.
       ctx.setFont(FONT.body);
       var hint = 'Place ' + ps.name + ' (' + ps.size + ')  ·  ' +
-                 (s.placeHoriz ? 'Horizontal' : 'Vertical') + '  [R] rotate';
+                 (s.placeHoriz ? 'Horizontal' : 'Vertical') + (touchOnly ? '' : '  [R] rotate');
       py = textLine(ctx, truncateText(ctx, hint, BOARD_X1 - BOARD_X0), BOARD_X0, py + 14, FONT.body);
     }
     ctx.setFont(FONT.body);
-    fitButton(ctx, env, 'Auto-place', BOARD_X0, py, 'auto_place');
+    var ab = fitButton(ctx, env, 'Auto-place', BOARD_X0, py, 'auto_place');
+    if (touchOnly && s.placeIdx < SHIPS.length)
+      fitButton(ctx, env, 'Rotate', ab.x + ab.w + GAP, py, 'rotate');
     fitButton(ctx, env, 'New game', BOARD_X1, py, 'new_game', {}, 'right');
     return;
   }
@@ -794,7 +798,7 @@ module.exports = {
 
     // ── Placement keys ─────────────────────────────────────────────────────────
     if (s.phase === 'place') {
-      if (txt === 'R') s.placeHoriz = !s.placeHoriz;
+      if (txt === 'R' || hit === 'rotate') s.placeHoriz = !s.placeHoriz;
       if (hit === 'auto_place') {
         seedRng(Math.floor(Date.now()) & 0x7fffffff || 99);
         var placed = autoPlace(rngInt(0x7fffffff) || 7);

@@ -134,6 +134,19 @@ function convGeom(env) {
   for (var i = 0; i < CATEGORIES.length; i++) {
     need = Math.max(need, mc.measureText(catLabel(CATEGORIES[i])).width + uiPx(env, 24));
   }
+  // Before breaking the keys into two rows (3+2 on a 420 dpi phone), try
+  // one row at a smaller size: each label (bold when on) inside drawKey's
+  // GAP-per-side inset. Not below FONT.small.
+  var catSize = FONT.body, oneRowW = (cw0 - GAP * (CATEGORIES.length - 1)) / CATEGORIES.length;
+  if (oneRowW < need) {
+    for (var sz = FONT.body - 1; sz >= FONT.small; sz--) {
+      mc.setFont(sz, 'bold');
+      var wid = 0;
+      for (var k = 0; k < CATEGORIES.length; k++) wid = Math.max(wid, mc.measureText(catLabel(CATEGORIES[k])).width);
+      if (wid + GAP * 2 + 1 <= oneRowW) { catSize = sz; need = oneRowW; break; }
+    }
+    mc.setFont(FONT.body);
+  }
   var suffix = units[s.fromIdx];
   var sufW = mc.measureText(suffix).width;
   mc.setFont(FONT.hero, 'bold');
@@ -152,7 +165,7 @@ function convGeom(env) {
                 RULE + GAP * 2 + FONT.small + GAP + resH;
   var air = Math.max(GAP * 2, Math.min(uiPx(env, 48), Math.floor((H - PAD - y - content) / 4)));
   var fieldY = y + catRows * (kh + GAP) - GAP + air + labH;
-  return { W: W, H: H, cw0: cw0, units: units, top: y, per: per, kh: kh, fh: fh,
+  return { W: W, H: H, cw0: cw0, units: units, top: y, per: per, catSize: catSize, kh: kh, fh: fh,
            cols: cols, uRows: uRows, air: air, fieldY: fieldY, suffix: suffix, sufW: sufW };
 }
 
@@ -172,7 +185,7 @@ function convTree(env) {
       var cwk = Math.floor((cw0 - GAP * (per - 1)) / per);
       for (var c = 0; c < CATEGORIES.length; c++) {
         drawKey(ctx, env, catLabel(CATEGORIES[c]), PAD + (c % per) * (cwk + GAP),
-                y + Math.floor(c / per) * (kh + GAP), cwk, kh, 'cat_' + c, { on: c === s.catIdx });
+                y + Math.floor(c / per) * (kh + GAP), cwk, kh, 'cat_' + c, { on: c === s.catIdx, size: g.catSize });
       }
       y += Math.ceil(CATEGORIES.length / per) * (kh + GAP) - GAP + air;
 

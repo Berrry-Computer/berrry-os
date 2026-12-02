@@ -5,6 +5,40 @@ var jobs = require('./_jobs.js');
 var TIMER_ALARM_ID = 9001;
 
 var TABS = ['Clock', 'Alarm', 'Timer', 'Stopwatch'];
+
+// Header tab options with a font size every label fits at (bold, the
+// selected look). The tab band is what's left of the row after Back, so on
+// a narrow-for-its-DPI screen (1084 px at 420 dpi) FONT.body truncates
+// "Stopwatch"; step down toward FONT.small, and if even that cuts a label,
+// use the short set (Stopwatch -> Watch) at the largest size that fits.
+var TABS_SHORT = ['Clock', 'Alarm', 'Timer', 'Watch'];
+function tabHeaderOpts(env, selected, running, swRunning) {
+  function mark(list) {
+    var items = list.slice();
+    if (running) items[2] = list[2] + ' \u2022';
+    if (swRunning) items[3] = list[3] + ' \u2022';
+    return items;
+  }
+  var items = mark(TABS);
+  var hopts = { tabs: { items: items, selected: selected, idPrefix: 'tab_' } };
+  var slots = uiHeaderSlots(env, null, hopts);
+  if (!slots.tabs) return hopts;
+  var cell = Math.floor(slots.tabs.w / items.length) - GAP * 2, M = _uiMeasurer(env);
+  function fits(list, size) {
+    M.font(size, 'bold');
+    for (var i = 0; i < list.length; i++) if (M.measure(list[i]).width > cell) return false;
+    return true;
+  }
+  var size;
+  for (size = FONT.body; size >= FONT.small; size--) if (fits(items, size)) break;
+  if (size < FONT.small) {
+    items = mark(TABS_SHORT);
+    for (size = FONT.body; size > FONT.small; size--) if (fits(items, size)) break;
+    hopts.tabs.items = items;
+  }
+  if (size !== FONT.body) hopts.tabs.size = size;
+  return hopts;
+}
 var nativeAlarmGeneration = 0, nativeAlarmBusy = false, alarmDigits = '';
 function nativeClockAlert(env, method, args) {
   var generation = nativeAlarmGeneration;
@@ -261,10 +295,7 @@ function cityTime(now, offset) {
 // Round 4 header: Back, then Clock/Alarm/Timer as joined plain keys in the
 // header row (the current tab on), one rule. A running timer marks its tab.
 function drawTabBar(ctx, env, tab, running, swRunning) {
-  var items = TABS.slice();
-  if (running) items[2] = TABS[2] + ' \u2022';
-  if (swRunning) items[3] = TABS[3] + ' \u2022';
-  return drawHeader(ctx, env, null, { tabs: { items: items, selected: tab, idPrefix: 'tab_' } });
+  return drawHeader(ctx, env, null, tabHeaderOpts(env, tab, running, swRunning));
 }
 
 // A section row drawn at y: a caps section label at the left, a plain 2px
@@ -875,10 +906,7 @@ function stopwatchTabTree(env, y, kids) {
 // bar header, the iOS alarm notice, the current tab.
 function clockTree(env) {
   var s = env.state;
-  var items = TABS.slice();
-  if (s.timerRunning) items[2] = TABS[2] + ' •';
-  if (s.swRunning) items[3] = TABS[3] + ' •';
-  var hopts = { tabs: { items: items, selected: s.tab, idPrefix: 'tab_' } };
+  var hopts = tabHeaderOpts(env, s.tab, s.timerRunning, s.swRunning);
   var kids = [ui.header(env, null, hopts)];
   var y = uiHeaderSlots(env, null, hopts).top;
   if (env.alarms && ((s.tab === 1 || s.tab === 2) || s.nativeAlarmError)) {

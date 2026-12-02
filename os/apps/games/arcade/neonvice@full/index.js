@@ -313,15 +313,17 @@ function city(c,env,p,gm) {
 }
 function minimap(c,env,p,gm) {
   var w=110,x=gm.w-w-20,y=82;
-  panel(c,p,x-8,y-8,w+16,w+35,.9);
+  // Label gets its own band under the map (it sat on the panel's bottom
+  // edge); the [M] key hint only where there is a keyboard to press it.
+  panel(c,p,x-8,y-8,w+16,w+40,.9);
   City.drawMini(c,p,x,y,w);
   var t=target();box(c,x+t[0]/SIZE*w-3,y+t[1]/SIZE*w-3,6,6,G.cargo?p.gold:p.cyan);
   G.drones.forEach(function(d){box(c,x+d.x/SIZE*w-1,y+d.y/SIZE*w-1,3,3,p.pink);});
   ring(c,x+G.x/SIZE*w,y+G.y/SIZE*w,4,p.txt,2);
   ring(c,x+City.garage[0]/SIZE*w,y+City.garage[1]/SIZE*w,3,p.cyan,1);
   if(G.rival.respawn===0){c.setColor(p.road==='#ffffff'?'#000000':'#bd9cff');c.fillCircle(x+G.rival.x/SIZE*w,y+G.rival.y/SIZE*w,3.5);}
-  text(c,'MAP [M]',x+2,y+w+10,11,p.cyan);
-  env.hitZone(x-8,y-8,w+16,w+35,'citymap');
+  text(c,env.system&&env.system.hardwareKeyboard===false?'MAP':'MAP [M]',x+2,y+w+12,11,p.cyan);
+  env.hitZone(x-8,y-8,w+16,w+40,'citymap');
 }
 function panel(c,p,x,y,w,h,alpha) {
   c.setAlpha(p.road==='#ffffff'?1:alpha||.82);c.setColor(p.panel);c.fillRoundRect(x,y,w,h,12);c.setAlpha(1);
@@ -342,6 +344,9 @@ function chrome(c,env,p,gm) {
   }
   text(c,'$'+G.cash,193,24,15,p.gold);
   button(c,env,p,gm.w-66,14,52,46,G.phase==='play'?'II':'GO','pause',p.cyan);
+  // Touch Back: the game is full-bleed (no header), so without this a
+  // keyboard-less phone had no way out but the system gesture.
+  button(c,env,p,gm.w-126,14,52,46,'BACK','back',p.cyan);
   var j=jobs[G.job];
   var t=target(),meters=Math.round(Math.hypot(t[0]-G.x,t[1]-G.y));
   panel(c,p,14,90,278,51,.88);
@@ -474,6 +479,12 @@ module.exports={
         return false;
       }
       if(ev&&ev.kind&&ev.kind!=='tap'&&ev.kind!=='hold'&&ev.kind!=='key')return false;
+      if(hit==='back'){
+        // Leave the game: park a live run as paused and save it first.
+        if(G.phase==='play'||G.phase==='garage'||G.phase==='map')G.phase='pause';
+        held={};var snap=Ops.snapshot(G);if(snap)env.state.run=snap;
+        env.back();return claimed();
+      }
       if((hit==='start')||key==='Enter') {
         if(['pause','resume','garage','map'].indexOf(G.phase)>=0)resume(env);else if(G.phase!=='play')start(env);
         return true;

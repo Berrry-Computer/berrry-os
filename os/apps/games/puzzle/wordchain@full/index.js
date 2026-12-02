@@ -154,8 +154,15 @@ function getPuzzle(difficulty, index) {
 // Sized from uiTouchSize so a letter cell is a real touch target on every
 // host: the font-derived numbers gave 34x38 tiles on a 1084x2412 phone, far
 // below the minimum touch size, and the row was unreadable at arm's length.
+// Tiles grow with the screen: the touch size is the floor, then as large as
+// a 4-letter word fits beside the row label (width) and about seven rows
+// (goal + chain + guess) fit in ~60% of the height. A fixed touch size left
+// the board a small cluster in the top-left corner of a 1084x2412 phone.
 function wordMetrics(env) {
-  var cellW = uiTouchSize(env, 56, { min: 40 });
+  var base = uiTouchSize(env, 56, { min: 40 });
+  var widthFit = Math.floor((env.w - PAD * 2 - uiPx(env, 64)) / (4 * 1.12));
+  var heightFit = Math.floor((env.h * 0.6 / 7 - GAP) / 1.12);
+  var cellW = Math.max(base, Math.min(widthFit, heightFit));
   var cellH = Math.round(cellW * 1.12);
   return { cellW: cellW, cellH: cellH, gap: Math.max(4, Math.round(cellW * 0.12)) };
 }
@@ -323,10 +330,14 @@ module.exports = {
 
     // Caret blink (focused guess row with room left): the phase is a dep, the
     // timer wakes the next flip.
+    // E-ink: a steady caret, no timer (a 2 Hz flip is a panel refresh).
     var blink = null;
     if (s.guessFocus && !s.won && (s.inputBuf || '').length < s.chain[0].length) {
-      blink = Math.floor(Date.now() / 500) % 2 === 0;
-      if (blink) env.timer(500 - (Date.now() % 500) + 10);
+      if (isEinkSlow(env)) blink = true;
+      else {
+        blink = Math.floor(Date.now() / 500) % 2 === 0;
+        if (blink) env.timer(500 - (Date.now() % 500) + 10);
+      }
     }
     _caretOn = !!blink;
 

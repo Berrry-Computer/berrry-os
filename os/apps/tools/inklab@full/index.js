@@ -178,10 +178,20 @@ function inkTree(env) {
   var top = uiHeaderSlots(env, 'Ink Lab').top;
   var y0 = top + GAP;
   var x = PAD, w = W - PAD * 2;
-  var rowH = uiPx(env, 64), segH = uiPx(env, 56);
+  var rowH = uiPx(env, 64), segH = uiPx(env, 56), nRows = STEPS.length + 3;
   var controlsH = (rowH + GAP) * STEPS.length + (segH + GAP) * 3 + FONT.small + GAP * 2;
   var cardH = H - y0 - controlsH - PAD;
-  var cy = Math.max(y0 + card(_noDraw, env, x, y0, w, cardH), H - controlsH - PAD);
+  // The test card has a natural height; on 600x800 it plus the controls at
+  // full size overran the screen and Reset/Revert/Save fell off the bottom.
+  // Then the rows give up height (to the touch floor) and the slack line.
+  var cardNat = card(_noDraw, env, x, y0, w, cardH);
+  var room = H - PAD - (y0 + cardNat);
+  if (controlsH > room) {
+    var r = Math.max(uiMinTouchPx(env), Math.floor((room - GAP * nRows) / nRows));
+    rowH = Math.min(rowH, r); segH = Math.min(segH, r);
+    controlsH = (rowH + GAP) * STEPS.length + (segH + GAP) * 3;
+  }
+  var cy = Math.max(y0 + cardNat, H - controlsH - PAD);
   var tuneKey = JSON.stringify(t);
   var saved = savedTune(env);
   var saveLabel = saved && same(saved, t) ? 'Saved' : 'Save';
