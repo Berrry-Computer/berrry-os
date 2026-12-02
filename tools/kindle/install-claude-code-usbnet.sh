@@ -25,6 +25,8 @@ SHIM="$NODE_DIR/bun-shim.js"
 VENDOR="$ROOT/vibe/claude-node/vendor"
 RELEASES="https://downloads.claude.ai/claude-code-releases"
 ACTION="${1:-install}"
+. "$ROOT/tools/kindle/pins.sh"
+PIN_NAME=claude-code-linux-arm64
 
 usage() {
   cat <<EOF
@@ -34,10 +36,15 @@ Usage: $0 [install|fetch|status|version]
   install  fetch (if needed) + push into the Alpine image + install the
            /usr/local/bin/claude wrapper + run --version on device.
   status   Report what is installed on the device.
-  version  Print the latest published Claude Code version.
+  version  Print the pinned version and the latest published one.
+
+The release is pinned (version + sha256) in tools/kindle/pins.txt; a download
+whose sha256 differs is refused.
 
 Environment:
-  CLAUDE_CODE_VERSION      Pin a release. Default: whatever /latest reports.
+  CLAUDE_CODE_VERSION      Use another release than the pin. Needs
+                           CLAUDE_CODE_SHA256 (its linux-arm64 ELF sha256,
+                           from that release's manifest.json) as well.
   CLAUDE_NODE_DIR          Install dir inside the chroot. Default: $DST.
   KINDLE_USBNET_USER       SSH user. Default: root.
   KINDLE_USBNET_KINDLE_IP  SSH host. Default: 192.168.15.244.
@@ -67,15 +74,27 @@ latest_version() {
 }
 
 fetch() {
-  version="${CLAUDE_CODE_VERSION:-$(latest_version)}"
+  pinned="$(pin_field "$PIN_NAME" 2)"
+  version="${CLAUDE_CODE_VERSION:-$pinned}"
+  [ -n "$version" ] || die "no pinned version for $PIN_NAME in $PINS_FILE"
+  if [ "$version" = "$pinned" ] && [ -z "${CLAUDE_CODE_SHA256:-}" ]; then
+    want="$(pin_field "$PIN_NAME" 3)"
+  else
+    want="${CLAUDE_CODE_SHA256:-}"
+    [ -n "$want" ] || die "CLAUDE_CODE_VERSION=$version is not the pin ($pinned): set CLAUDE_CODE_SHA256 too"
+  fi
+  case "$version" in *[!0-9A-Za-z.-]*|"") die "bad version: $version" ;; esac
   mkdir -p "$STAGE"
   elf="$STAGE/claude-$version.elf"
   if [ ! -s "$elf" ]; then
     echo "downloading claude $version (linux-arm64)"
     curl -fsSL "$RELEASES/$version/linux-arm64/claude" -o "$elf.tmp" \
       || die "download failed for version $version"
+    pin_verify "claude $version" "$elf.tmp" "$want" || { rm -f "$elf.tmp"; die "refusing claude $version"; }
     mv "$elf.tmp" "$elf"
   fi
+  # A cached ELF is checked too: the cache is just a directory.
+  pin_verify "claude $version" "$elf" "$want" || die "refusing cached $elf"
   # unpack-claude.js has a bun shebang but is plain CJS; node runs it fine.
   command -v node >/dev/null 2>&1 || die "node is required on the host to unpack cli.js"
   rm -rf "$STAGE/out"
@@ -87,7 +106,8 @@ fetch() {
 }
 
 remote_sh() {
-  ssh_base "$USER@$HOST" sh -s -- "$1" "$WRAP" "$MNT" "$DST" <<'REMOTE_SH'
+  # ssh joins its arguments into one remote command line: quote each one.
+  ssh_base "$USER@$HOST" sh -s -- "$(shq "$1")" "$(shq "$WRAP")" "$(shq "$MNT")" "$(shq "$DST")" <<'REMOTE_SH'
 set -eu
 ACTION="$1"
 WRAP="$2"
@@ -145,7 +165,8 @@ REMOTE_SH
 
 case "$ACTION" in
   version)
-    latest_version
+    echo "pinned=$(pin_field "$PIN_NAME" 2)"
+    echo "latest=$(latest_version)"
     ;;
   fetch)
     fetch
@@ -159,20 +180,23 @@ case "$ACTION" in
     remote_sh prepare
     # launch.cjs and the shims come from the repo, the bundle from the ELF.
     # 2.1.28x+ is a ~43MB code-split bundle/; older releases a single cli.js.
-    ssh_base "$USER@$HOST" "rm -rf $MNT$DST/bundle $MNT$DST/cli.js"
+    # The remote shell re-parses these lines, so the paths go in quoted.
+    case "$MNT$DST" in /?*/?*) ;; *) die "refusing install dir '$MNT$DST'" ;; esac
+    RDST="$(shq "$MNT$DST")"
+    ssh_base "$USER@$HOST" "rm -rf -- $RDST/bundle $RDST/cli.js"
     if [ -d "$STAGE/out/bundle" ]; then
       echo "pushing bundle/ (~43MB over usbnet)"
-      tar -C "$STAGE/out" -cf - bundle | ssh_base "$USER@$HOST" "cd $MNT$DST && tar -xf -"
+      tar -C "$STAGE/out" -cf - bundle | ssh_base "$USER@$HOST" "cd $RDST && tar -xf -"
     else
       echo "pushing cli.js (~22MB over usbnet)"
-      ssh_base "$USER@$HOST" "cat > $MNT$DST/cli.js" < "$STAGE/out/cli.js"
+      ssh_base "$USER@$HOST" "cat > $RDST/cli.js" < "$STAGE/out/cli.js"
     fi
     for f in launch.cjs bun-shim.js bun-ant.js; do
-      ssh_base "$USER@$HOST" "cat > $MNT$DST/$f" < "$NODE_DIR/$f"
+      ssh_base "$USER@$HOST" "cat > $RDST/$f" < "$NODE_DIR/$f"
     done
     if [ -d "$VENDOR" ]; then
       tar -C "$ROOT/vibe/claude-node" -cf - vendor \
-        | ssh_base "$USER@$HOST" "cd $MNT$DST && tar -xf -"
+        | ssh_base "$USER@$HOST" "cd $RDST && tar -xf -"
     fi
     remote_sh finish
     echo "next: open the Terminal app on the Kindle, run 'claude', then /login"

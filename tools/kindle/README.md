@@ -18,11 +18,16 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
 - `ssh-kindle-usbnet.sh`: SSH wrapper for the USBNetLite endpoint using a
   repo-local ignored known-hosts file under `tools/kindle/artifacts`.
 - `connect-wifi-usbnet.sh`: connects Kindle `wlan0` to Wi-Fi from USBNet with
-  `wpa_cli` and `udhcpc`, useful when the display is not readable.
+  `wpa_cli` and `udhcpc`, useful when the display is not readable. The
+  password comes from a prompt, `--psk-file` or `KINDLE_WIFI_PSK`, and travels
+  inside the script on SSH stdin, never on a command line.
 - `install-usbnet-ssh-key.sh`: appends a host public key to USBNetLite's
   Dropbear `authorized_keys` file.
 - `prepare-alpine-rootfs.sh`: downloads and verifies the pinned Alpine armv7
   minirootfs under ignored artifacts for the planned chroot image.
+- `pins.txt` / `pins.sh`: version + sha256 for every third-party download the
+  USBNet installers make (Alpine minirootfs, Claude Code ELF). A mismatch, or a
+  `TODO` hash, stops the install; bump a pin in its own commit.
 - `probe-alpine-userland-usbnet.sh`: captures Kindle loop/ext4/chroot/tooling
   prerequisites for the Alpine userland plan into ignored artifacts.
 - `build-codex-armv7.sh`: fetches upstream `openai/codex` under ignored
@@ -38,8 +43,8 @@ Reusable host-side tooling for the Kindle Berrry OS bring-up.
 - `prepare-fx-usbms.sh`: stages a granular Fx-only extension update for
   `BerrryKindlePush.app`, providing a USB-storage fallback when USBNet is down
   without replacing the Alpine image or persistent extension data.
-- `install-claude-code-usbnet.sh`: downloads the official linux-arm64 Claude
-  Code release, unpacks its JS bundle with `scripts/unpack-claude.js`, pushes
+- `install-claude-code-usbnet.sh`: downloads the pinned (`pins.txt`)
+  official linux-arm64 Claude Code release, checks its sha256, unpacks its JS bundle with `scripts/unpack-claude.js`, pushes
   `cli.js` + the `Bun.*` shim into the Alpine image, and installs
   `/usr/local/bin/claude`. Actions: `install`, `fetch`, `status`, `version`.
   See [`docs/kindle-claude-code.md`](../../docs/kindle-claude-code.md).
@@ -228,7 +233,8 @@ Connect Kindle Wi-Fi from USBNet when the on-device Settings screen is not
 usable:
 
 ```sh
-tools/kindle/connect-wifi-usbnet.sh --ssid "Homebrew Club" --psk "password"
+tools/kindle/connect-wifi-usbnet.sh --ssid "Homebrew Club"         # prompts
+tools/kindle/connect-wifi-usbnet.sh --ssid "Homebrew Club" --psk-file ~/wifi.psk
 ```
 
 Install a public key after password login is working:

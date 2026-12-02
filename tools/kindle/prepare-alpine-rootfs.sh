@@ -3,6 +3,7 @@ set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 ARTIFACT_DIR="$ROOT/tools/kindle/artifacts"
+. "$ROOT/tools/kindle/pins.sh"
 
 ALPINE_VERSION="${ALPINE_VERSION:-3.24.1}"
 ALPINE_BRANCH="${ALPINE_BRANCH:-v3.24}"
@@ -29,5 +30,10 @@ fi
     shasum -a 256 -c "$NAME.sha256"
   fi
 )
+
+# The .sha256 above comes from the same server; the pin does not.
+if [ "$ALPINE_ARCH" = armv7 ] && [ "$ALPINE_VERSION" = "$(pin_field alpine-minirootfs-armv7 2)" ]; then
+  pin_verify "$NAME" "$ARTIFACT_DIR/$NAME" "$(pin_field alpine-minirootfs-armv7 3)"
+fi
 
 echo "$ARTIFACT_DIR/$NAME"

@@ -84,7 +84,12 @@ ext4, so `0600` works there (unlike `/mnt/us`, which is noexec FUSE).
 
 ## Updating
 
-Re-run the installer; it pulls whatever `/latest` reports (pin with
-`CLAUDE_CODE_VERSION`) and re-unpacks. If a new release trips a
+The release is pinned, version and sha256, in `tools/kindle/pins.txt`
+(`claude-code-linux-arm64`); the installer refuses a download or a cached ELF
+whose hash differs. To move up: `install-claude-code-usbnet.sh version` shows
+the pin and the latest release; take the new ELF's sha256 from that release's
+`manifest.json` (`platforms.linux-arm64.checksum`), update the pin line, and
+re-run the installer. A one-off test of another release:
+`CLAUDE_CODE_VERSION=x.y.z CLAUDE_CODE_SHA256=<hex>`. If a new release trips a
 `ReferenceError` on some `Bun.*` call, add the polyfill to
 `vibe/claude-node/bun-shim.js` — that file is shared with the Android port.

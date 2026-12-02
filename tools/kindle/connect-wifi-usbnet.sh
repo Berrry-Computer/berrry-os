@@ -9,13 +9,18 @@ HOST="${KINDLE_USBNET_KINDLE_IP:-192.168.15.244}"
 
 SSID="${KINDLE_WIFI_SSID:-}"
 PSK="${KINDLE_WIFI_PSK:-}"
+PSK_FILE=""
 OPEN=0
 HIDDEN=0
 TIMEOUT=45
 
 usage() {
   cat >&2 <<EOF
-Usage: $0 --ssid NAME [--psk PASSWORD|--open] [--hidden] [--timeout SECONDS]
+Usage: $0 --ssid NAME [--psk-file FILE|--open] [--hidden] [--timeout SECONDS]
+
+The password never goes on a command line (here or over SSH): it is asked for
+at the prompt, or read from --psk-file FILE (first line; '-' = stdin) or
+KINDLE_WIFI_PSK, and reaches the Kindle inside the script sent over SSH stdin.
 
 Env:
   KINDLE_WIFI_SSID=NAME
@@ -31,8 +36,13 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --psk)
+      echo "--psk PASSWORD put the password in the process list; use the prompt," >&2
+      echo "--psk-file FILE (or -, stdin), or KINDLE_WIFI_PSK instead" >&2
+      exit 2
+      ;;
+    --psk-file)
       [ "$#" -ge 2 ] || { usage; exit 2; }
-      PSK="$2"
+      PSK_FILE="$2"
       shift 2
       ;;
     --open)
@@ -71,6 +81,15 @@ if [ -z "$SSID" ]; then
   exit 2
 fi
 
+if [ -n "$PSK_FILE" ]; then
+  if [ "$PSK_FILE" = "-" ]; then
+    IFS= read -r PSK || [ -n "$PSK" ]
+  else
+    [ -r "$PSK_FILE" ] || { echo "cannot read $PSK_FILE" >&2; exit 2; }
+    IFS= read -r PSK < "$PSK_FILE" || [ -n "$PSK" ]
+  fi
+fi
+
 if [ "$OPEN" -eq 0 ] && [ -z "$PSK" ]; then
   if [ -t 0 ]; then
     printf 'Wi-Fi password for %s: ' "$SSID" >&2
@@ -80,7 +99,7 @@ if [ "$OPEN" -eq 0 ] && [ -z "$PSK" ]; then
     stty "$old_stty"
     printf '\n' >&2
   else
-    echo "missing --psk PASSWORD or --open" >&2
+    echo "missing --psk-file FILE or --open" >&2
     exit 2
   fi
 fi
@@ -92,20 +111,19 @@ shell_quote() {
   printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
-REMOTE_CMD="sh -s -- $(shell_quote "$SSID") $(shell_quote "$PSK") $OPEN $HIDDEN $TIMEOUT"
+# Only non-secret values go in the remote command line. The PSK is the first
+# line of the script piped to `sh -s`, so it is never in either side's argv.
+REMOTE_CMD="sh -s -- $(shell_quote "$SSID") $OPEN $HIDDEN $TIMEOUT"
 
-ssh \
-  -o StrictHostKeyChecking=accept-new \
-  -o UserKnownHostsFile="$KNOWN_HOSTS" \
-  "$USER@$HOST" \
-  "$REMOTE_CMD" <<'REMOTE'
+{
+  printf 'PSK=%s\n' "$(shell_quote "$PSK")"
+  cat <<'REMOTE'
 set -eu
 
 SSID="$1"
-PSK="$2"
-OPEN="$3"
-HIDDEN="$4"
-TIMEOUT="$5"
+OPEN="$2"
+HIDDEN="$3"
+TIMEOUT="$4"
 WPA="wpa_cli -i wlan0"
 
 wpa_quote() {
@@ -219,3 +237,8 @@ route -n 2>/dev/null || true
 echo "[kindle-wifi] resolver"
 cat /etc/resolv.conf 2>/dev/null || true
 REMOTE
+} | ssh \
+  -o StrictHostKeyChecking=accept-new \
+  -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  "$USER@$HOST" \
+  "$REMOTE_CMD"

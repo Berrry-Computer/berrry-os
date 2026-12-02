@@ -3,6 +3,7 @@ set -eu
 set -f
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+. "$ROOT/tools/kindle/pins.sh"
 ARTIFACT_DIR="$ROOT/tools/kindle/artifacts"
 KNOWN_HOSTS="$ARTIFACT_DIR/kindle-usbnet-known-hosts"
 USER="${KINDLE_USBNET_USER:-root}"
@@ -90,8 +91,15 @@ run_cmd() {
 verify_artifact() {
   [ -f "$MINIROOTFS" ] || die "missing $MINIROOTFS; run tools/kindle/prepare-alpine-rootfs.sh"
 
+  # The pinned tarball is checked against tools/kindle/pins.txt. Any other
+  # (ALPINE_VERSION/ALPINE_ARCH override) needs Alpine's .sha256 next to it.
+  if [ "$TARBALL_NAME" = "alpine-minirootfs-$(pin_field alpine-minirootfs-armv7 2)-armv7.tar.gz" ]; then
+    pin_verify "$TARBALL_NAME" "$MINIROOTFS" "$(pin_field alpine-minirootfs-armv7 3)" \
+      || die "refusing $MINIROOTFS"
+    return 0
+  fi
   sha_file="$MINIROOTFS.sha256"
-  [ -f "$sha_file" ] || return 0
+  [ -f "$sha_file" ] || die "no pin and no $sha_file for $MINIROOTFS; refusing it"
 
   dir="$(dirname -- "$MINIROOTFS")"
   base="$(basename -- "$MINIROOTFS")"
