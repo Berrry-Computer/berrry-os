@@ -2510,6 +2510,43 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
       - Plugin load (`time`, 3 runs) is 15-25ms for all 12 together:
         claude-test 5-10ms, you-should-know 2.5-3ms, diff 1-3ms, and under
         3ms each for the rest.
+      - iPad Air 5 (iOS 27.2.1), 2026-12-01: `ClaudeCommandTests/
+        testClaudeTuiStartupBench`, 5 interleaved runs after a warm-up, median.
+        Mock on the Mac's LAN IP, fake key. Cells are ms to `❯` / first-prompt
+        ms (Enter to the mock's `ok` on screen) / RSS growth over the start.
+        RSS is the whole app's, so only the growth means anything.
+        | variant | iPad |
+        | --- | --- |
+        | flat 2 | 1260 / 434 / 38MB |
+        | + bunfs file | 1283 / 422 / 42MB |
+        | + split | 1083 / 667 / 37MB |
+        | + preload | 1077 / 411 / 19MB |
+        | + hoist | 1083 / 422 / 19MB |
+        | + program | 1044 / 412 / 19MB |
+        | + program + stubs | 1038 / 389 / 37MB |
+        | default flatten (flat 2 + hoist, no split) vs flat 2 | 1348 / 455 vs 1350 / 444 |
+        | WARM=2, flat 2 / + hoist (prewarm waited 824 / 602) | 570 / 425 vs 667 / 413 |
+        - Env variants, split / hoist (preload on):
+          base 1076 / 660 and 1077 / 422; `CLAUDE_HOST_FS_CACHE_MS=0`
+          1077 / 635 and 1067 / 414; `CLAUDE_HOST_COLD_PRELOAD=0`
+          1081 / 689 and 1074 / 655; `CLAUDE_CODE_ENTRYPOINT=local-agent`
+          1042 / 658 and 1041 / 422.
+        - On the iPad, the split saves about 180ms to `❯`. The preload gives
+          back the 230-250ms that the split moves to the first prompt. The
+          fs cache, hoist, program and stubs are each within about 40ms,
+          which is within noise.
+        - Yolo (`--dangerously-skip-permissions`) loads the cold file before
+          `❯`, so a split loses its lead: flat 2 1293 / 423 vs hoist
+          1380 / 412. HOT lacks that path; profile a yolo start into it.
+        - Full `ClaudeCommandTests` on the default flatten:
+          `Documents/claude/cli.js` passed 11, skipped 2 (the live Bash tool
+          needs a real key; the builtins script needs the Mac path).
+        - The bench now takes `TEST_RUNNER_BERRRY_CLAUDE_BENCH_ASK=1` to time
+          the first prompt. Variants are cleared with `unsetenv`, since the
+          terminal has no `unset`: before this, a variant's variable stayed
+          set for every later run. The seed trusts `/tmp/claude-tui-bench/work`,
+          the cwd Claude sees; without it, the trust dialog's own `❯` passed
+          for the prompt. A dialog on screen at `❯` now fails the run.
       - The functional checks passed on hoist, program and stubs: `--version`,
         start to `❯`, a mock round trip, `/help`, `-p hi`, `--resume`, and the
         Read/Edit/Bash round trip, with and without

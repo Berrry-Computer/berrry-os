@@ -141,6 +141,9 @@
 - (void)saveTranscript:(NSString *)name {
     NSString *directory = NSProcessInfo.processInfo.environment[@"BERRRY_TEST_TRANSCRIPTS"];
     if (!directory.length) return;
+    // A relative directory is under Documents (the container path changes per install).
+    if (!directory.isAbsolutePath)
+        directory = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:directory];
     [_transcript writeToFile:[directory stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"txt"]]
                   atomically:YES encoding:NSUTF8StringEncoding error:nil];
     [self.text writeToFile:[directory stringByAppendingPathComponent:[name stringByAppendingString:@".screen.txt"]]

@@ -211,6 +211,8 @@ static long benchResidentMB(void) {
     NSMutableDictionary *projects = [NSMutableDictionary dictionary];
     projects[work] = trusted; projects[work.stringByResolvingSymlinksInPath] = trusted;
     if ([work hasPrefix:@"/var/"]) projects[[@"/private" stringByAppendingString:work]] = trusted;
+    // The terminal shows the app's tmp as /tmp, and that is the cwd Claude sees.
+    projects[[@"/tmp/claude-tui-bench" stringByAppendingPathComponent:work.lastPathComponent]] = trusted;
     NSDictionary *seed = @{@"hasCompletedOnboarding": @YES, @"theme": @"dark", @"numStartups": @5, @"projects": projects,
                            @"customApiKeyResponses": @{@"approved": @[[key substringFromIndex:key.length - 20]], @"rejected": @[]}};
     [[NSJSONSerialization dataWithJSONObject:seed options:0 error:nil] writeToFile:[config stringByAppendingPathComponent:@".claude.json"] atomically:YES];
@@ -223,16 +225,16 @@ static long benchResidentMB(void) {
                              [@"export ANTHROPIC_API_KEY=" stringByAppendingString:key], @"export DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1",
                              @"export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_ERROR_REPORTING=1",
                              // BERRRY_CLAUDE_BENCH_EXPORT=K=V: one more variable for every run (the shell takes all after `=`).
-                             [env[@"BERRRY_CLAUDE_BENCH_EXPORT"] length] ? [@"export " stringByAppendingString:env[@"BERRRY_CLAUDE_BENCH_EXPORT"]] : @"true",
+                             [env[@"BERRRY_CLAUDE_BENCH_EXPORT"] length] ? [@"export " stringByAppendingString:env[@"BERRRY_CLAUDE_BENCH_EXPORT"]] : @"export BERRRY_BENCH_NOP=1",
                              // BERRRY_CLAUDE_BENCH_WARM=2: the real warm context (CommandClaude.h).
-                             [env[@"BERRRY_CLAUDE_BENCH_WARM"] isEqual:@"2"] ? @"export BERRRY_CLAUDE_WARM=1" : @"true"]) {
+                             [env[@"BERRRY_CLAUDE_BENCH_WARM"] isEqual:@"2"] ? @"export BERRRY_CLAUDE_WARM=1" : @"export BERRRY_BENCH_NOP=1"]) {
         NSUInteger mark = screen.transcript.length;
         [screen type:[line stringByAppendingString:@"\r"]];
         XCTAssertTrue([screen waitForPromptAfter:mark seconds:10], @"%@", line);
     }
     // BERRRY_CLAUDE_BENCH_VARIANTS="label:K=V;K=V|label2:K=V": each run goes
     // through every variant (interleaved), exporting its variables one per
-    // line before `claude` and unsetting them after. "base:" = none.
+    // line before `claude` and `unsetenv`-ing them after. "base:" = none.
     NSMutableArray<NSArray *> *variants = [NSMutableArray array];
     for (NSString *v in [env[@"BERRRY_CLAUDE_BENCH_VARIANTS"] length] ? [env[@"BERRRY_CLAUDE_BENCH_VARIANTS"] componentsSeparatedByString:@"|"] : @[@"base:"]) {
         NSRange colon = [v rangeOfString:@":"];
@@ -309,10 +311,34 @@ static long benchResidentMB(void) {
             if (profile) [[NSJSONSerialization dataWithJSONObject:@{@"typedEpoch": @(typedEpoch), @"seenEpoch": @(typedEpoch + ms), @"ms": @(ms), @"warmMs": @(warmMs)} options:0 error:nil]
                              writeToFile:[profile stringByAppendingString:@".test"] atomically:YES];
             XCTAssertNotNil(ready, @"%@: %@", name, screen.text);
+            // A dialog's own ❯ cursor (trust, bypass permissions) is not the prompt.
+            if (ready && ([screen.text containsString:@"trust this folder"] || [screen.text containsString:@"Yes, I accept"])) {
+                XCTFail(@"%@: a dialog, not the prompt: %@", name, screen.text); ready = nil;
+            }
             if (!ready) { [screen saveTranscript:@"claude-tui-bench"]; break; }
             if (i) NSLog(@"bench %@ claude tui %.0f%@%@ rss idle=%ldMB ready=%ldMB", name, ms, warmMs ? [NSString stringWithFormat:@" (warm after %.0f)", warmMs] : @"",
                          prewarmMs ? [NSString stringWithFormat:@" (prewarm waited %.0f)", prewarmMs] : @"", idleRss, benchResidentMB());
             [screen pumpFor:2]; // Ink turns raw mode on after its first frame
+            // BERRRY_CLAUDE_BENCH_ASK=1: also time the first prompt, from its
+            // Enter to the mock's "ok" on screen (with the cold load, if any).
+            if ([env[@"BERRRY_CLAUDE_BENCH_ASK"] isEqual:@"1"]) {
+                NSRegularExpression *okRe = [NSRegularExpression regularExpressionWithPattern:@"[⏺●]\\s*ok\\b" options:0 error:nil];
+                NSRegularExpression *ansi = [NSRegularExpression regularExpressionWithPattern:@"\\x1b(\\[[0-9;?]*[ -/]*[@-~]|\\][^\\x07]*\\x07|[78=>])" options:0 error:nil];
+                [screen type:@"say ok please"]; [screen pumpFor:0.3];
+                NSUInteger sent = screen.transcript.length;
+                [screen type:@"\r"];
+                CFAbsoluteTime a0 = CFAbsoluteTimeGetCurrent();
+                BOOL answered = NO;
+                while (!answered && CFAbsoluteTimeGetCurrent() - a0 < 60) {
+                    [screen pumpFor:0.01];
+                    // Only output after the Enter counts (earlier runs' answers stay on screen).
+                    NSString *text = [ansi stringByReplacingMatchesInString:[screen.transcript substringFromIndex:sent] options:0 range:NSMakeRange(0, screen.transcript.length - sent) withTemplate:@""];
+                    answered = [okRe firstMatchInString:text options:0 range:NSMakeRange(0, text.length)] != nil;
+                }
+                XCTAssertTrue(answered, @"%@ first prompt: %@", name, screen.text);
+                if (i) NSLog(@"bench %@ claude first-prompt %.0f rss=%ldMB", name, (CFAbsoluteTimeGetCurrent() - a0) * 1000, benchResidentMB());
+                [screen pumpFor:0.5];
+            }
             mark = screen.transcript.length;
             t = CFAbsoluteTimeGetCurrent();
             [screen type:@"\x03"]; [screen pumpFor:0.3]; [screen type:@"\x03"];
@@ -320,11 +346,14 @@ static long benchResidentMB(void) {
             if (i) NSLog(@"bench %@ claude tui-exit %.0f", name, (CFAbsoluteTimeGetCurrent() - t) * 1000);
             for (NSString *kv in vvars) {
                 NSUInteger m0 = screen.transcript.length;
-                [screen type:[NSString stringWithFormat:@"unset %@\r", [kv componentsSeparatedByString:@"="].firstObject]];
-                XCTAssertTrue([screen waitForPromptAfter:m0 seconds:10], @"unset %@", kv);
+                // ios_system has `unsetenv`, not `unset` (which would leave the variable set for every later run).
+                [screen type:[NSString stringWithFormat:@"unsetenv %@\r", [kv componentsSeparatedByString:@"="].firstObject]];
+                XCTAssertTrue([screen waitForPromptAfter:m0 seconds:10], @"unsetenv %@", kv);
+                XCTAssertFalse([[screen.transcript substringFromIndex:m0] containsString:@"not found"], @"unsetenv %@", kv);
             }
         }
     }
+    [screen saveTranscript:@"claude-tui-bench"]; // only with TEST_RUNNER_BERRRY_TEST_TRANSCRIPTS
     [terminal stop]; close(terminal.clientFD);
 }
 

@@ -27,7 +27,7 @@
 - (void)type:(NSString *)text;      // bytes as the keyboard sends them
 // Writes the raw transcript and the screen text to
 // $BERRRY_TEST_TRANSCRIPTS/<name>.txt and <name>.screen.txt when that is set
-// (TEST_RUNNER_BERRRY_TEST_TRANSCRIPTS), for debugging a TUI test. (XCTest's
+// (TEST_RUNNER_BERRRY_TEST_TRANSCRIPTS; relative = under Documents), for debugging a TUI test. (XCTest's
 // own failure output can land in the terminal while Codex owns fds 0-2.)
 - (void)saveTranscript:(NSString *)name;
 @end
