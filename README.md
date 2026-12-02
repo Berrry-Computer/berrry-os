@@ -10,8 +10,8 @@ engine runs each widget, and every app is one `index.js` exporting
 no build step, no restart.
 
 That property is the point. You can sit in a terminal *on the phone*, with
-Claude Code or Codex running *on the phone*, and ask it to build you an app.
-It writes a file; the app appears.
+Claude Code, Codex, Antigravity or Fx running *on the phone*, and ask it to
+build you an app. It writes a file; the app appears.
 
 ```
 +-------------------+     write index.js      +-------------------+
@@ -26,18 +26,26 @@ It writes a file; the app appears.
                                               +-------------------+
 ```
 
-Roughly 130 apps and widgets ship in-tree: launcher, terminal, phone, SMS, contacts,
-calendar, notes, files, browser, weather, maps, camera, music, plus a pile of
-games (chess, solitaire, minesweeper, roguelike, Paper City city builder).
+About 100 apps and 30 widgets ship in-tree: launcher, terminal, phone, SMS,
+contacts, calendar, notes, files, browser, weather, vector maps, camera, music,
+office documents (docx/xlsx/pptx), and 14 games (chess, solitaire, a roguelike,
+two strategy games, a city builder, a typing RPG). And a Windows 98 desktop
+that runs real Windows programs, because why not.
 
 | | | | |
 | --- | --- | --- | --- |
-| ![Home launcher](docs/images/home.png) | ![Chess](docs/images/chess.png) | ![Chords](docs/images/chords.png) | ![Paper City](docs/images/papercity.png) |
-| Launcher | Chess | Chords | City builder |
+| ![Home launcher](docs/images/home.png) | ![Map](docs/images/map.png) | ![Berrry Wine](docs/images/wine.png) | ![Paper City](docs/images/papercity.png) |
+| Launcher | Vector map (OpenStreetMap) | Berrry Wine: Windows programs | City builder |
+| ![Orrery](docs/images/orrery.png) | ![Diorama](docs/images/diorama.png) | ![Neon Vice](docs/images/neonvice.png) | ![Inkas](docs/images/inkas.png) |
+| Orrery (drag through time) | Diorama: 148 layers, time of day | Neon Vice | Inkas (hex strategy) |
+| ![Chess](docs/images/chess.png) | ![Chords](docs/images/chords.png) | | |
+| Chess | Chords | | |
 
 <sub>Rendered at 600x800 from the actual in-tree widget JS via the offscreen
-host runner (`tools/kindle/build-berrry-js-runner.sh host`) — same files the
-device runs.</sub>
+host runner (`scripts/vibe-testbed SPEC --out x.png`) — same files the
+device runs. The Wine shot uses the runner built with `BERRRY_WINE=1`; its
+program icons are downloaded from the berrry-wine site at run time and
+belong to their programs' owners (see NOTICE.md); none are in this repo.</sub>
 
 **Status:** a personal project, used daily on real hardware, being opened up.
 Expect sharp edges and expect to read code. Issues and PRs welcome.
@@ -67,11 +75,17 @@ WebView/browser, maps, or any Android content provider. HTTP works only where
 rest via `env.capabilities`. Details and the full milestone log:
 [`docs/kindle-berrry-os.md`](docs/kindle-berrry-os.md).
 
-Touch-only Android phones (no hardware keyboard) run the same APK. Two more
-hosts run the same engine and widget JS: an initial native **iPad / iPhone
-port** ([`docs/ios-berrry-os.md`](docs/ios-berrry-os.md)) and a bare-x86
-proof of concept that boots with no OS underneath
-([`docs/baremetal-berrry-os.md`](docs/baremetal-berrry-os.md)).
+Touch-only Android phones (no hardware keyboard) run the same APK. Beyond
+those two, the same engine and widget JS run on four more hosts, at different
+stages:
+
+| Host | Status (December 2026) | Doc |
+| --- | --- | --- |
+| **Android touch phones** | Same APK; soft keyboard, pinch, VSYNC animation. Tested on a Nothing A142 | [`docs/input-event-system.md`](docs/input-event-system.md) |
+| **iPad / iPhone** | Native app (UIKit + the shared engine), JS off the main thread, terminal with an in-app git, Claude Code re-hosted, boot guard + rescue. Developer builds; not in the App Store | [`docs/ios-berrry-os.md`](docs/ios-berrry-os.md) |
+| **Bare-metal PC** | Boots on x86 (QEMU, DOSBox-X, a PC BIOS) with no OS: Zig kernel, own drivers, FAT32 persistence, SB16/AC'97 audio, NE2000 + lwIP + TLS 1.3. Runs the launcher, apps, Windows programs and Claude Code | [`docs/baremetal-berrry-os.md`](docs/baremetal-berrry-os.md) |
+| **Mac** | `scripts/build-mac.sh` builds `Berrry.app` (no Xcode project): widgets run in place from the repo with hot reload. No terminal yet | [`docs/mac-berrry-os.md`](docs/mac-berrry-os.md) |
+| **Web** | Early: the widget contract in plain browser JS renders clock, canvas, notes and the launcher, checked pixel-for-pixel against the C engine. No layers, HTTP or PTY yet | [`docs/web-berrry-os.md`](docs/web-berrry-os.md) |
 
 Widgets are written once. If yours only uses `ctx` drawing, `env.state`,
 `env.hitZone`, and timers, it already runs everywhere. The C engine in
@@ -80,6 +94,38 @@ adding a device means writing a thin host for it (display, input, a
 `BerrryHost` table), not porting the engine. See
 [`docs/porting.md`](docs/porting.md) and
 [`docs/architecture.md`](docs/architecture.md).
+
+## Fun stuff
+
+**Berrry Wine** (`app.wine@full`) is a Windows 98 style desktop that runs
+32-bit Windows programs: Solitaire, Minesweeper, Notepad, SkiFree, Pinball,
+DirectDraw and Direct3D games, Glide demos. The x86 emulator and Win32 layer
+are [berrry-wine](https://github.com/vgrichina/berrry-wine) (wine-assembly), written in
+WebAssembly text and compiled ahead of time to C with wasm2c, so it runs on
+iOS (where JIT isn't allowed) the same as anywhere else. Guest threads are
+real threads, MIDI plays through the engine's SoundFont synth, and Glide/GL
+calls go to the host GPU when there is one. Runs on the Mac, an iPad and the
+bare-metal PC; Android and Kindle builds link but are untested. It is opt-in
+(`BERRRY_WINE=1`), and no Windows program is in this repo or any build: they
+are fetched at run time and checked against a sha256 catalog.
+[`docs/berrry-wine.md`](docs/berrry-wine.md)
+
+**Claude Code on a PC with no OS.** The bare-metal kernel has no processes, no
+Node and no PTY, but Claude Code's JS bundle runs there anyway, on the same
+`Bun.*` shim the iPad uses, over the kernel's own TCP/IP and TLS 1.3. In QEMU
+it boots to the `❯` prompt in about 25 seconds.
+[`docs/baremetal-claude.md`](docs/baremetal-claude.md)
+
+**One app, two clocks.** The layer engine runs the same scene at e-ink
+cadence (one frame per gesture, no animation) or at 60 Hz on an LCD (pages
+follow the finger, screens slide). Games like Paper Civ glide units on an
+iPad and cut straight to the result on e-ink, from the same JS.
+
+**Ask the user from a shell script.** A program in the terminal prints a
+small ASCII box and the terminal draws a real widget in its place, then
+types the user's answer back into the program's stdin
+([`docs/inline-widgets.md`](docs/inline-widgets.md)). Agents use it to show a
+map, a picker or a form mid-conversation.
 
 ## Install on a phone without building
 
@@ -272,10 +318,13 @@ everything:
 This is the part that makes it a hobby *computer* rather than a gadget. The
 terminal app runs a real PTY into a Termux-style Linux userland at
 `/data/data/com.vibe.os/files/usr/`, with bash, git, clang, node, ripgrep, jq,
-tmux, and gh. Claude Code, Codex CLI and Vercel Fx run there, against this repo,
-editing the UI of the device they're running on.
+tmux, and gh. Claude Code, Codex CLI, Google's Antigravity CLI (`agy`) and
+Vercel Fx run there, against this repo, editing the UI of the device they're
+running on. The Agent app lists past sessions and resumes them in a terminal
+tab; Settings > Agent picks which CLI "New" starts.
 
-None ships an Android binary, so each needed work:
+Antigravity ships an Android arm64 build, so its official installer just
+works. The other three ship no Android binary, so each needed work:
 
 - **Claude Code** — its JS bundle is unpacked from the official `linux-arm64`
   ELF and re-hosted on bionic Node with a pure-JS `Bun.*` shim.
@@ -294,8 +343,25 @@ node scripts/vibe-data location get
 node scripts/vibe-data contacts list --search alice --limit 20
 ```
 
-Claude Code and Codex are third-party tools under their own terms; this repo
-contains only the hosting shims. See [NOTICE.md](NOTICE.md).
+Claude Code, Codex, Antigravity and Fx are third-party tools under their own
+terms; this repo contains only the hosting shims. See [NOTICE.md](NOTICE.md).
+
+### Driving a device from your Mac
+
+The same control protocol works over USB, so a coding agent on your laptop
+can test on real hardware without screen-scraping:
+
+```sh
+node scripts/vibe-data --dev mp01 hello                 # who's there, which build
+node scripts/vibe-data --dev mp01 run -- git status     # a shell command as the app (Dev mode)
+node scripts/vibe-data --dev mp01 terminal dump         # what the terminal shows
+node scripts/vibe-data --dev mp01 logs -n 200 --grep VibeQJS
+make loader-push-so DEV=mp01    # new native code: push, restart, wait until it answers
+make sync-device DEV=mp01       # git pull on the device (refuses if it has local work)
+```
+
+Device names come from `tools/devices.env` (`--dev mp01|a142|kindle|ipad`).
+`vibe-data` warns when the device runs a different build than your checkout.
 
 ## Security, honestly
 
@@ -320,7 +386,8 @@ Read this before installing it on a phone with your real SIM in it.
 - **Control channel** ([docs/control-protocol.md](docs/control-protocol.md)).
   `scripts/vibe-data` and agents talk to the app over a local socket. The
   kernel tells the app which user is calling, and only the app itself, `adb shell` and root get
-  in. There is no token and no file. The TCP bridge is off by default,
+  in. There is no token and no file. `terminal.run` (a shell command as the
+  app) answers only in Dev mode and never over the LAN. The TCP bridge is off by default,
   loopback-only when on, and LAN only if you ask for it (it uses a token, and the
   traffic is plain text).
 - **Rescue.** A recovery screen is compiled into the app binary, so nothing on
@@ -345,8 +412,12 @@ engine/             shared C engine (QuickJS): raster, env/ctx, layers, hosts
 app/jni/            Android host: host_android.c, JNI bridge, input, PTY
 app/java/           the few Java shims Android forces (WebView, camera, SMS)
 app/ios/            iOS host (Runtime.m) and its native tests
+app/mac/            Mac app shell around the iOS runtime
+engine/hosts/baremetal/  bare-metal x86 kernel (Zig) hosting the engine
+engine/wine/        Berrry Wine glue: wasm2c guest, threads, GPU path
+web/                web host (the widget contract in browser JS)
 vibe/android/eink/minimal_phone/
-  apps/             ~100 apps, by category
+  apps/             ~100 apps by category (games under apps/games/)
   widgets/ controls/  composable pieces
   lib/_stdlib.js    auto-loaded standard library
   services/         background services (agent bridge)
