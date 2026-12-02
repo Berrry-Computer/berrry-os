@@ -83,9 +83,24 @@ for rel in $(cd "$SRC_ROOT" && find apps controls dev widgets lib data -name '*.
   cp "$SRC_ROOT/$rel" "$EXT/$rel"
 done
 
+# vibe/data: only its committed files. The rest of that directory is
+# gitignored local data (research captures, scratch scripts) that must not
+# ship in the extension zip.
 if [ -d "$ROOT/vibe/data" ]; then
-  cp -R "$ROOT/vibe/data/." "$EXT/data/"
+  git -C "$ROOT" ls-files vibe/data | while IFS= read -r rel; do
+    [ -f "$ROOT/$rel" ] || continue
+    mkdir -p "$EXT/data/$(dirname "${rel#vibe/data/}")"
+    cp "$ROOT/$rel" "$EXT/data/${rel#vibe/data/}"
+  done
 fi
+
+# Our license and the third-party notices, with the font licenses.
+cp "$ROOT/LICENSE" "$ROOT/NOTICE.md" "$EXT/"
+mkdir -p "$EXT/fonts/licenses"
+for f in tools/ios/font-licenses/Fonts-NOTICE.txt tools/ios/font-licenses/Apache-2.0.txt \
+         tools/ios/font-licenses/OFL-1.1.txt testbed/fonts/Inter-LICENSE.txt; do
+  cp "$ROOT/$f" "$EXT/fonts/licenses/"
+done
 
 chmod 0755 \
   "$EXT/bin/berrry-alpine-shell" \

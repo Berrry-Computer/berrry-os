@@ -138,7 +138,8 @@ function appIcon(env, a) {
     iconFetch.busy = true;
     env.http(u, { binary: true }, function (res) {
       iconFetch.busy = false;
-      if (res && res.status === 200 && res.bytes && res.bytes.length) {
+      // Kept only when it is the catalog's icon (sha256 from the site).
+      if (res && res.status === 200 && res.bytes && res.bytes.length && (!a.ih || WineApps.sha256(res.bytes) === a.ih)) {
         env.fs.writeBytes(path, res.bytes);
         delete icons[a.id];
       } else iconFetch.failed[a.id] = true;
@@ -177,7 +178,7 @@ function exeIcon(env, a) {
   iconFetch.busy = true;
   env.http(f.url, { binary: true }, function (res) {
     iconFetch.busy = false;
-    if (res && res.status === 200 && res.bytes && res.bytes.length === f.n) keep(res.bytes);
+    if (res && res.status === 200 && res.bytes && res.bytes.length === f.n && (!f.h || WineApps.sha256(res.bytes) === f.h)) keep(res.bytes);
     else iconFetch.failed[a.id] = true;
     iconGen++;
   });
@@ -446,6 +447,9 @@ function iconTap(env, id) {
 // Open a catalog program: say why it cannot run, or fetch what it is missing
 // (asking first when it is big), or start it.
 var ASK_BYTES = 4 << 20;
+// Berrry OS ships no Windows program: they come from the berrry.wine site,
+// each checked against the catalog's sha256. Where each one comes from:
+var SOURCES_NOTE = 'Not part of Berrry OS. Sources: github.com/vgrichina/berrry-wine/blob/main/sources.md';
 function openApp(env, id) {
   var a = WineApps.app(id), s = ui;
   s.startOpen = false; s.taskMenu = false; s.note = '';
@@ -1074,7 +1078,7 @@ function dialogContent(d) {
   if (d.kind === 'why') return { title: a.label, text: a.label + ' cannot run here: ' + a.why + '.', buttons: [['wine_dlg_cancel', 'OK']] };
   if (d.kind === 'confirm') return { title: 'Download ' + a.label,
     text: a.label + ' needs ' + mb(d.bytes) + ' from berrry.app (site v' + WineApps.catalog.version + '). It is kept on this device and runs offline afterwards.' +
-      (a.partly ? ' Note: it ' + a.partly + '.' : ''),
+      (a.partly ? ' Note: it ' + a.partly + '.' : '') + '\n' + SOURCES_NOTE,
     buttons: [['wine_dlg_go', 'Download'], ['wine_dlg_cancel', 'Cancel']] };
   if (d.kind === 'download') return { title: 'Downloading ' + a.label,
     text: j ? (j.file || '...') + '\n' + mb(j.got) + ' of ' + mb(j.total) + '  (' + Math.min(j.i + 1, j.queue.length) + '/' + j.queue.length + ' files)' : '',

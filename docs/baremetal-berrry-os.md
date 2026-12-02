@@ -98,12 +98,16 @@ ELF). That is 2.5 MB instead of 50 MB with DWARF (46.8 MB of it
 | `--blaster 'A220 I5 D1 H5'` | `/vibe/sb16.conf`: a BLASTER string for the SB16 driver, plus `bits=8` (8-bit DMA on an SB16) and `rate=22050` |
 | `--net-test URL` | repeatable; writes `/vibe/nettest`, the URL list `app.nettest@full` fetches (a line `POST URL BODY` posts) |
 | `--net-conf LINE` | writes `/vibe/net.conf`: `off`, or `ne2k=0x300,9` to skip the probe |
+| `--wine` | link the Windows guest in and put the `--wine-apps` programs plus the Win98 fonts on the data partition; prints a WARNING: the image then holds third-party Windows programs and is for local testing only, never published (`docs/berrry-wine.md`, "Windows content") |
 
 The first `mk-image.sh` fetches Limine's v8.x binary release into
 `build/baremetal/limine/` and builds its `limine` host tool. Nothing fetched
 is committed (see NOTICE.md). The ramfs is
-`vibe/android/eink/minimal_phone/` (the widget tree), plus fonts from
-`testbed/fonts/` staged into `/vibe/fonts`. The disk is a 192 MiB MBR
+`vibe/android/eink/minimal_phone/` (the widget tree: in a checkout only the
+files the VCS would track, so none of the ignored runtime data under its
+`data/` such as the wine programs a host run fetched, screenshots or notes),
+plus fonts from `testbed/fonts/` staged into `/vibe/fonts`, and `LICENSE`,
+`NOTICE.md` (`/vibe/`) and the font licenses (`/vibe/fonts/licenses/`). The disk is a 192 MiB MBR
 image: partition 1 (63 MiB FAT32) boots and holds the kernel and ramfs;
 partition 2 (128 MiB FAT32, type 0x0C, 130,040 clusters of 1 KiB) holds
 `/state` and `/data`.
@@ -740,7 +744,9 @@ Do not plain-`kill` a running DOSBox-X: it opens a "guest system is
 running, quit?" dialog and keeps running (and holding the disk), and the
 next start then sits at the DOS prompt. Use `kill -9` on its PID.
 
-Wine (`mk-image.sh --wine`) needs `--mem 1024` (the guest's 512 MB
+Wine (`mk-image.sh --wine`) puts third-party Windows programs on the data
+partition: keep such a `disk.img` local, never publish or share it (the
+script prints a WARNING at the start and after the copy). It needs `--mem 1024` (the guest's 512 MB
 linear memory is a heap allocation). Its kernel is 19 MB in memory; the SB16 DMA
 buffer sits at 0x102000 regardless (`.lowdma`), and the wine image finds
 the SB16 (`sb16: DSP 4.5 at 220, IRQ 5`). Input for scripted runs:

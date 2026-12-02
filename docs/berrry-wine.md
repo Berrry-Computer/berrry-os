@@ -1064,9 +1064,10 @@ sized in its base units comes out the wrong size. Diablo's menu dialog did
 pitch into a narrower window, turned into horizontal streaks.
 
 `lib/_wine_apps.js` fetches a program on first open, one file at a time with
-`env.http(..., {binary: true})`, checks each size, joins files the site split
-into `.partNNN` pieces, and writes `wine/apps/<id>/.installed` (the site
-version) last; fonts land in `wine/fonts/`, icons in `wine/icons/`. Offline,
+`env.http(..., {binary: true})`, checks each size and sha256 (see "Windows
+content" below), joins files the site split
+into `.partNNN` pieces, and writes `wine/apps/<id>/.installed` (`<site
+version> sha256`) last; fonts land in `wine/fonts/`, icons in `wine/icons/`. Offline,
 the error box says so (`netErrorText`); a cached program runs offline. The
 guest's file reads go through `WineApps.fileReader`: full guest path, then
 the name alone, then the fonts. DLLs a program brings load at boot as the
@@ -1075,6 +1076,66 @@ run time, and `FreeLibrary` is answered in place.
 
 `tools/wine/fetch-apps.js` fills a data root the same way (default
 `build/wine/data`, programs under `--max-mb 30`) for host tests.
+
+### Windows content: what Berrry OS ships
+
+None of it. The berrry-os repo and every published build (the APK, the
+widget payload `scripts/release.sh` makes, the iOS app, the Kindle
+extension zip, a bare-metal image built without `--wine`) carry no Windows
+program, DLL, help file or Microsoft font. The berrry.wine site
+(`wine-assembly-v<N>.dev.berrry.app`) hosts them, and app.wine fetches what
+the catalog lists, on first open, into `data/wine/` on the device. What the
+site publishes is the berrry-wine repo's decision (its
+`tools/deploy-berrry.js`); where each program comes from (vendor demo,
+shareware, archive.org item, torrent hash) is in its
+[`sources.md`](https://github.com/vgrichina/berrry-wine/blob/main/sources.md),
+which the download dialog names. Checked 2026-12-01: no `.exe`, `.dll`,
+`.fon`, `.cpl`, `.scr` path and no blob starting with `MZ` (or a zip) in any
+commit of this repo; `scripts/release.sh` refuses a payload with a PE file
+or one of those extensions in it.
+
+**Fonts.** The 36 font entries (28 files, 750,532 bytes) are all free:
+the eight `.FON` strikes are generated from Wine's bitmap fonts (LGPL-2.1+;
+Terminal from ANAKRON, OFL 1.1), `TAHOMA.TTF`, `TAHOMABD.TTF`,
+`MARLETT.TTF`, `SYMBOL.TTF`, `WINGDING.TTF`, `WEBDINGS.TTF` are Wine's own
+faces (LGPL-2.1+), the rest are Liberation and Comic Relief (OFL 1.1) under
+Win98 file names. Each one's sha256 in the catalog equals the hash the
+berrry-wine repo records in `fonts/README.md`, so no Microsoft font byte is
+involved. They stay fetched like the programs rather than bundled: the same
+bytes either way (no metric change), and app.wine needs the network for
+its first program anyway.
+
+**Integrity.** `gen-catalog.js` records the sha256 of every file it lists
+(`h` on fonts and program files, `ih` on icons; a split file's is the
+joined file's), read once from the site at generation time (streamed, cached
+in `build/wine/cache/site-v<N>/sha256.json`; a regeneration at the same
+version reuses the committed hashes, so `--check` downloads nothing).
+`lib/_wine_apps.js` hashes each download before writing it (a split file:
+part by part as they land, checked at the join) and refuses a mismatch:
+the file is not kept, a split file's parts are deleted, and the download
+stops with "Checksum mismatch for <file> (not kept)". An `.html` file
+carries no hash: the site splices its own Open Graph tags into it. An
+install from before the check (`.installed` holds the bare version) is
+rehashed on its next open, 4 MB at a time, and marked; a file that fails is
+deleted and fetched again (fonts are always rehashed once per session, 0.75
+MB). Icons (`ih`) and the exe fetched only for its icon (`h`) are checked the
+same way in `apps/tools/wine@full`; `tools/wine/fetch-apps.js` checks with
+node's crypto and fails the run. QuickJS hashes about 3 MB/s on a Mac, so a
+50 MB program adds a few seconds there and more on a phone.
+`node tools/wine/test-catalog-hash.js` checks the download, refusal and
+recheck paths against a fake catalog.
+
+**Bare-metal images with `--wine`** (`tools/baremetal/mk-image.sh`) copy
+the fetched programs onto the image's data partition: such an image holds
+third-party Windows programs and is for local testing only. The script
+prints a warning; never publish one (`docs/baremetal-berrry-os.md`).
+
+**Your own copy (not built).** An import that takes a file the user owns
+(Files, `/sdcard`, USB), hashes it, and stores it under `data/wine/apps/<id>/`
+only when it matches a catalog entry's `h` would let a program run without
+the site. It needs a file picker app.wine does not have (a `env.fs` browse
+dialog in the Win98 desktop, about 150 lines) and is left until the site
+stops serving a program.
 
 Site v701: 47 programs. On the host runner (`test-events.sh`, catalog
 scenario):
