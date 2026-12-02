@@ -4,7 +4,10 @@
 //
 //   wine/apps/<id>/<guest path, lower case>   an app's files (C:\SOL.EXE ->
 //                                             wine/apps/sol/sol.exe)
-//   wine/apps/<id>/.installed                 the site version, written last
+//   wine/apps/<id>/.installed                 "<site version> sha256", written
+//                                             last (a bare version is an
+//                                             install from before the hash
+//                                             check: its files are rechecked)
 //   wine/fonts/<NAME>.FON                     Win98 fonts, shared
 //   wine/icons/<id>.png                       desktop icons
 //   wine/icons/<id>.icon                      one taken from the exe (an app
@@ -17,6 +20,11 @@
 // site answered 200 for, so nothing here can ask berrry.app for a file it
 // does not publish. A file the site split into name.part000.. (> 20 MB) is
 // fetched part by part and joined. A cached app runs without the network.
+// Every file is checked against the catalog's sha256 (`h`, taken from the
+// site when the catalog was generated) before it is kept: a file that does
+// not match is not written (a split file's parts are deleted), and the
+// download stops with "Checksum mismatch". Berrry OS ships none of these
+// files; they are the site's (docs/berrry-wine.md, "Windows content").
 // The SoundFont is the one file from elsewhere: its own project's pinned
 // commit on GitHub, fetched in HTTP ranges (env.http holds a body of 8 MB on
 // some hosts) and joined the same way; with a program known to play MIDI it
@@ -29,6 +37,8 @@ var APPS = DIR + '/apps';
 var byId = {};
 Catalog.apps.forEach(function (a) { byId[a.id] = a; });
 var installedMemo = {};
+var INSTALLED = Catalog.version + ' sha256';
+var checked = {};   // dst -> true: hashed against the catalog this session
 
 // GeneralUser GS v2.0.3 (S. Christian Collins, GeneralUser GS License v2.0:
 // free use and redistribution; NOTICE.md). 32,319,396 bytes, sha256
@@ -86,6 +96,19 @@ function shaFinish(st, b) {   // b: the bytes after the last whole block
   return out;
 }
 function sha256(b) { return shaFinish(shaState(), b); }
+// A file on disk, read a block at a time (env.fs.readBytes caps a whole read
+// at 16 MB; Half-Life's pak0 is 79 MB).
+function sha256File(env, path, size) {
+  var st = shaState(), BLK = 4 << 20, off = 0;
+  for (; off + BLK < size; off += BLK) {
+    var b = env.fs.readBytes(path, off, BLK);
+    if (!b || b.length !== BLK) return null;
+    shaBlocks(st.h, b, BLK, st.w); st.n += BLK;
+  }
+  var last = size > off ? env.fs.readBytes(path, off, size - off) : new Uint8Array(0);
+  if (!last || last.length !== size - off) return null;
+  return shaFinish(st, last);
+}
 // Catalog programs that play MIDI (midiOut, midiStream or the MCI sequencer).
 var MIDI_APPS = { heroes2_demo: 1, pinball: 1, simcity2000_demo: 1, dxball: 1, marbles: 1, diablo_shareware: 1, rct: 1, empipe: 1 };
 // Registry values a program writes as "music off" when it finds no MIDI
@@ -122,14 +145,26 @@ function have(env, path, n) {
   var st = env.fs.stat && env.fs.stat(path);
   return !!(st && !st.isDir && sizeOk(path, st.size, n));
 }
+// On disk with the catalog's size and, unless the caller trusts it (an
+// install marked after the hash check), its sha256: a file that fails is
+// deleted, so it is fetched again.
+function haveChecked(env, path, n, h, trust) {
+  if (!have(env, path, n)) return false;
+  if (!h || trust || checked[path]) return true;
+  if (sha256File(env, path, env.fs.stat(path).size) === h) return (checked[path] = true);
+  env.log('[wine] ' + path + ': sha256 differs from the catalog, dropped');
+  env.fs.unlink(path);
+  return false;
+}
 function fontsReady(env) {
   for (var i = 0; i < Catalog.fonts.length; i++) if (!have(env, fontPath(Catalog.fonts[i]), Catalog.fonts[i].n)) return false;
   return true;
 }
+function marked(env, a) { return env.fs.read(appDir(a) + '/.installed') === INSTALLED; }
 function installed(env, a) {
   if (!a || !a.files) return false;
   if (installedMemo[a.id] === undefined)
-    installedMemo[a.id] = env.fs.read(appDir(a) + '/.installed') === String(Catalog.version) && fontsReady(env);
+    installedMemo[a.id] = marked(env, a) && fontsReady(env);
   return installedMemo[a.id];
 }
 
@@ -148,22 +183,29 @@ function soundfontQueue(env) {
   }
   return q;
 }
+// Files already on disk are hashed once per session unless the app's marker
+// says they were checked when fetched (fonts are shared and small: always).
 function plan(env, a) {
-  var q = [], total = 0;
+  var q = [], total = 0, trust = marked(env, a);
   if (wantsSoundfont(env, a)) soundfontQueue(env).forEach(function (e) { q.push(e); total += e.n; });
+  var q0 = q.length;
   Catalog.fonts.forEach(function (f) {
-    if (!have(env, fontPath(f), f.n)) { q.push({ u: f.u, dst: fontPath(f), n: f.n }); total += f.n; }
+    if (!haveChecked(env, fontPath(f), f.n, f.h, false)) { q.push({ u: f.u, dst: fontPath(f), n: f.n, h: f.h }); total += f.n; }
   });
+  var fresh = q.length === q0;
   (a.files || []).forEach(function (f) {
     var dst = localOf(a, f.p);
-    if (have(env, dst, f.n)) return;
-    total += f.n;
-    if (!f.k) { q.push({ u: f.u, dst: dst, n: f.n }); return; }
+    if (haveChecked(env, dst, f.n, f.h, trust)) return;
+    total += f.n; fresh = false;
+    if (!f.k) { q.push({ u: f.u, dst: dst, n: f.n, h: f.h }); return; }
+    var sha = f.h ? shaState() : null;
     for (var j = 0; j < f.k; j++) {
-      q.push({ u: partName(f.u, j), dst: partName(dst, j),
-        join: j === f.k - 1 ? { dst: dst, parts: f.k, n: f.n } : null });
+      q.push({ u: partName(f.u, j), dst: partName(dst, j), sha: sha, part: j,
+        join: j === f.k - 1 ? { dst: dst, parts: f.k, n: f.n, sha256: f.h, sha: sha } : null });
     }
   });
+  // An install from before the hash check whose files all passed just now.
+  if (fresh && !trust && a.files) { env.fs.write(appDir(a) + '/.installed', INSTALLED); delete installedMemo[a.id]; }
   return { queue: q, total: total };
 }
 
@@ -190,6 +232,7 @@ function join(env, j) {
   // A bad checksum throws the parts away, so the next try fetches them again.
   if (j.sha && (j.sha.next !== j.parts || shaFinish(j.sha, j.sha.last) !== j.sha256)) {
     for (i = 0; i < j.parts; i++) env.fs.unlink(partName(j.dst, i));
+    j.bad = true;
     return false;
   }
   if (env.fs.writeBytes(j.dst, out) !== len) return false;
@@ -203,7 +246,7 @@ function join(env, j) {
 function download(env, a, onChange) {
   var p = plan(env, a);
   return run(env, { app: a, queue: p.queue, total: p.total }, onChange, function () {
-    env.fs.write(appDir(a) + '/.installed', String(Catalog.version));
+    env.fs.write(appDir(a) + '/.installed', INSTALLED);
     delete installedMemo[a.id];
   });
 }
@@ -220,13 +263,14 @@ function run(env, o, onChange, onDone) {
     if (!err) { onDone(); job.done = true; }
     onChange(job);
   }
+  function joinErr(j) { return (j.bad ? 'Checksum mismatch for ' : 'Cannot join ') + job.file + (j.bad ? ' (not kept)' : ''); }
   function next() {
     if (job.cancelled) return;
     if (job.i >= job.queue.length) { finish(''); return; }
     var e = job.queue[job.i];
     job.file = e.u.split('/').pop();
     // The last SoundFont part may already be on disk (an interrupted join).
-    if (e.have) { job.got += e.n; job.i++; if (e.join && !join(env, e.join)) { finish('Cannot join ' + job.file); return; } onChange(job); next(); return; }
+    if (e.have) { job.got += e.n; job.i++; if (e.join && !join(env, e.join)) { finish(joinErr(e.join)); return; } onChange(job); next(); return; }
     var opt = { binary: true };
     if (e.range) opt.headers = { Range: 'bytes=' + e.range[0] + '-' + e.range[1] };
     env.http(e.abs ? e.u : url(e.u), opt, function (res) {
@@ -236,10 +280,12 @@ function run(env, o, onChange, onDone) {
         return;
       }
       if (!sizeOk(e.dst, res.bytes.length, e.n)) { finish('Wrong size for ' + job.file); return; }
+      // Not what the catalog was generated from: not kept.
+      if (e.h && sha256(res.bytes) !== e.h) { finish('Checksum mismatch for ' + job.file + ' (not kept)'); return; }
       if (env.fs.writeBytes(e.dst, res.bytes) !== res.bytes.length) { finish('Cannot write ' + e.dst); return; }
       if (e.sha && !e.join) shaPart(e.sha, e.part, res.bytes, false);
       job.got += res.bytes.length;
-      if (e.join && !join(env, e.join)) { finish('Cannot join ' + job.file); return; }
+      if (e.join && !join(env, e.join)) { finish(joinErr(e.join)); return; }
       job.i++;
       onChange(job);
       next();
@@ -370,6 +416,7 @@ module.exports = {
   midiOff: function (a) { return a && MIDI_OFF[a.id] || []; },
   windowMin: function (a) { return a && WINDOW_MIN[a.id] || []; },
   soundfontPath: function () { return VIBE_DATA + '/' + SOUNDFONT.p; }, sha256: sha256,
+  installedMark: INSTALLED,
   iconPath: function (a) { return DIR + '/icons/' + a.id + '.png'; },
   iconUrl: function (a) { return a.icon ? url(a.icon) : null; },
   iconCache: function (a) { return DIR + '/icons/' + a.id + '.icon'; },
@@ -377,6 +424,6 @@ module.exports = {
   // (the web fetches it just for the icon while the app is not installed).
   exeFile: function (a) {
     var f = (a.files || []).filter(function (x) { return x.p === a.exe; })[0];
-    return f ? { path: localOf(a, a.exe), n: f.n, url: f.k ? null : url(f.u) } : null;
+    return f ? { path: localOf(a, a.exe), n: f.n, h: f.h, url: f.k ? null : url(f.u) } : null;
   },
 };
