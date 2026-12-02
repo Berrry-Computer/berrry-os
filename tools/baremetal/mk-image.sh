@@ -50,7 +50,9 @@
 # --wine: link the Windows guest into the kernel (-Dwine=true; env.wine,
 # app.wine@full) and put the programs named by --wine-apps (catalog ids,
 # default 'sol winmine_wep notepad') plus the Win98 fonts on the data
-# partition. --boot-params: the boot widget's env.params, e.g.
+# partition. Those are third-party Windows programs: an image built with
+# --wine is for local testing only and must not be published (the script
+# says so). --boot-params: the boot widget's env.params, e.g.
 # --boot app.wine@full --boot-params '{"app":"sol"}'.
 #
 # --tz: the display timezone written to /vibe/clock.conf (default: this
@@ -113,6 +115,14 @@ while [ $# -gt 0 ]; do
   shift
 done
 mkdir -p "$OUT"
+# --wine puts third-party Windows programs (Microsoft's Solitaire, Notepad,
+# ...) on the image. Berrry OS does not distribute them (docs/berrry-wine.md,
+# "Windows content"): such an image is for local testing, never published.
+wine_warning() {
+  echo "WARNING: --wine: this image contains third-party Windows programs ($WINE_APPS)." >&2
+  echo "WARNING: for local testing only; do not publish or share $OUT/disk.img." >&2
+}
+if [ "$WINE" = true ]; then wine_warning; fi
 
 # ---- Limine ------------------------------------------------------------------
 if [ ! -x "$LIMINE_DIR/limine" ]; then
@@ -155,9 +165,26 @@ rm -rf "${STAGE:?}"
 mkdir -p "$STAGE/vibe/fonts" "$STAGE/vibe/data" "$STAGE/vibe/state"
 PLAT="$ROOT/vibe/android/eink/minimal_phone"
 # Copy the tree without dev-only / heavy data (the ramfs lives in RAM).
+# In a checkout, only what git would track: the working copy's edits and new
+# files, never the gitignored runtime data under minimal_phone/data/ (the
+# wine programs a host run fetched into data/wine/, screenshots, notes).
 if [ "$TINY" = false ]; then
-  ( cd "$ROOT/vibe/android/eink" && tar -cf - --exclude '.DS_Store' minimal_phone ) | ( mkdir -p "$STAGE/vibe/android/eink" && cd "$STAGE/vibe/android/eink" && tar -xf - )
+  if git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    ( cd "$ROOT/vibe/android/eink" && git ls-files -co --exclude-standard minimal_phone \
+        | while IFS= read -r f; do [ -f "$f" ] && printf '%s\n' "$f"; done \
+        | tar -cf - -T - ) | ( mkdir -p "$STAGE/vibe/android/eink" && cd "$STAGE/vibe/android/eink" && tar -xf - )
+  else
+    ( cd "$ROOT/vibe/android/eink" && tar -cf - --exclude '.DS_Store' --exclude 'minimal_phone/data/wine' minimal_phone ) | ( mkdir -p "$STAGE/vibe/android/eink" && cd "$STAGE/vibe/android/eink" && tar -xf - )
+  fi
 fi
+# Our license and the third-party notices (NOTICE.md), plus the font
+# licenses, as the release payload carries them.
+cp "$ROOT/LICENSE" "$ROOT/NOTICE.md" "$STAGE/vibe/"
+mkdir -p "$STAGE/vibe/fonts/licenses"
+for f in tools/ios/font-licenses/Fonts-NOTICE.txt tools/ios/font-licenses/Apache-2.0.txt \
+         tools/ios/font-licenses/OFL-1.1.txt tools/ios/font-licenses/Hack-LICENSE.md testbed/fonts/Inter-LICENSE.txt; do
+  [ -f "$ROOT/$f" ] && cp "$ROOT/$f" "$STAGE/vibe/fonts/licenses/"
+done
 # Fonts: the tracked testbed set (Inter + mono); fallback faces are optional.
 for f in Inter-Regular.ttf Inter-Bold.ttf DroidSansMono.ttf default.ttf; do
   [ -f "$ROOT/testbed/fonts/$f" ] && cp "$ROOT/testbed/fonts/$f" "$STAGE/vibe/fonts/"
@@ -293,5 +320,6 @@ if [ "$WINE" = true ]; then
     mcopy -i "$D" -s -o -Q "$WD/wine/apps/$a" ::/data/wine/apps/
   done
   echo "wine: $WINE_APPS + fonts on the data partition"
+  wine_warning
 fi
 echo "image: $IMG ($(du -h "$ROOTTAR" | cut -f1) ramfs, kernel $(du -h "$KERNEL" | cut -f1))"
