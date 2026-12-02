@@ -1172,11 +1172,7 @@ function closeActiveTab(env, s, frame) {
     var tab = s.activeTab;
     var i = list.indexOf(tab);
     frameTermKill(frame, env, tab);
-    var sessionTabs = env.cacheShared('sessionTabs');
-    if (sessionTabs) {
-        for (var k in sessionTabs) if (sessionTabs[k] === tab) delete sessionTabs[k];
-        env.cacheShared('sessionTabs', sessionTabs);
-    }
+    AGENTS.forgetTab(env, tab);   // the same path as the control protocol's terminal.close
     setActiveTab(s, i + 1 < list.length ? list[i + 1] : list[Math.max(0, i - 1)]);
     s.tabCount = list.length - 1;
     return true;

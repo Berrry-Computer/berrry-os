@@ -46,18 +46,20 @@ Newline-delimited JSON over a stream socket, UTF-8, one object per line.
 | Method | Params | Result |
 | --- | --- | --- |
 | `<provider>.<method>` | the provider's args | the provider's data. Providers: `data/providers/<name>/` (location, contacts, calendar, sms, calllog, fs, system, updater, vibrate, audio, venues, clipboard, food, jobs, wine, office, calls) |
-| `hello` | | `{protocol: 1, server, methods, providers, peer: {transport, uid?}, legacyFiles}` |
+| `hello` | | `{protocol: 1, server, build, methods, providers, peer: {transport, uid?}, legacyFiles}`. `build` = `{native, js, mode, platform}`: `native` the 12-hex sha (+`-dirty`) the native code was built from (`scripts/git-sha.sh` -> `BERRRY_GIT_SHA`; `"unknown"` when not built from a checkout, and on iOS for now), `js` the 12-hex HEAD of the checkout holding the loaded code tree (read from `.git`, no process; null when it is not one), `mode` `dev`\|`normal`, `platform` `android`\|`ios`\|`kindle`\|`mac`. The same object is `env.system.build` |
 | `subscribe` / `unsubscribe` | `{events: [name, ...]}` | `{events}` this connection now gets. Any `__bus` event except `bcp_request`/`claude_query`; e.g. `terminal_bell`, `app_pause`, `app_resume` |
 | `terminal.dump` | `{tab?}` | `{tabs: [{tab, alive, lines}]}`, trailing blanks trimmed; every live tab without `tab` |
 | `terminal.handoff` | `{provider: claude\|codex\|fx\|shell, action: resume\|new, sessionId, prompt?, cwd?, command? (shell), open?}` | `{queued, provider, action, sessionId, ts}`. Hands the session to app.terminal (in memory, `lib/_agents.js`) and pushes the terminal unless `open: false` (it pushes even when the terminal is on top already: no nav-top query exists) |
 | `terminal.open` | | `{opened: true}` |
+| `terminal.list` | | `[{tab, alive, provider?, sessionId?}]`, the live tabs (PTY slots 0..15); an agent tab carries the session app.terminal bound it to |
+| `terminal.close` | `{tab}` | `{closed: true, tab}`. What the terminal's Close tab does: kills the PTY and forgets its agent session (`lib/_agents.js` `forgetTab`); the terminal drops the dead tab from its list. `not_found` when the tab is not live, `invalid_params` outside 0..15. Closing the last tab is allowed; the terminal starts a fresh shell when it next shows |
 | `terminal.run` | `{command, cwd?, timeout_ms?, stdin?, max_bytes?}` | `{exit: int \| null, signal?, timed_out, stdout, stderr, truncated, ms}`. Dev mode, Android and Kindle only; see "terminal.run" below |
 | `testbed.render` | `{spec, state?: path \| object, output?}` | `{path, width, height}`. Android only. Renders `spec` full screen through the live app into a PNG; paths must be under `VIBE_ROOT` |
 | `bridge.info` | | `{port, bind, token}` of the TCP side, or null when it is off. This is how a Mac learns the token over a channel that is already trusted |
 | `auth` | `{token}` | `{}` (TCP only; see below) |
 
 Error codes: `parse_error` (not JSON), `invalid_request` (not an object, no
-method), `invalid_params`, `unknown_method`, `denied` (uid or token), `busy`
+method), `invalid_params`, `unknown_method`, `not_found`, `denied` (uid or token), `busy`
 (16 connections), `too_large`, `failed` (the method threw or rejected; the
 message says why), `unavailable` (the bridge service is not running yet),
 `internal`. A refusal before any request was read has `id: null` and the

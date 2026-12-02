@@ -422,6 +422,8 @@ JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {
         JS_SetPropertyStr(ctx, system, "terminalProfile", JS_NewString(ctx, terminal_profile));
     }
     berrry_mode_install(ctx, env, system);   /* env.system.devMode (engine/boot.h) */
+    /* env.system.build: {native, js, mode, platform}, as in BCP hello */
+    JS_SetPropertyStr(ctx, system, "build", berrry_build_info(ctx, r->module_root));
     JS_SetPropertyStr(ctx, env, "system", system);
 
     JSValue caps = JS_NewObject(ctx);

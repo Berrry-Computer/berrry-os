@@ -50,6 +50,11 @@ LOCAL_C_INCLUDES := $(LOCAL_PATH)/../../engine $(LOCAL_PATH)/../../engine/layers
 	$(LOCAL_PATH)/$(QJS_DIR) $(LOCAL_PATH) \
 	$(LOCAL_PATH)/$(VENDOR)/harfbuzz/src
 LOCAL_CFLAGS := -std=gnu11 -O2 -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION=\"$(QJS_VERSION)\"
+# hello.build.native (engine/boot.c): the Makefile's ndk rule passes
+# BERRRY_GIT_SHA from scripts/git-sha.sh and drops boot.o so it is rebuilt.
+ifneq ($(BERRRY_GIT_SHA),)
+LOCAL_CFLAGS += -DBERRRY_GIT_SHA=\"$(BERRRY_GIT_SHA)\"
+endif
 # The engine core, exactly the files the Kindle runner and iOS build...
 LOCAL_SRC_FILES := \
 	../../engine/util.c ../../engine/modules.c ../../engine/raster.c ../../engine/shape.c \

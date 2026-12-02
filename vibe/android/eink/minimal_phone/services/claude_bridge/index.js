@@ -50,7 +50,7 @@ var providers = {
 // Methods the bridge answers itself (a host may answer more before it gets
 // here: Android's testbed.render, engine/bcp.c's auth).
 var BUILTINS = ['hello', 'subscribe', 'unsubscribe', 'bridge.info', 'terminal.dump',
-                'terminal.handoff', 'terminal.open'];
+                'terminal.handoff', 'terminal.open', 'terminal.list', 'terminal.close'];
 
 // No local cache — require() at the bridge level already memoizes, and
 // when a provider file hot-reloads its module cache entry is dropped so
@@ -184,7 +184,9 @@ var SESSION_ID = /^[A-Za-z0-9._:-]{0,128}$/;
 
 function terminalDump(env, params) {
   if (typeof env.termGetLines !== 'function') throw new Error('no terminal on this host');
-  var want = params.tab != null ? [Number(params.tab)] : [0, 1, 2, 3, 4, 5, 6, 7];
+  var want = [];
+  if (params.tab != null) want.push(Number(params.tab));
+  else for (var w = 0; w < TERM_TABS; w++) want.push(w);
   var tabs = [];
   for (var i = 0; i < want.length; i++) {
     var t = want[i];
@@ -196,6 +198,50 @@ function terminalDump(env, params) {
     tabs.push({ tab: t, alive: alive, lines: lines });
   }
   return { tabs: tabs };
+}
+
+// Terminal tabs are PTY slots 0..MAX_TERMINALS-1 (engine/engine.h); app.terminal
+// shows the live ones, so a tab whose PTY is gone is no longer listed there.
+var TERM_TABS = 16;
+
+function failWith(code, msg) {
+  var e = new Error(msg);
+  e.code = code;
+  return e;
+}
+
+function tabParam(params) {
+  var t = params.tab;
+  if (typeof t !== 'number' || t !== Math.floor(t) || t < 0 || t >= TERM_TABS)
+    throw failWith('invalid_params', 'tab: an integer 0..' + (TERM_TABS - 1));
+  return t;
+}
+
+// terminal.list -> [{tab, alive, provider?, sessionId?}], the live tabs; an
+// agent tab carries the session app.terminal bound it to (sessionTabs).
+function terminalList(env) {
+  if (typeof env.termAlive !== 'function') throw failWith('unavailable', 'no terminal on this host');
+  var out = [];
+  for (var t = 0; t < TERM_TABS; t++) {
+    if (!env.termAlive(t)) continue;
+    var row = { tab: t, alive: true };
+    var ss = AGENTS.tabSessions(env, t);
+    if (ss.length) { row.provider = ss[0].provider; row.sessionId = ss[0].sessionId; }
+    out.push(row);
+  }
+  return out;
+}
+
+// terminal.close {tab}: what the terminal's Close tab does (kill the PTY,
+// forget its agent session); app.terminal drops the dead tab from its list.
+// With no live tab left, the terminal starts a fresh shell when it next shows.
+function terminalClose(env, params) {
+  if (typeof env.termKill !== 'function') throw failWith('unavailable', 'no terminal on this host');
+  var tab = tabParam(params);
+  if (!env.termAlive(tab)) throw failWith('not_found', 'no live terminal tab ' + tab);
+  env.termKill(tab);
+  AGENTS.forgetTab(env, tab);
+  return { closed: true, tab: tab };
 }
 
 function terminalHandoff(env, params) {
@@ -227,7 +273,8 @@ function bcp(env, r) {
       case 'hello':
         // hostMethods: what engine/bcp.c answers in C for this peer
         // (terminal.run, when Dev mode and the transport allow it).
-        return ok({ protocol: 1, server: 'berrry',
+        // build: {native, js, mode, platform} from engine/boot.c.
+        return ok({ protocol: 1, server: 'berrry', build: r.build || null,
                     methods: BUILTINS.concat(['auth'], Array.isArray(r.hostMethods) ? r.hostMethods : []),
                     providers: Object.keys(providers), peer: r.peer || null,
                     legacyFiles: typeof __bcpLegacyFiles === 'function' ? __bcpLegacyFiles() : null });
@@ -262,9 +309,13 @@ function bcp(env, r) {
       case 'terminal.open':
         env.navigate('app.terminal@full()');
         return ok({ opened: true });
+      case 'terminal.list':
+        return ok(terminalList(env));
+      case 'terminal.close':
+        return ok(terminalClose(env, p));
     }
   } catch (e) {
-    return fail('failed', e && e.message || e);
+    return fail(e && e.code || 'failed', e && e.message || e);
   }
   var dot = m.indexOf('.');
   if (dot <= 0 || dot === m.length - 1) return fail('unknown_method', 'unknown method: ' + m);

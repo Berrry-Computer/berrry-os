@@ -132,6 +132,30 @@ function clearHandoff(env) {
   if (env.cacheShared) env.cacheShared(HANDOFF_KEY, null);
 }
 
+// ---- terminal tabs <-> agent sessions --------------------------------------
+// app.terminal keeps cacheShared('sessionTabs') = {"<provider>:<sessionId>":
+// tab}. tabSessions(env, tab) -> the [{provider, sessionId}] bound to a tab;
+// forgetTab(env, tab) drops them when the tab closes (the terminal's Close
+// tab and the control protocol's terminal.close, services/claude_bridge).
+function tabSessions(env, tab) {
+  var st = env.cacheShared ? env.cacheShared('sessionTabs') : null;
+  var out = [];
+  if (!st) return out;
+  for (var k in st) {
+    if (st[k] !== tab) continue;
+    var i = k.indexOf(':');
+    out.push(i < 0 ? { provider: k, sessionId: '' } : { provider: k.slice(0, i), sessionId: k.slice(i + 1) });
+  }
+  return out;
+}
+
+function forgetTab(env, tab) {
+  var st = env.cacheShared ? env.cacheShared('sessionTabs') : null;
+  if (!st) return;
+  for (var k in st) if (st[k] === tab) delete st[k];
+  env.cacheShared('sessionTabs', st);
+}
+
 // ---- "waiting for you" detection (issue #3; lib/_termbell.js) --------------
 //
 // Preferred: the CLI rings the terminal itself. A plain BEL or an OSC 9
@@ -211,5 +235,7 @@ module.exports = {
   shortLabel: function(p) { return SHORT[p] || LABELS[p] || p; },
   descriptor: descriptor,
   sessionsDir: sessionsDir,
-  agentCwd: agentCwd
+  agentCwd: agentCwd,
+  tabSessions: tabSessions,
+  forgetTab: forgetTab
 };
