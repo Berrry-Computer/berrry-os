@@ -1,0 +1,457 @@
+/* host_android_boot.c -- see host_android_boot.h and docs/security-modes.md. */
+#include "host_android_boot.h"
+
+#include <android/asset_manager.h>
+#include <android/log.h>
+#include <android_native_app_glue.h>
+#include <errno.h>
+#include <jni.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "boot.h"
+#include "paths.h"
+
+#define TAG "VibeBoot"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+
+#define PAYLOAD_ASSET "payload.tar"   /* git archive HEAD vibe/android (Makefile) */
+
+static int g_mode = BERRRY_MODE_DEV;
+static int g_screen = HAB_CODE;
+static char g_reason[32] = "manual";
+static int g_retry;                    /* rescue after a failed load: an edit retries */
+static int g_starts;
+static volatile int g_restart;
+static long long g_loaded_at;          /* monotonic ms of the last healthy-candidate load */
+static char g_err_seen[64];            /* berrry_last_error() prefix at that point */
+static int g_healthy_done;
+static AAssetManager *g_assets;
+static char *g_info_json;
+
+static long long now_s(void) { return (long long)time(NULL); }
+
+static int exists(const char *path) { struct stat st; return stat(path, &st) == 0; }
+
+/* An install from before modes existed: a Dev tree on /sdcard. */
+static int existing_install(void) {
+    return exists(VIBE_ROOT "/android/eink/minimal_phone/lib/_stdlib.js") ||
+           exists(VIBE_ROOT "/state");
+}
+
+int hab_dev_mode(void) { return g_mode == BERRRY_MODE_DEV; }
+int hab_screen(void) { return g_screen; }
+
+void hab_startup(struct android_app *app, int cold) {
+    g_assets = app && app->activity ? app->activity->assetManager : NULL;
+    int m = berrry_mode_read(VIBE_PRIVATE_DIR);
+    if (m == BERRRY_MODE_UNSET) {
+        if (existing_install()) {
+            m = BERRRY_MODE_DEV;
+            berrry_mode_write(VIBE_PRIVATE_DIR, m);
+            LOGI("Mode: none recorded, existing /sdcard install -> dev");
+        } else {
+            g_screen = HAB_CHOOSE;
+            snprintf(g_reason, sizeof(g_reason), "first-launch");
+            m = BERRRY_MODE_UNSET;
+            LOGI("Mode: none recorded, fresh install -> chooser");
+        }
+    }
+    g_mode = m;
+    vibe_paths_init(m == BERRRY_MODE_DEV || m == BERRRY_MODE_UNSET);
+    LOGI("Mode: %s, home %s", berrry_mode_name(m), vibe_home());
+    if (!cold || g_screen != HAB_CODE) return;
+    BerrryBootInfo bi;
+    if (berrry_boot_begin(VIBE_PRIVATE_DIR, now_s(), &bi)) {
+        g_screen = HAB_RESCUE;
+        g_starts = bi.starts;
+        snprintf(g_reason, sizeof(g_reason), "crash-loop");
+        LOGE("Boot guard: %d starts without a healthy run in %ds -> rescue", bi.starts, BERRRY_BOOT_WINDOW_S);
+    } else {
+        g_starts = bi.starts;
+    }
+}
+
+void hab_request_rescue(const char *reason) {
+    if (g_screen == HAB_CHOOSE) return;   /* nothing to rescue yet */
+    g_screen = HAB_RESCUE;
+    g_retry = 0;
+    snprintf(g_reason, sizeof(g_reason), "%s", reason ? reason : "manual");
+    g_restart = 1;
+}
+
+int hab_take_restart(void) {
+    if (!g_restart) return 0;
+    g_restart = 0;
+    return 1;
+}
+
+int hab_retry_on_edit(void) {
+    if (g_screen != HAB_RESCUE || !g_retry) return 0;
+    g_screen = HAB_CODE;
+    g_retry = 0;
+    return 1;
+}
+
+/* ---- the shipped code: APK asset, or BERRRY_PAYLOAD_TAR (the Mac harness) -- */
+typedef struct { AAsset *asset; FILE *file; } Payload;
+
+static int payload_open(Payload *p) {
+    memset(p, 0, sizeof(*p));
+    if (g_assets && (p->asset = AAssetManager_open(g_assets, PAYLOAD_ASSET, AASSET_MODE_STREAMING))) return 1;
+    const char *path = getenv("BERRRY_PAYLOAD_TAR");
+    if (path && *path && (p->file = fopen(path, "rb"))) return 1;
+    return 0;
+}
+
+static long payload_read(void *c, void *buf, size_t n) {
+    Payload *p = (Payload *)c;
+    if (p->asset) return AAsset_read(p->asset, buf, n);
+    size_t got = fread(buf, 1, n, p->file);
+    return got ? (long)got : (ferror(p->file) ? -1 : 0);
+}
+
+static void payload_close(Payload *p) {
+    if (p->asset) AAsset_close(p->asset);
+    if (p->file) fclose(p->file);
+    memset(p, 0, sizeof(*p));
+}
+
+static int payload_available(void) {
+    Payload p;
+    if (!payload_open(&p)) return 0;
+    payload_close(&p);
+    return 1;
+}
+
+/* Extract the shipped vibe/android into <root>/android via a fresh sibling,
+ * moving the old tree aside. */
+static int install_shipped(const char *root, char *msg, size_t n) {
+    Payload p;
+    if (!payload_open(&p)) { snprintf(msg, n, "this build carries no shipped code"); return 0; }
+    char fresh[640], live[640], backup[640], moved[700] = "", commit[64] = "";
+    snprintf(fresh, sizeof(fresh), "%s/android.shipped-new", root);
+    snprintf(live, sizeof(live), "%s/android", root);
+    snprintf(backup, sizeof(backup), "%s/rescue-backup", root);
+    berrry_remove_tree(fresh);
+    int files = berrry_untar(payload_read, &p, fresh, "vibe/android/", commit, sizeof(commit));
+    payload_close(&p);
+    if (files <= 0) {
+        berrry_remove_tree(fresh);
+        snprintf(msg, n, "shipped code is unreadable (%d)", files);
+        return 0;
+    }
+    if (berrry_move_aside(live, backup, moved, sizeof(moved)) != 0) {
+        berrry_remove_tree(fresh);
+        snprintf(msg, n, "could not move %s aside: %s", live, strerror(errno));
+        return 0;
+    }
+    if (rename(fresh, live) != 0) {
+        snprintf(msg, n, "could not install the shipped tree: %s", strerror(errno));
+        if (moved[0]) rename(moved, live);
+        return 0;
+    }
+    snprintf(msg, n, "Shipped code %.8s installed (%d files)%s%s", commit[0] ? commit : "?", files,
+             moved[0] ? "; old tree in " : "", moved);
+    LOGI("%s", msg);
+    return 1;
+}
+
+/* ---- rescue info --------------------------------------------------------------- */
+static const char *rescue_info(void) {
+    free(g_info_json);
+    BerrryBootInfo bi;
+    berrry_boot_read(VIBE_PRIVATE_DIR, &bi);
+    char sha[48] = "", repo[512] = "", sub[512] = "";
+    const char *code = vibe_platform_dir();
+    if (berrry_git_head(code, sha, sizeof(sha), repo, sizeof(repo))) {
+        char real[1024];
+        const char *c = realpath(code, real) ? real : code;
+        size_t rl = strlen(repo);
+        if (!strncmp(c, repo, rl) && c[rl] == '/') snprintf(sub, sizeof(sub), "%s", c + rl + 1);
+    }
+    /* Last good only means something for the repo this code tree is in. */
+    int good = bi.last_good[0] && repo[0] && !strcmp(bi.last_good_repo, repo);
+    char logs[600];
+    snprintf(logs, sizeof(logs), "%slogs", vibe_data_dir());
+    BerrryRescueInfo info = {
+        .screen = g_screen == HAB_CHOOSE ? "choose" : "rescue",
+        .reason = g_reason,
+        .error = berrry_last_error(),
+        .mode = g_mode,
+        .can_switch = 1,
+        .can_reset = payload_available(),
+        .retry = g_retry,
+        .starts = g_starts,
+        .home = vibe_home(),
+        .code_root = code,
+        .other_home = g_mode == BERRRY_MODE_DEV ? VIBE_NORMAL_HOME : vibe_dev_home(),
+        .repo = repo[0] ? repo : NULL,
+        .code_subdir = sub[0] ? sub : NULL,
+        .last_good = good ? bi.last_good : NULL,
+        .last_good_s = good ? bi.last_good_s : 0,
+        .shipped = "the copy inside this app",
+        .shell = "/system/bin/sh",
+        .logs_dir = logs,
+    };
+    g_info_json = berrry_rescue_info_json(&info);
+    return g_info_json;
+}
+
+void hab_apply_options(Options *opts) {
+    opts->rescue = g_screen != HAB_CODE;
+    opts->rescue_info = opts->rescue ? rescue_info() : NULL;
+}
+
+static long long mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+void hab_loaded(int ok) {
+    if (g_screen != HAB_CODE) { g_loaded_at = 0; return; }
+    if (ok) {
+        g_loaded_at = mono_ms();
+        snprintf(g_err_seen, sizeof(g_err_seen), "%s", berrry_last_error());
+        return;
+    }
+    g_loaded_at = 0;
+    g_screen = HAB_RESCUE;
+    g_retry = 1;
+    snprintf(g_reason, sizeof(g_reason), "load-failed");
+    g_restart = 1;
+    LOGE("Code tree failed to load -> rescue (an edit under %s retries)", vibe_platform_dir());
+}
+
+void hab_tick(long long now_ms) {
+    if (!g_loaded_at || g_healthy_done || g_screen != HAB_CODE) return;
+    /* A JS error restarts the healthy clock: 60 s clean, not 60 s alive. */
+    if (strncmp(g_err_seen, berrry_last_error(), sizeof(g_err_seen) - 1) != 0) {
+        snprintf(g_err_seen, sizeof(g_err_seen), "%s", berrry_last_error());
+        g_loaded_at = now_ms;
+        return;
+    }
+    if (now_ms - g_loaded_at < berrry_boot_healthy_ms()) return;
+    g_healthy_done = 1;
+    berrry_boot_healthy(VIBE_PRIVATE_DIR, vibe_platform_dir(), now_s());
+    BerrryBootInfo bi;
+    berrry_boot_read(VIBE_PRIVATE_DIR, &bi);
+    LOGI("Healthy start: boot guard cleared, last good %s", bi.last_good[0] ? bi.last_good : "(not a git checkout)");
+}
+
+/* ---- intent ------------------------------------------------------------------- */
+int hab_intent_wants_rescue(struct android_app *app) {
+    if (!app || !app->activity || !app->activity->vm) return 0;
+    JNIEnv *env = NULL;
+    (*app->activity->vm)->AttachCurrentThread(app->activity->vm, &env, NULL);
+    if (!env) return 0;
+    int want = 0;
+    jobject act = app->activity->clazz;
+    jclass cls = (*env)->GetObjectClass(env, act);
+    jmethodID get_intent = (*env)->GetMethodID(env, cls, "getIntent", "()Landroid/content/Intent;");
+    jobject intent = get_intent ? (*env)->CallObjectMethod(env, act, get_intent) : NULL;
+    (*env)->DeleteLocalRef(env, cls);
+    if (intent) {
+        jclass icls = (*env)->GetObjectClass(env, intent);
+        jmethodID has_extra = (*env)->GetMethodID(env, icls, "hasExtra", "(Ljava/lang/String;)Z");
+        jmethodID get_data = (*env)->GetMethodID(env, icls, "getDataString", "()Ljava/lang/String;");
+        jstring k = (*env)->NewStringUTF(env, "rescue");
+        if (has_extra && (*env)->CallBooleanMethod(env, intent, has_extra, k)) want = 1;
+        (*env)->DeleteLocalRef(env, k);
+        jstring data = get_data ? (jstring)(*env)->CallObjectMethod(env, intent, get_data) : NULL;
+        if (data) {
+            const char *url = (*env)->GetStringUTFChars(env, data, NULL);
+            if (url && berrry_is_rescue_link(url)) want = 1;
+            if (url) (*env)->ReleaseStringUTFChars(env, data, url);
+            (*env)->DeleteLocalRef(env, data);
+        }
+        /* Consumed: a later onNewIntent/relaunch must not re-enter rescue. */
+        if (want) {
+            jmethodID remove = (*env)->GetMethodID(env, icls, "removeExtra", "(Ljava/lang/String;)V");
+            jmethodID set_data = (*env)->GetMethodID(env, icls, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;");
+            jstring rk = (*env)->NewStringUTF(env, "rescue");
+            if (remove) (*env)->CallVoidMethod(env, intent, remove, rk);
+            (*env)->DeleteLocalRef(env, rk);
+            if (set_data) { jobject r = (*env)->CallObjectMethod(env, intent, set_data, NULL); if (r) (*env)->DeleteLocalRef(env, r); }
+        }
+        (*env)->DeleteLocalRef(env, icls);
+        (*env)->DeleteLocalRef(env, intent);
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    return want;
+}
+
+/* ---- actions -------------------------------------------------------------------- */
+/* After a home moves, its shell startup files still name the old home. */
+static void rewrite_home_refs(const char *home, const char *from, const char *to) {
+    static const char *files[] = { ".bashrc", ".profile", NULL };
+    for (int i = 0; files[i]; i++) {
+        char path[700];
+        snprintf(path, sizeof(path), "%s/%s", home, files[i]);
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;
+        fseek(f, 0, SEEK_END);
+        long len = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (len <= 0 || len > (1 << 20)) { fclose(f); continue; }
+        char *src = malloc((size_t)len + 1);
+        size_t got = src ? fread(src, 1, (size_t)len, f) : 0;
+        fclose(f);
+        if (!src) continue;
+        src[got] = '\0';
+        size_t fl = strlen(from), tl = strlen(to), cap = got * (tl > fl ? tl / (fl ? fl : 1) + 2 : 1) + 1;
+        char *out = malloc(cap), *o = out;
+        int hits = 0;
+        for (const char *p = src; out && *p;) {
+            if (!strncmp(p, from, fl) && (size_t)(o - out) + tl < cap) { memcpy(o, to, tl); o += tl; p += fl; hits++; }
+            else if ((size_t)(o - out) + 1 < cap) *o++ = *p++;
+            else break;
+        }
+        if (out) {
+            *o = '\0';
+            if (hits && (f = fopen(path, "wb"))) { fputs(out, f); fclose(f); }
+        }
+        free(out);
+        free(src);
+    }
+}
+
+static int switch_mode(int to, char *msg, size_t n) {
+    const char *src = vibe_home();
+    char dst[600], backup[640], moved[700] = "";
+    snprintf(dst, sizeof(dst), "%s", to == BERRRY_MODE_DEV ? vibe_dev_home() : VIBE_NORMAL_HOME);
+    if (!strcmp(src, dst)) { snprintf(msg, n, "already there"); return 0; }
+    /* What is already at the destination (the copy left by an earlier switch)
+     * is kept, renamed, never merged into or deleted. */
+    snprintf(backup, sizeof(backup), "%s-old", dst);
+    if (berrry_move_aside(dst, backup, moved, sizeof(moved)) != 0) {
+        snprintf(msg, n, "could not move %s aside: %s", dst, strerror(errno));
+        return 0;
+    }
+    int files = 0;
+    int bad = berrry_copy_tree(src, dst, &files);
+    if (bad < 0 || files == 0) {
+        snprintf(msg, n, "copy %s -> %s failed", src, dst);
+        berrry_remove_tree(dst);
+        if (moved[0]) rename(moved, dst);
+        return 0;
+    }
+    rewrite_home_refs(dst, src, dst);
+    berrry_mode_write(VIBE_PRIVATE_DIR, to);
+    g_mode = to;
+    vibe_paths_init(to == BERRRY_MODE_DEV);
+    snprintf(msg, n, "Copied %d files to %s%s%s%s", files, dst,
+             bad ? " (some skipped: symlinks/special files)" : "",
+             moved[0] ? "; previous copy kept at " : "", moved);
+    LOGI("Mode switch: %s", msg);
+    return 1;
+}
+
+static int choose_mode(int to, char *msg, size_t n) {
+    vibe_paths_init(to == BERRRY_MODE_DEV);
+    char stdlib[700];
+    snprintf(stdlib, sizeof(stdlib), "%s/lib/_stdlib.js", vibe_platform_dir());
+    if (!exists(stdlib)) {
+        char ok_msg[512];
+        if (!install_shipped(vibe_root(), ok_msg, sizeof(ok_msg)) && to == BERRRY_MODE_NORMAL) {
+            vibe_paths_init(1);
+            snprintf(msg, n, "Normal mode needs code: %s", ok_msg);
+            return 0;
+        }
+        /* Dev without a shipped copy: install-berrry.sh pushes one; the
+         * load-failed rescue retries on the first file it writes. */
+    }
+    char dir[640];
+    snprintf(dir, sizeof(dir), "%s/state", vibe_root());
+    mkdir(vibe_home(), 0755);
+    mkdir(vibe_root(), 0755);
+    mkdir(dir, 0755);
+    snprintf(dir, sizeof(dir), "%s/data", vibe_root());
+    mkdir(dir, 0755);
+    berrry_mode_write(VIBE_PRIVATE_DIR, to);
+    g_mode = to;
+    snprintf(msg, n, "%s mode", to == BERRRY_MODE_DEV ? "Dev" : "Normal");
+    return 1;
+}
+
+static int save_logs(char *msg, size_t n) {
+    char dir[640], path[700];
+    snprintf(dir, sizeof(dir), "%slogs", vibe_data_dir());
+    mkdir(vibe_data_dir(), 0755);
+    mkdir(dir, 0755);
+    time_t t = time(NULL);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    snprintf(path, sizeof(path), "%s/rescue-%04d%02d%02d-%02d%02d%02d.txt", dir, tm.tm_year + 1900,
+             tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    FILE *f = fopen(path, "w");
+    if (!f) { snprintf(msg, n, "cannot write %s: %s", path, strerror(errno)); return 0; }
+    fprintf(f, "Berrry OS rescue report\nmode: %s\nhome: %s\ncode: %s\nreason: %s\n\nlast JS error:\n%s\n\n",
+            berrry_mode_name(g_mode), vibe_home(), vibe_platform_dir(), g_reason, berrry_last_error());
+    fprintf(f, "rescue info:\n%s\n\nboot guard:\n", g_info_json ? g_info_json : "{}");
+    char gp[600];
+    snprintf(gp, sizeof(gp), "%s/boot-guard", VIBE_PRIVATE_DIR);
+    FILE *g = fopen(gp, "r");
+    if (g) { char line[512]; while (fgets(line, sizeof(line), g)) fputs(line, f); fclose(g); }
+    fputs("\nlogcat (last 3000 lines):\n", f);
+    fflush(f);
+    FILE *lc = popen("logcat -d -t 3000 2>&1", "r");
+    if (lc) {
+        char buf[4096];
+        size_t got;
+        while ((got = fread(buf, 1, sizeof(buf), lc)) > 0) fwrite(buf, 1, got, f);
+        pclose(lc);
+    }
+    fclose(f);
+    snprintf(msg, n, "Saved %s", path);
+    return 1;
+}
+
+int hab_rescue_action(const char *action, const char *arg, char *msg, size_t n) {
+    if (!action) return 0;
+    int to = arg && !strcmp(arg, "normal") ? BERRRY_MODE_NORMAL : BERRRY_MODE_DEV;
+    if (!strcmp(action, "restart")) {
+        berrry_boot_clear(VIBE_PRIVATE_DIR);
+        g_screen = HAB_CODE;
+        g_retry = 0;
+        g_restart = 1;
+        snprintf(msg, n, "Starting");
+        return 1;
+    }
+    if (!strcmp(action, "enter")) {
+        hab_request_rescue(arg && *arg ? arg : "manual");
+        snprintf(msg, n, "Opening rescue");
+        return 1;
+    }
+    if (!strcmp(action, "choose")) {
+        if (!choose_mode(to, msg, n)) return 0;
+        berrry_boot_clear(VIBE_PRIVATE_DIR);
+        g_screen = HAB_CODE;
+        g_restart = 1;
+        return 1;
+    }
+    if (!strcmp(action, "mode")) {
+        if (!arg) { snprintf(msg, n, "mode needs normal|dev"); return 0; }
+        if (!switch_mode(to, msg, n)) return 0;
+        berrry_boot_clear(VIBE_PRIVATE_DIR);
+        g_screen = HAB_CODE;
+        g_restart = 1;
+        return 1;
+    }
+    if (!strcmp(action, "reset")) {
+        if (!install_shipped(vibe_root(), msg, n)) return 0;
+        berrry_boot_clear(VIBE_PRIVATE_DIR);
+        g_screen = HAB_CODE;
+        g_restart = 1;
+        return 1;
+    }
+    if (!strcmp(action, "logs")) return save_logs(msg, n);
+    snprintf(msg, n, "unknown action %s", action);
+    return 0;
+}

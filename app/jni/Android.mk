@@ -56,7 +56,7 @@ LOCAL_SRC_FILES := \
 	../../engine/bidi.c \
 	../../engine/canvas.c ../../engine/canvas_ext.c ../../engine/terminal.c ../../engine/input.c \
 	../../engine/env.c ../../engine/fs.c ../../engine/widgets.c \
-	../../engine/state.c ../../engine/runtime.c ../../engine/bridge_net.c ../../engine/layers_env.c \
+	../../engine/state.c ../../engine/runtime.c ../../engine/boot.c ../../engine/bridge_net.c ../../engine/layers_env.c \
 	../../engine/layers/layer_model.c ../../engine/layers/layer_cpu.c \
 	../../engine/layers/layer_scene.c ../../engine/midi.c ../../engine/services.c ../../engine/trace.c
 # ...the QuickJS interpreter...
@@ -66,7 +66,7 @@ LOCAL_SRC_FILES += \
 # ...and the Android host: BerrryHost + loop, keys/IME, env.jni, the GLES
 # layer compositor, WebView overlay, http, PTY spawn, inotify, KV cache.
 LOCAL_SRC_FILES += \
-	host_android.c host_android_keys.c jni_bridge_qjs.c input.c layer_gpu.c \
+	host_android.c host_android_keys.c host_android_boot.c paths.c jni_bridge_qjs.c input.c layer_gpu.c \
 	webview.c net.c pcm_android.c pty_android.c hotreload.c kvcache.c gl_worker_egl.c \
 	../../engine/layers/gles/layer_app_gl.c
 LOCAL_LDLIBS := -llog -landroid -ljnigraphics -lEGL -lGLESv3 -laaudio -lm

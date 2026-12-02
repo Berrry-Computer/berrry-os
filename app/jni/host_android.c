@@ -56,6 +56,8 @@
 #include "pcm_android.h"
 #include <stdatomic.h>
 #include "paths.h"
+#include "boot.h"
+#include "host_android_boot.h"
 #include "pty_android.h"
 #include "vibe_api.h"
 #include "webview.h"
@@ -162,6 +164,9 @@ static void js_thread_stop(int skip_js);
 
 /* option strings (Options holds const char*) */
 static char g_opt_widget[1024], g_opt_state[1024];
+/* The active root's paths (paths.h): rebuilt by setup_paths() at startup and
+ * after a rescue mode switch. */
+static char g_opt_stdlib[1024], g_opt_font[1024], g_opt_fonts_dir[1024], g_opt_data[1024];
 
 static const BerrryHost *android_host(void);
 static int android_touches(BerrryTouch *out, int max);
@@ -1419,12 +1424,15 @@ static void android_install_env(JSContext *ctx, JSValue env) {
     set_fn(ctx, env, "showKeyboard", js_host_show_keyboard, 1);
     set_fn(ctx, env, "hideKeyboard", js_host_hide_keyboard, 0);
     set_fn(ctx, env, "log", js_host_log, 1);
-    /* testbed harness primitives (see js_tb_* above) */
-    set_fn(ctx, env, "_tbTime", js_tb_time, 1);
-    set_fn(ctx, env, "_tbInput", js_tb_input, 1);
-    set_fn(ctx, env, "_tbClearZones", js_tb_clear_zones, 0);
-    set_fn(ctx, env, "_tbSavePng", js_tb_save_png, 1);
-    set_fn(ctx, env, "_tbOnInput", js_tb_on_input, 2);
+    /* testbed harness primitives (see js_tb_* above): Dev mode only, they
+     * fake time and input for whatever widget asks (docs/security-modes.md). */
+    if (berrry_host_dev_mode()) {
+        set_fn(ctx, env, "_tbTime", js_tb_time, 1);
+        set_fn(ctx, env, "_tbInput", js_tb_input, 1);
+        set_fn(ctx, env, "_tbClearZones", js_tb_clear_zones, 0);
+        set_fn(ctx, env, "_tbSavePng", js_tb_save_png, 1);
+        set_fn(ctx, env, "_tbOnInput", js_tb_on_input, 2);
+    }
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue ui = JS_GetPropertyStr(ctx, global, "ui");
     if (JS_IsObject(ui)) JS_SetPropertyStr(ctx, env, "ui", ui);
@@ -1463,16 +1471,17 @@ static int android_state_file(const char *spec, const char *params_json, char *o
 }
 
 /* env.fs paths, the old JSC runtime's rule: absolute as-is, relative under
- * VIBE_ROOT/data/. Widgets spell absolute paths with the stdlib's literal
- * VIBE_ROOT; a build with another VIBE_ROOT (the Mac harness) maps it. */
+ * <root>/data/. Widgets that spell absolute paths with the old literal
+ * /sdcard/berry-os/vibe land in the active root (Normal mode's private copy,
+ * the Mac harness's scratch root). */
 static char *android_fs_resolve(const char *arg, int for_write) {
     (void)for_write;
     static const char lit[] = "/sdcard/berry-os/vibe";
     size_t n = sizeof(lit) - 1;
     char buf[2048];
     if (arg[0] == '/') {
-        if (strcmp(lit, VIBE_ROOT) != 0 && strncmp(arg, lit, n) == 0 && (arg[n] == '/' || !arg[n])) {
-            snprintf(buf, sizeof(buf), "%s%s", VIBE_ROOT, arg + n);
+        if (strcmp(lit, vibe_root()) != 0 && strncmp(arg, lit, n) == 0 && (arg[n] == '/' || !arg[n])) {
+            snprintf(buf, sizeof(buf), "%s%s", vibe_root(), arg + n);
             return strdup(buf);
         }
         return strdup(arg);
@@ -1706,6 +1715,8 @@ static const BerrryHost *android_host(void) {
         .pcm_close = pcm_native_close,
         .pcm_thread_begin = pcm_native_thread_begin,
         .bridge_wake = bridge_wake_js,
+        .dev_mode = hab_dev_mode,             /* host_android_boot.c */
+        .rescue_action = hab_rescue_action,
     };
     if (!host.layer_cadence) host.layer_cadence = android_layer_cadence();
     return &host;
@@ -1737,13 +1748,16 @@ static int start_context(void) {
     }
     g_loaded = load_js_app(g_ctx, &engine, &options, &g_module, &g_drawing, &g_env,
                            &g_state_path, &g_spec, &g_widget_path, &g_routes) == 0;
+    /* A code tree that does not load hands over to the built-in rescue
+     * screen (host_android_boot.c asks js_tick for the restart). */
+    if (!options.rescue) hab_loaded(g_loaded);
     if (!g_loaded) {
         LOGE("load_js_app failed (see VibeQJS for the exception)");
-        draw_load_error("stdlib, kernel or boot widget threw");
+        if (options.rescue) draw_load_error("the built-in rescue screen threw");
         return -1;
     }
     apply_geometry(g_ctx, g_env, 1);
-    services_start(g_ctx, g_env, PLATFORM_DIR, STATE_DIR);
+    if (!options.rescue) services_start(g_ctx, g_env, PLATFORM_DIR, STATE_DIR);
     layers_attach_window();
     g_next_tick = 0;
     engine.pending_render = 1;
@@ -2073,6 +2087,7 @@ static void apply_launch_intent(struct android_app *app) {
 __attribute__((visibility("default")))
 void vibe_handle_new_intent(void) {
     if (!g_app || !g_blk || g_blk->magic != BQJS_MAGIC) return;
+    if (hab_intent_wants_rescue(g_app)) hab_request_rescue("manual");   /* restart on the next tick */
     apply_launch_intent(g_app);
     q_post(Q_REPAINT);
 }
@@ -2303,7 +2318,9 @@ static int changed_is_js(void) {
 static void sigusr1_noop(int sig) { (void)sig; }
 
 static int read_boot_spec(char *out, size_t n) {
-    FILE *f = fopen(BOOT_SPEC_PATH, "r");
+    char boot_path[1024];
+    snprintf(boot_path, sizeof(boot_path), "%s/boot", vibe_root());
+    FILE *f = fopen(boot_path, "r");
     if (!f) return 0;
     char line[256];
     int found = 0;
@@ -2318,23 +2335,41 @@ static int read_boot_spec(char *out, size_t n) {
     return found;
 }
 
+/* Point options at the active root (paths.h: Dev /sdcard, Normal private). */
+static void setup_paths(void) {
+    options.module_root_path = PLATFORM_DIR;
+    snprintf(g_opt_stdlib, sizeof(g_opt_stdlib), "%s/lib/_stdlib.js", PLATFORM_DIR);
+    options.stdlib_path = g_opt_stdlib;
+    /* Inter is the UI face; without it the engine falls back to
+     * fonts_dir/default.ttf. Its -Bold sibling backs setFont(n, "bold").
+     * A root with no fonts yet (first launch, before any code is installed)
+     * borrows the system face so the chooser and rescue can still print. */
+    snprintf(g_opt_font, sizeof(g_opt_font), "%sInter-Regular.ttf", FONTS_DIR);
+    if (access(g_opt_font, R_OK) != 0 && access(VIBE_ROOT "/fonts/Inter-Regular.ttf", R_OK) == 0)
+        snprintf(g_opt_font, sizeof(g_opt_font), "%s", VIBE_ROOT "/fonts/Inter-Regular.ttf");
+    if (access(g_opt_font, R_OK) != 0 && access("/system/fonts/Roboto-Regular.ttf", R_OK) == 0)
+        snprintf(g_opt_font, sizeof(g_opt_font), "/system/fonts/Roboto-Regular.ttf");
+    options.font_path = g_opt_font;
+    snprintf(g_opt_fonts_dir, sizeof(g_opt_fonts_dir), "%s/fonts", vibe_root());
+    options.fonts_dir = g_opt_fonts_dir;
+    snprintf(g_opt_data, sizeof(g_opt_data), "%s/data", vibe_root());
+    options.data_root_path = g_opt_data;
+    snprintf(g_opt_widget, sizeof(g_opt_widget),
+             "%s/apps/system/home_launcher@full+scroll__columns~int/index.js", PLATFORM_DIR);
+    options.widget_path = g_opt_widget;
+    /* Dev keeps the stdlib's /sdcard literals (unchanged since before modes). */
+    options.vibe_root = vibe_paths_dev() ? NULL : vibe_root();
+    options.vibe_home = vibe_paths_dev() ? NULL : vibe_home();
+}
+
 static void setup_options(void) {
     memset(&options, 0, sizeof(options));
-    options.module_root_path = PLATFORM_DIR;
-    options.stdlib_path = PLATFORM_DIR "/lib/_stdlib.js";
-    /* Inter is the UI face; without it the engine falls back to
-     * fonts_dir/default.ttf. Its -Bold sibling backs setFont(n, "bold"). */
-    options.font_path = FONTS_DIR "Inter-Regular.ttf";
-    options.fonts_dir = VIBE_ROOT "/fonts";
-    options.data_root_path = VIBE_ROOT "/data";
+    setup_paths();
     options.interactive = 1;
     options.refresh_mode = REFRESH_NONE;
     options.dpi_override = g_dpi;
     options.fallback_w = g_blk->window_w > 0 ? g_blk->window_w : 600;
     options.fallback_h = g_blk->window_h > 0 ? g_blk->window_h : 800;
-    snprintf(g_opt_widget, sizeof(g_opt_widget),
-             PLATFORM_DIR "/apps/system/home_launcher@full+scroll__columns~int/index.js");
-    options.widget_path = g_opt_widget;
     options.state_path = g_opt_state;
 }
 
@@ -2352,9 +2387,32 @@ static void resolve_boot(void) {
     }
     char *spec = spec_for_widget_path(&engine, g_opt_widget);
     char *sp = state_path_for_route(NULL, spec ? spec : boot, NULL);
-    snprintf(g_opt_state, sizeof(g_opt_state), "%s", sp ? sp : STATE_DIR "home.json");
+    if (sp) snprintf(g_opt_state, sizeof(g_opt_state), "%s", sp);
+    else snprintf(g_opt_state, sizeof(g_opt_state), "%shome.json", STATE_DIR);
     free(sp);
     free(spec);
+}
+
+/* Replace the context: after leaving or entering rescue, or a mode switch
+ * that moved the active root (host_android_boot.c decides; this does it). */
+static void host_restart(void) {
+    LOGI("Restart: %s", hab_screen() == HAB_CODE ? "code tree" : "built-in rescue");
+    stop_context();
+    setup_paths();
+    options.state_path = g_opt_state;
+    free(engine.module_root);
+    engine.module_root = strdup(PLATFORM_DIR);
+    free(engine.data_root);
+    engine.data_root = strdup(options.data_root_path);
+    free_path_cache(&engine);
+    resolve_boot();
+    hab_apply_options(&options);
+    hotreload_destroy(&g_hr);
+    hotreload_init(&g_hr, PLATFORM_DIR);
+    jni_bridge_hide_keyboard();
+    webview_hide();
+    g_touching = 0;
+    if (start_context() == 0) engine.pending_render = 1;
 }
 
 static void a_startup(struct android_app *app, int reload) {
@@ -2396,14 +2454,24 @@ static void a_startup(struct android_app *app, int reload) {
     if (dpi == ACONFIGURATION_DENSITY_DEFAULT || dpi == ACONFIGURATION_DENSITY_NONE || dpi <= 0) dpi = 160;
     g_dpi = dpi;
 
+    /* Mode, paths and the boot guard before anything reads a path
+     * (host_android_boot.c). A cold start counts against the guard; a .so
+     * swap does not. The launch intent can ask for rescue directly. */
+    hab_startup(app, !reload);
+    if (!reload && hab_intent_wants_rescue(app)) {
+        hab_request_rescue("manual");
+        (void)hab_take_restart();   /* nothing to restart yet */
+    }
     setup_options();
     berrry_engine_set_host(android_host());
     if (initialize_runner(&engine, &options) != 0) {
         LOGE("initialize_runner failed");
         return;
     }
-    /* Off unless setprop debug.vibe.bridge_port N; token in data/bridge.json. */
-    if (berrry_bridge_net_start(VIBE_ROOT "/data", 0) > 0)
+    /* Off unless setprop debug.vibe.bridge_port N; token in data/bridge.json.
+     * Normal mode never listens beyond loopback (docs/security-modes.md). */
+    if (!berrry_host_dev_mode()) setenv("BERRRY_BRIDGE_BIND", "local", 1);
+    if (berrry_bridge_net_start(options.data_root_path, 0) > 0)
         LOGI("vibe-data bridge on port %s", getenv("BERRRY_BRIDGE_PORT"));
     if (reload && b->saved_terms) {
         if (b->saved_term_size == sizeof(BerrryTerminal)) {
@@ -2422,6 +2490,7 @@ static void a_startup(struct android_app *app, int reload) {
         if (routes) { unlink(routes); free(routes); }
         apply_launch_intent(app);
     }
+    hab_apply_options(&options);
     hotreload_init(&g_hr, PLATFORM_DIR);
     const char *js_thread = getenv("BERRRY_JS_THREAD");
     g_threaded = !(js_thread && !strcmp(js_thread, "0"));
@@ -2450,8 +2519,13 @@ static int js_tick(void) {
         engine.pending_render = 1;
     }
     if (hotreload_check(&g_hr) && changed_is_js()) {
-        reload_context(g_hr.changed_files[0]);
+        /* In rescue the code tree is not running: only a rescue that a
+         * failed load opened retries it on an edit. */
+        if (!options.rescue) reload_context(g_hr.changed_files[0]);
+        else if (hab_retry_on_edit()) host_restart();
     }
+    if (hab_take_restart()) host_restart();
+    hab_tick(monotonic_ms());
     if (!g_ctx || !g_loaded) return 0;
 
     if (drain_terminal_output(&engine)) engine.pending_render = 1;
@@ -2471,11 +2545,15 @@ static int js_tick(void) {
     drain_jobs(g_ctx);
     if (services_tick(g_ctx)) engine.pending_render = 1;
     drain_jobs(g_ctx);
-    check_claude_query();
-    if (berrry_bridge_net_drain(g_ctx, g_env, PLATFORM_DIR) > 0) engine.pending_render = 1;
-    check_term_dump();
-    check_testbed();
-    apply_pending_link();
+    /* The legacy /sdcard trigger files (claude-query.json, term_dump_req,
+     * testbed.json) are Dev-mode only: in Normal any app with storage access
+     * could write them. Rescue answers none of them. */
+    int legacy_triggers = berrry_host_dev_mode() && !options.rescue;
+    if (legacy_triggers) check_claude_query();
+    if (!options.rescue && berrry_bridge_net_drain(g_ctx, g_env, PLATFORM_DIR) > 0) engine.pending_render = 1;
+    if (legacy_triggers) check_term_dump();
+    if (legacy_triggers) check_testbed();
+    if (!options.rescue) apply_pending_link();
 
     int depth = g_routes.count;
     int navigated = handle_pending_navigation(g_ctx, &engine, &g_module, g_drawing, g_env, &options,

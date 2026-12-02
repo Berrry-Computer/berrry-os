@@ -50,7 +50,7 @@ obj_name() { local p="${1#$PROJECT_DIR/}"; p="${p%.c}"; printf "%s.o" "${p//\//_
 SRC_FILES="
 $ENGINE/util.c $ENGINE/modules.c $ENGINE/raster.c $ENGINE/canvas.c $ENGINE/canvas_ext.c
 $ENGINE/terminal.c $ENGINE/input.c $ENGINE/env.c $ENGINE/fs.c
-$ENGINE/widgets.c $ENGINE/state.c $ENGINE/runtime.c $ENGINE/bridge_net.c $ENGINE/layers_env.c
+$ENGINE/widgets.c $ENGINE/state.c $ENGINE/runtime.c $ENGINE/boot.c $ENGINE/bridge_net.c $ENGINE/layers_env.c
 $ENGINE/layers/layer_model.c $ENGINE/layers/layer_cpu.c
 $ENGINE/layers/layer_scene.c $ENGINE/shape.c $ENGINE/bidi.c $ENGINE/midi.c $ENGINE/services.c $ENGINE/trace.c
 $ENGINE/vendor/harfbuzz/src/harfbuzz.cc

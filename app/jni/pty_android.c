@@ -13,6 +13,7 @@
 #include <android/log.h>
 #include <sys/system_properties.h>
 #include "engine.h"
+#include "paths.h"
 
 #define TAG "VibeTerminal"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
@@ -74,13 +75,22 @@ void pty_android_exec_shell(const char* shell) {
     setenv("PATH", path_buf, 1);
     setenv("PREFIX", prefix, 1);
 
-    const char* home_buf = "/sdcard/berry-os";
+    /* Dev: /sdcard/berry-os. Normal: the private copy (paths.h); its
+       .bashrc/.profile are code too, so they must not sit on /sdcard. */
+    const char* home_buf = vibe_home();
+    const char* vroot = vibe_root();
     setenv("HOME", home_buf, 1);
+    setenv("BERRRY_HOME", home_buf, 1);
+    setenv("BERRRY_MODE", vibe_paths_dev() ? "dev" : "normal", 1);
 
     /* gh keeps its token in plain hosts.yml (no keyring here): put it on
        private ext4, not /sdcard. A login made before this stays where it is. */
-    if (access("/sdcard/berry-os/.config/gh/hosts.yml", F_OK) != 0)
-        setenv("GH_CONFIG_DIR", "/data/data/com.vibe.os/files/home/.config/gh", 0);
+    {
+        char gh_hosts[600];
+        snprintf(gh_hosts, sizeof(gh_hosts), "%s/.config/gh/hosts.yml", home_buf);
+        if (access(gh_hosts, F_OK) != 0)
+            setenv("GH_CONFIG_DIR", "/data/data/com.vibe.os/files/home/.config/gh", 0);
+    }
 
     char tmp_buf[256];
     snprintf(tmp_buf, sizeof(tmp_buf), "%s/tmp", prefix);
@@ -136,7 +146,7 @@ void pty_android_exec_shell(const char* shell) {
         FILE* dst = fopen(claude_bin, "w");
         if (dst) {
             fprintf(dst, "#!%s/bin/bash\n", prefix);
-            fprintf(dst, "CLAUDE_NODE_DIR=/sdcard/berry-os/vibe/claude-node\n");
+            fprintf(dst, "CLAUDE_NODE_DIR=%s/claude-node\n", vroot);
             fprintf(dst, "%s/bin/node -r \"$CLAUDE_NODE_DIR/bun-shim.js\" \"$CLAUDE_NODE_DIR/launch.cjs\" \"$@\"\n",
                     prefix);
             fprintf(dst, "status=$?\n");
@@ -149,8 +159,8 @@ void pty_android_exec_shell(const char* shell) {
         dst = fopen(codex_bin, "w");
         if (dst) {
             fprintf(dst, "#!%s/bin/bash\n", prefix);
-            fprintf(dst, "exec %s/bin/bash /sdcard/berry-os/vibe/codex/codex \"$@\"\n",
-                    prefix);
+            fprintf(dst, "exec %s/bin/bash %s/codex/codex \"$@\"\n",
+                    prefix, vroot);
             fclose(dst);
             chmod(codex_bin, 0755);
         }
@@ -194,7 +204,7 @@ void pty_android_exec_shell(const char* shell) {
                         prefix, prefix);
                 fputs("fi\n", dst);
                 fputs("\n", dst);
-                fprintf(dst, "CLAUDE_NODE_DIR=/sdcard/berry-os/vibe/claude-node\n");
+                fprintf(dst, "CLAUDE_NODE_DIR=%s/claude-node\n", vroot);
                 fprintf(dst, "claude() {\n");
                 fprintf(dst, "  %s/bin/claude \"$@\"\n", prefix);
                 fprintf(dst, "  status=$?\n");
@@ -204,11 +214,11 @@ void pty_android_exec_shell(const char* shell) {
                 fprintf(dst, "}\n");
                 fputs("\n", dst);
                 fputs("CODEX_PROXY_PORT=${CODEX_PROXY_PORT:-8891}\n", dst);
-                fputs("if [ -f /sdcard/berry-os/vibe/codex/codex-proxy.js ] && \\\n", dst);
+                fprintf(dst, "if [ -f %s/codex/codex-proxy.js ] && \\\n", vroot);
                 fputs("   ! ( exec 3<>/dev/tcp/127.0.0.1/$CODEX_PROXY_PORT ) 2>/dev/null; then\n", dst);
                 fputs("  mkdir -p /data/data/com.vibe.os/files/home/.codex\n", dst);
                 fprintf(dst, "  CODEX_PROXY_PORT=$CODEX_PROXY_PORT setsid \"%s/bin/node\" \\\n", prefix);
-                fputs("    /sdcard/berry-os/vibe/codex/codex-proxy.js \\\n", dst);
+                fprintf(dst, "    %s/codex/codex-proxy.js \\\n", vroot);
                 fputs("    >/data/data/com.vibe.os/files/home/.codex/proxy.log 2>&1 </dev/null &\n", dst);
                 fputs("  disown 2>/dev/null || true\n", dst);
                 fputs("fi\n", dst);
