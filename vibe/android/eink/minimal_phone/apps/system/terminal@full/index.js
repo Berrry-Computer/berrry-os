@@ -99,12 +99,13 @@ function findUrls(screen) {
         // line on ("...state=abcPaste code here") breaks the OAuth state.
         // TUIs that indent a block (Gemini CLI prints its OAuth URL two
         // columns in) indent every wrapped row the same, so a continuation may
-        // carry exactly the indent of the row the URL started on.
+        // carry exactly the indent of the row the URL started on. A plain
+        // terminal wrap of the same indented line continues at column 0.
         var endsWithUrlRun = /https?:\/\/\S*$/.test(trimmed);
         if (!pendingUrl && endsWithUrlRun) urlIndent = /^ */.exec(trimmed)[0].length;
         var rowWrapped = trimmed.length >= screen.cols - 1;
         var next = (screen.lines[r + 1] || '').replace(/\s+$/, '');
-        var contRe = urlIndent > 0 ? new RegExp('^ {' + urlIndent + '}\\S+$') : /^\S+$/;
+        var contRe = urlIndent > 0 ? new RegExp('^(?: {' + urlIndent + '})?\\S+$') : /^\S+$/;
         var inUrl = !!trimmed && (pendingUrl || endsWithUrlRun) && rowWrapped;
         pendingUrl = inUrl && contRe.test(next);
 
