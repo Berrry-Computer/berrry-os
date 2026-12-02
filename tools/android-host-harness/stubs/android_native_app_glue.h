@@ -5,11 +5,13 @@
 #include <jni.h>
 #include <android/input.h>
 #include <android/native_window.h>
+#include <android/asset_manager.h>
 
 typedef struct {
     JavaVM *vm;
     JNIEnv *env;
     jobject clazz;
+    AAssetManager *assetManager;
 } ANativeActivity;
 
 typedef struct AConfiguration AConfiguration;

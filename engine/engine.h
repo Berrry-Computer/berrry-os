@@ -733,6 +733,17 @@ typedef struct {
     int hot_reload_force_poll;
     int fallback_w;
     int fallback_h;
+    /* Boot the built-in rescue screen (engine/boot.h) instead of the code
+     * tree: no stdlib, the kernel snapshot compiled into the binary, no
+     * route session. rescue_info is the JSON env.rescue is built from. */
+    int rescue;
+    const char *rescue_info;
+    /* The host's active vibe root and $HOME when they are not the stdlib's
+     * /sdcard/berry-os literals (Android Normal mode): published to JS as
+     * the globals __berrryVibeRoot / __berrryHome before the stdlib runs,
+     * which reads VIBE_ROOT / VIBE_HOME from them. NULL: the literals. */
+    const char *vibe_root;
+    const char *vibe_home;
 } Options;
 
 #define MAX_ROUTE_STACK 16

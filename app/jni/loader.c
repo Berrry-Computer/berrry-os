@@ -76,7 +76,21 @@ static int is_newer(const char* src, const char* dst) {
     return src_st.st_mtime > dst_st.st_mtime;
 }
 
+/* Normal mode (docs/security-modes.md; the mode file engine/boot.c writes):
+ * native code is never taken from shared storage, where any app with
+ * storage access could plant it. The private copy keeps loading. */
+static int normal_mode(void) {
+    FILE *f = fopen("/data/data/com.vibe.os/files/mode", "r");
+    char m[16] = "";
+    if (f) { if (!fgets(m, sizeof(m), f)) m[0] = '\0'; fclose(f); }
+    return strncmp(m, "normal", 6) == 0;
+}
+
 static void copy_staging_if_newer(void) {
+    if (normal_mode()) {
+        if (is_newer(SO_STAGING, SO_DEST)) LOGI("Normal mode: ignoring staged %s", SO_STAGING);
+        return;
+    }
     if (is_newer(SO_STAGING, SO_DEST)) {
         LOGI("Copying from staging: %s", SO_STAGING);
         if (copy_file(SO_STAGING, SO_DEST) == 0) {

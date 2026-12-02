@@ -34,6 +34,7 @@
  * which answers through __bcpSend(conn, json, done). Connection ids only
  * grow, so a reply for a connection that has gone matches nothing. */
 #include "engine.h"
+#include "boot.h"
 
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -148,13 +149,14 @@ void berrry_bridge_wake_clear(void) {
 int berrry_bcp_running(void) { return g_io_running; }
 
 /* The /sdcard trigger files (claude-query.json, testbed.json, term_dump_req,
- * .agent-handoff.json) are read for one more release. This is the one switch:
- * the Normal/Dev modes work (D1) makes it berrry_host_dev_mode(). Hosts map
- * their own setting onto BERRRY_LEGACY_TRIGGERS (Android: setprop
- * debug.vibe.legacy_triggers 0). Default: on. */
+ * .agent-handoff.json) are read for one more release, in Dev mode only (in
+ * Normal any app with storage access could write them). Hosts map their own
+ * setting onto BERRRY_LEGACY_TRIGGERS=0 to turn them off in Dev too
+ * (Android: setprop debug.vibe.legacy_triggers 0). */
 int berrry_legacy_triggers(void) {
     const char *v = getenv("BERRRY_LEGACY_TRIGGERS");
-    return !(v && (!strcmp(v, "0") || !strcmp(v, "off") || !strcmp(v, "false")));
+    if (v && (!strcmp(v, "0") || !strcmp(v, "off") || !strcmp(v, "false"))) return 0;
+    return berrry_host_dev_mode();
 }
 
 /* ---- peers ------------------------------------------------------------------ */

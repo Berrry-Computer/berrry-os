@@ -273,6 +273,23 @@ typedef struct BerrryHost {
      * when there is one (several lines), no trailing newline. NULL: stderr. A headless runner
      * inside another process sends it to its own command's stderr. */
     void (*report_error)(const char *line);
+
+    /* ---- modes + rescue (engine/boot.h, docs/security-modes.md) --------- */
+    /* 1 = Dev mode (code on shared storage, dev/ widgets, verbose logs, LAN
+     * bridge, legacy trigger files), 0 = Normal (code in app-private
+     * storage, all of that off). The host reads its private mode file once
+     * and caches the answer; read it through berrry_host_dev_mode(). NULL ->
+     * Dev: a host with no private storage (Kindle, the host runner) has no
+     * Normal mode to offer. */
+    int (*dev_mode)(void);
+    /* An action from the built-in rescue screen (env.rescue.act) or
+     * env.system.rescue(): "restart" (leave rescue, boot the code tree),
+     * "enter" (open rescue), "choose" / "mode" (arg "normal"|"dev"), "reset"
+     * (shipped code), "logs". Runs on the JS thread; anything that replaces
+     * the JS context is deferred to the host's next tick. Writes a one-line
+     * result into msg; returns 1 on success. NULL -> env.rescue.act answers
+     * "not on this host" and env.system.rescue is undefined. */
+    int (*rescue_action)(const char *action, const char *arg, char *msg, size_t msg_len);
 } BerrryHost;
 
 /* Install the host table. The pointer must stay valid for the engine's

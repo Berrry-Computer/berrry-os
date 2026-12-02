@@ -1,5 +1,6 @@
 /* engine/terminal.c -- VT/xterm emulator (screen, history, CSI/OSC parsing) and the env.term* bindings. Bytes in and out go through the host contract.
  * Part of the Berrry widget engine; see docs/architecture.md. */
+#include "boot.h"
 #include "engine.h"
 
 static int term_clamp_int(int v, int lo, int hi);
@@ -956,13 +957,10 @@ JSValue js_env_term_execute(JSContext *ctx, JSValueConst self, int argc, JSValue
 }
 
 /* Should terminal input (what the user types: commands, passwords) reach
- * the log? Off unless asked for: BERRRY_TERM_LOG=1 (Android:
- * `setprop debug.vibe.term_log 1`, mapped onto it by host_android.c).
- * The one switch for it, so a Dev-mode flag can be tied in here later.
- * Read per call so it can be flipped without a restart. */
+ * the log? Only when verbose logs are asked for (berrry_verbose_logs,
+ * engine/boot.c). Read per call so it can be flipped without a restart. */
 int berrry_term_log_enabled(void) {
-    const char *v = getenv("BERRRY_TERM_LOG");
-    return v && *v && strcmp(v, "0") != 0;
+    return berrry_verbose_logs();
 }
 
 JSValue js_env_term_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {

@@ -15,7 +15,7 @@ const engine_sources = [_][]const u8{
     "util.c",          "modules.c",            "raster.c",      "shape.c",
     "bidi.c",          "canvas.c",             "canvas_ext.c",  "terminal.c",
     "input.c",         "env.c",                "fs.c",          "widgets.c",
-    "state.c",         "runtime.c",            "bridge_net.c",  "bcp.c", "services.c",
+    "state.c",         "runtime.c",            "bridge_net.c",  "bcp.c", "boot.c", "services.c",
     "trace.c",         "layers_env.c",         "midi.c",        "layers/layer_model.c",
     "layers/layer_cpu.c", "layers/layer_gpu_none.c", "layers/layer_scene.c",
 };

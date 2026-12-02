@@ -1,10 +1,14 @@
 // Berrry OS Standard Library — auto-loaded before widgets
 // (touch: reload _inline_widgets.js — url _rows=full modal chip)
 
-// Canonical engine root on the device filesystem. Mirrors VIBE_ROOT in
-// app/jni/paths.h. Use for absolute paths (env.fs uses VIBE_ROOT/data/
-// implicitly; this constant is for code that needs to reach other subdirs).
-var VIBE_ROOT = '/sdcard/berry-os/vibe';
+// Canonical engine root on the device filesystem: the active root of
+// app/jni/paths.h. Dev mode (and every host that does not say otherwise) is
+// /sdcard/berry-os/vibe; Android Normal mode is the app-private copy, which the
+// host publishes as __berrryVibeRoot (docs/security-modes.md). Use for absolute
+// paths (env.fs uses VIBE_ROOT/data/ implicitly; this constant is for code
+// that needs to reach other subdirs). VIBE_HOME is $HOME / the git checkout.
+var VIBE_ROOT = typeof __berrryVibeRoot === 'string' ? __berrryVibeRoot : '/sdcard/berry-os/vibe';
+var VIBE_HOME = typeof __berrryHome === 'string' ? __berrryHome : '/sdcard/berry-os';
 var VIBE_DATA = VIBE_ROOT + '/data';
 
 // ── Event bus ──
@@ -1787,6 +1791,15 @@ function centerLines(ctx, lines, y, w, opts) {
   return y;
 }
 
+// ── Normal vs Dev mode (docs/security-modes.md) ───────────────────────────
+// devMode(env): the code tree is the editable /sdcard one and dev tools are on.
+// Hosts without modes (Kindle, iOS, older builds) leave env.system.devMode
+// unset: that counts as Dev, the behaviour they always had.
+function devMode(env) {
+  var s = env && env.system;
+  return !s || s.devMode !== false;
+}
+
 // ── Host feature gates ─────────────────────────────────────────────────────
 // env.capabilities is ABSENT on the Android reference runtime (assume every
 // feature is there) and present on ports like the Kindle runner. Feature-detect
@@ -1799,8 +1812,9 @@ function hostSupports(env, key) {
 
 // Whether to log user content: typed keys, clipboard text, a typed answer.
 // Off by default -- logcat is readable by anything with adb or a bug report.
-// On when the host sets env.system.verboseLogs, or the shared settings file
-// has "verboseLogs": true (Dev mode wires one of these). Call it only on the
+// On when the host sets env.system.verboseLogs (berrry_verbose_logs: the
+// BERRRY_VERBOSE_LOGS / debug.vibe.term_log switch, in either mode), or the
+// shared settings file has "verboseLogs": true. Call it only on the
 // path that is about to log: the settings check reads a file.
 function verboseLogs(env) {
   var sys = env && env.system;

@@ -43,6 +43,11 @@ KEY_ALIAS     ?= androiddebugkey
 KEY_PASS      ?= $(KEYSTORE_PASS)
 VERSION_CODE  ?= 1
 VERSION_NAME  ?= dev-$(shell git rev-parse --short HEAD 2>/dev/null || echo 0)
+# The shipped code tree, assets/payload.tar in the APK: the commit's
+# vibe/android (committed files only; the pax header names the commit).
+# Normal mode installs from it on first launch and Rescue resets to it
+# (docs/security-modes.md). ~6 MB tar, ~1.7 MB zipped.
+PAYLOAD_REF   ?= HEAD
 RELEASE_APK   := vibe-os-$(VERSION_CODE).apk
 MANIFEST_URL_BASE ?= https://example.invalid
 
@@ -150,7 +155,9 @@ apk: ndk dex
 	# expat) in here: they were WPE leftovers, ~75 MB nothing loaded. Bootstrap
 	# programs find their libs in $$PREFIX/lib via LD_LIBRARY_PATH (pty_android.c).
 	cp $(OUT)/classes.dex $(OUT)/apk_contents/
-	cd $(OUT)/apk_contents && zip -r ../apk/base.apk lib/ classes.dex
+	mkdir -p $(OUT)/apk_contents/assets
+	git archive --format=tar -o $(OUT)/apk_contents/assets/payload.tar $(PAYLOAD_REF) vibe/android
+	cd $(OUT)/apk_contents && zip -r ../apk/base.apk lib/ classes.dex assets/
 	# Align
 	$(ZIPALIGN) -f 4 $(OUT)/apk/base.apk $(OUT)/apk/aligned.apk
 	# Create debug keystore if needed
@@ -235,7 +242,9 @@ loader-apk: ndk dex loader-manifest
 	cd $(OUT) && mkdir -p loader_contents/lib/arm64-v8a
 	cp $(OUT)/libs/arm64-v8a/libvibe_loader.so $(OUT)/loader_contents/lib/arm64-v8a/
 	cp $(OUT)/classes.dex $(OUT)/loader_contents/
-	cd $(OUT)/loader_contents && zip -r ../loader/base.apk lib/ classes.dex
+	mkdir -p $(OUT)/loader_contents/assets
+	git archive --format=tar -o $(OUT)/loader_contents/assets/payload.tar $(PAYLOAD_REF) vibe/android
+	cd $(OUT)/loader_contents && zip -r ../loader/base.apk lib/ classes.dex assets/
 	$(ZIPALIGN) -f 4 $(OUT)/loader/base.apk $(OUT)/loader/aligned.apk
 	# Same key as `apk` (KEYSTORE_PATH), or the loader can't install over it.
 	@if [ ! -f $(KEYSTORE_PATH) ] && [ "$(KEYSTORE_PATH)" = "$(KEYSTORE)" ]; then \
