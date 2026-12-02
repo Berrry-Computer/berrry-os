@@ -4,7 +4,7 @@
  * For hosts that can fork: Android (app/jni/pty_android.c) and the Kindle /
  * Mac host runner (engine/hosts/kindle.c). Static functions in a header so
  * a host includes it next to its hook and no build list changes; the engine
- * core (engine/*.c) never forks (iOS and the bare-metal kernel cannot).
+ * core (the engine/ sources) never forks (iOS and the bare-metal kernel cannot).
  *
  *   BerrryEnvp e = {0};
  *   berrry_envp_inherit(&e);                     // this process's environ

@@ -21,6 +21,7 @@
 
 #if (defined(__linux__) || defined(__APPLE__)) && !defined(BERRRY_RUNNER_LIBRARY)
 #define BERRRY_HAVE_PTY 1
+#include "posix_run.h"   /* terminal.run's fork/exec (BerrryHost.run_command) */
 #else
 #define BERRRY_HAVE_PTY 0
 #endif
@@ -2856,6 +2857,29 @@ static void kindle_term_resize(BerrryTerminal *t, int cols, int rows) {
 #endif
 }
 
+#if BERRRY_HAVE_PTY
+/* The control protocol's terminal.run (engine/bcp.c; the Kindle is always
+ * Dev): `/bin/sh -c command` with the terminal's HOME/PATH, on a worker
+ * thread. The library build (iOS vibe-testbed) has no fork and no hook. */
+static int kindle_run_command(const BerrryRunRequest *req, BerrryRunResult *res) {
+    struct stat st;
+    const char *home = "/mnt/us";
+    if (stat(home, &st) != 0 || !S_ISDIR(st.st_mode)) home = getenv("HOME");   /* the Mac host runner */
+    if (!home || !*home) home = "/";
+    BerrryEnvp env;
+    memset(&env, 0, sizeof(env));
+    berrry_envp_inherit(&env);
+    berrry_envp_set(&env, "HOME", home, 1);
+    berrry_envp_set(&env, "BERRRY_OS", "kindle", 1);
+    berrry_envp_set(&env, "PATH", "/mnt/us/extensions/berrry-os/bin:/bin:/usr/bin:/usr/sbin:/sbin", 1);
+    berrry_envp_set(&env, "TERM", "dumb", 1);
+    berrry_envp_set(&env, "PAGER", "cat", 1);
+    int rc = berrry_posix_run(req, res, "/bin/sh", &env, home);
+    berrry_envp_free(&env);
+    return rc;
+}
+#endif
+
 /* env.wine (engine/wine/wine_env.c, docs/berrry-wine.md): a build with the
  * wasm2c-compiled Windows guest links a strong berrry_wine_install; every
  * other build gets this no-op, so env.wine stays absent. */
@@ -2912,6 +2936,9 @@ static BerrryHost kindle_host = {
     .term_write = kindle_term_write,
     .term_reply = kindle_term_reply,
     .term_resize = kindle_term_resize,
+#if BERRRY_HAVE_PTY
+    .run_command = kindle_run_command,
+#endif
     .js_interrupt = kindle_js_interrupt,
     .on_main_thread = kindle_on_main_thread,
     .install_env = kindle_install_env,
