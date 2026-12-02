@@ -64,6 +64,11 @@ void pty_android_termios(struct termios* tio) {
 #ifndef PTY_PREFIX
 #define PTY_PREFIX "/data/data/com.vibe.os/files/usr"
 #endif
+/* The last-resort shell when the requested one does not exec. The Mac
+ * harness has no /system/bin/sh and passes /bin/sh, so terminal tabs live. */
+#ifndef PTY_SYSTEM_SH
+#define PTY_SYSTEM_SH "/system/bin/sh"
+#endif
 
 /* The userland environment every shell the app starts gets: the terminal's
  * PTY child (setenv after fork) and terminal.run's child (an envp built
@@ -293,7 +298,7 @@ void pty_android_exec_shell(const char* shell) {
         execl(shell, shell, "-l", NULL);
     }
     /* If exec failed, try /system/bin/sh */
-    execl("/system/bin/sh", "sh", NULL);
+    execl(PTY_SYSTEM_SH, "sh", NULL);
     _exit(127);
 }
 

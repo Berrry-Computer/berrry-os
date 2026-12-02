@@ -10,6 +10,8 @@
 #   json       --json prints the result object
 #   hello      hello lists terminal.run
 #   switch     BERRRY_BCP_RUN=0 -> denied, vibe-data exits 125
+#   build      hello.build: the runner's baked-in sha, the checkout's HEAD
+#   tabs       terminal.list / terminal.close on app.terminal's tabs
 #
 # The Android host's own checks (Normal mode, TCP, busy, truncation, SIGKILL
 # escalation) are in scripts/test-android-host.sh.
@@ -31,7 +33,7 @@ start() {  # start <log> [env assignments...]: the runner, listening on $SOCK
   env "$@" BERRRY_BCP_SOCKET="$SOCK" "$R" --stdlib "$JS/lib/_stdlib.js" --module-root "$JS" \
     --font testbed/fonts/default.ttf --w 600 --h 800 --state "$T/state.json" --no-restore \
     --no-hot-reload --interactive --input none --duration-ms 60000 \
-    --out-pgm "$T/out.pgm" "$JS/apps/time/clock@full/index.js" > "$T/$log" 2>&1 &
+    --out-pgm "$T/out.pgm" "$JS/apps/${APP:-time/clock@full}/index.js" > "$T/$log" 2>&1 &
   pid=$!
   node -e 'const fs=require("fs");const t0=Date.now();(function w(){if(fs.existsSync(process.argv[1]))return;
 if(Date.now()-t0>10000){console.error("no socket");process.exit(1)}setTimeout(w,50)})()' "$SOCK"
@@ -77,6 +79,13 @@ check "timeout -> 124" 124 "$code"
 check "--json" "0 j" "$(vd run --json -- echo j | node -e 'const r=JSON.parse(require("fs").readFileSync(0,"utf8"));
 console.log(r.exit, r.stdout.trim())')"
 check "hello lists terminal.run" yes "$(vd hello | grep -q '"terminal.run"' && echo yes || echo no)"
+
+# hello.build (engine/boot.c): the runner's baked-in sha (the build it was
+# made from, so only its shape is checked: the runner may predate HEAD), and
+# the checkout's HEAD read from .git
+check "hello.build" "sha $(git rev-parse HEAD | cut -c1-12) dev kindle" \
+  "$(vd --raw '{"method":"hello"}' | node -e 'const b=JSON.parse(require("fs").readFileSync(0,"utf8")).build;
+console.log(/^[0-9a-f]{12}(-dirty)?$/.test(b.native) ? "sha" : b.native, b.js, b.mode, b.platform)')"
 stop
 
 start runner-off.log BERRRY_BCP_RUN=0
@@ -86,6 +95,28 @@ set -e
 check "BERRRY_BCP_RUN=0 -> 125" 125 "$code"
 check "  ... denied" yes "$(grep -q denied "$T/off.out" && echo yes || echo no)"
 check "  ... not in hello" no "$(vd hello | grep -q '"terminal.run"' && echo yes || echo no)"
+stop
+
+# terminal.list / terminal.close (services/claude_bridge), with app.terminal
+# in front: an agent hand-off opens a tab bound to its session; closing it
+# kills the PTY and drops both.
+APP=system/terminal@full start runner-term.log
+vd --raw '{"method":"terminal.handoff","params":{"provider":"claude","sessionId":"kt-sess"}}' >/dev/null
+tab=
+for i in $(seq 1 40); do
+  tab=$(vd --raw '{"method":"terminal.list"}' | node -e 'const l=JSON.parse(require("fs").readFileSync(0,"utf8"));
+const t=l.find(r=>r.sessionId==="kt-sess"&&r.alive);console.log(t?t.tab:"")')
+  [ -n "$tab" ] && break
+  sleep 0.25
+done
+check "terminal.list: hand-off tab with its session" yes "$([ -n "$tab" ] && echo yes || echo no)"
+check "terminal.close" '{"closed":true,"tab":'"${tab:-0}"'}' \
+  "$(vd --raw '{"method":"terminal.close","params":{"tab":'"${tab:-0}"'}}' | tr -d ' \n')"
+check "  ... gone from terminal.list" no "$(vd --raw '{"method":"terminal.list"}' | grep -q kt-sess && echo yes || echo no)"
+set +e
+vd --raw '{"method":"terminal.close","params":{"tab":'"${tab:-0}"'}}' >"$T/close2.out" 2>&1
+set -e
+check "  ... again -> not_found" yes "$(grep -q not_found "$T/close2.out" && echo yes || echo no)"
 stop
 
 [ $rc = 0 ] && echo "bcp-run-test: all ok" || echo "bcp-run-test: FAILED (logs in $T)"

@@ -40,6 +40,9 @@ rm -f "${PRIV:?}/mode" "${PRIV:?}/boot-guard"
 # Boot as an existing user: a fresh data dir would send the launcher to the
 # first-run welcome screen instead of home.
 [ -f "$VROOT/data/settings.json" ] || echo '{"onboarded":true}' > "$VROOT/data/settings.json"
+# The terminal past its bootstrap screen (no $PREFIX bash at the device path
+# here): its tabs run the fallback shell, /bin/sh (PTY_SYSTEM_SH below).
+[ -f "$VROOT/state/app.terminal@full().json" ] || echo '{"setupMode":"skip"}' > "$VROOT/state/app.terminal@full().json"
 ln -sfn "$ROOT/vibe/android" "$VROOT/android"
 [ -d "$ROOT/vibe/fonts" ] && ln -sfn "$ROOT/vibe/fonts" "$VROOT/fonts"
 # A stand-in bootstrap $PREFIX (pty_android.c PTY_PREFIX): terminal.run picks
@@ -77,8 +80,8 @@ fi
 cc -std=gnu11 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined \
    -fno-sanitize=function -Wno-everything -fwrapv -D_GNU_SOURCE \
    -DCONFIG_VERSION="\"$QJS_VERSION\"" -DVIBE_ROOT="\"$VROOT\"" -DVIBE_PRIVATE_DIR="\"$PRIV\"" \
-   -DAPP_PRIVATE_DIR="\"$WORK/private\"" -DBCP_SOCKET_NAME="\"bcp.sock\"" -DPTY_PREFIX="\"$WORK/usr\"" \
-   -DNDK_KEYCODES_H="\"$KEYCODES\"" \
+   -DAPP_PRIVATE_DIR="\"$WORK/private\"" -DBCP_SOCKET_NAME="\"bcp.sock\"" -DPTY_PREFIX="\"$WORK/usr\"" -DPTY_SYSTEM_SH="\"/bin/sh\"" \
+   -DNDK_KEYCODES_H="\"$KEYCODES\"" -DBERRRY_GIT_SHA="\"$(sh "$ROOT/scripts/git-sha.sh" "$ROOT")\"" \
    -I"$H/stubs" -I"$E" -I"$E/layers" -I"$QJS" -I"$ROOT/app/jni" \
    -I"$V/harfbuzz/src" \
    -I"$JAVA_HOME/include" -I"$JNI_MD" \
@@ -92,6 +95,7 @@ set +e
 # proves the loopback default (engine/bcp.c, engine/bridge_net.c).
 BRIDGE_PROPS="debug.vibe.bridge_port=$((20000 + $$ % 20000))"
 HARNESS_PROPS="${HARNESS_PROPS:+$HARNESS_PROPS;}$BRIDGE_PROPS" \
+HARNESS_GIT_HEAD="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)" \
 HARNESS_LOG="$WORK/logcat.txt" HARNESS_OUT="$WORK/out" BERRRY_ASSERT_OFF_MAIN=1 \
   ASAN_OPTIONS="detect_leaks=0:abort_on_error=0" UBSAN_OPTIONS="print_stacktrace=1" \
   "$BIN" 2>"$WORK/stderr.txt"

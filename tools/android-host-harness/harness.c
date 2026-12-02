@@ -623,6 +623,61 @@ static void check_terminal_run(void) {
     close(fd);
 }
 
+/* hello.build (engine/boot.c berrry_build_info), terminal.list/close
+ * (services/claude_bridge): the native sha is what this binary was built
+ * with, js the checkout's HEAD (HARNESS_GIT_HEAD from the script; the
+ * widget tree is a symlink into it), and a tab an agent hand-off opened is
+ * listed with its session, closed, and gone from the list. */
+static void check_build_and_tabs(void) {
+    char buf[16384], want[256];
+    int eof = 0;
+    int fd = bcp_unix();
+    CHECK(fd >= 0, "hello.build: connected");
+    if (fd < 0) return;
+    bcp_say(fd, "{\"id\":1,\"method\":\"hello\"}\n");
+    bcp_read(fd, buf, sizeof(buf), 1, &eof);
+    const char *head = getenv("HARNESS_GIT_HEAD");
+    snprintf(want, sizeof(want), "\"build\":{\"native\":\"%s\",\"js\":\"%.12s\",\"mode\":\"dev\",\"platform\":\"android\"}",
+             BERRRY_GIT_SHA, head && strlen(head) >= 12 ? head : "?");
+    CHECK(strstr(buf, want), "hello.build: %s", want + 8);
+    CHECK(strstr(buf, "\"terminal.close\"") && strstr(buf, "\"terminal.list\""), "hello: lists terminal.list/close");
+
+    bcp_say(fd, "{\"id\":2,\"method\":\"terminal.handoff\",\"params\":{\"provider\":\"claude\",\"action\":\"resume\","
+                "\"sessionId\":\"harness-sess\"}}\n");
+    bcp_read(fd, buf, sizeof(buf), 1, &eof);
+    CHECK(strstr(buf, "\"id\":2,\"result\":{\"queued\":true"), "terminal.handoff: queued (%.70s)", buf);
+    run_for(1500);
+    bcp_say(fd, "{\"id\":3,\"method\":\"terminal.list\"}\n");
+    bcp_read(fd, buf, sizeof(buf), 1, &eof);
+    const char *row = strstr(buf, "\"provider\":\"claude\",\"sessionId\":\"harness-sess\"");
+    int tab = -1;
+    if (row) {   /* {"tab":N,"alive":true,"provider":...}: the tab is before the provider */
+        const char *t = row;
+        while (t > buf && strncmp(t, "{\"tab\":", 7)) t--;
+        if (!strncmp(t, "{\"tab\":", 7)) tab = atoi(t + 7);
+    }
+    CHECK(row && tab >= 0 && strstr(buf, "\"alive\":true"), "terminal.list: the hand-off tab %d, its session (%.150s)", tab, buf);
+
+    snprintf(want, sizeof(want), "{\"id\":4,\"method\":\"terminal.close\",\"params\":{\"tab\":%d}}\n", tab < 0 ? 15 : tab);
+    bcp_say(fd, want);
+    bcp_read(fd, buf, sizeof(buf), 1, &eof);
+    CHECK(strstr(buf, "\"id\":4,\"result\":{\"closed\":true"), "terminal.close: closed (%.70s)", buf);
+    run_for(500);
+    bcp_say(fd, "{\"id\":5,\"method\":\"terminal.list\"}\n");
+    bcp_read(fd, buf, sizeof(buf), 1, &eof);
+    snprintf(want, sizeof(want), "{\"tab\":%d,", tab);
+    CHECK(strstr(buf, "\"id\":5,\"result\":[") && !strstr(buf, "harness-sess") && !strstr(buf, want),
+          "terminal.close: tab %d and its session gone from the list (%.120s)", tab, buf);
+    snprintf(want, sizeof(want), "{\"id\":6,\"method\":\"terminal.close\",\"params\":{\"tab\":%d}}\n", tab < 0 ? 15 : tab);
+    bcp_say(fd, want);
+    bcp_read(fd, buf, sizeof(buf), 1, &eof);
+    CHECK(strstr(buf, "\"id\":6,\"error\":{\"code\":\"not_found\""), "terminal.close: a dead tab -> not_found (%.80s)", buf);
+    bcp_say(fd, "{\"id\":7,\"method\":\"terminal.close\",\"params\":{\"tab\":99}}\n");
+    bcp_read(fd, buf, sizeof(buf), 1, &eof);
+    CHECK(strstr(buf, "\"id\":7,\"error\":{\"code\":\"invalid_params\""), "terminal.close: tab 99 -> invalid_params");
+    close(fd);
+}
+
 static void save_window(const char *name) {
     const char *dir = getenv("HARNESS_OUT");
     if (!dir) return;
@@ -689,6 +744,7 @@ static int boot_phase(const char *phase) {
             bcp_read(fd, buf, sizeof(buf), 1, &eof);
             CHECK(denied && strstr(buf, "\"id\":2") && !strstr(buf, "terminal.run"),
                   "normal mode: terminal.run denied, not in hello");
+            CHECK(strstr(buf, "\"mode\":\"normal\",\"platform\":\"android\""), "normal mode: hello.build.mode normal");
             close(fd);
         } else {
             CHECK(0, "normal mode: no control socket");
@@ -1158,6 +1214,8 @@ int main(void) {
     api->handle_cmd(&g_app, APP_CMD_INIT_WINDOW);
     run_for(300);
     CHECK(g_win.presents > p0, "INIT_WINDOW again: repainted");
+
+    check_build_and_tabs();
 
     fprintf(g_out, "info  http requests made (answered offline): %d; keyboard show calls: %d\n",
             g_net_requests, g_kbd_shown);
