@@ -129,6 +129,39 @@ static void update_env_time(JSContext *ctx, JSValueConst env_obj) {
     JS_FreeValue(ctx, system);
 }
 
+/* A screen that registered no back zone this frame gets a floating Back key
+ * from the stdlib (__berrryBackFallback in lib/_stdlib.js decides which
+ * screens qualify and draws it), so a header-less game can always be left on
+ * a host with no Back key. */
+static void render_back_fallback(JSContext *ctx, Runner *r, JSValueConst mod,
+                                 JSValueConst ctx_obj, JSValueConst env_obj) {
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue fn = JS_GetPropertyStr(ctx, global, "__berrryBackFallback");
+    JS_FreeValue(ctx, global);
+    if (!JS_IsFunction(ctx, fn)) {
+        JS_FreeValue(ctx, fn);
+        return;
+    }
+    int has_back = 0;
+    for (int i = 0; i < r->hit_zone_count && !has_back; i++) {
+        const char *id = r->hit_zones[i].id;
+        has_back = strcmp(id, "back_btn") == 0 || strcmp(id, "_nav_back") == 0;
+    }
+    JSValue args[4] = { JS_DupValue(ctx, ctx_obj), JS_DupValue(ctx, env_obj),
+                        JS_NewBool(ctx, has_back), JS_DupValue(ctx, mod) };
+    JSValue ret = JS_Call(ctx, fn, JS_UNDEFINED, 4, args);
+    if (JS_IsException(ret)) {
+        JSValue exc = JS_GetException(ctx);
+        const char *msg = JS_ToCString(ctx, exc);
+        fprintf(stderr, "back fallback: %s\n", msg ? msg : "?");
+        if (msg) JS_FreeCString(ctx, msg);
+        JS_FreeValue(ctx, exc);
+    }
+    JS_FreeValue(ctx, ret);
+    for (int i = 0; i < 4; i++) JS_FreeValue(ctx, args[i]);
+    JS_FreeValue(ctx, fn);
+}
+
 int render_keyboard_overlay(JSContext *ctx, Runner *r, JSValueConst env_obj) {
     r->kbd_overlay_valid = 0;
     /* A host with a native keyboard draws none here; it gets a request instead. */
@@ -352,6 +385,7 @@ static int render_frame_contents(JSContext *ctx, Runner *r, JSValueConst mod, JS
             }
         }
     }
+    render_back_fallback(ctx, r, mod, ctx_obj, env_obj);
     if (r->profile_render) {
         app_us = monotonic_us() - phase_started_us;
         r->profile_phase = -1;

@@ -161,6 +161,8 @@ var _uiActions = {};
 // ui.widget nodes of this frame's tree, per owner; _uiRenderWidgets takes them
 // once, so a frame whose layout() returned nothing renders no stale children.
 var _uiWidgetFrame = {};
+var _uiBackLayer = {};   // owner -> its last layout() tree has a Back hit (back fallback)
+var _uiBackFrame = {};   // owner -> its last render registered a Back zone (false = none)
 
 function _uiOwner(env) {
   return String(env && env.spec || '') + '#' + String(env && env.instanceId || '');
@@ -401,6 +403,14 @@ function uiDropScope(env) {
   }
 }
 
+function _uiHasBackHit(flat) {
+  for(var k in flat){
+    var o=flat[k]&&flat[k].opts, h=o&&(o.hit||(o.on&&typeof o.on.tap==='string'&&o.on.tap));
+    if(h==='back_btn'||h==='_nav_back') return true;
+  }
+  return false;
+}
+
 function _reconcileLayerTree(root, env) {
   if (!root || !env || !env.layers) return root;
   uiScope(env);
@@ -440,7 +450,19 @@ function _reconcileLayerTree(root, env) {
   // Zone cards a canvas captured while painting are appended to keys (and to
   // flat) as they are found, so this one loop declares them too.
   var keys=Object.keys(flat);
-  for(var ki=0;ki<keys.length;ki++) {
+  // Once every card and zone is known: no Back hit anywhere in the tree (and
+  // a nav-top app screen) appends the fallback Back key, which the loop then
+  // declares like any other canvas (_backFallbackNode).
+  var backDone=false;
+  for(var ki=0;ki<keys.length||!backDone;ki++) {
+    if(ki>=keys.length) {
+      backDone=true;
+      // A render that registers Back itself (a tree header drawn without
+      // zones) is only known after the frame: wait for one that had none.
+      if(_uiHasBackHit(flat)||_uiBackFrame[actionOwner]!==false||!_backFallbackWanted(env)) break;
+      _layoutUiNode(_backFallbackNode(env),{x:0,y:0,w:env.w,h:env.h},'backfb',flat);
+      keys.push('backfb/key');
+    }
     var key=keys[ki];
     var item=flat[key], old=prev[key], tr=item.opts.transition||ui.SPRING;
     var enter=item.opts.enter||{}, contentItem=item;
@@ -558,6 +580,9 @@ function _reconcileLayerTree(root, env) {
       }
     }
   }
+  // __berrryBackFallback reads this: a retained header's Back is a layer hit,
+  // not a zone of the frame.
+  _uiBackLayer[actionOwner]=_uiHasBackHit(flat);
   // A pager paints the pages either side of the current one while nothing
   // moves, so the page a swipe lands on binds textures instead of painting.
   if(pagers&&layersAnimate(env)&&env.layers.paint) {
@@ -2225,6 +2250,73 @@ function uiHeaderSlots(env, title, opts) {
     actions: g.actions.map(function(a) { return { id: a.id, x: a.x, y: a.y, w: a.w, h: a.h }; }),
     rule: { x: PAD, y: g.ruleY, w: g.W - PAD * 2, h: RULE }, row: { y: g.rowY, h: g.rowH }, top: g.top
   };
+}
+
+// Every full screen needs a visible way out: an iPad or a Kindle has no Back
+// key, and a game that draws no header left no way to quit. A nav-top app
+// screen that registered no Back of its own (back_btn or _nav_back: a frame
+// zone, or a hit in its layout() tree) gets a floating Back key in the
+// header's Back corner. Two paths: a layout() tree gets it as one more card
+// (_reconcileLayerTree), so it sits above the tree's layers; a plain render
+// gets it drawn after the frame (the engine calls __berrryBackFallback).
+// `backFallback: false` in module.exports opts a root-like screen out.
+// tools/audit-back.sh lists the apps that still lean on it.
+var _backFallbackLogged = {};
+function _backFallbackWanted(env, mod) {
+  if (isEmbedded(env)) return false;
+  var spec = String(env.spec || '');
+  if (spec.indexOf('app.') !== 0 || spec.indexOf('app.home.launcher@') === 0) return false;
+  if (mod && mod.backFallback === false) return false;
+  // Once per spec and context: the line tools/audit-back.sh looks for.
+  if (!_backFallbackLogged[spec]) { _backFallbackLogged[spec] = true; env.log('back fallback: ' + spec); }
+  return true;
+}
+
+// The key's square and its 72px target, widget coordinates.
+function _backFallbackGeom(env, ctx) {
+  var g = _uiHeaderGeom(env, '', null, _uiMeasurer(env, ctx));
+  var sz = Math.max(g.rowH, g.iconSz + GAP * 2), x = PAD - GAP, y = g.rowY - Math.floor((sz - g.rowH) / 2);
+  var t = Math.max(sz, 72);
+  return { x: x, y: y, sz: sz, icon: g.iconSz,
+           tx: Math.max(0, x - Math.floor((t - sz) / 2)), ty: Math.max(0, y - Math.floor((t - sz) / 2)), t: t };
+}
+
+function _drawBackFallback(ctx, env, k) {
+  var on = pressing(env, k.x, k.y, k.sz, k.sz);
+  ctx.setColor(on ? '#000000' : '#FFFFFF');
+  ctx.fillRect(k.x, k.y, k.sz, k.sz);
+  ctx.setColor(on ? '#FFFFFF' : '#000000');
+  ctx.setLineWidth(RULE);
+  ctx.strokeRect(k.x, k.y, k.sz, k.sz);
+  ctx.setLineWidth(1);
+  var o = Math.floor((k.sz - k.icon) / 2);
+  drawIcon(ctx, 'back', k.x + o, k.y + o, k.icon, k.icon);
+  ctx.setColor('#000000');
+  env.hitZone(k.tx, k.ty, k.t, k.t, '_nav_back');
+}
+
+// The layout() path: a card over the tree, its zone a layer hit.
+function _backFallbackNode(env) {
+  var k = _backFallbackGeom(env, null);
+  return ui.canvas({
+    key: 'key', x: 0, y: 0, w: k.tx + k.t, h: k.ty + k.t, z: 1000, origin: 'widget', zones: true,
+    deps: [k.x, k.y, k.sz, k.t], transition: _UI_CUT,
+    draw: function (c) { _drawBackFallback(c, env, k); }
+  }).enter({ opacity: 1, scale: 1 });
+}
+
+// The plain-render path, called by the engine after the nav top rendered.
+function __berrryBackFallback(ctx, env, hasBack, mod) {
+  var owner = _uiOwner(env), was = _uiBackFrame[owner];
+  _uiBackFrame[owner] = !!hasBack;
+  // A layout() screen gets the key as a card on its next reconcile: make
+  // sure there is one, an idle screen would never draw again.
+  if (!hasBack && was !== false && owner in _uiBackLayer && !_uiBackLayer[owner]) env.timeout(16);
+  if (hasBack || _uiBackLayer[owner] || !_backFallbackWanted(env, mod)) return;
+  ctx.unclip();
+  ctx.resetTransform();
+  ctx.setAlpha(1);
+  _drawBackFallback(ctx, env, _backFallbackGeom(env, ctx));
 }
 
 function drawHeader(ctx, env, title, opts) {

@@ -346,7 +346,7 @@ function chrome(c,env,p,gm) {
   button(c,env,p,gm.w-66,14,52,46,G.phase==='play'?'II':'GO','pause',p.cyan);
   // Touch Back: the game is full-bleed (no header), so without this a
   // keyboard-less phone had no way out but the system gesture.
-  button(c,env,p,gm.w-126,14,52,46,'BACK','back',p.cyan);
+  button(c,env,p,gm.w-126,14,52,46,'BACK','back_btn',p.cyan);
   var j=jobs[G.job];
   var t=target(),meters=Math.round(Math.hypot(t[0]-G.x,t[1]-G.y));
   panel(c,p,14,90,278,51,.88);
@@ -479,7 +479,7 @@ module.exports={
         return false;
       }
       if(ev&&ev.kind&&ev.kind!=='tap'&&ev.kind!=='hold'&&ev.kind!=='key')return false;
-      if(hit==='back'){
+      if(hit==='back_btn'){
         // Leave the game: park a live run as paused and save it first.
         if(G.phase==='play'||G.phase==='garage'||G.phase==='map')G.phase='pause';
         held={};var snap=Ops.snapshot(G);if(snap)env.state.run=snap;
