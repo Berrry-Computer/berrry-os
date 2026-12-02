@@ -261,7 +261,8 @@ other examples), a fix for an uninitialized buffer in `fetch`, `pull`/`merge`/
 `MERGE_HEAD` parents), `ls-remote` outside a repository, and small lg2
 subcommand additions (`rev-parse --show-toplevel` and friends,
 `branch --show-current`, `remote -v`/`get-url`, `config --get`, `init` without
-a path, 7-digit `log --oneline`). `tools/ios/build-lg2-framework.sh` links it as
+a path, 7-digit `log --oneline`, a `restore` subcommand in `examples/reset.c`
+for the rescue rollback). `tools/ios/build-lg2-framework.sh` links it as
 `lg2.framework` (a dynamic framework, statically containing libgit2) and copies
 libgit2's `COPYING` (GPL-2.0 with the linking exception, plus the bundled
 sha1dc, llhttp, PCRE and LGPL-2.1+ xdiff notices) into it as `LICENSE.txt`.

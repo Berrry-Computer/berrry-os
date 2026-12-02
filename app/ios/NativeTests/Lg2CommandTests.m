@@ -99,6 +99,69 @@
     [terminal stop]; close(terminal.clientFD);
 }
 
+// `git restore` (patched in) and the exact command shape the rescue screen
+// types for "Roll back to last good" on iOS (engine/rescue/rescue.js with
+// rollbackBackup): move the code dir aside, check the last good tree out.
+- (void)testRescueRollbackCommand {
+    BerrryTerminalSession *terminal = [self terminal];
+    [self run:@"mkdir repo" terminal:terminal];
+    [self run:@"cd repo" terminal:terminal];
+    [self run:@"git init" terminal:terminal];
+    [self run:@"git config user.name T" terminal:terminal];
+    [self run:@"git config user.email t@example.com" terminal:terminal];
+    [self run:@"mkdir -p code/sub other" terminal:terminal];
+    [self run:@"echo good > code/a.js" terminal:terminal];
+    [self run:@"echo keep > code/sub/b.js" terminal:terminal];
+    [self run:@"echo o > other/o.txt" terminal:terminal];
+    [self run:@"git add code other" terminal:terminal];
+    [self run:@"git commit -m good" terminal:terminal];
+    NSString *good = [[self run:@"git rev-parse HEAD" terminal:terminal]
+                      stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    XCTAssertEqual(good.length, 40u, @"%@", good);
+    [self run:@"echo bad > code/a.js" terminal:terminal];
+    [self run:@"echo new > code/c.js" terminal:terminal];
+    [self run:@"git add code/a.js code/c.js" terminal:terminal];
+    [self run:@"git commit -m bad" terminal:terminal];
+    [self run:@"echo dirty >> code/a.js" terminal:terminal];
+    [self run:@"echo untracked > code/u.js" terminal:terminal];
+    [self run:@"echo otherdirty >> other/o.txt" terminal:terminal];
+
+    // Plain restore of one file from HEAD (worktree only).
+    NSString *output = [self run:@"git restore -- other/o.txt" terminal:terminal];
+    XCTAssertFalse([output containsString:@"rror"], @"%@", output);
+    output = [self run:@"cat other/o.txt" terminal:terminal];
+    XCTAssertEqualObjects(output, @"o\n");
+    [self run:@"echo otherdirty >> other/o.txt" terminal:terminal];
+
+    NSString *repo = [self.directory stringByAppendingPathComponent:@"repo"];
+    NSString *backup = [self.directory stringByAppendingPathComponent:@"rescue-backup"];
+    NSString *line = [NSString stringWithFormat:
+        @"cd '%@' && mkdir -p '%@' && echo \"Moving code aside...\" && mv 'code' '%@/20261201-120000-code' && "
+        @"git restore --source=%@ --staged --worktree -- 'code' && echo && echo \"Rolled back code to %@.\" && "
+        @"echo \"Your files are in %@/20261201-120000-code.\" && echo \"Tap Close, then Start Berrry OS.\"",
+        repo, backup, backup, good, [good substringToIndex:8], backup];
+    output = [self run:line terminal:terminal];
+    XCTAssertTrue([output containsString:@"Rolled back code to"], @"%@", output);
+    XCTAssertTrue([output containsString:@"Tap Close"], @"%@", output);
+    output = [self run:@"cat code/a.js" terminal:terminal];
+    XCTAssertEqualObjects(output, @"good\n");
+    XCTAssertTrue([NSFileManager.defaultManager fileExistsAtPath:[repo stringByAppendingPathComponent:@"code/sub/b.js"]]);
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[repo stringByAppendingPathComponent:@"code/c.js"]]);
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[repo stringByAppendingPathComponent:@"code/u.js"]]);
+    // Nothing lost: tracked edits and the untracked file are in the backup.
+    NSString *moved = [backup stringByAppendingPathComponent:@"20261201-120000-code"];
+    XCTAssertEqualObjects([NSString stringWithContentsOfFile:[moved stringByAppendingPathComponent:@"a.js"]
+                                                    encoding:NSUTF8StringEncoding error:nil], @"bad\ndirty\n");
+    XCTAssertTrue([NSFileManager.defaultManager fileExistsAtPath:[moved stringByAppendingPathComponent:@"u.js"]]);
+    // Work outside the code dir is left alone; the index matches the last good tree.
+    output = [self run:@"git status --porcelain" terminal:terminal];
+    XCTAssertTrue([output containsString:@" M other/o.txt"], @"%@", output);
+    XCTAssertTrue([output containsString:@"D  code/c.js"], @"%@", output);
+    XCTAssertTrue([output containsString:@"M  code/a.js"], @"%@", output);
+    XCTAssertFalse([output containsString:@"code/u.js"], @"%@", output);
+    [terminal stop]; close(terminal.clientFD);
+}
+
 - (void)testDirectoryOptionDoesNotMoveTerminal {
     BerrryTerminalSession *terminal = [self terminal];
     [self run:@"mkdir repo" terminal:terminal];
