@@ -5,6 +5,7 @@
 #include <android/log.h>
 #include <android_native_app_glue.h>
 #include <errno.h>
+#include <limits.h>
 #include <jni.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -170,7 +171,7 @@ static const char *rescue_info(void) {
     char sha[48] = "", repo[512] = "", sub[512] = "";
     const char *code = vibe_platform_dir();
     if (berrry_git_head(code, sha, sizeof(sha), repo, sizeof(repo))) {
-        char real[1024];
+        char real[PATH_MAX];
         const char *c = realpath(code, real) ? real : code;
         size_t rl = strlen(repo);
         if (!strncmp(c, repo, rl) && c[rl] == '/') snprintf(sub, sizeof(sub), "%s", c + rl + 1);
