@@ -245,6 +245,10 @@ static void apply_debug_props(void) {
     else unsetenv("BERRRY_BRIDGE_PORT");
     if (prop_get("debug.vibe.bridge_bind", v, sizeof(v))) setenv("BERRRY_BRIDGE_BIND", v, 1);
     else unsetenv("BERRRY_BRIDGE_BIND");
+    /* The old /sdcard trigger files (berrry_legacy_triggers, engine/bcp.c):
+     * on for one release; setprop debug.vibe.legacy_triggers 0 turns them off. */
+    if (prop_get("debug.vibe.legacy_triggers", v, sizeof(v))) setenv("BERRRY_LEGACY_TRIGGERS", v, 1);
+    else unsetenv("BERRRY_LEGACY_TRIGGERS");
 }
 
 /* ---- stdout/stderr -> logcat ---------------------------------------------
@@ -1665,6 +1669,9 @@ void gl_worker_egl_post(void (*fn)(void *), void *arg);
 void gl_worker_egl_stop(void);
 
 /* A network vibe-data query is queued: end the JS thread's 16 ms sleep. */
+static int android_bcp_method(JSContext *ctx, const char *method, JSValueConst params,
+                              JSValue *result, char *err, size_t err_len);
+
 static void bridge_wake_js(void) {
     pthread_mutex_lock(&g_q_mutex);
     pthread_cond_signal(&g_q_cond);
@@ -1706,6 +1713,7 @@ static const BerrryHost *android_host(void) {
         .pcm_close = pcm_native_close,
         .pcm_thread_begin = pcm_native_thread_begin,
         .bridge_wake = bridge_wake_js,
+        .bcp_method = android_bcp_method,
     };
     if (!host.layer_cadence) host.layer_cadence = android_layer_cadence();
     return &host;
@@ -2230,25 +2238,29 @@ static void testbed_render_frame(const char *spec) {
     JS_FreeValue(g_ctx, mod);
 }
 
-static void check_testbed(void) {
-    static long long last;
-    long long now = monotonic_ms();
-    if (now - last < 500) return;
-    last = now;
-    const char *req = VIBE_ROOT "/testbed.json";
-    if (access(req, F_OK) != 0) return;
-    char *buf = read_small_file(req, 2048);
-    unlink(req);
-    if (!buf) return;
-    char spec[256] = "", state[512] = "", out[512] = "";
-    tb_extract(buf, "spec", spec, sizeof(spec));
-    tb_extract(buf, "state", state, sizeof(state));
-    tb_extract(buf, "output", out, sizeof(out));
-    free(buf);
-    if (!out[0]) snprintf(out, sizeof(out), VIBE_ROOT "/testbed-output.png");
-    if (!spec[0] || !g_ctx || !g_loaded) return;
+/* Testbed paths stay under VIBE_ROOT: a request (a file any app could write
+ * while the legacy triggers are on, or a BCP peer) must not make the app read
+ * or write its own private files on someone else's behalf. */
+static int testbed_path_ok(const char *p) {
+    size_t n = strlen(VIBE_ROOT);
+    return p && strncmp(p, VIBE_ROOT "/", n + 1) == 0 && !strstr(p, "/../") &&
+           !strstr(p, "/./") && !(strlen(p) >= 3 && !strcmp(p + strlen(p) - 3, "/.."));
+}
+
+/* Render `spec` full screen into a PNG at `out`. Seed: the instance's state,
+ * from a file (state_path) or inline JSON (state_json); either may be NULL.
+ * 0 ok, -1 failed (err says why). */
+static int testbed_run(const char *spec, const char *state_path, const char *state_json,
+                       const char *out, char *err, size_t err_len) {
+    if (!spec || !spec[0]) { snprintf(err, err_len, "spec is required"); return -1; }
+    if (!g_ctx || !g_loaded) { snprintf(err, err_len, "the app is not loaded"); return -1; }
+    if (!testbed_path_ok(out)) { snprintf(err, err_len, "output must be under %s", VIBE_ROOT); return -1; }
+    if (state_path && state_path[0] && !testbed_path_ok(state_path)) {
+        snprintf(err, err_len, "state must be under %s", VIBE_ROOT);
+        return -1;
+    }
     LOGI("Testbed: rendering %s -> %s", spec, out);
-    if (state[0]) {
+    if ((state_path && state_path[0]) || state_json) {
         /* A live instance would ignore the seed: close it, then seed its file. */
         JSValue closer = JS_Eval(g_ctx, "(function(e,s){try{e.close(s);}catch(x){}})",
                                  strlen("(function(e,s){try{e.close(s);}catch(x){}})"),
@@ -2262,7 +2274,8 @@ static void check_testbed(void) {
         }
         JS_FreeValue(g_ctx, closer);
         size_t len = 0;
-        char *seed = read_file(state, &len);
+        char *seed = state_json ? strdup(state_json) : read_file(state_path, &len);
+        if (state_json && seed) len = strlen(seed);
         char dst[1024];
         if (seed && android_state_file(spec, NULL, dst, sizeof(dst))) {
             (void)write_file_atomic(dst, seed, len, 0);
@@ -2282,12 +2295,79 @@ static void check_testbed(void) {
         testbed_render_frame(spec);
         quiet = busy ? 0 : quiet + 1;
     }
-    if (engine.base && stbi_write_png(out, engine.width, engine.height, 4, engine.base, engine.width * 4)) {
+    int ok = engine.base && stbi_write_png(out, engine.width, engine.height, 4, engine.base, engine.width * 4);
+    if (ok) {
         LOGI("Testbed: saved %s", out);
     } else {
         LOGE("Testbed: failed to save %s", out);
+        snprintf(err, err_len, "cannot write %s", out);
     }
     engine.pending_render = 1;
+    return ok ? 0 : -1;
+}
+
+/* Legacy: VIBE_ROOT/testbed.json (berrry_legacy_triggers). */
+static void check_testbed(void) {
+    static long long last;
+    long long now = monotonic_ms();
+    if (now - last < 500) return;
+    last = now;
+    const char *req = VIBE_ROOT "/testbed.json";
+    if (access(req, F_OK) != 0) return;
+    char *buf = read_small_file(req, 2048);
+    unlink(req);
+    if (!buf) return;
+    char spec[256] = "", state[512] = "", out[512] = "", err[256] = "";
+    tb_extract(buf, "spec", spec, sizeof(spec));
+    tb_extract(buf, "state", state, sizeof(state));
+    tb_extract(buf, "output", out, sizeof(out));
+    free(buf);
+    if (!out[0]) snprintf(out, sizeof(out), VIBE_ROOT "/testbed-output.png");
+    if (testbed_run(spec, state, NULL, out, err, sizeof(err)) != 0 && err[0])
+        LOGE("Testbed: %s", err);
+}
+
+static char *js_str_prop(JSContext *ctx, JSValueConst obj, const char *name) {
+    JSValue v = JS_GetPropertyStr(ctx, obj, name);
+    char *out = NULL;
+    if (JS_IsString(v)) {
+        const char *s = JS_ToCString(ctx, v);
+        if (s) { out = strdup(s); JS_FreeCString(ctx, s); }
+    }
+    JS_FreeValue(ctx, v);
+    return out;
+}
+
+/* Control-protocol methods this host answers itself (engine/bcp.c).
+ *   testbed.render {spec, state?: path | object, output?} -> {path, width, height} */
+static int android_bcp_method(JSContext *ctx, const char *method, JSValueConst params,
+                              JSValue *result, char *err, size_t err_len) {
+    if (strcmp(method, "testbed.render") != 0) return 0;
+    char *spec = js_str_prop(ctx, params, "spec");
+    char *out = js_str_prop(ctx, params, "output");
+    char *state_path = js_str_prop(ctx, params, "state");
+    char *state_json = NULL;
+    if (!state_path) {
+        JSValue sv = JS_GetPropertyStr(ctx, params, "state");
+        if (JS_IsObject(sv)) {
+            JSValue s = JS_JSONStringify(ctx, sv, JS_UNDEFINED, JS_UNDEFINED);
+            const char *c = JS_IsString(s) ? JS_ToCString(ctx, s) : NULL;
+            if (c) { state_json = strdup(c); JS_FreeCString(ctx, c); }
+            JS_FreeValue(ctx, s);
+        }
+        JS_FreeValue(ctx, sv);
+    }
+    const char *dst = out ? out : VIBE_ROOT "/testbed-output.png";
+    int rc = testbed_run(spec, state_path, state_json, dst, err, err_len);
+    if (rc == 0) {
+        JSValue o = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, o, "path", JS_NewString(ctx, dst));
+        JS_SetPropertyStr(ctx, o, "width", JS_NewInt32(ctx, engine.width));
+        JS_SetPropertyStr(ctx, o, "height", JS_NewInt32(ctx, engine.height));
+        *result = o;
+    }
+    free(spec); free(out); free(state_path); free(state_json);
+    return rc == 0 ? 1 : -1;
 }
 
 static int changed_is_js(void) {
@@ -2402,8 +2482,18 @@ static void a_startup(struct android_app *app, int reload) {
         LOGE("initialize_runner failed");
         return;
     }
-    /* Off unless setprop debug.vibe.bridge_port N; token in data/bridge.json. */
-    if (berrry_bridge_net_start(VIBE_ROOT "/data", 0) > 0)
+    /* The control protocol (engine/bcp.c, docs/control-protocol.md): an
+     * abstract socket only this app, adb shell (2000) and root may use. */
+    {
+        unsigned uids[3] = { (unsigned)getuid(), 2000u, 0u };
+        if (berrry_bcp_listen_unix(BCP_SOCKET_NAME, uids, 3) > 0)
+            LOGI("control socket %s", BCP_SOCKET_NAME);
+        else
+            LOGE("control socket %s: not listening (another copy of the app holds it?)", BCP_SOCKET_NAME);
+    }
+    /* TCP: off unless setprop debug.vibe.bridge_port N; loopback unless
+     * debug.vibe.bridge_bind lan; token in app-private files/bridge.json. */
+    if (berrry_bridge_net_start(NULL, APP_PRIVATE_DIR, 0) > 0)
         LOGI("vibe-data bridge on port %s", getenv("BERRRY_BRIDGE_PORT"));
     if (reload && b->saved_terms) {
         if (b->saved_term_size == sizeof(BerrryTerminal)) {
@@ -2471,10 +2561,12 @@ static int js_tick(void) {
     drain_jobs(g_ctx);
     if (services_tick(g_ctx)) engine.pending_render = 1;
     drain_jobs(g_ctx);
-    check_claude_query();
     if (berrry_bridge_net_drain(g_ctx, g_env, PLATFORM_DIR) > 0) engine.pending_render = 1;
-    check_term_dump();
-    check_testbed();
+    if (berrry_legacy_triggers()) {   /* the old /sdcard files, one more release */
+        check_claude_query();
+        check_term_dump();
+        check_testbed();
+    }
     apply_pending_link();
 
     int depth = g_routes.count;
@@ -2893,6 +2985,7 @@ static void a_shutdown(struct android_app *app, int preserve) {
     else stop_context();
     /* Its threads run this .so's code: gone before a swap unloads it. */
     berrry_bridge_net_stop();
+    berrry_bcp_stop();
     /* After the guest (it posts its last GPU work while it is destroyed):
      * the GL thread runs this .so's code. */
     gl_worker_egl_stop();

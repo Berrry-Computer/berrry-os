@@ -28,6 +28,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 
 #include <android_native_app_glue.h>
 #include <android/log.h>
@@ -406,8 +407,9 @@ static void net_query(int port, const char *token, const char *body, char *out, 
         return;
     }
     char req[1024];
-    int n = snprintf(req, sizeof(req), "POST /query HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\n"
-                     "Content-Length: %zu\r\n\r\n%s", token, strlen(body), body);
+    const char *host = getenv("HARNESS_HTTP_HOST");
+    int n = snprintf(req, sizeof(req), "POST /query HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\n"
+                     "Content-Length: %zu\r\n\r\n%s", host ? host : "127.0.0.1", token, strlen(body), body);
     if (write(fd, req, (size_t)n) != n) { close(fd); return; }
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
     size_t have = 0;
@@ -418,6 +420,79 @@ static void net_query(int port, const char *token, const char *body, char *out, 
         run_for(20);
     }
     close(fd);
+}
+
+/* ---- the control protocol (engine/bcp.c) ----------------------------------
+ * The kernel cannot be asked to lie about a peer's uid, so the harness stands
+ * in for bcp.c's weak berrry_bcp_peer_uid: g_fake_uid >= 0 pretends the peer
+ * is that uid (another app), else the real getpeereid answer (this process). */
+static long g_fake_uid = -1;
+int berrry_bcp_peer_uid(int fd, unsigned *uid) {
+    if (g_fake_uid >= 0) { *uid = (unsigned)g_fake_uid; return 0; }
+    uid_t u; gid_t g;
+    if (getpeereid(fd, &u, &g) != 0) return -1;
+    *uid = (unsigned)u;
+    return 0;
+}
+
+static int bcp_unix(void) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", BCP_SOCKET_NAME);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        if (fd >= 0) close(fd);
+        return -1;
+    }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    return fd;
+}
+
+static int bcp_tcp(int port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        if (fd >= 0) close(fd);
+        return -1;
+    }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    return fd;
+}
+
+static void bcp_say(int fd, const char *s) {
+    size_t n = strlen(s), off = 0;
+    while (off < n) {
+        ssize_t w = write(fd, s + off, n - off);
+        if (w > 0) off += (size_t)w;
+        else if (w < 0 && errno == EAGAIN) run_for(5);
+        else return;
+    }
+}
+
+/* Read until `lines` newlines arrived, the peer closed (*eof), or ~4 s;
+ * ticks the host meanwhile so the JS thread answers. */
+static size_t bcp_read(int fd, char *out, size_t cap, int lines, int *eof) {
+    size_t have = 0;
+    int got = 0;
+    if (eof) *eof = 0;
+    out[0] = '\0';
+    for (int i = 0; i < 200 && got < lines; i++) {
+        ssize_t r = recv(fd, out + have, cap - 1 - have, 0);
+        if (r > 0) {
+            for (ssize_t k = 0; k < r; k++) if (out[have + k] == '\n') got++;
+            have += (size_t)r;
+            out[have] = '\0';
+            continue;
+        }
+        if (r == 0) { if (eof) *eof = 1; break; }
+        run_for(20);
+    }
+    return have;
 }
 
 static void save_window(const char *name) {
@@ -555,9 +630,130 @@ int main(void) {
           "claude-query bridge: %s", reply ? reply : "(no reply)");
     free(reply);
 
+    /* a file query cannot name its reply path (only iOS's host sets _reply) */
+    unlink(VIBE_ROOT "/claude-reply.json");
+    spit(VIBE_ROOT "/claude-query.json",
+         "{\"reqId\":\"h2\",\"provider\":\"system\",\"method\":\"time\",\"_reply\":\"" VIBE_ROOT "/pwned-file.json\"}");
+    reply = NULL;
+    for (int i = 0; i < 100 && !reply; i++) { run_for(30); reply = slurp(VIBE_ROOT "/claude-reply.json"); }
+    CHECK(reply && strstr(reply, "\"h2\"") && access(VIBE_ROOT "/pwned-file.json", F_OK) != 0,
+          "claude-query bridge: a file's _reply is ignored");
+    free(reply);
+
+    /* legacy triggers off (the one switch, berrry_legacy_triggers): the file
+     * is left alone */
+    setenv("BERRRY_LEGACY_TRIGGERS", "0", 1);
+    unlink(VIBE_ROOT "/claude-reply.json");
+    spit(VIBE_ROOT "/claude-query.json", "{\"reqId\":\"h3\",\"provider\":\"system\",\"method\":\"time\"}");
+    run_for(600);
+    CHECK(access(VIBE_ROOT "/claude-query.json", F_OK) == 0 && access(VIBE_ROOT "/claude-reply.json", F_OK) != 0,
+          "legacy triggers off: claude-query.json not read");
+    unsetenv("BERRRY_LEGACY_TRIGGERS");
+    for (int i = 0; i < 100 && access(VIBE_ROOT "/claude-reply.json", F_OK) != 0; i++) run_for(30);
+    unlink(VIBE_ROOT "/claude-reply.json");
+
+    /* ---- BCP over the unix socket (engine/bcp.c) ---- */
+    {
+        char buf[16384];
+        int eof = 0;
+        int fd = bcp_unix();
+        CHECK(fd >= 0, "bcp: connected to %s", BCP_SOCKET_NAME);
+        if (fd >= 0) {
+            bcp_say(fd, "{\"id\":1,\"method\":\"system.time\"}\n");
+            bcp_read(fd, buf, sizeof(buf), 1, &eof);
+            CHECK(!strncmp(buf, "{\"id\":1,\"result\":", 17), "bcp: allowed uid, system.time -> %.60s", buf);
+
+            bcp_say(fd, "{\"id\":2,\"method\":\"hello\"}\n");
+            bcp_read(fd, buf, sizeof(buf), 1, &eof);
+            CHECK(strstr(buf, "\"id\":2") && strstr(buf, "\"protocol\":1") && strstr(buf, "\"transport\":\"unix\""),
+                  "bcp: hello (%.80s)", buf);
+
+            bcp_say(fd, "this is not json\n");
+            bcp_read(fd, buf, sizeof(buf), 1, &eof);
+            CHECK(strstr(buf, "\"id\":null") && strstr(buf, "\"parse_error\"") && !eof,
+                  "bcp: bad JSON -> parse_error, connection kept (%.70s)", buf);
+
+            bcp_say(fd, "{\"id\":3,\"method\":\"nosuch.thing\"}\n");
+            bcp_read(fd, buf, sizeof(buf), 1, &eof);
+            CHECK(strstr(buf, "\"id\":3") && strstr(buf, "\"unknown_method\""), "bcp: unknown method (%.70s)", buf);
+
+            /* two in flight: one write, answers matched by id */
+            bcp_say(fd, "{\"id\":\"a\",\"method\":\"system.info\"}\n{\"id\":\"b\",\"method\":\"system.time\"}\n");
+            bcp_read(fd, buf, sizeof(buf), 2, &eof);
+            CHECK(strstr(buf, "{\"id\":\"a\",\"result\":") && strstr(buf, "{\"id\":\"b\",\"result\":"),
+                  "bcp: two requests in flight, both answered");
+
+            /* _reply in params means nothing: the answer comes back here */
+            bcp_say(fd, "{\"id\":4,\"method\":\"system.time\",\"params\":{\"_reply\":\"" VIBE_ROOT "/pwned-bcp.json\"}}\n");
+            bcp_read(fd, buf, sizeof(buf), 1, &eof);
+            run_for(100);
+            CHECK(strstr(buf, "\"id\":4,\"result\"") && access(VIBE_ROOT "/pwned-bcp.json", F_OK) != 0 &&
+                  access(VIBE_ROOT "/claude-reply.json", F_OK) != 0,
+                  "bcp: _reply ignored, answer on the connection");
+
+            /* subscribe -> a __bus event arrives as {event, data} */
+            bcp_say(fd, "{\"id\":5,\"method\":\"subscribe\",\"params\":{\"events\":[\"app_pause\"]}}\n");
+            bcp_read(fd, buf, sizeof(buf), 1, &eof);
+            CHECK(strstr(buf, "\"id\":5") && strstr(buf, "app_pause"), "bcp: subscribe (%.60s)", buf);
+            api->handle_cmd(&g_app, APP_CMD_PAUSE);
+            run_for(100);
+            bcp_read(fd, buf, sizeof(buf), 1, &eof);
+            api->handle_cmd(&g_app, APP_CMD_RESUME);
+            run_for(200);
+            CHECK(strstr(buf, "{\"event\":\"app_pause\""), "bcp: subscribed event pushed (%.60s)", buf);
+
+            /* the TCP token, for a peer the kernel vouched for */
+            bcp_say(fd, "{\"id\":6,\"method\":\"bridge.info\"}\n");
+            bcp_read(fd, buf, sizeof(buf), 1, &eof);
+            CHECK(strstr(buf, "\"id\":6") && strstr(buf, "\"token\":\""), "bcp: bridge.info has the token");
+
+            /* testbed.render (a host method, android_bcp_method) */
+            char tb[1024];
+            snprintf(tb, sizeof(tb), "{\"id\":7,\"method\":\"testbed.render\",\"params\":{\"spec\":\"app.clock@full()\","
+                     "\"output\":\"%s/testbed-bcp.png\"}}\n", VIBE_ROOT);
+            bcp_say(fd, tb);
+            bcp_read(fd, buf, sizeof(buf), 1, &eof);
+            struct stat tst;
+            CHECK(strstr(buf, "\"id\":7,\"result\"") && stat(VIBE_ROOT "/testbed-bcp.png", &tst) == 0 && tst.st_size > 1000,
+                  "bcp: testbed.render wrote a PNG (%.60s)", buf);
+            snprintf(tb, sizeof(tb), "{\"id\":8,\"method\":\"testbed.render\",\"params\":{\"spec\":\"app.clock@full()\","
+                     "\"output\":\"%s/../escape.png\"}}\n", VIBE_ROOT);
+            bcp_say(fd, tb);
+            bcp_read(fd, buf, sizeof(buf), 1, &eof);
+            CHECK(strstr(buf, "\"id\":8,\"error\""), "bcp: testbed.render refuses a path outside VIBE_ROOT");
+            close(fd);
+        }
+
+        /* another app's uid: refused before anything is read */
+        g_fake_uid = 10234;
+        fd = bcp_unix();
+        if (fd >= 0) {
+            bcp_say(fd, "{\"id\":1,\"method\":\"system.time\"}\n");
+            bcp_read(fd, buf, sizeof(buf), 2, &eof);
+            CHECK(strstr(buf, "\"denied\"") && strstr(buf, "10234") && !strstr(buf, "\"result\"") && eof,
+                  "bcp: uid 10234 refused and closed (%.70s)", buf);
+            close(fd);
+        } else {
+            CHECK(0, "bcp: second connect failed");
+        }
+        g_fake_uid = 2000;   /* adb shell */
+        fd = bcp_unix();
+        if (fd >= 0) {
+            bcp_say(fd, "{\"id\":1,\"method\":\"system.time\"}\n");
+            bcp_read(fd, buf, sizeof(buf), 1, &eof);
+            CHECK(!strncmp(buf, "{\"id\":1,\"result\":", 17), "bcp: uid 2000 (adb shell) allowed");
+            close(fd);
+        }
+        g_fake_uid = -1;
+    }
+
     /* the network bridge (engine/bridge_net.c): on here because the script
-     * sets debug.vibe.bridge_port/bridge_bind in HARNESS_PROPS */
-    char *info = slurp(VIBE_ROOT "/data/bridge.json");
+     * sets debug.vibe.bridge_port in HARNESS_PROPS; the token is in private
+     * storage, never under VIBE_ROOT (shared storage on a device) */
+    CHECK(access(VIBE_ROOT "/data/bridge.json", F_OK) != 0, "network bridge: no token on shared storage");
+    char *info = slurp(APP_PRIVATE_DIR "/bridge.json");
+    CHECK(info && strstr(info, "\"bind\":\"127.0.0.1\""), "network bridge: loopback by default (%.60s)",
+          info ? info : "(no bridge.json)");
     char token[80] = "";
     int port = 0;
     if (info) {
@@ -581,6 +777,43 @@ int main(void) {
                   resp, sizeof(resp));
         CHECK(strstr(resp, "\"n3\"") && access(VIBE_ROOT "/pwned.json", F_OK) != 0,
               "network bridge: a client's _reply path is ignored");
+        /* DNS rebinding: a page whose name now points here sends its name */
+        setenv("HARNESS_HTTP_HOST", "evil.example:8765", 1);
+        net_query(port, token, "{\"reqId\":\"n4\",\"provider\":\"system\",\"method\":\"time\"}", resp, sizeof(resp));
+        unsetenv("HARNESS_HTTP_HOST");
+        CHECK(strncmp(resp, "HTTP/1.1 403", 12) == 0 && !strstr(resp, "\"n4\""),
+              "network bridge: a DNS Host is refused (%.24s)", resp);
+
+        /* BCP on the same port: first byte '{', auth with the token first */
+        char buf[8192];
+        int eof = 0;
+        int fd = bcp_tcp(port);
+        if (fd >= 0) {
+            bcp_say(fd, "{\"id\":1,\"method\":\"system.time\"}\n");
+            bcp_read(fd, buf, sizeof(buf), 2, &eof);
+            CHECK(strstr(buf, "\"denied\"") && !strstr(buf, "\"result\"") && eof,
+                  "bcp tcp: no auth -> denied and closed (%.60s)", buf);
+            close(fd);
+        }
+        fd = bcp_tcp(port);
+        if (fd >= 0) {
+            char line[256];
+            /* pipelined: the request waits in the buffer for the auth answer */
+            snprintf(line, sizeof(line), "{\"id\":0,\"method\":\"auth\",\"params\":{\"token\":\"%s\"}}\n"
+                     "{\"id\":1,\"method\":\"system.time\"}\n", token);
+            bcp_say(fd, line);
+            bcp_read(fd, buf, sizeof(buf), 2, &eof);
+            CHECK(strstr(buf, "{\"id\":0,\"result\":{}}") && strstr(buf, "{\"id\":1,\"result\":"),
+                  "bcp tcp: auth + pipelined request answered (%.80s)", buf);
+            close(fd);
+        }
+        fd = bcp_tcp(port);
+        if (fd >= 0) {
+            bcp_say(fd, "{\"id\":0,\"method\":\"auth\",\"params\":{\"token\":\"nope\"}}\n");
+            bcp_read(fd, buf, sizeof(buf), 2, &eof);
+            CHECK(strstr(buf, "\"denied\"") && eof, "bcp tcp: wrong token -> denied and closed");
+            close(fd);
+        }
     }
 
     /* testbed.json -> PNG */

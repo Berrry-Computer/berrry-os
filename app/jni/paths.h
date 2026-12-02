@@ -18,4 +18,17 @@
 #define FONTS_DIR   VIBE_ROOT "/fonts/"
 #define BOOT_SPEC_PATH VIBE_ROOT "/boot"
 
+/* App-private storage (no other app can read it): the network bridge token
+ * lives here, not on /sdcard. Same path loader.c and pty_android.c use. */
+#ifndef APP_PRIVATE_DIR
+#define APP_PRIVATE_DIR "/data/data/com.vibe.os/files"
+#endif
+
+/* The control protocol's socket (engine/bcp.c, docs/control-protocol.md):
+ * abstract, named after the package so a second install (a fork, the
+ * loader under another id) does not collide. The Mac harness passes a path. */
+#ifndef BCP_SOCKET_NAME
+#define BCP_SOCKET_NAME "@berrry.com.vibe.os"
+#endif
+
 #endif
