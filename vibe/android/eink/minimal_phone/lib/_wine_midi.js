@@ -16,8 +16,8 @@
 // from their own clock the same way, and MOM_DONE / MM_MCINOTIFY come when
 // the last event of a buffer / the end of the song is heard.
 //
-// Windows behaviour the web does not have, ported from MSDN / Wine's
-// winmm: MEVT_F_CALLBACK (MOM_POSITIONCB with MIDIHDR.dwOffset),
+// Windows behaviour the web does not have, written to match what MSDN
+// documents and Wine's winmm does (no Wine code is used): MEVT_F_CALLBACK (MOM_POSITIONCB with MIDIHDR.dwOffset),
 // MEVT_LONGMSG / MEVT_COMMENT events, midiOutLongMsg (SysEx), MCI seek,
 // from / to, and MCI_NOTIFY on the sequencer (SUCCESSFUL at the end,
 // SUPERSEDED / ABORTED when a play is replaced or stopped).
