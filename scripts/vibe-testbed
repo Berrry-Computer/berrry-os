@@ -42,7 +42,7 @@ if [ -z "${VT_JS_ROOT:-}" ]; then
     VT_OUT="${VT_OUT:-$VT_REPO/vibe/testbed-output.png}"
     VT_FONTS="${VT_FONTS:-$VT_REPO/testbed/fonts}"
     # (Re)build the host runner when it is missing or older than the engine.
-    if [ ! -x "$VT_RUNNER" ] || [ -n "$(find "$VT_REPO/engine" "$VT_REPO/testbed/fake_jni_prelude.h" \
+    if [ ! -x "$VT_RUNNER" ] || [ -n "$(find "$VT_REPO/engine" "$VT_REPO/hosts/kindle/kindle.c" "$VT_REPO/testbed/fake_jni_prelude.h" \
             -name '*.[ch]' -newer "$VT_RUNNER" 2>/dev/null | head -1)" ]; then
         echo "vibe-testbed: building host runner (hosts/kindle/build-berrry-js-runner.sh host)..." >&2
         "$VT_REPO/hosts/kindle/build-berrry-js-runner.sh" host >/dev/null || {

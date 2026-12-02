@@ -181,7 +181,7 @@ check "INK push: one refresh"                 "1"     "$(navr navi)"
 check "INK push: lands on the new screen"     "same"  "$(same navi pg0i)"
 
 # -- freeTexture: free, reuse, a card still bound, 20K paint/free cycles -------
-(W=../../../../hosts/kindle/layer-freetexture.js ; run ft -)
+(W=../hosts/kindle/layer-freetexture.js ; run ft -)
 check "freeTexture: advertised"                "True"  "$(field ft "s['r']['api']")"
 check "freeTexture: bound, then freed"         "True"  "$(field ft "s['r']['bound'] && s['r']['free']")"
 check "freeTexture: twice is refused"          "False" "$(field ft "s['r']['freeTwice']")"

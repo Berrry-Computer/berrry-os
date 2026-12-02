@@ -3204,9 +3204,21 @@ static int runner_main(int argc, char **argv) {
             goto done;
         }
         long long settle_deadline = monotonic_ms() + opts.settle_ms;
+        long long next_timer = r.timer_ms > 0 ? monotonic_ms() + r.timer_ms : 0;
         while (monotonic_ms() < settle_deadline) {
             usleep(20000);
-            http_pump(ctx, &r);
+            /* A reply or a due timer renders, as on a device: work a widget
+             * spreads over frames (the map decodes ~8 ms per VSYNC frame and
+             * continues from env.timeout) has to finish before the capture. */
+            int frame = http_pump(ctx, &r) > 0;
+            if (next_timer > 0 && monotonic_ms() >= next_timer) frame = 1;
+            if (frame) {
+                set_env_input(ctx, env_obj, NULL, 0, 0, 0);
+                if (render_frame(ctx, &r, mod, ctx_obj, env_obj) != 0) {
+                    goto done;
+                }
+                next_timer = r.timer_ms > 0 ? monotonic_ms() + r.timer_ms : 0;
+            }
             /* A fixture-backed provider (--fakes) answers with no I/O at all,
              * so its whole chain lives in the job queue and http_pump has
              * nothing to report. Drain here too or the settle window passes
