@@ -116,7 +116,7 @@ make loader-push-so         # Build .so, stop app, push+touch staged .so, start,
 make loader-run             # Full: install + push .so + push widgets + launch
 ```
 `make loader-push-so DEV=mp01` is the whole native edit loop: it force-stops the app, clears logcat, pushes and `touch`es `/sdcard/berry-os/vibe/lib/libvibe_real.so`, starts the app, polls logcat (up to 30 s) for `VibeLoader: Copy succeeded`, then runs `vibe-data wait`. No copy line means the loader APK is not installed (it prints how to check), or the phone is in Normal mode (it says so).
-The loader APK uses `libvibe_loader.so` which dlopen's `libvibe_real.so` from the app's data dir. See `vibe/docs/on-device-native-build.md` for details.
+The loader APK uses `libvibe_loader.so` which dlopen's `libvibe_real.so` from the app's data dir. See `docs/on-device-native-build.md` for details.
 
 **A pushed `.so` does nothing unless the LOADER APK is the one installed.** A phone that took a release build (`make apk-release` via `scripts/release.sh --box`) is running a plain APK with `libvibe.so` baked into it: `make loader-push-so` then writes to `/sdcard/berry-os/vibe/lib/libvibe_real.so` where nothing reads it, the app keeps running the old native code, and every symptom looks like "my C change had no effect". Checks and workarounds:
 

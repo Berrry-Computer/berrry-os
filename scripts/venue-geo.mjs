@@ -2,7 +2,7 @@
 // Coordinates for venues only aggregators know (no registry entry to hold a
 // geo_verified point): casino rooms, coffee bars, a stage in a plaza. Reads the
 // aggregator month caches, geocodes each venue that has no point yet, and keeps
-// the result in docs/source-registry/venue-geo.json keyed by normalised venue
+// the result in data/source-registry/venue-geo.json keyed by normalised venue
 // name. build-schedule-day pins a lead from there when the feed gave no geo.
 //
 // Lookup order per venue (first hit wins):
@@ -21,7 +21,7 @@ import { spawnSync } from "node:child_process";
 
 const ROOT = "/storage/emulated/0/berry-os";
 const AGG = path.join(ROOT, "vibe/data/sources/aggregator");
-const OUT = path.join(ROOT, "docs/source-registry/venue-geo.json");
+const OUT = path.join(ROOT, "data/source-registry/venue-geo.json");
 const UA = "BerrryOS-venue-geo/1.0";
 
 const args = process.argv.slice(2);

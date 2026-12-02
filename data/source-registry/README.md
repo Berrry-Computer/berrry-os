@@ -17,7 +17,7 @@ Companion: `docs/data-organization.md` (storage layout). Region: SF Bay Area.
 ## Layout
 
 ```
-docs/source-registry/
+data/source-registry/
   venue/<city>/<hood>/<host>/source.json     # check own site FIRST
   aggregator/_/<host>/source.json            # confirmation only (cross-region -> _)
   editorial/<city>/_/<host>/source.json      # discovery + small-room lineups

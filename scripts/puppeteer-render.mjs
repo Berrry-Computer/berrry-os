@@ -7,7 +7,7 @@
 // selectors — no new parsing code, Puppeteer is just a fetch replacement.
 //
 // Runs on the Ascii Box (has real Chrome), NOT on-device. Setup + flow: see
-// docs/source-registry/README.md "Puppeteer (JS-rendered tail)".
+// data/source-registry/README.md "Puppeteer (JS-rendered tail)".
 //
 //   node scripts/puppeteer-render.mjs --hosts a.com,b.com [--wait 4000] [--sel ".event"]
 //   node scripts/puppeteer-render.mjs --kinds tock,wix,ovationtix        # from registry
@@ -19,7 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = process.env.VIBE_ROOT || "/storage/emulated/0/berry-os";
-const REG = path.join(ROOT, "docs/source-registry/venue");
+const REG = path.join(ROOT, "data/source-registry/venue");
 // Output dir is overridable (VIBE_PAGES) so this can run on the Box, which has no
 // device paths — render there, then sync the HTML back to the device page cache.
 const PAGES = process.env.VIBE_PAGES || path.join(ROOT, "vibe/data/sources/_pages");

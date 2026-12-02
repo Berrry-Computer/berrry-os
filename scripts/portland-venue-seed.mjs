@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // One-shot seeder for the Portland live-music venue registry. Writes a
-// docs/source-registry/venue/portland/<hood>/<host>/source.json for each venue
+// data/source-registry/venue/portland/<hood>/<host>/source.json for each venue
 // below IF it does not already exist (never clobbers hand-verified entries).
 // backend.kind is left unset so detect-backend.mjs classifies from the OWN page.
 import fs from "node:fs";
 import path from "node:path";
 const ROOT = "/storage/emulated/0/berry-os";
-const REG = path.join(ROOT, "docs/source-registry/venue/portland");
+const REG = path.join(ROOT, "data/source-registry/venue/portland");
 
 // host | name | hood | address | genre
 const V = [

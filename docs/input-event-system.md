@@ -3,7 +3,7 @@
 Status: **design**, plus a record of what exists today and what is measurably
 broken about it. The proposal in "Target-addressed dispatch" is not built.
 
-Companion to [gpu-layer-engine.md](../vibe/docs/gpu-layer-engine.md), which
+Companion to [gpu-layer-engine.md](gpu-layer-engine.md), which
 specs the retained layer/animation engine and assumes an input model without
 specifying one. This doc is that missing half. The two have to agree, because
 the layer engine removes the thing today's input model is built on: a
@@ -620,7 +620,7 @@ Two claims, in order: the layer engine *breaks* the current model, and it
 
 ### Why it breaks the current model
 
-Under [gpu-layer-engine.md](../vibe/docs/gpu-layer-engine.md) the two loops are
+Under [gpu-layer-engine.md](gpu-layer-engine.md) the two loops are
 decoupled — JS sets targets on change, C interpolates every vsync, and only a
 content change triggers a one-shot `render` for one layer.
 

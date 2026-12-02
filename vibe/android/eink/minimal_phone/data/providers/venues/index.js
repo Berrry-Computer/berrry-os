@@ -6,7 +6,7 @@
 // sweep — widget JS can't spawn processes, so it drops a request marker that an external
 // `venue-fetch --fill --rebuild` runner services, writing progress the read reports.
 // Everything read here is produced by the standalone scripts; this is just the
-// unified read/refresh/stale surface (see docs/source-registry/README.md).
+// unified read/refresh/stale surface (see data/source-registry/README.md).
 //
 // Methods:
 //   day(date, combo)   → { data:<schedule|null>, meta:{fetched,stale,refreshing,progress} }

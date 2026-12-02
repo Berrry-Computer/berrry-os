@@ -213,7 +213,7 @@ bash scripts/screenshot.sh     # pull a screenshot
 
 There is a loader APK (`make loader-run`) that `dlopen`s the native library
 from `/sdcard`, so you can iterate on C code from the device itself. See
-[`vibe/docs/on-device-native-build.md`](vibe/docs/on-device-native-build.md).
+[`docs/on-device-native-build.md`](docs/on-device-native-build.md).
 
 ## Build for the Kindle
 

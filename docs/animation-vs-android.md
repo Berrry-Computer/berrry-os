@@ -1,7 +1,7 @@
 # Animation: e-ink vs Android
 
 Status: comparison + record of what exists. The engine spec lives in
-`vibe/docs/gpu-layer-engine.md` (design, nothing built). This doc is
+`docs/gpu-layer-engine.md` (design, nothing built). This doc is
 the *why*: what Android's animation stack does, which parts an e-ink
 panel invalidates, which parts it makes more important, and what we
 should copy versus skip.
@@ -240,6 +240,6 @@ hit testing second (swaps the source, same dispatch contract).
 - Nav transitions: a page-turn flash may be *desirable* as an
   affordance rather than something to minimise.
 
-See also: `vibe/docs/gpu-layer-engine.md` (engine spec),
+See also: `docs/gpu-layer-engine.md` (engine spec),
 `docs/input-event-system.md` (dispatch), `docs/design-system.md`
 (e-ink visual language, "no animations" rule as it stands today).

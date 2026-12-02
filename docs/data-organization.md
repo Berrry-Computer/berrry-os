@@ -12,7 +12,7 @@ contract in the widget source, don't re-document it here:
 - `vibe/android/eink/minimal_phone/apps/internet/map@full/index.js`
 
 For **where to look** (the source catalog — which venues/sites/APIs to sweep, and how
-to hit each), see the registry at `docs/source-registry/` — a folder tree keyed
+to hit each), see the registry at `data/source-registry/` — a folder tree keyed
 `type/city/hood/host`, i.e. the `sources/` spine below modulo the date.
 
 ## Tiers
@@ -53,7 +53,7 @@ updated data.
      the location
    - topic (`live-music`, `food-now`, `weather`, etc.)
    - audience or constraints if the user gave any
-   - source registry entries under `docs/source-registry/` when applicable
+   - source registry entries under `data/source-registry/` when applicable
 
    For "today", "tonight", or "tomorrow", convert from the device/location
    timezone before choosing the `summary/<date>/` folder. Do not use UTC as the
@@ -63,7 +63,7 @@ updated data.
    For venue/event queries, check the per-venue descriptor first:
 
    ```text
-   docs/source-registry/venue/<city>/<hood>/<host>/source.json
+   data/source-registry/venue/<city>/<hood>/<host>/source.json
    ```
 
    That file is the reusable parsing config (`access`, `backend.kind`,

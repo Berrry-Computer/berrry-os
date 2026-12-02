@@ -26,7 +26,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = "/storage/emulated/0/berry-os";
-const REG = path.join(ROOT, "docs/source-registry/venue");
+const REG = path.join(ROOT, "data/source-registry/venue");
 // Raw-page capture cache (gitignored, on-device). Classification + future selector
 // parsers read from here instead of re-hitting the network every run. This IS the
 // `sources/` raw-capture tier: fetch once, reuse.

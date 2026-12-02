@@ -84,7 +84,7 @@ If both return real output, the bundle + shim + bionic-node networking are all h
 
 ### Older alternative: raw ELF under glibc loader
 
-The `linux-arm64` ELF also runs directly under our bundled glibc 2.36 linker + `bun-shim.so` path translator (`run-claude-new.sh` shows the invocation; needs `bun-runtime-vibe.tar.xz` installed via the terminal's "Install bun" button). Process launches, TUI renders, `--version`/`--help` work — but **network calls fail** (the `SO_MARK` issue above), so this path is only useful for offline checks. Prefer the node path.
+The `linux-arm64` ELF also runs directly under our bundled glibc 2.36 linker + `bun-shim.so` path translator (the old `run-claude-new.sh` launcher, removed in December 2026, is in git history; it needs `bun-runtime-vibe.tar.xz` installed via the terminal's "Install bun" button). Process launches, TUI renders, `--version`/`--help` work — but **network calls fail** (the `SO_MARK` issue above), so this path is only useful for offline checks. Prefer the node path.
 
 ---
 

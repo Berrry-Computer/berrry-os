@@ -18,7 +18,7 @@ import { spawnSync } from "node:child_process";
 
 const ROOT = "/storage/emulated/0/berry-os";
 const CACHE = path.join(ROOT, "vibe/data/sources/venue");
-const REG = path.join(ROOT, "docs/source-registry/venue");
+const REG = path.join(ROOT, "data/source-registry/venue");
 // Stale-while-revalidate progress marker: a running --fill publishes {total,done,…}
 // here so a widget can show "updating N/M" and know when to stop re-polling.
 const REFRESH = path.join(ROOT, "vibe/data/sources/_refresh");

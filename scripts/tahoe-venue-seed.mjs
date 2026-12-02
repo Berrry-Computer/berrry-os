@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // One-shot seeder for the Lake Tahoe live-music venue registry (same shape as
-// portland-venue-seed.mjs). Writes docs/source-registry/venue/<city>/<hood>/<host>/source.json
+// portland-venue-seed.mjs). Writes data/source-registry/venue/<city>/<hood>/<host>/source.json
 // for each venue below IF it does not already exist (never clobbers hand-verified entries).
 // backend.kind is left unset so detect-backend.mjs classifies from the OWN page.
 //
@@ -13,7 +13,7 @@
 import fs from "node:fs";
 import path from "node:path";
 const ROOT = "/storage/emulated/0/berry-os";
-const REG = path.join(ROOT, "docs/source-registry/venue");
+const REG = path.join(ROOT, "data/source-registry/venue");
 
 // host | name | city | hood | address | genre | url
 const V = [

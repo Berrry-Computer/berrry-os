@@ -16,7 +16,7 @@ import path from "node:path";
 
 const ROOT = "/storage/emulated/0/berry-os";
 const CACHE = path.join(ROOT, "vibe/data/sources/venue");
-const REG = path.join(ROOT, "docs/source-registry/venue");
+const REG = path.join(ROOT, "data/source-registry/venue");
 const DOW = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 function walk(dir, hit) {
@@ -228,13 +228,13 @@ fetchQueue.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1]));
 // Aggregator leads (venue-fetch --aggregator <host> <month>): shows the venue feeds
 // missed. A lead at a registered venue whose cache is silent at that hour, or at a
 // venue not in the registry, joins the schedule flagged "via <aggregator>" and is
-// listed below for own-site verification + backfill (docs/source-registry/README.md).
+// listed below for own-site verification + backfill (data/source-registry/README.md).
 // A covered slot whose act is a placeholder ("act varies") takes the lead's act name.
 const AGG = path.join(ROOT, "vibe/data/sources/aggregator");
 const AGG_HOME = { "offbeatsf.com": "San Francisco", "visitlaketahoe.com": "South Lake Tahoe", "tahoemusic.live": "South Lake Tahoe", "moonshineink.com": "Truckee" };
 // Points for aggregator-only venues (scripts/venue-geo.mjs), keyed by normName;
 // "Co." / "Company" / "Inc" tails don't count (feeds disagree on them).
-const VGEO_FILE = path.join(ROOT, "docs/source-registry/venue-geo.json");
+const VGEO_FILE = path.join(ROOT, "data/source-registry/venue-geo.json");
 const VGEO = fs.existsSync(VGEO_FILE) ? JSON.parse(fs.readFileSync(VGEO_FILE, "utf8")) : {};
 const geoKey = (k) => k.replace(/(company|co|inc|llc)$/, "");
 const VGEO_LOOSE = {};
