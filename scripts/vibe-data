@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 // vibe-data — CLI for querying the Berrry OS claude_bridge service.
+// Talks the control protocol (docs/control-protocol.md) over a socket; the
+// trigger files below are the fallback for an app that predates it.
 // Node port of the former Python script: same flags, same request/reply file
 // protocol, same exit codes. node: builtins only. On-device run it as
 // `node scripts/vibe-data ...` (Android has no /usr/bin/env for the shebang).
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,38 +28,50 @@ Usage:
   vibe-data --host 192.168.1.20 --ios wine status        # the iPad over Wi-Fi
   vibe-data --host 192.168.1.20 wine shot --pull /tmp/s  # one round trip, PNG inline
 
+  vibe-data terminal dump --tab 0             # built-in methods (docs/control-protocol.md)
+  vibe-data subscribe terminal_bell app_pause # print pushed events until Ctrl-C
+  vibe-data --raw '{"method":"testbed.render","params":{"spec":"app.clock@full()"}}'
+
+Transport: the control protocol (BCP, docs/control-protocol.md), one JSON
+line per request over a socket. An app too old to have it falls back to the
+claude-query.json trigger files (kept for one release).
+
 Options:
-  --ios          Talk to the Berrry iOS app over USB with afcclient: the query
-                 goes to its Documents/data/claude-query.json, the reply comes
-                 from Documents/data/claude-reply.json (Runtime.m bridge_poll).
+  (none)         On the device: the app's abstract socket @berrry.com.vibe.os
+                 ($BERRRY_BCP_SOCKET renames it); the kernel checks our uid.
+  --adb          From a dev machine: adb forward tcp:N
+                 localabstract:berrry.com.vibe.os (reused once made); adbd
+                 connects as uid 2000, which the app allows. Honours
+                 $ANDROID_SERIAL; --udid picks a serial.
+  --ios          The Berrry iOS app over USB: iproxy to its 127.0.0.1:8765
+                 plus the token (learned once with a bridge.info query through
+                 Documents/data, cached in build/bridge/ios-<udid>.json). No
+                 iproxy: the afcclient file transport, as before.
                  Device: --udid, else $BERRRY_IOS_UDID, else the only one.
-  --adb          Talk to the Android app from a dev machine with adb (honours
-                 $ANDROID_SERIAL; --udid picks a serial): same files under
-                 /sdcard/berry-os/vibe as on the phone.
   --udid ID      Device for --ios / --adb.
   --host IP[:PORT]
-                 Talk to the app's network bridge (engine/bridge_net.c) over
-                 HTTP instead of files: tens of ms a request instead of seconds.
-                 It is OFF until enabled on the device (Android: adb shell
-                 setprop debug.vibe.bridge_port 8765, then force-stop + start;
-                 iOS/Kindle: a data/bridge.conf with "port=8765", or
-                 BERRRY_BRIDGE_PORT=8765). Every request carries the token the
-                 app wrote to its data/bridge.json:
+                 TCP to the app (engine/bridge_net.c), first request "auth"
+                 with the token. OFF until enabled on the device (Android:
+                 adb shell setprop debug.vibe.bridge_port 8765 and, for Wi-Fi,
+                 debug.vibe.bridge_bind lan, then force-stop + start; iOS: on
+                 at 127.0.0.1:8765, data/bridge.conf "bind=lan" for Wi-Fi;
+                 Kindle: data/bridge.conf "port=8765"). The token:
                    --token T | --token-file F (bridge.json or the bare token) |
                    $BERRRY_BRIDGE_TOKEN | the cache build/bridge/<host>.json,
-                   filled the first time with --ios / --adb (which then only
-                   fetch bridge.json over USB) and refreshed on a 401.
-                 PORT defaults to the cached bridge.json's, else 8765.
+                   filled the first time with --adb / --ios (a bridge.info
+                   request over the trusted USB channel) and refreshed when
+                   the app restarts. An app before BCP gets the old POST /query.
+                 PORT defaults to the cached one, else 8765.
   --token T, --token-file F
                  The bridge token (see --host).
   --time         Print the round-trip time to stderr.
   --pull DIR     When the reply's data has a "path" (a data-dir relative file,
                  e.g. wine shot), copy that file into DIR and print its local
-                 path as data.localPath. With --host the file comes inline
-                 instead (args.inline=true is added; a provider returns bytes
-                 as {$bytes: base64}): each one is written into DIR (named by
-                 data.name / data.path) and replaced by its local path.
-  Without --ios/--adb the files are read and written directly (on-device).
+                 path as data.localPath. Over the control protocol the file
+                 comes inline instead (args.inline=true is added; a provider
+                 returns bytes as {$bytes: base64}): each one is written into
+                 DIR (named by data.name / data.path) and replaced by its
+                 local path. Over the old trigger files it is copied.
 
   --key val      Args passed through to the provider as args.key = val.
                  Values that look like ints / floats are coerced.
@@ -447,12 +462,98 @@ function makeTransport(args) {
   };
 }
 
-// ---- network bridge (--host) -------------------------------------------------
-// POST /query with the token as a Bearer header; the reply is the same
-// envelope the reply file carries. No lock: the bridge takes concurrent
-// requests (4 connections) and matches each reply to its connection.
+// ---- the control protocol (BCP, docs/control-protocol.md) ---------------------
+// NDJSON over a stream: {id, method, params} -> {id, result} | {id, error}.
+//   local   the app's abstract unix socket (the kernel checks our uid)
+//   --adb   adb forward tcp:N localabstract:<socket> (adbd connects as uid 2000)
+//   --ios   iproxy to the app's 127.0.0.1:8765, then "auth" with the token
+//   --host  TCP to IP:PORT, then "auth" with the token
+// The trigger-file transports above remain the fallback for an app that
+// predates BCP (one release).
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NET_DEFAULT_PORT = 8765;
+const BCP_SOCKET = process.env.BERRRY_BCP_SOCKET || 'berrry.com.vibe.os';
+
+class BcpError extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}
+
+function bcpConnect(opts, timeoutSec) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(opts);
+    const t = setTimeout(() => { sock.destroy(); reject(new Error('connect timeout')); }, timeoutSec * 1000);
+    sock.once('connect', () => { clearTimeout(t); sock.removeAllListeners('error'); resolve(new BcpConn(sock)); });
+    sock.once('error', (e) => { clearTimeout(t); reject(e); });
+  });
+}
+
+class BcpConn {
+  constructor(sock) {
+    this.sock = sock;
+    this.buf = '';
+    this.next = 1;
+    this.pending = new Map();
+    this.onEvent = null;
+    this.closed = false;
+    this.firstLine = null;
+    sock.setEncoding('utf8');
+    sock.on('data', (d) => this.feed(d));
+    const fail = (why) => {
+      this.closed = true;
+      for (const p of this.pending.values()) p.reject(new Error(why));
+      this.pending.clear();
+    };
+    sock.on('error', (e) => fail(`connection error: ${e.message}`));
+    sock.on('close', () => fail('connection closed by the app'));
+  }
+  feed(d) {
+    this.buf += d;
+    let i;
+    while ((i = this.buf.indexOf('\n')) >= 0) {
+      const line = this.buf.slice(0, i).replace(/\r$/, '');
+      this.buf = this.buf.slice(i + 1);
+      if (this.firstLine === null) this.firstLine = line;
+      if (!line.trim()) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch {
+        // An app before BCP answers HTTP on its TCP port.
+        for (const p of this.pending.values()) p.reject(new BcpError('not_bcp', line.slice(0, 60)));
+        this.pending.clear();
+        continue;
+      }
+      if (msg && msg.event !== undefined && msg.id === undefined) {
+        if (this.onEvent) this.onEvent(msg);
+        continue;
+      }
+      const p = this.pending.get(msg.id);
+      if (p) {
+        this.pending.delete(msg.id);
+        if (msg.error) p.reject(new BcpError(msg.error.code, msg.error.message));
+        else p.resolve(msg.result);
+      } else if (msg.id === null && msg.error) {
+        // A refusal before any request was read (denied, busy).
+        for (const q of this.pending.values()) q.reject(new BcpError(msg.error.code, msg.error.message));
+        this.pending.clear();
+      }
+    }
+  }
+  call(method, params, timeoutSec) {
+    if (this.closed) return Promise.reject(new Error('connection closed by the app'));
+    const id = this.next++;
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`timeout after ${pyFloatRepr(timeoutSec)}s`));
+      }, timeoutSec * 1000);
+      this.pending.set(id, {
+        resolve: (v) => { clearTimeout(t); resolve(v); },
+        reject: (e) => { clearTimeout(t); reject(e); },
+      });
+      this.sock.write(JSON.stringify({ id, method, params: params || {} }) + '\n');
+    });
+  }
+  close() { this.closed = true; this.sock.end(); this.sock.destroy(); }
+}
 
 function hostCachePath(host) {
   return path.join(REPO, 'build', 'bridge', `${host.replace(/[^A-Za-z0-9.-]/g, '_')}.json`);
@@ -464,28 +565,72 @@ function parseTokenText(text) {
   return { token: t, port: null };
 }
 
-// bridge.json from the device over USB (the --ios / --adb transport).
-function fetchBridgeInfo(args) {
-  let text = null;
-  if (args.ios) {
-    const udid = args.udid || process.env.BERRRY_IOS_UDID || null;
-    const t = scratch('bridge.json');
-    try {
-      try { run('afcclient', [...(udid ? ['-u', udid] : []), '--container', IOS_APP, 'get', `${IOS_DATA}/bridge.json`, t.file]); } catch {}
-      if (fs.existsSync(t.file)) text = fs.readFileSync(t.file, 'utf8');
-    } finally { t.done(); }
-  } else if (args.adb) {
-    const serial = args.udid || null;
-    const out = run('adb', [...(serial ? ['-s', serial] : []), 'shell', `cat '${ADB_ROOT}/data/bridge.json' 2>/dev/null; true`]);
-    if (out.trim()) text = out;
-  }
-  if (!text) return null;
-  const info = parseTokenText(text);
-  if (!info.token) return null;
-  return info;
+function adbArgs(args) {
+  const serial = args.udid || process.env.ANDROID_SERIAL || null;
+  return serial ? ['-s', serial] : [];
 }
 
-function resolveToken(args, host, refresh) {
+// adb forward tcp:N localabstract:<socket>, reusing one that exists.
+function adbForwardPort(args) {
+  const want = `localabstract:${BCP_SOCKET}`;
+  let serial = args.udid || process.env.ANDROID_SERIAL || null;
+  if (!serial) { try { serial = run('adb', ['get-serialno']).trim(); } catch {} }
+  try {
+    for (const line of run('adb', ['forward', '--list']).split('\n')) {
+      const f = line.trim().split(/\s+/);
+      if (f.length === 3 && f[0] === serial && f[2] === want && f[1].startsWith('tcp:')) return Number(f[1].slice(4));
+    }
+  } catch {}
+  const out = run('adb', [...adbArgs(args), 'forward', 'tcp:0', want]).trim();
+  const port = Number(out);
+  if (!port) throw new Error(`adb forward: ${out || 'no port'}`);
+  return port;
+}
+
+// iproxy LOCAL -> the device's 127.0.0.1:REMOTE, while this process lives.
+let iproxyChild = null;
+async function iproxyPort(args, remote) {
+  const local = 20000 + Math.floor(Math.random() * 20000);
+  const udid = args.udid || process.env.BERRRY_IOS_UDID || null;
+  iproxyChild = spawn('iproxy', [...(udid ? ['-u', udid] : []), `${local}:${remote}`], { stdio: 'ignore' });
+  iproxyChild.on('error', () => {});
+  process.on('exit', () => { if (iproxyChild) iproxyChild.kill(); });
+  await sleep(0.3);
+  return local;
+}
+
+function haveCommand(cmd) {
+  try { execFileSync('/bin/sh', ['-c', `command -v ${cmd}`], { stdio: 'ignore' }); return true; } catch { return false; }
+}
+
+// The TCP token, learned only over a channel that is already trusted: the
+// adb socket (uid 2000), or the iOS Documents query a paired Mac writes.
+async function fetchBridgeInfo(args) {
+  if (args.adb) {
+    let c = null;
+    try {
+      c = await bcpConnect({ host: '127.0.0.1', port: adbForwardPort(args) }, 5);
+      return await c.call('bridge.info', {}, 10);
+    } catch { return null; } finally { if (c) c.close(); }
+  }
+  if (args.ios) {
+    const files = makeTransport({ ...args, adb: false, ios: true });
+    lockDir = files.lockDir;
+    if (!(await acquireLock(30))) return null;
+    lockHeld = true;
+    const prev = transport;
+    transport = files;
+    try {
+      const q = { reqId: randomUUID(), provider: 'bridge', method: 'info', args: {} };
+      transport.writeQuery(q);
+      const r = await waitReply(q.reqId, 30, true);
+      return r && r.ok ? r.data : null;
+    } finally { transport = prev; releaseLock(); }
+  }
+  return null;
+}
+
+async function resolveToken(args, host, refresh) {
   if (!refresh) {
     if (args.token) return { token: args.token, port: null, src: '--token' };
     if (args.tokenFile) return { ...parseTokenText(fs.readFileSync(args.tokenFile, 'utf8')), src: args.tokenFile };
@@ -493,13 +638,14 @@ function resolveToken(args, host, refresh) {
     try { return { ...parseTokenText(fs.readFileSync(hostCachePath(host), 'utf8')), src: 'cache' }; } catch {}
   }
   if (!args.ios && !args.adb) return null;
-  const info = fetchBridgeInfo(args);
-  if (!info) return null;
+  const info = await fetchBridgeInfo(args);
+  if (!info || !info.token) return null;
   fs.mkdirSync(path.dirname(hostCachePath(host)), { recursive: true });
-  fs.writeFileSync(hostCachePath(host), JSON.stringify(info) + '\n', { mode: 0o600 });
-  return { ...info, src: args.ios ? 'ios' : 'adb' };
+  fs.writeFileSync(hostCachePath(host), JSON.stringify({ port: info.port, token: info.token }) + '\n', { mode: 0o600 });
+  return { token: info.token, port: info.port || null, src: args.ios ? 'ios' : 'adb' };
 }
 
+// The old HTTP form of the TCP port (an app before BCP).
 function netPost(hostname, port, token, payload, timeoutSec) {
   const body = Buffer.from(JSON.stringify(payload));
   return new Promise((resolve, reject) => {
@@ -517,38 +663,95 @@ function netPost(hostname, port, token, payload, timeoutSec) {
   });
 }
 
-function makeNetTransport(args) {
-  const m = /^\[?([^\]]+?)\]?(?::(\d+))?$/.exec(args.host);
-  if (!m) throw new UsageExit(`bad --host: ${args.host}`, 2);
-  const hostname = m[1];
-  let tok = resolveToken(args, hostname, false);
-  if (!tok || !tok.token) {
-    throw new UsageExit(`no bridge token for ${hostname}: pass --token / --token-file, or --ios / --adb ` +
-      `to fetch data/bridge.json over USB (is the bridge enabled on the device?)`, 1);
-  }
-  const port = () => Number(m[2] || tok.port || NET_DEFAULT_PORT);
-  return {
-    name: 'net',
-    async query(payload, timeoutSec) {
-      let res = await netPost(hostname, port(), tok.token, payload, timeoutSec);
-      if (res.status === 401 && (args.ios || args.adb) && !args.token && !args.tokenFile) {
+// A connected, authenticated BCP connection for these args, or null when
+// the app has no control socket (an older build: use the files).
+async function openBcp(args) {
+  if (args.host) {
+    const m = /^\[?([^\]]+?)\]?(?::(\d+))?$/.exec(args.host);
+    if (!m) throw new UsageExit(`bad --host: ${args.host}`, 2);
+    const hostname = m[1];
+    let tok = await resolveToken(args, hostname, false);
+    if (!tok || !tok.token) {
+      throw new UsageExit(`no bridge token for ${hostname}: pass --token / --token-file, or --ios / --adb ` +
+        `to fetch it over USB (is the TCP side enabled on the device?)`, 1);
+    }
+    const port = () => Number(m[2] || tok.port || NET_DEFAULT_PORT);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const c = await bcpConnect({ host: hostname, port: port() }, 5);
+      try {
+        await c.call('auth', { token: tok.token }, 10);
+        return c;
+      } catch (e) {
+        c.close();
+        if (e.code === 'not_bcp') return { http: { hostname, port: port(), token: tok.token } };
+        if (e.code !== 'denied' || attempt || args.token || args.tokenFile || !(args.ios || args.adb)) throw e;
         // The app restarted (a new token per start): fetch it again once.
-        const fresh = resolveToken(args, hostname, true);
-        if (fresh && fresh.token && fresh.token !== tok.token) {
-          tok = fresh;
-          res = await netPost(hostname, port(), tok.token, payload, timeoutSec);
-        }
+        const fresh = await resolveToken(args, hostname, true);
+        if (!fresh || !fresh.token || fresh.token === tok.token) throw e;
+        tok = fresh;
       }
-      let reply = null;
-      try { reply = JSON.parse(res.text); } catch {}
-      if (res.status !== 200) {
-        const why = reply && reply.error ? reply.error : res.text.trim();
-        throw new Error(`bridge ${hostname}:${port()}: HTTP ${res.status}: ${why}`);
+    }
+  }
+  if (args.adb) {
+    let c;
+    try { c = await bcpConnect({ host: '127.0.0.1', port: adbForwardPort(args) }, 5); }
+    catch { return null; }
+    // adbd accepts the forward even when nothing listens: probe once.
+    try { await c.call('hello', {}, 5); return c; } catch { c.close(); return null; }
+  }
+  if (args.ios) {
+    if (!haveCommand('iproxy')) return null;
+    const host = `ios-${args.udid || process.env.BERRRY_IOS_UDID || 'default'}`;
+    let tok = await resolveToken(args, host, false);
+    if (!tok || !tok.token) return null;
+    const local = await iproxyPort(args, tok.port || NET_DEFAULT_PORT);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let c;
+      try { c = await bcpConnect({ host: '127.0.0.1', port: local }, 5); } catch { return null; }
+      try { await c.call('auth', { token: tok.token }, 10); return c; }
+      catch (e) {
+        c.close();
+        if (e.code !== 'denied' || attempt) return null;
+        tok = await resolveToken(args, host, true);
+        if (!tok || !tok.token) return null;
       }
-      if (!reply) throw new Error(`bridge ${hostname}:${port()}: reply is not JSON`);
-      return reply;
-    },
-  };
+    }
+    return null;
+  }
+  // On the device: the abstract socket (Linux only); a /path names a
+  // filesystem socket (the Mac harness, a host runner).
+  const isPath = BCP_SOCKET.includes('/');
+  const sockPath = isPath ? BCP_SOCKET : '\0' + BCP_SOCKET;
+  if (!isPath && process.platform !== 'linux' && process.platform !== 'android') return null;
+  try { return await bcpConnect({ path: sockPath }, 2); } catch { return null; }
+}
+
+// <provider> <method> -> "provider.method"; a reply -> the old envelope, so
+// --json and the exit codes read the same whatever the transport.
+function toEnvelope(reqId, ok, data, error) {
+  return { reqId, ok, data: ok ? (data === undefined ? null : data) : null, error: ok ? null : error, ts: Date.now() };
+}
+
+async function bcpOneShot(args, conn, queryBody) {
+  const method = queryBody.method && !queryBody.provider ? String(queryBody.method)
+    : `${queryBody.provider}.${queryBody.method}`;
+  const params = queryBody.params || queryBody.args || {};
+  try {
+    const result = await conn.call(method, params, args.timeout);
+    return toEnvelope(queryBody.reqId, true, result, null);
+  } catch (e) {
+    return toEnvelope(queryBody.reqId, false, null, e.code ? `${e.code}: ${e.message}` : e.message);
+  }
+}
+
+// vibe-data subscribe EVENT [EVENT...]: print each pushed event as a JSON line.
+async function subscribeLoop(args, conn, events) {
+  conn.onEvent = (msg) => console.log(JSON.stringify(msg));
+  await conn.call('subscribe', { events }, args.timeout);
+  if (!args.quiet) errln(`subscribed to ${events.join(', ')}; Ctrl-C to stop`);
+  await new Promise((resolve) => conn.sock.on('close', resolve));
+  errln('connection closed by the app');
+  return 1;
 }
 
 // {$bytes: base64} values in a reply: written into dir (--pull) or shown as
@@ -625,6 +828,8 @@ function fmtData(data) {
   return pyDumps(data);
 }
 
+let bcpConn;   // undefined: not tried yet; null: no control socket (files)
+
 async function oneShot(args) {
   let queryBody;
   if (args.raw) {
@@ -638,7 +843,11 @@ async function oneShot(args) {
       errln('bad --raw JSON: not an object');
       return 1;
     }
+    // {"method":"terminal.dump","params":{...}} is a BCP request as is.
     queryBody.reqId = randomUUID();
+  } else if (args.provider && !args.method && !args.provider.startsWith('-')) {
+    // One word: a protocol method as is (vibe-data hello).
+    queryBody = { reqId: randomUUID(), method: args.provider, params: parseKvArgs(args.extra.slice()) };
   } else {
     if (!args.provider || !args.method) {
       errln('usage: vibe-data <provider> <method> [--key val ...]');
@@ -657,25 +866,63 @@ async function oneShot(args) {
     };
   }
 
-  if (transport.name === 'net') {
-    if (args.pull && !args.raw && queryBody.args && queryBody.args.inline === undefined) queryBody.args.inline = true;
-    const t0 = process.hrtime.bigint();
-    let reply;
-    try {
-      reply = await transport.query(queryBody, args.timeout);
-    } catch (e) {
+  const t0 = process.hrtime.bigint();
+  const elapsed = () => (Number(process.hrtime.bigint() - t0) / 1e6).toFixed(1);
+  if (bcpConn === undefined) {
+    try { bcpConn = await openBcp(args); }
+    catch (e) {
+      if (e instanceof UsageExit) throw e;
       errln(e.message);
       return 1;
     }
-    if (args.time) errln(`round trip ${(Number(process.hrtime.bigint() - t0) / 1e6).toFixed(1)} ms`);
-    try {
-      reply.data = inlineBytes(reply.data, args.pull);
-    } catch (e) {
-      errln(`pull failed: ${e.message}`);
+  }
+  if (bcpConn && bcpConn.closed) {   // a watch loop outlived the app
+    bcpConn = undefined;
+    try { bcpConn = await openBcp(args); } catch (e) { errln(e.message); return 1; }
+  }
+
+  // An app before BCP on its TCP port: the old POST /query.
+  if (bcpConn && bcpConn.http) {
+    const h = bcpConn.http;
+    if (args.pull && !args.raw && queryBody.args && queryBody.args.inline === undefined) queryBody.args.inline = true;
+    let res;
+    try { res = await netPost(h.hostname, h.port, h.token, queryBody, args.timeout); }
+    catch (e) { errln(e.message); return 1; }
+    if (args.time) errln(`round trip ${elapsed()} ms (http)`);
+    let reply = null;
+    try { reply = JSON.parse(res.text); } catch {}
+    if (res.status !== 200 || !reply) {
+      errln(`bridge ${h.hostname}:${h.port}: HTTP ${res.status}: ${reply && reply.error ? reply.error : res.text.trim()}`);
       return 1;
     }
+    try { reply.data = inlineBytes(reply.data, args.pull); } catch (e) { errln(`pull failed: ${e.message}`); return 1; }
     return printReply(args, reply);
   }
+
+  if (bcpConn) {
+    if (!args.raw && args.provider === 'subscribe') {
+      const events = [args.method, ...args.extra.filter((x) => !x.startsWith('-'))];
+      return subscribeLoop(args, bcpConn, events);
+    }
+    // Bytes come back inline over a socket; --pull writes them out.
+    if (args.pull && !args.raw && queryBody.args && queryBody.args.inline === undefined) queryBody.args.inline = true;
+    const reply = await bcpOneShot(args, bcpConn, queryBody);
+    if (args.time) errln(`round trip ${elapsed()} ms (bcp)`);
+    try { reply.data = inlineBytes(reply.data, args.pull); } catch (e) { errln(`pull failed: ${e.message}`); return 1; }
+    return printReply(args, reply);
+  }
+
+  if (args.host) { errln('no control protocol on that host'); return 1; }
+  if (!args.raw && args.provider === 'subscribe') {
+    errln('subscribe needs the control socket (this app build predates it)');
+    return 1;
+  }
+  if (args.raw && queryBody.method && !queryBody.provider) {
+    const dot = String(queryBody.method).indexOf('.');
+    queryBody = { reqId: queryBody.reqId, provider: String(queryBody.method).slice(0, dot),
+                  method: String(queryBody.method).slice(dot + 1), args: queryBody.params || {} };
+  }
+  if (!args.quiet) errln('(no control socket: using the old trigger files)');
 
   if (!(await acquireLock(args.timeout))) {
     errln(`timeout waiting for bridge lock after ${pyFloatRepr(args.timeout)}s`);
@@ -693,6 +940,7 @@ async function oneShot(args) {
   } finally {
     releaseLock();
   }
+  if (args.time) errln(`round trip ${elapsed()} ms (files)`);
 
   if (args.pull && reply.ok && reply.data && typeof reply.data.path === 'string') {
     try {
@@ -733,7 +981,7 @@ async function main() {
     return 0;
   }
   try {
-    transport = args.host ? makeNetTransport(args) : makeTransport(args);
+    transport = makeTransport(args);
   } catch (e) {
     if (e instanceof UsageExit) { errln(e.message); return e.code; }
     throw e;
@@ -758,7 +1006,15 @@ async function main() {
       await sleep(args.watch);
     }
   }
-  return oneShot(args);
+  try {
+    return await oneShot(args);
+  } catch (e) {
+    if (e instanceof UsageExit) { errln(e.message); return e.code; }
+    throw e;
+  } finally {
+    if (bcpConn && bcpConn.close) bcpConn.close();
+    if (iproxyChild) iproxyChild.kill();
+  }
 }
 
 main().then((rc) => { process.exitCode = rc; }, (e) => {
