@@ -613,7 +613,9 @@ function seaFooter(ctx, env, s, footerH, footerY, bigIsTarget, isOver) {
   if (s.phase === 'place') {
     var py = footerY;
     // No keyboard (touch-only phone): a Rotate button instead of the [R] hint.
-    var touchOnly = !!(env.system && env.system.hardwareKeyboard === false);
+    // Android/iOS say so in env.system, the Kindle host in env.capabilities.
+    var touchOnly = !!((env.system && env.system.hardwareKeyboard === false) ||
+                       (env.capabilities && env.capabilities.hardwareKeyboard === false));
     if (s.placeIdx < SHIPS.length) {
       var ps = SHIPS[s.placeIdx];
       // Ellipsize: at 2.6x the full hint ran off the right edge.
