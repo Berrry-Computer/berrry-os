@@ -4,6 +4,14 @@ A retained layer/animation engine for Berrry OS, modeled on Apple
 CoreAnimation but built on GLES (Vulkan later), behind a backend
 interface so the same scene runs on e-ink, LCD, and OLED.
 
+TL;DR: on Android the layers are composited by GLES by default, on both
+e-ink and LCD (`debug.vibe.layers_software 1` forces the CPU compositor).
+The GLES worker is its own thread, driven by AChoreographer: it drains
+patches, advances animations and draws on each vsync while something
+moves, with the JS thread asleep (`render_thread_main`/`render_frame` in
+`hosts/android/jni/layer_gpu.c`). iOS presents through Core Animation, Kindle and the Mac composite
+on the CPU; there C steps the scene without calling JS.
+
 Status: the usable non-Vulkan engine is implemented (August 2026): 16,384 slots, the
 24-field SoA MODEL/PRESENT schema, a 65,536-entry no-copy JS patch ring,
 active-only animation records, an AChoreographer render worker that exclusively

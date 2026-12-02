@@ -1,8 +1,12 @@
 # Animation: e-ink vs Android
 
-Status: comparison + record of what exists. The engine spec lives in
-`docs/gpu-layer-engine.md` (design, nothing built). This doc is
-the *why*: what Android's animation stack does, which parts an e-ink
+Status: comparison + design record. The layer engine this doc argued
+for is built (August 2026) and specified in `docs/gpu-layer-engine.md`:
+a C frame clock, animation advanced off the JS thread, INK cadence on
+e-ink (Minimal Phone, Kindle) and VSYNC cadence on LCD (Android touch
+phones, iPad/iPhone, Mac). "Where Vibe is today" below describes the
+runtime before the engine and is kept as the starting point. This doc
+is the *why*: what Android's animation stack does, which parts an e-ink
 panel invalidates, which parts it makes more important, and what we
 should copy versus skip.
 
@@ -12,14 +16,23 @@ question, from the input side).
 ## TL;DR
 
 ```
-Android                          Vibe today            Vibe target
--------                          ----------            -----------
-vsync clock (Choreographer)      no clock              C vsync clock
-RenderThread animates            nothing animates      C render thread
+Android                          Vibe before engine    Vibe now (layer engine)
+-------                          ------------------    -----------------------
+vsync clock (Choreographer)      no clock              C clock: AChoreographer on
+                                                       Android, display link on iOS
+RenderThread animates            nothing animates      Android: GLES render thread;
+                                                       iOS/Kindle/Mac: C steps the
+                                                       scene, no JS call per frame
 property animators mutate model  n/a                   model/present split
-invalidate(rect) is an optim.    full-screen repaint   damage IS the cost
-free frames                      ~200ms per frame      snap, not tween
+invalidate(rect) is an optim.    full-screen repaint   damage tracked per frame
+free frames                      ~200ms per frame      INK snaps, VSYNC tweens
 ```
+
+Built today: pages that follow the finger (`pageSwipeInput`), nav
+push/pop slides and layer animations on VSYNC; one frame per gesture
+on INK. Still open: waveform choice per rect and the ghost-debt
+policy below. Damage is tracked and INK skips frames that change
+nothing.
 
 The headline: on Android a frame is nearly free, so the animation
 system optimises for *smoothness*. On e-ink a frame costs a physical
@@ -95,9 +108,12 @@ hit tests to consult `presentationLayer`. Two valid answers to the
 same question; we have to pick one, and the picking is an open
 question in `docs/input-event-system.md`.
 
-## Where Vibe is today
+## Where Vibe was before the layer engine
 
-There is no animation system. There is `env.timer(ms)`, a recurring
+This section is the pre-engine record (mid 2026). `env.timer` still
+works this way; motion now goes through `env.layers`.
+
+There was no animation system. There is `env.timer(ms)`, a recurring
 repaint request, used in 48 files. Reading what they actually do:
 
 ```
@@ -242,4 +258,4 @@ hit testing second (swaps the source, same dispatch contract).
 
 See also: `docs/gpu-layer-engine.md` (engine spec),
 `docs/input-event-system.md` (dispatch), `docs/design-system.md`
-(e-ink visual language, "no animations" rule as it stands today).
+(visual language; its "no animations" rule is the e-ink half).

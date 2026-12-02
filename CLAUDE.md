@@ -8,7 +8,7 @@ Default to **ASCII TL;DR**: short, plain-text, no headers or emoji unless asked.
 
 ## What This Is
 
-Berrry OS — a native canvas-based widget OS for the Minimal Phone (600×800 e-ink, QWERTY keyboard, touchscreen). Pure C NativeActivity app with QuickJS for JS widget execution, stb_truetype for fonts, direct pixel buffer rendering. No Java, no Gradle.
+Berrry OS — a native canvas-based widget OS. Primary target: the Minimal Phone (600×800 e-ink, QWERTY keyboard, touchscreen). The same widget tree also runs on Android touch phones (LCD, e.g. the 1084×2412 A142, same APK), iPad/iPhone, a jailbroken Kindle (e-ink), the Mac, a bare-metal PC and (early) the browser; README.md "Targets" has the table. One C engine with QuickJS for JS widget execution, stb_truetype for fonts, direct pixel buffer rendering; on Android it is a C NativeActivity with a thin Java layer (`hosts/android/java/`: WebView, services, receivers). No Gradle. E-ink and LCD panels behave differently: see "Panel Design Guidelines" below.
 
 ## Two Hardware Targets
 
@@ -678,20 +678,30 @@ curl https://openrouter.ai/api/v1/chat/completions \
 
 Coordinates: `box_2d: [y_min, x_min, y_max, x_max]` in 0–1000 normalized space. Scale to pixels: `actual = normalized * (dimension / 1000)`.
 
-## E-Ink Design Guidelines
+## Panel Design Guidelines (e-ink and LCD)
 
-See `docs/design-system.md` for the full visual language used by widgets (palette, typography scale, components, app skeleton, do/don't list). Quick summary:
+See `docs/design-system.md` for the full visual language used by widgets (palette, typography scale, components, app skeleton, do/don't list) and `docs/gpu-layer-engine.md` for the layer engine. The rules below split by panel. Detect the panel with `env.layers.cadence()` (`"ink"`/`"vsync"`), stdlib `layersAnimate(env)`, or `env.screen.eink`; never from the screen size or platform. A widget that should run everywhere follows the e-ink rules and lets the engine add motion on LCD.
 
-The display is a 600×800 e-ink screen. Design all widgets accordingly:
+**Both panels:**
+
+- **Large touch targets:** Minimum 72px recommended for tap zones. Use `env.hitZone()` generously.
+- **Text legibility:** Minimum font size 14px. Prefer the standard `FONT` sizes from `_stdlib.js`.
+- **Size from `env.w`/`env.h`:** 600×800, 1084×2412 and 1236×1648 are all live targets.
+
+**E-ink (Minimal Phone 600×800, Kindle; INK cadence):**
 
 - **High contrast for information:** All text, icons, and information-bearing elements must be black (#000000) on white (#ffffff). Never use gray for text or important UI elements — e-ink dithering makes them hard to read.
 - **Grays for decoration only:** Light grays are OK for subtle backgrounds, highlights, or non-essential decorative elements (e.g. a selected row background, disabled state hints). They should never carry meaning on their own.
-- **No animations:** E-ink has slow refresh (~200ms full, partial faster). Design for static layouts. Use `env.timer()` sparingly.
+- **No animations:** E-ink has slow refresh (~200ms full, partial faster). Design for static layouts. Use `env.timer()` sparingly. The layer engine already enforces this at INK: one frame per gesture, nav is a cut.
 - **Page, don't scroll:** E-ink smears on continuous scroll. For lists/long content, use `pageList` (paged, with page indicators), not `scrollList`. Reach for scrolling only when paging genuinely can't work.
 - **No gradients or shadows:** E-ink cannot reproduce smooth gradients. Use solid fills, strokes, and rules for visual structure.
 - **Thick lines:** 1px lines can disappear on e-ink. Use `RULE` (2px) for separators. Icon strokes should be 2-3px.
-- **Large touch targets:** Minimum 72px recommended for tap zones. Use `env.hitZone()` generously.
-- **Text legibility:** Minimum font size 14px. Prefer the standard `FONT` sizes from `_stdlib.js`.
+
+**LCD (Android touch phones, iPad/iPhone, Mac; VSYNC cadence):**
+
+- **Color:** neutral grays from `setColor`/`clear` draw on the warm paper palette (`env.screen.paper`); other hues pass through. `ctx.setPaper(false)` for a widget that owns its palette. Color must not be the only carrier of meaning if the widget also ships on e-ink.
+- **Motion comes from the layer engine:** layer animations interpolate at vsync, nav push/pop slides, and `pageList` pages follow the finger (`pageSwipeInput`). On Android the layers are composited by GLES on a render thread that runs independently of the JS thread (`hosts/android/jni/layer_gpu.c`); iOS uses a Core Animation presenter, the Mac the CPU compositor. Use `env.layers` for motion rather than an `env.timer` repaint loop.
+- **Scrolling is still row-stepped:** `scrollList` does not follow the finger on any panel. A swipe (≥70px in <300ms, `_runtime.js` defaults) moves it one row and JS re-renders the list; a slow drag does nothing. There is no compositor-driven scroll, so `pageList` remains the default for lists on LCD too.
 
 ## Device
 

@@ -107,8 +107,11 @@ it boots to the `❯` prompt in about 25 seconds.
 
 **One app, two clocks.** The layer engine runs the same scene at e-ink
 cadence (one frame per gesture, no animation) or at 60 Hz on an LCD (pages
-follow the finger, screens slide). Games like Paper Civ glide units on an
-iPad and cut straight to the result on e-ink, from the same JS.
+follow the finger, screens slide). On Android the scene is composited by
+GLES on its own render thread, which animates while JS sleeps; iOS hands it
+to Core Animation. Games like Paper Civ glide units on an iPad and cut
+straight to the result on e-ink, from the same JS.
+[`docs/gpu-layer-engine.md`](docs/gpu-layer-engine.md)
 
 **Ask the user from a shell script.** A program in the terminal prints a
 small ASCII box and the terminal draws a real widget in its place, then
@@ -298,7 +301,7 @@ Start here:
 
 - [`CLAUDE.md`](CLAUDE.md) — the full runtime reference. Written for a coding
   agent; also the best human document in the repo. Point your agent at it.
-- [`docs/design-system.md`](docs/design-system.md) — the e-ink visual language.
+- [`docs/design-system.md`](docs/design-system.md) — the visual language (e-ink first, paper palette on LCD).
 - [`docs/apps-and-documents.md`](docs/apps-and-documents.md) — composition model.
 - [`docs/input-event-system.md`](docs/input-event-system.md) — input, gestures,
   keyboard focus.
@@ -323,6 +326,9 @@ JavaScript you can edit while it runs.
 
 Nothing re-renders unless something marks the screen dirty — required on a
 panel with a ~200ms refresh, and the reason a static widget costs nothing.
+Above the framebuffer sits a retained layer engine: GLES on its own render
+thread on Android, Core Animation on iOS, CPU elsewhere
+([`docs/gpu-layer-engine.md`](docs/gpu-layer-engine.md)).
 
 What transfers between devices is the widget contract, which is why the
 Kindle port inherited the whole app catalog by reimplementing ~11k lines of
@@ -334,16 +340,31 @@ missing. [`docs/porting.md`](docs/porting.md) is the architecture and
 capability reference; [`docs/native-vs-js-split.md`](docs/native-vs-js-split.md)
 covers what stayed in C and why.
 
-## Designing for e-ink
+## E-ink and LCD
 
-The screen is 600x800 grayscale with a ~200ms full refresh. This shapes
-everything:
+The same widget JS runs on both kinds of panel. The host reports which one
+it has (`env.layers.cadence()` is `"ink"` or `"vsync"`, stdlib
+`layersAnimate(env)`, `env.screen.eink`), and the layer engine changes
+behavior at that one switch.
 
-- Black on white. Gray is decoration, never information.
-- Page, don't scroll — continuous scrolling smears.
-- No animation, no gradients, no shadows.
-- 2px rules, 3px icon strokes; 1px lines vanish.
-- 72px minimum touch targets, 14px minimum text.
+| | E-ink: Minimal Phone, Kindle (INK) | LCD: Android touch phones, iPad/iPhone, Mac (VSYNC) |
+| --- | --- | --- |
+| Gets | Grayscale, ~200ms full refresh, one frame per gesture, nav is a cut | Color (black/white drawn as the warm paper palette; `ctx.setPaper(false)` opts out), frames at vsync, pages follow the finger, nav slides |
+| Compositing | Android: GLES; Kindle: CPU | Android: GLES on its own render thread; iOS: Core Animation; Mac: CPU |
+| Avoid | Gray as information, 1px lines (use 2px rules, 3px icon strokes), scrolling (it smears: page instead), animation, gradients, shadows | Nothing panel-specific; keep the e-ink rules if the app should also look right on e-ink |
+
+Both: 72px minimum touch targets, 14px minimum text. Widgets write
+`#000000`/`#ffffff`; other hues show on LCD only, so color must not be the
+only carrier of meaning.
+
+Lists page on both panels. `pageList` pages slide with the finger on LCD
+(`pageSwipeInput`, moved by the compositor). `scrollList` does not follow
+the finger on any panel: a fast swipe (70px in under 300ms) moves it one
+row and JS redraws the list; there is no compositor-driven scroll.
+
+[`docs/gpu-layer-engine.md`](docs/gpu-layer-engine.md) covers the layer
+engine and both cadences; [`docs/design-system.md`](docs/design-system.md)
+the visual language.
 
 ## Agents on the device
 
