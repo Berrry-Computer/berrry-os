@@ -59,3 +59,11 @@ regexes = [
   '''MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDjvBVpIr5y90PS''',
   '''MHcCAQEEILn8AE9XNFNOW0hlwsM''',
 ]
+
+# The iOS git patch parses and writes OpenSSH key files: the PEM armor lines
+# are C string constants, no key.
+[[allowlists]]
+description = "lg2 OpenSSH key armor constants (no key)"
+condition = "AND"
+paths = ['''^tools/ios/patches/lg2-berrry\.patch$''']
+regexes = ['''-----(BEGIN|END) OPENSSH PRIVATE KEY-----''']
