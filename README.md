@@ -84,12 +84,17 @@ adding a device means writing a thin host for it (display, input, a
 ## Install on a phone without building
 
 ```sh
-curl -fsSL https://github.com/Berrry-Computer/berrry-os/releases/latest/download/install-berrry.sh -o install-berrry.sh
+curl -fsSLO https://github.com/Berrry-Computer/berrry-os/releases/latest/download/install-berrry.sh
+curl -fsSLO https://github.com/Berrry-Computer/berrry-os/releases/latest/download/SHA256SUMS.txt
+grep ' install-berrry.sh$' SHA256SUMS.txt | shasum -a 256 -c -   # or sha256sum -c -
 sh install-berrry.sh                    # APK + all the apps
 sh install-berrry.sh --with-bootstrap   # + the userland Terminal/agents need
 ```
 
-Needs `adb` and USB debugging; no SDK, no NDK. Note that an APK on its own is
+Download, check, then run: don't pipe it into `sh`. The installer checks the
+APK, the widget payload and (with `--with-bootstrap`) the userland against the
+release's SHA256 sums before it touches the phone, and stops on a mismatch or
+a missing sum. Needs `adb` and USB debugging; no SDK, no NDK. Note that an APK on its own is
 not an install here — the entire UI lives outside it, as JS on the SD card, so
 the installer always ships the APK and the widget payload together. The
 `--with-bootstrap` extra is a ~600 MB `$PREFIX` (bash, git, node, clang) that

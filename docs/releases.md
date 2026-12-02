@@ -125,18 +125,35 @@ as a fresh-device testing tool only.
 ## Installing
 
 ```sh
-curl -fsSL https://github.com/Berrry-Computer/berrry-os/releases/latest/download/install-berrry.sh -o install-berrry.sh
+curl -fsSLO https://github.com/Berrry-Computer/berrry-os/releases/latest/download/install-berrry.sh
+curl -fsSLO https://github.com/Berrry-Computer/berrry-os/releases/latest/download/SHA256SUMS.txt
+grep ' install-berrry.sh$' SHA256SUMS.txt | shasum -a 256 -c -   # or sha256sum -c -
 sh install-berrry.sh                    # APK + widgets
 sh install-berrry.sh --with-bootstrap   # + the 600 MB userland
 ```
 
-It resolves the newest release through the GitHub API, downloads the APK and
-payload, `adb install -r`, pushes the payload to `/sdcard/berry-os/vibe`, and
-launches. With `--with-bootstrap` it also stages the tarball on the SD card;
+Download, check, then run; never `curl | sh`. It resolves the newest release
+through the GitHub API (or `--tag vN`), downloads the APK, the payload and
+`SHA256SUMS.txt` (assets from this repo's release URLs only), verifies both
+files against it, and refuses to go on if a sum is missing or wrong. It also
+refuses a payload with entries outside `vibe/`. Then it runs `adb install -r`, pushes the payload to `/sdcard/berry-os/vibe`, and
+launches. With `--with-bootstrap` it also downloads the tarball and the
+`SHA256SUMS-bootstrap.txt` that `release.sh --bootstrap` uploads next to it,
+verifies it before anything is installed, and stages it on the SD card;
 the extraction itself happens in the app, under Terminal -> Install from SD
 card, because it writes into the app's private data dir.
 
-Requires `adb` with USB debugging on. Nothing else — no SDK, no NDK.
+Requires `adb` with USB debugging on, plus `sha256sum` or `shasum`. Nothing
+else — no SDK, no NDK. The checksums are fetched over HTTPS from the same
+release, so they catch a corrupted or swapped download, not a compromised
+release (there is no signature).
+
+`release.sh` writes `SHA256SUMS.txt` (APK, payload and `install-berrry.sh`; a
+stable name, so `releases/latest/download/SHA256SUMS.txt` resolves) and
+uploads `build/install-berrry.sh`, the copy those sums cover. Releases cut
+before this change shipped `SHA256SUMS-<versionCode>.txt` and no bootstrap
+sums, so the new installer refuses them: re-upload the sums under the new
+names, or install those by hand.
 
 ## Self-update
 
