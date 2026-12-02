@@ -739,7 +739,7 @@ host decision.
      No app, widget, control or service calls env.jni any more
      (rg 'env\.jni' outside lib/ and data/providers/ finds comments
      only). Providers:
-       lib/_intents.js       openUrl, autoOpenUrl, dial, composeSms
+       lib/_intents.js       openUrl, openLink, dial, composeSms
        lib/_android.js       activity hooks: keepalive, hardware-key
                              bridge, input debug, EGL test, download
        lib/_volume.js        stream volumes + ringer (iOS: read-only)

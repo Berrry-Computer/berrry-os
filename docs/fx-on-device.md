@@ -52,9 +52,9 @@ Waiting for authentication...
 ```
 
 and polls. The terminal treats any `/oauth` URL in its output as a login link
-and opens it in the phone's browser by itself (`apps/system/terminal@full`,
-`intents.autoOpenUrl`); the code is already in the URL. Sign in to Vercel
-there and approve. If the phone has no usable browser (the e-ink Minimal
+and offers it in a banner under the header with the full URL and an Open
+button (`apps/system/terminal@full`); nothing opens until you tap Open. The
+code is already in the URL. Sign in to Vercel there and approve. If the phone has no usable browser (the e-ink Minimal
 Phone), open `vercel.com/oauth/device` on a laptop or another phone and type
 the code instead. Fx keeps polling until you approve or the code expires; then:
 
