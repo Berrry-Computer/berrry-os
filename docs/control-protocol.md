@@ -192,6 +192,42 @@ timed out, 128+N killed by signal N, 125 vibe-data failed). With nothing listeni
 BCP) it falls back to the trigger files and says so. Any other client is a
 few lines: connect, write a JSON line, read lines until your id comes back.
 
+Startup. A missing socket means either "the app is starting" or "this app
+predates BCP", and the second must not cost every call a delay. vibe-data
+keeps retrying for `--wait SEC` (default 10, `0` = fail fast) only while it
+can tell the app is young: with `--adb` (and on the device outside the
+app) it reads the app process's age (`pidof com.vibe.os`, `ps -o ELAPSED`).
+Not running: keep waiting, and say "the app is not running" at the end
+instead of trying the files. Running under 15 s: keep waiting. Running 15 s
+or more: no socket will come, so the trigger files at once (about 1 s over
+adb). Inside the app (its terminal) the app's /proc entry is hidden, so a
+missing socket goes to the files at once. A socket that answers
+`unavailable` (the bridge service not up yet) is retried in the same
+window. `--host` retries a refused connect; `--ios` is unchanged.
+`vibe-data wait [--timeout S]` (default 30) returns once `hello` answers;
+`make loader-push-so` ends with it.
+
+```
+node scripts/vibe-data --dev mp01 hello          # tools/devices.env: MP01_SERIAL -> --adb -s
+node scripts/vibe-data --dev mp01 wait --timeout 30
+node scripts/vibe-data --dev mp01 logs -n 100 --grep 'Vibe(QJS|Loader)'
+node scripts/vibe-data --dev mp01 logs --follow
+```
+
+`--dev NAME` reads `NAME_SERIAL` (adb) or `NAME_UDID` (iOS) through
+`tools/devices.sh` (an exported variable wins); `kindle` is `--host` at
+`KINDLE_USBNET_KINDLE_IP` with the token read over USBNet ssh. `--adb` with
+two or more devices and none chosen lists them. `logs`: with `--adb`,
+`adb logcat --uid=<app uid>` (the uid is stable across restarts where a pid
+is not, it works while the app is dead, and `crash_dump` lines carry the
+crashing uid); on the device inside the app, `logcat` directly (Android
+shows an app only its own lines; `--follow` streams); otherwise
+`terminal.run` `logcat -d` (no `--follow`: terminal.run answers when the
+command ends). When `hello` carries `build: {native, js, mode, platform}`,
+an `--adb` call warns on stderr if `native` or `js` is not this checkout's
+HEAD (`buildDrift()` in `scripts/vibe-data`; `--quiet` silences; absent
+fields are skipped).
+
 ```sh
 # from a Mac, raw: adb forward once, then any line-oriented tool
 adb forward tcp:7801 localabstract:berrry.com.vibe.os

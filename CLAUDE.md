@@ -99,19 +99,23 @@ Widget JS files live under `/sdcard/berry-os/vibe/android/eink/minimal_phone/`. 
 make ndk                    # Build native .so via ndk-build (shared engine/ + app/jni/host_android.c on QuickJS)
 make apk                    # Package APK (includes ndk step)
 make install                # Build + install on device
-make push                   # Push vibe/ widget files to device
+make push                   # Push vibe/ widget files to device (adb copy: leaves the device repo dirty)
+make sync-device            # git way: device repo `git pull --ff-only origin main` via terminal.run (DRY=1 = checks only)
 make run                    # install + push + launch app
 make clean                  # Clean build artifacts
 ```
+
+Every device target takes `DEV=mp01|a142` (serial from `tools/devices.env`), else `$ANDROID_SERIAL`, else the only attached device; with two or more attached and none chosen it stops and lists them. `make sync-device` refuses when this checkout's HEAD is not on `origin/main` (it prints what to push and never pushes), when the device repo has modified tracked files (prints them: `make push` leaves exactly these), or when the device repo is not on `main`; it prints `old -> new`. `DEVICE_REPO=` overrides the repo dir (default: terminal.run's cwd, the mode's home). A Normal-mode phone refuses terminal.run, so it cannot be synced this way.
 
 Requires: Android SDK at `~/Library/Android/sdk`, NDK 28.0.13004108, build-tools 35.0.1, platform android-34.
 
 **Loader build** (for on-device hot .so reload):
 ```bash
 make loader-install         # Build + install loader APK (one-time)
-make loader-push-so         # Build .so with NDK, push to sdcard staging
+make loader-push-so         # Build .so, stop app, push+touch staged .so, start, wait for "Copy succeeded" + BCP
 make loader-run             # Full: install + push .so + push widgets + launch
 ```
+`make loader-push-so DEV=mp01` is the whole native edit loop: it force-stops the app, clears logcat, pushes and `touch`es `/sdcard/berry-os/vibe/lib/libvibe_real.so`, starts the app, polls logcat (up to 30 s) for `VibeLoader: Copy succeeded`, then runs `vibe-data wait`. No copy line means the loader APK is not installed (it prints how to check), or the phone is in Normal mode (it says so).
 The loader APK uses `libvibe_loader.so` which dlopen's `libvibe_real.so` from the app's data dir. See `vibe/docs/on-device-native-build.md` for details.
 
 **A pushed `.so` does nothing unless the LOADER APK is the one installed.** A phone that took a release build (`make apk-release` via `scripts/release.sh --box`) is running a plain APK with `libvibe.so` baked into it: `make loader-push-so` then writes to `/sdcard/berry-os/vibe/lib/libvibe_real.so` where nothing reads it, the app keeps running the old native code, and every symptom looks like "my C change had no effect". Checks and workarounds:
@@ -135,7 +139,7 @@ The loader manifest is **derived from the real one** by `make loader-manifest` (
 
 **Multi-device desk (two Androids + a Kindle).** With more than one phone attached, every `adb` call needs `-s <serial>` (or `export ANDROID_SERIAL=...`); a bare `adb shell` errors with "more than one device". Known serials: `$MP01_SERIAL` = Minimal Phone (600×800, hardware QWERTY), `$A142_SERIAL` = Nothing A142 (1084×2412, touch-only, Gboard; first launch of each provider app shows a runtime-permission dialog — that's expected, not a bug). The Kindle is reached over USBNet (`tools/kindle/ssh-kindle-usbnet.sh '<cmd>'`, `root@192.168.15.244`); if `ifconfig` shows the `en12` link `inactive` the Kindle is asleep — wake it, nothing on the Mac side is broken. Gotchas met in practice:
 
-- **Stale staged `.so`:** the loader copies `/sdcard/berry-os/vibe/lib/libvibe_real.so` at process start. After `make ndk` push `build/libs/arm64-v8a/libvibe.so` to that path *and* `am force-stop com.vibe.os`, then relaunch; check `logcat | grep VibeLoader` for "Copying from staging". Otherwise you test yesterday's native code. The loader only copies when the staged file is *newer* than its private copy, and `adb push` keeps the Mac file's mtime, so follow the push with `adb shell touch /sdcard/berry-os/vibe/lib/libvibe_real.so` or an A/B can silently run the old build.
+- **Stale staged `.so`:** `make loader-push-so` handles all of this; by hand: the loader copies `/sdcard/berry-os/vibe/lib/libvibe_real.so` at process start. After `make ndk` push `build/libs/arm64-v8a/libvibe.so` to that path *and* `am force-stop com.vibe.os`, then relaunch; check `logcat | grep VibeLoader` for "Copying from staging". Otherwise you test yesterday's native code. The loader only copies when the staged file is *newer* than its private copy, and `adb push` keeps the Mac file's mtime, so follow the push with `adb shell touch /sdcard/berry-os/vibe/lib/libvibe_real.so` or an A/B can silently run the old build.
 - **Launching a widget directly:** `adb -s S shell "am start -n com.vibe.os/.VibeNativeActivity --es navigate 'app.foo@full()'"` — the whole remote command must be double-quoted or the `()` breaks the remote shell.
 - **`adb` eats stdin in loops:** `while read spec; do adb shell ...; done < apps.txt` runs once. Use `for spec in $(cat apps.txt)` or `adb ... </dev/null`.
 - **Host review of one widget:** `tools/kindle/render-app-host.sh app.foo@full` (Kindle size; `BERRRY_RENDER_W/H` for 600×800 or 1084×2412) resolves `app.*` specs under `apps/` and `dev/`; other entities under `widgets/`/`controls/`/`dev/`. It is the fastest way to check a layout at all three geometries before touching a device.
@@ -558,7 +562,11 @@ node scripts/vibe-data terminal dump                   # scripts/term-dump.sh wr
 node scripts/vibe-data subscribe terminal_bell         # pushed events, one JSON line each
 node scripts/vibe-data --raw '{"method":"testbed.render","params":{"spec":"app.clock@full()"}}'
 node scripts/vibe-data --adb run -- git status --short # a shell command as the app
+node scripts/vibe-data --dev mp01 wait --timeout 30    # until the app answers hello
+node scripts/vibe-data --dev mp01 logs -n 50 --grep Vibe   # the app's own logcat lines (--follow streams)
 ```
+
+**Devices and startup:** `--dev mp01|a142` = `--adb` with that serial, `--dev ipad` = `--ios` with `IPAD_UDID`, `--dev kindle` = `--host $KINDLE_USBNET_KINDLE_IP` (token read once over USBNet ssh; needs `port=8765` in the Kindle's `data/bridge.conf`), all from `tools/devices.env` through `tools/devices.sh`. `--adb` with 2+ devices and none chosen lists them. When the socket is not there yet the CLI retries for `--wait SEC` (default 10, `0` = fail fast) while the app is starting or not running yet; an app that has run 15 s without a socket is taken as pre-BCP and gets the trigger files at once, and one still not running at the end says so. `--adb` calls warn on stderr when hello's `build.native`/`build.js` differ from this checkout's HEAD (`--quiet` silences; nothing when the app has no `build`). `logs` uses `adb logcat --uid=<app uid>` with `--adb` (works while the app is dead, `--follow` streams), plain `logcat` inside the app (an app sees only its own lines), else terminal.run `logcat -d`.
 
 **`run` (`terminal.run`):** one shell command as the app with no terminal tab (`$PREFIX/bin/bash`, the terminal's env, cwd = the mode's home or `--cwd`, `--timeout SEC` default 30 max 600); prints stdout/stderr and exits with its code (124 timeout, 125 vibe-data failed), `--json` for the result object. Dev mode, Android + Kindle (not iOS), unix socket or loopback TCP only (never `bind=lan`), off with `setprop debug.vibe.bcp_run 0` / `BERRRY_BCP_RUN=0`: `docs/control-protocol.md`, "terminal.run".
 
