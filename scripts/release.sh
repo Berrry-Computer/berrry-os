@@ -227,11 +227,16 @@ JSON
 
 # Belt and braces: nothing that is not ours to ship, and no binaries
 # outside fonts/ (codex/fx binaries are fetched on-device, never shipped).
+# No Windows content either: programs, DLLs and fonts for app.wine come from
+# the berrry.wine site at run time (docs/berrry-wine.md, "Windows content").
 bad="$(cd "$STAGE" && find vibe \( -name 'cli.js*' -o -path 'vibe/claude-node/bundle' \
-        -o -name 'fx-aarch64' -o -name '*.so' -o -name '*.apk' \) -print)"
+        -o -name 'fx-aarch64' -o -name '*.so' -o -name '*.apk' \
+        -o -iname '*.exe' -o -iname '*.dll' -o -iname '*.fon' -o -iname '*.cpl' -o -iname '*.scr' \
+        -o -path '*/data/wine/*' \) -print)"
 while IFS= read -r f; do
   case "$(head -c 4 "$STAGE/$f" | od -An -tx1 | tr -d ' ')" in
     7f454c46) bad="$bad $f" ;;   # ELF
+    4d5a*) bad="$bad $f" ;;      # MZ: a DOS/Windows executable or .FON
   esac
 done < <(cd "$STAGE" && find vibe -type f ! -path 'vibe/fonts/*')
 [ -z "$bad" ] || { echo "payload contains files it must not ship: $bad" >&2; exit 1; }
