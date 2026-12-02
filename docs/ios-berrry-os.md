@@ -1155,20 +1155,23 @@ the default `--timeout` is 30 s with `--ios`. `--adb` is the same over adb for
 an Android phone. The `wine` provider (`data/providers/wine`) is described in
 `docs/berrry-wine.md`, "Remote control".
 
-### Over Wi-Fi (vibe-data --host)
+### Over USB (iproxy) and Wi-Fi (vibe-data --host)
 
-The same bridge over HTTP (`engine/bridge_net.c`, docs/architecture.md, "The
-vibe-data bridge over the network"): ~20 ms a request on the iPad instead of
-~5 s. OFF by default. Turn it on with a `Documents/data/bridge.conf` and
-(re)start the app; the app then writes a fresh token to
-`Documents/data/bridge.json` (0600) and listens until it exits:
+The control protocol over TCP (`engine/bridge_net.c`, docs/control-protocol.md,
+docs/architecture.md "The control protocol (BCP) and the network bridge"):
+~20 ms a request instead of ~5 s. The app always listens on
+`127.0.0.1:8765`; with `iproxy` installed (libimobiledevice), `vibe-data --ios`
+forwards a Mac port to it over USB and only uses afc once, to fetch the token
+(a `bridge.info` query; the token is in `Library/Application Support/berrry/`,
+out of reach of afc). For Wi-Fi, a `Documents/data/bridge.conf` with
+`bind=lan` (and restart the app):
 
 ```sh
 export BERRRY_IOS_UDID=00008103-0009313214D0801E
 printf 'port=8765\nbind=lan\n' > /tmp/bridge.conf
 afcclient -u $BERRRY_IOS_UDID --container com.berrry.os put /tmp/bridge.conf /Documents/data/bridge.conf
-# relaunch Berrry, then (the first call fetches bridge.json over USB into
-# build/bridge/<ip>.json; a 401 after an app restart refetches it):
+# relaunch Berrry, then (the first call fetches the token over USB with a
+# bridge.info query into build/bridge/<ip>.json; a refused auth refetches it):
 node scripts/vibe-data --host <ipad-ip> --ios --time wine status
 node scripts/vibe-data --host <ipad-ip> wine shot --pull /tmp/shots   # PNG inline, one round trip
 # off again (takes effect at the next launch):
