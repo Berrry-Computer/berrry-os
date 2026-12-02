@@ -1,7 +1,7 @@
 #import <XCTest/XCTest.h>
 #import <UIKit/UIKit.h>
 #import "../Runtime.h"
-#include "../../jni/deeplink.h"
+#include "../../android/jni/deeplink.h"
 
 @interface DeepLinkTests : XCTestCase
 @end

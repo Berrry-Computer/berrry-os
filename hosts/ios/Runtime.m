@@ -1,5 +1,5 @@
 #import <Foundation/Foundation.h>
-#include "../jni/deeplink.h"
+#include "../android/jni/deeplink.h"
 #include "Runtime.h"
 /* The iOS host of the shared widget engine (engine/, docs/architecture.md).
  * The engine sources are compiled separately; this file fills the engine's
