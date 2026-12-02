@@ -278,6 +278,13 @@ static NSUInteger lineWidth(NSString *text);
             _job = [_shell startLine:command directory:_directory environment:_environment columns:_columns rows:_rows error:&error];
         } else if (BerrryParseCommandList(command, &items, &error)) {
             if (items) _job = BerrryStartCommandList(items, _directory, _environment, _columns, _rows, &error);
+        } else if (([command containsString:@"&&"] || [command containsString:@"||"] || [command containsString:@";"]) &&
+                   BerrryParseShellCommandList(command, &items, NULL) && items) {
+            // A native-only `a && b`, `a || b` or `a; b` list: ios_system runs
+            // only the first command of it, so run it as `sh -c` does for
+            // Codex (BerrryStartShellScript). The rescue rollback relies on
+            // this. A list the parser refuses still goes to ios_system.
+            _job = BerrryStartCommandList(items, _directory, _environment, _columns, _rows, &error);
         } else if (BerrryParseMixedPipeline(command, &stages, &error)) {
             if (stages) _job = BerrryStartMixedPipeline(stages, _directory, _environment, _columns, _rows, &error);
         } else if (BerrryParseFxCommand(command, &fxArguments, &error)) {

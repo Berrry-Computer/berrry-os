@@ -135,16 +135,24 @@
 
     NSString *repo = [self.directory stringByAppendingPathComponent:@"repo"];
     NSString *backup = [self.directory stringByAppendingPathComponent:@"rescue-backup"];
+    // The shape rescue.js types with rollbackBackup (a native `&&` list,
+    // git -C, no cd). Before the terminal ran native lists itself, ios_system
+    // stopped after `mkdir` and nothing was rolled back. Paths
+    // are relative here only to stay under a terminal line's 1024 bytes
+    // (the simulator's container paths are ~180 each; the device's rescue
+    // screen types /Documents/... paths, about 330 bytes in all).
     NSString *line = [NSString stringWithFormat:
-        @"cd '%@' && mkdir -p '%@' && echo \"Moving code aside...\" && mv 'code' '%@/20261201-120000-code' && "
-        @"git restore --source=%@ --staged --worktree -- 'code' && echo && echo \"Rolled back code to %@.\" && "
-        @"echo \"Your files are in %@/20261201-120000-code.\" && echo \"Tap Close, then Start Berrry OS.\"",
-        repo, backup, backup, good, [good substringToIndex:8], backup];
+        @"mkdir -p 'rescue-backup' && echo \"Moving code aside...\" && "
+        @"mv 'repo/code' 'rescue-backup/20261201-120000-code' && "
+        @"git -C 'repo' restore --source=%@ --staged --worktree -- 'code' && echo && echo \"Rolled back code to %@.\" && "
+        @"echo \"Your files are in rescue-backup/20261201-120000-code.\" && echo \"Tap Close, then Start Berrry OS.\"",
+        good, [good substringToIndex:8]];
+    [self run:@"cd .." terminal:terminal];
     output = [self run:line terminal:terminal];
     XCTAssertTrue([output containsString:@"Rolled back code to"], @"%@", output);
     XCTAssertTrue([output containsString:@"Tap Close"], @"%@", output);
-    output = [self run:@"cat code/a.js" terminal:terminal];
-    XCTAssertEqualObjects(output, @"good\n");
+    XCTAssertEqualObjects([NSString stringWithContentsOfFile:[repo stringByAppendingPathComponent:@"code/a.js"]
+                                                    encoding:NSUTF8StringEncoding error:nil], @"good\n");
     XCTAssertTrue([NSFileManager.defaultManager fileExistsAtPath:[repo stringByAppendingPathComponent:@"code/sub/b.js"]]);
     XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[repo stringByAppendingPathComponent:@"code/c.js"]]);
     XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:[repo stringByAppendingPathComponent:@"code/u.js"]]);
@@ -154,7 +162,7 @@
                                                     encoding:NSUTF8StringEncoding error:nil], @"bad\ndirty\n");
     XCTAssertTrue([NSFileManager.defaultManager fileExistsAtPath:[moved stringByAppendingPathComponent:@"u.js"]]);
     // Work outside the code dir is left alone; the index matches the last good tree.
-    output = [self run:@"git status --porcelain" terminal:terminal];
+    output = [self run:@"git -C repo status --porcelain" terminal:terminal];
     XCTAssertTrue([output containsString:@" M other/o.txt"], @"%@", output);
     XCTAssertTrue([output containsString:@"D  code/c.js"], @"%@", output);
     XCTAssertTrue([output containsString:@"M  code/a.js"], @"%@", output);
