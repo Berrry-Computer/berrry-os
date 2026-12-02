@@ -1141,7 +1141,7 @@ it starts again), and dispatches `claude_query` with `_reply` set to
 From the Mac:
 
 ```sh
-export BERRRY_IOS_UDID=00008103-0009313214D0801E
+export BERRRY_IOS_UDID=$IPAD_UDID
 node scripts/vibe-data --ios system info
 node scripts/vibe-data --ios wine status
 node scripts/vibe-data --ios wine key --key Down          # tap: released 100 ms later
@@ -1164,7 +1164,7 @@ vibe-data bridge over the network"): ~20 ms a request on the iPad instead of
 `Documents/data/bridge.json` (0600) and listens until it exits:
 
 ```sh
-export BERRRY_IOS_UDID=00008103-0009313214D0801E
+export BERRRY_IOS_UDID=$IPAD_UDID
 printf 'port=8765\nbind=lan\n' > /tmp/bridge.conf
 afcclient -u $BERRRY_IOS_UDID --container com.berrry.os put /tmp/bridge.conf /Documents/data/bridge.conf
 # relaunch Berrry, then (the first call fetches bridge.json over USB into
@@ -1231,7 +1231,7 @@ The iPad Air 5 on iPadOS 16.5.1 is paired, Developer Mode is enabled, and
 Apple Development signing works. USB installation succeeded with:
 
 ```sh
-ios-deploy --id 00008103-0009313214D0801E \
+ios-deploy --id "$IPAD_UDID" \
   --bundle build/ios-device/Build/Products/Debug-iphoneos/Berrry.app --no-wifi
 ```
 
@@ -1239,11 +1239,11 @@ The host tool is `ios-deploy` 1.12.2 (`brew install ios-deploy`). If its launch
 path cannot locate Symbols, populate the matching DeviceSupport directory:
 
 ```sh
-ios-deploy --id 00008103-0009313214D0801E --no-wifi \
+ios-deploy --id "$IPAD_UDID" --no-wifi \
   --symbols "$HOME/Library/Developer/Xcode/iOS DeviceSupport/16.5.1 (20F75)/Symbols"
-ios-deploy --id 00008103-0009313214D0801E --no-wifi --noinstall --justlaunch \
+ios-deploy --id "$IPAD_UDID" --no-wifi --noinstall --justlaunch \
   --bundle build/ios-device/Build/Products/Debug-iphoneos/Berrry.app
-ios-deploy --id 00008103-0009313214D0801E --no-wifi \
+ios-deploy --id "$IPAD_UDID" --no-wifi \
   --bundle_id com.berrry.os --get_pid
 ```
 
@@ -1273,10 +1273,10 @@ signature verification. Build evidence:
 ```sh
 xcodebuild test-without-building \
   -xctestrun build/ios-device/Build/Products/BerrryNative_iphoneos18.2-arm64.xctestrun \
-  -destination 'platform=iOS,id=00008103-0009313214D0801E'
+  -destination "platform=iOS,id=$IPAD_UDID"
 xcodebuild test-without-building \
   -xctestrun build/ios-device/Build/Products/BerrryFx_iphoneos18.2-arm64.xctestrun \
-  -destination 'platform=iOS,id=00008103-0009313214D0801E'
+  -destination "platform=iOS,id=$IPAD_UDID"
 ```
 
 These commands run tests on the iPad; the Mac is build/test tooling, not an
@@ -1614,7 +1614,7 @@ tests fail with missing key buttons. That is simulator state, not the app:
 Not yet verified on hardware: `callHandoff` and `messageHandoff` are false on
 iPad and the simulator, so the Phone and SMS tiles need an iPhone. The build
 for `generic/platform=iOS` signs cleanly (`build/ios-iphone-build.log`).
-Installing on the attached iPhone 13 mini (`19D74E02-2AEB-49A9-A5A4-525D49511E11`)
+Installing on the attached iPhone 13 mini (`$IPHONE_UDID`)
 failed with `kAMDMobileImageMounterDeviceLocked` (`build/ios-iphone-install.log`).
 A retry on 2026-10-17 failed the same way (`build/ios-iphone-install2.log`,
 `build/ios-iphone-handoff.log`: "Ensure that the device is unlocked").
@@ -1635,7 +1635,7 @@ phone, stay with it to enter the passcode, and run:
 
 ```sh
 xcodebuild -project app/ios/Berrry.xcodeproj -scheme Berrry \
-  -destination 'platform=iOS,id=00008110-00027C2102F3801E' \
+  -destination "platform=iOS,id=$IPHONE_UDID" \
   -derivedDataPath build/ios-device -allowProvisioningUpdates test \
   -only-testing:BerrryUITests/SmokeTests/testPhoneAndMessagesHandoffOnIPhone
 ```
@@ -1836,7 +1836,7 @@ dlopened the same way as Fx.
   including `codex exec` reaching OpenAI and exiting 1 on the 401
   (`build/ios-agents-ipad-tests.log`). Run it with
   `xcodebuild test-without-building -scheme BerrryNative -destination
-  'id=00008103-0009313214D0801E' -derivedDataPath build/ios-device`; the iPad
+  "id=$IPAD_UDID" -derivedDataPath build/ios-device`; the iPad
   must stay unlocked or Xcode waits forever at "Unlock ... to Continue".
   - Crate licenses are not yet collected.
 
@@ -2562,7 +2562,7 @@ hand-written Node/Bun layer. There is no Node and no nodejs-mobile.
     `normalizeString` results are memoized (4096 entries, then reset). The
     `$bunfs` wrapper skips any path whose second character is not `$`.
 - Upload to the iPad: the script prints this command, and `--upload` runs it:
-  `ios-deploy --id 00008103-0009313214D0801E --no-wifi --bundle_id
+  `ios-deploy --id $IPAD_UDID --no-wifi --bundle_id
   com.berrry.os --upload build/claude-ios/<version>/cli.js --to
   Documents/claude/cli.js`.
 - Installing `cli.js`: it is not redistributable and is never committed or
@@ -4406,7 +4406,7 @@ execution evidence.
 
 The signed build with Unix-connect support succeeds in
 `build/ios-unix-device-build.log`. Direct `ios-deploy` installation to the target
-Air 5 (`00008103-0009313214D0801E`) then reports InstallComplete for the current
+Air 5 (`$IPAD_UDID`) then reports InstallComplete for the current
 app in `build/ios-unix-ipad-launch.log`. Launch is rejected by debugserver because
 the device was not or could not be unlocked; no physical runtime pass is claimed.
 The older Xcode preflight process (PID 40363) was explicitly interrupted after
@@ -5217,7 +5217,7 @@ executable mappings from `/proc/self/maps` as the JIT pool.
 `tools/android/js-bench-summary.mjs` prints the median over runs of each run's
 median. Raw lines: `build/jsbench-android/<serial>.log`.
 
-Nothing A142 (0005214BD000697), 5 runs per config, 2026-10-20:
+Nothing A142 (`$A142_SERIAL`), 5 runs per config, 2026-10-20:
 
 ```
 median ms                 jsc-jit  jsc-nodfg  jsc-nojit     qjs-O2     qjs-Os

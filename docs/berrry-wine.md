@@ -1509,8 +1509,8 @@ vibe-data --ios wine mouse  --x 320 --y 240 --action click   # move|click|down|u
 vibe-data --ios wine mouse  --dx 40 --dy 0             # relative move from the guest's cursor
 vibe-data --ios wine shot   --pull /tmp/shots          # PNG of what the app shows (--area view);
                               # --area screen|window, --format ppm, --path wine/shots/x.png
-vibe-data --host 192.168.1.144 --ios wine status       # the same over Wi-Fi (token via USB once)
-vibe-data --host 192.168.1.144 wine shot --pull /tmp/s # --inline: the PNG rides in the reply
+vibe-data --host 192.168.1.20 --ios wine status       # the same over Wi-Fi (token via USB once)
+vibe-data --host 192.168.1.20 wine shot --pull /tmp/s # --inline: the PNG rides in the reply
 ```
 
 The Mac host runner serves the bridge too: `--interactive` without evdev runs

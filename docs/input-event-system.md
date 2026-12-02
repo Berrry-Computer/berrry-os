@@ -923,7 +923,7 @@ Two invariants to hold across all of it:
                   bubbling (95ebd01) all shipped on both.
 
                   FIRST DEVICE PASS 2026-08-12, Minimal Phone
-                  MP0125031802228, loader .so swap (APK untouched):
+                  ($MP01_SERIAL), loader .so swap (APK untouched):
                     boots clean on the new .so   no crash, JSC ok
                     one tap  -> one nav push     depth=1, no double
                     one Back -> one pop          depth=0, no double

@@ -228,7 +228,7 @@ Connect Kindle Wi-Fi from USBNet when the on-device Settings screen is not
 usable:
 
 ```sh
-tools/kindle/connect-wifi-usbnet.sh --ssid "Homebrew Club" --psk "password"
+tools/kindle/connect-wifi-usbnet.sh --ssid "MyNetwork" --psk "password"
 ```
 
 Install a public key after password login is working:
