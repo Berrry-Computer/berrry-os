@@ -37,6 +37,25 @@ Usage:
   vibe-data run 'ls | wc -l'                  # one word = a shell command line as is
   echo hi | vibe-data run --stdin -- tr a-z A-Z
 
+  vibe-data --dev mp01 hello                  # a device by name (tools/devices.env)
+  vibe-data --dev mp01 wait --timeout 30      # until the app answers hello
+  vibe-data --dev mp01 logs -n 50 --grep Vibe # the app's own logcat lines
+  vibe-data --dev mp01 logs --follow
+
+wait [--timeout SEC]
+  Returns (exit 0) once the app answers hello over the control protocol;
+  exit 1 after SEC (default 30). Retries through "no device yet", "socket
+  not there yet" and "bridge service not running yet". --json prints hello.
+
+logs [-n N] [--follow|-f] [--grep RE]
+  The app's own log lines (its uid), the last N (default 200) after --grep
+  (a JavaScript regex) filters them. --adb: adb logcat --uid=<app uid> (also
+  works while the app is dead or crashing, and --follow streams). On the
+  device, as the app (the terminal): logcat run directly (Android shows an
+  app only its own lines). Anything else (--host, adb shell's uid):
+  terminal.run 'logcat -d', no --follow. Exits with logcat's code (125:
+  vibe-data could not run it).
+
 run [--cwd DIR] [--timeout SEC] [--max-bytes N] [--stdin] [--json] [--] CMD...
   Runs CMD with the app's shell ($PREFIX/bin/bash on Android, with the
   terminal's PATH/HOME) in DIR (default: the mode's home; relative = under
@@ -63,6 +82,23 @@ Options:
                  iproxy: the afcclient file transport, as before.
                  Device: --udid, else $BERRRY_IOS_UDID, else the only one.
   --udid ID      Device for --ios / --adb.
+  --dev NAME     A device by name from tools/devices.env (an exported
+                 variable wins, parsed by tools/devices.sh): NAME_SERIAL
+                 (mp01 -> MP01_SERIAL) means --adb with that serial,
+                 NAME_UDID (ipad -> IPAD_UDID) --ios with that udid; kindle
+                 is --host KINDLE_USBNET_KINDLE_IP (the Kindle's
+                 data/bridge.conf must name port=8765; the token is read once
+                 over ssh, tools/kindle/ssh-kindle-usbnet.sh). --adb with no
+                 device chosen and two or more attached lists them and stops.
+  --wait SEC     How long to keep retrying while the app is not answering yet
+                 (default 10; 0 = fail at once). Covers a phone the app is
+                 starting on (adb, on-device) and a refused TCP connect
+                 (--host). An app that has run 15 s or more with no control
+                 socket is taken as one that predates it (the trigger files
+                 at once), and with the app not running at the end of the
+                 window vibe-data says so instead of trying the files.
+                 --adb also warns (stderr, --quiet silences) when hello's
+                 build.native / build.js differ from this checkout's HEAD.
   --host IP[:PORT]
                  TCP to the app (engine/bridge_net.c), first request "auth"
                  with the token. OFF until enabled on the device (Android:
@@ -232,9 +268,10 @@ const OPTS = {
   '--json': 'flag', '--quiet': 'flag', '--help': 'flag',
   '--ios': 'flag', '--adb': 'flag', '--udid': 'str', '--pull': 'str',
   '--host': 'str', '--token': 'str', '--token-file': 'str', '--time': 'flag',
+  '--dev': 'str', '--wait': 'float',
 };
 const USAGE = `usage: vibe-data [--raw RAW] [--timeout TIMEOUT] [--watch WATCH] [--json]
-                 [--quiet] [--help] [--ios | --adb] [--udid ID] [--pull DIR]
+                 [--quiet] [--help] [--ios | --adb] [--udid ID] [--dev NAME] [--wait SEC] [--pull DIR]
                  [--host IP[:PORT] [--token T | --token-file F]] [--time]
                  [provider] [method] ...`;
 
@@ -268,7 +305,8 @@ function looksPositional(tok) {
 function parseArgs(argv) {
   const a = { provider: null, method: null, raw: null, timeout: null, watch: 0.0,
               json: false, quiet: false, help: false, ios: false, adb: false, udid: null,
-              pull: null, host: null, token: null, tokenFile: null, time: false, extra: [], run: null };
+              pull: null, host: null, token: null, tokenFile: null, time: false, extra: [], run: null,
+              dev: null, wait: null, kindle: false };
   const unknown = [];
   let i = 0;
   let pos = null; // index where positionals start
@@ -330,8 +368,132 @@ function parseArgs(argv) {
   }
   if (unknown.length) throw usageError(`unrecognized arguments: ${unknown.join(' ')}`);
   if (a.ios && a.adb) throw usageError('argument --ios: not allowed with argument --adb');
-  if (a.timeout === null) a.timeout = a.host ? 30.0 : a.ios || a.adb ? 30.0 : 5.0;
+  if (a.wait !== null && !(a.wait >= 0)) throw usageError('argument --wait: seconds >= 0');
   return a;
+}
+
+// Defaults that depend on the transport, once --dev has picked it.
+function finishArgs(a) {
+  if (a.ios && a.adb) throw usageError('argument --ios: not allowed with argument --adb');
+  a.timeoutExplicit = a.timeout !== null;
+  if (a.timeout === null) a.timeout = a.host ? 30.0 : a.ios || a.adb ? 30.0 : 5.0;
+  if (a.wait === null) a.wait = 10.0;
+  a.waitDeadline = now() + a.wait;
+}
+
+// ---- devices by name (tools/devices.env via tools/devices.sh) --------------
+
+// Every *_SERIAL / *_UDID / *_IP variable after tools/devices.sh loaded
+// tools/devices.env (it keeps one already in the environment). The same
+// parser the shell scripts use, so the two never disagree.
+let devicesEnvCache = null;
+function devicesEnv() {
+  if (devicesEnvCache) return devicesEnvCache;
+  devicesEnvCache = {};
+  let out = '';
+  try {
+    out = execFileSync('/bin/sh', ['-c', '. "$1/tools/devices.sh" && berrry_load_devices "$1" && env', 'sh', REPO],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch { return devicesEnvCache; }
+  for (const line of out.split('\n')) {
+    const m = /^([A-Z][A-Z0-9_]*_(?:SERIAL|UDID|IP))=(.*)$/.exec(line);
+    if (m && m[1] !== 'ANDROID_SERIAL') devicesEnvCache[m[1]] = m[2];
+  }
+  return devicesEnvCache;
+}
+
+function deviceNameFor(serial) {
+  const env = devicesEnv();
+  for (const [k, v] of Object.entries(env)) if (v === serial && k.endsWith('_SERIAL')) return k.slice(0, -7).toLowerCase();
+  return null;
+}
+
+const KINDLE_DEFAULT_IP = '192.168.15.244';
+
+// --dev NAME -> the transport and the device id it names.
+function resolveDev(a) {
+  const name = String(a.dev).toLowerCase();
+  if (!/^[a-z][a-z0-9_-]*$/.test(name)) throw usageError(`--dev ${a.dev}: not a device name`);
+  const up = name.toUpperCase().replace(/-/g, '_');
+  const env = devicesEnv();
+  if (name === 'kindle') {
+    if (a.ios || a.adb) throw usageError('--dev kindle: not with --ios / --adb');
+    a.kindle = true;
+    a.host = a.host || env.KINDLE_USBNET_KINDLE_IP || KINDLE_DEFAULT_IP;
+    return;
+  }
+  if (env[`${up}_SERIAL`]) {
+    if (a.ios) throw usageError(`--dev ${name} is an adb device: not with --ios`);
+    a.adb = true;
+    a.udid = env[`${up}_SERIAL`];
+    process.env.ANDROID_SERIAL = a.udid;
+    return;
+  }
+  if (env[`${up}_UDID`]) {
+    if (a.adb) throw usageError(`--dev ${name} is an iOS device: not with --adb`);
+    a.ios = true;
+    a.udid = env[`${up}_UDID`];
+    return;
+  }
+  const known = Object.keys(env).filter((k) => /_(SERIAL|UDID)$/.test(k))
+    .map((k) => k.replace(/_(SERIAL|UDID)$/, '').toLowerCase());
+  throw new UsageExit(`vibe-data: --dev ${name}: no ${up}_SERIAL or ${up}_UDID in the environment or ` +
+    `tools/devices.env (template: tools/devices.env.example)` +
+    (known.length ? `; known: ${known.join(', ')}, kindle` : ''), 2);
+}
+
+// --adb with no serial chosen: the only attached device, or stop with a list
+// (adb's own "more than one device" says neither which nor how to pick).
+function pickAdbSerial(a) {
+  if (!a.adb || a.udid || process.env.ANDROID_SERIAL) return;
+  let out = '';
+  try { out = run('adb', ['devices']); } catch { return; }
+  const serials = out.split('\n').slice(1).map((l) => l.trim().split(/\s+/))
+    .filter((f) => f.length >= 2 && f[1] === 'device').map((f) => f[0]);
+  if (serials.length === 1) { a.udid = serials[0]; return; }
+  if (serials.length < 2) return;   // none yet: the --wait window may see one
+  const lines = serials.map((s) => { const n = deviceNameFor(s); return `  ${s}${n ? `  (--dev ${n})` : ''}`; });
+  throw new UsageExit(`vibe-data: ${serials.length} adb devices attached; pick one with --dev NAME, --udid SERIAL ` +
+    `or ANDROID_SERIAL:\n${lines.join('\n')}`, 2);
+}
+
+// ---- build drift: the device's code vs this checkout ------------------------
+
+// hello.build (when the app has it): {native, js, mode, platform}. Returns
+// the parts that differ from head, e.g. ["native 1a2b3c4"]; [] when they
+// match, or when build / head / a field is absent. Shas compare on their
+// common prefix (7+ hex digits), so short and full ones mix; anything after
+// the hex (a "-dirty" suffix) is ignored.
+function buildDrift(build, head) {
+  if (!build || typeof build !== 'object' || !head) return [];
+  const hex = (s) => (/^[0-9a-f]+/i.exec(String(s)) || [''])[0].toLowerCase();
+  const h = hex(head);
+  const out = [];
+  for (const key of ['native', 'js']) {
+    const v = build[key];
+    if (v === null || v === undefined || v === '') continue;
+    const d = hex(v);
+    const n = Math.min(d.length, h.length);
+    if (n < 7 || d.slice(0, n) !== h.slice(0, n)) out.push(`${key} ${String(v).slice(0, 12)}`);
+  }
+  return out;
+}
+
+let headCache;
+function localHead() {
+  if (headCache !== undefined) return headCache;
+  try { headCache = run('git', ['-C', REPO, 'rev-parse', 'HEAD']).trim(); } catch { headCache = null; }
+  return headCache;
+}
+
+function warnBuildDrift(args, hello) {
+  if (args.quiet || !args.adb || !hello) return;
+  const head = localHead();
+  const drift = buildDrift(hello.build, head);
+  if (drift.length) {
+    errln(`vibe-data: the device runs other code than this checkout (HEAD ${head.slice(0, 9)}): ` +
+      `${drift.join(', ')}  (make loader-push-so / make sync-device)`);
+  }
 }
 
 // ---- run: terminal.run ------------------------------------------------------
@@ -743,6 +905,15 @@ function haveCommand(cmd) {
 // The TCP token, learned only over a channel that is already trusted: the
 // adb socket (uid 2000), or the iOS Documents query a paired Mac writes.
 async function fetchBridgeInfo(args) {
+  if (args.kindle) {
+    // --dev kindle: the token file the Kindle host writes into its data dir
+    // (engine/bridge_net.c), read over the USBNet ssh the kindle tools use.
+    try {
+      const out = run(path.join(REPO, 'tools', 'kindle', 'ssh-kindle-usbnet.sh'),
+        ['cat /mnt/us/extensions/berrry-os/data/bridge.json']);
+      return JSON.parse(out);
+    } catch { return null; }
+  }
   if (args.adb) {
     let c = null;
     try {
@@ -774,12 +945,12 @@ async function resolveToken(args, host, refresh) {
     if (process.env.BERRRY_BRIDGE_TOKEN) return { token: process.env.BERRRY_BRIDGE_TOKEN, port: null, src: 'env' };
     try { return { ...parseTokenText(fs.readFileSync(hostCachePath(host), 'utf8')), src: 'cache' }; } catch {}
   }
-  if (!args.ios && !args.adb) return null;
+  if (!args.ios && !args.adb && !args.kindle) return null;
   const info = await fetchBridgeInfo(args);
   if (!info || !info.token) return null;
   fs.mkdirSync(path.dirname(hostCachePath(host)), { recursive: true });
   fs.writeFileSync(hostCachePath(host), JSON.stringify({ port: info.port, token: info.token }) + '\n', { mode: 0o600 });
-  return { token: info.token, port: info.port || null, src: args.ios ? 'ios' : 'adb' };
+  return { token: info.token, port: info.port || null, src: args.kindle ? 'kindle' : args.ios ? 'ios' : 'adb' };
 }
 
 // The old HTTP form of the TCP port (an app before BCP).
@@ -800,15 +971,100 @@ function netPost(hostname, port, token, payload, timeoutSec) {
   });
 }
 
+// ---- startup waiting ----------------------------------------------------------
+// No socket yet is either "the app is starting" (wait a little) or "this app
+// predates BCP" (use the files now, don't make every call 10 s slower). The
+// process age tells them apart: an app with no socket after STARTUP_GRACE
+// seconds of running never gets one.
+const STARTUP_GRACE = 15;
+const APP_PACKAGE = 'com.vibe.os';
+// toybox's pidof/ps by full path: the terminal's PATH has procps ones.
+const UPTIME_SH = `p=$(/system/bin/pidof ${APP_PACKAGE}) || exit 3; set -- $p; /system/bin/ps -o ELAPSED= -p "$1"`;
+
+// "[[dd-]hh:]mm:ss" -> seconds.
+function parseElapsed(s) {
+  const t = String(s).trim();
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(t);
+  if (!m) return /^\d+$/.test(t) ? Number(t) : null;
+  return Number(m[1] || 0) * 86400 + Number(m[2] || 0) * 3600 + Number(m[3]) * 60 + Number(m[4]);
+}
+
+// -> 'none' (not running), 'young' (running < STARTUP_GRACE s), 'old',
+//    'nodevice' (adb could not reach a device), 'unknown' (can't tell).
+function appAge(args) {
+  let out;
+  try {
+    if (args.adb) out = run('adb', [...adbArgs(args), 'shell', UPTIME_SH]);
+    // Inside the app (its terminal, terminal.run) the app is running by
+    // definition, but its /proc entry is hidden from us, so its age is
+    // unknown: a missing socket there is a build without BCP (or a .so
+    // swap in progress), and the files are tried at once.
+    else if (typeof process.getuid === 'function' && process.getuid() >= 10000) return 'unknown';
+    else if (fs.existsSync('/system/bin/sh')) out = run('/system/bin/sh', ['-c', UPTIME_SH]);
+    else return 'unknown';
+  } catch (e) {
+    if (e.status === 3 || /\bexit 3\b/.test(String(e.message))) return 'none';
+    return args.adb ? 'nodevice' : 'unknown';
+  }
+  const sec = parseElapsed(out);
+  if (sec === null) return 'unknown';
+  return sec < STARTUP_GRACE ? 'young' : 'old';
+}
+
+const WAIT_HINT = '(--wait 0 skips this)';
+function waitNote(args, what) {
+  if (!args.quiet && !args.waitAnnounced) {
+    errln(`vibe-data: ${what}; waiting up to ${pyFloatRepr(args.wait)}s ${WAIT_HINT}`);
+    args.waitAnnounced = true;
+  }
+}
+
+const isConnRefusal = (e) => e && (/^(ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|EPIPE)$/.test(e.code || '')
+  || /connect timeout/.test(e.message || ''));
+
+// openBcpOnce, retried while the app may still be starting and the --wait
+// window is open. null = no control protocol (use the trigger files).
+async function openBcp(args) {
+  const canAge = args.adb || (!args.host && !args.ios);
+  for (;;) {
+    let c;
+    try { c = await openBcpOnce(args); }
+    catch (e) {
+      if (!(args.host && isConnRefusal(e)) || now() >= args.waitDeadline) throw e;
+      waitNote(args, `${args.host} refused the connection`);
+      await sleep(0.5);
+      continue;
+    }
+    if (c) return c;
+    if (!canAge || now() >= args.waitDeadline) break;
+    const age = appAge(args);
+    if (age === 'old' || age === 'unknown') return null;
+    waitNote(args, age === 'none' ? 'the app is not running yet'
+      : age === 'nodevice' ? 'no adb device yet' : 'the app is starting');
+    await sleep(0.25);
+  }
+  if (canAge) {
+    const age = appAge(args);
+    if (age === 'none') throw new Error(`the app is not running (${args.adb ? `adb${adbArgs(args).map((x) => ' ' + x).join('')} shell ` : ''}am start -n ${APP_PACKAGE}/.VibeNativeActivity)`);
+    if (age === 'nodevice') throw new Error('no adb device answered (adb devices)');
+  }
+  return null;
+}
+
 // A connected, authenticated BCP connection for these args, or null when
 // the app has no control socket (an older build: use the files).
-async function openBcp(args) {
+async function openBcpOnce(args) {
   if (args.host) {
     const m = /^\[?([^\]]+?)\]?(?::(\d+))?$/.exec(args.host);
     if (!m) throw new UsageExit(`bad --host: ${args.host}`, 2);
     const hostname = m[1];
     let tok = await resolveToken(args, hostname, false);
     if (!tok || !tok.token) {
+      if (args.kindle) {
+        throw new UsageExit(`no bridge token for the Kindle at ${hostname}: could not read ` +
+          `/mnt/us/extensions/berrry-os/data/bridge.json over tools/kindle/ssh-kindle-usbnet.sh ` +
+          `(Kindle asleep? data/bridge.conf without port=8765?); or pass --token / --token-file`, 1);
+      }
       throw new UsageExit(`no bridge token for ${hostname}: pass --token / --token-file, or --ios / --adb ` +
         `to fetch it over USB (is the TCP side enabled on the device?)`, 1);
     }
@@ -821,7 +1077,7 @@ async function openBcp(args) {
       } catch (e) {
         c.close();
         if (e.code === 'not_bcp') return { http: { hostname, port: port(), token: tok.token } };
-        if (e.code !== 'denied' || attempt || args.token || args.tokenFile || !(args.ios || args.adb)) throw e;
+        if (e.code !== 'denied' || attempt || args.token || args.tokenFile || !(args.ios || args.adb || args.kindle)) throw e;
         // The app restarted (a new token per start): fetch it again once.
         const fresh = await resolveToken(args, hostname, true);
         if (!fresh || !fresh.token || fresh.token === tok.token) throw e;
@@ -833,8 +1089,18 @@ async function openBcp(args) {
     let c;
     try { c = await bcpConnect({ host: '127.0.0.1', port: adbForwardPort(args) }, 5); }
     catch { return null; }
-    // adbd accepts the forward even when nothing listens: probe once.
-    try { await c.call('hello', {}, 5); return c; } catch { c.close(); return null; }
+    // adbd accepts the forward even when nothing listens: probe once. Any
+    // BCP answer, an error too ("unavailable": the bridge service is still
+    // starting), means the app speaks BCP.
+    try {
+      c.hello = await c.call('hello', {}, 5);
+      warnBuildDrift(args, c.hello);
+      return c;
+    } catch (e) {
+      if (e instanceof BcpError && e.code !== 'not_bcp') return c;
+      c.close();
+      return null;
+    }
   }
   if (args.ios) {
     if (!haveCommand('iproxy')) return null;
@@ -873,11 +1139,20 @@ async function bcpOneShot(args, conn, queryBody) {
   const method = queryBody.method && !queryBody.provider ? String(queryBody.method)
     : `${queryBody.provider}.${queryBody.method}`;
   const params = queryBody.params || queryBody.args || {};
-  try {
-    const result = await conn.call(method, params, args.timeout);
-    return toEnvelope(queryBody.reqId, true, result, null);
-  } catch (e) {
-    return toEnvelope(queryBody.reqId, false, null, e.code ? `${e.code}: ${e.message}` : e.message);
+  for (;;) {
+    try {
+      const result = await conn.call(method, params, args.timeout);
+      return toEnvelope(queryBody.reqId, true, result, null);
+    } catch (e) {
+      // The socket is up but the bridge service is not yet: inside the
+      // --wait window, ask again.
+      if (e.code === 'unavailable' && now() < args.waitDeadline && !conn.closed) {
+        waitNote(args, 'the bridge service is starting');
+        await sleep(0.25);
+        continue;
+      }
+      return toEnvelope(queryBody.reqId, false, null, e.code ? `${e.code}: ${e.message}` : e.message);
+    }
   }
 }
 
@@ -1105,6 +1380,160 @@ function printReply(args, reply) {
   return 0;
 }
 
+// ---- wait: until the app answers hello ----------------------------------------
+
+async function waitCommand(args) {
+  let limit = args.timeoutExplicit ? args.timeout : 30;
+  const ex = args.extra;
+  for (let i = 0; i < ex.length; i++) {
+    const m = /^--timeout(?:=(.*))?$/.exec(ex[i]);
+    const v = m ? (m[1] !== undefined ? m[1] : ex[++i]) : null;
+    const f = v === null || v === undefined ? null : pyFloat(v);
+    if (f === null || !(f >= 0)) { errln('usage: vibe-data wait [--timeout SEC]'); return 2; }
+    limit = f;
+  }
+  const t0 = now();
+  const deadline = t0 + limit;
+  let last = '';
+  let said = false;
+  for (;;) {
+    let c = null;
+    try {
+      c = await openBcpOnce(args);
+      if (c && c.http) { errln('vibe-data wait: the app answers the old HTTP bridge (an app before BCP)'); return 0; }
+      if (c) {
+        const hello = c.hello || await c.call('hello', {}, 5);
+        if (!c.hello) warnBuildDrift(args, hello);
+        if (args.json) console.log(JSON.stringify(hello));
+        if (!args.quiet) errln(`vibe-data: the app answered after ${(now() - t0).toFixed(1)}s`);
+        return 0;
+      }
+      last = args.adb ? appAge(args) : 'no socket';
+    } catch (e) {
+      if (e instanceof UsageExit) throw e;
+      last = e.code ? `${e.code}: ${e.message}` : e.message;
+    } finally { if (c && c.close) c.close(); }
+    if (now() >= deadline) {
+      const why = { none: 'the app is not running', nodevice: 'no adb device', old: 'the app runs but has no control socket (a build before BCP?)', young: 'the app is still starting' }[last] || last;
+      errln(`vibe-data wait: no answer after ${pyFloatRepr(limit)}s${why ? ` (${why})` : ''}`);
+      return 1;
+    }
+    if (!said && !args.quiet) { errln(`vibe-data: waiting for the app (up to ${pyFloatRepr(limit)}s)`); said = true; }
+    await sleep(0.25);
+  }
+}
+
+// ---- logs: the app's own logcat lines -------------------------------------------
+
+function parseLogsArgs(list) {
+  const o = { n: 200, follow: false, grep: null };
+  for (let i = 0; i < list.length; i++) {
+    const tok = list[i];
+    const eq = tok.indexOf('=');
+    const name = tok.startsWith('--') && eq >= 0 ? tok.slice(0, eq) : tok;
+    const val = () => {
+      if (tok.startsWith('--') && eq >= 0) return tok.slice(eq + 1);
+      if (i + 1 >= list.length) throw usageError(`logs ${name}: expected a value`);
+      return list[++i];
+    };
+    if (name === '-n' || name === '--lines') {
+      const n = Number(val());
+      if (!Number.isInteger(n) || n < 0) throw usageError('logs -n: an integer >= 0');
+      o.n = n;
+    } else if (name === '--follow' || name === '-f') o.follow = true;
+    else if (name === '--grep' || name === '-g') o.grep = val();
+    else throw usageError(`logs: unknown argument ${tok} (logs [-n N] [--follow] [--grep RE])`);
+  }
+  return o;
+}
+
+function printLogLines(text, o, keep) {
+  const lines = text.split('\n').filter((l) => l.trim() && keep(l));
+  const tail = o.n ? lines.slice(-o.n) : [];
+  if (tail.length) process.stdout.write(tail.join('\n') + '\n');
+}
+
+// Runs logcat (cmd argv) here: a dump, or a stream filtered line by line.
+function spawnLogcat(cmd, argv, o, keep) {
+  return new Promise((resolve) => {
+    const follow = o.follow;
+    // --follow with no filter: the last N, then new lines. With a filter the
+    // whole buffer goes through it (logcat cannot count matches).
+    const extra = follow ? (keep.all ? ['-T', String(Math.max(1, o.n))] : []) : ['-d'];
+    const child = spawn(cmd, [...argv, ...extra], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let buf = '';
+    let all = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (d) => {
+      if (!follow) { all += d; return; }
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        if (keep(line)) process.stdout.write(line + '\n');
+      }
+    });
+    child.on('error', (e) => { errln(`vibe-data logs: ${cmd}: ${e.message}`); resolve(125); });
+    child.on('close', (code, sig) => {
+      if (!follow) printLogLines(all, o, keep);
+      else if (buf && keep(buf)) process.stdout.write(buf + '\n');
+      resolve(code !== null ? code : 128 + (os.constants.signals[sig] || 0));
+    });
+  });
+}
+
+async function logsCommand(args) {
+  const o = parseLogsArgs(args.extra);
+  let re = null;
+  if (o.grep !== null) {
+    try { re = new RegExp(o.grep); } catch (e) { errln(`vibe-data logs --grep: ${e.message}`); return 2; }
+  }
+  const keep = (line) => !re || re.test(line);
+  keep.all = !re;
+  if (args.adb) {
+    // From the Mac: adb logcat filtered to the app's uid. Stable across
+    // restarts (a pid is not), needs no app running, sees the crash dump
+    // lines (crash_dump runs as the crashing uid).
+    const a = adbArgs(args);
+    let uid = null;
+    try { uid = (/uid:(\d+)/.exec(run('adb', [...a, 'shell', `pm list packages -U ${APP_PACKAGE}`])) || [])[1]; }
+    catch (e) { errln(`vibe-data logs: adb: ${String(e.stderr || e.message).trim()}`); return 125; }
+    if (!uid) { errln(`vibe-data logs: ${APP_PACKAGE} is not installed on that device`); return 125; }
+    return spawnLogcat('adb', [...a, 'logcat', `--uid=${uid}`], o, keep);
+  }
+  // On the device as the app (its terminal): logcat shows an app only its
+  // own lines, so run it here; no socket needed, and --follow streams.
+  const uid = typeof process.getuid === 'function' ? process.getuid() : -1;
+  if (!args.host && !args.ios && uid >= 10000 && fs.existsSync('/system/bin/logcat')) {
+    return spawnLogcat('/system/bin/logcat', [], o, keep);
+  }
+  // Anything else (adb shell's uid, a loopback --host): terminal.run as the
+  // app. It answers once the command ends, so no --follow.
+  if (o.follow) {
+    errln('vibe-data logs --follow: needs --adb/--dev, or running inside the app; terminal.run answers only when logcat ends');
+    return 2;
+  }
+  if (bcpConn === undefined) {
+    try { bcpConn = await openBcp(args); }
+    catch (e) { if (e instanceof UsageExit) throw e; errln(e.message); return 125; }
+  }
+  if (!bcpConn || bcpConn.http) { errln('vibe-data logs: needs the control protocol (no socket answered)'); return 125; }
+  let res;
+  try { res = await bcpConn.call('terminal.run', { command: 'logcat -d', timeout_ms: 30000, max_bytes: 16 << 20 }, 40); }
+  catch (e) { errln(`vibe-data logs: ${e.code ? e.code + ': ' : ''}${e.message}`); return 125; }
+  printLogLines(res.stdout || '', o, keep);
+  if (res.stderr) process.stderr.write(res.stderr);
+  return res.exit !== null && res.exit !== undefined ? res.exit : res.timed_out ? 124 : res.signal ? 128 + res.signal : 125;
+}
+
+function dispatch(args) {
+  if (args.run) return runCommand(args);
+  if (!args.raw && args.provider === 'wait' && !args.method) return waitCommand(args);
+  if (!args.raw && args.provider === 'logs' && !args.method) return logsCommand(args);
+  return oneShot(args);
+}
+
 async function main() {
   let args;
   try {
@@ -1118,6 +1547,9 @@ async function main() {
     return 0;
   }
   try {
+    if (args.dev) resolveDev(args);
+    finishArgs(args);
+    pickAdbSerial(args);
     transport = makeTransport(args);
   } catch (e) {
     if (e instanceof UsageExit) { errln(e.message); return e.code; }
@@ -1138,13 +1570,14 @@ async function main() {
   if (args.watch > 0) {
     watching = true;
     for (;;) {
-      const rc = await (args.run ? runCommand(args) : oneShot(args));
+      args.waitDeadline = now() + args.wait;
+      const rc = await dispatch(args);
       if (rc !== 0) errln(`(exit ${rc})`);
       await sleep(args.watch);
     }
   }
   try {
-    return await (args.run ? runCommand(args) : oneShot(args));
+    return await dispatch(args);
   } catch (e) {
     if (e instanceof UsageExit) { errln(e.message); return e.code; }
     throw e;
