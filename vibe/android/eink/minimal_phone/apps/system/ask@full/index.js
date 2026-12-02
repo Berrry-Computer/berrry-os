@@ -33,7 +33,7 @@ function reply(env, text) {
   env.state.draft = '';
   env.state.sel = {};
   if (!emitEmbedResult(env, { type: 'submit', value: text })) {
-    env.log('ask: no _embedId (got: ' + text + ')');
+    env.log('ask: no _embedId' + (verboseLogs(env) ? ' (got: ' + text + ')' : ''));
   }
 }
 

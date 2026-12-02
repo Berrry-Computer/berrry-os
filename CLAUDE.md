@@ -443,6 +443,7 @@ On Android every key above is effectively true except where the hardware or a ru
 
 **Utilities:**
 - `initState(env, defaults)` — bulk state initialization (sets keys only if null)
+- `verboseLogs(env)` → bool — gate for any `env.log` that would carry user content (typed keys, clipboard text, a typed answer); off unless `env.system.verboseLogs` or `"verboseLogs": true` in the shared settings file. Never log such content without it
 - `pad2(n)` → `"07"`, `formatMs(ms)` → `"02:35"`, `formatHMS(ms)` → `"1:02:35"`, `formatSec(s)` → `"02:35"` or `"1h 02m 35s"`
 - `truncateText(ctx, text, maxW)` → text with `...` if exceeds width
 - `clampScroll(scrollY, itemCount, visible)` → clamped scroll offset

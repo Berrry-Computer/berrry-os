@@ -1658,10 +1658,13 @@ function handleTerminalKeyInput(env, s, tab, frame) {
             } else if (keyCode === KEYCODE.V) {
                 var lower = resolveShortcutKey(key);
                 pasteSeq++;
-                env.log('paste trigger #' + pasteSeq + ' key=' + key + ' keyCode=' + keyCode + ' rawKeyCode=' + rawKeyCode + ' lower=' + lower + ' alt=' + alt + ' sym=' + sym + ' command=' + command + ' ctrl=' + ctrl);
+                // Key and clipboard content stay out of logcat unless the
+                // user turned verbose logs on (a paste is often a token).
+                var verbose = verboseLogs(env);
+                if (verbose) env.log('paste trigger #' + pasteSeq + ' key=' + key + ' keyCode=' + keyCode + ' rawKeyCode=' + rawKeyCode + ' lower=' + lower + ' alt=' + alt + ' sym=' + sym + ' command=' + command + ' ctrl=' + ctrl);
                 var clip = env.clipboard && env.clipboard.get ? env.clipboard.get() : null;
                 if (clip) {
-                    env.log('paste value #' + pasteSeq + ' len=' + clip.length + ' prefix=' + clip.slice(0, 24));
+                    if (verbose) env.log('paste value #' + pasteSeq + ' len=' + clip.length + ' prefix=' + clip.slice(0, 24));
                     clip = normalizeClipboardPaste(clip);
                     frameTermPaste(frame, env, clip, tab);
                 } else {

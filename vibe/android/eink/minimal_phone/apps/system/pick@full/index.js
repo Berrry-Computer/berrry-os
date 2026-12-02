@@ -26,7 +26,7 @@
 
 function reply(env, text) {
   if (!emitEmbedResult(env, { type: 'submit', value: text })) {
-    env.log('pick: no _embedId (' + text + ')');
+    env.log('pick: no _embedId' + (verboseLogs(env) ? ' (' + text + ')' : ''));
   }
 }
 

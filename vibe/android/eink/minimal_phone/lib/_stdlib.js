@@ -1797,6 +1797,18 @@ function hostSupports(env, key) {
   return caps[key] !== false;
 }
 
+// Whether to log user content: typed keys, clipboard text, a typed answer.
+// Off by default -- logcat is readable by anything with adb or a bug report.
+// On when the host sets env.system.verboseLogs, or the shared settings file
+// has "verboseLogs": true (Dev mode wires one of these). Call it only on the
+// path that is about to log: the settings check reads a file.
+function verboseLogs(env) {
+  var sys = env && env.system;
+  if (sys && sys.verboseLogs === true) return true;
+  var set = typeof readSharedSettings === 'function' ? readSharedSettings(env) : null;
+  return !!(set && set.verboseLogs === true);
+}
+
 // The finger that is down right now, or null: {hit, x, y, x0, y0, t0, id}
 // (hit = the zone it landed on, id = its gesture id). For controls that act
 // while held -- a game pad repeats an arrow until the finger lifts. onInput
