@@ -14,7 +14,7 @@ mkdir -p "$out"
 engine=$(bash "$root/app/mac/build-engine.sh")
 xcrun clang -fobjc-arc -fblocks -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION='"2026-06-04"' \
   -target arm64-apple-macos14 -iquote "$qjs" -I"$root/engine" -I"$root/app/jni" \
-  "$root/tools/ios/app-sweep.m" "$root/app/mac/AppleHostStubs.m" "$engine" \
+  "$root/tools/ios/app-sweep.m" "$root/app/mac/AppleHostStubs.m" "$root/app/ios/RescueHost.m" "$engine" \
   -framework Foundation -o "$bin"
 
 apps=$root/vibe/android/eink/minimal_phone/apps

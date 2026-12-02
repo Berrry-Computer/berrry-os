@@ -39,7 +39,7 @@ CFLAGS=(-target "$ARCH-apple-macos$MIN_MACOS" -O2 -g -fobjc-arc -fblocks -fwrapv
   -iquote "$QJS" -Iengine -Iengine/layers -Iapp/jni -Wall -Wno-unused-function)
 xcrun clang "${CFLAGS[@]}" \
   app/mac/MacMain.m app/mac/BerrryMacView.m app/mac/MacServices.m app/mac/AppleHostStubs.m \
-  app/ios/Runtime.m "$engine" \
+  app/ios/Runtime.m app/ios/RescueHost.m "$engine" \
   -framework AppKit -framework QuartzCore -framework IOKit -framework Foundation \
   -o "$APP/Contents/MacOS/Berrry"
 

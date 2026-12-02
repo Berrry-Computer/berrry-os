@@ -11,6 +11,8 @@
  * and http-smoke compile this file for macOS to run the iOS flavor. */
 #include "../../engine/engine.h"
 #include "../../engine/http_check.h"
+#include "../../engine/boot.h"
+#include "RescueHost.h"
 #import "LayerPresenter.h"
 #import "LayerGL.h"
 #import "PCMPlayer.h"
@@ -270,7 +272,15 @@ static void post_link(const char *target, const char *url) {
     });
 }
 void berrry_open_clock(void) { post_link("app.clock@full()", NULL); }
+/* berrry://rescue (docs/security-modes.md): the built-in rescue screen, on
+ * the next tick or at start_impl when the link beats the engine up. */
+static atomic_int rescue_link;
 int berrry_open_link(const char *url) {
+    if (url && berrry_is_rescue_link(url)) {
+        atomic_store(&rescue_link, 1);
+        js_post(^{ engine.pending_render = 1; });
+        return 1;
+    }
     char link[sizeof(pending_link)];
     if (!berrry_deeplink_spec(url, link, sizeof(link))) return 0;
     post_link(link, url);
@@ -359,8 +369,97 @@ static void set_widget_root(char *root) {
     options.stdlib_path = join_path(root, "lib/_stdlib.js");
     options.widget_path = join_path(root, "apps/system/home_launcher@full+scroll__columns~int/index.js");
 }
+static char *resources_dir, *documents_dir;
+static int from_checkout;
+// Widgets come from the workdir checkout when there is one (Android runs
+// /sdcard/berry-os/vibe/... the same way), so edits there hot-reload; the
+// bundled copy is the fallback. BERRRY_BUNDLED_WIDGETS=1 forces it.
+// berrry_set_widget_root (the Mac host: the repo checkout) wins. Picked again
+// on every boot, so a checkout cloned from the rescue terminal is used by
+// "Start Berrry OS".
+static void choose_widget_root(void) {
+    char *checkout = widget_root_override ? strdup(widget_root_override)
+                                          : join_path(documents_dir, "berry-os/vibe/android/eink/minimal_phone");
+    char *checkout_stdlib = join_path(checkout, "lib/_stdlib.js");
+    from_checkout = !getenv("BERRRY_BUNDLED_WIDGETS") && access(checkout_stdlib, R_OK) == 0;
+    free(checkout_stdlib);
+    if (from_checkout) set_widget_root(checkout);
+    else { free(checkout); set_widget_root(join_path(resources_dir, "widgets")); }
+    // "Reset to shipped" only ever replaces the Documents checkout, never a
+    // tree the Mac host was pointed at.
+    irh_set_code_root(options.module_root_path, from_checkout, from_checkout && !widget_root_override);
+}
+// One context: the code tree, or the built-in rescue screen when the boot
+// guard, berrry://rescue, Settings or a failed load asked for it
+// (RescueHost.m). A code tree that throws at load hands over to rescue: -1
+// with a restart pending (the caller boots again).
+static int boot_context(void) {
+    irh_apply_options(&options);
+    free(engine.module_root);
+    engine.module_root = infer_module_root(&options);
+    if (create_js_context(&engine, &runtime, &context) != 0) return -1;
+    int rc = load_js_app(context, &engine, &options, &module, &drawing, &environment,
+                         &state_path, &spec, &widget_path, &routes);
+    if (!options.rescue) irh_loaded(rc == 0, monotonic_ms());
+    if (rc != 0) {
+        NSLog(@"berrry: %s failed to load", options.rescue ? "the built-in rescue screen" : "the code tree");
+        free_js_context(&engine, &runtime, &context, &module, &drawing, &environment);
+        return -1;
+    }
+    // Hot reload polls the editable tree; in rescue an edit there retries
+    // a failed load (maybe_hot_reload).
+    hot_reload_at = 0;
+    if (from_checkout) {
+        hot_reload_stamp = js_tree_stamp_for(&options, &engine);
+        hot_reload_at = monotonic_ms() + HOT_RELOAD_POLL_MS;
+    }
+    if (!options.rescue) {
+        // services/* (service.jobs ...), state next to the widgets' state files;
+        // reload_js_app restarts them in a new context. Rescue runs none.
+        char *state_dir = dirname_dup(options.state_path);
+        services_start(context, environment, engine.module_root, state_dir);
+        free(state_dir);
+    }
+    return 0;
+}
+static int boot_context_or_rescue(void) {
+    if (boot_context() == 0) return 0;
+    // A failed code tree asked for rescue (irh_loaded); boot that instead.
+    if (!irh_take_restart()) return -1;
+    return boot_context();
+}
+static void stop_context(void) {
+    if (!context) return;
+    if (touching) touch_impl(3, down_x, down_y);
+    set_env_input(context, environment, NULL, 0, 0, 0);
+    if (!options.rescue) {
+        save_state(context, environment, state_path);
+        save_route_session(context, environment, &options, spec, &routes);
+        if (!JS_IsUndefined(module)) (void)call_optional(context, module, "destroy", environment);
+    }
+    services_stop(context, !options.rescue);
+    http_forget_all();
+    free_js_context(&engine, &runtime, &context, &module, &drawing, &environment);
+    layers_reset(&engine);
+    engine.timer_ms = 0;
+    runner_clear_pending_keyboard_input(&engine);
+    next_tick = 0;
+    touching = 0; dragging = 0;
+    pending_link[0] = 0;
+}
+// Into or out of rescue: a new context on a freshly picked root. Terminals
+// live in the Runner and survive, as on a hot reload.
+static void restart_context(void) {
+    NSLog(@"berrry: restart: %s", irh_screen() == IRH_CODE ? "code tree" : "built-in rescue");
+    stop_context();
+    choose_widget_root();
+    if (boot_context_or_rescue() != 0) NSLog(@"berrry: restart failed");
+    engine.pending_render = 1;
+}
 static int start_impl(const char *resources, const char *documents, int width, int height, double scale) {
     if (context) return -1;
+    free(resources_dir); resources_dir = strdup(resources);
+    free(documents_dir); documents_dir = strdup(documents);
     terminal_directory = [NSString stringWithUTF8String:documents];
     // Once the workdir checkout exists (Documents/berry-os, like Android's
     // /sdcard/berry-os), the terminal and the agents it runs start there.
@@ -376,17 +475,26 @@ static int start_impl(const char *resources, const char *documents, int width, i
     // A live session: state saves are debounced like Android's
     // (lib/_runtime.js saveDebounceMs), not written after every frame.
     options.interactive = 1;
-    // Widgets come from the workdir checkout when there is one (Android runs
-    // /sdcard/berry-os/vibe/... the same way), so edits there hot-reload; the
-    // bundled copy is the fallback. BERRRY_BUNDLED_WIDGETS=1 forces it.
-    // berrry_set_widget_root (the Mac host: the repo checkout) wins.
-    char *checkout = widget_root_override ? strdup(widget_root_override)
-                                          : join_path(documents, "berry-os/vibe/android/eink/minimal_phone");
-    char *checkout_stdlib = join_path(checkout, "lib/_stdlib.js");
-    int from_checkout = !getenv("BERRRY_BUNDLED_WIDGETS") && access(checkout_stdlib, R_OK) == 0;
-    free(checkout_stdlib);
-    if (from_checkout) set_widget_root(checkout);
-    else { free(checkout); set_widget_root(join_path(resources, "widgets")); }
+    // Library/Application Support/berrry: this app only, not the Files app.
+    // The boot guard and the control protocol's token live there.
+    NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
+                                                            NSUserDomainMask, YES).firstObject;
+    NSString *privateDir = [support stringByAppendingPathComponent:@"berrry"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:privateDir withIntermediateDirectories:YES
+                                               attributes:nil error:nil];
+    {
+        char *shipped = join_path(resources, "widgets");
+        irh_init(privateDir.fileSystemRepresentation, documents, shipped);
+        free(shipped);
+    }
+    // A cold start (this is the only call per process) counts against the
+    // boot guard; berrry://rescue may already be waiting.
+    irh_cold_start((long long)time(NULL));
+    if (atomic_exchange(&rescue_link, 0)) {
+        irh_request_rescue("manual");
+        (void)irh_take_restart();   // nothing to restart yet
+    }
+    choose_widget_root();
     options.data_root_path = join_path(documents, "data");
     free(bridge_query_path);
     bridge_query_path = join_path(documents, "data/claude-query.json");
@@ -416,11 +524,6 @@ static int start_impl(const char *resources, const char *documents, int width, i
     // not the Files app, can read it); a paired Mac fetches it with a
     // bridge.info query through Documents/data (vibe-data --ios does).
     {
-        NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
-                                                                NSUserDomainMask, YES).firstObject;
-        NSString *privateDir = [support stringByAppendingPathComponent:@"berrry"];
-        [[NSFileManager defaultManager] createDirectoryAtPath:privateDir withIntermediateDirectories:YES
-                                                   attributes:nil error:nil];
         int started = berrry_bridge_net_start(options.data_root_path, privateDir.fileSystemRepresentation, 1);
         if (started == 0) {
             setenv("BERRRY_BRIDGE_PORT", "8765", 0);
@@ -428,30 +531,7 @@ static int start_impl(const char *resources, const char *documents, int width, i
         }
         if (started > 0) NSLog(@"berrry: control protocol listening (token in Library/Application Support/berrry)");
     }
-    if (create_js_context(&engine, &runtime, &context) != 0) return -1;
-    if (load_js_app(context, &engine, &options, &module, &drawing, &environment,
-        &state_path, &spec, &widget_path, &routes) != 0) {
-        if (!from_checkout) return -1;
-        // A checkout this build cannot run must not brick the app.
-        NSLog(@"berrry: widgets in the workdir checkout failed to load; using the bundled copy");
-        free_js_context(&engine, &runtime, &context, &module, &drawing, &environment);
-        set_widget_root(join_path(resources, "widgets"));
-        free(engine.module_root);
-        engine.module_root = infer_module_root(&options);
-        if (create_js_context(&engine, &runtime, &context) != 0) return -1;
-        if (load_js_app(context, &engine, &options, &module, &drawing, &environment,
-            &state_path, &spec, &widget_path, &routes) != 0) return -1;
-        from_checkout = 0;
-    }
-    if (from_checkout) {
-        hot_reload_stamp = js_tree_stamp_for(&options, &engine);
-        hot_reload_at = monotonic_ms() + HOT_RELOAD_POLL_MS;
-    }
-    // services/* (service.jobs ...), state next to the widgets' state files;
-    // reload_js_app restarts them in a new context.
-    char *state_dir = dirname_dup(options.state_path);
-    services_start(context, environment, engine.module_root, state_dir);
-    free(state_dir);
+    if (boot_context_or_rescue() != 0) return -1;
     return repaint();
 }
 
@@ -464,6 +544,12 @@ static void maybe_hot_reload(void) {
     JsTreeStamp stamp = js_tree_stamp_for(&options, &engine);
     if (js_tree_stamp_equal(stamp, hot_reload_stamp)) return;
     hot_reload_stamp = stamp;
+    if (options.rescue) {
+        // The code tree is not running: only a rescue a failed load opened
+        // retries it on an edit.
+        if (irh_retry_on_edit()) restart_context();
+        return;
+    }
     if (touching) touch_impl(3, down_x, down_y);
     http_forget_all();
     if (reload_js_app(&runtime, &context, &engine, &module, &drawing, &environment, &options,
@@ -544,6 +630,10 @@ static void save_impl(void) {
 }
 static int tick_impl(void) {
     if (!context) return 0;
+    if (atomic_exchange(&rescue_link, 0) && !options.rescue) irh_request_rescue("manual");
+    if (irh_take_restart()) restart_context();
+    if (!context) return 0;
+    irh_tick(monotonic_ms());
     maybe_hot_reload();
     if (atomic_exchange(&native_dirty, 0)) engine.pending_render = 1;
 #if !BERRRY_MAC
@@ -557,7 +647,10 @@ static int tick_impl(void) {
         long long now = monotonic_ms();
         if (now - last_svc_save > 1000) { last_svc_save = now; services_save_all(context); }
     }
-    bridge_poll();
+    // Rescue answers neither the bridge (it would load the code tree's
+    // claude_bridge) nor app links.
+    if (!options.rescue) bridge_poll();
+    else pending_link[0] = 0;
     // Links come from any app or page: an app this build lacks is ignored,
     // not routed to the unsupported screen. Checked here, once the engine
     // has its module root (a cold-launch link arrives before berrry_start).
@@ -967,7 +1060,12 @@ static void tick_watchdog_start(void) {
         });
     CFRunLoopAddTimer(CFRunLoopGetCurrent(), tick_watchdog, kCFRunLoopCommonModes);
 }
-void berrry_set_foreground(int foreground) { atomic_store(&app_foreground, foreground != 0); }
+void berrry_set_foreground(int foreground) {
+    atomic_store(&app_foreground, foreground != 0);
+    // iOS may kill a backgrounded app without that being a crash: a run that
+    // got here cleanly stops counting against the boot guard (RescueHost.h).
+    if (!foreground) js_post(^{ irh_backgrounded(); });
+}
 int berrry_keepalive_wanted(void) { return atomic_load(&keep_running); }
 /* BerrryHost.keepalive, on the JS thread (service.jobs tick). */
 static void ios_keepalive(int foreground, int wake, const char *status) {
@@ -1574,6 +1672,8 @@ static const BerrryHost *ios_host(void) {
 #endif
         .on_main_thread = ios_on_main_thread,
         .bridge_wake = berrry_tick,
+        .dev_mode = irh_dev_mode,             // one mode on iOS: Dev (RescueHost.m)
+        .rescue_action = irh_rescue_action,   // env.rescue.act, env.system.rescue()
     };
     return &host;
 }

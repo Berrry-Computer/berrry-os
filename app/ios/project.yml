@@ -70,6 +70,9 @@ targets:
       # host-side harness, scripts/test-layer-model.sh).
       - path: Runtime.m
         compilerFlags: -O2
+      # Boot guard + built-in rescue policy (docs/security-modes.md, "iOS").
+      - RescueHost.h
+      - RescueHost.m
       - path: LayerPresenter.m
         compilerFlags: -O2
       - LayerPresenter.h

@@ -17,7 +17,8 @@ const engine = execFileSync('bash', [join(root, 'app/mac/build-engine.sh')],
 execFileSync('xcrun', ['clang', '-fobjc-arc', '-fblocks', '-fwrapv', '-D_GNU_SOURCE',
   '-DCONFIG_VERSION="2026-06-04"', '-target', 'arm64-apple-macos14', '-iquote', qjs,
   '-I' + join(root, 'engine'), '-I' + join(root, 'app/jni'),
-  join(root, 'tools/ios/http-smoke.m'), join(root, 'app/mac/AppleHostStubs.m'), engine,
+  join(root, 'tools/ios/http-smoke.m'), join(root, 'app/mac/AppleHostStubs.m'),
+  join(root, 'app/ios/RescueHost.m'), engine,
   '-framework', 'Foundation', '-o', out], { stdio: 'inherit' });
 
 // Echo the POST body and the test header back as JSON.
