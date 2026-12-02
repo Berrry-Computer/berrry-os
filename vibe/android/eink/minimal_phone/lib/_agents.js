@@ -25,6 +25,13 @@ var PROVIDERS = {
       sessionsDir: '/sdcard/berry-os/.gemini/antigravity-cli/conversations',
       cwd: '/storage/emulated/0/berry-os',
       bin: '/data/data/com.vibe.os/files/usr/bin/agy'
+    },
+    // Vercel Fx, cross-built and installed by scripts/install-fx.sh; its
+    // wrapper sets HOME to the ext4 home, so sessions live there.
+    fx: {
+      sessionsDir: '/data/data/com.vibe.os/files/home/.fx/sessions',
+      cwd: '/storage/emulated/0/berry-os',
+      bin: '/data/data/com.vibe.os/files/usr/bin/fx'
     }
   },
   kindle: {
@@ -85,6 +92,8 @@ function agentCwd(env, provider) {
 }
 
 var LABELS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', fx: 'Fx' };
+// Short names for tight rows (the Settings segmented key, the New button).
+var SHORT = { antigravity: 'Agy' };
 
 // Providers a New session can start with on this host. Optional CLIs
 // (installed by hand) show only when their launcher exists.
@@ -177,6 +186,16 @@ function promptLine(provider, lines) {
   return null;
 }
 
+function hostDefault(env) { return platformOf(env) === 'ios' ? 'codex' : 'claude'; }
+
+// The agent a New session starts with: Settings > Agent (data/settings.json
+// `agent`) while that CLI is installed here, else the host default.
+function defaultProvider(env) {
+  var p = typeof readSharedSettings === 'function' ? readSharedSettings(env).agent : null;
+  if (p && launchable(env).indexOf(p) >= 0) return p;
+  return hostDefault(env);
+}
+
 module.exports = {
   handoff: handoff,
   takeHandoff: takeHandoff,
@@ -185,9 +204,11 @@ module.exports = {
   screenProvider: screenProvider,
   promptLine: promptLine,
   platformOf: platformOf,
-  defaultProvider: function(env) { return platformOf(env) === 'ios' ? 'codex' : 'claude'; },
+  defaultProvider: defaultProvider,
+  hostDefault: hostDefault,
   launchable: launchable,
   label: function(p) { return LABELS[p] || p; },
+  shortLabel: function(p) { return SHORT[p] || LABELS[p] || p; },
   descriptor: descriptor,
   sessionsDir: sessionsDir,
   agentCwd: agentCwd

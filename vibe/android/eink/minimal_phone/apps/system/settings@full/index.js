@@ -27,6 +27,7 @@ function linkRow(ctx, env, label, y, h, id) {
 // release manifest; its persisted state says whether a newer APK exists.
 // Installing is manual for now: the row opens the APK URL in the browser.
 var intents = require('./_intents.js');
+var AGENTS = require('_agents');
 var _updateCheckAt = 0;   // a tap on the row asked the service to check
 
 function updaterState(env) {
@@ -59,6 +60,8 @@ module.exports = {
     // Added later than the block above; older saved states lack it. Default off.
     if (s.settings.devTools == null) s.settings.devTools = 'off';
     if (s.settings.openLinks == null) s.settings.openLinks = readSharedSettings(env).openLinks || 'berrry';
+    // The agent a New session starts with (lib/_agents.js defaultProvider).
+    if (s.settings.agent == null) s.settings.agent = AGENTS.defaultProvider(env);
     initState(env, { selected: -1, page: 0 });
   },
 
@@ -142,6 +145,10 @@ function settingsTree(env) {
   // Where tapped links/addresses go: Berrry's Browser + Map, or Android's
   // default apps (lib/_intents.js openLink/openPlace). Android only.
   if (hostSupports(env, 'androidJni')) items.push({ key: 'openLinks', label: 'Open links', options: ['berrry', 'android'] });
+  // Which agent CLI New starts (app.claude), among the ones installed here.
+  var provs = AGENTS.launchable(env);
+  if (provs.length > 1) items.push({ key: 'agent', label: 'Agent', options: provs, value: AGENTS.defaultProvider(env),
+                                     labels: provs.map(function (p) { return AGENTS.shortLabel(p); }) });
   // Refresh modes mean nothing on an LCD host (iOS, colour phones).
   if (!isEinkSlow(env) && env.capabilities && env.capabilities.eink === false) {
     items = items.filter(function (item) { return item.key !== 'refreshRate'; });
@@ -156,7 +163,7 @@ function settingsTree(env) {
 
   // Each block is {h, sig, draw(ctx, y)}; sig is what it shows (page deps).
   function settingBlock(item) {
-    var val = s.settings[item.key];
+    var val = item.value != null ? item.value : s.settings[item.key];
     return { h: rowH, sig: [item.key, val], draw: function (ctx, ry) {
       ctx.setColor('#000000');
       ctx.setFont(FONT.body);
@@ -164,7 +171,7 @@ function settingsTree(env) {
 
       var labels = [], ids = [], sel = -1, segW = 0;
       for (var j = 0; j < item.options.length; j++) {
-        labels.push(cap1(item.options[j]));
+        labels.push(item.labels ? item.labels[j] : cap1(item.options[j]));
         ids.push('set:' + item.key + ':' + item.options[j]);
         if (item.options[j] === val) sel = j;
         ctx.setFont(FONT.body, 'bold');

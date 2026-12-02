@@ -123,13 +123,8 @@ function _liveSessions(env) {
   return live;
 }
 
-// The provider a New session starts with: the one picked on this screen if it
-// is still launchable here, else the host default.
-function _newProvider(env) {
-  var p = env.state.provider;
-  if (p && AGENTS.launchable(env).indexOf(p) >= 0) return p;
-  return AGENTS.defaultProvider(env);
-}
+// The provider a New session starts with is a setting (Settings > Agent).
+function _newProvider(env) { return AGENTS.defaultProvider(env); }
 
 module.exports = {
   name: 'app.claude',
@@ -143,6 +138,12 @@ module.exports = {
     // Field focus is per visit: never reopen a keyboard from a saved state.
     env.state.focus = null;
     _listCache = null;
+    // The provider picker moved to Settings > Agent: carry an old pick over once.
+    if (env.state.provider) {
+      var shared = readSharedSettings(env);
+      if (!shared.agent) { shared.agent = env.state.provider; writeSharedSettings(env, shared); }
+      delete env.state.provider;
+    }
     // Stale-handoff guard: if a previous nav was abandoned, clear before user can re-enter terminal naked.
     AGENTS.clearHandoff(env);
   },
@@ -175,7 +176,7 @@ module.exports = {
       events = (events || []).filter(function(ev) {
         var h = ev.hit;
         return !(h === 'new_agent' || (typeof h === 'string' &&
-          (h.indexOf('sess:') === 0 || h.indexOf('app:') === 0 || h.indexOf('sr:') === 0 || h.indexOf('prov:') === 0)));
+          (h.indexOf('sess:') === 0 || h.indexOf('app:') === 0 || h.indexOf('sr:') === 0)));
       });
       if (!events.length) return false;
     }
@@ -201,12 +202,6 @@ module.exports = {
 
       // The launcher opened an app match from our search.
       if (input.hit === 'clear_query') { s.query = ''; s.scroll = 0; s.focus = null; return true; }
-
-      // Provider picker: which CLI a New session starts with (persisted).
-      if (typeof input.hit === 'string' && input.hit.indexOf('prov:') === 0) {
-        s.provider = input.hit.slice(5);
-        return true;
-      }
 
       // + New button.
       if (input.hit === 'new_agent') {
@@ -515,9 +510,10 @@ function agentTree(self, env) {
   // the initial prompt (empty query = plain shell start). The field
   // auto-expands as a long prompt wraps; the button stays anchored top-right.
   var maxLines = compact ? 3 : 5;
-  // Field flexes; new sessions default to Claude. Existing session rows keep
-  // their own provider, so Claude resumes still go through Claude.
-  var newLabel = s.fxSessionId ? 'Resume' : 'New';
+  // Field flexes; New starts the Settings > Agent provider (named on the key
+  // when more than one is installed). Existing session rows keep their own.
+  var newLabel = s.fxSessionId ? 'Resume'
+    : (AGENTS.launchable(env).length > 1 ? 'New ' + AGENTS.shortLabel(_newProvider(env)) : 'New');
   mc.setFont(FONT.body, 'bold');   // the New key's label is bold (filled)
   var row = layoutX(PAD, W - PAD * 2).split([-1, buttonWidth(mc, newLabel)], GAP);
   mc.setFont(FONT.body);
@@ -532,13 +528,6 @@ function agentTree(self, env) {
   var fieldY = ly.reserve(fieldH);
   var rowH = Math.max(fieldH, keyH);
   ly.gap(GAP * 2);
-
-  // Provider picker: one button per installed CLI, the current one filled.
-  var provs = AGENTS.launchable(env);
-  var showProvs = provs.length > 1 && !s.fxSessionId;
-  var curProv = showProvs ? _newProvider(env) : null;
-  var provY = showProvs ? ly.reserve(keyH) : 0;
-  if (showProvs) ly.gap(GAP * 2);
 
   // Search results: matching apps (Berrry, then Android) as an icon strip
   // like the dashboard's recents, then contact / note groups, then sessions.
@@ -644,23 +633,6 @@ function agentTree(self, env) {
       drawButton(ctx, env, newLabel, row[1].x, fieldY, row[1].w, keyH, 'new_agent', { filled: true, size: FONT.body });
     }
   }).enter({ opacity: 1, scale: 1 }));
-
-  if (showProvs) {
-    kids.push(ui.canvas({
-      key: 'provs', x: 0, y: provY, w: W, h: keyH, origin: 'widget', zones: true,
-      deps: [W, provY, keyH, provs.join(','), curProv, _pressSig(env, 0, provY, W, keyH)],
-      transition: _UI_CUT,
-      draw: function(ctx) {
-        ctx.setColor('#FFFFFF'); ctx.fillRect(0, provY, W, keyH);   // opaque card
-        ctx.setColor('#000000');
-        var pw = Math.floor((W - PAD * 2 - GAP * (provs.length - 1)) / provs.length);
-        for (var pi = 0; pi < provs.length; pi++) {
-          drawButton(ctx, env, AGENTS.label(provs[pi]), PAD + pi * (pw + GAP), provY, pw, keyH,
-            'prov:' + provs[pi], { filled: provs[pi] === curProv, size: FONT.small });
-        }
-      }
-    }).enter({ opacity: 1, scale: 1 }));
-  }
 
   if (appMatches.length) {
     var appSig = appMatches.map(function(a) {
