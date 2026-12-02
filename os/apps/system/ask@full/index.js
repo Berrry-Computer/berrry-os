@@ -39,6 +39,9 @@ function reply(env, text) {
 
 module.exports = {
   name: 'app.ask',
+  // Shown by agents and apps in app.modal_host or inline in the terminal,
+  // which draw the way out; not a launcher app (tools/audit-back.sh).
+  modalChild: true,
   params: {},
 
   // Input is handled here; render() is draw-only. Choice ids carry their index

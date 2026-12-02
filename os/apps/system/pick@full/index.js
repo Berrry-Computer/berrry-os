@@ -73,6 +73,9 @@ function options(p) {
 
 module.exports = {
   name: 'app.pick',
+  // Shown by agents and apps in app.modal_host or inline in the terminal,
+  // which draw the way out; not a launcher app (tools/audit-back.sh).
+  modalChild: true,
 
   // Input is handled here; render() is draw-only. The option list is rebuilt
   // from params exactly as render does, so no handoff is needed.

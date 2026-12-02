@@ -24,6 +24,9 @@ function wrapLines(ctx, text, maxW) {
 
 module.exports = {
   name: 'app.venue_detail',
+  // Shown by agents and apps in app.modal_host or inline in the terminal,
+  // which draw the way out; not a launcher app (tools/audit-back.sh).
+  modalChild: true,
 
   // Retained tree (uiTreeMode): one canvas for the detail and its button.
   // Embedded in modal_host (the usual case) render() paints the same tree.

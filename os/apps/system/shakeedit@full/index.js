@@ -537,6 +537,9 @@ function renderConfirm(ctx, env, s, p) {
 
 module.exports = {
   name: 'app.shakeedit',
+  // Exit in the bottom bar is the way out; a fallback key would sit on the
+  // frozen app being marked up (and look like that app's own Back).
+  backFallback: false,
 
   init: function(env) { st(env); },
 

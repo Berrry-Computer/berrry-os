@@ -23,6 +23,9 @@ function mermaidTree(env) {
 
 module.exports = {
   name: 'app.mermaid',
+  // Shown by agents and apps in app.modal_host or inline in the terminal,
+  // which draw the way out; not a launcher app (tools/audit-back.sh).
+  modalChild: true,
   params: {},
 
   // Retained tree (uiTreeMode): the pager as a ui.widget over the whole

@@ -181,6 +181,9 @@ function paginate(rows, viewH) {
 
 module.exports = {
   name: 'app.roadtrip',
+  // Shown by agents and apps in app.modal_host or inline in the terminal,
+  // which draw the way out; not a launcher app (tools/audit-back.sh).
+  modalChild: true,
   params: {},
 
   init: function (env) {

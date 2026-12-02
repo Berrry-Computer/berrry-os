@@ -2308,6 +2308,8 @@ function _backFallbackNode(env) {
 // The plain-render path, called by the engine after the nav top rendered.
 function __berrryBackFallback(ctx, env, hasBack, mod) {
   var owner = _uiOwner(env), was = _uiBackFrame[owner];
+  // An opted-out screen counts as having its Back, for the layout() path too.
+  if (mod && mod.backFallback === false) hasBack = true;
   _uiBackFrame[owner] = !!hasBack;
   // A layout() screen gets the key as a card on its next reconcile: make
   // sure there is one, an idle screen would never draw again.

@@ -164,6 +164,9 @@ function drawSlide(ctx, env, slide, x, y, w, h, onChild) {
 
 module.exports = {
   name: 'app.pager',
+  // Shown by agents and apps in app.modal_host or inline in the terminal,
+  // which draw the way out; not a launcher app (tools/audit-back.sh).
+  modalChild: true,
   params: {},
 
   init: function(env) {
