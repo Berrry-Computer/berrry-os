@@ -52,6 +52,23 @@ static inline int berrry_deeplink_spec(const char *url, char *out, size_t out_le
     return 1;
 }
 
+/* A bare nav spec from outside the app (the launch Intent's `navigate`
+ * extra: `am start ... --es navigate 'app.foo@full()'`) under the same rule
+ * as a link: only app.* specs, same charset, no params of its own. Any app
+ * can send that Intent, so it gets no more reach than berrry://. Writes the
+ * normalized spec (`app.foo@full` -> `app.foo@full()`) to out. */
+static inline int berrry_deeplink_nav_spec(const char *spec, char *out, size_t out_len) {
+    static const char scheme[] = "berrry://";
+    char url[sizeof(scheme) + 128];
+    size_t n;
+    if (!spec || strpbrk(spec, "?#/")) return 0;
+    n = strlen(spec);
+    if (n > 120) return 0;
+    memcpy(url, scheme, sizeof(scheme) - 1);
+    memcpy(url + sizeof(scheme) - 1, spec, n + 1);
+    return berrry_deeplink_spec(url, out, out_len);
+}
+
 static inline int berrry_deeplink_hex(int c) {
     if (c >= '0' && c <= '9') return c - '0';
     c = tolower(c);
