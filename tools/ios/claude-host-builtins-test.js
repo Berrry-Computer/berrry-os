@@ -9,7 +9,8 @@
 // then exits with a persistent:false watcher still open (it must not hang).
 // (The host never lets a watcher keep the process alive; node does for
 // persistent ones, which is why the open one here is persistent:false.)
-// The keys and certificates below are throwaway test fixtures (openssl, 2026).
+// The keys and certificates below are throwaway test fixtures (openssl, 2026):
+// fake, test only, never used anywhere else (.gitleaks.toml allowlists them).
 'use strict';
 const fs = require('fs'), path = require('path'), os = require('os'), crypto = require('crypto');
 const FX = {

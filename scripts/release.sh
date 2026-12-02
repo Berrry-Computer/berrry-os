@@ -248,11 +248,15 @@ tar --no-xattrs --no-mac-metadata -cf /dev/null -C "$STAGE" vibe/LICENSE 2>/dev/
 COPYFILE_DISABLE=1 tar ${TAR_OPTS[@]+"${TAR_OPTS[@]}"} -czf "build/$PAYLOAD" -C "$STAGE" vibe
 echo "payload: build/$PAYLOAD ($(du -h "build/$PAYLOAD" | cut -f1))"
 
-(cd build && shasum -a 256 "$APK" "$PAYLOAD" > "SHA256SUMS-$VERSION_CODE.txt")
+# SHA256SUMS.txt (a stable name, so releases/latest/download/SHA256SUMS.txt
+# works) covers everything a user downloads; install-berrry.sh refuses any
+# file it has no matching sum for.
+cp scripts/install-berrry.sh build/install-berrry.sh
+(cd build && shasum -a 256 "$APK" "$PAYLOAD" install-berrry.sh > SHA256SUMS.txt)
 
 if [ "$DRY" = 1 ]; then
   log "dry run — artifacts in build/, nothing published"
-  ls -la "build/$APK" "build/$PAYLOAD" build/vibe-latest.json "build/SHA256SUMS-$VERSION_CODE.txt"
+  ls -la "build/$APK" "build/$PAYLOAD" build/vibe-latest.json build/SHA256SUMS.txt build/install-berrry.sh
   echo "would run: gh release create $TAG --repo $REPO --target $HEAD_SHA ..."
   exit 0
 fi
@@ -262,10 +266,15 @@ log "publish $TAG to $REPO"
 NOTES="$(cat <<MD
 Berrry OS $VERSION_NAME (versionCode $VERSION_CODE).
 
-**Install on a Minimal Phone** (needs \`adb\`, nothing else):
+**Install on a Minimal Phone** (needs \`adb\`, nothing else). Download, check,
+then run; the installer verifies the APK and payload against the same
+\`SHA256SUMS.txt\` and stops on any mismatch:
 
 \`\`\`sh
-curl -fsSL https://github.com/$REPO/releases/latest/download/install-berrry.sh | sh
+curl -fsSLO https://github.com/$REPO/releases/download/$TAG/install-berrry.sh
+curl -fsSLO https://github.com/$REPO/releases/download/$TAG/SHA256SUMS.txt
+grep ' install-berrry.sh\$' SHA256SUMS.txt | shasum -a 256 -c -
+sh install-berrry.sh --tag $TAG
 \`\`\`
 
 Or by hand: install \`$APK\`, then unpack \`$PAYLOAD\` into \`/sdcard/berry-os/\`.
@@ -284,8 +293,8 @@ gh "${GH_ARGS[@]}" \
   "build/$APK" \
   "build/$PAYLOAD" \
   "build/vibe-latest.json" \
-  "build/SHA256SUMS-$VERSION_CODE.txt" \
-  "scripts/install-berrry.sh"
+  "build/SHA256SUMS.txt" \
+  "build/install-berrry.sh"
 
 # --- 4. Bootstrap (separate, permanent tag) -------------------------------
 if [ "$WITH_BOOTSTRAP" = 1 ]; then
@@ -294,7 +303,11 @@ if [ "$WITH_BOOTSTRAP" = 1 ]; then
   gh release view "$BOOTSTRAP_TAG" --repo "$REPO" >/dev/null 2>&1 \
     || gh release create "$BOOTSTRAP_TAG" --repo "$REPO" --title "Bootstrap userland" \
          --notes "The \$PREFIX userland (bash, git, node, clang, ripgrep...) extracted to /data/data/com.vibe.os/files/usr. Large and slow-moving, so it is versioned separately from the app."
-  gh release upload "$BOOTSTRAP_TAG" --repo "$REPO" --clobber "$BOOTSTRAP_SRC"
+  # Its own sums file: install-berrry.sh --with-bootstrap refuses a tarball
+  # without one.
+  (cd "$(dirname "$BOOTSTRAP_SRC")" && shasum -a 256 "$(basename "$BOOTSTRAP_SRC")") \
+    | sed 's#  .*#  bootstrap-aarch64.tar.gz#' > build/SHA256SUMS-bootstrap.txt
+  gh release upload "$BOOTSTRAP_TAG" --repo "$REPO" --clobber "$BOOTSTRAP_SRC" build/SHA256SUMS-bootstrap.txt
 fi
 
 log "done: https://github.com/$REPO/releases/tag/$TAG"

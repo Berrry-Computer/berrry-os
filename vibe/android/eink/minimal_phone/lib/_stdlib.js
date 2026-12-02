@@ -1797,6 +1797,18 @@ function hostSupports(env, key) {
   return caps[key] !== false;
 }
 
+// Whether to log user content: typed keys, clipboard text, a typed answer.
+// Off by default -- logcat is readable by anything with adb or a bug report.
+// On when the host sets env.system.verboseLogs, or the shared settings file
+// has "verboseLogs": true (Dev mode wires one of these). Call it only on the
+// path that is about to log: the settings check reads a file.
+function verboseLogs(env) {
+  var sys = env && env.system;
+  if (sys && sys.verboseLogs === true) return true;
+  var set = typeof readSharedSettings === 'function' ? readSharedSettings(env) : null;
+  return !!(set && set.verboseLogs === true);
+}
+
 // The finger that is down right now, or null: {hit, x, y, x0, y0, t0, id}
 // (hit = the zone it landed on, id = its gesture id). For controls that act
 // while held -- a game pad repeats an arrow until the finger lifts. onInput
@@ -1987,6 +1999,23 @@ function takeEmbedResult(env, id) {
   if (!box) return null;
   env.cacheShared('_embedResult:' + id, null);
   return box.v;
+}
+
+// An embed result as one line of PTY input: control characters (C0 incl. \r
+// and \n, DEL, C1) are stripped so an answer -- which can come from params
+// printed by whatever is running in the terminal -- can never smuggle a second
+// command line or an escape sequence. The one trailing \r submits it.
+function termReplyLine(value) {
+  return String(value == null ? '' : value).replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
+}
+
+// The single path every terminal embedder (inline widgets, modal_host) uses
+// to hand a child's result to its PTY. result: what takeEmbedResult returned.
+function writeEmbedReply(env, result, tab) {
+  if (!result || tab == null || !env.termWrite) return false;
+  var value = result.value != null ? result.value : result;
+  env.termWrite(termReplyLine(value) + '\r', tab);
+  return true;
 }
 
 // Keyboard focus is RUNTIME-OWNED (step 6). Nothing in JS publishes it, routes

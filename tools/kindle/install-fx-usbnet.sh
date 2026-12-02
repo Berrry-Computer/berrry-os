@@ -3,6 +3,7 @@ set -eu
 set -f
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+. "$ROOT/tools/kindle/pins.sh"
 ARTIFACT_DIR="$ROOT/tools/kindle/artifacts"
 KNOWN_HOSTS="$ARTIFACT_DIR/kindle-usbnet-known-hosts"
 USER="${KINDLE_USBNET_USER:-root}"
@@ -56,7 +57,8 @@ configure_usbnet() {
 }
 
 remote_run() {
-  ssh_base "$USER@$HOST" sh -s -- "$ACTION" "$REMOTE_STAGE" "$WRAP" "$MNT" <<'REMOTE_SH'
+  # ssh joins its arguments into one remote command line: quote each one.
+  ssh_base "$USER@$HOST" sh -s -- "$(shq "$ACTION")" "$(shq "$REMOTE_STAGE")" "$(shq "$WRAP")" "$(shq "$MNT")" <<'REMOTE_SH'
 set -eu
 set -f
 
@@ -164,7 +166,7 @@ case "$ACTION" in
   install)
     require_binary
     configure_usbnet
-    ssh_base "$USER@$HOST" mkdir -p "$REMOTE_CACHE"
+    ssh_base "$USER@$HOST" mkdir -p "$(shq "$REMOTE_CACHE")"
     scp_base "$FX_BIN" "$USER@$HOST:$REMOTE_STAGE"
     remote_run_logged
     ;;

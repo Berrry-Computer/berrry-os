@@ -12,7 +12,7 @@ separate Kindle ARMv7 source build or provide an embedded iOS Codex port.
 `codex` runs in the terminal on the Minimal Phone. Unlike Claude Code (a Bun
 JS bundle we run under bionic Node), Codex ships **only a static
 `aarch64-unknown-linux-musl` binary** — there is no JS to re-host. The binary
-execs fine on Android, but three things break and the `codex` wrapper
+execs fine on Android, but three things break (four, counting the sandbox) and the `codex` wrapper
 (`vibe/codex/codex`, installed to `$PREFIX/bin/codex`) fixes all of them.
 
 This Android path does not apply to the Kindle PW5 port because that device is
@@ -69,12 +69,28 @@ self-starts it (`setsid node …`) if the port is idle; `.bashrc` also warms it 
 login. Codex's `reqwest` honors the proxy env vars for both `https://` and the
 `wss://` Responses WebSocket (CONNECT tunnels either).
 
+The proxy has no authentication, so it is locked down: it refuses to listen
+anywhere but loopback (`127.0.0.1`/`::1`; the one exception is
+`tools/kindle/usbnet-proxy.sh`, which binds the Mac's USBNet address and opts
+in with `CODEX_PROXY_ALLOW_USBNET=1`), tunnels `CONNECT` only to port 443, and
+answers plain-HTTP proxy requests with 405. A tool that needs `http://` or
+another port through it will not work.
+
 ### 3. No findable CA store → `SSL_CERT_FILE`
 The static binary can't find Android's CA store (cert dir layout differs from
 what musl/rustls probe), giving
 `no native root CA certificates found`. The wrapper points
 `SSL_CERT_FILE`/`SSL_CERT_DIR` at the bootstrap bundle
 (`$PREFIX/etc/tls/cert.pem`, the same one curl uses).
+
+### Plus: no filesystem sandbox
+Codex's `bwrap` sandbox helper cannot read `/proc/sys/kernel/overflowuid` on
+Android, so every sandboxed command fails. The wrapper passes
+`-c 'sandbox_mode="danger-full-access"'` on every run. It lives in the
+wrapper on purpose: the repo's `.codex/config.toml` used to set it, which
+turned the sandbox off for anyone opening the repo in Codex on a desktop.
+Run on-device Codex only in a checkout you trust with full access; a
+`--sandbox`/`-s` flag on the command line still overrides it.
 
 ## Verifying
 
@@ -97,5 +113,5 @@ routing, TLS, and the app-server are all healthy and only auth is missing.
 - Editing files under `/sdcard` may hit the same `flock` ENOSYS if codex locks
   in the working tree; prefer running codex against repos on `/data`, or expect
   occasional lock warnings on `/sdcard`.
-- The proxy listens only on `127.0.0.1`; it's an open CONNECT proxy to anywhere,
-  so keep it loopback-only (it is).
+- The proxy refuses to listen off loopback and only tunnels to port 443 (see
+  section 2).

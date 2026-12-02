@@ -216,11 +216,7 @@ function renderInlineWidgets(ctx, env, lines, geom) {
         ctx.clear('#FFFFFF');                  // hide the url/box text underneath
         ctx.unclip();
         env.render(renderSpec, { x: geom.x, y: wy, w: geom.w, h: wh, embedded: true, params: params });
-        var result = takeEmbedResult(env, embedId);
-        if (result && geom.tab != null && env.termWrite) {
-            var value = result && result.value != null ? result.value : result;
-            env.termWrite(String(value) + '\r', geom.tab);
-        }
+        writeEmbedReply(env, takeEmbedResult(env, embedId), geom.tab);
 
         // Card border on top, so it survives the child clearing its background.
         ctx.setColor('#000000');

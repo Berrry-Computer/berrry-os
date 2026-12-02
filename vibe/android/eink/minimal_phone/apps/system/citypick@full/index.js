@@ -7,7 +7,7 @@ var CITIES = ['Paris', 'Tokyo', 'New York', 'London'];
 
 function reply(env, text) {
   if (emitEmbedResult(env, { type: 'submit', value: text })) return true;
-  env.log('citypick: no _embedId (got: ' + text + ')');
+  env.log('citypick: no _embedId' + (verboseLogs(env) ? ' (got: ' + text + ')' : ''));
   return false;
 }
 

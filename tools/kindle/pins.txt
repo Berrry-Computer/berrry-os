@@ -1,0 +1,19 @@
+# Pinned third-party downloads for the Kindle USBNet installers.
+#
+# One line per artifact: NAME VERSION SHA256 URL. The installers read the
+# version and hash from here (never a mutable "latest") and refuse a download
+# whose sha256 differs. A SHA256 of TODO means no verified hash is recorded:
+# the installer that needs it refuses to run until one is filled in.
+#
+# To bump: download the new file, check it against the upstream's own
+# published checksum where there is one, then update VERSION, SHA256 and URL
+# here in one commit.
+#
+# alpine-minirootfs-armv7: hash from Alpine's own .sha256 next to the tarball.
+# claude-code-linux-arm64: hash of the 2.1.302 ELF as downloaded over HTTPS on
+#   2026-10-16 and used on the Kindle since; cross-check a bump against
+#   https://downloads.claude.ai/claude-code-releases/<version>/manifest.json
+#   (platforms.linux-arm64.checksum).
+
+alpine-minirootfs-armv7 3.24.1 50942d567e6ee422c16cb46d5c282ed9d8adc9007c2a483faf4148a18c64ce32 https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/armv7/alpine-minirootfs-3.24.1-armv7.tar.gz
+claude-code-linux-arm64 2.1.302 2bd4f4e5ed5cb09955b490098f745321cb5491e7ea8c752ba1e3bb010cdadb10 https://downloads.claude.ai/claude-code-releases/2.1.302/linux-arm64/claude

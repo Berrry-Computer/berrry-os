@@ -152,7 +152,7 @@ Edit widget JS files directly on the phone via the terminal app. The on-device g
 
 (The old proot/Debian fallback was removed in June 2026 — rootfs and proot binaries deleted from devices; do not reinstall. Tooling gaps are fixed by adding packages to the vibe-packages bootstrap build instead.)
 
-**Running Codex CLI on-device:** `codex` also runs in the terminal. Unlike Claude it ships only a static `aarch64-musl` binary (no JS to re-host), so a wrapper (`vibe/codex/codex` → `$PREFIX/bin/codex`) patches three Android breakages: `flock()` is ENOSYS on `/sdcard` FUSE (→ `CODEX_HOME` on ext4), musl has no DNS/fwmark (→ route through a bionic-node loopback CONNECT proxy, `vibe/codex/codex-proxy.js`), and no findable CA store (→ `SSL_CERT_FILE`). Install/upgrade with `scripts/install-codex.sh`; auth with `codex login --device-auth`. Full writeup: `docs/codex-on-device.md`.
+**Running Codex CLI on-device:** `codex` also runs in the terminal. Unlike Claude it ships only a static `aarch64-musl` binary (no JS to re-host), so a wrapper (`vibe/codex/codex` → `$PREFIX/bin/codex`) patches three Android breakages: `flock()` is ENOSYS on `/sdcard` FUSE (→ `CODEX_HOME` on ext4), musl has no DNS/fwmark (→ route through a bionic-node loopback CONNECT proxy, `vibe/codex/codex-proxy.js`), and no findable CA store (→ `SSL_CERT_FILE`); it also passes `-c sandbox_mode="danger-full-access"` because Android blocks the bwrap sandbox helper (on-device only: the repo's `.codex/config.toml` no longer sets it). Install/upgrade with `scripts/install-codex.sh`; auth with `codex login --device-auth`. Full writeup: `docs/codex-on-device.md`.
 
 **Running Fx on-device:** Vercel Fx (Zig) has no Android build. It is cross-built on the Mac with `tools/kindle/build-fx-armv7.sh build-android`, against a copy of the Zig std patched to honor `HTTPS_PROXY` by opening a raw CONNECT tunnel under TLS (`tools/kindle/fx-android-zig-std-proxy.patch`; Fx never reads proxy env, and std's own CONNECT path skips TLS). The binary is adb-pushed to `vibe/fx/fx-aarch64` (git-ignored) and installed with `bash scripts/install-fx.sh`. The wrapper `vibe/fx/fx` reuses the codex loopback proxy, sets `HOME` to the ext4 home for `~/.fx`, and turns off auto-upgrade. Writeup: `docs/fx-on-device.md`.
 
@@ -382,7 +382,7 @@ All coordinates are widget-local; the bridge applies offsets automatically. `app
 
 **Clipboard:** `env.clipboard.set(text)` — copy to Android clipboard. `env.clipboard.get()` → string or null — read from clipboard. Implemented in `host_android.c` via JNI to `ClipboardManager`.
 
-**Terminal:** `env.termStart(shell)` — launch PTY shell. `env.termWrite(data)`, `env.termPaste(data)`, `env.termKey(name)`, `env.termCtrl(char)` — input. `env.termGetLines()` → `{lines, attrs}` — read screen buffer for custom rendering. `env.termResize(cols, rows)`, `env.termAlive()` → bool, `env.termKill()`, `env.termScroll(lines)`. `env.termConsumeOpenUrl()` → URL string or null — drains URLs detected by OSC 8 / xdg-open passthrough.
+**Terminal:** `env.termStart(shell)` — launch PTY shell. `env.termWrite(data)`, `env.termPaste(data)`, `env.termKey(name)`, `env.termCtrl(char)` — input. `env.termGetLines()` → `{lines, attrs}` — read screen buffer for custom rendering. `env.termResize(cols, rows)`, `env.termAlive()` → bool, `env.termKill()`, `env.termScroll(lines)`. `env.termConsumeOpenUrl()` → URL string or null — drains the URL of an OSC `9;9;open-url=` (xdg-open passthrough). `terminal@full` never opens it by itself: it shows a banner with the full URL and opens it only on the user's tap (any scheme).
 
 **Web:** `env.web.load(url)`, `env.web.ready()` → bool, `env.web.loading()` → bool. Browser rendering is handled by the Android `WebView` overlay in `app/java/com/vibe/os/WebViewBridge.java`, with `app/jni/webview.c` as the JNI bridge. Pixel-composited browser rendering was removed.
 
@@ -445,6 +445,7 @@ On Android every key above is effectively true except where the hardware or a ru
 
 **Utilities:**
 - `initState(env, defaults)` — bulk state initialization (sets keys only if null)
+- `verboseLogs(env)` → bool — gate for any `env.log` that would carry user content (typed keys, clipboard text, a typed answer); off unless `env.system.verboseLogs` or `"verboseLogs": true` in the shared settings file. Never log such content without it
 - `pad2(n)` → `"07"`, `formatMs(ms)` → `"02:35"`, `formatHMS(ms)` → `"1:02:35"`, `formatSec(s)` → `"02:35"` or `"1h 02m 35s"`
 - `truncateText(ctx, text, maxW)` → text with `...` if exceeds width
 - `clampScroll(scrollY, itemCount, visible)` → clamped scroll offset

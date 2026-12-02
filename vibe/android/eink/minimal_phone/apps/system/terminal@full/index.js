@@ -145,13 +145,82 @@ function drawInlineWidgets(ctx, env, x, y, w, h, tab, screen) {
     inlineW.renderModalChips(ctx, env, screen.lines, geom);
 }
 
-// A URL the terminal spots on its own (xdg-open passthrough, an OAuth link in
-// the output) is opened without a tap. lib/_intents.js decides where that is
-// allowed (Android; not iOS, where a handoff leaves the app). Returns false
-// when policy says no; the caller then offers an "Open link" header action so
-// the user can make that handoff with a tap (claude/codex login on iOS).
-function openUrl(env, url) {
-    return intents.autoOpenUrl(env, url);
+// A URL the terminal spots on its own (the OSC 9;9;open-url= / xdg-open
+// passthrough, an OAuth link in the output) is NEVER opened without a tap.
+// Anything in the PTY can print one -- a remote host over ssh, a file being
+// cat'ed -- and any scheme is allowed (tel:, intent:, custom app links), so
+// the user has to see the full URL and say yes. termUrls makes it s.linkUrl
+// and the confirm banner under the header (drawLinkConfirm) offers
+// Open / Dismiss.
+var LINK_MAX_LINES = 5;
+
+// The URL broken into at most `max` rows of maxW pixels; the last row ends in
+// an ellipsis when the URL runs longer. URLs have no spaces: break by char.
+function wrapUrl(ctx, url, maxW, max) {
+    var out = [], pos = 0;
+    url = String(url || '');
+    while (pos < url.length && out.length < max) {
+        var lo = 1, hi = url.length - pos;
+        while (lo < hi) {
+            var mid = (lo + hi + 1) >> 1;
+            if (ctx.measureText(url.substr(pos, mid)).width <= maxW) lo = mid; else hi = mid - 1;
+        }
+        out.push(url.substr(pos, lo));
+        pos += lo;
+    }
+    if (pos < url.length && out.length) {
+        var last = out[out.length - 1];
+        while (last.length > 1 && ctx.measureText(last + '…').width > maxW) last = last.slice(0, -1);
+        out[out.length - 1] = last + '…';
+    }
+    return out;
+}
+
+function linkConfirmLines(ctx, env, s) {
+    if (!s.linkUrl) return null;
+    ctx.save();
+    ctx.setFont(FONT.small);
+    var lines = wrapUrl(ctx, s.linkUrl, env.w - PAD * 2, LINK_MAX_LINES);
+    ctx.restore();
+    return lines;
+}
+
+function linkConfirmButtonH(env) {
+    return Math.max(48, uiMinTouchPx(env));
+}
+
+// Banner height for the current s.linkUrl (0 without one); the same
+// arithmetic drawLinkConfirm lays out with.
+function linkConfirmHeight(ctx, env, s) {
+    var lines = linkConfirmLines(ctx, env, s);
+    if (!lines) return 0;
+    return GAP + FONT.small + GAP + lines.length * (FONT.small + 4) + GAP +
+           linkConfirmButtonH(env) + GAP + RULE;
+}
+
+// "Open this link?" + the full URL + [Open] [Dismiss], under the header.
+// Static (no blink, no timer): it stays until the user answers.
+function drawLinkConfirm(ctx, env, s, y) {
+    var lines = linkConfirmLines(ctx, env, s);
+    if (!lines) return y;
+    var lineH = FONT.small + 4;
+    ctx.setColor('#000000');
+    ctx.setFont(FONT.small, 'bold');
+    ctx.fillText(truncateText(ctx, 'Open this link from the terminal?', env.w - PAD * 2), PAD, y + GAP);
+    y += GAP + FONT.small + GAP;
+    ctx.setFont(FONT.small);
+    for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], PAD, y + i * lineH);
+    y += lines.length * lineH + GAP;
+    var width = Math.floor((env.w - PAD * 2 - GAP) / 2);
+    var height = linkConfirmButtonH(env);
+    ctx.setFont(FONT.body);
+    drawButton(ctx, env, 'Open', PAD, y, width, height, 'open_link', { filled: true });
+    ctx.setFont(FONT.body);
+    drawButton(ctx, env, 'Dismiss', PAD + width + GAP, y, width, height, 'link_dismiss');
+    y += height + GAP;
+    ctx.setColor('#000000');
+    ctx.fillRect(0, y, env.w, RULE);
+    return y + RULE;
 }
 
 var VIBE_PREFIX = '/data/data/com.vibe.os/files/usr';
@@ -1085,7 +1154,6 @@ function syncTabs(env, s, frame) {
 // stdlib drawHeader consumes; ids match the existing env.input.hit dispatch.
 function headerActions(env, s) {
     var acts = [];
-    if (s.linkUrl && intents.canOpenUrl(env)) acts.push({ label: 'Open link', id: 'open_link' });
     if (s.tabCount < MAX_TABS) acts.push({ label: 'New tab', id: 'new_tab' });
     if (s.tabCount > 1) acts.push({ label: 'Close tab', id: 'close_tab' });
     acts.push({ label: 'Keyboard', id: 'keyboard_btn' });
@@ -1611,10 +1679,13 @@ function handleTerminalKeyInput(env, s, tab, frame) {
             } else if (keyCode === KEYCODE.V) {
                 var lower = resolveShortcutKey(key);
                 pasteSeq++;
-                env.log('paste trigger #' + pasteSeq + ' key=' + key + ' keyCode=' + keyCode + ' rawKeyCode=' + rawKeyCode + ' lower=' + lower + ' alt=' + alt + ' sym=' + sym + ' command=' + command + ' ctrl=' + ctrl);
+                // Key and clipboard content stay out of logcat unless the
+                // user turned verbose logs on (a paste is often a token).
+                var verbose = verboseLogs(env);
+                if (verbose) env.log('paste trigger #' + pasteSeq + ' key=' + key + ' keyCode=' + keyCode + ' rawKeyCode=' + rawKeyCode + ' lower=' + lower + ' alt=' + alt + ' sym=' + sym + ' command=' + command + ' ctrl=' + ctrl);
                 var clip = env.clipboard && env.clipboard.get ? env.clipboard.get() : null;
                 if (clip) {
-                    env.log('paste value #' + pasteSeq + ' len=' + clip.length + ' prefix=' + clip.slice(0, 24));
+                    if (verbose) env.log('paste value #' + pasteSeq + ' len=' + clip.length + ' prefix=' + clip.slice(0, 24));
                     clip = normalizeClipboardPaste(clip);
                     frameTermPaste(frame, env, clip, tab);
                 } else {
@@ -1698,9 +1769,12 @@ function handleTerminalInput(env, frame, ev) {
     if (hit === 'hdr_menu') { s.menuOpen = !s.menuOpen; return true; }
     if (hit === 'menu_scrim') { s.menuOpen = false; return true; }
     if (s.menuOpen && key === 'Escape') { s.menuOpen = false; return claimed(); }
-    if (hit === 'open_link') {
+    // The only way a terminal-spotted URL leaves the app: the user's tap on
+    // the banner's Open. Dismiss remembers it so the same URL is not offered
+    // again.
+    if (hit === 'open_link' || hit === 'link_dismiss') {
         s.menuOpen = false;
-        if (s.linkUrl) intents.openUrl(env, s.linkUrl);
+        if (hit === 'open_link' && s.linkUrl) intents.openUrl(env, s.linkUrl);
         s.lastOpenedUrl = s.linkUrl;
         s.linkUrl = null;
         return true;
@@ -1853,18 +1927,27 @@ function termTick(env) {
     publishTerminalAgentStatus(env, s, tab, frame);
 
     if (s.keyboardOpen && env.showKeyboard) env.showKeyboard('terminal');
+    termUrls(env, s, tab, frameTermAlive(frame, env, tab) ? frameTermScreen(frame, env, tab) : null);
     return { frame: frame, tab: tab };
 }
 
-// URL detection -- auto-open OAuth. After the screen is read.
+// URL detection: an open-url request from the PTY, or an OAuth link in the
+// output, becomes s.linkUrl -- the confirm banner -- and nothing more. Runs
+// in termTick, before the header is laid out, so the banner shows on the
+// same frame.
 function termUrls(env, s, tab, screen) {
+    if (!intents.canOpenUrl(env)) {
+        // Nowhere to hand it (Kindle): drain the request, offer nothing.
+        if (env.termConsumeOpenUrl) env.termConsumeOpenUrl(tab);
+        s.linkUrl = null;
+        return;
+    }
     var pendingOpenUrl = env.termConsumeOpenUrl ? env.termConsumeOpenUrl(tab) : null;
     var nowMs = Date.now();
-    // A link already opened before this code loaded counts as handled.
+    // A link already offered before this code loaded counts as handled.
     if (s.authLatch === undefined) s.authLatch = !!s.lastOpenedUrl;
     if (pendingOpenUrl && pendingOpenUrl !== s.lastOpenedUrl && pendingOpenUrl !== s.linkUrl) {
-        if (openUrl(env, pendingOpenUrl)) s.lastOpenedUrl = pendingOpenUrl;
-        else s.linkUrl = pendingOpenUrl;
+        s.linkUrl = pendingOpenUrl;
         s.lastUrl = pendingOpenUrl;
         s.programUrlAt = nowMs;
         s.authLatch = true;
@@ -1872,28 +1955,27 @@ function termUrls(env, s, tab, screen) {
 
     // Screen-scan fallback for programs that only print their OAuth link.
     // A TUI draws a long link over several frames, so scanning every frame
-    // opened each partial prefix as its own Chrome tab (agy: three tabs in
-    // 100 ms, the last one cut short). Open only a link that is unchanged
-    // for URL_SETTLE_MS, and never when the program opened one itself
-    // (xdg-open / OSC) moments ago: that copy is exact.
+    // offered each partial prefix (agy: three in 100 ms, the last one cut
+    // short). Offer only a link that is unchanged for URL_SETTLE_MS and not
+    // cut off, and never when the program sent one itself (xdg-open / OSC):
+    // that copy is exact.
     var URL_SETTLE_MS = 800;
     var urls = findUrls(screen);
     if (urls.length > 0) {
         var lastUrl = urls[urls.length - 1];
         var isAuth = lastUrl.indexOf('/oauth') >= 0 || lastUrl.indexOf('/login') >= 0 ||
              lastUrl.indexOf('/authorize') >= 0 || lastUrl.indexOf('/auth') >= 0;
-        // authLatch: one auto-open per sign-in link on screen. The keyboard
+        // authLatch: one banner per sign-in link on screen. The keyboard
         // opening (to paste the code) resizes the PTY, the TUI redraws the
-        // link at the new width, and the rescan saw a "new" URL and bounced
-        // the user back to Chrome every time they returned.
+        // link at the new width, and the rescan saw a "new" URL and offered
+        // it again every time the user came back.
         if (isAuth && !s.authLatch && !urls.cut[urls.length - 1] && lastUrl !== s.lastOpenedUrl && lastUrl !== s.linkUrl) {
             if (s.scanUrl !== lastUrl) {
                 s.scanUrl = lastUrl;
                 s.scanUrlAt = nowMs;
                 env.timeout(URL_SETTLE_MS + 100);
             } else if (nowMs - s.scanUrlAt >= URL_SETTLE_MS) {
-                if (openUrl(env, lastUrl)) s.lastOpenedUrl = lastUrl;
-                else s.linkUrl = lastUrl;
+                s.linkUrl = lastUrl;
                 s.authLatch = true;
             }
         }
@@ -1963,15 +2045,18 @@ function termTree(env, t) {
     var headerY = uiHeaderHeight(env);
     var chromeY = headerY;
     if (failures) headerY += FONT.small + GAP * 2 + Math.max(48, uiMinTouchPx(env)) + GAP;
+    var linkY = headerY;
+    headerY += linkConfirmHeight(mc, env, s);
     s._headerY = headerY;
     var shown = overflow ? [{ icon: 'menu', id: 'hdr_menu' }] : acts;
     nodes.push(ui.canvas({
         key: 'chrome', x: 0, y: 0, w: W, h: headerY, z: 100, zones: true,
-        deps: [title, JSON.stringify(shown), failures, W],
+        deps: [title, JSON.stringify(shown), failures, s.linkUrl || '', W],
         transition: _UI_CUT,
         draw: function (c) {
             drawTerminalHeader(c, env, title, shown);
             drawAgentLaunchFailure(c, env, s, chromeY);
+            drawLinkConfirm(c, env, s, linkY);
         }
     }).enter({ opacity: 1, scale: 1 }));
 
@@ -2063,7 +2148,6 @@ function termTree(env, t) {
         draw: function (c) { drawHeaderMenu(c, env, acts, headerY); }
     }).enter({ opacity: 1, scale: 1 }));
 
-    termUrls(env, s, tab, screen);
     return ui.zstack({ key: 'term' }, nodes);
 }
 
@@ -2094,11 +2178,7 @@ function termInline(env, screen, tab, W, headerY, termH, cellH, covered, nodes, 
         for (var k in p.params) params[k] = p.params[k];
         var embedId = 'terminal:inline:' + tab + ':' + p.row + ':' + p.spec;
         params._embedId = embedId;
-        var result = takeEmbedResult(env, embedId);
-        if (result && env.termWrite) {
-            var value = result && result.value != null ? result.value : result;
-            env.termWrite(String(value) + '\r', tab);
-        }
+        writeEmbedReply(env, takeEmbedResult(env, embedId), tab);
         var renderSpec = p.spec.indexOf('(') >= 0 ? p.spec : p.spec + '()';
         nodes.push(ui.widget(renderSpec, { x: geom.x, y: r.y, w: geom.w, h: r.h, params: params,
                                            retained: true, parent: TERM_BODY }));
@@ -2216,6 +2296,7 @@ module.exports = {
         var headerY = drawTerminalHeader(ctx, env, title,
             overflow ? [{ icon: 'menu', id: 'hdr_menu' }] : acts);
         headerY = drawAgentLaunchFailure(ctx, env, s, headerY);
+        headerY = drawLinkConfirm(ctx, env, s, headerY);
         s._headerY = headerY;  // inline-focus tap math (next frame) needs the body top
 
         var keyboardInset = env.system && env.system.keyboardInset ? env.system.keyboardInset : 0;
@@ -2261,8 +2342,6 @@ module.exports = {
 
         // Overflow menu overlay — drawn last so it sits above terminal + pager.
         if (overflow && s.menuOpen) drawHeaderMenu(ctx, env, acts, headerY);
-
-        termUrls(env, s, tab, screen);
     },
 
     destroy(env) {

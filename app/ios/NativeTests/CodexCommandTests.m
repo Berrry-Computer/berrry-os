@@ -109,7 +109,7 @@
 
     [self send:@"codex login --with-api-key\r" terminal:terminal];
     [self read:terminal until:@"Reading API key from stdin" timeout:60];
-    [self send:@"sk-berrry-test-0000000000\n\x04" terminal:terminal];
+    [self send:@"sk-berrry-test-0000000000\n\x04" terminal:terminal];  // fake, test only
     output = [self read:terminal until:@"\r\n$ " timeout:60];
     XCTAssertTrue([output containsString:@"API key saved"], @"%@", output);
     NSString *auth = [NSString stringWithContentsOfFile:self.authFile encoding:NSUTF8StringEncoding error:nil];

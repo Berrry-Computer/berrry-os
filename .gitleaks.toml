@@ -1,0 +1,61 @@
+# gitleaks config: the default rules, plus exact allowlists for the fake
+# credentials the test suites need. Each entry pins a file AND the literal
+# fake value (condition = "AND"), so a real key added to the same file, or the
+# same fake string anywhere else, is still reported.
+#
+#   gitleaks git --config .gitleaks.toml --log-opts=--all .   # whole history
+#   gitleaks dir --config .gitleaks.toml .                     # working tree
+#
+# Run it before every release (docs/releases.md). Add an entry here only for
+# a value that is fake, and mark it "fake, test only" where it is defined.
+
+title = "Berrry OS gitleaks config"
+
+[extend]
+useDefault = true
+
+# Claude Code tests: the mock-server bench key and the invalid-key / OAuth
+# fixtures. None of these were ever valid credentials.
+[[allowlists]]
+description = "Claude test fixtures (fake, test only)"
+condition = "AND"
+paths = ['''^app/ios/NativeTests/ClaudeCommandTests\.m$''']
+regexes = [
+  '''sk-ant-bench-not-a-real-key''',
+  '''sk-ant-dummy-not-a-key''',
+  '''sk-ant-oat01-bogus''',
+  '''sk-ant-ort01-bogus''',
+]
+
+# The bench key also appears in the bare-metal installer and its doc.
+[[allowlists]]
+description = "Bare-metal Claude bench key (fake, test only)"
+condition = "AND"
+paths = [
+  '''^tools/baremetal/claude/install\.sh$''',
+  '''^docs/baremetal-claude\.md$''',
+]
+regexes = ['''sk-ant-bench-not-a-real-key''']
+
+[[allowlists]]
+description = "Codex login test key (fake, test only)"
+condition = "AND"
+paths = ['''^app/ios/NativeTests/CodexCommandTests\.m$''']
+regexes = ['''sk-berrry-test-0000000000''']
+
+[[allowlists]]
+description = "gh bogus token (fake, test only)"
+condition = "AND"
+paths = ['''^app/ios/NativeTests/GhCommandTests\.m$''']
+regexes = ['''ghp_berrryBogusToken000000000000000000000''']
+
+# Throwaway RSA / EC keys generated with openssl for the crypto builtins test.
+# Matched by the first bytes of each key body, not by "PRIVATE KEY".
+[[allowlists]]
+description = "claude-host builtins test keys (fake, test only)"
+condition = "AND"
+paths = ['''^tools/ios/claude-host-builtins-test\.js$''']
+regexes = [
+  '''MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDjvBVpIr5y90PS''',
+  '''MHcCAQEEILn8AE9XNFNOW0hlwsM''',
+]

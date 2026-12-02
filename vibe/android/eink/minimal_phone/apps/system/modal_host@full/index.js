@@ -174,8 +174,7 @@ module.exports = {
     var result = takeEmbedResult(env, embedId);
     if (result) {
       var value = result && result.value != null ? result.value : result;
-      if (data.tab != null && env.termWrite) env.termWrite(String(value) + '\r', data.tab);
-      else {
+      if (!writeEmbedReply(env, result, data.tab)) {
         var token = cp._resultToken || cp.resultToken || data.resultToken;
         if (token) env.cacheShared('_result:' + token, { v: value });
       }

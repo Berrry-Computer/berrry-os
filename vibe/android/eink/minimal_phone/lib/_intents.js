@@ -8,10 +8,6 @@
 //
 //   canOpenUrl(env)            -> bool  a browser / handler exists
 //   openUrl(env, url)          -> bool  handed off (false: nowhere to send it)
-//   autoOpenUrl(env, url)      -> bool  open a URL the user did NOT tap (an
-//                                       OAuth link spotted in terminal output).
-//                                       Android only: on iOS a handoff leaves
-//                                       the app, which must stay a user choice.
 //   canOpenLink(env)           -> bool  openLink has somewhere to go
 //   openLink(env, url)         -> bool  a link the user tapped: Berrry's own
 //                                       Browser, or the OS handler when
@@ -54,12 +50,6 @@ function openUrl(env, url) {
   if (!url) return false;
   if (nativeUrl(env)) { env.openUrl(url); return true; }
   if (!jni(env)) return false;
-  android.openUrl(env, url);
-  return true;
-}
-
-function autoOpenUrl(env, url) {
-  if (!url || nativeUrl(env) || !jni(env)) return false;
   android.openUrl(env, url);
   return true;
 }
@@ -210,7 +200,6 @@ function composeSms(env, number) {
 module.exports = {
   canOpenUrl: canOpenUrl,
   openUrl: openUrl,
-  autoOpenUrl: autoOpenUrl,
   canOpenLink: canOpenLink,
   openLink: openLink,
   openPlace: openPlace,

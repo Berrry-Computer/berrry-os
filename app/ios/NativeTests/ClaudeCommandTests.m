@@ -156,6 +156,7 @@ static NSString *Plain(NSString *text) {
     [NSFileManager.defaultManager createDirectoryAtPath:config withIntermediateDirectories:YES attributes:nil error:nil];
     NSMutableDictionary *extra = [@{@"CLAUDE_CONFIG_DIR": config, @"DISABLE_AUTOUPDATER": @"1", @"DISABLE_TELEMETRY": @"1",
                                     @"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": @"1", @"DISABLE_ERROR_REPORTING": @"1"} mutableCopy];
+    // fake, test only: the mock server accepts any key (.gitleaks.toml allowlists it).
     if (mock.length) { extra[@"ANTHROPIC_BASE_URL"] = mock; extra[@"ANTHROPIC_API_KEY"] = @"sk-ant-bench-not-a-real-key"; }
     for (NSArray<NSString *> *args in scenarios) {
         for (int i = 0; i <= runs; i++) {  // run 0 warms the file cache
@@ -212,7 +213,7 @@ static long benchResidentMB(void) {
     [NSFileManager.defaultManager removeItemAtPath:root error:nil];
     [NSFileManager.defaultManager createDirectoryAtPath:config withIntermediateDirectories:YES attributes:nil error:nil];
     [NSFileManager.defaultManager createDirectoryAtPath:work withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString *key = @"sk-ant-bench-not-a-real-key";
+    NSString *key = @"sk-ant-bench-not-a-real-key";  // fake, test only
     NSDictionary *trusted = @{@"hasTrustDialogAccepted": @YES, @"hasCompletedProjectOnboarding": @YES};
     NSMutableDictionary *projects = [NSMutableDictionary dictionary];
     projects[work] = trusted; projects[work.stringByResolvingSymlinksInPath] = trusted;
@@ -531,6 +532,7 @@ static long benchResidentMB(void) {
     BerrryTerminalSession *terminal = [[BerrryTerminalSession alloc] initWithDirectory:NSTemporaryDirectory()];
     [self read:terminal until:@"\r\n$ " seconds:5];
     NSString *config = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
+    // fake, test only: the key must be rejected.
     for (NSString *assignment in @[@"ANTHROPIC_API_KEY=sk-ant-dummy-not-a-key", [@"CLAUDE_CONFIG_DIR=" stringByAppendingString:config], @"CLAUDE_HOST_TRACE=1"]) {
         [self type:[NSString stringWithFormat:@"export %@\r", assignment] terminal:terminal];
         [self read:terminal until:@"\r\n$ " seconds:5];
@@ -577,6 +579,7 @@ static long benchResidentMB(void) {
     [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *debug = [dir stringByAppendingPathComponent:@"debug.txt"];
     int status = -1;
+    // fake, test only: the dummy key must be rejected.
     NSString *out = [self runJob:@[@"claude", @"-p", @"hi", @"--debug-file", debug]
                      environment:@{@"ANTHROPIC_API_KEY": @"sk-ant-dummy-not-a-key", @"CLAUDE_CONFIG_DIR": [dir stringByAppendingPathComponent:@"config"]}
                           status:&status seconds:180];
@@ -623,6 +626,7 @@ static long benchResidentMB(void) {
     XCTAssertTrue([out containsString:@"status code 4"], @"%@", out);
 
     long long expires = (long long)(NSDate.date.timeIntervalSince1970 * 1000) + 3600000;
+    // fake, test only: bogus OAuth tokens in the credentials-file shape.
     NSString *json = [NSString stringWithFormat:@"{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-oat01-bogus\",\"refreshToken\":\"sk-ant-ort01-bogus\",\"expiresAt\":%lld,\"scopes\":[\"user:inference\",\"user:profile\"],\"subscriptionType\":\"pro\"}}", expires];
     [NSFileManager.defaultManager createDirectoryAtPath:config withIntermediateDirectories:YES attributes:nil error:nil];
     XCTAssertTrue([json writeToFile:[config stringByAppendingPathComponent:@".credentials.json"] atomically:YES encoding:NSUTF8StringEncoding error:nil]);

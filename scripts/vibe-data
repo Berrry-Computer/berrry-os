@@ -340,6 +340,28 @@ function releaseLock() {
   try { fs.rmdirSync(LOCK_DIR); } catch {}
 }
 
+// ---- --pull destinations ----------------------------------------------------
+// Every name --pull writes under comes from the device's reply, which a
+// compromised device or (with --host) anyone on the network can forge. Only
+// its basename is used, and the result must resolve to a file directly inside
+// dir; anything else is refused instead of written.
+function pullTarget(dir, name) {
+  const base = path.basename(String(name == null ? '' : name));
+  if (!base || base === '.' || base === '..') throw new Error(`refusing to write a file named ${JSON.stringify(String(name))}`);
+  const root = path.resolve(dir);
+  const local = path.resolve(root, base);
+  if (path.dirname(local) !== root) throw new Error(`refusing to write outside ${root}: ${JSON.stringify(String(name))}`);
+  return local;
+}
+
+// The device-side file a reply's data.path names: data-dir relative, no
+// absolute path and no '..' segment.
+function pullSource(rel) {
+  const r = String(rel == null ? '' : rel);
+  if (!r || r.startsWith('/') || r.split(/[\\/]/).includes('..')) throw new Error(`refusing to pull ${JSON.stringify(r)}: not a data-dir relative path`);
+  return r;
+}
+
 // ---- transports -------------------------------------------------------------
 // local: this filesystem (on-device). ios: afcclient into the app container
 // (each call ~1 s over USB). adb: adb push/shell/pull from a dev machine.
@@ -391,7 +413,8 @@ function makeTransport(args) {
       },
       removeReply() { try { afc('rm', `${IOS_DATA}/claude-reply.json`); } catch {} },
       pull(rel, dir) {
-        const local = path.join(dir, path.basename(rel));
+        rel = pullSource(rel);
+        const local = pullTarget(dir, rel);
         fs.mkdirSync(dir, { recursive: true });
         if (!get(`${IOS_DATA}/${rel}`, local)) throw new Error(`not on the device: ${IOS_DATA}/${rel}`);
         return local;
@@ -420,7 +443,8 @@ function makeTransport(args) {
       },
       removeReply() { try { adb('shell', `rm -f '${ADB_ROOT}/claude-reply.json'`); } catch {} },
       pull(rel, dir) {
-        const local = path.join(dir, path.basename(rel));
+        rel = pullSource(rel);
+        const local = pullTarget(dir, rel);
         fs.mkdirSync(dir, { recursive: true });
         adb('pull', `${ADB_ROOT}/data/${rel}`, local);
         return local;
@@ -439,7 +463,8 @@ function makeTransport(args) {
     readReply() { return fs.existsSync(REPLY_PATH) ? fs.readFileSync(REPLY_PATH, 'utf8') : null; },
     removeReply() { try { fs.unlinkSync(REPLY_PATH); } catch {} },
     pull(rel, dir) {
-      const local = path.join(dir, path.basename(rel));
+      rel = pullSource(rel);
+      const local = pullTarget(dir, rel);
       fs.mkdirSync(dir, { recursive: true });
       fs.copyFileSync(path.join(VIBE_ROOT, 'data', rel), local);
       return local;
@@ -567,8 +592,8 @@ function inlineBytes(data, dir) {
     if (typeof v.$bytes === 'string') {
       const buf = Buffer.from(v.$bytes, 'base64');
       if (!dir) return `<${buf.length} bytes inline; --pull DIR writes them>`;
+      const local = pullTarget(dir, nameFor(parent, key));
       fs.mkdirSync(dir, { recursive: true });
-      const local = path.join(dir, nameFor(parent, key));
       fs.writeFileSync(local, buf);
       n += 1;
       if (!first) first = local;
