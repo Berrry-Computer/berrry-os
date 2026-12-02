@@ -1,24 +1,28 @@
-/* engine/bridge_net.c -- the vibe-data bridge over the network.
+/* engine/bridge_net.c -- the control protocol over TCP.
  *
- * The file transport (claude-query.json -> __bus "claude_query" ->
- * services/claude_bridge -> claude-reply.json) costs a USB file copy per
- * request on a remote device (afcclient: seconds). This is the same request
- * over one HTTP/1.1 connection:
+ * One port, two protocols, told apart by the first byte a client sends:
  *
- *   POST /query  Authorization: Bearer <token>
- *   {"reqId", "provider", "method", "args"}
- *   -> 200 {"reqId", "ok", "data", "error", "ts"}   (Connection: close)
+ *   '{'   BCP, the Berrry Control Protocol (engine/bcp.c,
+ *         docs/control-protocol.md): the connection is handed to bcp.c,
+ *         whose first request must be {"method":"auth","params":{"token"}}.
+ *   POST  the old HTTP form, kept for one release (vibe-data before BCP):
+ *           POST /query  Authorization: Bearer <token>
+ *           {"reqId", "provider", "method", "args"}
+ *           -> 200 {"reqId", "ok", "data", "error", "ts"}   (Connection: close)
  *
  * OFF unless a host starts it and the configuration names a port:
  * BERRRY_BRIDGE_PORT=N (Android maps setprop debug.vibe.bridge_port N onto
- * it), or, where the host allows it, a <data>/bridge.conf ("port=N" lines).
- * BERRRY_BRIDGE_BIND / bind=: lan (0.0.0.0, the default once enabled),
- * local (127.0.0.1) or an IPv4 address.
+ * it), or, where the host allows it, a <conf>/bridge.conf ("port=N" lines).
+ * BERRRY_BRIDGE_BIND / bind=: local (127.0.0.1, the default), lan (0.0.0.0:
+ * every interface, said loudly on start) or an IPv4 address.
  *
  * Every start mints a 256-bit token from /dev/urandom and writes
- * {port, bind, token} to <data>/bridge.json (0600, removed on stop); it is
- * logged nowhere. A request without the right token (constant-time compare)
- * gets 401 before its body is read. Requests are capped (8 KB of headers,
+ * {port, bind, token} to <info>/bridge.json (0600, removed on stop); hosts
+ * point <info> at private storage (Android files/, iOS Library/). It is
+ * logged nowhere. An HTTP request without the right token (constant-time
+ * compare) gets 401 before its body is read; one whose Host is a DNS name
+ * other than localhost gets 403 (a page in a browser on this device or LAN
+ * cannot get here by DNS rebinding). Requests are capped (8 KB of headers,
  * 1 MB body, 5 s to arrive, 4 connections, 60 s for the reply).
  *
  * Threads: one listener + one thread per connection; none of them runs JS.
@@ -80,7 +84,6 @@ static int g_running;
 static volatile int g_stop;
 static int g_listen_fd = -1;
 static int g_stop_pipe[2] = { -1, -1 };   /* readable once stopping */
-static int g_wake_pipe[2] = { -1, -1 };   /* a byte per queued query */
 static unsigned g_next_id = 1;
 static char g_token[BRIDGE_TOKEN_BYTES * 2 + 1];
 static char *g_info_path;
@@ -97,14 +100,21 @@ static void set_cloexec(int fd) {
 }
 
 static int ct_token_eq(const char *got, size_t len) {
-    /* Constant-time in the token: always 64 rounds, length folded in. */
+    /* Constant-time in the token: always 64 rounds, length folded in. The
+     * accumulator is volatile so the compiler cannot turn the loop into an
+     * early exit. */
     size_t want = strlen(g_token);
-    unsigned diff = (unsigned)(len ^ want);
+    volatile unsigned diff = (unsigned)(len ^ want);
     for (size_t i = 0; i < want; i++) {
         unsigned char c = len ? (unsigned char)got[i % len] : 0;
         diff |= (unsigned)(c ^ (unsigned char)g_token[i]);
     }
     return diff == 0 && want > 0;
+}
+
+/* BCP's "auth" (bcp.c) checks the same token. */
+int berrry_bridge_net_token_ok(const char *got, size_t len) {
+    return g_running && got && ct_token_eq(got, len);
 }
 
 /* ---- config ------------------------------------------------------------ */
@@ -142,12 +152,14 @@ static void read_conf(const char *data_dir, int *port, char *bind, size_t bind_l
     free(text);
 }
 
+/* Loopback unless the configuration asks for the LAN by name. (When the
+ * Normal/Dev modes land, "lan" is honoured in Dev mode only.) */
 static int resolve_bind(const char *name, struct in_addr *out) {
-    if (!name || !*name || strcmp(name, "lan") == 0 || strcmp(name, "any") == 0) {
+    if (name && (strcmp(name, "lan") == 0 || strcmp(name, "any") == 0)) {
         out->s_addr = htonl(INADDR_ANY);
         return 0;
     }
-    if (strcmp(name, "local") == 0 || strcmp(name, "loopback") == 0) {
+    if (!name || !*name || strcmp(name, "local") == 0 || strcmp(name, "loopback") == 0) {
         out->s_addr = htonl(INADDR_LOOPBACK);
         return 0;
     }
@@ -286,19 +298,64 @@ static const char *header(const char *buf, size_t end, const char *name, size_t 
     return NULL;
 }
 
-static void wake_js(void) {
-    if (g_wake_pipe[1] >= 0) {
-        char b = 1;
-        ssize_t w = write(g_wake_pipe[1], &b, 1);
-        (void)w;
+static void wake_js(void) { berrry_bridge_wake(); }
+
+/* Host: an IP literal (v4 or [v6]) or localhost, with an optional port. A
+ * DNS name is how a web page would reach us after rebinding its own name to
+ * this address; no legitimate client sends one. */
+static int host_ok(const char *v, size_t n) {
+    if (!v || !n || n > 255) return 0;
+    char h[256];
+    memcpy(h, v, n);
+    h[n] = '\0';
+    char *colon = NULL;
+    if (h[0] == '[') {
+        char *rb = strchr(h, ']');
+        if (!rb) return 0;
+        if (rb[1] == ':') colon = rb + 1;
+        else if (rb[1]) return 0;
+        *rb = '\0';
+        struct in6_addr a6;
+        if (inet_pton(AF_INET6, h + 1, &a6) != 1) return 0;
+    } else {
+        colon = strchr(h, ':');
+        if (colon) *colon = '\0';
+        struct in_addr a4;
+        if (strcasecmp(h, "localhost") != 0 && inet_pton(AF_INET, h, &a4) != 1) return 0;
     }
-    const BerrryHost *h = berrry_engine_host();
-    if (h && h->bridge_wake) h->bridge_wake();
+    if (colon) {
+        const char *p = colon + 1;
+        if (!*p) return 0;
+        for (; *p; p++) if (*p < '0' || *p > '9') return 0;
+    }
+    return 1;
+}
+
+/* BCP or HTTP? Peek at the first byte; '{' hands the connection to bcp.c.
+ * 1: handed over (the fd is bcp.c's now), 0: HTTP, -1: nothing arrived. */
+static int sniff_bcp(BridgeConn *c, long long deadline) {
+    for (;;) {
+        long long left = deadline - monotonic_ms();
+        if (left <= 0) return -1;
+        struct pollfd pf[2] = { { c->fd, POLLIN, 0 }, { g_stop_pipe[0], POLLIN, 0 } };
+        int pr = poll(pf, 2, (int)left);
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr <= 0 || (pf[1].revents & POLLIN)) return -1;
+        char b = 0;
+        ssize_t n = recv(c->fd, &b, 1, MSG_PEEK);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        if (n <= 0) return -1;
+        if (b != '{') return 0;
+        if (berrry_bcp_adopt(c->fd) != 0) return -1;
+        c->fd = -1;
+        return 1;
+    }
 }
 
 static void serve(BridgeConn *c) {
-    int fd = c->fd;
     long long deadline = monotonic_ms() + BRIDGE_READ_MS;
+    if (sniff_bcp(c, deadline) != 0) return;
+    int fd = c->fd;
     char *head = (char *)malloc(BRIDGE_MAX_HEADER);
     if (!head) return;
     size_t hend = 0;
@@ -327,6 +384,13 @@ static void serve(BridgeConn *c) {
         free(head);
         return;
     }
+    size_t hl = 0;
+    const char *hv = header(head, hend, "Host", &hl);
+    if (hv && !host_ok(hv, hl)) {
+        respond_error(fd, 403, "Forbidden", "Host must be an IP address or localhost");
+        free(head);
+        return;
+    }
     size_t cl_len = 0;
     const char *cl = header(head, hend, "Content-Length", &cl_len);
     if (!cl) { respond_error(fd, 411, "Length Required", "Content-Length required"); free(head); return; }
@@ -334,9 +398,13 @@ static void serve(BridgeConn *c) {
     if (cl_len == 0 || cl_len >= sizeof(num)) { respond_error(fd, 400, "Bad Request", "bad Content-Length"); free(head); return; }
     memcpy(num, cl, cl_len);
     num[cl_len] = '\0';
+    /* Digits only: strtoull would take "12abc" as 12, " 12" or "+12" too. */
+    for (size_t i = 0; i < cl_len; i++) {
+        if (num[i] < '0' || num[i] > '9') { respond_error(fd, 400, "Bad Request", "bad Content-Length"); free(head); return; }
+    }
     char *end = NULL;
     unsigned long long body_len = strtoull(num, &end, 10);
-    if (!end || *end || num[0] == '-') { respond_error(fd, 400, "Bad Request", "bad Content-Length"); free(head); return; }
+    if (!end || *end) { respond_error(fd, 400, "Bad Request", "bad Content-Length"); free(head); return; }
     if (body_len > BRIDGE_MAX_BODY) { respond_error(fd, 413, "Payload Too Large", "body over 1 MB"); free(head); return; }
     if (body_len == 0) { respond_error(fd, 400, "Bad Request", "empty body"); free(head); return; }
     char *body = (char *)malloc((size_t)body_len + 1);
@@ -389,8 +457,10 @@ static void serve(BridgeConn *c) {
 static void *conn_main(void *arg) {
     BridgeConn *c = (BridgeConn *)arg;
     serve(c);
-    shutdown(c->fd, SHUT_RDWR);
-    close(c->fd);
+    if (c->fd >= 0) {   /* -1: handed over to bcp.c */
+        shutdown(c->fd, SHUT_RDWR);
+        close(c->fd);
+    }
     pthread_mutex_lock(&g_lock);
     c->fd = -1;
     c->state = SLOT_EXITED;
@@ -498,37 +568,35 @@ static void close_pipe(int p[2]) {
     p[0] = p[1] = -1;
 }
 
-int berrry_bridge_net_start(const char *data_dir, int allow_conf_file) {
+int berrry_bridge_net_start(const char *conf_dir, const char *info_dir, int allow_conf_file) {
     if (g_running) return 1;
     int port = parse_port(getenv("BERRRY_BRIDGE_PORT"));
     char bind[64] = "";
     if (getenv("BERRRY_BRIDGE_BIND")) snprintf(bind, sizeof(bind), "%s", getenv("BERRRY_BRIDGE_BIND"));
-    if (!port && allow_conf_file && data_dir) read_conf(data_dir, &port, bind, sizeof(bind));
+    if (!port && allow_conf_file && conf_dir) read_conf(conf_dir, &port, bind, sizeof(bind));
     if (!port) return 0;
-    if (!data_dir) { fprintf(stderr, "bridge: no data dir for the token; not started\n"); return -1; }
+    if (!info_dir) { fprintf(stderr, "bridge: no private dir for the token; not started\n"); return -1; }
     struct in_addr probe;
     if (resolve_bind(bind, &probe) != 0) { fprintf(stderr, "bridge: bad bind '%s'\n", bind); return -1; }
-    char shown[INET_ADDRSTRLEN] = "0.0.0.0";
+    char shown[INET_ADDRSTRLEN] = "127.0.0.1";
     inet_ntop(AF_INET, &probe, shown, sizeof(shown));
     snprintf(g_bind, sizeof(g_bind), "%s", shown);
     g_port = port;
     if (make_token() != 0) { fprintf(stderr, "bridge: no randomness; not started\n"); return -1; }
     free(g_info_path);
-    g_info_path = join_path(data_dir, "bridge.json");
+    mkdir(info_dir, 0700);
+    g_info_path = join_path(info_dir, "bridge.json");
     g_stop = 0;
-    if (pipe(g_stop_pipe) != 0 || pipe(g_wake_pipe) != 0) {
+    if (pipe(g_stop_pipe) != 0) {
         close_pipe(g_stop_pipe);
-        close_pipe(g_wake_pipe);
         return -1;
     }
-    for (int i = 0; i < 2; i++) { set_cloexec(g_stop_pipe[i]); set_cloexec(g_wake_pipe[i]); }
-    set_nonblock(g_wake_pipe[0]);
-    set_nonblock(g_wake_pipe[1]);
+    for (int i = 0; i < 2; i++) set_cloexec(g_stop_pipe[i]);
+    (void)berrry_bridge_wake_fd();   /* the shared JS wake exists before a query can */
     g_listen_fd = open_listener();
     if (g_listen_fd < 0) {
         fprintf(stderr, "bridge: cannot listen on %s:%d: %s\n", g_bind, g_port, strerror(errno));
         close_pipe(g_stop_pipe);
-        close_pipe(g_wake_pipe);
         return -1;
     }
     if (write_info() != 0) {
@@ -536,7 +604,6 @@ int berrry_bridge_net_start(const char *data_dir, int allow_conf_file) {
         close(g_listen_fd);
         g_listen_fd = -1;
         close_pipe(g_stop_pipe);
-        close_pipe(g_wake_pipe);
         return -1;
     }
     memset(g_conn, 0, sizeof(g_conn));
@@ -545,11 +612,13 @@ int berrry_bridge_net_start(const char *data_dir, int allow_conf_file) {
         close(g_listen_fd);
         g_listen_fd = -1;
         close_pipe(g_stop_pipe);
-        close_pipe(g_wake_pipe);
         return -1;
     }
     g_running = 1;
     printf("bridge: listening on %s:%d (token in %s)\n", g_bind, g_port, g_info_path);
+    if (probe.s_addr != htonl(INADDR_LOOPBACK))
+        printf("bridge: WARNING: reachable from the network on port %d; anyone on it can try the token, "
+               "and requests cross it unencrypted. Turn it off when done.\n", g_port);
     fflush(stdout);
     return 1;
 }
@@ -567,13 +636,15 @@ void berrry_bridge_net_stop(void) {
     if (g_listen_fd >= 0) close(g_listen_fd);
     g_listen_fd = -1;
     close_pipe(g_stop_pipe);
-    close_pipe(g_wake_pipe);
     if (g_info_path) unlink(g_info_path);
     memset(g_token, 0, sizeof(g_token));
     g_running = 0;
 }
 
-int berrry_bridge_net_wake_fd(void) { return g_running ? g_wake_pipe[0] : -1; }
+/* Shared with bcp.c: readable when anything waits for the JS thread. */
+int berrry_bridge_net_wake_fd(void) {
+    return g_running || berrry_bcp_running() ? berrry_bridge_wake_fd() : -1;
+}
 
 int berrry_bridge_net_pending(void) {
     if (!g_running) return 0;
@@ -669,10 +740,26 @@ static JSValue js_bridge_base64(JSContext *ctx, JSValueConst this_val, int argc,
     return s;
 }
 
+/* __bridgeInfo() -> {port, bind, token} or null when the TCP side is off.
+ * Only for callers who already proved who they are (a BCP peer the kernel
+ * vouched for, the iOS Documents query only a paired Mac can write): this
+ * is how a Mac learns the token without it sitting on shared storage. */
+static JSValue js_bridge_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val; (void)argc; (void)argv;
+    if (!g_running) return JS_NULL;
+    JSValue o = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, o, "port", JS_NewInt32(ctx, g_port));
+    JS_SetPropertyStr(ctx, o, "bind", JS_NewString(ctx, g_bind));
+    JS_SetPropertyStr(ctx, o, "token", JS_NewString(ctx, g_token));
+    return o;
+}
+
 static void install_globals(JSContext *ctx) {
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue have = JS_GetPropertyStr(ctx, global, "__bridgeReply");
     if (!JS_IsFunction(ctx, have)) {
+        JS_SetPropertyStr(ctx, global, "__bridgeInfo",
+                          JS_NewCFunction(ctx, js_bridge_info, "__bridgeInfo", 0));
         JS_SetPropertyStr(ctx, global, "__bridgeReply",
                           JS_NewCFunction(ctx, js_bridge_reply, "__bridgeReply", 2));
         JS_SetPropertyStr(ctx, global, "__bridgeBase64",
@@ -680,6 +767,7 @@ static void install_globals(JSContext *ctx) {
     }
     JS_FreeValue(ctx, have);
     JS_FreeValue(ctx, global);
+    berrry_bcp_install_globals(ctx);
 }
 
 int berrry_bridge_subscribed(JSContext *ctx) {
@@ -741,12 +829,11 @@ int berrry_bridge_dispatch(JSContext *ctx, JSValue query) {
 }
 
 int berrry_bridge_net_drain(JSContext *ctx, JSValueConst env_proto, const char *module_root) {
-    if (!g_running || !ctx) return 0;
-    if (g_wake_pipe[0] >= 0) {
-        char sink[64];
-        while (read(g_wake_pipe[0], sink, sizeof(sink)) > 0) {}
-    }
-    int done = 0;
+    if (!ctx || (!g_running && !berrry_bcp_running())) return 0;
+    berrry_bridge_wake_clear();
+    /* BCP first (engine/bcp.c): the unix socket and adopted TCP connections. */
+    int done = berrry_bcp_drain(ctx, env_proto, module_root);
+    if (!g_running) return done;
     for (;;) {
         unsigned id = 0;
         char *body = NULL;

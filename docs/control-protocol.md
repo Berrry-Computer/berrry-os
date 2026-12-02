@@ -1,0 +1,168 @@
+# The Berrry Control Protocol (BCP)
+
+One way for anything outside the app to drive it: `vibe-data`, an agent in
+the terminal, a Mac over adb, usbmux or Wi-Fi. It replaces the trigger files
+on shared storage (`claude-query.json`, `testbed.json`, `term_dump_req`,
+`.agent-handoff.json`), which any app with storage access could write and read.
+
+Code: `engine/bcp.c` (framing, sockets, auth, dispatch), `engine/bridge_net.c`
+(the TCP port), `services/claude_bridge/index.js` (the methods),
+`app/jni/host_android.c` (`android_bcp_method`: `testbed.render`), the client
+`scripts/vibe-data`. Tests: `scripts/test-android-host.sh`.
+
+## Wire format
+
+Newline-delimited JSON over a stream socket, UTF-8, one object per line.
+
+```
+-> {"id":7,"method":"location.get","params":{"src":"gps"}}
+<- {"id":7,"result":{"lat":37.78,"lon":-122.41,...}}
+
+-> {"id":8,"method":"contacts.list","params":{"search":"zz"}}
+<- {"id":8,"error":{"code":"failed","message":"needs Android JNI"}}
+
+-> {"id":9,"method":"subscribe","params":{"events":["terminal_bell"]}}
+<- {"id":9,"result":{"events":["terminal_bell"]}}
+<- {"event":"terminal_bell","data":{"tab":2}}
+```
+
+- `id`: a number, string or null, echoed in the answer. Several requests may
+  be in flight on one connection (up to 64); answers come in completion order,
+  so match them by id.
+- `method`: a string. `params`: an object, or absent (= `{}`).
+- An answer has `result` or `error`, never both. `error` is
+  `{code, message}`.
+- A pushed event has `event` and `data` and no `id`.
+- Blank lines are ignored (keep-alives). A line is at most 1 MB (4 KB before
+  auth). Bytes in a result (a provider returning a `Uint8Array`) travel as
+  `{"$bytes": "<base64>", "length": n}`.
+- There is no reply path to name: an answer goes back on the connection the
+  request came in on. A `_reply` field anywhere in a request is just data.
+
+## Methods
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `<provider>.<method>` | the provider's args | the provider's data. Providers: `data/providers/<name>/` (location, contacts, calendar, sms, calllog, fs, system, updater, vibrate, audio, venues, clipboard, food, jobs, wine, office, calls) |
+| `hello` | | `{protocol: 1, server, methods, providers, peer: {transport, uid?}, legacyFiles}` |
+| `subscribe` / `unsubscribe` | `{events: [name, ...]}` | `{events}` this connection now gets. Any `__bus` event except `bcp_request`/`claude_query`; e.g. `terminal_bell`, `app_pause`, `app_resume` |
+| `terminal.dump` | `{tab?}` | `{tabs: [{tab, alive, lines}]}`, trailing blanks trimmed; every live tab without `tab` |
+| `terminal.handoff` | `{provider: claude\|codex\|fx\|shell, action: resume\|new, sessionId, prompt?, cwd?, command? (shell), open?}` | `{queued, provider, action, sessionId, ts}`. Hands the session to app.terminal (in memory, `lib/_agents.js`) and pushes the terminal unless `open: false` (it pushes even when the terminal is on top already: no nav-top query exists) |
+| `terminal.open` | | `{opened: true}` |
+| `testbed.render` | `{spec, state?: path \| object, output?}` | `{path, width, height}`. Android only. Renders `spec` full screen through the live app into a PNG; paths must be under `VIBE_ROOT` |
+| `bridge.info` | | `{port, bind, token}` of the TCP side, or null when it is off. This is how a Mac learns the token over a channel that is already trusted |
+| `auth` | `{token}` | `{}` (TCP only; see below) |
+
+Error codes: `parse_error` (not JSON), `invalid_request` (not an object, no
+method), `invalid_params`, `unknown_method`, `denied` (uid or token), `busy`
+(16 connections), `too_large`, `failed` (the method threw or rejected; the
+message says why), `unavailable` (the bridge service is not running yet),
+`internal`. A refusal before any request was read has `id: null` and the
+connection closes after it.
+
+Subscriptions are JS state in the bridge service: a hot reload drops them
+(the connection stays; subscribe again). Events pushed to a connection that
+stopped reading pile up to 48 MB, then the connection is closed.
+
+## Transports and who may talk
+
+```
+                         +----------------- app process ----------------+
+ adb forward ---\        |  I/O thread (bcp.c)       JS thread           |
+ vibe-data -----+-> unix |  accept, uid check,  -->  JS_ParseJSON ->     |
+ (on device)    |  @berrry.com.vibe.os  read lines   auth / host method / |
+                |        |  write answers  <------   claude_bridge       |
+ iproxy --------+-> TCP  |  bridge_net.c: '{' -> bcp.c, POST -> HTTP      |
+ Wi-Fi ---------/        +-----------------------------------------------+
+```
+
+**Unix socket (Android, Kindle).** Abstract, so nothing on disk and nothing
+to chmod: Android `@berrry.com.vibe.os` (named after the package so a second
+install does not collide; `BCP_SOCKET_NAME` in `app/jni/paths.h`), Kindle
+`@berrry.kindle` (`BERRRY_BCP_SOCKET` renames it, `off` disables; the Mac
+host runner has no abstract sockets and listens only when given a path). The
+kernel reports the peer's uid (`SO_PEERCRED`); only listed uids get in, no
+token: Android the app's own uid, 2000 (adb shell, and adbd behind
+`adb forward ... localabstract:`) and 0; Kindle 0 and its own. Another app
+gets `{"id":null,"error":{"code":"denied","message":"uid N not allowed"}}`
+and the connection closes. Limit: an abstract name is first come, first
+served; a process that binds it first (before the app starts) squats it.
+The app logs `control socket ...: not listening` then, and a client that
+reaches the squatter gets whatever it answers. The uid check protects the
+app, not the client: do not send secrets to a socket you have not
+`hello`-checked if that matters.
+
+**TCP (iOS, and opt-in everywhere).** `engine/bridge_net.c` listens on one
+port and sniffs the first byte: `{` hands the connection to BCP, `POST` is
+the old HTTP form (kept for one release). The first BCP request must be
+`{"method":"auth","params":{"token":...}}`; until then only one line of at
+most 4 KB is read, nothing is dispatched, and 5 s without auth closes the
+connection. A client may pipeline requests after the auth line; they wait
+for the auth answer.
+
+- Bind: `127.0.0.1` unless the configuration says `bind=lan` (or an
+  address). Android: `setprop debug.vibe.bridge_port N` (+
+  `debug.vibe.bridge_bind lan`), only adb shell can set those; iOS: on by
+  default at `127.0.0.1:8765` (reached from the Mac with `iproxy`; other iOS
+  apps can connect to loopback too, hence the token), `Documents/data/bridge.conf`
+  for another port or `bind=lan`; Kindle: `data/bridge.conf`.
+- Token: 256 bits from `/dev/urandom` per start, in private storage:
+  Android `files/bridge.json`, iOS `Library/Application Support/berrry/bridge.json`
+  (Kindle: `data/bridge.json`, a single-user device). Never logged, compared in
+  constant time. A Mac learns it with `bridge.info` over adb (uid 2000) or, on
+  iOS, through a `bridge.info` query in `Documents/data` (only a paired Mac
+  writes there); `vibe-data` caches it in `build/bridge/<host>.json`.
+- `bind=lan` means anyone on the network can try the token and sees the
+  traffic in clear: the app logs a warning; turn it off when done.
+- The HTTP form checks `Host` (an IP literal or `localhost`, else 403: a web
+  page that rebinds its DNS name to the device cannot get in) and takes only
+  a digits-only `Content-Length`.
+
+## Client: `vibe-data`
+
+```
+node scripts/vibe-data location get                 # on the device: the socket
+node scripts/vibe-data --adb system info --time     # Mac: adb forward
+node scripts/vibe-data --ios wine status            # Mac: iproxy + token (afc without iproxy)
+node scripts/vibe-data --host 192.168.1.20 --adb wine status   # Wi-Fi, token fetched over adb
+node scripts/vibe-data hello
+node scripts/vibe-data terminal dump --tab 0
+node scripts/vibe-data subscribe terminal_bell app_pause       # JSON lines until Ctrl-C
+node scripts/vibe-data --raw '{"method":"testbed.render","params":{"spec":"app.clock@full()"}}'
+```
+
+`<provider> <method>` becomes method `provider.method`; answers are printed as
+before (`--json` still prints the old `{reqId, ok, data, error}` envelope).
+Exit 0 on a result, 1 on an error. With nothing listening (an app older than
+BCP) it falls back to the trigger files and says so. Any other client is a
+few lines: connect, write a JSON line, read lines until your id comes back.
+
+```sh
+# from a Mac, raw: adb forward once, then any line-oriented tool
+adb forward tcp:7801 localabstract:berrry.com.vibe.os
+printf '{"id":1,"method":"system.time"}\n' | nc 127.0.0.1 7801
+```
+
+## Migration from the trigger files
+
+| Old | New |
+| --- | --- |
+| `claude-query.json` / `claude-reply.json` | `<provider>.<method>` |
+| `testbed.json` | `testbed.render` |
+| `term_dump_req` -> `term_dump_N.txt` | `terminal.dump` (`scripts/term-dump.sh`) |
+| `data/.agent-handoff.json` | `terminal.handoff` (in-app: `lib/_agents.js` `handoff()`) |
+| `data/bridge.json` on /sdcard | `files/bridge.json`, learned with `bridge.info` |
+| `POST /query` | BCP on the same port |
+
+The old files are honoured for one more release, behind one switch,
+`berrry_legacy_triggers()` in `engine/bcp.c`: `BERRRY_LEGACY_TRIGGERS=0`
+(Android: `adb shell setprop debug.vibe.legacy_triggers 0`, then force-stop
+and start) turns them off; JS reads it as `__bcpLegacyFiles()`. The
+Normal/Dev modes work is meant to make that switch
+`berrry_host_dev_mode()`. While it is on, the file paths keep their
+hardening: `_reply` is ignored (only iOS's host sets it), a file hand-off
+cannot name a `shell` command, testbed paths stay under `VIBE_ROOT`, and
+`bridge.info` is refused on the Android file path. The iOS
+`Documents/data/claude-query.json` poll is not a legacy trigger: Documents
+is the app's own container, written only by the app and a paired Mac, and
+it is the bootstrap for the TCP token.

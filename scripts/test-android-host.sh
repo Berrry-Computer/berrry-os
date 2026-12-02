@@ -41,7 +41,7 @@ ln -sfn "$ROOT/vibe/android" "$VROOT/android"
 
 E="$ROOT/engine"
 SRC="$E/util.c $E/modules.c $E/raster.c $E/canvas.c $E/canvas_ext.c $E/terminal.c $E/input.c $E/env.c $E/fs.c
-     $E/widgets.c $E/state.c $E/runtime.c $E/bridge_net.c $E/layers_env.c $E/layers/layer_model.c
+     $E/widgets.c $E/state.c $E/runtime.c $E/bridge_net.c $E/bcp.c $E/layers_env.c $E/layers/layer_model.c
      $E/layers/layer_cpu.c $E/layers/layer_scene.c $E/layers/layer_gpu_none.c $E/shape.c $E/bidi.c $E/midi.c $E/services.c $E/trace.c
      $QJS/quickjs.c $QJS/libregexp.c $QJS/libunicode.c $QJS/cutils.c $QJS/dtoa.c
      $ROOT/app/jni/host_android.c $ROOT/app/jni/host_android_keys.c $ROOT/app/jni/input.c
@@ -65,6 +65,7 @@ fi
 cc -std=gnu11 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined \
    -fno-sanitize=function -Wno-everything -fwrapv -D_GNU_SOURCE \
    -DCONFIG_VERSION="\"$QJS_VERSION\"" -DVIBE_ROOT="\"$VROOT\"" \
+   -DAPP_PRIVATE_DIR="\"$WORK/private\"" -DBCP_SOCKET_NAME="\"bcp.sock\"" \
    -DNDK_KEYCODES_H="\"$KEYCODES\"" \
    -I"$H/stubs" -I"$E" -I"$E/layers" -I"$QJS" -I"$ROOT/app/jni" \
    -I"$V/harfbuzz/src" \
@@ -74,8 +75,10 @@ cc -std=gnu11 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined \
 cd "$WORK"
 set +e
 # BERRRY_ASSERT_OFF_MAIN: any JS on the harness main thread aborts the run.
-# The vibe-data network bridge on a loopback port (engine/bridge_net.c).
-BRIDGE_PROPS="debug.vibe.bridge_port=$((20000 + $$ % 20000));debug.vibe.bridge_bind=local"
+# The control protocol: a unix socket at $WORK/bcp.sock (on a device an
+# abstract one) and the TCP bridge on a port, with no bind given so the run
+# proves the loopback default (engine/bcp.c, engine/bridge_net.c).
+BRIDGE_PROPS="debug.vibe.bridge_port=$((20000 + $$ % 20000))"
 HARNESS_PROPS="${HARNESS_PROPS:+$HARNESS_PROPS;}$BRIDGE_PROPS" \
 HARNESS_LOG="$WORK/logcat.txt" HARNESS_OUT="$WORK/out" BERRRY_ASSERT_OFF_MAIN=1 \
   ASAN_OPTIONS="detect_leaks=0:abort_on_error=0" UBSAN_OPTIONS="print_stacktrace=1" \

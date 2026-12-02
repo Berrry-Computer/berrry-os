@@ -11,7 +11,6 @@
 // Returns 'typed' or 'started'.
 
 var AGENTS = require('_agents');
-var HANDOFF = '.agent-handoff.json';
 
 function uuid() {
   var h = '0123456789abcdef', s = '';
@@ -38,16 +37,16 @@ function ask(env, ref) {
   if (live && env.termWrite) {
     env.termWrite(ref + ' ', live.tab);
     // A resume handoff for a live tab only brings that tab to the front.
-    env.fs.write(HANDOFF, JSON.stringify({ provider: live.provider, action: 'resume', sessionId: live.sessionId, ts: Date.now() }));
+    AGENTS.handoff(env, { provider: live.provider, action: 'resume', sessionId: live.sessionId });
     env.navigate('app.terminal@full()');
     return 'typed';
   }
   var provider = AGENTS.defaultProvider(env);
-  env.fs.write(HANDOFF, JSON.stringify({
+  AGENTS.handoff(env, {
     provider: provider, action: 'new', sessionId: provider === 'claude' ? uuid() : '',
     prompt: 'I am looking at ' + ref + '. Read it, then wait for my question.',
-    cwd: AGENTS.agentCwd(env, provider), ts: Date.now()
-  }));
+    cwd: AGENTS.agentCwd(env, provider)
+  });
   env.navigate('app.terminal@full()');
   return 'started';
 }

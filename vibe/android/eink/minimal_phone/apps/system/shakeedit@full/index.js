@@ -12,11 +12,10 @@
 //
 // Edit renders the marked screen once more, full size, writes it as a PNG
 // under vibe/data/shake/ and hands the agent a prompt listing every mark by
-// number with its comment (.agent-handoff.json, consumed by app.terminal).
+// number with its comment (an in-memory hand-off, lib/_agents.js, consumed by app.terminal).
 
 var AGENTS = require('./_agents.js');
 
-var AGENT_HANDOFF = '.agent-handoff.json';
 var LAUNCHER = 'apps/system/home_launcher@full+scroll__columns~int/index.js';
 var MIN_BOX = 16;        // px: a smaller drag is a tap
 var TAP_BOX = 72;        // px: the square a Box tap marks
@@ -272,14 +271,13 @@ function handoff(env, rel) {
   if (note) prompt += ' ' + note;
   if (!note && !s.marks.some(function(m) { return m.c; }))
     prompt += s.marks.length ? ' Ask me what to change there.' : ' Read it, then ask me what to change.';
-  env.fs.write(AGENT_HANDOFF, JSON.stringify({
+  AGENTS.handoff(env, {
     provider: prov,
     action: 'new',
     sessionId: prov === 'claude' ? uuid() : '',
     prompt: prompt,
-    cwd: AGENTS.agentCwd(env, prov),
-    ts: Date.now()
-  }));
+    cwd: AGENTS.agentCwd(env, prov)
+  });
   env.log('shakeedit: edit ' + p.spec + ' marks=' + s.marks.length + ' png=' + (rel || '-'));
   reset(env);
   env.back();

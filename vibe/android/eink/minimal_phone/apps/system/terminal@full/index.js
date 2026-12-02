@@ -242,7 +242,8 @@ var KINDLE_SH = '/bin/sh';
 // NotoSansSymbols2 for the Misc-Technical media controls, and a 2.6KB Noto CJK
 // subset for the dentistry-block U+23BF. No glyph remapping needed.)
 
-// Agent hand-off: app.claude writes JSON to .agent-handoff.json.
+// Agent hand-off: in memory through lib/_agents.js (handoff/takeHandoff);
+// the old .agent-handoff.json is read only while the legacy triggers are on.
 var AGENT_HANDOFF = '.agent-handoff.json';
 var AGENT_RUNNER_STATUS = 'agent-track/terminal-runner.json';
 var RESUME_SETTLE_MS = 250;  // wait for shell prompt before typing
@@ -396,7 +397,7 @@ function buildAgentCommand(h) {
 
     if (provider === 'codex') {
         if (action === 'resume' && id) {
-            return 'codex resume' + cdArg + ' ' + id + promptArg;
+            return 'codex resume' + cdArg + ' ' + shellQuote(id) + promptArg;
         }
         if (action === 'new') {
             return 'codex' + cdArg + promptArg;
@@ -413,9 +414,9 @@ function buildAgentCommand(h) {
     }
 
     if (action === 'new') {
-        return 'claude --session-id ' + id + promptArg;
+        return 'claude --session-id ' + shellQuote(id) + promptArg;
     }
-    return 'claude --resume ' + id + promptArg;
+    return 'claude --resume ' + shellQuote(id) + promptArg;
 }
 
 function handleAgentHandoff(env, s, frame) {
@@ -599,7 +600,24 @@ function resolvePendingAgentSession(env, s, frame) {
     env.timer(AGENT_DETECT_SCAN_MS);
 }
 
+function normalizeHandoff(h) {
+    h.provider = h.provider || 'claude';
+    h.action = h.action || 'resume';
+    h.sessionId = h.sessionId == null ? '' : String(h.sessionId);
+    h.prompt = h.prompt == null ? '' : String(h.prompt);
+    h.cwd = h.cwd == null ? '' : String(h.cwd);
+    h.command = typeof h.command === 'string' ? h.command : '';
+    return h;
+}
+
+// In memory first (lib/_agents.js handoff(): the in-app producers and the
+// control protocol's terminal.handoff). The file is the old way in, read
+// only while the legacy triggers are on (__bcpLegacyFiles): it sits on
+// shared storage any app can write, so it may not name a shell command.
 function readAgentHandoff(env) {
+    var mem = AGENTS.takeHandoff(env);
+    if (mem) return normalizeHandoff(mem);
+    if (typeof __bcpLegacyFiles === 'function' && !__bcpLegacyFiles()) return null;
     var raw = env.fs.read(AGENT_HANDOFF);
     var text = raw != null ? raw.replace(/^\s+|\s+$/g, '') : '';
     if (!text) return null;
@@ -607,6 +625,11 @@ function readAgentHandoff(env) {
     try {
         var h = JSON.parse(text);
         if (!h || typeof h !== 'object') return null;
+        if (h.provider === 'shell') {
+            env.log('agent handoff: a shell command from ' + AGENT_HANDOFF + ' refused');
+            return null;
+        }
+        delete h.command;
         h.provider = h.provider || 'claude';
         h.action = h.action || 'resume';
         h.sessionId = h.sessionId || '';

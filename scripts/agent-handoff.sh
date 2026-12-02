@@ -1,30 +1,31 @@
 #!/data/data/com.vibe.os/files/usr/bin/bash
-# Write a one-shot agent handoff for app.terminal@full().
+# Hand an agent session to app.terminal@full() (and bring it up).
 #
 # Usage:
 #   scripts/agent-handoff.sh codex <session-id> [prompt] [cwd]
 #   scripts/agent-handoff.sh claude <session-id> [prompt] [cwd]
+#   ACTION=new scripts/agent-handoff.sh claude <new-uuid> "prompt"
+#   VIBE_DATA_ARGS=--adb scripts/agent-handoff.sh ...   # from a dev machine
+#
+# Over the control protocol (terminal.handoff, docs/control-protocol.md): the
+# hand-off travels in memory, never through a file on shared storage.
 
 set -euo pipefail
 
-VIBE_ROOT=${VIBE_ROOT:-/sdcard/berry-os/vibe}
-OUT="$VIBE_ROOT/data/.agent-handoff.json"
-
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 provider=${1:?provider required: codex or claude}
 session_id=${2:?session id required}
 prompt=${3:-}
 cwd_arg=${4:-/storage/emulated/0/berry-os}
 action=${ACTION:-resume}
 
-mkdir -p "$(dirname "$OUT")"
-
-jq -n \
+payload=$(jq -cn \
   --arg provider "$provider" \
   --arg action "$action" \
   --arg sessionId "$session_id" \
   --arg prompt "$prompt" \
   --arg cwd "$cwd_arg" \
-  '{provider:$provider, action:$action, sessionId:$sessionId, prompt:$prompt, cwd:$cwd, ts:(now * 1000 | floor)}' \
-  > "$OUT"
+  '{method:"terminal.handoff", params:{provider:$provider, action:$action, sessionId:$sessionId, prompt:$prompt, cwd:$cwd}}')
 
-echo "$OUT"
+# shellcheck disable=SC2086
+exec node "$ROOT/scripts/vibe-data" ${VIBE_DATA_ARGS:-} --raw "$payload"

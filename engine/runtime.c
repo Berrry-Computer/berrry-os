@@ -575,6 +575,7 @@ int create_js_context(Runner *r, JSRuntime **rtp, JSContext **ctxp) {
     }
     JS_SetContextOpaque(ctx, r);
     set_global_console(ctx);
+    berrry_bcp_install_globals(ctx);   /* __bcpSend, __bcpLegacyFiles (engine/bcp.c) */
     *rtp = rt;
     *ctxp = ctx;
     return 0;

@@ -1082,23 +1082,50 @@ int dispatch_synthetic_swipe(JSContext *ctx, Runner *r, JSValue *modp, JSValueCo
                                     char **active_specp, char **active_widget_pathp,
                                     RouteStack *route_stack, const char *dir);
 
-/* bridge_net.c: the vibe-data bridge over HTTP (docs/architecture.md,
- * "The vibe-data bridge"). Off unless BERRRY_BRIDGE_PORT (or, when the host
- * allows it, data_dir/bridge.conf) names a port. start: 1 listening, 0 not
- * enabled, <0 failed; idempotent; the token goes to data_dir/bridge.json.
- * Any thread may start/stop; drain runs on the JS thread (each host tick):
- * dispatches queued queries as __bus "claude_query" with q._net set and
- * returns how many. wake_fd: readable when a query is queued (-1 when off),
- * for a host that sleeps in poll(). service: subscribe services/claude_bridge
- * when nothing listens to claude_query yet (hosts without services). */
-int berrry_bridge_net_start(const char *data_dir, int allow_conf_file);
+/* bridge_net.c: the TCP side of the control protocol (docs/control-protocol.md,
+ * docs/architecture.md "The vibe-data bridge over the network"). Off unless
+ * BERRRY_BRIDGE_PORT (or, when the host allows it, conf_dir/bridge.conf)
+ * names a port; binds 127.0.0.1 unless bind=lan (or an address) says
+ * otherwise. A connection whose first byte is '{' is handed to BCP (bcp.c);
+ * "POST /query" is the old HTTP form, kept for one release. start: 1
+ * listening, 0 not enabled, <0 failed; idempotent; the token goes to
+ * info_dir/bridge.json (keep it in private storage). Any thread may
+ * start/stop; drain runs on the JS thread (each host tick): it drains BCP
+ * too, dispatches queued HTTP queries as __bus "claude_query" with q._net
+ * set and returns how many. wake_fd: readable when anything waits for the JS
+ * thread (-1 when neither transport runs), for a host that sleeps in poll().
+ * service: subscribe services/claude_bridge when nothing listens to
+ * claude_query yet (hosts without services). */
+int berrry_bridge_net_start(const char *conf_dir, const char *info_dir, int allow_conf_file);
 void berrry_bridge_net_stop(void);
 int berrry_bridge_net_wake_fd(void);
 int berrry_bridge_net_pending(void);
 int berrry_bridge_net_drain(JSContext *ctx, JSValueConst env_proto, const char *module_root);
+int berrry_bridge_net_token_ok(const char *got, size_t len);
 int berrry_bridge_service(JSContext *ctx, JSValueConst env_proto, const char *module_root);
 int berrry_bridge_subscribed(JSContext *ctx);
 int berrry_bridge_dispatch(JSContext *ctx, JSValue query);
+
+/* bcp.c: the Berrry Control Protocol (docs/control-protocol.md). NDJSON
+ * requests {id, method, params} -> {id, result} | {id, error}, push events
+ * {event, data} after subscribe. listen_unix: "@name" is an abstract socket
+ * (Linux), anything else a filesystem path; only peers whose uid is in uids
+ * get in. adopt: take over an accepted TCP connection that must "auth" with
+ * the bridge token first. drain: on the JS thread (berrry_bridge_net_drain
+ * calls it). legacy_triggers: whether the old /sdcard trigger files are
+ * still honoured (one switch; Normal/Dev modes will own it). */
+int berrry_bcp_listen_unix(const char *name, const unsigned *uids, int n_uids);
+int berrry_bcp_adopt(int fd);
+void berrry_bcp_stop(void);
+int berrry_bcp_running(void);
+int berrry_bcp_drain(JSContext *ctx, JSValueConst env_proto, const char *module_root);
+int berrry_bcp_send(unsigned conn, const char *json, size_t len, int done);
+int berrry_bcp_uid_allowed(unsigned uid);
+void berrry_bcp_install_globals(JSContext *ctx);
+int berrry_legacy_triggers(void);
+void berrry_bridge_wake(void);
+int berrry_bridge_wake_fd(void);
+void berrry_bridge_wake_clear(void);
 
 /* env.c */
 void set_system_keyboard_inset(JSContext *ctx, JSValueConst env_obj, int inset);

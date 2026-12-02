@@ -1,22 +1,26 @@
-// claude_bridge — file-trigger dispatcher for the `vibe-data` CLI.
+// claude_bridge — the dispatcher behind the control protocol and `vibe-data`.
 //
-// Subscribes to the global 'claude_query' event (emitted by check_claude_query
-// in app/jni/host_android.c when
-// /sdcard/berry-os/vibe/claude-query.json appears). Routes the request to
-// a provider under data/providers/ and writes the result to claude-reply.json.
+// Two ways in, one set of providers (data/providers/<name>/index.js):
 //
-// Query JSON (caller writes):
-//   { reqId, provider, method, args? }
-// Reply JSON (we write to /sdcard/berry-os/vibe/claude-reply.json):
-//   { reqId, ok, data, error, ts }
-// A host that cannot write there names its own reply path in q._reply
-// (iOS: Runtime.m bridge_poll reads Documents/data/claude-query.json and
-// sets _reply to 'claude-reply.json', i.e. Documents/data/claude-reply.json).
-// A query that came over the network (engine/bridge_net.c, vibe-data --host)
-// carries q._net instead and is answered on its connection.
+//  1. BCP, the Berrry Control Protocol (engine/bcp.c, docs/control-protocol.md):
+//     __bus 'bcp_request' {conn, id, method, params, peer}. method is
+//     "<provider>.<method>" (location.get, contacts.list, ...) or a built-in
+//     below; the answer goes back on the same connection through
+//     __bcpSend(conn, json, done) as {id, result} or {id, error:{code, message}}.
+//     subscribe forwards __bus events to the connection as {event, data}.
+//
+//  2. The old query envelope { reqId, provider, method, args? } ->
+//     { reqId, ok, data, error, ts }, __bus 'claude_query', from
+//       - claude-query.json on /sdcard (host_android.c; kept for one release
+//         behind berrry_legacy_triggers()), answered in claude-reply.json;
+//       - Documents/data/claude-query.json on iOS (Runtime.m sets q._reply);
+//       - HTTP POST /query (engine/bridge_net.c, q._net), answered on its
+//         connection.
 //
 // Add a new provider by dropping it under data/providers/<name>/index.js
 // and adding a line below. Providers are require()'d lazily.
+
+var AGENTS = require('_agents');
 
 var REPLY_PATH = VIBE_ROOT + '/claude-reply.json';
 
@@ -43,13 +47,18 @@ var providers = {
   calls:    'calls'
 };
 
+// Methods the bridge answers itself (a host may answer more before it gets
+// here: Android's testbed.render, engine/bcp.c's auth).
+var BUILTINS = ['hello', 'subscribe', 'unsubscribe', 'bridge.info', 'terminal.dump',
+                'terminal.handoff', 'terminal.open'];
+
 // No local cache — require() at the bridge level already memoizes, and
 // when a provider file hot-reloads its module cache entry is dropped so
 // the next require() picks up the new exports. A local cache here would
 // shadow that and hand back stale exports until this service itself
 // reloaded.
 function load(name, env) {
-  var path = providers[name];
+  var path = Object.prototype.hasOwnProperty.call(providers, name) ? providers[name] : null;
   if (!path) return null;
   try {
     return require(path);
@@ -81,9 +90,27 @@ function bytesOut(k, v) {
   return v instanceof Uint8Array ? { $bytes: base64(v), length: v.length } : v;
 }
 
-// to: a q._reply path (file transport), or {net: id} for a query that came
-// over the network (q._net, engine/bridge_net.c): the reply goes back on
-// that connection instead of into a file.
+// Run provider.method(env, args); done(errorCode, message, data).
+function callProvider(env, provider, method, args, done) {
+  var p = load(provider, env);
+  if (!p) return done('unknown_method', 'unknown provider: ' + provider);
+  if (typeof p[method] !== 'function' || !Object.prototype.hasOwnProperty.call(p, method))
+    return done('unknown_method', 'unknown method: ' + provider + '.' + method);
+  env.log('claude_bridge: ' + provider + '.' + method);
+  try {
+    Promise.resolve(p[method](env, args || {}))
+      .then(function(data) { done(null, null, data); },
+            function(err)  { done('failed', String(err && err.message || err)); });
+  } catch (e) {
+    done('failed', 'throw: ' + e);
+  }
+}
+
+// ---- the old envelope (claude-query.json, iOS file, HTTP POST /query) ------
+
+// to: a q._reply path (iOS file transport), or {net: id} for a query that
+// came over HTTP (q._net, engine/bridge_net.c): the reply goes back on that
+// connection instead of into a file.
 function reply(env, reqId, data, error, to) {
   var payload = {
     reqId: reqId || null,
@@ -113,26 +140,134 @@ function handle(env, q) {
     reply(env, reqId, null, 'missing provider or method', to);
     return;
   }
-
-  var p = load(q.provider, env);
-  if (!p) {
-    reply(env, reqId, null, 'unknown provider: ' + q.provider, to);
-    return;
+  // The network token, for the iOS Documents query only: a paired Mac is the
+  // only other writer there. Never for /sdcard (any app can write it).
+  if (q.provider === 'bridge' && q.method === 'info') {
+    if (typeof q._reply !== 'string') return reply(env, reqId, null, 'bridge.info needs the control socket', to);
+    return reply(env, reqId, typeof __bridgeInfo === 'function' ? __bridgeInfo() : null, null, to);
   }
-  if (typeof p[q.method] !== 'function') {
-    reply(env, reqId, null,
-      'unknown method: ' + q.provider + '.' + q.method, to);
-    return;
-  }
+  callProvider(env, String(q.provider), String(q.method), q.args, function(code, msg, data) {
+    reply(env, reqId, code ? null : data, code ? msg : null, to);
+  });
+}
 
-  env.log('claude_bridge: ' + q.provider + '.' + q.method + ' reqId=' + reqId);
+// ---- BCP --------------------------------------------------------------------
+
+// subs[event][conn] = true; one forwarding handler per event name.
+var subs = {};
+var forwarding = {};
+
+function bcpSend(conn, obj, done) {
+  if (typeof __bcpSend !== 'function') return false;
+  var json;
+  try { json = JSON.stringify(obj, bytesOut); }
+  catch (e) { json = JSON.stringify({ id: obj.id === undefined ? null : obj.id,
+                                       error: { code: 'internal', message: 'result is not JSON: ' + e } }); }
+  return __bcpSend(conn, json, !!done);
+}
+
+function forward(evt) {
+  if (forwarding[evt]) return;
+  forwarding[evt] = true;
+  __bus.on(evt, function(data) {
+    var conns = subs[evt];
+    if (!conns) return;
+    for (var c in conns) {
+      if (!bcpSend(Number(c), { event: evt, data: data === undefined ? null : data }, false)) delete conns[c];
+    }
+  });
+}
+
+var EVENT_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
+var HANDOFF_PROVIDERS = { claude: 1, codex: 1, fx: 1, shell: 1 };
+var SESSION_ID = /^[A-Za-z0-9._:-]{0,128}$/;
+
+function terminalDump(env, params) {
+  if (typeof env.termGetLines !== 'function') throw new Error('no terminal on this host');
+  var want = params.tab != null ? [Number(params.tab)] : [0, 1, 2, 3, 4, 5, 6, 7];
+  var tabs = [];
+  for (var i = 0; i < want.length; i++) {
+    var t = want[i];
+    var alive = typeof env.termAlive === 'function' ? !!env.termAlive(t) : true;
+    if (!alive && params.tab == null) continue;
+    var screen = null;
+    try { screen = env.termGetLines(t); } catch (e) { screen = null; }
+    var lines = screen && screen.lines ? screen.lines.map(function(l) { return String(l).replace(/\s+$/, ''); }) : [];
+    tabs.push({ tab: t, alive: alive, lines: lines });
+  }
+  return { tabs: tabs };
+}
+
+function terminalHandoff(env, params) {
+  var provider = params.provider || 'claude';
+  if (!HANDOFF_PROVIDERS[provider]) throw new Error('provider must be claude, codex, fx or shell');
+  var action = params.action || 'resume';
+  if (action !== 'resume' && action !== 'new') throw new Error('action must be resume or new');
+  var sessionId = params.sessionId == null ? '' : String(params.sessionId);
+  if (!SESSION_ID.test(sessionId)) throw new Error('bad sessionId');
+  if (provider === 'shell' && typeof params.command !== 'string') throw new Error('shell needs command');
+  var h = AGENTS.handoff(env, {
+    provider: provider, action: action, sessionId: sessionId,
+    prompt: params.prompt == null ? '' : String(params.prompt),
+    cwd: params.cwd == null ? (AGENTS.agentCwd(env, provider) || '') : String(params.cwd),
+    command: typeof params.command === 'string' ? params.command : ''
+  });
+  if (params.open !== false) env.navigate('app.terminal@full()');
+  return { queued: true, provider: h.provider, action: h.action, sessionId: h.sessionId, ts: h.ts };
+}
+
+function bcp(env, r) {
+  var conn = r.conn, id = r.id === undefined ? null : r.id;
+  var p = r.params && typeof r.params === 'object' ? r.params : {};
+  function ok(v) { bcpSend(conn, { id: id, result: v === undefined ? null : v }, true); }
+  function fail(code, msg) { bcpSend(conn, { id: id, error: { code: code, message: String(msg) } }, true); }
+  var m = String(r.method || '');
   try {
-    Promise.resolve(p[q.method](env, q.args || {}))
-      .then(function(data) { reply(env, reqId, data, null, to); },
-            function(err)  { reply(env, reqId, null, String(err), to); });
+    switch (m) {
+      case 'hello':
+        return ok({ protocol: 1, server: 'berrry', methods: BUILTINS.concat(['auth']),
+                    providers: Object.keys(providers), peer: r.peer || null,
+                    legacyFiles: typeof __bcpLegacyFiles === 'function' ? __bcpLegacyFiles() : null });
+      case 'subscribe':
+      case 'unsubscribe': {
+        var evs = Array.isArray(p.events) ? p.events : (typeof p.event === 'string' ? [p.event] : null);
+        if (!evs || !evs.length) return fail('invalid_params', 'events: [names]');
+        for (var i = 0; i < evs.length; i++) {
+          var e = String(evs[i]);
+          if (!EVENT_NAME.test(e) || e === 'bcp_request' || e === 'claude_query')
+            return fail('invalid_params', 'bad event name: ' + e);
+        }
+        for (var j = 0; j < evs.length; j++) {
+          var name = String(evs[j]);
+          if (m === 'subscribe') {
+            (subs[name] = subs[name] || {})[conn] = true;
+            forward(name);
+          } else if (subs[name]) {
+            delete subs[name][conn];
+          }
+        }
+        var mine = Object.keys(subs).filter(function(k) { return subs[k][conn]; });
+        return ok({ events: mine });
+      }
+      case 'bridge.info':
+        // Every BCP peer here is vouched for (kernel uid or the token).
+        return ok(typeof __bridgeInfo === 'function' ? __bridgeInfo() : null);
+      case 'terminal.dump':
+        return ok(terminalDump(env, p));
+      case 'terminal.handoff':
+        return ok(terminalHandoff(env, p));
+      case 'terminal.open':
+        env.navigate('app.terminal@full()');
+        return ok({ opened: true });
+    }
   } catch (e) {
-    reply(env, reqId, null, 'throw: ' + e, to);
+    return fail('failed', e && e.message || e);
   }
+  var dot = m.indexOf('.');
+  if (dot <= 0 || dot === m.length - 1) return fail('unknown_method', 'unknown method: ' + m);
+  callProvider(env, m.slice(0, dot), m.slice(dot + 1), p, function(code, msg, data) {
+    if (code) fail(code, msg); else ok(data);
+  });
 }
 
 module.exports = {
@@ -144,8 +279,10 @@ module.exports = {
     // Drop any stale subscription from a previous load so hot-reload
     // doesn't accumulate dead closures that re-run old code.
     __bus.off('claude_query');
+    __bus.off('bcp_request');
     __bus.off('terminal_bell');
     __bus.on('claude_query', function(q) { handle(env, q); });
+    __bus.on('bcp_request', function(r) { bcp(env, r); });
     __bus.on('terminal_bell', function() {
       var v = load('vibrate', env);
       if (v && typeof v.pulse === 'function') {
@@ -153,7 +290,11 @@ module.exports = {
         catch (e) { env.log('terminal_bell vibrate failed: ' + e); }
       }
     });
-    env.log('claude_bridge: subscribed to claude_query, terminal_bell');
+    // A reload starts with no BCP subscriptions; forwarders re-register on
+    // the next subscribe.
+    subs = {};
+    forwarding = {};
+    env.log('claude_bridge: subscribed to bcp_request, claude_query, terminal_bell');
   },
 
   // No render in headless mode — but if someone navigates here, show status.
@@ -163,8 +304,7 @@ module.exports = {
     ctx.setFont(20);
     ctx.fillText('claude_bridge', 20, 40);
     ctx.setFont(16);
-    ctx.fillText('listens: ' + VIBE_ROOT + '/claude-query.json', 20, 80);
-    ctx.fillText('writes:  ' + REPLY_PATH, 20, 104);
-    ctx.fillText('providers: ' + Object.keys(providers).join(', '), 20, 140);
+    ctx.fillText('control protocol: docs/control-protocol.md', 20, 80);
+    ctx.fillText('providers: ' + Object.keys(providers).join(', '), 20, 116);
   }
 };
