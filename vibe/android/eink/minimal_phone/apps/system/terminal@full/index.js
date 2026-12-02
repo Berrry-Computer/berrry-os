@@ -1532,6 +1532,7 @@ var INFO_OPS = [
     ['g'],
     ['h', 'Arrows / Scroll'],
     ['r', 'RS+H left  RS+J down  RS+K up'],
+    ['r', 'RS+L right (full-screen apps)'],
     ['r', 'RS+M page dn   swipe up/dn scroll'],
     ['g'],
     ['h', 'Symbols (missing keys)'],
@@ -1843,7 +1844,13 @@ function handleTerminalKeyInput(env, s, tab, frame) {
             } else {
                 var resolved = resolveShortcutKey(key);
                 var cc = ctrlCharForKeyCode(keyCode);
-                if (cc) {
+                // RS+L is Ctrl+L (clear) in a shell, but a full-screen app
+                // (agy's [Previous] [Done]) needs a right arrow and there is
+                // no other chord for it.
+                var navScr = resolved === 'l' ? frameTermScreen(frame, env, tab) : null;
+                if (navScr && navScr.altScreen) {
+                    frameTermKey(frame, env, 'right', tab);
+                } else if (cc) {
                     frameTermCtrl(frame, env, cc, tab);
                 } else if (NAV_MAP[resolved]) {
                     frameTermKey(frame, env, NAV_MAP[resolved], tab);
