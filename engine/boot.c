@@ -619,6 +619,7 @@ char *berrry_rescue_info_json(const BerrryRescueInfo *i) {
     json_str(&o, &left, "shipped", i->shipped);
     json_str(&o, &left, "shell", i->shell);
     json_str(&o, &left, "logsDir", i->logs_dir);
+    json_str(&o, &left, "rollbackBackup", i->rollback_backup && *i->rollback_backup ? i->rollback_backup : NULL);
     if (o[-1] == ',') { o--; left++; }
     *o++ = '}';
     *o = '\0';

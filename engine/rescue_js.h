@@ -16,7 +16,10 @@
     "//\n" \
     "// env.rescue (from the host): screen 'rescue'|'choose', reason, error, mode,\n" \
     "// canSwitch, canReset, retry, starts, home, codeRoot, otherHome, repo,\n" \
-    "// codeSubdir, lastGood, lastGoodAt, shipped, shell, logsDir, act(name, arg).\n" \
+    "// codeSubdir, lastGood, lastGoodAt, shipped, shell, logsDir, rollbackBackup,\n" \
+    "// act(name, arg). rollbackBackup set: the host's git has no path-limited\n" \
+    "// stash (iOS lg2), so rollback moves the code subdir into that directory\n" \
+    "// instead of stashing it, then restores it from the last good commit.\n" \
     "\n" \
     "var TERM_TAB = 15;   // the last PTY slot: never the terminal app's tabs\n" \
     "\n" \
@@ -90,13 +93,32 @@
     "  env.state.pendingDrawn = false;\n" \
     "}\n" \
     "\n" \
+    "function stamp(sec) {\n" \
+    "  var d = new Date(sec * 1000);\n" \
+    "  function p(n) { return n < 10 \? '0' + n : '' + n; }\n" \
+    "  return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' +\n" \
+    "         p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());\n" \
+    "}\n" \
+    "\n" \
+    "function q(s) { return \"'\" + String(s).replace(/'/g, \"'\\\\''\") + \"'\"; }\n" \
+    "\n" \
     "function rollbackCommand(r) {\n" \
     "  var tag = 'berrry-rescue ' + when(Date.now() / 1000);\n" \
-    "  var q = function (s) { return \"'\" + String(s).replace(/'/g, \"'\\\\''\") + \"'\"; };\n" \
+    "  var restore = 'git restore --source=' + r.lastGood + ' --staged --worktree -- ' + q(r.codeSubdir) + ' && ' +\n" \
+    "                'echo && echo \"Rolled back ' + r.codeSubdir + ' to ' + short(r.lastGood) + '.\" && ';\n" \
+    "  if (r.rollbackBackup) {\n" \
+    "    // Move the whole subdir aside (tracked, staged and untracked files alike),\n" \
+    "    // then check the last good tree out into its place.\n" \
+    "    var base = String(r.codeSubdir).split('/').pop();\n" \
+    "    var dest = r.rollbackBackup + '/' + stamp(Date.now() / 1000) + '-' + base;\n" \
+    "    return 'cd ' + q(r.repo) + ' && mkdir -p ' + q(r.rollbackBackup) + ' && ' +\n" \
+    "           'echo \"Moving ' + r.codeSubdir + ' aside...\" && ' +\n" \
+    "           'mv ' + q(r.codeSubdir) + ' ' + q(dest) + ' && ' + restore +\n" \
+    "           'echo \"Your files are in ' + dest + '.\" && ' +\n" \
+    "           'echo \"Tap Close, then Start Berrry OS.\"\\r';\n" \
+    "  }\n" \
     "  return 'cd ' + q(r.repo) + ' && echo \"Stashing local changes under ' + r.codeSubdir + '...\" && ' +\n" \
-    "         'git stash push -u -m ' + q(tag) + ' -- ' + q(r.codeSubdir) + ' && ' +\n" \
-    "         'git restore --source=' + r.lastGood + ' --staged --worktree -- ' + q(r.codeSubdir) + ' && ' +\n" \
-    "         'echo && echo \"Rolled back ' + r.codeSubdir + ' to ' + short(r.lastGood) + '.\" && ' +\n" \
+    "         'git stash push -u -m ' + q(tag) + ' -- ' + q(r.codeSubdir) + ' && ' + restore +\n" \
     "         'echo \"Your changes are in: git stash list (' + tag + ').\" && ' +\n" \
     "         'echo \"Tap Close, then Start Berrry OS.\"\\r';\n" \
     "}\n" \
@@ -122,7 +144,8 @@
     "  rows.push({ id: 'rollback', confirm: true, enabled: canRoll,\n" \
     "    title: 'Roll back to last good',\n" \
     "    body: canRoll \? short(r.lastGood) + ' from ' + when(r.lastGoodAt) +\n" \
-    "                    '. Local changes are stashed first, never lost.'\n" \
+    "                    (r.rollbackBackup \? '. The current tree is moved aside first, never lost.'\n" \
+    "                                      : '. Local changes are stashed first, never lost.')\n" \
     "                  : 'No healthy start recorded in a git checkout yet.' });\n" \
     "  rows.push({ id: 'reset', confirm: true, enabled: !!r.canReset,\n" \
     "    title: 'Reset code to shipped version',\n" \

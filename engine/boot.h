@@ -116,6 +116,10 @@ typedef struct BerrryRescueInfo {
     const char *shipped;     /* shipped version label, or NULL */
     const char *shell;       /* shell for the rescue terminal */
     const char *logs_dir;    /* where "Save logs" writes */
+    const char *rollback_backup; /* NULL: rollback stashes (git stash push -u -- <subdir>).
+                                  * Set: the host's git has no path-limited stash
+                                  * (iOS lg2), so rollback moves <subdir> into this
+                                  * dir first, then restores it. */
 } BerrryRescueInfo;
 
 /* Malloc'd JSON for Options.rescue_info. */
