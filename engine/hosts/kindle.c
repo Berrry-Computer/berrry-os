@@ -485,12 +485,18 @@ static JSValue kindle_http(JSContext *ctx, int argc, JSValueConst *argv) {
         callback = JS_DupValue(ctx, argv[cb_idx]);
     }
 
-    const char *argvv[16 + HTTP_MAX_HEADERS * 2];
+    const char *argvv[24 + HTTP_MAX_HEADERS * 2];
     int n = 0;
     argvv[n++] = resolve_curl();
     argvv[n++] = "-s";
     argvv[n++] = "-S";
     argvv[n++] = "-L";
+    /* js_env_http already refused anything but http(s); this also holds a
+     * redirect to file:// / gopher:// etc. to http(s). */
+    argvv[n++] = "--proto";
+    argvv[n++] = "=http,https";
+    argvv[n++] = "--proto-redir";
+    argvv[n++] = "=http,https";
     argvv[n++] = "--max-time";
     argvv[n++] = "30";
     argvv[n++] = "-w";
@@ -509,9 +515,13 @@ static JSValue kindle_http(JSContext *ctx, int argc, JSValueConst *argv) {
         argvv[n++] = headers[i];
     }
     if (body) {
+        /* The body goes in on stdin, never on the argv: as an argument, a
+         * body starting with '@' would make curl upload a local file. */
         argvv[n++] = "--data-binary";
-        argvv[n++] = body;
+        argvv[n++] = "@-";
     }
+    /* --url: the URL can never be read as an option. */
+    argvv[n++] = "--url";
     argvv[n++] = url;
     argvv[n] = NULL;
 
@@ -534,6 +544,36 @@ static JSValue kindle_http(JSContext *ctx, int argc, JSValueConst *argv) {
         if (devnull >= 0) {
             dup2(devnull, STDERR_FILENO);
             close(devnull);
+        }
+        /* stdin: the body (for --data-binary @-), else /dev/null. A
+         * grandchild writes it so neither the UI nor curl's own exec waits
+         * on a full pipe; curl reads @- to EOF before connecting. */
+        int in_fd = -1;
+        int bodyfd[2];
+        if (body && pipe(bodyfd) == 0) {
+            pid_t w = fork();
+            if (w == 0) {
+                close(bodyfd[0]);
+                signal(SIGPIPE, SIG_IGN);
+                size_t left = strlen(body);
+                const char *p = body;
+                while (left > 0) {
+                    ssize_t k = write(bodyfd[1], p, left);
+                    if (k < 0 && errno == EINTR) continue;
+                    if (k <= 0) break;
+                    p += k;
+                    left -= (size_t)k;
+                }
+                _exit(0);
+            }
+            close(bodyfd[1]);
+            if (w > 0) in_fd = bodyfd[0];
+            else close(bodyfd[0]);
+        }
+        if (in_fd < 0) in_fd = open("/dev/null", O_RDONLY);
+        if (in_fd >= 0) {
+            dup2(in_fd, STDIN_FILENO);
+            if (in_fd != STDIN_FILENO) close(in_fd);
         }
         execv(argvv[0], (char *const *)argvv);
         execvp("curl", (char *const *)argvv);

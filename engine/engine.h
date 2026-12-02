@@ -971,10 +971,15 @@ int js_int_arg(JSContext *ctx, JSValueConst *argv, int idx, int def);
 JSValue js_new_uint8array(JSContext *ctx, const void *data, size_t len);
 /* env.http(url, opts, cb): opts.binary === true (hosts deliver res.bytes). */
 int js_http_opts_binary(JSContext *ctx, int argc, JSValueConst *argv);
+/* env.c: the env.http request check (engine/http_check.h) over the JS args;
+ * NULL = ok, else the reason. js_env_http runs it before BerrryHost.http. */
+const char *berrry_http_check_js(JSContext *ctx, int argc, JSValueConst *argv);
 JSValue make_ctx(JSContext *ctx);
 
 /* terminal.c */
 void term_init(BerrryTerminal *t);
+/* BERRRY_TERM_LOG=1 (Android debug.vibe.term_log): log terminal input. */
+int berrry_term_log_enabled(void);
 void term_destroy(BerrryTerminal *t);
 int term_read_pending(BerrryTerminal *t);
 int drain_terminal_output(Runner *r);

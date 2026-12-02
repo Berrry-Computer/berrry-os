@@ -283,6 +283,11 @@ static void term_put_codepoint(BerrryTerminal *t, uint32_t cp) {
     }
 }
 
+/* Every CSI parameter is clamped to this (xterm does the same): a program
+ * printing ESC[99999999999b can neither overflow the int nor ask for more
+ * than a terminal could ever hold. */
+#define TERM_CSI_PARAM_MAX 65535
+
 static int term_parse_csi_params(const char *buf, int *params, int max_params) {
     int count = 0;
     int value = 0;
@@ -293,6 +298,7 @@ static int term_parse_csi_params(const char *buf, int *params, int max_params) {
         }
         if (*p >= '0' && *p <= '9') {
             value = value * 10 + (*p - '0');
+            if (value > TERM_CSI_PARAM_MAX) value = TERM_CSI_PARAM_MAX;
             have = 1;
             continue;
         }
@@ -505,6 +511,10 @@ static void term_apply_csi(BerrryTerminal *t, char final_ch) {
         case 'b': {
             uint8_t saved_attr = t->current_attr;
             t->current_attr = t->last_printed_attr;
+            /* REP: more than a screenful only scrolls the same character
+             * through; cap it so ESC[65535b can't spin the render thread. */
+            int cells = t->cols * t->rows;
+            if (cells > 0 && n > cells) n = cells;
             for (int i = 0; i < n; i++) term_put_codepoint(t, t->last_printed_ch ? t->last_printed_ch : ' ');
             t->current_attr = saved_attr;
             break;
@@ -945,6 +955,16 @@ JSValue js_env_term_execute(JSContext *ctx, JSValueConst self, int argc, JSValue
     return JS_NewBool(ctx, ok);
 }
 
+/* Should terminal input (what the user types: commands, passwords) reach
+ * the log? Off unless asked for: BERRRY_TERM_LOG=1 (Android:
+ * `setprop debug.vibe.term_log 1`, mapped onto it by host_android.c).
+ * The one switch for it, so a Dev-mode flag can be tied in here later.
+ * Read per call so it can be flipped without a restart. */
+int berrry_term_log_enabled(void) {
+    const char *v = getenv("BERRRY_TERM_LOG");
+    return v && *v && strcmp(v, "0") != 0;
+}
+
 JSValue js_env_term_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 1) return JS_UNDEFINED;
@@ -954,8 +974,9 @@ JSValue js_env_term_write(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     const char *data = JS_ToCStringLen(ctx, &len, argv[0]);
     if (data) {
         int tab_id = term_id_from_args(ctx, argc, argv, 1);
-        char hex[32];
-        hex_preview(data, len, hex, sizeof(hex));
+        int log_input = berrry_term_log_enabled();
+        char hex[32] = "-";
+        if (log_input) hex_preview(data, len, hex, sizeof(hex));
         if (r && r->key_trace_active_id > 0) {
             r->key_trace_write_id = r->key_trace_active_id;
             r->key_trace_write_start_ms = r->key_trace_active_start_ms;
@@ -964,7 +985,7 @@ JSValue js_env_term_write(JSContext *ctx, JSValueConst this_val, int argc, JSVal
             printf("key_trace id=%d phase=term_write tab=%d len=%zu hex=%s dt=%lld\n",
                    r->key_trace_active_id, tab_id, len, hex,
                    monotonic_ms() - r->key_trace_active_start_ms);
-        } else {
+        } else if (log_input) {
             printf("term_write tab=%d len=%zu hex=%s\n", tab_id, len, hex);
         }
         fflush(stdout);
@@ -989,12 +1010,17 @@ JSValue js_env_term_paste(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     char *framed = malloc(length + 12);
     if (!framed) { JS_FreeCString(ctx, text); return JS_ThrowOutOfMemory(ctx); }
     memcpy(framed, "\x1b[200~", 6);
-    memcpy(framed + 6, text, length);
-    memcpy(framed + 6 + length, "\x1b[201~", 6);
+    /* No ESC inside the paste: pasted "\x1b[201~" would end bracketed paste
+     * early and the rest would run as typed keystrokes (xterm and most
+     * terminals strip it the same way). */
+    size_t kept = 0;
+    for (size_t i = 0; i < length; i++)
+        if (text[i] != 0x1b) framed[6 + kept++] = text[i];
+    memcpy(framed + 6 + kept, "\x1b[201~", 6);
     // One write keeps both markers and contents atomic in the iOS input queue.
     const BerrryHost *host = berrry_engine_host();
-    int accepted = host->term_paste ? host->term_paste(t, framed, length + 12)
-                                    : term_write_bytes(t, framed, length + 12);
+    int accepted = host->term_paste ? host->term_paste(t, framed, kept + 12)
+                                    : term_write_bytes(t, framed, kept + 12);
     free(framed); JS_FreeCString(ctx, text);
     t->scroll_offset = 0;
     return JS_NewBool(ctx, accepted);

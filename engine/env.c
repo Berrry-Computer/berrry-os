@@ -1,6 +1,7 @@
 /* engine/env.c -- The `env` object: timers, keyboard, clipboard, http (host), fake providers, make_env().
  * Part of the Berrry widget engine; see docs/architecture.md. */
 #include "engine.h"
+#include "http_check.h"
 
 static JSValue js_env_timer(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 static JSValue js_env_cancel_timers(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
@@ -262,10 +263,73 @@ void update_env_geometry(JSContext *ctx, Runner *r, JSValue env) {
 /* env.http(url, [opts], [cb]): the request is the host's (a curl child on
  * Kindle, net.c on Android, NSURLSession on iOS); without cb it is still sent
  * (fire-and-forget). With no host hook, env.http does nothing. */
+/* One JS value as (ptr, len) for http_check.h; NULL when it can't be made a
+ * string. The caller frees with JS_FreeCString. */
+static const char *http_str(JSContext *ctx, JSValueConst v, size_t *len) {
+    *len = 0;
+    const char *s = JS_ToCStringLen(ctx, len, v);
+    if (!s) JS_FreeValue(ctx, JS_GetException(ctx));
+    return s;
+}
+
+const char *berrry_http_check_js(JSContext *ctx, int argc, JSValueConst *argv) {
+    if (argc < 1) return "no url";
+    size_t n = 0;
+    const char *s = http_str(ctx, argv[0], &n);
+    const char *why = s ? berrry_http_check_url(s, n) : "url is not a string";
+    if (s) JS_FreeCString(ctx, s);
+    if (why || argc < 2 || !JS_IsObject(argv[1]) || JS_IsFunction(ctx, argv[1])) return why;
+
+    JSValue m = JS_GetPropertyStr(ctx, argv[1], "method");
+    if (!JS_IsUndefined(m) && !JS_IsNull(m)) {
+        s = http_str(ctx, m, &n);
+        /* An empty method is every host's "GET". */
+        why = !s ? "method is not a string" : n ? berrry_http_check_method(s, n) : NULL;
+        if (s) JS_FreeCString(ctx, s);
+    }
+    JS_FreeValue(ctx, m);
+    if (why) return why;
+
+    JSValue h = JS_GetPropertyStr(ctx, argv[1], "headers");
+    if (JS_IsObject(h)) {
+        JSPropertyEnum *props = NULL;
+        uint32_t count = 0;
+        if (JS_GetOwnPropertyNames(ctx, &props, &count, h, JS_GPN_STRING_MASK) == 0) {
+            for (uint32_t i = 0; i < count; i++) {
+                if (!why) {
+                    JSValue k = JS_AtomToString(ctx, props[i].atom);
+                    JSValue v = JS_GetProperty(ctx, h, props[i].atom);
+                    size_t kl = 0, vl = 0;
+                    const char *ks = http_str(ctx, k, &kl);
+                    const char *vs = http_str(ctx, v, &vl);
+                    why = (ks && vs) ? berrry_http_check_header(ks, kl, vs, vl) : "bad header";
+                    if (vs) JS_FreeCString(ctx, vs);
+                    if (ks) JS_FreeCString(ctx, ks);
+                    JS_FreeValue(ctx, v);
+                    JS_FreeValue(ctx, k);
+                }
+                JS_FreeAtom(ctx, props[i].atom);
+            }
+            js_free(ctx, props);
+        }
+    }
+    JS_FreeValue(ctx, h);
+    return why;
+}
+
 static JSValue js_env_http(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     const BerrryHost *host = berrry_engine_host();
-    return host->http ? host->http(ctx, argc, argv) : JS_UNDEFINED;
+    if (!host->http) return JS_UNDEFINED;
+    /* Every host's env.http comes through here (Kindle curl, Android net.c,
+     * iOS NSURLSession, bare-metal http.zig), so this is the one gate: no
+     * host builds a request from a url/method/header that fails it. */
+    const char *why = berrry_http_check_js(ctx, argc, argv);
+    if (why) {
+        fprintf(stderr, "env.http refused: %s\n", why);
+        return JS_ThrowTypeError(ctx, "env.http: %s", why);
+    }
+    return host->http(ctx, argc, argv);
 }
 
 JSValue make_env(JSContext *ctx, Runner *r, const Options *opts) {

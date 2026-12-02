@@ -10,6 +10,7 @@
  * build sets (scripts/build-mac.sh). Not TARGET_OS_OSX: tools/ios/app-sweep
  * and http-smoke compile this file for macOS to run the iOS flavor. */
 #include "../../engine/engine.h"
+#include "../../engine/http_check.h"
 #import "LayerPresenter.h"
 #import "LayerGL.h"
 #import "PCMPlayer.h"
@@ -213,6 +214,38 @@ static char *state_path, *spec, *widget_path;
 static RouteStack routes;
 static long long next_tick;
 static GestureTarget touch_target;
+
+/* env.http callbacks outlive the call that made them: NSURLSession answers
+ * later, and a hot reload frees the JSContext (and runtime) they belong to
+ * in between. Each pending callback sits in a box tagged with the context
+ * generation it was made in; reload frees every box's callback while its
+ * context is still alive and bumps the generation, and a reply from an older
+ * generation is dropped without touching JS. JS thread only (the request,
+ * js_post and the reload all run there), so no lock. */
+typedef struct IosHttpBox {
+    JSContext *ctx;
+    JSValue cb;
+    unsigned gen;
+    struct IosHttpBox *next;
+} IosHttpBox;
+static IosHttpBox *http_boxes;
+static unsigned js_generation;
+
+static void http_box_unlink(IosHttpBox *box) {
+    for (IosHttpBox **p = &http_boxes; *p; p = &(*p)->next) {
+        if (*p == box) { *p = box->next; return; }
+    }
+}
+/* Before the context goes: free what it still owns; late replies see an old
+ * generation and do nothing. */
+static void http_forget_all(void) {
+    for (IosHttpBox *b = http_boxes; b; b = b->next) {
+        if (b->ctx && !JS_IsUndefined(b->cb)) JS_FreeValue(b->ctx, b->cb);
+        b->cb = JS_UNDEFINED;
+        b->ctx = NULL;
+    }
+    js_generation++;
+}
 static int down_x, down_y, dragging, touching;
 static long long down_time;
 static long long drag_repeat_at;
@@ -432,6 +465,7 @@ static void maybe_hot_reload(void) {
     if (js_tree_stamp_equal(stamp, hot_reload_stamp)) return;
     hot_reload_stamp = stamp;
     if (touching) touch_impl(3, down_x, down_y);
+    http_forget_all();
     if (reload_js_app(&runtime, &context, &engine, &module, &drawing, &environment, &options,
                       &state_path, &spec, &widget_path, &routes) != 0) {
         NSLog(@"berrry: hot reload failed");
@@ -703,7 +737,14 @@ JSValue berrry_ios_http(JSContext *ctx, int argc, JSValueConst *argv) {
     NSString *url = js_string(ctx, argv[0]);
     NSURL *URL = url ? [NSURL URLWithString:url] : nil;
     JSValue callback = argc > 2 ? argv[2] : argc > 1 ? argv[1] : JS_UNDEFINED;
-    callback = JS_IsFunction(ctx, callback) ? JS_DupValue(ctx, callback) : JS_UNDEFINED;
+    IosHttpBox *box = NULL;
+    if (JS_IsFunction(ctx, callback) && (box = calloc(1, sizeof(*box)))) {
+        box->ctx = ctx;
+        box->cb = JS_DupValue(ctx, callback);
+        box->gen = js_generation;
+        box->next = http_boxes;
+        http_boxes = box;
+    }
     int binary = js_http_opts_binary(ctx, argc, argv);
     NSMutableURLRequest *request = URL ? [NSMutableURLRequest requestWithURL:URL] : nil;
     request.timeoutInterval = 30;
@@ -729,7 +770,13 @@ JSValue berrry_ios_http(JSContext *ctx, int argc, JSValueConst *argv) {
     }
     void (^complete)(NSData *, NSURLResponse *, NSError *) = ^(NSData *data, NSURLResponse *response, NSError *error) {
         js_post(^{
-            if (JS_IsUndefined(callback)) return;
+            if (!box) return;
+            http_box_unlink(box);
+            /* Made in a context a hot reload has since freed: drop it. */
+            if (box->gen != js_generation || !box->ctx || JS_IsUndefined(box->cb)) { free(box); return; }
+            JSContext *ctx = box->ctx;
+            JSValue callback = box->cb;
+            free(box);
             JSValue result = JS_NewObject(ctx);
             NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
             JS_SetPropertyStr(ctx, result, "status", JS_NewInt32(ctx, (int)status));
@@ -748,7 +795,10 @@ JSValue berrry_ios_http(JSContext *ctx, int argc, JSValueConst *argv) {
             engine.pending_render = 1;
         });
     };
-    if (!request || ![@[@"https", @"http"] containsObject:URL.scheme.lowercaseString]) {
+    /* js_env_http (engine/env.c) already ran berrry_http_check_js on the
+     * JS args; this is the same check again on what NSURLSession gets. */
+    if (!request || ![@[@"https", @"http"] containsObject:URL.scheme.lowercaseString] ||
+        berrry_http_check(url.UTF8String, request.HTTPMethod.UTF8String, NULL, NULL, 0)) {
         complete(nil, nil, [NSError errorWithDomain:@"Berrry" code:1 userInfo:@{NSLocalizedDescriptionKey:@"Invalid HTTP URL"}]);
     } else {
         [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:complete] resume];

@@ -19,6 +19,8 @@
 # host, an embedded child and a real PTY meet: "the key reached the shell" and
 # "the key reached the widget" are both directly observable there.
 set -eu
+# The term_write hex lines this test reads are opt-in (engine/terminal.c).
+export BERRRY_TERM_LOG=1
 cd "$(dirname "$0")/../.."
 R=tools/kindle/artifacts/berrry-js-runner-host
 JS=vibe/android/eink/minimal_phone

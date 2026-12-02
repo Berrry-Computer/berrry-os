@@ -239,6 +239,7 @@ static void apply_debug_props(void) {
     if (prop_get("debug.vibe.antialias", v, sizeof(v))) setenv("BERRRY_ANTIALIAS", v, 1);
     if (prop_get("debug.vibe.paper", v, sizeof(v))) setenv("BERRRY_PAPER", v, 1);
     if (prop_get("debug.vibe.js_thread", v, sizeof(v))) setenv("BERRRY_JS_THREAD", v, 1);
+    if (prop_get("debug.vibe.term_log", v, sizeof(v))) setenv("BERRRY_TERM_LOG", v, 1);
     /* The vibe-data network bridge (engine/bridge_net.c): only a prop turns
      * it on here (adb shell setprop; no app can), never a file on /sdcard. */
     if (prop_get("debug.vibe.bridge_port", v, sizeof(v))) setenv("BERRRY_BRIDGE_PORT", v, 1);
@@ -2030,14 +2031,19 @@ static void apply_launch_intent(struct android_app *app) {
     jstring v = (jstring)(*env)->CallObjectMethod(env, intent, get_extra, k);
     if (v) {
         const char *s = (*env)->GetStringUTFChars(env, v, NULL);
-        if (s) {
-            LOGI("Intent navigate: %s", s);
+        /* Any app can send this Intent: the extra gets exactly the reach of a
+         * berrry:// link (app.* specs only, deeplink.h), not any widget. */
+        char spec[128];
+        if (s && berrry_deeplink_nav_spec(s, spec, sizeof(spec))) {
+            LOGI("Intent navigate: %s", spec);
             berrry_host_lock(&g_link_mutex);
-            snprintf(g_pending_link, sizeof(g_pending_link), "%s", s);
+            snprintf(g_pending_link, sizeof(g_pending_link), "%s", spec);
             g_pending_link_url[0] = '\0';
             berrry_host_unlock(&g_link_mutex);
-            (*env)->ReleaseStringUTFChars(env, v, s);
+        } else if (s) {
+            LOGE("Intent navigate refused (not an app spec): %.120s", s);
         }
+        if (s) (*env)->ReleaseStringUTFChars(env, v, s);
         (*env)->DeleteLocalRef(env, v);
     }
     (*env)->DeleteLocalRef(env, k);

@@ -125,8 +125,20 @@ public class WebViewBridge {
         });
     }
 
+    /** Only http(s) pages (and about:blank) load: never file:, content:,
+     *  javascript:, intent: or data: from a widget or from a page's link. */
+    static boolean isWebUrl(String u) {
+        if (u == null) return false;
+        String l = u.trim().toLowerCase(java.util.Locale.ROOT);
+        return l.startsWith("http://") || l.startsWith("https://") || l.equals("about:blank");
+    }
+
     public static void loadUrl(String u) {
         if (handler == null || u == null) return;
+        if (!isWebUrl(u)) {
+            android.util.Log.w("WebViewBridge", "refused non-http(s) load");
+            return;
+        }
         Tab active = getActiveTab();
         if (active != null) {
             active.loading = true;
@@ -253,7 +265,9 @@ public class WebViewBridge {
 
     public static void commitText(String text) {
         if (handler == null || text == null) return;
-        final String safe = text.replace("\\", "\\\\").replace("'", "\\'");
+        /* A JSON string literal is a valid JS string literal: quotes,
+         * backslashes, newlines and "</" all escaped. */
+        final String safe = org.json.JSONObject.quote(text);
         handler.post(() -> {
             Tab tab = getActiveTab();
             if (tab == null) return;
@@ -261,7 +275,7 @@ public class WebViewBridge {
                 "(function(t){var e=document.activeElement;if(!e)return;" +
                 "if('value' in e){var s=e.selectionStart||0;var v=e.value||'';" +
                 "e.value=v.slice(0,s)+t+v.slice(s);e.selectionStart=e.selectionEnd=s+t.length;" +
-                "e.dispatchEvent(new Event('input',{bubbles:true}));}})('" + safe + "');",
+                "e.dispatchEvent(new Event('input',{bubbles:true}));}})(" + safe + ");",
                 null);
         });
     }
@@ -288,7 +302,7 @@ public class WebViewBridge {
         }
         if (handler != null) handler.post(() -> {
             Tab tab = createTabOnUiWithId(id, u, false);
-            if (u != null && u.length() > 0) tab.view.loadUrl(u);
+            if (isWebUrl(u)) tab.view.loadUrl(u);
         });
         return id;
     }
@@ -394,12 +408,15 @@ public class WebViewBridge {
         s.setLoadWithOverviewMode(false);
         s.setLoadsImagesAutomatically(true);
         s.setBlockNetworkImage(false);
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
 
         view.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return false;
+                // true cancels: a page can't navigate the tab to file:, intent: etc.
+                return !isWebUrl(request.getUrl() != null ? request.getUrl().toString() : null);
             }
 
             @Override

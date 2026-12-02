@@ -134,7 +134,7 @@ reply() {  # reply <runner args...>
   qargs=""
   for a in "$@"; do qargs="$qargs '$a'"; done
   sh "$SSH" "cd $B && rm -f $BT/ts.json $BT/ts.children.json $BT/ts.routes.json && \
-    ./bin/berrry-js-runner apps/system/terminal@full/index.js --stdlib lib/_stdlib.js \
+    BERRRY_TERM_LOG=1 ./bin/berrry-js-runner apps/system/terminal@full/index.js --stdlib lib/_stdlib.js \
     --module-root . --state $BT/ts.json --settle-ms 2500 $qargs" 2>/dev/null |
   node -e '
 const h=[...require("fs").readFileSync(0,"utf8").matchAll(/term_write[^\n]*hex=([0-9a-f]+)/g)].map(m=>m[1]);

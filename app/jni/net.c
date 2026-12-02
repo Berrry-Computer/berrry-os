@@ -1,4 +1,5 @@
 #include "net.h"
+#include "http_check.h"
 #include <jni.h>
 #include <android/log.h>
 #include <pthread.h>
@@ -11,6 +12,9 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 #define MAX_PENDING 16
+/* Same ceiling as env.fs.readBytes (engine/fs.c FS_READ_BYTES_MAX): a
+ * response past it fails instead of growing the heap without bound. */
+#define NET_BODY_MAX (16 * 1024 * 1024)
 
 /* Completed request, waiting to be dispatched on main thread */
 typedef struct {
@@ -57,6 +61,224 @@ static void push_result(NetResponse resp, net_callback_t cb, void *userdata) {
     pthread_mutex_unlock(&g_mutex);
 }
 
+/* A pending Java exception: log it, clear it (a JNI call with one pending is
+ * undefined behaviour), and report 1. */
+static int jexc(JNIEnv *env) {
+    if (!(*env)->ExceptionCheck(env)) return 0;
+    (*env)->ExceptionDescribe(env);
+    (*env)->ExceptionClear(env);
+    return 1;
+}
+
+static void set_error(NetResponse *resp, const char *msg) {
+    resp->status = 0;
+    free(resp->error);
+    resp->error = strdup(msg);
+    free(resp->body);
+    resp->body = NULL;
+    resp->body_len = 0;
+}
+
+/* Read the body as raw bytes: InputStream.read(byte[]) until EOF.
+ * HttpURLConnection already inflated a gzip Content-Encoding it asked for. */
+static void read_binary(JNIEnv *env, jobject is, NetResponse *resp) {
+    jclass is_class = (*env)->GetObjectClass(env, is);
+    jmethodID is_read = (*env)->GetMethodID(env, is_class, "read", "([B)I");
+    jbyteArray chunk = (*env)->NewByteArray(env, 32768);
+    if (jexc(env) || !is_read || !chunk) { set_error(resp, "Network error"); return; }
+    size_t cap = 65536, len = 0;
+    char *buf = (char *)malloc(cap);
+    while (buf) {
+        jint n = (*env)->CallIntMethod(env, is, is_read, chunk);
+        if (jexc(env)) { free(buf); buf = NULL; set_error(resp, "Network error"); return; }
+        if (n < 0) break;
+        if (len + (size_t)n > NET_BODY_MAX) {
+            free(buf);
+            set_error(resp, "Response too large (over 16 MB)");
+            return;
+        }
+        if (len + (size_t)n + 1 > cap) {
+            while (len + (size_t)n + 1 > cap) cap *= 2;
+            char *grown = (char *)realloc(buf, cap);
+            if (!grown) { free(buf); buf = NULL; break; }
+            buf = grown;
+        }
+        (*env)->GetByteArrayRegion(env, chunk, 0, n, (jbyte *)(buf + len));
+        len += (size_t)n;
+    }
+    if (!buf) { set_error(resp, "Out of memory"); return; }
+    buf[len] = '\0';
+    resp->body = buf;
+    resp->body_len = (int)len;
+}
+
+/* Read the body as text lines (BufferedReader), joined with '\n'. */
+static void read_text(JNIEnv *env, jobject is, NetResponse *resp) {
+    jclass isr_class = (*env)->FindClass(env, "java/io/InputStreamReader");
+    jclass br_class = (*env)->FindClass(env, "java/io/BufferedReader");
+    if (jexc(env) || !isr_class || !br_class) { set_error(resp, "Network error"); return; }
+    jmethodID isr_ctor = (*env)->GetMethodID(env, isr_class, "<init>", "(Ljava/io/InputStream;)V");
+    jmethodID br_ctor = (*env)->GetMethodID(env, br_class, "<init>", "(Ljava/io/Reader;)V");
+    jmethodID br_readLine = (*env)->GetMethodID(env, br_class, "readLine", "()Ljava/lang/String;");
+    if (jexc(env)) { set_error(resp, "Network error"); return; }
+    jobject isr = (*env)->NewObject(env, isr_class, isr_ctor, is);
+    if (jexc(env) || !isr) { set_error(resp, "Network error"); return; }
+    jobject br = (*env)->NewObject(env, br_class, br_ctor, isr);
+    if (jexc(env) || !br) { set_error(resp, "Network error"); return; }
+
+    size_t cap = 65536, len = 0;
+    char *buf = (char *)malloc(cap);
+    while (buf) {
+        jstring line = (jstring)(*env)->CallObjectMethod(env, br, br_readLine);
+        if (jexc(env)) { free(buf); set_error(resp, "Network error"); return; }
+        if (!line) break;
+        /* Modified UTF-8, as the old StringBuilder path produced. */
+        jsize n = (*env)->GetStringUTFLength(env, line);
+        if (len + (size_t)n + 1 > NET_BODY_MAX) {
+            (*env)->DeleteLocalRef(env, line);
+            free(buf);
+            set_error(resp, "Response too large (over 16 MB)");
+            return;
+        }
+        if (len + (size_t)n + 2 > cap) {
+            while (len + (size_t)n + 2 > cap) cap *= 2;
+            char *grown = (char *)realloc(buf, cap);
+            if (!grown) { free(buf); buf = NULL; (*env)->DeleteLocalRef(env, line); break; }
+            buf = grown;
+        }
+        const char *chars = (*env)->GetStringUTFChars(env, line, NULL);
+        if (chars) {
+            memcpy(buf + len, chars, (size_t)n);
+            len += (size_t)n;
+            (*env)->ReleaseStringUTFChars(env, line, chars);
+        }
+        buf[len++] = '\n';
+        (*env)->DeleteLocalRef(env, line);
+    }
+    if (!buf) { set_error(resp, "Out of memory"); return; }
+    buf[len] = '\0';
+    resp->body = buf;
+    resp->body_len = (int)strlen(buf);
+}
+
+static void do_request(JNIEnv *env, RequestParams *params, NetResponse *resp) {
+    /* Defense in depth: js_env_http (engine/env.c) already refused these;
+     * HttpURLConnection would otherwise open file:, jar:, ftp: URLs too. */
+    const char *why = berrry_http_check(params->url, params->method, NULL, NULL, 0);
+    if (why) { set_error(resp, why); return; }
+
+    /* URL url = new URL(urlStr) */
+    jclass url_class = (*env)->FindClass(env, "java/net/URL");
+    if (jexc(env) || !url_class) { set_error(resp, "Invalid URL"); return; }
+    jmethodID url_ctor = (*env)->GetMethodID(env, url_class, "<init>", "(Ljava/lang/String;)V");
+    jstring jurl = (*env)->NewStringUTF(env, params->url);
+    if (jexc(env) || !jurl) { set_error(resp, "Invalid URL"); return; }
+    jobject url_obj = (*env)->NewObject(env, url_class, url_ctor, jurl);
+    if (jexc(env) || !url_obj) { set_error(resp, "Invalid URL"); return; }
+
+    /* HttpURLConnection conn = (HttpURLConnection) url.openConnection() */
+    jmethodID openConn = (*env)->GetMethodID(env, url_class, "openConnection",
+        "()Ljava/net/URLConnection;");
+    jobject conn = (*env)->CallObjectMethod(env, url_obj, openConn);
+    if (jexc(env) || !conn) { set_error(resp, "Connection failed"); return; }
+    jclass conn_class = (*env)->GetObjectClass(env, conn);
+
+    /* conn.setRequestMethod(method) */
+    jmethodID setMethod = (*env)->GetMethodID(env, conn_class, "setRequestMethod",
+        "(Ljava/lang/String;)V");
+    jstring jmethod = (*env)->NewStringUTF(env, params->method ? params->method : "GET");
+    if (jexc(env)) { set_error(resp, "Bad method"); return; }
+    (*env)->CallVoidMethod(env, conn, setMethod, jmethod);
+    if (jexc(env)) { set_error(resp, "Bad method"); return; }
+
+    /* conn.setConnectTimeout(10000); conn.setReadTimeout(10000) */
+    jmethodID setConnTimeout = (*env)->GetMethodID(env, conn_class, "setConnectTimeout", "(I)V");
+    jmethodID setReadTimeout = (*env)->GetMethodID(env, conn_class, "setReadTimeout", "(I)V");
+    if (jexc(env)) { set_error(resp, "Connection failed"); return; }
+    (*env)->CallVoidMethod(env, conn, setConnTimeout, 10000);
+    if (jexc(env)) { set_error(resp, "Connection failed"); return; }
+    (*env)->CallVoidMethod(env, conn, setReadTimeout, 10000);
+    if (jexc(env)) { set_error(resp, "Connection failed"); return; }
+
+    /* Set headers ("Key: Val\n" lines). strtok_r: this runs on one worker
+     * thread per request, and strtok's hidden state is shared by all. */
+    if (params->headers && params->headers[0]) {
+        jmethodID setHeader = (*env)->GetMethodID(env, conn_class, "setRequestProperty",
+            "(Ljava/lang/String;Ljava/lang/String;)V");
+        if (jexc(env)) { set_error(resp, "Bad header"); return; }
+        char *headers_copy = strdup(params->headers);
+        char *save = NULL;
+        for (char *line = headers_copy ? strtok_r(headers_copy, "\n", &save) : NULL; line;
+             line = strtok_r(NULL, "\n", &save)) {
+            char *colon = strchr(line, ':');
+            if (!colon) continue;
+            *colon = '\0';
+            char *val = colon + 1;
+            while (*val == ' ') val++;
+            jstring jkey = (*env)->NewStringUTF(env, line);
+            jstring jval = (*env)->NewStringUTF(env, val);
+            if (!jexc(env) && jkey && jval) {
+                (*env)->CallVoidMethod(env, conn, setHeader, jkey, jval);
+                jexc(env);
+            }
+            if (jkey) (*env)->DeleteLocalRef(env, jkey);
+            if (jval) (*env)->DeleteLocalRef(env, jval);
+        }
+        free(headers_copy);
+    }
+
+    /* Write POST body if present */
+    if (params->post_body && params->post_body[0]) {
+        jmethodID setDoOutput = (*env)->GetMethodID(env, conn_class, "setDoOutput", "(Z)V");
+        (*env)->CallVoidMethod(env, conn, setDoOutput, JNI_TRUE);
+        if (jexc(env)) { set_error(resp, "Network error"); return; }
+
+        jmethodID getOS = (*env)->GetMethodID(env, conn_class, "getOutputStream",
+            "()Ljava/io/OutputStream;");
+        jobject os = (*env)->CallObjectMethod(env, conn, getOS);
+        if (jexc(env) || !os) { set_error(resp, "Network error"); return; }
+        jclass os_class = (*env)->GetObjectClass(env, os);
+        jmethodID os_write = (*env)->GetMethodID(env, os_class, "write", "([B)V");
+        jmethodID os_close = (*env)->GetMethodID(env, os_class, "close", "()V");
+        int body_len = (int)strlen(params->post_body);
+        jbyteArray jbody = (*env)->NewByteArray(env, body_len);
+        if (jexc(env) || !jbody) { set_error(resp, "Network error"); return; }
+        (*env)->SetByteArrayRegion(env, jbody, 0, body_len, (const jbyte*)params->post_body);
+        (*env)->CallVoidMethod(env, os, os_write, jbody);
+        if (jexc(env)) { set_error(resp, "Network error"); return; }
+        (*env)->CallVoidMethod(env, os, os_close);
+        if (jexc(env)) { set_error(resp, "Network error"); return; }
+    }
+
+    /* Get response code */
+    jmethodID getCode = (*env)->GetMethodID(env, conn_class, "getResponseCode", "()I");
+    resp->status = (*env)->CallIntMethod(env, conn, getCode);
+    if (jexc(env)) { set_error(resp, "Network error"); return; }
+
+    /* Body: the input stream, or the error stream for a 4xx/5xx. */
+    jmethodID getIS = (*env)->GetMethodID(env, conn_class, "getInputStream",
+        "()Ljava/io/InputStream;");
+    jobject is = (*env)->CallObjectMethod(env, conn, getIS);
+    if ((*env)->ExceptionCheck(env) || !is) {
+        (*env)->ExceptionClear(env);
+        jmethodID getES = (*env)->GetMethodID(env, conn_class, "getErrorStream",
+            "()Ljava/io/InputStream;");
+        is = (*env)->CallObjectMethod(env, conn, getES);
+        if (jexc(env)) is = NULL;
+    }
+    if (!is) return; /* no body (e.g. 204), status stands */
+
+    if (params->binary) read_binary(env, is, resp);
+    else read_text(env, is, resp);
+
+    jclass is_class = (*env)->GetObjectClass(env, is);
+    jmethodID is_close = (*env)->GetMethodID(env, is_class, "close", "()V");
+    if (!jexc(env) && is_close) {
+        (*env)->CallVoidMethod(env, is, is_close);
+        jexc(env);
+    }
+}
+
 static void* worker_thread(void* arg) {
     RequestParams* params = (RequestParams*)arg;
     NetResponse resp = {0};
@@ -69,238 +291,21 @@ static void* worker_thread(void* arg) {
 
     JNIEnv* env;
     (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
-
-    /* URL url = new URL(urlStr) */
-    jclass url_class = (*env)->FindClass(env, "java/net/URL");
-    jmethodID url_ctor = (*env)->GetMethodID(env, url_class, "<init>", "(Ljava/lang/String;)V");
-    jstring jurl = (*env)->NewStringUTF(env, params->url);
-    jobject url_obj = (*env)->NewObject(env, url_class, url_ctor, jurl);
-
-    if ((*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionDescribe(env);
-        (*env)->ExceptionClear(env);
-        resp.error = strdup("Invalid URL");
-        (*env)->DeleteLocalRef(env, jurl);
-        (*env)->DeleteLocalRef(env, url_class);
-        (*g_vm)->DetachCurrentThread(g_vm);
-        push_result(resp, params->cb, params->userdata);
-        goto cleanup;
+    /* One local frame for the whole request: every early return in
+     * do_request drops its local refs here. */
+    if ((*env)->PushLocalFrame(env, 64) == 0) {
+        do_request(env, params, &resp);
+        jexc(env);
+        (*env)->PopLocalFrame(env, NULL);
+    } else {
+        jexc(env);
+        resp.error = strdup("Out of memory");
     }
-
-    /* HttpURLConnection conn = (HttpURLConnection) url.openConnection() */
-    jmethodID openConn = (*env)->GetMethodID(env, url_class, "openConnection",
-        "()Ljava/net/URLConnection;");
-    jobject conn = (*env)->CallObjectMethod(env, url_obj, openConn);
-
-    if ((*env)->ExceptionCheck(env) || !conn) {
-        (*env)->ExceptionDescribe(env);
-        (*env)->ExceptionClear(env);
-        resp.error = strdup("Connection failed");
-        (*env)->DeleteLocalRef(env, url_obj);
-        (*env)->DeleteLocalRef(env, jurl);
-        (*env)->DeleteLocalRef(env, url_class);
-        (*g_vm)->DetachCurrentThread(g_vm);
-        push_result(resp, params->cb, params->userdata);
-        goto cleanup;
-    }
-
-    jclass conn_class = (*env)->GetObjectClass(env, conn);
-
-    /* conn.setRequestMethod(method) */
-    jmethodID setMethod = (*env)->GetMethodID(env, conn_class, "setRequestMethod",
-        "(Ljava/lang/String;)V");
-    jstring jmethod = (*env)->NewStringUTF(env, params->method ? params->method : "GET");
-    (*env)->CallVoidMethod(env, conn, setMethod, jmethod);
-    (*env)->DeleteLocalRef(env, jmethod);
-
-    /* conn.setConnectTimeout(10000); conn.setReadTimeout(10000) */
-    jmethodID setConnTimeout = (*env)->GetMethodID(env, conn_class, "setConnectTimeout", "(I)V");
-    jmethodID setReadTimeout = (*env)->GetMethodID(env, conn_class, "setReadTimeout", "(I)V");
-    (*env)->CallVoidMethod(env, conn, setConnTimeout, 10000);
-    (*env)->CallVoidMethod(env, conn, setReadTimeout, 10000);
-
-    /* Set headers */
-    if (params->headers && strlen(params->headers) > 0) {
-        jmethodID setHeader = (*env)->GetMethodID(env, conn_class, "setRequestProperty",
-            "(Ljava/lang/String;Ljava/lang/String;)V");
-        char* headers_copy = strdup(params->headers);
-        char* line = strtok(headers_copy, "\n");
-        while (line) {
-            char* colon = strchr(line, ':');
-            if (colon) {
-                *colon = '\0';
-                char* val = colon + 1;
-                while (*val == ' ') val++;
-                jstring jkey = (*env)->NewStringUTF(env, line);
-                jstring jval = (*env)->NewStringUTF(env, val);
-                (*env)->CallVoidMethod(env, conn, setHeader, jkey, jval);
-                (*env)->DeleteLocalRef(env, jkey);
-                (*env)->DeleteLocalRef(env, jval);
-            }
-            line = strtok(NULL, "\n");
-        }
-        free(headers_copy);
-    }
-
-    /* Write POST body if present */
-    if (params->post_body && strlen(params->post_body) > 0) {
-        jmethodID setDoOutput = (*env)->GetMethodID(env, conn_class, "setDoOutput", "(Z)V");
-        (*env)->CallVoidMethod(env, conn, setDoOutput, JNI_TRUE);
-
-        jmethodID getOS = (*env)->GetMethodID(env, conn_class, "getOutputStream",
-            "()Ljava/io/OutputStream;");
-        jobject os = (*env)->CallObjectMethod(env, conn, getOS);
-        if (os && !(*env)->ExceptionCheck(env)) {
-            jclass os_class = (*env)->GetObjectClass(env, os);
-            jmethodID os_write = (*env)->GetMethodID(env, os_class, "write", "([B)V");
-            jmethodID os_close = (*env)->GetMethodID(env, os_class, "close", "()V");
-
-            int body_len = strlen(params->post_body);
-            jbyteArray jbody = (*env)->NewByteArray(env, body_len);
-            (*env)->SetByteArrayRegion(env, jbody, 0, body_len, (const jbyte*)params->post_body);
-            (*env)->CallVoidMethod(env, os, os_write, jbody);
-            (*env)->CallVoidMethod(env, os, os_close);
-            (*env)->DeleteLocalRef(env, jbody);
-            (*env)->DeleteLocalRef(env, os_class);
-            (*env)->DeleteLocalRef(env, os);
-        }
-    }
-
-    /* Get response code */
-    jmethodID getCode = (*env)->GetMethodID(env, conn_class, "getResponseCode", "()I");
-    resp.status = (*env)->CallIntMethod(env, conn, getCode);
-
-    if ((*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionDescribe(env);
-        (*env)->ExceptionClear(env);
-        resp.status = 0;
-        resp.error = strdup("Network error");
-        (*env)->DeleteLocalRef(env, conn_class);
-        (*env)->DeleteLocalRef(env, conn);
-        (*env)->DeleteLocalRef(env, url_obj);
-        (*env)->DeleteLocalRef(env, jurl);
-        (*env)->DeleteLocalRef(env, url_class);
-        (*g_vm)->DetachCurrentThread(g_vm);
-        push_result(resp, params->cb, params->userdata);
-        goto cleanup;
-    }
-
-    /* Read response body using BufferedReader */
-    jmethodID getIS = (*env)->GetMethodID(env, conn_class, "getInputStream",
-        "()Ljava/io/InputStream;");
-    jobject is = (*env)->CallObjectMethod(env, conn, getIS);
-
-    if ((*env)->ExceptionCheck(env) || !is) {
-        /* Try error stream */
-        (*env)->ExceptionClear(env);
-        jmethodID getES = (*env)->GetMethodID(env, conn_class, "getErrorStream",
-            "()Ljava/io/InputStream;");
-        is = (*env)->CallObjectMethod(env, conn, getES);
-    }
-
-    if (is && !(*env)->ExceptionCheck(env) && params->binary) {
-        /* Raw bytes: InputStream.read(byte[]) until EOF. HttpURLConnection
-         * already inflated a gzip Content-Encoding it asked for itself. */
-        jclass is_class = (*env)->GetObjectClass(env, is);
-        jmethodID is_read = (*env)->GetMethodID(env, is_class, "read", "([B)I");
-        jmethodID is_close = (*env)->GetMethodID(env, is_class, "close", "()V");
-        jbyteArray chunk = (*env)->NewByteArray(env, 32768);
-        size_t cap = 65536, len = 0;
-        char *buf = (char *)malloc(cap);
-        while (buf) {
-            jint n = (*env)->CallIntMethod(env, is, is_read, chunk);
-            if ((*env)->ExceptionCheck(env)) {
-                (*env)->ExceptionClear(env);
-                resp.error = strdup("Network error");
-                break;
-            }
-            if (n < 0) break;
-            if (len + (size_t)n + 1 > cap) {
-                while (len + (size_t)n + 1 > cap) cap *= 2;
-                char *grown = (char *)realloc(buf, cap);
-                if (!grown) { free(buf); buf = NULL; break; }
-                buf = grown;
-            }
-            (*env)->GetByteArrayRegion(env, chunk, 0, n, (jbyte *)(buf + len));
-            len += (size_t)n;
-        }
-        if (buf) buf[len] = '\0';
-        resp.body = buf;
-        resp.body_len = buf ? (int)len : 0;
-        (*env)->CallVoidMethod(env, is, is_close);
-        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
-        (*env)->DeleteLocalRef(env, chunk);
-        (*env)->DeleteLocalRef(env, is_class);
-        (*env)->DeleteLocalRef(env, is);
-    } else if (is && !(*env)->ExceptionCheck(env)) {
-        /* InputStreamReader(is) */
-        jclass isr_class = (*env)->FindClass(env, "java/io/InputStreamReader");
-        jmethodID isr_ctor = (*env)->GetMethodID(env, isr_class, "<init>",
-            "(Ljava/io/InputStream;)V");
-        jobject isr = (*env)->NewObject(env, isr_class, isr_ctor, is);
-
-        /* BufferedReader(isr) */
-        jclass br_class = (*env)->FindClass(env, "java/io/BufferedReader");
-        jmethodID br_ctor = (*env)->GetMethodID(env, br_class, "<init>",
-            "(Ljava/io/Reader;)V");
-        jobject br = (*env)->NewObject(env, br_class, br_ctor, isr);
-
-        /* Read line by line into StringBuilder */
-        jclass sb_class = (*env)->FindClass(env, "java/lang/StringBuilder");
-        jmethodID sb_ctor = (*env)->GetMethodID(env, sb_class, "<init>", "()V");
-        jobject sb = (*env)->NewObject(env, sb_class, sb_ctor);
-        jmethodID sb_append = (*env)->GetMethodID(env, sb_class, "append",
-            "(Ljava/lang/String;)Ljava/lang/StringBuilder;");
-        jmethodID sb_toString = (*env)->GetMethodID(env, sb_class, "toString",
-            "()Ljava/lang/String;");
-
-        jmethodID br_readLine = (*env)->GetMethodID(env, br_class, "readLine",
-            "()Ljava/lang/String;");
-        jmethodID br_close = (*env)->GetMethodID(env, br_class, "close", "()V");
-
-        while (1) {
-            jstring line = (jstring)(*env)->CallObjectMethod(env, br, br_readLine);
-            if (!line || (*env)->ExceptionCheck(env)) break;
-            (*env)->CallObjectMethod(env, sb, sb_append, line);
-            /* Add newline between lines */
-            jstring nl = (*env)->NewStringUTF(env, "\n");
-            (*env)->CallObjectMethod(env, sb, sb_append, nl);
-            (*env)->DeleteLocalRef(env, nl);
-            (*env)->DeleteLocalRef(env, line);
-        }
-        if ((*env)->ExceptionCheck(env)) {
-            (*env)->ExceptionDescribe(env);
-            (*env)->ExceptionClear(env);
-        }
-
-        (*env)->CallVoidMethod(env, br, br_close);
-
-        jstring result = (jstring)(*env)->CallObjectMethod(env, sb, sb_toString);
-        const char* body_chars = (*env)->GetStringUTFChars(env, result, NULL);
-        resp.body = strdup(body_chars);
-        resp.body_len = strlen(resp.body);
-        (*env)->ReleaseStringUTFChars(env, result, body_chars);
-
-        (*env)->DeleteLocalRef(env, result);
-        (*env)->DeleteLocalRef(env, sb);
-        (*env)->DeleteLocalRef(env, sb_class);
-        (*env)->DeleteLocalRef(env, br);
-        (*env)->DeleteLocalRef(env, br_class);
-        (*env)->DeleteLocalRef(env, isr);
-        (*env)->DeleteLocalRef(env, isr_class);
-        (*env)->DeleteLocalRef(env, is);
-    }
-
-    LOGI("HTTP %s %s -> %d (%d bytes)", params->method ? params->method : "GET",
-         params->url, resp.status, resp.body_len);
-
-    (*env)->DeleteLocalRef(env, conn_class);
-    (*env)->DeleteLocalRef(env, conn);
-    (*env)->DeleteLocalRef(env, url_obj);
-    (*env)->DeleteLocalRef(env, jurl);
-    (*env)->DeleteLocalRef(env, url_class);
-
     (*g_vm)->DetachCurrentThread(g_vm);
+
+    LOGI("HTTP %s %s -> %d (%d bytes)%s%s", params->method ? params->method : "GET",
+         params->url, resp.status, resp.body_len,
+         resp.error ? " error=" : "", resp.error ? resp.error : "");
     push_result(resp, params->cb, params->userdata);
 
 cleanup:
