@@ -37,13 +37,14 @@ that runs real Windows programs, because why not.
 | ![Home launcher](docs/images/home.png) | ![Map](docs/images/map.png) | ![Berrry Wine](docs/images/wine.png) | ![Paper City](docs/images/papercity.png) |
 | Launcher | Vector map (OpenStreetMap) | Berrry Wine: Windows programs | City builder |
 | ![Orrery](docs/images/orrery.png) | ![Diorama](docs/images/diorama.png) | ![Neon Vice](docs/images/neonvice.png) | ![Inkas](docs/images/inkas.png) |
-| Orrery (drag through time) | Diorama: 148 layers, time of day | Neon Vice | Inkas (hex strategy) |
-| ![Chess](docs/images/chess.png) | ![Chords](docs/images/chords.png) | | |
-| Chess | Chords | | |
+| Orrery (LCD colors; drag through time) | Diorama: 148 layers, time of day | Neon Vice | Inkas (hex strategy) |
+| ![Chess](docs/images/chess.png) | ![Chords](docs/images/chords.png) | ![Synthwave](docs/images/synthwave.png) | |
+| Chess | Chords | Synthwave (LCD colors) | |
 
 <sub>Rendered at 600x800 from the actual in-tree widget JS via the offscreen
 host runner (`scripts/vibe-testbed SPEC --out x.png`) — same files the
-device runs. The Wine shot uses the runner built with `BERRRY_WINE=1`; its
+device runs. Apps that have a color version for LCD screens (iPad, Android
+phones) are shown in color (`BERRRY_LAYER_CADENCE=vsync --color`). The Wine shot uses the runner built with `BERRRY_WINE=1`; its
 program icons are downloaded from the berrry-wine site at run time and
 belong to their programs' owners (see NOTICE.md); none are in this repo.</sub>
 
