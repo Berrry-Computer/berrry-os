@@ -306,13 +306,36 @@ Read this before installing it on a phone with your real SIM in it.
 - **The app requests a lot.** SMS (read/write/send), contacts, calendar, call
   log, fine location, camera, microphone, and `MANAGE_EXTERNAL_STORAGE`. It is
   designed to be your launcher and phone app, so it asks for what those do.
-- **The CLI bridge is a file trigger on shared storage.** `scripts/vibe-data`
-  works by writing `/sdcard/berry-os/vibe/claude-query.json`. Any app with
-  storage access can write that file and drive the same providers.
 - **`targetSdk` is 28**, deliberately, to keep older platform behavior. That
-  means it opts out of newer Android storage and permission hardening.
+  means it opts out of newer Android storage and permission hardening, and
+  any app with storage permission can write `/sdcard`.
+- **So where the code lives is your choice** ([docs/security-modes.md](docs/security-modes.md)).
+  **Normal mode**, which a fresh install recommends at its first-run chooser, keeps the code tree, `$HOME` and state in
+  app-private storage that other apps can't write. Dev tools are off, the
+  `/sdcard` trigger files are ignored and the network bridge stays on loopback.
+  **Dev mode** keeps everything on `/sdcard/berry-os` for `make push`, adb
+  and hot reload from a Mac, and trusts whatever is written there. Installs from
+  before modes existed stay in Dev. iOS and Kindle always run as Dev: on iOS
+  the app container is already private.
+- **Control channel** ([docs/control-protocol.md](docs/control-protocol.md)).
+  `scripts/vibe-data` and agents talk to the app over a local socket. The
+  kernel tells the app which user is calling, and only the app itself, `adb shell` and root get
+  in. There is no token and no file. The TCP bridge is off by default,
+  loopback-only when on, and LAN only if you ask for it (it uses a token, and the
+  traffic is plain text).
+- **Rescue.** A recovery screen is compiled into the app binary, so nothing on
+  disk can break it. It opens after 3 failed starts in 2 minutes, or from
+  `berrry://rescue`. It offers roll back to the last good commit, reset to the shipped
+  code, a plain shell, and saving the logs.
+- **The terminal asks before opening links.** A program that sends an
+  open-url escape sequence gets a banner with the full URL, and nothing opens until
+  you tap.
+- **Windows programs are not in this repo or any build.** `app.wine` fetches
+  them at run time and checks each file's sha256 against the catalog
+  ([docs/berrry-wine.md](docs/berrry-wine.md), "Windows content: what Berrry OS ships").
 
-None of this is accidental, but none of it is hardened either. Treat a device
+None of this is accidental. Normal mode closes the shared-storage holes, but a
+widget or an agent you run still has the app's full power. Treat a device
 running Berrry OS as a device you have handed the keys to.
 
 ## Repo layout
