@@ -948,6 +948,9 @@ export fn access(path: [*:0]const u8, _: c_int) c_int {
 export fn chmod(_: [*:0]const u8, _: c_uint) c_int {
     return 0;
 }
+export fn umask(_: c_uint) c_uint {
+    return 0o022;
+}
 export fn isatty(_: c_int) c_int {
     return 0;
 }
@@ -1312,10 +1315,16 @@ export fn setsockopt(_: c_int, _: c_int, _: c_int, _: ?*const anyopaque, _: c_ui
 export fn shutdown(_: c_int, _: c_int) c_int {
     return fail(E.NOSYS);
 }
+export fn getsockopt(_: c_int, _: c_int, _: c_int, _: ?*anyopaque, _: ?*c_uint) c_int {
+    return fail(E.NOSYS);
+}
 export fn htonl(x: u32) u32 {
     return @byteSwap(x);
 }
 export fn htons(x: u16) u16 {
+    return @byteSwap(x);
+}
+export fn ntohl(x: u32) u32 {
     return @byteSwap(x);
 }
 export fn inet_ntop(_: c_int, _: ?*const anyopaque, _: ?[*]u8, _: c_uint) ?[*:0]const u8 {

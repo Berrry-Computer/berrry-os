@@ -12,6 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+#ifndef PATH_MAX   /* the bare-metal musl headers leave it out */
+#define PATH_MAX 4096
+#endif
 #include <time.h>
 #include <unistd.h>
 
