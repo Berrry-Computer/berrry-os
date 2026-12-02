@@ -1,4 +1,0 @@
-# Project-local Codex config for on-device Berry OS work.
-# Android blocks the bwrap sandbox helper from reading /proc/sys/kernel/overflowuid,
-# so this repo intentionally runs Codex without the filesystem sandbox.
-sandbox_mode = "danger-full-access"

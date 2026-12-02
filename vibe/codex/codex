@@ -47,4 +47,10 @@ export NO_PROXY="${NO_PROXY:-127.0.0.1,localhost}"
 # socket and the TUI refuses to start. --no-daemon runs the app-server
 # in-process, as `codex exec` always does; it is a root flag every subcommand
 # accepts (checked on 0.157: --version, exec, login, mcp, resume).
-exec "$CODEX_BIN" --no-daemon "$@"
+#
+# No filesystem sandbox on Android: Codex's bwrap helper cannot read
+# /proc/sys/kernel/overflowuid here, so every sandboxed command fails. The
+# override lives in this on-device wrapper, not in the repo's .codex/config.toml,
+# so a desktop checkout opened in Codex keeps its normal sandbox. A --sandbox /
+# -s flag on the command line still wins over this -c.
+exec "$CODEX_BIN" --no-daemon -c 'sandbox_mode="danger-full-access"' "$@"
