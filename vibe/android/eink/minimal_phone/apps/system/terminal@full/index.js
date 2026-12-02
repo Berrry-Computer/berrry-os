@@ -362,7 +362,32 @@ function frameTermCtrl(frame, env, key, tab) {
     clearFrameTermScreen(frame, tab);
 }
 
+// A full-screen app (alternate screen: agy, less, vim) has no scrollback, and
+// the Minimal Phone has no arrow keys, so a vertical swipe goes to the app:
+// wheel events when it asked for mouse reports, else Shift+Up/Down: agy's
+// pager ignores plain arrows (they move a selection), vim pages with them.
+// amount > 0 = back toward older lines = wheel/Shift+Up.
+function appScroll(frame, env, amount, tab) {
+    var scr = frameTermScreen(frame, env, tab);
+    if (!scr || !(scr.altScreen || scr.mouse) || scr.scrolled) return false;
+    var up = amount > 0, n = Math.abs(amount), seq = '';
+    if (scr.mouse) {
+        var code = up ? 64 : 65;
+        var col = Math.floor((scr.cols || 80) / 2) + 1, row = Math.floor((scr.rows || 24) / 2) + 1;
+        var ev = scr.mouseSgr ? '\x1b[<' + code + ';' + col + ';' + row + 'M'
+            : '\x1b[M' + String.fromCharCode(32 + code, 32 + col, 32 + row);
+        for (var w = Math.max(1, Math.round(n / 3)); w > 0; w--) seq += ev;
+        frameTermWrite(frame, env, seq, tab);
+    } else {
+        n = Math.min(n, scr.rows || n);
+        for (var k = 0; k < n; k++) seq += up ? '\x1b[1;2A' : '\x1b[1;2B';
+        frameTermWrite(frame, env, seq, tab);
+    }
+    return true;
+}
+
 function frameTermScroll(frame, env, amount, tab) {
+    if (appScroll(frame, env, amount, tab)) return;
     env.termScroll(amount, tab);
     clearFrameTermScreen(frame, tab);
 }

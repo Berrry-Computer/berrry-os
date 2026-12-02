@@ -223,6 +223,8 @@ typedef struct BerrryTerminal {
     int sync_output_mode;
     long long sync_output_since_ms; /* when DEC 2026 began; bounds the hold */
     int bracketed_paste_mode;
+    int mouse_mode;      /* DEC 1000/1002/1003 mouse reporting, 0 = off */
+    int mouse_sgr;       /* DEC 1006: SGR mouse encoding */
     int dec_saved_row;
     int dec_saved_col;
     int dec_saved_wrap_pending;

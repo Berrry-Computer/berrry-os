@@ -101,6 +101,8 @@ static void term_reset_parser(BerrryTerminal *t) {
     t->pending_notify[0] = '\0';
     t->bell_pending = 0;
     t->bracketed_paste_mode = 0;
+    t->mouse_mode = 0;
+    t->mouse_sgr = 0;
 }
 
 void term_init(BerrryTerminal *t) {
@@ -381,6 +383,15 @@ static void term_apply_private_csi(BerrryTerminal *t, char final_ch, const int *
                 break;
             case 2004:
                 t->bracketed_paste_mode = set ? 1 : 0;
+                break;
+            case 1000:
+            case 1002:
+            case 1003:
+                if (set) t->mouse_mode = params[i];
+                else if (t->mouse_mode == params[i]) t->mouse_mode = 0;
+                break;
+            case 1006:
+                t->mouse_sgr = set ? 1 : 0;
                 break;
             case 2026:
                 if (set && !t->sync_output_mode) t->sync_output_since_ms = monotonic_ms();
@@ -1264,6 +1275,12 @@ JSValue js_env_term_get_lines(JSContext *ctx, JSValueConst this_val, int argc, J
     JS_SetPropertyStr(ctx, obj, "rows", JS_NewInt32(ctx, t->rows));
     JS_SetPropertyStr(ctx, obj, "cols", JS_NewInt32(ctx, t->cols));
     JS_SetPropertyStr(ctx, obj, "scrolled", JS_NewBool(ctx, scroll > 0));
+    /* A full-screen app (alternate screen) has no scrollback: the terminal
+     * hands a vertical swipe to it instead (wheel events when it asked for
+     * mouse reports, else Shift+Up/Down). */
+    JS_SetPropertyStr(ctx, obj, "altScreen", JS_NewBool(ctx, t->using_alt_screen));
+    JS_SetPropertyStr(ctx, obj, "mouse", JS_NewInt32(ctx, t->mouse_mode));
+    JS_SetPropertyStr(ctx, obj, "mouseSgr", JS_NewBool(ctx, t->mouse_sgr));
     if (argc > 1 && JS_ToBool(ctx, argv[1])) JS_SetPropertyStr(ctx, obj, "text", term_text_to_js(ctx, t));
     return obj;
 }

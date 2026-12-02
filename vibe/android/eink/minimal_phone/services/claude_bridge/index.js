@@ -179,7 +179,7 @@ function forward(evt) {
 }
 
 var EVENT_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
-var HANDOFF_PROVIDERS = { claude: 1, codex: 1, fx: 1, shell: 1 };
+var HANDOFF_PROVIDERS = { claude: 1, codex: 1, antigravity: 1, fx: 1, shell: 1 };
 var SESSION_ID = /^[A-Za-z0-9._:-]{0,128}$/;
 
 function terminalDump(env, params) {
@@ -246,7 +246,7 @@ function terminalClose(env, params) {
 
 function terminalHandoff(env, params) {
   var provider = params.provider || 'claude';
-  if (!HANDOFF_PROVIDERS[provider]) throw new Error('provider must be claude, codex, fx or shell');
+  if (!HANDOFF_PROVIDERS[provider]) throw new Error('provider must be claude, codex, antigravity, fx or shell');
   var action = params.action || 'resume';
   if (action !== 'resume' && action !== 'new') throw new Error('action must be resume or new');
   var sessionId = params.sessionId == null ? '' : String(params.sessionId);
