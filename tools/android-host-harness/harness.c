@@ -1130,8 +1130,9 @@ int main(void) {
     snprintf(req, sizeof(req), "{\"spec\":\"%s\",\"output\":\"%s\"}",
              tbspec && *tbspec ? tbspec : "app.clock@full()", tbout);
     spit(VIBE_ROOT "/testbed.json", req);
-    run_for(1200);
+    /* Up to 6 s: a 1084x2412 PNG under ASan takes longer than 1.2 s. */
     struct stat st;
+    for (int i = 0; i < 20 && !(stat(tbout, &st) == 0 && st.st_size > 1000); i++) run_for(300);
     CHECK(stat(tbout, &st) == 0 && st.st_size > 1000, "testbed.json: wrote %s (%lld bytes)", tbout,
           stat(tbout, &st) == 0 ? (long long)st.st_size : -1LL);
 
