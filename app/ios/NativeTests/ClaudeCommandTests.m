@@ -16,7 +16,13 @@
 @interface ClaudeCommandTests : XCTestCase
 @end
 @implementation ClaudeCommandTests
-static NSString *const kCheckout = @"/Users/vg/Documents/projects/phone/minimal-phone";
+// The checkout this file was compiled from: app/ios/NativeTests/ -> repo root.
+static NSString *CheckoutRoot(void) {
+    NSString *p = @__FILE__;
+    for (int i = 0; i < 4; i++) p = p.stringByDeletingLastPathComponent;
+    return p;
+}
+#define kCheckout CheckoutRoot()
 
 // Newest build/claude-ios/<version>/cli.js (versions compared numerically).
 static NSString *FlatBundle(void) {

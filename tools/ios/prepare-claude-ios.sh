@@ -22,7 +22,7 @@
 #   CLAUDE_CODE_VERSION   pin a release (default: whatever /latest reports)
 #   CLAUDE_IOS_OUT        output dir (default: build/claude-ios)
 #   ESBUILD_DIR           esbuild install prefix (default: ~/.cache/berrry/esbuild)
-#   IOS_DEVICE_ID         ios-deploy --id (default: the dev iPad)
+#   IOS_DEVICE_ID         ios-deploy --id (default: $IPAD_UDID, tools/devices.env)
 #   KEEP_RAW=1            keep the downloaded ELF and unpacked bundle
 set -eu
 
@@ -31,7 +31,9 @@ RELEASES="https://downloads.claude.ai/claude-code-releases"
 ESBUILD_VERSION=0.25.11
 ESBUILD_DIR=${ESBUILD_DIR:-$HOME/.cache/berrry/esbuild}
 OUT=${CLAUDE_IOS_OUT:-$ROOT/build/claude-ios}
-DEVICE=${IOS_DEVICE_ID:-00008103-0009313214D0801E}
+. "$ROOT/tools/devices.sh"
+berrry_load_devices "$ROOT"
+DEVICE=${IOS_DEVICE_ID:-${IPAD_UDID:-}}
 UPLOAD=0
 [ "${1:-}" = "--upload" ] && UPLOAD=1
 
@@ -85,9 +87,10 @@ else
 fi
 
 ls -lh "$cli" | awk '{print "cli.js " $5}'
-cmd="ios-deploy --id $DEVICE --no-wifi --bundle_id com.berrry.os --upload \"$cli\" --to Documents/claude/cli.js"
+cmd="ios-deploy --id ${DEVICE:-\$IPAD_UDID} --no-wifi --bundle_id com.berrry.os --upload \"$cli\" --to Documents/claude/cli.js"
 if [ "$UPLOAD" = 1 ]; then
   command -v ios-deploy >/dev/null || die "ios-deploy not found (brew install ios-deploy)"
+  [ -n "$DEVICE" ] || die "no device: set IPAD_UDID in tools/devices.env or IOS_DEVICE_ID"
   sh -c "$cmd"
 else
   echo "upload to the iPad (USB, app installed, device unlocked):"

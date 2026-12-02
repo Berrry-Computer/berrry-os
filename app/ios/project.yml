@@ -5,7 +5,10 @@ options:
 settings:
   base:
     PRODUCT_BUNDLE_IDENTIFIER: com.berrry.os
-    DEVELOPMENT_TEAM: 9532C74ZP2
+    # Signing team = $APPLE_TEAM, from tools/devices.env (scripts/build-ios.sh
+    # loads it) or the environment; XcodeGen expands it at generate time. Unset
+    # is fine for simulator builds (CODE_SIGN_IDENTITY=-).
+    DEVELOPMENT_TEAM: ${APPLE_TEAM}
     CODE_SIGN_STYLE: Automatic
     TARGETED_DEVICE_FAMILY: '1,2'
     CLANG_ENABLE_OBJC_ARC: YES
