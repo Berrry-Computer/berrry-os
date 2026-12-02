@@ -1,0 +1,212 @@
+# Normal mode, Dev mode and Rescue
+
+Berrry OS runs JavaScript that the user and their coding agents write. That code
+is trusted. Two other things are not:
+
+1. **Other apps writing to shared storage.** In Dev mode the code tree is on
+   `/sdcard/berry-os`. Any Android app with storage access can change a widget
+   there, and the change runs with all of Berrry's permissions (contacts, SMS,
+   location, the PTY). The `/sdcard` trigger files (`claude-query.json`,
+   `testbed.json`, `term_dump_req`) are the same problem in a smaller form.
+2. **A broken code tree bricking the phone.** Berrry is the launcher. If
+   `_stdlib.js` throws, or the home widget throws on every frame, the user has
+   no screen to fix it from. A Minimal Phone may have no Back or Home key the
+   user can reach.
+
+Normal mode addresses 1. Rescue addresses 2.
+
+```
+                 Dev                              Normal
+code tree        /sdcard/berry-os/vibe/android    <private>/berry-os/vibe/android
+$HOME, repo,     /sdcard/berry-os                 <private>/berry-os
+terminal cwd
+state, data      /sdcard/berry-os/vibe/{state,data}  <private>/berry-os/vibe/{state,data}
+who can write    USB, adb, file managers,         this app only (its terminal,
+the code         any app with storage access      its agents, Rescue)
+dev/* widgets    listed                           hidden from the widget index
+testbed.json,    answered                         ignored
+claude-query,
+term_dump
+env._tb*         installed                        absent
+LAN bridge       as configured                    loopback only (BERRRY_BRIDGE_BIND=local)
+verbose logs     on (berrry_verbose_logs())       off
+loader .so       staged /sdcard .so is copied     ignored; the private copy loads
+<private> = /data/data/com.vibe.os/files (app-private ext4)
+```
+
+Kindle and iOS have no mode hook. `berrry_host_dev_mode()` answers 1 there, so
+they behave as Dev, which is how they always behaved. On iOS the tree already
+lives in the app sandbox, so threat 1 does not apply.
+
+## Where the mode lives
+
+`<private>/mode` holds one word: `normal` or `dev` (`engine/boot.c`,
+`berrry_mode_read`/`berrry_mode_write`). It never lives on shared storage,
+because a mode file another app could write would undo the point of Normal mode.
+
+On startup, `hab_startup` in `app/jni/host_android_boot.c` handles a missing
+mode file:
+
+- **Existing install** (no mode file, but `/sdcard/berry-os/vibe/android/eink/minimal_phone/lib/_stdlib.js`
+  or `/sdcard/berry-os/vibe/state` exists): the host writes `dev` and says
+  nothing. Nothing moves, and the phone behaves exactly as before.
+- **Fresh install** (neither exists): the host shows the built-in chooser
+  ("Welcome to Berrry OS"), which recommends Normal. Until the user picks, the
+  host answers Dev and runs no code tree.
+
+JS reads the mode as `env.system.devMode`. The stdlib has `devMode(env)` and
+`verboseLogs(env)` (an absent `devMode` counts as Dev). C code uses
+`berrry_host_dev_mode()` and `berrry_verbose_logs()` from `engine/boot.h`.
+`BERRRY_VERBOSE_LOGS=0|1` overrides the second either way.
+
+## The active root
+
+`app/jni/paths.h` decides the paths at run time. `vibe_paths_init(dev)` picks
+the home, and `vibe_home()`, `vibe_root()`, `PLATFORM_DIR`, `STATE_DIR`,
+`DATA_DIR` and `FONTS_DIR` all follow it. `VIBE_ROOT` stays the Dev literal,
+used only for the legacy trigger files and the existing-install check.
+
+The rest follows the active root:
+
+- **Hot reload** watches `PLATFORM_DIR`, the active tree.
+- **`env.fs`** maps the old literal `/sdcard/berry-os/vibe/...` to the active
+  root, so widgets that spell it out keep working in Normal mode.
+- **The stdlib** sets `VIBE_ROOT` and `VIBE_HOME` from `__berrryVibeRoot` and
+  `__berrryHome` (`Options.vibe_root`/`vibe_home`, injected before the stdlib
+  runs; only Normal sets them).
+- **`lib/_agents.js`** derives Claude's project dir from the private cwd in
+  Normal mode (`/data/user/0/com.vibe.os/files/berry-os`).
+- **The PTY** (`pty_android.c`) sets `HOME` and the cwd to `vibe_home()` and
+  exports `BERRRY_HOME` and `BERRRY_MODE`. claude-node and the codex wrapper
+  come from `vibe_root()`.
+- **Fonts**: a root with no `fonts/` borrows `/sdcard/berry-os/vibe/fonts`, then
+  `/system/fonts/Roboto-Regular.ttf`, so the chooser and Rescue can always draw
+  text.
+
+The bootstrap `$PREFIX` (`<private>/usr`) and the real bionic home
+(`<private>/home`, ssh keys, `CODEX_HOME`) are already private in both modes,
+and they do not move.
+
+## Switching modes
+
+To switch, use Rescue's "Switch to Normal/Dev mode", which `env.system.rescue()`
+opens from Settings. The switch (`switch_mode` in `host_android_boot.c`) does
+this:
+
+1. Moves whatever is already at the destination aside, never merging into it
+   or deleting it. An earlier switch's copy becomes `<dest>-old/<stamp>-<name>`.
+2. Copies the whole current home to the destination: the repo with its `.git`,
+   `vibe/`, `.claude/`, `.bashrc` and the rest (`berrry_copy_tree`). Symlinks
+   are recreated as symlinks.
+3. Rewrites the old home path to the new one in `.bashrc` and `.profile`.
+4. Writes the mode, re-runs `vibe_paths_init`, and restarts the JS context in
+   the same process (`host_restart`). Terminals that are already open keep
+   their old cwd. New ones start in the new home.
+
+The source is left in place. After going Dev to Normal, `/sdcard/berry-os` is
+still there but no longer runs. Delete it when you trust the copy.
+
+## The shipped code
+
+`make apk` and `make loader-apk` put `git archive HEAD vibe/android` into the
+APK as `assets/payload.tar`: committed files only, about 6 MB as a tar and
+1.7 MB once zipped. The archive's pax header names the commit.
+`host_android_boot.c` streams it with `AAssetManager`. With no asset,
+`BERRRY_PAYLOAD_TAR=<file>` is used instead (the Mac harness). `berrry_untar`
+refuses absolute paths and `..` entries. The payload is used in two places:
+
+- **Choosing Normal on a fresh install** extracts it into
+  `<private>/berry-os/vibe/android`. Choosing Dev uses `/sdcard` if it has a
+  tree, else the payload. If there is neither, the load-failed rescue waits for
+  `install-berrry.sh` to push one, and the first file it writes retries.
+- **Rescue "Reset code to shipped version"** extracts it to a fresh sibling,
+  moves the old tree to `vibe/rescue-backup/<stamp>-android` and renames the
+  fresh tree into place.
+
+## Rescue
+
+Rescue is a JS app compiled into the binary: `engine/rescue/rescue.js`, turned
+into `engine/rescue_js.h` by `sh scripts/gen-rescue.sh` (`--check` verifies the
+header is current). It is the same on every host. It draws with `ctx` only, and
+the kernel it runs with is a snapshot of `lib/_runtime.js` taken when the header
+was generated. Nothing on disk can change it. To edit it, change `rescue.js`,
+rerun the script and rebuild.
+
+`load_js_app` with `Options.rescue` skips the stdlib and the code-tree kernel,
+evaluates the embedded pair, and sets `env.rescue = {info..., act(action, arg)}`.
+It reads no route session and writes none, and it has no state file. Services do
+not start. The bridge and the trigger files are not answered.
+
+### Ways in
+
+| How | Works with |
+| --- | --- |
+| **Crash loop.** Every cold start adds a line to `<private>/boot-guard`. A start that runs 60 s after a successful load, with no new top-level JS error, clears the guard and records the last-good commit. With 3 starts in the last 120 s and none healthy, the next start opens Rescue. Relaunching the app 4 times in 2 minutes gets there with no keys at all. | every host that wires the guard (Android) |
+| **Load failure.** The stdlib, kernel or boot widget throws at load. Rescue opens with `retry`, so the next edit under the code tree reloads it. | Android |
+| **Launch intent.** `am start -n com.vibe.os/.VibeNativeActivity --ez rescue true`, or the data URI `berrry://rescue` | Android |
+| **From the OS.** `env.system.rescue()` (Settings) | hosts with `rescue_action` |
+| **Runner.** `berrry-js-runner --rescue rescue\|choose [--rescue-info JSON]` | Mac, Kindle (render and review) |
+
+A `.so` hot swap does not count as a start. Any app can send the rescue intent,
+but every action needs taps from the user, so the worst it can do is show the
+screen.
+
+`BERRRY_BOOT_GUARD=0` turns the guard off, and `BERRRY_BOOT_HEALTHY_MS`
+shortens the healthy window for tests.
+
+### Actions
+
+Each row that changes anything has to be tapped twice: the first tap inverts the
+row and shows "Tap again: ...". A row that cannot run is struck through and
+ignores taps.
+
+1. **Start Berrry OS**: clears the guard and loads the code tree again.
+2. **Roll back to last good**: opens the rescue terminal and types the command,
+   so the user sees every step:
+   ```
+   cd <repo> && git stash push -u -m 'berrry-rescue <ts>' -- <code subdir> \
+     && git restore --source=<last good> --staged --worktree -- <code subdir>
+   ```
+   Local changes are stashed under a unique message, never dropped. Only the
+   code subdir is restored, so other work in the repo is left alone. It is
+   enabled only when the guard's last-good commit belongs to the repo the code
+   tree is in.
+3. **Reset code to shipped version**: replaces the tree with the APK payload.
+   The old tree is moved aside.
+4. **Switch to Normal/Dev mode**: the copy described above.
+5. **Open terminal**: `/system/bin/sh` in the active home, on PTY tab 15. It is
+   a plain shell with no `.bashrc`, so a broken rc file cannot break it either.
+6. **Save logs**: writes `<data>/logs/rescue-<stamp>.txt`. It contains the mode,
+   paths, the last JS error, the rescue info, the boot guard and
+   `logcat -d -t 3000`.
+
+## Files
+
+```
+engine/boot.{h,c}                mode file, boot guard, git HEAD, copy/untar, env glue
+engine/rescue/rescue.js          the rescue + chooser app (ES5, ctx only)
+engine/rescue_js.h               generated: rescue.js + the _runtime.js snapshot
+scripts/gen-rescue.sh            regenerates it
+app/jni/paths.{h,c}              the active root
+app/jni/host_android_boot.{h,c}  Android policy: startup, guard, actions, payload
+app/jni/host_android.c           wiring (setup_paths, host_restart, gates)
+app/jni/loader.c                 Normal: no /sdcard .so staging
+engine/hosts/kindle.c            --rescue / --rescue-info for renders
+```
+
+Tests: `bash scripts/test-android-host.sh` runs the usual boot, then one cold
+start for each D1 path: existing install becomes dev, Normal from the private
+root, crash loop, load failure, reset to shipped, and a healthy run recording
+last-good. The rendered screens are in its `out/` (`10-rescue.png`,
+`11-load-failed.png`, `12-after-reset.png`).
+
+## Not done yet
+
+- **iOS** has no mode hook, no boot guard and no rescue fallback. The engine
+  pieces are host-neutral, so wiring them is a `dev_mode` and `rescue_action`
+  in `Runtime.m` plus a guard call at launch.
+- **Kindle** is always Dev and has no guard. The runner flags exist for renders.
+- **The other agents' gates** use these hooks:
+  - key, clipboard and terminal logging: `berrry_verbose_logs()` and the
+    stdlib's `verboseLogs(env)`
+  - the socket protocol's legacy-file check: `berrry_host_dev_mode()`

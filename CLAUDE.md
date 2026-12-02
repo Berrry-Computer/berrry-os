@@ -54,6 +54,35 @@ Kindle service runs its poll loop off main, and terminal work (PTY drain, iOS
 
 `README.md` is the human-facing entry point (both targets, testbed-first quickstart, security posture). `LICENSE` is MIT. `NOTICE.md` tracks third-party components — **when you add or upgrade a dependency, a vendored file, a fetched binary, or a font, add it to NOTICE.md in the same change.** One constraint worth remembering: Claude Code itself is not redistributable (only the hosting shims in `vibe/claude-node/` are ours).
 
+## Normal mode, Dev mode and Rescue (Android)
+
+Full design: `docs/security-modes.md`.
+
+**Where the code lives depends on the mode.** The mode is stored in `/data/data/com.vibe.os/files/mode`.
+
+- **Dev**: `/sdcard/berry-os`. Everything in this file that says `/sdcard/berry-os` assumes Dev.
+- **Normal**: the app-private copy `/data/data/com.vibe.os/files/berry-os`. That copy holds the repo, `$HOME`, the terminal cwd, the code tree, state and data. No other app can write it, and adb cannot write it either.
+- **Kindle and iOS** always behave as Dev.
+- **Installs from before modes existed** stay Dev silently. A fresh install shows a chooser that recommends Normal.
+
+**Gates.** Normal hides `dev/*` widgets, `env._tb*` and verbose logging. It ignores the `/sdcard` trigger files (`claude-query.json`, `testbed.json`, `term_dump_req`) and the staged loader `.so`. The LAN bridge is loopback-only.
+
+**Checking the mode and paths:**
+
+- C: `berrry_host_dev_mode()` and `berrry_verbose_logs()` from `engine/boot.h`.
+- JS: `env.system.devMode` (absent = Dev), or the stdlib's `devMode(env)` and `verboseLogs(env)`.
+- Paths: `vibe_home()`, `vibe_root()`, `PLATFORM_DIR` etc. from `app/jni/paths.h`, and `VIBE_ROOT`/`VIBE_HOME` in the stdlib. Never hardcode `/sdcard/berry-os` in new code.
+
+**Rescue** is a ctx-only JS app compiled into the binary, so nothing on disk can break it. It is `engine/rescue/rescue.js`, turned into `engine/rescue_js.h` by `sh scripts/gen-rescue.sh`: rerun the script after editing it, and after big `_runtime.js` changes.
+
+It opens in four ways:
+- after 3 unhealthy starts within 2 minutes (a start counts as healthy after 60 s with no top-level JS error)
+- when the code tree fails to load
+- from `am start ... --ez rescue true` or `berrry://rescue`
+- from Settings > "Mode · Rescue"
+
+Its actions are: start, roll back to the last-good commit (stashing first), reset to the shipped `assets/payload.tar`, switch mode (copies the home across), a plain `/system/bin/sh` terminal, and save logs. To review the screens, render them with `berrry-js-runner --rescue rescue|choose [--rescue-info JSON]`.
+
 ## Development Flows
 
 There are two distinct development environments:
